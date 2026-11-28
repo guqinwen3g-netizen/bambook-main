@@ -47,7 +47,7 @@ import { applyCompanyRoster, canMaintainCompany, companyDataScope, companyTeamId
 import { isAgentActor, type AgentActor } from './agentDelegation';
 import { TASK_HASH, TASK_PREFIX, assertHumanTaskProposal, assertTaskControl, assertTaskLease, assertTaskAuthority, assertTaskViewAuthority, acknowledgePlatformStep, advanceTaskSources, answerAttachmentReceipt, answerTaskQuestion, askTaskQuestion, changeTask, checkpointTask, claimTask, deferPlatformJob, duePlatformTasks, createTask, finishTask, finishTaskSession, heartbeatTask, issueTaskControl, isPersonalPlatformTask, listTasks, markPlatformModelFallback, parseTaskHistoryIds, readTaskRecord, reserveTaskStep, resolveTaskControl, resolveTaskCredential, releasePlatformTask, savePlatformPlan, saveTaskSources, settleTaskProposal, taskFromCreationReceipt, taskHistory, taskRecord, taskView, waitTaskForProposal, type MakeTaskCredential, type MakeTaskControl, type TaskConversationHistory, type TaskRecord, type PlatformTaskJob, type PlatformTaskReleaseIssue } from './agentTasks';
 import { collectTaskSources, knownCommandSourcesVisible, taskScopeHash, taskSourcesVisible } from './agentTaskVisibility';
-import { taskHistoryReadRefs, taskIntentRefsVisible, validateTaskIntentRefs } from './agentTaskIntentRefs';
+import { taskHistoryQueriesInFocus, taskHistoryReadRefs, taskIntentRefsVisible, validateTaskIntentRefs } from './agentTaskIntentRefs';
 import {taskNotice,taskNoticeCandidates} from './agentTaskAttention';
 import {parseTaskAccessIds,personalTaskActivity,personalTaskActivityCandidates,UNFINISHED_TASK_STATES} from './agentTasks';
 import type {AgentTaskActivity,PersonalTaskAccess} from '../shared/mistAgentTasks';
@@ -348,7 +348,7 @@ export class MistRepository {
         const history = await Promise.all(historyIds.map(async id => (await taskRecord(db,row.id,id)).value));
         const retained: TaskRecord[] = [];
         for (const turn of history.reverse()) {
-          const refs = this.taskHistoryRefsInFocus(turn, taskReadRefs, actor, visible);
+          const refs = this.taskHistoryRefsInFocus(turn, taskReadRefs, actor, visible, !!c.intentRefs?.length);
           if (!refs) continue;
           if (!taskReadRefs.length) taskReadRefs = refs;
           retained.unshift(turn);
@@ -1084,10 +1084,12 @@ export class MistRepository {
       throw error;
     }
   }
-  private taskHistoryRefsInFocus(turn: TaskRecord, focus: AgentTaskIntentRef[], actor: TokenPayload, visible: MistState) {
-    const refs = taskHistoryReadRefs(turn.intentRefs ?? [], turn.platform?.steps ?? []);
+  private taskHistoryRefsInFocus(turn: TaskRecord, focus: AgentTaskIntentRef[], actor: TokenPayload, visible: MistState, explicitFocus:boolean) {
+    const steps=turn.platform?.steps??[];
+    const refs = taskHistoryReadRefs(turn.intentRefs ?? [], steps);
     if (!refs || !taskIntentRefsVisible(refs, actor, visible)) return;
     if (focus.length && refs.some(ref => !focus.some(active => active.kind === ref.kind && active.id === ref.id))) return;
+    if(explicitFocus&&!taskHistoryQueriesInFocus(steps,focus))return;
     return refs;
   }
 
@@ -1110,7 +1112,7 @@ export class MistRepository {
     for(const id of [...requestedIds].reverse()){
       const turn=await load(id);
       if(!turn)continue;
-      const refs = this.taskHistoryRefsInFocus(turn, focus, actor, visible);
+      const refs = this.taskHistoryRefsInFocus(turn, focus, actor, visible, !!selectedRefs.length);
       if (!refs) continue;
       if(composeTaskInstructions([turn,...turns],instructions)===composeTaskInstructions(turns,instructions))break;
       const inherited=[id,...(turn.conversationHistory?.authorityTaskIds??[])];

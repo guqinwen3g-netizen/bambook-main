@@ -535,6 +535,45 @@ it.each(['selected','discovered','exact order code'] as const)('re-reads the %s 
  }
 });
 
+it.each(['same order','another order','no selected order'])('keeps reused PDF provenance separate from earlier order search history (%s)',async focus=>{
+ const reportMarker='OLDER-QUERY-ORDER-REPORT',fileMarker='REUSED-PDF-ORIGINAL';
+ const conversationId='c_history_query_focus';
+ let orderCode:string;
+ const complete=vi.fn(async(_input:LlmCompletionInput)=>tool('bambook_task',{action:'finish',outcome:'succeeded',result:'已核对原件及本轮来源。'}))
+  .mockImplementationOnce(async()=>tool('bambook_query',{type:'order',q:orderCode}))
+  .mockResolvedValueOnce(tool('bambook_task',{action:'finish',outcome:'succeeded',result:reportMarker}));
+ const f=await fixture(complete,{mode:'read'});
+ const [oldOrder,newOrder]=f.workspace.state.orders;
+ orderCode=oldOrder.code;
+ f.worker.start(3_600_000);
+ const endpoint=f.base+'/personal-agent/tasks';
+ const first=(await f.human.post(endpoint).field('task',JSON.stringify({requestId:randomUUID(),name:'原 PDF 和订单',
+  instructions:'读取 PDF 并按编号查询原订单。',conversationId,
+ })).attach('attachments',pdf(fileMarker),'original.pdf').expect(201)).body.item;
+ await f.drain();
+ expect(await f.current(first.id)).toMatchObject({state:'succeeded',result:reportMarker});
+ const stored=(await taskRecord(f.local.database,f.workspace.id,first.id)).value;
+ expect(stored.platform?.steps.find(step=>step.plan.name==='bambook_query')?.result)
+  .toMatchObject({results:[{id:oldOrder.id,type:'order'}]});
+ const selected=focus==='same order'?oldOrder:focus==='another order'?newOrder:undefined;
+ const fileId=first.attachments[0].id;
+ const child=(await f.human.post(endpoint).send({requestId:randomUUID(),name:'沿用原 PDF',
+  instructions:'根据原 PDF 核对本次资料。',conversationId,historyTaskIds:[first.id],attachmentRefs:[{taskId:first.id,fileId}],
+  ...(selected?{intentRefs:[{kind:'orders',id:selected.id}]}:{}),
+ }).expect(201)).body.item;
+ expect(child.attachments).toEqual(first.attachments);
+ await f.drain();
+ expect(await f.current(child.id)).toMatchObject({state:'succeeded',result:'已核对原件及本轮来源。'});
+ expect(complete).toHaveBeenCalledTimes(3);
+ const input=String(complete.mock.calls.at(-1)![0].messages[0].content);
+ const facts=JSON.parse(input.slice(input.indexOf('{"task":')));
+ expect(input).toContain(fileMarker);
+ expect(facts.history.recent.filter((step:any)=>step.name==='bambook_get').map((step:any)=>step.result.object.id))
+  .toEqual(selected?[selected.id]:[]);
+ if(focus==='another order')expect(facts.task.instructions).not.toContain(reportMarker);
+ else expect(facts.task.instructions).toContain(reportMarker);
+});
+
 it('strips legacy automatic history and keeps an identical request replay bound to its original receipt', async () => {
  const stale='LEGACY-CACHED-REPORT-DO-NOT-SEND';
  const current='本次只核对公开状态。';
