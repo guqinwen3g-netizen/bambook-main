@@ -536,8 +536,10 @@ it.each(['selected','discovered','exact order code'] as const)('re-reads the %s 
  }
 });
 
-it.each(['same order','another order','no selected order'].flatMap(focus=>[false,true].map(compacted=>({focus,compacted}))))(
- 'keeps reused PDF provenance separate from earlier order search history ($focus, compacted=$compacted)',async({focus,compacted})=>{
+it.each([
+ ...['same order','another order','no selected order'].flatMap(focus=>['raw','compacted','legacy'].map(history=>({focus,history}))),
+ {focus:'another order',history:'legacy with another read'},{focus:'another order',history:'legacy with a different revision'},
+])('keeps reused PDF provenance separate from earlier order search history ($focus, $history)',async({focus,history})=>{
  const reportMarker='OLDER-QUERY-ORDER-REPORT',fileMarker='REUSED-PDF-ORIGINAL';
  const conversationId='c_history_query_focus';
  let orderCode:string;
@@ -550,7 +552,7 @@ it.each(['same order','another order','no selected order'].flatMap(focus=>[false
  f.worker.start(3_600_000);
  const endpoint=f.base+'/personal-agent/tasks';
  const first=(await f.human.post(endpoint).field('task',JSON.stringify({requestId:randomUUID(),name:'原 PDF 和订单',
-  instructions:'读取 PDF 并按编号查询原订单。',conversationId,
+  instructions:'读取 PDF 并按编号查询原订单。',conversationId,historyTaskIds:[],
  })).attach('attachments',pdf(fileMarker),'original.pdf').expect(201)).body.item;
  await f.drain();
  expect(await f.current(first.id)).toMatchObject({state:'succeeded',result:reportMarker});
@@ -559,14 +561,22 @@ it.each(['same order','another order','no selected order'].flatMap(focus=>[false
   .toMatchObject({results:[{id:oldOrder.id,type:'order'}]});
  const selected=focus==='same order'?oldOrder:focus==='another order'?newOrder:undefined;
  const fileId=first.attachments[0].id;
- if(compacted){
+ if(history!=='raw'){
   const textWindows=Array.from({length:31},(_,i)=>({...newPlatformTaskStep({name:'bambook_file_text',arguments:{fileId}},i),
    result:{file:{id:fileId,name:'original.pdf'},text:'x'.repeat(20_000)},
   }));
   const steps=compactPlatformTaskSteps([...stored.platform!.steps,...textWindows]);
-  expect(steps.find(step=>step.plan.name==='bambook_query')).toMatchObject({compacted:true,result:{truncated:true}});
+  const query=steps.find(step=>step.plan.name==='bambook_query')!;
+  expect(query).toMatchObject({compacted:true,result:{truncated:true}});
+  const revision=(query.result as {revision:number}).revision;
+  expect(revision).toBe(0);
+  expect(stored.sources).toContainEqual(expect.objectContaining({path:'orders',id:oldOrder.id,observedRevision:revision}));
+  expect(stored.conversationHistory).toEqual({taskIds:[],authorityTaskIds:[]});
+  if(history.startsWith('legacy'))delete query.compactedQueryRefs;
+  if(history==='legacy with another read')steps.push({...newPlatformTaskStep({name:'bambook_related',arguments:{type:'order',id:oldOrder.id}},0),result:{revision,results:[]}});
+  const sources=history==='legacy with a different revision'?stored.sources.map(ref=>ref.path==='orders'?{...ref,observedRevision:revision+1}:ref):stored.sources;
   await f.local.database.$transaction(db=>db.mistCommandReceipt.updateMany({where:{id:row.id},data:{result:{...row.result,
-   __agentTask:{...stored,platform:{...stored.platform,steps}},
+   __agentTask:{...stored,sources,platform:{...stored.platform,steps}},
   }}}));
  }
  const child=(await f.human.post(endpoint).send({requestId:randomUUID(),name:'沿用原 PDF',
@@ -583,7 +593,7 @@ it.each(['same order','another order','no selected order'].flatMap(focus=>[false
  expect(input).toContain(fileMarker);
  expect(facts.history.recent.filter((step:any)=>step.name==='bambook_get').map((step:any)=>step.result.object.id))
   .toEqual(selected?[selected.id]:[]);
- if(focus==='another order')expect(facts.task.instructions).not.toContain(reportMarker);
+ if(focus==='another order'&&!history.startsWith('legacy with'))expect(facts.task.instructions).not.toContain(reportMarker);
  else expect(facts.task.instructions).toContain(reportMarker);
 });
 

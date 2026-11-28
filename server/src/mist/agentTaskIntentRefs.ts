@@ -4,6 +4,7 @@ import type { MistState } from '../shared/mistWorkspace';
 import { AGENT_TASK_INTENT_ID_LENGTH_LIMIT, AGENT_TASK_INTENT_KINDS, normalizeAgentTaskIntentRefs, type AgentTaskIntentKind, type AgentTaskIntentRef } from '../shared/mistAgentTasks';
 import { AGENT_OBJECT_TYPES, QUERY_LIMIT_MAX, matchesAgentObjectIdentifier } from './agentRead';
 import { fail } from './errors';
+import type { TaskRecord } from './agentTasks';
 import type { PlatformTaskStep, PlatformTaskPlan } from './platformTaskPlan';
 
 /** UI categories map explicitly to existing MCP object types, never arbitrary paths. */
@@ -71,6 +72,26 @@ export function taskHistoryQueriesInFocus(steps:PlatformTaskStep[],focus:AgentTa
     const refs=step.compacted?step.compactedQueryRefs:taskHistoryQueryRefs(step.result);
     return refs!==null&&(refs===undefined||refs.every(ref=>selected.has(ref.kind+'\0'+ref.id)));
   });
+}
+
+/** Use legacy evidence only if the sole business operation can account for the observed order. */
+export function legacyCompactedOrderQueryInFocus(
+  turn:Pick<TaskRecord,'platform'|'sources'|'conversationHistory'|'attachmentOrigins'|'lastProposalDecision'>,
+  focus:AgentTaskIntentRef[],
+):boolean {
+  const selected=focus.filter(ref=>ref.kind==='orders');
+  const history=turn.conversationHistory;
+  if(!selected.length||history?.taskIds?.length||history?.authorityTaskIds?.length||turn.attachmentOrigins?.length
+    ||turn.lastProposalDecision)return true;
+  const operations=(turn.platform?.steps??[]).filter(step=>step.plan.name!=='bambook_task'&&step.plan.name!=='bambook_file_text');
+  if(operations.length!==1)return true;
+  const [query]=operations;
+  if(query.plan.name!=='bambook_query'||query.plan.arguments.type!=='order'||!query.compacted||query.compactedQueryRefs!==undefined)return true;
+  const result=query.result as {revision?:number;truncated?:boolean;error?:boolean}|undefined;
+  if(result?.truncated!==true||result.error||result.revision===undefined||!Number.isSafeInteger(result.revision)||result.revision<0)return true;
+  const observed=turn.sources.filter(ref=>ref.path==='orders'&&ref.observedRevision!==undefined);
+  if(observed.length!==1||observed[0].observedRevision!==result.revision||observed[0].fullReadHash)return true;
+  return selected.some(ref=>ref.id===observed[0].id);
 }
 
 /** Only completed real get steps satisfy this pre-read; selecting an ID is not a read. */
