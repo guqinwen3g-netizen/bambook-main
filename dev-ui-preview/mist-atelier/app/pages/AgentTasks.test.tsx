@@ -741,7 +741,7 @@ it.each([
  expect(taskDialog().textContent).toContain(scenario.done);
 });
 
-it.each(['masked','denied'])('hides the old detail during a %s control check and restores the request after regrant',async access=>{
+it.each(['masked','older mask','denied'])('hides the old detail during a %s control check and restores the request after regrant',async access=>{
  const active={...row(),executor:'platform',state:'waiting_time',canControl:true,result:'原始报告需要重新授权。'};
  const paused={...active,state:'paused',version:active.version+1};
  let restricted=false,final=false;
@@ -749,7 +749,8 @@ it.each(['masked','denied'])('hides the old detail during a %s control check and
   if(init?.method==='POST')throw Error('回执未送达');
   if(url.endsWith('/task')){
    if(restricted&&access==='denied')throw Object.assign(Error('任务无权访问'),{status:403});
-   if(restricted)return {item:{...active,name:'Agent任务',state:'access_changed',contentRestricted:true,instructions:'',result:''}};
+   if(restricted)return {item:{...active,name:'Agent任务',state:'access_changed',contentRestricted:true,instructions:'',result:'',
+    ...(access==='older mask'?{version:active.version-1,updatedAt:'2026-11-01T00:00:00Z'}:{})}};
    return {item:final?paused:active};
   }
   return url.includes('agent-identities')?{items:[identity()]}:url.includes('/history')?{items:[],nextCursor:null}:{items:[active],nextCursor:null};
@@ -769,6 +770,62 @@ it.each(['masked','denied'])('hides the old detail during a %s control check and
  await click(getByRole(operation(),'button',{name:'核对原操作'}));
  expect(detail().textContent).toContain('已暂停');
  expect(seam.api.mock.calls.filter(([url,init])=>url.endsWith('/task/pause')&&init?.method==='POST')).toHaveLength(1);
+});
+
+it.each(['older version','older heartbeat','delayed between versions'])('keeps a pending drawer stop when its snapshot is %s',async scenario=>{
+ const scope='drawer-stop-stale-'+scenario;
+ const active={...row(),executor:'platform',state:'running',updatedAt:'2026-11-01T00:01:00Z',checkpoint:'核对中的任务。'};
+ const stale={...active,state:scenario==='older heartbeat'?'running':'paused',checkpoint:'旧的任务快照。',
+  version:scenario==='older version'?active.version-1:scenario==='older heartbeat'?active.version:active.version+1,
+  updatedAt:scenario==='delayed between versions'?'2026-11-01T00:02:00Z':'2026-11-01T00:00:00Z'};
+ const recent={...active,version:active.version+2,updatedAt:'2026-11-01T00:03:00Z',checkpoint:'新读取的任务进展。'};
+ const stopped={...recent,state:'cancelled',version:recent.version+1,updatedAt:'2026-11-01T00:04:00Z',canControl:false};
+ let current=active,holdRead=false,resolve:(value:unknown)=>void=()=>{};
+ const posts:string[]=[];
+ seam.api.mockImplementation(async(url:string,init?:RequestInit)=>{
+  if(init?.method==='POST'){
+   posts.push(String(init.body));
+   throw Error('停止回执未送达');
+  }
+  if(url.endsWith('/task')){
+   if(holdRead){holdRead=false;return new Promise(done=>{resolve=done;});}
+   return {item:current};
+  }
+  if(url.includes('agent-identities'))return {items:[identity()]};
+  if(url.includes('/history'))return {items:[],nextCursor:null};
+  return {items:[current],nextCursor:null};
+ });
+ const mount=()=>root.render(<MistRoot><ToastProvider><AssistantConversationProvider scope="A:workspace" controlStorageScope={scope}><AgentTasks onConnections={()=>{}}/></AssistantConversationProvider></ToastProvider></MistRoot>);
+ const detail=()=>getByRole(document.body,'dialog',{name:active.name});
+ const operation=()=>getByRole(document.body,'dialog',{name:'停止任务',exact:true});
+ const check=()=>getByRole(operation(),'button',{name:'核对原操作',exact:true});
+ try{
+  act(mount);await flush();await click(getByText(host,active.name));
+  await click(getByRole(detail(),'button',{name:'停止任务',exact:true}));
+  await click(getByRole(operation(),'button',{name:'确认',exact:true}));
+  expect(posts).toHaveLength(1);
+  const submitted=JSON.parse(posts[0]);
+  expect(readTaskControls(scope).get('task')).toMatchObject({action:'cancel',...submitted});
+  if(scenario==='delayed between versions'){
+   holdRead=true;await click(check());
+   current=recent;
+   await act(async()=>window.dispatchEvent(new Event('focus')));await flush();
+   expect(detail().textContent).toContain(recent.checkpoint);
+   await act(async()=>resolve({item:stale}));await flush();
+  }else{
+   current=stale;await click(check());
+  }
+  expect(check()).toBeTruthy();
+  expect(operation().textContent).toContain('任务暂时无法核对');
+  expect(detail().textContent).not.toContain(stale.checkpoint);
+  expect(readTaskControls(scope).get('task')).toMatchObject({action:'cancel',...submitted});
+  expect(posts).toHaveLength(1);
+  current=stopped;await click(check());
+  expect(queryByRole(document.body,'dialog',{name:'停止任务',exact:true})).toBeNull();
+  expect(detail().textContent).toContain('已停止');
+  expect(readTaskControls(scope).has('task')).toBe(false);
+  expect(posts).toHaveLength(1);
+ }finally{sessionStorage.removeItem('mist.xiaozhu.controls:'+scope);}
 });
 
 it('does not replace a committed task control receipt with an older focus read',async()=>{

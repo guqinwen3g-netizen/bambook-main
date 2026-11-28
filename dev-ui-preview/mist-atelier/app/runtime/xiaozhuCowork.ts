@@ -1,5 +1,5 @@
 import {withRequestDeadline} from './requestDeadline';
-import {answerFingerprint,answerRequestBody,saveTaskControls,type TaskControlIntent,type TaskControlRequest} from './xiaozhuControlRequests';
+import {answerFingerprint,answerRequestBody,isCurrentTaskUpdate,saveTaskControls,type TaskControlIntent,type TaskControlRequest} from './xiaozhuControlRequests';
 /**
  * 小竹的 cowork（2026-11-07 定案）：对话里的每一条请求就是一项交给小竹的平台任务，
  * 小竹经平台 AI 与 MCP 业务工具办理，进度、追问和待确认事项回到同一条对话里；对话由服务端任务记录承载，换设备也在。
@@ -177,11 +177,6 @@ function shareCoworkTaskRead(flights: Map<string, TaskReadFlight>, base: string,
       error => { if (release()) reject(error); },
     );
   });
-}
-
-function isCurrentTaskUpdate(previous: AgentTaskView, next: AgentTaskView) {
-  return !(previous.id !== next.id || previous.identityId !== next.identityId || previous.executor !== next.executor
-    || next.version < previous.version || next.updatedAt < previous.updatedAt);
 }
 
 function mergeTaskUpdate(previous: AgentTaskView, next: AgentTaskView): AgentTaskView {
