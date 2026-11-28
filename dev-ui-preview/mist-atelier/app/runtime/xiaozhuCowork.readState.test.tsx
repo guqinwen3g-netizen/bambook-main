@@ -289,6 +289,30 @@ it('rechecks a stale task directly and coalesces concurrent progress reads',asyn
  expect(api.mock.calls.map(([url])=>url)).toEqual(['/api/mist/workspaces/workspace/agent-tasks/task']);
 });
 
+it.each([{version:1},{updatedAt:'2026-11-17T04:00:30Z'}])('keeps progress stale when a retry returns an older task snapshot (%o)',async older=>{
+ const current={...task,state:'running',executionStage:'model',version:2,canControl:true,conversationId:'c_progress'};
+ const fresh={...current,state:'succeeded',version:3,updatedAt:'2026-11-17T04:02:00Z',result:'最新报告'};
+ let reads=0;
+ api.mockImplementation(async(url:string)=>{
+  if(url.endsWith('/agent-tasks/task')){
+   if(++reads===1)throw Object.assign(new Error('进度暂不可用'),{status:503});
+   return {item:reads===2?{...current,...older,executionStage:'tool'}:fresh};
+  }
+  if(url.endsWith('/agent-tasks'))return {items:[current],nextCursor:null};
+  return loaded(url);
+ });
+ host=document.createElement('div');document.body.append(host);root=createRoot(host);
+ await act(async()=>root!.render(<View conversationId="c_progress"/>));
+ expect(channel.staleProgressIds?.has('task')).toBe(true);
+ await act(async()=>channel.recheckProgress('task'));
+ expect(channel.staleProgressIds?.has('task')).toBe(true);
+ expect(channel.tasks[0]).toMatchObject({state:'running',executionStage:'model',version:2});
+ await act(async()=>channel.recheckProgress('task'));
+ expect(channel.staleProgressIds?.has('task')).toBeFalsy();
+ expect(channel.tasks[0]).toMatchObject(fresh);
+ expect(api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
+});
+
 it('automatically reads a completed original task while model execution is unavailable',async()=>{
  const running={...task,state:'running',executionStage:'model',version:2,canControl:true};
  api.mockImplementation(async(url:string)=>{
