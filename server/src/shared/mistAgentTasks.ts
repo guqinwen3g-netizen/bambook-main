@@ -4,12 +4,13 @@ export const AGENT_TASK_INTENT_KINDS = ['orders','invoices','customers','purchas
 export type AgentTaskIntentKind = typeof AGENT_TASK_INTENT_KINDS[number];
 /** User-selected intent, never a claim that the task has read the referenced data. */
 export type AgentTaskIntentRef = { kind: AgentTaskIntentKind; id: string };
+export const AGENT_TASK_INTENT_ID_LENGTH_LIMIT = 200;
 export function normalizeAgentTaskIntentRefs(value: unknown): AgentTaskIntentRef[] {
   if(value===undefined)return [];
   if(!Array.isArray(value)||value.length>12)throw new Error('最多引用12条业务记录');
   const seen=new Set<string>(),out:AgentTaskIntentRef[]=[];
   for(const item of value){
-    if(!item||typeof item!=='object'||Array.isArray(item)||Object.keys(item).some(k=>!['kind','id'].includes(k))||!AGENT_TASK_INTENT_KINDS.includes(item.kind)||typeof item.id!=='string'||!item.id.length||item.id.length>200||item.id.trim()!==item.id)throw new Error('任务引用格式无效');
+    if(!item||typeof item!=='object'||Array.isArray(item)||Object.keys(item).some(k=>!['kind','id'].includes(k))||!AGENT_TASK_INTENT_KINDS.includes(item.kind)||typeof item.id!=='string'||!item.id.length||item.id.length>AGENT_TASK_INTENT_ID_LENGTH_LIMIT||item.id.trim()!==item.id)throw new Error('任务引用格式无效');
     const ref={kind:item.kind as AgentTaskIntentKind,id:item.id},key=JSON.stringify([ref.kind,ref.id]);if(!seen.has(key)){seen.add(key);out.push(ref);}
   }
   return out;

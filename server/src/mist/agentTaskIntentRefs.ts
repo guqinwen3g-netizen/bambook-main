@@ -1,8 +1,8 @@
 import type { TokenPayload } from '../auth/service';
 import { hasScope } from '../auth/permissionService';
 import type { MistState } from '../shared/mistWorkspace';
-import { AGENT_TASK_INTENT_KINDS, normalizeAgentTaskIntentRefs, type AgentTaskIntentKind, type AgentTaskIntentRef } from '../shared/mistAgentTasks';
-import { AGENT_OBJECT_TYPES, matchesAgentObjectIdentifier } from './agentRead';
+import { AGENT_TASK_INTENT_ID_LENGTH_LIMIT, AGENT_TASK_INTENT_KINDS, normalizeAgentTaskIntentRefs, type AgentTaskIntentKind, type AgentTaskIntentRef } from '../shared/mistAgentTasks';
+import { AGENT_OBJECT_TYPES, QUERY_LIMIT_MAX, matchesAgentObjectIdentifier } from './agentRead';
 import { fail } from './errors';
 import type { PlatformTaskStep, PlatformTaskPlan } from './platformTaskPlan';
 
@@ -48,17 +48,28 @@ export function taskHistoryReadRefs(
   return [...reads.values()];
 }
 
+/** Bounded internal provenance for a query result. Null cannot be matched to explicit focus. */
+export function taskHistoryQueryRefs(value:unknown):AgentTaskIntentRef[]|null|undefined {
+  const result=value as {error?:boolean;results?:{type?:unknown;id?:unknown}[]}|undefined;
+  if(!result||result.error||!Array.isArray(result.results))return;
+  const refs=new Map<string,AgentTaskIntentRef>();
+  for(const hit of result.results){
+    const kind=AGENT_TASK_INTENT_KINDS.find(kind=>OBJECT_TYPE[kind]===hit?.type);
+    if(!kind||typeof hit.id!=='string')continue;
+    if(hit.id.length>AGENT_TASK_INTENT_ID_LENGTH_LIMIT)return null;
+    refs.set(kind+'\0'+hit.id,{kind,id:hit.id});
+    if(refs.size>QUERY_LIMIT_MAX)return null;
+  }
+  return [...refs.values()];
+}
+
 /** Query summaries can narrow historical context, but never count as full source reads. */
 export function taskHistoryQueriesInFocus(steps:PlatformTaskStep[],focus:AgentTaskIntentRef[]):boolean {
-  const selected=new Set(focus.map(ref=>OBJECT_TYPE[ref.kind]+'\0'+ref.id));
+  const selected=new Set(focus.map(ref=>ref.kind+'\0'+ref.id));
   return steps.every(step=>{
-    if(step.plan.name!=='bambook_query'||step.compacted)return true;
-    const result=step.result as {error?:boolean;results?:{type?:unknown;id?:unknown}[]}|undefined;
-    if(!result||result.error||!Array.isArray(result.results))return true;
-    return result.results.every(hit=>{
-      const kind=AGENT_TASK_INTENT_KINDS.find(kind=>OBJECT_TYPE[kind]===hit?.type);
-      return !kind||typeof hit.id!=='string'||selected.has(OBJECT_TYPE[kind]+'\0'+hit.id);
-    });
+    if(step.plan.name!=='bambook_query')return true;
+    const refs=step.compacted?step.compactedQueryRefs:taskHistoryQueryRefs(step.result);
+    return refs!==null&&(refs===undefined||refs.every(ref=>selected.has(ref.kind+'\0'+ref.id)));
   });
 }
 

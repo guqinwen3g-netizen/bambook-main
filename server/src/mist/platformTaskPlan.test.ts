@@ -122,6 +122,16 @@ it('bounds completed history without altering an unacknowledged write or losing 
  const plan={name:'bambook_execute',arguments:{command:{type:'email.draft.save',payload:{body:'a'.repeat(20_000)}}}},completed=Array.from({length:8},(_,i)=>({...newPlatformTaskStep(plan,i),result:{receipt:{requestId:'mcp-'+i,result:{id:'draft-'+i}},body:'b'.repeat(140_000)}})),pending=newPlatformTaskStep(plan,9),steps=compactPlatformTaskSteps([...completed,pending]);
  expect(JSON.stringify(steps).length).toBeLessThanOrEqual(600_000);expect(steps.at(-1)).toEqual(pending);expect(steps.map(s=>s.id)).toEqual([...completed,pending].map(s=>s.id));expect(steps.slice(0,-1).every(s=>s.result!==undefined)).toBe(true);expect(steps.some(s=>s.compacted)).toBe(true);
 });
+it.each([1,21])('keeps bounded query focus metadata out of projected model history (%i hits)',count=>{
+ const refs=Array.from({length:count},(_,i)=>({kind:'orders' as const,id:'historical-order-'+i}));
+ const query={...newPlatformTaskStep({name:'bambook_query',arguments:{type:'order'}},0),
+  result:{revision:7,results:refs.map(ref=>({type:'order',id:ref.id,summary:{name:'Historical order'}}))}};
+ const later=Array.from({length:4},(_,i)=>({...newPlatformTaskStep({name:'bambook_file_text',arguments:{fileId:'file'}},i+1),
+  result:{text:'x'.repeat(155_000)}}));
+ const [compacted,...tail]=compactPlatformTaskSteps([query,...later]);
+ expect(compacted).toMatchObject({compacted:true,compactedQueryRefs:count===1?refs:null});
+ expect(JSON.stringify(platformTaskHistory([compacted,...tail]))).not.toMatch(/compactedQueryRefs|historical-order-0/);
+});
 it('uses a dedicated platform task reasoning profile while retaining the existing override mechanism',()=>{
  expect(platformReasoning('agent-task',{})).toBe('high');expect(platformReasoning('agent-task',{BAMBOOK_PLATFORM_REASONING_AGENT_TASK:'medium'})).toBe('medium');
 });
