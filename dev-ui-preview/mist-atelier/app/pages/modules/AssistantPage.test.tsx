@@ -1353,6 +1353,51 @@ it('does not expose order records without the order read permission',async()=>{m
 it('starts only one model request when Send is clicked twice in the same turn',async()=>{let finish!:(result:any)=>void;mock.fetch.mockImplementation((url:string)=>url.endsWith('/status')?Promise.resolve(response({configured:true,models:['test-model']})):new Promise(resolve=>{finish=resolve;}));await mount();await question('One request');const send=button('发送')!;await act(async()=>{send.click();send.click();});expect(mock.fetch.mock.calls.filter(([url])=>!String(url).endsWith('/status'))).toHaveLength(1);await act(async()=>finish(response({text:'One answer',mode:'read_only',revision:1,sources:[]})));expect(host.textContent).toContain('One answer');});
 it('rejects model responses with mismatched source identities',async()=>{mock.fetch.mockImplementation(async(url:string)=>response(url.endsWith('/status')?{configured:true,models:['test-model']}:{text:'Untrusted source answer',mode:'read_only',revision:1,sources:[{id:'orders:order',entityId:'another-order',view:'orders/detail',label:'Wrong source'}]}));await mount();await click('引用业务记录');await click('加入问题');await question('Check source');await click('发送');expect(host.textContent).toContain('助手响应格式无效');expect(host.textContent).not.toContain('Untrusted source answer');});
 it('saves a reviewed model response only after the user submits the draft form',async()=>{mock.workspace.run.mockResolvedValue({result:{id:'draft'}});mock.fetch.mockImplementation(async(url:string)=>response(url.endsWith('/status')?{configured:true,models:['test-model']}:{text:'Reviewable model draft',mode:'read_only',revision:1,sources:[]}));await mount();await question('Draft a follow up');await click('发送');expect(mock.workspace.run).not.toHaveBeenCalled();await click('保存草稿');const title=document.querySelector('input[aria-label="标题"]') as HTMLInputElement;await act(async()=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(title,'审核后的跟进草稿');title.dispatchEvent(new Event('input',{bubbles:true}));});const save=[...document.querySelectorAll('button')].find(b=>b.textContent==='保存')!;await act(async()=>save.click());expect(mock.workspace.run).toHaveBeenCalledWith({type:'platform.assistant.saveDraft',payload:{title:'审核后的跟进草稿',content:'Reviewable model draft',orderId:''}});});
+it.each(['before save','while save waits'])('clears a report draft on confirmed source restriction (%s)',async stage=>{
+ const report={id:'source-draft-report',conversationId:'c_source_draft',identityId:'personal',executor:'platform',state:'succeeded',
+  name:'核对原订单',instructions:'核对订单',result:'原订单报告：模拟交期 12 月 10 日。',questions:[],waitingProposalIds:[],version:3,
+  intentRefs:[{kind:'orders',id:'order'}],createdAt:'2026-11-24T00:00:00Z',updatedAt:'2026-11-24T00:01:00Z'};
+ const waiting=Promise.withResolvers<{result:{id:string}}>();let restricted=false;
+ sessionStorage.setItem('mist.xiaozhu.conversation:session-a:workspace',report.conversationId);
+ mock.fetch.mockResolvedValue(response({configured:true}));
+ mock.workspace.run.mockResolvedValue({result:{id:'draft'}});
+ if(stage==='while save waits')mock.workspace.run.mockReturnValueOnce(waiting.promise);
+ mock.api.mockImplementation(async(url:string)=>{
+  if(url.includes('/agent-identities'))return {items:[{id:'personal',kind:'personal',state:'active'}]};
+  if(url.endsWith('/agent-task-capabilities'))return {platformAvailable:true};
+  if(url.includes('/personal-agent/task-access?'))return {restrictedIds:restricted?[report.id]:[]};
+  if(url.endsWith('/agent-tasks/'+report.id))return {item:report};
+  return {items:url.endsWith('/agent-tasks')?[report]:[],nextCursor:null};
+ });
+ const editTitle=async(value:string)=>{
+  const title=getByRole(document.body,'textbox',{name:'标题'}) as HTMLInputElement;
+  await act(async()=>{
+   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(title,value);
+   title.dispatchEvent(new Event('input',{bubbles:true}));
+  });
+ };
+ await mount();await click('保存草稿');await editTitle('曾可见的草稿');
+ const oldEditor=getByRole(document.body,'dialog',{name:'保存可审阅草稿'});
+ const oldSave=getByRole(oldEditor,'button',{name:'保存',exact:true});
+ if(stage==='while save waits')await act(async()=>oldSave.click());
+ restricted=true;
+ await act(async()=>window.dispatchEvent(new Event('focus')));
+ expect(oldEditor.isConnected).toBe(false);
+ expect(document.body.textContent).not.toContain(report.result);
+ expect(document.querySelector('textarea[aria-label="草稿内容"]')).toBeNull();
+ await act(async()=>oldSave.click());
+ expect(mock.workspace.run).toHaveBeenCalledTimes(stage==='while save waits'?1:0);
+ restricted=false;
+ await act(async()=>window.dispatchEvent(new Event('focus')));
+ await click('保存草稿');await editTitle('重新打开的草稿');
+ await act(async()=>waiting.resolve({result:{id:'old-draft'}}));
+ const newEditor=getByRole(document.body,'dialog',{name:'保存可审阅草稿'});
+ expect((getByRole(newEditor,'textbox',{name:'标题'}) as HTMLInputElement).value).toBe('重新打开的草稿');
+ await act(async()=>getByRole(newEditor,'button',{name:'保存',exact:true}).click());
+ expect(mock.workspace.run).toHaveBeenLastCalledWith({type:'platform.assistant.saveDraft',
+  payload:{title:'重新打开的草稿',content:report.result,orderId:''}});
+});
+
 it('cancels a pending model call while retaining the original question',async()=>{let signal:AbortSignal|undefined;mock.fetch.mockImplementation((url:string,options:any)=>url.endsWith('/status')?Promise.resolve(response({configured:true,models:['test-model']})):new Promise((_,reject)=>{signal=options.signal;signal!.addEventListener('abort',()=>reject(Object.assign(new Error('aborted'),{name:'AbortError'})));}));await mount();const field=await question('Keep after cancellation');await click('发送');await click('停止生成');expect(signal?.aborted).toBe(true);expect(field.value).toBe('Keep after cancellation');expect(mock.workspace.run).not.toHaveBeenCalled();});
 it('shows the shared platform model without offering personal connection on the business Q&A page',async()=>{mock.fetch.mockImplementation(async()=>response({configured:true,models:['平台 ChatGPT 订阅 · gpt-6-luna'],mode:'read_only',subscription:{provider:'chatgpt',connected:true}}));await mount();expect(host.textContent).toContain('平台模型已连接');expect(host.textContent).not.toContain('gpt-6-luna');expect(host.textContent).not.toContain('连接我的 ChatGPT 账号');expect(mock.fetch).toHaveBeenCalledTimes(1);});
 it('sends with Enter, keeps Shift+Enter for a new line, and fills a suggested prompt',async()=>{mock.fetch.mockImplementation(async(url:string)=>response(url.endsWith('/status')?{configured:true,models:['test-model']}:{text:'Enter answer',mode:'read_only',revision:1,sources:[]}));await mount();await click('哪些订单交期临近，需要优先跟进？');const field=host.querySelector('textarea') as HTMLTextAreaElement;expect(field.value).toBe('哪些订单交期临近，需要优先跟进？');await act(async()=>{field.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',shiftKey:true,bubbles:true}));});expect(mock.fetch.mock.calls.filter(([url])=>!String(url).endsWith('/status'))).toHaveLength(0);await act(async()=>{field.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));});expect(host.textContent).toContain('Enter answer');expect(mock.fetch.mock.calls.filter(([url])=>!String(url).endsWith('/status'))).toHaveLength(1);});
