@@ -286,6 +286,10 @@ export async function resolveTaskControl(db:any,token:unknown,now:number):Promis
   if(!identity.enabled||identity.ownerId!==c.ownerId||!identity.key||identity.key.revokedAt||identity.key.expiresAt<=now||!equal(identity.key.hash,c.authority.hash))fail('AGENT_TASK_CONTROL_INVALID','Agent连接已失效',401);
   const raw=serviceActorFromIdentity(identity,c.authority.hash);raw.permissionCeiling=[...c.ceiling];raw.agentTaskControlLease={workspaceId,taskId,hash:hash(token as string)};return raw;
 }
+export function platformClaimDeferred(task:TaskRecord,now:number){
+  return (task.platform?.nextRunAt??0)>now||(task.platform?.providerRetryAt??0)>now;
+}
+
 export async function claimTask(db: any, actor: AgentActor, workspaceId: string, taskId: string, input: Record<string, unknown>, make: MakeTaskCredential, now: number, pendingProposalIds: string[]) {
   if (Object.keys(input).some(k => !['requestId', 'workerId'].includes(k)) || !actor.agentServiceLease || actor.agentIdentity?.id === undefined) fail('FORBIDDEN', '请使用长期Agent连接领取任务', 403);
   const requestId = rid(input.requestId), workerId = plain(input.workerId, 80, '执行器编号'), { row, value: c } = await taskRecord(db, workspaceId, taskId);
@@ -300,7 +304,7 @@ export async function claimTask(db: any, actor: AgentActor, workspaceId: string,
   }
   if (c.state !== 'queued' && c.state !== 'running' && !(c.state==='waiting_time'&&c.resumeAt!==undefined&&c.resumeAt<=now)) fail('AGENT_TASK_NOT_READY', '任务当前不能领取', 409);
   if (c.expiresAt <= now || usedRuntime(c, now) >= RUNTIME_LIMIT || c.stepsUsed >= STEP_LIMIT) fail('AGENT_TASK_BUDGET', '任务已达到执行限额', 409);
-  if ((c.platform?.providerRetryAt ?? 0) > now) return {item:taskView(c,actor,now)};
+  if (platformClaimDeferred(c,now)) return {item:taskView(c,actor,now)};
   const n = next(c, now, 'claimed', requestId, [workerId]); n.runtimeUsedMs = usedRuntime(c, now); n.lease = undefined;
   if (pendingProposalIds.length) { n.state = 'waiting_human'; n.waitingProposalIds = pendingProposalIds; if(n.platform)n.platform={...n.platform,waitingForModelQuota:undefined}; await save(db, row, c, n); await event(db, n, actor, 'waiting_human', requestId, now); return { item: taskView(n, actor, now) }; }
   const runId = randomUUID(), nonce = randomUUID(), token = make(workspaceId, c.id, runId, nonce);

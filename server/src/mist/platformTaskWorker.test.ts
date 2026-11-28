@@ -13,6 +13,7 @@ import {namedDraftOrderLines,platformTaskClock}from'./platformTaskWorker';
 import type{MistRepository}from'./repository';
 import{createLlmCompleter,LlmProviderRetryError,type LlmCompletionInput}from'../ai/llmProviders';
 import{taskRecord}from'./agentTasks';
+import * as agentTasks from './agentTasks';
 import{MistPrivateFiles}from'./files';
 let directory:string;const workers:MistPlatformTaskWorker[]=[];
 beforeEach(async()=>{directory=await mkdtemp(path.join(tmpdir(),'platform-agent-'));vi.stubEnv('MIST_LOCAL_WORKSPACE','1');vi.stubEnv('NODE_ENV','test');});
@@ -1119,6 +1120,43 @@ it('retries the first full model timeout promptly and resumes the same task from
  expect(await f.current(task.id)).toMatchObject({id:task.id,state:'succeeded',result:'已核对原来信。'});
  expect(complete).toHaveBeenCalledTimes(3);
  expect(complete.mock.calls[2][0].messages[0].content).toContain('bambook_get');
+});
+it.each(['authorized','revoked'])('rechecks a delayed candidate at its current retry deadline (%s)',async authorization=>{
+ const ceiling={value:null as string[]|null};
+ const complete=vi.fn(async (_input:LlmCompletionInput)=>tool('bambook_task',{action:'finish',outcome:'succeeded',result:'已核对原订单。'}));
+ const f=await fixture(complete,{ceiling});
+ let clock=Date.now();vi.spyOn(Date,'now').mockImplementation(()=>clock);
+ f.worker.start(3_600_000);
+ const orderId=f.workspace.state.orders[0].id;
+ const task=(await f.human.post(f.base+'/personal-agent/tasks').send({requestId:randomUUID(),name:'核对原订单',
+  instructions:'只读核对已选订单。',intentRefs:[{kind:'orders',id:orderId}],
+ }).expect(201)).body.item;
+ const [scanned]=await f.repository.duePlatformTasks();
+ const make=f.local.agentDelegation.makeTaskCredential;
+ const first=await f.repository.claimPlatformTask(scanned,'first-worker',make);
+ expect(first).toBeTruthy();
+ const deadline=(await f.repository.releasePlatformTask(first!,'model_timeout'))!;
+ expect(deadline-clock).toBe(5000);
+ const digest=async()=>(await taskRecord(f.local.database,f.workspace.id,task.id)).value;
+ const pending=await digest();
+ const quota=vi.spyOn(agentTasks,'deferPlatformQuotaClaim');
+ const mint=vi.fn(make);
+ clock=deadline-1;
+ expect(await f.repository.duePlatformTasks()).toEqual([]);
+ await expect(f.repository.claimPlatformTask(scanned,'delayed-worker',mint)).resolves.toBeNull();
+ expect(mint).not.toHaveBeenCalled();
+ expect(quota).not.toHaveBeenCalled();
+ expect(await digest()).toEqual(pending);
+ if(authorization==='revoked')ceiling.value=['ai:chat'];
+ clock=deadline;
+ await f.drain();
+ if(authorization==='revoked'){
+  expect(complete).not.toHaveBeenCalled();
+  expect(await f.current(task.id)).toMatchObject({state:'access_changed',result:''});
+ }else{
+  expect(complete).toHaveBeenCalledOnce();
+  expect(await f.current(task.id)).toMatchObject({id:task.id,state:'succeeded',result:'已核对原订单。'});
+ }
 });
 function captureRetryTimers(delays:number[]){
  const pending=new Map<ReturnType<typeof setTimeout>,{deadline:number;fire:()=>void}>();
