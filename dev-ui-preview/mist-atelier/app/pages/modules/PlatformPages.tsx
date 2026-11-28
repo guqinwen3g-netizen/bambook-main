@@ -22,7 +22,7 @@ export { InvoicePage } from './InvoicePage';
 import { useRouteDraft, useRouteScope } from './useRouteDraft';
 import { taskAnswerDraftKey, taskAttachmentRefPayload, useAssistantConversation, type AssistantAttachmentRef } from '../../runtime/assistantConversation';
 import { useReadOnlyAssistantHistory } from '../../runtime/readonlyAssistantHistory';
-import { submissionDraftKey, submissionFingerprint } from '../../runtime/xiaozhuSubmissions';
+import { matchesRecoveredDraft, submissionDraftKey, submissionFingerprint } from '../../runtime/xiaozhuSubmissions';
 import { useTaskAttachmentDownloads } from '../../runtime/taskAttachmentDownloads';
 import { ArrowRight, ArrowUp, Calculator, Download, FileText, PanelLeftClose, PanelLeftOpen, SquarePen, ChevronDown, PenLine, Trash2, RefreshCw, Sparkles, Square, X, Package, Receipt, ShieldCheck, Users, Database, Building2, Zap } from 'lucide-react';
 import { ActionMenu, AIBadge, AssistantEyes, Banner, Button, Card, CardHeader, DataTable, Dialog, Drawer, EmptyState, FilePreview, Icon, IconButton, Field, FormGrid, KeyValue, Meter, MistPage, Mono, PageHeader, Pill, Select, StatCard, StatGrid, SummaryBar, Tabs, TextArea, TextInput, Toolbar, UploadZone, useToast, type Column } from '../../../../../components/mist';
@@ -364,13 +364,12 @@ export function AssistantPage(){
         const intentRefs=selectedTaskIntentRefs(selected);
         const draftKey=submissionDraftKey(taskText,intentRefs);
         const candidates=unhandled.filter(entry=>entry.draftKey===draftKey);
-        const hasFiles=files.length||attachmentRefs.length;
-        const fingerprint=candidates.some(entry=>!entry.recoveredFromStorage||hasFiles)
+        const fingerprint=candidates.length
           ? await submissionFingerprint(conversationId,taskText,intentRefs,attachmentRefs.map(taskAttachmentRefPayload),files)
           : undefined;
         if(cancelled)return;
         for(const entry of unhandled)handledRecoveries.current.add(entry.requestId);
-        const matched=candidates.find(entry=>(entry.recoveredFromStorage&&!hasFiles)||entry.fingerprint===fingerprint);
+        const matched=fingerprint===undefined?undefined:candidates.find(entry=>matchesRecoveredDraft(entry,fingerprint,files.length>0));
         if(!matched)return;
         clearDraft(conversationId,conversationId);
         if(matched.conversationId&&matched.conversationId!==conversationId)openConversation(matched.conversationId);

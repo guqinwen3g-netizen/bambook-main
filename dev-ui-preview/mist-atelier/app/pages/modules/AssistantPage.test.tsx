@@ -1,4 +1,5 @@
 import { AssistantConversationProvider } from '../../runtime/assistantConversation';
+import {formatTaskQuestion,selectedTaskIntentRefs} from '../../runtime/xiaozhuCowork';
 // @vitest-environment jsdom
 import React, {act} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
@@ -530,7 +531,8 @@ it.each([
   const requestId='00000000-0000-4000-8000-000000000051';
   sessionStorage.setItem('mist.xiaozhu.conversation:session-a:workspace',conversationId);
   sessionStorage.setItem('mist.assistant.conversation:session-a:workspace',JSON.stringify({question,selected:[],messages:[]}));
-  sessionStorage.setItem('mist.xiaozhu.submissions:session-a:workspace',JSON.stringify([['fingerprint',{
+  const fingerprint=JSON.stringify([conversationId,task.instructions,[],[],[['uploaded.pdf','application/pdf',42,'1'.repeat(64)]]]);
+  sessionStorage.setItem('mist.xiaozhu.submissions:session-a:workspace',JSON.stringify([[fingerprint,{
     requestId,instructions:task.instructions,locale:'zh-CN',draftKey:JSON.stringify([task.instructions,[]]),
     conversationId,sourceConversationId:conversationId,hasAttachments:true,
   }]]));
@@ -557,6 +559,52 @@ it.each([
   }
   expect(host.querySelector('textarea')?.value).toBe(after);
   expect(mock.api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
+});
+
+it.each([
+ {uploaded:false,removeOriginal:true},{uploaded:true,removeOriginal:true},
+ {uploaded:false,removeOriginal:false},{uploaded:true,removeOriginal:false},
+])('checks the historical ref list before clearing a recovered draft ($uploaded, $removeOriginal)',async({uploaded,removeOriginal})=>{
+ const conversationId='c_recovered_reference',scope='session-a:workspace';
+ const requestId='00000000-0000-4000-8000-000000000051';
+ const taskId='00000000-0000-4000-8000-000000000081',fileId='00000000-0000-4000-8000-000000000082';
+ const refs=[{taskId,fileId,preserveScope:true}];
+ const fileIdentity=uploaded?[['uploaded.pdf','application/pdf',42,'1'.repeat(64)]]:[];
+ const question='续核原 PDF。';
+ const selected=[{id:'orders:order',label:'SO-SELECTED · Fixture'}];
+ const instructions=formatTaskQuestion(question,selected),intentRefs=selectedTaskIntentRefs(selected);
+ const fingerprint=JSON.stringify([conversationId,instructions,intentRefs,refs,fileIdentity]);
+ const original={id:taskId,identityId:'personal',executor:'platform',conversationId,state:'succeeded',result:'原资料报告',
+  name:'原资料',instructions:'首次核对',version:2,questions:[],waitingProposalIds:[],canControl:false,
+  createdAt:'2026-11-24T00:00:00Z',updatedAt:'2026-11-24T00:01:00Z',attachments:[{id:fileId,name:'original.pdf',size:42}]};
+ const recovered={...original,id:'recovered-follow-up',result:'旧追问原报告',name:'原附件追问',instructions,updatedAt:'2026-11-24T00:02:00Z'};
+ sessionStorage.setItem('mist.xiaozhu.conversation:'+scope,conversationId);
+ sessionStorage.setItem('mist.assistant.conversation:'+scope,JSON.stringify({question,selected,messages:[],attachmentRefs:refs}));
+ sessionStorage.setItem('mist.xiaozhu.submissions:'+scope,JSON.stringify([[fingerprint,{
+  requestId,instructions,locale:'zh-CN',draftKey:JSON.stringify([instructions,intentRefs]),
+  conversationId,sourceConversationId:conversationId,hasAttachments:true,
+ }]]));
+ const receipt=Promise.withResolvers<{item:typeof recovered}>();
+ mock.fetch.mockResolvedValue(response({configured:true}));
+ mock.api.mockImplementation(async(url:string)=>{
+  if(url.includes('/agent-identities'))return {items:[{id:'personal',kind:'personal',state:'active'}]};
+  if(url.endsWith('/agent-task-capabilities'))return {platformAvailable:true};
+  if(url.endsWith('/receipt/'+requestId))return receipt.promise;
+  if(url.endsWith('/agent-tasks/'+taskId))return {item:original};
+  return {items:url.endsWith('/agent-tasks')?[original]:[],nextCursor:null,restrictedIds:[]};
+ });
+ await mount();
+ expect(button('移除附件 original.pdf')).toBeTruthy();
+ expect(host.querySelector('textarea')?.value).toBe(question);
+ if(removeOriginal)await click('移除附件 original.pdf');
+ await act(async()=>receipt.resolve({item:recovered}));
+ expect(host.textContent).toContain('旧追问原报告');
+ expect(host.querySelector('textarea')?.value).toBe(removeOriginal?question:'');
+ expect(!!button('移除 '+selected[0].label)).toBe(removeOriginal);
+ expect(button('移除附件 original.pdf')).toBeUndefined();
+ expect(sessionStorage.getItem('mist.xiaozhu.submissions:'+scope)).toBeNull();
+ expect(mock.api.mock.calls.filter(([url])=>url.endsWith('/receipt/'+requestId))).toHaveLength(1);
+ expect(mock.api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
 });
 
 it('recovers an available receipt while another receipt in the same conversation stalls', async()=>{
