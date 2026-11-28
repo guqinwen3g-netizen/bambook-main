@@ -597,6 +597,63 @@ it.each([
  else expect(facts.task.instructions).toContain(reportMarker);
 });
 
+it.each(['partial overlap','all selected','ambiguous revision'])('checks the observed order set of one legacy compacted query (%s)',async scenario=>{
+ const conversationId='c_legacy_multi_query_focus',marker='LEGACY-MULTI-ORDER-REPORT';
+ const queryCode='SIM-LEGACY-MULTI';
+ const finish=tool('bambook_task',{action:'finish',outcome:'succeeded',result:'已核对本轮订单。'});
+ const complete=vi.fn(async(_input:LlmCompletionInput)=>finish)
+  .mockResolvedValueOnce(tool('bambook_query',{type:'order',q:queryCode}))
+  .mockResolvedValueOnce(tool('bambook_task',{action:'finish',outcome:'succeeded',result:marker}));
+ const f=await fixture(complete,{mode:'read'});
+ const [baseOne,baseTwo,...remaining]=f.workspace.state.orders;
+ const incidental={...baseOne,id:randomUUID(),code:'SIM-INCIDENTAL'};
+ const one={season:'',...baseOne,code:queryCode+'-01'};one.season=incidental.id;
+ const two={...baseTwo,code:queryCode+'-02'};
+ await f.local.database.$transaction(async db=>{
+  const workspace=await db.mistWorkspace.findUnique({where:{id:f.workspace.id}});
+  await db.mistWorkspace.update({where:{id:f.workspace.id},data:{state:{...workspace.state,orders:[one,two,incidental,...remaining]}}});
+ });
+ f.worker.start(3_600_000);
+ const endpoint=f.base+'/personal-agent/tasks',fileMarker='LEGACY-MULTI-SOURCE-PDF';
+ const original=(await f.human.post(endpoint).field('task',JSON.stringify({requestId:randomUUID(),name:'原查询报告',
+  instructions:'核对 PDF 并搜索原订单。',conversationId,historyTaskIds:[],
+ })).attach('attachments',pdf(fileMarker),'original.pdf').expect(201)).body.item;
+ await f.drain();
+ expect(await f.current(original.id)).toMatchObject({state:'succeeded',result:marker});
+ const {row,value:stored}=await taskRecord(f.local.database,f.workspace.id,original.id);
+ expect(stored.platform?.steps.find(step=>step.plan.name==='bambook_query')?.result)
+  .toMatchObject({revision:0,results:[{id:one.id,type:'order'},{id:two.id,type:'order'}]});
+ expect(stored.sources.filter(ref=>ref.path==='orders'&&ref.observedRevision!==undefined).map(ref=>ref.id)).toEqual([one.id,two.id]);
+ expect(stored.sources.find(ref=>ref.id===incidental.id)?.observedRevision).toBeUndefined();
+ expect(stored.sources.some(ref=>ref.path==='orders'&&ref.id===incidental.id)).toBe(true);
+ const fileId=original.attachments[0].id;
+ const textWindows=Array.from({length:31},(_,i)=>({...newPlatformTaskStep({name:'bambook_file_text',arguments:{fileId}},i),
+  result:{file:{id:fileId,name:'original.pdf'},text:'x'.repeat(20_000)},
+ }));
+ const steps=compactPlatformTaskSteps([...stored.platform!.steps,...textWindows]);
+ const query=steps.find(step=>step.plan.name==='bambook_query')!;
+ expect(query).toMatchObject({compacted:true,result:{revision:0}});
+ delete query.compactedQueryRefs;
+ const sources=scenario==='ambiguous revision'?stored.sources.map(ref=>ref.id===two.id?{...ref,observedRevision:1}:ref):stored.sources;
+ await f.local.database.$transaction(db=>db.mistCommandReceipt.updateMany({where:{id:row.id},data:{result:{...row.result,
+  __agentTask:{...stored,sources,platform:{...stored.platform,steps}},
+ }}}));
+ const selected=scenario==='all selected'?[one,two]:[one];
+ const child=(await f.human.post(endpoint).send({requestId:randomUUID(),name:'复核本轮订单',
+  instructions:'根据原 PDF 核对所选订单。',conversationId,historyTaskIds:[original.id],attachmentRefs:[{taskId:original.id,fileId}],
+  intentRefs:selected.map(order=>({kind:'orders',id:order.id})),
+ }).expect(201)).body.item;
+ expect(child.attachments).toEqual(original.attachments);
+ await f.drain();
+ expect(await f.current(child.id)).toMatchObject({state:'succeeded',result:'已核对本轮订单。'});
+ expect(complete).toHaveBeenCalledTimes(3);
+ const input=String(complete.mock.calls.at(-1)![0].messages[0].content),facts=JSON.parse(input.slice(input.indexOf('{"task":')));
+ expect(input).toContain(fileMarker);
+ expect(facts.history.recent.filter((step:any)=>step.name==='bambook_get').map((step:any)=>step.result.object.id)).toEqual(selected.map(order=>order.id));
+ if(scenario==='partial overlap')expect(facts.task.instructions).not.toContain(marker);
+ else expect(facts.task.instructions).toContain(marker);
+});
+
 it('strips legacy automatic history and keeps an identical request replay bound to its original receipt', async () => {
  const stale='LEGACY-CACHED-REPORT-DO-NOT-SEND';
  const current='本次只核对公开状态。';
