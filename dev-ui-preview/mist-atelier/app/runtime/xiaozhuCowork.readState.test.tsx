@@ -622,6 +622,47 @@ it('checks an unconfirmed stop by reading the same task without sending another 
  expect(api.mock.calls.filter(([url])=>url.endsWith('/agent-tasks'))).toHaveLength(1);
 });
 
+it.each(['older version','older update time'])('keeps an unconfirmed stop on an ended snapshot with an %s',async age=>{
+ const storage='stop-stale-'+age;
+ const waiting={...task,state:'waiting_time',version:3,canControl:true};
+ const old={...waiting,state:'expired',canControl:false,
+  version:age==='older version'?waiting.version-1:waiting.version,
+  updatedAt:age==='older update time'?waiting.createdAt:waiting.updatedAt};
+ const stopped={...waiting,state:'cancelled',version:waiting.version+1,canControl:false,updatedAt:'2026-11-17T04:02:00Z'};
+ let stage:'initial'|'interrupted'|'old'|'current'='initial';
+ const writes:string[]=[];
+ api.mockImplementation(async(url:string,init?:RequestInit)=>{
+  if(url.endsWith('/task/cancel')){
+   writes.push(String(init?.body));stage='interrupted';
+   throw Object.assign(new Error('停止回执未送达'),{status:0});
+  }
+  if(url.endsWith('/task')){
+   if(stage==='interrupted')throw Object.assign(new Error('任务读取暂不可用'),{status:503});
+   return {item:stage==='old'?old:stage==='current'?stopped:waiting};
+  }
+  return url.endsWith('/agent-tasks')?{items:[waiting],nextCursor:null}:loaded(url);
+ });
+ const controls=readTaskControls(storage);
+ function Scenario(){channel=useXiaozhuCowork('workspace','account:workspace',true,undefined,undefined,controls,storage);return <div/>;}
+ host=document.createElement('div');document.body.append(host);root=createRoot(host);
+ try{
+  await act(async()=>root!.render(<Scenario/>));
+  await act(async()=>channel.cancel(channel.tasks[0]));
+  expect(writes).toHaveLength(1);
+  const original={action:'cancel',...JSON.parse(writes[0])};
+  stage='old';await act(async()=>channel.checkStop(channel.tasks[0]));
+  expect(channel.tasks[0]).toEqual(waiting);
+  expect(channel.controls.task?.canCheckStop).toBe(true);
+  expect(readTaskControls(storage).get('task')).toMatchObject(original);
+  expect(writes).toHaveLength(1);
+  stage='current';await act(async()=>channel.checkStop(channel.tasks[0]));
+  expect(channel.tasks[0]).toEqual(stopped);
+  expect(channel.controls.task?.canCheckStop).toBeFalsy();
+  expect(readTaskControls(storage).has('task')).toBe(false);
+  expect(writes).toHaveLength(1);
+ }finally{sessionStorage.removeItem('mist.xiaozhu.controls:'+storage);}
+});
+
 it.each(['succeeded','cancelled','denied'])('checks a saved resume after reload while new tasks are unavailable (%s)',async outcome=>{
  const storage='resume-reload-'+outcome;
  const requestId='fc83baf7-a25b-44fa-92bb-640109e06223';
