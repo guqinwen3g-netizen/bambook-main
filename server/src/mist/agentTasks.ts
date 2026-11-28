@@ -397,6 +397,7 @@ export async function releasePlatformTask(db:any,actor:AgentActor,lease:AgentTas
   if(visibleIssue)n.checkpoint=AGENT_TASK_ISSUE_LABEL[visibleIssue]+(paused?'，任务已暂停；恢复后可从原步骤继续。':'，稍后核对原步骤重试。');
   if(issue)n.platform.checkpointBeforeIssue=c.platform.checkpointBeforeIssue??c.checkpoint;
   await save(db,row,c,n);await event(db,n,actor,action,requestId,now);
+  if(issue&&!paused&&retryAt<c.expiresAt)return retryAt;
 }
 /** Deferring metadata never authorizes execution. A spent grant cannot regain its budget. */
 export async function deferPlatformJob(db:any,job:PlatformTaskJob,now:number){
