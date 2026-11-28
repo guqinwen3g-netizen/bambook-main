@@ -304,6 +304,12 @@ function attachmentLinks(files: readonly TaskAttachment[],reads:readonly AgentTa
     linkSectionLines(lines,index,range);
     paragraph.children=joinSectionLines(lines,separators);
   };
+  const isPageResult = (node:Root['children'][number]):node is Paragraph => {
+    if(node?.type!=='paragraph'||mentionsAnotherSource(node))return false;
+    const text=splitSectionLines(node.children).lines[0].map(inlineTextStart).join('');
+    const page=PDF_PAGE_REFERENCE.exec(text);
+    return !!page&&/^[ \t]*[：:]/.test(text.slice(page[0].length));
+  };
   const attachmentHeadingIndex = (line: ReportInline[]) => {
     const headingParts=line.map(singleLabel);
     if(headingParts.some(part=>!part))return;
@@ -341,17 +347,26 @@ function attachmentLinks(files: readonly TaskAttachment[],reads:readonly AgentTa
         const index = lead?.index ?? attachmentHeadingIndex(heading.children)
           ?? byName.get(singleLabel(heading).trim().replace(/[：:]$/,'').trim());
         if (index === undefined) continue;
-        let details = tree.children[position];
-        if(heading.type==='heading'&&details.type==='paragraph'&&!mentionsAnotherSource(details)
-          &&(/^application\/pdf\b/i.test(files[index].mimeType)||/\.pdf$/i.test(files[index].name))){
+        const pdfHeading=heading.type==='heading'&&(/^application\/pdf\b/i.test(files[index].mimeType)||/\.pdf$/i.test(files[index].name));
+        let detailPosition=position,details=tree.children[detailPosition];
+        if(pdfHeading&&details.type==='paragraph'&&!mentionsAnotherSource(details)){
           const intro=details.children.map(inlineTextStart).join('');
           if(/(?:无|没有)[^。；\n]{0,24}可提取(?:的)?文字|\bno extractable text\b/i.test(intro)
             &&/图像|目视|扫描|\b(?:image|visual)/i.test(intro)
             &&!splitSectionLines(details.children).lines.some(line=>PDF_PAGE_REFERENCE.test(line.map(inlineTextStart).join('').trimStart())))
-            details=tree.children[position+1];
+            details=tree.children[++detailPosition];
         }
         if(!details)continue;
-        if (details.type === 'paragraph') linkSectionReference(details,index,lead?.range);
+        if (details.type === 'paragraph') {
+          const separatePages=pdfHeading&&isPageResult(details);
+          linkSectionReference(details,index,lead?.range);
+          if(separatePages){
+            for(const sibling of tree.children.slice(detailPosition+1)){
+              if(!isPageResult(sibling))break;
+              linkSectionReference(sibling,index,lead?.range);
+            }
+          }
+        }
         if (details.type === 'list') {
           for (const item of details.children) {
             const paragraph = item.children[0];

@@ -139,6 +139,22 @@ it.each(['两页均无 PDF 可提取文字','这两页没有可提取的文字�
  }finally{await act(async()=>root.unmount());host.remove();}
 });
 
+it('keeps separate page paragraphs under the same PDF heading until the first unrelated block',async()=>{
+ const host=document.createElement('div'),root=createRoot(host),preview=vi.fn();document.body.append(host);
+ (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
+ const file={id:'scan',name:'scan.pdf',mimeType:'application/pdf',size:100};
+ const reads=[{at:'',kind:'read' as const,label:'PDF',taskAttachmentId:file.id,taskAttachmentObservedPages:[3,5]}];
+ const text=['### scan.pdf','第 3 页：编号 SCAN-QC-7158。','第 4 页：未读取。','**第 5 页**：编号 SCAN-QC-9251。',
+  '另有其他单据待核对。','第 5 页：来源不明。'].join('\n\n');
+ try{
+  await act(async()=>root.render(<XiaozhuMarkdown text={text} index={[]} onOpen={vi.fn()} attachments={[file]} attachmentReads={reads} onOpenAttachment={preview}/>));
+  const buttons=[...host.querySelectorAll<HTMLButtonElement>('button[title]')];
+  expect(buttons.map(button=>button.title)).toEqual(['第 3 页','第 5 页']);
+  await act(async()=>buttons.forEach(button=>button.click()));
+  expect(preview.mock.calls).toEqual([[file,3],[file,5]]);
+ }finally{await act(async()=>root.unmount());host.remove();}
+});
+
 it('follows inline PDF references across emphasis and code while keeping ranges, other lines, and ambiguous files unbound',async()=>{
  const host=document.createElement('div'),root=createRoot(host),preview=vi.fn();document.body.append(host);
  (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
