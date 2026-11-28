@@ -35,7 +35,7 @@ const REVIEW_COMMAND_BY_KIND = {
 const REVIEW_KIND_BY_COMMAND = new Map<string,MistReviewTask['kind']>(Object.entries(REVIEW_COMMAND_BY_KIND).map(([kind,type])=>[type,kind as MistReviewTask['kind']]));
 import { hasScope } from '../auth/permissionService';
 import {readFileTextWindow,type FileTextWindowCache} from './agentFileWindow';
-import {renderPdfPageImage} from './agentFileText';
+import {renderPdfPageImages} from './agentFileText';
 import {readVisibleWorkbookSheetNames} from './agentOfficeText';
 import { isMember, isOwner, memberIds, members, MEMBER_PERSONAL_COMMANDS, projectState, projectShipmentReleaseGates, canReadTarget, canHandleTask, isTaxBaseCommand, maskTaxBaseText, type MistWorkspaceAccess, type MistMemberLog } from './access';
 import { prepareFilePrivacy, restrictedSensitiveFiles, restrictedUploadContent, type FilePrivacyContext } from './filePrivacy';
@@ -2384,17 +2384,18 @@ export class MistRepository {
       const index=files.findIndex(file=>file.id===scan.fileId&&file.sha256===scan.sha256);
       if(index<0)continue;
       const file=files[index],bytes=await this.files.read(workspaceId,file),label=labels[index];
-      for(const page of new Set(scan.pages)){
-        const cacheId=file.id+':pdf:'+page,cached=rendered.get(cacheId);
-        let url=cached?.sha256===scan.sha256?cached.url:undefined;
-        if(!url){
-          const image=await renderPdfPageImage(bytes,page);
-          if(!image)continue;
-          const jpeg=await sharp(image,{limitInputPixels:2_560_000}).jpeg({quality:82}).toBuffer().catch(()=>undefined);
-          if(!jpeg)continue;
-          url='data:image/jpeg;base64,'+jpeg.toString('base64');
-        }
-        scanned.push({file,label,page,cacheId,url});
+      const pages=[...new Set(scan.pages)], urls=new Map<number,string>();
+      for(const page of pages){
+        const cached=rendered.get(file.id+':pdf:'+page);
+        if(cached?.sha256===scan.sha256)urls.set(page,cached.url);
+      }
+      for await(const [page,image] of renderPdfPageImages(bytes,pages.filter(page=>!urls.has(page)))){
+        const jpeg=await sharp(image,{limitInputPixels:2_560_000}).jpeg({quality:82}).toBuffer().catch(()=>undefined);
+        if(jpeg)urls.set(page,'data:image/jpeg;base64,'+jpeg.toString('base64'));
+      }
+      for(const page of pages){
+        const url=urls.get(page);
+        if(url)scanned.push({file,label,page,cacheId:file.id+':pdf:'+page,url});
       }
     }
     if(!scanned.length)return prepared;

@@ -1,6 +1,7 @@
 import sharp from 'sharp';
 import JSZip from 'jszip';
 import * as XLSX from 'xlsx';
+import {PDFParse} from 'pdf-parse';
 import{afterEach,beforeEach,expect,it,vi}from'vitest';
 import request from'supertest';
 import{mkdtemp,rm,writeFile}from'node:fs/promises';
@@ -1592,6 +1593,8 @@ it.each([
 
 it('sends selected scanned pages without the intervening pages or other attachments',async()=>{
  const complete=vi.fn(async (_input:LlmCompletionInput)=>tool('bambook_task',{action:'finish',outcome:'succeeded',result:'已核对指定两页。'}));
+ const pageInfo=vi.spyOn(PDFParse.prototype,'getInfo');
+ const render=vi.spyOn(PDFParse.prototype,'getScreenshot');
  const f=await fixture(complete);f.worker.start(3_600_000);
  const task=(await f.human.post(f.base+'/personal-agent/tasks')
   .field('task',JSON.stringify({requestId:randomUUID(),name:'核对两个扫描页',
@@ -1603,6 +1606,9 @@ it('sends selected scanned pages without the intervening pages or other attachme
  const input=complete.mock.calls[0][0],text=input.messages[0].content;
  const facts=JSON.parse(text.slice(text.indexOf('{"task":')));
  expect(input.images?.map(image=>image.name)).toEqual(['scan.pdf 第 3 页','scan.pdf 第 5 页']);
+ expect(pageInfo.mock.calls.map(([options])=>options?.partial)).toEqual([[3,5]]);
+ expect(render.mock.calls.map(([options])=>options?.partial)).toEqual([[3],[5]]);
+ expect(render.mock.instances.every(parser=>parser===pageInfo.mock.instances[0])).toBe(true);
  expect(facts.pdfPageImages).toEqual([{file:'scan.pdf',page:3},{file:'scan.pdf',page:5}]);
  expect(facts.history.recent.filter((step:{name:string})=>step.name==='bambook_file_text')
   .map((step:{result:{range:{pageFrom:number;pageTo:number}}})=>[step.result.range.pageFrom,step.result.range.pageTo])).toEqual([[3,3],[5,5]]);

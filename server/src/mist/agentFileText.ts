@@ -21,20 +21,29 @@ type SheetTextSpan = {name:string;start:number;end:number};
 
 export type FileTextResult = { kind: 'text' | 'pdf' | 'docx' | 'xlsx' | 'pptx' | 'unsupported' | 'unreadable'; text: string; truncated: boolean; pages?: number; window?: {start:number;end:number}; pagesWithoutText?:number[]; pageTextSpans?:PdfPageTextSpan[]; sheetTextSpans?:SheetTextSpan[]; sheetRowSpans?:SheetRowSpan[]; attributedValues?:true; sheets?: string[]; reason?: string };
 
-export async function renderPdfPageImage(bytes:Buffer,page:number):Promise<Buffer|undefined>{
-  if(bytes.length>SOURCE_BYTES_MAX||bytes.subarray(0,5).toString('latin1')!=='%PDF-'
-    ||!Number.isSafeInteger(page)||page<1)return undefined;
+/** Reuse the opened document while yielding one page image at a time. */
+export async function* renderPdfPageImages(bytes:Buffer,pages:readonly number[]):AsyncGenerator<[number,Buffer]>{
+  if(bytes.length>SOURCE_BYTES_MAX||bytes.subarray(0,5).toString('latin1')!=='%PDF-')return;
+  const selected=[...new Set(pages.filter(page=>Number.isSafeInteger(page)&&page>0))];
+  if(!selected.length)return;
   let parser:PDFParse|undefined;
   try{
     parser=new PDFParse({data:new Uint8Array(bytes),isEvalSupported:false,maxImageSize:20_000_000});
-    const info=await parser.getInfo({partial:[page],parsePageInfo:true});
-    const size=info.pages.find(item=>item.pageNumber===page);
-    if(!size||![size.width,size.height].every(value=>Number.isFinite(value)&&value>0))return undefined;
-    const scale=Math.min(1600/size.width,1600/size.height);
-    const rendered=await parser.getScreenshot({partial:[page],scale,imageDataUrl:false,imageBuffer:true});
-    const image=rendered.pages.find(item=>item.pageNumber===page)?.data;
-    return image?.length?Buffer.from(image):undefined;
-  }catch{return undefined;}
+    const info=await parser.getInfo({partial:selected,parsePageInfo:true}).catch(()=>undefined);
+    if(!info&&selected.length===1)return;
+    for(const page of selected){
+      try{
+        // Some malformed pages can fail metadata lookup without affecting their neighbors.
+        const dimensions=info??await parser.getInfo({partial:[page],parsePageInfo:true});
+        const size=dimensions.pages.find(item=>item.pageNumber===page);
+        if(!size||![size.width,size.height].every(value=>Number.isFinite(value)&&value>0))continue;
+        const scale=Math.min(1600/size.width,1600/size.height);
+        const rendered=await parser.getScreenshot({partial:[page],scale,imageDataUrl:false,imageBuffer:true});
+        const image=rendered.pages.find(item=>item.pageNumber===page)?.data;
+        if(image?.length)yield [page,Buffer.from(image)];
+      }catch{/* This page is unreadable. Continue with other selected pages. */}
+    }
+  }catch{/* Document could not be opened. */}
   finally{try{await parser?.destroy();}catch{/* parser already released */}}
 }
 
