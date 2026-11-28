@@ -185,8 +185,8 @@ function mergeTaskUpdate(previous: AgentTaskView, next: AgentTaskView): AgentTas
   return previous.conversationId && !next.conversationId ? { ...next, conversationId: previous.conversationId } : next;
 }
 
-export type TaskControlState = { busy: boolean; error?: string; canCheckStop?: boolean; answerQuestionToCheck?: string; attachmentAnswerRecovered?:boolean; attachmentReceiptPending?:true; attachmentReceiptChecking?:true; attachmentReceiptRequestId?:string };
-const CONTROL_FAILURE={answer:'回答未确认，可重试',cancel:'停止结果未确认，可重试',resume:'继续结果未确认，可重试'};
+export type TaskControlState = { busy: boolean; error?: string; canCheckStop?: boolean; canCheckResume?:boolean; resumeCheckedRequestId?:string; answerQuestionToCheck?: string; attachmentAnswerRecovered?:boolean; attachmentReceiptPending?:true; attachmentReceiptChecking?:true; attachmentReceiptRequestId?:string };
+const CONTROL_FAILURE={answer:'回答未确认，可重试',cancel:'停止结果未确认，可重试',resume:'继续结果待核对'};
 
 export function useXiaozhuCowork(workspaceId: string | undefined, scope: string, enabled: boolean, visibleConversationId?: string, originTaskId?: string, savedControls?:Map<string,TaskControlRequest>, controlStorageScope?:string) {
   const base = workspaceId ? '/api/mist/workspaces/' + encodeURIComponent(workspaceId) : '';
@@ -1036,7 +1036,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
     if(!loading&&!checkingAvailability&&navigator.onLine&&retry?.resume&&retry.cursor===more)void loadMore();
   },[checkingAvailability,loadMore,loading,more]);
   const controlTask = async (task:AgentTaskView, intent:TaskControlIntent|TaskControlRequest) => {
-    if (!base || !enabled || controlRequests.current.has(task.id)) return;
+    if (!base || !enabled || live.current!==scope || controlRequests.current.has(task.id)) return;
     const {action}=intent;
     if(action==='pause')return;
     const checkOnly='requestId' in intent;
@@ -1049,6 +1049,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
 
     let submitted:TaskControlRequest|undefined=checkOnly?intent:undefined;
     let error = '';
+    let resumeCheckedRequestId:string|undefined;
     const accept = (item:AgentTaskView) => {
       if (!isCurrent()) return;
       applyTaskUpdate(item);
@@ -1072,7 +1073,13 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
           if((problem as {status?:number})?.status!==404)throw problem;
         }
       }
-      const latest = await readCoworkTask(base,task.id,controller.signal);
+      let latest:AgentTaskView;
+      try { latest=await readCoworkTask(base,task.id,controller.signal); }
+      catch(problem){
+        if(request.action==='resume'&&isCurrent()&&deniedHistory.current===denial
+          &&[401,403,404].includes(Number((problem as {status?:number})?.status)))maskReports([task.id]);
+        throw problem;
+      }
       if(request.action!=='answer'&&restrictedTask(latest)){
         // An access mask does not tell the owner whether the earlier operation was applied.
         if(isCurrent()&&deniedHistory.current===denial){
@@ -1081,12 +1088,24 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
         }
         return;
       }
+      if(request.action==='resume'){
+        if(!isCurrent()||deniedHistory.current!==denial)return;
+        const previous=currentTasks.current.find(item=>item.id===task.id);
+        if((previous&&restrictedTask(previous))||latest.version<Math.max(request.version,previous?.version??0))return;
+        clearStaleProgress(task.id);
+        applyTaskUpdate(latest);
+        if(latest.version===request.version&&latest.state==='paused'&&latest.canControl){
+          resumeCheckedRequestId=request.requestId;
+          error='任务尚未继续';
+        }else if(latest.version>request.version)error='';
+        // A newer state supersedes this pending action without implying which write caused it.
+        return;
+      }
       const answer=request.action==='answer'
         ? latest.questions?.find(question=>question.id===request.questionId&&question.answeredAt)?.answer : undefined;
       const confirmed = request.action==='answer'
         ? !request.hasAttachments&&answer!==undefined&&(request.answer!==undefined
           ? answer===request.answer : !!request.fingerprint&&await answerFingerprint(task.id,request.questionId,answer)===request.fingerprint)
-        : request.action==='resume' ? latest.version>request.version&&latest.state!=='paused'
         : !COWORK_ACTIVE.includes(latest.state)&&latest.state!=='paused';
       if (!isCurrent() || deniedHistory.current!==denial) return;
       clearStaleProgress(task.id);
@@ -1144,7 +1163,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
     } finally {
       if (isCurrent()) {
         controlRequests.current.delete(task.id);
-        setControls(old=>({...old,[task.id]:{busy:false,error}}));
+        setControls(old=>({...old,[task.id]:{busy:false,error,resumeCheckedRequestId}}));
         if(submitted?.action==='answer'&&submitted.hasAttachments)recoverAttachmentAnswers();
       }
     }
@@ -1156,8 +1175,16 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
     if (submitted?.action==='answer'&&submitted.questionId===questionId)return controlTask(task,submitted);
   };
   const cancel = (task:AgentTaskView) => controlTask(task,{action:'cancel'});
+  const checkResume = (task:AgentTaskView) => {
+    const submitted=controlKeys.get(task.id);
+    if(task.state==='paused'&&submitted?.action==='resume')return controlTask(task,submitted);
+  };
   const resume = (task:AgentTaskView) => {
-    if(available&&task.state==='paused'&&task.canControl)return controlTask(task,{action:'resume'});
+    if(task.state!=='paused'||!task.canControl||restrictedTask(task))return;
+    const submitted=controlKeys.get(task.id);
+    if(submitted?.action==='resume'&&submitted.version===task.version
+      &&controls[task.id]?.resumeCheckedRequestId!==submitted.requestId)return controlTask(task,submitted);
+    if(available)return controlTask(task,{action:'resume'});
   };
   const checkStop = (task:AgentTaskView) => {
     const submitted=controlKeys.get(task.id);
@@ -1175,10 +1202,11 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
     ))visibleControls[task.id]={...visibleControls[task.id],attachmentReceiptPending:undefined,attachmentReceiptChecking:undefined};
     if(!previous&&matching&&task.canControl)
       visibleControls[task.id]={busy:false,error:CONTROL_FAILURE[pending.action]};
-    if(matching&&pending.action!=='resume'&&visibleControls[task.id]?.error) {
-      visibleControls[task.id]={...visibleControls[task.id],...(pending.action==='cancel'
-        ? {canCheckStop:true} : pending.action==='answer' ? {answerQuestionToCheck:pending.questionId} : {})};
+    if(matching&&visibleControls[task.id]?.error) {
+      const check=pending.action==='cancel'?{canCheckStop:true}:pending.action==='answer'?{answerQuestionToCheck:pending.questionId}
+        :task.state==='paused'&&previous?.resumeCheckedRequestId!==pending.requestId?{canCheckResume:true}:{};
+      visibleControls[task.id]={...visibleControls[task.id],...check};
     }
   }
-  return { available, tasks: tasks.filter(t => !t.automationId), all: tasks, loading, checkingAvailability, error, sendError, checkingReceipt, checkSubmission:()=>checkReceipts('manual',visibleConversationId), controls:visibleControls, hasPendingSubmission, recoveredSubmissions, staleProgressIds, busy, submittingHere, send, refreshTask, answer, checkAnswer, checkAttachmentReceipt:recoverAttachmentAnswers, cancel, checkStop, resume, recheckProgress, reload: load, loadMore, loadingMore, moreError, hasMore: !!more, applyTaskUpdate, track };
+  return { available, tasks: tasks.filter(t => !t.automationId), all: tasks, loading, checkingAvailability, error, sendError, checkingReceipt, checkSubmission:()=>checkReceipts('manual',visibleConversationId), controls:visibleControls, hasPendingSubmission, recoveredSubmissions, staleProgressIds, busy, submittingHere, send, refreshTask, answer, checkAnswer, checkAttachmentReceipt:recoverAttachmentAnswers, cancel, checkStop, resume, checkResume, recheckProgress, reload: load, loadMore, loadingMore, moreError, hasMore: !!more, applyTaskUpdate, track };
 }

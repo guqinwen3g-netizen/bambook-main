@@ -208,6 +208,21 @@ it('offers a stop status check on the same task without invoking stop again',asy
  expect(queryByRole(host,'button',{name:'核对停止结果'})).toBeNull();
 });
 
+it('offers a pending resume check independently of whether a resume write is available',async()=>{
+ const paused=task({state:'paused',executor:'platform',canControl:true});
+ const onCheckResume=vi.fn(),onResume=vi.fn(),f=fns();
+ const controls={t1:{busy:false,canCheckResume:true,error:'继续结果待核对'}};
+ await paint([paused],{...f,onCheckResume,controls});
+ await act(async()=>getByRole(host,'button',{name:'核对继续结果',exact:true}).click());
+ expect(onCheckResume).toHaveBeenCalledExactlyOnceWith(paused);
+ await paint([paused],{...f,onCheckResume,onResume,controls});
+ expect(queryByRole(host,'button',{name:'继续任务',exact:true})).toBeNull();
+ await paint([paused],{...f,onCheckResume,onResume});
+ expect(queryByRole(host,'button',{name:'核对继续结果',exact:true})).toBeNull();
+ expect(getByRole(host,'button',{name:'继续任务',exact:true})).toBeTruthy();
+ expect(onResume).not.toHaveBeenCalled();
+});
+
 it('checks the unanswered question without sending or clearing the current draft',async()=>{
  const waiting=task({state:'waiting_human',questions:[{id:'q1',question:'请给交期'}]});
  const onCheckAnswer=vi.fn(),f=fns(),write=vi.fn();

@@ -6694,6 +6694,8 @@
   "任务尚未停止": "The task hasn't stopped yet",
   "任务尚未暂停": "The task hasn't paused yet",
   "任务尚未继续": "The task hasn't resumed yet",
+  "继续结果待核对": "Resume confirmation pending",
+  "核对继续结果": "Check resume status",
   "暂停结果未确认，可重试": "Pause not confirmed. You can retry.",
   "部分历史答复需重新核对": "Some earlier replies need to be checked again",
   "历史答复暂时无法核对": "Earlier replies couldn't be checked right now",

@@ -207,6 +207,7 @@ export type ThreadActions = {
   onCheckAnswer?: (task: AgentTaskView, questionId: string) => void;
   onCancel: (task: AgentTaskView) => void;
   onResume?: (task: AgentTaskView) => void;
+  onCheckResume?: (task: AgentTaskView) => void;
   onCheckStop?: (task: AgentTaskView) => void;
   onVoiceTask?: (task: AgentTaskView, questionId?: string) => void;
   answerDraft?: {
@@ -342,7 +343,9 @@ export function XiaozhuThread({ tasks, index, proposals, ...actions }: { tasks: 
             onClick={()=>actions.onCheckAnswer?.(t,openQuestion.id)}>{uiText('核对回答结果')}</Button>}
           {control?.canCheckStop && actions.onCheckStop && <Button size="sm" variant="quiet"
             loading={control.busy} disabled={control.busy} onClick={()=>actions.onCheckStop?.(t)}>{uiText('核对停止结果')}</Button>}
-          {t.state==='paused' && t.executor==='platform' && t.canControl && actions.onResume && <Button size="sm" variant="ai"
+          {control?.canCheckResume && actions.onCheckResume && <Button size="sm" variant="quiet"
+            loading={control.busy} disabled={control.busy} onClick={()=>actions.onCheckResume?.(t)}>{uiText('核对继续结果')}</Button>}
+          {!control?.canCheckResume && t.state==='paused' && t.executor==='platform' && t.canControl && actions.onResume && <Button size="sm" variant="ai"
             loading={control?.busy} disabled={control?.busy} onClick={()=>actions.onResume?.(t)}>{uiText('继续任务')}</Button>}
           {actions.onVoiceTask && t.executor==='platform' && t.conversationId && t.canControl && (active || t.state==='paused') &&
             <Button size="sm" variant="quiet" icon={Mic} aria-label={uiText('语音接续')+' '+t.name}

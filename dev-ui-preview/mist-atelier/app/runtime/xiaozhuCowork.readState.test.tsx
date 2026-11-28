@@ -622,6 +622,109 @@ it('checks an unconfirmed stop by reading the same task without sending another 
  expect(api.mock.calls.filter(([url])=>url.endsWith('/agent-tasks'))).toHaveLength(1);
 });
 
+it.each(['succeeded','cancelled','denied'])('checks a saved resume after reload while new tasks are unavailable (%s)',async outcome=>{
+ const storage='resume-reload-'+outcome;
+ const requestId='fc83baf7-a25b-44fa-92bb-640109e06223';
+ const paused={...task,state:'paused',version:3,canControl:true};
+ const current={...paused,state:outcome,version:4,canControl:false,result:outcome==='succeeded'?'已完成':''};
+ saveTaskControls(storage,new Map([['task',{action:'resume',requestId,version:paused.version}]]));
+ const restored=readTaskControls(storage);
+ api.mockImplementation(async(url:string)=>{
+  if(url.endsWith('/agent-task-capabilities'))return {platformAvailable:false};
+  if(url.endsWith('/task')){
+   if(outcome==='denied')throw Object.assign(new Error('当前不可读取'),{status:403});
+   return {item:current};
+  }
+  return url.endsWith('/agent-tasks')?{items:[paused],nextCursor:null}:loaded(url);
+ });
+ function Scenario(){channel=useXiaozhuCowork('workspace','account:workspace',true,undefined,undefined,restored,storage);return <div/>;}
+ host=document.createElement('div');document.body.append(host);root=createRoot(host);
+ try{
+  await act(async()=>root!.render(<Scenario/>));
+  expect(channel.available).toBe(false);
+  expect(channel.controls.task?.canCheckResume).toBe(true);
+  await act(async()=>channel.checkResume({...channel.tasks[0],version:2}));
+  expect(api.mock.calls.some(([url])=>url.endsWith('/task'))).toBe(false);
+  await act(async()=>channel.checkResume(channel.tasks[0]));
+  expect(api.mock.calls.filter(([url])=>url.endsWith('/task'))).toHaveLength(1);
+  expect(api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
+  expect(channel.controls.task?.canCheckResume).toBeFalsy();
+  if(outcome!=='denied'){
+   expect(channel.tasks[0]).toMatchObject({state:outcome,version:4,result:current.result});
+   expect(readTaskControls(storage).has('task')).toBe(false);
+   expect(channel.controls.task?.error).toBeFalsy();
+  }else{
+   expect(channel.tasks[0]).toMatchObject({contentRestricted:true,result:'',instructions:''});
+   expect(readTaskControls(storage).get('task')).toMatchObject({requestId});
+  }
+ }finally{sessionStorage.removeItem('mist.xiaozhu.controls:'+storage);}
+});
+
+it('checks an unconfirmed resume without writing and only resends explicitly after an unchanged read',async()=>{
+ const paused={...task,state:'paused',version:3,canControl:true},resumed={...paused,state:'queued',version:4};
+ const posts:string[]=[];let readable=false;
+ api.mockImplementation(async(url:string,init?:RequestInit)=>{
+  if(url.endsWith('/task/resume')){
+   posts.push(String(init?.body));
+   if(posts.length===1)throw Object.assign(new Error('继续回执丢失'),{status:0});
+   return {item:resumed};
+  }
+  if(url.endsWith('/task')){
+   if(!readable)throw Object.assign(new Error('任务读取暂不可用'),{status:503});
+   return {item:paused};
+  }
+  return url.endsWith('/agent-tasks')?{items:[paused],nextCursor:null}:loaded(url);
+ });
+ host=document.createElement('div');document.body.append(host);root=createRoot(host);
+ await act(async()=>root!.render(<View/>));
+ await act(async()=>channel.resume(channel.tasks[0]));
+ expect(posts).toHaveLength(1);
+ expect(channel.controls.task?.canCheckResume).toBe(true);
+ readable=true;
+ await act(async()=>channel.checkResume(channel.tasks[0]));
+ expect(posts).toHaveLength(1);
+ expect(channel.controls.task?.canCheckResume).toBeFalsy();
+ expect(channel.controls.task?.error).toBe('任务尚未继续');
+ await act(async()=>channel.resume(channel.tasks[0]));
+ expect(posts).toHaveLength(2);
+ expect(posts[1]).toBe(posts[0]);
+ expect(channel.tasks[0]).toMatchObject({state:'queued',version:4});
+});
+
+it('discards a resume check and its late result after switching companies',async()=>{
+ const storage='resume-company-original';
+ const paused={...task,state:'paused',version:3,canControl:true},other={...task,instructions:'另一个公司的任务'};
+ const pending={action:'resume' as const,requestId:'fc83baf7-a25b-44fa-92bb-640109e06223',version:paused.version};
+ saveTaskControls(storage,new Map([['task',pending]]));
+ const restored=readTaskControls(storage);
+ const read=Promise.withResolvers<{item:unknown}>();let signal:AbortSignal|undefined;
+ api.mockImplementation(async(url:string,init?:RequestInit)=>{
+  if(url.endsWith('/task')){signal=init?.signal??undefined;return read.promise;}
+  if(url.endsWith('/agent-tasks'))return {items:[url.includes('/workspaces/workspace/')?paused:other],nextCursor:null};
+  return loaded(url);
+ });
+ function Scenario({workspace}:{workspace:string}){
+  const original=workspace==='workspace';
+  channel=useXiaozhuCowork(workspace,'account:'+workspace,true,undefined,undefined,original?restored:undefined,original?storage:undefined);
+  return <div/>;
+ }
+ host=document.createElement('div');document.body.append(host);root=createRoot(host);
+ try{
+  await act(async()=>root!.render(<Scenario workspace="workspace"/>));
+  const oldCheck=channel.checkResume,oldTask=channel.tasks[0];
+  await act(async()=>{void oldCheck(oldTask);});
+  expect(signal?.aborted).toBe(false);
+  await act(async()=>root!.render(<Scenario workspace="another"/>));
+  expect(signal?.aborted).toBe(true);
+  await act(async()=>read.resolve({item:{...paused,state:'queued',version:4}}));
+  await act(async()=>oldCheck(oldTask));
+  expect(channel.tasks).toEqual([other]);
+  expect(api.mock.calls.filter(([url])=>url.endsWith('/task'))).toHaveLength(1);
+  expect(api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
+  expect(readTaskControls(storage).get('task')).toMatchObject(pending);
+ }finally{sessionStorage.removeItem('mist.xiaozhu.controls:'+storage);}
+});
+
 it('reads the original submitted answer after a lost receipt without sending a new answer',async()=>{
  const asking={...task,state:'waiting_human',version:2,canControl:true,questions:[{id:'q1',question:'请给出交期'}]};
  const answered={...asking,state:'queued',version:3,questions:[{...asking.questions[0],answer:'1 月 18 日',answeredAt:task.updatedAt}]};
