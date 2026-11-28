@@ -101,6 +101,7 @@ export type AgentTaskActivity = {
   executionStageSince?: AgentTaskView['executionStageSince'];
   modelFallbackSince?: AgentTaskView['modelFallbackSince'];
   runnerStatus?: AgentTaskView['runnerStatus'];
+  executionIssue?: AgentTaskView['executionIssue'];
   retrying?: boolean;
   waitingForModelQuota?: true;
   currentStep?: string;

@@ -35,6 +35,27 @@ async function mount(){
 }
 async function open(){await act(async()=>window.dispatchEvent(new KeyboardEvent('keydown',{key:'j',metaKey:true,bubbles:true,cancelable:true})));return getByRole(document.body,'dialog',{name:uiText('小竹')});}
 async function click(button:HTMLElement){await act(async()=>button.click());}
+it('counts down an authorized model retry until due and switches only when work really starts',async()=>{
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date('2026-11-29T04:00:00Z'));
+    vi.spyOn(document,'hidden','get').mockReturnValue(false);
+    const retryAt=new Date(Date.now()+5000).toISOString();
+    const waiting={id:'task-a',name:'核对采购附件',state:'queued',retrying:true,executionIssue:{code:'model_timeout',retryAt}};
+    bridge.activity.mockResolvedValue({items:[waiting]});
+    await mount();
+    const card=host.querySelector<HTMLButtonElement>('.mist-side-ai')!;
+    expect(card.textContent).toContain('模型响应超时，等待重试');
+    expect(getByRole(card,'timer').textContent).toContain('最早 5 秒后重试');
+    await act(async()=>vi.advanceTimersByTimeAsync(5000));
+    expect(queryByRole(card,'timer')).toBeNull();
+    expect(card.textContent).toContain('等待重试');
+    bridge.activity.mockResolvedValue({items:[{...waiting,state:'running',executionStage:'model',executionStageSince:new Date().toISOString()}]});
+    await act(async()=>window.dispatchEvent(new Event('bambook:agent-task-update')));
+    expect(card.textContent).toContain('正在重试模型');
+    expect(getByRole(card,'timer').textContent).not.toContain('最早');
+  }finally{vi.useRealTimers();}
+});
 it('shows live activity in the sidebar, opens its original task, and hides after completion', async () => {
   vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
   const task = { id:'task-a', name:'核对采购附件', state:'running', executionStage:'tool', currentStep:'读取附件' };

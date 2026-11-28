@@ -1119,6 +1119,28 @@ it('retries the first full model timeout promptly and resumes the same task from
  expect(complete).toHaveBeenCalledTimes(3);
  expect(complete.mock.calls[2][0].messages[0].content).toContain('bambook_get');
 });
+it('projects the queued model timeout and the actual retry into personal sidebar activity',async()=>{
+ const entered=Promise.withResolvers<void>(),retry=Promise.withResolvers<string>();
+ const complete=vi.fn<(input:LlmCompletionInput)=>Promise<string>>()
+  .mockImplementationOnce(()=>new Promise<string>(()=>{}))
+  .mockImplementationOnce(()=>{entered.resolve();return retry.promise;});
+ const f=await fixture(complete,{modelTimeoutMs:200});
+ let clock=Date.now();vi.spyOn(Date,'now').mockImplementation(()=>clock);
+ f.worker.start(3_600_000);
+ const {item}= (await f.human.post(f.base+'/personal-agent/tasks').send({requestId:randomUUID(),name:'核对模拟交期',instructions:'只读核对模拟交期。'}).expect(201)).body;
+ const activity=async()=> (await f.human.get(f.base+'/personal-agent/activity').expect(200)).body.items;
+ try{
+  await f.drain();
+  const queued=await f.current(item.id);
+  expect(await activity()).toEqual([{id:item.id,name:item.name,state:'queued',retrying:true,executionIssue:queued.executionIssue}]);
+  clock=Date.parse(queued.executionIssue.retryAt);
+  expect((await activity())[0].state).toBe('queued');
+  await f.worker.tick();await entered.promise;
+  expect(await activity()).toEqual([expect.objectContaining({id:item.id,state:'running',executionStage:'model',executionIssue:{code:'model_timeout'}})]);
+ }finally{retry.resolve(tool('bambook_task',{action:'finish',outcome:'succeeded',result:'已核对。'}));}
+ await f.worker.settled();
+ expect(await activity()).toEqual([]);
+});
 it.each([429,503])('respects provider retry timing for %i and retains acknowledged reads',async status=>{
  vi.stubEnv('ARK_API_KEY','fixture-flash-key');
  vi.stubEnv('BAMBOOK_MODEL_BASE_URL','https://ark.cn-beijing.volces.com/api/plan/v3');

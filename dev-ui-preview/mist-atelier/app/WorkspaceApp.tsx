@@ -15,7 +15,7 @@ import { preloadPagesWhenIdle } from './pagePreload';
 import { primaryImageId } from '../../../server/src/shared/mistPrimaryImage';
 import { useAssistantConversation, type AssistantReply } from './runtime/assistantConversation';
 import { useReadOnlyAssistantHistory } from './runtime/readonlyAssistantHistory';
-import { activeModelFallbackSince, useXiaozhuActivity, xiaozhuActivityLabel } from './runtime/xiaozhuActivity';
+import { activeModelFallbackSince, useXiaozhuActivity, xiaozhuActivityLabel, xiaozhuModelRetryAt } from './runtime/xiaozhuActivity';
 import { XiaozhuPhaseTimer } from './pages/modules/XiaozhuPhaseTimer';
 import { Bell, ClipboardList, Component, KeyRound, Layers, ListTodo, Moon, Search, Settings2, ShieldCheck, Sparkles, SquareDashed, Users } from 'lucide-react';
 
@@ -181,6 +181,7 @@ function AppInner({ theme, locale, toggleTheme }: WorkspaceProps) {
   const noticeScope = session.sessionKey + ':' + (workspace.workspace?.id || '');
   const [activeAgentTask] = useXiaozhuActivity(workspace.workspace?.id, noticeScope, canAI);
   const agentActivityLabel = activeAgentTask ? uiText(xiaozhuActivityLabel(activeAgentTask)) : '';
+  const agentRetryAt = activeAgentTask && xiaozhuModelRetryAt(activeAgentTask);
   const agentModelSince = activeAgentTask?.state === 'running' && activeAgentTask.executionStage === 'model' && !activeAgentTask.runnerStatus
     ? activeModelFallbackSince(activeAgentTask) ?? activeAgentTask.executionStageSince : undefined;
   const unreadIds = visibleNotifications.filter(n => !n.readAt).map(n => n.id).join('|');
@@ -498,7 +499,7 @@ function AppInner({ theme, locale, toggleTheme }: WorkspaceProps) {
               <span className="mist-side-ai-task" title={activeAgentTask.name}>{activeAgentTask.name}</span>
               <span className="mist-side-ai-stage">
                 <span aria-live="polite">{agentActivityLabel}</span>
-                {agentModelSince && <> <XiaozhuPhaseTimer at={agentModelSince} /></>}
+                {agentRetryAt ? <> <XiaozhuPhaseTimer at={agentRetryAt} countdown /></> : agentModelSince && <> <XiaozhuPhaseTimer at={agentModelSince} /></>}
               </span>
             </>,
             onClick: () => go('assistant', activeAgentTask.id, { section: 'task-origin' }),

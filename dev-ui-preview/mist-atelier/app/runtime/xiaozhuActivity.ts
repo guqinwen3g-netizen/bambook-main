@@ -88,18 +88,25 @@ export function activeModelFallbackSince(task: Pick<AgentTaskView, 'state' | 'ex
 export function xiaozhuActivityLabel(task: AgentTaskActivity) {
   if (task.runnerStatus === 'heartbeat_stale') return '执行进度暂未更新';
   if (task.runnerStatus === 'awaiting_reclaim') return '待重新领取';
-  if (isWaitingForModelQuota(task)) return MODEL_QUOTA_WAIT_LABEL;
+  const modelWait = xiaozhuModelWaitLabel(task);
+  if (modelWait) return modelWait;
   if (task.retrying) return '等待模型重试';
   if (task.state === 'queued') return '待执行';
-  if (task.executionStage === 'model') return activeModelFallbackSince(task) ? '正在等待备用模型' : '正在等待模型';
   return task.currentStep || '办理中';
 }
 
+type TaskModelProgress = Pick<AgentTaskView, 'state' | 'contentRestricted' | 'waitingForModelQuota' | 'runnerStatus' |
+  'executionIssue' | 'executionStage' | 'modelFallbackSince'>;
 
-export function xiaozhuModelWaitLabel(task: AgentTaskView): string | undefined {
+export function xiaozhuModelRetryAt(task: TaskModelProgress) {
+  if (task.state === 'queued' && !task.contentRestricted && !task.runnerStatus && !isWaitingForModelQuota(task))
+    return task.executionIssue?.retryAt;
+}
+
+export function xiaozhuModelWaitLabel(task: TaskModelProgress): string | undefined {
   if (isWaitingForModelQuota(task)) return MODEL_QUOTA_WAIT_LABEL;
-  if (task.state === 'queued' && task.executionIssue?.retryAt) {
-    return task.executionIssue.code === 'model_timeout' ? '模型响应超时，等待重试' : '等待模型重试';
+  if (xiaozhuModelRetryAt(task)) {
+    return task.executionIssue?.code === 'model_timeout' ? '模型响应超时，等待重试' : '等待模型重试';
   }
   if (task.state !== 'running' || task.executionStage !== 'model') return;
   if (activeModelFallbackSince(task)) return '正在等待备用模型';
