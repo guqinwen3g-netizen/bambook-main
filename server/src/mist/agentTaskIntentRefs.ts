@@ -48,6 +48,20 @@ export function taskHistoryReadRefs(
   return [...reads.values()];
 }
 
+/** Query summaries can narrow historical context, but never count as full source reads. */
+export function taskHistoryQueriesInFocus(steps:PlatformTaskStep[],focus:AgentTaskIntentRef[]):boolean {
+  const selected=new Set(focus.map(ref=>OBJECT_TYPE[ref.kind]+'\0'+ref.id));
+  return steps.every(step=>{
+    if(step.plan.name!=='bambook_query'||step.compacted)return true;
+    const result=step.result as {error?:boolean;results?:{type?:unknown;id?:unknown}[]}|undefined;
+    if(!result||result.error||!Array.isArray(result.results))return true;
+    return result.results.every(hit=>{
+      const kind=AGENT_TASK_INTENT_KINDS.find(kind=>OBJECT_TYPE[kind]===hit?.type);
+      return !kind||typeof hit.id!=='string'||selected.has(OBJECT_TYPE[kind]+'\0'+hit.id);
+    });
+  });
+}
+
 /** Only completed real get steps satisfy this pre-read; selecting an ID is not a read. */
 export function nextTaskIntentRead(refs:AgentTaskIntentRef[],steps:PlatformTaskStep[],requireFull=false):{plan?:PlatformTaskPlan;failed?:boolean}{
   for(const target of taskIntentReadTargets(refs)){
