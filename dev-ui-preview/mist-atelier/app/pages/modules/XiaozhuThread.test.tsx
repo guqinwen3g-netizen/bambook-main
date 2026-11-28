@@ -152,6 +152,20 @@ it('summarizes confirmed sources while the model waits without counting repeated
  expect(getByRole(host,'status').textContent).toBe('正在等待模型');
  expect(host.textContent).toContain('已读取 2 条业务记录 · 已摘录 1 份附件');
  expect(host.querySelector('.mist-xz-steps')).toBeNull();
+ const queued=task({...waiting,state:'queued',executionStage:undefined});
+ const retry=task({...queued,executionIssue:{code:'model_timeout',retryAt:new Date(Date.now()-1000).toISOString()}});
+ const collapsed={...fns(),workLog:{expanded:new Map([['t1',false]]),setExpanded:vi.fn()}};
+ await paint([retry],collapsed);
+ expect(getByRole(host,'status').textContent).toBe('模型响应超时，等待重试');
+ expect(host.textContent).toContain('已读取 2 条业务记录 · 已摘录 1 份附件');
+ expect(queryByRole(host,'timer')).toBeNull();
+ await paint([retry],{...collapsed,staleProgressIds:new Set(['t1'])});
+ expect(host.textContent).not.toContain('已读取 2 条业务记录');
+ await paint([task({...queued,waitingForModelQuota:true})],collapsed);
+ expect(getByRole(host,'status').textContent).toBe('等待模型额度');
+ expect(host.textContent).toContain('已读取 2 条业务记录 · 已摘录 1 份附件');
+ await paint([queued],collapsed);
+ expect(host.textContent).not.toContain('已读取 2 条业务记录');
  await paint([waiting],{...fns(),staleProgressIds:new Set(['t1'])});
  expect(host.textContent).not.toContain('已读取 2 条业务记录');
  await paint([task({...waiting,state:'succeeded'})]);
@@ -170,10 +184,12 @@ it('shows the newest authorized PDF read receipt while reading or waiting with a
  expect(host.textContent).toContain('长附件.pdf：'+initial.detail);
  await paint([task({...waiting,executionStage:'tool',trail:[initial,{...tail,completed:false,label:'续读附件 长附件.pdf'}]})],f);
  expect(host.textContent).toContain('长附件.pdf：'+initial.detail);
- await paint([task({...waiting,trail:[initial,tail,{...tail,taskAttachmentId:'foreign',detail:'其他任务的读取范围'}]})],f);
+ await paint([task({...waiting,trail:[initial,tail,{...tail,taskAttachmentId:'foreign',detail:'其他任务的读取范围'},
+  {...tail,failed:true,detail:'读取失败的页不进入摘要'}]})],f);
  expect(host.textContent).toContain('长附件.pdf：'+tail.detail);
  expect(host.textContent).not.toContain(initial.detail);
  expect(host.textContent).not.toContain('其他任务的读取范围');
+ expect(host.textContent).not.toContain('读取失败的页不进入摘要');
  await paint([waiting],{...f,workLog:{...f.workLog,expanded:new Map([['t1',true]])}});
  expect(host.querySelector('.mist-xz-steps')?.textContent).toContain(initial.detail);
  expect(host.textContent).not.toContain('长附件.pdf：'+initial.detail);
