@@ -14,6 +14,7 @@ import type{MistRepository}from'./repository';
 import{createLlmCompleter,LlmProviderRetryError,type LlmCompletionInput}from'../ai/llmProviders';
 import{taskRecord}from'./agentTasks';
 import * as agentTasks from './agentTasks';
+import {compactPlatformTaskSteps,newPlatformTaskStep} from './platformTaskPlan';
 import{MistPrivateFiles}from'./files';
 let directory:string;const workers:MistPlatformTaskWorker[]=[];
 beforeEach(async()=>{directory=await mkdtemp(path.join(tmpdir(),'platform-agent-'));vi.stubEnv('MIST_LOCAL_WORKSPACE','1');vi.stubEnv('NODE_ENV','test');});
@@ -535,7 +536,8 @@ it.each(['selected','discovered','exact order code'] as const)('re-reads the %s 
  }
 });
 
-it.each(['same order','another order','no selected order'])('keeps reused PDF provenance separate from earlier order search history (%s)',async focus=>{
+it.each(['same order','another order','no selected order'].flatMap(focus=>[false,true].map(compacted=>({focus,compacted}))))(
+ 'keeps reused PDF provenance separate from earlier order search history ($focus, compacted=$compacted)',async({focus,compacted})=>{
  const reportMarker='OLDER-QUERY-ORDER-REPORT',fileMarker='REUSED-PDF-ORIGINAL';
  const conversationId='c_history_query_focus';
  let orderCode:string;
@@ -552,11 +554,21 @@ it.each(['same order','another order','no selected order'])('keeps reused PDF pr
  })).attach('attachments',pdf(fileMarker),'original.pdf').expect(201)).body.item;
  await f.drain();
  expect(await f.current(first.id)).toMatchObject({state:'succeeded',result:reportMarker});
- const stored=(await taskRecord(f.local.database,f.workspace.id,first.id)).value;
+ const {row,value:stored}=await taskRecord(f.local.database,f.workspace.id,first.id);
  expect(stored.platform?.steps.find(step=>step.plan.name==='bambook_query')?.result)
   .toMatchObject({results:[{id:oldOrder.id,type:'order'}]});
  const selected=focus==='same order'?oldOrder:focus==='another order'?newOrder:undefined;
  const fileId=first.attachments[0].id;
+ if(compacted){
+  const textWindows=Array.from({length:31},(_,i)=>({...newPlatformTaskStep({name:'bambook_file_text',arguments:{fileId}},i),
+   result:{file:{id:fileId,name:'original.pdf'},text:'x'.repeat(20_000)},
+  }));
+  const steps=compactPlatformTaskSteps([...stored.platform!.steps,...textWindows]);
+  expect(steps.find(step=>step.plan.name==='bambook_query')).toMatchObject({compacted:true,result:{truncated:true}});
+  await f.local.database.$transaction(db=>db.mistCommandReceipt.updateMany({where:{id:row.id},data:{result:{...row.result,
+   __agentTask:{...stored,platform:{...stored.platform,steps}},
+  }}}));
+ }
  const child=(await f.human.post(endpoint).send({requestId:randomUUID(),name:'沿用原 PDF',
   instructions:'根据原 PDF 核对本次资料。',conversationId,historyTaskIds:[first.id],attachmentRefs:[{taskId:first.id,fileId}],
   ...(selected?{intentRefs:[{kind:'orders',id:selected.id}]}:{}),
@@ -567,6 +579,7 @@ it.each(['same order','another order','no selected order'])('keeps reused PDF pr
  expect(complete).toHaveBeenCalledTimes(3);
  const input=String(complete.mock.calls.at(-1)![0].messages[0].content);
  const facts=JSON.parse(input.slice(input.indexOf('{"task":')));
+ expect(input).not.toContain('compactedQueryRefs');
  expect(input).toContain(fileMarker);
  expect(facts.history.recent.filter((step:any)=>step.name==='bambook_get').map((step:any)=>step.result.object.id))
   .toEqual(selected?[selected.id]:[]);

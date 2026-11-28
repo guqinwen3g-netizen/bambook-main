@@ -6,9 +6,10 @@ import { officeKind, taskAttachmentLabels, taskWorkbookChoices, taskPdfChoices, 
 import type { PdfPageTextSpan } from './agentFileText';
 import { isFileTextCursor, type PdfPageRange, type PdfPageScope } from './agentFileWindow';
 import type{ResponseLocale}from'./responseLanguage';
+import {taskHistoryQueryRefs} from './agentTaskIntentRefs';
 
 export type PlatformTaskPlan={name:string;arguments:Record<string,unknown>;progress?:string;providedMaterialsOnly?:true};
-export type PlatformTaskStep={id:string;plan:PlatformTaskPlan;result?:unknown;at:string;completedAt?:string;compacted?:boolean;prefetched?:true;modelTurnAt?:number};
+export type PlatformTaskStep={id:string;plan:PlatformTaskPlan;result?:unknown;at:string;completedAt?:string;compacted?:boolean;compactedQueryRefs?:AgentTaskIntentRef[]|null;prefetched?:true;modelTurnAt?:number};
 export type PlatformTaskProgress={steps:PlatformTaskStep[];nextRunAt:number;modelFallbackAt?:number;requiresRead?:boolean;requiresReadBeforeWrite?:boolean;checkpointBeforeIssue?:string;retryAt?:number;providerRetryAt?:number;failures?:number;issue?:AgentTaskIssueCode;waitingForModelQuota?:true};
 export const PLATFORM_TASK_TURN_LIMIT=60;
 export const ATTACHMENT_PREFETCH_CHARS=3500;
@@ -824,6 +825,10 @@ export function compactPlatformTaskSteps(input:PlatformTaskStep[]):PlatformTaskS
   const steps=structuredClone(input);
   for(let i=0;JSON.stringify(steps).length>600_000&&i<steps.length;i++){
     const step=steps[i];if(step.result===undefined||step.compacted)continue;const result=step.result as any,args=step.plan.arguments;
+    if(step.plan.name==='bambook_query'){
+      const refs=taskHistoryQueryRefs(step.result);
+      if(refs!==undefined)step.compactedQueryRefs=refs;
+    }
     step.plan={name:step.plan.name,...(step.plan.progress?{progress:step.plan.progress}:{}),arguments:{...(args.type?{type:args.type}:{}),...(args.id?{id:args.id}:{}),...(args.requestId?{requestId:args.requestId}:{}),...(args.command?{commandType:(args.command as any).type}:{})}};
     step.result={truncated:true,status:result?.status,revision:result?.revision,error:result?.error,receipt:result?.receipt?{requestId:result.receipt.requestId,result:{id:result.receipt.result?.id}}:undefined};step.compacted=true;
   }
