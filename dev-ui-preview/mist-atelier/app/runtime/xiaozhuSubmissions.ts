@@ -25,6 +25,17 @@ export async function submissionFingerprint(conversationId: string|undefined, te
   const fileIdentity=await submissionFileIdentity(files);
   return JSON.stringify([conversationId,text.trim(),refs,attachmentRefs,fileIdentity]);
 }
+
+export function matchesRecoveredDraft(entry:PendingSubmission&{fingerprint:string},fingerprint:string,hasLocalFiles:boolean){
+  if(entry.fingerprint===fingerprint)return true;
+  if(!entry.recoveredFromStorage||hasLocalFiles)return false;
+  try{
+    // Uploaded browser files cannot survive reload; historical references do.
+    const original:unknown=JSON.parse(entry.fingerprint);
+    return Array.isArray(original)&&original.length===5&&Array.isArray(original[4])&&original[4].length>0
+      &&JSON.stringify([...original.slice(0,4),[]])===fingerprint;
+  }catch{return false;}
+}
 const storageKey = (scope: string) => 'mist.xiaozhu.submissions:' + scope;
 
 export function readPendingSubmissions(scope: string): Map<string, PendingSubmission> {
