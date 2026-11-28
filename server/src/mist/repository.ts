@@ -52,7 +52,7 @@ import {taskNotice,taskNoticeCandidates} from './agentTaskAttention';
 import {parseTaskAccessIds,personalTaskActivity,personalTaskActivityCandidates,UNFINISHED_TASK_STATES} from './agentTasks';
 import type {AgentTaskActivity,PersonalTaskAccess} from '../shared/mistAgentTasks';
 import {markTaskNoticeRead,waitTaskUntil,platformTaskUsage,agentDailyUsage,deferPlatformQuotaClaim,reservePlatformModelTurn} from './agentTasks';
-import {assertTaskBusinessRead,checkTaskCondition,type PlatformTaskScanCursor} from './agentTasks';
+import {assertTaskBusinessRead,checkTaskCondition,platformClaimDeferred,type PlatformTaskScanCursor} from './agentTasks';
 import {prepareTaskCondition,taskConditionChanged} from './agentTaskConditions';
 import {requestedTaskAttachmentScope,explicitPdfVisualPages,requestsProvidedMaterialsOnly,retryAttachmentReadScope,type PlatformTaskContext,type PlatformTaskPlan,type TaskAttachmentReadScope} from './platformTaskPlan';
 import {assertConnection,listConnections,getConnection,createConnection,changeConnection,type MakeAgentLease} from './agentConnections';
@@ -317,6 +317,8 @@ export class MistRepository {
   async claimPlatformTask(job:PlatformTaskJob,workerId:string,make:MakeTaskCredential):Promise<AgentActor|null>{
     return this.connectionTransaction(async db=>{
       const c=(await taskRecord(db,job.workspaceId,job.taskId)).value;if(c.executor!=='platform'||c.ownerId!==job.ownerId)fail('NOT_FOUND','平台任务不存在',404);
+      // A scan result may predate the current retry delay. Skip quota checks for premature work.
+      if(c.state==='queued'&&platformClaimDeferred(c,Date.now()))return null;
       const identity=(await identityRecord(db,c.workspaceId,c.identityId)).value;if(!identity.key)fail('AGENT_KEY_INVALID','Agent密钥已失效',401);const prior=await this.platformActor(serviceActorFromIdentity(identity,c.authority.hash));prior.permissionCeiling=[...c.ceiling];prior.agentExecutor='platform';
       const{actor,row}=await this.own(db,prior,c.workspaceId,'ai:chat');this.assertTaskSources(row,actor,c);
       if(c.attachmentOrigins?.length)await this.assertTaskAttachmentOrigins(db,row,actor,c);
