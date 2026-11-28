@@ -23,6 +23,7 @@ import { useRouteDraft, useRouteScope } from './useRouteDraft';
 import { taskAnswerDraftKey, taskAttachmentRefPayload, useAssistantConversation, type AssistantAttachmentRef } from '../../runtime/assistantConversation';
 import { useReadOnlyAssistantHistory } from '../../runtime/readonlyAssistantHistory';
 import { submissionDraftKey, submissionFingerprint } from '../../runtime/xiaozhuSubmissions';
+import { useTaskAttachmentDownloads } from '../../runtime/taskAttachmentDownloads';
 import { ArrowRight, ArrowUp, Calculator, Download, FileText, PanelLeftClose, PanelLeftOpen, SquarePen, ChevronDown, PenLine, Trash2, RefreshCw, Sparkles, Square, X, Package, Receipt, ShieldCheck, Users, Database, Building2, Zap } from 'lucide-react';
 import { ActionMenu, AIBadge, AssistantEyes, Banner, Button, Card, CardHeader, DataTable, Dialog, Drawer, EmptyState, FilePreview, Icon, IconButton, Field, FormGrid, KeyValue, Meter, MistPage, Mono, PageHeader, Pill, Select, StatCard, StatGrid, SummaryBar, Tabs, TextArea, TextInput, Toolbar, UploadZone, useToast, type Column } from '../../../../../components/mist';
 import { apiService, type CompanyExporterProfileValue } from '../../../../../services/apiService';
@@ -465,8 +466,9 @@ export function AssistantPage(){
   const previewAttachment=(task:AgentTaskView,file:TaskAttachment,target?:TaskAttachmentTarget)=>{
     setTaskPreview({scope:attachmentScope,taskId:task.id,fileId:file.id,target});
   };
+  const downloadVisibleAttachment=useTaskAttachmentDownloads(attachmentScope,visibleTasks,w.downloadTaskAttachment);
   const downloadAttachment=async(task:AgentTaskView,file:TaskAttachment)=>{
-    try { await w.downloadTaskAttachment(task.id,file); }
+    try { await downloadVisibleAttachment(task.id,file); }
     catch (problem) { if(live.current===scope)toast(problem instanceof Error?problem.message:uiText('附件读取失败'),'bad'); }
   };
   const request=async(path:string,init:RequestInit={})=>{const result=await fetch(path,{...init,headers:{...apiService.getAuthHeaders(),...(init.headers as Record<string,string>??{})},credentials:'include'});const body=await result.json().catch(()=>null);if(!result.ok)throw new Error(body?.error?.message??body?.message??'助手请求未完成');if(!body)throw new Error('助手没有返回可核对的结果');return body;};
@@ -866,7 +868,7 @@ export function AssistantPage(){
       onIndex={index=>setTaskPreview({scope:attachmentScope,taskId:previewTask.id,fileId:previewFiles[index].id})}
       onClose={()=>setTaskPreview(undefined)}
       load={()=>w.readTaskAttachment(previewTask.id,previewFile)}
-      onDownload={()=>w.downloadTaskAttachment(previewTask.id,previewFile)} />}
+      onDownload={()=>downloadVisibleAttachment(previewTask.id,previewFile)} />}
     <ModuleEditorDialog spec={editor} onClose={()=>setEditor(null)}/>
   </MistPage>;
 }

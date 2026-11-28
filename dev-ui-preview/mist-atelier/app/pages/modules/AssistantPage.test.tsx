@@ -936,6 +936,49 @@ it('does not reopen an old original preview after report access is restored',asy
  expect(mock.workspace.readTaskAttachment).toHaveBeenCalledTimes(2);
 });
 
+it.each(['report','preview'])('cancels an original download when the %s loses access',async entry=>{
+ const id='00000000-0000-4000-8000-000000000073',file={id:'00000000-0000-4000-8000-000000000074',name:'模拟原件.pdf',size:42,mimeType:'application/pdf'};
+ const task={id,identityId:'personal',executor:'platform',conversationId:'c_download_access',name:'核对模拟原件',instructions:'核对模拟原件',
+  state:'succeeded',result:'已核对 模拟原件.pdf。',questions:[],waitingProposalIds:[],
+  createdAt:'2026-11-24T00:00:00Z',updatedAt:'2026-11-24T00:01:00Z',attachments:[file]};
+ let restricted=false, finishFirstDownload!:()=>void;
+ const deferredDownload=new Promise<void>(resolve=>{finishFirstDownload=resolve;});
+ const signals:AbortSignal[]=[];
+ mock.fetch.mockResolvedValue(response({configured:true}));
+ mock.workspace.readTaskAttachment=vi.fn(()=>new Promise<Blob>(()=>{}));
+ mock.workspace.downloadTaskAttachment=vi.fn((_taskId:string,_file:typeof file,signal:AbortSignal)=>{
+  signals.push(signal);
+  return signals.length===1?deferredDownload:Promise.resolve();
+ });
+ mock.api.mockImplementation(async(url:string)=>{
+  if(url.includes('/agent-identities'))return {items:[{id:'personal',kind:'personal',state:'active'}]};
+  if(url.endsWith('/agent-task-capabilities'))return {platformAvailable:true};
+  if(url.includes('/personal-agent/task-access?'))return {restrictedIds:restricted?[id]:[]};
+  if(url.endsWith('/agent-tasks/'+id))return {item:task};
+  return {items:url.endsWith('/agent-tasks')?[task]:[],nextCursor:null};
+ });
+ const focus=()=>act(async()=>window.dispatchEvent(new Event('focus')));
+ const download=async()=>{
+  if(entry==='preview'){
+   await click(file.name);
+   await click('下载');
+  }else await click('下载原附件 '+file.name);
+ };
+ await mount();
+ await click(task.name);
+ await download();
+ expect(signals[0]?.aborted).toBe(false);
+ restricted=true;await focus();
+ expect(signals[0]?.aborted).toBe(true);
+ expect(button(file.name)).toBeUndefined();
+ restricted=false;await focus();
+ expect(mock.workspace.downloadTaskAttachment).toHaveBeenCalledOnce();
+ await act(async()=>finishFirstDownload());
+ await download();
+ expect(signals).toHaveLength(2);
+ expect(signals[1].aborted).toBe(false);
+});
+
 it.each([true,false])('finds and downloads an attached original with model availability %s', async available => {
   const original = {
     id: '00000000-0000-4000-8000-000000000041',
@@ -992,7 +1035,7 @@ it.each([true,false])('finds and downloads an attached original with model avail
     const download=picker?.querySelector<HTMLButtonElement>('button[aria-label="下载原附件 quantity.xlsx"]');
     expect(download).toBeTruthy();
     await act(async()=>download!.click());
-    expect(mock.workspace.downloadTaskAttachment).toHaveBeenCalledExactlyOnceWith(original.id,original.attachments[0]);
+    expect(mock.workspace.downloadTaskAttachment).toHaveBeenCalledExactlyOnceWith(original.id,original.attachments[0],expect.any(AbortSignal));
     const add = picker?.querySelector<HTMLButtonElement>('button[aria-label="引用附件 quantity.xlsx"]');
     expect(add).toBeTruthy();
     if(!available){

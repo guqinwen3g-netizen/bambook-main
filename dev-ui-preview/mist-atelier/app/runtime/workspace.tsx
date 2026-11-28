@@ -38,7 +38,7 @@ export interface MistWorkspaceContext {
   run: (command: MistCommand, options?: { reauth?: { password: string }; signature?: { svg: string }; expectedRevision?: number }) => Promise<MistRunReceipt>;
   uploadFile: (file: File, options?:MistUploadOptions) => Promise<MistFile>;
   downloadFile: (file: MistFile) => Promise<void>;
-  downloadTaskAttachment: (taskId: string, file: TaskAttachment) => Promise<void>;
+  downloadTaskAttachment: (taskId: string, file: TaskAttachment, signal?: AbortSignal) => Promise<void>;
   readTaskAttachment: (taskId: string, file: TaskAttachment) => Promise<Blob>;
   /** 读取附件原件（带登录凭据），供在线预览使用；不会触发下载。 */
   readFile: (file: MistFile) => Promise<Blob>;
@@ -636,19 +636,23 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
     const blob = await readFile(file);
     downloadBlob(blob,file.name);
   }, [readFile]);
-  const readTaskAttachment = React.useCallback(async (taskId: string, file: TaskAttachment) => {
+  const readTaskAttachment = React.useCallback(async (taskId: string, file: TaskAttachment, signal?: AbortSignal) => {
+    signal?.throwIfAborted();
     assertSource(authority,boundEpoch,boundWorkspaceId);
     const path = BASE + '/' + encodeURIComponent(boundWorkspaceId!) + '/agent-tasks/' + encodeURIComponent(taskId)
       + '/attachments/' + encodeURIComponent(file.id);
-    const response = await fetch(path,{headers:apiService.getAuthHeaders(),credentials:'include',cache:'no-store'});
+    const response = await fetch(path,{headers:apiService.getAuthHeaders(),credentials:'include',cache:'no-store',signal});
     if (!response.ok) throw new RequestError('附件读取失败',response.status);
     const blob = await response.blob();
+    signal?.throwIfAborted();
     assertSource(authority,boundEpoch,boundWorkspaceId);
     if (blob.size!==file.size) throw new RequestError('附件读取失败');
     return blob;
   },[authority.key,authority.userId,authority.status,boundEpoch,boundWorkspaceId,assertSource]);
-  const downloadTaskAttachment = React.useCallback(async (taskId:string,file:TaskAttachment) => {
-    downloadBlob(await readTaskAttachment(taskId,file),file.name);
+  const downloadTaskAttachment = React.useCallback(async (taskId:string,file:TaskAttachment,signal?:AbortSignal) => {
+    const blob = await readTaskAttachment(taskId,file,signal);
+    signal?.throwIfAborted();
+    downloadBlob(blob,file.name);
   },[readTaskAttachment]);
   const readCreditDocument = React.useCallback(async (creditId: string, versionId: string, draft: boolean) => {
     assertSource(authority, boundEpoch, boundWorkspaceId);

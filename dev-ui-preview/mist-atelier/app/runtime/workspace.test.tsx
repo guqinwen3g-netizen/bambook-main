@@ -679,6 +679,23 @@ it.each(['workspace','task'])('does not finish a %s download after its account i
   await resolve(bytes, new Blob(['data'])); expect(await downloading).toBeInstanceOf(Error); expect(create).not.toHaveBeenCalled();
 });
 
+it('drops late task attachment bytes after a report cancels its download', async () => {
+  const file: MistFile = { id: 'private-file', name: 'private.pdf', size: 4, mimeType: 'application/pdf', storageKey: A + '/private-file', createdAt: '2026-10-13' };
+  await mount();
+  const bytes = deferred<Blob>(), controller = new AbortController();
+  intercept = request => request.url.endsWith('/agent-tasks/task-a/attachments/private-file')
+    ? { ok: true, status: 200, json: async () => ({}), blob: () => bytes.promise } as ResponseData
+    : undefined;
+  const create = vi.fn();
+  vi.stubGlobal('URL', class extends URL { static createObjectURL = create; });
+  let downloading!: Promise<void | Error>;
+  await act(async () => { downloading = capture(api.downloadTaskAttachment('task-a', file, controller.signal)); });
+  controller.abort();
+  await resolve(bytes, new Blob(['data']));
+  expect(await downloading).toMatchObject({name:'AbortError'});
+  expect(create).not.toHaveBeenCalled();
+});
+
 it('rejects a callback retained after the provider unmounts', async () => {
   await mount(); const retired = api.run; act(() => root.unmount()); root = createRoot(host);
   await expect(retired(command('卸载后'))).rejects.toThrow('会话'); expect(posts()).toHaveLength(0);
