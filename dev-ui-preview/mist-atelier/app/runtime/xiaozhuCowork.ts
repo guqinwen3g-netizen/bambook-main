@@ -875,14 +875,14 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       // A receipt can be lost after commit. A refreshed thread must not change the original POST.
       let saved = pending.current.get(fingerprint);
       let result: {item:AgentTaskView} | undefined;
-      if (saved && files.length) {
+      if (saved?.hasAttachments) {
         const original = saved;
         try {
           const item = await withRequestDeadline(controller,HISTORY_READ_TIMEOUT_MS,'提交结果暂时无法核对',
             signal => readSubmissionReceipt(base,original,signal));
           result = {item};
         } catch (problem) {
-          // Only a missing receipt should resend the original multipart request.
+          // Only a missing receipt should resend the original attachment submission.
           if ((problem as {status?:number})?.status !== 404) throw problem;
         }
         if (!isCurrent() || controller.signal.aborted) return null;
