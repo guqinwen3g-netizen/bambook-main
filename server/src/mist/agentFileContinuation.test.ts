@@ -19,6 +19,29 @@ it('attaches original worksheet row identities only to complete rows in each ret
  expect(next.observedSheetRows?.map(row=>[row.sheet,row.row,next.text.slice(row.start,row.end)])).toEqual([['报价',47,'\tFINAL-ROW']]);
 });
 
+it.each(['34','1e100','attributed'])('reads selected physical rows past an excluded date (%s) and keeps cached-value cursors',async excludedDate=>{
+ const zip=new JSZip(),file={name:'scoped.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'};
+ const worksheet='报价',rows=[{from:46,to:47}];
+ zip.file('xl/workbook.xml','<workbook><sheets><sheet name="报价" r:id="r1"/></sheets></workbook>');
+ zip.file('xl/_rels/workbook.xml.rels','<Relationships><Relationship Id="r1" Target="worksheets/sheet1.xml"/></Relationships>');
+ zip.file('xl/styles.xml','<styleSheet><cellXfs><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs></styleSheet>');
+ const excludedRows=excludedDate==='attributed'
+  ? '<row r="2"><c r="A2" s="1"><v xml:space="preserve">1e100</v></c></row>'
+  : '<row r="1"><c r="A1" t="str"><v xml:space="preserve">EXCLUDED-CACHED-VALUE</v></c></row>'
+    +`<row r="2"><c r="A2" s="1"><v>${excludedDate}</v></c></row>`;
+ zip.file('xl/worksheets/sheet1.xml','<worksheet><sheetData>'+excludedRows
+  +'<row r="46"><c r="A46" t="inlineStr"><is><t>'+'x'.repeat(360)+'</t></is></c></row>'
+  +'<row r="47"><c r="A47"><v>47</v></c></row></sheetData></worksheet>');
+ const bytes=await zip.generateAsync({type:'nodebuffer'});
+ const first=await readFileTextWindow(scope,file,bytes,200,undefined,undefined,undefined,worksheet,rows);
+ expect(first).toMatchObject({kind:'xlsx',hasMore:true,worksheetRowScope:rows});
+ expect(first.nextCursor).toMatch(/^aft2\./);
+ const tail=await readFileTextWindow(scope,file,bytes,400,first.nextCursor,undefined,undefined,worksheet,rows);
+ expect(tail.sourceHash).toBe(first.sourceHash);
+ expect(tail.observedSheetRows?.map(row=>[row.sheet,row.row,tail.text.slice(row.start,row.end)])).toEqual([[worksheet,47,'47']]);
+ expect(first.text+tail.text).not.toMatch(/EXCLUDED-CACHED-VALUE|1e100|1900/);
+});
+
 it('restricts workbook extraction and continuations to one exactly named visible worksheet',async()=>{
  const zip=new JSZip(), file={name:'quote.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'};
  zip.file('xl/workbook.xml','<workbook><sheets><sheet name="报价草案" r:id="r1"/><sheet name="确认报价" r:id="r2"/><sheet name="内部底表" state = "hidden" r:id="r3"/></sheets></workbook>');
