@@ -14,13 +14,27 @@ export type PendingSubmission = {
 };
 
 export const submissionDraftKey = (text: string, refs: readonly AgentTaskIntentRef[]) => JSON.stringify([text.trim(), refs]);
-export async function submissionFingerprint(conversationId: string|undefined, text: string, refs: readonly AgentTaskIntentRef[],
-  attachmentRefs: readonly {taskId:string;fileId:string}[], files: readonly File[]) {
-  const fileIdentity = await Promise.all(files.map(async file => {
+export function submissionFileIdentity(files:readonly File[]) {
+  return Promise.all(files.map(async file => {
     const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
     return [file.name,file.type,file.size,Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('')];
   }));
+}
+export async function submissionFingerprint(conversationId: string|undefined, text: string, refs: readonly AgentTaskIntentRef[],
+  attachmentRefs: readonly {taskId:string;fileId:string}[], files: readonly File[]) {
+  const fileIdentity=await submissionFileIdentity(files);
   return JSON.stringify([conversationId,text.trim(),refs,attachmentRefs,fileIdentity]);
+}
+
+export function matchesRecoveredDraft(entry:PendingSubmission&{fingerprint:string},fingerprint:string,hasLocalFiles:boolean){
+  if(entry.fingerprint===fingerprint)return true;
+  if(!entry.recoveredFromStorage||hasLocalFiles)return false;
+  try{
+    // Uploaded browser files cannot survive reload; historical references do.
+    const original:unknown=JSON.parse(entry.fingerprint);
+    return Array.isArray(original)&&original.length===5&&Array.isArray(original[4])&&original[4].length>0
+      &&JSON.stringify([...original.slice(0,4),[]])===fingerprint;
+  }catch{return false;}
 }
 const storageKey = (scope: string) => 'mist.xiaozhu.submissions:' + scope;
 
