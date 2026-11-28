@@ -1,4 +1,5 @@
 import { submissionFileIdentity } from './xiaozhuSubmissions';
+import type {AgentTaskView} from '../../../../server/src/shared/mistAgentTasks';
 
 export type TaskControlIntent = {action:'answer';questionId:string;answer:string;files?:readonly File[]} | {action:'cancel'|'resume'};
 export type TaskStateAction = 'pause'|'resume'|'cancel';
@@ -7,6 +8,11 @@ export type TaskControlRequest = ControlRecord & (
   | {action:'answer';questionId:string;answer?:string;fingerprint?:string;hasAttachments?:true;restoredFromStorage?:true}
   | {action:TaskStateAction}
 );
+
+export function isCurrentTaskUpdate(previous:AgentTaskView,next:AgentTaskView){
+  return !(previous.id!==next.id||previous.identityId!==next.identityId||previous.executor!==next.executor
+    ||next.version<previous.version||next.updatedAt<previous.updatedAt);
+}
 
 const storageKey = (scope:string) => 'mist.xiaozhu.controls:' + scope;
 const uuidPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;

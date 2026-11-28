@@ -21,7 +21,7 @@ import { withRequestDeadline } from '../runtime/requestDeadline';
 import { activeModelFallbackSince, isWaitingForModelQuota, xiaozhuModelWaitLabel } from '../runtime/xiaozhuActivity';
 import { useAssistantConversation } from '../runtime/assistantConversation';
 import {readManualTaskSubmission,saveManualTaskSubmission,type ManualTaskSubmission} from '../runtime/xiaozhuManualTask';
-import { answerFingerprint, answerRequestBody, saveTaskControls, type TaskStateAction } from '../runtime/xiaozhuControlRequests';
+import { answerFingerprint, answerRequestBody, isCurrentTaskUpdate, saveTaskControls, type TaskStateAction } from '../runtime/xiaozhuControlRequests';
 import { useTaskAttachmentDownloads } from '../runtime/taskAttachmentDownloads';
 
 const LABEL:Record<AgentTaskView['state'],string>={queued:'待领取',running:'执行中',waiting_time:'等待继续',waiting_condition:'等待资料变化',waiting_human:'待本人确认',paused:'已暂停',succeeded:'执行结束',failed:'执行失败',cancelled:'已停止',expired:'已到期',budget_exhausted:'达到限额',access_changed:'权限已变化'};
@@ -481,6 +481,11 @@ function TaskPanel({workspaceId,scope,onConnections,rowAction,refreshSignal,onTa
     if(checkingState&&(contentRestricted(item)||item.state==='access_changed')){
      hideDetailContents(item.id,contentRestricted(item)?item:null,'任务暂时无法核对');
      return;
+    }
+    if(checkingState){
+     const visible=detailRef.current;
+     if(!Number.isSafeInteger(item.version)||!isCurrentTaskUpdate(plan.row,item)
+       ||(visible?.id===item.id&&!isCurrentTaskUpdate(visible,item)))throw new Error('任务暂时无法核对');
     }
     if(checkingState&&item.version===plan.row.version&&item.canControl
      &&!['cancelled','succeeded','failed','expired','budget_exhausted'].includes(item.state)){
