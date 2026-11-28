@@ -105,6 +105,9 @@ export function sheetRows(xml: string, shared: string[], dates: Set<number>, dat
   for(const row of xml.matchAll(/<row\b([^>]*)>([\s\S]*?)<\/row>/g)){
     const declared=attr(row[1],'r');
     let rowNumber=declared===undefined?undefined:Number(declared);
+    const outsideDeclared=selectedRows&&rowNumber!==undefined&&!selectedRows.some(range=>rowNumber!>=range.from&&rowNumber!<=range.to);
+    // Earlier cursors can carry the attributed cached-value mode from an excluded row.
+    if(outsideDeclared&&(attributedValues||!/<v\s/.test(row[2])))continue;
     let conflictingCoordinates=false,next=0,columnLimit=false;
     const cells:string[]=[];
     for(const c of row[2].matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)){
@@ -120,12 +123,17 @@ export function sheetRows(xml: string, shared: string[], dates: Set<number>, dat
       if(col>=COLUMNS_MAX){columnLimit=true;continue;}
       const type = attr(' ' + head, 't'), style = Number(attr(' ' + head, 's') ?? -1);
       const valueTag = /<v(\s[^>]*)?>([\s\S]*?)<\/v>/.exec(body);
+      if(outsideDeclared&&!valueTag?.[1])continue;
       const raw = valueTag?.[2];
       let value = '';
       if (type === 's') value = shared[Number(raw)] ?? '';
       else if (type === 'inlineStr') value = [...body.matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/g)].map(t => decodeXml(t[1])).join('');
       else if (type === 'b') value = raw === '1' ? 'TRUE' : raw === '0' ? 'FALSE' : '';
-      else if (raw !== undefined) { const v = decodeXml(raw); const n = Number(v); value = (!type || type === 'n') && dates.has(style) && Number.isFinite(n) ? serialDate(n, date1904) : v; }
+      else if (raw !== undefined) {
+        const v=decodeXml(raw),n=Number(v),isDate=(!type||type==='n')&&dates.has(style)&&Number.isFinite(n);
+        if(isDate&&outsideDeclared){attributedValues=true;continue;}
+        value=isDate?serialDate(n,date1904):v;
+      }
       cells[col] = cellText(value);
       if(valueTag?.[1]&&type!=='inlineStr'&&cells[col])attributedValues=true;
     }
