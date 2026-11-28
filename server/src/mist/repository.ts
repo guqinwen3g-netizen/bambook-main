@@ -2329,7 +2329,8 @@ export class MistRepository {
       this.assertTaskSources(row,actor,c);
       const files=c.attachments??[];
       if(files.length){
-        const privacy=await prepareFilePrivacy(this.files,row.id,row.state);
+        // own() prepares this row once per transaction, including the fresh read after parsing.
+        const privacy=ROW_FILE_PRIVACY.get(row)??await prepareFilePrivacy(this.files,row.id,row.state);
         if(files.some(file=>file.sha256&&restrictedUploadContent(row.state,actor,fileOwner(row),privacy,file.sha256,file.size)))fail('FORBIDDEN','附件的原件权限已变化',403);
       }
       return {files,instructions:c.instructions,questions:c.questions,readScopes:c.attachmentReadScopes};

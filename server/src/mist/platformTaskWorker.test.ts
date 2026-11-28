@@ -1591,6 +1591,51 @@ it.each([
  }
 });
 
+it.each(['verified','unavailable'] as const)('prepares file privacy once per fresh task read snapshot (%s)',async integrity=>{
+ const ceiling={value:null as string[]|null};
+ const f=await fixture(async()=>tool('bambook_task',{action:'finish',outcome:'succeeded',result:'已核对。'}),{ceiling,mode:'read'});
+ const now=new Date().toISOString(), bytes=pdf('ORDINARY-TASK-ORIGINAL');
+ const storage=new MistPrivateFiles(path.join(directory,'files'));
+ const protectedOriginal=await storage.write(f.workspace.id,{name:'tax-source.txt',mimeType:'text/plain',bytes:Buffer.alloc(bytes.length,88)},now);
+ const {sha256:_sha256,...legacyOriginal}=protectedOriginal;
+ const state=(await f.local.database.mistWorkspace.findUnique({where:{id:f.workspace.id}})).state;
+ const taxBill={id:randomUUID(),code:'TEST-TAX-ORIGINAL',supplierId:'supplier',supplier:'Supplier',invoiceType:'vat-special',
+  invoiceNo:'INV-SIM',invoiceDate:'2026-11-13',currency:'CNY',amount:100,taxAmount:13,taxRate:'13%',lines:[],terms:[],
+  due:'2026-11-13',dueBasis:'Contract',fileIds:[protectedOriginal.id],note:'',state:'open',registeredAt:now,registeredBy:'Finance'};
+ await f.local.database.mistWorkspace.update({where:{id:f.workspace.id},data:{state:{...state,
+  files:[...state.files,legacyOriginal],payables:{...state.payables,bills:[...state.payables.bills,taxBill]},
+ }}});
+ ceiling.value=['ai:chat','orders:read'];
+ f.worker.start(3_600_000);
+ const task=(await f.human.post(f.base+'/personal-agent/tasks')
+  .field('task',JSON.stringify({requestId:randomUUID(),name:'核对订单和原件',instructions:'核对所选订单及 PDF 原件。',
+   intentRefs:[{kind:'orders',id:state.orders[0].id}]}))
+  .attach('attachments',bytes,'task-original.pdf').expect(201)).body.item;
+ const job=(await f.repository.duePlatformTasks()).find(item=>item.taskId===task.id)!;
+ const actor=await f.repository.claimPlatformTask(job,'test-file-privacy',f.local.agentDelegation.makeTaskCredential);
+ expect(actor).toBeTruthy();
+ const fileId=task.attachments[0].id, originalRead=MistPrivateFiles.prototype.read, originalDigest=MistPrivateFiles.prototype.digest;
+ let sourceUnavailable=false;
+ const reads=vi.spyOn(MistPrivateFiles.prototype,'read').mockImplementation(async function(this:MistPrivateFiles,workspaceId,file){
+  const original=await originalRead.call(this,workspaceId,file);
+  if(file.id===fileId&&integrity==='unavailable')sourceUnavailable=true;
+  return original;
+ });
+ const availability:boolean[]=[];
+ vi.spyOn(MistPrivateFiles.prototype,'digest').mockImplementation(async function(this:MistPrivateFiles,workspaceId,file){
+  if(file.id===protectedOriginal.id){
+   availability.push(!sourceUnavailable);
+   if(sourceUnavailable)throw new Error('Legacy source digest unavailable');
+  }
+  return originalDigest.call(this,workspaceId,file);
+ });
+ const read=f.repository.fileText(actor!,f.workspace.id,fileId);
+ if(integrity==='unavailable')await expect(read).rejects.toMatchObject({status:403,code:'FORBIDDEN'});
+ else await expect(read).resolves.toMatchObject({kind:'pdf',text:expect.stringContaining('ORDINARY-TASK-ORIGINAL')});
+ expect(availability).toEqual([true,integrity==='verified']);
+ expect(reads.mock.calls.filter(([,file])=>file.id===fileId)).toHaveLength(2);
+});
+
 it('sends selected scanned pages without the intervening pages or other attachments',async()=>{
  const complete=vi.fn(async (_input:LlmCompletionInput)=>tool('bambook_task',{action:'finish',outcome:'succeeded',result:'已核对指定两页。'}));
  const pageInfo=vi.spyOn(PDFParse.prototype,'getInfo');
