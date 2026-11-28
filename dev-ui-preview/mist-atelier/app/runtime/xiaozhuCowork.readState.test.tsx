@@ -662,7 +662,7 @@ it.each(['succeeded','cancelled','denied'])('checks a saved resume after reload 
 
 it('checks an unconfirmed resume without writing and only resends explicitly after an unchanged read',async()=>{
  const paused={...task,state:'paused',version:3,canControl:true},resumed={...paused,state:'queued',version:4};
- const posts:string[]=[];let readable=false;
+ const posts:string[]=[];let readable=false,older=false;
  api.mockImplementation(async(url:string,init?:RequestInit)=>{
   if(url.endsWith('/task/resume')){
    posts.push(String(init?.body));
@@ -671,7 +671,7 @@ it('checks an unconfirmed resume without writing and only resends explicitly aft
   }
   if(url.endsWith('/task')){
    if(!readable)throw Object.assign(new Error('任务读取暂不可用'),{status:503});
-   return {item:paused};
+   return {item:older?{...paused,updatedAt:'2026-11-17T04:00:30Z'}:paused};
   }
   return url.endsWith('/agent-tasks')?{items:[paused],nextCursor:null}:loaded(url);
  });
@@ -680,7 +680,11 @@ it('checks an unconfirmed resume without writing and only resends explicitly aft
  await act(async()=>channel.resume(channel.tasks[0]));
  expect(posts).toHaveLength(1);
  expect(channel.controls.task?.canCheckResume).toBe(true);
- readable=true;
+ readable=true;older=true;
+ await act(async()=>channel.checkResume(channel.tasks[0]));
+ expect(posts).toHaveLength(1);
+ expect(channel.controls.task?.canCheckResume).toBe(true);
+ older=false;
  await act(async()=>channel.checkResume(channel.tasks[0]));
  expect(posts).toHaveLength(1);
  expect(channel.controls.task?.canCheckResume).toBeFalsy();

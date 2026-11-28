@@ -179,9 +179,13 @@ function shareCoworkTaskRead(flights: Map<string, TaskReadFlight>, base: string,
   });
 }
 
+function isCurrentTaskUpdate(previous: AgentTaskView, next: AgentTaskView) {
+  return !(previous.id !== next.id || previous.identityId !== next.identityId || previous.executor !== next.executor
+    || next.version < previous.version || next.updatedAt < previous.updatedAt);
+}
+
 function mergeTaskUpdate(previous: AgentTaskView, next: AgentTaskView): AgentTaskView {
-  if (previous.id !== next.id || previous.identityId !== next.identityId || previous.executor !== next.executor
-    || next.version < previous.version || next.updatedAt < previous.updatedAt) return previous;
+  if (!isCurrentTaskUpdate(previous,next)) return previous;
   return previous.conversationId && !next.conversationId ? { ...next, conversationId: previous.conversationId } : next;
 }
 
@@ -1091,7 +1095,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       if(request.action==='resume'){
         if(!isCurrent()||deniedHistory.current!==denial)return;
         const previous=currentTasks.current.find(item=>item.id===task.id);
-        if((previous&&restrictedTask(previous))||latest.version<Math.max(request.version,previous?.version??0))return;
+        if(latest.version<request.version||previous&&(restrictedTask(previous)||!isCurrentTaskUpdate(previous,latest)))return;
         clearStaleProgress(task.id);
         applyTaskUpdate(latest);
         if(latest.version===request.version&&latest.state==='paused'&&latest.canControl){
