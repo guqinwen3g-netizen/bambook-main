@@ -834,8 +834,13 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       backgroundAt.clear();
       poll();
     };
+    const recheckForeground = () => {
+      const {foregroundId}=progressTargets.current;
+      if(canPoll()&&foregroundId&&retry.has(foregroundId))void readProgress(foregroundId);
+    };
     const timer = window.setInterval(poll, 1000);
     document.addEventListener('visibilitychange', refreshVisible);
+    window.addEventListener('focus', recheckForeground);
     window.addEventListener('offline', offline);
     window.addEventListener('online', refreshVisible);
     return () => {
@@ -844,6 +849,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       abortReads();
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', refreshVisible);
+      window.removeEventListener('focus', recheckForeground);
       window.removeEventListener('offline', offline);
       window.removeEventListener('online', refreshVisible);
     };

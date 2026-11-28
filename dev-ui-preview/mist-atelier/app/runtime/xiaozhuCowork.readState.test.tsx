@@ -1465,11 +1465,11 @@ it('releases a stalled paginated history read and ignores its late response afte
   }
 });
 
-it('checks the original task immediately when the browser reconnects during progress backoff', async () => {
+it.each(['online','focus'])('checks the original foreground task on %s during progress backoff', async eventName => {
   vi.useFakeTimers();
   const conversationId = 'conversation_reconnect';
   const running = { ...task, conversationId, state: 'running', version: 2, result: '' };
-  const finished = { ...task, conversationId, version: 3 };
+  const recovered = { ...running, version: 3, executionStage: 'model' };
   let connected = false;
   const attempted = () => api.mock.calls.filter(([url]) => url.endsWith('/agent-tasks/task')).length;
   try {
@@ -1478,7 +1478,7 @@ it('checks the original task immediately when the browser reconnects during prog
       if (url.endsWith('/agent-tasks')) return { items: [running], nextCursor: null };
       if (url.endsWith('/agent-tasks/task')) {
         if (!connected) throw new TypeError('Failed to fetch');
-        return { item: finished };
+        return { item: recovered };
       }
       return loaded(url);
     });
@@ -1491,10 +1491,15 @@ it('checks the original task immediately when the browser reconnects during prog
     expect(channel.staleProgressIds?.has('task')).toBe(true);
 
     connected = true;
-    await act(async () => window.dispatchEvent(new Event('online')));
+    await act(async () => {
+      window.dispatchEvent(new Event(eventName));
+      window.dispatchEvent(new Event(eventName));
+    });
     expect(attempted()).toBe(5);
-    expect(channel.tasks[0]).toEqual(finished);
+    expect(channel.tasks[0]).toEqual(recovered);
     expect(channel.staleProgressIds?.has('task') ?? false).toBe(false);
+    await act(async () => window.dispatchEvent(new Event('focus')));
+    expect(attempted()).toBe(5);
     expect(api.mock.calls.filter(([url]) => url.endsWith('/agent-tasks'))).toHaveLength(1);
     expect(api.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
   } finally {
