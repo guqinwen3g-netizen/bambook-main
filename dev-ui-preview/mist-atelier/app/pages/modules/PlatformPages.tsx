@@ -279,34 +279,74 @@ export function AssistantPage(){
   const [attachmentCheckFailure,setAttachmentCheckFailure]=React.useState<string>();
   const [attachmentCheckAttempt,retryAttachmentCheck]=React.useReducer((attempt:number)=>attempt+1,0);
   const attachmentCheck=React.useRef({read:cowork.refreshTask,track:cowork.track});
+  const attachmentCheckFailures=React.useRef<{
+    scope:string; attempt:number; tasks:Map<string,'retry'|'unavailable'>;
+  }>(undefined);
   attachmentCheck.current={read:cowork.refreshTask,track:cowork.track};
   React.useEffect(()=>{
+    if(attachmentCheckFailures.current?.scope!==attachmentScope||attachmentCheckFailures.current.attempt!==attachmentCheckAttempt)
+      attachmentCheckFailures.current={scope:attachmentScope,attempt:attachmentCheckAttempt,tasks:new Map()};
     if(!w.workspace?.id||!canChat||cowork.loading||cowork.error||!uncheckedAttachments.length)return;
-    const controller=new AbortController();
-    setAttachmentCheckFailure(undefined);
-    const {read,track}=attachmentCheck.current;
+    const failures=attachmentCheckFailures.current.tasks;
     const taskIds=[...new Set(uncheckedAttachments.map(ref=>ref.taskId))];
-    void Promise.allSettled(taskIds.map(async taskId=>[taskId,await read(taskId,controller.signal)] as const)).then(results=>{
-      if(controller.signal.aborted||live.current!==scope||liveConversation.current!==conversationId)return;
-      const originalTasks=new Map(results.flatMap(result=>result.status==='fulfilled'?[result.value]:[]));
-      const restored=new Map<string,AssistantAttachmentRef>();
-      const authorizedTasks=new Set<AgentTaskView>();
-      for(const ref of uncheckedAttachments){
-        const {taskId,fileId}=ref;
-        const task=originalTasks.get(taskId);
-        if(!task||task.conversationId!==conversationId||task.executor!=='platform'||task.automationId||task.contentRestricted||task.state==='access_changed')continue;
-        const file=task.attachments?.find(item=>item.id===fileId);
-        if(!file?.name||!Number.isSafeInteger(file.size)||file.size<=0||file.size>TASK_ATTACHMENT_BYTES)continue;
-        restored.set(fileId,{...taskAttachmentRefPayload(ref),name:file.name,size:file.size});
-        authorizedTasks.add(task);
+    // A partial restoration rerenders the draft. Keep known failures until an explicit retry or a transient reconnect.
+    let active:{controller:AbortController;taskIds:string[]}|undefined;
+    const verify=(reconnected=false)=>{
+      if(active||!navigator.onLine)return;
+      const pending=taskIds.filter(id=>!failures.has(id)||reconnected&&failures.get(id)==='retry');
+      if(!pending.length)return;
+      const request={controller:new AbortController(),taskIds:pending};
+      active=request;
+      setAttachmentCheckFailure(undefined);
+      const {read,track}=attachmentCheck.current;
+      void Promise.allSettled(pending.map(taskId=>read(taskId,request.controller.signal))).then(results=>{
+        if(active!==request||request.controller.signal.aborted||live.current!==scope||liveConversation.current!==conversationId)return;
+        active=undefined;
+        const originalTasks=new Map<string,AgentTaskView>();
+        results.forEach((result,index)=>{
+          const taskId=pending[index];
+          if(result.status==='fulfilled'&&result.value)originalTasks.set(taskId,result.value);
+          const status=Number(result.status==='rejected'?(result.reason as {status?:number}|null)?.status:undefined);
+          const retry=result.status==='rejected'&&(!Number.isFinite(status)||status===0||status===408||status===429||status>=500);
+          failures.set(taskId,retry?'retry':'unavailable');
+        });
+        const restored=new Map<string,AssistantAttachmentRef>();
+        const authorizedTasks=new Set<AgentTaskView>();
+        for(const ref of uncheckedAttachments){
+          const {taskId,fileId}=ref;
+          const task=originalTasks.get(taskId);
+          if(!task||task.conversationId!==conversationId||task.executor!=='platform'||task.automationId||task.contentRestricted||task.state==='access_changed')continue;
+          const file=task.attachments?.find(item=>item.id===fileId);
+          if(!file?.name||!Number.isSafeInteger(file.size)||file.size<=0||file.size>TASK_ATTACHMENT_BYTES)continue;
+          restored.set(fileId,{...taskAttachmentRefPayload(ref),name:file.name,size:file.size});
+          authorizedTasks.add(task);
+        }
+        if(restored.size){
+          for(const task of authorizedTasks)track(task);
+          setAttachmentRefs(refs=>refs.map(ref=>ref.needsVerification?(restored.get(ref.fileId)??ref):ref));
+        }
+        if(restored.size!==uncheckedAttachments.length)setAttachmentCheckFailure(attachmentScope);
+      });
+    };
+    const disconnect=()=>{
+      if(active){
+        for(const id of active.taskIds)failures.set(id,'retry');
+        active.controller.abort();
+        active=undefined;
       }
-      if(restored.size){
-        for(const task of authorizedTasks)track(task);
-        setAttachmentRefs(refs=>refs.map(ref=>ref.needsVerification?(restored.get(ref.fileId)??ref):ref));
-      }
-      if(restored.size!==uncheckedAttachments.length)setAttachmentCheckFailure(attachmentScope);
-    });
-    return()=>controller.abort();
+      setAttachmentCheckFailure(attachmentScope);
+    };
+    const reconnect=()=>verify(true);
+    window.addEventListener('offline',disconnect);
+    window.addEventListener('online',reconnect);
+    if(navigator.onLine)verify();
+    else disconnect();
+    return()=>{
+      window.removeEventListener('offline',disconnect);
+      window.removeEventListener('online',reconnect);
+      active?.controller.abort();
+      active=undefined;
+    };
   },[attachmentScope,attachmentCheckAttempt,canChat,conversationId,cowork.loading,cowork.error,scope,setAttachmentRefs,uncheckedAttachments,w.workspace?.id]);
   const restrictedTaskIds=new Set(cowork.tasks.filter(task=>task.contentRestricted).map(task=>task.id));
   const hasRestrictedAttachment=attachmentRefs.some(ref=>restrictedTaskIds.has(ref.taskId));

@@ -781,6 +781,101 @@ it.each(['withdrawn','different conversation'])('blocks a restored attachment fr
   expect(button('发送')?.disabled).toBe(false);
 });
 
+function originalAttachmentDraft(conversationId:string){
+  const taskIds=['00000000-0000-4000-8000-000000000083','00000000-0000-4000-8000-000000000085'];
+  const originals=taskIds.map((id,index)=>{
+    const fileId=index?'00000000-0000-4000-8000-000000000086':'00000000-0000-4000-8000-000000000084';
+    const name=index?'original-2.xlsx':'original-1.pdf';
+    return {id,identityId:'personal',executor:'platform',conversationId,state:'succeeded',instructions:'原任务',result:'原报告',
+      questions:[],waitingProposalIds:[],createdAt:'2026-11-24T00:00:00Z',updatedAt:'2026-11-24T00:00:01Z',
+      attachments:[{id:fileId,name,size:42}]};
+  });
+  sessionStorage.setItem('mist.xiaozhu.conversation:session-a:workspace',conversationId);
+  sessionStorage.setItem('mist.assistant.conversation:session-a:workspace',JSON.stringify({question:'复核两份原件',selected:[],messages:[],
+    attachmentRefs:originals.map(task=>({taskId:task.id,fileId:task.attachments[0].id}))}));
+  return originals;
+}
+
+it.each([503,403])('only resumes a transient draft original read on reconnect (%s)',async failureStatus=>{
+  const originals=originalAttachmentDraft('c_two_original_reconnect_draft');
+  const reads=[0,0];
+  let reconnected=false;
+  mock.fetch.mockResolvedValue(response({configured:true}));
+  mock.api.mockImplementation(async(url:string)=>{
+    if(url.includes('/agent-identities'))return {items:[{id:'personal',kind:'personal',state:'active'}]};
+    if(url.endsWith('/agent-task-capabilities'))return {platformAvailable:true};
+    const index=originals.findIndex(task=>url.endsWith('/agent-tasks/'+task.id));
+    if(index>=0){
+      reads[index]++;
+      if(index===1&&!reconnected)throw Object.assign(new Error('fixture unavailable'),{status:failureStatus});
+      return {item:originals[index]};
+    }
+    return {items:[],nextCursor:null};
+  });
+  let online=true;
+  const onLine=vi.spyOn(window.navigator,'onLine','get').mockImplementation(()=>online);
+  try{
+    await mount();
+    expect(button('移除附件 original-1.pdf')).toBeTruthy();
+    expect(button('移除附件 original-2.xlsx')).toBeUndefined();
+    expect(button('发送')?.disabled).toBe(true);
+    expect(host.textContent).toContain('无法核验原件');
+    await act(async()=>{online=false;window.dispatchEvent(new Event('offline'));});
+    await act(async()=>{online=true;reconnected=true;window.dispatchEvent(new Event('online'));});
+    expect(reads).toEqual(failureStatus===503?[1,2]:[1,1]);
+    if(failureStatus===503){
+      expect(button('移除附件 original-2.xlsx')).toBeTruthy();
+      expect(button('发送')?.disabled).toBe(false);
+    }else{
+      expect(button('移除附件 original-2.xlsx')).toBeUndefined();
+      expect(button('发送')?.disabled).toBe(true);
+      expect(host.textContent).toContain('无法核验原件');
+    }
+    expect(mock.api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
+  }finally{onLine.mockRestore();}
+});
+
+it.each(['same draft','another conversation','another account'])('cancels an offline source read and only resumes the current draft (%s)',async destination=>{
+  const originals=originalAttachmentDraft('c_offline_original_draft');
+  const reads=[0,0];
+  let oldSignal:AbortSignal|undefined;
+  let resolveOldRead!:(value:{item:typeof originals[number]})=>void;
+  const oldRead=new Promise<{item:typeof originals[number]}>(resolve=>{resolveOldRead=resolve;});
+  mock.fetch.mockResolvedValue(response({configured:true}));
+  mock.api.mockImplementation(async (url:string,init?:RequestInit)=>{
+    if(url.includes('/agent-identities'))return {items:[{id:'personal',kind:'personal',state:'active'}]};
+    if(url.endsWith('/agent-task-capabilities'))return {platformAvailable:true};
+    const index=originals.findIndex(task=>url.endsWith('/agent-tasks/'+task.id));
+    if(index>=0){
+      reads[index]++;
+      if(index===1&&reads[index]===1){oldSignal=init?.signal??undefined;return oldRead;}
+      return {item:originals[index]};
+    }
+    return {items:[],nextCursor:null};
+  });
+  let online=true;
+  const onLine=vi.spyOn(window.navigator,'onLine','get').mockImplementation(()=>online);
+  try{
+    await mount();
+    expect(reads).toEqual([1,1]);
+    expect(oldSignal?.aborted).toBe(false);
+    await act(async()=>{online=false;window.dispatchEvent(new Event('offline'));});
+    expect(oldSignal?.aborted).toBe(true);
+    if(destination==='another conversation')await click('新对话');
+    if(destination==='another account'){
+      mock.sessionKey='session-b';
+      await act(async()=>root!.render(view()));
+    }
+    await act(async()=>{online=true;window.dispatchEvent(new Event('online'));});
+    const unchanged=destination==='same draft';
+    expect(reads).toEqual(unchanged?[2,2]:[1,1]);
+    await act(async()=>resolveOldRead({item:{...originals[1],attachments:[{...originals[1].attachments[0],name:'stale.xlsx'}]}}));
+    expect(host.textContent).not.toContain('stale.xlsx');
+    expect(button('移除附件 original-2.xlsx')).toEqual(unchanged?expect.any(HTMLElement):undefined);
+    expect(mock.api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
+  }finally{onLine.mockRestore();}
+});
+
 it('retains the original submission key when checking finds no receipt and the user resends',async()=>{
  const posts:any[]=[];
  mock.fetch.mockResolvedValue(response({configured:true}));
