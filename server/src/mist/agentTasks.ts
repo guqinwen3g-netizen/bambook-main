@@ -770,9 +770,12 @@ export async function personalTaskActivityCandidates(db: any, workspaceId: strin
 }
 
 export function personalTaskActivity(view: AgentTaskView): AgentTaskActivity | undefined {
-  if ((view.state !== 'running' && view.state !== 'queued') || view.waitingProposalIds.length
+  if ((view.state !== 'running' && view.state !== 'queued') || view.contentRestricted || view.waitingProposalIds.length
     || view.questions?.some(question => !question.answeredAt)) return;
   const currentStep = activeAgentTaskStep(view);
+  const issue = view.executionIssue;
+  const scheduledRetry = view.state === 'queued' && !view.waitingForModelQuota && !view.runnerStatus && issue?.retryAt;
+  const retryInProgress = view.state === 'running' && view.executionStage === 'model' && !view.runnerStatus && issue?.code === 'model_timeout';
   return {
     id: view.id,
     name: agentTaskActivityText(view.name) ?? '小竹任务',
@@ -783,7 +786,8 @@ export function personalTaskActivity(view: AgentTaskView): AgentTaskActivity | u
     ...(view.modelFallbackSince && { modelFallbackSince: view.modelFallbackSince }),
     ...(view.runnerStatus && { runnerStatus: view.runnerStatus }),
     ...(view.state === 'queued' && view.waitingForModelQuota && { waitingForModelQuota: true }),
-    ...(view.state === 'queued' && !view.waitingForModelQuota && view.executionIssue?.retryAt && { retrying: true }),
+    ...(scheduledRetry && issue && { retrying: true, executionIssue: {code: issue.code, retryAt: scheduledRetry} }),
+    ...(retryInProgress && { executionIssue: {code: 'model_timeout' as const} }),
     ...(currentStep && { currentStep }),
   };
 }
