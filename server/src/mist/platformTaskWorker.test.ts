@@ -1120,6 +1120,119 @@ it('retries the first full model timeout promptly and resumes the same task from
  expect(complete).toHaveBeenCalledTimes(3);
  expect(complete.mock.calls[2][0].messages[0].content).toContain('bambook_get');
 });
+function captureRetryTimers(delays:number[]){
+ const pending=new Map<ReturnType<typeof setTimeout>,{deadline:number;fire:()=>void}>();
+ const set=globalThis.setTimeout,clear=globalThis.clearTimeout;
+ vi.spyOn(globalThis,'setTimeout').mockImplementation(((callback:(...args:unknown[])=>void,delay?:number,...args:unknown[])=>{
+  if(delay===undefined||!delays.includes(delay))return set(callback,delay,...args);
+  const handle=set(callback,3_600_000,...args);
+  pending.set(handle,{deadline:Date.now()+delay,fire:()=>{clearTimeout(handle);callback(...args);}});
+  return handle;
+ }) as typeof setTimeout);
+ vi.spyOn(globalThis,'clearTimeout').mockImplementation(((handle:ReturnType<typeof setTimeout>)=>{
+  pending.delete(handle);clear(handle);
+ }) as typeof clearTimeout);
+ return {
+  deadlines:()=>[...pending.values()].map(timer=>timer.deadline),
+  fire:(deadline:number)=>[...pending.values()].find(timer=>timer.deadline===deadline)!.fire(),
+ };
+}
+it('wakes at the saved model retry time without another interval tick or duplicate attempt on replay',async()=>{
+ const complete=vi.fn<(input:LlmCompletionInput)=>Promise<string>>()
+  .mockImplementationOnce(()=>new Promise<string>(()=>{}))
+  .mockResolvedValueOnce(tool('bambook_task',{action:'finish',outcome:'succeeded',result:'已核对。'}));
+ const f=await fixture(complete,{modelTimeoutMs:45});
+ let clock=Date.now();vi.spyOn(Date,'now').mockImplementation(()=>clock);
+ const timers=captureRetryTimers([5000]);
+ f.worker.start(0);
+ const payload={requestId:randomUUID(),name:'核对模拟交期',instructions:'只读核对模拟交期。'};
+ const endpoint=f.base+'/personal-agent/tasks';
+ const {item:task}=(await f.human.post(endpoint).send(payload).expect(201)).body;
+ const queued=await vi.waitFor(async()=>{
+  const current=await f.current(task.id);
+  expect(current).toMatchObject({state:'queued',executionIssue:{code:'model_timeout'}});
+  return current;
+ });
+ await f.worker.settled();
+ const deadline=Date.parse(queued.executionIssue.retryAt);
+ expect(deadline-clock).toBe(5000);
+ expect(timers.deadlines()).toEqual([deadline]);
+ clock=deadline-1;await f.drain();expect(complete).toHaveBeenCalledTimes(1);
+ clock=deadline;timers.fire(deadline);
+ await vi.waitFor(()=>expect(complete).toHaveBeenCalledTimes(2));await f.worker.settled();
+ expect(await f.current(task.id)).toMatchObject({id:task.id,state:'succeeded',result:'已核对。'});
+ const replayed=(await f.human.post(endpoint).send(payload).expect(201)).body.item;
+ expect(replayed).toMatchObject({id:task.id,state:'succeeded'});
+ await f.drain();expect(complete).toHaveBeenCalledTimes(2);
+});
+it.each(['paused','expired'])('moves a retry wake earlier, keeps the later deadline, and ignores a %s task',async blockedState=>{
+ let clock=Date.now();vi.spyOn(Date,'now').mockImplementation(()=>clock);
+ const near=clock+5000,far=clock+30_000;
+ const complete=vi.fn<(input:LlmCompletionInput)=>Promise<string>>()
+  .mockRejectedValueOnce(new LlmProviderRetryError('Model busy',far))
+  .mockImplementationOnce(()=>new Promise<string>(()=>{}));
+ const f=await fixture(complete,{modelTimeoutMs:45});
+ const timers=captureRetryTimers([5000,25_000,30_000]);
+ f.worker.start(0);
+ const create=async(name:string)=>(await f.human.post(f.base+'/personal-agent/tasks').send({requestId:randomUUID(),name,instructions:'只读核对。'}).expect(201)).body.item;
+ const waiting=async(id:string,deadline:number)=>{
+  const task=await vi.waitFor(async()=>{
+   const current=await f.current(id);
+   expect(current.executionIssue?.retryAt).toBe(new Date(deadline).toISOString());
+   return current;
+  });
+  await f.worker.settled();
+  return task;
+ };
+ const later=await create('稍后重试');await waiting(later.id,far);
+ expect(timers.deadlines()).toEqual([far]);
+ const earlier=await create('较早重试');const queued=await waiting(earlier.id,near);
+ expect(timers.deadlines()).toEqual([near]);
+ if(blockedState==='paused')
+  await f.human.post(f.base+'/agent-tasks/'+earlier.id+'/pause').send({requestId:randomUUID(),version:queued.version}).expect(200);
+ else await f.local.database.$transaction(async db=>{
+  const{row,value}=await taskRecord(db,f.workspace.id,earlier.id);
+  await db.mistCommandReceipt.updateMany({where:{id:row.id},data:{result:{...row.result,__agentTask:{...value,expiresAt:near}}}});
+ });
+ const scan=vi.spyOn(f.repository,'duePlatformTasks');
+ clock=near;timers.fire(near);
+ await vi.waitFor(()=>expect(scan).toHaveBeenCalled());await f.worker.settled();
+ expect(complete).toHaveBeenCalledTimes(2);
+ expect(await f.current(earlier.id)).toMatchObject({state:blockedState});
+ expect(await f.current(later.id)).toMatchObject({state:'queued'});
+ expect(timers.deadlines()).toEqual([far]);
+ await f.worker.stop();
+ expect(timers.deadlines()).toEqual([]);
+});
+it('does not poll a due retry while all worker slots are occupied',async()=>{
+ const hold=Promise.withResolvers<string>(),done=tool('bambook_task',{action:'finish',outcome:'succeeded',result:'已核对。'});
+ let clock=Date.now();vi.spyOn(Date,'now').mockImplementation(()=>clock);
+ const deadline=clock+30_000;
+ const complete=vi.fn<(input:LlmCompletionInput)=>Promise<string>>()
+  .mockRejectedValueOnce(new LlmProviderRetryError('Model busy',deadline))
+  .mockImplementationOnce(()=>hold.promise).mockResolvedValueOnce(done);
+ const f=await fixture(complete,{concurrency:1,modelTimeoutMs:30_000+1000});
+ const timers=captureRetryTimers([30_000]);
+ f.worker.start(0);
+ const create=async(name:string)=>(await f.human.post(f.base+'/personal-agent/tasks').send({requestId:randomUUID(),name,instructions:'只读核对。'}).expect(201)).body.item;
+ const pending=await create('需要模型重试');
+ await vi.waitFor(async()=>expect((await f.current(pending.id)).executionIssue?.retryAt).toBe(new Date(deadline).toISOString()));
+ await f.worker.settled();
+ const occupying=await create('占用一个执行位');
+ try{
+  await vi.waitFor(()=>expect(complete).toHaveBeenCalledTimes(2));
+  expect((await f.current(occupying.id)).state).toBe('running');
+  const scan=vi.spyOn(f.repository,'duePlatformTasks');
+  expect(timers.deadlines()).toEqual([deadline]);
+  clock=deadline;timers.fire(deadline);
+  expect(scan).not.toHaveBeenCalled();
+  expect(complete).toHaveBeenCalledTimes(2);
+  expect((await f.current(pending.id)).state).toBe('queued');
+ }finally{hold.resolve(done);}
+ await vi.waitFor(()=>expect(complete).toHaveBeenCalledTimes(3));
+ await f.worker.settled();
+ expect(await f.current(pending.id)).toMatchObject({state:'succeeded'});
+});
 it('projects the queued model timeout and the actual retry into personal sidebar activity',async()=>{
  const entered=Promise.withResolvers<void>(),retry=Promise.withResolvers<string>();
  const complete=vi.fn<(input:LlmCompletionInput)=>Promise<string>>()

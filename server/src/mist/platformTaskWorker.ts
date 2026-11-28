@@ -116,12 +116,17 @@ export async function invokePlatformTaskTool(repository:MistRepository,actor:Age
   return data;
 }
 
+const MAX_RETRY_WAKE_DEADLINES=64;
+
 /** Opt-in platform tasks only; no legacy/external task is automatically taken over. */
 export class MistPlatformTaskWorker{
   private enabled=false;private timer?:ReturnType<typeof setInterval>;private initial?:ReturnType<typeof setTimeout>;private scanning=false;private scanDone:Promise<void>=Promise.resolve();
   private runs=new Map<string,{abort:AbortController;done:Promise<void>}>();private readonly owners=new Map<string,string>();private readonly complete:(input:LlmCompletionInput)=>Promise<string>;private readonly id='platform-'+randomUUID();
   private wakeTimer?:ReturnType<typeof setTimeout>;
   private wakeRequested=false;
+  private readonly retryWakeDeadlines=new Set<number>();
+  private retryWakeAt?:number;
+  private retryWakeTimer?:ReturnType<typeof setTimeout>;
   private conditionCursor?:{createdAt:string;id:string};
   constructor(private readonly repository:MistRepository,private readonly options:PlatformTaskWorkerOptions){this.complete=options.complete??createLlmCompleter({platformProfile:'agent-task',validateResponse:parsePlatformTaskPlan,cooldownStore:options.cooldownStore});}
   get running(){return this.enabled;}
@@ -140,10 +145,34 @@ export class MistPlatformTaskWorker{
     this.wakeTimer=setTimeout(()=>{this.wakeTimer=undefined;void this.tick();},0);
     this.wakeTimer.unref?.();
   }
+  private scheduleRetryWake(retryAt:number|undefined){
+    if(!this.enabled||retryAt===undefined)return;
+    this.retryWakeDeadlines.add(retryAt);
+    // The periodic durable queue scan covers evicted deadlines and process restarts.
+    if(this.retryWakeDeadlines.size>MAX_RETRY_WAKE_DEADLINES)
+      this.retryWakeDeadlines.delete(Math.max(...this.retryWakeDeadlines));
+    this.armRetryWake();
+  }
+  private armRetryWake(){
+    if(!this.enabled||!this.retryWakeDeadlines.size)return;
+    const next=Math.min(...this.retryWakeDeadlines);
+    if(this.retryWakeAt===next)return;
+    clearTimeout(this.retryWakeTimer);
+    this.retryWakeAt=next;
+    this.retryWakeTimer=setTimeout(()=>{
+      this.retryWakeTimer=undefined;this.retryWakeAt=undefined;
+      const now=Date.now();
+      for(const deadline of this.retryWakeDeadlines)if(deadline<=now)this.retryWakeDeadlines.delete(deadline);
+      if(now>=next)this.wake();
+      this.armRetryWake();
+    },Math.max(0,next-Date.now()));
+    this.retryWakeTimer.unref?.();
+  }
   async stop(){
     this.enabled=false;this.wakeRequested=false;
-    clearInterval(this.timer);clearTimeout(this.initial);clearTimeout(this.wakeTimer);
-    this.initial=undefined;this.wakeTimer=undefined;
+    clearInterval(this.timer);clearTimeout(this.initial);clearTimeout(this.wakeTimer);clearTimeout(this.retryWakeTimer);
+    this.initial=undefined;this.wakeTimer=undefined;this.retryWakeTimer=undefined;this.retryWakeAt=undefined;
+    this.retryWakeDeadlines.clear();
     for(const run of this.runs.values())run.abort.abort();
     await this.scanDone;await Promise.allSettled([...this.runs.values()].map(r=>r.done));
   }
@@ -570,7 +599,11 @@ export class MistPlatformTaskWorker{
         this.options.onError?.(issue?'PLATFORM_TASK_MODEL_RETRY':'PLATFORM_TASK_RECOVERY_REQUIRED');
       }
     }finally{
-      clearInterval(pulse);if(actor)await this.repository.releasePlatformTask(actor,issue,providerRetryAt).catch(()=>{});
+      clearInterval(pulse);
+      if(actor){
+        const retryAt=await this.repository.releasePlatformTask(actor,issue,providerRetryAt).catch(()=>undefined);
+        this.scheduleRetryWake(retryAt);
+      }
     }
   }
 }
