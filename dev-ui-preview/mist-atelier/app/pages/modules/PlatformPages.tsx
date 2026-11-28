@@ -184,12 +184,15 @@ function threadCitationScroller(thread:HTMLElement){
   return document.scrollingElement;
 }
 
+type ReportDraftOrigin={scope:string;taskId:string};
+type AssistantDraftEditor={spec:ModuleEditorSpec;origin?:ReportDraftOrigin};
+
 export function AssistantPage(){
   const nav=useNav(),tasksOpen=nav.route.section==='tasks'||nav.route.section==='agent';
   const rulesRoute=nav.route.section==='automations';
   const readOnlyRoute=nav.route.section==='read-only';
   const originTaskId=nav.route.section==='task-origin'?nav.route.id:undefined;
-  const w=usePlatform(),[kind,setKind]=React.useState('orders'),[query,setQuery]=React.useState(''),[editor,setEditor]=useRouteDraft<ModuleEditorSpec|null>(null);
+  const w=usePlatform(),[kind,setKind]=React.useState('orders'),[query,setQuery]=React.useState(''),[editor,setEditor]=useRouteDraft<AssistantDraftEditor|null>(null);
   const hasWorkspace=!!w.workspace?.id;
   const scope=w.session.sessionKey+':'+(w.workspace?.id??'');
   const conversation=useAssistantConversation(scope);
@@ -593,7 +596,33 @@ export function AssistantPage(){
     setError('');
     field.current?.focus();
   };
-  const draft=(content:string)=>setEditor({title:'保存可审阅草稿',fields:[f('title','标题'),f('orderId','关联订单','select',{required:false,options:[{value:'',label:'不关联订单'},...orderOptions(w.state)]}),f('content','草稿内容','textarea')],initialValues:{title:'',orderId:'',content},submit:v=>w.command({type:'platform.assistant.saveDraft',payload:{title:str(v,'title'),content:str(v,'content'),orderId:str(v,'orderId')}})});
+  const reportDraftAccess=React.useRef({scope:attachmentScope,canChat,visibleTasks,editor});
+  reportDraftAccess.current={scope:attachmentScope,canChat,visibleTasks,editor};
+  const canUseReportDraft=(origin:ReportDraftOrigin)=>{
+    const current=reportDraftAccess.current;
+    return current.canChat&&current.scope===origin.scope
+      &&current.visibleTasks.some(task=>task.id===origin.taskId&&!task.contentRestricted&&task.state!=='access_changed');
+  };
+  const visibleEditor=editor&&(!editor.origin||canUseReportDraft(editor.origin))?editor:null;
+  React.useEffect(()=>{
+    if(editor?.origin&&!visibleEditor)setEditor(current=>current===editor?null:current);
+  },[editor,visibleEditor,setEditor]);
+  const draft=(content:string,task?:AgentTaskView)=>{
+    const origin=task?{scope:attachmentScope,taskId:task.id}:undefined;
+    if(origin&&!canUseReportDraft(origin))return;
+    const next:AssistantDraftEditor={origin,spec:{
+      title:'保存可审阅草稿',fields:[f('title','标题'),
+        f('orderId','关联订单','select',{required:false,options:[{value:'',label:'不关联订单'},...orderOptions(w.state)]}),
+        f('content','草稿内容','textarea')],
+      initialValues:{title:'',orderId:'',content},
+      submit:v=>{
+        if(origin&&(reportDraftAccess.current.editor!==next||!canUseReportDraft(origin)||!w.isCurrent()))
+          throw new Error('权限已变化');
+        return w.command({type:'platform.assistant.saveDraft',payload:{title:str(v,'title'),content:str(v,'content'),orderId:str(v,'orderId')}});
+      },
+    }};
+    setEditor(next);
+  };
   const saved=w.platform?.assistantDrafts??[];
   const status=cowork.checkingAvailability?<Pill tone="neutral">{uiText('正在检查任务服务')}</Pill>:taskCreationUnavailable?<Pill tone="warn">{uiText("暂不可交办")}</Pill>:configuration?.configured?<Pill tone="ai">{uiText(configuration.subscription?.connected?'平台模型已连接':'服务器模型已配置')}</Pill>:configuration?<Pill tone="warn">{uiText("模型未连接")}</Pill>:<Pill>{uiText(checking?'正在读取模型配置':'尚未核实模型配置')}</Pill>;
   const hint=selected.length ? `已引用 ${selected.length} / 12 个来源` : '';
@@ -815,7 +844,7 @@ export function AssistantPage(){
             clickedCitation.current=event.target instanceof Element?event.target.closest<HTMLButtonElement>('.mist-xz-md button.mist-xz-ref'):null;
           }} onScroll={e=>{const el=e.currentTarget,near=el.scrollHeight-el.scrollTop-el.clientHeight<96;atBottomRef.current=near;setAtBottom(near);}}>
             <div className="mist-xz-col">
-              {useTaskThread?<XiaozhuThread tasks={visibleTasks} staleProgressIds={cowork.staleProgressIds} onRecheckProgress={cowork.recheckProgress} onCheckAttachmentReceipt={cowork.checkAttachmentReceipt} offerProgressRecheck={taskCreationUnavailable} workLog={{expanded:workLogExpanded,setExpanded:setWorkLogExpanded}} answerDraft={{read:(taskId,questionId)=>answerDrafts.get(taskAnswerDraftKey(taskId,questionId))?.text??'',write:setAnswerDraft,readFiles:conversation.readAnswerFiles,writeFiles:conversation.setAnswerFiles}} onVoiceTask={canStartTaskVoice?(task,questionId)=>void voice.start(task.id,questionId):undefined} onPreviewAttachment={previewAttachment} onDownloadAttachment={downloadAttachment} controls={cowork.controls} composerStopTaskId={composerStopTask?.id} onReuseAttachment={cowork.available&&!busy&&!inCall&&!uncheckedAttachments.length?reuseAttachment:undefined} index={index} proposals={w.state?.agentProposals??[]} onOpenFile={fileId=>{const file=w.state?.files.find(f=>f.id===fileId);if(!file){toast(uiText('文件已不可见'),'bad');return;}void w.downloadFile(file).catch((e:Error)=>toast(e.message,'bad'));}} onAnswer={(t,id,text,files)=>void cowork.answer(t,id,text,files)} onCheckAnswer={(t,id)=>void cowork.checkAnswer(t,id)} onCancel={t=>void cowork.cancel(t)} onResume={cowork.available?t=>void cowork.resume(t):undefined} onCheckResume={t=>void cowork.checkResume(t)} onCheckStop={t=>void cowork.checkStop(t)} onRetry={cowork.available?retryTask:undefined} retryBlocked={retryBlocked} onCopy={text=>{void navigator.clipboard?.writeText(text).then(()=>toast(uiText('已复制')),()=>toast(uiText('复制失败，请手动选择文字'),'bad'));}} onDraft={text=>draft(text)} onAutomate={text=>{setAutomationSeed(text);setAutomations(true);}} onOpenRecord={openThreadSource} onProposal={setProposalId} onRefreshProposals={refreshConfirmations} refreshingProposals={w.loading||w.saving} onDecide={decide} proposalsBlocked={w.saving||!!w.pending||!!w.pendingCreate} pendingProposalId={pendingProposalId} onRecoverProposal={recoverProposal}/>
+              {useTaskThread?<XiaozhuThread tasks={visibleTasks} staleProgressIds={cowork.staleProgressIds} onRecheckProgress={cowork.recheckProgress} onCheckAttachmentReceipt={cowork.checkAttachmentReceipt} offerProgressRecheck={taskCreationUnavailable} workLog={{expanded:workLogExpanded,setExpanded:setWorkLogExpanded}} answerDraft={{read:(taskId,questionId)=>answerDrafts.get(taskAnswerDraftKey(taskId,questionId))?.text??'',write:setAnswerDraft,readFiles:conversation.readAnswerFiles,writeFiles:conversation.setAnswerFiles}} onVoiceTask={canStartTaskVoice?(task,questionId)=>void voice.start(task.id,questionId):undefined} onPreviewAttachment={previewAttachment} onDownloadAttachment={downloadAttachment} controls={cowork.controls} composerStopTaskId={composerStopTask?.id} onReuseAttachment={cowork.available&&!busy&&!inCall&&!uncheckedAttachments.length?reuseAttachment:undefined} index={index} proposals={w.state?.agentProposals??[]} onOpenFile={fileId=>{const file=w.state?.files.find(f=>f.id===fileId);if(!file){toast(uiText('文件已不可见'),'bad');return;}void w.downloadFile(file).catch((e:Error)=>toast(e.message,'bad'));}} onAnswer={(t,id,text,files)=>void cowork.answer(t,id,text,files)} onCheckAnswer={(t,id)=>void cowork.checkAnswer(t,id)} onCancel={t=>void cowork.cancel(t)} onResume={cowork.available?t=>void cowork.resume(t):undefined} onCheckResume={t=>void cowork.checkResume(t)} onCheckStop={t=>void cowork.checkStop(t)} onRetry={cowork.available?retryTask:undefined} retryBlocked={retryBlocked} onCopy={text=>{void navigator.clipboard?.writeText(text).then(()=>toast(uiText('已复制')),()=>toast(uiText('复制失败，请手动选择文字'),'bad'));}} onDraft={task=>draft(task.result,task)} onAutomate={text=>{setAutomationSeed(text);setAutomations(true);}} onOpenRecord={openThreadSource} onProposal={setProposalId} onRefreshProposals={refreshConfirmations} refreshingProposals={w.loading||w.saving} onDecide={decide} proposalsBlocked={w.saving||!!w.pending||!!w.pendingCreate} pendingProposalId={pendingProposalId} onRecoverProposal={recoverProposal}/>
               :<div className="mist-xz-thread">{visibleMessages.map((m,i)=>m.role==='user'?<div key={i} className="mist-xz-turn"><div className="mist-xz-user">{m.content}</div></div>:<div key={i} className="mist-xz-turn"><XiaozhuTurnShell><XiaozhuMarkdown text={m.content} index={index} onOpen={(view,id,target)=>w.go(view,id,target)}/>{m.truncated&&<p className="mist-xz-note">{uiText("回复较长，已截断。可缩小问题范围继续询问。")}</p>}
                 <div className="mist-xz-acts">{m.sources?.map(source=><Button key={source.id} size="sm" variant="quiet" iconRight={ArrowRight} onClick={()=>w.go(source.view,source.entityId)}>{uiText(source.label)}</Button>)}{canChat&&<Button size="sm" variant="quiet" icon={FileText} onClick={()=>draft(m.content)}>{uiText("保存草稿")}</Button>}</div></XiaozhuTurnShell></div>)}
                 {busy&&<div className="mist-xz-turn"><XiaozhuTurnShell><span className="mist-xz-shimmer" aria-label={uiText("小竹正在回复")}>{uiText('正在思考')}</span></XiaozhuTurnShell></div>}</div>}
@@ -868,7 +897,7 @@ export function AssistantPage(){
       onClose={()=>setTaskPreview(undefined)}
       load={()=>w.readTaskAttachment(previewTask.id,previewFile)}
       onDownload={()=>downloadVisibleAttachment(previewTask.id,previewFile)} />}
-    <ModuleEditorDialog spec={editor} onClose={()=>setEditor(null)}/>
+    <ModuleEditorDialog spec={visibleEditor?.spec??null} onClose={()=>setEditor(current=>current===visibleEditor?null:current)}/>
   </MistPage>;
 }
 export const PLATFORM_PAGES:Record<string,React.FC>={invoices:InvoicePage,pricing:PricingPage,bom:BomPage,risks:RisksPage,claims:ClaimsPage,reports:PlatformReportsPage,dashboard:DashboardPage,'data-center':DataCenterPage,hr:HrOrganizationPage,'business-tools':BusinessToolsPage,assistant:AssistantPage};
