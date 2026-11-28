@@ -22,6 +22,7 @@ import { activeModelFallbackSince, isWaitingForModelQuota, xiaozhuModelWaitLabel
 import { useAssistantConversation } from '../runtime/assistantConversation';
 import {readManualTaskSubmission,saveManualTaskSubmission,type ManualTaskSubmission} from '../runtime/xiaozhuManualTask';
 import { answerFingerprint, answerRequestBody, saveTaskControls, type TaskStateAction } from '../runtime/xiaozhuControlRequests';
+import { useTaskAttachmentDownloads } from '../runtime/taskAttachmentDownloads';
 
 const LABEL:Record<AgentTaskView['state'],string>={queued:'待领取',running:'执行中',waiting_time:'等待继续',waiting_condition:'等待资料变化',waiting_human:'待本人确认',paused:'已暂停',succeeded:'执行结束',failed:'执行失败',cancelled:'已停止',expired:'已到期',budget_exhausted:'达到限额',access_changed:'权限已变化'};
 const ACTION:Record<string,string>={created:'安排任务',connected:'签发任务连接',claimed:'执行器领取',checkpoint:'保存检查点',waiting_human:'等待本人确认',question:'请求补充资料',waiting_time:'等待约定时间',waiting_condition:'等待资料变化',condition_changed:'资料已变化',condition_deadline:'到达最晚时间',answered:'本人补充资料',model_retry:'模型重试',model_paused:'模型已暂停',recovering:'等待接续',confirmed:'本人确认',rejected:'本人拒绝',pause:'暂停任务',resume:'继续任务',cancel:'停止任务',finished:'执行结束'};
@@ -550,6 +551,7 @@ function TaskPanel({workspaceId,scope,onConnections,rowAction,refreshSignal,onTa
   &&!visualPages.length&&!answerQuestion?.worksheetChoiceNames?.length;
  const detailAttachments=detail?.attachments??[];
  const detailAttachmentLabels=taskAttachmentLabels(detailAttachments);
+ const downloadVisibleAttachment=useTaskAttachmentDownloads(scope,detail?[detail]:[],w.downloadTaskAttachment);
  const answerPreviewFile=detail&&answerPreview?.taskId===detail.id&&!contentRestricted(detail)
   ? detailAttachments.find(file=>file.id===answerPreview.fileId) : undefined;
  const detailOrigin=detail&&!contentRestricted(detail)&&detail.state!=='access_changed'&&detail.executor==='platform'
@@ -598,7 +600,7 @@ function TaskPanel({workspaceId,scope,onConnections,rowAction,refreshSignal,onTa
     {(detail.waitingFor||detail.resumeAt||detail.wakeReason)&&<KeyValue items={[...(detail.waitingFor?[{label:uiText('等待资料'),value:detail.waitingFor.label}]:[]),...(detail.resumeAt?[{label:uiText(detail.waitingFor?'等待截止':'计划继续'),value:time(detail.resumeAt)}]:[]),...(detail.wakeReason?[{label:uiText('继续原因'),value:uiText(detail.wakeReason==='changed'?'资料已变化':'到达最晚时间')}]:[])]}/>}
     {detail.waitingFor?.link&&<Button onClick={openOriginal}>{uiText('查看原资料')}</Button>}
     {detail.instructions&&<div className="mist-col"><span className="mist-label">{uiText('任务内容')}</span><p className="mist-sub">{detail.instructions}</p></div>}
-    {detailIssue&&<Banner tone="bad" title={uiText(AGENT_TASK_ISSUE_LABEL[detailIssue.code])}>{!detailProgressUnavailable&&detail.state==='queued'&&detailIssue.retryAt?uiText('下次重试')+' '+time(detailIssue.retryAt):undefined}</Banner>}{detail.checkpoint&&<Banner tone="ai" title={uiText('最近检查点')}>{detail.checkpoint}</Banner>}{detail.result&&!contentRestricted(detail)&&<TaskReport key={detail.id} task={detail}/>}
+    {detailIssue&&<Banner tone="bad" title={uiText(AGENT_TASK_ISSUE_LABEL[detailIssue.code])}>{!detailProgressUnavailable&&detail.state==='queued'&&detailIssue.retryAt?uiText('下次重试')+' '+time(detailIssue.retryAt):undefined}</Banner>}{detail.checkpoint&&<Banner tone="ai" title={uiText('最近检查点')}>{detail.checkpoint}</Banner>}{detail.result&&!contentRestricted(detail)&&<TaskReport key={detail.id} task={detail} downloadAttachment={downloadVisibleAttachment}/>}
     {(detail.questions??[]).map(q=><div className="mist-col" key={q.id}>
      <span className="mist-label">{uiText(q.answeredAt?'Agent提问':'待补充资料')}</span>
      <p className="mist-sub mist-xz-question-copy">{agentQuestionCopy(q.question)}</p>
@@ -644,11 +646,11 @@ function TaskPanel({workspaceId,scope,onConnections,rowAction,refreshSignal,onTa
    {credential&&<FormGrid><Field label={uiText('连接地址')} full><TextInput value={endpoint??''} readOnly/></Field><Field label={uiText('连接凭据')} full><TextInput type="password" value={credential.token} readOnly/></Field><KeyValue items={[{label:uiText('任务'),value:credential.item.name},{label:uiText('有效期至'),value:time(credential.item.expiresAt)}]}/></FormGrid>}
   </Dialog>
   {detail&&answerPreviewFile&&<FilePreview files={[answerPreviewFile]} index={0} onIndex={()=>{}} onClose={()=>setAnswerPreview(undefined)}
-   load={()=>w.readTaskAttachment(detail.id,answerPreviewFile)} onDownload={()=>w.downloadTaskAttachment(detail.id,answerPreviewFile)}/>}
+   load={()=>w.readTaskAttachment(detail.id,answerPreviewFile)} onDownload={()=>downloadVisibleAttachment(detail.id,answerPreviewFile)}/>}
  </div>;
 }
 
-function TaskReport({ task }: { task: AgentTaskView }) {
+function TaskReport({ task, downloadAttachment }: { task: AgentTaskView; downloadAttachment:(taskId:string,file:TaskAttachment)=>Promise<void> }) {
  const workspace = useMistWorkspace(), session = useMistSession(), nav = useNav();
  const [selection, setSelection] = React.useState<{ fileId: string; target?:TaskAttachmentTarget }>();
  const recordRefs = React.useMemo(() => taskReportRecordIndex(task.trail), [task.trail]);
@@ -711,6 +713,6 @@ function TaskReport({ task }: { task: AgentTaskView }) {
     initialSheetRow={typeof selection?.target==='object'?selection.target.row:undefined}
     onIndex={next=>setSelection({fileId:files[next].id})} onClose={()=>setSelection(undefined)}
     load={()=>workspace.readTaskAttachment(task.id,file)}
-    onDownload={()=>workspace.downloadTaskAttachment(task.id,file)}/>}
+    onDownload={()=>downloadAttachment(task.id,file)}/>}
  </>;
 }
