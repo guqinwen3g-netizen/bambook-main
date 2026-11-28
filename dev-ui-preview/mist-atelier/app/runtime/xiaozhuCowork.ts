@@ -1087,10 +1087,12 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
         }
         return;
       }
-      if(request.action==='resume'){
+      if(request.action!=='answer'){
         if(!isCurrent()||deniedHistory.current!==denial)return;
         const previous=currentTasks.current.find(item=>item.id===task.id);
         if(latest.version<request.version||previous&&(restrictedTask(previous)||!isCurrentTaskUpdate(previous,latest)))return;
+      }
+      if(request.action==='resume'){
         clearStaleProgress(task.id);
         applyTaskUpdate(latest);
         if(latest.version===request.version&&latest.state==='paused'&&latest.canControl){
