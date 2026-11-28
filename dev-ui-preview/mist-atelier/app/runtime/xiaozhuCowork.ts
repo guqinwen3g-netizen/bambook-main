@@ -752,12 +752,15 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       const promise=shareCoworkTaskRead(taskReads,base,id,denial,controller.signal)
         .then(next=>{
           if(controller.signal.aborted||live.current!==scope||deniedHistory.current!==denial)return;
+          const previous=currentTasks.current.find(task=>task.id===id);
+          // A delayed snapshot cannot confirm the progress currently shown by the conversation.
+          if(previous&&mergeTaskUpdate(previous,next)===previous)return;
           retry.delete(id);
           setTasks(old=>old.map(task=>mergeTaskUpdate(task,next)));
           clearStaleProgress(id);
         })
         .catch(()=>{
-          if(controller.signal.aborted||live.current!==scope)return;
+          if(controller.signal.aborted||live.current!==scope||deniedHistory.current!==denial)return;
           const previous=retry.get(id);
           const delay=previous?Math.min(TASK_RETRY_MAX_MS,previous.delay*2):TASK_RETRY_INTERVAL_MS;
           retry.set(id,{delay,at:Date.now()+delay});
