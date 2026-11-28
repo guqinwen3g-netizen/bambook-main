@@ -1180,6 +1180,45 @@ it('retries an unconfirmed answer with the same operation ID and keeps the rest 
  expect(channel.tasks[0].questions?.[0]?.answer).toBe('1 月 18 日');
  expect(channel.controls.task.error).toBe('');
 });
+it.each([200,503,404,403])('checks a reference-only retry before another submission after a %i receipt response',async status=>{
+ const conversationId='c_referenced_original',scope='account:referenced-receipt:'+status;
+ const references=[{taskId:'a223e138-6f39-4408-b66d-a80995c4eda5',fileId:'1ec24fad-9dbc-40d6-8b87-4ff29627c50a',preserveScope:true as const}];
+ const recovered={...task,id:'recovered',conversationId,version:2,result:'原报告已找回'};
+ const posts:string[]=[],receipts:string[]=[];
+ api.mockImplementation(async(url:string,init?:RequestInit)=>{
+  if(init?.method==='POST'&&url.endsWith('/personal-agent/tasks')){
+   posts.push(String(init.body));
+   if(posts.length===1)throw Object.assign(new Error('回执未送达'),{status:0});
+   return {item:recovered};
+  }
+  if(url.includes('/personal-agent/tasks/receipt/')){
+   receipts.push(url.split('/').at(-1)!);
+   expect(init?.cache).toBe('no-store');
+   if(status!==200)throw Object.assign(new Error('暂时无法核对'),{status});
+   return {item:recovered};
+  }
+  return loaded(url);
+ });
+ function Scenario(){channel=useXiaozhuCowork('workspace',scope,true,conversationId);return <div/>;}
+ host=document.createElement('div');document.body.append(host);root=createRoot(host);
+ const send=()=>channel.send('续读原 PDF 指定页。',[],conversationId,[],[],references);
+ try{
+  await act(async()=>root!.render(<Scenario/>));
+  await act(async()=>{expect(await send()).toBeNull();});
+  expect(posts).toHaveLength(1);
+  expect(receipts).toHaveLength(0);
+  expect(channel.hasPendingSubmission).toBe(true);
+  const original=JSON.parse(posts[0]);
+  expect(original).toMatchObject({attachmentRefs:references,conversationId});
+  await act(async()=>{await send();});
+  expect(receipts).toEqual([original.requestId]);
+  expect(posts).toHaveLength(status===404?2:1);
+  if(status===404)expect(posts[1]).toBe(posts[0]);
+  expect(channel.hasPendingSubmission).toBe(status===503||status===403);
+  expect(channel.tasks.filter(item=>item.id==='recovered')).toHaveLength(status===200||status===404?1:0);
+ }finally{sessionStorage.removeItem('mist.xiaozhu.submissions:'+scope);}
+});
+
 it('keeps an original task recovered while an older task-list request is pending',async()=>{
  const conversationId='c_recovered_during_list';
  const recovered={...task,id:'recovered',conversationId,version:2,result:'原报告已找回'};
