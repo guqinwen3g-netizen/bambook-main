@@ -6,9 +6,9 @@ import {beforeEach,afterEach,it,expect,vi} from 'vitest';
 import {getByRole,getByLabelText,getByText,queryByRole,fireEvent,waitFor} from '@testing-library/dom';
 import {MistRoot,ToastProvider} from '../../../../components/mist';
 import type { Route } from '../nav';
-const seam=vi.hoisted(()=>({api:vi.fn(),readAttachment:vi.fn(),copy:vi.fn(),refresh:vi.fn(),go:vi.fn(),identity:'A',userId:'sales',routeId:'',automationId:'',sourcePosition:undefined as Route['sourcePosition']}));
+const seam=vi.hoisted(()=>({api:vi.fn(),readAttachment:vi.fn(),downloadAttachment:vi.fn(),copy:vi.fn(),refresh:vi.fn(),go:vi.fn(),identity:'A',userId:'sales',routeId:'',automationId:'',sourcePosition:undefined as Route['sourcePosition']}));
 vi.mock('../runtime/auth',()=>({useMistSession:()=>({sessionKey:seam.identity,user:{id:seam.userId}})}));
-vi.mock('../runtime/workspace',()=>({useMistWorkspace:()=>({workspace:{id:'workspace'},refresh:seam.refresh,readTaskAttachment:seam.readAttachment}),mistApiRequest:(...args:any[])=>seam.api(...args)}));
+vi.mock('../runtime/workspace',()=>({useMistWorkspace:()=>({workspace:{id:'workspace'},refresh:seam.refresh,readTaskAttachment:seam.readAttachment,downloadTaskAttachment:seam.downloadAttachment}),mistApiRequest:(...args:any[])=>seam.api(...args)}));
 vi.mock('../nav',async importOriginal=>({
  ...await importOriginal<typeof import('../nav')>(),
  useNav:()=>({go:seam.go,route:{view:'assistant',section:'tasks',id:seam.routeId||undefined,
@@ -541,6 +541,29 @@ it('keeps the owner stop action reachable for a masked task without offering new
  await click(getByRole(document.body,'button',{name:'停止任务',exact:true}));await click(getByRole(document.body,'button',{name:'确认',exact:true}));const writes=seam.api.mock.calls.filter(([,init])=>init?.method==='POST');expect(writes).toHaveLength(1);expect(writes[0][0]).toMatch(/\/task\/cancel$/);expect(JSON.parse(writes[0][1].body).version).toBe(masked.version);
  expect(dialog.textContent).toContain('已停止');
  expect(dialog.textContent).not.toContain('可办理');
+});
+it('cancels the task details report download after a source permission change',async()=>{
+ const file={id:'file',name:'原装箱单.xlsx',size:42,mimeType:'application/octet-stream'};
+ let current={...row(),executor:'platform',state:'succeeded',result:'原装箱单.xlsx',attachments:[file],contentRestricted:false};
+ let signal:AbortSignal|undefined, complete!:()=>void;
+ seam.readAttachment.mockImplementationOnce(()=>new Promise<Blob>(()=>{}));
+ seam.downloadAttachment.mockImplementationOnce((_taskId:string,_file:typeof file,active:AbortSignal)=>{
+  signal=active;return new Promise<void>(resolve=>{complete=resolve;});
+ });
+ seam.api.mockImplementation((url:string)=>Promise.resolve(url.includes('agent-identities')?{items:[identity()],nextCursor:null}
+  :url.includes('/history')?{items:[],nextCursor:null}:url.endsWith('/task')?{item:current}:{items:[current],nextCursor:null}));
+ act(paint);await flush();await click(getByText(host,'核对邮件'));
+ await click(getByRole(document.body,'button',{name:file.name}));
+ const preview=getByRole(document.body,'dialog',{name:file.name});
+ await click(getByRole(preview,'button',{name:'下载'}));
+ expect(signal?.aborted).toBe(false);
+ current={...current,contentRestricted:true,result:'',attachments:[]};
+ await act(async()=>window.dispatchEvent(new Event('focus')));
+ await flush();
+ expect(signal?.aborted).toBe(true);
+ expect(queryByRole(document.body,'dialog',{name:file.name})).toBeNull();
+ await act(async()=>complete());
+ expect(seam.downloadAttachment).toHaveBeenCalledOnce();
 });
 it('applies the detail permission change even when refreshing connections fails',async()=>{
  let current={...row(),executor:'platform'},connectionsUnavailable=false;
