@@ -46,7 +46,7 @@ function sourceSummary(items:readonly AgentTaskTrailItem[], files:readonly TaskA
     for(const ref of item.refs??[])records.add(JSON.stringify([ref.type,ref.id]));
     if(item.taskAttachmentId)attachments.add(item.taskAttachmentId);
   }
-  const latestPdf = [...items].reverse().find(item => item.kind==='read' && item.completed===true
+  const latestPdf = [...items].reverse().find(item => item.kind==='read' && item.completed===true && !item.failed
     && item.taskAttachmentPageRange && item.detail && files.some(file=>file.id===item.taskAttachmentId));
   const boundary = agentTaskActivityText(latestPdf?.detail);
   const latestName = latestPdf && taskAttachmentLabels(files)[files.findIndex(file=>file.id===latestPdf.taskAttachmentId)];
@@ -65,8 +65,9 @@ function Trail({ task, items, active, activeLabel, since, retryAt, recovering, w
   const [expanded, setExpanded] = React.useState<boolean>();
   const open = workLog?.expanded.get(task.id) ?? expanded ?? active;
   const label = uiText(activeLabel ?? '正在办理');
-  const summary = active && !recovering && !task.contentRestricted && task.state==='running'
-    && (task.executionStage==='model' || task.executionStage==='tool')
+  const readingOrWaiting = task.state==='running' && (task.executionStage==='model' || task.executionStage==='tool');
+  const waitingToRetry = !!retryAt || isWaitingForModelQuota(task);
+  const summary = active && !recovering && !task.contentRestricted && (readingOrWaiting || waitingToRetry)
     ? sourceSummary(items,open?[]:task.attachments??[]) : '';
   return <div className="mist-xz-trail" data-open={open || undefined}>
     {active && <div className="mist-xz-progress">
