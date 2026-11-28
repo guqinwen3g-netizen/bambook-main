@@ -60,9 +60,15 @@ it('releases a hung submission and replays the original request after history ha
   vi.useFakeTimers();
   try {
     let firstSignal: AbortSignal | null | undefined;
+    const receiptReads:string[]=[];
     const saved = { id: 'saved', conversationId: 'conversation_1', state: 'succeeded', result: '已核对', instructions: '核对订单' };
     const initial = api.getMockImplementation()!;
     api.mockImplementation(async (url: string, init?: RequestInit) => {
+      if(url.includes('/personal-agent/tasks/receipt/')){
+        receiptReads.push(url);
+        expect(init?.cache).toBe('no-store');
+        throw Object.assign(new Error('Original receipt missing'),{status:404});
+      }
       if (init?.method !== 'POST') return initial(url, init);
       posts.push(JSON.parse(String(init.body)));
       if (posts.length > 1) return { item: saved };
@@ -81,6 +87,7 @@ it('releases a hung submission and replays the original request after history ha
     expect(cowork.sendError).toBeTruthy();
     expect(cowork.error).toBe('');
     await act(async () => { await cowork.send('核对订单', [saved], 'conversation_1', refs, [], attachments); });
+    expect(receiptReads).toEqual(['/api/mist/workspaces/workspace/personal-agent/tasks/receipt/'+posts[0].requestId]);
     expect(posts).toHaveLength(2);
     expect(posts[1]).toEqual(posts[0]);
     expect(cowork.tasks).toEqual([saved]);
