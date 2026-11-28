@@ -1,4 +1,4 @@
-import{expect,it}from'vitest';
+import{expect,it,vi}from'vitest';
 import{attachmentScopeCorrectionRanges,compactPlatformTaskSteps,explicitPdfVisualPages,newPlatformTaskStep,parsePlatformTaskPlan,platformTaskHistory,resolvePlatformFileContinuation,requestedTaskAttachmentScope,retryAttachmentReadScope,requestsProvidedMaterialsOnly,shortPdfContinuationPlan,shortOfficeTailPlan}from'./platformTaskPlan';
 import{platformReasoning}from'../ai/platformModel';
 import {composeTaskInstructions} from '../shared/mistTaskHistoryText';
@@ -122,6 +122,49 @@ it('bounds completed history without altering an unacknowledged write or losing 
  const plan={name:'bambook_execute',arguments:{command:{type:'email.draft.save',payload:{body:'a'.repeat(20_000)}}}},completed=Array.from({length:8},(_,i)=>({...newPlatformTaskStep(plan,i),result:{receipt:{requestId:'mcp-'+i,result:{id:'draft-'+i}},body:'b'.repeat(140_000)}})),pending=newPlatformTaskStep(plan,9),steps=compactPlatformTaskSteps([...completed,pending]);
  expect(JSON.stringify(steps).length).toBeLessThanOrEqual(600_000);expect(steps.at(-1)).toEqual(pending);expect(steps.map(s=>s.id)).toEqual([...completed,pending].map(s=>s.id));expect(steps.slice(0,-1).every(s=>s.result!==undefined)).toBe(true);expect(steps.some(s=>s.compacted)).toBe(true);
 });
+it('compacts past a large completed prefix with one full size measurement and exact output',()=>{
+ const queryPlan={name:'bambook_query',arguments:{type:'order',q:'原订单'}};
+ const filePlan={name:'bambook_file_text',arguments:{fileId:'original',maxChars:20_000}};
+ const priorQuery={...newPlatformTaskStep({name:'bambook_query',arguments:{type:'order'}},0),
+  result:{truncated:true,revision:3},compactedQueryRefs:[{kind:'orders' as const,id:'previous'}],compacted:true};
+ const prefix=[priorQuery,...Array.from({length:31},(_,i)=>({...newPlatformTaskStep(filePlan,i+1),
+  result:{truncated:true},compacted:true,
+ }))];
+ const pending=newPlatformTaskStep({name:'bambook_execute',arguments:{requestId:'pending',command:{type:'email.draft.save'}}},32);
+ const query={...newPlatformTaskStep(queryPlan,33),result:{revision:7,results:[{type:'order',id:'known-order'}]}};
+ const files=Array.from({length:4},(_,i)=>({...newPlatformTaskStep(filePlan,34+i),result:{text:'x'.repeat(150_000)}}));
+ const input=[...prefix,pending,query,...files];
+ const compactedResult={truncated:true,status:undefined,error:undefined,receipt:undefined};
+ const expected=[...prefix,pending,
+  {...query,plan:{name:'bambook_query',arguments:{type:'order'}},result:{...compactedResult,revision:7},
+   compactedQueryRefs:[{kind:'orders',id:'known-order'}],compacted:true},
+  {...files[0],plan:{name:'bambook_file_text',arguments:{}},result:{...compactedResult,revision:undefined},compacted:true},
+  ...files.slice(1),
+ ];
+ const stringify=vi.spyOn(JSON,'stringify');
+ let steps:ReturnType<typeof compactPlatformTaskSteps>,fullMeasurements:number;
+ try{
+  steps=compactPlatformTaskSteps(input);
+  fullMeasurements=stringify.mock.calls.filter(([value])=>Array.isArray(value)).length;
+ }finally{stringify.mockRestore();}
+ expect(steps).toEqual(expected);
+ expect(JSON.stringify(steps)).toBe(JSON.stringify(expected));
+ expect(steps.filter((step,index)=>step.compacted&&!input[index].compacted).map(step=>step.id)).toEqual([query.id,files[0].id]);
+ expect(fullMeasurements).toBe(1);
+});
+
+it.each([600_000,600_001])('uses serialized UTF-16 length at the compaction threshold (%i)',size=>{
+ const plan={name:'bambook_file_text',arguments:{fileId:'original'}};
+ const steps=Array.from({length:4},(_,i)=>({...newPlatformTaskStep(plan,i),result:{text:'商😀\\\n'.repeat(20_000)}}));
+ const tail={...newPlatformTaskStep(plan,4),result:{text:''}};
+ tail.result.text='x'.repeat(size-JSON.stringify([...steps,tail]).length);
+ const input=[...steps,tail];
+ expect(JSON.stringify(input).length).toBe(size);
+ const result=compactPlatformTaskSteps(input);
+ expect(result.filter(step=>step.compacted).map(step=>step.id)).toEqual(size===600_000?[]:[steps[0].id]);
+ expect(result.at(-1)).toEqual(tail);
+});
+
 it.each([1,21])('keeps bounded query focus metadata out of projected model history (%i hits)',count=>{
  const refs=Array.from({length:count},(_,i)=>({kind:'orders' as const,id:'historical-order-'+i}));
  const query={...newPlatformTaskStep({name:'bambook_query',arguments:{type:'order'}},0),
