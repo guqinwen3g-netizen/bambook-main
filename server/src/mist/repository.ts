@@ -47,7 +47,7 @@ import { applyCompanyRoster, canMaintainCompany, companyDataScope, companyTeamId
 import { isAgentActor, type AgentActor } from './agentDelegation';
 import { TASK_HASH, TASK_PREFIX, assertHumanTaskProposal, assertTaskControl, assertTaskLease, assertTaskAuthority, assertTaskViewAuthority, acknowledgePlatformStep, advanceTaskSources, answerAttachmentReceipt, answerTaskQuestion, askTaskQuestion, changeTask, checkpointTask, claimTask, deferPlatformJob, duePlatformTasks, createTask, finishTask, finishTaskSession, heartbeatTask, issueTaskControl, isPersonalPlatformTask, listTasks, markPlatformModelFallback, parseTaskHistoryIds, readTaskRecord, reserveTaskStep, resolveTaskControl, resolveTaskCredential, releasePlatformTask, savePlatformPlan, saveTaskSources, settleTaskProposal, taskFromCreationReceipt, taskHistory, taskRecord, taskView, waitTaskForProposal, type MakeTaskCredential, type MakeTaskControl, type TaskConversationHistory, type TaskRecord, type PlatformTaskJob, type PlatformTaskReleaseIssue } from './agentTasks';
 import { collectTaskSources, knownCommandSourcesVisible, taskScopeHash, taskSourcesVisible } from './agentTaskVisibility';
-import { taskHistoryQueriesInFocus, taskHistoryReadRefs, taskIntentRefsVisible, validateTaskIntentRefs } from './agentTaskIntentRefs';
+import { legacyCompactedOrderQueryInFocus, taskHistoryQueriesInFocus, taskHistoryReadRefs, taskIntentRefsVisible, validateTaskIntentRefs } from './agentTaskIntentRefs';
 import {taskNotice,taskNoticeCandidates} from './agentTaskAttention';
 import {parseTaskAccessIds,personalTaskActivity,personalTaskActivityCandidates,UNFINISHED_TASK_STATES} from './agentTasks';
 import type {AgentTaskActivity,PersonalTaskAccess} from '../shared/mistAgentTasks';
@@ -1089,7 +1089,7 @@ export class MistRepository {
     const refs = taskHistoryReadRefs(turn.intentRefs ?? [], steps);
     if (!refs || !taskIntentRefsVisible(refs, actor, visible)) return;
     if (focus.length && refs.some(ref => !focus.some(active => active.kind === ref.kind && active.id === ref.id))) return;
-    if(explicitFocus&&!taskHistoryQueriesInFocus(steps,focus))return;
+    if(explicitFocus&&(!taskHistoryQueriesInFocus(steps,focus)||!legacyCompactedOrderQueryInFocus(turn,focus)))return;
     return refs;
   }
 
