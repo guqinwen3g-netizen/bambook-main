@@ -15,7 +15,7 @@ export function isWaitingForModelQuota(task: Pick<AgentTaskView, 'state' | 'cont
 
 export function useXiaozhuActivity(workspaceId: string | undefined, scope: string, enabled: boolean) {
   const [snapshot, setSnapshot] = React.useState<{ scope: string; items: AgentTaskActivity[] }>();
-  const [observation, setObservation] = React.useState<{scope:string;clock:XiaozhuServerClock}>();
+  const [observation, setObservation] = React.useState<{scope:string;clock?:XiaozhuServerClock}>();
   const path = workspaceId ? '/api/mist/workspaces/' + encodeURIComponent(workspaceId) + '/personal-agent/activity' : '';
   React.useEffect(() => {
     if (!enabled || !path) {
@@ -41,7 +41,7 @@ export function useXiaozhuActivity(workspaceId: string | undefined, scope: strin
         if (!Array.isArray(items)) throw Error('小竹状态响应无效');
         setSnapshot({ scope, items });
         const clock = observeXiaozhuServerClock(observedAt);
-        if (clock) setObservation({scope,clock});
+        setObservation(prior => clock || prior?.scope !== scope ? {scope,clock} : prior);
         recentlyActive = items.length > 0;
         if (recentlyActive) next = ACTIVE_INTERVAL;
       } catch (error) {
@@ -90,7 +90,7 @@ export function useXiaozhuActivity(workspaceId: string | undefined, scope: strin
   }, [path, scope, enabled]);
   return {
     items: enabled && snapshot?.scope === scope ? snapshot.items : [],
-    clock: enabled && observation?.scope === scope ? observation.clock : undefined,
+    clock: enabled ? (observation?.scope === scope ? observation.clock : null) : undefined,
   };
 }
 

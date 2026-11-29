@@ -1,7 +1,7 @@
 import { createContext } from 'react';
 
 export type XiaozhuServerClock = { observedAt: number; receivedAt: number };
-export const XiaozhuServerClockContext = createContext<XiaozhuServerClock | undefined>(undefined);
+export const XiaozhuServerClockContext = createContext<XiaozhuServerClock | null | undefined>(undefined);
 
 export function observeXiaozhuServerClock(observedAt: unknown): XiaozhuServerClock | undefined {
   if (typeof observedAt !== 'number' || !Number.isSafeInteger(observedAt) || observedAt <= 0) return;
