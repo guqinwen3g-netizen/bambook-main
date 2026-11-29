@@ -11,7 +11,7 @@
 | `useHotkey` | 全局快捷键：useHotkey('k', open, { meta: true }) → ⌘K / Ctrl+K | `(key: string, handler: (e: KeyboardEvent) => void, opts: { meta?: boolean; shift?: boolean } = {})` |
 | `NavItem` | — | `type NavItem = { id: string; label: string; icon: LucideIcon; count?: number };` |
 | `NavSection` | — | `type NavSection = { id: string; label: string; items: NavItem[]; defaultClosed?: boolean };` |
-| `SidebarPresentationProps` | — | `type SidebarPresentationProps = { sections: NavSection[]; activeId: string; onNavigate: (id: string) => void; collapsed: boolean; onToggleCollapsed: () => void; workspace?: { symbol: string; lead?: React.ReactNode; name: string; caption?: string; onClick?: () => void; expanded?: boolean; disclosure?: React.ReactNode }; account: { name: string; identityKey?: string; caption?: string; avatarUrl?: string; onClick?: () => void }; onSearch?: () => void; assistant?: { title: string; text: React.ReactNode; activityLabel?: string; onClick: () => void }; };` |
+| `SidebarPresentationProps` | — | `type SidebarPresentationProps = { sections: NavSection[]; activeId: string; onNavigate: (id: string) => void; collapsed: boolean; onToggleCollapsed: () => void; workspace?: { symbol: string; lead?: React.ReactNode; name: string; caption?: string; onClick?: () => void; expanded?: boolean; disclosure?: React.ReactNode }; account: { name: string; identityKey?: string; caption?: string; avatarUrl?: string; onClick?: () => void }; onSearch?: () => void; assistant?: { title: string; text: React.ReactNode; activityLabel?: string; opensDialog?: boolean; onClick: () => void }; };` |
 | `MistSidebarPresentation` | 侧栏（纯展示，无数据依赖）。生产环境用 MistSidebar（已接好模块注册表与权限）。 | `({ sections, activeId, onNavigate, collapsed, onToggleCollapsed, workspace, account, onSearch, assistant }: SidebarPresentationProps)` |
 | `Crumb` | — | `type Crumb = { label: React.ReactNode; onClick?: () => void; mono?: boolean; hideOnMobile?: boolean };` |
 | `MistTopbar` | — | `({ crumbs, scrolled, sync, theme, onToggleTheme, onSearch, notifications, onAsk, extra, onBack, backLabel = '返回' }: { crumbs: Crumb[]; scrolled?: boolean; sync?: { state?: 'ok' \| 'syncing' \| 'offline'; text: string; onClick?: () => void; expanded?: boolean }; theme?: ThemeMode; onToggleTheme?: () => void; onSearch?: () => void; notifications?: { unread: boolean; onClick: () => void }; onAsk?: () => void; extra?: React.ReactNode; onBack?: () => void; backLabel?: string; })` |
@@ -165,7 +165,7 @@
 |---|---|---|
 | `InModalContext` | True inside a Dialog or Drawer: page-level feedback there must stay in the overlay, not go to the shell behind the scrim. | — |
 | `useInModal` | — | `()` |
-| `useModalFocus` | 顶层浮层独占 Esc/焦点，关闭后回到触发器；允许自身的 portal 菜单。 | `(open: boolean, onClose: () => void, ref: React.RefObject<HTMLElement \| null>)` |
+| `useModalFocus` | 顶层浮层独占交互，关闭后回到触发器；允许自身的 portal 菜单。 | `(open: boolean, onClose: () => void, ref: React.RefObject<HTMLElement \| null>)` |
 | `Portal` | 浮层统一挂到 .mist-root 内（保证 token 生效），没有则挂 body。 | `({ children }: { children: React.ReactNode })` |
 | `DialogProps` | — | `type DialogProps = { open: boolean; onClose: () => void; title: React.ReactNode; description?: React.ReactNode; icon?: LucideIcon; tone?: 'accent' \| 'bad' \| 'warn' \| 'ok'; children?: React.ReactNode; footer?: React.ReactNode; width?: number };` |
 | `Dialog` | 居中弹窗：只用于需要打断的确认（删除、提交不可撤回操作）。普通编辑用 Drawer 或页内表单。 | `({ open, onClose, title, description, icon, tone = 'accent', children, footer, width }: DialogProps)` |
@@ -185,7 +185,7 @@
 | 导出 | 说明 | Props / 签名 |
 |---|---|---|
 | `ChatMessage` | — | `type ChatMessage = \| { role: 'user'; text: string } \| { role: 'assistant'; html?: string; content?: React.ReactNode; sources?: string[]; actions?: React.ReactNode } \| { role: 'typing' };` |
-| `AssistantDrawer` | 小竹抽屉。只负责展示；消息状态与发送逻辑由调用方管理（接真实 Agent 接口）。 html 字段仅用于可信的内部模板；来自模型的文本请用 content（React 节点）渲染。 | `({ open, onClose, messages, onSend, suggestions = [], title = '小竹', sub = '基于本公司的业务数据回答', icon = AssistantEyes, onExpand }: { open: boolean; onClose: () => void; messages: ChatMessage[]; onSend: (text: string) => void; suggestions?: string[]; title?: string; sub?: string; icon?: LucideIcon; onExpand?: () => void; })` |
+| `AssistantDrawer` | 小竹抽屉。只负责展示；消息状态与发送逻辑由调用方管理（接真实 Agent 接口）。 html 字段仅用于可信的内部模板；来自模型的文本请用 content（React 节点）渲染。 onExpand 收到当前草稿，返回 true 时清空侧栏输入。 | `({ open, onClose, messages, onSend, suggestions = [], title = '小竹', sub = '基于本公司的业务数据回答', icon = AssistantEyes, onExpand }: { open: boolean; onClose: () => void; messages: ChatMessage[]; onSend: (text: string) => void; suggestions?: string[]; title?: string; sub?: string; icon?: LucideIcon; onExpand?: (draft: string) => boolean \| void; })` |
 
 ## 品牌 · `components/mist/MistMark.tsx`
 
