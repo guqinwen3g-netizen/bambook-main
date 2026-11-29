@@ -989,6 +989,42 @@ it('reads the original submitted answer after a lost receipt without sending a n
  expect(api.mock.calls.filter(([url])=>url.endsWith('/task/answer'))).toHaveLength(1);
 });
 
+it.each(['original','another tab'] as const)('reconnects a saved text receipt without resending the reply (%s)',async receipt=>{
+ const store='reconnect-text-receipt',requestId='00000000-0000-4000-8000-000000000079';
+ const answered={...task,version:3,state:'succeeded',questions:[{id:'q1',question:'请给交期',answer:'1 月 18 日',answeredAt:task.updatedAt}]};
+ saveTaskControls(store,new Map([['task',{action:'answer',requestId,version:2,questionId:'q1',fingerprint:'a'.repeat(64)}]]));
+ const saved=readTaskControls(store);
+ let online=true,reads=0,initial:AbortSignal|undefined;
+ const connectivity=vi.spyOn(navigator,'onLine','get').mockImplementation(()=>online);
+ api.mockImplementation(async(url:string,init?:RequestInit)=>{
+  if(url.includes('/task/answer/receipt/')){
+   expect(url).toContain('/receipt/'+requestId+'?kind=text&questionId=q1&version=2');
+   if(++reads===1){initial=init?.signal??undefined;return new Promise(()=>{});}
+   if(receipt==='another tab')throw Object.assign(new Error('没有这次的回执'),{status:404});
+   return {item:answered,questionId:'q1'};
+  }
+  if(url.endsWith('/agent-tasks'))return {items:[answered],nextCursor:null};
+  return loaded(url);
+ });
+ function Scenario(){channel=useXiaozhuCowork('workspace','account:workspace',true,undefined,undefined,saved,store);return <div/>;}
+ host=document.createElement('div');document.body.append(host);root=createRoot(host);
+ try{
+  await act(async()=>root!.render(<Scenario/>));
+  expect(reads).toBe(1);
+  online=false;
+  await act(async()=>window.dispatchEvent(new Event('offline')));
+  expect(initial?.aborted).toBe(true);
+  expect(readTaskControls(store).get('task')?.requestId).toBe(requestId);
+  online=true;
+  await act(async()=>window.dispatchEvent(new Event('online')));
+  expect(reads).toBe(2);
+  expect(readTaskControls(store).has('task')).toBe(false);
+  expect(channel.controls.task?.answerReceiptRecovered).toBe(receipt==='original'?'text':undefined);
+  expect(channel.tasks[0].questions).toEqual(answered.questions);
+  expect(api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
+ }finally{connectivity.mockRestore();saveTaskControls(store,new Map());}
+});
+
 it.each([false,true])('does not confirm another tab’s identical answer as the original receipt (attachment=%s)',async attached=>{
  const asking={...task,state:'waiting_human',version:2,canControl:true,questions:[{id:'q1',question:'请给出交期'}]};
  const answered={...asking,state:'queued',version:3,questions:[{...asking.questions[0],answer:'1 月 18 日',answeredAt:task.updatedAt,
@@ -1172,7 +1208,7 @@ it.each([[false,503],[true,503],[false,404]] as const)(
   await act(async()=>{rejectPost(new Error('连接中断'));await submitted;});
   if(!statusFirst&&firstStatus!==404)await act(async()=>channel.applyTaskUpdate(completed as any));
   expect(receiptReads).toBe(2);
-  expect(channel.controls.task?.attachmentAnswerRecovered).toBe(true);
+  expect(channel.controls.task?.answerReceiptRecovered).toBe('attachment');
   expect(channel.tasks[0].attachments).toEqual([attachment]);
   expect(api.mock.calls.filter(([,init])=>init?.method==='POST')).toHaveLength(1);
  }finally{vi.unstubAllGlobals();}
@@ -1206,7 +1242,7 @@ it.each([true,false])('recovers a settled uploaded answer by its saved request a
   expect(api.mock.calls.filter(([url])=>url.includes('/answer/receipt/'))).toHaveLength(1);
   expect(api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
   expect(readTaskControls(store).size).toBe(0);
-  expect(!!channel.controls.task?.attachmentAnswerRecovered).toBe(committed);
+  expect(!!channel.controls.task?.answerReceiptRecovered).toBe(committed);
   expect(channel.tasks[0].attachments).toEqual([attachment]);
  }finally{saveTaskControls(store,new Map());}
 });
@@ -1246,7 +1282,7 @@ it.each(['reconnect','denied'])('fences an in-flight restored attachment receipt
    expect(reads[0].signal.aborted).toBe(true);
    expect(reads).toHaveLength(2);
    await act(async()=>reads[1].resolve({item:latest,attachmentIds:[attachment.id]}));
-   expect(channel.controls.task?.attachmentAnswerRecovered).toBe(true);
+   expect(channel.controls.task?.answerReceiptRecovered).toBe('attachment');
    expect(readTaskControls(store).size).toBe(0);
   }else{
    denied=true;
@@ -1289,14 +1325,14 @@ it.each([true,false])('bounds retries for a transient attachment receipt (%s)',a
   expect(calls).toBe(2);
   await act(async()=>vi.advanceTimersByTimeAsync(30_000));
   expect(calls).toBe(restores?2:3);
-  expect(!!channel.controls.task?.attachmentAnswerRecovered).toBe(restores);
+  expect(!!channel.controls.task?.answerReceiptRecovered).toBe(restores);
   expect(readTaskControls(store).size).toBe(restores?0:1);
   if(!restores){
-   expect(channel.controls.task?.attachmentReceiptPending).toBe(true);
+   expect(channel.controls.task?.answerReceiptPending).toBe('attachment');
    manualAvailable=true;
-   await act(async()=>{channel.checkAttachmentReceipt(task.id);channel.checkAttachmentReceipt(task.id);});
+   await act(async()=>{channel.checkAnswerReceipt(task.id);channel.checkAnswerReceipt(task.id);});
    expect(calls).toBe(4);
-   expect(channel.controls.task?.attachmentAnswerRecovered).toBe(true);
+   expect(channel.controls.task?.answerReceiptRecovered).toBe('attachment');
    expect(readTaskControls(store).size).toBe(0);
   }
   expect(api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
@@ -1320,11 +1356,11 @@ it('hides a previous receipt action once task access changes and clears its pend
   host=document.createElement('div');document.body.append(host);root=createRoot(host);
   await act(async()=>root!.render(<Page/>));
   await act(async()=>vi.advanceTimersByTimeAsync(8000));
-  expect(channel.controls.task?.attachmentReceiptPending).toBe(true);
+  expect(channel.controls.task?.answerReceiptPending).toBe('attachment');
   await act(async()=>channel.applyTaskUpdate({...latest,version:4,contentRestricted:true} as any));
   expect(readTaskControls(store).size).toBe(0);
   await act(async()=>channel.applyTaskUpdate({...latest,version:5} as any));
-  expect(channel.controls.task?.attachmentReceiptPending).toBeFalsy();
+  expect(channel.controls.task?.answerReceiptPending).toBeFalsy();
   expect(reads).toBe(3);
  }finally{vi.useRealTimers();saveTaskControls(store,new Map());}
 });
