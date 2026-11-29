@@ -400,19 +400,21 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
     catch { return; }
     const connection={scope,channel};
     creationChannel.current=connection;
-    const inFlight = new Map<string,AbortController>();
-    const receive = async (event:MessageEvent<unknown>)=>{
-      if (!isTaskCreationHint(event.data) || live.current !== scope || !navigator.onLine) return;
-      const hint=event.data;
-      if (inFlight.has(hint.requestId)) return;
+    const queued = new Map<string,TaskCreationHint>();
+    const inFlight = new Map<string,{hint:TaskCreationHint;controller:AbortController}>();
+    const sameConnection = () => creationChannel.current===connection && live.current===scope;
+    const queue = (hint:TaskCreationHint) => {
+      queued.set(hint.requestId,hint);
+      if(queued.size>THREAD_LIMIT)queued.delete(queued.keys().next().value!);
+    };
+    const read = async (hint:TaskCreationHint) => {
       const controller=new AbortController(), authority=deniedHistory.current;
-      inFlight.set(hint.requestId,controller);
-      const current=()=>creationChannel.current===connection && live.current===scope
-        && deniedHistory.current===authority && !controller.signal.aborted;
+      inFlight.set(hint.requestId,{hint,controller});
+      const current=()=>sameConnection()&&deniedHistory.current===authority&&!controller.signal.aborted;
       try {
         const task=await withRequestDeadline(controller,TASK_READ_TIMEOUT_MS,'提交结果暂时无法核对',signal=>
           readSubmissionReceipt(base,hint,signal));
-        if (!current() || task.id!==hint.taskId || task.automationId || restrictedTask(task)
+        if (!current() || !navigator.onLine || task.id!==hint.taskId || task.automationId || restrictedTask(task)
           || personalIdentity.current && task.identityId!==personalIdentity.current) return;
         setTasks(old=>{
           if (!current() || restrictedReports.current.has(task.id)
@@ -420,14 +422,46 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
           return upsertTask(old,task);
         });
       } catch { /* A peer hint only allows a read. Keep local history intact on failure. */ }
-      finally { inFlight.delete(hint.requestId); }
+      finally {
+        if(sameConnection()&&!navigator.onLine&&deniedHistory.current===authority)queue(hint);
+        inFlight.delete(hint.requestId);
+        drain();
+      }
+    };
+    function drain(){
+      if(!sameConnection()||!navigator.onLine)return;
+      for(const hint of queued.values()){
+        if(inFlight.size>=4)break;
+        if(inFlight.has(hint.requestId))continue;
+        queued.delete(hint.requestId);
+        void read(hint);
+      }
+    }
+    const receive = (event:MessageEvent<unknown>)=>{
+      if(!sameConnection()||!isTaskCreationHint(event.data))return;
+      const hint=event.data;
+      if(queued.has(hint.requestId)||inFlight.has(hint.requestId))return;
+      queue(hint);
+      drain();
+    };
+    const disconnect = () => {
+      if(!sameConnection())return;
+      for(const {hint,controller} of inFlight.values()){
+        queue(hint);
+        controller.abort();
+      }
     };
     channel.addEventListener('message',receive);
+    window.addEventListener('offline',disconnect);
+    window.addEventListener('online',drain);
     return ()=>{
       creationChannel.current=undefined;
       channel.removeEventListener('message',receive);
+      window.removeEventListener('offline',disconnect);
+      window.removeEventListener('online',drain);
       channel.close();
-      for (const controller of inFlight.values()) controller.abort();
+      queued.clear();
+      for(const {controller} of inFlight.values())controller.abort();
     };
   },[base,enabled,controlStorageScope,scope]);
   const checkReceipts = React.useCallback(async function reconcileReceipts(mode: 'startup'|'manual'|'reconnect', conversation?: string) {
