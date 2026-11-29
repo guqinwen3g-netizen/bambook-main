@@ -472,10 +472,15 @@ export async function deferPlatformJob(db:any,job:PlatformTaskJob,now:number){
   const exhausted=usedRuntime(c,now)>=RUNTIME_LIMIT||c.stepsUsed>=STEP_LIMIT;
   await save(db,row,c,{...c,version:c.version+1,platform:{...c.platform,nextRunAt:exhausted?c.expiresAt:now+300_000}});
 }
+async function readTaskOperationReceipt(db: any, c: TaskRecord, requestId: string, distinguishAbsence = false) {
+  const row = await db.mistCommandReceipt.findUnique({ where: { workspaceId_requestId: { workspaceId: c.workspaceId, requestId: EVENT_PREFIX + c.id + ':' + hash(requestId).slice(0, 32) } } });
+  if (!row && distinguishAbsence) fail('ANSWER_RECEIPT_ABSENT', '未找到原答复回执', 404);
+  return row;
+}
 async function pastOperation(db: any, c: TaskRecord, requestId: string, action: string, input: unknown, receiptActorId?: string) {
   // A read-only receipt must authenticate the stored event even if this is the latest operation.
   if (receiptActorId === undefined && replay(c, action, requestId, input)) return true;
-  const row = await db.mistCommandReceipt.findUnique({ where: { workspaceId_requestId: { workspaceId: c.workspaceId, requestId: EVENT_PREFIX + c.id + ':' + hash(requestId).slice(0, 32) } } });
+  const row = await readTaskOperationReceipt(db, c, requestId, receiptActorId !== undefined);
   if (!row) return false;
   if (receiptActorId !== undefined && (row.actorId !== receiptActorId || row.workspaceId !== c.workspaceId || row.result?.taskId !== c.id)) return false;
   if (row.inputHash !== EVENT_HASH || row.result.operation?.action !== action || row.result.operation?.inputHash !== hash(JSON.stringify(input))) fail('CONFLICT', '操作编号已用于其他内容', 409);
@@ -583,11 +588,9 @@ export async function askTaskQuestion(db:any,actor:TokenPayload,lease:AgentTaskL
   platformEffect(n,requestId,{status:'waiting_human',questionId:n.questions.at(-1)!.id});
   await save(db,row,c,n);await event(db,n,actor,'question',requestId,now);return taskView(n,actor,now);
 }
-export async function answerAttachmentReceipt(db:any,actor:TokenPayload,c:TaskRecord,requestId:unknown):Promise<string[]>{
+export async function answerAttachmentReceipt(db:any,actor:TokenPayload,c:TaskRecord,requestId:unknown,distinguishAbsence=false):Promise<string[]>{
   owner(actor,c);
-  const row=await db.mistCommandReceipt.findUnique({where:{workspaceId_requestId:{
-    workspaceId:c.workspaceId,requestId:EVENT_PREFIX+c.id+':'+hash(rid(requestId)).slice(0,32),
-  }}});
+  const row=await readTaskOperationReceipt(db,c,rid(requestId),distinguishAbsence);
   const receipt=row?.result,ids:unknown=receipt?.operation?.attachmentIds;
   if(row?.inputHash!==EVENT_HASH||row.actorId!==actor.userId||receipt?.taskId!==c.id
     ||receipt.operation?.action!=='answered'||!Array.isArray(ids)||!ids.length
@@ -602,9 +605,10 @@ export async function textAnswerReceipt(db: any, actor: TokenPayload, task: Task
   if (typeof originalVersion !== 'string' || !/^[0-9]+$/.test(originalVersion) || !Number.isSafeInteger(Number(originalVersion)))
     fail('INVALID_INPUT', '原任务版本无效', 400);
   const question = task.questions?.find(item => item.id === questionId);
-  if (!question?.answeredAt || typeof question.answer !== 'string' || question.attachmentIds?.length) return;
+  if (!question) return;
   try {
-    if (await pastOperation(db, task, requestId, 'answered', [Number(originalVersion), questionId, question.answer], actor.userId)) return questionId;
+    const applied = await pastOperation(db, task, requestId, 'answered', [Number(originalVersion), questionId, question.answer], actor.userId);
+    if (applied && question.answeredAt && typeof question.answer === 'string' && !question.attachmentIds?.length) return questionId;
   } catch (error) { if (!(error instanceof MistApiError) || error.code !== 'CONFLICT') throw error; }
 }
 

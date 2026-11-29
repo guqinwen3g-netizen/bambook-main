@@ -1300,26 +1300,35 @@ export class MistRepository {
     if(action==='pause'||resumed)this.wakeQueuedPlatformTask(item);
     return item;
   }
-  async getTaskAnswerAttachmentReceipt(prior:TokenPayload,workspaceId:string,taskId:string,requestId:unknown){
+  async getTaskAnswerAttachmentReceipt(prior:TokenPayload,workspaceId:string,taskId:string,requestId:unknown,distinguishAbsence=false){
     if(isAgentActor(prior))fail('FORBIDDEN','补充回执只供本人查看',403);
     const unavailable=()=>fail('RECEIPT_NOT_FOUND','未找到补充附件的回执',404);
     return this.transact(async db=>{
       const {actor,row}=await this.own(db,prior,workspaceId,'ai:chat').catch(error=>{
-        if(error instanceof MistApiError&&[403,404].includes(error.status))unavailable();
+        if(error instanceof MistApiError&&([403,404].includes(error.status)||distinguishAbsence&&error.status===401))unavailable();
         throw error;
       });
-      const {value:task}=await taskRecord(db,row.id,taskId);
-      const attachmentIds=await answerAttachmentReceipt(db,actor,task,requestId);
-      if(!isPersonalPlatformTask(task)||!await this.taskViewSourcesAllowed(db,row,actor,task))unavailable();
-      const now=Date.now();
-      try { await assertTaskViewAuthority(db,actor,task,now); }
-      catch(error){if(error instanceof MistApiError)unavailable();throw error;}
+      const {value:task}=await taskRecord(db,row.id,taskId).catch(error=>{
+        if(distinguishAbsence&&error instanceof MistApiError&&error.status===404)unavailable();
+        throw error;
+      });
+      const readableView=async()=>{
+        if(!isPersonalPlatformTask(task)||!await this.taskViewSourcesAllowed(db,row,actor,task))unavailable();
+        const now=Date.now();
+        try { await assertTaskViewAuthority(db,actor,task,now); }
+        catch(error){if(error instanceof MistApiError)unavailable();throw error;}
+        return taskView(task,actor,now);
+      };
+      const authorized=distinguishAbsence?await readableView():undefined;
+      if(authorized?.contentRestricted)unavailable();
+      const attachmentIds=await answerAttachmentReceipt(db,actor,task,requestId,distinguishAbsence);
+      const item=authorized??await readableView();
       const privacy=await prepareFilePrivacy(this.files,row.id,row.state);
       if(attachmentIds.some(fileId=>{
         const file=task.attachments?.find(item=>item.id===fileId);
         return !file?.sha256||restrictedUploadContent(row.state,actor,fileOwner(row),privacy,file.sha256,file.size);
       }))unavailable();
-      return {item:taskView(task,actor,now),attachmentIds};
+      return {item,attachmentIds};
     });
   }
   async getTaskTextAnswerReceipt(prior: TokenPayload, workspaceId: string, taskId: string, requestId: unknown, questionId: unknown, version: unknown): Promise<{item: AgentTaskView; questionId: string}> {
@@ -1337,7 +1346,7 @@ export class MistRepository {
         if (!exactQuestionId) return unavailable();
         return { item, questionId: exactQuestionId };
       } catch (error) {
-        if (error instanceof MistApiError && [401,403,404].includes(error.status)) unavailable();
+        if (error instanceof MistApiError && error.code !== 'ANSWER_RECEIPT_ABSENT' && [401,403,404].includes(error.status)) unavailable();
         throw error;
       }
     });
