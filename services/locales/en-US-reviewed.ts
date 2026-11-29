@@ -639,6 +639,8 @@ export const reviewedEnglish: Record<string, string> = {
   '核对停止结果':'Check stop result',
   '核对回答结果':'Check answer result',
   '核对附件回执':'Check attachment receipt',
+  '核对原答复回执':'Check original reply receipt',
+  '已核对原答复':'Original reply verified.',
   '已读取 {0} 条业务记录':'{0} business record(s) read',
   '已摘录 {0} 份附件':'Excerpts from {0} attachment(s)',
   '读取附件 {0}':'Reading attachment {0}',

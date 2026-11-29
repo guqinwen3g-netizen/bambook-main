@@ -218,7 +218,7 @@ export type ThreadActions = {
   controls?: Record<string,TaskControlState>;
   staleProgressIds?: ReadonlySet<string>;
   onRecheckProgress?: (taskId: string) => Promise<void>;
-  onCheckAttachmentReceipt?: (taskId: string) => void;
+  onCheckAnswerReceipt?: (taskId: string) => void;
   offerProgressRecheck?: boolean;
   workLog?: { expanded: ReadonlyMap<string, boolean>; setExpanded: (taskId: string, expanded: boolean) => void };
   composerStopTaskId?: string;
@@ -326,13 +326,14 @@ export function XiaozhuThread({ tasks, proposals, ...actions }: { tasks: AgentTa
         {!!produced.length && actions.onOpenFile && <ProducedFiles proposals={produced} onOpen={actions.onOpenFile} />}
         {asking && <Question key={openQuestion?.id} task={t} onAnswer={actions.onAnswer} busy={control?.busy} draft={actions.answerDraft}/>}
         {control?.error&&(active||t.state==='paused')&&<p className="mist-xz-note" role="status">{uiText(control.error)}</p>}
-        {control?.attachmentAnswerRecovered&&!t.contentRestricted&&<p className="mist-xz-note" role="status">{uiText('已找回附件答复')}</p>}
+        {control?.answerReceiptRecovered&&!t.contentRestricted&&<p className="mist-xz-note" role="status">
+          {uiText(control.answerReceiptRecovered==='text'?'已核对原答复':'已找回附件答复')}</p>}
         {pending.map(p => <ProposalCard key={p.id} proposal={p} onOpen={actions.onProposal} onDecide={actions.onDecide}
           blocked={actions.proposalsBlocked} onRecover={actions.pendingProposalId===p.id?actions.onRecoverProposal:undefined}/>)}
         <div className="mist-xz-acts">
-          {control?.attachmentReceiptPending&&!t.contentRestricted&&actions.onCheckAttachmentReceipt&&<Button size="sm" variant="quiet"
-            loading={control.attachmentReceiptChecking} disabled={control.attachmentReceiptChecking}
-            onClick={()=>actions.onCheckAttachmentReceipt?.(t.id)}>{uiText('核对附件回执')}</Button>}
+          {control?.answerReceiptPending&&!t.contentRestricted&&actions.onCheckAnswerReceipt&&<Button size="sm" variant="quiet"
+            loading={control.answerReceiptChecking} disabled={control.answerReceiptChecking}
+            onClick={()=>actions.onCheckAnswerReceipt?.(t.id)}>{uiText(control.answerReceiptPending==='text'?'核对原答复回执':'核对附件回执')}</Button>}
           {active && (progressStale || actions.offerProgressRecheck) && actions.onRecheckProgress && <ProgressRecheck taskId={t.id} onRead={actions.onRecheckProgress} />}
           {missingProposals && actions.onRefreshProposals && <Button size="sm" variant="quiet"
             disabled={actions.refreshingProposals} loading={actions.refreshingProposals}

@@ -77,8 +77,8 @@ const TASK_SEND_TIMEOUT_MS = 45_000;
 const UPLOAD_BYTES_PER_SECOND = 64 * 1024;
 const BACKGROUND_PROGRESS_INTERVAL_MS = 3000;
 const CAPABILITY_RECOVERY_INTERVAL_MS = 30_000;
-const ATTACHMENT_RECEIPT_RETRY_DELAYS = [2_000,5_000];
-type AttachmentReceiptCheck = {attempt:number;controller?:AbortController;timer?:number;ready?:true};
+const ANSWER_RECEIPT_RETRY_DELAYS = [2_000,5_000];
+type AnswerReceiptCheck = {attempt:number;controller?:AbortController;timer?:number;ready?:true};
 const BACKGROUND_PROGRESS_MAX_IN_FLIGHT = 3;
 const TASK_RETRY_INTERVAL_MS = 1000;
 const TASK_RETRY_MAX_MS = 8000;
@@ -136,6 +136,14 @@ async function readAttachmentAnswerReceipt(base:string,taskId:string,request:Ext
     ||!receipt.attachmentIds.length||!receipt.attachmentIds.every(id=>receipt.item.attachments?.some(file=>file.id===id)))
     throw Error(CONTROL_FAILURE.answer);
   return receipt.item;
+}
+
+async function readAnswerReceipt(base:string,taskId:string,request:Extract<TaskControlRequest,{action:'answer'}>,controller:AbortController){
+  if(request.hasAttachments)return readAttachmentAnswerReceipt(base,taskId,request,controller);
+  const {item}=await withRequestDeadline(controller,TASK_READ_TIMEOUT_MS,'提交结果暂时无法核对',async signal=>
+    plainAnswerReceipt(await mistApiRequest(plainAnswerReceiptUrl(base+'/agent-tasks/'+encodeURIComponent(taskId),request),
+      {signal,cache:'no-store'}),taskId,request.questionId));
+  return item;
 }
 
 function transientHistoryRead(status:number) {
@@ -200,7 +208,8 @@ function mergeTaskUpdate(previous: AgentTaskView, next: AgentTaskView): AgentTas
   return previous.conversationId && !next.conversationId ? { ...next, conversationId: previous.conversationId } : next;
 }
 
-export type TaskControlState = { busy: boolean; error?: string; canCheckStop?: boolean; canCheckResume?:boolean; resumeCheckedRequestId?:string; answerQuestionToCheck?: string; attachmentRejection?:{questionId:string;version:number}; attachmentAnswerRecovered?:boolean; attachmentReceiptPending?:true; attachmentReceiptChecking?:true; attachmentReceiptRequestId?:string };
+type AnswerReceiptKind='text'|'attachment';
+export type TaskControlState = { busy: boolean; error?: string; canCheckStop?: boolean; canCheckResume?:boolean; resumeCheckedRequestId?:string; answerQuestionToCheck?: string; attachmentRejection?:{questionId:string;version:number}; answerReceiptRecovered?:AnswerReceiptKind; answerReceiptPending?:AnswerReceiptKind; answerReceiptChecking?:true; answerReceiptRequestId?:string };
 const CONTROL_FAILURE={answer:'回答未确认，可重试',cancel:'停止结果未确认，可重试',resume:'继续结果待核对'};
 
 export function useXiaozhuCowork(workspaceId: string | undefined, scope: string, enabled: boolean, visibleConversationId?: string, originTaskId?: string, savedControls?:Map<string,TaskControlRequest>, controlStorageScope?:string) {
@@ -274,14 +283,14 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
   },[]);
   const localControls=React.useMemo(()=>new Map<string,TaskControlRequest>(),[scope]);
   const controlKeys=savedControls??localControls;
-  const attachmentAnswerChecks=React.useMemo(()=>new Map<string,AttachmentReceiptCheck>(),[scope,base]);
-  const abortAttachmentAnswerChecks=React.useCallback(()=>{
-    for(const check of attachmentAnswerChecks.values()){
+  const answerReceiptChecks=React.useMemo(()=>new Map<string,AnswerReceiptCheck>(),[scope,base]);
+  const abortAnswerReceiptChecks=React.useCallback(()=>{
+    for(const check of answerReceiptChecks.values()){
       check.controller?.abort();
       if(check.timer!==undefined)window.clearTimeout(check.timer);
     }
-    attachmentAnswerChecks.clear();
-  },[attachmentAnswerChecks]);
+    answerReceiptChecks.clear();
+  },[answerReceiptChecks]);
   React.useEffect(()=>{
     let changed=false;
     for(const task of tasks){
@@ -290,9 +299,9 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       const restricted=restrictedTask(task);
       const supersededAttachmentAnswer=pending.action==='answer'&&pending.hasAttachments&&task.version>pending.version;
       if(restricted&&!supersededAttachmentAnswer)continue;
-      const awaitingAttachmentReceipt=pending?.action==='answer'&&pending.hasAttachments
-        &&(pending.restoredFromStorage||task.questions?.some(question=>question.id===pending.questionId&&question.answeredAt));
-      if(restricted||!awaitingAttachmentReceipt&&(task.version>pending.version||task.canControl===false)) {
+      const awaitingAnswerReceipt=pending.action==='answer'&&(pending.restoredFromStorage
+        ||task.questions?.some(question=>question.id===pending.questionId&&question.answeredAt));
+      if(restricted||!awaitingAnswerReceipt&&(task.version>pending.version||task.canControl===false)) {
         controlKeys.delete(task.id);
         changed=true;
       }
@@ -300,85 +309,86 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
     if(changed&&controlStorageScope)saveTaskControls(controlStorageScope,controlKeys);
   },[controlKeys,controlStorageScope,tasks]);
   const [controls,setControls] = React.useState<Record<string,TaskControlState>>({});
-  const recoverAttachmentAnswers=React.useCallback((manualTaskId?:string):void=>{
+  const recoverAnswerReceipts=React.useCallback((manualTaskId?:string):void=>{
     if(!base||!enabled||!navigator.onLine||document.visibilityState==='hidden')return;
     for(const task of currentTasks.current){
       if(manualTaskId&&task.id!==manualTaskId)continue;
       const pending=controlKeys.get(task.id);
-      if(pending?.action!=='answer'||!pending.hasAttachments||task.contentRestricted||controlRequests.current.has(task.id)
+      if(pending?.action!=='answer'||restrictedTask(task)||controlRequests.current.has(task.id)
         ||!task.questions?.some(question=>question.id===pending.questionId&&question.answeredAt))continue;
-      const previous=attachmentAnswerChecks.get(pending.requestId);
+      const kind:AnswerReceiptKind=pending.hasAttachments?'attachment':'text';
+      const previous=answerReceiptChecks.get(pending.requestId);
       if(manualTaskId ? !previous||previous.controller||previous.timer!==undefined : previous&&!previous.ready)continue;
       const controller=new AbortController(),authority=deniedHistory.current;
-      const check:AttachmentReceiptCheck={attempt:(previous?.attempt??0)+1,controller};
-      attachmentAnswerChecks.set(pending.requestId,check);
-      const updateReceipt=(fields:Pick<TaskControlState,'attachmentAnswerRecovered'|'attachmentReceiptPending'|'attachmentReceiptChecking'|'attachmentReceiptRequestId'>)=>
+      const check:AnswerReceiptCheck={attempt:(previous?.attempt??0)+1,controller};
+      answerReceiptChecks.set(pending.requestId,check);
+      const updateReceipt=(fields:Pick<TaskControlState,'answerReceiptRecovered'|'answerReceiptPending'|'answerReceiptChecking'|'answerReceiptRequestId'>)=>
         setControls(old=>({...old,[task.id]:{...(old[task.id]??{busy:false}),...fields}}));
-      setControls(old=>old[task.id]?.attachmentReceiptPending&&old[task.id].attachmentReceiptRequestId===pending.requestId
-        ? {...old,[task.id]:{...old[task.id],attachmentReceiptChecking:true}}:old);
+      setControls(old=>old[task.id]?.answerReceiptPending&&old[task.id].answerReceiptRequestId===pending.requestId
+        ? {...old,[task.id]:{...old[task.id],answerReceiptChecking:true}}:old);
       const current=()=>navigator.onLine&&!controller.signal.aborted&&deniedHistory.current===authority
-        &&live.current===scope&&attachmentAnswerChecks.get(pending.requestId)===check
+        &&live.current===scope&&answerReceiptChecks.get(pending.requestId)===check
         &&controlKeys.get(task.id)===pending&&currentTasks.current.some(item=>item.id===task.id&&!item.contentRestricted);
       const forget=()=>{
         controlKeys.delete(task.id);
         if(controlStorageScope)saveTaskControls(controlStorageScope,controlKeys);
       };
-      void readAttachmentAnswerReceipt(base,task.id,pending,controller).then(item=>{
+      void readAnswerReceipt(base,task.id,pending,controller).then(item=>{
         if(!current())return;
         forget();
         setTasks(old=>old.map(previous=>mergeTaskUpdate(previous,item)));
-        updateReceipt({attachmentAnswerRecovered:true,attachmentReceiptPending:undefined,attachmentReceiptChecking:undefined,attachmentReceiptRequestId:undefined});
+        updateReceipt({answerReceiptRecovered:kind,answerReceiptPending:undefined,answerReceiptChecking:undefined,answerReceiptRequestId:undefined});
       },error=>{
         if(!current())return;
         const status=Number((error as {status?:number})?.status);
         // An answered question with no receipt for this request belongs to a different submission.
         if(status===404){
           forget();
-          updateReceipt({attachmentReceiptPending:undefined,attachmentReceiptChecking:undefined,attachmentReceiptRequestId:undefined});
+          updateReceipt({answerReceiptPending:undefined,answerReceiptChecking:undefined,answerReceiptRequestId:undefined});
           return;
         }
         const transient=transientHistoryRead(status);
-        const delay=manualTaskId?undefined:ATTACHMENT_RECEIPT_RETRY_DELAYS[check.attempt-1];
+        const delay=manualTaskId?undefined:ANSWER_RECEIPT_RETRY_DELAYS[check.attempt-1];
         if(delay===undefined||status===429||!transient){
-          updateReceipt({attachmentReceiptPending:transient?true:undefined,attachmentReceiptChecking:undefined,attachmentReceiptRequestId:transient?pending.requestId:undefined});
+          updateReceipt({answerReceiptPending:transient?kind:undefined,answerReceiptChecking:undefined,answerReceiptRequestId:transient?pending.requestId:undefined});
           return;
         }
         check.timer=window.setTimeout(()=>{
-          if(attachmentAnswerChecks.get(pending.requestId)!==check)return;
+          if(answerReceiptChecks.get(pending.requestId)!==check)return;
           check.timer=undefined;
           check.ready=true;
-          recoverAttachmentAnswers();
+          recoverAnswerReceipts();
         },delay);
       }).finally(()=>{
-        if(attachmentAnswerChecks.get(pending.requestId)!==check)return;
+        if(answerReceiptChecks.get(pending.requestId)!==check)return;
         check.controller=undefined;
         if(controlKeys.get(task.id)!==pending){
           if(check.timer!==undefined)window.clearTimeout(check.timer);
-          attachmentAnswerChecks.delete(pending.requestId);
+          answerReceiptChecks.delete(pending.requestId);
         }
       });
     }
-  },[base,enabled,scope,controlKeys,controlStorageScope,attachmentAnswerChecks]);
-  React.useEffect(()=>{recoverAttachmentAnswers();},[tasks,recoverAttachmentAnswers]);
+  },[base,enabled,scope,controlKeys,controlStorageScope,answerReceiptChecks]);
+  React.useEffect(()=>{recoverAnswerReceipts();},[tasks,recoverAnswerReceipts]);
   React.useEffect(()=>{
     const reconnect=()=>{
-      for(const [id,check] of attachmentAnswerChecks)if(!check.controller){
+      for(const [id,check] of answerReceiptChecks)if(!check.controller){
         if(check.timer!==undefined)window.clearTimeout(check.timer);
-        attachmentAnswerChecks.delete(id);
+        answerReceiptChecks.delete(id);
       }
-      recoverAttachmentAnswers();
+      recoverAnswerReceipts();
     };
     const disconnect=()=>{
-      abortAttachmentAnswerChecks();
+      abortAnswerReceiptChecks();
       setControls(old=>{
-        const checking=Object.keys(old).filter(id=>old[id].attachmentReceiptChecking);
+        const checking=Object.keys(old).filter(id=>old[id].answerReceiptChecking);
         if(!checking.length)return old;
         const next={...old};
-        for(const id of checking)next[id]={...next[id],attachmentReceiptChecking:undefined};
+        for(const id of checking)next[id]={...next[id],answerReceiptChecking:undefined};
         return next;
       });
     };
-    const visible=()=>recoverAttachmentAnswers();
+    const visible=()=>recoverAnswerReceipts();
     window.addEventListener('offline',disconnect);
     window.addEventListener('online',reconnect);
     document.addEventListener('visibilitychange',visible);
@@ -386,9 +396,9 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       window.removeEventListener('offline',disconnect);
       window.removeEventListener('online',reconnect);
       document.removeEventListener('visibilitychange',visible);
-      abortAttachmentAnswerChecks();
+      abortAnswerReceiptChecks();
     };
-  },[abortAttachmentAnswerChecks,recoverAttachmentAnswers,attachmentAnswerChecks]);
+  },[abortAnswerReceiptChecks,recoverAnswerReceipts,answerReceiptChecks]);
   const [sendFailure, setSendFailure] = React.useState<{conversationId?: string; message: string}>();
   const sendError = !visibleConversationId || sendFailure?.conversationId === visibleConversationId ? sendFailure?.message ?? '' : '';
   const historyRead = React.useRef<AbortController | undefined>(undefined);
@@ -554,11 +564,11 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
   const clearDeniedHistory = React.useCallback(()=>{
     deniedHistory.current++;trackedOrigin.current=undefined;
     receiptReconnectPending.current=false;receiptRead.current?.abort();
-    abortAttachmentAnswerChecks();abortOlderRead();abortTaskOperations();moreRecovery.current=undefined;
+    abortAnswerReceiptChecks();abortOlderRead();abortTaskOperations();moreRecovery.current=undefined;
     setSubmission(undefined);setSendFailure(undefined);setControls({});setRecoveredSubmissions([]);
     setLoadingMore(false);setMoreError('');
     setTasks([]);setMore(undefined);personalIdentity.current=undefined;lastAvailability.current=null;
-  },[abortOlderRead,abortAttachmentAnswerChecks,abortTaskOperations]);
+  },[abortOlderRead,abortAnswerReceiptChecks,abortTaskOperations]);
   const load = React.useCallback(async (mode:'startup'|'reconnect'='startup') => {
     const run = ++version.current, bound = scope;
     historyRecovery.current=mode==='reconnect'?'pending':undefined;
@@ -1238,11 +1248,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
         ?.some(question=>question.id===request.questionId&&question.answeredAt);
       if(request.action==='answer'){
         try{
-          const item=request.hasAttachments
-            ? await readAttachmentAnswerReceipt(base,task.id,request,controller)
-            : (await withRequestDeadline(controller,TASK_READ_TIMEOUT_MS,'提交结果暂时无法核对',async signal=>
-              plainAnswerReceipt(await mistApiRequest(plainAnswerReceiptUrl(base+'/agent-tasks/'+encodeURIComponent(task.id),request),
-                {signal,cache:'no-store'}),task.id,request.questionId))).item;
+          const item=await readAnswerReceipt(base,task.id,request,controller);
           if(!isCurrent()||deniedHistory.current!==denial)return;
           clearStaleProgress(task.id);
           accept(item);
@@ -1293,7 +1299,9 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
         accept(latest);
         error = '';
       } else {
-        if(request.action==='answer'&&request.hasAttachments&&answerWasKnown&&answer!==undefined&&controlKeys.get(task.id)===request){
+        const previous=currentTasks.current.find(item=>item.id===task.id);
+        if(request.action==='answer'&&(!request.hasAttachments||answerWasKnown)&&answer!==undefined
+          &&latest.version>=request.version&&(!previous||isCurrentTaskUpdate(previous,latest))&&controlKeys.get(task.id)===request){
           // A 404 observed after the question was answered belongs to another submission.
           controlKeys.delete(task.id);
           if(controlStorageScope)saveTaskControls(controlStorageScope,controlKeys);
@@ -1354,7 +1362,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       if (isCurrent()) {
         controlRequests.current.delete(task.id);
         setControls(old=>({...old,[task.id]:{busy:false,error,resumeCheckedRequestId,attachmentRejection}}));
-        if(!attachmentRejection&&submitted?.action==='answer'&&submitted.hasAttachments)recoverAttachmentAnswers();
+        if(!attachmentRejection&&submitted?.action==='answer')recoverAnswerReceipts();
       }
     }
   };
@@ -1389,10 +1397,10 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
     const sameOpenQuestion=rejection&&task.version===rejection.version&&!restrictedTask(task)&&task.canControl
       &&task.questions?.some(question=>question.id===rejection.questionId&&!question.answeredAt);
     if(previous?.error&&!matching&&!sameOpenQuestion)visibleControls[task.id]={...previous,error:''};
-    if(previous?.attachmentReceiptPending&&(
-      task.contentRestricted||pending?.action!=='answer'||!pending.hasAttachments||pending.requestId!==previous.attachmentReceiptRequestId
+    if(previous?.answerReceiptPending&&(
+      restrictedTask(task)||pending?.action!=='answer'||pending.requestId!==previous.answerReceiptRequestId
       ||!task.questions?.some(question=>question.id===pending.questionId&&question.answeredAt)
-    ))visibleControls[task.id]={...visibleControls[task.id],attachmentReceiptPending:undefined,attachmentReceiptChecking:undefined};
+    ))visibleControls[task.id]={...visibleControls[task.id],answerReceiptPending:undefined,answerReceiptChecking:undefined};
     if(!previous&&matching&&task.canControl)
       visibleControls[task.id]={busy:false,error:CONTROL_FAILURE[pending.action]};
     if(matching&&visibleControls[task.id]?.error) {
@@ -1401,5 +1409,5 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       visibleControls[task.id]={...visibleControls[task.id],...check};
     }
   }
-  return { available, tasks: tasks.filter(t => !t.automationId), all: tasks, historyObservedAt:historyObservation?.scope===scope?historyObservation.at:undefined, loading, checkingAvailability, error, sendError, checkingReceipt, checkSubmission:()=>checkReceipts('manual',visibleConversationId), controls:visibleControls, hasPendingSubmission, recoveredSubmissions, staleProgressIds, busy, submittingHere, send, refreshTask, answer, checkAnswer, checkAttachmentReceipt:recoverAttachmentAnswers, cancel, checkStop, resume, checkResume, recheckProgress, reload: load, loadMore, loadingMore, moreError, hasMore: !!more, applyTaskUpdate, track };
+  return { available, tasks: tasks.filter(t => !t.automationId), all: tasks, historyObservedAt:historyObservation?.scope===scope?historyObservation.at:undefined, loading, checkingAvailability, error, sendError, checkingReceipt, checkSubmission:()=>checkReceipts('manual',visibleConversationId), controls:visibleControls, hasPendingSubmission, recoveredSubmissions, staleProgressIds, busy, submittingHere, send, refreshTask, answer, checkAnswer, checkAnswerReceipt:recoverAnswerReceipts, cancel, checkStop, resume, checkResume, recheckProgress, reload: load, loadMore, loadingMore, moreError, hasMore: !!more, applyTaskUpdate, track };
 }
