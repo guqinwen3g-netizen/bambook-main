@@ -604,7 +604,8 @@ function TaskPanel({workspaceId,scope,onConnections,rowAction,refreshSignal,onTa
    :undefined
   :undefined;
  const detailProgressUnavailable=detailNeedsRead||!!detailError||detail?.runnerStatus==='heartbeat_stale';
- const detailIssue=detail&&!isWaitingForModelQuota(detail)?detail.executionIssue:undefined;
+ const detailQuotaPause=detail?.state==='paused'&&detail.pausedByDailyModelQuota===true&&!contentRestricted(detail);
+ const detailIssue=detail&&!detailQuotaPause&&!isWaitingForModelQuota(detail)?detail.executionIssue:undefined;
  const detailProgress=detail&&!detailProgressUnavailable&&!contentRestricted(detail)?detail:undefined;
  const detailToolStep=detailProgress&&activeAgentTaskStep(detailProgress);
  const preparedMedia=xiaozhuPreparedMedia(detailProgress).join(' · ');
@@ -654,6 +655,7 @@ function TaskPanel({workspaceId,scope,onConnections,rowAction,refreshSignal,onTa
     {(detail.waitingFor||detail.resumeAt||detail.wakeReason)&&<KeyValue items={[...(detail.waitingFor?[{label:uiText('等待资料'),value:detail.waitingFor.label}]:[]),...(detail.resumeAt?[{label:uiText(detail.waitingFor?'等待截止':'计划继续'),value:time(detail.resumeAt)}]:[]),...(detail.wakeReason?[{label:uiText('继续原因'),value:uiText(detail.wakeReason==='changed'?'资料已变化':'到达最晚时间')}]:[])]}/>}
     {detail.waitingFor?.link&&<Button onClick={openOriginal}>{uiText('查看原资料')}</Button>}
     {detail.instructions&&<div className="mist-col"><span className="mist-label">{uiText('任务内容')}</span><p className="mist-sub">{detail.instructions}</p></div>}
+    {detailQuotaPause&&<Banner tone="warn" title={uiText('今日模型额度已用完')}>{uiText('额度恢复后，可在任务到期前继续。')}</Banner>}
     {detailIssue&&<Banner tone="bad" title={uiText(AGENT_TASK_ISSUE_LABEL[detailIssue.code])}>{!detailProgressUnavailable&&detail.state==='queued'&&detailIssue.retryAt?uiText('下次重试')+' '+time(detailIssue.retryAt):undefined}</Banner>}{detail.checkpoint&&<Banner tone="ai" title={uiText('最近检查点')}>{detail.checkpoint}</Banner>}{detail.result&&!contentRestricted(detail)&&<TaskReport key={detail.id} task={detail} readAttachment={readAttachment} downloadAttachment={downloadVisibleAttachment}/>}
     {!!dueOrderCount&&!contentRestricted(detail)&&detail.state!=='access_changed'&&
      <AgentTaskDueOrders key={'due-orders:'+detail.id} endpoint={base+'/'+encodeURIComponent(detail.id)+'/due-orders'} count={dueOrderCount}

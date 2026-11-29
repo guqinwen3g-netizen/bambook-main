@@ -172,6 +172,20 @@ it('shows the current tool and scheduled retry in task details only while progre
  }finally{vi.useRealTimers();vi.restoreAllMocks();}
 });
 
+it('shows the current quota pause in task details without displaying a superseded model error',async()=>{
+ const current={...row(),executor:'platform',state:'paused',pausedByDailyModelQuota:true,
+  executionIssue:{code:'model_timeout'}};
+ seam.api.mockImplementation(async(url:string)=>url.endsWith('/task')?{item:current}
+  :url.includes('agent-identities')?{items:[identity()]}:url.endsWith('/history')?{items:[],nextCursor:null}:{items:[current],nextCursor:null});
+ act(paint);await flush();
+ await click(getByText(host,current.name));
+ const dialog=getByRole(document.body,'dialog',{name:current.name});
+ expect(getByText(dialog,'今日模型额度已用完')).toBeTruthy();
+ expect(getByText(dialog,'额度恢复后，可在任务到期前继续。')).toBeTruthy();
+ expect(queryByRole(dialog,'button',{name:'继续任务'})).toBeTruthy();
+ expect(dialog.textContent).not.toContain('模型响应超时');
+});
+
 it('refreshes the visible task list without requerying stable connection settings on every poll',async()=>{
  vi.useFakeTimers();
  const hidden=vi.spyOn(document,'hidden','get').mockReturnValue(false);

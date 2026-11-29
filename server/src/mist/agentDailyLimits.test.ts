@@ -78,10 +78,17 @@ it('shows the daily cap instead of a prior timeout when another task uses the av
  await f.drain();
 
  const paused=(await f.human.get(detail).expect(200)).body.item;
- expect(paused).toMatchObject({id:task.id,state:'paused',checkpoint:expect.stringContaining('今日小竹用量已达上限')});
+ expect(paused).toMatchObject({id:task.id,state:'paused',pausedByDailyModelQuota:true,checkpoint:expect.stringContaining('今日小竹用量已达上限')});
  expect(paused.executionIssue).toBeUndefined();
  expect(complete).toHaveBeenCalledTimes(11);
- expect((await taskRecord(f.local.database,f.workspace.id,task.id)).value.platform?.failures).toBe(1);
+ const stored=await taskRecord(f.local.database,f.workspace.id,task.id);
+ expect(stored.value.platform?.failures).toBe(1);
+ // Older task records retained a timeout even though the pause operation recorded a daily limit.
+ await f.local.database.$transaction(db=>db.mistCommandReceipt.updateMany({where:{id:stored.row.id},data:{result:{...stored.row.result,
+  [TASK_FIELD]:{...stored.value,platform:{...stored.value.platform,issue:'model_timeout'}}}}}));
+ const legacy=(await f.human.get(detail).expect(200)).body.item;
+ expect(legacy).toMatchObject({state:'paused',pausedByDailyModelQuota:true});
+ expect(legacy).not.toHaveProperty('executionIssue');
  const history=(await f.human.get(detail+'/history').expect(200)).body.items;
  expect(history).toEqual(expect.arrayContaining([
   expect.objectContaining({action:'model_retry'}),expect.objectContaining({action:'model_paused'}),
