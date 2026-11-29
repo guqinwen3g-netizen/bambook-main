@@ -175,12 +175,13 @@ it('paginates only the authorized converted lines and retains the historical who
  const first=read(0);
  const sourceHash=first.orderConversion.sourceHash;
  expect(sourceHash).toMatch(/^[a-f0-9]{64}$/);
- expect(first).toMatchObject({truncated:true,orderConversion:{relation:'legacy_whole_quotation',matchingLineCount:80,truncated:true}});
+ expect(first).toMatchObject({truncated:true,orderConversion:{relation:'legacy_whole_quotation',matchingLineCount:80,convertedQuotationLineSubtotal:'1600.00',truncated:true}});
  const collected=first.orderConversion.lines.map(x=>x.quotationLineId);
  let offset=first.orderConversion.nextOffset;
  while(offset!==undefined){
    const page=read(offset,sourceHash);
    expect(page.orderConversion.sourceHash).toBe(sourceHash);
+   expect(page.orderConversion.convertedQuotationLineSubtotal).toBe('1600.00');
    expect(JSON.stringify(page).length).toBeLessThan(16_000);
    collected.push(...page.orderConversion.lines.map(x=>x.quotationLineId));
    offset=page.orderConversion.nextOffset;
@@ -189,6 +190,36 @@ it('paginates only the authorized converted lines and retains the historical who
  expect(()=>read(80,sourceHash)).toThrow(/条目偏移超出/);
 });
 
+
+it('returns the exact converted quotation subtotal across pages, excluding lines for another order', () => {
+ const s=state(), reader={...actor,permissions:['orders:read','quotations:read']} as TokenPayload;
+ s.orders.push({id:'target',code:'SO-TARGET',amount:777,currency:'CNY'} as any,{id:'other',code:'SO-OTHER'} as any);
+ const lines=Array.from({length:72},(_,i)=>({
+   id:'matched-'+i,name:'long converted line name '.repeat(30),qty:'1',unit:'米',
+   price:['0.10','0.20','0.03'][i%3],amount:['0.10','0.20','0.03'][i%3],conversion:{orderId:'target'},
+ }));
+ const elsewhere={id:'other-line',amount:'999.99',conversion:{orderId:'other'}};
+ const pending={id:'pending-line',amount:'30.00'};
+ s.market.quotations.push({
+   id:'quote',code:'QT-ORIGINAL',currency:'EUR',total:'1037.91',convertedOrderId:'target',
+   lines:[...lines.slice(0,33),elsewhere,pending,...lines.slice(33)],
+ } as any);
+ const read=(offset?:number,sourceHash?:string)=>agentGetQuotationForOrder(s,reader,'quote','target',offset,{workspaceId:'workspace-a',sourceHash});
+ const first=read();
+ const sourceHash=first.orderConversion.sourceHash;
+ expect(first.orderConversion.nextOffset).toBeDefined();
+ const matchedIds:string[]=[];
+ for(let page=first;;page=read(page.orderConversion.nextOffset,sourceHash)){
+   expect(page.data).toMatchObject({currency:'EUR',total:'1037.91'});
+   expect(page.orderConversion).toMatchObject({
+     relation:'recorded_line_conversion',matchingLineCount:72,convertedQuotationLineSubtotal:'7.92',sourceHash,
+   });
+   expect(JSON.stringify(page).length).toBeLessThan(16_000);
+   matchedIds.push(...page.orderConversion.lines.map(line=>line.quotationLineId));
+   if(page.orderConversion.nextOffset===undefined)break;
+ }
+ expect(matchedIds).toEqual(lines.map(line=>line.id));
+});
 
 it('keeps continuations on the same visible quotation and order snapshot', () => {
  const s=state(), reader={...actor,permissions:['orders:read','quotations:read']} as TokenPayload;

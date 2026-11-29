@@ -11,7 +11,7 @@ import type { PermissionScope } from '../_shared/rolePermissionMatrix';
 import type { MistState } from '../shared/mistWorkspace';
 import { emailSendEffectiveStatus, emailSendRecipients } from '../shared/mistEmail';
 import { developmentReopenSource } from '../shared/mistDevelopmentLifecycle';
-import type { MarketQuotation } from '../shared/mistMarket';
+import { marketSum, type MarketQuotation } from '../shared/mistMarket';
 import { quotationLegacyConverted } from '../shared/mistQuotationLineConversion';
 import {agentCommandSources,unavailableCommandSources,type AgentGetContext,type AgentCommandSources} from './agentReadCommandSources';
 import { MistApiError } from './errors';
@@ -306,11 +306,12 @@ export function agentGetQuotationForOrder(
   }
   if (!matched.length) deny('NOT_FOUND', '未找到该报价与订单的转单条目', 404);
   if (offset >= matched.length) deny('INVALID_INPUT', '条目偏移超出该订单的转单范围');
-  const scope = { order: orderRef, relation, matchingLineCount: matched.length, offset, sourceHash };
+  const convertedQuotationLineSubtotal = marketSum(matched.map(line => line.quotationLineAmount));
+  const scope = { order: orderRef, relation, matchingLineCount: matched.length, convertedQuotationLineSubtotal, offset, sourceHash };
   const lines = [];
   const response = {
     ...quoteRef, data, truncated: true,
-    readHint: '仅返回该订单的转单条目；total 是整份报价总额，本次读取不算完整报价回源。',
+    readHint: 'convertedQuotationLineSubtotal 是该订单全部转单条目按原报价币种计算的小计，不是订单实际金额；total 是整份报价总额。本次读取不算完整报价回源。',
   };
   // Leave room for the result envelope, continuation offset, and explanation.
   let remaining = GET_LIMIT - 300 - JSON.stringify({ ...response, orderConversion: scope }).length;
