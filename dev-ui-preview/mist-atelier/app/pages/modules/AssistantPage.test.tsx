@@ -606,6 +606,28 @@ it.each(['unique','ambiguous','composition'] as const)('adds a source with Enter
   expect(mock.api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
 });
 
+it('offers to reselect or remove local attachments lost on refresh before sending',async()=>{
+  sessionStorage.setItem('mist.assistant.conversation:session-a:workspace',JSON.stringify({
+    question:'核对原草稿及附件',selected:[],messages:[],localFileCount:2,
+  }));
+  mock.api.mockImplementation(async(url:string)=>{
+    if(url.endsWith('/agent-task-capabilities'))return {platformAvailable:true};
+    return {items:[],nextCursor:null};
+  });
+  await mount();
+  expect(host.textContent).toContain('2 个本机附件需要重新选择');
+  expect((button('发送') as HTMLButtonElement).disabled).toBe(true);
+  const input=host.querySelector<HTMLInputElement>('input[type="file"]')!;
+  Object.defineProperty(input,'files',{configurable:true,value:[new File(['data'],'restored.pdf')]});
+  await act(async()=>input.dispatchEvent(new Event('change',{bubbles:true})));
+  expect(host.textContent).toContain('1 个本机附件需要重新选择');
+  expect((button('发送') as HTMLButtonElement).disabled).toBe(true);
+  await click('移除待选附件');
+  expect(host.textContent).not.toContain('个本机附件需要重新选择');
+  expect(button('移除附件 restored.pdf')).toBeTruthy();
+  expect((button('发送') as HTMLButtonElement).disabled).toBe(false);
+});
+
 it('previews a newly selected draft file before a task is submitted',async()=>{
   mock.api.mockImplementation(async(url:string)=>{
     if(url.endsWith('/agent-task-capabilities'))return {platformAvailable:true};
