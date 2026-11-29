@@ -1433,7 +1433,8 @@ it.each([true,false])('finds and downloads an attached original with model avail
     return { items: url.endsWith('/agent-tasks') ? [original] : [], nextCursor: null };
   });
   try {
-    mock.workspace.downloadTaskAttachment=vi.fn(async()=>{});
+    const transfer=Promise.withResolvers<void>();
+    mock.workspace.downloadTaskAttachment=vi.fn(()=>transfer.promise);
     mock.workspace.readTaskAttachment=vi.fn(()=>new Promise<Blob>(()=>{}));
     await mount();
     await click('核对最初的附件');
@@ -1473,6 +1474,15 @@ it.each([true,false])('finds and downloads an attached original with model avail
     expect(download).toBeTruthy();
     await act(async()=>download!.click());
     expect(mock.workspace.downloadTaskAttachment).toHaveBeenCalledExactlyOnceWith(original.id,original.attachments[0],expect.any(AbortSignal));
+    await act(async()=>preview!.click());
+    const previewDownload=Array.from(document.querySelectorAll<HTMLButtonElement>('[data-file-preview] button'))
+      .find(btn=>btn.textContent?.trim()==='下载');
+    expect(previewDownload).toBeTruthy();
+    await act(async()=>previewDownload!.click());
+    expect(mock.workspace.downloadTaskAttachment).toHaveBeenCalledOnce();
+    expect(previewDownload!.disabled).toBe(true);
+    await act(async()=>transfer.resolve());
+    await act(async()=>document.querySelector<HTMLButtonElement>('[data-file-preview] button[aria-label="关闭"]')!.click());
     const add = picker?.querySelector<HTMLButtonElement>('button[aria-label="引用附件 quantity.xlsx"]');
     expect(add).toBeTruthy();
     if(!available){
