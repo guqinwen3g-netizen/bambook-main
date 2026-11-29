@@ -7,7 +7,7 @@ import type { LlmProviderCooldownStore } from '../ai/providerCooldownStore';
 import{getMistAssistantStatus}from'./assistant';
 import{agentCommandSensitivity,handleMcpMessage,MCP_SOURCE_RULES,platformTaskModelToolCatalog,type McpRepository}from'./agentMcp';
 import type{AgentActor}from'./agentDelegation';
-import type{MakeTaskCredential,PlatformTaskJob,PlatformTaskReleaseIssue}from'./agentTasks';
+import type{MakeTaskCredential,PlatformTaskJob,PlatformTaskReleaseIssue,WorkbookScopeQuestion}from'./agentTasks';
 import type{MistRepository,PlatformTaskImageCache}from'./repository';
 import{MistApiError,PlatformTaskOriginalUnavailable}from'./errors';
 import{responseLanguagePrompt,responseUserMessage}from'./responseLanguage';
@@ -259,7 +259,7 @@ export class MistPlatformTaskWorker{
           });
           return;
         }
-        const {pdfRanges,pdfVisualRanges,worksheet:worksheetScope,allowedFiles,excludedFileIds,pdfChoice,pdfScopeConflict,pdfVisualChoice,scopeCorrection,retryScopeConflict}=requestedTaskAttachmentScope(context.task.attachments,context.task.instructions,context.task.questions,context.attachmentReadScopes);
+        const {pdfRanges,pdfVisualRanges,worksheet:worksheetScope,allowedFiles,excludedFileIds,pdfChoice,pdfScopeConflict,pdfVisualChoice,scopeCorrection,retryScopeConflict,multiWorkbook}=requestedTaskAttachmentScope(context.task.attachments,context.task.instructions,context.task.questions,context.attachmentReadScopes,context.workbookChoices);
         if(scopeCorrection){
           const {allowed,...correction}=scopeCorrection;
           const files=context.task.attachments??[];
@@ -329,7 +329,44 @@ export class MistPlatformTaskWorker{
           });
           return;
         }
+        const workbookChallenge=multiWorkbook?.challenges[0];
+        if(workbookChallenge){
+          const files=context.task.attachments??[],labels=taskAttachmentLabels(files);
+          const permitted=(fileId:string)=>!excludedFileIds?.has(fileId)&&(!allowedFiles||allowedFiles.has(fileId));
+          let workbookChoice:WorkbookScopeQuestion|undefined;
+          let prompt='';
+          if(workbookChallenge.kind==='file'){
+            const options=files.flatMap((file,index)=>workbookChallenge.candidateIds.includes(file.id)&&permitted(file.id)
+              ? [{value:file.id,label:labels[index]}]:[]);
+            if(options.length){
+              workbookChoice={key:workbookChallenge.key,kind:'file',options};
+              prompt=context.locale==='en-US'?'Which workbook should I read?':'要读取哪份工作簿？';
+            }
+          }else if(workbookChallenge.kind==='worksheet'&&permitted(workbookChallenge.fileId)){
+            const fileId=workbookChallenge.fileId;
+            const names=await this.repository.platformTaskWorksheetNames(actor,job.workspaceId,fileId);
+            if(names.length){
+              const title=labels[files.findIndex(file=>file.id===fileId)]??'Excel';
+              workbookChoice={key:workbookChallenge.key,kind:'worksheet',options:names.slice(0,20).map(name=>({value:name,label:name}))};
+              prompt=context.locale==='en-US'? `Which worksheet in ${title} should I read?`:`${title} 要读取哪个工作表？`;
+            }
+          }
+          if(workbookChoice){
+            await this.repository.agentTaskRuntime(actor,job.workspaceId,'question',{
+              requestId:'platform-workbook-choice-'+job.taskId+'-'+(context.task.questions?.length??0),question:prompt,
+            },undefined,workbookChoice);
+          }else{
+            await this.repository.agentTaskRuntime(actor,job.workspaceId,'finish',{
+              requestId:'platform-workbook-scope-unavailable-'+job.taskId,outcome:'failed',
+              result:context.locale==='en-US'
+                ? 'The workbook ranges could not be verified. Specify one worksheet and the intended rows for each workbook.'
+                : '无法核定工作簿范围。请为每份 Excel 指定一个工作表及要读取的行后重新交办。',
+            });
+          }
+          return;
+        }
         const outsideAttachmentScope=(fileId:string)=>excludedFileIds?.has(fileId)||!!allowedFiles&&!allowedFiles.has(fileId)
+          ||!!multiWorkbook?.blockedWorkbookIds.has(fileId)
           ||!!worksheetScope?.workbookIds.includes(fileId)&&fileId!==worksheetScope.fileId
           ||providedOnly&&!context.task.attachments?.some(file=>file.id===fileId);
         const readableAttachments=context.task.attachments?.filter(file=>!outsideAttachmentScope(file.id));
@@ -337,7 +374,7 @@ export class MistPlatformTaskWorker{
         const withinProvidedScope=(plan:PlatformTaskPlan)=>plan.name==='bambook_task'
           ? ['finish','question'].includes(String(plan.arguments.action))
           : plan.name==='bambook_file_text'&&typeof plan.arguments.fileId==='string'&&providedFileIds.has(plan.arguments.fileId);
-        const attachmentSteps=scopedAttachmentTaskSteps(context.steps,pdfRanges,worksheetScope,allowedFiles,excludedFileIds);
+        const attachmentSteps=scopedAttachmentTaskSteps(context.steps,pdfRanges,worksheetScope,allowedFiles,excludedFileIds,multiWorkbook);
         const latestProvidedAnswer=providedOnly
           ? context.task.questions?.reduce((latest,question)=>question.answeredAt&&question.answeredAt>latest?question.answeredAt:latest,'')
           : undefined;

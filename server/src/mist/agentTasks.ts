@@ -74,6 +74,18 @@ export type AgentTaskControlLease = { workspaceId:string; taskId:string; hash:st
 export type MakeTaskCredential = (workspaceId: string, taskId: string, runId: string, nonce: string) => string;
 export type MakeTaskControl = (workspaceId:string,taskId:string,generation:string)=>string;
 export type TaskConversationHistory = { taskIds: string[]; authorityTaskIds: string[] };
+export type WorkbookScopeQuestion = {key:string;kind:'file'|'worksheet';options:readonly {value:string;label:string}[]};
+type StoredTaskQuestion=AgentTaskQuestion&{workbookScopeChoice?:WorkbookScopeQuestion};
+
+export function boundWorkbookChoices(questions?:readonly AgentTaskQuestion[]):ReadonlyMap<string,string>{
+  const choices=new Map<string,string>();
+  for(const question of (questions??[]) as readonly StoredTaskQuestion[]){
+    const choice=question.workbookScopeChoice;
+    const selected=question.answeredAt&&choice?.options.find(option=>option.label===question.answer||option.value===question.answer);
+    if(choice&&selected)choices.set(choice.key,selected.value);
+  }
+  return choices;
+}
 type PersonalHistory = {
   requestedIds?: string[];
   prepare: (instructions: string) => Promise<TaskConversationHistory>;
@@ -93,7 +105,7 @@ export type TaskRecord = {
   stepsUsed: number; runtimeUsedMs: number; checkpoint: string; result: string; waitingProposalIds: string[];
   lastProposalDecision?:{proposalId:string;outcome:'confirmed'|'rejected';readBack?:boolean;stepOffset?:number};
   stopReason?:'owner_declined';
-  questions?:AgentTaskQuestion[];
+  questions?:StoredTaskQuestion[];
   /** 由自动规则触发：遇到待确认提议时本次运行结束，提议留给本人。 */
   automationId?:string;
   dueOrderScope?:DueOrderScope;
@@ -224,12 +236,17 @@ export function taskView(c: TaskRecord, actor: TokenPayload, now: number, author
   const instructions = c.executor==='platform' && !c.automationId && !c.conversationHistory
     && c.identityId===personalIdentityId(c.workspaceId,c.ownerId) ? splitTaskRequest(c.instructions) : c.instructions;
   let visibleSteps = readable ? c.platform?.steps : undefined;
-  let questions=readable?c.questions??[]:[];
+  let questions:AgentTaskQuestion[]=readable?(c.questions??[]).map(({workbookScopeChoice,...question})=>{
+    if(!workbookScopeChoice||question.answeredAt)return question;
+    return workbookScopeChoice.kind==='file'
+      ? {...question,attachmentChoiceIds:workbookScopeChoice.options.map(option=>option.value)}
+      : {...question,worksheetChoiceNames:workbookScopeChoice.options.map(option=>option.label)};
+  }):[];
   if(visibleSteps?.length||questions.some(q=>!q.answeredAt)){
-    const {pdfRanges,worksheet,allowedFiles,excludedFileIds,pdfChoice,pdfScopeConflict,pdfVisualChoice,pdfVisualCandidates}=requestedTaskAttachmentScope(c.attachments,c.instructions,c.questions,c.attachmentReadScopes);
-    if(visibleSteps&&(pdfRanges.size||worksheet||allowedFiles||excludedFileIds||pdfChoice||pdfScopeConflict||pdfVisualChoice)){
+    const {pdfRanges,worksheet,allowedFiles,excludedFileIds,pdfChoice,pdfScopeConflict,pdfVisualChoice,pdfVisualCandidates,multiWorkbook}=requestedTaskAttachmentScope(c.attachments,c.instructions,c.questions,c.attachmentReadScopes,boundWorkbookChoices(c.questions));
+    if(visibleSteps&&(pdfRanges.size||worksheet||multiWorkbook||allowedFiles||excludedFileIds||pdfChoice||pdfScopeConflict||pdfVisualChoice)){
       const permitted=pdfChoice||pdfScopeConflict||pdfVisualChoice||worksheet?.rowScopeConflict?new Set<string>():allowedFiles;
-      visibleSteps=scopedAttachmentTaskSteps(visibleSteps,pdfRanges,worksheet,permitted,excludedFileIds);
+      visibleSteps=scopedAttachmentTaskSteps(visibleSteps,pdfRanges,worksheet,permitted,excludedFileIds,multiWorkbook);
     }
     if(pdfChoice)questions=questions.map(q=>q.question===pdfChoice.question&&!q.answeredAt?{...q,attachmentChoiceIds:pdfChoice.ids}:q);
     if(pdfVisualChoice&&pdfVisualCandidates)questions=questions.map(q=>q.question===pdfVisualChoice&&!q.answeredAt?{...q,pdfVisualCandidates}:q);
@@ -618,7 +635,7 @@ export async function changeTask(db: any, actor: TokenPayload, workspaceId: stri
 }
 /** Missing facts suspend the same durable task; an answer is data, never business approval. */
 export async function askTaskQuestion(db:any,actor:TokenPayload,lease:AgentTaskLease,input:Record<string,unknown>,now:number,
-  correction?:AttachmentScopeCorrection){
+  correction?:AttachmentScopeCorrection,workbookScopeChoice?:WorkbookScopeQuestion){
   if(Object.keys(input).some(k=>!['requestId','question'].includes(k)))fail('INVALID_INPUT','提问字段无效',400);
   const requestId=rid(input.requestId),question=plain(input.question,2000,'需要补充的资料');
   await lockTaskRecord(db,lease.workspaceId,lease.taskId);
@@ -633,7 +650,7 @@ export async function askTaskQuestion(db:any,actor:TokenPayload,lease:AgentTaskL
   }
   const n=next(c,now,'question',requestId,[question]);n.controlVersion++;n.state='waiting_human';n.runtimeUsedMs=usedRuntime(c,now);n.lease=undefined;
   n.questions=[...(c.questions??[]),{id:randomUUID(),question,askedAt:new Date(now).toISOString(),
-    ...(correction?{attachmentScopeCorrection:correction}:{})}];n.checkpoint='等待本人补充资料。';
+    ...(correction?{attachmentScopeCorrection:correction}:{}),...(workbookScopeChoice?{workbookScopeChoice}:{})}];n.checkpoint='等待本人补充资料。';
   platformEffect(n,requestId,{status:'waiting_human',questionId:n.questions.at(-1)!.id});
   await save(db,row,c,n);await event(db,n,actor,'question',requestId,now);return taskView(n,actor,now);
 }
@@ -675,8 +692,10 @@ export async function answerTaskQuestion(db:any,actor:TokenPayload,workspaceId:s
   if(!['waiting_human','paused'].includes(c.state))fail('AGENT_TASK_NOT_READY','任务当前不等待补充资料',409);
   if(c.expiresAt<=now||c.stepsUsed>=STEP_LIMIT||usedRuntime(c,now)>=RUNTIME_LIMIT)fail('AGENT_TASK_BUDGET','任务已达到执行限额',409);
   const question=c.questions?.find(q=>q.id===questionId&&!q.answeredAt);if(!question)fail('AGENT_TASK_CHANGED','问题已处理，请刷新核对',409);
+  if(question.workbookScopeChoice&&(attachments||!question.workbookScopeChoice.options.some(option=>option.label===answer||option.value===answer)))
+    fail('INVALID_INPUT','请选择问题中列出的选项',422);
   const attachmentScope=question.attachmentScopeCorrection||c.platform
-    ? requestedTaskAttachmentScope(c.attachments,c.instructions,c.questions,c.attachmentReadScopes):undefined;
+    ? requestedTaskAttachmentScope(c.attachments,c.instructions,c.questions,c.attachmentReadScopes,boundWorkbookChoices(c.questions)):undefined;
   if(question.attachmentScopeCorrection){
     const correction=attachmentScope?.scopeCorrection;
     if(attachments||!correction||!matchesAttachmentScopeCorrection(question.attachmentScopeCorrection,correction)
@@ -700,7 +719,7 @@ export async function answerTaskQuestion(db:any,actor:TokenPayload,workspaceId:s
     const worksheetScope=attachmentScope?.worksheet;
     const worksheetChoice=worksheetScope?.rows&&!worksheetScope.fileId
       ? WORKBOOK_SELECTION_QUESTION:worksheetScope?.worksheetQuestion;
-    const choosingAttachmentScope=!!question.attachmentScopeCorrection||(attachmentScope?.pdfChoice?.question??attachmentScope?.pdfVisualChoice
+    const choosingAttachmentScope=!!question.workbookScopeChoice||!!question.attachmentScopeCorrection||(attachmentScope?.pdfChoice?.question??attachmentScope?.pdfVisualChoice
       ??worksheetChoice)===question.question
       ||!!worksheetScope?.needsWorksheetChoice&&isWorksheetNameQuestion(question.question);
     // Provided-only tasks verify their original attachments in the next worker

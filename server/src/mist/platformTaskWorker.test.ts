@@ -199,6 +199,75 @@ it('recovers a plain answer by its exact request even when another client uses t
  await receipt(pending.requestId).query(lookup).expect(404,unavailable);
 });
 
+function workbookScopeFixture(sheet:string,row:number,shown:string,hidden:string){
+ const book=XLSX.utils.book_new(),page=XLSX.utils.aoa_to_sheet([[hidden]]);
+ XLSX.utils.sheet_add_aoa(page,[[shown]],{origin:`A${row}`});
+ XLSX.utils.book_append_sheet(book,page,sheet);
+ XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([[hidden]]),'不读取');
+ return XLSX.write(book,{type:'buffer',bookType:'xlsx'});
+}
+
+it.each(['together','supplemented'] as const)('reads exact rows for multiple workbooks submitted %s',async when=>{
+ const complete=vi.fn(async(input:LlmCompletionInput)=>{
+  const wire=input.messages[0].content;
+  expect(wire).toContain('QUOTE-ROW-2');
+  expect(wire).not.toContain('OUTSIDE-');
+  if(when==='supplemented'&&!wire.includes('COST-ROW-4'))
+   return tool('bambook_task',{action:'question',question:'请补交成本表。'});
+  expect(wire).toContain('COST-ROW-4');
+  return tool('bambook_task',{action:'finish',outcome:'succeeded',result:'已核对报价第 2 行和成本第 4 行。'});
+ });
+ // Use the normal task route and worker, with local spreadsheet fixtures.
+ const actual=await fixture(complete);
+ actual.worker.start(3_600_000);
+ const a=workbookScopeFixture('报价',2,'QUOTE-ROW-2','OUTSIDE-QUOTE');
+ const b=workbookScopeFixture('成本',4,'COST-ROW-4','OUTSIDE-COST');
+ const aRequest='请只读取 报价.xlsx 工作表「报价」第 2 行。';
+ const bRequest='请只读取 成本.xlsx 工作表「成本」第 4 行。';
+ const request=actual.human.post(actual.base+'/personal-agent/tasks')
+  .field('task',JSON.stringify({requestId:randomUUID(),name:'核对多份 Excel',instructions:aRequest+(when==='together'?bRequest:'')}))
+  .attach('attachments',a,'报价.xlsx');
+ if(when==='together')request.attach('attachments',b,'成本.xlsx');
+ const {body:{item}}=await request.expect(201);
+ await actual.drain();
+ if(when==='supplemented'){
+  const waiting=await actual.current(item.id);
+  expect(waiting.state).toBe('waiting_human');
+  await actual.human.post(actual.base+'/agent-tasks/'+item.id+'/answer')
+   .field('answer',JSON.stringify({requestId:randomUUID(),version:waiting.version,questionId:waiting.questions[0].id,answer:bRequest}))
+   .attach('attachments',b,'成本.xlsx').expect(200);
+  await actual.drain();
+ }
+ expect(await actual.current(item.id)).toMatchObject({state:'succeeded',result:'已核对报价第 2 行和成本第 4 行。'});
+ expect(complete).toHaveBeenCalledTimes(when==='together'?1:2);
+});
+
+it('asks which same-named workbook is authorized before reading independent ranges',async()=>{
+ const complete=vi.fn(async(input:LlmCompletionInput)=>{
+  expect(input.messages[0].content).toContain('SELECTED-QUOTE');
+  expect(input.messages[0].content).toContain('SELECTED-COST');
+  expect(input.messages[0].content).not.toContain('WRONG-QUOTE');
+  return tool('bambook_task',{action:'finish',outcome:'succeeded',result:'已核对选定的两份 Excel。'});
+ });
+ const f=await fixture(complete);
+ f.worker.start(3_600_000);
+ const {body:{item}}=await f.human.post(f.base+'/personal-agent/tasks')
+  .field('task',JSON.stringify({requestId:randomUUID(),name:'核对同名 Excel',instructions:'请只读取 quote.xlsx 工作表「报价」第 2 行。请只读取 cost.xlsx 工作表「成本」第 4 行。'}))
+  .attach('attachments',workbookScopeFixture('报价',2,'WRONG-QUOTE','OUTSIDE-ONE'),'quote.xlsx')
+  .attach('attachments',workbookScopeFixture('报价',2,'SELECTED-QUOTE','OUTSIDE-TWO'),'quote.xlsx')
+  .attach('attachments',workbookScopeFixture('成本',4,'SELECTED-COST','OUTSIDE-THREE'),'cost.xlsx').expect(201);
+ await f.drain();
+ const waiting=await f.current(item.id);
+ expect(waiting).toMatchObject({state:'waiting_human',questions:[{attachmentChoiceIds:item.attachments.slice(0,2).map((file:{id:string})=>file.id)}]});
+ expect(complete).not.toHaveBeenCalled();
+ const endpoint=f.base+'/agent-tasks/'+item.id+'/answer',answer={version:waiting.version,questionId:waiting.questions[0].id};
+ await f.human.post(endpoint).send({...answer,requestId:randomUUID(),answer:'quote.xlsx（99）'}).expect(422);
+ await f.human.post(endpoint).send({...answer,requestId:randomUUID(),answer:'quote.xlsx（2）'}).expect(200);
+ await f.drain();
+ expect(await f.current(item.id)).toMatchObject({state:'succeeded'});
+ expect(complete).toHaveBeenCalledOnce();
+});
+
 it.each(['PDF','Excel'])('corrects a conflicting supplemental %s range on the same task',async(kind)=>{
  const isPdf=kind==='PDF';
  const name=isPdf?'scope.pdf':'scope.xlsx';
