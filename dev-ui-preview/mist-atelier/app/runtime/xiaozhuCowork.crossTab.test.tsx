@@ -32,9 +32,11 @@ class TestChannel extends EventTarget {
 
 let host:HTMLDivElement,root:Root;
 const channels=new Map<string,ReturnType<typeof useXiaozhuCowork>>();
-function Tab({name,actor=owner,workspace=company}:{name:string;actor?:string;workspace?:string}) {
+function Tab({name,actor=owner,workspace=company,visibleConversation=conversationId}:{
+  name:string;actor?:string;workspace?:string;visibleConversation?:string;
+}) {
   const scope=name+':'+actor+':'+workspace;
-  channels.set(name,useXiaozhuCowork(workspace,scope,true,conversationId,undefined,undefined,JSON.stringify([actor,workspace])));
+  channels.set(name,useXiaozhuCowork(workspace,scope,true,visibleConversation,undefined,undefined,JSON.stringify([actor,workspace])));
   return null;
 }
 const channel=(name:string)=>channels.get(name)!;
@@ -194,6 +196,96 @@ it('retries one temporary peer receipt failure and deduplicates the same confirm
   }finally{vi.useRealTimers();peer.close();}
 });
 
+it('masks the exact cached report when a retried voice receipt confirms access changed, even with an older history response pending',async()=>{
+  const voiceRequestId='voice-'+'a'.repeat(56);
+  const previous={...task,name:'原订单',attachments:[{id:'private-file',name:'原件.pdf'}]};
+  const unaffected={...older,result:'另一份报告保持'};
+  let restored=false;
+  let receipts=0, listReads=0, finishHistory:(value:unknown)=>void=()=>{};
+  api.mockImplementation(async(url:string)=>{
+    if(url.endsWith('/personal-agent/tasks/receipt/'+voiceRequestId)){
+      if(++receipts===1)throw Object.assign(Error('temporary failure'),{status:503});
+      return {item:{...previous,version:1,updatedAt:previous.createdAt,state:'access_changed',contentRestricted:true}};
+    }
+    if(url.endsWith('/agent-tasks')){
+      if(++listReads===1)return {items:[previous,unaffected],nextCursor:null};
+      return new Promise(resolve=>{finishHistory=resolve;});
+    }
+    if(url.includes('/personal-agent/task-access?'))return {restrictedIds:restored?[]:[taskId]};
+    if(url.endsWith('/agent-tasks/'+taskId))return {item:previous};
+    return listed(url);
+  });
+  await paint(<Tab name="receiver" visibleConversation="c_other_conversation"/>);
+  const peer=new TestChannel(address(owner,company));
+  vi.useFakeTimers();
+  try{
+    await act(async()=>{void channel('receiver').reload();});
+    await act(async()=>peer.postMessage({...hint,requestId:voiceRequestId}));
+    const cached=()=>channel('receiver').tasks.find(item=>item.id===taskId);
+    expect(cached()?.result).toBe(previous.result);
+    expect(receiptReads()).toHaveLength(1);
+    await act(async()=>{await vi.advanceTimersByTimeAsync(1500);});
+    expect(receiptReads()).toHaveLength(2);
+    expect(cached()).toMatchObject({id:taskId,name:'Agent任务',contentRestricted:true,result:'',instructions:''});
+    expect(cached()?.attachments).toBeUndefined();
+    await act(async()=>finishHistory({items:[previous,unaffected],nextCursor:null}));
+    expect(cached()).toMatchObject({contentRestricted:true,result:''});
+    expect(channel('receiver').tasks.find(item=>item.id===unaffected.id)).toMatchObject(unaffected);
+    restored=true;
+    await paint(<Tab name="receiver"/>);
+    expect(cached()).toMatchObject(previous);
+    expect(api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
+  }finally{vi.useRealTimers();peer.close();}
+});
+
+it.each([403,404])('does not mask cached data from an unverified peer receipt rejection (%i)',async status=>{
+  api.mockImplementation(async(url:string)=>{
+    if(url.includes('/personal-agent/tasks/receipt/'))throw Object.assign(Error('read rejected'),{status});
+    if(url.endsWith('/agent-tasks'))return {items:[task],nextCursor:null};
+    return listed(url);
+  });
+  await paint(<Tab name="receiver" visibleConversation="c_another_conversation"/>);
+  const peer=new TestChannel(address(owner,company));
+  try{
+    await act(async()=>peer.postMessage(hint));
+    expect(receiptReads()).toHaveLength(1);
+    expect(channel('receiver').tasks[0]).toMatchObject(task);
+  }finally{peer.close();}
+});
+
+it('does not insert a restricted task from a peer but guards history that was already in flight',async()=>{
+  let finishHistory:(value:unknown)=>void=()=>{};
+  api.mockImplementation(async(url:string)=>{
+    if(url.includes('/personal-agent/tasks/receipt/'))return {item:{...task,contentRestricted:true}};
+    if(url.endsWith('/agent-tasks'))return new Promise(resolve=>{finishHistory=resolve;});
+    return listed(url);
+  });
+  await paint(<Tab name="receiver" visibleConversation="c_another_conversation"/>);
+  const peer=new TestChannel(address(owner,company));
+  try{
+    await act(async()=>peer.postMessage(hint));
+    expect(receiptReads()).toHaveLength(1);
+    expect(channel('receiver').tasks).toEqual([]);
+    await act(async()=>finishHistory({items:[task],nextCursor:null}));
+    expect(channel('receiver').tasks[0]).toMatchObject({id:taskId,contentRestricted:true,result:''});
+  }finally{peer.close();}
+});
+
+it.each([{id:older.id},{conversationId:'c_wrong_conversation'},{identityId:'wrong-identity'}])
+('does not mask either cached task when the restricted receipt disagrees with the hint or current identity (%o)',async mismatch=>{
+  api.mockImplementation(async(url:string)=>{
+    if(url.includes('/personal-agent/tasks/receipt/'))return {item:{...task,...mismatch,contentRestricted:true}};
+    if(url.endsWith('/agent-tasks'))return {items:[older,task],nextCursor:null};
+    return listed(url);
+  });
+  await paint(<Tab name="receiver" visibleConversation="c_another_conversation"/>);
+  const peer=new TestChannel(address(owner,company));
+  try{
+    await act(async()=>peer.postMessage(hint));
+    expect(channel('receiver').tasks).toEqual([older,task]);
+  }finally{peer.close();}
+});
+
 it('uses a fresh signal to retry a timed-out exact receipt once',async()=>{
   let reads=0;
   api.mockImplementation(async(url:string)=>{
@@ -252,7 +344,7 @@ it('abandons a scheduled temporary retry when the operator changes',async()=>{
   }finally{vi.useRealTimers();peer.close();}
 });
 
-it('drops denied, restricted or mismatched responses and cannot overwrite newer state or cross a scope change',async()=>{
+it('drops denied or mismatched responses and cannot overwrite newer state or cross a scope change',async()=>{
   let response:()=>Promise<unknown>=async()=>{throw Object.assign(Error('Forbidden'),{status:403});};
   api.mockImplementation(async(url:string)=>url.includes('/personal-agent/tasks/receipt/')?response():listed(url));
   await paint(<Tab name="receiver"/>);
@@ -261,8 +353,6 @@ it('drops denied, restricted or mismatched responses and cannot overwrite newer 
   await notify();
   expect(receiptReads()).toHaveLength(1);
   expect(channel('receiver').tasks).toEqual([]);
-  response=async()=>({item:{...task,contentRestricted:true}});
-  await notify();
   response=async()=>({item:{...task,conversationId:'c_other_order'}});
   await notify();
   response=async()=>({item:{...task,id:'different-task'}});
@@ -274,14 +364,14 @@ it('drops denied, restricted or mismatched responses and cannot overwrite newer 
     sender.postMessage(hint);
     sender.postMessage(hint);
   });
-  expect(receiptReads()).toHaveLength(5);
+  expect(receiptReads()).toHaveLength(4);
   const newest={...task,version:3,result:'最新报告'};
   await act(async()=>channel('receiver').track(newest as AgentTaskView));
   await act(async()=>finish({item:task}));
   expect(channel('receiver').tasks[0]).toMatchObject(newest);
   const lateHint={...hint,requestId:'00000000-0000-4000-8000-000000000025',taskId:'00000000-0000-4000-8000-000000000026'};
   await act(async()=>sender.postMessage(lateHint));
-  expect(receiptReads()).toHaveLength(6);
+  expect(receiptReads()).toHaveLength(5);
   await paint(<Tab name="receiver" actor="another"/>);
   await act(async()=>finish({item:{...task,id:lateHint.taskId}}));
   expect(channel('receiver').tasks).toEqual([]);

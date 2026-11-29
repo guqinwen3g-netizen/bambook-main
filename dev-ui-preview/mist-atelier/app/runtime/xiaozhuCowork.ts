@@ -418,8 +418,14 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       try {
         const task=await withRequestDeadline(controller,TASK_READ_TIMEOUT_MS,'提交结果暂时无法核对',signal=>
           readSubmissionReceipt(base,hint,signal));
-        if (!current() || !navigator.onLine || task.id!==hint.taskId || task.automationId || restrictedTask(task)
+        if (!current() || !navigator.onLine || task.id!==hint.taskId || task.automationId
           || personalIdentity.current && task.identityId!==personalIdentity.current) return;
+        if (restrictedTask(task)) {
+          // Remember a verified restriction so an in-flight history read cannot reveal the same task.
+          maskReports([task.id]);
+          clearStaleProgress(task.id);
+          return;
+        }
         verified.set(hint.requestId,authority);
         if(verified.size>THREAD_LIMIT)verified.delete(verified.keys().next().value!);
         setTasks(old=>{
@@ -483,7 +489,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       for(const timer of retries.values())window.clearTimeout(timer);
       for(const {controller} of inFlight.values())controller.abort();
     };
-  },[base,enabled,controlStorageScope,scope]);
+  },[base,enabled,controlStorageScope,scope,maskReports,clearStaleProgress]);
   const checkReceipts = React.useCallback(async function reconcileReceipts(mode: 'startup'|'manual'|'reconnect', conversation?: string) {
     if (!base || !enabled || live.current!==scope || (mode==='reconnect'&&!navigator.onLine)) return;
     if (receiptRead.current || sendRequest.current) {
