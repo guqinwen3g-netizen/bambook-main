@@ -496,7 +496,7 @@ export function AssistantPage(){
   const taskCreationUnavailable=!cowork.checkingAvailability&&!cowork.available&&visibleTasks.length>0;
   const [statusCheck,setStatusCheck]=React.useState<{scope:string;taskId:string;named?:boolean}>();
   const [statusChoices,setStatusChoices]=React.useState<{scope:string;ids:string[]}>();
-  const unfinishedTasks=visibleTasks.filter(task=>COWORK_ACTIVE.includes(task.state)||task.state==='paused');
+  const unfinishedTasks=visibleTasks.filter(task=>!task.contentRestricted&&(COWORK_ACTIVE.includes(task.state)||task.state==='paused'));
   const statusTarget=unfinishedTasks.length===1 ? unfinishedTasks[0]
     : unfinishedTasks.length===0 ? visibleTasks.filter(task=>!isCurrentTaskStatusQuestion(splitRequest(task.instructions))).at(-1)
     : undefined;
@@ -643,7 +643,7 @@ export function AssistantPage(){
   },[drafts,draftView,setDrafts]);
   const status=cowork.checkingAvailability?<Pill tone="neutral">{uiText('正在检查任务服务')}</Pill>:taskCreationUnavailable?<Pill tone="warn">{uiText("暂不可交办")}</Pill>:configuration?.configured?<Pill tone="ai">{uiText(configuration.subscription?.connected?'平台模型已连接':'服务器模型已配置')}</Pill>:configuration?<Pill tone="warn">{uiText("模型未连接")}</Pill>:<Pill>{uiText(checking?'正在读取模型配置':'尚未核实模型配置')}</Pill>;
   const hint=selected.length ? `已引用 ${selected.length} / 12 个来源` : '';
-  const running=cowork.all.filter(t=>['queued','running','waiting_time','waiting_condition'].includes(t.state)).length;
+  const running=cowork.all.filter(t=>!t.contentRestricted&&['queued','running','waiting_time','waiting_condition'].includes(t.state)).length;
   const toggleNav=()=>{if(typeof window!=='undefined'&&window.matchMedia?.('(max-width: 1100px)').matches){setNavDrawer(true);return;}setNavOpen(v=>{const n=!v;try{localStorage.setItem('mist.xiaozhu.nav',n?'1':'0');}catch{/* 只在本页记住 */}return n;});};
   const pendingCommand=w.pending?.command;
   const pendingProposalId=pendingCommand?.type==='agent.proposal.confirm'||pendingCommand?.type==='agent.proposal.reject'
