@@ -88,7 +88,11 @@ export class MistVoiceService {
     try { provider = this.options.connect?.(config) ?? new WebSocket(VOICE_ENDPOINT, { headers: { 'X-Api-Key': config.apiKey, 'X-Api-Connect-Id': randomUUID() }, handshakeTimeout: 10_000, maxPayload: MAX_BUFFER, perMessageDeflate: false }); }
     catch { this.owners.delete(binding.owner); browser.close(1011, '语音连接失败'); return; }
     let closed = false, ready = false, polling = false, taskId = binding.taskId;
-    let transcript = '', transcriptKey = '', consumedTranscript = '', lastTask = '', authAt = this.now(), utterance = 0;
+    // A pending bind has a target before its authorization changes the readable task.
+    let targetTaskId = taskId;
+    let finalSpeech: { text: string; key: string; binding: Promise<void>; targetTaskId?: string } | undefined;
+    let lastTask = '', authAt = this.now(), utterance = 0;
+    const consumedTranscripts = new Set<string>();
     let frameAt = this.now(), bytes = 0, messages = 0, lastPongAt = this.now(), pingAt = this.now();
     let bindingChange: Promise<void> = Promise.resolve();
     let suppressAudio = false, lastResponseId = '';
@@ -125,19 +129,19 @@ export class MistVoiceService {
     };
     const timeout = setTimeout(() => error('VOICE_TIME_LIMIT', '本次语音已结束，可重新连接'), CALL_TTL);
     const handshake = setTimeout(() => error('VOICE_CONNECT_TIMEOUT', '语音连接超时，请重试'), 15_000);
-    const current = async () => {
-      while (!closed) {
+    const current = async (stillBound = () => true) => {
+      while (!closed && stillBound()) {
         const change = bindingChange;
         await change;
-        if (closed) return;
+        if (closed || !stillBound()) return;
         if (change !== bindingChange) continue;
         const id = taskId;
         if (!id) return;
         try {
           const task = await binding.task(id);
-          if (!closed && change === bindingChange && id === taskId) return task;
+          if (!closed && stillBound() && change === bindingChange && id === taskId) return task;
         } catch (failure) {
-          if (!closed && change === bindingChange && id === taskId) throw failure;
+          if (!closed && stillBound() && change === bindingChange && id === taskId) throw failure;
         }
       }
     };
@@ -168,9 +172,16 @@ export class MistVoiceService {
     }, this.options.pollMs ?? 2000);
     this.calls.set(ticket.id, close);
     const dispatch = async (name: string, args: Record<string, unknown>, callId: string) => {
+      const actsOnTask = name === 'bambook_voice_task' || name === 'bambook_voice_control';
+      const speech = finalSpeech;
+      const text = speech?.text ?? '', speechKey = speech?.key ?? '';
+      const acceptedBinding = speech ? speech.binding : bindingChange, acceptedTaskId = speech ? speech.targetTaskId : targetTaskId;
+      const stillBound = () => acceptedBinding === bindingChange && acceptedTaskId === targetTaskId;
       await binding.authorize();
-      const task = await current();
-      if (closed || stopIfRestricted(task)) return;
+      const task = await current(actsOnTask ? stillBound : undefined);
+      if (closed) return;
+      if (actsOnTask && !stillBound()) fail('AGENT_TASK_CHANGED', '任务已更新，请核对状态', 409);
+      if (stopIfRestricted(task)) return;
       if (name === 'bambook_voice_context') {
         if (Object.keys(args).length) fail('INVALID_INPUT', '上下文不接受额外参数');
         return { task: task ? { name: task.name, state: task.state, instructions: task.instructions, checkpoint: task.checkpoint, result: task.result, questions: task.questions, requiresPageConfirmation: task.waitingProposalIds.length > 0 } : null };
@@ -180,24 +191,24 @@ export class MistVoiceService {
         interrupt(); send({ type: 'speech_stopped' }); return { speech: 'stopped', taskUnchanged: true, outcome_spoken: true };
       }
       if (name !== 'bambook_voice_task' && name !== 'bambook_voice_control') fail('FORBIDDEN', '语音工具不可用', 403);
-      if (name === 'bambook_voice_task' && Object.keys(args).length) fail('INVALID_INPUT', '交办不接受改写后的内容');
+      if (name === 'bambook_voice_task' && Object.keys(args).length) fail('INVALID_INPUT', '交办参数必须是空对象 {}');
       if (name === 'bambook_voice_control' && (!task || Object.keys(args).some(k => k !== 'action') || !['pause', 'resume', 'cancel'].includes(String(args.action)))) fail('INVALID_INPUT', '请指定当前任务和操作');
-      if (!transcript.trim() || !transcriptKey) fail('VOICE_TRANSCRIPT_REQUIRED', '请先说出要办理的事项');
-      if (consumedTranscript === transcriptKey) fail('VOICE_TRANSCRIPT_USED', '这句话已交办，请等待结果或继续补充');
+      if (!text.trim() || !speechKey) fail('VOICE_TRANSCRIPT_REQUIRED', '请先说出要办理的事项');
+      if (consumedTranscripts.has(speechKey)) fail('VOICE_TRANSCRIPT_USED', '这句话已交办，请等待结果或继续补充');
       // A provider cannot replace the user's actual final words with an invented
       // instruction. One final utterance can cause at most one task/control action.
-      consumedTranscript = transcriptKey;
+      consumedTranscripts.add(speechKey);
       let result: AgentTaskView;
-      const priorTaskId = taskId, priorBinding = bindingChange;
       const requestId = 'voice-' + digest(ticket.id + ':' + callId).slice(0, 56);
       if (name === 'bambook_voice_task') {
-        result = await binding.submit(transcript, requestId, task, ticket.id);
+        result = await binding.submit(text, requestId, task, ticket.id);
       } else {
         result = await binding.control(args.action as 'pause' | 'resume' | 'cancel', task!, requestId);
       }
       if (closed) return;
-      if (priorTaskId !== taskId || priorBinding !== bindingChange) fail('AGENT_TASK_CHANGED', '任务已更新，请核对状态', 409);
+      if (!stillBound()) fail('AGENT_TASK_CHANGED', '任务已更新，请核对状态', 409);
       taskId = result.id;
+      targetTaskId = result.id;
       if (stopIfRestricted(result)) return;
       // Only the committed spoken answer acknowledges a question to the browser.
       // Periodic task snapshots may also contain answers written by another client.
@@ -223,9 +234,14 @@ export class MistVoiceService {
       }
       if (payload.type === 'error') { error('VOICE_PROVIDER_FAILED', '语音服务暂不可用，请稍后重试'); return; }
       if (payload.type === 'session.closed') { close(); return; }
-      if (payload.type === 'conversation.item.input_audio_transcription.started') { transcript = ''; transcriptKey = ''; utterance++; interrupt(); send({ type: 'speech_started' }); return; }
+      if (payload.type === 'conversation.item.input_audio_transcription.started') { finalSpeech = undefined; utterance++; interrupt(); send({ type: 'speech_started' }); return; }
       if (payload.type === 'conversation.item.input_audio_transcription.delta') { send({ type: 'transcript', final: false, text: voiceText(payload) }); return; }
-      if (payload.type === 'conversation.item.input_audio_transcription.completed') { transcript = voiceText(payload); transcriptKey = digest(utterance + ':' + transcript); send({ type: 'transcript', final: true, text: transcript }); return; }
+      if (payload.type === 'conversation.item.input_audio_transcription.completed') {
+        const text = voiceText(payload);
+        finalSpeech = { text, key: digest(utterance + ':' + text), binding: bindingChange, targetTaskId };
+        send({ type: 'transcript', final: true, text });
+        return;
+      }
       if (payload.type === 'response.function_call_arguments.done') {
         const items = Array.isArray(payload.items) ? payload.items : payload.items ? [payload.items] : [];
         for (const item of items.slice(0, 5)) {
@@ -299,6 +315,7 @@ export class MistVoiceService {
       else if (message.type === 'interrupt') interrupt();
       else if (message.type === 'mute' && typeof message.muted === 'boolean') upstream({ type: message.muted ? 'input_audio_mute.commit' : 'input_audio_unmute.commit', event_id: randomUUID() });
       else if (message.type === 'bind_task' && typeof message.taskId === 'string' && message.taskId.length <= 100 && !Object.keys(message).some(key => !['type', 'taskId'].includes(key))) {
+        targetTaskId = message.taskId;
         bindingChange = bindingChange.then(async () => {
           if (closed) return;
           await binding.authorize();
