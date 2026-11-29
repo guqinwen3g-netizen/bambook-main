@@ -23,7 +23,7 @@ type Authority = { key: string; userId?: string; companyId?: string; status: str
 function recoveryStorageKey(kind: 'pending' | 'pending-create' | 'selected-workspace', bound: Authority) {
   return 'bambook.mist.' + kind + ':' + bound.userId + (bound.companyId ? ':' + bound.companyId : '');
 }
-export type MistCommandRecovery={workspaceId:string;requestId:string;actorId:string;revision:number;resultId?:string};
+export type MistCommandRecovery={workspaceId:string;requestId:string;actorId:string;revision:number;resultId?:string;commandType?:'platform.assistant.saveDraft'};
 export interface MistWorkspaceContext {
   agentTaskNotices?:AgentTaskNotices;
   state: MistState | null; workspace: MistWorkspaceEnvelope | null; workspaces: Array<{ id: string; name: string; shared?: boolean }>;
@@ -38,7 +38,7 @@ export interface MistWorkspaceContext {
   run: (command: MistCommand, options?: { reauth?: { password: string }; signature?: { svg: string }; expectedRevision?: number }) => Promise<MistRunReceipt>;
   uploadFile: (file: File, options?:MistUploadOptions) => Promise<MistFile>;
   downloadFile: (file: MistFile) => Promise<void>;
-  downloadTaskAttachment: (taskId: string, file: TaskAttachment) => Promise<void>;
+  downloadTaskAttachment: (taskId: string, file: TaskAttachment, signal?: AbortSignal) => Promise<void>;
   readTaskAttachment: (taskId: string, file: TaskAttachment) => Promise<Blob>;
   /** 读取附件原件（带登录凭据），供在线预览使用；不会触发下载。 */
   readFile: (file: MistFile) => Promise<Blob>;
@@ -46,7 +46,7 @@ export interface MistWorkspaceContext {
   issueCreditDocument: (creditId: string, versionId: string, correction?:CreditPrintCorrection) => Promise<Record<string, unknown>>;
   downloadCreditDocument: (creditId: string, versionId: string) => Promise<void>;
   fileUrl: (file: MistFile) => string;
-  refresh: () => Promise<void>; recover: (options?:{requestId:string;receiptOnly?:true}) => Promise<MistRunReceipt | undefined>;
+  refresh: () => Promise<void>; recover: (options?:{requestId:string;receiptOnly?:true;onMissingReceipt?:()=>void}) => Promise<MistRunReceipt | undefined>;
   /** 撤下上一条已明确被服务端拒绝（结果确定、无需核对）的操作提示；离开页面时由外壳调用。 */
   dismissRejection?: () => void;
   switchWorkspace: (id: string) => Promise<void>;
@@ -636,19 +636,23 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
     const blob = await readFile(file);
     downloadBlob(blob,file.name);
   }, [readFile]);
-  const readTaskAttachment = React.useCallback(async (taskId: string, file: TaskAttachment) => {
+  const readTaskAttachment = React.useCallback(async (taskId: string, file: TaskAttachment, signal?: AbortSignal) => {
+    signal?.throwIfAborted();
     assertSource(authority,boundEpoch,boundWorkspaceId);
     const path = BASE + '/' + encodeURIComponent(boundWorkspaceId!) + '/agent-tasks/' + encodeURIComponent(taskId)
       + '/attachments/' + encodeURIComponent(file.id);
-    const response = await fetch(path,{headers:apiService.getAuthHeaders(),credentials:'include',cache:'no-store'});
+    const response = await fetch(path,{headers:apiService.getAuthHeaders(),credentials:'include',cache:'no-store',signal});
     if (!response.ok) throw new RequestError('附件读取失败',response.status);
     const blob = await response.blob();
+    signal?.throwIfAborted();
     assertSource(authority,boundEpoch,boundWorkspaceId);
     if (blob.size!==file.size) throw new RequestError('附件读取失败');
     return blob;
   },[authority.key,authority.userId,authority.status,boundEpoch,boundWorkspaceId,assertSource]);
-  const downloadTaskAttachment = React.useCallback(async (taskId:string,file:TaskAttachment) => {
-    downloadBlob(await readTaskAttachment(taskId,file),file.name);
+  const downloadTaskAttachment = React.useCallback(async (taskId:string,file:TaskAttachment,signal?:AbortSignal) => {
+    const blob = await readTaskAttachment(taskId,file,signal);
+    signal?.throwIfAborted();
+    downloadBlob(blob,file.name);
   },[readTaskAttachment]);
   const readCreditDocument = React.useCallback(async (creditId: string, versionId: string, draft: boolean) => {
     assertSource(authority, boundEpoch, boundWorkspaceId);
@@ -675,7 +679,7 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
     if(correction&&(!claimIdentifier(correction.correctsPrintId)||!correction.reason.trim()))throw new RequestError('请填写更正原因并选择准确原件');
     return (await run({ type: 'platform.credit.issue', payload: { creditId, versionId,...(correction??{}) } })).result;
   }, [run]);
-  const recover = React.useCallback(async (options?:{requestId:string;receiptOnly?:true}): Promise<MistRunReceipt | undefined> => {
+  const recover = React.useCallback(async (options?:{requestId:string;receiptOnly?:true;onMissingReceipt?:()=>void}): Promise<MistRunReceipt | undefined> => {
     assertIdentity(authority);
     const intent = pendingRef.current; if (!intent) return;
     if(options&&(intent.kind!=='command'||intent.requestId!==options.requestId))return;
@@ -724,7 +728,11 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
     const token = lock(); setError('');
     const recovered=(acknowledged:MistRunReceipt)=>{
       assertSource(authority,boundEpoch,boundWorkspaceId);
-      if(intent.kind==='command')setCommandRecovery({workspaceId:intent.workspaceId,requestId:intent.requestId,actorId:authority.userId!,revision:acknowledged.revision,...(typeof acknowledged.result.id==='string'?{resultId:acknowledged.result.id}:{})});
+      if(intent.kind==='command')setCommandRecovery({
+        workspaceId:intent.workspaceId,requestId:intent.requestId,actorId:authority.userId!,revision:acknowledged.revision,
+        ...(typeof acknowledged.result.id==='string'?{resultId:acknowledged.result.id}:{}),
+        ...(intent.command?.type==='platform.assistant.saveDraft'?{commandType:intent.command.type}:{}),
+      });
       return acknowledged;
     };
     try {
@@ -732,7 +740,10 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
       try { data = await request(BASE + '/' + encodeURIComponent(intent.workspaceId) + '/receipts/' + encodeURIComponent(intent.requestId)); }
       catch (failure) {
         assertSource(authority, boundEpoch, boundWorkspaceId);
-        if (options?.receiptOnly&&failure instanceof RequestError&&failure.status===404) return;
+        if (options?.receiptOnly&&failure instanceof RequestError&&failure.status===404) {
+          options.onMissingReceipt?.();
+          return;
+        }
         if (failure instanceof RequestError && failure.status === 404 && intent.kind === 'command') return recovered(await perform(intent, JSON.stringify({ requestId: intent.requestId, expectedRevision: intent.expectedRevision, command: intent.command, ...(intent.signature ? { signature: intent.signature } : {}) }), authority));
         if (failure instanceof RequestError && failure.status === 404 && intent.kind === 'member') return await perform(intent, JSON.stringify({ requestId: intent.requestId, expectedRevision: intent.expectedRevision, action: intent.action, account: intent.account }), authority);
         throw failure;
@@ -798,7 +809,7 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
   const noticeScope=agentTaskNoticeScope(session.sessionKey,visible?.id,session.user);
   const agentTaskNotices=useAgentTaskNotices(noticeScope,visible?.id,mistApiRequest,JSON.stringify([session.user?.id,visible?.id]));
   const dismissRejection = React.useCallback(() => { const message = rejection.current; if (!message) return; rejection.current = ''; setError(previous => previous === message ? '' : previous); }, []);
-  return <Context.Provider value={{ dismissRejection,agentTaskNotices,state: visible?.state ?? null, workspace: visible, workspaces: scopeIsCurrent ? workspaces : [], archivedWorkspaces:scopeIsCurrent?archivedWorkspaces:[],refreshArchived,archiveWorkspace:()=>changeArchive('archive'),restoreWorkspace:id=>changeArchive('restore',id),changeMember,mail,closeMailReview,loading: scopeIsCurrent ? loading : session.status !== 'anonymous', error: scopeIsCurrent && !pending ? error : '', saving: scopeIsCurrent ? saving : false, pending: scopeIsCurrent ? pending : null, pendingCreate: scopeIsCurrent ? pendingCreate : null, commandRecovery:scopeIsCurrent&&commandRecovery?.workspaceId===visible?.id&&commandRecovery?.actorId===session.user?.id?commandRecovery:null, run, dismissError, uploadFile, downloadFile, downloadTaskAttachment, readTaskAttachment, readFile, prepareCreditDocument, issueCreditDocument, downloadCreditDocument, fileUrl, refresh, recover, switchWorkspace, createWorkspace }}><AssistantConversationProvider scope={session.sessionKey+':'+(visible?.id??'')}>{uiText(children)}</AssistantConversationProvider></Context.Provider>;
+  return <Context.Provider value={{ dismissRejection,agentTaskNotices,state: visible?.state ?? null, workspace: visible, workspaces: scopeIsCurrent ? workspaces : [], archivedWorkspaces:scopeIsCurrent?archivedWorkspaces:[],refreshArchived,archiveWorkspace:()=>changeArchive('archive'),restoreWorkspace:id=>changeArchive('restore',id),changeMember,mail,closeMailReview,loading: scopeIsCurrent ? loading : session.status !== 'anonymous', error: scopeIsCurrent && !pending ? error : '', saving: scopeIsCurrent ? saving : false, pending: scopeIsCurrent ? pending : null, pendingCreate: scopeIsCurrent ? pendingCreate : null, commandRecovery:scopeIsCurrent&&commandRecovery?.workspaceId===visible?.id&&commandRecovery?.actorId===session.user?.id?commandRecovery:null, run, dismissError, uploadFile, downloadFile, downloadTaskAttachment, readTaskAttachment, readFile, prepareCreditDocument, issueCreditDocument, downloadCreditDocument, fileUrl, refresh, recover, switchWorkspace, createWorkspace }}><AssistantConversationProvider scope={session.sessionKey+':'+(visible?.id??'')} controlStorageScope={session.user?.id&&visible?.id?JSON.stringify([session.user.id,visible.id]):undefined}>{uiText(children)}</AssistantConversationProvider></Context.Provider>;
 }
 export function useMistWorkspace(): MistWorkspaceContext {
   const context = React.useContext(Context); if (!context) throw new Error('useMistWorkspace must be used inside MistWorkspaceProvider'); return context;
