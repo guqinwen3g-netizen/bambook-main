@@ -281,7 +281,7 @@ it('opens the exact PDF and Excel originals from the completed report work trail
 });
 it('shows the latest step while it works, leaving stop to the composer; a waiting request can be stopped in place',async()=>{const f=fns();await paint([task({trail:[{at:'',kind:'read',label:'查询订单 · 8 条'}]})],{...f,composerStopTaskId:'t1'});expect(host.textContent).toContain('核对订单');expect(host.textContent).toContain('查询订单 · 8 条');expect(queryByRole(host,'button',{name:/^停止/})).toBeNull();
   await paint([task({state:'waiting_time'})],f);await act(async()=>getByRole(host,'button',{name:/^停止/}).click());expect(f.onCancel).toHaveBeenCalledOnce();});
-it('renders a finished answer as formatted content with openable record numbers',async()=>{const f=fns();await paint([task({state:'succeeded',result:'## 结论\n\n- 先跟进 SO-1001\n\n| 订单 | 交期 |\n| --- | --- |\n| SO-1001 | 11-08 |'})],f);expect(host.querySelector('h2')?.textContent).toBe('结论');expect(host.querySelector('table')).toBeTruthy();const chips=[...host.querySelectorAll('button.mist-xz-ref')];expect(chips.length).toBe(2);await act(async()=>(chips[0] as HTMLButtonElement).click());expect(f.onOpenRecord).toHaveBeenCalledWith('orders/detail','o1');});
+it('renders a finished answer as formatted content with openable record numbers',async()=>{const f=fns();await paint([task({state:'succeeded',trail:[{kind:'read',label:'读取订单',ref:{type:'order',id:'o1',label:'SO-1001',view:'orders/detail'}}],result:'## 结论\n\n- 先跟进 SO-1001\n\n| 订单 | 交期 |\n| --- | --- |\n| SO-1001 | 11-08 |'})],f);expect(host.querySelector('h2')?.textContent).toBe('结论');expect(host.querySelector('table')).toBeTruthy();const chips=[...host.querySelectorAll('button.mist-xz-ref')];expect(chips.length).toBe(2);await act(async()=>(chips[0] as HTMLButtonElement).click());expect(f.onOpenRecord).toHaveBeenCalledWith('orders/detail','o1');});
 it('never renders raw html from a model answer',async()=>{await paint([task({state:'succeeded',result:'<img src=x onerror="window.__xss=1"> 正文 <script>window.__xss=2</script>'})]);expect(host.querySelector('img')).toBeNull();expect(host.querySelector('script')).toBeNull();expect((window as any).__xss).toBeUndefined();});
 it('offers copy, draft, retry and make-rule only once the request is finished',async()=>{const f=fns();await paint([task({state:'succeeded',result:'答复正文'})],f);for(const name of ['复制','保存草稿','重新提问','设为自动规则'])await act(async()=>getByRole(host,'button',{name}).click());expect(f.onCopy).toHaveBeenCalledWith('答复正文');expect(f.onDraft).toHaveBeenCalledWith(expect.objectContaining({id:'t1',result:'答复正文'}));expect(f.onRetry).toHaveBeenCalledWith(expect.objectContaining({id:'t1',instructions:'核对订单'}));expect(f.onAutomate).toHaveBeenCalledWith('核对订单');});
 it('opens a trail record on the page and section the server linked, including types without a fixed page',async()=>{const f=fns();await paint([task({state:'succeeded',result:'好了',trail:[{at:'',kind:'read',label:'读取应付票据 AP-1',ref:{type:'payable_bill',id:'b1',label:'AP-1',view:'payment-vouchers',section:'payables'}},{at:'',kind:'read',label:'读取样品 SP-1',ref:{type:'sample',id:'s1',label:'SP-1'}}]})],f);await act(async()=>(host.querySelector('.mist-xz-trail-h') as HTMLButtonElement).click());const links=[...host.querySelectorAll('.mist-xz-steps button.mist-xz-ref')];expect(links.length).toBe(1);await act(async()=>(links[0] as HTMLButtonElement).click());expect(f.onOpenRecord).toHaveBeenCalledWith('payment-vouchers','b1',{section:'payables'});});
@@ -485,8 +485,8 @@ it('shows actual step details as they arrive while the model wait counts up', as
 it('opens source records from the work log while the model is running', async () => {
   const actions=fns();
   await paint([task({executionStage:'model',trail:[{
-    at:'', kind:'read', label:'读取订单 SO-1001', completed:true, ref:{type:'order',id:'o1',label:'SO-1001'},
-  }]})],actions);
+    at:'', kind:'read', label:'读取订单 SO-1001', completed:true, ref:{type:'order',id:'o1',label:'SO-1001',view:'orders/detail'},
+  },{at:'',kind:'read',label:'未验证跳转',completed:true,ref:{type:'order',id:'unverified',label:'未验证跳转'}}]})],actions);
   const toggle=getByRole(host,'button',{name:'办理过程'});
   expect(toggle.getAttribute('aria-expanded')).toBe('true');
   await act(async()=>toggle.click());
@@ -494,6 +494,7 @@ it('opens source records from the work log while the model is running', async ()
   await act(async()=>toggle.click());
   await act(async()=>getByRole(host,'button',{name:'读取订单 SO-1001'}).click());
   expect(actions.onOpenRecord).toHaveBeenCalledWith('orders/detail','o1',undefined);
+  expect(queryByRole(host,'button',{name:'未验证跳转'})).toBeNull();
   expect(getByRole(host,'status').textContent).toContain('正在等待模型');
 });
 
