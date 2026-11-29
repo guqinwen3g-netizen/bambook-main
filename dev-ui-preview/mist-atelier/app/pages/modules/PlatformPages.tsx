@@ -49,6 +49,7 @@ import { DownloadOriginal, PreviewOriginal, XiaozhuThread, xiaozhuTaskStatusLabe
 import { XiaozhuMoreHistory, TitleEditor, XiaozhuNav, XiaozhuProposalList, useAutomationRules } from './XiaozhuNav';
 import { AgentProposalDialog } from '../AgentProposalDialog';
 import { recordIndex } from '../../runtime/xiaozhuRecords';
+import { useXiaozhuUnreadReports } from '../../runtime/xiaozhuUnreadReports';
 import { XiaozhuComposer, XiaozhuEmpty, voiceInCall } from './XiaozhuShell';
 import { XiaozhuTurnShell } from './XiaozhuThread';
 import { XiaozhuMarkdown, reportCitationButtons } from './XiaozhuMarkdown';
@@ -690,11 +691,8 @@ export function AssistantPage(){
     }
   };
   const hasThread=useTaskThread?visibleTasks.length>0:visibleMessages.length>0||busy;
-  // 未读：别的对话里有已办完、还没看过的回复。只记在本机；首次载入时把现有对话都记为已看，避免一上来全是未读。
-  const seenKey='mist.xiaozhu.seen:'+scope,[seen,setSeen]=React.useState<Record<string,string>|null>(null);
-  React.useEffect(()=>{try{const raw=localStorage.getItem(seenKey);setSeen(raw?JSON.parse(raw):null);}catch{setSeen(null);}},[seenKey]);
-  React.useEffect(()=>{if(cowork.loading||!showTaskHistory)return;setSeen(old=>{const base=old??Object.fromEntries(conversations.map(c=>[c.id,c.lastAt]));const cur=conversations.find(c=>c.id===conversationId);const next=cur&&base[cur.id]!==cur.lastAt?{...base,[cur.id]:cur.lastAt}:base;if(next!==old){try{localStorage.setItem(seenKey,JSON.stringify(Object.fromEntries(Object.entries(next).slice(-300))));}catch{/* 只在本页记住 */}}return next;});},[conversations,conversationId,cowork.loading,cowork.available,seenKey]);
-  const unread=React.useMemo(()=>new Set(seen?conversations.filter(c=>c.id!==conversationId&&!c.active&&(!seen[c.id]||seen[c.id]<c.lastAt)).map(c=>c.id):[]),[seen,conversations,conversationId]);
+  const unread=useXiaozhuUnreadReports(scope,w.session.user?.id,w.workspace?.id,
+    canChat&&!readOnlyRoute&&!cowork.loading&&!cowork.error,conversationId,conversations);
   const [renaming,setRenaming]=React.useState<string|undefined>(undefined),[removing,setRemoving]=React.useState<string|undefined>(undefined);
   const rename=(id:string,title:string)=>{void meta.save(id,{title}).catch(e=>toast(e instanceof Error?e.message:'未能改名','bad'));};
   const remove=async(id:string)=>{setRemoving(undefined);try{await meta.save(id,{hidden:true});if(id===conversationId)newConversation();toast(uiText('已从列表移除'));}catch(e){toast(e instanceof Error?e.message:'未能移除','bad');}};
