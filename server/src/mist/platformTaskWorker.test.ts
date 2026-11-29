@@ -2030,8 +2030,7 @@ it.each(['unique','duplicate'] as const)('reads back a confirmed draft removal w
  let calls=0;
  const complete=vi.fn(async(input:LlmCompletionInput)=>{
   calls++;
-  if(duplicate&&calls===2)return tool('bambook_get',{type:'order',id:orderId});
-  if(calls<=(duplicate?3:1)){
+  if(calls<=(duplicate?2:1)){
    const content=input.messages[0].content;
    const facts=JSON.parse(content.slice(content.indexOf('{"task":')));
    const index=facts.history.recent.find((step:{operationId:string})=>step.operationId===facts.orderLineIndex?.operationId);
@@ -2043,7 +2042,10 @@ it.each(['unique','duplicate'] as const)('reads back a confirmed draft removal w
    if(duplicate){
     expect(facts.ambiguousOrderLineReads.map((read:{lineId:string})=>read.lineId)).toEqual([retainedId,removedId]);
     if(calls===1)return tool('bambook_task',{action:'question',question:'同款条目有 10 件和 24 件，请确认移除哪一条？'});
-    expect(facts.task.questions.at(-1).answer).toBe('移除 24 件的条目，保留 10 件。');
+    expect(facts.task.questions.at(-1).answer).toBe('移除 24 件的条目，保留另一条。');
+    const keptRead=facts.ambiguousOrderLineReads.find((read:{lineId:string})=>read.lineId===retainedId);
+    expect(facts.history.recent.find((step:{operationId:string})=>step.operationId===keptRead?.operationId))
+     .toMatchObject({name:'bambook_get',result:{object:{id:retainedId,data:{qty:11}}}});
    }
    return JSON.stringify({name:'bambook_execute',requestId:'untrusted-envelope-id',arguments:{
    requestId:'untrusted-argument-id',command:{type:'order.governance.saveDraft',payload:{orderId,input:contract,lines:[kept]}},
@@ -2052,7 +2054,7 @@ it.each(['unique','duplicate'] as const)('reads back a confirmed draft removal w
   const prompt=input.messages[0].content;
   const facts=JSON.parse(prompt.slice(prompt.indexOf('{"task":')));
   const read=facts.history.recent.find((step:{operationId:string})=>step.operationId===facts.proposalReadBack?.operationId);
-  expect(read).toMatchObject({name:'bambook_get',result:{object:{id:orderId,data:{qty:10,amount:120,lines:1}}}});
+  expect(read).toMatchObject({name:'bambook_get',result:{object:{id:orderId,data:{qty:duplicate?11:10,amount:duplicate?132:120,lines:1}}}});
   return tool('bambook_task',{action:'finish',outcome:'succeeded',result:'已移除 SIM-REMOVE，保留 SIM-KEEP。'});
  });
  const f=await fixture(complete),line={fulfillmentMode:'cmt',cmtIncludedItems:[],name:'模拟外套',img:'coat',qty:10,unit:'件',price:12};
@@ -2066,7 +2068,7 @@ it.each(['unique','duplicate'] as const)('reads back a confirmed draft removal w
  const state=created.body.workspace.state;
  contract=state.orders.find((order:{id:string})=>order.id===orderId).governance.contract;
  const orderLines=state.orderLines.filter((item:{orderId:string})=>item.orderId===orderId);
- const retained=orderLines.find((item:{qty:number})=>item.qty===10);
+ let retained=orderLines.find((item:{qty:number})=>item.qty===10);
  retainedId=retained.id;
  removedId=orderLines.find((item:{qty:number})=>item.qty===24).id;
  kept={...line,id:retained.id,style:retained.style};
@@ -2079,8 +2081,11 @@ it.each(['unique','duplicate'] as const)('reads back a confirmed draft removal w
  if(duplicate){
   const asking=await f.current(task.id);
   expect(asking).toMatchObject({state:'waiting_human',waitingProposalIds:[],questions:[{question:expect.stringContaining('24 件')}]});
+  kept={...kept,qty:11};
+  const updated=await f.command('order.governance.saveDraft',{orderId,input:contract,lines:[kept,{...line,id:removedId,style:'SIM-REMOVE',qty:24,price:14}]});
+  retained=updated.body.workspace.state.orderLines.find((item:{id:string})=>item.id===retainedId);
   await f.human.post(f.base+'/agent-tasks/'+task.id+'/answer').send({
-   requestId:randomUUID(),version:asking.version,questionId:asking.questions[0].id,answer:'移除 24 件的条目，保留 10 件。',
+   requestId:randomUUID(),version:asking.version,questionId:asking.questions[0].id,answer:'移除 24 件的条目，保留另一条。',
   }).expect(200);
   await f.drain();
  }
@@ -2097,7 +2102,7 @@ it.each(['unique','duplicate'] as const)('reads back a confirmed draft removal w
  expect.soft(confirmation.body.workspace.state.orderLines.filter((item:{orderId:string})=>item.orderId===orderId)).toEqual([retained]);
  await f.drain();
  expect(await f.current(task.id)).toMatchObject({state:'succeeded',result:'已移除 SIM-REMOVE，保留 SIM-KEEP。'});
- expect(complete).toHaveBeenCalledTimes(duplicate?4:2);
+ expect(complete).toHaveBeenCalledTimes(duplicate?3:2);
  await f.command('order.governance.saveDraft',{orderId,input:contract,lines:[{...kept,img:'clay'}]});
  const {body:{workspace}}=await f.human.get(f.base).expect(200);
  expect(workspace.state.orderLines.find((item:{id:string})=>item.id===retained.id).img).toBe('clay');
