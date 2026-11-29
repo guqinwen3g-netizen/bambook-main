@@ -294,7 +294,7 @@ it('checks an uncertain settings save before binding the original mailbox',async
   await click(button('保存并验证登录')!);
   expect(button('保存并验证登录')).toBeUndefined();
   await click(button('核对原操作结果')!);
-  expect(store.recover).toHaveBeenCalledWith({requestId:intent.requestId,receiptOnly:true});
+  expect(store.recover).toHaveBeenCalledWith(expect.objectContaining({requestId:intent.requestId,receiptOnly:true}));
   expect(store.run).toHaveBeenCalledOnce();
   expect(store.mail).not.toHaveBeenCalled();
   expect(document.body.textContent).toContain('暂未查到原提交回执');
@@ -303,6 +303,27 @@ it('checks an uncertain settings save before binding the original mailbox',async
   await click(button('保存并验证登录')!);
   expect(store.run.mock.calls[1][0].payload.id).toBe('acc-recovered');
   expect(store.mail).toHaveBeenCalledExactlyOnceWith({kind:'bind',accountId:'acc-recovered',password:'dummy'});
+});
+
+it('retries only the original settings request after verifying the receipt is missing',async()=>{
+  store.state=createMistState(ctx,'empty');
+  const intent={workspaceId:'workspace',requestId:'original-mail-save',actorId:'sales'};
+  store.run.mockRejectedValueOnce(Object.assign(new Error('回执未收到'),{mistPendingCommand:intent}));
+  store.recover.mockImplementationOnce(async options=>{options.onMissingReceipt();})
+    .mockResolvedValueOnce({requestId:intent.requestId,result:{id:'acc-recovered'}});
+  render();
+  await click(button('打开邮箱账号')!);await click(button('接入邮箱')!);
+  type('邮箱地址','sales@example.test');type('显示名称','模拟业务邮箱');
+  type('邮箱服务商','aliyun');type('密码或授权码','dummy');
+  await click(button('保存并验证登录')!);
+  expect(button('重发原保存请求')).toBeUndefined();
+  await click(button('核对原操作结果')!);
+  expect(store.run).toHaveBeenCalledOnce();
+  await click(button('重发原保存请求')!);
+  expect(store.recover).toHaveBeenLastCalledWith({requestId:intent.requestId});
+  expect(store.run).toHaveBeenCalledOnce();
+  expect(store.mail).not.toHaveBeenCalled();
+  expect(button('保存并验证登录')).toBeTruthy();
 });
 
 it.each([

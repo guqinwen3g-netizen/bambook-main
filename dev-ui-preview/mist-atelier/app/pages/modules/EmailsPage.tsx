@@ -620,12 +620,13 @@ function AccountsDrawer({ state, me, can, canAdmin, locked, run, mail, onClose }
   const workspace=useMistWorkspace();
   const workspaceId=workspace.workspace?.id;
   const [pendingSave,setPendingSave]=React.useState<{requestId:string;workspaceId:string;actorId:string;address:string}>();
+  const [missingSave,setMissingSave]=React.useState<typeof pendingSave>();
   const live=React.useRef({workspaceId,me,pendingSave});
   live.current={workspaceId,me,pendingSave};
   const recoverable=pendingSave&&pendingSave.workspaceId===workspaceId&&pendingSave.actorId===me
     &&pendingSave.address===editing?.form.address ? pendingSave : undefined;
-  const checkSave=async()=>{
-    if(!recoverable||workspace.saving)return;
+  const checkSave=async(resend=false)=>{
+    if(!recoverable||workspace.saving||resend&&missingSave!==recoverable)return;
     const original=recoverable;
     const current=()=>live.current.workspaceId===original.workspaceId&&live.current.me===original.actorId
       &&live.current.pendingSave===original;
@@ -633,7 +634,11 @@ function AccountsDrawer({ state, me, can, canAdmin, locked, run, mail, onClose }
       const acknowledgement=workspace.commandRecovery;
       const alreadyRecovered=acknowledgement?.requestId===original.requestId
         &&acknowledgement.workspaceId===original.workspaceId&&acknowledgement.actorId===original.actorId;
-      const receipt=alreadyRecovered?undefined:await workspace.recover({requestId:original.requestId,receiptOnly:true});
+      setMissingSave(undefined);
+      const receipt=alreadyRecovered?undefined:await workspace.recover({
+        requestId:original.requestId,
+        ...(resend?{}:{receiptOnly:true,onMissingReceipt:()=>{if(current())setMissingSave(original);}}),
+      });
       if(!current())return;
       const id=alreadyRecovered?acknowledgement.resultId:receipt?.requestId===original.requestId?receipt.result.id:undefined;
       if(typeof id!=='string'||!id){
@@ -661,7 +666,7 @@ function AccountsDrawer({ state, me, can, canAdmin, locked, run, mail, onClose }
         id = receipt.result.id || id;
       }catch(failure){
         const intent=(failure as {mistPendingCommand?:{requestId?:unknown;workspaceId?:unknown;actorId?:unknown}}|undefined)?.mistPendingCommand;
-        if(intent?.workspaceId===workspaceId&&workspaceId&&intent.actorId===me&&typeof intent.requestId==='string')
+        if(intent&&workspaceId&&intent.workspaceId===workspaceId&&intent.actorId===me&&typeof intent.requestId==='string')
           setPendingSave({requestId:intent.requestId,workspaceId,actorId:me,address:input.address});
         throw failure;
       }
@@ -691,7 +696,7 @@ function AccountsDrawer({ state, me, can, canAdmin, locked, run, mail, onClose }
     ? MAIL_SERVER_PRESETS.find(preset => preset.imapHost === transport.imapHost && preset.smtpHost === transport.smtpHost)?.value
     : undefined;
   return <Drawer open onClose={onClose} title={uiText(editing ? (editing.id ? '修改邮箱设置' : '接入邮箱') : '邮箱账号')} sub={uiText(editing ? undefined : '个人邮箱仅本人可见；共享邮箱对接入人与所选成员可见')} size="lg"
-    footer={editing ? <div className="mist-row" style={{ width: '100%' }}><span className="mist-spacer" /><Button onClick={() => setEditing(null)}>{uiText("返回")}</Button>{recoverable?<Button variant="primary" loading={workspace.saving} disabled={workspace.saving} onClick={()=>void checkSave()}>{uiText('核对原操作结果')}</Button>:<Button variant="primary" disabled={locked || !f!.address.trim() || !f!.displayName.trim() || !f!.transport.imapHost.trim() || !f!.transport.smtpHost.trim() || (!editing.id && !f!.password)} onClick={() => void save()}>{uiText(f!.password ? '保存并验证登录' : '保存设置')}</Button>}</div>
+    footer={editing ? <div className="mist-row" style={{ width: '100%' }}><span className="mist-spacer" /><Button onClick={() => setEditing(null)}>{uiText("返回")}</Button>{recoverable?<Button variant="primary" loading={workspace.saving} disabled={workspace.saving} onClick={()=>void checkSave(missingSave===recoverable)}>{uiText(missingSave===recoverable?'重发原保存请求':'核对原操作结果')}</Button>:<Button variant="primary" disabled={locked || !f!.address.trim() || !f!.displayName.trim() || !f!.transport.imapHost.trim() || !f!.transport.smtpHost.trim() || (!editing.id && !f!.password)} onClick={() => void save()}>{uiText(f!.password ? '保存并验证登录' : '保存设置')}</Button>}</div>
       : <div className="mist-row" style={{ width: '100%' }}><span className="mist-spacer" /><Button onClick={onClose}>{uiText("关闭")}</Button>{can && <Button variant="primary" icon={Plus} disabled={locked} onClick={() => { setProblem(''); setEditing({ form: blankAccount() }); }}>{uiText("接入邮箱")}</Button>}</div>}>
     <MailReceivingNotice control={receiving}/>
     {problem && <Banner tone="bad" title={uiText(savedWithLoginError && editing ? "邮箱设置已保存，登录未确认" : "未完成")}>{problem}</Banner>}

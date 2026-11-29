@@ -3375,6 +3375,7 @@
   "留空则使用邮箱地址": "Leave blank to use the email address",
   "密码 / 授权码（重新绑定时填写）": "Password / Authorization Code (fill in when re-binding)",
   "密码 / 授权码": "Password / Authorization Code",
+  "重发原保存请求": "Retry original save",
   "邮箱保存结果待核对": "Mailbox settings save could not be confirmed",
   "邮箱设置已保存，登录未确认": "Mailbox settings saved. Sign-in not confirmed",
   "密码或授权码": "Password or Authorization Code",
