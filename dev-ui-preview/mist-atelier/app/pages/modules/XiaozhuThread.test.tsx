@@ -466,6 +466,15 @@ it('starts the backup model timer at failover and gives recovery states priority
   } finally { vi.useRealTimers(); }
 });
 
+it('separates preparation from a live model attempt',async()=>{
+ const model=task({executionStage:'model',executionStageSince:new Date(Date.now()-5000).toISOString()});
+ await paint([{...model,preparingModel:true}]);
+ expect(getByRole(host,'status').textContent).toBe('正在准备资料');
+ await paint([{...model,executionStageSince:new Date().toISOString()}]);
+ expect(getByRole(host,'status').textContent).toBe('正在等待模型');
+ expect(getByRole(host,'timer').textContent).toBe('· 0 秒');
+});
+
 it('shows actual step details as they arrive while the model wait counts up', async () => {
   vi.useFakeTimers();
   try {

@@ -7,7 +7,7 @@ import type { Node, Parent } from 'unist';
 import { ui } from '../../../../../services/interfaceLanguage';
 import { escapeSourceLabel, linkRecords, REPORT_RECORD_LINK, reportRecordKey, taskReportRecordSources, type RecordRef } from '../../runtime/xiaozhuRecords';
 import type { AgentTaskTrailItem, AgentTaskView } from '../../../../../server/src/shared/mistAgentTasks';
-import { taskAttachmentLabels, type TaskAttachment, type TaskAttachmentTarget } from '../../../../../server/src/shared/mistTaskAttachments';
+import { isTaskImage, taskAttachmentLabels, type TaskAttachment, type TaskAttachmentTarget } from '../../../../../server/src/shared/mistTaskAttachments';
 
 import {agentSource} from '../../runtime/agentSource';
 import type {RouteTarget} from '../../nav';
@@ -403,7 +403,9 @@ function attachmentLinks(files: readonly TaskAttachment[],reads:readonly AgentTa
             const index=byName.get(child.value);
             if(index!==undefined){
               const file=files[index],page=citedPdfPage(next,file,reads);
-              if(page!==undefined||file.name!==child.value)return [toAttachment(index,{type:'inlineCode',value:child.value},next,page)];
+              const imageCitation=isTaskImage(file.name)&&/^[ \t]*(?:原图|图片|照片|original image|image)[ \t]*[:：]/i.test(next);
+              if(page!==undefined||file.name!==child.value||imageCitation)
+                return [toAttachment(index,{type:'inlineCode',value:child.value},next,page)];
             }
           }
           if (child.type !== 'text' || !('value' in child) || typeof child.value !== 'string') return [child];

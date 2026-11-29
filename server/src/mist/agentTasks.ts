@@ -199,9 +199,10 @@ export function taskView(c: TaskRecord, actor: TokenPayload, now: number, author
     : undefined;
   const waitingForModelQuota=readable&&state==='queued'&&c.state==='queued'&&c.platform?.waitingForModelQuota===true;
   const leaseSince=c.lease?.startedAt??0;
+  const modelTurnAt=c.lease?.modelTurnAt;
   // Heartbeats update the task but never restart the timer for the current phase.
   const stageSince=executionStage==='tool'&&lastStep ? Math.max(leaseSince,Date.parse(lastStep.at))
-    : executionStage==='model' ? (lastStep?.completedAt ? Math.max(leaseSince,Date.parse(lastStep.completedAt))
+    : executionStage==='model' ? modelTurnAt??(lastStep?.completedAt ? Math.max(leaseSince,Date.parse(lastStep.completedAt))
       : !lastStep || Date.parse(lastStep.at)<leaseSince ? leaseSince : undefined)
     : state==='queued' || state==='waiting_time' || state==='waiting_condition'
       ? Math.max(Date.parse(c.updatedAt),state==='queued'?(c.lease?.expiresAt??0):0)
@@ -235,6 +236,7 @@ export function taskView(c: TaskRecord, actor: TokenPayload, now: number, author
   return {
     ...(!readable ? { contentRestricted: true as const } : {}),
     ...(waitingForModelQuota?{waitingForModelQuota:true}:{}),
+    ...(readable&&executionStage==='model'&&!runnerStatus&&modelTurnAt===undefined?{preparingModel:true as const}:{}),
     ...(readable&&executionStage==='model'&&!runnerStatus&&c.lease?.modelTurnAt!==undefined
       ?{...(c.lease.preparedImageCount?{preparedImageCount:c.lease.preparedImageCount}:{}),
         ...(c.lease.preparedPdfPageCount?{preparedPdfPageCount:c.lease.preparedPdfPageCount}:{})}:{}),
@@ -878,6 +880,7 @@ export function personalTaskActivity(view: AgentTaskView): AgentTaskActivity | u
     ...(view.state === 'queued' && view.waitingForModelQuota && { waitingForModelQuota: true }),
     ...(scheduledRetry && issue && { retrying: true, executionIssue: {code: issue.code, retryAt: scheduledRetry} }),
     ...(modelActive && issue && { executionIssue: {code: issue.code} }),
+    ...(modelActive && view.preparingModel && {preparingModel:true}),
     ...(modelActive && view.preparedImageCount && {preparedImageCount:view.preparedImageCount}),
     ...(modelActive && view.preparedPdfPageCount && {preparedPdfPageCount:view.preparedPdfPageCount}),
     ...(currentStep && { currentStep }),
