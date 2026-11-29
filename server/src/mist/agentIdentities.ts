@@ -167,4 +167,5 @@ export function serviceActorFromIdentity(c: AgentIdentity, keyHash: string): Age
 export async function assertServiceLease(db:any,actor:TokenPayload,lease:AgentServiceLease,now:number){
   const {value:c}=await identityRecord(db,lease.workspaceId,lease.id),key=c.key;
   if(!c.enabled||c.ownerId!==actor.userId||!key||key.revokedAt||key.expiresAt<=now||key.issuedAt!==lease.issuedAt||key.expiresAt!==lease.expiresAt||!equal(key.hash,lease.hash))fail('AGENT_KEY_INVALID','Agent密钥已失效',401);
+  return key.credentialVersion;
 }
