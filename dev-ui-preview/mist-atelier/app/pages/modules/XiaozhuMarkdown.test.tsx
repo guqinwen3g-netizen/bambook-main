@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import React,{act} from 'react';import {createRoot} from 'react-dom/client';import {expect,it,vi} from 'vitest';
-import {XiaozhuMarkdown} from './XiaozhuMarkdown';
+import {XiaozhuMarkdown,XiaozhuTaskMarkdown} from './XiaozhuMarkdown';
+import type {AgentTaskView} from '../../../../../server/src/shared/mistAgentTasks';
 it('opens an explicit source link at the exact version and leaves foreign protocols inert',async()=>{
  (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;const host=document.createElement('div'),root=createRoot(host),open=vi.fn();document.body.append(host);
  try{await act(async()=>root.render(<XiaozhuMarkdown text={'[来源版本](bambook://open?view=development/detail&id=dev&versionId=old)\n[不可信](bambook://other?view=crm&id=private)\n[脚本](javascript:alert)\n![附件图片](https://example.invalid/track)'} index={[]} onOpen={open}/>));const buttons=host.querySelectorAll('button');expect(buttons).toHaveLength(1);await act(async()=>buttons[0].click());expect(open).toHaveBeenCalledWith('development/detail','dev',{versionId:'old'});expect(host.querySelectorAll('a')).toHaveLength(0);expect(host.querySelectorAll('img')).toHaveLength(0);
@@ -23,6 +24,31 @@ it('keeps text and reference links supplied as local record indexes inert',async
   expect(host.querySelector('code')?.textContent).toBe('SO-1001');
   await act(async()=>host.querySelector('button')?.click());
   expect(open).toHaveBeenCalledExactlyOnceWith('orders/detail','second-order');
+ }finally{await act(async()=>root.unmount());host.remove();}
+});
+
+it('only opens exact verified task destinations and does not guess from duplicate labels',async()=>{
+ (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
+ const host=document.createElement('div'),root=createRoot(host),open=vi.fn();document.body.append(host);
+ const task={
+  result:'重名款式，SO-ONLY-IN-WORKSPACE，LINE-5。\n\n[版次](bambook://open?view=development/detail&id=dev&versionId=old) [另一版](bambook://open?view=development/detail&id=dev&versionId=new) [无证据原单](bambook://open?view=orders/detail&id=unread) [上级订单](bambook://open?view=orders/detail&id=parent)',
+  trail:[
+    {kind:'read',completed:true,ref:{type:'dev_version',id:'dev',label:'重名款式',view:'development/detail',versionId:'old'}},
+    {kind:'read',completed:true,ref:{type:'development',id:'other',label:'重名款式',view:'development/detail'}},
+    {kind:'read',completed:true,ref:{type:'order_line',id:'parent',label:'LINE-5',view:'orders/detail',orderLineId:'line-5'}},
+    {kind:'read',completed:false,ref:{type:'order',id:'unread',label:'SO-ONLY-IN-WORKSPACE',view:'orders/detail'}},
+    {kind:'read',completed:true,failed:true,ref:{type:'dev_version',id:'dev',label:'失败版次',view:'development/detail',versionId:'new'}},
+  ],
+ } as AgentTaskView;
+ try{
+  await act(async()=>root.render(<XiaozhuTaskMarkdown task={task} onOpen={open}/>));
+  const buttons=[...host.querySelectorAll('button')];
+  expect(buttons.map(button=>button.textContent)).toEqual(['LINE-5','版次']);
+  expect(host.textContent).toContain('SO-ONLY-IN-WORKSPACE');
+  await act(async()=>buttons.forEach(button=>button.click()));
+  expect(open.mock.calls).toEqual([
+   ['orders/detail','parent',{orderLineId:'line-5'}],['development/detail','dev',{versionId:'old'}],
+  ]);
  }finally{await act(async()=>root.unmount());host.remove();}
 });
 

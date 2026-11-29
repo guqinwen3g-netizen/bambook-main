@@ -8,26 +8,44 @@ import type { Node, Parent } from 'unist';
 
 export type RecordRef = { text: string; view: string; id: string; target?: RouteTarget };
 
+export function reportRecordKey(view:string,id:string,target?:RouteTarget){
+  const coordinates=Object.entries(target??{}).filter(([,value])=>value!==undefined).sort(([a],[b])=>a.localeCompare(b));
+  return JSON.stringify([view,id,coordinates]);
+}
+
+type TrailRef=NonNullable<AgentTaskTrailItem['ref']>;
+export function trailRecordDestination(ref:TrailRef|undefined) {
+  if(!ref?.view||!ref.id)return;
+  const {view,id,section,versionId,orderLineId}=ref;
+  const target={...(section?{section}:{}),...(versionId?{versionId}:{}),...(orderLineId?{orderLineId}:{})};
+  return {view,id,...(Object.keys(target).length?{target}:{} )};
+}
+
 /** A report can auto-link a label only when its own verified reads agree on the destination. */
-export function taskReportRecordIndex(trail: readonly AgentTaskTrailItem[] | undefined): RecordRef[] {
+export function taskReportRecordSources(trail: readonly AgentTaskTrailItem[] | undefined) {
   const labels = new Map<string, RecordRef | undefined>();
+  const destinations = new Set<string>();
   for (const step of trail ?? []) {
     if (step.kind !== 'read' || step.failed || step.completed === false) continue;
     const refs = step.ref ? [step.ref, ...(step.refs ?? [])] : step.refs ?? [];
-    for (const { label, view, id, section } of refs) {
-      const text = label.trim();
-      if (!view || !id || text.length < 4) continue;
+    for (const ref of refs) {
+      const destination=trailRecordDestination(ref);
+      if(!destination)continue;
+      const key=reportRecordKey(destination.view,destination.id,destination.target);
+      destinations.add(key);
+      const text = ref.label.trim();
+      if (text.length < 4) continue;
       if (!labels.has(text)) {
-        labels.set(text, { text, view, id, ...(section ? { target: { section } } : {}) });
+        labels.set(text, {text,...destination});
         continue;
       }
       const previous = labels.get(text);
-      if (previous && (previous.view !== view || previous.id !== id || previous.target?.section !== (section || undefined))) {
+      if (previous && reportRecordKey(previous.view,previous.id,previous.target)!==key) {
         labels.set(text, undefined);
       }
     }
   }
-  return [...labels.values()].filter((ref): ref is RecordRef => ref !== undefined);
+  return { index:[...labels.values()].filter((ref): ref is RecordRef => ref !== undefined),destinations };
 }
 export function recordIndex(state: MistState | null | undefined): RecordRef[] {
   if (!state) return [];
