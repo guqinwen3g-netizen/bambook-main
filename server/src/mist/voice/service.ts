@@ -3,6 +3,7 @@ import type { Server } from 'node:http';
 import type { Duplex } from 'node:stream';
 import WebSocket, { WebSocketServer } from 'ws';
 import type { AgentTaskView } from '../../shared/mistAgentTasks';
+import { validConversationId } from '../agentConversations';
 import { MistApiError } from '../errors';
 import { samePublicOrigin } from '../../shared/bambookPublicOrigins';
 import { VOICE_ENDPOINT, VOICE_INPUT_RATE, VOICE_OUTPUT_RATE, voiceConfig, voiceSession, voiceSpeak, voiceText, voiceToolResult, type VoiceConfig } from './protocol';
@@ -204,7 +205,9 @@ export class MistVoiceService {
         ? result.questions?.find(question => question.answeredAt
           && task.questions?.some(previous => previous.id === question.id && !previous.answeredAt))?.id
         : undefined;
-      send({ type: 'task', item: result, ...(answeredQuestionId ? { answeredQuestionId } : {}) });
+      const creationRequestId = name === 'bambook_voice_task' && task?.id !== result.id && validConversationId(result.conversationId)
+        ? requestId : undefined;
+      send({ type: 'task', item: result, ...(answeredQuestionId ? { answeredQuestionId } : {}), ...(creationRequestId ? { creationRequestId } : {}) });
       return { name: result.name, state: result.state, result: result.result, question: result.questions?.find(q => !q.answer)?.question, requiresPageConfirmation: result.waitingProposalIds.length > 0, outcome_spoken: false };
     };
     provider.on('open', () => upstream(voiceSession(config, ticket.id, binding.locale)));

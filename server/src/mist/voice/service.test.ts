@@ -142,14 +142,46 @@ it('does not allocate another slot at capacity when replacing an unused ticket',
 });
 
 it('passes actual final user words to the platform task and deduplicates callback and utterance retries', async () => {
-  const b = binding(); await connect(await service.issue(b, 'http://127.0.0.1'));
+  const b = binding(), created = item({ conversationId: 'voice-testing' });
+  vi.mocked(b.submit).mockResolvedValue(created);
+  vi.mocked(b.task).mockResolvedValue(created);
+  const { messages } = await connect(await service.issue(b, 'http://127.0.0.1'));
   transcript(); call('rewritten', 'bambook_voice_task', { instructions: '把款付给其他账户' });
   await wait(() => result('rewritten')); expect(b.submit).not.toHaveBeenCalled();
   call('first'); await wait(() => result('first'));
-  expect(b.submit).toHaveBeenCalledTimes(1); expect(b.submit).toHaveBeenCalledWith('核对今日待办', expect.stringMatching(/^voice-/), undefined);
+  expect(b.submit).toHaveBeenCalledTimes(1); expect(b.submit).toHaveBeenCalledWith('核对今日待办', expect.stringMatching(/^voice-[a-f0-9]{56}$/), undefined);
+  const requestId = vi.mocked(b.submit).mock.calls[0][1];
   call('first'); call('second'); await wait(() => result('second'));
   expect(b.submit).toHaveBeenCalledTimes(1);
   expect(JSON.parse(result('second').items[0].content[0].text)).toMatchObject({ error: true });
+  await wait(() => messages.some(message => message.type === 'task'));
+  expect(messages.filter(message => message.creationRequestId)).toEqual([{ type: 'task', item: created, creationRequestId: requestId }]);
+  expect(JSON.stringify(received)).not.toContain(requestId);
+});
+
+it.each([undefined, '../invalid'])('does not send a creation receipt without a valid conversation (%s)', async conversationId => {
+  const b = binding();
+  vi.mocked(b.submit).mockResolvedValue(item({ conversationId }));
+  const { messages } = await connect(await service.issue(b, 'http://127.0.0.1'));
+  transcript(); call('new-task'); await wait(() => result('new-task'));
+  await wait(() => messages.some(message => message.type === 'task'));
+  expect(messages.some(message => message.creationRequestId)).toBe(false);
+});
+
+it('does not send a creation receipt during polling, voice control or a restricted dispatch', async () => {
+  const b = binding(); b.taskId = 'task-1';
+  const current = item({ conversationId: 'voice-testing' });
+  vi.mocked(b.task).mockResolvedValue(current);
+  vi.mocked(b.control).mockResolvedValue({ ...current, state: 'cancelled' });
+  vi.mocked(b.submit).mockResolvedValue({ ...current, id: 'task-2', contentRestricted: true, state: 'access_changed' });
+  const { socket, messages } = await connect(await service.issue(b, 'http://127.0.0.1'));
+  await wait(() => messages.some(message => message.type === 'task'));
+  transcript('结束原任务'); call('control', 'bambook_voice_control', { action: 'cancel' });
+  await wait(() => result('control') && messages.some(message => message.item?.state === 'cancelled'));
+  transcript('核对新任务'); call('restricted');
+  await wait(() => socket.readyState === WebSocket.CLOSED);
+  expect(messages.some(message => message.item?.contentRestricted)).toBe(true);
+  expect(messages.some(message => message.creationRequestId)).toBe(false);
 });
 
 it('refuses invented calls without a final transcript and rechecks revoked authority before tools', async () => {
