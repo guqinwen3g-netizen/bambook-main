@@ -495,6 +495,58 @@ it.each(['selected', 'read'] as const)('masks the task summary after a %s order 
  expect(complete).toHaveBeenCalledTimes(source === 'selected' ? 0 : 2);
 });
 
+it.each(['withdrawn', 'visible'] as const)('projects a paused task and exact pause replay with a %s direct order source', async visibility => {
+ const complete = vi.fn(async () => tool('bambook_task', {action:'question', question:'请确认交期 ' + order.code}));
+ const f = await fixture(complete), order = f.workspace.state.orders[0];
+ f.worker.start(3_600_000);
+ const {item:task} = (await f.human.post(f.base+'/personal-agent/tasks').send({
+   requestId:randomUUID(), name:'核对订单 ' + order.code, instructions:'只读核对原订单 ' + order.code,
+   intentRefs:[{kind:'orders',id:order.id}],
+ }).expect(201)).body;
+ await f.drain();
+ const ready = await f.current(task.id);
+ expect(ready.state).toBe('waiting_human');
+ expect(JSON.stringify(ready.trail)).toContain(order.code);
+ if (visibility === 'withdrawn') {
+   await f.local.database.$transaction(async db => {
+     const row = await db.mistWorkspace.findUnique({where:{id:f.workspace.id}});
+     await db.mistWorkspace.update({where:{id:f.workspace.id},data:{state:{
+       ...row.state, orders:row.state.orders.filter((record:{id:string})=>record.id!==order.id),
+     }}});
+   });
+   expect(await f.current(task.id)).toMatchObject({state:'access_changed',contentRestricted:true});
+ }
+ const stored = () => f.local.database.$transaction(async db => (await taskRecord(db,f.workspace.id,task.id)).value);
+ const before = await stored();
+ expect(before.sources.length).toBeGreaterThan(0);
+ expect(before.attachmentOrigins?.length ?? 0).toBe(0);
+ expect(before.conversationHistory?.authorityTaskIds.length ?? 0).toBe(0);
+ const body = {requestId:randomUUID(),version:ready.version};
+ const pause = async () => (await f.human.post(f.base+'/agent-tasks/'+task.id+'/pause').send(body).expect(200)).body.item;
+ const paused = await pause();
+ const persisted = await stored();
+ const replay = await pause();
+ expect(persisted).toMatchObject({state:'paused',version:before.version+1,controlVersion:ready.version+1});
+ expect(await stored()).toEqual(persisted);
+ const {items:events} = (await f.human.get(f.base+'/agent-tasks/'+task.id+'/history').expect(200)).body;
+ expect(events.filter((event:{action:string})=>event.action==='pause')).toHaveLength(1);
+ expect(replay).toEqual(paused);
+ if (visibility === 'withdrawn') {
+   expect(paused).toMatchObject({id:task.id,state:'access_changed',contentRestricted:true,version:persisted.controlVersion,
+     name:'Agent任务',instructions:'',checkpoint:'',result:'',questions:[]});
+   expect(paused).not.toHaveProperty('trail');
+   expect(paused).not.toHaveProperty('intentRefs');
+   expect(JSON.stringify(paused)).not.toContain(order.code);
+ } else {
+   expect(paused).toMatchObject({id:task.id,state:'paused',version:persisted.controlVersion,name:ready.name,
+     instructions:ready.instructions,questions:ready.questions,trail:ready.trail});
+   expect(paused).not.toHaveProperty('contentRestricted');
+ }
+ await f.drain();
+ expect(await stored()).toEqual(persisted);
+ expect(complete).toHaveBeenCalledTimes(1);
+});
+
 it('only carries authorized task history into a follow-up and masks it when its source is withdrawn', async () => {
  const previousResult = 'HISTORY-AUTHORIZED-ORDER-RECAP';
  const followUpResult = 'HISTORY-FOLLOW-UP-DERIVED-REPORT';

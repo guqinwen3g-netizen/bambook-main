@@ -1271,10 +1271,15 @@ export class MistRepository {
         await this.assertTaskHistorySources(db,row,actor,task);
       }
       const pending=(row.state.agentProposals??[]).filter(p=>p.taskId===taskId&&p.ownerId===actor.userId&&p.state==='pending').map(p=>p.id);
-      const result=await changeTask(db,actor,workspaceId,taskId,action,input,Date.now(),pending);
+      await changeTask(db,actor,workspaceId,taskId,action,input,Date.now(),pending);
       const task=(await taskRecord(db,workspaceId,taskId)).value;
       if(action==='resume')return taskView(await this.refreshTaskCondition(db,actor,row,task,Date.now()),actor,Date.now());
-      return task.attachmentOrigins?.length||task.conversationHistory?.authorityTaskIds.length?taskView(task,actor,Date.now(),await this.taskViewSourcesAllowed(db,row,actor,task)):result;
+      // The owner can pause after losing access. Its response still follows current task visibility.
+      const now = Date.now();
+      let readable = await this.taskViewSourcesAllowed(db, row, actor, task);
+      try { await assertTaskViewAuthority(db, actor, task, now); }
+      catch (error) { if (!(error instanceof MistApiError)) throw error; readable = false; }
+      return taskView(task, actor, now, readable);
     });
     this.wakeQueuedPlatformTask(item);
     return item;
