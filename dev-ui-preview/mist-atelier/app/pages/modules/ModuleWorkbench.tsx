@@ -61,7 +61,11 @@ function useRecoveredModuleCommand(spec:ModuleEditorSpec|null,workspace:MistWork
   };
   // Derive immediately as well as latch, so clearing pending cannot briefly re-enable Save.
   const retained=completedForm?.form===spec&&attempt?.key.workspaceId===workspace.workspace?.id&&attempt?.key.actorId===acknowledgement?.actorId;
-  return {completed:!!spec&&(matched||retained),resultId:matched?acknowledgement?.resultId:retained?completedForm?.resultId:undefined,failed};
+  const pending=workspace.pending;
+  const pendingRequestId=spec&&attempt?.form===spec&&pending?.kind==='command'&&pending.requestId===attempt.key.requestId
+    &&pending.workspaceId===attempt.key.workspaceId&&pending.actorId===attempt.key.actorId&&workspace.workspace?.id===pending.workspaceId
+    ?pending.requestId:undefined;
+  return {completed:!!spec&&(matched||retained),resultId:matched?acknowledgement?.resultId:retained?completedForm?.resultId:undefined,pendingRequestId,failed};
 }
 function ModuleFilesInput({label,ids,disabled,onChange,onError}:{label:string;ids:string[];disabled:boolean;onChange:(ids:string[])=>void;onError:(message:string)=>void}){
   const {state,uploadFile}=useMistWorkspace(),[busy,setBusy]=React.useState(false);
@@ -69,7 +73,10 @@ function ModuleFilesInput({label,ids,disabled,onChange,onError}:{label:string;id
   return <div className="mist-col">{!disabled&&!busy&&<UploadZone title={uiText(label)} onFiles={files=>void add(files)} />}{busy&&<span className="mist-note">{uiText('上传中…')}</span>}
     {ids.map(id=><div key={id} className="mist-row"><span>{state?.files.find(f=>f.id===id)?.name||uiText('附件不可读')}</span><span className="mist-spacer" />{!disabled&&<Button size="sm" variant="quiet" onClick={()=>onChange(ids.filter(x=>x!==id))}>{uiText('移除')}</Button>}</div>)}</div>;
 }
-export function ModuleEditorDialog({spec,onClose,onSaved}:{spec:ModuleEditorSpec|null;onClose:()=>void;onSaved?:()=>void}){
+export function ModuleEditorDialog({spec,onClose,onSaved,onCheckPendingReceipt}:{
+  spec:ModuleEditorSpec|null;onClose:()=>void;onSaved?:()=>void;
+  onCheckPendingReceipt?:(requestId:string)=>Promise<'confirmed'|'missing'|'unknown'>;
+}){
   const workspace=useMistWorkspace(),{saving,pending,pendingCreate}=workspace,toast=useToast(),recovery=useRecoveredModuleCommand(spec,workspace);
   const [values,setValues]=React.useState<ModuleValues>({}),[error,setError]=React.useState(''),[busy,setBusy]=React.useState(false);
   const mounted=React.useRef(true),lock=React.useRef(false),generation=React.useRef(0);
@@ -77,6 +84,18 @@ export function ModuleEditorDialog({spec,onClose,onSaved}:{spec:ModuleEditorSpec
   React.useEffect(()=>{generation.current++;setValues(spec?{...spec.initialValues}:{});setError('');setBusy(false);lock.current=false;},[spec]);
   const visible=spec?moduleVisibleFields(spec,values):[];
   const disabled=busy||saving||!!pending||!!pendingCreate||recovery.completed;
+  const pendingRequestId=onCheckPendingReceipt?recovery.pendingRequestId:undefined;
+  const checkPendingReceipt=async()=>{
+    if(!onCheckPendingReceipt||!pendingRequestId||busy||saving||lock.current)return;
+    const run=++generation.current;lock.current=true;setBusy(true);setError('');
+    let message='';
+    try{
+      const outcome=await onCheckPendingReceipt(pendingRequestId);
+      if(outcome==='missing')message='暂未查到原提交回执';
+      else if(outcome==='unknown')message='提交结果暂时无法核对';
+    }catch{message='提交结果暂时无法核对';}
+    finally{if(mounted.current&&run===generation.current){setError(message);lock.current=false;setBusy(false);}}
+  };
   const submit=async()=>{
     if(!spec||disabled||lock.current)return;
     for(const f of visible){if(fieldRequired(f,values)&&(values[f.key]===undefined||String(values[f.key]).trim()==='')){setError(f.type==='signature'?'请先手写签字':'请填写'+f.label);return;}const invalid=selectError(f,values[f.key]);if(invalid){setError(invalid);return;}}
@@ -92,10 +111,13 @@ export function ModuleEditorDialog({spec,onClose,onSaved}:{spec:ModuleEditorSpec
   };
   const change=(key:string,value:ModuleValue)=>setValues(v=>{const next={...v,[key]:value};return spec?.derive?{...next,...spec.derive(key,value,next)} as ModuleValues:next;});
   return <Dialog open={!!spec} title={uiText(spec?.title||'编辑')} onClose={()=>{if(!busy)onClose();}} width={760}
-    footer={<><Button disabled={busy} onClick={onClose}>{uiText(recovery.completed?"关闭":"取消")}</Button>{recovery.completed?<Button variant="primary" onClick={()=>{onClose();if(recovery.resultId)spec?.openRecoveredRecord?.(recovery.resultId);}}>{uiText("查看记录")}</Button>:<Button variant={spec?.submitVariant||'primary'} loading={busy} disabled={disabled} onClick={()=>void submit()}>{uiText(spec?.submitLabel||'保存')}</Button>}</>}>
+    footer={<><Button disabled={busy} onClick={onClose}>{uiText(recovery.completed?"关闭":"取消")}</Button>{recovery.completed?<Button variant="primary" onClick={()=>{onClose();if(recovery.resultId)spec?.openRecoveredRecord?.(recovery.resultId);}}>{uiText("查看记录")}</Button>
+      :pendingRequestId?<Button variant="primary" loading={busy} disabled={busy||saving} onClick={()=>void checkPendingReceipt()}>{uiText('核对原请求')}</Button>
+      :<Button variant={spec?.submitVariant||'primary'} loading={busy} disabled={disabled} onClick={()=>void submit()}>{uiText(spec?.submitLabel||'保存')}</Button>}</>}>
     {spec?.description&&<p className="mist-sub" style={{margin:'0 0 12px'}}>{uiText(spec.description)}</p>}
-    {recovery.completed?<Banner variant="status" tone="ok" title={uiText("原操作已保存")}/>:error&&<Banner tone="bad" title={uiText("未能保存")}>{uiText(error)}</Banner>}
-    {(pending||pendingCreate)&&!saving&&<Banner tone="warn" title={uiText("请先核对上次操作的结果")}>{uiText("输入会保留；使用页面上的原请求核对入口后继续。")}</Banner>}
+    {recovery.completed?<Banner variant="status" tone="ok" title={uiText("原操作已保存")}/>:error&&(pendingRequestId
+      ?<Banner tone="warn" title={uiText(error)}/>:<Banner tone="bad" title={uiText("未能保存")}>{uiText(error)}</Banner>)}
+    {(pending||pendingCreate)&&!saving&&!(pendingRequestId&&error)&&<Banner tone="warn" title={uiText("请先核对上次操作的结果")}>{uiText("输入会保留；使用页面上的原请求核对入口后继续。")}</Banner>}
     <FormGrid>{visible.map(f=><Field key={f.key} label={f.type==='checkbox'?undefined:uiText(f.label)} required={fieldRequired(f,values)} hint={uiText(f.hint)} full={f.type==='textarea'||f.type==='files'||f.type==='signature'}>
       {f.type==='choice'?<OptionInput ariaLabel={f.label} options={f.options||[]} strict={f.strict} value={String(values[f.key]??'')} disabled={disabled||f.readonly} onChange={v=>change(f.key,v)} />
       :f.type==='incoterm'?<IncotermPlaceInput ariaLabel={f.label} value={String(values[f.key]??'')} disabled={disabled||f.readonly} onChange={v=>change(f.key,v)} />
