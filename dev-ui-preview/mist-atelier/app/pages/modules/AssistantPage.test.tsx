@@ -1353,6 +1353,70 @@ it('does not expose order records without the order read permission',async()=>{m
 it('starts only one model request when Send is clicked twice in the same turn',async()=>{let finish!:(result:any)=>void;mock.fetch.mockImplementation((url:string)=>url.endsWith('/status')?Promise.resolve(response({configured:true,models:['test-model']})):new Promise(resolve=>{finish=resolve;}));await mount();await question('One request');const send=button('发送')!;await act(async()=>{send.click();send.click();});expect(mock.fetch.mock.calls.filter(([url])=>!String(url).endsWith('/status'))).toHaveLength(1);await act(async()=>finish(response({text:'One answer',mode:'read_only',revision:1,sources:[]})));expect(host.textContent).toContain('One answer');});
 it('rejects model responses with mismatched source identities',async()=>{mock.fetch.mockImplementation(async(url:string)=>response(url.endsWith('/status')?{configured:true,models:['test-model']}:{text:'Untrusted source answer',mode:'read_only',revision:1,sources:[{id:'orders:order',entityId:'another-order',view:'orders/detail',label:'Wrong source'}]}));await mount();await click('引用业务记录');await click('加入问题');await question('Check source');await click('发送');expect(host.textContent).toContain('助手响应格式无效');expect(host.textContent).not.toContain('Untrusted source answer');});
 it('saves a reviewed model response only after the user submits the draft form',async()=>{mock.workspace.run.mockResolvedValue({result:{id:'draft'}});mock.fetch.mockImplementation(async(url:string)=>response(url.endsWith('/status')?{configured:true,models:['test-model']}:{text:'Reviewable model draft',mode:'read_only',revision:1,sources:[]}));await mount();await question('Draft a follow up');await click('发送');expect(mock.workspace.run).not.toHaveBeenCalled();await click('保存草稿');const title=document.querySelector('input[aria-label="标题"]') as HTMLInputElement;await act(async()=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(title,'审核后的跟进草稿');title.dispatchEvent(new Event('input',{bubbles:true}));});const save=[...document.querySelectorAll('button')].find(b=>b.textContent==='保存')!;await act(async()=>save.click());expect(mock.workspace.run).toHaveBeenCalledWith({type:'platform.assistant.saveDraft',payload:{title:'审核后的跟进草稿',content:'Reviewable model draft',orderId:''}});});
+it.each(['visible','not visible','receipt missing','receipt unavailable','different request'])('checks an original report draft in its own editor (%s)',async availability=>{
+ const report={id:'recovered-draft-source',conversationId:'c_recovered_draft',identityId:'personal',executor:'platform',state:'succeeded',
+  name:'核对订单',instructions:'核对订单',result:'模拟源报告',questions:[],waitingProposalIds:[],version:3,
+  intentRefs:[{kind:'orders',id:'order'}],createdAt:'2026-11-24T00:00:00Z',updatedAt:'2026-11-24T00:01:00Z'};
+ const pending={requestId:'saved-draft-request',workspaceId:'workspace',actorId:'actor'};
+ const exact={id:'exact-draft',title:'同名草稿',content:'原回执对应草稿。',orderId:'order',createdAt:report.updatedAt};
+ const other={...exact,id:'other-draft',content:'另一份同名草稿。'};
+ sessionStorage.setItem('mist.xiaozhu.conversation:session-a:workspace',report.conversationId);
+ mock.fetch.mockResolvedValue(response({configured:true}));
+ mock.workspace.run.mockRejectedValueOnce(Object.assign(new Error('保存回执未送达'),{mistPendingCommand:pending}));
+ mock.api.mockImplementation(async(url:string)=>{
+  if(url.includes('/agent-identities'))return {items:[{id:'personal',kind:'personal',state:'active'}]};
+  if(url.endsWith('/agent-task-capabilities'))return {platformAvailable:true};
+  return {items:url.endsWith('/agent-tasks')?[report]:[],nextCursor:null,restrictedIds:[]};
+ });
+ await mount();await click('保存草稿');
+ const title=getByRole(document.body,'textbox',{name:'标题'}) as HTMLInputElement;
+ await act(async()=>{
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(title,exact.title);
+  title.dispatchEvent(new Event('input',{bubbles:true}));
+ });
+ await click('保存');
+ expect(mock.workspace.run).toHaveBeenCalledOnce();
+ const initialPending={...pending,kind:'command',command:{type:'platform.assistant.saveDraft'},
+  requestId:availability==='different request'?'different-draft-request':pending.requestId};
+ mock.workspace.pending=initialPending;
+ mock.workspace.recover=vi.fn(async(options:{onMissingReceipt?:()=>void})=>{
+  if(availability==='receipt missing'){options.onMissingReceipt?.();return;}
+  if(availability==='receipt unavailable')throw Error('模拟回执服务不可用');
+  return {requestId:pending.requestId,revision:2,result:{id:exact.id}};
+ });
+ await act(async()=>root!.render(view()));
+ const editor=getByRole(document.body,'dialog',{name:'保存可审阅草稿'});
+ if(availability==='different request'){
+  expect(editor.textContent).not.toContain('核对原请求');
+  expect(mock.workspace.recover).not.toHaveBeenCalled();
+  return;
+ }
+ await act(async()=>getByRole(editor,'button',{name:'核对原请求',exact:true}).click());
+ expect(mock.workspace.recover).toHaveBeenCalledExactlyOnceWith({requestId:pending.requestId,receiptOnly:true,onMissingReceipt:expect.any(Function)});
+ expect(mock.workspace.run).toHaveBeenCalledOnce();
+ if(availability==='receipt missing'||availability==='receipt unavailable'){
+  expect(editor.textContent).toContain(availability==='receipt missing'?'暂未查到原提交回执':'提交结果暂时无法核对');
+  expect(getByRole(editor,'button',{name:'核对原请求',exact:true})).toBeTruthy();
+  expect(mock.workspace.pending).toEqual(initialPending);
+  return;
+ }
+ mock.workspace.pending=null;
+ mock.workspace.state.platform.assistantDrafts=availability==='visible'?[other,exact]:[other];
+ mock.workspace.commandRecovery={...pending,revision:2,resultId:exact.id};
+ await act(async()=>root!.render(view()));
+ expect(document.body.textContent).toContain('原操作已保存');
+ await click('查看记录');
+ const drawer=getByRole(document.body,'dialog',{name:'已保存草稿'});
+ expect(drawer.textContent).not.toContain(other.content);
+ expect(drawer.textContent).toContain(availability==='visible'?exact.content:'草稿已不可见');
+ expect(mock.workspace.run).toHaveBeenCalledOnce();
+ mock.workspace.workspace={...mock.workspace.workspace,id:'another-workspace'};
+ mock.workspace.state.platform.assistantDrafts=[{...exact,content:'另一个公司的草稿。'}];
+ await act(async()=>root!.render(view()));
+ expect(drawer.isConnected).toBe(false);
+ expect(document.body.textContent).not.toContain('另一个公司的草稿。');
+});
+
 it.each(['before save','while save waits'])('clears a report draft on confirmed source restriction (%s)',async stage=>{
  const report={id:'source-draft-report',conversationId:'c_source_draft',identityId:'personal',executor:'platform',state:'succeeded',
   name:'核对原订单',instructions:'核对订单',result:'原订单报告：模拟交期 12 月 10 日。',questions:[],waitingProposalIds:[],version:3,

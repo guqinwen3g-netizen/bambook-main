@@ -205,7 +205,7 @@ export function AssistantPage(){
   const attachmentRefs=readOnlyRoute?NO_ASSISTANT_ATTACHMENT_REFS:conversation.attachmentRefs;
   const [configuration,setConfiguration]=React.useState<{configured:boolean;models?:string[];subscription?:{provider:'chatgpt';connected:boolean}}|null>(null),[checking,setChecking]=React.useState(false),[busy,setBusy]=React.useState(false),[error,setError]=useRouteDraft('');
   const [navOpen,setNavOpen]=React.useState(()=>{try{return localStorage.getItem('mist.xiaozhu.nav')!=='0';}catch{return true;}}),[navDrawer,setNavDrawer]=React.useState(false),[confirmOpen,setConfirmOpen]=React.useState(false),[atBottom,setAtBottom]=React.useState(true),atBottomRef=React.useRef(true),scrollRef=React.useRef<HTMLDivElement>(null);
-  const [automations,setAutomations]=React.useState(false),[automationSeed,setAutomationSeed]=React.useState(''),[newRule,setNewRule]=React.useState(0),[proposalId,setProposalId]=React.useState(''),[picker,setPicker]=React.useState(false),[drafts,setDrafts]=React.useState(false);
+  const [automations,setAutomations]=React.useState(false),[automationSeed,setAutomationSeed]=React.useState(''),[newRule,setNewRule]=React.useState(0),[proposalId,setProposalId]=React.useState(''),[picker,setPicker]=React.useState(false),[drafts,setDrafts]=useRouteDraft<{scope:string;id?:string}|null>(null);
   const rulesOpen=!readOnlyRoute&&!tasksOpen&&(rulesRoute||automations);
   const active=React.useRef<AbortController|null>(null),generation=React.useRef(0),live=React.useRef(''),sendLock=React.useRef(false),field=React.useRef<HTMLTextAreaElement>(null),end=React.useRef<HTMLDivElement>(null);
   const composerDock=React.useRef<HTMLDivElement>(null);
@@ -615,6 +615,11 @@ export function AssistantPage(){
         f('orderId','关联订单','select',{required:false,options:[{value:'',label:'不关联订单'},...orderOptions(w.state)]}),
         f('content','草稿内容','textarea')],
       initialValues:{title:'',orderId:'',content},
+      openRecoveredRecord:id=>{
+        if(!id||!w.isCurrent()||live.current!==scope||reportDraftAccess.current.editor!==next
+          ||origin&&!canUseReportDraft(origin))return;
+        setDrafts({scope,id});
+      },
       submit:v=>{
         if(origin&&(reportDraftAccess.current.editor!==next||!canUseReportDraft(origin)||!w.isCurrent()))
           throw new Error('权限已变化');
@@ -624,6 +629,11 @@ export function AssistantPage(){
     setEditor(next);
   };
   const saved=w.platform?.assistantDrafts??[];
+  const draftView=drafts?.scope===scope?drafts:null;
+  const visibleSavedDrafts=draftView?.id?saved.filter(item=>item.id===draftView.id):saved;
+  React.useEffect(()=>{
+    if(drafts&&!draftView)setDrafts(current=>current===drafts?null:current);
+  },[drafts,draftView,setDrafts]);
   const status=cowork.checkingAvailability?<Pill tone="neutral">{uiText('正在检查任务服务')}</Pill>:taskCreationUnavailable?<Pill tone="warn">{uiText("暂不可交办")}</Pill>:configuration?.configured?<Pill tone="ai">{uiText(configuration.subscription?.connected?'平台模型已连接':'服务器模型已配置')}</Pill>:configuration?<Pill tone="warn">{uiText("模型未连接")}</Pill>:<Pill>{uiText(checking?'正在读取模型配置':'尚未核实模型配置')}</Pill>;
   const hint=selected.length ? `已引用 ${selected.length} / 12 个来源` : '';
   const running=cowork.all.filter(t=>['queued','running','waiting_time','waiting_condition'].includes(t.state)).length;
@@ -651,7 +661,7 @@ export function AssistantPage(){
         toast(problem instanceof Error?problem.message:'操作未完成，请重试','bad');
     }
   };
-  const checkProposalReceipt=async(requestId:string):Promise<'confirmed'|'missing'|'unknown'>=>{
+  const checkCommandReceipt=async(requestId:string):Promise<'confirmed'|'missing'|'unknown'>=>{
     let missing=false;
     const receipt=await w.recover({requestId,receiptOnly:true,onMissingReceipt:()=>{missing=true;}});
     return receipt?'confirmed':missing?'missing':'unknown';
@@ -661,7 +671,7 @@ export function AssistantPage(){
     if(!requestId||id!==pendingProposalId||w.saving||!w.isCurrent())return;
     const binding=pendingProposalBinding.current;
     try {
-      const outcome=await checkProposalReceipt(requestId);
+      const outcome=await checkCommandReceipt(requestId);
       if(live.current!==scope||!w.isCurrent())return;
       if(outcome==='confirmed')void cowork.reload();
       else if(pendingProposalBinding.current===binding){
@@ -806,11 +816,11 @@ export function AssistantPage(){
   // The composer stop button is only unambiguous for one running task while the composer is idle.
   const composerStopTask=runningTasks.length===1&&cowork.available&&!busy&&!inCall&&!question.trim()?runningTasks[0]:undefined;
   const composer=<XiaozhuComposer value={question} onChange={setQuestion} onSend={()=>void send()} onLatest={hasThread&&!atBottom?returnToLatest:undefined} ready={ready} busy={busy} submissionStatus={cowork.busy?uiText(cowork.submittingHere?'正在提交任务':'另一对话正在提交'):undefined} working={!!composerStopTask} stopping={!!composerStopTask&&cowork.controls[composerStopTask.id]?.busy} onStop={active.current?()=>active.current?.abort():composerStopTask?()=>void cowork.cancel(composerStopTask):undefined} sources={selected} onRemoveSource={toggle} onAttach={()=>setPicker(true)} files={files} onAddFiles={!readOnlyRoute&&cowork.available&&!uncheckedAttachments.length?addFiles:undefined} onRemoveFile={index=>setFiles(files.filter((_,i)=>i!==index))} attachmentRefs={attachmentRefs.map(ref=>ref.needsVerification?{...ref,name:uiText('未核对的原附件')}:restrictedTaskIds.has(ref.taskId)?{...ref,name:uiText('原件读取权限已变化')}:ref)} onRemoveAttachmentRef={fileId=>setAttachmentRefs(refs=>refs.filter(ref=>ref.fileId!==fileId))} voice={voice} voiceAvailable={!readOnlyRoute&&cowork.available&&(!cowork.loading&&!cowork.error||inCall)} field={field} placeholder={uiText(!canChat?'当前账号无模型助手权限':!hasWorkspace?w.loading?'正在读取公司业务…':'等待公司业务数据':readOnlyRoute?'向小竹提问':'问小竹，或交代一件事')} disabled={!canChat||!hasWorkspace}/>;
-  const leftNav=<XiaozhuNav conversations={conversations} activeId={conversationId} onSelect={openConversation} onNew={newConversation} confirmCount={proposals.length} runningCount={running} ruleCount={automationRules.rules.filter(r=>r.enabled).length} draftCount={saved.length} onOpenConfirm={()=>{setNavDrawer(false);setConfirmOpen(true);}} onOpenTasks={()=>{setNavDrawer(false);nav.go('assistant',undefined,{section:'tasks'});}} onOpenRules={()=>{setNavDrawer(false);setAutomations(true);}} onOpenDrafts={()=>{setNavDrawer(false);setDrafts(true);}} unread={unread} renaming={renaming?.startsWith('nav:')?renaming.slice(4):undefined} setRenaming={id=>setRenaming(id?'nav:'+id:undefined)} onRename={rename} onRemove={id=>setRemoving(id)} hasMore={cowork.hasMore} loadingMore={cowork.loadingMore} moreError={cowork.moreError} onLoadMore={()=>void cowork.loadMore()}/>;
+  const leftNav=<XiaozhuNav conversations={conversations} activeId={conversationId} onSelect={openConversation} onNew={newConversation} confirmCount={proposals.length} runningCount={running} ruleCount={automationRules.rules.filter(r=>r.enabled).length} draftCount={saved.length} onOpenConfirm={()=>{setNavDrawer(false);setConfirmOpen(true);}} onOpenTasks={()=>{setNavDrawer(false);nav.go('assistant',undefined,{section:'tasks'});}} onOpenRules={()=>{setNavDrawer(false);setAutomations(true);}} onOpenDrafts={()=>{setNavDrawer(false);setDrafts({scope});}} unread={unread} renaming={renaming?.startsWith('nav:')?renaming.slice(4):undefined} setRenaming={id=>setRenaming(id?'nav:'+id:undefined)} onRename={rename} onRemove={id=>setRemoving(id)} hasMore={cowork.hasMore} loadingMore={cowork.loadingMore} moreError={cowork.moreError} onLoadMore={()=>void cowork.loadMore()}/>;
   return <MistPage><ErrorNotice inlinePending={pendingProposalVisible}/><XiaozhuAutomations key={scope} scopeKey={scope} open={rulesOpen} onClose={()=>{setAutomations(false);setAutomationSeed('');if(rulesRoute)nav.go('assistant');}} workspaceId={w.workspace?.id} seed={automationSeed} newRule={newRule} returnRuleId={rulesRoute?(nav.route.automationId??nav.route.id):undefined} returnTaskId={rulesRoute&&nav.route.automationId?nav.route.id:undefined}/><XiaozhuTasks refreshSignal={cowork.tasks.length} open={tasksOpen} onClose={()=>nav.go('assistant')} onTaskUpdate={cowork.applyTaskUpdate}/><AgentProposalDialog incomingAccess={w.workspace?.developmentIncomingAccess} referenceAccess={w.workspace?.developmentReferenceAccess} taskClosePlans={w.workspace?.developmentTaskClosePlans} commercialSampleLoanSources={w.workspace?.commercialSampleLoanSources} canConfirmShippingBasis={w.session.hasPermission('products:write')} state={w.state} scopeKey={attachmentScope} onRejection={w.dismissError} proposal={proposals.find(p=>p.id===proposalId)} onClose={()=>{setMissingProposalReceipt(undefined);setProposalId('');}} run={(command,options)=>w.run(command,options)} pendingRequestId={pendingProposalId===proposalId?w.pending?.requestId:undefined} pendingDecision={pendingProposalId!==proposalId?undefined:pendingCommand?.type==='agent.proposal.reject'?'reject':'confirm'}
     missingOriginalReceipt={missingProposalReceipt===pendingProposalBinding.current}
     onReplayOriginal={async requestId=>{setMissingProposalReceipt(undefined);return !!await w.recover({requestId});}}
-    onRecoverOriginal={requestId=>{setMissingProposalReceipt(undefined);return checkProposalReceipt(requestId);}} onDone={message=>{toast(uiText(message));void cowork.reload();}}/>
+    onRecoverOriginal={requestId=>{setMissingProposalReceipt(undefined);return checkCommandReceipt(requestId);}} onDone={message=>{toast(uiText(message));void cowork.reload();}}/>
     <Drawer open={navDrawer} onClose={()=>setNavDrawer(false)} title={uiText('对话列表')} tone="ai">{leftNav}</Drawer>
     <Drawer open={confirmOpen} onClose={()=>setConfirmOpen(false)} title={uiText('待我确认')} tone="ai"><XiaozhuProposalList proposals={proposals} onOpen={id=>{setConfirmOpen(false);setProposalId(id);}}/></Drawer>
     <Dialog open={!!removing} onClose={()=>setRemoving(undefined)} title={uiText('从列表移除这段对话？')} description={uiText('办理记录和待确认事项仍会保留。')} tone="warn" footer={<><Button variant="quiet" onClick={()=>setRemoving(undefined)}>{uiText('取消')}</Button><Button variant="danger" onClick={()=>removing&&void remove(removing)}>{uiText('移除')}</Button></>}/>
@@ -822,7 +832,7 @@ export function AssistantPage(){
           {!readOnlyRoute&&showTaskHistory&&messages.length>0&&<Button variant="quiet" onClick={()=>nav.go('assistant',undefined,{section:'read-only'})}>{uiText('只读对话')}</Button>}
           {readOnlyRoute&&<Button variant="quiet" onClick={()=>nav.go('assistant')}>{uiText('返回工作任务')}</Button>}
           {!readOnlyRoute&&!showTaskHistory&&!cowork.checkingAvailability&&canChat&&w.workspace?.id&&<IconButton icon={Zap} label={uiText('自动规则')} onClick={()=>setAutomations(true)}/>}
-          {!showTaskHistory&&<IconButton icon={FileText} label={uiText('草稿')} count={saved.length||undefined} onClick={()=>setDrafts(true)}/>}
+          {!showTaskHistory&&<IconButton icon={FileText} label={uiText('草稿')} count={saved.length||undefined} onClick={()=>setDrafts({scope})}/>}
           {!cowork.available&&hasThread&&<IconButton icon={SquarePen} label={uiText('新对话')} onClick={newConversation}/>}
         </div>
         {!cowork.available&&configuration&&!configuration.configured&&<div className="mist-xz-col mist-xz-banner"><Banner tone="warn" title={uiText("生成模型尚未连接到此公司")}>{uiText(configuration.subscription?'请平台管理员连接平台模型。':'服务器未配置可用模型。')}{uiText("仍可引用业务记录并保存文字草稿。")}</Banner></div>}
@@ -886,8 +896,10 @@ export function AssistantPage(){
       </>
        :w.loading?<EmptyState title={uiText("正在读取业务记录")} compact/>:data.length?<div className="mist-chat-picks">{data.map(r=>{const on=ids.includes(r.id);return <div key={r.id} className="mist-chat-pick" data-on={on||undefined}><div className="mist-chat-pick-t"><b>{uiText(r.label)}</b><span>{r.detail}</span></div><Button size="sm" variant="quiet" onClick={()=>w.go(r.view,r.entityId)}>{uiText("打开来源")}</Button><Button size="sm" variant={on?'secondary':'ai'} aria-pressed={on} aria-label={ui`${on?'移除来源':'加入问题'} ${r.label}`} disabled={busy||(!on&&selected.length>=12)} onClick={()=>toggle(r)}>{uiText(on?'移除来源':'加入问题')}</Button></div>;})}</div>:<EmptyState title={uiText(canReadSource?'没有匹配的记录':'无权查看此类记录')} description={uiText(canReadSource?'调整检索对象或关键词后再试。':'请切换检索对象，或联系管理员开通查看权限。')} compact/>}
     </Drawer>
-    <Drawer open={drafts} onClose={()=>setDrafts(false)} title={uiText("已保存草稿")} sub={uiText("审阅后保存的回复，尚未执行任何业务操作。")} footer={canChat?<Button icon={FileText} onClick={()=>{setDrafts(false);draft('');}}>{uiText("新建草稿")}</Button>:undefined}>
-      {saved.length?<div className="mist-chat-picks">{saved.map(d=><div key={d.id} className="mist-chat-draft"><b>{d.title}</b><p className="mist-chat-text">{d.content}</p><div className="mist-row">{d.orderId&&<SourceOrder id={d.orderId}/>}<span className="mist-note">{d.createdAt.slice(0,10)}{uiText(" · 尚未执行")}</span></div></div>)}</div>:<EmptyState title={uiText("尚无草稿")} description={uiText("在小竹的回复下点“保存草稿”即可留存。")} compact/>}
+    <Drawer open={!!draftView} onClose={()=>setDrafts(null)} title={uiText("已保存草稿")} sub={uiText("审阅后保存的回复，尚未执行任何业务操作。")} footer={canChat&&!draftView?.id?<Button icon={FileText} onClick={()=>{setDrafts(null);draft('');}}>{uiText("新建草稿")}</Button>:undefined}>
+      {visibleSavedDrafts.length?<div className="mist-chat-picks">{visibleSavedDrafts.map(d=><div key={d.id} className="mist-chat-draft"><b>{d.title}</b><p className="mist-chat-text">{d.content}</p><div className="mist-row">{d.orderId&&<SourceOrder id={d.orderId}/>}<span className="mist-note">{d.createdAt.slice(0,10)}{uiText(" · 尚未执行")}</span></div></div>)}</div>
+        :draftView?.id?<EmptyState title={uiText('草稿已不可见')} compact/>
+        :<EmptyState title={uiText("尚无草稿")} description={uiText("在小竹的回复下点“保存草稿”即可留存。")} compact/>}
     </Drawer>
     {previewTask&&previewFile&&<FilePreview key={previewTask.id} files={previewFiles} index={previewIndex} displayNames={taskAttachmentLabels(previewFiles)}
       initialPdfPage={typeof taskPreview?.target==='number'?taskPreview.target:undefined}
@@ -897,7 +909,13 @@ export function AssistantPage(){
       onClose={()=>setTaskPreview(undefined)}
       load={()=>w.readTaskAttachment(previewTask.id,previewFile)}
       onDownload={()=>downloadVisibleAttachment(previewTask.id,previewFile)} />}
-    <ModuleEditorDialog spec={visibleEditor?.spec??null} onClose={()=>setEditor(current=>current===visibleEditor?null:current)}/>
+    <ModuleEditorDialog spec={visibleEditor?.spec??null} onClose={()=>setEditor(current=>current===visibleEditor?null:current)}
+      onCheckPendingReceipt={async requestId=>{
+        if(!visibleEditor||reportDraftAccess.current.editor!==visibleEditor||!w.isCurrent()||live.current!==scope
+          ||visibleEditor.origin&&!canUseReportDraft(visibleEditor.origin)||w.pending?.requestId!==requestId
+          ||w.pending.command?.type!=='platform.assistant.saveDraft')return 'unknown';
+        return checkCommandReceipt(requestId);
+      }}/>
   </MistPage>;
 }
 export const PLATFORM_PAGES:Record<string,React.FC>={invoices:InvoicePage,pricing:PricingPage,bom:BomPage,risks:RisksPage,claims:ClaimsPage,reports:PlatformReportsPage,dashboard:DashboardPage,'data-center':DataCenterPage,hr:HrOrganizationPage,'business-tools':BusinessToolsPage,assistant:AssistantPage};
