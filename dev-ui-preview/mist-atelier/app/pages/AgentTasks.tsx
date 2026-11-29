@@ -645,7 +645,7 @@ function TaskPanel({workspaceId,scope,onConnections,rowAction,refreshSignal,onTa
     {detail.instructions&&<div className="mist-col"><span className="mist-label">{uiText('任务内容')}</span><p className="mist-sub">{detail.instructions}</p></div>}
     {detailIssue&&<Banner tone="bad" title={uiText(AGENT_TASK_ISSUE_LABEL[detailIssue.code])}>{!detailProgressUnavailable&&detail.state==='queued'&&detailIssue.retryAt?uiText('下次重试')+' '+time(detailIssue.retryAt):undefined}</Banner>}{detail.checkpoint&&<Banner tone="ai" title={uiText('最近检查点')}>{detail.checkpoint}</Banner>}{detail.result&&!contentRestricted(detail)&&<TaskReport key={detail.id} task={detail} downloadAttachment={downloadVisibleAttachment}/>}
     {detail.restorableOriginalId&&<XiaozhuRestoreOriginal key={scope+':'+detail.id+':'+detail.version}
-      workspaceId={workspaceId} taskId={detail.id} fileId={detail.restorableOriginalId} onRestored={(_signal,item)=>void readDetail(detail.id,false,item)}/>}
+      workspaceId={workspaceId} taskId={detail.id} fileId={detail.restorableOriginalId} onRestored={(_signal,item)=>void readDetail(detail.id,false,item)} onAccessChanged={item=>hideDetailContents(detail.id,item)}/>}
     {(detail.questions??[]).map(q=><div className="mist-col" key={q.id}>
      <span className="mist-label">{uiText(q.answeredAt?'Agent提问':'待补充资料')}</span>
      <p className="mist-sub mist-xz-question-copy">{agentQuestionCopy(q.question)}</p>

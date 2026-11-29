@@ -228,6 +228,7 @@ export type ThreadActions = {
   retryBlocked?: boolean;
   originalRepairWorkspaceId?: string;
   onOriginalRestored?: (taskId:string,signal:AbortSignal,item?:AgentTaskView)=>void;
+  onOriginalAccessChanged?: (item:AgentTaskView)=>void;
   onCopy: (text: string) => void;
   onDraft: (task: AgentTaskView) => void;
   onAutomate: (text: string) => void;
@@ -330,7 +331,8 @@ export function XiaozhuThread({ tasks, proposals, ...actions }: { tasks: AgentTa
         {actions.originalRepairWorkspaceId&&t.restorableOriginalId&&<XiaozhuRestoreOriginal
           key={actions.originalRepairWorkspaceId+':'+t.id+':'+t.version}
           workspaceId={actions.originalRepairWorkspaceId} taskId={t.id} fileId={t.restorableOriginalId}
-          onRestored={(signal,item)=>actions.onOriginalRestored?.(t.id,signal,item)}/>}
+          onRestored={(signal,item)=>actions.onOriginalRestored?.(t.id,signal,item)}
+          onAccessChanged={item=>actions.onOriginalAccessChanged?.(item)}/>}
         {!!produced.length && actions.onOpenFile && <ProducedFiles proposals={produced} onOpen={actions.onOpenFile} />}
         {asking && <Question key={openQuestion?.id} task={t} onAnswer={actions.onAnswer} busy={control?.busy} draft={actions.answerDraft}/>}
         {control?.error&&(active||t.state==='paused')&&<p className="mist-xz-note" role="status">{uiText(control.error)}</p>}
