@@ -453,15 +453,21 @@ export class MistPlatformTaskWorker{
               ]);
               const history=platformTaskHistory(readableSteps);
               const recentReads=[...history.recent].reverse().filter(step=>step.name==='bambook_file_text');
-              const completeWorkbookReads=context.requiresRead?[]:(attachments??[]).flatMap(file=>{
-                if(officeKind(file)!=='xlsx')return [];
+              const completeAttachmentReads=context.requiresRead?[]:(attachments??[]).flatMap(file=>{
+                const kind=isTaskPdf(file)?'pdf':officeKind(file);
+                if(kind!=='pdf'&&kind!=='xlsx')return [];
                 const step=recentReads.find(item=>(item.arguments as {fileId?:string}).fileId===file.id);
                 const result=step?.result as {kind?:string;file?:{id:string};complete?:boolean;truncated?:boolean;
-                  hasMore?:boolean;text?:string;range?:{start?:number};error?:boolean}|undefined;
-                if(!step||step.compacted||result?.error||result?.kind!=='xlsx'||result.file?.id!==file.id
+                  hasMore?:boolean;text?:string;range?:{start?:number;pageFrom?:number;pageTo?:number};error?:boolean;
+                  pages?:number;pagesWithoutText?:number[];pdfTextByPage?:Array<{page:number;text:string}>}|undefined;
+                if(!step||step.compacted||result?.error||result?.kind!==kind||result.file?.id!==file.id
                   ||result.complete!==true||result.truncated!==false||result.hasMore!==false
-                  ||result.range?.start!==0||typeof result.text!=='string'||!result.text.trim())return [];
-                return [{fileId:file.id,operationId:step.operationId}];
+                  ||result.range?.start!==0)return [];
+                if(kind==='xlsx'&&(typeof result.text!=='string'||!result.text.trim()))return [];
+                if(kind==='pdf'&&(!result.pages||result.range.pageFrom!==1||result.range.pageTo!==result.pages
+                  ||result.pagesWithoutText?.length||result.pdfTextByPage?.length!==result.pages
+                  ||!result.pdfTextByPage.every((page,index)=>page.page===index+1&&page.text.trim())))return [];
+                return [{fileId:file.id,kind,operationId:step.operationId}];
               });
               // An exhaustive report also needs every page in the planner's bounded evidence.
               if(quoteCoverage.some(coverage=>!history.convertedQuotationLines?.some(item=>item.complete
@@ -477,8 +483,8 @@ export class MistPlatformTaskWorker{
               const attachmentRules=(attachments?.length?ATTACHMENT_HANDLE_RULES:'')
                 +(attachments?.some(isTaskPdf)||hasRead('pdf')?PDF_ATTACHMENT_RULES:'')
                 +(attachments?.some(file=>officeKind(file)==='xlsx')||hasRead('xlsx')?WORKBOOK_ATTACHMENT_RULES:'');
-              const workbookEvidenceRule=completeWorkbookReads.length
-                ? '\ncompleteWorkbookReads 指向已在本任务完整读取的工作簿和对应 history.recent 回执。根据该回执的 text 核对表格数值，包括本轮预读的正文；它不是此前对话的报告。已有本轮所需原文时直接作答，不重复读取同一范围。发现缺字段、版本变化或仍有必须回源的业务条件时再读取。'
+              const attachmentEvidenceRule=completeAttachmentReads.length
+                ? '\ncompleteAttachmentReads 指向已在本任务完整读取正文的原件和对应 history.recent 回执。Excel 用 text 核对数值，PDF 用 pdfTextByPage 核对页码与文字。本轮预读的正文可以直接使用，与此前对话报告分开。已有本轮所需原文时直接作答；缺字段、版本变化或仍须回源时再读。PDF 正文不代表目视核验了印章、签字或图像。'
                 : '';
               const identifierRules=attachments?.length
                 ? '\n本人要求核对编号或控制码时，若原文列出独立标识却未注明类型，逐字保留该标识，并说明原件未标为控制码；不要把有标识的来源报告为没有编号。'
@@ -564,7 +570,7 @@ export class MistPlatformTaskWorker{
                 : ambiguousOrderLineReads
                   ? '\nambiguousOrderLineReads 是同一款号的全部候选订单行完整回执。本人明确要求处理该款号的全部条目时按其范围核对。只处理其中一条且本人没有用数量、品名、颜色等区分到唯一时，先用 bambook_task 的 question 询问。先简短问要处理哪一条，再用编号列出候选，每项单独一行，写品名与数量、单位，必要时加单价或规格；不要只重复款号，也不要显示内部 ID。本人答复后继续原任务。身份仍不明确时继续询问，明确后才按正常预演与确认提交。'
                   : '';
-              const evidence={history,...(completeWorkbookReads.length?{completeWorkbookReads}:{}),
+              const evidence={history,...(completeAttachmentReads.length?{completeAttachmentReads}:{}),
                 ...(imageSources?.length?{imageSources}:{}),...(pdfPageImages.length?{pdfPageImages}:{}),
                 ...(confirmedScopeCorrections?.length?{confirmedScopeCorrections}:{})};
               const facts=providedOnly?{
@@ -601,7 +607,7 @@ export class MistPlatformTaskWorker{
               const convertedLinesRule=history.convertedQuotationLines?.length
                 ? '\nhistory.convertedQuotationLines 说明转单条目分页覆盖。仅 complete=true 才能称逐条核对完整；小计以 orderConversion.convertedQuotationLineSubtotal 和原报价币种为准。'
                 : '';
-              const evidenceRules=attachmentRules+workbookEvidenceRule+convertedLinesRule+correctionRule+numberedAttachments+identifierRules+coverageRule+pendingCoverageRule+pdfTextRangeRule+imageRules+pdfVisualRule;
+              const evidenceRules=attachmentRules+attachmentEvidenceRule+convertedLinesRule+correctionRule+numberedAttachments+identifierRules+coverageRule+pendingCoverageRule+pdfTextRangeRule+imageRules+pdfVisualRule;
               const sourceRules=providedOnly?PROVIDED_MATERIAL_PROMPT+scopedCorrection+evidenceRules
                 :MODEL_PROMPT_PREFIX[context.task.mode]+evidenceRules+answerRule+decisionRule+customerCommandRule+lineIndexRule+namedLineRule+(draftCommand?'\n'+ORDER_DRAFT_RULE:'')+historyRule;
               phase='store';

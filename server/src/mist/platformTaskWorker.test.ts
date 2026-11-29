@@ -2119,7 +2119,8 @@ it('keeps pages without text outside the report text ranges for the same origina
  expect(complete).toHaveBeenCalledTimes(1);
  const [input]=complete.mock.calls[0];
  const text=input.messages[0].content;
- const {history}=JSON.parse(text.slice(text.indexOf('{')));
+ const {history,completeAttachmentReads}=JSON.parse(text.slice(text.indexOf('{')));
+ expect(completeAttachmentReads).toBeUndefined();
  expect(history.pdfCoverage).toEqual([{fileId:'attachment_1',pagesChecked:5,pagesWithoutText:[3]}]);
  expect(history.pdfTextPageRanges).toEqual([{fileId:'attachment_1',ranges:[{from:1,to:2},{from:4,to:5}]}]);
  expect(input.systemPrompt).toContain('同一句明示排除无可提取文字的页');
@@ -2826,7 +2827,7 @@ it('reads short Word and Excel tails before the first model request',async()=>{
   expect(tail.result.text).toContain(marker);
  }
  expect(reads[3].result.observedSheets).toContain('确认报价');
- expect(facts.completeWorkbookReads).toBeUndefined();
+ expect(facts.completeAttachmentReads).toBeUndefined();
  expect(await f.current(task.id)).toMatchObject({state:'succeeded',result:'已核对短尾段。'});
 });
 
@@ -2846,6 +2847,9 @@ it('supplies separate report labels and reads for attachments with identical ori
   expect.objectContaining({id:'attachment_1',name:'quote.pdf',reportLabel:'quote.pdf（1）'}),
   expect.objectContaining({id:'attachment_2',name:'quote.pdf',reportLabel:'quote.pdf（2）'}),
  ]);
+ expect(facts.completeAttachmentReads).toEqual(facts.history.recent.map((step:any)=>({
+  fileId:step.arguments.fileId,kind:'pdf',operationId:step.operationId,
+ })));
  expect(facts.history.recent).toEqual([
   expect.objectContaining({arguments:expect.objectContaining({fileId:'attachment_1'}),result:expect.objectContaining({pdfTextByPage:[{page:1,text:expect.stringContaining('FIRST-QUOTE-781')}]})}),
   expect.objectContaining({arguments:expect.objectContaining({fileId:'attachment_2'}),result:expect.objectContaining({pdfTextByPage:[{page:1,text:expect.stringContaining('SECOND-QUOTE-972')}]})}),
@@ -2894,7 +2898,7 @@ it('researches a PDF, workbook and image together with a selected order, keeping
    for(const {id} of current.attachments)expect(input).not.toContain(id);
    const reads=facts.history.recent.filter((step:{name:string})=>step.name==='bambook_file_text');
    const completeWorkbook=reads.find((step:any)=>step.arguments.fileId==='attachment_2');
-   expect(facts.completeWorkbookReads).toEqual([{fileId:'attachment_2',operationId:completeWorkbook.operationId}]);
+   expect(facts.completeAttachmentReads).toEqual([{fileId:'attachment_2',kind:'xlsx',operationId:completeWorkbook.operationId}]);
    expect(model.systemPrompt).toContain('已在本任务完整读取');
    expect(reads[0]).toMatchObject({arguments:{fileId:'attachment_1'},result:{file:{id:'attachment_1'},nextCursor:'next'}});
    expect(reads[0].result.sourceHash).toMatch(/^[a-f0-9]{64}$/);
