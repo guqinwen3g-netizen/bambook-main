@@ -827,8 +827,12 @@ it.each([false,true])('allows editing the next draft while acknowledging the ori
   expect(button('移除 SO-SELECTED · Fixture')).toBeTruthy();
   expect(host.querySelector('[data-task-id="new-a"]')).toBeNull();
   expect(button('核对提交结果')).toBeUndefined();
+  const pendingLabel=()=>host.querySelector('.mist-xz-nav [aria-label="提交结果待核对"]');
+  expect(!!pendingLabel()).toBe(lost);
+  if(lost)expect(pendingLabel()?.closest('button')?.textContent).toContain('第一段对话');
   await click('第一段对话');
   if(lost)await click('核对提交结果');
+  expect(pendingLabel()).toBeNull();
   expect(host.querySelector('[data-task-id="new-a"]')?.textContent).toContain('新报告应留在第一段');
   expect(mock.api.mock.calls.filter(([,init])=>init?.method==='POST')).toHaveLength(1);
   await click('第二段对话');

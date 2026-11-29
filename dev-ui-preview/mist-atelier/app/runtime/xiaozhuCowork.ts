@@ -272,6 +272,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
   }, [taskReads]);
   const version = React.useRef(0);
   const pending = React.useRef(new Map<string, PendingSubmission>());
+  const pendingScope=React.useRef<string|undefined>(undefined);
   const [recoveredSubmissions, setRecoveredSubmissions] = React.useState<Array<PendingSubmission&{fingerprint:string}>>([]);
   const receiptRead = React.useRef<AbortController|undefined>(undefined);
   const receiptReconnectPending = React.useRef(false);
@@ -678,7 +679,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       }
     }
   }, [abortOlderRead, base, enabled, scope, checkReceipts, clearDeniedHistory]);
-  React.useEffect(() => { restrictedReports.current.clear(); setReportAccess(undefined); setTasks([]); setMore(undefined); setAvailable(false); setLoading(true);personalIdentity.current=undefined;lastAvailability.current=null; pending.current=readPendingSubmissions(scope); receiptReconnectPending.current=false; setRecoveredSubmissions([]); setCheckingReceipt(false); setControls({});  setSubmission(undefined); setSendFailure(undefined); void load(); return () => { version.current++; historyRead.current?.abort(); capabilityRead.current?.abort(); abortOlderRead(); receiptRead.current?.abort(); receiptRead.current=undefined; abortTaskOperations(); }; }, [abortOlderRead,abortTaskOperations,load,scope]);
+  React.useEffect(() => { restrictedReports.current.clear(); setReportAccess(undefined); setTasks([]); setMore(undefined); setAvailable(false); setLoading(true);personalIdentity.current=undefined;lastAvailability.current=null; pending.current=readPendingSubmissions(scope); pendingScope.current=scope; receiptReconnectPending.current=false; setRecoveredSubmissions([]); setCheckingReceipt(false); setControls({});  setSubmission(undefined); setSendFailure(undefined); void load(); return () => { version.current++; historyRead.current?.abort(); capabilityRead.current?.abort(); abortOlderRead(); receiptRead.current?.abort(); receiptRead.current=undefined; abortTaskOperations(); }; }, [abortOlderRead,abortTaskOperations,load,scope]);
   React.useEffect(() => {
     if(!base||!enabled)return;
     let resumeReceipts=false,lastRecheckAt=-Infinity;
@@ -1416,7 +1417,12 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
     const submitted=controlKeys.get(task.id);
     if(submitted?.action==='cancel')return controlTask(task,submitted);
   };
-  const hasPendingSubmission = [...pending.current.values()].some(entry=>(entry.sourceConversationId??entry.conversationId)===visibleConversationId);
+  const pendingEntries=pendingScope.current===scope?[...pending.current.values()]:[];
+  const hasPendingSubmission=pendingEntries.some(entry=>(entry.sourceConversationId??entry.conversationId)===visibleConversationId);
+  const pendingConversationIds=new Set(pendingEntries.flatMap(entry=>{
+    const id=entry.sourceConversationId??entry.conversationId;
+    return id&&(!busy||submission?.conversationId!==id)?[id]:[];
+  }));
   const visibleControls={...controls};
   for(const task of tasks){
     const pending=controlKeys.get(task.id),previous=controls[task.id];
@@ -1437,5 +1443,5 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       visibleControls[task.id]={...visibleControls[task.id],...check};
     }
   }
-  return { available, tasks: tasks.filter(t => !t.automationId), all: tasks, historyObservedAt:historyObservation?.scope===scope?historyObservation.at:undefined, loading, checkingAvailability, error, sendError, checkingReceipt, checkSubmission:()=>checkReceipts('manual',visibleConversationId), controls:visibleControls, hasPendingSubmission, recoveredSubmissions, staleProgressIds, busy, submittingHere, send, refreshTask, answer, checkAnswer, checkAnswerReceipt:recoverAnswerReceipts, cancel, checkStop, resume, checkResume, recheckProgress, reload: load, loadMore, loadingMore, moreError, hasMore: !!more, applyTaskUpdate, track };
+  return { available, tasks: tasks.filter(t => !t.automationId), all: tasks, historyObservedAt:historyObservation?.scope===scope?historyObservation.at:undefined, loading, checkingAvailability, error, sendError, checkingReceipt, checkSubmission:()=>checkReceipts('manual',visibleConversationId), controls:visibleControls, hasPendingSubmission, pendingConversationIds, recoveredSubmissions, staleProgressIds, busy, submittingHere, send, refreshTask, answer, checkAnswer, checkAnswerReceipt:recoverAnswerReceipts, cancel, checkStop, resume, checkResume, recheckProgress, reload: load, loadMore, loadingMore, moreError, hasMore: !!more, applyTaskUpdate, track };
 }
