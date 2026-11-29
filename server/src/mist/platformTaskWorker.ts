@@ -656,12 +656,13 @@ export class MistPlatformTaskWorker{
       if(!actor){await this.repository.deferPlatformTaskJob(job).catch(()=>this.options.onError?.('PLATFORM_TASK_DEFER_FAILED'));return;}
       if(!abort.signal.aborted){
         if(phase==='model'&&error instanceof LlmProviderRetryError)providerRetryAt=error.retryNotBefore;
-        issue=error instanceof PlatformTaskOriginalUnavailable?'task_original_unavailable'
+        const originalUnavailable=error instanceof PlatformTaskOriginalUnavailable;
+        issue=originalUnavailable?{kind:'task_original_unavailable',fileId:error.fileId}
           :/^MODEL_PLAN_/.test(String(error?.message))?'model_response_invalid'
           :phase==='model'&&error instanceof LlmProviderCooldownError?'model_cooldown'
           :phase==='model'&&error instanceof PlatformModelTimeout?'model_timeout'
           :phase==='model'||error?.message==='MODEL_UNAVAILABLE'?'model_unavailable':undefined;
-        this.options.onError?.(issue==='task_original_unavailable'?'PLATFORM_TASK_ORIGINAL_UNAVAILABLE'
+        this.options.onError?.(originalUnavailable?'PLATFORM_TASK_ORIGINAL_UNAVAILABLE'
           :issue?'PLATFORM_TASK_MODEL_RETRY':'PLATFORM_TASK_RECOVERY_REQUIRED');
       }
     }finally{
