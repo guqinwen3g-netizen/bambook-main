@@ -59,12 +59,14 @@ it('gates an enqueued automation task when its triggering order is transferred',
  const run = await repo.runAutomation(actor, workspaceId, rule.id, make, Date.parse('2026-11-24T03:00:00Z'));
  expect(run.fired).toBe(true);
  const taskId = run.taskId!;
- expect((await repo.getAgentTask(actor, workspaceId, taskId)).instructions).toContain(first.id);
+ expect(await repo.getAgentTask(actor, workspaceId, taskId)).toMatchObject({dueOrderCount:1});
+ expect(await repo.dueOrdersForTask(actor,workspaceId,taskId,0)).toMatchObject({items:[{id:first.id}],total:1});
  const order = db.workspaces.get(workspaceId)!.state.orders[0];
  order.ownerId = 'another-user';
  order.customerId = db.workspaces.get(workspaceId)!.state.orders[1].customerId;
  expect((await repo.get(actor, workspaceId)).state.orders.some(o => o.id === order.id)).toBe(false);
  expect(await repo.getAgentTask(actor, workspaceId, taskId)).toMatchObject({state:'access_changed',instructions:'',result:''});
+ await expect(repo.dueOrdersForTask(actor,workspaceId,taskId,0)).rejects.toMatchObject({code:'AGENT_TASK_SCOPE_CHANGED'});
  const [job] = await repo.duePlatformTasks();
  await expect(repo.claimPlatformTask(job, 'source-test', make)).rejects.toMatchObject({code:'AGENT_TASK_SCOPE_CHANGED'});
 });

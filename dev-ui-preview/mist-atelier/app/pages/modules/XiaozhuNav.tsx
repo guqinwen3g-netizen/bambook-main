@@ -44,10 +44,12 @@ export function XiaozhuMoreHistory({loading, error, onLoad}: {loading?: boolean;
   </>;
 }
 
-export function XiaozhuNav({ conversations, activeId, onSelect, onNew, confirmCount, runningCount, ruleCount, draftCount, onOpenConfirm, onOpenTasks, onOpenRules, onOpenDrafts, unread = new Set(), renaming, setRenaming, onRename, onRemove, hasMore, onLoadMore, loadingMore, moreError, now = new Date() }: {
+export function XiaozhuNav({ conversations, activeId, onSelect, onNew, confirmCount, runningCount, ruleCount, draftCount, onOpenConfirm, onOpenTasks, onOpenRules, onOpenDrafts, unread = new Set(), pendingReceipts, pendingOnlyConversations = [], renaming, setRenaming, onRename, onRemove, hasMore, onLoadMore, loadingMore, moreError, now = new Date() }: {
   conversations: XiaozhuConversation[]; activeId: string; onSelect: (id: string) => void; onNew: () => void;
   confirmCount: number; runningCount: number; ruleCount: number; draftCount: number;
   onOpenConfirm: () => void; onOpenTasks: () => void; onOpenRules: () => void; onOpenDrafts: () => void;
+  pendingReceipts?: ReadonlySet<string>;
+  pendingOnlyConversations?: readonly {id:string;title:string}[];
   unread?: Set<string>; renaming?: string; setRenaming?: (id: string | undefined) => void; hasMore?: boolean; onLoadMore?: () => void; loadingMore?: boolean; moreError?: string; now?: Date;
 } & Partial<ConversationActions>) {
   const [query, setQuery] = React.useState('');
@@ -59,6 +61,8 @@ export function XiaozhuNav({ conversations, activeId, onSelect, onNew, confirmCo
   ];
   const q = query.trim().toLowerCase();
   const shown = q ? conversations.filter(c => (c.title + ' ' + c.tasks.map(t => t.instructions + ' ' + (t.result ?? '')).join(' ')).toLowerCase().includes(q)) : conversations;
+  const pendingOnly=pendingOnlyConversations.filter(item=>!q||item.title.toLowerCase().includes(q));
+  const receiptStatus=uiText('提交结果待核对');
   const groups: Array<[string, XiaozhuConversation[]]> = [];
   for (const c of shown) { const b = bucket(c.lastAt, now), last = groups.at(-1); if (last?.[0] === b) last[1].push(c); else groups.push([b, [c]]); }
   return <nav className="mist-xz-nav" aria-label={uiText('小竹')}>
@@ -66,11 +70,24 @@ export function XiaozhuNav({ conversations, activeId, onSelect, onNew, confirmCo
     <div className="mist-xz-navgroup">{entries.map(e => <button key={e.key} type="button" className="mist-xz-navitem" onClick={e.onClick}><Icon icon={e.icon} size="sm" /><span>{uiText(e.label)}</span>{e.count > 0 && <b data-tone={e.tone}>{e.count}</b>}</button>)}</div>
     {(conversations.length > 6 || q) && <label className="mist-xz-search"><Icon icon={Search} size="sm" /><input type="search" aria-label={uiText('搜索对话')} placeholder={uiText('搜索对话')} value={query} onChange={e => setQuery(e.target.value)} /></label>}
     <div className="mist-xz-history">
-      {q && !shown.length && <p className="mist-xz-quiet mist-xz-navempty">{uiText(hasMore?'已加载的对话中没有匹配项':'没有匹配的对话')}</p>}
+      {q && !shown.length && !pendingOnly.length && <p className="mist-xz-quiet mist-xz-navempty">{uiText(hasMore?'已加载的对话中没有匹配项':'没有匹配的对话')}</p>}
+      {!!pendingOnly.length&&<div className="mist-xz-navgroup">{pendingOnly.map(item=>
+        <div key={item.id} className="mist-xz-conv" data-active={item.id===activeId||undefined}>
+          <button type="button" className="mist-xz-navitem" aria-current={item.id===activeId||undefined}
+            title={receiptStatus} onClick={()=>onSelect(item.id)}>
+            <span className="mist-xz-navtitle">{item.title}</span>
+            <i className="mist-xz-navdot" role="img" data-kind="receipt" aria-label={receiptStatus}/>
+          </button>
+        </div>)}</div>}
       {groups.map(([label, list]) => <div key={label} className="mist-xz-navgroup"><span className="mist-xz-navlabel">{uiText(label)}</span>
         {list.map(c => renaming === c.id && onRename ? <TitleEditor key={c.id} initial={c.title} onDone={title => { setRenaming?.(undefined); if (title) onRename(c.id, title); }} />
           : <div key={c.id} className="mist-xz-conv" data-active={c.id === activeId || undefined} data-unread={unread.has(c.id) || undefined}>
-            <button type="button" className="mist-xz-navitem" aria-current={c.id === activeId || undefined} title={c.title} onClick={() => onSelect(c.id)}><span className="mist-xz-navtitle">{c.title}</span>{c.active ? <i className="mist-xz-navdot" aria-label={uiText('办理中')} /> : unread.has(c.id) && <i className="mist-xz-navdot" data-kind="unread" aria-label={uiText('有新回复')} />}</button>
+            <button type="button" className="mist-xz-navitem" aria-current={c.id === activeId || undefined} title={c.title} onClick={() => onSelect(c.id)}>
+              <span className="mist-xz-navtitle">{c.title}</span>
+              {c.active && <i className="mist-xz-navdot" role="img" aria-label={uiText('办理中')} />}
+              {unread.has(c.id) && <i className="mist-xz-navdot" role="img" data-kind="unread" aria-label={uiText('有新回复')} />}
+              {pendingReceipts?.has(c.id)&&<i className="mist-xz-navdot" role="img" data-kind="receipt" title={receiptStatus} aria-label={receiptStatus}/>}
+            </button>
             {onRename && onRemove && <ActionMenu className="mist-xz-conv-menu" icon={MoreHorizontal} label={uiText('对话操作')} items={[{ label: '重命名', icon: PenLine, onSelect: () => setRenaming?.(c.id) }, { label: '从列表移除', icon: Trash2, tone: 'bad', onSelect: () => onRemove(c.id) }]} />}
           </div>)}
       </div>)}
