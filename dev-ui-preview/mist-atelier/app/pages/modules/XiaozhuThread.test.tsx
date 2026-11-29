@@ -68,12 +68,13 @@ it('keeps an unreceived confirmation in its original task and offers a read-only
  expect(host.textContent).toContain('已停止');
 });
 
-it('shows a timed-out attempt and the resumed retry as distinct stages',async()=>{
- const issue={code:'model_timeout',retryAt:new Date(Date.now()+5000).toISOString()};
+it.each(['model_timeout','model_unavailable','model_response_invalid'] as const)('distinguishes waiting to retry from a new model attempt after %s',async code=>{
+ const issue={code,retryAt:new Date(Date.now()+5000).toISOString()};
  await paint([task({state:'queued',executionIssue:issue})]);
- expect(getByRole(host,'status').textContent).toBe('模型响应超时，等待重试');
+ expect(getByRole(host,'status').textContent).toBe(code==='model_timeout'?'模型响应超时，等待重试':'等待模型重试');
  await paint([task({state:'running',executionStage:'model',executionIssue:issue})]);
  expect(getByRole(host,'status').textContent).toBe('正在重试模型');
+ expect(host.querySelector('[role="timer"]')?.textContent??'').not.toContain('后重试');
  await paint([task({state:'running',executionStage:'model'})]);
  expect(getByRole(host,'status').textContent).toBe('正在等待模型');
 });

@@ -133,5 +133,5 @@ export function xiaozhuModelWaitLabel(task: TaskModelProgress): string | undefin
   }
   if (task.state !== 'running' || task.executionStage !== 'model') return;
   if (activeModelFallbackSince(task)) return '正在等待备用模型';
-  return task.executionIssue?.code === 'model_timeout' ? '正在重试模型' : '正在等待模型';
+  return task.executionIssue ? '正在重试模型' : '正在等待模型';
 }
