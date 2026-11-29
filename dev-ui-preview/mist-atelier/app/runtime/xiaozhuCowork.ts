@@ -184,7 +184,7 @@ function mergeTaskUpdate(previous: AgentTaskView, next: AgentTaskView): AgentTas
   return previous.conversationId && !next.conversationId ? { ...next, conversationId: previous.conversationId } : next;
 }
 
-export type TaskControlState = { busy: boolean; error?: string; canCheckStop?: boolean; canCheckResume?:boolean; resumeCheckedRequestId?:string; answerQuestionToCheck?: string; attachmentAnswerRecovered?:boolean; attachmentReceiptPending?:true; attachmentReceiptChecking?:true; attachmentReceiptRequestId?:string };
+export type TaskControlState = { busy: boolean; error?: string; canCheckStop?: boolean; canCheckResume?:boolean; resumeCheckedRequestId?:string; answerQuestionToCheck?: string; attachmentRejection?:{questionId:string;version:number}; attachmentAnswerRecovered?:boolean; attachmentReceiptPending?:true; attachmentReceiptChecking?:true; attachmentReceiptRequestId?:string };
 const CONTROL_FAILURE={answer:'回答未确认，可重试',cancel:'停止结果未确认，可重试',resume:'继续结果待核对'};
 
 export function useXiaozhuCowork(workspaceId: string | undefined, scope: string, enabled: boolean, visibleConversationId?: string, originTaskId?: string, savedControls?:Map<string,TaskControlRequest>, controlStorageScope?:string) {
@@ -1059,6 +1059,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
 
     let submitted:TaskControlRequest|undefined=checkOnly?intent:undefined;
     let error = '';
+    let attachmentRejection:TaskControlState['attachmentRejection'];
     let resumeCheckedRequestId:string|undefined;
     const accept = (item:AgentTaskView) => {
       if (!isCurrent()) return;
@@ -1133,13 +1134,13 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
         applyTaskUpdate(latest);
       }
     };
+    const existing=controlKeys.get(task.id);
     try {
       if (checkOnly) {
         error = failure;
         await checkTask(intent);
         return;
       }
-      const existing=controlKeys.get(task.id);
       const files=intent.action==='answer'?intent.files??[]:[];
       const hasAttachments=files.length>0;
       const fingerprint=intent.action==='answer'?await answerFingerprint(task.id,intent.questionId,intent.answer,files):undefined;
@@ -1166,8 +1167,18 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       accept(result.item);
     } catch (problem) {
       if (!isCurrent() || checkOnly) return;
-      error = (problem as {status?:number})?.status===0 ? failure
+      const response=problem as {status?:number;code?:string}|undefined;
+      error = response?.status===0 ? failure
         : problem instanceof Error ? problem.message : failure;
+      if (response?.status===400 && response.code==='INVALID_UPLOAD' && submitted?.action==='answer'
+        && submitted.hasAttachments && submitted.requestId!==existing?.requestId && controlKeys.get(task.id)===submitted) {
+        // The rejected upload created no receipt. Keep any earlier operation available for reconciliation.
+        if(existing)controlKeys.set(task.id,existing);
+        else controlKeys.delete(task.id);
+        if(controlStorageScope)saveTaskControls(controlStorageScope,controlKeys);
+        attachmentRejection={questionId:submitted.questionId,version:submitted.version};
+        return;
+      }
       controller = new AbortController();
       controlRequests.current.set(task.id,controller);
       try { if(submitted)await checkTask(submitted); }
@@ -1175,8 +1186,8 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
     } finally {
       if (isCurrent()) {
         controlRequests.current.delete(task.id);
-        setControls(old=>({...old,[task.id]:{busy:false,error,resumeCheckedRequestId}}));
-        if(submitted?.action==='answer'&&submitted.hasAttachments)recoverAttachmentAnswers();
+        setControls(old=>({...old,[task.id]:{busy:false,error,resumeCheckedRequestId,attachmentRejection}}));
+        if(!attachmentRejection&&submitted?.action==='answer'&&submitted.hasAttachments)recoverAttachmentAnswers();
       }
     }
   };
@@ -1207,7 +1218,10 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
   for(const task of tasks){
     const pending=controlKeys.get(task.id),previous=controls[task.id];
     const matching=pending&&pending.action!=='pause'&&pending.version===task.version&&!restrictedTask(task)&&task.canControl!==false;
-    if(previous?.error&&!matching)visibleControls[task.id]={...previous,error:''};
+    const rejection=previous?.attachmentRejection;
+    const sameOpenQuestion=rejection&&task.version===rejection.version&&!restrictedTask(task)&&task.canControl
+      &&task.questions?.some(question=>question.id===rejection.questionId&&!question.answeredAt);
+    if(previous?.error&&!matching&&!sameOpenQuestion)visibleControls[task.id]={...previous,error:''};
     if(previous?.attachmentReceiptPending&&(
       task.contentRestricted||pending?.action!=='answer'||!pending.hasAttachments||pending.requestId!==previous.attachmentReceiptRequestId
       ||!task.questions?.some(question=>question.id===pending.questionId&&question.answeredAt)

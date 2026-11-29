@@ -6656,6 +6656,8 @@
   "请选择图片、PDF、Excel 或其他受支持的文档": "Choose an image, PDF, Excel workbook, or another supported document",
   "最多 6 个附件，单个不超过 8 MiB，总计不超过 24 MiB": "Up to 6 attachments, 8 MiB each and 24 MiB total",
   "图片无法读取或尺寸过大": "The image cannot be read or exceeds the size limit",
+  "图片「{0}」无法读取或尺寸过大。": "Could not read image “{0}”, or it exceeds the size limit.",
+  "文件「{0}」的格式暂不支持。": "The format of “{0}” is not supported.",
   "此文件类型暂不支持": "This file type is not supported",
   "本次附件未添加，{0} 的格式暂不支持。": "Files were not added. The format of {0} is not supported.",
   "本次附件未添加，{0} 是空文件。": "Files were not added. {0} is empty.",
