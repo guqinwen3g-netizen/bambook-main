@@ -2509,9 +2509,9 @@ export class MistRepository {
       return file;
     };
     const file=await authorize(),names=await readVisibleWorkbookSheetNames(await this.readPlatformTaskOriginal(workspaceId,file));
+    await this.readPlatformTaskOriginal(workspaceId,file);
     const current=await authorize();
     if(!this.sameTaskAttachment(file,current))fail('FILE_NOT_FOUND','附件原文件无法核验',404);
-    await this.readPlatformTaskOriginal(workspaceId,current);
     return names;
   }
   private async readPlatformTaskOriginal(workspaceId:string,file:MistStoredFile){

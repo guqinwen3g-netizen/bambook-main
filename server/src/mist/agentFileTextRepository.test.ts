@@ -127,12 +127,29 @@ it('enforces each workbook bound and cursor independently on a direct platform r
  });
 });
 
-it('exposes worksheet names only for the workbook awaiting a sheet choice and blocks its text',async()=>{
- await withWorkbookTask('请只读取 alpha.xlsx 第 2 至第 4 行。请只读取 beta.xlsx 工作表「库存」第 3 行。',async({repository,actor,id,alpha,beta,unselected})=>{
+it('exposes worksheet names only while the workbook is awaiting a sheet choice',async()=>{
+ await withWorkbookTask('请只读取 alpha.xlsx 第 2 至第 4 行。请只读取 beta.xlsx 工作表「库存」第 3 行。',async({local,repository,actor,taskId,id,alpha,beta,unselected})=>{
   await expect(repository.fileText(actor,id,alpha)).rejects.toMatchObject({code:'FILE_TEXT_WORKBOOK_SCOPE',status:422});
   await expect(repository.platformTaskWorksheetNames(actor,id,alpha)).resolves.toEqual(['报价','库存']);
   await expect(repository.platformTaskWorksheetNames(actor,id,beta)).rejects.toMatchObject({status:404});
   await expect(repository.platformTaskWorksheetNames(actor,id,unselected)).rejects.toMatchObject({status:404});
   expect(await repository.fileText(actor,id,beta)).toMatchObject({worksheetScope:'库存',worksheetRowScope:[{from:3,to:3}]});
+
+  const read=MistPrivateFiles.prototype.read;
+  let alphaReads=0;
+  vi.spyOn(MistPrivateFiles.prototype,'read').mockImplementation(async function(this:MistPrivateFiles,workspaceId,file){
+   const bytes=await read.call(this,workspaceId,file);
+   if(file.id===alpha&&++alphaReads===2){
+    await local.database.$transaction(async tx=>{
+     const {row:record,value}=await taskRecord(tx,id,taskId);
+     await tx.mistCommandReceipt.updateMany({where:{id:record.id},data:{result:{...record.result,[TASK_FIELD]:{
+      ...value,attachmentReadScopes:[{fileId:alpha,excluded:true}],
+     }}}});
+    });
+   }
+   return bytes;
+  });
+  await expect(repository.platformTaskWorksheetNames(actor,id,alpha)).rejects.toMatchObject({code:'FILE_NOT_FOUND',status:404});
+  expect(alphaReads).toBe(2);
  });
 });
