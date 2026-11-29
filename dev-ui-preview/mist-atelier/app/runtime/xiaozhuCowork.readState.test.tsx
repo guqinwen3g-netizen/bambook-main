@@ -313,6 +313,26 @@ it.each([{version:1},{updatedAt:'2026-11-17T04:00:30Z'}])('keeps progress stale 
  expect(api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
 });
 
+it('does not confirm a direct status read if the task advanced while the response was in flight',async()=>{
+ const before={...task,conversationId:'c_direct_status',version:2};
+ const latest={...before,version:3,updatedAt:'2026-11-17T04:02:00Z',result:'最新报告'};
+ let finish:(value:unknown)=>void=()=>{};
+ api.mockImplementation(async(url:string)=>{
+  if(url.endsWith('/agent-tasks/task'))return new Promise(resolve=>{finish=resolve;});
+  if(url.endsWith('/agent-tasks'))return {items:[before],nextCursor:null};
+  return loaded(url);
+ });
+ host=document.createElement('div');document.body.append(host);root=createRoot(host);
+ await act(async()=>root!.render(<View conversationId={before.conversationId}/>));
+ const lookup=channel.refreshTask(before.id,new AbortController().signal,{requireCurrent:true});
+ const confirmation=expect(lookup).rejects.toThrow('任务暂时无法核对');
+ await act(async()=>channel.applyTaskUpdate(latest as typeof channel.tasks[number]));
+ await act(async()=>finish({item:before}));
+ await confirmation;
+ expect(channel.tasks[0]).toMatchObject(latest);
+ expect(api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
+});
+
 it('automatically reads a completed original task while model execution is unavailable',async()=>{
  const running={...task,state:'running',executionStage:'model',version:2,canControl:true};
  api.mockImplementation(async(url:string)=>{
