@@ -473,7 +473,8 @@ export function AssistantPage(){
       return;
     }
     const unsubmitted = cowork.available
-      ? [...inactiveDrafts.keys()].reverse().find(id=>!conversations.some(conversation=>conversation.id===id))
+      ? [...inactiveDrafts.keys()].reverse().find(id=>id!==cowork.submittingConversationId
+        &&!cowork.pendingConversationIds.has(id)&&!conversations.some(conversation=>conversation.id===id))
       : undefined;
     openConversation(unsubmitted??newConversationId());
     requestAnimationFrame(()=>field.current?.focus());
