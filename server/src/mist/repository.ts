@@ -74,7 +74,7 @@ import { accountOwnedObjects, buildMemberDirectory, MIST_MEMBER_DIRECTORY_COMMAN
 import { buildLoadedAuthTokenPayload, loadUserWithRoles } from '../auth/tokenHelpers';
 import { createLoginRateLimiter, type LoginRateLimiter } from '../auth/loginRateLimiter';
 import { primaryImageIds } from '../shared/mistPrimaryImage';
-import { MistPrivateFiles, MistFileIntegrityError, validateFileInput, type MistFileInput, type MistStoredFile } from './files';
+import { MistPrivateFiles, MistFileIntegrityError, multipartDisplayName, validateFileInput, type MistFileInput, type MistStoredFile } from './files';
 import type { ImagePreviewMode } from './imagePreview';
 import {developmentIncomingReadKeys,type DevelopmentIncomingCommand} from '../shared/mistDevelopmentIncoming';
 import { prepareMistBusinessNumbers } from './businessNumbers';
@@ -288,6 +288,21 @@ function assertTaskAttachmentLimits(sizes: number[]) {
     || sizes.reduce((total, size) => total + size, 0) > TASK_ATTACHMENT_TOTAL_BYTES) {
     fail('INVALID_UPLOAD', '最多 6 个附件，单个不超过 8 MiB，总计不超过 24 MiB', 400);
   }
+}
+
+async function validateTaskUploadFiles(files: readonly MistFileInput[]) {
+  const metadata = files.map(validateFileInput);
+  const labels = taskAttachmentLabels(metadata.map(({name}, index) =>
+    ({name: files[index].multipartFilename ? multipartDisplayName(name) : name})));
+  const unsupported = metadata.findIndex(file => !isTaskAttachment(file.name));
+  if (unsupported >= 0) fail('INVALID_UPLOAD', `文件「${labels[unsupported]}」的格式暂不支持。`, 400);
+  for (const [index, file] of files.entries()) {
+    if (!isTaskImage(metadata[index].name)) continue;
+    const image = await sharp(file.bytes, { limitInputPixels: 40_000_000 }).metadata().catch(() => null);
+    if (!image?.format || !['jpeg','png','webp','gif'].includes(image.format))
+      fail('INVALID_UPLOAD', `图片「${labels[index]}」无法读取或尺寸过大。`, 400);
+  }
+  return metadata;
 }
 
 export class MistRepository {
@@ -733,13 +748,9 @@ export class MistRepository {
     if (files.length + attachmentRefs.length > TASK_ATTACHMENT_COUNT) fail('INVALID_UPLOAD', '最多 6 个附件', 400);
     if(input.intentRefs!==undefined)await this.transact(async db=>{const{actor,row}=await this.own(db,prior,workspaceId,'ai:chat');validateTaskIntentRefs(input.intentRefs,actor,this.accessView(row,actor,scopeOf(row)).state);});
     assertTaskAttachmentLimits(files.map(file=>file.bytes.length));
-    const metadata=files.map(file=>validateFileInput(file));
-    if(metadata.some(file=>!isTaskAttachment(file.name)))fail('INVALID_UPLOAD','此文件类型暂不支持',400);
-    if(files.length)await this.authorizePersonalTaskUpload(prior,workspaceId);
-    for(let i=0;i<files.length;i++){
-      if(!isTaskImage(metadata[i].name))continue;
-      const image=await sharp(files[i].bytes,{limitInputPixels:40_000_000}).metadata().catch(()=>null);
-      if(!image?.format||!['jpeg','png','webp','gif'].includes(image.format))fail('INVALID_UPLOAD','图片无法读取或尺寸过大',400);
+    if (files.length) {
+      await this.authorizePersonalTaskUpload(prior,workspaceId);
+      await validateTaskUploadFiles(files);
     }
     const identity=await this.ensurePersonalAgent(prior,workspaceId,make);
     return this.createAgentTask(prior,workspaceId,{requestId:input.requestId,identityId:identity.id,name:input.name,instructions:input.instructions,executor:'platform',...(input.locale!==undefined?{locale:input.locale}:{}),...(input.conversationId!==undefined?{conversationId:input.conversationId}:{}),...(input.intentRefs!==undefined?{intentRefs:input.intentRefs}:{})},automationId,files,attachmentRefs,{requestedIds:historyIds});
@@ -1276,13 +1287,7 @@ export class MistRepository {
     if(files.length){
       await this.authorizeTaskAnswerUpload(prior,workspaceId,taskId);
       assertTaskAttachmentLimits(files.map(file=>file.bytes.length));
-      metadata=files.map(validateFileInput);
-      if(metadata.some(file=>!isTaskAttachment(file.name)))fail('INVALID_UPLOAD','此文件类型暂不支持',400);
-      for(const [index,input] of files.entries()){
-        if(!isTaskImage(metadata[index].name))continue;
-        const image=await sharp(input.bytes,{limitInputPixels:40_000_000}).metadata().catch(()=>null);
-        if(!image?.format||!['jpeg','png','webp','gif'].includes(image.format))fail('INVALID_UPLOAD','图片无法读取或尺寸过大',400);
-      }
+      metadata=await validateTaskUploadFiles(files);
     }
     const staged:MistStoredFile[]=[];
     let stored:Promise<MistStoredFile[]>|undefined,prepared=false;

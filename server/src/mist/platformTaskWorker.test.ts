@@ -34,6 +34,25 @@ async function fixture(complete:(input:LlmCompletionInput)=>Promise<string>,opti
 }
 const tool=(name:string,args:Record<string,unknown>)=>JSON.stringify({name,arguments:args});
 
+it('names a rejected original and preserves the whole new task for a corrected upload',async()=>{
+ const f=await fixture(vi.fn());
+ f.worker.start(3_600_000);
+ const endpoint=f.base+'/personal-agent/tasks';
+ const body={requestId:randomUUID(),name:'核对质检照片',instructions:'只读核对新附件。'};
+ const filename='质检照片.png';
+ const image=await sharp({create:{width:1,height:1,channels:3,background:'#b2cfcc'}}).png().toBuffer();
+ const upload=(bytes:Buffer)=>f.human.post(endpoint).field('task',JSON.stringify(body))
+  .attach('attachments',Buffer.from('packing note'),'装箱.txt').attach('attachments',bytes,filename);
+ const before=(await f.human.get(f.base+'/agent-tasks').expect(200)).body.items;
+ const denied=(await upload(Buffer.from('invalid photograph')).expect(400)).body;
+ expect(denied.error).toEqual({code:'INVALID_UPLOAD',message:'图片「质检照片.png」无法读取或尺寸过大。'});
+ await f.human.get(endpoint+'/receipt/'+body.requestId).expect(404);
+ expect((await f.human.get(f.base+'/agent-tasks').expect(200)).body.items).toEqual(before);
+ const {item}=(await upload(image).expect(201)).body;
+ expect(item.attachments.map((file:{name:string})=>file.name)).toEqual(['装箱.txt',filename]);
+ expect((await f.human.get(endpoint+'/receipt/'+body.requestId).expect(200)).body.item.id).toBe(item.id);
+});
+
 it('appends a supplied original with an exact, replayable answer receipt on the same task',async()=>{
  const finish=tool('bambook_task',{action:'finish',outcome:'succeeded',result:'已核对补交的原件。'});
  const complete=vi.fn(async(_input:LlmCompletionInput)=>finish)
@@ -53,6 +72,10 @@ it('appends a supplied original with an exact, replayable answer receipt on the 
  const receipt=endpoint+'/receipt/'+body.requestId;
  const upload=(text:string)=>f.human.post(endpoint).field('answer',JSON.stringify(body)).attach('attachments',Buffer.from(text),'confirmed.txt');
  const text='SUPPLEMENT-SUPPLIED-3310';
+ const rejected=await f.human.post(endpoint).field('answer',JSON.stringify(body))
+  .attach('attachments',Buffer.from('invalid photograph'),'补交照片.png').expect(400);
+ expect(rejected.body.error).toEqual({code:'INVALID_UPLOAD',message:'图片「补交照片.png」无法读取或尺寸过大。'});
+ expect(await f.current(task.id)).toEqual(waiting);
  await f.human.get(receipt).expect(404);
  const answered=(await upload(text).expect(200)).body.item;
  expect(answered.attachments).toHaveLength(2);
