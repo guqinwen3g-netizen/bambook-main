@@ -238,10 +238,11 @@ export function taskView(c: TaskRecord, actor: TokenPayload, now: number, author
     });
   }
   const name = !readable ? 'Agent任务' : isPersonalPlatformTask(c) ? personalTaskDisplayName(c.name, instructions) : c.name;
-  const restorableOriginal=readable&&!isAgentActor(actor)&&c.ownerId===actor.userId&&!c.platform?.originalRestored
+  const restorableOriginal=readable&&!isAgentActor(actor)&&c.ownerId===actor.userId
     ?restorableTaskOriginal(c,now):undefined;
   return {
-    ...(restorableOriginal&&{restorableOriginalId:restorableOriginal.id}),
+    ...(restorableOriginal&&(c.platform?.originalRestored
+      ?{restoredOriginalId:restorableOriginal.id}:{restorableOriginalId:restorableOriginal.id})),
     ...(!readable ? { contentRestricted: true as const } : {}),
     ...(waitingForModelQuota?{waitingForModelQuota:true}:{}),
     ...(readable&&executionStage==='model'&&!runnerStatus&&modelTurnAt===undefined?{preparingModel:true as const}:{}),

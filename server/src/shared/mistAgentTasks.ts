@@ -59,6 +59,8 @@ export type AgentTaskView = {
   canSupplementAttachments?: boolean;
   /** Authorized original that can be restored byte-for-byte while paused. */
   restorableOriginalId?: string;
+  /** Original confirmed restored in this paused task. */
+  restoredOriginalId?: string;
   /** Current server authorization withheld the original task contents. */
   contentRestricted?: true;
   /** Only the server can record that this terminal stop follows a real owner refusal. */
