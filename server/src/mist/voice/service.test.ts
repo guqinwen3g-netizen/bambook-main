@@ -235,6 +235,64 @@ it('accepts consecutive settled speech turns and ignores a repeated final for th
   expect(messages.some(message=>message.code==='VOICE_TURN_AMBIGUOUS')).toBe(false);
 });
 
+it('creates only explicit new tasks from matched final ASR items in continuous mode', async () => {
+  const created = { ...item({conversationId:'voice-testing'}), state:'queued' as const };
+  const b = { ...binding(), createContinuousTask: vi.fn(async (_text:string, _requestId:string, _sessionId:string, _title:string) => created) };
+  const ticket = await service.issue(b, 'http://127.0.0.1');
+  const { messages } = await connect(ticket);
+  const start = (id:string) => provider.send(JSON.stringify({ type:'conversation.item.input_audio_transcription.started', item_id:id }));
+  const final = (id:string|undefined, text:string) => provider.send(JSON.stringify({ type:'conversation.item.input_audio_transcription.completed', item_id:id, text }));
+  const first = '新建任务：核对第一张订单', second = '请新建任务 整理第二张订单';
+  start('asr-a'); final('asr-a',first);
+  start('asr-b'); final('asr-b',second);
+  final('asr-a',first);
+  start('asr-conversation'); final('asr-conversation','请暂停现有任务');
+  start('asr-empty'); final('asr-empty','新建任务：，');
+  start('asr-missing-separator'); final('asr-missing-separator','请新建任务核对交期');
+  start('asr-too-long'); final('asr-too-long','新建任务：'+ '核'.repeat(4000));
+  start('asr-en-plain'); final('asr-en-plain','new task needs an owner');
+  final(undefined,'新建任务：不能没有语音编号');
+  final('asr-unseen','新建任务：必须先通过语音起点');
+  call('vendor-create'); call('vendor-control','bambook_voice_control',{action:'cancel'});
+  const english = 'New task: verify shipping dates';
+  start('asr-en'); final('asr-en',english);
+  const englishAlias = 'Create a new task: review the next order';
+  start('asr-en-alias'); final('asr-en-alias',englishAlias);
+  await wait(() => messages.filter(message => message.creationRequestId).length === 4);
+  expect(received.find(message => message.type === 'session.create').session.tools).toEqual([]);
+  expect(b.createContinuousTask.mock.calls.map(([text])=>text)).toEqual([first,second,english,englishAlias]);
+  expect(b.createContinuousTask.mock.calls.map(([, , , title])=>title)).toEqual(['核对第一张订单','整理第二张订单','verify shipping dates','review the next order']);
+  const ids = b.createContinuousTask.mock.calls.map(([,requestId,sessionId])=>{
+    expect(sessionId).toBe(ticket.id);
+    expect(requestId).toMatch(/^voice-[a-f0-9]{56}$/);
+    return requestId;
+  });
+  expect(new Set(ids).size).toBe(4);
+  expect(messages.filter(message=>message.creationRequestId).map(message=>message.creationRequestId)).toEqual(ids);
+  expect(messages.some(message=>message.type==='notice'&&message.code==='VOICE_CONTINUOUS_TOO_LONG')).toBe(true);
+  expect(b.submit).not.toHaveBeenCalled(); expect(b.control).not.toHaveBeenCalled();
+});
+
+it('rechecks permission at continuous commit and reports a recoverable failure without replaying the ASR', async () => {
+  const b = { ...binding(), createContinuousTask: vi.fn(async () => item({conversationId:'voice-testing'})) };
+  const { socket,messages } = await connect(await service.issue(b, 'http://127.0.0.1'));
+  const start = (id:string) => provider.send(JSON.stringify({type:'conversation.item.input_audio_transcription.started',item_id:id}));
+  const final = (id:string) => provider.send(JSON.stringify({type:'conversation.item.input_audio_transcription.completed',item_id:id,text:'新建任务：核对订单'}));
+  b.createContinuousTask.mockRejectedValueOnce(new Error('private-details'));
+  start('failed'); final('failed');
+  await wait(()=>messages.some(message=>message.type==='notice'&&message.code==='VOICE_CONTINUOUS_SUBMIT_FAILED'));
+  expect(JSON.stringify(messages)).not.toContain('private-details');
+  expect(socket.readyState).toBe(WebSocket.OPEN);
+  final('failed');
+  start('revoked');
+  await wait(()=>vi.mocked(b.authorize).mock.calls.length===5);
+  vi.mocked(b.authorize).mockRejectedValueOnce(new Error('revoked'));
+  final('revoked');
+  await wait(()=>socket.readyState===WebSocket.CLOSED);
+  expect(messages.some(message=>message.code==='VOICE_ACCESS_CHANGED')).toBe(true);
+  expect(b.createContinuousTask).toHaveBeenCalledTimes(1);
+});
+
 it('does not replace a voice callback’s final words while authorization is pending', async () => {
   const b = binding(); b.taskId = 'task-1';
   const { messages } = await connect(await service.issue(b, 'http://127.0.0.1'));

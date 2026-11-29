@@ -14,11 +14,18 @@ const TICKET_TTL = 30_000, CALL_TTL = 15 * 60_000, MAX_BUFFER = 1_048_576;
 const AUDIO_OUTPUT_TIMEOUT_MS = 15_000;
 const ACCESS_CHANGED_CODE = 'VOICE_ACCESS_CHANGED';
 const ACCESS_CHANGED_MESSAGE = '语音授权已变化，请重新连接';
+const speechItemId = (value: unknown) => typeof value === 'string' && value.length > 0 && value.length <= 200 && !/[\s\u0000-\u001f]/u.test(value) ? value : undefined;
+const continuousTaskTitle = (text: string) => {
+  const prefix = /^(?:请)?新建任务[\s，：]+/u.exec(text) ?? /^(?:new task|create a new task):\s*/iu.exec(text);
+  const title = prefix ? text.slice(prefix[0].length).trim() : '';
+  return /[^\p{P}\s]/u.test(title) ? title : undefined;
+};
 export type VoiceBinding = {
   owner: string; workspaceId: string; locale: string; taskId?: string;
   authorize(): Promise<void>;
   task(id: string): Promise<AgentTaskView>;
   submit(text: string, requestId: string, current: AgentTaskView | undefined, sessionId: string): Promise<AgentTaskView>;
+  createContinuousTask?(text: string, requestId: string, sessionId: string, title: string): Promise<AgentTaskView>;
   control(action: 'pause' | 'resume' | 'cancel', current: AgentTaskView, requestId: string): Promise<AgentTaskView>;
 };
 type Ticket = { id: string; tokenHash: string; origin: string; at: number; binding: VoiceBinding };
@@ -31,7 +38,7 @@ export class MistVoiceService {
   private now: () => number;
   private config: () => VoiceConfig | null;
   constructor(private options: VoiceOptions = {}) { this.now = options.now ?? Date.now; this.config = options.config ?? voiceConfig; }
-  status() { return { configured: !!this.config(), provider: 'doubao', inputSampleRate: VOICE_INPUT_RATE, outputSampleRate: VOICE_OUTPUT_RATE, maxCallSeconds: CALL_TTL / 1000 }; }
+  status() { return { configured: !!this.config(), continuous: true, provider: 'doubao', inputSampleRate: VOICE_INPUT_RATE, outputSampleRate: VOICE_OUTPUT_RATE, maxCallSeconds: CALL_TTL / 1000 }; }
   stopCalls() { for (const close of this.calls.values()) close(); for (const ticket of this.tickets.values()) this.owners.delete(ticket.binding.owner); this.tickets.clear(); }
   async issue(binding: VoiceBinding, origin: string) {
     await binding.authorize();
@@ -83,6 +90,8 @@ export class MistVoiceService {
   }
   private start(browser: WebSocket, ticket: Ticket) {
     const binding = ticket.binding, config = this.config();
+    const createContinuousTask = binding.createContinuousTask;
+    const continuousTurns = new Map<string, { authorized: Promise<boolean>; completed: boolean }>();
     if (!config) { this.owners.delete(binding.owner); browser.close(1011, '语音暂不可用'); return; }
     let provider: WebSocket;
     try { provider = this.options.connect?.(config) ?? new WebSocket(VOICE_ENDPOINT, { headers: { 'X-Api-Key': config.apiKey, 'X-Api-Connect-Id': randomUUID() }, handshakeTimeout: 10_000, maxPayload: MAX_BUFFER, perMessageDeflate: false }); }
@@ -124,6 +133,7 @@ export class MistVoiceService {
       // Hanging up only closes speech. It never cancels a persistent work task.
     };
     const error = (code: string, message: string) => { send({ type: 'error', code, message }); close(); };
+    const notice = (code: string, message: string) => send({ type: 'notice', code, message });
     const accessChanged = () => error(ACCESS_CHANGED_CODE, ACCESS_CHANGED_MESSAGE);
     const stopIfRestricted = (task: AgentTaskView | undefined) => {
       if (!task?.contentRestricted) return false;
@@ -132,6 +142,21 @@ export class MistVoiceService {
       send({ type: 'speech_stopped' });
       accessChanged();
       return true;
+    };
+    const submitContinuous = async (itemId: string, text: string, title: string, authorized: Promise<boolean>) => {
+      if (!createContinuousTask || !await authorized) return;
+      try { await binding.authorize(); } catch { accessChanged(); return; }
+      // A recognized explicit submission is allowed to finish after the microphone closes.
+      const requestId = 'voice-' + digest(ticket.id + ':continuous-asr:' + itemId).slice(0, 56);
+      try {
+        const item = await createContinuousTask(text, requestId, ticket.id, title);
+        if (stopIfRestricted(item)) return;
+        send({ type: 'task', item, creationRequestId: requestId });
+      } catch (failure) {
+        if (failure instanceof MistApiError && [401, 403].includes(failure.status)) { accessChanged(); return; }
+        notice('VOICE_CONTINUOUS_SUBMIT_FAILED', failure instanceof MistApiError && failure.status < 500
+          ? failure.message : '语音交办暂未确认，请先核对任务');
+      }
     };
     const timeout = setTimeout(() => error('VOICE_TIME_LIMIT', '本次语音已结束，可重新连接'), CALL_TTL);
     const handshake = setTimeout(() => error('VOICE_CONNECT_TIMEOUT', '语音连接超时，请重试'), 15_000);
@@ -230,7 +255,7 @@ export class MistVoiceService {
       send({ type: 'task', item: result, ...(answeredQuestionId ? { answeredQuestionId } : {}), ...(creationRequestId ? { creationRequestId } : {}) });
       return { name: result.name, state: result.state, result: result.result, question: result.questions?.find(q => !q.answer)?.question, requiresPageConfirmation: result.waitingProposalIds.length > 0, outcome_spoken: false };
     };
-    provider.on('open', () => upstream(voiceSession(config, ticket.id, binding.locale)));
+    provider.on('open', () => upstream(voiceSession(config, ticket.id, binding.locale, !!createContinuousTask)));
     provider.on('message', data => {
       if (closed) return;
       let payload: Record<string, any>;
@@ -243,9 +268,35 @@ export class MistVoiceService {
       }
       if (payload.type === 'error') { error('VOICE_PROVIDER_FAILED', '语音服务暂不可用，请稍后重试'); return; }
       if (payload.type === 'session.closed') { close(); return; }
-      if (payload.type === 'conversation.item.input_audio_transcription.started') { finalSpeech = undefined; utterance++; interrupt(); send({ type: 'speech_started' }); return; }
+      if (payload.type === 'conversation.item.input_audio_transcription.started') {
+        if (createContinuousTask) {
+          const id = speechItemId(payload.item_id);
+          if (ready && id && !continuousTurns.has(id) && continuousTurns.size < VOICE_SESSION_TOOL_LIMIT) {
+            const authorized = binding.authorize().then(() => true, () => { accessChanged(); return false; });
+            continuousTurns.set(id, { authorized, completed: false });
+          }
+        } else { finalSpeech = undefined; utterance++; interrupt(); }
+        send({ type: 'speech_started' });
+        return;
+      }
       if (payload.type === 'conversation.item.input_audio_transcription.delta') { send({ type: 'transcript', final: false, text: voiceText(payload) }); return; }
       if (payload.type === 'conversation.item.input_audio_transcription.completed') {
+        if (createContinuousTask) {
+          const original = typeof payload.text === 'string' ? payload.text : payload.transcript;
+          const text = typeof original === 'string' ? original.slice(0, 4001) : '';
+          const id = speechItemId(payload.item_id);
+          const turn = id ? continuousTurns.get(id) : undefined;
+          send({ type: 'transcript', final: true, text: text.slice(0, 4000) });
+          if (turn?.completed) return;
+          if (turn) turn.completed = true;
+          const title = continuousTaskTitle(text.trim());
+          if (!title) return;
+          if (text.length > 4000) notice('VOICE_CONTINUOUS_TOO_LONG', '语音交办过长，请分开重说');
+          else if (!id || !turn) notice('VOICE_CONTINUOUS_TURN_UNAVAILABLE', continuousTurns.size >= VOICE_SESSION_TOOL_LIMIT
+            ? '本次连续交办已达到语音轮次上限' : '这次语音未能完整核对，请重说');
+          else void submitContinuous(id, text, title, turn.authorized);
+          return;
+        }
         const text = voiceText(payload);
         if (text.trim()) {
           const item = payload.item_id;
@@ -262,6 +313,8 @@ export class MistVoiceService {
         send({ type: 'transcript', final: true, text });
         return;
       }
+      // Continuous mode accepts final ASR only. The provider cannot submit, control or confirm work.
+      if (createContinuousTask) return;
       if (payload.type === 'response.done') {
         // Standalone announcements also emit this unlabelled usage event. It
         // cannot settle a user's turn while any announcement can own it.
@@ -368,6 +421,7 @@ export class MistVoiceService {
       else if (message.type === 'interrupt') interrupt();
       else if (message.type === 'mute' && typeof message.muted === 'boolean') upstream({ type: message.muted ? 'input_audio_mute.commit' : 'input_audio_unmute.commit', event_id: randomUUID() });
       else if (message.type === 'bind_task' && typeof message.taskId === 'string' && message.taskId.length <= 100 && !Object.keys(message).some(key => !['type', 'taskId'].includes(key))) {
+        if (createContinuousTask) return;
         targetTaskId = message.taskId;
         bindingChange = bindingChange.then(async () => {
           if (closed) return;

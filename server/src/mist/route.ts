@@ -140,17 +140,21 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   router.post('/workspaces/:id/voice/sessions', run(async (req, res) => {
     const prior = actor(req), workspaceId = req.params.id;
     if (isAgentActor(prior)) fail('FORBIDDEN', '语音只供本人使用', 403);
-    const body = exactBody(req.body, ['locale', 'taskId', 'conversationId', 'questionId']);
+    const body = exactBody(req.body, ['locale', 'taskId', 'conversationId', 'questionId', 'mode']);
+    const continuous = body.mode === 'continuous';
+    if (body.mode !== undefined && !continuous) fail('INVALID_INPUT', '语音模式无效', 400);
     if (body.taskId !== undefined && (typeof body.taskId !== 'string' || body.taskId.length > 100)) fail('INVALID_INPUT', '任务编号无效', 400);
     const { conversationId, questionId } = body;
     if (conversationId !== undefined && !validConversationId(conversationId)) fail('INVALID_INPUT', '对话编号无效', 400);
+    if (continuous && (!validConversationId(conversationId) || conversationId.startsWith('legacy_') || body.taskId !== undefined || questionId !== undefined))
+      fail('INVALID_INPUT', '连续交办需要当前对话，不能绑定任务或问题', 400);
     if (questionId !== undefined && (!body.taskId || typeof questionId !== 'string' || !questionId.length || questionId.length > 100)) fail('INVALID_INPUT', '请提供有效的任务和问题编号', 400);
     const origin = req.get('Origin') ?? '';
     if (!samePublicOrigin(req.get('Host') ?? '', origin) && !(/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin) && /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(req.get('Host') ?? ''))) fail('FORBIDDEN', '语音来源无效', 403);
     const voice = options.voice; if (!voice) fail('VOICE_NOT_CONFIGURED', '平台尚未配置实时语音', 503);
     if (!(await repository.platformTaskCapabilities(prior, workspaceId)).platformAvailable) fail('MIST_ASSISTANT_NOT_CONFIGURED', '平台模型暂不可用', 503);
     const authorize = async () => { await repository.authorizePersonalAgentVoice(prior, workspaceId); };
-    const taskId = body.taskId ?? (conversationId === undefined ? undefined : await repository.personalVoiceResumeTaskId(prior, workspaceId, conversationId));
+    const taskId = continuous ? undefined : body.taskId ?? (conversationId === undefined ? undefined : await repository.personalVoiceResumeTaskId(prior, workspaceId, conversationId));
     const pendingQuestion = (item: AgentTaskView | undefined, id?: string) =>
       item && (item.state === 'waiting_human' || item.state === 'paused')
         ? item.questions?.find(question => !question.answeredAt && (id === undefined || question.id === id))
@@ -170,9 +174,13 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
       }
       return item;
     };
+    const createVoiceTask = (text: string, requestId: string, sessionId: string, title = text) => repository.assignPersonalAgentTask(prior, workspaceId, {
+      requestId, name: title.slice(0, 60), instructions: text, locale: responseLocale(body.locale), ...(conversationId === undefined ? {} : { conversationId }),
+    }, delegation.makeServiceCredential, undefined, [], conversationId === undefined ? undefined : sessionId);
     res.setHeader('Cache-Control', 'private, no-store');
     res.status(201).json(await voice!.issue({
       owner: workspaceId + ':' + prior.userId, workspaceId, locale: responseLocale(body.locale), taskId, authorize, task,
+      ...(continuous ? { createContinuousTask: createVoiceTask } : {}),
       submit: async (text, requestId, current, sessionId) => {
         const expected = pinnedQuestion;
         // An answer for a stale question cannot become an unrelated new task.
@@ -186,8 +194,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
           if (pinnedQuestion === expected) pinnedQuestion = undefined;
           return updated;
         }
-        return repository.assignPersonalAgentTask(prior, workspaceId, { requestId, name: text.slice(0, 60), instructions: text, locale: responseLocale(body.locale), ...(conversationId === undefined ? {} : { conversationId }) },
-          delegation.makeServiceCredential, undefined, [], conversationId === undefined ? undefined : sessionId);
+        return createVoiceTask(text, requestId, sessionId);
       },
       control: async (action, current, requestId) => {
         if (action !== 'cancel') return repository.changeAgentTask(prior, workspaceId, current.id, action, { requestId, version: current.version });
