@@ -35,6 +35,8 @@ const TASK_TTL = 24 * 60 * 60_000;
 export const UNFINISHED_TASK_STATES: readonly AgentTaskView['state'][] = ['queued', 'running', 'waiting_time', 'waiting_condition', 'waiting_human', 'paused'];
 const uuid = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(v);
 const hash = (v: string) => createHash('sha256').update(v).digest('hex');
+const DAILY_MODEL_QUOTA_PAUSE_INPUT=['daily_limit'] as const;
+const DAILY_MODEL_QUOTA_PAUSE_HASH=hash(JSON.stringify(DAILY_MODEL_QUOTA_PAUSE_INPUT));
 const equal = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 const plain = (v: unknown, max: number, label: string, optional = false) => {
   if (typeof v !== 'string' || (!optional && !v.trim()) || v.length > max || /\u0000/.test(v)) fail('INVALID_INPUT', `${label}无效`, 400);
@@ -217,6 +219,8 @@ export function taskView(c: TaskRecord, actor: TokenPayload, now: number, author
     ? lastStep&&lastStep.result===undefined?'tool' as const:'model' as const
     : undefined;
   const waitingForModelQuota=readable&&state==='queued'&&c.state==='queued'&&c.platform?.waitingForModelQuota===true;
+  const pausedByDailyModelQuota=readable&&state==='paused'&&c.executor==='platform'
+    &&c.lastAction==='model_paused'&&c.lastInputHash===DAILY_MODEL_QUOTA_PAUSE_HASH;
   const leaseSince=c.lease?.startedAt??0;
   const modelTurnAt=c.lease?.modelTurnAt;
   // Heartbeats update the task but never restart the timer for the current phase.
@@ -265,13 +269,14 @@ export function taskView(c: TaskRecord, actor: TokenPayload, now: number, author
     ...(!readable ? { contentRestricted: true as const } : {}),
     ...(readable&&c.dueOrderScope?{dueOrderCount:c.dueOrderScope.orderIds.length}:{}),
     ...(waitingForModelQuota?{waitingForModelQuota:true}:{}),
+    ...(pausedByDailyModelQuota?{pausedByDailyModelQuota:true}:{}),
     ...(readable&&executionStage==='model'&&!runnerStatus&&modelTurnAt===undefined?{preparingModel:true as const}:{}),
     ...(readable&&executionStage==='model'&&!runnerStatus&&c.lease?.modelTurnAt!==undefined
       ?{...(c.lease.preparedImageCount?{preparedImageCount:c.lease.preparedImageCount}:{}),
         ...(c.lease.preparedPdfPageCount?{preparedPdfPageCount:c.lease.preparedPdfPageCount}:{})}:{}),
     ...(readable&&!isAgentActor(actor)&&isPersonalPlatformTask(c)&&['waiting_human','paused'].includes(state)
       &&questions.some(question=>!question.answeredAt&&!question.attachmentScopeCorrection)?{canSupplementAttachments:true}:{}),
-    ...(c.automationId?{automationId:c.automationId}:{}), ...(c.conversationId?{conversationId:c.conversationId}:{}),...(readable&&c.intentRefs?.length?{intentRefs:c.intentRefs.map(ref=>({...ref}))}:{}), ...(readable&&c.attachments?.length?{attachments:c.attachments.map(({id,name,mimeType,size})=>({id,name,mimeType,size}))}:{}), ...(visibleSteps?.length?{trail:platformTrail(visibleSteps,c.attachments)}:{}), id: c.id, identityId: c.identityId, identityName: c.identityName, name, ownerId: c.ownerId, ownerName: c.ownerName, instructions: readable ? instructions : '', mode:c.mode, state, version: c.controlVersion, snapshotVersion: c.version, createdAt: c.createdAt, updatedAt: c.updatedAt, expiresAt: new Date(c.expiresAt).toISOString(), stepsUsed: c.stepsUsed, stepLimit: STEP_LIMIT, runtimeUsedMs: usedRuntime(c, now), runtimeLimitMs: RUNTIME_LIMIT, lastHeartbeatAt: c.lastHeartbeatAt ? new Date(c.lastHeartbeatAt).toISOString() : c.lease ? new Date(c.lease.heartbeatAt).toISOString() : null, checkpoint: readable ? c.checkpoint : '', result: readable ? c.result : '', waitingProposalIds: readable ? c.waitingProposalIds : [], canControl: !ended, executor:c.executor??'external',...(executionStage?{executionStage}:{}),...(executionStageSince?{executionStageSince}:{}),...(modelFallbackSince?{modelFallbackSince}:{}),...(runnerStatus?{runnerStatus}:{}),...(readable&&c.stopReason?{stopReason:c.stopReason}:{}), ...(!waitingForModelQuota&&c.platform?.issue?{executionIssue:{code:c.platform.issue,...(c.platform.retryAt?{retryAt:new Date(c.platform.retryAt).toISOString()}:{} )}}:{}), questions,resumeAt:readable&&c.resumeAt?new Date(c.resumeAt).toISOString():null,waitingFor:readable&&c.condition?{type:c.condition.type,id:c.condition.id,label:c.condition.label,...(c.condition.link?{link:c.condition.link}:{})}:null,nextCheckAt:readable&&c.condition?new Date(c.condition.nextCheckAt).toISOString():null,...(readable&&c.wakeReason?{wakeReason:c.wakeReason}:{}),requiredRead:readable?c.requiredRead??null:null };
+    ...(c.automationId?{automationId:c.automationId}:{}), ...(c.conversationId?{conversationId:c.conversationId}:{}),...(readable&&c.intentRefs?.length?{intentRefs:c.intentRefs.map(ref=>({...ref}))}:{}), ...(readable&&c.attachments?.length?{attachments:c.attachments.map(({id,name,mimeType,size})=>({id,name,mimeType,size}))}:{}), ...(visibleSteps?.length?{trail:platformTrail(visibleSteps,c.attachments)}:{}), id: c.id, identityId: c.identityId, identityName: c.identityName, name, ownerId: c.ownerId, ownerName: c.ownerName, instructions: readable ? instructions : '', mode:c.mode, state, version: c.controlVersion, snapshotVersion: c.version, createdAt: c.createdAt, updatedAt: c.updatedAt, expiresAt: new Date(c.expiresAt).toISOString(), stepsUsed: c.stepsUsed, stepLimit: STEP_LIMIT, runtimeUsedMs: usedRuntime(c, now), runtimeLimitMs: RUNTIME_LIMIT, lastHeartbeatAt: c.lastHeartbeatAt ? new Date(c.lastHeartbeatAt).toISOString() : c.lease ? new Date(c.lease.heartbeatAt).toISOString() : null, checkpoint: readable ? c.checkpoint : '', result: readable ? c.result : '', waitingProposalIds: readable ? c.waitingProposalIds : [], canControl: !ended, executor:c.executor??'external',...(executionStage?{executionStage}:{}),...(executionStageSince?{executionStageSince}:{}),...(modelFallbackSince?{modelFallbackSince}:{}),...(runnerStatus?{runnerStatus}:{}),...(readable&&c.stopReason?{stopReason:c.stopReason}:{}), ...(!waitingForModelQuota&&!pausedByDailyModelQuota&&c.platform?.issue?{executionIssue:{code:c.platform.issue,...(c.platform.retryAt?{retryAt:new Date(c.platform.retryAt).toISOString()}:{} )}}:{}), questions,resumeAt:readable&&c.resumeAt?new Date(c.resumeAt).toISOString():null,waitingFor:readable&&c.condition?{type:c.condition.type,id:c.condition.id,label:c.condition.label,...(c.condition.link?{link:c.condition.link}:{})}:null,nextCheckAt:readable&&c.condition?new Date(c.condition.nextCheckAt).toISOString():null,...(readable&&c.wakeReason?{wakeReason:c.wakeReason}:{}),requiredRead:readable?c.requiredRead??null:null };
 }
 async function save(db: any, row: any, before: TaskRecord, next: TaskRecord) {
   const changed = await db.mistCommandReceipt.updateMany({ where: { id: row.id, workspaceId: before.workspaceId, inputHash: TASK_HASH, result: { path: [TASK_FIELD, 'version'], equals: before.version } }, data: { result: { revision: 0, [TASK_FIELD]: next } } });
@@ -510,7 +515,7 @@ export async function releasePlatformTask(db:any,actor:AgentActor,lease:AgentTas
   }
   if(issue==='daily_limit'){
     // 用量上限不是模型故障：立即暂停、不计失败次数；本人次日恢复后从原步骤继续。
-    const requestId=randomUUID(),n={...next(c,now,'model_paused',requestId,['daily_limit']),state:'paused' as const,controlVersion:c.controlVersion+1,runtimeUsedMs:usedRuntime(c,now),lease:undefined,checkpoint:'今日小竹用量已达上限，任务已暂停；额度恢复后可在任务到期前继续。',platform:{...c.platform,nextRunAt:now+1000,modelFallbackAt:undefined,issue:undefined,retryAt:undefined,waitingForModelQuota:undefined,checkpointBeforeIssue:c.platform.checkpointBeforeIssue??c.checkpoint}};
+    const requestId=randomUUID(),n={...next(c,now,'model_paused',requestId,DAILY_MODEL_QUOTA_PAUSE_INPUT),state:'paused' as const,controlVersion:c.controlVersion+1,runtimeUsedMs:usedRuntime(c,now),lease:undefined,checkpoint:'今日小竹用量已达上限，任务已暂停；额度恢复后可在任务到期前继续。',platform:{...c.platform,nextRunAt:now+1000,modelFallbackAt:undefined,issue:undefined,retryAt:undefined,waitingForModelQuota:undefined,checkpointBeforeIssue:c.platform.checkpointBeforeIssue??c.checkpoint}};
     await save(db,row,c,n);await event(db,n,actor,'model_paused',requestId,now);return;
   }
   const deferred = issue === 'model_cooldown';

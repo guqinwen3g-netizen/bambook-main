@@ -88,6 +88,7 @@ export type AgentTaskView = {
   executionIssue?:{code:AgentTaskIssueCode;retryAt?:string};
   /** The task is queued while available model quota is reserved by active work. */
   waitingForModelQuota?: true;
+  pausedByDailyModelQuota?: true;
   /** Absent in older servers; questions and answers use the task's existing content visibility. */
   questions?:AgentTaskQuestion[];
   resumeAt?:string|null;
