@@ -24,7 +24,7 @@ export function usePersonalAgentVoice(scope: string, workspaceId: string | undef
   const storedConversationId = conversationId?.startsWith('legacy_') ? undefined : conversationId;
   const [state, setState] = React.useState<VoiceState>('idle'), [error, setError] = React.useState('');
   const [muted, setMuted] = React.useState(false), [transcript, setTranscript] = React.useState(''), [reply, setReply] = React.useState('');
-  const [unconfirmedSpeech,setUnconfirmedSpeech]=React.useState<UnconfirmedSpeech>();
+  const [unconfirmed,setUnconfirmed]=React.useState<{ scope:string; choices:UnconfirmedSpeech[];selected:number }>();
   const resources = React.useRef<Resources>({}), generation = React.useRef(0), selection = React.useRef<VoiceTaskBinding | undefined>(undefined);
   const onTaskRef = React.useRef(onTask); onTaskRef.current = onTask;
   const liveScope = React.useRef(callScope); liveScope.current = callScope;
@@ -44,8 +44,8 @@ export function usePersonalAgentVoice(scope: string, workspaceId: string | undef
     void r.player?.close();
     if (r.receiptSessionId) recoverReceiptSession(r.receiptSessionId);
   }, [recoverReceiptSession]);
-  const end = React.useCallback(() => { dispose(); setState('idle'); setMuted(false); setUnconfirmedSpeech(undefined); }, [dispose]);
-  React.useEffect(() => { setState('idle'); setError(''); setTranscript(''); setReply(''); setUnconfirmedSpeech(undefined); selection.current = undefined; return dispose; }, [callScope, dispose]);
+  const end = React.useCallback(() => { dispose(); setState('idle'); setMuted(false); setUnconfirmed(undefined); }, [dispose]);
+  React.useEffect(() => { setState('idle'); setError(''); setTranscript(''); setReply(''); setUnconfirmed(undefined); selection.current = undefined; return dispose; }, [callScope, dispose]);
   const start = React.useCallback(async (taskId?: string, questionId?: string) => {
     if (!workspaceId || liveScope.current !== callScope) return;
     dispose();
@@ -53,19 +53,26 @@ export function usePersonalAgentVoice(scope: string, workspaceId: string | undef
     resources.current = r;
     const current = () => generation.current === epoch && liveScope.current === callScope;
     let lastFinalTranscript = '';
-    const fail = (message: string, code?: string, taskId?: unknown) => {
+    const fail = (message: string, code?: string, taskId?: unknown, turns?: unknown) => {
       if (!current()) return;
       if (code === 'VOICE_ACCESS_CHANGED') { selection.current = undefined; setReply(''); }
-      if (code === 'VOICE_TURN_AMBIGUOUS' && lastFinalTranscript) {
-        const target = typeof taskId === 'string' && taskId
-          ? { taskId, questionId: ticketBinding?.taskId === taskId && selection.current?.questionId === ticketBinding.questionId
-            ? ticketBinding.questionId : undefined }
-          : taskId === null && !ticketBinding ? null : undefined;
-        setUnconfirmedSpeech({ scope: callScope, text: lastFinalTranscript, target });
+      if (code === 'VOICE_TURN_AMBIGUOUS') {
+        const recoverable:unknown[] = Array.isArray(turns) ? turns.slice(-2) : [{text:lastFinalTranscript,taskId}];
+        const choices = recoverable.flatMap(candidate=>{
+          if (!candidate || typeof candidate!=='object') return [];
+          const {text,taskId:original}=candidate as {text?:unknown;taskId?:unknown};
+          if (typeof text!=='string' || !text.trim() || text.length>4000) return [];
+          const target = typeof original === 'string' && original
+            ? { taskId:original, questionId:ticketBinding?.taskId === original && selection.current?.questionId === ticketBinding.questionId
+              ? ticketBinding.questionId : undefined }
+            : original === null && !ticketBinding ? null : undefined;
+          return [{scope:callScope,text,target}];
+        });
+        if (choices.length) setUnconfirmed({ scope:callScope,choices,selected:choices.length-1 });
       }
       dispose(); setState('error'); setError(message); setMuted(false);
     };
-    setState('connecting'); setError(''); setMuted(false); setTranscript(''); setReply(''); setUnconfirmedSpeech(undefined);
+    setState('connecting'); setError(''); setMuted(false); setTranscript(''); setReply(''); setUnconfirmed(undefined);
     if (taskId) selection.current = { taskId, questionId };
     let ticketBinding: VoiceTaskBinding | undefined;
     try {
@@ -165,7 +172,7 @@ export function usePersonalAgentVoice(scope: string, workspaceId: string | undef
             onTaskRef.current(message.item, message.creationRequestId);
           } else onTaskRef.current(message.item);
         }
-        else if (message.type === 'error') fail(message.message || '语音未完成，请重试', message.code, message.taskId);
+        else if (message.type === 'error') fail(message.message || '语音未完成，请重试', message.code, message.taskId, message.turns);
       };
       socket.onerror = () => fail('语音连接失败，请重试');
       socket.onclose = () => fail(VOICE_DISCONNECTED);
@@ -196,11 +203,17 @@ export function usePersonalAgentVoice(scope: string, workspaceId: string | undef
   };
   const clearUnconfirmedSpeech = () => {
     if(liveScope.current!==callScope)return;
-    setUnconfirmedSpeech(undefined);
+    setUnconfirmed(current=>{
+      if (current?.scope!==callScope || current.choices.length===1) return undefined;
+      return { ...current, choices:current.choices.filter((_,index)=>index!==current.selected),selected:0 };
+    });
     setError('');
     setState('idle');
   };
+  const scopedSpeech=unconfirmed?.scope===callScope?unconfirmed:undefined;
+  const selectUnconfirmedSpeech=(index:number)=>setUnconfirmed(current=>
+    current?.scope===callScope&&current.choices[index]?{...current,selected:index}:current);
   return { state, error, muted, transcript, reply, start, end, toggleMute, interrupt, followTask,
-    unconfirmedSpeech:unconfirmedSpeech?.scope===callScope?unconfirmedSpeech:undefined,
-    clearUnconfirmedSpeech };
+    unconfirmedSpeech:scopedSpeech?.choices[scopedSpeech.selected],
+    unconfirmedChoices:scopedSpeech?.choices,selectUnconfirmedSpeech,clearUnconfirmedSpeech };
 }

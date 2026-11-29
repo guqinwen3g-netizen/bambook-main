@@ -53,7 +53,13 @@ export function XiaozhuComposer({ value, onChange, onSend, ready, busy, submissi
     }}>
     {voice.state === 'error' && voice.error && <p className="mist-xz-note" role="alert">{uiText(voice.error)}</p>}
     {voice.unconfirmedSpeech && <div className="mist-col">
-      <p className="mist-xz-note" aria-label={uiText('最后一句语音')}>{voice.unconfirmedSpeech.text}</p>
+      {voice.unconfirmedChoices?.length===2 && <div className="mist-row" role="group" aria-label={uiText('选择语音转写')}>
+        {voice.unconfirmedChoices.map((choice,index)=><Button key={index} size="sm" variant="quiet"
+          aria-pressed={voice.unconfirmedSpeech===choice} onClick={()=>voice.selectUnconfirmedSpeech(index)}>
+          {uiText(index===0?'上一句':'最后一句')}
+        </Button>)}
+      </div>}
+      <p className="mist-xz-note" aria-label={uiText('语音转写')}>{voice.unconfirmedSpeech.text}</p>
       <div className="mist-row">
         {voiceDraftAction && <Button size="sm" variant="quiet" disabled={voiceDraftAction.checking}
           loading={voiceDraftAction.checking} onClick={voiceDraftAction.run}>{uiText(voiceDraftAction.label)}</Button>}

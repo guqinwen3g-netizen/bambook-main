@@ -181,10 +181,42 @@ it.each([false,true])('rejects an unattributed callback after two unfinished spe
   provider.send(JSON.stringify({ type: 'response.canceled' }));
   call('old-unattributed', 'bambook_voice_control', { action: 'pause' });
   await wait(() => result('old-unattributed') || messages.some(message => message.code === 'VOICE_TURN_AMBIGUOUS'));
-  expect(messages.find(message => message.code === 'VOICE_TURN_AMBIGUOUS')).toMatchObject({taskId:'task-1'});
+  expect(messages.find(message => message.code === 'VOICE_TURN_AMBIGUOUS')).toMatchObject({taskId:'task-1',turns:[
+    {text:'暂停第一项任务',taskId:'task-1'},{text:'整理第二张订单',taskId:'task-1'},
+  ]});
   await wait(() => socket.readyState === WebSocket.CLOSED);
   expect(b.control).not.toHaveBeenCalled();
   expect(b.submit).not.toHaveBeenCalled();
+});
+
+it('offers the unfinished sentence but omits the sentence already committed in this call', async () => {
+  const b=binding();
+  const {messages}=await connect(await service.issue(b,'http://127.0.0.1'));
+  transcript('核对第一张订单');
+  call('accepted-first'); await wait(()=>result('accepted-first'));
+  transcript('整理第二张订单');
+  call('late-unknown');
+  await wait(()=>messages.some(message=>message.code==='VOICE_TURN_AMBIGUOUS'));
+  expect(messages.find(message=>message.code==='VOICE_TURN_AMBIGUOUS')?.turns).toEqual([
+    {text:'整理第二张订单',taskId:'task-1'},
+  ]);
+  expect(b.submit).toHaveBeenCalledTimes(1);
+});
+
+it('omits a sentence whose task callback was already received and still authorizing', async () => {
+  const b=binding();
+  const {messages}=await connect(await service.issue(b,'http://127.0.0.1'));
+  const entered=Promise.withResolvers<void>(),authorization=Promise.withResolvers<void>();
+  vi.mocked(b.authorize).mockImplementationOnce(()=>{entered.resolve();return authorization.promise;});
+  try {
+    transcript('第一笔仍在核权'); call('auth-pending');
+    await entered.promise;
+    transcript('处理下一张订单'); call('ambiguous-next');
+    await wait(()=>messages.some(message=>message.code==='VOICE_TURN_AMBIGUOUS'));
+    expect(messages.find(message=>message.code==='VOICE_TURN_AMBIGUOUS')?.turns).toEqual([
+      {text:'处理下一张订单',taskId:null},
+    ]);
+  } finally {authorization.resolve();}
 });
 
 it('accepts consecutive settled speech turns and ignores a repeated final for the same item', async () => {

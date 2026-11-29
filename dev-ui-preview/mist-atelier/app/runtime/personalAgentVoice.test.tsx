@@ -85,6 +85,25 @@ it('keeps an explicit question on the voice recovery target provided by the curr
     target:{taskId:'task-with-question',questionId:'question-1'}});
 });
 
+it('keeps the other server-identified turn after using one transcript', async () => {
+  await click('start');
+  const socket=Socket.instances[0];
+  act(()=>{
+    socket.event({type:'ready'});
+    socket.event({type:'error',code:'VOICE_TURN_AMBIGUOUS',turns:[
+      {text:'上一个待核对原话',taskId:'origin-task'},
+      {text:'最后一句原话',taskId:null},
+    ]});
+  });
+  expect(latestVoice.unconfirmedSpeech).toMatchObject({text:'最后一句原话',target:null});
+  act(()=>latestVoice.selectUnconfirmedSpeech(0));
+  expect(latestVoice.unconfirmedSpeech).toMatchObject({text:'上一个待核对原话',target:{taskId:'origin-task'}});
+  act(()=>latestVoice.clearUnconfirmedSpeech());
+  expect(latestVoice.unconfirmedChoices).toHaveLength(1);
+  expect(latestVoice.unconfirmedSpeech).toMatchObject({text:'最后一句原话',target:null});
+  expect(seam.onTask).not.toHaveBeenCalled();
+});
+
 it('discards late permission grants after an account/company change without creating a session', async () => {
   let grant!: (value: unknown) => void; seam.media.mockImplementation(() => new Promise(resolve => { grant = resolve; }));
   await click('start'); expect(seam.media).toHaveBeenCalledOnce();
