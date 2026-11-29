@@ -34,6 +34,22 @@ async function fixture(complete:(input:LlmCompletionInput)=>Promise<string>,opti
 }
 const tool=(name:string,args:Record<string,unknown>)=>JSON.stringify({name,arguments:args});
 
+it('timestamps the task history response on the server before reading the workspace',async()=>{
+ const f=await fixture(async()=> '');
+ const list=f.repository.listAgentTasks.bind(f.repository);
+ const began=Date.now();
+ let listingBegan=0;
+ vi.spyOn(f.repository,'listAgentTasks').mockImplementation(async (...args)=>{
+  listingBegan=Date.now();
+  return list(...args);
+ });
+ const result=await f.human.get(f.base+'/agent-tasks').expect(200);
+ expect(result.body.items).toEqual([]);
+ expect(result.body.observedAt).toBeGreaterThanOrEqual(began);
+ expect(result.body.observedAt).toBeLessThanOrEqual(listingBegan);
+ expect(result.headers['cache-control']).toBe('private, no-store');
+});
+
 it('names a rejected original and preserves the whole new task for a corrected upload',async()=>{
  const f=await fixture(vi.fn());
  f.worker.start(3_600_000);

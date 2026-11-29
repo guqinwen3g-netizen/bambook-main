@@ -47,11 +47,13 @@ function mergeReports(current: ReportReads | null, incoming: ReportReads | null)
 }
 
 export function useXiaozhuUnreadReports(scope: string, actorId: string | undefined, workspaceId: string | undefined,
-  ready: boolean, conversationId: string | undefined, conversations: readonly XiaozhuConversation[]) {
+  ready: boolean, conversationId: string | undefined, conversations: readonly XiaozhuConversation[], observedAt?: number) {
   const key = actorId && workspaceId ? 'mist.xiaozhu.seen-reports:' + JSON.stringify([actorId, workspaceId]) : '';
   const [loaded, setLoaded] = React.useState<LoadedReads | null>(null);
   const current = loaded?.scope === scope && loaded.key === key ? loaded : null;
   const reports = current?.reports;
+  // Preserve reports that finish in the same millisecond as the start of the history read.
+  const observedBaseline = observedAt === undefined ? undefined : observedAt - 1;
   const completed = React.useMemo(() => {
     const byConversation = new Map<string, CompletedReport[]>();
     for (const {id, tasks} of conversations) {
@@ -87,9 +89,14 @@ export function useXiaozhuUnreadReports(scope: string, actorId: string | undefin
     if (!reports) {
       // A second tab may have initialized after this tab began loading its history.
       const saved = readReports(key);
-      const baseline = Date.now();
+      const baseline = observedBaseline ?? Date.now();
       const seen = compactSeen(new Map([...completed.values()].flat().map(report => [report.id, baseline])));
       setLoaded({...current, reports:saved ?? {baseline, seen}});
+      return;
+    }
+    // Repair a baseline stored from an ahead-of-server device clock without losing any report IDs.
+    if (observedBaseline !== undefined && reports.baseline > observedBaseline) {
+      setLoaded({...current, reports:{...reports, baseline:observedBaseline}});
       return;
     }
     const opened = conversationId ? completed.get(conversationId) : undefined;
@@ -98,7 +105,7 @@ export function useXiaozhuUnreadReports(scope: string, actorId: string | undefin
     const readAt = Date.now();
     const read = mergeReports(reports, {baseline:reports.baseline, seen:new Map(unread.map(report => [report.id, readAt]))});
     setLoaded({...current, reports:read});
-  }, [ready, current, reports, completed, conversationId, key]);
+  }, [ready, current, reports, completed, conversationId, key, observedBaseline]);
 
   React.useEffect(() => {
     if (!reports || !key) return;

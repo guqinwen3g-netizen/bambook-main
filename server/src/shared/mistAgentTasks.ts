@@ -90,7 +90,7 @@ export function activeAgentTaskStep(task: Pick<AgentTaskView, 'state' | 'executi
   if(last && last.completed===false && !last.failed) return agentTaskActivityText(last.label);
 }
 
-export type AgentTaskPage = { items: AgentTaskView[]; nextCursor: string | null };
+export type AgentTaskPage = { items: AgentTaskView[]; nextCursor: string | null; observedAt?: number };
 export const TASK_ACCESS_BATCH_LIMIT = 30;
 export type PersonalTaskAccess = { restrictedIds: string[] };
 /** Personal sidebar metadata for work in progress. */

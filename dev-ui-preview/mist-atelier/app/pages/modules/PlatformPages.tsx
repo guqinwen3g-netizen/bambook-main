@@ -692,7 +692,7 @@ export function AssistantPage(){
   };
   const hasThread=useTaskThread?visibleTasks.length>0:visibleMessages.length>0||busy;
   const unread=useXiaozhuUnreadReports(scope,w.session.user?.id,w.workspace?.id,
-    canChat&&!readOnlyRoute&&!cowork.loading&&!cowork.error,conversationId,conversations);
+    canChat&&!readOnlyRoute&&!cowork.loading&&!cowork.error,conversationId,conversations,cowork.historyObservedAt);
   const [renaming,setRenaming]=React.useState<string|undefined>(undefined),[removing,setRemoving]=React.useState<string|undefined>(undefined);
   const rename=(id:string,title:string)=>{void meta.save(id,{title}).catch(e=>toast(e instanceof Error?e.message:'未能改名','bad'));};
   const remove=async(id:string)=>{setRemoving(undefined);try{await meta.save(id,{hidden:true});if(id===conversationId)newConversation();toast(uiText('已从列表移除'));}catch(e){toast(e instanceof Error?e.message:'未能移除','bad');}};

@@ -1666,7 +1666,7 @@ it('marks a finished report unread while another task runs, and ignores pause an
   mock.api.mockImplementation(async(url:string)=>{
     if(url.includes('/agent-identities'))return {items:[{id:'personal',kind:'personal',state:'active'}]};
     if(url.endsWith('/agent-task-capabilities'))return {platformAvailable:true};
-    if(url.endsWith('/agent-tasks'))return {items:initial,nextCursor:'page-2'};
+    if(url.endsWith('/agent-tasks'))return {items:initial,nextCursor:'page-2',observedAt:now};
     if(url.endsWith('/agent-tasks?cursor=page-2'))return {items:[],nextCursor:'page-3'};
     if(url.endsWith('/agent-tasks?cursor=page-3'))return {items:[],nextCursor:'older'};
     if(url.endsWith('/agent-tasks?cursor=older'))return {items:[old],nextCursor:null};
@@ -1674,6 +1674,7 @@ it('marks a finished report unread while another task runs, and ignores pause an
     return task?{item:task}:{items:[],nextCursor:null};
   });
   vi.useFakeTimers();
+  vi.setSystemTime(now+86_400_000);
   try{
     await mount();
     await click('加载更早的对话');
