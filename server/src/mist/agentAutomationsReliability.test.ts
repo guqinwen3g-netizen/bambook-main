@@ -234,7 +234,7 @@ it('records exactly one run when two schedulers evaluate the same rule version',
   expect(current.runs).toEqual([expect.objectContaining({ taskId: competing?.taskId })]);
 });
 
-it('commits a receipt burst in two tasks across a scheduler restart', async () => {
+it('keeps a receipt burst behind its paused predecessor across a scheduler restart', async () => {
   auth.users.get('clerk')!.permissions.push('invoices:read', 'vouchers:read');
   const receipts = Array.from({ length: 22 }, (_, index) => ({
     id: 'sim-receipt-' + index,
@@ -267,7 +267,22 @@ it('commits a receipt burst in two tasks across a scheduler restart', async () =
   const restarted = scheduler();
   await restarted.tick();
   expect(storedTasks()).toHaveLength(1);
-  taskRow(competing!.taskId!)!.result[TASK_FIELD].state = 'succeeded';
+  const first = storedTasks()[0];
+  const paused = await repo.changeAgentTask(clerk(), workspaceId, first.id, 'pause', {
+    version: first.controlVersion, requestId: randomUUID(),
+  });
+  expect(paused.state).toBe('paused');
+  await restarted.tick();
+  await restarted.tick();
+  expect(storedTasks()).toHaveLength(1);
+  expect((await automationRecord(db, workspaceId, saved.id)).value.seen).not.toContain(receipts[21].id);
+  const resumed = await repo.changeAgentTask(clerk(), workspaceId, first.id, 'resume', {
+    version: paused.version, requestId: randomUUID(),
+  });
+  expect(resumed.state).toBe('queued');
+  await restarted.tick();
+  expect(storedTasks()).toHaveLength(1);
+  taskRow(first.id)!.result[TASK_FIELD].state = 'succeeded';
   await restarted.tick();
   expect(storedTasks()).toHaveLength(2);
   expect(storedTasks()[1].sources.map((source: {id: string}) => source.id)).toEqual([receipts[21].id]);
@@ -396,13 +411,27 @@ async function firstRun() {
   return { id: saved.id, actor, taskId: first.taskId! };
 }
 
-it('does not start another run while the last one waits for the owner, but an expired run never blocks the rule', async () => {
+it.each(['waiting_human', 'paused'] as const)('blocks behind %s until the predecessor expires', async state => {
   const { id, actor, taskId } = await firstRun(), next = now + DAY;
   const row = taskRow(taskId); expect(row).toBeTruthy();
-  row.result[TASK_FIELD].state = 'waiting_human';
+  row.result[TASK_FIELD].state = state;
   expect((await repo.runAutomation(actor, workspaceId, id, () => 'bma1_test', next)).fired).toBe(false);
-  const again = taskRow(taskId); again.result[TASK_FIELD].state = 'running'; again.result[TASK_FIELD].expiresAt = next - 1;
+  const again = taskRow(taskId); again.result[TASK_FIELD].expiresAt = next - 1;
   expect((await repo.runAutomation(actor, workspaceId, id, () => 'bma1_test', next)).fired).toBe(true);
+});
+
+it('checks the predecessor again when the stored task snapshot changes after the scheduler probe', async () => {
+  const { id, actor, taskId } = await firstRun(), next = now + DAY;
+  taskRow(taskId)!.result[TASK_FIELD].expiresAt = next - 1;
+  const intervened = afterScheduleRead(async () => {
+    const task = taskRow(taskId)!.result[TASK_FIELD];
+    task.expiresAt = next + 1;
+    task.state = 'paused';
+  });
+  expect(await repo.runAutomation(actor, workspaceId, id, () => 'bma1_test', next)).toEqual({ fired: false });
+  expect(intervened).toHaveBeenCalled();
+  expect(storedTasks()).toHaveLength(1);
+  expect((await repo.listAutomations(clerk(), workspaceId)).items[0].runs).toHaveLength(1);
 });
 
 it('keeps retrying through a short outage, then stops with a reason once failures persist', async () => {
