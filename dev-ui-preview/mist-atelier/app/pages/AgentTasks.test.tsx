@@ -60,6 +60,33 @@ it('refreshes the opened platform task as it switches models without reloading c
  }finally{vi.useRealTimers();vi.restoreAllMocks();}
 });
 
+it('shows the current tool and scheduled retry in task details only while progress is current',async()=>{
+ vi.useFakeTimers();
+ vi.spyOn(document,'hidden','get').mockReturnValue(false);
+ const executionStageSince=new Date(Date.now()-3_000).toISOString();
+ let current={...row(),executor:'platform',state:'running',executionStage:'tool' as string|undefined,executionStageSince,
+  trail:[{at:executionStageSince,kind:'read',label:'读取附件 交期.pdf',completed:false}],
+  executionIssue:undefined as {code:string;retryAt:string}|undefined};
+ seam.api.mockImplementation((url:string)=>Promise.resolve(url.endsWith('/task')?{item:current}
+  :url.includes('agent-identities')?{items:[identity()]}:url.endsWith('/history')?{items:[],nextCursor:null}:{items:[current],nextCursor:null}));
+ try{
+  act(paint);await flush();
+  await click(getByText(host,'核对邮件'));
+  const dialog=getByRole(document.body,'dialog',{name:'核对邮件'});
+  expect(getByRole(dialog,'status').textContent).toBe('读取附件 交期.pdf');
+  expect(getByRole(dialog,'timer').textContent).toBe('· 3 秒');
+  current={...current,version:4,state:'queued',executionStage:undefined,
+   executionIssue:{code:'model_timeout',retryAt:new Date(Date.now()+10_000).toISOString()}};
+  await act(async()=>vi.advanceTimersByTimeAsync(2500));
+  expect(queryByRole(dialog,'status')).toBeNull();
+  expect(getByText(dialog,'模型响应超时，等待重试')).toBeTruthy();
+  expect(getByRole(dialog,'timer').textContent).toBe('· 最早 8 秒后重试');
+  vi.spyOn(navigator,'onLine','get').mockReturnValue(false);
+  await act(async()=>window.dispatchEvent(new Event('offline')));
+  expect(queryByRole(dialog,'timer')).toBeNull();
+ }finally{vi.useRealTimers();vi.restoreAllMocks();}
+});
+
 it('refreshes the visible task list without requerying stable connection settings on every poll',async()=>{
  vi.useFakeTimers();
  const hidden=vi.spyOn(document,'hidden','get').mockReturnValue(false);
