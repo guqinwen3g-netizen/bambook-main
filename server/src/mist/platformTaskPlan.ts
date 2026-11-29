@@ -405,6 +405,16 @@ function narrowWorksheet(original:ReturnType<typeof requestedWorkbookWorksheet>,
 export type TaskAttachmentReadScope = {fileId:string} & (
   {excluded:true} | {pages?:PdfPageScope;visual?:PdfPageScope|null} | {sheet:string;rows?:readonly PdfPageRange[]}
 );
+type ResolvedTaskAttachmentScope=Pick<PdfSelection,'pdfRanges'|'pdfVisualRanges'|'pdfChoice'|'pdfScopeConflict'>&{
+  worksheet?:ReturnType<typeof requestedWorkbookWorksheet>;
+  multiWorkbook?:MultiWorkbookReadScope;
+  allowedFiles?:ReadonlySet<string>;
+  excludedFileIds?:ReadonlySet<string>;
+  pdfVisualChoice?:string;
+  pdfVisualCandidates?:PdfVisualCandidate[];
+  scopeCorrection?:AttachmentScopePrompt;
+  retryScopeConflict?:Exclude<TaskAttachmentReadScope,{excluded:true}>;
+};
 
 function multipleWorkbookBindings(scope:MultiWorkbookReadScope,questions:readonly AgentTaskQuestion[]) {
   const files=new Set(scope.byFile.keys());
@@ -419,7 +429,7 @@ function multipleWorkbookBindings(scope:MultiWorkbookReadScope,questions:readonl
 }
 
 export function requestedTaskAttachmentScope(attachments:AgentTaskView['attachments']=[],instructions='',questions:readonly AgentTaskQuestion[]=[],
-  inherited:readonly TaskAttachmentReadScope[]=[],workbookChoices?:ReadonlyMap<string,string>){
+  inherited:readonly TaskAttachmentReadScope[]=[],workbookChoices?:ReadonlyMap<string,string>):ResolvedTaskAttachmentScope{
   const original=pdfSelection(attachments,instructions,questions);
   const {pdfRanges,pdfVisualRanges,confirmedPdfChoices}=original;
   let {pdfChoice,pdfScopeConflict}=original;

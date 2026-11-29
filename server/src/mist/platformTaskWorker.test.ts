@@ -268,6 +268,31 @@ it('asks which same-named workbook is authorized before reading independent rang
  expect(complete).toHaveBeenCalledOnce();
 });
 
+it('binds the worksheet choice to the workbook that lacked a sheet name',async()=>{
+ const complete=vi.fn(async(input:LlmCompletionInput)=>{
+  expect(input.messages[0].content).toContain('QUOTE-CHOICE-ROW');
+  expect(input.messages[0].content).toContain('COST-CHOICE-ROW');
+  expect(input.messages[0].content).not.toContain('OUTSIDE-');
+  return tool('bambook_task',{action:'finish',outcome:'succeeded',result:'已核对两份工作表。'});
+ });
+ const f=await fixture(complete);
+ f.worker.start(3_600_000);
+ const {body:{item}}=await f.human.post(f.base+'/personal-agent/tasks')
+  .field('task',JSON.stringify({requestId:randomUUID(),name:'核对两份工作表',instructions:'请只读取 quote.xlsx 工作表「报价」第 2 行。请只读取 cost.xlsx 第 4 行。'}))
+  .attach('attachments',workbookScopeFixture('报价',2,'QUOTE-CHOICE-ROW','OUTSIDE-QUOTE'),'quote.xlsx')
+  .attach('attachments',workbookScopeFixture('成本',4,'COST-CHOICE-ROW','OUTSIDE-COST'),'cost.xlsx').expect(201);
+ await f.drain();
+ const waiting=await f.current(item.id);
+ expect(waiting).toMatchObject({state:'waiting_human',questions:[{question:expect.stringContaining('cost.xlsx'),worksheetChoiceNames:['成本','不读取']}]});
+ expect(complete).not.toHaveBeenCalled();
+ const endpoint=f.base+'/agent-tasks/'+item.id+'/answer',answer={version:waiting.version,questionId:waiting.questions[0].id};
+ await f.human.post(endpoint).send({...answer,requestId:randomUUID(),answer:'报价'}).expect(422);
+ await f.human.post(endpoint).send({...answer,requestId:randomUUID(),answer:'成本'}).expect(200);
+ await f.drain();
+ expect(await f.current(item.id)).toMatchObject({state:'succeeded'});
+ expect(complete).toHaveBeenCalledOnce();
+});
+
 it.each(['PDF','Excel'])('corrects a conflicting supplemental %s range on the same task',async(kind)=>{
  const isPdf=kind==='PDF';
  const name=isPdf?'scope.pdf':'scope.xlsx';

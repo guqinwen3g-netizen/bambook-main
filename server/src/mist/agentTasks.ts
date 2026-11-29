@@ -719,7 +719,12 @@ export async function answerTaskQuestion(db:any,actor:TokenPayload,workspaceId:s
     const worksheetScope=attachmentScope?.worksheet;
     const worksheetChoice=worksheetScope?.rows&&!worksheetScope.fileId
       ? WORKBOOK_SELECTION_QUESTION:worksheetScope?.worksheetQuestion;
-    const choosingAttachmentScope=!!question.workbookScopeChoice||!!question.attachmentScopeCorrection||(attachmentScope?.pdfChoice?.question??attachmentScope?.pdfVisualChoice
+    const updatedWorkbooks=files?.length
+      ? requestedTaskAttachmentScope(n.attachments,n.instructions,n.questions,n.attachmentReadScopes,boundWorkbookChoices(n.questions)).multiWorkbook
+      : undefined;
+    const scopedWorkbookSupplement=updatedWorkbooks&&!updatedWorkbooks.challenges.length
+      &&files?.every(file=>updatedWorkbooks.byFile.has(file.id));
+    const choosingAttachmentScope=!!scopedWorkbookSupplement||!!question.workbookScopeChoice||!!question.attachmentScopeCorrection||(attachmentScope?.pdfChoice?.question??attachmentScope?.pdfVisualChoice
       ??worksheetChoice)===question.question
       ||!!worksheetScope?.needsWorksheetChoice&&isWorksheetNameQuestion(question.question);
     // Provided-only tasks verify their original attachments in the next worker
