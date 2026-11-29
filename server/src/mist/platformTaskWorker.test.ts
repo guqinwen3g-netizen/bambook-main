@@ -420,6 +420,42 @@ it('compiles a read-only order report in one query, one detail batch, and one re
  expect((await f.human.get(f.base).expect(200)).body.workspace.state).toEqual(f.workspace.state);
 });
 
+it.each(['selected', 'read'] as const)('masks the task summary after a %s order is withdrawn', async source => {
+ const finish = tool('bambook_task', { action: 'finish', outcome: 'succeeded', result: '模拟核对完成' });
+ const complete = vi.fn(async () => finish);
+ const f = await fixture(complete), order = f.workspace.state.orders[0];
+ if (source === 'read') complete.mockResolvedValueOnce(tool('bambook_get', { type: 'order', id: order.id }));
+ f.worker.start(3_600_000);
+ const {item} = (await f.human.post(f.base + '/personal-agent/tasks').send({
+   requestId: randomUUID(), name: '核对订单', instructions: '只读核对原订单。',
+   ...(source === 'selected' ? { intentRefs: [{ kind: 'orders', id: order.id }] } : {}),
+ }).expect(201)).body;
+ if (source === 'read') await f.drain();
+ const endpoint = f.base + '/agent-tasks/' + item.id;
+ const summary = async () => (await f.human.get(endpoint).query({summary: '1'}).expect(200)).body.item;
+ const authorized = await summary();
+ const initialState = source === 'selected' ? 'queued' : 'succeeded';
+ expect(authorized.state).toBe(initialState);
+ expect(authorized.contentRestricted).toBeUndefined();
+ if (source === 'read') expect(authorized.trail).toEqual(expect.arrayContaining([
+   expect.objectContaining({ label: expect.stringContaining(order.code) }),
+ ]));
+
+ await f.local.database.$transaction(async db => {
+   const row = await db.mistWorkspace.findUnique({where:{id:f.workspace.id}});
+   await db.mistWorkspace.update({where:{id:f.workspace.id},data:{state:{
+     ...row.state, orders: row.state.orders.filter((record: {id:string}) => record.id !== order.id),
+   }}});
+ });
+ const full = await f.current(item.id);
+ const listed = (await f.human.get(f.base + '/agent-tasks').expect(200)).body.items.find((task: {id:string}) => task.id === item.id);
+ for (const hidden of [full, listed, await summary()]) {
+   expect(hidden).toMatchObject({ id: item.id, state: source === 'selected' ? 'access_changed' : 'succeeded', contentRestricted: true });
+   expect(hidden.trail).toBeUndefined();
+ }
+ expect(complete).toHaveBeenCalledTimes(source === 'selected' ? 0 : 2);
+});
+
 it('only carries authorized task history into a follow-up and masks it when its source is withdrawn', async () => {
  const previousResult = 'HISTORY-AUTHORIZED-ORDER-RECAP';
  const followUpResult = 'HISTORY-FOLLOW-UP-DERIVED-REPORT';
