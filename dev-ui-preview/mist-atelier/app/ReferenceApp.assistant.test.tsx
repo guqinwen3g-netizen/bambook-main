@@ -96,6 +96,36 @@ it('shows live activity in the sidebar, opens its original task, and hides after
   await change();
   expect(card()).toBeNull();
 });
+it('opens each visible current task from the sidebar when multiple tasks are active', async () => {
+  vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+  const reading = { id:'task-reading', name:'核对采购附件', state:'running', executionStage:'tool', currentStep:'读取附件' };
+  const queued = { id:'task-queued', name:'整理出运明细', state:'queued' };
+  const change = () => act(async () => window.dispatchEvent(new Event('bambook:agent-task-update')));
+  const card = () => host.querySelector<HTMLButtonElement>('.mist-side-ai')!;
+  bridge.activity.mockResolvedValue({items:[reading,queued]});
+  await mount();
+  expect(card().textContent).toContain('查看 2 项任务');
+  await click(card());
+  const drawer = getByRole(document.body,'dialog',{name:'小竹任务'});
+  expect(drawer.textContent).toContain('读取附件');
+  expect(drawer.textContent).toContain('待执行');
+  await click(getByRole(drawer,'button',{name:'打开任务 整理出运明细'}));
+  expect(Object.fromEntries(new URLSearchParams(location.search)))
+    .toMatchObject({view:'assistant',id:'task-queued',section:'task-origin'});
+  expect(queryByRole(document.body,'dialog',{name:'小竹任务'})).toBeNull();
+
+  await click(card());
+  bridge.activity.mockResolvedValue({items:[]});
+  await change();
+  expect(card()).toBeNull();
+  expect(queryByRole(document.body,'dialog',{name:'小竹任务'})).toBeNull();
+  bridge.activity.mockResolvedValue({items:[reading]});
+  await change();
+  expect(queryByRole(document.body,'dialog',{name:'小竹任务'})).toBeNull();
+  await click(card());
+  expect(new URLSearchParams(location.search).get('id')).toBe('task-reading');
+});
+
 it('hides offline activity immediately and shows only the fresh result on reconnect', async () => {
   vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
   const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);

@@ -180,7 +180,14 @@ function AppInner({ theme, locale, toggleTheme }: WorkspaceProps) {
   const [toastIds, setToastIds] = React.useState<string[]>([]);
   const seenNotices = React.useRef<{ scope: string; ids: Set<string> } | null>(null);
   const noticeScope = session.sessionKey + ':' + (workspace.workspace?.id || '');
-  const [activeAgentTask] = useXiaozhuActivity(workspace.workspace?.id, noticeScope, canAI);
+  const activeAgentTasks = useXiaozhuActivity(workspace.workspace?.id, noticeScope, canAI);
+  const activeAgentTask = activeAgentTasks[0];
+  const agentTaskListLabel = activeAgentTasks.length > 1 ? ui`查看 ${activeAgentTasks.length} 项任务` : '';
+  const [agentActivityScope, setAgentActivityScope] = React.useState<string>();
+  const agentActivityOpen = agentActivityScope === noticeScope && !!activeAgentTask;
+  React.useEffect(() => {
+    if (!agentActivityOpen) setAgentActivityScope(undefined);
+  }, [agentActivityOpen, noticeScope]);
   const agentActivityLabel = activeAgentTask ? uiText(xiaozhuActivityLabel(activeAgentTask)) : '';
   const agentRetryAt = activeAgentTask && xiaozhuModelRetryAt(activeAgentTask);
   const agentModelSince = activeAgentTask?.state === 'running' && activeAgentTask.executionStage === 'model' && !activeAgentTask.runnerStatus
@@ -495,15 +502,20 @@ function AppInner({ theme, locale, toggleTheme }: WorkspaceProps) {
           onSearch={() => setPalette(true)}
           assistant={activeAgentTask ? {
             title: '小竹',
-            activityLabel: [uiText('小竹'), activeAgentTask.name, agentActivityLabel].join(' · '),
+            activityLabel: [uiText('小竹'), activeAgentTask.name, agentActivityLabel, agentTaskListLabel].filter(Boolean).join(' · '),
+            opensDialog: !!agentTaskListLabel,
             text: <>
               <span className="mist-side-ai-task" title={activeAgentTask.name}>{activeAgentTask.name}</span>
               <span className="mist-side-ai-stage">
                 <span aria-live="polite">{agentActivityLabel}</span>
                 {agentRetryAt ? <> <XiaozhuPhaseTimer at={agentRetryAt} countdown /></> : agentModelSince && <> <XiaozhuPhaseTimer at={agentModelSince} /></>}
               </span>
+              {agentTaskListLabel && <span className="mist-side-ai-more">{agentTaskListLabel}</span>}
             </>,
-            onClick: () => go('assistant', activeAgentTask.id, { section: 'task-origin' }),
+            onClick: () => {
+              if (agentTaskListLabel) setAgentActivityScope(noticeScope);
+              else go('assistant', activeAgentTask.id, { section: 'task-origin' });
+            },
           } : undefined} />}
         topbar={scrolled => <MistTopbar scrolled={scrolled} onBack={backTarget ? goBack : undefined} backLabel={backTarget ? '返回' + backTarget.label : undefined} crumbs={platformOnly && ['system-settings','settings'].includes(route.view) ? [{label:'平台运营'},{label:'平台设置'}] : crumbsFor(route, go, state?.devs.find(d=>d.id===route.id)?.code || state?.orders.find(o=>o.id===route.id)?.code, state?.versions.find(v=>v.id===route.versionId)?.label)}
           sync={base === 'account' || !Page ? undefined : platformOnly ? { state: 'ok', text: '平台运营' } : platformCompany ? { state: 'ok', text: '平台管理' } : !live||workspace.error||workspace.pending||workspace.pendingCreate||workspace.loading||workspace.saving||shellNoticeList.length ? { state: workspace.error||workspace.pending&&!workspace.saving ? 'offline' : workspace.loading||workspace.saving ? 'syncing' : 'ok', text: workspace.saving ? '正在保存' : workspace.loading ? '读取公司数据' : workspace.pending ? '需要核对同步状态' : workspace.error ? (workspace.pendingCreate ? '需要核对同步状态' : '操作未完成') : live ? '查看提示' : '设计组件展示', ...(shellNoticeList.length ? { onClick: () => setHiddenNoticeKey(noticesHidden ? '' : shellNoticeKey), expanded: !noticesHidden } : {}) } : undefined}
@@ -529,6 +541,17 @@ function AppInner({ theme, locale, toggleTheme }: WorkspaceProps) {
       <ExportConfirmHost scope={JSON.stringify([session.sessionKey, user.id, user.companyId, user.roles, user.roleIds, user.permissions, user.permissionCeiling, user.businessAttributes, user.globalBusinessScope, workspace.workspace?.id, workspace.workspace?.access, teamView.teamId, route])} />
       <CommandPalette open={palette} onClose={() => setPalette(false)} query={query} onQueryChange={setQuery} items={commands} />
       <AssistantDrawer key={aiScope} open={ai} onClose={() => setAI(false)} onExpand={aiBusy?undefined:expandAI} messages={[overview(),...drawerMessages,...(aiBusy?[{role:'typing'} as ChatMessage]:[])]} onSend={question=>void send(question)} sub={uiText(aiBusy?'正在生成':undefined)} suggestions={aiBusy?[]:['根据当前事实建议下一步','哪些信息还需要核实']} />
+      <Drawer open={agentActivityOpen} title={uiText('小竹任务')} onClose={() => setAgentActivityScope(undefined)}>
+        <div className="mist-chat-picks">
+          {activeAgentTasks.map(task => <div className="mist-chat-pick" key={task.id}>
+            <div className="mist-chat-pick-t"><b>{task.name}</b><span>{uiText(xiaozhuActivityLabel(task))}</span></div>
+            <Button size="sm" variant="quiet" aria-label={ui`打开任务 ${task.name}`} onClick={() => {
+              setAgentActivityScope(undefined);
+              go('assistant', task.id, { section: 'task-origin' });
+            }}>{uiText('打开')}</Button>
+          </div>)}
+        </div>
+      </Drawer>
       <NotificationCenter open={notifications} onClose={()=>setNotifications(false)} items={visibleNotifications} digest={dailyDigest} digestEnabled={!!state?.settings.notifications.digest}
         busy={workspace.saving||workspace.agentTaskNotices?.reading}
         error={workspace.agentTaskNotices?.error&&<Banner tone="bad" title={uiText(workspace.agentTaskNotices.error)} actions={<Button onClick={()=>void workspace.agentTaskNotices?.refresh()}>{uiText('重新加载')}</Button>}/>}

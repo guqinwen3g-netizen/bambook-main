@@ -83,6 +83,7 @@
 .mist-side-ai-task, .mist-side-ai-stage { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .mist-side-ai-task { color: var(--mist-ink); font-weight: var(--mist-fw-medium); }
 .mist-side-ai-stage { margin-top: 4px; color: var(--mist-ai-ink); }
+.mist-side-ai-more { display: block; margin-top: 6px; color: var(--mist-ink-2); }
 .mist-me { display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: 14px; text-align: left; }
 .mist-me:hover { background: var(--mist-side-hover); }
 .mist-me[aria-current="page"] { background: var(--mist-side-hover); }
