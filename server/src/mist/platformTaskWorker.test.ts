@@ -1933,17 +1933,18 @@ it.each(['confirmed','rejected'] as const)('prefetches the explicitly referenced
 });
 
 it.each([
- ['confirmed','拟修改引用订单草稿的付款说明。'],
- ['confirmed','先核对关联的未提交模拟订单，只提交一条待本人确认的付款说明修改提议。其他任何字段、条目和状态保持。'],
- ['rejected','Revise the payment note on the linked unsubmitted order and propose the change. Keep other fields, line items and status unchanged.'],
-] as const)('reads the selected order draft before reporting a %s decision for %s',async(outcome,instructions)=>{
+ ['confirmed','拟修改引用订单草稿的付款说明。',false],
+ ['confirmed','先核对关联的未提交模拟订单，只提交一条待本人确认的付款说明修改提议。其他任何字段、条目和状态保持。',false],
+ ['rejected','Revise the payment note on the linked unsubmitted order and propose the change. Keep other fields, line items and status unchanged.',false],
+ ['confirmed','拟修改引用订单草稿的付款说明。请先确认以哪份依据为准。',true],
+] as const)('reads the selected order draft before reporting a %s decision for %s',async(outcome,instructions,ask)=>{
  const proposed='T/T 30% 定金，收到装箱单后核对';
  const current=outcome==='confirmed'?proposed:'T/T 30% 定金，收到商业发票后核对';
  let orderId:string,contract:Record<string,unknown>;
  const complete=vi.fn(async(input:LlmCompletionInput):Promise<string>=>{
   const prompt=input.messages[0].content;
   const facts=JSON.parse(prompt.slice(prompt.indexOf('{"task":')));
-  if(complete.mock.calls.length===1){
+  if(!facts.proposalReadBack){
    expect(facts).not.toHaveProperty('orderLineIndex');
    expect(facts.orderDraftCommand).toMatchObject({type:'order.governance.saveDraft',orderId,via:'confirm',
     payload:expect.stringContaining('OrderGovernanceInput'),
@@ -1954,6 +1955,12 @@ it.each([
    expect(input.systemPrompt).toContain('先用 question 列出各来源及差异');
    expect(input.systemPrompt).toContain('逐字复制原值，包括标点和编号');
    expect(input.systemPrompt).not.toContain('；办理前预演。');
+   if(ask){
+    if(!facts.task.questions?.length)return tool('bambook_task',{action:'question',question:'请确认付款说明以哪份依据为准？'});
+    expect(facts.task.questions.at(-1).answer).toBe('以装箱单为准。');
+    expect(facts.history.recent.at(-1)).toMatchObject({name:'bambook_get',result:{object:{id:orderId,truncated:false,
+     data:{governance:{contract:{paymentNote:'等待期间本人修改的付款说明'}}}}}});
+   }
    return tool('bambook_execute',{
     command:{type:'order.governance.saveDraft',payload:{orderId,input:{...contract,paymentNote:proposed}}},
    });
@@ -1980,6 +1987,16 @@ it.each([
   requestId:randomUUID(),name:'核对订单草稿付款说明',instructions,intentRefs:[{kind:'orders',id:orderId}],
  }).expect(201);
  await f.drain();
+ if(ask){
+  const asking=await f.current(task.id);
+  expect(asking).toMatchObject({state:'waiting_human',waitingProposalIds:[]});
+  contract={...contract,paymentNote:'等待期间本人修改的付款说明'};
+  await f.command('order.governance.saveDraft',{orderId,input:contract});
+  await f.human.post(f.base+'/agent-tasks/'+task.id+'/answer').send({
+   requestId:randomUUID(),version:asking.version,questionId:asking.questions[0].id,answer:'以装箱单为准。',
+  }).expect(200);
+  await f.drain();
+ }
  const pending=await f.current(task.id);
  expect(pending.state).toBe('waiting_human');
  expect(preview).toHaveBeenCalledTimes(1);
@@ -1989,7 +2006,7 @@ it.each([
  await f.command(outcome==='confirmed'?'agent.proposal.confirm':'agent.proposal.reject',{id:pending.waitingProposalIds[0]});
  await f.drain();
  expect(await f.current(task.id)).toMatchObject({state:outcome==='confirmed'?'succeeded':'cancelled',result:'已回读 '+current});
- expect(complete).toHaveBeenCalledTimes(2);
+ expect(complete).toHaveBeenCalledTimes(ask?3:2);
 });
 
 it('returns exact matches of one explicitly named style from a complete order index',()=>{

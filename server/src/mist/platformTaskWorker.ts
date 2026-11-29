@@ -29,7 +29,7 @@ const ORDER_DRAFT_RULE=[
 ].join('');
 function readSelectedOrderDraft(context:PlatformTaskContext){
   const selected=context.task.intentRefs?.length===1?context.task.intentRefs[0]:undefined;
-  if(selected?.kind!=='orders'||context.task.mode!=='operate'||context.requiresRead||context.proposalReadBack)return undefined;
+  if(selected?.kind!=='orders'||context.task.mode!=='operate'||context.proposalReadBack)return undefined;
   const request=splitTaskRequest(context.task.instructions);
   if(!/(?:订单|合同)[^。！？!?\n]{0,12}草稿|未提交(?:的)?\s*(?:模拟\s*)?(?:订单|合同)|\b(?:order|contract) drafts?\b|\bunsubmitted (?:order|contract)s?\b/i.test(request)
     ||!/修改|变更|调整|移除|删除|新增|添加|更新|保存|\b(?:change|update|modify|edit|revise|remove|add|save)\b/i.test(request))return undefined;
@@ -420,7 +420,20 @@ export class MistPlatformTaskWorker{
           }
           if(context.steps.length>=PLATFORM_TASK_TURN_LIMIT){await this.repository.agentTaskRuntime(actor,job.workspaceId,'finish',{requestId:'platform-limit-'+job.taskId,outcome:'failed',result:'本次执行已达轮次上限，请核对原业务和已办记录后接续。'});return;}
           if(!this.available)throw Error('MODEL_UNAVAILABLE');
-          const selectedDraft=readSelectedOrderDraft(context);
+          const draftSource=readSelectedOrderDraft(context);
+          const selectedDraft=context.requiresRead?undefined:draftSource;
+          // The frozen question receipt identifies this exact resume, even when the task was paused after the answer.
+          const questionStep=context.steps.at(-1);
+          const questionReceipt=questionStep?.result as {questionId?:string}|undefined;
+          const answeredQuestion=questionReceipt?.questionId
+            ? context.task.questions?.find(question=>question.id===questionReceipt.questionId)
+            : undefined;
+          const draftAnswerRead:PlatformTaskPlan|undefined=context.requiresRead&&!context.task.requiredRead&&!providedOnly
+            &&draftSource&&!draftSource.needsLines&&questionStep?.plan.name==='bambook_task'
+            &&questionStep.plan.arguments.action==='question'&&answeredQuestion?.answeredAt
+            &&!answeredQuestion.attachmentIds?.length&&!answeredQuestion.attachmentScopeCorrection
+            ? {name:'bambook_get',arguments:{type:'order',id:draftSource.id}}
+            : undefined;
           const lineIndexPlan:PlatformTaskPlan|undefined=selectedDraft?.needsLines
             &&!context.steps.some(item=>isOrderLineIndex(item.plan.name,item.plan.arguments,selectedDraft.id))
             ? {name:'bambook_related',arguments:{type:'order',id:selectedDraft.id,relatedType:'order_line'}} : undefined;
@@ -435,7 +448,7 @@ export class MistPlatformTaskWorker{
           const unreadLine=namedLines.find(line=>!line.step);
           const namedLinePlan:PlatformTaskPlan|undefined=unreadLine
             ? {name:'bambook_get',arguments:{type:'order_line',id:unreadLine.id}}:undefined;
-          const prefetch=intentRead.plan??quotePending?.nextPlan??lineIndexPlan??namedLinePlan;
+          const prefetch=draftAnswerRead??intentRead.plan??quotePending?.nextPlan??lineIndexPlan??namedLinePlan;
           if(prefetch){step=await this.repository.savePlatformTaskPlan(actor,prefetch,true);}
           else{
             const attachment=readableAttachments?.find(file=>!isTaskImage(file.name)&&(pendingScopedReads.has(file.id)
