@@ -111,6 +111,65 @@ it('publishes an original creation recovered by this tab without posting it agai
   expect(api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
 });
 
+it('reads a confirmed peer task after reconnect while keeping older pages',async()=>{
+  api.mockImplementation(async(url:string)=>url.endsWith('/personal-agent/tasks/receipt/'+requestId)?{item:task}:listed(url));
+  await paint(<Tab name="receiver"/>);
+  await act(async()=>channel('receiver').loadMore());
+  const peer=new TestChannel(address(owner,company));
+  const online=vi.spyOn(navigator,'onLine','get').mockReturnValue(false);
+  try{
+    api.mockClear();
+    await act(async()=>{peer.postMessage(hint);peer.postMessage(hint);});
+    expect(receiptReads()).toHaveLength(0);
+    online.mockReturnValue(true);
+    await act(async()=>window.dispatchEvent(new Event('online')));
+    expect(receiptReads()).toHaveLength(1);
+    expect(channel('receiver').tasks.map(item=>item.id)).toEqual([older.id,taskId]);
+    expect(channel('receiver').hasMore).toBe(true);
+    expect(api.mock.calls.some(([url,init])=>/\/agent-tasks(?:\?|$)/.test(url)||init?.method==='POST')).toBe(false);
+  }finally{online.mockRestore();peer.close();}
+});
+
+it('retries only the exact receipt interrupted by a disconnect and rejects the late response',async()=>{
+  let oldReply!:(value:unknown)=>void;
+  let reads=0;
+  api.mockImplementation(async(url:string)=>{
+    if(url.endsWith('/personal-agent/tasks/receipt/'+requestId)){
+      if(++reads===1)return new Promise(resolve=>{oldReply=resolve;});
+      return {item:task};
+    }
+    return listed(url);
+  });
+  await paint(<Tab name="receiver"/>);
+  const online=vi.spyOn(navigator,'onLine','get').mockReturnValue(true),peer=new TestChannel(address(owner,company));
+  try{
+    await act(async()=>peer.postMessage(hint));
+    const signal=receiptReads()[0][1]?.signal as AbortSignal;
+    online.mockReturnValue(false);
+    await act(async()=>window.dispatchEvent(new Event('offline')));
+    expect(signal.aborted).toBe(true);
+    online.mockReturnValue(true);
+    await act(async()=>window.dispatchEvent(new Event('online')));
+    expect(receiptReads()).toHaveLength(2);
+    await act(async()=>oldReply({item:{...task,version:3,result:'不应接收的旧网络响应'}}));
+    expect(channel('receiver').tasks.find(item=>item.id===taskId)?.result).toBe(task.result);
+  }finally{online.mockRestore();peer.close();}
+});
+
+it('discards a peer receipt queued offline on an account switch',async()=>{
+  api.mockImplementation(async(url:string)=>url.endsWith('/personal-agent/tasks/receipt/'+requestId)?{item:task}:listed(url));
+  await paint(<Tab name="receiver"/>);
+  const online=vi.spyOn(navigator,'onLine','get').mockReturnValue(false),peer=new TestChannel(address(owner,company));
+  try{
+    await act(async()=>peer.postMessage(hint));
+    await paint(<Tab name="receiver" actor="another"/>);
+    online.mockReturnValue(true);
+    await act(async()=>window.dispatchEvent(new Event('online')));
+    expect(receiptReads()).toHaveLength(0);
+    expect(channel('receiver').tasks).toEqual([]);
+  }finally{online.mockRestore();peer.close();}
+});
+
 it('drops denied, restricted or mismatched responses and cannot overwrite newer state or cross a scope change',async()=>{
   let response:()=>Promise<unknown>=async()=>{throw Object.assign(Error('Forbidden'),{status:403});};
   api.mockImplementation(async(url:string)=>url.includes('/personal-agent/tasks/receipt/')?response():listed(url));
