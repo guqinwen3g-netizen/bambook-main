@@ -10,6 +10,7 @@ const auth = vi.hoisted(() => ({ session: { sessionKey: 'session-a', user: { id:
 vi.mock('./auth', () => ({ useMistSession: () => auth.session }));
 vi.mock('../../../../services/apiService', () => ({ apiService: { getAuthHeaders: () => ({ 'Content-Type': 'application/json', 'X-Test-Actor': auth.session.user.id }) } }));
 import { MistWorkspaceProvider, shareStructure, useMistWorkspace, workspaceAccessibleBy, type MistWorkspaceContext } from './workspace';
+import {recoverFromWorkspaceNotice} from './workspaceNoticeRecovery';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 const BASE = '/api/mist/workspaces';
@@ -1064,6 +1065,38 @@ it.each(['committed','not-committed'] as const)('publishes the exact successful 
  await mount();intercept=request=>{if(request.url.endsWith('/commands')){if(mode==='committed')commit(request);return Promise.reject(new TypeError('lost acknowledgement'));}};
  let problem:unknown;await act(async()=>{problem=await capture(api.run(command('recovered form')));});const pending=clone(api.pending!);expect(problem).toMatchObject({mistPendingCommand:{workspaceId:A,requestId:pending.requestId,actorId:auth.session.user.id}});expect(api.commandRecovery).toBeNull();
  if(mode==='not-committed')intercept=undefined;await act(async()=>{await api.recover();});expect(api.commandRecovery).toEqual({workspaceId:A,requestId:pending.requestId,actorId:auth.session.user.id,revision:1});expect(stores.get(A)!.revision).toBe(1);expect(receipts.size).toBe(1);expect(api.state!.settings.profileName).toBe('recovered form');expect(posts()).toHaveLength(mode==='committed'?1:2);
+});
+
+it.each(['committed','missing'])('checks a restored assistant draft notice without resending the %s request',async outcome=>{
+ await mount();
+ const savedDraftId='exact-recovered-draft';
+ intercept=request=>{
+  if(!request.url.endsWith('/commands'))return;
+  if(outcome==='committed'){
+   commit(request);
+   const requestId=JSON.parse(String(request.init.body)).requestId;
+   const accepted=receipts.get(requestId)!;
+   receipts.set(requestId,{...accepted,result:{id:savedDraftId}});
+  }
+  return Promise.reject(new TypeError('lost acknowledgement'));
+ };
+ await act(async()=>{await capture(api.run({type:'platform.assistant.saveDraft',payload:{title:'草稿',content:'合成草稿。',orderId:''}}));});
+ const pending=clone(api.pending!);
+ await remount();
+ expect(api.pending).toMatchObject({requestId:pending.requestId,command:{type:'platform.assistant.saveDraft'}});
+ const missing=vi.fn();
+ await act(async()=>{await recoverFromWorkspaceNotice(api,missing);});
+ expect(posts()).toHaveLength(1);
+ if(outcome==='committed'){
+  expect(missing).not.toHaveBeenCalled();
+  expect(api.pending).toBeNull();
+  expect(api.commandRecovery).toEqual({workspaceId:A,requestId:pending.requestId,actorId:auth.session.user.id,
+   revision:1,resultId:savedDraftId,commandType:'platform.assistant.saveDraft'});
+ }else{
+  expect(missing).toHaveBeenCalledOnce();
+  expect(api.pending?.requestId).toBe(pending.requestId);
+  expect(api.commandRecovery).toBeNull();
+ }
 });
 
 it('company sign-in rechecks the server default instead of restoring a personal workspace cache', async () => {

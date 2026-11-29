@@ -1417,6 +1417,41 @@ it.each(['visible','not visible','receipt missing','receipt unavailable','differ
  expect(document.body.textContent).not.toContain('另一个公司的草稿。');
 });
 
+it('checks a restored assistant draft intent read-only from its page notice without an editor',async()=>{
+ const pending={requestId:'restored-draft-request',actorId:'actor',workspaceId:'workspace',kind:'command',
+  command:{type:'platform.assistant.saveDraft',payload:{title:'合成原草稿',content:'原内容',orderId:''}}};
+ mock.workspace.pending=pending;
+ mock.workspace.recover=vi.fn(async(options?:{onMissingReceipt?:()=>void})=>{options?.onMissingReceipt?.();});
+ mock.fetch.mockResolvedValue(response({configured:true}));
+ await mount();await click('核对原请求');
+ expect(mock.workspace.recover).toHaveBeenCalledExactlyOnceWith({requestId:pending.requestId,receiptOnly:true,onMissingReceipt:expect.any(Function)});
+ expect(mock.workspace.pending).toEqual(pending);
+ expect(mock.workspace.run).not.toHaveBeenCalled();
+ expect(button('查看原草稿')).toBeUndefined();
+});
+
+it.each(['visible','not visible','different command','different scope','different actor'])('offers the exact recovered draft read-only without an editor (%s)',async condition=>{
+ const exact={id:'exact-recovered-draft',title:'同名草稿',content:'原回执对应草稿。',orderId:'order',createdAt:'2026-11-24T00:00:00Z'};
+ const other={...exact,id:'other-draft',content:'另一份同名草稿。'};
+ mock.workspace.state.platform.assistantDrafts=condition==='not visible'?[other]:[other,exact];
+ mock.workspace.commandRecovery={requestId:'recovered-draft',actorId:condition==='different actor'?'other-actor':'actor',workspaceId:condition==='different scope'?'another':'workspace',
+  commandType:condition==='different command'?'settings.update':'platform.assistant.saveDraft',revision:2,resultId:exact.id};
+ mock.fetch.mockResolvedValue(response({configured:true}));
+ await mount();
+ expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+ if(condition==='visible'){
+  await click('查看原草稿');
+  const drawer=getByRole(document.body,'dialog',{name:'已保存草稿'});
+  expect(drawer.textContent).toContain(exact.content);
+  expect(drawer.textContent).not.toContain(other.content);
+ }else{
+  expect(button('查看原草稿')).toBeUndefined();
+  expect(host.textContent?.includes('草稿已不可见')).toBe(condition==='not visible');
+ }
+ expect(mock.workspace.run).not.toHaveBeenCalled();
+ expect(mock.api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
+});
+
 it.each(['before save','while save waits'])('clears a report draft on confirmed source restriction (%s)',async stage=>{
  const report={id:'source-draft-report',conversationId:'c_source_draft',identityId:'personal',executor:'platform',state:'succeeded',
   name:'核对原订单',instructions:'核对订单',result:'原订单报告：模拟交期 12 月 10 日。',questions:[],waitingProposalIds:[],version:3,
