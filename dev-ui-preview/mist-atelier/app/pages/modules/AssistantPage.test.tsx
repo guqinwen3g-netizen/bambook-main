@@ -606,6 +606,26 @@ it.each(['unique','ambiguous','composition'] as const)('adds a source with Enter
   expect(mock.api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
 });
 
+it('previews a newly selected draft file before a task is submitted',async()=>{
+  mock.api.mockImplementation(async(url:string)=>{
+    if(url.endsWith('/agent-task-capabilities'))return {platformAvailable:true};
+    return {items:[],nextCursor:null};
+  });
+  await mount();
+  const input=host.querySelector<HTMLInputElement>('input[type="file"]')!;
+  Object.defineProperty(input,'files',{configurable:true,value:[new File(['draft'],'new.pdf',{type:'application/pdf'})]});
+  await act(async()=>input.dispatchEvent(new Event('change',{bubbles:true})));
+  await click('预览原附件 new.pdf');
+  const preview=getByRole(document.body,'dialog',{name:'new.pdf'});
+  const drop=new Event('drop',{bubbles:true,cancelable:true});
+  Object.defineProperty(drop,'dataTransfer',{value:{types:['Files'],files:[new File(['other'],'other.pdf')]}});
+  await act(async()=>preview.dispatchEvent(drop));
+  expect(drop.defaultPrevented).toBe(true);
+  expect(document.body.contains(preview)).toBe(true);
+  expect(button('移除附件 other.pdf')).toBeUndefined();
+  expect(mock.api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
+});
+
 it('asks which running task to check before issuing a read-only status request', async () => {
   const conversationId='c_status_choices';
   const a={
