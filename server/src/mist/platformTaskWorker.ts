@@ -405,13 +405,39 @@ export class MistPlatformTaskWorker{
           const freshDecisionSteps=decided?context.steps.slice(decided.stepOffset):[];
           const decisionTarget=decided?taskIntentReadTargets([decided.ref])[0]:undefined;
           const decisionSource=decided?.ref.kind==='orders'?'订单草稿':'客户档案';
+          const decisionReads=decisionTarget?freshDecisionSteps.filter(item=>item.plan.name==='bambook_get'
+            &&item.plan.arguments.type===decisionTarget.type&&item.plan.arguments.id===decisionTarget.id
+            &&item.result!==undefined):[];
+          const reviewed=[...decisionReads].reverse().find(item=>{
+            const read=item.result as {error?:boolean;object?:{type?:string;id?:string;truncated?:boolean}}|undefined;
+            return !item.compacted&&!read?.error&&read?.object?.type===decisionTarget?.type
+              &&read?.object?.id===decisionTarget?.id&&read?.object?.truncated===false;
+          });
+          const reviewedRevision=(reviewed?.result as {revision?:number}|undefined)?.revision;
           const decisionLineSteps=freshDecisionSteps.filter(item=>item.plan.name==='bambook_get'
             &&item.plan.arguments.type==='order_line'&&item.result!==undefined);
+          const lineReads=decided?.orderLineIds?.flatMap(lineId=>{
+            const step=[...decisionLineSteps].reverse().find(item=>item.plan.arguments.id===lineId);
+            const read=step?.result as {revision?:number;error?:boolean;object?:{type?:string;id?:string;truncated?:boolean;data?:{orderId?:string}}}|undefined;
+            const line=read?.object;
+            return step&&!step.compacted&&!read?.error&&line?.type==='order_line'&&line.truncated===false&&line.id===lineId
+              &&line.data?.orderId===decisionTarget?.id
+              ? [{lineId,operationId:step.id,revision:read?.revision}]:[];
+          })??[];
+          const decisionRevisionsDiffer=lineReads.some(item=>item.revision!==reviewedRevision);
+          const decisionRevisionAdvanced=typeof reviewedRevision==='number'&&decisionReads.some(item=>{
+            const revision=(item.result as {revision?:number}|undefined)?.revision;
+            return typeof revision==='number'&&revision<reviewedRevision;
+          });
           const unreadDecisionLine=!context.requiresRead&&context.steps.length<PLATFORM_TASK_TURN_LIMIT-1
             ? decided?.orderLineIds?.find(id=>!decisionLineSteps.some(item=>item.plan.arguments.id===id))
             : undefined;
           const decisionLinePlan:PlatformTaskPlan|undefined=unreadDecisionLine
             ? {name:'bambook_get',arguments:{type:'order_line',id:unreadDecisionLine}}:undefined;
+          // One retry can align the header with the newer lines without letting repeated edits keep the task open.
+          const decisionRefresh:PlatformTaskPlan|undefined=decisionTarget&&reviewed&&!context.requiresRead
+            &&decisionReads.length===1&&decisionRevisionsDiffer&&context.steps.length<PLATFORM_TASK_TURN_LIMIT-1
+            ? {name:'bambook_get',arguments:decisionTarget}:undefined;
           // Prefer the supplied originals for an explicit read-only recheck. History stays usable,
           // and the planner can still request another authorized source if the question needs it.
           const currentRequest=splitTaskRequest(context.task.instructions).trim();
@@ -456,7 +482,7 @@ export class MistPlatformTaskWorker{
           const unreadLine=namedLines.find(line=>!line.step);
           const namedLinePlan:PlatformTaskPlan|undefined=unreadLine
             ? {name:'bambook_get',arguments:{type:'order_line',id:unreadLine.id}}:undefined;
-          const prefetch=draftAnswerRead??intentRead.plan??decisionLinePlan??quotePending?.nextPlan??lineIndexPlan??namedLinePlan;
+          const prefetch=draftAnswerRead??intentRead.plan??decisionLinePlan??decisionRefresh??quotePending?.nextPlan??lineIndexPlan??namedLinePlan;
           if(prefetch){step=await this.repository.savePlatformTaskPlan(actor,prefetch,true);}
           else{
             const attachment=readableAttachments?.find(file=>!isTaskImage(file.name)&&(pendingScopedReads.has(file.id)
@@ -569,27 +595,22 @@ export class MistPlatformTaskWorker{
               const pdfTextRangeRule=history.pdfTextPageRanges
                 ? '\nhistory.pdfTextPageRanges 只列本轮有分段正文证据的页。摘要、明细和末段概括统一按同一原件的 ranges 描述文字。若用一个较大的页段概括正文，在同一句明示排除无可提取文字的页，不能把这些页也写成有文字。没有业务必要时，省略与问题无关的页段概括。'
                 : '';
-              const reviewed=decisionTarget&&[...freshDecisionSteps].reverse().find(step=>{
-                const read=step.result as {error?:boolean;object?:{type?:string;id?:string;truncated?:boolean}}|undefined;
-                return step.plan.name==='bambook_get'&&!step.compacted&&!read?.error
-                  &&read?.object?.type===decisionTarget.type&&read.object.id===decisionTarget.id&&read.object.truncated===false;
-              });
-              const orderLineReads=decided?.orderLineIds?.flatMap(lineId=>{
-                const step=[...decisionLineSteps].reverse().find(item=>item.plan.arguments.id===lineId);
-                const read=step?.result as {error?:boolean;object?:{type?:string;id?:string;truncated?:boolean;data?:{orderId?:string}}}|undefined;
-                const line=read?.object;
-                return step&&!step.compacted&&!read?.error&&line?.type==='order_line'&&line.truncated===false&&line.id===lineId
-                  &&line.data?.orderId===decisionTarget?.id&&history.recent.some(item=>item.operationId===step.id)
-                  ? [{lineId,operationId:step.id}]:[];
-              })??[];
+              const orderLineReads=lineReads.filter(source=>history.recent.some(item=>item.operationId===source.operationId))
+                .map(({lineId,operationId})=>({lineId,operationId}));
               const proposalReadBack=reviewed&&decided&&!context.requiresRead&&history.recent.some(step=>step.operationId===reviewed.id)
                 ? {proposalId:decided.proposalId,outcome:decided.outcome,operationId:reviewed.id,
-                    ...(decided.orderLineIds?.length?{orderLineReads}:{})}:undefined;
+                    ...(decided.orderLineIds?.length?{orderLineReads,...(decisionRevisionsDiffer?{differentReadRevisions:true}:{}),
+                      ...(decisionRevisionAdvanced?{refreshedReadRevision:true}:{})}:{})}:undefined;
               const decisionRule=proposalReadBack
                 ? `\nproposalReadBack 指向本人决定之后已取得的${decisionSource}完整回执。只为核对这项变更时，按该回执报告实际状态；本人拒绝则用 outcome=stopped 结束，不重复读取同一记录。`
                   +(proposalReadBack.orderLineReads
                     ? 'orderLineReads 仅指向提议保留或更新、且决定后确实回读到的条目，用这些回执报告当前数量和单价。未回读的条目不声称已核对；移除条目的原数量只能用决定前的原条目回执。'
                     : '')
+                  +(proposalReadBack.differentReadRevisions
+                    ? '主单与订单行的回执来自不同版本。分别说明已读资料，不能合成同一次的数量或金额，不能把确认后的另一次更新说成本次确认执行的结果。'
+                    : proposalReadBack.refreshedReadRevision
+                      ? '回读期间版本发生变化。用最新同一版本资料说明当前状态，将本人确认的操作和随后核对的当前值分别陈述。'
+                      : '')
                 : '';
               const customerCommandRule=!proposalReadBack&&context.task.mode==='operate'&&CUSTOMER_UPDATE
                 &&context.taskReadRefs.some(ref=>ref.kind==='customers')
