@@ -15,35 +15,75 @@ export function agentTaskNoticeScope(sessionKey:string,workspaceId:string|undefi
 export function useAgentTaskNotices(scope:string,workspaceId:string|undefined,request:Request,soundScope=scope):AgentTaskNotices{
  const [snapshot,setSnapshot]=React.useState<{scope:string;items:AgentTaskNotice[];error:string}>({scope:'',items:[],error:''}),[loading,setLoading]=React.useState(false),[reading,setReading]=React.useState(false);
  const activeScope=React.useRef(scope);activeScope.current=scope;
- const generation=React.useRef(0),controller=React.useRef<AbortController|null>(null),writeController=React.useRef<AbortController|null>(null),previous=React.useRef<AgentTaskNotice[]|null>(null),inFlight=React.useRef(false),writeBusy=React.useRef(false);
+ const generation=React.useRef(0),controller=React.useRef<AbortController|null>(null),writeController=React.useRef<AbortController|null>(null),previous=React.useRef<AgentTaskNotice[]|null>(null),inFlight=React.useRef<Promise<void>|null>(null),queued=React.useRef<Promise<void>|null>(null),writeBusy=React.useRef(false);
  const base=workspaceId?'/api/mist/workspaces/'+encodeURIComponent(workspaceId)+'/agent-task-notices':'';
- const load=React.useCallback(async(force=false)=>{
-  if(!scope||!base||inFlight.current&&!force)return;
-  const serial=++generation.current,abort=new AbortController();controller.current?.abort();controller.current=abort;inFlight.current=true;setLoading(true);
-  let invalidResponse=false;
-  try{
-   const result=await withRequestDeadline(abort,NOTICE_REQUEST_TIMEOUT,'任务提醒读取超时',signal=>request(base,{signal}));
-   if(serial!==generation.current||activeScope.current!==scope)return;
-   invalidResponse=!Array.isArray(result?.items)||result.items.length>30||result.items.some((n:AgentTaskNotice)=>!n||typeof n.id!=='string'||typeof n.key!=='string'||typeof n.taskId!=='string'||typeof n.title!=='string'||n.target?.view!=='assistant'||n.target?.section!=='tasks'||n.target?.id!==n.taskId);
-   if(invalidResponse)throw Error('任务提醒响应无效');
-   const items=result.items as AgentTaskNotice[],seen=previous.current;
-   if(seen){const old=new Set(seen.map(n=>n.id)),fresh=items.filter(n=>!n.readAt&&!old.has(n.id)).map(n=>n.id);if(fresh.length&&canPlayNotificationSound()&&markNoticeSounds(soundScope,fresh))playNotificationSound();}
-   previous.current=items;setSnapshot({scope,items,error:''});
-  }catch(e){
-   if(serial!==generation.current||activeScope.current!==scope)return;
-   const status=(e as {status?:number})?.status??0;
-   const transient=!invalidResponse&&(status===0||status===408||status===429||status>=500);
-   if(!transient)previous.current=null;
-   setSnapshot({scope,items:previous.current??[],error:e instanceof Error?e.message:'任务提醒读取失败'});
+ const load=React.useCallback(function loadNotices(force=false):Promise<void>{
+  if(!scope||!base||activeScope.current!==scope)return Promise.resolve();
+  const serial=generation.current;
+  const isCurrent=()=>serial===generation.current&&activeScope.current===scope;
+  if(inFlight.current){
+   if(!force)return inFlight.current;
+   // The in-flight snapshot may predate a task update or read acknowledgment.
+   queued.current??=inFlight.current.then(()=>{
+    if(!isCurrent())return;
+    queued.current=null;
+    return loadNotices();
+   });
+   return queued.current;
   }
-  finally{if(serial===generation.current&&activeScope.current===scope){inFlight.current=false;setLoading(false);}}
+  if(queued.current)return queued.current;
+  const abort=new AbortController();
+  controller.current=abort;
+  setLoading(true);
+  const attempt=(async()=>{
+   let invalidResponse=false;
+   try{
+    const result=await withRequestDeadline(abort,NOTICE_REQUEST_TIMEOUT,'任务提醒读取超时',signal=>request(base,{signal}));
+    if(!isCurrent())return;
+    invalidResponse=!Array.isArray(result?.items)||result.items.length>30||result.items.some((n:AgentTaskNotice)=>!n||typeof n.id!=='string'||typeof n.key!=='string'||typeof n.taskId!=='string'||typeof n.title!=='string'||n.target?.view!=='assistant'||n.target?.section!=='tasks'||n.target?.id!==n.taskId);
+    if(invalidResponse)throw Error('任务提醒响应无效');
+    const items=result.items as AgentTaskNotice[],seen=previous.current;
+    if(seen){const old=new Set(seen.map(n=>n.id)),fresh=items.filter(n=>!n.readAt&&!old.has(n.id)).map(n=>n.id);if(fresh.length&&canPlayNotificationSound()&&markNoticeSounds(soundScope,fresh))playNotificationSound();}
+    previous.current=items;setSnapshot({scope,items,error:''});
+   }catch(e){
+    if(!isCurrent())return;
+    const status=(e as {status?:number})?.status??0;
+    const transient=!invalidResponse&&(status===0||status===408||status===429||status>=500);
+    if(!transient)previous.current=null;
+    setSnapshot({scope,items:previous.current??[],error:e instanceof Error?e.message:'任务提醒读取失败'});
+   }
+   finally{
+    if(isCurrent()){
+     controller.current=null;
+     inFlight.current=null;
+     if(!queued.current)setLoading(false);
+    }
+   }
+  })();
+  inFlight.current=attempt;
+  return attempt;
  },[scope,base,request,soundScope]);
  React.useEffect(()=>{
-  generation.current++;inFlight.current=false;writeBusy.current=false;previous.current=null;setReading(false);setLoading(false);controller.current?.abort();writeController.current?.abort();writeController.current=null;
+  generation.current++;inFlight.current=null;queued.current=null;writeBusy.current=false;previous.current=null;setReading(false);setLoading(false);controller.current?.abort();writeController.current?.abort();writeController.current=null;
   if(!scope||!base)return;
-  void load();const timer=setInterval(()=>void load(),15_000),focus=()=>void load(),changed=()=>void load(true);
-  window.addEventListener('focus',focus);window.addEventListener('bambook:agent-task-update',changed);
-  return()=>{generation.current++;inFlight.current=false;controller.current?.abort();writeController.current?.abort();writeController.current=null;clearInterval(timer);window.removeEventListener('focus',focus);window.removeEventListener('bambook:agent-task-update',changed);};
+  const canRefresh=()=>!document.hidden&&navigator.onLine;
+  const poll=()=>{if(canRefresh())void load();};
+  const changed=()=>{if(canRefresh())void load(true);};
+  poll();
+  const timer=setInterval(poll,15_000);
+  window.addEventListener('focus',poll);
+  window.addEventListener('online',changed);
+  window.addEventListener('bambook:agent-task-update',changed);
+  document.addEventListener('visibilitychange',poll);
+  return()=>{
+   generation.current++;inFlight.current=null;queued.current=null;
+   controller.current?.abort();writeController.current?.abort();writeController.current=null;
+   clearInterval(timer);
+   window.removeEventListener('focus',poll);
+   window.removeEventListener('online',changed);
+   window.removeEventListener('bambook:agent-task-update',changed);
+   document.removeEventListener('visibilitychange',poll);
+  };
  },[scope,base,load]);
  const read=React.useCallback(async(items:AgentTaskNotice[])=>{
   if(!items.length)return;if(!scope||!base||activeScope.current!==scope||writeBusy.current)throw Error('请刷新当前任务提醒');

@@ -1,4 +1,5 @@
 import type { AgentTaskIntentRef } from '../../../../server/src/shared/mistAgentTasks';
+import type { TaskMailAttachmentRef } from '../../../../server/src/shared/mistTaskAttachments';
 import { TASK_HISTORY_TURNS } from '../../../../server/src/shared/mistTaskHistoryText';
 
 export type PendingSubmission = {
@@ -10,17 +11,33 @@ export type PendingSubmission = {
   conversationId?: string;
   sourceConversationId?: string;
   hasAttachments: boolean;
+  localFileRevision?: string;
   recoveredFromStorage?: boolean;
 };
 
-export const submissionDraftKey = (text: string, refs: readonly AgentTaskIntentRef[]) => JSON.stringify([text.trim(), refs]);
-export async function submissionFingerprint(conversationId: string|undefined, text: string, refs: readonly AgentTaskIntentRef[],
-  attachmentRefs: readonly {taskId:string;fileId:string}[], files: readonly File[]) {
-  const fileIdentity = await Promise.all(files.map(async file => {
+export const submissionDraftKey = (text: string, refs: readonly AgentTaskIntentRef[], mailRefs: readonly TaskMailAttachmentRef[] = []) =>
+  JSON.stringify([text.trim(), refs, ...(mailRefs.length?[mailRefs]:[])]);
+export function submissionFileIdentity(files:readonly File[]) {
+  return Promise.all(files.map(async file => {
     const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
     return [file.name,file.type,file.size,Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('')];
   }));
-  return JSON.stringify([conversationId,text.trim(),refs,attachmentRefs,fileIdentity]);
+}
+export async function submissionFingerprint(conversationId: string|undefined, text: string, refs: readonly AgentTaskIntentRef[],
+  attachmentRefs: readonly {taskId:string;fileId:string}[], files: readonly File[], mailRefs: readonly TaskMailAttachmentRef[] = []) {
+  const fileIdentity=await submissionFileIdentity(files);
+  return JSON.stringify([conversationId,text.trim(),refs,attachmentRefs,fileIdentity,...(mailRefs.length?[mailRefs]:[])]);
+}
+
+export function matchesRecoveredDraft(entry:PendingSubmission&{fingerprint:string},fingerprint:string,hasLocalFiles:boolean,localFileRevision?:string){
+  if(entry.fingerprint===fingerprint)return true;
+  if(!entry.recoveredFromStorage||hasLocalFiles||entry.localFileRevision!==localFileRevision)return false;
+  try{
+    // Uploaded browser files cannot survive reload; historical references do.
+    const original:unknown=JSON.parse(entry.fingerprint);
+    return Array.isArray(original)&&original.length===5&&Array.isArray(original[4])&&original[4].length>0
+      &&JSON.stringify([...original.slice(0,4),[]])===fingerprint;
+  }catch{return false;}
 }
 const storageKey = (scope: string) => 'mist.xiaozhu.submissions:' + scope;
 
