@@ -3,7 +3,7 @@ import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { TokenPayload } from '../auth/service';
 import { hasScope } from '../auth/permissionService';
 import { AGENT_TASK_ISSUE_LABEL, activeAgentTaskStep, agentTaskActivityText, normalizeAgentTaskIntentRefs, TASK_ACCESS_BATCH_LIMIT, type AgentTaskActivity, type AgentTaskEvent, type AgentTaskQuestion, type AgentTaskView, type AgentTaskIntentRef, type AttachmentScopeCorrection } from '../shared/mistAgentTasks';
-import { WORKBOOK_SELECTION_QUESTION, isWorksheetNameQuestion, type TaskAttachmentRef } from '../shared/mistTaskAttachments';
+import { WORKBOOK_SELECTION_QUESTION, isWorksheetNameQuestion, taskAttachmentLabels, type TaskAttachmentRef } from '../shared/mistTaskAttachments';
 import { personalTaskDisplayName, splitTaskRequest, TASK_HISTORY_TURNS } from '../shared/mistTaskHistoryText';
 import { taskIntentCeilingAllows } from './agentTaskIntentRefs';
 import { validConversationId } from './agentConversations';
@@ -437,7 +437,8 @@ export async function acknowledgePlatformStep(db:any,actor:AgentActor,lease:Agen
   await save(db,row,c,n);
 }
 /** Release only this completed local runner; human stop/pause or a revoked grant always wins. */
-export type PlatformTaskReleaseIssue = 'model_unavailable' | 'model_timeout' | 'model_response_invalid' | 'model_cooldown' | 'daily_limit' | 'quota_pending' | 'task_original_unavailable';
+export type PlatformTaskReleaseIssue = 'model_unavailable' | 'model_timeout' | 'model_response_invalid' | 'model_cooldown' | 'daily_limit' | 'quota_pending'
+  | {kind:'task_original_unavailable';fileId:string};
 export async function releasePlatformTask(db:any,actor:AgentActor,lease:AgentTaskLease,issue:PlatformTaskReleaseIssue|undefined,now:number,providerRetryAt?:number){
   await lockTaskRecord(db,lease.workspaceId,lease.taskId);const{row,value:c}=await assertTaskLease(db,actor,lease,now);
   if(c.executor!=='platform'||actor.agentExecutor!=='platform'||!c.platform)fail('FORBIDDEN','请使用平台任务执行器',403);
@@ -448,11 +449,14 @@ export async function releasePlatformTask(db:any,actor:AgentActor,lease:AgentTas
         providerRetryAt:undefined,modelFallbackAt:undefined,checkpointBeforeIssue:undefined}});
     return;
   }
-  if(issue==='task_original_unavailable'){
+  if(typeof issue==='object'){
     const action='attachment_paused',requestId=randomUUID();
+    const originals=c.attachments??[];
+    const index=originals.findIndex(file=>file.id===issue.fileId);
+    const label=index>=0?taskAttachmentLabels(originals)[index]:undefined;
     const checkpoint=c.locale==='en-US'
-      ? 'The original attachment could not be verified. Restore it to continue, or upload it again and assign a new task.'
-      : '附件原件无法核验。恢复原件后可继续，或重新上传后交办。';
+      ? `${label?`Attachment “${label}”`:'The original attachment'} could not be verified. Restore it to continue, or upload it again and assign a new task.`
+      : `${label?`无法核验附件「${label}」`:'附件原件无法核验'}。恢复原件后可继续，或重新上传后交办。`;
     const n={...next(c,now,action,requestId,[issue]),state:'paused' as const,controlVersion:c.controlVersion+1,
       runtimeUsedMs:usedRuntime(c,now),lease:undefined,checkpoint,
       platform:{...c.platform,issue:undefined,retryAt:undefined,providerRetryAt:undefined,modelFallbackAt:undefined,

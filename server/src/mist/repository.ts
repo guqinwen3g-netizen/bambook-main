@@ -2437,7 +2437,7 @@ export class MistRepository {
   private async readPlatformTaskOriginal(workspaceId:string,file:MistStoredFile){
     try{return await this.files.read(workspaceId,file);}
     catch(error){
-      if(error instanceof MistApiError&&error.code==='FILE_NOT_FOUND')throw new PlatformTaskOriginalUnavailable(error);
+      if(error instanceof MistApiError&&error.code==='FILE_NOT_FOUND')throw new PlatformTaskOriginalUnavailable(error,file.id);
       throw error;
     }
   }

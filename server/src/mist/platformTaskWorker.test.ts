@@ -2320,7 +2320,7 @@ it.each(['unchanged','replaced'] as const)('verifies a reused PDF image once per
  }else{
   expect(complete).toHaveBeenCalledTimes(1);
   const paused=await f.current(item.id);
-  expect(paused).toMatchObject({state:'paused',checkpoint:'附件原件无法核验。恢复原件后可继续，或重新上传后交办。'});
+  expect(paused).toMatchObject({state:'paused',checkpoint:'无法核验附件「scan.pdf」。恢复原件后可继续，或重新上传后交办。'});
   expect(paused.executionIssue).toBeUndefined();
   await f.drain();
   expect(complete).toHaveBeenCalledTimes(1);
@@ -2373,7 +2373,7 @@ it.each([
  await f.drain();
 
  const paused=await f.current(item.id);
- expect(paused).toMatchObject({state:'paused',checkpoint:expect.stringContaining('附件原件无法核验')});
+ expect(paused).toMatchObject({state:'paused',checkpoint:expect.stringContaining(`无法核验附件「${name}」`)});
  expect(paused.executionIssue).toBeUndefined();
  expect(complete).not.toHaveBeenCalled();
  expect((await f.human.get(f.base+'/agent-tasks/'+item.id+'/history').expect(200)).body.items)
@@ -2385,6 +2385,34 @@ it.each([
  expect(complete).toHaveBeenCalledTimes(1);
  const text=complete.mock.calls[0][0].messages[0].content;
  expect(text).toContain(name.endsWith('.xlsx')?'ORIGINAL-SKU':'ORIGINAL-DUE-2027');
+});
+
+it('identifies the exact unreadable original when two uploaded documents share a name',async()=>{
+ const document=async(text:string)=>{
+  const zip=new JSZip();
+  zip.file('word/document.xml','<w:document><w:body><w:p><w:r><w:t>'+text+'</w:t></w:r></w:p></w:body></w:document>');
+  return zip.generateAsync({type:'nodebuffer'});
+ };
+ const first=await document('ORIGINAL-FIRST-73'),second=await document('ORIGINAL-SECOND-82');
+ const complete=vi.fn(async (_input:LlmCompletionInput)=>tool('bambook_task',{action:'finish',outcome:'succeeded',result:'已核对原件。'}));
+ const f=await fixture(complete);f.worker.start(3_600_000);
+ const item=(await f.human.post(f.base+'/personal-agent/tasks')
+  .field('task',JSON.stringify({requestId:randomUUID(),name:'核对两份同名资料',instructions:'核对两份同名 Word 的原文。'}))
+  .attach('attachments',first,'delivery.docx').attach('attachments',second,'delivery.docx').expect(201)).body.item;
+ const original=path.join(directory,'files',f.workspace.id,item.attachments[1].id);
+ await rm(original);
+
+ await f.drain();
+ const paused=await f.current(item.id);
+ expect(paused).toMatchObject({state:'paused',checkpoint:'无法核验附件「delivery.docx（2）」。恢复原件后可继续，或重新上传后交办。'});
+ expect(complete).not.toHaveBeenCalled();
+ await writeFile(original,second);
+ await f.human.post(f.base+'/agent-tasks/'+item.id+'/resume').send({requestId:randomUUID(),version:paused.version}).expect(200);
+ await f.drain();
+
+ expect(await f.current(item.id)).toMatchObject({state:'succeeded',checkpoint:''});
+ expect(complete).toHaveBeenCalledOnce();
+ expect(complete.mock.calls[0][0].messages[0].content).toContain('ORIGINAL-SECOND-82');
 });
 
 it('keeps visual PDF pages bound to their own files alongside a text-only source',async()=>{
@@ -3636,7 +3664,7 @@ it.each(['unchanged', 'removed', 'replaced'] as const)(
     } else {
       expect(complete).toHaveBeenCalledTimes(1);
       const paused=await f.current(item.id);
-      expect(paused).toMatchObject({state:'paused',checkpoint:expect.stringContaining('附件原件无法核验')});
+      expect(paused).toMatchObject({state:'paused',checkpoint:expect.stringContaining('无法核验附件「sample.png」')});
       expect(paused.executionIssue).toBeUndefined();
     }
   },

@@ -5,5 +5,5 @@ export function fail(code: string, message: string, status = 422): never { throw
 
 /** A previously authorized original cannot be verified in private storage. */
 export class PlatformTaskOriginalUnavailable extends MistApiError {
-  constructor(original: MistApiError) { super(original.code, original.message, original.status); }
+  constructor(original: MistApiError, readonly fileId: string) { super(original.code, original.message, original.status); }
 }
