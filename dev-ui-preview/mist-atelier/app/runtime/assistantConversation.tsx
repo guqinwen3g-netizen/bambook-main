@@ -17,7 +17,7 @@ const emptyAnswerFiles:readonly File[]=[];
 export const taskAnswerDraftKey=(taskId:string,questionId:string)=>JSON.stringify([taskId,questionId]);
 type ComposerDraft = {
   question: string;
-  selected: Array<{ id: string; label: string }>;
+  selected: Array<{ id: string; label: string; mailFileIds?: string[] }>;
   files: File[];
   missingLocalFiles: number;
   localFileRevision?: string;
@@ -69,8 +69,12 @@ function readDraft(value: unknown): ComposerDraft {
   const {question, selected, attachmentRefs, localFileCount, localFileRevision} = value as Partial<Record<keyof ComposerDraft|'localFileCount', unknown>>;
   return {
     question: typeof question === 'string' ? question : '',
-    selected: Array.isArray(selected) ? selected.filter(source =>
-      typeof source?.id === 'string' && typeof source.label === 'string') : [],
+    selected: Array.isArray(selected) ? selected.flatMap(source => {
+      if (typeof source?.id !== 'string' || typeof source.label !== 'string') return [];
+      const mailFileIds = source.id.startsWith('emails:') && Array.isArray(source.mailFileIds)
+        ? [...new Set<string>(source.mailFileIds.filter((id:unknown) => typeof id === 'string' && attachmentId.test(id)))].slice(0,TASK_ATTACHMENT_COUNT) : [];
+      return [{id:source.id,label:source.label,...(mailFileIds.length?{mailFileIds}:{})}];
+    }) : [],
     files: [],
     missingLocalFiles: typeof localFileCount==='number'&&Number.isSafeInteger(localFileCount)
       &&localFileCount>0&&localFileCount<=TASK_ATTACHMENT_COUNT?localFileCount:0,

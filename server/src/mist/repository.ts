@@ -1,5 +1,5 @@
 import sharp from 'sharp';
-import { isTaskAttachment, isTaskImage, taskAttachmentLabels, TASK_ATTACHMENT_BYTES, TASK_ATTACHMENT_COUNT, TASK_ATTACHMENT_TOTAL_BYTES, type TaskAttachmentRef } from '../shared/mistTaskAttachments';
+import { isTaskAttachment, isTaskImage, taskAttachmentLabels, TASK_ATTACHMENT_BYTES, TASK_ATTACHMENT_COUNT, TASK_ATTACHMENT_TOTAL_BYTES, type TaskAttachmentRef, type TaskMailAttachmentRef } from '../shared/mistTaskAttachments';
 import { composeTaskInstructions, splitTaskRequest } from '../shared/mistTaskHistoryText';
 import {materialReadKeys} from '../shared/mistGarmentMaterials';
 import { prepareTrimTaskNotice, trimTaskReadKeys } from '../shared/mistGarmentTrimTasks';
@@ -279,20 +279,43 @@ const PREVIEW_UNSUPPORTED = new Set(['platform.credit.issue', 'fulfillment.procu
 
 export type PlatformTaskImageCache = Map<string, { sha256: string; url: string }>;
 const MAX_CACHED_TASK_IMAGE_URL_LENGTH = 1024 * 1024;
+const TASK_ATTACHMENT_SOURCE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function taskAttachmentRefs(value: unknown): TaskAttachmentRef[] {
   if (value === undefined) return [];
   if (!Array.isArray(value) || value.length > TASK_ATTACHMENT_COUNT) fail('INVALID_UPLOAD', '引用附件无效', 400);
-  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   const files = new Set<string>();
   return value.map(ref => {
     if (!ref || typeof ref !== 'object' || Object.keys(ref).some(key=>!['taskId','fileId','preserveScope'].includes(key))
       || ref.preserveScope !== undefined && ref.preserveScope !== true
-      || typeof ref.taskId !== 'string' || !uuid.test(ref.taskId) || typeof ref.fileId !== 'string' || !uuid.test(ref.fileId)
+      || typeof ref.taskId !== 'string' || !TASK_ATTACHMENT_SOURCE_ID.test(ref.taskId) || typeof ref.fileId !== 'string' || !TASK_ATTACHMENT_SOURCE_ID.test(ref.fileId)
       || files.has(ref.fileId)) fail('INVALID_UPLOAD', '引用附件无效或重复', 400);
     files.add(ref.fileId);
     return { taskId: ref.taskId, fileId: ref.fileId, ...(ref.preserveScope===true?{preserveScope:true as const}:{}) };
   });
+}
+
+function taskMailAttachmentRefs(value: unknown): TaskMailAttachmentRef[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > TASK_ATTACHMENT_COUNT) fail('INVALID_UPLOAD', '引用邮件附件无效', 400);
+  const files = new Set<string>();
+  return value.map(ref => {
+    if (!ref || typeof ref !== 'object' || Object.keys(ref).some(key=>!['messageId','fileId'].includes(key))
+      || typeof ref.messageId !== 'string' || !TASK_ATTACHMENT_SOURCE_ID.test(ref.messageId)
+      || typeof ref.fileId !== 'string' || !TASK_ATTACHMENT_SOURCE_ID.test(ref.fileId) || files.has(ref.fileId))
+      fail('INVALID_UPLOAD', '引用邮件附件无效或重复', 400);
+    files.add(ref.fileId);
+    return { messageId: ref.messageId, fileId: ref.fileId };
+  });
+}
+
+function visibleTaskMailAttachment(state: MistState, workspaceId: string, ref: TaskMailAttachmentRef) {
+  const message = state.email.messages.find(item=>item.id===ref.messageId);
+  if (!message?.attachments.some(attachment=>attachment.fileId===ref.fileId&&!attachment.omitted)) return;
+  const file = state.files.find(item=>item.id===ref.fileId);
+  if (!file?.sha256 || !/^[a-f0-9]{64}$/.test(file.sha256)
+    || file.storageKey !== `${workspaceId}/${file.id}` || !isTaskAttachment(file.name)) return;
+  return file;
 }
 
 function assertTaskAttachmentLimits(sizes: number[]) {
@@ -559,7 +582,11 @@ export class MistRepository {
     const scopeHash=sourceHashForTask(c,row.state,scope);
     if(!scopeHash)return false;
     const sourcesAllowed=checkSources ? checkSources(c.sources,scopeHash) : taskSourcesVisible(c.sources,scopeHash,projected,row.state,scope);
-    return sourcesAllowed&&taskIntentRefsVisible(c.intentRefs??[],actor,projected)&&dueOrdersVisible(c.dueOrderScope,actor,projected);
+    const mailAllowed = !c.mailAttachmentOrigins?.length || hasScope(actor,'emails:read') && c.mailAttachmentOrigins.every(ref=>{
+      const file = visibleTaskMailAttachment(projected,row.id,ref);
+      return file && c.attachments?.some(saved=>this.sameTaskAttachment(saved,file));
+    });
+    return sourcesAllowed&&mailAllowed&&taskIntentRefsVisible(c.intentRefs??[],actor,projected)&&dueOrdersVisible(c.dueOrderScope,actor,projected);
   }
   private assertTaskSources(row:MistWorkspaceRow,actor:TokenPayload,c:TaskRecord){if(!this.taskSourcesAllowed(row,actor,c))fail('AGENT_TASK_SCOPE_CHANGED','任务可见范围已变化，请重新安排任务',403);}
   private async taskViewSourcesAllowed(db: any, row: MistWorkspaceRow, actor: TokenPayload, task: TaskRecord, visible?: MistState, checkSources?: ReturnType<typeof prepareTaskSourceVisibility>) {
@@ -766,14 +793,15 @@ export class MistRepository {
   async authorizePersonalAgentVoice(prior:TokenPayload,workspaceId:string){if(isAgentActor(prior))fail('FORBIDDEN','语音只供本人使用',403);await this.transact(async db=>{const actor=await this.taskAccess(db,prior,workspaceId,'ai:chat');await assertPersonalVoiceAvailable(db,actor,workspaceId);});}
   async assignPersonalAgentTask(prior:TokenPayload,workspaceId:string,input:Record<string,unknown>,make:MakeServiceCredential,automationId?:string,files: MistFileInput[] = [],voiceSessionId?:string){
     if(isAgentActor(prior))fail('FORBIDDEN','任务须由本人安排',403);
-    if(Object.keys(input).some(k=>!['requestId','name','instructions','locale','conversationId','intentRefs','attachmentRefs','historyTaskIds'].includes(k)))fail('INVALID_INPUT','任务字段无效',400);
+    if(Object.keys(input).some(k=>!['requestId','name','instructions','locale','conversationId','intentRefs','attachmentRefs','mailAttachmentRefs','historyTaskIds'].includes(k)))fail('INVALID_INPUT','任务字段无效',400);
     const attachmentRefs = taskAttachmentRefs(input.attachmentRefs);
+    const mailAttachmentRefs = taskMailAttachmentRefs(input.mailAttachmentRefs);
     const historyIds = parseTaskHistoryIds(input.historyTaskIds);
     if (historyIds?.length && (automationId || typeof input.conversationId !== 'string'
       || !/^[A-Za-z0-9_-]{8,64}$/.test(input.conversationId))) fail('INVALID_INPUT', '仅可引用当前对话的历史任务', 400);
-    if (attachmentRefs.length && (automationId || typeof input.conversationId !== 'string'
+    if ((attachmentRefs.length || mailAttachmentRefs.length) && (automationId || typeof input.conversationId !== 'string'
       || !/^[A-Za-z0-9_-]{8,64}$/.test(input.conversationId))) fail('INVALID_UPLOAD', '仅可引用当前对话的附件', 400);
-    if (files.length + attachmentRefs.length > TASK_ATTACHMENT_COUNT) fail('INVALID_UPLOAD', '最多 6 个附件', 400);
+    if (files.length + attachmentRefs.length + mailAttachmentRefs.length > TASK_ATTACHMENT_COUNT) fail('INVALID_UPLOAD', '最多 6 个附件', 400);
     if(input.intentRefs!==undefined)await this.transact(async db=>{const{actor,row}=await this.own(db,prior,workspaceId,'ai:chat');validateTaskIntentRefs(input.intentRefs,actor,this.accessView(row,actor,scopeOf(row)).state);});
     assertTaskAttachmentLimits(files.map(file=>file.bytes.length));
     if (files.length) {
@@ -781,7 +809,7 @@ export class MistRepository {
       await validateTaskUploadFiles(files);
     }
     const identity=await this.ensurePersonalAgent(prior,workspaceId,make);
-    return this.createAgentTask(prior,workspaceId,{requestId:input.requestId,identityId:identity.id,name:input.name,instructions:input.instructions,executor:'platform',...(input.locale!==undefined?{locale:input.locale}:{}),...(input.conversationId!==undefined?{conversationId:input.conversationId}:{}),...(input.intentRefs!==undefined?{intentRefs:input.intentRefs}:{})},automationId,files,attachmentRefs,{requestedIds:historyIds,voiceSessionId});
+    return this.createAgentTask(prior,workspaceId,{requestId:input.requestId,identityId:identity.id,name:input.name,instructions:input.instructions,executor:'platform',...(input.locale!==undefined?{locale:input.locale}:{}),...(input.conversationId!==undefined?{conversationId:input.conversationId}:{}),...(input.intentRefs!==undefined?{intentRefs:input.intentRefs}:{})},automationId,files,attachmentRefs,{requestedIds:historyIds,voiceSessionId,mailAttachmentRefs});
   }
   async authorizePersonalTaskUpload(prior:TokenPayload,workspaceId:string){
     if(isAgentActor(prior))fail('FORBIDDEN','任务须由本人安排',403);
@@ -1264,9 +1292,10 @@ export class MistRepository {
       }
     }
   }
-  async createAgentTask(prior:TokenPayload,workspaceId:string,input:Record<string,unknown>,automationId?:string,files:MistFileInput[]=[],attachmentRefs:TaskAttachmentRef[]=[],personalHistory?:{requestedIds?:string[];voiceSessionId?:string}){
+  async createAgentTask(prior:TokenPayload,workspaceId:string,input:Record<string,unknown>,automationId?:string,files:MistFileInput[]=[],attachmentRefs:TaskAttachmentRef[]=[],personalHistory?:{requestedIds?:string[];voiceSessionId?:string;mailAttachmentRefs?:TaskMailAttachmentRef[]}){
     if(isAgentActor(prior))fail('FORBIDDEN','任务须由本人安排',403);
-    if(attachmentRefs.length&&(input.executor!=='platform'||automationId))fail('INVALID_UPLOAD','附件仅用于本人的小竹对话',400);
+    const mailAttachmentRefs=personalHistory?.mailAttachmentRefs??[];
+    if((attachmentRefs.length||mailAttachmentRefs.length)&&(input.executor!=='platform'||automationId))fail('INVALID_UPLOAD','附件仅用于本人的小竹对话',400);
     const metadata=files.map(validateFileInput);
     // Keep the same private file IDs if the database transaction is retried.
     let stored: Promise<MistStoredFile[]> | undefined;
@@ -1286,10 +1315,19 @@ export class MistRepository {
         privacy=uploadPrivacy;
         if(metadata.some(file=>restrictedUploadContent(row.state,actor,fileOwner(row),uploadPrivacy,file.sha256,file.size)))fail('FORBIDDEN','该附件的原件受权限限制',403);
       }
-      const attachments=files.length||attachmentRefs.length?{
-        fingerprint:attachmentRefs.length?{uploads:metadata,refs:attachmentRefs}:metadata,
+      const attachments=files.length||attachmentRefs.length||mailAttachmentRefs.length?{
+        fingerprint:attachmentRefs.length||mailAttachmentRefs.length?{
+          uploads:metadata,refs:attachmentRefs,...(mailAttachmentRefs.length?{mailRefs:mailAttachmentRefs}:{}),
+        }:metadata,
         save:async()=>{
           const reused: MistStoredFile[] = [], origins: TaskAttachmentRef[] = [], readScopes: TaskAttachmentReadScope[] = [];
+          const mailOrigins: TaskMailAttachmentRef[] = [...mailAttachmentRefs];
+          for (const ref of mailAttachmentRefs) {
+            const file = visibleTaskMailAttachment(visible,row.id,ref);
+            if (!file || !refs.some(source=>source.kind==='emails'&&source.id===ref.messageId))
+              fail('FILE_NOT_FOUND','邮件附件不存在或无权访问',404);
+            reused.push(file);
+          }
           for (const ref of attachmentRefs) {
             const source = await this.resolveTaskAttachment(db, row, actor, taskInput.conversationId as string, ref);
             const original = source.origin.taskId === ref.taskId ? source
@@ -1302,7 +1340,10 @@ export class MistRepository {
             }
             reused.push(original.file);
             origins.push(source.origin);
+            const mailOrigin=original.task.mailAttachmentOrigins?.find(origin=>origin.fileId===ref.fileId);
+            if(mailOrigin)mailOrigins.push(mailOrigin);
           }
+          if (new Set(reused.map(file=>file.id)).size!==reused.length) fail('INVALID_UPLOAD','引用附件重复',400);
           assertTaskAttachmentLimits([...metadata.map(file=>file.size), ...reused.map(file=>file.size)]);
           if (reused.length) {
             privacy??=await prepareFilePrivacy(this.files,row.id,row.state);
@@ -1326,7 +1367,7 @@ export class MistRepository {
               throw error;
             }
           })());
-          return { files: [...uploaded, ...reused], origins, readScopes };
+          return { files: [...uploaded, ...reused], origins, mailOrigins, readScopes };
         },
       }:undefined;
       const history=personalHistory ? {

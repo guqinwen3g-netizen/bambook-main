@@ -8,7 +8,7 @@ import {answerFingerprint,answerRequestBody,isCurrentTaskUpdate,plainAnswerRecei
 import React from 'react';
 import type { AgentIdentityView } from '../../../../server/src/shared/mistAgentIdentities';
 import type { AgentTaskPage, AgentTaskView } from '../../../../server/src/shared/mistAgentTasks';
-import type { TaskAttachmentRef } from '../../../../server/src/shared/mistTaskAttachments';
+import type { TaskAttachmentRef, TaskMailAttachmentRef } from '../../../../server/src/shared/mistTaskAttachments';
 import { readPendingSubmissions, savePendingSubmissions, submissionDraftKey, submissionFingerprint, type PendingSubmission } from './xiaozhuSubmissions';
 import { normalizeAgentTaskIntentRefs, TASK_ACCESS_BATCH_LIMIT, type AgentTaskIntentRef } from '../../../../server/src/shared/mistAgentTasks';
 import { interfaceLocale } from '../../../../services/interfaceLanguage';
@@ -1043,7 +1043,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
   React.useEffect(() => {
     syncProgressTargets.current?.();
   }, [foregroundId, backgroundIds, base, enabled, scope]);
-  const send = async (text: string, history: AgentTaskView[] = [], conversationId?: string, intentRefs:AgentTaskIntentRef[]=[], files:File[]=[], attachmentRefs:ReadonlyArray<TaskAttachmentRef>=[], localFileRevision?:string): Promise<AgentTaskView | null> => {
+  const send = async (text: string, history: AgentTaskView[] = [], conversationId?: string, intentRefs:AgentTaskIntentRef[]=[], files:File[]=[], attachmentRefs:ReadonlyArray<TaskAttachmentRef>=[], localFileRevision?:string, mailAttachmentRefs:readonly TaskMailAttachmentRef[]=[]): Promise<AgentTaskView | null> => {
     const message = text.trim();
     if (!message || sendRequest.current || receiptRead.current || !base || loading || checkingAvailability || error || !available) return null;
     const bound = scope, controller = new AbortController();
@@ -1055,7 +1055,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
     let firstAttempt: string | undefined, attemptedFingerprint: string | undefined;
     try {
       const refs = normalizeAgentTaskIntentRefs(intentRefs);
-      const fingerprint = await submissionFingerprint(visibleConversationId??conversationId,message,refs,attachmentRefs,files);
+      const fingerprint = await submissionFingerprint(visibleConversationId??conversationId,message,refs,attachmentRefs,files,mailAttachmentRefs);
       if (!isCurrent()) return null;
       attemptedFingerprint=fingerprint;
 
@@ -1075,7 +1075,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
         if (!isCurrent() || controller.signal.aborted) return null;
       }
       if (!saved) {
-        const draftKey = submissionDraftKey(message,refs);
+        const draftKey = submissionDraftKey(message,refs,mailAttachmentRefs);
         if ([...pending.current.values()].some(entry=>entry.recoveredFromStorage && entry.hasAttachments
           && (entry.sourceConversationId??entry.conversationId)===(visibleConversationId??conversationId) && entry.draftKey===draftKey))
           throw new Error('请恢复原附件后重试，或先核对提交结果');
@@ -1084,7 +1084,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
           .filter(task=>task.conversationId===conversationId&&task.executor==='platform'&&task.state==='succeeded'&&task.result)
           .map(task=>task.id))].slice(-TASK_HISTORY_TURNS) : [];
         saved = { requestId: crypto.randomUUID(), instructions: message, historyTaskIds, locale: interfaceLocale(),
-          conversationId, sourceConversationId:visibleConversationId??conversationId, draftKey, hasAttachments:!!(files.length||attachmentRefs.length),localFileRevision };
+          conversationId, sourceConversationId:visibleConversationId??conversationId, draftKey, hasAttachments:!!(files.length||attachmentRefs.length||mailAttachmentRefs.length),localFileRevision };
         pending.current.set(fingerprint, saved);
         savePendingSubmissions(bound,pending.current);
         firstAttempt = fingerprint;
@@ -1093,7 +1093,8 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       const target = saved.conversationId;
       if (!result) {
         const body = { requestId,instructions,locale,name: textPrefix(message,60), ...(target ? { conversationId:target } : {}),
-          ...(historyTaskIds !== undefined ? { historyTaskIds } : {}), ...(refs.length ? { intentRefs: refs } : {}), ...(attachmentRefs.length ? { attachmentRefs } : {}) };
+          ...(historyTaskIds !== undefined ? { historyTaskIds } : {}), ...(refs.length ? { intentRefs: refs } : {}),
+          ...(attachmentRefs.length ? { attachmentRefs } : {}), ...(mailAttachmentRefs.length ? { mailAttachmentRefs } : {}) };
         let submission: RequestInit = { method: 'POST', body: JSON.stringify(body) };
         if (files.length) {
           const form = new FormData();
