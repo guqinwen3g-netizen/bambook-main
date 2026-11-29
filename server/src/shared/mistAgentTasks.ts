@@ -1,6 +1,6 @@
 import type { PdfVisualCandidate, TaskAttachment } from './mistTaskAttachments';
 /** Public task views contain no service credential or execution lease secret. */
-export const AGENT_TASK_INTENT_KINDS = ['orders','invoices','customers','purchases','shipments','developments','risks'] as const;
+export const AGENT_TASK_INTENT_KINDS = ['orders','invoices','customers','purchases','shipments','developments','risks','emails'] as const;
 export type AgentTaskIntentKind = typeof AGENT_TASK_INTENT_KINDS[number];
 /** User-selected intent, never a claim that the task has read the referenced data. */
 export type AgentTaskIntentRef = { kind: AgentTaskIntentKind; id: string };

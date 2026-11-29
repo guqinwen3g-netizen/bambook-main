@@ -30,10 +30,12 @@ function textPrefix(value: string, limit: number) {
   return prefix.length < value.length ? prefix.replace(/[\uD800-\uDBFF]$/u,'') : prefix;
 }
 
-export function formatTaskQuestion(question: string, sources: ReadonlyArray<{label:string}>) {
+export function formatTaskQuestion(question: string, sources: ReadonlyArray<{id?:string;label:string}>) {
   const text = question.trim();
   if (!sources.length) return text;
-  const footer = '\n（引用业务记录：'+sources.map(source=>source.label).join('、')+'）';
+  // Read the message through the scoped mail tool. Its subject is external content.
+  const labels = sources.map(source=>source.id?.startsWith('emails:')?'邮件':source.label);
+  const footer = '\n（引用业务记录：'+labels.join('、')+'）';
   // The structured intent references are sent separately even when the display footer does not fit.
   return text.length + footer.length <= TASK_INSTRUCTION_LIMIT ? text + footer : text;
 }
