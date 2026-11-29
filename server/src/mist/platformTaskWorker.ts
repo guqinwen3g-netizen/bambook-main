@@ -9,7 +9,7 @@ import{agentCommandSensitivity,handleMcpMessage,MCP_SOURCE_RULES,platformTaskMod
 import type{AgentActor}from'./agentDelegation';
 import type{MakeTaskCredential,PlatformTaskJob,PlatformTaskReleaseIssue}from'./agentTasks';
 import type{MistRepository,PlatformTaskImageCache}from'./repository';
-import{MistApiError}from'./errors';
+import{MistApiError,PlatformVisualOriginalUnavailable}from'./errors';
 import{responseLanguagePrompt,responseUserMessage}from'./responseLanguage';
 import{parsePlatformTaskPlan,platformTaskHistory,platformTaskAttachmentHandles,requestedTaskAttachmentScope,explicitPdfVisualPages,scopedAttachmentTaskSteps,shortDisjointPdfContinuationPlan,shortPdfContinuationPlan,shortOfficeTailPlan,ATTACHMENT_PREFETCH_CHARS,resolvePlatformFileContinuation,convertedQuotationCoverage,requestsAllConvertedQuotationLines,PLATFORM_TASK_ATTACHMENT_PREFIX,PLATFORM_TASK_RESULT_LIMIT,PLATFORM_TASK_TURN_LIMIT,type PlatformTaskContext,type PlatformTaskPlan,type PlatformTaskStep}from'./platformTaskPlan';
 import{nextTaskIntentRead,taskIntentReadTargets}from'./agentTaskIntentRefs';
@@ -652,11 +652,13 @@ export class MistPlatformTaskWorker{
       if(!actor){await this.repository.deferPlatformTaskJob(job).catch(()=>this.options.onError?.('PLATFORM_TASK_DEFER_FAILED'));return;}
       if(!abort.signal.aborted){
         if(phase==='model'&&error instanceof LlmProviderRetryError)providerRetryAt=error.retryNotBefore;
-        issue=/^MODEL_PLAN_/.test(String(error?.message))?'model_response_invalid'
+        issue=error instanceof PlatformVisualOriginalUnavailable?'visual_original_unavailable'
+          :/^MODEL_PLAN_/.test(String(error?.message))?'model_response_invalid'
           :phase==='model'&&error instanceof LlmProviderCooldownError?'model_cooldown'
           :phase==='model'&&error instanceof PlatformModelTimeout?'model_timeout'
           :phase==='model'||error?.message==='MODEL_UNAVAILABLE'?'model_unavailable':undefined;
-        this.options.onError?.(issue?'PLATFORM_TASK_MODEL_RETRY':'PLATFORM_TASK_RECOVERY_REQUIRED');
+        this.options.onError?.(issue==='visual_original_unavailable'?'PLATFORM_TASK_VISUAL_ORIGINAL_UNAVAILABLE'
+          :issue?'PLATFORM_TASK_MODEL_RETRY':'PLATFORM_TASK_RECOVERY_REQUIRED');
       }
     }finally{
       clearInterval(pulse);

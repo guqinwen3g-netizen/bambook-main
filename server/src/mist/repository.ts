@@ -19,7 +19,7 @@ import type { TokenPayload } from '../auth/service';
 import type { AgentTaskIntentRef, AgentTaskQuestion, AgentTaskView, AttachmentScopeCorrection } from '../shared/mistAgentTasks';
 import type { MistState, MistCommand, MistContext } from '../shared/mistWorkspace';
 import { freshMistAuthority, type FreshAuthority } from './authority';
-import { fail, MistApiError } from './errors';
+import { fail, MistApiError, PlatformVisualOriginalUnavailable } from './errors';
 import { mistApprovalAuthority, mistQcTransferAuthority } from './context';
 import {parseOrderMainApprovalSource,type SubmittedOrderMain} from '../shared/mistOrderApprovalSource';
 import {CompanyAccessError} from '../auth/companyAccess';
@@ -2434,6 +2434,13 @@ export class MistRepository {
     await this.files.read(workspaceId,current);
     return names;
   }
+  private async readPlatformVisualOriginal(workspaceId:string,file:MistStoredFile){
+    try{return await this.files.read(workspaceId,file);}
+    catch(error){
+      if(error instanceof MistApiError&&error.code==='FILE_NOT_FOUND')throw new PlatformVisualOriginalUnavailable();
+      throw error;
+    }
+  }
   async platformTaskImages(prior: AgentActor, workspaceId: string, rendered: PlatformTaskImageCache,
     scans:readonly {fileId:string;pages:readonly number[];sha256:string}[]= [],
   ):Promise<Array<{name:string;url:string;pdfPage?:{file:string;page:number}}>> {
@@ -2442,7 +2449,7 @@ export class MistRepository {
     const images=files.flatMap((file,index)=>!excludedFileIds?.has(file.id)&&(!allowedFiles||allowedFiles.has(file.id))&&isTaskImage(file.name)?[{file,name:labels[index]}]:[]);
     const prepared=await Promise.all(images.map(async ({file,name}) => {
       // Check the live original even when a previous model turn rendered the same image.
-      const bytes = await this.files.read(workspaceId, file);
+      const bytes = await this.readPlatformVisualOriginal(workspaceId, file);
       const cached = rendered.get(file.id);
       if (cached && cached.sha256 === file.sha256) return { name, url: cached.url };
       rendered.delete(file.id);
@@ -2473,7 +2480,7 @@ export class MistRepository {
       }
       const missingPages=pages.filter(page=>!urls.has(page));
       if(missingPages.length){
-        const bytes=await this.files.read(workspaceId,file);
+        const bytes=await this.readPlatformVisualOriginal(workspaceId,file);
         for await(const [page,jpeg] of renderPdfPageJpegs(bytes,missingPages)){
           urls.set(page,'data:image/jpeg;base64,'+jpeg.toString('base64'));
         }
@@ -2496,7 +2503,7 @@ export class MistRepository {
         ||!target?.pages.includes(page)||currentScope.excludedFileIds?.has(file.id)||currentScope.allowedFiles&&!currentScope.allowedFiles.has(file.id))
         fail('FILE_NOT_FOUND','附件不在当前任务内',404);
       if(!verified.has(file.id)){
-        await this.files.read(workspaceId,stillVisible);
+        await this.readPlatformVisualOriginal(workspaceId,stillVisible);
         verified.add(file.id);
       }
     }

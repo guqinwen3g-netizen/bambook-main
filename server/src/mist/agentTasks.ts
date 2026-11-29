@@ -251,7 +251,7 @@ async function save(db: any, row: any, before: TaskRecord, next: TaskRecord) {
 async function event(db: any, c: TaskRecord, actor: TokenPayload, action: string, requestId: string, now: number, attachmentIds?: string[]) {
   const request = EVENT_PREFIX + c.id + ':' + hash(requestId).slice(0, 32);
   if (await db.mistCommandReceipt.findUnique({ where: { workspaceId_requestId: { workspaceId: c.workspaceId, requestId: request } } })) fail('CONFLICT', '操作编号已使用，请核对原结果', 409);
-  const value: AgentTaskEvent = { action, at: new Date(now).toISOString(), actorId: actor.userId,actorName:['claimed','checkpoint','waiting_human','question','waiting_time','waiting_condition','condition_changed','condition_deadline','model_retry','model_paused','recovering','finished'].includes(action)?c.identityName:actor.displayName||'本人', version: c.version, state: c.state };
+  const value: AgentTaskEvent = { action, at: new Date(now).toISOString(), actorId: actor.userId,actorName:['claimed','checkpoint','waiting_human','question','waiting_time','waiting_condition','condition_changed','condition_deadline','model_retry','model_paused','attachment_paused','recovering','finished'].includes(action)?c.identityName:actor.displayName||'本人', version: c.version, state: c.state };
   await db.mistCommandReceipt.create({ data: { id: randomUUID(), workspaceId: c.workspaceId, requestId: request, actorId: actor.userId, inputHash: EVENT_HASH, expectedRevision: 0, result: { revision: 0, taskId: c.id, event: value, operation: { action, inputHash: c.lastInputHash,...(action==='connected'?{controlGeneration:c.control?.generation}:{}),...(attachmentIds?.length?{attachmentIds}:{}) } }, createdAt: new Date(now) } });
 }
 function next(c: TaskRecord, now: number, action: string, requestId: string, input: unknown): TaskRecord {
@@ -437,7 +437,7 @@ export async function acknowledgePlatformStep(db:any,actor:AgentActor,lease:Agen
   await save(db,row,c,n);
 }
 /** Release only this completed local runner; human stop/pause or a revoked grant always wins. */
-export type PlatformTaskReleaseIssue = 'model_unavailable' | 'model_timeout' | 'model_response_invalid' | 'model_cooldown' | 'daily_limit' | 'quota_pending';
+export type PlatformTaskReleaseIssue = 'model_unavailable' | 'model_timeout' | 'model_response_invalid' | 'model_cooldown' | 'daily_limit' | 'quota_pending' | 'visual_original_unavailable';
 export async function releasePlatformTask(db:any,actor:AgentActor,lease:AgentTaskLease,issue:PlatformTaskReleaseIssue|undefined,now:number,providerRetryAt?:number){
   await lockTaskRecord(db,lease.workspaceId,lease.taskId);const{row,value:c}=await assertTaskLease(db,actor,lease,now);
   if(c.executor!=='platform'||actor.agentExecutor!=='platform'||!c.platform)fail('FORBIDDEN','请使用平台任务执行器',403);
@@ -447,6 +447,17 @@ export async function releasePlatformTask(db:any,actor:AgentActor,lease:AgentTas
       platform:{...c.platform,nextRunAt:now+1000,waitingForModelQuota:true,issue:undefined,retryAt:undefined,
         providerRetryAt:undefined,modelFallbackAt:undefined,checkpointBeforeIssue:undefined}});
     return;
+  }
+  if(issue==='visual_original_unavailable'){
+    const action='attachment_paused',requestId=randomUUID();
+    const checkpoint=c.locale==='en-US'
+      ? 'The original attachment could not be verified. Restore it to continue, or upload it again and assign a new task.'
+      : '附件原件无法核验。恢复原件后可继续，或重新上传后交办。';
+    const n={...next(c,now,action,requestId,[issue]),state:'paused' as const,controlVersion:c.controlVersion+1,
+      runtimeUsedMs:usedRuntime(c,now),lease:undefined,checkpoint,
+      platform:{...c.platform,issue:undefined,retryAt:undefined,providerRetryAt:undefined,modelFallbackAt:undefined,
+        waitingForModelQuota:undefined,checkpointBeforeIssue:c.platform.checkpointBeforeIssue??c.checkpoint}};
+    await save(db,row,c,n);await event(db,n,actor,action,requestId,now);return;
   }
   if(issue==='daily_limit'){
     // 用量上限不是模型故障：立即暂停、不计失败次数；本人次日恢复后从原步骤继续。
