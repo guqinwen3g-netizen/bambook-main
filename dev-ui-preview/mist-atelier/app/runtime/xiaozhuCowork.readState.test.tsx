@@ -1063,6 +1063,38 @@ it('keeps the original text receipt when a cached answer loses access, then veri
  } finally {saveTaskControls(store,new Map());}
 });
 
+it.each([false,true])('refreshes task progress without confirming an uncertain original receipt (newer update=%s)',async newerUpdate=>{
+ const store='receipt-task-progress',requestId='00000000-0000-4000-8000-000000000081';
+ const answered={...task,version:3,state:'paused' as const,
+  questions:[{id:'q1',question:'原问题',answer:'原答复',answeredAt:task.updatedAt}]};
+ const completed={...answered,version:4,state:'succeeded' as const,result:'刚完成的报告'};
+ const newer={...completed,version:5,result:'最新报告'};
+ saveTaskControls(store,new Map([['task',{action:'answer',requestId,version:2,questionId:'q1',fingerprint:'c'.repeat(64)}]]));
+ const saved=readTaskControls(store);
+ let finishDetail:(response:unknown)=>void=()=>{};
+ api.mockImplementation(async(url:string)=>{
+  if(url.includes('/task/answer/receipt/'))throw Object.assign(new Error('无法取得原回执'),{status:404,code:'RECEIPT_NOT_FOUND'});
+  if(url.endsWith('/agent-tasks/task'))return new Promise(resolve=>{finishDetail=resolve;});
+  if(url.endsWith('/agent-tasks'))return {items:[answered],nextCursor:null};
+  return loaded(url);
+ });
+ function Scenario(){channel=useXiaozhuCowork('workspace','account:workspace',true,undefined,undefined,saved,store);return <div/>;}
+ host=document.createElement('div');document.body.append(host);root=createRoot(host);
+ try{
+  await act(async()=>root!.render(<Scenario/>));
+  expect(api.mock.calls.filter(([url])=>url.endsWith('/agent-tasks/task'))).toHaveLength(1);
+  await act(async()=>{
+   if(newerUpdate)channel.applyTaskUpdate(newer);
+   finishDetail({item:completed});
+  });
+  const expected=newerUpdate?newer:completed;
+  expect(channel.tasks[0]).toMatchObject({version:expected.version,state:'succeeded',result:expected.result});
+  expect(channel.controls.task?.answerReceiptRecovered).toBeUndefined();
+  expect(readTaskControls(store).get('task')?.requestId).toBe(requestId);
+  expect(api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
+ }finally{saveTaskControls(store,new Map());}
+});
+
 it.each([false,true])('does not confirm another tab’s identical answer as the original receipt (attachment=%s)',async attached=>{
  const asking={...task,state:'waiting_human',version:2,canControl:true,questions:[{id:'q1',question:'请给出交期'}]};
  const answered={...asking,state:'queued',version:3,questions:[{...asking.questions[0],answer:'1 月 18 日',answeredAt:task.updatedAt,
