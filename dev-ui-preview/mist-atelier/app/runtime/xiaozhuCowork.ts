@@ -234,6 +234,17 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
     ids.delete(id);
     return ids.size ? { scope, ids } : undefined;
   }), [scope]);
+  const acceptCreatedTask = React.useCallback((task: AgentTaskView) => {
+    let item=task;
+    if (restrictedTask(task)) {
+      // A verified creation receipt still confirms a denial when its task version is older.
+      maskReports([task.id]);
+      clearStaleProgress(task.id);
+      item=restrictReport(task);
+    }
+    setTasks(old=>upsertTask(old,item));
+    return item;
+  },[clearStaleProgress,maskReports]);
   const live = React.useRef(scope); live.current = scope;
   const origin = React.useRef(originTaskId); origin.current = originTaskId;
   const trackedOrigin = React.useRef<{scope:string;id:string}|undefined>(undefined);
@@ -513,7 +524,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
           if (signal.aborted || !authorized() || pending.current.get(fingerprint)!==entry) return;
           pending.current.delete(fingerprint);
           savePendingSubmissions(scope,pending.current);
-          setTasks(old=>upsertTask(old,task));
+          acceptCreatedTask(task);
           publishCreation(entry.requestId,task);
           setSendFailure(old=>old&&(entry.sourceConversationId??entry.conversationId)===old.conversationId?undefined:old);
           setRecoveredSubmissions(old=>[...old,{...entry,fingerprint}]);
@@ -533,7 +544,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
         if(receiptReconnectPending.current)void reconcileReceipts('reconnect');
       }
     }
-  },[base,enabled,publishCreation,scope]);
+  },[acceptCreatedTask,base,enabled,publishCreation,scope]);
   const clearDeniedHistory = React.useCallback(()=>{
     deniedHistory.current++;trackedOrigin.current=undefined;
     receiptReconnectPending.current=false;receiptRead.current?.abort();
@@ -1062,8 +1073,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
 
       pending.current.delete(fingerprint);
       savePendingSubmissions(bound,pending.current);
-      const item = target && !result.item.conversationId ? { ...result.item, conversationId:target } : result.item;
-      setTasks(old => upsertTask(old,item));
+      const item = acceptCreatedTask(target && !result.item.conversationId ? { ...result.item, conversationId:target } : result.item);
       publishCreation(requestId,item);
       window.dispatchEvent(new Event('bambook:agent-task-update'));
       return item;

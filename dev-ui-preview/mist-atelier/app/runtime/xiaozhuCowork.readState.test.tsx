@@ -7,7 +7,7 @@ const api=vi.hoisted(()=>vi.fn());
 vi.mock('./workspace',()=>({mistApiRequest:(...args:any[])=>api(...args)}));
 import {conversationsOf,useXiaozhuCowork} from './xiaozhuCowork';
 import {readTaskControls,saveTaskControls} from './xiaozhuControlRequests';
-import {savePendingSubmissions} from './xiaozhuSubmissions';
+import {readPendingSubmissions,savePendingSubmissions} from './xiaozhuSubmissions';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
 let root:Root|undefined,host:HTMLElement,channel:ReturnType<typeof useXiaozhuCowork>;
 const task={id:'task',identityId:'identity',executor:'platform',state:'succeeded',instructions:'原业务核对',result:'已完成',createdAt:'2026-11-17T04:00:00Z',updatedAt:'2026-11-17T04:01:00Z'};
@@ -1629,6 +1629,88 @@ it('keeps an old receipt from restoring a report after history returns a permiss
   expect(channel.hasPendingSubmission).toBe(true);
   expect(channel.checkingReceipt).toBe(false);
  } finally{savePendingSubmissions(scope,new Map());}
+});
+
+it.each([
+ ['manual',2],['manual',3],['same submission',2],['same submission',3],
+] as const)('keeps a source masked after a restricted local %s receipt at version %i and a delayed history response',async(mode,receiptVersion)=>{
+ const scope='account:workspace',conversationId='c_local_receipt';
+ const cached={...task,id:'created-task',name:'原报告名称',conversationId,version:3,result:'原订单报告'};
+ const other={...task,id:'some-other-report',version:3,result:'另一份报告仍可读'};
+ const otherRequestId='01234567-0123-4567-89ab-0123456789ab';
+ savePendingSubmissions(scope,new Map([['another-draft',{
+  requestId:otherRequestId,instructions:'另一草稿',locale:'zh-CN',draftKey:'another-draft',
+  conversationId:'c_unrelated_draft',hasAttachments:false,
+ }]]));
+ let requestId='',listReads=0;
+ let finishReceipt:(value:unknown)=>void=()=>{},finishHistory:(value:unknown)=>void=()=>{};
+ const refs=[{taskId:'00000000-0000-4000-8000-000000000041',fileId:'00000000-0000-4000-8000-000000000042'}];
+ const send=()=>channel.send(cached.instructions,[],conversationId,[],[],refs);
+ api.mockImplementation(async(url:string,init?:RequestInit)=>{
+  if(url.endsWith('/personal-agent/tasks')&&init?.method==='POST'){
+   requestId=JSON.parse(String(init.body)).requestId;
+   throw Object.assign(Error('创建响应丢失'),{status:0});
+  }
+  if(requestId&&url.endsWith('/personal-agent/tasks/receipt/'+requestId))
+   return new Promise(resolve=>{finishReceipt=resolve;});
+  if(url.endsWith('/personal-agent/tasks/receipt/'+otherRequestId))throw Object.assign(Error('暂未查到回执'),{status:404});
+  if(url.includes('/personal-agent/task-access?'))return {restrictedIds:[]};
+  if(url.endsWith('/agent-tasks'))return ++listReads===1 ? {items:[cached,other],nextCursor:null}
+   : new Promise(resolve=>{finishHistory=resolve;});
+  return loaded(url);
+ });
+ try{
+  host=document.createElement('div');document.body.append(host);root=createRoot(host);
+  await act(async()=>root!.render(<View conversationId={conversationId}/>));
+  await act(async()=>{await send();});
+  expect(channel.hasPendingSubmission).toBe(true);
+  await act(async()=>{void (mode==='manual'?channel.checkSubmission():send());});
+  await act(async()=>{void channel.reload();});
+  expect(channel.tasks.find(item=>item.id===cached.id)?.result).toBe(cached.result);
+
+  await act(async()=>finishReceipt({item:{...cached,version:receiptVersion,contentRestricted:true,
+   instructions:'',result:'',name:'Agent任务',canControl:false}}));
+  const masked=()=>channel.tasks.find(item=>item.id===cached.id);
+  expect(masked()).toMatchObject({contentRestricted:true,instructions:'',result:'',name:'Agent任务'});
+  expect(channel.hasPendingSubmission).toBe(false);
+  await act(async()=>finishHistory({items:[cached,other],nextCursor:null}));
+  expect(masked()).toMatchObject({contentRestricted:true,instructions:'',result:''});
+  expect(channel.tasks.find(item=>item.id===other.id)).toMatchObject(other);
+  expect([...readPendingSubmissions(scope).values()].map(entry=>entry.requestId)).toEqual([otherRequestId]);
+  expect(channel.recoveredSubmissions.some(entry=>entry.requestId===otherRequestId)).toBe(false);
+  expect(api.mock.calls.filter(([,init])=>init?.method==='POST')).toHaveLength(1);
+ }finally{savePendingSubmissions(scope,new Map());}
+});
+
+it.each([
+ ['manual','403'],['manual','404'],['same submission','403'],['same submission','mismatched conversation'],
+] as const)('does not mask a local %s on an unverified %s receipt',async(mode,rejected)=>{
+ const scope='account:workspace',conversationId='c_refused_local_receipt';
+ const cached={...task,id:'created-task',conversationId,version:3,result:'目前能读取的报告'};
+ const refs=[{taskId:'00000000-0000-4000-8000-000000000041',fileId:'00000000-0000-4000-8000-000000000042'}];
+ const send=()=>channel.send(cached.instructions,[],conversationId,[],[],refs);
+ api.mockImplementation(async(url:string,init?:RequestInit)=>{
+  if(url.endsWith('/personal-agent/tasks')&&init?.method==='POST')throw Object.assign(Error('创建响应丢失'),{status:0});
+  if(url.includes('/personal-agent/tasks/receipt/')){
+   if(rejected==='mismatched conversation')return {item:{...cached,conversationId:'c_other_conversation',contentRestricted:true}};
+   throw Object.assign(Error('回执未核对'),{status:Number(rejected)});
+  }
+  if(url.includes('/personal-agent/task-access?'))return {restrictedIds:[]};
+  if(url.endsWith('/agent-tasks'))return {items:[cached],nextCursor:null};
+  return loaded(url);
+ });
+ try{
+  host=document.createElement('div');document.body.append(host);root=createRoot(host);
+  await act(async()=>root!.render(<View conversationId={conversationId}/>));
+  await act(async()=>{await send();});
+  await act(async()=>{await (mode==='manual'?channel.checkSubmission():send());});
+  expect(channel.tasks[0]).toMatchObject(cached);
+  expect(channel.tasks[0].contentRestricted).toBeUndefined();
+  expect(channel.hasPendingSubmission).toBe(true);
+  expect(channel.recoveredSubmissions).toEqual([]);
+  expect(api.mock.calls.filter(([url])=>url.includes('/personal-agent/tasks/receipt/'))).toHaveLength(1);
+  expect(api.mock.calls.filter(([,init])=>init?.method==='POST')).toHaveLength(1);
+ }finally{savePendingSubmissions(scope,new Map());}
 });
 
 it('aborts a hanging first history request on disconnect and ignores its reply after recovery',async()=>{
