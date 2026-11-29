@@ -68,7 +68,8 @@ it('shows the current tool and scheduled retry in task details only while progre
  const executionStageSince=new Date(Date.now()-3_000).toISOString();
  let current={...row(),executor:'platform',state:'running',executionStage:'tool' as string|undefined,executionStageSince,
   trail:[{at:executionStageSince,kind:'read',label:'读取附件 交期.pdf',completed:false}],
-  executionIssue:undefined as {code:string;retryAt:string}|undefined};
+  executionIssue:undefined as {code:string;retryAt:string}|undefined,preparedImageCount:undefined as number|undefined,
+  preparedPdfPageCount:undefined as number|undefined};
  seam.api.mockImplementation((url:string)=>Promise.resolve(url.endsWith('/task')?{item:current}
   :url.includes('agent-identities')?{items:[identity()]}:url.endsWith('/history')?{items:[],nextCursor:null}:{items:[current],nextCursor:null}));
  try{
@@ -78,9 +79,11 @@ it('shows the current tool and scheduled retry in task details only while progre
   expect(getByRole(dialog,'status').textContent).toBe('读取附件 交期.pdf');
   expect(getByRole(dialog,'timer').textContent).toBe('· 3 秒');
   current={...current,version:4,state:'queued',executionStage:undefined,
-   executionIssue:{code:'model_timeout',retryAt:new Date(Date.now()+10_000).toISOString()}};
+   executionIssue:{code:'model_timeout',retryAt:new Date(Date.now()+10_000).toISOString()},
+   preparedImageCount:1,preparedPdfPageCount:1};
   await act(async()=>vi.advanceTimersByTimeAsync(2500));
   expect(queryByRole(dialog,'status')).toBeNull();
+  expect(dialog.textContent).not.toContain('本轮已准备');
   expect(getByText(dialog,'模型响应超时，等待重试')).toBeTruthy();
   expect(getByRole(dialog,'timer').textContent).toBe('· 最早 8 秒后重试');
   vi.spyOn(navigator,'onLine','get').mockReturnValue(false);
