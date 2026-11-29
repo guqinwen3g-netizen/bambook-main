@@ -64,8 +64,8 @@ let directory: string, fake: FakeMail, n = 0;
 beforeEach(async () => { directory = await fs.mkdtemp(path.join(os.tmpdir(), 'mist-mail-')); vi.stubEnv('MIST_LOCAL_WORKSPACE', '1'); vi.stubEnv('NODE_ENV', 'test'); vi.stubEnv('MIST_MAIL_ALLOWED_HOSTS', '127.0.0.1'); vi.stubEnv('MIST_MAIL_INSECURE_TLS_HOSTS', '127.0.0.1'); fake = new FakeMail(); fake.add('sales@sylway.cloud'); fake.add('customer-demo@sylway.cloud'); fake.add('finance@sylway.cloud'); });
 afterEach(async () => { vi.unstubAllEnvs(); await fs.rm(directory, { recursive: true, force: true }); });
 const W = '/api/mist/workspaces/';
-async function setup() {
-  const local = createMistLocalRuntime({ directory }), app = createMistServer(undefined, { local, mailResolve:publicMailHost, mailTransport: fake.transport() });
+async function setup(mailTransport = fake.transport()) {
+  const local = createMistLocalRuntime({ directory }), app = createMistServer(undefined, { local, mailResolve:publicMailHost, mailTransport });
   const owner = request.agent(app); await owner.get('/api/mist/session').expect(200);
   let ws = (await owner.get(W + 'default').expect(200)).body.workspace;
   const latest = async (client = owner) => (ws = (await client.get(W + ws.id).expect(200)).body.workspace);
@@ -81,6 +81,45 @@ async function setup() {
 const realMessages = (ws: any, accountId: string) => ws.state.email.messages.filter((m: any) => m.accountId === accountId);
 
 describe('智能邮箱真实收发（服务端）', () => {
+  it.each([
+    ['阿里云', 'imap.qiye.aliyun.com', 'smtp.qiye.aliyun.com'],
+    ['腾讯', 'imap.exmail.qq.com', 'smtp.exmail.qq.com'],
+    ['网易', 'imaphz.qiye.163.com', 'smtphz.qiye.163.com'],
+  ])('国内企业邮箱 %s 的显式配置可校验凭据并同步来信', async (provider, imapHost, smtpHost) => {
+    vi.stubEnv('MIST_MAIL_ALLOW_PUBLIC_HOSTS', '1');
+    const address = 'orders@company.example';
+    const subject = '企业邮箱同步 ' + provider;
+    fake.add(address);
+    fake.put(address, 'INBOX', await raw(subject, { to: address }));
+    const injected = fake.transport();
+    const imap = vi.spyOn(injected, 'imap');
+    const smtpVerify = vi.spyOn(injected, 'smtpVerify');
+    const smtpSend = vi.spyOn(injected, 'smtpSend');
+    const t = await setup(injected);
+    const settings = { imapHost, imapPort: 993, imapSecure: true, smtpHost, smtpPort: 465, smtpSecure: true, username: address };
+    const created = await t.command('email.account.save', { input: { address, displayName: provider, kind: 'personal', memberIds: [], aliases: [], signature: '', transport: settings } });
+    const id = created.receipt.result.id as string;
+    const pinned = { ...settings, imapHost: '203.0.113.10', imapServername: imapHost, smtpHost: '203.0.113.10', smtpServername: smtpHost };
+    const secret = { username: address, password: SECRET };
+
+    const connected = await t.bind(id);
+    expect(connected.body.workspace.state.email.accounts.find((a: any) => a.id === id)).toMatchObject({
+      address, transport: settings, connection: 'connected', credentialSet: true, lastError: null,
+    });
+    expect(imap.mock.calls).toEqual([[pinned, secret, false]]);
+    expect(smtpVerify.mock.calls).toEqual([[pinned, secret, false]]);
+
+    const synced = await t.sync(id);
+    expect(synced.body.sync).toMatchObject({ added: 1, failedFolders: [], error: null });
+    const ws = await t.latest();
+    expect(realMessages(ws, id)).toMatchObject([{ subject }]);
+    expect(imap.mock.calls).toEqual([[pinned, secret, false], [pinned, secret, false]]);
+    expect(smtpVerify).toHaveBeenCalledTimes(1);
+    expect(smtpSend).not.toHaveBeenCalled();
+    expect(JSON.stringify(connected.body)).not.toContain(SECRET);
+    expect(JSON.stringify(ws)).not.toContain(SECRET);
+  });
+
   it('凭据只在登录校验成功后写入服务端私有文件，绝不回传或进入公司', async () => {
     const t = await setup(), id = await t.account('sales@sylway.cloud');
     const wrong = await t.bind(id, 'wrong-password', t.owner, 422);
