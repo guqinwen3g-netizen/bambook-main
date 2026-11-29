@@ -72,6 +72,19 @@ it('keeps hidden events at the exact cutoff and prunes them once they can no lon
   expect(restored.fire).toBeUndefined();
 });
 
+it('does not replay a known event whose date is corrected forward across the old window', () => {
+  const first = rule();
+  const seed = inbox(1, t0);
+  const primed = { ...first, ...evaluateAutomation(first, seed, t0).next };
+  const correctedAt = t0 + 8 * DAY;
+  const corrected = inbox(1, correctedAt);
+  const scan = evaluateAutomation(primed, corrected, correctedAt);
+  expect(scan.fire).toBeUndefined();
+  expect(scan.next.seen).toEqual(['m0']);
+  expect(scan.next.seenEventTimes).toEqual([correctedAt]);
+  expect(evaluateAutomation({ ...primed, ...scan.next }, corrected, correctedAt + 30000).fire).toBeUndefined();
+});
+
 it('retains known IDs when a legacy writer leaves mismatched timestamp metadata', () => {
   const c = rule();
   const primed = evaluateAutomation(c, inbox(1, t0), t0);

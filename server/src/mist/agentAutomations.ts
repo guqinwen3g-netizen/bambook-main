@@ -195,7 +195,11 @@ function knownEvents(c: AutomationRecord, rows: Array<{ id: string; at: number }
     const at = times?.[index];
     return [id, typeof at === 'number' && Number.isFinite(at) ? at : null] as const;
   }));
-  for (const row of rows) if (known.get(row.id) === null) known.set(row.id, row.at);
+  for (const row of rows) {
+    const at = known.get(row.id);
+    // Imported source metadata can correct the date without creating a new event.
+    if (at === null || (at !== undefined && row.at > at)) known.set(row.id, row.at);
+  }
   return known;
 }
 
