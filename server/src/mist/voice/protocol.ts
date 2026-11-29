@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 export const VOICE_ENDPOINT = 'wss://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue';
 export const VOICE_INPUT_RATE = 16000;
 export const VOICE_OUTPUT_RATE = 24000;
+export const VOICE_SESSION_TOOL_LIMIT = 100;
 export type VoiceConfig = { apiKey: string; voice: string; speed: number; loudness: number };
 export function voiceConfig(env: NodeJS.ProcessEnv = process.env): VoiceConfig | null {
   const apiKey = env.BAMBOOK_VOICE_API_KEY?.trim() ?? '';

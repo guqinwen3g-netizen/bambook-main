@@ -10,6 +10,7 @@ import type { AddressInfo } from 'node:net';
 import WebSocket, { WebSocketServer } from 'ws';
 import { createMistServer } from '../server';
 import { createMistLocalRuntime } from '../local';
+import type { MistRepository } from '../repository';
 import type { AgentTaskView } from '../../shared/mistAgentTasks';
 import type { VoiceBinding } from './service';
 let dir: string;
@@ -178,6 +179,109 @@ it('saves spoken tasks in the ticket conversation and refuses other conversation
     ]);
   }
 });
+it('recovers a committed voice task in its original session even when the browser never received its event', async () => {
+  const upstream = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  await once(upstream, 'listening');
+  let provider: WebSocket | undefined;
+  upstream.on('connection', peer => {
+    provider = peer;
+    peer.on('message', raw => {
+      if (JSON.parse(raw.toString()).type === 'session.create') peer.send(JSON.stringify({ type: 'session.created' }));
+    });
+  });
+  const local = createMistLocalRuntime({ directory: dir });
+  let voiceAvailable = true, modelAvailable = true, orderId = '', turns = 0;
+  const completedReport = '模拟订单核对完成。';
+  const app = createMistServer(undefined, { local,
+    voice: {
+      config: () => voiceAvailable ? { apiKey: 'test-only', voice: 'voice', speed: 0, loudness: 0 } : null,
+      connect: () => new WebSocket('ws://127.0.0.1:' + (upstream.address() as AddressInfo).port),
+    },
+    agentTasks: {
+      configured: () => modelAvailable,
+      complete: async () => JSON.stringify(++turns === 1
+        ? { name: 'bambook_get', arguments: { type: 'order', id: orderId } }
+        : { name: 'bambook_task', arguments: { action: 'finish', outcome: 'succeeded', result: completedReport } }),
+    },
+  });
+  const backend = createServer(app), detach = app.locals.voice.attach(backend), worker = app.locals.platformTaskWorker;
+  backend.listen(0, '127.0.0.1');
+  await once(backend, 'listening');
+  worker.start(3_600_000);
+  const committed = Promise.withResolvers<AgentTaskView>();
+  const letDispatchReturn = Promise.withResolvers<void>();
+  let browser: WebSocket | undefined;
+  try {
+    const { client, base } = await human(app, 'demo-sales');
+    const { workspace } = (await client.get(base).expect(200)).body;
+    orderId = workspace.state.orders[0].id;
+    const conversationId = 'c_voice_lost_receipt', origin = 'http://127.0.0.1';
+    const typed = (await client.post(base + '/personal-agent/tasks').send({
+      requestId: 'voice-' + 'a'.repeat(56), name: '文字交办', instructions: '普通文字任务。', conversationId,
+    }).expect(201)).body.item;
+    await client.post(base + '/agent-tasks/' + typed.id + '/cancel').send({ requestId: randomUUID(), version: typed.version }).expect(200);
+    const { id, ticket } = (await client.post(base + '/voice/sessions').set('Origin', origin).send({ conversationId }).expect(201)).body;
+    const recover = (sessionId = id, conversation = conversationId) => client
+      .get(base + '/voice/sessions/' + sessionId + '/task-receipts').query({ conversationId: conversation });
+
+    const repository = app.locals.mistRepository as MistRepository;
+    const assign = repository.assignPersonalAgentTask.bind(repository);
+    vi.spyOn(repository, 'assignPersonalAgentTask').mockImplementationOnce(async (...args) => {
+      const task = await assign(...args);
+      committed.resolve(task);
+      await letDispatchReturn.promise;
+      return task;
+    });
+    browser = new WebSocket('ws://127.0.0.1:' + (backend.address() as AddressInfo).port + '/api/mist/voice/stream?id=' + id,
+      ['bambook-voice-v1', 'bambook-ticket.' + ticket], { origin });
+    const messages: Array<{ type: string; creationRequestId?: string }> = [];
+    browser.on('message', raw => messages.push(JSON.parse(raw.toString())));
+    await once(browser, 'open');
+    await vi.waitFor(() => expect(messages.some(message => message.type === 'ready')).toBe(true));
+    const callId = 'create-lost-receipt';
+    provider!.send(JSON.stringify({ type: 'conversation.item.input_audio_transcription.completed',
+      event_id: 'utterance-lost-receipt', transcript: '核对这张模拟订单。' }));
+    provider!.send(JSON.stringify({ type: 'response.function_call_arguments.done',
+      items: [{ call_id: callId, name: 'bambook_voice_task', arguments: '{}' }] }));
+    const task = await committed.promise;
+    const providerClosed = once(provider!, 'close');
+    browser.terminate();
+    await providerClosed;
+    letDispatchReturn.resolve();
+    expect(messages.some(message => message.creationRequestId !== undefined)).toBe(false);
+
+    const requestId = 'voice-' + createHash('sha256').update(id + ':' + callId).digest('hex').slice(0, 56);
+    const queued = await recover().expect(200).expect('Cache-Control', 'private, no-store');
+    expect(queued.body.items).toEqual([{ requestId, item: expect.objectContaining({ id: task.id, conversationId, state: 'queued' }) }]);
+    await worker.tick(); await worker.settled();
+    voiceAvailable = modelAvailable = false;
+    const finished = await recover().expect(200);
+    expect(finished.body.items).toEqual([{ requestId, item: expect.objectContaining({ id: task.id, state: 'succeeded', result: completedReport }) }]);
+    await recover(randomUUID()).expect(200, { items: [] });
+    await recover(id, 'c_voice_other').expect(200, { items: [] });
+    await recover('invalid').expect(400);
+    await recover(id, '../invalid').expect(400);
+    await client.get(base + '/voice/sessions/' + id + '/task-receipts').expect(400);
+    const buyer = await human(app, 'demo-buyer');
+    await buyer.client.get(buyer.base + '/voice/sessions/' + id + '/task-receipts').query({ conversationId }).expect(200, { items: [] });
+    await client.get('/api/mist/workspaces/' + randomUUID() + '/voice/sessions/' + id + '/task-receipts').query({ conversationId }).expect(404);
+
+    await local.database.$transaction(async db => {
+      const row = await db.mistWorkspace.findUnique({ where: { id: workspace.id } });
+      await db.mistWorkspace.update({ where: { id: workspace.id }, data: { state: {
+        ...row.state, orders: row.state.orders.filter((order: { id: string }) => order.id !== orderId),
+      } } });
+    });
+    await recover().expect(200, { items: [] });
+  } finally {
+    letDispatchReturn.resolve();
+    browser?.terminate();
+    detach();
+    upstream.clients.forEach(peer => peer.terminate());
+    await Promise.all([worker.stop(), new Promise<void>(resolve => backend.close(() => resolve())), new Promise<void>(resolve => upstream.close(() => resolve()))]);
+  }
+});
+
 it('stops authorizing voice when the company administrator disables the personal Agent', async () => {
   const local = createMistLocalRuntime({ directory: dir }), app = createMistServer(undefined, { local });
   const sales = await human(app, 'demo-sales'), admin = await human(app, 'demo-admin');

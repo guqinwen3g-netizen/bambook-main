@@ -132,6 +132,11 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     res.setHeader('Cache-Control', 'private, no-store');
     res.json(options.voice?.status() ?? { configured: false });
   }));
+  router.get('/workspaces/:id/voice/sessions/:sessionId/task-receipts', run(async (req, res) => {
+    const { conversationId } = exactBody(req.query, ['conversationId']);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json(await repository.getVoiceSessionTaskReceipts(actor(req), req.params.id, req.params.sessionId, conversationId));
+  }));
   router.post('/workspaces/:id/voice/sessions', run(async (req, res) => {
     const prior = actor(req), workspaceId = req.params.id;
     if (isAgentActor(prior)) fail('FORBIDDEN', '语音只供本人使用', 403);
@@ -168,7 +173,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     res.setHeader('Cache-Control', 'private, no-store');
     res.status(201).json(await voice!.issue({
       owner: workspaceId + ':' + prior.userId, workspaceId, locale: responseLocale(body.locale), taskId, authorize, task,
-      submit: async (text, requestId, current) => {
+      submit: async (text, requestId, current, sessionId) => {
         const expected = pinnedQuestion;
         // An answer for a stale question cannot become an unrelated new task.
         const question = expected
@@ -181,7 +186,8 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
           if (pinnedQuestion === expected) pinnedQuestion = undefined;
           return updated;
         }
-        return repository.assignPersonalAgentTask(prior, workspaceId, { requestId, name: text.slice(0, 60), instructions: text, locale: responseLocale(body.locale), ...(conversationId === undefined ? {} : { conversationId }) }, delegation.makeServiceCredential);
+        return repository.assignPersonalAgentTask(prior, workspaceId, { requestId, name: text.slice(0, 60), instructions: text, locale: responseLocale(body.locale), ...(conversationId === undefined ? {} : { conversationId }) },
+          delegation.makeServiceCredential, undefined, [], conversationId === undefined ? undefined : sessionId);
       },
       control: async (action, current, requestId) => {
         if (action !== 'cancel') return repository.changeAgentTask(prior, workspaceId, current.id, action, { requestId, version: current.version });

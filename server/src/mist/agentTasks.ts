@@ -16,11 +16,13 @@ import{responseLocale,type ResponseLocale}from'./responseLanguage';
 import {CONDITION_CHECK_MS,taskConditionInput,type TaskCondition,type TaskConditionTarget} from './agentTaskConditions';
 
 export const TASK_PREFIX = 'mist-revision:agent-task:';
+const TASK_CREATION_PREFIX = TASK_PREFIX + 'create:';
 export const TASK_HASH = 'mist-agent-task:v1';
 export const TASK_FIELD = '__agentTask';
 import { agentDailyLimits, agentTaskLimits } from './agentLimits';
 import { mistBusinessDate } from '../shared/mistBusinessClock';
 import { platformTrail } from './agentTaskTrail';
+import { VOICE_SESSION_TOOL_LIMIT } from './voice/protocol';
 export const TASK_HEADER = 'x-bambook-agent-task';
 export const TASK_CONTROL_HEADER = 'x-bambook-task-control';
 export const TASK_LEASE_MS = 90_000;
@@ -53,7 +55,8 @@ export function parseTaskHistoryIds(value: unknown): string[] | undefined {
   return [...value] as string[];
 }
 const taskCreationReceiptKey = (ownerId: string, requestId: string) =>
-  TASK_PREFIX + 'create:' + hash(ownerId + ':' + requestId).slice(0, 32);
+  TASK_CREATION_PREFIX + hash(ownerId + ':' + requestId).slice(0, 32);
+const isVoiceRequestId = (value: unknown): value is string => typeof value === 'string' && /^voice-[a-f0-9]{56}$/.test(value);
 /** Date.parse normalizes impossible civil dates (e.g. November 31); never schedule from that guess. */
 function absoluteWaitTime(value: unknown): number {
   const parts = typeof value === 'string' && /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,3})?(?:Z|([+-])(\d{2}):(\d{2}))$/.exec(value);
@@ -133,6 +136,46 @@ export async function taskFromCreationReceipt(db: any, actor: TokenPayload, work
   }
   return task;
 }
+
+export async function tasksFromVoiceSessionReceipts(db: any, actor: TokenPayload, workspaceId: string, sessionId: unknown, conversationId: unknown): Promise<Array<{ requestId: string; task: TaskRecord }>> {
+  if (!uuid(sessionId) || !validConversationId(conversationId)) fail('INVALID_INPUT', '语音会话或对话编号无效', 400);
+  const receipts = await db.mistCommandReceipt.findMany({
+    where: { workspaceId, actorId: actor.userId, requestId: { startsWith: TASK_CREATION_PREFIX }, AND: [
+      { result: { path: ['voice', 'sessionId'], equals: sessionId } },
+      { result: { path: ['voice', 'conversationId'], equals: conversationId } },
+    ] },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take: VOICE_SESSION_TOOL_LIMIT,
+  });
+  const entries: Array<{ taskKey: string; requestId: string }> = [];
+  for (const receipt of receipts) {
+    const taskId = receipt.result?.id, voice = receipt.result?.voice;
+    if (receipt.workspaceId === workspaceId && receipt.actorId === actor.userId && uuid(taskId)
+      && voice?.sessionId === sessionId && voice.conversationId === conversationId
+      && isVoiceRequestId(voice.requestId) && receipt.requestId === taskCreationReceiptKey(actor.userId, voice.requestId)) {
+      entries.push({ taskKey: TASK_PREFIX + taskId, requestId: voice.requestId });
+    }
+  }
+  if (!entries.length) return [];
+
+  const identityId = personalIdentityId(workspaceId, actor.userId);
+  try {
+    const { value: identity } = await identityRecord(db, workspaceId, identityId);
+    if (identity.kind !== 'personal' || identity.ownerId !== actor.userId) return [];
+  } catch (error) { if (error instanceof MistApiError && error.status === 404) return []; throw error; }
+
+  const rows: any[] = await db.mistCommandReceipt.findMany({ where: {
+    workspaceId, actorId: actor.userId, inputHash: TASK_HASH, requestId: { in: entries.map(entry => entry.taskKey) },
+  } });
+  const byKey = new Map(rows.map(row => [row.requestId, row]));
+  return entries.flatMap(({ taskKey, requestId }) => {
+    try {
+      const task = record(byKey.get(taskKey), workspaceId);
+      if (task.ownerId === actor.userId && task.conversationId === conversationId && isPersonalPlatformTask(task)) return [{ requestId, task }];
+    } catch (error) { if (!(error instanceof MistApiError)) throw error; }
+    return [];
+  });
+}
+
 export async function lockTaskRecord(db: any, workspaceId: string, taskId: unknown) {
   await db.$queryRawUnsafe('SELECT "id" FROM "MistCommandReceipt" WHERE "workspaceId" = $1::uuid AND "requestId" = $2 FOR UPDATE', workspaceId, TASK_PREFIX + id(taskId));
 }
@@ -213,18 +256,35 @@ function replay(c: TaskRecord, action: string, requestId: string, input: unknown
   if (c.lastAction !== action || c.lastInputHash !== hash(JSON.stringify(input))) fail('CONFLICT', '操作编号已用于其他内容', 409);
   return true;
 }
-export async function createTask(db: any, actor: TokenPayload, workspaceId: string, input: Record<string, unknown>, now: number, scopeHash = taskScopeHash(), automationId?: string, trustedIntentRefs:AgentTaskIntentRef[] = [], attachments?: { fingerprint: unknown; save: () => Promise<{ files: MistStoredFile[]; origins?: TaskAttachmentRef[]; readScopes?: TaskAttachmentReadScope[] }> }, trustedSources:TaskSourceRef[] = [], personalHistory?:PersonalHistory) {
+export async function createTask(db: any, actor: TokenPayload, workspaceId: string, input: Record<string, unknown>, now: number, scopeHash = taskScopeHash(), automationId?: string, trustedIntentRefs:AgentTaskIntentRef[] = [], attachments?: { fingerprint: unknown; save: () => Promise<{ files: MistStoredFile[]; origins?: TaskAttachmentRef[]; readScopes?: TaskAttachmentReadScope[] }> }, trustedSources:TaskSourceRef[] = [], personalHistory?:PersonalHistory, voiceSessionId?:string) {
   if (Object.keys(input).some(k => !['requestId', 'identityId', 'name', 'instructions','executor','locale','conversationId'].includes(k))||input.executor!==undefined&&!['platform','external'].includes(input.executor as string)||input.locale!==undefined&&input.executor!=='platform'||input.conversationId!==undefined&&(input.executor!=='platform'||!validConversationId(input.conversationId))) fail('INVALID_INPUT', '任务字段无效', 400);
   const requestId = rid(input.requestId), name = plain(input.name, 60, '任务名称'), wireInstructions = plain(input.instructions, 4000, '任务内容');
   const instructions = personalHistory && personalHistory.requestedIds === undefined ? splitTaskRequest(wireInstructions) : wireInstructions;
   const { value: identity } = await identityRecord(db, workspaceId, id(input.identityId));
   if (identity.ownerId !== actor.userId || !identity.enabled || !identity.key || identity.key.revokedAt || identity.key.expiresAt <= now || identity.key.credentialVersion !== actor.credentialVersion) fail('PRECONDITION', '请先启用本人负责的Agent连接', 422);
+  let voice: { sessionId: string; conversationId: string; requestId: string } | undefined;
+  if (voiceSessionId !== undefined) {
+    if (!uuid(voiceSessionId) || !isVoiceRequestId(requestId) || !validConversationId(input.conversationId)
+      || input.executor !== 'platform' || automationId || identity.kind !== 'personal' || identity.id !== personalIdentityId(workspaceId, actor.userId))
+      fail('INVALID_INPUT', '语音会话或对话编号无效', 400);
+    voice = { sessionId: voiceSessionId, conversationId: input.conversationId, requestId };
+  }
   const key = identity.key!, ceiling = key.ceiling.filter(scope => hasScope(actor, scope as any));
   const intentRefs=normalizeAgentTaskIntentRefs(trustedIntentRefs);if(!taskIntentCeilingAllows(intentRefs,ceiling))fail('FORBIDDEN','当前Agent无权读取引用记录',403);
   const request = taskCreationReceiptKey(actor.userId, requestId);
   const previous = await db.mistCommandReceipt.findUnique({ where: { workspaceId_requestId: { workspaceId, requestId: request } } });
   const locale=input.executor==='platform'?responseLocale(input.locale):undefined,inputHash = hash(JSON.stringify([identity.id, name, wireInstructions,...(input.executor==='platform'?['platform',locale]:[]),...(input.conversationId?[input.conversationId]:[]),...(intentRefs.length?[['intentRefs',intentRefs]]:[]),...(attachments?[['attachments',attachments.fingerprint]]:[]),...(personalHistory?.requestedIds!==undefined?[['historyTaskIds',personalHistory.requestedIds]]:[])]));
-  if (previous) { if (previous.inputHash !== inputHash) fail('CONFLICT', '操作编号已用于其他任务', 409);const c=(await taskRecord(db, workspaceId, previous.result.id)).value;let valid=c.scopeHash===scopeHash;try{await assertTaskAuthority(db,actor,c,now);}catch(e){if(!(e instanceof MistApiError))throw e;valid=false;}return taskView(c, actor, now,valid); }
+  if (previous) {
+    const savedVoice = previous.result?.voice;
+    if (previous.inputHash !== inputHash || voice && (savedVoice?.sessionId !== voice.sessionId
+      || savedVoice.conversationId !== voice.conversationId || savedVoice.requestId !== requestId))
+      fail('CONFLICT', '操作编号已用于其他任务', 409);
+    const c = (await taskRecord(db, workspaceId, previous.result.id)).value;
+    let valid = c.scopeHash === scopeHash;
+    try { await assertTaskAuthority(db, actor, c, now); }
+    catch (error) { if (!(error instanceof MistApiError)) throw error; valid = false; }
+    return taskView(c, actor, now, valid);
+  }
   const active = await db.mistCommandReceipt.findMany({ where: { workspaceId, actorId: actor.userId, inputHash: TASK_HASH, AND: [{ OR: UNFINISHED_TASK_STATES.map(state => ({ result: { path: [TASK_FIELD, 'state'], equals: state } })) }, { result: { path: [TASK_FIELD, 'expiresAt'], gte: now } }] }, take: 10 });
   if (active.length >= ACTIVE_TASK_LIMIT) fail('AGENT_TASK_LIMIT', '请先结束已有任务', 422);
   if (input.executor === 'platform') assertDailyRoom(await agentDailyUsage(db, workspaceId, actor.userId, now), true);
@@ -232,7 +292,7 @@ export async function createTask(db: any, actor: TokenPayload, workspaceId: stri
   const c: TaskRecord = { schemaVersion: 1, id: taskId, workspaceId, identityId: identity.id, identityName: identity.name, ownerId: actor.userId, ownerName: actor.displayName || actor.userId, name, instructions, state: 'queued', version: 1, controlVersion: 1, createdAt: at, updatedAt: at, expiresAt: Math.min(now + TASK_TTL, key.expiresAt), authority: { id: identity.id, workspaceId, hash: key.hash, ownerId: actor.userId, issuedAt: key.issuedAt, expiresAt: key.expiresAt }, ceiling, credentialVersion: actor.credentialVersion, scopeHash, sources: trustedSources, mode:key.mode, stepsUsed: 0, runtimeUsedMs: 0, checkpoint: '', result: '', waitingProposalIds: [], operations: [], lastRequestId: requestId, lastAction: 'created', lastInputHash: inputHash };
   // Reserve the idempotency key before any filesystem writes. A losing
   // concurrent transaction retries against the committed receipt.
-  await db.mistCommandReceipt.create({ data: { id: randomUUID(), workspaceId, requestId: request, actorId: actor.userId, inputHash, expectedRevision: 0, result: { revision: 0, id: taskId }, createdAt: new Date(now) } });
+  await db.mistCommandReceipt.create({ data: { id: randomUUID(), workspaceId, requestId: request, actorId: actor.userId, inputHash, expectedRevision: 0, result: { revision: 0, id: taskId, ...(voice ? { voice } : {}) }, createdAt: new Date(now) } });
   if(attachments){
     const {files,origins,readScopes}=await attachments.save();
     c.attachments=files;
