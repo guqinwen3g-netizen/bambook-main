@@ -443,6 +443,31 @@ it('does not reopen a reminder read that was in flight when history access was d
   expect(host.textContent).toContain('任务暂时无法核对');
 });
 
+it('retries a reminder with an older task snapshot before opening the original report',async()=>{
+  const report={id:'reminder-report',identityId:'personal',executor:'platform',conversationId:'c_reminder_report',
+    name:'核对交期',instructions:'核对交期',state:'succeeded',version:3,result:'已核对原订单',
+    createdAt:'2026-11-26T01:00:00Z',updatedAt:'2026-11-26T01:01:00Z',questions:[],waitingProposalIds:[]};
+  let reads=0;
+  mock.fetch.mockResolvedValue(response({configured:true}));
+  mock.api.mockImplementation(async(url:string)=>{
+    if(url.includes('/agent-identities'))return {items:[{id:'personal',kind:'personal',state:'active'}]};
+    if(url.endsWith('/agent-task-capabilities'))return {platformAvailable:true};
+    if(url.endsWith('/agent-tasks'))return {items:[report],nextCursor:null};
+    if(url.endsWith('/agent-tasks/'+report.id))return {item:++reads===1
+      ?{...report,version:2,conversationId:'c_obsolete_report',result:'旧报告'}:report};
+    return {items:[],nextCursor:null};
+  });
+  await mount();
+  await act(async()=>root!.render(view(true,report.id,'task-origin')));
+  expect(host.textContent).toContain('任务暂时无法核对');
+  expect(host.querySelector('[data-task-id="'+report.id+'"]')).toBeNull();
+
+  await click('重试');
+  expect(host.querySelector('[data-task-id="'+report.id+'"]')?.textContent).toContain('已核对原订单');
+  expect(host.textContent).not.toContain('旧报告');
+  expect(mock.api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
+});
+
 it('asks which running task to check before issuing a read-only status request', async () => {
   const conversationId='c_status_choices';
   const a={
@@ -1627,6 +1652,50 @@ it('keeps the status question as a draft when the task cannot be read',async()=>
   expect(mock.api.mock.calls.filter(([,opts])=>opts?.method==='POST')).toHaveLength(0);
   expect(host.textContent).toContain('任务暂时无法核对');
   expect(field.value).toBe('完成了没有？');
+});
+
+it.each([{version:0},{updatedAt:'2026-11-23T23:59:59Z'}])('keeps a status question and progress warning after an older response (%o)',async older=>{
+  let reads=0;
+  mockTaskStatus(async task=>{
+    if(++reads===1)throw Object.assign(new Error('progress unavailable'),{status:503});
+    if(reads===2)return {item:{...task,...older,state:'succeeded',result:'旧报告'}};
+    return {item:{...task,version:2,updatedAt:'2026-11-24T00:00:05Z',state:'succeeded',result:'最新报告'}};
+  },true,false,'running');
+  await mount();
+  await click('修改付款条件');
+  const card=()=>host.querySelector('[data-task-id="existing-task"]');
+  expect(card()?.textContent).toContain('执行进度暂未更新');
+
+  const field=await question('完成了没有？');
+  await click('发送');
+  expect(card()?.textContent).toContain('执行进度暂未更新');
+  expect(host.textContent).toContain('任务暂时无法核对');
+  expect(host.textContent).not.toContain('当前任务 ·');
+  expect(host.textContent).not.toContain('旧报告');
+  expect(field.value).toBe('完成了没有？');
+
+  await click('发送');
+  expect(card()?.textContent).toContain('最新报告');
+  expect(card()?.textContent).not.toContain('执行进度暂未更新');
+  expect(host.textContent).toContain('当前任务 · 已完成');
+  expect(field.value).toBe('');
+  expect(mock.api.mock.calls.filter(([,opts])=>opts?.method==='POST')).toHaveLength(0);
+});
+
+it('honors a confirmed task restriction on a lower-version status response',async()=>{
+  let reads=0;
+  mockTaskStatus(async task=>{
+    if(++reads===1)throw Object.assign(new Error('progress unavailable'),{status:503});
+    return {item:{...task,version:0,contentRestricted:true,canControl:false}};
+  },true,false,'running');
+  await mount();
+  await click('修改付款条件');
+  const field=await question('完成了没有？');
+  await click('发送');
+  expect(host.textContent).toContain('当前任务 · 权限已变化');
+  expect(host.querySelector('[data-task-id="existing-task"]')?.textContent).not.toContain('修改付款条件');
+  expect(field.value).toBe('');
+  expect(mock.api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
 });
 
 it('leaves a timed out status question ready to retry without creating a task', async () => {

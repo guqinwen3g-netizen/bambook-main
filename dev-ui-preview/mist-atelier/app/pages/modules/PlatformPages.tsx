@@ -511,7 +511,7 @@ export function AssistantPage(){
     const controller=new AbortController();
     active.current=controller;sendLock.current=true;setBusy(true);setError('');
     try {
-      const checked=await cowork.refreshTask(taskId,controller.signal);
+      const checked=await cowork.refreshTask(taskId,controller.signal,{requireCurrent:true});
       if(checked&&live.current===scope&&liveConversation.current===conversationId){
         setStatusCheck({scope:attachmentScope,taskId,named});setQuestion('');
         setStatusChoices(undefined);

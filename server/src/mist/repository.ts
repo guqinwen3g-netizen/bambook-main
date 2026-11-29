@@ -915,7 +915,8 @@ export class MistRepository {
       if(isAgentActor(prior)&&prior.agentIdentity?.id!==c.identityId)fail('NOT_FOUND','任务不存在或无权访问',404);
       let valid=true;
       try{await assertTaskViewAuthority(db,actor,c,Date.now());}catch(e){if(!(e instanceof MistApiError))throw e;valid=false;}
-      if(valid&&(c.attachmentOrigins?.length||c.conversationHistory?.authorityTaskIds.length)){
+      const hasSourceAuthority = c.sources.length || c.intentRefs?.length || c.attachmentOrigins?.length || c.conversationHistory?.authorityTaskIds.length;
+      if(valid&&hasSourceAuthority){
         const current=await this.own(db,prior,workspaceId);
         valid=await this.taskViewSourcesAllowed(db,current.row,current.actor,c);
       }

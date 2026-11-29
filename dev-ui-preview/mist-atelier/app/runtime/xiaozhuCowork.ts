@@ -957,14 +957,25 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
   };
   const track = (task: AgentTaskView) => setTasks(old => old.some(item=>item.id===task.id)
     ? old.map(item=>mergeTaskUpdate(item,task)) : [...old,task]);
-  const refreshTask = async (taskId: string, signal: AbortSignal, {retainOrigin = false}: {retainOrigin?: boolean} = {}) => {
+  const refreshTask = async (taskId: string, signal: AbortSignal, {retainOrigin = false, requireCurrent = retainOrigin}: {
+    retainOrigin?: boolean; requireCurrent?: boolean;
+  } = {}) => {
     const bound = scope, denial = deniedHistory.current;
     const previous = currentTasks.current.find(task => task.id === taskId);
     const joinProgress = retainOrigin && (!previous || !previous.contentRestricted && COWORK_ACTIVE.includes(previous.state));
     const item = await (joinProgress ? shareCoworkTaskRead(taskReads, base, taskId, denial, signal) : readCoworkTask(base, taskId, signal));
     if (signal.aborted || live.current !== bound) return;
     if (deniedHistory.current !== denial) throw new Error('任务暂时无法核对');
-    clearStaleProgress(taskId);
+    if (requireCurrent) {
+      const latest = currentTasks.current.find(task => task.id === taskId) ?? previous;
+      if (restrictedTask(item)) {
+        // Confirmed loss of access applies even when the task snapshot itself is older.
+        maskReports([taskId]);
+      } else if (latest && !isCurrentTaskUpdate(latest, item)) {
+        throw new Error('任务暂时无法核对');
+      }
+      clearStaleProgress(taskId);
+    }
     if (retainOrigin && origin.current === item.id && item.executor === 'platform' && !item.automationId
       && item.conversationId && item.state !== 'access_changed') {
       trackedOrigin.current = {scope:bound,id:item.id};
