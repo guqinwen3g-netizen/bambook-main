@@ -185,6 +185,24 @@ describe('附件预览浮层', () => {
     await act(async () => document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))); await flush();
     expect(view.index).toBe(0); expect(load).toHaveBeenCalledTimes(2);
   });
+  it('cancels an unfinished original on switch and close and starts a fresh read when returning',async()=>{
+    const files = [{id:'a',name:'原验货照片.png'},{id:'b',name:'装箱表.txt'}];
+    const load=vi.fn((file:PreviewFile,signal?:AbortSignal)=>file.id==='b'
+      ? Promise.resolve(new Blob(['装箱记录'],{type:'text/plain'}))
+      : new Promise<Blob>((_resolve,reject)=>signal?.addEventListener('abort',()=>reject(signal.reason),{once:true})));
+    mount(files,load);await flush();
+    const first=load.mock.calls[0][1];
+    expect(first?.aborted).toBe(false);
+    await act(async()=>btn('下一个附件').click());await flush();
+    expect(first?.aborted).toBe(true);
+    expect(document.querySelector('.mist-viewer-text')?.textContent).toBe('装箱记录');
+    await act(async()=>btn('上一个附件').click());
+    const reopened=load.mock.calls[2][1];
+    expect(reopened?.aborted).toBe(false);
+    expect(reopened).not.toBe(first);
+    act(()=>root.render(null));
+    expect(reopened?.aborted).toBe(true);
+  });
   it('附件快捷键只在前台预览内生效，保留浏览器组合键', async () => {
     const files = [{ id: 'a', name: '正面.png' }, { id: 'b', name: '背面.png' }];
     const load = async () => new Blob(['image'], { type: 'image/png' });
@@ -224,7 +242,7 @@ describe('附件预览浮层', () => {
     await flush();
     expect(title().textContent).toBe('条款.txt（2）');
     expect(title().getAttribute('title')).toBe('条款.txt（2）');
-    expect(load).toHaveBeenLastCalledWith(files[1]);
+    expect(load).toHaveBeenLastCalledWith(files[1],expect.any(AbortSignal));
     await act(async () => btn('下载').click());
     expect(onDownload).toHaveBeenCalledExactlyOnceWith(files[1]);
   });
@@ -325,7 +343,7 @@ describe('附件预览浮层', () => {
     const dialog = document.querySelector('[data-file-preview="report"]')!;
     await act(async () => btn('重试').click());
     await flush();
-    expect(load.mock.calls).toEqual([[file], [file]]);
+    expect(load.mock.calls).toEqual([[file,expect.any(AbortSignal)],[file,expect.any(AbortSignal)]]);
     expect(document.querySelector('[data-file-preview="report"]')).toBe(dialog);
     expect(dialog.querySelector('img')?.alt).toBe(file.name);
     expect(view.onClose).not.toHaveBeenCalled();

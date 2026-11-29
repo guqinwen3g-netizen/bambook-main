@@ -1403,7 +1403,7 @@ it.each(['unique','duplicate','older','unavailable','oversized'] as const)('uses
     expect(first).not.toBe(second);
     mock.workspace.readTaskAttachment=vi.fn(()=>new Promise<Blob>(()=>{}));
     await click('预览原附件 quantity.xlsx（2）');
-    expect(mock.workspace.readTaskAttachment).toHaveBeenCalledExactlyOnceWith(original.id,original.attachments[0]);
+    expect(mock.workspace.readTaskAttachment).toHaveBeenCalledExactlyOnceWith(original.id,original.attachments[0],expect.any(AbortSignal));
     const escape=()=>act(async()=>document.activeElement?.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true})));
     await escape();
     await act(async()=>second.click());
@@ -1411,7 +1411,7 @@ it.each(['unique','duplicate','older','unavailable','oversized'] as const)('uses
     expect(button('移除附件 quantity.xlsx（2）')).toBeTruthy();
     mock.workspace.readTaskAttachment.mockClear();
     await click('预览原附件 quantity.xlsx（2）');
-    expect(mock.workspace.readTaskAttachment).toHaveBeenCalledExactlyOnceWith(original.id,original.attachments[0]);
+    expect(mock.workspace.readTaskAttachment).toHaveBeenCalledExactlyOnceWith(original.id,original.attachments[0],expect.any(AbortSignal));
   }
   expect(mock.api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
 });
@@ -1464,7 +1464,7 @@ it.each([true,false])('finds and downloads an attached original with model avail
     await act(async()=>preview!.click());
     const viewer=document.querySelector('[data-file-preview="'+original.attachments[0].id+'"]');
     expect(viewer).toBeTruthy();
-    expect(mock.workspace.readTaskAttachment).toHaveBeenCalledExactlyOnceWith(original.id,original.attachments[0]);
+    expect(mock.workspace.readTaskAttachment).toHaveBeenCalledExactlyOnceWith(original.id,original.attachments[0],expect.any(AbortSignal));
     expect(mock.workspace.downloadTaskAttachment).not.toHaveBeenCalled();
     await act(async()=>viewer!.querySelector<HTMLButtonElement>('button[aria-label="关闭"]')!.click());
     expect(document.querySelector('[data-file-preview]')).toBeNull();

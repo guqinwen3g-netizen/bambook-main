@@ -66,7 +66,7 @@ const pct = (v: number) => `${Math.round(v * 100)}%`;
 
 export type FilePreviewProps = {
   files: PreviewFile[]; index: number; onIndex: (index: number) => void; onClose: () => void;
-  load: (file: PreviewFile) => Promise<Blob>; onDownload?: (file: PreviewFile) => Promise<void> | void;
+  load: (file: PreviewFile, signal: AbortSignal) => Promise<Blob>; onDownload?: (file: PreviewFile) => Promise<void> | void;
   /** Labels in file order, used only for the preview title. */
   displayNames?: readonly string[];
   /** One-based PDF page for this opening. Omit when switching to a different attachment. */
@@ -97,26 +97,43 @@ export function FilePreview({ files, index, onIndex, onClose, load, onDownload, 
   React.useLayoutEffect(() => {
     if (jumpOpen) { jumpField.current?.focus(); jumpField.current?.select(); }
   }, [jumpOpen]);
-  const cache = React.useRef(new Map<string, Promise<Blob>>());
-  const [blob, setBlob] = React.useState<Blob | null>(null), [downloadError, setDownloadError] = React.useState('');
+  const cache = React.useRef(new Map<string, Blob>());
+  const [loaded, setLoaded] = React.useState<{fileId:string;blob:Blob}>();
+  const [downloadError, setDownloadError] = React.useState('');
   const [error, setError] = React.useState<{message?:string;retryable:boolean}>();
   const reportFailure = (message?:string, retryable=false) => setError({message,retryable});
   const [readAttempt, retryRead] = React.useReducer((attempt: number) => attempt + 1, 0);
   const [zoom, setZoom] = React.useState<Zoom>('fit'), [rotate, setRotate] = React.useState(0), [fitScale, setFitScale] = React.useState(1);
   const [pdfPosition, setPdfPosition] = React.useState<{fileId:string;page:number;total:number}>();
   const fileId = file?.id;
+  const blob = loaded?.fileId === fileId ? loaded?.blob : undefined;
   const reportPdfPosition = React.useCallback((page:number, total:number) => {
     if (fileId) setPdfPosition(previous => previous?.fileId === fileId && previous.page === page && previous.total === total
       ? previous : { fileId, page, total });
   }, [fileId]);
   const info = file ? previewKind(file) : { kind: 'unsupported' as PreviewKind };
   React.useEffect(() => {
-    if (!file) return; let live = true;
-    setBlob(null); setError(undefined); setDownloadError(''); setZoom('fit'); setRotate(0); setFitScale(1); setPdfPosition(undefined); setJumpEntry(undefined); setJumpInvalid(false); setPdfJump(undefined);
+    if (!file) return;
+    setLoaded(undefined); setError(undefined); setDownloadError(''); setZoom('fit'); setRotate(0); setFitScale(1); setPdfPosition(undefined); setJumpEntry(undefined); setJumpInvalid(false); setPdfJump(undefined);
     if (info.kind === 'unsupported') return;
-    let p = cache.current.get(file.id); if (!p) { p = load(file); cache.current.set(file.id, p); p.catch(() => cache.current.delete(file.id)); }
-    p.then(b => { if (live) setBlob(b); }, e => { if (live) reportFailure(e instanceof Error ? e.message : '附件读取失败',true); });
-    return () => { live = false; };
+    const cached = cache.current.get(file.id);
+    if (cached) {
+      setLoaded({fileId:file.id,blob:cached});
+      return;
+    }
+    const controller = new AbortController();
+    // Defer until the effect survives StrictMode's immediate setup and cleanup.
+    Promise.resolve().then(() => {
+      controller.signal.throwIfAborted();
+      return load(file, controller.signal);
+    }).then(blob => {
+      if (controller.signal.aborted) return;
+      cache.current.set(file.id, blob);
+      setLoaded({fileId:file.id,blob});
+    }, error => {
+      if (!controller.signal.aborted) reportFailure(error instanceof Error ? error.message : '附件读取失败', true);
+    });
+    return () => controller.abort();
   }, [file?.id, readAttempt]); // eslint-disable-line react-hooks/exhaustive-deps
   const many = files.length > 1;
   const go = (d: 1 | -1) => { if (many) onIndex((index + d + files.length) % files.length); };

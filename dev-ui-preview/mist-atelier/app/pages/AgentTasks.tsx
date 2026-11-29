@@ -687,7 +687,7 @@ function TaskPanel({workspaceId,scope,onConnections,rowAction,refreshSignal,onTa
    {credential&&<FormGrid><Field label={uiText('连接地址')} full><TextInput value={endpoint??''} readOnly/></Field><Field label={uiText('连接凭据')} full><TextInput type="password" value={credential.token} readOnly/></Field><KeyValue items={[{label:uiText('任务'),value:credential.item.name},{label:uiText('有效期至'),value:time(credential.item.expiresAt)}]}/></FormGrid>}
   </Dialog>
   {detail&&answerPreviewFile&&<FilePreview files={[answerPreviewFile]} index={0} onIndex={()=>{}} onClose={()=>setAnswerPreview(undefined)}
-   load={()=>w.readTaskAttachment(detail.id,answerPreviewFile)} onDownload={()=>downloadVisibleAttachment(detail.id,answerPreviewFile)}/>}
+   load={(_file,signal)=>w.readTaskAttachment(detail.id,answerPreviewFile,signal)} onDownload={()=>downloadVisibleAttachment(detail.id,answerPreviewFile)}/>}
  </div>;
 }
 
@@ -751,7 +751,7 @@ function TaskReport({ task, downloadAttachment }: { task: AgentTaskView; downloa
     initialSheetName={typeof selection?.target==='string'?selection.target:typeof selection?.target==='object'?selection.target.sheet:undefined}
     initialSheetRow={typeof selection?.target==='object'?selection.target.row:undefined}
     onIndex={next=>setSelection({fileId:files[next].id})} onClose={()=>setSelection(undefined)}
-    load={()=>workspace.readTaskAttachment(task.id,file)}
+    load={(_file,signal)=>workspace.readTaskAttachment(task.id,file,signal)}
     onDownload={()=>downloadAttachment(task.id,file)}/>}
  </>;
 }
