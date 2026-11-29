@@ -118,7 +118,7 @@ export function XiaozhuComposer({ value, onChange, onSend, ready, busy, submissi
       {latestButton}
       {submissionStatus && <span className="mist-sub" role="status">{submissionStatus}</span>}
       {!submissionStatus && (busy || working && !value.trim()) && onStop ? <button type="button" className="mist-send" data-kind="stop" aria-label={uiText(stopping?'正在核对停止结果':'停止生成')} disabled={stopping} onClick={onStop}><Icon icon={Square} size="sm" /></button>
-        : !attachments.length && !value.trim() && voiceAvailable && !busy ? <button type="button" className="mist-send" data-kind="voice" aria-label={uiText('语音通话')} title={uiText('语音通话')} onClick={() => void voice.start()}><Icon icon={AudioLines} size="sm" /></button>
+        : !submissionStatus && !attachments.length && !value.trim() && voiceAvailable && !busy ? <button type="button" className="mist-send" data-kind="voice" aria-label={uiText('语音通话')} title={uiText('语音通话')} onClick={() => void voice.start()}><Icon icon={AudioLines} size="sm" /></button>
         : <button type="button" className="mist-send" aria-label={uiText('发送')} disabled={!ready || !!submissionStatus} onClick={onSend}><Icon icon={ArrowUp} size="sm" /></button>}
     </div>
   </div>
