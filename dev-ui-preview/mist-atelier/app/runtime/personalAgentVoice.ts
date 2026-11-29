@@ -4,7 +4,7 @@ import { interfaceLocale } from '../../../../services/interfaceLanguage';
 import { mistApiRequest } from './workspace';
 import { RealtimePcmPlayer } from './voiceAudio';
 import { withRequestDeadline } from './requestDeadline';
-import { useVoiceTaskReceipts } from './voiceTaskReceipts';
+import { useVoiceTaskReceipts, type VoiceAnswerReceipt } from './voiceTaskReceipts';
 
 export type VoiceState = 'idle' | 'connecting' | 'listening' | 'speaking' | 'error';
 type Resources = { socket?: WebSocket; stream?: MediaStream; player?: RealtimePcmPlayer; capture?: AudioWorkletNode; source?: MediaStreamAudioSourceNode; gain?: GainNode; timer?: ReturnType<typeof setInterval>; setup?: AbortController; readyTimer?: number; heartbeatInterval?: number; heartbeatDeadline?: number; receiptSessionId?: string; continuous?: boolean };
@@ -30,8 +30,15 @@ export function usePersonalAgentVoice(scope: string, workspaceId: string | undef
   const resources = React.useRef<Resources>({}), generation = React.useRef(0), selection = React.useRef<VoiceTaskBinding | undefined>(undefined);
   const onTaskRef = React.useRef(onTask); onTaskRef.current = onTask;
   const liveScope = React.useRef(callScope); liveScope.current = callScope;
+  const recoverAnswer=React.useCallback((receipt:VoiceAnswerReceipt,answerConversation:string)=>{
+    const selected=selection.current;
+    if(liveScope.current!==callScope||answerConversation!==storedConversationId
+      ||selected?.taskId!==receipt.taskId||selected.questionId!==receipt.questionId)return false;
+    selection.current={taskId:receipt.taskId};
+    return true;
+  },[callScope,storedConversationId]);
   const {open:rememberReceiptSession,acknowledge:rememberCreation,close:recoverReceiptSession}=
-    useVoiceTaskReceipts(scope,workspaceId,receiptStorageScope,onTask);
+    useVoiceTaskReceipts(scope,workspaceId,receiptStorageScope,onTask,recoverAnswer);
   const dispose = React.useCallback(() => {
     generation.current++;
     const r = resources.current; resources.current = {};

@@ -241,6 +241,34 @@ it('finds a committed voice task without a websocket acknowledgment and keeps th
   }finally{vi.useRealTimers();}
 });
 
+it.each([true,false])('only settles the exact selected question from a lost voice acknowledgment (%s)',async exact=>{
+  const taskId=recoveredTask.id,questionId='00000000-0000-4000-8000-000000000045';
+  const answerId=exact?questionId:'00000000-0000-4000-8000-000000000046';
+  const detailUrl='/api/mist/workspaces/company-A/agent-tasks/'+taskId;
+  const answered={...recoveredTask,state:'queued',questions:[{id:questionId,answeredAt:'2026-11-29T00:01:00Z'}]};
+  seam.api.mockImplementation(async(url:string,init?:RequestInit)=>{
+    if(init?.method==='POST')return {id:oldSessionId,ticket:'private-one-use-ticket'};
+    if(url===recoveryUrl)return {items:[],answers:[{requestId:voiceReceipt,taskId,questionId:answerId}]};
+    if(url===detailUrl)return {item:answered};
+    return {configured:true};
+  });
+  act(()=>root.render(<Harness conversationId={originalConversation} storageScope={storageScope}/>));
+  await act(async()=>latestVoice.start(taskId,questionId));
+  act(()=>{const socket=Socket.instances[0];socket.event({type:'ready'});socket.onclose?.();});
+  await flush();
+  await flush();
+  const reads=seam.api.mock.calls.filter(([url,init])=>url===detailUrl&&!init?.method);
+  expect(reads).toHaveLength(exact?1:0);
+  expect(seam.onTask.mock.calls).toEqual(exact?[[answered]]:[]);
+  await click('start');
+  const posts=seam.api.mock.calls.filter(([,init])=>init?.method==='POST').map(([,init])=>JSON.parse(String(init?.body)));
+  expect(posts).toHaveLength(2);
+  expect(posts[0]).toMatchObject({taskId,questionId});
+  expect(posts[1]).toMatchObject({taskId});
+  if(exact)expect(posts[1]).not.toHaveProperty('questionId');
+  else expect(posts[1]).toMatchObject({questionId});
+});
+
 it('does not replay a voice creation already acknowledged before restoring the session on a reload',async()=>{
   const secondReceipt='voice-'+'c'.repeat(56);
   const second={...recoveredTask,id:'00000000-0000-4000-8000-000000000044'};
