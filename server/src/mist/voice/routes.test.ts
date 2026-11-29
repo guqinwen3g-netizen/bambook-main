@@ -3,13 +3,14 @@ import request from 'supertest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import WebSocket, { WebSocketServer } from 'ws';
 import { createMistServer } from '../server';
 import { createMistLocalRuntime } from '../local';
+import type { MistRepository } from '../repository';
 import type { AgentTaskView } from '../../shared/mistAgentTasks';
 import type { VoiceBinding } from './service';
 let dir: string;
@@ -138,7 +139,7 @@ it('saves spoken tasks in the ticket conversation and refuses other conversation
 
     browser = new WebSocket('ws://127.0.0.1:' + (backend.address() as AddressInfo).port + '/api/mist/voice/stream?id=' + id,
       ['bambook-voice-v1', 'bambook-ticket.' + ticket], { origin });
-    const messages: Array<{ type: string; code?: string; item?: AgentTaskView }> = [];
+    const messages: Array<{ type: string; code?: string; item?: AgentTaskView; creationRequestId?: string }> = [];
     browser.on('message', raw => messages.push(JSON.parse(raw.toString())));
     await once(browser, 'open');
     await vi.waitFor(() => expect(messages.some(message => message.type === 'ready')).toBe(true));
@@ -148,13 +149,21 @@ it('saves spoken tasks in the ticket conversation and refuses other conversation
     provider!.send(JSON.stringify({
       type: 'response.function_call_arguments.done', items: [{ call_id: 'delegate-current', name: 'bambook_voice_task', arguments: '{}' }],
     }));
+    const creationRequestId = 'voice-' + createHash('sha256').update(id + ':delegate-current').digest('hex').slice(0, 56);
     let spoken: AgentTaskView | undefined;
     await vi.waitFor(() => {
-      spoken = messages.find(message => message.type === 'task')?.item;
+      const created = messages.find(message => message.type === 'task');
+      expect(created).toHaveProperty('creationRequestId', creationRequestId);
+      spoken = created?.item;
       expect(spoken).toMatchObject({ conversationId, instructions: '核对当前对话的模拟订单。' });
     });
     const stored = (await client.get(base + '/agent-tasks/' + spoken!.id).expect(200)).body.item;
     expect(stored).toMatchObject({ conversationId, id: spoken!.id });
+    const receiptPath = '/personal-agent/tasks/receipt/' + creationRequestId;
+    const receipt = await client.get(base + receiptPath).expect(200).expect('Cache-Control', 'private, no-store');
+    expect(receipt.body.item).toMatchObject({ conversationId, id: spoken!.id });
+    const buyer = await human(app, 'demo-buyer');
+    await buyer.client.get(buyer.base + receiptPath).expect(404);
 
     browser.send(JSON.stringify({ type: 'bind_task', taskId: other.id }));
     await vi.waitFor(() => expect(messages.some(message => message.code === 'VOICE_TASK_UNAVAILABLE')).toBe(true));
@@ -170,6 +179,129 @@ it('saves spoken tasks in the ticket conversation and refuses other conversation
     ]);
   }
 });
+it.each(['regular', 'continuous'] as const)('recovers a committed voice task in its original session even when the browser never received its event (%s)', async mode => {
+  const upstream = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  await once(upstream, 'listening');
+  let provider: WebSocket | undefined;
+  upstream.on('connection', peer => {
+    provider = peer;
+    peer.on('message', raw => {
+      if (JSON.parse(raw.toString()).type === 'session.create') peer.send(JSON.stringify({ type: 'session.created' }));
+    });
+  });
+  const local = createMistLocalRuntime({ directory: dir });
+  let voiceAvailable = true, modelAvailable = true, orderId = '', turns = 0, preparingQuestion = false;
+  const completedReport = '模拟订单核对完成。';
+  const app = createMistServer(undefined, { local,
+    voice: {
+      config: () => voiceAvailable ? { apiKey: 'test-only', voice: 'voice', speed: 0, loudness: 0 } : null,
+      connect: () => new WebSocket('ws://127.0.0.1:' + (upstream.address() as AddressInfo).port),
+    },
+    agentTasks: {
+      configured: () => modelAvailable,
+      complete: async () => JSON.stringify(preparingQuestion
+        ? { name: 'bambook_task', arguments: { action: 'question', question: '请确认原单日期。' } }
+        : ++turns === 1
+          ? { name: 'bambook_get', arguments: { type: 'order', id: orderId } }
+          : { name: 'bambook_task', arguments: { action: 'finish', outcome: 'succeeded', result: completedReport } }),
+    },
+  });
+  const backend = createServer(app), detach = app.locals.voice.attach(backend), worker = app.locals.platformTaskWorker;
+  backend.listen(0, '127.0.0.1');
+  await once(backend, 'listening');
+  worker.start(3_600_000);
+  const committed = Promise.withResolvers<AgentTaskView>();
+  const letDispatchReturn = Promise.withResolvers<void>();
+  let browser: WebSocket | undefined;
+  try {
+    const { client, base } = await human(app, 'demo-sales');
+    const { workspace } = (await client.get(base).expect(200)).body;
+    orderId = workspace.state.orders[0].id;
+    const conversationId = 'c_voice_lost_receipt', origin = 'http://127.0.0.1';
+    const typed = (await client.post(base + '/personal-agent/tasks').send({
+      requestId: 'voice-' + 'a'.repeat(56), name: '文字交办', instructions: '普通文字任务。', conversationId,
+    }).expect(201)).body.item;
+    if (mode === 'continuous') {
+      preparingQuestion = true;
+      await worker.tick(); await worker.settled();
+      preparingQuestion = false;
+      expect((await client.get(base + '/agent-tasks/' + typed.id).expect(200)).body.item.state).toBe('waiting_human');
+      expect((await client.get(base + '/voice/status').expect(200)).body.continuous).toBe(true);
+      for (const invalid of [{ mode }, { mode, conversationId:'legacy_display-id' }, { mode, conversationId, taskId:typed.id },
+        { mode, conversationId, questionId:randomUUID() }])
+        await client.post(base + '/voice/sessions').set('Origin', origin).send(invalid).expect(400);
+    } else await client.post(base + '/agent-tasks/' + typed.id + '/cancel').send({ requestId: randomUUID(), version: typed.version }).expect(200);
+    const { id, ticket } = (await client.post(base + '/voice/sessions').set('Origin', origin)
+      .send({ conversationId, ...(mode === 'continuous' ? { mode } : {}) }).expect(201)).body;
+    const recover = (sessionId = id, conversation = conversationId) => client
+      .get(base + '/voice/sessions/' + sessionId + '/task-receipts').query({ conversationId: conversation });
+
+    const repository = app.locals.mistRepository as MistRepository;
+    const assign = repository.assignPersonalAgentTask.bind(repository);
+    vi.spyOn(repository, 'assignPersonalAgentTask').mockImplementationOnce(async (...args) => {
+      const task = await assign(...args);
+      committed.resolve(task);
+      await letDispatchReturn.promise;
+      return task;
+    });
+    browser = new WebSocket('ws://127.0.0.1:' + (backend.address() as AddressInfo).port + '/api/mist/voice/stream?id=' + id,
+      ['bambook-voice-v1', 'bambook-ticket.' + ticket], { origin });
+    const messages: Array<{ type: string; creationRequestId?: string }> = [];
+    browser.on('message', raw => messages.push(JSON.parse(raw.toString())));
+    await once(browser, 'open');
+    await vi.waitFor(() => expect(messages.some(message => message.type === 'ready')).toBe(true));
+    const callId = 'create-lost-receipt', asrId = 'continuous-item-lost-receipt';
+    const original = (mode === 'continuous' ? '新建任务：' : '') + '核对这张模拟订单。';
+    if (mode === 'continuous') provider!.send(JSON.stringify({ type:'conversation.item.input_audio_transcription.started', item_id:asrId }));
+    provider!.send(JSON.stringify({ type: 'conversation.item.input_audio_transcription.completed',
+      event_id: 'utterance-lost-receipt', item_id:mode === 'continuous' ? asrId : undefined, transcript:original }));
+    if (mode === 'regular') provider!.send(JSON.stringify({ type: 'response.function_call_arguments.done',
+      items: [{ call_id: callId, name: 'bambook_voice_task', arguments: '{}' }] }));
+    const task = await committed.promise;
+    const providerClosed = once(provider!, 'close');
+    browser.terminate();
+    await providerClosed;
+    letDispatchReturn.resolve();
+    expect(messages.some(message => message.creationRequestId !== undefined)).toBe(false);
+
+    const requestId = 'voice-' + createHash('sha256').update(id + ':' + (mode === 'continuous' ? 'continuous-asr:' + asrId : callId)).digest('hex').slice(0, 56);
+    const queued = await recover().expect(200).expect('Cache-Control', 'private, no-store');
+    expect(queued.body.items).toEqual([{ requestId, item: expect.objectContaining({ id: task.id, conversationId, state: 'queued',
+      name:'核对这张模拟订单。', instructions:original }) }]);
+    if (mode === 'continuous') {
+      const previous = (await client.get(base + '/agent-tasks/' + typed.id).expect(200)).body.item;
+      expect(previous.state).toBe('waiting_human');
+      expect(previous.questions[0].answeredAt).toBeUndefined();
+    }
+    await worker.tick(); await worker.settled();
+    voiceAvailable = modelAvailable = false;
+    const finished = await recover().expect(200);
+    expect(finished.body.items).toEqual([{ requestId, item: expect.objectContaining({ id: task.id, state: 'succeeded', result: completedReport }) }]);
+    await recover(randomUUID()).expect(200, { items: [] });
+    await recover(id, 'c_voice_other').expect(200, { items: [] });
+    await recover('invalid').expect(400);
+    await recover(id, '../invalid').expect(400);
+    await client.get(base + '/voice/sessions/' + id + '/task-receipts').expect(400);
+    const buyer = await human(app, 'demo-buyer');
+    await buyer.client.get(buyer.base + '/voice/sessions/' + id + '/task-receipts').query({ conversationId }).expect(200, { items: [] });
+    await client.get('/api/mist/workspaces/' + randomUUID() + '/voice/sessions/' + id + '/task-receipts').query({ conversationId }).expect(404);
+
+    await local.database.$transaction(async db => {
+      const row = await db.mistWorkspace.findUnique({ where: { id: workspace.id } });
+      await db.mistWorkspace.update({ where: { id: workspace.id }, data: { state: {
+        ...row.state, orders: row.state.orders.filter((order: { id: string }) => order.id !== orderId),
+      } } });
+    });
+    await recover().expect(200, { items: [] });
+  } finally {
+    letDispatchReturn.resolve();
+    browser?.terminate();
+    detach();
+    upstream.clients.forEach(peer => peer.terminate());
+    await Promise.all([worker.stop(), new Promise<void>(resolve => backend.close(() => resolve())), new Promise<void>(resolve => upstream.close(() => resolve()))]);
+  }
+});
+
 it('stops authorizing voice when the company administrator disables the personal Agent', async () => {
   const local = createMistLocalRuntime({ directory: dir }), app = createMistServer(undefined, { local });
   const sales = await human(app, 'demo-sales'), admin = await human(app, 'demo-admin');
@@ -250,6 +382,12 @@ it('keeps an explicit spoken answer on its chosen question when text and voice r
         const item = message.items[0];
         replies.set(item.call_id, JSON.parse(item.content[0].text));
       }
+      if (message.type === 'speech_text_buffer.commit') {
+        const response_id = randomUUID();
+        peer.send(JSON.stringify({ type: 'response.output_audio.started', response_id, tts_type: 'chat_tts_text' }));
+        peer.send(JSON.stringify({ type: 'response.output_audio.done', response_id }));
+        peer.send(JSON.stringify({ type: 'response.done', response: { usage: {} } }));
+      }
     });
   });
   const app = createMistServer(undefined, {
@@ -292,7 +430,7 @@ it('keeps an explicit spoken answer on its chosen question when text and voice r
     const connect = async (issued: { id: string; ticket: string }) => {
       browser = new WebSocket('ws://127.0.0.1:' + (server.address() as AddressInfo).port + '/api/mist/voice/stream?id=' + issued.id,
         ['bambook-voice-v1', 'bambook-ticket.' + issued.ticket], { origin });
-      const messages: Array<{ type: string; item?: AgentTaskView; answeredQuestionId?: string }> = [];
+      const messages: Array<{ type: string; item?: AgentTaskView; answeredQuestionId?: string; creationRequestId?: string }> = [];
       browser.on('message', raw => messages.push(JSON.parse(raw.toString())));
       await once(browser, 'open');
       await vi.waitFor(() => expect(messages.some(message => message.type === 'ready')).toBe(true));
@@ -304,10 +442,12 @@ it('keeps an explicit spoken answer on its chosen question when text and voice r
       provider!.send(JSON.stringify({
         type: 'response.function_call_arguments.done', items: [{ call_id: id, name: 'bambook_voice_task', arguments: '{}' }],
       }));
-      return vi.waitFor(() => {
+      const reply = await vi.waitFor(() => {
         expect(replies.has(id)).toBe(true);
         return replies.get(id);
       }, { timeout: 3000 });
+      provider!.send(JSON.stringify({ type: 'response.done', response: { usage: {} } }));
+      return reply;
     };
     const closeBrowser = async () => {
       const closed = once(browser!, 'close');
@@ -350,6 +490,7 @@ it('keeps an explicit spoken answer on its chosen question when text and voice r
     expect(messages.filter(message => message.answeredQuestionId !== undefined)).toEqual([expect.objectContaining({
       type: 'task', item: expect.objectContaining({ id: happy.id }), answeredQuestionId: happyQuestionId,
     })]);
+    expect(messages.some(message => message.creationRequestId !== undefined)).toBe(false);
     expect(await speak('next-task', '再核对模拟订单 D。')).toMatchObject({ state: 'queued' });
     expect(messages.find(message => message.type === 'task' && message.item?.id !== happy.id)?.item).toMatchObject({
       conversationId: happyConversation, instructions: '再核对模拟订单 D。',

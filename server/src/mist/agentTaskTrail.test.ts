@@ -32,6 +32,49 @@ it('links only verified orders in a completed batch alongside singular record re
   }
 });
 
+it('retains order line and development version coordinates from exact tool receipts', () => {
+  const orderLine = { type:'order_line', id:'line-2', label:'L02', data:{orderId:'order-1'},
+    link:'bambook://open?view=orders%2Fdetail&id=order-1&orderLineId=line-2' };
+  const version = { type:'dev_version', id:'version-3', label:'V03', data:{devId:'dev-1'},
+    link:'bambook://open?view=development%2Fdetail&id=dev-1&versionId=version-3' };
+  const [line, devVersion, relatedVersion] = platformTrail([
+    step('bambook_get', { type:'order_line', id:'L02' }, { object:orderLine }),
+    step('bambook_get', { type:'dev_version', id:'version-3' }, { object:version }),
+    step('bambook_related', { type:'dev_version', id:'version-3' }, { object:{...version,data:undefined,total:2} }),
+  ]);
+  expect(line.ref).toEqual({type:'order_line',id:'order-1',label:'L02',view:'orders/detail',orderLineId:'line-2'});
+  const versionRef = {type:'dev_version',id:'dev-1',label:'V03',view:'development/detail',versionId:'version-3'};
+  expect(devVersion.ref).toEqual(versionRef);
+  expect(relatedVersion.ref).toEqual(versionRef);
+});
+
+it('leaves invalid or legacy child references without canonical coordinates', () => {
+  const args = { type:'order_line', id:'line-2', orderLineId:'line-from-args' };
+  const record = {type:'order_line', id:'line-2', label:'L02', data:{orderId:'order-1'}};
+  const link = 'bambook://open?view=orders%2Fdetail&id=order-1&orderLineId=line-2';
+  const malformed = [
+    {...record,link:link.replace('orderLineId=line-2','orderLineId=other-line')},
+    {...record,link:link.replace('id=order-1','id=other-order')},
+    {...record,link:link+'&orderLineId=other-line'},
+    {...record,link:link+'&versionId=another'},
+    {...record,link:link.replace('orders%2Fdetail','development%2Fdetail')},
+    {...record,type:'order',link},
+    {...record,link:link.split('&orderLineId=')[0]},
+    {label:'OLD-L02',orderLineId:'line-from-result'},
+  ];
+  const trail = platformTrail([
+    ...malformed.map(object=>step('bambook_get',args,{object})),
+    {...step('bambook_get',args,{object:{...record,link}}),compacted:true},
+    step('bambook_get',args,{error:true,object:{...record,link}}),
+    step('bambook_get',args),
+  ]);
+  for (const row of trail) {
+    expect(row.ref?.view).toBeUndefined();
+    expect(row.ref?.orderLineId).toBeUndefined();
+    expect(row.ref?.versionId).toBeUndefined();
+  }
+});
+
 it('names a record read by its number, and never shows an internal id while the read is still in flight', () => {
   const [done, pending, coded] = platformTrail([
     step('bambook_get', { type: 'order', id: '7639f2bd-15de-4dc0-ba7c-0a1b2c3d4e5f' }, { label: 'SO-G-2026-017' }),
@@ -87,23 +130,25 @@ it('opens only the original confirmed by a read within the current task attachme
     {...read(taskFile.id,taskFile),compacted:true},
     read(workspaceFile.id,workspaceFile),
   ],[taskFile]);
-  expect(entries[0]).toMatchObject({taskAttachmentId:taskFile.id,taskAttachmentPage:22,failed:true});
+  expect(entries[0]).toMatchObject({taskAttachmentId:taskFile.id,taskAttachmentPage:22,taskAttachmentPageRange:{from:21,to:23},failed:true});
   expect(entries.slice(1).every(entry=>!entry.taskAttachmentId&&!('taskAttachmentPage' in entry))).toBe(true);
 });
 
 it('names image-only PDF pages even when other pages in the window were readable',()=>{
-  const [final,more]=platformTrail([
+  const [final,more,uncertain]=platformTrail([
     step('bambook_file_text',{fileId:'mixed'},{file:{id:'mixed',name:'mixed.pdf'},kind:'pdf',text:'readable content',hasMore:false,range:{pageFrom:21,pageTo:23},pagesWithoutText:[22,22,99,'fixture-secret']}),
-    step('bambook_file_text',{fileId:'mixed'},{file:{id:'mixed',name:'mixed.pdf'},kind:'pdf',text:'readable content',hasMore:true,range:{pageFrom:1,pageTo:20},pagesWithoutText:[3]}),
+    step('bambook_file_text',{fileId:'mixed'},{file:{id:'mixed',name:'mixed.pdf'},kind:'pdf',text:'readable content',hasMore:true,pages:26,nextPageFrom:21,range:{pageFrom:1,pageTo:20},pagesWithoutText:[3]}),
+    step('bambook_file_text',{fileId:'mixed'},{file:{id:'mixed',name:'mixed.pdf'},kind:'pdf',text:'readable content',hasMore:true,pages:26,nextPageFrom:22,range:{pageFrom:1,pageTo:20},pagesWithoutText:[3]}),
   ]);
   expect(final).toMatchObject({label:'读取附件 mixed.pdf',detail:'提取范围第 21 至 23 页；第 22 页无可提取文字'});
   expect(final.failed).toBeUndefined();
-  expect(more.detail).toBe('提取范围第 1 至 20 页；第 3 页无可提取文字；还有后续内容');
+  expect(more.detail).toBe('提取范围第 1 至 20 页；第 3 页无可提取文字；本次未读第 21 至 26 页');
+  expect(uncertain.detail).toBe('提取范围第 1 至 20 页；第 3 页无可提取文字；还有后续内容');
 });
 
 it('links a completed relationship lookup to its source and indicates partial counts', () => {
   const args = { type: 'order', id: '7639f2bd-15de-4dc0-ba7c-0a1b2c3d4e5f' };
-  const object = { ...args, label: 'SO-F-2026-0001', link: 'bambook://open?view=orders%2Fdetail&id=o1', total: 40, truncated: true, related: [{ label: 'private fixture' }] };
+  const object = { ...args, id: 'o1', label: 'SO-F-2026-0001', link: 'bambook://open?view=orders%2Fdetail&id=o1', total: 40, truncated: true, related: [{ label: 'private fixture' }] };
   const [done, empty, pending, failed] = platformTrail([
     step('bambook_related', args, { object }),
     step('bambook_related', args, { object: { ...object, total: 0, truncated: false, related: [] } }),
@@ -127,4 +172,18 @@ it('shows the physical page range when a PDF window has no readable text', () =>
   ], [{ id: 'scan', name: 'scan.pdf' }]);
   expect(last).toMatchObject({ label: '读取附件 scan.pdf', detail: '第 21 至 23 页无可提取文字', failed: true });
   expect(more).toMatchObject({ detail: '第 21 页无可提取文字；还有后续内容', failed: true });
+});
+
+it('distinguishes an in-flight attachment continuation and keeps completed attachment links stable',()=>{
+ const uploads=[{id:'pdf',name:'原报价.pdf'}];
+ const continued={fileId:'pdf',cursor:'aft1.example'};
+ const [first,next,done]=platformTrail([
+  step('bambook_file_text',{fileId:'pdf'}),
+  step('bambook_file_text',continued),
+  step('bambook_file_text',continued,{file:{id:'pdf',name:'原报价.pdf'},text:'模拟说明'}),
+ ],uploads);
+ expect(first).toMatchObject({label:'读取附件 原报价.pdf',completed:false});
+ expect(next).toMatchObject({label:'续读附件 原报价.pdf',completed:false});
+ expect(next).not.toHaveProperty('taskAttachmentId');
+ expect(done).toMatchObject({label:'读取附件 原报价.pdf',completed:true,taskAttachmentId:'pdf'});
 });

@@ -1,8 +1,8 @@
-import { beforeEach, expect, it } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import { createHash, randomUUID } from 'node:crypto';
 import { MemoryMistDatabase } from './__tests__/support';
-import { createIdentity, identityRecord, identityView, issueServiceKey, revokeServiceKey } from './agentIdentities';
-import { answerTaskQuestion, askTaskQuestion, assertTaskLease, changeTask, checkTaskCondition, checkpointTask, claimTask, createTask, finishTask, heartbeatTask, issueTaskControl, reserveTaskStep, saveTaskSources, settleTaskProposal, taskRecord, taskView, waitTaskForProposal, waitTaskUntil, type AgentTaskLease } from './agentTasks';
+import { createIdentity, identityRecord, identityView, issueServiceKey, personalIdentityId, revokeServiceKey } from './agentIdentities';
+import { answerTaskQuestion, askTaskQuestion, assertTaskAuthority, assertTaskLease, changeTask, checkTaskCondition, checkpointTask, claimTask, createTask, finishTask, heartbeatTask, issueTaskControl, reserveTaskStep, saveTaskSources, settleTaskProposal, taskRecord, taskView, waitTaskForProposal, waitTaskUntil, type AgentTaskLease } from './agentTasks';
 import type { AgentActor } from './agentDelegation';
 import type { TokenPayload } from '../auth/service';
 import {personalTaskActivity, platformTaskUsage} from './agentTasks';
@@ -26,19 +26,76 @@ async function claim(requestId = randomUUID(), workerId = 'worker') {
   const c = (await tx(d => taskRecord(d, workspaceId, taskId))).value;
   return { result, lease: { taskId, workspaceId, runId: c.lease!.id, grantHash: digest(result.token!), serviceLease: c.authority } as AgentTaskLease };
 }
+it('reads the current task identity once for lease and credential-version checks',async()=>{
+ const task=(await tx(d=>taskRecord(d,workspaceId,taskId))).value;
+ const read=vi.fn((input:Parameters<typeof db.mistCommandReceipt.findUnique>[0])=>db.mistCommandReceipt.findUnique(input));
+ const lookup={mistCommandReceipt:{findUnique:read}};
+ await assertTaskAuthority(lookup,actor,task,now);
+ expect(read).toHaveBeenCalledTimes(1);
+ await expect(assertTaskAuthority(lookup,{...actor,credentialVersion:'renewed'},task,now))
+  .rejects.toMatchObject({code:'AGENT_TASK_ACCESS_CHANGED',status:401});
+ expect(read).toHaveBeenCalledTimes(2);
+ await expect(assertTaskAuthority(lookup,{...actor,permissions:['ai:chat']},task,now))
+  .rejects.toMatchObject({code:'AGENT_TASK_ACCESS_CHANGED',status:403});
+ expect(read).toHaveBeenCalledTimes(3);
+ const identity=(await tx(d=>identityRecord(d,workspaceId,identityId))).value;
+ await tx(d=>issueServiceKey(d,actor,workspaceId,identityId,{requestId:randomUUID(),version:identity.version},(_w,_i,g)=>'test-key-'+g,now+1));
+ await expect(assertTaskAuthority(lookup,actor,task,now+1))
+  .rejects.toMatchObject({code:'AGENT_KEY_INVALID',status:401});
+ expect(read).toHaveBeenCalledTimes(4);
+});
+
+it('rejects a task lease for a different valid identity owned by the same user',async()=>{
+ const task=(await tx(d=>taskRecord(d,workspaceId,taskId))).value;
+ const other=await tx(d=>createIdentity(d,actor,workspaceId,{id:randomUUID(),name:'另一助理',ownerId:actor.userId,mode:'operate'},
+  {id:actor.userId,name:actor.displayName!},now));
+ await tx(d=>issueServiceKey(d,actor,workspaceId,other.id,{requestId:randomUUID(),version:other.version},(_w,_i,g)=>'other-key-'+g,now));
+ const key=(await tx(d=>identityRecord(d,workspaceId,other.id))).value.key!;
+ const mismatched={...task,authority:{...task.authority,id:other.id,hash:key.hash,issuedAt:key.issuedAt,expiresAt:key.expiresAt}};
+ await expect(tx(d=>assertTaskAuthority(d,actor,mismatched,now)))
+  .rejects.toMatchObject({code:'AGENT_TASK_ACCESS_CHANGED',status:401});
+});
+
 it('projects only current public tool activity and drops credential-like strings', async () => {
   const saved = (await tx(d => taskRecord(d, workspaceId, taskId))).value;
   const view = {
-    ...taskView(saved, actor, now), state:'running' as const, executionStage:'tool' as const,
+    ...taskView(saved, actor, now), state:'running' as const, executionStage:'tool' as const, executionStageSince:saved.createdAt,
     trail:[{at:saved.createdAt,kind:'read' as const,label:'读取附件 样品.pdf',progress:'已经核对订单交期',completed:false}],
   };
   expect(personalTaskActivity(view)).toEqual({
-    id:taskId,name:'核对订单',state:'running',executionStage:'tool',currentStep:'读取附件 样品.pdf',
+    id:taskId,name:'核对订单',state:'running',executionStage:'tool',executionStageSince:saved.createdAt,currentStep:'读取附件 样品.pdf',
   });
   expect(personalTaskActivity({
     ...view,name:'请使用 sk-test-secret-1234',trail:[{...view.trail[0],label:'aft1.private-cursor',progress:'bms1_private'}],
   })).toEqual({id:taskId,name:'小竹任务',state:'running',executionStage:'tool'});
   expect(personalTaskActivity({...view,state:'waiting_time'})).toBeUndefined();
+  const model = {...view,executionStage:'model' as const,executionStageSince:saved.createdAt};
+  expect(personalTaskActivity(model)).toEqual({
+    id:taskId,name:'核对订单',state:'running',executionStage:'model',executionStageSince:saved.createdAt,
+  });
+  expect(personalTaskActivity({...model,preparedImageCount:1,preparedPdfPageCount:2}))
+    .toMatchObject({preparedImageCount:1,preparedPdfPageCount:2});
+  expect(personalTaskActivity({...view,preparedImageCount:1,preparedPdfPageCount:2}))
+    .not.toHaveProperty('preparedPdfPageCount');
+  expect(personalTaskActivity({...model,preparedImageCount:1,runnerStatus:'heartbeat_stale'}))
+    .not.toHaveProperty('preparedImageCount');
+  expect(personalTaskActivity({...model,runnerStatus:'heartbeat_stale'})).not.toHaveProperty('executionStageSince');
+  expect(personalTaskActivity({...view,trail:[{...view.trail[0],completed:true}]})).not.toHaveProperty('executionStageSince');
+  const issue={code:'model_unavailable' as const,retryAt:saved.createdAt};
+  expect(personalTaskActivity({...model,executionIssue:issue})?.executionIssue).toEqual({code:issue.code});
+  expect(personalTaskActivity({...view,executionIssue:issue})).not.toHaveProperty('executionIssue');
+  expect(personalTaskActivity({...model,executionIssue:issue,runnerStatus:'heartbeat_stale'})).not.toHaveProperty('executionIssue');
+});
+it('uses a short generated name for personal task views without changing their instructions',async()=>{
+  const saved=(await tx(d=>taskRecord(d,workspaceId,taskId))).value;
+  const text='请帮我核对订单 SO-2027-0026 的交期，逐项比对附件中的金额、日期和签批记录。';
+  const personal={...saved,executor:'platform' as const,identityId:personalIdentityId(workspaceId,actor.userId),name:text,instructions:text};
+  const view=taskView(personal,actor,now);
+  expect(view).toMatchObject({name:'核对订单 SO-2027-0026 的交期',instructions:text});
+  expect(personalTaskActivity(view)?.name).toBe(view.name);
+  expect(taskView({...personal,name:'交期复查'},actor,now).name).toBe('交期复查');
+  expect(taskView({...personal,automationId:randomUUID()},actor,now).name).toBe(text);
+  expect(taskView(personal,actor,now,false)).toMatchObject({name:'Agent任务',instructions:''});
 });
 it('persists exact intent references separately from actual task reads and distinguishes same-label identity in idempotency',async()=>{
  const requestId=randomUUID(),input={requestId,identityId,name:'同名资料',instructions:'核对同名资料'};
