@@ -5,6 +5,10 @@ import { mailReceivingEnglish } from './en-US-mail-receiving';
 import { sampleCustodyEnglish } from './en-US-sample-custody';
 export const reviewedEnglish: Record<string, string> = {
   ...sampleCustodyEnglish,
+  '连续语音交办': 'Continuous voice tasks',
+  '连续语音交办暂不可用': 'Continuous voice tasks are unavailable',
+  '每项以「新建任务」开头': 'Start each request with “New task:”',
+  '已交办 {0} 项': 'Tasks submitted: {0}',
   '输入工作表名称': 'Enter a worksheet name',
   '选择工作表': 'Choose a worksheet',
   '工作表名称': 'Worksheet name',

@@ -7,7 +7,7 @@ import { withRequestDeadline } from './requestDeadline';
 import { useVoiceTaskReceipts } from './voiceTaskReceipts';
 
 export type VoiceState = 'idle' | 'connecting' | 'listening' | 'speaking' | 'error';
-type Resources = { socket?: WebSocket; stream?: MediaStream; player?: RealtimePcmPlayer; capture?: AudioWorkletNode; source?: MediaStreamAudioSourceNode; gain?: GainNode; timer?: ReturnType<typeof setInterval>; setup?: AbortController; readyTimer?: number; heartbeatInterval?: number; heartbeatDeadline?: number; receiptSessionId?: string };
+type Resources = { socket?: WebSocket; stream?: MediaStream; player?: RealtimePcmPlayer; capture?: AudioWorkletNode; source?: MediaStreamAudioSourceNode; gain?: GainNode; timer?: ReturnType<typeof setInterval>; setup?: AbortController; readyTimer?: number; heartbeatInterval?: number; heartbeatDeadline?: number; receiptSessionId?: string; continuous?: boolean };
 type VoiceTaskBinding = { taskId: string; questionId?: string };
 type UnconfirmedSpeech = { scope: string; text: string; target?: VoiceTaskBinding | null };
 const VOICE_SETUP_TIMEOUT_MS = 10_000;
@@ -24,6 +24,8 @@ export function usePersonalAgentVoice(scope: string, workspaceId: string | undef
   const storedConversationId = conversationId?.startsWith('legacy_') ? undefined : conversationId;
   const [state, setState] = React.useState<VoiceState>('idle'), [error, setError] = React.useState('');
   const [muted, setMuted] = React.useState(false), [transcript, setTranscript] = React.useState(''), [reply, setReply] = React.useState('');
+  const [continuous,setContinuous]=React.useState(false);
+  const [continuousCount,setContinuousCount]=React.useState(0);
   const [unconfirmed,setUnconfirmed]=React.useState<{ scope:string; choices:UnconfirmedSpeech[];selected:number }>();
   const resources = React.useRef<Resources>({}), generation = React.useRef(0), selection = React.useRef<VoiceTaskBinding | undefined>(undefined);
   const onTaskRef = React.useRef(onTask); onTaskRef.current = onTask;
@@ -46,12 +48,14 @@ export function usePersonalAgentVoice(scope: string, workspaceId: string | undef
   }, [recoverReceiptSession]);
   const end = React.useCallback(() => { dispose(); setState('idle'); setMuted(false); setUnconfirmed(undefined); }, [dispose]);
   React.useEffect(() => { setState('idle'); setError(''); setTranscript(''); setReply(''); setUnconfirmed(undefined); selection.current = undefined; return dispose; }, [callScope, dispose]);
-  const start = React.useCallback(async (taskId?: string, questionId?: string) => {
-    if (!workspaceId || liveScope.current !== callScope) return;
+  const continuousAvailable=!!storedConversationId&&!!receiptStorageScope;
+  const start = React.useCallback(async (taskId?: string, questionId?: string, continuous = false) => {
+    if (!workspaceId || liveScope.current !== callScope || continuous && !continuousAvailable) return;
     dispose();
-    const epoch = generation.current, setup = new AbortController(), r: Resources = { setup };
+    const epoch = generation.current, setup = new AbortController(), r: Resources = { setup, continuous };
     resources.current = r;
     const current = () => generation.current === epoch && liveScope.current === callScope;
+    const countedRequests=new Set<string>();
     let lastFinalTranscript = '';
     const fail = (message: string, code?: string, taskId?: unknown, turns?: unknown) => {
       if (!current()) return;
@@ -73,6 +77,7 @@ export function usePersonalAgentVoice(scope: string, workspaceId: string | undef
       dispose(); setState('error'); setError(message); setMuted(false);
     };
     setState('connecting'); setError(''); setMuted(false); setTranscript(''); setReply(''); setUnconfirmed(undefined);
+    setContinuous(continuous); setContinuousCount(0);
     if (taskId) selection.current = { taskId, questionId };
     let ticketBinding: VoiceTaskBinding | undefined;
     try {
@@ -87,6 +92,7 @@ export function usePersonalAgentVoice(scope: string, workspaceId: string | undef
         mistApiRequest(voicePath + '/status', { signal }));
       if (!current()) return;
       if (!status.configured) throw new Error('平台尚未配置实时语音');
+      if (continuous && status.continuous!==true) throw new Error('连续语音交办暂不可用');
       const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
       if (!current()) { stream.getTracks().forEach(track => track.stop()); return; }
       r.stream = stream;
@@ -96,10 +102,11 @@ export function usePersonalAgentVoice(scope: string, workspaceId: string | undef
         await context.audioWorklet.addModule(new URL('./voiceCapture.worklet.js', import.meta.url));
         signal.throwIfAborted();
         if (!current()) return undefined;
-        ticketBinding = selection.current;
+        ticketBinding = continuous ? undefined : selection.current;
         return mistApiRequest(voicePath + '/sessions', {
           method: 'POST', signal,
-          body: JSON.stringify({ locale: interfaceLocale(), taskId: ticketBinding?.taskId, conversationId: storedConversationId, questionId: ticketBinding?.questionId }),
+          body: JSON.stringify({ locale: interfaceLocale(), taskId: ticketBinding?.taskId, conversationId: storedConversationId,
+            questionId: ticketBinding?.questionId, ...(continuous?{mode:'continuous'}:{}) }),
         });
       });
       if (!current()) return;
@@ -119,7 +126,7 @@ export function usePersonalAgentVoice(scope: string, workspaceId: string | undef
         if (message.type === 'ready') {
           if (r.capture) return;
           try {
-            const selectedTaskId = selection.current?.taskId;
+            const selectedTaskId = continuous ? undefined : selection.current?.taskId;
             if (selectedTaskId && selectedTaskId !== bound) socket.send(JSON.stringify({ type: 'bind_task', taskId: selectedTaskId }));
             r.source = context.createMediaStreamSource(stream);
             r.capture = new AudioWorkletNode(context, 'bambook-voice-capture');
@@ -161,14 +168,19 @@ export function usePersonalAgentVoice(scope: string, workspaceId: string | undef
           if(message.final&&text.trim())lastFinalTranscript=text;
           setTranscript(text);
         }
-        else if (message.type === 'reply') setReply(previous => message.final ? String(message.text ?? '') : previous + String(message.text ?? ''));
-        else if (message.type === 'audio') void r.player?.enqueue(message.audio).catch(() => fail('语音播放失败，请重试'));
+        else if (message.type === 'notice' && continuous && typeof message.message==='string') setReply(message.message);
+        else if (message.type === 'reply' && !continuous) setReply(previous => message.final ? String(message.text ?? '') : previous + String(message.text ?? ''));
+        else if (message.type === 'audio' && !continuous) void r.player?.enqueue(message.audio).catch(() => fail('语音播放失败，请重试'));
         else if (message.type === 'task' && message.item?.id) {
           const selected = selection.current;
           // A poll can show a text answer from another tab. Only the voice receipt settles our selected question.
-          if (selected?.taskId !== message.item.id || selected?.questionId === message.answeredQuestionId) selection.current = { taskId:message.item.id };
+          if (!continuous && (selected?.taskId !== message.item.id || selected?.questionId === message.answeredQuestionId)) selection.current = { taskId:message.item.id };
           if (storedConversationId && message.item.conversationId === storedConversationId && typeof message.creationRequestId === 'string') {
             rememberCreation(session.id,message.creationRequestId);
+            if (continuous && !countedRequests.has(message.creationRequestId)) {
+              countedRequests.add(message.creationRequestId);
+              setContinuousCount(countedRequests.size);
+            }
             onTaskRef.current(message.item, message.creationRequestId);
           } else onTaskRef.current(message.item);
         }
@@ -183,7 +195,7 @@ export function usePersonalAgentVoice(scope: string, workspaceId: string | undef
       const denied = e instanceof DOMException && e.name === 'NotAllowedError';
       fail(denied ? '请允许使用麦克风后重试' : e instanceof Error ? e.message : '语音连接失败，请重试', (e as {code?:string})?.code);
     }
-  }, [workspaceId, callScope, storedConversationId, dispose, rememberReceiptSession, rememberCreation]);
+  }, [workspaceId, callScope, storedConversationId, continuousAvailable, dispose, rememberReceiptSession, rememberCreation]);
   const toggleMute = () => {
     const next = !muted, r = resources.current;
     r.stream?.getAudioTracks().forEach(track => { track.enabled = !next; });
@@ -196,7 +208,7 @@ export function usePersonalAgentVoice(scope: string, workspaceId: string | undef
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'interrupt' }));
   };
   const followTask = (task: AgentTaskView) => {
-    if (liveScope.current !== callScope || (conversationId && task.conversationId !== storedConversationId)) return;
+    if (resources.current.continuous || liveScope.current !== callScope || (conversationId && task.conversationId !== storedConversationId)) return;
     if (selection.current?.taskId !== task.id) selection.current = { taskId:task.id };
     const socket = resources.current.socket;
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'bind_task', taskId: task.id }));
@@ -214,6 +226,7 @@ export function usePersonalAgentVoice(scope: string, workspaceId: string | undef
   const selectUnconfirmedSpeech=(index:number)=>setUnconfirmed(current=>
     current?.scope===callScope&&current.choices[index]?{...current,selected:index}:current);
   return { state, error, muted, transcript, reply, start, end, toggleMute, interrupt, followTask,
+    continuousAvailable,continuous,continuousCount,startContinuous:()=>start(undefined,undefined,true),
     unconfirmedSpeech:scopedSpeech?.choices[scopedSpeech.selected],
     unconfirmedChoices:scopedSpeech?.choices,selectUnconfirmedSpeech,clearUnconfirmedSpeech };
 }

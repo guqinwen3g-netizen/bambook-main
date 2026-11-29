@@ -2,7 +2,7 @@
 import React from 'react';
 import { ArrowDown, ArrowUp, AtSign, AudioLines, Copy, Mic, MicOff, Paperclip, PhoneOff, Square, X, CalendarClock, Landmark, Mail, ListTodo, Sparkles } from 'lucide-react';
 import { AIBadge, AssistantEyes, Button, Icon, IconButton } from '../../../../../components/mist';
-import { uiText } from '../../../../../services/interfaceLanguage';
+import { ui, uiText } from '../../../../../services/interfaceLanguage';
 import { TASK_ATTACHMENT_ACCEPT, taskAttachmentLabels } from '../../../../../server/src/shared/mistTaskAttachments';
 import type { usePersonalAgentVoice } from '../../runtime/personalAgentVoice';
 import type { AssistantAttachmentRef } from '../../runtime/assistantConversation';
@@ -32,13 +32,17 @@ export function XiaozhuComposer({ value, onChange, onSend, ready, busy, submissi
   const attachmentLabels=taskAttachmentLabels(attachments);
   const hasFiles = (event: React.DragEvent) => Array.from(event.dataTransfer.types).includes('Files');
   const latestButton = onLatest && <IconButton icon={ArrowDown} label={uiText('回到最新')} onClick={onLatest} />;
+  const canStartContinuous=voiceAvailable&&voice.continuousAvailable&&!disabled&&!busy&&!submissionStatus
+    &&!value&&!attachments.length&&!sources.length;
   if (inCall) return <div className="mist-xz-composer mist-xz-call" data-state={voice.state}>
-    <div className="mist-xz-call-row"><span className="mist-xz-pulse" aria-hidden /><b>{uiText(voice.state === 'connecting' ? '正在接通' : voice.muted ? '已静音' : voice.state === 'speaking' ? '小竹正在说' : '正在听')}</b><span className="mist-spacer" />
+    <div className="mist-xz-call-row"><span className="mist-xz-pulse" aria-hidden /><b>{uiText(voice.state === 'connecting' ? '正在接通' : voice.muted ? '已静音' : voice.state === 'speaking' ? '小竹正在说' : voice.continuous ? '连续语音交办' : '正在听')}</b><span className="mist-spacer" />
       {latestButton}
       <IconButton icon={voice.muted ? MicOff : Mic} label={uiText(voice.muted ? '取消静音' : '静音')} disabled={voice.state === 'connecting'} onClick={voice.toggleMute} />
-      <IconButton icon={Square} label={uiText('停止播放')} disabled={voice.state !== 'speaking'} onClick={voice.interrupt} />
+      {!voice.continuous && <IconButton icon={Square} label={uiText('停止播放')} disabled={voice.state !== 'speaking'} onClick={voice.interrupt} />}
       <button type="button" className="mist-xz-hangup" aria-label={uiText('结束通话')} onClick={voice.end}><Icon icon={PhoneOff} size="sm" /></button></div>
     {(voice.transcript || voice.reply) && <div className="mist-xz-call-text">{voice.transcript && <p aria-label={uiText('我的语音')}>{voice.transcript}</p>}{voice.reply && <p aria-live="polite">{voice.reply}</p>}</div>}
+    {voice.continuous && <p className="mist-xz-note" role="status">{voice.continuousCount>0
+      ? ui`已交办 ${voice.continuousCount} 项` : uiText('每项以「新建任务」开头')}</p>}
   </div>;
   return <div className="mist-xz-composer" data-file-drop={dragging || undefined}
     onDragEnter={event => { if (!hasFiles(event)) return; event.preventDefault(); dragDepth.current++; if (acceptsFiles) setDragging(true); }}
@@ -100,6 +104,7 @@ export function XiaozhuComposer({ value, onChange, onSend, ready, busy, submissi
       }} />
       <IconButton icon={Paperclip} label={uiText('添加附件')} disabled={!acceptsFiles} onClick={() => picker.current?.click()} />
       <IconButton icon={AtSign} label={uiText('引用业务记录')} disabled={busy || disabled} onClick={onAttach} />
+      {canStartContinuous && <IconButton icon={ListTodo} label={uiText('连续语音交办')} onClick={()=>void voice.startContinuous()} />}
       <span className="mist-spacer" />
       {latestButton}
       {submissionStatus && <span className="mist-sub" role="status">{submissionStatus}</span>}
