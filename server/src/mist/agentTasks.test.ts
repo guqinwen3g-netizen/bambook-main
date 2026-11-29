@@ -116,8 +116,11 @@ it('counts model waiting from the live model reservation rather than earlier pre
  const preparing=taskView(task,actor,now+3000);
  expect(preparing).toMatchObject({preparingModel:true,executionStageSince:new Date(now).toISOString()});
  expect(personalTaskActivity(preparing)?.preparingModel).toBe(true);
- const waiting=taskView({...task,lease:{...task.lease!,modelTurnAt:now+4000}},actor,now+5000);
+ const waiting=taskView({...task,version:task.version+1,lease:{...task.lease!,modelTurnAt:now+4000}},actor,now+5000);
  expect(waiting.executionStageSince).toBe(new Date(now+4000).toISOString());
+ expect(preparing.snapshotVersion).toBe(task.version);
+ expect(waiting.snapshotVersion).toBe(task.version+1);
+ expect(waiting.version).toBe(preparing.version);
  expect(waiting).not.toHaveProperty('preparingModel');
 });
 

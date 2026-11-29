@@ -10,8 +10,11 @@ export type TaskControlRequest = ControlRecord & (
 );
 
 export function isCurrentTaskUpdate(previous:AgentTaskView,next:AgentTaskView){
-  return !(previous.id!==next.id||previous.identityId!==next.identityId||previous.executor!==next.executor
-    ||next.version<previous.version||next.updatedAt<previous.updatedAt);
+  if(previous.id!==next.id||previous.identityId!==next.identityId||previous.executor!==next.executor
+    ||next.version<previous.version)return false;
+  if(previous.snapshotVersion!==undefined&&next.snapshotVersion!==undefined
+    &&previous.snapshotVersion!==next.snapshotVersion)return next.snapshotVersion>previous.snapshotVersion;
+  return next.updatedAt>=previous.updatedAt;
 }
 
 const storageKey = (scope:string) => 'mist.xiaozhu.controls:' + scope;

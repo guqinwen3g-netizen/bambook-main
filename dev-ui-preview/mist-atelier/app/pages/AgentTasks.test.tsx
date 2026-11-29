@@ -62,6 +62,30 @@ it('refreshes the opened platform task as it switches models without reloading c
  }finally{vi.useRealTimers();vi.restoreAllMocks();}
 });
 
+it('does not return to preparation when a stale detail has the same control version and timestamp',async()=>{
+ vi.useFakeTimers();
+ vi.spyOn(document,'hidden','get').mockReturnValue(false);
+ const preparing={...row(),executor:'platform',state:'running',executionStage:'model',preparingModel:true,
+  snapshotVersion:5,executionStageSince:new Date(Date.now()-3000).toISOString()};
+ const waiting={...preparing,preparingModel:undefined,snapshotVersion:6,executionStageSince:new Date().toISOString()};
+ let current=preparing as typeof preparing|typeof waiting;
+ seam.api.mockImplementation(async(url:string)=>url.endsWith('/task')?{item:current}
+  :url.includes('agent-identities')?{items:[identity()]}:url.endsWith('/history')?{items:[],nextCursor:null}:{items:[current],nextCursor:null});
+ try{
+  act(paint);await flush();
+  await click(getByText(host,'核对邮件'));
+  const dialog=getByRole(document.body,'dialog',{name:'核对邮件'});
+  expect(getByText(dialog,'正在准备资料')).toBeTruthy();
+  current=waiting;
+  await act(async()=>vi.advanceTimersByTimeAsync(2_500));
+  expect(getByText(dialog,'正在等待模型')).toBeTruthy();
+  current=preparing;
+  await act(async()=>vi.advanceTimersByTimeAsync(2_500));
+  expect(getByText(dialog,'正在等待模型')).toBeTruthy();
+  expect(dialog.textContent).not.toContain('正在准备资料');
+ }finally{vi.useRealTimers();vi.restoreAllMocks();}
+});
+
 it('shows the current tool and scheduled retry in task details only while progress is current',async()=>{
  vi.useFakeTimers();
  vi.spyOn(document,'hidden','get').mockReturnValue(false);
