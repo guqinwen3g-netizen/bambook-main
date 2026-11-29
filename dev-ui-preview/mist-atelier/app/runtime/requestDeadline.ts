@@ -1,3 +1,7 @@
+export function taskUploadTimeoutMs(bytes: number) {
+  return 45_000 + Math.ceil(bytes / (64 * 1024)) * 1000;
+}
+
 export async function withRequestDeadline<T>(controller: AbortController, timeout: number, message: string, request: (signal: AbortSignal, markProgress: () => void) => Promise<T>): Promise<T> {
   const { signal } = controller;
   signal.throwIfAborted();

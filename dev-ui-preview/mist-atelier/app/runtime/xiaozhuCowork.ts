@@ -1,4 +1,4 @@
-import {withRequestDeadline} from './requestDeadline';
+import {taskUploadTimeoutMs,withRequestDeadline} from './requestDeadline';
 import {answerFingerprint,answerRequestBody,isCurrentTaskUpdate,plainAnswerReceipt,plainAnswerReceiptUrl,saveTaskControls,type TaskControlIntent,type TaskControlRequest} from './xiaozhuControlRequests';
 /**
  * 小竹的 cowork（2026-11-07 定案）：对话里的每一条请求就是一项交给小竹的平台任务，
@@ -77,8 +77,6 @@ export function useConversationMeta(workspaceId: string | undefined, enabled: bo
 
 const TASK_READ_TIMEOUT_MS = 5000;
 const HISTORY_READ_TIMEOUT_MS = 10_000;
-const TASK_SEND_TIMEOUT_MS = 45_000;
-const UPLOAD_BYTES_PER_SECOND = 64 * 1024;
 const BACKGROUND_PROGRESS_INTERVAL_MS = 3000;
 const CAPABILITY_RECOVERY_INTERVAL_MS = 30_000;
 const ANSWER_RECEIPT_RETRY_DELAYS = [2_000,5_000];
@@ -1106,8 +1104,8 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
           for (const file of files) form.append('attachments',file);
           submission = { method: 'POST', body: form };
         }
-        const uploadSeconds = Math.ceil(files.reduce((bytes,file) => bytes + file.size, 0) / UPLOAD_BYTES_PER_SECOND);
-        result = await withRequestDeadline(controller, TASK_SEND_TIMEOUT_MS + uploadSeconds * 1000, '提交结果待核对', signal =>
+        const timeout = taskUploadTimeoutMs(files.reduce((bytes,file) => bytes + file.size, 0));
+        result = await withRequestDeadline(controller, timeout, '提交结果待核对', signal =>
           mistApiRequest(base + '/personal-agent/tasks', { ...submission, signal }) as Promise<{item: AgentTaskView}>);
       }
       if (!isCurrent()) return null;
@@ -1362,7 +1360,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       if(controlStorageScope)saveTaskControls(controlStorageScope,controlKeys);
       const payload={requestId,version:task.version};
       const body=intent.action==='answer'?answerRequestBody({...payload,questionId:intent.questionId,answer:intent.answer},files):JSON.stringify(payload);
-      const timeout=hasAttachments?TASK_SEND_TIMEOUT_MS+Math.ceil(files.reduce((bytes,file)=>bytes+file.size,0)/UPLOAD_BYTES_PER_SECOND)*1000:HISTORY_READ_TIMEOUT_MS;
+      const timeout=hasAttachments?taskUploadTimeoutMs(files.reduce((bytes,file)=>bytes+file.size,0)):HISTORY_READ_TIMEOUT_MS;
       const result = await withRequestDeadline(controller,timeout,failure,signal =>
         mistApiRequest(base+'/agent-tasks/'+encodeURIComponent(task.id)+'/'+action,{
           method:'POST',body,signal,

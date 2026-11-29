@@ -19,9 +19,9 @@ afterEach(()=>{
   act(()=>root.unmount());
   node.remove();
 });
-async function upload(onRestored:()=>void,onAccessChanged=vi.fn()){
+async function upload(onRestored:()=>void,onAccessChanged=vi.fn(),file=new File(['test'],'delivery.docx')){
   await act(async()=>root.render(<XiaozhuRestoreOriginal workspaceId="workspace" taskId="task" fileId="second" onRestored={onRestored} onAccessChanged={onAccessChanged}/>));
-  await act(async()=>fireEvent.change(node.querySelector('input')!,{target:{files:[new File(['test'],'delivery.docx')]}}));
+  await act(async()=>fireEvent.change(node.querySelector('input')!,{target:{files:[file]}}));
 }
 
 it('rechecks an uncertain restore response and shows an already restored original without uploading again',async()=>{
@@ -81,4 +81,36 @@ it('notifies the task surface when status readback confirms access changed',asyn
   await waitFor(()=>expect(onAccessChanged).toHaveBeenCalledExactlyOnceWith(restricted));
   expect(onRestored).not.toHaveBeenCalled();
   expect(api.mock.calls).toHaveLength(2);
+});
+
+
+it('gives the upload time for its bytes, then uses a fresh status read instead of uploading again',async()=>{
+  api.mockImplementationOnce(()=>new Promise(()=>{}))
+    .mockResolvedValueOnce({item:{id:'task',state:'paused',restoredOriginalId:'second'}});
+  const restored=vi.fn();
+  vi.useFakeTimers();
+  try{
+    await upload(restored,vi.fn(),new File([new Uint8Array(512*1024)],'delivery.docx'));
+    await act(async()=>vi.advanceTimersByTimeAsync(52_999));
+    expect(api).toHaveBeenCalledOnce();
+    expect(node.querySelector<HTMLButtonElement>('button')?.disabled).toBe(true);
+    await act(async()=>vi.advanceTimersByTimeAsync(1));
+    expect(api.mock.calls).toHaveLength(2);
+    expect(api.mock.calls[0][1].signal.aborted).toBe(true);
+    expect(api.mock.calls[1][1].signal.aborted).toBe(false);
+    expect(node.textContent).toContain('原件已补回');
+    expect(restored).toHaveBeenCalledOnce();
+  }finally{vi.useRealTimers();}
+});
+
+it('cancels the original upload on close without starting another read',async()=>{
+  api.mockImplementationOnce(()=>new Promise(()=>{}));
+  const restored=vi.fn();
+  await upload(restored);
+  const uploadSignal=api.mock.calls[0][1].signal;
+  await act(async()=>root.unmount());
+  root=createRoot(node);
+  expect(uploadSignal.aborted).toBe(true);
+  expect(api).toHaveBeenCalledOnce();
+  expect(restored).not.toHaveBeenCalled();
 });

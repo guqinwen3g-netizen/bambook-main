@@ -2,7 +2,8 @@ import React from 'react';
 import { Banner, Button } from '../../../../../components/mist';
 import { uiText } from '../../../../../services/interfaceLanguage';
 import type { AgentTaskView } from '../../../../../server/src/shared/mistAgentTasks';
-import { withRequestDeadline } from '../../runtime/requestDeadline';
+import { TASK_ATTACHMENT_BYTES } from '../../../../../server/src/shared/mistTaskAttachments';
+import { taskUploadTimeoutMs, withRequestDeadline } from '../../runtime/requestDeadline';
 import { mistApiRequest } from '../../runtime/workspace';
 
 export function XiaozhuRestoreOriginal({workspaceId,taskId,fileId,onRestored,onAccessChanged}: {workspaceId:string;taskId:string;fileId:string;onRestored?:(signal:AbortSignal,item?:AgentTaskView)=>void;onAccessChanged:(item:AgentTaskView)=>void}) {
@@ -12,7 +13,8 @@ export function XiaozhuRestoreOriginal({workspaceId,taskId,fileId,onRestored,onA
   React.useEffect(()=>()=>{active.current?.abort();active.current=null;},[]);
   const restore=async(file:File)=>{
     if(active.current)return;
-    const controller=new AbortController();
+    if(!file.size||file.size>TASK_ATTACHMENT_BYTES){setError('请选择一份不超过 8 MiB 的原件');return;}
+    let controller=new AbortController();
     active.current=controller;
     setBusy(true);setError('');
     const form=new FormData();
@@ -25,13 +27,15 @@ export function XiaozhuRestoreOriginal({workspaceId,taskId,fileId,onRestored,onA
       setRestored(true);onRestored?.(controller.signal,item);
     };
     try{
-      const result=await mistApiRequest(route,{method:'POST',body:form,signal:controller.signal});
+      const result=await withRequestDeadline(controller,taskUploadTimeoutMs(file.size),'补回原件超时',signal=>
+        mistApiRequest(route,{method:'POST',body:form,signal}));
       if(result.restored!==true)throw new Error('没有收到可核对的操作结果');
       showSuccess();
     }catch(failure){
       if(!current())return;
       const status=(failure as {status?:number})?.status;
       if(status===undefined||status===0||status===408||status>=500){
+        if(controller.signal.aborted){controller=new AbortController();active.current=controller;}
         try{
           const {item}=await withRequestDeadline(controller,8_000,'补回结果核对超时',signal=>
             mistApiRequest(taskPath,{signal,cache:'no-store'})) as {item?:AgentTaskView};

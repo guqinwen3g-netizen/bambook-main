@@ -1,6 +1,6 @@
 export const connectionEnglish:Record<string,string>={
  'Agent连接':'Agent connection',
- '模型重试':'Model retry','模型已暂停':'Model paused','附件无法核验':'Attachment could not be verified','补回原件':'Restore original','原件已补回':'Original restored','所选文件与原件不同，请选择同一份原件。':'This file differs from the original. Select the same original file.','等待接续':'Awaiting recovery',
+ '模型重试':'Model retry','模型已暂停':'Model paused','附件无法核验':'Attachment could not be verified','补回原件':'Restore original','原件已补回':'Original restored','补回原件超时':'Original upload timed out','请选择一份不超过 8 MiB 的原件':'Choose an original file no larger than 8 MiB','所选文件与原件不同，请选择同一份原件。':'This file differs from the original. Select the same original file.','等待接续':'Awaiting recovery',
  '执行方式':'Execution','平台执行':'Platform Agent','外部客户端':'External client','待执行':'Queued','等待重试':'Waiting to retry','平台执行暂不可用':'Platform execution is unavailable','模型暂不可用':'Model unavailable','模型响应无效':'Invalid model response','下次重试':'Next retry',
  '待补充资料':'Awaiting information','请求补充资料':'Information requested','本人补充资料':'Information provided by owner','Agent提问':'Agent question','本人答复':'Your answer','补充资料':'Provide information','答复':'Answer','提交答复':'Submit answer','资料已补充':'Information provided',
  '身份启用':'Identity enabled','身份停用':'Identity disabled',
