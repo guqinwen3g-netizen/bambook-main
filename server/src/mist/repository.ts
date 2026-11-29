@@ -54,7 +54,7 @@ import type {AgentTaskActivity,PersonalTaskAccess} from '../shared/mistAgentTask
 import {markTaskNoticeRead,waitTaskUntil,platformTaskUsage,agentDailyUsage,deferPlatformQuotaClaim,reservePlatformModelTurn} from './agentTasks';
 import {assertTaskBusinessRead,checkTaskCondition,platformClaimDeferred,type PlatformTaskScanCursor} from './agentTasks';
 import {prepareTaskCondition,taskConditionChanged} from './agentTaskConditions';
-import {requestedTaskAttachmentScope,explicitPdfVisualPages,requestsProvidedMaterialsOnly,retryAttachmentReadScope,type PlatformTaskContext,type PlatformTaskPlan,type TaskAttachmentReadScope} from './platformTaskPlan';
+import {requestedTaskAttachmentScope,explicitPdfVisualPages,requestsProvidedMaterialsOnly,retryAttachmentReadScope,PLATFORM_TASK_DRAFT_LINE_PREFETCH_LIMIT,type PlatformTaskContext,type PlatformTaskPlan,type TaskAttachmentReadScope} from './platformTaskPlan';
 import {assertConnection,listConnections,getConnection,createConnection,changeConnection,type MakeAgentLease} from './agentConnections';
 import {ensurePersonalIdentity,personalIdentityId,assertPersonalVoiceAvailable,assertServiceLease,listIdentities,createIdentity,configureIdentity,issueServiceKey,revokeServiceKey,resolveServiceCredential,identityRecord,identityHistory,serviceActorFromIdentity,serviceCanManage,type MakeServiceCredential} from './agentIdentities';
 import { assertReceivingLease, receivingRecord, receivingView, setReceiving, claimReceiving, finishReceiving, blockReceiving, invalidateReceiving, dueReceiving, RECEIVE_LEASE_MS, RECEIVE_INTERVAL_MS, type MailSyncActor, type MailSyncLease, type ReceivingJob, receiveSource } from './mail/receiverRegistry';
@@ -379,8 +379,14 @@ export class MistRepository {
         : command&&['customer.update','market.customer.update'].includes(command.type)
           ? c.intentRefs?.find(item=>item.kind==='customers'&&item.id===command.payload.id)
           : undefined;
+      const proposedLines=decision?.outcome==='confirmed'&&command?.type==='order.governance.saveDraft'
+        &&Array.isArray(command.payload.lines)&&command.payload.lines.length<=PLATFORM_TASK_DRAFT_LINE_PREFETCH_LIMIT
+        ? command.payload.lines as unknown[]:undefined;
+      const lineIds=proposedLines?.map(line=>line&&typeof line==='object'&&'id' in line?line.id:undefined);
+      const orderLineIds=lineIds?.length&&lineIds.every((id):id is string=>typeof id==='string'&&id.length>0)
+        ? [...new Set(lineIds)]:undefined;
       const proposalReadBack=ref&&decision&&typeof decision.stepOffset==='number'&&!c.requiredRead
-        ? {proposalId:decision.proposalId,outcome:decision.outcome,ref,stepOffset:decision.stepOffset}:undefined;
+        ? {proposalId:decision.proposalId,outcome:decision.outcome,ref,stepOffset:decision.stepOffset,orderLineIds}:undefined;
       return{task,attachmentReadScopes,taskReadRefs,locale,businessAt:this.context(actor,row.state).now,hasTaskHistory:!!c.conversationHistory?.taskIds.length,requiresRead,...(c.platform?.requiresReadBeforeWrite?{requiresReadBeforeWrite:true}:{}),proposalReadBack,steps,decisions:proposals.map(p=>({id:p.id,state:p.state,...(p.note?{note:p.note}:{}),...(p.produced?{produced:{fileId:p.produced.fileId,fileName:p.produced.fileName}}:{})}))};});
   }
   async platformTaskReadRequirements(prior:AgentActor){

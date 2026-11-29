@@ -2064,6 +2064,9 @@ it.each(['unique','duplicate','changed after asking'] as const)('reads back a co
   const facts=JSON.parse(prompt.slice(prompt.indexOf('{"task":')));
   const read=facts.history.recent.find((step:{operationId:string})=>step.operationId===facts.proposalReadBack?.operationId);
   expect(read).toMatchObject({name:'bambook_get',result:{object:{id:orderId,data:{qty:duplicate?11:10,amount:duplicate?132:120,lines:1}}}});
+  const retainedRead=facts.proposalReadBack.orderLineReads?.find((source:{lineId:string})=>source.lineId===retainedId);
+  expect(facts.history.recent.at(-1)).toMatchObject({operationId:retainedRead?.operationId,name:'bambook_get',
+   result:{object:{type:'order_line',id:retainedId,truncated:false,data:{orderId,qty:duplicate?11:10,price:12}}}});
   return tool('bambook_task',{action:'finish',outcome:'succeeded',result:'已移除 SIM-REMOVE，保留 SIM-KEEP。'});
  });
  const f=await fixture(complete),line={fulfillmentMode:'cmt',cmtIncludedItems:[],name:'模拟外套',img:'coat',qty:10,unit:'件',price:12};

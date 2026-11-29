@@ -12,9 +12,10 @@ export type PlatformTaskPlan={name:string;arguments:Record<string,unknown>;progr
 export type PlatformTaskStep={id:string;plan:PlatformTaskPlan;result?:unknown;at:string;completedAt?:string;compacted?:boolean;compactedQueryRefs?:AgentTaskIntentRef[]|null;prefetched?:true;modelTurnAt?:number};
 export type PlatformTaskProgress={steps:PlatformTaskStep[];nextRunAt:number;modelFallbackAt?:number;requiresRead?:boolean;requiresReadBeforeWrite?:boolean;checkpointBeforeIssue?:string;unavailableOriginalId?:string;originalRestored?:true;retryAt?:number;providerRetryAt?:number;failures?:number;issue?:AgentTaskIssueCode;waitingForModelQuota?:true};
 export const PLATFORM_TASK_TURN_LIMIT=60;
+export const PLATFORM_TASK_DRAFT_LINE_PREFETCH_LIMIT=4;
 export const ATTACHMENT_PREFETCH_CHARS=3500;
 export const PLATFORM_TASK_RESULT_LIMIT=160_000;
-export type PlatformTaskContext={task:AgentTaskView;attachmentReadScopes?:readonly TaskAttachmentReadScope[];locale:ResponseLocale;businessAt?:string;hasTaskHistory?:boolean;providedMaterialsOnly?:boolean;taskReadRefs:AgentTaskIntentRef[];requiresRead:boolean;requiresReadBeforeWrite?:boolean;proposalReadBack?:{proposalId:string;outcome:'confirmed'|'rejected';ref:AgentTaskIntentRef;stepOffset:number};steps:PlatformTaskStep[];decisions:Array<{id:string;state:string;note?:string;produced?:{fileId:string;fileName:string}}>};
+export type PlatformTaskContext={task:AgentTaskView;attachmentReadScopes?:readonly TaskAttachmentReadScope[];locale:ResponseLocale;businessAt?:string;hasTaskHistory?:boolean;providedMaterialsOnly?:boolean;taskReadRefs:AgentTaskIntentRef[];requiresRead:boolean;requiresReadBeforeWrite?:boolean;proposalReadBack?:{proposalId:string;outcome:'confirmed'|'rejected';ref:AgentTaskIntentRef;stepOffset:number;orderLineIds?:string[]};steps:PlatformTaskStep[];decisions:Array<{id:string;state:string;note?:string;produced?:{fileId:string;fileName:string}}>};
 const names=new Set(['bambook_task','bambook_query','bambook_get','bambook_get_orders','bambook_related','bambook_commands','bambook_preview','bambook_execute','bambook_audit','bambook_mail_receiving','bambook_file_text']);
 
 /** Recognize an explicit source limit in the owner's current request. */

@@ -11,7 +11,7 @@ import type{MakeTaskCredential,PlatformTaskJob,PlatformTaskReleaseIssue}from'./a
 import type{MistRepository,PlatformTaskImageCache}from'./repository';
 import{MistApiError,PlatformTaskOriginalUnavailable}from'./errors';
 import{responseLanguagePrompt,responseUserMessage}from'./responseLanguage';
-import{parsePlatformTaskPlan,platformTaskHistory,platformTaskAttachmentHandles,requestedTaskAttachmentScope,explicitPdfVisualPages,scopedAttachmentTaskSteps,shortDisjointPdfContinuationPlan,shortPdfContinuationPlan,shortOfficeTailPlan,ATTACHMENT_PREFETCH_CHARS,resolvePlatformFileContinuation,convertedQuotationCoverage,requestsAllConvertedQuotationLines,PLATFORM_TASK_ATTACHMENT_PREFIX,PLATFORM_TASK_RESULT_LIMIT,PLATFORM_TASK_TURN_LIMIT,type PlatformTaskContext,type PlatformTaskPlan,type PlatformTaskStep}from'./platformTaskPlan';
+import{parsePlatformTaskPlan,platformTaskHistory,platformTaskAttachmentHandles,requestedTaskAttachmentScope,explicitPdfVisualPages,scopedAttachmentTaskSteps,shortDisjointPdfContinuationPlan,shortPdfContinuationPlan,shortOfficeTailPlan,ATTACHMENT_PREFETCH_CHARS,resolvePlatformFileContinuation,convertedQuotationCoverage,requestsAllConvertedQuotationLines,PLATFORM_TASK_ATTACHMENT_PREFIX,PLATFORM_TASK_DRAFT_LINE_PREFETCH_LIMIT,PLATFORM_TASK_RESULT_LIMIT,PLATFORM_TASK_TURN_LIMIT,type PlatformTaskContext,type PlatformTaskPlan,type PlatformTaskStep}from'./platformTaskPlan';
 import{nextTaskIntentRead,taskIntentReadTargets}from'./agentTaskIntentRefs';
 import { MIST_COMMAND_CATALOG } from './agentCommandCatalog';
 
@@ -405,6 +405,13 @@ export class MistPlatformTaskWorker{
           const freshDecisionSteps=decided?context.steps.slice(decided.stepOffset):[];
           const decisionTarget=decided?taskIntentReadTargets([decided.ref])[0]:undefined;
           const decisionSource=decided?.ref.kind==='orders'?'订单草稿':'客户档案';
+          const decisionLineSteps=freshDecisionSteps.filter(item=>item.plan.name==='bambook_get'
+            &&item.plan.arguments.type==='order_line'&&item.result!==undefined);
+          const unreadDecisionLine=!context.requiresRead&&context.steps.length<PLATFORM_TASK_TURN_LIMIT-1
+            ? decided?.orderLineIds?.find(id=>!decisionLineSteps.some(item=>item.plan.arguments.id===id))
+            : undefined;
+          const decisionLinePlan:PlatformTaskPlan|undefined=unreadDecisionLine
+            ? {name:'bambook_get',arguments:{type:'order_line',id:unreadDecisionLine}}:undefined;
           // Prefer the supplied originals for an explicit read-only recheck. History stays usable,
           // and the planner can still request another authorized source if the question needs it.
           const currentRequest=splitTaskRequest(context.task.instructions).trim();
@@ -442,14 +449,14 @@ export class MistPlatformTaskWorker{
             &&isOrderLineIndex(item.plan.name,item.plan.arguments,selectedDraft.id));
           const matchingLines=selectedDraft&&indexStep
             ? namedDraftOrderLines(selectedDraft.request,selectedDraft.id,selectedDraft.lineCount,indexStep.result):[];
-          const namedLines=(matchingLines.length<=4?matchingLines:[]).map(id=>({
+          const namedLines=(matchingLines.length<=PLATFORM_TASK_DRAFT_LINE_PREFETCH_LIMIT?matchingLines:[]).map(id=>({
             id,step:[...draftLineSteps].reverse().find(item=>item.plan.name==='bambook_get'
               &&item.plan.arguments.type==='order_line'&&item.plan.arguments.id===id),
           }));
           const unreadLine=namedLines.find(line=>!line.step);
           const namedLinePlan:PlatformTaskPlan|undefined=unreadLine
             ? {name:'bambook_get',arguments:{type:'order_line',id:unreadLine.id}}:undefined;
-          const prefetch=draftAnswerRead??intentRead.plan??quotePending?.nextPlan??lineIndexPlan??namedLinePlan;
+          const prefetch=draftAnswerRead??intentRead.plan??decisionLinePlan??quotePending?.nextPlan??lineIndexPlan??namedLinePlan;
           if(prefetch){step=await this.repository.savePlatformTaskPlan(actor,prefetch,true);}
           else{
             const attachment=readableAttachments?.find(file=>!isTaskImage(file.name)&&(pendingScopedReads.has(file.id)
@@ -567,9 +574,22 @@ export class MistPlatformTaskWorker{
                 return step.plan.name==='bambook_get'&&!step.compacted&&!read?.error
                   &&read?.object?.type===decisionTarget.type&&read.object.id===decisionTarget.id&&read.object.truncated===false;
               });
-              const proposalReadBack=reviewed&&decided&&!context.requiresRead&&history.recent.some(step=>step.operationId===reviewed.id)?{proposalId:decided.proposalId,outcome:decided.outcome,operationId:reviewed.id}:undefined;
+              const orderLineReads=decided?.orderLineIds?.flatMap(lineId=>{
+                const step=[...decisionLineSteps].reverse().find(item=>item.plan.arguments.id===lineId);
+                const read=step?.result as {error?:boolean;object?:{type?:string;id?:string;truncated?:boolean;data?:{orderId?:string}}}|undefined;
+                const line=read?.object;
+                return step&&!step.compacted&&!read?.error&&line?.type==='order_line'&&line.truncated===false&&line.id===lineId
+                  &&line.data?.orderId===decisionTarget?.id&&history.recent.some(item=>item.operationId===step.id)
+                  ? [{lineId,operationId:step.id}]:[];
+              })??[];
+              const proposalReadBack=reviewed&&decided&&!context.requiresRead&&history.recent.some(step=>step.operationId===reviewed.id)
+                ? {proposalId:decided.proposalId,outcome:decided.outcome,operationId:reviewed.id,
+                    ...(decided.orderLineIds?.length?{orderLineReads}:{})}:undefined;
               const decisionRule=proposalReadBack
                 ? `\nproposalReadBack 指向本人决定之后已取得的${decisionSource}完整回执。只为核对这项变更时，按该回执报告实际状态；本人拒绝则用 outcome=stopped 结束，不重复读取同一记录。`
+                  +(proposalReadBack.orderLineReads
+                    ? 'orderLineReads 仅指向提议保留或更新、且决定后确实回读到的条目，用这些回执报告当前数量和单价。未回读的条目不声称已核对；移除条目的原数量只能用决定前的原条目回执。'
+                    : '')
                 : '';
               const customerCommandRule=!proposalReadBack&&context.task.mode==='operate'&&CUSTOMER_UPDATE
                 &&context.taskReadRefs.some(ref=>ref.kind==='customers')
