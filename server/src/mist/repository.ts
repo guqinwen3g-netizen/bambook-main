@@ -46,7 +46,7 @@ import { MIST_LOCAL_PROFILES, mistLocalPublicUser } from './local';
 import { applyCompanyRoster, canMaintainCompany, companyDataScope, companyTeamIds, companyLibrary, companyRoster, companyRow, companySlug, companyTeams, localMode, singleLibrary } from './companyLibrary';
 import { isAgentActor, type AgentActor } from './agentDelegation';
 import { TASK_HASH, TASK_PREFIX, assertHumanTaskProposal, assertTaskControl, assertTaskLease, assertTaskAuthority, assertTaskViewAuthority, acknowledgePlatformStep, advanceTaskSources, answerAttachmentReceipt, answerTaskQuestion, askTaskQuestion, changeTask, checkpointTask, claimTask, deferPlatformJob, duePlatformTasks, createTask, finishTask, finishTaskSession, heartbeatTask, issueTaskControl, isPersonalPlatformTask, listTasks, markPlatformModelFallback, parseTaskHistoryIds, readTaskRecord, reserveTaskStep, resolveTaskControl, resolveTaskCredential, releasePlatformTask, savePlatformPlan, saveTaskSources, settleTaskProposal, taskFromCreationReceipt, taskHistory, taskRecord, taskView, waitTaskForProposal, type MakeTaskCredential, type MakeTaskControl, type TaskConversationHistory, type TaskRecord, type PlatformTaskJob, type PlatformTaskReleaseIssue } from './agentTasks';
-import { collectTaskSources, knownCommandSourcesVisible, taskScopeHash, taskSourcesVisible } from './agentTaskVisibility';
+import { collectTaskSources, knownCommandSourcesVisible, prepareTaskSourceVisibility, taskScopeHash, taskSourcesVisible } from './agentTaskVisibility';
 import { legacyCompactedOrderQueryInFocus, taskHistoryQueriesInFocus, taskHistoryReadRefs, taskIntentRefsVisible, validateTaskIntentRefs } from './agentTaskIntentRefs';
 import {taskNotice,taskNoticeCandidates} from './agentTaskAttention';
 import {parseTaskAccessIds,personalTaskActivity,personalTaskActivityCandidates,UNFINISHED_TASK_STATES} from './agentTasks';
@@ -527,15 +527,15 @@ export class MistRepository {
   private async taskValidationActor(db:any,prior:TokenPayload,actor:TokenPayload){
     if(isAgentActor(prior)&&prior.agentTaskLease&&(prior as any).mailStateWorker===true){const c=(await taskRecord(db,prior.agentTaskLease.workspaceId,prior.agentTaskLease.taskId)).value;return this.authorize(db,{...prior,permissionCeiling:[...c.ceiling]});}return actor;
   }
-  private taskSourcesAllowed(row:MistWorkspaceRow,actor:TokenPayload,c:TaskRecord,visible?:MistState){
+  private taskSourcesAllowed(row:MistWorkspaceRow,actor:TokenPayload,c:TaskRecord,visible?:MistState,checkSources?:ReturnType<typeof prepareTaskSourceVisibility>){
     if(c.ownerId!==actor.userId||!c.ceiling.every(scope=>hasScope(actor,scope as any)))return false;
     const scope=scopeOf(row),projected=visible??this.accessView(row,actor,scope).state;
-    return taskSourcesVisible(c.sources,c.scopeHash,projected,row.state,scope)
-      &&taskIntentRefsVisible(c.intentRefs??[],actor,projected);
+    const sourcesAllowed=checkSources ? checkSources(c.sources,c.scopeHash) : taskSourcesVisible(c.sources,c.scopeHash,projected,row.state,scope);
+    return sourcesAllowed&&taskIntentRefsVisible(c.intentRefs??[],actor,projected);
   }
   private assertTaskSources(row:MistWorkspaceRow,actor:TokenPayload,c:TaskRecord){if(!this.taskSourcesAllowed(row,actor,c))fail('AGENT_TASK_SCOPE_CHANGED','任务可见范围已变化，请重新安排任务',403);}
-  private async taskViewSourcesAllowed(db: any, row: MistWorkspaceRow, actor: TokenPayload, task: TaskRecord, visible?: MistState) {
-    if (!this.taskSourcesAllowed(row, actor, task, visible)) return false;
+  private async taskViewSourcesAllowed(db: any, row: MistWorkspaceRow, actor: TokenPayload, task: TaskRecord, visible?: MistState, checkSources?: ReturnType<typeof prepareTaskSourceVisibility>) {
+    if (!this.taskSourcesAllowed(row, actor, task, visible, checkSources)) return false;
     try {
       if (task.attachmentOrigins?.length) await this.assertTaskAttachmentOrigins(db, row, actor, task, visible);
       await this.assertTaskHistorySources(db,row,actor,task,visible);
@@ -852,11 +852,12 @@ export class MistRepository {
       if (!records.length) return { items: [] };
       const { actor, row } = await this.own(db, prior, workspaceId, 'ai:chat');
       const visible = this.accessView(row, actor, scopeOf(row)).state;
+      const checkSources = prepareTaskSourceVisibility(visible, row.state, scopeOf(row));
       const running: AgentTaskActivity[] = [], queued: AgentTaskActivity[] = [];
       for (const task of records) {
         try { await assertTaskViewAuthority(db, actor, task, now); }
         catch (error) { if (error instanceof MistApiError) continue; throw error; }
-        if (!await this.taskViewSourcesAllowed(db, row, actor, task, visible)) continue;
+        if (!await this.taskViewSourcesAllowed(db, row, actor, task, visible, checkSources)) continue;
         const item = personalTaskActivity(taskView(task, actor, now));
         if (item) (item.state === 'running' ? running : queued).push(item);
       }

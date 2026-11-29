@@ -1,7 +1,7 @@
 import { expect,it } from 'vitest';
 import {createMistState} from '../shared/mistWorkspace';
 import {randomUUID} from 'node:crypto';
-import {collectTaskSources,taskScopeHash,taskSourcesVisible} from './agentTaskVisibility';
+import {collectTaskSources,prepareTaskSourceVisibility,taskScopeHash,taskSourcesVisible} from './agentTaskVisibility';
 const state=()=>createMistState({id:randomUUID,actorName:'Test',now:'2026-11-01T00:00:00Z'},'empty');
 it('preserves current full-object access across ordinary values and new optional fields, but not after source removal',()=>{
  const s=state();s.orders.push({id:'order',code:'SO-1',amount:10} as any);const refs=collectTaskSources({object:{type:'order',id:'order',data:s.orders[0]}},s,[]);
@@ -36,4 +36,23 @@ it('does not confuse incidental old IDs in a visible private email with permissi
  const s=state();s.email.messages.push({id:'mail',links:[{kind:'order',id:'hidden-order'}]} as any);
  const refs=collectTaskSources({object:{type:'email',id:'mail',data:s.email.messages[0]}},s,[]);expect(refs.map(r=>r.id)).toEqual(['mail']);
  expect(()=>collectTaskSources({object:{type:'order',id:'hidden-order'}},s,[])).toThrow('来源已不可见');
+});
+
+it('builds one source lookup for the current activity response and checks each task separately',()=>{
+ const raw=state(),projected=state(),scope={userIds:['operator'],teamIds:['sales']};
+ const shown={id:'visible',code:'SO-1'} as (typeof raw.orders)[number];
+ const hidden={id:'hidden',code:'SO-2'} as (typeof raw.orders)[number];
+ raw.orders=[shown,hidden];
+ let reads=0;
+ Object.defineProperty(projected,'orders',{get:()=>{reads++;return [shown];}});
+ const check=prepareTaskSourceVisibility(projected,raw,scope),scopeHash=taskScopeHash(scope,raw);
+ const reference=(id:string)=>[{path:'orders',id,partial:false,coverage:[]}];
+ expect(check([],scopeHash)).toBe(true);
+ expect(check(reference('visible'),taskScopeHash({userIds:['operator'],teamIds:['other']},raw))).toBe(false);
+ expect(reads).toBe(0);
+ expect(check(reference('visible'),scopeHash)).toBe(true);
+ expect(check(reference('hidden'),scopeHash)).toBe(false);
+ expect(check(reference('visible'),scopeHash)).toBe(true);
+ expect(reads).toBe(1);
+ expect(prepareTaskSourceVisibility({...projected,orders:[]},raw,scope)(reference('visible'),scopeHash)).toBe(false);
 });

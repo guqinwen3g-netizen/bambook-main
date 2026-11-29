@@ -850,6 +850,32 @@ it('discards active sidebar information when its original scopes are reduced', a
  await f.human.get(path).expect(403);
 });
 
+it('keeps other sidebar tasks visible when one recorded order source is removed', async () => {
+ const f = await fixture(async () => '');
+ f.worker.start(3_600_000);
+ const orders = f.workspace.state.orders.slice(0, 2);
+ const create = async (name:string) => (await f.human.post(f.base+'/personal-agent/tasks')
+  .send({requestId:randomUUID(),name,instructions:'只读核对原件。'}).expect(201)).body.item;
+ const affected = await create('原订单已撤回'), unaffected = await create('原订单仍可见');
+ await f.local.database.$transaction(async db => {
+  for (const [index,item] of [affected,unaffected].entries()) {
+   const {row,value} = await taskRecord(db,f.workspace.id,item.id);
+   await db.mistCommandReceipt.updateMany({where:{id:row.id},data:{result:{
+    revision:0,__agentTask:{...value,sources:[{path:'orders',id:orders[index].id,partial:false,coverage:[]}]},
+   }}});
+  }
+ });
+ const activity = async () => (await f.human.get(f.base+'/personal-agent/activity').expect(200)).body.items;
+ expect((await activity()).map((task:{id:string})=>task.id)).toEqual([unaffected.id,affected.id]);
+ await f.local.database.$transaction(async db => {
+  const row = await db.mistWorkspace.findUnique({where:{id:f.workspace.id}});
+  await db.mistWorkspace.update({where:{id:row.id},data:{state:{
+   ...row.state,orders:row.state.orders.filter((order:{id:string})=>order.id!==orders[0].id),
+  }}});
+ });
+ expect(await activity()).toEqual([{id:unaffected.id,name:'原订单仍可见',state:'queued'}]);
+});
+
 it('wakes the idle platform worker only after a committed task and keeps submission replay on that same run', async()=>{
  const finish=tool('bambook_task',{action:'finish',outcome:'succeeded',result:'已核对。'});
  const complete=vi.fn(async()=>finish);

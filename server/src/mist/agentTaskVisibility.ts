@@ -59,20 +59,29 @@ export function knownCommandSourcesVisible(raw:MistState,current:MistState,withd
     return visit(command);
   };
 }
+/** Reuse one caller-projected workspace within a single read, never across requests. */
+export function prepareTaskSourceVisibility(current: MistState, raw: MistState, scope?: MistDataScope) {
+  const expectedScopeHash=taskScopeHash(scope,raw);
+  let visibleIndex:ReturnType<typeof index>|undefined;
+  return (refs: TaskSourceRef[], scopeHash: string) => {
+    if(scopeHash!==expectedScopeHash)return false;
+    if(!refs.length)return true;
+    const visible=visibleIndex??=index(current);
+    return refs.every(ref=>{
+      if(ref.path==='orderLines'&&ref.removedFromOrderId){
+        const order=visible.byPath.get('orders')?.get(ref.removedFromOrderId);
+        return !!order&&!order.partial&&!raw.orderLines.some(line=>line.id===ref.id);
+      }
+      const item=visible.byPath.get(ref.path)?.get(ref.id);
+      if(!item||!ref.partial&&item.partial)return false;
+      if(!item.partial)return true;
+      const allowed=new Set(coverage(item.row));
+      return ref.coverage.every(id=>allowed.has(id));
+    });
+  };
+}
 export function taskSourcesVisible(refs: TaskSourceRef[], scopeHash: string, current: MistState, raw: MistState, scope?: MistDataScope) {
-  if(scopeHash!==taskScopeHash(scope,raw))return false;
-  const visible=index(current);
-  return refs.every(ref=>{
-    if(ref.path==='orderLines'&&ref.removedFromOrderId){
-      const order=visible.byPath.get('orders')?.get(ref.removedFromOrderId);
-      return !!order&&!order.partial&&!raw.orderLines.some(line=>line.id===ref.id);
-    }
-    const item=visible.byPath.get(ref.path)?.get(ref.id);
-    if(!item||!ref.partial&&item.partial)return false;
-    if(!item.partial)return true;
-    const allowed=new Set(coverage(item.row));
-    return ref.coverage.every(id=>allowed.has(id));
-  });
+  return prepareTaskSourceVisibility(current,raw,scope)(refs,scopeHash);
 }
 /** Required typed object references are rechecked; incidental IDs inside a visible email are not authority. */
 export function collectTaskSources(data: unknown, current: MistState, previous: TaskSourceRef[]): TaskSourceRef[] {
