@@ -17,7 +17,7 @@ import { readMistRoute, rememberMistSource, useNav, type RouteTarget } from '../
 import { agentConnectionEndpoint } from './AgentConnections';
 import { FailureNotice } from '../runtime/FailureNotice';
 import { withRequestDeadline } from '../runtime/requestDeadline';
-import { activeModelFallbackSince, isWaitingForModelQuota, xiaozhuModelRetryAt, xiaozhuModelWaitLabel } from '../runtime/xiaozhuActivity';
+import { activeModelFallbackSince, isWaitingForModelQuota, xiaozhuModelRetryAt, xiaozhuModelWaitLabel, xiaozhuPreparedMedia } from '../runtime/xiaozhuActivity';
 import { useAssistantConversation } from '../runtime/assistantConversation';
 import {readManualTaskSubmission,saveManualTaskSubmission,type ManualTaskSubmission} from '../runtime/xiaozhuManualTask';
 import { answerFingerprint, answerRequestBody, isCurrentTaskUpdate, plainAnswerReceipt, plainAnswerReceiptUrl, saveTaskControls, type TaskControlRequest, type TaskStateAction } from '../runtime/xiaozhuControlRequests';
@@ -585,6 +585,7 @@ function TaskPanel({workspaceId,scope,onConnections,rowAction,refreshSignal,onTa
  const detailIssue=detail&&!isWaitingForModelQuota(detail)?detail.executionIssue:undefined;
  const detailProgress=detail&&!detailProgressUnavailable&&!contentRestricted(detail)?detail:undefined;
  const detailToolStep=detailProgress&&activeAgentTaskStep(detailProgress);
+ const preparedMedia=xiaozhuPreparedMedia(detailProgress).join(' · ');
  const detailRetryAt=detailProgress&&xiaozhuModelRetryAt(detailProgress);
  const detailModelSince=detailProgress&&!detailProgress.runnerStatus
   &&detailProgress.state==='running'&&detailProgress.executionStage==='model'
@@ -613,6 +614,7 @@ function TaskPanel({workspaceId,scope,onConnections,rowAction,refreshSignal,onTa
     {contentRestricted(detail)&&detail.state!=='access_changed'&&<Pill tone="warn">{uiText('权限已变化')}</Pill>}
     {detailOrigin&&<Button size="sm" variant="quiet" icon={detailOrigin.icon} onClick={()=>nav.go('assistant',detailOrigin.id,{section:detailOrigin.section,...(detailOrigin.automationId?{automationId:detailOrigin.automationId}:{})})}>{uiText(detailOrigin.label)}</Button>}
    </div>
+    {preparedMedia&&<p className="mist-muted" role="status">{preparedMedia}</p>}
     {detailToolStep&&<div className="mist-row mist-muted mist-agent-task-phase" data-wrap>
       <span role="status">{uiText(detailToolStep)}</span>
       {detailProgress?.executionStageSince&&<XiaozhuPhaseTimer at={detailProgress.executionStageSince}/>}

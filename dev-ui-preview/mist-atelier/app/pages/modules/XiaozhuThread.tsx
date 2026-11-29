@@ -6,7 +6,7 @@ import { activeAgentTaskStep, agentTaskActivityText, type AgentTaskTrailItem, ty
 import { taskAttachmentLabels, taskAttachmentChoicesForQuestion, taskVisualPdfPageChoices, type TaskAttachmentTarget, type TaskAttachment } from '../../../../../server/src/shared/mistTaskAttachments';
 import { agentProposalRisk, AGENT_RISK_LABEL, type AgentProposal } from '../../../../../server/src/shared/mistAgentProposals';
 import { ui, uiText, interfaceLocale } from '../../../../../services/interfaceLanguage';
-import { activeModelFallbackSince, isWaitingForModelQuota, xiaozhuModelRetryAt, xiaozhuModelWaitLabel } from '../../runtime/xiaozhuActivity';
+import { activeModelFallbackSince, isWaitingForModelQuota, xiaozhuModelRetryAt, xiaozhuModelWaitLabel, xiaozhuPreparedMedia } from '../../runtime/xiaozhuActivity';
 import { COWORK_ACTIVE, splitRequest, type TaskControlState } from '../../runtime/xiaozhuCowork';
 import { trailRecordDestination } from '../../runtime/xiaozhuRecords';
 import { commandRequiresSignature } from '../../runtime/signatureRules';
@@ -35,8 +35,7 @@ export function dayLabel(iso: string, now = new Date()): string {
 }
 const clock = (iso: string) => new Date(iso).toLocaleTimeString(interfaceLocale(), {timeZone:'Asia/Shanghai',  hour: '2-digit', minute: '2-digit', hour12: false });
 type OpenRecord = (view: string, id: string, target?: import('../../nav').RouteTarget) => void;
-function sourceSummary(items:readonly AgentTaskTrailItem[], files:readonly TaskAttachment[],
-  media?:Pick<AgentTaskView,'preparedImageCount'|'preparedPdfPageCount'>):string {
+function sourceSummary(items:readonly AgentTaskTrailItem[], files:readonly TaskAttachment[],task:AgentTaskView):string {
   const records=new Set<string>(), attachments=new Set<string>();
   for(const item of items){
     if(item.kind!=='read'||item.completed!==true||item.failed)continue;
@@ -51,8 +50,7 @@ function sourceSummary(items:readonly AgentTaskTrailItem[], files:readonly TaskA
   return [
     records.size ? ui`已读取 ${records.size} 条业务记录` : '',
     attachments.size ? ui`已摘录 ${attachments.size} 份附件` : '',
-    media?.preparedImageCount ? ui`本轮已准备 ${media.preparedImageCount} 张图片` : '',
-    media?.preparedPdfPageCount ? ui`本轮已准备 ${media.preparedPdfPageCount} 页 PDF 图像` : '',
+    ...xiaozhuPreparedMedia(task),
     latestName && boundary ? ui`${latestName}：${boundary}` : '',
   ].filter(Boolean).join(' · ');
 }
@@ -68,7 +66,7 @@ function Trail({ task, items, active, activeLabel, since, retryAt, recovering, w
   const readingOrWaiting = task.state==='running' && (task.executionStage==='model' || task.executionStage==='tool');
   const waitingToRetry = !!retryAt || isWaitingForModelQuota(task);
   const summary = active && !recovering && !task.contentRestricted && (readingOrWaiting || waitingToRetry)
-    ? sourceSummary(items,open?[]:task.attachments??[],task.executionStage==='model'?task:undefined) : '';
+    ? sourceSummary(items,open?[]:task.attachments??[],task) : '';
   return <div className="mist-xz-trail" data-open={open || undefined}>
     {active && <div className="mist-xz-progress">
       <span role="status" className={recovering?undefined:'mist-xz-shimmer'}>{label}</span>
