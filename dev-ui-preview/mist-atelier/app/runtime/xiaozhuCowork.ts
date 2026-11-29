@@ -1,5 +1,5 @@
 import {withRequestDeadline} from './requestDeadline';
-import {answerFingerprint,answerRequestBody,isCurrentTaskUpdate,saveTaskControls,type TaskControlIntent,type TaskControlRequest} from './xiaozhuControlRequests';
+import {answerFingerprint,answerRequestBody,isCurrentTaskUpdate,plainAnswerReceipt,plainAnswerReceiptUrl,saveTaskControls,type TaskControlIntent,type TaskControlRequest} from './xiaozhuControlRequests';
 /**
  * 小竹的 cowork（2026-11-07 定案）：对话里的每一条请求就是一项交给小竹的平台任务，
  * 小竹经平台 AI 与 MCP 业务工具办理，进度、追问和待确认事项回到同一条对话里；对话由服务端任务记录承载，换设备也在。
@@ -1236,9 +1236,13 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       const denial = deniedHistory.current;
       const answerWasKnown=request.action==='answer'&&currentTasks.current.find(item=>item.id===task.id)?.questions
         ?.some(question=>question.id===request.questionId&&question.answeredAt);
-      if(request.action==='answer'&&request.hasAttachments){
+      if(request.action==='answer'){
         try{
-          const item=await readAttachmentAnswerReceipt(base,task.id,request,controller);
+          const item=request.hasAttachments
+            ? await readAttachmentAnswerReceipt(base,task.id,request,controller)
+            : (await withRequestDeadline(controller,TASK_READ_TIMEOUT_MS,'提交结果暂时无法核对',async signal=>
+              plainAnswerReceipt(await mistApiRequest(plainAnswerReceiptUrl(base+'/agent-tasks/'+encodeURIComponent(task.id),request),
+                {signal,cache:'no-store'}),task.id,request.questionId))).item;
           if(!isCurrent()||deniedHistory.current!==denial)return;
           clearStaleProgress(task.id);
           accept(item);
@@ -1280,10 +1284,9 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       }
       const answer=request.action==='answer'
         ? latest.questions?.find(question=>question.id===request.questionId&&question.answeredAt)?.answer : undefined;
-      const confirmed = request.action==='answer'
-        ? !request.hasAttachments&&answer!==undefined&&(request.answer!==undefined
-          ? answer===request.answer : !!request.fingerprint&&await answerFingerprint(task.id,request.questionId,answer)===request.fingerprint)
-        : !COWORK_ACTIVE.includes(latest.state)&&latest.state!=='paused';
+      // Looking at the latest task can reveal newer work, but identical text
+      // is not evidence that this tab's original answer was accepted.
+      const confirmed = request.action!=='answer'&&!COWORK_ACTIVE.includes(latest.state)&&latest.state!=='paused';
       if (!isCurrent() || deniedHistory.current!==denial) return;
       clearStaleProgress(task.id);
       if (confirmed) {

@@ -932,6 +932,7 @@ it.each(['drawer update','answer readback'] as const)('keeps a report hidden aft
  let reload=false,posts=0;
  api.mockImplementation(async(url:string)=>{
   if(url.endsWith('/task/answer')){posts++;throw Object.assign(new Error('答复回执断开'),{status:0});}
+  if(url.includes('/task/answer/receipt/'))throw Object.assign(new Error('原回执当前不可见'),{status:404});
   if(url.endsWith('/task'))return {item:posts?restricted:asking};
   if(url.endsWith('/agent-tasks')){
    if(reload){entered.resolve();return history.promise;}
@@ -958,8 +959,14 @@ it('reads the original submitted answer after a lost receipt without sending a n
  const asking={...task,state:'waiting_human',version:2,canControl:true,questions:[{id:'q1',question:'请给出交期'}]};
  const answered={...asking,state:'queued',version:3,questions:[{...asking.questions[0],answer:'1 月 18 日',answeredAt:task.updatedAt}]};
  let sent=false,readable=false;
- api.mockImplementation(async(url:string)=>{
-  if(url.endsWith('/task/answer')){sent=true;throw Object.assign(new Error('回执断开'),{status:0});}
+ let requestId='';
+ api.mockImplementation(async(url:string,init?:RequestInit)=>{
+  if(url.endsWith('/task/answer')){sent=true;requestId=JSON.parse(String(init?.body)).requestId;throw Object.assign(new Error('回执断开'),{status:0});}
+  if(url.includes('/task/answer/receipt/')){
+   expect(url).toContain('/receipt/'+requestId+'?kind=text&questionId=q1&version=2');
+   if(!readable)throw Object.assign(new Error('任务暂不可读'),{status:503});
+   return {item:answered,questionId:'q1'};
+  }
   if(url.endsWith('/task')){
    if(sent&&!readable)throw new Error('任务暂不可读');
    return {item:sent?answered:asking};
@@ -980,6 +987,29 @@ it('reads the original submitted answer after a lost receipt without sending a n
  expect(channel.controls.task?.answerQuestionToCheck).toBeUndefined();
  expect(channel.controls.task?.error).toBeFalsy();
  expect(api.mock.calls.filter(([url])=>url.endsWith('/task/answer'))).toHaveLength(1);
+});
+
+it.each([false,true])('does not confirm another tab’s identical answer as the original receipt (attachment=%s)',async attached=>{
+ const asking={...task,state:'waiting_human',version:2,canControl:true,questions:[{id:'q1',question:'请给出交期'}]};
+ const answered={...asking,state:'queued',version:3,questions:[{...asking.questions[0],answer:'1 月 18 日',answeredAt:task.updatedAt,
+  ...(attached?{attachmentIds:['different-file']}:{} )}]};
+ let posts=0;
+ const update=vi.fn();window.addEventListener('bambook:agent-task-update',update);
+ api.mockImplementation(async(url:string)=>{
+  if(url.endsWith('/task/answer')){posts++;throw Object.assign(new Error('无响应'),{status:0});}
+  if(url.includes('/task/answer/receipt/'))throw Object.assign(new Error('未找到原回执'),{status:404});
+  if(url.endsWith('/task'))return {item:posts?answered:asking};
+  if(url.endsWith('/agent-tasks'))return {items:[asking],nextCursor:null};
+  return loaded(url);
+ });
+ host=document.createElement('div');document.body.append(host);root=createRoot(host);
+ try{
+  await act(async()=>root!.render(<View/>));
+  await act(async()=>{await channel.answer(channel.tasks[0],'q1','1 月 18 日');});
+  expect(channel.tasks[0].questions).toEqual(answered.questions);
+  expect(update).not.toHaveBeenCalled();
+  expect(posts).toBe(1);
+ }finally{window.removeEventListener('bambook:agent-task-update',update);}
 });
 
 it.each([true,false])('checks the exact uploaded answer receipt after a lost response (%s)',async committed=>{
