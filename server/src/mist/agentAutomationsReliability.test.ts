@@ -90,12 +90,15 @@ it('admits mail facts only when the whole fact fits the final task instructions'
   expect(evaluateAutomation({ ...next, ...second.next }, state, t0).fire).toBeUndefined();
 });
 
-it('keeps the source and amount of a receipt with an unusually long payer name', () => {
+it('keeps sources and amounts without letting a long payer name take the entire batch', () => {
   const c = rule({ trigger: 'new_receipt', instructions: '读'.repeat(2000), primed: true, since: t0 });
-  const receipts = [{ id: 'long-payer', payer: '长'.repeat(8000), amount: 560, currency: 'CNY', date: new Date(t0).toISOString() }];
+  const receipts = [
+    { id: 'long-payer', payer: '长'.repeat(8000), amount: 560, currency: 'CNY', date: new Date(t0).toISOString() },
+    { id: 'next-payer', payer: '模拟付款方', amount: 10, currency: 'USD', date: new Date(t0).toISOString() },
+  ];
   const decision = evaluateAutomation(c, { receipts } as any, t0);
-  expect(decision.fire?.sources.map(row => row.id)).toEqual(['long-payer']);
-  expect(automationInstructions(c, decision.fire!.facts)).toMatch(/… 560 CNY$/);
+  expect(decision.fire?.sources.map(row => row.id)).toEqual(['long-payer', 'next-payer']);
+  expect(automationInstructions(c, decision.fire!.facts)).toMatch(/… 560 CNY\nreceipt_record next-payer：模拟付款方 10 USD$/);
 });
 
 const company = '11111111-1111-4111-8111-111111111111', now = Date.parse('2026-11-07T03:00:00Z');

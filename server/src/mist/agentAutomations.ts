@@ -16,7 +16,7 @@ export const AUTOMATION_FIELD = '__agentAutomation';
 export const AUTOMATION_TRIGGERS = ['new_mail', 'new_receipt', 'due_soon', 'daily'] as const;
 export type AutomationTrigger = typeof AUTOMATION_TRIGGERS[number];
 export const AUTOMATION_RULE_LIMIT = 20, AUTOMATION_DAY_LIMIT = 24, DUE_SOON_DAYS = 3;
-const SEEN_LIMIT = 3000, RUN_LOG = 20, FACT_LIMIT = 20, TASK_INSTRUCTIONS_LIMIT = 4000;
+const SEEN_LIMIT = 3000, RUN_LOG = 20, FACT_LIMIT = 20, TASK_INSTRUCTIONS_LIMIT = 4000, RECEIPT_PAYER_PREVIEW_LIMIT = 120;
 /** 新邮件 / 新到账按时间窗判断：比已见最新时间早出窗口的旧记录永远不算新；窗口内仍按编号去重，迟到的邮件不会漏。 */
 const FRESH_WINDOW_MS: Record<'new_mail' | 'new_receipt', number> = { new_mail: 7 * 86400_000, new_receipt: 45 * 86400_000 };
 export const AUTOMATION_FAILURE_LIMIT = 5, AUTOMATION_FAILURE_SPAN_MS = 30 * 60_000;
@@ -201,7 +201,7 @@ export function evaluateAutomation(c: AutomationRecord, state: MistState, now: n
         const prefix = `receipt_record ${r.id}：`;
         const amount = ` ${r.amount ?? ''} ${r.currency ?? ''}`;
         const payer = String(r.payer ?? '').replace(/[\r\n]+/g, ' ');
-        const payerBudget = Math.max(0, factBudget - prefix.length - amount.length);
+        const payerBudget = Math.max(0, Math.min(RECEIPT_PAYER_PREVIEW_LIMIT, factBudget - prefix.length - amount.length));
         const label = payer.length > payerBudget && payerBudget > 0
           ? payer.slice(0, payerBudget - 1) + '…'
           : payer.slice(0, payerBudget);
