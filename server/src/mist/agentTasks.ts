@@ -3,7 +3,7 @@ import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { TokenPayload } from '../auth/service';
 import { hasScope } from '../auth/permissionService';
 import { AGENT_TASK_ISSUE_LABEL, activeAgentTaskStep, agentTaskActivityText, normalizeAgentTaskIntentRefs, TASK_ACCESS_BATCH_LIMIT, type AgentTaskActivity, type AgentTaskEvent, type AgentTaskQuestion, type AgentTaskView, type AgentTaskIntentRef, type AttachmentScopeCorrection } from '../shared/mistAgentTasks';
-import { WORKBOOK_SELECTION_QUESTION, isWorksheetNameQuestion, taskAttachmentLabels, type TaskAttachmentRef } from '../shared/mistTaskAttachments';
+import { WORKBOOK_SELECTION_QUESTION, isWorksheetNameQuestion, taskAttachmentLabels, type TaskAttachmentRef, type TaskMailAttachmentRef } from '../shared/mistTaskAttachments';
 import { personalTaskDisplayName, splitTaskRequest, TASK_HISTORY_TURNS } from '../shared/mistTaskHistoryText';
 import { taskIntentCeilingAllows } from './agentTaskIntentRefs';
 import { validConversationId } from './agentConversations';
@@ -101,6 +101,7 @@ export type TaskRecord = {
   scopeHash: string; sources: TaskSourceRef[]; intentRefs?:AgentTaskIntentRef[];
   attachments?: MistStoredFile[];
   attachmentOrigins?: TaskAttachmentRef[];
+  mailAttachmentOrigins?: TaskMailAttachmentRef[];
   attachmentReadScopes?: TaskAttachmentReadScope[];
   mode: 'read'|'operate';
   lastHeartbeatAt?:number;
@@ -247,7 +248,8 @@ export function isPersonalPlatformTask(c:TaskRecord):boolean{
 export function restorableTaskOriginal(c:TaskRecord,now:number):MistStoredFile|undefined{
   if(c.state!=='paused'||!isPersonalPlatformTask(c)||c.expiresAt<=now||c.stepsUsed>=STEP_LIMIT||usedRuntime(c,now)>=RUNTIME_LIMIT)return;
   const fileId=c.platform?.unavailableOriginalId;
-  return fileId?c.attachments?.find(file=>file.id===fileId&&!!file.sha256):undefined;
+  if(!fileId||c.mailAttachmentOrigins?.some(origin=>origin.fileId===fileId))return;
+  return c.attachments?.find(file=>file.id===fileId&&!!file.sha256);
 }
 export function taskView(c: TaskRecord, actor: TokenPayload, now: number, authorityValid = true): AgentTaskView {
   owner(actor, c); const readable = authorityValid && canReadContents(c, actor) && c.credentialVersion === actor.credentialVersion, ended = ['succeeded', 'failed', 'cancelled'].includes(c.state);
@@ -351,7 +353,7 @@ function replay(c: TaskRecord, action: string, requestId: string, input: unknown
   if (c.lastAction !== action || c.lastInputHash !== hash(JSON.stringify(input))) fail('CONFLICT', '操作编号已用于其他内容', 409);
   return true;
 }
-export async function createTask(db: any, actor: TokenPayload, workspaceId: string, input: Record<string, unknown>, now: number, scopeHash = taskScopeHash(), automationId?: string, trustedIntentRefs:AgentTaskIntentRef[] = [], attachments?: { fingerprint: unknown; save: () => Promise<{ files: MistStoredFile[]; origins?: TaskAttachmentRef[]; readScopes?: TaskAttachmentReadScope[] }> }, trustedSources:TaskSourceRef[] = [], personalHistory?:PersonalHistory, voiceSessionId?:string, dueOrderScope?:DueOrderScope) {
+export async function createTask(db: any, actor: TokenPayload, workspaceId: string, input: Record<string, unknown>, now: number, scopeHash = taskScopeHash(), automationId?: string, trustedIntentRefs:AgentTaskIntentRef[] = [], attachments?: { fingerprint: unknown; save: () => Promise<{ files: MistStoredFile[]; origins?: TaskAttachmentRef[]; mailOrigins?: TaskMailAttachmentRef[]; readScopes?: TaskAttachmentReadScope[] }> }, trustedSources:TaskSourceRef[] = [], personalHistory?:PersonalHistory, voiceSessionId?:string, dueOrderScope?:DueOrderScope) {
   scopeHash=bindDueOrderScopeHash(scopeHash,dueOrderScope);
   if (Object.keys(input).some(k => !['requestId', 'identityId', 'name', 'instructions','executor','locale','conversationId'].includes(k))||input.executor!==undefined&&!['platform','external'].includes(input.executor as string)||input.locale!==undefined&&input.executor!=='platform'||input.conversationId!==undefined&&(input.executor!=='platform'||!validConversationId(input.conversationId))) fail('INVALID_INPUT', '任务字段无效', 400);
   const requestId = rid(input.requestId), name = plain(input.name, 60, '任务名称'), wireInstructions = plain(input.instructions, 4000, '任务内容');
@@ -391,9 +393,10 @@ export async function createTask(db: any, actor: TokenPayload, workspaceId: stri
   // concurrent transaction retries against the committed receipt.
   await db.mistCommandReceipt.create({ data: { id: randomUUID(), workspaceId, requestId: request, actorId: actor.userId, inputHash, expectedRevision: 0, result: { revision: 0, id: taskId, ...(voice ? { voice } : {}) }, createdAt: new Date(now) } });
   if(attachments){
-    const {files,origins,readScopes}=await attachments.save();
+    const {files,origins,mailOrigins,readScopes}=await attachments.save();
     c.attachments=files;
     if(origins?.length)c.attachmentOrigins=origins;
+    if(mailOrigins?.length)c.mailAttachmentOrigins=mailOrigins;
     if(readScopes?.length)c.attachmentReadScopes=readScopes;
   }
   if(intentRefs.length)c.intentRefs=intentRefs.map(ref=>({...ref}));
