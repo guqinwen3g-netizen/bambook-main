@@ -840,6 +840,30 @@ it.each([false,true])('allows editing the next draft while acknowledging the ori
   expect(button('移除 SO-SELECTED · Fixture')).toBeTruthy();
 });
 
+it.each([false,true])('starts another conversation without reopening the original submission (lost response=%s)',async lost=>{
+  const response=Promise.withResolvers<unknown>();
+  mock.fetch.mockResolvedValue({ok:true,json:async()=>({configured:true})});
+  mock.api.mockImplementation(async(url:string,init?:RequestInit)=>{
+    if(url.endsWith('/agent-task-capabilities'))return {platformAvailable:true};
+    if(url.endsWith('/personal-agent/tasks')&&init?.method==='POST')return response.promise;
+    return {items:[],nextCursor:null};
+  });
+  await mount();
+  await question('仍需核对的第一笔原请求');
+  await click('发送');
+  await waitFor(()=>expect(mock.api.mock.calls.filter(([,init])=>init?.method==='POST')).toHaveLength(1));
+  if(lost)await act(async()=>response.reject(Object.assign(new Error('提交响应中断'),{status:0})));
+  await click('新对话');
+  await question('另一份暂存草稿');
+  await click('新对话');
+  expect(host.querySelector('textarea')?.value).toBe('');
+  expect(button('核对提交结果')).toBeUndefined();
+  if(!lost)await act(async()=>response.reject(Object.assign(new Error('提交响应中断'),{status:0})));
+  expect(host.querySelector('.mist-xz-nav [aria-label="提交结果待核对"]')?.closest('button')?.textContent)
+    .toContain('仍需核对的第一笔原请求');
+  expect(mock.api.mock.calls.filter(([,init])=>init?.method==='POST')).toHaveLength(1);
+});
+
 it('recovers an available receipt while another receipt in the same conversation stalls', async()=>{
  vi.useFakeTimers();
  try {
