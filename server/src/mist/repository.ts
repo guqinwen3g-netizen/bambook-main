@@ -999,6 +999,16 @@ export class MistRepository {
     });
   }
   async dueAutomations(take:number,after?:string){return this.connectionTransaction(db=>dueAutomations(db,take,after));}
+  private async hasUnfinishedAutomationPredecessor(db:any,workspaceId:string,taskId:string|undefined,now:number){
+    if (!taskId) return false;
+    try {
+      const {value} = await taskRecord(db, workspaceId, taskId);
+      return value.expiresAt > now && UNFINISHED_TASK_STATES.includes(value.state);
+    } catch (error) {
+      if (error instanceof MistApiError && error.code === 'NOT_FOUND') return false;
+      throw error;
+    }
+  }
   /** 按当前权限判断，再将同一规则版本的任务和运行记录原子提交。 */
   async runAutomation(prior:TokenPayload,workspaceId:string,id:string,make:MakeServiceCredential,now=Date.now(),scannedVersion?:number){
     let observedVersion: number | undefined;
@@ -1009,11 +1019,7 @@ export class MistRepository {
         if (rule.ownerId !== prior.userId) fail('NOT_FOUND', '规则不存在', 404);
         observedVersion = rule.version;
         const {row, actor} = await this.own(db, prior, workspaceId, 'ai:chat');
-        const last = rule.runs[0]?.taskId;
-        if (last) {
-          const task = await taskRecord(db, workspaceId, last).catch(() => null);
-          if (task && task.value.expiresAt > now && ['queued','running','waiting_time','waiting_condition','waiting_human'].includes(task.value.state)) return;
-        }
+        if (await this.hasUnfinishedAutomationPredecessor(db, workspaceId, rule.runs[0]?.taskId, now)) return;
         const decision = evaluateAutomation(rule, (await this.preparedView(db, row, actor)).state, now);
         if (!shouldCommitAutomation(rule, decision, now)) return;
         return {rule, decision};
@@ -1023,6 +1029,7 @@ export class MistRepository {
         const {row, value} = await automationRecord(db, workspaceId, id);
         if (!value.enabled || value.removed || value.version !== read.rule.version) return {fired: false};
         const {row: workspace, actor} = await this.own(db, prior, workspaceId, 'ai:chat');
+        if (await this.hasUnfinishedAutomationPredecessor(db, workspaceId, value.runs[0]?.taskId, now)) return {fired: false};
         // The first read is only a probe. Persist facts and watermarks from the
         // same authorized workspace snapshot as the task creation transaction.
         const decision = value.trigger === 'daily' ? read.decision
