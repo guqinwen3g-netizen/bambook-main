@@ -2276,6 +2276,56 @@ it('sends selected scanned pages without the intervening pages or other attachme
  expect(text).not.toContain('OUTSIDE-OTHER-FILE');
 });
 
+it.each(['unchanged','replaced'] as const)('verifies a reused PDF image once per cached turn (%s)',async change=>{
+ const bytes=pdf('SCAN-CACHE-CHECK',3,false,3);
+ let savedPath='',orderId='';
+ const complete=vi.fn(async (_input:LlmCompletionInput)=>{
+  if(complete.mock.calls.length===1){
+   if(change==='replaced'){
+    const changed=Buffer.from(bytes);
+    changed[0]^=0xff;
+    await writeFile(savedPath,changed);
+   }
+   return tool('bambook_get',{type:'order',id:orderId});
+  }
+  return tool('bambook_task',{action:'finish',outcome:'succeeded',result:'已核对原件和订单。'});
+ });
+ const f=await fixture(complete);f.worker.start(3_600_000);
+ orderId=f.workspace.state.orders[0].id;
+ const item=(await f.human.post(f.base+'/personal-agent/tasks')
+  .field('task',JSON.stringify({requestId:randomUUID(),name:'核对扫描页和订单',
+   instructions:'请目视核对 scan.pdf 第 3 页，并对照原订单。'}))
+  .attach('attachments',bytes,'scan.pdf').expect(201)).body.item;
+ const fileId=item.attachments[0].id;
+ savedPath=path.join(directory,'files',f.workspace.id,fileId);
+ const originalReads=vi.spyOn(MistPrivateFiles.prototype,'read');
+ const screenshots=vi.spyOn(PDFParse.prototype,'getScreenshot');
+ const prepare=f.repository.platformTaskImages.bind(f.repository);
+ const readsPerTurn:number[]=[];
+ const pdfReads=()=>originalReads.mock.calls.filter(([,file])=>file.id===fileId).length;
+ vi.spyOn(f.repository,'platformTaskImages').mockImplementation(async(...args)=>{
+  const before=pdfReads();
+  try{return await prepare(...args);}
+  finally{readsPerTurn.push(pdfReads()-before);}
+ });
+
+ await f.drain();
+
+ expect(readsPerTurn).toEqual([2,1]);
+ expect(screenshots).toHaveBeenCalledTimes(1);
+ expect(complete.mock.calls[0][0].images).toEqual([
+  {name:'scan.pdf 第 3 页',url:expect.stringMatching(/^data:image\/jpeg;base64,/),pdfPage:{file:'scan.pdf',page:3}},
+ ]);
+ if(change==='unchanged'){
+  expect(complete).toHaveBeenCalledTimes(2);
+  expect(complete.mock.calls[1][0].images).toEqual(complete.mock.calls[0][0].images);
+  expect(await f.current(item.id)).toMatchObject({state:'succeeded'});
+ }else{
+  expect(complete).toHaveBeenCalledTimes(1);
+  expect(await f.current(item.id)).toMatchObject({state:'queued',executionIssue:{code:'model_unavailable'}});
+ }
+});
+
 it('keeps visual PDF pages bound to their own files alongside a text-only source',async()=>{
  const complete=vi.fn(async (_input:LlmCompletionInput)=>tool('bambook_task',{action:'finish',outcome:'succeeded',result:'逐份核对。'}));
  const f=await fixture(complete);f.worker.start(3_600_000);

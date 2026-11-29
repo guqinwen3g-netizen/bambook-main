@@ -2465,15 +2465,19 @@ export class MistRepository {
         ||excludedFileIds?.has(scan.fileId)||(allowedFiles&&!allowedFiles.has(scan.fileId)))continue;
       const index=files.findIndex(file=>file.id===scan.fileId&&file.sha256===scan.sha256);
       if(index<0)continue;
-      const file=files[index],bytes=await this.files.read(workspaceId,file),label=labels[index];
+      const file=files[index],label=labels[index];
       const pages=[...new Set(scan.pages)], urls=new Map<number,string>();
       for(const page of pages){
         const cached=rendered.get(file.id+':pdf:'+page);
         if(cached?.sha256===scan.sha256)urls.set(page,cached.url);
       }
-      for await(const [page,image] of renderPdfPageImages(bytes,pages.filter(page=>!urls.has(page)))){
-        const jpeg=await sharp(image,{limitInputPixels:2_560_000}).jpeg({quality:82}).toBuffer().catch(()=>undefined);
-        if(jpeg)urls.set(page,'data:image/jpeg;base64,'+jpeg.toString('base64'));
+      const missingPages=pages.filter(page=>!urls.has(page));
+      if(missingPages.length){
+        const bytes=await this.files.read(workspaceId,file);
+        for await(const [page,image] of renderPdfPageImages(bytes,missingPages)){
+          const jpeg=await sharp(image,{limitInputPixels:2_560_000}).jpeg({quality:82}).toBuffer().catch(()=>undefined);
+          if(jpeg)urls.set(page,'data:image/jpeg;base64,'+jpeg.toString('base64'));
+        }
       }
       for(const page of pages){
         const url=urls.get(page);
@@ -2481,6 +2485,7 @@ export class MistRepository {
       }
     }
     if(!scanned.length)return prepared;
+    // Verify live access and the original bytes even when every page came from the render cache.
     const current=await this.privateTaskAttachments(prior,workspaceId);
     const currentScope=requestedTaskAttachmentScope(current.files,current.instructions,current.questions,current.readScopes);
     const currentPages=explicitPdfVisualPages(current.instructions,currentScope.pdfRanges,currentScope.pdfVisualRanges,current.readScopes);
