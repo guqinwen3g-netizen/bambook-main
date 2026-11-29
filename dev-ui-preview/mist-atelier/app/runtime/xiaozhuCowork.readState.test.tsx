@@ -923,6 +923,37 @@ it('discards a resume check and its late result after switching companies',async
  }finally{sessionStorage.removeItem('mist.xiaozhu.controls:'+storage);}
 });
 
+it.each(['drawer update','answer readback'] as const)('keeps a report hidden after a restricted %s and delayed history',async entry=>{
+ const asking={...task,conversationId:'c_answer_denial',state:'waiting_human',version:3,canControl:true,
+  instructions:'原业务材料',result:'原报告正文',questions:[{id:'q1',question:'原问题请补交日期'}]};
+ const restricted={...asking,version:2,contentRestricted:true,instructions:'',result:'',questions:[],canControl:false};
+ const history=Promise.withResolvers<{items:typeof asking[];nextCursor:null}>();
+ const entered=Promise.withResolvers<void>();
+ let reload=false,posts=0;
+ api.mockImplementation(async(url:string)=>{
+  if(url.endsWith('/task/answer')){posts++;throw Object.assign(new Error('答复回执断开'),{status:0});}
+  if(url.endsWith('/task'))return {item:posts?restricted:asking};
+  if(url.endsWith('/agent-tasks')){
+   if(reload){entered.resolve();return history.promise;}
+   return {items:[asking],nextCursor:null};
+  }
+  return loaded(url);
+ });
+ const pending=new Map<string,import('./xiaozhuControlRequests').TaskControlRequest>();
+ function Scenario(){channel=useXiaozhuCowork('workspace','account:workspace',true,undefined,undefined,pending);return <div/>;}
+ host=document.createElement('div');document.body.append(host);root=createRoot(host);
+ await act(async()=>root!.render(<Scenario/>));
+ reload=true;
+ await act(async()=>{void channel.reload();await entered.promise;});
+ if(entry==='drawer update')await act(async()=>channel.applyTaskUpdate(restricted));
+ else await act(async()=>{await channel.answer(channel.tasks[0],'q1','1 月 18 日');});
+ expect(channel.tasks[0]).toMatchObject({contentRestricted:true,result:'',questions:[]});
+ await act(async()=>history.resolve({items:[asking],nextCursor:null}));
+ expect(channel.tasks[0]).toMatchObject({contentRestricted:true,result:'',instructions:'',questions:[]});
+ expect(posts).toBe(entry==='drawer update'?0:1);
+ if(entry==='answer readback')expect(pending.get('task')).toMatchObject({action:'answer',questionId:'q1',answer:'1 月 18 日'});
+});
+
 it('reads the original submitted answer after a lost receipt without sending a new answer',async()=>{
  const asking={...task,state:'waiting_human',version:2,canControl:true,questions:[{id:'q1',question:'请给出交期'}]};
  const answered={...asking,state:'queued',version:3,questions:[{...asking.questions[0],answer:'1 月 18 日',answeredAt:task.updatedAt}]};
