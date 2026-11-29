@@ -11,7 +11,7 @@ import type { PermissionScope } from '../_shared/rolePermissionMatrix';
 import type { MistState } from '../shared/mistWorkspace';
 import { emailSendEffectiveStatus, emailSendRecipients } from '../shared/mistEmail';
 import { developmentReopenSource } from '../shared/mistDevelopmentLifecycle';
-import type { MarketQuotation } from '../shared/mistMarket';
+import { marketSum, type MarketQuotation } from '../shared/mistMarket';
 import { quotationLegacyConverted } from '../shared/mistQuotationLineConversion';
 import {agentCommandSources,unavailableCommandSources,type AgentGetContext,type AgentCommandSources} from './agentReadCommandSources';
 import { MistApiError } from './errors';
@@ -212,10 +212,14 @@ export function agentQuery(state: MistState, actor: TokenPayload, input: { type?
   return { results: matches, total, truncated: total > matches.length, readableTypes: types.map(t => t.type) };
 }
 
+export function matchesAgentObjectIdentifier(row: { id?: unknown; code?: unknown; sku?: unknown }, identifier: string): boolean {
+  return row.id === identifier || row.code === identifier || row.sku === identifier;
+}
+
 function find(state: MistState, actor: TokenPayload, typeName: unknown, id: unknown) {
   const type = typeOf(typeName, actor);
   if (typeof id !== 'string' || !id || id.length > 200) deny('INVALID_INPUT', '对象编号无效');
-  const row = rows(state, type).find(r => r.id === id || r.code === id || r.sku === id);
+  const row = rows(state, type).find(row => matchesAgentObjectIdentifier(row, id));
   if (!row) deny('NOT_FOUND', `${type.label}不存在或当前账号不可见`, 404);
   return { type, row };
 }
@@ -302,11 +306,12 @@ export function agentGetQuotationForOrder(
   }
   if (!matched.length) deny('NOT_FOUND', '未找到该报价与订单的转单条目', 404);
   if (offset >= matched.length) deny('INVALID_INPUT', '条目偏移超出该订单的转单范围');
-  const scope = { order: orderRef, relation, matchingLineCount: matched.length, offset, sourceHash };
+  const convertedQuotationLineSubtotal = marketSum(matched.map(line => line.quotationLineAmount));
+  const scope = { order: orderRef, relation, matchingLineCount: matched.length, convertedQuotationLineSubtotal, offset, sourceHash };
   const lines = [];
   const response = {
     ...quoteRef, data, truncated: true,
-    readHint: '仅返回该订单的转单条目；total 是整份报价总额，本次读取不算完整报价回源。',
+    readHint: 'convertedQuotationLineSubtotal 是该订单全部转单条目按原报价币种计算的小计，不是订单实际金额；total 是整份报价总额。本次读取不算完整报价回源。',
   };
   // Leave room for the result envelope, continuation offset, and explanation.
   let remaining = GET_LIMIT - 300 - JSON.stringify({ ...response, orderConversion: scope }).length;
@@ -329,6 +334,15 @@ export function agentGetQuotationForOrder(
 export function agentRelated(state: MistState, actor: TokenPayload, typeName: unknown, id: unknown, options: { excludeTypes?: readonly string[]; relatedType?: unknown } = {}) {
   const { type, row } = find(state, actor, typeName, id);
   const relatedType = options.relatedType === undefined ? undefined : typeOf(options.relatedType, actor);
+  if(type.type==='order'&&relatedType?.type==='order_line'&&!options.excludeTypes?.includes('order_line')){
+    const lines=rows(state,relatedType).filter(line=>line.orderId===row.id);
+    const related=lines.slice(0,RELATED_LIMIT).map(line=>({
+      ...ref(relatedType,line),relation:'referenced_by' as const,
+      ...(typeof line.style==='string'&&line.style.length<=200?{style:line.style}:{}),
+    }));
+    return {...ref(type,row),related,total:lines.length,truncated:lines.length>related.length};
+  }
+
   const candidates = readable(actor, options.excludeTypes).filter(candidate => relatedType === undefined || candidate === relatedType);
   const idsOf = (r: any): string[] => Object.entries(r).flatMap(([k, v]) => !/(Id|Ids)$/.test(k) ? [] : typeof v === 'string' && v ? [v] : Array.isArray(v) ? v.filter(x => typeof x === 'string') : []);
   // 明细行里的引用也算（如票据 lines[].purchaseId、付款申请 lines[].billId），只展开一层。

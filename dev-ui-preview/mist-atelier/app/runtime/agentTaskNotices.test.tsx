@@ -46,6 +46,107 @@ it('drops old account content and late responses immediately on a scope switch',
  await act(async()=>resolve({items:[notice()]}));expect(current.items).toEqual([]);expect(host.textContent).not.toContain('核对交期');
 });
 
+it('keeps a slow reminder request alive and coalesces a burst of task updates into one follow-up',async()=>{
+ let settleFirst!:(value:unknown)=>void,settleFollowUp!:(value:unknown)=>void;
+ const first=notice(),completed=notice('completed');
+ const request=vi.fn((_path:string,_init?:RequestInit)=>Promise.resolve({items:[completed]}) as Promise<unknown>)
+  .mockImplementationOnce(()=>new Promise(resolve=>{settleFirst=resolve;}))
+  .mockImplementationOnce(()=>new Promise(resolve=>{settleFollowUp=resolve;}));
+ await paint('sales:workspace',request);
+ await act(async()=>{
+  for(let i=0;i<8;i++)window.dispatchEvent(new Event('bambook:agent-task-update'));
+ });
+ expect(request).toHaveBeenCalledTimes(1);
+ expect(request.mock.calls[0][1]?.signal?.aborted).toBe(false);
+ await act(async()=>settleFirst({items:[first]}));
+ expect(request).toHaveBeenCalledTimes(2);
+ expect(current.loading).toBe(true);
+ await act(async()=>settleFollowUp({items:[completed]}));
+ expect(current.items).toEqual([completed]);
+ expect(current.loading).toBe(false);
+ expect(sounds.play).toHaveBeenCalledTimes(1);
+});
+
+it('waits for a post-acknowledgment refresh after an existing request',async()=>{
+ let settleOld!:(value:unknown)=>void,settleConfirmed!:(value:unknown)=>void;
+ const unread=notice(),read={...unread,readAt:'2026-11-01T00:02:00Z'};
+ let reads=0;
+ const request=vi.fn(async(_path:string,init?:RequestInit)=>{
+  if(init?.method==='POST')return {read:true};
+  if(++reads===1)return {items:[unread]};
+  return new Promise(resolve=>{if(reads===2)settleOld=resolve;else settleConfirmed=resolve;});
+ });
+ await paint('sales:workspace',request);
+ await act(async()=>{void current.refresh();void current.read([unread]);});
+ expect(reads).toBe(2);
+ expect(current.reading).toBe(true);
+ await act(async()=>settleOld({items:[unread]}));
+ expect(reads).toBe(3);
+ expect(current.reading).toBe(true);
+ await act(async()=>settleConfirmed({items:[read]}));
+ expect(current.reading).toBe(false);
+ expect(current.items).toEqual([read]);
+});
+
+it('drops a queued refresh when the company changes before the old request settles',async()=>{
+ let settleOld!:(value:unknown)=>void;
+ const request=vi.fn((_path:string,_init?:RequestInit)=>Promise.resolve({items:[notice('new-company')]}) as Promise<unknown>)
+  .mockImplementationOnce(()=>new Promise(resolve=>{settleOld=resolve;}));
+ await paint('sales:old-company',request);
+ await act(async()=>{window.dispatchEvent(new Event('bambook:agent-task-update'));});
+ await paint('sales:new-company',request);
+ await act(async()=>settleOld({items:[notice('old-company')]}));
+ expect(request).toHaveBeenCalledTimes(2);
+ expect(request.mock.calls[0][1]?.signal?.aborted).toBe(true);
+ expect(current.items).toEqual([notice('new-company')]);
+});
+
+it('refreshes on reconnect without polling while the connection is offline',async()=>{
+ vi.useFakeTimers();
+ const online=vi.spyOn(navigator,'onLine','get').mockReturnValue(true);
+ const first=notice(),recovered=notice('after-reconnect');
+ const request=vi.fn().mockResolvedValueOnce({items:[first]}).mockResolvedValue({items:[first,recovered]});
+ try{
+  await paint('sales:workspace',request);
+  online.mockReturnValue(false);
+  await act(async()=>{
+   window.dispatchEvent(new Event('offline'));
+   window.dispatchEvent(new Event('focus'));
+   window.dispatchEvent(new Event('bambook:agent-task-update'));
+   await vi.advanceTimersByTimeAsync(30_000);
+  });
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(current.items).toEqual([first]);
+  online.mockReturnValue(true);
+  await act(async()=>{window.dispatchEvent(new Event('online'));});
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(current.items).toEqual([first,recovered]);
+  expect(sounds.play).toHaveBeenCalledTimes(1);
+ }finally{online.mockRestore();}
+});
+
+it('waits until the tab is visible, then immediately reads notices once',async()=>{
+ vi.useFakeTimers();
+ const hidden=vi.spyOn(document,'hidden','get').mockReturnValue(true);
+ const request=vi.fn().mockResolvedValue({items:[notice()]});
+ try{
+  await paint('sales:workspace',request);
+  await act(async()=>{
+   window.dispatchEvent(new Event('online'));
+   window.dispatchEvent(new Event('bambook:agent-task-update'));
+   await vi.advanceTimersByTimeAsync(30_000);
+  });
+  expect(request).not.toHaveBeenCalled();
+  hidden.mockReturnValue(false);
+  await act(async()=>{
+   document.dispatchEvent(new Event('visibilitychange'));
+   window.dispatchEvent(new Event('focus'));
+  });
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(current.items).toEqual([notice()]);
+ }finally{hidden.mockRestore();}
+});
+
 it('releases a hung reminder read without erasing the last authorized list',async()=>{
  vi.useFakeTimers();
  let late!:(result:unknown)=>void;

@@ -1,7 +1,17 @@
 import {expect,it} from 'vitest';
-import {splitRequest,formatTaskQuestion} from './xiaozhuCowork';
+import {conversationsOf,splitRequest,formatTaskQuestion} from './xiaozhuCowork';
 import { composeTaskInstructions as composeInstructions } from '../../../../server/src/shared/mistTaskHistoryText';
 const task=(over:any={})=>({id:'t',instructions:'上一个问题',state:'succeeded',result:'上一个答复',...over}) as any;
+it('uses the task title rather than the full prompt for unnamed conversations',()=>{
+ const text='请帮我核对订单 SO-2027-0026 的交期，逐项比对附件中的金额、日期和签批记录。';
+ const item=task({name:text,instructions:text,conversationId:'c_short_title',createdAt:'2026-11-29T08:00:00Z',updatedAt:'2026-11-29T08:00:00Z'});
+ expect(conversationsOf([item])[0].title).toBe('核对订单 SO-2027-0026 的交期');
+ expect(conversationsOf([{...item,name:'交期复查'}])[0].title).toBe(text);
+ expect(conversationsOf([{...item,name:'核对订单 SO-2027-0026 的交期'}])[0].title).toBe('核对订单 SO-2027-0026 的交期');
+ expect(conversationsOf([item],[{id:item.conversationId,title:'跟单复盘'}])[0].title).toBe('跟单复盘');
+ expect(conversationsOf([item])[0].tasks[0].instructions).toBe(text);
+});
+
 it('sends a first message as is, and carries recent answers as context afterwards',()=>{
  expect(composeInstructions([],'核对订单 SO-1')).toBe('核对订单 SO-1');
  const text=composeInstructions([task(),task({instructions:'再问',result:'再答'}),task({state:'failed',result:''})],'继续');
