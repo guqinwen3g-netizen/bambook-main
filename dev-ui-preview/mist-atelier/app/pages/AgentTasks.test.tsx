@@ -1033,6 +1033,77 @@ it.each([false,true])('checks the exact receipt for an attachment answer and ret
  expect(queryByRole(document.body,'dialog',{name:'补充资料'})).toBeNull();
  expect(getByRole(document.body,'button',{name:'确认.txt'})).toBeTruthy();
 });
+it.each([false,true])('opens an editable supplement after an explicit upload rejection (remount: %s)',async remount=>{
+ const scope='drawer-invalid-upload';
+ const question={id:'question',question:'请补交书面确认依据。',askedAt:'2026-11-01T00:10:00Z'};
+ const stored={id:'attachment',name:'确认.txt',mimeType:'text/plain',size:9};
+ const waiting={...row(),state:'waiting_human',questions:[question],canSupplementAttachments:true};
+ const answered={...waiting,state:'queued',version:4,attachments:[stored],questions:[{
+  ...question,answer:'原件见附件。',answeredAt:'2026-11-01T00:20:00Z',attachmentIds:[stored.id],
+ }]};
+ const mount=()=>root.render(<MistRoot><ToastProvider><AssistantConversationProvider scope="A:workspace" controlStorageScope={scope}><AgentTasks onConnections={()=>{}}/></AssistantConversationProvider></ToastProvider></MistRoot>);
+ const openAnswer=async()=>{
+  await click(getByRole(document.body,'button',{name:'补充资料',exact:true}));
+  return getByRole(document.body,'dialog',{name:'补充资料'});
+ };
+ const select=async(dialog:HTMLElement,name:string)=>{
+  const file=new File(['synthetic'],name);
+  Object.defineProperty(file,'arrayBuffer',{value:async()=>new TextEncoder().encode('synthetic').buffer});
+  await act(async()=>fireEvent.change(dialog.querySelector('input[type="file"]')!,{target:{files:[file]}}));
+ };
+ const setText=async(dialog:HTMLElement)=>act(async()=>fireEvent.input(getByLabelText(dialog,'答复'),{target:{value:'原件见附件。'}}));
+ const message='图片「打不开.png」无法读取或尺寸过大。';
+ let current=waiting,checks=0;
+ const submitted:string[]=[];
+ vi.stubGlobal('crypto',webcrypto);
+ try{
+  seam.api.mockImplementation(async(url:string,init?:RequestInit)=>{
+   if(url.includes('/answer/receipt/')){checks++;throw Object.assign(new Error('没有回执'),{status:404});}
+   if(init?.method==='POST'){
+    const body=init.body as FormData;
+    const answer=JSON.parse(String(body.get('answer')));
+    submitted.push(answer.requestId);
+    expect(answer).toMatchObject({version:3,questionId:question.id,answer:'原件见附件。'});
+    if(submitted.length===1)throw Object.assign(new Error(message),{status:400,code:'INVALID_UPLOAD'});
+    expect((body.get('attachments') as File).name).toBe(stored.name);
+    current=answered;
+    return {item:answered};
+   }
+   if(url.includes('agent-identities'))return {items:[identity()],nextCursor:null};
+   if(url.includes('/history'))return {items:[],nextCursor:null};
+   if(url.endsWith('/task'))return {item:current};
+   return {items:[current],nextCursor:null};
+  });
+  act(mount);await flush();await click(getByText(host,'核对邮件'));
+  const first=await openAnswer();
+  await setText(first);await select(first,'打不开.png');
+  await click(getByRole(first,'button',{name:'提交答复'}));
+  await act(async()=>waitFor(()=>expect(submitted).toHaveLength(1)));
+  expect(getByText(first,message)).toBeTruthy();
+  expect(readTaskControls(scope).has('task')).toBe(false);
+  if(remount){
+   act(()=>root.render(null));act(mount);await flush();await click(getByText(host,'核对邮件'));
+  }else await click(getByRole(first,'button',{name:'取消',exact:true}));
+  const reopened=await openAnswer();
+  expect((getByRole(reopened,'button',{name:'添加附件'}) as HTMLButtonElement).disabled).toBe(false);
+  expect(queryByRole(reopened,'button',{name:'核对原操作'})).toBeNull();
+  if(remount)await setText(reopened);
+  else{
+   expect((getByLabelText(reopened,'答复') as HTMLTextAreaElement).value).toBe('原件见附件。');
+   await click(getByRole(reopened,'button',{name:'移除附件 打不开.png'}));
+  }
+  await select(reopened,stored.name);
+  await click(getByRole(reopened,'button',{name:'提交答复'}));
+  await act(async()=>waitFor(()=>expect(submitted).toHaveLength(2)));
+  expect(submitted[1]).not.toBe(submitted[0]);
+  expect(checks).toBe(0);
+  expect(readTaskControls(scope).has('task')).toBe(false);
+ }finally{
+  vi.unstubAllGlobals();
+  sessionStorage.removeItem('mist.xiaozhu.controls:'+scope);
+ }
+});
+
 it.each([false,true])('reopens an unconfirmed attachment receipt without file bytes (%s)',async missing=>{
  const scope='supplement-reload';
  const question={id:'question',question:'请补交书面确认依据。',askedAt:'2026-11-01T00:10:00Z'};
