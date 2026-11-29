@@ -22,6 +22,7 @@ async function connect(ticket: { id: string; ticket: string }, origin = 'http://
   return { socket, messages };
 }
 function transcript(text = '核对今日待办', event_id = 'utterance-1') { provider.send(JSON.stringify({ type: 'conversation.item.input_audio_transcription.completed', event_id, transcript: text })); }
+function finishTurn() { provider.send(JSON.stringify({ type: 'response.done', response: { usage: {} } })); }
 function call(id: string, name = 'bambook_voice_task', args: unknown = {}) { provider.send(JSON.stringify({ type: 'response.function_call_arguments.done', items: [{ call_id: id, name, arguments: JSON.stringify(args) }] })); }
 const result = (id: string) => received.find(m => m.type === 'conversation.item.create' && m.items[0].call_id === id);
 
@@ -161,6 +162,47 @@ it('passes actual final user words to the platform task and deduplicates callbac
   expect(JSON.stringify(received)).not.toContain(requestId);
 });
 
+it.each([false,true])('rejects an unattributed callback after two unfinished speech turns (standalone announcement %s)', async announcement => {
+  const b = binding(); b.taskId = 'task-1';
+  const { socket, messages } = await connect(await service.issue(b, 'http://127.0.0.1'));
+  const send = (type: string, item_id: string, text?: string) => provider.send(JSON.stringify({ type, item_id, text }));
+  send('conversation.item.input_audio_transcription.started', 'speech-a');
+  send('conversation.item.input_audio_transcription.completed', 'speech-a', '暂停第一项任务');
+  if(announcement){
+    await wait(()=>messages.some(message=>message.type==='transcript'&&message.final));
+    vi.mocked(b.task).mockResolvedValue(item({state:'succeeded',result:'原报告已完成'}));
+    await wait(()=>received.some(message=>message.type==='speech_text_buffer.commit'));
+    provider.send(JSON.stringify({type:'response.output_audio.started',response_id:'announcement',tts_type:'chat_tts_text'}));
+    provider.send(JSON.stringify({type:'response.output_audio.done',response_id:'announcement'}));
+    finishTurn();
+  }
+  send('conversation.item.input_audio_transcription.started', 'speech-b');
+  send('conversation.item.input_audio_transcription.completed', 'speech-b', '整理第二张订单');
+  provider.send(JSON.stringify({ type: 'response.canceled' }));
+  call('old-unattributed', 'bambook_voice_control', { action: 'pause' });
+  await wait(() => result('old-unattributed') || messages.some(message => message.code === 'VOICE_TURN_AMBIGUOUS'));
+  expect(messages.some(message => message.code === 'VOICE_TURN_AMBIGUOUS')).toBe(true);
+  await wait(() => socket.readyState === WebSocket.CLOSED);
+  expect(b.control).not.toHaveBeenCalled();
+  expect(b.submit).not.toHaveBeenCalled();
+});
+
+it('accepts consecutive settled speech turns and ignores a repeated final for the same item', async () => {
+  const b=binding(); b.taskId='task-1';
+  const {messages}=await connect(await service.issue(b,'http://127.0.0.1'));
+  const final=(item_id:string,text:string)=>provider.send(JSON.stringify({
+    type:'conversation.item.input_audio_transcription.completed',item_id,text,
+  }));
+  final('first','核对第一张订单');
+  final('first','核对第一张订单。');
+  call('first-tool'); await wait(()=>result('first-tool'));
+  finishTurn();
+  final('second','整理第二张订单');
+  call('second-tool'); await wait(()=>result('second-tool'));
+  expect(vi.mocked(b.submit).mock.calls.map(([text])=>text)).toEqual(['核对第一张订单。','整理第二张订单']);
+  expect(messages.some(message=>message.code==='VOICE_TURN_AMBIGUOUS')).toBe(false);
+});
+
 it('does not replace a voice callback’s final words while authorization is pending', async () => {
   const b = binding(); b.taskId = 'task-1';
   const { messages } = await connect(await service.issue(b, 'http://127.0.0.1'));
@@ -170,6 +212,7 @@ it('does not replace a voice callback’s final words while authorization is pen
   try {
     transcript('核对第一张订单'); call('first-delayed');
     await entered.promise;
+    finishTurn();
     provider.send(JSON.stringify({ type: 'conversation.item.input_audio_transcription.started' }));
     transcript('整理第二张订单');
     await wait(() => messages.some(message => message.type === 'transcript' && message.text === '整理第二张订单'));
@@ -189,6 +232,7 @@ it('keeps an utterance consumed even when another speech action finishes first',
     transcript('核对第一张订单'); call('first'); await wait(() => result('first'));
     vi.mocked(b.authorize).mockImplementationOnce(() => { entered.resolve(); return authorization.promise; });
     call('duplicate-utterance'); await entered.promise;
+    finishTurn();
     provider.send(JSON.stringify({ type: 'conversation.item.input_audio_transcription.started' }));
     transcript('整理第二张订单'); call('second'); await wait(() => result('second'));
     authorization.resolve(); await wait(() => result('duplicate-utterance'));
@@ -268,6 +312,7 @@ it('does not send a creation receipt during polling, voice control or a restrict
   await wait(() => messages.some(message => message.type === 'task'));
   transcript('结束原任务'); call('control', 'bambook_voice_control', { action: 'cancel' });
   await wait(() => result('control') && messages.some(message => message.item?.state === 'cancelled'));
+  finishTurn();
   transcript('核对新任务'); call('restricted');
   await wait(() => socket.readyState === WebSocket.CLOSED);
   expect(messages.some(message => message.item?.contentRestricted)).toBe(true);
