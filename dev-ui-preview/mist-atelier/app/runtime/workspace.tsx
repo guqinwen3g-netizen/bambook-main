@@ -8,6 +8,7 @@ import { canPlayNotificationSound, playFeedbackSound, playNotificationSound } fr
 import { markNoticeSounds, newAudibleNotices } from './notificationSound';
 import {agentTaskNoticeScope,useAgentTaskNotices,type AgentTaskNotices} from './agentTaskNotices';
 import { useMistSession } from './auth';
+import { withRequestDeadline } from './requestDeadline';
 import type { MistCommand, MistFile, MistRunReceipt, MistState, MistWorkspaceEnvelope } from '../../../../server/src/shared/mistWorkspace';
 import type { TaskAttachment } from '../../../../server/src/shared/mistTaskAttachments';
 
@@ -72,6 +73,7 @@ export type MistMailAction =
   | { kind: 'verify'; sendId: string };
 export interface MistMailResult { sync?: { remaining?: number; failedFolders?: string[]; error?: string | null; [key: string]: unknown }; send?: { id: string; status: string; message?: string; replayed?: boolean; recovered?: boolean; recoveredFor?: string; found?: boolean; foundIn?: string[]; confirmed?: boolean; recipients?: Array<{ address: string; status: string }> } }
 const Context = React.createContext<MistWorkspaceContext | null>(null);
+const TASK_ATTACHMENT_IDLE_MS = 30_000;
 const BASE = '/api/mist/workspaces';
 const nonempty = (value: unknown): value is string => typeof value === 'string' && !!value.trim();
 const object = (value: unknown): value is Record<string, any> => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -641,13 +643,28 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
     assertSource(authority,boundEpoch,boundWorkspaceId);
     const path = BASE + '/' + encodeURIComponent(boundWorkspaceId!) + '/agent-tasks/' + encodeURIComponent(taskId)
       + '/attachments/' + encodeURIComponent(file.id);
-    const response = await fetch(path,{headers:apiService.getAuthHeaders(),credentials:'include',cache:'no-store',signal});
-    if (!response.ok) throw new RequestError('附件读取失败',response.status);
-    const blob = await response.blob();
-    signal?.throwIfAborted();
-    assertSource(authority,boundEpoch,boundWorkspaceId);
-    if (blob.size!==file.size) throw new RequestError('附件读取失败');
-    return blob;
+    const controller = new AbortController();
+    const cancel = () => controller.abort(signal?.reason);
+    signal?.addEventListener('abort', cancel, { once: true });
+    try {
+      return await withRequestDeadline(controller, TASK_ATTACHMENT_IDLE_MS, '附件读取超时', async (readSignal, markProgress) => {
+        const response = await fetch(path,{headers:apiService.getAuthHeaders(),credentials:'include',cache:'no-store',signal:readSignal});
+        readSignal.throwIfAborted();
+        if (!response.ok) throw new RequestError('附件读取失败',response.status);
+        markProgress();
+        const body = response.body?.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+          transform(chunk, stream) {
+            if (chunk.byteLength) markProgress();
+            stream.enqueue(chunk);
+          },
+        }), { signal: readSignal });
+        const blob = body ? await new Response(body, { headers: response.headers }).blob() : await response.blob();
+        readSignal.throwIfAborted();
+        assertSource(authority,boundEpoch,boundWorkspaceId);
+        if (blob.size!==file.size) throw new RequestError('附件读取失败');
+        return blob;
+      });
+    } finally { signal?.removeEventListener('abort', cancel); }
   },[authority.key,authority.userId,authority.status,boundEpoch,boundWorkspaceId,assertSource]);
   const downloadTaskAttachment = React.useCallback(async (taskId:string,file:TaskAttachment,signal?:AbortSignal) => {
     const blob = await readTaskAttachment(taskId,file,signal);
