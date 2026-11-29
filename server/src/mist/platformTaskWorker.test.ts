@@ -2319,7 +2319,16 @@ it.each(['unchanged','replaced'] as const)('verifies a reused PDF image once per
   expect(await f.current(item.id)).toMatchObject({state:'succeeded'});
  }else{
   expect(complete).toHaveBeenCalledTimes(1);
-  expect(await f.current(item.id)).toMatchObject({state:'queued',executionIssue:{code:'model_unavailable'}});
+  const paused=await f.current(item.id);
+  expect(paused).toMatchObject({state:'paused',checkpoint:'附件原件无法核验。恢复原件后可继续，或重新上传后交办。'});
+  expect(paused.executionIssue).toBeUndefined();
+  await f.drain();
+  expect(complete).toHaveBeenCalledTimes(1);
+  await writeFile(savedPath,bytes);
+  await f.human.post(f.base+'/agent-tasks/'+item.id+'/resume').send({requestId:randomUUID(),version:paused.version}).expect(200);
+  await f.drain();
+  expect(await f.current(item.id)).toMatchObject({state:'succeeded',checkpoint:''});
+  expect(complete).toHaveBeenCalledTimes(2);
  }
 });
 
@@ -3571,7 +3580,9 @@ it.each(['unchanged', 'removed', 'replaced'] as const)(
       expect(await f.current(item.id)).toMatchObject({ state: 'succeeded' });
     } else {
       expect(complete).toHaveBeenCalledTimes(1);
-      expect(await f.current(item.id)).toMatchObject({ state: 'queued', executionIssue: { code: 'model_unavailable' } });
+      const paused=await f.current(item.id);
+      expect(paused).toMatchObject({state:'paused',checkpoint:expect.stringContaining('附件原件无法核验')});
+      expect(paused.executionIssue).toBeUndefined();
     }
   },
 );
