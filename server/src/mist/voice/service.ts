@@ -291,7 +291,12 @@ export class MistVoiceService {
           if (turn?.completed) return;
           if (turn) turn.completed = true;
           const title = continuousTaskTitle(text.trim());
-          if (!title) return;
+          if (!title) {
+            if (/^(?:请)?新建任务/u.test(text.trim()) || /^(?:new task|create a new task)\b/iu.test(text.trim())) {
+              notice('VOICE_CONTINUOUS_PREFIX_INCOMPLETE', '这句未交办，请说「新建任务」后再说具体事项');
+            }
+            return;
+          }
           if (text.length > 4000) notice('VOICE_CONTINUOUS_TOO_LONG', '语音交办过长，请分开重说');
           else if (!id || !turn) notice('VOICE_CONTINUOUS_TURN_UNAVAILABLE', continuousTurns.size >= VOICE_SESSION_TOOL_LIMIT
             ? '本次连续交办已达到语音轮次上限' : '这次语音未能完整核对，请重说');

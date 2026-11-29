@@ -8,6 +8,7 @@ export const reviewedEnglish: Record<string, string> = {
   '连续语音交办': 'Continuous voice tasks',
   '连续语音交办暂不可用': 'Continuous voice tasks are unavailable',
   '每项以「新建任务」开头': 'Start each request with “New task:”',
+  '这句未交办，请说「新建任务」后再说具体事项': 'This request was not submitted. Say “New task:” followed by the work to do.',
   '已交办 {0} 项': 'Tasks submitted: {0}',
   '输入工作表名称': 'Enter a worksheet name',
   '选择工作表': 'Choose a worksheet',

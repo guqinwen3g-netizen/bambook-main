@@ -40,7 +40,7 @@ export function XiaozhuComposer({ value, onChange, onSend, ready, busy, submissi
       <IconButton icon={voice.muted ? MicOff : Mic} label={uiText(voice.muted ? '取消静音' : '静音')} disabled={voice.state === 'connecting'} onClick={voice.toggleMute} />
       {!voice.continuous && <IconButton icon={Square} label={uiText('停止播放')} disabled={voice.state !== 'speaking'} onClick={voice.interrupt} />}
       <button type="button" className="mist-xz-hangup" aria-label={uiText('结束通话')} onClick={voice.end}><Icon icon={PhoneOff} size="sm" /></button></div>
-    {(voice.transcript || voice.reply) && <div className="mist-xz-call-text">{voice.transcript && <p aria-label={uiText('我的语音')}>{voice.transcript}</p>}{voice.reply && <p aria-live="polite">{voice.reply}</p>}</div>}
+    {(voice.transcript || voice.reply) && <div className="mist-xz-call-text">{voice.transcript && <p aria-label={uiText('我的语音')}>{voice.transcript}</p>}{voice.reply && <p aria-live="polite">{voice.continuous?uiText(voice.reply):voice.reply}</p>}</div>}
     {voice.continuous && <p className="mist-xz-note" role="status">{voice.continuousCount>0
       ? ui`已交办 ${voice.continuousCount} 项` : uiText('每项以「新建任务」开头')}</p>}
   </div>;

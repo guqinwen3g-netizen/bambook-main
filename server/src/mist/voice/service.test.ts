@@ -272,6 +272,7 @@ it('creates only explicit new tasks from matched final ASR items in continuous m
   expect(new Set(ids).size).toBe(5);
   expect(messages.filter(message=>message.creationRequestId).map(message=>message.creationRequestId)).toEqual(ids);
   expect(messages.some(message=>message.type==='notice'&&message.code==='VOICE_CONTINUOUS_TOO_LONG')).toBe(true);
+  expect(messages.some(message=>message.type==='notice'&&message.code==='VOICE_CONTINUOUS_PREFIX_INCOMPLETE')).toBe(true);
   expect(b.submit).not.toHaveBeenCalled(); expect(b.control).not.toHaveBeenCalled();
 });
 
