@@ -16,7 +16,7 @@ export const AUTOMATION_FIELD = '__agentAutomation';
 export const AUTOMATION_TRIGGERS = ['new_mail', 'new_receipt', 'due_soon', 'daily'] as const;
 export type AutomationTrigger = typeof AUTOMATION_TRIGGERS[number];
 export const AUTOMATION_RULE_LIMIT = 20, AUTOMATION_DAY_LIMIT = 24, DUE_SOON_DAYS = 3;
-const SEEN_LIMIT = 3000, RUN_LOG = 20, FACT_LIMIT = 20;
+const SEEN_LIMIT = 3000, RUN_LOG = 20, FACT_LIMIT = 20, TASK_INSTRUCTIONS_LIMIT = 4000;
 /** 新邮件 / 新到账按时间窗判断：比已见最新时间早出窗口的旧记录永远不算新；窗口内仍按编号去重，迟到的邮件不会漏。 */
 const FRESH_WINDOW_MS: Record<'new_mail' | 'new_receipt', number> = { new_mail: 7 * 86400_000, new_receipt: 45 * 86400_000 };
 export const AUTOMATION_FAILURE_LIMIT = 5, AUTOMATION_FAILURE_SPAN_MS = 30 * 60_000;
@@ -180,6 +180,7 @@ const fullFactSources = (path: string, items: Array<{ id: string }>): TaskSource
   items.map(({id}) => ({path, id, partial:false, coverage:[]}));
 const automationPosition = ({seen, primed, lastDay, since}: AutomationRecord): AutomationDecision['next'] =>
   ({seen, primed, lastDay, since});
+const automationInstructionPrefix = (c: AutomationRecord) => `【自动规则：${c.name}】\n${c.instructions}\n\n【本次触发】\n`;
 
 export function shouldCommitAutomation(rule: AutomationRecord, decision: AutomationDecision, now: number) {
   if (decision.fire) return !automationOverLimit(rule, now);
@@ -191,9 +192,21 @@ export function evaluateAutomation(c: AutomationRecord, state: MistState, now: n
   const base = automationPosition(c), day = mistBusinessDate(new Date(now));
   if (c.trigger === 'new_mail' || c.trigger === 'new_receipt') {
     const time = (v: unknown) => { const t = typeof v === 'string' ? Date.parse(v) : NaN; return Number.isFinite(t) ? t : 0; };
-    const rows: Array<{ id: string; line: string; at: number }> = c.trigger === 'new_mail'
-      ? ((state as any).email?.messages ?? []).filter((m: any) => m.folder === 'inbox').map((m: any) => ({ id: m.id, at: time(m.at), line: `email ${m.id}：${String(m.subject ?? '').slice(0, 80)}` }))
-      : ((state as any).receipts ?? []).map((r: any) => ({ id: r.id, at: time(r.date), line: `receipt_record ${r.id}：${r.payer ?? ''} ${r.amount ?? ''} ${r.currency ?? ''}` }));
+    const factBudget = TASK_INSTRUCTIONS_LIMIT - automationInstructionPrefix(c).length;
+    const rows = c.trigger === 'new_mail'
+      ? (state.email?.messages ?? []).filter(m => m.folder === 'inbox').map(m => ({
+        id: m.id, at: time(m.at), line: `email ${m.id}：${String(m.subject ?? '').replace(/[\r\n]+/g, ' ').slice(0, 80)}`,
+      }))
+      : (state.receipts ?? []).map(r => {
+        const prefix = `receipt_record ${r.id}：`;
+        const amount = ` ${r.amount ?? ''} ${r.currency ?? ''}`;
+        const payer = String(r.payer ?? '').replace(/[\r\n]+/g, ' ');
+        const payerBudget = Math.max(0, factBudget - prefix.length - amount.length);
+        const label = payer.length > payerBudget && payerBudget > 0
+          ? payer.slice(0, payerBudget - 1) + '…'
+          : payer.slice(0, payerBudget);
+        return { id: r.id, at: time(r.date), line: prefix + label + amount };
+      });
     const window = FRESH_WINDOW_MS[c.trigger], newest = rows.reduce((m, r) => Math.max(m, r.at), 0);
     const inWindow = (since: number) => rows.filter(r => r.at >= since - window);
     // 第一次（或旧规则没有时间起点）只记起点：开启规则时已有的邮件和到账不算新事件。
@@ -202,12 +215,21 @@ export function evaluateAutomation(c: AutomationRecord, state: MistState, now: n
       return { next: { ...base, seen: inWindow(since).map(r => r.id).slice(-SEEN_LIMIT), primed: true, since } };
     }
     const known = new Set(c.seen), fresh = inWindow(c.since).filter(r => !known.has(r.id));
-    const since = Math.max(c.since, ...fresh.map(r => r.at)), keep = new Set(inWindow(since).map(r => r.id));
-    const seen = [...c.seen.filter(id => keep.has(id)), ...fresh.map(r => r.id)].slice(-SEEN_LIMIT);
-    if (!fresh.length) return { next: seen.length === c.seen.length ? base : { ...base, seen } };
+    const facts: typeof fresh = [];
+    let remaining = factBudget;
+    for (const row of fresh) {
+      const length = row.line.length + (facts.length ? 1 : 0);
+      if (facts.length === FACT_LIMIT || length > remaining) break;
+      facts.push(row);
+      remaining -= length;
+    }
+    // Do not let a newer accepted event move the window past an older, unassigned one.
+    const since = facts.length === fresh.length ? Math.max(c.since, newest) : c.since;
+    const keep = new Set(inWindow(since).map(r => r.id));
+    const seen = [...c.seen.filter(id => keep.has(id)), ...facts.filter(r => keep.has(r.id)).map(r => r.id)].slice(-SEEN_LIMIT);
+    if (!facts.length) return { next: seen.length === c.seen.length && since === c.since ? base : { ...base, seen, since } };
     const label = c.trigger === 'new_mail' ? '封新邮件' : '笔新到账';
-    const facts = fresh.slice(0, FACT_LIMIT);
-    return { next: { ...base, seen, since }, fire: { detail: `${fresh.length} ${label}`, facts: facts.map(r => r.line).join('\n'),
+    return { next: { ...base, seen, since }, fire: { detail: `${facts.length} ${label}`, facts: facts.map(r => r.line).join('\n'),
       sources: fullFactSources(c.trigger === 'new_mail' ? 'email.messages' : 'receipts', facts) } };
   }
   if (c.lastDay === day || clock(now) < c.time) return { next: base };
@@ -219,7 +241,7 @@ export function evaluateAutomation(c: AutomationRecord, state: MistState, now: n
   return { next, fire: { detail: `${orders.length} 张订单交期临近`, facts: facts.map((o: any) => `order ${o.id}：${o.code ?? ''} 交期 ${o.due}`).join('\n'),
     sources: fullFactSources('orders', facts) } };
 }
-export const automationInstructions = (c: AutomationRecord, facts: string) => `【自动规则：${c.name}】\n${c.instructions}\n\n【本次触发】\n${facts}`.slice(0, 4000);
+export const automationInstructions = (c: AutomationRecord, facts: string) => (automationInstructionPrefix(c) + facts).slice(0, TASK_INSTRUCTIONS_LIMIT);
 export function recordAutomationRun(c: AutomationRecord, decision: AutomationDecision, taskId: string | undefined, detail: string, now: number): AutomationRecord {
   const at = new Date(now).toISOString(), date = mistBusinessDate(new Date(now)), count = c.day?.date === date ? c.day.count : 0;
   return { ...c, ...decision.next, version: c.version + 1, failures: undefined, ...(taskId ? { day: { date, count: count + 1 }, runs: [{ at, taskId, detail }, ...c.runs].slice(0, RUN_LOG) } : {}) };

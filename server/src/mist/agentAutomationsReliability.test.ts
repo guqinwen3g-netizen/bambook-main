@@ -10,7 +10,7 @@ import { MemoryMistDatabase, testAuthority } from './__tests__/support';
 import { MistRepository } from './repository';
 import { MistPrivateFiles } from './files';
 import { MistAutomationWorker } from './agentAutomationWorker';
-import { AUTOMATION_HASH, evaluateAutomation, type AutomationRecord } from './agentAutomations';
+import { AUTOMATION_HASH, automationInstructions, evaluateAutomation, type AutomationRecord } from './agentAutomations';
 import { TASK_FIELD } from './agentTasks';
 
 const DAY = 86400_000, t0 = Date.parse('2026-11-07T03:00:00Z');
@@ -44,6 +44,58 @@ it('binds only the shown new receipt sources', () => {
   const decision = evaluateAutomation(c, {receipts} as any, t0 + 10);
   expect(decision.fire?.facts).toContain('receipt_record new');
   expect(decision.fire?.sources).toEqual([{path:'receipts', id:'new', partial:false, coverage:[]}]);
+});
+
+it('keeps unassigned receipts eligible when a burst would advance the time window', () => {
+  const c = rule({ trigger: 'new_receipt', primed: true, since: t0 });
+  const receipts = Array.from({ length: 21 }, (_, index) => ({
+    id: 'receipt-' + index, date: new Date(index === 0 ? t0 + 46 * DAY : t0 + index).toISOString(),
+  }));
+  const state = { receipts } as any;
+  const first = evaluateAutomation(c, state, t0 + 46 * DAY);
+  expect(first.fire?.detail).toBe('20 笔新到账');
+  expect(first.fire?.sources.map(row => row.id)).toEqual(receipts.slice(0, 20).map(row => row.id));
+  expect(first.next.seen).not.toContain('receipt-20');
+  expect(first.next.since).toBe(t0);
+
+  const next = { ...c, ...first.next };
+  const second = evaluateAutomation(next, state, t0 + 46 * DAY);
+  expect(second.fire?.detail).toBe('1 笔新到账');
+  expect(second.fire?.sources.map(row => row.id)).toEqual(['receipt-20']);
+  expect(second.next.since).toBe(t0 + 46 * DAY);
+  expect(evaluateAutomation({ ...next, ...second.next }, state, t0 + 46 * DAY).fire).toBeUndefined();
+});
+
+it('admits mail facts only when the whole fact fits the final task instructions', () => {
+  const c = rule({ name: '名'.repeat(40), instructions: '要求'.repeat(1000), primed: true, since: t0 });
+  const messages = Array.from({ length: 20 }, (_, index) => ({
+    id: 'mail-' + String(index).padStart(31, '0'), folder: 'inbox',
+    subject: '新邮件正文'.repeat(15) + String(index).padStart(5, '0'), at: new Date(t0 + index).toISOString(),
+  }));
+  const state = { email: { messages } } as any;
+  const first = evaluateAutomation(c, state, t0);
+  const count = first.fire!.sources.length;
+  expect(count).toBeGreaterThan(0);
+  expect(count).toBeLessThan(20);
+  expect(first.fire?.detail).toBe(`${count} 封新邮件`);
+  const instructions = automationInstructions(c, first.fire!.facts);
+  expect(instructions).toContain(c.instructions);
+  expect(instructions.length).toBeLessThanOrEqual(4000);
+  expect(instructions.endsWith(messages[count - 1].subject)).toBe(true);
+  expect(first.next.seen).toEqual(messages.slice(0, count).map(row => row.id));
+
+  const next = { ...c, ...first.next };
+  const second = evaluateAutomation(next, state, t0);
+  expect(second.fire?.sources.map(row => row.id)).toEqual(messages.slice(count).map(row => row.id));
+  expect(evaluateAutomation({ ...next, ...second.next }, state, t0).fire).toBeUndefined();
+});
+
+it('keeps the source and amount of a receipt with an unusually long payer name', () => {
+  const c = rule({ trigger: 'new_receipt', instructions: '读'.repeat(2000), primed: true, since: t0 });
+  const receipts = [{ id: 'long-payer', payer: '长'.repeat(8000), amount: 560, currency: 'CNY', date: new Date(t0).toISOString() }];
+  const decision = evaluateAutomation(c, { receipts } as any, t0);
+  expect(decision.fire?.sources.map(row => row.id)).toEqual(['long-payer']);
+  expect(automationInstructions(c, decision.fire!.facts)).toMatch(/… 560 CNY$/);
 });
 
 const company = '11111111-1111-4111-8111-111111111111', now = Date.parse('2026-11-07T03:00:00Z');
@@ -109,6 +161,50 @@ it('records exactly one run when two schedulers evaluate the same rule version',
   expect(storedTasks()).toHaveLength(1);
   const [current] = (await repo.listAutomations(clerk(), workspaceId)).items;
   expect(current.runs).toEqual([expect.objectContaining({ taskId: competing?.taskId })]);
+});
+
+it('commits a receipt burst in two tasks across a scheduler restart', async () => {
+  auth.users.get('clerk')!.permissions.push('invoices:read', 'vouchers:read');
+  const receipts = Array.from({ length: 22 }, (_, index) => ({
+    id: 'sim-receipt-' + index,
+    code: 'SIM-' + index,
+    date: new Date(now + index).toISOString(),
+    payer: '模拟付款方',
+    amount: 10,
+    remaining: 10,
+    currency: 'CNY',
+    ref: 'SIM-BURST-' + index,
+    state: 'unmatched' as const,
+  }));
+  db.workspaces.get(workspaceId)!.state.receipts = receipts.slice(0, 1);
+  const saved = await repo.saveAutomation(clerk(), workspaceId, undefined, {
+    name: '新到账批次', trigger: 'new_receipt', instructions: '核对本次到账',
+  });
+  const [job] = (await repo.dueAutomations(10)).jobs;
+  const scheduler = () => new MistAutomationWorker(repo, { make: () => 'bma1_test', localActor: clerk, now: () => now + 30000 });
+  const actor = await scheduler().actor(job.authority);
+  expect(await repo.runAutomation(actor, workspaceId, saved.id, () => 'bma1_test', now)).toEqual({ fired: false });
+  db.workspaces.get(workspaceId)!.state.receipts = receipts;
+
+  let competing: Awaited<ReturnType<MistRepository['runAutomation']>> | undefined;
+  afterScheduleRead(async () => { competing = await repo.runAutomation(actor, workspaceId, saved.id, () => 'bma1_test', now); });
+  expect(await repo.runAutomation(actor, workspaceId, saved.id, () => 'bma1_test', now)).toEqual({ fired: false });
+  expect(competing?.fired).toBe(true);
+  expect(storedTasks()).toHaveLength(1);
+  expect(storedTasks()[0].sources.map((source: {id: string}) => source.id)).toEqual(receipts.slice(1, 21).map(row => row.id));
+
+  const restarted = scheduler();
+  await restarted.tick();
+  expect(storedTasks()).toHaveLength(1);
+  taskRow(competing!.taskId!)!.result[TASK_FIELD].state = 'succeeded';
+  await restarted.tick();
+  expect(storedTasks()).toHaveLength(2);
+  expect(storedTasks()[1].sources.map((source: {id: string}) => source.id)).toEqual([receipts[21].id]);
+  taskRow(storedTasks()[1].id)!.result[TASK_FIELD].state = 'succeeded';
+  await restarted.tick();
+  expect(storedTasks()).toHaveLength(2);
+  const [current] = (await repo.listAutomations(clerk(), workspaceId)).items;
+  expect(current.runs.map(run => run.detail)).toEqual(['1 笔新到账', '20 笔新到账']);
 });
 
 it.each(['postponed', 'updated', 'access revoked'] as const)('uses current order facts at enqueue when the first read becomes %s', async change => {
