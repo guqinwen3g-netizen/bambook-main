@@ -1,8 +1,8 @@
-import { beforeEach, expect, it } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import { createHash, randomUUID } from 'node:crypto';
 import { MemoryMistDatabase } from './__tests__/support';
 import { createIdentity, identityRecord, identityView, issueServiceKey, revokeServiceKey } from './agentIdentities';
-import { answerTaskQuestion, askTaskQuestion, assertTaskLease, changeTask, checkTaskCondition, checkpointTask, claimTask, createTask, finishTask, heartbeatTask, issueTaskControl, reserveTaskStep, saveTaskSources, settleTaskProposal, taskRecord, taskView, waitTaskForProposal, waitTaskUntil, type AgentTaskLease } from './agentTasks';
+import { answerTaskQuestion, askTaskQuestion, assertTaskAuthority, assertTaskLease, changeTask, checkTaskCondition, checkpointTask, claimTask, createTask, finishTask, heartbeatTask, issueTaskControl, reserveTaskStep, saveTaskSources, settleTaskProposal, taskRecord, taskView, waitTaskForProposal, waitTaskUntil, type AgentTaskLease } from './agentTasks';
 import type { AgentActor } from './agentDelegation';
 import type { TokenPayload } from '../auth/service';
 import {personalTaskActivity, platformTaskUsage} from './agentTasks';
@@ -26,6 +26,36 @@ async function claim(requestId = randomUUID(), workerId = 'worker') {
   const c = (await tx(d => taskRecord(d, workspaceId, taskId))).value;
   return { result, lease: { taskId, workspaceId, runId: c.lease!.id, grantHash: digest(result.token!), serviceLease: c.authority } as AgentTaskLease };
 }
+it('reads the current task identity once for lease and credential-version checks',async()=>{
+ const task=(await tx(d=>taskRecord(d,workspaceId,taskId))).value;
+ const read=vi.fn((input:Parameters<typeof db.mistCommandReceipt.findUnique>[0])=>db.mistCommandReceipt.findUnique(input));
+ const lookup={mistCommandReceipt:{findUnique:read}};
+ await assertTaskAuthority(lookup,actor,task,now);
+ expect(read).toHaveBeenCalledTimes(1);
+ await expect(assertTaskAuthority(lookup,{...actor,credentialVersion:'renewed'},task,now))
+  .rejects.toMatchObject({code:'AGENT_TASK_ACCESS_CHANGED',status:401});
+ expect(read).toHaveBeenCalledTimes(2);
+ await expect(assertTaskAuthority(lookup,{...actor,permissions:['ai:chat']},task,now))
+  .rejects.toMatchObject({code:'AGENT_TASK_ACCESS_CHANGED',status:403});
+ expect(read).toHaveBeenCalledTimes(3);
+ const identity=(await tx(d=>identityRecord(d,workspaceId,identityId))).value;
+ await tx(d=>issueServiceKey(d,actor,workspaceId,identityId,{requestId:randomUUID(),version:identity.version},(_w,_i,g)=>'test-key-'+g,now+1));
+ await expect(assertTaskAuthority(lookup,actor,task,now+1))
+  .rejects.toMatchObject({code:'AGENT_KEY_INVALID',status:401});
+ expect(read).toHaveBeenCalledTimes(4);
+});
+
+it('rejects a task lease for a different valid identity owned by the same user',async()=>{
+ const task=(await tx(d=>taskRecord(d,workspaceId,taskId))).value;
+ const other=await tx(d=>createIdentity(d,actor,workspaceId,{id:randomUUID(),name:'另一助理',ownerId:actor.userId,mode:'operate'},
+  {id:actor.userId,name:actor.displayName!},now));
+ await tx(d=>issueServiceKey(d,actor,workspaceId,other.id,{requestId:randomUUID(),version:other.version},(_w,_i,g)=>'other-key-'+g,now));
+ const key=(await tx(d=>identityRecord(d,workspaceId,other.id))).value.key!;
+ const mismatched={...task,authority:{...task.authority,id:other.id,hash:key.hash,issuedAt:key.issuedAt,expiresAt:key.expiresAt}};
+ await expect(tx(d=>assertTaskAuthority(d,actor,mismatched,now)))
+  .rejects.toMatchObject({code:'AGENT_TASK_ACCESS_CHANGED',status:401});
+});
+
 it('projects only current public tool activity and drops credential-like strings', async () => {
   const saved = (await tx(d => taskRecord(d, workspaceId, taskId))).value;
   const view = {

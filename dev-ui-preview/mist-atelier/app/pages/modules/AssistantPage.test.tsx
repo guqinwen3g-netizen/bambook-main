@@ -1649,6 +1649,55 @@ function mockTaskStatus(read: (task: Record<string, unknown>) => Promise<unknown
   });
 }
 
+it('marks a finished report unread while another task runs, and ignores pause and older history',async()=>{
+  const now=Date.now();
+  const at=(delta:number)=>new Date(now+delta).toISOString();
+  const common={identityId:'personal',executor:'platform',version:1,canControl:true,questions:[],waitingProposalIds:[]};
+  const make=(id:string,conversationId:string,title:string,state:string,age:number)=>({...common,id,conversationId,name:title,
+    instructions:title,state,createdAt:at(age),updatedAt:at(age),result:''});
+  const first=make('report-first','c_report','并行订单','running',-5000);
+  const second=make('report-second','c_report','另一条并行任务','waiting_human',-4000);
+  const interrupted=make('pause-only','c_pause','暂停订单','running',-3000);
+  const privateTask=make('restricted-report','c_restricted','原件订单','running',-2000);
+  const old={...make('old-report','c_archive','旧订单','succeeded',-9000),result:'旧订单答复'};
+  const initial=[first,second,interrupted,privateTask];
+  const current=new Map(initial.map(task=>[task.id,task]));
+  mock.fetch.mockResolvedValue(response({configured:true}));
+  mock.api.mockImplementation(async(url:string)=>{
+    if(url.includes('/agent-identities'))return {items:[{id:'personal',kind:'personal',state:'active'}]};
+    if(url.endsWith('/agent-task-capabilities'))return {platformAvailable:true};
+    if(url.endsWith('/agent-tasks'))return {items:initial,nextCursor:'page-2'};
+    if(url.endsWith('/agent-tasks?cursor=page-2'))return {items:[],nextCursor:'page-3'};
+    if(url.endsWith('/agent-tasks?cursor=page-3'))return {items:[],nextCursor:'older'};
+    if(url.endsWith('/agent-tasks?cursor=older'))return {items:[old],nextCursor:null};
+    const task=current.get(url.split('/').at(-1)!);
+    return task?{item:task}:{items:[],nextCursor:null};
+  });
+  vi.useFakeTimers();
+  try{
+    await mount();
+    await click('加载更早的对话');
+    const row=(title:string)=>button(title)?.closest('.mist-xz-conv');
+    const marker=(title:string,label:string)=>row(title)?.querySelector('[aria-label="'+label+'"]');
+    expect(row('旧订单')).toBeTruthy();
+    current.set(first.id,{...first,state:'succeeded',version:2,updatedAt:at(1000),result:'首份订单报告'});
+    current.set(interrupted.id,{...interrupted,state:'paused',version:2,updatedAt:at(1000)});
+    current.set(privateTask.id,{...privateTask,state:'succeeded',version:2,updatedAt:at(1000),contentRestricted:true} as typeof privateTask);
+    await act(async()=>{await vi.advanceTimersByTimeAsync(3500);});
+    expect(marker('并行订单','办理中')).toBeTruthy();
+    expect(marker('并行订单','有新回复')).toBeTruthy();
+    expect(marker('旧订单','有新回复')).toBeFalsy();
+    expect(marker('暂停订单','有新回复')).toBeFalsy();
+    expect(marker('原件订单','有新回复')).toBeFalsy();
+    await click('并行订单');
+    expect(host.textContent).toContain('首份订单报告');
+    expect(marker('并行订单','有新回复')).toBeFalsy();
+    expect(marker('并行订单','办理中')).toBeTruthy();
+  }finally{
+    vi.useRealTimers();
+  }
+});
+
 it.each(['confirmed missing','unknown','changed request'])('only carries an exact missing receipt from the task card (%s)',async outcome=>{
   const id='proposal-1', requestId='customer-update-original';
   let finishLookup=()=>{};

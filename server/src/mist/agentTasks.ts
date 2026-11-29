@@ -248,9 +248,11 @@ export async function createTask(db: any, actor: TokenPayload, workspaceId: stri
   await event(db, c, actor, 'created', requestId, now); return taskView(c, actor, now);
 }
 export async function assertTaskAuthority(db: any, actor: TokenPayload, c: TaskRecord, now: number) {
-  owner(actor, c); await assertServiceLease(db, actor, c.authority, now);
-  const identity = (await identityRecord(db, c.workspaceId, c.identityId)).value;
-  if (identity.key?.credentialVersion !== actor.credentialVersion) fail('AGENT_TASK_ACCESS_CHANGED', '账号安全授权已变化', 401);
+  owner(actor, c);
+  if (c.authority.workspaceId !== c.workspaceId || c.authority.id !== c.identityId)
+    fail('AGENT_TASK_ACCESS_CHANGED', '任务连接已失效', 401);
+  const credentialVersion = await assertServiceLease(db, actor, c.authority, now);
+  if (credentialVersion !== actor.credentialVersion) fail('AGENT_TASK_ACCESS_CHANGED', '账号安全授权已变化', 401);
   if (!canReadContents(c, actor)) fail('AGENT_TASK_ACCESS_CHANGED', '任务权限已变化，请重新安排', 403);
 }
 /** Revoking an executor must not erase its owner's closed-task history. Current scope still gates every view. */

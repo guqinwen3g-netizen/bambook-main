@@ -1370,13 +1370,12 @@ html::-webkit-scrollbar, body::-webkit-scrollbar, .mist-root::-webkit-scrollbar,
 .mist-xz-navdot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--mist-ai); animation: mist-xz-pulse 1.4s var(--mist-ease) infinite; }
 .mist-xz[data-nav] .mist-xz-newicon { display: none; }
 .mist-xz-conv { position: relative; display: flex; align-items: center; min-width: 0; border-radius: var(--mist-r-md); }
-.mist-xz-conv > .mist-xz-navitem { padding-right: 30px; }
+.mist-xz-conv > .mist-xz-navitem { padding-right: 38px; }
 .mist-xz-conv[data-active] > .mist-xz-navitem { background: var(--mist-fill); color: var(--mist-ink); font-weight: var(--mist-fw-medium); }
 .mist-xz-conv[data-unread] > .mist-xz-navitem { color: var(--mist-ink); font-weight: var(--mist-fw-medium); }
 .mist-xz-conv-menu { position: absolute; right: 2px; top: 50%; transform: translateY(-50%); opacity: 0; transition: opacity var(--mist-dur-fast) var(--mist-ease); }
 .mist-xz-conv:hover .mist-xz-conv-menu, .mist-xz-conv:focus-within .mist-xz-conv-menu, .mist-xz-conv-menu[data-open] { opacity: 1; }
-.mist-xz-conv:hover > .mist-xz-navitem .mist-xz-navdot, .mist-xz-conv:focus-within > .mist-xz-navitem .mist-xz-navdot { visibility: hidden; }
-@media (hover: none) { .mist-xz-conv-menu { opacity: 1; } .mist-xz-conv > .mist-xz-navitem .mist-xz-navdot { visibility: hidden; } }
+@media (hover: none) { .mist-xz-conv-menu { opacity: 1; } }
 .mist-xz-navdot[data-kind="unread"] { background: var(--mist-accent); animation: none; }
 .mist-xz-rename { width: 100%; min-width: 0; height: 34px; padding: 0 8px; border: 0; border-radius: var(--mist-r-md); background: var(--mist-card); color: var(--mist-ink); font: inherit; font-size: var(--mist-text-sm); outline: none; box-shadow: 0 0 0 2px var(--mist-accent-tint); }
 .mist-xz-search { display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px; border-radius: var(--mist-r-md); background: var(--mist-fill-2); color: var(--mist-ink-3); }
