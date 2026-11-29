@@ -11,7 +11,9 @@ import { installUiSoundActivation, playFeedbackSound } from '../../services/uiSo
 export const InModalContext = React.createContext(false);
 export const useInModal = () => React.useContext(InModalContext);
 
+const ModalAncestors = React.createContext<readonly string[]>([]);
 const modalStack: HTMLElement[] = [];
+const modalAncestors = new WeakMap<HTMLElement,readonly string[]>();
 const focusableSelector = 'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]';
 
 function focusableIn(container: HTMLElement): HTMLElement[] {
@@ -45,15 +47,25 @@ function setModalCovered(node: HTMLElement, covered: boolean) {
 /** 顶层浮层独占交互，关闭后回到触发器；允许自身的 portal 菜单。 */
 export function useModalFocus(open: boolean, onClose: () => void, ref: React.RefObject<HTMLElement | null>) {
   const target = useMistPortalTarget();
+  const ancestors=React.useContext(ModalAncestors);
   const cb = React.useRef(onClose);
   cb.current = onClose;
   React.useLayoutEffect(() => {
     const node = ref.current;
     if (!open || !node) return;
     const prev = document.activeElement as HTMLElement | null;
-    const previousTop = modalStack.at(-1);
-    if (previousTop) setModalCovered(previousTop, true);
-    modalStack.push(node);
+    modalAncestors.set(node,ancestors);
+    // Reconnecting layout effects can register a portal child before its
+    // owner. Keep the child above its owner regardless of that order.
+    const childIndex=modalStack.findIndex(modal=>modalAncestors.get(modal)?.includes(node.id));
+    if(childIndex>=0){
+      modalStack.splice(childIndex,0,node);
+      setModalCovered(node,true);
+    }else{
+      const previousTop=modalStack.at(-1);
+      if(previousTop)setModalCovered(previousTop,true);
+      modalStack.push(node);
+    }
     const isTop = () => modalStack.at(-1) === node;
     const focusFirst = () => (focusableIn(node)[0] ?? node).focus();
     const h = (e: KeyboardEvent) => {
@@ -69,12 +81,13 @@ export function useModalFocus(open: boolean, onClose: () => void, ref: React.Ref
     const onFocus = (e: FocusEvent) => { if (isTop() && !node.contains(e.target as Node) && !ownedMenu(node, e.target as Node)) focusFirst(); };
     document.addEventListener('keydown', h, true);
     document.addEventListener('focusin', onFocus);
-    focusFirst();
+    if(isTop())focusFirst();
     return () => {
       document.removeEventListener('keydown', h, true);
       document.removeEventListener('focusin', onFocus);
       const wasTop = isTop();
       const i = modalStack.indexOf(node); if (i >= 0) modalStack.splice(i, 1);
+      modalAncestors.delete(node);
       setModalCovered(node, false);
       if (!wasTop) return;
       const nextTop = modalStack.at(-1);
@@ -87,7 +100,13 @@ export function useModalFocus(open: boolean, onClose: () => void, ref: React.Ref
         if (document.activeElement === document.body && prev?.isConnected && (!top || top.contains(prev))) prev.focus();
       });
     };
-  }, [open, ref, target]);
+  }, [open, ref, target, ancestors]);
+}
+
+function ModalContent({id,children}:{id:string;children:React.ReactNode}){
+  const ancestors=React.useContext(ModalAncestors);
+  const descendants=React.useMemo(()=>[...ancestors,id],[ancestors,id]);
+  return <ModalAncestors.Provider value={descendants}><InModalContext.Provider value={true}>{children}</InModalContext.Provider></ModalAncestors.Provider>;
 }
 /** 浮层统一挂到 .mist-root 内（保证 token 生效），没有则挂 body。 */
 export function Portal({ children }: { children: React.ReactNode }) {
@@ -107,7 +126,7 @@ export function Dialog({ open, onClose, title, description, icon, tone = 'accent
   return <Portal><div className="mist-scrim" onClick={onClose} />
     <div ref={ref} id={id} tabIndex={-1} className="mist-dialog" data-nested={nested || undefined} role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} aria-describedby={description ? `${id}-description` : undefined} style={width ? { width: `min(${width}px, 92vw)` } : undefined}>
       <div className="mist-dialog-h">{icon && <Tile icon={icon} tone={tone} />}<div style={{ flex: 1 }}><div id={`${id}-title`} className="mist-h2">{uiText(title)}</div>{description && <p id={`${id}-description`}>{uiText(description)}</p>}</div><IconButton icon={X} label={uiText("关闭")} size="sm" onClick={onClose} /></div>
-      {children && <div className="mist-dialog-body"><InModalContext.Provider value={true}>{uiText(children)}</InModalContext.Provider></div>}
+      {children && <div className="mist-dialog-body"><ModalContent id={id}>{uiText(children)}</ModalContent></div>}
       {footer && <div className="mist-dialog-foot">{footer}</div>}
     </div></Portal>;
 }
@@ -124,8 +143,8 @@ export function Drawer({ open, onClose, title, sub, leading, tone, size, childre
   return <Portal><div className="mist-scrim" onClick={onClose} />
     <aside ref={ref} id={id} tabIndex={-1} className="mist-drawer" data-nested={nested || undefined} role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} aria-describedby={sub ? `${id}-description` : undefined} data-size={size === 'lg' ? 'lg' : undefined}>
       <div className="mist-drawer-h" data-tone={tone}>{leading}<div><b id={`${id}-title`}>{uiText(title)}</b>{sub && <small id={`${id}-description`}>{uiText(sub)}</small>}</div><IconButton icon={X} label={uiText("关闭")} onClick={onClose} /></div>
-      <InModalContext.Provider value={true}>{bodyless ? children : <div className="mist-drawer-body">{uiText(children)}</div>}
-      {footer && <div className="mist-drawer-foot">{footer}</div>}</InModalContext.Provider>
+      <ModalContent id={id}>{bodyless ? children : <div className="mist-drawer-body">{uiText(children)}</div>}
+      {footer && <div className="mist-drawer-foot">{footer}</div>}</ModalContent>
     </aside></Portal>;
 }
 
