@@ -536,6 +536,46 @@ it('rechecks opened completed reports on focus and restores access from a fresh 
  expect(channel.tasks.find(item=>item.id==='task')?.result).toBe('已重新读取原件');
 });
 
+it.each(['restricted snapshot','HTTP denial'])('keeps a report masked when an earlier restoration returns after another %s',async(secondDenial)=>{
+ const conversationId='c_repeated_revocation';
+ const report={...task,conversationId,version:7,result:'第一次还权正文',attachments:[{id:'file',name:'原件.pdf'}]};
+ const other={...task,id:'another',conversationId,result:'另一条报告'};
+ const delayed=Promise.withResolvers<{item:typeof report}>();
+ const fresh={...report,result:'最新授权正文'};
+ let restricted=true,detailReads=0;
+ api.mockImplementation(async(url:string)=>{
+  if(url.includes('/personal-agent/task-access?'))return {restrictedIds:restricted?['task']:[]};
+  if(url.endsWith('/agent-tasks/task')){
+   detailReads++;
+   if(detailReads===1)return delayed.promise;
+   if(restricted&&secondDenial==='HTTP denial')throw Object.assign(new Error('访问受限'),{status:403});
+   return {item:restricted?{...report,contentRestricted:true,result:'',attachments:undefined}:fresh};
+  }
+  if(url.endsWith('/agent-tasks'))return {items:[report,other],nextCursor:null};
+  return loaded(url);
+ });
+ host=document.createElement('div');document.body.append(host);root=createRoot(host);
+ await act(async()=>root!.render(<View conversationId={conversationId}/>));
+ expect(channel.tasks.find(item=>item.id==='task')).toMatchObject({contentRestricted:true,result:''});
+ restricted=false;
+ await act(async()=>window.dispatchEvent(new Event('focus')));
+ expect(detailReads).toBe(1);
+ restricted=true;
+ await act(async()=>{
+  const review=channel.refreshTask('task',new AbortController().signal,{requireCurrent:true});
+  if(secondDenial==='HTTP denial')await expect(review).rejects.toMatchObject({status:403});
+  else await review;
+ });
+ await act(async()=>delayed.resolve({item:report}));
+ expect(channel.tasks.find(item=>item.id==='task')).toMatchObject({contentRestricted:true,result:'',attachments:undefined});
+ expect(channel.tasks.find(item=>item.id==='another')).toEqual(other);
+ restricted=false;
+ await act(async()=>window.dispatchEvent(new Event('focus')));
+ expect(channel.tasks.find(item=>item.id==='task')).toEqual(fresh);
+ expect(detailReads).toBe(3);
+ expect(api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
+});
+
 it('abandons a report permission check on disconnect and rechecks immediately after reconnect',async()=>{
  const conversationId='c_reconnected_access';
  const report={...task,conversationId,result:'原报告内容'};

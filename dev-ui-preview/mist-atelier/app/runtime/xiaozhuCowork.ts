@@ -210,11 +210,13 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
   const [reportAccess, setReportAccess] = React.useState<{scope:string; restricted:Set<string>}>();
   const tasks = React.useMemo(() => cachedTasks.map(task => reportAccess?.scope === scope && reportAccess.restricted.has(task.id)
     ? restrictReport(task) : task), [cachedTasks, reportAccess, scope]);
-  const restrictedReports = React.useRef(new Set<string>());
+  const restrictedReports = React.useRef(new Map<string,symbol>());
   const maskReports=React.useCallback((ids:readonly string[])=>{
-    const before=restrictedReports.current,restricted=new Set([...before,...ids]);
-    if(restricted.size===before.size)return;
-    restrictedReports.current=restricted;
+    const reports=restrictedReports.current,previousSize=reports.size;
+    // Each confirmed denial invalidates any earlier restoration, even if the report is already hidden.
+    for(const id of ids)reports.set(id,Symbol());
+    if(reports.size===previousSize)return;
+    const restricted=new Set(reports.keys());
     setReportAccess({scope,restricted});
     setTasks(old=>old.map(task=>restricted.has(task.id)&&!task.contentRestricted?restrictReport(task):task));
   },[scope]);
@@ -623,7 +625,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       }
     }
   }, [abortOlderRead, base, enabled, scope, checkReceipts, clearDeniedHistory]);
-  React.useEffect(() => { restrictedReports.current = new Set(); setReportAccess(undefined); setTasks([]); setMore(undefined); setAvailable(false); setLoading(true);personalIdentity.current=undefined;lastAvailability.current=null; pending.current=readPendingSubmissions(scope); receiptReconnectPending.current=false; setRecoveredSubmissions([]); setCheckingReceipt(false); setControls({});  setSubmission(undefined); setSendFailure(undefined); void load(); return () => { version.current++; historyRead.current?.abort(); capabilityRead.current?.abort(); abortOlderRead(); receiptRead.current?.abort(); receiptRead.current=undefined; abortTaskOperations(); }; }, [abortOlderRead,abortTaskOperations,load,scope]);
+  React.useEffect(() => { restrictedReports.current.clear(); setReportAccess(undefined); setTasks([]); setMore(undefined); setAvailable(false); setLoading(true);personalIdentity.current=undefined;lastAvailability.current=null; pending.current=readPendingSubmissions(scope); receiptReconnectPending.current=false; setRecoveredSubmissions([]); setCheckingReceipt(false); setControls({});  setSubmission(undefined); setSendFailure(undefined); void load(); return () => { version.current++; historyRead.current?.abort(); capabilityRead.current?.abort(); abortOlderRead(); receiptRead.current?.abort(); receiptRead.current=undefined; abortTaskOperations(); }; }, [abortOlderRead,abortTaskOperations,load,scope]);
   React.useEffect(() => {
     if(!base||!enabled)return;
     let resumeReceipts=false,lastRecheckAt=-Infinity;
@@ -727,13 +729,14 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       const current = () => request === controller && live.current === scope;
       const authority = deniedHistory.current;
       const authorized = () => current() && navigator.onLine && deniedHistory.current === authority;
-      const readable = new Set<string>();
+      const readable = new Map<string,symbol>();
       let offset = 0;
       let denied = false;
       const checkBatches = async () => {
         while (authorized() && !denied && offset < ids.length) {
           const batch = ids.slice(offset, offset + TASK_ACCESS_BATCH_LIMIT);
           offset += TASK_ACCESS_BATCH_LIMIT;
+          const observed = batch.map(id=>[id,restrictedReports.current.get(id)] as const);
           const batchController = new AbortController();
           const abort = () => batchController.abort(controller.signal.reason);
           controller.signal.addEventListener('abort', abort, { once:true });
@@ -743,7 +746,9 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
                 { signal, cache:'no-store' }) as Promise<{ restrictedIds?: string[] }>);
             if (!authorized() || denied) return;
             if (!Array.isArray(result.restrictedIds) || result.restrictedIds.some(id => !batch.includes(id))) continue;
-            for (const id of batch) if (!result.restrictedIds.includes(id)) readable.add(id);
+            for (const [id,denial] of observed) {
+              if (denial && !result.restrictedIds.includes(id)) readable.set(id,denial);
+            }
             maskReports(result.restrictedIds);
           } catch (error) {
             if (!authorized()) return;
@@ -764,18 +769,18 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
         return;
       }
       // Restore each report only after its own fresh, authorized full read.
-      const toRestore = currentTasks.current.filter(task => readable.has(task.id) && task.contentRestricted)
+      const toRestore = currentTasks.current.filter(task => readable.has(task.id)
+        && readable.get(task.id)===restrictedReports.current.get(task.id) && task.contentRestricted)
         .sort((left,right) => (restoreOrder.get(left.id) ?? 0) - (restoreOrder.get(right.id) ?? 0))
         .slice(0, 4);
       await Promise.allSettled(toRestore.map(async task => {
         restoreOrder.set(task.id, ++attempt);
         const next = await readCoworkTask(base, task.id, controller.signal);
-        if (!authorized() || next.contentRestricted) return;
+        if (!authorized() || restrictedTask(next) || readable.get(task.id)!==restrictedReports.current.get(task.id)) return;
         const previous = currentTasks.current.find(item => item.id === task.id);
         if (!previous?.contentRestricted || mergeTaskUpdate(previous, next) === previous) return;
-        const remaining = new Set(restrictedReports.current);
-        if (!remaining.delete(task.id)) return;
-        restrictedReports.current = remaining;
+        if (!restrictedReports.current.delete(task.id)) return;
+        const remaining = new Set(restrictedReports.current.keys());
         setTasks(old => old.map(item => mergeTaskUpdate(item, next)));
         setReportAccess({ scope, restricted: remaining });
       }));
@@ -1097,7 +1102,14 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
     const bound = scope, denial = deniedHistory.current;
     const previous = currentTasks.current.find(task => task.id === taskId);
     const joinProgress = retainOrigin && (!previous || !previous.contentRestricted && COWORK_ACTIVE.includes(previous.state));
-    const item = await (joinProgress ? shareCoworkTaskRead(taskReads, base, taskId, denial, signal) : readCoworkTask(base, taskId, signal));
+    let item: AgentTaskView;
+    try {
+      item = await (joinProgress ? shareCoworkTaskRead(taskReads, base, taskId, denial, signal) : readCoworkTask(base, taskId, signal));
+    } catch (error) {
+      if (requireCurrent && !signal.aborted && live.current === bound && deniedHistory.current === denial
+        && [401,403,404].includes(Number((error as {status?:number})?.status))) maskReports([taskId]);
+      throw error;
+    }
     if (signal.aborted || live.current !== bound) return;
     if (deniedHistory.current !== denial) throw new Error('任务暂时无法核对');
     if (requireCurrent) {
