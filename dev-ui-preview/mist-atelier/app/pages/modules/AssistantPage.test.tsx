@@ -2297,6 +2297,33 @@ it('sends exact selected identities on the platform path even when two source la
  mock.workspace.state.invoices.push({id:'invoice',code:'SO-SELECTED',customer:'Fixture',amount:10,open:10,currency:'USD'});await mount();await click('引用业务记录');await click('加入问题');const type=document.querySelector<HTMLSelectElement>('select[aria-label="检索对象"]')!;await act(async()=>{type.value='invoices';type.dispatchEvent(new Event('change',{bubbles:true}));});await click('加入问题');await question('核对所选两条资料');await click('发送');expect(posted.intentRefs).toEqual([{kind:'orders',id:'order'},{kind:'invoices',id:'invoice'}]);expect(mock.fetch.mock.calls.some(([url])=>String(url).endsWith('/assistant'))).toBe(false);
 });
 
+it('references the original email with an order and keeps the mail subject out of task instructions',async()=>{
+ mock.fetch.mockResolvedValue(response({configured:true,models:['test-model']}));
+ let posted:any;
+ mock.api.mockImplementation(async(url:string,init?:RequestInit)=>{
+  if(init?.method==='POST'){posted=JSON.parse(String(init.body));throw new Error('local task capture');}
+  if(url.includes('/agent-identities'))return{items:[{id:'personal',kind:'personal',state:'active'}]};
+  if(url.endsWith('/agent-task-capabilities'))return{platformAvailable:true};
+  return{items:[],nextCursor:null};
+ });
+ const subject='模拟打样来信';
+ mock.workspace.state.email={messages:[{id:'original-message',subject,from:{name:'Sample Buyer',address:'buyer@example.test'}}]};
+ await mount();
+ await click('引用业务记录');
+ await click('加入问题');
+ const picker=getByRole(document.body,'combobox',{name:'检索对象'}) as HTMLSelectElement;
+ await act(async()=>{picker.value='emails';picker.dispatchEvent(new Event('change',{bubbles:true}));});
+ expect(document.body.textContent).toContain(subject);
+ await click('打开来源');
+ expect(go.mock.calls.some(([view,id])=>view==='emails'&&id==='original-message')).toBe(true);
+ await click('加入问题');
+ await question('对照订单核对来信');
+ await click('发送');
+ expect(posted.intentRefs).toEqual([{kind:'orders',id:'order'},{kind:'emails',id:'original-message'}]);
+ expect(posted.instructions).toContain('对照订单核对来信');
+ expect(posted.instructions).not.toContain(subject);
+});
+
 it('retries a failed automation read and only shows an empty list after success', async () => {
   let unavailable = true;
   mock.api.mockImplementation(async (url: string) => {

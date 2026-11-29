@@ -2,7 +2,8 @@ import {expect,it} from 'vitest';
 import {createMistState} from '../shared/mistWorkspace';
 import {normalizeAgentTaskIntentRefs} from '../shared/mistAgentTasks';
 import {taskHistoryReadRefs,taskIntentReadTargets,validateTaskIntentRefs,taskIntentRefsVisible,taskIntentCeilingAllows,nextTaskIntentRead} from './agentTaskIntentRefs';
-import {AGENT_OBJECT_TYPES} from './agentRead';
+import {AGENT_OBJECT_TYPES,agentGet} from './agentRead';
+import {emailVisibleScope} from '../shared/mistEmail';
 const actor:any={userId:'owner',roles:[],departmentIds:[],authorizationLoaded:true,permissions:['orders:read','invoices:read']};
 const state=()=>{const s=createMistState({id:()=>'',now:'2026-11-01T00:00:00Z',actorId:'owner',actorName:'owner'},'empty');s.orders.push({id:'order-A',code:'同名',ownerId:'owner'}as any);s.invoices.push({id:'invoice-A',code:'同名'}as any);return s;};
 it('validates exact readable records and does not trust an unknown, hidden or foreign identity under a visible label',()=>{
@@ -15,9 +16,29 @@ it('bounds and normalizes typed IDs without accepting labels, paths, empty IDs o
  for(const value of[null,{},[{kind:'files',id:'f'}],[{kind:'orders',id:''}],[{kind:'orders',id:' x'}],[{kind:'orders',id:'x',label:'伪造显示名'}],Array.from({length:13},(_,i)=>({kind:'orders',id:String(i)}))])expect(()=>normalizeAgentTaskIntentRefs(value)).toThrow();
 });
 it('maps every allowed intent kind to a real existing get object type and checks the delegated read ceiling',()=>{
- const pairs=[['orders','order'],['invoices','invoice'],['customers','customer'],['purchases','purchase'],['shipments','shipment'],['developments','development'],['risks','risk']]as const;
+ const pairs=[['orders','order'],['invoices','invoice'],['customers','customer'],['purchases','purchase'],['shipments','shipment'],['developments','development'],['risks','risk'],['emails','email']]as const;
  expect(taskIntentReadTargets(pairs.map(([kind])=>({kind,id:kind})))).toEqual(pairs.map(([kind,type])=>({type,id:kind})));expect(taskIntentCeilingAllows([{kind:'orders',id:'order-A'}],['orders:read'])).toBe(true);expect(taskIntentCeilingAllows([{kind:'orders',id:'order-A'}],['ai:chat'])).toBe(false);
  for(const [,type]of pairs)expect(AGENT_OBJECT_TYPES.some(t=>t.type===type)).toBe(true);
+});
+it('reads only the exact email selected within the current mailbox view',()=>{
+ const visible=state();
+ visible.email.accounts.push({id:'account-A',ownerId:'owner',memberIds:['reader']} as any);
+ visible.email.messages.push({id:'mail-A',accountId:'account-A',subject:'同名',attachments:[{fileId:'mail-file'}]} as any);
+ visible.files.push({id:'mail-file',name:'fit-check.pdf',mimeType:'application/pdf',size:100} as any);
+ const mailReader={...actor,permissions:['emails:read']};
+ const selected=[{kind:'emails' as const,id:'mail-A'}];
+ expect(validateTaskIntentRefs(selected,mailReader,visible)).toEqual(selected);
+ expect(nextTaskIntentRead(selected,[]).plan).toEqual({name:'bambook_get',arguments:{type:'email',id:'mail-A'}});
+ expect(agentGet(visible,mailReader,'email','mail-A')).toMatchObject({
+  link:'bambook://open?view=emails&id=mail-A',attachments:[{fileId:'mail-file',name:'fit-check.pdf'}],
+ });
+ expect(taskIntentCeilingAllows(selected,actor.permissions)).toBe(false);
+ expect(taskIntentRefsVisible(selected,actor,visible)).toBe(false);
+ const member={...mailReader,userId:'reader'};
+ const currentView=()=>({...visible,email:emailVisibleScope(visible.email,member.userId)});
+ expect(taskIntentRefsVisible(selected,member,currentView())).toBe(true);
+ visible.email.accounts[0].memberIds=[];
+ expect(taskIntentRefsVisible(selected,member,currentView())).toBe(false);
 });
 it('requires completed exact MCP gets and preserves failed and compacted read boundaries',()=>{
  const refs=[{kind:'orders',id:'A'},{kind:'invoices',id:'B'}]as const,step=(type:string,id:string,result?:unknown,compacted?:boolean)=>({id:'step',at:'2026-11-01T00:00:00Z',plan:{name:'bambook_get',arguments:{type,id}},result,compacted});

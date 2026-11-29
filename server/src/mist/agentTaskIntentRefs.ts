@@ -8,7 +8,7 @@ import type { TaskRecord } from './agentTasks';
 import type { PlatformTaskStep, PlatformTaskPlan } from './platformTaskPlan';
 
 /** UI categories map explicitly to existing MCP object types, never arbitrary paths. */
-const OBJECT_TYPE:Record<AgentTaskIntentKind,string>={orders:'order',invoices:'invoice',customers:'customer',purchases:'purchase',shipments:'shipment',developments:'development',risks:'risk'};
+const OBJECT_TYPE:Record<AgentTaskIntentKind,string>={orders:'order',invoices:'invoice',customers:'customer',purchases:'purchase',shipments:'shipment',developments:'development',risks:'risk',emails:'email'};
 const descriptor=(kind:AgentTaskIntentKind)=>AGENT_OBJECT_TYPES.find(t=>t.type===OBJECT_TYPE[kind])!;
 export const taskIntentReadTargets=(refs:AgentTaskIntentRef[])=>refs.map(ref=>({type:OBJECT_TYPE[ref.kind],id:ref.id}));
 export function taskIntentRefsVisible(refs:AgentTaskIntentRef[],actor:TokenPayload,visible:MistState):boolean {
