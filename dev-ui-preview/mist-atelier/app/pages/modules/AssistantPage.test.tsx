@@ -1114,7 +1114,7 @@ it('retains the original submission key when checking finds no receipt and the u
  expect((host.querySelector('textarea') as HTMLTextAreaElement).value).toBe('');
 });
 
-it('does not reopen an old original preview after report access is restored',async()=>{
+it.each(['report','draft'] as const)('does not reopen an old original preview after access is restored (%s)',async entry=>{
  const id='00000000-0000-4000-8000-000000000071',file={id:'00000000-0000-4000-8000-000000000072',name:'验货报告.pdf',size:42,mimeType:'application/pdf'};
  const task={id,identityId:'personal',executor:'platform',conversationId:'c_preview_access',instructions:'核对验货原件',
   state:'succeeded',result:'已核对 验货报告.pdf。',questions:[],waitingProposalIds:[],
@@ -1131,18 +1131,29 @@ it('does not reopen an old original preview after report access is restored',asy
  });
  const viewer=()=>document.querySelector('[data-file-preview="'+file.id+'"]');
  const focus=()=>act(async()=>window.dispatchEvent(new Event('focus')));
+ const draftPreview=()=>host.querySelector<HTMLButtonElement>('.mist-xz-composer button[aria-label="预览原附件 验货报告.pdf"]');
+ const open=async()=>{
+   if(entry==='report')await click(file.name);
+   else{
+     const preview=draftPreview();
+     expect(preview).toBeTruthy();
+     await act(async()=>preview!.click());
+   }
+ };
  await mount();
  await click('核对验货原件');
- await click(file.name);
+ if(entry==='draft')await click('引用附件 验货报告.pdf');
+ await open();
  expect(viewer()).toBeTruthy();
  restricted=true;await focus();
  expect(viewer()).toBeNull();
  expect(button(file.name)).toBeUndefined();
+ expect(draftPreview()).toBeNull();
  restricted=false;await focus();
  expect(button(file.name)).toBeTruthy();
  expect(viewer()).toBeNull();
  expect(mock.workspace.readTaskAttachment).toHaveBeenCalledOnce();
- await click(file.name);
+ await open();
  expect(viewer()).toBeTruthy();
  expect(mock.workspace.readTaskAttachment).toHaveBeenCalledTimes(2);
 });
