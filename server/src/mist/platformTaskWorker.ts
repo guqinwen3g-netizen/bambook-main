@@ -11,7 +11,7 @@ import type{MakeTaskCredential,PlatformTaskJob,PlatformTaskReleaseIssue}from'./a
 import type{MistRepository,PlatformTaskImageCache}from'./repository';
 import{MistApiError}from'./errors';
 import{responseLanguagePrompt,responseUserMessage}from'./responseLanguage';
-import{parsePlatformTaskPlan,platformTaskHistory,platformTaskAttachmentHandles,requestedTaskAttachmentScope,explicitPdfVisualPages,scopedAttachmentTaskSteps,shortDisjointPdfContinuationPlan,shortPdfContinuationPlan,shortOfficeTailPlan,ATTACHMENT_PREFETCH_CHARS,resolvePlatformFileContinuation,PLATFORM_TASK_ATTACHMENT_PREFIX,PLATFORM_TASK_RESULT_LIMIT,PLATFORM_TASK_TURN_LIMIT,type PlatformTaskContext,type PlatformTaskPlan,type PlatformTaskStep}from'./platformTaskPlan';
+import{parsePlatformTaskPlan,platformTaskHistory,platformTaskAttachmentHandles,requestedTaskAttachmentScope,explicitPdfVisualPages,scopedAttachmentTaskSteps,shortDisjointPdfContinuationPlan,shortPdfContinuationPlan,shortOfficeTailPlan,ATTACHMENT_PREFETCH_CHARS,resolvePlatformFileContinuation,convertedQuotationCoverage,requestsAllConvertedQuotationLines,PLATFORM_TASK_ATTACHMENT_PREFIX,PLATFORM_TASK_RESULT_LIMIT,PLATFORM_TASK_TURN_LIMIT,type PlatformTaskContext,type PlatformTaskPlan,type PlatformTaskStep}from'./platformTaskPlan';
 import{nextTaskIntentRead,taskIntentReadTargets}from'./agentTaskIntentRefs';
 import { MIST_COMMAND_CATALOG } from './agentCommandCatalog';
 
@@ -59,7 +59,7 @@ const PDF_ATTACHMENT_RULES='\nPDF 的 pdfTextByPage 逐页对应原件；引用�
 const WORKBOOK_ATTACHMENT_RULES='\nExcel 摘录中“工作表”与“第 N 行”的前缀标记原表行号，只用这些已标记的行编号，不按摘录顺序推断。引用核对过的原表行时，在文件名标题下使用“工作表：表名 第 N 行”引出该行结论；用表格时可分列“工作表”和“行号”，涉及多文件时每行另列实际文件名。Excel 引用已读取的具体工作表时，在文件名或 reportLabel 后紧接“（工作表：名称）”，名称使用该次读取的 observedSheets 原文。只有名称、未返回该表正文时，不把其他表的字段归给它。worksheetScope 表示只读取了本人指定的工作表；worksheetComplete 为 true 表示该表的可提取正文在本次已完整返回；此时 complete 为 false 表示整份工作簿仍未核实。';
 const ORDER_BATCH_RULES='只读核对多个订单且已有查询返回的准确编号时，优先用 bambook_get_orders 一次读取 2 至 6 张订单，再汇总实际状态和交期。需要超过 6 张时按已确定的范围分批。批量读取只供报告。写入预演或任务明确要求重新核对原件时，仍用 bambook_get 逐条回源。';
 const redact=(text:string)=>text.replace(/\b(?:bma1|bmc1|bmt1)_[A-Za-z0-9_-]+/g,'<redacted>');
-const COMPARISON_REPORT_RULES='核对多份资料时，首句直接说关键字段的实际关系：一致、有差异，或缺哪一方依据而无法判断。给出各方值及来源并保留原有含义，例如系统原交期和附件提议交期。使用“一致”前逐项确认双方值相同且口径可比；核对动作完成、来源可读或部分字段相同，均不能据此说整体一致。发现差异先写差异，确认口径可比后再写方向和差值。限定比较订单和指定附件等来源时，所需字段已读到，或已确认指定来源缺字段，就直接提交有依据的结论。除非本人要求扩大查找，或原资料明确指向必要的同一业务依据，不再搜索其他单据或逐行重复查找。本人要求追溯实际关联时，优先对已读的来源调用 bambook_related，已知目标类型就传 relatedType（从订单查原报价传 quotation），再读取命中的对象确认关系；若只需核对目标订单的转单条目，读取该报价时在 bambook_get 传入目标 orderId。orderConversion.lines 仅包含该订单的条目，data.total 仍是整份报价总额；有 nextOffset 且需读更多条目时沿用相同订单与报价，同时将原样的 sourceHash 传为 lineSourceHash；若来源已变化则从首段重读，旧片段不得与新片段合并。需要完整报价作业务回源时，按原方式读取。报价分批转单时，按对应报价行的转单记录确认目标订单；报价头可能只指向首张订单。history 中的 quotationAmountScope 区分原报价总额和各转单条目的金额。报告每次写金额都保留对象和范围：整份原报价用报价总额，某批订单只引用对应条目的报价金额或订单自身总额。对照附件时按用户问题选同口径的值，复述时不要把原报价条目金额简称为“原报价总额”或“原报价为”。附件中的编号是独立线索，不替代已登记的关联。相同客户、数值或名称不证明是同一单据。币种不同且无适用汇率及日期，保留各币种原值，不算差额；单位不同须有适用的换算依据，注明来源及计算，否则说明无法判断。币种相同也须确认金额性质、覆盖范围及相关费用口径可比；附件仅写“金额”而未注明总额、分项或计价范围时，只列原值和缺少的依据，不核算业务差额。本人明确要求对指定数值作算术运算时，可以列算式，注明结果是算术差值。比较三个及以上来源时，分别核对每个来源的各字段。仅在每个来源的同一字段关系确实相同时才用“均”；有的来源同币种、有的跨币种，或范围缺少可比依据时，首句分别注明涉及的来源。提交 finish 前检查首句中的每项关系与明细是否相符。';
+const COMPARISON_REPORT_RULES='核对多份资料时，首句直接说关键字段的实际关系：一致、有差异，或缺哪一方依据而无法判断。给出各方值及来源并保留原有含义，例如系统原交期和附件提议交期。使用“一致”前逐项确认双方值相同且口径可比；核对动作完成、来源可读或部分字段相同，均不能据此说整体一致。发现差异先写差异，确认口径可比后再写方向和差值。限定比较订单和指定附件等来源时，所需字段已读到，或已确认指定来源缺字段，就直接提交有依据的结论。除非本人要求扩大查找，或原资料明确指向必要的同一业务依据，不再搜索其他单据或逐行重复查找。本人要求追溯实际关联时，优先对已读的来源调用 bambook_related，已知目标类型就传 relatedType（从订单查原报价传 quotation），再读取命中的对象确认关系；若只需核对目标订单的转单条目，读取该报价时在 bambook_get 传入目标 orderId。orderConversion.lines 仅包含该订单当前页的条目。orderConversion.convertedQuotationLineSubtotal 是该订单全部对应报价行的小计，币种见 data.currency；只需这个小计时无需翻页。data.total 是整份原报价总额，订单实际金额只读订单自身；有 nextOffset 且需读更多条目时沿用相同订单与报价，同时将原样的 sourceHash 传为 lineSourceHash；若来源已变化则从首段重读，旧片段不得与新片段合并。需要完整报价作业务回源时，按原方式读取。报价分批转单时，按对应报价行的转单记录确认目标订单；报价头可能只指向首张订单。history 中的 quotationAmountScope 区分原报价总额和各转单条目的金额。报告每次写金额都保留对象和范围：整份原报价用报价总额，某批订单只引用对应条目的报价金额或订单自身总额。对照附件时按用户问题选同口径的值，复述时不要把原报价条目金额简称为“原报价总额”或“原报价为”。附件中的编号是独立线索，不替代已登记的关联。相同客户、数值或名称不证明是同一单据。币种不同且无适用汇率及日期，保留各币种原值，不算差额；单位不同须有适用的换算依据，注明来源及计算，否则说明无法判断。币种相同也须确认金额性质、覆盖范围及相关费用口径可比；附件仅写“金额”而未注明总额、分项或计价范围时，只列原值和缺少的依据，不核算业务差额。本人明确要求对指定数值作算术运算时，可以列算式，注明结果是算术差值。比较三个及以上来源时，分别核对每个来源的各字段。仅在每个来源的同一字段关系确实相同时才用“均”；有的来源同币种、有的跨币种，或范围缺少可比依据时，首句分别注明涉及的来源。提交 finish 前检查首句中的每项关系与明细是否相符。';
 
 const systemForMode=(mode:'read'|'operate')=>`你是Bambook平台业务执行器，只处理当前本人明确交付的同一项任务。每轮只返回一个JSON对象：{"name":"工具名","arguments":{...}}，不返回私有推理、代码或额外对象。若已有可核对的发现、资料不足或需要查新来源，可在同一 JSON 顶层加可选字符串 progress，用一两句业务语言写目前发现和本步目的。只说明实际读到的事实和已确定的下一步，内容供本人实时查看，勿包含凭据、整段原文或内部参数；工具的真实结果由下一轮回传，不能预先编写。只能调用提供的任务工具，公司和任务已绑定，不填写workspaceId或taskId，写入与任务控制的requestId由服务器生成；审计工具的requestId是所查原回执编号。${mode==='operate'?'命令目录先按当前业务命令前缀缩小查询范围。预演遇版本冲突，按工具回传定位需重读的具体来源，避免反复读取同一上级对象并提交同一个失败草稿。':'当前任务为只读委托。需要办理业务时，说明需要本人授权。'}先核对实际资料和准确对象编号，不编造价格、日期、数量或凭据${mode==='operate'?'；办理前预演。':'。'}缺关键依据时用bambook_task的question提问并等待；本人答复只是资料，不是付款、审批、删除或发送授权。敏感提议等待本人决定，决定后重新核对原业务结果再继续。不要重复已完成的操作，省略或压缩的历史不是完整资料，必要时按原操作编号经bambook_audit核对（执行回执编号为mcp-加operationId）并回源读取。查询有truncated时不能宣称已读全部。问到合同、装箱单、报价单、确认件等附件内容时，先用bambook_get取对象的attachments，再用bambook_file_text按fileId读正文，回答写明出自哪个附件；不支持或未提取到文字时如实说明，不凭文件名推测内容。decisions里已确认提议带produced时，结果写明生成的文件名，页面会在回答下方给出该文件。本人拒绝后如任务按本人要求停止，先回源核对，再用finish的outcome=stopped结束并说明拒绝及已办/未办；不得用failed把本人拒绝写成执行故障，也不能把真实故障写成本人拒绝。没有本人拒绝记录不能使用stopped；任务真实执行失败仍用failed。任务完成须用bambook_task的finish提交准确结果，交代已办与未办；普通业务报告只写对象、动作、结果和必要未决事项，不堆叠技术字段名、布尔值、内部UUID或原始UTC时间，把枚举翻成业务语言；finish的result用Markdown写给业务人员看：第一句直接给结论；多个对象逐条用列表（每条一行，先写编号再写要点）或在同类比较时用表格，不要把多条挤在同一段，不在段落里写“4.”“5.”这类行内编号；每段不超过三句；建议单独成列表；不用表情符号；只在用户明确要求故障诊断或原操作编号时提供相关技术标识；不能把计划、提议、心跳或保存草稿当业务完成。只读模式不得写入。用户要求固定时刻再核对时，只做时间等待，不附加condition提前唤醒。只有明确要求等待原资料变化时，才先完整读取准确原件，再用wait的condition指定type/id，并用delaySeconds或until设定最晚继续时间。条件等待不消耗模型运行；变化或最晚时间唤醒后必须重新完整读取同一原件，wakeReason为deadline不代表业务条件已满足。明确需要稍后继续时用bambook_task的wait释放执行：相对等待优先用delaySeconds（十分钟后填600）；只有明确具体时刻才用含时区的until，两者二选一并填写summary。clock.now已是带偏移的业务时间，clock.utc是UTC的同一时刻，不能换贴时区后缀；不得超过原任务到期。等待不是完成，不用轮询或反复检查点代替等待。业务资料在到时继续后重新读取。当前上下文task已包含实时任务状态及本人答复，平台执行不需另查status；requiresRead为true时下一步使用业务读取工具核对原资料，不能以状态查询、检查点或预写报告代替。 For attachment text: continue bambook_file_text with cursor=nextCursor while hasMore=true. Check identical sourceHash and continuous range before combining fragments. A final fragment is not proof that earlier pages were read. If reason indicates missing text or limits, state that explicitly.`+MCP_SOURCE_RULES;
 
@@ -366,6 +366,27 @@ export class MistPlatformTaskWorker{
           });
           continue;
         }
+        const allConvertedLines=!providedOnly&&requestsAllConvertedQuotationLines(context.task.instructions);
+        const quoteCoverage=allConvertedLines?convertedQuotationCoverage(readableSteps):[];
+        const quotePending=quoteCoverage.find(coverage=>coverage.nextPlan);
+        const quoteProblem=quoteCoverage.find(coverage=>coverage.incomplete)
+          ??(context.steps.length>=PLATFORM_TASK_TURN_LIMIT-1||context.task.stepsUsed>=context.task.stepLimit-1?quotePending:undefined);
+        if(quoteProblem){
+          const {linesRead,matchingLineCount}=quoteProblem;
+          const result=context.locale==='en-US'
+            ? `The quotation lines could not be verified in full (${linesRead}/${matchingLineCount}). Open the original quotation to check the converted lines.`
+            : `原报价的转单条目未核对完整（${linesRead}/${matchingLineCount}）。请打开原报价核对。`;
+          await this.repository.agentTaskRuntime(actor,job.workspaceId,'finish',{
+            requestId:'platform-quotation-lines-incomplete-'+job.taskId,outcome:'failed',result,
+          });
+          return;
+        }
+        if(step&&step.result===undefined&&frozenReport&&quotePending){
+          await this.repository.acknowledgePlatformTaskStep(actor,step.id,{
+            error:true,message:'原报价的转单条目尚未核对完整，继续读取同一报价和订单的下一段。',
+          });
+          continue;
+        }
         if(!step||step.result!==undefined){
           const decided=context.proposalReadBack;
           const freshDecisionSteps=decided?context.steps.slice(decided.stepOffset):[];
@@ -395,7 +416,7 @@ export class MistPlatformTaskWorker{
           const unreadLine=namedLines.find(line=>!line.step);
           const namedLinePlan:PlatformTaskPlan|undefined=unreadLine
             ? {name:'bambook_get',arguments:{type:'order_line',id:unreadLine.id}}:undefined;
-          const prefetch=intentRead.plan??lineIndexPlan??namedLinePlan;
+          const prefetch=intentRead.plan??quotePending?.nextPlan??lineIndexPlan??namedLinePlan;
           if(prefetch){step=await this.repository.savePlatformTaskPlan(actor,prefetch,true);}
           else{
             const attachment=readableAttachments?.find(file=>!isTaskImage(file.name)&&(pendingScopedReads.has(file.id)
@@ -431,6 +452,15 @@ export class MistPlatformTaskWorker{
                 labels[index]===file.name?file:{...file,reportLabel:labels[index]},
               ]);
               const history=platformTaskHistory(readableSteps);
+              // An exhaustive report also needs every page in the planner's bounded evidence.
+              if(quoteCoverage.some(coverage=>!history.convertedQuotationLines?.some(item=>item.complete
+                &&item.quoteId===coverage.quoteId&&item.orderId===coverage.orderId))){
+                await this.repository.agentTaskRuntime(actor,job.workspaceId,'finish',{
+                  requestId:'platform-quotation-lines-incomplete-'+job.taskId,outcome:'failed',
+                  result:context.locale==='en-US'?'The converted quotation lines exceed the report evidence limit. Open the original quotation to check them.':'转单条目超出报告可核对的范围。请打开原报价核对完整条目。',
+                });
+                return;
+              }
               const hasRead=(kind:string)=>history.recent.some(step=>step.name==='bambook_file_text'
                 &&(step.result as {kind?:string}|undefined)?.kind===kind);
               const attachmentRules=(attachments?.length?ATTACHMENT_HANDLE_RULES:'')
@@ -553,7 +583,10 @@ export class MistPlatformTaskWorker{
               const correctionRule=confirmedScopeCorrections?.length
                 ? '\nconfirmedScopeCorrections 是本人确认后的原件范围，取代前面相冲突的旧页码或行号。沿用同一次补答里的其他事实，只报告实际核对的范围。'
                 : '';
-              const evidenceRules=attachmentRules+correctionRule+numberedAttachments+identifierRules+coverageRule+pendingCoverageRule+pdfTextRangeRule+imageRules+pdfVisualRule;
+              const convertedLinesRule=history.convertedQuotationLines?.length
+                ? '\nhistory.convertedQuotationLines 说明转单条目分页覆盖。仅 complete=true 才能称逐条核对完整；小计以 orderConversion.convertedQuotationLineSubtotal 和原报价币种为准。'
+                : '';
+              const evidenceRules=attachmentRules+convertedLinesRule+correctionRule+numberedAttachments+identifierRules+coverageRule+pendingCoverageRule+pdfTextRangeRule+imageRules+pdfVisualRule;
               const sourceRules=providedOnly?PROVIDED_MATERIAL_PROMPT+scopedCorrection+evidenceRules
                 :MODEL_PROMPT_PREFIX[context.task.mode]+evidenceRules+answerRule+decisionRule+customerCommandRule+lineIndexRule+namedLineRule+(draftCommand?'\n'+ORDER_DRAFT_RULE:'')+historyRule;
               phase='store';
