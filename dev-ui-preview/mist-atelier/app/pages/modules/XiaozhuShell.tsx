@@ -1,7 +1,7 @@
 /** 小竹页的输入区、通话条和空对话：输入区始终在对话下方居中，空对话时和问候一起居中。 */
 import React from 'react';
-import { ArrowDown, ArrowUp, AtSign, AudioLines, Mic, MicOff, Paperclip, PhoneOff, Square, X, CalendarClock, Landmark, Mail, ListTodo, Sparkles } from 'lucide-react';
-import { AIBadge, AssistantEyes, Icon, IconButton } from '../../../../../components/mist';
+import { ArrowDown, ArrowUp, AtSign, AudioLines, Copy, Mic, MicOff, Paperclip, PhoneOff, Square, X, CalendarClock, Landmark, Mail, ListTodo, Sparkles } from 'lucide-react';
+import { AIBadge, AssistantEyes, Button, Icon, IconButton } from '../../../../../components/mist';
 import { uiText } from '../../../../../services/interfaceLanguage';
 import { TASK_ATTACHMENT_ACCEPT, taskAttachmentLabels } from '../../../../../server/src/shared/mistTaskAttachments';
 import type { usePersonalAgentVoice } from '../../runtime/personalAgentVoice';
@@ -11,12 +11,14 @@ import { TASK_INSTRUCTION_LIMIT } from '../../runtime/xiaozhuCowork';
 type Voice = ReturnType<typeof usePersonalAgentVoice>;
 export const voiceInCall = (voice: Voice) => voice.state === 'connecting' || voice.state === 'listening' || voice.state === 'speaking';
 
-export function XiaozhuComposer({ value, onChange, onSend, ready, busy, submissionStatus, working, onStop, stopping, onLatest, sources, onRemoveSource, onAttach, files, attachmentError, onAddFiles, onRemoveFile, attachmentRefs, onRemoveAttachmentRef, voice, voiceAvailable, field, placeholder, disabled }: {
+export function XiaozhuComposer({ value, onChange, onSend, ready, busy, submissionStatus, working, onStop, stopping, onLatest, sources, onRemoveSource, onAttach, files, attachmentError, onAddFiles, onRemoveFile, attachmentRefs, onRemoveAttachmentRef, voice, voiceAvailable, voiceDraftAction, onCopySpeech, field, placeholder, disabled }: {
   value: string; onChange: (v: string) => void; onSend: () => void; ready: boolean; busy: boolean; submissionStatus?: string; working?: boolean; onStop?: () => void; stopping?: boolean; onLatest?: () => void;
   sources: Array<{ id: string; label: string }>; onRemoveSource: (s: { id: string; label: string }) => void; onAttach: () => void;
   files: File[]; attachmentError?: string; onAddFiles?: (files: File[]) => void; onRemoveFile: (index: number) => void;
   attachmentRefs: AssistantAttachmentRef[]; onRemoveAttachmentRef: (fileId: string) => void;
   voice: Voice; voiceAvailable: boolean; field: React.RefObject<HTMLTextAreaElement | null>; placeholder: string; disabled?: boolean;
+  voiceDraftAction?: { label:string; run:()=>void; checking?:boolean };
+  onCopySpeech?: (text:string)=>void;
 }) {
   const inCall = voiceInCall(voice);
   const picker = React.useRef<HTMLInputElement>(null);
@@ -50,7 +52,15 @@ export function XiaozhuComposer({ value, onChange, onSend, ready, busy, submissi
       if (acceptsFiles) onAddFiles?.(Array.from(event.dataTransfer.files));
     }}>
     {voice.state === 'error' && voice.error && <p className="mist-xz-note" role="alert">{uiText(voice.error)}</p>}
-    {voice.unconfirmedSpeech && <p className="mist-xz-note" aria-label={uiText('最后一句语音')}>{voice.unconfirmedSpeech}</p>}
+    {voice.unconfirmedSpeech && <div className="mist-col">
+      <p className="mist-xz-note" aria-label={uiText('最后一句语音')}>{voice.unconfirmedSpeech.text}</p>
+      <div className="mist-row">
+        {voiceDraftAction && <Button size="sm" variant="quiet" disabled={voiceDraftAction.checking}
+          loading={voiceDraftAction.checking} onClick={voiceDraftAction.run}>{uiText(voiceDraftAction.label)}</Button>}
+        {onCopySpeech && <IconButton size="sm" icon={Copy} label={uiText('复制语音转写')}
+          onClick={()=>{if(voice.unconfirmedSpeech)onCopySpeech(voice.unconfirmedSpeech.text);}} />}
+      </div>
+    </div>}
     {attachmentError && <p className="mist-xz-note" role="alert">{attachmentError}</p>}
     {!!attachments.length && <div className="mist-xz-sources" aria-label={uiText('附件')}>{attachments.map((file,index) =>
       <span key={file.key} className="mist-xz-source" data-attachment><Icon icon={Paperclip} size="xs" /><span title={attachmentLabels[index]}>{attachmentLabels[index]}</span>

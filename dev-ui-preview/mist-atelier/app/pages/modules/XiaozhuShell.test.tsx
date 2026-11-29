@@ -4,6 +4,31 @@ import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import { XiaozhuComposer } from './XiaozhuShell';
 
+it('copies the selected voice transcript without altering text, sources or attachments', async () => {
+  Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});
+  const host=document.createElement('div');
+  document.body.append(host);
+  const root=createRoot(host);
+  const copy=vi.fn(),change=vi.fn(),send=vi.fn();
+  try {
+    await act(async()=>root.render(<XiaozhuComposer value="原文字草稿" onChange={change} onSend={send}
+      ready busy={false} sources={[{id:'order:1',label:'保留原订单'}]} onRemoveSource={()=>{}} onAttach={()=>{}}
+      files={[new File(['xlsx'],'原附件.xlsx')]} onRemoveFile={()=>{}} attachmentRefs={[]} onRemoveAttachmentRef={()=>{}}
+      voice={{state:'error',error:'连续语音指令未能区分',unconfirmedSpeech:{text:'最后一句本人原话'}} as any}
+      onCopySpeech={copy} voiceAvailable field={{current:null}} placeholder="向助手提问" />));
+    await act(async()=>host.querySelector<HTMLButtonElement>('button[aria-label="复制语音转写"]')?.click());
+    expect(copy).toHaveBeenCalledExactlyOnceWith('最后一句本人原话');
+    expect(host.querySelector('textarea')?.value).toBe('原文字草稿');
+    expect(host.textContent).toContain('原附件.xlsx');
+    expect(host.textContent).toContain('保留原订单');
+    expect(change).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    await act(async()=>root.unmount());
+    host.remove();
+  }
+});
+
 it('selects or drops several files and opens business references with @ in the same draft', async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const host = document.createElement('div');
