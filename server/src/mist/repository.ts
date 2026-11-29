@@ -1273,10 +1273,12 @@ export class MistRepository {
   }
   async changeAgentTask(prior:TokenPayload,workspaceId:string,taskId:string,action:'pause'|'resume',input:Record<string,unknown>){
     if(isAgentActor(prior))fail('FORBIDDEN','任务须由本人管理',403);
-    const item=await this.connectionTransaction(async db=>{
+    const {item,resumed}=await this.connectionTransaction(async db=>{
       const{actor,row}=await this.own(db,prior,workspaceId,action==='resume'?'ai:chat':undefined);
+      let previousResumeVersion: number | undefined;
       if(action==='resume'){
         const task=(await taskRecord(db,workspaceId,taskId)).value;
+        previousResumeVersion=task.controlVersion;
         this.assertTaskSources(row,actor,task);
         if(task.attachmentOrigins?.length)await this.assertTaskAttachmentOrigins(db,row,actor,task);
         await this.assertTaskHistorySources(db,row,actor,task);
@@ -1284,15 +1286,18 @@ export class MistRepository {
       const pending=(row.state.agentProposals??[]).filter(p=>p.taskId===taskId&&p.ownerId===actor.userId&&p.state==='pending').map(p=>p.id);
       await changeTask(db,actor,workspaceId,taskId,action,input,Date.now(),pending);
       const task=(await taskRecord(db,workspaceId,taskId)).value;
-      if(action==='resume')return taskView(await this.refreshTaskCondition(db,actor,row,task,Date.now()),actor,Date.now());
-      // The owner can pause after losing access. Its response still follows current task visibility.
+      if(previousResumeVersion!==undefined&&task.controlVersion!==previousResumeVersion){
+        const current=await this.refreshTaskCondition(db,actor,row,task,Date.now());
+        return {item:taskView(current,actor,Date.now()),resumed:true};
+      }
+      // A pause or resume receipt is a read of the current task, including current view authority.
       const now = Date.now();
       let readable = await this.taskViewSourcesAllowed(db, row, actor, task);
       try { await assertTaskViewAuthority(db, actor, task, now); }
       catch (error) { if (!(error instanceof MistApiError)) throw error; readable = false; }
-      return taskView(task, actor, now, readable);
+      return {item:taskView(task,actor,now,readable),resumed:false};
     });
-    this.wakeQueuedPlatformTask(item);
+    if(action==='pause'||resumed)this.wakeQueuedPlatformTask(item);
     return item;
   }
   async getTaskAnswerAttachmentReceipt(prior:TokenPayload,workspaceId:string,taskId:string,requestId:unknown){
