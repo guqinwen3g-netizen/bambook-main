@@ -130,7 +130,7 @@ async function readCoworkTask(base: string, id: string, signal: AbortSignal): Pr
 
 async function readAttachmentAnswerReceipt(base:string,taskId:string,request:Extract<TaskControlRequest,{action:'answer'}>,controller:AbortController){
   const receipt=await withRequestDeadline(controller,HISTORY_READ_TIMEOUT_MS,CONTROL_FAILURE.answer,signal=>
-    mistApiRequest(base+'/agent-tasks/'+encodeURIComponent(taskId)+'/answer/receipt/'+encodeURIComponent(request.requestId),{signal,cache:'no-store'})) as {item:AgentTaskView;attachmentIds:string[]};
+    mistApiRequest(base+'/agent-tasks/'+encodeURIComponent(taskId)+'/answer/receipt/'+encodeURIComponent(request.requestId)+'?kind=attachment',{signal,cache:'no-store'})) as {item:AgentTaskView;attachmentIds:string[]};
   const question=receipt.item?.questions?.find(item=>item.id===request.questionId&&item.answeredAt);
   if(receipt.item?.id!==taskId||receipt.item.contentRestricted||!question||!Array.isArray(receipt.attachmentIds)
     ||!receipt.attachmentIds.length||!receipt.attachmentIds.every(id=>receipt.item.attachments?.some(file=>file.id===id)))
@@ -297,17 +297,22 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       const pending=controlKeys.get(task.id);
       if(!pending)continue;
       const restricted=restrictedTask(task);
-      const supersededAttachmentAnswer=pending.action==='answer'&&pending.hasAttachments&&task.version>pending.version;
-      if(restricted&&!supersededAttachmentAnswer)continue;
+      if(restricted){
+        const check=answerReceiptChecks.get(pending.requestId);
+        check?.controller?.abort();
+        if(check?.timer!==undefined)window.clearTimeout(check.timer);
+        answerReceiptChecks.delete(pending.requestId);
+        continue;
+      }
       const awaitingAnswerReceipt=pending.action==='answer'&&(pending.restoredFromStorage
         ||task.questions?.some(question=>question.id===pending.questionId&&question.answeredAt));
-      if(restricted||!awaitingAnswerReceipt&&(task.version>pending.version||task.canControl===false)) {
+      if(!awaitingAnswerReceipt&&(task.version>pending.version||task.canControl===false)) {
         controlKeys.delete(task.id);
         changed=true;
       }
     }
     if(changed&&controlStorageScope)saveTaskControls(controlStorageScope,controlKeys);
-  },[controlKeys,controlStorageScope,tasks]);
+  },[answerReceiptChecks,controlKeys,controlStorageScope,tasks]);
   const [controls,setControls] = React.useState<Record<string,TaskControlState>>({});
   const recoverAnswerReceipts=React.useCallback((manualTaskId?:string):void=>{
     if(!base||!enabled||!navigator.onLine||document.visibilityState==='hidden')return;
@@ -338,14 +343,33 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
         forget();
         setTasks(old=>old.map(previous=>mergeTaskUpdate(previous,item)));
         updateReceipt({answerReceiptRecovered:kind,answerReceiptPending:undefined,answerReceiptChecking:undefined,answerReceiptRequestId:undefined});
-      },error=>{
+      },async error=>{
         if(!current())return;
-        const status=Number((error as {status?:number})?.status);
-        // An answered question with no receipt for this request belongs to a different submission.
+        let status=Number((error as {status?:number})?.status);
         if(status===404){
-          forget();
-          updateReceipt({answerReceiptPending:undefined,answerReceiptChecking:undefined,answerReceiptRequestId:undefined});
-          return;
+          if((error as {code?:string})?.code==='ANSWER_RECEIPT_ABSENT'){
+            forget();
+            updateReceipt({answerReceiptPending:undefined,answerReceiptChecking:undefined,answerReceiptRequestId:undefined});
+            return;
+          }
+          // An unqualified 404 can hide an access change. Check only this known task before retrying.
+          try{
+            const latest=await readCoworkTask(base,task.id,controller.signal);
+            if(!current())return;
+            if(restrictedTask(latest)){
+              const snapshot=authorizedSnapshot(latest);
+              setTasks(old=>old.map(previous=>mergeTaskUpdate(previous,snapshot)));
+              return;
+            }
+          }catch(problem){
+            if(!current())return;
+            if([401,403,404].includes(Number((problem as {status?:number})?.status))){
+              maskReports([task.id]);
+              clearStaleProgress(task.id);
+              return;
+            }
+          }
+          status=0;
         }
         const transient=transientHistoryRead(status);
         const delay=manualTaskId?undefined:ANSWER_RECEIPT_RETRY_DELAYS[check.attempt-1];
@@ -368,7 +392,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
         }
       });
     }
-  },[base,enabled,scope,controlKeys,controlStorageScope,answerReceiptChecks]);
+  },[base,enabled,scope,controlKeys,controlStorageScope,answerReceiptChecks,authorizedSnapshot,clearStaleProgress,maskReports]);
   React.useEffect(()=>{recoverAnswerReceipts();},[tasks,recoverAnswerReceipts]);
   React.useEffect(()=>{
     const reconnect=()=>{
@@ -1244,6 +1268,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
     };
     const checkTask = async (request:TaskControlRequest) => {
       const denial = deniedHistory.current;
+      let answerAbsent=false;
       const answerWasKnown=request.action==='answer'&&currentTasks.current.find(item=>item.id===task.id)?.questions
         ?.some(question=>question.id===request.questionId&&question.answeredAt);
       if(request.action==='answer'){
@@ -1256,6 +1281,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
           return;
         }catch(problem){
           if((problem as {status?:number})?.status!==404)throw problem;
+          answerAbsent=(problem as {code?:string})?.code==='ANSWER_RECEIPT_ABSENT';
         }
       }
       let latest:AgentTaskView;
@@ -1300,7 +1326,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
         error = '';
       } else {
         const previous=currentTasks.current.find(item=>item.id===task.id);
-        if(request.action==='answer'&&(!request.hasAttachments||answerWasKnown)&&answer!==undefined
+        if(request.action==='answer'&&answerAbsent&&(!request.hasAttachments||answerWasKnown)&&answer!==undefined
           &&latest.version>=request.version&&(!previous||isCurrentTaskUpdate(previous,latest))&&controlKeys.get(task.id)===request){
           // A 404 observed after the question was answered belongs to another submission.
           controlKeys.delete(task.id);
