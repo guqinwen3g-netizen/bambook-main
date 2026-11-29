@@ -753,7 +753,7 @@ it('opens a report attachment from the task drawer and removes its preview on re
  expect(citation.title).toBe('第 23 页');
  citation.focus();await click(citation);
  expect(getByRole(document.body,'dialog',{name:label})).toBeTruthy();
- expect(seam.readAttachment).toHaveBeenLastCalledWith(report.id,pdf);
+ expect(seam.readAttachment).toHaveBeenLastCalledWith(report.id,pdf,expect.any(AbortSignal));
  await act(async()=>document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true})));await flush();
  expect(document.activeElement).toBe(citation);
  await click(citation);

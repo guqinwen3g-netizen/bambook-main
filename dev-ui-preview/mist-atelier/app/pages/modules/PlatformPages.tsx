@@ -1063,7 +1063,7 @@ export function AssistantPage(){
     initialSheetRow={typeof taskPreview?.target==='object'?taskPreview.target.row:undefined}
       onIndex={index=>setTaskPreview({scope:attachmentScope,taskId:previewTask.id,fileId:previewFiles[index].id})}
       onClose={()=>setTaskPreview(undefined)}
-      load={()=>w.readTaskAttachment(previewTask.id,previewFile)}
+      load={(_file,signal)=>w.readTaskAttachment(previewTask.id,previewFile,signal)}
       onDownload={()=>downloadVisibleAttachment(previewTask.id,previewFile)} />}
     <ModuleEditorDialog spec={visibleEditor?.spec??null} onClose={()=>setEditor(current=>current===visibleEditor?null:current)}
       onCheckPendingReceipt={async requestId=>{

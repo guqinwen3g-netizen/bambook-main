@@ -39,7 +39,7 @@ export interface MistWorkspaceContext {
   uploadFile: (file: File, options?:MistUploadOptions) => Promise<MistFile>;
   downloadFile: (file: MistFile) => Promise<void>;
   downloadTaskAttachment: (taskId: string, file: TaskAttachment, signal?: AbortSignal) => Promise<void>;
-  readTaskAttachment: (taskId: string, file: TaskAttachment) => Promise<Blob>;
+  readTaskAttachment: (taskId: string, file: TaskAttachment, signal?: AbortSignal) => Promise<Blob>;
   /** 读取附件原件（带登录凭据），供在线预览使用；不会触发下载。 */
   readFile: (file: MistFile) => Promise<Blob>;
   prepareCreditDocument: (creditId: string, versionId: string) => Promise<void>;
