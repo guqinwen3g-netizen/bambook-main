@@ -677,6 +677,42 @@ it('cancels the task details report download after a source permission change',a
  await act(async()=>complete());
  expect(seam.downloadAttachment).toHaveBeenCalledOnce();
 });
+
+it.each(['restricted','missing file','temporary failure'] as const)('rechecks detail access after an attachment read fails (%s)',async kind=>{
+ const file={id:'file',name:'交期说明.pdf',size:42,mimeType:'application/pdf'};
+ const original={...row(),executor:'platform',state:'succeeded',result:'交期说明.pdf 已核对。',attachments:[file]};
+ let current=original;
+ let stale:Promise<{item:typeof original}>|undefined, releaseStale:(value:{item:typeof original})=>void=()=>{};
+ let staleSignal:AbortSignal|undefined;
+ seam.api.mockImplementation(async(url:string,init?:RequestInit)=>{
+  if(url.endsWith('/task')&&stale){const pending=stale;stale=undefined;staleSignal=init?.signal??undefined;return pending;}
+  return url.includes('agent-identities')?{items:[identity()],nextCursor:null}
+   :url.endsWith('/history')?{items:[],nextCursor:null}:url.endsWith('/task')?{item:current}:{items:[current],nextCursor:null};
+ });
+ act(paint);await flush();await click(getByText(host,original.name));
+ const reads=()=>seam.api.mock.calls.filter(([url])=>String(url).endsWith('/agent-tasks/task')).length;
+ if(kind==='restricted'){
+  stale=new Promise(resolve=>{releaseStale=resolve;});
+  await act(async()=>window.dispatchEvent(new Event('focus')));
+  expect(staleSignal?.aborted).toBe(false);
+ }
+ const before=reads();
+ if(kind==='restricted')current={...original,name:'Agent任务',state:'access_changed',result:'',attachments:[],contentRestricted:true} as typeof original;
+ seam.readAttachment.mockRejectedValueOnce(Object.assign(new Error('附件读取失败'),{status:kind==='temporary failure'?503:404}));
+ await click(getByRole(document.body,'button',{name:file.name}));
+ expect(reads()-before).toBe(kind==='temporary failure'?0:1);
+ if(kind==='restricted'){
+  expect(staleSignal?.aborted).toBe(true);
+  await act(async()=>releaseStale({item:original}));
+  expect(queryByRole(document.body,'dialog',{name:file.name})).toBeNull();
+  expect(document.body.textContent).not.toContain('已核对');
+  expect(getByRole(document.body,'dialog',{name:'Agent任务'}).textContent).toContain('权限已变化');
+ }else{
+  expect(getByRole(document.body,'dialog',{name:file.name}).textContent).toContain('附件读取失败');
+  expect(document.body.textContent).toContain('已核对');
+ }
+});
+
 it('applies the detail permission change even when refreshing connections fails',async()=>{
  let current={...row(),executor:'platform'},connectionsUnavailable=false;
  seam.api.mockImplementation((url:string)=>{

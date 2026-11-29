@@ -23,7 +23,7 @@ import { useRouteDraft, useRouteScope } from './useRouteDraft';
 import { taskAnswerDraftKey, taskAttachmentRefPayload, useAssistantConversation, type AssistantAttachmentRef } from '../../runtime/assistantConversation';
 import { useReadOnlyAssistantHistory } from '../../runtime/readonlyAssistantHistory';
 import { matchesRecoveredDraft, submissionDraftKey, submissionFingerprint } from '../../runtime/xiaozhuSubmissions';
-import { useTaskAttachmentDownloads } from '../../runtime/taskAttachmentDownloads';
+import { useTaskAttachmentAccessCheck, useTaskAttachmentDownloads } from '../../runtime/taskAttachmentDownloads';
 import { attachmentSelectionSizeIssue, localAttachmentSelectionIssue } from '../../runtime/xiaozhuAttachmentSelection';
 import { ArrowRight, ArrowUp, Calculator, Download, FileText, PanelLeftClose, PanelLeftOpen, SquarePen, ChevronDown, PenLine, Trash2, RefreshCw, Sparkles, Square, X, Package, Receipt, ShieldCheck, Users, Database, Building2, Zap } from 'lucide-react';
 import { ActionMenu, AIBadge, AssistantEyes, Banner, Button, Card, CardHeader, DataTable, Dialog, Drawer, EmptyState, FilePreview, Icon, IconButton, Field, FormGrid, KeyValue, Meter, MistPage, Mono, PageHeader, Pill, Select, StatCard, StatGrid, SummaryBar, Tabs, TextArea, TextInput, Toolbar, UploadZone, useToast, type Column } from '../../../../../components/mist';
@@ -514,7 +514,9 @@ export function AssistantPage(){
   const previewAttachment=(task:AgentTaskView,file:TaskAttachment,target?:TaskAttachmentTarget)=>{
     setTaskPreview({scope:attachmentScope,taskId:task.id,fileId:file.id,target});
   };
-  const downloadVisibleAttachment=useTaskAttachmentDownloads(attachmentScope,visibleTasks,w.downloadTaskAttachment);
+  const checkAttachmentAccess=useTaskAttachmentAccessCheck(attachmentScope,visibleTasks,(id,signal)=>cowork.refreshTask(id,signal,{requireCurrent:true}));
+  const downloadVisibleAttachment=useTaskAttachmentDownloads(attachmentScope,visibleTasks,(id,file,signal)=>
+    checkAttachmentAccess(id,signal,()=>w.downloadTaskAttachment(id,file,signal)));
   const downloadAttachment=async(task:AgentTaskView,file:TaskAttachment)=>{
     try { await downloadVisibleAttachment(task.id,file); }
     catch (problem) { if(live.current===scope)toast(problem instanceof Error?problem.message:uiText('附件读取失败'),'bad'); }
@@ -1063,7 +1065,7 @@ export function AssistantPage(){
     initialSheetRow={typeof taskPreview?.target==='object'?taskPreview.target.row:undefined}
       onIndex={index=>setTaskPreview({scope:attachmentScope,taskId:previewTask.id,fileId:previewFiles[index].id})}
       onClose={()=>setTaskPreview(undefined)}
-      load={(_file,signal)=>w.readTaskAttachment(previewTask.id,previewFile,signal)}
+      load={(_file,signal)=>checkAttachmentAccess(previewTask.id,signal,()=>w.readTaskAttachment(previewTask.id,previewFile,signal))}
       onDownload={()=>downloadVisibleAttachment(previewTask.id,previewFile)} />}
     <ModuleEditorDialog spec={visibleEditor?.spec??null} onClose={()=>setEditor(current=>current===visibleEditor?null:current)}
       onCheckPendingReceipt={async requestId=>{
