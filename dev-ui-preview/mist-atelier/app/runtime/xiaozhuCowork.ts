@@ -1048,7 +1048,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
   React.useEffect(() => {
     syncProgressTargets.current?.();
   }, [foregroundId, backgroundIds, base, enabled, scope]);
-  const send = async (text: string, history: AgentTaskView[] = [], conversationId?: string, intentRefs:AgentTaskIntentRef[]=[], files:File[]=[], attachmentRefs:ReadonlyArray<TaskAttachmentRef>=[]): Promise<AgentTaskView | null> => {
+  const send = async (text: string, history: AgentTaskView[] = [], conversationId?: string, intentRefs:AgentTaskIntentRef[]=[], files:File[]=[], attachmentRefs:ReadonlyArray<TaskAttachmentRef>=[], localFileRevision?:string): Promise<AgentTaskView | null> => {
     const message = text.trim();
     if (!message || sendRequest.current || receiptRead.current || !base || loading || checkingAvailability || error || !available) return null;
     const bound = scope, controller = new AbortController();
@@ -1089,7 +1089,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
           .filter(task=>task.conversationId===conversationId&&task.executor==='platform'&&task.state==='succeeded'&&task.result)
           .map(task=>task.id))].slice(-TASK_HISTORY_TURNS) : [];
         saved = { requestId: crypto.randomUUID(), instructions: message, historyTaskIds, locale: interfaceLocale(),
-          conversationId, sourceConversationId:visibleConversationId??conversationId, draftKey, hasAttachments:!!(files.length||attachmentRefs.length) };
+          conversationId, sourceConversationId:visibleConversationId??conversationId, draftKey, hasAttachments:!!(files.length||attachmentRefs.length),localFileRevision };
         pending.current.set(fingerprint, saved);
         savePendingSubmissions(bound,pending.current);
         firstAttempt = fingerprint;

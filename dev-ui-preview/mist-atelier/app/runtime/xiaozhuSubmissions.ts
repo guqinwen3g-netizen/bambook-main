@@ -10,6 +10,7 @@ export type PendingSubmission = {
   conversationId?: string;
   sourceConversationId?: string;
   hasAttachments: boolean;
+  localFileRevision?: string;
   recoveredFromStorage?: boolean;
 };
 
@@ -26,9 +27,9 @@ export async function submissionFingerprint(conversationId: string|undefined, te
   return JSON.stringify([conversationId,text.trim(),refs,attachmentRefs,fileIdentity]);
 }
 
-export function matchesRecoveredDraft(entry:PendingSubmission&{fingerprint:string},fingerprint:string,hasLocalFiles:boolean){
+export function matchesRecoveredDraft(entry:PendingSubmission&{fingerprint:string},fingerprint:string,hasLocalFiles:boolean,localFileRevision?:string){
   if(entry.fingerprint===fingerprint)return true;
-  if(!entry.recoveredFromStorage||hasLocalFiles)return false;
+  if(!entry.recoveredFromStorage||hasLocalFiles||entry.localFileRevision!==localFileRevision)return false;
   try{
     // Uploaded browser files cannot survive reload; historical references do.
     const original:unknown=JSON.parse(entry.fingerprint);

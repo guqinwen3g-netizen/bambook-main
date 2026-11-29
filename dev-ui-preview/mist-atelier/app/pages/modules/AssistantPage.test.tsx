@@ -725,8 +725,10 @@ it('lets a user stop one of two running tasks without losing the unsent question
 it.each([
   {case:'clears the matching draft for a recovered task',question:'核对原 PDF',found:true,after:''},
   {case:'preserves a different draft when recovering a task',question:'正在写另一条问题',found:true,after:'正在写另一条问题'},
+  {case:'preserves an edited local selection after another reload',question:'核对原 PDF',found:true,after:'核对原 PDF',localFiles:'changed'},
+  {case:'clears a matching tracked local selection when the original receipt returns',question:'核对原 PDF',found:true,after:'',localFiles:'same'},
   {case:'blocks a fileless resend while the attachment receipt is unknown',question:'核对原 PDF',found:false,after:'核对原 PDF'},
-])('$case', async ({question,found,after}) => {
+])('$case', async ({question,found,after,localFiles}) => {
   const conversationId='c_reload_task';
   const task = {
     id:'recovered-task', identityId:'personal', executor:'platform', conversationId, instructions:'核对原 PDF',
@@ -734,12 +736,17 @@ it.each([
     createdAt:'2026-11-24T00:00:00Z', updatedAt:'2026-11-24T00:01:00Z',
   };
   const requestId='00000000-0000-4000-8000-000000000051';
+  const submittedLocalRevision='00000000-0000-4000-8000-000000000098';
+  const draftLocalRevision=localFiles==='changed'?'00000000-0000-4000-8000-000000000099':submittedLocalRevision;
   sessionStorage.setItem('mist.xiaozhu.conversation:session-a:workspace',conversationId);
-  sessionStorage.setItem('mist.assistant.conversation:session-a:workspace',JSON.stringify({question,selected:[],messages:[]}));
+  sessionStorage.setItem('mist.assistant.conversation:session-a:workspace',JSON.stringify({question,selected:[],messages:[],
+    ...(localFiles?{localFileCount:1,localFileRevision:draftLocalRevision}:{}),
+  }));
   const fingerprint=JSON.stringify([conversationId,task.instructions,[],[],[['uploaded.pdf','application/pdf',42,'1'.repeat(64)]]]);
   sessionStorage.setItem('mist.xiaozhu.submissions:session-a:workspace',JSON.stringify([[fingerprint,{
     requestId,instructions:task.instructions,locale:'zh-CN',draftKey:JSON.stringify([task.instructions,[]]),
     conversationId,sourceConversationId:conversationId,hasAttachments:true,
+    ...(localFiles?{localFileRevision:submittedLocalRevision}:{}),
   }]]));
   mock.fetch.mockResolvedValue(response({configured:true}));
   mock.api.mockImplementation(async (url: string) => {
@@ -763,6 +770,8 @@ it.each([
     expect(sessionStorage.getItem('mist.xiaozhu.submissions:session-a:workspace')).toContain(requestId);
   }
   expect(host.querySelector('textarea')?.value).toBe(after);
+  if(localFiles==='changed')expect(host.textContent).toContain('1 个本机附件需要重新选择');
+  if(localFiles==='same')expect(host.textContent).not.toContain('个本机附件需要重新选择');
   expect(mock.api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
 });
 
