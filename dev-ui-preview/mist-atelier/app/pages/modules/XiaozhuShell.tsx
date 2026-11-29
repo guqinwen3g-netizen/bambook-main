@@ -95,7 +95,7 @@ export function XiaozhuComposer({ value, onChange, onSend, ready, busy, submissi
       if (e.nativeEvent.isComposing) return;
       const before=value.slice(0,e.currentTarget.selectionStart);
       if (e.key === '@' && (!before || /[\s，。；、：]$/.test(before))) { e.preventDefault(); onAttach('keyboard'); }
-      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (ready) onSend(); }
+      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (ready && !e.repeat) onSend(); }
     }} />
     <div className="mist-xz-tools">
       <input ref={picker} type="file" hidden multiple accept={TASK_ATTACHMENT_ACCEPT} onChange={event => {

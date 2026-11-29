@@ -588,6 +588,24 @@ it('focuses reference search from @ and restores the original selection on Escap
   expect(button('移除 SO-SELECTED · Fixture')).toBeTruthy();
 });
 
+it.each(['unique','ambiguous','composition'] as const)('adds a source with Enter only for a unique search (%s)',async condition=>{
+  mock.workspace.state.orders.push({...mock.workspace.state.orders[0],id:'other-order',code:'SO-OTHER'});
+  await mount();
+  const field=await question('核对订单 ');
+  field.focus();
+  await act(async()=>field.dispatchEvent(new KeyboardEvent('keydown',{key:'@',bubbles:true,cancelable:true})));
+  const search=getByRole(document.body,'textbox',{name:'业务关键词'}) as HTMLInputElement;
+  await act(async()=>{
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(search,condition==='ambiguous'?'SO-':' SO-SELECTED ');
+    search.dispatchEvent(new Event('input',{bubbles:true}));
+  });
+  await act(async()=>search.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',isComposing:condition==='composition',bubbles:true,cancelable:true})));
+  expect(button('移除 SO-SELECTED · Fixture')!==undefined).toBe(condition==='unique');
+  expect(document.activeElement).toBe(condition==='unique'?field:search);
+  expect(field.value).toBe('核对订单 ');
+  expect(mock.api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
+});
+
 it('asks which running task to check before issuing a read-only status request', async () => {
   const conversationId='c_status_choices';
   const a={

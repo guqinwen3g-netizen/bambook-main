@@ -100,6 +100,24 @@ it('adds pasted files once, permits clipboard text, and keeps unavailable drafts
 });
 
 
+it('requires a new Enter press to send after focus returns to the composer',async()=>{
+  Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});
+  const host=document.createElement('div'),send=vi.fn();
+  document.body.append(host);
+  const root=createRoot(host);
+  try{
+    await act(async()=>root.render(<XiaozhuComposer value="保留原问题" onChange={()=>{}} onSend={send}
+      ready busy={false} sources={[]} onRemoveSource={()=>{}} onAttach={()=>{}} files={[]} onRemoveFile={()=>{}}
+      attachmentRefs={[]} onRemoveAttachmentRef={()=>{}} voice={{state:'idle'} as any}
+      voiceAvailable={false} field={{current:null}} placeholder="提问"/>));
+    const field=host.querySelector('textarea')!;
+    await act(async()=>field.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',repeat:true,bubbles:true})));
+    expect(send).not.toHaveBeenCalled();
+    await act(async()=>field.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true})));
+    expect(send).toHaveBeenCalledOnce();
+  }finally{await act(async()=>root.unmount());host.remove();}
+});
+
 it('announces submission independently from running tasks and prevents a second send', async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const host = document.createElement('div');
