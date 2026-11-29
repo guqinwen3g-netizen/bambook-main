@@ -603,6 +603,9 @@ export class MistPlatformTaskWorker{
                 : ambiguousOrderLineReads
                   ? '\nambiguousOrderLineReads 是同一款号的全部候选订单行完整回执。本人明确要求处理该款号的全部条目时按其范围核对。只处理其中一条且本人没有用数量、品名、颜色等区分到唯一时，先用 bambook_task 的 question 询问。先简短问要处理哪一条，再用编号列出候选，每项单独一行，写品名与数量、单位，必要时加单价或规格；不要只重复款号，也不要显示内部 ID。本人答复后继续原任务。身份仍不明确时继续询问，明确后才按正常预演与确认提交。'
                   : '';
+              const lineAnswerRule=answeredQuestionOffset>=0&&orderLineIndex
+                ? '\n请按答复后重新读取的条目判断。答复中的区分条件必须与最新条目唯一匹配。若本人选择的数量、品名或规格已变化，或匹配不到唯一条目，先用 question 说明原选择与当前值，请本人重新选定；在得到明确选择前不生成提议。其他候选条目发生变动时，保留其最新值。'
+                : '';
               const evidence={history,...(completeAttachmentReads.length?{completeAttachmentReads}:{}),
                 ...(imageSources?.length?{imageSources}:{}),...(pdfPageImages.length?{pdfPageImages}:{}),
                 ...(confirmedScopeCorrections?.length?{confirmedScopeCorrections}:{})};
@@ -642,7 +645,7 @@ export class MistPlatformTaskWorker{
                 : '';
               const evidenceRules=attachmentRules+attachmentEvidenceRule+convertedLinesRule+correctionRule+numberedAttachments+identifierRules+coverageRule+pendingCoverageRule+pdfTextRangeRule+imageRules+pdfVisualRule;
               const sourceRules=providedOnly?PROVIDED_MATERIAL_PROMPT+scopedCorrection+evidenceRules
-                :(draftCommand?ORDER_DRAFT_PROMPT_PREFIX:MODEL_PROMPT_PREFIX[context.task.mode])+evidenceRules+answerRule+decisionRule+customerCommandRule+lineIndexRule+namedLineRule+historyRule;
+                :(draftCommand?ORDER_DRAFT_PROMPT_PREFIX:MODEL_PROMPT_PREFIX[context.task.mode])+evidenceRules+answerRule+decisionRule+customerCommandRule+lineIndexRule+namedLineRule+lineAnswerRule+historyRule;
               phase='store';
               const reservation=await this.repository.reservePlatformModelTurn(actor,images?.filter(image=>!image.pdfPage).length,pdfPageImages.length);
               if(reservation!=='reserved'){issue=reservation==='limit'?'daily_limit':'quota_pending';return;}
