@@ -13,7 +13,7 @@ export const voiceInCall = (voice: Voice) => voice.state === 'connecting' || voi
 
 export function XiaozhuComposer({ value, onChange, onSend, ready, busy, submissionStatus, working, onStop, stopping, onLatest, sources, onRemoveSource, onAttach, files, attachmentError, onAddFiles, onRemoveFile, attachmentRefs, onRemoveAttachmentRef, voice, voiceAvailable, voiceDraftAction, onCopySpeech, field, placeholder, disabled }: {
   value: string; onChange: (v: string) => void; onSend: () => void; ready: boolean; busy: boolean; submissionStatus?: string; working?: boolean; onStop?: () => void; stopping?: boolean; onLatest?: () => void;
-  sources: Array<{ id: string; label: string }>; onRemoveSource: (s: { id: string; label: string }) => void; onAttach: () => void;
+  sources: Array<{ id: string; label: string }>; onRemoveSource: (s: { id: string; label: string }) => void; onAttach: (trigger?: 'keyboard') => void;
   files: File[]; attachmentError?: string; onAddFiles?: (files: File[]) => void; onRemoveFile: (index: number) => void;
   attachmentRefs: AssistantAttachmentRef[]; onRemoveAttachmentRef: (fileId: string) => void;
   voice: Voice; voiceAvailable: boolean; field: React.RefObject<HTMLTextAreaElement | null>; placeholder: string; disabled?: boolean;
@@ -94,7 +94,7 @@ export function XiaozhuComposer({ value, onChange, onSend, ready, busy, submissi
     }} onKeyDown={e => {
       if (e.nativeEvent.isComposing) return;
       const before=value.slice(0,e.currentTarget.selectionStart);
-      if (e.key === '@' && (!before || /[\s，。；、：]$/.test(before))) { e.preventDefault(); onAttach(); }
+      if (e.key === '@' && (!before || /[\s，。；、：]$/.test(before))) { e.preventDefault(); onAttach('keyboard'); }
       if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (ready) onSend(); }
     }} />
     <div className="mist-xz-tools">
@@ -103,7 +103,7 @@ export function XiaozhuComposer({ value, onChange, onSend, ready, busy, submissi
         event.currentTarget.value = '';
       }} />
       <IconButton icon={Paperclip} label={uiText('添加附件')} disabled={!acceptsFiles} onClick={() => picker.current?.click()} />
-      <IconButton icon={AtSign} label={uiText('引用业务记录')} disabled={busy || disabled} onClick={onAttach} />
+      <IconButton icon={AtSign} label={uiText('引用业务记录')} disabled={busy || disabled} onClick={()=>onAttach()} />
       {canStartContinuous && <IconButton icon={ListTodo} label={uiText('连续语音交办')} onClick={()=>void voice.startContinuous()} />}
       <span className="mist-spacer" />
       {latestButton}

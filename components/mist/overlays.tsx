@@ -81,7 +81,11 @@ export function useModalFocus(open: boolean, onClose: () => void, ref: React.Ref
     const onFocus = (e: FocusEvent) => { if (isTop() && !node.contains(e.target as Node) && !ownedMenu(node, e.target as Node)) focusFirst(); };
     document.addEventListener('keydown', h, true);
     document.addEventListener('focusin', onFocus);
-    if(isTop())focusFirst();
+    if (isTop()) {
+      const initial = focusableIn(node).find(element => element.hasAttribute('data-mist-initial-focus'));
+      if (initial) initial.focus();
+      else focusFirst();
+    }
     return () => {
       document.removeEventListener('keydown', h, true);
       document.removeEventListener('focusin', onFocus);

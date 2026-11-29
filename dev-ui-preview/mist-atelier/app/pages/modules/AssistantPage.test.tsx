@@ -569,6 +569,25 @@ it.each(['offline','interrupted','denied','left'] as const)('reopens the same ta
   }finally{connectivity.mockRestore();}
 });
 
+it('focuses reference search from @ and restores the original selection on Escape',async()=>{
+  await mount();
+  const prompt='核对订单  并保留后面的说明';
+  await question(prompt);
+  const field=getByRole(host,'textbox',{name:'向助手提问'}) as HTMLTextAreaElement;
+  const position=prompt.indexOf('  ')+1;
+  field.focus();
+  field.setSelectionRange(position,position+1);
+  await act(async()=>field.dispatchEvent(new KeyboardEvent('keydown',{key:'@',bubbles:true,cancelable:true})));
+  const search=getByRole(document.body,'textbox',{name:'业务关键词'});
+  expect(document.activeElement).toBe(search);
+  await click('加入问题');
+  await act(async()=>document.activeElement?.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true})));
+  expect(document.activeElement).toBe(field);
+  expect(field.value).toBe(prompt);
+  expect([field.selectionStart,field.selectionEnd]).toEqual([position,position+1]);
+  expect(button('移除 SO-SELECTED · Fixture')).toBeTruthy();
+});
+
 it('asks which running task to check before issuing a read-only status request', async () => {
   const conversationId='c_status_choices';
   const a={
