@@ -108,6 +108,8 @@ export type AgentTaskActivity = {
   state: 'queued' | 'running';
   executionStage?: AgentTaskView['executionStage'];
   executionStageSince?: AgentTaskView['executionStageSince'];
+  preparedImageCount?: AgentTaskView['preparedImageCount'];
+  preparedPdfPageCount?: AgentTaskView['preparedPdfPageCount'];
   modelFallbackSince?: AgentTaskView['modelFallbackSince'];
   runnerStatus?: AgentTaskView['runnerStatus'];
   executionIssue?: AgentTaskView['executionIssue'];

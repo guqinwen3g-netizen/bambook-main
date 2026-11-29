@@ -15,7 +15,7 @@ import { preloadPagesWhenIdle } from './pagePreload';
 import { primaryImageId } from '../../../server/src/shared/mistPrimaryImage';
 import { useAssistantConversation, type AssistantReply } from './runtime/assistantConversation';
 import { useReadOnlyAssistantHistory } from './runtime/readonlyAssistantHistory';
-import { useXiaozhuActivity, xiaozhuActivityLabel } from './runtime/xiaozhuActivity';
+import { useXiaozhuActivity, xiaozhuActivityLabel, xiaozhuPreparedMedia } from './runtime/xiaozhuActivity';
 import { XiaozhuActivityTimer } from './pages/modules/XiaozhuPhaseTimer';
 import { XiaozhuServerClockContext } from './runtime/xiaozhuServerClock';
 import { Bell, ClipboardList, Component, KeyRound, Layers, ListTodo, Moon, Search, Settings2, ShieldCheck, Sparkles, SquareDashed, Users } from 'lucide-react';
@@ -190,6 +190,7 @@ function AppInner({ theme, locale, toggleTheme }: WorkspaceProps) {
     if (!agentActivityOpen) setAgentActivityScope(undefined);
   }, [agentActivityOpen, noticeScope]);
   const agentActivityLabel = activeAgentTask ? uiText(xiaozhuActivityLabel(activeAgentTask)) : '';
+  const agentMediaSummary = xiaozhuPreparedMedia(activeAgentTask).join(' · ');
   const unreadIds = visibleNotifications.filter(n => !n.readAt).map(n => n.id).join('|');
   React.useEffect(() => {
     const unread = visibleNotifications.filter(n => !n.readAt), seen = seenNotices.current;
@@ -500,7 +501,7 @@ function AppInner({ theme, locale, toggleTheme }: WorkspaceProps) {
           onSearch={() => setPalette(true)}
           assistant={activeAgentTask ? {
             title: '小竹',
-            activityLabel: [uiText('小竹'), activeAgentTask.name, agentActivityLabel, agentTaskListLabel].filter(Boolean).join(' · '),
+            activityLabel: [uiText('小竹'), activeAgentTask.name, agentActivityLabel, agentMediaSummary, agentTaskListLabel].filter(Boolean).join(' · '),
             opensDialog: !!agentTaskListLabel,
             text: <>
               <span className="mist-side-ai-task" title={activeAgentTask.name}>{activeAgentTask.name}</span>
@@ -508,6 +509,7 @@ function AppInner({ theme, locale, toggleTheme }: WorkspaceProps) {
                 <span aria-live="polite">{agentActivityLabel}</span>
                 <XiaozhuActivityTimer task={activeAgentTask} />
               </span>
+              {agentMediaSummary && <span className="mist-side-ai-stage" aria-live="polite">{agentMediaSummary}</span>}
               {agentTaskListLabel && <span className="mist-side-ai-more">{agentTaskListLabel}</span>}
             </>,
             onClick: () => {
@@ -543,19 +545,23 @@ function AppInner({ theme, locale, toggleTheme }: WorkspaceProps) {
         {agentActivityStatus === 'unknown' && <p className="mist-muted" role="status">{uiText('任务状态暂不可用')}</p>}
         <XiaozhuServerClockContext.Provider value={agentServerClock}>
           <div className="mist-chat-picks">
-            {activeAgentTasks.map(task => <div className="mist-chat-pick" key={task.id}>
-              <div className="mist-chat-pick-t">
-                <b>{task.name}</b>
-                <span className="mist-agent-activity-stage">
-                  <span aria-live="polite">{uiText(xiaozhuActivityLabel(task))}</span>
-                  <XiaozhuActivityTimer task={task} />
-                </span>
-              </div>
-              <Button size="sm" variant="quiet" aria-label={ui`打开任务 ${task.name}`} onClick={() => {
-                setAgentActivityScope(undefined);
-                go('assistant', task.id, { section: 'task-origin' });
-              }}>{uiText('打开')}</Button>
-            </div>)}
+            {activeAgentTasks.map(task => {
+              const media=xiaozhuPreparedMedia(task).join(' · ');
+              return <div className="mist-chat-pick" key={task.id}>
+                <div className="mist-chat-pick-t">
+                  <b>{task.name}</b>
+                  <span className="mist-agent-activity-stage">
+                    <span aria-live="polite">{uiText(xiaozhuActivityLabel(task))}</span>
+                    <XiaozhuActivityTimer task={task} />
+                  </span>
+                  {media&&<span className="mist-agent-activity-stage" aria-live="polite">{media}</span>}
+                </div>
+                <Button size="sm" variant="quiet" aria-label={ui`打开任务 ${task.name}`} onClick={() => {
+                  setAgentActivityScope(undefined);
+                  go('assistant', task.id, { section: 'task-origin' });
+                }}>{uiText('打开')}</Button>
+              </div>;
+            })}
           </div>
         </XiaozhuServerClockContext.Provider>
       </Drawer>
