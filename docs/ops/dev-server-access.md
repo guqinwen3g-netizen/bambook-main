@@ -63,7 +63,7 @@ GitHub 的 deployment / ops 工作流均已停用，旧服务器授权及仓库 
 入口为 `scripts/deploy/direct-dev.py`，使用当前已提交且干净的源码，不依赖 GitHub runner、云端检查状态或 GitHub 到服务器的网络。
 
 - `npm run dev:deploy:check`：检查直连和受限发布身份。
-- `npm run dev:deploy:verify`：本机完整验证，将成功回执留在私有目录。
+- `npm run dev:deploy:verify`：本机重新执行完整验证。每次运行保留独立日志，成功才更新私有回执；中断或失败保留原成功回执及其日志。
 - `npm run dev:deploy:quick`：小改动用，跳过本机完整验证，其余步骤（同源构建、直传、服务器健康检查与回滚、公开版本核对）不变。
 - `npm run dev:deploy`：匹配同一源码树及 Node 版本的本机验证回执可复用，否则先完整验证；随后重新构建同源前端、只打包已提交的运行源码和前端产物，直接上传并激活。
 
