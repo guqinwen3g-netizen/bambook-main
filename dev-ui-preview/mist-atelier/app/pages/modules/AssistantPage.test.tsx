@@ -534,6 +534,41 @@ it('retries a reminder with an older task snapshot before opening the original r
   expect(mock.api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
 });
 
+it.each(['offline','interrupted','denied','left'] as const)('reopens the same task from its reminder only on an eligible reconnect (%s)',async condition=>{
+  const report={id:'reconnect-origin',identityId:'personal',executor:'platform',conversationId:'c_reconnect_origin',
+    name:'核对交期',instructions:'核对交期',state:'succeeded',version:3,result:'已回到原订单报告',
+    createdAt:'2026-11-26T01:00:00Z',updatedAt:'2026-11-26T01:01:00Z',questions:[],waitingProposalIds:[]};
+  let online=true,reads=0;
+  const connectivity=vi.spyOn(navigator,'onLine','get').mockImplementation(()=>online);
+  mock.fetch.mockResolvedValue(response({configured:true}));
+  mock.api.mockImplementation(async(url:string)=>{
+    if(url.includes('/agent-identities'))return {items:[{id:'personal',kind:'personal',state:'active'}]};
+    if(url.endsWith('/agent-task-capabilities'))return {platformAvailable:true};
+    if(url.endsWith('/agent-tasks/'+report.id)){
+      reads++;
+      if(condition==='denied'||!online||(condition==='interrupted'&&reads===1))
+        throw Object.assign(new Error('无法核对'),{status:condition==='denied'?403:0});
+      return {item:report};
+    }
+    return {items:[],nextCursor:null};
+  });
+  try{
+    await mount();
+    online=condition==='denied'||condition==='interrupted';
+    await act(async()=>root!.render(view(true,report.id,'task-origin')));
+    expect(host.textContent).toContain('任务暂时无法核对');
+    const readsBeforeReconnect=reads;
+    if(condition==='left')await act(async()=>root!.render(view()));
+    online=true;
+    await act(async()=>window.dispatchEvent(new Event('online')));
+    const reopened=condition==='offline'||condition==='interrupted';
+    expect(reads).toBe(readsBeforeReconnect+(reopened?1:0));
+    expect(host.querySelector('[data-task-id="'+report.id+'"]')?.textContent??'').toEqual(
+      reopened?expect.stringContaining('已回到原订单报告'):'');
+    expect(mock.api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
+  }finally{connectivity.mockRestore();}
+});
+
 it('asks which running task to check before issuing a read-only status request', async () => {
   const conversationId='c_status_choices';
   const a={
