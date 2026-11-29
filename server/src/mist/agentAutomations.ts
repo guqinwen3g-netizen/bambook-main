@@ -16,7 +16,7 @@ export const AUTOMATION_FIELD = '__agentAutomation';
 export const AUTOMATION_TRIGGERS = ['new_mail', 'new_receipt', 'due_soon', 'daily'] as const;
 export type AutomationTrigger = typeof AUTOMATION_TRIGGERS[number];
 export const AUTOMATION_RULE_LIMIT = 20, AUTOMATION_DAY_LIMIT = 24, DUE_SOON_DAYS = 3;
-const SEEN_LIMIT = 3000, RUN_LOG = 20, FACT_LIMIT = 20;
+const RUN_LOG = 20, FACT_LIMIT = 20, TASK_INSTRUCTIONS_LIMIT = 4000, RECEIPT_PAYER_PREVIEW_LIMIT = 120;
 /** 新邮件 / 新到账按时间窗判断：比已见最新时间早出窗口的旧记录永远不算新；窗口内仍按编号去重，迟到的邮件不会漏。 */
 const FRESH_WINDOW_MS: Record<'new_mail' | 'new_receipt', number> = { new_mail: 7 * 86400_000, new_receipt: 45 * 86400_000 };
 export const AUTOMATION_FAILURE_LIMIT = 5, AUTOMATION_FAILURE_SPAN_MS = 30 * 60_000;
@@ -28,6 +28,9 @@ export type AutomationRecord = {
   name: string; trigger: AutomationTrigger; time: string; instructions: string; enabled: boolean;
   createdAt: string; updatedAt: string; authority?: AutomationAuthority;
   seen: string[]; primed: boolean; lastDay?: string; day?: { date: string; count: number }; runs: AutomationRun[];
+  /** Event time at the same index as seen; null retains a known legacy ID whose source is hidden. */
+  seenEventTimes?: Array<number | null>;
+  seenEventIdsHash?: string;
   /** 已见记录的最新时间（毫秒）；旧规则没有时重新记起点。 */ since?: number;
   /** 连续无法运行的次数；成功一次清零，达到上限停用并写明原因。 */ failures?: { count: number; since: number };
   halted?: { code: string; message: string }; removed?: boolean;
@@ -85,7 +88,7 @@ function updatedAutomation(rule: AutomationRecord, settings: Partial<ReturnType<
     ...rule, ...settings, version: rule.version + 1, updatedAt: new Date(now).toISOString(),
     authority: enabled ? automationAuthority(actor, now) : undefined, halted: undefined, failures: undefined,
     // 改了触发条件就重新记起点，已有邮件和到账不算新事件。
-    ...(reset ? { seen: [], primed: false, lastDay: undefined, since: undefined } : {}),
+    ...(reset ? { seen: [], seenEventTimes: undefined, seenEventIdsHash: undefined, primed: false, lastDay: undefined, since: undefined } : {}),
   };
 }
 
@@ -96,6 +99,27 @@ export async function setAutomationEnabled(db: any, actor: TokenPayload, workspa
   const next = updatedAutomation(rule, { enabled: input.enabled as boolean }, actor, now);
   await writeAutomation(db, row, rule, next, conflict);
   return next;
+}
+
+const automationCreationKey = (actor: TokenPayload, requestId: unknown) => AUTOMATION_PREFIX + 'create:'
+  + createHash('sha256').update(JSON.stringify([actor.userId, text(requestId, '操作编号', 116)])).digest('hex');
+
+async function findCreatedAutomation(db: any, actor: TokenPayload, workspaceId: string, request: string, inputHash?: string) {
+  const receipt = await db.mistCommandReceipt.findUnique({ where: { workspaceId_requestId: { workspaceId, requestId: request } } });
+  if (!receipt) return undefined;
+  if (receipt.workspaceId !== workspaceId || receipt.actorId !== actor.userId || typeof receipt.result?.id !== 'string')
+    fail('NOT_FOUND', '规则不存在', 404);
+  if (inputHash !== undefined && receipt.inputHash !== inputHash) fail('CONFLICT', '操作编号已用于其他规则', 409);
+  const { value: rule } = await automationRecord(db, workspaceId, receipt.result.id);
+  if (rule.ownerId !== actor.userId) fail('NOT_FOUND', '规则不存在', 404);
+  if (rule.removed) fail('AGENT_AUTOMATION_CREATED_RULE_GONE', '原规则已删除', 404);
+  return rule;
+}
+
+export async function automationFromCreationReceipt(db: any, actor: TokenPayload, workspaceId: string, requestId: unknown) {
+  const rule = await findCreatedAutomation(db, actor, workspaceId, automationCreationKey(actor, requestId));
+  if (!rule) fail('AGENT_AUTOMATION_RECEIPT_NOT_FOUND', '暂未查到原规则开启回执', 404);
+  return rule;
 }
 
 export async function saveAutomation(db: any, actor: TokenPayload, workspaceId: string, id: string | undefined, input: Record<string, unknown>, now: number) {
@@ -109,20 +133,11 @@ export async function saveAutomation(db: any, actor: TokenPayload, workspaceId: 
   }
   const authority = automationAuthority(actor, now);
   // The scoped receipt stores the original intent separately from the live, editable rule.
-  const request = input.requestId === undefined ? undefined : AUTOMATION_PREFIX + 'create:'
-    + createHash('sha256').update(JSON.stringify([actor.userId, text(input.requestId, '操作编号', 116)])).digest('hex');
+  const request = input.requestId === undefined ? undefined : automationCreationKey(actor, input.requestId);
   const inputHash = createHash('sha256').update(JSON.stringify(fields)).digest('hex');
   if (request) {
-    const receipt = await db.mistCommandReceipt.findUnique({ where: { workspaceId_requestId: { workspaceId, requestId: request } } });
-    if (receipt) {
-      if (receipt.workspaceId !== workspaceId || receipt.actorId !== actor.userId || typeof receipt.result?.id !== 'string')
-        fail('NOT_FOUND', '规则不存在', 404);
-      if (receipt.inputHash !== inputHash) fail('CONFLICT', '操作编号已用于其他规则', 409);
-      const { value: rule } = await automationRecord(db, workspaceId, receipt.result.id);
-      if (rule.ownerId !== actor.userId) fail('NOT_FOUND', '规则不存在', 404);
-      if (rule.removed) fail('AGENT_AUTOMATION_CREATED_RULE_GONE', '原规则已删除', 404);
-      return rule;
-    }
+    const existing = await findCreatedAutomation(db, actor, workspaceId, request, inputHash);
+    if (existing) return existing;
   }
   if ((await listAutomations(db, workspaceId, actor.userId)).length >= AUTOMATION_RULE_LIMIT) fail('PRECONDITION', `每人最多 ${AUTOMATION_RULE_LIMIT} 条规则`, 422);
   const c: AutomationRecord = { schemaVersion: 1, id: randomUUID(), workspaceId, ownerId: actor.userId, ownerName: actor.displayName || actor.userId, version: 1, ...fields, createdAt: at, updatedAt: at, ...(fields.enabled ? { authority } : {}), seen: [], primed: false, runs: [] };
@@ -163,11 +178,41 @@ export async function dueAutomations(db: any, take: number, after?: string): Pro
 const SHANGHAI_CLOCK = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const clock = (now: number) => SHANGHAI_CLOCK.format(new Date(now));
 const addDays = (day: string, days: number) => shiftCalendarDay(day, days);
-export type AutomationDecision = { next: Pick<AutomationRecord, 'seen' | 'primed' | 'lastDay' | 'since'>; fire?: { detail: string; facts: string; sources: TaskSourceRef[] } };
+type SeenEventState = Pick<AutomationRecord, 'seen' | 'seenEventTimes' | 'seenEventIdsHash'>;
+export type AutomationDecision = { next: SeenEventState & Pick<AutomationRecord, 'primed' | 'lastDay' | 'since'>; fire?: { detail: string; facts: string; sources: TaskSourceRef[] } };
 const fullFactSources = (path: string, items: Array<{ id: string }>): TaskSourceRef[] =>
   items.map(({id}) => ({path, id, partial:false, coverage:[]}));
-const automationPosition = ({seen, primed, lastDay, since}: AutomationRecord): AutomationDecision['next'] =>
-  ({seen, primed, lastDay, since});
+const automationPosition = ({seen, seenEventTimes, seenEventIdsHash, primed, lastDay, since}: AutomationRecord): AutomationDecision['next'] =>
+  ({seen, seenEventTimes, seenEventIdsHash, primed, lastDay, since});
+const automationInstructionPrefix = (c: AutomationRecord) => `【自动规则：${c.name}】\n${c.instructions}\n\n【本次触发】\n`;
+const seenEventHash = (ids: string[]) => createHash('sha256').update(JSON.stringify(ids)).digest('hex');
+
+function knownEvents(c: AutomationRecord, rows: Array<{ id: string; at: number }>) {
+  // An older writer can update the ID list without updating the parallel timestamps.
+  const times = c.seenEventTimes?.length === c.seen.length && c.seenEventIdsHash === seenEventHash(c.seen)
+    ? c.seenEventTimes : undefined;
+  const known = new Map(c.seen.map((id, index) => {
+    const at = times?.[index];
+    return [id, typeof at === 'number' && Number.isFinite(at) ? at : null] as const;
+  }));
+  for (const row of rows) {
+    const at = known.get(row.id);
+    // Imported source metadata can correct the date without creating a new event.
+    if (at === null || (at !== undefined && row.at > at)) known.set(row.id, row.at);
+  }
+  return known;
+}
+
+function storeSeenEvents(known: Map<string, number | null>, cutoff: number): SeenEventState {
+  const seen: string[] = [], seenEventTimes: Array<number | null> = [];
+  for (const [id, at] of known) {
+    // A source leaving the authorized projection or inbox does not make it new.
+    if (at !== null && at < cutoff) continue;
+    seen.push(id);
+    seenEventTimes.push(at);
+  }
+  return { seen, seenEventTimes, seenEventIdsHash: seenEventHash(seen) };
+}
 
 export function shouldCommitAutomation(rule: AutomationRecord, decision: AutomationDecision, now: number) {
   if (decision.fire) return !automationOverLimit(rule, now);
@@ -179,23 +224,45 @@ export function evaluateAutomation(c: AutomationRecord, state: MistState, now: n
   const base = automationPosition(c), day = mistBusinessDate(new Date(now));
   if (c.trigger === 'new_mail' || c.trigger === 'new_receipt') {
     const time = (v: unknown) => { const t = typeof v === 'string' ? Date.parse(v) : NaN; return Number.isFinite(t) ? t : 0; };
-    const rows: Array<{ id: string; line: string; at: number }> = c.trigger === 'new_mail'
-      ? ((state as any).email?.messages ?? []).filter((m: any) => m.folder === 'inbox').map((m: any) => ({ id: m.id, at: time(m.at), line: `email ${m.id}：${String(m.subject ?? '').slice(0, 80)}` }))
-      : ((state as any).receipts ?? []).map((r: any) => ({ id: r.id, at: time(r.date), line: `receipt_record ${r.id}：${r.payer ?? ''} ${r.amount ?? ''} ${r.currency ?? ''}` }));
+    const factBudget = TASK_INSTRUCTIONS_LIMIT - automationInstructionPrefix(c).length;
+    const rows = c.trigger === 'new_mail'
+      ? (state.email?.messages ?? []).filter(m => m.folder === 'inbox').map(m => ({
+        id: m.id, at: time(m.at), line: `email ${m.id}：${String(m.subject ?? '').replace(/[\r\n]+/g, ' ').slice(0, 80)}`,
+      }))
+      : (state.receipts ?? []).map(r => {
+        const prefix = `receipt_record ${r.id}：`;
+        const amount = ` ${r.amount ?? ''} ${r.currency ?? ''}`;
+        const payer = String(r.payer ?? '').replace(/[\r\n]+/g, ' ');
+        const payerBudget = Math.max(0, Math.min(RECEIPT_PAYER_PREVIEW_LIMIT, factBudget - prefix.length - amount.length));
+        const label = payer.length > payerBudget && payerBudget > 0
+          ? payer.slice(0, payerBudget - 1) + '…'
+          : payer.slice(0, payerBudget);
+        return { id: r.id, at: time(r.date), line: prefix + label + amount };
+      });
     const window = FRESH_WINDOW_MS[c.trigger], newest = rows.reduce((m, r) => Math.max(m, r.at), 0);
     const inWindow = (since: number) => rows.filter(r => r.at >= since - window);
     // 第一次（或旧规则没有时间起点）只记起点：开启规则时已有的邮件和到账不算新事件。
     if (!c.primed || c.since === undefined) {
       const since = Math.max(c.since ?? 0, newest);
-      return { next: { ...base, seen: inWindow(since).map(r => r.id).slice(-SEEN_LIMIT), primed: true, since } };
+      const baseline = new Map(inWindow(since).map(row => [row.id, row.at]));
+      return { next: { ...base, ...storeSeenEvents(baseline, since - window), primed: true, since } };
     }
-    const known = new Set(c.seen), fresh = inWindow(c.since).filter(r => !known.has(r.id));
-    const since = Math.max(c.since, ...fresh.map(r => r.at)), keep = new Set(inWindow(since).map(r => r.id));
-    const seen = [...c.seen.filter(id => keep.has(id)), ...fresh.map(r => r.id)].slice(-SEEN_LIMIT);
-    if (!fresh.length) return { next: seen.length === c.seen.length ? base : { ...base, seen } };
+    const known = knownEvents(c, rows), fresh = inWindow(c.since).filter(r => !known.has(r.id));
+    const facts: typeof fresh = [];
+    let remaining = factBudget;
+    for (const row of fresh) {
+      const length = row.line.length + (facts.length ? 1 : 0);
+      if (facts.length === FACT_LIMIT || length > remaining) break;
+      facts.push(row);
+      remaining -= length;
+    }
+    // Do not let a newer accepted event move the window past an older, unassigned one.
+    const since = facts.length === fresh.length ? Math.max(c.since, newest) : c.since;
+    for (const row of facts) known.set(row.id, row.at);
+    const next = { ...base, ...storeSeenEvents(known, since - window), since };
+    if (!facts.length) return { next };
     const label = c.trigger === 'new_mail' ? '封新邮件' : '笔新到账';
-    const facts = fresh.slice(0, FACT_LIMIT);
-    return { next: { ...base, seen, since }, fire: { detail: `${fresh.length} ${label}`, facts: facts.map(r => r.line).join('\n'),
+    return { next, fire: { detail: `${facts.length} ${label}`, facts: facts.map(r => r.line).join('\n'),
       sources: fullFactSources(c.trigger === 'new_mail' ? 'email.messages' : 'receipts', facts) } };
   }
   if (c.lastDay === day || clock(now) < c.time) return { next: base };
@@ -207,7 +274,7 @@ export function evaluateAutomation(c: AutomationRecord, state: MistState, now: n
   return { next, fire: { detail: `${orders.length} 张订单交期临近`, facts: facts.map((o: any) => `order ${o.id}：${o.code ?? ''} 交期 ${o.due}`).join('\n'),
     sources: fullFactSources('orders', facts) } };
 }
-export const automationInstructions = (c: AutomationRecord, facts: string) => `【自动规则：${c.name}】\n${c.instructions}\n\n【本次触发】\n${facts}`.slice(0, 4000);
+export const automationInstructions = (c: AutomationRecord, facts: string) => (automationInstructionPrefix(c) + facts).slice(0, TASK_INSTRUCTIONS_LIMIT);
 export function recordAutomationRun(c: AutomationRecord, decision: AutomationDecision, taskId: string | undefined, detail: string, now: number): AutomationRecord {
   const at = new Date(now).toISOString(), date = mistBusinessDate(new Date(now)), count = c.day?.date === date ? c.day.count : 0;
   return { ...c, ...decision.next, version: c.version + 1, failures: undefined, ...(taskId ? { day: { date, count: count + 1 }, runs: [{ at, taskId, detail }, ...c.runs].slice(0, RUN_LOG) } : {}) };
