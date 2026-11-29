@@ -461,6 +461,36 @@ it('opens the exact task from a reminder even when it was absent from the loaded
   expect(host.querySelector('[data-task-id="older-task"]')?.textContent).toContain('客户书面确认的交期是哪天？');
 });
 
+it('hides the previous report and composer until the requested task is verified', async () => {
+  const first={id:'switch-from',conversationId:'c_switch_from',identityId:'personal',executor:'platform',state:'succeeded',
+    name:'旧对话',instructions:'旧问题',result:'旧对话的报告',waitingProposalIds:[],createdAt:'2026-11-20T01:00:00Z',updatedAt:'2026-11-20T01:00:00Z'};
+  const second={...first,id:'switch-to',conversationId:'c_switch_to',name:'目标对话',instructions:'新问题',result:'目标对话的报告'};
+  let finish!: (value:{item:typeof second})=>void;
+  const lookup=new Promise<{item:typeof second}>(resolve=>{finish=resolve;});
+  mock.fetch.mockResolvedValue(response({configured:true}));
+  mock.api.mockImplementation(async (url:string)=>{
+    if(url.includes('/agent-identities'))return{items:[{id:'personal',kind:'personal',state:'active'}]};
+    if(url.endsWith('/agent-task-capabilities'))return{platformAvailable:true};
+    if(url.endsWith('/agent-tasks/switch-from'))return{item:first};
+    if(url.endsWith('/agent-tasks/switch-to'))return lookup;
+    return{items:[],nextCursor:null};
+  });
+  await mount();
+  await act(async()=>root!.render(view(true,first.id,'task-origin')));
+  expect(host.textContent).toContain(first.result);
+  await question('留在原对话的草稿');
+  await act(async()=>root!.render(view(true,second.id,'task-origin')));
+  expect(host.textContent).toContain('正在查找原对话');
+  expect(host.textContent).not.toContain(first.result);
+  expect(host.querySelector('.mist-xz-composer')).toBeNull();
+  await act(async()=>finish({item:second}));
+  expect(host.textContent).toContain(second.result);
+  expect(host.textContent).not.toContain(first.result);
+  expect(host.querySelector<HTMLTextAreaElement>('.mist-xz-composer textarea')?.value).toBe('');
+  await act(async()=>root!.render(view(true,first.id,'task-origin')));
+  expect(host.querySelector<HTMLTextAreaElement>('.mist-xz-composer textarea')?.value).toBe('留在原对话的草稿');
+});
+
 it('opens a pending question from its reminder without waiting for unrelated history', async () => {
   const task={id:'pending-reminder',conversationId:'c_pending_reminder',identityId:'personal',executor:'platform',
     name:'核对交期',instructions:'核对订单',state:'waiting_human',version:1,canControl:true,

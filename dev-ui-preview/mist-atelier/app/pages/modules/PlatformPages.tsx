@@ -243,12 +243,15 @@ export function AssistantPage(){
   const restoredCitation=React.useRef<Route['sourcePosition']>(undefined);
   const originRead=React.useRef<AbortController|undefined>(undefined);
   const originHandled=React.useRef('');
-  const [originStatus,setOriginStatus]=React.useState<'loading'|'unavailable'>();
+  const [originResult,setOriginResult]=React.useState<{operation:string;status:'opened'|'unavailable'}>();
   const [originAttempt,setOriginAttempt]=React.useState(0);
   const [originFocus,setOriginFocus]=React.useState<{conversationId:string;taskId:string}>();
   const [openedOrigin,setOpenedOrigin]=React.useState<{scope:string;conversationId:string}>();
   live.current=scope;
   const ids=selected.map(s=>s.id),canChat=w.session.hasPermission('ai:chat');
+  const originOperation=originTaskId&&canChat?JSON.stringify([scope,originTaskId,originAttempt]):undefined;
+  const resolvedOrigin=originResult?.operation===originOperation?originResult?.status:undefined;
+  const originStatus=originOperation&&resolvedOrigin!=='opened'?(resolvedOrigin??'loading'):undefined;
   const toast=useToast(),convKey='mist.xiaozhu.conversation:'+scope;
   const readConv=()=>{
     const fresh=newConversationId();
@@ -266,7 +269,7 @@ export function AssistantPage(){
     if(originRead.current&&originTaskId)originHandled.current=JSON.stringify([scope,originTaskId,originAttempt]);
     originRead.current?.abort();
     originRead.current=undefined;
-    setOriginStatus(undefined);
+    setOriginResult(undefined);
     setOriginFocus(undefined);
     setOpenedOrigin(undefined);
     switchDraft(conversationId,id);
@@ -438,9 +441,9 @@ export function AssistantPage(){
   const originActions=React.useRef({refreshTask:cowork.refreshTask,openConversation,go:nav.go});
   originActions.current={refreshTask:cowork.refreshTask,openConversation,go:nav.go};
   React.useEffect(()=>{
-    if(!originTaskId){originHandled.current='';setOriginStatus(undefined);return;}
-    const operation=JSON.stringify([scope,originTaskId,originAttempt]);
-    if(!w.workspace?.id||!canChat||originHandled.current===operation)return;
+    if(!originTaskId){originHandled.current='';setOriginResult(undefined);return;}
+    const operation=originOperation;
+    if(!operation||!w.workspace?.id||originHandled.current===operation)return;
     const controller=new AbortController();
     const retryOnReconnect=()=>{
       if(navigator.onLine&&live.current===scope&&originHandled.current===operation){
@@ -451,7 +454,7 @@ export function AssistantPage(){
     const unavailable=(reconnect:boolean)=>{
       originRead.current=undefined;
       originHandled.current=operation;
-      setOriginStatus('unavailable');
+      setOriginResult({operation,status:'unavailable'});
       if(reconnect)window.addEventListener('online',retryOnReconnect);
     };
     const cleanup=()=>{
@@ -464,12 +467,10 @@ export function AssistantPage(){
       return cleanup;
     }
     originRead.current=controller;
-    setOriginStatus('loading');
     void originActions.current.refreshTask(originTaskId,controller.signal,{retainOrigin:true}).then(task=>{
       if(!task||controller.signal.aborted||originRead.current!==controller)return;
       originRead.current=undefined;
       originHandled.current=operation;
-      setOriginStatus(undefined);
       if(task.executor!=='platform'||task.automationId||!task.conversationId||task.state==='access_changed'){
         originActions.current.go('assistant',originTaskId,{section:'tasks'});
         return;
@@ -477,6 +478,7 @@ export function AssistantPage(){
       atBottomRef.current=false;
       setAtBottom(false);
       originActions.current.openConversation(task.conversationId,true);
+      setOriginResult({operation,status:'opened'});
       setOpenedOrigin({scope,conversationId:task.conversationId});
       setOriginFocus({conversationId:task.conversationId,taskId:task.id});
     }).catch(error=>{
@@ -486,7 +488,7 @@ export function AssistantPage(){
       }
     });
     return cleanup;
-  },[originTaskId,w.workspace?.id,scope,canChat,originAttempt]);
+  },[originTaskId,originOperation,w.workspace?.id,scope]);
   const newConversation=()=>{
     if(readOnlyRoute){
       setMessages([]);setQuestion('');setSelected([]);
@@ -519,7 +521,7 @@ export function AssistantPage(){
   const attachmentKeyword=query.trim().toLocaleLowerCase();
   const attachmentChoices=picker&&pickingAttachments
     ? labeledOriginals.filter(({file})=>file.name.toLocaleLowerCase().includes(attachmentKeyword)):[];
-  const previewTask=taskPreview?.scope===attachmentScope
+  const previewTask=!originStatus&&taskPreview?.scope===attachmentScope
     ?visibleTasks.find(task=>task.id===taskPreview.taskId&&!task.contentRestricted&&task.state!=='access_changed'):undefined;
   const previewFiles=previewTask?.attachments??[];
   const previewIndex=previewFiles.findIndex(file=>file.id===taskPreview?.fileId);
@@ -608,7 +610,7 @@ export function AssistantPage(){
   const activeStatusChoices=!readOnlyRoute&&statusChoices?.scope===attachmentScope?statusChoices:undefined;
   const checkedTask=statusCheck?.scope===attachmentScope ? visibleTasks.find(task=>task.id===statusCheck.taskId) : undefined;
   const canAsk=!missingLocalFiles&&!uncheckedAttachments.length&&!hasRestrictedAttachment&&!hasUnavailableMailFile&&!cowork.checkingReceipt&&!cowork.checkingAvailability&&(!(files.length||attachmentRefs.length||mailAttachmentRefs.length)||cowork.available)&&!taskCreationUnavailable&&!cowork.error&&(cowork.available||!!configuration?.configured);
-  const ready=!busy&&!cowork.loading&&hasWorkspace&&canChat&&!!question.trim()&&(!!statusTask||ambiguousStatus||canAsk);
+  const ready=!originStatus&&!busy&&!cowork.loading&&hasWorkspace&&canChat&&!!question.trim()&&(!!statusTask||ambiguousStatus||canAsk);
   const checkCurrentTask=async(taskId:string,named=false)=>{
     const controller=new AbortController();
     active.current=controller;sendLock.current=true;setBusy(true);setError('');
@@ -795,7 +797,7 @@ export function AssistantPage(){
         toast(problem instanceof Error?problem.message:'操作未完成，请重试','bad');
     }
   };
-  const hasThread=useTaskThread?visibleTasks.length>0:visibleMessages.length>0||busy;
+  const hasThread=!originStatus&&(useTaskThread?visibleTasks.length>0:visibleMessages.length>0||busy);
   const unread=useXiaozhuUnreadReports(scope,w.session.user?.id,w.workspace?.id,
     canChat&&!readOnlyRoute&&!cowork.loading&&!cowork.error,conversationId,conversations,cowork.historyObservedAt);
   const [renaming,setRenaming]=React.useState<string|undefined>(undefined),[removing,setRemoving]=React.useState<string|undefined>(undefined);
@@ -1051,7 +1053,7 @@ export function AssistantPage(){
         {cowork.error&&<div className="mist-xz-col mist-xz-banner"><Banner tone="warn" title={uiText("小竹操作未完成")} actions={<Button disabled={cowork.loading} onClick={()=>void cowork.reload()}>{uiText("重新读取任务")}</Button>}>{uiText(cowork.error)}</Banner></div>}
         {(cowork.sendError||cowork.hasPendingSubmission&&!cowork.loading)&&<div className="mist-xz-col mist-xz-banner"><Banner variant="status" tone="warn" title={uiText(cowork.sendError||'提交结果待核对')} actions={cowork.hasPendingSubmission?<Button disabled={busy||cowork.checkingReceipt} loading={cowork.checkingReceipt} onClick={()=>void cowork.checkSubmission()}>{uiText('核对提交结果')}</Button>:undefined}/></div>}
         {recoveredSubmission&&<div className="mist-xz-col mist-xz-banner"><Banner variant="status" tone="ok" title={uiText('已找回提交的任务')}/></div>}
-        {canChat&&cowork.loading&&!hasThread?<div className="mist-xz-scroll"><div className="mist-xz-col mist-xz-loading" role="status" aria-label={uiText('正在读取对话')}><i/><i/><i/><i/></div></div>:hasThread?<>
+        {originStatus?<div className="mist-xz-scroll"/>:canChat&&cowork.loading&&!hasThread?<div className="mist-xz-scroll"><div className="mist-xz-col mist-xz-loading" role="status" aria-label={uiText('正在读取对话')}><i/><i/><i/><i/></div></div>:hasThread?<>
           <div className="mist-xz-scroll" ref={scrollRef} onClickCapture={event=>{
             clickedCitation.current=event.target instanceof Element?event.target.closest<HTMLButtonElement>('.mist-xz-md button.mist-xz-ref'):null;
           }} onScroll={e=>{const el=e.currentTarget,near=el.scrollHeight-el.scrollTop-el.clientHeight<96;atBottomRef.current=near;setAtBottom(near);}}>
