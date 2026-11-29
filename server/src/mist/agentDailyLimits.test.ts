@@ -11,9 +11,9 @@ import{mistBusinessDate}from'../shared/mistBusinessClock';
 let directory:string;const workers:MistPlatformTaskWorker[]=[];
 beforeEach(async()=>{directory=await mkdtemp(path.join(tmpdir(),'agent-daily-'));vi.stubEnv('MIST_LOCAL_WORKSPACE','1');vi.stubEnv('NODE_ENV','test');});
 afterEach(async()=>{await Promise.all(workers.splice(0).map(w=>w.stop()));vi.restoreAllMocks();vi.unstubAllEnvs();await rm(directory,{recursive:true,force:true});});
-async function fixture(complete:(input:LlmCompletionInput)=>Promise<string>){
+async function fixture(complete:(input:LlmCompletionInput)=>Promise<string>,modelTimeoutMs?:number){
  const local=createMistLocalRuntime({directory});
- const app=createMistServer(undefined,{local,agentTasks:{complete,tickMs:3_600_000,pulseMs:20}}),human=request.agent(app);await human.get('/api/mist/session').expect(200);
+ const app=createMistServer(undefined,{local,agentTasks:{complete,tickMs:3_600_000,pulseMs:20,modelTimeoutMs}}),human=request.agent(app);await human.get('/api/mist/session').expect(200);
  const workspace=(await human.get('/api/mist/workspaces/default').expect(200)).body.workspace,base='/api/mist/workspaces/'+workspace.id,id=randomUUID();
  await human.post(base+'/agent-identities').send({id,name:'业务助理',ownerId:'local-operator',mode:'operate'}).expect(201);
  await human.post(base+'/agent-identities/'+id+'/issue').send({requestId:randomUUID(),version:1}).expect(200);
@@ -51,6 +51,41 @@ it('pauses a running task before the model call that would pass the daily turn c
  expect(JSON.stringify((await f.create('platform').expect(429)).body)).toContain('用量已达上限');
  const now=Date.now(),today=await agentDailyUsage(f.local.database,f.workspace.id,'local-operator',now),tomorrow=await agentDailyUsage(f.local.database,f.workspace.id,'local-operator',now+86400_000);
  expect(today).toMatchObject({turns:10,companyTurns:10,tasks:1});expect(tomorrow).toMatchObject({turns:0,companyTurns:0,tasks:0});
+});
+
+it('shows the daily cap instead of a prior timeout when another task uses the available turns before retry',async()=>{
+ vi.stubEnv('MIST_AGENT_DAILY_TURNS_PER_USER','10');
+ let clock=Date.parse(mistBusinessDate(new Date())+'T12:00:00+08:00');
+ vi.spyOn(Date,'now').mockImplementation(()=>clock);
+ let mail='',used=0;
+ const complete=vi.fn<(input:LlmCompletionInput)=>Promise<string>>()
+  .mockImplementationOnce(()=>new Promise<string>(()=>{}))
+  .mockImplementation(async()=>++used<10
+   ?tool('bambook_get',{type:'email',id:mail})
+   :tool('bambook_task',{action:'finish',outcome:'succeeded',result:'已核对原信。'}));
+ const f=await fixture(complete,45);
+ mail=f.workspace.state.email.messages[0].id;f.worker.start(3_600_000);
+ const task=(await f.create('platform').expect(201)).body.item;
+ const detail=f.base+'/agent-tasks/'+task.id;
+ await f.drain();
+ const retrying=(await f.human.get(detail).expect(200)).body.item;
+ expect(retrying).toMatchObject({id:task.id,state:'queued',executionIssue:{code:'model_timeout'}});
+
+ await f.create('platform').expect(201);
+ await f.drain();
+ expect((await agentDailyUsage(f.local.database,f.workspace.id,'local-operator',clock)).turns).toBe(10);
+ clock=Date.parse(retrying.executionIssue.retryAt);
+ await f.drain();
+
+ const paused=(await f.human.get(detail).expect(200)).body.item;
+ expect(paused).toMatchObject({id:task.id,state:'paused',checkpoint:expect.stringContaining('今日小竹用量已达上限')});
+ expect(paused.executionIssue).toBeUndefined();
+ expect(complete).toHaveBeenCalledTimes(11);
+ expect((await taskRecord(f.local.database,f.workspace.id,task.id)).value.platform?.failures).toBe(1);
+ const history=(await f.human.get(detail+'/history').expect(200)).body.items;
+ expect(history).toEqual(expect.arrayContaining([
+  expect.objectContaining({action:'model_retry'}),expect.objectContaining({action:'model_paused'}),
+ ]));
 });
 
 it('applies the company cap across everyone and shows it to the company admin',async()=>{
