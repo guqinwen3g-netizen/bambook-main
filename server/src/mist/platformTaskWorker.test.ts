@@ -2826,6 +2826,7 @@ it('reads short Word and Excel tails before the first model request',async()=>{
   expect(tail.result.text).toContain(marker);
  }
  expect(reads[3].result.observedSheets).toContain('确认报价');
+ expect(facts.completeWorkbookReads).toBeUndefined();
  expect(await f.current(task.id)).toMatchObject({state:'succeeded',result:'已核对短尾段。'});
 });
 
@@ -2892,6 +2893,9 @@ it('researches a PDF, workbook and image together with a selected order, keeping
    ]);
    for(const {id} of current.attachments)expect(input).not.toContain(id);
    const reads=facts.history.recent.filter((step:{name:string})=>step.name==='bambook_file_text');
+   const completeWorkbook=reads.find((step:any)=>step.arguments.fileId==='attachment_2');
+   expect(facts.completeWorkbookReads).toEqual([{fileId:'attachment_2',operationId:completeWorkbook.operationId}]);
+   expect(model.systemPrompt).toContain('已在本任务完整读取');
    expect(reads[0]).toMatchObject({arguments:{fileId:'attachment_1'},result:{file:{id:'attachment_1'},nextCursor:'next'}});
    expect(reads[0].result.sourceHash).toMatch(/^[a-f0-9]{64}$/);
    expect(reads[0].result).not.toHaveProperty('sha256');
