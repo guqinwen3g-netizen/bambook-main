@@ -15,7 +15,7 @@ let directory:string;const workers:MistPlatformTaskWorker[]=[];
 beforeEach(async()=>{directory=await mkdtemp(path.join(tmpdir(),'mist-personal-agent-'));vi.stubEnv('MIST_LOCAL_WORKSPACE','1');vi.stubEnv('NODE_ENV','test');});
 afterEach(async()=>{await Promise.all(workers.splice(0).map(w=>w.stop()));vi.unstubAllEnvs();await rm(directory,{recursive:true,force:true});});
 async function human(app:any,profileId:string){const client=request.agent(app);await client.get('/api/mist/session').expect(200);await client.post('/api/mist/session').send({profileId}).expect(200);const workspace=(await client.get('/api/mist/workspaces/default').expect(200)).body.workspace;return{client,workspace,base:'/api/mist/workspaces/'+workspace.id};}
-function server(complete:(input:LlmCompletionInput)=>Promise<string>){const local=createMistLocalRuntime({directory}),app=createMistServer(undefined,{local,agentTasks:{complete,tickMs:3_600_000,pulseMs:20}});const worker=app.locals.platformTaskWorker as MistPlatformTaskWorker;workers.push(worker);return{local,app,worker};}
+function server(complete:(input:LlmCompletionInput)=>Promise<string>,pulseMs=20){const local=createMistLocalRuntime({directory}),app=createMistServer(undefined,{local,agentTasks:{complete,tickMs:3_600_000,pulseMs}});const worker=app.locals.platformTaskWorker as MistPlatformTaskWorker;workers.push(worker);return{local,app,worker};}
 const tool=(name:string,args:Record<string,unknown>)=>JSON.stringify({name,arguments:args});
 
 it('uses the exact selected mail image and withdraws it from original and follow-up tasks after revocation',async()=>{
@@ -270,6 +270,36 @@ it.each(['password','permissions'] as const)('rotates personal credentials after
  expect(current.key!.ceiling.every(scope=>actor.permissions.includes(scope))).toBe(true);
  expect((await resolveServiceCredential(db,make(workspaceId,first.id,current.key!.generation))).userId).toBe(actor.userId);
  expect((await ensurePersonalIdentity(db,actor,workspaceId,make,now+2)).version).toBe(next.version);
+});
+
+it('aborts the local model on the committed owner stop without waiting for a heartbeat',async()=>{
+ let modelSignal!:AbortSignal, entered!:()=>void, release!:(value:string)=>void;
+ const started=new Promise<void>(resolve=>{entered=resolve;});
+ const held=new Promise<string>(resolve=>{release=resolve;});
+ const complete=vi.fn(async(input:LlmCompletionInput)=>{modelSignal=input.signal;entered();return held;});
+ const {app,local,worker}=server(complete,3_600_000);
+ worker.start(3_600_000);
+ const owner=await human(app,'demo-sales'),other=await human(app,'demo-buyer');
+ const {body:{item}}=await owner.client.post(owner.base+'/personal-agent/tasks').send({
+   name:'核对订单',instructions:'仅核对订单',requestId:randomUUID(),
+ }).expect(201);
+ await worker.tick();
+ try{
+  await started;
+  const unauthorized=await other.client.post(other.base+'/agent-tasks/'+item.id+'/cancel')
+    .send({requestId:randomUUID(),version:item.version});
+  expect([403,404]).toContain(unauthorized.status);
+  expect(modelSignal.aborted).toBe(false);
+  await owner.client.post(owner.base+'/agent-tasks/'+item.id+'/cancel')
+    .send({requestId:randomUUID(),version:item.version}).expect(200);
+  expect(modelSignal.aborted).toBe(true);
+ }finally{
+  release(tool('bambook_task',{action:'finish',outcome:'succeeded',result:'不应保存的迟到结果'}));
+ }
+ await worker.settled();
+ const ended=(await taskRecord(local.database,owner.workspace.id,item.id)).value;
+ expect(ended).toMatchObject({state:'cancelled',result:''});
+ expect(complete).toHaveBeenCalledTimes(1);
 });
 
 it('stops an in-flight personal task on administrator disable, without executing the pending model tool',async()=>{

@@ -347,7 +347,14 @@ export class MistRepository {
   private platformRuntimeAvailable:()=>boolean=()=>false;
   private platformActor:(actor:AgentActor)=>Promise<AgentActor>=async actor=>actor;
   private platformTaskWake?:()=>void;
-  setPlatformTaskRuntime(available:()=>boolean,hydrate?:(actor:AgentActor)=>Promise<AgentActor>,wake?:()=>void){this.platformRuntimeAvailable=available;if(hydrate)this.platformActor=hydrate;if(wake)this.platformTaskWake=wake;}
+  private platformTaskAbort?:(workspaceId:string,taskId:string)=>void;
+  setPlatformTaskRuntime(available:()=>boolean,hydrate?:(actor:AgentActor)=>Promise<AgentActor>,wake?:()=>void,
+    abort?:(workspaceId:string,taskId:string)=>void){
+    this.platformRuntimeAvailable=available;
+    if(hydrate)this.platformActor=hydrate;
+    if(wake)this.platformTaskWake=wake;
+    if(abort)this.platformTaskAbort=abort;
+  }
   private wakePlatformTasks(){
     try{this.platformTaskWake?.();}catch{ /* The durable queue is also scanned periodically. */ }
   }
@@ -2191,6 +2198,10 @@ export class MistRepository {
       });
         if (input.command?.type && ['email.flag','email.move','email.state.retry'].includes(input.command.type)) this.mailStateWake?.();
         if(platformTaskQueued)this.wakePlatformTasks();
+        if(input.command?.type==='agent.task.cancel'){
+          try { this.platformTaskAbort?.(workspaceId,input.command.payload.id); }
+          catch { /* The worker also checks the durable task lease on its heartbeat. */ }
+        }
         return response;
       } catch (error: any) {
         let blobSettled = true;

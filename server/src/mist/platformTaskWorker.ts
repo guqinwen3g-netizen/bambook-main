@@ -149,6 +149,9 @@ export class MistPlatformTaskWorker{
   constructor(private readonly repository:MistRepository,private readonly options:PlatformTaskWorkerOptions){this.complete=options.complete??createLlmCompleter({platformProfile:'agent-task',validateResponse:parsePlatformTaskPlan,cooldownStore:options.cooldownStore});}
   get running(){return this.enabled;}
   get available(){return this.enabled&&(this.options.configured?.()??(this.options.complete?true:getMistAssistantStatus().configured));}
+  abortTask(workspaceId:string,taskId:string){
+    this.runs.get(workspaceId+':'+taskId)?.abort.abort();
+  }
   start(delayMs=1000){
     if(this.enabled)return;
     this.enabled=true;
