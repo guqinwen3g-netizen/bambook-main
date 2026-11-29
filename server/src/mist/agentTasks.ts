@@ -860,7 +860,7 @@ export function personalTaskActivity(view: AgentTaskView): AgentTaskActivity | u
   const currentStep = activeAgentTaskStep(view);
   const issue = view.executionIssue;
   const scheduledRetry = view.state === 'queued' && !view.waitingForModelQuota && !view.runnerStatus && issue?.retryAt;
-  const retryInProgress = view.state === 'running' && view.executionStage === 'model' && !view.runnerStatus && issue?.code === 'model_timeout';
+  const retryInProgress = view.state === 'running' && view.executionStage === 'model' && !view.runnerStatus;
   return {
     id: view.id,
     name: agentTaskActivityText(view.name) ?? '小竹任务',
@@ -872,7 +872,7 @@ export function personalTaskActivity(view: AgentTaskView): AgentTaskActivity | u
     ...(view.runnerStatus && { runnerStatus: view.runnerStatus }),
     ...(view.state === 'queued' && view.waitingForModelQuota && { waitingForModelQuota: true }),
     ...(scheduledRetry && issue && { retrying: true, executionIssue: {code: issue.code, retryAt: scheduledRetry} }),
-    ...(retryInProgress && { executionIssue: {code: 'model_timeout' as const} }),
+    ...(retryInProgress && issue && { executionIssue: {code: issue.code} }),
     ...(currentStep && { currentStep }),
   };
 }

@@ -75,6 +75,10 @@ it('projects only current public tool activity and drops credential-like strings
   });
   expect(personalTaskActivity({...model,runnerStatus:'heartbeat_stale'})).not.toHaveProperty('executionStageSince');
   expect(personalTaskActivity({...view,trail:[{...view.trail[0],completed:true}]})).not.toHaveProperty('executionStageSince');
+  const issue={code:'model_unavailable' as const,retryAt:saved.createdAt};
+  expect(personalTaskActivity({...model,executionIssue:issue})?.executionIssue).toEqual({code:issue.code});
+  expect(personalTaskActivity({...view,executionIssue:issue})).not.toHaveProperty('executionIssue');
+  expect(personalTaskActivity({...model,executionIssue:issue,runnerStatus:'heartbeat_stale'})).not.toHaveProperty('executionIssue');
 });
 it('persists exact intent references separately from actual task reads and distinguishes same-label identity in idempotency',async()=>{
  const requestId=randomUUID(),input={requestId,identityId,name:'同名资料',instructions:'核对同名资料'};
