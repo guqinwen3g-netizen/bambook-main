@@ -12,10 +12,11 @@ import { PreviewOriginal } from './XiaozhuThread';
 type Voice = ReturnType<typeof usePersonalAgentVoice>;
 export const voiceInCall = (voice: Voice) => voice.state === 'connecting' || voice.state === 'listening' || voice.state === 'speaking';
 
-export function XiaozhuComposer({ value, onChange, onSend, ready, busy, submissionStatus, working, onStop, stopping, onLatest, sources, onRemoveSource, onAttach, files, attachmentError, onAddFiles, onRemoveFile, attachmentRefs, onRemoveAttachmentRef, voice, voiceAvailable, voiceDraftAction, onCopySpeech, field, placeholder, disabled }: {
+export function XiaozhuComposer({ value, onChange, onSend, ready, busy, submissionStatus, working, onStop, stopping, onLatest, sources, onRemoveSource, onAttach, files, missingLocalFiles = 0, onDiscardMissingFiles, attachmentError, onAddFiles, onRemoveFile, attachmentRefs, onRemoveAttachmentRef, voice, voiceAvailable, voiceDraftAction, onCopySpeech, field, placeholder, disabled }: {
   value: string; onChange: (v: string) => void; onSend: () => void; ready: boolean; busy: boolean; submissionStatus?: string; working?: boolean; onStop?: () => void; stopping?: boolean; onLatest?: () => void;
   sources: Array<{ id: string; label: string }>; onRemoveSource: (s: { id: string; label: string }) => void; onAttach: (trigger?: 'keyboard') => void;
   files: File[]; attachmentError?: string; onAddFiles?: (files: File[]) => void; onRemoveFile: (index: number) => void;
+  missingLocalFiles?: number; onDiscardMissingFiles?: () => void;
   attachmentRefs: Array<AssistantAttachmentRef & { preview?: () => void }>; onRemoveAttachmentRef: (fileId: string) => void;
   voice: Voice; voiceAvailable: boolean; field: React.RefObject<HTMLTextAreaElement | null>; placeholder: string; disabled?: boolean;
   voiceDraftAction?: { label:string; run:()=>void; checking?:boolean };
@@ -41,7 +42,7 @@ export function XiaozhuComposer({ value, onChange, onSend, ready, busy, submissi
   const preventPreviewDrop = (event: React.DragEvent) => { if (hasFiles(event)) event.preventDefault(); };
   const latestButton = onLatest && <IconButton icon={ArrowDown} label={uiText('回到最新')} onClick={onLatest} />;
   const canStartContinuous=voiceAvailable&&voice.continuousAvailable&&!disabled&&!busy&&!submissionStatus
-    &&!value&&!attachments.length&&!sources.length;
+    &&!value&&!attachments.length&&!sources.length&&!missingLocalFiles;
   if (inCall) return <div className="mist-xz-composer mist-xz-call" data-state={voice.state}>
     <div className="mist-xz-call-row"><span className="mist-xz-pulse" aria-hidden /><b>{uiText(voice.state === 'connecting' ? '正在接通' : voice.muted ? '已静音' : voice.state === 'speaking' ? '小竹正在说' : voice.continuous ? '连续语音交办' : '正在听')}</b><span className="mist-spacer" />
       {latestButton}
@@ -80,6 +81,10 @@ export function XiaozhuComposer({ value, onChange, onSend, ready, busy, submissi
       </div>
     </div>}
     {attachmentError && <p className="mist-xz-note" role="alert">{attachmentError}</p>}
+    {missingLocalFiles>0&&<div className="mist-row" data-wrap>
+      <span className="mist-xz-note" role="status">{ui`${missingLocalFiles} 个本机附件需要重新选择`}</span>
+      <Button size="sm" variant="quiet" disabled={busy||disabled} onClick={onDiscardMissingFiles}>{uiText('移除待选附件')}</Button>
+    </div>}
     {!!attachments.length && <div className="mist-xz-sources" aria-label={uiText('附件')}>{attachments.map((file,index) =>
       <span key={file.key} className="mist-xz-source" data-attachment><Icon icon={Paperclip} size="xs" /><span title={attachmentLabels[index]}>{attachmentLabels[index]}</span>
         {file.preview&&<PreviewOriginal name={attachmentLabels[index]} onPreview={file.preview}/>}
@@ -118,7 +123,7 @@ export function XiaozhuComposer({ value, onChange, onSend, ready, busy, submissi
       {latestButton}
       {submissionStatus && <span className="mist-sub" role="status">{submissionStatus}</span>}
       {!submissionStatus && (busy || working && !value.trim()) && onStop ? <button type="button" className="mist-send" data-kind="stop" aria-label={uiText(stopping?'正在核对停止结果':'停止生成')} disabled={stopping} onClick={onStop}><Icon icon={Square} size="sm" /></button>
-        : !submissionStatus && !attachments.length && !value.trim() && voiceAvailable && !busy ? <button type="button" className="mist-send" data-kind="voice" aria-label={uiText('语音通话')} title={uiText('语音通话')} onClick={() => void voice.start()}><Icon icon={AudioLines} size="sm" /></button>
+        : !submissionStatus && !attachments.length && !missingLocalFiles && !value.trim() && voiceAvailable && !busy ? <button type="button" className="mist-send" data-kind="voice" aria-label={uiText('语音通话')} title={uiText('语音通话')} onClick={() => void voice.start()}><Icon icon={AudioLines} size="sm" /></button>
         : <button type="button" className="mist-send" aria-label={uiText('发送')} disabled={!ready || !!submissionStatus} onClick={onSend}><Icon icon={ArrowUp} size="sm" /></button>}
     </div>
   </div>

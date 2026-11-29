@@ -606,6 +606,28 @@ it.each(['unique','ambiguous','composition'] as const)('adds a source with Enter
   expect(mock.api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
 });
 
+it('offers to reselect or remove local attachments lost on refresh before sending',async()=>{
+  sessionStorage.setItem('mist.assistant.conversation:session-a:workspace',JSON.stringify({
+    question:'核对原草稿及附件',selected:[],messages:[],localFileCount:2,
+  }));
+  mock.api.mockImplementation(async(url:string)=>{
+    if(url.endsWith('/agent-task-capabilities'))return {platformAvailable:true};
+    return {items:[],nextCursor:null};
+  });
+  await mount();
+  expect(host.textContent).toContain('2 个本机附件需要重新选择');
+  expect((button('发送') as HTMLButtonElement).disabled).toBe(true);
+  const input=host.querySelector<HTMLInputElement>('input[type="file"]')!;
+  Object.defineProperty(input,'files',{configurable:true,value:[new File(['data'],'restored.pdf')]});
+  await act(async()=>input.dispatchEvent(new Event('change',{bubbles:true})));
+  expect(host.textContent).toContain('1 个本机附件需要重新选择');
+  expect((button('发送') as HTMLButtonElement).disabled).toBe(true);
+  await click('移除待选附件');
+  expect(host.textContent).not.toContain('个本机附件需要重新选择');
+  expect(button('移除附件 restored.pdf')).toBeTruthy();
+  expect((button('发送') as HTMLButtonElement).disabled).toBe(false);
+});
+
 it('previews a newly selected draft file before a task is submitted',async()=>{
   mock.api.mockImplementation(async(url:string)=>{
     if(url.endsWith('/agent-task-capabilities'))return {platformAvailable:true};
@@ -867,10 +889,11 @@ it.each([false,true])('starts another conversation without reopening the origina
 it('keeps an unresolved original listed after refresh and recovers it on reconnect',async()=>{
  const first='c_pending_reload',second='c_active_reload',requestId='00000000-0000-4000-8000-000000000083';
  const instructions='第一笔提交待复核',draftKey=JSON.stringify([instructions,[]]);
+ const fingerprint=JSON.stringify([first,instructions,[],[],[['original.pdf','application/pdf',42,'1'.repeat(64)]]]);
  sessionStorage.setItem('mist.xiaozhu.conversation:session-a:workspace',second);
- sessionStorage.setItem('mist.assistant.conversation:session-a:workspace',JSON.stringify({question:'第二份草稿',selected:[],messages:[],
-  inactiveDrafts:[[first,{question:instructions,selected:[]}]]}));
- sessionStorage.setItem('mist.xiaozhu.submissions:session-a:workspace',JSON.stringify([['first',{
+ sessionStorage.setItem('mist.assistant.conversation:session-a:workspace',JSON.stringify({question:'第二份草稿',selected:[],messages:[],localFileCount:1,
+  inactiveDrafts:[[first,{question:instructions,selected:[],localFileCount:1}]]}));
+ sessionStorage.setItem('mist.xiaozhu.submissions:session-a:workspace',JSON.stringify([[fingerprint,{
   requestId,instructions,draftKey,conversationId:first,sourceConversationId:first,locale:'zh-CN',hasAttachments:true,
  }]]));
  let onlineReceipt=false,reads=0;
@@ -895,6 +918,10 @@ it('keeps an unresolved original listed after refresh and recovers it on reconne
  expect(reads).toBe(2);
  expect(marker()).toBeNull();
  expect(host.querySelector('textarea')?.value).toBe('第二份草稿');
+ expect(host.textContent).toContain('1 个本机附件需要重新选择');
+ await click(instructions);
+ expect(host.querySelector('textarea')?.value).toBe('');
+ expect(host.textContent).not.toContain('个本机附件需要重新选择');
  expect(mock.api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
 });
 

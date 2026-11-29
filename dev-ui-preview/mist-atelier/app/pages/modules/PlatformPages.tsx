@@ -208,12 +208,13 @@ export function AssistantPage(){
   const hasWorkspace=!!w.workspace?.id;
   const scope=w.session.sessionKey+':'+(w.workspace?.id??'');
   const conversation=useAssistantConversation(scope);
-  const {messages,setMessages,setFiles,setAttachmentRefs,inactiveDrafts,switchDraft,clearDraft,answerDrafts,setAnswerDraft,discardAnswerDrafts,taskControlRequests,controlStorageScope,workLogExpanded,setWorkLogExpanded}=conversation;
+  const {messages,setMessages,setFiles,setMissingLocalFiles,setAttachmentRefs,inactiveDrafts,switchDraft,clearDraft,answerDrafts,setAnswerDraft,discardAnswerDrafts,taskControlRequests,controlStorageScope,workLogExpanded,setWorkLogExpanded}=conversation;
   const question=readOnlyRoute?conversation.readOnlyQuestion:conversation.question;
   const setQuestion=readOnlyRoute?conversation.setReadOnlyQuestion:conversation.setQuestion;
   const selected=readOnlyRoute?conversation.readOnlySelected:conversation.selected;
   const setSelected=readOnlyRoute?conversation.setReadOnlySelected:conversation.setSelected;
   const files=readOnlyRoute?NO_ASSISTANT_FILES:conversation.files;
+  const missingLocalFiles=readOnlyRoute?0:conversation.missingLocalFiles;
   const attachmentRefs=readOnlyRoute?NO_ASSISTANT_ATTACHMENT_REFS:conversation.attachmentRefs;
   const [configuration,setConfiguration]=React.useState<{configured:boolean;models?:string[];subscription?:{provider:'chatgpt';connected:boolean}}|null>(null),[checking,setChecking]=React.useState(false),[busy,setBusy]=React.useState(false),[error,setError]=useRouteDraft('');
   const [navOpen,setNavOpen]=React.useState(()=>{try{return localStorage.getItem('mist.xiaozhu.nav')!=='0';}catch{return true;}}),[navDrawer,setNavDrawer]=React.useState(false),[confirmOpen,setConfirmOpen]=React.useState(false),[atBottom,setAtBottom]=React.useState(true),atBottomRef=React.useRef(true),scrollRef=React.useRef<HTMLDivElement>(null);
@@ -270,7 +271,10 @@ export function AssistantPage(){
     if(!incoming.length)return;
     const message=localAttachmentSelectionIssue([...files,...attachmentRefs],incoming);
     setAttachmentIssue(message?{scope:attachmentScope,message}:undefined);
-    if(!message)setFiles([...files,...incoming]);
+    if(!message){
+      setFiles([...files,...incoming]);
+      setMissingLocalFiles(count=>Math.max(0,count-incoming.length));
+    }
   };
   const reuseAttachment=(task:AgentTaskView,file:TaskAttachment)=>{
     if(task.conversationId!==conversationId||task.contentRestricted||task.state==='access_changed'
@@ -564,7 +568,7 @@ export function AssistantPage(){
   const ambiguousStatus=statusQuestion&&unfinishedTasks.length>1;
   const activeStatusChoices=!readOnlyRoute&&statusChoices?.scope===attachmentScope?statusChoices:undefined;
   const checkedTask=statusCheck?.scope===attachmentScope ? visibleTasks.find(task=>task.id===statusCheck.taskId) : undefined;
-  const canAsk=!uncheckedAttachments.length&&!hasRestrictedAttachment&&!cowork.checkingReceipt&&!cowork.checkingAvailability&&(!(files.length||attachmentRefs.length)||cowork.available)&&!taskCreationUnavailable&&!cowork.error&&(cowork.available||!!configuration?.configured);
+  const canAsk=!missingLocalFiles&&!uncheckedAttachments.length&&!hasRestrictedAttachment&&!cowork.checkingReceipt&&!cowork.checkingAvailability&&(!(files.length||attachmentRefs.length)||cowork.available)&&!taskCreationUnavailable&&!cowork.error&&(cowork.available||!!configuration?.configured);
   const ready=!busy&&!cowork.loading&&hasWorkspace&&canChat&&!!question.trim()&&(!!statusTask||ambiguousStatus||canAsk);
   const checkCurrentTask=async(taskId:string,named=false)=>{
     const controller=new AbortController();
@@ -958,7 +962,7 @@ export function AssistantPage(){
     return {...ref,name:originalNames.get(ref.fileId)??ref.name,
       preview:task&&file?()=>previewAttachment(task,file):undefined};
   });
-  const composer=<XiaozhuComposer value={question} onChange={setQuestion} onSend={()=>void send()} onLatest={hasThread&&!atBottom?returnToLatest:undefined} ready={ready} busy={draftBusy} submissionStatus={cowork.busy?uiText(cowork.submittingHere?'正在提交任务':'另一对话正在提交'):undefined} working={!!composerStopTask} stopping={!!composerStopTask&&cowork.controls[composerStopTask.id]?.busy} onStop={active.current?()=>active.current?.abort():composerStopTask?()=>void cowork.cancel(composerStopTask):undefined} sources={selected} onRemoveSource={toggle} onAttach={trigger=>setPicker(trigger??'button')} files={files} attachmentError={currentAttachmentIssue?.message} onAddFiles={!readOnlyRoute&&cowork.available&&!uncheckedAttachments.length?addFiles:undefined} onRemoveFile={index=>{setAttachmentIssue(undefined);setFiles(files.filter((_,i)=>i!==index));}} attachmentRefs={visibleAttachmentRefs} onRemoveAttachmentRef={fileId=>{setAttachmentIssue(undefined);setAttachmentRefs(refs=>refs.filter(ref=>ref.fileId!==fileId));}} voice={voice} voiceDraftAction={voiceDraftAction} onCopySpeech={text=>void copyVoiceDraft(text)} voiceAvailable={!readOnlyRoute&&cowork.available&&(!cowork.loading&&!cowork.error||inCall)} field={field} placeholder={uiText(!canChat?'当前账号无模型助手权限':!hasWorkspace?w.loading?'正在读取公司业务…':'等待公司业务数据':readOnlyRoute?'向小竹提问':'问小竹，或交代一件事')} disabled={!canChat||!hasWorkspace}/>;
+  const composer=<XiaozhuComposer value={question} onChange={setQuestion} onSend={()=>void send()} onLatest={hasThread&&!atBottom?returnToLatest:undefined} ready={ready} busy={draftBusy} submissionStatus={cowork.busy?uiText(cowork.submittingHere?'正在提交任务':'另一对话正在提交'):undefined} working={!!composerStopTask} stopping={!!composerStopTask&&cowork.controls[composerStopTask.id]?.busy} onStop={active.current?()=>active.current?.abort():composerStopTask?()=>void cowork.cancel(composerStopTask):undefined} sources={selected} onRemoveSource={toggle} onAttach={trigger=>setPicker(trigger??'button')} files={files} missingLocalFiles={missingLocalFiles} onDiscardMissingFiles={()=>setMissingLocalFiles(0)} attachmentError={currentAttachmentIssue?.message} onAddFiles={!readOnlyRoute&&cowork.available&&!uncheckedAttachments.length?addFiles:undefined} onRemoveFile={index=>{setAttachmentIssue(undefined);setFiles(files.filter((_,i)=>i!==index));}} attachmentRefs={visibleAttachmentRefs} onRemoveAttachmentRef={fileId=>{setAttachmentIssue(undefined);setAttachmentRefs(refs=>refs.filter(ref=>ref.fileId!==fileId));}} voice={voice} voiceDraftAction={voiceDraftAction} onCopySpeech={text=>void copyVoiceDraft(text)} voiceAvailable={!readOnlyRoute&&cowork.available&&(!cowork.loading&&!cowork.error||inCall)} field={field} placeholder={uiText(!canChat?'当前账号无模型助手权限':!hasWorkspace?w.loading?'正在读取公司业务…':'等待公司业务数据':readOnlyRoute?'向小竹提问':'问小竹，或交代一件事')} disabled={!canChat||!hasWorkspace}/>;
   const pendingOnlyConversations=[...cowork.pendingConversationIds].filter(id=>
     !conversations.some(item=>item.id===id)&&!meta.items.some(item=>item.id===id&&item.hidden))
     .map(id=>({id,title:(id===conversationId?question:inactiveDrafts.get(id)?.question)?.trim().split('\n')[0].slice(0,32)

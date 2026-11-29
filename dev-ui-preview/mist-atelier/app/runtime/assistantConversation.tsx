@@ -19,6 +19,7 @@ type ComposerDraft = {
   question: string;
   selected: Array<{ id: string; label: string }>;
   files: File[];
+  missingLocalFiles: number;
   attachmentRefs: AssistantAttachmentRef[];
 };
 type Conversation = ComposerDraft & {
@@ -30,7 +31,7 @@ type Conversation = ComposerDraft & {
   readOnlyQuestion: string;
   readOnlySelected: ComposerDraft['selected'];
 };
-const emptyDraft = (): ComposerDraft => ({ question: '', selected: [], files: [], attachmentRefs: [] });
+const emptyDraft = (): ComposerDraft => ({ question: '', selected: [], files: [], missingLocalFiles: 0, attachmentRefs: [] });
 const empty = (): Conversation => ({ ...emptyDraft(), messages: [], inactiveDrafts: new Map(),answerDrafts:new Map(), workLogExpanded:new Map(), readOnlyQuestion:'', readOnlySelected:[] });
 /** fin50：对话按账号与公司（scope）存本标签页 sessionStorage，切页与刷新后保留；换账号或关标签即清空。 */
 const KEY = (scope: string) => 'mist.assistant.conversation:' + scope;
@@ -48,8 +49,8 @@ function storedAttachmentRefs(value: unknown): AssistantAttachmentRef[] {
 }
 const validConversationId = (value: unknown): value is string =>
   typeof value === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(value);
-const hasDraft = ({question, selected, files, attachmentRefs}: ComposerDraft) =>
-  !!(question || selected.length || files.length || attachmentRefs.length);
+const hasDraft = ({question, selected, files, missingLocalFiles, attachmentRefs}: ComposerDraft) =>
+  !!(question || selected.length || files.length || missingLocalFiles || attachmentRefs.length);
 
 function selectedConversation(scope: string) {
   // Match the composer selection, which uses the remembered ID when this tab has none.
@@ -64,18 +65,22 @@ function selectedConversation(scope: string) {
 
 function readDraft(value: unknown): ComposerDraft {
   if (!value || typeof value !== 'object') return emptyDraft();
-  const {question, selected, attachmentRefs} = value as Partial<Record<keyof ComposerDraft, unknown>>;
+  const {question, selected, attachmentRefs, localFileCount} = value as Partial<Record<keyof ComposerDraft|'localFileCount', unknown>>;
   return {
     question: typeof question === 'string' ? question : '',
     selected: Array.isArray(selected) ? selected.filter(source =>
       typeof source?.id === 'string' && typeof source.label === 'string') : [],
     files: [],
+    missingLocalFiles: typeof localFileCount==='number'&&Number.isSafeInteger(localFileCount)
+      &&localFileCount>0&&localFileCount<=TASK_ATTACHMENT_COUNT?localFileCount:0,
     attachmentRefs: storedAttachmentRefs(attachmentRefs),
   };
 }
 
-function storedDraft({question, selected, attachmentRefs}: ComposerDraft) {
-  return {question, selected, attachmentRefs: attachmentRefs.map(taskAttachmentRefPayload)};
+function storedDraft({question, selected, files, missingLocalFiles, attachmentRefs}: ComposerDraft) {
+  const localFileCount=files.length+missingLocalFiles;
+  return {question, selected, attachmentRefs: attachmentRefs.map(taskAttachmentRefPayload),
+    ...(localFileCount>0?{localFileCount}:{})};
 }
 
 function load(scope: string): Conversation {
@@ -110,7 +115,7 @@ function save(scope: string, value: Conversation) {
     const {messages, inactiveDrafts} = value;
     const inactive = [...inactiveDrafts].flatMap(([id, draft]) => {
       const safe = storedDraft(draft);
-      return validConversationId(id) && (safe.question || safe.selected.length || safe.attachmentRefs.length)
+      return validConversationId(id) && (safe.question || safe.selected.length || safe.attachmentRefs.length || safe.localFileCount)
         ? [[id, safe]] : [];
     });
     sessionStorage.setItem(KEY(scope), JSON.stringify({
@@ -146,6 +151,7 @@ function useConversationState(scope: string, controlStorageScope?: string) {
   const setReadOnlySelected = React.useCallback<React.Dispatch<React.SetStateAction<Conversation['selected']>>>(value => update('readOnlySelected', value), [update]);
   const setMessages = React.useCallback<React.Dispatch<React.SetStateAction<AssistantReply[]>>>(value => update('messages', value), [update]);
   const setFiles = React.useCallback<React.Dispatch<React.SetStateAction<File[]>>>(value => update('files', value), [update]);
+  const setMissingLocalFiles = React.useCallback<React.Dispatch<React.SetStateAction<number>>>(value=>update('missingLocalFiles',value),[update]);
   const setAttachmentRefs = React.useCallback<React.Dispatch<React.SetStateAction<AssistantAttachmentRef[]>>>(value => update('attachmentRefs', value), [update]);
   const updateAnswerDraft = React.useCallback((taskId:string,questionId:string,patch:Partial<Pick<TaskAnswerDraft,'text'|'files'>>)=>update('answerDrafts',old=>{
     const key=taskAnswerDraftKey(taskId,questionId), next=new Map(old);
@@ -166,8 +172,8 @@ function useConversationState(scope: string, controlStorageScope?: string) {
     if (from === to || live.current !== scope) return;
     setEntry(previous => {
       if (previous.scope !== scope || live.current !== scope) return previous;
-      const { question, selected, files, attachmentRefs, inactiveDrafts, activeDraftId } = previous.value;
-      const outgoing = { question, selected, files, attachmentRefs };
+      const { question, selected, files, missingLocalFiles, attachmentRefs, inactiveDrafts, activeDraftId } = previous.value;
+      const outgoing = { question, selected, files, missingLocalFiles, attachmentRefs };
       const drafts = new Map(inactiveDrafts);
       const incoming = drafts.get(to) ?? emptyDraft();
       drafts.delete(to);
@@ -189,7 +195,7 @@ function useConversationState(scope: string, controlStorageScope?: string) {
   const value=entry.scope===scope?entry.value:fresh;
   const readAnswerFiles=React.useCallback((taskId:string,questionId:string)=>
     value.answerDrafts.get(taskAnswerDraftKey(taskId,questionId))?.files??emptyAnswerFiles,[value.answerDrafts]);
-  return { scope, ...value, setQuestion, setSelected, setMessages, setFiles, setAttachmentRefs, switchDraft, clearDraft,setAnswerDraft,readAnswerFiles,setAnswerFiles,discardAnswerDrafts,taskControlRequests,controlStorageScope,setWorkLogExpanded,setReadOnlyQuestion,setReadOnlySelected };
+  return { scope, ...value, setQuestion, setSelected, setMessages, setFiles, setMissingLocalFiles, setAttachmentRefs, switchDraft, clearDraft,setAnswerDraft,readAnswerFiles,setAnswerFiles,discardAnswerDrafts,taskControlRequests,controlStorageScope,setWorkLogExpanded,setReadOnlyQuestion,setReadOnlySelected };
 }
 
 const Context = React.createContext<ReturnType<typeof useConversationState> | null>(null);

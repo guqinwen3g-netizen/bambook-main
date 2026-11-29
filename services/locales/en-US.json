@@ -6669,6 +6669,8 @@
   "本次附件未添加，最多可附 {0} 个文件。": "Files were not added. You can attach up to {0} files.",
   "本次附件未添加，合计超过 {0} MiB。": "Files were not added. The combined size exceeds {0} MiB.",
   "附件无法核对，请重新选择后再试": "Couldn't verify the attachments. Select them again and retry.",
+  "{0} 个本机附件需要重新选择": "Local attachments to reselect: {0}",
+  "移除待选附件": "Remove missing attachments",
   "暂未查到原提交回执": "The original submission receipt hasn't been found yet.",
   "重发原任务": "Resend Original Task",
   "重发原答复": "Resend Original Reply",
