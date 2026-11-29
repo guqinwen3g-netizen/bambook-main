@@ -478,20 +478,24 @@ export function AssistantPage(){
     requestAnimationFrame(()=>field.current?.focus());
   };
   const pickingAttachments=!readOnlyRoute&&kind==='attachments';
-  const availableOriginals=new Map<string,{task:AgentTaskView;file:TaskAttachment}>();
-  if(picker&&pickingAttachments){
+  const showOriginals=!!(picker&&pickingAttachments)||attachmentRefs.length>0;
+  const labeledOriginals=React.useMemo(()=>{
+    if(!showOriginals)return [];
+    const availableOriginals=new Map<string,{task:AgentTaskView;file:TaskAttachment}>();
     for(const task of [...visibleTasks].reverse()){
       if(task.conversationId!==conversationId||task.contentRestricted||task.state==='access_changed')continue;
       for(const file of task.attachments??[]){
         if(!availableOriginals.has(file.id))availableOriginals.set(file.id,{task,file});
       }
     }
-  }
-  const originals=[...availableOriginals.values()];
-  const originalLabels=taskAttachmentLabels(originals.map(({file})=>file));
+    const originals=[...availableOriginals.values()];
+    const labels=taskAttachmentLabels(originals.map(({file})=>file));
+    return originals.map(({task,file},index)=>({task,file,displayName:labels[index]}));
+  },[showOriginals,visibleTasks,conversationId]);
+  const originalNames=new Map(labeledOriginals.map(({file,displayName})=>[file.id,displayName]));
   const attachmentKeyword=query.trim().toLocaleLowerCase();
-  const attachmentChoices=originals.map(({task,file},index)=>({task,file,displayName:originalLabels[index]}))
-    .filter(({file})=>file.name.toLocaleLowerCase().includes(attachmentKeyword));
+  const attachmentChoices=picker&&pickingAttachments
+    ? labeledOriginals.filter(({file})=>file.name.toLocaleLowerCase().includes(attachmentKeyword)):[];
   const previewTask=taskPreview?.scope===attachmentScope
     ?visibleTasks.find(task=>task.id===taskPreview.taskId&&!task.contentRestricted&&task.state!=='access_changed'):undefined;
   const previewFiles=previewTask?.attachments??[];
@@ -943,7 +947,12 @@ export function AssistantPage(){
   }
   // The composer stop button is only unambiguous for one running task while the composer is idle.
   const composerStopTask=runningTasks.length===1&&cowork.available&&!busy&&!inCall&&!question.trim()?runningTasks[0]:undefined;
-  const composer=<XiaozhuComposer value={question} onChange={setQuestion} onSend={()=>void send()} onLatest={hasThread&&!atBottom?returnToLatest:undefined} ready={ready} busy={busy} submissionStatus={cowork.busy?uiText(cowork.submittingHere?'正在提交任务':'另一对话正在提交'):undefined} working={!!composerStopTask} stopping={!!composerStopTask&&cowork.controls[composerStopTask.id]?.busy} onStop={active.current?()=>active.current?.abort():composerStopTask?()=>void cowork.cancel(composerStopTask):undefined} sources={selected} onRemoveSource={toggle} onAttach={trigger=>setPicker(trigger??'button')} files={files} attachmentError={currentAttachmentIssue?.message} onAddFiles={!readOnlyRoute&&cowork.available&&!uncheckedAttachments.length?addFiles:undefined} onRemoveFile={index=>{setAttachmentIssue(undefined);setFiles(files.filter((_,i)=>i!==index));}} attachmentRefs={attachmentRefs.map(ref=>ref.needsVerification?{...ref,name:uiText('未核对的原附件')}:restrictedTaskIds.has(ref.taskId)?{...ref,name:uiText('原件读取权限已变化')}:ref)} onRemoveAttachmentRef={fileId=>{setAttachmentIssue(undefined);setAttachmentRefs(refs=>refs.filter(ref=>ref.fileId!==fileId));}} voice={voice} voiceDraftAction={voiceDraftAction} onCopySpeech={text=>void copyVoiceDraft(text)} voiceAvailable={!readOnlyRoute&&cowork.available&&(!cowork.loading&&!cowork.error||inCall)} field={field} placeholder={uiText(!canChat?'当前账号无模型助手权限':!hasWorkspace?w.loading?'正在读取公司业务…':'等待公司业务数据':readOnlyRoute?'向小竹提问':'问小竹，或交代一件事')} disabled={!canChat||!hasWorkspace}/>;
+  const visibleAttachmentRefs=attachmentRefs.map(ref=>({
+    ...ref,name:ref.needsVerification?uiText('未核对的原附件')
+      :restrictedTaskIds.has(ref.taskId)?uiText('原件读取权限已变化')
+      :originalNames.get(ref.fileId)??ref.name,
+  }));
+  const composer=<XiaozhuComposer value={question} onChange={setQuestion} onSend={()=>void send()} onLatest={hasThread&&!atBottom?returnToLatest:undefined} ready={ready} busy={busy} submissionStatus={cowork.busy?uiText(cowork.submittingHere?'正在提交任务':'另一对话正在提交'):undefined} working={!!composerStopTask} stopping={!!composerStopTask&&cowork.controls[composerStopTask.id]?.busy} onStop={active.current?()=>active.current?.abort():composerStopTask?()=>void cowork.cancel(composerStopTask):undefined} sources={selected} onRemoveSource={toggle} onAttach={trigger=>setPicker(trigger??'button')} files={files} attachmentError={currentAttachmentIssue?.message} onAddFiles={!readOnlyRoute&&cowork.available&&!uncheckedAttachments.length?addFiles:undefined} onRemoveFile={index=>{setAttachmentIssue(undefined);setFiles(files.filter((_,i)=>i!==index));}} attachmentRefs={visibleAttachmentRefs} onRemoveAttachmentRef={fileId=>{setAttachmentIssue(undefined);setAttachmentRefs(refs=>refs.filter(ref=>ref.fileId!==fileId));}} voice={voice} voiceDraftAction={voiceDraftAction} onCopySpeech={text=>void copyVoiceDraft(text)} voiceAvailable={!readOnlyRoute&&cowork.available&&(!cowork.loading&&!cowork.error||inCall)} field={field} placeholder={uiText(!canChat?'当前账号无模型助手权限':!hasWorkspace?w.loading?'正在读取公司业务…':'等待公司业务数据':readOnlyRoute?'向小竹提问':'问小竹，或交代一件事')} disabled={!canChat||!hasWorkspace}/>;
   const leftNav=<XiaozhuNav conversations={conversations} activeId={conversationId} onSelect={openConversation} onNew={newConversation} confirmCount={proposals.length} runningCount={running} ruleCount={automationRules.rules.filter(r=>r.enabled).length} draftCount={saved.length} onOpenConfirm={()=>{setNavDrawer(false);setConfirmOpen(true);}} onOpenTasks={()=>{setNavDrawer(false);nav.go('assistant',undefined,{section:'tasks'});}} onOpenRules={()=>{setNavDrawer(false);setAutomations(true);}} onOpenDrafts={()=>{setNavDrawer(false);setDrafts({scope});}} unread={unread} renaming={renaming?.startsWith('nav:')?renaming.slice(4):undefined} setRenaming={id=>setRenaming(id?'nav:'+id:undefined)} onRename={rename} onRemove={id=>setRemoving(id)} hasMore={cowork.hasMore} loadingMore={cowork.loadingMore} moreError={cowork.moreError} onLoadMore={()=>void cowork.loadMore()}/>;
   return <MistPage><ErrorNotice inlinePending={pendingProposalVisible}/>
     {offerRecoveredDraft&&(recoveredDraft?<Banner tone="ok" title={uiText('原操作已保存')} actions={<Button onClick={()=>{

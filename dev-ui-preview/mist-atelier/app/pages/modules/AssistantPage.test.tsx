@@ -1229,6 +1229,11 @@ it.each(['unique','duplicate','older','unavailable','oversized'] as const)('uses
     mock.workspace.readTaskAttachment=vi.fn(()=>new Promise<Blob>(()=>{}));
     await click('预览原附件 quantity.xlsx（2）');
     expect(mock.workspace.readTaskAttachment).toHaveBeenCalledExactlyOnceWith(original.id,original.attachments[0]);
+    const escape=()=>act(async()=>document.activeElement?.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true})));
+    await escape();
+    await act(async()=>second.click());
+    await escape();
+    expect(button('移除附件 quantity.xlsx（2）')).toBeTruthy();
   }
   expect(mock.api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
 });
