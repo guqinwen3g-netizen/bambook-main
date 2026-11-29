@@ -45,7 +45,7 @@ import { exportRebateExtraPermissions } from '../shared/mistExportRebate';
 import { MIST_LOCAL_PROFILES, mistLocalPublicUser } from './local';
 import { applyCompanyRoster, canMaintainCompany, companyDataScope, companyTeamIds, companyLibrary, companyRoster, companyRow, companySlug, companyTeams, localMode, singleLibrary } from './companyLibrary';
 import { isAgentActor, type AgentActor } from './agentDelegation';
-import { TASK_HASH, TASK_PREFIX, assertHumanTaskProposal, assertTaskControl, assertTaskLease, assertTaskAuthority, assertTaskViewAuthority, acknowledgePlatformStep, advanceTaskSources, answerAttachmentReceipt, answerTaskQuestion, askTaskQuestion, changeTask, checkpointTask, claimTask, deferPlatformJob, duePlatformTasks, createTask, finishTask, finishTaskSession, heartbeatTask, issueTaskControl, isPersonalPlatformTask, listTasks, markPlatformModelFallback, parseTaskHistoryIds, readTaskRecord, reserveTaskStep, resolveTaskControl, resolveTaskCredential, releasePlatformTask, savePlatformPlan, saveTaskSources, settleTaskProposal, taskFromCreationReceipt, taskHistory, taskRecord, taskView, waitTaskForProposal, type MakeTaskCredential, type MakeTaskControl, type TaskConversationHistory, type TaskRecord, type PlatformTaskJob, type PlatformTaskReleaseIssue } from './agentTasks';
+import { TASK_HASH, TASK_PREFIX, assertHumanTaskProposal, assertTaskControl, assertTaskLease, assertTaskAuthority, assertTaskViewAuthority, acknowledgePlatformStep, advanceTaskSources, answerAttachmentReceipt, answerTaskQuestion, askTaskQuestion, changeTask, checkpointTask, claimTask, deferPlatformJob, duePlatformTasks, createTask, finishTask, finishTaskSession, heartbeatTask, issueTaskControl, isPersonalPlatformTask, restorableTaskOriginal, lockTaskRecord, listTasks, markPlatformModelFallback, parseTaskHistoryIds, readTaskRecord, reserveTaskStep, resolveTaskControl, resolveTaskCredential, releasePlatformTask, savePlatformPlan, saveTaskSources, settleTaskProposal, taskFromCreationReceipt, taskHistory, taskRecord, taskView, waitTaskForProposal, type MakeTaskCredential, type MakeTaskControl, type TaskConversationHistory, type TaskRecord, type PlatformTaskJob, type PlatformTaskReleaseIssue } from './agentTasks';
 import { collectTaskSources, knownCommandSourcesVisible, prepareTaskSourceVisibility, taskScopeHash, taskSourcesVisible } from './agentTaskVisibility';
 import { legacyCompactedOrderQueryInFocus, taskHistoryQueriesInFocus, taskHistoryReadRefs, taskIntentRefsVisible, validateTaskIntentRefs } from './agentTaskIntentRefs';
 import {taskNotice,taskNoticeCandidates} from './agentTaskAttention';
@@ -2376,6 +2376,24 @@ export class MistRepository {
       return { file, bytes,previewReady,cutout };
     });
     return result;
+  }
+  async restoreTaskOriginal(prior:TokenPayload,workspaceId:string,taskId:string,fileId:string,bytes:Buffer){
+    if(isAgentActor(prior))fail('FORBIDDEN','原件须由本人补回',403);
+    await this.connectionTransaction(async db=>{
+      const {actor,row}=await this.own(db,prior,workspaceId,'ai:chat');
+      await lockTaskRecord(db,workspaceId,taskId);
+      const {value:task}=await taskRecord(db,workspaceId,taskId);
+      if(task.ownerId!==actor.userId)fail('FILE_NOT_FOUND','附件不存在或无权访问',404);
+      const file=restorableTaskOriginal(task);
+      if(!file||file.id!==fileId)fail('AGENT_ORIGINAL_NOT_RESTORABLE','当前任务无法补回该原件',409);
+      await assertTaskViewAuthority(db,actor,task,Date.now());
+      this.assertTaskSources(row,actor,task);
+      await this.assertTaskAttachmentOrigins(db,row,actor,task);
+      await this.assertTaskHistorySources(db,row,actor,task);
+      if(restrictedUploadContent(row.state,actor,fileOwner(row),this.filePrivacy(row),file.sha256!,file.size))
+        fail('FILE_NOT_FOUND','附件不存在或无权访问',404);
+      await this.files.restoreOriginal(workspaceId,file,bytes);
+    });
   }
   async downloadTaskAttachment(prior: TokenPayload, workspaceId: string, taskId: string, fileId: string) {
     if (isAgentActor(prior)) fail('FORBIDDEN', '任务附件只供本人下载', 403);

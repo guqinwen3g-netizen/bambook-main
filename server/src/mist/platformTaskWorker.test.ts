@@ -2406,12 +2406,33 @@ it('identifies the exact unreadable original when two uploaded documents share a
  const paused=await f.current(item.id);
  expect(paused).toMatchObject({state:'paused',checkpoint:'无法核验附件「delivery.docx（2）」。恢复原件后可继续，或重新上传后交办。'});
  expect(complete).not.toHaveBeenCalled();
- await writeFile(original,second);
+ expect(paused.restorableOriginalId).toBe(item.attachments[1].id);
+ const endpoint=f.base+'/agent-tasks/'+item.id+'/attachments/';
+ const restore=(fileId:string,bytes:Buffer)=>f.human.post(endpoint+fileId+'/restore-original').attach('attachment',bytes,'downloaded.docx');
+ const other=request.agent(f.app);
+ await other.get('/api/mist/session').expect(200);
+ await other.post('/api/mist/session').send({profileId:'demo-buyer'}).expect(200);
+ const {workspace}= (await f.human.get(f.base).expect(200)).body;
+ await f.human.post(f.base+'/members').send({requestId:randomUUID(),expectedRevision:workspace.revision,action:'add',account:'demo-buyer'}).expect(200);
+ await other.get(f.base).expect(200);
+ await other.post(endpoint+item.attachments[1].id+'/restore-original').attach('attachment',second,'delivery.docx').expect(404);
+ await restore(item.attachments[0].id,first).expect(409);
+ const wrong=Buffer.from(second);wrong[0]^=0xff;
+ await restore(item.attachments[1].id,wrong).expect(422);
+ await f.human.get(endpoint+item.attachments[1].id).expect(404);
+ await restore(item.attachments[1].id,second).expect(200,{restored:true});
+ await restore(item.attachments[1].id,second).expect(200,{restored:true});
+ const restored=(await f.human.get(endpoint+item.attachments[1].id).expect(200)).body;
+ expect(Buffer.from(restored)).toEqual(second);
+ const stored=await f.current(item.id);
+ expect(stored).toMatchObject({state:'paused',version:paused.version,restorableOriginalId:item.attachments[1].id});
+ expect(stored.attachments).toEqual(paused.attachments);
  await f.human.post(f.base+'/agent-tasks/'+item.id+'/resume').send({requestId:randomUUID(),version:paused.version}).expect(200);
  await f.drain();
 
  expect(await f.current(item.id)).toMatchObject({state:'succeeded',checkpoint:''});
  expect(complete).toHaveBeenCalledOnce();
+ await restore(item.attachments[1].id,second).expect(409);
  expect(complete.mock.calls[0][0].messages[0].content).toContain('ORIGINAL-SECOND-82');
 });
 

@@ -186,6 +186,12 @@ const hasUnansweredQuestion=(c:TaskRecord)=>(c.questions??[]).some(q=>!q.answere
 export function isPersonalPlatformTask(c:TaskRecord):boolean{
   return c.executor==='platform'&&!c.automationId&&c.identityId===personalIdentityId(c.workspaceId,c.ownerId);
 }
+export function restorableTaskOriginal(c:TaskRecord):MistStoredFile|undefined{
+  if(c.state!=='paused'||!isPersonalPlatformTask(c))return;
+  const fileId=c.platform?.unavailableOriginalId;
+  if(!fileId||c.attachmentOrigins?.some(origin=>origin.fileId===fileId))return;
+  return c.attachments?.find(file=>file.id===fileId&&!!file.sha256);
+}
 export function taskView(c: TaskRecord, actor: TokenPayload, now: number, authorityValid = true): AgentTaskView {
   owner(actor, c); const readable = authorityValid && canReadContents(c, actor) && c.credentialVersion === actor.credentialVersion, ended = ['succeeded', 'failed', 'cancelled'].includes(c.state);
   const state = ended ? c.state : !readable ? 'access_changed' : now >= c.expiresAt ? 'expired' : (usedRuntime(c, now) >= RUNTIME_LIMIT || c.stepsUsed >= STEP_LIMIT && (!c.lease||c.lease.expiresAt<=now)) ? 'budget_exhausted' : c.state === 'running' && (!c.lease || c.lease.expiresAt <= now) ? 'queued' : c.state;
@@ -233,7 +239,9 @@ export function taskView(c: TaskRecord, actor: TokenPayload, now: number, author
     });
   }
   const name = !readable ? 'Agent任务' : isPersonalPlatformTask(c) ? personalTaskDisplayName(c.name, instructions) : c.name;
+  const restorableOriginal=readable&&!isAgentActor(actor)&&c.ownerId===actor.userId?restorableTaskOriginal(c):undefined;
   return {
+    ...(restorableOriginal&&{restorableOriginalId:restorableOriginal.id}),
     ...(!readable ? { contentRestricted: true as const } : {}),
     ...(waitingForModelQuota?{waitingForModelQuota:true}:{}),
     ...(readable&&executionStage==='model'&&!runnerStatus&&modelTurnAt===undefined?{preparingModel:true as const}:{}),
@@ -460,7 +468,7 @@ export async function releasePlatformTask(db:any,actor:AgentActor,lease:AgentTas
     const n={...next(c,now,action,requestId,[issue]),state:'paused' as const,controlVersion:c.controlVersion+1,
       runtimeUsedMs:usedRuntime(c,now),lease:undefined,checkpoint,
       platform:{...c.platform,issue:undefined,retryAt:undefined,providerRetryAt:undefined,modelFallbackAt:undefined,
-        waitingForModelQuota:undefined,checkpointBeforeIssue:c.platform.checkpointBeforeIssue??c.checkpoint}};
+        waitingForModelQuota:undefined,unavailableOriginalId:label?issue.fileId:undefined,checkpointBeforeIssue:c.platform.checkpointBeforeIssue??c.checkpoint}};
     await save(db,row,c,n);await event(db,n,actor,action,requestId,now);return;
   }
   if(issue==='daily_limit'){
@@ -584,7 +592,7 @@ export async function changeTask(db: any, actor: TokenPayload, workspaceId: stri
     const providerRetryAt=action!=='cancel'&&(n.platform.providerRetryAt??0)>now?n.platform.providerRetryAt:undefined;
     const retryAt=n.state==='queued'?providerRetryAt:undefined;
     const nextRunAt=n.state==='waiting_time'?n.resumeAt!:n.state==='waiting_condition'?Math.min(n.condition!.nextCheckAt,now):retryAt??0;
-    n.platform={...n.platform,nextRunAt,retryAt,providerRetryAt,issue:retryAt?'model_unavailable':undefined,checkpointBeforeIssue:undefined,waitingForModelQuota:undefined};
+    n.platform={...n.platform,nextRunAt,retryAt,providerRetryAt,issue:retryAt?'model_unavailable':undefined,checkpointBeforeIssue:undefined,unavailableOriginalId:undefined,waitingForModelQuota:undefined};
   }
   await save(db, row, c, n); await event(db, n, actor, action, requestId, now); return taskView(n, actor, now);
 }

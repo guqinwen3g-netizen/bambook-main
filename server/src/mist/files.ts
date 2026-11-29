@@ -86,11 +86,26 @@ export class MistPrivateFiles {
     const preview = await imagePreview(bytes, mimeType, mode);return this.writePreviewBytes(file,mode,preview);
   }
   private async writePreviewBytes(file:string,mode:ImagePreviewMode,preview:Buffer){
-    const destination = this.previewPath(file, mode), temporary = `${destination}.${randomUUID()}.tmp`;
-    const handle = await fs.open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
-    try { await handle.writeFile(preview); await handle.close(); await fs.rename(temporary, destination); }
-    catch (error) { await handle.close().catch(() => undefined); await fs.unlink(temporary).catch(() => undefined); throw error; }
+    await this.writeAtomicBytes(this.previewPath(file,mode),preview);
     return preview;
+  }
+  private async writeAtomicBytes(destination:string,bytes:Buffer){
+    const temporary=`${destination}.${randomUUID()}.tmp`;
+    const handle=await fs.open(temporary,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600);
+    try{await handle.writeFile(bytes);await handle.close();await fs.rename(temporary,destination);}
+    catch(error){await handle.close().catch(()=>undefined);await fs.unlink(temporary).catch(()=>undefined);throw error;}
+  }
+  async restoreOriginal(workspaceId:string,file:MistStoredFile,bytes:Buffer){
+    if(file.storageKey!==`${workspaceId}/${file.id}`||!file.sha256)fail('INVALID_FILE_PATH','附件无法核验',404);
+    if(bytes.length!==file.size||createHash('sha256').update(bytes).digest('hex')!==file.sha256)
+      fail('AGENT_ORIGINAL_MISMATCH','所选文件与原件不同，请选择同一份原件。',422);
+    try{await this.read(workspaceId,file);return;}
+    catch(error){if(!(error instanceof MistApiError)||error.code!=='FILE_NOT_FOUND')throw error;}
+    const target=this.checked(workspaceId,file.id);
+    await fs.mkdir(target.directory,{recursive:true,mode:0o700});
+    const realRoot=await fs.realpath(target.root),realDirectory=await fs.realpath(target.directory);
+    if(realDirectory!==path.join(realRoot,workspaceId))fail('INVALID_FILE_PATH','附件目录无效',400);
+    await this.writeAtomicBytes(target.file,bytes);
   }
   private async enqueueCutout(workspaceId:string,file:MistStoredFile){
     if(!this.cutoutQueue||!file.mimeType.startsWith('image/'))return;

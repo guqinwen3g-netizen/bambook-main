@@ -226,6 +226,19 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${filename}`);
     res.type('application/octet-stream').send(Buffer.from(bytes));
   }));
+  const restoreTaskOriginalUpload=multer({storage:multer.memoryStorage(),limits:{files:1,fileSize:TASK_ATTACHMENT_BYTES+1,fields:0,parts:2}}).single('attachment');
+  router.post('/workspaces/:id/agent-tasks/:taskId/attachments/:fileId/restore-original',(req:Request,res:Response,next:NextFunction)=>{
+    void repository.authorizePersonalTaskUpload(actor(req),req.params.id).then(()=>restoreTaskOriginalUpload(req,res,error=>{
+      if(error){publicError(res,new MistApiError('INVALID_UPLOAD','请选择一份不超过 8 MiB 的原件',400));return;}
+      next();
+    })).catch(error=>publicError(res,error));
+  },run(async(req,res)=>{
+    exactBody(req.query,[]);
+    if(!req.file?.buffer?.length||req.file.buffer.length>TASK_ATTACHMENT_BYTES)fail('INVALID_UPLOAD','请选择一份不超过 8 MiB 的原件',400);
+    await repository.restoreTaskOriginal(actor(req),req.params.id,req.params.taskId,req.params.fileId,req.file!.buffer);
+    res.setHeader('Cache-Control','private, no-store');
+    res.json({restored:true});
+  }));
   router.get('/workspaces/:id/agent-tasks/:taskId/history',run(async(req,res)=>{exactBody(req.query,['cursor']);res.setHeader('Cache-Control','private, no-store');res.json(await repository.agentTaskHistory(actor(req),req.params.id,req.params.taskId,req.query.cursor));}));
   router.post('/workspaces/:id/personal-agent',run(async(req,res)=>{exactBody(req.body??{},[]);res.setHeader('Cache-Control','private, no-store');res.json({identity:await repository.ensurePersonalAgent(actor(req),req.params.id,delegation.makeServiceCredential,delegation.timestamp())});}));
   router.get('/workspaces/:id/personal-agent/activity', run(async (req, res) => {
