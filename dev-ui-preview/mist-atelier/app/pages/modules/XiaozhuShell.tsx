@@ -1,7 +1,7 @@
 /** 小竹页的输入区、通话条和空对话：输入区始终在对话下方居中，空对话时和问候一起居中。 */
 import React from 'react';
 import { ArrowDown, ArrowUp, AtSign, AudioLines, Copy, Mic, MicOff, Paperclip, PhoneOff, Square, X, CalendarClock, Landmark, Mail, ListTodo, Sparkles } from 'lucide-react';
-import { AIBadge, AssistantEyes, Button, Icon, IconButton } from '../../../../../components/mist';
+import { AIBadge, AssistantEyes, Button, FilePreview, Icon, IconButton } from '../../../../../components/mist';
 import { ui, uiText } from '../../../../../services/interfaceLanguage';
 import { TASK_ATTACHMENT_ACCEPT, taskAttachmentLabels } from '../../../../../server/src/shared/mistTaskAttachments';
 import type { usePersonalAgentVoice } from '../../runtime/personalAgentVoice';
@@ -25,13 +25,20 @@ export function XiaozhuComposer({ value, onChange, onSend, ready, busy, submissi
   const picker = React.useRef<HTMLInputElement>(null);
   const dragDepth = React.useRef(0);
   const [dragging, setDragging] = React.useState(false);
+  const [draftPreview, setDraftPreview] = React.useState<{files:File[];index:number}>();
+  const draftPreviewOpen = draftPreview?.files === files && !inCall && !disabled;
+  React.useEffect(() => {
+    if (draftPreview && !draftPreviewOpen) setDraftPreview(undefined);
+  }, [draftPreview, draftPreviewOpen]);
   const acceptsFiles = !!onAddFiles && !busy && !disabled;
   const attachments = [
-    ...files.map((file, index) => ({ key: 'new:' + index, name: file.name, preview: undefined, remove: () => onRemoveFile(index) })),
+    ...files.map((file, index) => ({ key: 'new:' + index, name: file.name,
+      preview: disabled?undefined:()=>setDraftPreview({files,index}), remove: () => onRemoveFile(index) })),
     ...attachmentRefs.map(file => ({ key: file.fileId, name: file.name, preview: file.preview, remove: () => onRemoveAttachmentRef(file.fileId) })),
   ];
   const attachmentLabels=taskAttachmentLabels(attachments);
   const hasFiles = (event: React.DragEvent) => Array.from(event.dataTransfer.types).includes('Files');
+  const preventPreviewDrop = (event: React.DragEvent) => { if (hasFiles(event)) event.preventDefault(); };
   const latestButton = onLatest && <IconButton icon={ArrowDown} label={uiText('回到最新')} onClick={onLatest} />;
   const canStartContinuous=voiceAvailable&&voice.continuousAvailable&&!disabled&&!busy&&!submissionStatus
     &&!value&&!attachments.length&&!sources.length;
@@ -45,7 +52,7 @@ export function XiaozhuComposer({ value, onChange, onSend, ready, busy, submissi
     {voice.continuous && <p className="mist-xz-note" role="status">{voice.continuousCount>0
       ? ui`已交办 ${voice.continuousCount} 项` : uiText('每项以「新建任务」开头')}</p>}
   </div>;
-  return <div className="mist-xz-composer" data-file-drop={dragging || undefined}
+  return <><div className="mist-xz-composer" data-file-drop={dragging || undefined}
     onDragEnter={event => { if (!hasFiles(event)) return; event.preventDefault(); dragDepth.current++; if (acceptsFiles) setDragging(true); }}
     onDragOver={event => { if (!hasFiles(event)) return; event.preventDefault(); event.dataTransfer.dropEffect = acceptsFiles ? 'copy' : 'none'; }}
     onDragLeave={event => { if (!hasFiles(event)) return; if (--dragDepth.current <= 0) { dragDepth.current = 0; setDragging(false); } }}
@@ -114,7 +121,13 @@ export function XiaozhuComposer({ value, onChange, onSend, ready, busy, submissi
         : !attachments.length && !value.trim() && voiceAvailable && !busy ? <button type="button" className="mist-send" data-kind="voice" aria-label={uiText('语音通话')} title={uiText('语音通话')} onClick={() => void voice.start()}><Icon icon={AudioLines} size="sm" /></button>
         : <button type="button" className="mist-send" aria-label={uiText('发送')} disabled={!ready || !!submissionStatus} onClick={onSend}><Icon icon={ArrowUp} size="sm" /></button>}
     </div>
-  </div>;
+  </div>
+    {draftPreviewOpen&&<div onDragOver={preventPreviewDrop} onDrop={preventPreviewDrop}><FilePreview
+      files={files.map((file,index)=>({id:String(index),name:file.name,mimeType:file.type,size:file.size}))}
+      displayNames={attachmentLabels.slice(0,files.length)} index={draftPreview.index}
+      load={async file=>files[Number(file.id)]} onIndex={index=>setDraftPreview({files,index})}
+      onClose={()=>setDraftPreview(undefined)}/></div>}
+  </>;
 }
 
 const TILE_ICON = [CalendarClock, Landmark, Mail, ListTodo];
