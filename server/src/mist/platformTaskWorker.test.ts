@@ -2024,10 +2024,13 @@ it('returns exact matches of one explicitly named style from a complete order in
  expect(namedDraftOrderLines('请移除款号 SIM-A。','order-a',2,{object:{...object,related:[row,{...other,style:'sim-a'}]}})).toEqual(['line-a','line-b']);
 });
 
-it.each(['unique','duplicate','changed after asking'] as const)('reads back a confirmed draft removal with a %s style',async styleCase=>{
+it.each(['unique','duplicate','changed after asking','changed during report','changed twice during report'] as const)('reads back a confirmed draft removal with a %s style',async styleCase=>{
  const duplicate=styleCase!=='unique';
  const changedTarget=styleCase==='changed after asking';
+ const twice=styleCase==='changed twice during report';
+ const changedDuringReport=twice||styleCase==='changed during report';
  const turnsBeforeApproval=changedTarget?3:duplicate?2:1;
+ const reportQty=twice?13:changedDuringReport?12:duplicate?11:10;
  let orderId:string,removedId:string,retainedId:string,kept:Record<string,unknown>,contract:Record<string,unknown>;
  let calls=0;
  const complete=vi.fn(async(input:LlmCompletionInput)=>{
@@ -2063,10 +2066,15 @@ it.each(['unique','duplicate','changed after asking'] as const)('reads back a co
   const prompt=input.messages[0].content;
   const facts=JSON.parse(prompt.slice(prompt.indexOf('{"task":')));
   const read=facts.history.recent.find((step:{operationId:string})=>step.operationId===facts.proposalReadBack?.operationId);
-  expect(read).toMatchObject({name:'bambook_get',result:{object:{id:orderId,data:{qty:duplicate?11:10,amount:duplicate?132:120,lines:1}}}});
+  expect(read).toMatchObject({name:'bambook_get',result:{object:{id:orderId,data:{qty:reportQty,amount:reportQty*12,lines:1}}}});
+  expect(facts.proposalReadBack.refreshedReadRevision).toBe(changedDuringReport?true:undefined);
+  expect(facts.proposalReadBack.differentReadRevisions).toBe(twice?true:undefined);
   const retainedRead=facts.proposalReadBack.orderLineReads?.find((source:{lineId:string})=>source.lineId===retainedId);
-  expect(facts.history.recent.at(-1)).toMatchObject({operationId:retainedRead?.operationId,name:'bambook_get',
-   result:{object:{type:'order_line',id:retainedId,truncated:false,data:{orderId,qty:duplicate?11:10,price:12}}}});
+  const retainedStep=facts.history.recent.find((step:{operationId:string})=>step.operationId===retainedRead?.operationId);
+  expect(retainedStep).toMatchObject({name:'bambook_get',result:{
+    object:{type:'order_line',id:retainedId,truncated:false,data:{orderId,qty:twice?12:reportQty,price:12}}}});
+  expect(retainedStep.result.revision===read.result.revision).toBe(!twice);
+  if(twice)expect(input.systemPrompt).toContain('不能合成同一次的数量或金额');
   return tool('bambook_task',{action:'finish',outcome:'succeeded',result:'已移除 SIM-REMOVE，保留 SIM-KEEP。'});
  });
  const f=await fixture(complete),line={fulfillmentMode:'cmt',cmtIncludedItems:[],name:'模拟外套',img:'coat',qty:10,unit:'件',price:12};
@@ -2122,8 +2130,21 @@ it.each(['unique','duplicate','changed after asking'] as const)('reads back a co
  expect(JSON.stringify(executed)).not.toContain('untrusted-');
  const confirmation=await f.command('agent.proposal.confirm',{id:pending.waitingProposalIds[0]});
  expect.soft(confirmation.body.workspace.state.orderLines.filter((item:{orderId:string})=>item.orderId===orderId)).toEqual([retained]);
+ let decisionReadSpy;
+ if(changedDuringReport){
+  const original=f.repository.getForAgent.bind(f.repository);
+  const changeAfterRead=(qty:number):typeof original=>async(...args)=>{
+   const beforeChange=await original(...args);
+   kept={...kept,qty};
+   await f.command('order.governance.saveDraft',{orderId,input:contract,lines:[kept]});
+   return beforeChange;
+  };
+  decisionReadSpy=vi.spyOn(f.repository,'getForAgent').mockImplementationOnce(changeAfterRead(12));
+  if(twice)decisionReadSpy.mockImplementationOnce(changeAfterRead(13));
+ }
  await f.drain();
  expect(await f.current(task.id)).toMatchObject({state:'succeeded',result:'已移除 SIM-REMOVE，保留 SIM-KEEP。'});
+ if(decisionReadSpy)expect(decisionReadSpy).toHaveBeenCalledTimes(3);
  expect(complete).toHaveBeenCalledTimes(turnsBeforeApproval+1);
  await f.command('order.governance.saveDraft',{orderId,input:contract,lines:[{...kept,img:'clay'}]});
  const {body:{workspace}}=await f.human.get(f.base).expect(200);
