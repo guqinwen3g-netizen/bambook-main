@@ -35,7 +35,7 @@ const REVIEW_COMMAND_BY_KIND = {
 const REVIEW_KIND_BY_COMMAND = new Map<string,MistReviewTask['kind']>(Object.entries(REVIEW_COMMAND_BY_KIND).map(([kind,type])=>[type,kind as MistReviewTask['kind']]));
 import { hasScope } from '../auth/permissionService';
 import {readFileTextWindow,type FileTextWindowCache} from './agentFileWindow';
-import {renderPdfPageImages} from './agentFileText';
+import {renderPdfPageJpegs} from './agentFileText';
 import {readVisibleWorkbookSheetNames} from './agentOfficeText';
 import { isMember, isOwner, memberIds, members, MEMBER_PERSONAL_COMMANDS, projectState, projectShipmentReleaseGates, canReadTarget, canHandleTask, isTaxBaseCommand, maskTaxBaseText, type MistWorkspaceAccess, type MistMemberLog } from './access';
 import { prepareFilePrivacy, restrictedSensitiveFiles, restrictedUploadContent, type FilePrivacyContext } from './filePrivacy';
@@ -2474,9 +2474,8 @@ export class MistRepository {
       const missingPages=pages.filter(page=>!urls.has(page));
       if(missingPages.length){
         const bytes=await this.files.read(workspaceId,file);
-        for await(const [page,image] of renderPdfPageImages(bytes,missingPages)){
-          const jpeg=await sharp(image,{limitInputPixels:2_560_000}).jpeg({quality:82}).toBuffer().catch(()=>undefined);
-          if(jpeg)urls.set(page,'data:image/jpeg;base64,'+jpeg.toString('base64'));
+        for await(const [page,jpeg] of renderPdfPageJpegs(bytes,missingPages)){
+          urls.set(page,'data:image/jpeg;base64,'+jpeg.toString('base64'));
         }
       }
       for(const page of pages){

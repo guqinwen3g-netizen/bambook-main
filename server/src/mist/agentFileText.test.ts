@@ -1,6 +1,6 @@
 import sharp from 'sharp';
 import {expect,it} from 'vitest';
-import {extractFileText,fileTextLimit,FILE_TEXT_DEFAULT,renderPdfPageImages} from './agentFileText';
+import {extractFileText,fileTextLimit,FILE_TEXT_DEFAULT,renderPdfPageJpegs} from './agentFileText';
 const bytes=(text:string)=>new TextEncoder().encode(text);
 function blankPdf(count:number,portraitPage?:number){
  const objects=['<</Type/Catalog/Pages 2 0 R>>',`<</Type/Pages/Kids[${Array.from({length:count},(_,i)=>`${3+i*2} 0 R`).join(' ')}]/Count ${count}>>`];
@@ -16,11 +16,11 @@ it.each([1,21])('does not turn PDF page counters into business text, preserving 
 });
 it('keeps each disjoint PDF visual page at its own scale and skips unavailable pages',async()=>{
  const output=[];
- for await(const [page,image] of renderPdfPageImages(Buffer.from(blankPdf(3,3)),[3,99,1,3])){
-  const {width,height}=await sharp(image).metadata();
-  output.push({page,width,height});
+ for await(const [page,image] of renderPdfPageJpegs(Buffer.from(blankPdf(3,3)),[3,99,1,3])){
+  const {width,height,format}=await sharp(image).metadata();
+  output.push({page,width,height,format});
  }
- expect(output).toEqual([{page:3,width:533,height:1600},{page:1,width:1600,height:533}]);
+ expect(output).toEqual([{page:3,width:533,height:1600,format:'jpeg'},{page:1,width:1600,height:533,format:'jpeg'}]);
 });
 /** Smallest valid one-page PDF whose content stream draws the given text. */
 function pdf(text:string){
