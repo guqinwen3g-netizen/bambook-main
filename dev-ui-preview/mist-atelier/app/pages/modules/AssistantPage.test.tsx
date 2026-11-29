@@ -1221,6 +1221,15 @@ it.each(['unique','duplicate','older','unavailable','oversized'] as const)('uses
   expect(document.body.contains(search)).toBe(condition!=='unique');
   if(condition==='unique')expect(document.activeElement).toBe(field);
   if(condition==='oversized')expect(document.body.textContent).toContain('quantity.xlsx 超过 8 MiB');
+  if(condition==='duplicate'){
+    const picker=search.closest('[role="dialog"]')!;
+    const first=getByRole(picker as HTMLElement,'button',{name:'引用附件 quantity.xlsx（1）'});
+    const second=getByRole(picker as HTMLElement,'button',{name:'引用附件 quantity.xlsx（2）'});
+    expect(first).not.toBe(second);
+    mock.workspace.readTaskAttachment=vi.fn(()=>new Promise<Blob>(()=>{}));
+    await click('预览原附件 quantity.xlsx（2）');
+    expect(mock.workspace.readTaskAttachment).toHaveBeenCalledExactlyOnceWith(original.id,original.attachments[0]);
+  }
   expect(mock.api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
 });
 
