@@ -617,17 +617,54 @@ function AccountsDrawer({ state, me, can, canAdmin, locked, run, mail, onClose }
   const toast = useToast(), [editing, setEditing] = React.useState<{ id?: string; form: AccountForm } | null>(null), [problem, setProblem] = React.useState(''), [binding, setBinding] = React.useState<{ id: string; password: string } | null>(null);
   const [confirming, setConfirming] = React.useState<{ kind: 'disconnect' | 'remove'; id: string; name: string } | null>(null), [removeReason, setRemoveReason] = React.useState('');
   const [savedWithLoginError,setSavedWithLoginError]=React.useState(false);
+  const workspace=useMistWorkspace();
+  const workspaceId=workspace.workspace?.id;
+  const [pendingSave,setPendingSave]=React.useState<{requestId:string;workspaceId:string;actorId:string;address:string}>();
+  const live=React.useRef({workspaceId,me,pendingSave});
+  live.current={workspaceId,me,pendingSave};
+  const recoverable=pendingSave&&pendingSave.workspaceId===workspaceId&&pendingSave.actorId===me
+    &&pendingSave.address===editing?.form.address ? pendingSave : undefined;
+  const checkSave=async()=>{
+    if(!recoverable||workspace.saving)return;
+    const original=recoverable;
+    const current=()=>live.current.workspaceId===original.workspaceId&&live.current.me===original.actorId
+      &&live.current.pendingSave===original;
+    try {
+      const acknowledgement=workspace.commandRecovery;
+      const alreadyRecovered=acknowledgement?.requestId===original.requestId
+        &&acknowledgement.workspaceId===original.workspaceId&&acknowledgement.actorId===original.actorId;
+      const receipt=alreadyRecovered?undefined:await workspace.recover({requestId:original.requestId,receiptOnly:true});
+      if(!current())return;
+      const id=alreadyRecovered?acknowledgement.resultId:receipt?.requestId===original.requestId?receipt.result.id:undefined;
+      if(typeof id!=='string'||!id){
+        setProblem(uiText('暂未查到原提交回执'));
+        return;
+      }
+      setEditing(prev=>prev?.form.address===original.address?{...prev,id}:prev);
+      setProblem('');
+      setSavedWithLoginError(false);
+      setPendingSave(undefined);
+      toast(uiText('邮箱设置已保存'));
+    }catch(failure){if(current())setProblem(problemText(failure,'邮箱保存结果待核对'));}
+  };
   const receiving=useMailReceiving(state.email.accounts);
   const members = ((state as MistState & { members?: Array<{ userId: string; name: string }> }).members || []).filter(row => row.userId !== me);
   const attempt = async (work: () => Promise<unknown>, done: string) => { setProblem(''); setSavedWithLoginError(false); try { await work(); toast(done); return true; } catch (failure) { setProblem(problemText(failure, '操作未完成，请重试')); return false; } };
   const save = async () => {
-    if (!editing) return; const { password, aliasText, ...input } = editing.form;
+    if (!editing||recoverable) return; const { password, aliasText, ...input } = editing.form;
     const payload = { ...input, aliases: aliasText.split(/[,，\s]+/).map(item => item.trim()).filter(Boolean), memberIds: input.kind === 'shared' ? input.memberIds : [], transport: { ...input.transport, username: input.transport.username.trim() || input.address.trim() } };
     let id = editing.id;
     let settingsSaved = false;
     const saved = await attempt(async () => {
-      const receipt = await run({ type: 'email.account.save', payload: { ...(id ? { id } : {}), input: payload } } as MistCommand);
-      id = receipt.result.id || id;
+      try {
+        const receipt = await run({ type: 'email.account.save', payload: { ...(id ? { id } : {}), input: payload } } as MistCommand);
+        id = receipt.result.id || id;
+      }catch(failure){
+        const intent=(failure as {mistPendingCommand?:{requestId?:unknown;workspaceId?:unknown;actorId?:unknown}}|undefined)?.mistPendingCommand;
+        if(intent?.workspaceId===workspaceId&&workspaceId&&intent.actorId===me&&typeof intent.requestId==='string')
+          setPendingSave({requestId:intent.requestId,workspaceId,actorId:me,address:input.address});
+        throw failure;
+      }
       if (!id) throw new Error(uiText('邮箱保存结果待核对'));
       settingsSaved = true;
       if (password) await mail({ kind: 'bind', accountId: id, password });
@@ -654,12 +691,12 @@ function AccountsDrawer({ state, me, can, canAdmin, locked, run, mail, onClose }
     ? MAIL_SERVER_PRESETS.find(preset => preset.imapHost === transport.imapHost && preset.smtpHost === transport.smtpHost)?.value
     : undefined;
   return <Drawer open onClose={onClose} title={uiText(editing ? (editing.id ? '修改邮箱设置' : '接入邮箱') : '邮箱账号')} sub={uiText(editing ? undefined : '个人邮箱仅本人可见；共享邮箱对接入人与所选成员可见')} size="lg"
-    footer={editing ? <div className="mist-row" style={{ width: '100%' }}><span className="mist-spacer" /><Button onClick={() => setEditing(null)}>{uiText("返回")}</Button><Button variant="primary" disabled={locked || !f!.address.trim() || !f!.displayName.trim() || !f!.transport.imapHost.trim() || !f!.transport.smtpHost.trim() || (!editing.id && !f!.password)} onClick={() => void save()}>{uiText(f!.password ? '保存并验证登录' : '保存设置')}</Button></div>
+    footer={editing ? <div className="mist-row" style={{ width: '100%' }}><span className="mist-spacer" /><Button onClick={() => setEditing(null)}>{uiText("返回")}</Button>{recoverable?<Button variant="primary" loading={workspace.saving} disabled={workspace.saving} onClick={()=>void checkSave()}>{uiText('核对原操作结果')}</Button>:<Button variant="primary" disabled={locked || !f!.address.trim() || !f!.displayName.trim() || !f!.transport.imapHost.trim() || !f!.transport.smtpHost.trim() || (!editing.id && !f!.password)} onClick={() => void save()}>{uiText(f!.password ? '保存并验证登录' : '保存设置')}</Button>}</div>
       : <div className="mist-row" style={{ width: '100%' }}><span className="mist-spacer" /><Button onClick={onClose}>{uiText("关闭")}</Button>{can && <Button variant="primary" icon={Plus} disabled={locked} onClick={() => { setProblem(''); setEditing({ form: blankAccount() }); }}>{uiText("接入邮箱")}</Button>}</div>}>
     <MailReceivingNotice control={receiving}/>
     {problem && <Banner tone="bad" title={uiText(savedWithLoginError && editing ? "邮箱设置已保存，登录未确认" : "未完成")}>{problem}</Banner>}
     {editing && f ? <FormGrid>
-      <Field label={uiText("邮箱地址")} required><TextInput aria-label={uiText("邮箱地址")} type="email" value={f.address} onChange={event => set('address', event.target.value)} placeholder="name@company.com" /></Field>
+      <Field label={uiText("邮箱地址")} required><TextInput aria-label={uiText("邮箱地址")} type="email" disabled={!!recoverable} value={f.address} onChange={event => set('address', event.target.value)} placeholder="name@company.com" /></Field>
       <Field label={uiText("显示名称")} required><TextInput aria-label={uiText("显示名称")} value={f.displayName} onChange={event => set('displayName', event.target.value)} /></Field>
       <Field label={uiText("类型")} required hint={uiText(canAdmin ? '共享邮箱对所选成员可见' : '接入共享邮箱需要邮件账户管理权限')}><Select aria-label={uiText("邮箱类型")} value={f.kind} onChange={event => set('kind', event.target.value as AccountForm['kind'])} options={[{ value: 'personal', label: '个人邮箱' }, ...(canAdmin || f.kind === 'shared' ? [{ value: 'shared', label: '共享邮箱' }] : [])]} /></Field>
       <Field label={uiText("别名")} hint={uiText("可用作发件身份的其他地址，逗号分隔")}><TextInput aria-label={uiText("别名")} value={f.aliasText} onChange={event => set('aliasText', event.target.value)} /></Field>
