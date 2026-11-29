@@ -101,6 +101,52 @@ it('drops a queued refresh when the company changes before the old request settl
  expect(current.items).toEqual([notice('new-company')]);
 });
 
+it('refreshes on reconnect without polling while the connection is offline',async()=>{
+ vi.useFakeTimers();
+ const online=vi.spyOn(navigator,'onLine','get').mockReturnValue(true);
+ const first=notice(),recovered=notice('after-reconnect');
+ const request=vi.fn().mockResolvedValueOnce({items:[first]}).mockResolvedValue({items:[first,recovered]});
+ try{
+  await paint('sales:workspace',request);
+  online.mockReturnValue(false);
+  await act(async()=>{
+   window.dispatchEvent(new Event('offline'));
+   window.dispatchEvent(new Event('focus'));
+   window.dispatchEvent(new Event('bambook:agent-task-update'));
+   await vi.advanceTimersByTimeAsync(30_000);
+  });
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(current.items).toEqual([first]);
+  online.mockReturnValue(true);
+  await act(async()=>{window.dispatchEvent(new Event('online'));});
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(current.items).toEqual([first,recovered]);
+  expect(sounds.play).toHaveBeenCalledTimes(1);
+ }finally{online.mockRestore();}
+});
+
+it('waits until the tab is visible, then immediately reads notices once',async()=>{
+ vi.useFakeTimers();
+ const hidden=vi.spyOn(document,'hidden','get').mockReturnValue(true);
+ const request=vi.fn().mockResolvedValue({items:[notice()]});
+ try{
+  await paint('sales:workspace',request);
+  await act(async()=>{
+   window.dispatchEvent(new Event('online'));
+   window.dispatchEvent(new Event('bambook:agent-task-update'));
+   await vi.advanceTimersByTimeAsync(30_000);
+  });
+  expect(request).not.toHaveBeenCalled();
+  hidden.mockReturnValue(false);
+  await act(async()=>{
+   document.dispatchEvent(new Event('visibilitychange'));
+   window.dispatchEvent(new Event('focus'));
+  });
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(current.items).toEqual([notice()]);
+ }finally{hidden.mockRestore();}
+});
+
 it('releases a hung reminder read without erasing the last authorized list',async()=>{
  vi.useFakeTimers();
  let late!:(result:unknown)=>void;
