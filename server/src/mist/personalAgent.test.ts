@@ -3,6 +3,7 @@ import sharp from 'sharp';
 import {MistPrivateFiles} from './files';
 import request from 'supertest';import {mkdtemp,rm,writeFile} from 'node:fs/promises';import {tmpdir} from 'node:os';import path from 'node:path';import {randomUUID} from 'node:crypto';
 import {createMistLocalRuntime} from './local';import {createMistServer} from './server';
+import {taskRecord} from './agentTasks';
 import type {MistPlatformTaskWorker} from './platformTaskWorker';
 import type {LlmCompletionInput} from '../ai/llmProviders';
 import {identityRecord,resolveServiceCredential,ensurePersonalIdentity,assertServiceLease,serviceActorFromIdentity} from './agentIdentities';
@@ -18,7 +19,15 @@ function server(complete:(input:LlmCompletionInput)=>Promise<string>){const loca
 const tool=(name:string,args:Record<string,unknown>)=>JSON.stringify({name,arguments:args});
 
 it('uses the exact selected mail image and withdraws it from original and follow-up tasks after revocation',async()=>{
- const complete=vi.fn(async(_input:LlmCompletionInput)=>tool('bambook_task',{action:'finish',outcome:'succeeded',result:'图片核对完成'}));
+ let modelStarted=false, releaseModel!:()=>void;
+ const modelHold=new Promise<void>(resolve=>{releaseModel=resolve;});
+ const complete=vi.fn(async(input:LlmCompletionInput)=>{
+  if(input.messages[0].content.includes('模拟运行中撤权')){
+   modelStarted=true;
+   await modelHold;
+  }
+  return tool('bambook_task',{action:'finish',outcome:'succeeded',result:'图片核对完成'});
+ });
  const {app,local,worker}=server(complete);
  worker.start(3_600_000);
  const member=await human(app,'demo-sales'), workspaceId=member.workspace.id;
@@ -57,8 +66,21 @@ it('uses the exact selected mail image and withdraws it from original and follow
   requestId:randomUUID(),name:'再次核对图片',instructions:'核对同一图片',conversationId:input.conversationId,
   attachmentRefs:[{taskId:item.id,fileId:file.id}],
  }).expect(201);
- await saveEmail(email.accounts.map(account=>account.id===accountId?{...account,memberIds:[]}:account));
- for(const id of [item.id,followUp.id]){
+ const {body:{item:inFlight}}=await member.client.post(create).send({
+  ...input,requestId:randomUUID(),instructions:'模拟运行中撤权',
+ }).expect(201);
+ await worker.tick();
+ try {
+  await vi.waitFor(()=>expect(modelStarted).toBe(true));
+  await saveEmail(email.accounts.map(account=>account.id===accountId?{...account,memberIds:[]}:account));
+ } finally {
+  releaseModel();
+ }
+ await worker.settled();
+ const ended=(await taskRecord(local.database,workspaceId,inFlight.id)).value;
+ expect(ended).toMatchObject({state:'cancelled',lastAction:'mail_attachment_revoked',result:''});
+ expect(ended.lease).toBeUndefined();
+ for(const id of [item.id,followUp.id,inFlight.id]){
   const task=member.base+'/agent-tasks/'+id;
   await member.client.get(task).expect(200).expect(res=>{
    expect(res.body.item.contentRestricted).toBe(true);

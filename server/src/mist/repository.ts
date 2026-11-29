@@ -280,6 +280,9 @@ const PREVIEW_UNSUPPORTED = new Set(['platform.credit.issue', 'fulfillment.procu
 export type PlatformTaskImageCache = Map<string, { sha256: string; url: string }>;
 const MAX_CACHED_TASK_IMAGE_URL_LENGTH = 1024 * 1024;
 const TASK_ATTACHMENT_SOURCE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+class TaskMailAttachmentAccessChanged extends MistApiError {
+  constructor() { super('AGENT_TASK_SCOPE_CHANGED','任务可见范围已变化，请重新安排任务',403); }
+}
 
 function taskAttachmentRefs(value: unknown): TaskAttachmentRef[] {
   if (value === undefined) return [];
@@ -463,7 +466,21 @@ export class MistRepository {
       return reservePlatformModelTurn(db,{...prior,...actor},lease,Date.now(),preparedImageCount,preparedPdfPageCount);
     });
   }
-  async releasePlatformTask(prior:AgentActor,issue?:PlatformTaskReleaseIssue,providerRetryAt?:number){return this.connectionTransaction(async db=>{const{actor}=await this.own(db,prior,prior.agentTaskLease!.workspaceId);return releasePlatformTask(db,{...prior,...actor},prior.agentTaskLease!,issue,Date.now(),providerRetryAt);});}
+  async releasePlatformTask(prior:AgentActor,issue?:PlatformTaskReleaseIssue,providerRetryAt?:number){
+    const lease=prior.agentTaskLease!;
+    return this.connectionTransaction(async db=>{
+      let actor:TokenPayload;
+      let releaseIssue=issue;
+      try { ({actor}=await this.own(db,prior,lease.workspaceId)); }
+      catch(error){
+        if(!(error instanceof TaskMailAttachmentAccessChanged))throw error;
+        // The source was already checked. Only a live executor lease may end this task.
+        actor=await this.authorize(db,prior);
+        releaseIssue='mail_attachment_revoked';
+      }
+      return releasePlatformTask(db,{...prior,...actor},lease,releaseIssue,Date.now(),providerRetryAt);
+    });
+  }
   private mailStateWake?: () => void;
   setMailStateWake(wake: () => void) { this.mailStateWake = wake; }
   constructor(private readonly prisma: any, private readonly contract: MistContract, private readonly files: MistPrivateFiles, private readonly authorize: FreshAuthority = freshMistAuthority, private readonly now = () => new Date(), private readonly creditArchiveBuilder: (snapshot: MistCreditPrintSnapshot, options?: {draft?: boolean}) => Promise<PreparedCreditIssueArchive> = buildIssueArchive, private readonly quotationPdfRenderer?: (html: string) => Promise<PdfRenderResult>, private readonly verifyPassword: MistPasswordVerifier = verifyAccountPassword, private reauthLimiter?: LoginRateLimiter) {}
@@ -576,19 +593,27 @@ export class MistRepository {
   private async taskValidationActor(db:any,prior:TokenPayload,actor:TokenPayload){
     if(isAgentActor(prior)&&prior.agentTaskLease&&(prior as any).mailStateWorker===true){const c=(await taskRecord(db,prior.agentTaskLease.workspaceId,prior.agentTaskLease.taskId)).value;return this.authorize(db,{...prior,permissionCeiling:[...c.ceiling]});}return actor;
   }
-  private taskSourcesAllowed(row:MistWorkspaceRow,actor:TokenPayload,c:TaskRecord,visible?:MistState,checkSources?:ReturnType<typeof prepareTaskSourceVisibility>){
-    if(c.ownerId!==actor.userId||!c.ceiling.every(scope=>hasScope(actor,scope as any)))return false;
+  private taskSourceAccess(row:MistWorkspaceRow,actor:TokenPayload,c:TaskRecord,visible?:MistState,checkSources?:ReturnType<typeof prepareTaskSourceVisibility>){
+    if(c.ownerId!==actor.userId||!c.ceiling.every(scope=>hasScope(actor,scope as any)))return 'changed';
     const scope=scopeOf(row),projected=visible??this.accessView(row,actor,scope).state;
     const scopeHash=sourceHashForTask(c,row.state,scope);
-    if(!scopeHash)return false;
-    const sourcesAllowed=checkSources ? checkSources(c.sources,scopeHash) : taskSourcesVisible(c.sources,scopeHash,projected,row.state,scope);
+    if(!scopeHash)return 'changed';
     const mailAllowed = !c.mailAttachmentOrigins?.length || hasScope(actor,'emails:read') && c.mailAttachmentOrigins.every(ref=>{
       const file = visibleTaskMailAttachment(projected,row.id,ref);
       return file && c.attachments?.some(saved=>this.sameTaskAttachment(saved,file));
     });
-    return sourcesAllowed&&mailAllowed&&taskIntentRefsVisible(c.intentRefs??[],actor,projected)&&dueOrdersVisible(c.dueOrderScope,actor,projected);
+    if(!mailAllowed)return 'mail_attachment_revoked';
+    const sourcesAllowed=checkSources ? checkSources(c.sources,scopeHash) : taskSourcesVisible(c.sources,scopeHash,projected,row.state,scope);
+    return sourcesAllowed&&taskIntentRefsVisible(c.intentRefs??[],actor,projected)&&dueOrdersVisible(c.dueOrderScope,actor,projected)?'allowed':'changed';
   }
-  private assertTaskSources(row:MistWorkspaceRow,actor:TokenPayload,c:TaskRecord){if(!this.taskSourcesAllowed(row,actor,c))fail('AGENT_TASK_SCOPE_CHANGED','任务可见范围已变化，请重新安排任务',403);}
+  private taskSourcesAllowed(row:MistWorkspaceRow,actor:TokenPayload,c:TaskRecord,visible?:MistState,checkSources?:ReturnType<typeof prepareTaskSourceVisibility>){
+    return this.taskSourceAccess(row,actor,c,visible,checkSources)==='allowed';
+  }
+  private assertTaskSources(row:MistWorkspaceRow,actor:TokenPayload,c:TaskRecord){
+    const access=this.taskSourceAccess(row,actor,c);
+    if(access==='mail_attachment_revoked')throw new TaskMailAttachmentAccessChanged();
+    if(access!=='allowed')fail('AGENT_TASK_SCOPE_CHANGED','任务可见范围已变化，请重新安排任务',403);
+  }
   private async taskViewSourcesAllowed(db: any, row: MistWorkspaceRow, actor: TokenPayload, task: TaskRecord, visible?: MistState, checkSources?: ReturnType<typeof prepareTaskSourceVisibility>) {
     if (!this.taskSourcesAllowed(row, actor, task, visible, checkSources)) return false;
     try {

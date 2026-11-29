@@ -532,11 +532,22 @@ export async function acknowledgePlatformStep(db:any,actor:AgentActor,lease:Agen
   await save(db,row,c,n);
 }
 /** Release only this completed local runner; human stop/pause or a revoked grant always wins. */
-export type PlatformTaskReleaseIssue = 'model_unavailable' | 'model_timeout' | 'model_response_invalid' | 'model_cooldown' | 'daily_limit' | 'quota_pending'
+export type PlatformTaskReleaseIssue = 'model_unavailable' | 'model_timeout' | 'model_response_invalid' | 'model_cooldown' | 'daily_limit' | 'quota_pending' | 'mail_attachment_revoked'
   | {kind:'task_original_unavailable';fileId:string};
 export async function releasePlatformTask(db:any,actor:AgentActor,lease:AgentTaskLease,issue:PlatformTaskReleaseIssue|undefined,now:number,providerRetryAt?:number){
   await lockTaskRecord(db,lease.workspaceId,lease.taskId);const{row,value:c}=await assertTaskLease(db,actor,lease,now);
   if(c.executor!=='platform'||actor.agentExecutor!=='platform'||!c.platform)fail('FORBIDDEN','请使用平台任务执行器',403);
+  if(issue==='mail_attachment_revoked'){
+    const requestId=randomUUID(),action='mail_attachment_revoked';
+    const checkpoint=c.locale==='en-US'?'Mail attachment access was withdrawn. The task stopped.':'邮件附件访问权限已变更，任务已停止。';
+    const n={...next(c,now,action,requestId,[]),state:'cancelled' as const,controlVersion:c.controlVersion+1,
+      runtimeUsedMs:usedRuntime(c,now),lease:undefined,checkpoint,waitingProposalIds:[],
+      platform:{...c.platform,nextRunAt:c.expiresAt,issue:undefined,retryAt:undefined,providerRetryAt:undefined,
+        modelFallbackAt:undefined,waitingForModelQuota:undefined,checkpointBeforeIssue:undefined}};
+    await save(db,row,c,n);
+    await event(db,n,actor,action,requestId,now);
+    return;
+  }
   if(issue==='quota_pending'){
     await save(db,row,c,{...c,version:c.version+1,state:'queued',runtimeUsedMs:usedRuntime(c,now),lease:undefined,
       checkpoint:c.platform.checkpointBeforeIssue??c.checkpoint,
