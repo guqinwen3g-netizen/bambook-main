@@ -356,11 +356,9 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
           try{
             const latest=await readCoworkTask(base,task.id,controller.signal);
             if(!current())return;
-            if(restrictedTask(latest)){
-              const snapshot=authorizedSnapshot(latest);
-              setTasks(old=>old.map(previous=>mergeTaskUpdate(previous,snapshot)));
-              return;
-            }
+            const snapshot=authorizedSnapshot(latest);
+            setTasks(old=>old.map(previous=>mergeTaskUpdate(previous,snapshot)));
+            if(restrictedTask(snapshot))return;
           }catch(problem){
             if(!current())return;
             if([401,403,404].includes(Number((problem as {status?:number})?.status))){
