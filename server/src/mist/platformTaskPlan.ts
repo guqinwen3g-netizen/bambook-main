@@ -668,6 +668,85 @@ export function resolvePlatformFileContinuation(
   if (last?.compacted || result?.hasMore !== true || !isFileTextCursor(result.nextCursor)) return resolved;
   return { ...resolved, arguments: { ...resolved.arguments, cursor: result.nextCursor } };
 }
+/** A subtotal alone uses the source's exact subtotal without fetching every line. */
+export function requestsAllConvertedQuotationLines(instructions:string):boolean {
+  const instruction=splitTaskRequest(instructions).normalize('NFKC')
+    .replace(/```[\s\S]*?```|^\s*>[^\n]*|“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"/gm,' ');
+  return instruction.split(/[。！？.!?；;\n，,]/u).some(clause=>{
+    const converted=/转单(?:的)?(?:报价)?(?:条目|明细|行)|(?:converted|conversion|transferred) (?:quotation[ -]|quote[ -])?(?:line(?: item)?s|entries)/iu;
+    if(!converted.test(clause)||/(?:不需要|无需|不用|不要|不必|不要求)[^。]{0,12}(?:逐[条笔行]|全部|每[个条笔行])|\b(?:do not|don't|no need to|without)\b.{0,30}\b(?:each|every|all|individual|line by line)\b/iu.test(clause))return false;
+    const selected=/(?:指定|选定)(?:的)?(?:转单|报价)?(?:条目|明细|行)|第\s*[0-9]+\s*(?:条|笔|行)|(?:前|后)\s*[0-9一二三四五六七八九十]+\s*(?:条|笔|行)|\b(?:selected|specified) (?:converted )?(?:quote |quotation )?(?:lines|entries)\b|\b(?:first|last) (?:\d+|few)\b/iu;
+    if(selected.test(clause))return false;
+    const individual=/逐[条笔行]|每[个条笔行]|\b(?:each|every|line[- ]by[- ]line|individual(?:ly)?)\b/iu.test(clause);
+    const aggregate=/(?:[小合总]计|总额|汇总|\b(?:sub)?total\b|\b(?:aggregate|sum)\b)/iu.test(clause);
+    return individual||!aggregate&&/(?:全部|所有|完整|\ball\b|\bcomplete\b)/iu.test(clause);
+  });
+}
+
+type ConvertedQuotationPage={
+  id?:string;type?:string;data?:{currency?:string};
+  orderConversion?:{
+    order?:{id?:string};relation?:string;sourceHash?:string;matchingLineCount?:number;
+    offset?:number;truncated?:boolean;nextOffset?:number;lines?:Array<{lineNumber?:number}>;
+  };
+};
+
+type ConvertedQuotationCoverage={
+  quoteId:string;orderId:string;currency:string;sourceHash:string;relation:string;lastLineNumber:number;
+  linesRead:number;matchingLineCount:number;incomplete?:true;nextPlan?:PlatformTaskPlan;
+};
+
+/** Coverage advances only on the consecutive pages of one authorized quote/order snapshot. */
+export function convertedQuotationCoverage(steps:readonly PlatformTaskStep[]) {
+  const chains=new Map<string,ConvertedQuotationCoverage>();
+  for(const {plan,result,compacted} of steps){
+    const {type,id,orderId,lineOffset,lineSourceHash}=plan.arguments;
+    if(plan.name!=='bambook_get'||type!=='quotation'||typeof id!=='string'||typeof orderId!=='string'||result===undefined)continue;
+    const key=JSON.stringify([id,orderId]),previous=chains.get(key);
+    const receipt=result as {error?:boolean;object?:ConvertedQuotationPage}|undefined;
+    const quote=receipt?.object,page=quote?.orderConversion,offset=lineOffset??0;
+    if(compacted||receipt?.error||quote?.type!=='quotation'||!quote.id||!quote.data?.currency||!page?.order?.id||!page.relation
+      ||typeof page.sourceHash!=='string'||!/^[a-f0-9]{64}$/.test(page.sourceHash)||page.offset!==offset||typeof offset!=='number'
+      ||!Number.isSafeInteger(offset)||offset<0||typeof page.matchingLineCount!=='number'||!Number.isSafeInteger(page.matchingLineCount)
+      ||!Array.isArray(page.lines)||!page.lines.length){
+      if(previous)chains.set(key,{...previous,incomplete:true,nextPlan:undefined});
+      continue;
+    }
+    const next=offset+page.lines.length;
+    const hasMore=next<page.matchingLineCount;
+    const sameSnapshot=previous?.quoteId===quote.id&&previous.orderId===page.order.id
+      &&previous.currency===quote.data.currency&&previous.relation===page.relation
+      &&previous.sourceHash===page.sourceHash&&previous.matchingLineCount===page.matchingLineCount;
+    const target={quoteId:quote.id,orderId:page.order.id,currency:quote.data.currency,sourceHash:page.sourceHash,
+      relation:page.relation,matchingLineCount:page.matchingLineCount};
+    if(offset!==0&&!previous){
+      // A tail without its durable head cannot establish coverage.
+      chains.set(key,{...target,lastLineNumber:0,linesRead:0,
+        nextPlan:{name:'bambook_get',arguments:{type:'quotation',id,orderId,lineOffset:0,lineSourceHash:page.sourceHash}}});
+      continue;
+    }
+    if(offset!==0&&(!sameSnapshot||previous.incomplete||previous.linesRead!==offset||lineSourceHash!==page.sourceHash)){
+      if(previous?.linesRead)chains.set(key,{...previous,incomplete:true,nextPlan:undefined});
+      continue;
+    }
+    let lastLineNumber=offset===0?0:previous!.lastLineNumber;
+    const consecutive=page.lines.every(({lineNumber})=>{
+      if(typeof lineNumber!=='number'||!Number.isSafeInteger(lineNumber)||lineNumber<=lastLineNumber)return false;
+      lastLineNumber=lineNumber;
+      return true;
+    });
+    if(!consecutive||next>page.matchingLineCount||page.truncated!==hasMore||(hasMore?page.nextOffset!==next:page.nextOffset!==undefined)){
+      if(previous)chains.set(key,{...previous,incomplete:true,nextPlan:undefined});
+      continue;
+    }
+    const nextPlan:PlatformTaskPlan|undefined=hasMore
+      ?{name:'bambook_get',arguments:{type:'quotation',id,orderId,lineOffset:next,lineSourceHash:page.sourceHash}}
+      :undefined;
+    chains.set(key,{...target,lastLineNumber,linesRead:next,nextPlan});
+  }
+  return [...chains.values()];
+}
+
 /** Label the amount scopes from one complete quotation read without calculating or refetching business values. */
 function quotationAmountScope(result: unknown) {
   const read = result as { error?: boolean; object?: { type: string; truncated: boolean; data?: Partial<MarketQuotation> } } | undefined;
@@ -791,7 +870,12 @@ export function platformTaskHistory(steps:PlatformTaskStep[]){
     if(key&&!duplicateOf)readResults.set(key,step.id);
   }
   const included=new Set(recent.map(item=>item.operationId));
-  const coverage=pdfReadCoverage(steps.filter(step=>included.has(step.id)));
+  const includedSteps=steps.filter(step=>included.has(step.id));
+  const coverage=pdfReadCoverage(includedSteps);
+  const convertedQuotationLines=convertedQuotationCoverage(includedSteps)
+    .map(({quoteId,orderId,linesRead,matchingLineCount,incomplete,nextPlan})=>({
+      quoteId,orderId,linesRead,matchingLineCount,complete:!incomplete&&!nextPlan,
+    }));
   const pdfCoverage=[...coverage].flatMap(([fileId,read])=>!read.next
     ? [{fileId,pagesChecked:read.pages,pagesWithoutText:read.pagesWithoutText}] : []);
   const pdfPendingCoverage=[...coverage].flatMap(([fileId,read])=>{
@@ -817,7 +901,7 @@ export function platformTaskHistory(steps:PlatformTaskStep[]){
     return ranges.length?[{fileId,ranges}]:[];
   });
   return{recent,...(pdfCoverage.length?{pdfCoverage}:{}),...(pdfPendingCoverage.length?{pdfPendingCoverage}:{}),
-    ...(pdfTextPageRanges.length?{pdfTextPageRanges}:{}),
+    ...(pdfTextPageRanges.length?{pdfTextPageRanges}:{}),...(convertedQuotationLines.length?{convertedQuotationLines}:{}),
     omitted:steps.filter(s=>s.result!==undefined).length-recent.length,operations:steps.map(s=>({operationId:s.id,name:s.plan.name,completed:s.result!==undefined}))};
 }
 /** Keep durable completed-operation references, while bounding the registry and future prompts. */

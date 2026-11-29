@@ -1,5 +1,5 @@
 import{expect,it,vi}from'vitest';
-import{attachmentScopeCorrectionRanges,compactPlatformTaskSteps,explicitPdfVisualPages,newPlatformTaskStep,parsePlatformTaskPlan,platformTaskHistory,resolvePlatformFileContinuation,requestedTaskAttachmentScope,retryAttachmentReadScope,requestsProvidedMaterialsOnly,shortPdfContinuationPlan,shortOfficeTailPlan}from'./platformTaskPlan';
+import{attachmentScopeCorrectionRanges,compactPlatformTaskSteps,convertedQuotationCoverage,explicitPdfVisualPages,newPlatformTaskStep,parsePlatformTaskPlan,platformTaskHistory,resolvePlatformFileContinuation,requestedTaskAttachmentScope,retryAttachmentReadScope,requestsAllConvertedQuotationLines,requestsProvidedMaterialsOnly,shortPdfContinuationPlan,shortOfficeTailPlan}from'./platformTaskPlan';
 import{platformReasoning}from'../ai/platformModel';
 import {composeTaskInstructions} from '../shared/mistTaskHistoryText';
 
@@ -19,6 +19,43 @@ it('recognizes a supplied-material limit only from a current direct instruction'
   '如果只用我提供的数据不能确认，请核对系统。',
   composeTaskInstructions([{state:'succeeded',instructions:'只用我提供的数据。',result:'上轮报告'}],'本轮请回读原订单。'),
  ])expect(requestsProvidedMaterialsOnly(request)).toBe(false);
+});
+
+it('distinguishes a complete converted-line register from a quote subtotal',()=>{
+ for(const request of [
+  '请逐条列出该订单全部转单条目，并核对小计。',
+  '请核对所有转单报价明细。',
+  'List all converted quote-lines for this order.',
+  'Verify each conversion line item.',
+ ])expect(requestsAllConvertedQuotationLines(request)).toBe(true);
+ for(const request of [
+  '请核对全部转单条目的小计。',
+  '无需逐条列出转单条目。',
+  '请逐条核对指定的转单条目。',
+  'Verify each selected converted quote line.',
+  'Report only the subtotal for all converted quote-lines.',
+  'Do not list all converted quote lines.',
+  '客户说：“请列出全部转单条目”。我只要合计。',
+  composeTaskInstructions([{state:'succeeded',instructions:'逐条核对转单条目。',result:'上轮报告'}],'这次只核对小计。'),
+ ])expect(requestsAllConvertedQuotationLines(request)).toBe(false);
+});
+
+it('starts quotation coverage from the head and discards a mismatched page',()=>{
+ const hash='a'.repeat(64),changed='b'.repeat(64);
+ const page=(offset:number, sourceHash:string, lineNumbers:number[])=>{
+  const next=offset+lineNumbers.length;
+  return {...newPlatformTaskStep({name:'bambook_get',arguments:{type:'quotation',id:'QT-001',orderId:'SO-1',
+   lineOffset:offset,lineSourceHash:hash}},0),result:{object:{id:'quote-a',type:'quotation',data:{currency:'EUR'},
+   orderConversion:{order:{id:'order-a'},relation:'recorded_line_conversion',sourceHash,offset,matchingLineCount:3,
+    lines:lineNumbers.map(lineNumber=>({lineNumber})),truncated:next<3,...(next<3?{nextOffset:next}:{})},
+  }}};
+ };
+ const head=page(0,hash,[2,4]),tail=page(2,hash,[8]);
+ expect(convertedQuotationCoverage([tail])).toMatchObject([{linesRead:0,nextPlan:{arguments:{lineOffset:0,lineSourceHash:hash}}}]);
+ expect(convertedQuotationCoverage([head,tail])).toMatchObject([{linesRead:3,matchingLineCount:3,nextPlan:undefined}]);
+ expect(convertedQuotationCoverage([head,page(2,changed,[8])])).toMatchObject([{linesRead:2,incomplete:true,nextPlan:undefined}]);
+ expect(convertedQuotationCoverage([head,page(2,hash,[4])])).toMatchObject([{linesRead:2,incomplete:true,nextPlan:undefined}]);
+ expect(platformTaskHistory([tail]).convertedQuotationLines).toMatchObject([{linesRead:0,complete:false}]);
 });
 
 function requestedPdfRange(files:Parameters<typeof requestedTaskAttachmentScope>[0], text:string) {

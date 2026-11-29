@@ -729,6 +729,72 @@ it.each(['partial overlap','all selected','ambiguous revision'])('checks the obs
  else expect(facts.task.instructions).toContain(marker);
 });
 
+it.each(['all entries','source changed','subtotal only'] as const)('bounds converted quotation pagination for %s',async scenario=>{
+ const finish=tool('bambook_task',{action:'finish',outcome:'succeeded',result:'已逐笔核对该订单的报价转单条目。'});
+ let orderId='';
+ const quoteId=randomUUID();
+ const complete=vi.fn(async(_input:LlmCompletionInput)=>finish)
+  .mockImplementationOnce(async()=>tool('bambook_get',{type:'quotation',id:quoteId,orderId}));
+ const f=await fixture(complete,{mode:'read'});
+ const [order,other]=f.workspace.state.orders;orderId=order.id;
+ const marker='LAST-CONVERTED-STYLE';
+ const lines=Array.from({length:80},(_,index)=>({
+  id:'sim-quote-line-'+index,name:'模拟面料条目 '.repeat(45),style:index===79?marker:'SIM-'+index,
+  qty:'1',unit:'米',price:'20.00',amount:'20.00',conversion:{orderId,orderCode:order.code},
+ }));
+ const unrelated={...lines[0],id:'unrelated',style:'OTHER-ORDER-STYLE',amount:'100.00',conversion:{orderId:other.id,orderCode:other.code}};
+ const quote={...f.workspace.state.market.quotations[0],id:quoteId,code:'QT-SIM-MULTIPAGE',customerId:order.customerId,
+  currency:'EUR',total:'1700.00',paymentTerms:'T/T',convertedOrderId:orderId,lines:[...lines,unrelated]};
+ const storeQuote=async () => f.local.database.$transaction(async db=>{
+  const row=await db.mistWorkspace.findUnique({where:{id:f.workspace.id}});
+  await db.mistWorkspace.update({where:{id:f.workspace.id},data:{state:{...row.state,market:{...row.state.market,quotations:[quote]}}}});
+ });
+ await storeQuote();
+ if(scenario==='source changed'){
+  const acknowledge=f.repository.acknowledgePlatformTaskStep.bind(f.repository);
+  let changed=false;
+  vi.spyOn(f.repository,'acknowledgePlatformTaskStep').mockImplementation(async(actor,id,result)=>{
+   await acknowledge(actor,id,result);
+   const conversion=(result as {object?:{orderConversion?:{truncated?:boolean;offset?:number}}})?.object?.orderConversion;
+   if(!changed&&conversion?.truncated&&conversion.offset===0){
+    lines[79].amount='20.10';
+    changed=true;
+    await storeQuote();
+   }
+  });
+ }
+ f.worker.start(3_600_000);
+ const instructions=scenario==='subtotal only'
+  ?'只核对该订单的报价转单条目小计，不需要逐条列出。'
+  :'请追溯原报价，逐条列出该订单的全部转单条目，并核对条目小计。';
+ const task=(await f.human.post(f.base+'/personal-agent/tasks').send({requestId:randomUUID(),
+  name:'报价转单核对',instructions,intentRefs:[{kind:'orders',id:orderId}]}).expect(201)).body.item;
+ await f.drain();
+ const {value}=await taskRecord(f.local.database,f.workspace.id,task.id);
+ const reads=value.platform!.steps.filter(step=>step.plan.name==='bambook_get'&&step.plan.arguments.type==='quotation');
+ expect(reads[0].result).toMatchObject({object:{id:quoteId,data:{currency:'EUR',total:'1700.00'},
+  orderConversion:{matchingLineCount:80,offset:0,truncated:true}}});
+ expect(reads.every(step=>step.plan.arguments.orderId===orderId)).toBe(true);
+ if(scenario==='source changed'){
+  expect(await f.current(task.id)).toMatchObject({state:'failed',result:expect.stringContaining('未核对完整')});
+  expect(reads).toHaveLength(2);
+  expect(complete).toHaveBeenCalledTimes(1);
+  return;
+ }
+ expect(await f.current(task.id)).toMatchObject({state:'succeeded'});
+ expect(complete).toHaveBeenCalledTimes(2);
+ const input=String(complete.mock.calls[1][0].messages[0].content);
+ expect(input).not.toContain('OTHER-ORDER-STYLE');
+ if(scenario==='all entries'){
+  expect(reads.length).toBeGreaterThan(1);
+  expect(input).toContain(marker);
+  expect(input).toContain('"linesRead":80');
+ }else{
+  expect(reads).toHaveLength(1);
+  expect(input).not.toContain(marker);
+ }
+});
+
 it('strips legacy automatic history and keeps an identical request replay bound to its original receipt', async () => {
  const stale='LEGACY-CACHED-REPORT-DO-NOT-SEND';
  const current='本次只核对公开状态。';
