@@ -15,7 +15,7 @@ import {recoverFromWorkspaceNotice} from './workspaceNoticeRecovery';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 const BASE = '/api/mist/workspaces';
 const A = 'workspace-a', B = 'workspace-b', C = 'workspace-c', D = 'workspace-d';
-type ResponseData = { ok: boolean; status: number; json: () => Promise<any>; headers?: {get:(name:string)=>string|null}; blob?:()=>Promise<Blob> };
+type ResponseData = { ok: boolean; status: number; json: () => Promise<any>; headers?: {get:(name:string)=>string|null}; body?:ReadableStream<Uint8Array>; blob?:()=>Promise<Blob> };
 type Request = { url: string; method: string; init: RequestInit; actor: string };
 let host: HTMLElement, root: Root, api: MistWorkspaceContext, strict = false;
 let stores: Map<string, MistWorkspaceEnvelope>, receipts: Map<string, MistRunReceipt>, calls: Request[];
@@ -695,6 +695,63 @@ it('drops late task attachment bytes after a report cancels its download', async
   await resolve(bytes, new Blob(['data']));
   expect(await downloading).toMatchObject({name:'AbortError'});
   expect(create).not.toHaveBeenCalled();
+});
+
+it('ends a task original request if no response arrives before the idle deadline',async()=>{
+  await mount();
+  const file={id:'private-file',name:'private.pdf',size:4,mimeType:'application/pdf'};
+  let fetchSignal:AbortSignal|undefined;
+  intercept=request=>{
+    if(!request.url.endsWith('/attachments/private-file'))return;
+    fetchSignal=request.init.signal??undefined;
+    return new Promise(()=>{});
+  };
+  vi.useFakeTimers();
+  try{
+    const result=capture(api.readTaskAttachment('task-a',file));
+    await act(async()=>vi.advanceTimersByTimeAsync(30_000));
+    expect(fetchSignal?.aborted).toBe(true);
+    expect(await result).toMatchObject({message:'附件读取超时'});
+  }finally{vi.useRealTimers();}
+});
+
+it('allows a slowly streaming original to finish when bytes keep arriving',async()=>{
+  await mount();
+  const file={id:'private-file',name:'private.pdf',size:4,mimeType:'application/pdf'};
+  let source!:ReadableStreamDefaultController<Uint8Array>;
+  const body=new ReadableStream<Uint8Array>({start(controller){source=controller;}});
+  const original=new Response(body,{headers:{'Content-Type':file.mimeType}});
+  intercept=request=>request.url.endsWith('/attachments/private-file')?original:undefined;
+  vi.useFakeTimers();
+  try{
+    const result=api.readTaskAttachment('task-a',file);
+    await act(async()=>vi.advanceTimersByTimeAsync(25_000));
+    source.enqueue(new Uint8Array([1,2]));
+    await act(async()=>vi.advanceTimersByTimeAsync(25_000));
+    source.enqueue(new Uint8Array([3,4]));
+    source.close();
+    const blob=await result;
+    expect(blob.type).toBe(file.mimeType);
+    expect([...new Uint8Array(await blob.arrayBuffer())]).toEqual([1,2,3,4]);
+  }finally{vi.useRealTimers();}
+});
+
+it('cancels the original response stream if transfer stops after some bytes',async()=>{
+  await mount();
+  const file={id:'private-file',name:'private.pdf',size:4,mimeType:'application/pdf'};
+  const cancel=vi.fn();
+  const original=new Response(new ReadableStream({
+    start(controller){controller.enqueue(new Uint8Array([1,2]));},
+    cancel,
+  }));
+  intercept=request=>request.url.endsWith('/attachments/private-file')?original:undefined;
+  vi.useFakeTimers();
+  try{
+    const result=capture(api.readTaskAttachment('task-a',file));
+    await act(async()=>vi.advanceTimersByTimeAsync(30_000));
+    expect(await result).toMatchObject({message:'附件读取超时'});
+    expect(cancel).toHaveBeenCalledOnce();
+  }finally{vi.useRealTimers();}
 });
 
 it('rejects a callback retained after the provider unmounts', async () => {
