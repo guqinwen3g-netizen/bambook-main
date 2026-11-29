@@ -10,7 +10,7 @@ type WorkbookScopeConflict = 'invalid_rows' | 'multiple_worksheets' | 'multiple_
 export type WorkbookReadChallenge = ChallengeBinding & (
   | { kind: 'file'; candidateIds: readonly string[] }
   | { kind: 'worksheet'; fileId: string }
-  | { kind: 'conflict'; reason: WorkbookScopeConflict; fileId?: string; priorBound?: WorkbookReadBound }
+  | { kind: 'conflict'; reason: WorkbookScopeConflict; fileId?: string; priorBound?: WorkbookReadBound; canCorrectRows?: true }
 );
 export type MultiWorkbookReadScope = {
   byFile: ReadonlyMap<string, WorkbookReadBound>;
@@ -112,6 +112,7 @@ export function resolveMultiWorkbookReadScope(
   questions: readonly AgentTaskQuestion[] = [],
   inherited: readonly TaskAttachmentReadScope[] = [],
   choices: ReadonlyMap<string, string> = new Map(),
+  rowCorrections?: ReadonlyMap<string, readonly PdfPageRange[]>,
 ): MultiWorkbookReadScope | undefined {
   const workbooks = taskWorkbookChoices(attachments);
   if (!workbooks.length) return;
@@ -137,6 +138,7 @@ export function resolveMultiWorkbookReadScope(
   if (clauses.length < 2 && inheritedIds.size < 2 && !namesNewWorkbook) return;
 
   const byFile = new Map<string, WorkbookReadBound>();
+  const rowBoundSource = new Map<string, string | undefined>();
   const originalWorkbookIds = new Set<string>();
   const held = new Set(excluded);
   const challenges: WorkbookReadChallenge[] = [];
@@ -146,9 +148,21 @@ export function resolveMultiWorkbookReadScope(
     const reason = previous && previous.worksheet !== bound.worksheet ? 'different_worksheet'
       : rows?.length === 0 ? 'disjoint_rows' : undefined;
     if (reason) {
-      challenges.push({ ...binding, kind: 'conflict', fileId: bound.fileId, reason, priorBound: previous });
+      const allowed = previous?.rows;
+      const canCorrectRows = reason === 'disjoint_rows' && binding.sourceQuestionId && allowed?.length
+        && rowBoundSource.get(bound.fileId) !== binding.sourceQuestionId;
+      const correction = canCorrectRows ? rowCorrections?.get(binding.key) : undefined;
+      if (correction?.length && allowed && correction.every(({ from, to }) =>
+        Number.isSafeInteger(from) && Number.isSafeInteger(to) && from >= 1 && from <= to
+        && allowed.some(range => from >= range.from && to <= range.to))) {
+        byFile.set(bound.fileId, { ...bound, rows: mergeRows(correction) });
+        return;
+      }
+      challenges.push({ ...binding, kind: 'conflict', fileId: bound.fileId, reason, priorBound: previous,
+        ...(canCorrectRows ? { canCorrectRows: true } : {}) });
       held.add(bound.fileId);
     } else {
+      if (rows?.length && !previous?.rows) rowBoundSource.set(bound.fileId, binding.sourceQuestionId);
       byFile.set(bound.fileId, { ...bound, rows });
     }
   };

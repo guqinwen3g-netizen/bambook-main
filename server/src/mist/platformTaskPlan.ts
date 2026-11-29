@@ -436,7 +436,7 @@ export function requestedTaskAttachmentScope(attachments:AgentTaskView['attachme
   const legacyWorksheet=requestedWorkbookWorksheet(attachments,instructions,questions);
   const workbookResolution=resolveMultiWorkbookReadScope(attachments,instructions,questions,inherited,workbookChoices);
   // Keep the existing correction flow for one file. Do not fall back to unscoped text when an ambiguous multi-clause request had no legacy binding.
-  const multiWorkbook=workbookResolution&&(multipleWorkbookBindings(workbookResolution,questions)
+  let multiWorkbook=workbookResolution&&(multipleWorkbookBindings(workbookResolution,questions)
     ||!legacyWorksheet&&workbookResolution.challenges.length>0)?workbookResolution:undefined;
   let worksheet=multiWorkbook?undefined:legacyWorksheet;
   let scopeCorrection:AttachmentScopePrompt|undefined;
@@ -521,6 +521,21 @@ export function requestedTaskAttachmentScope(attachments:AgentTaskView['attachme
   const othersExcluded = EXCLUDE_OTHER_FILES.test(request)
     || /\b(?:do not|don't|never) (?:read|open|check|review|inspect) (?:any )?(?:other|remaining) (?:attachments|files)\b/iu.test(request);
   if(allExcluded)return {pdfRanges:new Map<string,PdfPageScope>(),pdfVisualRanges:new Map<string,PdfPageScope>(),worksheet:undefined,multiWorkbook:undefined,allowedFiles:new Set<string>(),pdfVisualChoice:undefined,pdfVisualCandidates:undefined,scopeCorrection:undefined,retryScopeConflict:undefined};
+  if(multiWorkbook){
+    const rowCorrections=new Map<string,readonly PdfPageRange[]>();
+    for(const challenge of multiWorkbook.challenges){
+      if(challenge.kind!=='conflict'||!challenge.canCorrectRows||!challenge.fileId||!challenge.sourceQuestionId||!challenge.priorBound?.rows?.length)continue;
+      const {fileId,sourceQuestionId}=challenge;
+      if(othersExcluded&&!multiWorkbook.originalWorkbookIds.has(fileId))continue;
+      // The persisted correction names the source answer and original, not a clause within that answer.
+      if(multiWorkbook.challenges.some(other=>other!==challenge&&other.kind==='conflict'
+        &&other.fileId===fileId&&other.sourceQuestionId===sourceQuestionId))continue;
+      const rows=correctedRanges({kind:'worksheet',fileId,sourceQuestionId,allowed:challenge.priorBound.rows});
+      if(rows)rowCorrections.set(challenge.key,rows);
+    }
+    if(rowCorrections.size)
+      multiWorkbook=resolveMultiWorkbookReadScope(attachments,instructions,questions,inherited,workbookChoices,rowCorrections)??multiWorkbook;
+  }
   const visualSelection=pdfChoice||pdfScopeConflict?undefined:selectVisualPdfPages(attachments,instructions,questions,pdfRanges,pdfVisualRanges,inherited);
   const pdfVisualChoice=visualSelection?.question;
   const pdfVisualCandidates=visualSelection?.candidates;

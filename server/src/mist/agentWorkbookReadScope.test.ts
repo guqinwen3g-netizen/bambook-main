@@ -191,6 +191,61 @@ it('does not replace the legacy one-workbook scope correction with a multi-workb
   });
 });
 
+const originalBoth = '请只读取 报价.xlsx 工作表「报价」第 2 至第 4 行。' + costClause;
+const disjointQuote = '请只读取 报价.xlsx 工作表「报价」第 5 行。';
+const bothUploaded = answered('both-source', disjointQuote + costClause, [quote.id, cost.id]);
+const correction = { sourceQuestionId: bothUploaded.id, fileId: quote.id, kind: 'worksheet' as const };
+
+it('narrows the original workbook bound with an exact supplemental correction and keeps the other workbook', () => {
+  const waiting = requestedTaskAttachmentScope([quote, cost], originalBoth, [bothUploaded]);
+  expect(waiting.scopeCorrection).toEqual({ ...correction, allowed: [{ from: 2, to: 4 }] });
+  expect(waiting.multiWorkbook?.blockedWorkbookIds.has(quote.id)).toBe(true);
+  const reply = { ...answered('corrected', '第 3 行'), attachmentScopeCorrection: correction };
+  const resolved = requestedTaskAttachmentScope([quote, cost], originalBoth, [bothUploaded, reply]);
+  expect(resolved.scopeCorrection).toBeUndefined();
+  expect(resolved.multiWorkbook?.challenges).toEqual([]);
+  expect([...resolved.multiWorkbook!.byFile.values()]).toEqual([
+    { fileId: quote.id, worksheet: '报价', rows: [{ from: 3, to: 3 }] },
+    { fileId: cost.id, worksheet: '成本', rows: [{ from: 4, to: 4 }] },
+  ]);
+  expect(retryAttachmentReadScope(quote, [quote, cost], originalBoth, [bothUploaded, reply])).toEqual({
+    fileId: quote.id, sheet: '报价', rows: [{ from: 3, to: 3 }],
+  });
+});
+
+it.each([
+  ['第 5 行', correction],
+  ['第 3 行', { ...correction, sourceQuestionId: 'different-upload' }],
+  ['第 3 行', { ...correction, fileId: cost.id }],
+  ['全部', correction],
+])('keeps the workbook blocked for a bad supplemental correction (%s)', (answer, binding) => {
+  const reply = { ...answered('incorrect', answer), attachmentScopeCorrection: binding };
+  const scope = requestedTaskAttachmentScope([quote, cost], originalBoth, [bothUploaded, reply]);
+  expect(scope.scopeCorrection).toEqual({ ...correction, allowed: [{ from: 2, to: 4 }] });
+  expect(scope.multiWorkbook?.blockedWorkbookIds.has(quote.id)).toBe(true);
+  expect(scope.multiWorkbook?.byFile.get(quote.id)).toBeUndefined();
+  expect(scope.multiWorkbook?.byFile.get(cost.id)?.rows).toEqual([{ from: 4, to: 4 }]);
+});
+
+it('does not use one correction for multiple disjoint clauses in the same answer and file', () => {
+  const ambiguous = { ...bothUploaded, answer: disjointQuote + '请只读取 报价.xlsx 工作表「报价」第 6 行。' };
+  const reply = { ...answered('ambiguous-correction', '第 3 行'), attachmentScopeCorrection: correction };
+  const scope = requestedTaskAttachmentScope([quote, cost], originalBoth, [ambiguous, reply]);
+  expect(scope.scopeCorrection).toBeUndefined();
+  expect(scope.multiWorkbook?.challenges).toHaveLength(2);
+  expect(scope.multiWorkbook?.blockedWorkbookIds.has(quote.id)).toBe(true);
+  expect([...scope.multiWorkbook!.byFile.keys()]).toEqual([cost.id]);
+});
+
+it.each([costClause, '请只读取 报价.xlsx 工作表「报价」。' + costClause])(
+  'does not invent a prior row range from contradictory supplemental clauses (%s)', original => {
+  const answer = answered('only-supplement', quoteClause + disjointQuote, [quote.id]);
+  const scope = requestedTaskAttachmentScope([quote, cost], original, [answer]);
+  expect(scope.scopeCorrection).toBeUndefined();
+  expect(scope.multiWorkbook?.challenges).toMatchObject([{ fileId: quote.id, reason: 'disjoint_rows' }]);
+  expect([...scope.multiWorkbook!.byFile.keys()]).toEqual([cost.id]);
+});
+
 it('fails closed when separate conflicting worksheet clauses had no legacy binding', () => {
   const scope = requestedTaskAttachmentScope([quote], quoteClause + '请只读取 报价.xlsx 工作表「内部」第 5 行。');
   expect(scope.worksheet).toBeUndefined();
