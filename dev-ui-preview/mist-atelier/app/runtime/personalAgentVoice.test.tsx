@@ -54,6 +54,25 @@ it('releases microphone/playback on hangup and carries the ticket outside the UR
   await click('end'); expect(tracks[0].stop).toHaveBeenCalledOnce(); expect(seam.close).toHaveBeenCalledOnce(); expect(host.textContent).toContain('idle');
 });
 
+it('retains only the latest final words for the conversation after an ambiguous command', async () => {
+  act(() => root.render(<Harness conversationId="c_first_voice" />));
+  await click('start');
+  const socket=Socket.instances[0];
+  act(()=>{
+    socket.event({type:'ready'});
+    socket.event({type:'transcript',final:true,text:'上一句原话'});
+    socket.event({type:'transcript',final:true,text:'末句原话'});
+    socket.event({type:'transcript',final:false,text:'后来的一段识别片段'});
+    socket.event({type:'error',code:'VOICE_TURN_AMBIGUOUS',message:'连续语音指令未能区分'});
+  });
+  expect(latestVoice.state).toBe('error');
+  expect(latestVoice.unconfirmedSpeech).toBe('末句原话');
+  expect(seam.onTask).not.toHaveBeenCalled();
+  expect(tracks[0].stop).toHaveBeenCalledOnce();
+  act(() => root.render(<Harness conversationId="c_other_voice" />));
+  expect(latestVoice.unconfirmedSpeech).toBeUndefined();
+});
+
 it('discards late permission grants after an account/company change without creating a session', async () => {
   let grant!: (value: unknown) => void; seam.media.mockImplementation(() => new Promise(resolve => { grant = resolve; }));
   await click('start'); expect(seam.media).toHaveBeenCalledOnce();

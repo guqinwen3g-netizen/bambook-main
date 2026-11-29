@@ -91,6 +91,10 @@ export class MistVoiceService {
     // A pending bind has a target before its authorization changes the readable task.
     let targetTaskId = taskId;
     let finalSpeech: { text: string; key: string; binding: Promise<void>; targetTaskId?: string } | undefined;
+    let unresolvedSpeechKey: string | undefined;
+    let overlappingSpeech = false;
+    let announcementsPending = 0, announcementsSpoken = 0;
+    const announcementAudio = new Set<string>();
     let lastTask = '', authAt = this.now(), utterance = 0;
     const consumedTranscripts = new Set<string>();
     let frameAt = this.now(), bytes = 0, messages = 0, lastPongAt = this.now(), pingAt = this.now();
@@ -153,7 +157,10 @@ export class MistVoiceService {
       send({ type: 'task', item: task });
       const question = task.questions?.find(q => !q.answer)?.question;
       const speech = task.waitingProposalIds.length ? '有事项需要你在页面确认。' : question || (['succeeded', 'failed'].includes(task.state) ? task.result : '');
-      if (ready && speech) upstream(voiceSpeak(speech, question ? '请在原事项查看问题并补充资料。' : task.state === 'failed' ? '任务未完成，请在原事项查看原因。' : '任务已经处理，请在原事项查看结果。'));
+      if (ready && speech) {
+        announcementsPending++;
+        upstream(voiceSpeak(speech, question ? '请在原事项查看问题并补充资料。' : task.state === 'failed' ? '任务未完成，请在原事项查看原因。' : '任务已经处理，请在原事项查看结果。'));
+      }
     };
     const poll = setInterval(() => {
       if (closed || !ready) return;
@@ -238,8 +245,27 @@ export class MistVoiceService {
       if (payload.type === 'conversation.item.input_audio_transcription.delta') { send({ type: 'transcript', final: false, text: voiceText(payload) }); return; }
       if (payload.type === 'conversation.item.input_audio_transcription.completed') {
         const text = voiceText(payload);
-        finalSpeech = { text, key: digest(utterance + ':' + text), binding: bindingChange, targetTaskId };
+        if (text.trim()) {
+          const item = payload.item_id;
+          const key = typeof item === 'string' && item.length > 0 && item.length <= 200
+            ? digest('asr:' + item) : digest(utterance + ':' + text);
+          if (unresolvedSpeechKey && unresolvedSpeechKey !== key) overlappingSpeech = true;
+          unresolvedSpeechKey = key;
+          finalSpeech = { text, key, binding: bindingChange, targetTaskId };
+        }
         send({ type: 'transcript', final: true, text });
+        return;
+      }
+      if (payload.type === 'response.done') {
+        // Standalone announcements also emit this unlabelled usage event. It
+        // cannot settle a user's turn while any announcement can own it.
+        if (announcementsPending > 0) {
+          if (announcementsSpoken > 0) { announcementsPending--; announcementsSpoken--; }
+          return;
+        }
+        // A single response can finish without ambiguity. With several possible
+        // turns the provider's terminal event has no reliable transcript locator.
+        if (!overlappingSpeech) { unresolvedSpeechKey = undefined; finalSpeech = undefined; }
         return;
       }
       if (payload.type === 'response.function_call_arguments.done') {
@@ -250,6 +276,10 @@ export class MistVoiceService {
           let callback = handled.get(callId);
           const duplicate = !!callback;
           if (!callback) {
+            if (overlappingSpeech && (name === 'bambook_voice_task' || name === 'bambook_voice_control')) {
+              error('VOICE_TURN_AMBIGUOUS', '连续语音指令未能区分，请核对已有任务后重连重说');
+              return;
+            }
             if (handled.size >= VOICE_SESSION_TOOL_LIMIT) { error('VOICE_CALL_LIMIT', '本次语音已达到限额，请重新连接'); return; }
             let args: unknown;
             try { const rawArgs = item.arguments ?? item.function?.arguments ?? {}; args = typeof rawArgs === 'string' ? JSON.parse(rawArgs) : rawArgs; } catch { args = null; }
@@ -276,6 +306,10 @@ export class MistVoiceService {
       // next distinct audio-start event is the boundary; late old-response data
       // stays blocked even if it arrives after the next response has begun.
       const responseId = typeof payload.response_id === 'string' ? payload.response_id : '';
+      if (responseId && announcementsPending > 0) {
+        if (payload.type === 'response.output_audio.started' && payload.tts_type === 'chat_tts_text') announcementAudio.add(responseId);
+        if (payload.type === 'response.output_audio.done' && announcementAudio.delete(responseId)) announcementsSpoken++;
+      }
       if (responseId && blockedResponses.has(responseId)) return;
       if (payload.type === 'response.canceled') {
         if (matchesAudioOutput(responseId)) audioOutput = undefined;

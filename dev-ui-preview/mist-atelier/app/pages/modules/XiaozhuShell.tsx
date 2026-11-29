@@ -50,6 +50,7 @@ export function XiaozhuComposer({ value, onChange, onSend, ready, busy, submissi
       if (acceptsFiles) onAddFiles?.(Array.from(event.dataTransfer.files));
     }}>
     {voice.state === 'error' && voice.error && <p className="mist-xz-note" role="alert">{uiText(voice.error)}</p>}
+    {voice.unconfirmedSpeech && <p className="mist-xz-note" aria-label={uiText('最后一句语音')}>{voice.unconfirmedSpeech}</p>}
     {attachmentError && <p className="mist-xz-note" role="alert">{attachmentError}</p>}
     {!!attachments.length && <div className="mist-xz-sources" aria-label={uiText('附件')}>{attachments.map((file,index) =>
       <span key={file.key} className="mist-xz-source" data-attachment><Icon icon={Paperclip} size="xs" /><span title={attachmentLabels[index]}>{attachmentLabels[index]}</span>

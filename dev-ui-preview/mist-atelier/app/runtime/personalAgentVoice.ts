@@ -23,6 +23,7 @@ export function usePersonalAgentVoice(scope: string, workspaceId: string | undef
   const storedConversationId = conversationId?.startsWith('legacy_') ? undefined : conversationId;
   const [state, setState] = React.useState<VoiceState>('idle'), [error, setError] = React.useState('');
   const [muted, setMuted] = React.useState(false), [transcript, setTranscript] = React.useState(''), [reply, setReply] = React.useState('');
+  const [unconfirmedSpeech,setUnconfirmedSpeech]=React.useState<{scope:string;text:string}>();
   const resources = React.useRef<Resources>({}), generation = React.useRef(0), selection = React.useRef<VoiceTaskBinding | undefined>(undefined);
   const onTaskRef = React.useRef(onTask); onTaskRef.current = onTask;
   const liveScope = React.useRef(callScope); liveScope.current = callScope;
@@ -42,20 +43,24 @@ export function usePersonalAgentVoice(scope: string, workspaceId: string | undef
     void r.player?.close();
     if (r.receiptSessionId) recoverReceiptSession(r.receiptSessionId);
   }, [recoverReceiptSession]);
-  const end = React.useCallback(() => { dispose(); setState('idle'); setMuted(false); }, [dispose]);
-  React.useEffect(() => { setState('idle'); setError(''); setTranscript(''); setReply(''); selection.current = undefined; return dispose; }, [callScope, dispose]);
+  const end = React.useCallback(() => { dispose(); setState('idle'); setMuted(false); setUnconfirmedSpeech(undefined); }, [dispose]);
+  React.useEffect(() => { setState('idle'); setError(''); setTranscript(''); setReply(''); setUnconfirmedSpeech(undefined); selection.current = undefined; return dispose; }, [callScope, dispose]);
   const start = React.useCallback(async (taskId?: string, questionId?: string) => {
     if (!workspaceId || liveScope.current !== callScope) return;
     dispose();
     const epoch = generation.current, setup = new AbortController(), r: Resources = { setup };
     resources.current = r;
     const current = () => generation.current === epoch && liveScope.current === callScope;
+    let lastFinalTranscript = '';
     const fail = (message: string, code?: string) => {
       if (!current()) return;
       if (code === 'VOICE_ACCESS_CHANGED') { selection.current = undefined; setReply(''); }
+      if (code === 'VOICE_TURN_AMBIGUOUS' && lastFinalTranscript) {
+        setUnconfirmedSpeech({scope:callScope,text:lastFinalTranscript});
+      }
       dispose(); setState('error'); setError(message); setMuted(false);
     };
-    setState('connecting'); setError(''); setMuted(false); setTranscript(''); setReply('');
+    setState('connecting'); setError(''); setMuted(false); setTranscript(''); setReply(''); setUnconfirmedSpeech(undefined);
     if (taskId) selection.current = { taskId, questionId };
     let ticketBinding: VoiceTaskBinding | undefined;
     try {
@@ -139,7 +144,11 @@ export function usePersonalAgentVoice(scope: string, workspaceId: string | undef
           window.clearTimeout(r.heartbeatDeadline);
           r.heartbeatDeadline = undefined;
         } else if (message.type === 'speech_started' || message.type === 'speech_stopped') { r.player?.stop(); setReply(''); }
-        else if (message.type === 'transcript') setTranscript(String(message.text ?? ''));
+        else if (message.type === 'transcript') {
+          const text=String(message.text??'');
+          if(message.final&&text.trim())lastFinalTranscript=text;
+          setTranscript(text);
+        }
         else if (message.type === 'reply') setReply(previous => message.final ? String(message.text ?? '') : previous + String(message.text ?? ''));
         else if (message.type === 'audio') void r.player?.enqueue(message.audio).catch(() => fail('语音播放失败，请重试'));
         else if (message.type === 'task' && message.item?.id) {
@@ -180,5 +189,6 @@ export function usePersonalAgentVoice(scope: string, workspaceId: string | undef
     const socket = resources.current.socket;
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'bind_task', taskId: task.id }));
   };
-  return { state, error, muted, transcript, reply, start, end, toggleMute, interrupt, followTask };
+  return { state, error, muted, transcript, reply, start, end, toggleMute, interrupt, followTask,
+    unconfirmedSpeech:unconfirmedSpeech?.scope===callScope?unconfirmedSpeech.text:undefined };
 }

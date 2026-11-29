@@ -362,6 +362,12 @@ it('keeps an explicit spoken answer on its chosen question when text and voice r
         const item = message.items[0];
         replies.set(item.call_id, JSON.parse(item.content[0].text));
       }
+      if (message.type === 'speech_text_buffer.commit') {
+        const response_id = randomUUID();
+        peer.send(JSON.stringify({ type: 'response.output_audio.started', response_id, tts_type: 'chat_tts_text' }));
+        peer.send(JSON.stringify({ type: 'response.output_audio.done', response_id }));
+        peer.send(JSON.stringify({ type: 'response.done', response: { usage: {} } }));
+      }
     });
   });
   const app = createMistServer(undefined, {
@@ -416,10 +422,12 @@ it('keeps an explicit spoken answer on its chosen question when text and voice r
       provider!.send(JSON.stringify({
         type: 'response.function_call_arguments.done', items: [{ call_id: id, name: 'bambook_voice_task', arguments: '{}' }],
       }));
-      return vi.waitFor(() => {
+      const reply = await vi.waitFor(() => {
         expect(replies.has(id)).toBe(true);
         return replies.get(id);
       }, { timeout: 3000 });
+      provider!.send(JSON.stringify({ type: 'response.done', response: { usage: {} } }));
+      return reply;
     };
     const closeBrowser = async () => {
       const closed = once(browser!, 'close');
