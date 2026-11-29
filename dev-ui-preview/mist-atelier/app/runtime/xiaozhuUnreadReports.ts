@@ -1,19 +1,49 @@
 import React from 'react';
 import type { XiaozhuConversation } from './xiaozhuCowork';
 
-type ReportReads = { baseline: number; seen: Set<string> };
+type ReportReads = { baseline: number; seen: Map<string, number> };
 type LoadedReads = { scope: string; key: string; reports: ReportReads | null };
 type CompletedReport = { id: string; finishedAt: number };
+const SEEN_LIMIT = 300;
 
-function readReports(key: string): ReportReads | null {
+function compactSeen(seen: Map<string, number>) {
+  return new Map([...seen].sort(([leftId, leftAt], [rightId, rightAt]) =>
+    leftAt - rightAt || (leftId < rightId ? -1 : 1)).slice(-SEEN_LIMIT));
+}
+
+function decodeReports(raw: string | null): ReportReads | null {
   try {
-    const stored = JSON.parse(localStorage.getItem(key) ?? 'null');
+    const stored = JSON.parse(raw ?? 'null');
     if (!Number.isFinite(stored?.baseline) || !Array.isArray(stored.seen)) return null;
-    const seen = new Set<string>(stored.seen.filter((id:unknown)=>typeof id==='string'));
-    return { baseline: stored.baseline, seen };
+    const seen = new Map<string, number>();
+    for (const [index, entry] of stored.seen.entries()) {
+      // Older snapshots stored the IDs in read order without timestamps.
+      if (typeof entry === 'string') seen.set(entry, index);
+      else if (Array.isArray(entry) && typeof entry[0] === 'string' && Number.isFinite(entry[1]))
+        seen.set(entry[0], entry[1]);
+    }
+    return { baseline: stored.baseline, seen: compactSeen(seen) };
   } catch {
     return null;
   }
+}
+
+function readReports(key: string) {
+  try { return decodeReports(localStorage.getItem(key)); }
+  catch { return null; }
+}
+
+function mergeReports(current: ReportReads | null, incoming: ReportReads | null): ReportReads | null {
+  if (!current || !incoming) return current ?? incoming;
+  const baseline = Math.min(current.baseline, incoming.baseline);
+  const seen = new Map(current.seen);
+  for (const [id, readAt] of incoming.seen) {
+    if (readAt > (seen.get(id) ?? -1)) seen.set(id, readAt);
+  }
+  const recent = compactSeen(seen);
+  if (baseline === current.baseline && recent.size === current.seen.size
+    && [...recent].every(([id, readAt]) => current.seen.get(id) === readAt)) return current;
+  return { baseline, seen: recent };
 }
 
 export function useXiaozhuUnreadReports(scope: string, actorId: string | undefined, workspaceId: string | undefined,
@@ -38,27 +68,52 @@ export function useXiaozhuUnreadReports(scope: string, actorId: string | undefin
 
   React.useEffect(() => {
     setLoaded(key ? {scope, key, reports:readReports(key)} : null);
+    if (!key) return;
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== key || event.storageArea && event.storageArea !== localStorage) return;
+      const incoming = decodeReports(event.newValue);
+      setLoaded(previous => {
+        if (previous?.scope !== scope || previous.key !== key) return previous;
+        const next = event.newValue === null ? null : mergeReports(previous.reports, incoming);
+        return next === previous.reports ? previous : {...previous, reports:next};
+      });
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
   }, [scope, key]);
 
   React.useEffect(() => {
     if (!ready || !current) return;
     if (!reports) {
-      // Reports already present on first use and older reports loaded by pagination are history.
-      const seen = new Set([...completed.values()].flat().map(report=>report.id).slice(-300));
-      setLoaded({...current, reports:{baseline:Date.now(), seen}});
+      // A second tab may have initialized after this tab began loading its history.
+      const saved = readReports(key);
+      const baseline = Date.now();
+      const seen = compactSeen(new Map([...completed.values()].flat().map(report => [report.id, baseline])));
+      setLoaded({...current, reports:saved ?? {baseline, seen}});
       return;
     }
     const opened = conversationId ? completed.get(conversationId) : undefined;
-    const unread = opened?.filter(report=>report.finishedAt>reports.baseline&&!reports.seen.has(report.id));
+    const unread = opened?.filter(report => report.finishedAt > reports.baseline && !reports.seen.has(report.id));
     if (!unread?.length) return;
-    const seen = new Set([...reports.seen,...unread.map(report=>report.id)].slice(-300));
-    setLoaded({...current, reports:{...reports, seen}});
-  }, [ready, current, reports, completed, conversationId]);
+    const readAt = Date.now();
+    const read = mergeReports(reports, {baseline:reports.baseline, seen:new Map(unread.map(report => [report.id, readAt]))});
+    setLoaded({...current, reports:read});
+  }, [ready, current, reports, completed, conversationId, key]);
 
   React.useEffect(() => {
     if (!reports || !key) return;
-    try { localStorage.setItem(key, JSON.stringify({...reports, seen:[...reports.seen]})); } catch { /* Keep the current tab state. */ }
-  }, [reports, key]);
+    try {
+      const stored = localStorage.getItem(key);
+      const merged = mergeReports(reports, decodeReports(stored))!;
+      const serialized = JSON.stringify({baseline:merged.baseline, seen:[...merged.seen]});
+      if (serialized !== stored) localStorage.setItem(key, serialized);
+      if (merged !== reports) setLoaded(previous => {
+        if (previous?.scope !== scope || previous.key !== key) return previous;
+        const next = mergeReports(previous.reports, merged);
+        return next === previous.reports ? previous : {...previous, reports:next};
+      });
+    } catch { /* Keep the current tab state. */ }
+  }, [reports, key, scope]);
 
   return new Set(ready && reports ? [...completed].filter(([id, items]) =>
     id !== conversationId && items.some(report=>report.finishedAt>reports.baseline&&!reports.seen.has(report.id))).map(([id]) => id) : []);
