@@ -14,7 +14,7 @@ vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>mock.workspace,mist
 vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({sessionKey:mock.sessionKey,user:{id:'actor'},hasPermission:(scope:string)=>scope==='ai:chat'?mock.chatPermission:scope!=='orders:read'||mock.readOrders}); return { useMistSession, useOptionalMistSession: useMistSession }; });
 vi.mock('../../../../../services/apiService',()=>({apiService:{getAuthHeaders:()=>({'X-Test-Auth':'authenticated'})}}));
 let root:Root|undefined,host:HTMLDivElement;const go=vi.fn();
-const view=(active=true, taskId?:string,section='tasks',sourcePosition?:Route['sourcePosition'])=> <Nav.Provider value={{route:{view:'assistant',...(taskId?{section,id:taskId}:{}),sourcePosition},go,theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><AssistantConversationProvider scope={mock.sessionKey+':'+(mock.workspace.workspace?.id??'')}>{active?<AssistantPage/>:<div>Source record</div>}</AssistantConversationProvider></Nav.Provider>;
+const view=(active=true, taskId?:string,section='tasks',sourcePosition?:Route['sourcePosition'],receiptScope?:string)=> <Nav.Provider value={{route:{view:'assistant',...(taskId?{section,id:taskId}:{}),sourcePosition},go,theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><AssistantConversationProvider scope={mock.sessionKey+':'+(mock.workspace.workspace?.id??'')} controlStorageScope={receiptScope}>{active?<AssistantPage/>:<div>Source record</div>}</AssistantConversationProvider></Nav.Provider>;
 const response=(body:unknown,ok=true)=>{
   const result=body&&typeof body==='object'&&(body as {mode?:unknown}).mode==='read_only'
     ? {contextToken:crypto.randomUUID(),...body}:body;
@@ -1193,6 +1193,53 @@ it.each([true,false])('finds and downloads an attached original with model avail
   } finally {
     localStorage.removeItem('mist.xiaozhu.conversation:session-a:workspace');
   }
+});
+
+it('merges a late voice receipt into its original conversation without replacing the visible draft or older page',async()=>{
+  const working='c_working_page',prior='c_previous_call',session='00000000-0000-4000-8000-000000000092';
+  const storageScope=JSON.stringify(['actor','workspace']);
+  const current={id:'current-report',identityId:'personal',executor:'platform',conversationId:working,
+    instructions:'当前模拟事项',state:'succeeded',version:2,result:'当前事项报告',
+    questions:[],waitingProposalIds:[],canControl:false,createdAt:'2026-11-24T00:00:00Z',updatedAt:'2026-11-24T00:01:00Z'};
+  const older={...current,id:'older-report',instructions:'较早事项',createdAt:'2026-11-23T00:00:00Z'};
+  const original={...current,id:'00000000-0000-4000-8000-000000000093',conversationId:prior,
+    instructions:'上一通语音',result:'已找回上一通原报告'};
+  let finish:(result:unknown)=>void=()=>{};
+  sessionStorage.setItem('mist.xiaozhu.conversation:session-a:workspace',working);
+  sessionStorage.setItem('mist.xiaozhu.voice-sessions:'+storageScope,JSON.stringify([{id:session,conversationId:prior,confirmed:[]}]));
+  mock.fetch.mockResolvedValue(response({configured:true}));
+  mock.api.mockImplementation(async(url:string)=>{
+    if(url.includes('/agent-identities'))return {items:[{id:'personal',kind:'personal',state:'active'}]};
+    if(url.endsWith('/agent-task-capabilities'))return {platformAvailable:true};
+    if(url.includes('/personal-agent/task-access?'))return {restrictedIds:[]};
+    if(url.endsWith('/agent-tasks'))return {items:[current],nextCursor:'page2'};
+    if(url.endsWith('?cursor=page2'))return {items:[],nextCursor:'page3'};
+    if(url.endsWith('?cursor=page3'))return {items:[],nextCursor:'page4'};
+    if(url.endsWith('?cursor=page4'))return {items:[older],nextCursor:'page5'};
+    if(url.endsWith('/voice/sessions/'+session+'/task-receipts?conversationId='+prior))
+      return new Promise(resolve=>{finish=resolve;});
+    return {items:[],nextCursor:null};
+  });
+  await mount();
+  await act(async()=>root!.render(view(true,undefined,undefined,undefined,storageScope)));
+  await click('加载更早的对话');
+  await question('当前未交办的文字');
+  await click('引用业务记录');
+  await click('加入问题');
+  const input=host.querySelector<HTMLInputElement>('input[type="file"]')!;
+  Object.defineProperty(input,'files',{configurable:true,value:[new File(['draft'],'draft.pdf')]});
+  await act(async()=>input.dispatchEvent(new Event('change',{bubbles:true})));
+  await act(async()=>finish({items:[{requestId:'voice-'+'c'.repeat(56),item:original}]}));
+  expect(host.querySelector('textarea')?.value).toBe('当前未交办的文字');
+  expect(button('移除附件 draft.pdf')).toBeTruthy();
+  expect(button('移除 SO-SELECTED · Fixture')).toBeTruthy();
+  expect(host.querySelector('[data-task-id="'+older.id+'"]')).toBeTruthy();
+  expect(button('加载更早的对话')).toBeTruthy();
+  expect(button('上一通语音')).toBeTruthy();
+  expect(host.querySelector('[data-task-id="'+original.id+'"]')).toBeNull();
+  expect(sessionStorage.getItem('mist.xiaozhu.conversation:session-a:workspace')).toBe(working);
+  expect(go).not.toHaveBeenCalled();
+  expect(mock.api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
 });
 
 it('keeps an unsent question, references and files with their own conversation', async () => {

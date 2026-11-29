@@ -4,9 +4,10 @@ import { interfaceLocale } from '../../../../services/interfaceLanguage';
 import { mistApiRequest } from './workspace';
 import { RealtimePcmPlayer } from './voiceAudio';
 import { withRequestDeadline } from './requestDeadline';
+import { useVoiceTaskReceipts } from './voiceTaskReceipts';
 
 export type VoiceState = 'idle' | 'connecting' | 'listening' | 'speaking' | 'error';
-type Resources = { socket?: WebSocket; stream?: MediaStream; player?: RealtimePcmPlayer; capture?: AudioWorkletNode; source?: MediaStreamAudioSourceNode; gain?: GainNode; timer?: ReturnType<typeof setInterval>; setup?: AbortController; readyTimer?: number; heartbeatInterval?: number; heartbeatDeadline?: number };
+type Resources = { socket?: WebSocket; stream?: MediaStream; player?: RealtimePcmPlayer; capture?: AudioWorkletNode; source?: MediaStreamAudioSourceNode; gain?: GainNode; timer?: ReturnType<typeof setInterval>; setup?: AbortController; readyTimer?: number; heartbeatInterval?: number; heartbeatDeadline?: number; receiptSessionId?: string };
 type VoiceTaskBinding = { taskId: string; questionId?: string };
 const VOICE_SETUP_TIMEOUT_MS = 10_000;
 // Allow the server's 15-second handshake deadline to report its own result.
@@ -16,7 +17,7 @@ const VOICE_HEARTBEAT_REPLY_MS = 12_000;
 const VOICE_TIMEOUT = '语音连接超时，请重试';
 const VOICE_DISCONNECTED = '语音已断开，已交办事项继续执行';
 /** A call stays with its original account, company and conversation. */
-export function usePersonalAgentVoice(scope: string, workspaceId: string | undefined, onTask: (task: AgentTaskView, creationRequestId?: string) => void, conversationId?: string) {
+export function usePersonalAgentVoice(scope: string, workspaceId: string | undefined, onTask: (task: AgentTaskView, creationRequestId?: string) => void, conversationId?: string, receiptStorageScope?: string) {
   const callScope = JSON.stringify([scope, conversationId]);
   // Legacy groups have display IDs only; the older ticket behavior remains available.
   const storedConversationId = conversationId?.startsWith('legacy_') ? undefined : conversationId;
@@ -25,6 +26,8 @@ export function usePersonalAgentVoice(scope: string, workspaceId: string | undef
   const resources = React.useRef<Resources>({}), generation = React.useRef(0), selection = React.useRef<VoiceTaskBinding | undefined>(undefined);
   const onTaskRef = React.useRef(onTask); onTaskRef.current = onTask;
   const liveScope = React.useRef(callScope); liveScope.current = callScope;
+  const {open:rememberReceiptSession,acknowledge:rememberCreation,close:recoverReceiptSession}=
+    useVoiceTaskReceipts(scope,workspaceId,receiptStorageScope,onTask);
   const dispose = React.useCallback(() => {
     generation.current++;
     const r = resources.current; resources.current = {};
@@ -37,7 +40,8 @@ export function usePersonalAgentVoice(scope: string, workspaceId: string | undef
     r.capture?.disconnect(); r.source?.disconnect(); r.gain?.disconnect();
     if (r.socket && r.socket.readyState < WebSocket.CLOSING) r.socket.close();
     void r.player?.close();
-  }, []);
+    if (r.receiptSessionId) recoverReceiptSession(r.receiptSessionId);
+  }, [recoverReceiptSession]);
   const end = React.useCallback(() => { dispose(); setState('idle'); setMuted(false); }, [dispose]);
   React.useEffect(() => { setState('idle'); setError(''); setTranscript(''); setReply(''); selection.current = undefined; return dispose; }, [callScope, dispose]);
   const start = React.useCallback(async (taskId?: string, questionId?: string) => {
@@ -83,6 +87,10 @@ export function usePersonalAgentVoice(scope: string, workspaceId: string | undef
       });
       if (!current()) return;
       if (typeof session?.id !== 'string' || typeof session.ticket !== 'string') throw new Error('语音响应无效，请重试');
+      if (storedConversationId) {
+        rememberReceiptSession(session.id,storedConversationId);
+        r.receiptSessionId=session.id;
+      }
       const bound = ticketBinding?.taskId;
       const url = new URL('/api/mist/voice/stream', window.location.href); url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
       url.searchParams.set('id', session.id);
@@ -138,9 +146,10 @@ export function usePersonalAgentVoice(scope: string, workspaceId: string | undef
           const selected = selection.current;
           // A poll can show a text answer from another tab. Only the voice receipt settles our selected question.
           if (selected?.taskId !== message.item.id || selected?.questionId === message.answeredQuestionId) selection.current = { taskId:message.item.id };
-          if (storedConversationId && message.item.conversationId === storedConversationId && typeof message.creationRequestId === 'string')
+          if (storedConversationId && message.item.conversationId === storedConversationId && typeof message.creationRequestId === 'string') {
+            rememberCreation(session.id,message.creationRequestId);
             onTaskRef.current(message.item, message.creationRequestId);
-          else onTaskRef.current(message.item);
+          } else onTaskRef.current(message.item);
         }
         else if (message.type === 'error') fail(message.message || '语音未完成，请重试', message.code);
       };
@@ -153,7 +162,7 @@ export function usePersonalAgentVoice(scope: string, workspaceId: string | undef
       const denied = e instanceof DOMException && e.name === 'NotAllowedError';
       fail(denied ? '请允许使用麦克风后重试' : e instanceof Error ? e.message : '语音连接失败，请重试', (e as {code?:string})?.code);
     }
-  }, [workspaceId, callScope, storedConversationId, dispose]);
+  }, [workspaceId, callScope, storedConversationId, dispose, rememberReceiptSession, rememberCreation]);
   const toggleMute = () => {
     const next = !muted, r = resources.current;
     r.stream?.getAudioTracks().forEach(track => { track.enabled = !next; });
