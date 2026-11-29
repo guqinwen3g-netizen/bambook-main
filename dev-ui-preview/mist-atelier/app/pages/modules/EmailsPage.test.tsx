@@ -5,7 +5,7 @@ import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import {MistRoot,ToastProvider} from '../../../../../components/mist';
 import {createMistState,type MistState} from '../../../../../server/src/shared/mistWorkspace';
 import {Nav} from '../../nav';
-const store=vi.hoisted(()=>({state:null as MistState|null,loading:false,error:'',saving:false,pending:null as any,run:vi.fn(),refresh:vi.fn(),recover:vi.fn(),uploadFile:vi.fn(),downloadFile:vi.fn(),mail:vi.fn(),closeMailReview:vi.fn()}));
+const store=vi.hoisted(()=>({state:null as MistState|null,workspace:{id:'workspace'},loading:false,error:'',saving:false,pending:null as any,run:vi.fn(),refresh:vi.fn(),recover:vi.fn(),uploadFile:vi.fn(),downloadFile:vi.fn(),mail:vi.fn(),closeMailReview:vi.fn()}));
 const session=vi.hoisted(()=>({denied:new Set<string>()}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store}));
 vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:'sales',displayName:'顾言'},sessionKey:'s',hasPermission:(p:string)=>!session.denied.has(p),canAccessView:()=>true}); return { useMistSession, useOptionalMistSession: useMistSession }; });
@@ -278,6 +278,31 @@ it('keeps confirmed mailbox settings when credential verification fails and retr
   expect(store.run.mock.calls[0][0].payload).not.toHaveProperty('id');
   expect(store.run.mock.calls[1][0]).toMatchObject({type:'email.account.save',payload:{id:'acc-new'}});
   expect(store.mail).toHaveBeenLastCalledWith({kind:'bind',accountId:'acc-new',password:'corrected-simulation'});
+});
+
+it('checks an uncertain settings save before binding the original mailbox',async()=>{
+  store.state=createMistState(ctx,'empty');
+  const intent={workspaceId:'workspace',requestId:'original-mail-save',actorId:'sales'};
+  store.run.mockRejectedValueOnce(Object.assign(new Error('回执未收到'),{mistPendingCommand:intent}))
+    .mockResolvedValue({result:{id:'acc-recovered'}});
+  store.recover.mockResolvedValueOnce(undefined).mockResolvedValueOnce({requestId:intent.requestId,result:{id:'acc-recovered'}});
+  store.mail.mockResolvedValue({});
+  render();
+  await click(button('打开邮箱账号')!);await click(button('接入邮箱')!);
+  type('邮箱地址','sales@example.test');type('显示名称','模拟业务邮箱');
+  type('邮箱服务商','aliyun');type('密码或授权码','dummy');
+  await click(button('保存并验证登录')!);
+  expect(button('保存并验证登录')).toBeUndefined();
+  await click(button('核对原操作结果')!);
+  expect(store.recover).toHaveBeenCalledWith({requestId:intent.requestId,receiptOnly:true});
+  expect(store.run).toHaveBeenCalledOnce();
+  expect(store.mail).not.toHaveBeenCalled();
+  expect(document.body.textContent).toContain('暂未查到原提交回执');
+  await click(button('核对原操作结果')!);
+  expect(store.mail).not.toHaveBeenCalled();
+  await click(button('保存并验证登录')!);
+  expect(store.run.mock.calls[1][0].payload.id).toBe('acc-recovered');
+  expect(store.mail).toHaveBeenCalledExactlyOnceWith({kind:'bind',accountId:'acc-recovered',password:'dummy'});
 });
 
 it.each([
