@@ -260,6 +260,65 @@ it('connects a mailbox: saves settings without the password, then binds the cred
   expect(store.mail).toHaveBeenCalledWith({kind:'bind',accountId:'acc-new',password:'s3cret-value'});
 });
 
+it.each([
+  ['aliyun','imap.qiye.aliyun.com','smtp.qiye.aliyun.com'],
+  ['tencent','imap.exmail.qq.com','smtp.exmail.qq.com'],
+  ['netease','imaphz.qiye.163.com','smtphz.qiye.163.com'],
+] as const)('applies %s servers only after selection and preserves the entered credentials',async(preset,imapHost,smtpHost)=>{
+  store.state=createMistState(ctx,'empty');store.run.mockResolvedValue({result:{id:'acc-new'}});store.mail.mockResolvedValue({});
+  render();
+  await click(button('打开邮箱账号')!);
+  await click(button('接入邮箱')!);
+  type('邮箱地址','sales@exmail.qq.com');type('显示名称','企业邮箱');
+  type('登录用户名','sales-principal');type('密码或授权码','simulated-authorization');
+  const value=(label:string)=>(document.querySelector<HTMLInputElement|HTMLSelectElement>(`[aria-label="${label}"]`))?.value;
+  expect(value('IMAP 服务器')).toBe('');
+  expect(value('SMTP 服务器')).toBe('');
+  type('IMAP 服务器','imap.example.test');type('IMAP 端口','143');type('IMAP 加密','starttls');
+  type('SMTP 服务器','smtp.example.test');type('SMTP 端口','2525');type('SMTP 加密','starttls');
+  expect(value('邮箱服务商')).toBe('');
+  type('邮箱服务商',preset);
+  expect(['IMAP 服务器','IMAP 端口','IMAP 加密','SMTP 服务器','SMTP 端口','SMTP 加密'].map(value))
+    .toEqual([imapHost,'993','ssl',smtpHost,'465','ssl']);
+  expect(value('登录用户名')).toBe('sales-principal');
+  expect(value('密码或授权码')).toBe('simulated-authorization');
+  expect(store.run).not.toHaveBeenCalled();
+  expect(store.mail).not.toHaveBeenCalled();
+  await click(button('保存并验证登录')!);
+  expect(store.run).toHaveBeenCalledOnce();
+  expect(store.run.mock.calls[0][0]).toMatchObject({type:'email.account.save',payload:{input:{
+    address:'sales@exmail.qq.com',displayName:'企业邮箱',
+    transport:{imapHost,imapPort:993,imapSecure:true,smtpHost,smtpPort:465,smtpSecure:true,username:'sales-principal'},
+  }}});
+  expect(JSON.stringify(store.run.mock.calls[0][0])).not.toContain('simulated-authorization');
+  expect(store.mail).toHaveBeenCalledExactlyOnceWith({kind:'bind',accountId:'acc-new',password:'simulated-authorization'});
+});
+
+it('keeps saved server settings when opened and allows manual overrides after picking a preset',async()=>{
+  store.state=realState();render();
+  await click(button('邮箱账号')!);
+  await click(button('修改设置')!);
+  const value=(label:string)=>(document.querySelector<HTMLInputElement|HTMLSelectElement>(`[aria-label="${label}"]`))?.value;
+  expect(value('IMAP 服务器')).toBe(transport.imapHost);
+  expect(value('SMTP 端口')).toBe(String(transport.smtpPort));
+  expect(value('密码或授权码')).toBe('');
+  type('邮箱服务商','aliyun');
+  type('SMTP 服务器','smtp.company.test');
+  expect(value('邮箱服务商')).toBe('');
+  expect(value('IMAP 服务器')).toBe('imap.qiye.aliyun.com');
+  expect(value('SMTP 服务器')).toBe('smtp.company.test');
+  expect(value('登录用户名')).toBe(transport.username);
+  expect(store.run).not.toHaveBeenCalled();
+  expect(store.mail).not.toHaveBeenCalled();
+  await click(button('保存设置')!);
+  expect(store.run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    type:'email.account.save',payload:expect.objectContaining({id:'acc-real',input:expect.objectContaining({
+      transport:{...transport,imapHost:'imap.qiye.aliyun.com',smtpHost:'smtp.company.test',smtpPort:465,smtpSecure:true},
+    })}),
+  }));
+  expect(store.mail).not.toHaveBeenCalled();
+});
+
 it('only the connecting user can change a mailbox; examples cannot send',()=>{
   store.state=realState('other-user');render();
   act(()=>button('邮箱账号')!.click());
