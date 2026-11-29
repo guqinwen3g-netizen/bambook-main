@@ -260,6 +260,26 @@ it('connects a mailbox: saves settings without the password, then binds the cred
   expect(store.mail).toHaveBeenCalledWith({kind:'bind',accountId:'acc-new',password:'s3cret-value'});
 });
 
+it('keeps confirmed mailbox settings when credential verification fails and retries the same account',async()=>{
+  store.state=createMistState(ctx,'empty');
+  store.run.mockResolvedValue({result:{id:'acc-new'}});
+  store.mail.mockRejectedValueOnce(new Error('客户端授权码无效')).mockResolvedValue({});
+  render();
+  await click(button('打开邮箱账号')!);
+  await click(button('接入邮箱')!);
+  type('邮箱地址','sales@example.test');type('显示名称','模拟业务邮箱');
+  type('邮箱服务商','aliyun');type('密码或授权码','invalid-simulation');
+  await click(button('保存并验证登录')!);
+  expect(document.body.textContent).toContain('邮箱设置已保存，登录未确认');
+  expect(document.body.textContent).toContain('客户端授权码无效');
+  type('密码或授权码','corrected-simulation');
+  await click(button('保存并验证登录')!);
+  expect(store.run).toHaveBeenCalledTimes(2);
+  expect(store.run.mock.calls[0][0].payload).not.toHaveProperty('id');
+  expect(store.run.mock.calls[1][0]).toMatchObject({type:'email.account.save',payload:{id:'acc-new'}});
+  expect(store.mail).toHaveBeenLastCalledWith({kind:'bind',accountId:'acc-new',password:'corrected-simulation'});
+});
+
 it.each([
   ['aliyun','imap.qiye.aliyun.com','smtp.qiye.aliyun.com'],
   ['tencent','imap.exmail.qq.com','smtp.exmail.qq.com'],
