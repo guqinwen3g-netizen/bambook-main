@@ -32,6 +32,49 @@ it('links only verified orders in a completed batch alongside singular record re
   }
 });
 
+it('retains order line and development version coordinates from exact tool receipts', () => {
+  const orderLine = { type:'order_line', id:'line-2', label:'L02', data:{orderId:'order-1'},
+    link:'bambook://open?view=orders%2Fdetail&id=order-1&orderLineId=line-2' };
+  const version = { type:'dev_version', id:'version-3', label:'V03', data:{devId:'dev-1'},
+    link:'bambook://open?view=development%2Fdetail&id=dev-1&versionId=version-3' };
+  const [line, devVersion, relatedVersion] = platformTrail([
+    step('bambook_get', { type:'order_line', id:'L02' }, { object:orderLine }),
+    step('bambook_get', { type:'dev_version', id:'version-3' }, { object:version }),
+    step('bambook_related', { type:'dev_version', id:'version-3' }, { object:{...version,data:undefined,total:2} }),
+  ]);
+  expect(line.ref).toEqual({type:'order_line',id:'order-1',label:'L02',view:'orders/detail',orderLineId:'line-2'});
+  const versionRef = {type:'dev_version',id:'dev-1',label:'V03',view:'development/detail',versionId:'version-3'};
+  expect(devVersion.ref).toEqual(versionRef);
+  expect(relatedVersion.ref).toEqual(versionRef);
+});
+
+it('leaves invalid or legacy child references without canonical coordinates', () => {
+  const args = { type:'order_line', id:'line-2', orderLineId:'line-from-args' };
+  const record = {type:'order_line', id:'line-2', label:'L02', data:{orderId:'order-1'}};
+  const link = 'bambook://open?view=orders%2Fdetail&id=order-1&orderLineId=line-2';
+  const malformed = [
+    {...record,link:link.replace('orderLineId=line-2','orderLineId=other-line')},
+    {...record,link:link.replace('id=order-1','id=other-order')},
+    {...record,link:link+'&orderLineId=other-line'},
+    {...record,link:link+'&versionId=another'},
+    {...record,link:link.replace('orders%2Fdetail','development%2Fdetail')},
+    {...record,type:'order',link},
+    {...record,link:link.split('&orderLineId=')[0]},
+    {label:'OLD-L02',orderLineId:'line-from-result'},
+  ];
+  const trail = platformTrail([
+    ...malformed.map(object=>step('bambook_get',args,{object})),
+    {...step('bambook_get',args,{object:{...record,link}}),compacted:true},
+    step('bambook_get',args,{error:true,object:{...record,link}}),
+    step('bambook_get',args),
+  ]);
+  for (const row of trail) {
+    expect(row.ref?.view).toBeUndefined();
+    expect(row.ref?.orderLineId).toBeUndefined();
+    expect(row.ref?.versionId).toBeUndefined();
+  }
+});
+
 it('names a record read by its number, and never shows an internal id while the read is still in flight', () => {
   const [done, pending, coded] = platformTrail([
     step('bambook_get', { type: 'order', id: '7639f2bd-15de-4dc0-ba7c-0a1b2c3d4e5f' }, { label: 'SO-G-2026-017' }),
@@ -105,7 +148,7 @@ it('names image-only PDF pages even when other pages in the window were readable
 
 it('links a completed relationship lookup to its source and indicates partial counts', () => {
   const args = { type: 'order', id: '7639f2bd-15de-4dc0-ba7c-0a1b2c3d4e5f' };
-  const object = { ...args, label: 'SO-F-2026-0001', link: 'bambook://open?view=orders%2Fdetail&id=o1', total: 40, truncated: true, related: [{ label: 'private fixture' }] };
+  const object = { ...args, id: 'o1', label: 'SO-F-2026-0001', link: 'bambook://open?view=orders%2Fdetail&id=o1', total: 40, truncated: true, related: [{ label: 'private fixture' }] };
   const [done, empty, pending, failed] = platformTrail([
     step('bambook_related', args, { object }),
     step('bambook_related', args, { object: { ...object, total: 0, truncated: false, related: [] } }),

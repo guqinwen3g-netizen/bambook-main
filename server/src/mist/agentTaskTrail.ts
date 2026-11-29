@@ -9,14 +9,29 @@ const typeLabel = (type: unknown) => AGENT_OBJECT_TYPES.find(t => t.type === typ
 const text = (value: unknown, limit = 40) => typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, limit) : '';
 // 读取尚未返回时只有内部编号；UUID 之类对人无意义，宁可只写对象类型。
 const humanId = (value: unknown) => { const v = text(value, 24); return /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(v) ? '' : v; };
-/** 读取结果自带的 bambook://open 链接 → 页面、编号与锚点；没有链接时不给跳转。 */
-function target(link: unknown): { view: string; id: string; section?: string } | undefined {
-  if (typeof link !== 'string') return undefined;
+type ReadRecord = {type?:unknown; id?:unknown; link?:unknown; data?:unknown};
+type TrailTarget = Pick<NonNullable<AgentTaskTrailItem['ref']>, 'id'|'section'|'versionId'|'orderLineId'> & {view:string};
+
+/** Keep the route coordinates from the returned record's link. */
+function target(record: ReadRecord | undefined, type: unknown): TrailTarget | undefined {
+  if (typeof record?.link !== 'string' || record.type !== undefined && record.type !== type) return;
+  const descriptor = AGENT_OBJECT_TYPES.find(item => item.type === type);
+  if (!descriptor) return;
   try {
-    const url = new URL(link);
-    if (url.protocol !== 'bambook:' || url.hostname !== 'open') return undefined;
-    const view = url.searchParams.get('view'), id = url.searchParams.get('id'), section = url.searchParams.get('section');
-    return view && id ? { view, id, ...(section ? { section } : {}) } : undefined;
+    const url = new URL(record.link);
+    if (url.protocol !== 'bambook:' || url.host !== 'open' || url.pathname || url.username || url.password || url.hash) return;
+    const params = url.searchParams;
+    if (['view','id','section','versionId','orderLineId'].some(key => params.getAll(key).length > 1)) return;
+    const view = params.get('view'), id = params.get('id'), section = params.get('section');
+    const versionId = params.get('versionId'), orderLineId = params.get('orderLineId');
+    if (view !== descriptor.view || !id) return;
+    const parentId = descriptor.linkId
+      ? (record.data && typeof record.data === 'object' ? descriptor.linkId(record.data) : undefined)
+      : record.id;
+    if (typeof parentId === 'string' && parentId !== id) return;
+    if (type === 'dev_version' ? !versionId || record.type !== type || versionId !== record.id : versionId !== null) return;
+    if (type === 'order_line' ? !orderLineId || record.type !== type || orderLineId !== record.id : orderLineId !== null) return;
+    return { view, id, ...(section ? { section } : {}), ...(versionId ? { versionId } : {}), ...(orderLineId ? { orderLineId } : {}) };
   } catch { return undefined; }
 }
 
@@ -56,11 +71,18 @@ export function platformTrail(steps: PlatformTaskStep[] | undefined, attachments
       case 'bambook_query': out.push({ ...base, kind: 'read', label: `查询${typeLabel(args.type)}${text(args.q) ? ` “${text(args.q)}”` : ''}${Number.isSafeInteger(result?.total) ? ` · ${result.total} 条` : ''}` }); break;
       case 'bambook_get': {
         const record = result?.object ?? result;
-        const name = text(record?.label) || humanId(args.id), to = failed ? undefined : target(record?.link); out.push({ ...base, kind: 'read', label: `读取${typeLabel(args.type)}${name ? ' ' + name : ''}`, ...(typeof args.type === 'string' && typeof args.id === 'string' && completed && !failed ? { ref: { type: args.type, id: to?.id ?? args.id, label: name || typeLabel(args.type), ...(to ? { view: to.view, ...(to.section ? { section: to.section } : {}) } : {}) } } : {}) }); break; }
+        const name = text(record?.label) || humanId(args.id);
+        const to = completed && !failed && !step.compacted ? target(record, args.type) : undefined;
+        const ref = typeof args.type === 'string' && typeof args.id === 'string' && completed && !failed
+          ? { type: args.type, label: name || typeLabel(args.type), ...(to ?? { id: args.id }) }
+          : undefined;
+        out.push({ ...base, kind: 'read', label: `读取${typeLabel(args.type)}${name ? ' ' + name : ''}`, ...(ref ? { ref } : {}) });
+        break;
+      }
       case 'bambook_related': {
         const record = completed && !failed && !step.compacted ? result?.object : undefined;
         const name = text(record?.label);
-        const to = target(record?.link);
+        const to = target(record, args.type);
         const detail = Number.isSafeInteger(record?.total) && record.total >= 0
           ? record.truncated === true ? `部分结果 · 共 ${record.total} 条` : `${record.total} 条关联记录`
           : '';
@@ -76,7 +98,7 @@ export function platformTrail(steps: PlatformTaskStep[] | undefined, attachments
         const labels: string[] = [];
         for (const order of orders) {
           const label = text(order?.label, 32);
-          const to = target(order?.link);
+          const to = target(order, 'order');
           if (order?.type === 'order' && to?.view === 'orders/detail' && to.id === order.id) {
             refs.push({ ...to, type: 'order', label: label || typeLabel('order') });
           } else if (label) labels.push(label);
