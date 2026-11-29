@@ -21,7 +21,7 @@ import { withRequestDeadline } from '../runtime/requestDeadline';
 import { activeModelFallbackSince, isWaitingForModelQuota, xiaozhuModelWaitLabel } from '../runtime/xiaozhuActivity';
 import { useAssistantConversation } from '../runtime/assistantConversation';
 import {readManualTaskSubmission,saveManualTaskSubmission,type ManualTaskSubmission} from '../runtime/xiaozhuManualTask';
-import { answerFingerprint, answerRequestBody, isCurrentTaskUpdate, saveTaskControls, type TaskStateAction } from '../runtime/xiaozhuControlRequests';
+import { answerFingerprint, answerRequestBody, isCurrentTaskUpdate, saveTaskControls, type TaskControlRequest, type TaskStateAction } from '../runtime/xiaozhuControlRequests';
 import { useTaskAttachmentDownloads } from '../runtime/taskAttachmentDownloads';
 
 const LABEL:Record<AgentTaskView['state'],string>={queued:'待领取',running:'执行中',waiting_time:'等待继续',waiting_condition:'等待资料变化',waiting_human:'待本人确认',paused:'已暂停',succeeded:'执行结束',failed:'执行失败',cancelled:'已停止',expired:'已到期',budget_exhausted:'达到限额',access_changed:'权限已变化'};
@@ -380,10 +380,11 @@ function TaskPanel({workspaceId,scope,onConnections,rowAction,refreshSignal,onTa
   setFailure('');
   setPlan(edited);
  };
- const forgetAnswer=(taskId:string,requestId:string)=>{
+ const forgetAnswer=(taskId:string,requestId:string,previous?:TaskControlRequest)=>{
   const saved=taskControlRequests.get(taskId);
   if(saved?.action!=='answer'||saved.requestId!==requestId)return;
-  taskControlRequests.delete(taskId);
+  if(previous)taskControlRequests.set(taskId,previous);
+  else taskControlRequests.delete(taskId);
   if(controlStorageScope)saveTaskControls(controlStorageScope,taskControlRequests);
  };
  const replaceAnswer=(original:AnswerPlan)=>{
@@ -405,6 +406,7 @@ function TaskPanel({workspaceId,scope,onConnections,rowAction,refreshSignal,onTa
    if(readManualTaskSubmission(controlStorageScope)?.requestId===requestId)saveManualTaskSubmission(controlStorageScope);
    setPendingCreation(previous=>previous?.requestId===requestId?undefined:previous);
   };
+  let sentAttachment:{requestId:string;previous?:TaskControlRequest}|undefined;
   try{
    let requestId=plan.requestId;
    if(plan.kind==='answer'&&!checkingAttachmentReceipt&&!checkingPlainAnswer&&controlStorageScope){
@@ -418,6 +420,7 @@ function TaskPanel({workspaceId,scope,onConnections,rowAction,refreshSignal,onTa
      if(requestId!==plan.requestId)setPlan({...plan,requestId});
     }
     if(fingerprint){
+     if(attached)sentAttachment={requestId,previous:saved};
      taskControlRequests.set(plan.row.id,{action:'answer',requestId,version:plan.row.version,questionId:plan.questionId,
       fingerprint,...(attached?{hasAttachments:true}:{})});
      saveTaskControls(controlStorageScope,taskControlRequests);
@@ -515,7 +518,16 @@ function TaskPanel({workspaceId,scope,onConnections,rowAction,refreshSignal,onTa
    if(plan.kind==='cancel')void w.refresh();
   }catch(e){
    if(!current())return;
-   const status=(e as {status?:number})?.status;
+   const response=e as {status?:number;code?:string}|undefined;
+   const status=response?.status;
+   if(plan.kind==='answer'&&status===400&&response?.code==='INVALID_UPLOAD'&&sentAttachment
+    &&sentAttachment.requestId!==sentAttachment.previous?.requestId){
+    forgetAnswer(plan.row.id,sentAttachment.requestId,sentAttachment.previous);
+    setPlan({...plan,receiptMissing:undefined,requestId:crypto.randomUUID()});
+    setUncertain(false);
+    setFailure(e instanceof Error?e.message:'操作未完成，请重试');
+    return;
+   }
    if(plan.kind==='create'&&!uncertain&&status&&status>=400&&status<500&&status!==408&&status!==429)forgetCreation(plan.requestId);
    if(plan.kind==='answer'&&!attached&&!uncertain&&status&&status>=400&&status<500&&status!==408&&status!==429)
     forgetAnswer(plan.row.id,plan.requestId);
@@ -629,7 +641,7 @@ function TaskPanel({workspaceId,scope,onConnections,rowAction,refreshSignal,onTa
    </div>}
   </Drawer>
   <Dialog open={!!plan} onClose={closePlan} title={uiText(create?'新建任务':answer?'补充资料':plan?.kind==='issue'?'连接Agent':plan?.kind==='pause'?'暂停任务':plan?.kind==='resume'?'继续任务':'停止任务')} footer={<><Button disabled={busy} onClick={closePlan}>{uiText(uncertain?'关闭':'取消')}</Button>{answer&&reenteringAnswer&&<Button disabled={busy} onClick={()=>replaceAnswer(answer)}>{uiText('填写新答复')}</Button>}<Button variant={plan?.kind==='cancel'?'danger':'primary'} loading={busy} disabled={busy||!!createMayWrite&&(!create.identityId||!create.name.trim()||!create.instructions.trim()||create.executor==='platform'&&!platformAvailable)||!!answer&&(!uncertain||reenteringAnswer)&&!answer.answer.trim()&&!answer.files?.length} onClick={()=>void submit()}>{uiText(create?.receiptMissing?'重发原任务':answer?.receiptMissing?'重发原答复':uncertain?'核对原操作':create?'安排任务':answer?'提交答复':plan?.kind==='issue'?'生成任务连接':'确认')}</Button></>}>
-   <div className="mist-col">{failure&&<Banner tone="bad" title={failure}/>}
+   <div className="mist-col">{failure&&<Banner tone="bad" title={uiText(failure)}/>}
     {create?.executor==='platform'&&!platformAvailable&&<Banner tone="bad" title={uiText('平台执行暂不可用')}/>}{create?<FormGrid><Field label={uiText('执行方式')} required full><Select value={create.executor} disabled={uncertain||busy} options={[{value:'external',label:uiText('外部客户端')},{value:'platform',label:uiText('平台执行')}]} onChange={e=>setPlan({...create,executor:e.target.value as 'external'|'platform'})}/></Field><Field label={uiText('Agent连接')} required full><Select value={create.identityId} disabled={uncertain} onChange={e=>setPlan({...create,identityId:e.target.value})} placeholder={uiText('请选择连接')} options={active.map(i=>({value:i.id,label:`${i.name} · ${uiText(i.mode==='read'?'只读':'可办理')}`}))}/></Field><Field label={uiText('任务名称')} required full><TextInput value={create.name} disabled={uncertain} onChange={e=>setPlan({...create,name:e.target.value})} maxLength={60}/></Field><Field label={uiText('任务内容')} required full><TextArea value={create.instructions} disabled={uncertain} onChange={e=>setPlan({...create,instructions:e.target.value})} maxLength={4000} rows={5}/></Field></FormGrid>:answer?<><KeyValue items={[{label:uiText('任务'),value:answer.row.name}]} />
     {answerPicker?.choices.length ? <>
      <p className="mist-sub">{uiText(answerPicker.prompt)}</p>
