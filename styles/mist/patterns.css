@@ -1255,7 +1255,7 @@ html::-webkit-scrollbar, body::-webkit-scrollbar, .mist-root::-webkit-scrollbar,
 .mist-xz-ai-b { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .mist-xz-ai-meta { display: flex; align-items: center; gap: 8px; min-height: 24px; margin-bottom: 2px; color: var(--mist-ink-3); font-size: var(--mist-text-2xs); }
 .mist-xz-ai-meta b { color: var(--mist-ink); font-size: var(--mist-text-sm); font-weight: var(--mist-fw-medium); }
-.mist-xz-note { margin: 0; color: var(--mist-ink-2); font-size: var(--mist-text-sm); }
+.mist-xz-note { margin: 0; color: var(--mist-ink-2); font-size: var(--mist-text-sm); overflow-wrap: anywhere; }
 .mist-xz-acts { display: flex; align-items: center; gap: 2px; margin-left: -6px; min-height: 28px; }
 .mist-xz-files { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .mist-xz-file { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; min-width: 0; padding: 8px 12px; border: 0; border-radius: var(--mist-r-md); background: var(--mist-fill); color: var(--mist-ink); font: inherit; font-size: var(--mist-text-sm); cursor: pointer; transition: background var(--mist-dur-fast) var(--mist-ease); }

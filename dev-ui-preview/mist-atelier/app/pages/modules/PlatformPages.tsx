@@ -1,4 +1,4 @@
-import { isTaskAttachment, taskAttachmentLabels, TASK_ATTACHMENT_BYTES, TASK_ATTACHMENT_COUNT, TASK_ATTACHMENT_TOTAL_BYTES, type TaskAttachmentTarget, type TaskAttachment } from '../../../../../server/src/shared/mistTaskAttachments';
+import { taskAttachmentLabels, TASK_ATTACHMENT_BYTES, type TaskAttachmentTarget, type TaskAttachment } from '../../../../../server/src/shared/mistTaskAttachments';
 import type { AgentTaskView } from '../../../../../server/src/shared/mistAgentTasks';
 import {isOverdueMistInvoice} from '../../../../../server/src/shared/mistWorkspace';
 import {ClaimReplacementWork} from './ClaimReplacementWork';
@@ -24,6 +24,7 @@ import { taskAnswerDraftKey, taskAttachmentRefPayload, useAssistantConversation,
 import { useReadOnlyAssistantHistory } from '../../runtime/readonlyAssistantHistory';
 import { matchesRecoveredDraft, submissionDraftKey, submissionFingerprint } from '../../runtime/xiaozhuSubmissions';
 import { useTaskAttachmentDownloads } from '../../runtime/taskAttachmentDownloads';
+import { attachmentSelectionSizeIssue, localAttachmentSelectionIssue } from '../../runtime/xiaozhuAttachmentSelection';
 import { ArrowRight, ArrowUp, Calculator, Download, FileText, PanelLeftClose, PanelLeftOpen, SquarePen, ChevronDown, PenLine, Trash2, RefreshCw, Sparkles, Square, X, Package, Receipt, ShieldCheck, Users, Database, Building2, Zap } from 'lucide-react';
 import { ActionMenu, AIBadge, AssistantEyes, Banner, Button, Card, CardHeader, DataTable, Dialog, Drawer, EmptyState, FilePreview, Icon, IconButton, Field, FormGrid, KeyValue, Meter, MistPage, Mono, PageHeader, Pill, Select, StatCard, StatGrid, SummaryBar, Tabs, TextArea, TextInput, Toolbar, UploadZone, useToast, type Column } from '../../../../../components/mist';
 import { apiService, type CompanyExporterProfileValue } from '../../../../../services/apiService';
@@ -245,31 +246,29 @@ export function AssistantPage(){
     setConversationIdState(id);
     setNavDrawer(false);
     setStatusChoices(undefined);
+    setAttachmentIssue(undefined);
     if(originTaskId&&!fromTaskOrigin)nav.go('assistant');
   };
   const attachmentScope=scope+':'+conversationId;
+  const [attachmentIssue,setAttachmentIssue]=React.useState<{scope:string;message:string;reference?:true}>();
+  const currentAttachmentIssue=attachmentIssue?.scope===attachmentScope?attachmentIssue:undefined;
   const [taskPreview,setTaskPreview]=React.useState<{scope:string;taskId:string;fileId:string;target?:TaskAttachmentTarget}>();
   const liveConversation=React.useRef(conversationId);liveConversation.current=conversationId;
   const legacyTargets=React.useRef(new Map<string,string>());
   React.useEffect(()=>{legacyTargets.current.clear();},[scope]);
-  const attachmentLimitMessage='最多 6 个附件，单个不超过 8 MiB，总计不超过 24 MiB';
-  const withinAttachmentLimits=(attachments:ReadonlyArray<{size:number}>)=>{
-    if(attachments.length<=TASK_ATTACHMENT_COUNT&&attachments.every(file=>file.size>0&&file.size<=TASK_ATTACHMENT_BYTES)
-      &&attachments.reduce((sum,file)=>sum+file.size,0)<=TASK_ATTACHMENT_TOTAL_BYTES)return true;
-    setError(attachmentLimitMessage);
-    return false;
-  };
   const addFiles=(incoming:File[])=>{
-    if(incoming.some(file=>!isTaskAttachment(file.name))){setError('请选择图片、PDF、Excel 或其他受支持的文档');return;}
-    const next=[...files,...incoming];
-    if(!withinAttachmentLimits([...next,...attachmentRefs]))return;
-    setError('');setFiles(next);
+    if(!incoming.length)return;
+    const message=localAttachmentSelectionIssue([...files,...attachmentRefs],incoming);
+    setAttachmentIssue(message?{scope:attachmentScope,message}:undefined);
+    if(!message)setFiles([...files,...incoming]);
   };
   const reuseAttachment=(task:AgentTaskView,file:TaskAttachment)=>{
     if(task.conversationId!==conversationId||attachmentRefs.some(ref=>ref.fileId===file.id))return;
-    const next=[...attachmentRefs,{taskId:task.id,fileId:file.id,name:file.name,size:file.size}];
-    if(!withinAttachmentLimits([...files,...next]))return;
-    setError('');setAttachmentRefs(next);if(!picker)field.current?.focus();
+    const message=attachmentSelectionSizeIssue([...files,...attachmentRefs],[file]);
+    setAttachmentIssue(message?{scope:attachmentScope,message,reference:true}:undefined);
+    if(message)return;
+    setAttachmentRefs([...attachmentRefs,{taskId:task.id,fileId:file.id,name:file.name,size:file.size}]);
+    if(!picker)field.current?.focus();
   };
   const cowork=useXiaozhuCowork(w.workspace?.id,scope,canChat&&!readOnlyRoute,conversationId,originTaskId,taskControlRequests,controlStorageScope);
   React.useEffect(()=>{
@@ -524,6 +523,7 @@ export function AssistantPage(){
   };
   const send=async()=>{
     if(!ready||sendLock.current)return;
+    setAttachmentIssue(undefined);
     if(statusTask){await checkCurrentTask(statusTask.id);return;}
     setStatusCheck(undefined);
     if(ambiguousStatus){
@@ -821,7 +821,7 @@ export function AssistantPage(){
   const canStartTaskVoice=canChat&&cowork.available&&!cowork.loading&&!cowork.error&&!busy&&!inCall;
   // The composer stop button is only unambiguous for one running task while the composer is idle.
   const composerStopTask=runningTasks.length===1&&cowork.available&&!busy&&!inCall&&!question.trim()?runningTasks[0]:undefined;
-  const composer=<XiaozhuComposer value={question} onChange={setQuestion} onSend={()=>void send()} onLatest={hasThread&&!atBottom?returnToLatest:undefined} ready={ready} busy={busy} submissionStatus={cowork.busy?uiText(cowork.submittingHere?'正在提交任务':'另一对话正在提交'):undefined} working={!!composerStopTask} stopping={!!composerStopTask&&cowork.controls[composerStopTask.id]?.busy} onStop={active.current?()=>active.current?.abort():composerStopTask?()=>void cowork.cancel(composerStopTask):undefined} sources={selected} onRemoveSource={toggle} onAttach={()=>setPicker(true)} files={files} onAddFiles={!readOnlyRoute&&cowork.available&&!uncheckedAttachments.length?addFiles:undefined} onRemoveFile={index=>setFiles(files.filter((_,i)=>i!==index))} attachmentRefs={attachmentRefs.map(ref=>ref.needsVerification?{...ref,name:uiText('未核对的原附件')}:restrictedTaskIds.has(ref.taskId)?{...ref,name:uiText('原件读取权限已变化')}:ref)} onRemoveAttachmentRef={fileId=>setAttachmentRefs(refs=>refs.filter(ref=>ref.fileId!==fileId))} voice={voice} voiceAvailable={!readOnlyRoute&&cowork.available&&(!cowork.loading&&!cowork.error||inCall)} field={field} placeholder={uiText(!canChat?'当前账号无模型助手权限':!hasWorkspace?w.loading?'正在读取公司业务…':'等待公司业务数据':readOnlyRoute?'向小竹提问':'问小竹，或交代一件事')} disabled={!canChat||!hasWorkspace}/>;
+  const composer=<XiaozhuComposer value={question} onChange={setQuestion} onSend={()=>void send()} onLatest={hasThread&&!atBottom?returnToLatest:undefined} ready={ready} busy={busy} submissionStatus={cowork.busy?uiText(cowork.submittingHere?'正在提交任务':'另一对话正在提交'):undefined} working={!!composerStopTask} stopping={!!composerStopTask&&cowork.controls[composerStopTask.id]?.busy} onStop={active.current?()=>active.current?.abort():composerStopTask?()=>void cowork.cancel(composerStopTask):undefined} sources={selected} onRemoveSource={toggle} onAttach={()=>setPicker(true)} files={files} attachmentError={currentAttachmentIssue?.message} onAddFiles={!readOnlyRoute&&cowork.available&&!uncheckedAttachments.length?addFiles:undefined} onRemoveFile={index=>{setAttachmentIssue(undefined);setFiles(files.filter((_,i)=>i!==index));}} attachmentRefs={attachmentRefs.map(ref=>ref.needsVerification?{...ref,name:uiText('未核对的原附件')}:restrictedTaskIds.has(ref.taskId)?{...ref,name:uiText('原件读取权限已变化')}:ref)} onRemoveAttachmentRef={fileId=>{setAttachmentIssue(undefined);setAttachmentRefs(refs=>refs.filter(ref=>ref.fileId!==fileId));}} voice={voice} voiceAvailable={!readOnlyRoute&&cowork.available&&(!cowork.loading&&!cowork.error||inCall)} field={field} placeholder={uiText(!canChat?'当前账号无模型助手权限':!hasWorkspace?w.loading?'正在读取公司业务…':'等待公司业务数据':readOnlyRoute?'向小竹提问':'问小竹，或交代一件事')} disabled={!canChat||!hasWorkspace}/>;
   const leftNav=<XiaozhuNav conversations={conversations} activeId={conversationId} onSelect={openConversation} onNew={newConversation} confirmCount={proposals.length} runningCount={running} ruleCount={automationRules.rules.filter(r=>r.enabled).length} draftCount={saved.length} onOpenConfirm={()=>{setNavDrawer(false);setConfirmOpen(true);}} onOpenTasks={()=>{setNavDrawer(false);nav.go('assistant',undefined,{section:'tasks'});}} onOpenRules={()=>{setNavDrawer(false);setAutomations(true);}} onOpenDrafts={()=>{setNavDrawer(false);setDrafts({scope});}} unread={unread} renaming={renaming?.startsWith('nav:')?renaming.slice(4):undefined} setRenaming={id=>setRenaming(id?'nav:'+id:undefined)} onRename={rename} onRemove={id=>setRemoving(id)} hasMore={cowork.hasMore} loadingMore={cowork.loadingMore} moreError={cowork.moreError} onLoadMore={()=>void cowork.loadMore()}/>;
   return <MistPage><ErrorNotice inlinePending={pendingProposalVisible}/>
     {offerRecoveredDraft&&(recoveredDraft?<Banner tone="ok" title={uiText('原操作已保存')} actions={<Button onClick={()=>{
@@ -891,7 +891,7 @@ export function AssistantPage(){
         <Select aria-label={uiText("检索对象")} value={readOnlyRoute&&kind==='attachments'?'orders':kind} options={[...(readOnlyRoute?[]:[{value:'attachments',label:'对话附件'}]),{value:'orders',label:'订单'},{value:'customers',label:'客户'},{value:'purchases',label:'采购'},{value:'shipments',label:'出运'},{value:'developments',label:'开发案'},{value:'invoices',label:'发票'},{value:'risks',label:'风险'}]} onChange={e=>{setKind(e.target.value);setQuery('');}}/>
         <TextInput aria-label={uiText(pickingAttachments?'附件文件名':'业务关键词')} placeholder={uiText(pickingAttachments?'附件文件名':'编号、客户或状态')} value={query} onChange={e=>setQuery(e.target.value)}/>
       </Toolbar>
-      {pickingAttachments&&error===attachmentLimitMessage&&<Banner tone="warn" title={uiText(attachmentLimitMessage)}/>}
+      {pickingAttachments&&currentAttachmentIssue?.reference&&<Banner tone="warn" title={currentAttachmentIssue.message}/>}
       {pickingAttachments?<>{attachmentChoices.size?<div className="mist-chat-picks">{[...attachmentChoices.values()].map(({task,file})=>{
         const on=attachmentRefs.some(ref=>ref.fileId===file.id);
         return <div key={file.id} className="mist-chat-pick" data-on={on||undefined}>
@@ -899,7 +899,7 @@ export function AssistantPage(){
           <PreviewOriginal name={file.name} onPreview={()=>previewAttachment(task,file)}/>
           <DownloadOriginal name={file.name} onDownload={()=>downloadAttachment(task,file)}/>
           <Button size="sm" variant={on?'secondary':'ai'} aria-pressed={on} aria-label={ui`${on?'移除附件':'引用附件'} ${file.name}`} disabled={busy||!on&&(!cowork.available||!!uncheckedAttachments.length)}
-            onClick={()=>{if(on){setAttachmentRefs(refs=>refs.filter(ref=>ref.fileId!==file.id));setError('');}else reuseAttachment(task,file);}}>{uiText(on?'移除附件':'加入问题')}</Button>
+            onClick={()=>{if(on){setAttachmentRefs(refs=>refs.filter(ref=>ref.fileId!==file.id));setAttachmentIssue(undefined);}else reuseAttachment(task,file);}}>{uiText(on?'移除附件':'加入问题')}</Button>
         </div>;
       })}</div>:<EmptyState title={uiText(cowork.loading?'正在读取对话':cowork.hasMore?'已加载的对话中没有匹配附件':query.trim()?'没有匹配的附件':'此对话暂无附件')} compact/>}
         {cowork.hasMore&&<XiaozhuMoreHistory loading={cowork.loadingMore} error={cowork.moreError} onLoad={()=>void cowork.loadMore()}/>}

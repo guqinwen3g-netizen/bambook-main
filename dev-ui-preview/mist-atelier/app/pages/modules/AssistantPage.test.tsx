@@ -1154,10 +1154,20 @@ it('keeps an unsent question, references and files with their own conversation',
     await click('引用业务记录');
     await click('加入问题');
     const input = host.querySelector('input[type="file"]')!;
-    Object.defineProperty(input, 'files', { value: [new File(['first'], 'first.pdf', { type: 'application/pdf' })] });
+    Object.defineProperty(input, 'files', { configurable: true, value: [new File(['first'], 'first.pdf', { type: 'application/pdf' })] });
     await act(async () => input.dispatchEvent(new Event('change', { bubbles: true })));
     expect(button('移除附件 first.pdf')).toBeTruthy();
+    Object.defineProperty(input, 'files', { configurable: true, value: [
+      new File(['second'], 'second.xlsx'), new File(['old'], '旧报价.xls'),
+    ] });
+    await act(async () => input.dispatchEvent(new Event('change', { bubbles: true })));
+    expect(host.querySelector('.mist-xz-composer [role="alert"]')?.textContent).toBe('本次附件未添加，旧报价.xls 的格式暂不支持。');
+    expect(host.querySelector('textarea')!.value).toBe('第一单的未发送文字');
+    expect(button('移除附件 first.pdf')).toBeTruthy();
+    expect(button('移除附件 second.xlsx')).toBeUndefined();
+    expect(button('移除 SO-SELECTED · Fixture')).toBeTruthy();
     await click('核对第二单');
+    expect(host.textContent).not.toContain('旧报价.xls');
     expect(host.querySelector('textarea')!.value).toBe('');
     expect(button('移除附件 first.pdf')).toBeUndefined();
     expect(button('移除 SO-SELECTED · Fixture')).toBeUndefined();
