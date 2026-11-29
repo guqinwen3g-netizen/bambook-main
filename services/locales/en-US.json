@@ -6669,6 +6669,7 @@
   "本次附件未添加，最多可附 {0} 个文件。": "Files were not added. You can attach up to {0} files.",
   "本次附件未添加，合计超过 {0} MiB。": "Files were not added. The combined size exceeds {0} MiB.",
   "本轮已准备 {0} 张图片": "Images prepared for this turn: {0}",
+  "本轮已准备 {0} 页 PDF 图像": "PDF page images prepared for this turn: {0}",
   "附件无法核对，请重新选择后再试": "Couldn't verify the attachments. Select them again and retry.",
   "{0} 个本机附件需要重新选择": "Local attachments to reselect: {0}",
   "移除待选附件": "Remove missing attachments",

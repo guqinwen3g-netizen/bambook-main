@@ -146,7 +146,7 @@ it('summarizes confirmed sources while the model waits without counting repeated
  const record={type:'order',id:'o1',label:'SO-1'};
  const completed={at:'',kind:'read' as const,label:'读取订单 SO-1',completed:true,ref:record};
  const file={...completed,label:'读取附件 报价.pdf',ref:undefined,taskAttachmentId:'pdf'};
- const waiting=task({executionStage:'model',preparedImageCount:1,trail:[
+ const waiting=task({executionStage:'model',preparedImageCount:1,preparedPdfPageCount:2,trail:[
   completed,{...completed,ref:undefined,refs:[record,{type:'order',id:'o2',label:'SO-2'}]},
   file,{...file,detail:'读取第 21 至 23 页'},{...file,taskAttachmentId:'unavailable',failed:true},
   {...file,taskAttachmentId:'pending',completed:false},
@@ -155,6 +155,7 @@ it('summarizes confirmed sources while the model waits without counting repeated
  expect(getByRole(host,'status').textContent).toBe('正在等待模型');
  expect(host.textContent).toContain('已读取 2 条业务记录 · 已摘录 1 份附件');
  expect(host.textContent).toContain('本轮已准备 1 张图片');
+ expect(host.textContent).toContain('本轮已准备 2 页 PDF 图像');
  expect(host.querySelector('.mist-xz-steps')).toBeNull();
  const queued=task({...waiting,state:'queued',executionStage:undefined});
  const retry=task({...queued,executionIssue:{code:'model_timeout',retryAt:new Date(Date.now()-1000).toISOString()}});
@@ -162,6 +163,7 @@ it('summarizes confirmed sources while the model waits without counting repeated
  await paint([retry],collapsed);
  expect(getByRole(host,'status').textContent).toBe('模型响应超时，等待重试');
  expect(host.textContent).not.toContain('本轮已准备 1 张图片');
+ expect(host.textContent).not.toContain('本轮已准备 2 页 PDF 图像');
  expect(host.textContent).toContain('已读取 2 条业务记录 · 已摘录 1 份附件');
  expect(queryByRole(host,'timer')).toBeNull();
  await paint([retry],{...collapsed,staleProgressIds:new Set(['t1'])});

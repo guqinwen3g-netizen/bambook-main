@@ -72,6 +72,8 @@ export type AgentTaskView = {
   executionStageSince?: string;
   /** Original images prepared for the currently reserved model call. */
   preparedImageCount?: number;
+  /** Selected PDF pages rendered for the currently reserved model call. */
+  preparedPdfPageCount?: number;
   /** Start of the same-turn backup model attempt. */
   modelFallbackSince?: string;
   executionIssue?:{code:AgentTaskIssueCode;retryAt?:string};

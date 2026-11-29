@@ -2153,12 +2153,19 @@ it('keeps pages without text outside the report text ranges for the same origina
 });
 
 it.each([true,false])('only supplies an explicitly requested scanned PDF page as an image (%s)',async visual=>{
- const complete=vi.fn(async (_input:LlmCompletionInput)=>tool('bambook_task',{action:'finish',outcome:'succeeded',result:'已核对。'}));
+ let readTask:(()=>Promise<any>)|undefined;
+ const complete=vi.fn(async (_input:LlmCompletionInput)=>{
+  const current=await readTask!();
+  expect(current.preparedPdfPageCount).toBe(visual?1:undefined);
+  expect(current.preparedImageCount).toBeUndefined();
+  return tool('bambook_task',{action:'finish',outcome:'succeeded',result:'已核对。'});
+ });
  const f=await fixture(complete);f.worker.start(3_600_000);
  const instructions=visual?'请目视核对 scan.pdf 第 3 页的扫描标签，其他页不要读取。':'请只核对 scan.pdf 第 3 页的可提取文字。';
  const task=(await f.human.post(f.base+'/personal-agent/tasks')
   .field('task',JSON.stringify({requestId:randomUUID(),name:'核对 PDF 指定页',instructions}))
   .attach('attachments',pdf('OUTSIDE-PAGE-5',5,false,3),'scan.pdf').expect(201)).body.item;
+ readTask=()=>f.current(task.id);
  await f.drain();
  expect((await f.current(task.id)).state).toBe('succeeded');
  expect(complete).toHaveBeenCalledTimes(1);
