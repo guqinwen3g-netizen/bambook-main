@@ -28,7 +28,7 @@ it('refreshes the opened platform task as it switches models without reloading c
  vi.spyOn(document,'hidden','get').mockReturnValue(false);
  const executionStageSince=new Date(Date.now()-5_000).toISOString();
  let current={...row(),executor:'platform',state:'running',executionStage:'model',executionStageSince,
-  modelFallbackSince:undefined as string|undefined};
+  modelFallbackSince:undefined as string|undefined,preparedImageCount:1,preparedPdfPageCount:2};
  const count=(suffix:string)=>seam.api.mock.calls.filter(([url])=>String(url).endsWith(suffix)).length;
  seam.api.mockImplementation((url:string)=>Promise.resolve(url.endsWith('/task')?{item:current}
   :url.includes('agent-identities')?{items:[identity()]}:url.endsWith('/history')?{items:[],nextCursor:null}:{items:[current],nextCursor:null}));
@@ -38,6 +38,7 @@ it('refreshes the opened platform task as it switches models without reloading c
   await click(getByText(host,'核对邮件'));
   const dialog=getByRole(document.body,'dialog',{name:'核对邮件'});
   expect(getByRole(dialog,'timer').textContent).toBe('· 5 秒');
+ expect(getByRole(dialog,'status').textContent).toContain('本轮已准备 1 张图片 · 本轮已准备 2 页 PDF 图像');
   const connections=count('agent-identities?scope=mine');
   current={...current,modelFallbackSince:new Date(Date.now()+2_500).toISOString()};
   await act(async()=>vi.advanceTimersByTimeAsync(2_500));
@@ -51,6 +52,7 @@ it('refreshes the opened platform task as it switches models without reloading c
   await act(async()=>window.dispatchEvent(new Event('offline')));
   expect(getByText(dialog,'执行进度暂未更新')).toBeTruthy();
   expect(queryByRole(dialog,'timer')).toBeNull();
+ expect(dialog.textContent).not.toContain('本轮已准备');
   await act(async()=>vi.advanceTimersByTimeAsync(2_500));
   expect(count('/task')).toBe(2);
   online.mockReturnValue(true);

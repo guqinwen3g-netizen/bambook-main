@@ -1,5 +1,6 @@
 import React from 'react';
 import type { AgentTaskActivity, AgentTaskView } from '../../../../server/src/shared/mistAgentTasks';
+import { ui } from '../../../../services/interfaceLanguage';
 import { withRequestDeadline } from './requestDeadline';
 import { mistApiRequest } from './workspace';
 import { observeXiaozhuServerClock, type XiaozhuServerClock } from './xiaozhuServerClock';
@@ -9,6 +10,14 @@ const IDLE_INTERVAL = 15_000;
 const REQUEST_TIMEOUT = 5000;
 const MODEL_QUOTA_WAIT_LABEL = '等待模型额度';
 type ActivitySnapshot = {scope: string} & ({status: 'ready'; items: AgentTaskActivity[]} | {status: 'denied'});
+
+export function xiaozhuPreparedMedia(task?:AgentTaskView):string[] {
+  if(!task||task.contentRestricted||task.runnerStatus||task.state!=='running'||task.executionStage!=='model')return [];
+  return [
+    task.preparedImageCount?ui`本轮已准备 ${task.preparedImageCount} 张图片`:'',
+    task.preparedPdfPageCount?ui`本轮已准备 ${task.preparedPdfPageCount} 页 PDF 图像`:'',
+  ].filter(Boolean);
+}
 
 export function isWaitingForModelQuota(task: Pick<AgentTaskView, 'state' | 'contentRestricted'> & { waitingForModelQuota?: true }) {
   return task.state === 'queued' && task.waitingForModelQuota === true && !task.contentRestricted;
