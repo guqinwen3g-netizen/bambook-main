@@ -20,8 +20,10 @@ class Socket {
   constructor(public url: string, public protocols: string[]) { Socket.instances.push(this); }
   event(value: any) { this.onmessage?.({ data: JSON.stringify(value) }); }
 }
-function Harness({ scope = 'A', workspaceId = 'company-A', conversationId }: { scope?: string; workspaceId?: string; conversationId?: string }) {
-  const voice = usePersonalAgentVoice(scope, workspaceId, seam.onTask, conversationId);
+function Harness({ scope = 'A', workspaceId = 'company-A', conversationId, storageScope }: {
+  scope?: string; workspaceId?: string; conversationId?: string; storageScope?: string;
+}) {
+  const voice = usePersonalAgentVoice(scope, workspaceId, seam.onTask, conversationId, storageScope);
   latestVoice = voice;
   return <><span data-testid="state">{voice.state}</span><span>{voice.error}</span><button onClick={() => void voice.start()}>start</button><button onClick={() => void voice.start('task-with-question', 'question-1')}>start selected question</button><button onClick={voice.end}>end</button><button onClick={voice.toggleMute}>mute</button><button onClick={voice.interrupt}>interrupt</button></>;
 }
@@ -41,7 +43,7 @@ beforeEach(() => {
   seam.api.mockImplementation(async (url: string, init: any) => init?.method === 'POST' ? { id: 'call', ticket: 'private-one-use-ticket' } : { configured: true });
   host = document.createElement('div'); document.body.append(host); root = createRoot(host); act(() => root.render(<Harness />));
 });
-afterEach(() => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
+afterEach(() => { act(() => root.unmount()); host.remove(); sessionStorage.clear(); vi.unstubAllGlobals(); });
 
 it('releases microphone/playback on hangup and carries the ticket outside the URL', async () => {
   await click('start'); const socket = Socket.instances[0]; expect(socket).toBeTruthy();
@@ -50,6 +52,56 @@ it('releases microphone/playback on hangup and carries the ticket outside the UR
   expect(tracks[0].enabled).toBe(false); expect(socket.send).toHaveBeenCalledWith(JSON.stringify({ type: 'mute', muted: true }));
   await click('interrupt'); expect(seam.stopAudio).toHaveBeenCalled();
   await click('end'); expect(tracks[0].stop).toHaveBeenCalledOnce(); expect(seam.close).toHaveBeenCalledOnce(); expect(host.textContent).toContain('idle');
+});
+
+it('retains only the latest final words for the conversation after an ambiguous command', async () => {
+  act(() => root.render(<Harness conversationId="c_first_voice" />));
+  await click('start');
+  const socket=Socket.instances[0];
+  act(()=>{
+    socket.event({type:'ready'});
+    socket.event({type:'transcript',final:true,text:'上一句原话'});
+    socket.event({type:'transcript',final:true,text:'末句原话'});
+    socket.event({type:'transcript',final:false,text:'后来的一段识别片段'});
+    socket.event({type:'error',code:'VOICE_TURN_AMBIGUOUS',message:'连续语音指令未能区分',taskId:null});
+  });
+  expect(latestVoice.state).toBe('error');
+  expect(latestVoice.unconfirmedSpeech).toMatchObject({text:'末句原话',target:null});
+  expect(seam.onTask).not.toHaveBeenCalled();
+  expect(tracks[0].stop).toHaveBeenCalledOnce();
+  act(() => root.render(<Harness conversationId="c_other_voice" />));
+  expect(latestVoice.unconfirmedSpeech).toBeUndefined();
+});
+
+it('keeps an explicit question on the voice recovery target provided by the current call', async () => {
+  await click('start selected question');
+  const socket=Socket.instances[0];
+  act(()=>{
+    socket.event({type:'ready'});
+    socket.event({type:'transcript',final:true,text:'保留本人答复'});
+    socket.event({type:'error',code:'VOICE_TURN_AMBIGUOUS',message:'连续语音指令未能区分',taskId:'task-with-question'});
+  });
+  expect(latestVoice.unconfirmedSpeech).toMatchObject({text:'保留本人答复',
+    target:{taskId:'task-with-question',questionId:'question-1'}});
+});
+
+it('keeps the other server-identified turn after using one transcript', async () => {
+  await click('start');
+  const socket=Socket.instances[0];
+  act(()=>{
+    socket.event({type:'ready'});
+    socket.event({type:'error',code:'VOICE_TURN_AMBIGUOUS',turns:[
+      {text:'上一个待核对原话',taskId:'origin-task'},
+      {text:'最后一句原话',taskId:null},
+    ]});
+  });
+  expect(latestVoice.unconfirmedSpeech).toMatchObject({text:'最后一句原话',target:null});
+  act(()=>latestVoice.selectUnconfirmedSpeech(0));
+  expect(latestVoice.unconfirmedSpeech).toMatchObject({text:'上一个待核对原话',target:{taskId:'origin-task'}});
+  act(()=>latestVoice.clearUnconfirmedSpeech());
+  expect(latestVoice.unconfirmedChoices).toHaveLength(1);
+  expect(latestVoice.unconfirmedSpeech).toMatchObject({text:'最后一句原话',target:null});
+  expect(seam.onTask).not.toHaveBeenCalled();
 });
 
 it('discards late permission grants after an account/company change without creating a session', async () => {
@@ -95,6 +147,257 @@ it('clears queued playback, the old reply and the restricted selection before re
   await click('start');
   const posts = seam.api.mock.calls.filter(([, init]) => init?.method === 'POST');
   expect(JSON.parse(posts[1][1].body)).not.toHaveProperty('taskId');
+});
+
+it('passes the voice creation receipt only for the current conversation',async()=>{
+  act(()=>root.render(<Harness conversationId="c_voice_room"/>));
+  await click('start');
+  const socket=Socket.instances[0], receipt='voice-'+'a'.repeat(56);
+  const task={id:'new-voice-task',conversationId:'c_voice_room'} as AgentTaskView;
+  const unrelated={id:'other-voice-task',conversationId:'c_other_room'} as AgentTaskView;
+  act(()=>{
+    socket.event({type:'ready'});
+    socket.event({type:'task',item:task,creationRequestId:receipt});
+    socket.event({type:'task',item:task});
+    socket.event({type:'task',item:unrelated,creationRequestId:receipt});
+  });
+  expect(seam.onTask.mock.calls).toEqual([[task,receipt],[task],[unrelated]]);
+});
+
+const oldSessionId='00000000-0000-4000-8000-000000000042';
+const originalConversation='c_original_voice';
+const storageScope=JSON.stringify(['actor-a','company-A']);
+const voiceReceipt='voice-'+'b'.repeat(56);
+const recoveredTask={id:'00000000-0000-4000-8000-000000000043',executor:'platform',state:'succeeded',
+  conversationId:originalConversation,result:'原语音任务报告',createdAt:'2026-11-29T00:00:00Z',updatedAt:'2026-11-29T00:01:00Z'};
+const recoveryUrl='/api/mist/workspaces/company-A/voice/sessions/'+oldSessionId+'/task-receipts?conversationId='+originalConversation;
+
+it('finds a committed voice task without a websocket acknowledgment and keeps the newly selected conversation',async()=>{
+  let reads=0;
+  seam.api.mockImplementation(async(url:string,init?:RequestInit)=>{
+    if(init?.method==='POST')return {id:oldSessionId,ticket:'private-one-use-ticket'};
+    if(url===recoveryUrl)return {items:++reads===1?[]:[{requestId:voiceReceipt,item:recoveredTask}]};
+    return {configured:true};
+  });
+  vi.useFakeTimers();
+  try{
+    act(()=>root.render(<Harness conversationId={originalConversation} storageScope={storageScope}/>));
+    await click('start');
+    const saved=Object.values(sessionStorage).join('');
+    expect(saved).toContain(oldSessionId);
+    expect(saved).toContain(originalConversation);
+    expect(saved).not.toContain('private-one-use-ticket');
+    const socket=Socket.instances[0];
+    act(()=>{socket.event({type:'ready'});socket.onclose?.();});
+    await flush();
+    expect(reads).toBe(1);
+    expect(seam.onTask).not.toHaveBeenCalled();
+    act(()=>root.render(<Harness conversationId="c_another_voice" storageScope={storageScope}/>));
+    await act(async()=>{await vi.advanceTimersByTimeAsync(2000);});
+    expect(seam.onTask.mock.calls).toEqual([[recoveredTask,voiceReceipt]]);
+    expect(reads).toBe(2);
+    expect(seam.media).toHaveBeenCalledTimes(1);
+    expect(Socket.instances).toHaveLength(1);
+    expect(seam.api.mock.calls.filter(([,init])=>init?.method==='POST')).toHaveLength(1);
+  }finally{vi.useRealTimers();}
+});
+
+it('does not replay a voice creation already acknowledged before restoring the session on a reload',async()=>{
+  const secondReceipt='voice-'+'c'.repeat(56);
+  const second={...recoveredTask,id:'00000000-0000-4000-8000-000000000044'};
+  seam.api.mockImplementation(async(url:string,init?:RequestInit)=>{
+    if(init?.method==='POST')return {id:oldSessionId,ticket:'private-one-use-ticket'};
+    if(url===recoveryUrl)return {items:[{requestId:voiceReceipt,item:recoveredTask},{requestId:secondReceipt,item:second}]};
+    return {configured:true};
+  });
+  act(()=>root.render(<Harness conversationId={originalConversation} storageScope={storageScope}/>));
+  await click('start');
+  act(()=>{Socket.instances[0].event({type:'ready'});
+    Socket.instances[0].event({type:'task',item:recoveredTask,creationRequestId:voiceReceipt});});
+  expect(seam.onTask.mock.calls).toEqual([[recoveredTask,voiceReceipt]]);
+  act(()=>root.unmount());
+  root=createRoot(host);
+  act(()=>root.render(<Harness conversationId="c_new_voice" storageScope={storageScope}/>));
+  await flush();
+  expect(seam.onTask.mock.calls).toEqual([[recoveredTask,voiceReceipt],[second,secondReceipt]]);
+  expect(seam.media).toHaveBeenCalledTimes(1);
+  expect(seam.api.mock.calls.filter(([,init])=>init?.method==='POST')).toHaveLength(1);
+});
+
+it('checks again when the first recovery only finds a previously acknowledged task',async()=>{
+  const secondReceipt='voice-'+'d'.repeat(56);
+  const second={...recoveredTask,id:'00000000-0000-4000-8000-000000000045'};
+  let reads=0;
+  seam.api.mockImplementation(async(url:string,init?:RequestInit)=>{
+    if(init?.method==='POST')return {id:oldSessionId,ticket:'private-one-use-ticket'};
+    if(url===recoveryUrl){
+      const first={requestId:voiceReceipt,item:recoveredTask};
+      return {items:++reads===1?[first]:[first,{requestId:secondReceipt,item:second}]};
+    }
+    return {configured:true};
+  });
+  vi.useFakeTimers();
+  try{
+    act(()=>root.render(<Harness conversationId={originalConversation} storageScope={storageScope}/>));
+    await click('start');
+    act(()=>{Socket.instances[0].event({type:'ready'});
+      Socket.instances[0].event({type:'task',item:recoveredTask,creationRequestId:voiceReceipt});
+      Socket.instances[0].onclose?.();
+    });
+    await flush();
+    expect(reads).toBe(1);
+    expect(seam.onTask.mock.calls).toEqual([[recoveredTask,voiceReceipt]]);
+    await act(async()=>{await vi.advanceTimersByTimeAsync(1500);});
+    expect(reads).toBe(2);
+    expect(seam.onTask.mock.calls).toEqual([[recoveredTask,voiceReceipt],[second,secondReceipt]]);
+    expect(seam.media).toHaveBeenCalledTimes(1);
+    expect(seam.api.mock.calls.filter(([,init])=>init?.method==='POST')).toHaveLength(1);
+  }finally{vi.useRealTimers();}
+});
+
+it('recovers a commit after both initial reads when the user returns to the tab',async()=>{
+  const delayedReceipt='voice-'+'e'.repeat(56);
+  const delayedTask={...recoveredTask,id:'00000000-0000-4000-8000-000000000046'};
+  let reads=0, committed=false;
+  seam.api.mockImplementation(async(url:string,init?:RequestInit)=>{
+    if(init?.method==='POST')return {id:oldSessionId,ticket:'private-one-use-ticket'};
+    if(url===recoveryUrl){
+      reads++;
+      const first={requestId:voiceReceipt,item:recoveredTask};
+      return {items:committed?[first,{requestId:delayedReceipt,item:delayedTask}]:[first]};
+    }
+    return {configured:true};
+  });
+  vi.useFakeTimers();
+  try{
+    act(()=>root.render(<Harness conversationId={originalConversation} storageScope={storageScope}/>));
+    await click('start');
+    act(()=>{Socket.instances[0].event({type:'ready'});
+      Socket.instances[0].event({type:'task',item:recoveredTask,creationRequestId:voiceReceipt});
+      Socket.instances[0].onclose?.();
+      root.render(<Harness conversationId="c_new_voice" storageScope={storageScope}/>);
+    });
+    await flush();
+    await act(async()=>{await vi.advanceTimersByTimeAsync(1500);});
+    expect(reads).toBe(2);
+    expect(seam.onTask.mock.calls).toEqual([[recoveredTask,voiceReceipt]]);
+    committed=true;
+    await act(async()=>window.dispatchEvent(new Event('focus')));
+    expect(reads).toBe(2);
+    await act(async()=>{await vi.advanceTimersByTimeAsync(10_000); window.dispatchEvent(new Event('focus'));});
+    expect(reads).toBe(3);
+    expect(seam.onTask.mock.calls).toEqual([[recoveredTask,voiceReceipt],[delayedTask,delayedReceipt]]);
+    await act(async()=>{await vi.advanceTimersByTimeAsync(300_000); window.dispatchEvent(new Event('focus'));});
+    expect(reads).toBe(4);
+    expect(Object.values(sessionStorage).join('')).not.toContain(oldSessionId);
+    expect(seam.onTask).toHaveBeenCalledTimes(2);
+    expect(seam.media).toHaveBeenCalledTimes(1);
+    expect(seam.api.mock.calls.filter(([,init])=>init?.method==='POST')).toHaveLength(1);
+  }finally{vi.useRealTimers();}
+});
+
+it('rejects an old voice receipt after switching accounts in the same workspace',async()=>{
+  let finish:(value:unknown)=>void=()=>{};
+  let signal:AbortSignal|undefined;
+  seam.api.mockImplementation(async(url:string,init?:RequestInit)=>{
+    if(init?.method==='POST')return {id:oldSessionId,ticket:'private-one-use-ticket'};
+    if(url===recoveryUrl){
+      signal=init?.signal??undefined;
+      return new Promise(resolve=>{finish=resolve;});
+    }
+    return {configured:true};
+  });
+  act(()=>root.render(<Harness conversationId={originalConversation} storageScope={storageScope}/>));
+  await click('start');
+  act(()=>{Socket.instances[0].event({type:'ready'});Socket.instances[0].onclose?.();});
+  await flush();
+  expect(signal?.aborted).toBe(false);
+  act(()=>root.render(<Harness scope="B" conversationId={originalConversation}
+    storageScope={JSON.stringify(['actor-b','company-A'])}/>));
+  expect(signal?.aborted).toBe(true);
+  await act(async()=>finish({items:[{requestId:voiceReceipt,item:recoveredTask}]}));
+  expect(seam.onTask).not.toHaveBeenCalled();
+  expect(seam.api.mock.calls.filter(([url])=>url===recoveryUrl)).toHaveLength(1);
+  expect(seam.media).toHaveBeenCalledTimes(1);
+});
+
+it('waits for connectivity before recovering a dropped voice call and retries one temporary receipt error',async()=>{
+  let online=true,reads=0;
+  const network=vi.spyOn(navigator,'onLine','get').mockImplementation(()=>online);
+  seam.api.mockImplementation(async(url:string,init?:RequestInit)=>{
+    if(init?.method==='POST')return {id:oldSessionId,ticket:'private-one-use-ticket'};
+    if(url===recoveryUrl){
+      if(++reads===1)throw Object.assign(Error('Temporary error'),{status:503});
+      return {items:[{requestId:voiceReceipt,item:recoveredTask}]};
+    }
+    return {configured:true};
+  });
+  vi.useFakeTimers();
+  try{
+    act(()=>root.render(<Harness conversationId={originalConversation} storageScope={storageScope}/>));
+    await click('start');
+    act(()=>Socket.instances[0].event({type:'ready'}));
+    online=false;
+    await act(async()=>window.dispatchEvent(new Event('offline')));
+    expect(reads).toBe(0);
+    online=true;
+    await act(async()=>window.dispatchEvent(new Event('online')));
+    expect(reads).toBe(1);
+    await act(async()=>{await vi.advanceTimersByTimeAsync(1500);});
+    expect(reads).toBe(2);
+    expect(seam.onTask.mock.calls).toEqual([[recoveredTask,voiceReceipt]]);
+    expect(seam.media).toHaveBeenCalledTimes(1);
+    expect(Socket.instances).toHaveLength(1);
+  }finally{network.mockRestore();vi.useRealTimers();}
+});
+
+it('checks immediately on reconnect when an unfinished recovery was canceled offline',async()=>{
+  let online=true,reads=0;
+  const network=vi.spyOn(navigator,'onLine','get').mockImplementation(()=>online);
+  seam.api.mockImplementation(async(url:string,init?:RequestInit)=>{
+    if(init?.method==='POST')return {id:oldSessionId,ticket:'private-one-use-ticket'};
+    if(url===recoveryUrl){
+      if(++reads===1)return new Promise(()=>{});
+      return {items:[{requestId:voiceReceipt,item:recoveredTask}]};
+    }
+    return {configured:true};
+  });
+  try{
+    act(()=>root.render(<Harness conversationId={originalConversation} storageScope={storageScope}/>));
+    await click('start');
+    act(()=>{Socket.instances[0].event({type:'ready'});Socket.instances[0].onclose?.();});
+    await flush();
+    expect(reads).toBe(1);
+    await act(async()=>{
+      online=false;
+      window.dispatchEvent(new Event('offline'));
+      online=true;
+      window.dispatchEvent(new Event('online'));
+    });
+    expect(reads).toBe(2);
+    expect(seam.onTask.mock.calls).toEqual([[recoveredTask,voiceReceipt]]);
+  }finally{network.mockRestore();}
+});
+
+it('ignores mismatched and restricted task snapshots during voice recovery',async()=>{
+  const receipts=[
+    {requestId:'text-request-not-voice',item:recoveredTask},
+    {requestId:voiceReceipt,item:{...recoveredTask,conversationId:'c_wrong_voice'}},
+    {requestId:voiceReceipt,item:{...recoveredTask,contentRestricted:true}},
+    {requestId:voiceReceipt,item:{...recoveredTask,state:'access_changed'}},
+    {requestId:voiceReceipt,item:recoveredTask},
+    {requestId:voiceReceipt,item:recoveredTask},
+  ];
+  seam.api.mockImplementation(async(url:string,init?:RequestInit)=>{
+    if(init?.method==='POST')return {id:oldSessionId,ticket:'private-one-use-ticket'};
+    if(url===recoveryUrl)return {items:receipts};
+    return {configured:true};
+  });
+  act(()=>root.render(<Harness conversationId={originalConversation} storageScope={storageScope}/>));
+  await click('start');
+  act(()=>{Socket.instances[0].event({type:'ready'});Socket.instances[0].onclose?.();});
+  await flush();
+  expect(seam.onTask.mock.calls).toEqual([[recoveredTask,voiceReceipt]]);
 });
 
 it('keeps the task on same-conversation reconnect and drops late bindings after switching conversations', async () => {
@@ -170,6 +473,136 @@ it('clears the selected question on the receipt for its own spoken answer',async
 it('does not request the microphone when the platform has no voice connection', async () => {
   seam.api.mockResolvedValue({ configured: false }); await click('start');
   expect(seam.media).not.toHaveBeenCalled(); expect(seam.close).toHaveBeenCalledOnce(); expect(host.textContent).toContain('平台尚未配置实时语音');
+});
+
+it.each(['status', 'worklet', 'ticket', 'socket'] as const)('ends a call if the %s stage stalls and ignores its late result', async stage => {
+  vi.useFakeTimers();
+  let signal: AbortSignal | undefined, resolveLate: ((value: any) => void) | undefined;
+  const pending = () => new Promise<any>(resolve => { resolveLate = resolve; });
+  const loadWorklet = stage === 'worklet' ? context.audioWorklet.addModule.mockImplementationOnce(pending) : undefined;
+  seam.api.mockImplementation(async (url: string, init?: RequestInit) => {
+    if (stage === 'status' && url.endsWith('/status') || stage === 'ticket' && init?.method === 'POST') {
+      signal = init?.signal ?? undefined;
+      return pending();
+    }
+    return init?.method === 'POST' ? { id: 'call', ticket: 'fake-ticket' } : { configured: true };
+  });
+  try {
+    await click('start');
+    await flush();
+    expect(latestVoice.state).toBe('connecting');
+    await act(async () => vi.advanceTimersByTimeAsync(stage === 'socket' ? 18_001 : 10_001));
+    expect(latestVoice.state).toBe('error');
+    expect(latestVoice.error).toBe('语音连接超时，请重试');
+    expect(tracks[0].stop).toHaveBeenCalledTimes(stage === 'status' ? 0 : 1);
+    expect(seam.close).toHaveBeenCalledOnce();
+    if (stage === 'status' || stage === 'ticket') expect(signal?.aborted).toBe(true);
+    if (stage === 'socket') {
+      expect(Socket.instances[0].close).toHaveBeenCalledOnce();
+      act(() => Socket.instances[0].event({ type: 'ready' }));
+    } else {
+      await act(async () => resolveLate?.(stage === 'status' ? { configured: true } : stage === 'ticket' ? { id: 'late', ticket: 'late' } : undefined));
+      expect(Socket.instances).toHaveLength(0);
+    }
+    expect(workletNodes).toHaveLength(0);
+    expect(seam.api.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(stage === 'status' || stage === 'worklet' ? 0 : 1);
+  } finally {
+    loadWorklet?.mockReset();
+    if (loadWorklet) loadWorklet.mockResolvedValue(undefined);
+    vi.useRealTimers();
+  }
+});
+
+it('cancels the deadline once the voice connection is ready', async () => {
+  vi.useFakeTimers();
+  try {
+    await click('start');
+    await flush();
+    const socket = Socket.instances[0];
+    act(() => socket.event({ type: 'ready' }));
+    await act(async () => vi.advanceTimersByTimeAsync(20_000));
+    expect(latestVoice.state).toBe('listening');
+    expect(socket.close).not.toHaveBeenCalled();
+    expect(tracks[0].stop).not.toHaveBeenCalled();
+    await click('end');
+  } finally { vi.useRealTimers(); }
+});
+
+it('ends a silent voice connection that stops returning heartbeats', async () => {
+  vi.useFakeTimers();
+  try {
+    await click('start');
+    const socket = Socket.instances[0];
+    act(() => socket.event({ type: 'ready', heartbeat: true }));
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect(socket.send.mock.calls.map(([message]) => JSON.parse(message))).toEqual([{ type: 'ping' }]);
+    act(() => socket.event({ type: 'pong' }));
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect(socket.send).toHaveBeenCalledTimes(2);
+    expect(latestVoice.state).toBe('listening');
+    await act(async () => vi.advanceTimersByTimeAsync(12_000));
+    expect(latestVoice.error).toBe('语音已断开，已交办事项继续执行');
+    expect(tracks[0].stop).toHaveBeenCalledOnce();
+    expect(socket.close).toHaveBeenCalledOnce();
+    expect(seam.close).toHaveBeenCalledOnce();
+    act(() => socket.event({ type: 'pong' }));
+    expect(latestVoice.state).toBe('error');
+  } finally { vi.useRealTimers(); }
+});
+
+it('leaves the native microphone permission prompt pending until the user decides', async () => {
+  vi.useFakeTimers();
+  let grant: ((value: unknown) => void) | undefined;
+  seam.media.mockImplementationOnce(() => new Promise(resolve => { grant = resolve; }));
+  try {
+    await click('start');
+    await act(async () => vi.advanceTimersByTimeAsync(30_000));
+    expect(latestVoice.state).toBe('connecting');
+    expect(seam.api.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(0);
+    await click('end');
+    await act(async () => grant?.({ getTracks: () => tracks, getAudioTracks: () => tracks }));
+    expect(tracks[0].stop).toHaveBeenCalledOnce();
+    expect(Socket.instances).toHaveLength(0);
+  } finally { vi.useRealTimers(); }
+});
+
+it('ends live voice as soon as the browser goes offline and retries only when asked', async () => {
+  const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
+  const posts = () => seam.api.mock.calls.filter(([, init]) => init?.method === 'POST');
+  try {
+    await click('start');
+    const socket = Socket.instances[0];
+    act(() => {
+      socket.event({ type: 'ready' });
+      socket.event({ type: 'task', item: { id: 'existing-task' } });
+    });
+    online.mockReturnValue(false);
+    act(() => window.dispatchEvent(new Event('offline')));
+    expect(latestVoice.state).toBe('error');
+    expect(latestVoice.error).toBe('语音已断开，已交办事项继续执行');
+    expect(tracks[0].stop).toHaveBeenCalledOnce();
+    expect(socket.close).toHaveBeenCalledOnce();
+    expect(seam.close).toHaveBeenCalledOnce();
+    act(() => socket.event({ type: 'task', item: { id: 'late-task' } }));
+    expect(seam.onTask).toHaveBeenCalledExactlyOnceWith({ id: 'existing-task' });
+    online.mockReturnValue(true);
+    act(() => window.dispatchEvent(new Event('online')));
+    expect(posts()).toHaveLength(1);
+    await click('start');
+    expect(JSON.parse(posts()[1][1].body)).toMatchObject({ taskId: 'existing-task' });
+  } finally { online.mockRestore(); }
+});
+
+it('does not open voice resources if the browser is already offline', async () => {
+  const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+  try {
+    await click('start');
+    expect(latestVoice.state).toBe('error');
+    expect(latestVoice.error).toBe('请联网后重试语音');
+    expect(seam.api).not.toHaveBeenCalled();
+    expect(seam.media).not.toHaveBeenCalled();
+    expect(Socket.instances).toHaveLength(0);
+  } finally { online.mockRestore(); }
 });
 
 it('ends the call and releases the microphone when the device disconnects mid-call', async () => {

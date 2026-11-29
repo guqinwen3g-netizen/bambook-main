@@ -70,7 +70,11 @@ export function XiaozhuNav({ conversations, activeId, onSelect, onNew, confirmCo
       {groups.map(([label, list]) => <div key={label} className="mist-xz-navgroup"><span className="mist-xz-navlabel">{uiText(label)}</span>
         {list.map(c => renaming === c.id && onRename ? <TitleEditor key={c.id} initial={c.title} onDone={title => { setRenaming?.(undefined); if (title) onRename(c.id, title); }} />
           : <div key={c.id} className="mist-xz-conv" data-active={c.id === activeId || undefined} data-unread={unread.has(c.id) || undefined}>
-            <button type="button" className="mist-xz-navitem" aria-current={c.id === activeId || undefined} title={c.title} onClick={() => onSelect(c.id)}><span className="mist-xz-navtitle">{c.title}</span>{c.active ? <i className="mist-xz-navdot" aria-label={uiText('办理中')} /> : unread.has(c.id) && <i className="mist-xz-navdot" data-kind="unread" aria-label={uiText('有新回复')} />}</button>
+            <button type="button" className="mist-xz-navitem" aria-current={c.id === activeId || undefined} title={c.title} onClick={() => onSelect(c.id)}>
+              <span className="mist-xz-navtitle">{c.title}</span>
+              {c.active && <i className="mist-xz-navdot" role="img" aria-label={uiText('办理中')} />}
+              {unread.has(c.id) && <i className="mist-xz-navdot" role="img" data-kind="unread" aria-label={uiText('有新回复')} />}
+            </button>
             {onRename && onRemove && <ActionMenu className="mist-xz-conv-menu" icon={MoreHorizontal} label={uiText('对话操作')} items={[{ label: '重命名', icon: PenLine, onSelect: () => setRenaming?.(c.id) }, { label: '从列表移除', icon: Trash2, tone: 'bad', onSelect: () => onRemove(c.id) }]} />}
           </div>)}
       </div>)}
