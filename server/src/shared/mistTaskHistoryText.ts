@@ -38,3 +38,15 @@ export function splitTaskRequest(instructions: string): string {
     ? instructions.slice(at + REQUEST_MARK.length)
     : instructions;
 }
+
+/** Shorten generated display titles without changing the submitted name or instructions. */
+export function personalTaskDisplayName(name: string, instructions: string, fallback = name): string {
+  const message = splitTaskRequest(instructions).trim();
+  if (!message || typeof name !== 'string') return fallback;
+  const firstClause = message.split(/[\n。！？!?；;，]|[.,]\s/u, 1)[0].trim();
+  const title = firstClause
+    .replace(/^(?:(?:请小竹(?:帮我)?|请帮我|帮我|请(?=核对|检查|查看|查询|分析|整理))\s*|(?:please|could you)\s+)/iu, '')
+    .replace(/^只读(?=核对|检查|查看|查询|分析)/u, '').trim() || firstClause || name;
+  const compact = title.length > 32 ? textPrefix(title, 31).trimEnd() + '…' : title;
+  return name === compact || name.trim() === textPrefix(message, 60).trim() ? compact : fallback;
+}

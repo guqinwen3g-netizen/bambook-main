@@ -18,8 +18,8 @@ export function validateFileInput(input: MistFileInput) {
   if (!name || name === '.' || name === '..' || name.length > 180) fail('INVALID_FILE', '文件名无效或过长', 400);
   return { name, mimeType: /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(input.mimeType) ? input.mimeType : 'application/octet-stream', size: input.bytes.length, sha256: createHash('sha256').update(input.bytes).digest('hex') };
 }
-/** Decode only stored multipart display names; keep raw validation metadata stable for request replay. */
-function multipartDisplayName(name: string): string {
+/** Decode multipart display names; keep raw validation metadata stable for request replay. */
+export function multipartDisplayName(name: string): string {
   if ([...name].some(char => char.charCodeAt(0) > 255)) return name;
   const bytes = Buffer.from(name, 'latin1');
   try {
