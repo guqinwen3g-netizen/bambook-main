@@ -2,7 +2,7 @@ import React from 'react';
 import type { XiaozhuConversation } from './xiaozhuCowork';
 
 type ReportReads = { baseline: number; seen: Map<string, number> };
-type LoadedReads = { scope: string; key: string; reports: ReportReads | null };
+type LoadedReads = { scope: string; key: string; reports: ReportReads | null; viewed: ReadonlySet<string> };
 type CompletedReport = { id: string; finishedAt: number };
 const SEEN_LIMIT = 300;
 
@@ -69,7 +69,7 @@ export function useXiaozhuUnreadReports(scope: string, actorId: string | undefin
   }, [conversations]);
 
   React.useEffect(() => {
-    setLoaded(key ? {scope, key, reports:readReports(key)} : null);
+    setLoaded(key ? {scope, key, reports:readReports(key), viewed:new Set()} : null);
     if (!key) return;
     const onStorage = (event: StorageEvent) => {
       if (event.key !== key || event.storageArea && event.storageArea !== localStorage) return;
@@ -77,6 +77,7 @@ export function useXiaozhuUnreadReports(scope: string, actorId: string | undefin
       setLoaded(previous => {
         if (previous?.scope !== scope || previous.key !== key) return previous;
         const next = event.newValue === null ? null : mergeReports(previous.reports, incoming);
+        if (event.newValue === null) return {...previous, reports:null, viewed:new Set()};
         return next === previous.reports ? previous : {...previous, reports:next};
       });
     };
@@ -100,11 +101,21 @@ export function useXiaozhuUnreadReports(scope: string, actorId: string | undefin
       return;
     }
     const opened = conversationId ? completed.get(conversationId) : undefined;
-    const unread = opened?.filter(report => report.finishedAt > reports.baseline && !reports.seen.has(report.id));
+    const unread = opened?.filter(report => report.finishedAt > reports.baseline
+      && !reports.seen.has(report.id) && !current.viewed.has(report.id));
     if (!unread?.length) return;
-    const readAt = Date.now();
-    const read = mergeReports(reports, {baseline:reports.baseline, seen:new Map(unread.map(report => [report.id, readAt]))});
-    setLoaded({...current, reports:read});
+    // Rank the read after the whole ledger, even after a device clock rollback or a late storage event.
+    const existing = mergeReports(reports, readReports(key))!;
+    let order = Math.max(0, ...existing.seen.values());
+    const seen = new Map(existing.seen);
+    const viewed = new Set(current.viewed);
+    for (const report of unread.sort((left,right) => left.finishedAt-right.finishedAt)) {
+      if (!existing.seen.has(report.id)) seen.set(report.id, ++order);
+      viewed.add(report.id);
+    }
+    // A very long open conversation can exceed the persisted limit in one read.
+    setLoaded(previous => previous === current
+      ? {...current, reports:{...existing, seen:compactSeen(seen)}, viewed} : previous);
   }, [ready, current, reports, completed, conversationId, key, observedBaseline]);
 
   React.useEffect(() => {
@@ -122,6 +133,6 @@ export function useXiaozhuUnreadReports(scope: string, actorId: string | undefin
     } catch { /* Keep the current tab state. */ }
   }, [reports, key, scope]);
 
-  return new Set(ready && reports ? [...completed].filter(([id, items]) =>
-    id !== conversationId && items.some(report=>report.finishedAt>reports.baseline&&!reports.seen.has(report.id))).map(([id]) => id) : []);
+  return new Set(ready && current && reports ? [...completed].filter(([id, items]) => id !== conversationId
+    && items.some(report=>report.finishedAt>reports.baseline&&!reports.seen.has(report.id)&&!current.viewed.has(report.id))).map(([id]) => id) : []);
 }
