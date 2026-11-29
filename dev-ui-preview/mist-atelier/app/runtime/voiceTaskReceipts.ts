@@ -4,11 +4,13 @@ import {withRequestDeadline} from './requestDeadline';
 import {mistApiRequest} from './workspace';
 
 type VoiceReceipt = {requestId:string; item:AgentTaskView};
-type VoiceSession = {id:string; conversationId:string; confirmed:string[]};
+type VoiceSession = {id:string; conversationId:string; confirmed:string[]; reviewUntil?:number};
 const SESSION_LIMIT=6;
 const RECEIPT_LIMIT=100;
 const RECEIPT_TIMEOUT_MS=5000;
 const RETRY_DELAY_MS=1500;
+const RECHECK_INTERVAL_MS=10_000;
+const REVIEW_WINDOW_MS=5*60_000;
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const conversationPattern=/^[A-Za-z0-9_-]{8,64}$/;
 const voiceRequest=/^voice-[a-f0-9]{56}$/;
@@ -22,7 +24,8 @@ function loadSessions(key:string) {
       if(typeof entry?.id!=='string'||!uuid.test(entry.id)||typeof entry.conversationId!=='string'
         ||!conversationPattern.test(entry.conversationId)||!Array.isArray(entry.confirmed))continue;
       sessions.set(entry.id,{id:entry.id,conversationId:entry.conversationId,
-        confirmed:entry.confirmed.filter((id:unknown)=>typeof id==='string'&&voiceRequest.test(id)).slice(-RECEIPT_LIMIT)});
+        confirmed:entry.confirmed.filter((id:unknown)=>typeof id==='string'&&voiceRequest.test(id)).slice(-RECEIPT_LIMIT),
+        reviewUntil:Number.isSafeInteger(entry.reviewUntil)?entry.reviewUntil:undefined});
     }
   } catch { /* Recovery can still work for calls begun in this page. */ }
   return sessions;
@@ -81,14 +84,22 @@ export function useVoiceTaskReceipts(scope:string,workspaceId:string|undefined,s
     const path='/api/mist/workspaces/'+encodeURIComponent(workspaceId)+'/voice/sessions/';
     const inFlight=new Map<string,AbortController>();
     const retryTimers=new Map<string,number>();
+    const lastCheck=new WeakMap<VoiceSession,number>();
     const current=()=>!disposed&&live.current===sessions;
     const forget=(id:string)=>{
       sessions.delete(id);
       saveSessions(key,sessions);
     };
     const attempt=async(session:VoiceSession,retried=false)=>{
-      if(!current()||!navigator.onLine||sessions.get(session.id)!==session||inFlight.has(session.id)
+      if(!current()||sessions.get(session.id)!==session||inFlight.has(session.id)
         ||retryTimers.has(session.id)||active.current?.sessions===sessions&&active.current.id===session.id)return;
+      if(session.reviewUntil!==undefined&&session.reviewUntil<=Date.now()){forget(session.id);return;}
+      if(!navigator.onLine)return;
+      if(!retried){
+        const now=performance.now();
+        if(now-(lastCheck.get(session)??-Infinity)<RECHECK_INTERVAL_MS)return;
+        lastCheck.set(session,now);
+      }
       const controller=new AbortController();
       inFlight.set(session.id,controller);
       const retry=()=>{
@@ -105,24 +116,33 @@ export function useVoiceTaskReceipts(scope:string,workspaceId:string|undefined,s
             {signal,cache:'no-store'}) as Promise<{items?:unknown}>);
         if(!current()||controller.signal.aborted||!navigator.onLine||sessions.get(session.id)!==session)return;
         if(!Array.isArray(response?.items))throw Error('语音回执响应无效');
+        if(session.reviewUntil===undefined){
+          session.reviewUntil=Date.now()+REVIEW_WINDOW_MS;
+          saveSessions(key,sessions);
+        }
         const receipts=response.items.filter(item=>checkReceipt(item,session));
         for(const {requestId,item} of receipts){
           if(session.confirmed.includes(requestId)||item.contentRestricted||item.state==='access_changed')continue;
           acknowledge(session.id,requestId);
           onTaskRef.current(item,requestId);
         }
-        // An earlier committed task does not tell us whether the last submission is still committing.
-        if(!retried){retry();return;}
-        forget(session.id);
+        // A successful snapshot does not settle submissions still committing on the server.
+        retry();
       }catch(error){
-        if(!current()||!navigator.onLine)return;
+        if(!current()||!navigator.onLine||inFlight.get(session.id)!==controller)return;
         const status=(error as {status?:number}|undefined)?.status;
         if(status===401||status===403||status===404)forget(session.id);
         else if(!status||status===408||status>=500)retry();
-      }finally{inFlight.delete(session.id);}
+      }finally{if(inFlight.get(session.id)===controller)inFlight.delete(session.id);}
     };
     const recover=()=>{for(const session of sessions.values())void attempt(session);};
-    const disconnect=()=>{for(const controller of inFlight.values())controller.abort();};
+    const disconnect=()=>{
+      for(const controller of inFlight.values())controller.abort();
+      inFlight.clear();
+      for(const timer of retryTimers.values())window.clearTimeout(timer);
+      retryTimers.clear();
+      for(const session of sessions.values())lastCheck.delete(session);
+    };
     const visible=()=>{if(document.visibilityState!=='hidden')recover();};
     wake.current=recover;
     window.addEventListener('online',recover);
@@ -137,7 +157,6 @@ export function useVoiceTaskReceipts(scope:string,workspaceId:string|undefined,s
       window.removeEventListener('offline',disconnect);
       window.removeEventListener('focus',visible);
       document.removeEventListener('visibilitychange',visible);
-      for(const timer of retryTimers.values())window.clearTimeout(timer);
       disconnect();
     };
   },[acknowledge,key,sessions,workspaceId]);
