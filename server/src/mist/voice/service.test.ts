@@ -160,6 +160,94 @@ it('passes actual final user words to the platform task and deduplicates callbac
   expect(JSON.stringify(received)).not.toContain(requestId);
 });
 
+it('does not replace a voice callback’s final words while authorization is pending', async () => {
+  const b = binding(); b.taskId = 'task-1';
+  const { messages } = await connect(await service.issue(b, 'http://127.0.0.1'));
+  const authorization = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  vi.mocked(b.authorize).mockImplementationOnce(() => { entered.resolve(); return authorization.promise; });
+  try {
+    transcript('核对第一张订单'); call('first-delayed');
+    await entered.promise;
+    provider.send(JSON.stringify({ type: 'conversation.item.input_audio_transcription.started' }));
+    transcript('整理第二张订单');
+    await wait(() => messages.some(message => message.type === 'transcript' && message.text === '整理第二张订单'));
+    call('second-current'); await wait(() => result('second-current'));
+    authorization.resolve();
+    await wait(() => result('first-delayed'));
+    expect(vi.mocked(b.submit).mock.calls.map(([text]) => text)).toEqual(['整理第二张订单', '核对第一张订单']);
+  } finally { authorization.resolve(); }
+});
+
+it('keeps an utterance consumed even when another speech action finishes first', async () => {
+  const b = binding(); b.taskId = 'task-1';
+  await connect(await service.issue(b, 'http://127.0.0.1'));
+  const authorization = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  try {
+    transcript('核对第一张订单'); call('first'); await wait(() => result('first'));
+    vi.mocked(b.authorize).mockImplementationOnce(() => { entered.resolve(); return authorization.promise; });
+    call('duplicate-utterance'); await entered.promise;
+    provider.send(JSON.stringify({ type: 'conversation.item.input_audio_transcription.started' }));
+    transcript('整理第二张订单'); call('second'); await wait(() => result('second'));
+    authorization.resolve(); await wait(() => result('duplicate-utterance'));
+    expect(vi.mocked(b.submit).mock.calls.map(([text]) => text)).toEqual(['核对第一张订单', '整理第二张订单']);
+    expect(JSON.parse(result('duplicate-utterance').items[0].content[0].text)).toMatchObject({ error: true });
+  } finally { authorization.resolve(); }
+});
+
+it('does not redirect a delayed voice control to a newly selected task', async () => {
+  const b = binding(); b.taskId = 'task-1';
+  vi.mocked(b.task).mockImplementation(async id => item({ id }));
+  const { socket, messages } = await connect(await service.issue(b, 'http://127.0.0.1'));
+  const authorization = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  vi.mocked(b.authorize).mockImplementationOnce(() => { entered.resolve(); return authorization.promise; });
+  try {
+    transcript('暂停第一项任务'); call('stale-control', 'bambook_voice_control', { action: 'pause' });
+    await entered.promise;
+    socket.send(JSON.stringify({ type: 'bind_task', taskId: 'task-2' }));
+    await wait(() => messages.some(message => message.type === 'task' && message.item.id === 'task-2'));
+    authorization.resolve();
+    await wait(() => result('stale-control'));
+    expect(b.control).not.toHaveBeenCalled();
+    expect(JSON.parse(result('stale-control').items[0].content[0].text)).toMatchObject({ error: true });
+  } finally { authorization.resolve(); }
+});
+
+it('keeps voice control tied to the task selected when the final words arrived', async () => {
+  const b = binding(); b.taskId = 'task-1';
+  vi.mocked(b.task).mockImplementation(async id => item({ id }));
+  const { socket, messages } = await connect(await service.issue(b, 'http://127.0.0.1'));
+  transcript('暂停第一项任务');
+  await wait(() => messages.some(message => message.type === 'transcript' && message.text === '暂停第一项任务'));
+  socket.send(JSON.stringify({ type: 'bind_task', taskId: 'task-2' }));
+  await wait(() => messages.some(message => message.type === 'task' && message.item.id === 'task-2'));
+  call('late-provider-control', 'bambook_voice_control', { action: 'pause' });
+  await wait(() => result('late-provider-control'));
+  expect(b.control).not.toHaveBeenCalled();
+  expect(JSON.parse(result('late-provider-control').items[0].content[0].text)).toMatchObject({ error: true });
+});
+
+it('waits for a task selection already in progress before applying its voice control', async () => {
+  const b = binding(); b.taskId = 'task-1';
+  vi.mocked(b.task).mockImplementation(async id => item({ id }));
+  vi.mocked(b.control).mockImplementation(async (_action, task) => ({ ...task, state: 'paused' }));
+  const { socket } = await connect(await service.issue(b, 'http://127.0.0.1'));
+  const authorization = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  vi.mocked(b.authorize).mockImplementationOnce(() => { entered.resolve(); return authorization.promise; });
+  try {
+    socket.send(JSON.stringify({ type: 'bind_task', taskId: 'task-2' }));
+    await entered.promise;
+    transcript('暂停新选择的任务'); call('control-selected', 'bambook_voice_control', { action: 'pause' });
+    await wait(() => vi.mocked(b.authorize).mock.calls.length === 4);
+    expect(b.control).not.toHaveBeenCalled();
+    authorization.resolve(); await wait(() => result('control-selected'));
+    expect(b.control).toHaveBeenCalledWith('pause', expect.objectContaining({ id: 'task-2' }), expect.stringMatching(/^voice-/));
+  } finally { authorization.resolve(); }
+});
+
 it.each([undefined, '../invalid'])('does not send a creation receipt without a valid conversation (%s)', async conversationId => {
   const b = binding();
   vi.mocked(b.submit).mockResolvedValue(item({ conversationId }));
