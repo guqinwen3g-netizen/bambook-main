@@ -99,7 +99,9 @@ export function FilePreview({ files, index, onIndex, onClose, load, onDownload, 
   }, [jumpOpen]);
   const cache = React.useRef(new Map<string, Blob>());
   const [loaded, setLoaded] = React.useState<{fileId:string;blob:Blob}>();
-  const [downloadError, setDownloadError] = React.useState('');
+  const activeDownloads = React.useRef(new Set<string>());
+  const [pendingDownloads, setPendingDownloads] = React.useState<ReadonlySet<string>>(() => new Set());
+  const [downloadError, setDownloadError] = React.useState<{fileId:string;message:string}>();
   const [error, setError] = React.useState<{message?:string;retryable:boolean}>();
   const reportFailure = (message?:string, retryable=false) => setError({message,retryable});
   const [readAttempt, retryRead] = React.useReducer((attempt: number) => attempt + 1, 0);
@@ -114,7 +116,7 @@ export function FilePreview({ files, index, onIndex, onClose, load, onDownload, 
   const info = file ? previewKind(file) : { kind: 'unsupported' as PreviewKind };
   React.useEffect(() => {
     if (!file) return;
-    setLoaded(undefined); setError(undefined); setDownloadError(''); setZoom('fit'); setRotate(0); setFitScale(1); setPdfPosition(undefined); setJumpEntry(undefined); setJumpInvalid(false); setPdfJump(undefined);
+    setLoaded(undefined); setError(undefined); setZoom('fit'); setRotate(0); setFitScale(1); setPdfPosition(undefined); setJumpEntry(undefined); setJumpInvalid(false); setPdfJump(undefined);
     if (info.kind === 'unsupported') return;
     const cached = cache.current.get(file.id);
     if (cached) {
@@ -151,7 +153,22 @@ export function FilePreview({ files, index, onIndex, onClose, load, onDownload, 
     else if (zoomable && key === '0') setZoom('fit');
   };
   if (!file) return null;
-  const download = async () => { if (!onDownload) return; setDownloadError(''); try { await onDownload(file); } catch (e) { setDownloadError(e instanceof Error ? e.message : '下载失败'); } };
+  const downloading = pendingDownloads.has(file.id);
+  const download = async () => {
+    const active = activeDownloads.current;
+    if (!onDownload || active.has(file.id)) return;
+    active.add(file.id);
+    setPendingDownloads(new Set(active));
+    setDownloadError(previous => previous?.fileId === file.id ? undefined : previous);
+    try {
+      await onDownload(file);
+    } catch (error) {
+      setDownloadError({fileId:file.id,message:error instanceof Error ? error.message : '下载失败'});
+    } finally {
+      active.delete(file.id);
+      setPendingDownloads(new Set(active));
+    }
+  };
   const retry = () => { ref.current?.focus(); retryRead(); };
   const currentPdf = info.kind === 'pdf' && pdfPosition?.fileId === file.id ? pdfPosition : undefined;
   const pageLabel = currentPdf ? ui`第 ${currentPdf.page} 页，共 ${currentPdf.total} 页` : '';
@@ -200,7 +217,7 @@ export function FilePreview({ files, index, onIndex, onClose, load, onDownload, 
             <span className="mist-viewer-count">{uiText(index + 1)} / {files.length}</span>
             <IconButton icon={ChevronRight} label={uiText("下一个附件")} size="sm" onClick={() => go(1)} />
           </div>}
-          {onDownload && <Button icon={Download} size="sm" onClick={() => void download()}>{uiText("下载")}</Button>}
+          {onDownload && <Button icon={Download} size="sm" disabled={downloading} loading={downloading} onClick={() => void download()}>{uiText("下载")}</Button>}
         </div>
         <span className="mist-viewer-close"><IconButton icon={X} label={uiText("关闭")} size="sm" onClick={onClose} /></span>
       </div>
@@ -212,12 +229,12 @@ export function FilePreview({ files, index, onIndex, onClose, load, onDownload, 
         <Button type="submit" size="sm">{uiText('跳转')}</Button>
         {jumpInvalid && <span id={`${id}-page-error`} role="alert">{ui`请输入 1 至 ${currentPdf.total} 的整数页码`}</span>}
       </form>}
-      {downloadError && <div className="mist-viewer-note"><Banner tone="bad" title={uiText("下载失败")}>{downloadError}</Banner></div>}
+      {downloadError?.fileId === file.id && <div className="mist-viewer-note"><Banner tone="bad" title={uiText("下载失败")}>{uiText(downloadError.message)}</Banner></div>}
       <div className="mist-viewer-stage" data-kind={info.kind}>
-        {info.kind === 'unsupported' ? <Unsupported reason={info.reason} onDownload={onDownload ? download : undefined} />
+        {info.kind === 'unsupported' ? <Unsupported reason={info.reason} downloading={downloading} onDownload={onDownload ? download : undefined} />
           : error ? <div className="mist-viewer-center"><EmptyState icon={FileQuestion} title={uiText("预览未能打开")} description={error.message ? uiText(error.message) : undefined} action={(error.retryable || onDownload) && <div className="mist-row">
             {error.retryable && <Button onClick={retry}>{uiText('重试')}</Button>}
-            {onDownload && <Button icon={Download} onClick={() => void download()}>{uiText("下载原件")}</Button>}
+            {onDownload && <Button icon={Download} disabled={downloading} loading={downloading} onClick={() => void download()}>{uiText("下载原件")}</Button>}
           </div>} /></div>
           : !blob ? <Loading />
           : <Renderer key={file.id} kind={info.kind} blob={blob} name={file.name} zoom={zoom} rotate={rotate} onFitScale={setFitScale} onPdfPosition={reportPdfPosition} onFail={reportFailure} pdfJump={pdfJump?.fileId === file.id ? pdfJump : undefined} initialPdfPage={initialPdfPage} initialSheetName={initialSheetName} initialSheetRow={initialSheetRow} />}
@@ -226,8 +243,8 @@ export function FilePreview({ files, index, onIndex, onClose, load, onDownload, 
 }
 
 function Loading() { return <div className="mist-viewer-center" aria-busy="true"><div className="mist-col" style={{ gap: 10, width: 'min(420px, 80%)' }}><Skeleton height={14} width="60%" /><Skeleton height={12} /><Skeleton height={12} width="85%" /><span className="mist-muted">{uiText("正在加载预览…")}</span></div></div>; }
-function Unsupported({ reason, onDownload }: { reason?: string; onDownload?: () => void }) {
-  return <div className="mist-viewer-center"><EmptyState icon={FileQuestion} title={uiText("此格式暂不支持在线预览")} description={uiText(reason)} action={onDownload ? <Button icon={Download} onClick={onDownload}>{uiText("下载原件")}</Button> : undefined} /></div>;
+function Unsupported({ reason, downloading, onDownload }: { reason?: string; downloading: boolean; onDownload?: () => void }) {
+  return <div className="mist-viewer-center"><EmptyState icon={FileQuestion} title={uiText("此格式暂不支持在线预览")} description={uiText(reason)} action={onDownload ? <Button icon={Download} disabled={downloading} loading={downloading} onClick={onDownload}>{uiText("下载原件")}</Button> : undefined} /></div>;
 }
 
 type RendererProps = { kind: PreviewKind; blob: Blob; name: string; zoom: Zoom; rotate: number; onFitScale: (v: number) => void; onPdfPosition: (page: number, total: number) => void; onFail: (msg?: string,retryable?:boolean) => void; pdfJump?: {page:number}; initialPdfPage?: number; initialSheetName?: string; initialSheetRow?: number };

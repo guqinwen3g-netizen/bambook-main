@@ -330,6 +330,20 @@ describe('附件预览浮层', () => {
     expect(document.body.textContent).toContain('此格式暂不支持在线预览'); expect(document.body.textContent).toContain('另存为 .docx');
     await act(async () => btn('下载原件').click()); expect(onDownload).toHaveBeenCalled();
   });
+  it('starts only one original download from both buttons while it is pending',async()=>{
+    const completion=Promise.withResolvers<void>();
+    const onDownload=vi.fn(()=>completion.promise);
+    mount([{id:'old',name:'验货图片.doc'}],async()=>new Blob(),{onDownload});
+    await act(async()=>{
+      btn('下载').click();
+      btn('下载原件').click();
+    });
+    expect(onDownload).toHaveBeenCalledOnce();
+    expect(btn('下载').disabled).toBe(true);
+    expect(btn('下载原件').getAttribute('aria-busy')).toBe('true');
+    await act(async()=>completion.resolve());
+    expect(btn('下载原件').disabled).toBe(false);
+  });
   it('读取失败时显示原因，不留在加载状态', async () => {
     mount([{ id: 'e', name: '报告.pdf' }], async () => { throw new Error('附件读取失败'); }); await flush();
     expect(document.body.textContent).toContain('预览未能打开'); expect(document.body.textContent).toContain('附件读取失败');
