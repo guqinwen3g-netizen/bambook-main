@@ -56,11 +56,14 @@ export function usePersonalAgentVoice(scope: string, workspaceId: string | undef
     resources.current = r;
     const current = () => generation.current === epoch && liveScope.current === callScope;
     const countedRequests=new Set<string>();
+    const answeredQuestions=new Set<string>();
     let lastFinalTranscript = '';
+    let pendingFinals = 0;
+    let speechAccessBlocked = false;
     const fail = (message: string, code?: string, taskId?: unknown, turns?: unknown) => {
       if (!current()) return;
-      if (code === 'VOICE_ACCESS_CHANGED') { selection.current = undefined; setReply(''); }
-      if (code === 'VOICE_TURN_AMBIGUOUS') {
+      if (code === 'VOICE_ACCESS_CHANGED') { selection.current = undefined; setReply(''); setTranscript(''); setUnconfirmed(undefined); }
+      if (code === 'VOICE_TURN_AMBIGUOUS' && !speechAccessBlocked) {
         const recoverable:unknown[] = Array.isArray(turns) ? turns.slice(-2) : [{text:lastFinalTranscript,taskId}];
         const choices = recoverable.flatMap(candidate=>{
           if (!candidate || typeof candidate!=='object') return [];
@@ -76,6 +79,13 @@ export function usePersonalAgentVoice(scope: string, workspaceId: string | undef
       }
       dispose(); setState('error'); setError(message); setMuted(false);
     };
+    const interrupted = (message: string) => {
+      if (current() && !speechAccessBlocked && pendingFinals>0 && lastFinalTranscript.trim() && lastFinalTranscript.length<=4000) {
+        // The utterance may already be committing. Keep the words for copying without offering a replay or binding them to a question.
+        setUnconfirmed({scope:callScope,choices:[{scope:callScope,text:lastFinalTranscript}],selected:0});
+      }
+      fail(message);
+    };
     setState('connecting'); setError(''); setMuted(false); setTranscript(''); setReply(''); setUnconfirmed(undefined);
     setContinuous(continuous); setContinuousCount(0);
     if (taskId) selection.current = { taskId, questionId };
@@ -83,7 +93,7 @@ export function usePersonalAgentVoice(scope: string, workspaceId: string | undef
     try {
       if (!navigator.onLine) throw new Error('请联网后重试语音');
       if (!navigator.mediaDevices?.getUserMedia || !window.AudioContext || !window.AudioWorkletNode) throw new Error('当前设备不支持实时语音');
-      window.addEventListener('offline', () => fail(VOICE_DISCONNECTED), { signal: setup.signal });
+      window.addEventListener('offline', () => interrupted(VOICE_DISCONNECTED), { signal: setup.signal });
       // Unlock playback within the original click, before any network or permission wait.
       const player = RealtimePcmPlayer.create(24000);
       r.player = player;
@@ -96,7 +106,7 @@ export function usePersonalAgentVoice(scope: string, workspaceId: string | undef
       const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
       if (!current()) { stream.getTracks().forEach(track => track.stop()); return; }
       r.stream = stream;
-      for (const track of stream.getAudioTracks()) track.addEventListener('ended', () => fail('麦克风已断开，已交办事项继续执行'), { once: true });
+      for (const track of stream.getAudioTracks()) track.addEventListener('ended', () => interrupted('麦克风已断开，已交办事项继续执行'), { once: true });
       const context = player.getAudioContext();
       const session = await withRequestDeadline(setup, VOICE_SETUP_TIMEOUT_MS, VOICE_TIMEOUT, async signal => {
         await context.audioWorklet.addModule(new URL('./voiceCapture.worklet.js', import.meta.url));
@@ -139,24 +149,24 @@ export function usePersonalAgentVoice(scope: string, workspaceId: string | undef
           window.clearTimeout(r.readyTimer);
           r.readyTimer = undefined;
           // Microphone or capture loss ends the call; delegated tasks keep running server-side.
-          r.capture.onprocessorerror = () => fail('麦克风采集中断，已交办事项继续执行');
+          r.capture.onprocessorerror = () => interrupted('麦克风采集中断，已交办事项继续执行');
           r.capture.port.onmessage = ({ data }: MessageEvent<ArrayBuffer>) => {
             if (!current() || socket.readyState !== WebSocket.OPEN || !stream.getAudioTracks().some(track => track.enabled)) return;
-            if (socket.bufferedAmount > 64_000) { fail('语音网络拥堵，请重新连接'); return; }
+            if (socket.bufferedAmount > 64_000) { interrupted('语音网络拥堵，请重新连接'); return; }
             socket.send(data);
           };
           setState('listening');
           if (message.heartbeat === true) {
             r.heartbeatInterval = window.setInterval(() => {
               if (!current() || r.heartbeatDeadline !== undefined) return;
-              if (socket.readyState !== WebSocket.OPEN) { fail(VOICE_DISCONNECTED); return; }
-              r.heartbeatDeadline = window.setTimeout(() => fail(VOICE_DISCONNECTED), VOICE_HEARTBEAT_REPLY_MS);
+              if (socket.readyState !== WebSocket.OPEN) { interrupted(VOICE_DISCONNECTED); return; }
+              r.heartbeatDeadline = window.setTimeout(() => interrupted(VOICE_DISCONNECTED), VOICE_HEARTBEAT_REPLY_MS);
               socket.send(JSON.stringify({ type: 'ping' }));
             }, VOICE_HEARTBEAT_INTERVAL_MS);
           }
           r.timer = setInterval(() => {
             if (!current()) return;
-            if (context.state === 'closed') { fail('语音设备已关闭，已交办事项继续执行'); return; }
+            if (context.state === 'closed') { interrupted('语音设备已关闭，已交办事项继续执行'); return; }
             setState(r.player?.isPlaying() ? 'speaking' : 'listening');
           }, 150);
         } else if (message.type === 'pong') {
@@ -164,8 +174,12 @@ export function usePersonalAgentVoice(scope: string, workspaceId: string | undef
           r.heartbeatDeadline = undefined;
         } else if (message.type === 'speech_started' || message.type === 'speech_stopped') { r.player?.stop(); setReply(''); }
         else if (message.type === 'transcript') {
+          if(speechAccessBlocked)return;
           const text=String(message.text??'');
-          if(message.final&&text.trim())lastFinalTranscript=text;
+          if(message.final&&text.trim()){
+            lastFinalTranscript=text;
+            pendingFinals++;
+          }
           setTranscript(text);
         }
         else if (message.type === 'notice' && continuous && typeof message.message==='string') setReply(message.message);
@@ -173,21 +187,38 @@ export function usePersonalAgentVoice(scope: string, workspaceId: string | undef
         else if (message.type === 'audio' && !continuous) void r.player?.enqueue(message.audio).catch(() => fail('语音播放失败，请重试'));
         else if (message.type === 'task' && message.item?.id) {
           const selected = selection.current;
+          if(message.item.contentRestricted||message.item.state==='access_changed'){
+            speechAccessBlocked=true;
+            setTranscript('');
+            setUnconfirmed(undefined);
+          }else if(typeof message.answeredQuestionId==='string'&&selected?.taskId===message.item.id
+            &&selected?.questionId===message.answeredQuestionId){
+            const answerKey=JSON.stringify([message.item.id,message.answeredQuestionId]);
+            if(!answeredQuestions.has(answerKey)){
+              answeredQuestions.add(answerKey);
+              pendingFinals=Math.max(0,pendingFinals-1);
+            }
+          }
           // A poll can show a text answer from another tab. Only the voice receipt settles our selected question.
           if (!continuous && (selected?.taskId !== message.item.id || selected?.questionId === message.answeredQuestionId)) selection.current = { taskId:message.item.id };
           if (storedConversationId && message.item.conversationId === storedConversationId && typeof message.creationRequestId === 'string') {
             rememberCreation(session.id,message.creationRequestId);
-            if (continuous && !countedRequests.has(message.creationRequestId)) {
+            if (!countedRequests.has(message.creationRequestId)) {
               countedRequests.add(message.creationRequestId);
-              setContinuousCount(countedRequests.size);
+              pendingFinals=Math.max(0,pendingFinals-1);
+              if(continuous)setContinuousCount(countedRequests.size);
             }
             onTaskRef.current(message.item, message.creationRequestId);
           } else onTaskRef.current(message.item);
         }
-        else if (message.type === 'error') fail(message.message || '语音未完成，请重试', message.code, message.taskId, message.turns);
+        else if (message.type === 'error') {
+          const explanation=message.message||'语音未完成，请重试';
+          if(message.code==='VOICE_PROVIDER_FAILED')interrupted(explanation);
+          else fail(explanation,message.code,message.taskId,message.turns);
+        }
       };
-      socket.onerror = () => fail('语音连接失败，请重试');
-      socket.onclose = () => fail(VOICE_DISCONNECTED);
+      socket.onerror = () => interrupted('语音连接失败，请重试');
+      socket.onclose = () => interrupted(VOICE_DISCONNECTED);
     } catch (e) {
       if (current() && ticketBinding?.questionId && selection.current === ticketBinding && (e as {code?:string})?.code === 'AGENT_TASK_CHANGED') {
         selection.current = undefined;

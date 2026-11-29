@@ -652,6 +652,72 @@ it('ends the call and releases the microphone when the device disconnects mid-ca
   expect(tracks[0].stop).toHaveBeenCalledOnce(); expect(socket.close).toHaveBeenCalled(); expect(seam.close).toHaveBeenCalledOnce();
 });
 
+it.each(['microphone','capture','network'] as const)('keeps final words copy-only after %s interruption before an answer receipt',async kind=>{
+  act(()=>root.render(<Harness conversationId="c_voice_copy"/>));
+  await click('start selected question');
+  const socket=Socket.instances[0];
+  act(()=>{
+    socket.event({type:'ready'});
+    socket.event({type:'transcript',final:true,text:'最后确认交期为十二月十日'});
+    socket.event({type:'transcript',final:false,text:'另一个临时识别片段'});
+    if(kind==='microphone')tracks[0].end();
+    else if(kind==='capture')workletNodes[0].onprocessorerror();
+    else socket.onclose?.();
+  });
+  await flush();
+  expect(latestVoice.state).toBe('error');
+  expect(latestVoice.unconfirmedSpeech).toMatchObject({text:'最后确认交期为十二月十日'});
+  expect(latestVoice.unconfirmedSpeech?.target).toBeUndefined();
+  expect(seam.onTask).not.toHaveBeenCalled();
+  expect(seam.api.mock.calls.filter(([,init])=>init?.method==='POST')).toHaveLength(1);
+  act(()=>root.render(<Harness conversationId="c_other_voice_copy"/>));
+  expect(latestVoice.unconfirmedSpeech).toBeUndefined();
+});
+
+it.each(['creation receipt','answer receipt','restricted task','partial only'] as const)('does not retain a copy-only fallback after %s',async kind=>{
+  const conversationId='c_voice_copy';
+  act(()=>root.render(<Harness conversationId={conversationId}/>));
+  await click(kind==='answer receipt'?'start selected question':'start');
+  const socket=Socket.instances[0];
+  act(()=>{
+    socket.event({type:'ready'});
+    socket.event({type:'transcript',final:kind!=='partial only',text:'核对上一票货的交期'});
+    if(kind==='creation receipt')socket.event({type:'task',item:{id:'new-task',conversationId},creationRequestId:'voice-'+'e'.repeat(56)});
+    if(kind==='answer receipt')socket.event({type:'task',item:{id:'task-with-question',conversationId},answeredQuestionId:'question-1'});
+    if(kind==='restricted task')socket.event({type:'task',item:{id:'old-task',conversationId,contentRestricted:true}});
+    socket.onclose?.();
+  });
+  await flush();
+  expect(latestVoice.state).toBe('error');
+  expect(latestVoice.unconfirmedSpeech).toBeUndefined();
+  if(kind==='restricted task')expect(latestVoice.transcript).toBe('');
+});
+
+it('keeps the later final words when an earlier continuous task receipt arrives twice before network loss',async()=>{
+  const conversationId='c_voice_copy';
+  seam.api.mockImplementation(async(_url:string,init?:RequestInit)=>init?.method==='POST'
+    ? {id:'be82d251-aa70-468a-8f12-4cc044b5ce37',ticket:'private-one-use-ticket'}
+    : {configured:true,continuous:true,items:[]});
+  act(()=>root.render(<Harness conversationId={conversationId} storageScope="actor-a"/>));
+  await click('start continuous');
+  const socket=Socket.instances[0];
+  const item={id:'first-task',conversationId};
+  const receipt={type:'task',item,creationRequestId:'voice-'+'f'.repeat(56)};
+  act(()=>{
+    socket.event({type:'ready'});
+    socket.event({type:'transcript',final:true,text:'新建任务，核对原报价'});
+    socket.event({type:'transcript',final:true,text:'新建任务，核对本次成本'});
+    socket.event(receipt);
+    socket.event(receipt);
+    socket.event({type:'task',item});
+    socket.onclose?.();
+  });
+  await flush();
+  expect(latestVoice.continuousCount).toBe(1);
+  expect(latestVoice.unconfirmedSpeech).toMatchObject({text:'新建任务，核对本次成本'});
+  expect(latestVoice.unconfirmedSpeech?.target).toBeUndefined();
+});
+
 it('ends the call when the capture processor fails', async () => {
   await click('start'); const socket = Socket.instances[0];
   act(() => socket.event({ type: 'ready' })); await flush();
