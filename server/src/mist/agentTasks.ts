@@ -437,7 +437,7 @@ export async function acknowledgePlatformStep(db:any,actor:AgentActor,lease:Agen
   await save(db,row,c,n);
 }
 /** Release only this completed local runner; human stop/pause or a revoked grant always wins. */
-export type PlatformTaskReleaseIssue = 'model_unavailable' | 'model_timeout' | 'model_response_invalid' | 'model_cooldown' | 'daily_limit' | 'quota_pending' | 'visual_original_unavailable';
+export type PlatformTaskReleaseIssue = 'model_unavailable' | 'model_timeout' | 'model_response_invalid' | 'model_cooldown' | 'daily_limit' | 'quota_pending' | 'task_original_unavailable';
 export async function releasePlatformTask(db:any,actor:AgentActor,lease:AgentTaskLease,issue:PlatformTaskReleaseIssue|undefined,now:number,providerRetryAt?:number){
   await lockTaskRecord(db,lease.workspaceId,lease.taskId);const{row,value:c}=await assertTaskLease(db,actor,lease,now);
   if(c.executor!=='platform'||actor.agentExecutor!=='platform'||!c.platform)fail('FORBIDDEN','请使用平台任务执行器',403);
@@ -448,7 +448,7 @@ export async function releasePlatformTask(db:any,actor:AgentActor,lease:AgentTas
         providerRetryAt:undefined,modelFallbackAt:undefined,checkpointBeforeIssue:undefined}});
     return;
   }
-  if(issue==='visual_original_unavailable'){
+  if(issue==='task_original_unavailable'){
     const action='attachment_paused',requestId=randomUUID();
     const checkpoint=c.locale==='en-US'
       ? 'The original attachment could not be verified. Restore it to continue, or upload it again and assign a new task.'
