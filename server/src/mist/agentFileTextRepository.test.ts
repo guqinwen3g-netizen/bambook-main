@@ -1,8 +1,14 @@
 import express from 'express';import request from 'supertest';
+import * as XLSX from 'xlsx';
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import {mkdtemp,rm} from 'node:fs/promises';import {tmpdir} from 'node:os';import path from 'node:path';
+import {randomUUID} from 'node:crypto';
 import {MistRepository,type MistContract} from './repository';import {createMistRouter} from './route';import {MistPrivateFiles} from './files';
 import {MemoryMistDatabase,testActor,testAuthority,testContract} from './__tests__/support';
+import {TASK_FIELD,taskRecord} from './agentTasks';
+import {createMistLocalRuntime} from './local';
+import {createMistServer} from './server';
+import type {MistPlatformTaskWorker} from './platformTaskWorker';
 
 // Same isolation as the claim upload tests: one claim to attach evidence to, bytes live in a private temp directory.
 const contract:MistContract={...testContract,createMistState:(context,seed)=>({...testContract.createMistState(context,seed),platform:{claims:[{id:'claim-active',state:'Registered',fileIds:[],dispositions:[]}]}} as any)};
@@ -51,4 +57,82 @@ it('rechecks live authority and source identity on every continuation',async()=>
 it('rechecks authorization after parsing before returning text',async()=>{
  const download=repo.download.bind(repo);vi.spyOn(repo,'download').mockImplementationOnce(async(...args)=>{const r=await download(...args);auth.users.get('owner')!.active=false;return r;});
  await expect(repo.fileText(testActor(),workspaceId,fileId)).rejects.toMatchObject({status:401});
+});
+
+async function withWorkbookTask(instructions:string,run:(fixture:Awaited<ReturnType<typeof createWorkbookTask>>)=>Promise<void>){
+ vi.stubEnv('MIST_LOCAL_WORKSPACE','1');vi.stubEnv('NODE_ENV','test');
+ let worker:MistPlatformTaskWorker|undefined;
+ try{
+  await run(await createWorkbookTask(instructions,value=>{worker=value;}));
+ }finally{
+  await worker?.stop();vi.restoreAllMocks();vi.unstubAllEnvs();
+ }
+}
+
+async function createWorkbookTask(instructions:string,onWorker:(worker:MistPlatformTaskWorker)=>void){
+ const local=createMistLocalRuntime({directory:path.join(directory,'task-workbooks')});
+ const app=createMistServer(undefined,{local,agentTasks:{complete:async()=>{throw new Error('No model call is needed for a direct repository read');}}});
+ const repository=app.locals.mistRepository as MistRepository,worker=app.locals.platformTaskWorker as MistPlatformTaskWorker;
+ onWorker(worker);
+ // Defer the scheduled tick; the test claims one task lease directly.
+ worker.start(3_600_000);
+ const human=request.agent(app);
+ await human.get('/api/mist/session').expect(200);
+ const workspace=(await human.get('/api/mist/workspaces/default').expect(200)).body.workspace;
+ const id:string=workspace.id, book=XLSX.utils.book_new();
+ XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([['ALPHA-OUTSIDE'],['ALPHA-KEEP '+'字'.repeat(800)],['ALPHA-THREE'],['ALPHA-FOUR']]),'报价');
+ XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([['BETA-OUTSIDE'],['BETA-SECOND'],['BETA-KEEP']]),'库存');
+ const bytes:Buffer=XLSX.write(book,{type:'buffer',bookType:'xlsx'});
+ const task=(await human.post('/api/mist/workspaces/'+id+'/personal-agent/tasks')
+  .field('task',JSON.stringify({requestId:randomUUID(),name:'核对两份原件',instructions}))
+  .attach('attachments',bytes,'alpha.xlsx').attach('attachments',bytes,'beta.xlsx').attach('attachments',bytes,'unselected.xlsx')
+  .expect(201)).body.item;
+ const job=(await repository.duePlatformTasks()).find(item=>item.taskId===task.id)!;
+ const actor=await repository.claimPlatformTask(job,'workbook-reads-only',local.agentDelegation.makeTaskCredential);
+ if(!actor)throw new Error('Expected a claimed platform task');
+ const [alpha,beta,unselected]=task.attachments.map((file:{id:string})=>file.id) as string[];
+ return {local,repository,actor,taskId:task.id as string,id,alpha,beta,unselected};
+}
+
+it('enforces each workbook bound and cursor independently on a direct platform repository read',async()=>{
+ await withWorkbookTask('请只读取 alpha.xlsx 工作表「报价」第 2 至第 4 行。请只读取 beta.xlsx 工作表「库存」第 3 行。',async({local,repository,actor,taskId,id,alpha,beta,unselected})=>{
+  const first=await repository.fileText(actor,id,alpha,200);
+  expect(first).toMatchObject({kind:'xlsx',worksheetScope:'报价',worksheetRowScope:[{from:2,to:4}],hasMore:true});
+  expect(first.text).toContain('ALPHA-KEEP');
+  expect(first.text).not.toContain('ALPHA-OUTSIDE');
+  expect(first.text).not.toContain('BETA-KEEP');
+  const next=await repository.fileText(actor,id,alpha,200,first.nextCursor);
+  expect(next.range.start).toBe(first.range.end);
+  const second=await repository.fileText(actor,id,beta);
+  expect(second).toMatchObject({kind:'xlsx',worksheetScope:'库存',worksheetRowScope:[{from:3,to:3}],text:expect.stringContaining('BETA-KEEP')});
+  expect(second.text).not.toContain('BETA-SECOND');
+  expect(second.text).not.toContain('ALPHA-KEEP');
+  await expect(repository.fileText(actor,id,beta,200,first.nextCursor)).rejects.toThrow(RangeError);
+  await expect(repository.fileText(actor,id,unselected)).rejects.toMatchObject({code:'FILE_TEXT_WORKBOOK_SCOPE',status:422});
+
+  const read=MistPrivateFiles.prototype.read;
+  vi.spyOn(MistPrivateFiles.prototype,'read').mockImplementationOnce(async function(this:MistPrivateFiles,...args){
+   const buffer=await read.apply(this,args);
+   await local.database.$transaction(async tx=>{
+    const {row:record,value}=await taskRecord(tx,id,taskId);
+    await tx.mistCommandReceipt.updateMany({where:{id:record.id},data:{result:{...record.result,[TASK_FIELD]:{
+     ...value,attachmentReadScopes:[{fileId:alpha,sheet:'报价',rows:[{from:3,to:3}]}],
+    }}}});
+   });
+   return buffer;
+  });
+  await expect(repository.fileText(actor,id,alpha)).rejects.toMatchObject({code:'FILE_TEXT_SOURCE_CHANGED',status:409});
+  await expect(repository.fileText(actor,id,alpha,200,first.nextCursor)).rejects.toMatchObject({code:'FILE_TEXT_SOURCE_CHANGED',status:409});
+  expect(await repository.fileText(actor,id,alpha)).toMatchObject({worksheetRowScope:[{from:3,to:3}],text:expect.stringContaining('ALPHA-THREE')});
+ });
+});
+
+it('exposes worksheet names only for the workbook awaiting a sheet choice and blocks its text',async()=>{
+ await withWorkbookTask('请只读取 alpha.xlsx 第 2 至第 4 行。请只读取 beta.xlsx 工作表「库存」第 3 行。',async({repository,actor,id,alpha,beta,unselected})=>{
+  await expect(repository.fileText(actor,id,alpha)).rejects.toMatchObject({code:'FILE_TEXT_WORKBOOK_SCOPE',status:422});
+  await expect(repository.platformTaskWorksheetNames(actor,id,alpha)).resolves.toEqual(['报价','库存']);
+  await expect(repository.platformTaskWorksheetNames(actor,id,beta)).rejects.toMatchObject({status:404});
+  await expect(repository.platformTaskWorksheetNames(actor,id,unselected)).rejects.toMatchObject({status:404});
+  expect(await repository.fileText(actor,id,beta)).toMatchObject({worksheetScope:'库存',worksheetRowScope:[{from:3,to:3}]});
+ });
 });
