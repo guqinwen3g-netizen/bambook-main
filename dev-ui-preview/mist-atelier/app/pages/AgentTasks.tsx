@@ -1,6 +1,6 @@
 import { agentQuestionCopy } from './agentQuestionCopy';
 import {agentSource} from '../runtime/agentSource';
-import {XiaozhuMarkdown,reportCitationButtons} from './modules/XiaozhuMarkdown';
+import {XiaozhuTaskMarkdown,reportCitationButtons} from './modules/XiaozhuMarkdown';
 import {XiaozhuPhaseTimer} from './modules/XiaozhuPhaseTimer';
 import {XiaozhuAttachmentChoices,XiaozhuVisualPageChoices,XiaozhuWorksheetChoices} from './modules/XiaozhuAttachmentChoices';
 import {XiaozhuAnswerFiles} from './modules/XiaozhuAnswerFiles';
@@ -14,7 +14,6 @@ import { uiText, interfaceLocale } from '../../../../services/interfaceLanguage'
 import { mistApiRequest, useMistWorkspace } from '../runtime/workspace';
 import { useMistSession } from '../runtime/auth';
 import { readMistRoute, rememberMistSource, useNav, type RouteTarget } from '../nav';
-import { taskReportRecordIndex } from '../runtime/xiaozhuRecords';
 import { agentConnectionEndpoint } from './AgentConnections';
 import { FailureNotice } from '../runtime/FailureNotice';
 import { withRequestDeadline } from '../runtime/requestDeadline';
@@ -670,7 +669,6 @@ function TaskPanel({workspaceId,scope,onConnections,rowAction,refreshSignal,onTa
 function TaskReport({ task, downloadAttachment }: { task: AgentTaskView; downloadAttachment:(taskId:string,file:TaskAttachment)=>Promise<void> }) {
  const workspace = useMistWorkspace(), session = useMistSession(), nav = useNav();
  const [selection, setSelection] = React.useState<{ fileId: string; target?:TaskAttachmentTarget }>();
- const recordRefs = React.useMemo(() => taskReportRecordIndex(task.trail), [task.trail]);
  const reportBody = React.useRef<HTMLDivElement>(null), clickedSource = React.useRef<HTMLButtonElement | null>(null);
  const scope = session.sessionKey + ':' + workspace.workspace?.id;
  const { sourcePosition } = nav.route;
@@ -719,8 +717,7 @@ function TaskReport({ task, downloadAttachment }: { task: AgentTaskView; downloa
     <div ref={reportBody} onClickCapture={event => {
      clickedSource.current = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('button.mist-xz-ref') : null;
     }}>
-     <XiaozhuMarkdown text={task.result} index={recordRefs} onOpen={openRecord}
-       attachments={files} attachmentReads={task.trail} onOpenAttachment={files.length ? open : undefined}/>
+     <XiaozhuTaskMarkdown task={task} onOpen={openRecord} onOpenAttachment={files.length ? open : undefined}/>
     </div>
    </CardBody>
   </Card>

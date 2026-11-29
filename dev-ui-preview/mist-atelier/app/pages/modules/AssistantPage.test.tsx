@@ -180,6 +180,8 @@ it('keeps an authorized read-only turn usable and omits it after access is withd
 it('restores the same report citation after an earlier unrelated reference disappears',async()=>{
  const report={id:'source-return-task',name:'核对原订单',conversationId:'c_source_return',executor:'platform',
   identityId:'personal',state:'succeeded',instructions:'核对原订单',result:'对照 SO-EARLIER。先看 SO-SELECTED，再核对 SO-SELECTED。另有 SO-LATER。',
+  trail:[{kind:'read',refs:[{type:'order',view:'orders/detail',id:'earlier',label:'SO-EARLIER'},
+   {type:'order',view:'orders/detail',id:'order',label:'SO-SELECTED'}]}],
   questions:[],waitingProposalIds:[],version:3,createdAt:'2026-11-27T03:00:00Z',updatedAt:'2026-11-27T03:01:00Z'};
  const original={state:history.state,url:location.href};
  const selectedOrder=mock.workspace.state.orders[0];
@@ -197,6 +199,7 @@ it('restores the same report citation after an earlier unrelated reference disap
   history.replaceState({},'','?view=assistant&section=task-origin&id='+report.id);
   await mount();
   await act(async()=>root!.render(view(true,report.id,'task-origin')));
+  expect([...host.querySelectorAll('.mist-xz-md button')].some(button=>button.textContent==='SO-LATER')).toBe(false);
   await act(async()=>citation()!.click());
   expect(go).toHaveBeenCalledWith('orders/detail','order',undefined);
   const saved=readMistRoute().sourcePosition;
@@ -204,6 +207,7 @@ it('restores the same report citation after an earlier unrelated reference disap
    version:report.version,citation:1,recordKey:citation()!.dataset.reportRecord});
   await act(async()=>root!.render(view(false)));
   mock.workspace.state={...mock.workspace.state,orders:mock.workspace.state.orders.filter((order:{id:string})=>order.id!=='earlier')};
+  report.trail=[{kind:'read',refs:[{type:'order',view:'orders/detail',id:'order',label:'SO-SELECTED'}]}];
   await act(async()=>root!.render(view(true,report.id,'task-origin',saved)));
   await act(async()=>{await new Promise(resolve=>requestAnimationFrame(resolve));});
   expect(document.activeElement).toBe(citation());

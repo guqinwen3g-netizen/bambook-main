@@ -8,10 +8,10 @@ import { agentProposalRisk, AGENT_RISK_LABEL, type AgentProposal } from '../../.
 import { ui, uiText, interfaceLocale } from '../../../../../services/interfaceLanguage';
 import { activeModelFallbackSince, isWaitingForModelQuota, xiaozhuModelRetryAt, xiaozhuModelWaitLabel } from '../../runtime/xiaozhuActivity';
 import { COWORK_ACTIVE, splitRequest, type TaskControlState } from '../../runtime/xiaozhuCowork';
-import type { RecordRef } from '../../runtime/xiaozhuRecords';
+import { trailRecordDestination } from '../../runtime/xiaozhuRecords';
 import { commandRequiresSignature } from '../../runtime/signatureRules';
 import { XiaozhuPhaseTimer } from './XiaozhuPhaseTimer';
-import { XiaozhuMarkdown } from './XiaozhuMarkdown';
+import { XiaozhuTaskMarkdown } from './XiaozhuMarkdown';
 import { agentQuestionCopy } from '../agentQuestionCopy';
 import { XiaozhuAttachmentChoices, XiaozhuVisualPageChoices, XiaozhuWorksheetChoices } from './XiaozhuAttachmentChoices';
 import { XiaozhuAnswerFiles } from './XiaozhuAnswerFiles';
@@ -34,9 +34,6 @@ export function dayLabel(iso: string, now = new Date()): string {
   return key === today ? uiText('今天') : key === yesterday ? uiText('昨天') : d.toLocaleDateString(interfaceLocale(), {timeZone:'Asia/Shanghai',  month: 'long', day: 'numeric' });
 }
 const clock = (iso: string) => new Date(iso).toLocaleTimeString(interfaceLocale(), {timeZone:'Asia/Shanghai',  hour: '2-digit', minute: '2-digit', hour12: false });
-// 旧记录没有服务端给出的页面时按类型兜底；新记录用 ref.view / section。
-const VIEW: Record<string, string> = { order: 'orders/detail', customer: 'crm', development: 'development/detail', purchase: 'procurement', shipment: 'shipments', invoice: 'invoices', quotation: 'quotations', supplier: 'suppliers', email: 'emails', production: 'production-board', risk: 'risks', claim: 'claims' };
-
 type OpenRecord = (view: string, id: string, target?: import('../../nav').RouteTarget) => void;
 function sourceSummary(items:readonly AgentTaskTrailItem[], files:readonly TaskAttachment[]):string {
   const records=new Set<string>(), attachments=new Set<string>();
@@ -80,24 +77,26 @@ function Trail({ task, items, active, activeLabel, since, retryAt, recovering, w
     </button>}
     {open && !!items.length && <ol className="mist-xz-steps" aria-live={active ? 'polite' : 'off'} aria-relevant="additions text">
       {items.map((step, n) => {
-        const ref = step.ref;
-        const view = ref && (ref.view ?? VIEW[ref.type]);
+        const destination = !step.failed && step.completed!==false ? trailRecordDestination(step.ref) : undefined;
         const attachment = step.taskAttachmentId && task.attachments?.find(file => file.id === step.taskAttachmentId);
         return <li key={n} data-failed={step.failed || undefined}>
           <Icon icon={KIND_ICON[step.kind]} size="xs" />
           <div className="mist-xz-step-body">
-            {ref && view
-              ? <button type="button" className="mist-xz-ref" onClick={() => onOpen(view, ref.id, ref.section ? { section: ref.section } : undefined)}>{step.label}</button>
+            {destination
+              ? <button type="button" className="mist-xz-ref" onClick={() => onOpen(destination.view,destination.id,destination.target)}>{step.label}</button>
               : attachment && onPreviewAttachment ? <button type="button" className="mist-xz-ref" onClick={() => step.taskAttachmentPage === undefined
                 ? onPreviewAttachment(task, attachment) : onPreviewAttachment(task, attachment, step.taskAttachmentPage)}>{uiText(step.label)}</button>
               : <span>{uiText(step.label)}</span>}
             {step.progress && <p>{step.progress}</p>}
-            {!!step.refs?.length && <p>{step.refs.map(({ id, label, view, section }, index) => <React.Fragment key={id}>
-              {index > 0 && ' · '}
-              {view
-                ? <button type="button" className="mist-xz-ref" onClick={() => onOpen(view, id, section ? { section } : undefined)}>{label}</button>
-                : label}
-            </React.Fragment>)}</p>}
+            {!!step.refs?.length && <p>{step.refs.map((ref, index) => {
+              const item=!step.failed&&step.completed!==false?trailRecordDestination(ref):undefined;
+              return <React.Fragment key={ref.id}>
+                {index > 0 && ' · '}
+                {item
+                  ? <button type="button" className="mist-xz-ref" onClick={() => onOpen(item.view,item.id,item.target)}>{ref.label}</button>
+                  : ref.label}
+              </React.Fragment>;
+            })}</p>}
             {step.detail && <p>{uiText(step.detail)}</p>}
           </div>
         </li>;
@@ -266,7 +265,7 @@ export function XiaozhuTurnShell({ children, status }: { children: React.ReactNo
   return <div className="mist-xz-ai"><span className="mist-xz-avatar" aria-label={uiText('小竹')}><AIBadge icon={AssistantEyes} /></span><div className="mist-xz-ai-b">{status && <div className="mist-xz-ai-meta">{status}</div>}{children}</div></div>;
 }
 
-export function XiaozhuThread({ tasks, index, proposals, ...actions }: { tasks: AgentTaskView[]; index: RecordRef[]; proposals: AgentProposal[] } & ThreadActions) {
+export function XiaozhuThread({ tasks, proposals, ...actions }: { tasks: AgentTaskView[]; proposals: AgentProposal[] } & ThreadActions) {
   let lastDay = '';
   // 对话跨天时才分日期；单日对话的日期已在左栏分组里。
   const multiDay = new Set(tasks.map(t => dayKey(t.createdAt))).size > 1;
@@ -320,7 +319,7 @@ export function XiaozhuThread({ tasks, index, proposals, ...actions }: { tasks: 
       <XiaozhuTurnShell status={status}>
         {(!!t.trail?.length || working) && <Trail task={t} items={t.trail ?? []} active={working} activeLabel={activeLabel} retryAt={retryAt} workLog={actions.workLog} recovering={progressStale || !!t.runnerStatus} since={since} onOpen={actions.onOpenRecord} onPreviewAttachment={actions.onPreviewAttachment} />}
         <AnsweredQuestions questions={t.questions} renderAttachments={ids=>renderAttachments(id=>ids.includes(id))}/>
-        {t.result && <XiaozhuMarkdown text={t.result} index={index} onOpen={actions.onOpenRecord} attachments={t.attachments} attachmentReads={t.trail}
+        {t.result && <XiaozhuTaskMarkdown task={t} onOpen={actions.onOpenRecord}
           onOpenAttachment={actions.onPreviewAttachment ? (file,target) => target===undefined?actions.onPreviewAttachment?.(t,file):actions.onPreviewAttachment?.(t,file,target) : undefined} />}
         {active && t.checkpoint && !t.result && !working && <p className="mist-xz-note">{t.checkpoint}</p>}
         {!active && t.state !== 'succeeded' && !t.result && t.checkpoint && <p className="mist-xz-note">{t.checkpoint}</p>}

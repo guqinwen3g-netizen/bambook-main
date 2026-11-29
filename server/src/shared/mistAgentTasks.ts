@@ -24,7 +24,11 @@ export type AgentTaskIssueCode = keyof typeof AGENT_TASK_ISSUE_LABEL;
 export type AgentTaskState = 'queued' | 'running' | 'waiting_time' | 'waiting_condition' | 'waiting_human' | 'paused' | 'succeeded' | 'failed' | 'cancelled' | 'expired' | 'budget_exhausted' | 'access_changed';
 export type AttachmentScopeCorrection = { sourceQuestionId: string; fileId: string; kind: 'pdf' | 'worksheet' };
 export type AgentTaskQuestion = {id:string;question:string;askedAt:string;attachmentScopeCorrection?:AttachmentScopeCorrection;attachmentChoiceIds?:string[];pdfVisualCandidates?:PdfVisualCandidate[];worksheetChoiceNames?:string[];answer?:string;answeredAt?:string;attachmentIds?:string[]};
-type AgentTaskTrailSource = { type: string; id: string; label: string; /** 读取结果给出的页面与锚点；id 为页面要打开的编号（可能是上级单据）。 */ view?: string; section?: string };
+type AgentTaskTrailSource = {
+  type: string; id: string; label: string;
+  /** 读取结果给出的页面与锚点；id 为页面要打开的编号（可能是上级单据）。 */
+  view?: string; section?: string; versionId?: string; orderLineId?: string;
+};
 export type AgentTaskTrailItem = {
   at: string; kind: 'read' | 'write' | 'ask' | 'wait' | 'note'; label: string;
   completed?: boolean; failed?: boolean; progress?: string; detail?: string;

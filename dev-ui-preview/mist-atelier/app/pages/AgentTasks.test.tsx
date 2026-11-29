@@ -1248,10 +1248,11 @@ it('restores the exact repeated report citation only for the same session and re
  }
 });
 
-it('opens the exact attachment source version from a formatted task report',async()=>{
- const finished={...row(),state:'succeeded',result:'[来源版本](bambook://open?view=development/detail&id=dev&versionId=old)\n\n| 规格 | 数量 |\n| --- | --- |\n| A | 1200 |',canControl:false};
+it('opens the exact source version from a formatted task report',async()=>{
+ const finished={...row(),state:'succeeded',result:'[来源版本](bambook://open?view=development/detail&id=dev&versionId=old) [未读版本](bambook://open?view=development/detail&id=dev&versionId=other)\n\n| 规格 | 数量 |\n| --- | --- |\n| A | 1200 |',canControl:false,
+  trail:[{kind:'read',completed:true,ref:{type:'dev_version',id:'dev',label:'来源版本',view:'development/detail',versionId:'old'}}]};
  seam.routeId='task';seam.api.mockImplementation((url:string)=>Promise.resolve(url.endsWith('/task')?{item:finished}:url.includes('/history')?{items:[],nextCursor:null}:url.includes('agent-identities')?{items:[identity()]}:{items:[finished],nextCursor:null}));
- act(paint);await flush();expect(document.querySelector('p table')).toBeNull();await click(getByRole(document.body,'button',{name:'来源版本'}));expect(seam.go).toHaveBeenCalledWith('development/detail','dev',{versionId:'old'});
+ act(paint);await flush();expect(document.querySelector('p table')).toBeNull();expect(queryByRole(document.body,'button',{name:'未读版本'})).toBeNull();await click(getByRole(document.body,'button',{name:'来源版本'}));expect(seam.go).toHaveBeenCalledWith('development/detail','dev',{versionId:'old'});
 });
 
 it('reports an unread task list and shows an empty state only after a successful refresh', async () => {

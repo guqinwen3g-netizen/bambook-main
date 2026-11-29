@@ -5,8 +5,8 @@ import remarkGfm from 'remark-gfm';
 import type { Link, Paragraph, Root, Table, Text } from 'mdast';
 import type { Node, Parent } from 'unist';
 import { ui } from '../../../../../services/interfaceLanguage';
-import { escapeSourceLabel, linkRecords, REPORT_RECORD_LINK, type RecordRef } from '../../runtime/xiaozhuRecords';
-import type { AgentTaskTrailItem } from '../../../../../server/src/shared/mistAgentTasks';
+import { escapeSourceLabel, linkRecords, REPORT_RECORD_LINK, reportRecordKey, taskReportRecordSources, type RecordRef } from '../../runtime/xiaozhuRecords';
+import type { AgentTaskTrailItem, AgentTaskView } from '../../../../../server/src/shared/mistAgentTasks';
 import { taskAttachmentLabels, type TaskAttachment, type TaskAttachmentTarget } from '../../../../../server/src/shared/mistTaskAttachments';
 
 import {agentSource} from '../../runtime/agentSource';
@@ -19,15 +19,11 @@ const EMPTY_READS: readonly AgentTaskTrailItem[] = [];
 type LinkScope = {
   files: readonly TaskAttachment[];
   index: RecordRef[];
+  verifiedDestinations?:ReadonlySet<string>;
   onOpen: (view: string, id: string, target?:RouteTarget) => void;
   onOpenAttachment?: (file: TaskAttachment,target?:TaskAttachmentTarget) => void;
 };
 const MarkdownLinks = React.createContext<LinkScope | null>(null);
-function recordKey(view:string,id:string,target?:RouteTarget){
-  const coordinates=Object.entries(target??{}).filter(([,value])=>value!==undefined).sort(([a],[b])=>a.localeCompare(b));
-  return JSON.stringify([view,id,coordinates]);
-}
-
 export function reportCitationButtons(root:ParentNode,key?:string){
   return [...root.querySelectorAll<HTMLButtonElement>('button.mist-xz-ref')]
     .filter(button=>key===undefined||button.dataset.reportRecord===key);
@@ -39,7 +35,7 @@ const markdownComponents: Components = {
   a: function SourceLink({href, children, node}) {
     const links = React.useContext(MarkdownLinks);
     if (!links) return <>{children}</>;
-    const {files, index, onOpen, onOpenAttachment} = links;
+    const {files, index, verifiedDestinations, onOpen, onOpenAttachment} = links;
     const fileIndex = node?.properties['data-task-attachment-index'];
     const file = href === ATTACHMENT_LINK && typeof fileIndex === 'number' ? files[fileIndex] : undefined;
     const page=node?.properties['data-task-attachment-page'],sheet=node?.properties['data-task-attachment-sheet'];
@@ -50,9 +46,13 @@ const markdownComponents: Components = {
       onClick={()=>target===undefined?onOpenAttachment(file):onOpenAttachment(file,target)}>{children}</button>;
     const recordPosition = node?.properties['data-report-record-index'];
     const hit = href === REPORT_RECORD_LINK && typeof recordPosition === 'number' ? index[recordPosition] : undefined;
-    if (hit) return <button type="button" className="mist-xz-ref" data-report-record={recordKey(hit.view,hit.id,hit.target)} data-code={/\d/.test(hit.text) || undefined} onClick={() => hit.target ? onOpen(hit.view, hit.id, hit.target) : onOpen(hit.view, hit.id)}>{children}</button>;
+    if (hit) return <button type="button" className="mist-xz-ref" data-report-record={reportRecordKey(hit.view,hit.id,hit.target)} data-code={/\d/.test(hit.text) || undefined} onClick={() => hit.target ? onOpen(hit.view, hit.id, hit.target) : onOpen(hit.view, hit.id)}>{children}</button>;
     const source=agentSource(href);
-    if(source)return <button type="button" className="mist-xz-ref" data-report-record={recordKey(source.view,source.id,source.target)} onClick={()=>onOpen(source.view,source.id,source.target)}>{children}</button>;
+    if(source){
+      const key=reportRecordKey(source.view,source.id,source.target);
+      if(!verifiedDestinations||verifiedDestinations.has(key))
+        return <button type="button" className="mist-xz-ref" data-report-record={key} onClick={()=>onOpen(source.view,source.id,source.target)}>{children}</button>;
+    }
     return href && /^https?:/i.test(href) ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a> : <>{children}</>;
   },
   table: ({ children }) => <div className="mist-xz-table"><table>{children}</table></div>,
@@ -427,16 +427,27 @@ function attachmentLinks(files: readonly TaskAttachment[],reads:readonly AgentTa
   };
 }
 
-export function XiaozhuMarkdown({ text, index, onOpen, attachments = EMPTY_ATTACHMENTS, attachmentReads=EMPTY_READS, onOpenAttachment }: {
+export function XiaozhuMarkdown({ text, index, verifiedDestinations, onOpen, attachments = EMPTY_ATTACHMENTS, attachmentReads=EMPTY_READS, onOpenAttachment }: {
   text: string; index: RecordRef[]; onOpen: (view: string, id: string, target?:RouteTarget) => void;
+  verifiedDestinations?:ReadonlySet<string>;
   attachments?: readonly TaskAttachment[];
   attachmentReads?: readonly AgentTaskTrailItem[]; onOpenAttachment?: (file: TaskAttachment,target?:TaskAttachmentTarget) => void;
 }) {
   const files = onOpenAttachment ? attachments : EMPTY_ATTACHMENTS;
   const attachment = React.useMemo(() => attachmentLinks(files,attachmentReads), [files,attachmentReads]);
   const recordLinks = React.useMemo(() => () => (tree: Root) => linkRecords(tree, index, attachment.names), [index, attachment.names]);
-  return <MarkdownLinks.Provider value={{files,index,onOpen,onOpenAttachment}}>
+  return <MarkdownLinks.Provider value={{files,index,verifiedDestinations,onOpen,onOpenAttachment}}>
     <div className="mist-xz-md"><Markdown remarkPlugins={[remarkGfm, attachment.plugin, recordLinks]} skipHtml
       urlTransform={url => SAFE.test(url) ? url : ''} components={markdownComponents}>{text}</Markdown></div>
   </MarkdownLinks.Provider>;
+}
+
+export function XiaozhuTaskMarkdown({task,onOpen,onOpenAttachment}:{
+  task:AgentTaskView;
+  onOpen:LinkScope['onOpen'];
+  onOpenAttachment?:LinkScope['onOpenAttachment'];
+}){
+  const {index,destinations}=React.useMemo(()=>taskReportRecordSources(task.trail),[task.trail]);
+  return <XiaozhuMarkdown text={task.result} index={index} verifiedDestinations={destinations} onOpen={onOpen}
+    attachments={task.attachments} attachmentReads={task.trail} onOpenAttachment={onOpenAttachment}/>;
 }
