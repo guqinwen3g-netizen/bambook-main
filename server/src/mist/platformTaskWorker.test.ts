@@ -2024,13 +2024,15 @@ it('returns exact matches of one explicitly named style from a complete order in
  expect(namedDraftOrderLines('请移除款号 SIM-A。','order-a',2,{object:{...object,related:[row,{...other,style:'sim-a'}]}})).toEqual(['line-a','line-b']);
 });
 
-it.each(['unique','duplicate'] as const)('reads back a confirmed draft removal with a %s style',async styleCase=>{
- const duplicate=styleCase==='duplicate';
+it.each(['unique','duplicate','changed after asking'] as const)('reads back a confirmed draft removal with a %s style',async styleCase=>{
+ const duplicate=styleCase!=='unique';
+ const changedTarget=styleCase==='changed after asking';
+ const turnsBeforeApproval=changedTarget?3:duplicate?2:1;
  let orderId:string,removedId:string,retainedId:string,kept:Record<string,unknown>,contract:Record<string,unknown>;
  let calls=0;
  const complete=vi.fn(async(input:LlmCompletionInput)=>{
   calls++;
-  if(calls<=(duplicate?2:1)){
+  if(calls<=turnsBeforeApproval){
    const content=input.messages[0].content;
    const facts=JSON.parse(content.slice(content.indexOf('{"task":')));
    const index=facts.history.recent.find((step:{operationId:string})=>step.operationId===facts.orderLineIndex?.operationId);
@@ -2038,14 +2040,21 @@ it.each(['unique','duplicate'] as const)('reads back a confirmed draft removal w
     result:{object:{id:orderId,truncated:false,related:expect.arrayContaining([{id:removedId,style:'SIM-REMOVE',type:'order_line',label:expect.any(String),link:expect.any(String),relation:'referenced_by'}])}}});
    const target=duplicate?facts.ambiguousOrderLineReads?.find((read:{lineId:string})=>read.lineId===removedId):facts.namedOrderLineRead;
    const line=facts.history.recent.find((step:{operationId:string})=>step.operationId===target?.operationId);
-   expect(line).toMatchObject({name:'bambook_get',result:{object:{id:removedId,truncated:false,data:{orderId,qty:24,price:14}}}});
+   expect(line).toMatchObject({name:'bambook_get',result:{object:{id:removedId,truncated:false,
+    data:{orderId,qty:changedTarget&&calls>1?25:24,price:14}}}});
    if(duplicate){
     expect(facts.ambiguousOrderLineReads.map((read:{lineId:string})=>read.lineId)).toEqual([retainedId,removedId]);
     if(calls===1)return tool('bambook_task',{action:'question',question:'同款条目有 10 件和 24 件，请确认移除哪一条？'});
-    expect(facts.task.questions.at(-1).answer).toBe('移除 24 件的条目，保留另一条。');
+    expect(input.systemPrompt).toContain('答复中的区分条件必须与最新条目唯一匹配');
     const keptRead=facts.ambiguousOrderLineReads.find((read:{lineId:string})=>read.lineId===retainedId);
     expect(facts.history.recent.find((step:{operationId:string})=>step.operationId===keptRead?.operationId))
      .toMatchObject({name:'bambook_get',result:{object:{id:retainedId,data:{qty:11}}}});
+    const answer=facts.task.questions.at(-1).answer;
+    if(changedTarget&&calls===2){
+     expect(answer).toBe('移除 24 件的条目，保留另一条。');
+     return tool('bambook_task',{action:'question',question:'原 24 件条目现为 25 件。请确认是否移除 25 件的条目？'});
+    }
+    expect(answer).toBe(changedTarget?'确认移除 25 件的条目。':'移除 24 件的条目，保留另一条。');
    }
    return JSON.stringify({name:'bambook_execute',requestId:'untrusted-envelope-id',arguments:{
    requestId:'untrusted-argument-id',command:{type:'order.governance.saveDraft',payload:{orderId,input:contract,lines:[kept]}},
@@ -2082,12 +2091,22 @@ it.each(['unique','duplicate'] as const)('reads back a confirmed draft removal w
   const asking=await f.current(task.id);
   expect(asking).toMatchObject({state:'waiting_human',waitingProposalIds:[],questions:[{question:expect.stringContaining('24 件')}]});
   kept={...kept,qty:11};
-  const updated=await f.command('order.governance.saveDraft',{orderId,input:contract,lines:[kept,{...line,id:removedId,style:'SIM-REMOVE',qty:24,price:14}]});
+  const updated=await f.command('order.governance.saveDraft',{orderId,input:contract,lines:[kept,{...line,id:removedId,style:'SIM-REMOVE',qty:changedTarget?25:24,price:14}]});
   retained=updated.body.workspace.state.orderLines.find((item:{id:string})=>item.id===retainedId);
   await f.human.post(f.base+'/agent-tasks/'+task.id+'/answer').send({
    requestId:randomUUID(),version:asking.version,questionId:asking.questions[0].id,answer:'移除 24 件的条目，保留另一条。',
   }).expect(200);
   await f.drain();
+  if(changedTarget){
+   const askedAgain=await f.current(task.id);
+   const currentQuestion=askedAgain.questions.at(-1);
+   expect(askedAgain).toMatchObject({state:'waiting_human',waitingProposalIds:[]});
+   expect(currentQuestion.question).toContain('现为 25 件');
+   await f.human.post(f.base+'/agent-tasks/'+task.id+'/answer').send({
+    requestId:randomUUID(),version:askedAgain.version,questionId:currentQuestion.id,answer:'确认移除 25 件的条目。',
+   }).expect(200);
+   await f.drain();
+  }
  }
  const pending=await f.current(task.id);
  expect(pending.state).toBe('waiting_human');
@@ -2102,7 +2121,7 @@ it.each(['unique','duplicate'] as const)('reads back a confirmed draft removal w
  expect.soft(confirmation.body.workspace.state.orderLines.filter((item:{orderId:string})=>item.orderId===orderId)).toEqual([retained]);
  await f.drain();
  expect(await f.current(task.id)).toMatchObject({state:'succeeded',result:'已移除 SIM-REMOVE，保留 SIM-KEEP。'});
- expect(complete).toHaveBeenCalledTimes(duplicate?3:2);
+ expect(complete).toHaveBeenCalledTimes(turnsBeforeApproval+1);
  await f.command('order.governance.saveDraft',{orderId,input:contract,lines:[{...kept,img:'clay'}]});
  const {body:{workspace}}=await f.human.get(f.base).expect(200);
  expect(workspace.state.orderLines.find((item:{id:string})=>item.id===retained.id).img).toBe('clay');
