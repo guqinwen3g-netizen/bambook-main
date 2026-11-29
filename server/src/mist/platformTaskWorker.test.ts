@@ -1949,6 +1949,9 @@ it.each([
     payload:expect.stringContaining('OrderGovernanceInput'),
     types:{OrderGovernanceInput:expect.any(String),OrderGovernanceLine:expect.any(String)}});
    expect(input.systemPrompt).toContain('服务端完整预演');
+   expect(input.systemPrompt).toContain('只查询尚未随任务提供参数的命令');
+   expect(input.systemPrompt).toContain('只改主单字段时，不逐行读取应保持原样的条目');
+   expect(input.systemPrompt).not.toContain('；办理前预演。');
    return tool('bambook_execute',{
     command:{type:'order.governance.saveDraft',payload:{orderId,input:{...contract,paymentNote:proposed}}},
    });
