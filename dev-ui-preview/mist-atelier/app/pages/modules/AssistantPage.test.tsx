@@ -1032,7 +1032,7 @@ it.each([
  expect(mock.api.mock.calls.filter(([,init])=>init?.method==='POST')).toHaveLength(1);
 });
 
-it('restores the request, order and original attachment of a failed task for review before resending', async () => {
+it.each(['text','selected file','file awaiting reselection'] as const)('protects a %s draft before restoring a failed task for review', async draft => {
   const failure = {
     id: '00000000-0000-4000-8000-000000000047',
     identityId: 'personal', executor: 'platform', conversationId: 'c_retry_file',
@@ -1042,6 +1042,12 @@ it('restores the request, order and original attachment of a failed task for rev
     intentRefs: [{ kind: 'orders', id: 'order' }],
     attachments: [{ id: '00000000-0000-4000-8000-000000000048', name: 'delivery.pdf', size: 42 }],
   };
+  if (draft === 'file awaiting reselection') {
+    sessionStorage.setItem('mist.xiaozhu.conversation:session-a:workspace',failure.conversationId);
+    sessionStorage.setItem('mist.assistant.conversation:session-a:workspace',JSON.stringify({
+      question:'',selected:[],messages:[],localFileCount:1,activeDraftId:failure.conversationId,
+    }));
+  }
   mock.fetch.mockResolvedValue(response({ configured: true }));
   mock.api.mockImplementation(async (url: string, init?: RequestInit) => {
     if (url.includes('/agent-identities')) return { items: [{ id: 'personal', kind: 'personal', state: 'active' }] };
@@ -1052,9 +1058,20 @@ it('restores the request, order and original attachment of a failed task for rev
   try {
     await mount();
     await click('核对原件');
-    await question('另一条尚未提交的问题');
+    if (draft === 'text') await question('另一条尚未提交的问题');
+    else if (draft === 'selected file') {
+      const input=host.querySelector<HTMLInputElement>('input[type="file"]')!;
+      Object.defineProperty(input,'files',{configurable:true,value:[new File(['draft'],'unsent.pdf')]});
+      await act(async()=>input.dispatchEvent(new Event('change',{bubbles:true})));
+      expect(button('移除附件 unsent.pdf')).toBeTruthy();
+    } else expect(host.textContent).toContain('1 个本机附件需要重新选择');
     expect(button('重新提问')?.disabled).toBe(true);
-    await question('');
+    await click('重新提问');
+    expect(host.querySelector('textarea')?.value).toBe(draft==='text'?'另一条尚未提交的问题':'');
+    expect(mock.api.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+    if (draft === 'text') await question('');
+    else if (draft === 'selected file') await click('移除附件 unsent.pdf');
+    else await click('移除待选附件');
     await click('重新提问');
     expect(host.querySelector('textarea')?.value).toBe('核对原件');
     expect(button('移除 SO-SELECTED · Fixture')).toBeTruthy();

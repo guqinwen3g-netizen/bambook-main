@@ -645,7 +645,8 @@ export function AssistantPage(){
       if(active.current===controller){active.current=null;sendLock.current=false;if(live.current===bound)setBusy(false);}
     }
   };
-  const retryBlocked=busy||cowork.loading||!!cowork.error||inCall||!!(question.trim()||selected.length||files.length||attachmentRefs.length);
+  const retryBlocked=busy||cowork.loading||!!cowork.error||inCall||missingLocalFiles>0
+    ||!!(question.trim()||selected.length||files.length||attachmentRefs.length);
   const retryTask=(task:AgentTaskView)=>{
     if(retryBlocked||sendLock.current||!cowork.available)return;
     if(task.attachments?.length&&task.conversationId!==conversationId)return;
