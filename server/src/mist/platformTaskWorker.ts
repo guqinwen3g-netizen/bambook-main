@@ -461,7 +461,7 @@ export class MistPlatformTaskWorker{
               const recentReads=[...history.recent].reverse().filter(step=>step.name==='bambook_file_text');
               const completeAttachmentReads=context.requiresRead?[]:(attachments??[]).flatMap(file=>{
                 const kind=isTaskPdf(file)?'pdf':officeKind(file);
-                if(kind!=='pdf'&&kind!=='xlsx')return [];
+                if(kind!=='pdf'&&kind!=='xlsx'&&kind!=='docx')return [];
                 const step=recentReads.find(item=>(item.arguments as {fileId?:string}).fileId===file.id);
                 const result=step?.result as {kind?:string;file?:{id:string};complete?:boolean;truncated?:boolean;
                   hasMore?:boolean;text?:string;range?:{start?:number;pageFrom?:number;pageTo?:number};error?:boolean;
@@ -469,7 +469,7 @@ export class MistPlatformTaskWorker{
                 if(!step||step.compacted||result?.error||result?.kind!==kind||result.file?.id!==file.id
                   ||result.complete!==true||result.truncated!==false||result.hasMore!==false
                   ||result.range?.start!==0)return [];
-                if(kind==='xlsx'&&(typeof result.text!=='string'||!result.text.trim()))return [];
+                if(kind!=='pdf'&&(typeof result.text!=='string'||!result.text.trim()))return [];
                 if(kind==='pdf'&&(!result.pages||result.range.pageFrom!==1||result.range.pageTo!==result.pages
                   ||result.pagesWithoutText?.length||result.pdfTextByPage?.length!==result.pages
                   ||!result.pdfTextByPage.every((page,index)=>page.page===index+1&&page.text.trim())))return [];
@@ -490,7 +490,7 @@ export class MistPlatformTaskWorker{
                 +(attachments?.some(isTaskPdf)||hasRead('pdf')?PDF_ATTACHMENT_RULES:'')
                 +(attachments?.some(file=>officeKind(file)==='xlsx')||hasRead('xlsx')?WORKBOOK_ATTACHMENT_RULES:'');
               const attachmentEvidenceRule=completeAttachmentReads.length
-                ? '\ncompleteAttachmentReads 指向已在本任务完整读取正文的原件和对应 history.recent 回执。Excel 用 text 核对数值，PDF 用 pdfTextByPage 核对页码与文字。本轮预读的正文可以直接使用，与此前对话报告分开。已有本轮所需原文时直接作答；缺字段、版本变化或仍须回源时再读。PDF 正文不代表目视核验了印章、签字或图像。'
+                ? '\ncompleteAttachmentReads 指向已在本任务完整读取正文的原件和对应 history.recent 回执。Excel 和 Word 用 text 核对正文，PDF 用 pdfTextByPage 核对页码与文字。本轮预读的正文可以直接使用，与此前对话报告分开。已有本轮所需原文时直接作答；缺字段、版本变化或仍须回源时再读。文字提取不代表目视核验了印章、签字或图像。'
                 : '';
               const identifierRules=attachments?.length
                 ? '\n本人要求核对编号或控制码时，若原文列出独立标识却未注明类型，逐字保留该标识，并说明原件未标为控制码；不要把有标识的来源报告为没有编号。'
