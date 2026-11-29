@@ -2,11 +2,12 @@ import { AssistantConversationProvider } from '../../runtime/assistantConversati
 import {formatTaskQuestion,selectedTaskIntentRefs} from '../../runtime/xiaozhuCowork';
 // @vitest-environment jsdom
 import React, {act} from 'react';
+import {webcrypto} from 'node:crypto';
 import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, expect, it, vi} from 'vitest';
 import {createMistState} from '../../../../../server/src/shared/mistWorkspace';
 import {AssistantPage} from './PlatformPages';
-import {getByRole} from '@testing-library/dom';
+import {getByRole,waitFor} from '@testing-library/dom';
 import {Nav,readMistRoute,type Route} from '../../nav';
 const mock=vi.hoisted(()=>({api:vi.fn(),workspace:null as any,fetch:vi.fn(),sessionKey:'session-a',readOrders:true,chatPermission:true}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>mock.workspace,mistApiRequest:(...a:any[])=>mock.api(...a)}));
@@ -19,6 +20,67 @@ const response=(body:unknown,ok=true)=>{
     ? {contextToken:crypto.randomUUID(),...body}:body;
   return {ok,json:async()=>result};
 };
+
+it('keeps an explicitly rejected supplement editable and sends the corrected file on the same question',async()=>{
+  const pending={id:'supplement-task',conversationId:'c_supplement_task',executor:'platform',identityId:'personal',version:3,
+    name:'待补交期',instructions:'核对订单',state:'waiting_human',canControl:true,canSupplementAttachments:true,waitingProposalIds:[],
+    questions:[{id:'question-1',question:'请补交模拟交期文件。'}],createdAt:'2026-11-26T06:00:00Z',updatedAt:'2026-11-26T06:00:00Z'};
+  const message='图片「broken.png」无法读取或尺寸过大';
+  const answered={...pending,version:4,state:'succeeded',result:'补件已收到',
+    questions:[{...pending.questions[0],answer:'补交模拟交期',answeredAt:'2026-11-26T06:01:00Z'}]};
+  const posts:{requestId:string;questionId:string;answer:string;filename:string}[]=[];
+  vi.stubGlobal('crypto',webcrypto);
+  mock.fetch.mockResolvedValue(response({configured:true}));
+  mock.api.mockImplementation(async(url:string,init?:RequestInit)=>{
+    if(url.endsWith('/answer')&&init?.method==='POST'){
+      const form=init.body as FormData;
+      posts.push({...JSON.parse(String(form.get('answer'))),filename:(form.get('attachments') as File).name});
+      if(posts.length===1)throw Object.assign(new Error(message),{status:400,code:'INVALID_UPLOAD'});
+      return {item:answered};
+    }
+    if(url.includes('/answer/receipt/'))throw Object.assign(new Error('没有回执'),{status:404});
+    if(url.endsWith('/agent-tasks/'+pending.id))return {item:posts.length>1?answered:pending};
+    if(url.endsWith('/agent-task-capabilities'))return {platformAvailable:true};
+    if(url.includes('/agent-identities'))return {items:[{id:'personal',kind:'personal',state:'active'}]};
+    return {items:[],nextCursor:null};
+  });
+  await mount();
+  await act(async()=>root!.render(view(true,pending.id,'task-origin')));
+  const card=host.querySelector('[data-task-id="'+pending.id+'"]')!;
+  const answer=card.querySelector<HTMLInputElement>('[aria-label="回答小竹"]')!;
+  const chooseFile=async(filename:string)=>{
+    const input=card.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const file=new File(['data'],filename);
+    Object.defineProperty(file,'arrayBuffer',{value:async()=>new TextEncoder().encode('data').buffer});
+    Object.defineProperty(input,'files',{configurable:true,value:[file]});
+    await act(async()=>input.dispatchEvent(new Event('change',{bubbles:true})));
+  };
+  await act(async()=>{
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(answer,'补交模拟交期');
+    answer.dispatchEvent(new Event('input',{bubbles:true}));
+  });
+  await chooseFile('broken.png');
+  await click('回答');
+  await act(async()=>{await waitFor(()=>expect(posts).toHaveLength(1));});
+  expect(card.textContent).toContain(message);
+  expect(answer.value).toBe('补交模拟交期');
+  expect(button('移除附件 broken.png')).toBeTruthy();
+  expect(button('核对回答结果')).toBeUndefined();
+  expect(button('回答')?.disabled).toBe(false);
+
+  await click('移除附件 broken.png');
+  await chooseFile('correct.txt');
+  await click('回答');
+  await act(async()=>{await waitFor(()=>expect(posts).toHaveLength(2));});
+  expect(posts).toMatchObject([
+    {questionId:'question-1',answer:'补交模拟交期',filename:'broken.png'},
+    {questionId:'question-1',answer:'补交模拟交期',filename:'correct.txt'},
+  ]);
+  expect(posts[1].requestId).not.toBe(posts[0].requestId);
+  expect(card.textContent).toContain('补件已收到');
+  expect(card.textContent).not.toContain(message);
+  expect(mock.api.mock.calls.some(([url])=>url.includes('/answer/receipt/'))).toBe(false);
+});
 
 it('reuses the exact unconfirmed answer request after leaving and reopening its task',async()=>{
   const pending={id:'answer-task',conversationId:'c_answer_task',executor:'platform',identityId:'personal',version:3,

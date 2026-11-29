@@ -865,9 +865,45 @@ it.each([true,false])('checks the exact uploaded answer receipt after a lost res
  }
 });
 
-it('keeps the same upload request id on a byte-identical retry and changes it for a different file',async()=>{
+it('keeps a first attachment validation error visible without saving or checking an answer receipt',async()=>{
  const waiting={...task,state:'waiting_human',version:2,canControl:true,questions:[{id:'q1',question:'请补交文件。'}]};
+ const storage='attachment-validation',message='图片「broken.png」无法读取或尺寸过大';
+ const file=new File(['bad'],'broken.png',{type:'image/png'});
+ Object.defineProperty(file,'arrayBuffer',{value:async()=>new TextEncoder().encode('bad').buffer});
  const requests:string[]=[];
+ function Answer(){channel=useXiaozhuCowork('workspace','answer-scope',true,undefined,undefined,undefined,storage);return null;}
+ vi.stubGlobal('crypto',webcrypto);
+ try{
+  api.mockImplementation(async(url:string,init?:RequestInit)=>{
+   if(url.endsWith('/agent-tasks'))return {items:[waiting],nextCursor:null};
+   if(url.endsWith('/answer')&&init?.method==='POST'){
+    const {requestId}=JSON.parse(String((init.body as FormData).get('answer')));
+    requests.push(requestId);
+    throw Object.assign(new Error(message),{status:400,code:'INVALID_UPLOAD'});
+   }
+   if(url.includes('/answer/receipt/'))throw Object.assign(new Error('没有回执'),{status:404});
+   if(url.endsWith('/agent-tasks/task'))return {item:waiting};
+   return loaded(url);
+  });
+  host=document.createElement('div');document.body.append(host);root=createRoot(host);
+  await act(async()=>root!.render(<Answer/>));
+  api.mockClear();
+  for(let retry=0;retry<2;retry++){
+   await act(async()=>{await channel.answer(channel.tasks[0],'q1','附件见本轮。',[file]);});
+   expect(channel.controls.task).toMatchObject({busy:false,error:message});
+   expect(channel.controls.task.answerQuestionToCheck).toBeUndefined();
+   expect(readTaskControls(storage).has('task')).toBe(false);
+  }
+  expect(requests).toHaveLength(2);
+  expect(requests[0]).not.toBe(requests[1]);
+  expect(api.mock.calls.filter(([url])=>url.includes('/answer/receipt/'))).toHaveLength(0);
+  expect(api.mock.calls.filter(([url])=>url.endsWith('/agent-tasks/task'))).toHaveLength(0);
+ }finally{vi.unstubAllGlobals();}
+});
+
+it.each([0,400,409])('keeps an uncertain upload request for a byte-identical retry that returns %i',async status=>{
+ const waiting={...task,state:'waiting_human',version:2,canControl:true,questions:[{id:'q1',question:'请补交文件。'}]};
+ const requests:string[]=[], receiptReads:string[]=[];
  const attachment=(bytes:string)=>{
   const file=new File([bytes],'quote.txt',{type:'text/plain'});
   Object.defineProperty(file,'arrayBuffer',{value:async()=>new TextEncoder().encode(bytes).buffer});
@@ -879,9 +915,14 @@ it('keeps the same upload request id on a byte-identical retry and changes it fo
    if(url.endsWith('/agent-tasks'))return {items:[waiting],nextCursor:null};
    if(url.endsWith('/answer')&&init?.method==='POST'){
     requests.push(JSON.parse(String((init.body as FormData).get('answer'))).requestId);
+    if(requests.length===2&&status||requests.length===3&&status===400)
+     throw Object.assign(new Error('本次请求被拒绝'),{status,code:status===400?'INVALID_UPLOAD':'CONFLICT'});
     throw Object.assign(new Error('连接中断'),{status:0});
    }
-   if(url.includes('/answer/receipt/'))throw Object.assign(new Error('没有回执'),{status:404});
+   if(url.includes('/answer/receipt/')){
+    receiptReads.push(url.split('/').at(-1)!);
+    throw Object.assign(new Error('没有回执'),{status:404});
+   }
    if(url.endsWith('/agent-tasks/task'))return {item:waiting};
    return loaded(url);
   });
@@ -892,6 +933,12 @@ it('keeps the same upload request id on a byte-identical retry and changes it fo
   expect(requests).toHaveLength(3);
   expect(requests[0]).toBe(requests[1]);
   expect(requests[2]).not.toBe(requests[0]);
+  if(status===400){
+   expect(receiptReads).toEqual(requests.slice(0,2));
+   await act(async()=>{await channel.answer(channel.tasks[0],'q1','',[attachment('abc')]);});
+   expect(requests[3]).toBe(requests[0]);
+   expect(receiptReads.at(-1)).toBe(requests[0]);
+  }else expect(receiptReads).toEqual(requests);
  }finally{vi.unstubAllGlobals();}
 });
 
