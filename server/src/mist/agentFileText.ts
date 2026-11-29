@@ -4,6 +4,7 @@
  * 摘录是外部来源的不可信资料，不得当作本人指令。
  */
 import { PDFParse } from 'pdf-parse';
+import type { PDFDocumentLoadingTask } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { extractOfficeText, LEGACY_OFFICE, officeKind, type OfficeText, type SheetRowSpan } from './agentOfficeText';
 
 export const FILE_TEXT_DEFAULT = 8_000;
@@ -21,30 +22,48 @@ type SheetTextSpan = {name:string;start:number;end:number};
 
 export type FileTextResult = { kind: 'text' | 'pdf' | 'docx' | 'xlsx' | 'pptx' | 'unsupported' | 'unreadable'; text: string; truncated: boolean; pages?: number; window?: {start:number;end:number}; pagesWithoutText?:number[]; pageTextSpans?:PdfPageTextSpan[]; sheetTextSpans?:SheetTextSpan[]; sheetRowSpans?:SheetRowSpan[]; attributedValues?:true; sheets?: string[]; reason?: string };
 
-/** Reuse the opened document while yielding one page image at a time. */
-export async function* renderPdfPageImages(bytes:Buffer,pages:readonly number[]):AsyncGenerator<[number,Buffer]>{
+type PdfNodeCanvas = {
+  canvas: HTMLCanvasElement & { encode(format:'jpeg',quality:number):Promise<Buffer> };
+  context: CanvasRenderingContext2D;
+};
+type PdfNodeCanvasFactory = {
+  create(width:number,height:number):PdfNodeCanvas;
+  destroy(surface:PdfNodeCanvas):void;
+};
+
+/** Render only the selected pages and encode from the Node canvas directly to JPEG. */
+export async function* renderPdfPageJpegs(bytes:Buffer,pages:readonly number[]):AsyncGenerator<[number,Buffer]>{
   if(bytes.length>SOURCE_BYTES_MAX||bytes.subarray(0,5).toString('latin1')!=='%PDF-')return;
   const selected=[...new Set(pages.filter(page=>Number.isSafeInteger(page)&&page>0))];
   if(!selected.length)return;
-  let parser:PDFParse|undefined;
+  let loading:PDFDocumentLoadingTask|undefined;
   try{
-    parser=new PDFParse({data:new Uint8Array(bytes),isEvalSupported:false,maxImageSize:20_000_000});
-    const info=await parser.getInfo({partial:selected,parsePageInfo:true}).catch(()=>undefined);
-    if(!info&&selected.length===1)return;
-    for(const page of selected){
+    const {getDocument,VerbosityLevel}=await import('pdfjs-dist/legacy/build/pdf.mjs');
+    loading=getDocument({data:new Uint8Array(bytes),isEvalSupported:false,maxImageSize:20_000_000,verbosity:VerbosityLevel.ERRORS});
+    const document=await loading.promise;
+    // PDF.js exposes its Node canvas factory without a concrete return type.
+    const factory=document.canvasFactory as PdfNodeCanvasFactory;
+    for(const pageNumber of selected){
+      if(pageNumber>document.numPages)continue;
       try{
-        // Some malformed pages can fail metadata lookup without affecting their neighbors.
-        const dimensions=info??await parser.getInfo({partial:[page],parsePageInfo:true});
-        const size=dimensions.pages.find(item=>item.pageNumber===page);
-        if(!size||![size.width,size.height].every(value=>Number.isFinite(value)&&value>0))continue;
-        const scale=Math.min(1600/size.width,1600/size.height);
-        const rendered=await parser.getScreenshot({partial:[page],scale,imageDataUrl:false,imageBuffer:true});
-        const image=rendered.pages.find(item=>item.pageNumber===page)?.data;
-        if(image?.length)yield [page,Buffer.from(image)];
-      }catch{/* This page is unreadable. Continue with other selected pages. */}
+        const page=await document.getPage(pageNumber);
+        let jpeg:Buffer;
+        try{
+          const size=page.getViewport({scale:1});
+          if(![size.width,size.height].every(value=>Number.isFinite(value)&&value>0))continue;
+          const scale=Math.min(1600/size.width,1600/size.height);
+          const viewport=page.getViewport({scale});
+          const surface=factory.create(viewport.width,viewport.height);
+          try{
+            await page.render({canvasContext:surface.context,viewport,canvas:surface.canvas}).promise;
+            jpeg=await surface.canvas.encode('jpeg',82);
+          }finally{factory.destroy(surface);}
+        }finally{page.cleanup();}
+        if(jpeg.length)yield [pageNumber,jpeg];
+      }catch{/* One unreadable page does not prevent reading the other selected pages. */}
     }
   }catch{/* Document could not be opened. */}
-  finally{try{await parser?.destroy();}catch{/* parser already released */}}
+  finally{try{await loading?.destroy();}catch{/* Document already released. */}}
 }
 
 export const fileTextLimit = (value: unknown): number => {

@@ -1,10 +1,10 @@
 import sharp from 'sharp';
 import {expect,it} from 'vitest';
-import {extractFileText,fileTextLimit,FILE_TEXT_DEFAULT,renderPdfPageImages} from './agentFileText';
+import {extractFileText,fileTextLimit,FILE_TEXT_DEFAULT,renderPdfPageJpegs} from './agentFileText';
 const bytes=(text:string)=>new TextEncoder().encode(text);
-function blankPdf(count:number,portraitPage?:number){
+function blankPdf(count:number,portraitPage?:number,rotations:Readonly<Record<number,number>>={}){
  const objects=['<</Type/Catalog/Pages 2 0 R>>',`<</Type/Pages/Kids[${Array.from({length:count},(_,i)=>`${3+i*2} 0 R`).join(' ')}]/Count ${count}>>`];
- for(let i=0;i<count;i++){objects.push(`<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${portraitPage===i+1?'100 300':'300 100'}]/Contents ${4+i*2} 0 R/Resources<<>>>>`);objects.push('<</Length 0>>\nstream\n\nendstream');}
+ for(let i=0;i<count;i++){objects.push(`<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${portraitPage===i+1?'100 300':'300 100'}]/Rotate ${rotations[i+1]??0}/Contents ${4+i*2} 0 R/Resources<<>>>>`);objects.push('<</Length 0>>\nstream\n\nendstream');}
  let out='%PDF-1.4\n';const offsets:number[]=[];for(const [i,o] of objects.entries()){offsets.push(out.length);out+=`${i+1} 0 obj\n${o}\nendobj\n`;}
  const xref=out.length;out+=`xref\n0 ${objects.length+1}\n0000000000 65535 f \n${offsets.map(o=>String(o).padStart(10,'0')+' 00000 n \n').join('')}trailer\n<</Size ${objects.length+1}/Root 1 0 R>>\nstartxref\n${xref}\n%%EOF`;return bytes(out);
 }
@@ -14,13 +14,18 @@ it.each([1,21])('does not turn PDF page counters into business text, preserving 
  expect(r.reason).toContain('未提取到文字');
  if(count>20)expect(r.reason).toContain('20');
 });
-it('keeps each disjoint PDF visual page at its own scale and skips unavailable pages',async()=>{
+it('keeps disjoint PDF visual pages at their own scale including rotation and skips unavailable pages',async()=>{
  const output=[];
- for await(const [page,image] of renderPdfPageImages(Buffer.from(blankPdf(3,3)),[3,99,1,3])){
-  const {width,height}=await sharp(image).metadata();
-  output.push({page,width,height});
+ for await(const [page,image] of renderPdfPageJpegs(Buffer.from(blankPdf(4,3,{2:90,3:180,4:270})),[4,3,99,1,2,3])){
+  const {width,height,format}=await sharp(image).metadata();
+  output.push({page,width,height,format});
  }
- expect(output).toEqual([{page:3,width:533,height:1600},{page:1,width:1600,height:533}]);
+ expect(output).toEqual([
+  {page:4,width:533,height:1600,format:'jpeg'},
+  {page:3,width:533,height:1600,format:'jpeg'},
+  {page:1,width:1600,height:533,format:'jpeg'},
+  {page:2,width:533,height:1600,format:'jpeg'},
+ ]);
 });
 /** Smallest valid one-page PDF whose content stream draws the given text. */
 function pdf(text:string){
