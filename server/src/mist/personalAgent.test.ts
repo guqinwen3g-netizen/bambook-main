@@ -89,6 +89,19 @@ it('uses the exact selected mail image and withdraws it from original and follow
   });
   await member.client.get(task+'/attachments/'+file.id).expect(404);
  }
+ await saveEmail(email.accounts);
+ const {body:{item:queued}}=await member.client.post(create).send({
+  ...input,requestId:randomUUID(),instructions:'模拟领取前撤权',
+ }).expect(201);
+ expect(queued.state).toBe('queued');
+ const callsBeforeRevocation=complete.mock.calls.length;
+ await saveEmail(email.accounts.map(account=>account.id===accountId?{...account,memberIds:[]}:account));
+ await worker.tick();
+ await worker.settled();
+ const neverClaimed=(await taskRecord(local.database,workspaceId,queued.id)).value;
+ expect(neverClaimed).toMatchObject({state:'cancelled',lastAction:'mail_attachment_revoked',stepsUsed:0,result:''});
+ expect(neverClaimed.lease).toBeUndefined();
+ expect(complete).toHaveBeenCalledTimes(callsBeforeRevocation);
 });
 
 it('recovers the same personal task by request ID without writing receipts or exposing another account', async () => {
