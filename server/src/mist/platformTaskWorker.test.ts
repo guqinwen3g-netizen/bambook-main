@@ -1932,7 +1932,11 @@ it.each(['confirmed','rejected'] as const)('prefetches the explicitly referenced
  expect(prompt).toContain(updatedTerms);
 });
 
-it.each(['confirmed','rejected'] as const)('reads the selected order draft before asking the model to report a %s decision',async outcome=>{
+it.each([
+ ['confirmed','拟修改引用订单草稿的付款说明。'],
+ ['confirmed','先核对关联的未提交模拟订单，只提交一条待本人确认的修改提议。'],
+ ['rejected','Revise the payment note on the linked unsubmitted order and propose the change.'],
+] as const)('reads the selected order draft before reporting a %s decision for %s',async(outcome,instructions)=>{
  const proposed='T/T 30% 定金，收到装箱单后核对';
  const current=outcome==='confirmed'?proposed:'T/T 30% 定金，收到商业发票后核对';
  let orderId:string,contract:Record<string,unknown>;
@@ -1968,7 +1972,7 @@ it.each(['confirmed','rejected'] as const)('reads the selected order draft befor
  const preview=vi.spyOn(f.repository,'preview');
  f.worker.start(3_600_000);
  const {body:{item:task}}=await f.human.post(f.base+'/personal-agent/tasks').send({
-  requestId:randomUUID(),name:'核对订单草稿付款说明',instructions:'拟修改引用订单草稿的付款说明。',intentRefs:[{kind:'orders',id:orderId}],
+  requestId:randomUUID(),name:'核对订单草稿付款说明',instructions,intentRefs:[{kind:'orders',id:orderId}],
  }).expect(201);
  await f.drain();
  const pending=await f.current(task.id);
