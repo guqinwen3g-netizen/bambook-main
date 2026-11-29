@@ -2826,6 +2826,25 @@ it('pre-reads both text slices and the short tail of a dense PDF before calling 
   .toEqual([{from:1,to:20},{from:1,to:20},{from:21,to:23}]);
 });
 
+it('points the model to a complete Word read in the current task',async()=>{
+ const complete=vi.fn(async(_model:LlmCompletionInput)=>tool('bambook_task',{action:'finish',outcome:'succeeded',result:'已核对交期 DOCX-DUE-241。'}));
+ const doc=new JSZip();
+ doc.file('word/document.xml','<w:document><w:body><w:p><w:r><w:t>DOCX-DUE-241</w:t></w:r></w:p></w:body></w:document>');
+ const f=await fixture(complete);
+ f.worker.start(3_600_000);
+ const task=(await f.human.post(f.base+'/personal-agent/tasks')
+  .field('task',JSON.stringify({requestId:randomUUID(),name:'核对 Word 交期',instructions:'核对原 Word 交期编号。'}))
+  .attach('attachments',await doc.generateAsync({type:'nodebuffer'}),'delivery.docx').expect(201)).body.item;
+ await f.drain();
+ expect(complete).toHaveBeenCalledOnce();
+ const [input]=complete.mock.calls[0],content=String(input.messages[0].content);
+ const facts=JSON.parse(content.slice(content.indexOf('{')));
+ const [read]=facts.history.recent;
+ expect(read.result).toMatchObject({kind:'docx',complete:true,hasMore:false,truncated:false,text:'DOCX-DUE-241'});
+ expect(facts.completeAttachmentReads).toEqual([{fileId:'attachment_1',kind:'docx',operationId:read.operationId}]);
+ expect((await f.current(task.id)).state).toBe('succeeded');
+});
+
 it('reads short Word and Excel tails before the first model request',async()=>{
  const complete=vi.fn(async(_model:LlmCompletionInput)=>tool('bambook_task',{action:'finish',outcome:'succeeded',result:'已核对短尾段。'}));
  const doc=new JSZip();
