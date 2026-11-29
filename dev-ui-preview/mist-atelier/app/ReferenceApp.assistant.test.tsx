@@ -126,6 +126,46 @@ it('opens each visible current task from the sidebar when multiple tasks are act
   expect(new URLSearchParams(location.search).get('id')).toBe('task-reading');
 });
 
+it('rechecks a timed-out activity read promptly once without showing the stale stage', async () => {
+  vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+  const task = {id:'task-a',name:'核对采购附件',state:'running',executionStage:'model'};
+  bridge.activity.mockResolvedValue({items:[task]});
+  vi.useFakeTimers();
+  try {
+    await mount();
+    const card = () => host.querySelector('.mist-side-ai');
+    expect(card()?.textContent).toContain('正在等待模型');
+    bridge.activity.mockImplementationOnce(() => new Promise(() => {}));
+    await act(async () => window.dispatchEvent(new Event('bambook:agent-task-update')));
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(card()).toBeNull();
+    expect(bridge.activity).toHaveBeenCalledTimes(2);
+
+    bridge.activity.mockResolvedValue({items:[{...task,executionStage:'tool',currentStep:'读取附件'}]});
+    await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+    expect(bridge.activity).toHaveBeenCalledTimes(3);
+    expect(card()?.textContent).toContain('读取附件');
+  } finally { vi.useRealTimers(); }
+});
+
+it.each([403,429,503])('uses the normal idle interval after denial, throttling, or a second failure (%i)', async status => {
+  vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+  bridge.activity.mockResolvedValue({items:[{id:'task-a',name:'核对采购附件',state:'running'}]});
+  vi.useFakeTimers();
+  try {
+    await mount();
+    bridge.activity.mockRejectedValue(Object.assign(new Error('状态暂不可读'),{status}));
+    await act(async () => window.dispatchEvent(new Event('bambook:agent-task-update')));
+    expect(host.querySelector('.mist-side-ai')).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+    const requests = status===503 ? 3 : 2;
+    expect(bridge.activity).toHaveBeenCalledTimes(requests);
+    await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+    expect(bridge.activity).toHaveBeenCalledTimes(requests);
+    expect(host.querySelector('.mist-side-ai')).toBeNull();
+  } finally { vi.useRealTimers(); }
+});
+
 it('hides offline activity immediately and shows only the fresh result on reconnect', async () => {
   vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
   const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);

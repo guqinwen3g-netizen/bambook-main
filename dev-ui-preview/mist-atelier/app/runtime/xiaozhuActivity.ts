@@ -24,6 +24,7 @@ export function useXiaozhuActivity(workspaceId: string | undefined, scope: strin
     let timer: number | undefined;
     let request: AbortController | undefined;
     let recheck = false;
+    let recentlyActive = false;
     const refresh = async () => {
       window.clearTimeout(timer);
       if (!live || document.hidden || !navigator.onLine || request) return;
@@ -36,8 +37,13 @@ export function useXiaozhuActivity(workspaceId: string | undefined, scope: strin
         if (!live || controller.signal.aborted) return;
         if (!Array.isArray(items)) throw Error('小竹状态响应无效');
         setSnapshot({ scope, items });
-        if (items.length) next = ACTIVE_INTERVAL;
-      } catch {
+        recentlyActive = items.length > 0;
+        if (recentlyActive) next = ACTIVE_INTERVAL;
+      } catch (error) {
+        const status = (error as {status?: number} | undefined)?.status;
+        const transient = controller.signal.aborted || status === 0 || status === 408 || (status ?? 0) >= 500;
+        if (recentlyActive && transient) next = ACTIVE_INTERVAL;
+        recentlyActive = false;
         // Without a recent authorized response, an old step is no longer live.
         if (live && !document.hidden) setSnapshot(undefined);
       } finally {
@@ -54,6 +60,7 @@ export function useXiaozhuActivity(workspaceId: string | undefined, scope: strin
     const suspend = () => {
       window.clearTimeout(timer);
       recheck = false;
+      recentlyActive = false;
       request?.abort();
       setSnapshot(undefined);
     };
