@@ -23,7 +23,7 @@ import { activeModelFallbackSince, isWaitingForModelQuota, xiaozhuModelRetryAt, 
 import { useAssistantConversation } from '../runtime/assistantConversation';
 import {readManualTaskSubmission,saveManualTaskSubmission,type ManualTaskSubmission} from '../runtime/xiaozhuManualTask';
 import { answerFingerprint, answerRequestBody, isCurrentTaskUpdate, plainAnswerReceipt, plainAnswerReceiptUrl, restrictReport, saveTaskControls, type TaskControlRequest, type TaskStateAction } from '../runtime/xiaozhuControlRequests';
-import { useTaskAttachmentDownloads } from '../runtime/taskAttachmentDownloads';
+import { useTaskAttachmentAccessCheck, useTaskAttachmentDownloads } from '../runtime/taskAttachmentDownloads';
 
 const LABEL:Record<AgentTaskView['state'],string>={queued:'待领取',running:'执行中',waiting_time:'等待继续',waiting_condition:'等待资料变化',waiting_human:'待本人确认',paused:'已暂停',succeeded:'执行结束',failed:'执行失败',cancelled:'已停止',expired:'已到期',budget_exhausted:'达到限额',access_changed:'权限已变化'};
 const ACTION:Record<string,string>={created:'安排任务',connected:'签发任务连接',claimed:'执行器领取',checkpoint:'保存检查点',waiting_human:'等待本人确认',question:'请求补充资料',waiting_time:'等待约定时间',waiting_condition:'等待资料变化',condition_changed:'资料已变化',condition_deadline:'到达最晚时间',answered:'本人补充资料',model_retry:'模型重试',model_paused:'模型已暂停',attachment_paused:'附件无法核验',attachment_restored:'补回原件',recovering:'等待接续',confirmed:'本人确认',rejected:'本人拒绝',pause:'暂停任务',resume:'继续任务',cancel:'停止任务',finished:'执行结束'};
@@ -159,16 +159,19 @@ function TaskPanel({workspaceId,scope,onConnections,rowAction,refreshSignal,onTa
   setPage(page=>({...page,items:page.items.flatMap(row=>row.id===id?(item?[item]:[]):[row])}));
   if(item)onTaskUpdateRef.current?.(item);
  },[setCurrentDetail]);
- const readDetail=React.useCallback(async(id:string,opening=false,confirmed?:AgentTaskView)=>{
-  if(detailAbort.current&&!opening&&!confirmed)return;
-  if(confirmed)detailAbort.current?.abort();
+ const readDetail=React.useCallback(async(id:string,opening=false,confirmed?:AgentTaskView,accessSignal?:AbortSignal)=>{
+  if(accessSignal?.aborted||accessSignal&&detailRef.current?.id!==id)return;
+  if(detailAbort.current&&!opening&&!confirmed&&!accessSignal)return;
+  if(confirmed||accessSignal)detailAbort.current?.abort();
   const epoch=detailGeneration.current,abort=new AbortController();detailAbort.current=abort;
+  const cancel=()=>abort.abort(accessSignal?.reason);
+  accessSignal?.addEventListener('abort',cancel,{once:true});
   const current=()=>alive.current&&epoch===detailGeneration.current&&detailAbort.current===abort;
   try{
    const result=confirmed?{item:confirmed}:await withRequestDeadline(abort,8_000,'任务详情读取超时',signal=>
     mistApiRequest(base+'/'+encodeURIComponent(id),{signal,cache:'no-store'}));
    if(result.item?.id!==id)throw new Error('任务详情响应无效');
-   if(!current())return;
+   if(!current()||accessSignal?.aborted)return;
    const item:AgentTaskView=result.item;
    const previous=detailRef.current;
    if(previous?.id===id&&item.version<previous.version)return;
@@ -190,11 +193,12 @@ function TaskPanel({workspaceId,scope,onConnections,rowAction,refreshSignal,onTa
     ||previous.snapshotVersion!==item.snapshotVersion||contentRestricted(previous)!==contentRestricted(item))
     onTaskUpdateRef.current?.(item);
   }catch(error){
-   if(!current())return;
+   if(!current()||accessSignal?.aborted)return;
    const message=error instanceof Error?error.message:'任务详情读取失败';
    if(accessDenied(error))hideDetailContents(id,null,message);
    else setDetailError(message);
   }finally{
+   accessSignal?.removeEventListener('abort',cancel);
    if(current()){detailAbort.current=null;if(opening)setOpening(false);}
   }
  },[base,readDetailHistory,hideDetailContents,setCurrentDetail,taskControlRequests,controlStorageScope]);
@@ -586,7 +590,12 @@ function TaskPanel({workspaceId,scope,onConnections,rowAction,refreshSignal,onTa
  const detailAttachments=detail?.attachments??[];
  const detailAttachmentLabels=taskAttachmentLabels(detailAttachments);
  const dueOrderCount=detail?.dueOrderCount;
- const downloadVisibleAttachment=useTaskAttachmentDownloads(scope,detail?[detail]:[],w.downloadTaskAttachment);
+ const visibleReports=detail?[detail]:[];
+ const checkAttachmentAccess=useTaskAttachmentAccessCheck(scope,visibleReports,(id,signal)=>readDetail(id,false,undefined,signal));
+ const readAttachment=(taskId:string,file:TaskAttachment,signal?:AbortSignal)=>
+  checkAttachmentAccess(taskId,signal,()=>w.readTaskAttachment(taskId,file,signal));
+ const downloadVisibleAttachment=useTaskAttachmentDownloads(scope,visibleReports,(id,file,signal)=>
+  checkAttachmentAccess(id,signal,()=>w.downloadTaskAttachment(id,file,signal)));
  const answerPreviewFile=detail&&answerPreview?.taskId===detail.id&&!contentRestricted(detail)
   ? detailAttachments.find(file=>file.id===answerPreview.fileId) : undefined;
  const detailOrigin=detail&&!contentRestricted(detail)&&detail.state!=='access_changed'&&detail.executor==='platform'
@@ -645,7 +654,7 @@ function TaskPanel({workspaceId,scope,onConnections,rowAction,refreshSignal,onTa
     {(detail.waitingFor||detail.resumeAt||detail.wakeReason)&&<KeyValue items={[...(detail.waitingFor?[{label:uiText('等待资料'),value:detail.waitingFor.label}]:[]),...(detail.resumeAt?[{label:uiText(detail.waitingFor?'等待截止':'计划继续'),value:time(detail.resumeAt)}]:[]),...(detail.wakeReason?[{label:uiText('继续原因'),value:uiText(detail.wakeReason==='changed'?'资料已变化':'到达最晚时间')}]:[])]}/>}
     {detail.waitingFor?.link&&<Button onClick={openOriginal}>{uiText('查看原资料')}</Button>}
     {detail.instructions&&<div className="mist-col"><span className="mist-label">{uiText('任务内容')}</span><p className="mist-sub">{detail.instructions}</p></div>}
-    {detailIssue&&<Banner tone="bad" title={uiText(AGENT_TASK_ISSUE_LABEL[detailIssue.code])}>{!detailProgressUnavailable&&detail.state==='queued'&&detailIssue.retryAt?uiText('下次重试')+' '+time(detailIssue.retryAt):undefined}</Banner>}{detail.checkpoint&&<Banner tone="ai" title={uiText('最近检查点')}>{detail.checkpoint}</Banner>}{detail.result&&!contentRestricted(detail)&&<TaskReport key={detail.id} task={detail} downloadAttachment={downloadVisibleAttachment}/>}
+    {detailIssue&&<Banner tone="bad" title={uiText(AGENT_TASK_ISSUE_LABEL[detailIssue.code])}>{!detailProgressUnavailable&&detail.state==='queued'&&detailIssue.retryAt?uiText('下次重试')+' '+time(detailIssue.retryAt):undefined}</Banner>}{detail.checkpoint&&<Banner tone="ai" title={uiText('最近检查点')}>{detail.checkpoint}</Banner>}{detail.result&&!contentRestricted(detail)&&<TaskReport key={detail.id} task={detail} readAttachment={readAttachment} downloadAttachment={downloadVisibleAttachment}/>}
     {!!dueOrderCount&&!contentRestricted(detail)&&detail.state!=='access_changed'&&
      <AgentTaskDueOrders key={'due-orders:'+detail.id} endpoint={base+'/'+encodeURIComponent(detail.id)+'/due-orders'} count={dueOrderCount}
       onAccessChanged={()=>hideDetailContents(detail.id,restrictReport({...detail,state:'access_changed'}))}
@@ -700,11 +709,15 @@ function TaskPanel({workspaceId,scope,onConnections,rowAction,refreshSignal,onTa
    {credential&&<FormGrid><Field label={uiText('连接地址')} full><TextInput value={endpoint??''} readOnly/></Field><Field label={uiText('连接凭据')} full><TextInput type="password" value={credential.token} readOnly/></Field><KeyValue items={[{label:uiText('任务'),value:credential.item.name},{label:uiText('有效期至'),value:time(credential.item.expiresAt)}]}/></FormGrid>}
   </Dialog>
   {detail&&answerPreviewFile&&<FilePreview files={[answerPreviewFile]} index={0} onIndex={()=>{}} onClose={()=>setAnswerPreview(undefined)}
-   load={(_file,signal)=>w.readTaskAttachment(detail.id,answerPreviewFile,signal)} onDownload={()=>downloadVisibleAttachment(detail.id,answerPreviewFile)}/>}
+   load={(_file,signal)=>readAttachment(detail.id,answerPreviewFile,signal)} onDownload={()=>downloadVisibleAttachment(detail.id,answerPreviewFile)}/>}
  </div>;
 }
 
-function TaskReport({ task, downloadAttachment }: { task: AgentTaskView; downloadAttachment:(taskId:string,file:TaskAttachment)=>Promise<void> }) {
+function TaskReport({ task, readAttachment, downloadAttachment }: {
+ task: AgentTaskView;
+ readAttachment:(taskId:string,file:TaskAttachment,signal?:AbortSignal)=>Promise<Blob>;
+ downloadAttachment:(taskId:string,file:TaskAttachment)=>Promise<void>;
+}) {
  const workspace = useMistWorkspace(), session = useMistSession(), nav = useNav();
  const [selection, setSelection] = React.useState<{ fileId: string; target?:TaskAttachmentTarget }>();
  const reportBody = React.useRef<HTMLDivElement>(null), clickedSource = React.useRef<HTMLButtonElement | null>(null);
@@ -764,7 +777,7 @@ function TaskReport({ task, downloadAttachment }: { task: AgentTaskView; downloa
     initialSheetName={typeof selection?.target==='string'?selection.target:typeof selection?.target==='object'?selection.target.sheet:undefined}
     initialSheetRow={typeof selection?.target==='object'?selection.target.row:undefined}
     onIndex={next=>setSelection({fileId:files[next].id})} onClose={()=>setSelection(undefined)}
-    load={(_file,signal)=>workspace.readTaskAttachment(task.id,file,signal)}
+    load={(_file,signal)=>readAttachment(task.id,file,signal)}
     onDownload={()=>downloadAttachment(task.id,file)}/>}
  </>;
 }

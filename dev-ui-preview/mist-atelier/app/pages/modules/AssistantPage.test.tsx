@@ -1365,6 +1365,36 @@ it.each(['report','preview'])('cancels an original download when the %s loses ac
  expect(signals[1].aborted).toBe(false);
 });
 
+it.each(['restricted','missing file','temporary failure'] as const)('rechecks thread report access after an original download fails (%s)',async kind=>{
+ const id='00000000-0000-4000-8000-000000000075',file={id:'00000000-0000-4000-8000-000000000076',name:'订单核对.pdf',size:42,mimeType:'application/pdf'};
+ const task={id,identityId:'personal',executor:'platform',conversationId:'c_download_denial',name:'核对此次订单',instructions:'核对此次订单',
+  state:'succeeded',result:'本轮核对完成，见 订单核对.pdf。',questions:[],waitingProposalIds:[],
+  createdAt:'2026-11-24T00:00:00Z',updatedAt:'2026-11-24T00:01:00Z',attachments:[file]};
+ let restricted=false;
+ mock.fetch.mockResolvedValue(response({configured:true}));
+ mock.workspace.downloadTaskAttachment=vi.fn().mockRejectedValueOnce(Object.assign(new Error('附件读取失败'),{status:kind==='temporary failure'?503:404}));
+ mock.api.mockImplementation(async(url:string)=>{
+  if(url.includes('/agent-identities'))return {items:[{id:'personal',kind:'personal',state:'active'}]};
+  if(url.endsWith('/agent-task-capabilities'))return {platformAvailable:true};
+  if(url.includes('/personal-agent/task-access?'))return {restrictedIds:[]};
+  if(url.endsWith('/agent-tasks/'+id))return {item:restricted?{...task,state:'access_changed',contentRestricted:true,result:'',attachments:[]}:task};
+  return {items:url.endsWith('/agent-tasks')?[task]:[],nextCursor:null};
+ });
+ await mount();await click(task.name);
+ const reads=()=>mock.api.mock.calls.filter(([url])=>String(url).endsWith('/agent-tasks/'+id)).length;
+ const before=reads();
+ restricted=kind==='restricted';
+ await click('下载原附件 '+file.name);
+ expect(reads()-before).toBe(kind==='temporary failure'?0:1);
+ if(restricted){
+  expect(host.textContent).not.toContain('本轮核对完成');
+  expect(button(file.name)).toBeUndefined();
+ }else{
+  expect(host.textContent).toContain('本轮核对完成');
+  expect(button(file.name)).toBeTruthy();
+ }
+});
+
 it.each(['unique','duplicate','older','unavailable','oversized'] as const)('uses Enter for an unambiguous eligible original attachment (%s)',async condition=>{
   const conversationId='c_keyboard_original',original={id:'keyboard-original',identityId:'personal',executor:'platform',conversationId,
     name:'原附件任务',instructions:'原附件任务',state:'succeeded',result:'已读取',questions:[],waitingProposalIds:[],
