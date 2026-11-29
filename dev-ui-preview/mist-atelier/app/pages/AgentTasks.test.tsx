@@ -851,6 +851,36 @@ it('does not replace a committed task control receipt with an older focus read',
  expect(dialog.textContent).toContain('已停止');
  expect(dialog.textContent).not.toContain('执行中');
 });
+it('keeps a newer drawer state and its next read when an older accepted control response arrives',async()=>{
+ const active={...row(),executor:'platform',state:'running'};
+ const paused={...active,state:'paused',version:active.version+1};
+ const newer={...active,state:'queued',version:active.version+2};
+ const delayed=Promise.withResolvers<{item:typeof paused}>();
+ const refreshing=Promise.withResolvers<{item:typeof newer}>();
+ let current=active,pausedPost=0,hold=false,signal:AbortSignal|undefined;
+ seam.api.mockImplementation(async(url:string,init?:RequestInit)=>{
+  if(init?.method==='POST'&&url.endsWith('/pause')){pausedPost++;return delayed.promise;}
+  if(url.endsWith('/task')&&hold&&!signal){signal=init?.signal??undefined;return refreshing.promise;}
+  return url.endsWith('/task')?{item:current}:url.includes('agent-identities')?{items:[identity()]}
+   :url.includes('/history')?{items:[],nextCursor:null}:{items:[current],nextCursor:null};
+ });
+ act(paint);await flush();await click(getByText(host,active.name));
+ const detail=getByRole(document.body,'dialog',{name:active.name});
+ await click(getByRole(detail,'button',{name:'暂停任务'}));
+ await click(getByRole(document.body,'button',{name:'确认',exact:true}));
+ expect(pausedPost).toBe(1);
+ current=newer;
+ await act(async()=>window.dispatchEvent(new Event('focus')));await flush();
+ expect(detail.textContent).toContain('待执行');
+ hold=true;await act(async()=>window.dispatchEvent(new Event('focus')));
+ expect(signal?.aborted).toBe(false);
+ await act(async()=>delayed.resolve({item:paused}));await flush();
+ expect(signal?.aborted).toBe(false);
+ expect(detail.textContent).toContain('待执行');
+ expect(detail.textContent).not.toContain('已暂停');
+ await act(async()=>refreshing.resolve({item:newer}));
+});
+
 it('shows missing facts distinctly and submits an owner answer without confirming business',async()=>{
  const question={id:'question',question:'请提供准确工厂交期及书面依据。',askedAt:'2026-11-01T00:10:00Z'},waiting={...row(),state:'waiting_human',questions:[question]};
  let answered=false;const current=()=>answered?{...waiting,state:'queued',questions:[{...question,answer:'请按11月25日核对原件。',answeredAt:'2026-11-01T00:20:00Z'}]}:waiting;
@@ -885,7 +915,7 @@ it.each(['xlsx','pdf'])('submits the numbered %s selected in task details', asyn
  expect(JSON.parse(writes[0][1].body)).toMatchObject({version:3,questionId:'question',answer:choice});
 });
 
-it.each(['committed','missing','different','denied','read-only'])('reads the current answer before any retry (%s)',async outcome=>{
+it.each(['committed','missing','different','same words','denied','read-only'])('checks the original answer receipt before any retry (%s)',async outcome=>{
  const answer='保留原值，等待书面依据。';
  const question={id:'question',question:'请补充书面确认依据。',askedAt:'2026-11-01T00:10:00Z'};
  const waiting={...row(),state:'waiting_human',questions:[question]};
@@ -900,6 +930,12 @@ it.each(['committed','missing','different','denied','read-only'])('reads the cur
   }
   if(url.includes('agent-identities'))return {items:[identity()],nextCursor:null};
   if(url.includes('/history'))return {items:[],nextCursor:null};
+  if(url.includes('/task/answer/receipt/')){
+   reads++;
+   expect(url).toContain('/receipt/'+JSON.parse(writes[0]).requestId+'?kind=text&questionId=question&version=3');
+   if(outcome==='committed')return {item:answered,questionId:question.id};
+   throw Object.assign(new Error('未找到原答复'),{status:404});
+  }
   if(url.endsWith('/task')){
    if(checking){reads++;if(outcome==='denied')throw Object.assign(new Error('权限变化'),{status:403});}
    return {item:current};
@@ -915,7 +951,7 @@ it.each(['committed','missing','different','denied','read-only'])('reads the cur
  await click(getByText(answerDialog(),'关闭',{exact:true}));await openAnswer();
  const input=()=>getByLabelText(answerDialog(),/答复/,{selector:'textarea'}) as HTMLTextAreaElement;
  expect(input().value).toBe(' '+answer+' ');expect(input().disabled).toBe(true);
- if(outcome==='committed'||outcome==='different')current=answered;
+ if(outcome==='committed'||outcome==='different'||outcome==='same words')current=answered;
  if(outcome==='read-only')current={...waiting,canControl:false};
  checking=true;await click(getByRole(answerDialog(),'button',{name:'核对原操作'}));
  expect(writes).toHaveLength(1);expect(reads).toBeGreaterThanOrEqual(1);
@@ -928,6 +964,7 @@ it.each(['committed','missing','different','denied','read-only'])('reads the cur
  if(outcome==='denied')expect(document.body.textContent).not.toContain(question.question);
  else if(outcome==='read-only')expect(queryByRole(document.body,'button',{name:'补充资料',exact:true})).toBeNull();
  else expect(getByText(document.body,answered.questions[0].answer)).toBeTruthy();
+ if(outcome==='same words')expect(document.body.textContent).toContain('任务已更新，请核对当前答复');
 });
 it.each(['committed','retry','replace'])('restores a text answer by digest after reload (%s)',async outcome=>{
  const scope='plain-answer-reload',answer='模拟交期已书面核对。',other='改用新的交期确认。';
@@ -949,6 +986,7 @@ it.each(['committed','retry','replace'])('restores a text answer by digest after
   }
   if(url.includes('agent-identities'))return {items:[identity()],nextCursor:null};
   if(url.includes('/history'))return {items:[],nextCursor:null};
+  if(url.includes('/task/answer/receipt/'))throw Object.assign(new Error('未找到原答复'),{status:404});
   return url.endsWith('/task')?{item:current}:{items:[current],nextCursor:null};
  });
  vi.stubGlobal('crypto',webcrypto);

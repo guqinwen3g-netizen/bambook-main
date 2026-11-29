@@ -20,7 +20,7 @@ import { withRequestDeadline } from '../runtime/requestDeadline';
 import { activeModelFallbackSince, isWaitingForModelQuota, xiaozhuModelWaitLabel } from '../runtime/xiaozhuActivity';
 import { useAssistantConversation } from '../runtime/assistantConversation';
 import {readManualTaskSubmission,saveManualTaskSubmission,type ManualTaskSubmission} from '../runtime/xiaozhuManualTask';
-import { answerFingerprint, answerRequestBody, isCurrentTaskUpdate, saveTaskControls, type TaskControlRequest, type TaskStateAction } from '../runtime/xiaozhuControlRequests';
+import { answerFingerprint, answerRequestBody, isCurrentTaskUpdate, plainAnswerReceipt, plainAnswerReceiptUrl, saveTaskControls, type TaskControlRequest, type TaskStateAction } from '../runtime/xiaozhuControlRequests';
 import { useTaskAttachmentDownloads } from '../runtime/taskAttachmentDownloads';
 
 const LABEL:Record<AgentTaskView['state'],string>={queued:'待领取',running:'执行中',waiting_time:'等待继续',waiting_condition:'等待资料变化',waiting_human:'待本人确认',paused:'已暂停',succeeded:'执行结束',failed:'执行失败',cancelled:'已停止',expired:'已到期',budget_exhausted:'达到限额',access_changed:'权限已变化'};
@@ -436,11 +436,19 @@ function TaskPanel({workspaceId,scope,onConnections,rowAction,refreshSignal,onTa
    }
    const body=plan.kind==='answer'?answerRequestBody({requestId,version:plan.row.version,questionId:plan.questionId,answer:plan.answer},plan.files)
     :JSON.stringify(plan.kind==='create'?{...creation,executor:plan.executor==='platform'?'platform':undefined}:{requestId,version:plan.row.version});
+   const verifiedAnswer=plan.kind==='answer'&&checkingPlainAnswer
+    ? await withRequestDeadline(abort,8000,'提交结果暂时无法核对',async signal=>plainAnswerReceipt(
+      await mistApiRequest(plainAnswerReceiptUrl(base+'/'+encodeURIComponent(plan.row.id),{requestId,version:plan.row.version,questionId:plan.questionId}),
+       {signal,cache:'no-store'}),plan.row.id,plan.questionId)).catch(error=>{
+       if((error as {status?:number})?.status!==404)throw error;
+       return undefined;
+      })
+    : undefined;
    const result=checkingCreation
     ? await withRequestDeadline(abort,8000,'提交结果暂时无法核对',signal=>
       mistApiRequest(base+'/receipt/'+encodeURIComponent(requestId),{signal,cache:'no-store'}))
     : checkingState||checkingPlainAnswer
-    ? await withRequestDeadline(abort,8000,'任务暂时无法核对',signal=>
+    ? verifiedAnswer??await withRequestDeadline(abort,8000,'任务暂时无法核对',signal=>
       mistApiRequest(base+'/'+encodeURIComponent(plan.row.id),{signal,cache:'no-store'}))
     : checkingAttachmentReceipt
     ? await withRequestDeadline(abort,8000,'提交结果暂时无法核对',signal=>
@@ -458,8 +466,9 @@ function TaskPanel({workspaceId,scope,onConnections,rowAction,refreshSignal,onTa
     ||(result.item.executor??'external')!==plan.executor))throw new Error('提交结果暂时无法核对');
    if(plan.kind==='create')forgetCreation(plan.requestId);
    const item:AgentTaskView|undefined=result.item;
+   if(plan.kind==='answer'&&item?.id!==plan.row.id)throw new Error('任务暂时无法核对');
    let answerChanged=false;
-   if(plan.kind==='answer'&&checkingPlainAnswer){
+   if(plan.kind==='answer'&&checkingPlainAnswer&&!verifiedAnswer){
     const visible=detailRef.current;
     const latestVersion=visible?.id===plan.row.id?Math.max(plan.row.version,visible.version):plan.row.version;
     if(item?.id!==plan.row.id||!Number.isSafeInteger(item.version)||item.version<latestVersion)throw new Error('任务暂时无法核对');
@@ -472,11 +481,7 @@ function TaskPanel({workspaceId,scope,onConnections,rowAction,refreshSignal,onTa
      setPlan({...plan,row:item,receiptMissing:true});setFailure(plan.priorTextFingerprint?'重新输入原答复':'暂未查到原答复');
      return;
     }
-    const savedAnswer=question?.answeredAt&&!question.attachmentIds?.length?question.answer:undefined;
-    const exact=savedAnswer!==undefined&&(plan.priorTextFingerprint
-     ?await answerFingerprint(item.id,plan.questionId,savedAnswer)===plan.priorTextFingerprint:savedAnswer===plan.answer.trim());
-    if(!current())return;
-    answerChanged=!exact;
+    answerChanged=true;
    }
    if(isStatePlan(plan)){
     if(item?.id!==plan.row.id)throw new Error('任务暂时无法核对');
@@ -509,8 +514,9 @@ function TaskPanel({workspaceId,scope,onConnections,rowAction,refreshSignal,onTa
    setPlan(null);setUncertain(false);
    const openItem=detailRef.current;
    const sameTask=openItem&&openItem.id===result.item?.id;
-   const mayPublish=!sameTask||!contentRestricted(openItem)||contentRestricted(result.item);
-   if(sameTask){detailAbort.current?.abort();detailAbort.current=null;if(mayPublish)setCurrentDetail(result.item);}
+   const mayPublish=!sameTask||contentRestricted(result.item)
+    ||!contentRestricted(openItem)&&isCurrentTaskUpdate(openItem,result.item);
+   if(sameTask&&mayPublish){detailAbort.current?.abort();detailAbort.current=null;setCurrentDetail(result.item);}
    if(result.item&&plan.kind!=='issue'&&mayPublish)onTaskUpdate?.(result.item);
    void currentLoad.current();
    window.dispatchEvent(new Event('bambook:agent-task-update'));

@@ -49,7 +49,7 @@ import { TASK_HASH, TASK_PREFIX, assertHumanTaskProposal, assertTaskControl, ass
 import { collectTaskSources, knownCommandSourcesVisible, prepareTaskSourceVisibility, taskScopeHash, taskSourcesVisible } from './agentTaskVisibility';
 import { legacyCompactedOrderQueryInFocus, taskHistoryQueriesInFocus, taskHistoryReadRefs, taskIntentRefsVisible, validateTaskIntentRefs } from './agentTaskIntentRefs';
 import {taskNotice,taskNoticeCandidates} from './agentTaskAttention';
-import {parseTaskAccessIds,personalTaskActivity,personalTaskActivityCandidates,tasksFromVoiceSessionReceipts,UNFINISHED_TASK_STATES} from './agentTasks';
+import {parseTaskAccessIds,personalTaskActivity,personalTaskActivityCandidates,tasksFromVoiceSessionReceipts,textAnswerReceipt,UNFINISHED_TASK_STATES} from './agentTasks';
 import type {AgentTaskActivity,PersonalTaskAccess} from '../shared/mistAgentTasks';
 import {markTaskNoticeRead,waitTaskUntil,platformTaskUsage,agentDailyUsage,deferPlatformQuotaClaim,reservePlatformModelTurn} from './agentTasks';
 import {assertTaskBusinessRead,checkTaskCondition,platformClaimDeferred,type PlatformTaskScanCursor} from './agentTasks';
@@ -1320,6 +1320,26 @@ export class MistRepository {
         return !file?.sha256||restrictedUploadContent(row.state,actor,fileOwner(row),privacy,file.sha256,file.size);
       }))unavailable();
       return {item:taskView(task,actor,now),attachmentIds};
+    });
+  }
+  async getTaskTextAnswerReceipt(prior: TokenPayload, workspaceId: string, taskId: string, requestId: unknown, questionId: unknown, version: unknown): Promise<{item: AgentTaskView; questionId: string}> {
+    if (isAgentActor(prior)) fail('FORBIDDEN', '补充回执只供本人查看', 403);
+    const unavailable = () => fail('RECEIPT_NOT_FOUND', '未找到文字答复的回执', 404);
+    return this.transact(async db => {
+      try {
+        const { actor, row } = await this.own(db, prior, workspaceId, 'ai:chat');
+        const { value: task } = await taskRecord(db, row.id, taskId);
+        const now = Date.now();
+        await assertTaskViewAuthority(db, actor, task, now);
+        const item = taskView(task, actor, now);
+        if (item.contentRestricted || !await this.taskViewSourcesAllowed(db, row, actor, task)) unavailable();
+        const exactQuestionId = await textAnswerReceipt(db, actor, task, requestId, questionId, version);
+        if (!exactQuestionId) return unavailable();
+        return { item, questionId: exactQuestionId };
+      } catch (error) {
+        if (error instanceof MistApiError && [401,403,404].includes(error.status)) unavailable();
+        throw error;
+      }
     });
   }
   async answerAgentTaskQuestion(prior:TokenPayload,workspaceId:string,taskId:string,input:Record<string,unknown>,files:MistFileInput[]=[]){

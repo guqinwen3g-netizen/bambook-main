@@ -38,6 +38,20 @@ export function answerRequestBody(payload:ControlRecord&{questionId:string;answe
   return form;
 }
 
+export function plainAnswerReceiptUrl(taskUrl:string,request:ControlRecord&{questionId:string}){
+  const query=new URLSearchParams({kind:'text',questionId:request.questionId,version:String(request.version)});
+  return taskUrl+'/answer/receipt/'+encodeURIComponent(request.requestId)+'?'+query;
+}
+
+export function plainAnswerReceipt(value:unknown,taskId:string,questionId:string):{item:AgentTaskView}{
+  const response=value as {item?:AgentTaskView;questionId?:string}|undefined;
+  const item=response?.item;
+  const answer=item?.questions?.find(question=>question.id===questionId);
+  if(response?.questionId!==questionId||item?.id!==taskId||item.contentRestricted||item.state==='access_changed'
+    ||!answer?.answeredAt||answer.attachmentIds?.length)throw Error('提交结果暂时无法核对');
+  return {item};
+}
+
 export function readTaskControls(scope:string): Map<string,TaskControlRequest> {
   const entries = new Map<string,TaskControlRequest>();
   if (!scope) return entries;

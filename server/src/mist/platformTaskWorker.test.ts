@@ -105,10 +105,50 @@ it('appends a supplied original with an exact, replayable answer receipt on the 
  await upload('Changed bytes on same file name').expect(409);
  const recovered=(await f.human.get(receipt).expect('Cache-Control','private, no-store').expect(200)).body;
  expect(recovered).toMatchObject({attachmentIds:[supplemental],item:{id:task.id,state:'succeeded'}});
+ await f.human.get(receipt).query({kind:'text',questionId,version:body.version}).expect(404);
  expect((await f.current(task.id)).attachments).toHaveLength(2);
  await f.human.get(f.base+'/agent-tasks/'+task.id+'/attachments/'+supplemental).expect(200);
  ceiling.value=[];
  await f.human.get(receipt).expect(404);
+});
+
+it('recovers a plain answer by its exact request even when another client uses the same words', async () => {
+ const finish = tool('bambook_task', {action:'finish',outcome:'succeeded',result:'已核对本人答复。'});
+ const complete = vi.fn(async () => finish).mockResolvedValueOnce(tool('bambook_task', {action:'question',question:'请确认交期。'}));
+ const ceiling = {value:null as string[]| null};
+ const f = await fixture(complete, {ceiling});
+ f.worker.start(3_600_000);
+ const task = await f.create('platform');
+ await f.drain();
+ const waiting = await f.current(task.id), questionId = waiting.questions[0].id, version = waiting.version;
+ const endpoint = f.base + '/agent-tasks/' + task.id + '/answer';
+ const pending = {requestId:randomUUID(),version,questionId,answer:'十一月二十日交货。'};
+ const actual = {...pending,requestId:randomUUID()};
+ const receipt = (requestId:string) => f.human.get(endpoint+'/receipt/'+requestId);
+ const lookup = {kind:'text',questionId,version};
+ await receipt(pending.requestId).query(lookup).expect(404);
+ const otherTab = request.agent(f.app);
+ await otherTab.get('/api/mist/session').expect(200);
+ await otherTab.post(endpoint).send(actual).expect(200);
+ expect((await f.current(task.id)).questions[0].answer).toBe(pending.answer);
+ const sameWords = await receipt(pending.requestId).query(lookup).expect(404);
+ expect(sameWords.body.error.code).toBe('RECEIPT_NOT_FOUND');
+ await f.drain();
+ const completed = await f.current(task.id);
+ expect(completed.state).toBe('succeeded');
+ const exact = await receipt(actual.requestId).query(lookup).expect('Cache-Control','private, no-store').expect(200);
+ expect(exact.body).toEqual({questionId,item:completed});
+ await receipt(actual.requestId).expect(404);
+ await receipt(actual.requestId).query({...lookup,version:version+1}).expect(404,sameWords.body);
+ await receipt(actual.requestId).query({...lookup,questionId:randomUUID()}).expect(404,sameWords.body);
+ await receipt(actual.requestId).query({...lookup,version:'invalid'}).expect(400);
+ const otherOwner = request.agent(f.app);
+ await otherOwner.get('/api/mist/session').expect(200);
+ await otherOwner.post('/api/mist/session').send({profileId:'demo-buyer'}).expect(200);
+ await otherOwner.get(endpoint+'/receipt/'+actual.requestId).query(lookup).expect(404,sameWords.body);
+ expect(await f.current(task.id)).toEqual(completed);
+ ceiling.value = ['ai:chat'];
+ await receipt(actual.requestId).query(lookup).expect(404,sameWords.body);
 });
 
 it.each(['PDF','Excel'])('corrects a conflicting supplemental %s range on the same task',async(kind)=>{

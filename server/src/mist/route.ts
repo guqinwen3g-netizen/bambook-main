@@ -323,7 +323,13 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   }));
   router.get('/workspaces/:id/agent-tasks/:taskId/answer/receipt/:requestId',run(async(req,res)=>{
     res.setHeader('Cache-Control','private, no-store');
-    res.json(await repository.getTaskAnswerAttachmentReceipt(actor(req),req.params.id,req.params.taskId,req.params.requestId));
+    if (req.query.kind === undefined) {
+      res.json(await repository.getTaskAnswerAttachmentReceipt(actor(req),req.params.id,req.params.taskId,req.params.requestId));
+      return;
+    }
+    const { kind, questionId, version } = exactBody(req.query, ['kind', 'questionId', 'version']);
+    if (kind !== 'text') fail('INVALID_INPUT', '答复回执类型无效', 400);
+    res.json(await repository.getTaskTextAnswerReceipt(actor(req), req.params.id, req.params.taskId, req.params.requestId, questionId, version));
   }));
   router.post('/workspaces/:id/agent-tasks/:taskId/cancel',run(async(req,res)=>{res.setHeader('Cache-Control','private, no-store');await repository.cancelAgentTask(actor(req),req.params.id,req.params.taskId,exactBody(req.body,['requestId','version']));res.json({item:await repository.getAgentTask(actor(req),req.params.id,req.params.taskId)});}));
   for(const action of ['heartbeat','checkpoint','wait','finish'] as const)router.post('/workspaces/:id/agent-tasks/:taskId/'+action,run(async(req,res)=>{if(!isAgentActor(actor(req))||(actor(req) as any).agentTaskLease?.taskId!==req.params.taskId)fail('FORBIDDEN','请使用本任务执行连接',403);const body=exactBody(req.body,action==='heartbeat'?['sequence']:action==='checkpoint'?['requestId','summary']:action==='wait'?['requestId','summary','delaySeconds','until','condition']:['requestId','outcome','result']);res.setHeader('Cache-Control','private, no-store');res.json({item:await repository.agentTaskRuntime(actor(req),req.params.id,action,body)});}));
