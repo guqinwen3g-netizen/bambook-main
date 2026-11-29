@@ -34,7 +34,11 @@ function readSelectedOrderDraft(context:PlatformTaskContext){
   const read=step?.result as {error?:boolean;object?:{type?:string;id?:string;truncated?:boolean;data?:{lines?:number;governance?:{status?:string}}}}|undefined;
   if(!step||step.compacted||read?.error||read?.object?.type!=='order'||read.object.id!==selected.id
     ||read.object.truncated!==false||read.object.data?.governance?.status!=='draft')return undefined;
-  return {id:selected.id,operationId:step.id,request,lineCount:read.object.data.lines,needsLines:/条目|订单行|款号|分色分码|数量|单价|\b(?:lines?|items?|quantity|price|style)\b/i.test(request)};
+  // A separate instruction to preserve other lines isn't a request to inspect those lines.
+  const lineRequest=request
+    .replace(/(?:^|[。！？!?；;\n])\s*(?:其他|其余)(?:任何|所有)?(?:字段[、及和与]\s*)?(?:条目|订单行)(?:[、及和与]\s*状态)?(?:保持(?:原样|不变)?|不变|不动)(?=[。！？!?；;\n]|$)/g,'')
+    .replace(/(?:^|[.!?;\n])\s*keep (?:all )?(?:other|remaining) (?:fields,\s*)?(?:order lines|line items|lines|items)(?:\s+and (?:the )?status)? unchanged(?=[.!?;\n]|$)/gi,'');
+  return {id:selected.id,operationId:step.id,request,lineCount:read.object.data.lines,needsLines:/条目|订单行|款号|分色分码|数量|单价|\b(?:lines?|items?|quantity|price|style)\b/i.test(lineRequest)};
 }
 
 function isOrderLineIndex(name:string,args:unknown,orderId:string){
