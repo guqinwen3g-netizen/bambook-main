@@ -889,10 +889,11 @@ it.each([false,true])('starts another conversation without reopening the origina
 it('keeps an unresolved original listed after refresh and recovers it on reconnect',async()=>{
  const first='c_pending_reload',second='c_active_reload',requestId='00000000-0000-4000-8000-000000000083';
  const instructions='第一笔提交待复核',draftKey=JSON.stringify([instructions,[]]);
+ const fingerprint=JSON.stringify([first,instructions,[],[],[['original.pdf','application/pdf',42,'1'.repeat(64)]]]);
  sessionStorage.setItem('mist.xiaozhu.conversation:session-a:workspace',second);
- sessionStorage.setItem('mist.assistant.conversation:session-a:workspace',JSON.stringify({question:'第二份草稿',selected:[],messages:[],
-  inactiveDrafts:[[first,{question:instructions,selected:[]}]]}));
- sessionStorage.setItem('mist.xiaozhu.submissions:session-a:workspace',JSON.stringify([['first',{
+ sessionStorage.setItem('mist.assistant.conversation:session-a:workspace',JSON.stringify({question:'第二份草稿',selected:[],messages:[],localFileCount:1,
+  inactiveDrafts:[[first,{question:instructions,selected:[],localFileCount:1}]]}));
+ sessionStorage.setItem('mist.xiaozhu.submissions:session-a:workspace',JSON.stringify([[fingerprint,{
   requestId,instructions,draftKey,conversationId:first,sourceConversationId:first,locale:'zh-CN',hasAttachments:true,
  }]]));
  let onlineReceipt=false,reads=0;
@@ -917,6 +918,10 @@ it('keeps an unresolved original listed after refresh and recovers it on reconne
  expect(reads).toBe(2);
  expect(marker()).toBeNull();
  expect(host.querySelector('textarea')?.value).toBe('第二份草稿');
+ expect(host.textContent).toContain('1 个本机附件需要重新选择');
+ await click(instructions);
+ expect(host.querySelector('textarea')?.value).toBe('');
+ expect(host.textContent).not.toContain('个本机附件需要重新选择');
  expect(mock.api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
 });
 
