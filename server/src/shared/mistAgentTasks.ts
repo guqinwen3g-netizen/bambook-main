@@ -70,6 +70,8 @@ export type AgentTaskView = {
   /** Server-observed worker state; it does not change the task lease. */
   runnerStatus?: 'heartbeat_stale' | 'awaiting_reclaim';
   executionStageSince?: string;
+  /** The worker is preparing input and has yet to reserve this model call. */
+  preparingModel?: true;
   /** Original images prepared for the currently reserved model call. */
   preparedImageCount?: number;
   /** Selected PDF pages rendered for the currently reserved model call. */
@@ -108,6 +110,7 @@ export type AgentTaskActivity = {
   state: 'queued' | 'running';
   executionStage?: AgentTaskView['executionStage'];
   executionStageSince?: AgentTaskView['executionStageSince'];
+  preparingModel?: AgentTaskView['preparingModel'];
   preparedImageCount?: AgentTaskView['preparedImageCount'];
   preparedPdfPageCount?: AgentTaskView['preparedPdfPageCount'];
   modelFallbackSince?: AgentTaskView['modelFallbackSince'];

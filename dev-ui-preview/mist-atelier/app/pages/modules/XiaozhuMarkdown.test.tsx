@@ -67,17 +67,19 @@ it('opens exact report filenames from this task and leaves ambiguous, embedded a
     '订单 SO-1001，查看 mixed-scan-qc.pdf、**SO-1001.xlsx** 和 sample-tag.png.',
     '重复报价.xlsx、example-mixed-scan-qc.pdf、dir/mixed-scan-qc.pdf、sample-tag.png.bak、未授权.pdf',
     '`mixed-scan-qc.pdf` [sample-tag.png](https://example.invalid/source) [伪造原件](bambook://task-attachment)',
+    '`sample-tag.png` 原图：标签号。示例 `sample-tag.png`',
     '```\nSO-1001.xlsx\n```',
   ].join('\n\n');
   const index = [{ text: 'SO-1001', view: 'orders/detail', id: 'order-1' }];
   try {
     await act(async () => root.render(<XiaozhuMarkdown text={text} index={index} onOpen={open} attachments={attachments} onOpenAttachment={preview} />));
     const buttons = [...host.querySelectorAll('button')];
-    expect(buttons.map(button => button.textContent)).toEqual(['SO-1001', 'mixed-scan-qc.pdf', 'SO-1001.xlsx', 'sample-tag.png']);
+    expect(buttons.map(button => button.textContent)).toEqual(['SO-1001', 'mixed-scan-qc.pdf', 'SO-1001.xlsx', 'sample-tag.png','sample-tag.png']);
     await act(async () => buttons.forEach(button => button.click()));
     expect(open).toHaveBeenCalledExactlyOnceWith('orders/detail', 'order-1');
-    expect(preview.mock.calls).toEqual(attachments.slice(0, 3).map(file => [file]));
-    expect([...host.querySelectorAll('code')].map(code => code.textContent?.trim())).toEqual(['mixed-scan-qc.pdf', 'SO-1001.xlsx']);
+    expect(preview.mock.calls).toEqual([...attachments.slice(0,3),attachments[2]].map(file => [file]));
+    expect([...host.querySelectorAll('code')].map(code => code.textContent?.trim()))
+      .toEqual(['mixed-scan-qc.pdf','sample-tag.png','sample-tag.png','SO-1001.xlsx']);
     expect(host.querySelector('a')?.getAttribute('href')).toBe('https://example.invalid/source');
     const pdf = buttons[1];
     pdf.focus();

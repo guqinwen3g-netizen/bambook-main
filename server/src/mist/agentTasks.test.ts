@@ -109,6 +109,18 @@ it('keeps the legacy creation hash and row shape unchanged when references are a
  const first=await tx(d=>createTask(d,actor,workspaceId,input,now));const second=await tx(d=>(createTask as any)(d,actor,workspaceId,input,now,undefined,undefined,[]));expect(second.id).toBe(first.id);
  const saved=(await tx(d=>taskRecord(d,workspaceId,first.id))).value;expect(saved).not.toHaveProperty('intentRefs');expect(saved.lastInputHash).toBe(digest(JSON.stringify([identityId,input.name,input.instructions])));
 });
+it('counts model waiting from the live model reservation rather than earlier preparation',async()=>{
+ await claim();
+ const saved=(await tx(d=>taskRecord(d,workspaceId,taskId))).value;
+ const task={...saved,executor:'platform' as const,platform:{steps:[],nextRunAt:saved.lease!.expiresAt}};
+ const preparing=taskView(task,actor,now+3000);
+ expect(preparing).toMatchObject({preparingModel:true,executionStageSince:new Date(now).toISOString()});
+ expect(personalTaskActivity(preparing)?.preparingModel).toBe(true);
+ const waiting=taskView({...task,lease:{...task.lease!,modelTurnAt:now+4000}},actor,now+5000);
+ expect(waiting.executionStageSince).toBe(new Date(now+4000).toISOString());
+ expect(waiting).not.toHaveProperty('preparingModel');
+});
+
 it('reports stale platform heartbeat and expired lease independently of model waiting',async()=>{
  await claim();
  const saved=(await tx(d=>taskRecord(d,workspaceId,taskId))).value;

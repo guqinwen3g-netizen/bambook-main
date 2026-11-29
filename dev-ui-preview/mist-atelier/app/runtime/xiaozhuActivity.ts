@@ -129,7 +129,7 @@ export function xiaozhuActivityLabel(task: AgentTaskActivity) {
 }
 
 type TaskModelProgress = Pick<AgentTaskView, 'state' | 'contentRestricted' | 'waitingForModelQuota' | 'runnerStatus' |
-  'executionIssue' | 'executionStage' | 'modelFallbackSince'>;
+  'executionIssue' | 'executionStage' | 'modelFallbackSince' | 'preparingModel'>;
 
 export function xiaozhuModelRetryAt(task: TaskModelProgress) {
   if (task.state === 'queued' && !task.contentRestricted && !task.runnerStatus && !isWaitingForModelQuota(task))
@@ -142,6 +142,7 @@ export function xiaozhuModelWaitLabel(task: TaskModelProgress): string | undefin
     return task.executionIssue?.code === 'model_timeout' ? '模型响应超时，等待重试' : '等待模型重试';
   }
   if (task.state !== 'running' || task.executionStage !== 'model') return;
+  if (task.preparingModel) return '正在准备资料';
   if (activeModelFallbackSince(task)) return '正在等待备用模型';
   return task.executionIssue ? '正在重试模型' : '正在等待模型';
 }

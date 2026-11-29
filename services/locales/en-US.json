@@ -6687,6 +6687,7 @@
   "请求缺少答复或附件": "The request is missing the reply or attachments.",
   "执行进度暂未更新": "Progress unavailable",
   "正在等待模型": "Waiting for the model",
+  "正在准备资料": "Preparing model inputs",
   "正在等待备用模型": "Waiting for the backup model",
   "只读对话": "Read-only conversation",
   "返回工作任务": "Back to work tasks",
