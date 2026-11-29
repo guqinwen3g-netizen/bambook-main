@@ -637,7 +637,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
     };
     const recheck=async(periodic:boolean)=>{
       if(capabilityRead.current)return;
-      lastRecheckAt=Date.now();
+      lastRecheckAt=performance.now();
       const controller=new AbortController(),run=version.current;
       capabilityRead.current=controller;
       if(!periodic)setCheckingAvailability(true);
@@ -688,7 +688,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
     const focus=()=>{if(document.visibilityState!=='hidden')wake(false);};
     const recoveryTimer=window.setInterval(()=>{
       if(document.visibilityState!=='hidden'&&lastAvailability.current?.retryWhileVisible
-        &&Date.now()-lastRecheckAt>=CAPABILITY_RECOVERY_INTERVAL_MS)wake(false,true);
+        &&performance.now()-lastRecheckAt>=CAPABILITY_RECOVERY_INTERVAL_MS)wake(false,true);
     },CAPABILITY_RECOVERY_INTERVAL_MS);
     window.addEventListener('offline',disconnect);
     window.addEventListener('online',reconnect);
@@ -861,7 +861,8 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       const pending=inFlight.get(id);
       if(pending)return pending.promise;
       const controller=new AbortController(), denial=deniedHistory.current;
-      backgroundAt.set(id,Date.now()+BACKGROUND_PROGRESS_INTERVAL_MS);
+      // Progress scheduling measures elapsed time, independent of changes to the device date.
+      backgroundAt.set(id,performance.now()+BACKGROUND_PROGRESS_INTERVAL_MS);
       const promise=shareCoworkTaskRead(taskReads,base,id,denial,controller.signal)
         .then(next=>{
           if(controller.signal.aborted||live.current!==scope||deniedHistory.current!==denial)return;
@@ -876,7 +877,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
           if(controller.signal.aborted||live.current!==scope||deniedHistory.current!==denial)return;
           const previous=retry.get(id);
           const delay=previous?Math.min(TASK_RETRY_MAX_MS,previous.delay*2):TASK_RETRY_INTERVAL_MS;
-          retry.set(id,{delay,at:Date.now()+delay});
+          retry.set(id,{delay,at:performance.now()+delay});
           markStale([id]);
         })
         .finally(()=>{
@@ -905,7 +906,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       const backgroundInFlight = inFlight.size - (foregroundId && inFlight.has(foregroundId) ? 1 : 0);
       const slots = BACKGROUND_PROGRESS_MAX_IN_FLIGHT - backgroundInFlight;
       if (slots <= 0) return;
-      const now = Date.now();
+      const now = performance.now();
       const dueAt = (id:string) => backgroundAt.get(id) ?? 0;
       // Unread and oldest tasks get the next freed slots before recently updated tasks.
       const ready = background.filter(id => dueAt(id) <= now && isDue(id,now)).sort((left,right) => dueAt(left) - dueAt(right));
@@ -915,7 +916,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       // An existing task may finish or pause while new model execution is unavailable.
       if (!canPoll()) return;
       const {foregroundId} = progressTargets.current;
-      if (foregroundId && isDue(foregroundId,Date.now())) void readProgress(foregroundId);
+      if (foregroundId && isDue(foregroundId,performance.now())) void readProgress(foregroundId);
       fillBackground();
     };
     const offline = () => {

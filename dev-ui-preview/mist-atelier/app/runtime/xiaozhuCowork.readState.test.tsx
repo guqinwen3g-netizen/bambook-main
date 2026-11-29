@@ -236,6 +236,58 @@ it('gives the visible task a read while background tasks fill a bounded, fair qu
  expect(order.slice(1)).toEqual(background.map(item=>item.id));
 });
 
+it('keeps older background progress on schedule after the device clock moves backward',async()=>{
+ const all=Array.from({length:4},(_,index)=>({...task,id:'clock-background-'+index,
+  conversationId:'c_clock_background_'+index,state:'running',version:2,executionStage:'model'}));
+ const reads=new Map<string,number>();
+ let olderFinished=false,elapsed=0;
+ api.mockImplementation(async(url:string)=>{
+  if(url.endsWith('/agent-tasks'))return {items:all,nextCursor:null};
+  const item=all.find(value=>url.endsWith('/agent-tasks/'+value.id));
+  if(!item)return loaded(url);
+  reads.set(item.id,(reads.get(item.id)??0)+1);
+  return {item:olderFinished&&item.id===all[0].id?{...item,state:'succeeded',version:3,result:'旧任务原报告'}:item};
+ });
+ vi.useFakeTimers();
+ const start=Date.now(),clock=vi.spyOn(performance,'now').mockImplementation(()=>elapsed);
+ try{
+  host=document.createElement('div');document.body.append(host);root=createRoot(host);
+  await act(async()=>root!.render(<View conversationId="c_another_conversation"/>));
+  expect([...reads.values()]).toEqual([1,1,1,1]);
+  vi.setSystemTime(start-86_400_000);
+  olderFinished=true;elapsed=3000;
+  await act(async()=>{await vi.advanceTimersByTimeAsync(3000);});
+  expect(reads.get(all[0].id)).toBe(2);
+  expect(channel.tasks.find(item=>item.id===all[0].id)?.result).toBe('旧任务原报告');
+ }finally{clock.mockRestore();vi.useRealTimers();}
+});
+
+it('honors the foreground retry interval after the device clock moves backward',async()=>{
+ const waiting={...task,conversationId:'c_clock_foreground',state:'running',version:2,executionStage:'model'};
+ let attempts=0,elapsed=0;
+ api.mockImplementation(async(url:string)=>{
+  if(url.endsWith('/agent-tasks'))return {items:[waiting],nextCursor:null};
+  if(url.endsWith('/agent-tasks/task')){
+   if(++attempts===1)throw Object.assign(Error('暂时不可读'),{status:503});
+   return {item:{...waiting,state:'succeeded',version:3,result:'已恢复原任务'}};
+  }
+  return loaded(url);
+ });
+ vi.useFakeTimers();
+ const start=Date.now(),clock=vi.spyOn(performance,'now').mockImplementation(()=>elapsed);
+ try{
+  host=document.createElement('div');document.body.append(host);root=createRoot(host);
+  await act(async()=>root!.render(<View conversationId={waiting.conversationId}/>));
+  expect(attempts).toBe(1);
+  expect(channel.staleProgressIds?.has(waiting.id)).toBe(true);
+  vi.setSystemTime(start-86_400_000);
+  elapsed=1000;
+  await act(async()=>{await vi.advanceTimersByTimeAsync(1000);});
+  expect(attempts).toBe(2);
+  expect(channel.tasks[0].result).toBe('已恢复原任务');
+ }finally{clock.mockRestore();vi.useRealTimers();}
+});
+
 it('shares an active progress request with origin navigation and preserves it if navigation cancels',async()=>{
  const pending={...task,state:'running',version:2,conversationId:'c_origin'};
  const reads:{resolve:(result:unknown)=>void;signal:AbortSignal}[]=[];
