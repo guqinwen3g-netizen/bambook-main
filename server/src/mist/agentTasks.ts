@@ -472,10 +472,12 @@ export async function deferPlatformJob(db:any,job:PlatformTaskJob,now:number){
   const exhausted=usedRuntime(c,now)>=RUNTIME_LIMIT||c.stepsUsed>=STEP_LIMIT;
   await save(db,row,c,{...c,version:c.version+1,platform:{...c.platform,nextRunAt:exhausted?c.expiresAt:now+300_000}});
 }
-async function pastOperation(db: any, c: TaskRecord, requestId: string, action: string, input: unknown) {
-  if (replay(c, action, requestId, input)) return true;
+async function pastOperation(db: any, c: TaskRecord, requestId: string, action: string, input: unknown, receiptActorId?: string) {
+  // A read-only receipt must authenticate the stored event even if this is the latest operation.
+  if (receiptActorId === undefined && replay(c, action, requestId, input)) return true;
   const row = await db.mistCommandReceipt.findUnique({ where: { workspaceId_requestId: { workspaceId: c.workspaceId, requestId: EVENT_PREFIX + c.id + ':' + hash(requestId).slice(0, 32) } } });
   if (!row) return false;
+  if (receiptActorId !== undefined && (row.actorId !== receiptActorId || row.workspaceId !== c.workspaceId || row.result?.taskId !== c.id)) return false;
   if (row.inputHash !== EVENT_HASH || row.result.operation?.action !== action || row.result.operation?.inputHash !== hash(JSON.stringify(input))) fail('CONFLICT', '操作编号已用于其他内容', 409);
   return true;
 }
@@ -592,6 +594,18 @@ export async function answerAttachmentReceipt(db:any,actor:TokenPayload,c:TaskRe
     ||!c.questions?.some(q=>q.answeredAt&&q.attachmentIds?.length===ids.length&&ids.every((fileId,i)=>q.attachmentIds![i]===fileId)))
     fail('RECEIPT_NOT_FOUND','未找到补充附件的回执',404);
   return ids;
+}
+
+export async function textAnswerReceipt(db: any, actor: TokenPayload, task: TaskRecord, originalRequest: unknown, requestedQuestion: unknown, originalVersion: unknown) {
+  owner(actor, task);
+  const requestId = rid(originalRequest), questionId = id(requestedQuestion);
+  if (typeof originalVersion !== 'string' || !/^[0-9]+$/.test(originalVersion) || !Number.isSafeInteger(Number(originalVersion)))
+    fail('INVALID_INPUT', '原任务版本无效', 400);
+  const question = task.questions?.find(item => item.id === questionId);
+  if (!question?.answeredAt || typeof question.answer !== 'string' || question.attachmentIds?.length) return;
+  try {
+    if (await pastOperation(db, task, requestId, 'answered', [Number(originalVersion), questionId, question.answer], actor.userId)) return questionId;
+  } catch (error) { if (!(error instanceof MistApiError) || error.code !== 'CONFLICT') throw error; }
 }
 
 type AnswerAttachments={fingerprint:unknown;save:(task:TaskRecord)=>Promise<MistStoredFile[]>};

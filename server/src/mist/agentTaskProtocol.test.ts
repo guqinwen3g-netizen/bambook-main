@@ -239,6 +239,10 @@ it('asks for missing facts through the official client, accepts only the owner a
  await request(f.app).post(f.base+'/agent-tasks/'+f.task.id+'/answer').set(TASK_CONTROL_HEADER,issued.token).send(answer).expect(403);
  ceiling.value=[];expect((await f.current()).questions).toEqual([]);await f.human.post(f.base+'/agent-tasks/'+f.task.id+'/answer').send(answer).expect(403);ceiling.value=null;
  const answered=(await f.human.post(f.base+'/agent-tasks/'+f.task.id+'/answer').send(answer).expect(200)).body.item;expect(answered.state).toBe('queued');await f.human.post(f.base+'/agent-tasks/'+f.task.id+'/answer').send(answer).expect(200);
+ const receiptPath=f.base+'/agent-tasks/'+f.task.id+'/answer/receipt/'+answer.requestId;
+ const lookup={kind:'text',questionId:answer.questionId,version:answer.version};
+ await f.human.get(receiptPath).query(lookup).expect(200,{item:answered,questionId:answer.questionId});
+ await request(f.app).get(receiptPath).set(TASK_CONTROL_HEADER,issued.token).query(lookup).expect(403);
  const state=(await tool('bambook_task',{action:'status'})).structuredContent as any;expect(state.item.questions[0].answer).toBe(answer.answer);
  const id=f.workspace.state.email.messages[0].id,proposed=await tool('bambook_execute',{requestId:randomUUID(),command:{type:'email.move',payload:{id,folder:'archive'}}});expect((proposed.structuredContent as any).status).toBe('awaiting_confirmation');
  expect((await f.current()).waitingProposalIds).toHaveLength(1);expect(JSON.stringify(question)).not.toMatch(/bma1_|bmc1_|bmt1_/);
