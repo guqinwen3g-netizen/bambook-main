@@ -9,6 +9,13 @@ export type TaskControlRequest = ControlRecord & (
   | {action:TaskStateAction}
 );
 
+export function restrictReport(task: AgentTaskView): AgentTaskView {
+  return { ...task, contentRestricted: true, name: 'Agent任务', instructions: '', checkpoint: '', result: '',
+    canControl: false, attachments: undefined, intentRefs: undefined, trail: undefined, questions: [],
+    restorableOriginalId: undefined, restoredOriginalId: undefined,
+    waitingProposalIds: [], resumeAt: null, waitingFor: null, nextCheckAt: null, requiredRead: null };
+}
+
 export function isCurrentTaskUpdate(previous:AgentTaskView,next:AgentTaskView){
   if(previous.id!==next.id||previous.identityId!==next.identityId||previous.executor!==next.executor
     ||next.version<previous.version)return false;

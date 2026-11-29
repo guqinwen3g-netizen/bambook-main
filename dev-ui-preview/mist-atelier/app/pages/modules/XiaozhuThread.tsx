@@ -332,7 +332,7 @@ export function XiaozhuThread({ tasks, proposals, ...actions }: { tasks: AgentTa
           key={actions.originalRepairWorkspaceId+':'+t.id+':'+t.version}
           workspaceId={actions.originalRepairWorkspaceId} taskId={t.id} fileId={t.restorableOriginalId}
           onRestored={(signal,item)=>actions.onOriginalRestored?.(t.id,signal,item)}
-          onAccessChanged={item=>actions.onOriginalAccessChanged?.(item)}/>}
+          onAccessChanged={item=>actions.onOriginalAccessChanged?.(item??{...t,state:'access_changed',contentRestricted:true})}/>}
         {!!produced.length && actions.onOpenFile && <ProducedFiles proposals={produced} onOpen={actions.onOpenFile} />}
         {asking && <Question key={openQuestion?.id} task={t} onAnswer={actions.onAnswer} busy={control?.busy} draft={actions.answerDraft}/>}
         {control?.error&&(active||t.state==='paused')&&<p className="mist-xz-note" role="status">{uiText(control.error)}</p>}

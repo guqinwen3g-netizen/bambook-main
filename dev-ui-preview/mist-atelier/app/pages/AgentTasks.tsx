@@ -21,7 +21,7 @@ import { withRequestDeadline } from '../runtime/requestDeadline';
 import { activeModelFallbackSince, isWaitingForModelQuota, xiaozhuModelRetryAt, xiaozhuModelWaitLabel, xiaozhuPreparedMedia } from '../runtime/xiaozhuActivity';
 import { useAssistantConversation } from '../runtime/assistantConversation';
 import {readManualTaskSubmission,saveManualTaskSubmission,type ManualTaskSubmission} from '../runtime/xiaozhuManualTask';
-import { answerFingerprint, answerRequestBody, isCurrentTaskUpdate, plainAnswerReceipt, plainAnswerReceiptUrl, saveTaskControls, type TaskControlRequest, type TaskStateAction } from '../runtime/xiaozhuControlRequests';
+import { answerFingerprint, answerRequestBody, isCurrentTaskUpdate, plainAnswerReceipt, plainAnswerReceiptUrl, restrictReport, saveTaskControls, type TaskControlRequest, type TaskStateAction } from '../runtime/xiaozhuControlRequests';
 import { useTaskAttachmentDownloads } from '../runtime/taskAttachmentDownloads';
 
 const LABEL:Record<AgentTaskView['state'],string>={queued:'待领取',running:'执行中',waiting_time:'等待继续',waiting_condition:'等待资料变化',waiting_human:'待本人确认',paused:'已暂停',succeeded:'执行结束',failed:'执行失败',cancelled:'已停止',expired:'已到期',budget_exhausted:'达到限额',access_changed:'权限已变化'};
@@ -645,7 +645,7 @@ function TaskPanel({workspaceId,scope,onConnections,rowAction,refreshSignal,onTa
     {detail.instructions&&<div className="mist-col"><span className="mist-label">{uiText('任务内容')}</span><p className="mist-sub">{detail.instructions}</p></div>}
     {detailIssue&&<Banner tone="bad" title={uiText(AGENT_TASK_ISSUE_LABEL[detailIssue.code])}>{!detailProgressUnavailable&&detail.state==='queued'&&detailIssue.retryAt?uiText('下次重试')+' '+time(detailIssue.retryAt):undefined}</Banner>}{detail.checkpoint&&<Banner tone="ai" title={uiText('最近检查点')}>{detail.checkpoint}</Banner>}{detail.result&&!contentRestricted(detail)&&<TaskReport key={detail.id} task={detail} downloadAttachment={downloadVisibleAttachment}/>}
     {detail.restorableOriginalId&&<XiaozhuRestoreOriginal key={scope+':'+detail.id+':'+detail.version}
-      workspaceId={workspaceId} taskId={detail.id} fileId={detail.restorableOriginalId} onRestored={(_signal,item)=>void readDetail(detail.id,false,item)} onAccessChanged={item=>hideDetailContents(detail.id,item)}/>}
+      workspaceId={workspaceId} taskId={detail.id} fileId={detail.restorableOriginalId} onRestored={(_signal,item)=>void readDetail(detail.id,false,item)} onAccessChanged={item=>hideDetailContents(detail.id,item??restrictReport({...detail,state:'access_changed'}))}/>}
     {(detail.questions??[]).map(q=><div className="mist-col" key={q.id}>
      <span className="mist-label">{uiText(q.answeredAt?'Agent提问':'待补充资料')}</span>
      <p className="mist-sub mist-xz-question-copy">{agentQuestionCopy(q.question)}</p>

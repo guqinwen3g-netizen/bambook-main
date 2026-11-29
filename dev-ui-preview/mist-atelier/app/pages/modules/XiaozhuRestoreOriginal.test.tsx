@@ -114,3 +114,13 @@ it('cancels the original upload on close without starting another read',async()=
   expect(api).toHaveBeenCalledOnce();
   expect(restored).not.toHaveBeenCalled();
 });
+
+
+it('applies an explicit source-scope rejection without another read',async()=>{
+  api.mockRejectedValueOnce(Object.assign(new Error('任务可见范围已变化'),{status:403,code:'AGENT_TASK_SCOPE_CHANGED'}));
+  const onRestored=vi.fn(),onAccessChanged=vi.fn();
+  await upload(onRestored,onAccessChanged);
+  expect(onAccessChanged).toHaveBeenCalledOnce();
+  expect(onRestored).not.toHaveBeenCalled();
+  expect(api).toHaveBeenCalledOnce();
+});

@@ -1,5 +1,5 @@
 import {taskUploadTimeoutMs,withRequestDeadline} from './requestDeadline';
-import {answerFingerprint,answerRequestBody,isCurrentTaskUpdate,plainAnswerReceipt,plainAnswerReceiptUrl,saveTaskControls,type TaskControlIntent,type TaskControlRequest} from './xiaozhuControlRequests';
+import {answerFingerprint,answerRequestBody,isCurrentTaskUpdate,plainAnswerReceipt,plainAnswerReceiptUrl,restrictReport,saveTaskControls,type TaskControlIntent,type TaskControlRequest} from './xiaozhuControlRequests';
 /**
  * 小竹的 cowork（2026-11-07 定案）：对话里的每一条请求就是一项交给小竹的平台任务，
  * 小竹经平台 AI 与 MCP 业务工具办理，进度、追问和待确认事项回到同一条对话里；对话由服务端任务记录承载，换设备也在。
@@ -86,11 +86,6 @@ const TASK_RETRY_INTERVAL_MS = 1000;
 const TASK_RETRY_MAX_MS = 8000;
 const REPORT_ACCESS_INTERVAL_MS = 10_000;
 
-function restrictReport(task: AgentTaskView): AgentTaskView {
-  return { ...task, contentRestricted: true, name: 'Agent任务', instructions: '', checkpoint: '', result: '',
-    canControl: false, attachments: undefined, intentRefs: undefined, trail: undefined, questions: [],
-    waitingProposalIds: [], resumeAt: null, waitingFor: null, nextCheckAt: null, requiredRead: null };
-}
 const restrictedTask=(task:AgentTaskView)=>task.contentRestricted||task.state==='access_changed';
 
 async function readSubmissionReceipt(base: string, entry: Pick<PendingSubmission,'requestId'|'conversationId'>, signal: AbortSignal): Promise<AgentTaskView> {

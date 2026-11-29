@@ -6,7 +6,7 @@ import { TASK_ATTACHMENT_BYTES } from '../../../../../server/src/shared/mistTask
 import { taskUploadTimeoutMs, withRequestDeadline } from '../../runtime/requestDeadline';
 import { mistApiRequest } from '../../runtime/workspace';
 
-export function XiaozhuRestoreOriginal({workspaceId,taskId,fileId,onRestored,onAccessChanged}: {workspaceId:string;taskId:string;fileId:string;onRestored?:(signal:AbortSignal,item?:AgentTaskView)=>void;onAccessChanged:(item:AgentTaskView)=>void}) {
+export function XiaozhuRestoreOriginal({workspaceId,taskId,fileId,onRestored,onAccessChanged}: {workspaceId:string;taskId:string;fileId:string;onRestored?:(signal:AbortSignal,item?:AgentTaskView)=>void;onAccessChanged:(item?:AgentTaskView)=>void}) {
   const picker=React.useRef<HTMLInputElement>(null);
   const active=React.useRef<AbortController|null>(null);
   const [busy,setBusy]=React.useState(false),[error,setError]=React.useState(''),[restored,setRestored]=React.useState(false);
@@ -33,7 +33,10 @@ export function XiaozhuRestoreOriginal({workspaceId,taskId,fileId,onRestored,onA
       showSuccess();
     }catch(failure){
       if(!current())return;
-      const status=(failure as {status?:number})?.status;
+      const {status,code}=(failure as {status?:number;code?:string})??{};
+      if((status===403&&code==='AGENT_TASK_SCOPE_CHANGED')||(status===401&&code==='AGENT_TASK_ACCESS_CHANGED')){
+        onAccessChanged();return;
+      }
       if(status===undefined||status===0||status===408||status>=500){
         if(controller.signal.aborted){controller=new AbortController();active.current=controller;}
         try{
