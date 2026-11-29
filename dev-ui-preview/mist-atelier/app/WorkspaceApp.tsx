@@ -181,11 +181,11 @@ function AppInner({ theme, locale, toggleTheme }: WorkspaceProps) {
   const [toastIds, setToastIds] = React.useState<string[]>([]);
   const seenNotices = React.useRef<{ scope: string; ids: Set<string> } | null>(null);
   const noticeScope = session.sessionKey + ':' + (workspace.workspace?.id || '');
-  const {items:activeAgentTasks,clock:agentServerClock} = useXiaozhuActivity(workspace.workspace?.id, noticeScope, canAI);
+  const {items:activeAgentTasks,status:agentActivityStatus,clock:agentServerClock} = useXiaozhuActivity(workspace.workspace?.id, noticeScope, canAI);
   const activeAgentTask = activeAgentTasks[0];
   const agentTaskListLabel = activeAgentTasks.length > 1 ? ui`查看 ${activeAgentTasks.length} 项任务` : '';
   const [agentActivityScope, setAgentActivityScope] = React.useState<string>();
-  const agentActivityOpen = agentActivityScope === noticeScope && !!activeAgentTask;
+  const agentActivityOpen = agentActivityScope === noticeScope && (agentActivityStatus === 'unknown' || !!activeAgentTask);
   React.useEffect(() => {
     if (!agentActivityOpen) setAgentActivityScope(undefined);
   }, [agentActivityOpen, noticeScope]);
@@ -543,6 +543,7 @@ function AppInner({ theme, locale, toggleTheme }: WorkspaceProps) {
       <CommandPalette open={palette} onClose={() => setPalette(false)} query={query} onQueryChange={setQuery} items={commands} />
       <AssistantDrawer key={aiScope} open={ai} onClose={() => setAI(false)} onExpand={aiBusy?undefined:expandAI} messages={[overview(),...drawerMessages,...(aiBusy?[{role:'typing'} as ChatMessage]:[])]} onSend={question=>void send(question)} sub={uiText(aiBusy?'正在生成':undefined)} suggestions={aiBusy?[]:['根据当前事实建议下一步','哪些信息还需要核实']} />
       <Drawer open={agentActivityOpen} title={uiText('小竹任务')} onClose={() => setAgentActivityScope(undefined)}>
+        {agentActivityStatus === 'unknown' && <p className="mist-muted" role="status">{uiText('任务状态暂不可用')}</p>}
         <div className="mist-chat-picks">
           {activeAgentTasks.map(task => <div className="mist-chat-pick" key={task.id}>
             <div className="mist-chat-pick-t"><b>{task.name}</b><span>{uiText(xiaozhuActivityLabel(task))}</span></div>

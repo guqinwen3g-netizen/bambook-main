@@ -8,18 +8,19 @@ const ACTIVE_INTERVAL = 2500;
 const IDLE_INTERVAL = 15_000;
 const REQUEST_TIMEOUT = 5000;
 const MODEL_QUOTA_WAIT_LABEL = '等待模型额度';
+type ActivitySnapshot = {scope: string} & ({status: 'ready'; items: AgentTaskActivity[]} | {status: 'denied'});
 
 export function isWaitingForModelQuota(task: Pick<AgentTaskView, 'state' | 'contentRestricted'> & { waitingForModelQuota?: true }) {
   return task.state === 'queued' && task.waitingForModelQuota === true && !task.contentRestricted;
 }
 
 export function useXiaozhuActivity(workspaceId: string | undefined, scope: string, enabled: boolean) {
-  const [snapshot, setSnapshot] = React.useState<{ scope: string; items: AgentTaskActivity[] }>();
+  const [snapshot, setSnapshot] = React.useState<ActivitySnapshot>();
   const [observation, setObservation] = React.useState<{scope:string;clock?:XiaozhuServerClock}>();
   const path = workspaceId ? '/api/mist/workspaces/' + encodeURIComponent(workspaceId) + '/personal-agent/activity' : '';
   React.useEffect(() => {
+    setSnapshot(undefined);
     if (!enabled || !path) {
-      setSnapshot(undefined);
       setObservation(undefined);
       return;
     }
@@ -28,6 +29,9 @@ export function useXiaozhuActivity(workspaceId: string | undefined, scope: strin
     let request: AbortController | undefined;
     let recheck = false;
     let recentlyActive = false;
+    // Clear stale tasks without reopening an intent already invalidated by a denial or an empty list.
+    const forgetDisplayedTasks = () => setSnapshot(current =>
+      current?.scope === scope && (current.status === 'denied' || current.items.length === 0) ? current : undefined);
     const refresh = async () => {
       window.clearTimeout(timer);
       if (!live || document.hidden || !navigator.onLine || request) return;
@@ -39,7 +43,7 @@ export function useXiaozhuActivity(workspaceId: string | undefined, scope: strin
           mistApiRequest(path, { signal, cache: 'no-store' }) as Promise<{ items: AgentTaskActivity[]; observedAt?:number }>);
         if (!live || controller.signal.aborted) return;
         if (!Array.isArray(items)) throw Error('小竹状态响应无效');
-        setSnapshot({ scope, items });
+        setSnapshot({ scope, status: 'ready', items });
         const clock = observeXiaozhuServerClock(observedAt);
         setObservation(prior => clock || prior?.scope !== scope ? {scope,clock} : prior);
         recentlyActive = items.length > 0;
@@ -49,8 +53,10 @@ export function useXiaozhuActivity(workspaceId: string | undefined, scope: strin
         const transient = controller.signal.aborted || status === 0 || status === 408 || (status ?? 0) >= 500;
         if (recentlyActive && transient) next = ACTIVE_INTERVAL;
         recentlyActive = false;
-        // Without a recent authorized response, an old step is no longer live.
-        if (live && !document.hidden) setSnapshot(undefined);
+        if (live && !document.hidden) {
+          if (status === 401 || status === 403 || status === 404) setSnapshot({ scope, status: 'denied' });
+          else forgetDisplayedTasks();
+        }
       } finally {
         request = undefined;
         if (live && !document.hidden && navigator.onLine) timer = window.setTimeout(() => void refresh(), recheck ? 0 : next);
@@ -67,7 +73,7 @@ export function useXiaozhuActivity(workspaceId: string | undefined, scope: strin
       recheck = false;
       recentlyActive = false;
       request?.abort();
-      setSnapshot(undefined);
+      forgetDisplayedTasks();
     };
     const wake = () => {
       if (document.hidden) suspend();
@@ -88,8 +94,10 @@ export function useXiaozhuActivity(workspaceId: string | undefined, scope: strin
       window.removeEventListener('online', update);
     };
   }, [path, scope, enabled]);
+  const current = enabled && snapshot?.scope === scope ? snapshot : undefined;
   return {
-    items: enabled && snapshot?.scope === scope ? snapshot.items : [],
+    items: current?.status === 'ready' ? current.items : [],
+    status: !enabled || !path ? 'denied' : current?.status ?? 'unknown',
     clock: enabled ? (observation?.scope === scope ? observation.clock : null) : undefined,
   };
 }

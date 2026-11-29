@@ -6654,6 +6654,7 @@
   "Agent已按本人决定停止": "Agent stopped as requested",
   "移除附件": "Remove attachment",
   "小竹任务": "Xiaozhu tasks",
+  "任务状态暂不可用": "Task status temporarily unavailable",
   "查看 {0} 项任务": "View {0} tasks",
   "打开任务 {0}": "Open task {0}",
   "请选择图片、PDF、Excel 或其他受支持的文档": "Choose an image, PDF, Excel workbook, or another supported document",

@@ -152,6 +152,87 @@ it('opens each visible current task from the sidebar when multiple tasks are act
   expect(new URLSearchParams(location.search).get('id')).toBe('task-reading');
 });
 
+it.each(['503', 'offline', 'hidden'])('restores the open task drawer after %s using only freshly authorized tasks', async interruption => {
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+  const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
+  const first = {id:'first', name:'核对采购附件', state:'running'};
+  const removed = {id:'removed', name:'整理出运明细', state:'queued'};
+  const drawer = () => getByRole(document.body, 'dialog', {name:'小竹任务'});
+  const notify = () => window.dispatchEvent(new Event('bambook:agent-task-update'));
+  bridge.activity.mockResolvedValue({items:[first,removed]});
+  await mount();
+  await click(host.querySelector<HTMLButtonElement>('.mist-side-ai')!);
+  expect(getByRole(drawer(),'button',{name:'打开任务 整理出运明细'})).toBeTruthy();
+
+  await act(async () => {
+    if (interruption === '503') {
+      bridge.activity.mockRejectedValueOnce(Object.assign(new Error('状态暂不可读'),{status:503}));
+      notify();
+    } else if (interruption === 'offline') {
+      online.mockReturnValue(false);
+      window.dispatchEvent(new Event('offline'));
+    } else {
+      hidden.mockReturnValue(true);
+      document.dispatchEvent(new Event('visibilitychange'));
+    }
+  });
+  expect(host.querySelector('.mist-side-ai')).toBeNull();
+  expect(drawer().textContent).not.toMatch(/核对采购附件|整理出运明细/);
+  expect(queryByRole(drawer(),'button',{name:/打开任务/})).toBeNull();
+  expect(getByRole(drawer(),'status').textContent).toBe('任务状态暂不可用');
+
+  bridge.activity.mockResolvedValue({items:[first]});
+  await act(async () => {
+    if (interruption === '503') notify();
+    else if (interruption === 'offline') {
+      online.mockReturnValue(true);
+      window.dispatchEvent(new Event('online'));
+    } else {
+      hidden.mockReturnValue(false);
+      document.dispatchEvent(new Event('visibilitychange'));
+    }
+  });
+  expect(drawer().textContent).not.toContain('整理出运明细');
+  await click(getByRole(drawer(),'button',{name:'打开任务 核对采购附件'}));
+  expect(Object.fromEntries(new URLSearchParams(location.search)))
+    .toMatchObject({view:'assistant',id:'first',section:'task-origin'});
+});
+
+it.each(['denied','company','account','permission'])('closes the open task drawer when %s invalidates its context', async barrier => {
+  vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+  const items = [{id:'first',name:'核对采购附件',state:'running'},{id:'second',name:'整理出运明细',state:'queued'}];
+  const drawer = () => queryByRole(document.body, 'dialog', {name:'小竹任务'});
+  const notify = () => window.dispatchEvent(new Event('bambook:agent-task-update'));
+  bridge.activity.mockResolvedValue({items});
+  await mount();
+  await click(host.querySelector<HTMLButtonElement>('.mist-side-ai')!);
+  expect(drawer()).toBeTruthy();
+
+  await act(async () => {
+    if (barrier === 'denied') {
+      bridge.activity.mockRejectedValueOnce(Object.assign(new Error('无权访问'),{status:403}));
+      notify();
+    } else if (barrier === 'permission') {
+      bridge.canAsk = false;
+      root!.render(<ReferenceApp/>);
+    } else {
+      if (barrier === 'company') bridge.workspace = workspace('workspace-b');
+      else bridge.sessionKey = 'session-b';
+      root!.render(<ReferenceApp/>);
+    }
+  });
+  expect(drawer()).toBeNull();
+  if (barrier === 'company' || barrier === 'account' || barrier === 'permission') {
+    bridge.workspace = workspace();
+    bridge.sessionKey = 'session-a';
+    bridge.canAsk = true;
+    await act(async () => root!.render(<ReferenceApp/>));
+  }
+  await act(async () => { notify(); });
+  expect(host.querySelector('.mist-side-ai')).toBeTruthy();
+  expect(drawer()).toBeNull();
+});
+
 it('rechecks a timed-out activity read promptly once without showing the stale stage', async () => {
   vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
   const task = {id:'task-a',name:'核对采购附件',state:'running',executionStage:'model'};
