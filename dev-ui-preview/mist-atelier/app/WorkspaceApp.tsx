@@ -17,6 +17,7 @@ import { useAssistantConversation, type AssistantReply } from './runtime/assista
 import { useReadOnlyAssistantHistory } from './runtime/readonlyAssistantHistory';
 import { activeModelFallbackSince, useXiaozhuActivity, xiaozhuActivityLabel, xiaozhuModelRetryAt } from './runtime/xiaozhuActivity';
 import { XiaozhuPhaseTimer } from './pages/modules/XiaozhuPhaseTimer';
+import { XiaozhuServerClockContext } from './runtime/xiaozhuServerClock';
 import { Bell, ClipboardList, Component, KeyRound, Layers, ListTodo, Moon, Search, Settings2, ShieldCheck, Sparkles, SquareDashed, Users } from 'lucide-react';
 
 import {
@@ -180,7 +181,7 @@ function AppInner({ theme, locale, toggleTheme }: WorkspaceProps) {
   const [toastIds, setToastIds] = React.useState<string[]>([]);
   const seenNotices = React.useRef<{ scope: string; ids: Set<string> } | null>(null);
   const noticeScope = session.sessionKey + ':' + (workspace.workspace?.id || '');
-  const activeAgentTasks = useXiaozhuActivity(workspace.workspace?.id, noticeScope, canAI);
+  const {items:activeAgentTasks,clock:agentServerClock} = useXiaozhuActivity(workspace.workspace?.id, noticeScope, canAI);
   const activeAgentTask = activeAgentTasks[0];
   const agentTaskListLabel = activeAgentTasks.length > 1 ? ui`查看 ${activeAgentTasks.length} 项任务` : '';
   const [agentActivityScope, setAgentActivityScope] = React.useState<string>();
@@ -491,7 +492,7 @@ function AppInner({ theme, locale, toggleTheme }: WorkspaceProps) {
   const shellNotices = (shellNoticeList.length && !noticesHidden) || toastNotice ? [...(noticesHidden ? [] : shellNoticeList), ...(toastNotice ? [toastNotice] : [])] : undefined;
   return (
     <AvatarDirectory people={[...(state?.members ?? []).map(member=>({id:member.userId,name:member.name})),...organization.teams.flatMap(team=>(team.members ?? []).map(person=>({id:person.id,name:person.name,src:person.avatarUrl}))),{id:user.id,name:user.displayName || user.email,src:user.avatarUrl}]}><Nav.Provider value={nav}><MistReviewProvider><MistDensityContext.Provider value={density||'default'}>
-      <PageNavigationGuardContext.Provider value={registerNavigationGuard}><PageBackRegistrationContext.Provider value={registerPageBack}><MistAppShell collapsed={collapsed} scrollKey={scrollPosition.current.key} notices={shellNotices} onCloseNotices={() => setHiddenNoticeKey(shellNoticeKey)}
+      <PageNavigationGuardContext.Provider value={registerNavigationGuard}><PageBackRegistrationContext.Provider value={registerPageBack}><XiaozhuServerClockContext.Provider value={agentServerClock}><MistAppShell collapsed={collapsed} scrollKey={scrollPosition.current.key} notices={shellNotices} onCloseNotices={() => setHiddenNoticeKey(shellNoticeKey)}
         sidebar={<CountedSidebar sections={sections} activeId={base === 'development' ? 'development' : COMPANY_ADMIN_VIEWS.has(base) && !(platformOnly && ['system-settings','settings'].includes(base)) ? 'company-settings' : base}
           onNavigate={navigateModule} collapsed={collapsed} onToggleCollapsed={() => setCollapsed(value => !value)}
           workspace={platformOnly ? { symbol: 'S', name: 'Sylway Cloud', caption: '平台运营', onClick:()=>go('platform-admin') } : platformCompany ? { symbol: platformCompany.companyName.slice(0,1), name: platformCompany.companyName, caption: '平台管理', onClick:()=>go('company-settings') } : { ...organizationEntry({ organization:{...organization,teams:organization.teams.map(team=>({...team,members:team.members?.map(person=>person.id===user.id?{...person,avatarUrl:user.avatarUrl ?? undefined}:person)}))}, department: user.department, teamId: teamView.teamId, onSelect: id => { teamView.select(id); setOrganizationOpen(false); },
@@ -537,7 +538,7 @@ function AppInner({ theme, locale, toggleTheme }: WorkspaceProps) {
             </TeamViewScope>
           )
           : <EmptyState title={uiText("没有找到此页面")} action={<Button onClick={() => go('cockpit')}>{uiText("返回我的工作")}</Button>} />}
-      </MistAppShell></PageBackRegistrationContext.Provider></PageNavigationGuardContext.Provider>
+      </MistAppShell></XiaozhuServerClockContext.Provider></PageBackRegistrationContext.Provider></PageNavigationGuardContext.Provider>
       <ExportConfirmHost scope={JSON.stringify([session.sessionKey, user.id, user.companyId, user.roles, user.roleIds, user.permissions, user.permissionCeiling, user.businessAttributes, user.globalBusinessScope, workspace.workspace?.id, workspace.workspace?.access, teamView.teamId, route])} />
       <CommandPalette open={palette} onClose={() => setPalette(false)} query={query} onQueryChange={setQuery} items={commands} />
       <AssistantDrawer key={aiScope} open={ai} onClose={() => setAI(false)} onExpand={aiBusy?undefined:expandAI} messages={[overview(),...drawerMessages,...(aiBusy?[{role:'typing'} as ChatMessage]:[])]} onSend={question=>void send(question)} sub={uiText(aiBusy?'正在生成':undefined)} suggestions={aiBusy?[]:['根据当前事实建议下一步','哪些信息还需要核实']} />
