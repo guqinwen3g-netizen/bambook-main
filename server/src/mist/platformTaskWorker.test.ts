@@ -2425,8 +2425,13 @@ it('identifies the exact unreadable original when two uploaded documents share a
  const restored=(await f.human.get(endpoint+item.attachments[1].id).expect(200)).body;
  expect(Buffer.from(restored)).toEqual(second);
  const stored=await f.current(item.id);
- expect(stored).toMatchObject({state:'paused',version:paused.version,restorableOriginalId:item.attachments[1].id});
+ expect(stored).toMatchObject({state:'paused',version:paused.version,checkpoint:'附件「delivery.docx（2）」已补回。可继续原任务。'});
+ expect(stored.restorableOriginalId).toBeUndefined();
+ expect(stored.snapshotVersion).toBeGreaterThan(paused.snapshotVersion);
  expect(stored.attachments).toEqual(paused.attachments);
+ const events=(await f.human.get(f.base+'/agent-tasks/'+item.id+'/history').expect(200)).body.items;
+ expect(events.filter((event:{action:string})=>event.action==='attachment_restored')).toHaveLength(1);
+ expect(complete).not.toHaveBeenCalled();
  await f.human.post(f.base+'/agent-tasks/'+item.id+'/resume').send({requestId:randomUUID(),version:paused.version}).expect(200);
  await f.drain();
 

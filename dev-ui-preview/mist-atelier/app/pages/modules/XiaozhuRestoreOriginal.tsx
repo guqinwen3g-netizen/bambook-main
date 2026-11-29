@@ -3,7 +3,7 @@ import { Banner, Button } from '../../../../../components/mist';
 import { uiText } from '../../../../../services/interfaceLanguage';
 import { mistApiRequest } from '../../runtime/workspace';
 
-export function XiaozhuRestoreOriginal({workspaceId,taskId,fileId}: {workspaceId:string;taskId:string;fileId:string}) {
+export function XiaozhuRestoreOriginal({workspaceId,taskId,fileId,onRestored}: {workspaceId:string;taskId:string;fileId:string;onRestored?:(signal:AbortSignal)=>void}) {
   const picker=React.useRef<HTMLInputElement>(null);
   const active=React.useRef<AbortController|null>(null);
   const [busy,setBusy]=React.useState(false),[error,setError]=React.useState(''),[restored,setRestored]=React.useState(false);
@@ -20,7 +20,7 @@ export function XiaozhuRestoreOriginal({workspaceId,taskId,fileId}: {workspaceId
     try{
       const result=await mistApiRequest(route,{method:'POST',body:form,signal:controller.signal});
       if(result.restored!==true)throw new Error('没有收到可核对的操作结果');
-      if(!controller.signal.aborted)setRestored(true);
+      if(!controller.signal.aborted){setRestored(true);onRestored?.(controller.signal);}
     }catch(failure){
       if(!controller.signal.aborted)setError(failure instanceof Error?failure.message:'附件读取失败');
     }finally{

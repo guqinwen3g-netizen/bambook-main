@@ -25,7 +25,7 @@ import { answerFingerprint, answerRequestBody, isCurrentTaskUpdate, plainAnswerR
 import { useTaskAttachmentDownloads } from '../runtime/taskAttachmentDownloads';
 
 const LABEL:Record<AgentTaskView['state'],string>={queued:'待领取',running:'执行中',waiting_time:'等待继续',waiting_condition:'等待资料变化',waiting_human:'待本人确认',paused:'已暂停',succeeded:'执行结束',failed:'执行失败',cancelled:'已停止',expired:'已到期',budget_exhausted:'达到限额',access_changed:'权限已变化'};
-const ACTION:Record<string,string>={created:'安排任务',connected:'签发任务连接',claimed:'执行器领取',checkpoint:'保存检查点',waiting_human:'等待本人确认',question:'请求补充资料',waiting_time:'等待约定时间',waiting_condition:'等待资料变化',condition_changed:'资料已变化',condition_deadline:'到达最晚时间',answered:'本人补充资料',model_retry:'模型重试',model_paused:'模型已暂停',attachment_paused:'附件无法核验',recovering:'等待接续',confirmed:'本人确认',rejected:'本人拒绝',pause:'暂停任务',resume:'继续任务',cancel:'停止任务',finished:'执行结束'};
+const ACTION:Record<string,string>={created:'安排任务',connected:'签发任务连接',claimed:'执行器领取',checkpoint:'保存检查点',waiting_human:'等待本人确认',question:'请求补充资料',waiting_time:'等待约定时间',waiting_condition:'等待资料变化',condition_changed:'资料已变化',condition_deadline:'到达最晚时间',answered:'本人补充资料',model_retry:'模型重试',model_paused:'模型已暂停',attachment_paused:'附件无法核验',attachment_restored:'补回原件',recovering:'等待接续',confirmed:'本人确认',rejected:'本人拒绝',pause:'暂停任务',resume:'继续任务',cancel:'停止任务',finished:'执行结束'};
 const TASK_REFRESH_MS=10_000, CONNECTION_REFRESH_MS=60_000;
 const livePlatformTask=(row:AgentTaskView)=>row.executor==='platform'&&(row.state==='running'||row.state==='queued');
 const statusLabel=(row:AgentTaskView,progressUnavailable=false)=>{
@@ -644,7 +644,7 @@ function TaskPanel({workspaceId,scope,onConnections,rowAction,refreshSignal,onTa
     {detail.instructions&&<div className="mist-col"><span className="mist-label">{uiText('任务内容')}</span><p className="mist-sub">{detail.instructions}</p></div>}
     {detailIssue&&<Banner tone="bad" title={uiText(AGENT_TASK_ISSUE_LABEL[detailIssue.code])}>{!detailProgressUnavailable&&detail.state==='queued'&&detailIssue.retryAt?uiText('下次重试')+' '+time(detailIssue.retryAt):undefined}</Banner>}{detail.checkpoint&&<Banner tone="ai" title={uiText('最近检查点')}>{detail.checkpoint}</Banner>}{detail.result&&!contentRestricted(detail)&&<TaskReport key={detail.id} task={detail} downloadAttachment={downloadVisibleAttachment}/>}
     {detail.restorableOriginalId&&<XiaozhuRestoreOriginal key={scope+':'+detail.id+':'+detail.version}
-      workspaceId={workspaceId} taskId={detail.id} fileId={detail.restorableOriginalId}/>}
+      workspaceId={workspaceId} taskId={detail.id} fileId={detail.restorableOriginalId} onRestored={()=>void readDetail(detail.id)}/>}
     {(detail.questions??[]).map(q=><div className="mist-col" key={q.id}>
      <span className="mist-label">{uiText(q.answeredAt?'Agent提问':'待补充资料')}</span>
      <p className="mist-sub mist-xz-question-copy">{agentQuestionCopy(q.question)}</p>

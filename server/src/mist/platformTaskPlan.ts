@@ -10,7 +10,7 @@ import {taskHistoryQueryRefs} from './agentTaskIntentRefs';
 
 export type PlatformTaskPlan={name:string;arguments:Record<string,unknown>;progress?:string;providedMaterialsOnly?:true};
 export type PlatformTaskStep={id:string;plan:PlatformTaskPlan;result?:unknown;at:string;completedAt?:string;compacted?:boolean;compactedQueryRefs?:AgentTaskIntentRef[]|null;prefetched?:true;modelTurnAt?:number};
-export type PlatformTaskProgress={steps:PlatformTaskStep[];nextRunAt:number;modelFallbackAt?:number;requiresRead?:boolean;requiresReadBeforeWrite?:boolean;checkpointBeforeIssue?:string;unavailableOriginalId?:string;retryAt?:number;providerRetryAt?:number;failures?:number;issue?:AgentTaskIssueCode;waitingForModelQuota?:true};
+export type PlatformTaskProgress={steps:PlatformTaskStep[];nextRunAt:number;modelFallbackAt?:number;requiresRead?:boolean;requiresReadBeforeWrite?:boolean;checkpointBeforeIssue?:string;unavailableOriginalId?:string;originalRestored?:true;retryAt?:number;providerRetryAt?:number;failures?:number;issue?:AgentTaskIssueCode;waitingForModelQuota?:true};
 export const PLATFORM_TASK_TURN_LIMIT=60;
 export const ATTACHMENT_PREFETCH_CHARS=3500;
 export const PLATFORM_TASK_RESULT_LIMIT=160_000;
