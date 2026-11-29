@@ -91,11 +91,25 @@ function restrictReport(task: AgentTaskView): AgentTaskView {
 }
 const restrictedTask=(task:AgentTaskView)=>task.contentRestricted||task.state==='access_changed';
 
-async function readSubmissionReceipt(base: string, entry: PendingSubmission, signal: AbortSignal): Promise<AgentTaskView> {
+async function readSubmissionReceipt(base: string, entry: Pick<PendingSubmission,'requestId'|'conversationId'>, signal: AbortSignal): Promise<AgentTaskView> {
   const {item} = await mistApiRequest(base + '/personal-agent/tasks/receipt/' + encodeURIComponent(entry.requestId), {signal,cache:'no-store'}) as {item:AgentTaskView};
   if (!item?.id || item.executor !== 'platform' || item.conversationId !== entry.conversationId)
     throw new Error('提交结果暂时无法核对');
   return item;
+}
+
+type TaskCreationHint = { requestId: string; taskId: string; conversationId: string };
+const creationUuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+function isTaskCreationHint(value: unknown): value is TaskCreationHint {
+  if (!value || typeof value !== 'object') return false;
+  const {requestId,taskId,conversationId} = value as Partial<TaskCreationHint>;
+  return typeof requestId === 'string' && creationUuid.test(requestId) && typeof taskId === 'string' && creationUuid.test(taskId)
+    && typeof conversationId === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(conversationId);
+}
+
+function upsertTask(tasks: AgentTaskView[], task: AgentTaskView) {
+  return tasks.some(item=>item.id===task.id) ? tasks.map(item=>mergeTaskUpdate(item,task))
+    : [...tasks,task].sort((left,right)=>left.createdAt.localeCompare(right.createdAt));
 }
 
 async function readCoworkTask(base: string, id: string, signal: AbortSignal): Promise<AgentTaskView> {
@@ -370,6 +384,51 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
   const [loadingMore, setLoadingMore] = React.useState(false), [moreError, setMoreError] = React.useState('');
   const personalIdentity = React.useRef<string | undefined>(undefined);
   const lastAvailability=React.useRef<{scope:string;available:boolean;retryWhileVisible:boolean}|null>(null);
+  const creationChannel = React.useRef<{scope:string; channel:BroadcastChannel}|undefined>(undefined);
+  const publishCreation = React.useCallback((requestId:string, task:AgentTaskView)=>{
+    const destination = creationChannel.current;
+    if (destination?.scope !== scope || task.automationId || restrictedTask(task)) return;
+    const hint={requestId,taskId:task.id,conversationId:task.conversationId};
+    if (!isTaskCreationHint(hint)) return;
+    try { destination.channel.postMessage(hint); } catch { /* Creation already succeeded in this tab. */ }
+  },[scope]);
+  React.useEffect(()=>{
+    if (!base || !enabled || !controlStorageScope || typeof BroadcastChannel === 'undefined') return;
+    let channel:BroadcastChannel;
+    try { channel=new BroadcastChannel('bambook:agent-task-created:'+controlStorageScope); }
+    catch { return; }
+    const connection={scope,channel};
+    creationChannel.current=connection;
+    const inFlight = new Map<string,AbortController>();
+    const receive = async (event:MessageEvent<unknown>)=>{
+      if (!isTaskCreationHint(event.data) || live.current !== scope || !navigator.onLine) return;
+      const hint=event.data;
+      if (inFlight.has(hint.requestId)) return;
+      const controller=new AbortController(), authority=deniedHistory.current;
+      inFlight.set(hint.requestId,controller);
+      const current=()=>creationChannel.current===connection && live.current===scope
+        && deniedHistory.current===authority && !controller.signal.aborted;
+      try {
+        const task=await withRequestDeadline(controller,TASK_READ_TIMEOUT_MS,'提交结果暂时无法核对',signal=>
+          readSubmissionReceipt(base,hint,signal));
+        if (!current() || task.id!==hint.taskId || task.automationId || restrictedTask(task)
+          || personalIdentity.current && task.identityId!==personalIdentity.current) return;
+        setTasks(old=>{
+          if (!current() || restrictedReports.current.has(task.id)
+            || old.some(item=>item.id===task.id&&restrictedTask(item))) return old;
+          return upsertTask(old,task);
+        });
+      } catch { /* A peer hint only allows a read. Keep local history intact on failure. */ }
+      finally { inFlight.delete(hint.requestId); }
+    };
+    channel.addEventListener('message',receive);
+    return ()=>{
+      creationChannel.current=undefined;
+      channel.removeEventListener('message',receive);
+      channel.close();
+      for (const controller of inFlight.values()) controller.abort();
+    };
+  },[base,enabled,controlStorageScope,scope]);
   const checkReceipts = React.useCallback(async function reconcileReceipts(mode: 'startup'|'manual'|'reconnect', conversation?: string) {
     if (!base || !enabled || live.current!==scope || (mode==='reconnect'&&!navigator.onLine)) return;
     if (receiptRead.current || sendRequest.current) {
@@ -391,11 +450,8 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
           if (signal.aborted || !authorized() || pending.current.get(fingerprint)!==entry) return;
           pending.current.delete(fingerprint);
           savePendingSubmissions(scope,pending.current);
-          setTasks(old=>{
-            const existing=old.find(item=>item.id===task.id);
-            return existing ? old.map(item=>mergeTaskUpdate(item,task))
-              : [...old,task].sort((a,b)=>a.createdAt.localeCompare(b.createdAt));
-          });
+          setTasks(old=>upsertTask(old,task));
+          publishCreation(entry.requestId,task);
           setSendFailure(old=>old&&(entry.sourceConversationId??entry.conversationId)===old.conversationId?undefined:old);
           setRecoveredSubmissions(old=>[...old,{...entry,fingerprint}]);
         })));
@@ -414,7 +470,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
         if(receiptReconnectPending.current)void reconcileReceipts('reconnect');
       }
     }
-  },[base,enabled,scope]);
+  },[base,enabled,publishCreation,scope]);
   const clearDeniedHistory = React.useCallback(()=>{
     deniedHistory.current++;trackedOrigin.current=undefined;
     receiptReconnectPending.current=false;receiptRead.current?.abort();
@@ -928,9 +984,8 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       pending.current.delete(fingerprint);
       savePendingSubmissions(bound,pending.current);
       const item = target && !result.item.conversationId ? { ...result.item, conversationId:target } : result.item;
-      setTasks(old => old.some(task => task.id === item.id)
-        ? old.map(task => mergeTaskUpdate(task,item))
-        : [...old,item]);
+      setTasks(old => upsertTask(old,item));
+      publishCreation(requestId,item);
       window.dispatchEvent(new Event('bambook:agent-task-update'));
       return item;
     } catch (e) {
