@@ -37,6 +37,7 @@ export function useXiaozhuActivity(workspaceId: string | undefined, scope: strin
     let live = true;
     let timer: number | undefined;
     let request: AbortController | undefined;
+    const suspended = Symbol('activity suspended');
     let recheck = false;
     let recentlyActive = false;
     // Clear stale tasks without reopening an intent already invalidated by a denial or an empty list.
@@ -59,11 +60,12 @@ export function useXiaozhuActivity(workspaceId: string | undefined, scope: strin
         recentlyActive = items.length > 0;
         if (recentlyActive) next = ACTIVE_INTERVAL;
       } catch (error) {
+        if (!live || controller.signal.reason === suspended) return;
         const status = (error as {status?: number} | undefined)?.status;
         const transient = controller.signal.aborted || status === 0 || status === 408 || (status ?? 0) >= 500;
         if (recentlyActive && transient) next = ACTIVE_INTERVAL;
         recentlyActive = false;
-        if (live && !document.hidden) {
+        if (!document.hidden) {
           if (status === 401 || status === 403 || status === 404) setSnapshot({ scope, status: 'denied' });
           else forgetDisplayedTasks();
         }
@@ -81,8 +83,7 @@ export function useXiaozhuActivity(workspaceId: string | undefined, scope: strin
     const suspend = () => {
       window.clearTimeout(timer);
       recheck = false;
-      recentlyActive = false;
-      request?.abort();
+      request?.abort(suspended);
       forgetDisplayedTasks();
     };
     const wake = () => {
