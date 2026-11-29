@@ -1234,6 +1234,9 @@ it.each(['unique','duplicate','older','unavailable','oversized'] as const)('uses
     await act(async()=>second.click());
     await escape();
     expect(button('移除附件 quantity.xlsx（2）')).toBeTruthy();
+    mock.workspace.readTaskAttachment.mockClear();
+    await click('预览原附件 quantity.xlsx（2）');
+    expect(mock.workspace.readTaskAttachment).toHaveBeenCalledExactlyOnceWith(original.id,original.attachments[0]);
   }
   expect(mock.api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
 });
