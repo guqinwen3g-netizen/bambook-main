@@ -1934,8 +1934,8 @@ it.each(['confirmed','rejected'] as const)('prefetches the explicitly referenced
 
 it.each([
  ['confirmed','拟修改引用订单草稿的付款说明。'],
- ['confirmed','先核对关联的未提交模拟订单，只提交一条待本人确认的修改提议。'],
- ['rejected','Revise the payment note on the linked unsubmitted order and propose the change.'],
+ ['confirmed','先核对关联的未提交模拟订单，只提交一条待本人确认的付款说明修改提议。其他任何字段、条目和状态保持。'],
+ ['rejected','Revise the payment note on the linked unsubmitted order and propose the change. Keep other fields, line items and status unchanged.'],
 ] as const)('reads the selected order draft before reporting a %s decision for %s',async(outcome,instructions)=>{
  const proposed='T/T 30% 定金，收到装箱单后核对';
  const current=outcome==='confirmed'?proposed:'T/T 30% 定金，收到商业发票后核对';
@@ -2054,7 +2054,7 @@ it.each(['unique','duplicate'] as const)('reads back a confirmed draft removal w
  delete kept.img;
  f.worker.start(3_600_000);
  const {body:{item:task}}=await f.human.post(f.base+'/personal-agent/tasks').send({
-  requestId:randomUUID(),name:'复核模拟草稿条目',instructions:'请从引用的订单草稿中移除款号 SIM-REMOVE 的条目。',intentRefs:[{kind:'orders',id:orderId}],
+  requestId:randomUUID(),name:'复核模拟草稿条目',instructions:'请从引用的订单草稿中移除款号 SIM-REMOVE 的条目。其余订单行保持不变。',intentRefs:[{kind:'orders',id:orderId}],
  }).expect(201);
  await f.drain();
  if(duplicate){
