@@ -22,7 +22,11 @@ export type PlatformTaskWorkerOptions={cooldownStore?:LlmProviderCooldownStore;c
 export function platformTaskClock(now:number){return{now:new Date(now+8*60*60_000).toISOString().replace(/Z$/,'+08:00'),utc:new Date(now).toISOString(),timeZone:'Asia/Shanghai'};}
 const CUSTOMER_UPDATE = MIST_COMMAND_CATALOG.find(command => command.type === 'customer.update')?.type;
 const ORDER_DRAFT = MIST_COMMAND_CATALOG.find(command => command.type === 'order.governance.saveDraft');
-const ORDER_DRAFT_RULE='orderDraftCommand 是已附的原始命令目录参数。若本人要求修改该订单草稿并提交待确认提议，且相关原单和要修改的明细均已读取，直接用该命令的 bambook_execute 提交一次。服务端完整预演通过后仅生成提议，等待本人确认，不直接修改订单。无须另查同一命令或单独请求预演。本人只要求分析或预演时，保持只读或使用 bambook_preview。只改主单字段时，不逐行读取应保持原样的条目。缺资料或发现冲突时仍须回源核对。';
+const ORDER_DRAFT_RULE=[
+  'orderDraftCommand 是已附的原始命令目录参数。先核对原单和实际要修改的字段。如果几份业务依据冲突且本人尚未指定采用哪一份，先用 question 列出各来源及差异并问本人采用哪一份，等答复再提交提议。',
+  '本人明确选定依据后，采用选定来源的值。要求照原文填写时，逐字复制原值，包括标点和编号。只改本人指定字段，其他必填字段沿用刚回读的原单值。只改主单字段时，不逐行读取应保持原样的条目。',
+  '本人要求提交待确认提议且资料齐全时，直接用该命令的 bambook_execute 提交一次。服务端完整预演通过后仅生成提议，等待本人确认，不直接修改订单。无须另查同一命令或单独请求预演。本人只要求分析或预演时，保持只读或使用 bambook_preview。缺资料时仍须回源核对。',
+].join('');
 function readSelectedOrderDraft(context:PlatformTaskContext){
   const selected=context.task.intentRefs?.length===1?context.task.intentRefs[0]:undefined;
   if(selected?.kind!=='orders'||context.task.mode!=='operate'||context.requiresRead||context.proposalReadBack)return undefined;
