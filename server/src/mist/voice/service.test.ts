@@ -248,7 +248,7 @@ it('creates only explicit new tasks from matched final ASR items in continuous m
   final('asr-a',first);
   start('asr-conversation'); final('asr-conversation','请暂停现有任务');
   start('asr-empty'); final('asr-empty','新建任务：，');
-  start('asr-missing-separator'); final('asr-missing-separator','请新建任务核对交期');
+  start('asr-missing-separator'); final('asr-missing-separator','请新建任务通常需要权限');
   start('asr-too-long'); final('asr-too-long','新建任务：'+ '核'.repeat(4000));
   start('asr-en-plain'); final('asr-en-plain','new task needs an owner');
   final(undefined,'新建任务：不能没有语音编号');
@@ -258,16 +258,18 @@ it('creates only explicit new tasks from matched final ASR items in continuous m
   start('asr-en'); final('asr-en',english);
   const englishAlias = 'Create a new task: review the next order';
   start('asr-en-alias'); final('asr-en-alias',englishAlias);
-  await wait(() => messages.filter(message => message.creationRequestId).length === 4);
+  const joined = '请新建任务核对交期';
+  start('asr-joined'); final('asr-joined',joined);
+  await wait(() => messages.filter(message => message.creationRequestId).length === 5);
   expect(received.find(message => message.type === 'session.create').session.tools).toEqual([]);
-  expect(b.createContinuousTask.mock.calls.map(([text])=>text)).toEqual([first,second,english,englishAlias]);
-  expect(b.createContinuousTask.mock.calls.map(([, , , title])=>title)).toEqual(['核对第一张订单','整理第二张订单','verify shipping dates','review the next order']);
+  expect(b.createContinuousTask.mock.calls.map(([text])=>text)).toEqual([first,second,english,englishAlias,joined]);
+  expect(b.createContinuousTask.mock.calls.map(([, , , title])=>title)).toEqual(['核对第一张订单','整理第二张订单','verify shipping dates','review the next order','核对交期']);
   const ids = b.createContinuousTask.mock.calls.map(([,requestId,sessionId])=>{
     expect(sessionId).toBe(ticket.id);
     expect(requestId).toMatch(/^voice-[a-f0-9]{56}$/);
     return requestId;
   });
-  expect(new Set(ids).size).toBe(4);
+  expect(new Set(ids).size).toBe(5);
   expect(messages.filter(message=>message.creationRequestId).map(message=>message.creationRequestId)).toEqual(ids);
   expect(messages.some(message=>message.type==='notice'&&message.code==='VOICE_CONTINUOUS_TOO_LONG')).toBe(true);
   expect(b.submit).not.toHaveBeenCalled(); expect(b.control).not.toHaveBeenCalled();
