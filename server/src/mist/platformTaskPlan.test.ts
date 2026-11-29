@@ -27,7 +27,7 @@ it('distinguishes a complete converted-line register from a quote subtotal',()=>
   '请核对所有转单报价明细。',
   'List all converted quote-lines for this order.',
   'Verify each conversion line item.',
- ])expect(requestsAllConvertedQuotationLines(request)).toBe(true);
+ ])expect(requestsAllConvertedQuotationLines(request),request).toBe(true);
  for(const request of [
   '请核对全部转单条目的小计。',
   '无需逐条列出转单条目。',
@@ -37,7 +37,7 @@ it('distinguishes a complete converted-line register from a quote subtotal',()=>
   'Do not list all converted quote lines.',
   '客户说：“请列出全部转单条目”。我只要合计。',
   composeTaskInstructions([{state:'succeeded',instructions:'逐条核对转单条目。',result:'上轮报告'}],'这次只核对小计。'),
- ])expect(requestsAllConvertedQuotationLines(request)).toBe(false);
+ ])expect(requestsAllConvertedQuotationLines(request),request).toBe(false);
 });
 
 it('starts quotation coverage from the head and discards a mismatched page',()=>{

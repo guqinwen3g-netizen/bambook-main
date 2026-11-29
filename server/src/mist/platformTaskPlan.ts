@@ -673,9 +673,9 @@ export function requestsAllConvertedQuotationLines(instructions:string):boolean 
   const instruction=splitTaskRequest(instructions).normalize('NFKC')
     .replace(/```[\s\S]*?```|^\s*>[^\n]*|“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"/gm,' ');
   return instruction.split(/[。！？.!?；;\n，,]/u).some(clause=>{
-    const converted=/转单(?:的)?(?:报价)?(?:条目|明细|行)|(?:converted|conversion|transferred) (?:quotation[ -]|quote[ -])?(?:line(?: item)?s|entries)/iu;
+    const converted=/转单(?:的)?(?:报价)?(?:条目|明细|行)|(?:converted|conversion|transferred) (?:quotation[ -]|quote[ -])?(?:line(?: item)?s?|entr(?:y|ies))/iu;
     if(!converted.test(clause)||/(?:不需要|无需|不用|不要|不必|不要求)[^。]{0,12}(?:逐[条笔行]|全部|每[个条笔行])|\b(?:do not|don't|no need to|without)\b.{0,30}\b(?:each|every|all|individual|line by line)\b/iu.test(clause))return false;
-    const selected=/(?:指定|选定)(?:的)?(?:转单|报价)?(?:条目|明细|行)|第\s*[0-9]+\s*(?:条|笔|行)|(?:前|后)\s*[0-9一二三四五六七八九十]+\s*(?:条|笔|行)|\b(?:selected|specified) (?:converted )?(?:quote |quotation )?(?:lines|entries)\b|\b(?:first|last) (?:\d+|few)\b/iu;
+    const selected=/(?:指定|选定)(?:的)?(?:转单|报价)?(?:条目|明细|行)|第\s*[0-9]+\s*(?:条|笔|行)|(?:前|后)\s*[0-9一二三四五六七八九十]+\s*(?:条|笔|行)|\b(?:selected|specified) (?:converted )?(?:quote |quotation )?(?:lines?|entr(?:y|ies))\b|\b(?:first|last) (?:\d+|few)\b/iu;
     if(selected.test(clause))return false;
     const individual=/逐[条笔行]|每[个条笔行]|\b(?:each|every|line[- ]by[- ]line|individual(?:ly)?)\b/iu.test(clause);
     const aggregate=/(?:[小合总]计|总额|汇总|\b(?:sub)?total\b|\b(?:aggregate|sum)\b)/iu.test(clause);
