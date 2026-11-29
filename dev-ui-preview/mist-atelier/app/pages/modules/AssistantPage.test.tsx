@@ -864,6 +864,40 @@ it.each([false,true])('starts another conversation without reopening the origina
   expect(mock.api.mock.calls.filter(([,init])=>init?.method==='POST')).toHaveLength(1);
 });
 
+it('keeps an unresolved original listed after refresh and recovers it on reconnect',async()=>{
+ const first='c_pending_reload',second='c_active_reload',requestId='00000000-0000-4000-8000-000000000083';
+ const instructions='第一笔提交待复核',draftKey=JSON.stringify([instructions,[]]);
+ sessionStorage.setItem('mist.xiaozhu.conversation:session-a:workspace',second);
+ sessionStorage.setItem('mist.assistant.conversation:session-a:workspace',JSON.stringify({question:'第二份草稿',selected:[],messages:[],
+  inactiveDrafts:[[first,{question:instructions,selected:[]}]]}));
+ sessionStorage.setItem('mist.xiaozhu.submissions:session-a:workspace',JSON.stringify([['first',{
+  requestId,instructions,draftKey,conversationId:first,sourceConversationId:first,locale:'zh-CN',hasAttachments:true,
+ }]]));
+ let onlineReceipt=false,reads=0;
+ mock.fetch.mockResolvedValue({ok:true,json:async()=>({configured:true})});
+ mock.api.mockImplementation(async(url:string)=>{
+  if(url.endsWith('/agent-task-capabilities'))return {platformAvailable:true};
+  if(url.endsWith('/receipt/'+requestId)){
+   reads++;
+   if(!onlineReceipt)throw Object.assign(new Error('暂时无法核对'),{status:503});
+   return {item:{id:'reload-recovered',conversationId:first,identityId:'personal',executor:'platform',name:instructions,
+    instructions,state:'succeeded',result:'原报告已恢复',questions:[],waitingProposalIds:[],
+    createdAt:'2026-11-24T00:00:00Z',updatedAt:'2026-11-24T00:01:00Z'}};
+  }
+  return {items:[],nextCursor:null};
+ });
+ await mount();
+ const marker=()=>host.querySelector('.mist-xz-nav [aria-label="提交结果待核对"]');
+ expect(reads).toBe(1);
+ expect(marker()?.closest('button')?.textContent).toContain(instructions);
+ onlineReceipt=true;
+ await act(async()=>window.dispatchEvent(new Event('online')));
+ expect(reads).toBe(2);
+ expect(marker()).toBeNull();
+ expect(host.querySelector('textarea')?.value).toBe('第二份草稿');
+ expect(mock.api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
+});
+
 it('recovers an available receipt while another receipt in the same conversation stalls', async()=>{
  vi.useFakeTimers();
  try {
