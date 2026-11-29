@@ -273,12 +273,14 @@ export function AssistantPage(){
     if(!message)setFiles([...files,...incoming]);
   };
   const reuseAttachment=(task:AgentTaskView,file:TaskAttachment)=>{
-    if(task.conversationId!==conversationId||attachmentRefs.some(ref=>ref.fileId===file.id))return;
+    if(task.conversationId!==conversationId||task.contentRestricted||task.state==='access_changed'
+      ||attachmentRefs.some(ref=>ref.fileId===file.id))return false;
     const message=attachmentSelectionSizeIssue([...files,...attachmentRefs],[file]);
     setAttachmentIssue(message?{scope:attachmentScope,message,reference:true}:undefined);
-    if(message)return;
+    if(message)return false;
     setAttachmentRefs([...attachmentRefs,{taskId:task.id,fileId:file.id,name:file.name,size:file.size}]);
     if(!picker)field.current?.focus();
+    return true;
   };
   const cowork=useXiaozhuCowork(w.workspace?.id,scope,canChat&&!readOnlyRoute,conversationId,originTaskId,taskControlRequests,controlStorageScope);
   React.useEffect(()=>{
@@ -480,7 +482,7 @@ export function AssistantPage(){
   if(picker&&pickingAttachments){
     const keyword=query.trim().toLocaleLowerCase();
     for(const task of [...visibleTasks].reverse()){
-      if(task.conversationId!==conversationId)continue;
+      if(task.conversationId!==conversationId||task.contentRestricted||task.state==='access_changed')continue;
       for(const file of task.attachments??[]){
         if(file.name.toLocaleLowerCase().includes(keyword)&&!attachmentChoices.has(file.id))attachmentChoices.set(file.id,{task,file});
       }
@@ -512,8 +514,16 @@ export function AssistantPage(){
   const data=(kind==='customers'?(w.state?.customers??[]).map(c=>({id:'customers:'+c.id,entityId:c.id,label:c.name,detail:[c.country,c.grade].filter(Boolean).join(' · '),view:'crm'})):kind==='purchases'?(w.state?.fulfillment.purchases??[]).filter(p=>p.state!=='cancelled').map(p=>({id:'purchases:'+p.id,entityId:p.id,label:p.code+' · '+p.supplier,detail:p.description,view:'procurement'})):kind==='shipments'?(w.state?.fulfillment.shipments??[]).filter(x=>x.state!=='cancelled').map(x=>({id:'shipments:'+x.id,entityId:x.id,label:x.code+' · '+x.customer,detail:x.state,view:'shipments'})):kind==='developments'?(w.state?.devs??[]).map(d=>({id:'developments:'+d.id,entityId:d.id,label:d.code+' · '+d.name,detail:d.state,view:'development/detail'})):kind==='orders'?(w.state?.orders??[]).map(o=>({id:'orders:'+o.id,entityId:o.id,label:o.code+' · '+o.customer,detail:o.state+' · '+money(o.amount)+' '+o.currency,view:'orders/detail'})):kind==='invoices'?(w.state?.invoices??[]).map(i=>({id:'invoices:'+i.id,entityId:i.id,label:i.code+' · '+i.customer,detail:'未收 '+money(i.open)+' '+i.currency,view:'invoices'})):(w.platform?.risks??[]).map(r=>({id:'risks:'+r.id,entityId:r.id,label:r.title,detail:label[r.state],view:'risks'}))).filter(r=>canReadSource&&(!sourceQuery||(r.label+' '+r.detail).toLowerCase().includes(sourceQuery)));
   const toggle=(r:{id:string;label:string})=>setSelected(list=>list.some(s=>s.id===r.id)?list.filter(s=>s.id!==r.id):list.length>=12?list:[...list,{id:r.id,label:r.label}]);
   const addSourceFromSearch = (event: React.KeyboardEvent<HTMLInputElement>) => {
-    if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.repeat || pickingAttachments
-      || !sourceQuery || w.loading || busy || data.length !== 1 || selected.length >= 12) return;
+    if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.repeat || !sourceQuery || busy) return;
+    if (pickingAttachments) {
+      if (!cowork.available || cowork.loading || cowork.error || cowork.hasMore
+        || uncheckedAttachments.length || attachmentChoices.size !== 1) return;
+      const [choice] = attachmentChoices.values();
+      event.preventDefault();
+      if (reuseAttachment(choice.task, choice.file)) setPicker(false);
+      return;
+    }
+    if (w.loading || data.length !== 1 || selected.length >= 12) return;
     const [source] = data;
     if (ids.includes(source.id)) return;
     event.preventDefault();

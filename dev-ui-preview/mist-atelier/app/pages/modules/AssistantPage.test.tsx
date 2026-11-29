@@ -1190,6 +1190,40 @@ it.each(['report','preview'])('cancels an original download when the %s loses ac
  expect(signals[1].aborted).toBe(false);
 });
 
+it.each(['unique','duplicate','older','unavailable','oversized'] as const)('uses Enter for an unambiguous eligible original attachment (%s)',async condition=>{
+  const conversationId='c_keyboard_original',original={id:'keyboard-original',identityId:'personal',executor:'platform',conversationId,
+    name:'原附件任务',instructions:'原附件任务',state:'succeeded',result:'已读取',questions:[],waitingProposalIds:[],
+    createdAt:'2026-11-24T00:00:00Z',updatedAt:'2026-11-24T00:01:00Z',
+    attachments:[{id:'file-1',name:'quantity.xlsx',size:condition==='oversized'?9*1024*1024:42}]};
+  const other={...original,id:'another-original',attachments:[{id:'file-2',name:'quantity.xlsx',size:43}]};
+  sessionStorage.setItem('mist.xiaozhu.conversation:session-a:workspace',conversationId);
+  mock.fetch.mockResolvedValue(response({configured:true}));
+  mock.api.mockImplementation(async(url:string)=>{
+    if(url.endsWith('/agent-task-capabilities'))return {platformAvailable:condition!=='unavailable'};
+    if(url.endsWith('/agent-tasks'))return {items:condition==='duplicate'?[original,other]:[original],
+      nextCursor:condition==='older'?'older-tasks':null};
+    if(url.includes('?cursor='))return {items:[],nextCursor:condition==='older'?'older-tasks':null};
+    return {items:[],nextCursor:null};
+  });
+  await mount();
+  const field=await question('继续核对 ');
+  field.focus();
+  await act(async()=>field.dispatchEvent(new KeyboardEvent('keydown',{key:'@',bubbles:true,cancelable:true})));
+  const menu=getByRole(document.body,'combobox',{name:'检索对象'}) as HTMLSelectElement;
+  await act(async()=>{menu.value='attachments';menu.dispatchEvent(new Event('change',{bubbles:true}));});
+  const search=getByRole(document.body,'textbox',{name:'附件文件名'}) as HTMLInputElement;
+  await act(async()=>{
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(search,'quantity.xlsx');
+    search.dispatchEvent(new Event('input',{bubbles:true}));
+  });
+  await act(async()=>search.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true})));
+  expect(button('移除附件 quantity.xlsx')!==undefined).toBe(condition==='unique');
+  expect(document.body.contains(search)).toBe(condition!=='unique');
+  if(condition==='unique')expect(document.activeElement).toBe(field);
+  if(condition==='oversized')expect(document.body.textContent).toContain('quantity.xlsx 超过 8 MiB');
+  expect(mock.api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
+});
+
 it.each([true,false])('finds and downloads an attached original with model availability %s', async available => {
   const original = {
     id: '00000000-0000-4000-8000-000000000041',
