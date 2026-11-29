@@ -170,6 +170,7 @@ function TaskPanel({workspaceId,scope,onConnections,rowAction,refreshSignal,onTa
    const previous=detailRef.current;
    if(previous?.id===id&&item.version<previous.version)return;
    if(contentRestricted(item)){hideDetailContents(id,item);return;}
+   if(previous?.id===id&&!isCurrentTaskUpdate(previous,item))return;
    const pending=taskControlRequests.get(id);
    if(pending?.action==='answer'&&!pending.hasAttachments&&item.version>pending.version){
     taskControlRequests.delete(id);
@@ -181,9 +182,10 @@ function TaskPanel({workspaceId,scope,onConnections,rowAction,refreshSignal,onTa
    }
    setCurrentDetail(item);setDetailError('');setDetailNeedsRead(false);
    if(previous?.id===id&&previous.state!==item.state)void readDetailHistory(id,{refresh:true,afterStateChange:true});
-   setPage(page=>({...page,items:page.items.map(row=>row.id===id&&row.version<=item.version?item:row)}));
+   setPage(page=>({...page,items:page.items.map(row=>row.id===id&&isCurrentTaskUpdate(row,item)?item:row)}));
    if(!previous||previous.id!==id||previous.version!==item.version||previous.updatedAt!==item.updatedAt
-    ||contentRestricted(previous)!==contentRestricted(item))onTaskUpdateRef.current?.(item);
+    ||previous.snapshotVersion!==item.snapshotVersion||contentRestricted(previous)!==contentRestricted(item))
+    onTaskUpdateRef.current?.(item);
   }catch(error){
    if(!current())return;
    const message=error instanceof Error?error.message:'任务详情读取失败';
@@ -225,7 +227,8 @@ function TaskPanel({workspaceId,scope,onConnections,rowAction,refreshSignal,onTa
     const detailAdvanced=latest!==selectedSnapshot&&selectedGeneration===detailGeneration.current;
     const items=result.items.flatMap(row=>{
      if(!detailAdvanced||row.id!==selected)return [row];
-     if(latest?.id===selected&&latest.version>=row.version)return [latest];
+     if(latest?.id===selected&&(isCurrentTaskUpdate(row,latest)
+      ||contentRestricted(latest)&&latest.version>=row.version))return [latest];
      return latest===null?[]:[row];
     });
     loadedPages.current=append?loadedPages.current+result.pages:result.pages;

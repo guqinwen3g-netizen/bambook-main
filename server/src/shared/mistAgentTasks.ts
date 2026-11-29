@@ -50,6 +50,8 @@ export type AgentTaskTrailItem = {
 export type AgentTaskView = {
   id: string; identityId: string; identityName: string; name: string; ownerId: string; ownerName: string;
   instructions: string; state: AgentTaskState; version: number; createdAt: string; updatedAt: string; expiresAt: string;
+  /** Read-only record revision. Controls continue to use version. */
+  snapshotVersion?: number;
   mode: 'read'|'operate';
   stepsUsed: number; stepLimit: number; runtimeUsedMs: number; runtimeLimitMs: number;
   lastHeartbeatAt: string | null; checkpoint: string; waitingProposalIds: string[]; result: string;
