@@ -790,20 +790,21 @@ it.each([
  expect(mock.api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
 });
 
-it('allows editing the next draft while acknowledging a submission in its original conversation',async()=>{
+it.each([false,true])('allows editing the next draft while acknowledging the original submission (lost response=%s)',async lost=>{
   const first='c_submit_original',second='c_next_draft',createdAt='2026-11-24T00:00:00Z';
   const history=[{id:'old-a',conversationId:first,name:'第一段对话',instructions:'第一段对话'},
     {id:'old-b',conversationId:second,name:'第二段对话',instructions:'第二段对话'}].map(item=>({
     ...item,identityId:'personal',executor:'platform',state:'succeeded',result:'原报告',questions:[],
     waitingProposalIds:[],createdAt,updatedAt:createdAt,
   }));
-  let finish:(value:unknown)=>void=()=>{};
-  const response=new Promise(resolve=>{finish=resolve;});
+  const response=Promise.withResolvers<unknown>();
+  const result={item:{...history[0],id:'new-a',instructions:'提交第一项问题',result:'新报告应留在第一段'}};
   sessionStorage.setItem('mist.xiaozhu.conversation:session-a:workspace',first);
   mock.fetch.mockResolvedValue({ok:true,json:async()=>({configured:true})});
   mock.api.mockImplementation(async(url:string,init?:RequestInit)=>{
     if(url.endsWith('/agent-task-capabilities'))return {platformAvailable:true};
-    if(url.endsWith('/personal-agent/tasks')&&init?.method==='POST')return response;
+    if(url.endsWith('/personal-agent/tasks')&&init?.method==='POST')return response.promise;
+    if(url.includes('/personal-agent/tasks/receipt/'))return result;
     return {items:url.endsWith('/agent-tasks')?history:[],nextCursor:null};
   });
   await mount();
@@ -818,12 +819,21 @@ it('allows editing the next draft while acknowledging a submission in its origin
   await click('引用业务记录');
   await click('加入问题');
   await act(async()=>document.activeElement?.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true})));
-  await act(async()=>finish({item:{...history[0],id:'new-a',instructions:'提交第一项问题',result:'新报告应留在第一段'}}));
+  await act(async()=>{
+    if(lost)response.reject(Object.assign(new Error('提交响应已中断'),{status:0}));
+    else response.resolve(result);
+  });
   expect(field.value).toBe('另一份草稿继续编辑');
   expect(button('移除 SO-SELECTED · Fixture')).toBeTruthy();
   expect(host.querySelector('[data-task-id="new-a"]')).toBeNull();
+  expect(button('核对提交结果')).toBeUndefined();
   await click('第一段对话');
+  if(lost)await click('核对提交结果');
   expect(host.querySelector('[data-task-id="new-a"]')?.textContent).toContain('新报告应留在第一段');
+  expect(mock.api.mock.calls.filter(([,init])=>init?.method==='POST')).toHaveLength(1);
+  await click('第二段对话');
+  expect(field.value).toBe('另一份草稿继续编辑');
+  expect(button('移除 SO-SELECTED · Fixture')).toBeTruthy();
 });
 
 it('recovers an available receipt while another receipt in the same conversation stalls', async()=>{
