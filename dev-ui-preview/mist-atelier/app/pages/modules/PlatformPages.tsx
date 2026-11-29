@@ -418,6 +418,27 @@ export function AssistantPage(){
     const operation=JSON.stringify([scope,originTaskId,originAttempt]);
     if(!w.workspace?.id||!canChat||originHandled.current===operation)return;
     const controller=new AbortController();
+    const retryOnReconnect=()=>{
+      if(navigator.onLine&&live.current===scope&&originHandled.current===operation){
+        window.removeEventListener('online',retryOnReconnect);
+        setOriginAttempt(value=>value+1);
+      }
+    };
+    const unavailable=(reconnect:boolean)=>{
+      originRead.current=undefined;
+      originHandled.current=operation;
+      setOriginStatus('unavailable');
+      if(reconnect)window.addEventListener('online',retryOnReconnect);
+    };
+    const cleanup=()=>{
+      window.removeEventListener('online',retryOnReconnect);
+      controller.abort();
+      if(originRead.current===controller)originRead.current=undefined;
+    };
+    if(!navigator.onLine){
+      unavailable(true);
+      return cleanup;
+    }
     originRead.current=controller;
     setOriginStatus('loading');
     void originActions.current.refreshTask(originTaskId,controller.signal,{retainOrigin:true}).then(task=>{
@@ -434,14 +455,13 @@ export function AssistantPage(){
       originActions.current.openConversation(task.conversationId,true);
       setOpenedOrigin({scope,conversationId:task.conversationId});
       setOriginFocus({conversationId:task.conversationId,taskId:task.id});
-    }).catch(()=>{
+    }).catch(error=>{
       if(originRead.current===controller&&!controller.signal.aborted){
-        originRead.current=undefined;
-        originHandled.current=operation;
-        setOriginStatus('unavailable');
+        const status=(error as {status?:number})?.status;
+        unavailable(![401,403,404].includes(status??0)&&(!navigator.onLine||status===0));
       }
     });
-    return ()=>{controller.abort();if(originRead.current===controller)originRead.current=undefined;};
+    return cleanup;
   },[originTaskId,w.workspace?.id,scope,canChat,originAttempt]);
   const newConversation=()=>{
     if(readOnlyRoute){
