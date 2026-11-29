@@ -5,7 +5,7 @@ import type { AgentTaskView } from '../../../../../server/src/shared/mistAgentTa
 import { withRequestDeadline } from '../../runtime/requestDeadline';
 import { mistApiRequest } from '../../runtime/workspace';
 
-export function XiaozhuRestoreOriginal({workspaceId,taskId,fileId,onRestored}: {workspaceId:string;taskId:string;fileId:string;onRestored?:(signal:AbortSignal,item?:AgentTaskView)=>void}) {
+export function XiaozhuRestoreOriginal({workspaceId,taskId,fileId,onRestored,onAccessChanged}: {workspaceId:string;taskId:string;fileId:string;onRestored?:(signal:AbortSignal,item?:AgentTaskView)=>void;onAccessChanged:(item:AgentTaskView)=>void}) {
   const picker=React.useRef<HTMLInputElement>(null);
   const active=React.useRef<AbortController|null>(null);
   const [busy,setBusy]=React.useState(false),[error,setError]=React.useState(''),[restored,setRestored]=React.useState(false);
@@ -35,6 +35,9 @@ export function XiaozhuRestoreOriginal({workspaceId,taskId,fileId,onRestored}: {
         try{
           const {item}=await withRequestDeadline(controller,8_000,'补回结果核对超时',signal=>
             mistApiRequest(taskPath,{signal,cache:'no-store'})) as {item?:AgentTaskView};
+          if(current()&&item?.id===taskId&&item.contentRestricted){
+            onAccessChanged(item);return;
+          }
           if(item?.id===taskId&&item.state==='paused'&&!item.contentRestricted&&item.restoredOriginalId===fileId){
             showSuccess(item);return;
           }

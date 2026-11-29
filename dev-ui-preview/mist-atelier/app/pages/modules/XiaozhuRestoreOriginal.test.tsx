@@ -19,8 +19,8 @@ afterEach(()=>{
   act(()=>root.unmount());
   node.remove();
 });
-async function upload(onRestored:()=>void){
-  await act(async()=>root.render(<XiaozhuRestoreOriginal workspaceId="workspace" taskId="task" fileId="second" onRestored={onRestored}/>));
+async function upload(onRestored:()=>void,onAccessChanged=vi.fn()){
+  await act(async()=>root.render(<XiaozhuRestoreOriginal workspaceId="workspace" taskId="task" fileId="second" onRestored={onRestored} onAccessChanged={onAccessChanged}/>));
   await act(async()=>fireEvent.change(node.querySelector('input')!,{target:{files:[new File(['test'],'delivery.docx')]}}));
 }
 
@@ -69,4 +69,16 @@ it('lets the user try again when the status check times out',async()=>{
     expect(api.mock.calls).toHaveLength(2);
     expect(onRestored).not.toHaveBeenCalled();
   }finally{vi.useRealTimers();}
+});
+
+
+it('notifies the task surface when status readback confirms access changed',async()=>{
+  const restricted={id:'task',state:'access_changed',contentRestricted:true};
+  api.mockRejectedValueOnce(Object.assign(new Error('模拟响应断开'),{status:503}))
+    .mockResolvedValueOnce({item:restricted});
+  const onRestored=vi.fn(),onAccessChanged=vi.fn();
+  await upload(onRestored,onAccessChanged);
+  await waitFor(()=>expect(onAccessChanged).toHaveBeenCalledExactlyOnceWith(restricted));
+  expect(onRestored).not.toHaveBeenCalled();
+  expect(api.mock.calls).toHaveLength(2);
 });
