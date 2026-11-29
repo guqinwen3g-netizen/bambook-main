@@ -661,7 +661,7 @@ export function AssistantPage(){
         toast(problem instanceof Error?problem.message:'操作未完成，请重试','bad');
     }
   };
-  const checkProposalReceipt=async(requestId:string):Promise<'confirmed'|'missing'|'unknown'>=>{
+  const checkCommandReceipt=async(requestId:string):Promise<'confirmed'|'missing'|'unknown'>=>{
     let missing=false;
     const receipt=await w.recover({requestId,receiptOnly:true,onMissingReceipt:()=>{missing=true;}});
     return receipt?'confirmed':missing?'missing':'unknown';
@@ -671,7 +671,7 @@ export function AssistantPage(){
     if(!requestId||id!==pendingProposalId||w.saving||!w.isCurrent())return;
     const binding=pendingProposalBinding.current;
     try {
-      const outcome=await checkProposalReceipt(requestId);
+      const outcome=await checkCommandReceipt(requestId);
       if(live.current!==scope||!w.isCurrent())return;
       if(outcome==='confirmed')void cowork.reload();
       else if(pendingProposalBinding.current===binding){
@@ -820,7 +820,7 @@ export function AssistantPage(){
   return <MistPage><ErrorNotice inlinePending={pendingProposalVisible}/><XiaozhuAutomations key={scope} scopeKey={scope} open={rulesOpen} onClose={()=>{setAutomations(false);setAutomationSeed('');if(rulesRoute)nav.go('assistant');}} workspaceId={w.workspace?.id} seed={automationSeed} newRule={newRule} returnRuleId={rulesRoute?(nav.route.automationId??nav.route.id):undefined} returnTaskId={rulesRoute&&nav.route.automationId?nav.route.id:undefined}/><XiaozhuTasks refreshSignal={cowork.tasks.length} open={tasksOpen} onClose={()=>nav.go('assistant')} onTaskUpdate={cowork.applyTaskUpdate}/><AgentProposalDialog incomingAccess={w.workspace?.developmentIncomingAccess} referenceAccess={w.workspace?.developmentReferenceAccess} taskClosePlans={w.workspace?.developmentTaskClosePlans} commercialSampleLoanSources={w.workspace?.commercialSampleLoanSources} canConfirmShippingBasis={w.session.hasPermission('products:write')} state={w.state} scopeKey={attachmentScope} onRejection={w.dismissError} proposal={proposals.find(p=>p.id===proposalId)} onClose={()=>{setMissingProposalReceipt(undefined);setProposalId('');}} run={(command,options)=>w.run(command,options)} pendingRequestId={pendingProposalId===proposalId?w.pending?.requestId:undefined} pendingDecision={pendingProposalId!==proposalId?undefined:pendingCommand?.type==='agent.proposal.reject'?'reject':'confirm'}
     missingOriginalReceipt={missingProposalReceipt===pendingProposalBinding.current}
     onReplayOriginal={async requestId=>{setMissingProposalReceipt(undefined);return !!await w.recover({requestId});}}
-    onRecoverOriginal={requestId=>{setMissingProposalReceipt(undefined);return checkProposalReceipt(requestId);}} onDone={message=>{toast(uiText(message));void cowork.reload();}}/>
+    onRecoverOriginal={requestId=>{setMissingProposalReceipt(undefined);return checkCommandReceipt(requestId);}} onDone={message=>{toast(uiText(message));void cowork.reload();}}/>
     <Drawer open={navDrawer} onClose={()=>setNavDrawer(false)} title={uiText('对话列表')} tone="ai">{leftNav}</Drawer>
     <Drawer open={confirmOpen} onClose={()=>setConfirmOpen(false)} title={uiText('待我确认')} tone="ai"><XiaozhuProposalList proposals={proposals} onOpen={id=>{setConfirmOpen(false);setProposalId(id);}}/></Drawer>
     <Dialog open={!!removing} onClose={()=>setRemoving(undefined)} title={uiText('从列表移除这段对话？')} description={uiText('办理记录和待确认事项仍会保留。')} tone="warn" footer={<><Button variant="quiet" onClick={()=>setRemoving(undefined)}>{uiText('取消')}</Button><Button variant="danger" onClick={()=>removing&&void remove(removing)}>{uiText('移除')}</Button></>}/>
@@ -909,7 +909,13 @@ export function AssistantPage(){
       onClose={()=>setTaskPreview(undefined)}
       load={()=>w.readTaskAttachment(previewTask.id,previewFile)}
       onDownload={()=>downloadVisibleAttachment(previewTask.id,previewFile)} />}
-    <ModuleEditorDialog spec={visibleEditor?.spec??null} onClose={()=>setEditor(current=>current===visibleEditor?null:current)}/>
+    <ModuleEditorDialog spec={visibleEditor?.spec??null} onClose={()=>setEditor(current=>current===visibleEditor?null:current)}
+      onCheckPendingReceipt={async requestId=>{
+        if(!visibleEditor||reportDraftAccess.current.editor!==visibleEditor||!w.isCurrent()||live.current!==scope
+          ||visibleEditor.origin&&!canUseReportDraft(visibleEditor.origin)||w.pending?.requestId!==requestId
+          ||w.pending.command?.type!=='platform.assistant.saveDraft')return 'unknown';
+        return checkCommandReceipt(requestId);
+      }}/>
   </MistPage>;
 }
 export const PLATFORM_PAGES:Record<string,React.FC>={invoices:InvoicePage,pricing:PricingPage,bom:BomPage,risks:RisksPage,claims:ClaimsPage,reports:PlatformReportsPage,dashboard:DashboardPage,'data-center':DataCenterPage,hr:HrOrganizationPage,'business-tools':BusinessToolsPage,assistant:AssistantPage};
