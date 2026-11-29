@@ -293,6 +293,40 @@ it('binds the worksheet choice to the workbook that lacked a sheet name',async()
  expect(complete).toHaveBeenCalledOnce();
 });
 
+it('repairs the range of one supplemental workbook without widening the other',async()=>{
+ const complete=vi.fn(async(input:LlmCompletionInput)=>{
+  const wire=input.messages[0].content;
+  if(!wire.includes('QUOTE-CORRECTED-3'))return tool('bambook_task',{action:'question',question:'请补交报价和成本两份 Excel。'});
+  expect(wire).toContain('COST-KEEP-4');
+  expect(wire).not.toContain('OUTSIDE-');
+  expect(wire).toContain('confirmedScopeCorrections');
+  return tool('bambook_task',{action:'finish',outcome:'succeeded',result:'已核对报价第 3 行、成本第 4 行。'});
+ });
+ const f=await fixture(complete);
+ f.worker.start(3_600_000);
+ const {body:{item}}=await f.human.post(f.base+'/personal-agent/tasks').send({
+  requestId:randomUUID(),name:'核对补交 Excel',instructions:'请只读取 报价.xlsx 工作表「报价」第 2 至第 4 行。请只读取 成本.xlsx 工作表「成本」第 4 行。',
+ }).expect(201);
+ await f.drain();
+ const asking=await f.current(item.id),endpoint=f.base+'/agent-tasks/'+item.id+'/answer';
+ expect(asking.state).toBe('waiting_human');
+ await f.human.post(endpoint).field('answer',JSON.stringify({requestId:randomUUID(),version:asking.version,questionId:asking.questions[0].id,
+  answer:'请只读取 报价.xlsx 工作表「报价」第 5 行。请只读取 成本.xlsx 工作表「成本」第 4 行。'}))
+  .attach('attachments',workbookScopeFixture('报价',3,'QUOTE-CORRECTED-3','OUTSIDE-QUOTE-1'),'报价.xlsx')
+  .attach('attachments',workbookScopeFixture('成本',4,'COST-KEEP-4','OUTSIDE-COST-1'),'成本.xlsx').expect(200);
+ await f.drain();
+ const waiting=await f.current(item.id),correction=waiting.questions.at(-1);
+ expect(waiting.state).toBe('waiting_human');
+ expect(correction.attachmentScopeCorrection).toMatchObject({kind:'worksheet',sourceQuestionId:asking.questions[0].id});
+ expect(complete).toHaveBeenCalledOnce();
+ const answer={version:waiting.version,questionId:correction.id};
+ await f.human.post(endpoint).send({...answer,requestId:randomUUID(),answer:'第 5 行'}).expect(422);
+ await f.human.post(endpoint).send({...answer,requestId:randomUUID(),answer:'第 3 行'}).expect(200);
+ await f.drain();
+ expect(await f.current(item.id)).toMatchObject({state:'succeeded',result:'已核对报价第 3 行、成本第 4 行。'});
+ expect(complete).toHaveBeenCalledTimes(2);
+});
+
 it.each(['PDF','Excel'])('corrects a conflicting supplemental %s range on the same task',async(kind)=>{
  const isPdf=kind==='PDF';
  const name=isPdf?'scope.pdf':'scope.xlsx';
