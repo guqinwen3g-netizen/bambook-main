@@ -265,9 +265,11 @@ it.each(['regular', 'continuous'] as const)('recovers a committed voice task in 
     expect(messages.some(message => message.creationRequestId !== undefined)).toBe(false);
 
     const requestId = 'voice-' + createHash('sha256').update(id + ':' + (mode === 'continuous' ? 'continuous-asr:' + asrId : callId)).digest('hex').slice(0, 56);
+    // Regular speech uses the generated display title. Continuous speech supplies the title after the command prefix.
+    expect(task.name).toBe(mode === 'regular' ? '核对这张模拟订单' : '核对这张模拟订单。');
     const queued = await recover().expect(200).expect('Cache-Control', 'private, no-store');
     expect(queued.body.items).toEqual([{ requestId, item: expect.objectContaining({ id: task.id, conversationId, state: 'queued',
-      name:'核对这张模拟订单。', instructions:original }) }]);
+      name:task.name, instructions:original }) }]);
     if (mode === 'continuous') {
       const previous = (await client.get(base + '/agent-tasks/' + typed.id).expect(200)).body.item;
       expect(previous.state).toBe('waiting_human');
