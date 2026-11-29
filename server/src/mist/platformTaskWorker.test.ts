@@ -547,6 +547,43 @@ it.each(['withdrawn', 'visible'] as const)('projects a paused task and exact pau
  expect(complete).toHaveBeenCalledTimes(1);
 });
 
+it.each(['active', 'revoked'] as const)('reads an exact resume replay without running it again when the execution key is %s', async keyState => {
+ const complete = vi.fn(async () => tool('bambook_task', {action:'finish',outcome:'succeeded',result:'模拟核对完成'}));
+ const f = await fixture(complete);
+ f.worker.start(3_600_000);
+ const creation = {requestId:randomUUID(),identityId:f.id,executor:'platform',name:'核对模拟订单',instructions:'只读核对模拟回执。'};
+ const {item:task} = (await f.human.post(f.base+'/agent-tasks').send(creation).expect(201)).body;
+ const taskPath = f.base+'/agent-tasks/'+task.id;
+ const {item:paused} = (await f.human.post(taskPath+'/pause').send({requestId:randomUUID(),version:task.version}).expect(200)).body;
+ const wake = vi.spyOn(f.worker,'wake');
+ const original = {requestId:randomUUID(),version:paused.version};
+ const resume = async () => (await f.human.post(taskPath+'/resume').send(original).expect(200)).body.item;
+ const resumed = await resume();
+ expect(resumed).toMatchObject({state:'queued',instructions:creation.instructions,version:paused.version+1});
+ expect(wake).toHaveBeenCalledTimes(1);
+ const stored = () => f.local.database.$transaction(async db => (await taskRecord(db,f.workspace.id,task.id)).value);
+ const committed = await stored();
+
+ if (keyState === 'revoked') {
+   await f.human.post(f.base+'/agent-identities/'+f.id+'/revoke').send({requestId:randomUUID()}).expect(200);
+   const restricted = {id:task.id,state:'access_changed',contentRestricted:true,instructions:'',questions:[]};
+   expect(await f.current(task.id)).toMatchObject(restricted);
+   const receipt = (await f.human.get(f.base+'/agent-tasks/receipt/'+creation.requestId).expect(200)).body.item;
+   expect(receipt).toMatchObject(restricted);
+   const replay = await resume();
+   expect(replay).toMatchObject({...restricted,name:'Agent任务',checkpoint:'',result:''});
+   expect(replay).not.toHaveProperty('trail');
+   const denied = await f.human.post(taskPath+'/resume').send({requestId:randomUUID(),version:resumed.version}).expect(401);
+   expect(denied.body.error.code).toBe('AGENT_KEY_INVALID');
+ } else expect(await resume()).toEqual(resumed);
+
+ expect(wake).toHaveBeenCalledTimes(1);
+ expect(await stored()).toEqual(committed);
+ const {items:events} = (await f.human.get(taskPath+'/history').expect(200)).body;
+ expect(events.filter((event:{action:string})=>event.action==='resume')).toHaveLength(1);
+ expect(complete).not.toHaveBeenCalled();
+});
+
 it('only carries authorized task history into a follow-up and masks it when its source is withdrawn', async () => {
  const previousResult = 'HISTORY-AUTHORIZED-ORDER-RECAP';
  const followUpResult = 'HISTORY-FOLLOW-UP-DERIVED-REPORT';

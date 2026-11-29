@@ -234,17 +234,20 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
     ids.delete(id);
     return ids.size ? { scope, ids } : undefined;
   }), [scope]);
-  const acceptCreatedTask = React.useCallback((task: AgentTaskView) => {
-    let item=task;
+  const authorizedSnapshot = React.useCallback((task:AgentTaskView) => {
     if (restrictedTask(task)) {
-      // A verified creation receipt still confirms a denial when its task version is older.
+      // A verified task response still confirms a denial when its task version is older.
       maskReports([task.id]);
       clearStaleProgress(task.id);
-      item=restrictReport(task);
+      return restrictReport(task);
     }
+    return task;
+  },[clearStaleProgress,maskReports]);
+  const acceptCreatedTask = React.useCallback((task: AgentTaskView) => {
+    const item=authorizedSnapshot(task);
     setTasks(old=>upsertTask(old,item));
     return item;
-  },[clearStaleProgress,maskReports]);
+  },[authorizedSnapshot]);
   const live = React.useRef(scope); live.current = scope;
   const origin = React.useRef(originTaskId); origin.current = originTaskId;
   const trackedOrigin = React.useRef<{scope:string;id:string}|undefined>(undefined);
@@ -283,10 +286,13 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
     let changed=false;
     for(const task of tasks){
       const pending=controlKeys.get(task.id);
-      if(pending&&pending.action!=='answer'&&restrictedTask(task))continue;
+      if(!pending)continue;
+      const restricted=restrictedTask(task);
+      const supersededAttachmentAnswer=pending.action==='answer'&&pending.hasAttachments&&task.version>pending.version;
+      if(restricted&&!supersededAttachmentAnswer)continue;
       const awaitingAttachmentReceipt=pending?.action==='answer'&&pending.hasAttachments
         &&(pending.restoredFromStorage||task.questions?.some(question=>question.id===pending.questionId&&question.answeredAt));
-      if(pending&&(task.contentRestricted||!awaitingAttachmentReceipt&&(task.version>pending.version||task.canControl===false))) {
+      if(restricted||!awaitingAttachmentReceipt&&(task.version>pending.version||task.canControl===false)) {
         controlKeys.delete(task.id);
         changed=true;
       }
@@ -1100,10 +1106,12 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
   };
   const applyTaskUpdate = (item?: AgentTaskView) => {
     if (!item || live.current !== scope) return;
-    setTasks(old => old.map(task => mergeTaskUpdate(task, item)));
+    const snapshot=authorizedSnapshot(item);
+    setTasks(old => old.map(task => mergeTaskUpdate(task, snapshot)));
   };
   const track = (task: AgentTaskView, creationRequestId?: string) => {
-    setTasks(old => upsertTask(old,task));
+    if(live.current!==scope)return;
+    setTasks(old=>upsertTask(old,task));
     if (creationRequestId) publishCreation(creationRequestId,task);
   };
   const refreshTask = async (taskId: string, signal: AbortSignal, {retainOrigin = false, requireCurrent = retainOrigin}: {
@@ -1122,12 +1130,12 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
     }
     if (signal.aborted || live.current !== bound) return;
     if (deniedHistory.current !== denial) throw new Error('任务暂时无法核对');
+    // Attachment-only verification may read an original outside the loaded
+    // history. Report masking should not block a later verified reattachment.
+    if (!requireCurrent && restrictedTask(item) && !previous) return item;
     if (requireCurrent) {
       const latest = currentTasks.current.find(task => task.id === taskId) ?? previous;
-      if (restrictedTask(item)) {
-        // Confirmed loss of access applies even when the task snapshot itself is older.
-        maskReports([taskId]);
-      } else if (latest && !isCurrentTaskUpdate(latest, item)) {
+      if (!restrictedTask(item) && latest && !isCurrentTaskUpdate(latest, item)) {
         throw new Error('任务暂时无法核对');
       }
       clearStaleProgress(taskId);
@@ -1135,7 +1143,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
     if (retainOrigin && origin.current === item.id && item.executor === 'platform' && !item.automationId
       && item.conversationId && item.state !== 'access_changed') {
       trackedOrigin.current = {scope:bound,id:item.id};
-      track(item);
+      track(authorizedSnapshot(item));
     } else applyTaskUpdate(item);
     return item;
   };
@@ -1243,16 +1251,16 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       let latest:AgentTaskView;
       try { latest=await readCoworkTask(base,task.id,controller.signal); }
       catch(problem){
-        if(request.action==='resume'&&isCurrent()&&deniedHistory.current===denial
-          &&[401,403,404].includes(Number((problem as {status?:number})?.status)))maskReports([task.id]);
+        if(isCurrent()&&deniedHistory.current===denial
+          &&[401,403,404].includes(Number((problem as {status?:number})?.status))){
+          maskReports([task.id]);
+          clearStaleProgress(task.id);
+        }
         throw problem;
       }
-      if(request.action!=='answer'&&restrictedTask(latest)){
+      if(restrictedTask(latest)){
         // An access mask does not tell the owner whether the earlier operation was applied.
-        if(isCurrent()&&deniedHistory.current===denial){
-          applyTaskUpdate(restrictReport(latest));
-          maskReports([latest.id]);
-        }
+        if(isCurrent()&&deniedHistory.current===denial)applyTaskUpdate(latest);
         return;
       }
       if(request.action!=='answer'){
