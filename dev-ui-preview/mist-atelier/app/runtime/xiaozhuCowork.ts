@@ -53,7 +53,7 @@ export function conversationsOf(tasks: AgentTaskView[], meta: ConversationMeta[]
     if (!key) { const at = Date.parse(t.createdAt); if (!legacy || at - legacy.at > LEGACY_GAP_MS) legacy = { id: 'legacy_' + t.id, at }; else legacy.at = at; key = legacy.id; }
     groups.set(key, [...(groups.get(key) ?? []), t]);
   }
-  return [...groups].map(([id, list]) => ({ id, tasks: list, title: splitRequest(list[0].instructions).split('\n')[0].slice(0, 60) || list[0].name, startedAt: list[0].createdAt, lastAt: list.reduce((m, t) => t.updatedAt > m ? t.updatedAt : m, list[0].updatedAt), active: list.some(t => COWORK_ACTIVE.includes(t.state)), legacy: id.startsWith('legacy_') }))
+  return [...groups].map(([id, list]) => ({ id, tasks: list, title: splitRequest(list[0].instructions).split('\n')[0].slice(0, 60) || list[0].name, startedAt: list[0].createdAt, lastAt: list.reduce((m, t) => t.updatedAt > m ? t.updatedAt : m, list[0].updatedAt), active: list.some(t => !restrictedTask(t) && COWORK_ACTIVE.includes(t.state)), legacy: id.startsWith('legacy_') }))
     .filter(c => !named.get(c.id)?.hidden).map(c => { const title = named.get(c.id)?.title; return title ? { ...c, title } : c; })
     .sort((a, b) => b.lastAt.localeCompare(a.lastAt));
 }
@@ -835,7 +835,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       document.removeEventListener('visibilitychange', wake);
     };
   }, [base, enabled, scope, taskReads, visiblePausedIds]);
-  const activeTasks = tasks.filter(t => COWORK_ACTIVE.includes(t.state));
+  const activeTasks = tasks.filter(t => !restrictedTask(t) && COWORK_ACTIVE.includes(t.state));
   const foregroundId = activeTasks.filter(t => visibleConversationId && t.conversationId === visibleConversationId
     && (t.state === 'running' || t.state === 'queued')).at(-1)?.id;
   const staleProgressIds = staleProgress?.scope === scope ? staleProgress.ids : undefined;
@@ -866,15 +866,27 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       const promise=shareCoworkTaskRead(taskReads,base,id,denial,controller.signal)
         .then(next=>{
           if(controller.signal.aborted||live.current!==scope||deniedHistory.current!==denial)return;
+          const restricted=restrictedTask(next);
+          const snapshot=restricted?restrictReport(next):next;
+          if(restricted){
+            // A confirmed loss of access applies even if the task version is older.
+            maskReports([id]);
+            clearStaleProgress(id);
+          }
           const previous=currentTasks.current.find(task=>task.id===id);
           // A delayed snapshot cannot confirm the progress currently shown by the conversation.
-          if(previous&&mergeTaskUpdate(previous,next)===previous)return;
+          if(previous&&mergeTaskUpdate(previous,snapshot)===previous)return;
           retry.delete(id);
-          setTasks(old=>old.map(task=>mergeTaskUpdate(task,next)));
+          setTasks(old=>old.map(task=>mergeTaskUpdate(task,snapshot)));
           clearStaleProgress(id);
         })
-        .catch(()=>{
+        .catch(error=>{
           if(controller.signal.aborted||live.current!==scope||deniedHistory.current!==denial)return;
+          if([401,403,404].includes(Number((error as {status?:number}|undefined)?.status))){
+            maskReports([id]);
+            clearStaleProgress(id);
+            return;
+          }
           const previous=retry.get(id);
           const delay=previous?Math.min(TASK_RETRY_MAX_MS,previous.delay*2):TASK_RETRY_INTERVAL_MS;
           retry.set(id,{delay,at:performance.now()+delay});
@@ -967,7 +979,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       window.removeEventListener('offline', offline);
       window.removeEventListener('online', refreshVisible);
     };
-  }, [hasProgressTargets, base, enabled, scope, clearStaleProgress, taskReads]);
+  }, [hasProgressTargets, base, enabled, scope, clearStaleProgress, maskReports, taskReads]);
   React.useEffect(() => {
     syncProgressTargets.current?.();
   }, [foregroundId, backgroundIds, base, enabled, scope]);

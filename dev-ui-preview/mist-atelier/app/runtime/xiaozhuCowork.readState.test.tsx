@@ -5,7 +5,7 @@ import {createRoot,type Root} from 'react-dom/client';
 import {afterEach,expect,it,vi} from 'vitest';
 const api=vi.hoisted(()=>vi.fn());
 vi.mock('./workspace',()=>({mistApiRequest:(...args:any[])=>api(...args)}));
-import {useXiaozhuCowork} from './xiaozhuCowork';
+import {conversationsOf,useXiaozhuCowork} from './xiaozhuCowork';
 import {readTaskControls,saveTaskControls} from './xiaozhuControlRequests';
 import {savePendingSubmissions} from './xiaozhuSubmissions';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
@@ -286,6 +286,47 @@ it('honors the foreground retry interval after the device clock moves backward',
   expect(attempts).toBe(2);
   expect(channel.tasks[0].result).toBe('已恢复原任务');
  }finally{clock.mockRestore();vi.useRealTimers();}
+});
+
+it.each(['denied','older restricted'] as const)('hides only the task with confirmed progress access loss (%s)',async kind=>{
+ const privateTask={...task,id:'private-progress',conversationId:'c_private_progress',state:'running',version:4,canControl:true,
+  result:'',checkpoint:'原订单的保密进度',attachments:[{id:'file',name:'原采购附件.pdf'}]};
+ const sibling={...privateTask,id:'other-progress',conversationId:'c_other_progress',checkpoint:'另一项正常进度'};
+ let blocked=false,privateReads=0,siblingReads=0;
+ api.mockImplementation(async(url:string)=>{
+  if(url.endsWith('/agent-tasks'))return {items:[privateTask,sibling],nextCursor:null};
+  if(url.includes('/personal-agent/task-access?'))return {restrictedIds:blocked?[privateTask.id]:[]};
+  if(url.endsWith('/agent-tasks/'+privateTask.id)){
+   privateReads++;
+   if(blocked&&kind==='denied')throw Object.assign(Error('Denied'),{status:403});
+   if(blocked)return {item:{...privateTask,version:3,state:'access_changed',contentRestricted:true,attachments:undefined,checkpoint:''}};
+   return {item:privateTask};
+  }
+  if(url.endsWith('/agent-tasks/'+sibling.id)){siblingReads++;return {item:sibling};}
+  return loaded(url);
+ });
+ vi.useFakeTimers();
+ try{
+  host=document.createElement('div');document.body.append(host);root=createRoot(host);
+  await act(async()=>root!.render(<View conversationId="c_other_conversation"/>));
+  expect(channel.tasks.find(item=>item.id===privateTask.id)?.checkpoint).toBe(privateTask.checkpoint);
+  blocked=true;
+  await act(async()=>{await vi.advanceTimersByTimeAsync(3000);});
+  expect(channel.tasks.find(item=>item.id===privateTask.id)).toMatchObject({contentRestricted:true,checkpoint:'',canControl:false});
+  expect(channel.tasks.find(item=>item.id===privateTask.id)?.attachments).toBeUndefined();
+  expect(channel.staleProgressIds?.has(privateTask.id)).toBeFalsy();
+  expect(conversationsOf(channel.tasks).find(item=>item.id===privateTask.conversationId)?.active).toBe(false);
+  expect(channel.tasks.find(item=>item.id===sibling.id)?.checkpoint).toBe(sibling.checkpoint);
+  const atDenial=privateReads,otherAtDenial=siblingReads;
+  await act(async()=>{await vi.advanceTimersByTimeAsync(6500);});
+  expect(privateReads).toBe(atDenial);
+  expect(siblingReads).toBeGreaterThan(otherAtDenial);
+
+  blocked=false;
+  await act(async()=>root!.render(<View conversationId={privateTask.conversationId}/>));
+  expect(channel.tasks.find(item=>item.id===privateTask.id)?.checkpoint).toBe(privateTask.checkpoint);
+  expect(channel.tasks.find(item=>item.id===privateTask.id)?.contentRestricted).toBeFalsy();
+ }finally{vi.useRealTimers();}
 });
 
 it('shares an active progress request with origin navigation and preserves it if navigation cancels',async()=>{
