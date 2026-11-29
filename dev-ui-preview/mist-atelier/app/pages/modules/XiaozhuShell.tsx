@@ -7,6 +7,7 @@ import { TASK_ATTACHMENT_ACCEPT, taskAttachmentLabels } from '../../../../../ser
 import type { usePersonalAgentVoice } from '../../runtime/personalAgentVoice';
 import type { AssistantAttachmentRef } from '../../runtime/assistantConversation';
 import { TASK_INSTRUCTION_LIMIT } from '../../runtime/xiaozhuCowork';
+import { PreviewOriginal } from './XiaozhuThread';
 
 type Voice = ReturnType<typeof usePersonalAgentVoice>;
 export const voiceInCall = (voice: Voice) => voice.state === 'connecting' || voice.state === 'listening' || voice.state === 'speaking';
@@ -15,7 +16,7 @@ export function XiaozhuComposer({ value, onChange, onSend, ready, busy, submissi
   value: string; onChange: (v: string) => void; onSend: () => void; ready: boolean; busy: boolean; submissionStatus?: string; working?: boolean; onStop?: () => void; stopping?: boolean; onLatest?: () => void;
   sources: Array<{ id: string; label: string }>; onRemoveSource: (s: { id: string; label: string }) => void; onAttach: (trigger?: 'keyboard') => void;
   files: File[]; attachmentError?: string; onAddFiles?: (files: File[]) => void; onRemoveFile: (index: number) => void;
-  attachmentRefs: AssistantAttachmentRef[]; onRemoveAttachmentRef: (fileId: string) => void;
+  attachmentRefs: Array<AssistantAttachmentRef & { preview?: () => void }>; onRemoveAttachmentRef: (fileId: string) => void;
   voice: Voice; voiceAvailable: boolean; field: React.RefObject<HTMLTextAreaElement | null>; placeholder: string; disabled?: boolean;
   voiceDraftAction?: { label:string; run:()=>void; checking?:boolean };
   onCopySpeech?: (text:string)=>void;
@@ -26,8 +27,8 @@ export function XiaozhuComposer({ value, onChange, onSend, ready, busy, submissi
   const [dragging, setDragging] = React.useState(false);
   const acceptsFiles = !!onAddFiles && !busy && !disabled;
   const attachments = [
-    ...files.map((file, index) => ({ key: 'new:' + index, name: file.name, remove: () => onRemoveFile(index) })),
-    ...attachmentRefs.map(file => ({ key: file.fileId, name: file.name, remove: () => onRemoveAttachmentRef(file.fileId) })),
+    ...files.map((file, index) => ({ key: 'new:' + index, name: file.name, preview: undefined, remove: () => onRemoveFile(index) })),
+    ...attachmentRefs.map(file => ({ key: file.fileId, name: file.name, preview: file.preview, remove: () => onRemoveAttachmentRef(file.fileId) })),
   ];
   const attachmentLabels=taskAttachmentLabels(attachments);
   const hasFiles = (event: React.DragEvent) => Array.from(event.dataTransfer.types).includes('Files');
@@ -74,6 +75,7 @@ export function XiaozhuComposer({ value, onChange, onSend, ready, busy, submissi
     {attachmentError && <p className="mist-xz-note" role="alert">{attachmentError}</p>}
     {!!attachments.length && <div className="mist-xz-sources" aria-label={uiText('附件')}>{attachments.map((file,index) =>
       <span key={file.key} className="mist-xz-source" data-attachment><Icon icon={Paperclip} size="xs" /><span title={attachmentLabels[index]}>{attachmentLabels[index]}</span>
+        {file.preview&&<PreviewOriginal name={attachmentLabels[index]} onPreview={file.preview}/>}
         <IconButton size="sm" icon={X} label={uiText('移除附件')+' '+attachmentLabels[index]} disabled={busy} onClick={file.remove} />
       </span>)}</div>}
     {sources.length > 0 && <div className="mist-xz-sources">{sources.map(s => <span key={s.id} className="mist-xz-source"><span>{uiText(s.label)}</span><IconButton size="sm" icon={X} label={uiText('移除 ' + s.label)} disabled={busy} onClick={() => onRemoveSource(s)} /></span>)}</div>}

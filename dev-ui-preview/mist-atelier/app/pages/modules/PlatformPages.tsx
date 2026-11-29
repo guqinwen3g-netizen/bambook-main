@@ -947,11 +947,15 @@ export function AssistantPage(){
   }
   // The composer stop button is only unambiguous for one running task while the composer is idle.
   const composerStopTask=runningTasks.length===1&&cowork.available&&!busy&&!inCall&&!question.trim()?runningTasks[0]:undefined;
-  const visibleAttachmentRefs=attachmentRefs.map(ref=>({
-    ...ref,name:ref.needsVerification?uiText('未核对的原附件')
-      :restrictedTaskIds.has(ref.taskId)?uiText('原件读取权限已变化')
-      :originalNames.get(ref.fileId)??ref.name,
-  }));
+  const visibleAttachmentRefs=attachmentRefs.map(ref=>{
+    if(ref.needsVerification)return {...ref,name:uiText('未核对的原附件')};
+    if(restrictedTaskIds.has(ref.taskId))return {...ref,name:uiText('原件读取权限已变化')};
+    const task=visibleTasks.find(item=>item.id===ref.taskId&&item.conversationId===conversationId
+      &&!item.contentRestricted&&item.state!=='access_changed');
+    const file=task?.attachments?.find(item=>item.id===ref.fileId);
+    return {...ref,name:originalNames.get(ref.fileId)??ref.name,
+      preview:task&&file?()=>previewAttachment(task,file):undefined};
+  });
   const composer=<XiaozhuComposer value={question} onChange={setQuestion} onSend={()=>void send()} onLatest={hasThread&&!atBottom?returnToLatest:undefined} ready={ready} busy={busy} submissionStatus={cowork.busy?uiText(cowork.submittingHere?'正在提交任务':'另一对话正在提交'):undefined} working={!!composerStopTask} stopping={!!composerStopTask&&cowork.controls[composerStopTask.id]?.busy} onStop={active.current?()=>active.current?.abort():composerStopTask?()=>void cowork.cancel(composerStopTask):undefined} sources={selected} onRemoveSource={toggle} onAttach={trigger=>setPicker(trigger??'button')} files={files} attachmentError={currentAttachmentIssue?.message} onAddFiles={!readOnlyRoute&&cowork.available&&!uncheckedAttachments.length?addFiles:undefined} onRemoveFile={index=>{setAttachmentIssue(undefined);setFiles(files.filter((_,i)=>i!==index));}} attachmentRefs={visibleAttachmentRefs} onRemoveAttachmentRef={fileId=>{setAttachmentIssue(undefined);setAttachmentRefs(refs=>refs.filter(ref=>ref.fileId!==fileId));}} voice={voice} voiceDraftAction={voiceDraftAction} onCopySpeech={text=>void copyVoiceDraft(text)} voiceAvailable={!readOnlyRoute&&cowork.available&&(!cowork.loading&&!cowork.error||inCall)} field={field} placeholder={uiText(!canChat?'当前账号无模型助手权限':!hasWorkspace?w.loading?'正在读取公司业务…':'等待公司业务数据':readOnlyRoute?'向小竹提问':'问小竹，或交代一件事')} disabled={!canChat||!hasWorkspace}/>;
   const leftNav=<XiaozhuNav conversations={conversations} activeId={conversationId} onSelect={openConversation} onNew={newConversation} confirmCount={proposals.length} runningCount={running} ruleCount={automationRules.rules.filter(r=>r.enabled).length} draftCount={saved.length} onOpenConfirm={()=>{setNavDrawer(false);setConfirmOpen(true);}} onOpenTasks={()=>{setNavDrawer(false);nav.go('assistant',undefined,{section:'tasks'});}} onOpenRules={()=>{setNavDrawer(false);setAutomations(true);}} onOpenDrafts={()=>{setNavDrawer(false);setDrafts({scope});}} unread={unread} renaming={renaming?.startsWith('nav:')?renaming.slice(4):undefined} setRenaming={id=>setRenaming(id?'nav:'+id:undefined)} onRename={rename} onRemove={id=>setRemoving(id)} hasMore={cowork.hasMore} loadingMore={cowork.loadingMore} moreError={cowork.moreError} onLoadMore={()=>void cowork.loadMore()}/>;
   return <MistPage><ErrorNotice inlinePending={pendingProposalVisible}/>
