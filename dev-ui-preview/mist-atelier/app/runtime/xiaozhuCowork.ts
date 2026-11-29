@@ -400,54 +400,73 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
     catch { return; }
     const connection={scope,channel};
     creationChannel.current=connection;
-    const queued = new Map<string,TaskCreationHint>();
-    const inFlight = new Map<string,{hint:TaskCreationHint;controller:AbortController}>();
+    type ReceiptRead = {hint: TaskCreationHint; retried: boolean};
+    const queued = new Map<string,ReceiptRead>();
+    const inFlight = new Map<string,{read:ReceiptRead;controller:AbortController}>();
+    const retries = new Map<string,number>();
+    const verified = new Map<string,number>();
     const sameConnection = () => creationChannel.current===connection && live.current===scope;
-    const queue = (hint:TaskCreationHint) => {
-      queued.set(hint.requestId,hint);
+    const enqueue = (read:ReceiptRead) => {
+      queued.set(read.hint.requestId,read);
       if(queued.size>THREAD_LIMIT)queued.delete(queued.keys().next().value!);
     };
-    const read = async (hint:TaskCreationHint) => {
-      const controller=new AbortController(), authority=deniedHistory.current;
-      inFlight.set(hint.requestId,{hint,controller});
-      const current=()=>sameConnection()&&deniedHistory.current===authority&&!controller.signal.aborted;
+    const readReceipt = async (read:ReceiptRead) => {
+      const {hint}=read,controller=new AbortController(),authority=deniedHistory.current;
+      inFlight.set(hint.requestId,{read,controller});
+      const authorized=()=>sameConnection()&&deniedHistory.current===authority;
+      const current=()=>authorized()&&!controller.signal.aborted;
       try {
         const task=await withRequestDeadline(controller,TASK_READ_TIMEOUT_MS,'提交结果暂时无法核对',signal=>
           readSubmissionReceipt(base,hint,signal));
         if (!current() || !navigator.onLine || task.id!==hint.taskId || task.automationId || restrictedTask(task)
           || personalIdentity.current && task.identityId!==personalIdentity.current) return;
+        verified.set(hint.requestId,authority);
+        if(verified.size>THREAD_LIMIT)verified.delete(verified.keys().next().value!);
         setTasks(old=>{
           if (!current() || restrictedReports.current.has(task.id)
             || old.some(item=>item.id===task.id&&restrictedTask(item))) return old;
           return upsertTask(old,task);
         });
-      } catch { /* A peer hint only allows a read. Keep local history intact on failure. */ }
-      finally {
-        if(sameConnection()&&!navigator.onLine&&deniedHistory.current===authority)queue(hint);
+      } catch (error) {
+        const status=(error as {status?:number}|undefined)?.status;
+        const temporary=controller.signal.aborted||status===0||status===408||(status??0)>=500;
+        // Offline interruptions already requeue the operation; HTTP failures get one delayed read.
+        if(authorized()&&navigator.onLine&&temporary&&!read.retried&&!queued.has(hint.requestId)&&retries.size<THREAD_LIMIT){
+          const timer=window.setTimeout(()=>{
+            retries.delete(hint.requestId);
+            if(!authorized())return;
+            enqueue({...read,retried:true});
+            drain();
+          },1500);
+          retries.set(hint.requestId,timer);
+        }
+      } finally {
+        if(authorized()&&!navigator.onLine)enqueue(read);
         inFlight.delete(hint.requestId);
         drain();
       }
     };
     function drain(){
       if(!sameConnection()||!navigator.onLine)return;
-      for(const hint of queued.values()){
+      for(const read of queued.values()){
         if(inFlight.size>=4)break;
-        if(inFlight.has(hint.requestId))continue;
-        queued.delete(hint.requestId);
-        void read(hint);
+        const id=read.hint.requestId;
+        if(inFlight.has(id))continue;
+        queued.delete(id);
+        void readReceipt(read);
       }
     }
     const receive = (event:MessageEvent<unknown>)=>{
       if(!sameConnection()||!isTaskCreationHint(event.data))return;
-      const hint=event.data;
-      if(queued.has(hint.requestId)||inFlight.has(hint.requestId))return;
-      queue(hint);
+      const hint=event.data,id=hint.requestId;
+      if(queued.has(id)||inFlight.has(id)||retries.has(id)||verified.get(id)===deniedHistory.current)return;
+      enqueue({hint,retried:false});
       drain();
     };
     const disconnect = () => {
       if(!sameConnection())return;
-      for(const {hint,controller} of inFlight.values()){
-        queue(hint);
+      for(const {read,controller} of inFlight.values()){
+        enqueue(read);
         controller.abort();
       }
     };
@@ -461,6 +480,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       window.removeEventListener('online',drain);
       channel.close();
       queued.clear();
+      for(const timer of retries.values())window.clearTimeout(timer);
       for(const {controller} of inFlight.values())controller.abort();
     };
   },[base,enabled,controlStorageScope,scope]);
