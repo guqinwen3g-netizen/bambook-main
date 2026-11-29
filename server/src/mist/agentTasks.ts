@@ -186,11 +186,10 @@ const hasUnansweredQuestion=(c:TaskRecord)=>(c.questions??[]).some(q=>!q.answere
 export function isPersonalPlatformTask(c:TaskRecord):boolean{
   return c.executor==='platform'&&!c.automationId&&c.identityId===personalIdentityId(c.workspaceId,c.ownerId);
 }
-export function restorableTaskOriginal(c:TaskRecord):MistStoredFile|undefined{
-  if(c.state!=='paused'||!isPersonalPlatformTask(c))return;
+export function restorableTaskOriginal(c:TaskRecord,now:number):MistStoredFile|undefined{
+  if(c.state!=='paused'||!isPersonalPlatformTask(c)||c.expiresAt<=now||c.stepsUsed>=STEP_LIMIT||usedRuntime(c,now)>=RUNTIME_LIMIT)return;
   const fileId=c.platform?.unavailableOriginalId;
-  if(!fileId||c.attachmentOrigins?.some(origin=>origin.fileId===fileId))return;
-  return c.attachments?.find(file=>file.id===fileId&&!!file.sha256);
+  return fileId?c.attachments?.find(file=>file.id===fileId&&!!file.sha256):undefined;
 }
 export function taskView(c: TaskRecord, actor: TokenPayload, now: number, authorityValid = true): AgentTaskView {
   owner(actor, c); const readable = authorityValid && canReadContents(c, actor) && c.credentialVersion === actor.credentialVersion, ended = ['succeeded', 'failed', 'cancelled'].includes(c.state);
@@ -239,7 +238,7 @@ export function taskView(c: TaskRecord, actor: TokenPayload, now: number, author
     });
   }
   const name = !readable ? 'Agent任务' : isPersonalPlatformTask(c) ? personalTaskDisplayName(c.name, instructions) : c.name;
-  const restorableOriginal=readable&&!isAgentActor(actor)&&c.ownerId===actor.userId?restorableTaskOriginal(c):undefined;
+  const restorableOriginal=readable&&!isAgentActor(actor)&&c.ownerId===actor.userId?restorableTaskOriginal(c,now):undefined;
   return {
     ...(restorableOriginal&&{restorableOriginalId:restorableOriginal.id}),
     ...(!readable ? { contentRestricted: true as const } : {}),

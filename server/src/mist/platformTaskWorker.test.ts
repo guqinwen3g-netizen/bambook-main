@@ -3572,6 +3572,70 @@ it('rejects a missing or changed prior original before creating a follow-up', as
   expect(tasks.map((task: { id: string }) => task.id)).toEqual([item.id]);
 });
 
+it.each(['active','revoked','expired'] as const)('restores an inherited original only while it can be resumed (%s)',async status=>{
+ const complete=vi.fn(async(_input:LlmCompletionInput)=>tool('bambook_task',{action:'finish',outcome:'succeeded',result:'核对指定页。'}));
+ const f=await fixture(complete);f.worker.start(3_600_000);
+ const orderId=f.workspace.state.orders[0].id,conversationId='c_restore_referenced';
+ const source=pdf('OUTSIDE-PAGE-6',6);
+ const create=f.base+'/personal-agent/tasks';
+ const first=(await f.human.post(create).field('task',JSON.stringify({
+  requestId:randomUUID(),name:'核对原资料',instructions:'请只读取 delivery.pdf 的第 3 页。',
+  intentRefs:[{kind:'orders',id:orderId}],conversationId,
+ })).attach('attachments',source,'delivery.pdf').expect(201)).body.item;
+ await f.drain();
+ expect((await f.current(first.id)).state).toBe('succeeded');
+ const fileId=first.attachments[0].id;
+ const next=(await f.human.post(create).send({
+  requestId:randomUUID(),name:'复核原件',instructions:'复核本轮提供的原件。',conversationId,
+  attachmentRefs:[{taskId:first.id,fileId,preserveScope:true}],
+ }).expect(201)).body.item;
+ const rawBefore=(await taskRecord(f.local.database,f.workspace.id,next.id)).value;
+ expect(rawBefore.attachmentReadScopes).toMatchObject([{fileId,pages:{from:3,to:3}}]);
+ const original=path.join(directory,'files',f.workspace.id,fileId);
+ await rm(original);
+ await f.drain();
+ const paused=await f.current(next.id);
+ expect(paused.state).toBe('paused');
+ expect(complete).toHaveBeenCalledTimes(1);
+ const endpoint=f.base+'/agent-tasks/'+next.id+'/attachments/'+fileId+'/restore-original';
+ const restore=()=>f.human.post(endpoint).attach('attachment',source,'downloaded.pdf');
+ if(status==='revoked'){
+  await f.local.database.$transaction(async db=>{
+   const workspace=await db.mistWorkspace.findUnique({where:{id:f.workspace.id}});
+   await db.mistWorkspace.update({where:{id:f.workspace.id},data:{state:{
+    ...workspace.state,orders:workspace.state.orders.filter((order:{id:string})=>order.id!==orderId),
+   }}});
+  });
+  expect((await f.current(next.id)).restorableOriginalId).toBeUndefined();
+  await restore().expect(403);
+  await f.human.get(f.base+'/agent-tasks/'+first.id+'/attachments/'+fileId).expect(404);
+  return;
+ }
+ if(status==='expired'){
+  await f.local.database.$transaction(async db=>{
+   const {row,value}=await taskRecord(db,f.workspace.id,next.id);
+   const changed=await db.mistCommandReceipt.updateMany({where:{id:row.id},data:{result:{...row.result,__agentTask:{...value,expiresAt:Date.now()-1}}}});
+   expect(changed.count).toBe(1);
+  });
+  expect(await f.current(next.id)).toMatchObject({state:'expired'});
+  expect((await f.current(next.id)).restorableOriginalId).toBeUndefined();
+  await restore().expect(409);
+  return;
+ }
+ expect(paused.restorableOriginalId).toBe(fileId);
+ await restore().expect(200,{restored:true});
+ expect((await f.human.get(f.base+'/agent-tasks/'+first.id+'/attachments/'+fileId).expect(200)).body).toEqual(source);
+ const after=(await taskRecord(f.local.database,f.workspace.id,next.id)).value;
+ expect(after.attachmentOrigins).toEqual(rawBefore.attachmentOrigins);
+ expect(after.attachmentReadScopes).toEqual(rawBefore.attachmentReadScopes);
+ await f.human.post(f.base+'/agent-tasks/'+next.id+'/resume').send({requestId:randomUUID(),version:paused.version}).expect(200);
+ await f.drain();
+ const last=complete.mock.calls.at(-1)![0].messages[0].content;
+ expect(last).toContain('Page 3: general terms');
+ expect(last).not.toContain('OUTSIDE-PAGE-6');
+ expect(await f.current(next.id)).toMatchObject({state:'succeeded'});
+});
+
 it('rechecks a borrowed attachment for the worker and redacts completed follow-up details after source access changes', async () => {
   const marker = 'source-access-check-marker-804';
   let turn = 0;

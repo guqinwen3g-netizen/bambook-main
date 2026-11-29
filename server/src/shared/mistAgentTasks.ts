@@ -57,7 +57,7 @@ export type AgentTaskView = {
   lastHeartbeatAt: string | null; checkpoint: string; waitingProposalIds: string[]; result: string;
   canControl: boolean;
   canSupplementAttachments?: boolean;
-  /** Directly uploaded original that can be restored byte-for-byte while paused. */
+  /** Authorized original that can be restored byte-for-byte while paused. */
   restorableOriginalId?: string;
   /** Current server authorization withheld the original task contents. */
   contentRestricted?: true;

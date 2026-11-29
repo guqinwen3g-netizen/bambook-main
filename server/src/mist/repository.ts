@@ -2384,7 +2384,7 @@ export class MistRepository {
       await lockTaskRecord(db,workspaceId,taskId);
       const {value:task}=await taskRecord(db,workspaceId,taskId);
       if(task.ownerId!==actor.userId)fail('FILE_NOT_FOUND','附件不存在或无权访问',404);
-      const file=restorableTaskOriginal(task);
+      const file=restorableTaskOriginal(task,Date.now());
       if(!file||file.id!==fileId)fail('AGENT_ORIGINAL_NOT_RESTORABLE','当前任务无法补回该原件',409);
       await assertTaskViewAuthority(db,actor,task,Date.now());
       this.assertTaskSources(row,actor,task);
