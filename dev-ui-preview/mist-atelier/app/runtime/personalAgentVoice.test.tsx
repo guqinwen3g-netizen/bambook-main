@@ -63,14 +63,26 @@ it('retains only the latest final words for the conversation after an ambiguous 
     socket.event({type:'transcript',final:true,text:'上一句原话'});
     socket.event({type:'transcript',final:true,text:'末句原话'});
     socket.event({type:'transcript',final:false,text:'后来的一段识别片段'});
-    socket.event({type:'error',code:'VOICE_TURN_AMBIGUOUS',message:'连续语音指令未能区分'});
+    socket.event({type:'error',code:'VOICE_TURN_AMBIGUOUS',message:'连续语音指令未能区分',taskId:null});
   });
   expect(latestVoice.state).toBe('error');
-  expect(latestVoice.unconfirmedSpeech).toBe('末句原话');
+  expect(latestVoice.unconfirmedSpeech).toMatchObject({text:'末句原话',target:null});
   expect(seam.onTask).not.toHaveBeenCalled();
   expect(tracks[0].stop).toHaveBeenCalledOnce();
   act(() => root.render(<Harness conversationId="c_other_voice" />));
   expect(latestVoice.unconfirmedSpeech).toBeUndefined();
+});
+
+it('keeps an explicit question on the voice recovery target provided by the current call', async () => {
+  await click('start selected question');
+  const socket=Socket.instances[0];
+  act(()=>{
+    socket.event({type:'ready'});
+    socket.event({type:'transcript',final:true,text:'保留本人答复'});
+    socket.event({type:'error',code:'VOICE_TURN_AMBIGUOUS',message:'连续语音指令未能区分',taskId:'task-with-question'});
+  });
+  expect(latestVoice.unconfirmedSpeech).toMatchObject({text:'保留本人答复',
+    target:{taskId:'task-with-question',questionId:'question-1'}});
 });
 
 it('discards late permission grants after an account/company change without creating a session', async () => {

@@ -181,7 +181,7 @@ it.each([false,true])('rejects an unattributed callback after two unfinished spe
   provider.send(JSON.stringify({ type: 'response.canceled' }));
   call('old-unattributed', 'bambook_voice_control', { action: 'pause' });
   await wait(() => result('old-unattributed') || messages.some(message => message.code === 'VOICE_TURN_AMBIGUOUS'));
-  expect(messages.some(message => message.code === 'VOICE_TURN_AMBIGUOUS')).toBe(true);
+  expect(messages.find(message => message.code === 'VOICE_TURN_AMBIGUOUS')).toMatchObject({taskId:'task-1'});
   await wait(() => socket.readyState === WebSocket.CLOSED);
   expect(b.control).not.toHaveBeenCalled();
   expect(b.submit).not.toHaveBeenCalled();

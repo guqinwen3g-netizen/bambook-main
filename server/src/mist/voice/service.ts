@@ -277,7 +277,9 @@ export class MistVoiceService {
           const duplicate = !!callback;
           if (!callback) {
             if (overlappingSpeech && (name === 'bambook_voice_task' || name === 'bambook_voice_control')) {
-              error('VOICE_TURN_AMBIGUOUS', '连续语音指令未能区分，请核对已有任务后重连重说');
+              send({ type: 'error', code: 'VOICE_TURN_AMBIGUOUS', message: '连续语音指令未能区分，请核对已有任务',
+                taskId: finalSpeech?.targetTaskId ?? taskId ?? null });
+              close();
               return;
             }
             if (handled.size >= VOICE_SESSION_TOOL_LIMIT) { error('VOICE_CALL_LIMIT', '本次语音已达到限额，请重新连接'); return; }
