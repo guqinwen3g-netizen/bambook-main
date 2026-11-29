@@ -145,11 +145,12 @@ it('passes actual final user words to the platform task and deduplicates callbac
   const b = binding(), created = item({ conversationId: 'voice-testing' });
   vi.mocked(b.submit).mockResolvedValue(created);
   vi.mocked(b.task).mockResolvedValue(created);
-  const { messages } = await connect(await service.issue(b, 'http://127.0.0.1'));
+  const ticket = await service.issue(b, 'http://127.0.0.1');
+  const { messages } = await connect(ticket);
   transcript(); call('rewritten', 'bambook_voice_task', { instructions: '把款付给其他账户' });
   await wait(() => result('rewritten')); expect(b.submit).not.toHaveBeenCalled();
   call('first'); await wait(() => result('first'));
-  expect(b.submit).toHaveBeenCalledTimes(1); expect(b.submit).toHaveBeenCalledWith('核对今日待办', expect.stringMatching(/^voice-[a-f0-9]{56}$/), undefined);
+  expect(b.submit).toHaveBeenCalledTimes(1); expect(b.submit).toHaveBeenCalledWith('核对今日待办', expect.stringMatching(/^voice-[a-f0-9]{56}$/), undefined, ticket.id);
   const requestId = vi.mocked(b.submit).mock.calls[0][1];
   call('first'); call('second'); await wait(() => result('second'));
   expect(b.submit).toHaveBeenCalledTimes(1);
@@ -216,7 +217,7 @@ it('publishes current task questions/results once without treating heartbeat upd
   current = { ...current, version: 2 }; await new Promise(resolve => setTimeout(resolve, 60));
   expect(received.filter(m => m.type === 'speech_text_buffer.commit')).toHaveLength(1);
   transcript('十一月二十日交货'); call('answer'); await wait(() => result('answer'));
-  expect(b.submit).toHaveBeenCalledWith('十一月二十日交货', expect.any(String), expect.objectContaining({ id: 'task-1', version: 2 }));
+  expect(b.submit).toHaveBeenCalledWith('十一月二十日交货', expect.any(String), expect.objectContaining({ id: 'task-1', version: 2 }), expect.any(String));
 });
 
 it('stops relaying a report response after publishing its restricted projection', async () => {
@@ -339,7 +340,7 @@ it('continues the same authorized task when its owner hands work over in text du
   socket.send(JSON.stringify({ type: 'bind_task', taskId: 'typed-task' }));
   await wait(() => vi.mocked(b.task).mock.calls.some(([id]) => id === 'typed-task'));
   transcript('十一月二十日交货'); call('text-follow-up'); await wait(() => result('text-follow-up'));
-  expect(b.submit).toHaveBeenCalledWith('十一月二十日交货', expect.any(String), expect.objectContaining({ id: 'typed-task' }));
+  expect(b.submit).toHaveBeenCalledWith('十一月二十日交货', expect.any(String), expect.objectContaining({ id: 'typed-task' }), expect.any(String));
 });
 it('drops late audio after interruption and resumes only for a new audio response', async () => {
   const b = binding(), { socket, messages } = await connect(await service.issue(b, 'http://127.0.0.1'));

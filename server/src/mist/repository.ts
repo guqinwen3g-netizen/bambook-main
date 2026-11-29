@@ -16,7 +16,7 @@ import { emailAnalysisHash } from './mail/intelligence';
 import { createHash, randomUUID } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import type { TokenPayload } from '../auth/service';
-import type { AgentTaskIntentRef, AgentTaskQuestion, AttachmentScopeCorrection } from '../shared/mistAgentTasks';
+import type { AgentTaskIntentRef, AgentTaskQuestion, AgentTaskView, AttachmentScopeCorrection } from '../shared/mistAgentTasks';
 import type { MistState, MistCommand, MistContext } from '../shared/mistWorkspace';
 import { freshMistAuthority, type FreshAuthority } from './authority';
 import { fail, MistApiError } from './errors';
@@ -49,7 +49,7 @@ import { TASK_HASH, TASK_PREFIX, assertHumanTaskProposal, assertTaskControl, ass
 import { collectTaskSources, knownCommandSourcesVisible, prepareTaskSourceVisibility, taskScopeHash, taskSourcesVisible } from './agentTaskVisibility';
 import { legacyCompactedOrderQueryInFocus, taskHistoryQueriesInFocus, taskHistoryReadRefs, taskIntentRefsVisible, validateTaskIntentRefs } from './agentTaskIntentRefs';
 import {taskNotice,taskNoticeCandidates} from './agentTaskAttention';
-import {parseTaskAccessIds,personalTaskActivity,personalTaskActivityCandidates,UNFINISHED_TASK_STATES} from './agentTasks';
+import {parseTaskAccessIds,personalTaskActivity,personalTaskActivityCandidates,tasksFromVoiceSessionReceipts,UNFINISHED_TASK_STATES} from './agentTasks';
 import type {AgentTaskActivity,PersonalTaskAccess} from '../shared/mistAgentTasks';
 import {markTaskNoticeRead,waitTaskUntil,platformTaskUsage,agentDailyUsage,deferPlatformQuotaClaim,reservePlatformModelTurn} from './agentTasks';
 import {assertTaskBusinessRead,checkTaskCondition,platformClaimDeferred,type PlatformTaskScanCursor} from './agentTasks';
@@ -736,7 +736,7 @@ export class MistRepository {
   async ensurePersonalAgent(prior:TokenPayload,workspaceId:string,make:MakeServiceCredential,now=Date.now()){if(isAgentActor(prior))fail('FORBIDDEN','个人 Agent 须由本人开通',403);return this.connectionTransaction(async db=>{const{actor,row}=await this.own(db,prior,workspaceId,'ai:chat');return ensurePersonalIdentity(db,actor,workspaceId,make,now,row.companyId??undefined);});}
   /** Speech heartbeats recheck current identity/company without loading the business JSON. */
   async authorizePersonalAgentVoice(prior:TokenPayload,workspaceId:string){if(isAgentActor(prior))fail('FORBIDDEN','语音只供本人使用',403);await this.transact(async db=>{const actor=await this.taskAccess(db,prior,workspaceId,'ai:chat');await assertPersonalVoiceAvailable(db,actor,workspaceId);});}
-  async assignPersonalAgentTask(prior:TokenPayload,workspaceId:string,input:Record<string,unknown>,make:MakeServiceCredential,automationId?:string,files: MistFileInput[] = []){
+  async assignPersonalAgentTask(prior:TokenPayload,workspaceId:string,input:Record<string,unknown>,make:MakeServiceCredential,automationId?:string,files: MistFileInput[] = [],voiceSessionId?:string){
     if(isAgentActor(prior))fail('FORBIDDEN','任务须由本人安排',403);
     if(Object.keys(input).some(k=>!['requestId','name','instructions','locale','conversationId','intentRefs','attachmentRefs','historyTaskIds'].includes(k)))fail('INVALID_INPUT','任务字段无效',400);
     const attachmentRefs = taskAttachmentRefs(input.attachmentRefs);
@@ -753,7 +753,7 @@ export class MistRepository {
       await validateTaskUploadFiles(files);
     }
     const identity=await this.ensurePersonalAgent(prior,workspaceId,make);
-    return this.createAgentTask(prior,workspaceId,{requestId:input.requestId,identityId:identity.id,name:input.name,instructions:input.instructions,executor:'platform',...(input.locale!==undefined?{locale:input.locale}:{}),...(input.conversationId!==undefined?{conversationId:input.conversationId}:{}),...(input.intentRefs!==undefined?{intentRefs:input.intentRefs}:{})},automationId,files,attachmentRefs,{requestedIds:historyIds});
+    return this.createAgentTask(prior,workspaceId,{requestId:input.requestId,identityId:identity.id,name:input.name,instructions:input.instructions,executor:'platform',...(input.locale!==undefined?{locale:input.locale}:{}),...(input.conversationId!==undefined?{conversationId:input.conversationId}:{}),...(input.intentRefs!==undefined?{intentRefs:input.intentRefs}:{})},automationId,files,attachmentRefs,{requestedIds:historyIds,voiceSessionId});
   }
   async authorizePersonalTaskUpload(prior:TokenPayload,workspaceId:string){
     if(isAgentActor(prior))fail('FORBIDDEN','任务须由本人安排',403);
@@ -907,6 +907,25 @@ export class MistRepository {
   }
   async getPersonalTaskReceipt(prior: TokenPayload, workspaceId: string, requestId: unknown) {
     return this.getAgentTaskReceipt(prior, workspaceId, requestId, 'personal');
+  }
+  async getVoiceSessionTaskReceipts(prior: TokenPayload, workspaceId: string, sessionId: unknown, conversationId: unknown) {
+    if (isAgentActor(prior)) fail('FORBIDDEN', '提交回执只供本人查看', 403);
+    return this.transact(async db => {
+      const { actor, row } = await this.own(db, prior, workspaceId, 'ai:chat');
+      const receipts = await tasksFromVoiceSessionReceipts(db, actor, row.id, sessionId, conversationId);
+      const items: Array<{ requestId: string; item: AgentTaskView }> = [];
+      if (!receipts.length) return { items };
+      const now = Date.now(), scope = scopeOf(row), visible = this.accessView(row, actor, scope).state;
+      const checkSources = prepareTaskSourceVisibility(visible, row.state, scope);
+      for (const { requestId, task } of receipts) {
+        try { await assertTaskViewAuthority(db, actor, task, now); }
+        catch (error) { if (error instanceof MistApiError) continue; throw error; }
+        if (!await this.taskViewSourcesAllowed(db, row, actor, task, visible, checkSources)) continue;
+        const item = taskView(task, actor, now);
+        if (!item.contentRestricted) items.push({ requestId, item });
+      }
+      return { items };
+    });
   }
   async getAgentTaskReceipt(prior: TokenPayload, workspaceId: string, requestId: unknown, scope: 'manual' | 'personal' = 'manual') {
     if (isAgentActor(prior)) fail('FORBIDDEN', '提交回执只供本人查看', 403);
@@ -1151,7 +1170,7 @@ export class MistRepository {
       }
     }
   }
-  async createAgentTask(prior:TokenPayload,workspaceId:string,input:Record<string,unknown>,automationId?:string,files:MistFileInput[]=[],attachmentRefs:TaskAttachmentRef[]=[],personalHistory?:{requestedIds?:string[]}){
+  async createAgentTask(prior:TokenPayload,workspaceId:string,input:Record<string,unknown>,automationId?:string,files:MistFileInput[]=[],attachmentRefs:TaskAttachmentRef[]=[],personalHistory?:{requestedIds?:string[];voiceSessionId?:string}){
     if(isAgentActor(prior))fail('FORBIDDEN','任务须由本人安排',403);
     if(attachmentRefs.length&&(input.executor!=='platform'||automationId))fail('INVALID_UPLOAD','附件仅用于本人的小竹对话',400);
     const metadata=files.map(validateFileInput);
@@ -1217,12 +1236,12 @@ export class MistRepository {
         },
       }:undefined;
       const history=personalHistory ? {
-        ...personalHistory,
+        requestedIds:personalHistory.requestedIds,
         prepare:(instructions:string)=>requestsProvidedMaterialsOnly(instructions)
           ? Promise.resolve({taskIds:[],authorityTaskIds:[]})
           : this.prepareTaskHistory(db,row,actor,taskInput.conversationId as string|undefined,personalHistory.requestedIds??[],instructions,visible,refs),
       }:undefined;
-      const result=await createTask(db,actor,workspaceId,taskInput,Date.now(),taskScopeHash(scopeOf(row),row.state),automationId,refs,attachments,[],history);
+      const result=await createTask(db,actor,workspaceId,taskInput,Date.now(),taskScopeHash(scopeOf(row),row.state),automationId,refs,attachments,[],history,personalHistory?.voiceSessionId);
       const c=(await taskRecord(db,workspaceId,result.id)).value;
       const item=taskView(c,actor,Date.now(),result.state!=='access_changed'&&await this.taskViewSourcesAllowed(db,row,actor,c));
       prepared=true;

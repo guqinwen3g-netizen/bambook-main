@@ -6,7 +6,7 @@ import type { AgentTaskView } from '../../shared/mistAgentTasks';
 import { validConversationId } from '../agentConversations';
 import { MistApiError } from '../errors';
 import { samePublicOrigin } from '../../shared/bambookPublicOrigins';
-import { VOICE_ENDPOINT, VOICE_INPUT_RATE, VOICE_OUTPUT_RATE, voiceConfig, voiceSession, voiceSpeak, voiceText, voiceToolResult, type VoiceConfig } from './protocol';
+import { VOICE_ENDPOINT, VOICE_INPUT_RATE, VOICE_OUTPUT_RATE, VOICE_SESSION_TOOL_LIMIT, voiceConfig, voiceSession, voiceSpeak, voiceText, voiceToolResult, type VoiceConfig } from './protocol';
 
 const fail = (code: string, message: string, status = 400): never => { throw new MistApiError(code, message, status); };
 const digest = (text: string) => createHash('sha256').update(text).digest('hex');
@@ -18,7 +18,7 @@ export type VoiceBinding = {
   owner: string; workspaceId: string; locale: string; taskId?: string;
   authorize(): Promise<void>;
   task(id: string): Promise<AgentTaskView>;
-  submit(text: string, requestId: string, current?: AgentTaskView): Promise<AgentTaskView>;
+  submit(text: string, requestId: string, current: AgentTaskView | undefined, sessionId: string): Promise<AgentTaskView>;
   control(action: 'pause' | 'resume' | 'cancel', current: AgentTaskView, requestId: string): Promise<AgentTaskView>;
 };
 type Ticket = { id: string; tokenHash: string; origin: string; at: number; binding: VoiceBinding };
@@ -191,7 +191,7 @@ export class MistVoiceService {
       const priorTaskId = taskId, priorBinding = bindingChange;
       const requestId = 'voice-' + digest(ticket.id + ':' + callId).slice(0, 56);
       if (name === 'bambook_voice_task') {
-        result = await binding.submit(transcript, requestId, task);
+        result = await binding.submit(transcript, requestId, task, ticket.id);
       } else {
         result = await binding.control(args.action as 'pause' | 'resume' | 'cancel', task!, requestId);
       }
@@ -234,7 +234,7 @@ export class MistVoiceService {
           let callback = handled.get(callId);
           const duplicate = !!callback;
           if (!callback) {
-            if (handled.size >= 100) { error('VOICE_CALL_LIMIT', '本次语音已达到限额，请重新连接'); return; }
+            if (handled.size >= VOICE_SESSION_TOOL_LIMIT) { error('VOICE_CALL_LIMIT', '本次语音已达到限额，请重新连接'); return; }
             let args: unknown;
             try { const rawArgs = item.arguments ?? item.function?.arguments ?? {}; args = typeof rawArgs === 'string' ? JSON.parse(rawArgs) : rawArgs; } catch { args = null; }
             const work = args && typeof args === 'object' && !Array.isArray(args) ? dispatch(name, args as Record<string, unknown>, callId) : Promise.reject(new MistApiError('INVALID_INPUT', '语音参数无效', 400));
