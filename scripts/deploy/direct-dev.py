@@ -13,6 +13,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 import urllib.request
 
@@ -46,10 +47,14 @@ def digest(path):
 
 def save_json(path, value):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    temporary = path.with_suffix('.tmp')
-    temporary.write_text(json.dumps(value, indent=2) + '\n')
-    temporary.chmod(0o600)
-    temporary.replace(path)
+    output = tempfile.NamedTemporaryFile(mode='w', dir=path.parent, prefix=path.name + '.', suffix='.tmp', delete=False)
+    temporary = Path(output.name)
+    try:
+        with output:
+            output.write(json.dumps(value, indent=2) + '\n')
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 def load_config(path):
     value = json.loads(path.read_text())
@@ -80,14 +85,14 @@ def verify(tree, node, force=False):
             print('Local verification matches this exact committed source tree.', flush=True)
             return
     cache.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    log = cache.with_suffix('.log')
     print('Running full local application verification.', flush=True)
-    with log.open('w') as output:
+    # Preserve the exact log referenced by any prior successful receipt until a new run passes.
+    with tempfile.NamedTemporaryFile(mode='w', dir=cache.parent, prefix=tree + '.', suffix='.log', delete=False) as output:
+        log = Path(output.name)
         for check in CHECKS:
             result = subprocess.run(check, cwd=ROOT, stdout=output, stderr=subprocess.STDOUT)
             if result.returncode:
                 break
-    log.chmod(0o600)
     if result.returncode:
         raise ValueError('Local verification failed; see ' + str(log))
     if git('rev-parse', 'HEAD^{tree}') != tree or git('status', '--porcelain', '--untracked-files=normal'):
