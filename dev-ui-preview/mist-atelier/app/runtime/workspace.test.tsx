@@ -10,11 +10,12 @@ const auth = vi.hoisted(() => ({ session: { sessionKey: 'session-a', user: { id:
 vi.mock('./auth', () => ({ useMistSession: () => auth.session }));
 vi.mock('../../../../services/apiService', () => ({ apiService: { getAuthHeaders: () => ({ 'Content-Type': 'application/json', 'X-Test-Actor': auth.session.user.id }) } }));
 import { MistWorkspaceProvider, shareStructure, useMistWorkspace, workspaceAccessibleBy, type MistWorkspaceContext } from './workspace';
+import {recoverFromWorkspaceNotice} from './workspaceNoticeRecovery';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 const BASE = '/api/mist/workspaces';
 const A = 'workspace-a', B = 'workspace-b', C = 'workspace-c', D = 'workspace-d';
-type ResponseData = { ok: boolean; status: number; json: () => Promise<any>; headers?: {get:(name:string)=>string|null}; blob?:()=>Promise<Blob> };
+type ResponseData = { ok: boolean; status: number; json: () => Promise<any>; headers?: {get:(name:string)=>string|null}; body?:ReadableStream<Uint8Array>; blob?:()=>Promise<Blob> };
 type Request = { url: string; method: string; init: RequestInit; actor: string };
 let host: HTMLElement, root: Root, api: MistWorkspaceContext, strict = false;
 let stores: Map<string, MistWorkspaceEnvelope>, receipts: Map<string, MistRunReceipt>, calls: Request[];
@@ -655,12 +656,15 @@ it('does not replay an unresolved proposal when the exact receipt-only lookup re
   await act(async()=>{await capture(api.run({type:'agent.proposal.confirm',payload:{id:'proposal-a'}}));});
   const original=clone(api.pending)!;
   expect(original.command?.type).toBe('agent.proposal.confirm');
+  const onMissingReceipt=vi.fn();
   let lookups=0;
   intercept=request=>{if(request.url.includes('/receipts/')){lookups++;return failure(404,'NOT_FOUND');}};
-  await act(async()=>{expect(await api.recover({requestId:'other-request',receiptOnly:true})).toBeUndefined();});
+  await act(async()=>{expect(await api.recover({requestId:'other-request',receiptOnly:true,onMissingReceipt})).toBeUndefined();});
   expect(lookups).toBe(0);
-  await act(async()=>{expect(await api.recover({requestId:original.requestId,receiptOnly:true})).toBeUndefined();});
+  expect(onMissingReceipt).not.toHaveBeenCalled();
+  await act(async()=>{expect(await api.recover({requestId:original.requestId,receiptOnly:true,onMissingReceipt})).toBeUndefined();});
   expect(lookups).toBe(1);
+  expect(onMissingReceipt).toHaveBeenCalledOnce();
   expect(api.pending?.requestId).toBe(original.requestId);
   expect(posts()).toHaveLength(1);
 });
@@ -674,6 +678,80 @@ it.each(['workspace','task'])('does not finish a %s download after its account i
   let downloading!: Promise<void | Error>; await act(async () => { downloading = capture(kind==='task'?api.downloadTaskAttachment('task-a',file):api.downloadFile(file)); });
   auth.session = { sessionKey: 'session-b', user: { id: 'actor-b' }, status: 'authenticated' }; await render(); await waitFor(() => api.workspace?.id === D);
   await resolve(bytes, new Blob(['data'])); expect(await downloading).toBeInstanceOf(Error); expect(create).not.toHaveBeenCalled();
+});
+
+it('drops late task attachment bytes after a report cancels its download', async () => {
+  const file: MistFile = { id: 'private-file', name: 'private.pdf', size: 4, mimeType: 'application/pdf', storageKey: A + '/private-file', createdAt: '2026-10-13' };
+  await mount();
+  const bytes = deferred<Blob>(), controller = new AbortController();
+  intercept = request => request.url.endsWith('/agent-tasks/task-a/attachments/private-file')
+    ? { ok: true, status: 200, json: async () => ({}), blob: () => bytes.promise } as ResponseData
+    : undefined;
+  const create = vi.fn();
+  vi.stubGlobal('URL', class extends URL { static createObjectURL = create; });
+  let downloading!: Promise<void | Error>;
+  await act(async () => { downloading = capture(api.downloadTaskAttachment('task-a', file, controller.signal)); });
+  controller.abort();
+  await resolve(bytes, new Blob(['data']));
+  expect(await downloading).toMatchObject({name:'AbortError'});
+  expect(create).not.toHaveBeenCalled();
+});
+
+it('ends a task original request if no response arrives before the idle deadline',async()=>{
+  await mount();
+  const file={id:'private-file',name:'private.pdf',size:4,mimeType:'application/pdf'};
+  let fetchSignal:AbortSignal|undefined;
+  intercept=request=>{
+    if(!request.url.endsWith('/attachments/private-file'))return;
+    fetchSignal=request.init.signal??undefined;
+    return new Promise(()=>{});
+  };
+  vi.useFakeTimers();
+  try{
+    const result=capture(api.readTaskAttachment('task-a',file));
+    await act(async()=>vi.advanceTimersByTimeAsync(30_000));
+    expect(fetchSignal?.aborted).toBe(true);
+    expect(await result).toMatchObject({message:'附件读取超时'});
+  }finally{vi.useRealTimers();}
+});
+
+it('allows a slowly streaming original to finish when bytes keep arriving',async()=>{
+  await mount();
+  const file={id:'private-file',name:'private.pdf',size:4,mimeType:'application/pdf'};
+  let source!:ReadableStreamDefaultController<Uint8Array>;
+  const body=new ReadableStream<Uint8Array>({start(controller){source=controller;}});
+  const original=new Response(body,{headers:{'Content-Type':file.mimeType}});
+  intercept=request=>request.url.endsWith('/attachments/private-file')?original:undefined;
+  vi.useFakeTimers();
+  try{
+    const result=api.readTaskAttachment('task-a',file);
+    await act(async()=>vi.advanceTimersByTimeAsync(25_000));
+    source.enqueue(new Uint8Array([1,2]));
+    await act(async()=>vi.advanceTimersByTimeAsync(25_000));
+    source.enqueue(new Uint8Array([3,4]));
+    source.close();
+    const blob=await result;
+    expect(blob.type).toBe(file.mimeType);
+    expect([...new Uint8Array(await blob.arrayBuffer())]).toEqual([1,2,3,4]);
+  }finally{vi.useRealTimers();}
+});
+
+it('cancels the original response stream if transfer stops after some bytes',async()=>{
+  await mount();
+  const file={id:'private-file',name:'private.pdf',size:4,mimeType:'application/pdf'};
+  const cancel=vi.fn();
+  const original=new Response(new ReadableStream({
+    start(controller){controller.enqueue(new Uint8Array([1,2]));},
+    cancel,
+  }));
+  intercept=request=>request.url.endsWith('/attachments/private-file')?original:undefined;
+  vi.useFakeTimers();
+  try{
+    const result=capture(api.readTaskAttachment('task-a',file));
+    await act(async()=>vi.advanceTimersByTimeAsync(30_000));
+    expect(await result).toMatchObject({message:'附件读取超时'});
+    expect(cancel).toHaveBeenCalledOnce();
+  }finally{vi.useRealTimers();}
 });
 
 it('rejects a callback retained after the provider unmounts', async () => {
@@ -1044,6 +1122,38 @@ it.each(['committed','not-committed'] as const)('publishes the exact successful 
  await mount();intercept=request=>{if(request.url.endsWith('/commands')){if(mode==='committed')commit(request);return Promise.reject(new TypeError('lost acknowledgement'));}};
  let problem:unknown;await act(async()=>{problem=await capture(api.run(command('recovered form')));});const pending=clone(api.pending!);expect(problem).toMatchObject({mistPendingCommand:{workspaceId:A,requestId:pending.requestId,actorId:auth.session.user.id}});expect(api.commandRecovery).toBeNull();
  if(mode==='not-committed')intercept=undefined;await act(async()=>{await api.recover();});expect(api.commandRecovery).toEqual({workspaceId:A,requestId:pending.requestId,actorId:auth.session.user.id,revision:1});expect(stores.get(A)!.revision).toBe(1);expect(receipts.size).toBe(1);expect(api.state!.settings.profileName).toBe('recovered form');expect(posts()).toHaveLength(mode==='committed'?1:2);
+});
+
+it.each(['committed','missing'])('checks a restored assistant draft notice without resending the %s request',async outcome=>{
+ await mount();
+ const savedDraftId='exact-recovered-draft';
+ intercept=request=>{
+  if(!request.url.endsWith('/commands'))return;
+  if(outcome==='committed'){
+   commit(request);
+   const requestId=JSON.parse(String(request.init.body)).requestId;
+   const accepted=receipts.get(requestId)!;
+   receipts.set(requestId,{...accepted,result:{id:savedDraftId}});
+  }
+  return Promise.reject(new TypeError('lost acknowledgement'));
+ };
+ await act(async()=>{await capture(api.run({type:'platform.assistant.saveDraft',payload:{title:'草稿',content:'合成草稿。',orderId:''}}));});
+ const pending=clone(api.pending!);
+ await remount();
+ expect(api.pending).toMatchObject({requestId:pending.requestId,command:{type:'platform.assistant.saveDraft'}});
+ const missing=vi.fn();
+ await act(async()=>{await recoverFromWorkspaceNotice(api,missing);});
+ expect(posts()).toHaveLength(1);
+ if(outcome==='committed'){
+  expect(missing).not.toHaveBeenCalled();
+  expect(api.pending).toBeNull();
+  expect(api.commandRecovery).toEqual({workspaceId:A,requestId:pending.requestId,actorId:auth.session.user.id,
+   revision:1,resultId:savedDraftId,commandType:'platform.assistant.saveDraft'});
+ }else{
+  expect(missing).toHaveBeenCalledOnce();
+  expect(api.pending?.requestId).toBe(pending.requestId);
+  expect(api.commandRecovery).toBeNull();
+ }
 });
 
 it('company sign-in rechecks the server default instead of restoring a personal workspace cache', async () => {
