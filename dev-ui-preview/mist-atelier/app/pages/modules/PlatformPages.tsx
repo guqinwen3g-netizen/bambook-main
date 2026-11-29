@@ -478,16 +478,20 @@ export function AssistantPage(){
     requestAnimationFrame(()=>field.current?.focus());
   };
   const pickingAttachments=!readOnlyRoute&&kind==='attachments';
-  const attachmentChoices=new Map<string,{task:AgentTaskView;file:TaskAttachment}>();
+  const availableOriginals=new Map<string,{task:AgentTaskView;file:TaskAttachment}>();
   if(picker&&pickingAttachments){
-    const keyword=query.trim().toLocaleLowerCase();
     for(const task of [...visibleTasks].reverse()){
       if(task.conversationId!==conversationId||task.contentRestricted||task.state==='access_changed')continue;
       for(const file of task.attachments??[]){
-        if(file.name.toLocaleLowerCase().includes(keyword)&&!attachmentChoices.has(file.id))attachmentChoices.set(file.id,{task,file});
+        if(!availableOriginals.has(file.id))availableOriginals.set(file.id,{task,file});
       }
     }
   }
+  const originals=[...availableOriginals.values()];
+  const originalLabels=taskAttachmentLabels(originals.map(({file})=>file));
+  const attachmentKeyword=query.trim().toLocaleLowerCase();
+  const attachmentChoices=originals.map(({task,file},index)=>({task,file,displayName:originalLabels[index]}))
+    .filter(({file})=>file.name.toLocaleLowerCase().includes(attachmentKeyword));
   const previewTask=taskPreview?.scope===attachmentScope
     ?visibleTasks.find(task=>task.id===taskPreview.taskId&&!task.contentRestricted&&task.state!=='access_changed'):undefined;
   const previewFiles=previewTask?.attachments??[];
@@ -517,8 +521,8 @@ export function AssistantPage(){
     if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.repeat || !sourceQuery || busy) return;
     if (pickingAttachments) {
       if (!cowork.available || cowork.loading || cowork.error || cowork.hasMore
-        || uncheckedAttachments.length || attachmentChoices.size !== 1) return;
-      const [choice] = attachmentChoices.values();
+        || uncheckedAttachments.length || attachmentChoices.length !== 1) return;
+      const [choice] = attachmentChoices;
       event.preventDefault();
       if (reuseAttachment(choice.task, choice.file)) setPicker(false);
       return;
@@ -1010,13 +1014,13 @@ export function AssistantPage(){
         <TextInput data-mist-initial-focus={picker==='keyboard'?true:undefined} aria-label={uiText(pickingAttachments?'附件文件名':'业务关键词')} placeholder={uiText(pickingAttachments?'附件文件名':'编号、客户或状态')} value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={addSourceFromSearch}/>
       </Toolbar>
       {pickingAttachments&&currentAttachmentIssue?.reference&&<Banner tone="warn" title={currentAttachmentIssue.message}/>}
-      {pickingAttachments?<>{attachmentChoices.size?<div className="mist-chat-picks">{[...attachmentChoices.values()].map(({task,file})=>{
+      {pickingAttachments?<>{attachmentChoices.length?<div className="mist-chat-picks">{attachmentChoices.map(({task,file,displayName})=>{
         const on=attachmentRefs.some(ref=>ref.fileId===file.id);
         return <div key={file.id} className="mist-chat-pick" data-on={on||undefined}>
-          <div className="mist-chat-pick-t"><b>{file.name}</b><span>{task.name}</span></div>
-          <PreviewOriginal name={file.name} onPreview={()=>previewAttachment(task,file)}/>
-          <DownloadOriginal name={file.name} onDownload={()=>downloadAttachment(task,file)}/>
-          <Button size="sm" variant={on?'secondary':'ai'} aria-pressed={on} aria-label={ui`${on?'移除附件':'引用附件'} ${file.name}`} disabled={busy||!on&&(!cowork.available||!!uncheckedAttachments.length)}
+          <div className="mist-chat-pick-t"><b>{displayName}</b><span>{task.name}{displayName!==file.name&&<> · <time dateTime={task.createdAt}>{businessWhen(task.createdAt)}</time></>}</span></div>
+          <PreviewOriginal name={displayName} onPreview={()=>previewAttachment(task,file)}/>
+          <DownloadOriginal name={displayName} onDownload={()=>downloadAttachment(task,file)}/>
+          <Button size="sm" variant={on?'secondary':'ai'} aria-pressed={on} aria-label={ui`${on?'移除附件':'引用附件'} ${displayName}`} disabled={busy||!on&&(!cowork.available||!!uncheckedAttachments.length)}
             onClick={()=>{if(on){setAttachmentRefs(refs=>refs.filter(ref=>ref.fileId!==file.id));setAttachmentIssue(undefined);}else reuseAttachment(task,file);}}>{uiText(on?'移除附件':'加入问题')}</Button>
         </div>;
       })}</div>:<EmptyState title={uiText(cowork.loading?'正在读取对话':cowork.hasMore?'已加载的对话中没有匹配附件':query.trim()?'没有匹配的附件':'此对话暂无附件')} compact/>}
