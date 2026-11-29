@@ -9,7 +9,7 @@ import{agentCommandSensitivity,handleMcpMessage,MCP_SOURCE_RULES,platformTaskMod
 import type{AgentActor}from'./agentDelegation';
 import type{MakeTaskCredential,PlatformTaskJob,PlatformTaskReleaseIssue}from'./agentTasks';
 import type{MistRepository,PlatformTaskImageCache}from'./repository';
-import{MistApiError,PlatformVisualOriginalUnavailable}from'./errors';
+import{MistApiError,PlatformTaskOriginalUnavailable}from'./errors';
 import{responseLanguagePrompt,responseUserMessage}from'./responseLanguage';
 import{parsePlatformTaskPlan,platformTaskHistory,platformTaskAttachmentHandles,requestedTaskAttachmentScope,explicitPdfVisualPages,scopedAttachmentTaskSteps,shortDisjointPdfContinuationPlan,shortPdfContinuationPlan,shortOfficeTailPlan,ATTACHMENT_PREFETCH_CHARS,resolvePlatformFileContinuation,convertedQuotationCoverage,requestsAllConvertedQuotationLines,PLATFORM_TASK_ATTACHMENT_PREFIX,PLATFORM_TASK_RESULT_LIMIT,PLATFORM_TASK_TURN_LIMIT,type PlatformTaskContext,type PlatformTaskPlan,type PlatformTaskStep}from'./platformTaskPlan';
 import{nextTaskIntentRead,taskIntentReadTargets}from'./agentTaskIntentRefs';
@@ -98,7 +98,11 @@ export async function invokePlatformTaskTool(repository:MistRepository,actor:Age
     const operation=step.plan.name==='bambook_execute'?step.id:step.id+'_'+lease.runId.slice(0,8);
     await repository.reserveAgentTaskRequest(actor,operation,{method:'platform-mcp',name:step.plan.name,arguments:args});actor.agentTaskOperation=operation;
   }
-  const reply:any=await handleMcpMessage(repository as unknown as McpRepository,actor,{jsonrpc:'2.0',id:step.id,method:'tools/call',params:{name:step.plan.name,arguments:args}},(e:any)=>e instanceof MistApiError||e?.status>=400&&e?.status<500?String(e.message):'操作未完成，请核对原结果',fileCache);
+  const reply:any=await handleMcpMessage(repository as unknown as McpRepository,actor,{jsonrpc:'2.0',id:step.id,method:'tools/call',params:{name:step.plan.name,arguments:args}},(error:any)=>{
+    // The internal runner pauses on an unverifiable original instead of returning it to the planner as a tool failure.
+    if(error instanceof PlatformTaskOriginalUnavailable)throw error;
+    return error instanceof MistApiError||error?.status>=400&&error?.status<500?String(error.message):'操作未完成，请核对原结果';
+  },fileCache);
   if(reply?.error)return{error:true,message:'工具请求未完成，请核对参数和原操作。'};
   const result=reply?.result;if(result?.isError)return{error:true,message:String(result.content?.[0]?.text??'操作未完成').slice(0,2000)};
   const data=result?.structuredContent;
@@ -652,12 +656,12 @@ export class MistPlatformTaskWorker{
       if(!actor){await this.repository.deferPlatformTaskJob(job).catch(()=>this.options.onError?.('PLATFORM_TASK_DEFER_FAILED'));return;}
       if(!abort.signal.aborted){
         if(phase==='model'&&error instanceof LlmProviderRetryError)providerRetryAt=error.retryNotBefore;
-        issue=error instanceof PlatformVisualOriginalUnavailable?'visual_original_unavailable'
+        issue=error instanceof PlatformTaskOriginalUnavailable?'task_original_unavailable'
           :/^MODEL_PLAN_/.test(String(error?.message))?'model_response_invalid'
           :phase==='model'&&error instanceof LlmProviderCooldownError?'model_cooldown'
           :phase==='model'&&error instanceof PlatformModelTimeout?'model_timeout'
           :phase==='model'||error?.message==='MODEL_UNAVAILABLE'?'model_unavailable':undefined;
-        this.options.onError?.(issue==='visual_original_unavailable'?'PLATFORM_TASK_VISUAL_ORIGINAL_UNAVAILABLE'
+        this.options.onError?.(issue==='task_original_unavailable'?'PLATFORM_TASK_ORIGINAL_UNAVAILABLE'
           :issue?'PLATFORM_TASK_MODEL_RETRY':'PLATFORM_TASK_RECOVERY_REQUIRED');
       }
     }finally{

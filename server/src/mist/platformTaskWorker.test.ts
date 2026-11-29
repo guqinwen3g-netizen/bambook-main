@@ -2332,6 +2332,61 @@ it.each(['unchanged','replaced'] as const)('verifies a reused PDF image once per
  }
 });
 
+it.each([
+ {name:'scan.pdf',change:'remove'},
+ {name:'packing.xlsx',change:'replace'},
+ {name:'delivery.docx',change:'during-read'},
+])('pauses before the first model when a task original cannot be read ($name)',async({name,change})=>{
+ let bytes:Buffer;
+ if(name.endsWith('.pdf'))bytes=pdf('ORIGINAL-DUE-2027');
+ else if(name.endsWith('.xlsx')){
+  const workbook=XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook,XLSX.utils.aoa_to_sheet([['SKU','Quantity'],['ORIGINAL-SKU',24]]),'Packing');
+  bytes=XLSX.write(workbook,{bookType:'xlsx',type:'buffer'});
+ }else{
+  const document=new JSZip();
+  document.file('word/document.xml','<w:document><w:body><w:p><w:r><w:t>ORIGINAL-DUE-2027</w:t></w:r></w:p></w:body></w:document>');
+  bytes=await document.generateAsync({type:'nodebuffer'});
+ }
+ const complete=vi.fn(async(_input:LlmCompletionInput)=>tool('bambook_task',{action:'finish',outcome:'succeeded',result:'已核对附件。'}));
+ const f=await fixture(complete);f.worker.start(3_600_000);
+ const item=(await f.human.post(f.base+'/personal-agent/tasks')
+  .field('task',JSON.stringify({requestId:randomUUID(),name:'核对附件',instructions:'请核对 '+name+' 的正文。'}))
+  .attach('attachments',bytes,name).expect(201)).body.item;
+ const original=path.join(directory,'files',f.workspace.id,item.attachments[0].id);
+ const replaced=Buffer.from(bytes);
+ replaced[0]^=0xff;
+ if(change==='remove')await rm(original);
+ else if(change==='replace')await writeFile(original,replaced);
+ else{
+  const read=MistPrivateFiles.prototype.read;
+  let replacedDuringRead=false;
+  vi.spyOn(MistPrivateFiles.prototype,'read').mockImplementation(async function(this:MistPrivateFiles,workspaceId,file){
+   const snapshot=await read.call(this,workspaceId,file);
+   if(file.id===item.attachments[0].id&&!replacedDuringRead){
+    replacedDuringRead=true;
+    await writeFile(original,replaced);
+   }
+   return snapshot;
+  });
+ }
+ await f.drain();
+
+ const paused=await f.current(item.id);
+ expect(paused).toMatchObject({state:'paused',checkpoint:expect.stringContaining('附件原件无法核验')});
+ expect(paused.executionIssue).toBeUndefined();
+ expect(complete).not.toHaveBeenCalled();
+ expect((await f.human.get(f.base+'/agent-tasks/'+item.id+'/history').expect(200)).body.items)
+  .toContainEqual(expect.objectContaining({action:'attachment_paused',state:'paused'}));
+ await writeFile(original,bytes);
+ await f.human.post(f.base+'/agent-tasks/'+item.id+'/resume').send({requestId:randomUUID(),version:paused.version}).expect(200);
+ await f.drain();
+ expect(await f.current(item.id)).toMatchObject({state:'succeeded',checkpoint:''});
+ expect(complete).toHaveBeenCalledTimes(1);
+ const text=complete.mock.calls[0][0].messages[0].content;
+ expect(text).toContain(name.endsWith('.xlsx')?'ORIGINAL-SKU':'ORIGINAL-DUE-2027');
+});
+
 it('keeps visual PDF pages bound to their own files alongside a text-only source',async()=>{
  const complete=vi.fn(async (_input:LlmCompletionInput)=>tool('bambook_task',{action:'finish',outcome:'succeeded',result:'逐份核对。'}));
  const f=await fixture(complete);f.worker.start(3_600_000);

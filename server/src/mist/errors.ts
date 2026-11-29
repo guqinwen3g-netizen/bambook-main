@@ -4,4 +4,6 @@ export class MistApiError extends Error {
 export function fail(code: string, message: string, status = 422): never { throw new MistApiError(code, message, status); }
 
 /** A previously authorized original cannot be verified in private storage. */
-export class PlatformVisualOriginalUnavailable extends Error {}
+export class PlatformTaskOriginalUnavailable extends MistApiError {
+  constructor(original: MistApiError) { super(original.code, original.message, original.status); }
+}
