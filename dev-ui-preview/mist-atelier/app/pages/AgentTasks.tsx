@@ -7,7 +7,7 @@ import {XiaozhuAnswerFiles} from './modules/XiaozhuAnswerFiles';
 import React from 'react';
 import { Bot, Copy, Eye, MessageSquare, Plus, RefreshCw, Zap } from 'lucide-react';
 import { Banner, Button, Card, CardBody, CardHeader, DataTable, Dialog, Drawer, EmptyState, Field, FilePreview, FormGrid, KeyValue, Pill, Select, Skeleton, TextArea, TextInput, useToast, type Column, type Tone } from '../../../../components/mist';
-import { AGENT_TASK_ISSUE_LABEL, type AgentTaskEvent, type AgentTaskPage, type AgentTaskView } from '../../../../server/src/shared/mistAgentTasks';
+import { AGENT_TASK_ISSUE_LABEL, activeAgentTaskStep, type AgentTaskEvent, type AgentTaskPage, type AgentTaskView } from '../../../../server/src/shared/mistAgentTasks';
 import { taskAttachmentChoicesForQuestion, taskAttachmentLabels, taskVisualPdfPageChoices, type TaskAttachmentTarget, type TaskAttachment } from '../../../../server/src/shared/mistTaskAttachments';
 import type { AgentIdentityView } from '../../../../server/src/shared/mistAgentIdentities';
 import { uiText, interfaceLocale } from '../../../../services/interfaceLanguage';
@@ -17,7 +17,7 @@ import { readMistRoute, rememberMistSource, useNav, type RouteTarget } from '../
 import { agentConnectionEndpoint } from './AgentConnections';
 import { FailureNotice } from '../runtime/FailureNotice';
 import { withRequestDeadline } from '../runtime/requestDeadline';
-import { activeModelFallbackSince, isWaitingForModelQuota, xiaozhuModelWaitLabel } from '../runtime/xiaozhuActivity';
+import { activeModelFallbackSince, isWaitingForModelQuota, xiaozhuModelRetryAt, xiaozhuModelWaitLabel } from '../runtime/xiaozhuActivity';
 import { useAssistantConversation } from '../runtime/assistantConversation';
 import {readManualTaskSubmission,saveManualTaskSubmission,type ManualTaskSubmission} from '../runtime/xiaozhuManualTask';
 import { answerFingerprint, answerRequestBody, isCurrentTaskUpdate, plainAnswerReceipt, plainAnswerReceiptUrl, saveTaskControls, type TaskControlRequest, type TaskStateAction } from '../runtime/xiaozhuControlRequests';
@@ -583,9 +583,12 @@ function TaskPanel({workspaceId,scope,onConnections,rowAction,refreshSignal,onTa
   :undefined;
  const detailProgressUnavailable=detailNeedsRead||!!detailError||detail?.runnerStatus==='heartbeat_stale';
  const detailIssue=detail&&!isWaitingForModelQuota(detail)?detail.executionIssue:undefined;
- const detailModelSince=detail&&!detailProgressUnavailable&&!detail.runnerStatus
-  &&detail.state==='running'&&detail.executionStage==='model'
-  ? activeModelFallbackSince(detail)??detail.executionStageSince : undefined;
+ const detailProgress=detail&&!detailProgressUnavailable&&!contentRestricted(detail)?detail:undefined;
+ const detailToolStep=detailProgress&&activeAgentTaskStep(detailProgress);
+ const detailRetryAt=detailProgress&&xiaozhuModelRetryAt(detailProgress);
+ const detailModelSince=detailProgress&&!detailProgress.runnerStatus
+  &&detailProgress.state==='running'&&detailProgress.executionStage==='model'
+  ? activeModelFallbackSince(detailProgress)??detailProgress.executionStageSince : undefined;
  const columns:Column<AgentTaskView>[]=[{key:'name',header:uiText('任务'),render:r=><div className="mist-col"><span className="mist-cell-strong">{r.name}</span><span className="mist-cell-sub">{r.identityName}</span></div>},{key:'state',header:uiText('状态'),width:'150px',render:row=>{
   const unavailable=listNeedsRead&&livePlatformTask(row);
   return <Pill tone={unavailable?'warn':tone(row.state)}>{uiText(statusLabel(row,unavailable))}</Pill>;
@@ -605,10 +608,15 @@ function TaskPanel({workspaceId,scope,onConnections,rowAction,refreshSignal,onTa
   <Drawer open={!!detailTarget} onClose={closeDetail} title={detail?.name??uiText('任务')} footer={detail&&detail.canControl?control(detail):undefined}>
    {opening&&!detail&&<Skeleton/>}
    {detailError&&detailTarget&&<FailureNotice title="任务详情读取失败" detail={detailError} retry={()=>void openDetail(detailTarget)}/>}
-   {detail&&<div className="mist-col"><div className="mist-row"><Pill tone={tone(detail.state)}>{uiText(statusLabel(detail,detailProgressUnavailable))}</Pill>{detailModelSince&&<XiaozhuPhaseTimer at={detailModelSince}/>}
+   {detail&&<div className="mist-col"><div className="mist-row" data-wrap><Pill tone={tone(detail.state)}>{uiText(statusLabel(detail,detailProgressUnavailable))}</Pill>
+    {detailRetryAt?<XiaozhuPhaseTimer at={detailRetryAt} countdown/>:detailModelSince&&<XiaozhuPhaseTimer at={detailModelSince}/>}
     {contentRestricted(detail)&&detail.state!=='access_changed'&&<Pill tone="warn">{uiText('权限已变化')}</Pill>}
     {detailOrigin&&<Button size="sm" variant="quiet" icon={detailOrigin.icon} onClick={()=>nav.go('assistant',detailOrigin.id,{section:detailOrigin.section,...(detailOrigin.automationId?{automationId:detailOrigin.automationId}:{})})}>{uiText(detailOrigin.label)}</Button>}
    </div>
+    {detailToolStep&&<div className="mist-row mist-muted mist-agent-task-phase" data-wrap>
+      <span role="status">{uiText(detailToolStep)}</span>
+      {detailProgress?.executionStageSince&&<XiaozhuPhaseTimer at={detailProgress.executionStageSince}/>}
+    </div>}
     <KeyValue items={[
       {label:uiText('执行方式'),value:uiText(detail.executor==='platform'?'平台执行':'外部客户端')},
       {label:uiText('Agent连接'),value:detail.identityName},

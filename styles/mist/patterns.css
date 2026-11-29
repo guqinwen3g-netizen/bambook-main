@@ -886,6 +886,7 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
  * - 页签 / 分段 / 步骤条 / 流程条是按设计的横向滑动区域，统一标记 data-mist-scroll="x"。
  */
 .mist-row[data-wrap] { flex-wrap: wrap; }
+.mist-agent-task-phase > [role="status"] { min-width: 0; overflow-wrap: anywhere; }
 .mist-btn:has(> .mist-row[data-wrap]) { height: auto; min-height: var(--mist-control-h); padding-block: 6px; }
 /* Action slots can receive nested rows from their caller. Keep every control and its label inside the available width. */
 :where(.mist-sticky-foot, .mist-card-foot, .mist-tfoot) { flex-wrap: wrap; }
