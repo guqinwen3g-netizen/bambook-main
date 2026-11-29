@@ -66,9 +66,24 @@ export function useAgentTaskNotices(scope:string,workspaceId:string|undefined,re
  React.useEffect(()=>{
   generation.current++;inFlight.current=null;queued.current=null;writeBusy.current=false;previous.current=null;setReading(false);setLoading(false);controller.current?.abort();writeController.current?.abort();writeController.current=null;
   if(!scope||!base)return;
-  void load();const timer=setInterval(()=>void load(),15_000),focus=()=>void load(),changed=()=>void load(true);
-  window.addEventListener('focus',focus);window.addEventListener('bambook:agent-task-update',changed);
-  return()=>{generation.current++;inFlight.current=null;queued.current=null;controller.current?.abort();writeController.current?.abort();writeController.current=null;clearInterval(timer);window.removeEventListener('focus',focus);window.removeEventListener('bambook:agent-task-update',changed);};
+  const canRefresh=()=>!document.hidden&&navigator.onLine;
+  const poll=()=>{if(canRefresh())void load();};
+  const changed=()=>{if(canRefresh())void load(true);};
+  poll();
+  const timer=setInterval(poll,15_000);
+  window.addEventListener('focus',poll);
+  window.addEventListener('online',changed);
+  window.addEventListener('bambook:agent-task-update',changed);
+  document.addEventListener('visibilitychange',poll);
+  return()=>{
+   generation.current++;inFlight.current=null;queued.current=null;
+   controller.current?.abort();writeController.current?.abort();writeController.current=null;
+   clearInterval(timer);
+   window.removeEventListener('focus',poll);
+   window.removeEventListener('online',changed);
+   window.removeEventListener('bambook:agent-task-update',changed);
+   document.removeEventListener('visibilitychange',poll);
+  };
  },[scope,base,load]);
  const read=React.useCallback(async(items:AgentTaskNotice[])=>{
   if(!items.length)return;if(!scope||!base||activeScope.current!==scope||writeBusy.current)throw Error('请刷新当前任务提醒');
