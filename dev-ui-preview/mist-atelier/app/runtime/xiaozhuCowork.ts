@@ -129,15 +129,16 @@ function transientHistoryRead(status:number) {
 
 async function readCoworkHistory(base: string, signal: AbortSignal) {
   const items: AgentTaskView[] = [];
-  let cursor: string | undefined;
+  let cursor: string | undefined, observedAt: number | undefined;
   for (let i = 0; i < LIST_PAGES; i++) {
     signal.throwIfAborted();
     const page = await mistApiRequest(base + '/agent-tasks' + (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''), { signal }) as AgentTaskPage;
+    if (i === 0 && typeof page.observedAt === 'number' && Number.isSafeInteger(page.observedAt) && page.observedAt > 0) observedAt = page.observedAt;
     items.push(...page.items);
     cursor = page.nextCursor ?? undefined;
     if (!cursor) break;
   }
-  return { items, cursor };
+  return { items, cursor, observedAt };
 }
 
 type TaskReadFlight = { controller: AbortController; result: Promise<AgentTaskView>; readers: number };
@@ -190,6 +191,7 @@ const CONTROL_FAILURE={answer:'回答未确认，可重试',cancel:'停止结果
 export function useXiaozhuCowork(workspaceId: string | undefined, scope: string, enabled: boolean, visibleConversationId?: string, originTaskId?: string, savedControls?:Map<string,TaskControlRequest>, controlStorageScope?:string) {
   const base = workspaceId ? '/api/mist/workspaces/' + encodeURIComponent(workspaceId) : '';
   const [available, setAvailable] = React.useState(false), [cachedTasks, setTasks] = React.useState<AgentTaskView[]>([]);
+  const [historyObservation, setHistoryObservation] = React.useState<{scope:string; at?:number}>();
   const [reportAccess, setReportAccess] = React.useState<{scope:string; restricted:Set<string>}>();
   const tasks = React.useMemo(() => cachedTasks.map(task => reportAccess?.scope === scope && reportAccess.restricted.has(task.id)
     ? restrictReport(task) : task), [cachedTasks, reportAccess, scope]);
@@ -470,6 +472,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
         return retained.length ? [...history, ...retained].sort((a, b) => a.createdAt.localeCompare(b.createdAt)) : history;
       });
       if(!keepOlderPages)setMore(page.cursor);
+      setHistoryObservation({scope:bound,at:page.observedAt});
       setLoading(false);
       setError('');
 
@@ -1234,5 +1237,5 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       visibleControls[task.id]={...visibleControls[task.id],...check};
     }
   }
-  return { available, tasks: tasks.filter(t => !t.automationId), all: tasks, loading, checkingAvailability, error, sendError, checkingReceipt, checkSubmission:()=>checkReceipts('manual',visibleConversationId), controls:visibleControls, hasPendingSubmission, recoveredSubmissions, staleProgressIds, busy, submittingHere, send, refreshTask, answer, checkAnswer, checkAttachmentReceipt:recoverAttachmentAnswers, cancel, checkStop, resume, checkResume, recheckProgress, reload: load, loadMore, loadingMore, moreError, hasMore: !!more, applyTaskUpdate, track };
+  return { available, tasks: tasks.filter(t => !t.automationId), all: tasks, historyObservedAt:historyObservation?.scope===scope?historyObservation.at:undefined, loading, checkingAvailability, error, sendError, checkingReceipt, checkSubmission:()=>checkReceipts('manual',visibleConversationId), controls:visibleControls, hasPendingSubmission, recoveredSubmissions, staleProgressIds, busy, submittingHere, send, refreshTask, answer, checkAnswer, checkAttachmentReceipt:recoverAttachmentAnswers, cancel, checkStop, resume, checkResume, recheckProgress, reload: load, loadMore, loadingMore, moreError, hasMore: !!more, applyTaskUpdate, track };
 }
