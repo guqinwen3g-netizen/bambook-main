@@ -803,8 +803,19 @@ export class MistRepository {
     });
   }
   async pulseTaskSession(prior:AgentActor,workerId:string){
-    if(!prior.agentTaskControlLease)return;
-    return this.connectionTransaction(async db=>{const control=prior.agentTaskControlLease!,actor=await this.taskAccess(db,prior,control.workspaceId),c=await assertTaskControl(db,actor,control,Date.now());if(c.state!=='running'||c.lease?.workerId!==workerId||c.lease.expiresAt<=Date.now())return;await heartbeatTask(db,actor,{workspaceId:c.workspaceId,taskId:c.id,runId:c.lease.id,grantHash:c.lease.grantHash,serviceLease:c.authority},c.lease.sequence+1,Date.now());});
+    const control = prior.agentTaskControlLease;
+    if (!control) return;
+    return this.connectionTransaction(async db => {
+      const actor = await this.taskAccess(db,prior,control.workspaceId);
+      const task = await assertTaskControl(db,actor,control,Date.now());
+      const running = task.lease;
+      if (task.state !== 'running' || running?.workerId !== workerId || running.expiresAt <= Date.now()) return;
+      const lease = {workspaceId:task.workspaceId,taskId:task.id,runId:running.id,grantHash:running.grantHash,serviceLease:task.authority};
+      // An idle MCP session only needs metadata. Renewing an active lease also checks its live sources.
+      const execution: AgentActor = {...prior,agentTaskLease:lease};
+      const {actor:authorized} = await this.own(db,execution,control.workspaceId);
+      await heartbeatTask(db,authorized,lease,running.sequence+1,Date.now());
+    });
   }
   async finishAgentTaskSession(prior:TokenPayload,workspaceId:string,input:Record<string,unknown>){
     if(!isAgentActor(prior)||!prior.agentTaskControlLease||!prior.agentTaskWorkerId||prior.agentTaskControlLease.workspaceId!==workspaceId)fail('FORBIDDEN','请使用本任务连接',403);
@@ -1359,8 +1370,8 @@ export class MistRepository {
     input:Record<string,unknown>,correction?:AttachmentScopeCorrection){
     if(!isAgentActor(prior)||!prior.agentTaskLease||prior.agentTaskLease.workspaceId!==workspaceId)fail('FORBIDDEN','请使用本任务执行连接',403);
     return this.connectionTransaction(async db=>{
-      if(action==='heartbeat')return heartbeatTask(db,await this.taskAccess(db,prior,workspaceId),prior.agentTaskLease!,input.sequence,Date.now());
       const{actor,row}=await this.own(db,prior,workspaceId);
+      if(action==='heartbeat')return heartbeatTask(db,actor,prior.agentTaskLease!,input.sequence,Date.now());
       if((action==='question'||action==='wait'||action==='finish'&&input.outcome==='succeeded')&&await taskHasPendingMail(db,workspaceId,prior.agentTaskLease!.taskId))fail('PRECONDITION','请先核对待同步的邮箱操作',422);
       if(action==='wait')return waitTaskUntil(db,{...prior,...actor},prior.agentTaskLease!,input,Date.now(),(c,target)=>{
         const bounded={...actor,permissionCeiling:[...c.ceiling]},visible=this.accessView(row, bounded, scopeOf(row)).state;
