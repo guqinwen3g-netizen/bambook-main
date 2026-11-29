@@ -20,6 +20,7 @@ type ComposerDraft = {
   selected: Array<{ id: string; label: string }>;
   files: File[];
   missingLocalFiles: number;
+  localFileRevision?: string;
   attachmentRefs: AssistantAttachmentRef[];
 };
 type Conversation = ComposerDraft & {
@@ -31,7 +32,7 @@ type Conversation = ComposerDraft & {
   readOnlyQuestion: string;
   readOnlySelected: ComposerDraft['selected'];
 };
-const emptyDraft = (): ComposerDraft => ({ question: '', selected: [], files: [], missingLocalFiles: 0, attachmentRefs: [] });
+const emptyDraft = (): ComposerDraft => ({ question: '', selected: [], files: [], missingLocalFiles: 0, localFileRevision: undefined, attachmentRefs: [] });
 const empty = (): Conversation => ({ ...emptyDraft(), messages: [], inactiveDrafts: new Map(),answerDrafts:new Map(), workLogExpanded:new Map(), readOnlyQuestion:'', readOnlySelected:[] });
 /** fin50：对话按账号与公司（scope）存本标签页 sessionStorage，切页与刷新后保留；换账号或关标签即清空。 */
 const KEY = (scope: string) => 'mist.assistant.conversation:' + scope;
@@ -65,7 +66,7 @@ function selectedConversation(scope: string) {
 
 function readDraft(value: unknown): ComposerDraft {
   if (!value || typeof value !== 'object') return emptyDraft();
-  const {question, selected, attachmentRefs, localFileCount} = value as Partial<Record<keyof ComposerDraft|'localFileCount', unknown>>;
+  const {question, selected, attachmentRefs, localFileCount, localFileRevision} = value as Partial<Record<keyof ComposerDraft|'localFileCount', unknown>>;
   return {
     question: typeof question === 'string' ? question : '',
     selected: Array.isArray(selected) ? selected.filter(source =>
@@ -73,14 +74,15 @@ function readDraft(value: unknown): ComposerDraft {
     files: [],
     missingLocalFiles: typeof localFileCount==='number'&&Number.isSafeInteger(localFileCount)
       &&localFileCount>0&&localFileCount<=TASK_ATTACHMENT_COUNT?localFileCount:0,
+    localFileRevision: typeof localFileRevision==='string'&&attachmentId.test(localFileRevision)?localFileRevision:undefined,
     attachmentRefs: storedAttachmentRefs(attachmentRefs),
   };
 }
 
-function storedDraft({question, selected, files, missingLocalFiles, attachmentRefs}: ComposerDraft) {
+function storedDraft({question, selected, files, missingLocalFiles, localFileRevision, attachmentRefs}: ComposerDraft) {
   const localFileCount=files.length+missingLocalFiles;
   return {question, selected, attachmentRefs: attachmentRefs.map(taskAttachmentRefPayload),
-    ...(localFileCount>0?{localFileCount}:{})};
+    ...(localFileCount>0?{localFileCount}:{}),localFileRevision};
 }
 
 function load(scope: string): Conversation {
@@ -136,13 +138,15 @@ function useConversationState(scope: string, controlStorageScope?: string) {
   }, [scope]);
   const update = React.useCallback(<K extends keyof Conversation>(key: K, action: React.SetStateAction<Conversation[K]>) => {
     if (live.current !== scope) return;
+    const fileRevision=key==='files'||key==='missingLocalFiles'?crypto.randomUUID():undefined;
     setEntry(previous => {
       if (live.current !== scope) return previous;
       const value = previous.scope === scope ? previous.value : empty();
       const next = typeof action === 'function'
         ? (action as (old: Conversation[K]) => Conversation[K])(value[key]) : action;
       if (next === value[key]) return previous;
-      return { scope, value: { ...value, [key]: key === 'messages' ? (next as AssistantReply[]).slice(-40) : next } };
+      return { scope, value: { ...value, ...(fileRevision?{localFileRevision:fileRevision}:{}),
+        [key]: key === 'messages' ? (next as AssistantReply[]).slice(-40) : next } };
     });
   }, [scope]);
   const setQuestion = React.useCallback<React.Dispatch<React.SetStateAction<string>>>(value => update('question', value), [update]);
@@ -172,8 +176,8 @@ function useConversationState(scope: string, controlStorageScope?: string) {
     if (from === to || live.current !== scope) return;
     setEntry(previous => {
       if (previous.scope !== scope || live.current !== scope) return previous;
-      const { question, selected, files, missingLocalFiles, attachmentRefs, inactiveDrafts, activeDraftId } = previous.value;
-      const outgoing = { question, selected, files, missingLocalFiles, attachmentRefs };
+      const { question, selected, files, missingLocalFiles, localFileRevision, attachmentRefs, inactiveDrafts, activeDraftId } = previous.value;
+      const outgoing = { question, selected, files, missingLocalFiles, localFileRevision, attachmentRefs };
       const drafts = new Map(inactiveDrafts);
       const incoming = drafts.get(to) ?? emptyDraft();
       drafts.delete(to);

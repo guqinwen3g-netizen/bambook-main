@@ -389,14 +389,14 @@ export function AssistantPage(){
           : undefined;
         if(cancelled)return;
         for(const entry of unhandled)handledRecoveries.current.add(entry.requestId);
-        const matched=fingerprint===undefined?undefined:candidates.find(entry=>matchesRecoveredDraft(entry,fingerprint,files.length>0));
+        const matched=fingerprint===undefined?undefined:candidates.find(entry=>matchesRecoveredDraft(entry,fingerprint,files.length>0,conversation.localFileRevision));
         if(!matched)return;
         clearDraft(conversationId,conversationId);
         if(matched.conversationId&&matched.conversationId!==conversationId)openConversation(matched.conversationId);
       } catch { /* A changed or unverifiable draft stays in the composer. */ }
     })();
     return()=>{cancelled=true;};
-  },[cowork.recoveredSubmissions,conversationId,taskText,selected,files,attachmentRefs,clearDraft]);
+  },[cowork.recoveredSubmissions,conversationId,taskText,selected,files,attachmentRefs,conversation.localFileRevision,clearDraft]);
   const showTaskHistory=canChat&&!readOnlyRoute&&(cowork.available||cowork.tasks.length>0);
   const index=React.useMemo(()=>recordIndex(w.state),[w.state]),automationRules=useAutomationRules(w.workspace?.id,showTaskHistory,rulesOpen),meta=useConversationMeta(w.workspace?.id,showTaskHistory),conversations=React.useMemo(()=>conversationsOf(cowork.tasks,meta.items),[cowork.tasks,meta.items]),current=conversations.find(c=>c.id===conversationId)??(openedOrigin?.scope===scope&&openedOrigin.conversationId===conversationId?conversationsOf(cowork.tasks.filter(task=>task.conversationId===conversationId))[0]:undefined),visibleTasks=showTaskHistory?(current?.tasks??[]):[],proposals=(w.state?.agentProposals??[]).filter(p=>p.state==='pending'),voice=usePersonalAgentVoice(scope+':'+(canChat&&!readOnlyRoute),w.workspace?.id,cowork.track,conversationId,canChat&&!readOnlyRoute?controlStorageScope:undefined),inCall=voiceInCall(voice);
   const knownPendingProposals = new Set(proposals.map(proposal => proposal.id));
@@ -604,7 +604,7 @@ export function AssistantPage(){
         const target=sendTarget();
         const refs=attachmentRefs.map(taskAttachmentRefPayload);
         atBottomRef.current=true;
-        const sent=await cowork.send(text,visibleTasks,target,selectedTaskIntentRefs(selected),files,refs);
+        const sent=await cowork.send(text,visibleTasks,target,selectedTaskIntentRefs(selected),files,refs,conversation.localFileRevision);
         if(sent&&live.current===scope){
           voice.followTask(sent);
           clearDraft(conversationId,liveConversation.current);
