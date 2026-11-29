@@ -13,7 +13,7 @@ import { readPendingSubmissions, savePendingSubmissions, submissionDraftKey, sub
 import { normalizeAgentTaskIntentRefs, TASK_ACCESS_BATCH_LIMIT, type AgentTaskIntentRef } from '../../../../server/src/shared/mistAgentTasks';
 import { interfaceLocale } from '../../../../services/interfaceLanguage';
 import { mistApiRequest } from './workspace';
-import { splitTaskRequest as splitRequest, TASK_HISTORY_TURNS, TASK_INSTRUCTION_LIMIT } from '../../../../server/src/shared/mistTaskHistoryText';
+import { personalTaskDisplayName, splitTaskRequest as splitRequest, TASK_HISTORY_TURNS, TASK_INSTRUCTION_LIMIT } from '../../../../server/src/shared/mistTaskHistoryText';
 export { splitRequest, TASK_INSTRUCTION_LIMIT };
 
 export const COWORK_ACTIVE: ReadonlyArray<AgentTaskView['state']> = ['queued', 'running', 'waiting_time', 'waiting_condition', 'waiting_human'];
@@ -44,6 +44,10 @@ export const newConversationId = () => 'c_' + crypto.randomUUID().replace(/-/g, 
 export function selectedTaskIntentRefs(selected:ReadonlyArray<{id:string}>):AgentTaskIntentRef[]{
   return normalizeAgentTaskIntentRefs(selected.map(source=>{const at=source.id.indexOf(':');return{kind:source.id.slice(0,at),id:source.id.slice(at+1)};}));
 }
+function conversationTitle(task:AgentTaskView) {
+  const promptTitle = textPrefix(splitRequest(task.instructions).split('\n')[0],60);
+  return personalTaskDisplayName(task.name,task.instructions,promptTitle || task.name);
+}
 /** 按对话归组（最新的在前）。早期没有对话编号的提问，相隔 30 分钟内的算同一段对话。 */
 export function conversationsOf(tasks: AgentTaskView[], meta: ConversationMeta[] = []): XiaozhuConversation[] {
   const named = new Map(meta.map(m => [m.id, m]));
@@ -53,7 +57,7 @@ export function conversationsOf(tasks: AgentTaskView[], meta: ConversationMeta[]
     if (!key) { const at = Date.parse(t.createdAt); if (!legacy || at - legacy.at > LEGACY_GAP_MS) legacy = { id: 'legacy_' + t.id, at }; else legacy.at = at; key = legacy.id; }
     groups.set(key, [...(groups.get(key) ?? []), t]);
   }
-  return [...groups].map(([id, list]) => ({ id, tasks: list, title: splitRequest(list[0].instructions).split('\n')[0].slice(0, 60) || list[0].name, startedAt: list[0].createdAt, lastAt: list.reduce((m, t) => t.updatedAt > m ? t.updatedAt : m, list[0].updatedAt), active: list.some(t => !restrictedTask(t) && COWORK_ACTIVE.includes(t.state)), legacy: id.startsWith('legacy_') }))
+  return [...groups].map(([id, list]) => ({ id, tasks: list, title: conversationTitle(list[0]), startedAt: list[0].createdAt, lastAt: list.reduce((m, t) => t.updatedAt > m ? t.updatedAt : m, list[0].updatedAt), active: list.some(t => !restrictedTask(t) && COWORK_ACTIVE.includes(t.state)), legacy: id.startsWith('legacy_') }))
     .filter(c => !named.get(c.id)?.hidden).map(c => { const title = named.get(c.id)?.title; return title ? { ...c, title } : c; })
     .sort((a, b) => b.lastAt.localeCompare(a.lastAt));
 }
