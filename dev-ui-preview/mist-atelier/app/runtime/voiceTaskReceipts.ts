@@ -6,7 +6,7 @@ import {mistApiRequest} from './workspace';
 type VoiceReceipt = {requestId:string; item:AgentTaskView};
 type VoiceSession = {id:string; conversationId:string; confirmed:string[]};
 const SESSION_LIMIT=6;
-const RECEIPT_LIMIT=90;
+const RECEIPT_LIMIT=100;
 const RECEIPT_TIMEOUT_MS=5000;
 const RETRY_DELAY_MS=1500;
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -106,12 +106,13 @@ export function useVoiceTaskReceipts(scope:string,workspaceId:string|undefined,s
         if(!current()||controller.signal.aborted||!navigator.onLine||sessions.get(session.id)!==session)return;
         if(!Array.isArray(response?.items))throw Error('语音回执响应无效');
         const receipts=response.items.filter(item=>checkReceipt(item,session));
-        if(!receipts.length&&!retried){retry();return;}
         for(const {requestId,item} of receipts){
           if(session.confirmed.includes(requestId)||item.contentRestricted||item.state==='access_changed')continue;
           acknowledge(session.id,requestId);
           onTaskRef.current(item,requestId);
         }
+        // An earlier committed task does not tell us whether the last submission is still committing.
+        if(!retried){retry();return;}
         forget(session.id);
       }catch(error){
         if(!current()||!navigator.onLine)return;

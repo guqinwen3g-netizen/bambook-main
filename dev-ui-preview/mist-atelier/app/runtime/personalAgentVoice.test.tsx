@@ -174,6 +174,37 @@ it('does not replay a voice creation already acknowledged before restoring the s
   expect(seam.api.mock.calls.filter(([,init])=>init?.method==='POST')).toHaveLength(1);
 });
 
+it('checks again when the first recovery only finds a previously acknowledged task',async()=>{
+  const secondReceipt='voice-'+'d'.repeat(56);
+  const second={...recoveredTask,id:'00000000-0000-4000-8000-000000000045'};
+  let reads=0;
+  seam.api.mockImplementation(async(url:string,init?:RequestInit)=>{
+    if(init?.method==='POST')return {id:oldSessionId,ticket:'private-one-use-ticket'};
+    if(url===recoveryUrl){
+      const first={requestId:voiceReceipt,item:recoveredTask};
+      return {items:++reads===1?[first]:[first,{requestId:secondReceipt,item:second}]};
+    }
+    return {configured:true};
+  });
+  vi.useFakeTimers();
+  try{
+    act(()=>root.render(<Harness conversationId={originalConversation} storageScope={storageScope}/>));
+    await click('start');
+    act(()=>{Socket.instances[0].event({type:'ready'});
+      Socket.instances[0].event({type:'task',item:recoveredTask,creationRequestId:voiceReceipt});
+      Socket.instances[0].onclose?.();
+    });
+    await flush();
+    expect(reads).toBe(1);
+    expect(seam.onTask.mock.calls).toEqual([[recoveredTask,voiceReceipt]]);
+    await act(async()=>{await vi.advanceTimersByTimeAsync(1500);});
+    expect(reads).toBe(2);
+    expect(seam.onTask.mock.calls).toEqual([[recoveredTask,voiceReceipt],[second,secondReceipt]]);
+    expect(seam.media).toHaveBeenCalledTimes(1);
+    expect(seam.api.mock.calls.filter(([,init])=>init?.method==='POST')).toHaveLength(1);
+  }finally{vi.useRealTimers();}
+});
+
 it('rejects an old voice receipt after switching accounts in the same workspace',async()=>{
   let finish:(value:unknown)=>void=()=>{};
   let signal:AbortSignal|undefined;
