@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 import type { AgentTaskQuestion } from '../shared/mistAgentTasks';
 import type { TaskAttachment } from '../shared/mistTaskAttachments';
 import { resolveMultiWorkbookReadScope } from './agentWorkbookReadScope';
+import { requestedTaskAttachmentScope, retryAttachmentReadScope, scopedAttachmentTaskSteps, type PlatformTaskStep } from './platformTaskPlan';
 
 const workbook = (id: string, name: string): TaskAttachment => ({
   id, name, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', size: 100,
@@ -146,4 +147,99 @@ it('resolves explicit English clauses and unions disjoint row items within a cla
     { fileId: 'one', worksheet: 'Quote', rows: [{ from: 2, to: 2 }, { from: 4, to: 4 }] },
     { fileId: 'two', worksheet: 'Cost', rows: [{ from: 3, to: 5 }] },
   ]);
+});
+
+const worksheetRead = (id: string, fileId: string, sheet: string, row: number): PlatformTaskStep => ({
+  id, at: '2026-11-30T00:00:00Z', plan: { name: 'bambook_file_text', arguments: { fileId } },
+  result: { kind: 'xlsx', file: { id: fileId }, worksheetScope: sheet, worksheetRowScope: [{ from: row, to: row }],
+    sheets: [sheet], observedSheets: [sheet], text: id },
+});
+
+it('keeps only compatible per-file read receipts and inherits both exact scopes on retry', () => {
+  const extra = workbook('extra', '其他.xlsx'), attachments = [quote, cost, extra];
+  const answers = [answered('supplement', costClause, [cost.id])];
+  const scope = requestedTaskAttachmentScope(attachments, quoteClause, answers);
+  expect(scope.worksheet).toBeUndefined();
+  expect(scope.multiWorkbook?.challenges).toEqual([]);
+  expect(scope.allowedFiles).toBeUndefined();
+  expect(scope.excludedFileIds).toBeUndefined();
+  expect([...scope.multiWorkbook!.blockedWorkbookIds]).toEqual([extra.id]);
+  const correctQuote = worksheetRead('quote-row', quote.id, '报价', 2);
+  const correctCost = worksheetRead('cost-row', cost.id, '成本', 4);
+  const reads = [
+    correctQuote, worksheetRead('other-quote-sheet', quote.id, '内部', 2),
+    worksheetRead('old-cost-row', cost.id, '成本', 9), worksheetRead('blocked', extra.id, '额外', 1), correctCost,
+  ];
+  expect(scopedAttachmentTaskSteps(reads, scope.pdfRanges, scope.worksheet, scope.allowedFiles, scope.excludedFileIds,
+    scope.multiWorkbook)).toEqual([correctQuote, correctCost]);
+  expect(retryAttachmentReadScope(quote, attachments, quoteClause, answers)).toEqual({
+    fileId: quote.id, sheet: '报价', rows: [{ from: 2, to: 2 }],
+  });
+  expect(retryAttachmentReadScope(cost, attachments, quoteClause, answers)).toEqual({
+    fileId: cost.id, sheet: '成本', rows: [{ from: 4, to: 4 }],
+  });
+  expect(retryAttachmentReadScope(extra, attachments, quoteClause, answers)).toEqual({ fileId: extra.id, excluded: true });
+});
+
+it('does not replace the legacy one-workbook scope correction with a multi-workbook challenge', () => {
+  const source = '收到原件后，请只读取 报价.xlsx 工作表「报价」第 2 至第 4 行。';
+  const answers = [answered('upload', '请只读取 报价.xlsx 工作表「报价」第 5 行。', [quote.id])];
+  const scope = requestedTaskAttachmentScope([quote], source, answers);
+  expect(scope.multiWorkbook).toBeUndefined();
+  expect(scope.scopeCorrection).toEqual({
+    sourceQuestionId: 'upload', fileId: quote.id, kind: 'worksheet', allowed: [{ from: 2, to: 4 }],
+  });
+});
+
+it('fails closed when separate conflicting worksheet clauses had no legacy binding', () => {
+  const scope = requestedTaskAttachmentScope([quote], quoteClause + '请只读取 报价.xlsx 工作表「内部」第 5 行。');
+  expect(scope.worksheet).toBeUndefined();
+  expect(scope.multiWorkbook?.challenges).toMatchObject([{ kind: 'conflict', fileId: quote.id, reason: 'different_worksheet' }]);
+  expect([...scope.multiWorkbook!.blockedWorkbookIds]).toEqual([quote.id]);
+  expect(scopedAttachmentTaskSteps([worksheetRead('old', quote.id, '报价', 2)], scope.pdfRanges, scope.worksheet,
+    scope.allowedFiles, scope.excludedFileIds, scope.multiWorkbook)).toEqual([]);
+});
+
+it('keeps a missing independently named workbook visible as a challenge', () => {
+  const instructions = quoteClause + '请只读取 未提供.xlsx 工作表「报价」第 5 行。';
+  const scope = requestedTaskAttachmentScope([quote], instructions);
+  expect(scope.worksheet).toBeUndefined();
+  expect(scope.multiWorkbook?.challenges).toMatchObject([{ kind: 'file', key: 'original:1:file', candidateIds: [] }]);
+  expect([...scope.multiWorkbook!.byFile.keys()]).toEqual([quote.id]);
+});
+
+it('honours global exclusions without treating a pending workbook choice as global exclusion', () => {
+  const answers = [answered('new', costClause, [cost.id])];
+  const limited = requestedTaskAttachmentScope([quote, cost], quoteClause + '不要读取其他附件。', answers);
+  expect([...limited.allowedFiles!]).toEqual([quote.id]);
+  expect([...limited.multiWorkbook!.byFile.keys()]).toEqual([quote.id]);
+  expect([...limited.multiWorkbook!.blockedWorkbookIds]).toEqual([]);
+  expect(retryAttachmentReadScope(cost, [quote, cost], quoteClause + '不要读取其他附件。', answers)).toEqual({
+    fileId: cost.id, excluded: true,
+  });
+  const alias = workbook('alias', quote.name);
+  const pending = requestedTaskAttachmentScope([quote, alias, cost], quoteClause + costClause + '不要读取其他附件。');
+  expect(pending.multiWorkbook?.challenges).toMatchObject([{ kind: 'file', candidateIds: [quote.id, alias.id] }]);
+  expect([...pending.allowedFiles!].sort()).toEqual([alias.id, cost.id, quote.id].sort());
+  expect([...pending.multiWorkbook!.blockedWorkbookIds]).toEqual([quote.id, alias.id]);
+  const none = requestedTaskAttachmentScope([quote, cost], quoteClause + costClause + '不要读取任何附件。');
+  expect(none.multiWorkbook).toBeUndefined();
+  expect(none.allowedFiles?.size).toBe(0);
+});
+
+it('keeps the PDF bound and explicitly resolved workbook choices independent', () => {
+  const alias = workbook('alias', quote.name), pdf = { id: 'pdf', name: '说明.pdf', mimeType: 'application/pdf', size: 100 };
+  const attachments = [quote, alias, cost, pdf];
+  const instructions = quoteClause + costClause + '请只读取 说明.pdf 第 2 页。';
+  const choices = new Map([['original:0:file', alias.id]]);
+  const scope = requestedTaskAttachmentScope(attachments, instructions, [], [], choices);
+  expect(scope.pdfRanges.get(pdf.id)).toEqual({ from: 2, to: 2 });
+  expect(scope.multiWorkbook?.challenges).toEqual([]);
+  expect(retryAttachmentReadScope(pdf, attachments, instructions, [], [], choices)).toEqual({
+    fileId: pdf.id, pages: { from: 2, to: 2 },
+  });
+  expect(retryAttachmentReadScope(alias, attachments, instructions, [], [], choices)).toEqual({
+    fileId: alias.id, sheet: '报价', rows: [{ from: 2, to: 2 }],
+  });
+  expect(retryAttachmentReadScope(quote, attachments, instructions, [], [], choices)).toEqual({ fileId: quote.id, excluded: true });
 });

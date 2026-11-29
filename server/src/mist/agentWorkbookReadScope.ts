@@ -15,6 +15,7 @@ export type WorkbookReadChallenge = ChallengeBinding & (
 export type MultiWorkbookReadScope = {
   byFile: ReadonlyMap<string, WorkbookReadBound>;
   candidateWorkbookIds: ReadonlySet<string>;
+  originalWorkbookIds: ReadonlySet<string>;
   blockedWorkbookIds: ReadonlySet<string>;
   challenges: readonly WorkbookReadChallenge[];
 };
@@ -136,6 +137,7 @@ export function resolveMultiWorkbookReadScope(
   if (clauses.length < 2 && inheritedIds.size < 2 && !namesNewWorkbook) return;
 
   const byFile = new Map<string, WorkbookReadBound>();
+  const originalWorkbookIds = new Set<string>();
   const held = new Set(excluded);
   const challenges: WorkbookReadChallenge[] = [];
   const bindWorkbook = (bound: WorkbookReadBound, binding: ChallengeBinding) => {
@@ -184,6 +186,7 @@ export function resolveMultiWorkbookReadScope(
       for (const choice of possible) held.add(choice.file.id);
       continue;
     }
+    if (!sourceQuestionId) originalWorkbookIds.add(fileId);
     const worksheetKey = key('worksheet:' + fileId);
     const worksheet = clause.worksheet ?? choices.get(worksheetKey);
     if (!validSheet(worksheet)) {
@@ -194,5 +197,5 @@ export function resolveMultiWorkbookReadScope(
     bindWorkbook({ fileId, worksheet, rows: clause.rows }, { ...binding, key: key('conflict:' + fileId) });
   }
   for (const id of held) byFile.delete(id);
-  return { byFile, candidateWorkbookIds, blockedWorkbookIds: new Set([...candidateWorkbookIds].filter(id => !byFile.has(id))), challenges };
+  return { byFile, candidateWorkbookIds, originalWorkbookIds, blockedWorkbookIds: new Set([...candidateWorkbookIds].filter(id => !byFile.has(id))), challenges };
 }

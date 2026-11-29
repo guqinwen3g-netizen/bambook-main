@@ -8,6 +8,7 @@ import { isFileTextCursor, type PdfPageRange, type PdfPageScope } from './agentF
 import type{ResponseLocale}from'./responseLanguage';
 import {taskHistoryQueryRefs} from './agentTaskIntentRefs';
 import type { DueOrderSummary } from './agentDueOrderScope';
+import { resolveMultiWorkbookReadScope, type MultiWorkbookReadScope } from './agentWorkbookReadScope';
 
 export type PlatformTaskPlan={name:string;arguments:Record<string,unknown>;progress?:string;providedMaterialsOnly?:true};
 export type PlatformTaskStep={id:string;plan:PlatformTaskPlan;result?:unknown;at:string;completedAt?:string;compacted?:boolean;compactedQueryRefs?:AgentTaskIntentRef[]|null;prefetched?:true;modelTurnAt?:number};
@@ -16,7 +17,7 @@ export const PLATFORM_TASK_TURN_LIMIT=60;
 export const PLATFORM_TASK_DRAFT_LINE_PREFETCH_LIMIT=4;
 export const ATTACHMENT_PREFETCH_CHARS=3500;
 export const PLATFORM_TASK_RESULT_LIMIT=160_000;
-export type PlatformTaskContext={task:AgentTaskView;attachmentReadScopes?:readonly TaskAttachmentReadScope[];locale:ResponseLocale;businessAt?:string;hasTaskHistory?:boolean;providedMaterialsOnly?:boolean;dueOrderSummary?:DueOrderSummary;taskReadRefs:AgentTaskIntentRef[];requiresRead:boolean;requiresReadBeforeWrite?:boolean;proposalReadBack?:{proposalId:string;outcome:'confirmed'|'rejected';ref:AgentTaskIntentRef;stepOffset:number;orderLineIds?:string[]};steps:PlatformTaskStep[];decisions:Array<{id:string;state:string;note?:string;produced?:{fileId:string;fileName:string}}>};
+export type PlatformTaskContext={task:AgentTaskView;attachmentReadScopes?:readonly TaskAttachmentReadScope[];workbookChoices?:ReadonlyMap<string,string>;locale:ResponseLocale;businessAt?:string;hasTaskHistory?:boolean;providedMaterialsOnly?:boolean;dueOrderSummary?:DueOrderSummary;taskReadRefs:AgentTaskIntentRef[];requiresRead:boolean;requiresReadBeforeWrite?:boolean;proposalReadBack?:{proposalId:string;outcome:'confirmed'|'rejected';ref:AgentTaskIntentRef;stepOffset:number;orderLineIds?:string[]};steps:PlatformTaskStep[];decisions:Array<{id:string;state:string;note?:string;produced?:{fileId:string;fileName:string}}>};
 const names=new Set(['bambook_task','bambook_query','bambook_get','bambook_get_orders','bambook_related','bambook_commands','bambook_preview','bambook_execute','bambook_audit','bambook_mail_receiving','bambook_file_text']);
 
 /** Recognize an explicit source limit in the owner's current request. */
@@ -405,12 +406,29 @@ export type TaskAttachmentReadScope = {fileId:string} & (
   {excluded:true} | {pages?:PdfPageScope;visual?:PdfPageScope|null} | {sheet:string;rows?:readonly PdfPageRange[]}
 );
 
+function multipleWorkbookBindings(scope:MultiWorkbookReadScope,questions:readonly AgentTaskQuestion[]) {
+  const files=new Set(scope.byFile.keys());
+  for(const challenge of scope.challenges){
+    if(challenge.kind==='file'){
+      const source=challenge.sourceQuestionId&&questions.find(question=>question.id===challenge.sourceQuestionId);
+      const candidates=challenge.candidateIds.length?challenge.candidateIds:source?source.attachmentIds??[]:[];
+      for(const id of candidates)if(scope.candidateWorkbookIds.has(id))files.add(id);
+    }else if(challenge.fileId)files.add(challenge.fileId);
+  }
+  return files.size>1||scope.byFile.size>0&&scope.challenges.some(challenge=>challenge.kind==='file'&&!challenge.candidateIds.length);
+}
+
 export function requestedTaskAttachmentScope(attachments:AgentTaskView['attachments']=[],instructions='',questions:readonly AgentTaskQuestion[]=[],
-  inherited:readonly TaskAttachmentReadScope[]=[]){
+  inherited:readonly TaskAttachmentReadScope[]=[],workbookChoices?:ReadonlyMap<string,string>){
   const original=pdfSelection(attachments,instructions,questions);
   const {pdfRanges,pdfVisualRanges,confirmedPdfChoices}=original;
   let {pdfChoice,pdfScopeConflict}=original;
-  let worksheet=requestedWorkbookWorksheet(attachments,instructions,questions);
+  const legacyWorksheet=requestedWorkbookWorksheet(attachments,instructions,questions);
+  const workbookResolution=resolveMultiWorkbookReadScope(attachments,instructions,questions,inherited,workbookChoices);
+  // Keep the existing correction flow for one file. Do not fall back to unscoped text when an ambiguous multi-clause request had no legacy binding.
+  const multiWorkbook=workbookResolution&&(multipleWorkbookBindings(workbookResolution,questions)
+    ||!legacyWorksheet&&workbookResolution.challenges.length>0)?workbookResolution:undefined;
+  let worksheet=multiWorkbook?undefined:legacyWorksheet;
   let scopeCorrection:AttachmentScopePrompt|undefined;
   let retryScopeConflict:Exclude<TaskAttachmentReadScope,{excluded:true}>|undefined;
   const correctedRanges=(prompt:AttachmentScopePrompt)=>{
@@ -422,10 +440,17 @@ export function requestedTaskAttachmentScope(attachments:AgentTaskView['attachme
   };
   const originalAllowed=new Set(pdfRanges.keys());
   if(worksheet?.fileId)originalAllowed.add(worksheet.fileId);
+  for(const id of multiWorkbook?.originalWorkbookIds??[])originalAllowed.add(id);
+  for(const challenge of multiWorkbook?.challenges??[]){
+    if(challenge.sourceQuestionId)continue;
+    if(challenge.kind==='file')for(const id of challenge.candidateIds)originalAllowed.add(id);
+    else if(challenge.fileId)originalAllowed.add(challenge.fileId);
+  }
   const inheritedExclusions=new Set<string>();
   for(const limit of inherited){
     if('excluded' in limit){inheritedExclusions.add(limit.fileId);continue;}
     if('sheet' in limit){
+      if(multiWorkbook)continue;
       const narrowed=narrowWorksheet(worksheet,{fileId:limit.fileId,worksheet:limit.sheet,rows:limit.rows,
         workbookIds:[limit.fileId],worksheetQuestion:undefined,needsWorksheetChoice:false,rowScopeConflict:false});
       if(narrowed?.rowScopeConflict&&!worksheet?.rowScopeConflict)retryScopeConflict??=limit;
@@ -470,6 +495,7 @@ export function requestedTaskAttachmentScope(attachments:AgentTaskView['attachme
       if(visual.length)pdfVisualRanges.set(fileId,mergePdfRanges(visual));
       else pdfVisualRanges.delete(fileId);
     }
+    if(multiWorkbook)continue;
     const supplementalWorksheet=requestedWorkbookWorksheet(supplied,question.answer,questions);
     const narrowed=narrowWorksheet(worksheet,supplementalWorksheet);
     if(narrowed?.rowScopeConflict&&worksheet?.fileId&&worksheet.rows&&!worksheet.rowScopeConflict
@@ -484,16 +510,18 @@ export function requestedTaskAttachmentScope(attachments:AgentTaskView['attachme
     || /\b(?:do not|don't|never) (?:read|open|check|review|inspect) (?:any|all) attachments\b/iu.test(request);
   const othersExcluded = EXCLUDE_OTHER_FILES.test(request)
     || /\b(?:do not|don't|never) (?:read|open|check|review|inspect) (?:any )?(?:other|remaining) (?:attachments|files)\b/iu.test(request);
-  if(allExcluded)return {pdfRanges:new Map<string,PdfPageScope>(),pdfVisualRanges:new Map<string,PdfPageScope>(),worksheet:undefined,allowedFiles:new Set<string>(),pdfVisualChoice:undefined,pdfVisualCandidates:undefined,scopeCorrection:undefined,retryScopeConflict:undefined};
+  if(allExcluded)return {pdfRanges:new Map<string,PdfPageScope>(),pdfVisualRanges:new Map<string,PdfPageScope>(),worksheet:undefined,multiWorkbook:undefined,allowedFiles:new Set<string>(),pdfVisualChoice:undefined,pdfVisualCandidates:undefined,scopeCorrection:undefined,retryScopeConflict:undefined};
   const visualSelection=pdfChoice||pdfScopeConflict?undefined:selectVisualPdfPages(attachments,instructions,questions,pdfRanges,pdfVisualRanges,inherited);
   const pdfVisualChoice=visualSelection?.question;
   const pdfVisualCandidates=visualSelection?.candidates;
   const scopedNames=new Set(attachments.filter(file=>pdfRanges.has(file.id)).map(file=>file.name));
   const siblings=attachments.filter(file=>!pdfRanges.has(file.id)&&(scopedNames.has(file.name)||confirmedPdfChoices.has(file.id)));
-  if(!othersExcluded&&!siblings.length&&!visualSelection?.excluded.size&&!inheritedExclusions.size)return {pdfRanges,pdfVisualRanges,worksheet,pdfChoice,pdfScopeConflict,pdfVisualChoice,pdfVisualCandidates,scopeCorrection,retryScopeConflict};
+  const scope={pdfRanges,pdfVisualRanges,worksheet,multiWorkbook,pdfChoice,pdfScopeConflict,pdfVisualChoice,pdfVisualCandidates,scopeCorrection,retryScopeConflict};
+  if(!othersExcluded&&!siblings.length&&!visualSelection?.excluded.size&&!inheritedExclusions.size)return scope;
 
   const allowed=othersExcluded?originalAllowed:new Set(pdfRanges.keys());
   if(!othersExcluded&&worksheet?.fileId)allowed.add(worksheet.fileId);
+  if(!othersExcluded)for(const id of multiWorkbook?.byFile.keys()??[])allowed.add(id);
   const namesIn=taskAttachmentNames(attachments);
   const affirmative = /(?:^|[。！？；;!?\n]|\.[ \t]+)[ \t]*(?:(?:本次|这次|请|也|再)[ \t]*){0,2}(?:(?:只|仅)?(?:读取|阅读|核对|查看|检查|处理|读|看)|(?:please[ \t]+)?(?:only[ \t]+)?(?:read|open|check|review|inspect)(?:[ \t]+only)?\b)(?:(?!\.[ \t])[^。！？；;!?，,\n])+/giu;
   for(const clause of request.matchAll(affirmative)){
@@ -503,23 +531,35 @@ export function requestedTaskAttachmentScope(attachments:AgentTaskView['attachme
   }
   if(!othersExcluded){
     const excludedSiblings=[...siblings.filter(file=>!allowed.has(file.id)).map(file=>file.id),...(visualSelection?.excluded??[]),...inheritedExclusions];
-    return {pdfRanges,pdfVisualRanges,worksheet,pdfChoice,pdfScopeConflict,pdfVisualChoice,pdfVisualCandidates,scopeCorrection,retryScopeConflict,excludedFileIds:excludedSiblings.length?new Set(excludedSiblings):undefined};
+    return {...scope,excludedFileIds:excludedSiblings.length?new Set(excludedSiblings):undefined};
   }
   for(const id of visualSelection?.excluded??[])allowed.delete(id);
   for(const id of inheritedExclusions)allowed.delete(id);
-  return {pdfRanges,pdfVisualRanges,worksheet,pdfChoice,pdfScopeConflict,pdfVisualChoice,pdfVisualCandidates,scopeCorrection,retryScopeConflict,allowedFiles:allowed};
+  // Disallowed supplements cannot add scope or a worksheet question to an explicitly limited original task.
+  const limitedWorkbook=multiWorkbook&&{
+    ...multiWorkbook,
+    byFile:new Map([...multiWorkbook.byFile].filter(([id])=>allowed.has(id))),
+    challenges:multiWorkbook.challenges.filter(challenge=>!challenge.sourceQuestionId||
+      (challenge.kind==='file'?challenge.candidateIds.some(id=>allowed.has(id)):!!challenge.fileId&&allowed.has(challenge.fileId))),
+  };
+  return {...scope,multiWorkbook:limitedWorkbook,allowedFiles:allowed};
 }
 
 /** Carry forward the resolved scope of this original, independently of its displayed name or new attachment position. */
 export function retryAttachmentReadScope(file:NonNullable<AgentTaskView['attachments']>[number],attachments:AgentTaskView['attachments'],
-  instructions:string,questions?:readonly AgentTaskQuestion[],inherited?:readonly TaskAttachmentReadScope[]):TaskAttachmentReadScope|undefined {
-  const scope=requestedTaskAttachmentScope(attachments,instructions,questions,inherited),fileId=file.id;
+  instructions:string,questions?:readonly AgentTaskQuestion[],inherited?:readonly TaskAttachmentReadScope[],
+  workbookChoices?:ReadonlyMap<string,string>):TaskAttachmentReadScope|undefined {
+  const scope=requestedTaskAttachmentScope(attachments,instructions,questions,inherited,workbookChoices),fileId=file.id;
   const sheet=scope.worksheet;
   const pages=scope.pdfRanges.get(fileId);
   if(scope.allowedFiles&&!scope.allowedFiles.has(fileId)||scope.excludedFileIds?.has(fileId)
     ||scope.pdfChoice?.ids.includes(fileId)||scope.pdfVisualCandidates?.some(candidate=>candidate.fileId===fileId)
     ||isTaskPdf(file)&&scope.pdfScopeConflict&&!pages)
     return {fileId,excluded:true};
+  if(scope.multiWorkbook?.candidateWorkbookIds.has(fileId)){
+    const bound=scope.multiWorkbook.byFile.get(fileId);
+    return bound?{fileId,sheet:bound.worksheet,...(bound.rows?{rows:bound.rows}:{})}:{fileId,excluded:true};
+  }
   // A failed single-workbook resolution must not discard any individual workbook's bounds.
   if(sheet?.rowScopeConflict){
     const prior=inherited?.find(limit=>limit.fileId===fileId&&'sheet' in limit);
@@ -549,8 +589,9 @@ export function explicitPdfVisualPages(instructions:string,pdfRanges:ReadonlyMap
 }
 
 export function scopedAttachmentTaskSteps(steps:PlatformTaskStep[],pdfRanges:ReadonlyMap<string,PdfPageScope>,
-  worksheetScope:ReturnType<typeof requestedWorkbookWorksheet>,allowedFiles?:ReadonlySet<string>,excludedFileIds?:ReadonlySet<string>):PlatformTaskStep[] {
-  if(!pdfRanges.size&&!worksheetScope&&!allowedFiles&&!excludedFileIds)return steps;
+  worksheetScope:ReturnType<typeof requestedWorkbookWorksheet>,allowedFiles?:ReadonlySet<string>,excludedFileIds?:ReadonlySet<string>,
+  multiWorkbook?:MultiWorkbookReadScope):PlatformTaskStep[] {
+  if(!pdfRanges.size&&!worksheetScope&&!multiWorkbook&&!allowedFiles&&!excludedFileIds)return steps;
   const eligible=steps.filter(step=>{
     const read=step.result as (PdfReadWindow&{worksheetScope?:string;worksheetRowScope?:readonly PdfPageRange[];sheets?:string[];observedSheets?:string[];attachmentScopeRereadRequired?:boolean;pdfScopeRereadRequired?:boolean;excludedAttachmentHistoryDiscarded?:boolean})|undefined;
     if(read?.excludedAttachmentHistoryDiscarded===true)return false;
@@ -558,16 +599,20 @@ export function scopedAttachmentTaskSteps(steps:PlatformTaskStep[],pdfRanges:Rea
       &&(read?.pdfScopeRereadRequired===true||read?.attachmentScopeRereadRequired===true))return false;
     if(step.plan.name!=='bambook_file_text'||step.result===undefined)return true;
     const fileId=step.plan.arguments.fileId;
-    if(typeof fileId==='string'&&(excludedFileIds?.has(fileId)||allowedFiles&&!allowedFiles.has(fileId)))return false;
-    const workbookInScope=typeof fileId==='string'&&worksheetScope?.workbookIds.includes(fileId);
-    const pdfScope=typeof fileId==='string'?pdfRanges.get(fileId):undefined;
-    if(typeof fileId!=='string'||!workbookInScope&&!pdfScope)return true;
+    if(typeof fileId!=='string')return true;
+    if(excludedFileIds?.has(fileId)||allowedFiles&&!allowedFiles.has(fileId)||multiWorkbook?.blockedWorkbookIds.has(fileId))return false;
+    const workbookInScope=multiWorkbook?.candidateWorkbookIds.has(fileId)||worksheetScope?.workbookIds.includes(fileId);
+    const pdfScope=pdfRanges.get(fileId);
+    if(!workbookInScope&&!pdfScope)return true;
     if(read?.error===true||read?.kind==='unreadable'||read?.kind==='unsupported')return !read.text;
-    if(workbookInScope&&worksheetScope)return !worksheetScope.rowScopeConflict&&!worksheetScope.worksheetQuestion&&fileId===worksheetScope.fileId&&read?.kind==='xlsx'&&read.file?.id===fileId
-      &&read.worksheetScope===worksheetScope.worksheet
-      &&(!worksheetScope.rows||JSON.stringify(read.worksheetRowScope)===JSON.stringify(worksheetScope.rows))
-      &&Array.isArray(read.sheets)&&read.sheets.length===1&&read.sheets[0]===worksheetScope.worksheet
-      &&Array.isArray(read.observedSheets)&&read.observedSheets.every(name=>name===worksheetScope.worksheet);
+    if(workbookInScope){
+      const bound=multiWorkbook?.byFile.get(fileId)??(worksheetScope?.fileId===fileId
+        &&!worksheetScope.rowScopeConflict&&!worksheetScope.worksheetQuestion?worksheetScope:undefined);
+      return !!bound&&read?.kind==='xlsx'&&read.file?.id===fileId&&read.worksheetScope===bound.worksheet
+        &&(!bound.rows||JSON.stringify(read.worksheetRowScope)===JSON.stringify(bound.rows))
+        &&Array.isArray(read.sheets)&&read.sheets.length===1&&read.sheets[0]===bound.worksheet
+        &&Array.isArray(read.observedSheets)&&read.observedSheets.every(name=>name===bound.worksheet);
+    }
     if(!pdfScope)return false;
     const range=read?.range;
     if(pdfScope.windows){
