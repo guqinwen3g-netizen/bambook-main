@@ -27,7 +27,7 @@ function readSelectedOrderDraft(context:PlatformTaskContext){
   const selected=context.task.intentRefs?.length===1?context.task.intentRefs[0]:undefined;
   if(selected?.kind!=='orders'||context.task.mode!=='operate'||context.requiresRead||context.proposalReadBack)return undefined;
   const request=splitTaskRequest(context.task.instructions);
-  if(!/(?:订单|合同)[^。！？!?\n]{0,12}草稿|\b(?:order|contract) drafts?\b/i.test(request)
+  if(!/(?:订单|合同)[^。！？!?\n]{0,12}草稿|未提交(?:的)?\s*(?:模拟\s*)?(?:订单|合同)|\b(?:order|contract) drafts?\b|\bunsubmitted (?:order|contract)s?\b/i.test(request)
     ||!/修改|变更|调整|移除|删除|新增|添加|更新|保存|\b(?:change|update|modify|edit|revise|remove|add|save)\b/i.test(request))return undefined;
   const step=[...context.steps].reverse().find(item=>item.plan.name==='bambook_get'
     &&item.plan.arguments.type==='order'&&item.plan.arguments.id===selected.id&&item.result!==undefined);
