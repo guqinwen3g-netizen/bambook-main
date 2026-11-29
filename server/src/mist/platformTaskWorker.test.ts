@@ -2930,6 +2930,7 @@ it('researches a PDF, workbook and image together with a selected order, keeping
    expect(readTask).toBeDefined();
    const current=await readTask!();
    expect(current).toMatchObject({state:'running',executionStage:'model'});
+   expect(current.preparedImageCount).toBe(1);
    expect(Number.isFinite(Date.parse(current.executionStageSince))).toBe(true);
    if(turns===0)expect(current.trail.filter((step:any)=>step.kind==='read'&&step.completed)).toHaveLength(3);
    await new Promise(resolve=>setTimeout(resolve,55));
@@ -3003,6 +3004,7 @@ it('researches a PDF, workbook and image together with a selected order, keeping
  expect(complete).toHaveBeenCalledTimes(3);
  const completed=await f.current(task.id);
  expect(completed).toMatchObject({state:'succeeded',attachments:task.attachments});
+ expect(completed).not.toHaveProperty('preparedImageCount');
  expect(completed.trail).toEqual(expect.arrayContaining([
    expect.objectContaining({kind:'read',ref:expect.objectContaining({type:'order'})}),
    expect.objectContaining({label:'读取附件 quantities.xlsx',detail:'已提取可读取正文'}),

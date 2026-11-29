@@ -617,7 +617,7 @@ export class MistPlatformTaskWorker{
               const sourceRules=providedOnly?PROVIDED_MATERIAL_PROMPT+scopedCorrection+evidenceRules
                 :MODEL_PROMPT_PREFIX[context.task.mode]+evidenceRules+answerRule+decisionRule+customerCommandRule+lineIndexRule+namedLineRule+(draftCommand?'\n'+ORDER_DRAFT_RULE:'')+historyRule;
               phase='store';
-              const reservation=await this.repository.reservePlatformModelTurn(actor);
+              const reservation=await this.repository.reservePlatformModelTurn(actor,images?.filter(image=>!image.pdfPage).length);
               if(reservation!=='reserved'){issue=reservation==='limit'?'daily_limit':'quota_pending';return;}
               if(context.hasTaskHistory)await checkModelAuthority(false);
               phase='model';

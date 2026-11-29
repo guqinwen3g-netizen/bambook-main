@@ -107,7 +107,7 @@ export type TaskRecord = {
   condition?:TaskCondition;
   wakeReason?:'changed'|'deadline';
   requiredRead?:TaskConditionTarget;
-  lease?: { id: string; nonce: string; grantHash: string; startedAt: number; expiresAt: number; heartbeatAt: number; sequence: number; claimRequestId: string; workerId: string; modelTurnAt?: number };
+  lease?: { id: string; nonce: string; grantHash: string; startedAt: number; expiresAt: number; heartbeatAt: number; sequence: number; claimRequestId: string; workerId: string; modelTurnAt?: number; preparedImageCount?: number };
   operations: Array<{ requestId: string; inputHash: string }>;
   lastRequestId: string; lastAction: string; lastInputHash: string;
 };
@@ -235,6 +235,8 @@ export function taskView(c: TaskRecord, actor: TokenPayload, now: number, author
   return {
     ...(!readable ? { contentRestricted: true as const } : {}),
     ...(waitingForModelQuota?{waitingForModelQuota:true}:{}),
+    ...(readable&&executionStage==='model'&&!runnerStatus&&c.lease?.modelTurnAt!==undefined
+      &&c.lease.preparedImageCount?{preparedImageCount:c.lease.preparedImageCount}:{}),
     ...(readable&&!isAgentActor(actor)&&isPersonalPlatformTask(c)&&['waiting_human','paused'].includes(state)
       &&questions.some(question=>!question.answeredAt&&!question.attachmentScopeCorrection)?{canSupplementAttachments:true}:{}),
     ...(c.automationId?{automationId:c.automationId}:{}), ...(c.conversationId?{conversationId:c.conversationId}:{}),...(readable&&c.intentRefs?.length?{intentRefs:c.intentRefs.map(ref=>({...ref}))}:{}), ...(readable&&c.attachments?.length?{attachments:c.attachments.map(({id,name,mimeType,size})=>({id,name,mimeType,size}))}:{}), ...(visibleSteps?.length?{trail:platformTrail(visibleSteps,c.attachments)}:{}), id: c.id, identityId: c.identityId, identityName: c.identityName, name, ownerId: c.ownerId, ownerName: c.ownerName, instructions: readable ? instructions : '', mode:c.mode, state, version: c.controlVersion, createdAt: c.createdAt, updatedAt: c.updatedAt, expiresAt: new Date(c.expiresAt).toISOString(), stepsUsed: c.stepsUsed, stepLimit: STEP_LIMIT, runtimeUsedMs: usedRuntime(c, now), runtimeLimitMs: RUNTIME_LIMIT, lastHeartbeatAt: c.lastHeartbeatAt ? new Date(c.lastHeartbeatAt).toISOString() : c.lease ? new Date(c.lease.heartbeatAt).toISOString() : null, checkpoint: readable ? c.checkpoint : '', result: readable ? c.result : '', waitingProposalIds: readable ? c.waitingProposalIds : [], canControl: !ended, executor:c.executor??'external',...(executionStage?{executionStage}:{}),...(executionStageSince?{executionStageSince}:{}),...(modelFallbackSince?{modelFallbackSince}:{}),...(runnerStatus?{runnerStatus}:{}),...(readable&&c.stopReason?{stopReason:c.stopReason}:{}), ...(!waitingForModelQuota&&c.platform?.issue?{executionIssue:{code:c.platform.issue,...(c.platform.retryAt?{retryAt:new Date(c.platform.retryAt).toISOString()}:{} )}}:{}), questions,resumeAt:readable&&c.resumeAt?new Date(c.resumeAt).toISOString():null,waitingFor:readable&&c.condition?{type:c.condition.type,id:c.condition.id,label:c.condition.label,...(c.condition.link?{link:c.condition.link}:{})}:null,nextCheckAt:readable&&c.condition?new Date(c.condition.nextCheckAt).toISOString():null,...(readable&&c.wakeReason?{wakeReason:c.wakeReason}:{}),requiredRead:readable?c.requiredRead??null:null };
@@ -416,7 +418,7 @@ export async function savePlatformPlan(db:any,actor:AgentActor,lease:AgentTaskLe
   if(prefetched)step.prefetched=true;
   else if(c.lease?.modelTurnAt!==undefined)step.modelTurnAt=c.lease.modelTurnAt;
   const n={...next(c,now,'model_plan','plan-'+step.id,plan),platform:{...c.platform,steps:[...c.platform.steps,step],modelFallbackAt:undefined,issue:undefined,retryAt:undefined,failures:0,checkpointBeforeIssue:undefined,waitingForModelQuota:prefetched?c.platform.waitingForModelQuota:undefined}};
-  if(step.modelTurnAt!==undefined)n.lease={...c.lease!,modelTurnAt:undefined};
+  if(step.modelTurnAt!==undefined)n.lease={...c.lease!,modelTurnAt:undefined,preparedImageCount:undefined};
   if(c.platform.checkpointBeforeIssue!==undefined)n.checkpoint=c.platform.checkpointBeforeIssue;
   await save(db,row,c,n);return step;
 }
@@ -763,14 +765,14 @@ export async function deferPlatformQuotaClaim(db:any,actor:AgentActor,task:TaskR
   return true;
 }
 
-export async function reservePlatformModelTurn(db:any,actor:AgentActor,lease:AgentTaskLease,now:number):Promise<'reserved'|'pending'|'limit'>{
+export async function reservePlatformModelTurn(db:any,actor:AgentActor,lease:AgentTaskLease,now:number,preparedImageCount=0):Promise<'reserved'|'pending'|'limit'>{
   const {row,value:c}=await assertTaskLease(db,actor,lease,now,true);
   if(c.executor!=='platform'||actor.agentExecutor!=='platform'||!c.lease||!c.platform)fail('FORBIDDEN','请使用平台任务执行器',403);
   if(c.lease.modelTurnAt!==undefined)return 'pending';
   // The same serializable transaction reads company usage and writes the reservation.
   const status=await platformModelQuotaStatus(db,lease.workspaceId,actor.userId,now);
   if(status!=='available')return status;
-  await save(db,row,c,{...c,version:c.version+1,lease:{...c.lease,modelTurnAt:now},
+  await save(db,row,c,{...c,version:c.version+1,lease:{...c.lease,modelTurnAt:now,preparedImageCount:preparedImageCount>0?preparedImageCount:undefined},
     platform:{...c.platform,waitingForModelQuota:undefined}});
   return 'reserved';
 }
