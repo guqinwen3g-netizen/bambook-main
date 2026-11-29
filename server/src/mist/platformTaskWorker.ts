@@ -392,9 +392,15 @@ export class MistPlatformTaskWorker{
           const freshDecisionSteps=decided?context.steps.slice(decided.stepOffset):[];
           const decisionTarget=decided?taskIntentReadTargets([decided.ref])[0]:undefined;
           const decisionSource=decided?.ref.kind==='orders'?'订单草稿':'客户档案';
+          // Prefer the supplied originals for an explicit read-only recheck. History stays usable,
+          // and the planner can still request another authorized source if the question needs it.
+          const currentRequest=splitTaskRequest(context.task.instructions).trim();
+          const originalsInFocus=!context.requiresRead&&!context.task.intentRefs?.length&&readableAttachments?.length
+            &&/^(?:请\s*)?只读\s*(?:复核|核对|查看|读取)\s*本轮(?:引用|提供|附上)的/u.test(currentRequest)
+            &&!currentRequest.split(/[，。；！？\n]/u).some(clause=>/对照|比对|比较/u.test(clause)&&/订单|采购|出运|发票|报价/u.test(clause));
           const intentRead=decided&&context.requiresRead
             ? nextTaskIntentRead([decided.ref],freshDecisionSteps,true)
-            : nextTaskIntentRead(context.taskReadRefs,context.steps);
+            : nextTaskIntentRead(originalsInFocus?[]:context.taskReadRefs,context.steps);
           if(intentRead.failed){
             const result=decided&&context.requiresRead?`本人决定已记录，${decisionSource}暂未能回读。请打开原记录核对。`:'引用资料未能读取，请回原记录核对后重新安排。';
             await this.repository.agentTaskRuntime(actor,job.workspaceId,'finish',{requestId:'platform-intent-read-'+job.taskId,outcome:'failed',result});return;

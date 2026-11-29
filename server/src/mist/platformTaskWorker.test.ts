@@ -752,6 +752,32 @@ it.each(['selected','discovered','exact order code'] as const)('re-reads the %s 
  }
 });
 
+it.each(['attachment','explicit order','comparison'] as const)('does not automatically reread earlier orders for a focused original attachment follow-up (%s)',async focus=>{
+ const conversationId='c_focused_original',report='只读报告完成';
+ const model=vi.fn(async(_input:LlmCompletionInput)=>tool('bambook_task',{action:'finish',outcome:'succeeded',result:report}));
+ const f=await fixture(model,{mode:'read'});
+ const order=f.workspace.state.orders[0];
+ const intentRefs=[{kind:'orders',id:order.id}];
+ const endpoint=f.base+'/personal-agent/tasks';
+ f.worker.start(3_600_000);
+ const original=(await f.human.post(endpoint)
+  .field('task',JSON.stringify({requestId:randomUUID(),name:'核对订单及 PDF',instructions:'核对模拟订单及 PDF。',conversationId,intentRefs}))
+  .attach('attachments',pdf('PROPOSED-DUE-2027-02-15'),'delivery.pdf').expect(201)).body.item;
+ await f.drain();
+ const instructions=focus==='comparison'?'只读复核本轮引用的 PDF，并与原订单对照两个日期。':'只读复核本轮引用的 PDF：请给出原件建议交期。';
+ const follow=(await f.human.post(endpoint).send({requestId:randomUUID(),name:'复核原件',instructions,conversationId,
+  historyTaskIds:[original.id],attachmentRefs:[{taskId:original.id,fileId:original.attachments[0].id}],
+  ...(focus==='explicit order'?{intentRefs}:{}),
+ }).expect(201)).body.item;
+ await f.drain();
+ const input=String(model.mock.calls.at(-1)![0].messages[0].content);
+ const facts=JSON.parse(input.slice(input.indexOf('{"task":')));
+ expect(facts.history.recent.map((step:any)=>step.name)).toEqual(focus==='attachment'
+  ? ['bambook_file_text'] : ['bambook_get','bambook_file_text']);
+ expect(input).toContain('PROPOSED-DUE-2027-02-15');
+ expect(await f.current(follow.id)).toMatchObject({state:'succeeded',result:report});
+});
+
 it.each([
  ...['same order','another order','no selected order'].flatMap(focus=>['raw','compacted','legacy'].map(history=>({focus,history}))),
  {focus:'another order',history:'legacy with another read'},{focus:'another order',history:'legacy with a different revision'},
