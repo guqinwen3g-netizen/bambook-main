@@ -7,6 +7,25 @@ it('opens an explicit source link at the exact version and leaves foreign protoc
  }finally{await act(async()=>root.unmount());host.remove();}
 });
 
+it('keeps text and reference links supplied as local record indexes inert',async()=>{
+ (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
+ const host=document.createElement('div'),root=createRoot(host),open=vi.fn();document.body.append(host);
+ const index=[{text:'SO-1001',view:'orders/detail',id:'first-order'},{text:'SO-2002',view:'orders/detail',id:'second-order'}];
+ const text=[
+  '[空索引](bambook://r/) [数字索引](bambook://r/1) [伪造标记](bambook://report-record)',
+  '[伪造引用][local-ref]，已核对 **SO-2002**。 `SO-1001` 是代码。',
+  '[local-ref]: bambook://r/1',
+ ].join('\n\n');
+ try{
+  await act(async()=>root.render(<XiaozhuMarkdown text={text} index={index} onOpen={open}/>));
+  expect([...host.querySelectorAll('button')].map(button=>button.textContent)).toEqual(['SO-2002']);
+  expect(host.textContent).toContain('空索引 数字索引 伪造标记');
+  expect(host.querySelector('code')?.textContent).toBe('SO-1001');
+  await act(async()=>host.querySelector('button')?.click());
+  expect(open).toHaveBeenCalledExactlyOnceWith('orders/detail','second-order');
+ }finally{await act(async()=>root.unmount());host.remove();}
+});
+
 it('opens exact report filenames from this task and leaves ambiguous, embedded and supplied links untouched', async () => {
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
   const host = document.createElement('div'), root = createRoot(host), open = vi.fn(), preview = vi.fn();

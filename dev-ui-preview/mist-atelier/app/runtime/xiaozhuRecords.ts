@@ -3,6 +3,8 @@ import type { MistState } from '../../../../server/src/shared/mistWorkspace';
 
 import type { AgentTaskTrailItem } from '../../../../server/src/shared/mistAgentTasks';
 import type { RouteTarget } from '../nav';
+import type { Link, Root, Text } from 'mdast';
+import type { Node, Parent } from 'unist';
 
 export type RecordRef = { text: string; view: string; id: string; target?: RouteTarget };
 
@@ -42,17 +44,37 @@ export function recordIndex(state: MistState | null | undefined): RecordRef[] {
   return out.sort((a, b) => b.text.length - a.text.length);
 }
 export const escapeSourceLabel = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-/** 把已知编号改写成 bambook://r/<序号> 链接；代码片段和已有链接里的不动。 */
-export function linkRecords(text: string, index: RecordRef[], attachmentNames: readonly string[] = []): string {
-  if (!index.length || !text) return text;
+export const REPORT_RECORD_LINK = 'bambook://report-record';
+
+/** Link only parsed report text. A Markdown-authored URL cannot carry these record coordinates. */
+export function linkRecords(tree: Root, index: RecordRef[], attachmentNames: readonly string[] = []) {
+  if (!index.length) return;
   const filenames = new Set(attachmentNames);
   const names = [...new Set([...index.map(r => r.text), ...filenames])].sort((a, b) => b.length - a.length);
   const pattern = new RegExp('(?<![\\w-])(' + names.map(escapeSourceLabel).join('|') + ')(?![\\w-])', 'g');
   const at = new Map(index.map((r, i) => [r.text, i]));
-  let fenced = false;
-  return text.split('\n').map(line => {
-    if (/^\s*```/.test(line)) { fenced = !fenced; return line; }
-    if (fenced) return line;
-    return line.split(/(`[^`]*`|\[[^\]]*\]\([^)]*\))/).map((part, i) => i % 2 ? part : part.replace(pattern, m => filenames.has(m) ? m : `[${m}](bambook://r/${at.get(m)})`)).join('');
-  }).join('\n');
+  const visit = (parent: Parent) => {
+    parent.children = parent.children.flatMap<Node>(child => {
+      if (child.type === 'link' || child.type === 'linkReference') return [child];
+      if ('children' in child && Array.isArray(child.children)) visit(child as Parent);
+      if (child.type !== 'text' || !('value' in child) || typeof child.value !== 'string') return [child];
+      const value = child.value, parts: (Link | Text)[] = [];
+      let offset = 0;
+      for (const match of value.matchAll(pattern)) {
+        const position = at.get(match[0]);
+        if (position === undefined || filenames.has(match[0])) continue;
+        if (match.index > offset) parts.push({ type: 'text', value: value.slice(offset, match.index) });
+        parts.push({
+          type: 'link', url: REPORT_RECORD_LINK,
+          data: { hProperties: { 'data-report-record-index': position } },
+          children: [{ type: 'text', value: match[0] }],
+        });
+        offset = match.index + match[0].length;
+      }
+      if (!parts.length) return [child];
+      if (offset < value.length) parts.push({ type: 'text', value: value.slice(offset) });
+      return parts;
+    });
+  };
+  visit(tree);
 }

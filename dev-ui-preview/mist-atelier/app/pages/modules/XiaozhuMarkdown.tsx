@@ -5,7 +5,7 @@ import remarkGfm from 'remark-gfm';
 import type { Link, Paragraph, Root, Table, Text } from 'mdast';
 import type { Node, Parent } from 'unist';
 import { ui } from '../../../../../services/interfaceLanguage';
-import { escapeSourceLabel, linkRecords, type RecordRef } from '../../runtime/xiaozhuRecords';
+import { escapeSourceLabel, linkRecords, REPORT_RECORD_LINK, type RecordRef } from '../../runtime/xiaozhuRecords';
 import type { AgentTaskTrailItem } from '../../../../../server/src/shared/mistAgentTasks';
 import { taskAttachmentLabels, type TaskAttachment, type TaskAttachmentTarget } from '../../../../../server/src/shared/mistTaskAttachments';
 
@@ -48,7 +48,8 @@ const markdownComponents: Components = {
     const title=typeof target==='number'?ui`第 ${target} 页`:typeof target==='string'?ui`工作表 ${target}`:target?ui`工作表 ${target.sheet} 第 ${target.row} 行`:undefined;
     if(file&&onOpenAttachment)return <button type="button" className="mist-xz-ref" title={title}
       onClick={()=>target===undefined?onOpenAttachment(file):onOpenAttachment(file,target)}>{children}</button>;
-    const hit = href?.startsWith('bambook://r/') ? index[Number(href.slice(12))] : undefined;
+    const recordPosition = node?.properties['data-report-record-index'];
+    const hit = href === REPORT_RECORD_LINK && typeof recordPosition === 'number' ? index[recordPosition] : undefined;
     if (hit) return <button type="button" className="mist-xz-ref" data-report-record={recordKey(hit.view,hit.id,hit.target)} data-code={/\d/.test(hit.text) || undefined} onClick={() => hit.target ? onOpen(hit.view, hit.id, hit.target) : onOpen(hit.view, hit.id)}>{children}</button>;
     const source=agentSource(href);
     if(source)return <button type="button" className="mist-xz-ref" data-report-record={recordKey(source.view,source.id,source.target)} onClick={()=>onOpen(source.view,source.id,source.target)}>{children}</button>;
@@ -433,9 +434,9 @@ export function XiaozhuMarkdown({ text, index, onOpen, attachments = EMPTY_ATTAC
 }) {
   const files = onOpenAttachment ? attachments : EMPTY_ATTACHMENTS;
   const attachment = React.useMemo(() => attachmentLinks(files,attachmentReads), [files,attachmentReads]);
-  const source = React.useMemo(() => linkRecords(text, index, attachment.names), [text, index, attachment]);
+  const recordLinks = React.useMemo(() => () => (tree: Root) => linkRecords(tree, index, attachment.names), [index, attachment.names]);
   return <MarkdownLinks.Provider value={{files,index,onOpen,onOpenAttachment}}>
-    <div className="mist-xz-md"><Markdown remarkPlugins={[remarkGfm, attachment.plugin]} skipHtml
-      urlTransform={url => SAFE.test(url) ? url : ''} components={markdownComponents}>{source}</Markdown></div>
+    <div className="mist-xz-md"><Markdown remarkPlugins={[remarkGfm, attachment.plugin, recordLinks]} skipHtml
+      urlTransform={url => SAFE.test(url) ? url : ''} components={markdownComponents}>{text}</Markdown></div>
   </MarkdownLinks.Provider>;
 }
