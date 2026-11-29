@@ -97,6 +97,8 @@ export class MistVoiceService {
     const announcementAudio = new Set<string>();
     let lastTask = '', authAt = this.now(), utterance = 0;
     const consumedTranscripts = new Set<string>();
+    const dispatchedSpeechKeys = new Set<string>();
+    const reviewableSpeech = new Map<string, { text: string; taskId: string | null }>();
     let frameAt = this.now(), bytes = 0, messages = 0, lastPongAt = this.now(), pingAt = this.now();
     let bindingChange: Promise<void> = Promise.resolve();
     let suppressAudio = false, lastResponseId = '';
@@ -252,6 +254,10 @@ export class MistVoiceService {
           if (unresolvedSpeechKey && unresolvedSpeechKey !== key) overlappingSpeech = true;
           unresolvedSpeechKey = key;
           finalSpeech = { text, key, binding: bindingChange, targetTaskId };
+          if (!dispatchedSpeechKeys.has(key)) {
+            reviewableSpeech.set(key, { text, taskId: targetTaskId ?? null });
+            if (reviewableSpeech.size > 2) reviewableSpeech.delete(reviewableSpeech.keys().next().value!);
+          }
         }
         send({ type: 'transcript', final: true, text });
         return;
@@ -265,7 +271,11 @@ export class MistVoiceService {
         }
         // A single response can finish without ambiguity. With several possible
         // turns the provider's terminal event has no reliable transcript locator.
-        if (!overlappingSpeech) { unresolvedSpeechKey = undefined; finalSpeech = undefined; }
+        if (!overlappingSpeech) {
+          unresolvedSpeechKey = undefined;
+          finalSpeech = undefined;
+          reviewableSpeech.clear();
+        }
         return;
       }
       if (payload.type === 'response.function_call_arguments.done') {
@@ -276,15 +286,22 @@ export class MistVoiceService {
           let callback = handled.get(callId);
           const duplicate = !!callback;
           if (!callback) {
-            if (overlappingSpeech && (name === 'bambook_voice_task' || name === 'bambook_voice_control')) {
+            const actsOnTask = name === 'bambook_voice_task' || name === 'bambook_voice_control';
+            if (overlappingSpeech && actsOnTask) {
               send({ type: 'error', code: 'VOICE_TURN_AMBIGUOUS', message: '连续语音指令未能区分，请核对已有任务',
-                taskId: finalSpeech?.targetTaskId ?? taskId ?? null });
+                taskId: finalSpeech?.targetTaskId ?? taskId ?? null, turns: [...reviewableSpeech.values()] });
               close();
               return;
             }
             if (handled.size >= VOICE_SESSION_TOOL_LIMIT) { error('VOICE_CALL_LIMIT', '本次语音已达到限额，请重新连接'); return; }
             let args: unknown;
             try { const rawArgs = item.arguments ?? item.function?.arguments ?? {}; args = typeof rawArgs === 'string' ? JSON.parse(rawArgs) : rawArgs; } catch { args = null; }
+            if (actsOnTask && finalSpeech) {
+              // A callback entering authorization might already commit before
+              // the connection closes. Never offer it for another submission.
+              dispatchedSpeechKeys.add(finalSpeech.key);
+              reviewableSpeech.delete(finalSpeech.key);
+            }
             const work = args && typeof args === 'object' && !Array.isArray(args) ? dispatch(name, args as Record<string, unknown>, callId) : Promise.reject(new MistApiError('INVALID_INPUT', '语音参数无效', 400));
             callback = { binding: bindingChange, taskId, work: work.catch(e => ({ error: true, message: e instanceof MistApiError ? e.message : '操作未完成，请在任务页核对原结果' })) };
             handled.set(callId, callback);
