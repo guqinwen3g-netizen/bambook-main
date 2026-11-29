@@ -402,10 +402,10 @@ function attachmentLinks(files: readonly TaskAttachment[],reads:readonly AgentTa
           if(child.type==='inlineCode'&&'value' in child&&typeof child.value==='string'){
             const index=byName.get(child.value);
             if(index!==undefined){
-              const file=files[index],page=citedPdfPage(next,file,reads);
+              const file=files[index],target=citedPdfPage(next,file,reads)??citedSheet(next,file,reads);
               const imageCitation=isTaskImage(file.name)&&/^[ \t]*(?:原图|图片|照片|original image|image)[ \t]*[:：]/i.test(next);
-              if(page!==undefined||file.name!==child.value||imageCitation)
-                return [toAttachment(index,{type:'inlineCode',value:child.value},next,page)];
+              if(target!==undefined||file.name!==child.value||imageCitation)
+                return [toAttachment(index,{type:'inlineCode',value:child.value},next,target)];
             }
           }
           if (child.type !== 'text' || !('value' in child) || typeof child.value !== 'string') return [child];
