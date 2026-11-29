@@ -369,7 +369,7 @@ it('resumes only the sole authorized unfinished task in the requested conversati
   }
 });
 
-it('keeps an explicit spoken answer on its chosen question when text and voice race', async () => {
+it('keeps an explicit spoken answer on its chosen question and recovers a lost receipt', async () => {
   const origin = 'http://127.0.0.1';
   const upstream = new WebSocketServer({ port: 0, host: '127.0.0.1' });
   await once(upstream, 'listening');
@@ -392,8 +392,11 @@ it('keeps an explicit spoken answer on its chosen question when text and voice r
       }
     });
   });
+  const local = createMistLocalRuntime({ directory: dir }), authorize = local.authorize;
+  let revoked = false;
+  local.authorize = (db, prior, permission) => authorize(db, revoked ? { ...prior, permissionCeiling: ['ai:chat'] } : prior, permission);
   const app = createMistServer(undefined, {
-    local: createMistLocalRuntime({ directory: dir }),
+    local,
     voice: {
       config: () => ({ apiKey: 'test-only', voice: 'voice', speed: 0, loudness: 0 }),
       connect: () => new WebSocket('ws://127.0.0.1:' + (upstream.address() as AddressInfo).port),
@@ -429,6 +432,8 @@ it('keeps an explicit spoken answer on its chosen question when text and voice r
     };
     const ticket = (data: { conversationId: string; taskId?: string; questionId?: string }) =>
       client.post(base + '/voice/sessions').set('Origin', origin).send(data);
+    const recover = (sessionId: string, conversationId: string) => client
+      .get(base + '/voice/sessions/' + sessionId + '/task-receipts').query({ conversationId });
     const connect = async (issued: { id: string; ticket: string }) => {
       browser = new WebSocket('ws://127.0.0.1:' + (server.address() as AddressInfo).port + '/api/mist/voice/stream?id=' + issued.id,
         ['bambook-voice-v1', 'bambook-ticket.' + issued.ticket], { origin });
@@ -438,12 +443,15 @@ it('keeps an explicit spoken answer on its chosen question when text and voice r
       await vi.waitFor(() => expect(messages.some(message => message.type === 'ready')).toBe(true));
       return messages;
     };
-    const speak = async (id: string, transcript: string) => {
+    const sendSpeech = (id: string, transcript: string) => {
       provider!.send(JSON.stringify({ type: 'conversation.item.input_audio_transcription.started' }));
       provider!.send(JSON.stringify({ type: 'conversation.item.input_audio_transcription.completed', event_id: id, transcript }));
       provider!.send(JSON.stringify({
         type: 'response.function_call_arguments.done', items: [{ call_id: id, name: 'bambook_voice_task', arguments: '{}' }],
       }));
+    };
+    const speak = async (id: string, transcript: string) => {
+      sendSpeech(id, transcript);
       const reply = await vi.waitFor(() => {
         expect(replies.has(id)).toBe(true);
         return replies.get(id);
@@ -465,7 +473,7 @@ it('keeps an explicit spoken answer on its chosen question when text and voice r
     await ticket({ conversationId: 'c_voice_other', taskId: stale.id, questionId }).expect(403);
     const issued = (await ticket({ conversationId: staleConversation, taskId: stale.id, questionId }).expect(201)).body;
     await client.post(base + '/agent-tasks/' + stale.id + '/answer').send({
-      requestId: randomUUID(), version: stale.version, questionId, answer: '文字答案：订单 A。',
+      requestId: 'voice-' + '1'.repeat(56), version: stale.version, questionId, answer: '文字答案：订单 A。',
     }).expect(200);
     const staleMessages = await connect(issued);
     await vi.waitFor(() => expect(staleMessages).toContainEqual(expect.objectContaining({
@@ -476,6 +484,7 @@ it('keeps an explicit spoken answer on its chosen question when text and voice r
     expect(await speak('stale-spoken', '语音答案：订单 B。')).toEqual({ error: true, message: '问题已更新，请在原事项核对' });
     expect(staleMessages.some(message => message.answeredQuestionId !== undefined)).toBe(false);
     expect((await getTask(stale.id)).questions?.[0].answer).toBe('文字答案：订单 A。');
+    await recover(issued.id, staleConversation).expect(200, { items: [] });
     const current = (await client.get(base + '/agent-tasks').expect(200)).body.items as AgentTaskView[];
     expect(current.filter(task => task.conversationId === staleConversation).map(task => task.id)).toEqual([stale.id]);
     await closeBrowser();
@@ -498,6 +507,48 @@ it('keeps an explicit spoken answer on its chosen question when text and voice r
       conversationId: happyConversation, instructions: '再核对模拟订单 D。',
     });
     expect(messages.filter(message => message.answeredQuestionId !== undefined)).toHaveLength(1);
+
+    await closeBrowser();
+    await worker.tick();
+    await worker.settled();
+    const lostConversation = 'c_voice_lost_answer';
+    const original = await createWaiting(lostConversation), lostQuestionId = original.questions![0].id;
+    const lostTicket = (await ticket({ conversationId: lostConversation, taskId: original.id, questionId: lostQuestionId }).expect(201)).body;
+    const lostMessages = await connect(lostTicket);
+    const committed = Promise.withResolvers<void>(), releaseReceipt = Promise.withResolvers<void>();
+    const repository = app.locals.mistRepository as MistRepository;
+    const answer = repository.answerAgentTaskQuestion.bind(repository);
+    const delay = vi.spyOn(repository, 'answerAgentTaskQuestion').mockImplementationOnce(async (...args) => {
+      const item = await answer(...args).catch(error => { committed.reject(error); throw error; });
+      committed.resolve();
+      await releaseReceipt.promise;
+      return item;
+    });
+    const callId = 'lost-spoken-answer';
+    try {
+      sendSpeech(callId, '模拟订单 E。');
+      await committed.promise;
+      const providerClosed = once(provider!, 'close');
+      browser!.terminate();
+      await providerClosed;
+      expect(lostMessages.some(message => message.answeredQuestionId !== undefined)).toBe(false);
+    } finally { releaseReceipt.resolve(); delay.mockRestore(); }
+
+    const requestId = 'voice-' + createHash('sha256').update(lostTicket.id + ':' + callId).digest('hex').slice(0, 56);
+    const expectedReceipt = { items: [], answers: [{ taskId: original.id, questionId: lostQuestionId, requestId }] };
+    await recover(lostTicket.id, lostConversation).expect(200, expectedReceipt).expect('Cache-Control', 'private, no-store');
+    await recover(lostTicket.id, happyConversation).expect(200, { items: [] });
+    await recover(randomUUID(), lostConversation).expect(200, { items: [] });
+    const buyer = await human(app, 'demo-buyer');
+    await buyer.client.get(buyer.base + '/voice/sessions/' + lostTicket.id + '/task-receipts')
+      .query({ conversationId: lostConversation }).expect(200, { items: [] });
+    revoked = true;
+    await recover(lostTicket.id, lostConversation).expect(200, { items: [] });
+    revoked = false;
+    await recover(lostTicket.id, lostConversation).expect(200, expectedReceipt);
+    const afterRecovery = (await client.get(base + '/agent-tasks').expect(200)).body.items as AgentTaskView[];
+    expect(afterRecovery.filter(task => task.conversationId === lostConversation).map(task => task.id)).toEqual([original.id]);
+    expect((await getTask(original.id)).questions?.[0].answer).toBe('模拟订单 E。');
   } finally {
     browser?.terminate();
     detach();
