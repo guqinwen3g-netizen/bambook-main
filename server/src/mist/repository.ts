@@ -1312,6 +1312,7 @@ export class MistRepository {
         if(distinguishAbsence&&error instanceof MistApiError&&error.status===404)unavailable();
         throw error;
       });
+      if(distinguishAbsence&&task.ownerId!==actor.userId)unavailable();
       const readableView=async()=>{
         if(!isPersonalPlatformTask(task)||!await this.taskViewSourcesAllowed(db,row,actor,task))unavailable();
         const now=Date.now();
