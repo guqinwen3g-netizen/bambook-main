@@ -23,6 +23,32 @@ const identity=()=>({id:'identity',name:'邮件助理',mode:'operate',state:'act
 const paint=()=>root.render(<MistRoot><ToastProvider><AgentTasks onConnections={()=>{}}/></ToastProvider></MistRoot>);
 const flush=async()=>{await act(async()=>{await Promise.resolve();await Promise.resolve();});};
 const click=async(node:HTMLElement)=>{await act(async()=>node.click());await flush();};
+
+it('opens an order from the original automatic task and hides the report and list on source access loss', async()=>{
+ const current={...row(),name:'交期提醒',state:'succeeded',executor:'platform',automationId:'due-rule',dueOrderCount:21,result:'交期核对报告'};
+ const updates=vi.fn();
+ seam.api.mockImplementation(async(url:string)=>{
+  if(url.endsWith('/due-orders?offset=0'))return {items:[{id:'order-1',code:'SO-DUE',due:'2026-11-30',state:'生产中'}],total:21,revision:8,nextOffset:20};
+  if(url.endsWith('/due-orders?offset=20&revision=8'))throw Object.assign(new Error('权限已变化'),{status:403});
+  return url.endsWith('/task')?{item:current}:url.includes('agent-identities')?{items:[identity()]}
+   :url.endsWith('/history')?{items:[],nextCursor:null}:{items:[current],nextCursor:null};
+ });
+ act(()=>root.render(<MistRoot><ToastProvider><AgentTasks onConnections={()=>{}} onTaskUpdate={updates}/></ToastProvider></MistRoot>));
+ await flush();
+ await click(getByText(host,'交期提醒'));
+ const dialog=getByRole(document.body,'dialog',{name:'交期提醒'});
+ expect(getByText(dialog,'交期核对报告')).toBeTruthy();
+ await click(getByRole(dialog,'button',{name:'查看订单清单'}));
+ await click(getByRole(dialog,'button',{name:'SO-DUE'}));
+ expect(seam.go).toHaveBeenNthCalledWith(1,'assistant','task',{section:'tasks',automationId:'due-rule'});
+ expect(seam.go).toHaveBeenNthCalledWith(2,'orders/detail','order-1');
+ await click(getByRole(dialog,'button',{name:'下一页'}));
+ expect(dialog.textContent).not.toContain('交期核对报告');
+ expect(dialog.textContent).not.toContain('SO-DUE');
+ expect(queryByRole(dialog,'button',{name:'查看订单清单'})).toBeNull();
+ expect(updates).toHaveBeenLastCalledWith(expect.objectContaining({state:'access_changed',contentRestricted:true,dueOrderCount:undefined}));
+});
+
 it('refreshes the opened platform task as it switches models without reloading connection data', async () => {
  vi.useFakeTimers();
  vi.spyOn(document,'hidden','get').mockReturnValue(false);

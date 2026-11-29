@@ -7,6 +7,7 @@ import type { PdfPageTextSpan } from './agentFileText';
 import { isFileTextCursor, type PdfPageRange, type PdfPageScope } from './agentFileWindow';
 import type{ResponseLocale}from'./responseLanguage';
 import {taskHistoryQueryRefs} from './agentTaskIntentRefs';
+import type { DueOrderSummary } from './agentDueOrderScope';
 
 export type PlatformTaskPlan={name:string;arguments:Record<string,unknown>;progress?:string;providedMaterialsOnly?:true};
 export type PlatformTaskStep={id:string;plan:PlatformTaskPlan;result?:unknown;at:string;completedAt?:string;compacted?:boolean;compactedQueryRefs?:AgentTaskIntentRef[]|null;prefetched?:true;modelTurnAt?:number};
@@ -15,7 +16,7 @@ export const PLATFORM_TASK_TURN_LIMIT=60;
 export const PLATFORM_TASK_DRAFT_LINE_PREFETCH_LIMIT=4;
 export const ATTACHMENT_PREFETCH_CHARS=3500;
 export const PLATFORM_TASK_RESULT_LIMIT=160_000;
-export type PlatformTaskContext={task:AgentTaskView;attachmentReadScopes?:readonly TaskAttachmentReadScope[];locale:ResponseLocale;businessAt?:string;hasTaskHistory?:boolean;providedMaterialsOnly?:boolean;taskReadRefs:AgentTaskIntentRef[];requiresRead:boolean;requiresReadBeforeWrite?:boolean;proposalReadBack?:{proposalId:string;outcome:'confirmed'|'rejected';ref:AgentTaskIntentRef;stepOffset:number;orderLineIds?:string[]};steps:PlatformTaskStep[];decisions:Array<{id:string;state:string;note?:string;produced?:{fileId:string;fileName:string}}>};
+export type PlatformTaskContext={task:AgentTaskView;attachmentReadScopes?:readonly TaskAttachmentReadScope[];locale:ResponseLocale;businessAt?:string;hasTaskHistory?:boolean;providedMaterialsOnly?:boolean;dueOrderSummary?:DueOrderSummary;taskReadRefs:AgentTaskIntentRef[];requiresRead:boolean;requiresReadBeforeWrite?:boolean;proposalReadBack?:{proposalId:string;outcome:'confirmed'|'rejected';ref:AgentTaskIntentRef;stepOffset:number;orderLineIds?:string[]};steps:PlatformTaskStep[];decisions:Array<{id:string;state:string;note?:string;produced?:{fileId:string;fileName:string}}>};
 const names=new Set(['bambook_task','bambook_query','bambook_get','bambook_get_orders','bambook_related','bambook_commands','bambook_preview','bambook_execute','bambook_audit','bambook_mail_receiving','bambook_file_text']);
 
 /** Recognize an explicit source limit in the owner's current request. */

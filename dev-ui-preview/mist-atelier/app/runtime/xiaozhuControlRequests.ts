@@ -10,9 +10,10 @@ export type TaskControlRequest = ControlRecord & (
 );
 
 export function restrictReport(task: AgentTaskView): AgentTaskView {
-  return { ...task, contentRestricted: true, name: 'Agent任务', instructions: '', checkpoint: '', result: '',
+  return {
+    ...task, contentRestricted: true, name: 'Agent任务', instructions: '', checkpoint: '', result: '',
     canControl: false, attachments: undefined, intentRefs: undefined, trail: undefined, questions: [],
-    restorableOriginalId: undefined, restoredOriginalId: undefined,
+    restorableOriginalId: undefined, restoredOriginalId: undefined, dueOrderCount: undefined,
     waitingProposalIds: [], resumeAt: null, waitingFor: null, nextCheckAt: null, requiredRead: null };
 }
 

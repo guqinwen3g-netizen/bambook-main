@@ -217,6 +217,13 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     res.json({item:await repository.getAgentTaskReceipt(actor(req),req.params.id,req.params.requestId)});
   }));
   router.get('/workspaces/:id/agent-tasks/:taskId',run(async(req,res)=>{exactBody(req.query,['summary']);if(req.query.summary!==undefined&&req.query.summary!=='1')fail('INVALID_INPUT','任务查询字段无效',400);res.setHeader('Cache-Control','private, no-store');res.json({item:await repository.getAgentTask(actor(req),req.params.id,req.params.taskId,req.query.summary==='1')});}));
+  router.get('/workspaces/:id/agent-tasks/:taskId/due-orders',run(async(req,res)=>{
+    const {offset,revision}=exactBody(req.query,['offset','revision']);
+    const index=(value:unknown)=>typeof value==='string'&&/^\d+$/.test(value)?Number(value):NaN;
+    res.setHeader('Cache-Control','private, no-store');
+    res.json(await repository.dueOrdersForTask(actor(req),req.params.id,req.params.taskId,
+      offset===undefined?0:index(offset),revision===undefined?undefined:index(revision)));
+  }));
   router.get('/workspaces/:id/agent-tasks/:taskId/attachments/:fileId', run(async (req, res) => {
     res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');

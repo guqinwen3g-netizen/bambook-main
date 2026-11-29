@@ -9,18 +9,19 @@ import type { MistState } from '../shared/mistWorkspace';
 import {mistBusinessDate,shiftCalendarDay} from '../shared/mistBusinessClock';
 import { fail } from './errors';
 import type { TaskSourceRef } from './agentTaskVisibility';
+import { DUE_SOON_DAYS, selectDueOrderScope, type DueOrderScope } from './agentDueOrderScope';
 
 export const AUTOMATION_PREFIX = 'mist-revision:agent-automation:';
 export const AUTOMATION_HASH = 'mist-agent-automation:v1';
 export const AUTOMATION_FIELD = '__agentAutomation';
 export const AUTOMATION_TRIGGERS = ['new_mail', 'new_receipt', 'due_soon', 'daily'] as const;
 export type AutomationTrigger = typeof AUTOMATION_TRIGGERS[number];
-export const AUTOMATION_RULE_LIMIT = 20, AUTOMATION_DAY_LIMIT = 24, DUE_SOON_DAYS = 3;
+export const AUTOMATION_RULE_LIMIT = 20, AUTOMATION_DAY_LIMIT = 24;
+export { DUE_SOON_DAYS };
 const RUN_LOG = 20, FACT_LIMIT = 20, TASK_INSTRUCTIONS_LIMIT = 4000, RECEIPT_PAYER_PREVIEW_LIMIT = 120;
 /** 新邮件 / 新到账按时间窗判断：比已见最新时间早出窗口的旧记录永远不算新；窗口内仍按编号去重，迟到的邮件不会漏。 */
 const FRESH_WINDOW_MS: Record<'new_mail' | 'new_receipt', number> = { new_mail: 7 * 86400_000, new_receipt: 45 * 86400_000 };
 export const AUTOMATION_FAILURE_LIMIT = 5, AUTOMATION_FAILURE_SPAN_MS = 30 * 60_000;
-const ENDED_ORDER_STATES = ['已出运', '履约完成', '已完成', '已取消', '已作废', '待收尾款', '内部交付完成', '已交接'];
 export type AutomationAuthority = { ownerId: string; companyId?: string; issuedAt: number; credentialVersion?: string };
 export type AutomationRun = { at: string; taskId: string; detail: string };
 export type AutomationRecord = {
@@ -177,9 +178,8 @@ export async function dueAutomations(db: any, take: number, after?: string): Pro
 
 const SHANGHAI_CLOCK = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const clock = (now: number) => SHANGHAI_CLOCK.format(new Date(now));
-const addDays = (day: string, days: number) => shiftCalendarDay(day, days);
 type SeenEventState = Pick<AutomationRecord, 'seen' | 'seenEventTimes' | 'seenEventIdsHash'>;
-export type AutomationDecision = { next: SeenEventState & Pick<AutomationRecord, 'primed' | 'lastDay' | 'since'>; fire?: { detail: string; facts: string; sources: TaskSourceRef[] } };
+export type AutomationDecision = { next: SeenEventState & Pick<AutomationRecord, 'primed' | 'lastDay' | 'since'>; fire?: { detail: string; facts: string; sources: TaskSourceRef[]; dueOrderScope?: DueOrderScope } };
 const fullFactSources = (path: string, items: Array<{ id: string }>): TaskSourceRef[] =>
   items.map(({id}) => ({path, id, partial:false, coverage:[]}));
 const automationPosition = ({seen, seenEventTimes, seenEventIdsHash, primed, lastDay, since}: AutomationRecord): AutomationDecision['next'] =>
@@ -268,11 +268,15 @@ export function evaluateAutomation(c: AutomationRecord, state: MistState, now: n
   if (c.lastDay === day || clock(now) < c.time) return { next: base };
   const next = { ...base, primed: true, lastDay: day };
   if (c.trigger === 'daily') return { next, fire: { detail: '每日定时', facts: `业务日期：${day}`, sources:[] } };
-  const limit = addDays(day, DUE_SOON_DAYS), orders = ((state as any).orders ?? []).filter((o: any) => typeof o.due === 'string' && o.due && o.due.slice(0, 10) <= limit && !ENDED_ORDER_STATES.includes(o.state));
-  if (!orders.length) return { next };
-  const facts = orders.slice(0, FACT_LIMIT);
-  return { next, fire: { detail: `${orders.length} 张订单交期临近`, facts: facts.map((o: any) => `order ${o.id}：${o.code ?? ''} 交期 ${o.due}`).join('\n'),
-    sources: fullFactSources('orders', facts) } };
+  const throughDay = shiftCalendarDay(day, DUE_SOON_DAYS);
+  const dueOrderScope = selectDueOrderScope(state, day, throughDay);
+  const total = dueOrderScope.orderIds.length;
+  if (!total) return { next };
+  return { next, fire: {
+    detail: `${total} 张订单交期临近`,
+    facts: `业务日期：${day}\n交期范围截至：${throughDay}\n符合条件：${total} 张订单`,
+    sources: [], dueOrderScope,
+  } };
 }
 export const automationInstructions = (c: AutomationRecord, facts: string) => (automationInstructionPrefix(c) + facts).slice(0, TASK_INSTRUCTIONS_LIMIT);
 export function recordAutomationRun(c: AutomationRecord, decision: AutomationDecision, taskId: string | undefined, detail: string, now: number): AutomationRecord {

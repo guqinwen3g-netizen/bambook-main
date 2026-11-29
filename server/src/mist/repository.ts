@@ -55,6 +55,7 @@ import {markTaskNoticeRead,waitTaskUntil,platformTaskUsage,agentDailyUsage,defer
 import {assertTaskBusinessRead,checkTaskCondition,platformClaimDeferred,type PlatformTaskScanCursor} from './agentTasks';
 import {prepareTaskCondition,taskConditionChanged} from './agentTaskConditions';
 import {requestedTaskAttachmentScope,explicitPdfVisualPages,requestsProvidedMaterialsOnly,retryAttachmentReadScope,PLATFORM_TASK_DRAFT_LINE_PREFETCH_LIMIT,type PlatformTaskContext,type PlatformTaskPlan,type TaskAttachmentReadScope} from './platformTaskPlan';
+import { bindDueOrderScopeHash, summarizeDueOrderScope, type DueOrderScope } from './agentDueOrderScope';
 import {assertConnection,listConnections,getConnection,createConnection,changeConnection,type MakeAgentLease} from './agentConnections';
 import {ensurePersonalIdentity,personalIdentityId,assertPersonalVoiceAvailable,assertServiceLease,listIdentities,createIdentity,configureIdentity,issueServiceKey,revokeServiceKey,resolveServiceCredential,identityRecord,identityHistory,serviceActorFromIdentity,serviceCanManage,type MakeServiceCredential} from './agentIdentities';
 import { assertReceivingLease, receivingRecord, receivingView, setReceiving, claimReceiving, finishReceiving, blockReceiving, invalidateReceiving, dueReceiving, RECEIVE_LEASE_MS, RECEIVE_INTERVAL_MS, type MailSyncActor, type MailSyncLease, type ReceivingJob, receiveSource } from './mail/receiverRegistry';
@@ -258,6 +259,17 @@ const OWN_TEAMS = new WeakMap<object, string[]>();
 const TASK_PROPOSAL_ACCESS = new WeakMap<object,Map<string,{visible:boolean;blocked?:string}>>();
 const scopeOf=(row:MistWorkspaceRow)=>ROW_SCOPE.get(row);
 const platformTaskRequiresRead=(task:TaskRecord)=>task.platform?.requiresRead===true||!!task.requiredRead;
+function dueOrdersVisible(scope:DueOrderScope|undefined,actor:TokenPayload,visible:MistState){
+  if(!scope)return true;
+  if(!hasScope(actor,'orders:read'))return false;
+  const visibleIds=new Set(visible.orders.map(order=>order.id));
+  return scope.orderIds.every(id=>visibleIds.has(id));
+}
+function sourceHashForTask(task:TaskRecord,state:MistState,scope?:MistDataScope){
+  if(!task.dueOrderScope)return task.scopeHash;
+  const sourceHash=taskScopeHash(scope,state);
+  return bindDueOrderScopeHash(sourceHash,task.dueOrderScope)===task.scopeHash?sourceHash:undefined;
+}
 const candidateIds=(row:MistWorkspaceRow)=>companyRow(row)?memberIds(row.state):[row.ownerId,...memberIds(row.state)];
 /** 同一数据库客户端共享的按公司写入队列（多个仓储实例共用一个连接池时也按同一队列排队）。 */
 const WRITE_QUEUES = new WeakMap<object, Map<string, Promise<void>>>();
@@ -350,9 +362,11 @@ export class MistRepository {
     return this.transact(async db=>{const{actor,row}=await this.own(db,prior,prior.agentTaskLease!.workspaceId,'ai:chat'),c=(await taskRecord(db,row.id,prior.agentTaskLease!.taskId)).value;
       const task=taskView(c,actor,Date.now()),attachmentReadScopes=c.attachmentReadScopes;
       const steps=structuredClone(c.platform?.steps??[]),requiresRead=platformTaskRequiresRead(c),locale=c.locale??'zh-CN';
+      const dueOrderSummary=c.dueOrderScope?summarizeDueOrderScope(c.dueOrderScope,this.accessView(row,actor,scopeOf(row)).state,row.revision):undefined;
+      if(c.dueOrderScope&&!dueOrderSummary)fail('AGENT_TASK_SCOPE_CHANGED','任务可见范围已变化，请重新安排任务',403);
       if(requestsProvidedMaterialsOnly(c.instructions))return {
         task,attachmentReadScopes,steps,requiresRead,locale,providedMaterialsOnly:true,hasTaskHistory:!!c.conversationHistory?.taskIds.length,
-        taskReadRefs:[],decisions:[],
+        taskReadRefs:[],decisions:[],dueOrderSummary,
       };
       const historyIds=c.conversationHistory?.taskIds??[];
       const hasTaskProposals=row.state.agentProposals?.some(proposal=>proposal.taskId===c.id&&proposal.ownerId===actor.userId);
@@ -387,7 +401,7 @@ export class MistRepository {
         ? [...new Set(lineIds)]:undefined;
       const proposalReadBack=ref&&decision&&typeof decision.stepOffset==='number'&&!c.requiredRead
         ? {proposalId:decision.proposalId,outcome:decision.outcome,ref,stepOffset:decision.stepOffset,orderLineIds}:undefined;
-      return{task,attachmentReadScopes,taskReadRefs,locale,businessAt:this.context(actor,row.state).now,hasTaskHistory:!!c.conversationHistory?.taskIds.length,requiresRead,...(c.platform?.requiresReadBeforeWrite?{requiresReadBeforeWrite:true}:{}),proposalReadBack,steps,decisions:proposals.map(p=>({id:p.id,state:p.state,...(p.note?{note:p.note}:{}),...(p.produced?{produced:{fileId:p.produced.fileId,fileName:p.produced.fileName}}:{})}))};});
+      return{task,attachmentReadScopes,taskReadRefs,locale,businessAt:this.context(actor,row.state).now,hasTaskHistory:!!c.conversationHistory?.taskIds.length,requiresRead,...(c.platform?.requiresReadBeforeWrite?{requiresReadBeforeWrite:true}:{}),proposalReadBack,steps,dueOrderSummary,decisions:proposals.map(p=>({id:p.id,state:p.state,...(p.note?{note:p.note}:{}),...(p.produced?{produced:{fileId:p.produced.fileId,fileName:p.produced.fileName}}:{})}))};});
   }
   async platformTaskReadRequirements(prior:AgentActor){
     const lease=prior.agentTaskLease;
@@ -501,7 +515,13 @@ export class MistRepository {
     await this.prepareFileAccess(row);
     if(task){
       if(taskActor===actor)this.assertTaskSources(row,actor,task);
-      else{const taskScope=await companyDataScope(db,row,taskActor),visible=this.accessView(row, taskActor, taskScope).state;if(!taskSourcesVisible(task.sources,task.scopeHash,visible,row.state,taskScope)||!taskIntentRefsVisible(task.intentRefs??[],taskActor,visible))fail('AGENT_TASK_SCOPE_CHANGED','任务可见范围已变化',403);}
+      else {
+        const taskScope=await companyDataScope(db,row,taskActor),visible=this.accessView(row,taskActor,taskScope).state;
+        const sourceHash=sourceHashForTask(task,row.state,taskScope);
+        if(!sourceHash||!taskSourcesVisible(task.sources,sourceHash,visible,row.state,taskScope)
+          ||!taskIntentRefsVisible(task.intentRefs??[],taskActor,visible)||!dueOrdersVisible(task.dueOrderScope,taskActor,visible))
+          fail('AGENT_TASK_SCOPE_CHANGED','任务可见范围已变化',403);
+      }
       if(task.attachmentOrigins?.length)await this.assertTaskAttachmentOrigins(db,row,taskActor,task);
       await this.assertTaskHistorySources(db,row,taskActor,task);
     }
@@ -536,8 +556,10 @@ export class MistRepository {
   private taskSourcesAllowed(row:MistWorkspaceRow,actor:TokenPayload,c:TaskRecord,visible?:MistState,checkSources?:ReturnType<typeof prepareTaskSourceVisibility>){
     if(c.ownerId!==actor.userId||!c.ceiling.every(scope=>hasScope(actor,scope as any)))return false;
     const scope=scopeOf(row),projected=visible??this.accessView(row,actor,scope).state;
-    const sourcesAllowed=checkSources ? checkSources(c.sources,c.scopeHash) : taskSourcesVisible(c.sources,c.scopeHash,projected,row.state,scope);
-    return sourcesAllowed&&taskIntentRefsVisible(c.intentRefs??[],actor,projected);
+    const scopeHash=sourceHashForTask(c,row.state,scope);
+    if(!scopeHash)return false;
+    const sourcesAllowed=checkSources ? checkSources(c.sources,scopeHash) : taskSourcesVisible(c.sources,scopeHash,projected,row.state,scope);
+    return sourcesAllowed&&taskIntentRefsVisible(c.intentRefs??[],actor,projected)&&dueOrdersVisible(c.dueOrderScope,actor,projected);
   }
   private assertTaskSources(row:MistWorkspaceRow,actor:TokenPayload,c:TaskRecord){if(!this.taskSourcesAllowed(row,actor,c))fail('AGENT_TASK_SCOPE_CHANGED','任务可见范围已变化，请重新安排任务',403);}
   private async taskViewSourcesAllowed(db: any, row: MistWorkspaceRow, actor: TokenPayload, task: TaskRecord, visible?: MistState, checkSources?: ReturnType<typeof prepareTaskSourceVisibility>) {
@@ -963,7 +985,7 @@ export class MistRepository {
       if(isAgentActor(prior)&&prior.agentIdentity?.id!==c.identityId)fail('NOT_FOUND','任务不存在或无权访问',404);
       let valid=true;
       try{await assertTaskViewAuthority(db,actor,c,Date.now());}catch(e){if(!(e instanceof MistApiError))throw e;valid=false;}
-      const hasSourceAuthority = c.sources.length || c.intentRefs?.length || c.attachmentOrigins?.length || c.conversationHistory?.authorityTaskIds.length;
+      const hasSourceAuthority = c.sources.length || c.dueOrderScope || c.intentRefs?.length || c.attachmentOrigins?.length || c.conversationHistory?.authorityTaskIds.length;
       if(valid&&hasSourceAuthority){
         const current=await this.own(db,prior,workspaceId);
         valid=await this.taskViewSourcesAllowed(db,current.row,current.actor,c);
@@ -972,6 +994,29 @@ export class MistRepository {
       return {...view,trail:view.trail?.map(({progress:_progress,detail:_detail,refs:_refs,taskAttachmentId:_attachment,taskAttachmentPage:_page,...step})=>step),name:'Agent任务',instructions:'',checkpoint:'',result:'',intentRefs:undefined,questions:[],waitingFor:null,requiredRead:null,wakeReason:undefined};
     });
     return this.connectionTransaction(async db=>{const{actor,row}=await this.own(db,prior,workspaceId,isAgentActor(prior)?'ai:chat':undefined);let c=(await taskRecord(db,workspaceId,taskId)).value;if(isAgentActor(prior)&&prior.agentIdentity?.id!==c.identityId)fail('NOT_FOUND','任务不存在或无权访问',404);let valid=await this.taskViewSourcesAllowed(db,row,actor,c);try{await assertTaskViewAuthority(db,actor,c,Date.now());if(valid)c=await this.refreshTaskCondition(db,actor,row,c,Date.now());}catch(e){if(!(e instanceof MistApiError))throw e;valid=false;}return taskView(c,actor,Date.now(),valid);});
+  }
+  async dueOrdersForTask(prior:TokenPayload,workspaceId:string,taskId:string,offset:number,revision?:number){
+    if(isAgentActor(prior))fail('FORBIDDEN','清单只供本人查看',403);
+    if(!Number.isSafeInteger(offset)||offset<0||offset>0&&revision===undefined
+      ||revision!==undefined&&(!Number.isSafeInteger(revision)||revision<0))fail('INVALID_INPUT','订单清单分页无效',400);
+    return this.transact(async db=>{
+      const {actor,row}=await this.own(db,prior,workspaceId);
+      const {value:task}=await taskRecord(db,row.id,taskId);
+      const scope=task.dueOrderScope;
+      if(task.ownerId!==actor.userId||!scope)fail('NOT_FOUND','订单清单不存在或无权访问',404);
+      await assertTaskViewAuthority(db,actor,task,Date.now());
+      const visible=this.accessView(row,actor,scopeOf(row)).state;
+      if(!await this.taskViewSourcesAllowed(db,row,actor,task,visible))fail('AGENT_TASK_SCOPE_CHANGED','任务可见范围已变化',403);
+      if(revision!==undefined&&revision!==row.revision)fail('REVISION_CONFLICT','订单已更新，请刷新清单',409);
+      const orders=new Map(visible.orders.map(order=>[order.id,order]));
+      const total=scope.orderIds.length;
+      const items=scope.orderIds.slice(offset,offset+20).map(id=>{
+        const {code,due,state}=orders.get(id)!;
+        return {id,code,due,state};
+      });
+      const nextOffset=offset+items.length;
+      return {items,total,revision:row.revision,...(items.length&&nextOffset<total?{nextOffset}:{})};
+    });
   }
   async listConversations(prior:TokenPayload,workspaceId:string){if(isAgentActor(prior))fail('FORBIDDEN','对话设置须由本人管理',403);return this.transact(async db=>{const{actor}=await this.own(db,prior,workspaceId,'ai:chat');return{items:await listConversationMeta(db,workspaceId,actor.userId)};});}
   async saveConversation(prior:TokenPayload,workspaceId:string,id:string,input:Record<string,unknown>){if(isAgentActor(prior))fail('FORBIDDEN','对话设置须由本人管理',403);return this.connectionTransaction(async db=>{const{actor}=await this.own(db,prior,workspaceId,'ai:chat');return saveConversationMeta(db,actor,workspaceId,id,input,Date.now());});}
@@ -1046,7 +1091,8 @@ export class MistRepository {
             name: (value.name + ' · ' + decision.fire.detail).slice(0,60),
             instructions: automationInstructions(value, decision.fire.facts),
             executor: 'platform', locale: 'zh-CN',
-          }, createdAt, taskScopeHash(scopeOf(workspace), workspace.state), value.id, [], undefined, decision.fire.sources);
+          }, createdAt, taskScopeHash(scopeOf(workspace), workspace.state), value.id, [], undefined, decision.fire.sources,
+            undefined, undefined, decision.fire.dueOrderScope);
           taskId = task.id;
         }
         // The task and its receipts roll back if a different rule version was committed first.

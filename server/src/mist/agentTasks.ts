@@ -11,6 +11,7 @@ import { isAgentActor, type AgentActor } from './agentDelegation';
 import { identityRecord, personalIdentityId, assertServiceLease, serviceActorFromIdentity, type AgentServiceLease } from './agentIdentities';
 import { fail, MistApiError } from './errors';
 import { taskScopeHash, type TaskSourceRef } from './agentTaskVisibility';
+import { bindDueOrderScopeHash, type DueOrderScope } from './agentDueOrderScope';
 import {attachmentScopeCorrectionRanges,compactPlatformTaskSteps,matchesAttachmentScopeCorrection,newPlatformTaskStep,requestedTaskAttachmentScope,requestsProvidedMaterialsOnly,scopedAttachmentTaskSteps,PLATFORM_TASK_TURN_LIMIT,type PlatformTaskPlan,type PlatformTaskProgress,type TaskAttachmentReadScope} from './platformTaskPlan';
 import{responseLocale,type ResponseLocale}from'./responseLanguage';
 import {CONDITION_CHECK_MS,taskConditionInput,type TaskCondition,type TaskConditionTarget} from './agentTaskConditions';
@@ -95,6 +96,7 @@ export type TaskRecord = {
   questions?:AgentTaskQuestion[];
   /** 由自动规则触发：遇到待确认提议时本次运行结束，提议留给本人。 */
   automationId?:string;
+  dueOrderScope?:DueOrderScope;
   /** 小竹对话分组：同一对话的多次提问共用，只用于列表归组，不影响权限与执行。 */
   conversationId?:string;
   /** Prior results are composed at execution time and inherit every upstream authorization. */
@@ -244,6 +246,7 @@ export function taskView(c: TaskRecord, actor: TokenPayload, now: number, author
     ...(restorableOriginal&&(c.platform?.originalRestored
       ?{restoredOriginalId:restorableOriginal.id}:{restorableOriginalId:restorableOriginal.id})),
     ...(!readable ? { contentRestricted: true as const } : {}),
+    ...(readable&&c.dueOrderScope?{dueOrderCount:c.dueOrderScope.orderIds.length}:{}),
     ...(waitingForModelQuota?{waitingForModelQuota:true}:{}),
     ...(readable&&executionStage==='model'&&!runnerStatus&&modelTurnAt===undefined?{preparingModel:true as const}:{}),
     ...(readable&&executionStage==='model'&&!runnerStatus&&c.lease?.modelTurnAt!==undefined
@@ -284,7 +287,8 @@ function replay(c: TaskRecord, action: string, requestId: string, input: unknown
   if (c.lastAction !== action || c.lastInputHash !== hash(JSON.stringify(input))) fail('CONFLICT', '操作编号已用于其他内容', 409);
   return true;
 }
-export async function createTask(db: any, actor: TokenPayload, workspaceId: string, input: Record<string, unknown>, now: number, scopeHash = taskScopeHash(), automationId?: string, trustedIntentRefs:AgentTaskIntentRef[] = [], attachments?: { fingerprint: unknown; save: () => Promise<{ files: MistStoredFile[]; origins?: TaskAttachmentRef[]; readScopes?: TaskAttachmentReadScope[] }> }, trustedSources:TaskSourceRef[] = [], personalHistory?:PersonalHistory, voiceSessionId?:string) {
+export async function createTask(db: any, actor: TokenPayload, workspaceId: string, input: Record<string, unknown>, now: number, scopeHash = taskScopeHash(), automationId?: string, trustedIntentRefs:AgentTaskIntentRef[] = [], attachments?: { fingerprint: unknown; save: () => Promise<{ files: MistStoredFile[]; origins?: TaskAttachmentRef[]; readScopes?: TaskAttachmentReadScope[] }> }, trustedSources:TaskSourceRef[] = [], personalHistory?:PersonalHistory, voiceSessionId?:string, dueOrderScope?:DueOrderScope) {
+  scopeHash=bindDueOrderScopeHash(scopeHash,dueOrderScope);
   if (Object.keys(input).some(k => !['requestId', 'identityId', 'name', 'instructions','executor','locale','conversationId'].includes(k))||input.executor!==undefined&&!['platform','external'].includes(input.executor as string)||input.locale!==undefined&&input.executor!=='platform'||input.conversationId!==undefined&&(input.executor!=='platform'||!validConversationId(input.conversationId))) fail('INVALID_INPUT', '任务字段无效', 400);
   const requestId = rid(input.requestId), name = plain(input.name, 60, '任务名称'), wireInstructions = plain(input.instructions, 4000, '任务内容');
   const instructions = personalHistory && personalHistory.requestedIds === undefined ? splitTaskRequest(wireInstructions) : wireInstructions;
@@ -298,10 +302,11 @@ export async function createTask(db: any, actor: TokenPayload, workspaceId: stri
     voice = { sessionId: voiceSessionId, conversationId: input.conversationId, requestId };
   }
   const key = identity.key!, ceiling = key.ceiling.filter(scope => hasScope(actor, scope as any));
+  if(dueOrderScope&&!ceiling.includes('orders:read')&&!ceiling.includes('*'))fail('FORBIDDEN','当前Agent无权读取订单',403);
   const intentRefs=normalizeAgentTaskIntentRefs(trustedIntentRefs);if(!taskIntentCeilingAllows(intentRefs,ceiling))fail('FORBIDDEN','当前Agent无权读取引用记录',403);
   const request = taskCreationReceiptKey(actor.userId, requestId);
   const previous = await db.mistCommandReceipt.findUnique({ where: { workspaceId_requestId: { workspaceId, requestId: request } } });
-  const locale=input.executor==='platform'?responseLocale(input.locale):undefined,inputHash = hash(JSON.stringify([identity.id, name, wireInstructions,...(input.executor==='platform'?['platform',locale]:[]),...(input.conversationId?[input.conversationId]:[]),...(intentRefs.length?[['intentRefs',intentRefs]]:[]),...(attachments?[['attachments',attachments.fingerprint]]:[]),...(personalHistory?.requestedIds!==undefined?[['historyTaskIds',personalHistory.requestedIds]]:[])]));
+  const locale=input.executor==='platform'?responseLocale(input.locale):undefined,inputHash = hash(JSON.stringify([identity.id, name, wireInstructions,...(input.executor==='platform'?['platform',locale]:[]),...(input.conversationId?[input.conversationId]:[]),...(intentRefs.length?[['intentRefs',intentRefs]]:[]),...(attachments?[['attachments',attachments.fingerprint]]:[]),...(personalHistory?.requestedIds!==undefined?[['historyTaskIds',personalHistory.requestedIds]]:[]),...(dueOrderScope?[['dueOrderScope',dueOrderScope]]:[])]));
   if (previous) {
     const savedVoice = previous.result?.voice;
     if (previous.inputHash !== inputHash || voice && (savedVoice?.sessionId !== voice.sessionId
@@ -331,6 +336,7 @@ export async function createTask(db: any, actor: TokenPayload, workspaceId: stri
   if(personalHistory)c.conversationHistory=await personalHistory.prepare(instructions);
   if(input.executor==='platform'){c.executor='platform';c.locale=locale;c.platform={steps:[],nextRunAt:0};}
   if(automationId)c.automationId=automationId;
+  if(dueOrderScope)c.dueOrderScope=dueOrderScope;
   if(typeof input.conversationId==='string')c.conversationId=input.conversationId;
   await db.mistCommandReceipt.create({ data: { id: randomUUID(), workspaceId, requestId: TASK_PREFIX + taskId, actorId: actor.userId, inputHash: TASK_HASH, expectedRevision: 0, result: { revision: 0, [TASK_FIELD]: c }, createdAt: new Date(now) } });
   await event(db, c, actor, 'created', requestId, now); return taskView(c, actor, now);

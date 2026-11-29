@@ -1,4 +1,5 @@
 import { XiaozhuRestoreOriginal } from './modules/XiaozhuRestoreOriginal';
+import { AgentTaskDueOrders } from './AgentTaskDueOrders';
 import { agentQuestionCopy } from './agentQuestionCopy';
 import {agentSource} from '../runtime/agentSource';
 import {XiaozhuTaskMarkdown,reportCitationButtons} from './modules/XiaozhuMarkdown';
@@ -584,6 +585,7 @@ function TaskPanel({workspaceId,scope,onConnections,rowAction,refreshSignal,onTa
   &&!visualPages.length&&!answerQuestion?.worksheetChoiceNames?.length;
  const detailAttachments=detail?.attachments??[];
  const detailAttachmentLabels=taskAttachmentLabels(detailAttachments);
+ const dueOrderCount=detail?.dueOrderCount;
  const downloadVisibleAttachment=useTaskAttachmentDownloads(scope,detail?[detail]:[],w.downloadTaskAttachment);
  const answerPreviewFile=detail&&answerPreview?.taskId===detail.id&&!contentRestricted(detail)
   ? detailAttachments.find(file=>file.id===answerPreview.fileId) : undefined;
@@ -644,6 +646,13 @@ function TaskPanel({workspaceId,scope,onConnections,rowAction,refreshSignal,onTa
     {detail.waitingFor?.link&&<Button onClick={openOriginal}>{uiText('查看原资料')}</Button>}
     {detail.instructions&&<div className="mist-col"><span className="mist-label">{uiText('任务内容')}</span><p className="mist-sub">{detail.instructions}</p></div>}
     {detailIssue&&<Banner tone="bad" title={uiText(AGENT_TASK_ISSUE_LABEL[detailIssue.code])}>{!detailProgressUnavailable&&detail.state==='queued'&&detailIssue.retryAt?uiText('下次重试')+' '+time(detailIssue.retryAt):undefined}</Banner>}{detail.checkpoint&&<Banner tone="ai" title={uiText('最近检查点')}>{detail.checkpoint}</Banner>}{detail.result&&!contentRestricted(detail)&&<TaskReport key={detail.id} task={detail} downloadAttachment={downloadVisibleAttachment}/>}
+    {!!dueOrderCount&&!contentRestricted(detail)&&detail.state!=='access_changed'&&
+     <AgentTaskDueOrders key={'due-orders:'+detail.id} endpoint={base+'/'+encodeURIComponent(detail.id)+'/due-orders'} count={dueOrderCount}
+      onAccessChanged={()=>hideDetailContents(detail.id,restrictReport({...detail,state:'access_changed'}))}
+      onOpenOrder={id=>{
+       if(nav.route.section!=='tasks'||nav.route.id!==detail.id)nav.go('assistant',detail.id,{section:'tasks',automationId:detail.automationId});
+       nav.go('orders/detail',id);
+      }}/>}
     {detail.restorableOriginalId&&<XiaozhuRestoreOriginal key={scope+':'+detail.id+':'+detail.version}
       workspaceId={workspaceId} taskId={detail.id} fileId={detail.restorableOriginalId} onRestored={(_signal,item)=>void readDetail(detail.id,false,item)} onAccessChanged={item=>hideDetailContents(detail.id,item??restrictReport({...detail,state:'access_changed'}))}/>}
     {(detail.questions??[]).map(q=><div className="mist-col" key={q.id}>

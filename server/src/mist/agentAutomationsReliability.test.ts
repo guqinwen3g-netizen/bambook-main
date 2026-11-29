@@ -179,7 +179,7 @@ beforeEach(async () => {
   workspaceId = randomUUID(); db.workspaces.set(workspaceId, { id: workspaceId, ownerId: 'other', companyId: company, slug: 'company@' + company, name: 'Company', revision: 1, state, createdAt: new Date(), updatedAt: new Date() });
   repo = new MistRepository(db as any, { createMistState, applyMistCommand, mistCommandPermission } as any, new MistPrivateFiles(directory), auth.authorize as any);
   repo.setPlatformTaskRuntime(() => true);
-  worker = new MistAutomationWorker(repo, { make: () => 'bma1_test', now: () => now });
+  worker = new MistAutomationWorker(repo, { make: () => 'bma1_test', localActor:clerk, now: () => now });
 });
 afterEach(async () => { vi.restoreAllMocks(); await rm(directory, { recursive: true, force: true }); });
 
@@ -361,12 +361,47 @@ it.each(['postponed', 'updated', 'access revoked'] as const)('uses current order
   const result = await repo.runAutomation(actor, workspaceId, saved.id, () => 'bma1_test', now);
   expect(result.fired).toBe(change === 'updated');
   if (change === 'updated') {
-    expect(storedTasks()[0].instructions).toContain('SYN-ORDER-DUE 交期 2026-11-09');
-    expect(storedTasks()[0].instructions).not.toContain('2026-11-07');
+    const task=storedTasks()[0];
+    expect(task.dueOrderScope?.orderIds).toEqual([order.id]);
+    expect(await repo.dueOrdersForTask(clerk(), workspaceId, task.id, 0)).toMatchObject({
+      items:[{id:order.id,code:'SYN-ORDER-DUE',due:'2026-11-09'}],total:1,
+    });
   } else {
     expect(storedTasks()).toEqual([]);
     expect((await repo.listAutomations(clerk(), workspaceId)).items[0].runs).toEqual([]);
   }
+});
+
+it('pages one complete daily due-order scope and hides it if an order leaves the authorized sources', async()=>{
+  const ws=db.workspaces.get(workspaceId)!;
+  const demo=createMistState({id:randomUUID,now:new Date(now).toISOString(),actorId:'clerk',actorName:'Clerk'});
+  const orders=Array.from({length:21},(_,index)=>({...demo.orders[0],id:'due-'+String(index).padStart(2,'0'),
+    code:'SYN-DUE-'+index,due:index===20?'2026-11-01':'2026-11-09',state:'生产中' as const,ownerId:'clerk'}));
+  ws.state={...ws.state,orders};
+  const saved=await repo.saveAutomation(clerk(),workspaceId,undefined,{name:'近期交期',trigger:'due_soon',time:'00:00',instructions:'核对全部交期'});
+  await worker.tick();
+  const task=storedTasks()[0];
+  expect(task.dueOrderScope.orderIds).toEqual([orders[20].id,...orders.slice(0,20).map(order=>order.id)]);
+  expect(task.scopeHash).toMatch(/^due-order-scope:[a-f0-9]{64}$/);
+  expect(await repo.getAgentTask(clerk(),workspaceId,task.id)).toMatchObject({dueOrderCount:21});
+  const first=await repo.dueOrdersForTask(clerk(),workspaceId,task.id,0);
+  expect(first).toMatchObject({total:21,nextOffset:20});
+  expect(first.items[0].code).toBe('SYN-DUE-20');
+  expect(first.items).toHaveLength(20);
+  expect(await repo.dueOrdersForTask(clerk(),workspaceId,task.id,20,first.revision)).toMatchObject({items:[{code:'SYN-DUE-19'}],total:21});
+  const current=db.workspaces.get(workspaceId)!;
+  current.state.orders[0].due='2026-11-10';
+  current.revision++;
+  await expect(repo.dueOrdersForTask(clerk(),workspaceId,task.id,20,first.revision)).rejects.toMatchObject({status:409});
+  taskRow(task.id)!.result[TASK_FIELD].state='succeeded';
+  taskRow(task.id)!.result[TASK_FIELD].result='已核对 SYN-DUE-20';
+  await worker.tick();
+  expect((await repo.listAutomations(clerk(),workspaceId)).items[0].runs).toMatchObject([{taskId:task.id,detail:'21 张订单交期临近'}]);
+  db.workspaces.get(workspaceId)!.state.orders=orders.filter(order=>order.id!==orders[19].id);
+  await expect(repo.dueOrdersForTask(clerk(),workspaceId,task.id,0)).rejects.toMatchObject({status:403});
+  const restricted=await repo.getAgentTask(clerk(),workspaceId,task.id);
+  expect(restricted).toMatchObject({contentRestricted:true,result:''});
+  expect(restricted).not.toHaveProperty('dueOrderCount');
 });
 
 it('rolls back task creation and event acceptance when the rule cannot commit', async () => {

@@ -647,7 +647,8 @@ export class MistPlatformTaskWorker{
               const lineAnswerRule=answeredQuestionOffset>=0&&orderLineIndex
                 ? '\n请按答复后重新读取的条目判断。答复中的区分条件必须与最新条目唯一匹配。若本人选择的数量、品名或规格已变化，或匹配不到唯一条目，先用 question 说明原选择与当前值，请本人重新选定；在得到明确选择前不生成提议。其他候选条目发生变动时，保留其最新值。'
                 : '';
-              const evidence={history,...(completeAttachmentReads.length?{completeAttachmentReads}:{}),
+              const dueOrderSummary=context.dueOrderSummary;
+              const evidence={history,...(dueOrderSummary?{dueOrderSummary}:{}),...(completeAttachmentReads.length?{completeAttachmentReads}:{}),
                 ...(imageSources?.length?{imageSources}:{}),...(pdfPageImages.length?{pdfPageImages}:{}),
                 ...(confirmedScopeCorrections?.length?{confirmedScopeCorrections}:{})};
               const facts=providedOnly?{
@@ -696,13 +697,21 @@ export class MistPlatformTaskWorker{
                 images,
                 beforeFirstProvider:()=>checkModelAuthority(false),
                 beforeFallback:()=>checkModelAuthority(true),
-                systemPrompt:sourceRules+attachmentAttributionRule+'\n'+responseLanguagePrompt(context.locale),
+                systemPrompt:sourceRules+attachmentAttributionRule+(dueOrderSummary
+                  ? '\ndueOrderSummary 是原规则选中的全部订单在同一授权版本下的交期汇总。examples 只列示例，完整清单由任务提供。服务端会在报告首行写准确总数和分类，不重复这些统计；按本人要求说明需要优先关注的订单。未读取的字段不作判断。'
+                  : '')+'\n'+responseLanguagePrompt(context.locale),
                 messages:[{role:'user',content:responseUserMessage(redact(JSON.stringify(facts, (_key, value) => typeof value === 'string' ? attachmentHandles.get(value) ?? value : value)),context.locale)}],
                 temperature:0.1,
                 jsonMode:true,
               },abort.signal);
               if(abort.signal.aborted)return;
               const plan=resolvePlatformFileContinuation(parsePlatformTaskPlan(response),readableSteps,attachmentHandles);
+              if(dueOrderSummary&&plan.name==='bambook_task'&&plan.arguments.action==='finish'
+                &&plan.arguments.outcome==='succeeded'&&typeof plan.arguments.result==='string'&&plan.arguments.result.trim()){
+                const {total,day,overdueCount,dueTodayCount,upcomingCount,changedCount}=dueOrderSummary;
+                const verified=`按 ${day} 的交期范围核对 ${total} 张订单。逾期 ${overdueCount} 张，当天到期 ${dueTodayCount} 张，随后到期 ${upcomingCount} 张，${changedCount} 张已结束或交期不在原范围。`;
+                plan.arguments.result=(verified+'\n\n'+plan.arguments.result).slice(0,4000).trimEnd();
+              }
               phase='store';
               step=await this.repository.savePlatformTaskPlan(actor,providedOnly
                 ? {...plan,providedMaterialsOnly:true,progress:withinProvidedScope(plan)?plan.progress:undefined} : plan);

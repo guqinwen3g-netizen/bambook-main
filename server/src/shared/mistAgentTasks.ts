@@ -67,6 +67,7 @@ export type AgentTaskView = {
   stopReason?:'owner_declined';
   executor?:'external'|'platform';
   automationId?:string;
+  dueOrderCount?:number;
   conversationId?:string;
   intentRefs?:AgentTaskIntentRef[];
   attachments?: TaskAttachment[];

@@ -34,6 +34,42 @@ async function fixture(complete:(input:LlmCompletionInput)=>Promise<string>,opti
 }
 const tool=(name:string,args:Record<string,unknown>)=>JSON.stringify({name,arguments:args});
 
+it('reports the scheduled due scope and masks both the report and the list on loss of authority',async()=>{
+ const ceiling={value:null as string[]|null};
+ const complete=vi.fn(async(input:LlmCompletionInput)=>{
+  expect(input.messages[0].content).toContain('"dueOrderSummary":');
+  return tool('bambook_task',{action:'finish',outcome:'succeeded',result:'请优先处理逾期订单。'});
+ });
+ const f=await fixture(complete,{ceiling});
+ const date=new Date(Date.now()-86400_000).toLocaleDateString('sv-SE',{timeZone:'Asia/Shanghai'});
+ await f.command('order.create',{
+  type:'garment',customerId:f.workspace.state.customers[0].id,season:'AW26',currency:'USD',due:date,ownerId:'local-operator',
+  governance:{kind:'external',poNumber:'SIM-DUE-READ',confirmationFileIds:[],internalPurpose:'',receiver:'',paymentMethod:'TT',
+   depositPercent:30,preShipmentPercent:30,paymentNote:'模拟付款',incoterm:'FOB',deliveryPlace:'上海'},
+  lines:[{fulfillmentMode:'cmt',cmtIncludedItems:[],name:'模拟外套',style:'SIM-DUE-READ',img:'coat',qty:10,unit:'件',price:12}],
+ });
+ f.worker.start(3_600_000);
+ const rules=f.base+'/agent-automations';
+ await f.human.post(rules).send({requestId:randomUUID(),trigger:'due_soon',name:'模拟交期规则',time:'00:00',instructions:'核对交期并报告。'}).expect(201);
+ await f.app.locals.automationWorker.tick();
+ await f.drain();
+ const run=(await f.human.get(rules).expect(200)).body.items[0].runs[0];
+ const taskPath=f.base+'/agent-tasks/'+run.taskId;
+ const report=await f.current(run.taskId);
+ expect(report).toMatchObject({state:'succeeded',dueOrderCount:expect.any(Number)});
+ expect(report.result).toContain('核对 '+report.dueOrderCount+' 张订单');
+ expect(report.result).toContain('请优先处理逾期订单。');
+ expect(complete).toHaveBeenCalledOnce();
+ await f.human.get(taskPath+'/due-orders').expect(200).expect(response=>expect(response.body.total).toBe(report.dueOrderCount));
+ ceiling.value=['ai:chat'];
+ await f.human.get(taskPath+'/due-orders').expect(403);
+ for(const suffix of ['','?summary=1']){
+  const {body:{item}}=await f.human.get(taskPath+suffix).expect(200);
+  expect(item).toMatchObject({contentRestricted:true,result:''});
+  expect(item).not.toHaveProperty('dueOrderCount');
+ }
+});
+
 it('timestamps the task history response on the server before reading the workspace',async()=>{
  const f=await fixture(async()=> '');
  const list=f.repository.listAgentTasks.bind(f.repository);
