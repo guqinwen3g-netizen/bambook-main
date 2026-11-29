@@ -16,7 +16,7 @@ const VOICE_HEARTBEAT_REPLY_MS = 12_000;
 const VOICE_TIMEOUT = '语音连接超时，请重试';
 const VOICE_DISCONNECTED = '语音已断开，已交办事项继续执行';
 /** A call stays with its original account, company and conversation. */
-export function usePersonalAgentVoice(scope: string, workspaceId: string | undefined, onTask: (task: AgentTaskView) => void, conversationId?: string) {
+export function usePersonalAgentVoice(scope: string, workspaceId: string | undefined, onTask: (task: AgentTaskView, creationRequestId?: string) => void, conversationId?: string) {
   const callScope = JSON.stringify([scope, conversationId]);
   // Legacy groups have display IDs only; the older ticket behavior remains available.
   const storedConversationId = conversationId?.startsWith('legacy_') ? undefined : conversationId;
@@ -138,7 +138,9 @@ export function usePersonalAgentVoice(scope: string, workspaceId: string | undef
           const selected = selection.current;
           // A poll can show a text answer from another tab. Only the voice receipt settles our selected question.
           if (selected?.taskId !== message.item.id || selected?.questionId === message.answeredQuestionId) selection.current = { taskId:message.item.id };
-          onTaskRef.current(message.item);
+          if (storedConversationId && message.item.conversationId === storedConversationId && typeof message.creationRequestId === 'string')
+            onTaskRef.current(message.item, message.creationRequestId);
+          else onTaskRef.current(message.item);
         }
         else if (message.type === 'error') fail(message.message || '语音未完成，请重试', message.code);
       };

@@ -3,7 +3,7 @@ import request from 'supertest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -138,7 +138,7 @@ it('saves spoken tasks in the ticket conversation and refuses other conversation
 
     browser = new WebSocket('ws://127.0.0.1:' + (backend.address() as AddressInfo).port + '/api/mist/voice/stream?id=' + id,
       ['bambook-voice-v1', 'bambook-ticket.' + ticket], { origin });
-    const messages: Array<{ type: string; code?: string; item?: AgentTaskView }> = [];
+    const messages: Array<{ type: string; code?: string; item?: AgentTaskView; creationRequestId?: string }> = [];
     browser.on('message', raw => messages.push(JSON.parse(raw.toString())));
     await once(browser, 'open');
     await vi.waitFor(() => expect(messages.some(message => message.type === 'ready')).toBe(true));
@@ -148,13 +148,21 @@ it('saves spoken tasks in the ticket conversation and refuses other conversation
     provider!.send(JSON.stringify({
       type: 'response.function_call_arguments.done', items: [{ call_id: 'delegate-current', name: 'bambook_voice_task', arguments: '{}' }],
     }));
+    const creationRequestId = 'voice-' + createHash('sha256').update(id + ':delegate-current').digest('hex').slice(0, 56);
     let spoken: AgentTaskView | undefined;
     await vi.waitFor(() => {
-      spoken = messages.find(message => message.type === 'task')?.item;
+      const created = messages.find(message => message.type === 'task');
+      expect(created).toHaveProperty('creationRequestId', creationRequestId);
+      spoken = created?.item;
       expect(spoken).toMatchObject({ conversationId, instructions: '核对当前对话的模拟订单。' });
     });
     const stored = (await client.get(base + '/agent-tasks/' + spoken!.id).expect(200)).body.item;
     expect(stored).toMatchObject({ conversationId, id: spoken!.id });
+    const receiptPath = '/personal-agent/tasks/receipt/' + creationRequestId;
+    const receipt = await client.get(base + receiptPath).expect(200).expect('Cache-Control', 'private, no-store');
+    expect(receipt.body.item).toMatchObject({ conversationId, id: spoken!.id });
+    const buyer = await human(app, 'demo-buyer');
+    await buyer.client.get(buyer.base + receiptPath).expect(404);
 
     browser.send(JSON.stringify({ type: 'bind_task', taskId: other.id }));
     await vi.waitFor(() => expect(messages.some(message => message.code === 'VOICE_TASK_UNAVAILABLE')).toBe(true));
@@ -292,7 +300,7 @@ it('keeps an explicit spoken answer on its chosen question when text and voice r
     const connect = async (issued: { id: string; ticket: string }) => {
       browser = new WebSocket('ws://127.0.0.1:' + (server.address() as AddressInfo).port + '/api/mist/voice/stream?id=' + issued.id,
         ['bambook-voice-v1', 'bambook-ticket.' + issued.ticket], { origin });
-      const messages: Array<{ type: string; item?: AgentTaskView; answeredQuestionId?: string }> = [];
+      const messages: Array<{ type: string; item?: AgentTaskView; answeredQuestionId?: string; creationRequestId?: string }> = [];
       browser.on('message', raw => messages.push(JSON.parse(raw.toString())));
       await once(browser, 'open');
       await vi.waitFor(() => expect(messages.some(message => message.type === 'ready')).toBe(true));
@@ -350,6 +358,7 @@ it('keeps an explicit spoken answer on its chosen question when text and voice r
     expect(messages.filter(message => message.answeredQuestionId !== undefined)).toEqual([expect.objectContaining({
       type: 'task', item: expect.objectContaining({ id: happy.id }), answeredQuestionId: happyQuestionId,
     })]);
+    expect(messages.some(message => message.creationRequestId !== undefined)).toBe(false);
     expect(await speak('next-task', '再核对模拟订单 D。')).toMatchObject({ state: 'queued' });
     expect(messages.find(message => message.type === 'task' && message.item?.id !== happy.id)?.item).toMatchObject({
       conversationId: happyConversation, instructions: '再核对模拟订单 D。',

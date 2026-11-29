@@ -97,6 +97,21 @@ it('clears queued playback, the old reply and the restricted selection before re
   expect(JSON.parse(posts[1][1].body)).not.toHaveProperty('taskId');
 });
 
+it('passes the voice creation receipt only for the current conversation',async()=>{
+  act(()=>root.render(<Harness conversationId="c_voice_room"/>));
+  await click('start');
+  const socket=Socket.instances[0], receipt='voice-'+'a'.repeat(56);
+  const task={id:'new-voice-task',conversationId:'c_voice_room'} as AgentTaskView;
+  const unrelated={id:'other-voice-task',conversationId:'c_other_room'} as AgentTaskView;
+  act(()=>{
+    socket.event({type:'ready'});
+    socket.event({type:'task',item:task,creationRequestId:receipt});
+    socket.event({type:'task',item:task});
+    socket.event({type:'task',item:unrelated,creationRequestId:receipt});
+  });
+  expect(seam.onTask.mock.calls).toEqual([[task,receipt],[task],[unrelated]]);
+});
+
 it('keeps the task on same-conversation reconnect and drops late bindings after switching conversations', async () => {
   act(() => root.render(<Harness conversationId="c_original_room" />));
   await click('start');
