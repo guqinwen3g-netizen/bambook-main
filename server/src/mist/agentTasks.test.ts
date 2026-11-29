@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { createHash, randomUUID } from 'node:crypto';
 import { MemoryMistDatabase } from './__tests__/support';
-import { createIdentity, identityRecord, identityView, issueServiceKey, revokeServiceKey } from './agentIdentities';
+import { createIdentity, identityRecord, identityView, issueServiceKey, personalIdentityId, revokeServiceKey } from './agentIdentities';
 import { answerTaskQuestion, askTaskQuestion, assertTaskAuthority, assertTaskLease, changeTask, checkTaskCondition, checkpointTask, claimTask, createTask, finishTask, heartbeatTask, issueTaskControl, reserveTaskStep, saveTaskSources, settleTaskProposal, taskRecord, taskView, waitTaskForProposal, waitTaskUntil, type AgentTaskLease } from './agentTasks';
 import type { AgentActor } from './agentDelegation';
 import type { TokenPayload } from '../auth/service';
@@ -79,6 +79,17 @@ it('projects only current public tool activity and drops credential-like strings
   expect(personalTaskActivity({...model,executionIssue:issue})?.executionIssue).toEqual({code:issue.code});
   expect(personalTaskActivity({...view,executionIssue:issue})).not.toHaveProperty('executionIssue');
   expect(personalTaskActivity({...model,executionIssue:issue,runnerStatus:'heartbeat_stale'})).not.toHaveProperty('executionIssue');
+});
+it('uses a short generated name for personal task views without changing their instructions',async()=>{
+  const saved=(await tx(d=>taskRecord(d,workspaceId,taskId))).value;
+  const text='请帮我核对订单 SO-2027-0026 的交期，逐项比对附件中的金额、日期和签批记录。';
+  const personal={...saved,executor:'platform' as const,identityId:personalIdentityId(workspaceId,actor.userId),name:text,instructions:text};
+  const view=taskView(personal,actor,now);
+  expect(view).toMatchObject({name:'核对订单 SO-2027-0026 的交期',instructions:text});
+  expect(personalTaskActivity(view)?.name).toBe(view.name);
+  expect(taskView({...personal,name:'交期复查'},actor,now).name).toBe('交期复查');
+  expect(taskView({...personal,automationId:randomUUID()},actor,now).name).toBe(text);
+  expect(taskView(personal,actor,now,false)).toMatchObject({name:'Agent任务',instructions:''});
 });
 it('persists exact intent references separately from actual task reads and distinguishes same-label identity in idempotency',async()=>{
  const requestId=randomUUID(),input={requestId,identityId,name:'同名资料',instructions:'核对同名资料'};
