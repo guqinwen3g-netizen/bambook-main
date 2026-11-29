@@ -194,6 +194,31 @@ it('retries one temporary peer receipt failure and deduplicates the same confirm
   }finally{vi.useRealTimers();peer.close();}
 });
 
+it('uses a fresh signal to retry a timed-out exact receipt once',async()=>{
+  let reads=0;
+  api.mockImplementation(async(url:string)=>{
+    if(url.includes('/personal-agent/tasks/receipt/')){
+      if(++reads===1)return new Promise(()=>{});
+      return {item:task};
+    }
+    return listed(url);
+  });
+  await paint(<Tab name="receiver"/>);
+  const peer=new TestChannel(address(owner,company));
+  vi.useFakeTimers();
+  try{
+    await act(async()=>peer.postMessage(hint));
+    const cancelled=receiptReads()[0][1]?.signal as AbortSignal;
+    await act(async()=>{await vi.advanceTimersByTimeAsync(5000);});
+    expect(cancelled.aborted).toBe(true);
+    expect(receiptReads()).toHaveLength(1);
+    await act(async()=>{await vi.advanceTimersByTimeAsync(1500);});
+    expect(receiptReads()).toHaveLength(2);
+    expect(receiptReads()[1][1]?.signal.aborted).toBe(false);
+    expect(channel('receiver').tasks.map(item=>item.id)).toEqual([taskId]);
+  }finally{vi.useRealTimers();peer.close();}
+});
+
 it.each([403,429,503])('does not keep retrying a denied, throttled, or persistently failing receipt (%i)',async status=>{
   api.mockImplementation(async(url:string)=>{
     if(url.includes('/personal-agent/tasks/receipt/'))throw Object.assign(Error('read rejected'),{status});
