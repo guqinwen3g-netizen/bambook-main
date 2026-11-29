@@ -2,6 +2,7 @@ import React from 'react';
 import type { AgentTaskActivity, AgentTaskView } from '../../../../server/src/shared/mistAgentTasks';
 import { withRequestDeadline } from './requestDeadline';
 import { mistApiRequest } from './workspace';
+import { observeXiaozhuServerClock, type XiaozhuServerClock } from './xiaozhuServerClock';
 
 const ACTIVE_INTERVAL = 2500;
 const IDLE_INTERVAL = 15_000;
@@ -14,10 +15,12 @@ export function isWaitingForModelQuota(task: Pick<AgentTaskView, 'state' | 'cont
 
 export function useXiaozhuActivity(workspaceId: string | undefined, scope: string, enabled: boolean) {
   const [snapshot, setSnapshot] = React.useState<{ scope: string; items: AgentTaskActivity[] }>();
+  const [observation, setObservation] = React.useState<{scope:string;clock:XiaozhuServerClock}>();
   const path = workspaceId ? '/api/mist/workspaces/' + encodeURIComponent(workspaceId) + '/personal-agent/activity' : '';
   React.useEffect(() => {
     if (!enabled || !path) {
       setSnapshot(undefined);
+      setObservation(undefined);
       return;
     }
     let live = true;
@@ -32,11 +35,13 @@ export function useXiaozhuActivity(workspaceId: string | undefined, scope: strin
       request = controller;
       let next = IDLE_INTERVAL;
       try {
-        const { items } = await withRequestDeadline(controller, REQUEST_TIMEOUT, '小竹状态读取超时', signal =>
-          mistApiRequest(path, { signal, cache: 'no-store' }) as Promise<{ items: AgentTaskActivity[] }>);
+        const { items, observedAt } = await withRequestDeadline(controller, REQUEST_TIMEOUT, '小竹状态读取超时', signal =>
+          mistApiRequest(path, { signal, cache: 'no-store' }) as Promise<{ items: AgentTaskActivity[]; observedAt?:number }>);
         if (!live || controller.signal.aborted) return;
         if (!Array.isArray(items)) throw Error('小竹状态响应无效');
         setSnapshot({ scope, items });
+        const clock = observeXiaozhuServerClock(observedAt);
+        if (clock) setObservation({scope,clock});
         recentlyActive = items.length > 0;
         if (recentlyActive) next = ACTIVE_INTERVAL;
       } catch (error) {
@@ -83,7 +88,10 @@ export function useXiaozhuActivity(workspaceId: string | undefined, scope: strin
       window.removeEventListener('online', update);
     };
   }, [path, scope, enabled]);
-  return enabled && snapshot?.scope === scope ? snapshot.items : [];
+  return {
+    items: enabled && snapshot?.scope === scope ? snapshot.items : [],
+    clock: enabled && observation?.scope === scope ? observation.clock : undefined,
+  };
 }
 
 export function activeModelFallbackSince(task: Pick<AgentTaskView, 'state' | 'executionStage' | 'runnerStatus' | 'modelFallbackSince'>) {

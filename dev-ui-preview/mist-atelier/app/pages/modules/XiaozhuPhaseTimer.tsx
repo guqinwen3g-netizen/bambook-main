@@ -1,20 +1,20 @@
 import React from 'react';
 import { ui } from '../../../../../services/interfaceLanguage';
+import { XiaozhuServerClockContext, xiaozhuNow } from '../../runtime/xiaozhuServerClock';
 
 export function XiaozhuPhaseTimer({ at, countdown = false }: { at: string; countdown?: boolean }) {
-  const [now, setNow] = React.useState(Date.now);
+  const clock = React.useContext(XiaozhuServerClockContext);
+  const [, tick] = React.useReducer(value => value+1, 0);
   const target = Date.parse(at);
+  const now = xiaozhuNow(clock);
   React.useEffect(() => {
-    const current = Date.now();
-    setNow(current);
-    if (!Number.isFinite(target) || (countdown && current >= target)) return;
+    if (!Number.isFinite(target) || (countdown && xiaozhuNow(clock) >= target)) return;
     const timer = window.setInterval(() => {
-      const current = Date.now();
-      setNow(current);
-      if (countdown && current >= target) window.clearInterval(timer);
+      tick();
+      if (countdown && xiaozhuNow(clock) >= target) window.clearInterval(timer);
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [target, countdown]);
+  }, [target, countdown, clock]);
   if (!Number.isFinite(target)) return null;
   const seconds = countdown ? Math.ceil((target - now) / 1000) : Math.max(0, Math.floor((now - target) / 1000));
   if (countdown && seconds <= 0) return null;

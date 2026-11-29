@@ -218,7 +218,8 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   router.get('/workspaces/:id/personal-agent/activity', run(async (req, res) => {
     exactBody(req.query, []);
     res.setHeader('Cache-Control', 'private, no-store');
-    res.json(await repository.listPersonalTaskActivity(actor(req), req.params.id));
+    const activity = await repository.listPersonalTaskActivity(actor(req), req.params.id);
+    res.json({...activity, observedAt:Date.now()});
   }));
   router.get('/workspaces/:id/personal-agent/task-access', run(async (req, res) => {
     const {taskIds} = exactBody(req.query, ['taskIds']);

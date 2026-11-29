@@ -56,6 +56,32 @@ it('counts down an authorized model retry until due and switches only when work 
     expect(getByRole(card,'timer').textContent).not.toContain('最早');
   }finally{vi.useRealTimers();}
 });
+it('uses the activity server time for retry and elapsed timers despite device clock changes',async()=>{
+  vi.useFakeTimers();
+  try{
+    const observedAt=Date.parse('2026-11-29T04:00:00Z');
+    vi.setSystemTime(observedAt+86_400_000);
+    vi.spyOn(document,'hidden','get').mockReturnValue(false);
+    let elapsed=200;
+    vi.spyOn(performance,'now').mockImplementation(()=>elapsed);
+    const task={id:'task-a',name:'核对采购附件',state:'queued',retrying:true,
+      executionIssue:{code:'model_timeout',retryAt:new Date(observedAt+5000).toISOString()}};
+    bridge.activity.mockResolvedValue({items:[task],observedAt});
+    await mount();
+    const card=host.querySelector<HTMLButtonElement>('.mist-side-ai')!;
+    expect(getByRole(card,'timer').textContent).toContain('最早 5 秒后重试');
+    vi.setSystemTime(observedAt-86_400_000);
+    elapsed+=1000;
+    await act(async()=>vi.advanceTimersByTimeAsync(1000));
+    expect(getByRole(card,'timer').textContent).toContain('最早 4 秒后重试');
+
+    bridge.activity.mockResolvedValue({items:[{...task,state:'running',executionStage:'model',
+      executionStageSince:new Date(observedAt-2000).toISOString()}],observedAt:observedAt+1000});
+    await act(async()=>window.dispatchEvent(new Event('bambook:agent-task-update')));
+    expect(getByRole(card,'timer').textContent).toContain('3 秒');
+  }finally{vi.useRealTimers();}
+});
+
 it('shows live activity in the sidebar, opens its original task, and hides after completion', async () => {
   vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
   const task = { id:'task-a', name:'核对采购附件', state:'running', executionStage:'tool', currentStep:'读取附件' };

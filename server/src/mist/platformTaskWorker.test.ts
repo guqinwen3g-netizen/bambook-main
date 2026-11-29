@@ -821,13 +821,16 @@ it('shows only the owner’s active XiaoZhu tasks with a live stage and hides ta
  const path = f.base + '/personal-agent/activity';
  const submit = async (name: string) => (await f.human.post(f.base + '/personal-agent/tasks')
   .send({requestId:randomUUID(),name,instructions:'原任务指示不应出现在活动记录。'}).expect(201)).body.item;
- expect((await f.human.get(path).expect(200)).body).toEqual({items:[]});
+ expect((await f.human.get(path).expect(200)).body).toEqual({items:[],observedAt:expect.any(Number)});
  const personal = await submit('核对交期');
  const queued = await submit('核对数量');
  await f.create('platform');
  await request(f.app).get(path).set(SERVICE_KEY_HEADER,f.key).expect(403);
+ const beforeActivity = Date.now();
  const pending = await f.human.get(path).expect(200);
  expect(pending.headers['cache-control']).toBe('private, no-store');
+ expect(pending.body.observedAt).toBeGreaterThanOrEqual(beforeActivity);
+ expect(pending.body.observedAt).toBeLessThanOrEqual(Date.now());
  expect(pending.body.items).toEqual([
   {id:queued.id,name:'核对数量',state:'queued'},
   {id:personal.id,name:'核对交期',state:'queued'},
@@ -861,7 +864,7 @@ it('discards active sidebar information when its original scopes are reduced', a
  const path = f.base + '/personal-agent/activity';
  expect((await f.human.get(path).expect(200)).body.items).toEqual([{id:item.id,name:'核对原件',state:'queued'}]);
  ceiling.value = ['ai:chat'];
- expect((await f.human.get(path).expect(200)).body).toEqual({items:[]});
+ expect((await f.human.get(path).expect(200)).body).toEqual({items:[],observedAt:expect.any(Number)});
  ceiling.value = [];
  await f.human.get(path).expect(403);
 });
