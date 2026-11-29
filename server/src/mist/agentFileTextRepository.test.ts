@@ -71,7 +71,7 @@ async function withWorkbookTask(instructions:string,run:(fixture:Awaited<ReturnT
 
 async function createWorkbookTask(instructions:string,onWorker:(worker:MistPlatformTaskWorker)=>void){
  const local=createMistLocalRuntime({directory:path.join(directory,'task-workbooks')});
- const app=createMistServer(undefined,{local,agentTasks:{complete:async()=>{throw new Error('No model call is needed for a direct repository read');}}});
+ const app=createMistServer(undefined,{local,agentTasks:{tickMs:3_600_000,complete:async()=>{throw new Error('No model call is needed for a direct repository read');}}});
  const repository=app.locals.mistRepository as MistRepository,worker=app.locals.platformTaskWorker as MistPlatformTaskWorker;
  onWorker(worker);
  // Defer the scheduled tick; the test claims one task lease directly.
