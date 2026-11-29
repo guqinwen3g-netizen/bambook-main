@@ -1000,7 +1000,7 @@ it.each(['original','another tab'] as const)('reconnects a saved text receipt wi
   if(url.includes('/task/answer/receipt/')){
    expect(url).toContain('/receipt/'+requestId+'?kind=text&questionId=q1&version=2');
    if(++reads===1){initial=init?.signal??undefined;return new Promise(()=>{});}
-   if(receipt==='another tab')throw Object.assign(new Error('没有这次的回执'),{status:404});
+   if(receipt==='another tab')throw Object.assign(new Error('没有这次的回执'),{status:404,code:'ANSWER_RECEIPT_ABSENT'});
    return {item:answered,questionId:'q1'};
   }
   if(url.endsWith('/agent-tasks'))return {items:[answered],nextCursor:null};
@@ -1025,6 +1025,44 @@ it.each(['original','another tab'] as const)('reconnects a saved text receipt wi
  }finally{connectivity.mockRestore();saveTaskControls(store,new Map());}
 });
 
+it('keeps the original text receipt when a cached answer loses access, then verifies it after access returns',async()=>{
+ const store='receipt-denial-then-return',requestId='00000000-0000-4000-8000-000000000080';
+ const answered={...task,conversationId:'c_receipt_return',version:3,state:'succeeded',
+  questions:[{id:'q1',question:'原问题',answer:'原答复',answeredAt:task.updatedAt}]};
+ const restricted={...answered,version:2,contentRestricted:true,instructions:'',result:'',questions:[]};
+ saveTaskControls(store,new Map([['task',{action:'answer',requestId,version:2,questionId:'q1',fingerprint:'b'.repeat(64)}]]));
+ const saved=readTaskControls(store);
+ let revoked=true,reads=0,detailReads=0;
+ api.mockImplementation(async(url:string)=>{
+  if(url.includes('/task/answer/receipt/')){
+   reads++;
+   if(revoked)throw Object.assign(new Error('无法取得原回执'),{status:404,code:'RECEIPT_NOT_FOUND'});
+   return {item:answered,questionId:'q1'};
+  }
+  if(url.endsWith('/agent-tasks/task')){detailReads++;return {item:revoked?restricted:answered};}
+  if(url.includes('/personal-agent/task-access?'))return {restrictedIds:[]};
+  if(url.endsWith('/agent-tasks'))return {items:[answered],nextCursor:null};
+  return loaded(url);
+ });
+ function Scenario(){channel=useXiaozhuCowork('workspace','account:workspace',true,answered.conversationId,undefined,saved,store);return <div/>;}
+ host=document.createElement('div');document.body.append(host);root=createRoot(host);
+ try {
+  await act(async()=>root!.render(<Scenario/>));
+  expect(reads).toBe(1);
+  expect(detailReads).toBe(1);
+  expect(readTaskControls(store).get('task')?.requestId).toBe(requestId);
+  expect(channel.tasks[0]).toMatchObject({contentRestricted:true,result:'',questions:[]});
+  expect(channel.controls.task?.answerReceiptPending).toBeFalsy();
+  revoked=false;
+  await act(async()=>window.dispatchEvent(new Event('focus')));
+  expect(reads).toBe(2);
+  expect(channel.tasks[0].questions).toEqual(answered.questions);
+  expect(channel.controls.task?.answerReceiptRecovered).toBe('text');
+  expect(readTaskControls(store).has('task')).toBe(false);
+  expect(api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
+ } finally {saveTaskControls(store,new Map());}
+});
+
 it.each([false,true])('does not confirm another tab’s identical answer as the original receipt (attachment=%s)',async attached=>{
  const asking={...task,state:'waiting_human',version:2,canControl:true,questions:[{id:'q1',question:'请给出交期'}]};
  const answered={...asking,state:'queued',version:3,questions:[{...asking.questions[0],answer:'1 月 18 日',answeredAt:task.updatedAt,
@@ -1033,7 +1071,7 @@ it.each([false,true])('does not confirm another tab’s identical answer as the 
  const update=vi.fn();window.addEventListener('bambook:agent-task-update',update);
  api.mockImplementation(async(url:string)=>{
   if(url.endsWith('/task/answer')){posts++;throw Object.assign(new Error('无响应'),{status:0});}
-  if(url.includes('/task/answer/receipt/'))throw Object.assign(new Error('未找到原回执'),{status:404});
+  if(url.includes('/task/answer/receipt/'))throw Object.assign(new Error('未找到原回执'),{status:404,code:'ANSWER_RECEIPT_ABSENT'});
   if(url.endsWith('/task'))return {item:posts?answered:asking};
   if(url.endsWith('/agent-tasks'))return {items:[asking],nextCursor:null};
   return loaded(url);
@@ -1074,8 +1112,8 @@ it.each([true,false])('checks the exact uploaded answer receipt after a lost res
     throw Object.assign(new Error('连接中断'),{status:0});
    }
    if(url.includes('/answer/receipt/')){
-    expect(url.endsWith(submitted)).toBe(true);
-    if(!committed)throw Object.assign(new Error('无原始回执'),{status:404});
+    expect(url.endsWith(submitted+'?kind=attachment')).toBe(true);
+    if(!committed)throw Object.assign(new Error('无原始回执'),{status:404,code:'ANSWER_RECEIPT_ABSENT'});
     return {item:answered,attachmentIds:[supplied.id]};
    }
    if(url.endsWith('/agent-tasks/task'))return {item:submitted?answered:original};
@@ -1150,7 +1188,7 @@ it.each([0,400,409])('keeps an uncertain upload request for a byte-identical ret
     throw Object.assign(new Error('连接中断'),{status:0});
    }
    if(url.includes('/answer/receipt/')){
-    receiptReads.push(url.split('/').at(-1)!);
+    receiptReads.push(url.split('?')[0].split('/').at(-1)!);
     throw Object.assign(new Error('没有回执'),{status:404});
    }
    if(url.endsWith('/agent-tasks/task'))return {item:waiting};
@@ -1191,7 +1229,7 @@ it.each([[false,503],[true,503],[false,404]] as const)(
     return new Promise((_,reject)=>{rejectPost=reject;});
    }
    if(url.includes('/answer/receipt/')){
-    expect(url.endsWith(postId)).toBe(true);
+    expect(url.endsWith(postId+'?kind=attachment')).toBe(true);
     if(++receiptReads===1)throw Object.assign(new Error('暂时无法核对'),{status:firstStatus});
     return {item:completed,attachmentIds:[attachment.id]};
    }
@@ -1230,8 +1268,8 @@ it.each([true,false])('recovers a settled uploaded answer by its saved request a
  api.mockImplementation(async(url:string)=>{
   if(url.endsWith('/agent-tasks'))return {items:[latest],nextCursor:null};
   if(url.includes('/answer/receipt/')){
-   expect(url.endsWith(requestId)).toBe(true);
-   if(!committed)throw Object.assign(new Error('没有原始回执'),{status:404});
+   expect(url.endsWith(requestId+'?kind=attachment')).toBe(true);
+   if(!committed)throw Object.assign(new Error('没有原始回执'),{status:404,code:'ANSWER_RECEIPT_ABSENT'});
    return {item:latest,attachmentIds:[attachment.id]};
   }
   return loaded(url);
@@ -1266,7 +1304,7 @@ it.each(['reconnect','denied'])('fences an in-flight restored attachment receipt
     return {items:[latest],nextCursor:null};
    }
    if(url.includes('/answer/receipt/')){
-    expect(url.endsWith(requestId)).toBe(true);
+    expect(url.endsWith(requestId+'?kind=attachment')).toBe(true);
     return new Promise(resolve=>reads.push({signal:init!.signal!,resolve}));
    }
    return loaded(url);
@@ -1310,7 +1348,7 @@ it.each([true,false])('bounds retries for a transient attachment receipt (%s)',a
   api.mockImplementation(async(url:string)=>{
    if(url.endsWith('/agent-tasks'))return {items:[latest],nextCursor:null};
    if(url.includes('/answer/receipt/')){
-    expect(url.endsWith(requestId)).toBe(true);
+    expect(url.endsWith(requestId+'?kind=attachment')).toBe(true);
     if(++calls<2||!restores&&!manualAvailable)throw Object.assign(new Error('回执暂时不可用'),{status:503});
     return {item:latest,attachmentIds:[attachment.id]};
    }
@@ -1339,7 +1377,7 @@ it.each([true,false])('bounds retries for a transient attachment receipt (%s)',a
  }finally{vi.useRealTimers();saveTaskControls(store,new Map());}
 });
 
-it('hides a previous receipt action once task access changes and clears its pending request',async()=>{
+it('hides a previous receipt action once task access changes while retaining its pending request',async()=>{
  const store='old-receipt-action',requestId='00000000-0000-4000-8000-000000000074';
  saveTaskControls(store,new Map([['task',{action:'answer',questionId:'q1',version:2,requestId,fingerprint:'a'.repeat(64),hasAttachments:true}]]));
  const saved=readTaskControls(store);
@@ -1358,7 +1396,7 @@ it('hides a previous receipt action once task access changes and clears its pend
   await act(async()=>vi.advanceTimersByTimeAsync(8000));
   expect(channel.controls.task?.answerReceiptPending).toBe('attachment');
   await act(async()=>channel.applyTaskUpdate({...latest,version:4,contentRestricted:true} as any));
-  expect(readTaskControls(store).size).toBe(0);
+  expect(readTaskControls(store).get('task')?.requestId).toBe(requestId);
   await act(async()=>channel.applyTaskUpdate({...latest,version:5} as any));
   expect(channel.controls.task?.answerReceiptPending).toBeFalsy();
   expect(reads).toBe(3);

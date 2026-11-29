@@ -328,6 +328,10 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
       return;
     }
     const { kind, questionId, version } = exactBody(req.query, ['kind', 'questionId', 'version']);
+    if (kind === 'attachment' && questionId === undefined && version === undefined) {
+      res.json(await repository.getTaskAnswerAttachmentReceipt(actor(req),req.params.id,req.params.taskId,req.params.requestId,true));
+      return;
+    }
     if (kind !== 'text') fail('INVALID_INPUT', '答复回执类型无效', 400);
     res.json(await repository.getTaskTextAnswerReceipt(actor(req), req.params.id, req.params.taskId, req.params.requestId, questionId, version));
   }));
