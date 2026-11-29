@@ -179,7 +179,7 @@ it('saves spoken tasks in the ticket conversation and refuses other conversation
     ]);
   }
 });
-it('recovers a committed voice task in its original session even when the browser never received its event', async () => {
+it.each(['regular', 'continuous'] as const)('recovers a committed voice task in its original session even when the browser never received its event (%s)', async mode => {
   const upstream = new WebSocketServer({ port: 0, host: '127.0.0.1' });
   await once(upstream, 'listening');
   let provider: WebSocket | undefined;
@@ -190,7 +190,7 @@ it('recovers a committed voice task in its original session even when the browse
     });
   });
   const local = createMistLocalRuntime({ directory: dir });
-  let voiceAvailable = true, modelAvailable = true, orderId = '', turns = 0;
+  let voiceAvailable = true, modelAvailable = true, orderId = '', turns = 0, preparingQuestion = false;
   const completedReport = '模拟订单核对完成。';
   const app = createMistServer(undefined, { local,
     voice: {
@@ -199,9 +199,11 @@ it('recovers a committed voice task in its original session even when the browse
     },
     agentTasks: {
       configured: () => modelAvailable,
-      complete: async () => JSON.stringify(++turns === 1
-        ? { name: 'bambook_get', arguments: { type: 'order', id: orderId } }
-        : { name: 'bambook_task', arguments: { action: 'finish', outcome: 'succeeded', result: completedReport } }),
+      complete: async () => JSON.stringify(preparingQuestion
+        ? { name: 'bambook_task', arguments: { action: 'question', question: '请确认原单日期。' } }
+        : ++turns === 1
+          ? { name: 'bambook_get', arguments: { type: 'order', id: orderId } }
+          : { name: 'bambook_task', arguments: { action: 'finish', outcome: 'succeeded', result: completedReport } }),
     },
   });
   const backend = createServer(app), detach = app.locals.voice.attach(backend), worker = app.locals.platformTaskWorker;
@@ -219,8 +221,18 @@ it('recovers a committed voice task in its original session even when the browse
     const typed = (await client.post(base + '/personal-agent/tasks').send({
       requestId: 'voice-' + 'a'.repeat(56), name: '文字交办', instructions: '普通文字任务。', conversationId,
     }).expect(201)).body.item;
-    await client.post(base + '/agent-tasks/' + typed.id + '/cancel').send({ requestId: randomUUID(), version: typed.version }).expect(200);
-    const { id, ticket } = (await client.post(base + '/voice/sessions').set('Origin', origin).send({ conversationId }).expect(201)).body;
+    if (mode === 'continuous') {
+      preparingQuestion = true;
+      await worker.tick(); await worker.settled();
+      preparingQuestion = false;
+      expect((await client.get(base + '/agent-tasks/' + typed.id).expect(200)).body.item.state).toBe('waiting_human');
+      expect((await client.get(base + '/voice/status').expect(200)).body.continuous).toBe(true);
+      for (const invalid of [{ mode }, { mode, conversationId:'legacy_display-id' }, { mode, conversationId, taskId:typed.id },
+        { mode, conversationId, questionId:randomUUID() }])
+        await client.post(base + '/voice/sessions').set('Origin', origin).send(invalid).expect(400);
+    } else await client.post(base + '/agent-tasks/' + typed.id + '/cancel').send({ requestId: randomUUID(), version: typed.version }).expect(200);
+    const { id, ticket } = (await client.post(base + '/voice/sessions').set('Origin', origin)
+      .send({ conversationId, ...(mode === 'continuous' ? { mode } : {}) }).expect(201)).body;
     const recover = (sessionId = id, conversation = conversationId) => client
       .get(base + '/voice/sessions/' + sessionId + '/task-receipts').query({ conversationId: conversation });
 
@@ -238,10 +250,12 @@ it('recovers a committed voice task in its original session even when the browse
     browser.on('message', raw => messages.push(JSON.parse(raw.toString())));
     await once(browser, 'open');
     await vi.waitFor(() => expect(messages.some(message => message.type === 'ready')).toBe(true));
-    const callId = 'create-lost-receipt';
+    const callId = 'create-lost-receipt', asrId = 'continuous-item-lost-receipt';
+    const original = (mode === 'continuous' ? '新建任务：' : '') + '核对这张模拟订单。';
+    if (mode === 'continuous') provider!.send(JSON.stringify({ type:'conversation.item.input_audio_transcription.started', item_id:asrId }));
     provider!.send(JSON.stringify({ type: 'conversation.item.input_audio_transcription.completed',
-      event_id: 'utterance-lost-receipt', transcript: '核对这张模拟订单。' }));
-    provider!.send(JSON.stringify({ type: 'response.function_call_arguments.done',
+      event_id: 'utterance-lost-receipt', item_id:mode === 'continuous' ? asrId : undefined, transcript:original }));
+    if (mode === 'regular') provider!.send(JSON.stringify({ type: 'response.function_call_arguments.done',
       items: [{ call_id: callId, name: 'bambook_voice_task', arguments: '{}' }] }));
     const task = await committed.promise;
     const providerClosed = once(provider!, 'close');
@@ -250,9 +264,15 @@ it('recovers a committed voice task in its original session even when the browse
     letDispatchReturn.resolve();
     expect(messages.some(message => message.creationRequestId !== undefined)).toBe(false);
 
-    const requestId = 'voice-' + createHash('sha256').update(id + ':' + callId).digest('hex').slice(0, 56);
+    const requestId = 'voice-' + createHash('sha256').update(id + ':' + (mode === 'continuous' ? 'continuous-asr:' + asrId : callId)).digest('hex').slice(0, 56);
     const queued = await recover().expect(200).expect('Cache-Control', 'private, no-store');
-    expect(queued.body.items).toEqual([{ requestId, item: expect.objectContaining({ id: task.id, conversationId, state: 'queued' }) }]);
+    expect(queued.body.items).toEqual([{ requestId, item: expect.objectContaining({ id: task.id, conversationId, state: 'queued',
+      name:'核对这张模拟订单。', instructions:original }) }]);
+    if (mode === 'continuous') {
+      const previous = (await client.get(base + '/agent-tasks/' + typed.id).expect(200)).body.item;
+      expect(previous.state).toBe('waiting_human');
+      expect(previous.questions[0].answeredAt).toBeUndefined();
+    }
     await worker.tick(); await worker.settled();
     voiceAvailable = modelAvailable = false;
     const finished = await recover().expect(200);

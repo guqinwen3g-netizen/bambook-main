@@ -25,7 +25,7 @@ function Harness({ scope = 'A', workspaceId = 'company-A', conversationId, stora
 }) {
   const voice = usePersonalAgentVoice(scope, workspaceId, seam.onTask, conversationId, storageScope);
   latestVoice = voice;
-  return <><span data-testid="state">{voice.state}</span><span>{voice.error}</span><button onClick={() => void voice.start()}>start</button><button onClick={() => void voice.start('task-with-question', 'question-1')}>start selected question</button><button onClick={voice.end}>end</button><button onClick={voice.toggleMute}>mute</button><button onClick={voice.interrupt}>interrupt</button></>;
+  return <><span data-testid="state">{voice.state}</span><span>{voice.error}</span><button onClick={() => void voice.start()}>start</button><button onClick={() => void voice.startContinuous()}>start continuous</button><button onClick={() => void voice.start('task-with-question', 'question-1')}>start selected question</button><button onClick={voice.end}>end</button><button onClick={voice.toggleMute}>mute</button><button onClick={voice.interrupt}>interrupt</button></>;
 }
 const flush = async () => act(async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); });
 const click = async (text: string) => { act(() => [...host.querySelectorAll('button')].find(button => button.textContent === text)!.click()); await flush(); };
@@ -52,6 +52,45 @@ it('releases microphone/playback on hangup and carries the ticket outside the UR
   expect(tracks[0].enabled).toBe(false); expect(socket.send).toHaveBeenCalledWith(JSON.stringify({ type: 'mute', muted: true }));
   await click('interrupt'); expect(seam.stopAudio).toHaveBeenCalled();
   await click('end'); expect(tracks[0].stop).toHaveBeenCalledOnce(); expect(seam.close).toHaveBeenCalledOnce(); expect(host.textContent).toContain('idle');
+});
+
+it('uses a separate continuous ticket and only counts durable task events once', async () => {
+  const conversationId='c_voice_continuous';
+  const receiptScope=JSON.stringify(['actor-a','company-A']);
+  seam.api.mockImplementation(async (_url:string,init?:RequestInit)=>init?.method==='POST'
+    ? {id:'be82d251-aa70-468a-8f12-4cc044b5ce37',ticket:'private-one-use-ticket'}
+    : {configured:true,continuous:true,items:[]});
+  act(()=>root.render(<Harness conversationId={conversationId} storageScope={receiptScope}/>));
+  await click('start continuous');
+  const sent=seam.api.mock.calls.find(([,init])=>init?.method==='POST');
+  expect(JSON.parse(sent![1].body)).toMatchObject({mode:'continuous',conversationId});
+  expect(JSON.parse(sent![1].body)).not.toHaveProperty('taskId');
+  const socket=Socket.instances[0];
+  const item={id:'task-first',conversationId};
+  const requestId='voice-'+'b'.repeat(56);
+  act(()=>{
+    socket.event({type:'ready'});
+    socket.event({type:'reply',final:true,text:'上游回复不能当成确认'});
+    socket.event({type:'transcript',final:true,text:'新建任务，核对模拟订单'});
+  });
+  expect(latestVoice.continuousCount).toBe(0);
+  expect(latestVoice.reply).toBe('');
+  act(()=>{
+    socket.event({type:'task',item,creationRequestId:requestId});
+    socket.event({type:'task',item,creationRequestId:requestId});
+    socket.event({type:'notice',message:'这句暂未交办'});
+  });
+  expect(latestVoice.continuousCount).toBe(1);
+  expect(latestVoice.reply).toBe('这句暂未交办');
+  expect(latestVoice.state).toBe('listening');
+});
+
+it('does not open the microphone for an unsupported continuous session', async () => {
+  act(()=>root.render(<Harness conversationId="c_voice_continuous" storageScope="actor-a"/>));
+  await click('start continuous');
+  expect(latestVoice.error).toBe('连续语音交办暂不可用');
+  expect(seam.media).not.toHaveBeenCalled();
+  expect(Socket.instances).toHaveLength(0);
 });
 
 it('retains only the latest final words for the conversation after an ambiguous command', async () => {
