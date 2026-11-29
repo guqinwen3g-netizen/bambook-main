@@ -1,4 +1,4 @@
-import { isTaskAttachment, TASK_ATTACHMENT_BYTES, TASK_ATTACHMENT_COUNT, TASK_ATTACHMENT_TOTAL_BYTES, type TaskAttachment } from '../../../../../server/src/shared/mistTaskAttachments';
+import { isTaskAttachment, taskAttachmentChoicesForQuestion, taskAttachmentLabels, taskVisualPdfPageChoices, TASK_ATTACHMENT_BYTES, type TaskAttachmentTarget, type TaskAttachment } from '../../../../../server/src/shared/mistTaskAttachments';
 import type { AgentTaskView } from '../../../../../server/src/shared/mistAgentTasks';
 import {isOverdueMistInvoice} from '../../../../../server/src/shared/mistWorkspace';
 import {ClaimReplacementWork} from './ClaimReplacementWork';
@@ -20,16 +20,19 @@ export { PricingPage, validatePlatformPricingDraft } from './PricingPage';
 import { InvoicePage } from './InvoicePage';
 export { InvoicePage } from './InvoicePage';
 import { useRouteDraft, useRouteScope } from './useRouteDraft';
-import { useAssistantConversation } from '../../runtime/assistantConversation';
-import { submissionDraftKey, submissionFingerprint } from '../../runtime/xiaozhuSubmissions';
-import { ArrowRight, ArrowUp, Calculator, Download, FileText, PanelLeftClose, PanelLeftOpen, SquarePen, ChevronDown, PenLine, Trash2, RefreshCw, Sparkles, Square, X, Package, Receipt, ShieldCheck, Users, Database, Building2 } from 'lucide-react';
+import { taskAnswerDraftKey, taskAttachmentRefPayload, useAssistantConversation, type AssistantAttachmentRef } from '../../runtime/assistantConversation';
+import { useReadOnlyAssistantHistory } from '../../runtime/readonlyAssistantHistory';
+import { matchesRecoveredDraft, submissionDraftKey, submissionFingerprint } from '../../runtime/xiaozhuSubmissions';
+import { useTaskAttachmentAccessCheck, useTaskAttachmentDownloads } from '../../runtime/taskAttachmentDownloads';
+import { attachmentSelectionSizeIssue, localAttachmentSelectionIssue } from '../../runtime/xiaozhuAttachmentSelection';
+import { ArrowRight, ArrowUp, Calculator, Download, FileText, PanelLeftClose, PanelLeftOpen, SquarePen, ChevronDown, PenLine, Trash2, RefreshCw, Sparkles, Square, X, Package, Receipt, ShieldCheck, Users, Database, Building2, Zap } from 'lucide-react';
 import { ActionMenu, AIBadge, AssistantEyes, Banner, Button, Card, CardHeader, DataTable, Dialog, Drawer, EmptyState, FilePreview, Icon, IconButton, Field, FormGrid, KeyValue, Meter, MistPage, Mono, PageHeader, Pill, Select, StatCard, StatGrid, SummaryBar, Tabs, TextArea, TextInput, Toolbar, UploadZone, useToast, type Column } from '../../../../../components/mist';
 import { apiService, type CompanyExporterProfileValue } from '../../../../../services/apiService';
 import { calculatePlatformBom, calculatePlatformPricing, platformBusinessDate, platformCreditRemaining, platformCreditEffectiveAmount, getPlatformClaimSourceOptions, canEditPlatformClaimDraft, type PlatformState, type PlatformBom, type PlatformBomLine, type PlatformClaim, type PlatformCommand, type PlatformRisk, type PlatformClaimDisposition } from '../../../../../server/src/shared/mistPlatform';
 import { mistMoneyMinor, isActiveMistInvoice, isRecognizedMistInvoice } from '../../../../../server/src/shared/mistWorkspace';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
-import { useNav } from '../../nav';
+import { readMistRoute, rememberMistSource, useNav, type Route, type RouteTarget } from '../../nav';
 import { ModuleWorkbench, ModuleEditorDialog, ModuleEditorPage, downloadModuleCsv, type ModuleEditorSpec, type ModuleField, type ModuleValues } from './ModuleWorkbench';
 import { RisksPage } from './RisksPage';
 import { TeamBoard } from './TeamBoard';
@@ -46,13 +49,15 @@ import { DownloadOriginal, PreviewOriginal, XiaozhuThread, xiaozhuTaskStatusLabe
 import { XiaozhuMoreHistory, TitleEditor, XiaozhuNav, XiaozhuProposalList, useAutomationRules } from './XiaozhuNav';
 import { AgentProposalDialog } from '../AgentProposalDialog';
 import { recordIndex } from '../../runtime/xiaozhuRecords';
+import { useXiaozhuUnreadReports } from '../../runtime/xiaozhuUnreadReports';
 import { XiaozhuComposer, XiaozhuEmpty, voiceInCall } from './XiaozhuShell';
 import { XiaozhuTurnShell } from './XiaozhuThread';
-import { XiaozhuMarkdown } from './XiaozhuMarkdown';
-import { COWORK_ACTIVE, conversationsOf, formatTaskQuestion, isCurrentTaskStatusQuestion, newConversationId, selectedTaskIntentRefs, splitRequest, useConversationMeta, useXiaozhuCowork } from '../../runtime/xiaozhuCowork';
+import { XiaozhuMarkdown, reportCitationButtons } from './XiaozhuMarkdown';
+import { COWORK_ACTIVE, conversationsOf, formatTaskQuestion, isCurrentTaskStatusQuestion, newConversationId, selectedTaskIntentRefs, splitRequest, TASK_INSTRUCTION_LIMIT, useConversationMeta, useXiaozhuCowork } from '../../runtime/xiaozhuCowork';
 import { usePersonalAgentVoice } from '../../runtime/personalAgentVoice';
 import { FileName } from '../../runtime/files';
 import { FailureNotice } from '../../runtime/FailureNotice';
+import {recoverFromWorkspaceNotice} from '../../runtime/workspaceNoticeRecovery';
 export { RisksPage };
 const money=(n:number,digits=2)=>new Intl.NumberFormat(interfaceLocale(),{minimumFractionDigits:digits,maximumFractionDigits:digits}).format(n);
 const label={Draft:'草稿',Issued:'已签发',Voided:'已作废',Confirmed:'已确认',Archived:'已归档',Open:'待处理',Acknowledged:'已确认',Resolved:'已解决',Registered:'已登记',Processing:'处理中',Closed:'已关闭',Cancelled:'已撤销',pending:'待审批',approved:'已批准',rejected:'已退回',Executed:'已执行',AwaitingReturn:'待退回',PartiallyReceived:'部分收货',Received:'已收货',Scrapped:'已报废',Repairing:'返修中',RepairReady:'待交还',Ready:'待发运',Dispatched:'已发出',HandedBack:'已交还'};
@@ -85,7 +90,7 @@ function ClaimFactFiles({claim}:{claim:PlatformClaim}){
  };
  return <div className="mist-section"><SourceFiles ids={claim.fileIds}/>{error&&<FailureNotice title={"事实附件关联尚未完成"} detail={error} />}{can&&<UploadZone title={uiText("上传案件事实附件")} onFiles={files=>void add(files)}/>}{staged.length>0&&<><p className="mist-note">{uiText("已上传待关联：")}{staged.map(id=>w.state?.files.find(file=>file.id===id)?.name||'附件待核对').join('、')}</p>{can&&<Button disabled={disabled} onClick={()=>void add([])}>{uiText("重试关联已上传附件")}</Button>}</>}</div>;
 }
-function ErrorNotice({inlinePending=false}:{inlinePending?:boolean}={}){const w=useMistWorkspace(),toast=useToast();const report=(failure:unknown)=>toast(failure instanceof Error?failure.message:'操作未完成，请重试','bad');return <>{w.error&&!inlinePending&&<FailureNotice title={"读取失败"} detail={w.error} retry={()=>void w.refresh().catch(report)} />}{w.pending&&!w.saving&&!inlinePending&&<Banner tone="warn" title={uiText("上次提交结果待核对")} actions={<Button onClick={()=>void w.recover().catch(report)}>{uiText("核对原请求")}</Button>}>{uiText("请先核对提交回执，输入和原请求均已保留。")}</Banner>}</>;}
+function ErrorNotice({inlinePending=false}:{inlinePending?:boolean}={}){const w=useMistWorkspace(),toast=useToast();const report=(failure:unknown)=>toast(failure instanceof Error?failure.message:'操作未完成，请重试','bad');return <>{w.error&&!inlinePending&&<FailureNotice title={"读取失败"} detail={w.error} retry={()=>void w.refresh().catch(report)} />}{w.pending&&!w.saving&&!inlinePending&&<Banner tone="warn" title={uiText("上次提交结果待核对")} actions={<Button onClick={()=>void recoverFromWorkspaceNotice(w,()=>toast(uiText('暂未查到原提交回执'))).catch(report)}>{uiText("核对原请求")}</Button>}>{uiText("请先核对提交回执，输入和原请求均已保留。")}</Banner>}</>;}
 const orderOptions=(state:ReturnType<typeof useMistWorkspace>['state'])=>(state?.orders??[]).map(o=>({value:o.id,label:o.code+' · '+o.customer}));
 const today=()=>platformBusinessDate(businessNow());
 function costNumber(v:ModuleValues,key:string,label:string){const value=String(v[key]??'').trim();if(!/^\d+(?:\.\d{1,4})?$/.test(value)||!Number.isFinite(Number(value)))throw Error(label+'须明确填写非负数字，最多四位小数；零值请填写0');return Number(value);}
@@ -161,19 +166,81 @@ function xiaozhuSuggestions(state:ReturnType<typeof useMistWorkspace>['state']):
   return list.length>1?list:XIAOZHU_PROMPTS;
 }
 const XIAOZHU_PROMPTS=['哪些订单交期临近，需要优先跟进？','总结引用订单的当前进展和风险','列出未收款发票，按金额从高到低','起草一段给客户的出运进度说明'];
+const ASSISTANT_SOURCE_KIND_BY_VIEW = new Map([
+  ['orders/detail','orders'], ['invoices','invoices'], ['risks','risks'], ['crm','customers'],
+  ['procurement','purchases'], ['shipments','shipments'], ['development/detail','developments'],
+]);
+function matchesReadOnlySource(source: unknown, selectedIds: readonly string[]): boolean {
+  if (!source || typeof source !== 'object') return false;
+  const {id,label,view,entityId} = source as Record<string,unknown>;
+  const kind = typeof view === 'string' ? ASSISTANT_SOURCE_KIND_BY_VIEW.get(view) : undefined;
+  return !!kind && typeof id === 'string' && typeof label === 'string' && typeof entityId === 'string'
+    && id === kind + ':' + entityId && selectedIds.includes(id);
+}
+const NO_ASSISTANT_FILES: File[] = [];
+const NO_ASSISTANT_ATTACHMENT_REFS: AssistantAttachmentRef[] = [];
+
+function threadCitationScroller(thread:HTMLElement){
+  for(let node:HTMLElement|null=thread;node&&node!==document.documentElement;node=node.parentElement){
+    if(node.scrollHeight>node.clientHeight&&/^(?:auto|scroll|overlay|hidden)$/.test(getComputedStyle(node).overflowY))return node;
+  }
+  return document.scrollingElement;
+}
+
+type ReportDraftOrigin={scope:string;taskId:string};
+type AssistantDraftEditor={spec:ModuleEditorSpec;origin?:ReportDraftOrigin};
+
+function canDraftVoiceAnswer(task:AgentTaskView|undefined, conversationId:string, questionId:string) {
+  if (!task || task.conversationId!==conversationId || task.contentRestricted || !task.canControl
+    || (task.state!=='waiting_human' && task.state!=='paused') || task.waitingProposalIds.length) return false;
+  const question=task.questions?.find(item=>!item.answeredAt);
+  return question?.id===questionId && !question.worksheetChoiceNames?.length
+    && !taskAttachmentChoicesForQuestion(question,task.attachments)?.choices.length
+    && !taskVisualPdfPageChoices(question,task.attachments,'').length;
+}
+
 export function AssistantPage(){
   const nav=useNav(),tasksOpen=nav.route.section==='tasks'||nav.route.section==='agent';
   const rulesRoute=nav.route.section==='automations';
+  const readOnlyRoute=nav.route.section==='read-only';
   const originTaskId=nav.route.section==='task-origin'?nav.route.id:undefined;
-  const w=usePlatform(),[kind,setKind]=React.useState('orders'),[query,setQuery]=React.useState(''),[editor,setEditor]=useRouteDraft<ModuleEditorSpec|null>(null);
+  const w=usePlatform(),[kind,setKind]=React.useState('orders'),[query,setQuery]=React.useState(''),[editor,setEditor]=useRouteDraft<AssistantDraftEditor|null>(null);
+  const hasWorkspace=!!w.workspace?.id;
   const scope=w.session.sessionKey+':'+(w.workspace?.id??'');
-  const {question,setQuestion,selected,setSelected,messages,setMessages,files,setFiles,attachmentRefs,setAttachmentRefs,inactiveDrafts,switchDraft,clearDraft}=useAssistantConversation(scope);
+  const conversation=useAssistantConversation(scope);
+  const {messages,setMessages,setFiles,setMissingLocalFiles,setAttachmentRefs,inactiveDrafts,switchDraft,clearDraft,answerDrafts,setAnswerDraft,discardAnswerDrafts,taskControlRequests,controlStorageScope,workLogExpanded,setWorkLogExpanded}=conversation;
+  const question=readOnlyRoute?conversation.readOnlyQuestion:conversation.question;
+  const setQuestion=readOnlyRoute?conversation.setReadOnlyQuestion:conversation.setQuestion;
+  const selected=readOnlyRoute?conversation.readOnlySelected:conversation.selected;
+  const setSelected=readOnlyRoute?conversation.setReadOnlySelected:conversation.setSelected;
+  const files=readOnlyRoute?NO_ASSISTANT_FILES:conversation.files;
+  const missingLocalFiles=readOnlyRoute?0:conversation.missingLocalFiles;
+  const attachmentRefs=readOnlyRoute?NO_ASSISTANT_ATTACHMENT_REFS:conversation.attachmentRefs;
+  const mailAttachmentRefs=React.useMemo(()=>selected.flatMap(source=>source.id.startsWith('emails:')
+    ? (source.mailFileIds??[]).map(fileId=>({messageId:source.id.slice('emails:'.length),fileId}))
+    : []),[selected]);
+  const visibleMailAttachments=(messageId:string)=>{
+    if(!w.session.hasPermission('emails:read'))return [];
+    const message=w.state?.email?.messages.find(item=>item.id===messageId);
+    return (message?.attachments??[]).flatMap(attachment=>{
+      if(attachment.omitted||!attachment.fileId)return [];
+      const file=w.state?.files?.find(item=>item.id===attachment.fileId);
+      return file&&isTaskAttachment(file.name)&&file.size>0&&file.size<=TASK_ATTACHMENT_BYTES?[file]:[];
+    });
+  };
+  const selectedMailFiles=mailAttachmentRefs.map(({messageId,fileId})=>{
+    const file=visibleMailAttachments(messageId).find(item=>item.id===fileId);
+    return {fileId,name:file?.name??uiText('原件读取权限已变化'),size:file?.size??0};
+  });
+  const hasUnavailableMailFile=selectedMailFiles.some(file=>file.size===0);
   const [configuration,setConfiguration]=React.useState<{configured:boolean;models?:string[];subscription?:{provider:'chatgpt';connected:boolean}}|null>(null),[checking,setChecking]=React.useState(false),[busy,setBusy]=React.useState(false),[error,setError]=useRouteDraft('');
   const [navOpen,setNavOpen]=React.useState(()=>{try{return localStorage.getItem('mist.xiaozhu.nav')!=='0';}catch{return true;}}),[navDrawer,setNavDrawer]=React.useState(false),[confirmOpen,setConfirmOpen]=React.useState(false),[atBottom,setAtBottom]=React.useState(true),atBottomRef=React.useRef(true),scrollRef=React.useRef<HTMLDivElement>(null);
-  const [automations,setAutomations]=React.useState(false),[automationSeed,setAutomationSeed]=React.useState(''),[newRule,setNewRule]=React.useState(0),[proposalId,setProposalId]=React.useState(''),[picker,setPicker]=React.useState(false),[drafts,setDrafts]=React.useState(false);
-  const rulesOpen=!tasksOpen&&(rulesRoute||automations);
+  const [automations,setAutomations]=React.useState(false),[automationSeed,setAutomationSeed]=React.useState(''),[newRule,setNewRule]=React.useState(0),[proposalId,setProposalId]=React.useState(''),[picker,setPicker]=React.useState<false|'keyboard'|'button'>(false),[drafts,setDrafts]=useRouteDraft<{scope:string;id?:string}|null>(null);
+  const rulesOpen=!readOnlyRoute&&!tasksOpen&&(rulesRoute||automations);
   const active=React.useRef<AbortController|null>(null),generation=React.useRef(0),live=React.useRef(''),sendLock=React.useRef(false),field=React.useRef<HTMLTextAreaElement>(null),end=React.useRef<HTMLDivElement>(null);
   const composerDock=React.useRef<HTMLDivElement>(null);
+  const clickedCitation=React.useRef<HTMLButtonElement|null>(null);
+  const restoredCitation=React.useRef<Route['sourcePosition']>(undefined);
   const originRead=React.useRef<AbortController|undefined>(undefined);
   const originHandled=React.useRef('');
   const [originStatus,setOriginStatus]=React.useState<'loading'|'unavailable'>();
@@ -207,34 +274,118 @@ export function AssistantPage(){
     setConversationIdState(id);
     setNavDrawer(false);
     setStatusChoices(undefined);
+    setAttachmentIssue(undefined);
     if(originTaskId&&!fromTaskOrigin)nav.go('assistant');
   };
   const attachmentScope=scope+':'+conversationId;
-  const [taskPreview,setTaskPreview]=React.useState<{scope:string;taskId:string;fileId:string;pdfPage?:number}>();
-  React.useEffect(()=>{setTaskPreview(undefined);},[attachmentScope]);
+  const [attachmentIssue,setAttachmentIssue]=React.useState<{scope:string;message:string;reference?:true}>();
+  const currentAttachmentIssue=attachmentIssue?.scope===attachmentScope?attachmentIssue:undefined;
+  const [taskPreview,setTaskPreview]=React.useState<{scope:string;taskId:string;fileId:string;target?:TaskAttachmentTarget}>();
   const liveConversation=React.useRef(conversationId);liveConversation.current=conversationId;
   const legacyTargets=React.useRef(new Map<string,string>());
   React.useEffect(()=>{legacyTargets.current.clear();},[scope]);
-  const attachmentLimitMessage='最多 6 个附件，单个不超过 8 MiB，总计不超过 24 MiB';
-  const withinAttachmentLimits=(attachments:ReadonlyArray<{size:number}>)=>{
-    if(attachments.length<=TASK_ATTACHMENT_COUNT&&attachments.every(file=>file.size>0&&file.size<=TASK_ATTACHMENT_BYTES)
-      &&attachments.reduce((sum,file)=>sum+file.size,0)<=TASK_ATTACHMENT_TOTAL_BYTES)return true;
-    setError(attachmentLimitMessage);
-    return false;
-  };
   const addFiles=(incoming:File[])=>{
-    if(incoming.some(file=>!isTaskAttachment(file.name))){setError('请选择图片、PDF、Excel 或其他受支持的文档');return;}
-    const next=[...files,...incoming];
-    if(!withinAttachmentLimits([...next,...attachmentRefs]))return;
-    setError('');setFiles(next);
+    if(!incoming.length)return;
+    const message=localAttachmentSelectionIssue([...files,...attachmentRefs,...selectedMailFiles],incoming);
+    setAttachmentIssue(message?{scope:attachmentScope,message}:undefined);
+    if(!message){
+      setFiles([...files,...incoming]);
+      setMissingLocalFiles(count=>Math.max(0,count-incoming.length));
+    }
   };
   const reuseAttachment=(task:AgentTaskView,file:TaskAttachment)=>{
-    if(task.conversationId!==conversationId||attachmentRefs.some(ref=>ref.fileId===file.id))return;
-    const next=[...attachmentRefs,{taskId:task.id,fileId:file.id,name:file.name,size:file.size}];
-    if(!withinAttachmentLimits([...files,...next]))return;
-    setError('');setAttachmentRefs(next);if(!picker)field.current?.focus();
+    if(task.conversationId!==conversationId||task.contentRestricted||task.state==='access_changed'
+      ||attachmentRefs.some(ref=>ref.fileId===file.id)||mailAttachmentRefs.some(ref=>ref.fileId===file.id))return false;
+    const message=attachmentSelectionSizeIssue([...files,...attachmentRefs,...selectedMailFiles],[file]);
+    setAttachmentIssue(message?{scope:attachmentScope,message,reference:true}:undefined);
+    if(message)return false;
+    setAttachmentRefs([...attachmentRefs,{taskId:task.id,fileId:file.id,name:file.name,size:file.size}]);
+    if(!picker)field.current?.focus();
+    return true;
   };
-  const cowork=useXiaozhuCowork(w.workspace?.id,scope,canChat,conversationId);
+  const cowork=useXiaozhuCowork(w.workspace?.id,scope,canChat&&!readOnlyRoute,conversationId,originTaskId,taskControlRequests,controlStorageScope);
+  const draftBusy=busy&&(!cowork.busy||cowork.submittingHere);
+  React.useEffect(()=>{
+    if(!answerDrafts.size)return;
+    const tasks=new Map(cowork.all.map(task=>[task.id,task]));
+    discardAnswerDrafts(({taskId,questionId})=>{
+      const task=tasks.get(taskId);
+      return !!task&&(!!task.contentRestricted||!task.canControl||task.questions?.some(question=>question.id===questionId&&!!question.answeredAt)===true);
+    });
+  },[answerDrafts,cowork.all,discardAnswerDrafts]);
+  const uncheckedAttachments=React.useMemo(()=>attachmentRefs.filter(ref=>ref.needsVerification),[attachmentRefs]);
+  const [attachmentCheckFailure,setAttachmentCheckFailure]=React.useState<string>();
+  const [attachmentCheckAttempt,retryAttachmentCheck]=React.useReducer((attempt:number)=>attempt+1,0);
+  const attachmentCheck=React.useRef({read:cowork.refreshTask,track:cowork.track});
+  const attachmentCheckFailures=React.useRef<{
+    scope:string; attempt:number; tasks:Map<string,'retry'|'unavailable'>;
+  }>(undefined);
+  attachmentCheck.current={read:cowork.refreshTask,track:cowork.track};
+  React.useEffect(()=>{
+    if(attachmentCheckFailures.current?.scope!==attachmentScope||attachmentCheckFailures.current.attempt!==attachmentCheckAttempt)
+      attachmentCheckFailures.current={scope:attachmentScope,attempt:attachmentCheckAttempt,tasks:new Map()};
+    if(!w.workspace?.id||!canChat||cowork.loading||cowork.error||!uncheckedAttachments.length)return;
+    const failures=attachmentCheckFailures.current.tasks;
+    const taskIds=[...new Set(uncheckedAttachments.map(ref=>ref.taskId))];
+    // A partial restoration rerenders the draft. Keep known failures until an explicit retry or a transient reconnect.
+    let active:{controller:AbortController;taskIds:string[]}|undefined;
+    const verify=(reconnected=false)=>{
+      if(active||!navigator.onLine)return;
+      const pending=taskIds.filter(id=>!failures.has(id)||reconnected&&failures.get(id)==='retry');
+      if(!pending.length)return;
+      const request={controller:new AbortController(),taskIds:pending};
+      active=request;
+      setAttachmentCheckFailure(undefined);
+      const {read,track}=attachmentCheck.current;
+      void Promise.allSettled(pending.map(taskId=>read(taskId,request.controller.signal))).then(results=>{
+        if(active!==request||request.controller.signal.aborted||live.current!==scope||liveConversation.current!==conversationId)return;
+        active=undefined;
+        const originalTasks=new Map<string,AgentTaskView>();
+        results.forEach((result,index)=>{
+          const taskId=pending[index];
+          if(result.status==='fulfilled'&&result.value)originalTasks.set(taskId,result.value);
+          const status=Number(result.status==='rejected'?(result.reason as {status?:number}|null)?.status:undefined);
+          const retry=result.status==='rejected'&&(!Number.isFinite(status)||status===0||status===408||status===429||status>=500);
+          failures.set(taskId,retry?'retry':'unavailable');
+        });
+        const restored=new Map<string,AssistantAttachmentRef>();
+        const authorizedTasks=new Set<AgentTaskView>();
+        for(const ref of uncheckedAttachments){
+          const {taskId,fileId}=ref;
+          const task=originalTasks.get(taskId);
+          if(!task||task.conversationId!==conversationId||task.executor!=='platform'||task.automationId||task.contentRestricted||task.state==='access_changed')continue;
+          const file=task.attachments?.find(item=>item.id===fileId);
+          if(!file?.name||!Number.isSafeInteger(file.size)||file.size<=0||file.size>TASK_ATTACHMENT_BYTES)continue;
+          restored.set(fileId,{...taskAttachmentRefPayload(ref),name:file.name,size:file.size});
+          authorizedTasks.add(task);
+        }
+        if(restored.size){
+          for(const task of authorizedTasks)track(task);
+          setAttachmentRefs(refs=>refs.map(ref=>ref.needsVerification?(restored.get(ref.fileId)??ref):ref));
+        }
+        if(restored.size!==uncheckedAttachments.length)setAttachmentCheckFailure(attachmentScope);
+      });
+    };
+    const disconnect=()=>{
+      if(active){
+        for(const id of active.taskIds)failures.set(id,'retry');
+        active.controller.abort();
+        active=undefined;
+      }
+      setAttachmentCheckFailure(attachmentScope);
+    };
+    const reconnect=()=>verify(true);
+    window.addEventListener('offline',disconnect);
+    window.addEventListener('online',reconnect);
+    if(navigator.onLine)verify();
+    else disconnect();
+    return()=>{
+      window.removeEventListener('offline',disconnect);
+      window.removeEventListener('online',reconnect);
+      active?.controller.abort();
+      active=undefined;
+    };
+  },[attachmentScope,attachmentCheckAttempt,canChat,conversationId,cowork.loading,cowork.error,scope,setAttachmentRefs,uncheckedAttachments,w.workspace?.id]);
   const restrictedTaskIds=new Set(cowork.tasks.filter(task=>task.contentRestricted).map(task=>task.id));
   const hasRestrictedAttachment=attachmentRefs.some(ref=>restrictedTaskIds.has(ref.taskId));
   const handledRecoveries=React.useRef(new Set<string>());
@@ -248,34 +399,73 @@ export function AssistantPage(){
     void (async()=>{
       try {
         const intentRefs=selectedTaskIntentRefs(selected);
-        const draftKey=submissionDraftKey(taskText,intentRefs);
+        const draftKey=submissionDraftKey(taskText,intentRefs,mailAttachmentRefs);
         const candidates=unhandled.filter(entry=>entry.draftKey===draftKey);
-        const hasFiles=files.length||attachmentRefs.length;
-        const fingerprint=candidates.some(entry=>!entry.recoveredFromStorage||hasFiles)
-          ? await submissionFingerprint(conversationId,taskText,intentRefs,attachmentRefs.map(({taskId,fileId})=>({taskId,fileId})),files)
+        const fingerprint=candidates.length
+          ? await submissionFingerprint(conversationId,taskText,intentRefs,attachmentRefs.map(taskAttachmentRefPayload),files,mailAttachmentRefs)
           : undefined;
         if(cancelled)return;
         for(const entry of unhandled)handledRecoveries.current.add(entry.requestId);
-        const matched=candidates.find(entry=>(entry.recoveredFromStorage&&!hasFiles)||entry.fingerprint===fingerprint);
+        const matched=fingerprint===undefined?undefined:candidates.find(entry=>matchesRecoveredDraft(entry,fingerprint,files.length>0,conversation.localFileRevision));
         if(!matched)return;
         clearDraft(conversationId,conversationId);
         if(matched.conversationId&&matched.conversationId!==conversationId)openConversation(matched.conversationId);
       } catch { /* A changed or unverifiable draft stays in the composer. */ }
     })();
     return()=>{cancelled=true;};
-  },[cowork.recoveredSubmissions,conversationId,taskText,selected,files,attachmentRefs,clearDraft]);
-  const showTaskHistory=canChat&&(cowork.available||cowork.tasks.length>0);
-  const index=React.useMemo(()=>recordIndex(w.state),[w.state]),automationRules=useAutomationRules(w.workspace?.id,showTaskHistory,rulesOpen),meta=useConversationMeta(w.workspace?.id,showTaskHistory),conversations=React.useMemo(()=>conversationsOf(cowork.tasks,meta.items),[cowork.tasks,meta.items]),current=conversations.find(c=>c.id===conversationId)??(openedOrigin?.scope===scope&&openedOrigin.conversationId===conversationId?conversationsOf(cowork.tasks.filter(task=>task.conversationId===conversationId))[0]:undefined),visibleTasks=showTaskHistory?(current?.tasks??[]):[],proposals=(w.state?.agentProposals??[]).filter(p=>p.state==='pending'),voice=usePersonalAgentVoice(scope+':'+canChat,w.workspace?.id,cowork.track,conversationId),inCall=voiceInCall(voice);
-  const originActions=React.useRef({refreshTask:cowork.refreshTask,track:cowork.track,openConversation,go:nav.go});
-  originActions.current={refreshTask:cowork.refreshTask,track:cowork.track,openConversation,go:nav.go};
+  },[cowork.recoveredSubmissions,conversationId,taskText,selected,files,attachmentRefs,mailAttachmentRefs,conversation.localFileRevision,clearDraft]);
+  const showTaskHistory=canChat&&!readOnlyRoute&&(cowork.available||cowork.tasks.length>0);
+  const index=React.useMemo(()=>recordIndex(w.state),[w.state]),automationRules=useAutomationRules(w.workspace?.id,showTaskHistory,rulesOpen),meta=useConversationMeta(w.workspace?.id,showTaskHistory),conversations=React.useMemo(()=>conversationsOf(cowork.tasks,meta.items),[cowork.tasks,meta.items]),current=conversations.find(c=>c.id===conversationId)??(openedOrigin?.scope===scope&&openedOrigin.conversationId===conversationId?conversationsOf(cowork.tasks.filter(task=>task.conversationId===conversationId))[0]:undefined),visibleTasks=showTaskHistory?(current?.tasks??[]):[],proposals=(w.state?.agentProposals??[]).filter(p=>p.state==='pending'),voice=usePersonalAgentVoice(scope+':'+(canChat&&!readOnlyRoute),w.workspace?.id,cowork.track,conversationId,canChat&&!readOnlyRoute?controlStorageScope:undefined),inCall=voiceInCall(voice);
+  const knownPendingProposals = new Set(proposals.map(proposal => proposal.id));
+  const missingConfirmationIds = [...new Set(visibleTasks.flatMap(task => task.state === 'waiting_human' && !task.contentRestricted
+    ? task.waitingProposalIds.filter(id => !knownPendingProposals.has(id)) : []))].sort();
+  const missingConfirmationKey = missingConfirmationIds.length ? JSON.stringify([attachmentScope,missingConfirmationIds]) : '';
+  const refreshedConfirmations = React.useRef('');
+  const refreshingConfirmations = React.useRef<string | undefined>(undefined);
+  const refreshConfirmations = React.useCallback(() => {
+    if (w.loading || w.saving || refreshingConfirmations.current === scope || !w.isCurrent()) return false;
+    refreshingConfirmations.current = scope;
+    void w.refresh().catch(() => {}).finally(() => {
+      if (refreshingConfirmations.current === scope) refreshingConfirmations.current = undefined;
+    });
+    return true;
+  }, [scope,w.loading,w.saving,w.refresh,w.isCurrent]);
+  React.useEffect(() => {
+    if (!missingConfirmationKey) { refreshedConfirmations.current = ''; return; }
+    if (w.loading || w.saving || refreshedConfirmations.current === missingConfirmationKey) return;
+    if (refreshConfirmations()) refreshedConfirmations.current = missingConfirmationKey;
+  }, [missingConfirmationKey,w.loading,w.saving,refreshConfirmations]);
+  const originActions=React.useRef({refreshTask:cowork.refreshTask,openConversation,go:nav.go});
+  originActions.current={refreshTask:cowork.refreshTask,openConversation,go:nav.go};
   React.useEffect(()=>{
     if(!originTaskId){originHandled.current='';setOriginStatus(undefined);return;}
     const operation=JSON.stringify([scope,originTaskId,originAttempt]);
-    if(!w.workspace?.id||!canChat||cowork.loading||originHandled.current===operation)return;
+    if(!w.workspace?.id||!canChat||originHandled.current===operation)return;
     const controller=new AbortController();
+    const retryOnReconnect=()=>{
+      if(navigator.onLine&&live.current===scope&&originHandled.current===operation){
+        window.removeEventListener('online',retryOnReconnect);
+        setOriginAttempt(value=>value+1);
+      }
+    };
+    const unavailable=(reconnect:boolean)=>{
+      originRead.current=undefined;
+      originHandled.current=operation;
+      setOriginStatus('unavailable');
+      if(reconnect)window.addEventListener('online',retryOnReconnect);
+    };
+    const cleanup=()=>{
+      window.removeEventListener('online',retryOnReconnect);
+      controller.abort();
+      if(originRead.current===controller)originRead.current=undefined;
+    };
+    if(!navigator.onLine){
+      unavailable(true);
+      return cleanup;
+    }
     originRead.current=controller;
     setOriginStatus('loading');
-    void originActions.current.refreshTask(originTaskId,controller.signal).then(task=>{
+    void originActions.current.refreshTask(originTaskId,controller.signal,{retainOrigin:true}).then(task=>{
       if(!task||controller.signal.aborted||originRead.current!==controller)return;
       originRead.current=undefined;
       originHandled.current=operation;
@@ -284,58 +474,115 @@ export function AssistantPage(){
         originActions.current.go('assistant',originTaskId,{section:'tasks'});
         return;
       }
-      originActions.current.track(task);
       atBottomRef.current=false;
       setAtBottom(false);
       originActions.current.openConversation(task.conversationId,true);
       setOpenedOrigin({scope,conversationId:task.conversationId});
       setOriginFocus({conversationId:task.conversationId,taskId:task.id});
-    }).catch(()=>{
+    }).catch(error=>{
       if(originRead.current===controller&&!controller.signal.aborted){
-        originRead.current=undefined;
-        originHandled.current=operation;
-        setOriginStatus('unavailable');
+        const status=(error as {status?:number})?.status;
+        unavailable(![401,403,404].includes(status??0)&&(!navigator.onLine||status===0));
       }
     });
-    return ()=>{controller.abort();if(originRead.current===controller)originRead.current=undefined;};
-  },[originTaskId,w.workspace?.id,scope,canChat,cowork.loading,originAttempt]);
+    return cleanup;
+  },[originTaskId,w.workspace?.id,scope,canChat,originAttempt]);
   const newConversation=()=>{
+    if(readOnlyRoute){
+      setMessages([]);setQuestion('');setSelected([]);
+      requestAnimationFrame(()=>field.current?.focus());
+      return;
+    }
     const unsubmitted = cowork.available
-      ? [...inactiveDrafts.keys()].reverse().find(id=>!conversations.some(conversation=>conversation.id===id))
+      ? [...inactiveDrafts.keys()].reverse().find(id=>id!==cowork.submittingConversationId
+        &&!cowork.pendingConversationIds.has(id)&&!conversations.some(conversation=>conversation.id===id))
       : undefined;
     openConversation(unsubmitted??newConversationId());
     requestAnimationFrame(()=>field.current?.focus());
   };
-  const pickingAttachments=kind==='attachments';
-  const attachmentChoices=new Map<string,{task:AgentTaskView;file:TaskAttachment}>();
-  if(picker&&pickingAttachments){
-    const keyword=query.trim().toLocaleLowerCase();
+  const pickingAttachments=!readOnlyRoute&&kind==='attachments';
+  const showOriginals=!!(picker&&pickingAttachments)||attachmentRefs.length>0;
+  const labeledOriginals=React.useMemo(()=>{
+    if(!showOriginals)return [];
+    const availableOriginals=new Map<string,{task:AgentTaskView;file:TaskAttachment}>();
     for(const task of [...visibleTasks].reverse()){
-      if(task.conversationId!==conversationId)continue;
+      if(task.conversationId!==conversationId||task.contentRestricted||task.state==='access_changed')continue;
       for(const file of task.attachments??[]){
-        if(file.name.toLocaleLowerCase().includes(keyword)&&!attachmentChoices.has(file.id))attachmentChoices.set(file.id,{task,file});
+        if(!availableOriginals.has(file.id))availableOriginals.set(file.id,{task,file});
       }
     }
-  }
-  const previewTask=taskPreview?.scope===attachmentScope?visibleTasks.find(task=>task.id===taskPreview.taskId):undefined;
+    const originals=[...availableOriginals.values()];
+    const labels=taskAttachmentLabels(originals.map(({file})=>file));
+    return originals.map(({task,file},index)=>({task,file,displayName:labels[index]}));
+  },[showOriginals,visibleTasks,conversationId]);
+  const originalNames=new Map(labeledOriginals.map(({file,displayName})=>[file.id,displayName]));
+  const attachmentKeyword=query.trim().toLocaleLowerCase();
+  const attachmentChoices=picker&&pickingAttachments
+    ? labeledOriginals.filter(({file})=>file.name.toLocaleLowerCase().includes(attachmentKeyword)):[];
+  const previewTask=taskPreview?.scope===attachmentScope
+    ?visibleTasks.find(task=>task.id===taskPreview.taskId&&!task.contentRestricted&&task.state!=='access_changed'):undefined;
   const previewFiles=previewTask?.attachments??[];
   const previewIndex=previewFiles.findIndex(file=>file.id===taskPreview?.fileId);
   const previewFile=previewFiles[previewIndex];
-  const previewAttachment=(task:AgentTaskView,file:TaskAttachment,pdfPage?:number)=>{
-    setTaskPreview({scope:attachmentScope,taskId:task.id,fileId:file.id,pdfPage});
+  React.useEffect(()=>{
+    // Restoring a report or returning to a workspace requires a fresh preview action.
+    if(taskPreview&&!previewFile)setTaskPreview(current=>current===taskPreview?undefined:current);
+  },[taskPreview,previewFile]);
+  const previewAttachment=(task:AgentTaskView,file:TaskAttachment,target?:TaskAttachmentTarget)=>{
+    setTaskPreview({scope:attachmentScope,taskId:task.id,fileId:file.id,target});
   };
+  const checkAttachmentAccess=useTaskAttachmentAccessCheck(attachmentScope,visibleTasks,(id,signal)=>cowork.refreshTask(id,signal,{requireCurrent:true}));
+  const downloadVisibleAttachment=useTaskAttachmentDownloads(attachmentScope,visibleTasks,(id,file,signal)=>
+    checkAttachmentAccess(id,signal,()=>w.downloadTaskAttachment(id,file,signal)));
   const downloadAttachment=async(task:AgentTaskView,file:TaskAttachment)=>{
-    try { await w.downloadTaskAttachment(task.id,file); }
+    try { await downloadVisibleAttachment(task.id,file); }
     catch (problem) { if(live.current===scope)toast(problem instanceof Error?problem.message:uiText('附件读取失败'),'bad'); }
   };
   const request=async(path:string,init:RequestInit={})=>{const result=await fetch(path,{...init,headers:{...apiService.getAuthHeaders(),...(init.headers as Record<string,string>??{})},credentials:'include'});const body=await result.json().catch(()=>null);if(!result.ok)throw new Error(body?.error?.message??body?.message??'助手请求未完成');if(!body)throw new Error('助手没有返回可核对的结果');return body;};
   const check=React.useCallback(async()=>{if(!w.workspace?.id)return;const epoch=++generation.current,bound=scope;setChecking(true);setError('');try{const result=await request('/api/mist/workspaces/'+encodeURIComponent(w.workspace.id)+'/assistant/status');const status=result.status??result;if(typeof status.configured!=='boolean')throw new Error('模型配置状态响应无效');if(live.current===bound&&generation.current===epoch)setConfiguration(status);}catch(e){if(live.current===bound&&generation.current===epoch)setError(e instanceof Error?e.message:'无法读取模型配置');}finally{if(live.current===bound&&generation.current===epoch)setChecking(false);}},[w.workspace?.id,scope]);
-  React.useEffect(()=>{active.current?.abort();active.current=null;sendLock.current=false;generation.current++;setConfiguration(null);setError('');setBusy(false);setPicker(false);void check();return()=>{active.current?.abort();generation.current++;};},[scope,check]);
-  React.useEffect(()=>{if(messages.length||busy)end.current?.scrollIntoView?.({block:'end',behavior:'smooth'});},[messages.length,busy]);
-  const SOURCE_SCOPE:Record<string,string>={orders:'orders:read',invoices:'invoices:read',risks:'risk:read',customers:'relations:read',purchases:'procurement:read',shipments:'shipments:read',developments:'products:read'};
-  const canReadSource=w.session.hasPermission(SOURCE_SCOPE[kind]||'risk:read');
-  const data=(kind==='customers'?(w.state?.customers??[]).map(c=>({id:'customers:'+c.id,entityId:c.id,label:c.name,detail:[c.country,c.grade].filter(Boolean).join(' · '),view:'crm'})):kind==='purchases'?(w.state?.fulfillment.purchases??[]).filter(p=>p.state!=='cancelled').map(p=>({id:'purchases:'+p.id,entityId:p.id,label:p.code+' · '+p.supplier,detail:p.description,view:'procurement'})):kind==='shipments'?(w.state?.fulfillment.shipments??[]).filter(x=>x.state!=='cancelled').map(x=>({id:'shipments:'+x.id,entityId:x.id,label:x.code+' · '+x.customer,detail:x.state,view:'shipments'})):kind==='developments'?(w.state?.devs??[]).map(d=>({id:'developments:'+d.id,entityId:d.id,label:d.code+' · '+d.name,detail:d.state,view:'development/detail'})):kind==='orders'?(w.state?.orders??[]).map(o=>({id:'orders:'+o.id,entityId:o.id,label:o.code+' · '+o.customer,detail:o.state+' · '+money(o.amount)+' '+o.currency,view:'orders/detail'})):kind==='invoices'?(w.state?.invoices??[]).map(i=>({id:'invoices:'+i.id,entityId:i.id,label:i.code+' · '+i.customer,detail:'未收 '+money(i.open)+' '+i.currency,view:'invoices'})):(w.platform?.risks??[]).map(r=>({id:'risks:'+r.id,entityId:r.id,label:r.title,detail:label[r.state],view:'risks'}))).filter(r=>canReadSource&&(!query||(r.label+' '+r.detail).toLowerCase().includes(query.toLowerCase())));
+  React.useEffect(()=>{active.current?.abort();active.current=null;sendLock.current=false;generation.current++;setConfiguration(null);setError('');setBusy(false);setPicker(false);if(readOnlyRoute)setKind(old=>old==='attachments'?'orders':old);void check();return()=>{active.current?.abort();generation.current++;};},[scope,check,readOnlyRoute]);
+  const canReferenceMail=!readOnlyRoute&&w.session.hasPermission('emails:read');
+  const sourceKind=kind==='emails'&&!canReferenceMail?'orders':kind;
+  const SOURCE_SCOPE:Record<string,string>={orders:'orders:read',invoices:'invoices:read',risks:'risk:read',customers:'relations:read',purchases:'procurement:read',shipments:'shipments:read',developments:'products:read',emails:'emails:read'};
+  const canReadSource=w.session.hasPermission(SOURCE_SCOPE[sourceKind]||'risk:read');
+  const sourceQuery=query.trim().toLowerCase();
+  const mailSources=sourceKind==='emails'&&canReferenceMail?(w.state?.email?.messages??[]).map(message=>({
+    id:'emails:'+message.id,entityId:message.id,label:message.subject||uiText('无主题'),
+    detail:[message.from.name,message.from.address,message.at&&businessWhen(message.at)].filter(Boolean).join(' · '),view:'emails',
+  })):[];
+  const data=(sourceKind==='emails'?mailSources:sourceKind==='customers'?(w.state?.customers??[]).map(c=>({id:'customers:'+c.id,entityId:c.id,label:c.name,detail:[c.country,c.grade].filter(Boolean).join(' · '),view:'crm'})):sourceKind==='purchases'?(w.state?.fulfillment.purchases??[]).filter(p=>p.state!=='cancelled').map(p=>({id:'purchases:'+p.id,entityId:p.id,label:p.code+' · '+p.supplier,detail:p.description,view:'procurement'})):sourceKind==='shipments'?(w.state?.fulfillment.shipments??[]).filter(x=>x.state!=='cancelled').map(x=>({id:'shipments:'+x.id,entityId:x.id,label:x.code+' · '+x.customer,detail:x.state,view:'shipments'})):sourceKind==='developments'?(w.state?.devs??[]).map(d=>({id:'developments:'+d.id,entityId:d.id,label:d.code+' · '+d.name,detail:d.state,view:'development/detail'})):sourceKind==='orders'?(w.state?.orders??[]).map(o=>({id:'orders:'+o.id,entityId:o.id,label:o.code+' · '+o.customer,detail:o.state+' · '+money(o.amount)+' '+o.currency,view:'orders/detail'})):sourceKind==='invoices'?(w.state?.invoices??[]).map(i=>({id:'invoices:'+i.id,entityId:i.id,label:i.code+' · '+i.customer,detail:'未收 '+money(i.open)+' '+i.currency,view:'invoices'})):(w.platform?.risks??[]).map(r=>({id:'risks:'+r.id,entityId:r.id,label:r.title,detail:label[r.state],view:'risks'}))).filter(r=>canReadSource&&(!sourceQuery||(r.label+' '+r.detail).toLowerCase().includes(sourceQuery)));
   const toggle=(r:{id:string;label:string})=>setSelected(list=>list.some(s=>s.id===r.id)?list.filter(s=>s.id!==r.id):list.length>=12?list:[...list,{id:r.id,label:r.label}]);
+  const removeMailAttachment=(fileId:string)=>setSelected(list=>list.map(source=>source.mailFileIds?.includes(fileId)
+    ? {...source,mailFileIds:source.mailFileIds.filter(id=>id!==fileId)} : source));
+  const toggleMailAttachment=(sourceId:string,file:TaskAttachment)=>{
+    if(mailAttachmentRefs.some(ref=>ref.fileId===file.id)){
+      removeMailAttachment(file.id);
+      setAttachmentIssue(undefined);
+      return;
+    }
+    const message=attachmentRefs.some(ref=>ref.fileId===file.id)?uiText('引用附件重复')
+      :attachmentSelectionSizeIssue([...files,...attachmentRefs,...selectedMailFiles],[file]);
+    setAttachmentIssue(message?{scope:attachmentScope,message,reference:true}:undefined);
+    if(!message)setSelected(list=>list.map(source=>source.id===sourceId
+      ? {...source,mailFileIds:[...(source.mailFileIds??[]),file.id]}:source));
+  };
+  const addSourceFromSearch = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.repeat || !sourceQuery || draftBusy) return;
+    if (pickingAttachments) {
+      if (!cowork.available || cowork.loading || cowork.error || cowork.hasMore
+        || uncheckedAttachments.length || attachmentChoices.length !== 1) return;
+      const [choice] = attachmentChoices;
+      event.preventDefault();
+      if (reuseAttachment(choice.task, choice.file)) setPicker(false);
+      return;
+    }
+    if (w.loading || data.length !== 1 || selected.length >= 12) return;
+    const [source] = data;
+    if (ids.includes(source.id)) return;
+    event.preventDefault();
+    toggle(source);
+    setPicker(false);
+  };
   // 早期无编号的对话继续提问时换一个新编号，避免新提问因时间间隔被归到别处而从眼前消失。
   const sendTarget=()=>{
     if(!current?.legacy)return conversationId;
@@ -344,26 +591,29 @@ export function AssistantPage(){
     return target;
   };
   // A stored task can still be reviewed with the worker offline. A text-only model cannot continue its task thread.
-  const useTaskThread=cowork.available||visibleTasks.length>0;
-  const taskThreadOffline=!cowork.checkingAvailability&&!cowork.available&&visibleTasks.length>0;
+  const useTaskThread=!readOnlyRoute&&(cowork.available||visibleTasks.length>0);
+  const readOnlyHistory=useReadOnlyAssistantHistory(messages,scope,w.workspace?.id,w.workspace?.revision,canChat&&!useTaskThread&&!cowork.checkingAvailability);
+  const visibleMessages=readOnlyHistory.visible;
+  React.useEffect(()=>{if(visibleMessages.length||busy)end.current?.scrollIntoView?.({block:'end',behavior:'smooth'});},[visibleMessages.length,busy]);
+  const taskCreationUnavailable=!cowork.checkingAvailability&&!cowork.available&&visibleTasks.length>0;
   const [statusCheck,setStatusCheck]=React.useState<{scope:string;taskId:string;named?:boolean}>();
   const [statusChoices,setStatusChoices]=React.useState<{scope:string;ids:string[]}>();
-  const unfinishedTasks=visibleTasks.filter(task=>COWORK_ACTIVE.includes(task.state)||task.state==='paused');
+  const unfinishedTasks=visibleTasks.filter(task=>!task.contentRestricted&&(COWORK_ACTIVE.includes(task.state)||task.state==='paused'));
   const statusTarget=unfinishedTasks.length===1 ? unfinishedTasks[0]
     : unfinishedTasks.length===0 ? visibleTasks.filter(task=>!isCurrentTaskStatusQuestion(splitRequest(task.instructions))).at(-1)
     : undefined;
   const statusQuestion=!files.length&&!attachmentRefs.length&&!selected.length&&isCurrentTaskStatusQuestion(question);
   const statusTask=statusQuestion ? statusTarget : undefined;
   const ambiguousStatus=statusQuestion&&unfinishedTasks.length>1;
-  const activeStatusChoices=statusChoices?.scope===attachmentScope?statusChoices:undefined;
+  const activeStatusChoices=!readOnlyRoute&&statusChoices?.scope===attachmentScope?statusChoices:undefined;
   const checkedTask=statusCheck?.scope===attachmentScope ? visibleTasks.find(task=>task.id===statusCheck.taskId) : undefined;
-  const canAsk=!hasRestrictedAttachment&&!cowork.checkingReceipt&&!cowork.checkingAvailability&&(!(files.length||attachmentRefs.length)||cowork.available)&&!taskThreadOffline&&!cowork.error&&(cowork.available||!!configuration?.configured);
-  const ready=!busy&&!cowork.loading&&canChat&&!!question.trim()&&(!!statusTask||ambiguousStatus||canAsk);
+  const canAsk=!missingLocalFiles&&!uncheckedAttachments.length&&!hasRestrictedAttachment&&!hasUnavailableMailFile&&!cowork.checkingReceipt&&!cowork.checkingAvailability&&(!(files.length||attachmentRefs.length||mailAttachmentRefs.length)||cowork.available)&&!taskCreationUnavailable&&!cowork.error&&(cowork.available||!!configuration?.configured);
+  const ready=!busy&&!cowork.loading&&hasWorkspace&&canChat&&!!question.trim()&&(!!statusTask||ambiguousStatus||canAsk);
   const checkCurrentTask=async(taskId:string,named=false)=>{
     const controller=new AbortController();
     active.current=controller;sendLock.current=true;setBusy(true);setError('');
     try {
-      const checked=await cowork.refreshTask(taskId,controller.signal);
+      const checked=await cowork.refreshTask(taskId,controller.signal,{requireCurrent:true});
       if(checked&&live.current===scope&&liveConversation.current===conversationId){
         setStatusCheck({scope:attachmentScope,taskId,named});setQuestion('');
         setStatusChoices(undefined);
@@ -376,6 +626,7 @@ export function AssistantPage(){
   };
   const send=async()=>{
     if(!ready||sendLock.current)return;
+    setAttachmentIssue(undefined);
     if(statusTask){await checkCurrentTask(statusTask.id);return;}
     setStatusCheck(undefined);
     if(ambiguousStatus){
@@ -383,16 +634,16 @@ export function AssistantPage(){
       setStatusChoices({scope:attachmentScope,ids:unfinishedTasks.map(task=>task.id)});
       return;
     }
-    if(cowork.available&&canChat){
+    if(!readOnlyRoute&&cowork.available&&canChat){
       if(sendLock.current||busy||!question.trim())return;
       sendLock.current=true;
       setBusy(true);
       const text=taskText;
       try {
         const target=sendTarget();
-        const refs=attachmentRefs.map(({taskId,fileId})=>({taskId,fileId}));
+        const refs=attachmentRefs.map(taskAttachmentRefPayload);
         atBottomRef.current=true;
-        const sent=await cowork.send(text,visibleTasks,target,selectedTaskIntentRefs(selected),files,refs);
+        const sent=await cowork.send(text,visibleTasks,target,selectedTaskIntentRefs(selected),files,refs,conversation.localFileRevision,mailAttachmentRefs);
         if(sent&&live.current===scope){
           voice.followTask(sent);
           clearDraft(conversationId,liveConversation.current);
@@ -406,8 +657,33 @@ export function AssistantPage(){
       }
       return;
     }
-  if(sendLock.current||busy||!question.trim()||!w.workspace?.id||!configuration?.configured||!canChat)return;const bound=scope,controller=new AbortController();active.current=controller;const content=question.trim(),sent=ids;sendLock.current=true;setBusy(true);setError('');try{const result=await request('/api/mist/workspaces/'+encodeURIComponent(w.workspace.id)+'/assistant',{method:'POST',signal:controller.signal,headers:{'Content-Type':'application/json','X-Bambook-Locale':interfaceLocale()},body:JSON.stringify({message:content,history:messages.slice(-8).map(m=>({role:m.role,content:m.content.slice(0,2000)})),sourceIds:sent})});if(result.mode!=='read_only'||typeof result.text!=='string'||!result.text.trim()||!Number.isSafeInteger(result.revision)||!Array.isArray(result.sources)||result.sources.some((source:any)=>!source||!sent.includes(source.id)||typeof source.label!=='string'||typeof source.entityId!=='string'||!['orders/detail','invoices','risks'].includes(source.view)||source.id!==(source.view==='orders/detail'?'orders':source.view)+':'+source.entityId))throw new Error('助手响应格式无效');if(live.current===bound){setMessages(previous=>[...previous,{role:'user',content},{role:'assistant',content:result.text,sources:result.sources,revision:result.revision,truncated:!!result.truncated}]);if(liveConversation.current===conversationId)setQuestion('');}}catch(e){if(live.current===bound&&!(e instanceof Error&&e.name==='AbortError'))setError(e instanceof Error?e.message:'模型调用失败');}finally{if(active.current===controller){active.current=null;sendLock.current=false;if(live.current===bound)setBusy(false);}}};
-  const retryBlocked=busy||cowork.loading||!!cowork.error||inCall||!!(question.trim()||selected.length||files.length||attachmentRefs.length);
+    if(sendLock.current||busy||!question.trim()||!w.workspace?.id||!configuration?.configured||!canChat)return;
+    const bound=scope,controller=new AbortController(),content=question.trim(),sent=ids;
+    const history=visibleMessages.slice(-8).map(message=>({
+      role:message.role,content:message.content.slice(0,2000),...(message.role==='assistant'?{contextToken:message.contextToken}:{}),
+    }));
+    active.current=controller;sendLock.current=true;setBusy(true);setError('');
+    try {
+      const result=await request('/api/mist/workspaces/'+encodeURIComponent(w.workspace.id)+'/assistant',{
+        method:'POST',signal:controller.signal,headers:{'Content-Type':'application/json','X-Bambook-Locale':interfaceLocale()},
+        body:JSON.stringify({message:content,history,sourceIds:sent}),
+      });
+      if(result.mode!=='read_only'||typeof result.text!=='string'||!result.text.trim()||!Number.isSafeInteger(result.revision)
+        ||typeof result.contextToken!=='string'||!result.contextToken.length||result.contextToken.length>8192
+        ||!Array.isArray(result.sources)||result.sources.some((source:unknown)=>!matchesReadOnlySource(source,sent)))throw new Error('助手响应格式无效');
+      if(live.current===bound&&active.current===controller&&!controller.signal.aborted){
+        readOnlyHistory.remember(result.contextToken);
+        setMessages(previous=>[...previous,{role:'user',content},{role:'assistant',content:result.text,sources:result.sources,revision:result.revision,truncated:!!result.truncated,contextToken:result.contextToken}]);
+        if(liveConversation.current===conversationId)setQuestion('');
+      }
+    } catch(e) {
+      if(live.current===bound&&active.current===controller&&!(e instanceof Error&&e.name==='AbortError'))setError(e instanceof Error?e.message:'模型调用失败');
+    } finally {
+      if(active.current===controller){active.current=null;sendLock.current=false;if(live.current===bound)setBusy(false);}
+    }
+  };
+  const retryBlocked=busy||cowork.loading||!!cowork.error||inCall||missingLocalFiles>0
+    ||!!(question.trim()||selected.length||files.length||attachmentRefs.length);
   const retryTask=(task:AgentTaskView)=>{
     if(retryBlocked||sendLock.current||!cowork.available)return;
     if(task.attachments?.length&&task.conversationId!==conversationId)return;
@@ -418,22 +694,69 @@ export function AssistantPage(){
     setQuestion(footer?request.slice(0,footer.index):request);
     setSelected(refs.map((ref,i)=>({
       id:ref.kind+':'+ref.id,
-      label:(sourceLabels?.length===refs.length?sourceLabels[i]:undefined)??index.find(record=>record.id===ref.id)?.text??ref.id,
+      label:ref.kind==='emails'
+        ? (w.state?.email?.messages.find(message=>message.id===ref.id)?.subject||uiText('邮件'))
+        : (sourceLabels?.length===refs.length?sourceLabels[i]:undefined)??index.find(record=>record.id===ref.id)?.text??ref.id,
     })));
-    setAttachmentRefs((task.attachments??[]).map(file=>({taskId:task.id,fileId:file.id,name:file.name,size:file.size})));
+    setAttachmentRefs((task.attachments??[]).map(file=>({taskId:task.id,fileId:file.id,name:file.name,size:file.size,preserveScope:true})));
     setStatusCheck(undefined);
     setError('');
     field.current?.focus();
   };
-  const draft=(content:string)=>setEditor({title:'保存可审阅草稿',fields:[f('title','标题'),f('orderId','关联订单','select',{required:false,options:[{value:'',label:'不关联订单'},...orderOptions(w.state)]}),f('content','草稿内容','textarea')],initialValues:{title:'',orderId:'',content},submit:v=>w.command({type:'platform.assistant.saveDraft',payload:{title:str(v,'title'),content:str(v,'content'),orderId:str(v,'orderId')}})});
+  const reportDraftAccess=React.useRef({scope:attachmentScope,canChat,visibleTasks,editor});
+  reportDraftAccess.current={scope:attachmentScope,canChat,visibleTasks,editor};
+  const canUseReportDraft=(origin:ReportDraftOrigin)=>{
+    const current=reportDraftAccess.current;
+    return current.canChat&&current.scope===origin.scope
+      &&current.visibleTasks.some(task=>task.id===origin.taskId&&!task.contentRestricted&&task.state!=='access_changed');
+  };
+  const visibleEditor=editor&&(!editor.origin||canUseReportDraft(editor.origin))?editor:null;
+  React.useEffect(()=>{
+    if(editor?.origin&&!visibleEditor)setEditor(current=>current===editor?null:current);
+  },[editor,visibleEditor,setEditor]);
+  const draft=(content:string,task?:AgentTaskView)=>{
+    const origin=task?{scope:attachmentScope,taskId:task.id}:undefined;
+    if(origin&&!canUseReportDraft(origin))return;
+    const next:AssistantDraftEditor={origin,spec:{
+      title:'保存可审阅草稿',fields:[f('title','标题'),
+        f('orderId','关联订单','select',{required:false,options:[{value:'',label:'不关联订单'},...orderOptions(w.state)]}),
+        f('content','草稿内容','textarea')],
+      initialValues:{title:'',orderId:'',content},
+      openRecoveredRecord:id=>{
+        if(!id||!w.isCurrent()||live.current!==scope||reportDraftAccess.current.editor!==next
+          ||origin&&!canUseReportDraft(origin))return;
+        setDrafts({scope,id});
+      },
+      submit:v=>{
+        if(origin&&(reportDraftAccess.current.editor!==next||!canUseReportDraft(origin)||!w.isCurrent()))
+          throw new Error('权限已变化');
+        return w.command({type:'platform.assistant.saveDraft',payload:{title:str(v,'title'),content:str(v,'content'),orderId:str(v,'orderId')}});
+      },
+    }};
+    setEditor(next);
+  };
   const saved=w.platform?.assistantDrafts??[];
-  const status=cowork.checkingAvailability?<Pill tone="neutral">{uiText('正在检查任务服务')}</Pill>:taskThreadOffline?<Pill tone="warn">{uiText("任务服务暂不可用")}</Pill>:configuration?.configured?<Pill tone="ai">{uiText(configuration.subscription?.connected?'平台模型已连接':'服务器模型已配置')}</Pill>:configuration?<Pill tone="warn">{uiText("模型未连接")}</Pill>:<Pill>{uiText(checking?'正在读取模型配置':'尚未核实模型配置')}</Pill>;
+  const draftView=drafts?.scope===scope?drafts:null;
+  const visibleSavedDrafts=draftView?.id?saved.filter(item=>item.id===draftView.id):saved;
+  const acknowledgement=w.commandRecovery;
+  const recoveredDraftReceipt=acknowledgement?.commandType==='platform.assistant.saveDraft'
+    &&acknowledgement.workspaceId===w.workspace?.id&&acknowledgement.actorId===w.session.user?.id?acknowledgement:undefined;
+  const recoveredDraft=recoveredDraftReceipt?.resultId?saved.find(item=>item.id===recoveredDraftReceipt.resultId):undefined;
+  const offerRecoveredDraft=!!recoveredDraftReceipt&&!visibleEditor&&!draftView&&!w.pending;
+  React.useEffect(()=>{
+    if(drafts&&!draftView)setDrafts(current=>current===drafts?null:current);
+  },[drafts,draftView,setDrafts]);
+  const status=cowork.checkingAvailability?<Pill tone="neutral">{uiText('正在检查任务服务')}</Pill>:taskCreationUnavailable?<Pill tone="warn">{uiText("暂不可交办")}</Pill>:configuration?.configured?<Pill tone="ai">{uiText(configuration.subscription?.connected?'平台模型已连接':'服务器模型已配置')}</Pill>:configuration?<Pill tone="warn">{uiText("模型未连接")}</Pill>:<Pill>{uiText(checking?'正在读取模型配置':'尚未核实模型配置')}</Pill>;
   const hint=selected.length ? `已引用 ${selected.length} / 12 个来源` : '';
-  const running=cowork.all.filter(t=>['queued','running','waiting_time','waiting_condition'].includes(t.state)).length;
+  const running=cowork.all.filter(t=>!t.contentRestricted&&['queued','running','waiting_time','waiting_condition'].includes(t.state)).length;
   const toggleNav=()=>{if(typeof window!=='undefined'&&window.matchMedia?.('(max-width: 1100px)').matches){setNavDrawer(true);return;}setNavOpen(v=>{const n=!v;try{localStorage.setItem('mist.xiaozhu.nav',n?'1':'0');}catch{/* 只在本页记住 */}return n;});};
   const pendingCommand=w.pending?.command;
   const pendingProposalId=pendingCommand?.type==='agent.proposal.confirm'||pendingCommand?.type==='agent.proposal.reject'
     ? pendingCommand.payload.id : undefined;
+  const pendingProposalKey=JSON.stringify([attachmentScope,pendingProposalId,w.pending?.requestId,pendingCommand?.type]);
+  const pendingProposalBinding=React.useRef({key:pendingProposalKey});
+  if(pendingProposalBinding.current.key!==pendingProposalKey)pendingProposalBinding.current={key:pendingProposalKey};
+  const [missingProposalReceipt,setMissingProposalReceipt]=React.useState<{key:string}>();
   const pendingProposalVisible=!!pendingProposalId&&proposals.some(proposal=>proposal.id===pendingProposalId)
     &&visibleTasks.some(task=>task.waitingProposalIds.includes(pendingProposalId));
   const decide=async(id:string,confirm:boolean)=>{
@@ -450,25 +773,31 @@ export function AssistantPage(){
         toast(problem instanceof Error?problem.message:'操作未完成，请重试','bad');
     }
   };
+  const checkCommandReceipt=async(requestId:string):Promise<'confirmed'|'missing'|'unknown'>=>{
+    let missing=false;
+    const receipt=await w.recover({requestId,receiptOnly:true,onMissingReceipt:()=>{missing=true;}});
+    return receipt?'confirmed':missing?'missing':'unknown';
+  };
   const recoverProposal=async(id:string)=>{
     const requestId=w.pending?.requestId;
     if(!requestId||id!==pendingProposalId||w.saving||!w.isCurrent())return;
+    const binding=pendingProposalBinding.current;
     try {
-      const receipt=await w.recover({requestId,receiptOnly:true});
+      const outcome=await checkCommandReceipt(requestId);
       if(live.current!==scope||!w.isCurrent())return;
-      if(receipt)void cowork.reload();
-      else if(liveConversation.current===conversationId)setProposalId(id);
+      if(outcome==='confirmed')void cowork.reload();
+      else if(pendingProposalBinding.current===binding){
+        setMissingProposalReceipt(outcome==='missing'?binding:undefined);
+        setProposalId(id);
+      }
     } catch (problem) {
       if(live.current===scope&&liveConversation.current===conversationId)
         toast(problem instanceof Error?problem.message:'操作未完成，请重试','bad');
     }
   };
-  const hasThread=useTaskThread?visibleTasks.length>0:messages.length>0||busy;
-  // 未读：别的对话里有已办完、还没看过的回复。只记在本机；首次载入时把现有对话都记为已看，避免一上来全是未读。
-  const seenKey='mist.xiaozhu.seen:'+scope,[seen,setSeen]=React.useState<Record<string,string>|null>(null);
-  React.useEffect(()=>{try{const raw=localStorage.getItem(seenKey);setSeen(raw?JSON.parse(raw):null);}catch{setSeen(null);}},[seenKey]);
-  React.useEffect(()=>{if(cowork.loading||!showTaskHistory)return;setSeen(old=>{const base=old??Object.fromEntries(conversations.map(c=>[c.id,c.lastAt]));const cur=conversations.find(c=>c.id===conversationId);const next=cur&&base[cur.id]!==cur.lastAt?{...base,[cur.id]:cur.lastAt}:base;if(next!==old){try{localStorage.setItem(seenKey,JSON.stringify(Object.fromEntries(Object.entries(next).slice(-300))));}catch{/* 只在本页记住 */}}return next;});},[conversations,conversationId,cowork.loading,cowork.available,seenKey]);
-  const unread=React.useMemo(()=>new Set(seen?conversations.filter(c=>c.id!==conversationId&&!c.active&&(!seen[c.id]||seen[c.id]<c.lastAt)).map(c=>c.id):[]),[seen,conversations,conversationId]);
+  const hasThread=useTaskThread?visibleTasks.length>0:visibleMessages.length>0||busy;
+  const unread=useXiaozhuUnreadReports(scope,w.session.user?.id,w.workspace?.id,
+    canChat&&!readOnlyRoute&&!cowork.loading&&!cowork.error,conversationId,conversations,cowork.historyObservedAt);
   const [renaming,setRenaming]=React.useState<string|undefined>(undefined),[removing,setRemoving]=React.useState<string|undefined>(undefined);
   const rename=(id:string,title:string)=>{void meta.save(id,{title}).catch(e=>toast(e instanceof Error?e.message:'未能改名','bad'));};
   const remove=async(id:string)=>{setRemoving(undefined);try{await meta.save(id,{hidden:true});if(id===conversationId)newConversation();toast(uiText('已从列表移除'));}catch(e){toast(e instanceof Error?e.message:'未能移除','bad');}};
@@ -484,17 +813,86 @@ export function AssistantPage(){
   };
   // 执行中跟随新步骤；长回答完成后，从提问和第一行读起。
   const follow=()=>{const el=scrollRef.current;if(!el)return;const turns=el.querySelectorAll('.mist-xz-turn'),last=turns[turns.length-1] as HTMLElement|undefined;const bottom=el.scrollHeight-el.clientHeight;if(last&&['queued','running'].includes(last.dataset.taskState??'')){el.scrollTop=Math.max(0,bottom);return;}const start=last?last.getBoundingClientRect().top-el.getBoundingClientRect().top+el.scrollTop-16:bottom;el.scrollTop=Math.max(0,Math.min(bottom,start));};
-  const threadKey=visibleTasks.map(t=>t.id+t.updatedAt).join()+messages.length+busy;
+  const threadKey=visibleTasks.map(t=>t.id+t.updatedAt).join()+visibleMessages.length+busy;
+  const openThreadSource=(view:string,id:string,target?:RouteTarget)=>{
+    if(!view)return;
+    const button=clickedCitation.current,region=scrollRef.current;
+    const body=button?.closest('.mist-xz-md');
+    const taskId=body?.closest<HTMLElement>('[data-task-id]')?.dataset.taskId;
+    const task=visibleTasks.find(item=>item.id===taskId&&!item.contentRestricted&&item.state!=='access_changed');
+    if(button&&body&&region?.contains(button)&&task){
+      const recordKey=button.dataset.reportRecord;
+      const citation=reportCitationButtons(body,recordKey).indexOf(button);
+      const scroller=threadCitationScroller(region);
+      const top=scroller&&scroller!==document.scrollingElement?scroller.getBoundingClientRect().top:0;
+      const offset=button.getBoundingClientRect().top-top;
+      if(citation>=0)rememberMistSource(readMistRoute(),{view:'assistant',scope,conversationId,taskId:task.id,
+        version:task.version,updatedAt:task.updatedAt,citation,offset,recordKey});
+    }
+    w.go(view,id,target);
+  };
+  const sourcePosition=nav.route.sourcePosition;
+  const returnedPosition=sourcePosition?.view==='assistant'&&sourcePosition.scope===scope
+    &&sourcePosition.conversationId===conversationId&&Number.isFinite(sourcePosition.offset)?sourcePosition:undefined;
+  const returnedTask=returnedPosition&&visibleTasks.find(item=>item.id===returnedPosition.taskId&&!item.contentRestricted
+    &&item.state!=='access_changed'&&item.version===returnedPosition.version&&item.updatedAt===returnedPosition.updatedAt);
+  const returnedTaskId=returnedTask?.id;
+  React.useLayoutEffect(()=>{
+    if(!returnedTaskId||!returnedPosition||returnedPosition===restoredCitation.current)return;
+    // Opening a task origin can add or remove a loading row above the report.
+    if(originTaskId&&(originStatus==='loading'||openedOrigin?.scope!==scope||openedOrigin.conversationId!==conversationId))return;
+    const region=scrollRef.current;
+    const turn=Array.from(region?.querySelectorAll<HTMLElement>('[data-task-id]')??[]).find(node=>node.dataset.taskId===returnedTaskId);
+    const body=turn?.querySelector('.mist-xz-md');
+    const button=body&&reportCitationButtons(body,returnedPosition.recordKey)[returnedPosition.citation];
+    if(!region||!button)return;
+    atBottomRef.current=false;
+    const align=()=>{
+      const scroller=threadCitationScroller(region);
+      const top=scroller&&scroller!==document.scrollingElement?scroller.getBoundingClientRect().top:0;
+      const delta=button.getBoundingClientRect().top-top-returnedPosition.offset;
+      if(Math.abs(delta)<1)return;
+      if(scroller?.scrollTo)scroller.scrollTo({top:scroller.scrollTop+delta,behavior:'instant'});
+      else if(scroller)scroller.scrollTop+=delta;
+      else button.scrollIntoView?.({block:'nearest'});
+    };
+    let observer:ResizeObserver|undefined;
+    const inputs=['pointerdown','keydown','wheel','touchstart'];
+    const stopAnchoring=()=>{
+      observer?.disconnect();
+      for(const input of inputs)window.removeEventListener(input,stopAnchoring,true);
+      button.removeEventListener('blur',stopAnchoring);
+    };
+    const frame=requestAnimationFrame(()=>{
+      if(!button.isConnected)return;
+      align();
+      button.focus({preventScroll:true});
+      restoredCitation.current=returnedPosition;
+      // Header/status rows may still resize. Keep the citation in place until the person resumes reading.
+      if(typeof ResizeObserver!=='undefined'&&document.activeElement===button){
+        observer=new ResizeObserver(align);
+        observer.observe(region.closest('.mist-xz')??region);
+        observer.observe(region);
+        for(const input of inputs)window.addEventListener(input,stopAnchoring,{capture:true,once:true});
+        button.addEventListener('blur',stopAnchoring,{once:true});
+      }
+    });
+    return()=>{cancelAnimationFrame(frame);stopAnchoring();};
+  },[returnedPosition,returnedTaskId,originTaskId,originStatus,openedOrigin,scope,conversationId]);
   React.useEffect(()=>{
     if(!originFocus||originFocus.conversationId!==conversationId)return;
     const region=scrollRef.current;
     const turn=Array.from(region?.querySelectorAll<HTMLElement>('[data-task-id]')??[]).find(node=>node.dataset.taskId===originFocus.taskId);
     if(!region||!turn)return;
+    // A history entry with an exact citation takes precedence over the usual jump to task start.
+    const body=turn.querySelector('.mist-xz-md');
+    if(returnedPosition&&returnedTask?.id===originFocus.taskId&&body
+      &&reportCitationButtons(body,returnedPosition.recordKey)[returnedPosition.citation]){setOriginFocus(undefined);return;}
     // Narrow Mist layouts scroll the document instead of the thread.
     if(getComputedStyle(region).overflowY==='visible'&&typeof turn.scrollIntoView==='function')turn.scrollIntoView({block:'start',inline:'nearest'});
     else region.scrollTop+=turn.getBoundingClientRect().top-region.getBoundingClientRect().top-16;
     setOriginFocus(undefined);
-  },[originFocus,conversationId,threadKey]);
+  },[originFocus,conversationId,threadKey,returnedPosition,returnedTask]);
   React.useEffect(()=>{if(atBottomRef.current)requestAnimationFrame(follow);},[threadKey]);
   // 回答排版、卡片展开等会在渲染后改变高度；停在底部时跟着到底。
   React.useEffect(()=>{const el=scrollRef.current,content=el?.firstElementChild;if(!el||!content||typeof ResizeObserver==='undefined')return;const watch=new ResizeObserver(()=>{if(atBottomRef.current)follow();});watch.observe(content);return()=>watch.disconnect();},[hasThread]);
@@ -524,13 +922,107 @@ export function AssistantPage(){
   },[hasThread]);
   const runningTasks=visibleTasks.filter(t=>['queued','running'].includes(t.state)&&t.canControl);
   const canStartTaskVoice=canChat&&cowork.available&&!cowork.loading&&!cowork.error&&!busy&&!inCall;
+  const spoken=voice.unconfirmedSpeech;
+  const currentVoiceDraft=React.useRef({ spoken, answerDrafts });
+  currentVoiceDraft.current={ spoken, answerDrafts };
+  const voiceDraftRequest=React.useRef<AbortController|undefined>(undefined);
+  const [checkingVoiceDraft,setCheckingVoiceDraft]=React.useState(false);
+  React.useEffect(()=>{
+    setCheckingVoiceDraft(false);
+    return ()=>{
+      voiceDraftRequest.current?.abort();
+      voiceDraftRequest.current=undefined;
+    };
+  },[attachmentScope,readOnlyRoute,spoken]);
+  const fillVoiceQuestion=async(text:string, taskId:string, questionId:string)=>{
+    if (voiceDraftRequest.current) return;
+    const request=new AbortController();
+    voiceDraftRequest.current=request;
+    setCheckingVoiceDraft(true);
+    const current=()=>!request.signal.aborted&&live.current===scope
+      &&liveConversation.current===conversationId&&currentVoiceDraft.current.spoken===spoken;
+    try {
+      const task=await cowork.refreshTask(taskId,request.signal,{requireCurrent:true});
+      if (!current()) return;
+      const draft=currentVoiceDraft.current.answerDrafts.get(taskAnswerDraftKey(taskId,questionId));
+      if (!canDraftVoiceAnswer(task,conversationId,questionId)||draft?.text||draft?.files.length) {
+        toast(uiText('原问题已变化，请核对后回答'),'bad');
+        return;
+      }
+      setAnswerDraft(taskId,questionId,text);
+      voice.clearUnconfirmedSpeech();
+      const original=Array.from(scrollRef.current?.querySelectorAll<HTMLElement>('[data-task-id]')??[])
+        .find(element=>element.dataset.taskId===taskId);
+      original?.querySelector<HTMLInputElement>('.mist-xz-answer input')?.focus();
+    } catch {
+      if (current()) toast(uiText('暂时无法核对原问题'),'bad');
+    } finally {
+      if (voiceDraftRequest.current===request) {
+        voiceDraftRequest.current=undefined;
+        setCheckingVoiceDraft(false);
+      }
+    }
+  };
+  const copyVoiceDraft=async(text:string)=>{
+    try {
+      if (!navigator.clipboard) throw new Error('clipboard unavailable');
+      await navigator.clipboard.writeText(text);
+      if (currentVoiceDraft.current.spoken===spoken) toast(uiText('已复制'));
+    } catch {
+      if (currentVoiceDraft.current.spoken===spoken) toast(uiText('复制失败，请手动选择文字'),'bad');
+    }
+  };
+  let voiceDraftAction:React.ComponentProps<typeof XiaozhuComposer>['voiceDraftAction'];
+  if (spoken && canStartTaskVoice && !readOnlyRoute && !cowork.busy) {
+    if (spoken.target===null && spoken.text.length<=TASK_INSTRUCTION_LIMIT
+      && !question && !files.length && !attachmentRefs.length && !selected.length && !cowork.hasPendingSubmission) {
+      voiceDraftAction={ label:'填入输入框',run:()=>{
+        setQuestion(current=>current||spoken.text);
+        voice.clearUnconfirmedSpeech();
+        field.current?.focus();
+      } };
+    } else if (spoken.target?.questionId && spoken.text.length<=2000) {
+      const { taskId, questionId }=spoken.target;
+      const task=visibleTasks.find(item=>item.id===taskId);
+      const draft=answerDrafts.get(taskAnswerDraftKey(taskId,questionId));
+      const control=cowork.controls[taskId];
+      if (canDraftVoiceAnswer(task,conversationId,questionId) && !draft?.text && !draft?.files.length
+        && !control?.busy && !control?.answerQuestionToCheck && !control?.answerReceiptPending) {
+        voiceDraftAction={ label:'填入原问题', checking:checkingVoiceDraft,
+          run:()=>void fillVoiceQuestion(spoken.text,taskId,questionId) };
+      }
+    }
+  }
   // The composer stop button is only unambiguous for one running task while the composer is idle.
   const composerStopTask=runningTasks.length===1&&cowork.available&&!busy&&!inCall&&!question.trim()?runningTasks[0]:undefined;
-  const composer=<XiaozhuComposer value={question} onChange={setQuestion} onSend={()=>void send()} onLatest={hasThread&&!atBottom?returnToLatest:undefined} ready={ready} busy={busy} working={!!composerStopTask} stopping={!!composerStopTask&&cowork.controls[composerStopTask.id]?.busy} onStop={active.current?()=>active.current?.abort():composerStopTask?()=>void cowork.cancel(composerStopTask):undefined} sources={selected} onRemoveSource={toggle} onAttach={()=>setPicker(true)} files={files} onAddFiles={cowork.available?addFiles:undefined} onRemoveFile={index=>setFiles(files.filter((_,i)=>i!==index))} attachmentRefs={attachmentRefs.map(ref=>restrictedTaskIds.has(ref.taskId)?{...ref,name:uiText('原件读取权限已变化')}:ref)} onRemoveAttachmentRef={fileId=>setAttachmentRefs(refs=>refs.filter(ref=>ref.fileId!==fileId))} voice={voice} voiceAvailable={cowork.available&&(!cowork.loading&&!cowork.error||inCall)} field={field} placeholder={uiText(canChat?'问小竹，或交代一件事':'当前账号无模型助手权限')} disabled={!canChat}/>;
-  const leftNav=<XiaozhuNav conversations={conversations} activeId={conversationId} onSelect={openConversation} onNew={newConversation} confirmCount={proposals.length} runningCount={running} ruleCount={automationRules.rules.filter(r=>r.enabled).length} draftCount={saved.length} onOpenConfirm={()=>{setNavDrawer(false);setConfirmOpen(true);}} onOpenTasks={()=>{setNavDrawer(false);nav.go('assistant',undefined,{section:'tasks'});}} onOpenRules={()=>{setNavDrawer(false);setAutomations(true);}} onOpenDrafts={()=>{setNavDrawer(false);setDrafts(true);}} unread={unread} renaming={renaming?.startsWith('nav:')?renaming.slice(4):undefined} setRenaming={id=>setRenaming(id?'nav:'+id:undefined)} onRename={rename} onRemove={id=>setRemoving(id)} hasMore={cowork.hasMore} loadingMore={cowork.loadingMore} moreError={cowork.moreError} onLoadMore={()=>void cowork.loadMore()}/>;
-  return <MistPage><ErrorNotice inlinePending={pendingProposalVisible}/><XiaozhuAutomations key={scope} scopeKey={scope} open={rulesOpen} onClose={()=>{setAutomations(false);setAutomationSeed('');if(rulesRoute)nav.go('assistant');}} workspaceId={w.workspace?.id} seed={automationSeed} newRule={newRule} returnRuleId={rulesRoute?nav.route.id:undefined}/><XiaozhuTasks refreshSignal={cowork.tasks.length} open={tasksOpen} onClose={()=>nav.go('assistant')} onTaskUpdate={cowork.applyTaskUpdate}/><AgentProposalDialog incomingAccess={w.workspace?.developmentIncomingAccess} referenceAccess={w.workspace?.developmentReferenceAccess} taskClosePlans={w.workspace?.developmentTaskClosePlans} commercialSampleLoanSources={w.workspace?.commercialSampleLoanSources} canConfirmShippingBasis={w.session.hasPermission('products:write')} state={w.state} scopeKey={attachmentScope} onRejection={w.dismissError} proposal={proposals.find(p=>p.id===proposalId)} onClose={()=>setProposalId('')} run={(command,options)=>w.run(command,options)} pendingRequestId={pendingProposalId===proposalId?w.pending?.requestId:undefined} pendingDecision={pendingProposalId!==proposalId?undefined:pendingCommand?.type==='agent.proposal.reject'?'reject':'confirm'}
-    onReplayOriginal={async requestId=>!!await w.recover({requestId})}
-    onRecoverOriginal={async requestId=>!!await w.recover({requestId,receiptOnly:true})} onDone={message=>{toast(uiText(message));void cowork.reload();}}/>
+  const visibleAttachmentRefs=attachmentRefs.map(ref=>{
+    if(ref.needsVerification)return {...ref,name:uiText('未核对的原附件')};
+    if(restrictedTaskIds.has(ref.taskId))return {...ref,name:uiText('原件读取权限已变化')};
+    const task=visibleTasks.find(item=>item.id===ref.taskId&&item.conversationId===conversationId
+      &&!item.contentRestricted&&item.state!=='access_changed');
+    const file=task?.attachments?.find(item=>item.id===ref.fileId);
+    return {...ref,name:originalNames.get(ref.fileId)??ref.name,
+      preview:task&&file?()=>previewAttachment(task,file):undefined};
+  });
+  const composer=<XiaozhuComposer value={question} onChange={setQuestion} onSend={()=>void send()} onLatest={hasThread&&!atBottom?returnToLatest:undefined} ready={ready} busy={draftBusy} submissionStatus={cowork.busy?uiText(cowork.submittingHere?'正在提交任务':'另一对话正在提交'):undefined} working={!!composerStopTask} stopping={!!composerStopTask&&cowork.controls[composerStopTask.id]?.busy} onStop={active.current?()=>active.current?.abort():composerStopTask?()=>void cowork.cancel(composerStopTask):undefined} sources={selected} onRemoveSource={toggle} onAttach={trigger=>setPicker(trigger??'button')} files={files} missingLocalFiles={missingLocalFiles} onDiscardMissingFiles={()=>setMissingLocalFiles(0)} attachmentError={currentAttachmentIssue?.message} onAddFiles={!readOnlyRoute&&cowork.available&&!uncheckedAttachments.length?addFiles:undefined} onRemoveFile={index=>{setAttachmentIssue(undefined);setFiles(files.filter((_,i)=>i!==index));}} attachmentRefs={[...visibleAttachmentRefs,...selectedMailFiles]} onRemoveAttachmentRef={fileId=>{
+      setAttachmentIssue(undefined);
+      if(mailAttachmentRefs.some(ref=>ref.fileId===fileId))removeMailAttachment(fileId);
+      else setAttachmentRefs(refs=>refs.filter(ref=>ref.fileId!==fileId));
+    }} voice={voice} voiceDraftAction={voiceDraftAction} onCopySpeech={text=>void copyVoiceDraft(text)} voiceAvailable={!readOnlyRoute&&cowork.available&&(!cowork.loading&&!cowork.error||inCall)} field={field} placeholder={uiText(!canChat?'当前账号无模型助手权限':!hasWorkspace?w.loading?'正在读取公司业务…':'等待公司业务数据':readOnlyRoute?'向小竹提问':'问小竹，或交代一件事')} disabled={!canChat||!hasWorkspace}/>;
+  const pendingOnlyConversations=[...cowork.pendingConversationIds].filter(id=>
+    !conversations.some(item=>item.id===id)&&!meta.items.some(item=>item.id===id&&item.hidden))
+    .map(id=>({id,title:(id===conversationId?question:inactiveDrafts.get(id)?.question)?.trim().split('\n')[0].slice(0,32)
+      ||uiText('提交结果待核对')}));
+  const leftNav=<XiaozhuNav conversations={conversations} pendingReceipts={cowork.pendingConversationIds}
+    pendingOnlyConversations={pendingOnlyConversations} activeId={conversationId} onSelect={openConversation} onNew={newConversation} confirmCount={proposals.length} runningCount={running} ruleCount={automationRules.rules.filter(r=>r.enabled).length} draftCount={saved.length} onOpenConfirm={()=>{setNavDrawer(false);setConfirmOpen(true);}} onOpenTasks={()=>{setNavDrawer(false);nav.go('assistant',undefined,{section:'tasks'});}} onOpenRules={()=>{setNavDrawer(false);setAutomations(true);}} onOpenDrafts={()=>{setNavDrawer(false);setDrafts({scope});}} unread={unread} renaming={renaming?.startsWith('nav:')?renaming.slice(4):undefined} setRenaming={id=>setRenaming(id?'nav:'+id:undefined)} onRename={rename} onRemove={id=>setRemoving(id)} hasMore={cowork.hasMore} loadingMore={cowork.loadingMore} moreError={cowork.moreError} onLoadMore={()=>void cowork.loadMore()}/>;
+  return <MistPage><ErrorNotice inlinePending={pendingProposalVisible}/>
+    {offerRecoveredDraft&&(recoveredDraft?<Banner tone="ok" title={uiText('原操作已保存')} actions={<Button onClick={()=>{
+      if(w.isCurrent()&&live.current===scope)setDrafts({scope,id:recoveredDraft.id});
+    }}>{uiText('查看原草稿')}</Button>}/>:<Banner tone="warn" title={uiText('草稿已不可见')}/>)}
+    <XiaozhuAutomations key={scope} scopeKey={scope} open={rulesOpen} onClose={()=>{setAutomations(false);setAutomationSeed('');if(rulesRoute)nav.go('assistant');}} workspaceId={w.workspace?.id} seed={automationSeed} newRule={newRule} returnRuleId={rulesRoute?(nav.route.automationId??nav.route.id):undefined} returnTaskId={rulesRoute&&nav.route.automationId?nav.route.id:undefined}/><XiaozhuTasks refreshSignal={cowork.tasks.length} open={tasksOpen} onClose={()=>nav.go('assistant')} onTaskUpdate={cowork.applyTaskUpdate}/><AgentProposalDialog incomingAccess={w.workspace?.developmentIncomingAccess} referenceAccess={w.workspace?.developmentReferenceAccess} taskClosePlans={w.workspace?.developmentTaskClosePlans} commercialSampleLoanSources={w.workspace?.commercialSampleLoanSources} canConfirmShippingBasis={w.session.hasPermission('products:write')} state={w.state} scopeKey={attachmentScope} onRejection={w.dismissError} proposal={proposals.find(p=>p.id===proposalId)} onClose={()=>{setMissingProposalReceipt(undefined);setProposalId('');}} run={(command,options)=>w.run(command,options)} pendingRequestId={pendingProposalId===proposalId?w.pending?.requestId:undefined} pendingDecision={pendingProposalId!==proposalId?undefined:pendingCommand?.type==='agent.proposal.reject'?'reject':'confirm'}
+    missingOriginalReceipt={missingProposalReceipt===pendingProposalBinding.current}
+    onReplayOriginal={async requestId=>{setMissingProposalReceipt(undefined);return !!await w.recover({requestId});}}
+    onRecoverOriginal={requestId=>{setMissingProposalReceipt(undefined);return checkCommandReceipt(requestId);}} onDone={message=>{toast(uiText(message));void cowork.reload();}}/>
     <Drawer open={navDrawer} onClose={()=>setNavDrawer(false)} title={uiText('对话列表')} tone="ai">{leftNav}</Drawer>
     <Drawer open={confirmOpen} onClose={()=>setConfirmOpen(false)} title={uiText('待我确认')} tone="ai"><XiaozhuProposalList proposals={proposals} onOpen={id=>{setConfirmOpen(false);setProposalId(id);}}/></Drawer>
     <Dialog open={!!removing} onClose={()=>setRemoving(undefined)} title={uiText('从列表移除这段对话？')} description={uiText('办理记录和待确认事项仍会保留。')} tone="warn" footer={<><Button variant="quiet" onClick={()=>setRemoving(undefined)}>{uiText('取消')}</Button><Button variant="danger" onClick={()=>removing&&void remove(removing)}>{uiText('移除')}</Button></>}/>
@@ -539,11 +1031,18 @@ export function AssistantPage(){
       <div className="mist-xz-main">
         <div className="mist-xz-head"><h1 className="mist-sr-only">{uiText('小竹')}</h1>{showTaskHistory&&<IconButton className="mist-xz-navtoggle" icon={navOpen?PanelLeftClose:PanelLeftOpen} label={uiText('对话列表')} aria-pressed={navOpen} onClick={toggleNav}/>}{!cowork.available&&status}{!cowork.available&&<IconButton icon={RefreshCw} label={uiText("检查模型配置")} disabled={checking||busy} onClick={()=>void check()}/>}{cowork.available&&hasThread&&current&&(renaming==='head:'+current.id?<span className="mist-xz-headtitle"><TitleEditor initial={current.title} onDone={title=>{setRenaming(undefined);if(title)rename(current.id,title);}}/></span>:<span className="mist-xz-headtitle"><span title={current.title}>{current.title}</span><ActionMenu icon={ChevronDown} label={uiText('对话操作')} items={[{label:'重命名',icon:PenLine,onSelect:()=>setRenaming('head:'+current.id)},{label:'从列表移除',icon:Trash2,tone:'bad',onSelect:()=>setRemoving(current.id)}]}/></span>)}<span className="mist-spacer"/>
           {cowork.available&&hasThread&&<IconButton className="mist-xz-newicon" icon={SquarePen} label={uiText('新对话')} onClick={newConversation}/>}
-          {!showTaskHistory&&<IconButton icon={FileText} label={uiText('草稿')} count={saved.length||undefined} onClick={()=>setDrafts(true)}/>}
+          {!readOnlyRoute&&showTaskHistory&&messages.length>0&&<Button variant="quiet" onClick={()=>nav.go('assistant',undefined,{section:'read-only'})}>{uiText('只读对话')}</Button>}
+          {readOnlyRoute&&<Button variant="quiet" onClick={()=>nav.go('assistant')}>{uiText('返回工作任务')}</Button>}
+          {!readOnlyRoute&&!showTaskHistory&&!cowork.checkingAvailability&&canChat&&w.workspace?.id&&<IconButton icon={Zap} label={uiText('自动规则')} onClick={()=>setAutomations(true)}/>}
+          {!showTaskHistory&&<IconButton icon={FileText} label={uiText('草稿')} count={saved.length||undefined} onClick={()=>setDrafts({scope})}/>}
           {!cowork.available&&hasThread&&<IconButton icon={SquarePen} label={uiText('新对话')} onClick={newConversation}/>}
         </div>
         {!cowork.available&&configuration&&!configuration.configured&&<div className="mist-xz-col mist-xz-banner"><Banner tone="warn" title={uiText("生成模型尚未连接到此公司")}>{uiText(configuration.subscription?'请平台管理员连接平台模型。':'服务器未配置可用模型。')}{uiText("仍可引用业务记录并保存文字草稿。")}</Banner></div>}
-        {cowork.progressStale&&<div className="mist-xz-col mist-xz-banner"><Banner variant="status" tone="warn" title={uiText("进度暂未更新，正在重试")}/></div>}
+        {!useTaskThread&&(readOnlyHistory.unavailable?<div className="mist-xz-col mist-xz-banner"><Banner variant="status" tone="warn" title={uiText('历史答复暂时无法核对')}
+          actions={<Button aria-label={uiText('重试核对历史答复')} onClick={readOnlyHistory.retry}>{uiText('重试')}</Button>}/></div>
+          :readOnlyHistory.hidden&&<div className="mist-xz-col mist-xz-banner"><Banner variant="status" tone="warn" title={uiText('部分历史答复需重新核对')}/></div>)}
+        {!!uncheckedAttachments.length&&attachmentCheckFailure===attachmentScope&&<div className="mist-xz-col mist-xz-banner"><Banner variant="status" tone="warn" title={uiText('无法核验原件')}
+          actions={<Button aria-label={uiText('重试核对原附件')} onClick={retryAttachmentCheck}>{uiText('重试')}</Button>}/></div>}
         {originTaskId&&originStatus&&<div className="mist-xz-col mist-xz-banner">
           <Banner variant="status" tone={originStatus==='loading'?'neutral':'warn'} title={uiText(originStatus==='loading'?'正在查找原对话':'任务暂时无法核对')}
             actions={originStatus==='unavailable'?<><Button onClick={()=>setOriginAttempt(value=>value+1)}>{uiText('重试')}</Button>
@@ -553,17 +1052,19 @@ export function AssistantPage(){
         {(cowork.sendError||cowork.hasPendingSubmission&&!cowork.loading)&&<div className="mist-xz-col mist-xz-banner"><Banner variant="status" tone="warn" title={uiText(cowork.sendError||'提交结果待核对')} actions={cowork.hasPendingSubmission?<Button disabled={busy||cowork.checkingReceipt} loading={cowork.checkingReceipt} onClick={()=>void cowork.checkSubmission()}>{uiText('核对提交结果')}</Button>:undefined}/></div>}
         {recoveredSubmission&&<div className="mist-xz-col mist-xz-banner"><Banner variant="status" tone="ok" title={uiText('已找回提交的任务')}/></div>}
         {canChat&&cowork.loading&&!hasThread?<div className="mist-xz-scroll"><div className="mist-xz-col mist-xz-loading" role="status" aria-label={uiText('正在读取对话')}><i/><i/><i/><i/></div></div>:hasThread?<>
-          <div className="mist-xz-scroll" ref={scrollRef} onScroll={e=>{const el=e.currentTarget,near=el.scrollHeight-el.scrollTop-el.clientHeight<96;atBottomRef.current=near;setAtBottom(near);}}>
+          <div className="mist-xz-scroll" ref={scrollRef} onClickCapture={event=>{
+            clickedCitation.current=event.target instanceof Element?event.target.closest<HTMLButtonElement>('.mist-xz-md button.mist-xz-ref'):null;
+          }} onScroll={e=>{const el=e.currentTarget,near=el.scrollHeight-el.scrollTop-el.clientHeight<96;atBottomRef.current=near;setAtBottom(near);}}>
             <div className="mist-xz-col">
-              {useTaskThread?<XiaozhuThread tasks={visibleTasks} onVoiceTask={canStartTaskVoice?(task,questionId)=>void voice.start(task.id,questionId):undefined} onPreviewAttachment={previewAttachment} onDownloadAttachment={downloadAttachment} controls={cowork.controls} composerStopTaskId={composerStopTask?.id} onReuseAttachment={cowork.available&&!busy&&!inCall?reuseAttachment:undefined} index={index} proposals={w.state?.agentProposals??[]} onOpenFile={fileId=>{const file=w.state?.files.find(f=>f.id===fileId);if(!file){toast(uiText('文件已不可见'),'bad');return;}void w.downloadFile(file).catch((e:Error)=>toast(e.message,'bad'));}} onAnswer={(t,id,text)=>void cowork.answer(t,id,text)} onCancel={t=>void cowork.cancel(t)} onRetry={cowork.available?retryTask:undefined} retryBlocked={retryBlocked} onCopy={text=>{void navigator.clipboard?.writeText(text).then(()=>toast(uiText('已复制')),()=>toast(uiText('复制失败，请手动选择文字'),'bad'));}} onDraft={text=>draft(text)} onAutomate={text=>{setAutomationSeed(text);setAutomations(true);}} onOpenRecord={(view,id,target)=>{if(view)w.go(view,id,target);}} onProposal={setProposalId} onDecide={decide} proposalsBlocked={w.saving||!!w.pending||!!w.pendingCreate} pendingProposalId={pendingProposalId} onRecoverProposal={recoverProposal}/>
-              :<div className="mist-xz-thread">{messages.map((m,i)=>m.role==='user'?<div key={i} className="mist-xz-turn"><div className="mist-xz-user">{m.content}</div></div>:<div key={i} className="mist-xz-turn"><XiaozhuTurnShell><XiaozhuMarkdown text={m.content} index={index} onOpen={(view,id,target)=>w.go(view,id,target)}/>{m.truncated&&<p className="mist-xz-note">{uiText("回复较长，已截断。可缩小问题范围继续询问。")}</p>}
+              {useTaskThread?<XiaozhuThread tasks={visibleTasks} originalRepairWorkspaceId={w.workspace?.id} onOriginalAccessChanged={cowork.applyTaskUpdate} onOriginalRestored={(id,signal,item)=>{if(item)cowork.applyTaskUpdate(item);else void cowork.refreshTask(id,signal,{requireCurrent:true}).catch(()=>undefined);}} staleProgressIds={cowork.staleProgressIds} onRecheckProgress={cowork.recheckProgress} onCheckAnswerReceipt={cowork.checkAnswerReceipt} offerProgressRecheck={taskCreationUnavailable} workLog={{expanded:workLogExpanded,setExpanded:setWorkLogExpanded}} answerDraft={{read:(taskId,questionId)=>answerDrafts.get(taskAnswerDraftKey(taskId,questionId))?.text??'',write:setAnswerDraft,readFiles:conversation.readAnswerFiles,writeFiles:conversation.setAnswerFiles}} onVoiceTask={canStartTaskVoice?(task,questionId)=>void voice.start(task.id,questionId):undefined} onPreviewAttachment={previewAttachment} onDownloadAttachment={downloadAttachment} controls={cowork.controls} composerStopTaskId={composerStopTask?.id} onReuseAttachment={cowork.available&&!busy&&!inCall&&!uncheckedAttachments.length?reuseAttachment:undefined} proposals={w.state?.agentProposals??[]} onOpenFile={fileId=>{const file=w.state?.files.find(f=>f.id===fileId);if(!file){toast(uiText('文件已不可见'),'bad');return;}void w.downloadFile(file).catch((e:Error)=>toast(e.message,'bad'));}} onAnswer={(t,id,text,files)=>void cowork.answer(t,id,text,files)} onCheckAnswer={(t,id)=>void cowork.checkAnswer(t,id)} onCancel={t=>void cowork.cancel(t)} onResume={cowork.available?t=>void cowork.resume(t):undefined} onCheckResume={t=>void cowork.checkResume(t)} onCheckStop={t=>void cowork.checkStop(t)} onRetry={cowork.available?retryTask:undefined} retryBlocked={retryBlocked} onCopy={text=>{void navigator.clipboard?.writeText(text).then(()=>toast(uiText('已复制')),()=>toast(uiText('复制失败，请手动选择文字'),'bad'));}} onDraft={task=>draft(task.result,task)} onAutomate={text=>{setAutomationSeed(text);setAutomations(true);}} onOpenRecord={openThreadSource} onProposal={setProposalId} onRefreshProposals={refreshConfirmations} refreshingProposals={w.loading||w.saving} onDecide={decide} proposalsBlocked={w.saving||!!w.pending||!!w.pendingCreate} pendingProposalId={pendingProposalId} onRecoverProposal={recoverProposal}/>
+              :<div className="mist-xz-thread">{visibleMessages.map((m,i)=>m.role==='user'?<div key={i} className="mist-xz-turn"><div className="mist-xz-user">{m.content}</div></div>:<div key={i} className="mist-xz-turn"><XiaozhuTurnShell><XiaozhuMarkdown text={m.content} index={index} onOpen={(view,id,target)=>w.go(view,id,target)}/>{m.truncated&&<p className="mist-xz-note">{uiText("回复较长，已截断。可缩小问题范围继续询问。")}</p>}
                 <div className="mist-xz-acts">{m.sources?.map(source=><Button key={source.id} size="sm" variant="quiet" iconRight={ArrowRight} onClick={()=>w.go(source.view,source.entityId)}>{uiText(source.label)}</Button>)}{canChat&&<Button size="sm" variant="quiet" icon={FileText} onClick={()=>draft(m.content)}>{uiText("保存草稿")}</Button>}</div></XiaozhuTurnShell></div>)}
                 {busy&&<div className="mist-xz-turn"><XiaozhuTurnShell><span className="mist-xz-shimmer" aria-label={uiText("小竹正在回复")}>{uiText('正在思考')}</span></XiaozhuTurnShell></div>}</div>}
               <div ref={end}/>
             </div>
           </div>
           <div className="mist-xz-dock" ref={composerDock}><div className="mist-xz-col">{error&&<Banner tone="bad" title={uiText("助手请求未完成")}>{uiText(error)}{uiText("。问题已保留，可直接重试。")}</Banner>}{checkedTask&&<p className="mist-xz-hint" role="status">{(statusCheck?.named?checkedTask.name:uiText('当前任务'))+' · '+uiText(xiaozhuTaskStatusLabel(checkedTask))}</p>}{composer}{hint&&<p className="mist-xz-hint">{uiText(hint)}</p>}</div></div>
-        </>:<div className="mist-xz-scroll"><div className="mist-xz-col">{error&&<Banner tone="bad" title={uiText("助手请求未完成")}>{uiText(error)}{uiText("。问题已保留，可直接重试。")}</Banner>}<XiaozhuEmpty name={w.session.user?.displayName} suggestions={xiaozhuSuggestions(w.state)} onPick={p=>{setQuestion(uiText(p));field.current?.focus();}}>{composer}{hint&&<p className="mist-xz-hint">{uiText(hint)}</p>}</XiaozhuEmpty></div></div>}
+        </>:<div className="mist-xz-scroll"><div className="mist-xz-col">{error&&<Banner tone="bad" title={uiText("助手请求未完成")}>{uiText(error)}{uiText("。问题已保留，可直接重试。")}</Banner>}<XiaozhuEmpty name={w.session.user?.displayName} suggestions={xiaozhuSuggestions(w.state)} suggestionsDisabled={!hasWorkspace||cowork.submittingHere} onPick={p=>{setQuestion(uiText(p));field.current?.focus();}}>{composer}{hint&&<p className="mist-xz-hint">{uiText(hint)}</p>}</XiaozhuEmpty></div></div>}
       </div>
     </div>
     <Drawer open={!!activeStatusChoices} onClose={()=>setStatusChoices(undefined)} title={uiText('选择要核对的任务')}>
@@ -577,35 +1078,56 @@ export function AssistantPage(){
         </div>
       ))}</div>
     </Drawer>
-    <Drawer open={picker} onClose={()=>setPicker(false)} title={uiText("引用资料")}>
+    <Drawer open={!!picker} onClose={()=>setPicker(false)} title={uiText("引用资料")}>
       <Toolbar>
-        <Select aria-label={uiText("检索对象")} value={kind} options={[{value:'attachments',label:'对话附件'},{value:'orders',label:'订单'},{value:'customers',label:'客户'},{value:'purchases',label:'采购'},{value:'shipments',label:'出运'},{value:'developments',label:'开发案'},{value:'invoices',label:'发票'},{value:'risks',label:'风险'}]} onChange={e=>{setKind(e.target.value);setQuery('');}}/>
-        <TextInput aria-label={uiText(pickingAttachments?'附件文件名':'业务关键词')} placeholder={uiText(pickingAttachments?'附件文件名':'编号、客户或状态')} value={query} onChange={e=>setQuery(e.target.value)}/>
+        <Select aria-label={uiText("检索对象")} value={readOnlyRoute&&sourceKind==='attachments'?'orders':sourceKind} options={[...(readOnlyRoute?[]:[{value:'attachments',label:'对话附件'}]),...(canReferenceMail?[{value:'emails',label:'邮件'}]:[]),{value:'orders',label:'订单'},{value:'customers',label:'客户'},{value:'purchases',label:'采购'},{value:'shipments',label:'出运'},{value:'developments',label:'开发案'},{value:'invoices',label:'发票'},{value:'risks',label:'风险'}]} onChange={e=>{setKind(e.target.value);setQuery('');}}/>
+        <TextInput data-mist-initial-focus={picker==='keyboard'?true:undefined} aria-label={uiText(pickingAttachments?'附件文件名':sourceKind==='emails'?'邮件关键词':'业务关键词')} placeholder={uiText(pickingAttachments?'附件文件名':sourceKind==='emails'?'主题或发件人':'编号、客户或状态')} value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={addSourceFromSearch}/>
       </Toolbar>
-      {pickingAttachments&&error===attachmentLimitMessage&&<Banner tone="warn" title={uiText(attachmentLimitMessage)}/>}
-      {pickingAttachments?<>{attachmentChoices.size?<div className="mist-chat-picks">{[...attachmentChoices.values()].map(({task,file})=>{
+      {(pickingAttachments||sourceKind==='emails')&&currentAttachmentIssue?.reference&&<Banner tone="warn" title={currentAttachmentIssue.message}/>}
+      {pickingAttachments?<>{attachmentChoices.length?<div className="mist-chat-picks">{attachmentChoices.map(({task,file,displayName})=>{
         const on=attachmentRefs.some(ref=>ref.fileId===file.id);
         return <div key={file.id} className="mist-chat-pick" data-on={on||undefined}>
-          <div className="mist-chat-pick-t"><b>{file.name}</b><span>{task.name}</span></div>
-          <PreviewOriginal name={file.name} onPreview={()=>previewAttachment(task,file)}/>
-          <DownloadOriginal name={file.name} onDownload={()=>downloadAttachment(task,file)}/>
-          <Button size="sm" variant={on?'secondary':'ai'} aria-pressed={on} aria-label={ui`${on?'移除附件':'引用附件'} ${file.name}`} disabled={busy||!on&&!cowork.available}
-            onClick={()=>{if(on){setAttachmentRefs(refs=>refs.filter(ref=>ref.fileId!==file.id));setError('');}else reuseAttachment(task,file);}}>{uiText(on?'移除附件':'加入问题')}</Button>
+          <div className="mist-chat-pick-t"><b>{displayName}</b><span>{task.name}{displayName!==file.name&&<> · <time dateTime={task.createdAt}>{businessWhen(task.createdAt)}</time></>}</span></div>
+          <PreviewOriginal name={displayName} onPreview={()=>previewAttachment(task,file)}/>
+          <DownloadOriginal name={displayName} onDownload={()=>downloadAttachment(task,file)}/>
+          <Button size="sm" variant={on?'secondary':'ai'} aria-pressed={on} aria-label={ui`${on?'移除附件':'引用附件'} ${displayName}`} disabled={draftBusy||!on&&(!cowork.available||!!uncheckedAttachments.length)}
+            onClick={()=>{if(on){setAttachmentRefs(refs=>refs.filter(ref=>ref.fileId!==file.id));setAttachmentIssue(undefined);}else reuseAttachment(task,file);}}>{uiText(on?'移除附件':'加入问题')}</Button>
         </div>;
       })}</div>:<EmptyState title={uiText(cowork.loading?'正在读取对话':cowork.hasMore?'已加载的对话中没有匹配附件':query.trim()?'没有匹配的附件':'此对话暂无附件')} compact/>}
         {cowork.hasMore&&<XiaozhuMoreHistory loading={cowork.loadingMore} error={cowork.moreError} onLoad={()=>void cowork.loadMore()}/>}
       </>
-       :w.loading?<EmptyState title={uiText("正在读取业务记录")} compact/>:data.length?<div className="mist-chat-picks">{data.map(r=>{const on=ids.includes(r.id);return <div key={r.id} className="mist-chat-pick" data-on={on||undefined}><div className="mist-chat-pick-t"><b>{uiText(r.label)}</b><span>{r.detail}</span></div><Button size="sm" variant="quiet" onClick={()=>w.go(r.view,r.entityId)}>{uiText("打开来源")}</Button><Button size="sm" variant={on?'secondary':'ai'} aria-pressed={on} aria-label={ui`${on?'移除来源':'加入问题'} ${r.label}`} disabled={busy||(!on&&selected.length>=12)} onClick={()=>toggle(r)}>{uiText(on?'移除来源':'加入问题')}</Button></div>;})}</div>:<EmptyState title={uiText(canReadSource?'没有匹配的记录':'无权查看此类记录')} description={uiText(canReadSource?'调整检索对象或关键词后再试。':'请切换检索对象，或联系管理员开通查看权限。')} compact/>}
+       :w.loading?<EmptyState title={uiText("正在读取业务记录")} compact/>:data.length?<div className="mist-chat-picks">{data.map(r=>{const on=ids.includes(r.id);return <React.Fragment key={r.id}><div className="mist-chat-pick" data-on={on||undefined}><div className="mist-chat-pick-t"><b>{uiText(r.label)}</b><span>{r.detail}</span></div><Button size="sm" variant="quiet" onClick={()=>w.go(r.view,r.entityId)}>{uiText("打开来源")}</Button><Button size="sm" variant={on?'secondary':'ai'} aria-pressed={on} aria-label={ui`${on?'移除来源':'加入问题'} ${r.label}`} disabled={draftBusy||(!on&&selected.length>=12)} onClick={()=>toggle(r)}>{uiText(on?'移除来源':'加入问题')}</Button></div>
+      {sourceKind==='emails'&&on&&visibleMailAttachments(r.entityId).map(file=>{
+        const attached=mailAttachmentRefs.some(ref=>ref.messageId===r.entityId&&ref.fileId===file.id);
+        return <div key={file.id} className="mist-chat-pick" data-on={attached||undefined}>
+          <span className="mist-chat-pick-t">{file.name}</span>
+          <Button size="sm" variant={attached?'secondary':'ai'} aria-pressed={attached}
+            aria-label={ui`${attached?'移除邮件附件':'加入邮件附件'} ${file.name}`} disabled={draftBusy||!cowork.available}
+            onClick={()=>toggleMailAttachment(r.id,file)}>{uiText(attached?'移除附件':'加入附件')}</Button>
+        </div>;
+      })}
+      </React.Fragment>;})}</div>:<EmptyState title={uiText(canReadSource?'没有匹配的记录':'无权查看此类记录')} description={uiText(canReadSource?'调整检索对象或关键词后再试。':'请切换检索对象，或联系管理员开通查看权限。')} compact/>}
     </Drawer>
-    <Drawer open={drafts} onClose={()=>setDrafts(false)} title={uiText("已保存草稿")} sub={uiText("审阅后保存的回复，尚未执行任何业务操作。")} footer={canChat?<Button icon={FileText} onClick={()=>{setDrafts(false);draft('');}}>{uiText("新建草稿")}</Button>:undefined}>
-      {saved.length?<div className="mist-chat-picks">{saved.map(d=><div key={d.id} className="mist-chat-draft"><b>{d.title}</b><p className="mist-chat-text">{d.content}</p><div className="mist-row">{d.orderId&&<SourceOrder id={d.orderId}/>}<span className="mist-note">{d.createdAt.slice(0,10)}{uiText(" · 尚未执行")}</span></div></div>)}</div>:<EmptyState title={uiText("尚无草稿")} description={uiText("在小竹的回复下点“保存草稿”即可留存。")} compact/>}
+    <Drawer open={!!draftView} onClose={()=>setDrafts(null)} title={uiText("已保存草稿")} sub={uiText("审阅后保存的回复，尚未执行任何业务操作。")} footer={canChat&&!draftView?.id?<Button icon={FileText} onClick={()=>{setDrafts(null);draft('');}}>{uiText("新建草稿")}</Button>:undefined}>
+      {visibleSavedDrafts.length?<div className="mist-chat-picks">{visibleSavedDrafts.map(d=><div key={d.id} className="mist-chat-draft"><b>{d.title}</b><p className="mist-chat-text">{d.content}</p><div className="mist-row">{d.orderId&&<SourceOrder id={d.orderId}/>}<span className="mist-note">{d.createdAt.slice(0,10)}{uiText(" · 尚未执行")}</span></div></div>)}</div>
+        :draftView?.id?<EmptyState title={uiText('草稿已不可见')} compact/>
+        :<EmptyState title={uiText("尚无草稿")} description={uiText("在小竹的回复下点“保存草稿”即可留存。")} compact/>}
     </Drawer>
-    {previewTask&&previewFile&&<FilePreview key={previewTask.id} files={previewFiles} index={previewIndex} initialPdfPage={taskPreview?.pdfPage}
+    {previewTask&&previewFile&&<FilePreview key={previewTask.id} files={previewFiles} index={previewIndex} displayNames={taskAttachmentLabels(previewFiles)}
+      initialPdfPage={typeof taskPreview?.target==='number'?taskPreview.target:undefined}
+      initialSheetName={typeof taskPreview?.target==='string'?taskPreview.target:typeof taskPreview?.target==='object'?taskPreview.target.sheet:undefined}
+    initialSheetRow={typeof taskPreview?.target==='object'?taskPreview.target.row:undefined}
       onIndex={index=>setTaskPreview({scope:attachmentScope,taskId:previewTask.id,fileId:previewFiles[index].id})}
       onClose={()=>setTaskPreview(undefined)}
-      load={()=>w.readTaskAttachment(previewTask.id,previewFile)}
-      onDownload={()=>w.downloadTaskAttachment(previewTask.id,previewFile)} />}
-    <ModuleEditorDialog spec={editor} onClose={()=>setEditor(null)}/>
+      load={(_file,signal)=>checkAttachmentAccess(previewTask.id,signal,()=>w.readTaskAttachment(previewTask.id,previewFile,signal))}
+      onDownload={()=>downloadVisibleAttachment(previewTask.id,previewFile)} />}
+    <ModuleEditorDialog spec={visibleEditor?.spec??null} onClose={()=>setEditor(current=>current===visibleEditor?null:current)}
+      onCheckPendingReceipt={async requestId=>{
+        if(!visibleEditor||reportDraftAccess.current.editor!==visibleEditor||!w.isCurrent()||live.current!==scope
+          ||visibleEditor.origin&&!canUseReportDraft(visibleEditor.origin)||w.pending?.requestId!==requestId
+          ||w.pending.command?.type!=='platform.assistant.saveDraft')return 'unknown';
+        return checkCommandReceipt(requestId);
+      }}/>
   </MistPage>;
 }
 export const PLATFORM_PAGES:Record<string,React.FC>={invoices:InvoicePage,pricing:PricingPage,bom:BomPage,risks:RisksPage,claims:ClaimsPage,reports:PlatformReportsPage,dashboard:DashboardPage,'data-center':DataCenterPage,hr:HrOrganizationPage,'business-tools':BusinessToolsPage,assistant:AssistantPage};

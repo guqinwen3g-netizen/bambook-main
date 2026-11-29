@@ -602,6 +602,12 @@ function ComposePane({ state, initial, locked, onClose, onSave, onSend }: { stat
 }
 
 const PORT_ROW: React.CSSProperties = { display: 'grid', gridTemplateColumns: 'minmax(64px, 96px) minmax(0, 1fr)', gap: 8, minWidth: 0 };
+const MAIL_SERVER_PRESETS = [
+  { value: 'aliyun', label: '阿里云企业邮箱', imapHost: 'imap.qiye.aliyun.com', smtpHost: 'smtp.qiye.aliyun.com' },
+  { value: 'tencent', label: '腾讯企业邮箱', imapHost: 'imap.exmail.qq.com', smtpHost: 'smtp.exmail.qq.com' },
+  { value: 'netease', label: '网易企业邮箱', imapHost: 'imaphz.qiye.163.com', smtpHost: 'smtphz.qiye.163.com' },
+];
+const PRESET_MAIL_ENCRYPTION = { imapPort: 993, imapSecure: true, smtpPort: 465, smtpSecure: true };
 type AccountForm = EmailAccountInput & { password: string; aliasText: string };
 const blankAccount = (): AccountForm => ({ address: '', displayName: '', kind: 'personal', memberIds: [], aliases: [], aliasText: '', signature: '', password: '', transport: { imapHost: '', imapPort: 993, imapSecure: true, smtpHost: '', smtpPort: 587, smtpSecure: false, username: '' } });
 const accountForm = (a: EmailAccount): AccountForm => ({ address: a.address, displayName: a.displayName, kind: a.kind, memberIds: a.memberIds || [], aliases: a.aliases, aliasText: a.aliases.join(', '), signature: a.signature, password: '', transport: a.transport || blankAccount().transport });
@@ -610,36 +616,104 @@ const accountForm = (a: EmailAccount): AccountForm => ({ address: a.address, dis
 function AccountsDrawer({ state, me, can, canAdmin, locked, run, mail, onClose }: { state: MistState; me: string; can: boolean; canAdmin: boolean; locked: boolean; run: (command: MistCommand) => Promise<{ result: { id?: string } }>; mail: Mail; onClose: () => void }) {
   const toast = useToast(), [editing, setEditing] = React.useState<{ id?: string; form: AccountForm } | null>(null), [problem, setProblem] = React.useState(''), [binding, setBinding] = React.useState<{ id: string; password: string } | null>(null);
   const [confirming, setConfirming] = React.useState<{ kind: 'disconnect' | 'remove'; id: string; name: string } | null>(null), [removeReason, setRemoveReason] = React.useState('');
+  const [savedWithLoginError,setSavedWithLoginError]=React.useState(false);
+  const workspace=useMistWorkspace();
+  const workspaceId=workspace.workspace?.id;
+  const [pendingSave,setPendingSave]=React.useState<{requestId:string;workspaceId:string;actorId:string;address:string}>();
+  const [missingSave,setMissingSave]=React.useState<typeof pendingSave>();
+  const live=React.useRef({workspaceId,me,pendingSave});
+  live.current={workspaceId,me,pendingSave};
+  const recoverable=pendingSave&&pendingSave.workspaceId===workspaceId&&pendingSave.actorId===me
+    &&pendingSave.address===editing?.form.address ? pendingSave : undefined;
+  const checkSave=async(resend=false)=>{
+    if(!recoverable||workspace.saving||resend&&missingSave!==recoverable)return;
+    const original=recoverable;
+    const current=()=>live.current.workspaceId===original.workspaceId&&live.current.me===original.actorId
+      &&live.current.pendingSave===original;
+    try {
+      const acknowledgement=workspace.commandRecovery;
+      const alreadyRecovered=acknowledgement?.requestId===original.requestId
+        &&acknowledgement.workspaceId===original.workspaceId&&acknowledgement.actorId===original.actorId;
+      setMissingSave(undefined);
+      const receipt=alreadyRecovered?undefined:await workspace.recover({
+        requestId:original.requestId,
+        ...(resend?{}:{receiptOnly:true,onMissingReceipt:()=>{if(current())setMissingSave(original);}}),
+      });
+      if(!current())return;
+      const id=alreadyRecovered?acknowledgement.resultId:receipt?.requestId===original.requestId?receipt.result.id:undefined;
+      if(typeof id!=='string'||!id){
+        setProblem(uiText('暂未查到原提交回执'));
+        return;
+      }
+      setEditing(prev=>prev?.form.address===original.address?{...prev,id}:prev);
+      setProblem('');
+      setSavedWithLoginError(false);
+      setPendingSave(undefined);
+      toast(uiText('邮箱设置已保存'));
+    }catch(failure){if(current())setProblem(problemText(failure,'邮箱保存结果待核对'));}
+  };
   const receiving=useMailReceiving(state.email.accounts);
   const members = ((state as MistState & { members?: Array<{ userId: string; name: string }> }).members || []).filter(row => row.userId !== me);
-  const attempt = async (work: () => Promise<unknown>, done: string) => { setProblem(''); try { await work(); toast(done); return true; } catch (failure) { setProblem(problemText(failure, '操作未完成，请重试')); return false; } };
+  const attempt = async (work: () => Promise<unknown>, done: string) => { setProblem(''); setSavedWithLoginError(false); try { await work(); toast(done); return true; } catch (failure) { setProblem(problemText(failure, '操作未完成，请重试')); return false; } };
   const save = async () => {
-    if (!editing) return; const { password, aliasText, ...input } = editing.form;
+    if (!editing||recoverable) return; const { password, aliasText, ...input } = editing.form;
     const payload = { ...input, aliases: aliasText.split(/[,，\s]+/).map(item => item.trim()).filter(Boolean), memberIds: input.kind === 'shared' ? input.memberIds : [], transport: { ...input.transport, username: input.transport.username.trim() || input.address.trim() } };
     let id = editing.id;
-    const saved = await attempt(async () => { const receipt = await run({ type: 'email.account.save', payload: { ...(id ? { id } : {}), input: payload } } as MistCommand); id = String(receipt.result.id || id || ''); if (password) await mail({ kind: 'bind', accountId: id, password }); }, password ? '邮箱已保存，凭据验证通过' : '邮箱设置已保存');
-    if (saved) setEditing(null); else if (id && !editing.id) setEditing(prev => prev ? { ...prev, id } : prev);
+    let settingsSaved = false;
+    const saved = await attempt(async () => {
+      try {
+        const receipt = await run({ type: 'email.account.save', payload: { ...(id ? { id } : {}), input: payload } } as MistCommand);
+        id = receipt.result.id || id;
+      }catch(failure){
+        const intent=(failure as {mistPendingCommand?:{requestId?:unknown;workspaceId?:unknown;actorId?:unknown}}|undefined)?.mistPendingCommand;
+        if(intent&&workspaceId&&intent.workspaceId===workspaceId&&intent.actorId===me&&typeof intent.requestId==='string')
+          setPendingSave({requestId:intent.requestId,workspaceId,actorId:me,address:input.address});
+        throw failure;
+      }
+      if (!id) throw new Error(uiText('邮箱保存结果待核对'));
+      settingsSaved = true;
+      if (password) await mail({ kind: 'bind', accountId: id, password });
+    }, password ? '邮箱已保存，凭据验证通过' : '邮箱设置已保存');
+    if (saved) setEditing(null);
+    else if (settingsSaved && id) {
+      setSavedWithLoginError(true);
+      setEditing(prev => prev && prev.id===editing.id && prev.form.address===editing.form.address ? { ...prev, id } : prev);
+    }
   };
   const set = <K extends keyof AccountForm>(key: K, value: AccountForm[K]) => setEditing(prev => prev ? { ...prev, form: { ...prev.form, [key]: value } } : prev);
   const setT = <K extends keyof AccountForm['transport']>(key: K, value: AccountForm['transport'][K]) => setEditing(prev => prev ? { ...prev, form: { ...prev.form, transport: { ...prev.form.transport, [key]: value } } } : prev);
+  const applyServerPreset = (value: string) => {
+    const preset = MAIL_SERVER_PRESETS.find(item => item.value === value);
+    if (!preset) return;
+    setEditing(prev => prev && { ...prev, form: { ...prev.form, transport: {
+      ...prev.form.transport, ...PRESET_MAIL_ENCRYPTION, imapHost: preset.imapHost, smtpHost: preset.smtpHost,
+    } } });
+  };
   const f = editing?.form;
+  const transport = f?.transport;
+  const activePreset = transport?.imapSecure && transport.smtpSecure
+    && transport.imapPort === PRESET_MAIL_ENCRYPTION.imapPort && transport.smtpPort === PRESET_MAIL_ENCRYPTION.smtpPort
+    ? MAIL_SERVER_PRESETS.find(preset => preset.imapHost === transport.imapHost && preset.smtpHost === transport.smtpHost)?.value
+    : undefined;
   return <Drawer open onClose={onClose} title={uiText(editing ? (editing.id ? '修改邮箱设置' : '接入邮箱') : '邮箱账号')} sub={uiText(editing ? undefined : '个人邮箱仅本人可见；共享邮箱对接入人与所选成员可见')} size="lg"
-    footer={editing ? <div className="mist-row" style={{ width: '100%' }}><span className="mist-spacer" /><Button onClick={() => setEditing(null)}>{uiText("返回")}</Button><Button variant="primary" disabled={locked || !f!.address.trim() || !f!.displayName.trim() || !f!.transport.imapHost.trim() || !f!.transport.smtpHost.trim() || (!editing.id && !f!.password)} onClick={() => void save()}>{uiText(f!.password ? '保存并验证登录' : '保存设置')}</Button></div>
+    footer={editing ? <div className="mist-row" style={{ width: '100%' }}><span className="mist-spacer" /><Button onClick={() => setEditing(null)}>{uiText("返回")}</Button>{recoverable?<Button variant="primary" loading={workspace.saving} disabled={workspace.saving} onClick={()=>void checkSave(missingSave===recoverable)}>{uiText(missingSave===recoverable?'重发原保存请求':'核对原操作结果')}</Button>:<Button variant="primary" disabled={locked || !f!.address.trim() || !f!.displayName.trim() || !f!.transport.imapHost.trim() || !f!.transport.smtpHost.trim() || (!editing.id && !f!.password)} onClick={() => void save()}>{uiText(f!.password ? '保存并验证登录' : '保存设置')}</Button>}</div>
       : <div className="mist-row" style={{ width: '100%' }}><span className="mist-spacer" /><Button onClick={onClose}>{uiText("关闭")}</Button>{can && <Button variant="primary" icon={Plus} disabled={locked} onClick={() => { setProblem(''); setEditing({ form: blankAccount() }); }}>{uiText("接入邮箱")}</Button>}</div>}>
     <MailReceivingNotice control={receiving}/>
-    {problem && <Banner tone="bad" title={uiText("未完成")}>{problem}</Banner>}
+    {problem && <Banner tone="bad" title={uiText(savedWithLoginError && editing ? "邮箱设置已保存，登录未确认" : "未完成")}>{problem}</Banner>}
     {editing && f ? <FormGrid>
-      <Field label={uiText("邮箱地址")} required><TextInput aria-label={uiText("邮箱地址")} type="email" value={f.address} onChange={event => set('address', event.target.value)} placeholder="name@company.com" /></Field>
+      <Field label={uiText("邮箱地址")} required><TextInput aria-label={uiText("邮箱地址")} type="email" disabled={!!recoverable} value={f.address} onChange={event => set('address', event.target.value)} placeholder="name@company.com" /></Field>
       <Field label={uiText("显示名称")} required><TextInput aria-label={uiText("显示名称")} value={f.displayName} onChange={event => set('displayName', event.target.value)} /></Field>
       <Field label={uiText("类型")} required hint={uiText(canAdmin ? '共享邮箱对所选成员可见' : '接入共享邮箱需要邮件账户管理权限')}><Select aria-label={uiText("邮箱类型")} value={f.kind} onChange={event => set('kind', event.target.value as AccountForm['kind'])} options={[{ value: 'personal', label: '个人邮箱' }, ...(canAdmin || f.kind === 'shared' ? [{ value: 'shared', label: '共享邮箱' }] : [])]} /></Field>
       <Field label={uiText("别名")} hint={uiText("可用作发件身份的其他地址，逗号分隔")}><TextInput aria-label={uiText("别名")} value={f.aliasText} onChange={event => set('aliasText', event.target.value)} /></Field>
       {f.kind === 'shared' && <Field label={uiText("共享成员")} full hint={uiText("只能选择本公司已授权的账号")}>{members.length ? <div className="mist-col">{members.map(row => <Checkbox key={row.userId} checked={f.memberIds.includes(row.userId)} onChange={on => set('memberIds', on ? [...f.memberIds, row.userId] : f.memberIds.filter(id => id !== row.userId))} label={uiText(row.name)} />)}</div> : <span className="mist-note">{uiText("本公司还没有其他成员。")}</span>}</Field>}
+      <Field label={uiText("邮箱服务商")} full><Select aria-label={uiText("邮箱服务商")} value={activePreset ?? ''} disabled={locked}
+        placeholder={uiText("请选择")} onChange={event => applyServerPreset(event.target.value)} options={MAIL_SERVER_PRESETS} /></Field>
       <Field label={uiText("收信服务器（IMAP）")} required><TextInput aria-label={uiText("IMAP 服务器")} value={f.transport.imapHost} onChange={event => setT('imapHost', event.target.value)} placeholder="imap.company.com" /></Field>
       <Field label={uiText("IMAP 端口与加密")}><span style={PORT_ROW}><TextInput aria-label={uiText("IMAP 端口")} type="number" value={String(f.transport.imapPort)} onChange={event => setT('imapPort', Number(event.target.value))} /><Select aria-label={uiText("IMAP 加密")} value={f.transport.imapSecure ? 'ssl' : 'starttls'} onChange={event => setT('imapSecure', event.target.value === 'ssl')} options={[{ value: 'ssl', label: 'SSL/TLS' }, { value: 'starttls', label: 'STARTTLS' }]} /></span></Field>
       <Field label={uiText("发信服务器（SMTP）")} required><TextInput aria-label={uiText("SMTP 服务器")} value={f.transport.smtpHost} onChange={event => setT('smtpHost', event.target.value)} placeholder="smtp.company.com" /></Field>
       <Field label={uiText("SMTP 端口与加密")}><span style={PORT_ROW}><TextInput aria-label={uiText("SMTP 端口")} type="number" value={String(f.transport.smtpPort)} onChange={event => setT('smtpPort', Number(event.target.value))} /><Select aria-label={uiText("SMTP 加密")} value={f.transport.smtpSecure ? 'ssl' : 'starttls'} onChange={event => setT('smtpSecure', event.target.value === 'ssl')} options={[{ value: 'starttls', label: 'STARTTLS' }, { value: 'ssl', label: 'SSL/TLS' }]} /></span></Field>
       <Field label={uiText("登录用户名")} hint={uiText("留空则使用邮箱地址")}><TextInput aria-label={uiText("登录用户名")} value={f.transport.username} onChange={event => setT('username', event.target.value)} autoComplete="off" /></Field>
-      <Field label={uiText(editing.id ? '密码 / 授权码（重新绑定时填写）' : '密码 / 授权码')} required={!editing.id} hint={uiText("保存时先真实登录收信与发信服务器，成功后才保存；不会回显")}><TextInput aria-label={uiText("密码或授权码")} type="password" value={f.password} onChange={event => set('password', event.target.value)} autoComplete="new-password" /></Field>
+      <Field label={uiText(editing.id ? '密码 / 授权码（重新绑定时填写）' : '密码 / 授权码')} required={!editing.id}><TextInput aria-label={uiText("密码或授权码")} type="password" value={f.password} onChange={event => set('password', event.target.value)} autoComplete="new-password" /></Field>
       <Field label={uiText("签名")} full><TextArea aria-label={uiText("签名")} rows={3} value={f.signature} onChange={event => set('signature', event.target.value)} /></Field>
     </FormGrid>
     : state.email.accounts.length ? <div className="mist-col" style={{ gap: 12 }}>{state.email.accounts.map(a => {
