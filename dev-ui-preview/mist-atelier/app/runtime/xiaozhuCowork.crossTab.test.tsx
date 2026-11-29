@@ -170,6 +170,63 @@ it('discards a peer receipt queued offline on an account switch',async()=>{
   }finally{online.mockRestore();peer.close();}
 });
 
+it('retries one temporary peer receipt failure and deduplicates the same confirmed creation',async()=>{
+  let reads=0;
+  api.mockImplementation(async(url:string)=>{
+    if(url.endsWith('/personal-agent/tasks/receipt/'+requestId)){
+      if(++reads===1)throw Object.assign(Error('temporary failure'),{status:503});
+      return {item:task};
+    }
+    return listed(url);
+  });
+  await paint(<Tab name="receiver"/>);
+  const peer=new TestChannel(address(owner,company));
+  vi.useFakeTimers();
+  try{
+    await act(async()=>peer.postMessage(hint));
+    await act(async()=>peer.postMessage(hint));
+    expect(receiptReads()).toHaveLength(1);
+    await act(async()=>{await vi.advanceTimersByTimeAsync(1500);});
+    expect(receiptReads()).toHaveLength(2);
+    expect(channel('receiver').tasks.map(item=>item.id)).toEqual([taskId]);
+    await act(async()=>peer.postMessage(hint));
+    expect(receiptReads()).toHaveLength(2);
+  }finally{vi.useRealTimers();peer.close();}
+});
+
+it.each([403,429,503])('does not keep retrying a denied, throttled, or persistently failing receipt (%i)',async status=>{
+  api.mockImplementation(async(url:string)=>{
+    if(url.includes('/personal-agent/tasks/receipt/'))throw Object.assign(Error('read rejected'),{status});
+    return listed(url);
+  });
+  await paint(<Tab name="receiver"/>);
+  const peer=new TestChannel(address(owner,company));
+  vi.useFakeTimers();
+  try{
+    await act(async()=>peer.postMessage(hint));
+    await act(async()=>{await vi.advanceTimersByTimeAsync(6000);});
+    expect(receiptReads()).toHaveLength(status===503?2:1);
+    expect(channel('receiver').tasks).toEqual([]);
+  }finally{vi.useRealTimers();peer.close();}
+});
+
+it('abandons a scheduled temporary retry when the operator changes',async()=>{
+  api.mockImplementation(async(url:string)=>{
+    if(url.includes('/personal-agent/tasks/receipt/'))throw Object.assign(Error('temporary failure'),{status:503});
+    return listed(url);
+  });
+  await paint(<Tab name="receiver"/>);
+  const peer=new TestChannel(address(owner,company));
+  vi.useFakeTimers();
+  try{
+    await act(async()=>peer.postMessage(hint));
+    await paint(<Tab name="receiver" actor="another"/>);
+    await act(async()=>{await vi.advanceTimersByTimeAsync(6000);});
+    expect(receiptReads()).toHaveLength(1);
+    expect(channel('receiver').tasks).toEqual([]);
+  }finally{vi.useRealTimers();peer.close();}
+});
+
 it('drops denied, restricted or mismatched responses and cannot overwrite newer state or cross a scope change',async()=>{
   let response:()=>Promise<unknown>=async()=>{throw Object.assign(Error('Forbidden'),{status:403});};
   api.mockImplementation(async(url:string)=>url.includes('/personal-agent/tasks/receipt/')?response():listed(url));
@@ -197,9 +254,11 @@ it('drops denied, restricted or mismatched responses and cannot overwrite newer 
   await act(async()=>channel('receiver').track(newest as AgentTaskView));
   await act(async()=>finish({item:task}));
   expect(channel('receiver').tasks[0]).toMatchObject(newest);
-  await notify();
+  const lateHint={...hint,requestId:'00000000-0000-4000-8000-000000000025',taskId:'00000000-0000-4000-8000-000000000026'};
+  await act(async()=>sender.postMessage(lateHint));
+  expect(receiptReads()).toHaveLength(6);
   await paint(<Tab name="receiver" actor="another"/>);
-  await act(async()=>finish({item:task}));
+  await act(async()=>finish({item:{...task,id:lateHint.taskId}}));
   expect(channel('receiver').tasks).toEqual([]);
   sender.close();
 });
