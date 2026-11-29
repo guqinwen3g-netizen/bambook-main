@@ -719,11 +719,14 @@ export async function answerTaskQuestion(db:any,actor:TokenPayload,workspaceId:s
     const worksheetScope=attachmentScope?.worksheet;
     const worksheetChoice=worksheetScope?.rows&&!worksheetScope.fileId
       ? WORKBOOK_SELECTION_QUESTION:worksheetScope?.worksheetQuestion;
-    const updatedWorkbooks=files?.length
-      ? requestedTaskAttachmentScope(n.attachments,n.instructions,n.questions,n.attachmentReadScopes,boundWorkbookChoices(n.questions)).multiWorkbook
+    const updatedScope=files?.length
+      ? requestedTaskAttachmentScope(n.attachments,n.instructions,n.questions,n.attachmentReadScopes,boundWorkbookChoices(n.questions))
       : undefined;
-    const scopedWorkbookSupplement=updatedWorkbooks&&!updatedWorkbooks.challenges.length
-      &&files?.every(file=>updatedWorkbooks.byFile.has(file.id));
+    const updatedWorkbooks=updatedScope?.multiWorkbook;
+    const recoverableWorkbook=updatedScope?.scopeCorrection?.kind==='worksheet'?updatedScope.scopeCorrection.fileId:undefined;
+    const scopedWorkbookSupplement=updatedWorkbooks
+      &&updatedWorkbooks.challenges.every(challenge=>challenge.kind==='conflict'&&challenge.fileId===recoverableWorkbook)
+      &&files?.every(file=>updatedWorkbooks.byFile.has(file.id)||file.id===recoverableWorkbook);
     const choosingAttachmentScope=!!scopedWorkbookSupplement||!!question.workbookScopeChoice||!!question.attachmentScopeCorrection||(attachmentScope?.pdfChoice?.question??attachmentScope?.pdfVisualChoice
       ??worksheetChoice)===question.question
       ||!!worksheetScope?.needsWorksheetChoice&&isWorksheetNameQuestion(question.question);

@@ -607,9 +607,10 @@ export class MistPlatformTaskWorker{
                 if(!file)return [];
                 const pages=pdfRanges.get(correction.fileId);
                 const label='reportLabel' in file?file.reportLabel:file.name;
+                const sheet=multiWorkbook?.byFile.get(correction.fileId)
+                  ??(worksheetScope?.fileId===correction.fileId?worksheetScope:undefined);
                 const scope=correction.kind==='pdf'&&pages?{pages:pages.windows??[pages]}
-                  : correction.kind==='worksheet'&&worksheetScope?.fileId===correction.fileId
-                    ? {worksheet:worksheetScope.worksheet,rows:worksheetScope.rows}:undefined;
+                  : correction.kind==='worksheet'&&sheet?{worksheet:sheet.worksheet,rows:sheet.rows}:undefined;
                 return scope?[{file:label,...scope}]:[];
               });
               if(confirmedScopeCorrections?.length)
