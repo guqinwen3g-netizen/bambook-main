@@ -10,19 +10,19 @@ import { MemoryMistDatabase, testAuthority } from './__tests__/support';
 import { MistRepository } from './repository';
 import { MistPrivateFiles } from './files';
 import { MistAutomationWorker } from './agentAutomationWorker';
-import { AUTOMATION_HASH, automationInstructions, evaluateAutomation, type AutomationRecord } from './agentAutomations';
+import { AUTOMATION_HASH, automationInstructions, automationRecord, evaluateAutomation, shouldCommitAutomation, type AutomationRecord } from './agentAutomations';
 import { TASK_FIELD } from './agentTasks';
 
 const DAY = 86400_000, t0 = Date.parse('2026-11-07T03:00:00Z');
 const rule = (over: Partial<AutomationRecord> = {}): AutomationRecord => ({ schemaVersion: 1, id: 'r', workspaceId: 'w', ownerId: 'u', ownerName: 'u', version: 1, name: '新邮件', trigger: 'new_mail', time: '00:00', instructions: '整理', enabled: true, createdAt: '', updatedAt: '', seen: [], primed: false, runs: [], ...over });
 const inbox = (n: number, from: number, step = 60_000) => ({ email: { messages: Array.from({ length: n }, (_, i) => ({ id: 'm' + i, folder: 'inbox', subject: 's' + i, at: new Date(from + i * step).toISOString() })) } }) as any;
 
-it('never re-fires old mail in a mailbox larger than the remembered window, but still catches late mail inside the window', () => {
+it('never re-fires old mail outside the watched window, but still catches late mail inside it', () => {
   let c = rule();
   const big = inbox(2000, t0 - 30 * DAY, 20 * 60_000); // 2000 封，跨约 28 天
   let d = evaluateAutomation(c, big, t0); expect(d.fire).toBeUndefined(); c = { ...c, ...d.next };
   for (let tick = 0; tick < 3; tick++) { d = evaluateAutomation(c, big, t0 + tick * 30_000); expect(d.fire).toBeUndefined(); c = { ...c, ...d.next }; }
-  expect(c.seen.length).toBeLessThanOrEqual(3000);
+  expect(c.seen).not.toContain('m0');
   const newest = Math.max(...big.email.messages.map((m: any) => Date.parse(m.at)));
   const withNew = { email: { messages: [...big.email.messages, { id: 'new', folder: 'inbox', subject: '新询价', at: new Date(newest + 60_000).toISOString() }, { id: 'late', folder: 'inbox', subject: '迟到', at: new Date(newest - 2 * DAY).toISOString() }, { id: 'ancient', folder: 'inbox', subject: '旧邮件', at: new Date(newest - 20 * DAY).toISOString() }] } } as any;
   d = evaluateAutomation(c, withNew, t0 + 120_000);
@@ -30,6 +30,61 @@ it('never re-fires old mail in a mailbox larger than the remembered window, but 
   expect(d.fire?.sources).toEqual(['new','late'].map(id => ({path:'email.messages', id, partial:false, coverage:[]})));
   c = { ...c, ...d.next };
   expect(evaluateAutomation(c, withNew, t0 + 150_000).fire).toBeUndefined();
+});
+
+it('primes every event when the authorized baseline has 3001 rows in one window', () => {
+  const c = rule();
+  const visible = inbox(3001, t0, 0);
+  const first = evaluateAutomation(c, visible, t0);
+  expect(first.fire).toBeUndefined();
+  let current = { ...c, ...first.next };
+  for (let tick = 1; tick <= 3; tick++) {
+    const unchanged = evaluateAutomation(current, visible, t0 + tick * 30000);
+    expect(unchanged.fire).toBeUndefined();
+    expect(shouldCommitAutomation(current, unchanged, t0 + tick * 30000)).toBe(false);
+    current = { ...current, ...unchanged.next };
+  }
+  expect(current.seen).toHaveLength(3001);
+});
+
+it.each(['legacy', 'current'] as const)('does not replay a %s seen event after it becomes visible again', kind => {
+  const c = rule({ primed: true, since: t0, seen: ['m0'] });
+  const visible = inbox(1, t0);
+  const current = kind === 'legacy' ? c : { ...c, ...evaluateAutomation(rule(), visible, t0).next };
+  const hidden = evaluateAutomation(current, inbox(0, t0), t0 + 30000);
+  expect(hidden.fire).toBeUndefined();
+  const restored = evaluateAutomation({ ...current, ...hidden.next }, visible, t0 + 60000);
+  expect(restored.fire).toBeUndefined();
+  expect(restored.next.seen).toEqual(['m0']);
+});
+
+it('keeps hidden events at the exact cutoff and prunes them once they can no longer be eligible', () => {
+  const c = rule();
+  const primed = evaluateAutomation(c, inbox(1, t0), t0);
+  const later = (id: string, at: number) => ({ id, folder: 'inbox', subject: '模拟邮件', at: new Date(at).toISOString() });
+  const atBoundary = later('boundary', t0 + 7 * DAY);
+  const boundary = evaluateAutomation({ ...c, ...primed.next }, { email: { messages: [atBoundary] } } as any, t0 + 7 * DAY);
+  expect(boundary.next.seen).toContain('m0');
+  const afterBoundary = later('after', t0 + 7 * DAY + 1);
+  const advanced = evaluateAutomation({ ...c, ...boundary.next }, { email: { messages: [atBoundary, afterBoundary] } } as any, t0 + 7 * DAY + 1);
+  expect(advanced.next.seen).not.toContain('m0');
+  const restored = evaluateAutomation({ ...c, ...advanced.next }, { email: { messages: [later('m0', t0), atBoundary, afterBoundary] } } as any, t0 + 7 * DAY + 2);
+  expect(restored.fire).toBeUndefined();
+});
+
+it('retains known IDs when a legacy writer leaves mismatched timestamp metadata', () => {
+  const c = rule();
+  const primed = evaluateAutomation(c, inbox(1, t0), t0);
+  const since = t0 + 7 * DAY + 1;
+  const changedByLegacy = { ...c, ...primed.next, seen: ['legacy-id'], since };
+  const hidden = evaluateAutomation(changedByLegacy, inbox(0, t0), since);
+  expect(hidden.next.seen).toEqual(['legacy-id']);
+  expect(hidden.next.seenEventTimes).toEqual([null]);
+
+  const message = { id: 'legacy-id', folder: 'inbox', subject: '恢复可见', at: new Date(since).toISOString() };
+  const restored = evaluateAutomation({ ...changedByLegacy, ...hidden.next }, { email: { messages: [message] } } as any, since);
+  expect(restored.fire).toBeUndefined();
+  expect(restored.next.seenEventTimes).toEqual([since]);
 });
 
 it('re-primes an older rule that has no time watermark instead of firing on its backlog', () => {
@@ -210,6 +265,52 @@ it('commits a receipt burst in two tasks across a scheduler restart', async () =
   expect(current.runs.map(run => run.detail)).toEqual(['1 笔新到账', '20 笔新到账']);
 });
 
+it('keeps event observations across pause and same-trigger edits but resets them on a trigger change', async () => {
+  auth.users.get('clerk')!.permissions.push('invoices:read', 'vouchers:read', 'emails:read');
+  const firstReceipt = {
+    id: 'seen-before-pause', code: 'SIM-1', date: new Date(now).toISOString(), payer: '模拟付款方',
+    amount: 10, remaining: 10, currency: 'CNY', ref: 'SIM-PAUSE', state: 'unmatched' as const,
+  };
+  db.workspaces.get(workspaceId)!.state.receipts = [firstReceipt];
+  const saved = await repo.saveAutomation(clerk(), workspaceId, undefined, {
+    name: '到账观察', trigger: 'new_receipt', instructions: '核对本次到账',
+  });
+  const scheduler = new MistAutomationWorker(repo, { make: () => 'bma1_test', localActor: clerk, now: () => now });
+  await scheduler.tick();
+  const original = (await automationRecord(db, workspaceId, saved.id)).value;
+  expect(original.seen).toEqual([firstReceipt.id]);
+  expect(original.seenEventTimes).toEqual([now]);
+
+  const paused = await repo.setAutomationEnabled(clerk(), workspaceId, saved.id, { enabled: false, expectedVersion: original.version });
+  const nextReceipt = { ...firstReceipt, id: 'arrived-during-pause', code: 'SIM-2', ref: 'SIM-AFTER-PAUSE' };
+  db.workspaces.get(workspaceId)!.state.receipts.push(nextReceipt);
+  await scheduler.tick();
+  expect(storedTasks()).toEqual([]);
+  const edited = await repo.saveAutomation(clerk(), workspaceId, saved.id, {
+    name: '到账观察', trigger: 'new_receipt', instructions: '核对本次各笔到账', enabled: false, expectedVersion: paused.version,
+  });
+  expect((await automationRecord(db, workspaceId, saved.id)).value).toMatchObject({
+    seen: [firstReceipt.id], seenEventTimes: [now], seenEventIdsHash: original.seenEventIdsHash,
+  });
+
+  await repo.setAutomationEnabled(clerk(), workspaceId, saved.id, { enabled: true, expectedVersion: edited.version });
+  await scheduler.tick();
+  expect(storedTasks()).toHaveLength(1);
+  expect(storedTasks()[0].sources.map((source: {id: string}) => source.id)).toEqual([nextReceipt.id]);
+  taskRow(storedTasks()[0].id)!.result[TASK_FIELD].state = 'succeeded';
+  const ran = (await automationRecord(db, workspaceId, saved.id)).value;
+  await repo.saveAutomation(clerk(), workspaceId, saved.id, {
+    name: '邮件观察', trigger: 'new_mail', instructions: '整理新邮件', expectedVersion: ran.version,
+  });
+  const changed = (await automationRecord(db, workspaceId, saved.id)).value;
+  expect(changed).toMatchObject({ seen: [], primed: false });
+  expect(changed.seenEventTimes).toBeUndefined();
+  expect(changed.seenEventIdsHash).toBeUndefined();
+  await scheduler.tick();
+  expect(storedTasks()).toHaveLength(1);
+  expect((await automationRecord(db, workspaceId, saved.id)).value).toMatchObject({ seen: [], primed: true });
+});
+
 it.each(['postponed', 'updated', 'access revoked'] as const)('uses current order facts at enqueue when the first read becomes %s', async change => {
   const ws = db.workspaces.get(workspaceId)!;
   const demo = createMistState({ id:randomUUID, now:new Date(now).toISOString(), actorId:'clerk', actorName:'Clerk' });
@@ -240,8 +341,19 @@ it.each(['postponed', 'updated', 'access revoked'] as const)('uses current order
   }
 });
 
-it('rolls back task creation when the run history cannot commit', async () => {
-  const {saved, actor} = await scheduledRule();
+it('rolls back task creation and event acceptance when the rule cannot commit', async () => {
+  auth.users.get('clerk')!.permissions.push('invoices:read', 'vouchers:read');
+  const saved = await repo.saveAutomation(clerk(), workspaceId, undefined, {
+    name: '到账原子交办', trigger: 'new_receipt', instructions: '核对该笔模拟到账',
+  });
+  const [job] = (await repo.dueAutomations(10)).jobs;
+  const scheduler = new MistAutomationWorker(repo, { make: () => 'bma1_test', localActor: clerk, now: () => now });
+  const actor = await scheduler.actor(job.authority);
+  await scheduler.tick();
+  db.workspaces.get(workspaceId)!.state.receipts.push({
+    id: 'not-yet-admitted', code: 'SIM-ATOMIC', date: new Date(now).toISOString(), payer: '模拟付款方',
+    amount: 10, remaining: 10, currency: 'CNY', ref: 'SIM-ATOMIC', state: 'unmatched',
+  });
   const transact = db.$transaction.bind(db);
   let attempted = false;
   vi.spyOn(db, '$transaction').mockImplementation(run => transact(tx => {
@@ -257,9 +369,10 @@ it('rolls back task creation when the run history cannot commit', async () => {
   }));
   await expect(repo.runAutomation(actor, workspaceId, saved.id, () => 'bma1_test', now)).rejects.toThrow('automation history write failed');
   expect(storedTasks()).toEqual([]);
-  expect((await repo.listAutomations(clerk(), workspaceId)).items[0].runs).toEqual([]);
+  expect((await automationRecord(db, workspaceId, saved.id)).value).toMatchObject({ runs: [], seen: [], seenEventTimes: [] });
   expect((await repo.runAutomation(actor, workspaceId, saved.id, () => 'bma1_test', now)).fired).toBe(true);
   expect(storedTasks()).toHaveLength(1);
+  expect((await automationRecord(db, workspaceId, saved.id)).value).toMatchObject({ seen: ['not-yet-admitted'], seenEventTimes: [now] });
 });
 
 async function firstRun() {
