@@ -59,7 +59,7 @@ import { bindDueOrderScopeHash, summarizeDueOrderScope, type DueOrderScope } fro
 import {assertConnection,listConnections,getConnection,createConnection,changeConnection,type MakeAgentLease} from './agentConnections';
 import {ensurePersonalIdentity,personalIdentityId,assertPersonalVoiceAvailable,assertServiceLease,listIdentities,createIdentity,configureIdentity,issueServiceKey,revokeServiceKey,resolveServiceCredential,identityRecord,identityHistory,serviceActorFromIdentity,serviceCanManage,type MakeServiceCredential} from './agentIdentities';
 import { assertReceivingLease, receivingRecord, receivingView, setReceiving, claimReceiving, finishReceiving, blockReceiving, invalidateReceiving, dueReceiving, RECEIVE_LEASE_MS, RECEIVE_INTERVAL_MS, type MailSyncActor, type MailSyncLease, type ReceivingJob, receiveSource } from './mail/receiverRegistry';
-import { enqueueMailState, taskHasPendingMail, mailStateViews, pendingMailFields, dueMailState, readMailState, claimMailState, planMailState, rememberMailState, failMailState, completeMailState, type MailStateRecord, type MailStateAttempt } from './mail/stateQueue';
+import { enqueueMailState, taskHasPendingMail, taskHasUnappliedMail, mailStateViews, pendingMailFields, dueMailState, readMailState, claimMailState, planMailState, rememberMailState, failMailState, completeMailState, type MailStateRecord, type MailStateAttempt } from './mail/stateQueue';
 import type { MailStateObservation } from '../shared/mistMailState';
 import { AGENT_AUDIT_FIELD, AGENT_AUDIT_HASH, AGENT_AUDIT_PREFIX, agentAuditReceiptId, createAgentCommandAudit, publicCommandReceiptResult } from './agentAudit';
 import { auditFromReceipt, auditMatchesParent, auditEntry, projectAgentAudit, readableCommand } from './agentAuditRead';
@@ -845,9 +845,26 @@ export class MistRepository {
       await heartbeatTask(db,authorized,lease,running.sequence+1,Date.now());
     });
   }
+  private async mailTaskFinishInput(db:any,row:MistWorkspaceRow,actor:TokenPayload,taskId:string,input:Record<string,unknown>,task?:TaskRecord){
+    if(input.outcome!=='succeeded')return input;
+    if(await taskHasPendingMail(db,row.id,taskId))fail('PRECONDITION','请先核对待同步的邮箱操作',422);
+    // Leave malformed results to the usual finish validation rather than replacing them.
+    const result=input.result;
+    if(typeof result!=='string'||!result.trim()||result.length>4000||result.includes('\u0000')
+      ||!await taskHasUnappliedMail(db,row.id,taskId,()=>this.accessView(row,actor,scopeOf(row)).state))return input;
+    const locale=(task??(await taskRecord(db,row.id,taskId)).value).locale;
+    return {...input,outcome:'failed',result:locale==='en-US'
+      ? 'The original mailbox state was retained. At least one requested change was not applied. Check the original message.'
+      : '按「以原邮箱为准」结束了同步。至少一项邮件修改未在原邮箱生效，请回原邮件核对。'};
+  }
   async finishAgentTaskSession(prior:TokenPayload,workspaceId:string,input:Record<string,unknown>){
     if(!isAgentActor(prior)||!prior.agentTaskControlLease||!prior.agentTaskWorkerId||prior.agentTaskControlLease.workspaceId!==workspaceId)fail('FORBIDDEN','请使用本任务连接',403);
-    return this.connectionTransaction(async db=>{const{actor,row}=await this.own(db,prior,workspaceId),c=(await taskRecord(db,workspaceId,prior.agentTaskControlLease!.taskId)).value;this.assertTaskSources(row,actor,c);if(input.outcome==='succeeded'&&await taskHasPendingMail(db,workspaceId,c.id))fail('PRECONDITION','请先核对待同步的邮箱操作',422);return finishTaskSession(db,actor,prior.agentTaskControlLease!,prior.agentTaskWorkerId!,input,Date.now());});
+    return this.connectionTransaction(async db=>{
+      const{actor,row}=await this.own(db,prior,workspaceId),c=(await taskRecord(db,workspaceId,prior.agentTaskControlLease!.taskId)).value;
+      this.assertTaskSources(row,actor,c);
+      const submission=await this.mailTaskFinishInput(db,row,actor,c.id,input,c);
+      return finishTaskSession(db,actor,prior.agentTaskControlLease!,prior.agentTaskWorkerId!,submission,Date.now());
+    });
   }
   async listAgentTasks(prior:TokenPayload,workspaceId:string,cursor?:unknown){
     if(isAgentActor(prior)&&(!prior.agentServiceLease||prior.agentTaskLease))fail('FORBIDDEN','请使用执行器管理连接',403);
@@ -1473,12 +1490,16 @@ export class MistRepository {
     return this.connectionTransaction(async db=>{
       const{actor,row}=await this.own(db,prior,workspaceId);
       if(action==='heartbeat')return heartbeatTask(db,actor,prior.agentTaskLease!,input.sequence,Date.now());
-      if((action==='question'||action==='wait'||action==='finish'&&input.outcome==='succeeded')&&await taskHasPendingMail(db,workspaceId,prior.agentTaskLease!.taskId))fail('PRECONDITION','请先核对待同步的邮箱操作',422);
+      if(action==='finish'){
+        const submission=await this.mailTaskFinishInput(db,row,actor,prior.agentTaskLease!.taskId,input);
+        return finishTask(db,actor,prior.agentTaskLease!,submission,Date.now());
+      }
+      if((action==='question'||action==='wait')&&await taskHasPendingMail(db,workspaceId,prior.agentTaskLease!.taskId))fail('PRECONDITION','请先核对待同步的邮箱操作',422);
       if(action==='wait')return waitTaskUntil(db,{...prior,...actor},prior.agentTaskLease!,input,Date.now(),(c,target)=>{
         const bounded={...actor,permissionCeiling:[...c.ceiling]},visible=this.accessView(row, bounded, scopeOf(row)).state;
         return prepareTaskCondition(target,c.sources,visible,bounded);
       });
-      return action==='question'?askTaskQuestion(db,actor,prior.agentTaskLease!,input,Date.now(),correction,workbookChoice):action==='checkpoint'?checkpointTask(db,actor,prior.agentTaskLease!,input,Date.now()):finishTask(db,actor,prior.agentTaskLease!,input,Date.now());
+      return action==='question'?askTaskQuestion(db,actor,prior.agentTaskLease!,input,Date.now(),correction,workbookChoice):checkpointTask(db,actor,prior.agentTaskLease!,input,Date.now());
     });
   }
   async reserveAgentTaskRequest(prior:AgentActor,requestId:string,input:unknown){

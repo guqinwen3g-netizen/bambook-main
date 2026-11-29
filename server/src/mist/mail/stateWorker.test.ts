@@ -94,6 +94,44 @@ describe('Durable bidirectional mailbox state',()=>{
     await f.worker.tick();expect(f.box.flags).toBe(1);expect(f.box.boxes.INBOX[0].seen).toBe(true);expect(await f.states()).toEqual([]);
     const ended=await task.tool('bambook_task',{action:'finish',requestId:randomUUID(),outcome:'succeeded',result:'原邮箱状态已核对。'});expect(ended.structuredContent.item.state).toBe('succeeded');
   });
+  it.each(['retained different value','already matched','later verified same field','later local change only'] as const)(
+    'reports the actual settlement of a task-linked mailbox change (%s)', async scenario=>{
+      const f=await fixture(),m=await f.message(),task=await taskConnection(f);
+      const queued=await task.tool('bambook_execute',{requestId:randomUUID(),command:{type:'email.flag',payload:{id:m.id,flag:'read',value:true}}});
+      expect(queued.structuredContent.receipt.result.remoteQueued).toBe(true);
+      const finish=()=>task.tool('bambook_task',{action:'finish',requestId:randomUUID(),outcome:'succeeded',result:'已在原邮箱标为已读。'});
+      expect((await finish()).isError).toBe(true);
+
+      f.box.failFlag=true;
+      await f.worker.tick();
+      if(scenario==='already matched')f.box.boxes.INBOX[0].seen=true;
+      await f.command('email.state.retry',{id:m.id,acceptRemote:true});
+      await f.worker.tick();
+      expect(await f.states()).toEqual([]);
+      expect((await f.message()).remoteState.read).toBe(scenario==='already matched');
+      const records=await f.local.database.mistCommandReceipt.findMany({where:{workspaceId:f.workspaceId}});
+      const settled=records.map((row:any)=>row.result?.__mailState).find((row:any)=>row?.sourceTaskId===task.task.id);
+
+      if(scenario==='later verified same field'||scenario==='later local change only'){
+        await f.command('email.flag',{id:m.id,flag:'read',value:true});
+        expect((await f.message()).read).toBe(true);
+        expect((await f.message()).remoteState.read).toBe(false);
+        if(scenario==='later verified same field'){
+          f.box.failFlag=false;
+          await f.worker.tick();
+          expect((await f.message()).remoteState.read).toBe(true);
+        }
+      }
+      const result=(await finish()).structuredContent.item;
+      if(scenario==='already matched'||scenario==='later verified same field'){
+        expect(result).toMatchObject({state:'succeeded',result:'已在原邮箱标为已读。'});
+      }else{
+        expect(result).toMatchObject({state:'failed',result:expect.stringContaining('以原邮箱为准')});
+        expect(result.result).not.toContain('已在原邮箱标为已读');
+      }
+      expect(settled?.settlement).toBe(scenario==='already matched'?undefined:'retained_remote');
+    },
+  );
   it('does not perform queued mail I/O after task cancellation, while an explicit human retry can reconcile the saved intent',async()=>{
     const f=await fixture(),m=await f.message(),task=await taskConnection(f);
     const queued=await task.tool('bambook_execute',{requestId:randomUUID(),command:{type:'email.flag',payload:{id:m.id,flag:'read',value:true}}});expect(queued.isError).not.toBe(true);
