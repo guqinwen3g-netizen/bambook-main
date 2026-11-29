@@ -256,7 +256,7 @@ it('creates only explicit new tasks from matched final ASR items in continuous m
   call('vendor-create'); call('vendor-control','bambook_voice_control',{action:'cancel'});
   const english = 'New task: verify shipping dates';
   start('asr-en'); final('asr-en',english);
-  const englishAlias = 'Create a new task: review the next order';
+  const englishAlias = 'Create a new task, review the next order';
   start('asr-en-alias'); final('asr-en-alias',englishAlias);
   const joined = '请新建任务核对交期';
   start('asr-joined'); final('asr-joined',joined);

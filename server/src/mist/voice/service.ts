@@ -17,7 +17,7 @@ const ACCESS_CHANGED_MESSAGE = '语音授权已变化，请重新连接';
 const speechItemId = (value: unknown) => typeof value === 'string' && value.length > 0 && value.length <= 200 && !/[\s\u0000-\u001f]/u.test(value) ? value : undefined;
 const continuousTaskTitle = (text: string) => {
   const prefix = /^(?:请)?新建任务(?:[\s，,：:]+|(?=核对|查询|检查|汇总|整理|统计))/u.exec(text)
-    ?? /^(?:new task|create a new task):\s*/iu.exec(text);
+    ?? /^(?:new task|create a new task)[,:]\s*/iu.exec(text);
   const title = prefix ? text.slice(prefix[0].length).trim() : '';
   return /[^\p{P}\s]/u.test(title) ? title : undefined;
 };
