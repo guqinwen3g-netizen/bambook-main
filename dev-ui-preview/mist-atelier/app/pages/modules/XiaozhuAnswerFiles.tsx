@@ -2,9 +2,10 @@ import React from 'react';
 import { Paperclip, X } from 'lucide-react';
 import { Button, Icon, IconButton } from '../../../../../components/mist';
 import {
-  isTaskAttachment, taskAttachmentLabels, TASK_ATTACHMENT_ACCEPT, TASK_ATTACHMENT_BYTES, TASK_ATTACHMENT_COUNT, TASK_ATTACHMENT_TOTAL_BYTES,
+  taskAttachmentLabels, TASK_ATTACHMENT_ACCEPT,
 } from '../../../../../server/src/shared/mistTaskAttachments';
 import { ui, uiText } from '../../../../../services/interfaceLanguage';
+import { localAttachmentSelectionIssue } from '../../runtime/xiaozhuAttachmentSelection';
 
 type Props = {
   existing?: readonly { size: number }[];
@@ -19,19 +20,9 @@ export function XiaozhuAnswerFiles({ existing = [], files, onChange, disabled }:
   const labels = taskAttachmentLabels(files);
   const add = (incoming: File[]) => {
     if (disabled || !incoming.length) return;
-    if (incoming.some(file => !isTaskAttachment(file.name))) {
-      setError('此文件类型暂不支持');
-      return;
-    }
-    const next = [...files, ...incoming];
-    const total = [...existing, ...next].reduce((sum, file) => sum + file.size, 0);
-    if (existing.length + next.length > TASK_ATTACHMENT_COUNT || total > TASK_ATTACHMENT_TOTAL_BYTES
-      || incoming.some(file => !file.size || file.size > TASK_ATTACHMENT_BYTES)) {
-      setError('最多 6 个附件，单个不超过 8 MiB，总计不超过 24 MiB');
-      return;
-    }
-    setError('');
-    onChange(next);
+    const issue = localAttachmentSelectionIssue([...existing, ...files], incoming);
+    setError(issue ?? '');
+    if (!issue) onChange([...files, ...incoming]);
   };
   return <div className="mist-col" onDragOver={event => {
     if (!Array.from(event.dataTransfer.types).includes('Files')) return;

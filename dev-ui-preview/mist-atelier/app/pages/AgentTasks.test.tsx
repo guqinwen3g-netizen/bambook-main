@@ -1016,7 +1016,11 @@ it.each([false,true])('checks the exact receipt for an attachment answer and ret
  await click(getByRole(document.body,'button',{name:'补充资料',exact:true}));
  const dialog=getByRole(document.body,'dialog',{name:'补充资料'});
  expect(getByRole(dialog,'button',{name:'添加附件'})).toBeTruthy();
+ await act(async()=>fireEvent.change(dialog.querySelector('input[type="file"]')!,{target:{files:[new File([],'空白确认.pdf')]}}));
+ expect(getByRole(dialog,'alert').textContent).toBe('本次附件未添加，空白确认.pdf 是空文件。');
+ expect(posts).toBe(0);
  await act(async()=>fireEvent.change(dialog.querySelector('input[type="file"]')!,{target:{files:[new File(['synthetic'],stored.name,{type:stored.mimeType})]}}));
+ expect(queryByRole(dialog,'alert')).toBeNull();
  await click(getByRole(dialog,'button',{name:'提交答复'}));
  expect((getByRole(dialog,'button',{name:'添加附件'}) as HTMLButtonElement).disabled).toBe(true);
  await click(getByRole(dialog,'button',{name:'核对原操作'}));
