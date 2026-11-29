@@ -301,6 +301,42 @@ it('hides offline activity immediately and shows only the fresh result on reconn
   await act(async () => finishOld({ items: [task] }));
   expect(card()?.textContent).toContain('等待模型重试');
 });
+it.each(['offline','hidden'])('quickly recovers active sidebar work after %s and a failed fresh read',async barrier=>{
+  const hidden=vi.spyOn(document,'hidden','get').mockReturnValue(false);
+  const online=vi.spyOn(navigator,'onLine','get').mockReturnValue(true);
+  const task={id:'task-a',name:'核对采购附件',state:'running',executionStage:'model'};
+  bridge.activity.mockResolvedValue({items:[task]});
+  vi.useFakeTimers();
+  try{
+    await mount();
+    const card=()=>host.querySelector('.mist-side-ai');
+    expect(card()?.textContent).toContain('正在等待模型');
+    bridge.activity.mockImplementationOnce(()=>new Promise(()=>{}));
+    await act(async()=>window.dispatchEvent(new Event('bambook:agent-task-update')));
+    const signal=bridge.activity.mock.lastCall?.[1]?.signal as AbortSignal;
+    const setSuspended=(suspended:boolean)=>{
+      if(barrier==='offline'){
+        online.mockReturnValue(!suspended);
+        window.dispatchEvent(new Event(suspended?'offline':'online'));
+      }else{
+        hidden.mockReturnValue(suspended);
+        document.dispatchEvent(new Event('visibilitychange'));
+      }
+    };
+    await act(async()=>setSuspended(true));
+    expect(signal.aborted).toBe(true);
+    expect(card()).toBeNull();
+    bridge.activity.mockRejectedValueOnce(Object.assign(new Error('状态暂不可读'),{status:503}));
+    bridge.activity.mockResolvedValue({items:[{...task,executionStage:'tool',currentStep:'读取附件'}]});
+    await act(async()=>setSuspended(false));
+    expect(bridge.activity).toHaveBeenCalledTimes(3);
+    expect(card()).toBeNull();
+    await act(async()=>vi.advanceTimersByTimeAsync(2500));
+    expect(bridge.activity).toHaveBeenCalledTimes(4);
+    expect(card()?.textContent).toContain('读取附件');
+  }finally{vi.useRealTimers();}
+});
+
 it('discards an activity response from a previous workspace before rendering the new sidebar', async () => {
   vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
   let complete!: (value: unknown) => void;
