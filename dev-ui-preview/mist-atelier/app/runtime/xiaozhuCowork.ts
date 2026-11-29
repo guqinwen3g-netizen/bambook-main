@@ -103,7 +103,8 @@ const creationUuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 function isTaskCreationHint(value: unknown): value is TaskCreationHint {
   if (!value || typeof value !== 'object') return false;
   const {requestId,taskId,conversationId} = value as Partial<TaskCreationHint>;
-  return typeof requestId === 'string' && creationUuid.test(requestId) && typeof taskId === 'string' && creationUuid.test(taskId)
+  return typeof requestId === 'string' && (creationUuid.test(requestId) || /^voice-[a-f0-9]{56}$/.test(requestId))
+    && typeof taskId === 'string' && creationUuid.test(taskId)
     && typeof conversationId === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(conversationId);
 }
 
@@ -1013,8 +1014,10 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
     if (!item || live.current !== scope) return;
     setTasks(old => old.map(task => mergeTaskUpdate(task, item)));
   };
-  const track = (task: AgentTaskView) => setTasks(old => old.some(item=>item.id===task.id)
-    ? old.map(item=>mergeTaskUpdate(item,task)) : [...old,task]);
+  const track = (task: AgentTaskView, creationRequestId?: string) => {
+    setTasks(old => upsertTask(old,task));
+    if (creationRequestId) publishCreation(creationRequestId,task);
+  };
   const refreshTask = async (taskId: string, signal: AbortSignal, {retainOrigin = false, requireCurrent = retainOrigin}: {
     retainOrigin?: boolean; requireCurrent?: boolean;
   } = {}) => {

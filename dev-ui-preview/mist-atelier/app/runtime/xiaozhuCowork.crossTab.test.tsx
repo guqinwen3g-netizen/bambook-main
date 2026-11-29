@@ -85,6 +85,19 @@ it('publishes only the exact confirmed creation pointer and reads it in the othe
   expect(api.mock.calls.some(([url])=>/\/agent-tasks(?:\?|$)/.test(url))).toBe(false);
 });
 
+it('verifies a voice creation via its exact receipt without broadcasting ordinary task snapshots',async()=>{
+  const voiceRequestId='voice-'+'a'.repeat(56);
+  api.mockImplementation(async(url:string)=>url.endsWith('/personal-agent/tasks/receipt/'+voiceRequestId)?{item:task}:listed(url));
+  await paint(<><Tab name="sender"/><Tab name="receiver"/></>);
+  await act(async()=>channel('sender').track(task));
+  expect(messages).toEqual([]);
+  await act(async()=>channel('sender').track(task,voiceRequestId));
+  expect(messages).toEqual([{...hint,requestId:voiceRequestId}]);
+  expect(receiptReads()).toHaveLength(1);
+  expect(channel('receiver').tasks.map(item=>item.id)).toEqual([taskId]);
+  expect(api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
+});
+
 it('publishes an original creation recovered by this tab without posting it again',async()=>{
   savePendingSubmissions('sender:'+owner+':'+company,new Map([['fingerprint',{
     requestId,instructions:'不能广播正文',locale:'zh-CN',conversationId,draftKey:'draft',hasAttachments:true,
