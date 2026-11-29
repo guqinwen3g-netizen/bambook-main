@@ -86,6 +86,36 @@ it('does not return to preparation when a stale detail has the same control vers
  }finally{vi.useRealTimers();vi.restoreAllMocks();}
 });
 
+it('keeps the latest progress per row and still applies a mask or removal from the list',async()=>{
+ vi.useFakeTimers();
+ vi.spyOn(document,'hidden','get').mockReturnValue(false);
+ const preparing={...row(),executor:'platform',state:'running',executionStage:'model',preparingModel:true,snapshotVersion:5};
+ const waiting={...preparing,preparingModel:undefined,snapshotVersion:6};
+ const parallel={...preparing,id:'parallel',name:'核对订单'};
+ let items:(typeof waiting|typeof preparing|(typeof preparing&{contentRestricted:true}))[]=[waiting,parallel];
+ seam.api.mockImplementation(async(url:string)=>url.endsWith('/agent-tasks')?{items,nextCursor:null}
+  :url.includes('agent-identities')?{items:[identity()]}:{platformAvailable:true});
+ const taskRow=(name:string)=>getByText(host,name).closest('[role=row]')!;
+ const refresh=()=>act(async()=>vi.advanceTimersByTimeAsync(10_000));
+ try{
+  act(paint);await flush();
+  expect(getByText(taskRow(waiting.name),'正在等待模型')).toBeTruthy();
+  items=[preparing,{...waiting,id:parallel.id,name:parallel.name}];
+  await refresh();
+  expect(getByText(taskRow(waiting.name),'正在等待模型')).toBeTruthy();
+  expect(getByText(taskRow(parallel.name),'正在等待模型')).toBeTruthy();
+
+  items=[{...preparing,name:'Agent任务',state:'access_changed',contentRestricted:true}];
+  await refresh();
+  expect(getByText(host,'Agent任务')).toBeTruthy();
+  expect(host.textContent).not.toContain(waiting.name);
+  expect(host.textContent).not.toContain(parallel.name);
+  items=[waiting];
+  await refresh();
+  expect(getByText(taskRow(waiting.name),'正在等待模型')).toBeTruthy();
+ }finally{vi.useRealTimers();vi.restoreAllMocks();}
+});
+
 it('shows the current tool and scheduled retry in task details only while progress is current',async()=>{
  vi.useFakeTimers();
  vi.spyOn(document,'hidden','get').mockReturnValue(false);

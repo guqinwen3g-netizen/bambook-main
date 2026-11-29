@@ -222,21 +222,27 @@ function TaskPanel({workspaceId,scope,onConnections,rowAction,refreshSignal,onTa
    readTaskPages(base,append?page.nextCursor:null,append?1:loadedPages.current,signal))
    .then(result=>{
     if(!current()||listing.signal.aborted)return;
-    // An overlapping detail read may have applied a newer access projection at the same task version.
+    // An overlapping detail read can observe a new access projection during the list request.
     const latest=detailRef.current;
     const detailAdvanced=latest!==selectedSnapshot&&selectedGeneration===detailGeneration.current;
-    const items=result.items.flatMap(row=>{
-     if(!detailAdvanced||row.id!==selected)return [row];
-     if(latest?.id===selected&&(isCurrentTaskUpdate(row,latest)
-      ||contentRestricted(latest)&&latest.version>=row.version))return [latest];
-     return latest===null?[]:[row];
-    });
     loadedPages.current=append?loadedPages.current+result.pages:result.pages;
     if(!append)setListNeedsRead(false);
-    const nextCursor=result.nextCursor;
-    setPage(previous=>({nextCursor,items:append
-     ? [...new Map([...previous.items,...items].map(row=>[row.id,row])).values()]
-     : items}));
+    setPage(previous=>{
+     const priorRows=new Map(previous.items.map(row=>[row.id,row]));
+     const items=result.items.flatMap(row=>{
+      if(detailAdvanced&&row.id===selected&&latest===null)return [];
+      if(contentRestricted(row))return [row];
+      if(detailAdvanced&&row.id===selected&&latest?.id===selected&&latest.version>=row.version
+       &&(contentRestricted(latest)||isCurrentTaskUpdate(row,latest)))return [latest];
+      const prior=priorRows.get(row.id);
+      return [prior&&!contentRestricted(prior)&&isCurrentTaskUpdate(row,prior)&&!isCurrentTaskUpdate(prior,row)?prior:row];
+     });
+     if(append){
+      for(const row of items)priorRows.set(row.id,row);
+      return {nextCursor:result.nextCursor,items:[...priorRows.values()]};
+     }
+     return {nextCursor:result.nextCursor,items};
+    });
    }).catch(error=>{
     if(!current()||denied||!navigator.onLine||deny(error))return;
     if(!append)setListNeedsRead(true);
