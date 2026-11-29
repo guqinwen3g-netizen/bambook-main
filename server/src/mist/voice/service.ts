@@ -191,7 +191,7 @@ export class MistVoiceService {
         interrupt(); send({ type: 'speech_stopped' }); return { speech: 'stopped', taskUnchanged: true, outcome_spoken: true };
       }
       if (name !== 'bambook_voice_task' && name !== 'bambook_voice_control') fail('FORBIDDEN', '语音工具不可用', 403);
-      if (name === 'bambook_voice_task' && Object.keys(args).length) fail('INVALID_INPUT', '交办不接受改写后的内容');
+      if (name === 'bambook_voice_task' && Object.keys(args).length) fail('INVALID_INPUT', '交办参数必须是空对象 {}');
       if (name === 'bambook_voice_control' && (!task || Object.keys(args).some(k => k !== 'action') || !['pause', 'resume', 'cancel'].includes(String(args.action)))) fail('INVALID_INPUT', '请指定当前任务和操作');
       if (!text.trim() || !speechKey) fail('VOICE_TRANSCRIPT_REQUIRED', '请先说出要办理的事项');
       if (consumedTranscripts.has(speechKey)) fail('VOICE_TRANSCRIPT_USED', '这句话已交办，请等待结果或继续补充');
