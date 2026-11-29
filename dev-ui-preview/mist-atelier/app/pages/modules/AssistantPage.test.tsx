@@ -2297,7 +2297,7 @@ it('sends exact selected identities on the platform path even when two source la
  mock.workspace.state.invoices.push({id:'invoice',code:'SO-SELECTED',customer:'Fixture',amount:10,open:10,currency:'USD'});await mount();await click('引用业务记录');await click('加入问题');const type=document.querySelector<HTMLSelectElement>('select[aria-label="检索对象"]')!;await act(async()=>{type.value='invoices';type.dispatchEvent(new Event('change',{bubbles:true}));});await click('加入问题');await question('核对所选两条资料');await click('发送');expect(posted.intentRefs).toEqual([{kind:'orders',id:'order'},{kind:'invoices',id:'invoice'}]);expect(mock.fetch.mock.calls.some(([url])=>String(url).endsWith('/assistant'))).toBe(false);
 });
 
-it('references the original email with an order and keeps the mail subject out of task instructions',async()=>{
+it('references the original email and its selected attachment with an order',async()=>{
  mock.fetch.mockResolvedValue(response({configured:true,models:['test-model']}));
  let posted:any;
  mock.api.mockImplementation(async(url:string,init?:RequestInit)=>{
@@ -2307,7 +2307,10 @@ it('references the original email with an order and keeps the mail subject out o
   return{items:[],nextCursor:null};
  });
  const subject='模拟打样来信';
- mock.workspace.state.email={messages:[{id:'original-message',subject,from:{name:'Sample Buyer',address:'buyer@example.test'}}]};
+ const fileId='72969b7c-ac21-4a85-85d6-fc518c35fc84';
+ mock.workspace.state.files.push({id:fileId,name:'swatch.png',size:20,mimeType:'image/png'});
+ mock.workspace.state.email={messages:[{id:'original-message',subject,from:{name:'Sample Buyer',address:'buyer@example.test'},
+   attachments:[{fileId},{fileId:'unavailable',omitted:'原件暂不可用'}]}]};
  await mount();
  await click('引用业务记录');
  await click('加入问题');
@@ -2317,9 +2320,12 @@ it('references the original email with an order and keeps the mail subject out o
  await click('打开来源');
  expect(go.mock.calls.some(([view,id])=>view==='emails'&&id==='original-message')).toBe(true);
  await click('加入问题');
+ await click('加入邮件附件 swatch.png');
+ expect(button('移除附件 swatch.png')).toBeTruthy();
  await question('对照订单核对来信');
  await click('发送');
  expect(posted.intentRefs).toEqual([{kind:'orders',id:'order'},{kind:'emails',id:'original-message'}]);
+ expect(posted.mailAttachmentRefs).toEqual([{messageId:'original-message',fileId}]);
  expect(posted.instructions).toContain('对照订单核对来信');
  expect(posted.instructions).not.toContain(subject);
 });

@@ -1,4 +1,5 @@
 import type { AgentTaskIntentRef } from '../../../../server/src/shared/mistAgentTasks';
+import type { TaskMailAttachmentRef } from '../../../../server/src/shared/mistTaskAttachments';
 import { TASK_HISTORY_TURNS } from '../../../../server/src/shared/mistTaskHistoryText';
 
 export type PendingSubmission = {
@@ -14,7 +15,8 @@ export type PendingSubmission = {
   recoveredFromStorage?: boolean;
 };
 
-export const submissionDraftKey = (text: string, refs: readonly AgentTaskIntentRef[]) => JSON.stringify([text.trim(), refs]);
+export const submissionDraftKey = (text: string, refs: readonly AgentTaskIntentRef[], mailRefs: readonly TaskMailAttachmentRef[] = []) =>
+  JSON.stringify([text.trim(), refs, ...(mailRefs.length?[mailRefs]:[])]);
 export function submissionFileIdentity(files:readonly File[]) {
   return Promise.all(files.map(async file => {
     const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
@@ -22,9 +24,9 @@ export function submissionFileIdentity(files:readonly File[]) {
   }));
 }
 export async function submissionFingerprint(conversationId: string|undefined, text: string, refs: readonly AgentTaskIntentRef[],
-  attachmentRefs: readonly {taskId:string;fileId:string}[], files: readonly File[]) {
+  attachmentRefs: readonly {taskId:string;fileId:string}[], files: readonly File[], mailRefs: readonly TaskMailAttachmentRef[] = []) {
   const fileIdentity=await submissionFileIdentity(files);
-  return JSON.stringify([conversationId,text.trim(),refs,attachmentRefs,fileIdentity]);
+  return JSON.stringify([conversationId,text.trim(),refs,attachmentRefs,fileIdentity,...(mailRefs.length?[mailRefs]:[])]);
 }
 
 export function matchesRecoveredDraft(entry:PendingSubmission&{fingerprint:string},fingerprint:string,hasLocalFiles:boolean,localFileRevision?:string){

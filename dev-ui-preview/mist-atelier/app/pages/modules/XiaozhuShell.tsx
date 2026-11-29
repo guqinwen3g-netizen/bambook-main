@@ -17,7 +17,7 @@ export function XiaozhuComposer({ value, onChange, onSend, ready, busy, submissi
   sources: Array<{ id: string; label: string }>; onRemoveSource: (s: { id: string; label: string }) => void; onAttach: (trigger?: 'keyboard') => void;
   files: File[]; attachmentError?: string; onAddFiles?: (files: File[]) => void; onRemoveFile: (index: number) => void;
   missingLocalFiles?: number; onDiscardMissingFiles?: () => void;
-  attachmentRefs: Array<AssistantAttachmentRef & { preview?: () => void }>; onRemoveAttachmentRef: (fileId: string) => void;
+  attachmentRefs: Array<Pick<AssistantAttachmentRef,'fileId'|'name'> & { preview?: () => void }>; onRemoveAttachmentRef: (fileId: string) => void;
   voice: Voice; voiceAvailable: boolean; field: React.RefObject<HTMLTextAreaElement | null>; placeholder: string; disabled?: boolean;
   voiceDraftAction?: { label:string; run:()=>void; checking?:boolean };
   onCopySpeech?: (text:string)=>void;
