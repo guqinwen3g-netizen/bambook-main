@@ -49,7 +49,7 @@ import { TASK_HASH, TASK_PREFIX, assertHumanTaskProposal, assertTaskControl, ass
 import { collectTaskSources, knownCommandSourcesVisible, prepareTaskSourceVisibility, taskScopeHash, taskSourcesVisible } from './agentTaskVisibility';
 import { legacyCompactedOrderQueryInFocus, taskHistoryQueriesInFocus, taskHistoryReadRefs, taskIntentRefsVisible, validateTaskIntentRefs } from './agentTaskIntentRefs';
 import {taskNotice,taskNoticeCandidates} from './agentTaskAttention';
-import {boundWorkbookChoices,parseTaskAccessIds,personalTaskActivity,personalTaskActivityCandidates,tasksFromVoiceSessionReceipts,textAnswerReceipt,UNFINISHED_TASK_STATES,type WorkbookScopeQuestion} from './agentTasks';
+import {answersFromVoiceSessionReceipts,boundWorkbookChoices,parseTaskAccessIds,personalTaskActivity,personalTaskActivityCandidates,tasksFromVoiceSessionReceipts,textAnswerReceipt,UNFINISHED_TASK_STATES,type VoiceAnswerContext,type VoiceSessionAnswerReceipt,type WorkbookScopeQuestion} from './agentTasks';
 import type {AgentTaskActivity,PersonalTaskAccess} from '../shared/mistAgentTasks';
 import {markTaskNoticeRead,waitTaskUntil,platformTaskUsage,agentDailyUsage,deferPlatformQuotaClaim,reservePlatformModelTurn} from './agentTasks';
 import {assertTaskBusinessRead,checkTaskCondition,platformClaimDeferred,type PlatformTaskScanCursor} from './agentTasks';
@@ -952,18 +952,25 @@ export class MistRepository {
     return this.transact(async db => {
       const { actor, row } = await this.own(db, prior, workspaceId, 'ai:chat');
       const receipts = await tasksFromVoiceSessionReceipts(db, actor, row.id, sessionId, conversationId);
+      const answerReceipts = await answersFromVoiceSessionReceipts(db, actor, row.id, sessionId, conversationId);
       const items: Array<{ requestId: string; item: AgentTaskView }> = [];
-      if (!receipts.length) return { items };
+      if (!receipts.length && !answerReceipts.length) return { items };
       const now = Date.now(), scope = scopeOf(row), visible = this.accessView(row, actor, scope).state;
       const checkSources = prepareTaskSourceVisibility(visible, row.state, scope);
-      for (const { requestId, task } of receipts) {
+      const visibleTask = async (task: TaskRecord) => {
         try { await assertTaskViewAuthority(db, actor, task, now); }
-        catch (error) { if (error instanceof MistApiError) continue; throw error; }
-        if (!await this.taskViewSourcesAllowed(db, row, actor, task, visible, checkSources)) continue;
+        catch (error) { if (error instanceof MistApiError) return; throw error; }
+        if (!await this.taskViewSourcesAllowed(db, row, actor, task, visible, checkSources)) return;
         const item = taskView(task, actor, now);
-        if (!item.contentRestricted) items.push({ requestId, item });
+        return item.contentRestricted ? undefined : item;
+      };
+      for (const { requestId, task } of receipts) {
+        const item = await visibleTask(task);
+        if (item) items.push({ requestId, item });
       }
-      return { items };
+      const answers: VoiceSessionAnswerReceipt[] = [];
+      for (const { task, ...answer } of answerReceipts) if (await visibleTask(task)) answers.push(answer);
+      return { items, ...(answers.length ? { answers } : {}) };
     });
   }
   async getAgentTaskReceipt(prior: TokenPayload, workspaceId: string, requestId: unknown, scope: 'manual' | 'personal' = 'manual') {
@@ -1411,7 +1418,7 @@ export class MistRepository {
       }
     });
   }
-  async answerAgentTaskQuestion(prior:TokenPayload,workspaceId:string,taskId:string,input:Record<string,unknown>,files:MistFileInput[]=[]){
+  async answerAgentTaskQuestion(prior:TokenPayload,workspaceId:string,taskId:string,input:Record<string,unknown>,files:MistFileInput[]=[],voice?:VoiceAnswerContext){
     if(isAgentActor(prior))fail('FORBIDDEN','资料须由本人补充',403);
     let metadata:ReturnType<typeof validateFileInput>[]=[];
     if(files.length){
@@ -1441,7 +1448,7 @@ export class MistRepository {
           })();
         },
       }:undefined;
-      const result=await answerTaskQuestion(db,actor,workspaceId,taskId,input,Date.now(),attachments);
+      const result=await answerTaskQuestion(db,actor,workspaceId,taskId,input,Date.now(),attachments,voice);
       prepared=true;
       return result;
     }).catch(async error=>{

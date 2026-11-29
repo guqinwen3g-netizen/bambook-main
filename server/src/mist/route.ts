@@ -190,7 +190,9 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
         if (expected && !question) fail('AGENT_TASK_CHANGED', '问题已更新，请在原事项核对', 409);
         if (current?.waitingProposalIds.length) fail('AGENT_CONFIRMATION_REQUIRED', '请先在页面确认当前事项', 422);
         if (current && question) {
-          const updated = await repository.answerAgentTaskQuestion(prior, workspaceId, current.id, { requestId, version: current.version, questionId: question.id, answer: text });
+          const updated = await repository.answerAgentTaskQuestion(prior, workspaceId, current.id, {
+            requestId, version: current.version, questionId: question.id, answer: text,
+          }, [], conversationId === undefined ? undefined : { sessionId, conversationId });
           if (pinnedQuestion === expected) pinnedQuestion = undefined;
           return updated;
         }

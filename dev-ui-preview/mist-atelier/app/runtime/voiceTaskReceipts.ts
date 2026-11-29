@@ -4,6 +4,7 @@ import {withRequestDeadline} from './requestDeadline';
 import {mistApiRequest} from './workspace';
 
 type VoiceReceipt = {requestId:string; item:AgentTaskView};
+export type VoiceAnswerReceipt = {requestId:string; taskId:string; questionId:string};
 type VoiceSession = {id:string; conversationId:string; confirmed:string[]; reviewUntil?:number};
 const SESSION_LIMIT=6;
 const RECEIPT_LIMIT=100;
@@ -47,12 +48,21 @@ function checkReceipt(value:unknown, session:VoiceSession):value is VoiceReceipt
     &&item.conversationId===session.conversationId&&!item.automationId;
 }
 
+function checkAnswerReceipt(value:unknown):value is VoiceAnswerReceipt {
+  if(!value||typeof value!=='object')return false;
+  const {requestId,taskId,questionId}=value as Partial<VoiceAnswerReceipt>;
+  return typeof requestId==='string'&&voiceRequest.test(requestId)
+    &&typeof taskId==='string'&&uuid.test(taskId)&&typeof questionId==='string'&&uuid.test(questionId);
+}
+
 export function useVoiceTaskReceipts(scope:string,workspaceId:string|undefined,storageScope:string|undefined,
-  onTask:(task:AgentTaskView,requestId:string)=>void) {
+  onTask:(task:AgentTaskView,requestId?:string)=>void,
+  onAnswer?:(receipt:VoiceAnswerReceipt,conversationId:string)=>boolean) {
   const key=workspaceId&&storageScope?'mist.xiaozhu.voice-sessions:'+storageScope:'';
   const sessions=React.useMemo(()=>loadSessions(key),[key,scope]);
   const live=React.useRef(sessions);live.current=sessions;
   const onTaskRef=React.useRef(onTask);onTaskRef.current=onTask;
+  const onAnswerRef=React.useRef(onAnswer);onAnswerRef.current=onAnswer;
   const active=React.useRef<{sessions:Map<string,VoiceSession>; id:string}|undefined>(undefined);
   const wake=React.useRef<(()=>void)|undefined>(undefined);
 
@@ -81,7 +91,8 @@ export function useVoiceTaskReceipts(scope:string,workspaceId:string|undefined,s
   React.useEffect(()=>{
     if(!key||!workspaceId)return;
     let disposed=false;
-    const path='/api/mist/workspaces/'+encodeURIComponent(workspaceId)+'/voice/sessions/';
+    const workspacePath='/api/mist/workspaces/'+encodeURIComponent(workspaceId);
+    const path=workspacePath+'/voice/sessions/';
     const inFlight=new Map<string,AbortController>();
     const retryTimers=new Map<string,number>();
     const lastCheck=new WeakMap<VoiceSession,number>();
@@ -113,7 +124,7 @@ export function useVoiceTaskReceipts(scope:string,workspaceId:string|undefined,s
       try{
         const response=await withRequestDeadline(controller,RECEIPT_TIMEOUT_MS,'语音交办结果暂时无法核对',signal=>
           mistApiRequest(path+encodeURIComponent(session.id)+'/task-receipts?conversationId='+encodeURIComponent(session.conversationId),
-            {signal,cache:'no-store'}) as Promise<{items?:unknown}>);
+            {signal,cache:'no-store'}) as Promise<{items?:unknown;answers?:unknown}>);
         if(!current()||controller.signal.aborted||!navigator.onLine||sessions.get(session.id)!==session)return;
         if(!Array.isArray(response?.items))throw Error('语音回执响应无效');
         if(session.reviewUntil===undefined){
@@ -125,6 +136,21 @@ export function useVoiceTaskReceipts(scope:string,workspaceId:string|undefined,s
           if(session.confirmed.includes(requestId)||item.contentRestricted||item.state==='access_changed')continue;
           acknowledge(session.id,requestId);
           onTaskRef.current(item,requestId);
+        }
+        const answers=Array.isArray(response.answers)?response.answers.filter(checkAnswerReceipt):[];
+        for(const answer of answers){
+          if(!current()||controller.signal.aborted||sessions.get(session.id)!==session)break;
+          if(session.confirmed.includes(answer.requestId))continue;
+          acknowledge(session.id,answer.requestId);
+          if(!onAnswerRef.current?.(answer,session.conversationId))continue;
+          const detail=await withRequestDeadline(controller,RECEIPT_TIMEOUT_MS,'语音答复暂时无法核对',signal=>
+            mistApiRequest(workspacePath+'/agent-tasks/'+encodeURIComponent(answer.taskId),{signal,cache:'no-store'}) as Promise<{item?:AgentTaskView}>)
+            .catch(()=>undefined);
+          const item=detail?.item;
+          if(current()&&!controller.signal.aborted&&navigator.onLine&&sessions.get(session.id)===session
+            &&item?.id===answer.taskId&&item.conversationId===session.conversationId&&item.executor==='platform'
+            &&!item.contentRestricted&&item.state!=='access_changed'
+            &&item.questions?.some(question=>question.id===answer.questionId&&question.answeredAt))onTaskRef.current(item);
         }
         // A successful snapshot does not settle submissions still committing on the server.
         retry();
