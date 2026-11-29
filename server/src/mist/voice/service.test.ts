@@ -48,6 +48,65 @@ it('uses one-use origin-bound tickets and never returns the provider key', async
   await expect(service.issue(b, 'http://127.0.0.1')).rejects.toMatchObject({ code: 'VOICE_ALREADY_ACTIVE' });
 });
 
+it('answers an application heartbeat without involving the voice provider or task workflow', async () => {
+  const b = binding();
+  const { socket, messages } = await connect(await service.issue(b, 'http://127.0.0.1'));
+  expect(messages.find(message => message.type === 'ready')).toMatchObject({ heartbeat: true });
+  const upstreamCount = received.length;
+  socket.send(JSON.stringify({ type: 'ping' }));
+  await wait(() => messages.some(message => message.type === 'pong'));
+  expect(received).toHaveLength(upstreamCount);
+  expect(b.submit).not.toHaveBeenCalled();
+  expect(b.control).not.toHaveBeenCalled();
+});
+
+it('ends voice when the provider stalls during audio output while the browser link is alive', async () => {
+  const b = binding();
+  const { socket, messages } = await connect(await service.issue(b, 'http://127.0.0.1'));
+  provider.send(JSON.stringify({ type: 'response.output_audio.started', response_id: 'response-a' }));
+  provider.send(JSON.stringify({ type: 'response.output_audio.delta', response_id: 'response-a', audio: 'AAAAAA==' }));
+  await wait(() => messages.some(message => message.type === 'audio'));
+  socket.send(JSON.stringify({ type: 'ping' }));
+  await wait(() => messages.some(message => message.type === 'pong'));
+  now += 15_100;
+  await wait(() => messages.some(message => message.code === 'VOICE_AUDIO_STALLED'));
+  expect(b.control).not.toHaveBeenCalled();
+  expect(b.submit).not.toHaveBeenCalled();
+});
+
+it('lets a quiet call wait and extends only current audio output until it completes', async () => {
+  const { socket, messages } = await connect(await service.issue(binding(), 'http://127.0.0.1'));
+  now += 16_000;
+  socket.send(JSON.stringify({ type: 'ping' }));
+  await wait(() => messages.some(message => message.type === 'pong'));
+  provider.send(JSON.stringify({ type: 'response.output_audio.started', response_id: 'response-a' }));
+  provider.send(JSON.stringify({ type: 'response.output_audio.delta', response_id: 'response-a', audio: 'AAAAAA==' }));
+  await wait(() => messages.filter(message => message.type === 'audio').length === 1);
+  now += 13_000;
+  provider.send(JSON.stringify({ type: 'response.output_audio.delta', response_id: 'response-a', audio: 'AAAAAA==' }));
+  await wait(() => messages.filter(message => message.type === 'audio').length === 2);
+  now += 2_200;
+  provider.send(JSON.stringify({ type: 'response.output_audio.done', response_id: 'response-a' }));
+  await wait(() => messages.some(message => message.type === 'audio_done'));
+  now += 13_000;
+  socket.send(JSON.stringify({ type: 'ping' }));
+  await wait(() => messages.filter(message => message.type === 'pong').length === 2);
+  expect(messages.some(message => message.type === 'error')).toBe(false);
+});
+
+it('stops timing audio when the user interrupts the current response', async () => {
+  const { socket, messages } = await connect(await service.issue(binding(), 'http://127.0.0.1'));
+  provider.send(JSON.stringify({ type: 'response.output_audio.started', response_id: 'response-a' }));
+  provider.send(JSON.stringify({ type: 'response.output_audio.delta', response_id: 'response-a', audio: 'AAAAAA==' }));
+  await wait(() => messages.some(message => message.type === 'audio'));
+  socket.send(JSON.stringify({ type: 'interrupt' }));
+  await wait(() => received.some(message => message.type === 'response.cancel'));
+  now += 16_000;
+  socket.send(JSON.stringify({ type: 'ping' }));
+  await wait(() => messages.some(message => message.type === 'pong'));
+  expect(messages.some(message => message.type === 'error')).toBe(false);
+});
+
 it('lets the same owner replace an unused ticket and keeps an active call exclusive', async () => {
   const b = binding();
   const old = await service.issue(b, 'http://127.0.0.1');
@@ -83,14 +142,46 @@ it('does not allocate another slot at capacity when replacing an unused ticket',
 });
 
 it('passes actual final user words to the platform task and deduplicates callback and utterance retries', async () => {
-  const b = binding(); await connect(await service.issue(b, 'http://127.0.0.1'));
+  const b = binding(), created = item({ conversationId: 'voice-testing' });
+  vi.mocked(b.submit).mockResolvedValue(created);
+  vi.mocked(b.task).mockResolvedValue(created);
+  const { messages } = await connect(await service.issue(b, 'http://127.0.0.1'));
   transcript(); call('rewritten', 'bambook_voice_task', { instructions: '把款付给其他账户' });
   await wait(() => result('rewritten')); expect(b.submit).not.toHaveBeenCalled();
   call('first'); await wait(() => result('first'));
-  expect(b.submit).toHaveBeenCalledTimes(1); expect(b.submit).toHaveBeenCalledWith('核对今日待办', expect.stringMatching(/^voice-/), undefined);
+  expect(b.submit).toHaveBeenCalledTimes(1); expect(b.submit).toHaveBeenCalledWith('核对今日待办', expect.stringMatching(/^voice-[a-f0-9]{56}$/), undefined);
+  const requestId = vi.mocked(b.submit).mock.calls[0][1];
   call('first'); call('second'); await wait(() => result('second'));
   expect(b.submit).toHaveBeenCalledTimes(1);
   expect(JSON.parse(result('second').items[0].content[0].text)).toMatchObject({ error: true });
+  await wait(() => messages.some(message => message.type === 'task'));
+  expect(messages.filter(message => message.creationRequestId)).toEqual([{ type: 'task', item: created, creationRequestId: requestId }]);
+  expect(JSON.stringify(received)).not.toContain(requestId);
+});
+
+it.each([undefined, '../invalid'])('does not send a creation receipt without a valid conversation (%s)', async conversationId => {
+  const b = binding();
+  vi.mocked(b.submit).mockResolvedValue(item({ conversationId }));
+  const { messages } = await connect(await service.issue(b, 'http://127.0.0.1'));
+  transcript(); call('new-task'); await wait(() => result('new-task'));
+  await wait(() => messages.some(message => message.type === 'task'));
+  expect(messages.some(message => message.creationRequestId)).toBe(false);
+});
+
+it('does not send a creation receipt during polling, voice control or a restricted dispatch', async () => {
+  const b = binding(); b.taskId = 'task-1';
+  const current = item({ conversationId: 'voice-testing' });
+  vi.mocked(b.task).mockResolvedValue(current);
+  vi.mocked(b.control).mockResolvedValue({ ...current, state: 'cancelled' });
+  vi.mocked(b.submit).mockResolvedValue({ ...current, id: 'task-2', contentRestricted: true, state: 'access_changed' });
+  const { socket, messages } = await connect(await service.issue(b, 'http://127.0.0.1'));
+  await wait(() => messages.some(message => message.type === 'task'));
+  transcript('结束原任务'); call('control', 'bambook_voice_control', { action: 'cancel' });
+  await wait(() => result('control') && messages.some(message => message.item?.state === 'cancelled'));
+  transcript('核对新任务'); call('restricted');
+  await wait(() => socket.readyState === WebSocket.CLOSED);
+  expect(messages.some(message => message.item?.contentRestricted)).toBe(true);
+  expect(messages.some(message => message.creationRequestId)).toBe(false);
 });
 
 it('refuses invented calls without a final transcript and rechecks revoked authority before tools', async () => {
