@@ -1075,6 +1075,7 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 .mist-chat-pick-t { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .mist-chat-pick-t b { font-weight: var(--mist-fw-medium); font-size: var(--mist-text-sm); overflow-wrap: anywhere; }
 .mist-chat-pick-t span { font-size: var(--mist-text-xs); color: var(--mist-ink-2); }
+.mist-agent-activity-stage { overflow-wrap: anywhere; }
 .mist-chat-draft { display: flex; flex-direction: column; gap: 6px; padding: 12px; border-radius: var(--mist-r-sm); background: var(--mist-fill); }
 .mist-chat-draft b { font-weight: var(--mist-fw-medium); }
 @media (max-width: 640px) {
