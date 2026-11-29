@@ -422,27 +422,28 @@ export class MistPlatformTaskWorker{
           if(!this.available)throw Error('MODEL_UNAVAILABLE');
           const draftSource=readSelectedOrderDraft(context);
           const selectedDraft=context.requiresRead?undefined:draftSource;
-          // The frozen question receipt identifies this exact resume, even when the task was paused after the answer.
-          const questionStep=context.steps.at(-1);
-          const questionReceipt=questionStep?.result as {questionId?:string}|undefined;
-          const answeredQuestion=questionReceipt?.questionId
-            ? context.task.questions?.find(question=>question.id===questionReceipt.questionId)
-            : undefined;
-          const draftAnswerRead:PlatformTaskPlan|undefined=context.requiresRead&&!context.task.requiredRead&&!providedOnly
-            &&draftSource&&!draftSource.needsLines&&questionStep?.plan.name==='bambook_task'
-            &&questionStep.plan.arguments.action==='question'&&answeredQuestion?.answeredAt
-            &&!answeredQuestion.attachmentIds?.length&&!answeredQuestion.attachmentScopeCorrection
+          const question=context.task.questions?.at(-1);
+          // A receipt ties the next read to the exact question the owner answered.
+          const answeredQuestionOffset=draftSource&&!providedOnly&&question?.answeredAt
+            &&!question.attachmentIds?.length&&!question.attachmentScopeCorrection
+            ? context.steps.findIndex(item=>item.plan.name==='bambook_task'&&item.plan.arguments.action==='question'
+              &&(item.result as {questionId?:string}|undefined)?.questionId===question.id)
+            : -1;
+          const draftAnswerRead:PlatformTaskPlan|undefined=context.requiresRead&&!context.task.requiredRead
+            &&draftSource&&answeredQuestionOffset>=0&&answeredQuestionOffset===context.steps.length-1
             ? {name:'bambook_get',arguments:{type:'order',id:draftSource.id}}
             : undefined;
+          // The previous index and lines may have changed while the owner was answering.
+          const draftLineSteps=answeredQuestionOffset<0?context.steps:context.steps.slice(answeredQuestionOffset+1);
           const lineIndexPlan:PlatformTaskPlan|undefined=selectedDraft?.needsLines
-            &&!context.steps.some(item=>isOrderLineIndex(item.plan.name,item.plan.arguments,selectedDraft.id))
+            &&!draftLineSteps.some(item=>isOrderLineIndex(item.plan.name,item.plan.arguments,selectedDraft.id))
             ? {name:'bambook_related',arguments:{type:'order',id:selectedDraft.id,relatedType:'order_line'}} : undefined;
-          const indexStep=selectedDraft?.needsLines&&[...context.steps].reverse().find(item=>!item.compacted
+          const indexStep=selectedDraft?.needsLines&&[...draftLineSteps].reverse().find(item=>!item.compacted
             &&isOrderLineIndex(item.plan.name,item.plan.arguments,selectedDraft.id));
           const matchingLines=selectedDraft&&indexStep
             ? namedDraftOrderLines(selectedDraft.request,selectedDraft.id,selectedDraft.lineCount,indexStep.result):[];
           const namedLines=(matchingLines.length<=4?matchingLines:[]).map(id=>({
-            id,step:[...context.steps].reverse().find(item=>item.plan.name==='bambook_get'
+            id,step:[...draftLineSteps].reverse().find(item=>item.plan.name==='bambook_get'
               &&item.plan.arguments.type==='order_line'&&item.plan.arguments.id===id),
           }));
           const unreadLine=namedLines.find(line=>!line.step);
@@ -581,7 +582,7 @@ export class MistPlatformTaskWorker{
                     OrderGovernanceLine:ORDER_DRAFT.types?.OrderGovernanceLine,
                   }}
                 : undefined;
-              const indexed=selectedDraft&&[...history.recent].reverse().find(item=>isOrderLineIndex(item.name,item.arguments,selectedDraft.id));
+              const indexed=indexStep?history.recent.find(item=>item.operationId===indexStep.id):undefined;
               const indexResult=indexed?.result as {error?:boolean;object?:{id?:string;truncated?:boolean;total?:number}}|undefined;
               const orderLineIndex=selectedDraft&&indexed&&!indexed.compacted&&!indexResult?.error&&indexResult?.object?.id===selectedDraft.id
                 ? {operationId:indexed.operationId,orderId:selectedDraft.id,total:indexResult.object.total,truncated:indexResult.object.truncated}:undefined;
