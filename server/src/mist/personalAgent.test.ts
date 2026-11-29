@@ -1,6 +1,9 @@
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
+import sharp from 'sharp';
+import {MistPrivateFiles} from './files';
 import request from 'supertest';import {mkdtemp,rm,writeFile} from 'node:fs/promises';import {tmpdir} from 'node:os';import path from 'node:path';import {randomUUID} from 'node:crypto';
 import {createMistLocalRuntime} from './local';import {createMistServer} from './server';
+import {taskRecord} from './agentTasks';
 import type {MistPlatformTaskWorker} from './platformTaskWorker';
 import type {LlmCompletionInput} from '../ai/llmProviders';
 import {identityRecord,resolveServiceCredential,ensurePersonalIdentity,assertServiceLease,serviceActorFromIdentity} from './agentIdentities';
@@ -12,8 +15,94 @@ let directory:string;const workers:MistPlatformTaskWorker[]=[];
 beforeEach(async()=>{directory=await mkdtemp(path.join(tmpdir(),'mist-personal-agent-'));vi.stubEnv('MIST_LOCAL_WORKSPACE','1');vi.stubEnv('NODE_ENV','test');});
 afterEach(async()=>{await Promise.all(workers.splice(0).map(w=>w.stop()));vi.unstubAllEnvs();await rm(directory,{recursive:true,force:true});});
 async function human(app:any,profileId:string){const client=request.agent(app);await client.get('/api/mist/session').expect(200);await client.post('/api/mist/session').send({profileId}).expect(200);const workspace=(await client.get('/api/mist/workspaces/default').expect(200)).body.workspace;return{client,workspace,base:'/api/mist/workspaces/'+workspace.id};}
-function server(complete:(input:LlmCompletionInput)=>Promise<string>){const local=createMistLocalRuntime({directory}),app=createMistServer(undefined,{local,agentTasks:{complete,tickMs:3_600_000,pulseMs:20}});const worker=app.locals.platformTaskWorker as MistPlatformTaskWorker;workers.push(worker);return{local,app,worker};}
+function server(complete:(input:LlmCompletionInput)=>Promise<string>,pulseMs=20){const local=createMistLocalRuntime({directory}),app=createMistServer(undefined,{local,agentTasks:{complete,tickMs:3_600_000,pulseMs}});const worker=app.locals.platformTaskWorker as MistPlatformTaskWorker;workers.push(worker);return{local,app,worker};}
 const tool=(name:string,args:Record<string,unknown>)=>JSON.stringify({name,arguments:args});
+
+it('uses the exact selected mail image and withdraws it from original and follow-up tasks after revocation',async()=>{
+ let modelStarted=false, releaseModel!:()=>void;
+ const modelHold=new Promise<void>(resolve=>{releaseModel=resolve;});
+ const complete=vi.fn(async(input:LlmCompletionInput)=>{
+  if(input.messages[0].content.includes('模拟运行中撤权')){
+   modelStarted=true;
+   await modelHold;
+  }
+  return tool('bambook_task',{action:'finish',outcome:'succeeded',result:'图片核对完成'});
+ });
+ const {app,local,worker}=server(complete);
+ worker.start(3_600_000);
+ const member=await human(app,'demo-sales'), workspaceId=member.workspace.id;
+ const files=new MistPrivateFiles(path.join(directory,'files'));
+ const png=await sharp({create:{width:12,height:8,channels:3,background:'#166a5c'}}).png().toBuffer();
+ const now=new Date().toISOString(), accountId=randomUUID(), messageId=randomUUID();
+ const file=await files.write(workspaceId,{name:'swatch.png',mimeType:'image/png',bytes:png},now,{previews:false});
+ const row=await local.database.mistWorkspace.findUnique({where:{id:workspaceId}});
+ const email={...row.state.email,accounts:[...row.state.email.accounts,{
+  id:accountId,address:'shared@example.test',displayName:'模拟共享邮箱',kind:'shared',ownerId:'demo-buyer',ownerName:'模拟所有者',
+  memberIds:['demo-sales'],memberNames:['模拟经办人'],aliases:[],signature:'',connection:'connected',example:false,lastSyncAt:now,failedFolders:[],
+ }],messages:[...row.state.email.messages,{
+  id:messageId,accountId,folder:'inbox',threadId:messageId,subject:'模拟来信',body:'请核对布样',
+  from:{name:'模拟发件人',address:'buyer@example.test'},to:[],cc:[],at:now,read:false,example:false,
+  attachments:[{id:randomUUID(),name:file.name,size:file.size,contentType:file.mimeType,fileId:file.id}],
+ }]};
+ const saveEmail=(accounts:typeof email.accounts)=>local.database.mistWorkspace.update({
+  where:{id:workspaceId},data:{state:{...row.state,files:[...row.state.files,file],email:{...email,accounts}}},
+ });
+ await saveEmail(email.accounts);
+ const refer={messageId,fileId:file.id},create=member.base+'/personal-agent/tasks';
+ const input={requestId:randomUUID(),name:'核对来信附件',instructions:'核对邮件图片',conversationId:'conv_12345678',
+  intentRefs:[{kind:'emails',id:messageId}],mailAttachmentRefs:[refer]};
+ await member.client.post(create).send({...input,intentRefs:[]}).expect(404);
+ await member.client.post(create).send({...input,mailAttachmentRefs:[refer,refer]}).expect(400);
+ await member.client.post(create).send({...input,mailAttachmentRefs:[{...refer,fileId:randomUUID()}]}).expect(404);
+ const {body:{item}}=await member.client.post(create).send(input).expect(201);
+ expect(item.attachments).toEqual([{id:file.id,name:file.name,mimeType:file.mimeType,size:file.size}]);
+ await member.client.post(create).send(input).expect(201).expect(res=>expect(res.body.item.id).toBe(item.id));
+ await worker.tick();
+ await worker.settled();
+ expect(complete.mock.calls.some(([call])=>call.images?.some(image=>image.name===file.name))).toBe(true);
+ const get=member.base+'/agent-tasks/'+item.id;
+ await member.client.get(get).expect(200).expect(res=>expect(res.body.item.result).toBe('图片核对完成'));
+ const {body:{item:followUp}}=await member.client.post(create).send({
+  requestId:randomUUID(),name:'再次核对图片',instructions:'核对同一图片',conversationId:input.conversationId,
+  attachmentRefs:[{taskId:item.id,fileId:file.id}],
+ }).expect(201);
+ const {body:{item:inFlight}}=await member.client.post(create).send({
+  ...input,requestId:randomUUID(),instructions:'模拟运行中撤权',
+ }).expect(201);
+ await worker.tick();
+ try {
+  await vi.waitFor(()=>expect(modelStarted).toBe(true));
+  await saveEmail(email.accounts.map(account=>account.id===accountId?{...account,memberIds:[]}:account));
+ } finally {
+  releaseModel();
+ }
+ await worker.settled();
+ const ended=(await taskRecord(local.database,workspaceId,inFlight.id)).value;
+ expect(ended).toMatchObject({state:'cancelled',lastAction:'mail_attachment_revoked',result:''});
+ expect(ended.lease).toBeUndefined();
+ for(const id of [item.id,followUp.id,inFlight.id]){
+  const task=member.base+'/agent-tasks/'+id;
+  await member.client.get(task).expect(200).expect(res=>{
+   expect(res.body.item.contentRestricted).toBe(true);
+   expect(res.body.item.result||'').toBe('');
+   expect(res.body.item.attachments).toBeUndefined();
+  });
+  await member.client.get(task+'/attachments/'+file.id).expect(404);
+ }
+ await saveEmail(email.accounts);
+ const {body:{item:queued}}=await member.client.post(create).send({
+  ...input,requestId:randomUUID(),instructions:'模拟领取前撤权',
+ }).expect(201);
+ expect(queued.state).toBe('queued');
+ const callsBeforeRevocation=complete.mock.calls.length;
+ await saveEmail(email.accounts.map(account=>account.id===accountId?{...account,memberIds:[]}:account));
+ await worker.tick();
+ await worker.settled();
+ const neverClaimed=(await taskRecord(local.database,workspaceId,queued.id)).value;
+ expect(neverClaimed).toMatchObject({state:'cancelled',lastAction:'mail_attachment_revoked',stepsUsed:0,result:''});
+ expect(neverClaimed.lease).toBeUndefined();
+ expect(complete).toHaveBeenCalledTimes(callsBeforeRevocation);
+});
 
 it('recovers the same personal task by request ID without writing receipts or exposing another account', async () => {
  const { app, local, worker } = server(async () => tool('bambook_task', { action: 'finish', outcome: 'succeeded', result: '核对完成' }));
@@ -181,6 +270,36 @@ it.each(['password','permissions'] as const)('rotates personal credentials after
  expect(current.key!.ceiling.every(scope=>actor.permissions.includes(scope))).toBe(true);
  expect((await resolveServiceCredential(db,make(workspaceId,first.id,current.key!.generation))).userId).toBe(actor.userId);
  expect((await ensurePersonalIdentity(db,actor,workspaceId,make,now+2)).version).toBe(next.version);
+});
+
+it('aborts the local model on the committed owner stop without waiting for a heartbeat',async()=>{
+ let modelSignal!:AbortSignal, entered!:()=>void, release!:(value:string)=>void;
+ const started=new Promise<void>(resolve=>{entered=resolve;});
+ const held=new Promise<string>(resolve=>{release=resolve;});
+ const complete=vi.fn(async(input:LlmCompletionInput)=>{modelSignal=input.signal;entered();return held;});
+ const {app,local,worker}=server(complete,3_600_000);
+ worker.start(3_600_000);
+ const owner=await human(app,'demo-sales'),other=await human(app,'demo-buyer');
+ const {body:{item}}=await owner.client.post(owner.base+'/personal-agent/tasks').send({
+   name:'核对订单',instructions:'仅核对订单',requestId:randomUUID(),
+ }).expect(201);
+ await worker.tick();
+ try{
+  await started;
+  const unauthorized=await other.client.post(other.base+'/agent-tasks/'+item.id+'/cancel')
+    .send({requestId:randomUUID(),version:item.version});
+  expect([403,404]).toContain(unauthorized.status);
+  expect(modelSignal.aborted).toBe(false);
+  await owner.client.post(owner.base+'/agent-tasks/'+item.id+'/cancel')
+    .send({requestId:randomUUID(),version:item.version}).expect(200);
+  expect(modelSignal.aborted).toBe(true);
+ }finally{
+  release(tool('bambook_task',{action:'finish',outcome:'succeeded',result:'不应保存的迟到结果'}));
+ }
+ await worker.settled();
+ const ended=(await taskRecord(local.database,owner.workspace.id,item.id)).value;
+ expect(ended).toMatchObject({state:'cancelled',result:''});
+ expect(complete).toHaveBeenCalledTimes(1);
 });
 
 it('stops an in-flight personal task on administrator disable, without executing the pending model tool',async()=>{

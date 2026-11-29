@@ -10,7 +10,7 @@ const config = { imapHost: 'mail.example.test', imapPort: 993, imapSecure: true 
 function connection(sizes: Record<number, number>, chunks = 1) {
   const calls: Array<{ ids: number[]; options: any }> = [];
   const destroy = vi.fn(), end = vi.fn();
-  const imap = { destroy, fetch(ids: number[], options: any) {
+  const imap = Object.assign(new EventEmitter(), { destroy, fetch(ids: number[], options: any) {
     calls.push({ ids, options });
     const fetch = new EventEmitter();
     queueMicrotask(() => {
@@ -28,7 +28,7 @@ function connection(sizes: Record<number, number>, chunks = 1) {
       fetch.emit('end');
     });
     return fetch;
-  } };
+  } });
   connect.mockResolvedValue({ imap, end });
   return { calls, destroy, end };
 }
@@ -57,6 +57,27 @@ describe('IMAP raw receive resource budget', () => {
     await expect(session.move!(1,'Archive')).rejects.toMatchObject({code:'ECONNRESET'});
     expect(imap.listenerCount('end')).toBe(0);expect(imap.listenerCount('close')).toBe(0);
   });
+  it.each(['size','body'])('rejects a closed connection during a %s fetch without returning partial content', async stage=>{
+    const imap=Object.assign(new EventEmitter(),{fetch(_ids:number[], options:{size?:boolean}){
+      const fetch=new EventEmitter();
+      queueMicrotask(()=>{
+        const message=new EventEmitter();fetch.emit('message',message);
+        if(options.size&&stage==='body'){
+          message.emit('attributes',{uid:1,size:20});message.emit('end');fetch.emit('end');
+          return;
+        }
+        if(!options.size){
+          const stream=new EventEmitter();message.emit('body',stream);stream.emit('data',Buffer.from('partial'));
+        }
+        imap.emit('close');
+      });
+      return fetch;
+    }});
+    connect.mockResolvedValue({imap});
+    const session=await imapSmtpTransport.imap(config,{password:'test'} as any,false);
+    await expect(session.fetch([1])).rejects.toMatchObject({code:'ECONNRESET'});
+    expect(imap.listenerCount('end')).toBe(0);expect(imap.listenerCount('close')).toBe(0);
+  },1000);
   it('rejects an oversized advertised message before fetching its body', async () => {
     const f = connection({ 1: MAIL_FETCH_MAX_BYTES + 1 });
     const session = await imapSmtpTransport.imap(config, { password: 'test' } as any, false);
