@@ -70,6 +70,8 @@ export type AgentTaskView = {
   /** Server-observed worker state; it does not change the task lease. */
   runnerStatus?: 'heartbeat_stale' | 'awaiting_reclaim';
   executionStageSince?: string;
+  /** Original images prepared for the currently reserved model call. */
+  preparedImageCount?: number;
   /** Start of the same-turn backup model attempt. */
   modelFallbackSince?: string;
   executionIssue?:{code:AgentTaskIssueCode;retryAt?:string};

@@ -412,12 +412,12 @@ export class MistRepository {
   }
   async savePlatformTaskPlan(prior:AgentActor,plan:PlatformTaskPlan,prefetched=false){return this.connectionTransaction(async db=>{const{actor}=await this.own(db,prior,prior.agentTaskLease!.workspaceId,'ai:chat');return savePlatformPlan(db,{...prior,...actor},prior.agentTaskLease!,plan,Date.now(),prefetched);});}
   async acknowledgePlatformTaskStep(prior:AgentActor,id:string,result:unknown){return this.connectionTransaction(async db=>{const{actor}=await this.own(db,prior,prior.agentTaskLease!.workspaceId,'ai:chat');return acknowledgePlatformStep(db,{...prior,...actor},prior.agentTaskLease!,id,result,Date.now());});}
-  async reservePlatformModelTurn(prior:AgentActor){
+  async reservePlatformModelTurn(prior:AgentActor,preparedImageCount=0){
     const lease=prior.agentTaskLease;
     if(prior.agentExecutor!=='platform'||!lease)fail('FORBIDDEN','请使用平台任务执行器',403);
     return this.connectionTransaction(async db=>{
       const{actor}=await this.own(db,prior,lease.workspaceId,'ai:chat');
-      return reservePlatformModelTurn(db,{...prior,...actor},lease,Date.now());
+      return reservePlatformModelTurn(db,{...prior,...actor},lease,Date.now(),preparedImageCount);
     });
   }
   async releasePlatformTask(prior:AgentActor,issue?:PlatformTaskReleaseIssue,providerRetryAt?:number){return this.connectionTransaction(async db=>{const{actor}=await this.own(db,prior,prior.agentTaskLease!.workspaceId);return releasePlatformTask(db,{...prior,...actor},prior.agentTaskLease!,issue,Date.now(),providerRetryAt);});}
