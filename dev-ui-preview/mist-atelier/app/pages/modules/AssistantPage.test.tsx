@@ -1,18 +1,332 @@
 import { AssistantConversationProvider } from '../../runtime/assistantConversation';
+import {formatTaskQuestion,selectedTaskIntentRefs} from '../../runtime/xiaozhuCowork';
 // @vitest-environment jsdom
 import React, {act} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, expect, it, vi} from 'vitest';
 import {createMistState} from '../../../../../server/src/shared/mistWorkspace';
 import {AssistantPage} from './PlatformPages';
-import {Nav} from '../../nav';
-const mock=vi.hoisted(()=>({api:vi.fn(),workspace:null as any,fetch:vi.fn(),sessionKey:'session-a',readOrders:true}));
+import {getByRole} from '@testing-library/dom';
+import {Nav,readMistRoute,type Route} from '../../nav';
+const mock=vi.hoisted(()=>({api:vi.fn(),workspace:null as any,fetch:vi.fn(),sessionKey:'session-a',readOrders:true,chatPermission:true}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>mock.workspace,mistApiRequest:(...a:any[])=>mock.api(...a)}));
-vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({sessionKey:mock.sessionKey,user:{id:'actor'},hasPermission:(scope:string)=>scope!=='orders:read'||mock.readOrders}); return { useMistSession, useOptionalMistSession: useMistSession }; });
+vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({sessionKey:mock.sessionKey,user:{id:'actor'},hasPermission:(scope:string)=>scope==='ai:chat'?mock.chatPermission:scope!=='orders:read'||mock.readOrders}); return { useMistSession, useOptionalMistSession: useMistSession }; });
 vi.mock('../../../../../services/apiService',()=>({apiService:{getAuthHeaders:()=>({'X-Test-Auth':'authenticated'})}}));
 let root:Root|undefined,host:HTMLDivElement;const go=vi.fn();
-const view=(active=true, taskId?:string,section='tasks')=> <Nav.Provider value={{route:{view:'assistant',...(taskId?{section,id:taskId}:{})},go,theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><AssistantConversationProvider scope={mock.sessionKey+':'+(mock.workspace.workspace?.id??'')}>{active?<AssistantPage/>:<div>Source record</div>}</AssistantConversationProvider></Nav.Provider>;
-const response=(body:unknown,ok=true)=>({ok,json:async()=>body});
+const view=(active=true, taskId?:string,section='tasks',sourcePosition?:Route['sourcePosition'])=> <Nav.Provider value={{route:{view:'assistant',...(taskId?{section,id:taskId}:{}),sourcePosition},go,theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><AssistantConversationProvider scope={mock.sessionKey+':'+(mock.workspace.workspace?.id??'')}>{active?<AssistantPage/>:<div>Source record</div>}</AssistantConversationProvider></Nav.Provider>;
+const response=(body:unknown,ok=true)=>{
+  const result=body&&typeof body==='object'&&(body as {mode?:unknown}).mode==='read_only'
+    ? {contextToken:crypto.randomUUID(),...body}:body;
+  return {ok,json:async()=>result};
+};
+
+it('reuses the exact unconfirmed answer request after leaving and reopening its task',async()=>{
+  const pending={id:'answer-task',conversationId:'c_answer_task',executor:'platform',identityId:'personal',version:3,
+    name:'待补交期',instructions:'核对订单',state:'waiting_human',canControl:true,waitingProposalIds:[],
+    questions:[{id:'question-1',question:'请给出模拟交期'}],createdAt:'2026-11-26T06:00:00Z',updatedAt:'2026-11-26T06:00:00Z'};
+  const posts:unknown[]=[];
+  mock.fetch.mockResolvedValue(response({configured:true}));
+  mock.api.mockImplementation(async(url:string,init?:RequestInit)=>{
+    if(url.endsWith('/answer')){
+      posts.push(JSON.parse(String(init?.body)));
+      if(posts.length===1)throw Object.assign(new Error('模拟断线'),{status:0});
+      return {item:{...pending,version:4,state:'queued',questions:[{...pending.questions[0],answer:'1 月 22 日',answeredAt:pending.updatedAt}]}};
+    }
+    if(url.endsWith('/agent-tasks/answer-task'))return {item:pending};
+    if(url.endsWith('/agent-task-capabilities'))return {platformAvailable:true};
+    if(url.includes('/agent-identities'))return {items:[{id:'personal',kind:'personal',state:'active'}]};
+    return {items:[],nextCursor:null};
+  });
+  await mount();
+  await act(async()=>root!.render(view(true,pending.id,'task-origin')));
+  const answer=()=>host.querySelector<HTMLInputElement>('[aria-label="回答小竹"]')!;
+  await act(async()=>{
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(answer(),'1 月 22 日');
+    answer().dispatchEvent(new Event('input',{bubbles:true}));
+  });
+  await click('回答');
+  expect(posts).toHaveLength(1);
+  expect(host.textContent).toContain('回答未确认，可重试');
+  await act(async()=>root!.render(view(false)));
+  await act(async()=>root!.render(view(true,pending.id,'task-origin')));
+  expect(answer().value).toBe('1 月 22 日');
+  expect(host.textContent).toContain('回答未确认，可重试');
+  expect(posts).toHaveLength(1);
+  await click('回答');
+  expect(posts).toHaveLength(2);
+  expect(posts[1]).toEqual(posts[0]);
+});
+
+it('restores an unsent task answer only in its original task and account after navigation',async()=>{
+  const item=(id:string)=>({id,conversationId:'c_'+id,executor:'platform',identityId:'personal',
+    name:'模拟待补任务',instructions:'核对来源',state:'waiting_human',canControl:true,waitingProposalIds:[],
+    questions:[{id:'shared-question-id',question:'请补充模拟客户交期'}],createdAt:'2026-11-26T06:00:00Z',updatedAt:'2026-11-26T06:00:00Z'});
+  mock.fetch.mockResolvedValue(response({configured:true}));
+  mock.api.mockImplementation(async(url:string)=>{
+    if(url.endsWith('/agent-task-capabilities'))return {platformAvailable:true};
+    if(url.includes('/agent-identities'))return {items:[{id:'personal',kind:'personal',state:'active'}]};
+    if(url.endsWith('/agent-tasks/draft-task-a'))return {item:item('draft-task-a')};
+    if(url.endsWith('/agent-tasks/draft-task-b'))return {item:item('draft-task-b')};
+    return {items:[],nextCursor:null};
+  });
+  await mount();
+  await act(async()=>root!.render(view(true,'draft-task-a','task-origin')));
+  const answer=()=>host.querySelector<HTMLInputElement>('[aria-label="回答小竹"]')!;
+  await act(async()=>{
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(answer(),'模拟未提交交期');
+    answer().dispatchEvent(new Event('input',{bubbles:true}));
+  });
+  expect(answer().value).toBe('模拟未提交交期');
+  expect(sessionStorage.getItem('mist.assistant.conversation:session-a:workspace')).not.toContain('模拟未提交交期');
+  await act(async()=>root!.render(view(false)));
+  await act(async()=>root!.render(view(true,'draft-task-b','task-origin')));
+  expect(answer().value).toBe('');
+  await act(async()=>root!.render(view(true,'draft-task-a','task-origin')));
+  expect(answer().value).toBe('模拟未提交交期');
+  mock.sessionKey='session-b';
+  await act(async()=>root!.render(view(true,'draft-task-a','task-origin')));
+  expect(answer().value).toBe('');
+  expect(mock.api.mock.calls.some(([url,init])=>url.endsWith('/answer')&&init?.method==='POST')).toBe(false);
+});
+
+it('keeps an authorized read-only turn usable and omits it after access is withdrawn',async()=>{
+  const key='mist.assistant.conversation:session-a:workspace';
+  sessionStorage.setItem(key,JSON.stringify({messages:[{role:'user',content:'旧订单问题'},
+    {role:'assistant',content:'模拟订单旧答复',contextToken:'previous-authority',sources:[],revision:1}]}));
+  let allowedTokens=['previous-authority'];
+  const requests: unknown[]=[];
+  mock.api.mockImplementation(async(url:string)=>url.endsWith('/assistant/history-access')?{allowedTokens}:
+    url.endsWith('/agent-task-capabilities')?{platformAvailable:false}:{items:[],nextCursor:null});
+  mock.fetch.mockImplementation(async(url:string,options?:RequestInit)=>{
+    if(url.endsWith('/status'))return response({configured:true});
+    requests.push(JSON.parse(String(options?.body)));
+    return response({text:'新答复',mode:'read_only',revision:1,sources:[]});
+  });
+  await mount();
+  expect(host.textContent).toContain('模拟订单旧答复');
+  await question('沿用有效答复');await click('发送');
+  expect(requests[0]).toMatchObject({history:[{role:'user',content:'旧订单问题'},
+    {role:'assistant',content:'模拟订单旧答复',contextToken:'previous-authority'}]});
+  allowedTokens=[];
+  await act(async()=>window.dispatchEvent(new Event('focus')));
+  expect(host.textContent).not.toContain('模拟订单旧答复');
+  expect(host.textContent).toContain('部分历史答复需重新核对');
+  await question('撤权后继续提问');await click('发送');
+  expect(requests[1]).toMatchObject({history:[]});
+});
+
+it('restores the same report citation after an earlier unrelated reference disappears',async()=>{
+ const report={id:'source-return-task',name:'核对原订单',conversationId:'c_source_return',executor:'platform',
+  identityId:'personal',state:'succeeded',instructions:'核对原订单',result:'对照 SO-EARLIER。先看 SO-SELECTED，再核对 SO-SELECTED。另有 SO-LATER。',
+  questions:[],waitingProposalIds:[],version:3,createdAt:'2026-11-27T03:00:00Z',updatedAt:'2026-11-27T03:01:00Z'};
+ const original={state:history.state,url:location.href};
+ const selectedOrder=mock.workspace.state.orders[0];
+ mock.workspace.state.orders.push({...selectedOrder,id:'earlier',code:'SO-EARLIER'},{...selectedOrder,id:'later',code:'SO-LATER'});
+ mock.fetch.mockResolvedValue(response({configured:true}));
+ mock.api.mockImplementation(async(url:string)=>{
+  if(url.endsWith('/agent-task-capabilities'))return {platformAvailable:true};
+  if(url.endsWith('/agent-tasks/'+report.id))return {item:report};
+  if(url.endsWith('/agent-tasks'))return {items:[report],nextCursor:null};
+  return {items:[],restrictedIds:[]};
+ });
+ const citation=()=>[...host.querySelectorAll<HTMLButtonElement>('.mist-xz-md button.mist-xz-ref')]
+  .filter(button=>button.textContent==='SO-SELECTED')[1];
+ try{
+  history.replaceState({},'','?view=assistant&section=task-origin&id='+report.id);
+  await mount();
+  await act(async()=>root!.render(view(true,report.id,'task-origin')));
+  await act(async()=>citation()!.click());
+  expect(go).toHaveBeenCalledWith('orders/detail','order',undefined);
+  const saved=readMistRoute().sourcePosition;
+  expect(saved).toMatchObject({view:'assistant',scope:'session-a:workspace',conversationId:report.conversationId,taskId:report.id,
+   version:report.version,citation:1,recordKey:citation()!.dataset.reportRecord});
+  await act(async()=>root!.render(view(false)));
+  mock.workspace.state={...mock.workspace.state,orders:mock.workspace.state.orders.filter((order:{id:string})=>order.id!=='earlier')};
+  await act(async()=>root!.render(view(true,report.id,'task-origin',saved)));
+  await act(async()=>{await new Promise(resolve=>requestAnimationFrame(resolve));});
+  expect(document.activeElement).toBe(citation());
+  await act(async()=>root!.render(view(false)));
+  report.version++;
+  await act(async()=>root!.render(view(true,report.id,'task-origin',saved)));
+  await act(async()=>{await new Promise(resolve=>requestAnimationFrame(resolve));});
+  expect(document.activeElement).not.toBe(citation());
+ }finally{history.replaceState(original.state,'',original.url);}
+});
+
+it('preserves work-log expansion when returning from an order within the same account and workspace', async () => {
+  const report = {
+    id:'multiorder-report', name:'核对三张订单', conversationId:'c_multiorder_report',
+    executor:'platform', state:'succeeded', instructions:'核对三张订单',
+    result:'三张订单已核对。', questions:[], waitingProposalIds:[], version:3,
+    createdAt:'2026-11-27T03:00:00Z', updatedAt:'2026-11-27T03:01:00Z',
+    trail:[{kind:'read',at:'2026-11-27T03:01:00Z',label:'读取 3 张订单',refs:[
+      {id:'order-1',view:'orders/detail',type:'order',label:'模拟订单一'},
+      {id:'order-2',view:'orders/detail',type:'order',label:'模拟订单二'},
+      {id:'order-3',view:'orders/detail',type:'order',label:'模拟订单三'},
+    ]}],
+  };
+  mock.fetch.mockResolvedValue(response({ configured:true }));
+  mock.api.mockImplementation(async (url: string) => {
+    if (url.endsWith('/agent-task-capabilities')) return { platformAvailable:true };
+    if (url.endsWith('/agent-tasks/'+report.id)) return { item:report };
+    if (url.endsWith('/agent-tasks')) return { items:[report],nextCursor:null };
+    return { items:[],restrictedIds:[] };
+  });
+  await mount();
+  const reopen = () => act(async () => root!.render(view(true,report.id,'task-origin')));
+  const leave = () => act(async () => root!.render(view(false)));
+  const expanded = () => button('办理过程')?.getAttribute('aria-expanded');
+  await reopen();
+  expect(expanded()).toBe('false');
+  await click('办理过程');
+  await click('模拟订单一');
+  expect(go).toHaveBeenCalledWith('orders/detail','order-1',undefined);
+  await leave();
+  await reopen();
+  expect(expanded()).toBe('true');
+  expect(button('模拟订单二')).toBeTruthy();
+
+  await click('办理过程');
+  await leave();
+  await reopen();
+  expect(expanded()).toBe('false');
+
+  await click('办理过程');
+  mock.sessionKey='session-b';
+  await reopen();
+  expect(expanded()).toBe('false');
+
+  await click('办理过程');
+  mock.workspace = { ...mock.workspace, workspace: { ...mock.workspace.workspace, id:'other-company' } };
+  await reopen();
+  expect(expanded()).toBe('false');
+});
+
+it('continues signed read-only exchanges while leaving a platform task draft untouched', async () => {
+  sessionStorage.setItem('mist.assistant.conversation:session-a:workspace',JSON.stringify({
+    question:'待发送的工作任务草稿',messages:[
+      {role:'user',content:'侧边问题'},
+      {role:'assistant',content:'侧边结果',contextToken:'drawer-receipt',revision:1,sources:[]},
+    ],
+  }));
+  const bodies: unknown[]=[];
+  mock.api.mockImplementation(async (url:string, init?:RequestInit)=>{
+    if(url.endsWith('/history-access'))return {allowedTokens:JSON.parse(String(init?.body)).tokens};
+    if(url.endsWith('/agent-task-capabilities'))return {platformAvailable:true};
+    return {items:[],nextCursor:null};
+  });
+  mock.fetch.mockImplementation(async (url:string, init?:RequestInit)=>{
+    if(url.endsWith('/status'))return response({configured:true});
+    bodies.push(JSON.parse(String(init?.body)));
+    return response({mode:'read_only',text:'续问的结果',revision:1,sources:[]});
+  });
+  await mount();
+  expect((host.querySelector('textarea') as HTMLTextAreaElement).value).toBe('待发送的工作任务草稿');
+  await act(async()=>root!.render(view(true,'drawer','read-only')));
+  expect(host.textContent).toContain('侧边结果');
+  expect((host.querySelector('textarea') as HTMLTextAreaElement).value).toBe('');
+  await question('续问侧边问题');
+  await click('发送');
+  expect(bodies).toEqual([expect.objectContaining({history:[
+    {role:'user',content:'侧边问题'},
+    {role:'assistant',content:'侧边结果',contextToken:'drawer-receipt'},
+  ]})]);
+  expect(host.textContent).toContain('续问的结果');
+  expect(mock.api.mock.calls.some(([url])=>url.endsWith('/personal-agent/tasks'))).toBe(false);
+  await click('返回工作任务');
+  expect(go).toHaveBeenCalledWith('assistant');
+  await act(async()=>root!.render(view()));
+  expect((host.querySelector('textarea') as HTMLTextAreaElement).value).toBe('待发送的工作任务草稿');
+  expect(host.textContent).not.toContain('侧边结果');
+});
+
+it('hides previous read-only history while a changed workspace revision is being verified', async () => {
+  const token = 'saved-revision-ticket';
+  sessionStorage.setItem('mist.assistant.conversation:session-a:workspace', JSON.stringify({ messages: [
+    { role: 'user', content: '原订单交期' },
+    { role: 'assistant', content: '模拟旧交期 1 月 21 日', contextToken: token, revision: 1 },
+  ] }));
+  const requests: unknown[] = [];
+  let historyCheck: () => Promise<unknown> = async () => ({ allowedTokens: [token] });
+  mock.api.mockImplementation(async (url: string) => {
+    if (url.endsWith('/assistant/history-access')) return historyCheck();
+    return url.endsWith('/agent-task-capabilities') ? { platformAvailable: false } : { items: [], nextCursor: null };
+  });
+  mock.fetch.mockImplementation(async (url: string, options?: RequestInit) => {
+    if (url.endsWith('/status')) return response({ configured: true });
+    requests.push(JSON.parse(String(options?.body)));
+    return response({ text: '本轮答复', mode: 'read_only', revision: 2, sources: [] });
+  });
+  await mount();
+  expect(host.textContent).toContain('模拟旧交期 1 月 21 日');
+
+  historyCheck = () => new Promise(() => {});
+  mock.workspace = { ...mock.workspace, workspace: { ...mock.workspace.workspace, revision: 2 } };
+  await act(async () => root!.render(view()));
+  expect(host.textContent).not.toContain('模拟旧交期 1 月 21 日');
+  await question('独立核对问题');
+  await click('发送');
+  expect(requests).toEqual([expect.objectContaining({ history: [] })]);
+  expect(host.textContent).toContain('本轮答复');
+  expect(host.textContent).not.toContain('模拟旧交期 1 月 21 日');
+
+});
+
+it('does not render legacy cached read-only answers without an authorization token',async()=>{
+  sessionStorage.setItem('mist.assistant.conversation:session-a:workspace',JSON.stringify({messages:[
+    {role:'user',content:'上次问答'}, {role:'assistant',content:'旧版缓存的模拟记录',revision:1,sources:[]},
+  ]}));
+  mock.fetch.mockResolvedValue(response({configured:true}));
+  await mount();
+  expect(host.textContent).not.toContain('旧版缓存的模拟记录');
+  expect(host.textContent).toContain('部分历史答复需重新核对');
+});
+
+it('can retry a failed history check without reopening the thread',async()=>{
+  sessionStorage.setItem('mist.assistant.conversation:session-a:workspace',JSON.stringify({messages:[
+    {role:'user',content:'原始只读问题'}, {role:'assistant',content:'原始只读答复',contextToken:'saved-ticket'},
+  ]}));
+  let reads=0;
+  mock.api.mockImplementation(async(url:string)=>{
+    if(url.endsWith('/assistant/history-access')){
+      if(++reads===1)throw Object.assign(new Error('temporary failure'),{status:503});
+      return {allowedTokens:['saved-ticket']};
+    }
+    return url.endsWith('/agent-task-capabilities')?{platformAvailable:false}:{items:[],nextCursor:null};
+  });
+  mock.fetch.mockResolvedValue(response({configured:true}));
+  await mount();
+  expect(host.textContent).not.toContain('原始只读答复');
+  expect(host.textContent).toContain('历史答复暂时无法核对');
+  await click('重试核对历史答复');
+  expect(reads).toBe(2);
+  expect(host.textContent).toContain('原始只读答复');
+  expect(host.textContent).not.toContain('历史答复暂时无法核对');
+});
+
+it.each([
+  ['customers','crm'], ['purchases','procurement'], ['shipments','shipments'], ['developments','development/detail'],
+])('opens an authorized %s source from a read-only model reply',async(kind,sourceView)=>{
+  const record={id:'record-1',name:'原始记录',code:'DOC-001',state:'open',supplier:'模拟供应商',customer:'模拟客户',description:'模拟业务记录'};
+  const state=mock.workspace.state;
+  const catalog=kind==='purchases'||kind==='shipments'?state.fulfillment:state;
+  catalog[kind==='developments'?'devs':kind].push(record);
+  const id=kind+':'+record.id;
+  mock.fetch.mockImplementation(async(url:string)=>response(url.endsWith('/status')?{configured:true,models:['test-model']}:
+    {text:'所选业务来源已核对',mode:'read_only',revision:1,sources:[{id,label:'打开已核对的原记录',view:sourceView,entityId:record.id}]}));
+  await mount();
+  await click('引用业务记录');
+  const select=document.querySelector<HTMLSelectElement>('select[aria-label="检索对象"]')!;
+  await act(async()=>{select.value=kind;select.dispatchEvent(new Event('change',{bubbles:true}));});
+  await click('加入问题');
+  await question('请核对已选来源');
+  await click('发送');
+  const [,init]=mock.fetch.mock.calls.find(([url])=>String(url).endsWith('/assistant'))!;
+  expect(JSON.parse(init.body).sourceIds).toEqual([id]);
+  expect(host.textContent).toContain('所选业务来源已核对');
+  await click('打开已核对的原记录');
+  expect(go).toHaveBeenCalledWith(sourceView,record.id);
+});
 
 it('shows why a voice call ended and keeps the composer available', async () => {
   mock.fetch.mockResolvedValue(response({configured:true}));
@@ -79,6 +393,54 @@ it('opens the exact task from a reminder even when it was absent from the loaded
   await act(async()=>root!.render(view()));
   await act(async()=>root!.render(view(true,'older-task','task-origin')));
   expect(host.querySelector('[data-task-id="older-task"]')?.textContent).toContain('客户书面确认的交期是哪天？');
+});
+
+it('opens a pending question from its reminder without waiting for unrelated history', async () => {
+  const task={id:'pending-reminder',conversationId:'c_pending_reminder',identityId:'personal',executor:'platform',
+    name:'核对交期',instructions:'核对订单',state:'waiting_human',version:1,canControl:true,
+    waitingProposalIds:[],questions:[{id:'question',question:'客户已确认哪天交货？'}],
+    createdAt:'2026-11-26T01:00:00Z',updatedAt:'2026-11-26T01:00:00Z'};
+  let finishHistory!: (page:{items:never[];nextCursor:null})=>void;
+  const history=new Promise<{items:never[];nextCursor:null}>(resolve=>{finishHistory=resolve;});
+  mock.fetch.mockResolvedValue(response({configured:true}));
+  mock.api.mockImplementation(async(url:string)=>{
+    if(url.includes('/agent-identities'))return {items:[{id:'personal',kind:'personal',state:'active'}]};
+    if(url.endsWith('/agent-task-capabilities'))return {platformAvailable:true};
+    if(url.endsWith('/agent-tasks/pending-reminder'))return {item:task};
+    if(url.endsWith('/agent-tasks'))return history;
+    return {items:[],nextCursor:null};
+  });
+  await mount();
+  await act(async()=>root!.render(view(true,task.id,'task-origin')));
+  expect(mock.api.mock.calls.some(([url])=>url.endsWith('/agent-tasks/pending-reminder'))).toBe(true);
+  expect(host.querySelector('[data-task-id="pending-reminder"]')?.textContent).toContain('客户已确认哪天交货？');
+  await act(async()=>finishHistory({items:[],nextCursor:null}));
+  expect(host.querySelector('[data-task-id="pending-reminder"]')?.textContent).toContain('客户已确认哪天交货？');
+});
+
+it('does not reopen a reminder read that was in flight when history access was denied', async () => {
+  const task={id:'protected-reminder',conversationId:'c_protected_reminder',identityId:'personal',executor:'platform',
+    name:'核对交期',instructions:'核对订单',state:'waiting_human',version:1,canControl:true,
+    waitingProposalIds:[],questions:[{id:'question',question:'仅本人可见的交期确认'}],
+    createdAt:'2026-11-26T01:00:00Z',updatedAt:'2026-11-26T01:00:00Z'};
+  let denyHistory!: (error:Error)=>void, finishTask!: (response:{item:typeof task})=>void;
+  const history=new Promise((_,reject)=>{denyHistory=reject;});
+  const direct=new Promise<{item:typeof task}>(resolve=>{finishTask=resolve;});
+  mock.fetch.mockResolvedValue(response({configured:true}));
+  mock.api.mockImplementation(async(url:string)=>{
+    if(url.includes('/agent-identities'))return {items:[{id:'personal',kind:'personal',state:'active'}]};
+    if(url.endsWith('/agent-task-capabilities'))return {platformAvailable:true};
+    if(url.endsWith('/agent-tasks/protected-reminder'))return direct;
+    if(url.endsWith('/agent-tasks'))return history;
+    return {items:[],nextCursor:null};
+  });
+  await mount();
+  await act(async()=>root!.render(view(true,task.id,'task-origin')));
+  expect(mock.api.mock.calls.some(([url])=>url.endsWith('/agent-tasks/protected-reminder'))).toBe(true);
+  await act(async()=>denyHistory(Object.assign(new Error('任务访问已失效'),{status:403})));
+  await act(async()=>finishTask({item:task}));
+  expect(host.textContent).not.toContain('仅本人可见的交期确认');
+  expect(host.textContent).toContain('任务暂时无法核对');
 });
 
 it('asks which running task to check before issuing a read-only status request', async () => {
@@ -169,7 +531,8 @@ it.each([
   const requestId='00000000-0000-4000-8000-000000000051';
   sessionStorage.setItem('mist.xiaozhu.conversation:session-a:workspace',conversationId);
   sessionStorage.setItem('mist.assistant.conversation:session-a:workspace',JSON.stringify({question,selected:[],messages:[]}));
-  sessionStorage.setItem('mist.xiaozhu.submissions:session-a:workspace',JSON.stringify([['fingerprint',{
+  const fingerprint=JSON.stringify([conversationId,task.instructions,[],[],[['uploaded.pdf','application/pdf',42,'1'.repeat(64)]]]);
+  sessionStorage.setItem('mist.xiaozhu.submissions:session-a:workspace',JSON.stringify([[fingerprint,{
     requestId,instructions:task.instructions,locale:'zh-CN',draftKey:JSON.stringify([task.instructions,[]]),
     conversationId,sourceConversationId:conversationId,hasAttachments:true,
   }]]));
@@ -196,6 +559,52 @@ it.each([
   }
   expect(host.querySelector('textarea')?.value).toBe(after);
   expect(mock.api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
+});
+
+it.each([
+ {uploaded:false,removeOriginal:true},{uploaded:true,removeOriginal:true},
+ {uploaded:false,removeOriginal:false},{uploaded:true,removeOriginal:false},
+])('checks the historical ref list before clearing a recovered draft ($uploaded, $removeOriginal)',async({uploaded,removeOriginal})=>{
+ const conversationId='c_recovered_reference',scope='session-a:workspace';
+ const requestId='00000000-0000-4000-8000-000000000051';
+ const taskId='00000000-0000-4000-8000-000000000081',fileId='00000000-0000-4000-8000-000000000082';
+ const refs=[{taskId,fileId,preserveScope:true}];
+ const fileIdentity=uploaded?[['uploaded.pdf','application/pdf',42,'1'.repeat(64)]]:[];
+ const question='续核原 PDF。';
+ const selected=[{id:'orders:order',label:'SO-SELECTED · Fixture'}];
+ const instructions=formatTaskQuestion(question,selected),intentRefs=selectedTaskIntentRefs(selected);
+ const fingerprint=JSON.stringify([conversationId,instructions,intentRefs,refs,fileIdentity]);
+ const original={id:taskId,identityId:'personal',executor:'platform',conversationId,state:'succeeded',result:'原资料报告',
+  name:'原资料',instructions:'首次核对',version:2,questions:[],waitingProposalIds:[],canControl:false,
+  createdAt:'2026-11-24T00:00:00Z',updatedAt:'2026-11-24T00:01:00Z',attachments:[{id:fileId,name:'original.pdf',size:42}]};
+ const recovered={...original,id:'recovered-follow-up',result:'旧追问原报告',name:'原附件追问',instructions,updatedAt:'2026-11-24T00:02:00Z'};
+ sessionStorage.setItem('mist.xiaozhu.conversation:'+scope,conversationId);
+ sessionStorage.setItem('mist.assistant.conversation:'+scope,JSON.stringify({question,selected,messages:[],attachmentRefs:refs}));
+ sessionStorage.setItem('mist.xiaozhu.submissions:'+scope,JSON.stringify([[fingerprint,{
+  requestId,instructions,locale:'zh-CN',draftKey:JSON.stringify([instructions,intentRefs]),
+  conversationId,sourceConversationId:conversationId,hasAttachments:true,
+ }]]));
+ const receipt=Promise.withResolvers<{item:typeof recovered}>();
+ mock.fetch.mockResolvedValue(response({configured:true}));
+ mock.api.mockImplementation(async(url:string)=>{
+  if(url.includes('/agent-identities'))return {items:[{id:'personal',kind:'personal',state:'active'}]};
+  if(url.endsWith('/agent-task-capabilities'))return {platformAvailable:true};
+  if(url.endsWith('/receipt/'+requestId))return receipt.promise;
+  if(url.endsWith('/agent-tasks/'+taskId))return {item:original};
+  return {items:url.endsWith('/agent-tasks')?[original]:[],nextCursor:null,restrictedIds:[]};
+ });
+ await mount();
+ expect(button('移除附件 original.pdf')).toBeTruthy();
+ expect(host.querySelector('textarea')?.value).toBe(question);
+ if(removeOriginal)await click('移除附件 original.pdf');
+ await act(async()=>receipt.resolve({item:recovered}));
+ expect(host.textContent).toContain('旧追问原报告');
+ expect(host.querySelector('textarea')?.value).toBe(removeOriginal?question:'');
+ expect(!!button('移除 '+selected[0].label)).toBe(removeOriginal);
+ expect(button('移除附件 original.pdf')).toBeUndefined();
+ expect(sessionStorage.getItem('mist.xiaozhu.submissions:'+scope)).toBeNull();
+ expect(mock.api.mock.calls.filter(([url])=>url.endsWith('/receipt/'+requestId))).toHaveLength(1);
+ expect(mock.api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
 });
 
 it('recovers an available receipt while another receipt in the same conversation stalls', async()=>{
@@ -252,6 +661,50 @@ it.each([false,true])('looks up a lost receipt in place and preserves an edited 
  expect(mock.api.mock.calls.filter(([,init])=>init?.method==='POST')).toHaveLength(1);
 });
 
+it.each([
+ { reconnectWhileSending:false, edited:true, found:true },
+ { reconnectWhileSending:true, edited:false, found:true },
+ { reconnectWhileSending:false, edited:false, found:false },
+])('checks an uncertain submission on reconnect ($reconnectWhileSending, $found)', async ({reconnectWhileSending,edited,found})=>{
+ let posted:any, rejectUpload:((error:Error)=>void)|undefined;
+ let reads=0;
+ mock.fetch.mockResolvedValue(response({configured:true}));
+ mock.api.mockImplementation(async(url:string,init:any)=>{
+  if(url.includes('/agent-identities'))return {items:[{id:'personal',kind:'personal',state:'active'}]};
+  if(url.endsWith('/agent-task-capabilities'))return {platformAvailable:true};
+  if(init?.method==='POST'&&url.endsWith('/personal-agent/tasks')){
+   posted=JSON.parse(init.body);
+   if(reconnectWhileSending)return new Promise((_,reject)=>{rejectUpload=reject;});
+   throw new Error('连接断开');
+  }
+  if(url.includes('/personal-agent/tasks/receipt/')){
+   reads++;
+   expect(url.endsWith(posted.requestId)).toBe(true);
+   if(!found)throw Object.assign(new Error('任务回执不存在'),{status:404});
+   return {item:{id:'recovered-on-reconnect',identityId:'personal',executor:'platform',conversationId:posted.conversationId,name:'原任务',instructions:posted.instructions,state:'succeeded',result:'原报告已恢复',createdAt:'2026-11-24T00:00:00Z',updatedAt:'2026-11-24T00:01:00Z',questions:[],waitingProposalIds:[]}};
+  }
+  return {items:[],nextCursor:null};
+ });
+ await mount();await question('原问题');await click('发送');
+ if(edited)await question('保留修改后的草稿');
+ if(reconnectWhileSending){
+  const tile=host.querySelector<HTMLButtonElement>('.mist-xz-tile')!;
+  expect(tile.disabled).toBe(true);
+  await act(async()=>tile.click());
+  expect(host.querySelector('textarea')?.value).toBe('原问题');
+ }
+ await act(async()=>window.dispatchEvent(new Event('online')));
+ if(reconnectWhileSending){
+  expect(reads).toBe(0);
+  expect(rejectUpload).toBeTypeOf('function');
+  await act(async()=>rejectUpload?.(new Error('连接断开')));
+ }
+ expect(reads).toBe(1);
+ expect(host.textContent).toContain(found?'原报告已恢复':'提交结果待核对');
+ expect(host.querySelector('textarea')?.value).toBe(edited?'保留修改后的草稿':found?'':'原问题');
+ expect(mock.api.mock.calls.filter(([,init])=>init?.method==='POST')).toHaveLength(1);
+});
+
 it('restores the request, order and original attachment of a failed task for review before resending', async () => {
   const failure = {
     id: '00000000-0000-4000-8000-000000000047',
@@ -286,11 +739,189 @@ it('restores the request, order and original attachment of a failed task for rev
       conversationId: failure.conversationId,
       instructions: failure.instructions,
       intentRefs: failure.intentRefs,
-      attachmentRefs: [{ taskId: failure.id, fileId: failure.attachments[0].id }],
+      attachmentRefs: [{ taskId: failure.id, fileId: failure.attachments[0].id, preserveScope: true }],
     });
   } finally {
     localStorage.removeItem('mist.xiaozhu.conversation:session-a:workspace');
   }
+});
+
+it.each(['manual', 'retry'])('preserves a %s original across reload after a submission is interrupted', async reuse => {
+  const original = {
+    id: '00000000-0000-4000-8000-000000000081',
+    identityId: 'personal', executor: 'platform', conversationId: 'c_reload_reused_original',
+    instructions: '首次核对原始资料', state: reuse==='retry'?'failed':'succeeded', result: '原资料已核对', questions: [], waitingProposalIds: [],
+    createdAt: '2026-11-24T00:00:00Z', updatedAt: '2026-11-24T00:01:00Z',
+    attachments:[{id:'00000000-0000-4000-8000-000000000082',name:'original.pdf',size:42}],
+  };
+  const posts:Array<Record<string,unknown>>=[];
+  mock.fetch.mockResolvedValue(response({configured:true}));
+  mock.api.mockImplementation(async(url:string,init?:RequestInit)=>{
+    if(url.includes('/agent-identities'))return {items:[{id:'personal',kind:'personal',state:'active'}]};
+    if(url.endsWith('/agent-task-capabilities'))return {platformAvailable:true};
+    if(url.includes('/personal-agent/tasks/receipt/'))throw Object.assign(new Error('无回执'),{status:404});
+    if(url.endsWith('/agent-tasks/'+original.id))return {item:original};
+    if(init?.method==='POST'&&url.endsWith('/personal-agent/tasks')){
+      posts.push(JSON.parse(String(init.body)));
+      if(posts.length===1)throw new Error('模拟断线');
+      return {item:{...original,id:'recovered',instructions:'请继续核对',result:'续问办完'}};
+    }
+    return {items:url.endsWith('/agent-tasks')?[original]:[],nextCursor:null};
+  });
+  await mount();
+  await click('首次核对原始资料');
+  await click(reuse==='retry'?'重新提问':'引用附件 original.pdf');
+  await question('请继续核对');
+  await click('发送');
+  expect(posts).toHaveLength(1);
+  expect(posts[0].attachmentRefs).toEqual([{taskId:original.id,fileId:original.attachments[0].id,
+    ...(reuse==='retry'?{preserveScope:true}:{})}]);
+  const savedDraft=JSON.parse(sessionStorage.getItem('mist.assistant.conversation:session-a:workspace')!);
+  expect(savedDraft.attachmentRefs).toEqual(posts[0].attachmentRefs);
+  const [[fingerprint]]=JSON.parse(sessionStorage.getItem('mist.xiaozhu.submissions:session-a:workspace')!);
+  expect(JSON.parse(fingerprint)[3]).toEqual(posts[0].attachmentRefs);
+  expect(host.textContent).toContain('提交结果待核对');
+  await act(async()=>root!.unmount());root=undefined;host.remove();
+  await mount();
+  expect(host.querySelector('textarea')?.value).toBe('请继续核对');
+  expect(posts).toHaveLength(1);
+  const restoredOriginal = !!button('移除附件 original.pdf');
+  await click('发送');
+  expect({
+    restoredOriginal,
+    sentAgain:posts.length===2,
+    blockedAsMissingAttachment:host.textContent?.includes('请恢复原附件后重试'),
+  }).toEqual({restoredOriginal:true,sentAgain:true,blockedAsMissingAttachment:false});
+  expect(posts[1]).toEqual(posts[0]);
+});
+
+it.each(['withdrawn','different conversation'])('blocks a restored attachment from a %s source until it can be verified', async kind => {
+  const conversationId='c_rehydrate_draft';
+  const taskId='00000000-0000-4000-8000-000000000083',fileId='00000000-0000-4000-8000-000000000084';
+  const task={id:taskId,identityId:'personal',executor:'platform',conversationId,state:'succeeded',instructions:'原任务',result:'原报告',questions:[],waitingProposalIds:[],
+    createdAt:'2026-11-24T00:00:00Z',updatedAt:'2026-11-24T00:00:01Z',attachments:[{id:fileId,name:'authorized.pdf',size:42}]};
+  sessionStorage.setItem('mist.xiaozhu.conversation:session-a:workspace',conversationId);
+  sessionStorage.setItem('mist.assistant.conversation:session-a:workspace',JSON.stringify({question:'继续核对原附件',selected:[],messages:[],
+    attachmentRefs:[{taskId,fileId,name:'旧缓存私密文件名.pdf',size:42}]}));
+  mock.fetch.mockResolvedValue(response({configured:true}));
+  let reads=0,authorized=false;
+  mock.api.mockImplementation(async(url:string)=>{
+    if(url.includes('/agent-identities'))return {items:[{id:'personal',kind:'personal',state:'active'}]};
+    if(url.endsWith('/agent-task-capabilities'))return {platformAvailable:true};
+    if(url.endsWith('/agent-tasks/'+taskId)){
+      reads++;
+      if(authorized)return {item:task};
+      return {item:kind==='withdrawn'?{...task,contentRestricted:true}:{...task,conversationId:'c_another_draft'}};
+    }
+    return {items:[],nextCursor:null};
+  });
+  await mount();
+  expect(reads).toBe(1);
+  expect(host.textContent).toContain('无法核验原件');
+  expect(host.textContent).not.toContain('旧缓存私密文件名.pdf');
+  expect(button('移除附件 authorized.pdf')).toBeUndefined();
+  expect(button('发送')?.disabled).toBe(true);
+  expect(mock.api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
+  authorized=true;
+  await click('重试核对原附件');
+  expect(reads).toBe(2);
+  expect(button('移除附件 authorized.pdf')).toBeTruthy();
+  expect(button('发送')?.disabled).toBe(false);
+});
+
+function originalAttachmentDraft(conversationId:string){
+  const taskIds=['00000000-0000-4000-8000-000000000083','00000000-0000-4000-8000-000000000085'];
+  const originals=taskIds.map((id,index)=>{
+    const fileId=index?'00000000-0000-4000-8000-000000000086':'00000000-0000-4000-8000-000000000084';
+    const name=index?'original-2.xlsx':'original-1.pdf';
+    return {id,identityId:'personal',executor:'platform',conversationId,state:'succeeded',instructions:'原任务',result:'原报告',
+      questions:[],waitingProposalIds:[],createdAt:'2026-11-24T00:00:00Z',updatedAt:'2026-11-24T00:00:01Z',
+      attachments:[{id:fileId,name,size:42}]};
+  });
+  sessionStorage.setItem('mist.xiaozhu.conversation:session-a:workspace',conversationId);
+  sessionStorage.setItem('mist.assistant.conversation:session-a:workspace',JSON.stringify({question:'复核两份原件',selected:[],messages:[],
+    attachmentRefs:originals.map(task=>({taskId:task.id,fileId:task.attachments[0].id}))}));
+  return originals;
+}
+
+it.each([503,403])('only resumes a transient draft original read on reconnect (%s)',async failureStatus=>{
+  const originals=originalAttachmentDraft('c_two_original_reconnect_draft');
+  const reads=[0,0];
+  let reconnected=false;
+  mock.fetch.mockResolvedValue(response({configured:true}));
+  mock.api.mockImplementation(async(url:string)=>{
+    if(url.includes('/agent-identities'))return {items:[{id:'personal',kind:'personal',state:'active'}]};
+    if(url.endsWith('/agent-task-capabilities'))return {platformAvailable:true};
+    const index=originals.findIndex(task=>url.endsWith('/agent-tasks/'+task.id));
+    if(index>=0){
+      reads[index]++;
+      if(index===1&&!reconnected)throw Object.assign(new Error('fixture unavailable'),{status:failureStatus});
+      return {item:originals[index]};
+    }
+    return {items:[],nextCursor:null};
+  });
+  let online=true;
+  const onLine=vi.spyOn(window.navigator,'onLine','get').mockImplementation(()=>online);
+  try{
+    await mount();
+    expect(button('移除附件 original-1.pdf')).toBeTruthy();
+    expect(button('移除附件 original-2.xlsx')).toBeUndefined();
+    expect(button('发送')?.disabled).toBe(true);
+    expect(host.textContent).toContain('无法核验原件');
+    await act(async()=>{online=false;window.dispatchEvent(new Event('offline'));});
+    await act(async()=>{online=true;reconnected=true;window.dispatchEvent(new Event('online'));});
+    expect(reads).toEqual(failureStatus===503?[1,2]:[1,1]);
+    if(failureStatus===503){
+      expect(button('移除附件 original-2.xlsx')).toBeTruthy();
+      expect(button('发送')?.disabled).toBe(false);
+    }else{
+      expect(button('移除附件 original-2.xlsx')).toBeUndefined();
+      expect(button('发送')?.disabled).toBe(true);
+      expect(host.textContent).toContain('无法核验原件');
+    }
+    expect(mock.api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
+  }finally{onLine.mockRestore();}
+});
+
+it.each(['same draft','another conversation','another account'])('cancels an offline source read and only resumes the current draft (%s)',async destination=>{
+  const originals=originalAttachmentDraft('c_offline_original_draft');
+  const reads=[0,0];
+  let oldSignal:AbortSignal|undefined;
+  let resolveOldRead!:(value:{item:typeof originals[number]})=>void;
+  const oldRead=new Promise<{item:typeof originals[number]}>(resolve=>{resolveOldRead=resolve;});
+  mock.fetch.mockResolvedValue(response({configured:true}));
+  mock.api.mockImplementation(async (url:string,init?:RequestInit)=>{
+    if(url.includes('/agent-identities'))return {items:[{id:'personal',kind:'personal',state:'active'}]};
+    if(url.endsWith('/agent-task-capabilities'))return {platformAvailable:true};
+    const index=originals.findIndex(task=>url.endsWith('/agent-tasks/'+task.id));
+    if(index>=0){
+      reads[index]++;
+      if(index===1&&reads[index]===1){oldSignal=init?.signal??undefined;return oldRead;}
+      return {item:originals[index]};
+    }
+    return {items:[],nextCursor:null};
+  });
+  let online=true;
+  const onLine=vi.spyOn(window.navigator,'onLine','get').mockImplementation(()=>online);
+  try{
+    await mount();
+    expect(reads).toEqual([1,1]);
+    expect(oldSignal?.aborted).toBe(false);
+    await act(async()=>{online=false;window.dispatchEvent(new Event('offline'));});
+    expect(oldSignal?.aborted).toBe(true);
+    if(destination==='another conversation')await click('新对话');
+    if(destination==='another account'){
+      mock.sessionKey='session-b';
+      await act(async()=>root!.render(view()));
+    }
+    await act(async()=>{online=true;window.dispatchEvent(new Event('online'));});
+    const unchanged=destination==='same draft';
+    expect(reads).toEqual(unchanged?[2,2]:[1,1]);
+    await act(async()=>resolveOldRead({item:{...originals[1],attachments:[{...originals[1].attachments[0],name:'stale.xlsx'}]}}));
+    expect(host.textContent).not.toContain('stale.xlsx');
+    expect(button('移除附件 original-2.xlsx')).toEqual(unchanged?expect.any(HTMLElement):undefined);
+    expect(mock.api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
+  }finally{onLine.mockRestore();}
 });
 
 it('retains the original submission key when checking finds no receipt and the user resends',async()=>{
@@ -318,6 +949,82 @@ it('retains the original submission key when checking finds no receipt and the u
  expect(posts).toHaveLength(2);expect(posts[1]).toEqual(posts[0]);
  expect(host.textContent).toContain('原问题已处理');
  expect((host.querySelector('textarea') as HTMLTextAreaElement).value).toBe('');
+});
+
+it('does not reopen an old original preview after report access is restored',async()=>{
+ const id='00000000-0000-4000-8000-000000000071',file={id:'00000000-0000-4000-8000-000000000072',name:'验货报告.pdf',size:42,mimeType:'application/pdf'};
+ const task={id,identityId:'personal',executor:'platform',conversationId:'c_preview_access',instructions:'核对验货原件',
+  state:'succeeded',result:'已核对 验货报告.pdf。',questions:[],waitingProposalIds:[],
+  createdAt:'2026-11-24T00:00:00Z',updatedAt:'2026-11-24T00:01:00Z',attachments:[file]};
+ let restricted=false;
+ mock.fetch.mockResolvedValue(response({configured:true}));
+ mock.workspace.readTaskAttachment=vi.fn(()=>new Promise<Blob>(()=>{}));
+ mock.api.mockImplementation(async(url:string)=>{
+  if(url.includes('/agent-identities'))return {items:[{id:'personal',kind:'personal',state:'active'}]};
+  if(url.endsWith('/agent-task-capabilities'))return {platformAvailable:true};
+  if(url.includes('/personal-agent/task-access?'))return {restrictedIds:restricted?[id]:[]};
+  if(url.endsWith('/agent-tasks/'+id))return {item:task};
+  return {items:url.endsWith('/agent-tasks')?[task]:[],nextCursor:null};
+ });
+ const viewer=()=>document.querySelector('[data-file-preview="'+file.id+'"]');
+ const focus=()=>act(async()=>window.dispatchEvent(new Event('focus')));
+ await mount();
+ await click('核对验货原件');
+ await click(file.name);
+ expect(viewer()).toBeTruthy();
+ restricted=true;await focus();
+ expect(viewer()).toBeNull();
+ expect(button(file.name)).toBeUndefined();
+ restricted=false;await focus();
+ expect(button(file.name)).toBeTruthy();
+ expect(viewer()).toBeNull();
+ expect(mock.workspace.readTaskAttachment).toHaveBeenCalledOnce();
+ await click(file.name);
+ expect(viewer()).toBeTruthy();
+ expect(mock.workspace.readTaskAttachment).toHaveBeenCalledTimes(2);
+});
+
+it.each(['report','preview'])('cancels an original download when the %s loses access',async entry=>{
+ const id='00000000-0000-4000-8000-000000000073',file={id:'00000000-0000-4000-8000-000000000074',name:'模拟原件.pdf',size:42,mimeType:'application/pdf'};
+ const task={id,identityId:'personal',executor:'platform',conversationId:'c_download_access',name:'核对模拟原件',instructions:'核对模拟原件',
+  state:'succeeded',result:'已核对 模拟原件.pdf。',questions:[],waitingProposalIds:[],
+  createdAt:'2026-11-24T00:00:00Z',updatedAt:'2026-11-24T00:01:00Z',attachments:[file]};
+ let restricted=false, finishFirstDownload!:()=>void;
+ const deferredDownload=new Promise<void>(resolve=>{finishFirstDownload=resolve;});
+ const signals:AbortSignal[]=[];
+ mock.fetch.mockResolvedValue(response({configured:true}));
+ mock.workspace.readTaskAttachment=vi.fn(()=>new Promise<Blob>(()=>{}));
+ mock.workspace.downloadTaskAttachment=vi.fn((_taskId:string,_file:typeof file,signal:AbortSignal)=>{
+  signals.push(signal);
+  return signals.length===1?deferredDownload:Promise.resolve();
+ });
+ mock.api.mockImplementation(async(url:string)=>{
+  if(url.includes('/agent-identities'))return {items:[{id:'personal',kind:'personal',state:'active'}]};
+  if(url.endsWith('/agent-task-capabilities'))return {platformAvailable:true};
+  if(url.includes('/personal-agent/task-access?'))return {restrictedIds:restricted?[id]:[]};
+  if(url.endsWith('/agent-tasks/'+id))return {item:task};
+  return {items:url.endsWith('/agent-tasks')?[task]:[],nextCursor:null};
+ });
+ const focus=()=>act(async()=>window.dispatchEvent(new Event('focus')));
+ const download=async()=>{
+  if(entry==='preview'){
+   await click(file.name);
+   await click('下载');
+  }else await click('下载原附件 '+file.name);
+ };
+ await mount();
+ await click(task.name);
+ await download();
+ expect(signals[0]?.aborted).toBe(false);
+ restricted=true;await focus();
+ expect(signals[0]?.aborted).toBe(true);
+ expect(button(file.name)).toBeUndefined();
+ restricted=false;await focus();
+ expect(mock.workspace.downloadTaskAttachment).toHaveBeenCalledOnce();
+ await act(async()=>finishFirstDownload());
+ await download();
+ expect(signals).toHaveLength(2);
+ expect(signals[1].aborted).toBe(false);
 });
 
 it.each([true,false])('finds and downloads an attached original with model availability %s', async available => {
@@ -376,7 +1083,7 @@ it.each([true,false])('finds and downloads an attached original with model avail
     const download=picker?.querySelector<HTMLButtonElement>('button[aria-label="下载原附件 quantity.xlsx"]');
     expect(download).toBeTruthy();
     await act(async()=>download!.click());
-    expect(mock.workspace.downloadTaskAttachment).toHaveBeenCalledExactlyOnceWith(original.id,original.attachments[0]);
+    expect(mock.workspace.downloadTaskAttachment).toHaveBeenCalledExactlyOnceWith(original.id,original.attachments[0],expect.any(AbortSignal));
     const add = picker?.querySelector<HTMLButtonElement>('button[aria-label="引用附件 quantity.xlsx"]');
     expect(add).toBeTruthy();
     if(!available){
@@ -494,7 +1201,8 @@ it('keeps the same conversation in sync when a paused task is resumed from its d
     await click('核对模拟订单');
     expect(host.textContent).toContain('已暂停');
     await act(async () => root!.render(view(true, paused.id)));
-    await click('继续任务');
+    const drawer=getByRole(document.body,'dialog',{name:paused.name});
+    await act(async()=>getByRole(drawer,'button',{name:'继续任务',exact:true}).click());
     await click('确认');
     expect(acknowledged).toBe(true);
     await act(async () => root!.render(view()));
@@ -534,7 +1242,7 @@ it('retains completed task conversations while the worker is offline and require
   expect(button('对话列表')).toBeTruthy();
   await click('核对历史业务任务');
   expect(host.textContent).toContain('原任务真实读回');
-  expect(host.textContent).toContain('任务服务暂不可用');
+  expect(host.textContent).toContain('暂不可交办');
   expect(button('重新提问')).toBeUndefined();
   await question('留到任务服务恢复再问');
   expect(button('发送')!.disabled).toBe(true);
@@ -603,6 +1311,26 @@ it('retains the answer, references and an unfinished question when returning fro
   expect((host.querySelector('textarea') as HTMLTextAreaElement).value).toBe('Unfinished follow-up');
 });
 
+it('waits for the company binding before allowing drafts, then allows offline drafting',async()=>{
+  const bound = mock.workspace;
+  mock.workspace = { ...bound, workspace: undefined, state: null, loading: true };
+  mock.fetch.mockResolvedValue(response({configured:false}));
+  await mount();
+  const composer = () => getByRole(host,'textbox',{name:'向助手提问'}) as HTMLTextAreaElement;
+  const suggestions = () => Array.from(host.querySelectorAll<HTMLButtonElement>('button.mist-xz-tile'));
+  expect(composer().disabled).toBe(true);
+  expect(suggestions().length).toBeGreaterThan(0);
+  expect(suggestions().every(suggestion=>suggestion.disabled)).toBe(true);
+  expect(button('引用业务记录')?.disabled).toBe(true);
+  await act(async()=>{mock.workspace=bound;root!.render(view());});
+  expect(composer().disabled).toBe(false);
+  expect(suggestions().some(suggestion=>!suggestion.disabled)).toBe(true);
+  await question('暂存的模拟问题');
+  expect(composer().value).toBe('暂存的模拟问题');
+  expect(button('发送')?.disabled).toBe(true);
+  expect(mock.api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
+});
+
 it('clears retained conversation when the authenticated session changes outside the assistant page',async()=>{
   mock.fetch.mockResolvedValue(response({configured:true,models:['test-model']}));
   await mount(); await question('Private account-A question');
@@ -611,7 +1339,7 @@ it('clears retained conversation when the authenticated session changes outside 
   expect((host.querySelector('textarea') as HTMLTextAreaElement).value).toBe('');
   expect(host.textContent).not.toContain('Private account-A question');
 });
-beforeEach(()=>{mock.api.mockReset();mock.api.mockImplementation(async(url:string)=>{if(url.includes('/agent-identities'))return{items:[]};if(url.includes('/agent-task-capabilities'))return{platformAvailable:false};if(url.endsWith('/agent-tasks'))return{items:[],nextCursor:null};throw new Error('unexpected task API');});(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;sessionStorage.clear();let i=0;const state=createMistState({id:()=>`assistant-ui-${++i}`,now:'2026-10-13T00:00:00Z',actorName:'Test'},'empty');state.orders.push({id:'order',code:'SO-SELECTED',customer:'Fixture',state:'Open',amount:10,currency:'USD'} as any);mock.workspace={state,workspace:{id:'workspace',name:'Test workspace',revision:1},error:'',loading:false,saving:false,pending:null,refresh:vi.fn(),run:vi.fn()};mock.sessionKey='session-a';mock.readOrders=true;go.mockReset();mock.fetch.mockReset();vi.stubGlobal('fetch',mock.fetch);});
+beforeEach(()=>{mock.api.mockReset();mock.api.mockImplementation(async(url:string,init?:RequestInit)=>{if(url.endsWith('/assistant/history-access'))return {allowedTokens:JSON.parse(String(init?.body)).tokens};if(url.includes('/agent-identities'))return{items:[]};if(url.includes('/agent-task-capabilities'))return{platformAvailable:false};if(url.endsWith('/agent-tasks'))return{items:[],nextCursor:null};throw new Error('unexpected task API');});(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;sessionStorage.clear();let i=0;const state=createMistState({id:()=>`assistant-ui-${++i}`,now:'2026-10-13T00:00:00Z',actorName:'Test'},'empty');state.orders.push({id:'order',code:'SO-SELECTED',customer:'Fixture',state:'Open',amount:10,currency:'USD'} as any);mock.workspace={state,workspace:{id:'workspace',name:'Test workspace',revision:1},error:'',loading:false,saving:false,pending:null,refresh:vi.fn(async()=>{}),run:vi.fn()};mock.sessionKey='session-a';mock.readOrders=true;go.mockReset();mock.fetch.mockReset();vi.stubGlobal('fetch',mock.fetch);});
 afterEach(async()=>{if(root)await act(async()=>root!.unmount());root=undefined;host?.remove();vi.unstubAllGlobals();});
 async function mount(){host=document.createElement('div');document.body.append(host);root=createRoot(host);await act(async()=>root!.render(view()));}
 const button=(name:string)=>[...document.querySelectorAll('button')].find(b=>b.textContent?.trim()===name||b.getAttribute('aria-label')===name) as HTMLButtonElement|undefined;
@@ -625,6 +1353,51 @@ it('does not expose order records without the order read permission',async()=>{m
 it('starts only one model request when Send is clicked twice in the same turn',async()=>{let finish!:(result:any)=>void;mock.fetch.mockImplementation((url:string)=>url.endsWith('/status')?Promise.resolve(response({configured:true,models:['test-model']})):new Promise(resolve=>{finish=resolve;}));await mount();await question('One request');const send=button('发送')!;await act(async()=>{send.click();send.click();});expect(mock.fetch.mock.calls.filter(([url])=>!String(url).endsWith('/status'))).toHaveLength(1);await act(async()=>finish(response({text:'One answer',mode:'read_only',revision:1,sources:[]})));expect(host.textContent).toContain('One answer');});
 it('rejects model responses with mismatched source identities',async()=>{mock.fetch.mockImplementation(async(url:string)=>response(url.endsWith('/status')?{configured:true,models:['test-model']}:{text:'Untrusted source answer',mode:'read_only',revision:1,sources:[{id:'orders:order',entityId:'another-order',view:'orders/detail',label:'Wrong source'}]}));await mount();await click('引用业务记录');await click('加入问题');await question('Check source');await click('发送');expect(host.textContent).toContain('助手响应格式无效');expect(host.textContent).not.toContain('Untrusted source answer');});
 it('saves a reviewed model response only after the user submits the draft form',async()=>{mock.workspace.run.mockResolvedValue({result:{id:'draft'}});mock.fetch.mockImplementation(async(url:string)=>response(url.endsWith('/status')?{configured:true,models:['test-model']}:{text:'Reviewable model draft',mode:'read_only',revision:1,sources:[]}));await mount();await question('Draft a follow up');await click('发送');expect(mock.workspace.run).not.toHaveBeenCalled();await click('保存草稿');const title=document.querySelector('input[aria-label="标题"]') as HTMLInputElement;await act(async()=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(title,'审核后的跟进草稿');title.dispatchEvent(new Event('input',{bubbles:true}));});const save=[...document.querySelectorAll('button')].find(b=>b.textContent==='保存')!;await act(async()=>save.click());expect(mock.workspace.run).toHaveBeenCalledWith({type:'platform.assistant.saveDraft',payload:{title:'审核后的跟进草稿',content:'Reviewable model draft',orderId:''}});});
+it.each(['before save','while save waits'])('clears a report draft on confirmed source restriction (%s)',async stage=>{
+ const report={id:'source-draft-report',conversationId:'c_source_draft',identityId:'personal',executor:'platform',state:'succeeded',
+  name:'核对原订单',instructions:'核对订单',result:'原订单报告：模拟交期 12 月 10 日。',questions:[],waitingProposalIds:[],version:3,
+  intentRefs:[{kind:'orders',id:'order'}],createdAt:'2026-11-24T00:00:00Z',updatedAt:'2026-11-24T00:01:00Z'};
+ const waiting=Promise.withResolvers<{result:{id:string}}>();let restricted=false;
+ sessionStorage.setItem('mist.xiaozhu.conversation:session-a:workspace',report.conversationId);
+ mock.fetch.mockResolvedValue(response({configured:true}));
+ mock.workspace.run.mockResolvedValue({result:{id:'draft'}});
+ if(stage==='while save waits')mock.workspace.run.mockReturnValueOnce(waiting.promise);
+ mock.api.mockImplementation(async(url:string)=>{
+  if(url.includes('/agent-identities'))return {items:[{id:'personal',kind:'personal',state:'active'}]};
+  if(url.endsWith('/agent-task-capabilities'))return {platformAvailable:true};
+  if(url.includes('/personal-agent/task-access?'))return {restrictedIds:restricted?[report.id]:[]};
+  if(url.endsWith('/agent-tasks/'+report.id))return {item:report};
+  return {items:url.endsWith('/agent-tasks')?[report]:[],nextCursor:null};
+ });
+ const editTitle=async(value:string)=>{
+  const title=getByRole(document.body,'textbox',{name:'标题'}) as HTMLInputElement;
+  await act(async()=>{
+   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(title,value);
+   title.dispatchEvent(new Event('input',{bubbles:true}));
+  });
+ };
+ await mount();await click('保存草稿');await editTitle('曾可见的草稿');
+ const oldEditor=getByRole(document.body,'dialog',{name:'保存可审阅草稿'});
+ const oldSave=getByRole(oldEditor,'button',{name:'保存',exact:true});
+ if(stage==='while save waits')await act(async()=>oldSave.click());
+ restricted=true;
+ await act(async()=>window.dispatchEvent(new Event('focus')));
+ expect(oldEditor.isConnected).toBe(false);
+ expect(document.body.textContent).not.toContain(report.result);
+ expect(document.querySelector('textarea[aria-label="草稿内容"]')).toBeNull();
+ await act(async()=>oldSave.click());
+ expect(mock.workspace.run).toHaveBeenCalledTimes(stage==='while save waits'?1:0);
+ restricted=false;
+ await act(async()=>window.dispatchEvent(new Event('focus')));
+ await click('保存草稿');await editTitle('重新打开的草稿');
+ await act(async()=>waiting.resolve({result:{id:'old-draft'}}));
+ const newEditor=getByRole(document.body,'dialog',{name:'保存可审阅草稿'});
+ expect((getByRole(newEditor,'textbox',{name:'标题'}) as HTMLInputElement).value).toBe('重新打开的草稿');
+ await act(async()=>getByRole(newEditor,'button',{name:'保存',exact:true}).click());
+ expect(mock.workspace.run).toHaveBeenLastCalledWith({type:'platform.assistant.saveDraft',
+  payload:{title:'重新打开的草稿',content:report.result,orderId:''}});
+});
+
 it('cancels a pending model call while retaining the original question',async()=>{let signal:AbortSignal|undefined;mock.fetch.mockImplementation((url:string,options:any)=>url.endsWith('/status')?Promise.resolve(response({configured:true,models:['test-model']})):new Promise((_,reject)=>{signal=options.signal;signal!.addEventListener('abort',()=>reject(Object.assign(new Error('aborted'),{name:'AbortError'})));}));await mount();const field=await question('Keep after cancellation');await click('发送');await click('停止生成');expect(signal?.aborted).toBe(true);expect(field.value).toBe('Keep after cancellation');expect(mock.workspace.run).not.toHaveBeenCalled();});
 it('shows the shared platform model without offering personal connection on the business Q&A page',async()=>{mock.fetch.mockImplementation(async()=>response({configured:true,models:['平台 ChatGPT 订阅 · gpt-6-luna'],mode:'read_only',subscription:{provider:'chatgpt',connected:true}}));await mount();expect(host.textContent).toContain('平台模型已连接');expect(host.textContent).not.toContain('gpt-6-luna');expect(host.textContent).not.toContain('连接我的 ChatGPT 账号');expect(mock.fetch).toHaveBeenCalledTimes(1);});
 it('sends with Enter, keeps Shift+Enter for a new line, and fills a suggested prompt',async()=>{mock.fetch.mockImplementation(async(url:string)=>response(url.endsWith('/status')?{configured:true,models:['test-model']}:{text:'Enter answer',mode:'read_only',revision:1,sources:[]}));await mount();await click('哪些订单交期临近，需要优先跟进？');const field=host.querySelector('textarea') as HTMLTextAreaElement;expect(field.value).toBe('哪些订单交期临近，需要优先跟进？');await act(async()=>{field.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',shiftKey:true,bubbles:true}));});expect(mock.fetch.mock.calls.filter(([url])=>!String(url).endsWith('/status'))).toHaveLength(0);await act(async()=>{field.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));});expect(host.textContent).toContain('Enter answer');expect(mock.fetch.mock.calls.filter(([url])=>!String(url).endsWith('/status'))).toHaveLength(1);});
@@ -666,7 +1439,8 @@ it('works with Xiaozhu as a coworker: a request becomes a platform task whose pr
 function mockTaskStatus(read: (task: Record<string, unknown>) => Promise<unknown>, available=true, terminal=false, activeState = 'paused') {
   const task={id:'existing-task',identityId:'personal',executor:'platform',name:'修改付款条件',instructions:'修改付款条件',
     conversationId:'current-task-conversation',state:terminal?'budget_exhausted':activeState,result:'',checkpoint:'',questions:[],waitingProposalIds:[],
-    version:1,canControl:true,createdAt:'2026-11-24T00:00:00Z',updatedAt:'2026-11-24T00:00:00Z'};
+    version:1,canControl:true,createdAt:'2026-11-24T00:00:00Z',updatedAt:'2026-11-24T00:00:00Z',
+    ...(activeState==='running'?{executionStage:'model',executionStageSince:new Date().toISOString()}:{})};
   mock.fetch.mockResolvedValue(response({configured:false,models:[]}));
   mock.api.mockImplementation(async(url:string,opts:any)=>{
     if(opts?.method==='POST')throw new Error('task submission captured');
@@ -679,6 +1453,53 @@ function mockTaskStatus(read: (task: Record<string, unknown>) => Promise<unknown
   });
 }
 
+it.each(['confirmed missing','unknown','changed request'])('only carries an exact missing receipt from the task card (%s)',async outcome=>{
+  const id='proposal-1', requestId='customer-update-original';
+  let finishLookup=()=>{};
+  const recover=vi.fn(async (options:{requestId:string;receiptOnly?:true;onMissingReceipt?:()=>void})=>{
+    if(!options.receiptOnly)return {requestId};
+    if(outcome==='changed request')await new Promise<void>(resolve=>{finishLookup=resolve;});
+    if(outcome!=='unknown')options.onMissingReceipt?.();
+    return undefined;
+  });
+  mockTaskStatus(async task=>({item:task}),true,false,'waiting_human');
+  const statusApi=mock.api.getMockImplementation()!;
+  mock.api.mockImplementation(async(url:string,opts:any)=>{
+    const result=await statusApi(url,opts);
+    if(url.endsWith('/agent-tasks'))return {...result,items:result.items.map((task:any)=>({...task,waitingProposalIds:[id]}))};
+    if(url.endsWith('/agent-tasks/existing-task'))return {...result,item:{...result.item,waitingProposalIds:[id]}};
+    return result;
+  });
+  mock.workspace.state.agentProposals=[{id,ownerId:'actor',owner:'User',summary:['Update'],state:'pending',createdAt:'2026-11-24T00:00:00Z',command:{type:'customer.update',payload:{id:'c',patch:{city:'York'}}}}];
+  mock.workspace.pending={requestId,command:{type:'agent.proposal.confirm',payload:{id}}};
+  mock.workspace.recover=recover;
+  mock.workspace.isCurrent=()=>true;
+  sessionStorage.setItem('mist.xiaozhu.conversation:session-a:workspace','current-task-conversation');
+  await mount();
+  await click('核对原请求');
+  expect(recover).toHaveBeenCalledExactlyOnceWith({requestId,receiptOnly:true,onMissingReceipt:expect.any(Function)});
+  expect(mock.workspace.run).not.toHaveBeenCalled();
+  if(outcome==='changed request'){
+    mock.workspace.pending={...mock.workspace.pending,requestId:'new-original'};
+    await act(async()=>root!.render(view()));
+    await act(async()=>finishLookup());
+    expect(document.querySelector('[data-agent-proposal-dialog]')).toBeNull();
+    expect(button('重试原操作')).toBeUndefined();
+    expect(recover).toHaveBeenCalledTimes(1);
+    return;
+  }
+  expect(document.querySelector('[data-agent-proposal-dialog]')).not.toBeNull();
+  if(outcome==='confirmed missing'){
+    expect(document.body.textContent).toContain('暂未查到原回执');
+    await click('重试原操作');
+    expect(recover).toHaveBeenNthCalledWith(2,{requestId});
+  }else{
+    expect(document.body.textContent).not.toContain('暂未查到原回执');
+    expect(button('重试原操作')).toBeUndefined();
+    expect(recover).toHaveBeenCalledTimes(1);
+  }
+});
+
 it('answers a direct status inquiry from the existing task without submitting a new one',async()=>{
   mockTaskStatus(async task=>({item:{...task,state:'waiting_human',waitingProposalIds:['proposal-1'],updatedAt:'2026-11-24T00:00:03Z'}}),false);
   await mount();await click('修改付款条件');
@@ -686,6 +1507,7 @@ it('answers a direct status inquiry from the existing task without submitting a 
   expect(mock.api.mock.calls.filter(([,opts])=>opts?.method==='POST')).toHaveLength(0);
   expect(mock.api.mock.calls.some(([url])=>url.endsWith('/agent-tasks/existing-task'))).toBe(true);
   expect(host.textContent).toContain('当前任务 · 待我确认');
+  expect(mock.workspace.refresh).toHaveBeenCalledTimes(1);
   expect(field.value).toBe('');
 });
 
@@ -743,16 +1565,19 @@ it('announces a delayed progress read without blocking the composer and shows th
     await mount();
     await click('修改付款条件');
 
+    const originalTask = () => host.querySelector('[data-task-id="existing-task"]');
+    expect(originalTask()?.querySelector('[role="timer"]')).toBeTruthy();
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
-    expect([...host.querySelectorAll('[role="status"]')].some(status => status.textContent === '进度暂未更新，正在重试')).toBe(true);
+    expect(originalTask()?.querySelector('[role="status"]')?.textContent).toBe('执行进度暂未更新');
+    expect(originalTask()?.querySelector('[role="timer"]')).toBeNull();
     expect(host.textContent).not.toContain('小竹操作未完成');
     const field = await question('另一件独立的业务');
     expect(button('发送')?.disabled).toBe(false);
 
     recovered = true;
     await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
-    expect(host.textContent).toContain('订单核对完成');
-    expect(host.textContent).not.toContain('进度暂未更新，正在重试');
+    expect(originalTask()?.textContent).toContain('订单核对完成');
+    expect(originalTask()?.textContent).not.toContain('执行进度暂未更新');
     expect(field.value).toBe('另一件独立的业务');
     expect(mock.api.mock.calls.filter(([, opts]) => opts?.method === 'POST')).toHaveLength(0);
   } finally {
@@ -792,4 +1617,40 @@ it('retries a failed automation read and only shows an empty list after success'
   await click('重新读取');
   expect(document.body.textContent).toContain('还没有规则');
   expect(document.body.textContent).not.toContain('规则暂时无法读取');
+});
+
+it('opens and pauses existing rules without task service or prior tasks', async () => {
+  let rule={id:'existing-rule',name:'模拟离线规则',trigger:'daily',time:'09:00',instructions:'检查待办',enabled:true,version:2,runs:[]};
+  mock.api.mockImplementation(async (url: string, init?: RequestInit) => {
+    if(url.endsWith('/agent-task-capabilities'))return {platformAvailable:false};
+    if(url.endsWith('/agent-automations'))return {items:[rule]};
+    if(url.endsWith('/agent-automations/existing-rule') && init?.method==='PATCH'){
+      rule={...rule,enabled:false,version:3};
+      return {item:rule};
+    }
+    return {items:[],nextCursor:null};
+  });
+  mock.fetch.mockResolvedValue(response({configured:false,models:[]}));
+  await mount();
+  expect(mock.api.mock.calls.some(([path])=>path.endsWith('/agent-automations'))).toBe(false);
+  await click('自动规则');
+  const toggle=document.querySelector<HTMLInputElement>('input[role="switch"][aria-label="开启 模拟离线规则"]');
+  expect(toggle?.checked).toBe(true);
+  await act(async()=>toggle!.click());
+  expect(toggle?.checked).toBe(false);
+  const patch=mock.api.mock.calls.filter(([,options])=>options?.method==='PATCH');
+  expect(patch).toHaveLength(1);
+  expect(JSON.parse(patch[0][1].body)).toEqual({enabled:false,expectedVersion:2});
+});
+
+it('keeps the fallback rules entry hidden without the chat permission', async () => {
+  mock.chatPermission=false;
+  try {
+    mock.fetch.mockResolvedValue(response({configured:false,models:[]}));
+    await mount();
+    expect(button('自动规则')).toBeUndefined();
+    expect(mock.api.mock.calls.some(([path])=>path.includes('/agent-automations'))).toBe(false);
+  } finally {
+    mock.chatPermission=true;
+  }
 });
