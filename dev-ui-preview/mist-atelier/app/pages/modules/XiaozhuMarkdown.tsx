@@ -7,7 +7,7 @@ import type { Node, Parent } from 'unist';
 import { ui } from '../../../../../services/interfaceLanguage';
 import { escapeSourceLabel, linkRecords, REPORT_RECORD_LINK, reportRecordKey, taskReportRecordSources, type RecordRef } from '../../runtime/xiaozhuRecords';
 import type { AgentTaskTrailItem, AgentTaskView } from '../../../../../server/src/shared/mistAgentTasks';
-import { isTaskImage, taskAttachmentLabels, type TaskAttachment, type TaskAttachmentTarget } from '../../../../../server/src/shared/mistTaskAttachments';
+import { isTaskImage, officeKind, taskAttachmentLabels, type TaskAttachment, type TaskAttachmentTarget } from '../../../../../server/src/shared/mistTaskAttachments';
 
 import {agentSource} from '../../runtime/agentSource';
 import type {RouteTarget} from '../../nav';
@@ -404,7 +404,8 @@ function attachmentLinks(files: readonly TaskAttachment[],reads:readonly AgentTa
             if(index!==undefined){
               const file=files[index],target=citedPdfPage(next,file,reads)??citedSheet(next,file,reads);
               const imageCitation=isTaskImage(file.name)&&/^[ \t]*(?:原图|图片|照片|original image|image)[ \t]*[:：]/i.test(next);
-              if(target!==undefined||file.name!==child.value||imageCitation)
+              const wordCitation=officeKind(file)==='docx'&&/^[ \t]*(?:原文|Word 原文|Word 文档|original text|Word document)[ \t]*[:：]/i.test(next);
+              if(target!==undefined||file.name!==child.value||imageCitation||wordCitation)
                 return [toAttachment(index,{type:'inlineCode',value:child.value},next,target)];
             }
           }
