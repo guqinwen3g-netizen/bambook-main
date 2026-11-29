@@ -73,6 +73,12 @@ it('projects only current public tool activity and drops credential-like strings
   expect(personalTaskActivity(model)).toEqual({
     id:taskId,name:'核对订单',state:'running',executionStage:'model',executionStageSince:saved.createdAt,
   });
+  expect(personalTaskActivity({...model,preparedImageCount:1,preparedPdfPageCount:2}))
+    .toMatchObject({preparedImageCount:1,preparedPdfPageCount:2});
+  expect(personalTaskActivity({...view,preparedImageCount:1,preparedPdfPageCount:2}))
+    .not.toHaveProperty('preparedPdfPageCount');
+  expect(personalTaskActivity({...model,preparedImageCount:1,runnerStatus:'heartbeat_stale'}))
+    .not.toHaveProperty('preparedImageCount');
   expect(personalTaskActivity({...model,runnerStatus:'heartbeat_stale'})).not.toHaveProperty('executionStageSince');
   expect(personalTaskActivity({...view,trail:[{...view.trail[0],completed:true}]})).not.toHaveProperty('executionStageSince');
   const issue={code:'model_unavailable' as const,retryAt:saved.createdAt};

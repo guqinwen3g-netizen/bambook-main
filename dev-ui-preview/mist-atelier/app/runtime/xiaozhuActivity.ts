@@ -11,7 +11,8 @@ const REQUEST_TIMEOUT = 5000;
 const MODEL_QUOTA_WAIT_LABEL = '等待模型额度';
 type ActivitySnapshot = {scope: string} & ({status: 'ready'; items: AgentTaskActivity[]} | {status: 'denied'});
 
-export function xiaozhuPreparedMedia(task?:AgentTaskView):string[] {
+export function xiaozhuPreparedMedia(task?:Pick<AgentTaskView,
+  'contentRestricted'|'runnerStatus'|'state'|'executionStage'|'preparedImageCount'|'preparedPdfPageCount'>):string[] {
   if(!task||task.contentRestricted||task.runnerStatus||task.state!=='running'||task.executionStage!=='model')return [];
   return [
     task.preparedImageCount?ui`本轮已准备 ${task.preparedImageCount} 张图片`:'',
