@@ -59,11 +59,11 @@ it('rejects a task lease for a different valid identity owned by the same user',
 it('projects only current public tool activity and drops credential-like strings', async () => {
   const saved = (await tx(d => taskRecord(d, workspaceId, taskId))).value;
   const view = {
-    ...taskView(saved, actor, now), state:'running' as const, executionStage:'tool' as const,
+    ...taskView(saved, actor, now), state:'running' as const, executionStage:'tool' as const, executionStageSince:saved.createdAt,
     trail:[{at:saved.createdAt,kind:'read' as const,label:'读取附件 样品.pdf',progress:'已经核对订单交期',completed:false}],
   };
   expect(personalTaskActivity(view)).toEqual({
-    id:taskId,name:'核对订单',state:'running',executionStage:'tool',currentStep:'读取附件 样品.pdf',
+    id:taskId,name:'核对订单',state:'running',executionStage:'tool',executionStageSince:saved.createdAt,currentStep:'读取附件 样品.pdf',
   });
   expect(personalTaskActivity({
     ...view,name:'请使用 sk-test-secret-1234',trail:[{...view.trail[0],label:'aft1.private-cursor',progress:'bms1_private'}],
@@ -74,7 +74,7 @@ it('projects only current public tool activity and drops credential-like strings
     id:taskId,name:'核对订单',state:'running',executionStage:'model',executionStageSince:saved.createdAt,
   });
   expect(personalTaskActivity({...model,runnerStatus:'heartbeat_stale'})).not.toHaveProperty('executionStageSince');
-  expect(personalTaskActivity({...model,executionStage:'tool'})).not.toHaveProperty('executionStageSince');
+  expect(personalTaskActivity({...view,trail:[{...view.trail[0],completed:true}]})).not.toHaveProperty('executionStageSince');
 });
 it('persists exact intent references separately from actual task reads and distinguishes same-label identity in idempotency',async()=>{
  const requestId=randomUUID(),input={requestId,identityId,name:'同名资料',instructions:'核对同名资料'};

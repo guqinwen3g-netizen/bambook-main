@@ -1,6 +1,17 @@
 import React from 'react';
+import type { AgentTaskActivity } from '../../../../../server/src/shared/mistAgentTasks';
 import { ui } from '../../../../../services/interfaceLanguage';
+import { activeModelFallbackSince, xiaozhuModelRetryAt } from '../../runtime/xiaozhuActivity';
 import { XiaozhuServerClockContext, xiaozhuNow } from '../../runtime/xiaozhuServerClock';
+
+export function XiaozhuActivityTimer({ task }: { task: AgentTaskActivity }) {
+  const retryAt = xiaozhuModelRetryAt(task);
+  if (retryAt) return <> <XiaozhuPhaseTimer at={retryAt} countdown /></>;
+  if (task.state !== 'running' || task.runnerStatus) return null;
+  const since = activeModelFallbackSince(task) ??
+    (task.executionStage === 'model' || task.currentStep ? task.executionStageSince : undefined);
+  return since ? <> <XiaozhuPhaseTimer at={since} /></> : null;
+}
 
 export function XiaozhuPhaseTimer({ at, countdown = false }: { at: string; countdown?: boolean }) {
   const clock = React.useContext(XiaozhuServerClockContext);

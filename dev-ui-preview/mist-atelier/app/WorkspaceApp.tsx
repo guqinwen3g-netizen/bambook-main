@@ -15,8 +15,8 @@ import { preloadPagesWhenIdle } from './pagePreload';
 import { primaryImageId } from '../../../server/src/shared/mistPrimaryImage';
 import { useAssistantConversation, type AssistantReply } from './runtime/assistantConversation';
 import { useReadOnlyAssistantHistory } from './runtime/readonlyAssistantHistory';
-import { activeModelFallbackSince, useXiaozhuActivity, xiaozhuActivityLabel, xiaozhuModelRetryAt } from './runtime/xiaozhuActivity';
-import { XiaozhuPhaseTimer } from './pages/modules/XiaozhuPhaseTimer';
+import { useXiaozhuActivity, xiaozhuActivityLabel } from './runtime/xiaozhuActivity';
+import { XiaozhuActivityTimer } from './pages/modules/XiaozhuPhaseTimer';
 import { XiaozhuServerClockContext } from './runtime/xiaozhuServerClock';
 import { Bell, ClipboardList, Component, KeyRound, Layers, ListTodo, Moon, Search, Settings2, ShieldCheck, Sparkles, SquareDashed, Users } from 'lucide-react';
 
@@ -190,9 +190,6 @@ function AppInner({ theme, locale, toggleTheme }: WorkspaceProps) {
     if (!agentActivityOpen) setAgentActivityScope(undefined);
   }, [agentActivityOpen, noticeScope]);
   const agentActivityLabel = activeAgentTask ? uiText(xiaozhuActivityLabel(activeAgentTask)) : '';
-  const agentRetryAt = activeAgentTask && xiaozhuModelRetryAt(activeAgentTask);
-  const agentModelSince = activeAgentTask?.state === 'running' && activeAgentTask.executionStage === 'model' && !activeAgentTask.runnerStatus
-    ? activeModelFallbackSince(activeAgentTask) ?? activeAgentTask.executionStageSince : undefined;
   const unreadIds = visibleNotifications.filter(n => !n.readAt).map(n => n.id).join('|');
   React.useEffect(() => {
     const unread = visibleNotifications.filter(n => !n.readAt), seen = seenNotices.current;
@@ -509,7 +506,7 @@ function AppInner({ theme, locale, toggleTheme }: WorkspaceProps) {
               <span className="mist-side-ai-task" title={activeAgentTask.name}>{activeAgentTask.name}</span>
               <span className="mist-side-ai-stage">
                 <span aria-live="polite">{agentActivityLabel}</span>
-                {agentRetryAt ? <> <XiaozhuPhaseTimer at={agentRetryAt} countdown /></> : agentModelSince && <> <XiaozhuPhaseTimer at={agentModelSince} /></>}
+                <XiaozhuActivityTimer task={activeAgentTask} />
               </span>
               {agentTaskListLabel && <span className="mist-side-ai-more">{agentTaskListLabel}</span>}
             </>,
@@ -544,15 +541,23 @@ function AppInner({ theme, locale, toggleTheme }: WorkspaceProps) {
       <AssistantDrawer key={aiScope} open={ai} onClose={() => setAI(false)} onExpand={aiBusy?undefined:expandAI} messages={[overview(),...drawerMessages,...(aiBusy?[{role:'typing'} as ChatMessage]:[])]} onSend={question=>void send(question)} sub={uiText(aiBusy?'正在生成':undefined)} suggestions={aiBusy?[]:['根据当前事实建议下一步','哪些信息还需要核实']} />
       <Drawer open={agentActivityOpen} title={uiText('小竹任务')} onClose={() => setAgentActivityScope(undefined)}>
         {agentActivityStatus === 'unknown' && <p className="mist-muted" role="status">{uiText('任务状态暂不可用')}</p>}
-        <div className="mist-chat-picks">
-          {activeAgentTasks.map(task => <div className="mist-chat-pick" key={task.id}>
-            <div className="mist-chat-pick-t"><b>{task.name}</b><span>{uiText(xiaozhuActivityLabel(task))}</span></div>
-            <Button size="sm" variant="quiet" aria-label={ui`打开任务 ${task.name}`} onClick={() => {
-              setAgentActivityScope(undefined);
-              go('assistant', task.id, { section: 'task-origin' });
-            }}>{uiText('打开')}</Button>
-          </div>)}
-        </div>
+        <XiaozhuServerClockContext.Provider value={agentServerClock}>
+          <div className="mist-chat-picks">
+            {activeAgentTasks.map(task => <div className="mist-chat-pick" key={task.id}>
+              <div className="mist-chat-pick-t">
+                <b>{task.name}</b>
+                <span className="mist-agent-activity-stage">
+                  <span aria-live="polite">{uiText(xiaozhuActivityLabel(task))}</span>
+                  <XiaozhuActivityTimer task={task} />
+                </span>
+              </div>
+              <Button size="sm" variant="quiet" aria-label={ui`打开任务 ${task.name}`} onClick={() => {
+                setAgentActivityScope(undefined);
+                go('assistant', task.id, { section: 'task-origin' });
+              }}>{uiText('打开')}</Button>
+            </div>)}
+          </div>
+        </XiaozhuServerClockContext.Provider>
       </Drawer>
       <NotificationCenter open={notifications} onClose={()=>setNotifications(false)} items={visibleNotifications} digest={dailyDigest} digestEnabled={!!state?.settings.notifications.digest}
         busy={workspace.saving||workspace.agentTaskNotices?.reading}

@@ -866,7 +866,7 @@ export function personalTaskActivity(view: AgentTaskView): AgentTaskActivity | u
     name: agentTaskActivityText(view.name) ?? '小竹任务',
     state: view.state,
     ...(view.executionStage && { executionStage: view.executionStage }),
-    ...(view.state === 'running' && view.executionStage === 'model' && !view.runnerStatus && view.executionStageSince
+    ...(view.state === 'running' && (view.executionStage === 'model' || currentStep) && !view.runnerStatus && view.executionStageSince
       && { executionStageSince: view.executionStageSince }),
     ...(view.modelFallbackSince && { modelFallbackSince: view.modelFallbackSince }),
     ...(view.runnerStatus && { runnerStatus: view.runnerStatus }),
