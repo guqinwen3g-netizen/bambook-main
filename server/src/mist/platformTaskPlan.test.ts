@@ -364,7 +364,7 @@ it('preserves omitted originals and does not widen inherited visual pages via fa
  const declared=requestedTaskAttachmentScope([scan],text,[],[denied]);
  expect(explicitPdfVisualPages(text,declared.pdfRanges,declared.pdfVisualRanges,[denied])).toEqual([]);
 });
-it('does not inherit a conflicting retry request as an expanded page or worksheet range',()=>{
+it('rejects a conflicting PDF retry and preserves independent worksheet retry ranges',()=>{
  const scan={id:'scan',name:'scan.pdf',mimeType:'application/pdf',size:1200};
  const previous=[{fileId:scan.id,pages:{from:3,to:3}}];
  const bad='请只读取 scan.pdf 第 1 页。';
@@ -373,7 +373,9 @@ it('does not inherit a conflicting retry request as an expanded page or workshee
  const first={id:'a',name:'a.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',size:1200};
  const second={...first,id:'b',name:'b.xlsx'};
  const sheets=[{fileId:'a',sheet:'报价',rows:[{from:2,to:2}]},{fileId:'b',sheet:'报价',rows:[{from:3,to:3}]}];
- expect(requestedTaskAttachmentScope([first,second],'核对资料。',[],sheets).worksheet?.rowScopeConflict).toBe(true);
+ const readScope=requestedTaskAttachmentScope([first,second],'核对资料。',[],sheets).multiWorkbook;
+ expect(readScope?.challenges).toEqual([]);
+ expect([...readScope!.byFile.values()]).toEqual(sheets.map(({sheet,...scope})=>({...scope,worksheet:sheet})));
  expect(retryAttachmentReadScope(first,[first,second],'核对资料。',[],sheets)).toEqual(sheets[0]);
  expect(retryAttachmentReadScope(second,[first,second],'核对资料。',[],sheets)).toEqual(sheets[1]);
 });
