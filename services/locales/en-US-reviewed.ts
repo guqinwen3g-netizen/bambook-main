@@ -1363,4 +1363,11 @@ export const reviewedEnglish: Record<string, string> = {
   "未找到指定索样单": "Sample request not found",
   "驳回样品费应收": "Reject sample fee receivable",
   "来源索样单不可见": "Source sample request unavailable",
+  "填写公司抬头与地址": "Set company legal name and address",
+  "建立业务部门并配置业务属性": "Create departments and configure business attributes",
+  "为自己与同事设置岗位及部门": "Assign roles and departments for yourself and team members",
+  "设置成员业务分组（成衣 / 面料）": "Configure member business groups (garment / fabric)",
+  "接入公司邮箱": "Connect company email",
+  "登记公司银行账户": "Register company bank accounts",
+  "导入期初应收与应付": "Import opening receivables and payables",
 };
