@@ -962,6 +962,8 @@
 
 ## 7. 进度记录
 
+- 2026-11-30（收口续）：① 前端 `AdminAccounts.tsx` 补齐「修改资料与岗位」下的首位总经理任命选项、二次警示确认与本人改岗即时 `session.refresh()`（`OrganizationPages.test.tsx` 47/47）；② 全站 Mist 前端及组件 481 个文件 `uiText(...)` 漏译扫描并分批补齐全部 **734 条**（7 + 53 + 103 + 571）专业外贸英文译文至 `en-US-reviewed.ts`，复扫剩余漏译为 **0**；③ 服务端全量权限矩阵 `npm run test:access` **65 文件 · 789 passed | 151 skipped**（0 失败），双端 `tsc` 与 `mist:check`（481 文件 0 error / 0 warning）全通过；均以 merge commit 合入 `main` 并同步腾讯云 SaaS。
+
 - 2026-11-30：隔离生产镜像（全新空库 PG + `seed:base` + Core/Mist 双后端 + 本地 SMTP 捕获 + 真实 Chrome）完成真实新租户冷启动与全业务验收。实测通过双租户自助邮箱验证码开户、跨租户隔离（404/403）、31/31 模块空库与 15 页 390 窄屏 0 溢出 0 报错、业务员风控/幂等/防自批/503 重试恢复与 76 项运维脚本单测。实锤并修复 3 项新租户冷启动缺陷：① `companyAccountAssignment.ts` 复用 `initialGeneralManagerEligibility`，允许显式公司管理员在无总经理历史时为已有账号任命首位总经理并写入 `generalManagerAppointedAt` 永久闭环标记（解决自助开户新公司无法诞生总经理的 P0 死锁）；② `SetupChecklist.tsx` / `HomePage.tsx` 按 `canAccessView` 过滤无权死链，并前置「建立业务部门并配置业务属性」引导；③ 补齐 `assistant.test.ts` 本机 `BAMBOOK_AI_SUBSCRIPTION_DIR` 隔离。验证：`server/src/admin` 97 项、真实 PG `companyAccountAssignment.pg.test.ts` 7 项、`SetupChecklist.test.tsx` 2 项、双端 `tsc` 与 `mist:check`（481 文件 0 error / 0 warning）全通过；以 merge commit `c3ff094b` / `ee9c560c` 合入 `main`。
 
 - 2026-11-26：附件预览原地重试独立候选。隔离 Chrome 在首次读取 PDF 模拟返回 503 后，于 1440 和 390 视口键盘执行重试，原浮层保留、第二次读取成功并显示 23 页，Escape 返回原入口。继续使用现有原件请求；20 项附件预览及浮层回归、类型和 Mist 检查通过。经授权 #772 以 merge commit `6234c1bd` 合入并发布腾讯云，三个入口、两套后端和数据库只读验证正常。
