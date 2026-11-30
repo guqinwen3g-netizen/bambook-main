@@ -8,6 +8,7 @@ import express from 'express';
 import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import path from 'node:path';
+import { resolveBuildSha } from '../buildVersion';
 import { createMistRouter } from './route';
 import {SERVICE_KEY_HEADER} from './agentIdentities';
 import {createMistLocalRuntime,mistLocalRequested,assertMistLocalMode,type MistLocalRuntime} from './local';
@@ -55,9 +56,10 @@ export function createMistServer(prisma?: any,options:{local?:MistLocalRuntime;h
     else callback(null, false);
   } })(req, res, next));
   app.use(express.json({ limit: '4mb' })); app.use(cookieParser());
+  const build = local ? undefined : resolveBuildSha();
   app.get('/api/health', async (_req, res) => {
-    try { if(local){await local.ready;await local.database.health();res.json({status:'ok',service:'mist-workspace',mode:'local',storage:'local-file'});return;}await prisma.$queryRawUnsafe('SELECT 1'); res.json({ status: 'ok', service: 'mist-workspace', database: 'ok' }); }
-    catch (error) { console.error('[mist-health] storage check failed', error instanceof Error ? error.message : error); res.status(503).json(local?{status:'error',service:'mist-workspace',mode:'local',storage:'unavailable'}:{ status: 'error', service: 'mist-workspace', database: 'unavailable' }); }
+    try { if(local){await local.ready;await local.database.health();res.json({status:'ok',service:'mist-workspace',mode:'local',storage:'local-file'});return;}await prisma.$queryRawUnsafe('SELECT 1'); res.json({ status: 'ok', service: 'mist-workspace', database: 'ok', build }); }
+    catch (error) { console.error('[mist-health] storage check failed', error instanceof Error ? error.message : error); res.status(503).json(local?{status:'error',service:'mist-workspace',mode:'local',storage:'unavailable'}:{ status: 'error', service: 'mist-workspace', database: 'unavailable', build }); }
   });
   if(local){
     app.locals.mistLocal=local;

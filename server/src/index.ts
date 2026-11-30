@@ -10,6 +10,7 @@ const SERVER_ROOT = path.resolve(__dirname, '..');
 dotenv.config({ path: path.join(SERVER_ROOT, '.env.local'), override: true });
 dotenv.config({ path: path.join(SERVER_ROOT, '.env') });
 import { createHealthHandler } from './healthRoute';
+import { resolveBuildSha } from './buildVersion';
 import { assertBusinessClockConfiguration } from './shared/businessClock';
 
 import express from 'express';
@@ -214,31 +215,6 @@ if (Prisma.Decimal.prototype.toJSON === undefined || Prisma.Decimal.prototype.to
 }
 
 // Health Check
-/**
- * 构建标识 —— 回答「生产跑的到底是哪个提交」。
- *
- * 为什么需要（2026-09-19 实测缺口）：`version` 取的是 `package.json` 的版本号（写死 `1.0.0`），
- * **从外部无法判断生产部署的是哪一版**。当天实测：公开仓停在 09-01、本地 HEAD 是 09-19、
- * 生产健康检查只回 `1.0.0` ⇒ 只能靠**探测某个路由是否存在**来猜版本下界（脆弱且间接）。
- *
- * 优先级：`BUILD_SHA` 环境变量（打包/部署时注入，生产推荐）> 本地 `git rev-parse` > `'unknown'`。
- * ⚠️ 生产是**打包上传**、可能没有 git 仓库 ⇒ 必须 try/catch，
- *    绝不能因为取不到构建号而让 health 变成 500（健康检查比构建号重要）。
- */
-function resolveBuildSha(): string {
-  if (process.env.BUILD_SHA) return process.env.BUILD_SHA;
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const { execSync } = require('node:child_process') as typeof import('node:child_process');
-    const sha = execSync('git rev-parse --short HEAD', {
-      cwd: process.cwd(),
-      stdio: ['ignore', 'pipe', 'ignore'],
-    }).toString().trim();
-    return sha || 'unknown';
-  } catch {
-    return 'unknown';
-  }
-}
 const BUILD_SHA = resolveBuildSha();
 
 // 公开健康检查：响应只含状态字段，错误原文只写服务端日志（见 healthRoute.ts）。

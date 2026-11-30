@@ -160,6 +160,7 @@ def package(revision, tree):
     version = json.loads(files['web/mist-version.json'])
     if not revision.startswith(version['commit']) or version['localChanges'] != 0:
         raise ValueError('Frontend version does not match the committed source.')
+    files['server/build-version.json'] = (json.dumps({'commit': revision, 'tree': tree}) + '\n').encode('utf8')
     required = {'.nvmrc', 'server/package.json', 'server/package-lock.json', 'server/src/index.ts', 'server/src/mist/standalone.ts', 'scripts/deploy/bambook-dev-release.sh', 'web/index.html'}
     if not required.issubset(files):
         raise ValueError('Incomplete runtime bundle.')

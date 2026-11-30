@@ -21,6 +21,7 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 
 const SRC = readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
+const VERSION = readFileSync(new URL('../buildVersion.ts', import.meta.url), 'utf8');
 
 /** 截出 resolveBuildSha 函数体（大括号配对；注释里也提到旧写法，故先剥注释） */
 function stripComments(src: string): string {
@@ -47,7 +48,7 @@ function fnBody(src: string, fnName: string): string {
 }
 
 const CODE = stripComments(SRC);
-const FN = fnBody(CODE, 'resolveBuildSha');
+const FN = fnBody(stripComments(VERSION), 'resolveBuildSha');
 /** health 响应对象所在片段（到下一个 `res.json` 之前足够） */
 const HEALTH_SEG = (() => {
   const i = CODE.indexOf("app.get('/api/health'");
