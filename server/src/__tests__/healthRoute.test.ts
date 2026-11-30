@@ -5,7 +5,7 @@ import { createHealthHandler } from '../healthRoute';
 import { createMistServer } from '../mist/server';
 
 const SECRET = 'connect ECONNREFUSED 10.0.0.12:5432 password authentication failed for user "bambook"';
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
 describe('public /api/health does not expose internal error text', () => {
   it('main API: database failure keeps status/database fields and logs the cause server-side only', async () => {
@@ -34,11 +34,12 @@ describe('public /api/health does not expose internal error text', () => {
     expect(res.body).toMatchObject({ status: 'ok', database: 'ok', build: 'abc123', authRequired: false });
   });
   it('Mist API: database failure answers only status fields and logs the cause', async () => {
+    vi.stubEnv('BUILD_SHA', 'abc123');
     const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const db: any = { $queryRawUnsafe: vi.fn(async () => { throw new Error(SECRET); }), userAccount: { findUnique: vi.fn(async () => null) } };
     const res = await request(createMistServer(db)).get('/api/health').set('Host', 'bambook.sylway.cloud');
     expect(res.status).toBe(503);
-    expect(res.body).toEqual({ status: 'error', service: 'mist-workspace', database: 'unavailable' });
+    expect(res.body).toEqual({ status: 'error', service: 'mist-workspace', database: 'unavailable', build: 'abc123' });
     expect(log.mock.calls.flat().join(' ')).toContain('ECONNREFUSED');
   });
 });

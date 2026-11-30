@@ -22,9 +22,13 @@ export type MailStateRecord = {
   sourceTasks?:Record<string,true>;
   phase: 'pending' | 'running' | 'failed' | 'unknown' | 'blocked' | 'done' | 'superseded';
   version: number; createdAt: string; nextRunAt: number; failures: number; error?: string;
+  /** The user accepted the original mailbox, whose verified field differs from the requested change. */
+  settlement?: 'retained_remote';
   leaseId?: string; attempt?: MailStateAttempt; acceptRemote?: boolean; retries?: Array<{ actorId: string; at: number }>;
 };
 export const mailStateField = (r: MailStateRecord): MailStateField => r.operation.kind === 'move' ? 'folder' : r.operation.flag;
+const operationMatches = (operation: MailStateOperation, observed: Pick<MailStateObservation, 'folder' | 'read' | 'starred'>) =>
+  operation.kind === 'move' ? observed.folder === operation.folder : observed[operation.flag] === operation.value;
 const active = (r: MailStateRecord) => !['done', 'superseded'].includes(r.phase);
 const authority = (actor: TokenPayload, prior: TokenPayload) => {
   // No bearer token or role cache is saved. Current role/account/company and delegated lease
@@ -56,8 +60,40 @@ export async function mailStateRecords(db: any, workspaceId: string): Promise<Ma
   const rows = await db.mistCommandReceipt.findMany({ where: { workspaceId, inputHash: MAIL_STATE_HASH, requestId: { startsWith: MAIL_STATE_PREFIX }, OR: ['pending','running','failed','unknown','blocked'].map(phase=>({result:{path:[MAIL_STATE_FIELD,'phase'],equals:phase}})) }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
   return rows.map(value).filter(active);
 }
+const taskMailSource = (taskId: string) => ({ OR: [
+  { result: { path: [MAIL_STATE_FIELD, 'sourceTasks', taskId], equals: true } },
+  { result: { path: [MAIL_STATE_FIELD, 'sourceTaskId'], equals: taskId } },
+  { result: { path: [MAIL_STATE_FIELD, 'authority', 'agentTaskLease', 'taskId'], equals: taskId } },
+] });
+
 export async function taskHasPendingMail(db:any,workspaceId:string,taskId:string){
-  const rows=await db.mistCommandReceipt.findMany({where:{workspaceId,inputHash:MAIL_STATE_HASH,AND:[{OR:[{result:{path:[MAIL_STATE_FIELD,'sourceTasks',taskId],equals:true}},{result:{path:[MAIL_STATE_FIELD,'sourceTaskId'],equals:taskId}},{result:{path:[MAIL_STATE_FIELD,'authority','agentTaskLease','taskId'],equals:taskId}}]},{OR:['pending','running','failed','unknown','blocked'].map(phase=>({result:{path:[MAIL_STATE_FIELD,'phase'],equals:phase}}))}]},take:1});return rows.length>0;
+  const rows=await db.mistCommandReceipt.findMany({where:{workspaceId,inputHash:MAIL_STATE_HASH,AND:[taskMailSource(taskId),
+    {OR:['pending','running','failed','unknown','blocked'].map(phase=>({result:{path:[MAIL_STATE_FIELD,'phase'],equals:phase}}))}]},take:1});
+  return rows.length>0;
+}
+
+/** Settling an intent does not prove its desired field was applied. Only a current authorized remote observation can satisfy it later. */
+export async function taskHasUnappliedMail(db: any, workspaceId: string, taskId: string, visible: () => MistState) {
+  const rows = await db.mistCommandReceipt.findMany({ where: {
+    workspaceId, inputHash: MAIL_STATE_HASH, requestId: { startsWith: MAIL_STATE_PREFIX }, AND: [
+      taskMailSource(taskId),
+      { result: { path: [MAIL_STATE_FIELD, 'phase'], equals: 'done' } },
+      { result: { path: [MAIL_STATE_FIELD, 'acceptRemote'], equals: true } },
+    ],
+  } });
+  const divergent = rows.map(value).filter((record: MailStateRecord) => record.settlement === 'retained_remote'
+    || record.attempt?.result && !operationMatches(record.operation, record.attempt.result));
+  if (!divergent.length) return false;
+  const email = visible().email;
+  const accounts = new Map(email?.accounts.map(account => [account.id, account]));
+  const messages = new Map(email?.messages.map(message => [message.id, message]));
+  return divergent.some((record: MailStateRecord) => {
+    const account = accounts.get(record.accountId), message = messages.get(record.messageId);
+    return !account || !message || message.accountId !== record.accountId
+      || (message.source || 1) !== record.source || receiveSource(account) !== record.sourceHash
+      || !message.remote || message.remoteMissing || !message.remoteState
+      || !operationMatches(record.operation, message.remoteState);
+  });
 }
 function taskObservers(taskId:string|undefined,previous:MailStateRecord[]=[]){
   const ids=new Set<string>(taskId?[taskId]:[]);
@@ -146,5 +182,6 @@ export async function failMailState(db: any, job: MailStateRecord, phase: 'pendi
 export async function completeMailState(db: any, workspaceId: string, operationId: string, attemptId: string, observation: MailStateObservation, leaseId: string) {
   const { row, record } = await readMailState(db, workspaceId, operationId);
   if (record.phase !== 'running' || record.leaseId !== leaseId || record.attempt?.id !== attemptId || !isDeepStrictEqual(record.attempt.result,JSON.parse(JSON.stringify(observation)))) fail('MAIL_STATE_CHANGED', '邮件同步结果未获当前任务确认', 409);
-  await save(db, row, record, { phase: 'done', nextRunAt: 0, leaseId: undefined, error: undefined });
+  const settlement = record.acceptRemote && !operationMatches(record.operation, observation) ? 'retained_remote' : undefined;
+  await save(db, row, record, { phase: 'done', nextRunAt: 0, leaseId: undefined, error: undefined, settlement });
 }

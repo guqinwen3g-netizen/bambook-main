@@ -120,10 +120,10 @@ class ImapSimpleSession implements MailImapSession {
   /** Query sizes first, then fetch only a UID prefix within the per-request raw-byte budget. */
   async fetch(uids:number[]):Promise<MailFetched[]> {
     if(!uids.length)return[];
-    const sizes=await new Promise<Map<number,number>>((resolve,reject)=>{
+    const sizes=await this.operation<Map<number,number>>(finish=>{
       const result=new Map<number,number>(),fetch=this.connection.imap.fetch(uids,{size:true,markSeen:false});let messages=0;
       fetch.on('message',(message:any)=>{messages++;message.once('attributes',(attrs:any)=>{if(Number.isSafeInteger(attrs?.uid))result.set(attrs.uid,attrs.size);});});
-      fetch.once('error',reject);fetch.once('end',()=>{if(messages!==result.size)reject(Object.assign(new Error('Incomplete IMAP size metadata'),{code:'MAIL_MESSAGE_SIZE_UNKNOWN'}));else resolve(result);});
+      fetch.once('error',finish);fetch.once('end',()=>{if(messages!==result.size)finish(Object.assign(new Error('Incomplete IMAP size metadata'),{code:'MAIL_MESSAGE_SIZE_UNKNOWN'}));else finish(undefined,result);});
     });
     const chosen:number[]=[];let planned=0;
     for(const uid of uids){
@@ -135,23 +135,31 @@ class ImapSimpleSession implements MailImapSession {
       chosen.push(uid);planned+=size;
     }
     if(!chosen.length)return[];
-    return new Promise((resolve,reject)=>{
-      const rows:MailFetched[]=[],pending:Promise<void>[]=[],buffers:Buffer[][]=[];let received=0,failed=false;
-      const stop=(error:unknown)=>{if(failed)return;failed=true;for(const chunks of buffers)chunks.length=0;rows.length=0;this.connection.imap.destroy();reject(error);};
+    const rows:MailFetched[]=[],pending:Promise<void>[]=[],buffers:Buffer[][]=[];
+    let received=0,failed=false;
+    const discard=()=>{failed=true;for(const chunks of buffers)chunks.length=0;rows.length=0;};
+    return this.operation<MailFetched[]>(finish=>{
+      const stop=(error:unknown)=>{if(failed)return;discard();finish(error);this.connection.imap.destroy();};
       const fetch=this.connection.imap.fetch(chosen,{bodies:'',markSeen:false});
       fetch.on('message',(message:any)=>{
         const chunks:Buffer[]=[];buffers.push(chunks);let uid=0,flags:string[]=[];
         pending.push(new Promise<void>(done=>{
-          message.on('body',(stream:any)=>stream.on('data',(chunk:Buffer)=>{
-            if(failed)return;received+=chunk.length;
-            if(received>MAIL_FETCH_MAX_BYTES){stop(Object.assign(new Error('Raw fetch budget exceeded'),{code:'MAIL_MESSAGE_TOO_LARGE'}));return;}
-            chunks.push(Buffer.from(chunk));
-          }));
+          message.on('body',(stream:any)=>{
+            stream.once('error',stop);
+            stream.on('data',(chunk:Buffer)=>{
+              if(failed)return;received+=chunk.length;
+              if(received>MAIL_FETCH_MAX_BYTES){stop(Object.assign(new Error('Raw fetch budget exceeded'),{code:'MAIL_MESSAGE_TOO_LARGE'}));return;}
+              chunks.push(Buffer.from(chunk));
+            });
+          });
           message.once('attributes',(attrs:any)=>{uid=Number(attrs?.uid);flags=Array.isArray(attrs?.flags)?attrs.flags:[];});
           message.once('end',()=>{if(!failed&&Number.isSafeInteger(uid)&&uid>0&&chunks.length)rows.push({uid,seen:flags.includes(SEEN),starred:flags.includes('\\Flagged'),raw:Buffer.concat(chunks)});done();});
         }));
       });
-      fetch.once('error',stop);fetch.once('end',()=>{void Promise.all(pending).then(()=>{if(!failed)resolve(rows.sort((a,b)=>a.uid-b.uid));});});
+      fetch.once('error',stop);fetch.once('end',()=>{void Promise.all(pending).then(()=>{if(!failed)finish(undefined,rows.sort((a,b)=>a.uid-b.uid));});});
+    }).catch(error=>{
+      discard();
+      throw error;
     });
   }
   hasMessageId(messageId: string): Promise<boolean> {
