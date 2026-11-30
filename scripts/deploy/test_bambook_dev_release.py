@@ -113,6 +113,43 @@ class ReleaseSchemaGateTests(unittest.TestCase):
         self.assertNotIn('node-e', self.calls())
         self.assertIn('prisma generate', self.calls())
 
+    def report_backend_builds(self, main, mist):
+        def health(build):
+            return json.dumps({'status': 'ok', 'database': 'ok', 'mode': 'pg', 'build': build})
+        (self.bin / 'curl').write_text(
+            '#!/bin/bash\n'
+            'if [[ "${@: -1}" == *":8082/api/health" ]]; then\n'
+            f"  printf '%s\\n' '{health(mist)}'\n"
+            'else\n'
+            f"  printf '%s\\n' '{health(main)}'\n"
+            'fi\n'
+        )
+
+    def test_marked_package_activates_when_both_backends_report_the_release(self):
+        release_tree(self.new, self.base)
+        (self.new / 'server/build-version.json').write_text(json.dumps({'commit': NEW}))
+        self.report_backend_builds(NEW, NEW)
+        code, err = self.run_release()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.current(), str(self.new))
+
+    def test_marked_package_restores_previous_release_if_either_backend_reports_another_build(self):
+        release_tree(self.new, self.base)
+        (self.new / 'server/build-version.json').write_text(json.dumps({'commit': NEW}))
+        for main, mist in ((OLD, NEW), (NEW, OLD)):
+            with self.subTest(main=main, mist=mist):
+                self.report_backend_builds(main, mist)
+                code, err = self.run_release()
+                self.assertEqual(code, 1, err)
+                self.assertIn('backend version verification failed', err)
+                self.assertEqual(self.current(), str(self.old))
+                self.assertFalse((self.root / '.activation.json').exists())
+
+    def test_marked_package_rejects_a_mismatched_build_before_restarting_services(self):
+        release_tree(self.new, self.base)
+        (self.new / 'server/build-version.json').write_text(json.dumps({'commit': OLD}))
+        self.assert_refused_before_switch(*self.run_release())
+
     def test_added_modified_and_removed_files_are_refused_before_build_and_switch(self):
         cases = {
             'added': ({**self.base, '20261101000000_add': 'ALTER TABLE a ADD b int;\n'}, None),

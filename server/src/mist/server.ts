@@ -8,6 +8,7 @@ import express from 'express';
 import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import path from 'node:path';
+import { resolveBuildSha } from '../buildVersion';
 import { createMistRouter } from './route';
 import {SERVICE_KEY_HEADER} from './agentIdentities';
 import {createMistLocalRuntime,mistLocalRequested,assertMistLocalMode,type MistLocalRuntime} from './local';
@@ -27,6 +28,7 @@ import{defaultAgentDelegation}from'./route';
 import type{AgentDelegation}from'./agentDelegation';
 import { MistVoiceService, type VoiceOptions } from './voice/service';
 import { createPlatformVoiceStore } from '../ai/platformVoice';
+import { createProviderCooldownStore } from '../ai/providerCooldownStore';
 export function createMistServer(prisma?: any,options:{local?:MistLocalRuntime;host?:string;mailTransport?:MailTransport;mailResolve?:(host:string)=>Promise<string[]>;mailReceive?:Pick<MailReceiverOptions,'tickMs'|'concurrency'>&{intervalMs?:number;leaseMs?:number;timeoutMs?:number};agentTasks?:Omit<PlatformTaskWorkerOptions,'makeCredential'>;voice?:VoiceOptions}={}) {
   const app = express(); app.disable('x-powered-by');
   const host=options.host??process.env.MIST_HOST??'127.0.0.1';
@@ -43,7 +45,8 @@ export function createMistServer(prisma?: any,options:{local?:MistLocalRuntime;h
     app.locals.mailReceiver=mailReceiver;
     return{mail,mailReceiver};
   };
-  const agentRuntime=(repository:MistRepository,delegation:AgentDelegation)=>{const worker=new MistPlatformTaskWorker(repository,{onError:code=>console.error('[platform-agent]',code),...options.agentTasks,makeCredential:delegation.makeTaskCredential});app.locals.platformTaskWorker=worker;app.locals.mistRepository=repository;app.locals.automationWorker=new MistAutomationWorker(repository,{make:delegation.makeServiceCredential,...(local?{localActor:local.actorForProfile}:{}),onError:code=>console.error('[agent-automation]',code)});repository.setPlatformTaskRuntime(()=>worker.available,delegation.hydrateServiceActor,()=>worker.wake());};
+  const cooldownDirectory = local ? undefined : process.env.BAMBOOK_AI_SUBSCRIPTION_DIR?.trim();
+  const agentRuntime=(repository:MistRepository,delegation:AgentDelegation)=>{const worker=new MistPlatformTaskWorker(repository,{cooldownStore:cooldownDirectory?createProviderCooldownStore(cooldownDirectory):undefined,onError:code=>console.error('[platform-agent]',code),...options.agentTasks,makeCredential:delegation.makeTaskCredential});app.locals.platformTaskWorker=worker;app.locals.mistRepository=repository;app.locals.automationWorker=new MistAutomationWorker(repository,{make:delegation.makeServiceCredential,...(local?{localActor:local.actorForProfile}:{}),onError:code=>console.error('[agent-automation]',code)});repository.setPlatformTaskRuntime(()=>worker.available,delegation.hydrateServiceActor,()=>worker.wake(),(workspaceId,taskId)=>worker.abortTask(workspaceId,taskId));};
   const marketStore=createMarketStore(process.env.BAMBOOK_MARKET_DIR?.trim()||(local?path.join(local.database.directory,'market'):undefined));
   app.locals.marketStore=marketStore;app.locals.marketWorker=new MarketQuoteWorker(marketStore,{onError:code=>console.error('[market-quotes]',code)});
   const configured = new Set((local?'':process.env.MIST_CORS_ORIGINS || '').split(',').map(value => value.trim()).filter(Boolean));
@@ -53,9 +56,10 @@ export function createMistServer(prisma?: any,options:{local?:MistLocalRuntime;h
     else callback(null, false);
   } })(req, res, next));
   app.use(express.json({ limit: '4mb' })); app.use(cookieParser());
+  const build = local ? undefined : resolveBuildSha();
   app.get('/api/health', async (_req, res) => {
-    try { if(local){await local.ready;await local.database.health();res.json({status:'ok',service:'mist-workspace',mode:'local',storage:'local-file'});return;}await prisma.$queryRawUnsafe('SELECT 1'); res.json({ status: 'ok', service: 'mist-workspace', database: 'ok' }); }
-    catch (error) { console.error('[mist-health] storage check failed', error instanceof Error ? error.message : error); res.status(503).json(local?{status:'error',service:'mist-workspace',mode:'local',storage:'unavailable'}:{ status: 'error', service: 'mist-workspace', database: 'unavailable' }); }
+    try { if(local){await local.ready;await local.database.health();res.json({status:'ok',service:'mist-workspace',mode:'local',storage:'local-file'});return;}await prisma.$queryRawUnsafe('SELECT 1'); res.json({ status: 'ok', service: 'mist-workspace', database: 'ok', build }); }
+    catch (error) { console.error('[mist-health] storage check failed', error instanceof Error ? error.message : error); res.status(503).json(local?{status:'error',service:'mist-workspace',mode:'local',storage:'unavailable'}:{ status: 'error', service: 'mist-workspace', database: 'unavailable', build }); }
   });
   if(local){
     app.locals.mistLocal=local;

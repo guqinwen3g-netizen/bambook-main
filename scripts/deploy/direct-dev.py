@@ -13,6 +13,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 import urllib.request
 
@@ -46,10 +47,14 @@ def digest(path):
 
 def save_json(path, value):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    temporary = path.with_suffix('.tmp')
-    temporary.write_text(json.dumps(value, indent=2) + '\n')
-    temporary.chmod(0o600)
-    temporary.replace(path)
+    output = tempfile.NamedTemporaryFile(mode='w', dir=path.parent, prefix=path.name + '.', suffix='.tmp', delete=False)
+    temporary = Path(output.name)
+    try:
+        with output:
+            output.write(json.dumps(value, indent=2) + '\n')
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 def load_config(path):
     value = json.loads(path.read_text())
@@ -80,14 +85,14 @@ def verify(tree, node, force=False):
             print('Local verification matches this exact committed source tree.', flush=True)
             return
     cache.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    log = cache.with_suffix('.log')
     print('Running full local application verification.', flush=True)
-    with log.open('w') as output:
+    # Preserve the exact log referenced by any prior successful receipt until a new run passes.
+    with tempfile.NamedTemporaryFile(mode='w', dir=cache.parent, prefix=tree + '.', suffix='.log', delete=False) as output:
+        log = Path(output.name)
         for check in CHECKS:
             result = subprocess.run(check, cwd=ROOT, stdout=output, stderr=subprocess.STDOUT)
             if result.returncode:
                 break
-    log.chmod(0o600)
     if result.returncode:
         raise ValueError('Local verification failed; see ' + str(log))
     if git('rev-parse', 'HEAD^{tree}') != tree or git('status', '--porcelain', '--untracked-files=normal'):
@@ -155,6 +160,7 @@ def package(revision, tree):
     version = json.loads(files['web/mist-version.json'])
     if not revision.startswith(version['commit']) or version['localChanges'] != 0:
         raise ValueError('Frontend version does not match the committed source.')
+    files['server/build-version.json'] = (json.dumps({'commit': revision, 'tree': tree}) + '\n').encode('utf8')
     required = {'.nvmrc', 'server/package.json', 'server/package-lock.json', 'server/src/index.ts', 'server/src/mist/standalone.ts', 'scripts/deploy/bambook-dev-release.sh', 'web/index.html'}
     if not required.issubset(files):
         raise ValueError('Incomplete runtime bundle.')
@@ -164,33 +170,39 @@ def package(revision, tree):
     save_json(manifest, {'revision': revision, 'tree': tree, 'sha256': digest(bundle), 'bytes': bundle.stat().st_size})
     return bundle
 
+def observed_public_version(revision, timeout):
+    request = urllib.request.Request(PUBLIC + '/mist-version.json?release=' + revision, headers=PUBLIC_HEADERS)
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        version = json.load(response)
+    if not isinstance(version, dict):
+        return None
+    commit = version.get('commit', '')
+    if not isinstance(commit, str) or not re.fullmatch(r'[0-9a-f]{7,40}', commit) or not revision.startswith(commit) or version.get('localChanges') != 0:
+        return None
+    request = urllib.request.Request(PUBLIC + '/api/health', headers=PUBLIC_HEADERS)
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        health = json.load(response)
+    if (isinstance(health, dict) and health.get('status') == 'ok' and health.get('database') == 'ok'
+            and health.get('mode') != 'local' and health.get('build') == revision):
+        return version
+    return None
+
 def public_version(revision):
     for attempt in range(12):
         try:
-            request = urllib.request.Request(PUBLIC + '/mist-version.json?release=' + revision, headers=PUBLIC_HEADERS)
-            with urllib.request.urlopen(request, timeout=10) as response:
-                value = json.load(response)
-            commit = value.get('commit', '')
-            if isinstance(commit, str) and re.fullmatch(r'[0-9a-f]{7,40}', commit) and revision.startswith(commit) and value.get('localChanges') == 0:
-                return value
+            version = observed_public_version(revision, timeout=10)
+            if version is not None:
+                return version
         except (OSError, ValueError):
             pass
         if attempt < 11:
             time.sleep(2)
-    raise ValueError('Public frontend version has not confirmed the requested release.')
+    raise ValueError('Public frontend and backend have not confirmed the requested release.')
 
 def already_live(revision):
     """Do not reinstall a running release after an uncertain SSH response."""
     try:
-        request = urllib.request.Request(PUBLIC + '/mist-version.json?release=' + revision, headers=PUBLIC_HEADERS)
-        with urllib.request.urlopen(request, timeout=5) as response:
-            version = json.load(response)
-        commit = version.get('commit', '')
-        if not isinstance(commit, str) or not re.fullmatch(r'[0-9a-f]{7,40}', commit) or not revision.startswith(commit) or version.get('localChanges') != 0:
-            return False
-        with urllib.request.urlopen(urllib.request.Request(PUBLIC + '/api/health', headers=PUBLIC_HEADERS), timeout=5) as response:
-            health = json.load(response)
-        return health.get('status') == 'ok' and health.get('database') == 'ok' and health.get('mode') != 'local'
+        return observed_public_version(revision, timeout=5) is not None
     except (OSError, ValueError):
         return False
 
@@ -211,7 +223,7 @@ def main():
     if args.action == 'check':
         return
     if already_live(revision):
-        print('Requested revision is already live; public frontend and API health confirmed.')
+        print('Requested revision is already live; public frontend and backend versions confirmed.')
         return
     if args.quick:
         print('Quick delivery: skipping full local verification.', flush=True)
@@ -228,7 +240,7 @@ def main():
     version = public_version(revision)
     receipt = {'revision': revision, 'tree': tree, 'bundleSha256': digest(bundle), 'publicVersion': version, 'deployedAt': datetime.now(timezone.utc).isoformat()}
     save_json(bundle.parent / 'receipt.json', receipt)
-    print('Development release and public frontend version verified: ' + revision[:12])
+    print('Development release and public frontend/backend versions verified: ' + revision[:12])
 
 if __name__ == '__main__':
     try:

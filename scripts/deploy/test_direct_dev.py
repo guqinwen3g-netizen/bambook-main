@@ -12,6 +12,37 @@ direct = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(direct)
 
 class DirectDeliveryTests(unittest.TestCase):
+    def test_failed_forced_verification_keeps_the_previous_success_log(self):
+        with tempfile.TemporaryDirectory() as folder:
+            private = Path(folder)
+            tree, node = 'b' * 40, 'v22.0.0'
+            cache = private / 'verification' / (tree + '.json')
+
+            def successful_run(_command, *, stdout, **_options):
+                stdout.write('successful verification\n')
+                return mock.Mock(returncode=0)
+
+            def failed_run(_command, *, stdout, **_options):
+                stdout.write('failed verification\n')
+                return mock.Mock(returncode=1)
+
+            with mock.patch.object(direct, 'PRIVATE', private), mock.patch.object(direct, 'git', side_effect=lambda *args: tree if args[0] == 'rev-parse' else ''), mock.patch.object(direct.subprocess, 'run', side_effect=successful_run) as run:
+                direct.verify(tree, node, force=True)
+                previous = cache.read_bytes()
+                previous_log = Path(json.loads(previous)['log'])
+                run.side_effect = failed_run
+                with self.assertRaisesRegex(ValueError, 'Local verification failed') as failure:
+                    direct.verify(tree, node, force=True)
+                failed_log = Path(str(failure.exception).split('see ', 1)[1])
+
+                self.assertNotEqual(failed_log, previous_log)
+                self.assertIn('failed verification', failed_log.read_text())
+                self.assertIn('successful verification', previous_log.read_text())
+                self.assertEqual(cache.read_bytes(), previous)
+                run.reset_mock()
+                direct.verify(tree, node)
+                run.assert_not_called()
+
     def test_github_workflows_have_no_automatic_triggers(self):
         for name in ['mist.yml', 'bambook-dev-deploy.yml']:
             content = (direct.ROOT / '.github/workflows' / name).read_text()
@@ -81,14 +112,15 @@ class DirectDeliveryTests(unittest.TestCase):
 
     def test_public_requests_identify_delivery_client(self):
         sha = 'a' * 40
-        values = [{'commit': 'a' * 7, 'localChanges': 0}, {'status': 'ok', 'database': 'ok', 'mode': 'server'}]
+        values = [{'commit': 'a' * 7, 'localChanges': 0}, {'status': 'ok', 'database': 'ok', 'mode': 'server', 'build': sha}]
         with mock.patch.object(direct.urllib.request, 'urlopen', side_effect=[io.BytesIO(json.dumps(v).encode()) for v in values]) as request:
             self.assertTrue(direct.already_live(sha))
             for call in request.call_args_list:
                 self.assertEqual(call.args[0].get_header('User-agent'), 'Bambook-Development-Delivery/1.0')
-        with mock.patch.object(direct.urllib.request, 'urlopen', return_value=io.BytesIO(json.dumps(values[0]).encode())) as request:
+        with mock.patch.object(direct.urllib.request, 'urlopen', side_effect=[io.BytesIO(json.dumps(v).encode()) for v in values]) as request:
             direct.public_version(sha)
-            self.assertEqual(request.call_args.args[0].get_header('User-agent'), 'Bambook-Development-Delivery/1.0')
+            for call in request.call_args_list:
+                self.assertEqual(call.args[0].get_header('User-agent'), 'Bambook-Development-Delivery/1.0')
 
     def test_public_confirmation_requires_exact_revision_and_clean_build(self):
         sha = 'a' * 40
@@ -96,8 +128,23 @@ class DirectDeliveryTests(unittest.TestCase):
             with mock.patch.object(direct.urllib.request, 'urlopen', side_effect=lambda *a, **k: io.BytesIO(json.dumps(value).encode())), mock.patch.object(direct.time, 'sleep'):
                 with self.assertRaises(ValueError): direct.public_version(sha)
         value = {'commit': 'a' * 7, 'localChanges': 0}
-        with mock.patch.object(direct.urllib.request, 'urlopen', return_value=io.BytesIO(json.dumps(value).encode())):
+        health = {'status': 'ok', 'database': 'ok', 'build': sha}
+        with mock.patch.object(direct.urllib.request, 'urlopen', side_effect=[io.BytesIO(json.dumps(v).encode()) for v in [value, health]]):
             self.assertEqual(direct.public_version(sha), value)
+
+    def test_public_checks_reject_a_healthy_backend_with_a_different_build(self):
+        sha = 'a' * 40
+        version = {'commit': sha[:8], 'localChanges': 0}
+        for build in ('b' * 40, 'unknown', None):
+            with self.subTest(build=build):
+                health = {'status': 'ok', 'database': 'ok', 'build': build}
+                def response(request, **_):
+                    value = version if '/mist-version.json' in request.full_url else health
+                    return io.BytesIO(json.dumps(value).encode())
+                with mock.patch.object(direct.urllib.request, 'urlopen', side_effect=response), mock.patch.object(direct.time, 'sleep'):
+                    self.assertFalse(direct.already_live(sha))
+                    with self.assertRaises(ValueError):
+                        direct.public_version(sha)
 
 if __name__ == '__main__':
     unittest.main()
