@@ -962,6 +962,8 @@
 
 ## 7. 进度记录
 
+- 2026-11-30：隔离生产镜像（全新空库 PG + `seed:base` + Core/Mist 双后端 + 本地 SMTP 捕获 + 真实 Chrome）完成真实新租户冷启动与全业务验收。实测通过双租户自助邮箱验证码开户、跨租户隔离（404/403）、31/31 模块空库与 15 页 390 窄屏 0 溢出 0 报错、业务员风控/幂等/防自批/503 重试恢复与 76 项运维脚本单测。实锤并修复 3 项新租户冷启动缺陷：① `companyAccountAssignment.ts` 复用 `initialGeneralManagerEligibility`，允许显式公司管理员在无总经理历史时为已有账号任命首位总经理并写入 `generalManagerAppointedAt` 永久闭环标记（解决自助开户新公司无法诞生总经理的 P0 死锁）；② `SetupChecklist.tsx` / `HomePage.tsx` 按 `canAccessView` 过滤无权死链，并前置「建立业务部门并配置业务属性」引导；③ 补齐 `assistant.test.ts` 本机 `BAMBOOK_AI_SUBSCRIPTION_DIR` 隔离。验证：`server/src/admin` 97 项、真实 PG `companyAccountAssignment.pg.test.ts` 7 项、`SetupChecklist.test.tsx` 2 项、双端 `tsc` 与 `mist:check`（481 文件 0 error / 0 warning）全通过；以 merge commit `c3ff094b` / `ee9c560c` 合入 `main`。
+
 - 2026-11-26：附件预览原地重试独立候选。隔离 Chrome 在首次读取 PDF 模拟返回 503 后，于 1440 和 390 视口键盘执行重试，原浮层保留、第二次读取成功并显示 23 页，Escape 返回原入口。继续使用现有原件请求；20 项附件预览及浮层回归、类型和 Mist 检查通过。经授权 #772 以 merge commit `6234c1bd` 合入并发布腾讯云，三个入口、两套后端和数据库只读验证正常。
 
 - 2026-11-26：PDF 来源页定位独立候选。办理过程的附件入口依据本次实际提取的页范围打开原件；该段只有一页不可提取文字时定位该页，其余定位范围起点。隔离 Chrome 在同一份真实模型报告中从第 21 至 23 页续读记录打开第 22 页，1440 和 390 视口都通过，Escape 焦点回原入口；从正文普通文件名打开仍使用原预览入口。摘要无页定位元数据。旧候选 `2e37a9a1` 在 390 像素横竖混排中会因懒加载页尺寸变化偏离目标，暂缓部署。修订后同一份 23 页混排 PDF 在桌面和手机宽度保持第 22 页可见，超范围定位至末页，滚动或缩放后不回跳，未预先渲染全部页面。原报告与切换附件、关闭回焦均复验，49 项定向通过。修订候选等待双端全量和发布授权。
