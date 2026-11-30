@@ -5,6 +5,23 @@ root=/srv/bambook-dev
 keep_releases=4
 [[ "$release" =~ ^/srv/bambook-dev/releases/[0-9a-f]{40}$ ]]
 test -f "$release/.delivery.json"
+expected_build=''
+if [[ -f "$release/server/build-version.json" ]]; then
+  expected_build=$(basename "$release")
+  if ! /usr/bin/python3 -I - "$release/server/build-version.json" "$expected_build" <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1]) as marker:
+        value = json.load(marker)
+    sys.exit(not (isinstance(value, dict) and value.get('commit') == sys.argv[2]))
+except (OSError, ValueError):
+    sys.exit(1)
+PY
+  then
+    echo 'Activation refused: packaged backend build does not match the release identifier.' >&2
+    exit 3
+  fi
+fi
 environment=/etc/bambook-dev/backend.env
 # Root-owned, per-release approvals for schema/migration changes (see schema gate below).
 schema_approvals=/etc/bambook-dev/schema-approvals
@@ -249,10 +266,22 @@ if ! sudo -n /usr/bin/systemctl restart bambook-dev.service || ! sudo -n /usr/bi
   rollback
   exit 1
 fi
-# Main API (business, admin) and Mist workspace API must both report a healthy database connection.
+# Both APIs must be healthy and, for a marked package, serve the expected build.
 healthy() {
   curl --fail --silent --max-time 3 "http://127.0.0.1:$1/api/health" > "$root/.health.json" && \
-    /usr/bin/python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d.get("status")=="ok" and d.get("database")=="ok" and d.get("mode")!="local"' "$root/.health.json"
+    /usr/bin/python3 -I - "$root/.health.json" "$expected_build" <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1]) as response:
+        data = json.load(response)
+    expected = sys.argv[2]
+    healthy = (isinstance(data, dict) and data.get('status') == 'ok'
+               and data.get('database') == 'ok' and data.get('mode') != 'local'
+               and (not expected or data.get('build') == expected))
+    sys.exit(not healthy)
+except (OSError, ValueError):
+    sys.exit(1)
+PY
 }
 for attempt in $(seq 1 45); do
   if healthy "${PORT:-8081}" && healthy "${MIST_PORT:-8082}"; then
@@ -265,5 +294,5 @@ for attempt in $(seq 1 45); do
   sleep 2
 done
 rollback
-echo 'Health verification failed; previous release restored when available.' >&2
+echo 'Health or backend version verification failed; previous release restored when available.' >&2
 exit 1

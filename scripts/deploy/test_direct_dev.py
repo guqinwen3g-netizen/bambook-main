@@ -112,14 +112,15 @@ class DirectDeliveryTests(unittest.TestCase):
 
     def test_public_requests_identify_delivery_client(self):
         sha = 'a' * 40
-        values = [{'commit': 'a' * 7, 'localChanges': 0}, {'status': 'ok', 'database': 'ok', 'mode': 'server'}]
+        values = [{'commit': 'a' * 7, 'localChanges': 0}, {'status': 'ok', 'database': 'ok', 'mode': 'server', 'build': sha}]
         with mock.patch.object(direct.urllib.request, 'urlopen', side_effect=[io.BytesIO(json.dumps(v).encode()) for v in values]) as request:
             self.assertTrue(direct.already_live(sha))
             for call in request.call_args_list:
                 self.assertEqual(call.args[0].get_header('User-agent'), 'Bambook-Development-Delivery/1.0')
-        with mock.patch.object(direct.urllib.request, 'urlopen', return_value=io.BytesIO(json.dumps(values[0]).encode())) as request:
+        with mock.patch.object(direct.urllib.request, 'urlopen', side_effect=[io.BytesIO(json.dumps(v).encode()) for v in values]) as request:
             direct.public_version(sha)
-            self.assertEqual(request.call_args.args[0].get_header('User-agent'), 'Bambook-Development-Delivery/1.0')
+            for call in request.call_args_list:
+                self.assertEqual(call.args[0].get_header('User-agent'), 'Bambook-Development-Delivery/1.0')
 
     def test_public_confirmation_requires_exact_revision_and_clean_build(self):
         sha = 'a' * 40
@@ -127,8 +128,23 @@ class DirectDeliveryTests(unittest.TestCase):
             with mock.patch.object(direct.urllib.request, 'urlopen', side_effect=lambda *a, **k: io.BytesIO(json.dumps(value).encode())), mock.patch.object(direct.time, 'sleep'):
                 with self.assertRaises(ValueError): direct.public_version(sha)
         value = {'commit': 'a' * 7, 'localChanges': 0}
-        with mock.patch.object(direct.urllib.request, 'urlopen', return_value=io.BytesIO(json.dumps(value).encode())):
+        health = {'status': 'ok', 'database': 'ok', 'build': sha}
+        with mock.patch.object(direct.urllib.request, 'urlopen', side_effect=[io.BytesIO(json.dumps(v).encode()) for v in [value, health]]):
             self.assertEqual(direct.public_version(sha), value)
+
+    def test_public_checks_reject_a_healthy_backend_with_a_different_build(self):
+        sha = 'a' * 40
+        version = {'commit': sha[:8], 'localChanges': 0}
+        for build in ('b' * 40, 'unknown', None):
+            with self.subTest(build=build):
+                health = {'status': 'ok', 'database': 'ok', 'build': build}
+                def response(request, **_):
+                    value = version if '/mist-version.json' in request.full_url else health
+                    return io.BytesIO(json.dumps(value).encode())
+                with mock.patch.object(direct.urllib.request, 'urlopen', side_effect=response), mock.patch.object(direct.time, 'sleep'):
+                    self.assertFalse(direct.already_live(sha))
+                    with self.assertRaises(ValueError):
+                        direct.public_version(sha)
 
 if __name__ == '__main__':
     unittest.main()
