@@ -80,7 +80,7 @@ export function AdminAccounts() {
     if (f.mode === 'create' && !f.displayName.trim()) return setFormError('请填写姓名');
     if (f.mode === 'create' && !f.email.trim()) return setFormError('请填写登录邮箱');
     if (f.mode === 'create' && f.deliveryMode === 'password' && !passwordOk(f.password)) return setFormError('初始密码须包含字母和数字，且至少 8 位');
-    const initialAppointment = f.mode === 'create' && !owner && data?.canAppointInitialGeneralManager === true &&
+    const initialAppointment = (f.mode === 'create' || f.mode === 'edit') && !owner && data?.canAppointInitialGeneralManager === true &&
       data.roles.some(role => f.roles.includes(role.id) && isSuperAdmin(role));
     if (initialAppointment && !initialManagerConfirmed) { setConfirmInitialManager(true); return; }
     setBusy(true); setFormError('');
@@ -101,6 +101,7 @@ export function AdminAccounts() {
       if (invitation) setInvited({ name: f.displayName.trim(), email: f.email.trim(), invitation });
       else toast(f.mode === 'create' ? `${granted ? `账号已创建并授权进入「${envelope?.name}」` : '账号已创建'}；对方首次登录须先修改初始密码` : f.mode === 'approve' ? (granted ? `已通过审批并授权进入「${envelope?.name}」` : '已通过注册审批') : '账号已更新');
       setConfirmInitialManager(false); setForm(null); setSelected(userId); await load();
+      if (f.mode === 'edit' && userId === session.user?.id) await session.refresh?.();
     } catch (e) { setConfirmInitialManager(false); setFormError(message(e, '保存未完成')); }
     finally { setBusy(false); }
   };
@@ -162,7 +163,7 @@ export function AdminAccounts() {
           {form.mode === 'create' && form.deliveryMode === 'password' && <Field label={uiText("初始密码")} required hint={uiText("至少 8 位，含字母和数字")}><TextInput aria-label={uiText("初始密码")} type="password" autoComplete="new-password" value={form.password} disabled={busy} onChange={e => setForm({ ...form, password: e.target.value })} /></Field>}
           <Field label={uiText("任职部门")} required>{departments.length ? <Select aria-label={uiText("任职部门")} value={form.departmentId} disabled={busy} placeholder={uiText("选择部门")} onChange={e => setForm({ ...form, departmentId: e.target.value })} options={departments} />
             : <Banner tone="warn" title={uiText('还没有可任职的部门')}>{session.hasPermission('hr:write') ? <Button size="sm" onClick={() => go('hr', undefined, { section: 'org' })}>{uiText('去建立部门')}</Button> : uiText('请人事先建立部门')}</Banner>}</Field>
-          <Field label={uiText("岗位")} required><JobSelect roles={data.roles} value={form.roles} owner={owner || (form.mode === 'create' && data.canAppointInitialGeneralManager)} disabled={busy} onChange={roles => setForm({ ...form, roles })} /></Field>
+          <Field label={uiText("岗位")} required><JobSelect roles={data.roles} value={form.roles} owner={owner || ((form.mode === 'create' || form.mode === 'edit') && data.canAppointInitialGeneralManager)} disabled={busy} onChange={roles => setForm({ ...form, roles })} /></Field>
           {!companyMode && form.mode !== 'edit' && envelope && <Field label={uiText("公司")} full>{canGrant ? <Checkbox checked={form.grant} disabled={busy} onChange={grant => setForm({ ...form, grant })} label={ui`同时授权进入「${envelope.name}」`} /> : <span className="mist-note">{uiText("你不是「")}{envelope.name}{uiText("」的所有者；账号生效后请所有者授权。")}</span>}</Field>}
         </FormGrid>
       </>}

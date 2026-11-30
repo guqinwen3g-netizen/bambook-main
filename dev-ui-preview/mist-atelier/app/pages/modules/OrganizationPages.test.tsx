@@ -143,6 +143,21 @@ describe('管理后台 · 账号', () => {
     expect(bridge.calls.find(c => c.method === 'POST')?.body).toMatchObject({ appointInitialGeneralManager: true, roles: ['role-super-admin'] });
     expect(bridge.changeMember).not.toHaveBeenCalled();
   });
+  it('allows appointing the first general manager when editing an existing account with confirmation', async () => {
+    bridge.companyId = 'company-1'; bridge.roles = ['sales'];
+    bridge.routes['GET /api/admin/users'] = () => ({ ok: true, departments, capabilities: { canAppointInitialGeneralManager: true }, users: [{ id: 'u1', displayName: '张岚', email: 'admin@xinglan.test', status: 'active', roles: [], roleIds: [], departmentId: 'd1', department: '面料业务部', lastLoginAt: null, createdAt: '' }] });
+    bridge.routes['PATCH /api/admin/users/u1/roles'] = () => ({ ok: true });
+    await render(CompanyAdminPage, 'company-settings');
+    await act(async () => (document.querySelector('[role="row"][tabindex]') as HTMLElement).click());
+    await click('修改资料与岗位');
+    expect([...labelled('岗位').querySelectorAll('option')].map(o => o.value)).toContain('role-super-admin');
+    await type(labelled('岗位'), 'role-super-admin');
+    await click('保存');
+    expect(bridge.calls.some(c => c.method === 'PATCH')).toBe(false);
+    expect(document.querySelector('.mist-dialog')?.textContent).toContain('全公司业务与审批权限');
+    await click('确认指定');
+    expect(bridge.calls.find(c => c.method === 'PATCH')?.body).toMatchObject({ roles: ['role-super-admin'] });
+  });
   it('lets the owner set module levels for a 岗位 after reviewing the diff, and keeps 老板 fixed', async () => {
     bridge.routes['GET /api/admin/permissions'] = () => ({ ok: true, permissions: ['orders:read', 'orders:write', 'orders:delete', 'reports:read', 'shipments:read', 'shipments:write'].map((scope, i) => ({ id: 'p' + i, scope, description: null })) });
     bridge.routes['PATCH /api/admin/roles/role-sales/permissions'] = () => ({ ok: true });
