@@ -10,20 +10,23 @@ import type { MistState } from '../../../../server/src/shared/mistWorkspace';
 
 type Workspace = unknown;
 type Go = (view: string, id?: string, target?: Record<string, string | undefined>) => void;
-export function setupItems(state: MistState, _workspace?: Workspace) {
+type CanAccessView = (view: string) => boolean;
+export function setupItems(state: MistState, _workspace?: Workspace, canAccessView?: CanAccessView) {
   const profile = state.settings.companyProfile, members = state.members?.length;
-  return [
+  const all = [
     { id: 'profile', label: '填写公司抬头与地址', done: !!profile?.legalName && !!profile?.address, go: ['settings', undefined, { section: 'company' }] as const },
-    { id: 'accounts', label: '为同事开通账号并设岗位', done: members === undefined || members > 1, go: ['admin-panel', undefined, {}] as const },
+    { id: 'departments', label: '建立业务部门并配置业务属性', done: members === undefined || members > 1, go: ['hr', undefined, {}] as const },
+    { id: 'accounts', label: '为自己与同事设置岗位及部门', done: members === undefined || members > 1, go: ['admin-panel', undefined, {}] as const },
     { id: 'groups', label: '设置成员业务分组（成衣 / 面料）', done: !state.members?.length || (state.memberGroups || []).some(g => g.groups.length), go: ['admin-panel', undefined, {}] as const },
     { id: 'mail', label: '接入公司邮箱', done: !!state.email?.accounts?.length, go: ['emails', undefined, {}] as const },
     { id: 'bank', label: '登记公司银行账户', done: !!state.bankAccounts?.length, go: ['payment-vouchers', undefined, { section: 'accounts' }] as const },
     { id: 'opening', label: '导入期初应收与应付', done: state.invoices.some(i => (i as { opening?: unknown }).opening) || state.invoices.length > 0 || (state.payables?.bills || []).length > 0, go: ['data-center', undefined, { section: 'import' }] as const },
   ];
+  return canAccessView ? all.filter(item => canAccessView(item.go[0])) : all;
 }
-export function SetupChecklist({ state, workspace, canAdmin, go }: { state: MistState; workspace: Workspace; canAdmin: boolean; go: Go }) {
+export function SetupChecklist({ state, workspace, canAdmin, canAccessView, go }: { state: MistState; workspace: Workspace; canAdmin: boolean; canAccessView?: CanAccessView; go: Go }) {
   if (!canAdmin) return null;
-  const items = setupItems(state, workspace), left = items.filter(i => !i.done);
+  const items = setupItems(state, workspace, canAccessView), left = items.filter(i => !i.done);
   if (!left.length) return null;
   return <Card className="mist-section">
     <CardHeader title={uiText(`开户清单 · 还剩 ${left.length} 项`)} />

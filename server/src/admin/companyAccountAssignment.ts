@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { PrismaClient } from '@prisma/client';
 import { SYSTEM_ROLE_IDS, systemRoleCode } from '../_shared/rolePermissionMatrix';
 import { CompanyAccountError } from './companyAccountLifecycle';
+import { initialGeneralManagerEligibility } from './initialGeneralManager';
 import { invalidateTeamMembershipCache } from '../teams/teamShareService';
 
 export async function saveCompanyAccountAssignment(prisma: PrismaClient, input: {
@@ -23,7 +24,16 @@ export async function saveCompanyAccountAssignment(prisma: PrismaClient, input: 
     const previous = await tx.userRole.findMany({ where: { userId: input.userId, role: { companyId: input.companyId } } });
     const roleIds = input.roles === undefined ? previous.map(role => role.roleId) : [...new Set(input.roles as string[])];
     const owns = (roles: string[]) => roles.some(role => systemRoleCode(role) === SYSTEM_ROLE_IDS.SUPER_ADMIN);
-    if ((owns(previous.map(role => role.roleId)) || owns(roleIds)) && !input.actorIsOwner) throw new CompanyAccountError('总经理账号只能由总经理维护。', 403, 'FORBIDDEN');
+    const hadOwner = owns(previous.map(role => role.roleId));
+    const wantsOwner = owns(roleIds);
+    let initialGeneralManager = false;
+    if ((hadOwner || wantsOwner) && !input.actorIsOwner) {
+      if (!hadOwner && wantsOwner && await initialGeneralManagerEligibility(tx, input.companyId, input.actorId) === 'allowed') {
+        initialGeneralManager = true;
+      } else {
+        throw new CompanyAccountError('总经理账号只能由总经理维护。', 403, 'FORBIDDEN');
+      }
+    }
     const roles = await tx.role.findMany({ where: { id: { in: roleIds }, companyId: input.companyId } });
     if (roles.length !== roleIds.length) throw new CompanyAccountError('岗位不存在。', 400, 'INVALID_ROLE');
     if (roleIds.length > 1) throw new CompanyAccountError('每个账号只设一个岗位。', 400, 'INVALID_ROLE');
@@ -44,13 +54,22 @@ export async function saveCompanyAccountAssignment(prisma: PrismaClient, input: 
     }
     await tx.userRole.deleteMany({ where: { userId: input.userId, role: { companyId: input.companyId } } });
     for (const role of roles) await tx.userRole.create({ data: { id: randomUUID(), userId: input.userId, roleId: role.id, departmentId } });
+    if (initialGeneralManager) {
+      const company = await tx.company.findUnique({ where: { id: input.companyId }, select: { settings: true } });
+      const prevSettings = company?.settings && typeof company.settings === 'object' && !Array.isArray(company.settings)
+        ? company.settings as Record<string, unknown> : {};
+      await tx.company.update({
+        where: { id: input.companyId },
+        data: { settings: { ...prevSettings, generalManagerAppointedAt: new Date().toISOString() } },
+      });
+    }
     if (departmentId !== beforeDepartment) {
       const elsewhere = { department: { companyId: input.companyId }, ...(departmentId ? { departmentId: { not: departmentId } } : {}) };
       await tx.teamMember.updateMany({ where: { userId: input.userId, leftAt: null, team: elsewhere }, data: { leftAt: new Date() } });
       await tx.team.updateMany({ where: { leaderId: input.userId, ...elsewhere }, data: { leaderId: null } });
     }
     await tx.auditLog.create({ data: { id: randomUUID(), actorId: input.actorId, action: 'update_account_assignment', targetType: 'UserAccount', targetId: input.userId, companyId: input.companyId,
-      detail: { companyId: input.companyId, departmentId, roleIds, identityChanged: displayName !== target.displayName || email !== target.email } } });
+      detail: { companyId: input.companyId, departmentId, roleIds, identityChanged: displayName !== target.displayName || email !== target.email, ...(initialGeneralManager ? { initialGeneralManager: true } : {}) } } });
   });
   invalidateTeamMembershipCache();
 }
