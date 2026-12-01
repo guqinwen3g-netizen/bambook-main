@@ -252,6 +252,7 @@ it('connects a mailbox: saves settings without the password, then binds the cred
   store.state=createMistState(ctx,'empty');store.run.mockResolvedValue({result:{id:'acc-new'}});store.mail.mockResolvedValue({});render();
   await click(button('打开邮箱账号')!);
   await click(button('接入邮箱')!);
+  await click(button('其他邮箱')!);
   type('邮箱地址','sales@sylway.cloud');type('显示名称','业务邮箱');type('IMAP 服务器','mail.sylway.cloud');type('SMTP 服务器','mail.sylway.cloud');type('密码或授权码','s3cret-value');
   await click(button('保存并验证登录')!);
   const command=store.run.mock.calls.at(-1)![0];
@@ -319,4 +320,15 @@ it('a server-confirmed recovered result for a lost intent says nothing was resen
   await click(button('核对发送结果')!);render();
   expect(document.body.textContent).toContain('已有发送记录，未重复投递');expect(host.textContent).not.toContain('待人工核对');
   expect(store.mail).not.toHaveBeenCalled();expect(store.recover).toHaveBeenCalledTimes(1);
+});
+
+it('auto-detects Gmail and supports one-click Alibaba Mail setup without exposing raw IMAP/SMTP fields',async()=>{
+  store.state=realState();store.state.email.accounts=[];store.run.mockResolvedValue({result:{id:'acc-preset'}});store.mail.mockResolvedValue({ok:true});render();
+  await click(button('邮箱账号')!);
+  await click(button('接入邮箱')!);
+  expect(document.body.querySelector('[aria-label="IMAP 服务器"]')).toBeNull();
+  type('邮箱地址','guqinwen3g@gmail.com');type('密码或授权码','abcd efgh ijkl mnop');
+  await click(button('保存并验证登录')!);
+  expect(store.run.mock.calls[0][0]).toMatchObject({type:'email.account.save',payload:{input:{address:'guqinwen3g@gmail.com',displayName:'guqinwen3g',transport:{imapHost:'imap.gmail.com',imapPort:993,imapSecure:true,smtpHost:'smtp.gmail.com',smtpPort:465,smtpSecure:true,username:'guqinwen3g@gmail.com'}}}});
+  expect(store.mail).toHaveBeenCalledWith({kind:'bind',accountId:'acc-preset',password:'abcd efgh ijkl mnop'});
 });
