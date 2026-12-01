@@ -132,20 +132,20 @@
 @media (max-width: 1080px) { .mist-root:has(> .mist-drawer) .mist-shell-notices { right: 24px; bottom: auto; top: 20px; } }
 @media (max-width: 1240px) { .mist-root:has(> .mist-drawer[data-size="lg"]) .mist-shell-notices { right: 24px; bottom: auto; top: 20px; } }
 .mist-shell-notice { pointer-events: auto; width: 100%; border-radius: var(--mist-r-lg); background: var(--mist-card); box-shadow: var(--mist-shadow-overlay); animation: mist-shell-notice .18s ease-out; }
-.mist-shell-notice .mist-banner { background: transparent; color: var(--mist-ink); padding: 12px 14px; gap: 10px; align-items: center; flex-wrap: wrap; }
-.mist-shell-notice .mist-banner::before { content: ''; flex: none; align-self: flex-start; width: 8px; height: 8px; margin-top: 6px; border-radius: 50%; background: var(--mist-accent); }
+.mist-shell-notice .mist-banner { background: transparent; color: var(--mist-ink); padding: 12px 14px; gap: 10px; align-items: center; flex-wrap: nowrap; min-height: 48px; }
+.mist-shell-notice .mist-banner::before { content: ''; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--mist-accent); }
 .mist-shell-notice .mist-banner[data-tone="warn"]::before { background: var(--mist-warn); }
 .mist-shell-notice .mist-banner[data-tone="bad"]::before { background: var(--mist-bad); }
 .mist-shell-notice .mist-banner[data-tone="ok"]::before { background: var(--mist-ok); }
 .mist-shell-notice .mist-banner[data-tone="neutral"]::before { background: var(--mist-ink-3); }
-.mist-shell-notice .mist-banner > div:first-of-type { flex: 1 1 200px; min-width: 0; }
-.mist-shell-notice .mist-banner b { font-size: var(--mist-text-md); }
-.mist-shell-notice .mist-banner p { font-size: var(--mist-text-sm); }
-.mist-shell-notice .mist-banner .mist-banner-act { margin-left: auto; }
+.mist-shell-notice .mist-banner > div:first-of-type { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.mist-shell-notice .mist-banner b { font-size: var(--mist-text-md); line-height: 1.4; }
+.mist-shell-notice .mist-banner p { font-size: var(--mist-text-sm); line-height: 1.4; }
+.mist-shell-notice .mist-banner .mist-banner-act { margin-left: auto; align-items: center; }
 .mist-shell-notices { padding-top: 0; }
 .mist-shell-notice { position: relative; }
-.mist-shell-notices-close { position: absolute; top: 8px; right: 8px; }
-.mist-shell-notice:has(> .mist-shell-notices-close) .mist-banner { padding-right: 40px; }
+.mist-shell-notices-close { position: absolute; top: 50%; right: 10px; transform: translateY(-50%); }
+.mist-shell-notice:has(> .mist-shell-notices-close) .mist-banner { padding-right: 44px; }
 @keyframes mist-shell-notice { from { opacity: 0; transform: translateY(6px); } }
 /* Notification center: one compact row per notice; unread rows carry the dot and stronger title. */
 .mist-notice-center { display: flex; flex-direction: column; gap: 14px; }
@@ -208,6 +208,7 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 .mist-back { display: inline-flex; align-items: center; gap: 6px; font-size: var(--mist-text-sm); color: var(--mist-ink-2); padding-top: 8px; }
 .mist-back:hover { color: var(--mist-ink); }
 .mist-toolbar { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; flex-wrap: wrap; }
+.mist-toolbar:has(> .mist-field) { align-items: flex-end; }
 .mist-toolbar > .mist-input { min-width: 0; max-width: 100%; }
 .mist-toolbar-right { margin-left: auto; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; min-width: 0; max-width: 100%; }
 .mist-section { margin-bottom: var(--mist-gap); }
@@ -302,6 +303,7 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 .mist-thead > span, .mist-thead > button { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
 .mist-thead > button:hover { color: var(--mist-ink); }
 .mist-tr { min-height: 64px; position: relative; width: 100%; padding-block: 8px; text-align: left; transition: background .2s; font-size: var(--mist-text-md); }
+.mist-tr > * { min-width: 0; overflow-wrap: anywhere; }
 .mist-tr > [role="cell"] > .mist-col { gap: var(--mist-space-1); }
 .mist-tr > [role="cell"] > .mist-col > .mist-pill { align-self: flex-start; }
 .mist-tr[data-density="comfy"] { min-height: 78px; }
@@ -596,8 +598,8 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
   .mist-sumbar > div:nth-child(odd) { border-left: 0; }
   .mist-sumbar > div:nth-child(n+3) { border-top: 1px solid var(--mist-line); }
   .mist-detail[data-layout="main-rail"] { grid-template-columns: 1fr; }
-  .mist-wizard { grid-template-columns: 1fr; } .mist-vsteps { position: static; flex-direction: row; overflow-x: auto; }
-  .mist-vsteps > button { flex-shrink: 0; white-space: nowrap; }
+  .mist-wizard { grid-template-columns: 1fr; } .mist-vsteps { position: static; flex-direction: row; flex-wrap: wrap; max-width: 100%; }
+  .mist-vsteps > button { flex: 0 1 auto; white-space: nowrap; }
 }
 @media (max-width: 760px) {
   /* 表单宽度延续桌面；品牌收成页首，不在平板断点突然消失。 */
