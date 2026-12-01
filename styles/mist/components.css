@@ -164,8 +164,11 @@
    block already inside CardBody is never padded twice. */
 .mist-card > :where(section:not([class], [style], [role]), .mist-content-flow, .mist-section, [data-detail-block], .mist-form, .mist-col, .mist-row, .mist-facts):not(.mist-card, .mist-card-body, .mist-card-h, .mist-card-foot) { padding: 14px var(--mist-card-pad-x) var(--mist-card-pad-y); margin-bottom: 0; }
 .mist-card > :where(section:not([class], [style], [role]), .mist-content-flow, .mist-section, [data-detail-block], .mist-form, .mist-col, .mist-row, .mist-facts):not(.mist-card, .mist-card-body):first-child { padding-top: var(--mist-card-pad-y); }
+.mist-card.mist-col { display: flex; padding: var(--mist-card-pad-y) var(--mist-card-pad-x); }
+.mist-card.mist-col > :where(section:not([class], [style], [role]), .mist-content-flow, .mist-section, [data-detail-block], .mist-form, .mist-col, .mist-row, .mist-facts) { padding: 0; }
 .mist-card > .mist-kv { padding-inline: var(--mist-card-pad-x); }
 .mist-card > :where(.mist-banner, p.mist-note) { margin-inline: var(--mist-card-pad-x); margin-block: var(--mist-space-3) var(--mist-card-pad-y); }
+.mist-card:not(.mist-col) > :where(span.mist-note, small.mist-muted) { padding-inline: var(--mist-card-pad-x); }
 /* Independent cards in ordinary vertical content use the card gap. Explicit
    grid/flex recipes and their continuous rows continue to own their spacing. */
 .mist-content-flow { min-width: 0; }
