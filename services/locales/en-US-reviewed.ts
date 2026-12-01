@@ -2160,4 +2160,5 @@ export const reviewedEnglish: Record<string, string> = {
   "复用仅生成新草稿，保存后追加新记录；标准参数按保存当日冻结。": "Reusing creates a new draft and appends a new record on save; standard parameters are frozen as of the save date.",
   "保存记录为只读快照": "Saved records are read-only snapshots",
   "后续试算不修改历史记录；需显式带回报价才会更新报价单。": "Later trials do not alter history; apply explicitly to update a quotation.",
+  "采购成本 CNY（含 13% 增值税）": "Purchase cost CNY (incl. 13% VAT)",
 };

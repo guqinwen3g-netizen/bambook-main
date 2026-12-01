@@ -22,7 +22,7 @@ import {QuoteMarginFloorPanel} from './QuoteMarginFloorPanel';
 import {PricingParamsPanel} from './PricingParamsPanel';
 import { FailureNotice } from '../../runtime/FailureNotice';
 
-const labels={purchaseCostCny:'采购成本 CNY',refundRate:'退税率 %（0–16）',exchangeRate:'汇率 CNY / USD',profitMargin:'成本加成率 %',commissionRate:'佣金率 %'};
+const labels={purchaseCostCny:'采购成本 CNY（含 13% 增值税）',refundRate:'退税率 %（0–16）',exchangeRate:'汇率 CNY / USD',profitMargin:'成本加成率 %',commissionRate:'佣金率 %'};
 const blank=()=>({purchaseCostCny:'',refundRate:'',exchangeRate:'',profitMargin:'',commissionRate:'0',basis:'',orderId:'',deviationReason:'',source:'',currency:'USD'});
 const PRICING_CURRENCIES=['USD','EUR','GBP','JPY','HKD','AUD','CAD'];
 const money=(n:number,currency='USD',digits=4)=>`${n.toLocaleString('en-US',{minimumFractionDigits:digits,maximumFractionDigits:digits})} ${currency}`;
