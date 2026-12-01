@@ -2179,4 +2179,5 @@ export const reviewedEnglish: Record<string, string> = {
   "已自动匹配 Outlook / 365 安全连接": "Outlook / 365 secure connection matched automatically",
   "更多设置": "More settings",
   "收起更多设置": "Hide settings",
+  "邮箱已连接，正在同步邮件": "Mailbox connected; syncing messages",
 };

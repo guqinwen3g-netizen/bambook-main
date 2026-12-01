@@ -702,7 +702,19 @@ function AccountsDrawer({ state, me, can, canAdmin, locked, run, mail, onClose }
     const displayName = input.displayName.trim() || input.address.trim().split('@')[0] || input.address.trim();
     const payload = { ...input, displayName, aliases: aliasText.split(/[,，\s]+/).map(item => item.trim()).filter(Boolean), memberIds: input.kind === 'shared' ? input.memberIds : [], transport: { ...input.transport, username: input.transport.username.trim() || input.address.trim() } };
     let id = editing.id;
-    const saved = await attempt(async () => { const receipt = await run({ type: 'email.account.save', payload: { ...(id ? { id } : {}), input: payload } } as MistCommand); id = String(receipt.result.id || id || ''); if (password) await mail({ kind: 'bind', accountId: id, password }); }, password ? '邮箱已保存，凭据验证通过' : '邮箱设置已保存');
+    const saved = await attempt(async () => {
+      const receipt = await run({ type: 'email.account.save', payload: { ...(id ? { id } : {}), input: payload } } as MistCommand);
+      id = String(receipt.result.id || id || '');
+      if (password) {
+        await mail({ kind: 'bind', accountId: id, password });
+        // 登录绑定成功后立即拉取一次邮件并尽力开启自动收件，不让用户再手动操作
+        void mail({ kind: 'sync', accountId: id }).catch(() => {});
+        if (receiving.page.serviceAvailable) {
+          const fakeAccount = { id, displayName } as EmailAccount;
+          receiving.toggle(fakeAccount, true);
+        }
+      }
+    }, password ? '邮箱已连接，正在同步邮件' : '邮箱设置已保存');
     if (saved) setEditing(null); else if (id && !editing.id) setEditing(prev => prev ? { ...prev, id } : prev);
   };
   const set = <K extends keyof AccountForm>(key: K, value: AccountForm[K]) => setEditing(prev => prev ? { ...prev, form: { ...prev.form, [key]: value } } : prev);
