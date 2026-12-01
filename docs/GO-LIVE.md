@@ -962,6 +962,8 @@
 
 ## 7. 进度记录
 
+- 2026-12-01（全局 UI/UX 实机走查与 Mist 排版对齐收口）：在本地带真实业务数据的隔离环境（1440px 桌面 + 390px 手机）对 Mist 全站 16 个高频真实页面完成几何扫描与目视走查，集中修复 5 项全局视觉与排版缺陷（`styles/mist/patterns.css`、`styles/mist/components.css`）：① 壳层浮层通知条（`.mist-shell-notice`）红点、文案、操作按钮与 `×` 关闭图标统一水平中线对齐（实测垂直偏差 `0px`）；② 输入框聚焦去掉刺眼的 2px 外部蓝框，改为柔和 1px 内描边 + 淡底色；③ 根治全站 7 模块 9 处表格内 `div.mist-note` 与姓名同行粘连问题（改为块级分行 `display: flex; flex-wrap: wrap; margin-top: 2px`）；④ 带标签输入框的工具栏（`.mist-toolbar:has(> .mist-field)`）改为底对齐，消除右侧主按钮半空悬浮；⑤ 表格单元格与横幅内容补全 `min-width: 0; overflow-wrap: anywhere` 防溢出，移动端 390px 下 `.mist-vsteps` 改为自适应多行排布（0 溢出）。`tsc -p tsconfig.mist.json --noEmit`、`mist:check`（481 文件 0 error 0 warning）、`OrganizationPages.test.tsx`（47/47）与 `EmailsPage.test.tsx`（28/28）全绿，以 merge commit 合入 `main` 并部署至腾讯云 SaaS。
+
 - 2026-12-01（智能邮箱真实阿里企业邮收发联调与 UI/自动收件修复）：完成真实阿里企业邮（三方客户端安全密码）在本机隔离镜像的全链路实测：IMAP 真实登录与同步 67 封邮件 200、后台自动收件服务在线、仅向授权测试 Gmail 发送带图片附件邮件 200（`status: sent`）、同 `requestKey` 幂等重放 `replayed: true` 绝不重复投递（零触碰其他真实联系人或工作邮件）；同步修复并上线两项体验问题：① `EmailsPage.tsx` 绑定凭据后立即自动首次同步并开启自动收件；② `styles/mist/components.css` 根治全站 `.mist-card.mist-col` 及 `span.mist-note`/`small.mist-muted` 贴边排版问题（`1f60426fcd01` 已部署腾讯云 SaaS）。本地测试库与临时邮箱加密凭据目录已彻底销毁。
 
 - 2026-12-01（智能邮箱一体化登录重构与发布）：按用户要求将 `EmailsPage.tsx` 邮箱接入表单重构为「服务商一键选择/自动识别 + 极简登录」模式（内置阿里企业邮、Gmail、腾讯企业邮、网易企业邮、Outlook/365 预设与邮箱域名自动识别，默认仅填邮箱地址与密码/授权码，IMAP/SMTP 等高级参数折叠于「更多设置」或「其他邮箱」），补齐 `en-US-reviewed.ts` 全部英文译文；`EmailsPage.test.tsx`（28/28）、`tsc --noEmit` 与 `mist:check`（481 文件 0 error 0 warning）全通过，经可见浏览器渲染核验，以 merge commit 合入 `main` 并部署至腾讯云 SaaS。
