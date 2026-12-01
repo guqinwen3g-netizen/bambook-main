@@ -698,7 +698,7 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 .mist-line-track > button[data-state="now"] b { color: var(--mist-on-accent); }
 .mist-line-track > button[data-state="blocked"] { background: var(--mist-bad-tint); }
 .mist-line-track > button[data-state="blocked"] b, .mist-line-track > button[data-state="blocked"] small { color: var(--mist-bad-ink); }
-.mist-line-track > button[aria-pressed="true"] { outline: 2px solid var(--mist-accent); outline-offset: 1px; }
+.mist-line-track > button[aria-pressed="true"] { box-shadow: inset 0 0 0 1.5px var(--mist-accent); }
 @media (max-width: 640px) { .mist-line-track { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
 /* 智能邮箱：邮箱与文件夹导航 + 列表 + 阅读区 */
@@ -1042,7 +1042,7 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 .mist-mail-crow > .mist-input, .mist-mail-crow > input, .mist-mail-crow > div:not(.mist-mail-cpair), .mist-mail-cpair > * { flex: 1; min-width: 0; }
 .mist-mail-crow input, .mist-mail-crow select, .mist-mail-crow .mist-input, .mist-mail-cbody .mist-input { background: transparent; }
 .mist-mail-crow .mist-input, .mist-mail-cbody .mist-input { padding-left: 0; padding-right: 0; }
-.mist-mail-crow .mist-input:hover, .mist-mail-crow .mist-input:focus-within, .mist-mail-cbody .mist-input:hover, .mist-mail-cbody .mist-input:focus-within { background: transparent; }
+.mist-mail-crow .mist-input:hover, .mist-mail-crow .mist-input:focus-within, .mist-mail-cbody .mist-input:hover, .mist-mail-cbody .mist-input:focus-within { background: transparent; box-shadow: none; }
 .mist-mail-crow:focus-within { border-bottom-color: var(--mist-accent); }
 .mist-mail-crow[data-meta] select, .mist-mail-crow[data-meta] .mist-input { background: var(--mist-fill); flex: 0 1 220px; }
 .mist-mail-cpair { display: flex; gap: 8px; flex: 1; min-width: 0; }
