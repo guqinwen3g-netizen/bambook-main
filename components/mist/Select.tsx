@@ -12,7 +12,7 @@ type SelectProps = React.SelectHTMLAttributes<HTMLSelectElement> & {
 };
 
 /** Keep the real select for form semantics while presenting its options in Mist. */
-export function Select({ icon, options, placeholder, disabled, onPointerDown, onMouseDown, onClick, onKeyDown, ...rest }: SelectProps) {
+export function Select({ icon, options, placeholder, disabled, onPointerDown, onMouseDown, onClick, onKeyDown, onChange, ...rest }: SelectProps) {
   const trigger = React.useRef<HTMLSelectElement>(null), menu = React.useRef<HTMLDivElement>(null);
   const portal = useMistPortalTarget(), generatedId = React.useId();
   const selectId = rest.id ?? `${generatedId}-select`, menuId = `${generatedId}-list`;
@@ -20,12 +20,17 @@ export function Select({ icon, options, placeholder, disabled, onPointerDown, on
   const [position, setPosition] = React.useState<React.CSSProperties>({ left: 0, top: 0 });
   const search = React.useRef(''), searchTimer = React.useRef<number | undefined>(undefined);
   const items = [...(placeholder ? [{ value: '', label: uiText(placeholder) }] : []), ...options.map(option => typeof option === 'string' ? { value: option, label: uiText(option) } : { value: option.value, label: uiText(option.label) })];
+  const [uncontrolledValue, setUncontrolledValue] = React.useState(() => String(rest.defaultValue ?? items[0]?.value ?? ''));
+  const currentValue = rest.value !== undefined ? String(rest.value) : uncontrolledValue;
+  const selectedItem = items.find(item => item.value === currentValue) ?? items[0];
+  const isPlaceholder = Boolean(placeholder && selectedItem?.value === '');
   const close = (restore = true) => { setOpen(false); search.current = ''; if (restore) trigger.current?.focus(); };
   const show = () => { if (disabled || !items.length) return; setActive(Math.max(0, trigger.current?.selectedIndex ?? 0)); setOpen(true); };
   const move = (index: number) => { setActive(index); const item = menu.current?.querySelectorAll<HTMLButtonElement>('[role="option"]')[index]; item?.focus(); item?.scrollIntoView?.({ block: 'nearest' }); };
   const choose = (index: number) => {
     const select = trigger.current, value = items[index]?.value;
     if (!select || value === undefined) return;
+    if (rest.value === undefined) setUncontrolledValue(value);
     if (select.value !== value) { select.value = value; select.dispatchEvent(new Event('change', { bubbles: true })); }
     close();
   };
@@ -68,9 +73,11 @@ export function Select({ icon, options, placeholder, disabled, onPointerDown, on
       const index = items.findIndex(item => item.label.toLocaleLowerCase().startsWith(search.current)); if (index >= 0) { event.preventDefault(); move(index); }
     }
   };
-  return <span className="mist-input" data-disabled={disabled || undefined}>
+  return <span className="mist-input mist-select-field" data-disabled={disabled || undefined}>
     {icon && <Icon icon={icon} size="sm" />}
-    <select {...rest} id={selectId} ref={trigger} disabled={disabled} aria-haspopup="listbox" aria-expanded={open} aria-controls={open ? menuId : undefined}
+    <span className="mist-select-value" data-placeholder={isPlaceholder || undefined} aria-hidden="true">{selectedItem?.label ?? ''}</span>
+    <select {...rest} className="mist-select-native" id={selectId} ref={trigger} disabled={disabled} aria-haspopup="listbox" aria-expanded={open} aria-controls={open ? menuId : undefined}
+      onChange={event => { if (rest.value === undefined) setUncontrolledValue(event.target.value); onChange?.(event); }}
       onPointerDown={event => { onPointerDown?.(event); if (event.defaultPrevented || disabled || event.button !== 0) return; event.preventDefault(); trigger.current?.focus(); open ? close() : show(); }}
       onMouseDown={event => { onMouseDown?.(event); if (!event.defaultPrevented) event.preventDefault(); }}
       onClick={event => { onClick?.(event); event.preventDefault(); if (!disabled && event.detail === 0) open ? close() : show(); }}
