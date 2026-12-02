@@ -962,6 +962,8 @@
 
 ## 7. 进度记录
 
+- 2026-12-02（全站表单网格与抽屉/弹窗/卡片头防溢出底层加固）：复核全仓所有横向 flex 容器与表单网格后，在 `styles/mist/components.css` 补齐 3 项剩余底层防线：① `.mist-form`（1/2/3 列）由 `1fr` 改为 `minmax(0, 1fr)`，防止单列长文本/长下拉框撑爆网格边界；② `.mist-card-h > div`、`.mist-drawer-h > div`、`.mist-dialog-h > div` 补 `min-width: 0; overflow-wrap: anywhere`，右侧 `.mist-card-tools` / `.mist-icon-btn` 锁定 `flex: none` 永不被挤偏；③ `.mist-drawer-body` / `.mist-dialog-body` 补 `overflow-x: hidden`。`mist:check`（481 文件 0 error 0 warning）通过，合入 `main` 并部署至腾讯云 SaaS。
+
 - 2026-12-02（全局 mist-row 容器自适应与抽屉标题对齐修复）：修复抽屉/窄容器内 `<div className="mist-row">` 里的长内容下拉框/输入框因缺少弹性收缩约束而将右侧操作按钮（如小组抽屉「+ 加入」）挤出裁切的全局适应性缺陷；在 `styles/mist/components.css` 补全 `.mist-input { min-width: 0; max-width: 100%; }`、`.mist-row > :where(.mist-input, .mist-field, .mist-search) { flex: 1 1 0%; min-width: 0; }`、`.mist-row > .mist-btn { flex-shrink: 0; }`、`.mist-row > span.mist-note { min-width: 0; overflow: hidden; text-overflow: ellipsis; }` 以及抽屉/弹窗内非卡片 `.mist-card-h` 去除多余水平内边距，并同步对齐 `HrOrganization.tsx` 成员行右侧「移出」按钮。`tsc`、`mist:check`（481 文件 0 error 0 warning）与 `OrganizationPages.test.tsx`（47/47）全通过，合入 `main` 并部署至腾讯云 SaaS。
 
 - 2026-12-02（全站 Select 下拉框双箭头与文字上偏根治）：修复 `components/mist/Select.tsx`（全站唯一 `<select>` 封装）在部分 Chromium/WebView 内核下原生 `<select>` 无视 `appearance: none` 画出黑色倒三角 `▼` 且选中文字顶在顶部错位的问题；改造为「透明语义 `<select class="mist-select-native">` + Flex 居中文本层 `.mist-select-value` + 自定义 `ChevronDown` 图标」（`components/mist/Select.tsx`、`styles/mist/components.css`），全站所有下拉框一次性根治。`tsc`、`mist:check`（481 文件 0 error 0 warning）、`select.test.tsx`（4/4）与 `SettingsPage.test.tsx`（21/21）全通过，合入 `main` 并部署至腾讯云 SaaS。
