@@ -1,9 +1,9 @@
 import React from 'react';
-import { Banner, Button, MistPage, MistRoot, ToastProvider, type ThemeMode } from '../../../components/mist';
+import { Banner, Button, MistRoot, ToastProvider, type ThemeMode } from '../../../components/mist';
 import { LegacyStartup } from '../../../components/mist/LegacyStartup';
 import { publicEntryForHost } from '../../../server/src/shared/bambookPublicOrigins';
 import { localizedPageTitle, uiText, useInterfaceLanguage, type InterfaceLocale } from '../../../services/interfaceLanguage';
-import { PageLoadBoundary, PageLoading } from './PageLoading';
+import { PageLoadBoundary, WorkspaceLoading } from './PageLoading';
 import { PublicEntry, publicEntryMode } from './PublicEntry';
 import { readMistRoute, writeMistRoute, type NavCtx } from './nav';
 import { pageDocumentTitle } from './pageTitle';
@@ -39,6 +39,11 @@ function Entry({ theme, locale, toggleTheme }: { theme: ThemeMode; locale: Inter
   React.useEffect(() => { if (!mode) setWorkspaceOpened(true); }, [mode]);
   React.useEffect(() => {
     if (workspace) return;
+    const timer = window.setTimeout(warmWorkspace, 600);
+    return () => window.clearTimeout(timer);
+  }, [workspace]);
+  React.useEffect(() => {
+    if (workspace) return;
     const pop = () => setRoute(readMistRoute());
     window.addEventListener('popstate', pop);
     return () => window.removeEventListener('popstate', pop);
@@ -52,8 +57,8 @@ function Entry({ theme, locale, toggleTheme }: { theme: ThemeMode; locale: Inter
     writeMistRoute(next, options);
     setRoute(next);
   };
-  if (workspaceOpened || !mode) return <PageLoadBoundary resetKey="workspace" fallback={retry => <MistPage><Banner tone="bad" title={uiText('页面未能加载')} actions={<Button onClick={retry}>{uiText('重新加载')}</Button>} /></MistPage>}>
-    <React.Suspense fallback={<PageLoading />}><WorkspaceApp theme={theme} locale={locale} toggleTheme={toggleTheme} /></React.Suspense>
+  if (workspaceOpened || !mode) return <PageLoadBoundary resetKey="workspace" fallback={retry => <div className="mist-workspace-loading"><Banner tone="bad" title={uiText('页面未能加载')} actions={<Button onClick={retry}>{uiText('重新加载')}</Button>} /></div>}>
+    <React.Suspense fallback={<WorkspaceLoading />}><WorkspaceApp theme={theme} locale={locale} toggleTheme={toggleTheme} /></React.Suspense>
   </PageLoadBoundary>;
   return <PublicEntry mode={mode} nav={{ route, go, theme, toggleTheme, openPalette: () => {}, openAI: () => {} }} warmWorkspace={warmWorkspace} />;
 }

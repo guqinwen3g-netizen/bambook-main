@@ -2,7 +2,7 @@
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it } from 'vitest';
-import { LoadingRows, PageLoading } from './PageLoading';
+import { LoadingRows, PageLoading, WorkspaceLoading } from './PageLoading';
 import { CompanyManagementLoading } from './pages/CompanyManagementLoading';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -49,6 +49,20 @@ it('announces an inline data read without drawing interactive or empty content',
     expect(status?.getAttribute('aria-label')).toBe('正在读取订阅连接…');
     expect(status?.querySelectorAll('.mist-skel')).toHaveLength(2);
     expect(status?.textContent).toBe('');
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it('renders a calm centered brand transition for full-viewport workspace loading without a top-pinned skeleton card', async () => {
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<WorkspaceLoading />));
+    const status = host.querySelector('.mist-workspace-loading[role="status"][aria-busy="true"]');
+    expect(status?.getAttribute('aria-label')).toBeTruthy();
+    expect(status?.querySelector('.mist-brand-mark')).toBeTruthy();
+    expect(status?.querySelector('.mist-card, .mist-skel')).toBeNull();
   } finally {
     await act(async () => root.unmount());
   }
