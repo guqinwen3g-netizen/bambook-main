@@ -61,3 +61,13 @@ it('auto-grounds authorized order and linked records mentioned in the question w
   expect(restrictedResult.sources.map(s=>s.id)).toEqual(['orders:order']);
   expect(JSON.stringify(f.complete.mock.calls.at(-1)![0].messages)).not.toContain('CI-TEST');
 });
+
+it('marks pending finance-confirmation invoices explicitly instead of reporting misleading open=0',async()=>{
+  const f=fixture();
+  (f.workspace.state.invoices[0] as any).financeStatus='pending';
+  f.workspace.state.invoices[0].open=0;
+  await runMistAssistant({...f,body:{message:'查看 CI-TEST 应收状态'}},f.deps);
+  const promptText=JSON.stringify(f.complete.mock.calls[0][0].messages);
+  expect(promptText).toContain('待财务确认');
+  expect(promptText).toContain('尚未计入应收余额');
+});
