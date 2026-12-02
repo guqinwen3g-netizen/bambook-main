@@ -962,6 +962,8 @@
 
 ## 7. 进度记录
 
+- 2026-12-02（登录进首页过渡加载态重构）：修复从登录/开户页进入工作区时 `ReferenceApp.tsx` 的 `React.Suspense` 直接在蓝色裸背景顶部贴边渲染白卡片骨架条（`<PageLoading />`）的视觉割裂问题；新增全屏居中呼吸品牌环过渡幕布 `WorkspaceLoading`（`PageLoading.tsx`、`styles/mist/patterns.css`），并在登录/开户页空闲 600ms 后静默预热 `WorkspaceApp` chunk，同时居中包裹异常重载横幅。`tsc`、`mist:check`（481 文件 0 error 0 warning）与 `PageLoading.test.tsx`（4/4）全通过，合入 `main` 并部署至腾讯云 SaaS。
+
 - 2026-12-01（全局 UI/UX 二轮深层走查与多余选中框清理）：在本地带真实外贸数据的隔离环境遍历全部 31 个侧栏模块页面（含订单详情、财务核销、外贸报关、定价核算、邮箱抽屉、全局搜索 `Cmd+K` 与深色模式），实机几何扫描 0 溢出 / 0 贴边 / 0 粘连，并针对全站焦点样式完成 4 处清理（`styles/mist/components.css`、`styles/mist/patterns.css`）：① 屏蔽 `.mist-search`、`.mist-palette-q`、`.mist-composer`、`.mist-code` 内部输入框被全局 `:focus-visible` 叠加画双框的问题；② 柔和化全局 `:focus-visible` 焦点环（1.5px 半透明强调色）；③ 清除邮件写信页无框输入区（`.mist-mail-crow` / `.mist-mail-cbody`）聚焦残留内描边；④ 订单工序进度条（`.mist-line-track > button[aria-pressed="true"]`）由外部 2px outline 改为柔和 1.5px 内描边。`tsc`、`mist:check`（481 文件 0 error 0 warning）与 `EmailsPage.test.tsx`（28/28）全通过，合入 `main` 并部署至腾讯云 SaaS。
 
 - 2026-12-01（全局 UI/UX 实机走查与 Mist 排版对齐收口）：在本地带真实业务数据的隔离环境（1440px 桌面 + 390px 手机）对 Mist 全站 16 个高频真实页面完成几何扫描与目视走查，集中修复 5 项全局视觉与排版缺陷（`styles/mist/patterns.css`、`styles/mist/components.css`）：① 壳层浮层通知条（`.mist-shell-notice`）红点、文案、操作按钮与 `×` 关闭图标统一水平中线对齐（实测垂直偏差 `0px`）；② 输入框聚焦去掉刺眼的 2px 外部蓝框，改为柔和 1px 内描边 + 淡底色；③ 根治全站 7 模块 9 处表格内 `div.mist-note` 与姓名同行粘连问题（改为块级分行 `display: flex; flex-wrap: wrap; margin-top: 2px`）；④ 带标签输入框的工具栏（`.mist-toolbar:has(> .mist-field)`）改为底对齐，消除右侧主按钮半空悬浮；⑤ 表格单元格与横幅内容补全 `min-width: 0; overflow-wrap: anywhere` 防溢出，移动端 390px 下 `.mist-vsteps` 改为自适应多行排布（0 溢出）。`tsc -p tsconfig.mist.json --noEmit`、`mist:check`（481 文件 0 error 0 warning）、`OrganizationPages.test.tsx`（47/47）与 `EmailsPage.test.tsx`（28/28）全绿，以 merge commit 合入 `main` 并部署至腾讯云 SaaS。
