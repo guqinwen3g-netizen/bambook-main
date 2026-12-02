@@ -205,9 +205,9 @@ it('shows each current PP standard and the actual pending customer step',async()
 it('blocks unknown garment quantity basis and only requests an actual size matrix for an approved size basis',async()=>{
  await mount({view:'production-board',productionId:'production-b'});let button=getByRole(document.body,'button',{name:'登记最终完工数量'});expect(button.hasAttribute('disabled')).toBe(true);expect(button.title).toContain('数量口径');
  await act(async()=>root!.unmount());root=undefined;host.remove();const g=bridge.state!.orders[0].governance!;for(const c of [g.contract,g.approvedSnapshot!.contract]){c.quantityBasis='total';c.quantityBasisNote='客户按总量核验';}
- await mount({view:'production-board',productionId:'production-b'});await click('登记最终完工数量');expect(queryByRole(document.body,'textbox',{name:/各实际尺码数量/})).toBeNull();
+ await mount({view:'production-board',productionId:'production-b'});await click('登记最终完工数量');expect(queryByRole(document.body,'group',{name:/各实际尺码数量/})).toBeNull();
  await act(async()=>root!.unmount());root=undefined;host.remove();for(const c of [g.contract,g.approvedSnapshot!.contract])c.quantityBasis='size';
- await mount({view:'production-board',productionId:'production-b'});await click('登记最终完工数量');expect(getByRole(document.body,'textbox',{name:/各实际尺码数量/})).toBeTruthy();
+ await mount({view:'production-board',productionId:'production-b'});await click('登记最终完工数量');expect(getByRole(document.body,'group',{name:/各实际尺码数量/})).toBeTruthy();
 });
 
 it('counts genuine production risks without a wall of ordinary workflow reminders',async()=>{
