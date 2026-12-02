@@ -71,3 +71,9 @@ it('marks pending finance-confirmation invoices explicitly instead of reporting 
   expect(promptText).toContain('待财务确认');
   expect(promptText).toContain('尚未计入应收余额');
 });
+
+it('auto-grounds authorized orders and invoices on broad portfolio overview questions',async()=>{
+  const f=fixture();
+  const res=await runMistAssistant({...f,body:{message:'帮我盘点公司目前所有订单的营收、已收汇和履约风险'}},f.deps);
+  expect(res.sources.map(s=>s.id)).toEqual(expect.arrayContaining(['orders:order','invoices:invoice']));
+});
