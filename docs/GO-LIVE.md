@@ -962,6 +962,8 @@
 
 ## 7. 进度记录
 
+- 2026-12-02（Phase 3 核心体验与流程断层第一批修复：P1-1 / P1-3 / P1-5B / P2-2）：① `FinancePage.tsx` 新增「登记到账」手动收款抽屉（复用 `finance.importReceipts` 统一权限/去重/余额与审计口径）及「下载流水模板」一键下载 5 列 CSV，同步修复「核销到发票」按钮与标题重叠、`查看发票` 跳转后原摘要弹窗未自动关闭；② `SetupChecklist.tsx` 为新公司无业务岗位的初始管理员置顶「尚未任命首位总经理」引导横幅与直达按钮；③ `ShipmentsPage.tsx` 的 `核对来源合同收货与分批条款` 支持回显已保存的收货方、运输方式与分批条款；④ `ModuleWorkbench.tsx` 消除全站向导连续步骤重名「补充信息」（自动命名为「备注与说明」/「更多信息」）。`tsc`、`mist:check`（481 文件 0 error 0 warning）、`FinancePage.test.tsx`（70/70）、`ShipmentsPage.test.tsx`（65/65）与 `SetupChecklist.test.tsx`（2/2）共 137/137 全绿，合入 `main` 并部署至腾讯云 SaaS。
+
 - 2026-12-02（P0-2 问小竹自动业务检索与关联事实升级）：线上实测 `deepseek-v4.1-flash` 模型通道正常（200 / ~5.5s），但发现当用户直接自然语言提问（未手动勾选来源）时 `server/src/mist/assistant.ts` 仅传空数组 `sources: []` 导致小竹无法回答任何单据状态；升级 `sources()` 在 `sourceIds` 为空时严格按 `actor` 模块读权限自动匹配提问中提及的单号/客户名，并自动关联展开同一订单的采购、出运（含报关状态）、发票与风险事实（显式 `sourceIds` 行为与 403/404 越权边界 100% 保持）。`server tsc`、`assistant.test.ts`（25/25）、`assistant.members.test.ts`（3/3）与 `dataScopeMatrix.test.ts`（72/72）共 100/100 全绿，合入 `main` 并部署至腾讯云 SaaS。
 
 - 2026-12-02（P0-1 成品面料直采出运闭环重构）：修复真实外贸实机走查暴露的核心业务架构阻塞——此前前后端将所有面料出运写死为必须关联委外生产分支（`production:`），导致最常见的「成品面料直采（`materialKind='fabric'`）→ 来料四分制 QC 放行入库 → 装箱出运」彻底断路；在 `server/src/shared/mistFulfillment.ts` 新增 `directFabricFinishedCapacity`（仅计入无活跃委外生产分支且已通过来料 QC 放行入库的成品面料 `quantity - locked`），联动更新 `physicalCapacity`、`shipmentHandoverBlocker`、`sourceQuality`、`fulfillment.shipments.save/ready/depart` 及前端 `ShipmentsPage.tsx` 来源筛选，同时 100% 保留原有分段委外/成衣生产分支与船样/主单审批/定金/溢短装/装箱/CI-PL/报关硬门禁。新增 `server/src/shared/mistDirectFabricShipment.test.ts`（3/3），`mistFulfillment.test.ts`（78/78）、全量 `test:mist`（3,443 passed）、`ShipmentsPage.test.tsx`（65/65）、双端 `tsc` 与 `mist:check`（481 文件 0 error 0 warning）全绿，合入 `main` 并部署至腾讯云 SaaS。
