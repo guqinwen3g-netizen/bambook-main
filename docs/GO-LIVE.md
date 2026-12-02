@@ -962,6 +962,8 @@
 
 ## 7. 进度记录
 
+- 2026-12-02（全站 Select 下拉框双箭头与文字上偏根治）：修复 `components/mist/Select.tsx`（全站唯一 `<select>` 封装）在部分 Chromium/WebView 内核下原生 `<select>` 无视 `appearance: none` 画出黑色倒三角 `▼` 且选中文字顶在顶部错位的问题；改造为「透明语义 `<select class="mist-select-native">` + Flex 居中文本层 `.mist-select-value` + 自定义 `ChevronDown` 图标」（`components/mist/Select.tsx`、`styles/mist/components.css`），全站所有下拉框一次性根治。`tsc`、`mist:check`（481 文件 0 error 0 warning）、`select.test.tsx`（4/4）与 `SettingsPage.test.tsx`（21/21）全通过，合入 `main` 并部署至腾讯云 SaaS。
+
 - 2026-12-02（登录进首页过渡加载态重构）：修复从登录/开户页进入工作区时 `ReferenceApp.tsx` 的 `React.Suspense` 直接在蓝色裸背景顶部贴边渲染白卡片骨架条（`<PageLoading />`）的视觉割裂问题；新增全屏居中呼吸品牌环过渡幕布 `WorkspaceLoading`（`PageLoading.tsx`、`styles/mist/patterns.css`），并在登录/开户页空闲 600ms 后静默预热 `WorkspaceApp` chunk，同时居中包裹异常重载横幅。`tsc`、`mist:check`（481 文件 0 error 0 warning）与 `PageLoading.test.tsx`（4/4）全通过，合入 `main` 并部署至腾讯云 SaaS。
 
 - 2026-12-01（全局 UI/UX 二轮深层走查与多余选中框清理）：在本地带真实外贸数据的隔离环境遍历全部 31 个侧栏模块页面（含订单详情、财务核销、外贸报关、定价核算、邮箱抽屉、全局搜索 `Cmd+K` 与深色模式），实机几何扫描 0 溢出 / 0 贴边 / 0 粘连，并针对全站焦点样式完成 4 处清理（`styles/mist/components.css`、`styles/mist/patterns.css`）：① 屏蔽 `.mist-search`、`.mist-palette-q`、`.mist-composer`、`.mist-code` 内部输入框被全局 `:focus-visible` 叠加画双框的问题；② 柔和化全局 `:focus-visible` 焦点环（1.5px 半透明强调色）；③ 清除邮件写信页无框输入区（`.mist-mail-crow` / `.mist-mail-cbody`）聚焦残留内描边；④ 订单工序进度条（`.mist-line-track > button[aria-pressed="true"]`）由外部 2px outline 改为柔和 1.5px 内描边。`tsc`、`mist:check`（481 文件 0 error 0 warning）与 `EmailsPage.test.tsx`（28/28）全通过，合入 `main` 并部署至腾讯云 SaaS。
