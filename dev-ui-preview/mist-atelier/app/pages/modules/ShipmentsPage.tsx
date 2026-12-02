@@ -68,7 +68,12 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
         }
         if (option.value.startsWith('line:') && state) {
             const lineId = option.value.slice(5);
-            if (directFabricFinishedCapacity(state, lineId) <= 0) return false;
+            const cap = directFabricFinishedCapacity(state, lineId);
+            if (cap <= 0) return false;
+            const allocated = state.fulfillment.shipments
+                .filter(row => row.id !== shipment?.id && row.state !== 'cancelled')
+                .reduce((sum, row) => sum + row.lines.filter(item => item.lineId === lineId && !item.productionId).reduce((n, item) => n + item.quantity, 0), 0);
+            if (cap - allocated <= 0) return false;
             return !hasOrderContext || !!sourceOrder && (!!shipment || state.orderLines.find(row => row.id === lineId)?.orderId === sourceOrder.id);
         }
         return false;
