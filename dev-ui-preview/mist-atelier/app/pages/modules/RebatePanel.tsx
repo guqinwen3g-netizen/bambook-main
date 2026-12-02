@@ -39,12 +39,19 @@ export function rebateSummary(state: MistState, c: FulfillmentCustoms) {
 const DEADLINE_TONE: Record<RebateDeadlineRow['state'], Tone> = { ready: 'ok', missing: 'warn', due: 'warn', overdue: 'bad' };
 const DEADLINE_LABEL: Record<RebateDeadlineRow['state'], string> = { ready: '可申报', missing: '缺单证', due: '临近期限', overdue: '已过期限' };
 /** fin32：已出口未申报的报关单，按申报期限排序并列出缺失单证。 */
-export function RebateDeadlinesCard({ state, today: day }: { state: MistState; today: string }) {
-  const rows = rebateDeadlines(state, day);
+export function RebateDeadlinesCard({ state, today: day, domain, selectedId, onSelect }: { state: MistState; today: string; domain?: 'fabric' | 'garment'; selectedId?: string; onSelect?: (customsId: string) => void }) {
+  const allRows = rebateDeadlines(state, day);
+  const rows = domain
+    ? allRows.filter(r => {
+        const c = state.fulfillment.customs.find(x => x.id === r.customsId);
+        const s = c ? state.fulfillment.shipments.find(x => x.id === c.shipmentId) : undefined;
+        return !s || s.domain === domain;
+      })
+    : allRows;
   if (!rows.length) return null;
   return <Card>
     <CardHeader title={ui`待申报退税 · ${rows.length}`} />
-    <DataTable ariaLabel={uiText("待申报退税")} rows={rows} rowKey={r => r.customsId} columns={[
+    <DataTable ariaLabel={uiText("待申报退税")} rows={rows} rowKey={r => r.customsId} selectedKey={selectedId} onRowClick={onSelect ? r => onSelect(r.customsId) : undefined} columns={[
       { key: 'code', header: '报关记录', width: '130px', render: r => <Mono>{r.code}</Mono> },
       { key: 'ship', header: '出运', width: '120px', hideOnMobile: true, render: r => r.shipment },
       { key: 'exp', header: '出口日期', width: '110px', render: r => r.exportDate },

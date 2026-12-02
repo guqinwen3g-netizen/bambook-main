@@ -212,7 +212,7 @@ export function CustomsPage() {
         { value: 'cleared', label: '已放行', count: statusCount('cleared'), color: 'var(--mist-ok)' },
       ]} />
     </>}
-    {tab === 'rebate' && state && <div className="mist-section"><RebateDeadlinesCard state={state} today={today()} /></div>}
+    {tab === 'rebate' && state && <div className="mist-section"><RebateDeadlinesCard state={state} today={today()} domain={hasContext ? undefined : domain} selectedId={selected?.id} onSelect={id => { const c = records.find(r => r.id === id); if (c) pick(c); }} /></div>}
     {tab === 'rebate' && state && <div className="mist-section"><RebateRatesCard state={state} canWrite={canRebate} locked={locked} open={setDialog} run={run} /></div>}
     {tab === 'lc'
       ? <>
