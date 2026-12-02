@@ -68,7 +68,7 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, run,onErrorP
       <StatCard icon={Wallet} label={ui`收入 CNY · ${ok.length} 单`} value={money(t.revenue)} />
       <StatCard icon={Receipt} label={uiText("采购成本")} value={money(t.purchase)} />
       <StatCard icon={Truck} label={uiText("分摊费用")} value={money(t.expense)} />
-      <StatCard icon={TrendingUp} label={uiText(shown ? "实际毛利 · 含退税" : "实际毛利 · 不含退税")} value={`${money(t.margin)}（${pct(t.revenue ? t.margin / t.revenue : null)}）`} />
+      <StatCard icon={TrendingUp} label={uiText(shown ? "实际毛利 · 含退税" : "实际毛利 · 不含退税")} value={money(t.margin)} foot={ui`毛利率 ${pct(t.revenue ? t.margin / t.revenue : null)}`} />
       {internalRows.length > 0 && <StatCard icon={Receipt} label={ui`内部订单成本 · ${internalRows.length} 单`} value={money(t.internalCost)} />}
     </StatGrid>
     <section className="mist-section"><Card><CardHeader title={uiText("订单实际核算")} />
