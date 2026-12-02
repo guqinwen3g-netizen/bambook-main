@@ -244,6 +244,7 @@ function readyBlocker(root: MistState, s: FulfillmentShipment) {
   if (!issued.some(row => row.type === 'PL')) return '请先在单据中心签发本票装箱单';
   if ([...new Set(s.lines.map(line => line.orderId))].some(orderId => !issued.some(row => row.type === 'CI' && row.orderId === orderId))) return '请按原订单分别签发 CI';
   for (const line of s.lines) {
+    if (!line.productionId && directFabricFinishedCapacity(root, line.lineId) > 0) continue;
     const branch = root.productions.find(row => row.id === line.productionId);
     if (!branch) return '准确生产分支不存在';
     const sample = productionSampleRequirements(root, branch, 'shipping', s.id).find(row => !row.ok);
