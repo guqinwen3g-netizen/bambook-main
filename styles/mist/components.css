@@ -293,6 +293,10 @@ div.mist-note, p.mist-note { display: flex; flex-wrap: wrap; margin-top: 2px; }
 .mist-input[data-multiline] > .mist-icon { margin-top: 12px; }
 .mist-input input::placeholder, .mist-input textarea::placeholder { color: var(--mist-ink-3); }
 .mist-input select { cursor: pointer; }
+.mist-select-field { position: relative; }
+.mist-select-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.4; pointer-events: none; }
+.mist-select-value[data-placeholder] { color: var(--mist-ink-3); }
+.mist-input > select.mist-select-native { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; margin: 0; padding: 0; cursor: pointer; }
 .mist-input .mist-input-suffix { color: var(--mist-ink-3); font-size: var(--mist-text-xs); white-space: nowrap; }
 .mist-input[data-disabled] { opacity: .55; pointer-events: none; }
 .mist-root[data-theme="dark"] .mist-input select option, :is(.dark,[data-theme="dark"]) .mist-root .mist-input select option { background: var(--mist-card); }
