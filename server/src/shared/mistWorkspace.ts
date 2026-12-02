@@ -855,6 +855,7 @@ function recalculate(state: MistState) {
       const unpaid=state.invoices.some(invoice=>invoice.orderId===order.id&&invoice.open>0);
       // BB-ORD-5：所有条目已出足或已结案 → 履约完成（应收仍有余额时保留"待收尾款"提示，财务不在此自动变更）
       order.state=complete?(unpaid?'待收尾款':'履约完成'):'部分出运';order.tone=complete?(unpaid?'warn':'ok'):'accent';
+      if(complete){order.progress=100;}else if(progress===undefined){const totalQty=rows.reduce((sum,line)=>sum+Math.max(0,line.qty),0),shippedQty=rows.reduce((sum,line)=>sum+Math.min(line.qty,departed.reduce((n,s)=>n+s.lines.filter(item=>item.lineId===line.id).reduce((q,item)=>q+item.quantity,0),0)),0);if(totalQty>0)order.progress=Math.min(99,Math.round(shippedQty/totalQty*100));}
     }else if(shipments.length){order.state='出运准备中';order.tone='accent';}
     // 加工合同批准即建生产分支；放行开产或已有进度前订单仍是"备料中"，不显示"生产中"。
     else if(jobs.some(job=>job.sourcePurchaseId&&((state.fulfillment&&fulfillmentProductionFact(state,job.id)?.release)||job.pct>0))){
