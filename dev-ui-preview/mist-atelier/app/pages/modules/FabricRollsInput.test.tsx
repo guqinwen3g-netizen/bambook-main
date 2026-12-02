@@ -1,0 +1,56 @@
+// @vitest-environment jsdom
+import React, { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import { fireEvent, getByLabelText, getByRole } from '@testing-library/dom';
+import { MistRoot } from '../../../../../components/mist';
+import { FabricRollsInput } from './FabricRollsInput';
+import { parseRolls } from './fulfillmentKit';
+
+let host: HTMLDivElement, root: Root;
+beforeEach(() => {
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+});
+
+function Harness({ initial = '', onUpdate }: { initial?: string; onUpdate: (v: string) => void }) {
+  const [val, setVal] = React.useState(initial);
+  return <MistRoot><FabricRollsInput value={val} onChange={v => { setVal(v); onUpdate(v); }} /></MistRoot>;
+}
+
+it('supports structured row adding, batch generation, and live totals', async () => {
+  let latest = '';
+  await act(async () => root.render(<Harness onUpdate={v => { latest = v; }} />));
+  await act(async () => getByRole(host, 'button', { name: '批量生成' }).click());
+  await act(async () => {
+    fireEvent.change(getByLabelText(host, '生成卷数'), { target: { value: '3' } });
+    fireEvent.change(getByLabelText(host, '每卷数量'), { target: { value: '100' } });
+    fireEvent.change(getByLabelText(host, '每卷重量'), { target: { value: '45' } });
+  });
+  await act(async () => getByRole(host, 'button', { name: '生成' }).click());
+  expect(latest).toBe('R01 100 45\nR02 100 45\nR03 100 45');
+  expect(host.textContent).toContain('共 3 卷');
+  expect(host.textContent).toContain('300');
+  expect(host.textContent).toContain('135 kg');
+});
+
+it('imports pasted spreadsheet lines and tolerates unit suffixes in parseRolls', async () => {
+  let latest = '';
+  await act(async () => root.render(<Harness onUpdate={v => { latest = v; }} />));
+  await act(async () => getByRole(host, 'button', { name: '从表格粘贴' }).click());
+  await act(async () => {
+    fireEvent.change(getByLabelText(host, '粘贴码单文本'), { target: { value: 'R01\t200m\t90kg\nR02, 195米, 88公斤' } });
+  });
+  await act(async () => getByRole(host, 'button', { name: '解析并导入' }).click());
+  expect(latest).toBe('R01 200 90\nR02 195 88');
+  expect(parseRolls('R01 200m 90kg\nR02 195米 88公斤')).toEqual([
+    { roll: 'R01', quantity: 200, weightKg: 90 },
+    { roll: 'R02', quantity: 195, weightKg: 88 },
+  ]);
+});
