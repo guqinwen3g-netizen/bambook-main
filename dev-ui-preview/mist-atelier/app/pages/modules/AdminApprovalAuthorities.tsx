@@ -27,13 +27,14 @@ export function AdminApprovalAuthorities() {
       const rows: Row[] = LINES.map(line => ({ id: 'order:' + line.value, label: line.label + '订单', scope: '订单主审批 · 须持有订单写入权限', area: 'order', line: line.value, userIds: config.assignments.filter(a => a.businessLine === line.value).map(a => a.userId) }));
       for (const kind of KINDS) for (const line of LINES) {
         const base = { id: 'supplier:' + kind.value + ':' + line.value, label: line.label + kind.label, scope: '供应商承诺审批 · 须持有采购审批权限', area: 'supplier' as const, line: line.value, kind: kind.value };
+        if (!supplierWriter) { rows.push({ ...base, userIds: [], unavailable: '仅老板或持数据字典写入权限的管理员可查看和调整' }); continue; }
         try { const { item } = await organizationApi.supplierApprovalAuthority(kind.value, line.value); rows.push({ ...base, userIds: item.userIds, version: item.version }); }
         catch (e) { rows.push({ ...base, userIds: [], unavailable: message(e, '读取失败') }); }
       }
       if (run === serial.current) setData({ users: config.users, rows });
     } catch (e) { if (run === serial.current) setError(message(e, '审批资格读取失败')); }
     finally { if (run === serial.current) setLoading(false); }
-  }, []);
+  }, [supplierWriter]);
   React.useEffect(() => { setData(null); void load(); return () => { serial.current++; }; }, [session.sessionKey, load]);
 
   const name = (id: string) => data?.users.find(u => u.id === id)?.displayName ?? id;

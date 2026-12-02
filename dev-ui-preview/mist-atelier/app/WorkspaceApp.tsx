@@ -15,6 +15,7 @@ import { preloadPagesWhenIdle } from './pagePreload';
 import { primaryImageId } from '../../../server/src/shared/mistPrimaryImage';
 import { useAssistantConversation } from './runtime/assistantConversation';
 import { useXiaozhuActivity, xiaozhuActivityLabel } from './runtime/xiaozhuActivity';
+import { XiaozhuMarkdown } from './pages/modules/XiaozhuMarkdown';
 import { Bell, ClipboardList, Component, KeyRound, Layers, ListTodo, Moon, Search, Settings2, ShieldCheck, Sparkles, SquareDashed, Users } from 'lucide-react';
 
 import {
@@ -330,7 +331,7 @@ function AppInner({ theme, locale, toggleTheme }: WorkspaceProps) {
       if(result?.mode!=='read_only'||typeof result.text!=='string'||!result.text.trim()||!Number.isSafeInteger(result.revision)||!Array.isArray(result.sources)||result.sources.some((source:any)=>!source||(sourceIds.length>0&&!sourceIds.includes(source.id))||typeof source.label!=='string'||typeof source.entityId!=='string'||!viewPrefix[source.view]||source.id!==viewPrefix[source.view]+':'+source.entityId))throw new Error('助手响应格式无效，请重试');
       if(!available()||aiRun.current!==token)return;
       aiHistory.current=[...aiHistory.current,{role:'user',content},{role:'assistant',content:result.text}];
-      setMsgs(items=>[...items,{role:'assistant',content:<><p style={{whiteSpace:'pre-wrap'}}>{result.text}</p>{result.truncated&&<p className="mist-note">{uiText("回复过长，已截断；可缩小问题范围继续询问。")}</p>}</>,actions:<>{result.sources.map((source:any)=><Button key={source.id} variant="quiet" onClick={()=>go(source.view,source.entityId)}>{uiText(source.label)}</Button>)}</>}]);
+      setMsgs(items=>[...items,{role:'assistant',content:<><XiaozhuMarkdown text={result.text} index={[]} onOpen={(view,id,target)=>go(view,id,target)}/>{result.truncated&&<p className="mist-note">{uiText("回复过长，已截断；可缩小问题范围继续询问。")}</p>}</>,actions:<>{result.sources.map((source:any)=><Button key={source.id} variant="quiet" onClick={()=>go(source.view,source.entityId)}>{uiText(source.label)}</Button>)}</>}]);
     }catch(error){if(available()&&aiRun.current===token&&!(error instanceof Error&&error.name==='AbortError'))setMsgs(items=>[...items,errorMessage(error instanceof Error?error.message:'模型服务暂不可用，请重试')]);}
     finally{if(available()&&aiRun.current===token){aiRun.current=null;aiController.current=null;setAiBusy(false);}}
   };

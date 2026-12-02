@@ -118,6 +118,19 @@ export function AdminAccounts() {
           if (results.some(r => r.status === 'rejected')) toast('账号已保存，但部分小组同步未完成，请在人事管理确认', 'bad');
         }
       }
+      if (userId && workspace.workspace?.id && workspace.run && (owner || hrWrite)) {
+        const hasConfiguredGroups = (workspace.state?.memberGroups ?? []).some(g => g.userId === userId && g.groups.length > 0);
+        if (!hasConfiguredGroups) {
+          const deptAttrs = data?.departments.find(d => d.id === f.departmentId)?.businessAttributes ?? [];
+          const teamAttrs = (data?.teams ?? []).filter(t => f.teamIds.includes(t.id)).flatMap(t => t.businessAttributes ?? []);
+          const attrs = new Set([...deptAttrs, ...teamAttrs]);
+          const inferred: Array<'fabric' | 'garment'> = [
+            ...(attrs.has('fabric_business') || attrs.has('fabric_qc') ? ['fabric' as const] : []),
+            ...(attrs.has('garment_business') || attrs.has('garment_qc') ? ['garment' as const] : []),
+          ];
+          if (inferred.length) await workspace.run({ type: 'member.groups.set', payload: { userId, groups: inferred } }).catch(() => undefined);
+        }
+      }
       if (invitation) setInvited({ name: f.displayName.trim(), email: f.email.trim(), invitation });
       else toast(f.mode === 'create' ? `${granted ? `账号已创建并授权进入「${envelope?.name}」` : '账号已创建'}；对方首次登录须先修改初始密码` : f.mode === 'approve' ? (granted ? `已通过审批并授权进入「${envelope?.name}」` : '已通过注册审批') : '账号已更新');
       setConfirmInitialManager(false); setForm(null); setSelected(userId); await load();
