@@ -42,7 +42,7 @@ export function moduleEditorSections(spec:ModuleEditorSpec,values:ModuleValues=s
     if(fields.length)groups.push({...section,fields});
   }
   const remaining=visible.filter(field=>!used.has(field.key));
-  for(let i=0;i<remaining.length;i+=6)groups.push({id:'fallback-'+i,label:groups.length===0?'基本信息':groups.length===1?'业务信息':'补充信息',fields:remaining.slice(i,i+6)});
+  for(let i=0;i<remaining.length;i+=6){const chunk=remaining.slice(i,i+6);const label=groups.length===0?'基本信息':groups.length===1?'业务信息':groups.length===2?'补充信息':chunk.every(f=>f.type==='textarea'||/note|remark|desc|memo/i.test(f.key))?'备注与说明':`更多信息 ${groups.length-1}`;groups.push({id:'fallback-'+i,label,fields:chunk});}
   groups.push({id:'review',label:'确认提交',fields:[]});
   return groups;
 }
