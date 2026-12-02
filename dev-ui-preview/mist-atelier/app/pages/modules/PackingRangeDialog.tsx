@@ -1,7 +1,8 @@
 import React from 'react';
-import { Banner, Button, Checkbox, Dialog, Field, FormGrid, Select, TextArea, TextInput } from '../../../../../components/mist';
+import { Banner, Button, Checkbox, Dialog, Field, FormGrid, Select, TextInput } from '../../../../../components/mist';
 import type { FulfillmentStock } from '../../../../../server/src/shared/mistFulfillment';
 import { uiText, ui } from '../../../../../services/interfaceLanguage';
+import { FabricRollsInput } from './FabricRollsInput';
 
 export type PackingRow = { lineId: string; productionId?: string; carton: string; quantity: number; netWeight: number; grossWeight: number; volume: number; note: string };
 type Source = { value: string; label: string; lineId: string; productionId?: string };
@@ -59,7 +60,7 @@ export function PackingRangeDialog({ fabric, sources, lots, unit, onClose, onApp
       <Field label={uiText('条目')} required full><Select aria-label={uiText('条目')} value={source} options={sources} onChange={e => setSource(e.target.value)} /></Field>
       {fabric ? <>
         {lotOptions.length > 0 && <Field label={uiText('从库存码单带入')} full><Select aria-label={uiText('从库存码单带入')} value="" options={[{ value: '', label: '请选择' }, ...lotOptions.map(l => ({ value: l.stock.id, label: l.label }))]} onChange={e => { const lot = lotOptions.find(l => l.stock.id === e.target.value); if (lot) setRolls(rollsText(lot.stock)); }} /></Field>}
-        <Field label={uiText('码单（卷号 数量 净重 毛重 体积）')} required full><TextArea aria-label={uiText('码单')} rows={8} value={rolls} onChange={e => setRolls(e.target.value)} /></Field>
+        <Field label={uiText('码单（逐卷明细）')} required full><FabricRollsInput ariaLabel="码单" variant="packing" value={rolls} onChange={setRolls} /></Field>
       </> : <>
         <Field label={uiText('开始箱号')} required><TextInput aria-label={uiText('开始箱号')} value={range.from} onChange={set('from')} /></Field>
         <Field label={uiText('结束箱号')} required><TextInput aria-label={uiText('结束箱号')} value={range.to} onChange={set('to')} /></Field>

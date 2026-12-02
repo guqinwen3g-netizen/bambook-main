@@ -54,3 +54,24 @@ it('imports pasted spreadsheet lines and tolerates unit suffixes in parseRolls',
     { roll: 'R02', quantity: 195, weightKg: 88 },
   ]);
 });
+
+it('supports packing 5-column mode and sync-to-quantity callback', async () => {
+  let latest = '', synced = 0;
+  function PackingHarness() {
+    const [val, setVal] = React.useState('');
+    return <MistRoot><FabricRollsInput variant="packing" value={val} onChange={v => { setVal(v); latest = v; }} currentQuantity={500} onSyncTotal={t => { synced = t; }} /></MistRoot>;
+  }
+  await act(async () => root.render(<PackingHarness />));
+  await act(async () => getByRole(host, 'button', { name: '批量生成' }).click());
+  await act(async () => {
+    fireEvent.change(getByLabelText(host, '生成卷数'), { target: { value: '2' } });
+    fireEvent.change(getByLabelText(host, '每卷数量'), { target: { value: '195' } });
+    fireEvent.change(getByLabelText(host, '每卷净重'), { target: { value: '88' } });
+    fireEvent.change(getByLabelText(host, '每卷毛重'), { target: { value: '90' } });
+    fireEvent.change(getByLabelText(host, '每卷体积'), { target: { value: '0.18' } });
+  });
+  await act(async () => getByRole(host, 'button', { name: '生成' }).click());
+  expect(latest).toBe('R01 195 88 90 0.18\nR02 195 88 90 0.18');
+  await act(async () => getByRole(host, 'button', { name: '同步到数量' }).click());
+  expect(synced).toBe(390);
+});

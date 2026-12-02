@@ -174,7 +174,7 @@ export function InventoryPage() {
     title: '其他入库', submitLabel: '登记入库',
     sections: [{ id: 'source', label: '来源', fields: ['reason', 'lineId', 'source', 'evidence'] }, { id: 'goods', label: '货物', fields: ['name', 'unit', 'quantity', 'warehouseId', 'location', 'dyeLot', 'rolls'] }, { id: 'cost', label: '成本', fields: ['unitCost', 'currency'] }],
     fields: [field('reason', '来源类型', 'select', true, [emptyOption, ...Object.entries(OTHER_RECEIPT_REASONS).map(([value, label]) => ({ value, label }))]), field('lineId', '订单条目', 'select', true, lineOptions), field('source', '来源单位 / 单号'), field('evidence', '入库依据', 'textarea'),
-      field('name', '物料名称'), choiceField('unit', '单位', UNITS), field('quantity', '入库数量', 'number'), ...(activeWarehouses.length ? [field('warehouseId', '仓库', 'select', true, [emptyOption, ...activeWarehouses])] : []), field('location', '库位'), field('dyeLot', '缸号', 'text', false), field('rolls', '码单（逐卷明细）', 'rolls', false),
+      field('name', '物料名称'), choiceField('unit', '单位', UNITS), field('quantity', '入库数量', 'number'), ...(activeWarehouses.length ? [field('warehouseId', '仓库', 'select', true, [emptyOption, ...activeWarehouses])] : []), field('location', '库位'), field('dyeLot', '缸号', 'text', false), { ...field('rolls', '码单（逐卷明细）', 'rolls', false), syncQuantityKey: 'quantity' },
       field('unitCost', '单位成本', 'number', false), { ...choiceField('currency', '币种', CURRENCIES, false, true) }],
     initialValues: { reason: '', lineId: '', source: '', evidence: '', name: '', unit: '', quantity: 0, warehouseId: activeWarehouses.length === 1 ? activeWarehouses[0].value : '', location: '', dyeLot: '', rolls: '', unitCost: '', currency: '' },
     submit: v => {
