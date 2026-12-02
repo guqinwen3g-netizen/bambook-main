@@ -19,7 +19,7 @@ const SHIPMENT_BASES: AllocationBasis[] = ['volume', 'weight', 'value', 'quantit
 const ORDER_BASES: AllocationBasis[] = ['value', 'quantity', 'equal', 'manual'];
 
 const STATUS_ORDER = { ok: 0, norate: 1, nocost: 2 } as const;
-export function OrderActualCostPanel({ state, asOf, canWrite, busy, run,onErrorPresented,materialCostBasis,claimCostBasis,initialOrderId,rebate: rebateChoice }: { claimCostBasis?:ReadonlyArray<OrderClaimCostBasis>|null;materialCostBasis?:ReadonlyArray<InternalFabricCostBasis>|null;initialOrderId?:string;state: MistState; asOf: string; canWrite: boolean; busy: boolean; run: (c: MistCommand) => Promise<unknown>; onErrorPresented?:(message:string)=>void; rebate?: RebateAccess }) {
+export function OrderActualCostPanel({ state, asOf, canWrite, busy, run,onErrorPresented,materialCostBasis,claimCostBasis,initialOrderId,rebate: rebateChoice,onOpenFx }: { claimCostBasis?:ReadonlyArray<OrderClaimCostBasis>|null;materialCostBasis?:ReadonlyArray<InternalFabricCostBasis>|null;initialOrderId?:string;state: MistState; asOf: string; canWrite: boolean; busy: boolean; run: (c: MistCommand) => Promise<unknown>; onErrorPresented?:(message:string)=>void; rebate?: RebateAccess; onOpenFx?: () => void }) {
   const toast = useToast();
   // 退税金额不可读时不显示退税，也不显示可反推退税的含退税毛利；毛利改按不含退税口径。
   const access = rebateChoice ?? rebateAccess(state), shown = access === 'full', hiddenText = access === 'full' ? '' : REBATE_ACCESS_TEXT[access];
@@ -63,6 +63,7 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, run,onErrorP
       <Field label={uiText("折算口径")}><Select aria-label={uiText("核算折算口径")} value={basis} onChange={e => setBasis(e.target.value as FxBasis)} options={(['actual', 'period', 'quote'] as FxBasis[]).map(b => ({ value: b, label: `人民币 · ${FX_BASIS_LABEL[b]}` }))} /></Field>
       {basis !== 'quote' && <Field label={uiText("暂估月份")}><TextInput type="month" aria-label={uiText("核算暂估月份")} value={month} onChange={e => setMonth(e.target.value)} /></Field>}
     </Toolbar>
+    {basis !== 'quote' && rows.some(r => r.status === 'norate') && <div className="mist-section"><Banner tone="warn" title={uiText("部分订单缺少折算汇率")} actions={onOpenFx ? <Button size="sm" onClick={onOpenFx}>{uiText("去维护汇率 / 结汇")}</Button> : undefined}>{uiText("在「财务管理 › 账户与余额」维护月末汇率或登记结汇后，即可自动核算人民币收入与毛利。")}</Banner></div>}
     <StatGrid>
       <StatCard icon={Wallet} label={ui`收入 CNY · ${ok.length} 单`} value={money(t.revenue)} />
       <StatCard icon={Receipt} label={uiText("采购成本")} value={money(t.purchase)} />
