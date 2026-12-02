@@ -4,7 +4,7 @@
  */
 import React from 'react';
 import { CheckCircle2 } from 'lucide-react';
-import { Card, CardHeader, Checklist } from '../../../../components/mist';
+import { Banner, Button, Card, CardHeader, Checklist } from '../../../../components/mist';
 import { uiText } from '../../../../services/interfaceLanguage';
 import type { MistState } from '../../../../server/src/shared/mistWorkspace';
 
@@ -26,11 +26,15 @@ export function setupItems(state: MistState, _workspace?: Workspace, canAccessVi
 }
 export function SetupChecklist({ state, workspace, canAdmin, canAccessView, go }: { state: MistState; workspace: Workspace; canAdmin: boolean; canAccessView?: CanAccessView; go: Go }) {
   if (!canAdmin) return null;
+  const needsGeneralManager = !!canAccessView && !canAccessView('orders') && !canAccessView('payment-vouchers');
   const items = setupItems(state, workspace, canAccessView), left = items.filter(i => !i.done);
-  if (!left.length) return null;
-  return <Card className="mist-section">
-    <CardHeader title={uiText(`开户清单 · 还剩 ${left.length} 项`)} />
-    <Checklist items={left.map(i => ({ label: uiText(i.label), done: false }))} onToggle={index => { const item = left[index]; if (item) go(item.go[0], item.go[1], { ...item.go[2] }); }} />
-    {items.length - left.length > 0 && <div className="mist-card-body mist-note"><CheckCircle2 size={14} /> {uiText(`已完成 ${items.length - left.length} 项`)}</div>}
-  </Card>;
+  if (!left.length && !needsGeneralManager) return null;
+  return <>
+    {needsGeneralManager && <div className="mist-section"><Banner tone="warn" title={uiText('尚未任命首位总经理')} actions={<Button size="sm" variant="primary" onClick={() => go('admin-panel')}>{uiText('前往任命')}</Button>}>{uiText('当前账号尚未授予业务岗位，客户、订单与财务模块已暂时隐藏；请在「公司管理 → 账号」为自己或负责人授予「总经理」岗位以解锁全公司业务。')}</Banner></div>}
+    {left.length > 0 && <Card className="mist-section">
+      <CardHeader title={uiText(`开户清单 · 还剩 ${left.length} 项`)} />
+      <Checklist items={left.map(i => ({ label: uiText(i.label), done: false }))} onToggle={index => { const item = left[index]; if (item) go(item.go[0], item.go[1], { ...item.go[2] }); }} />
+      {items.length - left.length > 0 && <div className="mist-card-body mist-note"><CheckCircle2 size={14} /> {uiText(`已完成 ${items.length - left.length} 项`)}</div>}
+    </Card>}
+  </>;
 }
