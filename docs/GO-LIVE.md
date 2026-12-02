@@ -962,6 +962,8 @@
 
 ## 7. 进度记录
 
+- 2026-12-02（小组灵活多组协作与建人直选小组体验升级）：按用户反馈“小组像组队/组群一样灵活，不应死绑或跨 4 层抽屉操作”，完成 3 项组织与账号交互升级（`AdminAccounts.tsx`、`HrOrganization.tsx`）：①「公司管理 → 新建/编辑账号」抽屉在具备人事写权限时支持直接多选勾选加入一个或多个活跃小组（选填、不强迫单选），保存时自动同步小组增删；②「人事管理 → 人员」列表、搜索、部门抽屉与人员详情抽屉全面改为展示员工加入的全部小组（多组用顿号连接）；③「人事管理 → 人员」页右上角为账号管理员补充直达 `+ 新建账号` 入口。`tsc`、`mist:check`（481 文件 0 error 0 warning）、`OrganizationPages.test.tsx`（47/47）与 `SetupChecklist.test.tsx`（2/2）全通过，合入 `main` 并部署至腾讯云 SaaS。
+
 - 2026-12-02（全站表单网格与抽屉/弹窗/卡片头防溢出底层加固）：复核全仓所有横向 flex 容器与表单网格后，在 `styles/mist/components.css` 补齐 3 项剩余底层防线：① `.mist-form`（1/2/3 列）由 `1fr` 改为 `minmax(0, 1fr)`，防止单列长文本/长下拉框撑爆网格边界；② `.mist-card-h > div`、`.mist-drawer-h > div`、`.mist-dialog-h > div` 补 `min-width: 0; overflow-wrap: anywhere`，右侧 `.mist-card-tools` / `.mist-icon-btn` 锁定 `flex: none` 永不被挤偏；③ `.mist-drawer-body` / `.mist-dialog-body` 补 `overflow-x: hidden`。`mist:check`（481 文件 0 error 0 warning）通过，合入 `main` 并部署至腾讯云 SaaS。
 
 - 2026-12-02（全局 mist-row 容器自适应与抽屉标题对齐修复）：修复抽屉/窄容器内 `<div className="mist-row">` 里的长内容下拉框/输入框因缺少弹性收缩约束而将右侧操作按钮（如小组抽屉「+ 加入」）挤出裁切的全局适应性缺陷；在 `styles/mist/components.css` 补全 `.mist-input { min-width: 0; max-width: 100%; }`、`.mist-row > :where(.mist-input, .mist-field, .mist-search) { flex: 1 1 0%; min-width: 0; }`、`.mist-row > .mist-btn { flex-shrink: 0; }`、`.mist-row > span.mist-note { min-width: 0; overflow: hidden; text-overflow: ellipsis; }` 以及抽屉/弹窗内非卡片 `.mist-card-h` 去除多余水平内边距，并同步对齐 `HrOrganization.tsx` 成员行右侧「移出」按钮。`tsc`、`mist:check`（481 文件 0 error 0 warning）与 `OrganizationPages.test.tsx`（47/47）全通过，合入 `main` 并部署至腾讯云 SaaS。
