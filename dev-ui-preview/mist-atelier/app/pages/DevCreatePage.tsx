@@ -191,7 +191,7 @@ export function DevCreatePage(){
             {err('fabricRequirements')&&<Banner tone="bad" title={uiText("规格尚未完整")}>{err('fabricRequirements')}</Banner>}
             <FormGrid>
               <Field label={uiText("面料描述")} full><TextInput value={f.fabric} onChange={e=>set('fabric',e.target.value)} placeholder={uiText("名称、手感或参考来源；未知可注明待寻样")}/></Field>
-              <Field label={uiText("目标成分")} full hint={uiText("纤维:比例，合计100%")}><TextArea value={requirements.composition} onChange={e=>setRequirement('composition',e.target.value)} rows={3}/></Field>
+              <Field label={uiText("目标成分")} full hint={uiText("纤维:比例，合计100%")}><TextArea value={requirements.composition} placeholder={uiText("例如：羊毛:80\n涤纶:20")} onChange={e=>setRequirement('composition',e.target.value)} rows={3}/></Field>
               <Field label={uiText("目标克重")}><TextInput value={requirements.weightValue} inputMode="decimal" onChange={e=>setRequirement('weightValue',e.target.value)}/></Field>
               <Field label={uiText("克重原单位")}><OptionInput ariaLabel="克重原单位" options={WEIGHT_UNITS} value={requirements.weightUnit} onChange={value=>setRequirement('weightUnit',value)}/></Field>
               <Field label={uiText("目标幅宽")} hint={uiText("在开发目标中说明全幅或有效幅宽")}><TextInput value={requirements.widthValue} inputMode="decimal" onChange={e=>setRequirement('widthValue',e.target.value)}/></Field>
