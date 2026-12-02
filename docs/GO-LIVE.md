@@ -962,6 +962,8 @@
 
 ## 7. 进度记录
 
+- 2026-12-02（P0-2 问小竹自动业务检索与关联事实升级）：线上实测 `deepseek-v4.1-flash` 模型通道正常（200 / ~5.5s），但发现当用户直接自然语言提问（未手动勾选来源）时 `server/src/mist/assistant.ts` 仅传空数组 `sources: []` 导致小竹无法回答任何单据状态；升级 `sources()` 在 `sourceIds` 为空时严格按 `actor` 模块读权限自动匹配提问中提及的单号/客户名，并自动关联展开同一订单的采购、出运（含报关状态）、发票与风险事实（显式 `sourceIds` 行为与 403/404 越权边界 100% 保持）。`server tsc`、`assistant.test.ts`（25/25）、`assistant.members.test.ts`（3/3）与 `dataScopeMatrix.test.ts`（72/72）共 100/100 全绿，合入 `main` 并部署至腾讯云 SaaS。
+
 - 2026-12-02（P0-1 成品面料直采出运闭环重构）：修复真实外贸实机走查暴露的核心业务架构阻塞——此前前后端将所有面料出运写死为必须关联委外生产分支（`production:`），导致最常见的「成品面料直采（`materialKind='fabric'`）→ 来料四分制 QC 放行入库 → 装箱出运」彻底断路；在 `server/src/shared/mistFulfillment.ts` 新增 `directFabricFinishedCapacity`（仅计入无活跃委外生产分支且已通过来料 QC 放行入库的成品面料 `quantity - locked`），联动更新 `physicalCapacity`、`shipmentHandoverBlocker`、`sourceQuality`、`fulfillment.shipments.save/ready/depart` 及前端 `ShipmentsPage.tsx` 来源筛选，同时 100% 保留原有分段委外/成衣生产分支与船样/主单审批/定金/溢短装/装箱/CI-PL/报关硬门禁。新增 `server/src/shared/mistDirectFabricShipment.test.ts`（3/3），`mistFulfillment.test.ts`（78/78）、全量 `test:mist`（3,443 passed）、`ShipmentsPage.test.tsx`（65/65）、双端 `tsc` 与 `mist:check`（481 文件 0 error 0 warning）全绿，合入 `main` 并部署至腾讯云 SaaS。
 
 - 2026-12-02（小组灵活多组协作与建人直选小组体验升级）：按用户反馈“小组像组队/组群一样灵活，不应死绑或跨 4 层抽屉操作”，完成 3 项组织与账号交互升级（`AdminAccounts.tsx`、`HrOrganization.tsx`）：①「公司管理 → 新建/编辑账号」抽屉在具备人事写权限时支持直接多选勾选加入一个或多个活跃小组（选填、不强迫单选），保存时自动同步小组增删；②「人事管理 → 人员」列表、搜索、部门抽屉与人员详情抽屉全面改为展示员工加入的全部小组（多组用顿号连接）；③「人事管理 → 人员」页右上角为账号管理员补充直达 `+ 新建账号` 入口。`tsc`、`mist:check`（481 文件 0 error 0 warning）、`OrganizationPages.test.tsx`（47/47）与 `SetupChecklist.test.tsx`（2/2）全通过，合入 `main` 并部署至腾讯云 SaaS。
