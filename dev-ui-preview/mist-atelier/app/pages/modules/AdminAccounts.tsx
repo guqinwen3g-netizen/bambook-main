@@ -9,7 +9,7 @@ import { Download, KeyRound, Pencil, Plus, ShieldCheck, Trash2, UserPlus } from 
 import { Banner, Button, Card, CardHeader, Checkbox, DataTable, Dialog, Drawer, EmptyState, Field, FormGrid, KeyValue, Mono, Pill, Select, TextArea, TextInput, Toolbar, useToast, type Column } from '../../../../../components/mist';
 import { useMistSession } from '../../runtime/auth';
 import { useMistWorkspace } from '../../runtime/workspace';
-import { ACCOUNT_STATUS, departmentOptions, organizationApi, type AccountInvitation, type AdminAccount, type AdminRole, type AuditLogRow, type OrgDepartment } from '../../runtime/organization';
+import { ACCOUNT_STATUS, departmentOptions, organizationApi, type AccountInvitation, type AdminAccount, type AdminRole, type AuditLogRow, type OrgDepartment, type OrgTeam } from '../../runtime/organization';
 import { passwordOk } from '../../runtime/passwordRule';
 import { JOB_TEMPLATES } from '../../runtime/jobPermissions';
 import { JobPermissionEditor, jobSummary } from './JobPermissionEditor';
@@ -20,17 +20,25 @@ const isSuperAdmin = (role: AdminRole) => SUPER_ADMIN.has(role.id.split('@')[0])
 const when = (at: string | null | undefined) => at ? new Date(at).toLocaleString(interfaceLocale(), {timeZone:'Asia/Shanghai',  hour12: false }) : '—';
 const message = (e: unknown, fallback: string) => e instanceof Error ? e.message : fallback;
 
-type Directory = { users: AdminAccount[]; departments: OrgDepartment[]; roles: AdminRole[]; canAppointInitialGeneralManager: boolean };
+type Directory = { users: AdminAccount[]; departments: OrgDepartment[]; roles: AdminRole[]; teams: OrgTeam[]; canAppointInitialGeneralManager: boolean };
 function useDirectory() {
   const session = useMistSession();
   const [data, setData] = React.useState<Directory | null>(null), [loading, setLoading] = React.useState(true), [error, setError] = React.useState('');
   const serial = React.useRef(0);
+  const canReadTeams = session.hasPermission('hr:write') || session.hasPermission('hr:read');
   const load = React.useCallback(async () => {
     const run = ++serial.current; setLoading(true); setError('');
-    try { const [accounts, roles] = await Promise.all([organizationApi.listAccounts(), organizationApi.listRoles()]); if (run === serial.current) setData({ users: accounts.users ?? [], departments: accounts.departments ?? [], roles: roles.roles ?? [], canAppointInitialGeneralManager: accounts.capabilities?.canAppointInitialGeneralManager === true }); }
+    try {
+      const [accounts, roles, teamRes] = await Promise.all([
+        organizationApi.listAccounts(),
+        organizationApi.listRoles(),
+        canReadTeams ? organizationApi.teams().catch(() => ({ teams: [] as OrgTeam[] })) : Promise.resolve({ teams: [] as OrgTeam[] }),
+      ]);
+      if (run === serial.current) setData({ users: accounts.users ?? [], departments: accounts.departments ?? [], roles: roles.roles ?? [], teams: teamRes.teams ?? [], canAppointInitialGeneralManager: accounts.capabilities?.canAppointInitialGeneralManager === true });
+    }
     catch (e) { if (run === serial.current) setError(message(e, '账号读取失败')); }
     finally { if (run === serial.current) setLoading(false); }
-  }, []);
+  }, [canReadTeams]);
   React.useEffect(() => { setData(null); void load(); return () => { serial.current++; }; }, [session.sessionKey, load]);
   return { data, loading, error, load };
 }
@@ -41,13 +49,13 @@ function JobSelect({ roles, value, onChange, owner, disabled }: { roles: AdminRo
   return <Select aria-label={uiText("岗位")} value={value[0] ?? ''} disabled={disabled} placeholder={uiText("选择岗位")} onChange={e => onChange(e.target.value ? [e.target.value] : [])} options={options} />;
 }
 
-type Form = { mode: 'create' | 'approve' | 'edit'; account?: AdminAccount; displayName: string; email: string; deliveryMode: 'password' | 'invite'; password: string; departmentId: string; roles: string[]; grant: boolean };
-function blank(): Form { return { mode: 'create', displayName: '', email: '', deliveryMode: 'password', password: '', departmentId: '', roles: [], grant: true }; }
+type Form = { mode: 'create' | 'approve' | 'edit'; account?: AdminAccount; displayName: string; email: string; deliveryMode: 'password' | 'invite'; password: string; departmentId: string; roles: string[]; teamIds: string[]; originalTeamIds: string[]; grant: boolean };
+function blank(): Form { return { mode: 'create', displayName: '', email: '', deliveryMode: 'password', password: '', departmentId: '', roles: [], teamIds: [], originalTeamIds: [], grant: true }; }
 
 export function AdminAccounts() {
   const session = useMistSession(), workspace = useMistWorkspace(), toast = useToast(), { route, go } = useNav();
   const { data, loading, error, load } = useDirectory();
-  const owner = session.hasRole('owner'), hrRead = session.hasPermission('hr:read') || session.hasPermission('hr:write');
+  const owner = session.hasRole('owner'), hrRead = session.hasPermission('hr:read') || session.hasPermission('hr:write'), hrWrite = session.hasPermission('hr:write');
   const [query, setQuery] = React.useState(''), [status, setStatus] = React.useState('');
   const [selected, setSelected] = React.useState<string | null>(null), [form, setForm] = React.useState<Form | null>(null);
   React.useEffect(() => { setSelected(route.id ?? null); }, [route.id]);
@@ -98,6 +106,18 @@ export function AdminAccounts() {
         await organizationApi.setRoles(userId, f.roles, f.departmentId || null);
       }
       const granted = f.mode !== 'edit' && f.grant && canGrant ? await grant(userId, f.displayName) : false;
+      if (hrWrite && userId) {
+        const before = new Set(f.originalTeamIds), after = new Set(f.teamIds);
+        const toAdd = f.teamIds.filter(tid => !before.has(tid));
+        const toRemove = f.originalTeamIds.filter(tid => !after.has(tid));
+        if (toAdd.length || toRemove.length) {
+          const results = await Promise.allSettled([
+            ...toAdd.map(tid => organizationApi.addMember(tid, userId)),
+            ...toRemove.map(tid => organizationApi.removeMember(tid, userId)),
+          ]);
+          if (results.some(r => r.status === 'rejected')) toast('账号已保存，但部分小组同步未完成，请在人事管理确认', 'bad');
+        }
+      }
       if (invitation) setInvited({ name: f.displayName.trim(), email: f.email.trim(), invitation });
       else toast(f.mode === 'create' ? `${granted ? `账号已创建并授权进入「${envelope?.name}」` : '账号已创建'}；对方首次登录须先修改初始密码` : f.mode === 'approve' ? (granted ? `已通过审批并授权进入「${envelope?.name}」` : '已通过注册审批') : '账号已更新');
       setConfirmInitialManager(false); setForm(null); setSelected(userId); await load();
@@ -128,6 +148,8 @@ export function AdminAccounts() {
     { key: 'status', header: '状态', width: '96px', render: u => <Pill tone={ACCOUNT_STATUS[u.status]?.tone ?? 'neutral'}>{ACCOUNT_STATUS[u.status]?.label ?? u.status}</Pill> },
     { key: 'login', header: '最近登录', width: '150px', render: u => when(u.lastLoginAt), sortValue: u => u.lastLoginAt ?? '' },
   ];
+  const userTeamIds = (userId: string) => (data?.teams ?? []).filter(t => t.status === 'active' && t.members.some(m => m.userId === userId && !m.leftAt)).map(t => t.id);
+  const availableTeams = (data?.teams ?? []).filter(t => t.status === 'active' && (!form?.departmentId || t.departmentId === form.departmentId || form.teamIds.includes(t.id)));
   const self = current?.id === session.user?.id;
   return <>
     {error && <FailureNotice title={"账号读取失败"} detail={error} retry={() => void load()} />}
@@ -141,7 +163,7 @@ export function AdminAccounts() {
     <Drawer open={!!current && !form} onClose={() => setSelected(null)} title={uiText(current?.displayName ?? '')} sub={uiText(current?.email)}
       footer={current && <>
         {current.status === 'pending' && <><Button variant="primary" onClick={() => { setFormError(''); setForm({ ...blank(), mode: 'approve', account: current, displayName: current.displayName, email: current.email, departmentId: current.departmentId ?? '', roles: current.roleIds }); }}>{uiText("审批通过")}</Button><Button onClick={() => setConfirm({ kind: 'reject', account: current })}>{uiText("拒绝")}</Button></>}
-        {current.status === 'active' && <><Button onClick={() => { setFormError(''); setForm({ ...blank(), mode: 'edit', account: current, displayName: current.displayName, email: current.email, departmentId: current.departmentId ?? '', roles: current.roleIds }); }}>{uiText("修改资料与岗位")}</Button><Button icon={KeyRound} onClick={() => setConfirm({ kind: 'reset', account: current })}>{uiText("重置密码")}</Button><Button disabled={self} onClick={() => setConfirm({ kind: 'disable', account: current })}>{uiText(self ? '不能停用自己' : '停用账号')}</Button></>}
+        {current.status === 'active' && <><Button onClick={() => { setFormError(''); const existingTeams = userTeamIds(current.id); setForm({ ...blank(), mode: 'edit', account: current, displayName: current.displayName, email: current.email, departmentId: current.departmentId ?? '', roles: current.roleIds, teamIds: existingTeams, originalTeamIds: existingTeams }); }}>{uiText("修改资料与岗位")}</Button><Button icon={KeyRound} onClick={() => setConfirm({ kind: 'reset', account: current })}>{uiText("重置密码")}</Button><Button disabled={self} onClick={() => setConfirm({ kind: 'disable', account: current })}>{uiText(self ? '不能停用自己' : '停用账号')}</Button></>}
         {current.status === 'disabled' && <Button onClick={() => setConfirm({ kind: 'enable', account: current })}>{uiText("重新启用")}</Button>}
         {hrRead && current.status !== 'pending' && <Button onClick={() => go('hr', current.id, { section: 'people' })}>{uiText("员工档案")}</Button>}
       </>}>
@@ -164,6 +186,7 @@ export function AdminAccounts() {
           <Field label={uiText("任职部门")} required>{departments.length ? <Select aria-label={uiText("任职部门")} value={form.departmentId} disabled={busy} placeholder={uiText("选择部门")} onChange={e => setForm({ ...form, departmentId: e.target.value })} options={departments} />
             : <Banner tone="warn" title={uiText('还没有可任职的部门')}>{session.hasPermission('hr:write') ? <Button size="sm" onClick={() => go('hr', undefined, { section: 'org' })}>{uiText('去建立部门')}</Button> : uiText('请人事先建立部门')}</Banner>}</Field>
           <Field label={uiText("岗位")} required><JobSelect roles={data.roles} value={form.roles} owner={owner || ((form.mode === 'create' || form.mode === 'edit') && data.canAppointInitialGeneralManager)} disabled={busy} onChange={roles => setForm({ ...form, roles })} /></Field>
+          {hrWrite && availableTeams.length > 0 && <Field label={uiText("加入小组（选填，可多选）")} full><div className="mist-row" style={{ flexWrap: 'wrap', gap: 12 }}>{availableTeams.map(team => <Checkbox key={team.id} checked={form.teamIds.includes(team.id)} disabled={busy} label={team.department && team.departmentId !== form.departmentId ? `${team.name} · ${team.department}` : team.name} onChange={checked => setForm({ ...form, teamIds: checked ? [...form.teamIds, team.id] : form.teamIds.filter(id => id !== team.id) })} />)}</div></Field>}
           {!companyMode && form.mode !== 'edit' && envelope && <Field label={uiText("公司")} full>{canGrant ? <Checkbox checked={form.grant} disabled={busy} onChange={grant => setForm({ ...form, grant })} label={ui`同时授权进入「${envelope.name}」`} /> : <span className="mist-note">{uiText("你不是「")}{envelope.name}{uiText("」的所有者；账号生效后请所有者授权。")}</span>}</Field>}
         </FormGrid>
       </>}
