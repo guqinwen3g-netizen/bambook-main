@@ -33,8 +33,9 @@ export function parseRolls(raw: string): StockRoll[] | undefined {
   const lines = raw.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
   if (!lines.length) return undefined;
   return lines.map((line, i) => {
-    const [roll, quantity, weight, ...rest] = line.split(/[\s,，\t]+/);
-    const q = Number(quantity), w = weight === undefined ? undefined : Number(weight);
+    const [roll, rawQty, rawWeight, ...rest] = line.split(/[\s,，\t]+/);
+    const clean = (s: string) => s.replace(/(?:kg|kgs|公斤|米|码|m|yd|yds)$/i, '');
+    const q = Number(rawQty ? clean(rawQty) : NaN), w = rawWeight === undefined ? undefined : Number(clean(rawWeight));
     if (!roll || !Number.isFinite(q) || q <= 0 || rest.length || (w !== undefined && (!Number.isFinite(w) || w <= 0))) throw new Error(`码单第 ${i + 1} 行格式无效`);
     return { roll, quantity: q, ...(w !== undefined ? { weightKg: w } : {}) };
   });
