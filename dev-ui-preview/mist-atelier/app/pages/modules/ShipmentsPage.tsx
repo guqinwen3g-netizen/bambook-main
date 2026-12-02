@@ -14,7 +14,7 @@ import { useToast, FormFooter, BackLink, Banner, Button, Card, CardHeader, Check
 import type { MistState, MistShipmentReleaseGate } from '../../../../../server/src/shared/mistWorkspace';
 import type { FulfillmentShipment } from '../../../../../server/src/shared/mistFulfillment';
 import {stableJson} from '../../../../../server/src/shared/stableJson';
-import { fulfillmentSourceLabel, shipmentCancelBlockers, shipmentHandoverBlocker, stockIssueRemaining } from '../../../../../server/src/shared/mistFulfillment';
+import { directFabricFinishedCapacity, fulfillmentSourceLabel, shipmentCancelBlockers, shipmentHandoverBlocker, stockIssueRemaining } from '../../../../../server/src/shared/mistFulfillment';
 import { heldShipmentRelease } from '../../../../../server/src/shared/mistRelationHold';
 import {shipmentSampleCustodyBlocker,shipmentHasDeparted} from '../../../../../server/src/shared/mistShipmentSampleCustody';
 import { OVER_SHIP_REQUIRED, SHORT_SHIP_HINT, pendingOverShip, shipmentToleranceCheck } from '../../../../../server/src/shared/mistOrderClosure';
@@ -62,8 +62,16 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
     const heldSources = new Set(shipment ? [] : state?.fulfillment.productionFacts?.filter(fact => fact.hold).map(fact => 'production:' + fact.productionId));
     const sourceOptionsForShipment = sourceOptions(state, false).filter(option => {
         if (!option.value) return true;
-        if (!option.value.startsWith('production:') || heldSources.has(option.value)) return false;
-        return !hasOrderContext || !!sourceOrder && (!!shipment || state?.productions.find(branch => branch.id === option.value.slice(11))?.orderId === sourceOrder.id);
+        if (option.value.startsWith('production:')) {
+            if (heldSources.has(option.value)) return false;
+            return !hasOrderContext || !!sourceOrder && (!!shipment || state?.productions.find(branch => branch.id === option.value.slice(11))?.orderId === sourceOrder.id);
+        }
+        if (option.value.startsWith('line:') && state) {
+            const lineId = option.value.slice(5);
+            if (directFabricFinishedCapacity(state, lineId) <= 0) return false;
+            return !hasOrderContext || !!sourceOrder && (!!shipment || state.orderLines.find(row => row.id === lineId)?.orderId === sourceOrder.id);
+        }
+        return false;
     });
     const [step, setStep] = React.useState(initialDraft?.step??0), [failure, setFailure] = useRouteDraft(''), [busy, setBusy] = React.useState(false);
     const stepRef=useEditorStepFocus(step);

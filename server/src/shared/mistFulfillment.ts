@@ -1289,9 +1289,29 @@ export function assertProductionTransition(root: MistState, production: MistProd
 }
 function requireEditableShipment(s: FulfillmentShipment) { if (s.state === 'departed' || s.state === 'cancelled')
     fail('已出运或已取消记录不能修改', 'PRECONDITION'); }
+/** Finished-fabric direct-purchase capacity: fabric orders fulfilled via finished fabric PO (materialKind='fabric') without outsourced processing branches, counted only from QC-released stock (quantity - locked). */
+export function directFabricFinishedCapacity(root: MistState, lineId: string): number {
+    const line = root.orderLines.find(row => row.id === lineId);
+    if (!line) return 0;
+    const order = root.orders.find(row => row.id === line.orderId);
+    if (!order || order.type !== 'fabric') return 0;
+    if (root.productions.some(branch => branch.lineId === lineId && !branch.closed)) return 0;
+    const directPurchases = root.fulfillment.purchases.filter(
+        purchase => purchase.lineId === lineId && purchase.state !== 'cancelled' && purchase.kind === 'material' && purchase.materialKind === 'fabric' && purchase.unit === line.unit,
+    );
+    if (!directPurchases.length) return 0;
+    const purchaseIds = new Set(directPurchases.map(purchase => purchase.id));
+    const released = root.fulfillment.stock
+        .filter(stock => stock.lineId === lineId && stock.purchaseId && purchaseIds.has(stock.purchaseId) && stock.unit === line.unit)
+        .map(stock => Math.max(0, sum([stock.quantity, -(stock.locked || 0)])));
+    return sum(released);
+}
 function physicalCapacity(root: MistState, line: ShipmentLine): number {
-    if (!line.productionId)
+    if (!line.productionId) {
+        const direct = directFabricFinishedCapacity(root, line.lineId);
+        if (direct > 0) return direct;
         return fail('出运缺少准确生产分支，请重新核对来源', 'PRECONDITION');
+    }
     const branch = get(root.productions, line.productionId, '准确生产分支');
     if (branch.orderId !== line.orderId || branch.lineId !== line.lineId)
         fail('生产分支不属于当前出运条目');
@@ -1305,7 +1325,24 @@ function checkPhysicalReservation(root: MistState, line: ShipmentLine, excludeSh
 /** A finished factory quantity permits planning and QC; departure needs the actual supplier handover. */
 export function shipmentHandoverBlocker(root: MistState, shipment: FulfillmentShipment): string {
     const checked = new Set<string>();
+    const checkedDirectLines = new Set<string>();
     for (const line of shipment.lines) {
+        if (!line.productionId) {
+            if (checkedDirectLines.has(line.lineId)) continue;
+            checkedDirectLines.add(line.lineId);
+            if (directFabricFinishedCapacity(root, line.lineId) <= 0) continue;
+            const sourceLine = root.orderLines.find(row => row.id === line.lineId);
+            if (!sourceLine) return '来源订单条目不可用';
+            const directPurchases = root.fulfillment.purchases.filter(
+                row => row.lineId === line.lineId && row.state !== 'cancelled' && row.kind === 'material' && row.materialKind === 'fabric' && row.unit === sourceLine.unit,
+            );
+            if (!directPurchases.length) return '来源成品面料采购合同不可用';
+            const departed = root.fulfillment.shipments.filter(row => row.id !== shipment.id && row.state === 'departed').flatMap(row => row.lines.filter(item => item.lineId === line.lineId && !item.productionId).map(item => item.quantity));
+            const required = sum([...departed, ...shipment.lines.filter(item => item.lineId === line.lineId && !item.productionId).map(item => item.quantity)]);
+            const received = sum(directPurchases.map(row => row.received));
+            if (received < required) return `成品面料采购交付尚未完成：已交付 ${received}，本次出运后累计需 ${required} ${sourceLine.unit}`;
+            continue;
+        }
         const branch = root.productions.find(row => row.id === line.productionId);
         if (!branch?.sourcePurchaseId || checked.has(branch.id)) continue;
         checked.add(branch.id);
@@ -1330,6 +1367,11 @@ function assertCurrentShipmentTolerance(root: MistState, shipment: FulfillmentSh
 function sourceQuality(root: MistState, line: ShipmentLine, context: InternalFabricContext) {
     if(get(root.orders,line.orderId,'订单').governance?.contract.kind==='internal')fail('内部订单请登记库存交接');
     physicalCapacity(root, line);
+    if (!line.productionId && directFabricFinishedCapacity(root, line.lineId) > 0) {
+        const incomingBlocked = root.fulfillment.qcTasks.some(task => task.kind === 'incoming' && task.source.kind === 'orderLine' && task.source.lineId === line.lineId && ['blocked', 'awaiting_business'].includes(task.state));
+        if (incomingBlocked) fail('来源成品面料存在未处置的来料质量异常，须复验放行后出运', 'PRECONDITION');
+        return;
+    }
     const production = root.productions.filter(p => p.lineId === line.lineId && p.id === line.productionId);
     if (!production.length)
         fail('当前条目尚无可核对的实际生产分支及生产QC报告', 'PRECONDITION');
@@ -2430,7 +2472,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 fail('请先在来源订单登记合同收货方与分批条款');
             if (p.consignee !== firstTerms!.consignee || p.mode !== firstTerms!.mode)
                 fail('收货方或运输方式与来源合同不符');
-            const lines: ShipmentLine[] = p.lines.map((l: any) => { source(root, { kind: 'orderLine', orderId: l.orderId, lineId: l.lineId, productionId: l.productionId }); const order = assertMistOrderApproved(root, l.orderId), line = get(root.orderLines, l.lineId, '条目'), branches = root.productions.filter(job => job.lineId === line.id); assertOrderLineOpen(line); const productionId = l.productionId || (branches.length === 1 ? branches[0].id : undefined); if (!productionId)
+            const lines: ShipmentLine[] = p.lines.map((l: any) => { source(root, { kind: 'orderLine', orderId: l.orderId, lineId: l.lineId, productionId: l.productionId }); const order = assertMistOrderApproved(root, l.orderId), line = get(root.orderLines, l.lineId, '条目'), branches = root.productions.filter(job => job.lineId === line.id); assertOrderLineOpen(line); const productionId = l.productionId || (branches.length === 1 ? branches[0].id : undefined); if (!productionId && directFabricFinishedCapacity(root, line.id) <= 0)
                 fail('请先建立并选择准确生产分支'); if (order.customerId !== first.customerId || order.type !== first.type)
                 fail('不同客户或业务域不能合票'); const terms = f.shippingTerms.find(t => t.orderId === order.id); if (!terms || terms.consignee !== firstTerms!.consignee || terms.mode !== firstTerms!.mode)
                 fail('合票条目的合同收货方或运输方式不同'); if (!order.handoffAt)
@@ -2444,7 +2486,9 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 const branches = root.productions.filter(branch => branch.lineId === lineId && !branch.closed);
                 assertShipmentWithinTolerance(sourceLine, (root.orders.find(o => o.id === sourceLine.orderId) as any)?.governance?.contract, sum([total, reserved]));
                 if (!terms.partialAllowed) {
-                    const finalTotal = sum(branches.map(branch => physicalCapacity(root, { orderId: branch.orderId, lineId, productionId: branch.id, quantity: 0, factoryConfirmedAt: '' })));
+                    const finalTotal = branches.length
+                        ? sum(branches.map(branch => physicalCapacity(root, { orderId: branch.orderId, lineId, productionId: branch.id, quantity: 0, factoryConfirmedAt: '' })))
+                        : directFabricFinishedCapacity(root, lineId);
                     if (reserved > 0 || total !== finalTotal) fail('来源合同禁止分批，须一票覆盖整条最终已确认数量');
                 }
             }
@@ -2551,7 +2595,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             for (const line of s.lines) {
                 assertMistOrderApproved(root, line.orderId);
                 sourceQuality(root, line, ctx);
-                requireSampleRole(root, get(root.productions, line.productionId!, '准确生产分支'), 'shipping', s.id);
+                if (line.productionId) requireSampleRole(root, get(root.productions, line.productionId, '准确生产分支'), 'shipping', s.id);
                 checkPhysicalReservation(root, line, s.id);
                 if (sum(f.packing.filter(a => a.shipmentId === s.id && a.lineId === line.lineId && a.productionId === line.productionId).map(a => a.quantity)) !== line.quantity)
                     fail('装箱数量未匹配计划');
@@ -2583,7 +2627,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 fail('出口清关尚未完成');
             const handoverBlocker = shipmentHandoverBlocker(root, s);
             if (handoverBlocker) fail(handoverBlocker, 'PRECONDITION');
-            s.lines.forEach(l => { assertMistOrderApproved(root, l.orderId); assertMistOrderDeposit(root, l.orderId); assertOrderShipmentPaymentCovered(root, l.orderId); sourceQuality(root, l, ctx); requireSampleRole(root, get(root.productions, l.productionId!, '准确生产分支'), 'shipping', s.id); checkPhysicalReservation(root, l, s.id); });
+            s.lines.forEach(l => { assertMistOrderApproved(root, l.orderId); assertMistOrderDeposit(root, l.orderId); assertOrderShipmentPaymentCovered(root, l.orderId); sourceQuality(root, l, ctx); if (l.productionId) requireSampleRole(root, get(root.productions, l.productionId, '准确生产分支'), 'shipping', s.id); checkPhysicalReservation(root, l, s.id); });
             {const error=packingBreakdownBlocker(root,s);if(error)fail(error);}
             assertCurrentShipmentTolerance(root, s);
             requiredShipmentDocuments(root, s);
