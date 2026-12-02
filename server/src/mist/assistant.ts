@@ -5,7 +5,7 @@ import { codexSubscriptions, PLATFORM_SUBJECT } from '../ai/codexSubscription';
 import { Semaphore } from '../ai/runtime';
 import { hasScope } from '../auth/permissionService';
 import type { TokenPayload } from '../auth/service';
-import type { MistWorkspaceEnvelope } from '../shared/mistWorkspace';
+import { isPendingFinanceMistInvoice, type MistWorkspaceEnvelope } from '../shared/mistWorkspace';
 import { MistApiError } from './errors';
 import { summarizeOrderQuantity, OrderQuantityError } from '../shared/orderQuantitySummary';
 export type MistAssistantSource={id:string;label:string;view:string;entityId:string};
@@ -25,7 +25,7 @@ function orderQuantity(workspace:MistWorkspaceEnvelope,order:MistWorkspaceEnvelo
 }
 function sources(workspace:MistWorkspaceEnvelope,actor:TokenPayload,requested:string[],message=''){const state=workspace.state;type Fact={source:MistAssistantSource;scope:string;matchKeys:string[];orderCodes:string[];data:Record<string,unknown>};const orderCodeOf=(orderId?:string)=>state.orders.find(o=>o.id===orderId)?.code;const catalog:Fact[]=[
 ...state.orders.map(r=>({source:{id:'orders:'+r.id,label:r.code,view:'orders/detail',entityId:r.id},scope:'orders:read',matchKeys:[r.code,r.customer],orderCodes:[r.code],data:{order:r.code,customer:r.customer,owner:r.owner,state:r.state,approvalStatus:(r as any).governance?.status,handoffAt:(r as any).handoffAt,currency:r.currency,amount:r.amount,due:r.due,progress:r.progress,quantity:orderQuantity(workspace,r)}})),
-...state.invoices.map(r=>({source:{id:'invoices:'+r.id,label:r.code,view:'invoices',entityId:r.id},scope:'invoices:read',matchKeys:[r.code,r.order,r.customer].filter(Boolean) as string[],orderCodes:r.order?[r.order]:[],data:{invoice:r.code,order:r.order,customer:r.customer,due:r.due,amount:r.amount,open:r.open,currency:r.currency}})),
+...state.invoices.map(r=>{const pending=isPendingFinanceMistInvoice(r);return{source:{id:'invoices:'+r.id,label:r.code,view:'invoices',entityId:r.id},scope:'invoices:read',matchKeys:[r.code,r.order,r.customer].filter(Boolean) as string[],orderCodes:r.order?[r.order]:[],data:{invoice:r.code,order:r.order,customer:r.customer,due:r.due,amount:r.amount,currency:r.currency,status:r.voidedAt?'已作废':pending?'待财务确认':r.open>0?'应收未结':'已结清',...(pending?{open:null,openNote:'待财务确认，尚未计入应收余额'}:{open:r.open})}}; }),
 ...(state.platform?.risks??[]).map(r=>{const oc=orderCodeOf(r.orderId);return{source:{id:'risks:'+r.id,label:r.title,view:'risks',entityId:r.id},scope:'risk:read',matchKeys:[r.title,oc].filter(Boolean) as string[],orderCodes:oc?[oc]:[],data:{title:r.title,order:oc,state:r.state,level:r.level,basis:r.basis,resolution:r.resolution}}; }),
 // fin49：客户、采购、出运、开发案也可作为问答来源，各按自身读取权限。
 ...state.customers.map(r=>{const ocs=state.orders.filter(o=>o.customerId===r.id).map(o=>o.code);return{source:{id:'customers:'+r.id,label:r.name,view:'crm',entityId:r.id},scope:'relations:read',matchKeys:[r.code,r.name].filter(Boolean) as string[],orderCodes:ocs,data:{customer:r.name,code:r.code,country:r.country,grade:r.grade,currency:r.currency,terms:r.terms,owner:r.owner,orders:ocs}}; }),
