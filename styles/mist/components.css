@@ -154,6 +154,7 @@
 .mist-card[data-tone="accent"] { background: linear-gradient(180deg, var(--mist-accent-tint), transparent 40%), var(--mist-card); }
 .mist-card[data-clip] { overflow: hidden; }
 .mist-card-h { display: flex; align-items: center; gap: 12px; padding: var(--mist-card-pad-y) var(--mist-card-pad-x) 0; min-width: 0; }
+:is(.mist-drawer-body, .mist-dialog-body) > .mist-card-h, :is(.mist-drawer-body, .mist-dialog-body) :not(.mist-card) > .mist-card-h { padding-inline: 0; }
 .mist-card > .mist-card-h:last-child { padding-bottom: var(--mist-card-pad-y); }
 .mist-card-h .mist-card-sub { font-size: var(--mist-text-xs); color: var(--mist-ink-3); display: block; }
 .mist-card-tools { margin-left: auto; display: flex; gap: 6px; align-items: center; }
@@ -183,6 +184,9 @@ div.mist-note, p.mist-note { display: flex; flex-wrap: wrap; margin-top: 2px; }
 .mist-col-3 { grid-column: span 3; } .mist-col-4 { grid-column: span 4; } .mist-col-5 { grid-column: span 5; } .mist-col-6 { grid-column: span 6; } .mist-col-7 { grid-column: span 7; } .mist-col-8 { grid-column: span 8; } .mist-col-9 { grid-column: span 9; } .mist-col-12 { grid-column: span 12; }
 .mist-col { display: flex; flex-direction: column; gap: var(--mist-gap); min-width: 0; }
 .mist-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.mist-row > :where(.mist-input, .mist-field, .mist-search) { flex: 1 1 0%; min-width: 0; }
+.mist-row > .mist-btn { flex-shrink: 0; }
+.mist-row > span.mist-note { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .mist-spacer { flex: 1; }
 
 /* ── 进度 ── */
@@ -271,7 +275,7 @@ div.mist-note, p.mist-note { display: flex; flex-wrap: wrap; margin-top: 2px; }
 .mist-field-label em { font-style: normal; color: var(--mist-bad-ink); }
 .mist-field-hint { color: var(--mist-ink-3); font-size: var(--mist-text-2xs); }
 .mist-field[data-error] .mist-field-hint { color: var(--mist-bad-ink); }
-.mist-input { min-height: 42px; border-radius: var(--mist-r-md); background: var(--mist-fill); display: flex; align-items: center; gap: 8px; padding: 0 12px; font-size: var(--mist-text-md); color: var(--mist-ink); transition: background var(--mist-dur); }
+.mist-input { min-height: 42px; min-width: 0; max-width: 100%; border-radius: var(--mist-r-md); background: var(--mist-fill); display: flex; align-items: center; gap: 8px; padding: 0 12px; font-size: var(--mist-text-md); color: var(--mist-ink); transition: background var(--mist-dur); }
 .mist-input:hover { background: var(--mist-fill-2); }
 .mist-input:focus-within { background: var(--mist-accent-tint); box-shadow: inset 0 0 0 1px var(--mist-accent); }
 /* 键盘焦点环已由外框柔和内描边承载，不再对内层或鼠标点击叠加粗硬外扩轮廓框。 */
