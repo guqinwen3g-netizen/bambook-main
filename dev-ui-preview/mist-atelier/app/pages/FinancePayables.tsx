@@ -11,7 +11,7 @@ import React from 'react';
 import { Banner, Button, Card, CardHeader, Checkbox, DataTable, EmptyState, Facts, Field, FormGrid, Mono, ObjectCell, Pill, Segmented, Select, TextArea, TextInput, useToast, type Column, type Tone } from '../../../../components/mist';
 import { type MistState } from '../../../../server/src/shared/mistWorkspace';
 import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform';
-import { payableBills, payableSources, supplierPayableSummary, supplierPayments, payablesCommandPermissions, prepaymentPlans, paymentRequests, billRequestedUnpaidMinor, PAYMENT_REQUEST_SCOPES, SETTLEMENT_SCOPES, supplierSettlements, invoiceableSettlements, purchaseRequiresSettlementLink, paymentPlanStageLabel, type PaymentPlanStage, type PayableBillView, type PayablesCommand, type SupplierPaymentView, type PaymentRequest, type PrepaymentPlanView, purchasePrepaymentReadback, supplierDeductions, deductibleRecoveries, supplierSettlements as settlementsOf, type PrepaymentMove } from '../../../../server/src/shared/mistPayables';
+import { payableBills, payableSources, supplierPayableSummary, supplierPayments, payablesCommandPermissions, prepaymentPlans, paymentRequests, paymentTierDetails, billRequestedUnpaidMinor, PAYMENT_REQUEST_SCOPES, SETTLEMENT_SCOPES, supplierSettlements, invoiceableSettlements, purchaseRequiresSettlementLink, paymentPlanStageLabel, type PaymentPlanStage, type PayableBillView, type PayablesCommand, type SupplierPaymentView, type PaymentRequest, type PrepaymentPlanView, purchasePrepaymentReadback, supplierDeductions, deductibleRecoveries, supplierSettlements as settlementsOf, type PrepaymentMove } from '../../../../server/src/shared/mistPayables';
 import { useMistWorkspace } from '../runtime/workspace';
 import { useMistSession } from '../runtime/auth';
 import { useNav } from '../nav';
@@ -38,6 +38,7 @@ function payableTargetView(state: MistState | null | undefined, id?: string): Vi
   if (state?.payables?.bills?.some(row=>row.id===id)) return 'bills';
 }
 const REQ: Record<PaymentRequest['state'], { tone: Tone; label: string }> = { pending: { tone: 'warn', label: '待主管审批' }, approved: { tone: 'accent', label: '已批准待付' }, rejected: { tone: 'bad', label: '已退回' }, paid: { tone: 'ok', label: '已付款' }, cancelled: { tone: 'neutral', label: '已撤回' } };
+const requestBadge = (r: PaymentRequest): { tone: Tone; label: string } => r.state === 'pending' && (r.approvals || []).some(a => a.decision === 'approved') ? { tone: 'warn', label: '待二级审批' } : REQ[r.state];
 const STATUS: Record<PayableBillView['status'], { tone: Tone; label: string }> = { unpaid: { tone: 'warn', label: '未付款' }, partial: { tone: 'accent', label: '部分付款' }, paid: { tone: 'ok', label: '已付清' }, void: { tone: 'neutral', label: '已作废' }, held: { tone: 'warn', label: '待关联结算' } };
 const KIND = { material: '采购', finished: '成品采购', processing: '委外加工' } as const;
 export const apMoney = (amount: number, currency: string) => `${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}`;
@@ -284,7 +285,7 @@ export function FinancePayables() {
     { key: 'code', header: '申请 / 供应商', width: 'minmax(170px,1.4fr)', render: r => <ObjectCell name={<Mono>{r.code}</Mono>} meta={r.supplier + ' · ' + (r.purpose === 'prepayment' ? '预付款 ' + (r.purchaseCode || '') : r.purpose === 'settlement' ? '不等票 · 结算 ' + (r.settlementCode || '') : r.lines.map(l => l.billCode).join(' / '))} /> },
     { key: 'by', header: '申请人', width: '120px', hideOnMobile: true, render: r => <span className="mist-col"><span>{r.requester}</span><span className="mist-note">{fmtDay(r.submittedAt)}</span></span> },
     { key: 'amount', header: '申请金额', width: '140px', align: 'right', render: r => <span className="mist-num">{apMoney(r.amount, r.currency)}</span> },
-    { key: 'state', header: '状态', width: '112px', render: r => <Pill tone={REQ[r.state].tone}>{uiText(REQ[r.state].label)}</Pill> },
+    { key: 'state', header: '状态', width: '112px', render: r => { const badge = requestBadge(r); return <Pill tone={badge.tone}>{uiText(badge.label)}</Pill>; } },
   ];
   const planColumns: Column<PrepaymentPlanView>[] = [
     { key: 'code', header: '付款计划 / 合同', width: 'minmax(170px,1.4fr)', render: r => <ObjectCell name={<span className="mist-row"><Mono>{r.code}</Mono><Pill tone={r.stage === 'prepayment' ? 'accent' : 'neutral'}>{paymentPlanStageLabel(r.stage)}</Pill></span>} meta={r.purchaseCode + ' · ' + r.supplier} /> },
@@ -339,7 +340,8 @@ export function FinancePayables() {
     <DetailBlock title={uiText("分配到的票据")}>{allocations.filter(a => a.supplierPaymentId === payment.id).map(a => { const b = bills.find(x => x.id === a.billId); return <div className="mist-row mist-module-actions" key={a.id}><Mono>{b?.code || '票据未找到'}</Mono><span className="mist-note">{uiText(b ? '发票 ' + b.invoiceNo : '')}</span><span className="mist-spacer" /><span className="mist-num">{apMoney(a.amount, a.currency)}</span>{allocationReversal(a.id) ? <Pill tone="neutral">{uiText("已冲回")}</Pill> : canAllocate ? <Button size="sm" disabled={busy} onClick={() => askReason('reverse-allocation', a.id)}>{uiText("冲回分配")}</Button> : null}{b && <Button size="sm" onClick={() => { setView('bills'); open(b.id); }}>{uiText("查看票据")}</Button>}</div>; })}
       {!allocations.some(a => a.supplierPaymentId === payment.id) && <span className="mist-note">{uiText(payment.purpose === 'prepayment' ? '预付款不分配到票据。' : payment.purpose === 'settlement' ? '按结算先付的款不分配，票到后自动抵到关联结算的票据。' : '尚未分配。')}</span>}</DetailBlock>
   </DetailBody> : request ? <DetailBody data-payment-request={request.id} heading={<h2 className="mist-h2">{request.code}</h2>}>
-    <div className="mist-row"><Pill tone={REQ[request.state].tone}>{uiText(REQ[request.state].label)}</Pill><span className="mist-note">{request.requester}{uiText(" · 提交于 ")}{fmtDay(request.submittedAt)}</span></div>
+    <div className="mist-row"><Pill tone={requestBadge(request).tone}>{uiText(requestBadge(request).label)}</Pill><span className="mist-note">{request.requester}{uiText(" · 提交于 ")}{fmtDay(request.submittedAt)}</span></div>
+    {(() => { const tier = paymentTierDetails(request); return tier.length ? <Banner variant="status" tone={request.state === 'pending' ? 'warn' : 'neutral'} title={uiText('付款审批进度')}><span data-payment-tier>{tier.map(d => d.value).join('。')}</span></Banner> : null; })()}
     <DetailBlock title={uiText("申请依据")}><Facts items={request.snapshot.map(d => ({ label: d.label, value: d.value }))} /></DetailBlock>
     {request.fileIds.length > 0 && <DetailBlock title={uiText("申请附件")}><DraftFiles ids={request.fileIds} onChange={() => undefined} disabled /></DetailBlock>}
     {request.decision && <Banner variant="status" tone={request.decision.decision === 'approved' ? 'ok' : 'bad'} title={uiText(request.decision.decision === 'approved' ? '主管已批准' : '主管已退回')}>{request.decision.note}（{request.decision.actor} · {fmtDay(request.decision.at)}）</Banner>}

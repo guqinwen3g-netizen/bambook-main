@@ -632,3 +632,17 @@ it('税基被掩码时票据详情的税额与税率都显示“已隐藏”，�
  route.id = added.result.id!; render();
  expect(host.textContent).toContain('已隐藏'); expect(host.textContent).not.toContain('13%'); expect(host.textContent).not.toContain('未填写');
 });
+
+it('两级付款申请完成一级审批后，付款申请页显示“待二级审批”与两级审批进度', () => {
+  reg('VAT-DUAL', 60000);
+  const bill = store.value.state.payables.bills[0];
+  const reqRes = actAs('finance', { type: 'payable.request.submit', payload: { purpose: 'bill', supplierId: po.supplierId, currency: 'CNY', lines: [{ billId: bill.id, amount: 60000 }], reason: '大额首笔付款', fileIds: [] } });
+  const reqId = reqRes.id as string;
+  const approved1 = applyMistCommand(store.value.state, { type: 'payable.request.decide', payload: { id: reqId, decision: 'approved', note: '一级通过' } }, { id: () => 'd1', now: new Date().toISOString(), actorName: '周明远', actorId: 'manager', authority: { supplier: {}, paymentTierReviewerIds: { pay_lt5: ['manager'], pay_gt5: ['manager'], pay_new_supplier: ['director'] } } } as any);
+  store.value.state = approved1.state;
+  route = { view: 'payment-vouchers', section: 'payables', id: reqId }; render();
+  expect(host.textContent).toContain('待二级审批');
+  const tierEl = host.querySelector('[data-payment-tier]') as HTMLElement;
+  expect(tierEl?.textContent).toContain('已批：5 万元以上档（周明远）');
+  expect(tierEl?.textContent).toContain('还差：首笔付款加签（总经理级）');
+});
