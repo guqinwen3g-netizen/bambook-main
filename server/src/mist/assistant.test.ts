@@ -77,3 +77,13 @@ it('auto-grounds authorized orders and invoices on broad portfolio overview ques
   const res=await runMistAssistant({...f,body:{message:'帮我盘点公司目前所有订单的营收、已收汇和履约风险'}},f.deps);
   expect(res.sources.map(s=>s.id)).toEqual(expect.arrayContaining(['orders:order','invoices:invoice']));
 });
+
+it('injects Bambook software manual guidance and currentView context for UI/operation questions',async()=>{
+  const f=fixture();
+  await runMistAssistant({...f,body:{message:'为什么登记退税申报按钮是灰色的？去哪核对专票？',currentView:'customs'}},f.deps);
+  const sent=JSON.stringify(f.complete.mock.calls[0][0].messages);
+  expect(sent).toContain('softwareGuide');
+  expect(sent).toContain('核对票种');
+  expect(sent).toContain('增值税专用发票');
+  expect(sent).toContain('外贸与报关');
+});

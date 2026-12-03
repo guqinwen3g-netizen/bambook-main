@@ -1,0 +1,284 @@
+/**
+ * Bambook 软件操作与 UI 门禁知识检索（只读，供问小竹与内置 Agent 共用）。
+ *
+ * 双源融合：
+ * 1. 内置核心导航与高频 UI 门禁速查表（确保打包后的服务端不携带 wiki/ 原文时依然 100% 可用）；
+ * 2. 若运行目录存在仓库 wiki/pages 与 wiki/sop，则自动增量加载并按章节切分，与用户手册保持单一真源同步。
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+
+export type ManualGuideHit = {
+  id: string;
+  title: string;
+  module: string;
+  source: string;
+  content: string;
+};
+
+type GuideEntry = ManualGuideHit & { views: string[]; keywords: string };
+
+const VIEW_LABELS: Record<string, string> = {
+  home: '我的工作',
+  orders: '订单管理',
+  'orders/detail': '订单详情',
+  development: '开发与寻样',
+  'development/detail': '开发案详情',
+  samples: '样品仓库',
+  quotations: '报价管理',
+  procurement: '采购管理',
+  'production-board': '生产进度',
+  'qc-workbench': 'QC 工作台',
+  inventory: '库存与仓储',
+  shipments: '货运管理',
+  customs: '外贸与报关 出口退税',
+  'document-center': '单据中心',
+  'payment-vouchers': '财务管理 收款 应付 结汇 结账',
+  invoices: '应收票据 发票',
+  pricing: '定价与利润',
+  bom: '成本与利润核算',
+  reports: '报表中心 订单核算 资金月报',
+  crm: '客户关系管理',
+  suppliers: '供应商管理',
+  'company-settings': '公司管理 账号 岗位 审批资格 公章',
+  hr: '人事管理 部门 小组',
+  approvals: '审批与放行',
+  assistant: '小竹',
+};
+
+const BUILTIN_GUIDES: GuideEntry[] = [
+  {
+    id: 'builtin:cold-start',
+    title: '新公司冷启动：任命首位总经理、部门与多小组配置',
+    module: '公司管理 / 人事管理',
+    source: '内置手册 · 开始使用',
+    views: ['company-settings', 'hr', 'home'],
+    keywords: '冷启动 开户 侧栏 看不到 菜单 总经理 任命 部门 小组 成员业务分组 memberGroups 岗位 权限',
+    content:
+      '1. 初始开户管理员默认只有公司管理与人事权限，看不到业务侧栏。请先到「公司管理 → 账号」为自己或负责人授予「总经理」岗位，刷新页面即可解锁全部业务菜单。\n' +
+      '2. 在「人事管理」创建部门并勾选业务属性（面料业务 / 成衣业务 / 财务 / 后勤等），可创建任意多个小组。\n' +
+      '3. 在「公司管理 → 账号」新建或编辑员工时，可直接多选勾选 0 个、1 个或多个小组；保存后系统会自动根据部门和小组属性补齐成员业务线，无需重复配置。',
+  },
+  {
+    id: 'builtin:approval-authorities',
+    title: '审批资格配置与大额/首笔付款两级审批门禁',
+    module: '公司管理 / 审批与放行',
+    source: '内置手册 · 审批与资金风控',
+    views: ['company-settings', 'procurement', 'payment-vouchers', 'approvals'],
+    keywords: '审批资格 审批人 尚未配置 采购合同 加工合同 422 5万元以上 首笔付款加签 两级审批 不可读取 岗位权限',
+    content:
+      '1. 采购/加工合同提交审批提示「尚未配置当前业务的供应商承诺审批人」：到「公司管理 → 审批资格」，为对应业务域（面料/成衣采购合同或加工合同）显式勾选审批人并填写理由保存（仅老板或持数据字典写入权限的管理员可操作）。\n' +
+      '2. 供应商大额付款（如 5 万元以上）且属新供应商/30天内新增收款账户时，会触发「5 万元以上档 + 首笔付款加签（总经理级）」两级审批，且两级必须由不同的人各签一级。若提示缺少第二位审批人，请由总经理到「公司管理 → 岗位与权限」为另一位管理岗位（如销售主管或领导）将「收付款与票据」设为「审批」并保存。\n' +
+      '3. 供应商结算须跨人复核：提交人不能复核本人提交的结算，须由另一位有核销权限的财务同事打开结算并点击「确认结算」。',
+  },
+  {
+    id: 'builtin:direct-fabric-vs-staged',
+    title: '成品面料直采出运 vs 面料分段委外（坯布送染厂）与结构化码单',
+    module: '采购管理 / 货运管理 / 库存与仓储',
+    source: '内置手册 · 面料履约',
+    views: ['procurement', 'shipments', 'inventory', 'orders/detail'],
+    keywords: '成品面料 直采 出运 委外 加工单 生产分支 坯布 染厂 点收 损耗 码单 卷号 批量生成 同步到数量',
+    content:
+      '1. 成品面料直采（无需委外加工单与生产分支）：在「采购管理 → 面料业务 → 采购订单」新建采购单并将「采购内容」选为「面料」。审批、登记线下发出与供应商确认后，点击「登记本次交付」选「入我方仓库」，在「码单（逐卷明细）」可用「+ 添加一卷」「批量生成」或「从表格粘贴」录入并点「同步到数量」。经面料 QC 完成四分制来料检验放行后，即可直接到「货运管理 → 面料业务 → 新建出运」选中该订单条目装箱出运。\n' +
+      '2. 面料分段委外（买坯布送染厂）：为同一面料条目分别建「坯布/纱线」采购单与「加工服务」委外加工单（填约定损耗 %）。坯布单「登记本次交付」选「供应商直送加工方」指向染整加工单；之后须由面料订单负责人本人在染整加工单「物料交接」点「登记点收」；染整完工后点「登记加工回交」入库，系统在「投入与产出」自动核算实际损耗与超耗预警。',
+  },
+  {
+    id: 'builtin:garment-production-qc',
+    title: '成衣生产进度、产前样/船样、结构化尺码与 AQL QC',
+    module: '生产进度 / 样品仓库 / QC 工作台',
+    source: '内置手册 · 成衣生产与检验',
+    views: ['production-board', 'samples', 'qc-workbench', 'orders/detail'],
+    keywords: '生产 产前样 PP样 船样 开产放行 尺码 常用码段 完工 QC AQL 拖移 相邻工序 数量口径',
+    content:
+      '1. 成衣采购/加工合同确认后，系统在「生产进度」自动生成生产分支。点开分支抽屉，先「登记生产尺码」（支持一键「常用码段 S/M/L/XL」与逐行编辑）。\n' +
+      '2. 开产前须完成产前样（PP 样）：在分支抽屉点「准备本分支样品」或产前样行的「去处理」登记样品 → 发起样品 QC 评审 → 登记客户确认与业务继续 → 点击「放行开产 / 放行供货」。\n' +
+      '3. 看板卡片须按相邻工序依次拖移（裁剪 → 车缝 → 整烫包装 → 尾期 QC），不可跨列跳拖；登记「最终实际完工数量」后发起「本分支生产 QC」（AQL 抽样），报告通过后看板自动流转至「已完成」，订单自动变为「待出运」。',
+  },
+  {
+    id: 'builtin:shipment-docs-departure',
+    title: '货运出运、核对收货条款、交接后勤、CI/PL 盖章与离港门禁',
+    module: '货运管理 / 单据中心 / 订单管理',
+    source: '内置手册 · 出运与单证',
+    views: ['shipments', 'document-center', 'orders/detail'],
+    keywords: '出运 核对合同收货条款 交接后勤 装箱 按码单录入 按箱号段录入 CI PL 签发 盖章 离港 门禁 船样 成品交接',
+    content:
+      '1. 发起出运前置条件：先在「货运管理 → 核对合同收货条款」核对收货方与贸易条款，并在订单详情完成「交接后勤」（3 项核对），T/T 订单须满足合同约定的出运前收款比例（L/C 信用证订单不强求 T/T 现金比例）。\n' +
+      '2. 新建出运后，点「分配装箱」（成衣可用「按箱号段录入」并补分色分码，面料可用「按码单录入」5 列结构化表格或从库存码单带入）；成衣/委外分支还须登记并确认「本票船样」。\n' +
+      '3. 到「单据中心」为本票出运生成并加盖公司公章签发 CI（商业发票）和 PL（装箱单），再到「外贸与报关」完成报关放行。\n' +
+      '4. 回到出运详情依次点「完成单证准备」→「登记已向客户发送 CI/PL」→「登记实际离港」。若离港提示成品未交接，先去采购单「登记本次交付」入库；若提示船样缺数量口径，去样品仓库打开该船样点「确认数量口径」。',
+  },
+  {
+    id: 'builtin:customs-export-rebate',
+    title: '外贸报关、出口退税申报与「暂无可配专票」门禁排查',
+    module: '外贸与报关 / 财务管理',
+    source: '内置手册 · 报关与退税',
+    views: ['customs', 'payment-vouchers'],
+    keywords: '报关 HS 编码 放行 出口退税 退税率 退税申报 按钮灰色 禁用 暂无可配专票 增值税专用发票 核对票种 勾稽到账',
+    content:
+      '1. 报关流程：在「外贸与报关 → 报关」为出运建立报关记录 → 在「商品归类」维护 HS 编码并生成申报商品项 → 生成报关单草稿 → 登记申报与海关放行。\n' +
+      '2. 出口退税申报条件（3/3 具备）：① 报关单已海关放行；② 本票 CI 应收已全部收汇；③ 对应采购合同已在财务登记「增值税专用发票」；且「退税率版本」已登记该 HS 编码的有效退税率。\n' +
+      '3. 为什么「登记退税申报」按钮禁用/灰色提示「暂无可配专票」？通常是因为供应商发票未登记或误登成了「增值税普通发票」。请到「财务管理 → 应付待办 → 应付票据」打开对应票据，点击「核对票种」改为「增值税专用发票」并上传专票原件保存，再回退税页即可解锁申报。\n' +
+      '4. 退税完整闭环：登记退税申报 → 登记税务核准（手写签字）→ 到「财务管理 → 应收待办 → 登记到账」录入国库人民币退税流水入 CNY 账户 → 回退税页点「勾稽到账」结清，订单核算中的「实际毛利 · 含退税」会自动更新。',
+  },
+  {
+    id: 'builtin:finance-receipts-fx-close',
+    title: '财务收款登记、流水 CSV 模板、结汇、月末汇率与期末结账',
+    module: '财务管理',
+    source: '内置手册 · 财务核销与结账',
+    views: ['payment-vouchers', 'invoices'],
+    keywords: '财务 登记到账 导入流水 CSV 模板 核销 订单定金 结汇 月末汇率 期末结账 反结账 账户余额',
+    content:
+      '1. 收款入账两种方式：在「财务管理 → 应收待办」点顶部「登记到账」手动录入单笔水单（选对币种后自动匹配同币种公司账户）；或点到账流水底部「下载流水模板」获取 5 列 CSV（日期,付款方,金额,币种,流水号）后「导入流水」批量导入。\n' +
+      '2. 核销与定金：选中到账流水后，若已有发票可直接「核销到发票」或「多张/跨币种核销」；未开票的定金点「关联订单定金 / 客户余额」归属到具体订单。\n' +
+      '3. 月末汇率与结汇：在「财务管理 → 账户与余额」点「登记月末汇率」录入各外币期末汇率；外币结汇时点「登记结汇」，选择外币卖出账户、人民币入账账户、填写水单号并勾选对应到账流水，保存后两账户余额自动划转。\n' +
+      '4. 期末结账：在「账户与余额 → 期末结账」按月份顺序结账；结账后该月及以前不能补登或修改，如需调整可由有权限主管点「反结账」写明原因重开最近已结月份。',
+  },
+  {
+    id: 'builtin:reports-actual-cost',
+    title: '报表中心与订单实际核算：为什么显示「缺汇率」或毛利为「—」',
+    module: '报表中心 / 成本与利润核算',
+    source: '内置手册 · 报表与核算',
+    views: ['reports', 'bom', 'pricing'],
+    keywords: '报表中心 订单核算 订单毛利 缺汇率 实际结汇 月末暂估 报价预计 资金月报 客户销售额 毛利率',
+    content:
+      '1. 「报表中心 → 订单核算」支持 3 种折算口径：① 人民币 · 实际结汇（已结汇部分按实际成交汇率，未结汇部分按月末汇率暂估）；② 人民币 · 月末暂估（按财务登记的月末汇率）；③ 人民币 · 报价预计（按报价版本冻结汇率）。\n' +
+      '2. 若订单显示「缺汇率：USD」导致收入与毛利为「—」：请点击顶部提示中的「去维护汇率 / 结汇」按钮（或前往「财务管理 → 账户与余额」），补登当月月末汇率或银行结汇记录后，订单收入、毛利与毛利率会立即自动算清。\n' +
+      '3. 「客户销售额」的已收/未收只统计已开立的有效发票；未开票定金请看「资金月报」或「财务管理 → 到账流水」。',
+  },
+];
+
+let cachedEntries: GuideEntry[] | null = null;
+
+function findWikiDir(): string | null {
+  const candidates = [
+    path.resolve(process.cwd(), 'wiki'),
+    path.resolve(process.cwd(), '..', 'wiki'),
+    path.resolve(__dirname, '../../../wiki'),
+    path.resolve(__dirname, '../../../../wiki'),
+  ];
+  for (const dir of candidates) {
+    try {
+      if (fs.existsSync(dir) && fs.statSync(dir).isDirectory()) return dir;
+    } catch { /* ignore */ }
+  }
+  return null;
+}
+
+function loadWikiEntries(): GuideEntry[] {
+  const wikiDir = findWikiDir();
+  if (!wikiDir) return [];
+  const entries: GuideEntry[] = [];
+  for (const sub of ['pages', 'sop']) {
+    const dir = path.join(wikiDir, sub);
+    if (!fs.existsSync(dir)) continue;
+    let files: string[] = [];
+    try { files = fs.readdirSync(dir).filter(f => f.endsWith('.md')).sort(); } catch { continue; }
+    for (const file of files) {
+      let raw = '';
+      try { raw = fs.readFileSync(path.join(dir, file), 'utf8'); } catch { continue; }
+      const fmMatch = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
+      const fm = fmMatch ? fmMatch[1] : '';
+      const body = fmMatch ? raw.slice(fmMatch[0].length) : raw;
+      const titleMatch = fm.match(/^title:\s*(.+)$/m);
+      const docTitle = (titleMatch ? titleMatch[1].trim() : file.replace(/\.md$/, '')).replace(/^['"]|['"]$/g, '');
+      const sections = body.split(/\r?\n(?=##\s+)/);
+      sections.forEach((sec, idx) => {
+        const trimmed = sec.trim();
+        if (!trimmed || trimmed.length < 25) return;
+        const headingMatch = trimmed.match(/^##\s+(.+)/);
+        const sectionTitle = headingMatch ? `${docTitle} · ${headingMatch[1].trim()}` : docTitle;
+        const cleanBody = trimmed.replace(/^##\s+.+\r?\n?/, '').trim();
+        if (!cleanBody) return;
+        entries.push({
+          id: `wiki:${sub}/${file}#${idx}`,
+          title: sectionTitle,
+          module: docTitle,
+          source: `使用手册 · ${docTitle}`,
+          views: [],
+          keywords: `${docTitle} ${sectionTitle}`,
+          content: cleanBody.slice(0, 750),
+        });
+      });
+    }
+  }
+  return entries;
+}
+
+function allEntries(): GuideEntry[] {
+  if (!cachedEntries) cachedEntries = [...BUILTIN_GUIDES, ...loadWikiEntries()];
+  return cachedEntries;
+}
+
+/** 仅供测试清理缓存使用。 */
+export function resetManualKnowledgeCache() {
+  cachedEntries = null;
+}
+
+function extractTerms(text: string): string[] {
+  const normalized = text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  if (!normalized) return [];
+  const terms = new Set<string>();
+  for (const part of normalized.split(/\s+/)) {
+    if (!part) continue;
+    if (/^[a-z0-9]+$/i.test(part)) {
+      if (part.length >= 2) terms.add(part);
+    } else {
+      if (part.length >= 2 && part.length <= 8) terms.add(part);
+      for (let i = 0; i < part.length - 1; i++) terms.add(part.slice(i, i + 2));
+    }
+  }
+  return [...terms];
+}
+
+const GUIDE_INTENT_RE = /(怎么|如何|在哪|哪里|去哪|按钮|灰色|禁用|为什么不能|无法点击|操作|步骤|流程|教程|手册|设置|配置|怎么弄|看不到|找不到|缺什么|门禁|报错|卡住|下一步怎么做|核对票种|退税|结汇|结账|码单|直采|委外|专票|how to|how do i|where is|guide|tutorial|manual|button|disabled)/i;
+
+export function needsSoftwareGuide(message: string, currentView?: string): boolean {
+  if (GUIDE_INTENT_RE.test(message)) return true;
+  if (currentView && /(下一步|怎么办|做什么|怎么看|怎么查|怎么填|为什么)/i.test(message)) return true;
+  return false;
+}
+
+export function viewDisplayLabel(view?: string): string | undefined {
+  if (!view) return undefined;
+  return VIEW_LABELS[view] || undefined;
+}
+
+export function searchManualGuides(query: string, options: { currentView?: string; limit?: number } = {}): ManualGuideHit[] {
+  const limit = Math.max(1, Math.min(5, options.limit ?? 2));
+  const viewHint = options.currentView ? VIEW_LABELS[options.currentView] || '' : '';
+  const queryTerms = extractTerms(`${query} ${viewHint}`);
+  if (!queryTerms.length && !options.currentView) return [];
+
+  const scored = allEntries()
+    .map(entry => {
+      const titleHay = `${entry.title} ${entry.module} ${entry.keywords}`.toLowerCase();
+      const bodyHay = entry.content.toLowerCase();
+      let score = 0;
+      if (options.currentView && entry.views.includes(options.currentView)) score += 6;
+      for (const term of queryTerms) {
+        if (titleHay.includes(term)) score += term.length >= 3 ? 5 : 3;
+        else if (bodyHay.includes(term)) score += 1;
+      }
+      // 内置精炼速查表在同分时略优先于长篇 wiki 章节，保证回答简洁直击按钮路径。
+      if (score > 0 && entry.id.startsWith('builtin:')) score += 2;
+      return { entry, score };
+    })
+    .filter(item => item.score >= 4)
+    .sort((a, b) => b.score - a.score);
+
+  const picked: ManualGuideHit[] = [];
+  const seenTitles = new Set<string>();
+  for (const { entry } of scored) {
+    if (picked.length >= limit) break;
+    if (seenTitles.has(entry.title)) continue;
+    seenTitles.add(entry.title);
+    picked.push({
+      id: entry.id,
+      title: entry.title,
+      module: entry.module,
+      source: entry.source,
+      content: entry.content,
+    });
+  }
+  return picked;
+}
