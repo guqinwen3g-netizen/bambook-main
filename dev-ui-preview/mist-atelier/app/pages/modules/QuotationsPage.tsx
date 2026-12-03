@@ -3,7 +3,7 @@ import {businessNow} from '../../runtime/businessClock';
 /** 报价管理：成衣 / 面料两个板块分开；阶段流水线 + 报价单详情（版本链、审批、发送与客户反馈、转订单）。所有对外事实都登记真实依据。 */
 import React from 'react';
 import { Ban, Building2, CheckCircle2, CopyPlus, Download, FileText, Printer, Pencil, Plus, SearchX, Send, ShoppingBag, ThumbsDown, ThumbsUp, TimerOff, Undo2 } from 'lucide-react';
-import { Banner, Button, Card, Checklist, DataTable, Dropdown, EmptyState, Facts, MistPage, Mono, ObjectCell, PageHeader, Pill, Pipeline, SearchField, Segmented, Timeline, Toolbar, type Column, type Tone, TextLink } from '../../../../../components/mist';
+import { Banner, Button, Card, Checklist, DataTable, Dropdown, EmptyState, Facts, MistPage, Mono, ObjectCell, PageHeader, Pill, Pipeline, SearchField, Tabs, Timeline, Toolbar, type Column, type Tone, TextLink } from '../../../../../components/mist';
 import type { MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { developmentDomain } from '../../../../../server/src/shared/mistDevelopmentDomain';
 import { marketBusinessDate, quotationConversionBlockerText, quotationConversionBlockers, quotationNeedsApproval, quoteLineFamily, quotationVersions, type MarketQuotation } from '../../../../../server/src/shared/mistMarket';
@@ -205,12 +205,7 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
       </>} />
     {!can && <div className="mist-section"><Banner variant="status" tone="neutral" title={uiText("只读查看")}>{uiText("你的账号没有报价写权限，可以查看报价单、版本与审批记录。")}</Banner></div>}
     {(error || failure) && <FailureNotice title="报价操作未完成" detail={failure || error} retry={error ? () => void refresh() : undefined} />}
-    <div className="mist-section"><Segmented<QuoteDomain> ariaLabel={uiText("业务板块")} value={domain} onChange={changeDomain} options={[{ value: 'garment', label: `成衣业务 · ${all.filter(q => domainOf(q) === 'garment').length}` }, { value: 'fabric', label: `面料业务 · ${all.filter(q => domainOf(q) === 'fabric').length}` }]} /></div>
-    <Toolbar>
-      <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索报价号、客户、款号或季节")} />
-      {customerOnly && <Pill tone="accent">{customerName(customerOnly)} <TextLink onClick={() => setCustomerOnly('')}>{uiText('清除')}</TextLink></Pill>}
-      <Dropdown<FlagFilter> label={uiText("提醒")} value={flagFilter} onChange={setFlagFilter} options={[{ value: 'all', label: '全部' }, { value: 'expiring', label: `${NEAR_DAYS} 天内到期` }, { value: 'overdue', label: '已过有效期' }, { value: 'belowCost', label: '低于成本或成本待核' }, { value: 'superseded', label: '已有新版本' }]} />
-    </Toolbar>
+    <Tabs<QuoteDomain> value={domain} onChange={changeDomain} options={[{ value: 'garment', label: '成衣业务', count: all.filter(q => domainOf(q) === 'garment').length }, { value: 'fabric', label: '面料业务', count: all.filter(q => domainOf(q) === 'fabric').length }]} />
     <Pipeline<StageFilter> value={stageFilter} onChange={setStageFilter} items={[
       { value: 'all', label: '全部', count: stageCount('all'), color: 'var(--mist-ink-2)' },
       { value: 'draft', label: '草稿', count: stageCount('draft'), color: 'var(--mist-ink-3)' },
@@ -220,6 +215,11 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
       { value: 'converted', label: '已转单', count: stageCount('converted'), color: 'var(--mist-ok)' },
       { value: 'closed', label: '未接受 / 已失效', count: stageCount('closed'), color: 'var(--mist-ink-3)' },
     ]} />
+    <Toolbar>
+      <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索报价号、客户、款号或季节")} />
+      {customerOnly && <Pill tone="accent">{customerName(customerOnly)} <TextLink onClick={() => setCustomerOnly('')}>{uiText('清除')}</TextLink></Pill>}
+      <Dropdown<FlagFilter> label={uiText("提醒")} value={flagFilter} onChange={setFlagFilter} options={[{ value: 'all', label: '全部' }, { value: 'expiring', label: `${NEAR_DAYS} 天内到期` }, { value: 'overdue', label: '已过有效期' }, { value: 'belowCost', label: '低于成本或成本待核' }, { value: 'superseded', label: '已有新版本' }]} />
+    </Toolbar>
     <ListDetail drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.code} · ${customerName(selected.customerId)}` : '报价单详情'} drawerSub={selected ? `${selected.currency} ${quoteMoney(selected.total)}` : undefined}
       list={<Card><DataTable ariaLabel={ui`${domain === 'fabric' ? '面料' : '成衣'}报价列表`} loading={loading} rows={rows} rowKey={q => q.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} /></Card>}
       detail={detail} summary={summary} />

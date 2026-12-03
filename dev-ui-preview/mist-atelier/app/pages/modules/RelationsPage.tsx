@@ -208,11 +208,6 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
       </>} />
     {!can && <div className="mist-section"><Banner variant="status" tone="neutral" title={uiText("只读查看")}>{uiText("你的账号没有关系档案写权限，可以查看组织、联系人与在手业务。")}</Banner></div>}
     {error && <FailureNotice title={"关系数据未加载"} detail={error} retry={() => void refresh()} />}
-    <Toolbar>
-      <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索组织、别名、编码、地址或联系人")} />
-      <Dropdown<FlagFilter> label={uiText("提醒")} value={flagFilter} onChange={setFlagFilter} options={[{ value: 'all', label: '全部' }, { value: 'hold', label: '已冻结' }, { value: 'dual', label: '既是客户也是供应商' }, { value: 'noContact', label: '没有联系人' }]} />
-      <Dropdown<StatusFilter> label={uiText("档案")} value={statusFilter} onChange={setStatusFilter} options={[{ value: 'active', label: '使用中' }, { value: 'archived', label: '已归档' }, { value: 'any', label: '全部' }]} />
-    </Toolbar>
     {state && <Pipeline<Identity> value={identity} onChange={setIdentity} items={[
       { value: 'all', label: '全部', count: count('all'), color: 'var(--mist-ink-2)' },
       { value: 'customer', label: '客户', count: count('customer'), color: 'var(--mist-accent)' },
@@ -221,6 +216,11 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
       { value: 'partner', label: '合作伙伴', count: count('partner'), color: 'var(--mist-ink-3)' },
       { value: 'other', label: '其他', count: count('other'), color: 'var(--mist-ink-3)' },
     ]} />}
+    <Toolbar>
+      <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索组织、别名、编码、地址或联系人")} />
+      <Dropdown<FlagFilter> label={uiText("提醒")} value={flagFilter} onChange={setFlagFilter} options={[{ value: 'all', label: '全部' }, { value: 'hold', label: '已冻结' }, { value: 'dual', label: '既是客户也是供应商' }, { value: 'noContact', label: '没有联系人' }]} />
+      <Dropdown<StatusFilter> label={uiText("档案")} value={statusFilter} onChange={setStatusFilter} options={[{ value: 'active', label: '使用中' }, { value: 'archived', label: '已归档' }, { value: 'any', label: '全部' }]} />
+    </Toolbar>
     <ListDetail drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected?.name || '组织档案'} drawerSub={selected ? relationIdentities(selected).length > 1 ? '客户 + 供应商' : CATEGORY_LABEL[selected.category] : undefined}
       list={<Card><DataTable ariaLabel={uiText("关系档案列表")} loading={loading} rows={rows} rowKey={r => r.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} /></Card>}
       detail={detail} summary={summary} />

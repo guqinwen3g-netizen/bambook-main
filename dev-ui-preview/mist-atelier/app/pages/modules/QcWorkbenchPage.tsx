@@ -283,10 +283,6 @@ export function QcWorkbenchPage() {
       </CardButton>; })}
     </div>
     <Tabs<Kind> value={kind} onChange={changeKind} options={[{ value: 'sample', label: '样品评审', count: all.filter(t => t.domain === domain && t.kind === 'sample').length }, { value: 'production', label: '生产检验', count: all.filter(t => t.domain === domain && t.kind === 'production').length }, { value: 'quarantine', label: '退料复检', count: all.filter(t => t.domain === domain && t.kind === 'quarantine').length }, { value: 'incoming', label: '来料检验', count: all.filter(t => t.domain === domain && t.kind === 'incoming').length }, { value: 'patrol', label: '巡检', count: all.filter(t => t.domain === domain && t.kind === 'patrol').length }]} />
-    <Toolbar right={<Segmented ariaLabel={uiText("视图")} value={mode} onChange={value => setMode(value as 'groups' | 'board')} options={[{ value: 'groups', icon: List, ariaLabel: '按工厂分组' }, { value: 'board', icon: Columns3, ariaLabel: '看板视图' }]} />}>
-      <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索任务号、来源、工厂或检查地点")} />
-      <Dropdown<Owner> label={uiText("负责人")} value={owner} onChange={setOwner} options={[{ value: 'all', label: '全部负责人' }, { value: 'mine', label: '我认领的' }, { value: 'unclaimed', label: '待认领' }]} />
-    </Toolbar>
     <Pipeline<StateFilter> value={stateFilter} onChange={setStateFilter} items={[
       { value: 'all', label: '全部', count: stateCount('all'), color: 'var(--mist-ink-2)' },
       { value: 'pending', label: '待认领', count: stateCount('pending'), color: 'var(--mist-warn)' },
@@ -295,6 +291,10 @@ export function QcWorkbenchPage() {
       { value: 'awaiting_business', label: '待业务恢复', count: stateCount('awaiting_business'), color: 'var(--mist-warn)' },
       { value: 'reported', label: '报告已回传', count: stateCount('reported'), color: 'var(--mist-ok)' },
     ]} />
+    <Toolbar right={<Segmented ariaLabel={uiText("视图")} value={mode} onChange={value => setMode(value as 'groups' | 'board')} options={[{ value: 'groups', icon: List, ariaLabel: '按工厂分组' }, { value: 'board', icon: Columns3, ariaLabel: '看板视图' }]} />}>
+      <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索任务号、来源、工厂或检查地点")} />
+      <Dropdown<Owner> label={uiText("负责人")} value={owner} onChange={setOwner} options={[{ value: 'all', label: '全部负责人' }, { value: 'mine', label: '我认领的' }, { value: 'unclaimed', label: '待认领' }]} />
+    </Toolbar>
     <ListDetail freezeLayout={!!dialog} list={list} detail={detail} summary={summary} drawerOpen={drawer && !!current} onDrawerClose={() => setDrawer(false)} drawerTitle={current ? `${current.code} · ${KIND_LABEL[current.kind]}` : 'QC任务'} drawerSub={current ? `${current.factory} · ${current.location}` : undefined} />
     <ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />
     </>}

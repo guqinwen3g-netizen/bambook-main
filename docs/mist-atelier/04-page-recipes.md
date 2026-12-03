@@ -15,7 +15,12 @@
 **用于**：我的工作、业务工具（入口卡片版）。
 
 ## T2 列表 + 预览 · `DevListPage.tsx` · `?view=development`
-**结构**：`PageHeader`（1 个 primary 新建）→ `Tabs`（同模块的子对象）→ `Toolbar`（`SearchField` + `Dropdown`×n，右侧 `Segmented` 列表/看板）→ `Pipeline`（阶段计数筛选）→ `mist-split`：`Card > DataTable`（`selectedKey`、单击预览、双击打开、`empty`、`footer` 含导出+分页）| `Card.mist-preview`（`ObjectStage` 大图 + 标题 + `Facts` + 「打开 xx」primary block 按钮）。
+**结构（2026-12-03 全站列表页统一规范）**：
+1. `PageHeader`：左侧眉标 + 标题，右侧统一收口**全部页面级动作**（1 个 primary 主按钮 + 次级新建/导入/导出，不再拆进工具栏）。无一级 `Tabs` 且紧接 `Toolbar` 时自动呈现 `1px var(--mist-line)` 底线。
+2. `Tabs`（42px 高 + 通栏 1px 底线）：**全站唯一的一级页面 / 业务线 / 大类切换器**；绝不用悬浮 `Segmented` 充当一级导航，也不叠放两排切换条。
+3. `Pipeline` / `StatGrid`（可选）：状态计数条或 KPI 汇总卡**永远放在 `Toolbar` 上方**（先总览、再筛选、紧贴列表）。
+4. `Toolbar`：纯查询控制（`SearchField` + 可选二级 `Segmented` + `Dropdown`×n），**全部左对齐流式排布，控件统一 38px 高**；视图切换（列表/看板）可放右侧。
+5. `mist-split` / `ListDetail`：未选中任何记录时主列表默认 **100% 全宽**（表头完整，不展示空态「选择一条记录」卡片）；点击行后再平滑展开右侧预览 `Card.mist-preview`。
 **看板切换**：同一份数据给 `Kanban`，`onMove` 改阶段 + toast。
 **用于**：开发与寻样、样品仓库、数字档案、关系智库、单据中心、智能邮箱（预览=邮件正文）。
 

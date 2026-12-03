@@ -8,7 +8,7 @@ import {businessNow} from '../../runtime/businessClock';
  */
 import React from 'react';
 import { AlertTriangle, ArrowUpRight, Download, FileText, Gavel, Plus, ShieldAlert, Undo2, ShieldCheck, UserCheck } from 'lucide-react';
-import { Banner, Button, Card, Checklist, DataTable, EmptyState, Facts, MistPage, ObjectCell, PageHeader, Pill, Segmented, SummaryBar, Timeline, type Column, type Tone } from '../../../../../components/mist';
+import { Banner, Button, Card, Checklist, DataTable, EmptyState, Facts, MistPage, ObjectCell, PageHeader, Pill, Segmented, SummaryBar, Tabs, Timeline, Toolbar, type Column, type Tone } from '../../../../../components/mist';
 import type { MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { platformBusinessDate } from '../../../../../server/src/shared/mistPlatform';
 import { RISK_ACTIONS, RISK_ACTION_LABEL, RISK_STATE_LABEL, isHighRisk, isReviewedEscalation, pendingEscalation, riskBusinessOwner, riskEffectiveLevel, riskOwnRefusal, riskSignals, riskSource, riskType, type RiskEscalation, type RiskRecord, type RiskRequestAction, type RiskSignal, type RiskSourceKind, type RiskType } from '../../../../../server/src/shared/mistRisk';
@@ -157,17 +157,17 @@ export function RisksPage() {
       actions={<><Button icon={Download} onClick={exportRows}>{uiText("导出")}</Button>{(canAll || canOrders) && <Button variant="primary" icon={Plus} disabled={locked || !ownOrders.length} title={uiText(ownOrders.length ? undefined : canAll ? '还没有订单' : '没有负责人绑定为你账号的订单')} onClick={() => setDialog(registerSpec())}>{uiText("手工登记")}</Button>}</>} />
     {roleBanner}
     {error && <FailureNotice title={"数据未加载"} detail={error} retry={() => void refresh()} />}
+    <Tabs<Tab> value={tab} onChange={switchTab} options={[{ value: 'signals', label: '预警', count: signals.length }, { value: 'ledger', label: '风险台账', count: risks.length }]} />
     <div className="mist-section" data-risk-summary><SummaryBar items={[
       { label: '未登记预警', value: unregistered.length, hint: unregistered.filter(s => s.level === 'critical').length ? `其中严重 ${unregistered.filter(s => s.level === 'critical').length}` : undefined, hintTone: 'bad' },
       { label: '未关闭风险', value: open.length, hint: open.filter(r => r.planDue && r.planDue < day).length ? `方案逾期 ${open.filter(r => r.planDue && r.planDue < day).length}` : undefined, hintTone: 'warn' },
       { label: '待审批申请', value: escalated.length, hint: escalated.some(r => { const e = pendingEscalation(r)!; return isReviewedEscalation(e) && e.reviewerIds!.includes(meId); }) ? '需要你答复' : undefined, hintTone: 'warn' },
       { label: '本月关闭', value: monthClosed.length },
     ]} /></div>
-    <div className="mist-section mist-row" style={{ flexWrap: 'wrap', gap: 12 }}>
-      <Segmented<Tab> ariaLabel={uiText("内容")} value={tab} onChange={switchTab} options={[{ value: 'signals', label: `预警 · ${signals.length}` }, { value: 'ledger', label: `风险台账 · ${risks.length}` }]} />
+    <Toolbar>
       <Segmented<TypeFilter> ariaLabel={uiText("风险类型")} value={typeFilter} onChange={setTypeFilter} options={[{ value: 'all', label: '全部类型' }, ...typeCounts(tab === 'signals' ? signals : risks.map(r => ({ type: riskType(r) })))]} />
       {tab === 'ledger' && <Segmented<LedgerFilter> ariaLabel={uiText("状态")} value={ledgerFilter} onChange={setLedgerFilter} options={[{ value: 'open', label: `未关闭 ${open.length}` }, { value: 'escalated', label: `待审批 ${escalated.length}` }, { value: 'closed', label: `已关闭 ${risks.length - open.length}` }, { value: 'all', label: '全部' }]} />}
-    </div>
+    </Toolbar>
     <ListDetail freezeLayout={!!dialog} drawerOpen={drawer && !!detail} onDrawerClose={() => setDrawer(false)} drawerTitle={selSignal?.title || selRisk?.title || ''}
       list={<Card>{tab === 'signals'
         ? <DataTable ariaLabel={uiText("风险预警")} loading={loading} rows={signalRows} rowKey={s => s.key} selectedKey={selSignal?.key} density="comfy" onRowClick={s => pick(s.key)} columns={signalCols} empty={<EmptyState icon={ShieldCheck} title={uiText("当前没有预警")} description={uiText("逾期应收、往来冻结、认证到期、供应商暂停、QC 不通过与生产逾期会自动出现在这里。")} />} />

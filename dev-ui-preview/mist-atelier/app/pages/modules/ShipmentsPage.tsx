@@ -10,7 +10,7 @@ import { uiText, ui } from '../../../../../services/interfaceLanguage';
 /** 货运管理：业务发起出运 → 后勤核实装箱、订舱与单证 → 资料回业务对客发送 → 实际离港；按面料 / 成衣业务组分开。 */
 import React from 'react';
 import { Anchor, Boxes, CheckCircle2, Download, FileText, Pencil, Plane, Plus, ScrollText, SearchX, Send, Ship, X } from 'lucide-react';
-import { useToast, FormFooter, BackLink, Banner, Button, Card, CardHeader, Checklist, DataTable, Dropdown, EmptyState, Facts, Field, FormGrid, FormSection, KeyValue, MistPage, Mono, PageHeader, Pill, Pipeline, SearchField, Segmented, Select, TextArea, TextInput, TextLink, Timeline, Toolbar, VerticalSteps, type Column, type Tone } from '../../../../../components/mist';
+import { useToast, FormFooter, BackLink, Banner, Button, Card, CardHeader, Checklist, DataTable, Dropdown, EmptyState, Facts, Field, FormGrid, FormSection, KeyValue, MistPage, Mono, PageHeader, Pill, Pipeline, SearchField, Select, Tabs, TextArea, TextInput, TextLink, Timeline, Toolbar, VerticalSteps, type Column, type Tone } from '../../../../../components/mist';
 import type { MistState, MistShipmentReleaseGate } from '../../../../../server/src/shared/mistWorkspace';
 import type { FulfillmentShipment } from '../../../../../server/src/shared/mistFulfillment';
 import {stableJson} from '../../../../../server/src/shared/stableJson';
@@ -367,11 +367,7 @@ export function ShipmentsPage() {
       </>} />
     {!business && !logistics && <div className="mist-section"><Banner variant="status" tone="neutral" title={uiText("只读查看")}>{uiText("你的账号没有出运业务或后勤权限，可以查看出运与轨迹。")}</Banner></div>}
     {visibleFailure && <FailureNotice title="出运操作未完成" detail={visibleFailure} retry={error ? () => void refresh() : undefined} />}
-    {!state ? <Card><EmptyState icon={Ship} title={uiText(loading?'正在读取出运资料':'出运资料未读取')} /></Card> : <>{!hasOrderContext && <div className="mist-section"><Segmented<Domain> ariaLabel={uiText("业务板块")} value={domain} onChange={changeDomain} options={[{ value: 'garment', label: `成衣业务 · ${scoped.filter(s => s.domain === 'garment').length}` }, { value: 'fabric', label: `面料业务 · ${scoped.filter(s => s.domain === 'fabric').length}` }]} /></div>}
-    <Toolbar>
-      <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索出运号、客户、收货方、港口、订舱号或来源订单")} />
-      <Dropdown<FlagFilter> label={uiText("筛选")} value={flagFilter} onChange={setFlagFilter} options={[{ value: 'all', label: '全部' }, { value: 'mine', label: '我发起的' }, { value: 'overdue', label: '计划出运日已过' }, { value: 'packing', label: '装箱与计划不符' }]} />
-    </Toolbar>
+    {!state ? <Card><EmptyState icon={Ship} title={uiText(loading?'正在读取出运资料':'出运资料未读取')} /></Card> : <>{!hasOrderContext && <Tabs<Domain> value={domain} onChange={changeDomain} options={[{ value: 'garment', label: '成衣业务', count: scoped.filter(s => s.domain === 'garment').length }, { value: 'fabric', label: '面料业务', count: scoped.filter(s => s.domain === 'fabric').length }]} />}
     <Pipeline<StageFilter> value={stageFilter} onChange={setStageFilter} items={[
       { value: 'all', label: '进行中与已出运', count: stageCount('all'), color: 'var(--mist-ink-2)' },
       { value: 'intake', label: '待物流接手', count: stageCount('intake'), color: 'var(--mist-warn)' },
@@ -381,6 +377,10 @@ export function ShipmentsPage() {
       { value: 'departed', label: '已出运', count: stageCount('departed'), color: 'var(--mist-ok)' },
       ...(cancelledCount ? [{ value: 'cancelled' as const, label: '已取消', count: cancelledCount, color: 'var(--mist-ink-3)' }] : []),
     ]} />
+    <Toolbar>
+      <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索出运号、客户、收货方、港口、订舱号或来源订单")} />
+      <Dropdown<FlagFilter> label={uiText("筛选")} value={flagFilter} onChange={setFlagFilter} options={[{ value: 'all', label: '全部' }, { value: 'mine', label: '我发起的' }, { value: 'overdue', label: '计划出运日已过' }, { value: 'packing', label: '装箱与计划不符' }]} />
+    </Toolbar>
     <ListDetail freezeLayout={!!dialog || !!departure} drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.code} · ${selected.customer}` : '出运详情'} drawerSub={selected ? `${MODE_LABEL[selected.mode]} · ${selected.portOfLoading} → ${selected.portOfDischarge}` : undefined}
       list={<Card><DataTable ariaLabel={uiText("出运列表")} loading={loading} rows={rows} rowKey={s => s.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} /></Card>}
       detail={detail} summary={summary} /></>}
