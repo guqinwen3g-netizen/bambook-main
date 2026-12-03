@@ -6,7 +6,7 @@ import { MistRoot, ToastProvider } from '../../../../../components/mist';
 import { AdminAccounts, AdminAuditLog } from './AdminAccounts';
 
 const api = vi.hoisted(() => ({
-  listAccounts: vi.fn(), listRoles: vi.fn(), createAccount: vi.fn(), auditLogs: vi.fn(), exportAuditLogs: vi.fn(),
+  listAccounts: vi.fn(), listRoles: vi.fn(), teams: vi.fn(), createAccount: vi.fn(), auditLogs: vi.fn(), exportAuditLogs: vi.fn(),
 }));
 vi.mock('../../runtime/organization', async orig => ({ ...(await orig<typeof import('../../runtime/organization')>()), organizationApi: api }));
 vi.mock('../../runtime/workspace', () => ({ useMistWorkspace: () => ({ workspace: null, state: null }) }));
@@ -28,6 +28,7 @@ function choose(label: string, value: string) {
 beforeEach(async () => {
   api.listAccounts.mockResolvedValue({ users: [], departments: [{ id: 'company', name: '公司', parentId: null }, { id: 'd1', name: '业务部', parentId: 'company' }] });
   api.listRoles.mockResolvedValue({ roles: [{ id: 'role-sales@c1', name: '业务员', permissions: [], isSystem: true }] });
+  api.teams.mockResolvedValue({ teams: [] });
   api.createAccount.mockReset();
   api.auditLogs.mockReset();
   api.exportAuditLogs.mockReset();

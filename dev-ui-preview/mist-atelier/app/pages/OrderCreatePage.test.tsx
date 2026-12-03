@@ -122,7 +122,7 @@ it('selects the receiving garment member by account ID for an internal fabric or
 });
 
 it('shows and requires quantity evidence after choosing size basis for an internal garment order',async()=>{
-  input('订单用途','internal');input('内部用途','衬衫样衣留用');
+  const kindSelect=getByRole(host,'combobox',{name:'订单用途'}) as HTMLSelectElement;await act(async()=>{kindSelect.value='internal';kindSelect.dispatchEvent(new Event('change',{bubbles:true}));});input('内部用途','衬衫样衣留用');
   await enterLine('10','0');await next();input('交期','2026-11-20');
   await act(async()=>getByRole(host,'combobox',{name:'数量口径'}).click());
   await act(async()=>getByRole(getByRole(document.body,'listbox'),'option',{name:'按尺码'}).click());

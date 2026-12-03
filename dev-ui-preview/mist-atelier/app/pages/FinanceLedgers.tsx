@@ -48,7 +48,25 @@ export function FinanceLedgers() {
         </div>)}
         {supplierId && !statement.length && <EmptyState compact title={uiText('该期间没有往来')} />}
       </>}
-      {tab === 'vouchers' && <div className="mist-row"><Field label={uiText('月份')}><TextInput aria-label={uiText('凭证月份')} type="month" value={month} onChange={e => setMonth(e.target.value)} /></Field><span className="mist-spacer" /><Button variant="primary" onClick={() => { const lines = monthlyVouchers(state, month); downloadModuleXlsx(`凭证-${month}.xlsx`, [{ name: '凭证', headers: VOUCHER_HEADERS, rows: lines.map(voucherRow) }]); }}>{uiText('导出凭证 Excel')}</Button></div>}
+      {tab === 'vouchers' && (() => {
+        const lines = monthlyVouchers(state, month);
+        const debitMinor = lines.reduce((sum, l) => sum + (l.debit != null ? Math.round(l.debit * 100) : 0), 0);
+        const creditMinor = lines.reduce((sum, l) => sum + (l.credit != null ? Math.round(l.credit * 100) : 0), 0);
+        const missingRate = lines.filter(l => l.rate == null).length;
+        const balanced = debitMinor === creditMinor;
+        return <div className="mist-col">
+          <div className="mist-row" style={{ flexWrap: 'wrap', gap: 12 }}>
+            <Field label={uiText('月份')}><TextInput aria-label={uiText('凭证月份')} type="month" value={month} onChange={e => setMonth(e.target.value)} /></Field>
+            <span className="mist-spacer" />
+            <Button variant="primary" disabled={!lines.length} onClick={() => downloadModuleXlsx(`凭证-${month}.xlsx`, [{ name: '凭证', headers: VOUCHER_HEADERS, rows: lines.map(voucherRow) }])}>{uiText('导出凭证 Excel')}</Button>
+          </div>
+          {lines.length ? <div className="mist-row" style={{ flexWrap: 'wrap', gap: 8 }} data-voucher-summary>
+            <span className="mist-note">{uiText(`${month} 共 ${lines.length} 条分录 · 借方合计 ${fmt(debitMinor / 100, 2)} CNY · 贷方合计 ${fmt(creditMinor / 100, 2)} CNY`)}</span>
+            <Pill tone={balanced ? 'ok' : 'bad'}>{uiText(balanced ? '借贷平衡' : '存在借贷差额')}</Pill>
+            {missingRate > 0 && <Pill tone="warn">{uiText(`${missingRate} 条外币分录缺当月月末汇率`)}</Pill>}
+          </div> : <EmptyState compact title={uiText(`${month} 暂无可导出的财务分录`)} />}
+        </div>;
+      })()}
     </div>
   </Card>;
 }
