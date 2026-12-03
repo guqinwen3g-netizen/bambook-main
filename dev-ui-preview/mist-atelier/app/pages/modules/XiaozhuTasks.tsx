@@ -33,7 +33,7 @@ export function XiaozhuTasks({ open, onClose, refreshSignal, onTaskUpdate }: { o
   return <Drawer open={open} onClose={onClose} size="lg" title={uiText('任务')} tone="ai">
     {!canChat ? <Banner tone="warn" title={uiText('无 AI 使用权限')} /> : <div className="mist-col">
       {error && <FailureNotice title={'未完成'} detail={error} />}
-      <AgentTasks onConnections={() => go('account', undefined, { section: 'connections' })} refreshSignal={refreshSignal} onTaskUpdate={onTaskUpdate} />
+      <AgentTasks chatLed onConnections={() => go('account', undefined, { section: 'connections' })} refreshSignal={refreshSignal} onTaskUpdate={onTaskUpdate} />
       {usage?.today && <KeyValue items={[
         { label: uiText('今日用量'), value: `${usage.today.tasks} / ${usage.today.taskLimit} 项 · 模型调用 ${usage.today.turns} / ${usage.today.turnLimit} 次` },
         ...(usage.today.companyTurnLimit !== undefined ? [{ label: uiText('公司今日'), value: `模型调用 ${usage.today.companyTurns ?? 0} / ${usage.today.companyTurnLimit} 次` }] : []),

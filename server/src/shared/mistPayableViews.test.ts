@@ -35,4 +35,18 @@ describe('payables views', () => {
     const later = payablesAging(state, '2026-10-25')[0];
     expect(later.buckets['1-30']).toBe(20000);
   });
+  it('excludes unlinked payment plans from payment outlook once the contract is fully invoiced and paid', () => {
+    let state = createMistState(ctx(), 'demo'); state.payables!.bills = []; state.payables!.plans = [];
+    const po = state.fulfillment.purchases.find(p => p.code === 'PO-2026-00001')!;
+    const rcpt = state.fulfillment.receipts.find(r => r.purchaseId === po.id);
+    if (rcpt) rcpt.quantity = po.quantity;
+    const fullAmount = Math.round(po.quantity * po.price * 100) / 100;
+    state = applyMistCommand(state, { type: 'payable.plan.register', payload: { purchaseId: po.id, stage: 'final', amount: 10000, trigger: '发货后', basis: '合同', due: '2026-10-01' } } as never, ctx()).state;
+    expect(paymentOutlook(state as MistState, '2026-10-14', 4)[0].items.some(i => i.kind === 'plan')).toBe(true);
+    state = applyMistCommand(state, bill(po.supplierId, po.id, fullAmount, 'V-FULL', '2026-10-01', '2026-10-10') as never, ctx()).state;
+    const regBill = state.payables!.bills[0];
+    state.payables!.payments.push({ id: 'pay-full', code: 'PAY-FULL', supplierId: po.supplierId, supplier: po.supplier, currency: po.currency, amount: fullAmount, date: '2026-10-12', reference: 'REF-1', actor: '财务-林', createdAt: '2026-10-12T00:00:00Z', fileIds: [] } as never);
+    state.payables!.allocations.push({ id: 'alloc-full', supplierPaymentId: 'pay-full', billId: regBill.id, amount: fullAmount, currency: po.currency, at: '2026-10-12T00:00:00Z', actor: '财务-林' } as never);
+    expect(paymentOutlook(state as MistState, '2026-10-14', 4).flatMap(w => w.items)).toEqual([]);
+  });
 });
