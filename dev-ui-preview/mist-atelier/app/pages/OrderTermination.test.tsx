@@ -93,7 +93,7 @@ it('hides voided and cancelled orders from the list and in-transit count by defa
   render('orders');
   expect(host.textContent).not.toContain('SO-VOID'); expect(host.textContent).not.toContain('SO-CANCEL');
   expect(host.textContent).toContain(base.code);
-  expect(host.textContent).toContain('全部（不含作废 / 取消）');
+  expect(host.textContent).toContain('全部有效');
 });
 
 it.each(['draft','approved'] as const)('does not offer ordinary termination controls for a %s source-bound replacement',status=>{
