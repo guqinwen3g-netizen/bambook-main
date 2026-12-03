@@ -44,7 +44,7 @@ export function renderLesson(lesson, capture, { assetVersion = '' } = {}) {
  <div class="lesson-work">
   <div class="lesson-side">${lesson.steps.map(stepPanel).join('')}</div>
   <div class="lesson-stage" data-stage>
-   <p class="lesson-player-state" data-player-state aria-live="polite">也可以直接点亮起的位置练习</p>
+   <p class="lesson-player-state" data-player-state aria-live="polite">直接点亮起的位置，一步步跟着操作</p>
    <div class="lesson-media-error" data-media-error role="alert" hidden><p>画面未能加载，请重新加载课程。</p><button type="button" data-media-reload>重新加载课程</button></div>
    <div class="shot" data-shot>
     <div class="shot-camera" data-camera>
@@ -168,7 +168,7 @@ function lessonMain(doc) {
     const say = (text, ms = 2200) => { clearTimeout(hintTimer); hint.textContent = text; hint.hidden = !text; if (text) hintTimer = setTimeout(() => { hint.hidden = true; }, ms); };
     const setPlayer = (label, pressed, status) => { play.textContent = narrow() ? label.slice(0, 1) : label; play.setAttribute('aria-label', label.slice(2).trim()); play.dataset.state = pressed ? 'playing' : 'idle'; playerState.textContent = status; };
     const mediaControls = () => { play.disabled = mediaFailed || (mediaLoading && !playing); replay.disabled = hotspot.disabled = mediaFailed || mediaLoading; next.disabled = mediaFailed || mediaLoading || !done.hidden; };
-    const idle = () => { playing = false; mediaControls(); setPlayer('▶ 播放演示', false, mediaFailed ? '画面未能加载' : mediaLoading ? '正在加载画面…' : !done.hidden ? '本课已完成，可查看下方交接' : completed.has(step) ? '这一步已完成，可以点「下一步」' : '也可以直接点亮起的位置练习'); };
+    const idle = () => { playing = false; mediaControls(); setPlayer('▶ 播放演示', false, mediaFailed ? '画面未能加载' : mediaLoading ? '正在加载画面…' : !done.hidden ? '本课已完成，可查看下方交接' : completed.has(step) ? '本步已完成，可继续点亮起位置或点「下一步」' : '直接点亮起的位置，一步步跟着操作'); };
     const loadImage = (element, src, r) => new Promise(resolve => {
       const epoch = loadEpoch, started = Date.now(); mediaLoading = true; mediaFailed = false; mediaError.hidden = true; mediaControls();
       if (!r?.paused) playerState.textContent = '正在加载画面…';
@@ -198,11 +198,27 @@ function lessonMain(doc) {
       const ok = !r || await wait(r, 450); if (!ok || epoch !== loadEpoch) return false;
       img.src = src; imgNext.style.opacity = '0'; imgNext.hidden = true; return true;
     };
-    const showFrame = (i, r) => {
-      target = frames[i]; place(spot, target); place(hotspot, target); place(valueBox, target);
-      hotspot.setAttribute('aria-label', target.tip); hotspot.hidden = false; spot.hidden = false;
-      valueBox.hidden = true; valueBox.textContent = ''; valueBox.className = 'shot-value'; tip.hidden = true;
-      return loadImage(img, target.src, r);
+    const hideTarget = () => {
+      shot.removeAttribute('data-dim'); shot.removeAttribute('data-practice');
+      hotspot.hidden = true; spot.hidden = true; tip.hidden = true; cursor.hidden = true;
+      valueBox.hidden = true; valueBox.textContent = ''; valueBox.className = 'shot-value';
+    };
+    const revealTarget = (f, practice) => {
+      place(spot, f); place(hotspot, f); place(valueBox, f);
+      hotspot.setAttribute('aria-label', f.tip);
+      spot.hidden = false; hotspot.hidden = false;
+      shot.setAttribute('data-dim', '');
+      if (practice) shot.setAttribute('data-practice', ''); else shot.removeAttribute('data-practice');
+    };
+    const showFrame = async (i, r, { crossfade = false } = {}) => {
+      target = frames[i];
+      hideTarget();
+      const sameSrc = img.getAttribute('src') === target.src && img.complete && img.naturalWidth > 0;
+      const hasPrev = Boolean(img.getAttribute('src')) && img.complete && img.naturalWidth > 0;
+      const ok = sameSrc ? true : (crossfade && hasPrev ? await swap(target.src, r) : await loadImage(img, target.src, r));
+      if (!ok || r?.cancelled) return false;
+      if (typeof img.decode === 'function') await img.decode().catch(() => {});
+      return !r?.cancelled;
     };
     const moveCursor = (x, y) => { cursorAt = { x, y }; cursor.style.left = pct(x); cursor.style.top = pct(y); };
     const perform = async (r, f) => {
@@ -230,22 +246,31 @@ function lessonMain(doc) {
       done.hidden = false; next.disabled = true; next.textContent = '已完成'; playerState.textContent = '本课已完成，可查看下方交接'; done.querySelector('h2').focus({ preventScroll: true });
     };
     const stop = () => { loadEpoch++; mediaLoading = false; if (run) { run.cancelled = true; run = null; } imgNext.hidden = true; cursor.classList.remove('click'); };
-    // 练习：先给全局画面，片刻后推近到操作位置并亮起，读者知道这一步在页面的哪里。
-    const go = (i, user) => {
+    // 练习：先确保新画面完全呈现，再亮起高光并推近到操作位置，避免高光先于弹窗/容器出现。
+    const go = (i, user, { crossfade = false } = {}) => {
       stop(); step = Math.max(0, Math.min(frames.length - 1, i)); markStep();
       done.hidden = true; say(''); completed.delete(step); rail[step].classList.remove('done');
-      setCamera(1); cursor.hidden = true; shot.setAttribute('data-dim', ''); shot.setAttribute('data-practice', '');
+      hideTarget(); setCamera(1);
       const r = run = { cancelled: false, paused: false };
-      showFrame(step, r).then(ok => ok && wait(r, 550)).then(ok => ok && (zoomTo(target), wait(r, 850))).then(ok => { if (ok && run === r) { showTip(target); run = null; } });
+      showFrame(step, r, { crossfade })
+        .then(ok => ok && wait(r, crossfade ? 220 : 280))
+        .then(ok => {
+          if (!ok || run !== r) return false;
+          revealTarget(target, true);
+          zoomTo(target);
+          return wait(r, 750);
+        })
+        .then(ok => { if (ok && run === r) { showTip(target); run = null; } });
       idle();
       if (user && narrow()) $('[data-stage]').scrollIntoView?.({ block: 'start' });
     };
     const demoStep = async r => {
       const f = frames[step];
-      if (!await showFrame(step, r)) return false;
-      shot.setAttribute('data-dim', ''); shot.removeAttribute('data-practice'); setCamera(1);
+      setCamera(1);
+      if (!await showFrame(step, r, { crossfade: true })) return false;
+      if (!await wait(r, 250)) return false;
+      revealTarget(f, false);
       cursor.hidden = false; moveCursor(cursorAt.x, cursorAt.y);
-      if (!await wait(r, 350)) return false;
       zoomTo(f); if (!await wait(r, 650)) return false;
       showTip(f);
       if (!await perform(r, f)) return false;
@@ -258,9 +283,8 @@ function lessonMain(doc) {
         if (!await demoStep(r)) return;
         if (step === frames.length - 1) { await finish(r); break; }
         if (!await wait(r, 250)) return;
-        tip.hidden = true; setCamera(1); if (!await wait(r, 350)) return;
+        hideTarget(); setCamera(1); if (!await wait(r, 280)) return;
         step++; markStep(); completed.delete(step); rail[step].classList.remove('done');
-        if (!await swap(frames[step].src, r)) return;
       }
       if (run === r) run = null; idle();
     };
@@ -277,7 +301,24 @@ function lessonMain(doc) {
     });
     hotspot.addEventListener('click', async event => {
       event.stopPropagation(); if (completed.has(step) || playing) return;
-      stop(); zoomTo(target); showTip(target); await perform(null, target); complete(); idle();
+      stop();
+      const r = run = { cancelled: false, paused: false };
+      const currentStep = step, f = frames[currentStep];
+      complete();
+      zoomTo(f); showTip(f);
+      cursor.hidden = false; moveCursor(f.x + Math.min(f.w * .5, .03), f.y + f.h * .55);
+      cursor.classList.remove('click'); void cursor.offsetWidth; cursor.classList.add('click');
+      if (f.kind === 'check') { valueBox.className = 'shot-value check'; valueBox.hidden = false; }
+      if (f.kind === 'type' || f.kind === 'select') { valueBox.hidden = false; valueBox.textContent = f.value; }
+      const holdMs = (f.kind === 'type' || f.kind === 'select') ? 450 : 300;
+      if (!await wait(r, holdMs) || run !== r) return;
+      if (currentStep === frames.length - 1) {
+        await finish(r);
+        if (run === r) run = null;
+        idle();
+      } else {
+        go(currentStep + 1, false, { crossfade: true });
+      }
     });
     shot.addEventListener('click', () => { if (!completed.has(step) && !playing && done.hidden) say('点击亮起的位置'); });
     $$('[data-choice]').forEach(b => b.addEventListener('click', () => {
@@ -286,18 +327,18 @@ function lessonMain(doc) {
       reply.hidden = false; reply.textContent = b.dataset.reply;
     }));
     rail.forEach((b, i) => b.addEventListener('click', () => go(i, true)));
-    prev.addEventListener('click', () => go(step - 1, true));
+    prev.addEventListener('click', () => go(step - 1, true, { crossfade: true }));
     next.addEventListener('click', () => {
       if (step === frames.length - 1) { stop(); if (!completed.has(step)) complete(); idle(); void finish(null); return; }
       if (!completed.has(step)) complete();
-      go(step + 1, true); panels[step].querySelector('h2').focus({ preventScroll: true });
+      go(step + 1, true, { crossfade: true }); panels[step].querySelector('h2').focus({ preventScroll: true });
     });
     $('[data-lesson-restart]').addEventListener('click', () => { completed.clear(); rail.forEach(b => b.classList.remove('done')); go(0); lesson.scrollIntoView?.({ block: 'start' }); });
     $('[data-media-reload]').addEventListener('click', () => globalThis.location.reload());
     const refresh = () => {
       if (!mediaFailed && !mediaLoading && (!img.complete || !img.naturalWidth)) {
         const r = run = { cancelled: false, paused: false };
-        void showFrame(step, r).then(ok => { if (ok && run === r) { zoomTo(target); showTip(target); run = null; } });
+        void showFrame(step, r).then(ok => { if (ok && run === r) { revealTarget(target, !completed.has(step)); zoomTo(target); showTip(target); run = null; } });
       } else if (cam.z > 1 && done.hidden) zoomTo(target); else setCamera(1);
     };
     globalThis.addEventListener?.('resize', () => { if (!lesson.hidden) refresh(); });
