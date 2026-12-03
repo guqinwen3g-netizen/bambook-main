@@ -268,10 +268,12 @@ export function searchManualGuides(query: string, options: { currentView?: strin
 
   const picked: ManualGuideHit[] = [];
   const seenTitles = new Set<string>();
+  const seenModules = new Set<string>();
   for (const { entry } of scored) {
     if (picked.length >= limit) break;
-    if (seenTitles.has(entry.title)) continue;
+    if (seenTitles.has(entry.title) || seenModules.has(entry.module)) continue;
     seenTitles.add(entry.title);
+    seenModules.add(entry.module);
     picked.push({
       id: entry.id,
       title: entry.title,

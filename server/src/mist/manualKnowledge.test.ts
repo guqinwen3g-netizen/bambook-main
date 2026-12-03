@@ -29,4 +29,11 @@ describe('manualKnowledge software operation retrieval', () => {
     expect(hits.length).toBeGreaterThan(0);
     expect(hits.map(h => h.content).join('\n')).toContain('账户与余额');
   });
+
+  it('deduplicates by module so cross-module compound questions retrieve both topics', () => {
+    const hits = searchManualGuides('登记退税申报按钮灰色提示暂无可配专票怎么办？另外成品面料直采要不要建委外加工单？', { currentView: 'reports', limit: 3 });
+    const combined = hits.map(h => `${h.title}\n${h.content}`).join('\n');
+    expect(combined).toContain('核对票种');
+    expect(combined).toContain('成品面料直采');
+  });
 });
