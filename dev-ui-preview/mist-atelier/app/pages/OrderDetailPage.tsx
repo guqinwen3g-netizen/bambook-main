@@ -215,6 +215,10 @@ export function OrderDetailPage() {
   const [edit, setEdit] = React.useState({ season: '', due: '', ownerId: '',reason:'' }), [note, setNote] = React.useState('');
   const editSource=React.useRef('');
   const [working, setWorking] = React.useState(false), [failure, setFailure] = React.useState('');
+  // 交接前核对支持乐观连点并按序提交，避免勾选第一项时锁死其余复选框造成卡顿。
+  const [optimisticChecks, setOptimisticChecks] = React.useState<Record<string, boolean>>({});
+  const [checklistSyncing, setChecklistSyncing] = React.useState(0);
+  const checklistQueue = React.useRef<Promise<void> | null>(null);
   // 用印人生成 PI / SC 时可选择加盖印章；其他人生成不带章（服务端同样校验用印人与事由）。
   const seals = usableSeals(state, session?.user?.id), [sealPick, setSealPick] = React.useState<{ kind: 'PI' | 'SC'; sealId: string; reason: string } | null>(null);
   // Page-level failures go to the shell's bottom-right card; dialog failures stay inside their dialog.
@@ -223,7 +227,7 @@ export function OrderDetailPage() {
   const busy=working||loading||saving||!!pending;
   React.useEffect(() => { setLineId(route.orderLineId ?? null); setFailure(''); }, [route.id, route.orderLineId]);
   React.useEffect(()=>{setLineEditorId(null);},[scope,lineId]);
-  React.useEffect(()=>{operation.current=false;setWorking(false);setDocumentOpen(false);setEditOpen(false);setHandoffOpen(false);setContractOpen(false);setContractSubmit(false);setReviewRoundId(null);setNote('');setFailure('');},[scope]);
+  React.useEffect(()=>{operation.current=false;setWorking(false);setOptimisticChecks({});setChecklistSyncing(0);checklistQueue.current=null;setDocumentOpen(false);setEditOpen(false);setHandoffOpen(false);setContractOpen(false);setContractSubmit(false);setReviewRoundId(null);setNote('');setFailure('');},[scope]);
   const selectedLine = lines.find(line => line.id === lineId);
   const productions = (state?.productions ?? []).filter(item => item.orderId === order?.id && !item.closed);
   const invoices = (state?.invoices ?? []).filter(item => item.orderId === order?.id);
@@ -285,7 +289,35 @@ export function OrderDetailPage() {
   const lateDays = !locked && order.due && order.state !== '已出运' && (order.progress ?? 0) < 100 ? Math.round((Date.parse(businessToday() + 'T00:00:00Z') - Date.parse(order.due + 'T00:00:00Z')) / 86400000) : 0;
   const replacement=!!order.replacementSource;
   if(route.section==='internal-delivery-new')return <InternalDeliveryCreate key={scope} order={order} onClose={()=>go('orders/detail',order.id,{section:order.type})}/>;
-  const handoffChecks = order.checklist.filter(item => (MIST_ORDER_CHECKLIST as readonly string[]).includes(item.label)), handoffReady = handoffChecks.length === MIST_ORDER_CHECKLIST.length && handoffChecks.every(item => item.done);
+  const effectiveChecklist = order.checklist.map(item => item.id in optimisticChecks ? { ...item, done: optimisticChecks[item.id] } : item);
+  const toggleChecklistItem = (item: MistOrder['checklist'][number]) => {
+    if (locked || !canWriteOrders) return;
+    const nextDone = !(item.id in optimisticChecks ? optimisticChecks[item.id] : item.done);
+    const bound = scope;
+    setFailure('');
+    setOptimisticChecks(prev => ({ ...prev, [item.id]: nextDone }));
+    setChecklistSyncing(n => n + 1);
+    const execute = async () => {
+      try {
+        await run({ type: 'order.checklist', payload: { orderId: order.id, itemId: item.id, done: nextDone } });
+      } catch (problem) {
+        if (alive.current && activeScope.current === bound) {
+          setOptimisticChecks(prev => { const next = { ...prev }; delete next[item.id]; return next; });
+          const message = problem instanceof Error ? problem.message : '保存失败，请重试';
+          setFailure(message);
+        }
+      } finally {
+        if (alive.current && activeScope.current === bound) {
+          setChecklistSyncing(n => Math.max(0, n - 1));
+          setOptimisticChecks(prev => { if (prev[item.id] !== nextDone) return prev; const next = { ...prev }; delete next[item.id]; return next; });
+        }
+      }
+    };
+    const next = checklistQueue.current ? checklistQueue.current.then(execute) : execute();
+    checklistQueue.current = next;
+    void next.finally(() => { if (checklistQueue.current === next) checklistQueue.current = null; });
+  };
+  const handoffChecks = effectiveChecklist.filter(item => (MIST_ORDER_CHECKLIST as readonly string[]).includes(item.label)), handoffReady = handoffChecks.length === MIST_ORDER_CHECKLIST.length && handoffChecks.every(item => item.done);
   return <MistPage>
     <BackLink onClick={() => go('orders', undefined, { customerId: route.customerId,section:order.type })}>{uiText("订单管理")}</BackLink>
     <PageHeader description={<>{ui`${order.customer} · ${order.season} · ${lines.length} 个条目 · 负责人 ${order.owner}`}{teams.length ? <span className="mist-team-origin" data-team-origin>{uiText(` · 所在小组 ${teams.join('、')}`)}</span> : null}</>} eyebrow={uiText("订单履约 · 订单")} title={uiText(order.code)}
@@ -313,7 +345,7 @@ export function OrderDetailPage() {
     <section className="mist-grid">
       <Card className={internal?"mist-col-12":"mist-col-8"}><CardHeader title={uiText("条目")} tools={<span className="mist-muted">{uiText("生产 · 已 QC")}</span>} /><DataTable density={density} ariaLabel={uiText("订单条目")} rows={lines} rowKey={line => line.id} onRowClick={line => {setLineId(line.id);go('orders/detail',order.id,{customerId:route.customerId,section:order.type,orderLineId:line.id});}} columns={columns} /></Card>
       {!internal&&<div className="mist-col mist-col-4">
-        <Card><CardHeader title={uiText("出运准备")} tools={<span className="mist-muted">{order.checklist.filter(item => item.done).length} / {order.checklist.length}</span>} /><Checklist items={order.checklist} onToggle={busy||locked||!canWriteOrders ? undefined : index => { const item = order.checklist[index]; void act({ type: 'order.checklist', payload: { orderId: order.id, itemId: item.id, done: !item.done } }); }} /></Card>
+        <Card><CardHeader title={uiText("出运准备")} tools={<span className="mist-muted">{effectiveChecklist.filter(item => item.done).length} / {effectiveChecklist.length}</span>} /><Checklist items={effectiveChecklist} onToggle={locked||!canWriteOrders ? undefined : index => toggleChecklistItem(effectiveChecklist[index])} /></Card>
         {!mergedSourceWithoutLines&&<Card><CardHeader title={uiText("收款")} />{replacement?<KeyValue items={[{label:'客户收款',value:uiText('无需收款')}]}/>:remaining === null ? <Banner variant="notice" tone="warn" title={uiText("待核对订单金额")}>{uiText("金额核对完成后显示收款比例。")}</Banner> : <Donut centerLabel="已收" slices={[{ label: '已确认到账', value: received.total!, display: amountLabel(received.total), color: 'var(--mist-accent)' }, { label: '合同待收', value: remaining, display: amountLabel(remaining), color: 'transparent' }]} caption={<><span className="mist-note">{uiText("已核销 ")}{amountLabel(reconciled.total)} {order.currency}</span><Button variant="quiet" onClick={() => go('payment-vouchers',undefined,{section:'funding:'+order.id,customerId:order.customerId})}>{uiText("查看收款核销")}</Button></>} />}</Card>}
       </div>}
     </section>
@@ -354,8 +386,8 @@ export function OrderDetailPage() {
     <Dialog open={!!selectedRound} onClose={()=>setReviewRoundId(null)} title={uiText("主单审批提交快照")}>{selectedRound&&<><KeyValue items={[{label:'合同',value:selectedRound.snapshot.contract.poNumber||selectedRound.snapshot.contract.internalPurpose},...(selectedRound.snapshot.contract.kind==='internal'?[{label:'接收团队 / 负责人',value:selectedRound.snapshot.contract.receiver}]:[]),{label:'交期',value:selectedRound.snapshot.due},...(selectedRound.snapshot.contract.kind==='internal'?[{label:'交接约定',value:selectedRound.snapshot.contract.paymentNote}]:replacement?[{label:'客户收款',value:uiText('无需收款')}]:[{label:'付款条件',value:(selectedRound.snapshot.contract.paymentMethod==='OTHER'?uiText('其他'):selectedRound.snapshot.contract.paymentMethod)+' · '+selectedRound.snapshot.contract.paymentNote},...(selectedRound.snapshot.contract.paymentMethod==='TT'?[{label:'出运前累计收款',value:selectedRound.snapshot.contract.preShipmentPercent==null?uiText('待核对'):selectedRound.snapshot.contract.preShipmentPercent+'%'}]:[])]),{label:'实际审批人',value:selectedRound.decidedName||selectedRound.decidedBy||'待决定'},...selectedRound.snapshot.lines.map(line=>({label:line.style+' · '+line.name,value:`${line.qty} ${line.unit} × ${line.price} ${selectedRound.snapshot.currency}${order.type==='garment'?` · ${garmentFulfillmentLabel(line)} · CMT 包含：${cmtIncludedLabel(line)}`:''}`}))]}/>{selectedRound.snapshot.contract.confirmationFileIds.map(id=>{const file=state?.files.find(f=>f.id===id);return file?<div className="mist-file-row" key={id}><FileName file={file} files={selectedRound.snapshot.contract.confirmationFileIds.map(x=>state?.files.find(f=>f.id===x))}/><Button variant="quiet" onClick={()=>void workspace.downloadFile(file).catch(error=>setFailure(error.message))}>{uiText("下载")}</Button></div>:null;})}</>}</Dialog>
     <OrderContractDialog key={`contract:${scope}`} order={order} open={contractOpen} submit={contractSubmit} onClose={()=>{setContractOpen(false);setContractSubmit(false);}}/>
     <OrderLineDialog key={`line:${scope}`} order={order} line={lines.find(line=>line.id===lineEditorId)||null} lines={lines} onClose={()=>setLineEditorId(null)}/>
-    <Dialog open={handoffOpen} onClose={() => { if (!busy) setHandoffOpen(false); }} title={uiText("交接后勤")} description={uiText(`${order.code} · ${order.customer}`)} footer={<><Button onClick={() => setHandoffOpen(false)} disabled={busy}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={!handoffReady} onClick={() => void act({ type: 'order.handoff', payload: { orderId: order.id, note } }, () => { setHandoffOpen(false); setNote(''); toast('已交接后勤'); })}>{uiText("确认交接")}</Button></>}>
-      {failure && <Banner tone="bad" title={uiText("交接失败")}>{failure}</Banner>}<div className="mist-field" role="group" aria-label={uiText('交接前核对')}><span className="mist-field-label">{uiText('交接前核对')}</span><Checklist items={handoffChecks} onToggle={busy||locked||!canWriteOrders ? undefined : index => { const item = handoffChecks[index]; void act({ type: 'order.checklist', payload: { orderId: order.id, itemId: item.id, done: !item.done } }); }} /></div><Field label={uiText("交接说明")}><TextArea value={note} onChange={event => setNote(event.target.value)} /></Field>
+    <Dialog open={handoffOpen} onClose={() => { if (!busy && !checklistSyncing) setHandoffOpen(false); }} title={uiText("交接后勤")} description={uiText(`${order.code} · ${order.customer}`)} footer={<><Button onClick={() => setHandoffOpen(false)} disabled={busy || checklistSyncing > 0}>{uiText("取消")}</Button><Button variant="primary" loading={busy || checklistSyncing > 0} disabled={!handoffReady || checklistSyncing > 0} onClick={() => void act({ type: 'order.handoff', payload: { orderId: order.id, note } }, () => { setHandoffOpen(false); setNote(''); toast('已交接后勤'); })}>{uiText("确认交接")}</Button></>}>
+      {failure && <Banner tone="bad" title={uiText("交接失败")}>{failure}</Banner>}<div className="mist-field" role="group" aria-label={uiText('交接前核对')}><span className="mist-field-label">{uiText('交接前核对')}</span><Checklist items={handoffChecks} onToggle={locked||!canWriteOrders ? undefined : index => toggleChecklistItem(handoffChecks[index])} /></div><Field label={uiText("交接说明")}><TextArea value={note} onChange={event => setNote(event.target.value)} /></Field>
     </Dialog>
   </MistPage>;
 }

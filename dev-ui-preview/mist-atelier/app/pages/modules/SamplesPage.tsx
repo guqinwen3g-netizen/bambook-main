@@ -115,12 +115,16 @@ export function SamplesPage() {
   const sourceProduction = route.productionId ? shipmentProductions.find(branch => branch.id === route.productionId) : uniqueProduction;
   const contextProduction = hasShipmentContext ? sourceProduction : state?.productions.find(branch => branch.id === route.productionId);
   const hasProductionContext = !!route.productionId && !hasShipmentContext;
-  const requestsTab = route.section === 'requests' && !hasShipmentContext && !hasProductionContext;
+  const hasOrderLineContext = !!route.orderLineId && !hasShipmentContext && !hasProductionContext;
+  const contextOrderLine = hasOrderLineContext ? state?.orderLines.find(line => line.id === route.orderLineId) : undefined;
+  const contextOrder = contextOrderLine ? state?.orders.find(order => order.id === contextOrderLine.orderId) : undefined;
+  const orderLineProductions = contextOrderLine ? (state?.productions || []).filter(branch => branch.lineId === contextOrderLine.id && branch.orderId === contextOrderLine.orderId && !branch.closed) : [];
+  const requestsTab = route.section === 'requests' && !hasShipmentContext && !hasProductionContext && !hasOrderLineContext;
   const openRequests = state ? readSampleRequests(state).filter(r => r.state === 'open').length : 0;
   const invalidProduction = hasProductionContext && !!state && !contextProduction;
   const canCreate = can && !invalidProduction && !(hasProductionContext && contextProduction?.closed) && !(hasShipmentContext&&shipmentHasDeparted(sourceShipment));
-  const contextLine = state?.orderLines.find(line => line.id === contextProduction?.lineId && line.orderId === contextProduction.orderId);
-  const contextDomain = sourceShipment?.domain || state?.orders.find(order => order.id === contextProduction?.orderId)?.type;
+  const contextLine = contextOrderLine || state?.orderLines.find(line => line.id === contextProduction?.lineId && line.orderId === contextProduction.orderId);
+  const contextDomain = sourceShipment?.domain || contextOrder?.type || state?.orders.find(order => order.id === contextProduction?.orderId)?.type;
   const contextShelf: Shelf | undefined = contextDomain === 'fabric' || contextDomain === 'garment' ? contextDomain : undefined;
   const invalidShipment = hasShipmentContext && !!state && (!sourceShipment || !shipmentProductions.length);
   const sourceHint = invalidProduction ? '生产单已不可用' : hasProductionContext && contextProduction?.closed ? '生产单已关闭' : invalidShipment ? '本票出运或生产来源已不可用' : hasShipmentContext && route.productionId && !sourceProduction ? '请选择本票生产来源' : hasShipmentContext && shipmentProductions.length > 1 ? '请选择本次船样的生产来源' : undefined;
@@ -130,7 +134,9 @@ export function SamplesPage() {
   // Filter physical samples before grouping or selecting a row; a stale selected ID cannot escape the branch.
   const inProduction = (sample: FulfillmentSample) => !hasProductionContext || !!contextProduction && sample.source.kind === 'orderLine'
     && sample.source.productionId === contextProduction.id && sample.source.orderId === contextProduction.orderId && sample.source.lineId === contextProduction.lineId;
-  const allRows = ledgerRows((state?.fulfillment.samples || []).filter(sample => inShipment(sample) && inProduction(sample)));
+  const inOrderLine = (sample: FulfillmentSample) => !hasOrderLineContext || !!contextOrderLine && sample.source.kind === 'orderLine'
+    && sample.source.lineId === contextOrderLine.id && sample.source.orderId === contextOrderLine.orderId;
+  const allRows = ledgerRows((state?.fulfillment.samples || []).filter(sample => inShipment(sample) && inProduction(sample) && inOrderLine(sample)));
   const routedRow = allRows.find(row => row.samples.some(sample => sample.id === picked) || row.id === picked);
   const counts: Record<Shelf, number> = { fabric: 0, garment: 0, other: 0 }; for (const row of allRows) counts[row.shelf]++;
   const [shelfChoice, setShelf] = React.useState<Shelf | null>(null);
@@ -153,10 +159,13 @@ export function SamplesPage() {
   const pick = (row: LedgerRow) => { setPicked(row.primary.id); setDrawer(true); const { view, id: _id, detail: _detail, ...target } = route; go(view, row.primary.id, target, { keepScroll: true }); };
   const changeShelf = (next: Shelf) => { setShelf(next); setForm('all'); setStatusFilter('all'); setPicked(null); };
 
+  const orderLineSourceOption = contextOrderLine ? { value: 'line:' + contextOrderLine.id, label: `${contextOrder?.code || '订单'} · ${contextOrderLine.style} · ${contextOrderLine.name}` } : null;
   const sampleSources = hasShipmentContext ? [emptyOption, ...shipmentProductions.map(branch => ({ value: 'production:' + branch.id, label: `${branch.order} · ${branch.code} · ${branch.factory}` }))]
     : hasProductionContext ? (contextProduction ? [{ value: 'production:' + contextProduction.id, label: `${contextProduction.order} · ${contextProduction.code} · ${contextProduction.factory}` }] : [emptyOption])
+    : hasOrderLineContext && orderLineSourceOption ? [...orderLineProductions.map(branch => ({ value: 'production:' + branch.id, label: `${branch.order} · ${branch.code} · ${branch.factory}` })), orderLineSourceOption]
     : [{ value: 'manual', label: '手工 / 无系统来源' }, ...sourceOptions(state, true).filter(option => option.value && !option.value.startsWith('line:'))];
-  const contextRole = hasShipmentContext ? 'shipping' : route.productionId ? (state?.orders.find(order => order.id === state.productions.find(branch => branch.id === route.productionId)?.orderId)?.type === 'fabric' ? 'pioneer' : 'pp') : '';
+  const defaultOrderLineSource = hasOrderLineContext ? (orderLineProductions.length === 1 ? 'production:' + orderLineProductions[0].id : orderLineSourceOption ? orderLineSourceOption.value : 'manual') : 'manual';
+  const contextRole = hasShipmentContext ? 'shipping' : route.productionId ? (state?.orders.find(order => order.id === state.productions.find(branch => branch.id === route.productionId)?.orderId)?.type === 'fabric' ? 'pioneer' : 'pp') : hasOrderLineContext && orderLineProductions.length === 1 ? (contextOrder?.type === 'fabric' ? 'pioneer' : 'pp') : '';
   const productionSources = sampleSources.filter(option => option.value.startsWith('production:')).map(option => option.value);
   const roleOptions = hasShipmentContext ? [{ value: 'shipping', label: '船样' }] : [emptyOption, ...(!contextShelf || contextShelf==='garment' ? [{ value: 'pp', label: '成衣产前样' }] : []), ...(!contextShelf || contextShelf==='fabric' ? [{ value: 'pioneer', label: '面料先锋样' }] : []), { value: 'shipping', label: '船样' }];
   const shipmentOptions = hasShipmentContext ? (sourceShipment ? [{ value: sourceShipment.id, label: sourceShipment.code }] : [emptyOption]) : [emptyOption, ...(state?.fulfillment.shipments || []).filter(shipment => shipment.state !== 'cancelled'&&!shipmentHasDeparted(shipment)).map(shipment => ({ value: shipment.id, label: shipment.code }))];
@@ -178,9 +187,9 @@ export function SamplesPage() {
       choiceField('form', '形态', SAMPLE_FORMS), ...(shippingGarment?[field('sizeQuantities','尺码与件数','sizes')]:[field('quantity', '数量 / 长度', 'number'), { ...field('sizeQuantities', '多件按尺码', 'sizes', false), syncQuantityKey: 'quantity', when: { key: 'category', values: ['成衣'] } }]), {...field('unit', '单位', 'select', true, choices(['米', '码', '公斤', '份', '张', '个', '色位', '卡', '件', '套'])),readonly:shippingGarment},
       ...(!shippingGarment?[{ ...field('size', '尺码', 'text', false), requiredIf: v => productionSources.includes(String(v.source || '')) && v.category === '成衣' && v.role === 'pp' }]:[]), field('color', '颜色', 'text', false), field('location', '存放位置', 'text', false), field('note', '备注', 'textarea', false)],
     // The operator records the actual specimen members; a production size plan does not identify these physical samples.
-    initialValues: { category: defaultCategory, categoryCustom: '', name: contextLine?.name || '', source: hasShipmentContext ? (sourceProduction ? 'production:' + sourceProduction.id : '') : contextProduction ? 'production:' + contextProduction.id : 'manual', sourceText: '',
+    initialValues: { category: defaultCategory, categoryCustom: '', name: contextLine?.name || '', source: hasShipmentContext ? (sourceProduction ? 'production:' + sourceProduction.id : '') : contextProduction ? 'production:' + contextProduction.id : defaultOrderLineSource, sourceText: '',
       role: contextRole,
-      shipmentId: sourceShipment?.id || '', form: hasShipmentContext ? '船样' : contextRole === 'pp' ? '产前样' : '', quantity: 1,sizeQuantities:'',unit: defaultCategory === '面料' ? '' : '件', size: '', color: '', location: '', note: '' },
+      shipmentId: sourceShipment?.id || '', form: hasShipmentContext ? '船样' : contextRole === 'pp' ? '产前样' : contextRole === 'pioneer' ? '先锋样' : '', quantity: 1,sizeQuantities:'',unit: defaultCategory === '面料' ? '' : '件', size: '', color: '', location: '', note: '' },
     derive: (key, value) => key === 'role' && (value === 'pp' || value === 'shipping') ? { form: value === 'pp' ? '产前样' : '船样' } : {},
     review:manualSampleReview,
     openRecoveredRecord:id=>go('samples',id,{section:route.section,productionId:route.productionId,customerId:route.customerId,detail:'full'}),
@@ -288,12 +297,13 @@ export function SamplesPage() {
     : <EmptyState icon={shelf === 'garment' ? Shirt : Layers} title={uiText("样品详情")} description={uiText(loading ? '正在读取样品' : '从列表选择一条样品记录')} compact />;
 
   return <MistPage>
-    <PageHeader description={sourceHint || sourceShipment?.code || (hasProductionContext && contextProduction ? `${contextProduction.code} · ${contextProduction.factory}` : undefined)} eyebrow={uiText("订单履约 · 实体样品")} title={uiText("样品仓库")}
+    <PageHeader description={sourceHint || sourceShipment?.code || (hasProductionContext && contextProduction ? `${contextProduction.code} · ${contextProduction.factory}` : hasOrderLineContext && contextOrderLine ? `${contextOrder?.code || '订单'} · ${contextOrderLine.style} · ${contextOrderLine.name}` : undefined)} eyebrow={uiText("订单履约 · 实体样品")} title={uiText("样品仓库")}
       actions={<>
         {sourceShipment && <Button onClick={() => go('shipments', sourceShipment.id, shipmentReturnTarget(state, sourceShipment))}>{uiText("返回本票出运")}</Button>}
         {hasProductionContext && contextProduction && <Button onClick={() => go('production-board', undefined, {productionId:contextProduction.id,orderLineId:contextProduction.lineId})}>{uiText("返回生产单")}</Button>}
-        {(hasShipmentContext || hasProductionContext) && <Button onClick={() => go('samples')}>{uiText("查看全部样品")}</Button>}
-        {can && !hasShipmentContext && !hasProductionContext && <Button icon={RefreshCw} loading={syncing} disabled={syncing || locked} onClick={() => void synchronize()}>{uiText("同步已返样版本")}</Button>}
+        {hasOrderLineContext && contextOrder && contextOrderLine && <Button onClick={() => go('orders/detail', contextOrder.id, { section: contextOrder.type, orderLineId: contextOrderLine.id })}>{uiText("返回来源订单")}</Button>}
+        {(hasShipmentContext || hasProductionContext || hasOrderLineContext) && <Button onClick={() => go('samples')}>{uiText("查看全部样品")}</Button>}
+        {can && !hasShipmentContext && !hasProductionContext && !hasOrderLineContext && <Button icon={RefreshCw} loading={syncing} disabled={syncing || locked} onClick={() => void synchronize()}>{uiText("同步已返样版本")}</Button>}
         <Button icon={Download} disabled={!filtered.length} onClick={() => exportRecords('样品仓库', ['编号', '名称', '来源', '形态', '总量', '可用', '单位', '位置'], filtered.flatMap(row => row.samples).map(sample => [sample.code, sample.name, state ? fulfillmentSourceLabel(state, sample.source) : '', sample.form, sample.quantity, sample.available, sample.unit, fulfillmentPositions(sample).map(position => `${position.location || '位置未记录'} ${position.available}${sample.unit}`).join('；')]))}>{uiText("导出")}</Button>
         {canCreate && !invalidShipment && <Button variant="primary" icon={Plus} disabled={locked} onClick={() => editor.open(createSpec)}>{uiText("新建样品")}</Button>}
       </>} />

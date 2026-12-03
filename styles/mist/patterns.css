@@ -200,9 +200,9 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 .mist-page[data-width="narrow"] { max-width: 880px; }
 .mist-page[data-width="wide"] { max-width: 1480px; }
 @keyframes mist-enter { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
-.mist-page-head { display: flex; align-items: flex-end; gap: 24px; padding: 16px 0 24px; }
-.mist-page-head-lead { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-.mist-page-head-acts { margin-left: auto; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+.mist-page-head { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 16px 24px; padding: 16px 0 24px; }
+.mist-page-head-lead { display: flex; flex-direction: column; gap: 8px; flex: 1 1 280px; min-width: min(260px, 100%); }
+.mist-page-head-acts { margin-left: auto; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; justify-content: flex-end; flex: 0 1 auto; }
 .mist-page-head[data-variant="greeting"] .mist-h1 { font-size: var(--mist-text-5xl); }
 .mist-page-head .mist-h1 em { font-style: normal; color: var(--mist-accent-ink); }
 .mist-back { display: inline-flex; align-items: center; gap: 6px; font-size: var(--mist-text-sm); color: var(--mist-ink-2); padding-top: 8px; }

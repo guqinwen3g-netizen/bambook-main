@@ -56,6 +56,7 @@ it('shows the exact destination and lets the designated receiver confirm the act
 });
 it('is read-only for other people and for users without write permission', () => {
   auth.user.id = 'owner'; render(); expect(queryByRole(host, 'button', { name: '登记点收', exact: true })).toBeNull();
+  expect(host.querySelector('[data-receive-owner-hint]')?.textContent).toContain('待订单负责人');
   auth.user.id = 'garment'; auth.hasPermission.mockReturnValue(false); render(); expect(queryByRole(host, 'button', { name: '登记点收', exact: true })).toBeNull();
 });
 it('shows net material after a return and preserves the original confirmation evidence', () => {
