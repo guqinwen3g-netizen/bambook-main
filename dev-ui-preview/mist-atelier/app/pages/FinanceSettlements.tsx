@@ -7,6 +7,7 @@ import { Banner, Button, Checkbox, Facts, Field, FormGrid, Mono, ObjectCell, Pil
 import { type MistState } from '../../../../server/src/shared/mistWorkspace';
 import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform';
 import { receiptReturnedQuantity } from '../../../../server/src/shared/mistFulfillment';
+import { fabricStageBalance } from '../../../../server/src/shared/mistFabricStage';
 import { materialDeliveryRows } from '../../../../server/src/shared/mistInternalFabric';
 import { prepaymentMoves, purchaseContractMinor, purchasePrepaymentReadback, payableSources, settlementReceipts, settlementSuggestedPrepaymentMinor, shortClosureBlocker, type PayablesCommand, type SettlementView, settlementHasLiveAdvance } from '../../../../server/src/shared/mistPayables';
 import { ActionBar, DetailBlock, DetailBody } from './modules/pageKit';
@@ -113,6 +114,8 @@ export function SettlementSubmitDialog({ open, state, initialPurchaseId, busy, c
   const closable=!!state&&!!po&&!shortClosureBlocker(state,po.id),closing=closable&&final&&!chosen.length;
   const blocked=po?(priorSettlements.some(row=>row.state==='confirmed'&&row.final)?'合同已完成最终结算':priorSettlements.some(row=>row.state==='pending')?'已有待财务复核结算':!closable&&!rows.some(row=>!row.settled&&!row.pendingReceiver&&row.receipt.quantity>0)?'暂无可结算实收':''):'';
   const suggested = state && po && qty > 0 ? settlementSuggestedPrepaymentMinor(state, { id: '', purchaseId: po.id, quantity: qty, amount: amount / 100, final }) : 0;
+  const stageBalance = state && po && final ? fabricStageBalance(state, po.id) : null;
+  const autoOverLoss = stageBalance?.lossCost && stageBalance.lossCost.overAmount > 0 && !priorSettlements.some(row => (row.state === 'pending' || row.state === 'confirmed') && row.disputes.some(d => d.overLoss)) ? stageBalance : null;
   const submit = () => {
     if (!po) return setLocal('请选择合同。');
     if(blocked)return setLocal(blocked);
@@ -146,7 +149,9 @@ export function SettlementSubmitDialog({ open, state, initialPurchaseId, busy, c
       {po && <Checkbox checked={final} disabled={busy||!canSettle||automaticFinal||!!blocked} onChange={v => setDraft({ ...draft, final: v })} label={uiText("最终结算")} />}
       {po && prepay && (prepay.paid > 0 || prepay.transferredIn > 0) && <Facts items={[{label:'已付预付',value:money(prepay.paid,po.currency)},...(prepay.transferredIn>0?[{label:'转入预付',value:money(prepay.transferredIn,po.currency)}]:[]),{label:'已抵扣',value:money(prepay.applied,po.currency)},{label:'剩余可抵扣',value:money(prepay.available,po.currency)},{label:'建议抵扣',value:money(suggested/100,po.currency)}]}/>}
       <FieldGroup label={uiText("争议 / 未确认扣款")}>
-        <div className="mist-col">{draft.disputes.map((d, i) => <FormGrid key={i}>
+        <div className="mist-col">
+          {autoOverLoss && po && <Banner variant="status" tone="warn" title={uiText('提交后将自动带入超耗扣款')}>{ui`实际损耗 ${autoOverLoss.lossPercent}%，约定 ${autoOverLoss.agreedLossPercent}%，超出 ${autoOverLoss.lossCost!.overQuantity} ${autoOverLoss.unit} · ${money(autoOverLoss.lossCost!.overAmount, po.currency)}（无需重复手填，由财务复核确认）。`}</Banner>}
+          {draft.disputes.map((d, i) => <FormGrid key={i}>
           <TextInput aria-label={ui`争议说明 ${i + 1}`} value={d.description} onChange={e => setDraft({ ...draft, disputes: draft.disputes.map((x, j) => j === i ? { ...x, description: e.target.value } : x) })} />
           <TextInput aria-label={ui`争议金额 ${i + 1}`} type="number" min="0.01" step="0.01" value={d.amount} onChange={e => setDraft({ ...draft, disputes: draft.disputes.map((x, j) => j === i ? { ...x, amount: e.target.value } : x) })} />
         </FormGrid>)}
