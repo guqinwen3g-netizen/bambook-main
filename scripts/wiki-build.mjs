@@ -120,6 +120,7 @@ const html = `<!doctype html>
 <title>Bambook 员工使用手册 · v${esc(version)}</title>
 <style>
 :root{
+  color-scheme:light;
   --ink:#242a33; --ink-2:#525e6d; --ink-3:#718091; --line:#e6eaf0; --bg:#ffffff; --bg-2:#f5f7fa;
   --accent:#4b6a82; --ok:#35765b; --warn:#8a6839; --radius:12px;
   --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,monospace;
@@ -207,8 +208,8 @@ ${sopStyles}
 :root[data-theme=dark] .reference-cards a{background:var(--bg-2)}
 :root[data-theme=dark] .lesson{--l-accent:#5aa3bd;--l-accent-ink:#a9d3e2;--l-tint:rgba(90,163,189,.14);--l-tint-2:rgba(90,163,189,.24);--l-fill:rgba(255,255,255,.05)}
 :root[data-theme=dark] .rail-n{background:var(--bg-2)}
-:root[data-theme=dark] .lesson-rail button.done .rail-n,:root[data-theme=dark] .lesson-choice button.right{background:#1f3a2c;color:#9fd8b7}
-:root[data-theme=dark] .lesson-choice button.wrong{background:#3a2420;color:#f0b3a6}
+:root[data-theme=dark] .lesson-rail button.done .rail-n,:root[data-theme=dark] .lesson-choice button.right{background:#1f3a2c;border-color:#3a6b51;color:#b2e4c7}
+:root[data-theme=dark] .lesson-choice button.wrong{background:#3a2420;border-color:#74453d;color:#f4beb3}
 :root[data-theme=dark] .lesson-side{background:var(--bg-2)}
 :root[data-theme=dark] .lesson-fill{background:#4a3f1c;color:var(--ink)}
 :root[data-theme=dark] .lesson-trouble{background:#2a2419}
