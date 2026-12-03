@@ -201,6 +201,7 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 .mist-page[data-width="wide"] { max-width: 1480px; }
 @keyframes mist-enter { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
 .mist-page-head { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 16px 24px; padding: 16px 0 24px; }
+.mist-page-head:has(+ .mist-toolbar) { border-bottom: 1px solid var(--mist-line); padding-bottom: 18px; margin-bottom: 16px; }
 .mist-page-head-lead { display: flex; flex-direction: column; gap: 8px; flex: 1 1 280px; min-width: min(260px, 100%); }
 .mist-page-head-acts { margin-left: auto; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; justify-content: flex-end; flex: 0 1 auto; }
 .mist-page-head[data-variant="greeting"] .mist-h1 { font-size: var(--mist-text-5xl); }
