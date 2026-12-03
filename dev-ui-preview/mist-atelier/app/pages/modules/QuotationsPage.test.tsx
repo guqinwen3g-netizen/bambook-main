@@ -57,10 +57,10 @@ describe('报价管理', () => {
   });
   it('列表默认成衣板块，不混排面料报价，并显示临期提醒', async () => {
     await mount();
-    expect(host.textContent).toContain('成衣业务 · 3'); expect(host.textContent).toContain('面料业务 · 3');
+    expect(host.textContent).toMatch(/成衣业务\s*3/); expect(host.textContent).toMatch(/面料业务\s*3/);
     expect(host.textContent).toContain('QT-2026-0005'); expect(host.textContent).not.toContain('QT-2026-0002');
     expect(host.textContent).toContain('4 天后到期');
-    await click('面料业务 · 3');
+    await click('面料业务3');
     expect(host.textContent).toContain('QT-2026-0002'); expect(host.textContent).not.toContain('QT-2026-0005');
   });
   it('待审批的新版本：显示版本链，非指定审批人不能决定，并说明原因', async () => {

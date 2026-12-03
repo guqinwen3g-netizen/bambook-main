@@ -75,7 +75,7 @@ it.each([true,false])('distinguishes unread shipment data from an empty company 
  store.state=null;store.loading=loading;store.error=loading?'':'本次读取暂时不可用';presentedError=store.error||undefined;render();
  expect(host.textContent).toContain(loading?'正在读取出运资料':'出运资料未读取');
  expect(host.textContent).not.toContain('还没有成衣出运');expect(host.querySelector('.mist-pipeline')).toBeNull();
- expect(queryByRole(host,'button',{name:'成衣业务 · 0'})).toBeNull();
+ expect(queryByRole(host,'tab',{name:/成衣业务/})).toBeNull();
  expect((getByRole(host,'button',{name:'新建出运'}) as HTMLButtonElement).disabled).toBe(true);
  expect((getByRole(host,'button',{name:'核对合同收货条款'}) as HTMLButtonElement).disabled).toBe(true);
  expect((getByRole(host,'button',{name:'导出'}) as HTMLButtonElement).disabled).toBe(true);
@@ -285,12 +285,12 @@ it('derives the logistics stage only from recorded packing, booking, documents, 
 it('keeps fabric and garment shipments apart and filters to my own requests',async()=>{
   store.state!.fulfillment.shipments.push(shipment('mine'),shipment('other',{requesterId:'someone',requestedBy:'别人'}),shipment('fab',{domain:'fabric',code:'FAB-1'}));
   render();
-  expect(getByRole(host,'button',{name:/成衣业务 · 2/})).toBeTruthy();
+  expect(getByRole(host,'tab',{name:/成衣业务\s*2/})).toBeTruthy();
   const table=()=>getByRole(host,'table',{name:'出运列表'});
   expect(table().textContent).not.toContain('FAB-1');
   await click(getByRole(host,'button',{name:/筛选/}));await click(getByRole(document.body,'menuitemradio',{name:'我发起的'}));
   expect(table().textContent).toContain('MINE');expect(table().textContent).not.toContain('OTHER');
-  await click(getByRole(host,'button',{name:/面料业务 · 1/}));
+  await click(getByRole(host,'tab',{name:/面料业务\s*1/}));
   expect(table().textContent).toContain('FAB-1');
 });
 

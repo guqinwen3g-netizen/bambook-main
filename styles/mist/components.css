@@ -94,7 +94,7 @@
 .mist-pill[data-tone="bad"] { background: var(--mist-bad-tint); color: var(--mist-bad-ink); }
 .mist-pill[data-tone="ai"] { background: var(--mist-ai-tint); color: var(--mist-ai-ink); }
 
-.mist-chip { display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 12px; border-radius: 11px; font-size: var(--mist-text-sm); color: var(--mist-ink-2); background: var(--mist-fill); transition: background var(--mist-dur); white-space: nowrap; }
+.mist-chip { display: inline-flex; align-items: center; gap: 6px; height: 38px; padding: 0 12px; border-radius: 11px; font-size: var(--mist-text-sm); color: var(--mist-ink-2); background: var(--mist-fill); transition: background var(--mist-dur); white-space: nowrap; }
 .mist-chip:hover { background: var(--mist-fill-2); color: var(--mist-ink); }
 .mist-chip b { font-weight: var(--mist-fw-medium); color: var(--mist-ink); }
 .mist-chip[aria-pressed="true"] { background: var(--mist-accent-tint-2); color: var(--mist-accent-ink); }

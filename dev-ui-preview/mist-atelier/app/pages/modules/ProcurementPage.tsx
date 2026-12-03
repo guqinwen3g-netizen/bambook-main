@@ -335,17 +335,15 @@ export function ProcurementPage() {
     {readOnlyBanner}
     {noSupplierBanner}
     {!state ? <Card><EmptyState icon={ShoppingCart} title={uiText(loading ? '正在读取采购资料' : '采购资料未读取')} /></Card> : <>
-    <div className="mist-section"><Segmented<Domain> ariaLabel={uiText("业务板块")} value={domain} onChange={changeDomain} options={[{ value: 'garment', label: `成衣业务 · ${inScope.filter(p => p.domain === 'garment').length}` }, { value: 'fabric', label: `面料业务 · ${inScope.filter(p => p.domain === 'fabric').length}` }]} /></div>
     <Tabs<Entry | 'rfq'> value={rfqTab ? 'rfq' : entry} onChange={value => { if (value === 'rfq') setRfqTab(true); else { setRfqTab(false); changeEntry(value); } }} options={[{ value: 'purchase', label: '采购订单', count: domainRows.filter(p => entryOf(p) === 'purchase').length }, { value: 'processing', label: '委外加工单', count: domainRows.filter(p => entryOf(p) === 'processing').length }, { value: 'rfq', label: '询价比价', count: state ? readRfqs(state).filter(r => r.domain === domain && r.state === 'open' && (!route.orderLineId || r.lineId === route.orderLineId)).length : 0 }]} />
     {rfqTab ? <>
-      <Toolbar><SearchField value={query} onChange={setQuery} placeholder={uiText("搜索询价单号、内容、来源订单或供应商")} /></Toolbar>
+      <Toolbar>
+        <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索询价单号、内容、来源订单或供应商")} />
+        <Segmented<Domain> ariaLabel={uiText("业务板块")} value={domain} onChange={changeDomain} options={[{ value: 'garment', label: `成衣业务 · ${inScope.filter(p => p.domain === 'garment').length}` }, { value: 'fabric', label: `面料业务 · ${inScope.filter(p => p.domain === 'fabric').length}` }]} />
+      </Toolbar>
       <RfqLedger key={JSON.stringify([workspace?.id,session.sessionKey,session.user?.id,domain,route.orderLineId])} selectedId={route.id} state={state || undefined} day={day} domain={domain} needle={needle} can={can} locked={locked} loading={loading} open={setDialog} run={run} presetSupplierId={presetSupplierId} sourceLineId={route.orderLineId} blockedSource={blockedSource || sourceHint}
         onPurchase={id => { setRfqTab(false); setPicked(id); setDrawer(true); setEntryChoice(null); go('procurement', id); }} onSupplier={id => go('suppliers', id)} />
     </> : <>
-    <Toolbar>
-      <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索单据号、供应商、内容或来源订单")} />
-      <Dropdown<FlagFilter> label={uiText("异常")} value={flagFilter} onChange={setFlagFilter} options={[{ value: 'all', label: '全部' }, { value: 'overdue', label: '已过要求交期' }, { value: 'variance', label: '数量差异' }, { value: 'returned', label: '审批退回' }]} />
-    </Toolbar>
     <Pipeline<StageFilter> value={stageFilter} onChange={setStageFilter} items={[
       { value: 'all', label: '全部', count: stageCount('all'), color: 'var(--mist-ink-2)' },
       { value: 'draft', label: '需求草稿', count: stageCount('draft'), color: 'var(--mist-ink-3)' },
@@ -354,6 +352,11 @@ export function ProcurementPage() {
       { value: 'fulfilling', label: entry === 'processing' ? '加工 / 回交中' : '供应履约中', count: stageCount('fulfilling'), color: 'var(--mist-accent)' },
       { value: 'done', label: '已完成', count: stageCount('done'), color: 'var(--mist-ok)' },
     ]} />
+    <Toolbar>
+      <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索单据号、供应商、内容或来源订单")} />
+      <Segmented<Domain> ariaLabel={uiText("业务板块")} value={domain} onChange={changeDomain} options={[{ value: 'garment', label: `成衣业务 · ${inScope.filter(p => p.domain === 'garment').length}` }, { value: 'fabric', label: `面料业务 · ${inScope.filter(p => p.domain === 'fabric').length}` }]} />
+      <Dropdown<FlagFilter> label={uiText("异常")} value={flagFilter} onChange={setFlagFilter} options={[{ value: 'all', label: '全部' }, { value: 'overdue', label: '已过要求交期' }, { value: 'variance', label: '数量差异' }, { value: 'returned', label: '审批退回' }]} />
+    </Toolbar>
     <ListDetail drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.code} · ${selected.description}` : '单据详情'} drawerSub={selected?.supplier}
       list={<Card><DataTable ariaLabel={ui`${ENTRY_LABEL[entry]}列表`} loading={loading} rows={rows} rowKey={p => p.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} /></Card>}
       detail={detail} summary={summary} />

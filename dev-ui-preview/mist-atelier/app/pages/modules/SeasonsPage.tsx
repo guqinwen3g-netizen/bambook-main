@@ -4,7 +4,7 @@ import {businessNow} from '../../runtime/businessClock';
 /** 季节性与趋势：季节时间线（SS / AW + 年份，里程碑与今日），本季实时业务；趋势标签关联面料档案与（由报价推出的）客户；展会线索一键转 CRM 客户或商机。 */
 import React from 'react';
 import { CalendarRange, Download, Flag, Pencil, Plus, RefreshCw, Sparkles, Tent, UserCheck, UserPlus, UserX } from 'lucide-react';
-import { Banner, Button, Card, Checklist, DataTable, EmptyState, Facts, MistPage, Mono, ObjectCell, PageHeader, Pill, Segmented, Skeleton, Timeline, type Column, type Tone } from '../../../../../components/mist';
+import { Banner, Button, Card, Checklist, DataTable, EmptyState, Facts, MistPage, Mono, ObjectCell, PageHeader, Pill, Skeleton, Tabs, Timeline, type Column, type Tone } from '../../../../../components/mist';
 import type { MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { marketBusinessDate, type MarketLead, type MarketSeason, type MarketShow, type MarketTrend } from '../../../../../server/src/shared/mistMarket';
 import { useMistWorkspace } from '../../runtime/workspace';
@@ -186,7 +186,7 @@ export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) 
       actions={<><Button icon={Download} disabled={!state} onClick={exportRows}>{uiText("导出")}</Button>{can && <Button variant="primary" icon={Plus} disabled={!state || locked} onClick={() => setDialog(tab === 'seasons' ? seasonSpec() : tab === 'trends' ? trendSpec() : showSpec())}>{createLabel}</Button>}</>} />
     {!can && <div className="mist-section"><Banner variant="status" tone="neutral" title={uiText("只读查看")}>{uiText("你的账号没有季节与趋势写权限。")}</Banner></div>}
     {error && <FailureNotice title={"数据未加载"} detail={error} retry={() => void refresh()} />}
-    <div className="mist-section"><Segmented<Tab> ariaLabel={uiText("内容")} value={tab} onChange={switchTab} options={[{ value: 'seasons', label: state ? `季节 · ${seasons.length}` : '季节' }, { value: 'trends', label: state ? `趋势 · ${trends.length}` : '趋势' }, { value: 'shows', label: state ? `展会与线索 · ${shows.length}` : '展会与线索' }]} /></div>
+    <Tabs<Tab> value={tab} onChange={switchTab} options={[{ value: 'seasons', label: '季节', count: state ? seasons.length : undefined }, { value: 'trends', label: '趋势', count: state ? trends.length : undefined }, { value: 'shows', label: '展会与线索', count: state ? shows.length : undefined }]} />
     {state && tab === 'seasons' && <div className="mist-section"><SeasonTimeline seasons={seasons} day={day} selected={selSeason?.id} onPick={s => pick(s.id)} /></div>}
     {!state && loading && <div className="mist-col" style={{ gap: 12, padding: '16px 0', maxWidth: 680 }} role="status" aria-busy="true" aria-label={uiText('正在加载…')}><Skeleton height={18} width="36%" /><Skeleton height={12} /><Skeleton height={12} width="72%" /></div>}
     {state && <ListDetail drawerOpen={drawer && !!detail} onDrawerClose={() => setDrawer(false)} drawerTitle={selSeason ? `${selSeason.code} · ${selSeason.name}` : selTrend?.name || selShow?.name || ''}

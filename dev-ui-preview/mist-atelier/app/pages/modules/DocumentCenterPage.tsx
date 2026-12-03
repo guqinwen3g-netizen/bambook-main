@@ -261,7 +261,7 @@ export function DocumentCenterPage() {
       </>} />
     {error && error !== presentedError && <FailureNotice title={state ? "单据操作未完成" : "单据未读取"} detail={error} retry={() => void refresh()} />}
     {fileFailure && <FailureNotice title="原件操作未完成" detail={fileFailure} />}
-    {!hasContext && <div className="mist-section"><Tabs<Tab> value={tab} onChange={value => { setTab(value); setDrawer(false); }} options={[{ value: 'documents', label: '出运单据', count: state ? docs.filter(d => d.status !== 'void').length : undefined }, { value: 'letterhead', label: '公司抬头' }]} /></div>}
+    {!hasContext && <Tabs<Tab> value={tab} onChange={value => { setTab(value); setDrawer(false); }} options={[{ value: 'documents', label: '出运单据', count: state ? docs.filter(d => d.status !== 'void').length : undefined }, { value: 'letterhead', label: '公司抬头' }]} />}
     {!state ? <EmptyState icon={FileText} title={uiText(error && !loading ? '单据资料未读取' : '正在读取单据')} compact />
     : tab === 'letterhead' && !hasContext ? <Card><div className="mist-col" style={{ padding: 20, gap: 16 }}>
         {profile?.legalName ? <Facts items={[
@@ -273,17 +273,17 @@ export function DocumentCenterPage() {
         {session.canAccessView(View.SystemSettings)&&<div className="mist-row"><Button icon={Pencil} onClick={() => go('system-settings', undefined, { section: 'company' })}>{uiText("公司资料")}</Button></div>}
       </div></Card>
     : <>
-      {!hasContext && <div className="mist-section"><Segmented<Domain> ariaLabel={uiText("业务板块")} value={domain} onChange={changeDomain} options={[{ value: 'garment', label: `成衣业务 · ${docs.filter(d => domainOf(d) === 'garment' && d.status !== 'void').length}` }, { value: 'fabric', label: `面料业务 · ${docs.filter(d => domainOf(d) === 'fabric' && d.status !== 'void').length}` }]} /></div>}
-      <Toolbar>
-        <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索单据编号、标题、出运号、客户、订单或签发机构")} />
-        <Dropdown<TypeFilter> label={uiText("类型")} value={typeFilter} onChange={setTypeFilter} options={[{ value: 'all', label: '全部类型' }, ...(DOCUMENT_TYPES as readonly DocType[]).map(value => ({ value, label: TYPE_LABEL[value] }))]} />
-      </Toolbar>
       <Pipeline<StatusFilter> value={statusFilter} onChange={setStatusFilter} items={[
         { value: 'active', label: '当前单据', count: count('active'), color: 'var(--mist-ink-2)' },
         { value: 'draft', label: '草稿', count: count('draft'), color: 'var(--mist-warn)' },
         { value: 'issued', label: '有效签发 / 归档', count: count('issued'), color: 'var(--mist-ok)' },
         { value: 'void', label: '已作废', count: count('void'), color: 'var(--mist-ink-3)' },
       ]} />
+      <Toolbar>
+        <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索单据编号、标题、出运号、客户、订单或签发机构")} />
+        {!hasContext && <Segmented<Domain> ariaLabel={uiText("业务板块")} value={domain} onChange={changeDomain} options={[{ value: 'garment', label: `成衣业务 · ${docs.filter(d => domainOf(d) === 'garment' && d.status !== 'void').length}` }, { value: 'fabric', label: `面料业务 · ${docs.filter(d => domainOf(d) === 'fabric' && d.status !== 'void').length}` }]} />}
+        <Dropdown<TypeFilter> label={uiText("类型")} value={typeFilter} onChange={setTypeFilter} options={[{ value: 'all', label: '全部类型' }, ...(DOCUMENT_TYPES as readonly DocType[]).map(value => ({ value, label: TYPE_LABEL[value] }))]} />
+      </Toolbar>
       <ListDetail freezeLayout={!!dialog} drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.number} · V${selected.version}` : '单据详情'} drawerSub={selected ? `${TYPE_LABEL[selected.type]} · ${shipmentOf(selected)?.code || ''}` : undefined}
         list={<Card><DataTable ariaLabel={uiText("单据列表")} loading={loading} rows={rows} rowKey={d => d.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} /></Card>}
         detail={detail} />
