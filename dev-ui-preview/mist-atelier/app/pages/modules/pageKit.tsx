@@ -55,9 +55,10 @@ export function ListDetail({ list, detail, summary, drawerTitle, drawerSub, draw
       (target||preview)?.focus();
     });
   },[mediaCompact,freezeLayout,compact]);
-  return <div ref={surface} onFocusCapture={event=>{const button=(event.target as HTMLElement).closest('button');if(button)lastAction.current=detailActionName(button);}} className="mist-split" data-list-detail="" data-preview-summary={summaryMode ? '' : undefined}>
-    {list}
-    {!compact && <Card as="aside" tabIndex={-1} className="mist-preview" aria-label={uiText(summaryMode ? '记录预览' : undefined)}>{uiText(summaryMode ? summary ?? detail : detail)}</Card>}
+  const showAside = !compact && (!summaryMode || summary !== null);
+  return <div ref={surface} onFocusCapture={event=>{const button=(event.target as HTMLElement).closest('button');if(button)lastAction.current=detailActionName(button);}} className={showAside ? 'mist-split' : 'mist-grid'} data-list-detail="" data-preview-summary={showAside && summaryMode ? '' : undefined}>
+    {showAside ? list : <div className="mist-col-12">{list}</div>}
+    {showAside && <Card as="aside" tabIndex={-1} className="mist-preview" aria-label={uiText(summaryMode ? '记录预览' : undefined)}>{uiText(summaryMode ? summary ?? detail : detail)}</Card>}
     {compact && <Drawer open={drawerOpen} onClose={onDrawerClose} title={uiText(drawerTitle)} sub={uiText(drawerSub)} size="lg"><DetailSurface.Provider value="drawer">{detail}</DetailSurface.Provider></Drawer>}
   </div>;
 }

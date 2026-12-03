@@ -257,6 +257,12 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
       </>} />
     {!can && <div className="mist-section"><Banner variant="status" tone="neutral" title={uiText("只读查看")}>{uiText("你的账号没有供应商写权限，可以查看档案、认证与交付表现。")}</Banner></div>}
     {error && <FailureNotice title={"供应商数据未加载"} detail={error} retry={() => void refresh()} />}
+    {state && <Pipeline<StatusFilter> value={statusFilter} onChange={setStatusFilter} items={[
+      { value: 'all', label: '全部', count: statusCount('all'), color: 'var(--mist-ink-2)' },
+      { value: 'active', label: '合作中', count: statusCount('active'), color: 'var(--mist-ok)' },
+      { value: 'paused', label: '已暂停', count: statusCount('paused'), color: 'var(--mist-warn)' },
+      { value: 'blocked', label: '已停用', count: statusCount('blocked'), color: 'var(--mist-bad)' },
+    ]} />}
     <Toolbar>
       <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索名称、编码、工艺、地址或联系人")} />
       <Dropdown label={uiText("评级")} value={gradeFilter} onChange={setGradeFilter} options={[{ value: 'all', label: '全部' }, ...SUPPLIER_GRADES.map(g => ({ value: g, label: g })), { value: 'none', label: '未评级' }]} />
@@ -264,12 +270,6 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
       <Dropdown label={uiText("类型")} value={typeFilter} onChange={setTypeFilter} options={[{ value: 'all', label: '全部' }, ...[...SUPPLIER_TYPES, ...legacyTypes].map(t => ({ value: t, label: `${t} · ${all.filter(s => s.type === t).length}` }))]} />
       <Dropdown<FlagFilter> label={uiText("提醒")} value={flagFilter} onChange={setFlagFilter} options={[{ value: 'all', label: '全部' }, { value: 'certExpired', label: '认证已过期' }, { value: 'certExpiring', label: `认证 ${CERT_NEAR_DAYS} 天内到期` }, { value: 'noCert', label: '未登记认证' }, { value: 'unrated', label: '未评级' }, { value: 'scheduled', label: '即将暂停 / 停用' }]} />
     </Toolbar>
-    {state && <Pipeline<StatusFilter> value={statusFilter} onChange={setStatusFilter} items={[
-      { value: 'all', label: '全部', count: statusCount('all'), color: 'var(--mist-ink-2)' },
-      { value: 'active', label: '合作中', count: statusCount('active'), color: 'var(--mist-ok)' },
-      { value: 'paused', label: '已暂停', count: statusCount('paused'), color: 'var(--mist-warn)' },
-      { value: 'blocked', label: '已停用', count: statusCount('blocked'), color: 'var(--mist-bad)' },
-    ]} />}
     <ListDetail drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.code} · ${selected.name}` : '供应商档案'} drawerSub={selected?.type}
       list={<Card><DataTable ariaLabel={uiText("供应商列表")} loading={loading} rows={rows} rowKey={s => s.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} /></Card>}
       detail={detail} summary={summary} />
