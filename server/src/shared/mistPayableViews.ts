@@ -7,7 +7,7 @@
  */
 import type { MistState } from './mistWorkspace';
 import { shiftCalendarDay } from './mistBusinessClock';
-import { billOpenMinor, prepaymentPlans, type PayablesState } from './mistPayables';
+import { billOpenMinor, prepaymentPlans, purchaseContractMinor, type PayablesState } from './mistPayables';
 
 type Root = MistState & { payables?: PayablesState };
 const pay = (root: Root): PayablesState => root.payables || ({ bills: [], payments: [], allocations: [], plans: [], requests: [], reversals: [], settlements: [], deductions: [] } as unknown as PayablesState);
@@ -36,9 +36,23 @@ export type OutlookWeek = { start: string; items: Array<{ kind: 'bill' | 'plan';
 export function paymentOutlook(root: Root, today: string, weeks = 8): OutlookWeek[] {
   const p = pay(root), weekStart = (d: string) => shiftCalendarDay(d, -((new Date(d + 'T00:00:00Z').getUTCDay() + 6) % 7));
   const first = weekStart(today), last = shiftCalendarDay(first, weeks * 7);
+  const purchaseFullyPaid = (purchaseId: string) => {
+    const po = (root.fulfillment?.purchases || []).find(x => x.id === purchaseId);
+    if (!po) return false;
+    const contractMinor = purchaseContractMinor(po);
+    if (contractMinor <= 0) return false;
+    const relatedBills = p.bills.filter(b => b.state !== 'void' && b.lines.some(l => l.purchaseId === purchaseId));
+    if (!relatedBills.length || relatedBills.some(b => billOpenMinor(root, b) > 0)) return false;
+    const invoicedMinor = relatedBills.reduce((sum, b) => sum + b.lines.filter(l => l.purchaseId === purchaseId).reduce((n, l) => n + Math.round(l.amount * 100), 0), 0);
+    if (invoicedMinor >= contractMinor) return true;
+    const finalClosed = (p.settlements || []).some(st => st.purchaseId === purchaseId && st.state === 'confirmed' && st.final);
+    if (!finalClosed) return false;
+    const settledMinor = (p.settlements || []).filter(st => st.purchaseId === purchaseId && st.state === 'confirmed').reduce((sum, st) => sum + Math.round((st.amount - (st.confirmation?.deductionAmount || 0) - (st.confirmation?.prepaymentApplied || 0)) * 100), 0);
+    return settledMinor > 0 && invoicedMinor >= settledMinor;
+  };
   const items = [
     ...p.bills.filter(b => b.state === 'open' && billOpenMinor(root, b) > 0 && b.due && b.due < last).map(b => ({ kind: 'bill' as const, ref: `${b.code} · ${b.invoiceNo}`, supplier: b.supplier, currency: b.currency, amount: billOpenMinor(root, b) / 100, due: b.due, overdue: b.due < today })),
-    ...prepaymentPlans(root).filter(v => v.state === 'active' && v.due && v.due < last && r2(v.amount - v.paid) > 0).map(v => ({ kind: 'plan' as const, ref: `${v.code} · ${v.purchaseCode}`, supplier: v.supplier, currency: v.currency, amount: r2(v.amount - v.paid), due: v.due, overdue: v.due < today })),
+    ...prepaymentPlans(root).filter(v => v.state === 'active' && v.due && v.due < last && r2(v.amount - v.paid) > 0 && !purchaseFullyPaid(v.purchaseId)).map(v => ({ kind: 'plan' as const, ref: `${v.code} · ${v.purchaseCode}`, supplier: v.supplier, currency: v.currency, amount: r2(v.amount - v.paid), due: v.due, overdue: v.due < today })),
   ];
   const out: OutlookWeek[] = Array.from({ length: weeks }, (_, i) => ({ start: shiftCalendarDay(first, i * 7), items: [] }));
   for (const item of items) { const w = item.due < first ? out[0] : out.find((x, i) => item.due >= x.start && (i === out.length - 1 || item.due < out[i + 1].start)); w?.items.push(item); }
