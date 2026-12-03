@@ -1,9 +1,15 @@
 import React from 'react';
-import { Card, CardBody, MistMark, MistPage, Skeleton } from '../../../components/mist';
+import { MistMark, MistPage, Skeleton } from '../../../components/mist';
 import { uiText } from '../../../services/interfaceLanguage';
 
 export function PageLoading() {
-  return <MistPage><Card role="status" aria-busy="true" aria-label={uiText('正在加载…')}><CardBody><Skeleton height={18} width="40%"/><Skeleton height={12}/><Skeleton height={12} width="70%"/></CardBody></Card></MistPage>;
+  return <MistPage>
+    <div className="mist-col" style={{ gap: 12, padding: '20px 0', maxWidth: 680 }} role="status" aria-busy="true" aria-label={uiText('正在加载…')}>
+      <Skeleton height={18} width="40%" />
+      <Skeleton height={12} />
+      <Skeleton height={12} width="70%" />
+    </div>
+  </MistPage>;
 }
 
 /** Full-viewport calm brand transition while the workspace shell chunk loads from login/onboarding. */

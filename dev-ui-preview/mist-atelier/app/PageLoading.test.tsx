@@ -16,7 +16,8 @@ it('shows an accessible, padded loading state while a page loads, then displays 
   await act(async () => root.render(<React.Suspense fallback={<PageLoading />}><Page /></React.Suspense>));
   const loading = host.querySelector('[role="status"][aria-busy="true"]');
   expect(loading?.getAttribute('aria-label')).toBeTruthy();
-  expect(loading?.querySelectorAll('.mist-card-body > .mist-skel')).toHaveLength(3);
+  expect(loading?.closest('.mist-card')).toBeNull();
+  expect(loading?.querySelectorAll('.mist-skel')).toHaveLength(3);
   await act(async () => finish({ default: () => <h1>Loaded page</h1> }));
   expect(host.querySelector('[role="status"]')).toBeNull();
   expect(host.querySelector('h1')?.textContent).toBe('Loaded page');
@@ -33,7 +34,8 @@ it('keeps the company management header and two-column layout during its initial
     const status = host.querySelector('.mist-wizard[role="status"][aria-busy="true"]');
     expect(status?.getAttribute('aria-label')).toBeTruthy();
     expect(status?.querySelectorAll('.mist-vsteps .mist-skel')).toHaveLength(4);
-    expect(status?.querySelectorAll('.mist-col .mist-card')).toHaveLength(2);
+    expect(status?.querySelectorAll('.mist-col .mist-card')).toHaveLength(0);
+    expect(status?.querySelectorAll('.mist-col .mist-skel')).toHaveLength(5);
     expect(status?.querySelector('button, a, input')).toBeNull();
   } finally {
     await act(async () => root.unmount());
