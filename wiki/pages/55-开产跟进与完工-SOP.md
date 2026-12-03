@@ -4,7 +4,9 @@ module: null
 title: 开产、工序跟进与完工 SOP
 part: 订单履约
 order: 55
-status: written
+status: verified
+verifiedCommit: 906c3592
+verifiedAt: 2026-12-03
 sources:
   - dev-ui-preview/mist-atelier/app/pages/ProductionPage.tsx
   - server/src/shared/mistFulfillment.ts
