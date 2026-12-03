@@ -123,7 +123,7 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
   if (embedded) return <>
     {error && <FailureNotice title={"资料尚未保存"} detail={error} />}
     <Card>
-      {!workspace.state ? <FormSection title={uiText("正在读取本地空间")}><Skeleton height={120} /></FormSection> : <>
+      {!workspace.state ? <div className="mist-col" style={{ gap: 12, padding: '12px 0', maxWidth: 680 }} role="status" aria-busy="true" aria-label={uiText('正在读取本地空间')}><Skeleton height={18} width="36%" /><Skeleton height={12} /><Skeleton height={12} width="72%" /></div> : <>
         <FormSection title={uiText("本机身份")}>
           <FormGrid>
             <Field label={uiText("显示姓名")} required><TextInput aria-label={uiText("显示姓名")} value={values.profileName} disabled={blocked} onChange={event => edit('profileName', event.target.value)} /></Field>
@@ -153,7 +153,7 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
         ...(session.hasRole?.('owner') ? [{ id: 'ai', label: '平台 AI 模型', icon: Sparkles }] : []),
       ]} />
       <Card>
-        {!workspace.state ? <FormSection title={uiText("正在读取本地空间")}><Skeleton height={180} /></FormSection> : <>
+        {!workspace.state ? <div className="mist-col" style={{ gap: 12, padding: '12px 0', maxWidth: 680 }} role="status" aria-busy="true" aria-label={uiText('正在读取本地空间')}><Skeleton height={18} width="36%" /><Skeleton height={12} /><Skeleton height={12} width="72%" /></div> : <>
           {(section === 'company' || section === 'export') && <FormSection title={uiText(section === 'company' ? '公司抬头与联系方式' : '出口与收款资料')}>
             <FormGrid>{fields.map(field => <Field key={field.key} label={uiText(field.label)} hint={uiText(field.hint)} full={field.key === 'address' || field.key === 'englishAddress'}>
               <TextInput aria-label={uiText(field.label)} type={field.type ?? 'text'} value={values[field.key]} disabled={blocked} onChange={event => edit(field.key, event.target.value)} />
