@@ -131,8 +131,8 @@ export function AdminAccounts() {
     const f = form;
     const selectedRole = data?.roles.find(r => r.id === f.roles[0]);
     const deptOptional = departmentOptionalForRole(selectedRole);
-    if (f.mode !== 'edit' && !f.roles.length) return setFormError('请选择岗位');
-    if (f.mode !== 'edit' && !deptOptional && !f.departmentId) return setFormError('请选择任职部门（不能直接归属公司）');
+    if (!f.roles.length) return setFormError('请选择岗位');
+    if (!deptOptional && !f.departmentId) return setFormError('请选择任职部门（不能直接归属公司）');
     if (f.mode === 'create' && !f.displayName.trim()) return setFormError('请填写姓名');
     if (f.mode === 'create' && !f.email.trim()) return setFormError('请填写登录邮箱');
     if (f.mode === 'create' && f.deliveryMode === 'password' && !passwordOk(f.password)) return setFormError('初始密码须包含字母和数字，且至少 8 位');
@@ -224,9 +224,9 @@ export function AdminAccounts() {
   const departmentDisplay = (u: AdminAccount) => {
     const primaryRole = data?.roles.find(r => r.id === u.roleIds[0]);
     const led = ledDepartmentsOf(u.id);
-    const base = u.department ?? (departmentOptionalForRole(primaryRole) ? '公司顶层' : null);
+    const base = u.department ?? (departmentOptionalForRole(primaryRole) ? '公司顶层' : led.length ? led.map(d => d.name).join('、') : null);
     if (!base && !led.length) return <span className="mist-note">{uiText("未分配")}</span>;
-    return <span className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}><span>{uiText(base || '公司顶层')}</span>{led.length > 0 && <Pill tone="accent">{uiText("部门负责人")}</Pill>}</span>;
+    return <span className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}><span>{uiText(base || '未分配')}</span>{led.length > 0 && <Pill tone="accent">{uiText("部门主管")}</Pill>}</span>;
   };
   const columns: Column<AdminAccount>[] = [
     { key: 'name', header: '姓名 / 邮箱', width: 'minmax(200px,2fr)', render: u => <><b>{u.displayName}</b><div className="mist-note">{u.email}</div></>, sortValue: u => u.displayName },
@@ -290,7 +290,7 @@ export function AdminAccounts() {
               <Field label={uiText("岗位")} required><JobSelect roles={data.roles} value={form.roles} owner={owner || ((form.mode === 'create' || form.mode === 'edit') && data.canAppointInitialGeneralManager)} disabled={busy} onChange={roles => setForm({ ...form, roles })} /></Field>
               <Field label={uiText("任职部门")} required={!optionalDept} hint={uiText(departmentHintForRole(formRole))}>{deptOptions.length ? <Select aria-label={uiText("任职部门")} value={form.departmentId} disabled={busy} placeholder={optionalDept ? undefined : uiText("选择部门")} onChange={e => { const nextDeptId = e.target.value; const nextDept = data.departments.find(d => d.id === nextDeptId); setForm({ ...form, departmentId: nextDeptId, isDepartmentHead: !!nextDept && !!form.account?.id && nextDept.headId === form.account.id }); }} options={deptOptions} />
                 : <Banner tone="warn" title={uiText('还没有可任职的部门')}>{session.hasPermission('hr:write') ? <Button size="sm" onClick={() => go('hr', undefined, { section: 'org' })}>{uiText('去建立部门')}</Button> : uiText('请人事先建立部门')}</Banner>}</Field>
-              {canAssignDeptHead && <Field label={uiText("部门主管")} full hint={currentDeptHeadName ? ui`当前主管为「${currentDeptHeadName}」，勾选后将替换为本账号` : undefined}><Checkbox checked={form.isDepartmentHead} disabled={busy} label={ui`设为「${formDeptName}」部门主管（自动获得本部门全视野与主管审批权限）`} onChange={isDepartmentHead => setForm({ ...form, isDepartmentHead })} /></Field>}
+              {canAssignDeptHead && <Field label={uiText("部门主管")} full hint={currentDeptHeadName ? ui`当前主管为「${currentDeptHeadName}」，勾选后将替换为本账号` : undefined}><Checkbox checked={form.isDepartmentHead} disabled={busy} label={ui`设为「${formDeptName}」部门主管（保留上方岗位，自动叠加本部门全视野与主管审批权限）`} onChange={isDepartmentHead => setForm({ ...form, isDepartmentHead })} /></Field>}
               {formRole && <Field label={uiText("生效数据视野")} full><div className="mist-note" style={{ paddingTop: 6 }}>{uiText(dataScopePreview({ role: formRole, userId: form.account?.id, departmentName: formDeptName, departments: data.departments, teamNames: formTeamNames, isDepartmentHead: canAssignDeptHead ? form.isDepartmentHead : undefined }))}</div></Field>}
             </>;
           })()}
