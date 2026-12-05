@@ -566,9 +566,10 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 @keyframes mist-splash-spin { from { transform: rotate(-120deg) scale(.6); opacity: 0; } to { transform: none; opacity: 1; } }
 .mist-workspace-loading { min-height: 100dvh; display: grid; place-items: center; padding: 24px; background: var(--mist-shell); color: #fff; }
 .mist-root[data-theme="dark"] .mist-workspace-loading, :is(.dark,[data-theme="dark"]) .mist-root:not([data-theme="light"]) .mist-workspace-loading { color: var(--mist-brand-cyan); }
-.mist-workspace-loading .mist-brand-mark { width: 56px; height: 56px; animation: mist-ws-breathe 1.8s ease-in-out infinite; }
+.mist-workspace-loading .mist-brand-mark { width: 56px; height: 56px; opacity: .52; animation: mist-ws-spin 2.2s linear infinite; }
 .mist-workspace-loading > .mist-banner { max-width: 460px; width: 100%; }
-@keyframes mist-ws-breathe { 0%, 100% { transform: scale(.96); opacity: .72; } 50% { transform: scale(1.03); opacity: 1; } }
+@keyframes mist-ws-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .mist-workspace-loading .mist-brand-mark { animation: none; } }
 
 /* ════ 设计系统展示页专用 ════ */
 .mist-swatch { border-radius: var(--mist-r-lg); overflow: hidden; background: var(--mist-card); }
