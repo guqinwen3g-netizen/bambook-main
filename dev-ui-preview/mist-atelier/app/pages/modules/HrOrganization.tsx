@@ -87,7 +87,8 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
     const source=round.approvalSource;
     return source?.schemaVersion===1&&source.companyId===session.user?.companyId&&source.departmentSnapshotId===form.id||!!form.originalHeadId&&round.reviewerIds.includes(form.originalHeadId);
   }));
-  const headHint=[selectedHead?.department&&form?.kind==='dept'&&selectedHead.departmentId!==form.id?ui`负责人来自${selectedHead.department}`:'',hasOldMainReviews?uiText('原主单待审保留原指派'):''].filter(Boolean).join(' · ');
+  const headRoleHint = selectedHead ? uiText('设为部门负责人后，自动获得本部门全部视野与部门主管审批权限') : '';
+  const headHint=[selectedHead?.department&&form?.kind==='dept'&&selectedHead.departmentId!==form.id?ui`负责人来自${selectedHead.department}`:'',headRoleHint,hasOldMainReviews?uiText('原主单待审保留原指派'):''].filter(Boolean).join(' · ');
   const headOptions=headCandidates.map(p=>({value:p.id,label:p.displayName+(p.department?' · '+p.department:'')}));
   if(form?.kind==='dept'&&form.headId&&!headOptions.some(o=>o.value===form.headId))headOptions.unshift({value:form.headId,label:ui`${selectedHead?.displayName||uiText('原负责人')}（已不可用）`});
   const activeMembers = (team: OrgTeam) => team.members.filter(m => !m.leftAt);
@@ -164,6 +165,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
 
   const deptColumns: Column<OrgDepartment>[] = [
     { key: 'name', header: '部门', width: 'minmax(160px,1.2fr)', render: d => <b>{d.name}</b>, sortValue: d => d.name },
+    { key: 'head', header: '部门负责人', width: '120px', render: d => d.headId ? (person(d.headId)?.displayName || <span className="mist-note">{uiText("已不可用")}</span>) : <span className="mist-note">{uiText("未指定")}</span> },
     { key: 'attributes', header: '业务属性', width: 'minmax(200px,2fr)', render: d => <AttributePills values={d.businessAttributes} /> },
     { key: 'teams', header: '小组', width: '80px', align: 'right', render: d => data?.teams.filter(t => t.departmentId === d.id).length ?? 0 },
     { key: 'people', header: '人员', width: '80px', align: 'right', render: d => data?.people.filter(p => p.departmentId === d.id && p.status === 'active').length ?? 0 },
@@ -214,7 +216,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
           { key: 'members', header: '成员', width: '72px', align: 'right', render: t => t.memberCount },
         ]} /> : <EmptyState compact title={uiText("还没有小组")} />}
         <CardHeader title={uiText("人员")} />
-        {(data?.people ?? []).filter(p => p.departmentId === openDept.id).map(p => <p key={p.id} className="mist-row"><Button variant="quiet" size="sm" onClick={() => setOpen({ kind: 'person', id: p.id })}>{p.displayName}</Button><span className="mist-note">{teamNamesOf(p.id) || '未入组'}{uiText(p.status !== 'active' ? ' · ' + (ACCOUNT_STATUS[p.status]?.label ?? p.status) : '')}</span></p>)}
+        {(data?.people ?? []).filter(p => p.departmentId === openDept.id).map(p => <p key={p.id} className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}><Button variant="quiet" size="sm" onClick={() => setOpen({ kind: 'person', id: p.id })}>{p.displayName}</Button>{openDept.headId === p.id && <Pill tone="accent">{uiText("部门负责人")}</Pill>}<span className="mist-note">{[p.roles.join('、'), teamNamesOf(p.id) || '未入组', p.status !== 'active' ? (ACCOUNT_STATUS[p.status]?.label ?? p.status) : ''].filter(Boolean).join(' · ')}</span></p>)}
       </>}
     </Drawer>
 

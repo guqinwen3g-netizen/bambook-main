@@ -43,9 +43,53 @@ function useDirectory() {
   return { data, loading, error, load };
 }
 
-/** 岗位单选：总经理岗位只有总经理本人能授予，服务器同样复核。 */
+type RoleLayer = 'company' | 'shared' | 'business' | 'custom';
+const ROLE_LAYER_LABEL: Record<RoleLayer, string> = { company: '公司级', shared: '共享职能', business: '业务线', custom: '自定义' };
+const ROLE_LAYER_ORDER: Record<RoleLayer, number> = { company: 0, shared: 1, business: 2, custom: 3 };
+const ROLE_LAYER_TONE: Record<RoleLayer, 'accent' | 'ok' | 'neutral'> = { company: 'accent', shared: 'ok', business: 'neutral', custom: 'neutral' };
+const RETIRED_SYSTEM_ROLES = new Set(['role-admin', 'role-sales-manager']);
+function isRetiredSystemRole(role?: { id?: string; code?: string | null }): boolean {
+  const key = role?.code || role?.id?.split('@')[0] || '';
+  return RETIRED_SYSTEM_ROLES.has(key);
+}
+function roleLayer(role?: { id?: string; code?: string | null }): RoleLayer {
+  const key = role?.code || role?.id?.split('@')[0] || '';
+  if (key === 'role-super-admin' || key === 'role-admin') return 'company';
+  if (key === 'role-finance' || key === 'role-logistics' || key === 'role-qc') return 'shared';
+  if (key === 'role-sales' || key === 'role-sales-manager') return 'business';
+  return 'custom';
+}
+function departmentOptionalForRole(role?: { id?: string; code?: string | null }): boolean {
+  const layer = roleLayer(role);
+  return layer === 'company' || layer === 'shared';
+}
+function departmentHintForRole(role?: AdminRole): string | undefined {
+  if (!role) return undefined;
+  const layer = roleLayer(role);
+  if (layer === 'company') return '公司级岗位可归属公司顶层（无需绑定具体业务部）；如需主抓某条线，仅作组织挂靠。';
+  if (layer === 'shared') return '跨部门共享职能，可归属公司顶层或挂靠对应职能部门。';
+  if (layer === 'business') return '按任职部门划分业务线；设为部门负责人后自动获得主管审批与本部门全视野。';
+  return undefined;
+}
+function dataScopePreview(args: { role?: AdminRole; userId?: string; departmentName?: string | null; departments: OrgDepartment[]; teamNames: string[] }): string {
+  const layer = roleLayer(args.role);
+  if (layer === 'company') return '全公司业务（公司级总览与管理）';
+  if (layer === 'shared') return '全公司相关业务（跨部门共享职能）';
+  const led = args.userId ? args.departments.filter(d => d.parentId && d.headId === args.userId).map(d => d.name) : [];
+  const parts: string[] = [];
+  if (led.length) parts.push(`整个「${led.join('、')}」及下级部门（部门负责人自动派生主管权限）`);
+  else if (args.role && (args.role.id.split('@')[0] === 'role-sales-manager') && args.departmentName) parts.push(`本人及「${args.departmentName}」业务线`);
+  else parts.push('本人负责的业务');
+  if (args.teamNames.length) parts.push(`小组（${args.teamNames.join('、')}）`);
+  return parts.join(' + ');
+}
+
+/** 岗位单选：只呈现纯粹的职能岗位（总经理 / 财务 / QC / 后勤 / 业务员 / 自定义）；已退役的“领导 / 销售主管”仅对存量已绑定账号兼容保留。 */
 function JobSelect({ roles, value, onChange, owner, disabled }: { roles: AdminRole[]; value: string[]; onChange: (v: string[]) => void; owner: boolean; disabled?: boolean }) {
-  const options = roles.filter(role => owner || !isSuperAdmin(role) || value.includes(role.id)).map(role => ({ value: role.id, label: role.name }));
+  const options = roles
+    .filter(role => (owner || !isSuperAdmin(role) || value.includes(role.id)) && (!isRetiredSystemRole(role) || value.includes(role.id)))
+    .sort((a, b) => Number(isRetiredSystemRole(a)) - Number(isRetiredSystemRole(b)) || ROLE_LAYER_ORDER[roleLayer(a)] - ROLE_LAYER_ORDER[roleLayer(b)])
+    .map(role => ({ value: role.id, label: isRetiredSystemRole(role) ? `${role.name}（历史岗位，建议切换）` : `${ROLE_LAYER_LABEL[roleLayer(role)]} · ${role.name}` }));
   return <Select aria-label={uiText("岗位")} value={value[0] ?? ''} disabled={disabled} placeholder={uiText("选择岗位")} onChange={e => onChange(e.target.value ? [e.target.value] : [])} options={options} />;
 }
 
@@ -83,8 +127,10 @@ export function AdminAccounts() {
   const submit = async (initialManagerConfirmed = false) => {
     if (!form || busy) return;
     const f = form;
-    if (f.mode !== 'edit' && !f.departmentId) return setFormError('请选择任职部门（不能直接归属公司）');
+    const selectedRole = data?.roles.find(r => r.id === f.roles[0]);
+    const deptOptional = departmentOptionalForRole(selectedRole);
     if (f.mode !== 'edit' && !f.roles.length) return setFormError('请选择岗位');
+    if (f.mode !== 'edit' && !deptOptional && !f.departmentId) return setFormError('请选择任职部门（不能直接归属公司）');
     if (f.mode === 'create' && !f.displayName.trim()) return setFormError('请填写姓名');
     if (f.mode === 'create' && !f.email.trim()) return setFormError('请填写登录邮箱');
     if (f.mode === 'create' && f.deliveryMode === 'password' && !passwordOk(f.password)) return setFormError('初始密码须包含字母和数字，且至少 8 位');
@@ -94,16 +140,17 @@ export function AdminAccounts() {
     setBusy(true); setFormError('');
     try {
       let userId = f.account?.id ?? '', invitation: AccountInvitation | undefined;
+      const departmentId = f.departmentId || null;
       if (f.mode === 'create') {
-        const created = await organizationApi.createAccount({ displayName: f.displayName.trim(), email: f.email.trim(), deliveryMode: f.deliveryMode, ...(f.deliveryMode === 'password' ? { password: f.password } : {}), roles: f.roles, departmentId: f.departmentId, ...(initialAppointment ? { appointInitialGeneralManager: true } : {}) });
+        const created = await organizationApi.createAccount({ displayName: f.displayName.trim(), email: f.email.trim(), deliveryMode: f.deliveryMode, ...(f.deliveryMode === 'password' ? { password: f.password } : {}), roles: f.roles, departmentId, ...(initialAppointment ? { appointInitialGeneralManager: true } : {}) });
         userId = created.userId; invitation = created.invitation;
       }
-      else if (f.mode === 'approve') await organizationApi.approve(userId, f.roles, f.departmentId);
+      else if (f.mode === 'approve') await organizationApi.approve(userId, f.roles, departmentId);
       else if (session.user?.companyId) {
-        await organizationApi.saveAccountAssignment(userId, { displayName: f.displayName.trim(), email: f.email.trim(), departmentId: f.departmentId || null, roles: f.roles });
+        await organizationApi.saveAccountAssignment(userId, { displayName: f.displayName.trim(), email: f.email.trim(), departmentId, roles: f.roles });
       } else {
-        await organizationApi.updateAccount(userId, { displayName: f.displayName.trim(), email: f.email.trim(), departmentId: f.departmentId || undefined });
-        await organizationApi.setRoles(userId, f.roles, f.departmentId || null);
+        await organizationApi.updateAccount(userId, { displayName: f.displayName.trim(), email: f.email.trim(), departmentId });
+        await organizationApi.setRoles(userId, f.roles, departmentId);
       }
       const granted = f.mode !== 'edit' && f.grant && canGrant ? await grant(userId, f.displayName) : false;
       if (hrWrite && userId) {
@@ -154,10 +201,18 @@ export function AdminAccounts() {
     finally { setBusy(false); }
   };
 
+  const ledDepartmentsOf = (userId: string) => (data?.departments ?? []).filter(d => d.parentId && d.headId === userId);
+  const departmentDisplay = (u: AdminAccount) => {
+    const primaryRole = data?.roles.find(r => r.id === u.roleIds[0]);
+    const led = ledDepartmentsOf(u.id);
+    const base = u.department ?? (departmentOptionalForRole(primaryRole) ? '公司顶层' : null);
+    if (!base && !led.length) return <span className="mist-note">{uiText("未分配")}</span>;
+    return <span className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}><span>{uiText(base || '公司顶层')}</span>{led.length > 0 && <Pill tone="accent">{uiText("部门负责人")}</Pill>}</span>;
+  };
   const columns: Column<AdminAccount>[] = [
     { key: 'name', header: '姓名 / 邮箱', width: 'minmax(200px,2fr)', render: u => <><b>{u.displayName}</b><div className="mist-note">{u.email}</div></>, sortValue: u => u.displayName },
-    { key: 'department', header: '任职部门', render: u => u.department ?? <span className="mist-note">{uiText("未分配")}</span> },
-    { key: 'roles', header: '岗位', width: 'minmax(160px,1.5fr)', render: u => u.roleIds.length ? u.roleIds.map(roleName).join('、') : <span className="mist-note">{uiText("未设岗位")}</span> },
+    { key: 'department', header: '组织归属', render: departmentDisplay },
+    { key: 'roles', header: '岗位', width: 'minmax(180px,1.6fr)', render: u => u.roleIds.length ? <span className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}>{u.roleIds.map(id => { const r = data?.roles.find(item => item.id === id); const layer = roleLayer(r); return <span key={id} className="mist-row" style={{ gap: 4 }}><span>{r?.name ?? id}</span>{(layer === 'company' || layer === 'shared') && <Pill tone={ROLE_LAYER_TONE[layer]}>{uiText(ROLE_LAYER_LABEL[layer])}</Pill>}</span>; })}</span> : <span className="mist-note">{uiText("未设岗位")}</span> },
     { key: 'status', header: '状态', width: '96px', render: u => <Pill tone={ACCOUNT_STATUS[u.status]?.tone ?? 'neutral'}>{ACCOUNT_STATUS[u.status]?.label ?? u.status}</Pill> },
     { key: 'login', header: '最近登录', width: '150px', render: u => when(u.lastLoginAt), sortValue: u => u.lastLoginAt ?? '' },
   ];
@@ -181,7 +236,14 @@ export function AdminAccounts() {
         {hrRead && current.status !== 'pending' && <Button onClick={() => go('hr', current.id, { section: 'people' })}>{uiText("员工档案")}</Button>}
       </>}>
       {current && <>
-        <KeyValue items={[{ label: '状态', value: ACCOUNT_STATUS[current.status]?.label ?? current.status }, { label: '任职部门', value: current.department ?? '未分配' }, { label: '岗位', value: current.roleIds.map(roleName).join('、') || '未设岗位' }, { label: '创建时间', value: when(current.createdAt) }, { label: '最近登录', value: when(current.lastLoginAt) }]} />
+        <KeyValue items={[
+          { label: '状态', value: ACCOUNT_STATUS[current.status]?.label ?? current.status },
+          { label: '组织归属', value: departmentDisplay(current) },
+          { label: '岗位', value: current.roleIds.map(roleName).join('、') || '未设岗位' },
+          { label: '生效数据视野', value: dataScopePreview({ role: data?.roles.find(r => r.id === current.roleIds[0]), userId: current.id, departmentName: current.department, departments: data?.departments ?? [], teamNames: (data?.teams ?? []).filter(t => t.status === 'active' && t.members.some(m => m.userId === current.id && !m.leftAt)).map(t => t.name) }) },
+          { label: '创建时间', value: when(current.createdAt) },
+          { label: '最近登录', value: when(current.lastLoginAt) },
+        ]} />
         {!companyMode && envelope && current.status === 'active' && <div className="mist-section">{envelope.ownerId === current.id ? <Banner tone="neutral" title={ui`「${envelope.name}」的所有者`} /> : memberIds.has(current.id)
           ? <Banner tone="ok" title={ui`已授权进入「${envelope.name}」`}>{uiText("能办理哪些业务仍按其岗位与任职部门决定。")}</Banner>
           : <Banner tone="warn" title={ui`尚未授权进入「${envelope.name}」`} actions={canGrant ? <Button size="sm" disabled={busy} onClick={async () => { setBusy(true); if (await grant(current.id, current.displayName)) toast('已授权进入本公司'); setBusy(false); }}>{uiText("授权进入")}</Button> : undefined}>{uiText(canGrant ? '授权只让对方进入这家公司，不增加任何业务权限。' : '请公司所有者在“公司管理 · 数据访问”中授权。')}</Banner>}</div>}
@@ -196,9 +258,19 @@ export function AdminAccounts() {
           <Field label={uiText("登录邮箱")} required><TextInput aria-label={uiText("登录邮箱")} type="email" value={form.email} disabled={busy || form.mode === 'approve' || form.account?.identityEditable === false} onChange={e => setForm({ ...form, email: e.target.value })} /></Field>
           {form.mode === 'create' && <Field label={uiText("账号开通方式")} required hint={uiText(form.deliveryMode === 'invite' ? '员工通过邮件链接自己设置密码，链接 48 小时内有效。' : '员工首次登录后须先修改初始密码。')}><Select aria-label={uiText("账号开通方式")} value={form.deliveryMode} disabled={busy} onChange={e => setForm({ ...form, deliveryMode: e.target.value === 'invite' ? 'invite' : 'password', password: '' })} options={[{ value: 'password', label: '设置初始密码' }, { value: 'invite', label: '发送邀请邮件' }]} /></Field>}
           {form.mode === 'create' && form.deliveryMode === 'password' && <Field label={uiText("初始密码")} required hint={uiText("至少 8 位，含字母和数字")}><TextInput aria-label={uiText("初始密码")} type="password" autoComplete="new-password" value={form.password} disabled={busy} onChange={e => setForm({ ...form, password: e.target.value })} /></Field>}
-          <Field label={uiText("任职部门")} required>{departments.length ? <Select aria-label={uiText("任职部门")} value={form.departmentId} disabled={busy} placeholder={uiText("选择部门")} onChange={e => setForm({ ...form, departmentId: e.target.value })} options={departments} />
-            : <Banner tone="warn" title={uiText('还没有可任职的部门')}>{session.hasPermission('hr:write') ? <Button size="sm" onClick={() => go('hr', undefined, { section: 'org' })}>{uiText('去建立部门')}</Button> : uiText('请人事先建立部门')}</Banner>}</Field>
-          <Field label={uiText("岗位")} required><JobSelect roles={data.roles} value={form.roles} owner={owner || ((form.mode === 'create' || form.mode === 'edit') && data.canAppointInitialGeneralManager)} disabled={busy} onChange={roles => setForm({ ...form, roles })} /></Field>
+          {(() => {
+            const formRole = data.roles.find(r => r.id === form.roles[0]);
+            const optionalDept = departmentOptionalForRole(formRole);
+            const deptOptions = optionalDept ? [{ value: '', label: '公司顶层（不限业务部门）' }, ...departments] : departments;
+            const formTeamNames = (data.teams ?? []).filter(t => form.teamIds.includes(t.id)).map(t => t.name);
+            const formDeptName = data.departments.find(d => d.id === form.departmentId)?.name ?? null;
+            return <>
+              <Field label={uiText("岗位")} required><JobSelect roles={data.roles} value={form.roles} owner={owner || ((form.mode === 'create' || form.mode === 'edit') && data.canAppointInitialGeneralManager)} disabled={busy} onChange={roles => setForm({ ...form, roles })} /></Field>
+              <Field label={uiText("任职部门")} required={!optionalDept} hint={uiText(departmentHintForRole(formRole))}>{deptOptions.length ? <Select aria-label={uiText("任职部门")} value={form.departmentId} disabled={busy} placeholder={optionalDept ? undefined : uiText("选择部门")} onChange={e => setForm({ ...form, departmentId: e.target.value })} options={deptOptions} />
+                : <Banner tone="warn" title={uiText('还没有可任职的部门')}>{session.hasPermission('hr:write') ? <Button size="sm" onClick={() => go('hr', undefined, { section: 'org' })}>{uiText('去建立部门')}</Button> : uiText('请人事先建立部门')}</Banner>}</Field>
+              {formRole && <Field label={uiText("生效数据视野")} full><div className="mist-note" style={{ paddingTop: 6 }}>{uiText(dataScopePreview({ role: formRole, userId: form.account?.id, departmentName: formDeptName, departments: data.departments, teamNames: formTeamNames }))}</div></Field>}
+            </>;
+          })()}
           {hrWrite && availableTeams.length > 0 && <Field label={uiText("加入小组（选填，可多选）")} full><div className="mist-row" style={{ flexWrap: 'wrap', gap: 12 }}>{availableTeams.map(team => <Checkbox key={team.id} checked={form.teamIds.includes(team.id)} disabled={busy} label={team.department && team.departmentId !== form.departmentId ? `${team.name} · ${team.department}` : team.name} onChange={checked => setForm({ ...form, teamIds: checked ? [...form.teamIds, team.id] : form.teamIds.filter(id => id !== team.id) })} />)}</div></Field>}
           {!companyMode && form.mode !== 'edit' && envelope && <Field label={uiText("公司")} full>{canGrant ? <Checkbox checked={form.grant} disabled={busy} onChange={grant => setForm({ ...form, grant })} label={ui`同时授权进入「${envelope.name}」`} /> : <span className="mist-note">{uiText("你不是「")}{envelope.name}{uiText("」的所有者；账号生效后请所有者授权。")}</span>}</Field>}
         </FormGrid>
@@ -207,7 +279,7 @@ export function AdminAccounts() {
     <Dialog open={confirmInitialManager} onClose={() => !busy && setConfirmInitialManager(false)} tone="warn" title={uiText('指定首位总经理')}
       description={ui`${form?.displayName ?? ''} 将获得全公司业务与审批权限。后续总经理岗位由总经理维护。`}
       footer={<div className="mist-row"><Button variant="primary" loading={busy} onClick={() => void submit(true)}>{uiText('确认指定')}</Button><Button disabled={busy} onClick={() => setConfirmInitialManager(false)}>{uiText('取消')}</Button></div>}>
-      <KeyValue items={[{ label: '登录邮箱', value: form?.email }, { label: '任职部门', value: data?.departments.find(department => department.id === form?.departmentId)?.name }]} />
+      <KeyValue items={[{ label: '登录邮箱', value: form?.email }, { label: '组织归属', value: data?.departments.find(department => department.id === form?.departmentId)?.name || '公司顶层' }]} />
     </Dialog>
     <Dialog open={!!confirm} onClose={() => !busy && setConfirm(null)} tone={confirm?.kind === 'disable' || confirm?.kind === 'reject' ? 'bad' : 'warn'}
       title={uiText(confirm ? { disable: '停用账号', enable: '重新启用账号', reset: '重置密码', reject: '拒绝注册申请' }[confirm.kind] : '')}
@@ -288,12 +360,13 @@ export function AdminRoles() {
     finally { setBusy(false); }
   };
   const removingHolders = removing ? holders(removing.id) : [];
+  const visibleRoles = (data?.roles ?? []).filter(r => !isRetiredSystemRole(r) || holders(r.id).length > 0);
   return <>
     {error && <FailureNotice title={"岗位读取失败"} detail={error} retry={() => void load()} />}
     {!owner && <Pill plain>{uiText("只读")}</Pill>}
-    {owner && <Toolbar right={<Button variant="primary" icon={Plus} onClick={() => void openCreate()}>{uiText("新建岗位")}</Button>}><span className="mist-note">{uiText("共 ")}{data?.roles.length ?? 0}{uiText(" 个岗位 · 自定义 ")}{(data?.roles ?? []).filter(r => !r.isSystem).length}{uiText(" 个")}</span></Toolbar>}
-    <Card><DataTable ariaLabel={uiText("岗位")} rows={data?.roles ?? []} rowKey={r => r.id} loading={loading && !data} onRowClick={r => void openEditor(r)} columns={[
-      { key: 'name', header: '岗位', width: 'minmax(160px,1fr)', render: r => <><b>{r.name}</b> <Pill plain>{uiText(r.isSystem ? '系统' : '自定义')}</Pill></> },
+    {owner && <Toolbar right={<Button variant="primary" icon={Plus} onClick={() => void openCreate()}>{uiText("新建岗位")}</Button>}><span className="mist-note">{uiText("共 ")}{visibleRoles.length}{uiText(" 个岗位 · 自定义 ")}{visibleRoles.filter(r => !r.isSystem).length}{uiText(" 个")}</span></Toolbar>}
+    <Card><DataTable ariaLabel={uiText("岗位")} rows={visibleRoles} rowKey={r => r.id} loading={loading && !data} onRowClick={r => void openEditor(r)} columns={[
+      { key: 'name', header: '岗位', width: 'minmax(160px,1fr)', render: r => <><b>{r.name}</b> <Pill plain>{uiText(isRetiredSystemRole(r) ? '历史' : r.isSystem ? '系统' : '自定义')}</Pill></> },
       { key: 'users', header: '在岗', width: '80px', align: 'right', render: r => counts(r.id) },
       { key: 'permissions', header: '权限', width: 'minmax(260px,3fr)', render: r => r.permissions.includes('*') ? <span className="mist-note">{uiText("全部权限")}</span> : r.permissions.length ? <span>{uiText(jobSummary(r.permissions) || `${r.permissions.length} 项权限`)}</span> : <span className="mist-note">{uiText("无")}</span> },
       ...(owner ? [{ key: 'edit', header: '', width: '260px', render: (r: AdminRole) => isSuperAdmin(r) ? <span className="mist-note">{uiText("不可调整")}</span> : <div className="mist-row" onClick={e => e.stopPropagation()}>

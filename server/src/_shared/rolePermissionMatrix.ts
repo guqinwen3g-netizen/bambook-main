@@ -524,6 +524,10 @@ const SALES_MANAGER_BASE: RolePermissionMatrix = {
   'qc:garment_chain:write': true,
 };
 
+/** 部门负责人自动派生的主管增量权限（不再要求单独绑定“销售主管”角色，卸任负责人自动收回）。 */
+export const DEPARTMENT_HEAD_DERIVED_SCOPES: PermissionScope[] = (Object.keys(SALES_MANAGER_BASE) as PermissionScope[])
+  .filter(scope => SALES_MANAGER_BASE[scope] === true && SALES_BASE[scope] !== true);
+
 const FINANCE_BASE: RolePermissionMatrix = {
   // 经营总览：全部（含驾驶舱敏感数字可见scope）
   'dashboard:read': true,

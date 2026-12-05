@@ -32,6 +32,7 @@ import { businessError } from '../shared/errorCodes';
 import {
   SYSTEM_ROLE_IDS,
   PERMISSION_SCOPES,
+  DEPARTMENT_HEAD_DERIVED_SCOPES,
   type PermissionScope,
   type DataScopeRule,
   type SensitiveFieldScope,
@@ -120,7 +121,7 @@ const SENSITIVE_MASK_NUMBER = null as unknown as number; // 数字用 null，前
  * Query failures propagate: an unknown grant set is never an empty loaded set.
  */
 export async function loadEffectivePermissionScopes(
-  prisma: Pick<PrismaClient, 'userPermissionOverrides'> & Partial<Pick<PrismaClient, 'companyMember'>>,
+  prisma: Pick<PrismaClient, 'userPermissionOverrides'> & Partial<Pick<PrismaClient, 'companyMember' | 'department'>>,
   userId: string,
   roleScopes: Iterable<string>,
   companyId = currentCompanyId(),
@@ -137,6 +138,10 @@ export async function loadEffectivePermissionScopes(
   if (companyId && typeof prisma.companyMember?.findFirst === 'function') {
     const membership = await prisma.companyMember.findFirst({where:{companyId,userId,status:'active'},include:{company:true}});
     if (membership?.companyId === companyId && membership.company?.id === companyId && isCompanyAdministrator(membership,userId)) for (const scope of COMPANY_ADMINISTRATION_SCOPES) scopes.add(scope);
+  }
+  if (companyId && typeof prisma.department?.findFirst === 'function') {
+    const ledDept = await prisma.department.findFirst({ where: { companyId, headId: userId, status: 'active', parentId: { not: null } }, select: { id: true } });
+    if (ledDept) for (const scope of DEPARTMENT_HEAD_DERIVED_SCOPES) scopes.add(scope);
   }
   return Array.from(scopes).sort();
 }
