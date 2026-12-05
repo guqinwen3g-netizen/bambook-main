@@ -3,6 +3,7 @@ import {buildLoadedAuthTokenPayload} from '../tokenHelpers';
 import {hasScope} from '../permissionService';
 import {companyDataScope,companyWideActor} from '../../mist/companyLibrary';
 import {COMPANY_ADMINISTRATION_SCOPES,companyAdministratorIds,isCompanyAdministrator} from '../companyAdministration';
+import {DEPARTMENT_HEAD_DERIVED_SCOPES} from '../../_shared/rolePermissionMatrix';
 
 const companyId='company-a',userId='business-operator';
 function fixture(administrator=true,code='role-sales'){
@@ -33,4 +34,21 @@ it('requires a matching active membership and explicit administrator configurati
  expect(isCompanyAdministrator({...f.membership,userId:'another'},userId)).toBe(false);
  expect(isCompanyAdministrator({...f.membership,status:'left'},userId)).toBe(false);
  expect(companyAdministratorIds({administratorIds:[null,userId,userId,3]})).toEqual([userId]);
+});
+it('automatically derives department-head supervisory scopes for an active department head without granting company-wide owner access',async()=>{
+ const f=fixture(false,'role-sales');
+ f.db.department.findFirst=vi.fn(async({where}:any)=>where.companyId===companyId&&where.headId===userId&&where.status==='active'&&where.parentId?.not===null?{id:'sales-dept'}:null);
+ const actor=await buildLoadedAuthTokenPayload(f.db,f.user,companyId);
+ for(const scope of DEPARTMENT_HEAD_DERIVED_SCOPES)expect(actor.permissions,scope).toContain(scope);
+ expect(hasScope(actor,'relations:admin')).toBe(true);
+ expect(hasScope(actor,'quotations:approve')).toBe(true);
+ expect(actor.globalBusinessScope).toBe(false);
+ expect(hasScope(actor,'vouchers:approve:pay_gt5')).toBe(false);
+});
+it('does not derive department-head scopes when the user is no longer an active business department head',async()=>{
+ const f=fixture(false,'role-sales');
+ f.db.department.findFirst=vi.fn(async()=>null);
+ const actor=await buildLoadedAuthTokenPayload(f.db,f.user,companyId);
+ expect(hasScope(actor,'relations:admin')).toBe(false);
+ expect(hasScope(actor,'quotations:approve')).toBe(false);
 });
