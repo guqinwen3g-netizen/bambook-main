@@ -44,16 +44,18 @@ function OpportunityBoard({ state, onOpen }: { state: MistState; onOpen: (custom
   </>;
 }
 
-export function CustomerList({ state, actions, onOpen }: { state: MistState; actions: React.ReactNode; onOpen: (id: string) => void }) {
+export function CustomerList({ state, actions, currentUserId, onOpen }: { state: MistState; actions: React.ReactNode; currentUserId?: string; onOpen: (id: string) => void }) {
   const [view, setView] = React.useState<'customers' | 'opportunities'>('customers');
   const [query, setQuery] = React.useState(''), [country, setCountry] = React.useState('all'), [grade, setGrade] = React.useState('all'), [owner, setOwner] = React.useState('all'), [status, setStatus] = React.useState('active');
   const all = customerRows(state), needle = query.trim().toLowerCase();
   const filtered = !!needle || country !== 'all' || grade !== 'all' || owner !== 'all' || status !== 'active';
   const clearFilters = () => { setQuery(''); setCountry('all'); setGrade('all'); setOwner('all'); setStatus('active'); };
-  const rows = all.filter(c => (!needle || `${c.code} ${c.name} ${c.city} ${c.industry} ${c.categories}`.toLowerCase().includes(needle)) && (country === 'all' || c.country === country) && (grade === 'all' || c.grade === grade) && (owner === 'all' || c.ownerId === owner) && (status === 'all' || (status === 'archived') === c.archived))
-    .sort((a, b) => b.lastOrder.localeCompare(a.lastOrder) || a.name.localeCompare(b.name, 'zh-CN'));
+  const ownerMatches = (c: Row) => owner === 'all' || (owner === '__mine__' ? !!currentUserId && c.ownerId === currentUserId : c.ownerId === owner);
+  const rows = all.filter(c => (!needle || `${c.code} ${c.name} ${c.city} ${c.industry} ${c.categories}`.toLowerCase().includes(needle)) && (country === 'all' || c.country === country) && (grade === 'all' || c.grade === grade) && ownerMatches(c) && (status === 'all' || (status === 'archived') === c.archived))
+    .sort((a, b) => Number(!!currentUserId && b.ownerId === currentUserId) - Number(!!currentUserId && a.ownerId === currentUserId) || b.lastOrder.localeCompare(a.lastOrder) || a.name.localeCompare(b.name, 'zh-CN'));
   const opts = (values: string[]) => [{ value: 'all', label: '全部' }, ...[...new Set(values.filter(Boolean))].sort().map(v => ({ value: v, label: v }))];
   const owners = [...new Map(all.filter(c => c.ownerId).map(c => [c.ownerId, c.owner])).entries()];
+  const ownerOptions = [{ value: 'all', label: '全部' }, ...(currentUserId ? [{ value: '__mine__', label: '我负责的' }] : []), ...owners.map(([id, name]) => ({ value: id, label: name }))];
   const columns: Column<Row>[] = [
     { key: 'name', header: '客户', width: 'minmax(200px,2fr)', render: c => <ObjectCell name={c.name} meta={<Mono>{c.code}</Mono>} />, sortValue: c => c.name },
     { key: 'country', header: '国家 / 城市', width: '140px', render: c => [c.country, c.city].filter(Boolean).join(' · ') || '—', sortValue: c => c.country },
@@ -63,6 +65,11 @@ export function CustomerList({ state, actions, onOpen }: { state: MistState; act
     { key: 'last', header: '最近下单', width: '110px', render: c => c.lastOrder || '—', sortValue: c => c.lastOrder },
     { key: 'st', header: '状态', width: '80px', render: c => c.archived ? <Pill>{uiText('已停用')}</Pill> : <Pill tone="ok">{uiText('合作中')}</Pill> },
   ];
+  const emptyNode = !all.length
+    ? <EmptyState title={uiText('还没有客户档案')} />
+    : owner === '__mine__' && !needle && country === 'all' && grade === 'all' && status === 'active'
+      ? <EmptyState title={uiText('还没有我负责的客户')} action={<Button variant="quiet" onClick={clearFilters}>{uiText('查看全部客户')}</Button>} />
+      : <EmptyState title={uiText('没有符合条件的客户')} action={filtered && <Button variant="quiet" onClick={clearFilters}>{uiText('清除筛选')}</Button>} />;
   return <MistPage>
     <PageHeader title={uiText('客户管理')} actions={<>{actions}<Button icon={Download} onClick={() => downloadModuleCsv('客户清单.csv', ['编码', '客户', '国家', '城市', '行业', '等级', '客户经理', '币种', '付款条款', '在手订单', '最近下单', '状态'], rows.map(c => [c.code, c.name, c.country, c.city, c.industry, c.grade, c.owner, c.currency, c.terms, c.openOrders, c.lastOrder, c.archived ? '已停用' : '合作中']))}>{uiText('导出')}</Button></>} />
     <Tabs<'customers' | 'opportunities'> value={view} onChange={setView} options={[{ value: 'customers', label: '客户' }, { value: 'opportunities', label: '商机总览', count: (state.crm?.opportunities || []).filter(o => !['won', 'lost'].includes(o.stage)).length || undefined }]} />
@@ -71,10 +78,10 @@ export function CustomerList({ state, actions, onOpen }: { state: MistState; act
       <SearchField value={query} onChange={setQuery} placeholder={uiText('搜索客户、编码、城市、行业或品类')} />
       <Dropdown label={uiText('国家')} value={country} onChange={setCountry} options={opts(all.map(c => c.country))} />
       <Dropdown label={uiText('等级')} value={grade} onChange={setGrade} options={opts(all.map(c => c.grade))} />
-      <Dropdown label={uiText('客户经理')} value={owner} onChange={setOwner} options={[{ value: 'all', label: '全部' }, ...owners.map(([id, name]) => ({ value: id, label: name }))]} />
+      <Dropdown label={uiText('客户经理')} value={owner} onChange={setOwner} options={ownerOptions} />
       <Dropdown label={uiText('状态')} value={status} onChange={setStatus} options={[{ value: 'active', label: '合作中' }, { value: 'archived', label: '已停用' }, { value: 'all', label: '全部' }]} />
     </Toolbar>
-    <Card><DataTable ariaLabel={uiText('客户清单')} rows={rows} rowKey={c => c.id} columns={columns} onRowClick={c => onOpen(c.id)} empty={<EmptyState title={uiText('没有符合条件的客户')} action={filtered && <Button variant="quiet" onClick={clearFilters}>{uiText('清除筛选')}</Button>} />} /></Card>
+    <Card><DataTable ariaLabel={uiText('客户清单')} rows={rows} rowKey={c => c.id} columns={columns} onRowClick={c => onOpen(c.id)} empty={emptyNode} /></Card>
     </>}
   </MistPage>;
 }
