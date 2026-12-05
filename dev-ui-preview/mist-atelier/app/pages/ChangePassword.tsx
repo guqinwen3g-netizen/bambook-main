@@ -2,7 +2,8 @@ import { uiText, ui } from '../../../../services/interfaceLanguage';
 /** 设置 · 安全：修改当前账号登录密码（服务器 /auth/change-password 校验当前密码）；管理员重置密码后的强制改密页。 */
 import React from 'react';
 import { KeyRound, LogOut, MonitorSmartphone } from 'lucide-react';
-import { Banner, Button, Card, CardHeader, Dialog, Field, FormGrid, MistPage, SettingRow, TextInput, useToast } from '../../../../components/mist';
+import { BAMBOOK_BRAND } from '../../../../server/src/shared/brand';
+import { Banner, Button, Dialog, Field, FormGrid, MistMark, MistWordmark, SettingRow, TextInput, useToast } from '../../../../components/mist';
 import { changePassword, logoutAllSessions } from '../../../../services/authService';
 import { useMistSession } from '../runtime/auth';
 import { passwordOk } from '../runtime/passwordRule';
@@ -44,14 +45,26 @@ export function ForcedPasswordChangePage() {
   const session = useMistSession(), toast = useToast();
   const firstLogin = session.user?.passwordChangeReason === 'initial';
   const form = usePasswordForm(async () => { toast('登录密码已修改'); await session.refresh(); }, firstLogin ? '初始密码' : '临时密码');
-  return <MistPage width="narrow"><Card><CardHeader title={uiText(firstLogin ? '首次登录，请先设置登录密码' : '密码已重置，请先修改登录密码')} sub={uiText(session.user?.email)} />
-    <div className="mist-card-body">
-      {/* The forced-password route precedes the workbench status-card host. */}
-      {form.error && <Banner variant="notice" tone="bad" title={uiText("未修改")}>{form.error}</Banner>}
-      {form.fields}
-      <div className="mist-row"><Button variant="primary" loading={form.busy} onClick={() => void form.submit()}>{uiText("修改并继续")}</Button><Button icon={LogOut} disabled={form.busy} onClick={() => void session.logout()}>{uiText("退出登录")}</Button></div>
+  return <div className="mist-auth">
+    <div className="mist-auth-brand">
+      <MistMark className="mist-hero-ring" />
+      <div className="mist-brand" style={{ padding: 0 }}><MistMark /><MistWordmark /></div>
+      <div className="mist-auth-brand-copy">
+        <h1 className="mist-h1">{BAMBOOK_BRAND.headline[0]}<br />{BAMBOOK_BRAND.headline[1]}</h1>
+        <p>{BAMBOOK_BRAND.name} · {BAMBOOK_BRAND.description}</p>
+      </div>
     </div>
-  </Card></MistPage>;
+    <div className="mist-auth-panel">
+      <div className="mist-auth-form">
+        <h2 className="mist-h1 mist-auth-title">{uiText(firstLogin ? '首次登录，请先设置登录密码' : '密码已重置，请先修改登录密码')}</h2>
+        {session.user?.email && <p className="mist-note" style={{ marginTop: -8 }}>{session.user.email}</p>}
+        {/* The forced-password route precedes the workbench status-card host. */}
+        {form.error && <Banner variant="notice" tone="bad" title={uiText("未修改")}>{form.error}</Banner>}
+        {form.fields}
+        <div className="mist-row" style={{ marginTop: 4 }}><Button variant="primary" loading={form.busy} onClick={() => void form.submit()}>{uiText("修改并继续")}</Button><Button icon={LogOut} disabled={form.busy} onClick={() => void session.logout()}>{uiText("退出登录")}</Button></div>
+      </div>
+    </div>
+  </div>;
 }
 
 export function ChangePasswordRow() {

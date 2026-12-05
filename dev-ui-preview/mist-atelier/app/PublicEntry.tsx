@@ -1,7 +1,8 @@
 import React from 'react';
 import { loginEntryForHost, publicEntryForHost } from '../../../server/src/shared/bambookPublicOrigins';
+import { BAMBOOK_BRAND } from '../../../server/src/shared/brand';
 import { uiText } from '../../../services/interfaceLanguage';
-import { Button, Card, CardHeader, MistPage } from '../../../components/mist';
+import { Banner, Button, MistMark, MistWordmark } from '../../../components/mist';
 import { Nav, type NavCtx } from './nav';
 import { AccountAccessPage } from './pages/AccountAccessPage';
 import { ForcedPasswordChangePage } from './pages/ChangePassword';
@@ -26,7 +27,24 @@ export function PublicEntry({ mode, nav, warmWorkspace }: { mode: Mode; nav: Nav
   if (mode === 'account-access') return <Nav.Provider value={nav}><AccountAccessPage key={route.view}/></Nav.Provider>;
   if (mode === 'register') return <Nav.Provider value={nav}><RegisterPage/></Nav.Provider>;
   if (mode === 'loading') return null;
-  if (mode === 'connection') return <MistPage width="narrow"><Card><CardHeader title={uiText("公司连接待核对")} sub={uiText(session.localMode?'本地工作身份由本机服务提供，无需输入旧账号密码。':'暂时无法确认当前公司，请重新连接后继续。')}/><div className="mist-card-body"><p>{session.error||'暂时无法读取公司会话，请重新连接。'}</p><Button variant="primary" loading={session.refreshing} onClick={()=>void session.refresh()}>{uiText(session.localMode?'重新进入本地身份':'重新连接公司')}</Button></div></Card></MistPage>;
+  if (mode === 'connection') return <div className="mist-auth">
+    <div className="mist-auth-brand">
+      <MistMark className="mist-hero-ring" />
+      <div className="mist-brand" style={{ padding: 0 }}><MistMark /><MistWordmark /></div>
+      <div className="mist-auth-brand-copy">
+        <h1 className="mist-h1">{BAMBOOK_BRAND.headline[0]}<br />{BAMBOOK_BRAND.headline[1]}</h1>
+        <p>{BAMBOOK_BRAND.name} · {BAMBOOK_BRAND.description}</p>
+      </div>
+    </div>
+    <div className="mist-auth-panel">
+      <div className="mist-auth-form">
+        <h2 className="mist-h1 mist-auth-title">{uiText("公司连接待核对")}</h2>
+        <p className="mist-note" style={{ marginTop: -8 }}>{uiText(session.localMode ? '本地工作身份由本机服务提供，无需输入旧账号密码。' : '暂时无法确认当前公司，请重新连接后继续。')}</p>
+        <Banner variant="status" tone="warn" title={uiText("连接状态")}>{session.error || uiText('暂时无法读取公司会话，请重新连接。')}</Banner>
+        <div className="mist-row"><Button variant="primary" loading={session.refreshing} onClick={() => void session.refresh()}>{uiText(session.localMode ? '重新进入本地身份' : '重新连接公司')}</Button></div>
+      </div>
+    </div>
+  </div>;
   if (mode === 'login') {
     // 平台管理入口与公司登录分开：platform-* 地址只显示平台登录。
     const platformEntry = loginEntryForHost(location.host, route.view) === 'platform';
