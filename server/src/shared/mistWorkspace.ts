@@ -1473,8 +1473,8 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       result={orderId:o.id};break;
     }
     case 'production.move': {
-      const job=find(state.productions,p.id,'生产单'),from=COLS.indexOf(job.col),to=COLS.indexOf(p.col);if(job.closed)throw new MistCommandError('PRECONDITION',`生产单 ${job.code} 已随合同取消关闭`);
-      if(to<0||to>from+1)throw new MistCommandError('PRECONDITION','请按相邻工序推进');
+      const job=find(state.productions,p.id,'生产单'),to=COLS.indexOf(p.col);if(job.closed)throw new MistCommandError('PRECONDITION',`生产单 ${job.code} 已随合同取消关闭`);
+      if(to<0)throw new MistCommandError('VALIDATION','目标工序无效');
       assertProductionTransition(state,job,p.col,job.pct,context);
       if(p.col==='done'&&job.pct<100)throw new MistCommandError('PRECONDITION','完成进度达到100%并完成尾期QC后才能待出运');
       job.col=p.col;const moveNote=text(p.note||'','工序备注',false,1000);
