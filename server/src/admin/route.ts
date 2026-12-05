@@ -298,7 +298,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
     const departments = await options.prisma.department.findMany({
       where: { status: 'active', ...(companyId ? { companyId } : {}) },
       orderBy: { name: 'asc' },
-      select: { id: true, name: true, parentId: true },
+      select: { id: true, name: true, parentId: true, headId: true, updatedAt: true },
     });
     const capabilities = { canAppointInitialGeneralManager: !!companyId &&
       await initialGeneralManagerEligibility(options.prisma, companyId, extractActorFromRequest(req)!.userId) === 'allowed' };
