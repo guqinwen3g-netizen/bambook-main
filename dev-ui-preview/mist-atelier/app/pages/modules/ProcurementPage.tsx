@@ -297,6 +297,7 @@ export function ProcurementPage() {
     ? <PurchaseDetail purchase={selected} state={state} incoming={Object.values(workspace?.scopedFabricAccess||{}).flatMap(a=>a.deliveries)} day={day} me={me} can={can} canApprove={canApprove} inventory={session.hasPermission('inventory:read')} finance={session.hasPermission('invoices:read')&&session.hasPermission('vouchers:read')} locked={locked}
         onEdit={() => editor.open(purchaseSpec(selected))}
         onSubmit={() => void act(() => run({ type: 'fulfillment.procurement.submit', payload: { id: selected.id } }), '已提交审批')}
+        onWithdraw={() => void act(() => run({ type: 'fulfillment.procurement.withdraw', payload: { id: selected.id } }), '已撤回申请，可修改后重新提交')}
         onDecide={decision => setDialog(decideSpec(selected, decision))} onAmend={() => setDialog(amendSpec(selected))} onAmendWithdraw={id => void act(() => run({ type: 'fulfillment.procurement.amend.withdraw', payload: { id } }), '已撤回变更')}
         onSend={() => setDialog(sendSpec(selected))} onConfirm={() => setDialog(confirmSpec(selected))} onReceive={() => setDialog(receiveSpec(selected))} onRejectReceived={r => setDialog(rejectReceivedSpec(selected, r))}
         onReturn={r => setDialog(returnSpec(selected, r))} onReturnReverse={(r, row) => setDialog(returnReverseSpec(selected, r, row))}
@@ -390,9 +391,9 @@ function FabricStageBalancePanel({ balance: b }: { balance: FabricStageBalance }
     ]} />}
   </DetailBlock>;
 }
-function PurchaseDetail({ purchase: p, state, incoming, day, me, can, canApprove, inventory, finance, locked, onEdit, onSubmit, onDecide, onAmend, onAmendWithdraw, onSend, onConfirm, onReceive, onRejectReceived, onReturn, onReturnReverse, onDownload, onAttach, onInventory, onSupplier, onCancel, onTransfer, onOpenPurchase, onPayables, onSettle }: {
+function PurchaseDetail({ purchase: p, state, incoming, day, me, can, canApprove, inventory, finance, locked, onEdit, onSubmit, onWithdraw, onDecide, onAmend, onAmendWithdraw, onSend, onConfirm, onReceive, onRejectReceived, onReturn, onReturnReverse, onDownload, onAttach, onInventory, onSupplier, onCancel, onTransfer, onOpenPurchase, onPayables, onSettle }: {
   purchase: FulfillmentPurchase; state: MistState; incoming:import('../../../../../server/src/shared/mistInternalFabric').MaterialDeliveryRow[]; day: string; me: string; can: boolean; canApprove: boolean; inventory: boolean; finance: boolean; locked: boolean;
-  onEdit: () => void; onSubmit: () => void; onDecide: (decision: 'approved' | 'rejected') => void; onAmend: () => void; onAmendWithdraw: (id: string) => void; onSend: () => void; onConfirm: () => void; onReceive: () => void; onDownload: () => void;
+  onEdit: () => void; onSubmit: () => void; onWithdraw: () => void; onDecide: (decision: 'approved' | 'rejected') => void; onAmend: () => void; onAmendWithdraw: (id: string) => void; onSend: () => void; onConfirm: () => void; onReceive: () => void; onDownload: () => void;
   onRejectReceived: (receipt: FulfillmentReceipt) => void; onReturn: (receipt: FulfillmentReceipt) => void; onReturnReverse: (receipt: FulfillmentReceipt, row: FulfillmentReceiptReturn) => void;
   onAttach: (ids: string[]) => Promise<unknown>; onInventory: () => void; onSupplier: () => void; onCancel: () => void; onTransfer: () => void; onOpenPurchase: (id: string) => void; onPayables: () => void; onSettle?: () => void;
 }) {
@@ -454,6 +455,7 @@ function PurchaseDetail({ purchase: p, state, incoming, day, me, can, canApprove
       { label: '编辑草稿', icon: Pencil, onClick: onEdit, reason: writeReason, hidden: !can || stage !== 'draft' },
       { label: '变更合同', icon: Pencil, onClick: onAmend, reason: writeReason || (pendingAmendment ? '已有待审批的变更' : false), hidden: !can || p.state !== 'approved' },
       { label: '提交审批', icon: Send, onClick: onSubmit, primary: true, reason: writeReason || (p.state === 'rejected' ? '退回的单据请先修订草稿再提交' : false), hidden: !can || stage !== 'draft' },
+      { label: '撤回申请', icon: Undo2, onClick: onWithdraw, reason: writeReason, hidden: !can || stage !== 'pending' || (!!p.requesterId && p.requesterId !== me) },
       { label: '批准承诺', icon: CheckCircle2, onClick: () => onDecide('approved'), primary: true, hidden: !canReview || stage !== 'pending' },
       { label: '退回修改', icon: Undo2, onClick: () => onDecide('rejected'), hidden: !canReview || stage !== 'pending' },
       { label: '登记合同线下发出', icon: Send, onClick: onSend, primary: !p.offlineSend, reason: writeReason, hidden: !can || p.state !== 'approved' || !!p.offlineSend },

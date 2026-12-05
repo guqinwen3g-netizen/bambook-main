@@ -647,6 +647,11 @@ export type FulfillmentCommand = ProductionIntakeCommand | ReplacementExportComm
         id: string;
     };
 } | {
+    type: 'fulfillment.procurement.withdraw';
+    payload: {
+        id: string;
+    };
+} | {
     type: 'fulfillment.procurement.document';
     payload: { id: string };
 } | {
@@ -2110,6 +2115,20 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             purchase.revisionHistory ||= [];
             purchase.revisionHistory.push({ revision: purchase.revisionHistory.length + 1, submittedAt: ctx.now, requesterId: actorId, reviewerIds: [...purchase.reviewerIds], configVersions: { ...purchase.configVersions }, snapshot: purchaseSnapshot(purchase) });
             audit(root, ctx, 'procurement', purchase.id, '采购承诺已提交审批');
+            return { id: purchase.id };
+        }
+        case 'fulfillment.procurement.withdraw': {
+            const purchase = get(f.purchases, p.id, '采购');
+            if (purchase.state !== 'pending')
+                fail('采购已处理或不在待审批状态', 'CONFLICT');
+            if (!ctx.actorId || ctx.actorId !== purchase.requesterId)
+                fail('只有申请人可以撤回', 'FORBIDDEN');
+            purchase.state = 'draft';
+            purchase.reviewerIds = [];
+            purchase.configVersions = {};
+            delete purchase.submittedAt;
+            delete purchase.decision;
+            audit(root, ctx, 'procurement', purchase.id, '申请人撤回采购审批，退回草稿');
             return { id: purchase.id };
         }
         case 'fulfillment.procurement.decide': {

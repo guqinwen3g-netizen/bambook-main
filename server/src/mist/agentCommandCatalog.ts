@@ -1014,6 +1014,11 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
   "source": "server/src/shared/mistFulfillment.ts"
  },
  {
+  "type": "fulfillment.procurement.withdraw",
+  "payload": "{ id: string; }",
+  "source": "server/src/shared/mistFulfillment.ts"
+ },
+ {
   "type": "fulfillment.production.acceptCompletion",
   "payload": "{ productionId: string; note: string }",
   "source": "server/src/shared/mistFulfillment.ts"
