@@ -168,3 +168,18 @@ it('does not expose initial grade or credit grants on the ordinary creation wiza
 it('allows a grade manager to rate without exposing credit grant controls',async()=>{
   bridge.canAdmin=true;bridge.canCredit=false;bridge.localMode=false;bridge.current.state.customers=[{...customer('a'),ownerId:'local',creditLimit:1000}];await mount('a');await click('编辑客户资料');const d=getByRole(document.body,'dialog',{name:'编辑客户资料'});expect((getByRole(d,'combobox',{name:'等级',exact:true})as HTMLSelectElement).disabled).toBe(false);expect((getByRole(d,'spinbutton',{name:'信用额度（结算币种）',exact:true})as HTMLInputElement).readOnly).toBe(true);
 });
+it('lands on the customer list home even when the company only has one customer owned by someone else, and navigates back from detail',async()=>{
+  bridge.current.state.customers=[{...customer('ap-smart'),name:'AP Smart',ownerId:'elva',owner:'Elva'}];
+  await mount();
+  expect(host.querySelector('.mist-detail')).toBeNull();
+  expect(host.textContent).toContain('客户管理');
+  expect(host.textContent).toContain('AP Smart');
+  expect(queryByRole(host,'button',{name:'新建客户'})).not.toBeNull();
+  await act(async()=>{const cell=[...host.querySelectorAll('td, button, [role="row"]')].find(el=>el.textContent?.includes('AP Smart')) as HTMLElement;cell.click();});
+  expect(go).toHaveBeenCalledWith('crm','ap-smart',{customerId:'ap-smart'});
+  go.mockReset();
+  await rerenderCustomer('ap-smart');
+  expect(host.querySelector('.mist-detail')).not.toBeNull();
+  await click('客户列表');
+  expect(go).toHaveBeenCalledWith('crm');
+});

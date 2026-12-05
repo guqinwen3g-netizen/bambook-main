@@ -8,7 +8,7 @@ import {formatMoneyText} from '../../../../lib/moneyFormat';
 import { BaseDataImportButton } from './modules/BaseDataImport';
 import React from 'react';
 import { View } from '../../../../types';
-import { BadgeDollarSign, CalendarClock, ClipboardList, Download, Ellipsis, Layers, Mail, Plus, Sparkles, TrendingUp, Wallet } from 'lucide-react';
+import { ArrowLeft, BadgeDollarSign, CalendarClock, ClipboardList, Download, Ellipsis, Layers, Mail, Plus, Sparkles, TrendingUp, Wallet } from 'lucide-react';
 import { Avatar, Banner, Button, Card, Checkbox, CardHeader, DataTable, Dialog, Drawer, EmptyState, Field, FormGrid, IconButton, IdentityHeader, KeyValue, MistPage, Mono, ObjectCell, PageHeader, Pill, Select, StageProgress, StatCard, StatGrid, Tabs, TextInput, Thumb, Timeline, useToast } from '../../../../components/mist';
 import type { MistCommand, MistContact, MistCustomer, MistState } from '../../../../server/src/shared/mistWorkspace';
 import { IMG, STAGES, fmt } from '../data';
@@ -53,7 +53,7 @@ export function CustomerPage() {
   const filePreview = useFilePreview();
   const members = workspaceMembers(workspace, state, session.user);
   const requestedId = route.id ?? route.customerId;
-  const customer = requestedId ? state?.customers.find(item => item.id === requestedId) : state?.customers[0];
+  const customer = requestedId ? state?.customers.find(item => item.id === requestedId) : undefined;
   const [tab, setTab] = React.useState('overview');
   const [creating, setCreating] = React.useState(false);
   const canChangeOwner = session.localMode || session.hasPermission('relations:admin');
@@ -157,10 +157,12 @@ export function CustomerPage() {
       setCreating(false);go('crm',id,{customerId:id});
     },
   };
-  const customerActions=<><Select aria-label={uiText("选择客户")} value={customer?.id||''} disabled={unavailable||creating} onChange={event=>{if(event.target.value)go('crm',event.target.value,{customerId:event.target.value});}} options={[{value:'',label:'选择客户'},...(state?.customers||[]).map(c=>({value:c.id,label:c.name+' · '+c.code}))]}/>{canCreate&&<BaseDataImportButton kind="customer" disabled={unavailable}/>}{canCreate&&<Button icon={Plus} disabled={unavailable} onClick={()=>setCreating(true)}>{uiText("新建客户")}</Button>}</>;
+  const createCustomerButton = canCreate ? <Button variant="primary" icon={Plus} disabled={unavailable} onClick={() => setCreating(true)}>{uiText("新建客户")}</Button> : null;
+  const listActions = <>{canCreate && <BaseDataImportButton kind="customer" disabled={unavailable} />}{createCustomerButton}</>;
+  const customerActions = <><Button variant="quiet" icon={ArrowLeft} onClick={() => go('crm')}>{uiText("客户列表")}</Button><Select aria-label={uiText("选择客户")} value={customer?.id || ''} disabled={unavailable || creating} onChange={event => { if (event.target.value) go('crm', event.target.value, { customerId: event.target.value }); }} options={[{ value: '', label: '选择客户' }, ...(state?.customers || []).map(c => ({ value: c.id, label: c.name + ' · ' + c.code }))]} />{canCreate && <BaseDataImportButton kind="customer" disabled={unavailable} />}{canCreate && <Button icon={Plus} disabled={unavailable} onClick={() => setCreating(true)}>{uiText("新建客户")}</Button>}</>;
   if(creating&&canCreate)return <ModuleEditorPage spec={createSpec} onClose={()=>setCreating(false)}/>;
-  // mar17：未指定客户且有多个客户时先看客户列表；只有一个客户时直接进入详情。
-  if(!requestedId&&state&&state.customers.length>1)return <CustomerList state={state} actions={canCreate?<Button icon={Plus} disabled={unavailable} onClick={()=>setCreating(true)}>{uiText('新建客户')}</Button>:null} onOpen={id=>go('crm',id,{customerId:id})}/>;
+  // 未指定客户时始终先进入客户管理列表主页（0 / 1 / N 个客户统一入口），不再因单客户自动跳入详情。
+  if(!requestedId&&state)return <CustomerList state={state} currentUserId={session.user?.id} actions={listActions} onOpen={id=>go('crm',id,{customerId:id})}/>;
   const emailValid = (email?:string):email is string => !!email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
   const customerEmail = contacts.find(item=>emailValid(item.email))?.email;
   // Mail goes out through the smart mailbox so it stays with the customer; the mailbox opens a draft linked to this customer.

@@ -260,3 +260,33 @@ describe('relation aliases', () => {
     expect(splitRelationAliases('BeiAn Apparel Co., Ltd.、北岸\nNorth Bank Inc.')).toEqual(['BeiAn Apparel Co., Ltd.', '北岸', 'North Bank Inc.']);
   });
 });
+
+describe('unified customer and supplier creation inside RelationsPage', () => {
+  it('creates a customer from the relation creation dialog and navigates to its synced relation', async () => {
+    bridge.current.workspace = { id: 'workspace', ownerId: 'demo-buyer', revision: 7 };
+    (state as any).members = [{ userId: 'demo-buyer', name: '沈禾' }];
+    bridge.current.run.mockResolvedValueOnce({ result: { id: 'cus-new', customerId: 'cus-new', relationId: 'rel-new' } });
+    await mount();
+    await click('建立关系档案');
+    const dialog = document.body.querySelector('[role="dialog"]')!;
+    const select = dialog.querySelector<HTMLSelectElement>('select[aria-label="关系类别"]')!;
+    await act(async () => { select.value = 'Customer'; select.dispatchEvent(new Event('change', { bubbles: true })); });
+    await fillProfile('组织名称', '新面料客户');
+    await click('保存');
+    expect(bridge.current.run).toHaveBeenCalledWith(expect.objectContaining({ type: 'market.customer.create', payload: { input: expect.objectContaining({ name: '新面料客户', ownerId: 'demo-buyer' }) } }), { expectedRevision: 7 });
+    expect(go).toHaveBeenCalledWith('relations', 'rel-new');
+  });
+
+  it('creates a supplier from the relation creation dialog via market.supplier.save', async () => {
+    bridge.current.workspace = { id: 'workspace', ownerId: 'u1', revision: 7 };
+    bridge.current.run.mockResolvedValueOnce({ result: { id: 'sup-new' } });
+    await mount();
+    await click('建立关系档案');
+    const dialog = document.body.querySelector('[role="dialog"]')!;
+    const select = dialog.querySelector<HTMLSelectElement>('select[aria-label="关系类别"]')!;
+    await act(async () => { select.value = 'Supplier'; select.dispatchEvent(new Event('change', { bubbles: true })); });
+    await fillProfile('组织名称', '新面料工厂');
+    await click('保存');
+    expect(bridge.current.run).toHaveBeenCalledWith(expect.objectContaining({ type: 'market.supplier.save', payload: { input: expect.objectContaining({ name: '新面料工厂' }) } }), { expectedRevision: 7 });
+  });
+});

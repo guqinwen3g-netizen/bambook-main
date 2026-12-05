@@ -5,7 +5,10 @@ import React from 'react';
 import { Archive, ArchiveRestore, Building2, Download, Link2, Lock, Pencil, Plus, SearchX, Undo2, Unlock, UserPlus, Users } from 'lucide-react';
 import { Banner, Button, Card, DataTable, Dropdown, EmptyState, Facts, MistPage, Mono, ObjectCell, PageHeader, Pill, Pipeline, SearchField, Timeline, Toolbar, type Column, type Tone } from '../../../../../components/mist';
 import type { MistState } from '../../../../../server/src/shared/mistWorkspace';
-import type { MarketRelation } from '../../../../../server/src/shared/mistMarket';
+import { SUPPLIER_TYPES, type MarketRelation } from '../../../../../server/src/shared/mistMarket';
+import { isServiceSupplier } from '../../../../../server/src/shared/mistSupplierStatus';
+import { CUSTOMER_CREDIT_SCOPE, CUSTOMER_GRADE_SCOPE } from '../../../../../server/src/shared/mistCustomerFieldAuthority';
+import { MIST_BUSINESS_GROUPS, MIST_BUSINESS_GROUP_LABEL } from '../../../../../server/src/shared/mistAccounts';
 import { stableJson } from '../../../../../server/src/shared/stableJson';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
@@ -13,10 +16,10 @@ import { useNav } from '../../nav';
 import { ModuleEditorDialog, downloadModuleCsv, type ModuleEditorSpec , moduleFileIds } from './ModuleWorkbench';
 import { useRouteDraft, useRouteScope } from './useRouteDraft';
 import { ActionBar, DetailBlock, DetailBody, ListDetail, ListDetailPage, PreviewSummary, shortWhen, useListDetailRoute } from './pageKit';
-import { memberSelectOptions, workspaceMembers } from '../../runtime/members';
+import { defaultMemberId, memberSelectOptions, workspaceMembers } from '../../runtime/members';
 import { customerHandoverScope, customerHandovers } from '../../../../../server/src/shared/mistHandover';
 import { relationBusiness } from '../../../../../server/src/shared/mistRelationBusiness';
-import { COUNTRIES } from '../../runtime/tradeOptions';
+import { CAPACITY_UNITS, COUNTRIES, CURRENCIES, CUSTOMER_GRADES, CUSTOMER_PAYMENT_TERMS, INDUSTRIES, PRODUCT_CATEGORIES, withCurrent } from '../../runtime/tradeOptions';
 import { FailureNotice } from '../../runtime/FailureNotice';
 
 type Identity = 'all' | 'customer' | 'supplier' | 'agent' | 'partner' | 'other';
@@ -79,32 +82,115 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
   const rows = searched.filter(r => identity === 'all' || relationIdentities(r).includes(identity)).sort((a, b) => Number(!!b.hold) - Number(!!a.hold) || a.name.localeCompare(b.name, 'zh'));
   const selected = rows.find(r => r.id === picked) || (picked ? all.find(r => r.id === picked) : undefined);
   const can = session.hasPermission('relations:write'), canAdmin = session.hasPermission('relations:admin');
+  const canSupplier = session.hasPermission('suppliers:write'), canCreateAny = can || canSupplier;
+  const canGrade = session.hasPermission(CUSTOMER_GRADE_SCOPE), canCredit = session.hasPermission(CUSTOMER_CREDIT_SCOPE);
   const allowedDialog=dialog?.adminOnly&&!canAdmin?null:dialog;
   React.useEffect(()=>{if(!canAdmin)setDialog(current=>current?.adminOnly?null:current);},[canAdmin]);
   const unavailable = loading || !state, locked = unavailable || saving || !!pending;
   const pick = (r: MarketRelation) => { setPicked(r.id); setDrawer(true); const { view, id: _id, ...target } = route; go(view, r.id, target, { keepScroll: true }); };
   const linked = (r?: MarketRelation) => !!r && (!!r.customerId || !!r.supplierId);
+  const createCategories: MarketRelation['category'][] = [...(can ? ['Customer' as const] : []), ...(canSupplier ? ['Supplier' as const] : []), ...(can ? ['Agent' as const, 'Partner' as const, 'Government' as const, 'Internal' as const, 'Other' as const] : [])];
+  const defaultCreateCategory = (): MarketRelation['category'] => {
+    if (identity === 'customer' && can) return 'Customer';
+    if (identity === 'supplier' && canSupplier) return 'Supplier';
+    if (identity === 'agent' && can) return 'Agent';
+    if (identity === 'partner' && can) return 'Partner';
+    if (identity === 'other' && can) return 'Other';
+    return can ? 'Agent' : (createCategories[0] || 'Agent');
+  };
   const profileSpec = (r?: MarketRelation): ModuleEditorSpec => {
     const source = r ? profileSource(r) : '', workspaceId = workspace?.id, actorId = session.user?.id;
+    if (r) {
+      return {
+        title: `编辑 ${r.name}`, submitLabel: '保存',
+        initialValues: { category: r.category, name: r.name, country: r.country, address: r.address, aliases: r.aliases.join('、'), note: r.note },
+        fields: [
+          { key: 'category', label: '关系类别', type: 'select', required: true, readonly: linked(r), options: (linked(r) ? Object.keys(CATEGORY_LABEL) : ['Agent', 'Partner', 'Government', 'Internal', 'Other']).map(k => ({ value: k, label: CATEGORY_LABEL[k as MarketRelation['category']] })) },
+          { key: 'name', label: '组织名称', required: !linked(r), readonly: linked(r) },
+          { key: 'country', label: '国家地区', type: 'choice', options: COUNTRIES, readonly: linked(r) }, { key: 'address', label: '地址', readonly: linked(r) },
+          { key: 'aliases', label: '别名', hint: '用顿号分隔' }, { key: 'note', label: '偏好与备注', type: 'textarea' },
+        ],
+        submit: async v => {
+          const checked = live.current.work, current = checked.state?.market.relations.find(row => row.id === r.id), revision = checked.workspace?.revision;
+          if (!routeScope.isCurrent() || checked.workspace?.id !== workspaceId || live.current.session.user?.id !== actorId) throw new Error('当前账号或公司已变化，请重新打开档案');
+          if (!checked.state || checked.loading) throw new Error('关系档案不可用，请重新读取后核对');
+          if (!current || profileSource(current) !== source) throw new Error('关系档案已更新，请重新打开后核对');
+          if (!Number.isSafeInteger(revision) || typeof revision !== 'number' || revision < 0) throw new Error('关系档案不可用，请重新读取后核对');
+          await checked.run({ type: 'market.relation.save', payload: { id: r.id, input: { name: String(v.name ?? ''), category: String(v.category) as MarketRelation['category'], customerId: r.customerId || '', supplierId: r.supplierId || '', country: String(v.country ?? ''), address: String(v.address ?? ''), aliases: splitRelationAliases(String(v.aliases ?? '')), note: String(v.note ?? ''), fileIds: current.fileIds || [] } } }, { expectedRevision: revision });
+        },
+      };
+    }
+    const defaultCurrency = state?.settings.companyProfile?.defaultCurrency || 'USD';
+    const otherCategories = ['Agent', 'Partner', 'Government', 'Internal', 'Other'];
+    const supplierProductionTypes = SUPPLIER_TYPES.filter(t => t !== '服务商');
     return {
-    title: r ? `编辑 ${r.name}` : '建立关系档案', submitLabel: '保存',
-    initialValues: r ? { category: r.category, name: r.name, country: r.country, address: r.address, aliases: r.aliases.join('、'), note: r.note } : { category: 'Agent', name: '', country: '', address: '', aliases: '', note: '' },
-    fields: [
-      { key: 'category', label: '关系类别', type: 'select', required: true, readonly: linked(r), options: (linked(r) ? Object.keys(CATEGORY_LABEL) : ['Agent', 'Partner', 'Government', 'Internal', 'Other']).map(k => ({ value: k, label: CATEGORY_LABEL[k as MarketRelation['category']] })) },
-      { key: 'name', label: '组织名称', required: !linked(r), readonly: linked(r) },
-      { key: 'country', label: '国家地区', type: 'choice', options: COUNTRIES, readonly: linked(r) }, { key: 'address', label: '地址', readonly: linked(r) },
-      { key: 'aliases', label: '别名', hint: '用顿号分隔' }, { key: 'note', label: '偏好与备注', type: 'textarea' },
-    ],
-    submit: async v => {
-      const checked = live.current.work, current = r ? checked.state?.market.relations.find(row => row.id === r.id) : undefined, revision = checked.workspace?.revision;
-      if (!routeScope.isCurrent() || checked.workspace?.id !== workspaceId || live.current.session.user?.id !== actorId) throw new Error('当前账号或公司已变化，请重新打开档案');
-      if (!checked.state || checked.loading) throw new Error('关系档案不可用，请重新读取后核对');
-      if (r && (!current || profileSource(current) !== source)) throw new Error('关系档案已更新，请重新打开后核对');
-      if (!Number.isSafeInteger(revision) || typeof revision !== 'number' || revision < 0) throw new Error('关系档案不可用，请重新读取后核对');
-      const res = await checked.run({ type: 'market.relation.save', payload: { id: r?.id, input: { name: String(v.name ?? ''), category: String(v.category) as MarketRelation['category'], customerId: r?.customerId || '', supplierId: r?.supplierId || '', country: String(v.country ?? ''), address: String(v.address ?? ''), aliases: splitRelationAliases(String(v.aliases ?? '')), note: String(v.note ?? ''), fileIds: current?.fileIds || [] } } }, { expectedRevision: revision });
-      const id = String((res.result as { id?: string }).id || ''); if (!r && id && routeScope.isCurrent() && live.current.work.workspace?.id === workspaceId && live.current.session.user?.id === actorId) { setPicked(id); go('relations', id); }
-    },
-  }; };
+      title: '建立关系档案', submitLabel: '保存',
+      initialValues: {
+        category: defaultCreateCategory(), name: '', country: '',
+        customerCode: '', city: '', industry: '', ownerId: defaultMemberId(members, session.user?.id), grade: '', currency: defaultCurrency, terms: '', incoterm: '', categories: '', since: '', creditLimit: 0,
+        supplierType: SUPPLIER_TYPES[0], serviceAddress: '', serviceCapabilities: '', productionAddress: '', capabilities: '', capacity: '', capacityUnit: '', leadDays: '', supplierNote: '',
+        ...Object.fromEntries(MIST_BUSINESS_GROUPS.map(g => ['handler:' + g, ''])),
+        address: '', aliases: '', note: '',
+      },
+      fields: [
+        { key: 'category', label: '关系类别', type: 'select', required: true, options: createCategories.map(k => ({ value: k, label: CATEGORY_LABEL[k] })) },
+        { key: 'name', label: '组织名称', required: true },
+        { key: 'country', label: '国家地区', type: 'choice', options: COUNTRIES },
+        // 客户建档字段
+        { key: 'customerCode', label: '客户编码', hint: '留空时由公司自动生成唯一编码', when: { key: 'category', values: ['Customer'] } },
+        { key: 'city', label: '城市', when: { key: 'category', values: ['Customer'] } },
+        { key: 'industry', label: '行业', type: 'choice', options: INDUSTRIES, when: { key: 'category', values: ['Customer'] } },
+        { key: 'ownerId', label: '客户经理', type: 'select', required: true, options: memberSelectOptions(members), when: { key: 'category', values: ['Customer'] } },
+        ...(canGrade ? [{ key: 'grade', label: '等级', type: 'choice' as const, options: CUSTOMER_GRADES, when: { key: 'category', values: ['Customer'] } }] : []),
+        { key: 'currency', label: '结算币种', type: 'select', required: true, options: withCurrent(CURRENCIES, defaultCurrency), when: { key: 'category', values: ['Customer'] } },
+        { key: 'terms', label: '付款条款', type: 'choice', options: CUSTOMER_PAYMENT_TERMS, when: { key: 'category', values: ['Customer'] } },
+        { key: 'incoterm', label: '贸易术语', type: 'incoterm', when: { key: 'category', values: ['Customer'] } },
+        { key: 'categories', label: '主要品类', type: 'choice', options: PRODUCT_CATEGORIES, when: { key: 'category', values: ['Customer'] } },
+        { key: 'since', label: '合作起始日', type: 'date', when: { key: 'category', values: ['Customer'] } },
+        ...(canCredit ? [{ key: 'creditLimit', label: '信用额度（结算币种）', type: 'number' as const, min: 0, step: '0.01', when: { key: 'category', values: ['Customer'] } }] : []),
+        // 供应商建档字段
+        { key: 'supplierType', label: '供应商类型', type: 'select', required: true, options: SUPPLIER_TYPES.map(t => ({ value: t, label: t })), when: { key: 'category', values: ['Supplier'] } },
+        { key: 'serviceAddress', label: '经营地址', when: [{ key: 'category', values: ['Supplier'] }, { key: 'supplierType', values: ['服务商'] }] },
+        { key: 'serviceCapabilities', label: '服务内容', type: 'textarea', when: [{ key: 'category', values: ['Supplier'] }, { key: 'supplierType', values: ['服务商'] }] },
+        { key: 'productionAddress', label: '实际生产地址', when: [{ key: 'category', values: ['Supplier'] }, { key: 'supplierType', values: supplierProductionTypes }] },
+        { key: 'capabilities', label: '工艺与生产能力', type: 'textarea', when: [{ key: 'category', values: ['Supplier'] }, { key: 'supplierType', values: supplierProductionTypes }] },
+        { key: 'capacity', label: '月产能', type: 'number', min: 0, when: [{ key: 'category', values: ['Supplier'] }, { key: 'supplierType', values: supplierProductionTypes }] },
+        { key: 'capacityUnit', label: '产能单位', type: 'choice', options: CAPACITY_UNITS, when: [{ key: 'category', values: ['Supplier'] }, { key: 'supplierType', values: supplierProductionTypes }] },
+        { key: 'leadDays', label: '通常交付周期（天）', type: 'number', min: 0, when: [{ key: 'category', values: ['Supplier'] }, { key: 'supplierType', values: supplierProductionTypes }] },
+        { key: 'supplierNote', label: '备注', type: 'textarea', when: { key: 'category', values: ['Supplier'] } },
+        ...MIST_BUSINESS_GROUPS.map(g => ({ key: 'handler:' + g, label: `${MIST_BUSINESS_GROUP_LABEL[g]}经手人`, type: 'select' as const, options: [{ value: '', label: '未指定' }, ...memberSelectOptions(members, { group: g })], when: { key: 'category', values: ['Supplier'] } })),
+        // 其他关系组织字段
+        { key: 'address', label: '地址', when: { key: 'category', values: otherCategories } },
+        { key: 'aliases', label: '别名', hint: '用顿号分隔', when: { key: 'category', values: otherCategories } },
+        { key: 'note', label: '偏好与备注', type: 'textarea', when: { key: 'category', values: otherCategories } },
+      ],
+      submit: async v => {
+        const checked = live.current.work, revision = checked.workspace?.revision;
+        if (!routeScope.isCurrent() || checked.workspace?.id !== workspaceId || live.current.session.user?.id !== actorId) throw new Error('当前账号或公司已变化，请重新打开档案');
+        if (!checked.state || checked.loading) throw new Error('关系档案不可用，请重新读取后核对');
+        if (!Number.isSafeInteger(revision) || typeof revision !== 'number' || revision < 0) throw new Error('关系档案不可用，请重新读取后核对');
+        const category = String(v.category) as MarketRelation['category'];
+        const stillHere = () => routeScope.isCurrent() && live.current.work.workspace?.id === workspaceId && live.current.session.user?.id === actorId;
+        if (category === 'Customer') {
+          const res = await checked.run({ type: 'market.customer.create', payload: { input: { name: String(v.name ?? ''), code: String(v.customerCode ?? ''), country: String(v.country ?? ''), city: String(v.city ?? ''), industry: String(v.industry ?? ''), ownerId: String(v.ownerId ?? ''), grade: String(v.grade ?? ''), currency: String(v.currency ?? defaultCurrency), terms: String(v.terms ?? ''), incoterm: String(v.incoterm ?? ''), categories: String(v.categories ?? ''), since: String(v.since ?? ''), creditLimit: Number(v.creditLimit || 0) } } }, { expectedRevision: revision });
+          const relationId = String((res.result as { relationId?: string }).relationId || '');
+          if (relationId && stillHere()) { setPicked(relationId); go('relations', relationId); }
+          return;
+        }
+        if (category === 'Supplier') {
+          const supplierType = String(v.supplierType ?? '');
+          const service = isServiceSupplier({ type: supplierType });
+          const res = await checked.run({ type: 'market.supplier.save', payload: { input: { name: String(v.name ?? ''), type: supplierType, country: String(v.country ?? ''), address: String((service ? v.serviceAddress : v.productionAddress) ?? ''), capabilities: String((service ? v.serviceCapabilities : v.capabilities) ?? ''), capacity: service ? 0 : Number(v.capacity || 0), capacityUnit: service ? '' : String(v.capacityUnit ?? ''), leadDays: service ? 0 : Number(v.leadDays || 0), note: String(v.supplierNote ?? ''), fileIds: [], handlerIds: Object.fromEntries(MIST_BUSINESS_GROUPS.map(g => [g, String(v['handler:' + g] ?? '')])) } } }, { expectedRevision: revision });
+          const supplierId = String((res.result as { id?: string }).id || '');
+          const relationId = supplierId ? live.current.work.state?.market.relations.find(x => x.supplierId === supplierId)?.id || '' : '';
+          if (relationId && stillHere()) { setPicked(relationId); go('relations', relationId); }
+          return;
+        }
+        const res = await checked.run({ type: 'market.relation.save', payload: { input: { name: String(v.name ?? ''), category, customerId: '', supplierId: '', country: String(v.country ?? ''), address: String(v.address ?? ''), aliases: splitRelationAliases(String(v.aliases ?? '')), note: String(v.note ?? ''), fileIds: [] } } }, { expectedRevision: revision });
+        const id = String((res.result as { id?: string }).id || ''); if (id && stillHere()) { setPicked(id); go('relations', id); }
+      },
+    };
+  };
   const holdSpec = (r: MarketRelation, frozen: boolean): RelationEditorSpec => {
     const effects = [r.customerId && '暂停新报价和订单，出运须逐票批准。', r.supplierId && '暂停新采购。'].filter(Boolean).join('');
     return frozen
@@ -177,7 +263,7 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
   ];
   const empty = !state ? <EmptyState icon={Users} title={uiText("关系资料未读取")} /> : all.length
     ? <EmptyState icon={SearchX} title={uiText("没有符合条件的组织")} action={<Button onClick={() => { setQuery(''); setIdentity('all'); setFlagFilter('all'); setStatusFilter('active'); }}>{uiText("清除筛选")}</Button>} />
-    : <EmptyState icon={Users} title={uiText("还没有关系档案")} action={can ? <Button icon={Plus} onClick={() => setDialog(profileSpec())}>{uiText("建立关系档案")}</Button> : undefined} />;
+    : <EmptyState icon={Users} title={uiText("还没有关系档案")} action={canCreateAny ? <Button icon={Plus} onClick={() => setDialog(profileSpec())}>{uiText("建立关系档案")}</Button> : undefined} />;
   const detail = selected && state
     ? <RelationDetail r={selected} state={state} can={can} canAdmin={canAdmin} onHandover={() => { const spec = handoverSpec(selected); if (spec) setDialog(spec); }} locked={locked} business={business.get(selected.id)!} identityPills={identityPills(selected)} linkableCount={linkable.length}
         onEdit={() => setDialog(profileSpec(selected))} onHold={f => setDialog(holdSpec(selected, f))} onLink={() => setDialog(linkSpec(selected))} onLinkCustomer={() => setDialog(linkCustomerSpec(selected))} onUnlink={() => setDialog(unlinkSpec(selected))} linkableCustomerCount={linkableCustomers.length}
@@ -204,9 +290,9 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
     <PageHeader eyebrow={uiText("客户与市场 · 组织关系")} title={uiText("关系智库")}
       actions={<>
         <Button icon={Download} disabled={unavailable} onClick={() => downloadModuleCsv('关系智库.csv', ['组织', '身份', '别名', '地区', '地址', '联系人', '在手业务', '状态', '冻结原因'], rows.map(r => [r.name, relationIdentities(r).map(i => ({ customer: '客户', supplier: '供应商', agent: '代理', partner: '合作伙伴', other: '其他' })[i]).join(' + '), r.aliases.join('、'), r.country, r.address, relationContacts(state, r).map(c => c.name).join('、'), business.get(r.id)?.total || 0, r.hold ? '已冻结' : r.status === 'archived' ? '已归档' : '正常', r.hold?.reason || '']))}>{uiText("导出")}</Button>
-        {can && <Button variant="primary" icon={Plus} disabled={locked} onClick={() => setDialog(profileSpec())}>{uiText("建立关系档案")}</Button>}
+        {canCreateAny && <Button variant="primary" icon={Plus} disabled={locked} onClick={() => setDialog(profileSpec())}>{uiText("建立关系档案")}</Button>}
       </>} />
-    {!can && <div className="mist-section"><Banner variant="status" tone="neutral" title={uiText("只读查看")}>{uiText("你的账号没有关系档案写权限，可以查看组织、联系人与在手业务。")}</Banner></div>}
+    {!canCreateAny && <div className="mist-section"><Banner variant="status" tone="neutral" title={uiText("只读查看")}>{uiText("你的账号没有关系档案写权限，可以查看组织、联系人与在手业务。")}</Banner></div>}
     {error && <FailureNotice title={"关系数据未加载"} detail={error} retry={() => void refresh()} />}
     {state && <Pipeline<Identity> value={identity} onChange={setIdentity} items={[
       { value: 'all', label: '全部', count: count('all'), color: 'var(--mist-ink-2)' },
