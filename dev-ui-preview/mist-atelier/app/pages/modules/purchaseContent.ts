@@ -10,9 +10,9 @@ export function purchaseContent(p: Pick<FulfillmentPurchase, 'kind' | 'materialK
 }
 
 export const purchaseChoices = (domain: FulfillmentPurchase['domain']) => [
-  ...Object.entries(MATERIAL_LABEL).filter(([key]) => domain === 'fabric' || key === 'trims' || key === 'packaging').map(([key, label]) => ({ value: `material:${key}`, label })),
-  { value: 'finished', label: domain === 'garment' ? '成衣成品（全包）' : '成品' },
-  { value: 'processing', label: '加工服务' },
+  { value: 'finished', label: domain === 'garment' ? '成衣成品（全包 · 进生产进度）' : '成品面料（排产 · 进生产进度）' },
+  { value: 'processing', label: '加工服务（委外 · 进生产进度）' },
+  ...Object.entries(MATERIAL_LABEL).filter(([key]) => domain === 'fabric' ? key !== 'fabric' : (key === 'trims' || key === 'packaging')).map(([key, label]) => ({ value: `material:${key}`, label })),
 ];
 
 export function parsePurchaseContent(choice: string, domain: FulfillmentPurchase['domain']) {
