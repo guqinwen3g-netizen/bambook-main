@@ -115,7 +115,7 @@ it('offers garment supplies and processing without a fabric purchase shortcut',a
   store.state!.orderLines.push({id:'fabric-line',orderId:'fabric-order',name:'斜纹',style:'FB',qty:100,unit:'米',price:10} as any);
   render();await click(getAllByRole(host,'button',{name:'新建采购订单'})[0]);
   const content=getByRole(host,'combobox',{name:'采购内容'}) as HTMLSelectElement;
-  expect([...content.options].map(option=>option.value)).toEqual(['','material:trims','material:packaging','finished','processing']);
+  expect([...content.options].map(option=>option.value)).toEqual(['','finished','processing','material:trims','material:packaging']);
   const source=getByRole(host,'combobox',{name:'来源条目'}) as HTMLSelectElement;
   expect([...source.options].map(option=>option.value)).toEqual(['','line:l']);
   expect(content.value).toBe('');
