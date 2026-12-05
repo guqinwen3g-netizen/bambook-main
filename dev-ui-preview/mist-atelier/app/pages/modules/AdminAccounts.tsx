@@ -71,13 +71,15 @@ function departmentHintForRole(role?: AdminRole): string | undefined {
   if (layer === 'business') return '按任职部门划分业务线；设为部门负责人后自动获得主管审批与本部门全视野。';
   return undefined;
 }
-function dataScopePreview(args: { role?: AdminRole; userId?: string; departmentName?: string | null; departments: OrgDepartment[]; teamNames: string[] }): string {
+function dataScopePreview(args: { role?: AdminRole; userId?: string; departmentName?: string | null; departments: OrgDepartment[]; teamNames: string[]; isDepartmentHead?: boolean }): string {
   const layer = roleLayer(args.role);
   if (layer === 'company') return '全公司业务（公司级总览与管理）';
   if (layer === 'shared') return '全公司相关业务（跨部门共享职能）';
-  const led = args.userId ? args.departments.filter(d => d.parentId && d.headId === args.userId).map(d => d.name) : [];
+  const led = args.isDepartmentHead !== undefined
+    ? (args.isDepartmentHead && args.departmentName ? [args.departmentName] : [])
+    : (args.userId ? args.departments.filter(d => d.parentId && d.headId === args.userId).map(d => d.name) : []);
   const parts: string[] = [];
-  if (led.length) parts.push(`整个「${led.join('、')}」及下级部门（部门负责人自动派生主管权限）`);
+  if (led.length) parts.push(`整个「${led.join('、')}」及下级部门（部门主管自动派生审批与管理权限）`);
   else if (args.role && (args.role.id.split('@')[0] === 'role-sales-manager') && args.departmentName) parts.push(`本人及「${args.departmentName}」业务线`);
   else parts.push('本人负责的业务');
   if (args.teamNames.length) parts.push(`小组（${args.teamNames.join('、')}）`);
@@ -93,8 +95,8 @@ function JobSelect({ roles, value, onChange, owner, disabled }: { roles: AdminRo
   return <Select aria-label={uiText("岗位")} value={value[0] ?? ''} disabled={disabled} placeholder={uiText("选择岗位")} onChange={e => onChange(e.target.value ? [e.target.value] : [])} options={options} />;
 }
 
-type Form = { mode: 'create' | 'approve' | 'edit'; account?: AdminAccount; displayName: string; email: string; deliveryMode: 'password' | 'invite'; password: string; departmentId: string; roles: string[]; teamIds: string[]; originalTeamIds: string[]; grant: boolean };
-function blank(): Form { return { mode: 'create', displayName: '', email: '', deliveryMode: 'password', password: '', departmentId: '', roles: [], teamIds: [], originalTeamIds: [], grant: true }; }
+type Form = { mode: 'create' | 'approve' | 'edit'; account?: AdminAccount; displayName: string; email: string; deliveryMode: 'password' | 'invite'; password: string; departmentId: string; isDepartmentHead: boolean; roles: string[]; teamIds: string[]; originalTeamIds: string[]; grant: boolean };
+function blank(): Form { return { mode: 'create', displayName: '', email: '', deliveryMode: 'password', password: '', departmentId: '', isDepartmentHead: false, roles: [], teamIds: [], originalTeamIds: [], grant: true }; }
 
 export function AdminAccounts() {
   const session = useMistSession(), workspace = useMistWorkspace(), toast = useToast(), { route, go } = useNav();
@@ -165,6 +167,23 @@ export function AdminAccounts() {
           if (results.some(r => r.status === 'rejected')) toast('账号已保存，但部分小组同步未完成，请在人事管理确认', 'bad');
         }
       }
+      if (userId && session.hasPermission('users:admin') && departmentId && roleLayer(selectedRole) !== 'company') {
+        const targetDept = data?.departments.find(d => d.id === departmentId);
+        if (targetDept?.updatedAt) {
+          const wasHead = targetDept.headId === userId;
+          if (f.isDepartmentHead !== wasHead) {
+            try {
+              await organizationApi.updateDepartment(targetDept.id, {
+                headId: f.isDepartmentHead ? userId : null,
+                expectedHeadId: targetDept.headId ?? null,
+                expectedUpdatedAt: targetDept.updatedAt,
+              });
+            } catch (headErr) {
+              toast(`账号已保存，但部门主管设置未完成：${message(headErr, '请在人事管理重试')}`, 'bad');
+            }
+          }
+        }
+      }
       if (userId && workspace.workspace?.id && workspace.run && (owner || hrWrite)) {
         const hasConfiguredGroups = (workspace.state?.memberGroups ?? []).some(g => g.userId === userId && g.groups.length > 0);
         if (!hasConfiguredGroups) {
@@ -231,7 +250,7 @@ export function AdminAccounts() {
     <Drawer open={!!current && !form} onClose={() => setSelected(null)} title={uiText(current?.displayName ?? '')} sub={uiText(current?.email)}
       footer={current && <>
         {current.status === 'pending' && <><Button variant="primary" onClick={() => { setFormError(''); setForm({ ...blank(), mode: 'approve', account: current, displayName: current.displayName, email: current.email, departmentId: current.departmentId ?? '', roles: current.roleIds }); }}>{uiText("审批通过")}</Button><Button onClick={() => setConfirm({ kind: 'reject', account: current })}>{uiText("拒绝")}</Button></>}
-        {current.status === 'active' && <><Button onClick={() => { setFormError(''); const existingTeams = userTeamIds(current.id); setForm({ ...blank(), mode: 'edit', account: current, displayName: current.displayName, email: current.email, departmentId: current.departmentId ?? '', roles: current.roleIds, teamIds: existingTeams, originalTeamIds: existingTeams }); }}>{uiText("修改资料与岗位")}</Button><Button icon={KeyRound} onClick={() => setConfirm({ kind: 'reset', account: current })}>{uiText("重置密码")}</Button><Button disabled={self} onClick={() => setConfirm({ kind: 'disable', account: current })}>{uiText(self ? '不能停用自己' : '停用账号')}</Button></>}
+        {current.status === 'active' && <><Button onClick={() => { setFormError(''); const existingTeams = userTeamIds(current.id); const dept = data?.departments.find(d => d.id === current.departmentId); setForm({ ...blank(), mode: 'edit', account: current, displayName: current.displayName, email: current.email, departmentId: current.departmentId ?? '', isDepartmentHead: !!dept && dept.headId === current.id, roles: current.roleIds, teamIds: existingTeams, originalTeamIds: existingTeams }); }}>{uiText("修改资料与岗位")}</Button><Button icon={KeyRound} onClick={() => setConfirm({ kind: 'reset', account: current })}>{uiText("重置密码")}</Button><Button disabled={self} onClick={() => setConfirm({ kind: 'disable', account: current })}>{uiText(self ? '不能停用自己' : '停用账号')}</Button></>}
         {current.status === 'disabled' && <Button onClick={() => setConfirm({ kind: 'enable', account: current })}>{uiText("重新启用")}</Button>}
         {hrRead && current.status !== 'pending' && <Button onClick={() => go('hr', current.id, { section: 'people' })}>{uiText("员工档案")}</Button>}
       </>}>
@@ -263,12 +282,16 @@ export function AdminAccounts() {
             const optionalDept = departmentOptionalForRole(formRole);
             const deptOptions = optionalDept ? [{ value: '', label: '公司顶层（不限业务部门）' }, ...departments] : departments;
             const formTeamNames = (data.teams ?? []).filter(t => form.teamIds.includes(t.id)).map(t => t.name);
-            const formDeptName = data.departments.find(d => d.id === form.departmentId)?.name ?? null;
+            const selectedDept = data.departments.find(d => d.id === form.departmentId);
+            const formDeptName = selectedDept?.name ?? null;
+            const canAssignDeptHead = session.hasPermission('users:admin') && !!selectedDept && roleLayer(formRole) !== 'company';
+            const currentDeptHeadName = selectedDept?.headId && selectedDept.headId !== form.account?.id ? data.users.find(u => u.id === selectedDept.headId)?.displayName : undefined;
             return <>
               <Field label={uiText("岗位")} required><JobSelect roles={data.roles} value={form.roles} owner={owner || ((form.mode === 'create' || form.mode === 'edit') && data.canAppointInitialGeneralManager)} disabled={busy} onChange={roles => setForm({ ...form, roles })} /></Field>
-              <Field label={uiText("任职部门")} required={!optionalDept} hint={uiText(departmentHintForRole(formRole))}>{deptOptions.length ? <Select aria-label={uiText("任职部门")} value={form.departmentId} disabled={busy} placeholder={optionalDept ? undefined : uiText("选择部门")} onChange={e => setForm({ ...form, departmentId: e.target.value })} options={deptOptions} />
+              <Field label={uiText("任职部门")} required={!optionalDept} hint={uiText(departmentHintForRole(formRole))}>{deptOptions.length ? <Select aria-label={uiText("任职部门")} value={form.departmentId} disabled={busy} placeholder={optionalDept ? undefined : uiText("选择部门")} onChange={e => { const nextDeptId = e.target.value; const nextDept = data.departments.find(d => d.id === nextDeptId); setForm({ ...form, departmentId: nextDeptId, isDepartmentHead: !!nextDept && !!form.account?.id && nextDept.headId === form.account.id }); }} options={deptOptions} />
                 : <Banner tone="warn" title={uiText('还没有可任职的部门')}>{session.hasPermission('hr:write') ? <Button size="sm" onClick={() => go('hr', undefined, { section: 'org' })}>{uiText('去建立部门')}</Button> : uiText('请人事先建立部门')}</Banner>}</Field>
-              {formRole && <Field label={uiText("生效数据视野")} full><div className="mist-note" style={{ paddingTop: 6 }}>{uiText(dataScopePreview({ role: formRole, userId: form.account?.id, departmentName: formDeptName, departments: data.departments, teamNames: formTeamNames }))}</div></Field>}
+              {canAssignDeptHead && <Field label={uiText("部门主管")} full hint={currentDeptHeadName ? ui`当前主管为「${currentDeptHeadName}」，勾选后将替换为本账号` : undefined}><Checkbox checked={form.isDepartmentHead} disabled={busy} label={ui`设为「${formDeptName}」部门主管（自动获得本部门全视野与主管审批权限）`} onChange={isDepartmentHead => setForm({ ...form, isDepartmentHead })} /></Field>}
+              {formRole && <Field label={uiText("生效数据视野")} full><div className="mist-note" style={{ paddingTop: 6 }}>{uiText(dataScopePreview({ role: formRole, userId: form.account?.id, departmentName: formDeptName, departments: data.departments, teamNames: formTeamNames, isDepartmentHead: canAssignDeptHead ? form.isDepartmentHead : undefined }))}</div></Field>}
             </>;
           })()}
           {hrWrite && availableTeams.length > 0 && <Field label={uiText("加入小组（选填，可多选）")} full><div className="mist-row" style={{ flexWrap: 'wrap', gap: 12 }}>{availableTeams.map(team => <Checkbox key={team.id} checked={form.teamIds.includes(team.id)} disabled={busy} label={team.department && team.departmentId !== form.departmentId ? `${team.name} · ${team.department}` : team.name} onChange={checked => setForm({ ...form, teamIds: checked ? [...form.teamIds, team.id] : form.teamIds.filter(id => id !== team.id) })} />)}</div></Field>}
