@@ -1,0 +1,171 @@
+/** 平台任务实时输出流（内存中转，不落库）：用于在模型生成 finish.result 时向前端逐字推送。 */
+
+type Listener = (event: { type: 'delta'; chunk: string } | { type: 'reset' } | { type: 'done' }) => void;
+
+class PlatformTaskStreamHub {
+  private buffers = new Map<string, string>();
+  private listeners = new Map<string, Set<Listener>>();
+
+  private emit(key: string, event: Parameters<Listener>[0]) {
+    const subs = this.listeners.get(key);
+    if (!subs) return;
+    for (const fn of subs) {
+      try { fn(event); } catch { /* 单个连接异常不影响其他订阅 */ }
+    }
+  }
+
+  reset(key: string) {
+    this.buffers.set(key, '');
+    this.emit(key, { type: 'reset' });
+  }
+
+  append(key: string, chunk: string) {
+    if (!chunk) return;
+    this.buffers.set(key, (this.buffers.get(key) ?? '') + chunk);
+    this.emit(key, { type: 'delta', chunk });
+  }
+
+  clear(key: string) {
+    this.buffers.delete(key);
+    this.emit(key, { type: 'reset' });
+  }
+
+  complete(key: string) {
+    this.buffers.delete(key);
+    this.emit(key, { type: 'done' });
+  }
+
+  snapshot(key: string): string {
+    return this.buffers.get(key) ?? '';
+  }
+
+  subscribe(key: string, fn: Listener): () => void {
+    let set = this.listeners.get(key);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(key, set);
+    }
+    set.add(fn);
+    return () => {
+      set!.delete(fn);
+      if (!set!.size) this.listeners.delete(key);
+    };
+  }
+}
+
+export const platformTaskStream = new PlatformTaskStreamHub();
+
+/**
+ * 增量扫描平台任务工具计划 JSON（{"name":"bambook_task","arguments":{"action":"finish","result":"..."}}），
+ * 一旦进入 result 字符串值即逐字解码并回调 onDelta。
+ * 若最终确认不是 bambook_task + finish，调用 onDiscard 撤销已推送的预览。
+ */
+export function createFinishResultStreamer(onDelta: (chunk: string) => void, onDiscard: () => void) {
+  let raw = '';
+  let scanPos = 0;
+  let insideResult = false;
+  let finishedResult = false;
+  let discarded = false;
+  let escapeMode = false;
+  let unicodeBuf: string | null = null;
+  let pendingHighSurrogate = '';
+
+  const flushChar = (ch: string) => {
+    if (!ch || discarded) return;
+    const code = ch.charCodeAt(0);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      pendingHighSurrogate = ch;
+      return;
+    }
+    if (pendingHighSurrogate) {
+      const out = pendingHighSurrogate + ch;
+      pendingHighSurrogate = '';
+      onDelta(out);
+      return;
+    }
+    onDelta(ch);
+  };
+
+  const tryLocateResultStart = () => {
+    // 确认模型正在输出 bambook_task 且尚未出现非 finish 的 action
+    if (!/"name"\s*:\s*"bambook_task"/.test(raw)) return false;
+    const actionMatch = /"action"\s*:\s*"([^"]*)"/.exec(raw);
+    if (actionMatch && actionMatch[1] !== 'finish') {
+      discarded = true;
+      onDiscard();
+      return false;
+    }
+    const resultMatch = /"result"\s*:\s*"/.exec(raw);
+    if (!resultMatch) return false;
+    scanPos = resultMatch.index + resultMatch[0].length;
+    insideResult = true;
+    return true;
+  };
+
+  return {
+    push(chunk: string) {
+      if (!chunk || discarded || finishedResult) return;
+      raw += chunk;
+      if (!insideResult && !tryLocateResultStart()) return;
+
+      let out = '';
+      while (scanPos < raw.length) {
+        const ch = raw[scanPos++];
+        if (unicodeBuf !== null) {
+          unicodeBuf += ch;
+          if (unicodeBuf.length === 4) {
+            const code = parseInt(unicodeBuf, 16);
+            unicodeBuf = null;
+            if (!Number.isNaN(code)) {
+              const decoded = String.fromCharCode(code);
+              if (code >= 0xd800 && code <= 0xdbff) {
+                pendingHighSurrogate = decoded;
+              } else if (pendingHighSurrogate) {
+                out += pendingHighSurrogate + decoded;
+                pendingHighSurrogate = '';
+              } else {
+                out += decoded;
+              }
+            }
+          }
+          continue;
+        }
+        if (escapeMode) {
+          escapeMode = false;
+          if (ch === 'u') { unicodeBuf = ''; continue; }
+          const mapped = ch === 'n' ? '\n' : ch === 'r' ? '\r' : ch === 't' ? '\t' : ch === 'b' ? '\b' : ch === 'f' ? '\f' : ch;
+          if (pendingHighSurrogate) { out += pendingHighSurrogate; pendingHighSurrogate = ''; }
+          out += mapped;
+          continue;
+        }
+        if (ch === '\\') {
+          escapeMode = true;
+          continue;
+        }
+        if (ch === '"') {
+          finishedResult = true;
+          break;
+        }
+        if (pendingHighSurrogate) {
+          out += pendingHighSurrogate;
+          pendingHighSurrogate = '';
+        }
+        out += ch;
+      }
+      if (out) onDelta(out);
+    },
+    verifyFinal(plan: { name: string; arguments: Record<string, unknown> }) {
+      if (discarded) return;
+      if (plan.name !== 'bambook_task' || plan.arguments.action !== 'finish') {
+        discarded = true;
+        onDiscard();
+      }
+    },
+    discard() {
+      if (!discarded) {
+        discarded = true;
+        onDiscard();
+      }
+    },
+  };
+}

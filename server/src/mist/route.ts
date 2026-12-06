@@ -14,6 +14,7 @@ import type { ImagePreviewMode } from './imagePreview';
 import { MistApiError, fail } from './errors';
 import { assertCurrentAccount } from './authority';
 import {getMistAssistantStatus,runMistAssistant} from './assistant';
+import {platformTaskStream}from './platformTaskStream';
 import { analyzeEmail } from './mail/intelligence';
 import {runQuoteCostAdvisor} from './quoteCostAdvisor';
 import { hasScope } from '../auth/permissionService';
@@ -194,6 +195,33 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   const mailRecordReadOptions=(req:Request)=>{if(req.query.includeMailRecords!==undefined&&req.query.includeMailRecords!=='1')fail('INVALID_INPUT','邮件读取能力参数无效',400);return{excludeTypes:req.query.includeMailRecords==='1'?[]:['email_draft','email_send']};};
   router.get('/workspaces/:id/agent-tasks',run(async(req,res)=>{exactBody(req.query,['cursor']);res.setHeader('Cache-Control','private, no-store');res.json(await repository.listAgentTasks(actor(req),req.params.id,req.query.cursor));}));
   router.get('/workspaces/:id/agent-tasks/:taskId',run(async(req,res)=>{exactBody(req.query,['summary']);if(req.query.summary!==undefined&&req.query.summary!=='1')fail('INVALID_INPUT','任务查询字段无效',400);res.setHeader('Cache-Control','private, no-store');res.json({item:await repository.getAgentTask(actor(req),req.params.id,req.params.taskId,req.query.summary==='1')});}));
+  router.get('/workspaces/:id/agent-tasks/:taskId/stream',run(async(req,res)=>{
+    exactBody(req.query,[]);
+    const task=await repository.getAgentTask(actor(req),req.params.id,req.params.taskId);
+    res.status(200);
+    res.setHeader('Content-Type','text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control','private, no-store, no-transform');
+    res.setHeader('Connection','keep-alive');
+    res.setHeader('X-Accel-Buffering','no');
+    res.flushHeaders?.();
+    const key=req.params.id+':'+req.params.taskId;
+    const send=(event:string,data:unknown)=>{if(!res.writableEnded)res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);};
+    if(!['queued','running'].includes(task.state)){
+      send('done',{state:task.state});
+      res.end();
+      return;
+    }
+    const existing=platformTaskStream.snapshot(key);
+    if(existing)send('delta',{chunk:existing});
+    const unsubscribe=platformTaskStream.subscribe(key,ev=>{
+      if(ev.type==='delta')send('delta',{chunk:ev.chunk});
+      else if(ev.type==='reset')send('reset',{});
+      else if(ev.type==='done'){send('done',{});unsubscribe();clearInterval(keepAlive);if(!res.writableEnded)res.end();}
+    });
+    const keepAlive=setInterval(()=>{if(!res.writableEnded)res.write(': ping\n\n');},15_000);
+    keepAlive.unref?.();
+    res.once('close',()=>{unsubscribe();clearInterval(keepAlive);});
+  }));
   router.get('/workspaces/:id/agent-tasks/:taskId/attachments/:fileId', run(async (req, res) => {
     res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');

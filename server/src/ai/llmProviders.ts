@@ -204,7 +204,11 @@ async function completeWithProvider(provider: LlmProviderConfig, input: LlmCompl
         signal: input.signal, onDelta: input.onDelta,
       });
     } catch (streamErr: any) {
-      if (streamErr?.name === 'AbortError') throw streamErr;
+      if (streamErr?.name === 'AbortError' || input.signal.aborted) throw streamErr;
+      if (input.beforeFallback) {
+        await input.beforeFallback();
+        input.signal.throwIfAborted();
+      }
       // 流式失败，降级到非流式后仍由外层链负责转移到下一个 provider
     }
   }
