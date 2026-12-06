@@ -681,7 +681,7 @@ export type FulfillmentCommand = ProductionIntakeCommand | ReplacementExportComm
     };
 } | {
     type: 'fulfillment.procurement.document';
-    payload: { id: string };
+    payload: { id: string; includeCustomerPo?: boolean };
 } | {
     type: 'fulfillment.procurement.decide';
     payload: {

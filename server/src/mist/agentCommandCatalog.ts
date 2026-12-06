@@ -968,7 +968,7 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
  },
  {
   "type": "fulfillment.procurement.document",
-  "payload": "{ id: string }",
+  "payload": "{ id: string; includeCustomerPo?: boolean }",
   "source": "server/src/shared/mistFulfillment.ts"
  },
  {
