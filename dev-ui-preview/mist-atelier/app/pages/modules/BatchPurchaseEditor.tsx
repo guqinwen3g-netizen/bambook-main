@@ -1,7 +1,29 @@
 /** 多选合并建单：同一供应商、同一采购类型的多个订单条目一次合成一份对外 PO 草稿。 */
 import React from 'react';
 import { CheckSquare, Layers, Square } from 'lucide-react';
-import { BackLink, Banner, Button, Card, CardHeader, Dropdown, Field, FormGrid, MistPage, Mono, PageHeader, Pill, TextArea, TextInput, useToast } from '../../../../../components/mist';
+import {
+  BackLink,
+  Banner,
+  Button,
+  Card,
+  CardHeader,
+  Checkbox,
+  DataTable,
+  Dropdown,
+  EmptyState,
+  Field,
+  FormGrid,
+  FormSection,
+  MistPage,
+  Mono,
+  PageHeader,
+  Pill,
+  Select,
+  TextArea,
+  TextInput,
+  useToast,
+  type Column,
+} from '../../../../../components/mist';
 import { MistCommandError, lineAmount, type MistCommand, type MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { assertGarmentProcurement, garmentFinishedPurchaseProblem } from '../../../../../server/src/shared/mistInternalFabric';
 import { procurementCurrencyProblem } from '../../../../../server/src/shared/mistProcurementCurrency';
@@ -9,6 +31,7 @@ import { productionSupplierUnavailableReason } from '../../../../../server/src/s
 import { relationHoldReason } from '../../../../../server/src/shared/mistRelationHold';
 import { uiText, ui } from '../../../../../services/interfaceLanguage';
 import { CURRENCIES, SUPPLIER_PAYMENT_TERMS, UNITS } from '../../runtime/tradeOptions';
+import { OptionInput } from '../OptionInput';
 import { parsePurchaseContent, purchaseChoices, sourceOrderBlocker } from './purchaseContent';
 import { emptyOption, today } from './fulfillmentKit';
 
@@ -229,6 +252,112 @@ export function BatchPurchaseEditor({
     }
   };
 
+  const columns: Column<LineDraft>[] = [
+    {
+      key: 'pick',
+      header: '',
+      width: '36px',
+      render: row => (
+        <Checkbox
+          aria-label={`选择 ${row.orderCode} ${row.name}`}
+          checked={row.checked}
+          onChange={checked => updateRow(row.lineId, { checked })}
+        />
+      ),
+    },
+    {
+      key: 'order',
+      header: '订单 / 款号',
+      width: 'minmax(144px, 1.25fr)',
+      render: row => (
+        <div className="mist-col" style={{ gap: 2 }}>
+          <Mono>{row.orderCode}</Mono>
+          <small className="mist-muted">{row.style || row.name}</small>
+          {!isMaterialMode && row.purchasedQty > 0 && (
+            <small className={row.remainingQty <= 0 ? 'mist-tone-warn' : 'mist-muted'}>
+              {row.remainingQty <= 0 ? `已采满 ${row.purchasedQty}/${row.orderQty} ${row.unit}` : `已采 ${row.purchasedQty} · 剩 ${row.remainingQty} ${row.unit}`}
+            </small>
+          )}
+        </div>
+      ),
+    },
+    {
+      key: 'description',
+      header: '采购品名',
+      width: 'minmax(170px, 1.8fr)',
+      render: row => (
+        <TextInput
+          aria-label={`${row.orderCode} ${row.name} 品名`}
+          disabled={!row.checked}
+          value={row.description}
+          onChange={e => updateRow(row.lineId, { description: e.target.value })}
+        />
+      ),
+    },
+    {
+      key: 'quantity',
+      header: '数量',
+      width: '92px',
+      render: row => (
+        <TextInput
+          type="number"
+          step="any"
+          min={0}
+          aria-label={`${row.orderCode} ${row.name} 数量`}
+          disabled={!row.checked}
+          value={row.quantity}
+          onChange={e => updateRow(row.lineId, { quantity: e.target.value })}
+        />
+      ),
+    },
+    {
+      key: 'unit',
+      header: '单位',
+      width: '84px',
+      render: row => (
+        <OptionInput
+          ariaLabel={`${row.orderCode} ${row.name} 单位`}
+          options={UNITS}
+          value={row.unit}
+          disabled={!row.checked}
+          onChange={v => updateRow(row.lineId, { unit: v })}
+        />
+      ),
+    },
+    {
+      key: 'price',
+      header: `单价 (${currency})`,
+      width: '104px',
+      render: row => (
+        <TextInput
+          type="number"
+          step="any"
+          min={0}
+          placeholder="0.00"
+          aria-label={`${row.orderCode} ${row.name} 单价`}
+          disabled={!row.checked}
+          value={row.price}
+          onChange={e => updateRow(row.lineId, { price: e.target.value })}
+        />
+      ),
+    },
+    {
+      key: 'subtotal',
+      header: '小计',
+      width: 'minmax(96px, 0.9fr)',
+      align: 'right',
+      render: row => {
+        const q = Number(row.quantity), p = Number(row.price);
+        const sub = row.checked && Number.isFinite(q) && q > 0 && Number.isFinite(p) && p > 0 ? lineAmount(q, p) : 0;
+        return (
+          <span className="mist-num" style={{ whiteSpace: 'nowrap' }}>
+            {row.checked && sub > 0 ? `${sub.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}` : '—'}
+          </span>
+        );
+      },
+    },
+  ];
+
   return (
     <MistPage width="wide">
       <BackLink onClick={onCancel}>{uiText('采购管理')}</BackLink>
@@ -244,49 +373,59 @@ export function BatchPurchaseEditor({
       )}
       <form onSubmit={e => void handleSubmit(e)} className="mist-col" style={{ gap: 16 }}>
         <Card>
-          <CardHeader title={uiText('1. 公共合同条件')} />
-          <div style={{ padding: '0 20px 20px' }}>
+          <FormSection title={uiText('1. 公共合同条件')}>
             <FormGrid>
-              <Field label={uiText('采购内容')}>
-                <select className="mist-input" aria-label={uiText('采购内容')} value={kindChoice} onChange={e => setKindChoice(e.target.value)}>
-                  <option value="">{uiText('请选择')}</option>
-                  {choices.map(opt => <option key={opt.value} value={opt.value}>{uiText(opt.label)}</option>)}
-                </select>
+              <Field label={uiText('采购内容')} required>
+                <Select
+                  aria-label={uiText('采购内容')}
+                  placeholder={uiText('请选择')}
+                  value={kindChoice}
+                  options={choices}
+                  onChange={e => setKindChoice(e.target.value)}
+                />
               </Field>
-              <Field label={uiText('供应商')}>
-                <select className="mist-input" aria-label={uiText('供应商')} value={supplierId} onChange={e => setSupplierId(e.target.value)}>
-                  <option value="">{uiText(emptyOption.label)}</option>
-                  {suppliers.map(opt => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
-                </select>
+              <Field label={uiText('供应商')} required>
+                <Select
+                  aria-label={uiText('供应商')}
+                  value={supplierId}
+                  options={[emptyOption, ...suppliers]}
+                  onChange={e => setSupplierId(e.target.value)}
+                />
               </Field>
-              <Field label={uiText('币种')}>
-                <select className="mist-input" aria-label={uiText('币种')} value={currency} onChange={e => setCurrency(e.target.value)}>
-                  {CURRENCIES.map(c => <option key={c.value} value={c.value}>{c.label}</option>)}
-                </select>
+              <Field label={uiText('币种')} required>
+                <OptionInput
+                  ariaLabel={uiText('币种')}
+                  options={CURRENCIES}
+                  strict
+                  value={currency}
+                  onChange={setCurrency}
+                />
               </Field>
-              <Field label={uiText('要求交期')}>
+              <Field label={uiText('要求交期')} required>
                 <TextInput type="date" aria-label={uiText('要求交期')} value={due} onChange={e => setDue(e.target.value)} />
               </Field>
-              <Field label={uiText('付款条件')}>
-                <TextInput list="batch-po-terms" aria-label={uiText('付款条件')} value={terms} onChange={e => setTerms(e.target.value)} placeholder={uiText('如：月结30天 / 30%定金，交货付清')} />
-                <datalist id="batch-po-terms">{SUPPLIER_PAYMENT_TERMS.map(t => <option key={t.value} value={t.value} />)}</datalist>
+              <Field label={uiText('付款条件')} required>
+                <OptionInput
+                  ariaLabel={uiText('付款条件')}
+                  options={SUPPLIER_PAYMENT_TERMS}
+                  value={terms}
+                  onChange={setTerms}
+                  placeholder="如：月结30天 / 30%定金"
+                />
               </Field>
-              <Field label={uiText('主要交付地点')}>
+              <Field label={uiText('主要交付地点')} required>
                 <TextInput aria-label={uiText('主要交付地点')} value={destination} onChange={e => setDestination(e.target.value)} placeholder={uiText('仓库或指定交货地点')} />
               </Field>
               {kindChoice.startsWith('material:') && (
-                <Field label={uiText('来料检验')}>
-                  <label className="mist-row" style={{ gap: 8, cursor: 'pointer' }}>
-                    <input type="checkbox" checked={iqcRequired} onChange={e => setIqcRequired(e.target.checked)} />
-                    <span>{uiText('入库前来料检验')}</span>
-                  </label>
+                <Field label={undefined}>
+                  <Checkbox label={uiText('入库前来料检验')} checked={iqcRequired} onChange={setIqcRequired} />
                 </Field>
               )}
               <Field label={uiText('规格与交付要求')} full>
-                <TextArea aria-label={uiText('规格与交付要求')} value={note} onChange={e => setNote(e.target.value)} />
+                <TextArea rows={3} aria-label={uiText('规格与交付要求')} value={note} onChange={e => setNote(e.target.value)} />
               </Field>
             </FormGrid>
-          </div>
+          </FormSection>
         </Card>
 
         <Card>
@@ -310,112 +449,38 @@ export function BatchPurchaseEditor({
               </div>
             }
           />
-          <div style={{ padding: '0 20px 20px', overflowX: 'auto' }}>
-            {visibleRows.length === 0 ? (
-              <p className="mist-note">{hiddenFulfilledCount > 0 ? ui`当前订单条目已全部下过主采购单（已隐藏 ${hiddenFulfilledCount} 项），可点右上角「显示已采满」查看。` : uiText('当前业务板块暂无可用订单条目')}</p>
-            ) : (
-              <table className="mist-table" style={{ width: '100%' }}>
-                <thead>
-                  <tr>
-                    <th style={{ width: 36 }} />
-                    <th style={{ minWidth: 140, whiteSpace: 'nowrap' }}>{uiText('订单 / 款号')}</th>
-                    <th style={{ minWidth: 185 }}>{uiText('采购品名')}</th>
-                    <th style={{ width: 96 }}>{uiText('数量')}</th>
-                    <th style={{ width: 76 }}>{uiText('单位')}</th>
-                    <th style={{ width: 104 }}>{ui`单价 (${currency})`}</th>
-                    <th style={{ minWidth: 110, textAlign: 'right', whiteSpace: 'nowrap' }}>{uiText('小计')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {visibleRows.map(row => {
-                    const q = Number(row.quantity), p = Number(row.price);
-                    const sub = row.checked && Number.isFinite(q) && q > 0 && Number.isFinite(p) && p > 0 ? lineAmount(q, p) : 0;
-                    return (
-                      <tr key={row.lineId} data-batch-line={row.lineId}>
-                        <td>
-                          <input
-                            type="checkbox"
-                            aria-label={`选择 ${row.orderCode} ${row.name}`}
-                            checked={row.checked}
-                            onChange={e => updateRow(row.lineId, { checked: e.target.checked })}
-                          />
-                        </td>
-                        <td style={{ whiteSpace: 'nowrap' }}>
-                          <div><Mono>{row.orderCode}</Mono></div>
-                          <small className="mist-muted">{row.style || row.name}</small>
-                          {!isMaterialMode && row.purchasedQty > 0 && (
-                            <div><small className={row.remainingQty <= 0 ? 'mist-tone-warn' : 'mist-muted'}>
-                              {row.remainingQty <= 0 ? `已采满 ${row.purchasedQty}/${row.orderQty} ${row.unit}` : `已采 ${row.purchasedQty} · 剩 ${row.remainingQty} ${row.unit}`}
-                            </small></div>
-                          )}
-                        </td>
-                        <td>
-                          <TextInput
-                            aria-label={`${row.orderCode} ${row.name} 品名`}
-                            disabled={!row.checked}
-                            value={row.description}
-                            onChange={e => updateRow(row.lineId, { description: e.target.value })}
-                          />
-                        </td>
-                        <td>
-                          <TextInput
-                            type="number"
-                            step="any"
-                            min={0}
-                            aria-label={`${row.orderCode} ${row.name} 数量`}
-                            disabled={!row.checked}
-                            value={row.quantity}
-                            onChange={e => updateRow(row.lineId, { quantity: e.target.value })}
-                          />
-                        </td>
-                        <td>
-                          <TextInput
-                            list="batch-po-units"
-                            aria-label={`${row.orderCode} ${row.name} 单位`}
-                            disabled={!row.checked}
-                            value={row.unit}
-                            onChange={e => updateRow(row.lineId, { unit: e.target.value })}
-                          />
-                        </td>
-                        <td>
-                          <TextInput
-                            type="number"
-                            step="any"
-                            min={0}
-                            placeholder="0.00"
-                            aria-label={`${row.orderCode} ${row.name} 单价`}
-                            disabled={!row.checked}
-                            value={row.price}
-                            onChange={e => updateRow(row.lineId, { price: e.target.value })}
-                          />
-                        </td>
-                        <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                          <span className="mist-num">{row.checked && sub > 0 ? `${sub.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}` : '—'}</span>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            )}
-            <datalist id="batch-po-units">{UNITS.map(u => <option key={u.value} value={u.value} />)}</datalist>
-          </div>
+          <DataTable
+            ariaLabel={uiText('来源订单条目')}
+            rows={visibleRows}
+            rowKey={row => row.lineId}
+            density="comfy"
+            columns={columns}
+            empty={
+              <EmptyState
+                compact
+                title={uiText(hiddenFulfilledCount > 0 ? `当前订单条目已全部下过主采购单（已隐藏 ${hiddenFulfilledCount} 项）` : '当前业务板块暂无可用订单条目')}
+                action={hiddenFulfilledCount > 0 ? <Button type="button" onClick={() => setShowFulfilled(true)}>{ui`显示已采满 (${hiddenFulfilledCount})`}</Button> : undefined}
+              />
+            }
+          />
         </Card>
 
-        <div className="mist-row" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
-          <div className="mist-row" style={{ gap: 8, alignItems: 'center' }}>
-            <Pill tone={selectedRows.length >= 2 ? 'accent' : 'neutral'}>{ui`已选 ${selectedRows.length} 项`}</Pill>
-            <span className="mist-num" style={{ fontWeight: 600 }}>
-              {uiText('合并总金额：')}{totalAmount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {currency}
-            </span>
+        <Card>
+          <div className="mist-row" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+            <div className="mist-row" style={{ gap: 10, alignItems: 'center' }}>
+              <Pill tone={selectedRows.length >= 2 ? 'accent' : 'neutral'}>{ui`已选 ${selectedRows.length} 项`}</Pill>
+              <span className="mist-num" style={{ fontWeight: 600 }}>
+                {uiText('合并总金额：')}{totalAmount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {currency}
+              </span>
+            </div>
+            <div className="mist-row" style={{ gap: 8 }}>
+              <Button type="button" onClick={onCancel} disabled={busy}>{uiText('取消')}</Button>
+              <Button type="submit" variant="primary" icon={Layers} loading={busy} disabled={selectedRows.length < 2 || !!liveIssue}>
+                {ui`保存合并草稿（${selectedRows.length} 项）`}
+              </Button>
+            </div>
           </div>
-          <div className="mist-row" style={{ gap: 8 }}>
-            <Button type="button" onClick={onCancel} disabled={busy}>{uiText('取消')}</Button>
-            <Button type="submit" variant="primary" icon={Layers} loading={busy} disabled={selectedRows.length < 2 || !!liveIssue}>
-              {ui`保存合并草稿（${selectedRows.length} 项）`}
-            </Button>
-          </div>
-        </div>
+        </Card>
       </form>
     </MistPage>
   );
