@@ -12,7 +12,8 @@ import React from 'react';
 import { stableJson } from '../../../../../server/src/shared/stableJson';
 import { CheckCircle2, Download, FileSignature, Layers, PackageCheck, Pencil, Plus, SearchX, Send, ShoppingCart, Undo2, Workflow } from 'lucide-react';
 import { Banner, Button, Card, Checklist, DataTable, Dropdown, EmptyState, Facts, MistPage, Mono, PageHeader, Pill, Pipeline, SearchField, Segmented, Tabs, TextLink, Timeline, Toolbar, useToast, type Column, type Tone } from '../../../../../components/mist';
-import { MistCommandError, lineAmount, type MistCommand, type MistState } from '../../../../../server/src/shared/mistWorkspace';
+import { MistCommandError, lineAmount, type MistCommand, type MistOrderLine, type MistState } from '../../../../../server/src/shared/mistWorkspace';
+import { breakdownSummary, type OrderLineBreakdown } from '../../../../../server/src/shared/mistOrderBreakdown';
 import type { FulfillmentPurchase, FulfillmentReceipt, FulfillmentReceiptReturn } from '../../../../../server/src/shared/mistFulfillment';
 import { fulfillmentPositions, fulfillmentSourceLabel, purchaseAmendmentText, purchaseGroupMembers, receiptRejectionBlocker, receiptReturnedQuantity } from '../../../../../server/src/shared/mistFulfillment';
 import { prepaymentTransferTargets, purchaseContractMinor, purchasePayableReadback, purchasePrepaymentReadback, supplierSettlements } from '../../../../../server/src/shared/mistPayables';
@@ -305,7 +306,23 @@ export function ProcurementPage() {
         onDecide={decision => setDialog(decideSpec(selected, decision))} onAmend={() => setDialog(amendSpec(selected))} onAmendWithdraw={id => void act(() => run({ type: 'fulfillment.procurement.amend.withdraw', payload: { id } }), '已撤回变更')}
         onSend={() => setDialog(sendSpec(selected))} onConfirm={() => setDialog(confirmSpec(selected))} onReceive={() => setDialog(receiveSpec(selected))} onRejectReceived={r => setDialog(rejectReceivedSpec(selected, r))}
         onReturn={r => setDialog(returnSpec(selected, r))} onReturnReverse={(r, row) => setDialog(returnReverseSpec(selected, r, row))}
-        onDownload={() => void act(async () => { const receipt = await run({ type: 'fulfillment.procurement.document', payload: { id: selected.id } }); const fileId = receipt.result.fileId; if (typeof fileId === 'string') await downloadFile({ id: fileId, name: `${selected.groupCode || selected.code}.pdf`, mimeType: 'application/pdf', size: 0, storageKey: '', createdAt: '' }); }, '采购单已生成')}
+        onDownload={() => {
+          const members = purchaseGroupMembers(state.fulfillment.purchases, selected);
+          const customerPos = [...new Set(members.map(m => state.orders.find(o => o.id === m.orderId)?.governance?.contract.poNumber?.trim()).filter(Boolean) as string[])];
+          const generate = (includeCustomerPo?: boolean) => act(async () => {
+            const receipt = await run({ type: 'fulfillment.procurement.document', payload: includeCustomerPo ? { id: selected.id, includeCustomerPo: true } : { id: selected.id } });
+            const fileId = receipt.result.fileId;
+            if (typeof fileId === 'string') await downloadFile({ id: fileId, name: `${selected.groupCode || selected.code}.pdf`, mimeType: 'application/pdf', size: 0, storageKey: '', createdAt: '' });
+          }, '采购单已生成');
+          if (!customerPos.length) { void generate(); return; }
+          setDialog({
+            title: members.length > 1 ? `生成合并${ENTRY_LABEL[entryOf(selected)]}` : `生成${ENTRY_LABEL[entryOf(selected)]}`,
+            submitLabel: '生成并下载',
+            fields: [{ ...field('includeCustomerPo', '在合同中显示客户 PO 号（供工厂包装唛头）', 'checkbox', false), hint: `来源客户 PO：${customerPos.join(' / ')}` }],
+            initialValues: { includeCustomerPo: false },
+            submit: values => generate(values.includeCustomerPo === true),
+          });
+        }}
         onAttach={added => attachFiles(root=>root.fulfillment.purchases.find(row=>row.id===selected.id),(current,fileIds)=>{if(!['draft','rejected'].includes(current.state))throw new Error('采购已不在草稿状态，请重新打开后关联附件');return {type:'fulfillment.procurement.save',payload:{...current,fileIds}};},added)}
         onInventory={() => go('inventory', undefined, { section: selected.id })} onSupplier={() => go('suppliers', selected.supplierId)}
         onCancel={() => setDialog(cancelSpec(selected))} onTransfer={() => setDialog(transferSpec(selected))} onOpenPurchase={id => go('procurement', id)} onPayables={() => { const plan = state.payables?.plans?.find(x => x.purchaseId === selected.id && (x.stage || 'prepayment') === 'prepayment'); go('payment-vouchers', plan?.id, { section: 'payables' }); }}
@@ -486,8 +503,16 @@ function PurchaseDetail({ purchase: p, state, incoming, day, me, can, canApprove
         { key: 'amt', header: '小计', align: 'right', render: item => `${amt(lineAmount(item.quantity, item.price))} ${item.currency}` },
       ]} />
     </DetailBlock>}
-    <Facts items={[
+    <Facts items={(() => {
+      const srcOrder = state.orders.find(o => o.id === p.orderId);
+      const srcLine = state.orderLines.find(l => l.id === p.lineId && l.orderId === p.orderId) as (MistOrderLine & { breakdown?: OrderLineBreakdown }) | undefined;
+      const customerPo = srcOrder?.governance?.contract.poNumber?.trim();
+      const specText = srcLine?.breakdown ? breakdownSummary(srcLine.breakdown, srcLine.unit) : '';
+      return [
       { label: '来源条目', value: <SourceLink source={{ kind: 'orderLine', orderId: p.orderId, lineId: p.lineId }} /> },
+      ...(srcLine?.style ? [{ label: '品号 / 款号', value: <Mono>{srcLine.style}</Mono> }] : []),
+      ...(customerPo ? [{ label: '客户 PO 号', value: <Mono>{customerPo}</Mono> }] : []),
+      ...(specText ? [{ label: '色号与规格', value: specText }] : []),
       { label: '供应商', value: p.supplier },
       { label: '数量 × 单价', value: `${p.quantity} ${p.unit} × ${p.price} ${p.currency}` },
       { label: '付款条件', value: p.terms || '未填' },
@@ -499,7 +524,7 @@ function PurchaseDetail({ purchase: p, state, incoming, day, me, can, canApprove
       { label: '要求交期', value: <span className={flags.some(flag => flag.key === 'overdue') ? 'mist-tone-bad' : undefined}>{p.due || '未填'}</span> },
       { label: '供应商承诺日', value: p.supplierConfirmation?.confirmedDue || '未确认' },
       { label: processing ? '累计回交' : '累计交付', value: `${p.received} / ${p.quantity} ${p.unit}${p.received > p.quantity ? ' · 超出待处理' : p.received < p.quantity && p.received > 0 ? ` · 尚差 ${round(p.quantity - p.received)}` : ''}` },
-    ]} />
+    ]; })()} />
     {p.transferredFrom && <Banner variant="status" tone="accent" title={ui`由 ${p.transferredFrom.purchaseCode}（${p.transferredFrom.supplier}）转入`} actions={<Button variant="quiet" onClick={() => onOpenPurchase(p.transferredFrom!.purchaseId)}>{uiText("查看原合同")}</Button>}>{p.transferredFrom.reason}</Banner>}
     {(p.note || p.description !== purchaseName(state, p)) && <RecordDisclosure title="规格与约定">{p.description !== purchaseName(state, p) && <p>{p.description}</p>}{p.note && <p>{p.note}</p>}</RecordDisclosure>}
     <DetailBlock title={uiText("阶段轨迹")}><Checklist items={track} /></DetailBlock>

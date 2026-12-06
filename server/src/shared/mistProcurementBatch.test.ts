@@ -57,8 +57,8 @@ function setup() {
       due: '2026-12-10',
       ownerId: 'buyer',
       lines: [
-        { name: 'RD7302 黑色', style: 'RD7302/PBLK', img: 'clay', qty: 2900, unit: '米', price: 4.5 },
-        { name: 'RD7302 藏青', style: 'RD7302/PNAY', img: 'clay', qty: 4400, unit: '米', price: 4.5 },
+        { name: 'RD7302 黑色', style: 'RD7302/PBLK', img: 'clay', qty: 2900, unit: '米', price: 4.5, breakdown: { kind: 'fabric', composition: '100% Cotton', width: 150, weight: 260, rows: [{ color: 'PBLK 黑色', quantity: 2900 }] } },
+        { name: 'RD7302 藏青', style: 'RD7302/PNAY', img: 'clay', qty: 4400, unit: '米', price: 4.5, breakdown: { kind: 'fabric', composition: '100% Cotton', width: 150, weight: 260, rows: [{ color: 'PNAY 藏青', quantity: 4400 }] } },
         { name: 'RD7302 炭灰', style: 'RD7302/PGRY', img: 'clay', qty: 1800, unit: '米', price: 4.8 },
       ],
     },
@@ -137,17 +137,29 @@ describe('consolidated multi-line procurement (saveBatch & whole-PO lifecycle)',
     expect(f.state.productions).toHaveLength(3);
     expect(f.state.productions.map(p => p.code)).toEqual(['FUL-PO-2026-00001-01', 'FUL-PO-2026-00001-02', 'FUL-PO-2026-00001-03']);
 
-    // Consolidated PO PDF snapshot & HTML include all 3 rows and grand total
+    // Consolidated PO PDF snapshot & HTML include all 3 rows, fabric color/spec, and optional customer PO
     const snapshot = preparePurchaseDocumentSnapshot(f.state, { id: primaryId }, f.ctx);
     expect(snapshot.code).toBe('PO-2026-00001');
+    expect(snapshot.customerPo).toBeUndefined();
     expect(snapshot.lines).toHaveLength(3);
+    expect(snapshot.lines![0].spec).toContain('PBLK 黑色');
+    expect(snapshot.lines![0].spec).toContain('门幅 150 cm');
     expect(snapshot.total).toBe('186500.00');
     const html = renderPurchaseDocumentHtml(snapshot);
     expect(html).toContain('RD7302/PBLK');
     expect(html).toContain('RD7302/PNAY');
     expect(html).toContain('RD7302/PGRY');
+    expect(html).toContain('PBLK 黑色');
     expect(html).toContain('共 3 项');
     expect(html).toContain('186,500.00');
+    expect(html).not.toContain('CUST-PO-99');
+
+    const withCustomerPo = preparePurchaseDocumentSnapshot(f.state, { id: primaryId, includeCustomerPo: true }, f.ctx);
+    expect(withCustomerPo.customerPo).toBe('CUST-PO-99');
+    expect(withCustomerPo.lines![0].customerPo).toBe('CUST-PO-99');
+    const htmlWithPo = renderPurchaseDocumentHtml(withCustomerPo);
+    expect(htmlWithPo).toContain('客户 PO 号（包装唛头）');
+    expect(htmlWithPo).toContain('CUST-PO-99');
 
     // Whole-PO send & confirm stamp all 3 members atomically
     f.run({ type: 'fulfillment.procurement.send', payload: { id: primaryId, at: '2026-10-15T07:00:00Z', evidence: '微信发出合并PO', fileIds: [] } });
