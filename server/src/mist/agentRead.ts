@@ -188,28 +188,78 @@ export function agentCatalog(actor: TokenPayload) {
   return readable(actor).map(t => ({ type: t.type, label: t.label }));
 }
 
+const GENERIC_QUERY_TERMS = new Set(['业务', '全部', '所有', '列表', '清单', '汇总', '总览', '当前', '现在', '有哪些', '情况', '概览', 'all', 'list', 'overview', 'business']);
+const TYPE_QUERY_ALIASES: Record<string, readonly string[]> = {
+  order: ['订单', '销售订单', '单子', 'order', 'orders'],
+  order_line: ['订单行', '订单条目', '明细'],
+  customer: ['客户', '买家', 'customer', 'customers'],
+  supplier: ['供应商', '工厂', '面辅料商', 'supplier', 'suppliers'],
+  purchase: ['采购', '采购单', '采购合同', '委外', 'po', 'purchase', 'purchases'],
+  production: ['生产', '生产单', '生产进度', '排产', 'production', 'productions'],
+  development: ['开发', '开发单', '开发案', '打样', 'development', 'developments'],
+  quotation: ['报价', '报价单', 'quotation', 'quotations'],
+  sample: ['样品', '样衣', '先锋样', '产前样', 'sample', 'samples'],
+  shipment: ['出运', '发运', '订舱', 'shipment', 'shipments'],
+  invoice: ['发票', '应收', '账单', 'invoice', 'invoices'],
+  risk: ['风险', '预警', 'risk', 'risks'],
+  claim: ['售后', '客诉', '索赔', 'claim', 'claims'],
+};
+const CORE_OVERVIEW_PRIORITY = ['order', 'customer', 'purchase', 'production', 'development', 'quotation', 'shipment', 'invoice', 'supplier', 'sample', 'risk', 'claim'];
+
 export function agentQuery(state: MistState, actor: TokenPayload, input: { type?: unknown; q?: unknown; limit?: unknown },options:{excludeTypes?:readonly string[]}={}) {
   if (input.q !== undefined && typeof input.q !== 'string') deny('INVALID_INPUT', 'q 须为查询文字');
   const q = typeof input.q === 'string' ? input.q.trim().toLowerCase().slice(0, 200) : '';
   const limitRaw = input.limit === undefined ? 10 : Number(input.limit);
   if (!Number.isInteger(limitRaw) || limitRaw < 1) deny('INVALID_INPUT', 'limit 须为正整数');
   const limit = Math.min(limitRaw, QUERY_LIMIT_MAX);
-  const types = input.type === undefined || input.type === '' ? readable(actor,options.excludeTypes) : [typeOf(input.type, actor)];
-  const terms = q.split(/\s+/).filter(Boolean);
+  const explicitType = input.type !== undefined && input.type !== '';
+  let types = explicitType ? [typeOf(input.type, actor)] : readable(actor, options.excludeTypes);
+  const rawTerms = q.split(/\s+/).filter(Boolean);
+  let terms = rawTerms;
+  if (explicitType) {
+    const aliases = new Set(TYPE_QUERY_ALIASES[types[0].type] ?? []);
+    terms = rawTerms.filter(t => !GENERIC_QUERY_TERMS.has(t) && !aliases.has(t));
+  } else if (rawTerms.length) {
+    const matchedTypes = new Set<string>();
+    const remaining: string[] = [];
+    for (const t of rawTerms) {
+      if (GENERIC_QUERY_TERMS.has(t)) continue;
+      const hit = Object.entries(TYPE_QUERY_ALIASES).filter(([, aliases]) => aliases.includes(t)).map(([k]) => k);
+      if (hit.length) { for (const k of hit) matchedTypes.add(k); }
+      else remaining.push(t);
+    }
+    if (matchedTypes.size) {
+      const scoped = types.filter(t => matchedTypes.has(t.type));
+      if (scoped.length) types = scoped;
+    }
+    terms = remaining;
+  }
+  const overview = !explicitType && terms.length === 0;
+  const scanTypes = overview
+    ? [...types].sort((a, b) => {
+        const ra = CORE_OVERVIEW_PRIORITY.indexOf(a.type), rb = CORE_OVERVIEW_PRIORITY.indexOf(b.type);
+        return (ra < 0 ? 999 : ra) - (rb < 0 ? 999 : rb);
+      })
+    : types;
+  const countsByType: Record<string, number> = {};
   const matches: Array<ReturnType<typeof ref> & { summary: Record<string, unknown> }> = [];
   let total = 0, size = 0;
-  for (const type of types) for (const row of rows(state, type)) {
-    if (terms.length) {
-      const hay = JSON.stringify(summary(row,type)).toLowerCase();
-      if (!terms.every(term => hay.includes(term))) continue;
-    }
-    total++;
-    if (matches.length < limit) {
-      const result = { ...ref(type, row), summary: summary(row,type) }, length = JSON.stringify(result).length + 1;
-      if (size + length <= QUERY_RESULT_MAX) { matches.push(result); size += length; }
+  for (const type of scanTypes) {
+    const list = rows(state, type);
+    if (overview && list.length > 0) countsByType[type.type] = list.length;
+    for (const row of list) {
+      if (terms.length) {
+        const hay = JSON.stringify(summary(row,type)).toLowerCase();
+        if (!terms.every(term => hay.includes(term))) continue;
+      }
+      total++;
+      if (matches.length < limit) {
+        const result = { ...ref(type, row), summary: summary(row,type) }, length = JSON.stringify(result).length + 1;
+        if (size + length <= QUERY_RESULT_MAX) { matches.push(result); size += length; }
+      }
     }
   }
-  return { results: matches, total, truncated: total > matches.length, readableTypes: types.map(t => t.type) };
+  return { results: matches, total, truncated: total > matches.length, readableTypes: types.map(t => t.type), ...(overview ? { countsByType } : {}) };
 }
 
 function find(state: MistState, actor: TokenPayload, typeName: unknown, id: unknown) {

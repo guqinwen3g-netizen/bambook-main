@@ -997,7 +997,7 @@ export class MistRepository {
       // A closed turn is readable under present human authority, even if its old executor key expired.
       if(source.ownerId!==actor.userId || source.identityId!==personalIdentityId(row.id,actor.userId)
         || source.executor!=='platform' || source.automationId || source.conversationId!==conversationId
-        || source.state!=='succeeded' || !source.result || source.credentialVersion!==actor.credentialVersion) return;
+        || (source.state==='succeeded' && !source.result) || source.credentialVersion!==actor.credentialVersion) return;
       // An old generated envelope may already have laundered data from an unrecorded predecessor.
       if(!source.conversationHistory && splitTaskRequest(source.instructions)!==source.instructions) return;
       if(!this.taskSourcesAllowed(row,actor,source,visible)) return;

@@ -401,7 +401,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
           throw new Error('请恢复原附件后重试，或先核对提交结果');
         if (message.length > TASK_INSTRUCTION_LIMIT) throw new Error('问题超过 4000 字，请缩短后重试');
         const historyTaskIds = conversationId ? [...new Set(history
-          .filter(task=>task.conversationId===conversationId&&task.executor==='platform'&&task.state==='succeeded'&&task.result)
+          .filter(task=>task.conversationId===conversationId&&task.executor==='platform'&&(task.state==='succeeded'?Boolean(task.result):Boolean(task.result||task.checkpoint||task.questions?.length||['running','queued','waiting_human','waiting_time','waiting_condition','paused','failed','cancelled'].includes(task.state))))
           .map(task=>task.id))].slice(-TASK_HISTORY_TURNS) : [];
         saved = { requestId: crypto.randomUUID(), instructions: message, historyTaskIds, locale: interfaceLocale(),
           conversationId, sourceConversationId:visibleConversationId??conversationId, draftKey, hasAttachments:!!(files.length||attachmentRefs.length) };
