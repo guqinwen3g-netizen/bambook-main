@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 
-export type VerificationPurpose = 'register' | 'reset_password';
+export type VerificationPurpose = 'register' | 'reset_password' | 'change_email';
 
 export type VerifyResult =
   | { ok: true }

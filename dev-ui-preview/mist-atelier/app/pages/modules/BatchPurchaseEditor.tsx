@@ -22,6 +22,9 @@ type LineDraft = {
   lineId: string;
   style: string;
   name: string;
+  orderQty: number;
+  purchasedQty: number;
+  remainingQty: number;
   description: string;
   quantity: string;
   unit: string;
@@ -77,15 +80,27 @@ export function BatchPurchaseEditor({
   const [destination, setDestination] = React.useState('');
   const [note, setNote] = React.useState('');
   const [iqcRequired, setIqcRequired] = React.useState(false);
+  const [showFulfilled, setShowFulfilled] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState('');
+
+  const purchasedByLine = React.useMemo(() => {
+    const map = new Map<string, number>();
+    for (const p of state.fulfillment?.purchases ?? []) {
+      if (p.state === 'cancelled' || p.stageTerms?.intermediate || p.kind === 'material') continue;
+      map.set(p.lineId, Math.round(((map.get(p.lineId) ?? 0) + p.quantity) * 10000) / 10000);
+    }
+    return map;
+  }, [state.fulfillment?.purchases]);
 
   const [rows, setRows] = React.useState<LineDraft[]>(() =>
     state.orderLines
       .filter(line => eligibleOrderMap.has(line.orderId))
       .map(line => {
         const order = eligibleOrderMap.get(line.orderId)!;
-        const precheck = initialLineId ? line.id === initialLineId : initialOrderId ? line.orderId === initialOrderId : false;
+        const purchasedQty = purchasedByLine.get(line.id) ?? 0;
+        const remainingQty = Math.max(0, Math.round((line.qty - purchasedQty) * 10000) / 10000);
+        const precheck = initialLineId ? line.id === initialLineId : initialOrderId ? line.orderId === initialOrderId && remainingQty > 0 : false;
         return {
           checked: precheck,
           orderId: order.id,
@@ -94,8 +109,11 @@ export function BatchPurchaseEditor({
           lineId: line.id,
           style: line.style || '',
           name: line.name,
+          orderQty: line.qty,
+          purchasedQty,
+          remainingQty,
           description: line.style && !line.name.includes(line.style) ? `${line.style} ${line.name}` : line.name,
-          quantity: String(line.qty),
+          quantity: String(remainingQty > 0 ? remainingQty : line.qty),
           unit: line.unit || '',
           price: '',
         };
@@ -106,7 +124,10 @@ export function BatchPurchaseEditor({
     () => state.market.suppliers.filter(s => !productionSupplierUnavailableReason(s, day)).map(s => ({ value: s.id, label: s.name })),
     [state.market.suppliers, day],
   );
-  const visibleRows = orderFilter === 'all' ? rows : rows.filter(r => r.orderId === orderFilter);
+  const orderScopedRows = orderFilter === 'all' ? rows : rows.filter(r => r.orderId === orderFilter);
+  const isMaterialMode = kindChoice.startsWith('material:');
+  const hiddenFulfilledCount = isMaterialMode || showFulfilled ? 0 : orderScopedRows.filter(r => r.remainingQty <= 0 && !r.checked).length;
+  const visibleRows = isMaterialMode || showFulfilled ? orderScopedRows : orderScopedRows.filter(r => r.remainingQty > 0 || r.checked);
   const selectedRows = rows.filter(r => r.checked);
 
   const updateRow = (lineId: string, patch: Partial<LineDraft>) => {
@@ -281,12 +302,17 @@ export function BatchPurchaseEditor({
                 />
                 <Button type="button" size="sm" variant="quiet" icon={CheckSquare} onClick={() => toggleVisible(true)}>{uiText('全选当前')}</Button>
                 <Button type="button" size="sm" variant="quiet" icon={Square} onClick={() => toggleVisible(false)}>{uiText('取消全选')}</Button>
+                {!isMaterialMode && (hiddenFulfilledCount > 0 || showFulfilled) && (
+                  <Button type="button" size="sm" variant="quiet" onClick={() => setShowFulfilled(v => !v)}>
+                    {showFulfilled ? uiText('隐藏已采满') : ui`显示已采满 (${hiddenFulfilledCount})`}
+                  </Button>
+                )}
               </div>
             }
           />
           <div style={{ padding: '0 20px 20px', overflowX: 'auto' }}>
             {visibleRows.length === 0 ? (
-              <p className="mist-note">{uiText('当前业务板块暂无可用订单条目')}</p>
+              <p className="mist-note">{hiddenFulfilledCount > 0 ? ui`当前订单条目已全部下过主采购单（已隐藏 ${hiddenFulfilledCount} 项），可点右上角「显示已采满」查看。` : uiText('当前业务板块暂无可用订单条目')}</p>
             ) : (
               <table className="mist-table" style={{ width: '100%' }}>
                 <thead>
@@ -317,6 +343,11 @@ export function BatchPurchaseEditor({
                         <td style={{ whiteSpace: 'nowrap' }}>
                           <div><Mono>{row.orderCode}</Mono></div>
                           <small className="mist-muted">{row.style || row.name}</small>
+                          {!isMaterialMode && row.purchasedQty > 0 && (
+                            <div><small className={row.remainingQty <= 0 ? 'mist-tone-warn' : 'mist-muted'}>
+                              {row.remainingQty <= 0 ? `已采满 ${row.purchasedQty}/${row.orderQty} ${row.unit}` : `已采 ${row.purchasedQty} · 剩 ${row.remainingQty} ${row.unit}`}
+                            </small></div>
+                          )}
                         </td>
                         <td>
                           <TextInput
