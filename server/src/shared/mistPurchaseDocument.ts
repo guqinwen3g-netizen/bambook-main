@@ -2,13 +2,20 @@ import { MistCommandError, assertMistOrderApproved, lineAmount, type MistContext
 import type { FulfillmentPurchaseRevision } from './mistFulfillment';
 import { creditDocumentFingerprint } from './mistCreditDocuments';
 import { platformBusinessDate } from './mistPlatform';
+import { fabricStageTermsText } from './mistFabricStage';
 import type { MistRfq } from './mistSourcing';
 
+export type PurchaseDocumentLine = {
+  purchaseId: string; code: string; orderCode: string; style: string;
+  description: string; quantity: number; unit: string; price: number; amount: string;
+  stageTerms?: string; note?: string;
+};
 export type PurchaseDocumentSnapshot = {
   purchaseId: string; code: string; revision: number; templateVersion: 1; date: string;
   issuer: { legalName: string; englishName: string; address: string; englishAddress: string; phone: string; email: string; taxId: string };
   supplier: { name: string; address: string }; orderCode: string; style: string;
   contract: FulfillmentPurchaseRevision['snapshot']; total: string;
+  lines?: PurchaseDocumentLine[];
   generatedAt: string; generatedBy: string; generatedById: string;
 };
 export type PurchaseDocumentRecord = { id: string; purchaseId: string; revision: number; fileId: string; fileName: string; sha256: string; bytes: number; snapshotFingerprint: string; snapshot: PurchaseDocumentSnapshot; generatedAt: string; generatedBy: string };
@@ -16,6 +23,16 @@ export type PurchaseDocumentArtifact = { record: PurchaseDocumentRecord; file: {
 export const purchaseDocumentFingerprint = (s: PurchaseDocumentSnapshot) => creditDocumentFingerprint(s);
 export const purchaseDocumentFileName = (s: PurchaseDocumentSnapshot, seq: number) => `${s.code}-V${s.revision}-${String(seq).padStart(2, '0')}.pdf`;
 const fail = (message: string): never => { throw new MistCommandError('PURCHASE_DOCUMENT_PRECONDITION', message, 422); };
+
+function cleanPurchaseNote(root: MistState, purchaseId: string, contract: FulfillmentPurchaseRevision['snapshot']) {
+  const rfq = (root as MistState & { rfqs?: MistRfq[] }).rfqs?.find(r => r.award?.purchaseId === purchaseId && r.orderId === contract.orderId && r.lineId === contract.lineId);
+  if (rfq?.award) {
+    const count = rfq.quotes.filter(q => !q.supersededAt && !q.declined).length;
+    const memo = `询价 ${rfq.code} 定标（${count} 家报价）${rfq.award.reason ? '：' + rfq.award.reason : ''}`;
+    const sections = contract.note.split(/\n\s*\n/), supplierSections = sections.filter(section => section.trim() !== memo);
+    if (supplierSections.length !== sections.length) contract.note = supplierSections.join('\n\n');
+  }
+}
 
 /** Only the approved commercial snapshot is sent to the supplier. Approval comments and internal financial data stay in the workspace. */
 export function preparePurchaseDocumentSnapshot(root: MistState, payload: unknown, ctx: MistContext): PurchaseDocumentSnapshot {
@@ -31,15 +48,56 @@ export function preparePurchaseDocumentSnapshot(root: MistState, payload: unknow
   if (!order || !line || !ctx.actorId) return fail('无法核对合同来源或经办人');
   const supplier = root.market.suppliers.find(s => s.id === revision.snapshot.supplierId);
   const contract = structuredClone(revision.snapshot);
-  const rfq = (root as MistState & { rfqs?: MistRfq[] }).rfqs?.find(r => r.award?.purchaseId === p.id && r.orderId === contract.orderId && r.lineId === contract.lineId);
-  if (rfq?.award) {
-    // Remove only the exact system-generated award paragraph backed by this RFQ.
-    // Free supplier requirements and the original approved/audit records remain intact.
-    const count = rfq.quotes.filter(q => !q.supersededAt && !q.declined).length;
-    const memo = `询价 ${rfq.code} 定标（${count} 家报价）${rfq.award.reason ? '：' + rfq.award.reason : ''}`;
-    const sections = contract.note.split(/\n\s*\n/), supplierSections = sections.filter(section => section.trim() !== memo);
-    if (supplierSections.length !== sections.length) contract.note = supplierSections.join('\n\n');
+  cleanPurchaseNote(root, p.id, contract);
+
+  const groupMembers = p.groupId
+    ? root.fulfillment.purchases.filter(item => item.groupId === p.groupId && item.state !== 'cancelled')
+    : [p];
+  if (groupMembers.length > 1) {
+    const lines: PurchaseDocumentLine[] = [];
+    let grandTotal = 0;
+    const orderCodes = new Set<string>();
+    const styles = new Set<string>();
+    for (const member of groupMembers) {
+      if (member.state !== 'approved' || member.decision?.decision !== 'approved') return fail('合并合同内尚有未批准明细');
+      assertMistOrderApproved(root, member.orderId);
+      const rev = member.revisionHistory?.at(-1);
+      if (!rev || rev.decision?.decision !== 'approved') return fail('合并合同缺少已批准版本');
+      const mOrder = root.orders.find(o => o.id === rev.snapshot.orderId);
+      const mLine = root.orderLines.find(l => l.id === rev.snapshot.lineId && l.orderId === mOrder?.id);
+      if (!mOrder || !mLine) return fail('无法核对合并合同明细来源');
+      const snap = structuredClone(rev.snapshot);
+      cleanPurchaseNote(root, member.id, snap);
+      const amt = lineAmount(snap.quantity, snap.price);
+      grandTotal += amt;
+      orderCodes.add(mOrder.code);
+      if (mLine.style) styles.add(mLine.style);
+      const stageTerms = fabricStageTermsText(snap);
+      lines.push({
+        purchaseId: member.id,
+        code: member.code,
+        orderCode: mOrder.code,
+        style: mLine.style || '',
+        description: snap.description,
+        quantity: snap.quantity,
+        unit: snap.unit,
+        price: snap.price,
+        amount: amt.toFixed(2),
+        ...(stageTerms ? { stageTerms } : {}),
+        ...(snap.note && snap.note !== contract.note ? { note: snap.note } : {}),
+      });
+    }
+    return {
+      purchaseId: p.id, code: p.groupCode || p.code, revision: revision.revision, templateVersion: 1, date: platformBusinessDate(ctx.now),
+      issuer: { legalName: c.legalName, englishName: c.englishName || '', address: c.address || '', englishAddress: c.englishAddress || '', phone: c.phone || '', email: c.email || '', taxId: c.taxId || '' },
+      supplier: { name: revision.snapshot.supplier, address: supplier?.address || '' },
+      orderCode: [...orderCodes].join(' / '),
+      style: styles.size <= 3 ? [...styles].join(' / ') : `${[...styles].slice(0, 3).join(' / ')} 等 ${styles.size} 款`,
+      contract, total: grandTotal.toFixed(2), lines,
+      generatedAt: ctx.now, generatedBy: ctx.actorName, generatedById: ctx.actorId,
+    };
   }
+
   return {
     purchaseId: p.id, code: p.code, revision: revision.revision, templateVersion: 1, date: platformBusinessDate(ctx.now),
     issuer: { legalName: c.legalName, englishName: c.englishName || '', address: c.address || '', englishAddress: c.englishAddress || '', phone: c.phone || '', email: c.email || '', taxId: c.taxId || '' },
