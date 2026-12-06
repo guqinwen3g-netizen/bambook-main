@@ -33,6 +33,8 @@ export type AgentTaskView = {
   mode: 'read'|'operate';
   stepsUsed: number; stepLimit: number; runtimeUsedMs: number; runtimeLimitMs: number;
   lastHeartbeatAt: string | null; checkpoint: string; waitingProposalIds: string[]; result: string;
+  /** 纯前端展示用的实时流式预览文本，不落库、不参与持久态校验。 */
+  streamingResult?: string;
   canControl: boolean;
   /** Current server authorization withheld the original task contents. */
   contentRestricted?: true;

@@ -12,6 +12,7 @@ import { readPendingSubmissions, savePendingSubmissions, submissionDraftKey, sub
 import { normalizeAgentTaskIntentRefs, TASK_ACCESS_BATCH_LIMIT, type AgentTaskIntentRef } from '../../../../server/src/shared/mistAgentTasks';
 import { interfaceLocale } from '../../../../services/interfaceLanguage';
 import { mistApiRequest } from './workspace';
+import { apiService } from '../../../../services/apiService';
 import { splitTaskRequest as splitRequest, TASK_HISTORY_TURNS, TASK_INSTRUCTION_LIMIT } from '../../../../server/src/shared/mistTaskHistoryText';
 export { splitRequest, TASK_INSTRUCTION_LIMIT };
 
@@ -132,6 +133,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
   const [checkingAvailability, setCheckingAvailability] = React.useState(true);
   const [loading, setLoading] = React.useState(true), [error, setError] = React.useState(''), [busy, setBusy] = React.useState(false), [more, setMore] = React.useState<string | undefined>(undefined);
   const [staleTask, setStaleTask] = React.useState<{ scope: string; id: string }>();
+  const [streamedResults, setStreamedResults] = React.useState<Record<string, string>>({});
   const live = React.useRef(scope); live.current = scope;
   const version = React.useRef(0);
   const pending = React.useRef(new Map<string, PendingSubmission>());
@@ -331,6 +333,71 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
   const progressId = foregroundId ?? activeTasks.filter(t => visibleConversationId && t.conversationId === visibleConversationId).at(-1)?.id;
   const progressStale = !!progressId && staleTask?.scope === scope && staleTask.id === progressId;
   const backgroundIds = activeTasks.filter(t => t.id !== foregroundId).map(t => t.id).join(',');
+  React.useEffect(() => {
+    if (!foregroundId || !base || !available || typeof fetch !== 'function') return;
+    const controller = new AbortController();
+    const taskId = foregroundId;
+    const url = base + '/agent-tasks/' + encodeURIComponent(taskId) + '/stream';
+    void (async () => {
+      try {
+        const res = await fetch(url, {
+          signal: controller.signal,
+          headers: { ...apiService.getAuthHeaders(), Accept: 'text/event-stream' },
+          credentials: 'include',
+        });
+        if (!res.ok || !res.body?.getReader || !res.headers?.get?.('content-type')?.includes('text/event-stream')) return;
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buf = '';
+        const processBlock = (block: string) => {
+          let eventName = 'message';
+          const dataLines: string[] = [];
+          for (const rawLine of block.split('\n')) {
+            const line = rawLine.replace(/\r$/, '');
+            if (line.startsWith('event:')) eventName = line.slice(6).trim();
+            else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+          }
+          if (!dataLines.length) return;
+          let parsed: any;
+          try { parsed = JSON.parse(dataLines.join('\n')); } catch { return; }
+          if (controller.signal.aborted || live.current !== scope) return;
+          if (eventName === 'delta' && typeof parsed?.chunk === 'string' && parsed.chunk) {
+            setStreamedResults(old => ({ ...old, [taskId]: (old[taskId] ?? '') + parsed.chunk }));
+          } else if (eventName === 'reset') {
+            setStreamedResults(old => { const next = { ...old }; delete next[taskId]; return next; });
+          } else if (eventName === 'done') {
+            setStreamedResults(old => { const next = { ...old }; delete next[taskId]; return next; });
+            void readCoworkTask(base, taskId, controller.signal)
+              .then(next => { if (!controller.signal.aborted && live.current === scope) setTasks(old => old.map(t => mergeTaskUpdate(t, next))); })
+              .catch(() => {});
+          }
+        };
+        while (true) {
+          const { done, value } = await reader.read();
+          if (value) buf += decoder.decode(value, { stream: !done }).replace(/\r\n/g, '\n');
+          let idx = buf.indexOf('\n\n');
+          while (idx >= 0) {
+            processBlock(buf.slice(0, idx));
+            buf = buf.slice(idx + 2);
+            idx = buf.indexOf('\n\n');
+          }
+          if (done) {
+            if (buf.trim()) processBlock(buf);
+            break;
+          }
+        }
+      } catch { /* 流连接中断时仍由下方轮询兜底 */ }
+    })();
+    return () => {
+      controller.abort();
+      setStreamedResults(old => {
+        if (!(taskId in old)) return old;
+        const next = { ...old };
+        delete next[taskId];
+        return next;
+      });
+    };
+  }, [foregroundId, base, available, scope]);
   React.useEffect(() => {
     if ((!foregroundId && !backgroundIds) || !base || !available) return;
     const controller = new AbortController();
@@ -554,7 +621,11 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
   const cancel = (task:AgentTaskView) => controlTask(task,'cancel',{},item=>
     !COWORK_ACTIVE.includes(item.state)&&item.state!=='paused');
   const hasPendingSubmission = [...pending.current.values()].some(entry=>(entry.sourceConversationId??entry.conversationId)===visibleConversationId);
-  return { available, tasks: tasks.filter(t => !t.automationId), all: tasks, loading, checkingAvailability, error, sendError, checkingReceipt, checkSubmission:()=>checkReceipts(false,visibleConversationId), controls, hasPendingSubmission, recoveredSubmissions, progressStale, busy, send, refreshTask, answer, cancel, reload: load, loadMore, loadingMore, moreError, hasMore: !!more, applyTaskUpdate, track: (task: AgentTaskView) => setTasks(old => old.some(item=>item.id===task.id)
+  const tasksWithStream = React.useMemo(
+    () => tasks.map(t => (!t.result && streamedResults[t.id] ? { ...t, streamingResult: streamedResults[t.id] } : t)),
+    [tasks, streamedResults],
+  );
+  return { available, tasks: tasksWithStream.filter(t => !t.automationId), all: tasksWithStream, loading, checkingAvailability, error, sendError, checkingReceipt, checkSubmission:()=>checkReceipts(false,visibleConversationId), controls, hasPendingSubmission, recoveredSubmissions, progressStale, busy, send, refreshTask, answer, cancel, reload: load, loadMore, loadingMore, moreError, hasMore: !!more, applyTaskUpdate, track: (task: AgentTaskView) => setTasks(old => old.some(item=>item.id===task.id)
     ? old.map(item=>mergeTaskUpdate(item,task))
     : [...old,task]) };
 }
