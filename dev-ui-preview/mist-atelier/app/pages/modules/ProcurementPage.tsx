@@ -10,11 +10,11 @@ import {businessNow} from '../../runtime/businessClock';
 /** 采购管理：面料 / 成衣业务组下分“采购订单”“委外加工单”两个入口；阶段流水线 + 单据详情轨迹，所有对外动作都登记真实依据。 */
 import React from 'react';
 import { stableJson } from '../../../../../server/src/shared/stableJson';
-import { CheckCircle2, Download, FileSignature, PackageCheck, Pencil, Plus, SearchX, Send, ShoppingCart, Undo2, Workflow } from 'lucide-react';
+import { CheckCircle2, Download, FileSignature, Layers, PackageCheck, Pencil, Plus, SearchX, Send, ShoppingCart, Undo2, Workflow } from 'lucide-react';
 import { Banner, Button, Card, Checklist, DataTable, Dropdown, EmptyState, Facts, MistPage, Mono, PageHeader, Pill, Pipeline, SearchField, Segmented, Tabs, TextLink, Timeline, Toolbar, useToast, type Column, type Tone } from '../../../../../components/mist';
-import { MistCommandError, type MistCommand, type MistState } from '../../../../../server/src/shared/mistWorkspace';
+import { MistCommandError, lineAmount, type MistCommand, type MistState } from '../../../../../server/src/shared/mistWorkspace';
 import type { FulfillmentPurchase, FulfillmentReceipt, FulfillmentReceiptReturn } from '../../../../../server/src/shared/mistFulfillment';
-import { fulfillmentPositions, fulfillmentSourceLabel, purchaseAmendmentText, receiptRejectionBlocker, receiptReturnedQuantity } from '../../../../../server/src/shared/mistFulfillment';
+import { fulfillmentPositions, fulfillmentSourceLabel, purchaseAmendmentText, purchaseGroupMembers, receiptRejectionBlocker, receiptReturnedQuantity } from '../../../../../server/src/shared/mistFulfillment';
 import { prepaymentTransferTargets, purchaseContractMinor, purchasePayableReadback, purchasePrepaymentReadback, supplierSettlements } from '../../../../../server/src/shared/mistPayables';
 import { supplierBusinessDay, productionSupplierUnavailableReason } from '../../../../../server/src/shared/mistSupplierStatus';
 import { useMistWorkspace } from '../../runtime/workspace';
@@ -33,6 +33,7 @@ import { businessWhen } from './pageKit';
 import { usePageFailure } from '../../runtime/errorPresentation';
 import { relationHoldReason } from '../../../../../server/src/shared/mistRelationHold';
 import { View as AppView } from '../../../../../types';
+import { BatchPurchaseEditor } from './BatchPurchaseEditor';
 
 type ProcurementEditorSpec = ModuleEditorSpec & { approvalFor?: string };
 const AMENDMENT_STATE = { pending: '待审批', approved: '已生效', rejected: '已退回', withdrawn: '已撤回' } as const;
@@ -86,6 +87,7 @@ export function ProcurementPage() {
   const [stageFilter, setStageFilter] = React.useState<StageFilter>('all'), [flagFilter, setFlagFilter] = React.useState<FlagFilter>('all'), [query, setQuery] = React.useState('');
   const full = useListDetailRoute();
   const [picked, setPicked] = React.useState<string | null>(route.id || null), [drawer, setDrawer] = React.useState(!!route.id);
+  const [batchOpen, setBatchOpen] = React.useState(false);
   const [dialog, setDialog] = useRouteDraft<ProcurementEditorSpec | null>(null), [failure, setFailure] = useRouteDraft('');
   // The shell already shows a workspace read error; this card only carries the page's own operation failure.
   usePageFailure('采购操作未完成', failure);
@@ -119,11 +121,12 @@ export function ProcurementPage() {
   const locked = !state || saving || !!pending;
   const dialogApproval = dialog?.approvalFor ? all.find(p=>p.id===dialog.approvalFor) : undefined;
   const canDialog = dialog?.approvalFor ? canApprove && !!dialogApproval && dialogApproval.state==='pending' && dialogApproval.reviewerIds.includes(me) : can;
-  React.useEffect(()=>{if(!can)editor.open(null);if(dialog&&!canDialog)setDialog(null);},[can,canDialog,dialog]);
+  React.useEffect(()=>{if(!can){editor.open(null);setBatchOpen(false);}if(dialog&&!canDialog)setDialog(null);},[can,canDialog,dialog]);
   // ord12：从辅料档案「采购下单」进入时，按档案预填辅料采购（来源订单条目由采购选择）。
   const trimId = route.section?.startsWith('trim:') ? route.section.slice(5) : '', trimOpened = React.useRef('');
   React.useEffect(() => { const prod = trimId && state ? state.market.products.find(x => x.id === trimId && x.category === 'trimming') : undefined; if (!prod || !can || trimOpened.current === trimId) return; trimOpened.current = trimId;
     const base = purchaseSpec(); editor.open({ ...base, initialValues: { ...base.initialValues, kind: 'material:trims', supplierId: prod.supplierId, description: `${prod.sku} ${prod.name}${prod.color ? ' · ' + prod.color : ''}`, unit: prod.unit, price: Number(prod.refPrice || prod.cost) || 0, currency: prod.currency } }); }, [trimId, state, can]);
+  if (batchOpen && can && state) return <BatchPurchaseEditor state={state} domain={domain} entry={entry} day={day} initialOrderId={sourceOrder?.id} initialLineId={sourceLine?.id} run={run} onCancel={() => setBatchOpen(false)} onCreated={(id, kind) => { setBatchOpen(false); setPicked(id); setDrawer(true); setEntryChoice(kind === 'processing' ? 'processing' : 'purchase'); }} />;
   if (editor.spec && can) return editor.view;
   if (dialog?.sections?.length && canDialog) return <ModuleEditorPage spec={dialog} onClose={()=>setDialog(null)}/>;
 
@@ -283,12 +286,13 @@ export function ProcurementPage() {
   const stageCount = (value: StageFilter) => value === 'all' ? searched.length : searched.filter(p => purchaseStage(p) === value).length;
   const lineLabel = (p: FulfillmentPurchase) => state ? fulfillmentSourceLabel(state, { kind: 'orderLine', orderId: p.orderId, lineId: p.lineId }) : '';
   const columns: Column<FulfillmentPurchase>[] = [
-    { key: 'code', header: ENTRY_LABEL[entry], width: 'minmax(200px,2.2fr)', render: p => <div className="mist-col" style={{ gap: 2 }}><span><Mono>{p.code}</Mono> · {state ? purchaseName(state, p) : p.description}</span><small className="mist-muted">{uiText(purchaseContent(p))} · {lineLabel(p)}</small></div> },
+    { key: 'code', header: ENTRY_LABEL[entry], width: 'minmax(200px,2.2fr)', render: p => { const grp = state && p.groupId ? purchaseGroupMembers(state.fulfillment.purchases, p) : []; return <div className="mist-col" style={{ gap: 2 }}><span><Mono>{p.code}</Mono> · {state ? purchaseName(state, p) : p.description}{grp.length > 1 && <> <Pill tone="accent">{ui`合单 ${p.groupCode || p.code} · ${grp.length} 项`}</Pill></>}</span><small className="mist-muted">{uiText(purchaseContent(p))} · {lineLabel(p)}</small></div>; } },
     { key: 'supplier', header: '供应商', width: 'minmax(120px,1fr)', hideOnMobile: true, render: p => <div className="mist-col" style={{ gap: 2 }}><span>{p.supplier}</span></div> },
     { key: 'due', header: '要求 / 承诺交期', width: '128px', hideOnMobile: true, render: p => <div className="mist-col" style={{ gap: 2 }}><span className={purchaseFlags(p, day).some(flag => flag.key === 'overdue') ? 'mist-tone-bad' : undefined}>{p.due || '未填'}</span><small className="mist-muted">{uiText(p.supplierConfirmation ? `承诺 ${shortWhen(p.supplierConfirmation.confirmedDue)}` : '供应商未确认')}</small></div> },
     { key: 'received', header: entry === 'processing' ? '累计回交' : '累计交付', width: '136px', align: 'right', hideOnMobile: true, render: p => <div className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><span className="mist-num" style={{ whiteSpace: 'nowrap' }}>{p.received} / {p.quantity} {uiText(p.unit)}</span>{purchaseFlags(p, day).filter(flag => flag.key === 'variance').map(flag => <small key={flag.key} className="mist-tone-bad">{uiText(flag.label)}</small>)}</div> },
     { key: 'state', header: '审批 / 阶段', width: '104px', render: p => <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={p.state === 'approved' ? STAGE_TONE[purchaseStage(p)] : p.state === 'rejected' ? 'bad' : p.state === 'pending' ? 'warn' : 'neutral'}>{status[p.state]}</Pill>{p.state === 'approved' && <small className="mist-muted">{STAGE_LABEL[purchaseStage(p)]}</small>}</div> },
   ];
+  const batchButton = can ? <Button icon={Layers} disabled={locked || !!blockedSource} title={uiText(blockedSource || undefined)} onClick={() => setBatchOpen(true)}>{uiText('合并多条建单')}</Button> : undefined;
   const createButton = can ? <Button variant="primary" icon={Plus} disabled={locked || !!blockedSource} title={uiText(blockedSource || undefined)} onClick={() => editor.open(purchaseSpec())}>{ui`新建${ENTRY_LABEL[entry]}`}</Button> : undefined;
   const empty = entryRows.length
     ? <EmptyState icon={SearchX} title={uiText("没有符合条件的单据")} description={uiText("换个关键词或清除筛选。")} action={<Button onClick={() => { setQuery(''); setStageFilter('all'); setFlagFilter('all'); }}>{uiText("清除筛选")}</Button>} />
@@ -301,7 +305,7 @@ export function ProcurementPage() {
         onDecide={decision => setDialog(decideSpec(selected, decision))} onAmend={() => setDialog(amendSpec(selected))} onAmendWithdraw={id => void act(() => run({ type: 'fulfillment.procurement.amend.withdraw', payload: { id } }), '已撤回变更')}
         onSend={() => setDialog(sendSpec(selected))} onConfirm={() => setDialog(confirmSpec(selected))} onReceive={() => setDialog(receiveSpec(selected))} onRejectReceived={r => setDialog(rejectReceivedSpec(selected, r))}
         onReturn={r => setDialog(returnSpec(selected, r))} onReturnReverse={(r, row) => setDialog(returnReverseSpec(selected, r, row))}
-        onDownload={() => void act(async () => { const receipt = await run({ type: 'fulfillment.procurement.document', payload: { id: selected.id } }); const fileId = receipt.result.fileId; if (typeof fileId === 'string') await downloadFile({ id: fileId, name: `${selected.code}.pdf`, mimeType: 'application/pdf', size: 0, storageKey: '', createdAt: '' }); }, '采购单已生成')}
+        onDownload={() => void act(async () => { const receipt = await run({ type: 'fulfillment.procurement.document', payload: { id: selected.id } }); const fileId = receipt.result.fileId; if (typeof fileId === 'string') await downloadFile({ id: fileId, name: `${selected.groupCode || selected.code}.pdf`, mimeType: 'application/pdf', size: 0, storageKey: '', createdAt: '' }); }, '采购单已生成')}
         onAttach={added => attachFiles(root=>root.fulfillment.purchases.find(row=>row.id===selected.id),(current,fileIds)=>{if(!['draft','rejected'].includes(current.state))throw new Error('采购已不在草稿状态，请重新打开后关联附件');return {type:'fulfillment.procurement.save',payload:{...current,fileIds}};},added)}
         onInventory={() => go('inventory', undefined, { section: selected.id })} onSupplier={() => go('suppliers', selected.supplierId)}
         onCancel={() => setDialog(cancelSpec(selected))} onTransfer={() => setDialog(transferSpec(selected))} onOpenPurchase={id => go('procurement', id)} onPayables={() => { const plan = state.payables?.plans?.find(x => x.purchaseId === selected.id && (x.stage || 'prepayment') === 'prepayment'); go('payment-vouchers', plan?.id, { section: 'payables' }); }}
@@ -331,6 +335,7 @@ export function ProcurementPage() {
         {sourceOrder && sourceLine && <Button onClick={() => go('orders/detail', sourceOrder.id, { orderLineId: sourceLine.id, customerId: sourceOrder.customerId, section: sourceOrder.type })}>{uiText("返回来源订单")}</Button>}
         {route.orderLineId && <Button onClick={() => go('procurement')}>{uiText("查看全部采购")}</Button>}
         <Button icon={Download} disabled={!state || !exportCount} onClick={() => rfqTab?exportRfq():exportRecords('采购台账', ['编号', '入口', '供应商', '内容', '数量', '单位', '单价', '币种', '要求交期', '承诺交期', '审批', '阶段', '累计交付'], rows.map(p => [p.code, ENTRY_LABEL[entryOf(p)], p.supplier, p.description, p.quantity, p.unit, p.price, p.currency, p.due, p.supplierConfirmation?.confirmedDue || '', status[p.state], STAGE_LABEL[purchaseStage(p)], p.received]))}>{uiText("导出")}</Button>
+        {!rfqTab && batchButton}
         {!rfqTab && createButton}
       </>} />
     {readOnlyBanner}
@@ -398,6 +403,11 @@ function PurchaseDetail({ purchase: p, state, incoming, day, me, can, canApprove
   onAttach: (ids: string[]) => Promise<unknown>; onInventory: () => void; onSupplier: () => void; onCancel: () => void; onTransfer: () => void; onOpenPurchase: (id: string) => void; onPayables: () => void; onSettle?: () => void;
 }) {
   const stage = purchaseStage(p), flags = purchaseFlags(p, day), processing = p.kind === 'processing';
+  const groupMembers = purchaseGroupMembers(state.fulfillment.purchases, p);
+  const isGroup = groupMembers.length > 1;
+  const groupTotal = groupMembers.reduce((sum, item) => sum + lineAmount(item.quantity, item.price), 0);
+  const groupDocs = isGroup ? groupMembers.flatMap(item => item.documents || []).sort((a, b) => b.generatedAt.localeCompare(a.generatedAt)) : (p.documents || []).slice().reverse();
+  const groupCanSubmit = !isGroup ? p.state === 'draft' : groupMembers.every(m => m.state === 'draft' || m.state === 'rejected') && groupMembers.some(m => m.state === 'draft');
   const receipts = state.fulfillment.receipts.filter(receipt => receipt.purchaseId === p.id);
   const held = deliveryOnHold(state, p);
   const stockIds = new Set(state.fulfillment.stock.filter(stock=>stock.purchaseId===p.id).map(stock=>stock.id));
@@ -454,20 +464,28 @@ function PurchaseDetail({ purchase: p, state, incoming, day, me, can, canApprove
     <ActionBar busy={locked} actions={[
       { label: '编辑草稿', icon: Pencil, onClick: onEdit, reason: writeReason, hidden: !can || stage !== 'draft' },
       { label: '变更合同', icon: Pencil, onClick: onAmend, reason: writeReason || (pendingAmendment ? '已有待审批的变更' : false), hidden: !can || p.state !== 'approved' },
-      { label: '提交审批', icon: Send, onClick: onSubmit, primary: true, reason: writeReason || (p.state === 'rejected' ? '退回的单据请先修订草稿再提交' : false), hidden: !can || stage !== 'draft' },
-      { label: '撤回申请', icon: Undo2, onClick: onWithdraw, reason: writeReason, hidden: !can || stage !== 'pending' || (!!p.requesterId && p.requesterId !== me) },
-      { label: '批准承诺', icon: CheckCircle2, onClick: () => onDecide('approved'), primary: true, hidden: !canReview || stage !== 'pending' },
-      { label: '退回修改', icon: Undo2, onClick: () => onDecide('rejected'), hidden: !canReview || stage !== 'pending' },
-      { label: '登记合同线下发出', icon: Send, onClick: onSend, primary: !p.offlineSend, reason: writeReason, hidden: !can || p.state !== 'approved' || !!p.offlineSend },
-      { label: '登记供应商确认', icon: FileSignature, onClick: onConfirm, primary: true, reason: writeReason, hidden: !can || p.state !== 'approved' || !p.offlineSend || !!p.supplierConfirmation },
+      { label: isGroup ? `提交整单审批（${groupMembers.length} 项）` : '提交审批', icon: Send, onClick: onSubmit, primary: true, reason: writeReason || (!groupCanSubmit ? '退回的单据请先修订草稿再提交' : false), hidden: !can || stage !== 'draft' },
+      { label: isGroup ? '撤回整单申请' : '撤回申请', icon: Undo2, onClick: onWithdraw, reason: writeReason, hidden: !can || stage !== 'pending' || (!!p.requesterId && p.requesterId !== me) },
+      { label: isGroup ? `批准整份合同（${groupMembers.length} 项）` : '批准承诺', icon: CheckCircle2, onClick: () => onDecide('approved'), primary: true, hidden: !canReview || stage !== 'pending' },
+      { label: isGroup ? '退回整份合同' : '退回修改', icon: Undo2, onClick: () => onDecide('rejected'), hidden: !canReview || stage !== 'pending' },
+      { label: isGroup ? `登记整单线下发出（${groupMembers.length} 项）` : '登记合同线下发出', icon: Send, onClick: onSend, primary: !p.offlineSend, reason: writeReason, hidden: !can || p.state !== 'approved' || !!p.offlineSend },
+      { label: isGroup ? `登记整单供应商确认（${groupMembers.length} 项）` : '登记供应商确认', icon: FileSignature, onClick: onConfirm, primary: true, reason: writeReason, hidden: !can || p.state !== 'approved' || !p.offlineSend || !!p.supplierConfirmation },
       { label: processing ? '登记加工回交' : '登记本次交付', icon: PackageCheck, onClick: onReceive, primary: !!p.supplierConfirmation && stage !== 'done', reason: writeReason || (!p.offlineSend ? '请先登记合同线下发出和供应商确认' : !p.supplierConfirmation ? '请先登记供应商确认' : held ? '生产分支已暂停' : false), hidden: !can || p.state !== 'approved' },
-      { label: processing ? '生成加工合同' : '生成采购单', icon: Download, onClick: onDownload, reason: writeReason, hidden: !can || p.state !== 'approved' },
+      { label: isGroup ? `${processing ? '生成合并加工合同' : '生成合并采购单'}（${groupMembers.length} 项）` : (processing ? '生成加工合同' : '生成采购单'), icon: Download, onClick: onDownload, reason: writeReason, hidden: !can || p.state !== 'approved' },
       { label: '取消合同', icon: Undo2, onClick: onCancel, reason: cancelReason, hidden: !can || p.state !== 'approved' || stage === 'done' || receipts.length > 0 },
       { label: '转给其他供应商', onClick: onTransfer, reason: transferReason, hidden: !can || p.state !== 'approved' || stage === 'done' || receipts.length > 0 },
       // 交付后由采购发起结算（按实收），财务复核确认后才能关联票据付款。
       { label: '提交结算', icon: FileSignature, onClick: () => onSettle?.(), primary: stage === 'done' && !settled.length, reason: writeReason, hidden: !can || !onSettle || p.state !== 'approved' || p.received <= 0 || finalSt },
       { label: '查看预付去向', onClick: onPayables, hidden: p.state !== 'cancelled' || !(prepay.plans.length || prepay.moves.length || p.cancellation?.prepaid) },
     ]} />
+    {isGroup && <DetailBlock title={ui`同合同明细 · ${p.groupCode || p.code}（共 ${groupMembers.length} 项 · 合计 ${amt(groupTotal)} ${p.currency}）`}>
+      <DataTable ariaLabel={uiText('同合同明细')} rows={groupMembers} rowKey={item => item.id} columns={[
+        { key: 'code', header: '明细编号', render: item => item.id === p.id ? <b><Mono>{item.code}</Mono>（当前）</b> : <TextLink onClick={() => onOpenPurchase(item.id)}><Mono>{item.code}</Mono></TextLink> },
+        { key: 'desc', header: '品名 / 规格', render: item => purchaseName(state, item) },
+        { key: 'qty', header: '数量 × 单价', align: 'right', render: item => `${item.quantity} ${item.unit} × ${item.price}` },
+        { key: 'amt', header: '小计', align: 'right', render: item => `${amt(lineAmount(item.quantity, item.price))} ${item.currency}` },
+      ]} />
+    </DetailBlock>}
     <Facts items={[
       { label: '来源条目', value: <SourceLink source={{ kind: 'orderLine', orderId: p.orderId, lineId: p.lineId }} /> },
       { label: '供应商', value: p.supplier },
@@ -501,7 +519,7 @@ function PurchaseDetail({ purchase: p, state, incoming, day, me, can, canApprove
       {(r.returns || []).map(row => <div className="mist-row mist-module-actions" key={row.id} data-receipt-return={row.id}><span className="mist-note">{row.date}{uiText(" 退回 ")}{row.quantity} {uiText(p.unit)} · {uiText(row.disposition === 'replace' ? '供应商补发' : '不再补发')}{row.returnNo ? ` · ${row.returnNo}` : ''}{row.freight ? ` · ${uiText('运费')} ${row.freight} ${p.currency}（${uiText(row.freightBy === 'supplier' ? '供应商承担' : '我方承担')}）` : ''}{row.deduction ? ` · ${uiText('扣款')} ${row.deduction} ${p.currency}` : ''} · {row.evidence}</span><span className="mist-spacer" />{row.reversed ? <Pill>{uiText("已冲回")}</Pill> : can && !locked && <Button size="sm" variant="quiet" onClick={() => onReturnReverse(r, row)}>{uiText("冲回")}</Button>}</div>)}
     </div>; })}</DetailBlock>}
     <div className="mist-row mist-module-actions">{inventory && <Button onClick={onInventory}>{uiText("查看来源库存")}</Button>}<Button onClick={onSupplier}>{uiText("供应商档案")}</Button></div>
-    {!!p.documents?.length && <DetailBlock title={uiText("合同文件")}><RecordFiles ids={p.documents.slice().reverse().map(d => d.fileId)} /></DetailBlock>}
+    {!!groupDocs.length && <DetailBlock title={uiText("合同文件")}><RecordFiles ids={groupDocs.map(d => d.fileId)} /></DetailBlock>}
     {stageBalance && <FabricStageBalancePanel balance={stageBalance} />}
     <MaterialDeliveryPanel rows={deliveries} />
     <DetailBlock title={uiText("附件")}>

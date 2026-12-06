@@ -201,6 +201,9 @@ export type FulfillmentQcReport = {
 export type FulfillmentPurchase = {
     id: string;
     code: string;
+    /** 合并采购合同分组：同一份对外 PO 下的多个订单条目共享 groupId 与合并合同号 groupCode。 */
+    groupId?: string;
+    groupCode?: string;
     orderId: string;
     lineId: string;
     kind: 'material' | 'finished' | 'processing';
@@ -642,6 +645,31 @@ export type FulfillmentCommand = ProductionIntakeCommand | ReplacementExportComm
         id?: string;
     };
 } | {
+    type: 'fulfillment.procurement.saveBatch';
+    payload: {
+        kind: FulfillmentPurchase['kind'];
+        materialKind?: MistMaterialKind;
+        iqcRequired?: boolean;
+        supplierId: string;
+        supplier: string;
+        currency: string;
+        due: string;
+        terms: string;
+        destination: string;
+        note: string;
+        fileIds: string[];
+        items: Array<{
+            orderId: string;
+            lineId: string;
+            description: string;
+            quantity: number;
+            unit: string;
+            price: number;
+            stageTerms?: FabricStageTerms;
+            note?: string;
+        }>;
+    };
+} | {
     type: 'fulfillment.procurement.submit';
     payload: {
         id: string;
@@ -969,6 +997,13 @@ function audit(root: MistState, ctx: MistContext, entity: string, id: string, me
 const code = (prefix: string, rows: {
     code: string;
 }[], ctx: MistContext) => nextBusinessCode(prefix, rows.map(r => r.code), ctx.now, 5);
+const nextPurchaseCode = (purchases: readonly FulfillmentPurchase[], ctx: MistContext) =>
+    nextBusinessCode('PO', purchases.flatMap(item => [item.code, item.groupCode]), ctx.now, 5);
+export function purchaseGroupMembers(purchases: readonly FulfillmentPurchase[], purchase: FulfillmentPurchase): FulfillmentPurchase[] {
+    if (!purchase.groupId) return [purchase];
+    const members = purchases.filter(item => item.groupId === purchase.groupId && item.state !== 'cancelled');
+    return members.length ? members : [purchase];
+}
 type PositionedStock = { location: string; available: number; positions?: FulfillmentPosition[] };
 /** Old records have one known location; new partial returns keep separate real balances. */
 export function fulfillmentPositions(row: PositionedStock): FulfillmentPosition[] {
@@ -1411,19 +1446,62 @@ function purchaseAmendmentReviews(root: MistState): MistReviewTask[] {
     }]));
 }
 function purchaseReviews(root: MistState): MistReviewTask[] {
-    return (root.fulfillment?.purchases || []).filter(p => p.submittedAt).map(p => {
-        const approvedAmendments = (p.amendments || []).filter(a => a.state === 'approved').length;
-        // Each approved amendment appends one revision after the latest main submission.
-        const original = p.revisionHistory?.at(-1 - approvedAmendments);
-        const revision = original && original.submittedAt === p.submittedAt && original.requesterId === p.requesterId &&
-            original.decision?.actorId === p.decision?.actorId && original.decision?.at === p.decision?.at &&
-            original.decision?.decision === p.decision?.decision && original.decision?.note === p.decision?.note
-            ? original : undefined;
-        // Legacy contracts without any amendments or revision history can still supply their original terms.
-        const snapshot = revision?.snapshot ?? (!p.revisionHistory?.length && !approvedAmendments
-            ? { ...p, due: p.dueChanges?.[0]?.from ?? p.due } : undefined);
+    const submitted = (root.fulfillment?.purchases || []).filter(p => p.submittedAt);
+    const seenGroups = new Set<string>();
+    const tasks: MistReviewTask[] = [];
+    for (const p of submitted) {
+        if (p.groupId) {
+            if (seenGroups.has(p.groupId)) continue;
+            seenGroups.add(p.groupId);
+        }
+        const members = p.groupId ? submitted.filter(x => x.groupId === p.groupId && x.state !== 'cancelled') : [p];
+        const activeMembers = members.length ? members : [p];
+        const snapshotOf = (item: FulfillmentPurchase) => {
+            const approvedAmendments = (item.amendments || []).filter(a => a.state === 'approved').length;
+            const original = item.revisionHistory?.at(-1 - approvedAmendments);
+            const revision = original && original.submittedAt === item.submittedAt && original.requesterId === item.requesterId &&
+                original.decision?.actorId === item.decision?.actorId && original.decision?.at === item.decision?.at &&
+                original.decision?.decision === item.decision?.decision && original.decision?.note === item.decision?.note
+                ? original : undefined;
+            const snapshot = revision?.snapshot ?? (!item.revisionHistory?.length && !approvedAmendments
+                ? { ...item, due: item.dueChanges?.[0]?.from ?? item.due } : undefined);
+            return { revision, snapshot };
+        };
+        if (activeMembers.length > 1) {
+            const entries = activeMembers.map(item => ({ item, ...snapshotOf(item) }));
+            const first = entries[0];
+            const total = entries.reduce((acc, entry) => acc + (entry.snapshot ? lineAmount(entry.snapshot.quantity, entry.snapshot.price) : 0), 0);
+            const allFiles = [...new Set(entries.flatMap(entry => entry.snapshot?.fileIds ?? []))];
+            const groupCode = p.groupCode || p.code;
+            tasks.push({
+                id: `procurement:${p.id}`, kind: 'procurement', entityId: p.id,
+                title: `${groupCode} · ${first.snapshot?.supplier ?? p.supplier}（合并 ${entries.length} 项）`,
+                requesterId: p.requesterId, reviewerIds: p.reviewerIds,
+                status: p.state === 'pending' ? 'pending' : p.state === 'approved' || p.state === 'cancelled' ? 'approved' : 'rejected',
+                submittedAt: p.submittedAt!, decision: reviewDecision(p.decision?.actor, p.decision?.at, p.decision?.note),
+                requiredPermission: 'procurement:approve', fileIds: allFiles, target: { view: 'procurement', id: p.id },
+                details: first.snapshot ? [
+                    ...(first.revision ? [{ label: '送审版本', value: `V${first.revision.revision}` }] : []),
+                    { label: '合并合同号', value: `${groupCode}（共 ${entries.length} 项明细）` },
+                    { label: '供应商', value: first.snapshot.supplier },
+                    ...entries.map((entry, idx) => ({
+                        label: `明细 ${idx + 1}`,
+                        value: entry.snapshot
+                            ? `${entry.item.code} · ${fulfillmentSourceLabel(root, { kind: 'orderLine', orderId: entry.snapshot.orderId, lineId: entry.snapshot.lineId })} · ${entry.snapshot.description} · ${entry.snapshot.quantity} ${entry.snapshot.unit} × ${entry.snapshot.price} = ${reviewMoney(lineAmount(entry.snapshot.quantity, entry.snapshot.price))} ${entry.snapshot.currency}`
+                            : `${entry.item.code} · 原审批快照不可用`,
+                    })),
+                    { label: '合并总金额', value: `${reviewMoney(total)} ${first.snapshot.currency}` },
+                    { label: '付款条件', value: first.snapshot.terms },
+                    { label: '交付地点', value: first.snapshot.destination },
+                    { label: '交期', value: first.snapshot.due },
+                    ...(first.snapshot.note.trim() ? [{ label: '规格与交付要求', value: first.snapshot.note }] : []),
+                ] : [{ label: '送审快照', value: '原审批快照不可用' }],
+            });
+            continue;
+        }
+        const { revision, snapshot } = snapshotOf(p);
         const stageTerms = snapshot ? fabricStageTermsText(snapshot) : '';
-        return {
+        tasks.push({
             id: `procurement:${p.id}`, kind: 'procurement', entityId: p.id,
             title: `${p.code} · ${snapshot?.supplier ?? p.supplier}`, requesterId: p.requesterId, reviewerIds: p.reviewerIds,
             status: p.state === 'pending' ? 'pending' : p.state === 'approved' || p.state === 'cancelled' ? 'approved' : 'rejected',
@@ -1444,8 +1522,9 @@ function purchaseReviews(root: MistState): MistReviewTask[] {
                 ...(snapshot.iqcRequired ? [{ label: '来料检验', value: '入库前检验，合格后放行' }] : []),
                 ...(snapshot.note.trim() ? [{ label: '规格与交付要求', value: snapshot.note }] : []),
             ] : [{ label: '送审快照', value: '原审批快照不可用' }],
-        };
-    });
+        });
+    }
+    return tasks;
 }
 /** Called only on the aggregate's transaction clone; throws before its snapshot is committed. */
 /** A disposed development version keeps its original report; further inspection belongs to the successor. */
@@ -1498,11 +1577,15 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
     if((CUSTOMS_DECLARATION_COMMANDS as readonly string[]).includes(command.type))return applyCustomsDeclarationCommand(root,command as CustomsDeclarationCommand,ctx);
     const p: any = command.payload;
     if (['fulfillment.procurement.submit','fulfillment.procurement.send','fulfillment.procurement.confirm','fulfillment.procurement.receive'].includes(command.type) || command.type === 'fulfillment.procurement.decide' && p.decision === 'approved') {
-        const purchase = get(f.purchases, p.id, '采购'), order = get(root.orders, purchase.orderId, '订单'), line = get(root.orderLines, purchase.lineId, '订单条目');
-        assertGarmentProcurement(order, line, purchase.kind, purchase.materialKind, root, purchase.id);
-        const finishedProblem = garmentFinishedPurchaseProblem(order,line,purchase.kind,purchase.unit,purchase.quantity);
-        if (finishedProblem) fail(finishedProblem);
-        if (order.governance?.contract.internalSupply && ['fulfillment.procurement.submit','fulfillment.procurement.send','fulfillment.procurement.confirm'].includes(command.type)) normalizeInternalSupply(order.governance.contract, order, ctx);
+        const primary = get(f.purchases, p.id, '采购');
+        const targets = command.type === 'fulfillment.procurement.receive' ? [primary] : purchaseGroupMembers(f.purchases, primary);
+        for (const purchase of targets) {
+            const order = get(root.orders, purchase.orderId, '订单'), line = get(root.orderLines, purchase.lineId, '订单条目');
+            assertGarmentProcurement(order, line, purchase.kind, purchase.materialKind, root, purchase.id);
+            const finishedProblem = garmentFinishedPurchaseProblem(order,line,purchase.kind,purchase.unit,purchase.quantity);
+            if (finishedProblem) fail(finishedProblem);
+            if (order.governance?.contract.internalSupply && ['fulfillment.procurement.submit','fulfillment.procurement.send','fulfillment.procurement.confirm'].includes(command.type)) normalizeInternalSupply(order.governance.contract, order, ctx);
+        }
     }
     switch (command.type) {
         // Distinct commands fail closed against an older server instead of silently discarding the new linkage fields.
@@ -1961,29 +2044,44 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             return { id: purchase.id, documentId: artifact!.record.id, fileId: artifact!.file.id };
         }
         case 'fulfillment.procurement.send': {
-            const purchase = get(f.purchases, p.id, '采购合同');
-            if (purchase.state !== 'approved' || purchase.offlineSend) fail('仅已批准且未发出的合同可登记线下发出');
-            assertMistOrderApproved(root, purchase.orderId);
-            purchase.offlineSend = { at: instant(p.at, ctx, '实际线下发出时间'), actor: ctx.actorName, evidence: text(p.evidence, '线下发出依据'), fileIds: files(root, p.fileIds), revision: purchase.revisionHistory?.length || 1 };
-            audit(root, ctx, 'procurement', purchase.id, '已登记批准合同线下发出');
-            return { id: purchase.id };
+            const primary = get(f.purchases, p.id, '采购合同');
+            const members = purchaseGroupMembers(f.purchases, primary);
+            const at = instant(p.at, ctx, '实际线下发出时间'), evidence = text(p.evidence, '线下发出依据'), fileIds = files(root, p.fileIds);
+            for (const purchase of members) {
+                if (purchase.state !== 'approved' || purchase.offlineSend) fail('仅已批准且未发出的合同可登记线下发出');
+                assertMistOrderApproved(root, purchase.orderId);
+            }
+            const label = members.length > 1 ? `已登记合并合同 ${primary.groupCode || primary.code}（${members.length} 项）线下发出` : '已登记批准合同线下发出';
+            for (const purchase of members) {
+                purchase.offlineSend = { at, actor: ctx.actorName, evidence, fileIds: [...fileIds], revision: purchase.revisionHistory?.length || 1 };
+                audit(root, ctx, 'procurement', purchase.id, label);
+            }
+            return { id: primary.id, ids: members.map(m => m.id) };
         }
         case 'fulfillment.procurement.confirm': {
-            const purchase = get(f.purchases, p.id, '采购合同');
-            if (purchase.state !== 'approved' || !purchase.offlineSend || purchase.supplierConfirmation) fail('请先登记批准合同线下发出，且不得覆盖已有确认');
-            const at = instant(p.at, ctx, '供应商确认时间'), confirmedDue = day(p.confirmedDue, '供应商确认交期');
-            if (at < purchase.offlineSend!.at) fail('供应商确认不得早于合同发出');
-            // sup11：交期不同按供应商确认改写合同交期，须写原因并保留原交期；数量、单价变化仍走取消重下或转单。
-            const dueChange = confirmedDue !== purchase.due ? { from: purchase.due, to: confirmedDue, reason: text(p.dueChangeReason, '交期变更原因（供应商回复与原合同不同）'), at: ctx.now, actor: ctx.actorName } : undefined;
-            if (dueChange) { (purchase.dueChanges ||= []).push(dueChange); purchase.due = confirmedDue; }
-            purchase.supplierConfirmation = { at, confirmedDue, actor: ctx.actorName, evidence: text(p.evidence, '供应商确认依据'), fileIds: files(root, p.fileIds), revision: purchase.offlineSend!.revision };
-            if (dueChange) {
-                audit(root, ctx, 'procurement', purchase.id, `合同交期 ${dueChange.from} → ${dueChange.to}：${dueChange.reason}`);
-                const order = root.orders.find(o => o.id === purchase.orderId);
-                if (order && confirmedDue > order.due) root.tasks.unshift({ id: ctx.id(), title: `采购 ${purchase.code} 供应商确认交期 ${confirmedDue} 晚于订单 ${order.code} 交期 ${order.due}，请核对订单交期`, due: order.due, done: false, kind: `purchase-late:${purchase.id}`, target: { view: 'orders/detail', id: order.id, orderLineId: purchase.lineId }, assigneeIds: mistOrderOwnerIds(root, order.id) });
+            const primary = get(f.purchases, p.id, '采购合同');
+            const members = purchaseGroupMembers(f.purchases, primary);
+            const at = instant(p.at, ctx, '供应商确认时间'), confirmedDue = day(p.confirmedDue, '供应商确认交期'), evidence = text(p.evidence, '供应商确认依据'), fileIds = files(root, p.fileIds);
+            for (const purchase of members) {
+                if (purchase.state !== 'approved' || !purchase.offlineSend || purchase.supplierConfirmation) fail('请先登记批准合同线下发出，且不得覆盖已有确认');
+                if (at < purchase.offlineSend!.at) fail('供应商确认不得早于合同发出');
             }
-            audit(root, ctx, 'procurement', purchase.id, '已登记供应商线下确认');
-            return { id: purchase.id };
+            const needsReason = members.some(purchase => confirmedDue !== purchase.due);
+            const reason = needsReason ? text(p.dueChangeReason, '交期变更原因（供应商回复与原合同不同）') : '';
+            const label = members.length > 1 ? `已登记合并合同 ${primary.groupCode || primary.code}（${members.length} 项）供应商线下确认` : '已登记供应商线下确认';
+            for (const purchase of members) {
+                // sup11：交期不同按供应商确认改写合同交期，须写原因并保留原交期；数量、单价变化仍走取消重下或转单。
+                const dueChange = confirmedDue !== purchase.due ? { from: purchase.due, to: confirmedDue, reason, at: ctx.now, actor: ctx.actorName } : undefined;
+                if (dueChange) { (purchase.dueChanges ||= []).push(dueChange); purchase.due = confirmedDue; }
+                purchase.supplierConfirmation = { at, confirmedDue, actor: ctx.actorName, evidence, fileIds: [...fileIds], revision: purchase.offlineSend!.revision };
+                if (dueChange) {
+                    audit(root, ctx, 'procurement', purchase.id, `合同交期 ${dueChange.from} → ${dueChange.to}：${dueChange.reason}`);
+                    const order = root.orders.find(o => o.id === purchase.orderId);
+                    if (order && confirmedDue > order.due) root.tasks.unshift({ id: ctx.id(), title: `采购 ${purchase.code} 供应商确认交期 ${confirmedDue} 晚于订单 ${order.code} 交期 ${order.due}，请核对订单交期`, due: order.due, done: false, kind: `purchase-late:${purchase.id}`, target: { view: 'orders/detail', id: order.id, orderLineId: purchase.lineId }, assigneeIds: mistOrderOwnerIds(root, order.id) });
+                }
+                audit(root, ctx, 'procurement', purchase.id, label);
+            }
+            return { id: primary.id, ids: members.map(m => m.id) };
         }
         case 'fulfillment.procurement.amend': {
             const purchase = get(f.purchases, p.id, '采购合同');
@@ -2074,10 +2172,15 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             if (!/^[A-Z]{3}$/.test(currency)) fail('采购币种须为三位英文字母');
             const currencyProblem = procurementCurrencyProblem(supplierRecord, currency);
             if (currencyProblem) fail(currencyProblem);
+            if (existing?.groupId) {
+                const sibling = f.purchases.find(item => item.groupId === existing.groupId && item.id !== existing.id && item.state !== 'cancelled');
+                if (sibling && (sibling.supplierId !== supplierId || sibling.currency !== currency || sibling.kind !== p.kind || sibling.domain !== order.type))
+                    fail('合并采购单内的明细须保持同一供应商、币种、采购类型与业务板块');
+            }
             const stageTerms = normalizeFabricStageTerms({ domain: order.type, kind: p.kind, materialKind, unit: text(p.unit, '单位') }, p.stageTerms, root.market.suppliers);
             if (p.iqcRequired !== undefined && typeof p.iqcRequired !== 'boolean') fail('来料检验标记无效');
             if (p.iqcRequired && p.kind !== 'material') fail('只有物料采购设置来料检验');
-            const record: FulfillmentPurchase = { id, code: existing?.code || code('PO', f.purchases, ctx), orderId: order.id, lineId: s.kind === 'orderLine' ? s.lineId : '', kind: p.kind, ...(materialKind?{materialKind}:{}), ...(stageTerms?{stageTerms}:{}), ...(p.iqcRequired?{iqcRequired:true}:{}), domain: order.type, supplierId, supplier, description: text(p.description, '采购内容'), quantity, unit: text(p.unit, '单位'), price, currency, due: day(p.due, '交期'), terms: text(p.terms, '付款条件'), destination: text(p.destination, '交付地点'), note: text(p.note, '备注', false), fileIds: files(root, p.fileIds), state: 'draft', requesterId: ctx.actorId || '', createdBy: existing?.createdBy || ctx.actorName, createdAt: existing?.createdAt || ctx.now, reviewerIds: [], configVersions: {}, received: existing?.received || 0 };
+            const record: FulfillmentPurchase = { id, code: existing?.code || nextPurchaseCode(f.purchases, ctx), ...(existing?.groupId ? { groupId: existing.groupId, groupCode: existing.groupCode } : {}), orderId: order.id, lineId: s.kind === 'orderLine' ? s.lineId : '', kind: p.kind, ...(materialKind?{materialKind}:{}), ...(stageTerms?{stageTerms}:{}), ...(p.iqcRequired?{iqcRequired:true}:{}), domain: order.type, supplierId, supplier, description: text(p.description, '采购内容'), quantity, unit: text(p.unit, '单位'), price, currency, due: day(p.due, '交期'), terms: text(p.terms, '付款条件'), destination: text(p.destination, '交付地点'), note: text(p.note, '备注', false), fileIds: files(root, p.fileIds), state: 'draft', requesterId: ctx.actorId || '', createdBy: existing?.createdBy || ctx.actorName, createdAt: existing?.createdAt || ctx.now, reviewerIds: [], configVersions: {}, received: existing?.received || 0 };
             if (existing) {
                 Object.assign(existing, record);
                 if (!materialKind) delete existing.materialKind;
@@ -2091,84 +2194,186 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             audit(root, ctx, 'procurement', id, '保存采购草稿');
             return { id };
         }
-        case 'fulfillment.procurement.submit': {
-            const purchase = get(f.purchases, p.id, '采购');
-            assertMistOrderApproved(root, purchase.orderId);
-            if (purchase.state !== 'draft')
-                fail('仅草稿可以提交');
-            const stageProblem = fabricStageSubmitProblem(purchase);
-            if (stageProblem) fail(stageProblem);
-            const currencyProblem = procurementCurrencyProblem(get(root.market.suppliers, purchase.supplierId, '供应商'), purchase.currency);
+        case 'fulfillment.procurement.saveBatch': {
+            if (!Array.isArray(p.items) || p.items.length < 2) fail('合并采购至少选择 2 个订单条目');
+            if (!['material', 'finished', 'processing'].includes(p.kind)) fail('采购类型无效');
+            if (p.iqcRequired !== undefined && typeof p.iqcRequired !== 'boolean') fail('来料检验标记无效');
+            if (p.iqcRequired && p.kind !== 'material') fail('只有物料采购设置来料检验');
+            const supplierId = text(p.supplierId, '供应商ID'), supplierRecord = get(root.market.suppliers, supplierId, '供应商');
+            const supplierBlocked = productionSupplierUnavailableReason(supplierRecord, supplierBusinessDay(ctx.now));
+            if (supplierBlocked) fail(supplierBlocked);
+            const supplierHeld = relationHoldReason(root, { supplierId });
+            if (supplierHeld) fail(supplierHeld);
+            const currency = text(p.currency, '币种').toUpperCase();
+            if (!/^[A-Z]{3}$/.test(currency)) fail('采购币种须为三位英文字母');
+            const currencyProblem = procurementCurrencyProblem(supplierRecord, currency);
             if (currencyProblem) fail(currencyProblem);
+            const due = day(p.due, '交期'), terms = text(p.terms, '付款条件'), destination = text(p.destination, '交付地点'), commonNote = text(p.note, '备注', false), fileIds = files(root, p.fileIds);
+            const seenLines = new Set<string>();
+            let domain: 'garment' | 'fabric' | undefined;
+            const prepared: Array<{ orderId: string; lineId: string; domain: 'garment' | 'fabric'; materialKind?: MistMaterialKind; stageTerms?: FabricStageTerms; description: string; quantity: number; unit: string; price: number; note: string }> = [];
+            for (const item of p.items) {
+                const s = source(root, { kind: 'orderLine', orderId: item.orderId, lineId: item.lineId });
+                const order = get(root.orders, item.orderId, '订单'), line = get(root.orderLines, item.lineId, '订单条目');
+                assertMistOrderOpen(root, order.id);
+                if (seenLines.has(line.id)) fail('同一合并采购单不能重复选择同一订单条目');
+                seenLines.add(line.id);
+                if (domain && order.type !== domain) fail('合并采购单内的订单条目须属于同一业务板块');
+                domain = order.type;
+                const materialKind = assertGarmentProcurement(order, line, p.kind, p.materialKind, root);
+                if (order.governance?.contract.internalSupply) normalizeInternalSupply(order.governance.contract, order, ctx);
+                const quantity = qty(item.quantity), price = qty(item.price, '单价', true), unit = text(item.unit, '单位');
+                const finishedProblem = garmentFinishedPurchaseProblem(order, line, p.kind, unit, quantity);
+                if (finishedProblem) fail(finishedProblem);
+                lineAmount(quantity, price);
+                const stageTerms = normalizeFabricStageTerms({ domain: order.type, kind: p.kind, materialKind, unit }, item.stageTerms, root.market.suppliers);
+                const itemNote = typeof item.note === 'string' && item.note.trim() ? item.note.trim() : commonNote;
+                prepared.push({ orderId: order.id, lineId: s.kind === 'orderLine' ? s.lineId : '', domain: order.type, materialKind, stageTerms, description: text(item.description, '采购内容'), quantity, unit, price, note: itemNote });
+            }
+            const groupId = ctx.id(), groupCode = nextPurchaseCode(f.purchases, ctx);
+            const created: FulfillmentPurchase[] = prepared.map((item, idx) => ({
+                id: ctx.id(),
+                code: `${groupCode}-${String(idx + 1).padStart(2, '0')}`,
+                groupId,
+                groupCode,
+                orderId: item.orderId,
+                lineId: item.lineId,
+                kind: p.kind,
+                ...(item.materialKind ? { materialKind: item.materialKind } : {}),
+                ...(item.stageTerms ? { stageTerms: item.stageTerms } : {}),
+                ...(p.iqcRequired ? { iqcRequired: true } : {}),
+                domain: item.domain,
+                supplierId,
+                supplier: supplierRecord.name,
+                description: item.description,
+                quantity: item.quantity,
+                unit: item.unit,
+                price: item.price,
+                currency,
+                due,
+                terms,
+                destination,
+                note: item.note,
+                fileIds: [...fileIds],
+                state: 'draft',
+                requesterId: ctx.actorId || '',
+                createdBy: ctx.actorName,
+                createdAt: ctx.now,
+                reviewerIds: [],
+                configVersions: {},
+                received: 0,
+            }));
+            for (const record of created) {
+                f.purchases.push(record);
+                audit(root, ctx, 'procurement', record.id, `创建合并采购草稿 ${groupCode}（共 ${created.length} 项）`);
+            }
+            return { id: created[0].id, ids: created.map(item => item.id), groupId, groupCode };
+        }
+        case 'fulfillment.procurement.submit': {
+            const primary = get(f.purchases, p.id, '采购');
+            const members = purchaseGroupMembers(f.purchases, primary);
+            if (members.length === 1) {
+                if (primary.state !== 'draft') fail('仅草稿可以提交');
+            } else {
+                if (!members.every(item => item.state === 'draft' || item.state === 'rejected') || !members.some(item => item.state === 'draft'))
+                    fail('仅草稿可以提交；退回的合并采购请先修订草稿再提交');
+            }
             const actorId = ctx.actorId;
             if (!actorId)
                 return fail('审批需要当前真实账号');
-            const key = `supplierCommitment.approvers.${purchase.kind === 'processing' ? 'processing' : 'purchase'}.${purchase.domain}`, config = ctx.authority?.supplier?.[key];
+            const key = `supplierCommitment.approvers.${primary.kind === 'processing' ? 'processing' : 'purchase'}.${primary.domain}`, config = ctx.authority?.supplier?.[key];
             if (!config?.userIds.length)
                 return fail('尚未配置当前业务的供应商承诺审批人', 'PRECONDITION');
-            purchase.state = 'pending';
-            purchase.requesterId = actorId;
-            purchase.reviewerIds = [...new Set(config.userIds)];
-            purchase.configVersions = { [key]: config.version };
-            purchase.submittedAt = ctx.now;
-            delete purchase.decision;
-            purchase.revisionHistory ||= [];
-            purchase.revisionHistory.push({ revision: purchase.revisionHistory.length + 1, submittedAt: ctx.now, requesterId: actorId, reviewerIds: [...purchase.reviewerIds], configVersions: { ...purchase.configVersions }, snapshot: purchaseSnapshot(purchase) });
-            audit(root, ctx, 'procurement', purchase.id, '采购承诺已提交审批');
-            return { id: purchase.id };
-        }
-        case 'fulfillment.procurement.withdraw': {
-            const purchase = get(f.purchases, p.id, '采购');
-            if (purchase.state !== 'pending')
-                fail('采购已处理或不在待审批状态', 'CONFLICT');
-            if (!ctx.actorId || ctx.actorId !== purchase.requesterId)
-                fail('只有申请人可以撤回', 'FORBIDDEN');
-            purchase.state = 'draft';
-            purchase.reviewerIds = [];
-            purchase.configVersions = {};
-            delete purchase.submittedAt;
-            delete purchase.decision;
-            audit(root, ctx, 'procurement', purchase.id, '申请人撤回采购审批，退回草稿');
-            return { id: purchase.id };
-        }
-        case 'fulfillment.procurement.decide': {
-            const purchase = get(f.purchases, p.id, '采购');
-            assertMistOrderApproved(root, purchase.orderId);
-            if (purchase.state !== 'pending')
-                fail('采购已处理或不在待审批状态', 'CONFLICT');
-            if (!['approved', 'rejected'].includes(p.decision))
-                fail('审批决定无效');
-            const key = Object.keys(purchase.configVersions)[0], config = ctx.authority?.supplier?.[key];
-            if (!ctx.actorId || !purchase.reviewerIds.includes(ctx.actorId) || !config?.userIds.includes(ctx.actorId))
-                fail('当前账号不在提交时及当前有效供应商审批名单', 'FORBIDDEN');
-            const note = text(p.note, '审批意见');
-            if (p.decision === 'approved') {
+            for (const purchase of members) {
+                assertMistOrderApproved(root, purchase.orderId);
+                const memberKey = `supplierCommitment.approvers.${purchase.kind === 'processing' ? 'processing' : 'purchase'}.${purchase.domain}`;
+                if (memberKey !== key) fail('合并采购单内所有明细须属于同一审批链路');
+                const stageProblem = fabricStageSubmitProblem(purchase);
+                if (stageProblem) fail(stageProblem);
                 const currencyProblem = procurementCurrencyProblem(get(root.market.suppliers, purchase.supplierId, '供应商'), purchase.currency);
                 if (currencyProblem) fail(currencyProblem);
             }
-            purchase.state = p.decision;
-            purchase.decision = { actorId: ctx.actorId!, actor: ctx.actorName, at: ctx.now, decision: p.decision, note };
-            if (!purchase.revisionHistory?.length) purchase.revisionHistory = [{ revision: 1, submittedAt: purchase.submittedAt || ctx.now, requesterId: purchase.requesterId, reviewerIds: [...purchase.reviewerIds], configVersions: { ...purchase.configVersions }, snapshot: purchaseSnapshot(purchase) }];
-            purchase.revisionHistory.at(-1)!.decision = { ...purchase.decision };
-            // An intermediate fabric process (e.g. weaving before dyeing) passes its output on and never becomes the shippable branch.
-            if (p.decision === 'approved' && purchase.kind !== 'material' && !isFabricIntermediateProcessing(purchase) && !root.productions.some(job => job.sourcePurchaseId === purchase.id)) {
-                const order = get(root.orders, purchase.orderId, '来源订单'), line = get(root.orderLines, purchase.lineId, '来源条目');
-                // Fabric has one full-item factory branch, not garment-style capacity splitting.
-                // Raw-material purchases are independent costs and must not count as production branches.
-                if (order.type === 'fabric') {
-                    if (root.productions.some(job => job.orderId === order.id && job.lineId === line.id && !job.closed)) fail('面料条目仅允许一个工厂履约分支，请返回已有分支继续处理');
-                    if (purchase.unit !== line.unit) fail('面料履约单位须与订单条目一致，不能按相同数字自动换算');
-                    if (purchase.quantity !== line.qty) fail('面料单工厂分支须覆盖完整订单条目数量；分次交付在原单登记');
-                }
-                const other = f.purchases.filter(item => item.id !== purchase.id && item.lineId === line.id && item.state === 'approved' && item.kind !== 'material' && !isFabricIntermediateProcessing(item));
-                if (other.some(item => item.kind !== purchase.kind)) fail('同一订单条目不得混用加工与成品履约模式');
-                if (sum([...other.map(item => item.quantity), purchase.quantity]) > line.qty) fail('批准的生产分配总量超过订单条目数量');
-                const productionId = ctx.id();
-                root.productions.push({ id: productionId, sourcePurchaseId: purchase.id, code: 'FUL-' + purchase.code, orderId: order.id, lineId: line.id, order: order.code, name: purchase.description, factory: purchase.supplier, qty: purchase.quantity, due: purchase.due, pct: 0, img: line.img, col: 'cut', risk: '' });
-                productionFact(root, productionId);
+            const label = members.length > 1 ? `合并采购单 ${primary.groupCode || primary.code}（${members.length} 项）已提交审批` : '采购承诺已提交审批';
+            for (const purchase of members) {
+                purchase.state = 'pending';
+                purchase.requesterId = actorId;
+                purchase.reviewerIds = [...new Set(config.userIds)];
+                purchase.configVersions = { [key]: config.version };
+                purchase.submittedAt = ctx.now;
+                delete purchase.decision;
+                purchase.revisionHistory ||= [];
+                purchase.revisionHistory.push({ revision: purchase.revisionHistory.length + 1, submittedAt: ctx.now, requesterId: actorId, reviewerIds: [...purchase.reviewerIds], configVersions: { ...purchase.configVersions }, snapshot: purchaseSnapshot(purchase) });
+                audit(root, ctx, 'procurement', purchase.id, label);
             }
-            audit(root,ctx,'procurement',purchase.id,`采购审批${p.decision === 'approved' ? '通过' : '退回'}：${note}`,{ view: 'procurement', id: purchase.id },[purchase.requesterId]);
-            return { id: purchase.id };
+            return { id: primary.id, ids: members.map(item => item.id) };
+        }
+        case 'fulfillment.procurement.withdraw': {
+            const primary = get(f.purchases, p.id, '采购');
+            const members = purchaseGroupMembers(f.purchases, primary);
+            for (const purchase of members) {
+                if (purchase.state !== 'pending')
+                    fail('采购已处理或不在待审批状态', 'CONFLICT');
+                if (!ctx.actorId || ctx.actorId !== purchase.requesterId)
+                    fail('只有申请人可以撤回', 'FORBIDDEN');
+            }
+            const label = members.length > 1 ? `申请人撤回合并采购单 ${primary.groupCode || primary.code}（${members.length} 项），退回草稿` : '申请人撤回采购审批，退回草稿';
+            for (const purchase of members) {
+                purchase.state = 'draft';
+                purchase.reviewerIds = [];
+                purchase.configVersions = {};
+                delete purchase.submittedAt;
+                delete purchase.decision;
+                audit(root, ctx, 'procurement', purchase.id, label);
+            }
+            return { id: primary.id, ids: members.map(item => item.id) };
+        }
+        case 'fulfillment.procurement.decide': {
+            const primary = get(f.purchases, p.id, '采购');
+            const members = purchaseGroupMembers(f.purchases, primary);
+            if (!['approved', 'rejected'].includes(p.decision))
+                fail('审批决定无效');
+            const note = text(p.note, '审批意见');
+            for (const purchase of members) {
+                assertMistOrderApproved(root, purchase.orderId);
+                if (purchase.state !== 'pending')
+                    fail('采购已处理或不在待审批状态', 'CONFLICT');
+                const key = Object.keys(purchase.configVersions)[0], config = ctx.authority?.supplier?.[key];
+                if (!ctx.actorId || !purchase.reviewerIds.includes(ctx.actorId) || !config?.userIds.includes(ctx.actorId))
+                    fail('当前账号不在提交时及当前有效供应商审批名单', 'FORBIDDEN');
+                if (p.decision === 'approved') {
+                    const currencyProblem = procurementCurrencyProblem(get(root.market.suppliers, purchase.supplierId, '供应商'), purchase.currency);
+                    if (currencyProblem) fail(currencyProblem);
+                }
+            }
+            const label = members.length > 1
+                ? `合并采购单 ${primary.groupCode || primary.code}（${members.length} 项）审批${p.decision === 'approved' ? '通过' : '退回'}：${note}`
+                : `采购审批${p.decision === 'approved' ? '通过' : '退回'}：${note}`;
+            for (const purchase of members) {
+                purchase.state = p.decision;
+                purchase.decision = { actorId: ctx.actorId!, actor: ctx.actorName, at: ctx.now, decision: p.decision, note };
+                if (!purchase.revisionHistory?.length) purchase.revisionHistory = [{ revision: 1, submittedAt: purchase.submittedAt || ctx.now, requesterId: purchase.requesterId, reviewerIds: [...purchase.reviewerIds], configVersions: { ...purchase.configVersions }, snapshot: purchaseSnapshot(purchase) }];
+                purchase.revisionHistory.at(-1)!.decision = { ...purchase.decision };
+                // An intermediate fabric process (e.g. weaving before dyeing) passes its output on and never becomes the shippable branch.
+                if (p.decision === 'approved' && purchase.kind !== 'material' && !isFabricIntermediateProcessing(purchase) && !root.productions.some(job => job.sourcePurchaseId === purchase.id)) {
+                    const order = get(root.orders, purchase.orderId, '来源订单'), line = get(root.orderLines, purchase.lineId, '来源条目');
+                    // Fabric has one full-item factory branch, not garment-style capacity splitting.
+                    // Raw-material purchases are independent costs and must not count as production branches.
+                    if (order.type === 'fabric') {
+                        if (root.productions.some(job => job.orderId === order.id && job.lineId === line.id && !job.closed)) fail('面料条目仅允许一个工厂履约分支，请返回已有分支继续处理');
+                        if (purchase.unit !== line.unit) fail('面料履约单位须与订单条目一致，不能按相同数字自动换算');
+                        if (purchase.quantity !== line.qty) fail('面料单工厂分支须覆盖完整订单条目数量；分次交付在原单登记');
+                    }
+                    const other = f.purchases.filter(item => item.id !== purchase.id && item.lineId === line.id && item.state === 'approved' && item.kind !== 'material' && !isFabricIntermediateProcessing(item));
+                    if (other.some(item => item.kind !== purchase.kind)) fail('同一订单条目不得混用加工与成品履约模式');
+                    if (sum([...other.map(item => item.quantity), purchase.quantity]) > line.qty) fail('批准的生产分配总量超过订单条目数量');
+                    const productionId = ctx.id();
+                    root.productions.push({ id: productionId, sourcePurchaseId: purchase.id, code: 'FUL-' + purchase.code, orderId: order.id, lineId: line.id, order: order.code, name: purchase.description, factory: purchase.supplier, qty: purchase.quantity, due: purchase.due, pct: 0, img: line.img, col: 'cut', risk: '' });
+                    productionFact(root, productionId);
+                }
+                if (purchase.id === primary.id) audit(root, ctx, 'procurement', purchase.id, label, { view: 'procurement', id: purchase.id }, [purchase.requesterId]);
+                else audit(root, ctx, 'procurement', purchase.id, label);
+            }
+            return { id: primary.id, ids: members.map(item => item.id) };
         }
         case 'fulfillment.procurement.receive': {
             const purchase = get(f.purchases, p.id, '采购');

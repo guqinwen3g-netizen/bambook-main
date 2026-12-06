@@ -1004,6 +1004,11 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
   "source": "server/src/shared/mistFulfillment.ts"
  },
  {
+  "type": "fulfillment.procurement.saveBatch",
+  "payload": "{ kind: 'material' | 'finished' | 'processing'; materialKind?: MistMaterialKind; iqcRequired?: boolean; supplierId: string; supplier: string; currency: string; due: string; terms: string; destination: string; note: string; fileIds: string[]; items: Array<{ orderId: string; lineId: string; description: string; quantity: number; unit: string; price: number; stageTerms?: FabricStageTerms; note?: string }> }",
+  "source": "server/src/shared/mistFulfillment.ts"
+ },
+ {
   "type": "fulfillment.procurement.send",
   "payload": "{ id: string; at: string; evidence: string; fileIds: string[] }",
   "source": "server/src/shared/mistFulfillment.ts"
