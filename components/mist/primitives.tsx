@@ -169,6 +169,16 @@ export function useAvatarSource(src?: string | null, onError?: () => void): stri
   if (!identity && !person) return /^(person|initials):/.test(src) ? undefined : src;
   return presetAvatarCache.get(src) ?? (resolved?.src === src ? resolved.url : undefined);
 }
+export function avatarInitials(name: string): string {
+  const trimmed = name.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('+')) return trimmed;
+  if (/^[A-Za-z0-9]/.test(trimmed)) {
+    const words = trimmed.split(/[\s._-]+/).filter(Boolean);
+    return words.slice(0, 2).map(w => w[0]).join('').toUpperCase();
+  }
+  return Array.from(trimmed)[0] || '';
+}
 export function Avatar({ name, src, tone, size, identityKey }: { name: string; src?: string | null; tone?: Tone; size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl'; identityKey?: string }) {
   const person = useAvatarPerson(name, identityKey);
   const source = src === undefined ? person?.src : src;
@@ -178,7 +188,7 @@ export function Avatar({ name, src, tone, size, identityKey }: { name: string; s
   const color = AVATAR_COLORS.find(color => color.id === (parseInitialsIdentity(source) ?? patternColorFromIdentity(source) ?? defaultAvatarColor(person?.id ?? identityKey ?? name)))!;
   return (
     <span className="mist-avatar" data-tone={toneAttr(tone)} data-counter={counter || undefined} data-size={size && size !== 'md' ? size : undefined} title={uiText(name)} style={counter ? undefined : {backgroundColor:color.value,color:color.ink}}>
-      {shown && failedSrc!==shown ? <img onError={()=>setFailedSrc(shown)} src={shown} alt="" /> : counter ? name : name.slice(0, name.length > 1 && /^[A-Za-z]/.test(name) ? 2 : 1)}
+      {shown && failedSrc!==shown ? <img onError={()=>setFailedSrc(shown)} src={shown} alt="" /> : counter ? name : avatarInitials(name)}
     </span>
   );
 }
