@@ -366,13 +366,20 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
           } else if (eventName === 'reset') {
             setStreamedResults(old => { const next = { ...old }; delete next[taskId]; return next; });
           } else if (eventName === 'done') {
+            streamDone = true;
             setStreamedResults(old => { const next = { ...old }; delete next[taskId]; return next; });
             void readCoworkTask(base, taskId, controller.signal)
-              .then(next => { if (!controller.signal.aborted && live.current === scope) setTasks(old => old.map(t => mergeTaskUpdate(t, next))); })
+              .then(next => {
+                if (!controller.signal.aborted && live.current === scope) {
+                  setTasks(old => old.map(t => mergeTaskUpdate(t, next)));
+                  window.dispatchEvent(new Event('bambook:agent-task-update'));
+                }
+              })
               .catch(() => {});
           }
         };
-        while (true) {
+        let streamDone = false;
+        while (!streamDone) {
           const { done, value } = await reader.read();
           if (value) buf += decoder.decode(value, { stream: !done }).replace(/\r\n/g, '\n');
           let idx = buf.indexOf('\n\n');
