@@ -317,13 +317,13 @@ export function BatchPurchaseEditor({
               <table className="mist-table" style={{ width: '100%' }}>
                 <thead>
                   <tr>
-                    <th style={{ width: 42 }} />
-                    <th style={{ minWidth: 156, whiteSpace: 'nowrap' }}>{uiText('订单 / 款号')}</th>
-                    <th style={{ minWidth: 240 }}>{uiText('采购品名')}</th>
-                    <th style={{ width: 108 }}>{uiText('数量')}</th>
-                    <th style={{ width: 88 }}>{uiText('单位')}</th>
-                    <th style={{ width: 118 }}>{ui`单价 (${currency})`}</th>
-                    <th style={{ width: 124, textAlign: 'right', whiteSpace: 'nowrap' }}>{uiText('小计')}</th>
+                    <th style={{ width: 36 }} />
+                    <th style={{ minWidth: 140, whiteSpace: 'nowrap' }}>{uiText('订单 / 款号')}</th>
+                    <th style={{ minWidth: 185 }}>{uiText('采购品名')}</th>
+                    <th style={{ width: 96 }}>{uiText('数量')}</th>
+                    <th style={{ width: 76 }}>{uiText('单位')}</th>
+                    <th style={{ width: 104 }}>{ui`单价 (${currency})`}</th>
+                    <th style={{ minWidth: 110, textAlign: 'right', whiteSpace: 'nowrap' }}>{uiText('小计')}</th>
                   </tr>
                 </thead>
                 <tbody>
