@@ -7,7 +7,7 @@ import { useMistWorkspace } from '../runtime/workspace';
 import { useOrganizationContext } from '../runtime/organizationContext';
 import { useNav } from '../nav';
 import { AvatarSettingRow } from './AvatarStudio';
-import { ChangePasswordRow, LogoutAllRow } from './ChangePassword';
+import { ChangeEmailRow, ChangePasswordRow, LogoutAllRow } from './ChangePassword';
 import { DeviceAppearance } from './DeviceAppearance';
 import { ManualLink } from './ManualLink';
 import { AgentAuditHistory } from './AgentAuditHistory';
@@ -48,7 +48,7 @@ export function AccountPage() {
         {section==='activity'&&<FormSection title={uiText('Agent 操作记录')}><AgentAuditHistory/></FormSection>}
         {section==='connections'&&<FormSection title={uiText('Agent 连接')}><AgentConnections/><AgentIdentities/></FormSection>}
         {section === 'security' && <FormSection title={uiText('安全')}>
-          {!session.localMode && <><ChangePasswordRow /><LogoutAllRow />
+          {!session.localMode && <><ChangePasswordRow /><ChangeEmailRow /><LogoutAllRow />
             <SettingRow title={uiText('当前设备')} control={<Button icon={LogOut} loading={session.signingOut} onClick={() => void session.logout().catch(()=>undefined)}>{uiText('退出登录')}</Button>} />
           </>}
           {session.localMode && <Button loading={session.refreshing} onClick={() => void session.refresh()}>{uiText('重新进入本地身份')}</Button>}

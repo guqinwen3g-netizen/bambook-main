@@ -286,7 +286,7 @@ export interface RegisterInput {
   code: string;
 }
 
-export async function sendVerificationCode(email: string, purpose: 'register' | 'reset_password' = 'register'): Promise<{ message: string; cooldownMs: number; transport: string }> {
+export async function sendVerificationCode(email: string, purpose: 'register' | 'reset_password' | 'change_email' = 'register'): Promise<{ message: string; cooldownMs: number; transport: string }> {
   const res = await fetch(`${getAuthApiBase()}/auth/send-code`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -526,6 +526,25 @@ export async function changePassword(currentPassword: string, newPassword: strin
     storeAuthToken(data.token, tokenIsRemembered());
     if(currentState.user)storeLogoutCapability(getAuthApiBase(),data.logoutTicket,currentState.user.id);
   }
+}
+
+export async function changeEmail(currentPassword: string, newEmail: string, code: string): Promise<string> {
+  const res = await fetchAuth('/auth/change-email', {
+    method: 'POST',
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    credentials: 'include',
+    body: JSON.stringify({ currentPassword, newEmail, code }),
+  }, { fallbackToOmitCredentials: true });
+  const data = await readJsonResponse(res);
+  if (!res.ok) {
+    throw new Error(data.message || data.error || `换绑邮箱失败 (HTTP ${res.status})`);
+  }
+  if (typeof data.token === 'string' && data.token) {
+    authMutationEpoch += 1;
+    storeAuthToken(data.token, tokenIsRemembered());
+    if (currentState.user) storeLogoutCapability(getAuthApiBase(), data.logoutTicket, currentState.user.id);
+  }
+  return String(data.email || newEmail);
 }
 
 function tokenIsRemembered(): boolean {

@@ -1,10 +1,10 @@
 import { uiText, ui } from '../../../../services/interfaceLanguage';
 /** 设置 · 安全：修改当前账号登录密码（服务器 /auth/change-password 校验当前密码）；管理员重置密码后的强制改密页。 */
 import React from 'react';
-import { KeyRound, LogOut, MonitorSmartphone } from 'lucide-react';
+import { KeyRound, LogOut, Mail, MonitorSmartphone } from 'lucide-react';
 import { BAMBOOK_BRAND } from '../../../../server/src/shared/brand';
 import { Banner, Button, Dialog, Field, FormGrid, MistMark, MistWordmark, SettingRow, TextInput, useToast } from '../../../../components/mist';
-import { changePassword, logoutAllSessions } from '../../../../services/authService';
+import { changeEmail, changePassword, logoutAllSessions, sendVerificationCode } from '../../../../services/authService';
 import { useMistSession } from '../runtime/auth';
 import { passwordOk } from '../runtime/passwordRule';
 
@@ -77,6 +77,81 @@ export function ChangePasswordRow() {
       footer={<div className="mist-row"><Button variant="primary" loading={busy} onClick={() => void submit()}>{uiText("确认修改")}</Button><Button disabled={busy} onClick={() => setOpen(false)}>{uiText("取消")}</Button></div>}>
       {error && <Banner tone="bad" title={uiText("未修改")}>{uiText(error)}</Banner>}
       {fields}
+    </Dialog>
+  </>;
+}
+
+export function ChangeEmailRow() {
+  const toast = useToast(), session = useMistSession();
+  const [open, setOpen] = React.useState(false);
+  const [busy, setBusy] = React.useState(false), [sending, setSending] = React.useState(false);
+  const [error, setError] = React.useState(''), [info, setInfo] = React.useState('');
+  const [currentPassword, setCurrentPassword] = React.useState('');
+  const [newEmail, setNewEmail] = React.useState(''), [code, setCode] = React.useState('');
+  const [cooldown, setCooldown] = React.useState(0);
+
+  React.useEffect(() => {
+    if (cooldown <= 0) return;
+    const t = window.setTimeout(() => setCooldown(c => Math.max(0, c - 1)), 1000);
+    return () => window.clearTimeout(t);
+  }, [cooldown]);
+
+  const reset = () => { setCurrentPassword(''); setNewEmail(''); setCode(''); setError(''); setInfo(''); };
+
+  const sendCode = async () => {
+    if (sending || cooldown > 0) return;
+    const email = newEmail.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return setError('请先填写有效的新邮箱');
+    if (email === (session.user?.email || '').toLowerCase()) return setError('新邮箱不能与当前邮箱相同');
+    setSending(true); setError(''); setInfo('');
+    try {
+      const r = await sendVerificationCode(email, 'change_email');
+      setInfo(r.message);
+      setCooldown(Math.ceil((r.cooldownMs || 60000) / 1000));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '验证码发送失败');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const submit = async () => {
+    if (busy) return;
+    const email = newEmail.trim().toLowerCase();
+    if (!currentPassword) return setError('请填写当前密码');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return setError('请填写有效的新邮箱');
+    if (!code.trim()) return setError('请填写邮箱验证码');
+    setBusy(true); setError('');
+    try {
+      const updated = await changeEmail(currentPassword, email, code.trim());
+      setOpen(false); reset();
+      toast(`登录邮箱已换绑为 ${updated}`);
+      await session.refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '邮箱未换绑，请重试');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return <>
+    <SettingRow title={uiText("登录邮箱")} description={session.user?.email} control={<Button size="sm" icon={Mail} onClick={() => { reset(); setOpen(true); }}>{uiText("换绑邮箱")}</Button>} />
+    <Dialog open={open} onClose={() => !busy && setOpen(false)} title={uiText("换绑登录邮箱")} description={uiText("需验证当前登录密码及新邮箱验证码。换绑后请使用新邮箱登录。")}
+      footer={<div className="mist-row"><Button variant="primary" loading={busy} onClick={() => void submit()}>{uiText("确认换绑")}</Button><Button disabled={busy} onClick={() => setOpen(false)}>{uiText("取消")}</Button></div>}>
+      {error && <Banner tone="bad" title={uiText("未换绑")}>{uiText(error)}</Banner>}
+      {info && <Banner tone="ok" title={uiText("验证码已发送")}>{uiText(info)}</Banner>}
+      <form onSubmit={e => { e.preventDefault(); void submit(); }}><FormGrid>
+        <Field label={uiText("当前密码")} required full><TextInput type="password" autoComplete="current-password" value={currentPassword} disabled={busy} onChange={e => setCurrentPassword(e.target.value)} /></Field>
+        <Field label={uiText("新邮箱")} required full>
+          <div className="mist-row" style={{ gap: 8 }}>
+            <TextInput type="email" autoComplete="email" value={newEmail} disabled={busy} onChange={e => setNewEmail(e.target.value)} placeholder="name@company.com" />
+            <Button type="button" size="sm" disabled={busy || sending || cooldown > 0} loading={sending} onClick={() => void sendCode()}>
+              {cooldown > 0 ? `${cooldown}s` : uiText('发送验证码')}
+            </Button>
+          </div>
+        </Field>
+        <Field label={uiText("邮箱验证码")} required full><TextInput value={code} disabled={busy} onChange={e => setCode(e.target.value)} placeholder={uiText('输入 6 位验证码')} /></Field>
+      </FormGrid></form>
     </Dialog>
   </>;
 }

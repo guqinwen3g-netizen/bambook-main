@@ -230,14 +230,14 @@ export function createAuthRouter(options: AuthRouterOptions) {
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
         return res.status(400).json({ ok: false, error: 'INVALID_EMAIL', message: '邮箱格式不正确。' });
       }
-      const finalPurpose = purpose === 'reset_password' ? 'reset_password' : 'register';
+      const finalPurpose = purpose === 'reset_password' ? 'reset_password' : purpose === 'change_email' ? 'change_email' : 'register';
 
-      if (finalPurpose === 'register') {
+      if (finalPurpose === 'register' || finalPurpose === 'change_email') {
         const existing = await options.prisma.userAccount.findFirst({
           where: { email: { equals: normalizedEmail, mode: 'insensitive' }, deletedAt: null },
         });
         if (existing) {
-          return res.status(409).json({ ok: false, error: 'DUPLICATE', message: '该邮箱已注册或正在审批中。' });
+          return res.status(409).json({ ok: false, error: 'DUPLICATE', message: finalPurpose === 'change_email' ? '该邮箱已被其他账号使用，请换一个邮箱。' : '该邮箱已注册或正在审批中。' });
         }
       }
 
@@ -630,6 +630,63 @@ export function createAuthRouter(options: AuthRouterOptions) {
     } catch (err) {
       logger.error('[auth] change-password failed', { userId: payload.userId, error: (err as Error).message });
       return res.status(500).json({ ok: false, error: 'INTERNAL_ERROR', message: '密码未修改，请稍后重试。' });
+    }
+  });
+
+  router.post('/change-email', async (req: Request, res: Response) => {
+    const token = pickRequestToken(req);
+    if (!token) {
+      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Not logged in.' });
+    }
+    const { currentPassword, newEmail, code } = req.body || {};
+    if (!currentPassword || typeof newEmail !== 'string' || !newEmail.trim() || typeof code !== 'string' || !code.trim()) {
+      return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '请填写当前密码、新邮箱和验证码。' });
+    }
+    const normalizedEmail = normalizeEmail(newEmail);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+      return res.status(400).json({ ok: false, error: 'INVALID_EMAIL', message: '新邮箱格式不正确。' });
+    }
+    let payload: ReturnType<typeof auth.verifyToken>;
+    try { payload = auth.verifyToken(token); } catch { return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' }); }
+    try {
+      const user = await options.prisma.userAccount.findUnique({ where: { id: payload.userId } });
+      if (!user || !user.passwordHash || user.deletedAt) {
+        return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: 'User not found.' });
+      }
+      if ((user.email || '').toLowerCase() === normalizedEmail) {
+        return res.status(400).json({ ok: false, error: 'SAME_EMAIL', message: '新邮箱不能与当前邮箱相同。' });
+      }
+      const valid = await auth.verifyPassword(currentPassword, user.passwordHash);
+      if (!valid) {
+        return res.status(401).json({ ok: false, error: 'INVALID_CREDENTIALS', message: '当前密码不正确。' });
+      }
+      const duplicate = await options.prisma.userAccount.findFirst({
+        where: { email: { equals: normalizedEmail, mode: 'insensitive' }, deletedAt: null, id: { not: payload.userId } },
+      });
+      if (duplicate) {
+        return res.status(409).json({ ok: false, error: 'DUPLICATE', message: '该邮箱已被其他账号使用，请换一个邮箱。' });
+      }
+      const verifyResult = await verification.verifyCode(normalizedEmail, code.trim(), 'change_email');
+      if (verifyResult.ok === false) {
+        return res.status(400).json({ ok: false, error: verifyResult.error, message: verifyResult.message });
+      }
+      await options.prisma.userAccount.update({ where: { id: payload.userId }, data: { email: normalizedEmail } });
+      invalidateAccountStatusCache(payload.userId);
+      let refreshedToken: string | undefined;
+      try {
+        const loaded = await loadUserWithRoles(options.prisma, payload.userId);
+        if (loaded) {
+          const current = await buildLoadedAuthTokenPayload(options.prisma, loaded, payload.companyId ?? null, payload.platformCompany);
+          if (payload.permissionCeiling !== undefined) current.permissionCeiling = [...payload.permissionCeiling];
+          refreshedToken = writeSession(res, auth, current, sessionOf(payload, token));
+        }
+      } catch (err) {
+        logger.error('[auth] change-email token reissue failed', { userId: payload.userId, error: (err as Error).message });
+      }
+      return res.json({ ok: true, email: normalizedEmail, ...(refreshedToken ? issuedSession(refreshedToken) : {}) });
+    } catch (err) {
+      logger.error('[auth] change-email failed', { userId: payload.userId, error: (err as Error).message });
+      return res.status(500).json({ ok: false, error: 'INTERNAL_ERROR', message: '邮箱未换绑，请稍后重试。' });
     }
   });
 

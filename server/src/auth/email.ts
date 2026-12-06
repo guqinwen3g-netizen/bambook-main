@@ -176,9 +176,10 @@ export function buildApprovalApprovedEmail(params: {
   };
 }
 
-export function buildVerificationEmail(code: string, purpose: 'register' | 'reset_password' = 'register'): EmailMessage {
-  const label = purpose === 'register' ? '验证注册邮箱' : '重置登录密码';
-  const paragraphs = [`你正在进行 Bambook ${purpose === 'register' ? '注册' : '密码重置'}，请在页面中输入以下验证码。`];
+export function buildVerificationEmail(code: string, purpose: 'register' | 'reset_password' | 'change_email' = 'register'): EmailMessage {
+  const label = purpose === 'register' ? '验证注册邮箱' : purpose === 'change_email' ? '换绑登录邮箱' : '重置登录密码';
+  const action = purpose === 'register' ? '注册' : purpose === 'change_email' ? '换绑登录邮箱' : '密码重置';
+  const paragraphs = [`你正在进行 Bambook ${action}，请在页面中输入以下验证码。`];
   const note = '验证码 10 分钟内有效。请勿向他人提供验证码；如果不是你本人操作，请忽略此邮件。';
   return { to: '', subject: `Bambook ${label}`, text: [...paragraphs, `验证码：${code}`, note].join('\n\n'), html: accountEmailHtml({ title: label, preheader: '你的验证码 10 分钟内有效，请勿转发。', paragraphs, code, note }) };
 }
