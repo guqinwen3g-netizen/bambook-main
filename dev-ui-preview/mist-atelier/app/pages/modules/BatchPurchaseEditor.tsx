@@ -292,12 +292,12 @@ export function BatchPurchaseEditor({
                 <thead>
                   <tr>
                     <th style={{ width: 42 }} />
-                    <th>{uiText('订单 / 款号')}</th>
-                    <th>{uiText('采购品名')}</th>
-                    <th style={{ width: 110 }}>{uiText('数量')}</th>
-                    <th style={{ width: 92 }}>{uiText('单位')}</th>
-                    <th style={{ width: 120 }}>{ui`单价 (${currency})`}</th>
-                    <th style={{ width: 120, textAlign: 'right' }}>{uiText('小计')}</th>
+                    <th style={{ minWidth: 156, whiteSpace: 'nowrap' }}>{uiText('订单 / 款号')}</th>
+                    <th style={{ minWidth: 240 }}>{uiText('采购品名')}</th>
+                    <th style={{ width: 108 }}>{uiText('数量')}</th>
+                    <th style={{ width: 88 }}>{uiText('单位')}</th>
+                    <th style={{ width: 118 }}>{ui`单价 (${currency})`}</th>
+                    <th style={{ width: 124, textAlign: 'right', whiteSpace: 'nowrap' }}>{uiText('小计')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -314,7 +314,7 @@ export function BatchPurchaseEditor({
                             onChange={e => updateRow(row.lineId, { checked: e.target.checked })}
                           />
                         </td>
-                        <td>
+                        <td style={{ whiteSpace: 'nowrap' }}>
                           <div><Mono>{row.orderCode}</Mono></div>
                           <small className="mist-muted">{row.style || row.name}</small>
                         </td>
