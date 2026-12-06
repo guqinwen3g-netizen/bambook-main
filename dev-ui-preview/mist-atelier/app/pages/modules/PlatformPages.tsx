@@ -407,7 +407,66 @@ export function AssistantPage(){
       return;
     }
   const viewPrefix:Record<string,string>={'orders/detail':'orders',invoices:'invoices',risks:'risks',crm:'customers',procurement:'purchases',shipments:'shipments','development/detail':'developments'};
-  if(sendLock.current||busy||!question.trim()||!w.workspace?.id||!configuration?.configured||!canChat)return;const bound=scope,controller=new AbortController();active.current=controller;const content=question.trim(),sent=ids;sendLock.current=true;setBusy(true);setError('');try{const result=await request('/api/mist/workspaces/'+encodeURIComponent(w.workspace.id)+'/assistant',{method:'POST',signal:controller.signal,headers:{'Content-Type':'application/json','X-Bambook-Locale':interfaceLocale()},body:JSON.stringify({message:content,history:messages.slice(-8).map(m=>({role:m.role,content:m.content.slice(0,2000)})),sourceIds:sent})});if(result.mode!=='read_only'||typeof result.text!=='string'||!result.text.trim()||!Number.isSafeInteger(result.revision)||!Array.isArray(result.sources)||result.sources.some((source:any)=>!source||(sent.length>0&&!sent.includes(source.id))||typeof source.label!=='string'||typeof source.entityId!=='string'||!viewPrefix[source.view]||source.id!==viewPrefix[source.view]+':'+source.entityId))throw new Error('助手响应格式无效');if(live.current===bound){setMessages(previous=>[...previous,{role:'user',content},{role:'assistant',content:result.text,sources:result.sources,revision:result.revision,truncated:!!result.truncated}]);if(liveConversation.current===conversationId)setQuestion('');}}catch(e){if(live.current===bound&&!(e instanceof Error&&e.name==='AbortError'))setError(e instanceof Error?e.message:'模型调用失败');}finally{if(active.current===controller){active.current=null;sendLock.current=false;if(live.current===bound)setBusy(false);}}};
+  if(sendLock.current||busy||!question.trim()||!w.workspace?.id||!configuration?.configured||!canChat)return;const bound=scope,controller=new AbortController();active.current=controller;const content=question.trim(),sent=ids;sendLock.current=true;setBusy(true);setError('');
+  const validAssistantResult=(result:any)=>result&&result.mode==='read_only'&&typeof result.text==='string'&&result.text.trim()&&Number.isSafeInteger(result.revision)&&Array.isArray(result.sources)&&!result.sources.some((source:any)=>!source||(sent.length>0&&!sent.includes(source.id))||typeof source.label!=='string'||typeof source.entityId!=='string'||!viewPrefix[source.view]||source.id!==viewPrefix[source.view]+':'+source.entityId);
+  let streamed=false;
+  try{
+    const res=await fetch('/api/mist/workspaces/'+encodeURIComponent(w.workspace.id)+'/assistant',{method:'POST',signal:controller.signal,headers:{...apiService.getAuthHeaders(),'Content-Type':'application/json','Accept':'text/event-stream, application/json','X-Bambook-Locale':interfaceLocale()},credentials:'include',body:JSON.stringify({message:content,history:messages.slice(-8).map(m=>({role:m.role,content:m.content.slice(0,2000)})),sourceIds:sent})});
+    const contentType=res.headers?.get?.('content-type')||'';
+    if(res.ok&&contentType.includes('text/event-stream')&&res.body?.getReader){
+      streamed=true;
+      if(live.current===bound){
+        setMessages(previous=>[...previous,{role:'user',content},{role:'assistant',content:''}]);
+        if(liveConversation.current===conversationId)setQuestion('');
+      }
+      const reader=res.body.getReader(),decoder=new TextDecoder();
+      let buf='',donePayload:any=null,streamErr='';
+      const processBlock=(block:string)=>{
+        let eventName='message';const dataLines:string[]=[];
+        for(const rawLine of block.split('\n')){
+          const line=rawLine.replace(/\r$/,'');
+          if(line.startsWith('event:'))eventName=line.slice(6).trim();
+          else if(line.startsWith('data:'))dataLines.push(line.slice(5).trim());
+        }
+        if(!dataLines.length)return;
+        let parsed:any;try{parsed=JSON.parse(dataLines.join('\n'));}catch{return;}
+        if(eventName==='delta'&&typeof parsed?.chunk==='string'&&parsed.chunk&&live.current===bound){
+          setMessages(previous=>{
+            if(!previous.length)return previous;
+            const last=previous[previous.length-1];
+            if(last.role!=='assistant')return previous;
+            return [...previous.slice(0,-1),{...last,content:last.content+parsed.chunk}];
+          });
+        }else if(eventName==='done'){donePayload=parsed;}
+        else if(eventName==='error'){streamErr=typeof parsed?.message==='string'?parsed.message:'模型调用失败';}
+      };
+      while(true){
+        const {done,value}=await reader.read();
+        if(value)buf+=decoder.decode(value,{stream:!done}).replace(/\r\n/g,'\n');
+        let idx=buf.indexOf('\n\n');
+        while(idx>=0){processBlock(buf.slice(0,idx));buf=buf.slice(idx+2);idx=buf.indexOf('\n\n');}
+        if(done){if(buf.trim())processBlock(buf);break;}
+      }
+      if(streamErr)throw new Error(streamErr);
+      if(!validAssistantResult(donePayload))throw new Error('助手响应格式无效');
+      if(live.current===bound){
+        setMessages(previous=>{
+          if(!previous.length)return previous;
+          return [...previous.slice(0,-1),{role:'assistant',content:donePayload.text,sources:donePayload.sources,revision:donePayload.revision,truncated:!!donePayload.truncated}];
+        });
+      }
+    }else{
+      const result=await res.json().catch(()=>null);
+      if(!res.ok)throw new Error(result?.error?.message??result?.message??'助手请求未完成');
+      if(!validAssistantResult(result))throw new Error('助手响应格式无效');
+      if(live.current===bound){setMessages(previous=>[...previous,{role:'user',content},{role:'assistant',content:result.text,sources:result.sources,revision:result.revision,truncated:!!result.truncated}]);if(liveConversation.current===conversationId)setQuestion('');}
+    }
+  }catch(e){
+    if(live.current===bound){
+      if(streamed)setMessages(previous=>previous.length&&previous[previous.length-1].role==='assistant'&&!previous[previous.length-1].content?previous.slice(0,-2):previous);
+      if(!(e instanceof Error&&e.name==='AbortError'))setError(e instanceof Error?e.message:'模型调用失败');
+    }
+  }finally{if(active.current===controller){active.current=null;sendLock.current=false;if(live.current===bound)setBusy(false);}}};
   const retryBlocked=busy||cowork.loading||!!cowork.error||inCall||!!(question.trim()||selected.length||files.length||attachmentRefs.length);
   const retryTask=(task:AgentTaskView)=>{
     if(retryBlocked||sendLock.current||!cowork.available)return;
