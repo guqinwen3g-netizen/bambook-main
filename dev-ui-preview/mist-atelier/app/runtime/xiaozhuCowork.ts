@@ -367,7 +367,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       }
     };
     const refreshVisible = () => { lastBackground = 0; void poll(); };
-    const timer = window.setInterval(() => void poll(), foregroundId ? 1000 : 3000);
+    const timer = window.setInterval(() => void poll(), foregroundId ? 600 : 3000);
     document.addEventListener('visibilitychange', refreshVisible);
     void poll();
     return () => {
