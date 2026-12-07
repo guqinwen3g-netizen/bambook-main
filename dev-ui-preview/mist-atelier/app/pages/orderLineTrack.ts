@@ -1,8 +1,9 @@
 /** 订单条目阶段轨迹：只由已登记事实推导，不写入任何状态。
  * 成衣：产前样 → 面辅料 → 开裁 → 生产检验 → 完工登记 → 出运（6 步）。
- * 面料：坯布 / 染整 → 色样确认 → 生产检验 → 完工 → 出运（5 步，没有开裁；生产须有实际放行记录）。 */
+ * 面料：坯布 / 染整 → 先锋样 → 生产检验 → 完工 → 出运（5 步，没有开裁；生产须有实际放行记录）。 */
 import type { MistOrder, MistOrderLine, MistState } from '../../../../server/src/shared/mistWorkspace';
 import { productionSampleRequirements } from '../../../../server/src/shared/mistProductionSamples';
+import { isOrderLineSampleRoleRequired } from '../../../../server/src/shared/mistOrderSampleGate';
 import { materialDeliveryRows } from '../../../../server/src/shared/mistInternalFabric';
 import { fulfillmentProductionQcPassed } from '../../../../server/src/shared/mistFulfillment';
 import {internalDeliveryTotals} from '../../../../server/src/shared/mistInternalDelivery';
@@ -11,14 +12,14 @@ import { productionIntake, productionObservation, observedProductionStages } fro
 
 export type LineStageKey = 'pp' | 'material' | 'cut' | 'inspection' | 'completion' | 'shipment';
 export type LineStage = { key: LineStageKey; label: string; state: StepState; caption?: string; reason?: string; target?: { view: string; id?: string } };
-export const LINE_TRACK_LABEL = { garment: '成衣：产前样 → 面辅料 → 开裁 → 生产检验 → 完工登记 → 出运', fabric: '面料：坯布 / 染整 → 色样确认 → 生产检验 → 完工 → 出运' } as const;
-export const lineTrackLabel = (order: Pick<MistOrder, 'type'|'governance'>) => order.governance?.contract.kind==='internal'?(order.type==='fabric'?'面料：坯布 / 染整 → 色样确认 → 生产检验 → 完工 → 内部交付':'成衣：产前样 → 面辅料 → 开裁 → 生产检验 → 完工登记 → 内部交付'):order.type === 'fabric' ? LINE_TRACK_LABEL.fabric : LINE_TRACK_LABEL.garment;
-export type LineShipping = { ordered: number; planned: number; departed: number; variance: number; variancePercent: number | null; shipments: Array<{ id: string; code: string; quantity: number; state: string; plannedDate: string }> };
+export const LINE_TRACK_LABEL = { garment: '成衣：产前样 → 面辅料 → 开裁 → 生产检验 → 完工登记 → 出运', fabric: '面料：坯布 / 染整 → 先锋样 → 生产检验 → 完工 → 出运' } as const;
+export const lineTrackLabel = (order: Pick<MistOrder, 'type'|'governance'>) => order.governance?.contract.kind==='internal'?(order.type==='fabric'?'面料：坯布 / 染整 → 先锋样 → 生产检验 → 完工 → 内部交付':'成衣：产前样 → 面辅料 → 开裁 → 生产检验 → 完工登记 → 内部交付'):order.type === 'fabric' ? LINE_TRACK_LABEL.fabric : LINE_TRACK_LABEL.garment;
+export type LineShipping = { ordered: number; planned: number; departed: number; variance: number; variancePercent: number | null; shipments: Array<{ id: string; code: string; quantity: number; state: string; plannedDate: string; arrival?: string; delivered?: string }> };
 
 const num = (value: number) => Number.isInteger(value) ? String(value) : String(Number(value.toFixed(4)));
 
 export function lineShipping(state: MistState, line: MistOrderLine): LineShipping {
-  const shipments = (state.fulfillment?.shipments || []).filter(shipment => shipment.state !== 'cancelled').map(shipment => ({ id: shipment.id, code: shipment.code, state: shipment.state, plannedDate: shipment.plannedDate, quantity: shipment.lines.filter(row => row.lineId === line.id).reduce((sum, row) => sum + row.quantity, 0) })).filter(row => row.quantity > 0);
+  const shipments = (state.fulfillment?.shipments || []).filter(shipment => shipment.state !== 'cancelled').map(shipment => ({ id: shipment.id, code: shipment.code, state: shipment.state, plannedDate: shipment.plannedDate, arrival: shipment.arrival?.at, delivered: shipment.delivered?.at, quantity: shipment.lines.filter(row => row.lineId === line.id).reduce((sum, row) => sum + row.quantity, 0) })).filter(row => row.quantity > 0);
   const planned = shipments.reduce((sum, row) => sum + row.quantity, 0), departed = shipments.filter(row => row.state === 'departed').reduce((sum, row) => sum + row.quantity, 0);
   return { ordered: line.qty, planned, departed, variance: departed - line.qty, variancePercent: line.qty > 0 && departed > 0 ? Math.round((departed - line.qty) / line.qty * 1000) / 10 : null, shipments };
 }
@@ -28,9 +29,12 @@ export function lineStages(state: MistState, order: MistOrder, line: MistOrderLi
   const reportOf = (task: { reportIds: string[] }) => f?.qcReports.find(report => report.id === task.reportIds.at(-1));
   const fabric = order.type === 'fabric';
   const jobs = state.productions.filter(job => job.lineId === line.id && !job.closed);
-  const sampleName = fabric ? '色样' : '产前样';
+  const sampleName = fabric ? '先锋样' : '产前样';
   const pp: LineStage = (() => {
-    const base = { key: 'pp' as const, label: fabric ? '色样确认' : '产前样' };
+    const base = { key: 'pp' as const, label: fabric ? '先锋样' : '产前样' };
+    if (!isOrderLineSampleRoleRequired(order.type, line.sampleGate, fabric ? 'pioneer' : 'pp')) {
+      return { ...base, state: 'done', caption: '已豁免' };
+    }
     const requirements = jobs.flatMap(job => productionSampleRequirements(state, job, fabric ? 'pioneer' : 'pp'));
     if (requirements.length && requirements.every(row => row.ok)) return { ...base, state: 'done', caption: '已认可' };
     const pending = requirements.find(row => !row.ok);
@@ -67,6 +71,10 @@ export function lineStages(state: MistState, order: MistOrder, line: MistOrderLi
     if (rejected) return { ...base, state: 'blocked', caption: '采购被退回', reason: `${rejected.code} 审批被退回，需要修改后重新提交。`, target: { view: 'procurement', id: rejected.id } };
     const approved = purchases.filter(purchase => purchase.state === 'approved'), arrived = approved.filter(purchase => purchase.received >= purchase.quantity);
     if (approved.length === purchases.length && arrived.length === purchases.length) return { ...base, state: 'done', caption: `${purchases.length} 张已到齐` };
+    if (fabric && approved.length === purchases.length && jobs.length > 0 && jobs.every(job => f?.productionFacts?.some(fact => fact.productionId === job.id && (fact.release || fact.completion)))) {
+      const allCompleted = jobs.every(job => f?.productionFacts?.some(fact => fact.productionId === job.id && fact.completion));
+      return { ...base, state: 'done', caption: allCompleted ? '采购已批 · 已完工' : '采购已批 · 已进生产' };
+    }
     return { ...base, state: 'now', caption: `${approved.length} / ${purchases.length} 已批 · ${arrived.length} 到齐`, target: { view: 'procurement', id: (purchases.find(purchase => purchase.state !== 'approved' || purchase.received < purchase.quantity) || purchases[0]).id } };
   })();
   const cut: LineStage = (() => {
@@ -110,8 +118,25 @@ export function lineStages(state: MistState, order: MistOrder, line: MistOrderLi
   const completion: LineStage = !jobs.length || !facts.length ? { key: 'completion', label: fabric ? '完工' : '完工登记', state: 'todo', caption: '未登记完工' }
     : { key: 'completion', label: fabric ? '完工' : '完工登记', state: facts.length === jobs.length ? 'done' : 'now', caption: `${num(done)} ${unit} 已完工` };
   const ship = lineShipping(state, line);
-  const shipment: LineStage = !ship.planned ? { key: 'shipment', label: '出运', state: 'todo', caption: '未排出运' }
-    : { key: 'shipment', label: '出运', state: ship.departed >= line.qty ? 'done' : 'now', caption: `已离港 ${num(ship.departed)} / ${num(line.qty)} ${unit}`, target: { view: 'shipments', id: ship.shipments[0].id } };
+  const preShipPending = (() => {
+    if (!jobs.length || ship.departed >= line.qty) return null;
+    if (fabric && isOrderLineSampleRoleRequired('fabric', line.sampleGate, 'head')) {
+      const headPending = jobs.flatMap(job => productionSampleRequirements(state, job, 'head')).find(row => !row.ok);
+      if (headPending) return { roleLabel: '匹头样', req: headPending };
+    }
+    const shipId = ship.shipments.find(row => row.state !== 'departed')?.id;
+    const shipPending = jobs.flatMap(job => productionSampleRequirements(state, job, 'shipping', shipId)).find(row => !row.ok);
+    if (shipPending) return { roleLabel: '船样', req: shipPending };
+    return null;
+  })();
+  const departedShipments = ship.shipments.filter(row => row.state === 'departed');
+  const allDelivered = departedShipments.length > 0 && departedShipments.every(row => !!row.delivered);
+  const allArrived = departedShipments.length > 0 && departedShipments.every(row => !!row.arrival);
+  const shipment: LineStage = !ship.planned
+    ? { key: 'shipment', label: '出运', state: 'todo', caption: completion.state === 'done' && preShipPending ? `待${preShipPending.roleLabel}（${preShipPending.req.reason}）` : '未排出运', target: completion.state === 'done' && preShipPending ? (preShipPending.req.taskId ? { view: 'qc-workbench', id: preShipPending.req.taskId } : { view: 'samples', id: preShipPending.req.sampleId }) : undefined }
+    : ship.departed >= line.qty
+      ? { key: 'shipment', label: '出运', state: 'done', caption: allDelivered ? `客户已签收 ${num(ship.departed)} ${unit}` : allArrived ? `已到港 ${num(ship.departed)} ${unit}` : `已离港 ${num(ship.departed)} / ${num(line.qty)} ${unit}`, target: { view: 'shipments', id: ship.shipments[0].id } }
+      : { key: 'shipment', label: '出运', state: 'now', caption: preShipPending ? `已排 ${num(ship.planned)} ${unit} · 待${preShipPending.roleLabel}` : `已离港 ${num(ship.departed)} / ${num(line.qty)} ${unit}`, target: { view: 'shipments', id: ship.shipments[0].id } };
   let finalStage=shipment;
   if(order.governance?.contract.kind==='internal'){
     const materialRows=order.governance.contract.internalSupply?materialDeliveryRows(state).filter(row=>!!row.delivery.allocationId&&row.outstanding!=='0'&&state.fulfillment.purchases.find(p=>p.id===row.purchaseId)?.lineId===line.id):[];

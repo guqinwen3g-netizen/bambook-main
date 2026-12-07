@@ -435,7 +435,7 @@ export type FulfillmentShipment = {
     requesterId: string;
     createdAt: string;
     documentsSentAt?: string;
-    documentDispatches?: Array<{ id: string; at: string; actor: string; documentIds: string[] }>;
+    documentDispatches?: Array<{ id: string; at: string; actor: string; documentIds: string[]; channel?: string; recipient?: string; evidence?: string }>;
     departedAt?: string;
     departureEvidence?: string;
     cancelReason?: string;
@@ -914,6 +914,9 @@ export type FulfillmentCommand = ProductionIntakeCommand | ReplacementExportComm
     payload: {
         id: string;
         at: string;
+        channel?: string;
+        recipient?: string;
+        evidence?: string;
     };
 } | {
     type: 'fulfillment.shipments.depart';
@@ -3298,9 +3301,13 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 fail('请先完成后勤单据准备');
             const documents = requiredShipmentDocuments(root, s);
             s.documentsSentAt = instant(p.at, ctx, '对客发送时间');
+            const channel = text(p.channel || '', '发送方式', false);
+            const recipient = text(p.recipient || '', '接收人', false);
+            const evidence = text(p.evidence || '', '发送依据', false);
             s.documentDispatches ||= [];
-            s.documentDispatches.push({ id: ctx.id(), at: s.documentsSentAt, actor: ctx.actorName, documentIds: documents.map(document => document.id) });
-            audit(root, ctx, 'shipment', s.id, '业务已登记对客发送CI/PL');
+            s.documentDispatches.push({ id: ctx.id(), at: s.documentsSentAt, actor: ctx.actorName, documentIds: documents.map(document => document.id), ...(channel ? { channel } : {}), ...(recipient ? { recipient } : {}), ...(evidence ? { evidence } : {}) });
+            const extra = [channel, recipient, evidence].filter(Boolean).join(' · ');
+            audit(root, ctx, 'shipment', s.id, extra ? `业务已登记对客发送CI/PL（${extra}）` : '业务已登记对客发送CI/PL');
             return { id: s.id };
         }
         case 'fulfillment.shipments.depart': {

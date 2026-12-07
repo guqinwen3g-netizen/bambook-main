@@ -67,7 +67,7 @@ export const LOADING_PORTS: TradeOption[] = plain([
 ]);
 /** 常用目的港。 */
 export const DISCHARGE_PORTS: TradeOption[] = plain([
-  '洛杉矶', '长滩', '奥克兰（美国）', '西雅图', '纽约', '萨凡纳', '休斯顿', '迈阿密', '温哥华', '多伦多', '蒙特利尔',
+  '洛杉矶', '长滩', '奥克兰（美国）', '西雅图', '纽约', '萨凡纳', '休斯顿', '迈阿密', '温哥华', '多伦多', '蒙特利尔', '哈利法克斯', '圣约翰（加拿大）',
   '曼萨尼约', '桑托斯', '瓦尔帕莱索',
   '伦敦门户港', '费利克斯托', '南安普敦', '鹿特丹', '安特卫普', '汉堡', '不来梅哈芬', '勒阿弗尔', '热那亚', '那不勒斯',
   '巴塞罗那', '瓦伦西亚', '比雷埃夫斯', '伊斯坦布尔', '哥德堡', '哥本哈根', '格但斯克', '圣彼得堡',
@@ -94,7 +94,7 @@ export const PRODUCT_CATEGORIES: TradeOption[] = plain(['面料', '梭织面料'
 /** 空运常用起运和目的机场。 */
 export const LOADING_AIRPORTS: TradeOption[] = plain(['上海浦东', '北京首都', '广州白云', '深圳宝安', '杭州萧山', '宁波栎社', '青岛胶东', '厦门高崎', '郑州新郑', '成都天府', '香港']);
 export const DISCHARGE_AIRPORTS: TradeOption[] = plain([
-  '洛杉矶', '纽约肯尼迪', '芝加哥', '迈阿密', '多伦多', '温哥华', '伦敦希思罗', '法兰克福', '巴黎戴高乐', '阿姆斯特丹', '米兰马尔彭萨', '马德里',
+  '洛杉矶', '纽约肯尼迪', '芝加哥', '迈阿密', '多伦多', '蒙特利尔', '温哥华', '伦敦希思罗', '法兰克福', '巴黎戴高乐', '阿姆斯特丹', '米兰马尔彭萨', '马德里',
   '伊斯坦布尔', '迪拜', '东京成田', '大阪关西', '首尔仁川', '新加坡樟宜', '曼谷素万那普', '胡志明', '悉尼', '墨尔本',
 ]);
 
@@ -104,12 +104,12 @@ export const CHARGE_UNITS: TradeOption[] = plain(['票', '批', '次', '柜', '�
 export const UNITS: TradeOption[] = plain(['件', '套', '条', '双', '打', '个', '米', '码', '公斤', '卷', '匹', '粒', '对', '张', '箱']);
 
 /** 样品形态：面料米样按米计，其余按份（与服务端 validFabricSample 同口径）；成衣按开发与大货阶段。 */
-export const FABRIC_SAMPLE_FORMS: TradeOption[] = plain(['米样', '色样', '手织样', '剪样', '布样']);
+export const FABRIC_SAMPLE_FORMS: TradeOption[] = plain(['米样', '色样', '手织样', '剪样', '布样', '先锋样', '匹头样', '船样']);
 export const GARMENT_SAMPLE_FORMS: TradeOption[] = plain(['头样', '修改样', '尺码样', '销售样', '照相样', '测试样', '产前样', '船样']);
 export const sampleFormUnit = (form: string) => form.trim() === '米样' ? '米' : '份';
 /** 可选单位与是否允许小数，与服务端 sampleUnitsFor / sampleUnitAllowsDecimal 同一份规则。 */
 export { sampleUnitsFor, sampleUnitAllowsDecimal } from '../../../../server/src/shared/mistDevelopmentDomain';
-export const SAMPLE_FORMS: TradeOption[] = [...FABRIC_SAMPLE_FORMS, ...GARMENT_SAMPLE_FORMS];
+export const SAMPLE_FORMS: TradeOption[] = [...FABRIC_SAMPLE_FORMS, ...GARMENT_SAMPLE_FORMS.filter(g => !FABRIC_SAMPLE_FORMS.some(f => f.value === g.value))];
 export const SAMPLE_UNITS = { fabric: plain(['米', '码', '公斤', '份', '张', '个', '色位', '卡']), garment: plain(['件', '套', '份']) };
 
 /** 面料规格常用写法。克重、幅宽只有 g/m² 与 cm 会带入报价和产品档案。 */

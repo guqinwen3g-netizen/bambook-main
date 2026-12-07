@@ -48,7 +48,7 @@ it('uses actual internal acceptance as the final stage and never flags it as ext
 
 it('BB-ORD-1 fabric line uses the 5-step track without cutting; garment keeps 6 steps', () => {
   const fabric = lineStages(s, order('fabric'), line('fabric')), garment = lineStages(s, order('garment'), line('garment'));
-  expect(fabric.map(stage => stage.label)).toEqual(['坯布 / 染整', '色样确认', '生产检验', '完工', '出运']);
+  expect(fabric.map(stage => stage.label)).toEqual(['坯布 / 染整', '先锋样', '生产检验', '完工', '出运']);
   expect(garment.map(stage => stage.label)).toEqual(['产前样', '面辅料', '开裁', '生产检验', '完工登记', '出运']);
   expect(currentLineStage(fabric)?.key).toBe('material');
   expect(currentLineStage(garment)?.key).toBe('pp');
@@ -90,9 +90,9 @@ it('BB-ORD-1 fabric blocked reasons, entry points and list counters stay consist
   s.fulfillment.productionFacts = [{ productionId: 'p-fabric', revision:1, sizes:[], completion: { quantity: 100, sizeQuantities:[] } }] as never;
   expect(orderLineFlags(s, order('fabric'))).toMatchObject({ nok: 0, toShip: 1 });
   expect(currentLineStage(lineStages(s, order('fabric'), line('fabric')))).toMatchObject({ key: 'shipment', state: 'todo' });
-  // 色样不通过：受阻在第 2 步，去处理指向样品评审
+  // 先锋样不通过：受阻在第 2 步，去处理指向样品评审
   (s.fulfillment.qcReports as Array<{ result: string }>)[0].result = 'reject';
-  expect(currentLineStage(lineStages(s, order('fabric'), line('fabric')))).toMatchObject({ key: 'pp', state: 'blocked', caption: '色样未通过', target: { view: 'qc-workbench', id: 'qs' } });
+  expect(currentLineStage(lineStages(s, order('fabric'), line('fabric')))).toMatchObject({ key: 'pp', state: 'blocked', caption: '先锋样未通过', target: { view: 'qc-workbench', id: 'qs' } });
 });
 
 it('BB-ORD-1 line fulfillment panel shows the fabric track, matching mode text and the handle entry', async () => {
@@ -102,9 +102,9 @@ it('BB-ORD-1 line fulfillment panel shows the fabric track, matching mode text a
   const go = vi.fn();
   act(() => root.render(<MistRoot><ToastProvider><OrderLineFulfillment state={s} order={order('fabric')} line={line('fabric')} go={go} /></ToastProvider></MistRoot>));
   const nav = getByRole(host, 'navigation', { name: '条目阶段' });
-  expect(getAllByRole(nav, 'button').map(button => button.querySelector('b')!.textContent)).toEqual(['坯布 / 染整', '色样确认', '生产检验', '完工', '出运']);
+  expect(getAllByRole(nav, 'button').map(button => button.querySelector('b')!.textContent)).toEqual(['坯布 / 染整', '先锋样', '生产检验', '完工', '出运']);
   expect(nav.textContent).not.toContain('开裁');
-  expect(getByText(host, '面料：坯布 / 染整 → 色样确认 → 生产检验 → 完工 → 出运')).toBeTruthy();
+  expect(getByText(host, '面料：坯布 / 染整 → 先锋样 → 生产检验 → 完工 → 出运')).toBeTruthy();
   expect(host.textContent).toContain('当前：坯布 / 染整');
   expect(getByRole(nav, 'button', { name: /坯布 \/ 染整/ }).getAttribute('aria-current')).toBe('step');
   await act(async () => getByRole(host, 'button', { name: '去处理' }).click());
@@ -210,4 +210,28 @@ it('advances supplier full-package materials after every source branch is releas
   expect(material()).toMatchObject({state:'now'});
   s.fulfillment.purchases[1].state='cancelled';
   expect(material()).toMatchObject({state:'done'});
+});
+
+it('marks exempted pioneer or PP samples as done with waiver caption and advances released fabric POs', () => {
+  const fo = order('fabric'), fl = { ...line('fabric'), sampleGate: { pioneerRequired: false, headSampleRequired: true } };
+  const go = order('garment'), gl = { ...line('garment'), sampleGate: { ppRequired: false } };
+  s.orders.push(fo, go); s.orderLines.push(fl, gl);
+  s.fulfillment.purchases.push(purchase('fabric', 'approved', 0));
+  s.productions.push(job('fabric', 'sew'));
+  s.fulfillment.productionFacts = [{ productionId: 'p-fabric', revision: 1, sizes: [], release: { at: context.now, actor: '业务员甲', note: '放行' } }] as never;
+  const fabricStages = lineStages(s, fo, fl);
+  expect(fabricStages.find(stage => stage.key === 'material')).toMatchObject({ state: 'done', caption: '采购已批 · 已进生产' });
+  expect(fabricStages.find(stage => stage.key === 'pp')).toMatchObject({ state: 'done', caption: '已豁免' });
+  expect(lineStages(s, go, gl).find(stage => stage.key === 'pp')).toMatchObject({ state: 'done', caption: '已豁免' });
+});
+
+it('shows arrival and customer delivery labels on completed shipments in line fulfillment', () => {
+  const fo = order('fabric'), fl = line('fabric');
+  s.fulfillment.shipments.push({ id: 's-arr', code: 'SHP-ARR', state: 'departed', plannedDate: '2026-10-16', arrival: { at: '2026-10-25', evidence: '到港', actor: '后勤' }, lines: [{ orderId: fo.id, lineId: fl.id, quantity: 100 }] } as never);
+  expect(lineStages(s, fo, fl).find(stage => stage.key === 'shipment')).toMatchObject({ state: 'done', caption: '已到港 100 米' });
+  (s.fulfillment.shipments[0] as any).delivered = { at: '2026-10-28', receiver: '客户仓库', evidence: '签收单', actor: '后勤' };
+  expect(lineStages(s, fo, fl).find(stage => stage.key === 'shipment')).toMatchObject({ state: 'done', caption: '客户已签收 100 米' });
+  act(() => root.render(<MistRoot><ToastProvider><OrderLineFulfillment state={s} order={fo} line={fl} go={vi.fn()} /></ToastProvider></MistRoot>));
+  expect(host.textContent).toContain('客户已签收');
+  expect(host.textContent).toContain('样品要求');
 });
