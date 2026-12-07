@@ -154,15 +154,36 @@ export function DocumentCenterPage() {
   const fixedDueOrderIds=(state?.orders||[]).filter(order=>!order.replacementSource&&!conditionalDueOrderIds.includes(order.id)).map(order=>order.id);
   const contractDueTerms=(orderId:string)=>shipmentReceivableDueCondition(state?.orders.find(order=>order.id===orderId)?.governance?.contract)?.terms||'';
   const ciDueFields:ModuleField[]=[{...field('dueDate','应收到期日','date'),when:[{key:'type',values:['CI']},{key:'orderId',values:fixedDueOrderIds}]},{...field('conditionalDueTerms','合同账期','text',false),readonly:true,when:[{key:'type',values:['CI']},{key:'orderId',values:conditionalDueOrderIds}]}];
-  const dueOrderChange=(key:string,value:unknown,values:Record<string,unknown>)=>{const orderId=key==='orderId'?String(value):String(values.orderId||'');return {conditionalDueTerms:contractDueTerms(orderId),...(conditionalDueOrderIds.includes(orderId)?{dueDate:''}:{})};};
+  const orderOptionsForShipment=(shipmentId:string)=>{
+    const ship=f?.shipments.find(row=>row.id===shipmentId);
+    const ids=ship?[...new Set(ship.lines.map(line=>line.orderId))]:[];
+    return [emptyOption,...(ids.length?ids.map(id=>({value:id,label:orderCode(id)||'订单不可用'})):(state?.orders||[]).map(o=>({value:o.id,label:o.code})))];
+  };
+  const dueOrderChange=(key:string,value:unknown,values:Record<string,unknown>)=>{
+    if(key==='shipmentId'){
+      const shipId=String(value||'');
+      const ship=f?.shipments.find(row=>row.id===shipId);
+      const ids=ship?[...new Set(ship.lines.map(line=>line.orderId))]:[];
+      const currentOrder=String(values.orderId||'');
+      const nextOrder=ids.length===1?ids[0]:ids.includes(currentOrder)?currentOrder:'';
+      const contract=state?.orders.find(o=>o.id===nextOrder)?.governance?.contract;
+      const firstCi=(f?.documents||[]).find(d=>d.shipmentId===shipId&&d.type==='CI');
+      const nextDue=conditionalDueOrderIds.includes(nextOrder)?'':firstCi?.dueDate||suggestedReceivableDue(contract?.paymentNote,ship?.transport?.etd||ship?.plannedDate);
+      return {orderId:nextOrder,conditionalDueTerms:contractDueTerms(nextOrder),dueDate:nextDue};
+    }
+    const orderId=key==='orderId'?String(value):String(values.orderId||'');
+    const ship=f?.shipments.find(row=>row.id===String(values.shipmentId||''));
+    const contract=state?.orders.find(o=>o.id===orderId)?.governance?.contract;
+    const autoDue=key==='orderId'&&!String(values.dueDate||'')?suggestedReceivableDue(contract?.paymentNote,ship?.transport?.etd||ship?.plannedDate):undefined;
+    return {conditionalDueTerms:contractDueTerms(orderId),...(conditionalDueOrderIds.includes(orderId)?{dueDate:''}:autoDue?{dueDate:autoDue}:{})};
+  };
   const docSpec = (d?: FulfillmentDocument, base?: FulfillmentDocument): ModuleEditorSpec => {
     const src = d || base, fixed = !!src;
     const s = src ? f?.shipments.find(row => row.id === src.shipmentId) : contextShipment;
-    const orderOptions = (s ? [...new Set(s.lines.map(line => line.orderId))] : []).map(id => ({ value: id, label: orderCode(id) || '订单不可用' }));
     return { title: d ? '编辑单据草稿' : base ? `基于 V${base.version} 建立新版本` : '新建单据', submitLabel: d ? '保存草稿' : '保存为草稿',
       fields: [
         ...(fixed ? [] : [field('shipmentId', '准确出运', 'select', true, [emptyOption, ...shipments.map(row => ({ value: row.id, label: `${row.code} · ${row.customer}` }))]), field('type', '单据类型', 'select', true, (DOCUMENT_TYPES as readonly DocType[]).map(value => ({ value, label: TYPE_LABEL[value] })))]),
-        ...(fixed ? [] : [{ ...field('orderId', '对应订单', 'select', true, [emptyOption, ...(orderOptions.length ? orderOptions : (state?.orders || []).map(o => ({ value: o.id, label: o.code })))]), when: {key:'type',values:[...PER_ORDER_TYPES]} }]),
+        ...(fixed ? [] : [{ ...field('orderId', '对应订单', 'select', true), optionsOf: values => orderOptionsForShipment(String(values.shipmentId || s?.id || '')), when: {key:'type',values:[...PER_ORDER_TYPES]} }]),
         field('number', '实际单据编号'), field('title', '标题'),
         ...(!fixed || src?.type === 'CI' ? ciDueFields : []),
         field('content', '单据正文', 'textarea'),
@@ -178,7 +199,7 @@ export function DocumentCenterPage() {
       fields: [
         ...(target ? [] : [field('shipmentId', '准确出运', 'select', true, [emptyOption, ...shipments.map(row => ({ value: row.id, label: `${row.code} · ${row.customer}` }))])]),
         field('type', '单据类型', 'select', true, (OWN_DOCUMENT_TYPES as readonly OwnDocumentType[]).map(value => ({ value, label: TYPE_LABEL[value] }))),
-        { ...field('orderId', '对应订单', 'select', true, [emptyOption, ...(orderOptions.length ? orderOptions : (state?.orders || []).map(o => ({ value: o.id, label: o.code })))]), when: { key: 'type', values: [...PER_ORDER_TYPES] } },
+        { ...field('orderId', '对应订单', 'select', true), optionsOf: values => orderOptionsForShipment(String(target?.id || values.shipmentId || '')), when: { key: 'type', values: [...PER_ORDER_TYPES] } },
         ...ciDueFields,
       ],
       initialValues: (() => { const orderId = presetOrder || (orderOptions.length === 1 ? orderOptions[0].value : ''), contract = state?.orders.find(o => o.id === orderId)?.governance?.contract;

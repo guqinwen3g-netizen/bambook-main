@@ -454,7 +454,7 @@ export type MistCommand = GarmentMaterialCommand | GarmentTrimTaskCommand | Deve
   | { type: 'production.update'; payload: { id: string; pct: number; risk?: string; note?: string; startDate?: string; due?: string } }
   | { type: 'order.files.add'; payload: { orderId: string; fileIds: string[] } }
   | { type: 'finance.importReceipts'; payload: { accountId?: string; receipts: Array<{ date: string; payer: string; amount: number; currency: string; ref: string }> } }
-  | { type: 'finance.receivable.confirm'; payload: { invoiceId: string } }
+  | { type: 'finance.receivable.confirm'; payload: { invoiceId: string; note?: string } }
   | { type: 'finance.receivable.due'; payload: { invoiceId:string; acceptanceDate:string; acceptanceBasis:string; reason?:string } }
   | { type: 'finance.receivable.reject'; payload: { invoiceId: string; reason: string } }
   /** Single invoice, or `lines` to spread one receipt over several invoices in one step. rate/rateBasis are required when the
@@ -1517,8 +1517,9 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       if(!isPendingFinanceMistInvoice(i))throw new MistCommandError('PRECONDITION',i.financeStatus==='confirmed'?'该应收已由财务确认':'仅待财务确认的应收可以确认或驳回');
       if(command.type==='finance.receivable.confirm'){
         if(p.acceptanceDate!==undefined||p.acceptanceBasis!==undefined)throw new MistCommandError('VALIDATION','金额确认不修改账期，请使用账期核对');
+        const note=text(p.note||'','确认备注',false,500);
         i.financeStatus='confirmed';i.financeConfirmedAt=context.now;i.financeConfirmedBy=context.actorName;if(context.actorId)i.financeConfirmedById=context.actorId;
-        event(state,context,'invoice',i.id,'财务确认应收 '+i.code+'，计入应收余额',{view:'invoices',id:i.id},'general',notificationOwners(state,'invoice',i.id));result={id:i.id};break;
+        event(state,context,'invoice',i.id,'财务确认应收 '+i.code+'，计入应收余额'+(note?' · '+note:''),{view:'invoices',id:i.id},'general',notificationOwners(state,'invoice',i.id));result={id:i.id};break;
       }
       const reason=text(p.reason,'驳回原因',true,500),f=state.fulfillment;
       if(i.sampleRequestId){

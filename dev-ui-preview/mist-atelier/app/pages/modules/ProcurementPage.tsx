@@ -41,7 +41,7 @@ type ProcurementEditorSpec = ModuleEditorSpec & { approvalFor?: string };
 const AMENDMENT_STATE = { pending: '待审批', approved: '已生效', rejected: '已退回', withdrawn: '已撤回' } as const;
 type Domain = FulfillmentPurchase['domain'];
 type Entry = 'purchase' | 'processing';
-type Stage = 'draft' | 'pending' | 'supplier' | 'fulfilling' | 'done';
+type Stage = 'draft' | 'pending' | 'supplier' | 'fulfilling' | 'done' | 'cancelled';
 type StageFilter = 'all' | Stage;
 type FlagFilter = 'all' | 'overdue' | 'variance' | 'returned';
 const purchaseClosureSource = (state:MistState,p:FulfillmentPurchase,day:string) => stableJson({
@@ -50,8 +50,8 @@ const purchaseClosureSource = (state:MistState,p:FulfillmentPurchase,day:string)
 });
 
 const ENTRY_LABEL: Record<Entry, string> = { purchase: '采购订单', processing: '委外加工单' };
-const STAGE_LABEL: Record<Stage, string> = { draft: '需求草稿', pending: '待审批', supplier: '待供应商确认', fulfilling: '供应履约中', done: '已完成' };
-const STAGE_TONE: Record<Stage, Tone> = { draft: 'neutral', pending: 'warn', supplier: 'accent', fulfilling: 'accent', done: 'ok' };
+const STAGE_LABEL: Record<Stage, string> = { draft: '需求草稿', pending: '待审批', supplier: '待供应商确认', fulfilling: '供应履约中', done: '已完成', cancelled: '已取消' };
+const STAGE_TONE: Record<Stage, Tone> = { draft: 'neutral', pending: 'warn', supplier: 'accent', fulfilling: 'accent', done: 'ok', cancelled: 'neutral' };
 const entryOf = (purchase: FulfillmentPurchase): Entry => purchase.kind === 'processing' ? 'processing' : 'purchase';
 /** Approval state plus real offline facts; never infers supplier progress that was not recorded. */
 /** 新采购的要求交期默认取订单交期前 10 天（留出尾期检验与订舱出运），且不早于今天；可改。 */
@@ -63,14 +63,14 @@ export function factoryDueFor(orderDue: string | undefined, today: string) {
 export function purchaseStage(purchase: FulfillmentPurchase): Stage {
   if (purchase.state === 'draft' || purchase.state === 'rejected') return 'draft';
   if (purchase.state === 'pending') return 'pending';
-  if (purchase.state === 'cancelled') return 'done';
+  if (purchase.state === 'cancelled') return 'cancelled';
   if (purchase.quantity > 0 && purchase.received === purchase.quantity) return 'done';
   return purchase.supplierConfirmation || purchase.received > 0 ? 'fulfilling' : 'supplier';
 }
 function purchaseFlags(purchase: FulfillmentPurchase, day: string) {
   const stage = purchaseStage(purchase), flags: Array<{ key: Exclude<FlagFilter, 'all'>; label: string }> = [];
   if (purchase.state === 'rejected') flags.push({ key: 'returned', label: '审批退回' });
-  if (stage !== 'done' && stage !== 'draft' && purchase.due && purchase.due < day) flags.push({ key: 'overdue', label: '已过要求交期' });
+  if (stage !== 'done' && stage !== 'cancelled' && stage !== 'draft' && purchase.due && purchase.due < day) flags.push({ key: 'overdue', label: '已过要求交期' });
   if (purchase.received > purchase.quantity) flags.push({ key: 'variance', label: `超收 ${round(purchase.received - purchase.quantity)} ${purchase.unit}` });
   return flags;
 }
@@ -230,6 +230,24 @@ export function ProcurementPage() {
         ...(p.domain === 'fabric' ? [{ ...field('dyeLot', '缸号', 'text', false), when: inWarehouse }, { ...field('shade', '色号', 'text', false), when: inWarehouse }, { ...field('rolls', '码单（逐卷明细）', 'rolls', false), syncQuantityKey: 'quantity', when: inWarehouse }] : []),
         field('evidence', '点数与交接依据', 'textarea'), field('files', '送货单 / 码单', 'files', false)],
       initialValues: { quantity: pendingTransfers.length === 1 ? pendingTransfers[0].left : Math.max(0, round(p.quantity - p.received)), rejected: 0, destination: (p.kind === 'processing' && !fabricProcessing) || (!!p.stageTerms?.deliverToSupplierId && linked && targets.length > 0) ? 'supplier' : 'warehouse', location: p.destination, date: today(), evidence: '', files: '', targetProductionId: targets.length === 1 ? targets[0].value : '', factoryTransferId: pendingTransfers.length === 1 ? pendingTransfers[0].value : '', warehouseId: pendingTransfers.length === 1 ? pendingTransfers[0].warehouseId : warehouses.length === 1 ? warehouses[0].value : '', dyeLot: '', shade: '', rolls: '' },
+      derive: (key, value, all) => {
+        const warehouseName = (id: string) => {
+          const found = state?.fulfillment.warehouses.find(w => w.id === id);
+          return found ? found.name : '';
+        };
+        if (key === 'destination') {
+          if (value === 'warehouse') {
+            const wh = warehouseName(String(all.warehouseId || '')) || (warehouses.length === 1 ? warehouseName(warehouses[0].value) : '');
+            return wh ? { location: wh } : {};
+          }
+          return { location: p.supplier || p.destination || '' };
+        }
+        if (key === 'warehouseId') {
+          const wh = warehouseName(String(value || ''));
+          return wh ? { location: wh } : {};
+        }
+        return {};
+      },
       submit: values => {
         if (deliveryOnHold(liveSource.current.state, p)) throw new Error('生产分支已暂停');
         const quantity = number(values, 'quantity'), destination = text(values, 'destination') as 'warehouse' | 'supplier';
@@ -400,6 +418,7 @@ export function ProcurementPage() {
       { value: 'supplier', label: '待供应商确认', count: stageCount('supplier'), color: 'var(--mist-accent)' },
       { value: 'fulfilling', label: entry === 'processing' ? '加工 / 回交中' : '供应履约中', count: stageCount('fulfilling'), color: 'var(--mist-accent)' },
       { value: 'done', label: '已完成', count: stageCount('done'), color: 'var(--mist-ok)' },
+      { value: 'cancelled', label: '已取消', count: stageCount('cancelled'), color: 'var(--mist-ink-3)' },
     ]} />
     <Toolbar>
       <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索单据号、供应商、内容或来源订单")} />

@@ -10,6 +10,7 @@ import type { MistOrder, MistOrderLine, MistState } from '../../../../server/src
 import type { OrderGovernanceFields } from '../../../../server/src/shared/mistOrderGovernance';
 import { formatOrderQuantity } from './orderAmounts';
 import { currentLineStage, lineShipping, lineStages, lineTrackLabel, type LineStage } from './orderLineTrack';
+import { orderLineSampleGateSummary } from '../../../../server/src/shared/mistOrderSampleGate';
 import { garmentFulfillmentLabel, cmtIncludedLabel } from './GarmentFulfillmentFields';
 import { DetailBlock } from './modules/pageKit';
 import { OrderClosureHistory } from './OrderClosureHistory';
@@ -37,6 +38,7 @@ export function OrderLineFulfillment({ state, order, line, go, onCloseLine }: { 
       { label: '订单数量', value: `${q(line.qty)} ${unit}` },
       { label: '履约模式', value: order.type==='garment'?garmentFulfillmentLabel(line):lineTrackLabel(order) },
       ...(order.type==='garment'?[{label:'CMT 包含',value:cmtIncludedLabel(line)}]:[]),
+      { label: '样品要求', value: orderLineSampleGateSummary(order.type, line.sampleGate) },
       { label: '工厂分支', value: factories.length ? factories.join('、') : '尚未开立生产' },
     ]} />
     <div className="mist-col" style={{ gap: 8 }}>
@@ -64,7 +66,7 @@ export function OrderLineFulfillment({ state, order, line, go, onCloseLine }: { 
       ]} />
       <OrderClosureHistory line={line}/>
       {((line as ClosableLine).overShips || []).length > 0 && <div className="mist-col" style={{ gap: 4 }} role="list" aria-label={uiText("超量出运审批记录")}>{((line as ClosableLine).overShips || []).map(r => <div key={r.id} role="listitem" data-overship-request={r.status} className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><Pill tone={r.status === 'approved' ? 'ok' : r.status === 'pending' ? 'warn' : 'bad'}>{uiText("超量出运")}</Pill><span className="mist-muted">{overShipLabel(r)}</span><span className="mist-spacer" /><span className="mist-note">{r.requesterName}{uiText(r.decidedName ? ` → ${r.decidedName}` : '')}</span></div>)}</div>}
-      {shipping.shipments.length > 0 && <div className="mist-col" style={{ gap: 4 }}>{shipping.shipments.map(row => <div key={row.id} className="mist-row" style={{ gap: 8 }}><Mono>{row.code}</Mono><span className="mist-muted">{SHIP_STATE[row.state] || row.state} · {row.plannedDate || '计划日未定'}</span><span className="mist-spacer" /><span className="mist-num">{q(row.quantity)} {uiText(unit)}</span></div>)}</div>}
+      {shipping.shipments.length > 0 && <div className="mist-col" style={{ gap: 4 }}>{shipping.shipments.map(row => <div key={row.id} className="mist-row" style={{ gap: 8 }}><Mono>{row.code}</Mono><span className="mist-muted">{row.delivered ? '客户已签收' : row.arrival ? '已到港' : (SHIP_STATE[row.state] || row.state)} · {row.plannedDate || '计划日未定'}</span><span className="mist-spacer" /><span className="mist-num">{q(row.quantity)} {uiText(unit)}</span></div>)}</div>}
       {onCloseLine&&!orderLocked(order)&&(!order.replacementSource||Math.round(tolerance.departed*10000)===Math.round(line.qty*10000))&&<div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><Button disabled={!onCloseLine || order.governance?.status !== 'approved' || closure?.status === 'closed' || closure?.status === 'pending' || tolerance.open.length > 0} title={uiText(tolerance.open.length ? `还有未离港出运：${tolerance.open.map(s => s.code).join('、')}` : undefined)} onClick={() => setClosing(true)}>{uiText("按实际完工结案")}</Button><span className="mist-note">{uiText("以已离港 ")}{q(tolerance.departed)} {uiText(unit)}{uiText(" 结案，须写原因；超出允许范围需订单审批人批准。")}{CLOSE_SETTLEMENT_HINT}。</span></div>}
       {onCloseLine && <LineCloseDialog open={closing} line={line} status={tolerance} onClose={() => setClosing(false)} onSubmit={onCloseLine} />}
     </DetailBlock>

@@ -104,7 +104,7 @@ it('shows a proven partial reconciliation separately while retaining its origina
  const state=store.value.state;state.allocations=[{id:'allocation',receiptId:'receipt',invoiceId:'invoice',amount:30,currency:'EUR',actor:'财务',createdAt:new Date().toISOString()}];state.receipts[0].remaining=20;state.invoices[0].open=70;const before=JSON.stringify(state);render();expect(getByRole(host,'table',{name:'到账流水'}).textContent).toContain('部分核销');expect(getAllByText(host,'未认领')[0].parentElement?.textContent).toContain('0笔');expect(state.receipts[0]).toMatchObject({state:'unmatched',remaining:20});expect(JSON.stringify(state)).toBe(before);
 });
 it('still counts a receipt with no active attribution or allocation proof as unclaimed',()=>{
- store.value.state.orderFunding.assignments=[{id:'released',receiptId:'receipt',customerId:'customer',orderId:'o',amount:30,currency:'EUR',state:'released',note:'已释放',history:[]}];render();expect(getByRole(host,'table',{name:'到账流水'}).textContent).toContain('未认领');expect(getAllByText(host,'未认领')[0].parentElement?.textContent).toContain('1笔');expect(host.textContent).toContain('需联系付款方');expect(store.value.run).not.toHaveBeenCalled();
+ store.value.state.orderFunding.assignments=[{id:'released',receiptId:'receipt',customerId:'customer',orderId:'o',amount:30,currency:'EUR',state:'released',note:'已释放',history:[]}];render();expect(getByRole(host,'table',{name:'到账流水'}).textContent).toContain('未认领');expect(getAllByText(host,'未认领')[0].parentElement?.textContent).toContain('1笔');expect(host.textContent).toContain('待关联客户或核销发票');expect(store.value.run).not.toHaveBeenCalled();
 });
 
 it('keeps void invoice history readable while excluding it from reconciliation choices',()=>{
