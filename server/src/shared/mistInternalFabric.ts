@@ -291,7 +291,7 @@ export function materialDeliveryRows(root: MistState): MaterialDeliveryRow[] {
     const pending = checks.length ? metresMinor(m.quantity) - checkedAccepted - checkedRejected : m.materialDelivery!.confirmation ? BigInt(0) : left;
     result.push({ id: m.id, kind: 'issue', purchaseId: stock.purchaseId, quantity: normalizeInternalMetres(m.quantity), outstanding, accepted: metresText(accepted > BigInt(0) ? accepted : BigInt(0)), rejected: metresText(checkedRejected), pending: metresText(pending), returned: metresText(returned), unit: stock.unit, at: m.at, location: m.location, evidence: m.note, delivery: m.materialDelivery! });
   }
-  for (const r of f.receipts.filter(r => r.materialDelivery && (r.quantity > 0 || r.materialDelivery.sentQuantity))) {
+  for (const r of f.receipts.filter(r => !r.reversed && r.materialDelivery && (r.quantity > 0 || r.materialDelivery.sentQuantity))) {
     const p = f.purchases.find(p => p.id === r.purchaseId); if (!p) continue;
     const delivery = r.materialDelivery!, checks = delivery.receivingChecks || [], quantity = quantityMinor(delivery.sentQuantity ?? r.quantity);
     const rejected = checks.reduce((sum, check) => sum + quantityMinor(check.rejectedQuantity), BigInt(0));

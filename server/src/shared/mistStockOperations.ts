@@ -176,7 +176,7 @@ export function autoIssueForDeparture(root: MistState, shipment: FulfillmentShip
     let need = sum([line.quantity, -linked]);
     const sourceStock=f.stock.filter(s=>s.purchaseId===purchase.id&&s.orderId===line.orderId&&s.lineId===line.lineId);
     // Service/direct supplier handovers without a warehouse source never invent an inventory receipt.
-    if(!sourceStock.length&&!f.receipts.some(r=>r.purchaseId===purchase.id&&r.destination==='warehouse'&&r.quantity>0))continue;
+    if(!sourceStock.length&&!f.receipts.some(r=>r.purchaseId===purchase.id&&!r.reversed&&r.destination==='warehouse'&&r.quantity>0))continue;
     const lots = sourceStock.filter(s => s.unit === unit && s.sourceKind !== 'claimReturn' && s.available > 0).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
     for (const lot of lots) {
       let allowance = sum([freeQuantity(lot), ...(lot.reservations || []).filter(r => !isSampleLoanHold(r)&&r.orderId === line.orderId && r.lineId === line.lineId).map(reservationOpen)]);

@@ -410,7 +410,7 @@ export function settlementSuggestedPrepaymentMinor(root: Root, settlement: Pick<
 }
 export function settlementReceipts(root: Root, purchaseId: string, exceptSettlementId = '') {
   const pending = new Set(materialDeliveryRows(root).filter(row => row.kind === 'direct' && row.pending !== '0').map(row => row.id));
-  return (root.fulfillment?.receipts || []).filter(r => r.purchaseId === purchaseId).map(r => ({ receipt: r, settled: receiptSettled(root, r.id, exceptSettlementId), pendingReceiver: pending.has(r.id) }));
+  return (root.fulfillment?.receipts || []).filter(r => r.purchaseId === purchaseId && !r.reversed).map(r => ({ receipt: r, settled: receiptSettled(root, r.id, exceptSettlementId), pendingReceiver: pending.has(r.id) }));
 }
 function assertSettlementReceiptsCounted(root: Root, receiptIds: string[]) {
   if (materialDeliveryRows(root).some(row => row.kind === 'direct' && receiptIds.includes(row.id) && row.pending !== '0')) fail('直送物料仍有待点收数量，请先由接收人完成点收', 'PRECONDITION');
@@ -424,7 +424,7 @@ export function shortClosureBlocker(root: Root, purchaseId: string): string {
   if (confirmed.some(x => x.final)) return '合同已完成最终结算';
   if (read(root).settlements.some(x => x.purchaseId === po.id && x.state === 'pending')) return '已有待财务复核结算';
   if (materialDeliveryRows(root).some(row => row.kind === 'direct' && row.purchaseId === po.id && row.pending !== '0')) return '直送物料仍有待点收数量';
-  const receipts = (root.fulfillment?.receipts || []).filter(r => r.purchaseId === po.id);
+  const receipts = (root.fulfillment?.receipts || []).filter(r => r.purchaseId === po.id && !r.reversed);
   if (receipts.some(r => r.quantity > 0 && !receiptSettled(root, r.id))) return '还有未结算的实收，请勾选这些收货做最终结算';
   if (receipts.some(r => r.rejected - receiptReturnedQuantity(r) > 0)) return '还有拒收未登记退换，请先在采购详情登记供应商补发或不再补发';
   if (receipts.some(r => receiptReturnedQuantity(r, 'replace') > 0)) return '有退换登记为供应商补发；补货不再到的，先冲回补发登记、改登不再补发';
@@ -436,7 +436,7 @@ function assertFinalSettlementReceipts(root: Root, purchaseId: string, receiptId
   const direct = materialDeliveryRows(root).filter(row => row.kind === 'direct' && row.purchaseId === purchaseId);
   if (!direct.length) return;
   if (direct.some(row => row.pending !== '0')) fail('直送物料仍有待点收数量，不能最终结算', 'PRECONDITION');
-  if (root.fulfillment.receipts.some(row => row.purchaseId === purchaseId && row.quantity > 0 && !receiptIds.includes(row.id) && !receiptSettled(root, row.id, exceptSettlementId))) fail('仍有未纳入结算的实收记录，不能最终结算', 'PRECONDITION');
+  if (root.fulfillment.receipts.some(row => row.purchaseId === purchaseId && !row.reversed && row.quantity > 0 && !receiptIds.includes(row.id) && !receiptSettled(root, row.id, exceptSettlementId))) fail('仍有未纳入结算的实收记录，不能最终结算', 'PRECONDITION');
 }
 /** 未分配 = 可以再分配到票据的钱；已冲回付款和预付款（等结算抵扣）都不算。 */
 export function supplierPaymentUnallocatedMinor(root: Root, payment: SupplierPayment) {
@@ -1026,7 +1026,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       const ids = [...new Set((p.receiptIds as unknown[]).map(v => text(v, '收货记录')))];
       if (ids.length !== p.receiptIds.length) fail('同一条收货记录在本次结算中重复出现');
       const receipts = ids.map(id => (root.fulfillment?.receipts || []).find(r => r.id === id) || fail('收货记录不存在', 'NOT_FOUND'));
-      for (const r of receipts) { if (r.purchaseId !== po.id) fail('收货记录不属于该合同'); if (receiptSettled(root, r.id)) fail(`${r.date} 的收货记录已在其他结算中`, 'CONFLICT'); }
+      for (const r of receipts) { if (r.purchaseId !== po.id) fail('收货记录不属于该合同'); if (r.reversed) fail(`${r.date} 的收货记录已冲回，不能纳入结算`, 'PRECONDITION'); if (receiptSettled(root, r.id)) fail(`${r.date} 的收货记录已在其他结算中`, 'CONFLICT'); }
       assertSettlementReceiptsCounted(root, ids);
       const quantity = receipts.reduce((n, r) => n + r.quantity, 0), rejected = receipts.reduce((n, r) => n + r.rejected, 0);
       if (!closing && quantity <= 0) fail('所选收货记录没有实收合格数量；拒收数量不计入结算');
@@ -1264,7 +1264,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
         return { id: po.id };
       }
       if (po.state !== 'approved') fail(po.state === 'cancelled' ? `${po.code} 已取消` : `${po.code} 待审批，请审批人先退回再作废`, 'PRECONDITION');
-      if ((root.fulfillment?.receipts || []).some(r => r.purchaseId === po.id)) fail(`${po.code} 已有收货记录，不能直接取消；请走结算或拒收退换`, 'PRECONDITION');
+      if ((root.fulfillment?.receipts || []).some(r => r.purchaseId === po.id && !r.reversed)) fail(`${po.code} 已有收货记录，不能直接取消；请先冲回误登记收货，或走结算 / 拒收退换`, 'PRECONDITION');
       const branchIds = new Set(root.productions.filter(branch => branch.sourcePurchaseId === po.id).map(branch => branch.id));
       if ((root.fulfillment?.productionFacts || []).some(fact => branchIds.has(fact.productionId) && fact.completion)) fail(`${po.code} 已有最终完工记录，不能按未执行合同取消；请先处理履约与结算`, 'PRECONDITION');
       if (s.settlements.some(x => x.purchaseId === po.id && (x.state === 'pending' || x.state === 'confirmed'))) fail(`${po.code} 有待复核或已确认的结算，不能取消`, 'PRECONDITION');

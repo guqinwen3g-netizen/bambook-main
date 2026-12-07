@@ -63,7 +63,7 @@ export function transferDestination(po: Pick<FulfillmentPurchase, 'kind' | 'supp
 export function purchaseTransferBlocker(root: MistState, po: FulfillmentPurchase): string {
   if (hasMaterialAtFactory(root, po.id)) return '已有物料交给该加工分支，请先按原交接退回';
   if (po.state !== 'approved') return po.state === 'cancelled' ? `${po.code} 已取消` : `${po.code} 尚未批准；草稿或退回的单据直接改供应商后重新提交即可`;
-  if ((root.fulfillment?.receipts || []).some(r => r.purchaseId === po.id)) return `${po.code} 已有收货，不能整单转移；请按实收结算，剩余数量另行询价建单`;
+  if ((root.fulfillment?.receipts || []).some(r => r.purchaseId === po.id && !r.reversed)) return `${po.code} 已有收货，不能整单转移；请按实收结算，剩余数量另行询价建单`;
   return '';
 }
 const find = (root: Root, id: unknown) => readRfqs(root).find(r => r.id === id) || fail('询价单不存在', 'NOT_FOUND');

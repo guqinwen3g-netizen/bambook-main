@@ -9,7 +9,7 @@ export function openReturnCharges(root: MistState, purchaseId: string): ReturnCh
   const carried = new Set((root.payables?.settlements || []).filter(s => s.purchaseId === purchaseId && (s.state === 'pending' || s.state === 'confirmed')).flatMap(s => s.disputes.map(d => d.returnId).filter(Boolean)));
   const out: ReturnCharge[] = [];
   for (const receipt of root.fulfillment?.receipts || []) {
-    if (receipt.purchaseId !== purchaseId) continue;
+    if (receipt.purchaseId !== purchaseId || receipt.reversed) continue;
     for (const r of receipt.returns || []) {
       if (r.reversed || carried.has(r.id)) continue;
       const amount = Math.round(((r.deduction || 0) + (r.freightBy === 'supplier' ? r.freight || 0 : 0)) * 100) / 100;

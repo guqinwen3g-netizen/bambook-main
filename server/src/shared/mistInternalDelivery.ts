@@ -85,7 +85,7 @@ function sourceCapacity(row:Pick<InternalDelivery,'orderId'|'lineId'|'production
  if(!branch||branch.closed||branch.orderId!==row.orderId||branch.lineId!==row.lineId||!purchase||purchase.orderId!==row.orderId||purchase.lineId!==row.lineId||purchase.state!=='approved'||purchase.unit!==row.unit)fail('内部交付缺少有效的准确生产来源');
  if(row.source.kind==='receipt'){
   const receipt=index.receipts.get(row.source.id);
-  if(!receipt||receipt.purchaseId!==purchase!.id||receipt.destination!=='supplier'||receipt.materialDelivery)fail('请选择该分支已登记的直接回交记录');
+  if(!receipt||receipt.reversed||receipt.purchaseId!==purchase!.id||receipt.destination!=='supplier'||receipt.materialDelivery)fail('请选择该分支已登记的直接回交记录');
   return receipt!.quantity;
  }
  if(row.source.kind!=='stockIssue')fail('内部交付来源类型无效','VALIDATION');
@@ -107,7 +107,7 @@ export function internalDeliverySources(root:MistState,orderId:string):InternalD
   try{assertOrderLineOpen(line);}catch{continue;}
   const branchRemaining=minor(fact.completion.quantity)-plus(active.filter(d=>d.productionId===branch.id).map(d=>internalDeliveryTotals(d).reserved));
   const lineRemaining=minor(line.qty)-plus(active.filter(d=>d.lineId===line.id).map(d=>internalDeliveryTotals(d).reserved));
-  const choices=[...root.fulfillment.receipts.filter(r=>r.purchaseId===branch.sourcePurchaseId&&r.destination==='supplier'&&!r.materialDelivery).map(r=>({source:{kind:'receipt' as const,id:r.id},date:r.date,location:r.location,evidence:r.evidence})),...root.fulfillment.stockMovements.filter(m=>m.kind==='issue'&&index.stock.get(m.stockId)?.purchaseId===branch.sourcePurchaseId).map(m=>({source:{kind:'stockIssue' as const,id:m.id},date:m.at.slice(0,10),location:m.location,evidence:m.note}))];
+  const choices=[...root.fulfillment.receipts.filter(r=>r.purchaseId===branch.sourcePurchaseId&&!r.reversed&&r.destination==='supplier'&&!r.materialDelivery).map(r=>({source:{kind:'receipt' as const,id:r.id},date:r.date,location:r.location,evidence:r.evidence})),...root.fulfillment.stockMovements.filter(m=>m.kind==='issue'&&index.stock.get(m.stockId)?.purchaseId===branch.sourcePurchaseId).map(m=>({source:{kind:'stockIssue' as const,id:m.id},date:m.at.slice(0,10),location:m.location,evidence:m.note}))];
   for(const choice of choices){
    const identity={orderId,lineId:line.id,productionId:branch.id,source:choice.source,unit:line.unit};let capacity:number;
    try{capacity=sourceCapacity(identity,index);}catch{continue;}

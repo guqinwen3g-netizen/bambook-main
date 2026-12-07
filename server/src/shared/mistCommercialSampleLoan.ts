@@ -22,7 +22,7 @@ function origin(state:MistState,sample:FulfillmentSample){
  const completion=state.fulfillment.productionFacts.find(f=>f.productionId===production.id)?.completion;
  if(!completion||state.orders.find(o=>o.id===snapshot.orderId)?.governance?.status!=='approved')fail('商业来源完工或批准事实尚未核实');
  const stocks=state.fulfillment.stock.filter(s=>s.purchaseId===purchase.id&&s.orderId===snapshot.orderId&&s.lineId===snapshot.lineId);
- const receipts=state.fulfillment.receipts.filter(r=>r.purchaseId===purchase.id&&r.quantity>0);
+ const receipts=state.fulfillment.receipts.filter(r=>r.purchaseId===purchase.id&&!r.reversed&&r.quantity>0);
  const warehouse=stocks.length>0||receipts.some(r=>r.destination==='warehouse');
  return{snapshot,basis,purchase,stocks,receipts,warehouse};
 }

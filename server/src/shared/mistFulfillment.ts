@@ -68,6 +68,8 @@ export type FulfillmentProductionFact = {
     observations?: ProductionObservation[];
     release?: { at: string; actor: string; note: string; sampleChecks?: ProductionSampleEvidence[] };
     completion?: { quantityBasis?: {scope:'total'|'size';note:string;version:number}; id: string; quantity: number; sizeQuantities: FulfillmentSizeQuantity[]; date: string; at: string; actor: string; evidence: string; fileIds: string[] };
+    /** 已撤回的误登记最终完工记录（留痕，不静默抹除）。 */
+    reversedCompletions?: Array<NonNullable<FulfillmentProductionFact['completion']> & { reversedAt: string; reversedBy: string; reason: string }>;
     customerAcceptance?: { at: string; actor: string; note: string; completionId: string };
     /** 异常暂停：暂停期间不得推进进度、完工、出运或加工收货；QC 可继续检查。 */
     hold?: FulfillmentProductionHold;
@@ -286,6 +288,8 @@ export type FulfillmentReceipt = {
     returns?: FulfillmentReceiptReturn[];
     /** Keep original acceptance quantities and evidence when goods fail a later receiving check. */
     postReceiptRejections?: { id: string; quantity: number; previousQuantity: number; previousRejected: number; location: string; evidence: string; actor: string; at: string; stockMovementId: string }[];
+    /** 误登记收货冲回留痕（库存未动用、未结算、未开票、未最终完工时允许冲回）。 */
+    reversed?: { at: string; actor: string; reason: string; stockMovementId?: string };
 };
 /** sup19: returnNo / freight / deduction give finance a basis; a deduction (and supplier-borne freight) is carried into the next settlement of the purchase as a dispute line. */
 export type FulfillmentReceiptReturn = { id: string; quantity: number; disposition: 'replace' | 'noReplace'; date: string; evidence: string; returnNo?: string; freight?: number; freightBy?: 'supplier' | 'us'; deduction?: number; actor: string; at: string; reversed?: { at: string; actor: string; reason: string } };
@@ -339,7 +343,7 @@ export type FulfillmentStockMovement = {
     id: string;
     materialDelivery?: MaterialDeliveryLink;
     stockId: string;
-    kind: 'receive' | 'issue' | 'return' | 'move' | 'lock' | 'unlock' | 'scrap' | 'reject' | 'adjust' | 'transferOut' | 'transferIn' | 'reserve' | 'release';
+    kind: 'receive' | 'issue' | 'return' | 'move' | 'lock' | 'unlock' | 'scrap' | 'reject' | 'adjust' | 'transferOut' | 'transferIn' | 'reserve' | 'release' | 'reverse';
     /** Stock count adjustment: the signed difference and the count it belongs to. */
     countId?: string;
     transferId?: string;
@@ -416,7 +420,9 @@ export type FulfillmentShipment = {
     bookingChanges?: Array<{ from: string; to: string; reason: string; fee?: { amount: number; currency: string }; at: string; actor: string }>;
     /** sup46：离港后的到港与客户签收（POD）。 */
     arrival?: { at: string; evidence: string; actor: string };
+    reversedArrivals?: Array<{ at: string; evidence: string; actor: string; reversedAt: string; reversedBy: string; reason: string }>;
     delivered?: { at: string; receiver: string; evidence: string; fileIds: string[]; actor: string };
+    reversedDeliveries?: Array<{ at: string; receiver: string; evidence: string; fileIds: string[]; actor: string; reversedAt: string; reversedBy: string; reason: string }>;
 };
 export type ShipmentTransport = {
     vessel?: string; voyage?: string; forwarder?: string; forwarderRelationId?: string; etd?: string; eta?: string; cutoff?: string;
@@ -710,6 +716,9 @@ export type FulfillmentCommand = ProductionIntakeCommand | ReplacementExportComm
         fileIds: string[];
     };
 } | {
+    type: 'fulfillment.procurement.receive.reverse';
+    payload: { receiptId: string; reason: string };
+} | {
     type: 'fulfillment.procurement.rejectReceived';
     payload: { receiptId: string; quantity: number; location: string; evidence: string; sourceLocation?: string };
 } | {
@@ -742,6 +751,9 @@ export type FulfillmentCommand = ProductionIntakeCommand | ReplacementExportComm
 } | {
     type: 'fulfillment.production.complete';
     payload: { productionId: string; quantity: number; sizeQuantities: FulfillmentSizeQuantity[]; date: string; evidence: string; fileIds: string[] };
+} | {
+    type: 'fulfillment.production.complete.reverse';
+    payload: { productionId: string; reason: string };
 } | {
     type: 'fulfillment.production.acceptCompletion';
     payload: { productionId: string; note: string };
@@ -826,8 +838,14 @@ export type FulfillmentCommand = ProductionIntakeCommand | ReplacementExportComm
     type: 'fulfillment.shipments.arrive';
     payload: { id: string; at: string; evidence: string };
 } | {
+    type: 'fulfillment.shipments.arrive.reverse';
+    payload: { id: string; reason: string };
+} | {
     type: 'fulfillment.shipments.deliver';
     payload: { id: string; at: string; receiver: string; evidence: string; fileIds: string[] };
+} | {
+    type: 'fulfillment.shipments.deliver.reverse';
+    payload: { id: string; reason: string };
 } | {
     type: 'fulfillment.shipments.ready';
     payload: {
@@ -1010,6 +1028,7 @@ export function fulfillmentPositions(row: PositionedStock): FulfillmentPosition[
     return (row.positions ?? [{ location: row.location, available: row.available }]).filter(position => position.available > 0).map(position => ({ ...position }));
 }
 export function receiptRejectionBlocker(root: MistState, receipt: FulfillmentReceipt): string | null {
+    if (receipt.reversed) return '该收货记录已冲回';
     const purchase = root.fulfillment.purchases.find(row => row.id === receipt.purchaseId);
     if (purchase?.state !== 'approved') return '仅已批准采购可登记拒收';
     if (receipt.destination !== 'warehouse') return '仅入库货物支持收货后拒收';
@@ -1021,6 +1040,55 @@ export function receiptRejectionBlocker(root: MistState, receipt: FulfillmentRec
     const stocks = root.fulfillment.stock.filter(row => row.receiptId === receipt.id && row.purchaseId === purchase.id);
     if (stocks.length !== 1) return '请先核对本次收货对应的库存批次';
     if (stocks[0].available <= 0) return '本次收货已无可用库存';
+    return null;
+}
+/** 误登记收货冲回的前置条件校验：须未最终完工、未结算、未开票、无未冲回退换、且入库批次或下道交接未被后续动用。 */
+export function receiptReversalBlocker(root: MistState, receipt: FulfillmentReceipt): string | null {
+    if (receipt.reversed) return '该收货记录已冲回';
+    const purchase = root.fulfillment.purchases.find(row => row.id === receipt.purchaseId);
+    if (!purchase || purchase.state !== 'approved') return '仅已批准采购可冲回误登记收货';
+    const branch = root.productions.find(row => row.sourcePurchaseId === purchase.id);
+    if (branch && fulfillmentProductionFact(root, branch.id)?.completion) return '请先在生产进度撤回最终完工记录，再冲回收货';
+    if (root.payables?.settlements?.some(row => row.purchaseId === purchase.id && ['pending', 'confirmed'].includes(row.state) && (row.final || row.receiptIds.includes(receipt.id)))) return '请先撤回或冲回对应结算';
+    if (root.payables?.bills.some(row => row.state === 'open' && row.lines.some(line => line.purchaseId === purchase.id))) return '请先作废对应供应商票据';
+    if ((receipt.returns || []).some(row => !row.reversed)) return '请先冲回该次收货下的退换记录';
+    if ((receipt.postReceiptRejections || []).length) return '该次收货已做过收货后拒收处置，不能整笔冲回';
+    if (receipt.materialDelivery && (receipt.materialDelivery.confirmation || receipt.materialDelivery.receivingChecks?.length)) return '下道加工方已登记收料确认或核验，不能直接冲回';
+    if (receipt.destination === 'warehouse' && receipt.quantity > 0) {
+        const stocks = root.fulfillment.stock.filter(row => row.receiptId === receipt.id && row.purchaseId === purchase.id);
+        if (stocks.length !== 1) return '请先核对本次收货对应的库存批次';
+        const stock = stocks[0];
+        if ((stock.reservations || []).some(r => !r.releasedAt)) return '本次收货库存已被预留，请先释放预留';
+        if (root.fulfillment.stockMovements.some(m => m.stockId === stock.id && m.kind !== 'receive')) return '本次收货库存已产生后续变动，不能冲回';
+        const iqcTask = root.fulfillment.qcTasks.find(t => t.kind === 'incoming' && t.incoming?.receiptId === receipt.id);
+        if (iqcTask && (iqcTask.reportIds.length > 0 || iqcTask.incoming?.releasedAt)) return '本次来料已出检验报告或已放行结案，不能直接冲回';
+        if (iqcTask) {
+            if ((stock.locked ?? 0) !== receipt.quantity || stock.available !== 0) return '本次收货待检库存余额已变化，不能冲回';
+        } else if (stock.available !== receipt.quantity || (stock.locked ?? 0) > 0) {
+            return '本次收货库存余额已变化，不能冲回';
+        }
+    }
+    return null;
+}
+/** 误登记最终完工撤回的前置条件校验：未被未取消出运单引用，且来源采购单无待复核/已确认的最终结算。 */
+export function productionCompletionReversalBlocker(root: MistState, productionId: string): string | null {
+    const branch = root.productions.find(row => row.id === productionId);
+    if (!branch) return '生产分支不存在';
+    if (branch.closed) return '生产分支已关闭';
+    const fact = fulfillmentProductionFact(root, branch.id);
+    if (!fact?.completion) return '尚未登记最终完工';
+    const shipment = root.fulfillment.shipments.find(s => s.state !== 'cancelled' && s.lines.some(line => line.productionId === branch.id));
+    if (shipment) return `生产分支已被出运单 ${shipment.code} 引用，请先取消或移出对应出运`;
+    if (branch.sourcePurchaseId && root.payables?.settlements?.some(row => row.purchaseId === branch.sourcePurchaseId && row.final && ['pending', 'confirmed'].includes(row.state))) return '来源采购单已有待复核或已确认的最终结算，请先撤回或冲回结算';
+    return null;
+}
+export function shipmentArrivalReversalBlocker(s: FulfillmentShipment): string | null {
+    if (s.state !== 'departed' || !s.arrival) return '尚未登记到港';
+    if (s.delivered) return '已登记客户签收，请先撤回签收记录';
+    return null;
+}
+export function shipmentDeliveryReversalBlocker(s: FulfillmentShipment): string | null {
+    if (s.state !== 'departed' || !s.delivered) return '尚未登记客户签收';
     return null;
 }
 function mutablePositions(row: PositionedStock) {
@@ -2025,6 +2093,21 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             audit(root, ctx, 'production', branch.id, `登记最终完工 ${quantity}，待最终生产QC`);
             return { id: branch.id, completionId: fact.completion!.id };
         }
+        case 'fulfillment.production.complete.reverse': {
+            const blocker = productionCompletionReversalBlocker(root, p.productionId);
+            if (blocker) fail(blocker, 'PRECONDITION');
+            const branch = liveBranch(root, p.productionId), fact = productionFact(root, branch.id), reason = text(p.reason, '撤回原因');
+            const prior = fact.completion!;
+            (fact.reversedCompletions ||= []).push({ ...prior, reversedAt: ctx.now, reversedBy: ctx.actorName, reason });
+            delete fact.completion;
+            delete fact.customerAcceptance;
+            fact.revision++;
+            const purchase = branch.sourcePurchaseId ? f.purchases.find(row => row.id === branch.sourcePurchaseId) : undefined;
+            branch.pct = purchase && purchase.quantity > 0 ? Math.min(100, Math.round(purchase.received / purchase.quantity * 100)) : Math.min(branch.pct, 90);
+            if (branch.col === 'qc' && branch.pct < 100) branch.col = branch.pct <= 0 ? 'cut' : 'sew';
+            audit(root, ctx, 'production', branch.id, `撤回误登记最终完工（原数量 ${prior.quantity}）：${reason}`, { view: 'production-board', id: branch.id, productionId: branch.id }, notificationOwners(root, 'production', branch.id));
+            return { id: branch.id, reversedCompletionId: prior.id };
+        }
         case 'fulfillment.production.acceptCompletion': {
             const branch = liveBranch(root, p.productionId), fact = productionFact(root, branch.id);
             if (!fact.completion || fact.completion.quantity === branch.qty) fail('当前没有需客户接受的完工数量差异');
@@ -2433,6 +2516,35 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             audit(root,ctx,'procurement',purchase.id,`登记真实交付 ${quantity} ${purchase.unit}${purchase.received !== purchase.quantity ? ' · 数量差异待处理' : ''}`,{ view: 'orders/detail', id: purchase.orderId, orderLineId: purchase.lineId },notificationOwners(root,'procurement',purchase.id));
             return { id, purchaseId: purchase.id };
         }
+        case 'fulfillment.procurement.receive.reverse': {
+            const receipt = get(f.receipts, p.receiptId, '收货记录');
+            const blocker = receiptReversalBlocker(root, receipt);
+            if (blocker) fail(blocker, 'PRECONDITION');
+            const purchase = get(f.purchases, receipt.purchaseId, '采购');
+            const reason = text(p.reason, '冲回原因');
+            let stockMovementId: string | undefined;
+            if (receipt.destination === 'warehouse' && receipt.quantity > 0) {
+                const stock = f.stock.find(row => row.receiptId === receipt.id && row.purchaseId === purchase.id)!;
+                const iqcTask = f.qcTasks.find(t => t.kind === 'incoming' && t.incoming?.receiptId === receipt.id);
+                if (iqcTask?.incoming) { iqcTask.incoming.releasedAt = ctx.now; iqcTask.state = 'reported'; }
+                stock.available = 0;
+                if (stock.locked !== undefined) stock.locked = 0;
+                if (stock.onHand !== undefined) stock.onHand = 0;
+                if (stock.positions) stock.positions = [];
+                stockMovementId = ctx.id();
+                f.stockMovements.push({ id: stockMovementId, stockId: stock.id, kind: 'reverse', quantity: receipt.quantity, location: receipt.location, person: purchase.supplier, note: `冲回误登记收货：${reason}`, at: ctx.now, actor: ctx.actorName });
+            }
+            receipt.reversed = { at: ctx.now, actor: ctx.actorName, reason, ...(stockMovementId ? { stockMovementId } : {}) };
+            purchase.received = Math.max(0, sum([purchase.received, -receipt.quantity]));
+            const branch = root.productions.find(job => job.sourcePurchaseId === purchase.id && !job.closed);
+            if (branch) {
+                productionFact(root, branch.id).revision++;
+                branch.pct = purchase.quantity > 0 ? Math.min(100, Math.round(purchase.received / purchase.quantity * 100)) : 0;
+                if (branch.col === 'qc' && branch.pct < 100) branch.col = branch.pct <= 0 ? 'cut' : 'sew';
+            }
+            audit(root, ctx, 'procurement', purchase.id, `冲回误登记交付 ${receipt.quantity} ${purchase.unit}：${reason}`, { view: 'procurement', id: purchase.id }, notificationOwners(root, 'procurement', purchase.id));
+            return { id: receipt.id, purchaseId: purchase.id };
+        }
         case 'fulfillment.procurement.rejectReceived': {
             const receipt = get(f.receipts, p.receiptId, '收货记录');
             const blocker = receiptRejectionBlocker(root, receipt);
@@ -2466,6 +2578,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
         }
         case 'fulfillment.procurement.return': {
             const receipt = get(f.receipts, p.receiptId, '收货记录');
+            if (receipt.reversed) fail('该收货记录已冲回', 'PRECONDITION');
             const purchase = get(f.purchases, receipt.purchaseId, '采购');
             if (purchase.state !== 'approved') fail('仅已批准采购可登记退换', 'PRECONDITION');
             const quantity = qty(p.quantity, '退换数量'), date = day(p.date, '退换日期'), evidence = text(p.evidence, '退换依据');
@@ -2803,6 +2916,16 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             audit(root,ctx,'shipment',s.id,'已登记到港',{ view: 'shipments', id: s.id },notificationOwners(root,'shipment',s.id));
             return { id: s.id };
         }
+        case 'fulfillment.shipments.arrive.reverse': {
+            const s = get(f.shipments, p.id, '出运');
+            const blocker = shipmentArrivalReversalBlocker(s);
+            if (blocker) fail(blocker, 'PRECONDITION');
+            const reason = text(p.reason, '撤回原因'), prior = s.arrival!;
+            (s.reversedArrivals ||= []).push({ ...prior, reversedAt: ctx.now, reversedBy: ctx.actorName, reason });
+            delete s.arrival;
+            audit(root, ctx, 'shipment', s.id, `撤回误登记到港：${reason}`, { view: 'shipments', id: s.id }, notificationOwners(root, 'shipment', s.id));
+            return { id: s.id };
+        }
         case 'fulfillment.shipments.deliver': {
             const s = get(f.shipments, p.id, '出运');
             if (s.state !== 'departed') fail('出运尚未离港');
@@ -2811,6 +2934,16 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             if ((s.arrival?.at || s.departedAt || '') > at) fail('签收不得早于到港 / 离港');
             s.delivered = { at, receiver: text(p.receiver, '签收人'), evidence: text(p.evidence, '签收依据（POD）'), fileIds: files(root, p.fileIds), actor: ctx.actorName };
             audit(root,ctx,'shipment',s.id,`客户已签收：${s.delivered.receiver}`,{ view: 'shipments', id: s.id },notificationOwners(root,'shipment',s.id));
+            return { id: s.id };
+        }
+        case 'fulfillment.shipments.deliver.reverse': {
+            const s = get(f.shipments, p.id, '出运');
+            const blocker = shipmentDeliveryReversalBlocker(s);
+            if (blocker) fail(blocker, 'PRECONDITION');
+            const reason = text(p.reason, '撤回原因'), prior = s.delivered!;
+            (s.reversedDeliveries ||= []).push({ ...prior, reversedAt: ctx.now, reversedBy: ctx.actorName, reason });
+            delete s.delivered;
+            audit(root, ctx, 'shipment', s.id, `撤回误登记客户签收（原签收人 ${prior.receiver}）：${reason}`, { view: 'shipments', id: s.id }, notificationOwners(root, 'shipment', s.id));
             return { id: s.id };
         }
         case 'fulfillment.shipments.ready': {
