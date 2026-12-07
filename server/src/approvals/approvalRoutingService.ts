@@ -37,6 +37,11 @@ export interface ReviewerResolution {
   departmentSnapshotId: string;
 }
 
+/** 组织审批链：第一顺位为直管上属（reviewerIds[0]），后续依次为上级部门负责人与公司高层领导（均可主动审批，逾期或主动提级后进入待办）。 */
+export interface ReviewerChainResolution extends ReviewerResolution {
+  reviewerIds: string[];
+}
+
 export interface OrderMainReviewerResolution {
   reviewerIds: string[];
   departmentSnapshotId: string;
@@ -227,6 +232,37 @@ export function createApprovalRoutingService(opts: ApprovalRoutingServiceOptions
     return adminFallback(requesterId, 'FALLBACK_ADMIN', departmentSnapshotId);
   }
 
+  /**
+   * 组织审批链：沿直管上属 → 上级部门负责人 → 公司高层领导（ADMIN/SUPER_ADMIN）逐级向上收集，
+   * 始终保证 reviewerIds[0] 为第一顺位直管上属，后续为更高层可主动审批人（排除申请人本人、去重）。
+   */
+  async function resolveReviewerChainByDepartment(requesterId: string, client?: any): Promise<ReviewerChainResolution> {
+    const requestCompany = opts.companyId !== undefined ? opts.companyId : currentCompanyId();
+    if (client && client !== prisma || requestCompany !== companyId) return createApprovalRoutingService({ prisma: client ?? prisma, companyId: requestCompany, eligibleReviewerIds }).resolveReviewerChainByDepartment(requesterId);
+    const primary = await resolveReviewerByDepartment(requesterId);
+    const { dept } = await requesterSource(requesterId);
+    const chain = new Set<string>([primary.reviewerId]);
+    const seen = new Set<string>();
+    let cursor: string | null = dept?.status === 'active' ? dept.id : null;
+    for (let depth = 0; depth < MAX_UPSTREAM_DEPTH && cursor && !seen.has(cursor); depth++) {
+      seen.add(cursor);
+      const current = await readDepartment(cursor);
+      if (!current || current.status !== 'active') break;
+      if (current.headId && current.headId !== requesterId) {
+        const head = await findActiveUser(current.headId);
+        if (head) chain.add(head.id);
+      }
+      cursor = current.parentId;
+    }
+    const leaders = await prisma.userRole.findMany({
+      where: { ...roleWhere(ADMIN_FALLBACK_ROLE_IDS), userId: { not: requesterId }, user: candidateUserWhere() },
+      orderBy: { createdAt: 'asc' },
+      select: { userId: true },
+    });
+    for (const leader of leaders) chain.add(leader.userId);
+    return { ...primary, reviewerIds: [...chain] };
+  }
+
   /** Main contracts use the same organization authority, with D10's qualified self/backup policy. */
   async function resolveOrderMainReviewers(requesterId: string, client?: any): Promise<OrderMainReviewerResolution> {
     const requestCompany = opts.companyId !== undefined ? opts.companyId : currentCompanyId();
@@ -296,7 +332,7 @@ export function createApprovalRoutingService(opts: ApprovalRoutingServiceOptions
     throw noReviewerError(requesterId, departmentSnapshotId, '索赔须配置有效 ADMIN 总领导；多位候选时请明确部门领导后重新提交');
   }
 
-  return { resolveReviewerByDepartment, resolveOrderMainReviewers, resolveRequesterDepartmentSnapshot, resolveSubmittedOrderMainReviewers, resolveClaimLeader };
+  return { resolveReviewerByDepartment, resolveReviewerChainByDepartment, resolveOrderMainReviewers, resolveRequesterDepartmentSnapshot, resolveSubmittedOrderMainReviewers, resolveClaimLeader };
 }
 
 export type ApprovalRoutingService = ReturnType<typeof createApprovalRoutingService>;

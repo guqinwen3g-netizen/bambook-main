@@ -1627,9 +1627,9 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
   "types": {
    "Input": "Omit<T,keyof RecordBase|'status'> & {fileIds?:string[];note?:string}",
    "RecordBase": "{ id:string; createdAt:string; updatedAt:string; fileIds:string[]; note:string }",
-   "MarketQuotation": "RecordBase & { code:string; customerId:string; currency:string; season:string; validUntil:string; deliveryTerms:string; paymentTerms:string; status:'Draft'|'Sent'|'Accepted'|'Rejected'|'Expired'; lines:MarketQuoteLine[]; total:string; deliveryEvidence:string; responseEvidence:string; approval:MarketQuoteApproval|null; approvalHistory?:MarketQuoteApproval[]; requiresApproval?:boolean; convertedOrderId:string|null; fxRate?:string; revision?:number; rootId?:string; previousId?:string;costingSnapshots?:QuoteCostSnapshot[];feedback?:QuoteFeedbackRecord[]; documents?:QuoteDocumentRecord[] }",
+   "MarketQuotation": "RecordBase & { code:string; customerId:string; currency:string; season:string; validUntil:string; deliveryTerms:string; paymentTerms:string; status:'Draft'|'Sent'|'Accepted'|'Rejected'|'Expired'|'Voided'; lines:MarketQuoteLine[]; total:string; deliveryEvidence:string; responseEvidence:string; approval:MarketQuoteApproval|null; approvalHistory?:MarketQuoteApproval[]; requiresApproval?:boolean; convertedOrderId:string|null; fxRate?:string; revision?:number; rootId?:string; previousId?:string;costingSnapshots?:QuoteCostSnapshot[];feedback?:QuoteFeedbackRecord[]; documents?:QuoteDocumentRecord[] }",
    "MarketQuoteLine": "{ id:string; productId:string; sourceDevId:string; sourceVersionId:string; name:string; style:string; specification:string; qty:string; unit:string; price:string; cost:string; amount:string; costBasis?:'product'|'unverified'; pricingTrialId?:string; specs?:QuoteLineSpecs; marginFloor?:FrozenMarginFloor; family?:QuoteFamily|null; conversion?:QuoteLineConversion; skipped?:QuoteLineSkip }",
-   "MarketQuoteApproval": "{ id:string; requesterId:string; reviewerId:string; status:'pending'|'approved'|'rejected'; submittedAt:string; decidedAt?:string; note?:string; details:Array<{label:string;value:string}>; fileIds:string[]; costingRefs?:Array<{lineId:string;snapshotId:string;modelVersion:string}>; pricingTrialRefs?:Array<{lineId:string;trialId:string;position:number;unit:string}> }",
+   "MarketQuoteApproval": "{ id:string; requesterId:string; reviewerId:string; reviewerIds?:string[]; status:'pending'|'approved'|'rejected'; submittedAt:string; decidedAt?:string; decidedBy?:string; decidedByName?:string; note?:string; details:Array<{label:string;value:string}>; fileIds:string[]; costingRefs?:Array<{lineId:string;snapshotId:string;modelVersion:string}>; pricingTrialRefs?:Array<{lineId:string;trialId:string;position:number;unit:string}> }",
    "QuoteCostSnapshot": "{ historyEvidence?: import(\"./mistQuotationHistoryEvidence\").QuoteHistoryEvidence; id: string; quotationId: string; lineId: string; modelVersion: string; createdAt: string; actorId: string; actor: string; input: QuoteCostInput; result: QuoteCostResult; appliedPrice: boolean; target: { customerId: string; quoteCode: string; currency: string; deliveryTerms: string; paymentTerms: string; validUntil: string; line: MarketQuoteLine; }; supplier: { id: string; name: string; code: string } | null; files: Array<{ id: string; name: string; createdAt: string; size: number }>; }",
    "QuoteFeedbackRecord": "{ id: string; quotationId: string; createdAt: string; actorId: string; actor: string; input: QuoteFeedbackInput; target: { code: string; revision: number; customerId: string; customerName: string; status: MarketQuotation[\"status\"]; convertedOrderId: string | null; currency: string; total: string; validUntil: string; deliveryTerms: string; paymentTerms: string; lines: MarketQuoteLine[]; costingSnapshotIds: string[]; }; files: Array<{ id: string; name: string; size: number; createdAt: string }>; }",
    "QuoteDocumentRecord": "{ id: string; quotationId: string; revision: number; draft: boolean; fileId: string; fileName: string; sha256: string; bytes: number; templateVersion: number; snapshotFingerprint: string; snapshot: QuoteDocumentSnapshot; generatedAt: string; generatedBy: string; generatedById: string }"
@@ -1645,10 +1645,10 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
   "type": "market.quotation.status",
   "payload": "{id:string;status:MarketQuotation['status'];evidence:string;/** ord22：客户只接受部分条目时列出接受的条目，其余标记不再转。 */acceptLineIds?:string[]}",
   "types": {
-   "MarketQuotation": "RecordBase & { code:string; customerId:string; currency:string; season:string; validUntil:string; deliveryTerms:string; paymentTerms:string; status:'Draft'|'Sent'|'Accepted'|'Rejected'|'Expired'; lines:MarketQuoteLine[]; total:string; deliveryEvidence:string; responseEvidence:string; approval:MarketQuoteApproval|null; approvalHistory?:MarketQuoteApproval[]; requiresApproval?:boolean; convertedOrderId:string|null; fxRate?:string; revision?:number; rootId?:string; previousId?:string;costingSnapshots?:QuoteCostSnapshot[];feedback?:QuoteFeedbackRecord[]; documents?:QuoteDocumentRecord[] }",
+   "MarketQuotation": "RecordBase & { code:string; customerId:string; currency:string; season:string; validUntil:string; deliveryTerms:string; paymentTerms:string; status:'Draft'|'Sent'|'Accepted'|'Rejected'|'Expired'|'Voided'; lines:MarketQuoteLine[]; total:string; deliveryEvidence:string; responseEvidence:string; approval:MarketQuoteApproval|null; approvalHistory?:MarketQuoteApproval[]; requiresApproval?:boolean; convertedOrderId:string|null; fxRate?:string; revision?:number; rootId?:string; previousId?:string;costingSnapshots?:QuoteCostSnapshot[];feedback?:QuoteFeedbackRecord[]; documents?:QuoteDocumentRecord[] }",
    "RecordBase": "{ id:string; createdAt:string; updatedAt:string; fileIds:string[]; note:string }",
    "MarketQuoteLine": "{ id:string; productId:string; sourceDevId:string; sourceVersionId:string; name:string; style:string; specification:string; qty:string; unit:string; price:string; cost:string; amount:string; costBasis?:'product'|'unverified'; pricingTrialId?:string; specs?:QuoteLineSpecs; marginFloor?:FrozenMarginFloor; family?:QuoteFamily|null; conversion?:QuoteLineConversion; skipped?:QuoteLineSkip }",
-   "MarketQuoteApproval": "{ id:string; requesterId:string; reviewerId:string; status:'pending'|'approved'|'rejected'; submittedAt:string; decidedAt?:string; note?:string; details:Array<{label:string;value:string}>; fileIds:string[]; costingRefs?:Array<{lineId:string;snapshotId:string;modelVersion:string}>; pricingTrialRefs?:Array<{lineId:string;trialId:string;position:number;unit:string}> }",
+   "MarketQuoteApproval": "{ id:string; requesterId:string; reviewerId:string; reviewerIds?:string[]; status:'pending'|'approved'|'rejected'; submittedAt:string; decidedAt?:string; decidedBy?:string; decidedByName?:string; note?:string; details:Array<{label:string;value:string}>; fileIds:string[]; costingRefs?:Array<{lineId:string;snapshotId:string;modelVersion:string}>; pricingTrialRefs?:Array<{lineId:string;trialId:string;position:number;unit:string}> }",
    "QuoteCostSnapshot": "{ historyEvidence?: import(\"./mistQuotationHistoryEvidence\").QuoteHistoryEvidence; id: string; quotationId: string; lineId: string; modelVersion: string; createdAt: string; actorId: string; actor: string; input: QuoteCostInput; result: QuoteCostResult; appliedPrice: boolean; target: { customerId: string; quoteCode: string; currency: string; deliveryTerms: string; paymentTerms: string; validUntil: string; line: MarketQuoteLine; }; supplier: { id: string; name: string; code: string } | null; files: Array<{ id: string; name: string; createdAt: string; size: number }>; }",
    "QuoteFeedbackRecord": "{ id: string; quotationId: string; createdAt: string; actorId: string; actor: string; input: QuoteFeedbackInput; target: { code: string; revision: number; customerId: string; customerName: string; status: MarketQuotation[\"status\"]; convertedOrderId: string | null; currency: string; total: string; validUntil: string; deliveryTerms: string; paymentTerms: string; lines: MarketQuoteLine[]; costingSnapshotIds: string[]; }; files: Array<{ id: string; name: string; size: number; createdAt: string }>; }",
    "QuoteDocumentRecord": "{ id: string; quotationId: string; revision: number; draft: boolean; fileId: string; fileName: string; sha256: string; bytes: number; templateVersion: number; snapshotFingerprint: string; snapshot: QuoteDocumentSnapshot; generatedAt: string; generatedBy: string; generatedById: string }"
@@ -1658,6 +1658,11 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
  {
   "type": "market.quotation.submit",
   "payload": "{id:string}",
+  "source": "server/src/shared/mistMarket.ts"
+ },
+ {
+  "type": "market.quotation.void",
+  "payload": "{id:string;reason:string}",
   "source": "server/src/shared/mistMarket.ts"
  },
  {
@@ -2450,6 +2455,11 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
   "type": "report.schedule.stop",
   "payload": "{ id: string }",
   "source": "server/src/shared/mistReportSchedules.ts"
+ },
+ {
+  "type": "review.escalate",
+  "payload": "{ reviewId: string; reason: string }",
+  "source": "server/src/shared/mistWorkspace.ts"
  },
  {
   "type": "rfq.award",

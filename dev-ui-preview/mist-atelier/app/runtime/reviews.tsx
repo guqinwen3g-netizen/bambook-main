@@ -4,13 +4,13 @@ import { uiText, ui } from '../../../../services/interfaceLanguage';
 import React from 'react';
 import { ClipboardCheck } from 'lucide-react';
 import { apiService } from '../../../../services/apiService';
-import type { MistReviewTask } from '../../../../server/src/shared/mistReview';
+import type { MistReviewEscalation, MistReviewQueueRole, MistReviewTask } from '../../../../server/src/shared/mistReview';
 import { IconButton, useToast } from '../../../../components/mist';
 import { useMistSession } from './auth';
 import { useMistWorkspace } from './workspace';
 import { useNav } from '../nav';
 
-export type MistReview = MistReviewTask & { signatureRequired?: boolean; workspaceId: string; workspaceName: string; revision: number; canDecide: boolean; files?: Array<{ id: string; name: string; size: number }>; signatureFileId?: string; /** 本公司投影补齐的本人提交记录，始终只读。 */ local?: boolean };
+export type MistReview = MistReviewTask & { signatureRequired?: boolean; workspaceId: string; workspaceName: string; revision: number; canDecide: boolean; queueRole?: MistReviewQueueRole; escalation?: MistReviewEscalation; canEscalate?: boolean; files?: Array<{ id: string; name: string; size: number }>; signatureFileId?: string; /** 本公司投影补齐的本人提交记录，始终只读。 */ local?: boolean };
 function reviewFilePath(row: MistReview, fileId: string): string {
   const base = row.local ? '/api/mist/workspaces/' + encodeURIComponent(row.workspaceId) : '/api/mist/reviews/' + encodeURIComponent(row.workspaceId) + '/' + encodeURIComponent(row.id);
   return base + '/files/' + encodeURIComponent(fileId);
@@ -30,6 +30,8 @@ export type MistReviewQueue = {
   refresh: () => Promise<void>; clearError: () => void;
   /** 保存一次审批决定；成功返回 true。失败时保留恢复记录（网络/服务端异常）或给出明确原因（4xx）。 */
   decide: (row: MistReview, decision: 'approved' | 'rejected', note: string, signature?: { svg: string }) => Promise<boolean>;
+  /** 第一顺位直管上属主动提级上报给更高层审批人。 */
+  escalate: (row: MistReview, reason: string) => Promise<boolean>;
   recover: () => Promise<void>; download: (row: MistReview, file: { id: string; name: string }) => Promise<void>;
 };
 
@@ -110,6 +112,19 @@ export function MistReviewProvider({ children }: { children: React.ReactNode }) 
     if (intent) { setError('上一次审批结果待核对，请先核对原请求'); return Promise.resolve(false); }
     return execute({ workspaceId: row.workspaceId, reviewId: row.id, requestId: crypto.randomUUID(), expectedRevision: row.revision, decision, note: note.trim(), ...(signature ? { signature } : {}) });
   };
+  const escalate = async (row: MistReview, reason: string) => {
+    if (row.local || !row.canEscalate) { setError('当前不可提级上报'); return false; }
+    if (!loaded || readError || locked.current || identity !== ref.current) return false;
+    locked.current = true; setBusy(true); setError('');
+    try {
+      await call('/' + encodeURIComponent(row.workspaceId) + '/' + encodeURIComponent(row.id) + '/escalate', { requestId: crypto.randomUUID(), expectedRevision: row.revision, reason: reason.trim() });
+      if (identity !== ref.current) return false;
+      toast('已提级上报给上级审批'); await refresh(); await refreshCurrentWorkspace(row.workspaceId); return true;
+    } catch (e: any) {
+      if (identity === ref.current) setError(e instanceof Error ? e.message : '提级上报未完成');
+      return false;
+    } finally { if (identity === ref.current) { locked.current = false; setBusy(false); } }
+  };
   const recover = async () => {
     if (!intent || locked.current) return; setBusy(true);
     try {
@@ -128,13 +143,13 @@ export function MistReviewProvider({ children }: { children: React.ReactNode }) 
       const url = URL.createObjectURL(bytes), link = document.createElement('a'); link.href = url; link.download = file.name; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (e) { if (identity === ref.current) setError(e instanceof Error ? e.message : '附件读取失败'); }
   };
-  const value: MistReviewQueue = { rows, loaded, readError, error, busy, intent, refresh, clearError: () => setError(''), decide, recover, download };
+  const value: MistReviewQueue = { rows, loaded, readError, error, busy, intent, refresh, clearError: () => setError(''), decide, escalate, recover, download };
   return <ReviewContext.Provider value={value}>{uiText(children)}</ReviewContext.Provider>;
 }
 
 /** 顶栏入口：有待我决定的审批或待核对的审批结果时显示红点，点击进入“审批与放行”。 */
 export function MistReviewButton() {
   const reviews = useMistReviews(), nav = useNav();
-  const waiting = reviews.readError ? 0 : reviews.rows.filter(r => r.canDecide).length;
+  const waiting = reviews.readError ? 0 : reviews.rows.filter(r => r.status === 'pending' && r.canDecide && r.queueRole !== 'higher_standby').length;
   return <IconButton icon={ClipboardCheck} label={uiText(waiting ? `审批与放行（${waiting} 项待我审批）` : '审批与放行')} dot={!!reviews.intent || waiting > 0} onClick={() => nav.go('approvals')} />;
 }
