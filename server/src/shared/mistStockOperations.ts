@@ -5,8 +5,8 @@
  */
 import { MistCommandError, type MistContext, type MistState, type MistCommandResult } from './mistWorkspace';
 import { reviewDecision, type MistReviewTask } from './mistReview';
-import { addAtPosition, consumeReservations, freeQuantity, removeAtPosition, reservationOpen, stockIssueRemaining, OTHER_RECEIPT_REASONS, type FulfillmentShipment, type FulfillmentStock, type OtherReceiptReason, type StockRoll } from './mistFulfillment';
-import {isSampleLoanHold,stockSampleLoanQuantity} from './mistStockSampleLoan';
+import { addAtPosition, consumeReservations, freeQuantity, fulfillmentPositions, removeAtPosition, reservationOpen, stockIssueRemaining, OTHER_RECEIPT_REASONS, type FulfillmentShipment, type FulfillmentStock, type OtherReceiptReason, type ShipmentLine, type StockRoll } from './mistFulfillment';
+import {isSampleLoanHold,ordinarySampleLoanReserved,stockSampleLoanQuantity} from './mistStockSampleLoan';
 import {unresolvedCommercialLoanSource,commercialSampleDepartureBlocker} from './mistCommercialSampleLoan';
 import { mistBusinessDate, nextBusinessCode } from './mistBusinessClock';
 
@@ -66,6 +66,7 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
       return { id };
     }
     case 'fulfillment.stock.reserve': {
+      if (Object.prototype.hasOwnProperty.call(p, 'shipmentId')) fail('出运预留须从原出运请求办理');
       if(['sampleLoan','sampleLoanAllocations'].some(key=>Object.prototype.hasOwnProperty.call(p,key)))fail('商业借样占用须从原样品借出办理');
       const stock = stockOf(root, p.stockId); ordinary(stock); const unresolved=unresolvedCommercialLoanSource(root,stock);if(unresolved)fail(unresolved);
       const line = root.orderLines.find(l => l.id === p.lineId && l.orderId === p.orderId); if (!line) return fail('请选择准确的订单条目');
@@ -81,6 +82,7 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
       const stock = stockOf(root, p.stockId), r = stock.reservations?.find(x => x.id === p.reservationId && reservationOpen(x) > 0);
       if (!r) return fail('没有有效预留', 'NOT_FOUND');
       if(isSampleLoanHold(r))fail('商业借样占用只能按原借出归还释放');
+      if (r.shipmentId) fail('出运预留须从原出运请求释放', 'PRECONDITION');
       r.releasedAt = ctx.now; r.releasedBy = ctx.actorName; r.releaseReason = text(p.reason, '释放原因', 500);
       f.stockMovements.push({ id: ctx.id(), stockId: stock.id, kind: 'release', quantity: reservationOpen({ ...r, releasedAt: undefined }), location: stock.location, person: ctx.actorName, note: text(p.reason, '释放原因', 500), at: ctx.now, actor: ctx.actorName });
       event(root, ctx, stock.id, `释放预留：${r.releaseReason}`);
@@ -146,6 +148,8 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
         const stock = stockOf(root, line.stockId);const unresolved=unresolvedCommercialLoanSource(root,stock);if(unresolved)fail(unresolved);
         const now = (stock.positions ?? [{ location: stock.location, available: stock.available }]).find(pos => pos.location === line.location)?.available ?? 0;
         if (now !== line.book) fail(`${stock.name} 在 ${line.location} 的账面已变化，请重新盘点`, 'CONFLICT');
+      if (line.difference < 0 && -line.difference > freeQuantity(stock) && stock.reservations?.some(row => row.shipmentId && reservationOpen(row) > 0))
+        fail('盘亏涉及出运已预留货物，请先调整对应出运请求', 'PRECONDITION');
         if (line.difference > 0) addAtPosition(stock, line.difference, line.location); else removeAtPosition(stock, -line.difference, line.location);
         if (stock.onHand !== undefined) stock.onHand = sum([stock.onHand, line.difference]);
         f.stockMovements.push({ id: ctx.id(), stockId: stock.id, kind: 'adjust', quantity: line.difference, location: line.location, person: count.requester, note: `${count.code} 盘${line.difference > 0 ? '盈' : '亏'}：${count.note}`, at: ctx.now, actor: ctx.actorName, countId: count.id });
@@ -159,14 +163,185 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
   return fail('未知库存操作');
 }
 
+export type WarehouseShipmentStockOption = { id: string; lineId: string; productionId?: string; name: string; location: string; available: number };
+
+/** A warehouse lot is shippable only through its actual, still-effective receipt and sales source. */
+function warehouseStockSource(root: MistState, stock: FulfillmentStock) {
+  if (stock.sourceKind === 'claimReturn' || !stock.purchaseId || !stock.receiptId) return;
+  const order = (root.orders || []).find(row => row.id === stock.orderId);
+  const line = (root.orderLines || []).find(row => row.id === stock.lineId && row.orderId === stock.orderId);
+  if (!order || order.governance?.contract.kind === 'internal' || !line || line.unit !== stock.unit) return;
+  const purchase = (root.fulfillment?.purchases || []).find(row => row.id === stock.purchaseId && row.state === 'approved'
+    && row.orderId === stock.orderId && row.lineId === stock.lineId && row.unit === stock.unit);
+  if (!purchase || !(root.fulfillment?.receipts || []).some(row => row.id === stock.receiptId && row.purchaseId === purchase.id
+    && row.destination === 'warehouse' && !row.reversed && row.quantity > 0)) return;
+  const branch = (root.productions || []).find(row => row.sourcePurchaseId === purchase.id && row.orderId === stock.orderId
+    && row.lineId === stock.lineId && !row.closed);
+  if (purchase.kind !== 'material' && branch) return { productionId: branch.id };
+  if (purchase.kind === 'material' && purchase.materialKind === 'fabric' && order.type === 'fabric'
+    && !(root.productions || []).some(row => row.lineId === stock.lineId && !row.closed)) return { productionId: undefined };
+}
+
+/** Exclude only this shipment's unissued hold when replacing an existing allocation. */
+export function warehouseShipmentAvailable(root: MistState, line: Pick<ShipmentLine, 'orderId' | 'lineId' | 'productionId'>, stockId: string, excludeShipmentId?: string): number {
+  const stock = stockOf(root, stockId);
+  const source = warehouseStockSource(root, stock);
+  if (!source || stock.orderId !== line.orderId || stock.lineId !== line.lineId || source.productionId !== line.productionId)
+    fail('库存批次与本票的订单条目或生产分支不一致', 'PRECONDITION');
+  const custodyProblem = unresolvedCommercialLoanSource(root, stock);
+  if (custodyProblem) fail(custodyProblem, 'PRECONDITION');
+  const own = excludeShipmentId ? (stock.reservations ?? []).filter(row => row.shipmentId === excludeShipmentId) : [];
+  return Math.max(0, sum([freeQuantity(stock), ...own.map(reservationOpen)]));
+}
+
+/** Only projects selectable source facts at the caller's visible order/production scope. */
+export function warehouseShipmentStockOptions(root: MistState, visible: MistState): WarehouseShipmentStockOption[] {
+  const lineIds = new Set((visible.orderLines || []).map(line => line.id));
+  const productionIds = new Set((visible.productions || []).map(branch => branch.id));
+  return (root.fulfillment?.stock || []).flatMap(stock => {
+    if (!lineIds.has(stock.lineId)) return [];
+    const source = warehouseStockSource(root, stock);
+    if (!source || source.productionId && !productionIds.has(source.productionId) || unresolvedCommercialLoanSource(root, stock)) return [];
+    const name = [stock.name, stock.batchNumber || stock.dyeLot].filter(Boolean).join(' · ');
+    const location = [(root.fulfillment?.warehouses || []).find(row => row.id === stock.warehouseId)?.name, stock.location].filter(Boolean).join(' · ');
+    return [{ id: stock.id, lineId: stock.lineId, ...source, name, location, available: Math.max(0, freeQuantity(stock)) }];
+  });
+}
+
+function warehouseAllocations(shipment: FulfillmentShipment) {
+  return shipment.lines.flatMap(line => (line.sources ?? []).flatMap(source => source.kind === 'warehouse'
+    ? [{ line, stockId: source.stockId, quantity: source.quantity }] : []));
+}
+
+function shipmentStockHolds(root: MistState, shipmentId: string) {
+  return root.fulfillment.stock.flatMap(stock => (stock.reservations ?? [])
+    .filter(hold => hold.shipmentId === shipmentId && !hold.releasedAt)
+    .map(hold => ({ stock, hold })));
+}
+
+function assertUnissuedHold(hold: ReturnType<typeof shipmentStockHolds>[number]['hold']) {
+  if (hold.issued || ordinarySampleLoanReserved(hold))
+    fail('本票库存在仓库已交货或已借出样品，请先核对原交接', 'PRECONDITION');
+}
+
+function recordShipmentStockHold(root: MistState, stock: FulfillmentStock, shipment: FulfillmentShipment, quantity: number, kind: 'reserve' | 'release', ctx: MistContext) {
+  root.fulfillment.stockMovements.push({ id: ctx.id(), stockId: stock.id, kind, quantity,
+    location: stock.location, person: ctx.actorName, note: `${shipment.code} ${kind === 'reserve' ? '出运预留' : '释放出运预留'}`, at: ctx.now, actor: ctx.actorName });
+}
+
+export function releaseWarehouseShipmentReservations(root: MistState, shipment: FulfillmentShipment, ctx: MistContext): void {
+  const holds = shipmentStockHolds(root, shipment.id);
+  for (const { hold } of holds) assertUnissuedHold(hold);
+  for (const { hold, stock } of holds) {
+    hold.releasedAt = ctx.now;
+    hold.releasedBy = ctx.actorName;
+    hold.releaseReason = `${shipment.code} 调整或取消`;
+    recordShipmentStockHold(root, stock, shipment, hold.quantity, 'release', ctx);
+  }
+}
+
+export function replaceWarehouseShipmentReservations(root: MistState, shipment: FulfillmentShipment, ctx: MistContext): void {
+  const allocations = warehouseAllocations(shipment);
+  if (new Set(allocations.map(row => row.stockId)).size !== allocations.length) fail('同一库存批次在本票只能分配一次');
+  const desired = allocations.map(({ line, stockId, quantity }) => {
+    const stock = stockOf(root, stockId);
+    const available = warehouseShipmentAvailable(root, line, stock.id, shipment.id);
+    if (quantity > available) fail(`来源库存可预留数量不足（可用 ${available} ${stock.unit}）`, 'PRECONDITION');
+    return { line, stock, quantity };
+  });
+  const current = shipmentStockHolds(root, shipment.id);
+  if (desired.length === current.length && desired.every(row => current.some(existing => row.stock.id === existing.stock.id && row.quantity === existing.hold.quantity))) return;
+  releaseWarehouseShipmentReservations(root, shipment, ctx);
+  for (const { line, stock, quantity } of desired) {
+    (stock.reservations ??= []).push({ id: ctx.id(), shipmentId: shipment.id, orderId: line.orderId, lineId: line.lineId,
+      purpose: `${shipment.code} 出运`, quantity, at: ctx.now, actor: ctx.actorName });
+    recordShipmentStockHold(root, stock, shipment, quantity, 'reserve', ctx);
+  }
+}
+
+function warehouseShipmentIssues(root: MistState, shipmentId: string, stockId: string) {
+  return root.fulfillment.stockMovements.filter(move => move.kind === 'issue' && move.stockId === stockId && move.shipmentLink?.shipmentId === shipmentId);
+}
+
+export function warehouseShipmentIssueBlocker(root: MistState, shipment: FulfillmentShipment): string {
+  for (const { line, stockId, quantity } of warehouseAllocations(shipment)) {
+    const issues = warehouseShipmentIssues(root, shipment.id, stockId).filter(issue => issue.shipmentLink?.productionId === (line.productionId ?? ''));
+    if (sum(issues.map(issue => stockIssueRemaining(root, issue.id))) !== quantity) return '本票仓库货物尚未按预留批次完成出库交运';
+  }
+  return '';
+}
+
+export function issueWarehouseShipment(root: MistState, shipment: FulfillmentShipment, stockId: string, ctx: MistContext, evidence: string): string {
+  if (!ctx.actorId) fail('需要真实账号', 'FORBIDDEN');
+  if (shipment.state === 'cancelled' || shipment.state === 'departed') fail('本票不可再办理仓库出运', 'PRECONDITION');
+  const allocation = warehouseAllocations(shipment).find(row => row.stockId === stockId);
+  if (!allocation) return fail('本票未分配该库存批次', 'PRECONDITION');
+  const { line, quantity } = allocation;
+  const stock = stockOf(root, stockId);
+  const hold = stock.reservations?.find(row => row.shipmentId === shipment.id && !row.releasedAt);
+  if (warehouseShipmentIssues(root, shipment.id, stockId).some(issue => stockIssueRemaining(root, issue.id) > 0))
+    fail('本票该库存批次已登记出库', 'PRECONDITION');
+  const available = warehouseShipmentAvailable(root, line, stockId, shipment.id);
+  if (!hold || reservationOpen(hold) !== quantity || quantity > available)
+    return fail('本票库存预留已变化或货物尚未归还，请核对', 'PRECONDITION');
+  const basis = text(evidence, '交运依据');
+  const positions = fulfillmentPositions(stock);
+  if (sum(positions.map(position => position.available)) !== stock.available) fail('位置与库存余额不一致，请先核对', 'PRECONDITION');
+  let remaining = quantity;
+  for (const position of positions) {
+    if (remaining <= 0) break;
+    const take = Math.min(remaining, position.available);
+    const from = removeAtPosition(stock, take, position.location);
+    root.fulfillment.stockMovements.push({ id: ctx.id(), stockId, kind: 'issue', quantity: take, location: shipment.code, sourceLocation: from,
+      person: shipment.consignee, note: basis, at: ctx.now, actor: ctx.actorName,
+      shipmentLink: { shipmentId: shipment.id, productionId: line.productionId ?? '', evidence: basis, actor: ctx.actorName, at: ctx.now } });
+    remaining = sum([remaining, -take]);
+  }
+  hold.issued = quantity;
+  if (stock.onHand !== undefined) stock.onHand = sum([stock.onHand, -quantity]);
+  (shipment.warehouseIssues ??= []).push({ stockId, at: ctx.now, actor: ctx.actorName, actorId: ctx.actorId!, evidence: basis });
+  event(root, ctx, stockId, `${shipment.code} 出库交运 ${quantity} ${stock.unit}`);
+  return stockId;
+}
+
+/** Restores the physical positions when a pre-departure warehouse handover is reversed. */
+export function reverseWarehouseShipmentIssue(root: MistState, shipment: FulfillmentShipment, stockId: string, ctx: MistContext, evidence: string): string {
+  if (!ctx.actorId) fail('需要真实账号', 'FORBIDDEN');
+  if (shipment.state === 'cancelled' || shipment.state === 'departed') fail('已取消或已离港的本票不能撤回仓库出库', 'PRECONDITION');
+  const allocation = warehouseAllocations(shipment).find(row => row.stockId === stockId);
+  if (!allocation) return fail('本票未分配该库存批次', 'PRECONDITION');
+  const stock = stockOf(root, stockId);
+  const hold = stock.reservations?.find(row => row.shipmentId === shipment.id && !row.releasedAt);
+  const summary = shipment.warehouseIssues?.find(row => row.stockId === stockId && !row.reversed);
+  const issues = warehouseShipmentIssues(root, shipment.id, stockId).map(issue => ({ issue, remaining: stockIssueRemaining(root, issue.id) }))
+    .filter(row => row.remaining > 0);
+  const quantity = sum(issues.map(row => row.remaining));
+  if (!summary || !hold || hold.issued !== allocation.quantity || quantity !== allocation.quantity
+    || issues.some(row => !row.issue.sourceLocation || row.issue.shipmentLink?.productionId !== (allocation.line.productionId ?? '')))
+    return fail('原库存出库未登记或交接数量已变，请核对原记录', 'PRECONDITION');
+  const basis = text(evidence, '撤回出库依据');
+  for (const { issue, remaining } of issues) {
+    const location = issue.sourceLocation!;
+    addAtPosition(stock, remaining, location);
+    root.fulfillment.stockMovements.push({ id: ctx.id(), stockId, kind: 'return', quantity: remaining, location, issueId: issue.id,
+      person: ctx.actorName, note: basis, at: ctx.now, actor: ctx.actorName });
+  }
+  hold.issued = 0;
+  if (stock.onHand !== undefined) stock.onHand = sum([stock.onHand, quantity]);
+  summary.reversed = { at: ctx.now, actor: ctx.actorName, actorId: ctx.actorId!, evidence: basis };
+  event(root, ctx, stockId, `${shipment.code} 撤回出库交运 ${quantity} ${stock.unit}`);
+  return stockId;
+}
+
 /**
- * On departure, finished goods of the shipped branches still in our warehouse leave stock with the shipment (oldest lot first).
+ * Preserve inferred departure issues for old shipments. Explicit allocations use actual warehouse issues before departure.
  * Quantities already issued and linked to this shipment by hand are not issued again; reservations for other lines are respected.
  */
 export function autoIssueForDeparture(root: MistState, shipment: FulfillmentShipment, ctx: MistContext): void {
   const borrowed=commercialSampleDepartureBlocker(root,shipment.id);if(borrowed)fail(borrowed,'PRECONDITION');
   const f = root.fulfillment;
   for (const line of shipment.lines) {
+    if (line.sources) continue;
     const branch = root.productions.find(job => job.id === line.productionId);
     const purchase = branch?.sourcePurchaseId ? f.purchases.find(row => row.id === branch.sourcePurchaseId) : undefined;
     if (!branch || !purchase || purchase.kind === 'material' || root.orders.find(o => o.id === line.orderId)?.governance?.contract.kind === 'internal') continue;
@@ -179,7 +354,7 @@ export function autoIssueForDeparture(root: MistState, shipment: FulfillmentShip
     if(!sourceStock.length&&!f.receipts.some(r=>r.purchaseId===purchase.id&&!r.reversed&&r.destination==='warehouse'&&r.quantity>0))continue;
     const lots = sourceStock.filter(s => s.unit === unit && s.sourceKind !== 'claimReturn' && s.available > 0).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
     for (const lot of lots) {
-      let allowance = sum([freeQuantity(lot), ...(lot.reservations || []).filter(r => !isSampleLoanHold(r)&&r.orderId === line.orderId && r.lineId === line.lineId).map(reservationOpen)]);
+      let allowance = sum([freeQuantity(lot), ...(lot.reservations || []).filter(r => !r.shipmentId && !isSampleLoanHold(r)&&r.orderId === line.orderId && r.lineId === line.lineId).map(reservationOpen)]);
       for (const position of (lot.positions ?? [{ location: lot.location, available: lot.available }]).filter(pos => pos.available > 0).map(pos => ({ ...pos }))) {
         if (need <= 0 || allowance <= 0) break;
         const take = Math.min(need, position.available, allowance);

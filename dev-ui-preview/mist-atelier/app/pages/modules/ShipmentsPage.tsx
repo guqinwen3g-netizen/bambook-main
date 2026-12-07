@@ -10,9 +10,9 @@ import { uiText, ui } from '../../../../../services/interfaceLanguage';
 /** 货运管理：业务发起出运 → 后勤核实装箱、订舱与单证 → 资料回业务对客发送 → 实际离港；按面料 / 成衣业务组分开。 */
 import React from 'react';
 import { Anchor, Boxes, CheckCircle2, Download, FileText, Pencil, Plane, Plus, ScrollText, SearchX, Send, Ship, X } from 'lucide-react';
-import { useToast, FormFooter, BackLink, Banner, Button, Card, CardHeader, Checklist, DataTable, Dropdown, EmptyState, Facts, Field, FormGrid, FormSection, KeyValue, MistPage, Mono, PageHeader, Pill, Pipeline, SearchField, Select, Tabs, TextArea, TextInput, TextLink, Timeline, Toolbar, VerticalSteps, type Column, type Tone } from '../../../../../components/mist';
+import { useToast, FormFooter, BackLink, Banner, Button, Card, CardHeader, Checkbox, Checklist, DataTable, Dropdown, EmptyState, Facts, Field, FormGrid, FormSection, KeyValue, MistPage, Mono, PageHeader, Pill, Pipeline, SearchField, Select, Tabs, TextArea, TextInput, TextLink, Timeline, Toolbar, VerticalSteps, type Column, type Tone } from '../../../../../components/mist';
 import type { MistState, MistShipmentReleaseGate } from '../../../../../server/src/shared/mistWorkspace';
-import type { FulfillmentShipment } from '../../../../../server/src/shared/mistFulfillment';
+import type { FulfillmentShipment, ShipmentLine } from '../../../../../server/src/shared/mistFulfillment';
 import {stableJson} from '../../../../../server/src/shared/stableJson';
 import { directFabricFinishedCapacity, fulfillmentSourceLabel, shipmentArrivalReversalBlocker, shipmentCancelBlockers, shipmentDeliveryReversalBlocker, shipmentHandoverBlocker, stockIssueRemaining } from '../../../../../server/src/shared/mistFulfillment';
 import { heldShipmentRelease } from '../../../../../server/src/shared/mistRelationHold';
@@ -45,7 +45,47 @@ function shipmentRequestBasis(state:MistState|null,id:string|undefined,sources:r
 }
 const shippingContractBasis=(state:MistState|null,orderId:string)=>stableJson({order:state?.orders.find(row=>row.id===orderId),terms:state?.fulfillment.shippingTerms.find(row=>row.orderId===orderId)});
 
-type ShipmentEditorDraft={step:number;lines:Array<{source:string;quantity:number|'';factoryConfirmedAt:string}>;form:{portOfLoading:string;portOfDischarge:string;incoterm:string;plannedDate:string;booking:string;note:string}};
+type ShipmentEditorLine = {source:string; quantity:number|''; factoryConfirmedAt:string; dispatchSource:string};
+type ShipmentEditorDraft={step:number;lines:ShipmentEditorLine[];form:{portOfLoading:string;portOfDischarge:string;incoterm:string;plannedDate:string;booking:string;note:string}};
+const handoffChecks = [
+  { key: 'scope', label: '拟发范围确认' },
+  { key: 'terms', label: '收货与贸易条款确认' },
+  { key: 'payment', label: '收款条件核对' },
+] as const;
+const emptyHandoff = {scope:false,terms:false,payment:false};
+const blankShipmentLine = (): ShipmentEditorLine => ({ source:'', quantity:'', factoryConfirmedAt:today(), dispatchSource:'' });
+
+function editableShipmentLines(shipment: FulfillmentShipment): ShipmentEditorLine[] {
+    return shipment.lines.flatMap(line => {
+        const source = line.productionId ? 'production:' + line.productionId : 'line:' + line.lineId;
+        const base = { source, factoryConfirmedAt:line.factoryConfirmedAt };
+        return line.sources?.map(allocation => ({
+            ...base, quantity:allocation.quantity, dispatchSource:allocation.kind === 'factory' ? 'factory' : allocation.stockId,
+        })) ?? [{...base, quantity:line.quantity, dispatchSource:''}];
+    });
+}
+
+function groupShipmentLines(lines: ShipmentLine[]): ShipmentLine[] {
+    const groups = new Map<string,ShipmentLine>();
+    for (const line of lines) {
+        const key = line.lineId + ':' + (line.productionId || '');
+        const existing = groups.get(key);
+        if (!existing) {
+            groups.set(key,line);
+            continue;
+        }
+        const allocation = line.sources![0];
+        existing.quantity = round(existing.quantity + line.quantity);
+        if (allocation.kind === 'factory' && (!existing.sources!.some(source => source.kind === 'factory')
+            || line.factoryConfirmedAt > existing.factoryConfirmedAt)) existing.factoryConfirmedAt = line.factoryConfirmedAt;
+        const repeated = existing.sources!.find(source => allocation.kind === 'factory'
+            ? source.kind === 'factory'
+            : source.kind === 'warehouse' && source.stockId === allocation.stockId);
+        if (repeated) repeated.quantity = round(repeated.quantity + allocation.quantity);
+        else existing.sources!.push(allocation);
+    }
+    return [...groups.values()];
+}
 function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
     shipment?: FulfillmentShipment;
     onClose: () => void;
@@ -53,18 +93,20 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
     onCheckTerms?: (orderId: string, draft:ShipmentEditorDraft) => void;
 }) {
     const { state, workspace, run, saving, pending } = useMistWorkspace(), {route}=useNav();
-    const baseline=React.useRef({state,workspaceId:workspace?.id});
-    const liveSource=React.useRef({state,workspaceId:workspace?.id,revision:workspace?.revision});liveSource.current={state,workspaceId:workspace?.id,revision:workspace?.revision};
+    const stockOptions = workspace?.shipmentStockOptions || [];
+    const baseline=React.useRef({state,workspaceId:workspace?.id,stockOptions});
+    const liveSource=React.useRef({state,workspaceId:workspace?.id,revision:workspace?.revision,stockOptions});liveSource.current={state,workspaceId:workspace?.id,revision:workspace?.revision,stockOptions};
     const hasOrderContext=route.section?.startsWith('order:')===true, sourceOrderId=hasOrderContext?route.section!.slice(6):undefined;
     const incomingOrder=state?.orders.find(order=>order.id===sourceOrderId);
     const sourceOrder=incomingOrder&&(!route.customerId||incomingOrder.customerId===route.customerId)?incomingOrder:undefined;
     const invalidSource=hasOrderContext&&!!state&&!sourceOrder;
+    const explicit = !shipment || !!shipment.handoff;
     const heldSources = new Set(shipment ? [] : state?.fulfillment.productionFacts?.filter(fact => fact.hold).map(fact => 'production:' + fact.productionId));
     const sourceOptionsForShipment = sourceOptions(state, false).filter(option => {
         if (!option.value) return true;
         if (option.value.startsWith('production:')) {
             if (heldSources.has(option.value)) return false;
-            return !hasOrderContext || !!sourceOrder && (!!shipment || state?.productions.find(branch => branch.id === option.value.slice(11))?.orderId === sourceOrder.id);
+            return true;
         }
         if (option.value.startsWith('line:') && state) {
             const lineId = option.value.slice(5);
@@ -74,14 +116,15 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
                 .filter(row => row.id !== shipment?.id && row.state !== 'cancelled')
                 .reduce((sum, row) => sum + row.lines.filter(item => item.lineId === lineId && !item.productionId).reduce((n, item) => n + item.quantity, 0), 0);
             if (cap - allocated <= 0) return false;
-            return !hasOrderContext || !!sourceOrder && (!!shipment || state.orderLines.find(row => row.id === lineId)?.orderId === sourceOrder.id);
+            return true;
         }
         return false;
     });
     const [step, setStep] = React.useState(initialDraft?.step??0), [failure, setFailure] = useRouteDraft(''), [busy, setBusy] = React.useState(false);
     const stepRef=useEditorStepFocus(step);
     const stepName=step===0?'来源与数量':step===1?'运输信息':'确认请求';
-    const [lines, setLines] = React.useState<ShipmentEditorDraft['lines']>(initialDraft?.lines||shipment?.lines.map(l => ({ source: l.productionId ? 'production:' + l.productionId : 'line:' + l.lineId, quantity: l.quantity, factoryConfirmedAt: l.factoryConfirmedAt })) || [{ source: '', quantity: '', factoryConfirmedAt: today() }]);
+    const [lines, setLines] = React.useState<ShipmentEditorDraft['lines']>(initialDraft?.lines || (shipment ? editableShipmentLines(shipment) : [blankShipmentLine()]));
+    const [handoff, setHandoff] = React.useState(emptyHandoff);
     const [form, setForm] = React.useState<ShipmentEditorDraft['form']>(initialDraft?.form||{ portOfLoading: shipment?.portOfLoading || '', portOfDischarge: shipment?.portOfDischarge || '', incoterm: shipment?.incoterm || (hasOrderContext?sourceOrder?.governance?.contract.incoterm||'':'FOB'), plannedDate: shipment?.plannedDate || '', booking: shipment?.booking || '', note: shipment?.note || '' });
     let first: ReturnType<typeof parseSource> | undefined;
     try {
@@ -89,7 +132,54 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
             first = parseSource(state, lines[0].source);
     }
     catch { }
-    const terms = state?.fulfillment.shippingTerms.find(term=>term.orderId===(!shipment&&sourceOrder?sourceOrder.id:first?.kind==='orderLine'?first.orderId:undefined));
+    const termsFor = (orderId:string) => state?.fulfillment.shippingTerms.find(term => term.orderId === orderId);
+    const terms = termsFor(first?.kind === 'orderLine' ? first.orderId : sourceOrder?.id || '');
+    const sourceAnchor = sourceOrder || (first?.kind === 'orderLine' ? state?.orders.find(order => order.id === first.orderId) : undefined);
+    const resolveSource = (value:string) => {
+        if (!state || !value) return;
+        try {
+            const source = parseSource(state,value);
+            if (source.kind === 'orderLine') return source;
+        } catch { /* The selected source may have been closed or withdrawn during synchronization. */ }
+    };
+    const lineOptions = (index:number) => sourceOptionsForShipment.filter(option => {
+        if (!option.value || option.value === lines[index].source) return true;
+        if (!sourceAnchor || index === 0 && !sourceOrder) return true;
+        const source = resolveSource(option.value);
+        const order = state?.orders.find(row => row.id === source?.orderId);
+        return !shipment && sourceOrder && index === 0
+            ? order?.id === sourceOrder.id
+            : order?.customerId === sourceAnchor.customerId && order.type === sourceAnchor.type;
+    });
+    const dispatchOptions = (line:ShipmentEditorLine) => {
+        const source = resolveSource(line.source);
+        if (!source) return [emptyOption];
+        const lots = stockOptions.filter(stock => stock.lineId === source.lineId && stock.productionId === source.productionId);
+        const unit = state?.orderLines.find(row => row.id === source.lineId)?.unit || '';
+        return [
+            emptyOption,
+            ...(source.productionId ? [{ value:'factory', label:uiText('工厂直发') }] : []),
+            ...lots.map(stock => {
+                const alreadyAllocated = shipment?.lines.flatMap(row => row.sources || []).reduce((quantity, allocation) =>
+                    allocation.kind === 'warehouse' && allocation.stockId === stock.id ? quantity + allocation.quantity : quantity, 0) || 0;
+                const available = round(stock.available + alreadyAllocated);
+                return {value:stock.id,label:ui`仓库发货 · ${stock.name} · ${stock.location} · 可用 ${available} ${unit}`};
+            }),
+        ];
+    };
+    const missingTermsOrder = lines.map(line => resolveSource(line.source)?.orderId)
+        .find(orderId => orderId && !termsFor(orderId));
+    const paymentTerms = [...new Set(lines.flatMap(line => {
+        const source = resolveSource(line.source);
+        return source ? [source.orderId] : [];
+    }))].flatMap(orderId => {
+        const order = state?.orders.find(row => row.id === orderId);
+        const contract = order?.governance?.contract;
+        return order && contract ? [{
+            label:ui`${order.code} · 收款条件`,
+            value:[contract.paymentNote,contract.preShipmentPercent == null ? '' : ui`出运前累计收款 ${contract.preShipmentPercent}%`].filter(Boolean).join(' · ') || uiText('未记录'),
+        }] : [];
+    });
     const blocked = !state || busy || saving || !!pending || invalidSource;
     // 从货运列表新建时，按所选来源订单的合同贸易术语与交货地点预填，避免默认 FOB 与合同不符。
     const contractOrderId = !shipment && !hasOrderContext && first?.kind === 'orderLine' ? first.orderId : '';
@@ -116,20 +206,30 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
         const values = lines.map(row => {
             const src=parseSource(state,row.source);
             if(src.kind!=='orderLine')throw new Error('出运必须关联订单条目');
-            if(!shipment&&sourceOrder&&src.orderId!==sourceOrder.id)throw new Error('来源分支不属于当前订单');
+            if (!shipment && sourceOrder && row === lines[0] && src.orderId !== sourceOrder.id) throw new Error('来源分支不属于当前订单');
+            if(!termsFor(src.orderId))throw new Error('请先为来源订单核对合同收货条款');
             if(typeof row.quantity!=='number'||!Number.isFinite(row.quantity)||row.quantity<=0)throw new Error('请明确填写本次计划数量');
-            return {orderId:src.orderId,lineId:src.lineId,productionId:src.productionId,quantity:row.quantity,factoryConfirmedAt:row.factoryConfirmedAt};
+            const base = {orderId:src.orderId,lineId:src.lineId,productionId:src.productionId,quantity:row.quantity,factoryConfirmedAt:row.factoryConfirmedAt};
+            if (!explicit) return base;
+            if (!row.dispatchSource || !dispatchOptions(row).some(option => option.value === row.dispatchSource)) throw new Error('请选择本次发货来源');
+            const allocation = row.dispatchSource === 'factory'
+                ? {kind:'factory' as const,quantity:row.quantity}
+                : {kind:'warehouse' as const,stockId:row.dispatchSource,quantity:row.quantity};
+            return {...base,sources:[allocation]};
         });
         if (toleranceChecks.some(t => t.check.verdict === 'over')) throw new Error(OVER_SHIP_REQUIRED + '，请先发起超量出运申请并等待批准');
-        return values;
+        return explicit ? groupShipmentLines(values) : values;
     };
     const save = async () => { if (blocked)
         return; setFailure(''); setBusy(true); try {
         const values = validate();
         const checked=liveSource.current,sources=lines.map(line=>line.source);
         if(!checked.state||!checked.workspaceId||typeof checked.revision!=='number'||!Number.isSafeInteger(checked.revision)||checked.revision<0)throw new Error('出运资料未读取，请重新打开后核对');
-        if(checked.workspaceId!==baseline.current.workspaceId||shipmentRequestBasis(checked.state,shipment?.id,sources)!==shipmentRequestBasis(baseline.current.state,shipment?.id,sources))throw new Error('出运来源已更新，请重新打开后核对');
-        await run({ type: 'fulfillment.shipments.save', payload: { ...(shipment ? { id: shipment.id } : {}), ...form, packingDetailVersion:2, ...(state&&values.some(line=>packingFabricSpecification(state,line.lineId))?{packingColorVersion:1 as const}:{}), consignee: terms!.consignee, mode: terms!.mode, lines: values, fileIds: shipment?.fileIds || [] } },{expectedRevision:checked.revision});
+        const stockIds = new Set(lines.map(line => line.dispatchSource).filter(id => id && id !== 'factory'));
+        const stockBasis = (options:typeof stockOptions) => stableJson(options.filter(option => stockIds.has(option.id)));
+        if(checked.workspaceId!==baseline.current.workspaceId||shipmentRequestBasis(checked.state,shipment?.id,sources)!==shipmentRequestBasis(baseline.current.state,shipment?.id,sources)||stockBasis(checked.stockOptions)!==stockBasis(baseline.current.stockOptions))throw new Error('出运来源已更新，请重新打开后核对');
+        if (explicit && !Object.values(handoff).every(Boolean)) throw new Error('请核对本票交接事项');
+        await run({ type: 'fulfillment.shipments.save', payload: { ...(shipment ? { id: shipment.id } : {}), ...form, packingDetailVersion:2, ...(state&&values.some(line=>packingFabricSpecification(state,line.lineId))?{packingColorVersion:1 as const}:{}), consignee: terms!.consignee, mode: terms!.mode, lines: values, fileIds: shipment?.fileIds || [], ...(explicit ? {handoff:{scope:true,terms:true,payment:true} as const} : {}) } },{expectedRevision:checked.revision});
         onClose();
     }
     catch (e) {
@@ -138,9 +238,76 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
     finally {
         setBusy(false);
     } };
-    const updateLine = (index: number, patch: Partial<typeof lines[number]>) => setLines(all => all.map((l, i) => i === index ? { ...l, ...patch } : l));
-    return <MistPage><BackLink onClick={onClose}>{uiText("返回货运管理")}</BackLink><PageHeader description={uiText(invalidSource ? '订单来源不匹配' : sourceOrder ? `${sourceOrder.code} · ${sourceOrder.customer}` : undefined)} title={uiText(shipment ? '编辑出运请求' : '创建出运请求')}/>{failure && <FailureNotice title={"出运请求未保存"} detail={failure} />}<div ref={stepRef} className="mist-wizard" role="group" aria-label={uiText(stepName)} tabIndex={-1}><VerticalSteps current={String(step)} onSelect={value => { if (Number(value) < step)
-        setStep(Number(value)); }} steps={[{ id: '0', label: '来源与数量', done: step > 0 }, { id: '1', label: '运输信息', done: step > 1 }, { id: '2', label: '确认请求', done: false }]}/><Card>{step === 0 ? <FormSection title={uiText("本次出运范围")}>{lines.map((line, i) => <div className="mist-section" key={i}><FormGrid><Field label={ui`来源条目 ${i + 1}`} required><Select aria-label={ui`来源条目 ${i + 1}`} value={line.source} options={sourceOptionsForShipment} onChange={e => updateLine(i, { source: e.target.value })}/></Field><Field label={uiText("本次计划数量")} required><TextInput type="number" min={0.0001} step="0.0001" value={line.quantity} onChange={e => updateLine(i, { quantity: e.target.value===''?'':Number(e.target.value) })}/></Field><Field label={uiText("工厂可出运确认日")} required><TextInput type="date" value={line.factoryConfirmedAt} onChange={e => updateLine(i, { factoryConfirmedAt: e.target.value })}/></Field></FormGrid>{lines.length > 1 && <Button onClick={() => setLines(all => all.filter((_, n) => n !== i))}>{uiText("移除此条目")}</Button>}</div>)}<Button icon={Plus} onClick={() => setLines(all => [...all, { source: '', quantity: '' as number|'', factoryConfirmedAt: today() }])}>{uiText("增加来源条目")}</Button>{overNotice && <Banner variant="status" tone="ok" title={uiText("已提交审批")}>{overNotice}</Banner>}{toleranceNotices}{terms ? <KeyValue items={[{ label: '合同收货方', value: terms.consignee }, { label: '运输方式', value: terms.mode === 'sea' ? '海运' : '空运' }, { label: '分批条款', value: terms.partialAllowed ? '允许分批' : '禁止分批' }, { label: '合同依据', value: terms.evidence }]}/> : first?.kind === 'orderLine' ? <Banner tone="warn" title={uiText("来源订单尚未核对合同收货条款")} actions={onCheckTerms ? <Button size="sm" icon={ScrollText} disabled={blocked} onClick={() => onCheckTerms(first!.kind === 'orderLine' ? first!.orderId : '', {step,lines:lines.map(row=>({...row})),form:{...form}})}>{uiText("核对合同收货条款")}</Button> : undefined}/> : <Banner tone="neutral" title={uiText("选择已核对合同条款的来源")}/>}</FormSection> : step === 1 ? <FormSection title={uiText("运输与后勤要求")}><FormGrid>{(['portOfLoading', 'portOfDischarge', 'incoterm', 'plannedDate', 'booking'] as const).map((key, i) => <Field key={key} label={uiText(['起运港', '目的港', '贸易术语', '计划出运日', '订舱号'][i])} required={i < 3}>{key === 'incoterm' ? <OptionInput ariaLabel="贸易术语" strict options={INCOTERMS} value={form.incoterm} onChange={incoterm => setForm(f => ({ ...f, incoterm }))}/> : key === 'portOfLoading' || key === 'portOfDischarge' ? <OptionInput ariaLabel={key === 'portOfLoading' ? '起运港' : '目的港'} options={terms?.mode === 'air' ? key === 'portOfLoading' ? LOADING_AIRPORTS : DISCHARGE_AIRPORTS : key === 'portOfLoading' ? LOADING_PORTS : DISCHARGE_PORTS} value={form[key]} onChange={value => setForm(f => ({ ...f, [key]: value }))}/> : <TextInput aria-label={uiText(key === 'plannedDate' ? '计划出运日' : '订舱号')} type={key === 'plannedDate' ? 'date' : 'text'} value={form[key]} onChange={e => setForm(f => ({ ...f, [key]: e.target.value }))}/>}</Field>)}<Field label={uiText("后勤要求")} full><TextArea value={form.note} onChange={e => setForm(f => ({ ...f, note: e.target.value }))}/></Field></FormGrid></FormSection> : <FormSection title={uiText("核对本次请求")}><KeyValue items={[{ label: '收货方', value: terms?.consignee }, { label: '运输', value: `${form.portOfLoading} → ${form.portOfDischarge}` }, { label: '贸易术语', value: form.incoterm }, { label: '计划出运日', value: form.plannedDate || '未记录' }, { label: '后勤要求', value: form.note || '未记录' }]}/>{lines.map((l, i) => <p key={i}>{sourceOptionsForShipment.find(o => o.value === l.source)?.label} · {l.quantity}{uiText(" · 工厂确认 ")}{l.factoryConfirmedAt}</p>)}</FormSection>}<FormFooter><span className="mist-note">{uiText("第 ")}{uiText(step + 1)}{uiText(" / 3 步")}</span><span className="mist-spacer"/>{step > 0 && <Button disabled={blocked} onClick={() => setStep(s => s - 1)}>{uiText("上一步")}</Button>}<Button variant="primary" disabled={blocked} onClick={() => { if (step === 2) {
+    const updateLine = (index: number, patch: Partial<ShipmentEditorLine>) => setLines(all => all.map((l, i) => i === index ? { ...l, ...patch } : l));
+    const selectLine = (index:number, source:string) => {
+        const options = dispatchOptions({...lines[index], source});
+        updateLine(index, {source, dispatchSource:options.length === 2 && options[1].value === 'factory' ? 'factory' : ''});
+    };
+    const changeStep = (next:number) => {
+        if (next < 2) setHandoff(emptyHandoff);
+        setStep(next);
+    };
+    return <MistPage>
+      <BackLink onClick={onClose}>{uiText("返回货运管理")}</BackLink>
+      <PageHeader description={uiText(invalidSource ? '订单来源不匹配' : sourceOrder ? `${sourceOrder.code} · ${sourceOrder.customer}` : undefined)} title={uiText(shipment ? '编辑出运请求' : '创建出运请求')}/>
+      {failure && <FailureNotice title="出运请求未保存" detail={failure} />}
+      <div ref={stepRef} className="mist-wizard" role="group" aria-label={uiText(stepName)} tabIndex={-1}>
+        <VerticalSteps current={String(step)} onSelect={value => { if (Number(value) < step) changeStep(Number(value)); }} steps={[
+          { id:'0', label:'来源与数量', done:step > 0 }, { id:'1', label:'运输信息', done:step > 1 }, { id:'2', label:'确认请求', done:false },
+        ]}/>
+        <Card>
+          {step === 0 ? <FormSection title={uiText("本次出运范围")}>
+            {lines.map((line, index) => <div className="mist-section" key={index}>
+              <FormGrid>
+                <Field label={ui`来源条目 ${index + 1}`} required>
+                  <Select aria-label={ui`来源条目 ${index + 1}`} value={line.source} options={lineOptions(index)} onChange={event => selectLine(index,event.target.value)}/>
+                </Field>
+                <Field label={uiText("本次计划数量")} required>
+                  <TextInput type="number" min={0.0001} step="0.0001" value={line.quantity} onChange={event => updateLine(index,{quantity:event.target.value === '' ? '' : Number(event.target.value)})}/>
+                </Field>
+                {explicit && <Field label={uiText('发货来源')} required>
+                  <Select aria-label={ui`发货来源 ${index + 1}`} value={line.dispatchSource} options={dispatchOptions(line)} disabled={!line.source} onChange={event => updateLine(index,{dispatchSource:event.target.value})}/>
+                </Field>}
+                {(!explicit || line.dispatchSource === 'factory') && <Field label={uiText("工厂可出运确认日")} required>
+                  <TextInput type="date" value={line.factoryConfirmedAt} onChange={event => updateLine(index,{factoryConfirmedAt:event.target.value})}/>
+                </Field>}
+              </FormGrid>
+              {lines.length > 1 && <Button onClick={() => setLines(all => all.filter((_, i) => i !== index))}>{uiText("移除此条目")}</Button>}
+            </div>)}
+            <Button icon={Plus} onClick={() => setLines(all => [...all,blankShipmentLine()])}>{uiText("增加来源条目")}</Button>
+            {overNotice && <Banner variant="status" tone="ok" title={uiText("已提交审批")}>{overNotice}</Banner>}
+            {toleranceNotices}
+            {missingTermsOrder
+              ? <Banner tone="warn" title={uiText("来源订单尚未核对合同收货条款")} actions={onCheckTerms ? <Button size="sm" icon={ScrollText} disabled={blocked} onClick={() => onCheckTerms(missingTermsOrder,{step,lines:lines.map(row => ({...row})),form:{...form}})}>{uiText("核对合同收货条款")}</Button> : undefined}/>
+              : terms ? <KeyValue items={[{ label:'合同收货方', value:terms.consignee }, { label:'运输方式', value:terms.mode === 'sea' ? '海运' : '空运' }, { label:'分批条款', value:terms.partialAllowed ? '允许分批' : terms.partialScope === 'order' ? '整个订单须一票发齐' : '同一条目须一票发齐' }, { label:'合同依据', value:terms.evidence }]}/>
+                : <Banner tone="neutral" title={uiText("选择已核对合同条款的来源")}/>}
+          </FormSection> : step === 1 ? <FormSection title={uiText("运输与后勤要求")}>
+            <FormGrid>
+              {(['portOfLoading','portOfDischarge','incoterm','plannedDate','booking'] as const).map((key,index) => <Field key={key} label={uiText(['起运港','目的港','贸易术语','计划出运日','订舱号'][index])} required={index < 3}>
+                {key === 'incoterm' ? <OptionInput ariaLabel="贸易术语" strict options={INCOTERMS} value={form.incoterm} onChange={incoterm => setForm(current => ({...current,incoterm}))}/>
+                  : key === 'portOfLoading' || key === 'portOfDischarge'
+                    ? <OptionInput ariaLabel={key === 'portOfLoading' ? '起运港' : '目的港'} options={terms?.mode === 'air' ? key === 'portOfLoading' ? LOADING_AIRPORTS : DISCHARGE_AIRPORTS : key === 'portOfLoading' ? LOADING_PORTS : DISCHARGE_PORTS} value={form[key]} onChange={value => setForm(current => ({...current,[key]:value}))}/>
+                    : <TextInput aria-label={uiText(key === 'plannedDate' ? '计划出运日' : '订舱号')} type={key === 'plannedDate' ? 'date' : 'text'} value={form[key]} onChange={event => setForm(current => ({...current,[key]:event.target.value}))}/>}
+              </Field>)}
+              <Field label={uiText("后勤要求")} full><TextArea value={form.note} onChange={event => setForm(current => ({...current,note:event.target.value}))}/></Field>
+            </FormGrid>
+          </FormSection> : <>
+            <FormSection title={uiText("核对本次请求")}>
+              <KeyValue items={[{ label:'收货方', value:terms?.consignee }, { label:'运输', value:`${form.portOfLoading} → ${form.portOfDischarge}` }, { label:'贸易术语', value:form.incoterm }, { label:'计划出运日', value:form.plannedDate || '未记录' }, { label:'后勤要求', value:form.note || '未记录' }]}/>
+              {lines.map((line,index) => <p key={index}>
+                {sourceOptionsForShipment.find(option => option.value === line.source)?.label} · {line.quantity}
+                {explicit ? <> · {dispatchOptions(line).find(option => option.value === line.dispatchSource)?.label}</> : null}
+                {(!explicit || line.dispatchSource === 'factory') && <>{uiText(" · 工厂确认 ")}{line.factoryConfirmedAt}</>}
+              </p>)}
+            </FormSection>
+            {explicit && <FormSection title={uiText('本票交接')}>
+              {!!paymentTerms.length && <KeyValue items={paymentTerms}/>}
+              {handoffChecks.map(({key,label}) => <Checkbox key={key} label={label} checked={handoff[key]} onChange={checked => setHandoff(current => ({...current,[key]:checked}))}/>)}
+            </FormSection>}
+          </>}
+          <FormFooter><span className="mist-note">{uiText("第 ")}{uiText(step + 1)}{uiText(" / 3 步")}</span><span className="mist-spacer"/>
+          {step > 0 && <Button disabled={blocked} onClick={() => changeStep(step - 1)}>{uiText("上一步")}</Button>}
+          <Button variant="primary" disabled={blocked || step === 2 && explicit && !Object.values(handoff).every(Boolean)} onClick={() => { if (step === 2) {
         void save();
         return;
     } try {
@@ -148,11 +315,14 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
         if (step === 1 && (!form.portOfLoading.trim() || !form.portOfDischarge.trim() || !form.incoterm.trim()))
             throw new Error('请填写起运港、目的港与贸易术语');
         setFailure('');
-        setStep(s => s + 1);
+        changeStep(step + 1);
     }
     catch (e) {
         setFailure(e instanceof Error ? e.message : '请核对出运信息');
-    } }}>{uiText(step === 2 ? '保存出运请求' : '下一步')}</Button></FormFooter></Card></div></MistPage>;
+    } }}>{uiText(step === 2 ? explicit ? '提交后勤' : '保存出运请求' : '下一步')}</Button></FormFooter>
+        </Card>
+      </div>
+    </MistPage>;
 }
 function packingSourceBasis(state:MistState|null,shipmentId:string){
     if(!state)return null;
@@ -299,7 +469,52 @@ export function ShipmentsPage() {
   const changeDomain = (value: Domain) => { setDomainChoice(value); setStageFilter('all'); setPicked(null); };
   const toast = useToast();
   const act = async (work: () => Promise<unknown>, done?: string) => { setFailure(''); try { await work(); if (done) toast(done); } catch (e) { setFailure(e instanceof Error ? e.message : String(e)); } };
-  const termsSpec = (orderId?: string): ModuleEditorSpec => ({ title: '核对来源合同收货与分批条款', fields: [field('orderId', '来源订单', 'select', true, [emptyOption, ...(state?.orders || []).filter(o => hasOrderContext ? o.id === sourceOrder?.id : (o.id === orderId || !['履约完成', '已取消', '已作废'].includes(o.state))).map(o => ({ value: o.id, label: o.code }))]), field('consignee', '合同收货方'), field('partialAllowed', '合同允许分批', 'checkbox', false), field('mode', '约定运输方式', 'select', true, [{ value: 'sea', label: '海运' }, { value: 'air', label: '空运' }]), field('confirmedAt', '条款核实日', 'date'), field('evidence', '合同 / 信用证依据', 'textarea')], initialValues: (() => { const id = orderId || sourceOrder?.id || '', order = state?.orders.find(o => o.id === id), contract = order?.governance?.contract, saved = state?.fulfillment.shippingTerms.find(t => t.orderId === id); return { orderId: id, consignee: saved?.consignee || (contract?.kind === 'internal' ? contract.receiver || '' : order?.customer || ''), partialAllowed: saved ? !!saved.partialAllowed : false, mode: saved?.mode || 'sea', confirmedAt: saved?.confirmedAt || today(), evidence: saved?.evidence || (contract?.kind === 'external' && contract.poNumber ? `客户 PO ${contract.poNumber}` : '') }; })(), submit: v => { const checked=liveSource.current,orderId=text(v,'orderId');if(!checked.state||!checked.workspaceId||typeof checked.revision!=='number'||!Number.isSafeInteger(checked.revision)||checked.revision<0)throw new Error('出运资料未读取，请重新打开后核对');if(checked.workspaceId!==workspace?.id||shippingContractBasis(checked.state,orderId)!==shippingContractBasis(state,orderId))throw new Error('合同来源已更新，请重新打开后核对');return run({ type: 'fulfillment.shipments.sourceTerms', payload: { orderId: text(v, 'orderId'), consignee: text(v, 'consignee'), partialAllowed: !!v.partialAllowed, mode: text(v, 'mode') as 'sea' | 'air', confirmedAt: text(v, 'confirmedAt'), evidence: text(v, 'evidence') } },{expectedRevision:checked.revision});} });
+  const termsSpec = (orderId?:string): ModuleEditorSpec => ({
+    title:'核对来源合同收货与分批条款',
+    fields:[
+      field('orderId','来源订单','select',true,[emptyOption,...(state?.orders || [])
+        .filter(order => hasOrderContext
+          ? order.id === sourceOrder?.id || order.id === orderId
+          : order.id === orderId || !['履约完成','已取消','已作废'].includes(order.state))
+        .map(order => ({value:order.id,label:order.code}))]),
+      field('consignee','合同收货方'),
+      field('partialRule','分批条款','select',true,[
+        emptyOption,
+        {value:'allowed',label:'允许分批'},
+        {value:'line',label:'同一条目须一票发齐'},
+        {value:'order',label:'整个订单须一票发齐'},
+      ]),
+      field('mode','约定运输方式','select',true,[{value:'sea',label:'海运'},{value:'air',label:'空运'}]),
+      field('confirmedAt','条款核实日','date'),
+      field('evidence','合同 / 信用证依据','textarea'),
+    ],
+    initialValues:(() => {
+      const id = orderId || sourceOrder?.id || '';
+      const order = state?.orders.find(row => row.id === id);
+      const contract = order?.governance?.contract;
+      const saved = state?.fulfillment.shippingTerms.find(row => row.orderId === id);
+      return {
+        orderId:id,
+        consignee:saved?.consignee || (contract?.kind === 'internal' ? contract.receiver || '' : order?.customer || ''),
+        partialRule:!saved ? '' : saved.partialAllowed ? 'allowed' : saved.partialScope || 'line',
+        mode:saved?.mode || 'sea',
+        confirmedAt:saved?.confirmedAt || today(),
+        evidence:saved?.evidence || (contract?.kind === 'external' && contract.poNumber ? `客户 PO ${contract.poNumber}` : ''),
+      };
+    })(),
+    submit:values => {
+      const checked = liveSource.current;
+      const orderId = text(values,'orderId');
+      if (!checked.state || !checked.workspaceId || typeof checked.revision !== 'number' || !Number.isSafeInteger(checked.revision) || checked.revision < 0) throw new Error('出运资料未读取，请重新打开后核对');
+      if (checked.workspaceId !== workspace?.id || shippingContractBasis(checked.state,orderId) !== shippingContractBasis(state,orderId)) throw new Error('合同来源已更新，请重新打开后核对');
+      const partialRule = text(values,'partialRule');
+      return run({type:'fulfillment.shipments.sourceTerms',payload:{
+        orderId,consignee:text(values,'consignee'),partialAllowed:partialRule === 'allowed',
+        ...(partialRule === 'line' || partialRule === 'order' ? {partialScope:partialRule} : {}),
+        mode:text(values,'mode') as 'sea' | 'air',confirmedAt:text(values,'confirmedAt'),evidence:text(values,'evidence'),
+      }},{expectedRevision:checked.revision});
+    },
+  });
   if (editing) return <ShipmentEditor shipment={editing === 'new' ? undefined : editing} initialDraft={editing === 'new' ? resumeDraft??undefined : undefined} onCheckTerms={editing === 'new' && business ? (orderId, draft) => { setResumeDraft(draft); editor.open(termsSpec(orderId)); } : undefined} onClose={() => { setResumeDraft(null); setEditing(null); }} />;
   if (packing) return <PackingEditor shipment={packing} onClose={() => setPacking(null)} />;
   // sup41/42/43/mar34：运输与集装箱、唛头、改订舱费用；货代可从关系智库的代理选。
@@ -340,8 +555,30 @@ export function ShipmentsPage() {
     ? <EmptyState icon={SearchX} title={uiText("没有符合条件的出运")} description={uiText("换个关键词或清除筛选。")} action={<Button onClick={() => { setQuery(''); setStageFilter('all'); setFlagFilter('all'); }}>{uiText("清除筛选")}</Button>} />
     : <EmptyState icon={Ship} title={uiText(invalidSource ? '来源不匹配' : sourceOrder ? '本订单还没有出运' : `还没有${domain === 'fabric' ? '面料' : '成衣'}出运`)} description={invalidSource ? uiText('请返回来源订单重新进入。') : undefined} action={canCreate && !invalidSource ? <Button icon={Plus} onClick={() => setEditing('new')}>{uiText("新建出运")}</Button> : undefined} />;
   const detail = selected && state
-    ? <ShipmentDetail shipment={selected} releaseGate={workspace?.shipmentReleaseGates?.[selected.id]} state={state} day={day} me={me} business={business} logistics={logistics} inventory={session.hasPermission('inventory:read')} locked={locked} canReviewOrders={session.hasPermission('orders:approve:cancel')}
+    ? <ShipmentDetail shipment={selected} releaseGate={workspace?.shipmentReleaseGates?.[selected.id]} state={state} day={day} me={me} business={business} logistics={logistics} inventory={session.hasPermission('inventory:read')} warehouse={session.hasPermission('inventory:write')} stockOptions={workspace?.shipmentStockOptions || []} locked={locked} canReviewOrders={session.hasPermission('orders:approve:cancel')}
         onEdit={() => setEditing(selected)} onPack={() => setPacking(selected)} onTransport={() => setDialog(transportSpec(selected))}
+        onAccept={() => void act(() => run({type:'fulfillment.shipments.accept',payload:{id:selected.id}}),'已接手本票')}
+        onFactoryHandover={() => setDialog({
+          title:'登记工厂交运', submitLabel:'确认交运',
+          fields:[field('at','交运时间','datetime-local'),field('evidence','交运依据','textarea')],
+          initialValues:{at:localNow(),evidence:''},
+          submit:values => run({type:'fulfillment.shipments.factoryHandover',payload:{id:selected.id,at:businessInputInstant(text(values,'at')),evidence:text(values,'evidence')}}),
+        })}
+        onReverseFactoryHandover={() => setDialog({
+          title:'撤回工厂交运', submitLabel:'确认撤回', submitVariant:'danger',
+          fields:[field('evidence','更正依据','textarea')],initialValues:{evidence:''},
+          submit:values => run({type:'fulfillment.shipments.factoryHandover.reverse',payload:{id:selected.id,evidence:text(values,'evidence')}}),
+        })}
+        onWarehouseIssue={stockId => setDialog({
+          title:'登记本票出库', submitLabel:'确认出库',
+          fields:[field('evidence','出库依据','textarea')],initialValues:{evidence:''},
+          submit:values => run({type:'fulfillment.shipments.warehouseIssue',payload:{id:selected.id,stockId,evidence:text(values,'evidence')}}),
+        })}
+        onReverseWarehouseIssue={stockId => setDialog({
+          title:'冲回本票出库', submitLabel:'确认冲回', submitVariant:'danger',
+          fields:[field('evidence','更正依据','textarea')],initialValues:{evidence:''},
+          submit:values => run({type:'fulfillment.shipments.warehouseIssue.reverse',payload:{id:selected.id,stockId,evidence:text(values,'evidence')}}),
+        })}
         onReady={() => void act(() => run({ type: 'fulfillment.shipments.ready', payload: { id: selected.id } }), '单证准备已完成，已交回业务发送')}
         onArrive={() => setDialog(arriveSpec(selected))} onReverseArrive={() => setDialog(reverseArriveSpec(selected))} onDeliver={() => setDialog(deliverSpec(selected))} onReverseDeliver={() => setDialog(reverseDeliverSpec(selected))}
         onSent={() => setDialog(sentSpec(selected))} onDepart={() => setDeparture(selected)} onCancel={() => setDialog(cancelSpec(selected))}
@@ -391,9 +628,10 @@ export function ShipmentsPage() {
   </MistPage>;
 }
 
-function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, logistics, inventory, locked, canReviewOrders = false, onEdit, onPack, onTransport, onReady, onSent, onDepart, onCancel, onCustoms, onDocuments, onSamples, onArrive, onReverseArrive, onDeliver, onReverseDeliver }: {
-  shipment: FulfillmentShipment; releaseGate?:MistShipmentReleaseGate; state: MistState; day: string; me: string; business: boolean; logistics: boolean; inventory: boolean; locked: boolean; canReviewOrders?: boolean;
+function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, logistics, inventory, warehouse, stockOptions, locked, canReviewOrders = false, onEdit, onPack, onTransport, onAccept, onFactoryHandover, onReverseFactoryHandover, onWarehouseIssue, onReverseWarehouseIssue, onReady, onSent, onDepart, onCancel, onCustoms, onDocuments, onSamples, onArrive, onReverseArrive, onDeliver, onReverseDeliver }: {
+  shipment: FulfillmentShipment; releaseGate?:MistShipmentReleaseGate; state: MistState; day: string; me: string; business: boolean; logistics: boolean; inventory: boolean; warehouse:boolean; stockOptions:Array<{id:string;name:string;location:string}>; locked: boolean; canReviewOrders?: boolean;
   onEdit: () => void; onPack: () => void; onTransport: () => void; onReady: () => void; onSent: () => void; onDepart: () => void; onCancel: () => void; onCustoms: () => void; onDocuments: () => void; onSamples: () => void; onArrive: () => void; onReverseArrive: () => void; onDeliver: () => void; onReverseDeliver: () => void;
+  onAccept:() => void; onFactoryHandover:() => void; onReverseFactoryHandover:() => void; onWarehouseIssue:(stockId:string) => void; onReverseWarehouseIssue:(stockId:string) => void;
 }) {
   if (s.hiddenCount) return <DetailBody data-shipment-detail={s.id} heading={<div><span className="mist-mono mist-muted">{s.code}</span><div className="mist-h2">{s.customer}</div></div>}>
     <Pill>{uiText('部分可见')}</Pill><DetailBlock title={uiText('来源范围')} aside={<span>{uiText('另含其他范围业务')}</span>}>
@@ -412,7 +650,15 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
   const unit = (lineId: string) => state.orderLines.find(line => line.id === lineId)?.unit || '';
   const blocker = readyBlocker(state, s), detailIssue=packingClientBlocker(state,s), matched = packingMatched(state, s);
   const cartons = new Set(packingRows.map(row => row.carton)).size, net = round(packingRows.reduce((sum, row) => sum + row.netWeight, 0)), gross = round(packingRows.reduce((sum, row) => sum + row.grossWeight, 0)), volume = round(packingRows.reduce((sum, row) => sum + row.volume, 0));
-  const logisticsReason = logistics ? false : '需要后勤出运权限';
+  const awaitingAcceptance = !!s.handoff && !s.accepted;
+  const logisticsReason = !logistics ? '需要后勤出运权限' : awaitingAcceptance ? '请先接手本票' : false;
+  const hasFactory = s.lines.some(line => line.sources?.some(source => source.kind === 'factory'));
+  const warehouseSources = new Set(s.lines.flatMap(line => line.sources?.flatMap(source => source.kind === 'warehouse' ? [source.stockId] : []) ?? []));
+  const issuedStocks = new Set(s.warehouseIssues?.filter(issue => !issue.reversed).map(issue => issue.stockId));
+  const stockLabel = (stockId:string) => {
+    const stock = stockOptions.find(option => option.id === stockId) || f.stock.find(row => row.id === stockId);
+    return stock ? [stock.name,stock.location].filter(Boolean).join(' · ') : uiText('库存批次');
+  };
   const businessReason = business ? false : '需要订单业务权限';
   const editReason = businessReason || (f.stockMovements.some(m=>m.shipmentLink?.shipmentId===s.id) ? '已有库存出库关联，请先解除关联' : packingRows.length || issued.length || customsFiled ? '已有装箱、有效单据或申报记录，不能再改请求' : false);
   // 主管是否在订单审批名单由服务端判定；页面对其他业务员也显示，提交时由服务端拒绝。
@@ -422,9 +668,12 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
   const packReason = logisticsReason || (issuedCiPl&&!supplement ? '已有有效 CI 或装箱单，请先在单据中心作废原件' : customsFiled ? '已有实际申报或清关记录，请先完成外部更正' : false);
   const hold = heldShipmentRelease(state as any, s.customerId);
   const paymentBlocker = [...new Set(s.lines.map(line=>line.orderId))].map(orderId=>orderShipmentPaymentBlocker(state,orderId)).find(Boolean);
-  const departReason = logisticsReason || (shipmentHasDeparted(s)?'本批已登记实际出运':false) || packingClientBlocker(state,s) || paymentBlocker || (!s.documentsSentAt ? '等待业务登记对客发送 CI / PL' : !cleared ? '出口清关尚未完成' : shipmentHandoverBlocker(state, s) || shipmentSampleCustodyBlocker(state,s) || ((releaseGate?.held??!!hold.held) && !(releaseGate?.unusedAuthorized??!!hold.risk) ? '客户往来已冻结：须先经部门主管批准带风险放行' : false));
+  const physicalBlocker = s.handoff && (hasFactory && !s.factoryHandover ? '请先登记工厂交运'
+    : [...warehouseSources].some(stockId => !issuedStocks.has(stockId)) ? '请先登记本票出库' : false);
+  const departReason = logisticsReason || (shipmentHasDeparted(s)?'本批已登记实际出运':false) || packingClientBlocker(state,s) || paymentBlocker || (!s.documentsSentAt ? '等待业务登记对客发送 CI / PL' : !cleared ? '出口清关尚未完成' : physicalBlocker || (!s.handoff && shipmentHandoverBlocker(state, s)) || shipmentSampleCustodyBlocker(state,s) || ((releaseGate?.held??!!hold.held) && !(releaseGate?.unusedAuthorized??!!hold.risk) ? '客户往来已冻结：须先经部门主管批准带风险放行' : false));
   const track = [
-    { label: '业务发起', done: true, note: `${s.requestedBy} · ${shortWhen(s.createdAt)}` },
+    { label: s.handoff ? '本票交接' : '业务发起', done: true, note: s.handoff ? `${s.handoff.actor} · ${shortWhen(s.handoff.at)}` : `${s.requestedBy} · ${shortWhen(s.createdAt)}` },
+    ...(s.handoff ? [{label:'后勤接手',done:!!s.accepted,note:s.accepted ? `${s.accepted.actor} · ${shortWhen(s.accepted.at)}` : '待物流接手'}] : []),
     { label: '逐条目装箱核实', done: matched, note: packingRows.length ? `${cartons} ${s.domain === 'fabric' ? '件' : '箱'} · ${detailIssue ? '明细待核对' : matched ? '与计划一致' : '与计划不符'}` : '未装箱', noteTone: packingRows.length && !matched ? 'bad' as const : undefined },
     { label: '订舱', done: !!s.booking, note: s.booking || '未订舱' },
     { label: 'CI / PL 签发', done: tradeDocumentsComplete, note: tradeDocumentsComplete ? '已签发' : issuedTradeDocuments.length ? '部分签发' : '未签发' },
@@ -444,8 +693,10 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
     {!!s.bookingChanges?.length && <RecordDisclosure title={ui`订舱变更 · ${s.bookingChanges.length}`}>{s.bookingChanges.map((c, i) => <div key={i} className="mist-note">{shortWhen(c.at)} · {c.from} → {c.to || '取消订舱'} · {c.reason}{c.fee ? ` · ${c.fee.amount} ${c.fee.currency}` : ''}</div>)}</RecordDisclosure>}
     {(business || logistics) && <ActionBar busy={locked} actions={[
       ...(logistics ? [
-        { label: supplement?(s.domain==='fabric'?'补充颜色明细':'补充分色分码'):'分配装箱', icon: Boxes, onClick: onPack, primary: stage === 'intake' || (stage === 'logistics' && !matched), reason: packReason, hidden: closed },
+        { label:'接手本票', icon:CheckCircle2, onClick:onAccept, primary:true, hidden:closed || !awaitingAcceptance },
+        { label: supplement?(s.domain==='fabric'?'补充颜色明细':'补充分色分码'):'分配装箱', icon: Boxes, onClick: onPack, primary: !awaitingAcceptance && (stage === 'intake' || (stage === 'logistics' && !matched)), reason: packReason, hidden: closed },
         { label: '更新运输安排', icon: Anchor, onClick: onTransport, reason: logisticsReason, hidden: closed },
+        { label:'登记工厂交运', icon:Ship, onClick:onFactoryHandover, reason:logisticsReason, hidden:closed || !s.handoff || !hasFactory || !!s.factoryHandover },
         { label: '完成单证准备', icon: CheckCircle2, onClick: onReady, primary: stage === 'logistics' && !blocker, reason: logisticsReason || blocker || false, hidden: s.state !== 'preparing' },
         { label: s.mode === 'air' ? '登记实际起飞' : '登记实际离港', icon: s.mode === 'air' ? Plane : Ship, onClick: onDepart, primary: stage === 'departure', reason: departReason, hidden: s.state !== 'ready' },
         { label: '登记到港', onClick: onArrive, hidden: s.state !== 'departed' || !!s.arrival },
@@ -469,6 +720,16 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
     ]} />
     {s.note && <p className="mist-sub">{uiText("后勤要求：")}{s.note}</p>}
     <DetailBlock title={uiText("阶段轨迹")}><Checklist items={track} /></DetailBlock>
+    {s.factoryHandover && <RecordDisclosure title="工厂交运记录">
+      <p>{s.factoryHandover.actor} · {shortWhen(s.factoryHandover.at)} · {s.factoryHandover.evidence}</p>
+      {logistics && !closed && <Button disabled={locked} onClick={onReverseFactoryHandover}>{uiText('撤回工厂交运')}</Button>}
+    </RecordDisclosure>}
+    {!!s.factoryHandoverHistory?.length && <RecordDisclosure title="工厂交运撤回记录">
+      {s.factoryHandoverHistory.map((record,index) => <p key={index}>
+        {record.actor} · {shortWhen(record.at)} · {record.evidence}
+        <br/>{uiText('撤回')} · {record.reversed.actor} · {shortWhen(record.reversed.at)} · {record.reversed.evidence}
+      </p>)}
+    </RecordDisclosure>}
     {s.arrival?.evidence && <RecordDisclosure title="到港依据">
       <p style={{ whiteSpace: 'pre-wrap' }}>{s.arrival.evidence}</p>
     </RecordDisclosure>}
@@ -483,6 +744,19 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
         { key: 'factory', header: '工厂确认', hideOnMobile: true, render: line => line.factoryConfirmedAt },
       ]} />
     </DetailBlock>
+    {s.handoff && <DetailBlock title={uiText('发货来源')}>
+      <KeyValue items={s.lines.flatMap(line => line.sources?.map(source => ({
+        label:source.kind === 'factory' ? uiText('工厂直发') : ui`仓库发货 · ${stockLabel(source.stockId)}`,
+        value:`${source.quantity} ${unit(line.lineId)}`,
+      })) || [])}/>
+      {warehouse && !closed && [...warehouseSources].filter(stockId => !issuedStocks.has(stockId)).map(stockId =>
+        <Button key={stockId} icon={Boxes} disabled={locked || awaitingAcceptance} onClick={() => onWarehouseIssue(stockId)}>{ui`登记出库 · ${stockLabel(stockId)}`}</Button>)}
+      {s.warehouseIssues?.map((issue,index) => <RecordDisclosure key={index} title={ui`出库记录 · ${stockLabel(issue.stockId)}`}>
+        <p>{issue.actor} · {shortWhen(issue.at)} · {issue.evidence}</p>
+        {issue.reversed && <p>{uiText('冲回')} · {issue.reversed.actor} · {shortWhen(issue.reversed.at)} · {issue.reversed.evidence}</p>}
+        {warehouse && !closed && !issue.reversed && <Button disabled={locked} onClick={() => onReverseWarehouseIssue(issue.stockId)}>{uiText('冲回本票出库')}</Button>}
+      </RecordDisclosure>)}
+    </DetailBlock>}
     {inventory && f.stockMovements.some(m=>m.shipmentLink?.shipmentId===s.id) && <DetailBlock title={uiText('关联库存出库')}><DataTable ariaLabel={uiText('关联库存出库')} rows={f.stockMovements.filter(m=>m.shipmentLink?.shipmentId===s.id)} rowKey={m=>m.id} columns={[
       {key:'stock',header:'库存批次',render:m=>{const stock=f.stock.find(row=>row.id===m.stockId);return stock ? `${stock.name}${stock.batchNumber ? ` · ${stock.batchNumber}` : ''}` : '库存不可见';}},
       {key:'quantity',header:'出库数量',align:'right',render:m=>`${stockIssueRemaining(state,m.id)} ${f.stock.find(row=>row.id===m.stockId)?.unit||''}`},

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createMistState, getMistReviewTasks } from './mistWorkspace';
-import { applyFulfillmentCommand, fulfillmentCommandPermission, freeQuantity } from './mistFulfillment';
-import { autoIssueForDeparture, stockAgeDays, stockInTransit, stockUnitCost } from './mistStockOperations';
+import { applyFulfillmentCommand, fulfillmentCommandPermission, freeQuantity, type FulfillmentShipment } from './mistFulfillment';
+import { autoIssueForDeparture, issueWarehouseShipment, releaseWarehouseShipmentReservations, replaceWarehouseShipmentReservations, reverseWarehouseShipmentIssue, stockAgeDays, stockInTransit, stockUnitCost, warehouseShipmentIssueBlocker, warehouseShipmentStockOptions } from './mistStockOperations';
 
 let n = 0;
 const ctx = { id: () => `op-${++n}`, now: '2026-11-03T02:00:00Z', actorName: '仓库陈晓', actorId: 'warehouse', can: () => true, authority: { supplier: {}, orderReviewerIds: { garment: ['reviewer'], fabric: ['reviewer'] } } };
@@ -142,6 +142,94 @@ describe('departure issue', () => {
     expect(f.stock().available).toBe(30);
     expect(f.stock().reservations![0].issued).toBe(70);
     expect(freeQuantity(f.stock())).toBe(30);
+  });
+});
+
+describe('explicit shipment stock custody', () => {
+  function warehouseFixture() {
+    const f = fixture();
+    Object.assign(f.root.fulfillment.purchases[0], { state: 'approved' });
+    f.stock().receiptId = 'receipt';
+    Object.assign(f.stock(), { quantity: 1100, available: 1100, onHand: 1100 });
+    f.stock().positions = [{ location: 'A-01', available: 600 }, { location: 'A-02', available: 500 }];
+    f.root.fulfillment.receipts.push({ id: 'receipt', purchaseId: 'po', quantity: 1100, destination: 'warehouse' } as any);
+    const shipment = (id: string, quantity: number, stockId = 's'): FulfillmentShipment => ({
+      id, code: 'SHP-' + id, consignee: '收货人', state: 'preparing',
+      lines: [{ orderId: 'o', lineId: 'l', productionId: 'p', quantity, factoryConfirmedAt: '2026-11-03',
+        sources: [{ kind: 'warehouse', stockId, quantity }] }],
+    } as FulfillmentShipment);
+    return { ...f, shipment };
+  }
+
+  it('holds the exact 1100 m returned to the warehouse and rejects competing picks, generic issues and transfers', () => {
+    const f = warehouseFixture(), a = f.shipment('a', 1100), b = f.shipment('b', 1);
+    f.root.fulfillment.shipments.push(a, b);
+    replaceWarehouseShipmentReservations(f.root, a, ctx);
+    replaceWarehouseShipmentReservations(f.root, a, ctx);
+    expect(f.stock().reservations).toHaveLength(1);
+    expect(f.root.fulfillment.stockMovements.filter(row => row.kind === 'reserve')).toHaveLength(1);
+    expect(freeQuantity(f.stock())).toBe(0);
+    const before = structuredClone(f.root);
+    expect(() => replaceWarehouseShipmentReservations(f.root, b, ctx)).toThrow('来源库存可预留数量不足');
+    expect(() => f.run({ type: 'fulfillment.inventory.move', payload: { id: 's', kind: 'issue', quantity: 1, sourceLocation: 'A-01', location: '另票', person: '货代', note: '交货' } })).toThrow('已预留');
+    expect(() => f.run({ type: 'fulfillment.stock.transfer', payload: { stockId: 's', quantity: 1, sourceLocation: 'A-01', toWarehouseId: 'w2', toLocation: 'B', carrier: '卡车', note: '正常转仓' } })).toThrow('可调拨数量不足');
+    expect(() => f.run({ type: 'fulfillment.stock.release', payload: { stockId: 's', reservationId: f.stock().reservations![0].id, reason: '直接释放' } })).toThrow('从原出运请求释放');
+    expect(f.root).toEqual(before);
+    releaseWarehouseShipmentReservations(f.root, a, ctx);
+    replaceWarehouseShipmentReservations(f.root, b, ctx);
+    expect(freeQuantity(f.stock())).toBe(1099);
+  });
+
+  it('issues actual stock once for a mixed shipment and restores positions on recorded reversal', () => {
+    const f = warehouseFixture(), a = f.shipment('a', 1100);
+    a.lines[0].quantity = 2900;
+    a.lines[0].sources!.push({ kind: 'factory', quantity: 1800 });
+    f.root.fulfillment.shipments.push(a);
+    replaceWarehouseShipmentReservations(f.root, a, ctx);
+    expect(warehouseShipmentIssueBlocker(f.root, a)).toContain('尚未');
+    issueWarehouseShipment(f.root, a, 's', ctx, '承运签收单');
+    expect(f.stock()).toMatchObject({ available: 0, onHand: 0 });
+    expect(warehouseShipmentIssueBlocker(f.root, a)).toBe('');
+    expect(a.warehouseIssues![0]).toMatchObject({ stockId: 's', actorId: 'warehouse', evidence: '承运签收单' });
+    expect(() => issueWarehouseShipment(f.root, a, 's', ctx, '重复签收')).toThrow('已登记出库');
+    expect(() => releaseWarehouseShipmentReservations(f.root, a, ctx)).toThrow('已交货');
+    autoIssueForDeparture(f.root, a, ctx);
+    expect(f.root.fulfillment.stockMovements.filter(row => row.kind === 'issue').map(row => [row.sourceLocation, row.quantity]))
+      .toEqual([['A-01', 600], ['A-02', 500]]);
+    reverseWarehouseShipmentIssue(f.root, a, 's', ctx, '承运退回入原库位');
+    expect(f.stock()).toMatchObject({ available: 1100, onHand: 1100, positions: [{ location: 'A-01', available: 600 }, { location: 'A-02', available: 500 }] });
+    expect(freeQuantity(f.stock())).toBe(0);
+    expect(warehouseShipmentIssueBlocker(f.root, a)).toContain('尚未');
+    expect(a.warehouseIssues![0].reversed).toMatchObject({ evidence: '承运退回入原库位' });
+    issueWarehouseShipment(f.root, a, 's', ctx, '重新交运签收单');
+    expect(a.warehouseIssues).toHaveLength(2);
+    expect(f.stock().available).toBe(0);
+    expect(warehouseShipmentIssueBlocker(f.root, a)).toBe('');
+  });
+
+  it('limits lot projection to eligible receipt-backed sources and current visible branch', () => {
+    const f = warehouseFixture(), a = f.shipment('a', 1);
+    const visible = structuredClone(f.root);
+    visible.fulfillment.stock = [];
+    expect(warehouseShipmentStockOptions(f.root, visible)).toEqual([expect.objectContaining({ id: 's', lineId: 'l', productionId: 'p', available: 1100 })]);
+    visible.productions = [];
+    expect(warehouseShipmentStockOptions(f.root, visible)).toEqual([]);
+    f.root.fulfillment.receipts[0].reversed = { at: ctx.now, actor: ctx.actorName, reason: '误记' };
+    expect(warehouseShipmentStockOptions(f.root, f.root)).toEqual([]);
+    expect(() => replaceWarehouseShipmentReservations(f.root, a, ctx)).toThrow('库存批次与本票');
+    expect(f.stock().reservations).toBeUndefined();
+  });
+
+  it('permits exact warehouse issue from a fabric direct purchase without a production branch', () => {
+    const f = warehouseFixture(), a = f.shipment('a', 1100);
+    Object.assign(f.root.fulfillment.purchases[0], { kind: 'material', materialKind: 'fabric' });
+    f.root.productions.length = 0;
+    delete a.lines[0].productionId;
+    expect(warehouseShipmentStockOptions(f.root, f.root)[0]).toMatchObject({ id: 's', productionId: undefined });
+    replaceWarehouseShipmentReservations(f.root, a, ctx);
+    issueWarehouseShipment(f.root, a, 's', ctx, '出库交运证明');
+    expect(warehouseShipmentIssueBlocker(f.root, a)).toBe('');
+    expect(f.stock().available).toBe(0);
   });
 });
 

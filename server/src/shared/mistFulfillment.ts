@@ -13,7 +13,7 @@ import { aqlOutcome, assertConclusionMatches, fabricOutcome, normalizeAql, norma
 import { DOCUMENT_TYPES, isOwnDocumentType, POST_DEPARTURE_TYPES, type BillOfLadingDetails, type ShipmentDocumentType } from './mistDocumentTypes';
 import type { GeneratedDocRecord } from './mistGeneratedDocument';
 import { applyDocumentGeneration, type DocumentGenerationCommand } from './mistDocumentGeneration';
-import { applyStockOperation, autoIssueForDeparture, stockOperationPermission, STOCK_OPERATION_COMMANDS, type StockCount, type StockOperationCommand, type StockTransfer } from './mistStockOperations';
+import { applyStockOperation, autoIssueForDeparture, issueWarehouseShipment, releaseWarehouseShipmentReservations, replaceWarehouseShipmentReservations, reverseWarehouseShipmentIssue, stockOperationPermission, warehouseShipmentIssueBlocker, STOCK_OPERATION_COMMANDS, type StockCount, type StockOperationCommand, type StockTransfer } from './mistStockOperations';
 import { applyQcDispositionCommand, qcConcessionReleases, type QcDisposition, type QcDispositionCommand } from './mistQcDisposition';
 import { applyProductionIntake, productionIntake, type ProductionIntakeCommand, type ProductionIntakeRound, type ProductionObservation } from './mistProductionIntake';
 import {garmentMaterialFingerprint,assertGarmentMaterial,assertGarmentProcurement,garmentFinishedPurchaseProblem,garmentDeliveryQuantityProblem,normalizeInternalSupply,materialDeliveryRequired,isFabricStageMaterial,isFabricIntermediateProcessing,isFabricStageSource,prepareMaterialDelivery,confirmMaterialDelivery,assertMaterialSender,assertMaterialReturnReversal,materialIssueReturnTotals,type MaterialDeliveryLink,type MistMaterialKind,type InternalFabricContext} from './mistInternalFabric';
@@ -34,7 +34,7 @@ import { reviewDecision, type MistReviewTask } from './mistReview';
 import { supplierBusinessDay, productionSupplierUnavailableReason } from './mistSupplierStatus';
 import {procurementCurrencyProblem} from './mistProcurementCurrency';
 import { heldShipmentRelease, relationHoldReason } from './mistRelationHold';
-import { assertOrderLineOpen, assertShipmentWithinTolerance, orderInvoiceCapProblem } from './mistOrderClosure';
+import { assertOrderLineOpen, assertShipmentWithinTolerance, isLineClosed, orderInvoiceCapProblem } from './mistOrderClosure';
 import {applyCustomsDeclarationCommand,customsItemsStale,CUSTOMS_DECLARATION_COMMANDS,type CustomsClassification,type CustomsDeclarationCommand,type CustomsDeclarationItem} from './mistCustomsDeclaration';
 import {applyClaimInventoryCommand,claimInventoryPermission,type ClaimInventoryCommand,type ClaimInventoryWarehouse,type ClaimReturnReceipt,type ClaimReceivedRecord} from './mistClaimInventory';
 import { normalizeManualSampleLinks, type ManualSampleLinks, type ManualSampleLinkEdit } from './mistManualSample';
@@ -247,6 +247,8 @@ export type FulfillmentPurchase = {
         note: string;
     };
     received: number;
+    /** Factory-to-warehouse dispatches in transit or received via explicit transfer. */
+    warehouseTransfers?: FulfillmentWarehouseTransfer[];
     documents?: PurchaseDocumentRecord[];
     revisionHistory?: FulfillmentPurchaseRevision[];
     offlineSend?: { at: string; actor: string; evidence: string; fileIds: string[]; revision: number };
@@ -271,9 +273,19 @@ export type FulfillmentPurchaseRevision = {
     snapshot: Pick<FulfillmentPurchase, 'orderId' | 'lineId' | 'kind' | 'materialKind' | 'stageTerms' | 'iqcRequired' | 'supplierId' | 'supplier' | 'description' | 'quantity' | 'unit' | 'price' | 'currency' | 'due' | 'terms' | 'destination' | 'note' | 'fileIds'>;
     decision?: FulfillmentPurchase['decision'];
 };
+export type FulfillmentWarehouseTransfer = {
+    id: string;
+    warehouseId: string;
+    quantity: number;
+    evidence: string;
+    at: string;
+    actor: string;
+    actorId?: string;
+};
 export type FulfillmentReceipt = {
     id: string;
     materialDelivery?: MaterialDeliveryLink;
+    factoryTransferId?: string;
     purchaseId: string;
     quantity: number;
     rejected: number;
@@ -335,7 +347,7 @@ export type FulfillmentStock = {
 };
 export type StockRoll = { roll: string; quantity: number; weightKg?: number };
 /** `issued` is the part already taken out by issues against this reservation; the rest stays held until issued or released. */
-export type StockReservation = { id: string; orderId: string; lineId: string; purpose: string; quantity: number; issued?: number; at: string; actor: string; releasedAt?: string; releasedBy?: string; releaseReason?: string;sampleLoan?:StockSampleLoanHold;sampleLoanAllocations?:Array<{loanId:string;quantity:number;returned:number}> };
+export type StockReservation = { id: string; shipmentId?: string; orderId: string; lineId: string; purpose: string; quantity: number; issued?: number; at: string; actor: string; releasedAt?: string; releasedBy?: string; releaseReason?: string;sampleLoan?:StockSampleLoanHold;sampleLoanAllocations?:Array<{loanId:string;quantity:number;returned:number}> };
 export const OTHER_RECEIPT_REASONS = { customer: '客供料', sample: '样布 / 样品料', leftover: '余料退回', productionReturn: '生产退料', other: '其他' } as const;
 export type OtherReceiptReason = keyof typeof OTHER_RECEIPT_REASONS;
 export type FulfillmentStockMovement = {
@@ -376,14 +388,27 @@ export type FulfillmentStockMovement = {
     /** A corrected departure without a replacement is unresolved, not warehouse stock. */
     shipmentCorrectionHold?: { at: string; actor: string; reason: string };
 };
+export type ShipmentLineSource =
+    | { kind: 'factory'; quantity: number }
+    | { kind: 'warehouse'; stockId: string; quantity: number };
 export type ShipmentLine = {
     lineId: string;
     orderId: string;
     productionId?: string;
     quantity: number;
     factoryConfirmedAt: string;
+    sources?: ShipmentLineSource[];
 };
+export type ShipmentHandoff = { at: string; actor: string; actorId?: string; scope: true; terms: true; payment: true };
+export type ShipmentAcceptance = { at: string; actor: string; actorId?: string };
+export type ShipmentFactoryHandover = { at: string; actor: string; actorId?: string; evidence: string };
+export type ShipmentWarehouseIssue = { stockId: string; at: string; actor: string; actorId: string; evidence: string; reversed?: { at: string; actor: string; actorId: string; evidence: string } };
 export type FulfillmentShipment = {
+    handoff?: ShipmentHandoff;
+    accepted?: ShipmentAcceptance;
+    factoryHandover?: ShipmentFactoryHandover;
+    factoryHandoverHistory?: Array<ShipmentFactoryHandover & { reversed: { at: string; actor: string; actorId?: string; evidence: string } }>;
+    warehouseIssues?: ShipmentWarehouseIssue[];
     /** Response-only: number of shipment lines outside the viewer's scope. */
     hiddenCount?: number;
     packingDetailVersion?: 2;
@@ -507,6 +532,7 @@ export type FulfillmentShippingTerms = {
     orderId: string;
     consignee: string;
     partialAllowed: boolean;
+    partialScope?: 'line' | 'order';
     mode: 'sea' | 'air';
     confirmedAt: string;
     evidence: string;
@@ -537,7 +563,7 @@ export type FulfillmentState = {
 };
 type PurchaseInput = Pick<FulfillmentPurchase, 'orderId' | 'lineId' | 'kind' | 'materialKind' | 'stageTerms' | 'iqcRequired' | 'supplierId' | 'supplier' | 'description' | 'quantity' | 'unit' | 'price' | 'currency' | 'due' | 'terms' | 'destination' | 'note' | 'fileIds'>;
 type SampleInput = Pick<FulfillmentSample, 'name' | 'category' | 'form' | 'unit' | 'quantity' | 'location' | 'size' | 'color' | 'fileIds' | 'note' | 'role' | 'shipmentId' | 'sizeQuantities'>&{source:FulfillmentSource;manualLinks?:ManualSampleLinks};
-type ShipmentInput = {packingDetailVersion?:2;packingColorVersion?:1} & Pick<FulfillmentShipment, 'consignee' | 'mode' | 'portOfLoading' | 'portOfDischarge' | 'incoterm' | 'plannedDate' | 'booking' | 'lines' | 'note' | 'fileIds'>;
+type ShipmentInput = {packingDetailVersion?:2;packingColorVersion?:1;handoff?:{scope:true;terms:true;payment:true}} & Pick<FulfillmentShipment, 'consignee' | 'mode' | 'portOfLoading' | 'portOfDischarge' | 'incoterm' | 'plannedDate' | 'booking' | 'lines' | 'note' | 'fileIds'>;
 export type FulfillmentCommand = ProductionIntakeCommand | ReplacementExportCommand | QcDispositionCommand | {type:'fulfillment.samples.shippingBasis';payload:ShippingSampleBasisInput} | {
     type: 'fulfillment.samples.create';
     payload: SampleInput;
@@ -709,11 +735,15 @@ export type FulfillmentCommand = ProductionIntakeCommand | ReplacementExportComm
         note: string;
     };
 } | {
+    type: 'fulfillment.procurement.sendWarehouse';
+    payload: { id: string; quantity: number; warehouseId: string; evidence: string };
+} | {
     type: 'fulfillment.procurement.receive';
     payload: {
         id: string;
         /** Warehouse receipt: the warehouse, and for fabric the dye lot, shade and roll list. */
         warehouseId?: string;
+        factoryTransferId?: string;
         dyeLot?: string;
         shade?: string;
         rolls?: StockRoll[];
@@ -835,6 +865,21 @@ export type FulfillmentCommand = ProductionIntakeCommand | ReplacementExportComm
     payload: ShipmentInput & {
         id?: string;
     };
+} | {
+    type: 'fulfillment.shipments.accept';
+    payload: { id: string };
+} | {
+    type: 'fulfillment.shipments.factoryHandover';
+    payload: { id: string; at: string; evidence: string };
+} | {
+    type: 'fulfillment.shipments.factoryHandover.reverse';
+    payload: { id: string; evidence: string };
+} | {
+    type: 'fulfillment.shipments.warehouseIssue';
+    payload: { id: string; stockId: string; evidence: string };
+} | {
+    type: 'fulfillment.shipments.warehouseIssue.reverse';
+    payload: { id: string; stockId: string; evidence: string };
 } | {
     type: 'fulfillment.shipments.pack';
     payload: {
@@ -967,6 +1012,8 @@ export function fulfillmentCommandPermission(command: FulfillmentCommand): strin
         return 'inventory:write';
     if (command.type === 'fulfillment.shipments.sourceTerms' || command.type === 'fulfillment.shipments.save' || command.type === 'fulfillment.shipments.sent' || command.type === 'fulfillment.shipments.cancel')
         return 'orders:write';
+    if (command.type === 'fulfillment.shipments.warehouseIssue' || command.type === 'fulfillment.shipments.warehouseIssue.reverse')
+        return 'inventory:write';
     if (command.type.startsWith('fulfillment.shipments.'))
         return 'shipments:write';
     // 登记“已申报/已清关”是后勤/单证的专属事实；草稿仍是报关单证写权限。
@@ -1122,6 +1169,7 @@ export function productionCompletionReversalBlocker(root: MistState, productionI
     if (!fact?.completion) return '尚未登记最终完工';
     const shipment = root.fulfillment.shipments.find(s => s.state !== 'cancelled' && s.lines.some(line => line.productionId === branch.id));
     if (shipment) return `生产分支已被出运单 ${shipment.code} 引用，请先取消或移出对应出运`;
+    if (branch.sourcePurchaseId && root.fulfillment.purchases.find(row => row.id === branch.sourcePurchaseId)?.warehouseTransfers?.length) return '来源采购单已有发往仓库记录，不能撤回最终完工';
     if (branch.sourcePurchaseId && root.payables?.settlements?.some(row => row.purchaseId === branch.sourcePurchaseId && row.final && ['pending', 'confirmed'].includes(row.state))) return '来源采购单已有待复核或已确认的最终结算，请先撤回或冲回结算';
     return null;
 }
@@ -1333,13 +1381,15 @@ export function qcCancelBlocker(root: { fulfillment: FulfillmentState }, task: F
     return null;
 }
 /** 取消出运前须先撤销的事实；服务端拦截与出运页按钮提示共用同一组文字。 */
-export function shipmentCancelBlockers(root: MistState, shipment: Pick<FulfillmentShipment, 'id' | 'booking'>) {
+export function shipmentCancelBlockers(root: MistState, shipment: Pick<FulfillmentShipment, 'id' | 'booking' | 'factoryHandover' | 'warehouseIssues'>) {
     const f = root.fulfillment;
     return [
         ...(shipment.booking ? [`已有订舱号 ${shipment.booking}，请后勤在运输安排中清空订舱号并写明原因`] : []),
+        ...(shipment.factoryHandover ? ['已登记工厂交运，请先撤回工厂交运'] : []),
+        ...(shipment.warehouseIssues?.some(issue => !issue.reversed) ? ['已登记仓库出库，请先冲回本票出库'] : []),
         ...(f.documents.some(d => d.shipmentId === shipment.id && d.status === 'issued') ? ['已有已出具的 CI / PL 等单据，请先作废'] : []),
         ...(f.customs.some(c => c.shipmentId === shipment.id && c.status === 'cleared') ? ['报关已放行，不能取消'] : f.customs.some(c => c.shipmentId === shipment.id && c.status !== 'draft') ? ['已登记报关申报，请后勤先将报关改回草稿'] : []),
-        ...(f.stockMovements.some(m => m.shipmentLink?.shipmentId === shipment.id) ? ['已关联库存出库，请先解除关联'] : []),
+        ...(f.stockMovements.some(m => m.shipmentLink?.shipmentId === shipment.id && stockIssueRemaining(root, m.id) > 0) ? ['已关联库存出库，请先解除关联'] : []),
     ];
 }
 export function fulfillmentProductionFact(root: MistState, productionId: string) { return root.fulfillment.productionFacts?.find(fact => fact.productionId === productionId); }
@@ -1492,8 +1542,32 @@ function physicalCapacity(root: MistState, line: ShipmentLine): number {
     if (fact.completion.quantity !== branch.qty && fact.customerAcceptance?.completionId !== fact.completion.id) fail('最终完工数量与计划存在差异，须取得客户明确接受', 'PRECONDITION');
     return fact.completion.quantity;
 }
-function checkPhysicalReservation(root: MistState, line: ShipmentLine, excludeShipmentId?: string) { const capacity = physicalCapacity(root, line); const reserved = sum(root.fulfillment.shipments.filter(s => s.id !== excludeShipmentId && s.state !== 'cancelled').flatMap(s => s.lines.filter(l => l.lineId === line.lineId && l.productionId === line.productionId).map(l => l.quantity))); if (sum([reserved, line.quantity]) > capacity)
-    fail('本次与已有预留超过该来源分支实际交付数量'); }
+const purchaseWarehouseTransferQuantity = (purchase: Pick<FulfillmentPurchase, 'warehouseTransfers'>) => sum((purchase.warehouseTransfers || []).map(t => t.quantity));
+const purchaseWarehouseBoundQuantity = (root: MistState, purchase: Pick<FulfillmentPurchase, 'id' | 'warehouseTransfers'>) => sum([
+    ...(purchase.warehouseTransfers || []).map(t => t.quantity),
+    ...root.fulfillment.receipts.filter(r => r.purchaseId === purchase.id && !r.reversed && r.destination === 'warehouse' && !r.factoryTransferId).map(r => r.quantity),
+]);
+const shipmentLineFactoryQuantity = (line: Pick<ShipmentLine, 'quantity' | 'sources'>) => line.sources ? sum(line.sources.filter(src => src.kind === 'factory').map(src => src.quantity)) : line.quantity;
+function checkPhysicalReservation(root: MistState, line: ShipmentLine, excludeShipmentId?: string) {
+    const capacity = physicalCapacity(root, line);
+    const reserved = sum(root.fulfillment.shipments.filter(s => s.id !== excludeShipmentId && s.state !== 'cancelled').flatMap(s => s.lines.filter(l => l.lineId === line.lineId && l.productionId === line.productionId).map(l => l.quantity)));
+    if (sum([reserved, line.quantity]) > capacity) fail('本次与已有预留超过该来源分支实际交付数量');
+    if (line.productionId) {
+        const branch = root.productions.find(row => row.id === line.productionId);
+        const purchase = branch?.sourcePurchaseId ? root.fulfillment.purchases.find(row => row.id === branch.sourcePurchaseId) : undefined;
+        const otherFactory = sum(root.fulfillment.shipments.filter(s => s.id !== excludeShipmentId && s.state !== 'cancelled').flatMap(s => s.lines.filter(l => l.lineId === line.lineId && l.productionId === line.productionId).map(shipmentLineFactoryQuantity)));
+        if (line.sources) {
+            const thisFactory = shipmentLineFactoryQuantity(line);
+            if (thisFactory > 0) {
+                const warehouseBound = purchase ? purchaseWarehouseBoundQuantity(root, purchase) : 0;
+                if (sum([otherFactory, thisFactory, warehouseBound]) > capacity) fail('本次与已有工厂直发及发往仓库数量超过该来源分支可直发数量', 'PRECONDITION');
+            }
+        } else {
+            const transfers = purchase ? purchaseWarehouseTransferQuantity(purchase) : 0;
+            if (sum([otherFactory, line.quantity, transfers]) > capacity) fail('本次与已有出运或发往仓库数量超过该来源分支实际完工数量', 'PRECONDITION');
+        }
+    }
+}
 /** A finished factory quantity permits planning and QC; departure needs the actual supplier handover. */
 export function shipmentHandoverBlocker(root: MistState, shipment: FulfillmentShipment): string {
     const checked = new Set<string>();
@@ -2548,6 +2622,30 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             }
             return { id: primary.id, ids: members.map(item => item.id) };
         }
+        case 'fulfillment.procurement.sendWarehouse': {
+            const purchase = get(f.purchases, p.id, '采购');
+            if (purchase.state !== 'approved') fail('仅已批准采购可登记发往仓库', 'PRECONDITION');
+            if (!purchase.offlineSend || !purchase.supplierConfirmation) fail('请先登记批准合同线下发出和供应商确认');
+            if (purchase.kind === 'processing' && purchase.domain !== 'fabric') fail('加工服务交付不能发往仓库');
+            const warehouse = f.warehouses.find(row => row.id === p.warehouseId && row.active) || fail('请选择启用中的仓库');
+            const quantity = qty(p.quantity, '发往仓库数量'), evidence = text(p.evidence, '发往仓库依据');
+            const order = get(root.orders, purchase.orderId, '订单');
+            const qtyProblem = garmentDeliveryQuantityProblem(order, purchase.kind, quantity, '发往仓库数量');
+            if (qtyProblem) fail(qtyProblem);
+            const production = root.productions.find(job => job.sourcePurchaseId === purchase.id && !job.closed);
+            const completion = production && fulfillmentProductionFact(root, production.id)?.completion;
+            if (production && (purchase.kind === 'processing' || purchase.domain === 'garment' && purchase.kind === 'finished')) requireProductionRelease(root, production, ctx);
+            const limit = completion ? completion.quantity : purchase.quantity;
+            const supplierDelivered = sum(f.receipts.filter(r => r.purchaseId === purchase.id && !r.reversed && r.destination === 'supplier').map(r => r.quantity));
+            const factoryShipped = production ? sum(f.shipments.filter(s => s.state !== 'cancelled').flatMap(s => s.lines.filter(l => l.productionId === production.id).map(shipmentLineFactoryQuantity))) : 0;
+            const warehouseBound = purchaseWarehouseBoundQuantity(root, purchase);
+            const used = sum([Math.max(supplierDelivered, factoryShipped), warehouseBound]);
+            if (sum([used, quantity]) > limit) fail(`发往仓库数量超过工厂可发余额（可用 ${Math.max(0, sum([limit, -used]))} ${purchase.unit}）`, 'PRECONDITION');
+            const id = ctx.id();
+            (purchase.warehouseTransfers ||= []).push({ id, warehouseId: warehouse.id, quantity, evidence, at: ctx.now, actor: ctx.actorName, ...(ctx.actorId ? { actorId: ctx.actorId } : {}) });
+            audit(root, ctx, 'procurement', purchase.id, `登记发往仓库 ${warehouse.name} ${quantity} ${purchase.unit}：${evidence}`, { view: 'procurement', id: purchase.id }, notificationOwners(root, 'procurement', purchase.id));
+            return { id, purchaseId: purchase.id };
+        }
         case 'fulfillment.procurement.receive': {
             const purchase = get(f.purchases, p.id, '采购');
             if (purchase.state !== 'approved')
@@ -2572,13 +2670,26 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             // Dyed/finished fabric is physical goods and may enter stock; garment processing returns stay a service handover.
             if (purchase.kind === 'processing' && purchase.domain !== 'fabric' && p.destination === 'warehouse')
                 fail('加工服务交付不能作为物料入库');
+            let factoryTransferId: string | undefined;
+            if (p.factoryTransferId !== undefined) {
+                if (p.destination !== 'warehouse') fail('工厂发仓在途记录仅用于入库收货');
+                const transfer = (purchase.warehouseTransfers || []).find(row => row.id === p.factoryTransferId) || fail('工厂发仓在途记录不存在', 'NOT_FOUND');
+                if (p.warehouseId !== undefined && p.warehouseId !== transfer.warehouseId) fail('收货仓库须与发仓在途目标仓库一致');
+                const already = sum(f.receipts.filter(r => r.purchaseId === purchase.id && !r.reversed && r.factoryTransferId === transfer.id).map(r => sum([r.quantity, r.rejected])));
+                if (sum([already, quantity, rejected]) > transfer.quantity) fail(`收货数量超过该笔发仓在途剩余数量（剩余 ${Math.max(0, sum([transfer.quantity, -already]))} ${purchase.unit}）`, 'PRECONDITION');
+                factoryTransferId = transfer.id;
+            } else if (p.destination === 'supplier' && completion) {
+                const supplierDelivered = sum(f.receipts.filter(r => r.purchaseId === purchase.id && !r.reversed && r.destination === 'supplier').map(r => r.quantity));
+                const warehouseBound = purchaseWarehouseBoundQuantity(root, purchase);
+                if (sum([supplierDelivered, warehouseBound, quantity]) > completion.quantity) fail('累计直发交付与发往仓库数量不能超过最终完工数量', 'PRECONDITION');
+            }
             let materialDelivery: MaterialDeliveryLink | undefined;
             if (quantity > 0 && p.destination === 'supplier' && materialDeliveryRequired(root, purchase.id)) {
                 materialDelivery = prepareMaterialDelivery(root, purchase.id, p.targetProductionId, quantity, ctx, p.targetPurchaseId);
                 materialQualityProof(root, purchase, materialDelivery);
             } else if (p.targetProductionId !== undefined || p.targetPurchaseId !== undefined) fail('仅直送加工方时指定接收加工单');
             const id = ctx.id();
-            f.receipts.push({ id, purchaseId: purchase.id, quantity, rejected, destination: p.destination, location, date, evidence, fileIds, actor: ctx.actorName, createdAt: ctx.now, ...(materialDelivery ? { materialDelivery } : {}) });
+            f.receipts.push({ id, purchaseId: purchase.id, ...(factoryTransferId ? { factoryTransferId } : {}), quantity, rejected, destination: p.destination, location, date, evidence, fileIds, actor: ctx.actorName, createdAt: ctx.now, ...(materialDelivery ? { materialDelivery } : {}) });
             purchase.received = sum([purchase.received, quantity]);
             const branch = root.productions.find(job => job.sourcePurchaseId === purchase.id);
             if (branch && quantity > 0 && !completion) {
@@ -2875,13 +2986,16 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 fail('已有有效出运，合同收货条款不能覆盖');
             if (typeof p.partialAllowed !== 'boolean' || !['sea', 'air'].includes(p.mode))
                 fail('请明确分批与运输条款');
-            const row: FulfillmentShippingTerms = { orderId: order.id, consignee: text(p.consignee, '合同收货方'), partialAllowed: p.partialAllowed, mode: p.mode, confirmedAt: day(p.confirmedAt, '条款确认日'), evidence: text(p.evidence, '合同/信用证确认依据') };
+            if (p.partialScope !== undefined && (p.partialAllowed || !['line', 'order'].includes(p.partialScope)))
+                fail('分批限制范围无效');
+            const row: FulfillmentShippingTerms = { orderId: order.id, consignee: text(p.consignee, '合同收货方'), partialAllowed: p.partialAllowed, ...(!p.partialAllowed && p.partialScope ? { partialScope: p.partialScope } : {}), mode: p.mode, confirmedAt: day(p.confirmedAt, '条款确认日'), evidence: text(p.evidence, '合同/信用证确认依据') };
             if (row.confirmedAt > platformBusinessDate(ctx.now))
                 fail('条款确认日期不能在未来');
             const old = f.shippingTerms.find(t => t.orderId === order.id);
-            if (old)
+            if (old) {
                 Object.assign(old, row);
-            else
+                if (!row.partialScope) delete old.partialScope;
+            } else
                 f.shippingTerms.push(row);
             audit(root, ctx, 'order', order.id, '登记已核实合同收货与分批条款');
             return { id: order.id };
@@ -2894,19 +3008,76 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const old = p.id ? get(f.shipments, p.id, '出运') : undefined;
             if (old)
                 requireEditableShipment(old);
+            const explicitHandoff = p.handoff !== undefined;
+            if (explicitHandoff) {
+                if (!p.handoff || typeof p.handoff !== 'object' || p.handoff.scope !== true || p.handoff.terms !== true || p.handoff.payment !== true)
+                    fail('请完成本票拟发范围、收货贸易条款与收款条件核对');
+            } else {
+                if (old?.handoff) fail('按票交接的出运修改后须重新核对本票交接事项');
+                if (p.lines.some((l: any) => l?.sources !== undefined)) fail('明确发货来源的出运须完成本票交接核对');
+            }
             const first = get(root.orders, p.lines[0].orderId, '订单'), firstTerms = f.shippingTerms.find(t => t.orderId === first.id);
             if (!firstTerms)
                 fail('请先在来源订单登记合同收货方与分批条款');
             if (p.consignee !== firstTerms!.consignee || p.mode !== firstTerms!.mode)
                 fail('收货方或运输方式与来源合同不符');
-            const lines: ShipmentLine[] = p.lines.map((l: any) => { source(root, { kind: 'orderLine', orderId: l.orderId, lineId: l.lineId, productionId: l.productionId }); const order = assertMistOrderApproved(root, l.orderId), line = get(root.orderLines, l.lineId, '条目'), branches = root.productions.filter(job => job.lineId === line.id); assertOrderLineOpen(line); const productionId = l.productionId || (branches.length === 1 ? branches[0].id : undefined); if (!productionId && directFabricFinishedCapacity(root, line.id) <= 0)
-                fail('请先建立并选择准确生产分支'); if (order.customerId !== first.customerId || order.type !== first.type)
-                fail('不同客户或业务域不能合票'); const terms = f.shippingTerms.find(t => t.orderId === order.id); if (!terms || terms.consignee !== firstTerms!.consignee || terms.mode !== firstTerms!.mode)
-                fail('合票条目的合同收货方或运输方式不同'); if (!order.handoffAt)
-                fail('订单尚未完成履约交接'); const quantity = qty(l.quantity), reserved = sum(f.shipments.filter(s => s.id !== old?.id && s.state !== 'cancelled').flatMap(s => s.lines.filter(i => i.lineId === line.id).map(i => i.quantity))); if (day(l.factoryConfirmedAt, '工厂可出运确认日') > platformBusinessDate(ctx.now))
-                fail('工厂确认日期不得在未来'); const allocation: ShipmentLine = { lineId: line.id, orderId: order.id, ...(productionId ? { productionId } : {}), quantity, factoryConfirmedAt: day(l.factoryConfirmedAt, '工厂可出运确认日') }; checkPhysicalReservation(root, allocation, old?.id); return allocation; });
+            const lines: ShipmentLine[] = p.lines.map((l: any) => {
+                source(root, { kind: 'orderLine', orderId: l.orderId, lineId: l.lineId, productionId: l.productionId });
+                const order = assertMistOrderApproved(root, l.orderId), line = get(root.orderLines, l.lineId, '条目'), branches = root.productions.filter(job => job.lineId === line.id && !job.closed);
+                assertOrderLineOpen(line);
+                const productionId = l.productionId || (branches.length === 1 ? branches[0].id : undefined);
+                if (!productionId && directFabricFinishedCapacity(root, line.id) <= 0)
+                    fail('请先建立并选择准确生产分支');
+                if (order.customerId !== first.customerId || order.type !== first.type)
+                    fail('不同客户或业务域不能合票');
+                const terms = f.shippingTerms.find(t => t.orderId === order.id);
+                if (!terms || terms.consignee !== firstTerms!.consignee || terms.mode !== firstTerms!.mode)
+                    fail('合票条目的合同收货方或运输方式不同');
+                if (!explicitHandoff && !order.handoffAt)
+                    fail('订单尚未完成履约交接');
+                const quantity = qty(l.quantity);
+                let sources: ShipmentLineSource[] | undefined;
+                if (explicitHandoff) {
+                    if (!Array.isArray(l.sources) || !l.sources.length || l.sources.length > 100) fail('请明确本行发货来源分配');
+                    const seen = new Set<string>();
+                    sources = (l.sources as any[]).map(raw => {
+                        if (!raw || typeof raw !== 'object') fail('发货来源格式无效');
+                        const q = qty(raw.quantity, '来源分配数量');
+                        if (raw.kind === 'factory') {
+                            if (!productionId) fail('成品采购无生产分支时请从仓库批次发货');
+                            if (seen.has('factory')) fail('同一行工厂直发来源不能重复');
+                            seen.add('factory');
+                            return { kind: 'factory' as const, quantity: q };
+                        }
+                        if (raw.kind === 'warehouse') {
+                            const stockId = text(raw.stockId, '仓库库存批次');
+                            if (seen.has('warehouse:' + stockId)) fail('同一库存批次在本行不能重复分配');
+                            seen.add('warehouse:' + stockId);
+                            return { kind: 'warehouse' as const, stockId, quantity: q };
+                        }
+                        return fail('发货来源类型无效');
+                    });
+                    if (sum(sources.map(src => src.quantity)) !== quantity) fail('来源分配数量合计必须等于本行计划数量');
+                }
+                const factoryConfirmedAt = day(l.factoryConfirmedAt, '工厂可出运确认日');
+                if (factoryConfirmedAt > platformBusinessDate(ctx.now))
+                    fail('工厂确认日期不得在未来');
+                const allocation: ShipmentLine = { lineId: line.id, orderId: order.id, ...(productionId ? { productionId } : {}), quantity, factoryConfirmedAt, ...(sources ? { sources } : {}) };
+                checkPhysicalReservation(root, allocation, old?.id);
+                return allocation;
+            });
             if (new Set(lines.map(l => `${l.lineId}:${l.productionId || ''}`)).size !== lines.length)
                 fail('同一来源不可重复添加');
+            for (const orderId of new Set(lines.map(l => l.orderId))) {
+                const terms = f.shippingTerms.find(t => t.orderId === orderId)!;
+                if (!terms.partialAllowed && terms.partialScope === 'order') {
+                    const openLines = root.orderLines.filter(line => line.orderId === orderId && !isLineClosed(line));
+                    if (f.shipments.some(s => s.id !== old?.id && s.state !== 'cancelled' && s.lines.some(l => l.orderId === orderId)))
+                        fail('来源合同禁止整单分批，已有其他有效出运');
+                    if (openLines.some(line => !lines.some(l => l.lineId === line.id)))
+                        fail('来源合同禁止整单分批，须一票覆盖全部未结案订单条目');
+                }
+            }
             for (const lineId of new Set(lines.map(l => l.lineId))) {
                 const sourceLine = get(root.orderLines, lineId, '来源条目'), terms = f.shippingTerms.find(t => t.orderId === sourceLine.orderId)!;
                 const total = sum(lines.filter(l => l.lineId === lineId).map(l => l.quantity)), reserved = sum(f.shipments.filter(s => s.id !== old?.id && s.state !== 'cancelled').flatMap(s => s.lines.filter(l => l.lineId === lineId).map(l => l.quantity)));
@@ -2916,7 +3087,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                     const finalTotal = branches.length
                         ? sum(branches.map(branch => physicalCapacity(root, { orderId: branch.orderId, lineId, productionId: branch.id, quantity: 0, factoryConfirmedAt: '' })))
                         : directFabricFinishedCapacity(root, lineId);
-                    if (reserved > 0 || total !== finalTotal) fail('来源合同禁止分批，须一票覆盖整条最终已确认数量');
+                    if (reserved > 0 || total !== finalTotal) fail(terms.partialScope === 'order' ? '来源合同禁止整单分批，须一票覆盖全部条目最终已确认数量' : '来源合同禁止分批，须一票覆盖整条最终已确认数量');
                 }
             }
             if (!['sea', 'air'].includes(p.mode))
@@ -2925,17 +3096,80 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             if(p.packingDetailVersion!==undefined&&p.packingDetailVersion!==2)fail('装箱明细版本无效');
             if(p.packingColorVersion!==undefined&&p.packingColorVersion!==1)fail('面料颜色明细版本无效');
             if((old?.packingColorVersion===1||p.packingColorVersion===1)&&(first.type!=='fabric'||!lines.some(line=>packingFabricSpecification(root,line.lineId))))fail('当前出运没有可核对的面料颜色明细');
-            const row: FulfillmentShipment = { ...(old?.packingDetailVersion===2||p.packingDetailVersion===2?{packingDetailVersion:2 as const}:{}), ...(old?.packingColorVersion===1||p.packingColorVersion===1?{packingColorVersion:1 as const}:{}), id, code: old?.code || code('SHP', f.shipments, ctx), customerId: first.customerId, customer: first.customer, domain: first.type, consignee: text(p.consignee, '收货方'), mode: p.mode, portOfLoading: text(p.portOfLoading, '起运港'), portOfDischarge: text(p.portOfDischarge, '目的港'), incoterm: text(p.incoterm, '贸易术语'), plannedDate: day(p.plannedDate, '计划出运日', false), booking: text(p.booking, '订舱号', false), lines, note: text(p.note, '备注', false), fileIds: files(root, p.fileIds), state: 'preparing', requestedBy: old?.requestedBy || ctx.actorName, requesterId: old?.requesterId || ctx.actorId || '', createdAt: old?.createdAt || ctx.now };
+            const handoff: ShipmentHandoff | undefined = explicitHandoff ? { at: ctx.now, actor: ctx.actorName, ...(ctx.actorId ? { actorId: ctx.actorId } : {}), scope: true, terms: true, payment: true } : undefined;
+            const row: FulfillmentShipment = { ...(old?.packingDetailVersion===2||p.packingDetailVersion===2?{packingDetailVersion:2 as const}:{}), ...(old?.packingColorVersion===1||p.packingColorVersion===1?{packingColorVersion:1 as const}:{}), ...(handoff ? { handoff } : {}), id, code: old?.code || code('SHP', f.shipments, ctx), customerId: first.customerId, customer: first.customer, domain: first.type, consignee: text(p.consignee, '收货方'), mode: p.mode, portOfLoading: text(p.portOfLoading, '起运港'), portOfDischarge: text(p.portOfDischarge, '目的港'), incoterm: text(p.incoterm, '贸易术语'), plannedDate: day(p.plannedDate, '计划出运日', false), booking: text(p.booking, '订舱号', false), lines, note: text(p.note, '备注', false), fileIds: files(root, p.fileIds), state: 'preparing', requestedBy: old?.requestedBy || ctx.actorName, requesterId: old?.requesterId || ctx.actorId || '', createdAt: old?.createdAt || ctx.now };
             if (old) {
-                if (f.stockMovements.some(m => m.shipmentLink?.shipmentId === id)) fail('已有库存出库关联，请先解除关联再修改出运');
+                if (old.factoryHandover || old.warehouseIssues?.some(issue => !issue.reversed)) fail('已有工厂交运或仓库出库记录，请先撤回后再修改出运');
+                if (f.stockMovements.some(m => m.shipmentLink?.shipmentId === id && stockIssueRemaining(root, m.id) > 0)) fail('已有库存出库关联，请先解除关联再修改出运');
                 if (f.packing.some(a => a.shipmentId === id) || f.documents.some(d => d.shipmentId === id && d.status === 'issued') || f.customs.some(c => c.shipmentId === id && c.status !== 'draft'))
                     fail('已有装箱/正式单据/申报事实，不能覆盖出运来源');
                 Object.assign(old, row);
-            }
-            else
+                delete old.accepted;
+                replaceWarehouseShipmentReservations(root, old, ctx);
+            } else {
                 f.shipments.push(row);
-            audit(root,ctx,'shipment',id,'保存出运请求',{ view: 'shipments', id },notificationOwners(root,'shipment',id));
+                if (explicitHandoff) replaceWarehouseShipmentReservations(root, row, ctx);
+            }
+            audit(root,ctx,'shipment',id,explicitHandoff ? '提交本票出运交接' : '保存出运请求',{ view: 'shipments', id },notificationOwners(root,'shipment',id));
             return { id };
+        }
+        case 'fulfillment.shipments.accept': {
+            const s = get(f.shipments, p.id, '出运');
+            requireEditableShipment(s);
+            if (!s.handoff) fail('该出运为历史整单交接记录，无需单独接手', 'PRECONDITION');
+            if (s.accepted) fail('本票已由后勤接手', 'CONFLICT');
+            s.accepted = { at: ctx.now, actor: ctx.actorName, ...(ctx.actorId ? { actorId: ctx.actorId } : {}) };
+            audit(root, ctx, 'shipment', s.id, '后勤接手本票出运', { view: 'shipments', id: s.id }, notificationOwners(root, 'shipment', s.id));
+            return { id: s.id };
+        }
+        case 'fulfillment.shipments.factoryHandover': {
+            const s = get(f.shipments, p.id, '出运');
+            requireEditableShipment(s);
+            if (!s.handoff) fail('仅按票交接的出运支持登记工厂交运', 'PRECONDITION');
+            if (!s.accepted) fail('请先由后勤接手本票', 'PRECONDITION');
+            if (s.factoryHandover) fail('本票已登记工厂交运', 'CONFLICT');
+            const factoryLines = s.lines.filter(line => line.sources?.some(src => src.kind === 'factory'));
+            if (!factoryLines.length) fail('本票没有工厂直发来源', 'PRECONDITION');
+            for (const productionId of new Set(factoryLines.map(line => line.productionId).filter(Boolean) as string[])) {
+                const branch = root.productions.find(row => row.id === productionId);
+                const purchase = branch?.sourcePurchaseId ? f.purchases.find(row => row.id === branch.sourcePurchaseId) : undefined;
+                if (!purchase) continue;
+                const delivered = sum(f.receipts.filter(r => r.purchaseId === purchase.id && !r.reversed && r.destination === 'supplier').map(r => r.quantity));
+                const prior = sum(f.shipments.filter(row => row.id !== s.id && (row.state === 'departed' || (row.state !== 'cancelled' && !!row.factoryHandover))).flatMap(row => row.lines.filter(item => item.productionId === productionId).map(shipmentLineFactoryQuantity)));
+                const current = sum(factoryLines.filter(item => item.productionId === productionId).map(shipmentLineFactoryQuantity));
+                const required = sum([prior, current]);
+                if (delivered < required) fail(`${purchase.code} 工厂直发交付尚未完成：已交接 ${delivered}，累计需 ${required} ${purchase.unit}`, 'PRECONDITION');
+            }
+            const at = instant(p.at, ctx, '工厂交运时间'), evidence = text(p.evidence, '工厂交运依据');
+            s.factoryHandover = { at, actor: ctx.actorName, ...(ctx.actorId ? { actorId: ctx.actorId } : {}), evidence };
+            audit(root, ctx, 'shipment', s.id, `登记工厂交运：${evidence}`, { view: 'shipments', id: s.id }, notificationOwners(root, 'shipment', s.id));
+            return { id: s.id };
+        }
+        case 'fulfillment.shipments.factoryHandover.reverse': {
+            const s = get(f.shipments, p.id, '出运');
+            requireEditableShipment(s);
+            const priorHandover = s.factoryHandover || fail('本票尚未登记工厂交运', 'PRECONDITION');
+            const evidence = text(p.evidence, '更正依据');
+            (s.factoryHandoverHistory ||= []).push({ ...priorHandover, reversed: { at: ctx.now, actor: ctx.actorName, ...(ctx.actorId ? { actorId: ctx.actorId } : {}), evidence } });
+            delete s.factoryHandover;
+            audit(root, ctx, 'shipment', s.id, `撤回工厂交运：${evidence}`, { view: 'shipments', id: s.id }, notificationOwners(root, 'shipment', s.id));
+            return { id: s.id };
+        }
+        case 'fulfillment.shipments.warehouseIssue': {
+            const s = get(f.shipments, p.id, '出运');
+            requireEditableShipment(s);
+            if (!s.handoff) fail('仅按票交接的出运支持登记本票出库', 'PRECONDITION');
+            if (!s.accepted) fail('请先由后勤接手本票', 'PRECONDITION');
+            issueWarehouseShipment(root, s, text(p.stockId, '库存批次'), ctx, p.evidence);
+            audit(root, ctx, 'shipment', s.id, '仓库完成本票出库交运', { view: 'shipments', id: s.id }, notificationOwners(root, 'shipment', s.id));
+            return { id: s.id, stockId: p.stockId };
+        }
+        case 'fulfillment.shipments.warehouseIssue.reverse': {
+            const s = get(f.shipments, p.id, '出运');
+            requireEditableShipment(s);
+            reverseWarehouseShipmentIssue(root, s, text(p.stockId, '库存批次'), ctx, p.evidence);
+            audit(root, ctx, 'shipment', s.id, '冲回本票仓库出库交运', { view: 'shipments', id: s.id }, notificationOwners(root, 'shipment', s.id));
+            return { id: s.id, stockId: p.stockId };
         }
         case 'fulfillment.shipments.pack': {
             const s = get(f.shipments, p.id, '出运');
@@ -3076,8 +3310,15 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 fail('需完成单据准备并由业务登记对客发送');
             if (!f.customs.some(c => c.shipmentId === s.id && c.status === 'cleared'))
                 fail('出口清关尚未完成');
-            const handoverBlocker = shipmentHandoverBlocker(root, s);
-            if (handoverBlocker) fail(handoverBlocker, 'PRECONDITION');
+            if (s.handoff) {
+                if (!s.accepted) fail('请先由后勤接手本票', 'PRECONDITION');
+                if (s.lines.some(line => line.sources?.some(src => src.kind === 'factory')) && !s.factoryHandover) fail('请先登记工厂交运', 'PRECONDITION');
+                const whBlocker = warehouseShipmentIssueBlocker(root, s);
+                if (whBlocker) fail(whBlocker, 'PRECONDITION');
+            } else {
+                const handoverBlocker = shipmentHandoverBlocker(root, s);
+                if (handoverBlocker) fail(handoverBlocker, 'PRECONDITION');
+            }
             s.lines.forEach(l => { assertMistOrderApproved(root, l.orderId); assertMistOrderDeposit(root, l.orderId); assertOrderShipmentPaymentCovered(root, l.orderId); sourceQuality(root, l, ctx); if (l.productionId) { const prodBranch = get(root.productions, l.productionId, '准确生产分支'); requireSampleRole(root, prodBranch, 'shipping', s.id); if (s.domain === 'fabric' && root.orderLines.find(row => row.id === l.lineId && row.orderId === l.orderId)?.sampleGate?.headSampleRequired) requireSampleRole(root, prodBranch, 'head'); } checkPhysicalReservation(root, l, s.id); });
             {const error=packingBreakdownBlocker(root,s);if(error)fail(error);}
             assertCurrentShipmentTolerance(root, s);
@@ -3111,6 +3352,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const cancelBlockers = shipmentCancelBlockers(root, s);
             if (cancelBlockers.length)
                 fail(`不能取消：${cancelBlockers.join('；')}`);
+            releaseWarehouseShipmentReservations(root, s, ctx);
             s.cancelReason = text(p.reason, '取消原因');
             s.state = 'cancelled';
             audit(root, ctx, 'shipment', s.id, '取消本次出运请求');

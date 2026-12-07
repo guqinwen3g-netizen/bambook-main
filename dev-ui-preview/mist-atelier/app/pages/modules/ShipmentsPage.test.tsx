@@ -7,7 +7,7 @@ import {MistRoot,ToastProvider} from '../../../../../components/mist';
 import {createMistState,type MistState} from '../../../../../server/src/shared/mistWorkspace';
 import type {FulfillmentShipment,FulfillmentDocument} from '../../../../../server/src/shared/mistFulfillment';
 import {Nav} from '../../nav';
-const store=vi.hoisted(()=>({state:null as MistState|null,workspace:{id:'w',revision:0,shipmentReleaseGates:undefined as Record<string,{held:boolean;unusedAuthorized:boolean}>|undefined},loading:false,error:'',saving:false,pending:null,run:vi.fn(),refresh:vi.fn(),uploadFile:vi.fn(),downloadFile:vi.fn()}));
+const store=vi.hoisted(()=>({state:null as MistState|null,workspace:{id:'w',revision:0,shipmentStockOptions: [] as Array<{id:string;lineId:string;productionId?:string;name:string;location:string;available:number}>,shipmentReleaseGates:undefined as Record<string,{held:boolean;unusedAuthorized:boolean}>|undefined},loading:false,error:'',saving:false,pending:null,run:vi.fn(),refresh:vi.fn(),uploadFile:vi.fn(),downloadFile:vi.fn()}));
 const session=vi.hoisted(()=>({id:'biz',denied:new Set<string>()}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store}));
 vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:session.id,displayName:'经办人'},sessionKey:'s',hasPermission:(p:string)=>!session.denied.has(p),canAccessView:()=>true}); return { useMistSession, useOptionalMistSession: useMistSession }; });
@@ -28,7 +28,7 @@ const shipment=(id:string,patch:Partial<FulfillmentShipment>={}):FulfillmentShip
 const doc=(id:string,shipmentId:string,type:FulfillmentDocument['type'],status:FulfillmentDocument['status']='issued'):FulfillmentDocument=>({id,shipmentId,orderId:type==='CI'?'o':'',type,number:type+'-'+id,version:1,title:type,dueDate:'',content:'',fileIds:[],status,createdAt:'2026-10-10T08:00:00Z',actor:'后勤'});
 const pack=(shipmentId:string,quantity:number)=>({id:shipmentId+quantity,shipmentId,lineId:'l',productionId:'p',carton:'1',quantity,netWeight:9,grossWeight:10,volume:0.1,note:''});
 const customs=(shipmentId:string,status:'draft'|'submitted'|'cleared')=>({id:'cus-'+shipmentId,shipmentId,code:'CUS-'+shipmentId,status,declarationNo:'D1',broker:'报关行',hsCode:'6202',origin:'CN',tradeMode:'一般贸易',declaredAt:'2026-10-13',clearedAt:'',evidence:'',fileIds:[],note:''});
-beforeEach(()=>{store.workspace.revision=0;store.workspace.shipmentReleaseGates=undefined;presentedError=undefined;store.error='';session.id='biz';session.denied=new Set();const s=createMistState({id:()=>crypto.randomUUID(),now:'2026-10-13T10:00:00Z',actorName:'经办人'},'empty');
+beforeEach(()=>{store.workspace.revision=0;store.workspace.shipmentReleaseGates=undefined;store.workspace.shipmentStockOptions=[];presentedError=undefined;store.error='';session.id='biz';session.denied=new Set();const s=createMistState({id:()=>crypto.randomUUID(),now:'2026-10-13T10:00:00Z',actorName:'经办人'},'empty');
   s.orders.push({id:'o',code:'SO-1',type:'garment',customerId:'c',customer:'Cedar',currency:'USD',amount:100,governance:{contract:{preShipmentPercent:0}}} as any);s.orderLines.push({id:'l',orderId:'o',name:'大衣',style:'COAT-1',img:'coat',qty:10,unit:'件',price:10,made:10,qc:10});
   store.state=s;store.run.mockReset();store.run.mockResolvedValue({result:{}});go.mockReset();host=document.createElement('div');document.body.append(host);root=createRoot(host);});
 afterEach(()=>{act(()=>root.unmount());host.remove();store.loading=false;});
@@ -106,6 +106,7 @@ it('keeps the mobile arrival editor parent until close when the viewport widens'
 it('retains contract terms and prevents a command if their workspace becomes unread',async()=>{
  render();await click(getByRole(host,'button',{name:'核对合同收货条款'}));
  act(()=>fireEvent.change(getByRole(host,'combobox',{name:'来源订单'}),{target:{value:'o'}}));
+ act(()=>fireEvent.change(getByRole(host,'combobox',{name:'分批条款'}),{target:{value:'line'}}));
  typeInto(getByRole(host,'textbox',{name:'合同收货方'}) as HTMLInputElement,'Cedar DC');
  typeInto(getByRole(host,'textbox',{name:'合同 / 信用证依据'}) as HTMLTextAreaElement,'已签客户合同');
  await click(getByRole(host,'button',{name:'下一步'}));
@@ -127,6 +128,7 @@ async function requestEditorDraft(){
 it('keeps a contract terms draft from replacing terms recorded after it opened',async()=>{
  render();await click(getByRole(host,'button',{name:'核对合同收货条款'}));
  act(()=>fireEvent.change(getByRole(host,'combobox',{name:'来源订单'}),{target:{value:'o'}}));
+ act(()=>fireEvent.change(getByRole(host,'combobox',{name:'分批条款'}),{target:{value:'line'}}));
  typeInto(getByRole(host,'textbox',{name:'合同收货方'}) as HTMLInputElement,'Cedar DC');
  typeInto(getByRole(host,'textbox',{name:'合同 / 信用证依据'}) as HTMLTextAreaElement,'本次待提交的合同核对');
  await click(getByRole(host,'button',{name:'下一步'}));
@@ -138,6 +140,7 @@ it('keeps a contract terms draft from replacing terms recorded after it opened',
 it('allows checked contract terms after unrelated synchronization with the checked revision',async()=>{
  render();await click(getByRole(host,'button',{name:'核对合同收货条款'}));
  act(()=>fireEvent.change(getByRole(host,'combobox',{name:'来源订单'}),{target:{value:'o'}}));
+ act(()=>fireEvent.change(getByRole(host,'combobox',{name:'分批条款'}),{target:{value:'line'}}));
  typeInto(getByRole(host,'textbox',{name:'合同收货方'}) as HTMLInputElement,'Cedar DC');
  typeInto(getByRole(host,'textbox',{name:'合同 / 信用证依据'}) as HTMLTextAreaElement,'已签合同逐项核对');
  await click(getByRole(host,'button',{name:'下一步'}));
@@ -517,6 +520,69 @@ it('registers missing contract terms from the new shipment form, prefilled from 
 it('retains all source rows and entered quantities when contract checking is cancelled',async()=>{
  const s=store.state!;(s.orders[0] as any).governance={status:'approved',contract:{kind:'external',poNumber:'PO-77',incoterm:'FOB 上海'}};s.productions.push({id:'p',code:'PR-1',orderId:'o',lineId:'l',order:'SO-1',name:'大衣',factory:'工厂',qty:10,due:'2026-11-01',pct:100,img:'coat',col:'done'});
  render();await click(getAllByRole(host,'button',{name:'新建出运'})[0]);const select=getByRole(host,'combobox',{name:'来源条目 1'}) as HTMLSelectElement;act(()=>{select.value='production:p';select.dispatchEvent(new Event('change',{bubbles:true}));});typeInto(host.querySelector('input[type="number"]') as HTMLInputElement,'8');await click(getByRole(host,'button',{name:'增加来源条目'}));const quantities=getAllByRole(host,'spinbutton') as HTMLInputElement[];typeInto(quantities[1],'3');await click(getByRole(host,'button',{name:'核对合同收货条款'}));await click(getByRole(host,'button',{name:'返回列表'}));expect((getByRole(host,'combobox',{name:'来源条目 1'}) as HTMLSelectElement).value).toBe('production:p');expect((getByRole(host,'combobox',{name:'来源条目 2'}) as HTMLSelectElement).value).toBe('');expect((getAllByRole(host,'spinbutton') as HTMLInputElement[]).map(x=>x.value)).toEqual(['8','3']);expect(store.run).not.toHaveBeenCalled();
+});
+
+it('hands off 2,900 metres with one commercial line and separate factory and warehouse allocations', async () => {
+ const state = store.state!;
+ state.orderLines[0] = {...state.orderLines[0], qty:2900, unit:'米'};
+ state.fulfillment.shippingTerms.push({orderId:'o',consignee:'Cedar DC',mode:'sea',partialAllowed:true,confirmedAt:'2026-10-12',evidence:'模拟合同'});
+ state.productions.push({id:'p',code:'PR-1',orderId:'o',lineId:'l',order:'SO-1',name:'模拟面料',factory:'模拟工厂',qty:2900,due:'2026-11-01',pct:100,img:'coat',col:'done'});
+ store.workspace.shipmentStockOptions = [{id:'lot',lineId:'l',productionId:'p',name:'模拟批次',location:'A01',available:1100}];
+ render();
+ await click(getAllByRole(host,'button',{name:'新建出运'})[0]);
+ act(() => fireEvent.change(getByRole(host,'combobox',{name:'来源条目 1'}),{target:{value:'production:p'}}));
+ act(() => fireEvent.change(getByRole(host,'combobox',{name:'发货来源 1'}),{target:{value:'factory'}}));
+ typeInto(getAllByRole(host,'spinbutton')[0] as HTMLInputElement,'1800');
+ await click(getByRole(host,'button',{name:'增加来源条目'}));
+ act(() => fireEvent.change(getByRole(host,'combobox',{name:'来源条目 2'}),{target:{value:'production:p'}}));
+ act(() => fireEvent.change(getByRole(host,'combobox',{name:'发货来源 2'}),{target:{value:'lot'}}));
+ typeInto(getAllByRole(host,'spinbutton')[1] as HTMLInputElement,'1100');
+ await click(getByRole(host,'button',{name:'下一步'}));
+ for (const [name,value] of [['起运港','上海'],['目的港','鹿特丹']]) {
+  act(() => fireEvent.change(getByRole(host,'combobox',{name}),{target:{value:'__custom__'}}));
+  typeInto(getByRole(host,'textbox',{name:`${name}（手动填写）`}) as HTMLInputElement,value);
+ }
+ await click(getByRole(host,'button',{name:'下一步'}));
+ const submit = getByRole(host,'button',{name:'提交后勤'}) as HTMLButtonElement;
+ expect(submit.disabled).toBe(true);
+ for (const name of ['拟发范围确认','收货与贸易条款确认','收款条件核对']) {
+  await click(getByRole(host,'checkbox',{name}));
+ }
+ expect(submit.disabled).toBe(false);
+ await click(submit);
+ expect(store.run).toHaveBeenCalledWith(expect.objectContaining({
+  type:'fulfillment.shipments.save',
+  payload:expect.objectContaining({
+   handoff:{scope:true,terms:true,payment:true},
+   lines:[expect.objectContaining({orderId:'o',lineId:'l',productionId:'p',quantity:2900,
+    sources:[{kind:'factory',quantity:1800},{kind:'warehouse',stockId:'lot',quantity:1100}],
+   })],
+  }),
+ }),{expectedRevision:0});
+});
+
+it('gates an explicit batch on logistics acceptance and offers warehouse issue to a stock operator', async () => {
+ const state = store.state!;
+ const handoff = {at:'2026-10-13T09:00:00Z',actor:'业务员',actorId:'biz'};
+ const request = shipment('batch',{handoff,lines:[{orderId:'o',lineId:'l',productionId:'p',quantity:10,factoryConfirmedAt:'2026-10-13',
+  sources:[{kind:'factory',quantity:6},{kind:'warehouse',stockId:'lot',quantity:4}],
+ }]});
+ store.workspace.shipmentStockOptions = [{id:'lot',lineId:'l',productionId:'p',name:'模拟批次',location:'A01',available:0}];
+ state.fulfillment.shipments.push(request);
+ render('batch');
+ expect(shipmentStage(state,request)).toBe('intake');
+ expect((getByRole(host,'button',{name:'分配装箱'}) as HTMLButtonElement).disabled).toBe(true);
+ await click(getByRole(host,'button',{name:'接手本票'}));
+ expect(store.run).toHaveBeenCalledWith({type:'fulfillment.shipments.accept',payload:{id:'batch'}});
+ request.accepted = {at:'2026-10-13T09:10:00Z',actor:'后勤',actorId:'logistics'};
+ session.denied = new Set(['shipments:write','orders:write']);
+ render('batch');
+ expect(shipmentStage(state,request)).toBe('logistics');
+ expect(queryByRole(host,'button',{name:'登记工厂交运'})).toBeNull();
+ await click(getByRole(host,'button',{name:'登记出库 · 模拟批次 · A01'}));
+ typeInto(getByRole(document.body,'textbox',{name:'出库依据'}) as HTMLTextAreaElement,'模拟批次交运');
+ await click(getByRole(document.body,'button',{name:'确认出库'}));
+ expect(store.run).toHaveBeenLastCalledWith({type:'fulfillment.shipments.warehouseIssue',payload:{id:'batch',stockId:'lot',evidence:'模拟批次交运'}});
 });
 
 async function packingEditorDraft(){

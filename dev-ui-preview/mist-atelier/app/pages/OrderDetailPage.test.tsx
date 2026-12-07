@@ -700,14 +700,18 @@ it('keeps the original handover note in a collapsed record for this exact order'
  const order=store.state!.orders[0];order.handoffAt=context.now;const note='本票一件CPT客户约定及完整交接说明';store.state!.events.unshift({id:'handoff',entityType:'order',entityId:order.id,actor:'原业务员',at:context.now,text:'交接后勤：'+note,fileIds:[]},{id:'other-handoff',entityType:'order',entityId:'another-order',actor:'他人',at:context.now,text:'交接后勤：别的订单说明',fileIds:[]});render();expect(host.textContent).not.toContain(note);act(()=>getByRole(host,'button',{name:'后勤交接记录'}).click());expect(host.textContent).toContain(note);expect(host.textContent).toContain('原业务员');expect(host.textContent).not.toContain('别的订单说明');
 });
 
-it('toggles a shipping-preparation item from its label text',()=>{
- render();const item=store.state!.orders[0].checklist[0];act(()=>getByText(host,item.label,{selector:'label'}).click());
- expect(store.run).toHaveBeenCalledWith({type:'order.checklist',payload:{orderId:store.state!.orders[0].id,itemId:item.id,done:!item.done}});
+it('opens shipment preparation directly for an approved order without an order-level handoff gate',async()=>{
+ store.state!.orders[0].governance!.status='approved';render();
+ expect(queryByRole(host,'button',{name:'交接后勤',exact:true})).toBeNull();
+ expect(queryByRole(host,'checkbox',{name:'拟发范围确认'})).toBeNull();
+ await act(async()=>getByRole(host,'button',{name:'出运准备',exact:true}).click());
+ expect(go).toHaveBeenCalledWith('shipments',undefined,{section:'order:'+orderId,customerId:'customer-a'});
+ expect(store.run).not.toHaveBeenCalled();
 });
 
 it('keeps a read-only order inspectable and shipping reachable without commercial mutation controls',()=>{
  permissions.ordersWrite=false;store.state!.orders[0].handoffAt=context.now;render();expect(queryByRole(host,'button',{name:'编辑',exact:true})).toBeNull();expect(queryByRole(host,'button',{name:'合同与审批资料',exact:true})).toBeNull();expect(queryByRole(host,'button',{name:'提交主单审批',exact:true})).toBeNull();expect(getByRole(host,'button',{name:'出运准备',exact:true})).toBeTruthy();
- const check=getByRole(host,'checkbox',{name:'拟发范围确认'});expect(check.hasAttribute('disabled')).toBe(true);act(()=>check.click());act(()=>getByText(host,'拟发范围确认',{selector:'label'}).click());expect(store.run).not.toHaveBeenCalled();act(()=>getByText(host,'精确金额条目').click());expect(queryByRole(document.body,'button',{name:'编辑条目',exact:true})).toBeNull();
+ expect(store.run).not.toHaveBeenCalled();act(()=>getByText(host,'精确金额条目').click());expect(queryByRole(document.body,'button',{name:'编辑条目',exact:true})).toBeNull();
 });
 it('closes a commercial editor when order write authority is revoked and hides unreadable shipping entry',()=>{
  render();act(()=>getByRole(host,'button',{name:'编辑',exact:true}).click());expect(queryByRole(document.body,'dialog')).not.toBeNull();permissions.ordersWrite=false;permissions.shippingRead=false;store.state!.orders[0].handoffAt=context.now;render();expect(queryByRole(document.body,'dialog')).toBeNull();expect(queryByRole(host,'button',{name:'出运准备',exact:true})).toBeNull();expect(store.run).not.toHaveBeenCalled();
@@ -778,12 +782,6 @@ it('retains a completed shipment node after the order is financially closed',()=
  const state=store.state!,line=state.orderLines[0];state.orders[0].state='履约完成';state.fulfillment.shipments.push({id:'departed',code:'SHP',state:'departed',lines:[{orderId,lineId:line.id,quantity:line.qty}]} as any);render();expect(progressNode('出运').getAttribute('data-state')).toBe('done');
 });
 
-it('keeps one actionable handoff error and retained input on a standalone page',async()=>{
- store.state!.orders[0].governance!.status='approved';store.state!.orders[0].checklist.forEach(item=>{item.done=true;});store.run.mockRejectedValueOnce(new Error('请先核对三项准备'));render();await act(async()=>getByRole(host,'button',{name:'交接后勤'}).click());const note=getByRole(document.body,'textbox',{name:'交接说明'}) as HTMLTextAreaElement;
- await act(async()=>{Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')!.set!.call(note,'原交接内容');note.dispatchEvent(new Event('input',{bubbles:true}));});
- await act(async()=>getByRole(document.body,'button',{name:'确认交接'}).click());expect(document.body.querySelectorAll('[role="alert"]')).toHaveLength(1);expect(note.value).toBe('原交接内容');expect(document.body.textContent?.split('请先核对三项准备')).toHaveLength(2);
- presentedError='请先核对三项准备';render();expect(within(getByRole(document.body,'dialog',{name:'交接后勤'})).getByRole('alert').textContent).toContain('请先核对三项准备');expect(document.body.querySelectorAll('[role="alert"]')).toHaveLength(1);expect(note.value).toBe('原交接内容');
-});
 
 it('marks commercial approval requirements while leaving later quantity and tolerance choices optional',async()=>{
  render();await act(async()=>getByRole(host,'button',{name:'合同与审批资料'}).click());
@@ -831,16 +829,13 @@ it('keeps the saved contract and offers approver setup when no order approver ca
   expect(go).toHaveBeenCalledWith('settings',undefined,{section:'approvals'});
 });
 
-it('shows the handoff readiness checks in the dialog and enables handoff only after all three are confirmed',async()=>{
+it('exposes per-shipment preparation immediately after order approval without order-level handoff controls',async()=>{
  const ctx={...context,authority:{supplier:{},orderReviewerIds:{garment:['leader'],fabric:[]}}};
  store.state!.files.push({id:'po-evidence',name:'po.pdf',mimeType:'application/pdf',size:1,storageKey:'workspace/po-evidence',createdAt:context.now} as any);
  const contract={...store.state!.orders[0].governance!.contract,poNumber:'PO-1',paymentNote:'T/T 30% 定金，70% 发货前付清',incoterm:'FOB',deliveryPlace:'上海',preShipmentPercent:100,confirmationFileIds:['po-evidence']};
  for(const [command,actor] of [[{type:'order.governance.saveDraft',payload:{orderId,input:contract}},ctx],[{type:'order.governance.submit',payload:{orderId}},ctx],[{type:'order.governance.decide',payload:{id:orderId,decision:'approved',note:'通过'}},{...ctx,actorId:'leader'}]] as const)store.state=applyMistCommand(store.state!,command as any,actor as any).state;
- store.run.mockImplementation(async(command:any)=>{const next=applyMistCommand(store.state!,command,ctx);store.state=next.state;render();return{requestId:'checklist',revision:1,result:next.result};});
- render();await act(async()=>getByRole(host,'button',{name:'交接后勤'}).click());
- const dialog=()=>getByRole(document.body,'dialog',{name:'交接后勤'});const group=()=>within(dialog()).getByRole('group',{name:'交接前核对'});
- expect((within(dialog()).getByRole('button',{name:'确认交接'}) as HTMLButtonElement).disabled).toBe(true);
- for(const label of ['拟发范围确认','收货与贸易条款确认','收款条件核对'])await act(async()=>within(group()).getByRole('checkbox',{name:label}).click());
- expect(store.state!.orders[0].checklist.filter(item=>item.done).map(item=>item.label)).toEqual(expect.arrayContaining(['拟发范围确认','收货与贸易条款确认','收款条件核对']));
- expect((within(dialog()).getByRole('button',{name:'确认交接'}) as HTMLButtonElement).disabled).toBe(false);
+ render();
+ expect(queryByRole(host,'button',{name:'交接后勤',exact:true})).toBeNull();
+ await act(async()=>getByRole(host,'button',{name:'出运准备',exact:true}).click());
+ expect(go).toHaveBeenCalledWith('shipments',undefined,{section:'order:'+orderId,customerId:'customer-a'});
 });
