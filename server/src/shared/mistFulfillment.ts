@@ -1020,26 +1020,36 @@ function source(root: MistState, s: FulfillmentSampleSource, manual = true): Ful
     }
     return fail('来源类型无效');
 }
+export function fulfillmentBranchCode(root: MistState, productionId?: string): string {
+    if (!productionId) return '';
+    const prod = root.productions.find(p => p.id === productionId);
+    if (!prod) return '';
+    const po = prod.sourcePurchaseId ? root.fulfillment.purchases.find(p => p.id === prod.sourcePurchaseId) : undefined;
+    return po?.code || prod.code;
+}
+export function fulfillmentSourceObjectTitle(root: MistState, s: FulfillmentSampleSource): string {
+    if (s.kind === 'developmentIncoming') {
+        const dev = root.devs.find(item => item.id === s.devId);
+        return `开发来样 · ${dev?.name || dev?.code || '开发案不可见'}`;
+    }
+    if (s.kind === 'manual') return s.description;
+    if (s.kind === 'version') {
+        const dev = root.devs.find(d => d.id === s.devId);
+        const ver = root.versions.find(v => v.id === s.versionId);
+        return [dev?.name || dev?.code || s.devId, ver?.label || s.versionId].filter(Boolean).join(' · ');
+    }
+    const line = root.orderLines.find(l => l.id === s.lineId);
+    return line ? [line.style, line.name && line.name !== line.style ? line.name : ''].filter(Boolean).join(' · ') || s.lineId : s.lineId;
+}
 export function fulfillmentSourceLabel(root: MistState, s: FulfillmentSampleSource): string {
     if (s.kind === 'developmentIncoming') return `开发来样 · ${root.devs.find(dev => dev.id === s.devId)?.code || '开发案不可见'}`;
     if (s.kind === 'manual') return s.description;
     if (s.kind === 'version') return `${root.devs.find(d => d.id === s.devId)?.code || s.devId} · ${root.versions.find(v => v.id === s.versionId)?.label || s.versionId}`;
     const orderCode = root.orders.find(o => o.id === s.orderId)?.code || s.orderId;
-    const siblings = root.orderLines.filter(l => l.orderId === s.orderId);
-    const lineIndex = siblings.findIndex(l => l.id === s.lineId);
-    const line = lineIndex >= 0 ? siblings[lineIndex] : root.orderLines.find(l => l.id === s.lineId);
-    const baseStyle = line?.style || s.lineId;
-    const sameStyle = !!line && siblings.filter(l => l.style === line.style).length > 1;
-    const sameName = !!line && siblings.filter(l => l.style === line.style && l.name === line.name).length > 1;
-    const lineTag = !line
-        ? baseStyle
-        : sameStyle
-            ? [sameName ? `#${lineIndex + 1}` : '', baseStyle, line.name && line.name !== line.style ? line.name : ''].filter(Boolean).join(' ')
-            : baseStyle;
-    const prod = s.productionId ? root.productions.find(p => p.id === s.productionId) : undefined;
-    const po = prod?.sourcePurchaseId ? root.fulfillment.purchases.find(p => p.id === prod.sourcePurchaseId) : undefined;
-    const branchTag = prod ? (po && po.code !== prod.code ? `${prod.code} / ${po.code}` : prod.code) : '';
-    return [orderCode, lineTag, branchTag].filter(Boolean).join(' · ');
+    const branchCode = fulfillmentBranchCode(root, s.productionId);
+    if (branchCode) return `${orderCode} · ${branchCode}`;
+    const lineStyle = root.orderLines.find(l => l.id === s.lineId)?.style || s.lineId;
+    return [orderCode, lineStyle].filter(Boolean).join(' · ');
 }
 const sourceKey = (s: FulfillmentSampleSource) => s.kind === 'version' ? `v:${s.versionId}` : s.kind === 'orderLine' ? `l:${s.lineId}:${s.productionId || ''}` : s.kind==='developmentIncoming'?`incoming:${s.receiptId}`:`m:${s.description}`;
 const target = (s: FulfillmentSampleSource): MistTarget => s.kind==='developmentIncoming'?{view:'development/detail',id:s.devId,section:'incoming-receipt:'+s.receiptId}:s.kind === 'version' ? { view: 'development/detail', id: s.devId, versionId: s.versionId } : s.kind === 'orderLine' ? { view: 'orders/detail', id: s.orderId, orderLineId: s.lineId, productionId: s.productionId } : { view: 'samples' };

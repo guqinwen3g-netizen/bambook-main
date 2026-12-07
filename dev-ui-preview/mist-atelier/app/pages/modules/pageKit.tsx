@@ -98,7 +98,7 @@ export function ActionBar({ actions, busy }: { actions: ReasonedAction[]; busy?:
   return <div className="mist-col">
     <div className="mist-row mist-module-actions">
       {visible.map(action => {
-        const button = <Button key={action.label} icon={action.icon} variant={action.primary ? 'primary' : undefined} disabled={busy || !!action.reason} style={action.reason ? { pointerEvents: 'none' } : undefined} onClick={action.onClick}>{uiText(action.label)}</Button>;
+        const button = <Button key={action.label} icon={action.icon} variant={action.primary ? 'primary' : undefined} disabled={busy || !!action.reason} title={uiText(action.reason || undefined)} style={action.reason ? { pointerEvents: 'none' } : undefined} onClick={action.onClick}>{uiText(action.label)}</Button>;
         return action.reason
           ? <span key={action.label} title={uiText(action.reason)} style={{ display: 'inline-flex', cursor: 'not-allowed' }}>{button}</span>
           : button;

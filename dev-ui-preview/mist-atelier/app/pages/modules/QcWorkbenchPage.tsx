@@ -4,13 +4,13 @@ import { uiText, ui } from '../../../../../services/interfaceLanguage';
 /** QC 工作台：先选面料 / 成衣专业板块，再分样品评审 / 生产检验；任务按工厂与检查地点分组，详情承接报告、门禁与业务恢复。 */
 import React from 'react';
 import { CalendarClock, ChevronDown, ChevronRight, ClipboardCheck, Columns3, Layers, List, Plus, RefreshCw, Repeat2, SearchX, Shirt, UserRoundCheck } from 'lucide-react';
-import { FormFooter, BackLink, Banner, Button, Card, CardBody, CardButton, useTabNavigation, CardHeader, DataTable, Dialog, Dropdown, EmptyState, Facts, Field, FormGrid, Icon, Kanban, MeasurementTable, MistPage, Mono, PageHeader, Pill, Pipeline, SearchField, Segmented, Select, Tabs, TextArea, TextInput, Tile, Toolbar, UploadZone, useToast, type Tone } from '../../../../../components/mist';
+import { FormFooter, BackLink, Banner, Button, Card, CardBody, CardButton, useTabNavigation, CardHeader, DataTable, Dialog, Dropdown, EmptyState, Facts, Field, FormGrid, Icon, Kanban, MeasurementTable, MistPage, Mono, PageHeader, Pill, Pipeline, SearchField, Segmented, Select, Tabs, TextArea, TextInput, TextLink, Tile, Toolbar, UploadZone, useToast, type Tone } from '../../../../../components/mist';
 import { developmentDomain } from '../../../../../server/src/shared/mistDevelopmentDomain';
 import {fabricQcFacts,type FabricFactDraft} from '../fabricQcFacts';
 import type { MistCommand, MistQc, MistState } from '../../../../../server/src/shared/mistWorkspace';
 import {stableJson} from '../../../../../server/src/shared/stableJson';
 import type { FulfillmentCommand, FulfillmentQcReport, FulfillmentQcTask } from '../../../../../server/src/shared/mistFulfillment';
-import { fulfillmentQcSourceBlocker, fulfillmentSampleRoleLabel, fulfillmentSourceLabel, qcCancelBlocker } from '../../../../../server/src/shared/mistFulfillment';
+import { fulfillmentBranchCode, fulfillmentQcSourceBlocker, fulfillmentSampleRoleLabel, fulfillmentSourceLabel, fulfillmentSourceObjectTitle, qcCancelBlocker } from '../../../../../server/src/shared/mistFulfillment';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
 import { useNav } from '../../nav';
@@ -131,7 +131,7 @@ export function QcWorkbenchPage() {
   }, [route.id, route.section, route.versionId, route.orderLineId, route.productionId, state?.fulfillment.qcTasks]);
   const scoped = all.filter(t => t.domain === domain && t.kind === kind);
   const needle = query.trim().toLowerCase();
-  const searched = scoped.filter(t => (!needle || `${t.code} ${t.factory} ${t.location} ${t.contact} ${t.requestedBy} ${t.assignee} ${state ? fulfillmentSourceLabel(state, t.source) : ''} ${state ? taskSubject(state, t) : ''}`.toLowerCase().includes(needle))
+  const searched = scoped.filter(t => (!needle || `${t.code} ${t.factory} ${t.location} ${t.contact} ${t.requestedBy} ${t.assignee} ${state ? fulfillmentSourceObjectTitle(state, t.source) : ''} ${state ? fulfillmentSourceLabel(state, t.source) : ''} ${state ? taskSubject(state, t) : ''}`.toLowerCase().includes(needle))
     && (owner === 'all' || (owner === 'mine' ? t.assigneeId === session.user?.id : !t.assigneeId)));
   const rows = searched.filter(t => stateFilter === 'all' || t.state === stateFilter);
   const current = all.find(t => t.id === selected);
@@ -147,7 +147,7 @@ export function QcWorkbenchPage() {
   const changeDomain = (value: Domain) => { setDomain(value); setSelected(''); setStateFilter('all'); go('qc-workbench', undefined, { section: kind }); };
   const changeKind = (value: Kind) => { setKind(value); setSelected(''); setStateFilter('all'); go('qc-workbench', undefined, { section: value }); };
   const act = async (command: FulfillmentCommand, done?: string) => { setFailure(''); setBusy(true); try { await run(command); if (done) toast(done); } catch (e) { setFailure(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); } };
-  const sampleQcSources = [emptyOption, ...(state?.fulfillment.samples || []).filter(sample => (sample.source.kind === 'version' || sample.source.kind === 'orderLine') && (sample.source.kind === 'version' ? session.hasPermission('products:write') : session.hasPermission('orders:write'))).map(sample => ({ value: 'sample:' + sample.id, label: [sample.code, sample.name, sample.role ? fulfillmentSampleRoleLabel(sample.role) : '开发样', state ? fulfillmentSourceLabel(state, sample.source) : '', sample.color, sample.size].filter(Boolean).join(' · ') })), ...sourceOptions(state).filter(option => option.value.startsWith('version:') && session.hasPermission('products:write'))];
+  const sampleQcSources = [emptyOption, ...(state?.fulfillment.samples || []).filter(sample => (sample.source.kind === 'version' || sample.source.kind === 'orderLine') && (sample.source.kind === 'version' ? session.hasPermission('products:write') : session.hasPermission('orders:write'))).map(sample => ({ value: 'sample:' + sample.id, label: [sample.code, sample.name, sample.role ? fulfillmentSampleRoleLabel(sample.role) : '开发样', state ? fulfillmentBranchCode(state, sample.source.kind === 'orderLine' ? sample.source.productionId : undefined) : '', sample.color, sample.size].filter(Boolean).join(' · ') })), ...sourceOptions(state).filter(option => option.value.startsWith('version:') && session.hasPermission('products:write'))];
   const productionQcSources = [emptyOption, ...sourceOptions(state).filter(option => option.value.startsWith('production:') && session.hasPermission('orders:write'))];
   // 生产检验默认在供应商的实际生产地址；样品评审沿用样品所在位置。
   const productionSite = (productionId: string) => { const job = state?.productions.find(p => p.id === productionId), purchase = job?.sourcePurchaseId ? state?.fulfillment?.purchases.find(p => p.id === job.sourcePurchaseId) : undefined; return state?.market?.suppliers.find(s => s.id === purchase?.supplierId)?.address || state?.market?.suppliers.find(s => s.name === job?.factory)?.address || ''; };
@@ -244,7 +244,7 @@ export function QcWorkbenchPage() {
         { id: 'working', title: '处理中', color: 'var(--mist-accent)', items: rows.filter(t => t.state === 'working') },
         { id: 'blocked', title: '质量问题', color: 'var(--mist-bad)', items: rows.filter(isNok) },
         { id: 'reported', title: '报告已回传', color: 'var(--mist-ok)', items: rows.filter(t => t.state === 'reported') },
-      ]} itemKey={t => t.id} onOpen={pick} renderCard={t => <><Mono>{t.code}</Mono><div>{uiText(state ? fulfillmentSourceLabel(state, t.source) : t.code)}</div><div>{t.factory} · {t.location}</div><div className="mist-kb-card-foot"><Pill tone={QC_STATE_TONE[t.state]}>{QC_STATE_LABEL[t.state]}</Pill><span className="mist-spacer" />{t.due}</div></>} /> : <Card>{empty}</Card>)
+      ]} itemKey={t => t.id} onOpen={pick} renderCard={t => <><Mono>{t.code}</Mono><div>{uiText(state ? fulfillmentSourceObjectTitle(state, t.source) : t.code)}</div><div>{uiText(state ? `${fulfillmentSourceLabel(state, t.source)} · ${t.factory}` : `${t.factory} · ${t.location}`)}</div><div className="mist-kb-card-foot"><Pill tone={QC_STATE_TONE[t.state]}>{QC_STATE_LABEL[t.state]}</Pill><span className="mist-spacer" />{t.due}</div></>} /> : <Card>{empty}</Card>)
     : <div className="mist-col" data-qc-groups>
         {!groups.length && <Card>{empty}</Card>}
         {groups.map(group => { const open = !collapsed.includes(group.key); return <Card key={group.key} data-qc-group={group.key}>
@@ -254,8 +254,8 @@ export function QcWorkbenchPage() {
           {open && <div className="mist-tasks">{group.tasks.map(task => <button key={task.id} type="button" className="mist-task" data-workbench-item aria-pressed={task.id === current?.id} onClick={() => pick(task)}>
             <span className="mist-task-when" data-urgent={isOverdue(task, day) || undefined}>{uiText(task.due ? shortWhen(task.due) : '未排期')}</span>
             <div style={{ minWidth: 0 }}>
-              <div className="mist-task-t"><Mono>{task.code}</Mono> · {uiText(state ? fulfillmentSourceLabel(state, task.source) : '')}</div>
-              <div className="mist-task-d">{uiText(state ? taskSubject(state, task) : '')}{uiText(" · 发起 ")}{task.requestedBy}{uiText(isOverdue(task, day) ? ' · 已过预计检查日' : '')}</div>
+              <div className="mist-task-t"><Mono>{task.code}</Mono> · {uiText(state ? fulfillmentSourceObjectTitle(state, task.source) : '')}</div>
+              <div className="mist-task-d">{uiText(state ? [fulfillmentSourceLabel(state, task.source), task.kind === 'sample' ? taskSubject(state, task) : ''].filter(Boolean).join(' · ') : '')}{uiText(" · 发起 ")}{task.requestedBy}{uiText(isOverdue(task, day) ? ' · 已过预计检查日' : '')}</div>
             </div>
             <Pill tone={QC_STATE_TONE[task.state]}>{QC_STATE_LABEL[task.state]}</Pill>
             <span className="mist-note">{task.assignee || '未认领'}</span>
@@ -282,7 +282,7 @@ export function QcWorkbenchPage() {
   const summary = current && state ? (() => { const gate = qcGate(current, state);
     return <PreviewSummary openLabel="打开QC任务" onOpen={() => full.open(current.id)} data={{
       code: current.code, status: <Pill tone={QC_STATE_TONE[current.state]}>{QC_STATE_LABEL[current.state]}</Pill>,
-      title: fulfillmentSourceLabel(state, current.source), description: taskSubject(state, current),
+      title: fulfillmentSourceObjectTitle(state, current.source), description: [fulfillmentSourceLabel(state, current.source), current.kind === 'sample' ? taskSubject(state, current) : ''].filter(Boolean).join(' · '),
       facts: [
         { label: '类型', value: `${DOMAIN_LABEL[current.domain]} · ${KIND_LABEL[current.kind]}` },
         { label: '现场', value: `${current.factory} · ${current.location}` },
@@ -334,10 +334,12 @@ function QcTaskDetail({ task, state, me, canQc, canBusiness, canRelease, locked,
   task: FulfillmentQcTask; state: MistState; me: string; canQc: boolean; canBusiness: boolean; canRelease?: boolean; locked: boolean; onRelease?: () => void;
   onClaim: () => void; onReport: () => void; onConfirm: () => void; onContinue: () => void; onTransfer: () => void; onReschedule: () => void; onCancel?: () => void; onBack?: () => void; backLabel: string;
 }) {
+  const { go } = useNav();
   const reports = state.fulfillment.qcReports.filter(report => report.taskId === task.id).slice().reverse();
   const sourceBlocker = fulfillmentQcSourceBlocker(state, task.source);
   const gate = sourceBlocker ? { tone: 'neutral' as const, title: sourceBlocker, text: '' } : qcGate(task, state), mine = !!task.assigneeId && task.assigneeId === me;
   const production = task.source.kind === 'orderLine' ? state.productions.find(item => item.id === (task.source as { productionId?: string }).productionId) : undefined;
+  const po = production?.sourcePurchaseId ? state.fulfillment.purchases.find(item => item.id === production.sourcePurchaseId) : undefined;
   const line = task.source.kind === 'orderLine' ? state.orderLines.find(item => item.id === (task.source as { lineId: string }).lineId) : undefined;
   const fact = production ? state.fulfillment.productionFacts?.find(item => item.productionId === production.id) : undefined;
   const sizes = fact?.completion?.sizeQuantities.length ? fact.completion.sizeQuantities : fact?.sizes || [];
@@ -350,13 +352,14 @@ function QcTaskDetail({ task, state, me, canQc, canBusiness, canRelease, locked,
   const continuable = task.state === 'awaiting_business' || (task.kind === 'sample' && task.businessConfirmation?.result === 'approved' && !task.businessContinued);
   return <DetailBody data-qc-detail={task.id} heading={<div>
       <span className="mist-mono mist-muted">{task.code}</span>
-      <div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{fulfillmentSourceLabel(state, task.source)}</div>
+      <div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{fulfillmentSourceObjectTitle(state, task.source)}</div>
     </div>}>
     <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={QC_STATE_TONE[task.state]}>{QC_STATE_LABEL[task.state]}</Pill><Pill>{DOMAIN_LABEL[task.domain]}</Pill><Pill tone="accent">{KIND_LABEL[task.kind]}</Pill></div>
     <Banner variant={gate.title === sourceBlocker ? 'notice' : 'status'} tone={gate.tone} title={uiText(gate.title)}>{gate.text}</Banner>
     <DetailBlock title={uiText("来源与送审实物")}>
       <Facts items={[
         { label: '准确来源', value: <SourceLink source={task.source} /> },
+        ...(po ? [{ label: '对应采购', value: <TextLink onClick={() => go('procurement', po.id, { detail: 'full' })}><Mono>{po.code}</Mono></TextLink> }] : []),
         { label: task.kind === 'production' ? '生产分支' : '准确实物', value: task.kind === 'quarantine' ? taskSubject(state,task) : sample ? taskSubject(state,task) : production ? `${production.code} · ${production.qty} ${line?.unit || ''}`.trim() : task.source.kind === 'version' ? '开发版本返样' : '订单条目' },
         { label: '业务发起人', value: task.requestedBy || '未记录' },
         { label: '发起', value: shortWhen(task.createdAt) },

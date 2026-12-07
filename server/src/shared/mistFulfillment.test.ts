@@ -2,7 +2,7 @@ import {shippingSampleSourceSnapshot} from './mistShipmentSampleCustody';
 import { fixture as professionalFixture } from '../mist/__tests__/professionalFulfillment';
 import { describe, expect, it } from 'vitest';
 import { applyMistCommand, createMistState, type MistContext, type MistState } from './mistWorkspace';
-import { createFulfillmentState, applyFulfillmentCommand, fulfillmentSourceLabel, getFulfillmentReviews, fulfillmentPositions, assertProductionTransition, type FulfillmentCommand, type FulfillmentPurchase } from './mistFulfillment';
+import { createFulfillmentState, applyFulfillmentCommand, fulfillmentBranchCode, fulfillmentSourceLabel, fulfillmentSourceObjectTitle, getFulfillmentReviews, fulfillmentPositions, assertProductionTransition, type FulfillmentCommand, type FulfillmentPurchase } from './mistFulfillment';
 import { openReturnCharges } from './mistReturnCharges';
 import { applyPlatformCommand } from './mistPlatform';
 
@@ -501,11 +501,14 @@ describe('sample borrower account binding',()=>{
   );
   f.root.productions.push(
    {id:'prod-1',orderId,lineId:lineA,order:'SO-F-2026-0001',code:'PROD-1',sourcePurchaseId:'po-1',name:'藏青斜纹',factory:'华东染厂',qty:100,due:'2026-12-01',pct:0,img:'swatch',col:'cut'} as any,
-   {id:'prod-2',orderId,lineId:lineB,order:'SO-F-2026-0001',code:'PROD-2',sourcePurchaseId:'po-2',name:'米白斜纹',factory:'苏南染厂',qty:100,due:'2026-12-01',pct:0,img:'swatch',col:'cut'} as any,
+   {id:'prod-2',orderId,lineId:lineB,order:'SO-F-2026-0001',code:'PROD-2',name:'米白斜纹',factory:'苏南染厂',qty:100,due:'2026-12-01',pct:0,img:'swatch',col:'cut'} as any,
   );
-  expect(fulfillmentSourceLabel(f.root,{kind:'orderLine',orderId,lineId:lineA,productionId:'prod-1'})).toBe('SO-F-2026-0001 · 144750 藏青斜纹 · PROD-1 / PO-2026-0001');
-  expect(fulfillmentSourceLabel(f.root,{kind:'orderLine',orderId,lineId:lineB,productionId:'prod-2'})).toBe('SO-F-2026-0001 · #2 144750 米白斜纹 · PROD-2 / PO-2026-0002');
-  expect(fulfillmentSourceLabel(f.root,{kind:'orderLine',orderId,lineId:lineC})).toBe('SO-F-2026-0001 · #3 144750 米白斜纹');
+  expect(fulfillmentSourceObjectTitle(f.root,{kind:'orderLine',orderId,lineId:lineA,productionId:'prod-1'})).toBe('144750 · 藏青斜纹');
+  expect(fulfillmentBranchCode(f.root,'prod-1')).toBe('PO-2026-0001');
+  expect(fulfillmentBranchCode(f.root,'prod-2')).toBe('PROD-2');
+  expect(fulfillmentSourceLabel(f.root,{kind:'orderLine',orderId,lineId:lineA,productionId:'prod-1'})).toBe('SO-F-2026-0001 · PO-2026-0001');
+  expect(fulfillmentSourceLabel(f.root,{kind:'orderLine',orderId,lineId:lineB,productionId:'prod-2'})).toBe('SO-F-2026-0001 · PROD-2');
+  expect(fulfillmentSourceLabel(f.root,{kind:'orderLine',orderId,lineId:lineC})).toBe('SO-F-2026-0001 · 144750');
  });
  it('blocks scrapping samples with active QC and allows cancelling unreported QC tasks to unlock scrap/delete',()=>{
   const f=setup();
