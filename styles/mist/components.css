@@ -423,6 +423,12 @@ div.mist-note, p.mist-note { display: flex; flex-wrap: wrap; margin-top: 2px; }
 .mist-autocomplete-menu > button[aria-selected="true"] { background: var(--mist-accent-tint); }
 .mist-autocomplete-menu > button small { color: var(--mist-ink-3); font-size: var(--mist-text-xs); }
 .mist-menu-wrap { position: relative; display: inline-flex; }
+.mist-tip-wrap { position: relative; display: inline-flex; flex-shrink: 0; cursor: not-allowed; }
+.mist-tip-wrap[data-block] { display: flex; width: 100%; }
+.mist-tip-wrap > .mist-btn { pointer-events: none; }
+.mist-tip { position: fixed; z-index: calc(var(--mist-z-overlay, 40) + 12); max-width: min(280px, calc(100vw - 24px)); padding: 6px 10px; border-radius: var(--mist-r-sm, 8px); background: var(--mist-ink, #16212c); color: var(--mist-card, #ffffff); font-size: var(--mist-text-xs, 12px); font-weight: var(--mist-fw-regular, 400); line-height: 1.45; white-space: normal; text-align: left; pointer-events: none; box-shadow: 0 8px 24px rgba(15, 23, 42, .22); animation: mist-fade .12s ease both; }
+.mist-tip[data-placement="top"] { transform: translate(-50%, -100%); }
+.mist-tip[data-placement="bottom"] { transform: translate(-50%, 0); }
 .mist-action-menu:focus { outline: none; }
 .mist-action-menu > button[data-tone="bad"] { color: var(--mist-bad); }
 .mist-action-menu > button[data-tone="bad"]:hover { background: var(--mist-bad-tint, var(--mist-accent-tint)); }

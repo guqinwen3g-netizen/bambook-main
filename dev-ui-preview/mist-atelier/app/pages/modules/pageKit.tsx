@@ -97,12 +97,9 @@ export function ActionBar({ actions, busy }: { actions: ReasonedAction[]; busy?:
   const blocked = visible.filter(action => action.reason && !action.hoverOnly);
   return <div className="mist-col">
     <div className="mist-row mist-module-actions">
-      {visible.map(action => {
-        const button = <Button key={action.label} icon={action.icon} variant={action.primary ? 'primary' : undefined} disabled={busy || !!action.reason} title={uiText(action.reason || undefined)} style={action.reason ? { pointerEvents: 'none' } : undefined} onClick={action.onClick}>{uiText(action.label)}</Button>;
-        return action.reason
-          ? <span key={action.label} title={uiText(action.reason)} style={{ display: 'inline-flex', cursor: 'not-allowed' }}>{button}</span>
-          : button;
-      })}
+      {visible.map(action => (
+        <Button key={action.label} icon={action.icon} variant={action.primary ? 'primary' : undefined} disabled={busy || !!action.reason} title={uiText(action.reason || undefined)} onClick={action.onClick}>{uiText(action.label)}</Button>
+      ))}
     </div>
     {blocked.length > 0 && <div className="mist-col" data-action-reasons>{blocked.map(action => <span key={action.label} className="mist-note">{uiText(action.label)}：{action.reason}</span>)}</div>}
   </div>;
