@@ -7,7 +7,7 @@ import { Download } from 'lucide-react';
 import { Banner, Button, DataTable, Pill, TextLink, Timeline, UploadZone } from '../../../../../components/mist';
 import type { MistState, MistFile, MistCommand } from '../../../../../server/src/shared/mistWorkspace';
 import type { FulfillmentDocument, FulfillmentSource, FulfillmentSampleSource, FulfillmentSample, FulfillmentShipment, FulfillmentStock, StockRoll } from '../../../../../server/src/shared/mistFulfillment';
-import { fulfillmentSourceLabel, fulfillmentPositions } from '../../../../../server/src/shared/mistFulfillment';
+import { fulfillmentBranchCode, fulfillmentPositions, fulfillmentSourceLabel, fulfillmentSourceObjectTitle } from '../../../../../server/src/shared/mistFulfillment';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useUploadRecoveryClaim } from '../../runtime/errorPresentation';
 import { useNav } from '../../nav';
@@ -44,18 +44,15 @@ export function parseRolls(raw: string): StockRoll[] | undefined {
 export const deliveryTargetPayload = (value: string): { targetProductionId: string } | { targetPurchaseId: string } => value.startsWith('contract:') ? { targetPurchaseId: value.slice('contract:'.length) } : { targetProductionId: value };
 export function useEditor() { const [spec, set] = useRouteDraft<ModuleEditorSpec | null>(null); return { open: set, view: spec ? (spec.fields.length > 3 ? <ModuleEditorPage spec={spec} onClose={() => set(null)}/> : <ModuleEditorDialog spec={spec} onClose={() => set(null)}/>) : null, spec }; }
 export function productionOptionLabel(s: MistState, p: MistState['productions'][number]): string {
-  const sourceText = fulfillmentSourceLabel(s, { kind: 'orderLine', orderId: p.orderId, lineId: p.lineId, productionId: p.id });
-  return [sourceText, p.factory].filter(Boolean).join(' · ');
+  const objectTitle = fulfillmentSourceObjectTitle(s, { kind: 'orderLine', orderId: p.orderId, lineId: p.lineId, productionId: p.id });
+  const branchCode = fulfillmentBranchCode(s, p.id);
+  return [objectTitle, branchCode, p.factory].filter(Boolean).join(' · ');
 }
 export function sourceOptions(s: MistState | null, versions = true) {
   return [
     emptyOption,
     ...(versions ? s?.versions.filter(v => v.returnedAt).map(v => ({ value: 'version:' + v.id, label: `${s.devs.find(d => d.id === v.devId)?.code} · ${v.label} · ${v.factory}` })) || [] : []),
-    ...(s?.orderLines.map(l => {
-      const base = fulfillmentSourceLabel(s, { kind: 'orderLine', orderId: l.orderId, lineId: l.id });
-      const label = l.name && !base.includes(l.name) ? `${base} · ${l.name}` : base;
-      return { value: 'line:' + l.id, label };
-    }) || []),
+    ...(s?.orderLines.map(l => ({ value: 'line:' + l.id, label: `${s.orders.find(o => o.id === l.orderId)?.code} · ${l.style} · ${l.name}` })) || []),
     ...(s?.productions.filter(p => !p.closed).map(p => ({ value: 'production:' + p.id, label: productionOptionLabel(s, p) })) || []),
   ];
 }

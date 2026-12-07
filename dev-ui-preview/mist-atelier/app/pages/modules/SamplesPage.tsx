@@ -12,7 +12,7 @@ import React from 'react';
 import { ArrowLeftRight, Download, Layers, Package, Pencil, Plus, RefreshCw, SearchX, Send, Shirt, Undo2 } from 'lucide-react';
 import { Banner, Button, Card, DataTable, Dropdown, EmptyState, Facts, Icon, MistPage, Mono, ObjectCell, PageHeader, Pagination, Pill, Pipeline, SearchField, Tabs, TextLink, Thumb, Timeline, Toolbar, type Column } from '../../../../../components/mist';
 import type { FulfillmentSample, SampleMovement } from '../../../../../server/src/shared/mistFulfillment';
-import { fulfillmentSourceLabel, fulfillmentPositions, fulfillmentSampleRoleLabel, sampleDeleteBlocker, sampleLoanRemaining } from '../../../../../server/src/shared/mistFulfillment';
+import { fulfillmentBranchCode, fulfillmentSourceLabel, fulfillmentSourceObjectTitle, fulfillmentPositions, fulfillmentSampleRoleLabel, sampleDeleteBlocker, sampleLoanRemaining } from '../../../../../server/src/shared/mistFulfillment';
 import { developmentDomain } from '../../../../../server/src/shared/mistDevelopmentDomain';
 import type { MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { useMistWorkspace } from '../../runtime/workspace';
@@ -145,7 +145,7 @@ export function SamplesPage() {
   const shelfRows = allRows.filter(row => row.shelf === shelf);
   const forms = [...new Set(shelfRows.flatMap(row => row.samples.map(sample => sample.form)))];
   const statusOf = (row: LedgerRow) => state ? rowStatus(state, row, day) : { key: 'all' as StatusFilter, label: '', tone: 'neutral' as const };
-  const searchText = (row: LedgerRow) => [row.name, ...row.samples.flatMap(sample => [sample.code, sample.form, sample.size, sample.color, sample.location, sample.note, ...(state?[fulfillmentSourceLabel(state,sample.source),...manualSearchTerms(state,sample)]:[]), ...fulfillmentPositions(sample).map(position => position.location)]), state ? fulfillmentSourceLabel(state, row.primary.source) : ''].join(' ').toLocaleLowerCase();
+  const searchText = (row: LedgerRow) => [row.name, ...row.samples.flatMap(sample => [sample.code, sample.form, sample.size, sample.color, sample.location, sample.note, ...(state?[fulfillmentSourceObjectTitle(state,sample.source),fulfillmentSourceLabel(state,sample.source),...manualSearchTerms(state,sample)]:[]), ...fulfillmentPositions(sample).map(position => position.location)]), state ? fulfillmentSourceLabel(state, row.primary.source) : ''].join(' ').toLocaleLowerCase();
   const filtered = shelfRows.filter(row => (form === 'all' || row.samples.some(sample => sample.form === form))
     && (origin === 'all' || row.primary.source.kind === origin)
     && (statusFilter === 'all' || statusOf(row).key === statusFilter || (statusFilter === 'lent' && statusOf(row).key === 'overdue'))
@@ -329,17 +329,25 @@ export function SamplesPage() {
   if (editor.spec) return editor.view;
 
   const balanceLines = (row: LedgerRow) => row.samples.map(sample => <span key={sample.id} className="mist-cell-sub">{[sample.form,sample.color].filter(Boolean).join(' · ')} · <b className="mist-num">{sample.available}</b> {uiText(sample.unit)}{uiText(" 可用")}</span>);
+  const renderSourceCell = (source: FulfillmentSample['source']) => {
+    if (!state) return null;
+    const branchCode = source.kind === 'orderLine' ? fulfillmentBranchCode(state, source.productionId) : '';
+    const orderCode = source.kind === 'orderLine' ? state.orders.find(o => o.id === source.orderId)?.code || source.orderId : '';
+    return branchCode
+      ? <div className="mist-col" style={{ gap: 2 }}><span className="mist-cell-sub">{orderCode}</span><span className="mist-cell-sub"><Mono>{branchCode}</Mono></span></div>
+      : <span className="mist-cell-sub">{fulfillmentSourceLabel(state, source)}</span>;
+  };
   const fabricColumns: Column<LedgerRow>[] = [
     { key: 'archive', header: '面料档案', width: 'minmax(190px,1.6fr)', render: row => <ObjectCell thumb={<Thumb icon={Layers} />} name={row.name} meta={<><Mono>{row.primary.code}</Mono>{uiText(row.samples.length > 1 ? ` · ${row.samples.length}份样品` : '')}</>} />, sortValue: row => row.name },
     { key: 'balance', header: '形态与余额', width: 'minmax(150px,1.2fr)', render: row => <div className="mist-col">{balanceLines(row)}</div> },
-    { key: 'source', header: '来源', width: 'minmax(140px,1fr)', hideOnMobile: true, render: row => state ? <span className="mist-cell-sub">{fulfillmentSourceLabel(state, row.primary.source)}</span> : null },
+    { key: 'source', header: '来源', width: 'minmax(140px,1fr)', hideOnMobile: true, render: row => renderSourceCell(row.primary.source) },
     { key: 'location', header: '位置', width: '110px', hideOnMobile: true, render: row => locationSummary(row) },
     { key: 'status', header: '状态', width: '96px', render: row => { const status = statusOf(row); return <Pill tone={status.tone}>{uiText(status.label)}</Pill>; } },
   ];
   const pieceColumns: Column<LedgerRow>[] = [
     { key: 'piece', header: shelf === 'garment' ? '实物' : '样品', width: 'minmax(190px,1.6fr)', render: row => <ObjectCell thumb={<Thumb icon={shelf === 'garment' ? Shirt : Package} />} name={row.name} meta={<><Mono>{row.primary.code}</Mono> · {row.primary.form}</>} />, sortValue: row => row.name },
     { key: 'spec', header: '规格', width: '120px', hideOnMobile: true, render: row => [row.primary.size, row.primary.color].filter(Boolean).join(' · ') || '未记录' },
-    { key: 'source', header: '来源', width: 'minmax(140px,1fr)', hideOnMobile: true, render: row => state ? <span className="mist-cell-sub">{fulfillmentSourceLabel(state, row.primary.source)}</span> : null },
+    { key: 'source', header: '来源', width: 'minmax(140px,1fr)', hideOnMobile: true, render: row => renderSourceCell(row.primary.source) },
     { key: 'location', header: '位置', width: '110px', hideOnMobile: true, render: row => row.primary.available > 0 ? locationSummary(row) : '—' },
     { key: 'status', header: '状态', width: '96px', render: row => { const status = statusOf(row); return <Pill tone={status.tone}>{uiText(status.label)}</Pill>; } },
   ];

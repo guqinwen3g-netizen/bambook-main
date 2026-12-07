@@ -462,3 +462,19 @@ it('shows cancel action on unreported pending/working QC tasks and dispatches fu
  await click(getByRole(d,'button',{name:'确认取消'}));
  expect(store.run).toHaveBeenCalledWith({type:'fulfillment.qc.cancel',payload:{id:'cancelable',reason:'样品登记错误需删除',sourceKind:'orderLine'}});
 });
+it('renders layered object title and concise order/PO source codes without duplicating FUL-PO prefixes',async()=>{
+ const s=store.state!;
+ s.orders.push({id:'ord-fab',code:'SO-F-2026-0001',type:'fabric'} as any);
+ s.orderLines.push({id:'line-fab',orderId:'ord-fab',name:'RD7302/PBLK',style:'144750',qty:100,unit:'米',price:20,img:'swatch',made:0,qc:0} as any);
+ s.fulfillment.purchases.push({id:'po-6',code:'PO-2026-00006-01'} as any);
+ s.productions.push({id:'prod-6',orderId:'ord-fab',lineId:'line-fab',order:'SO-F-2026-0001',code:'FUL-PO-2026-00006-01',sourcePurchaseId:'po-6',name:'RD7302/PBLK',factory:'华鹿',qty:100,due:'2026-12-07',pct:100,img:'swatch',col:'done'} as any);
+ s.fulfillment.qcTasks.push(task('qc-layer',{code:'QC-2026-00004',domain:'fabric',kind:'production',factory:'华鹿',location:'1',state:'reported',reportIds:['r-1'],source:{kind:'orderLine',orderId:'ord-fab',lineId:'line-fab',productionId:'prod-6'}}));
+ render('qc-layer','list');
+ await click(getByRole(host,'tab',{name:/^面料QC/}));
+ await click(getByRole(host,'tab',{name:/^生产检验/}));
+ const list=host.querySelector('[data-qc-groups]')!;
+ expect(list.textContent).toContain('QC-2026-00004 · 144750 · RD7302/PBLK');
+ expect(list.textContent).toContain('SO-F-2026-0001 · PO-2026-00006-01');
+ expect(list.textContent).not.toContain('FUL-PO-2026-00006-01');
+ expect(list.textContent).not.toContain('#1');
+});

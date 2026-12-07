@@ -421,8 +421,10 @@ it('distinguishes sibling order lines with the same style code and shows product
  const smp2={...fabric('smp-dup-2','先锋样','米',2,2),name:'米白斜纹样',source:{kind:'orderLine' as const,orderId:'ord-dup',lineId:'dup-l2',productionId:'dup-p2'}};
  s.fulfillment.samples.push(smp1,smp2);
  render(smp1.id);
- expect(host.textContent).toContain('SO-F-2026-0001 · 144750 藏青全棉斜纹 · PROD-101 / PO-2026-0001');
- expect(host.textContent).toContain('SO-F-2026-0001 · 144750 米白全棉斜纹 · PROD-102 / PO-2026-0002');
+ expect(host.textContent).toContain('SO-F-2026-0001');
+ expect(host.textContent).toContain('PO-2026-0001');
+ expect(host.textContent).toContain('PO-2026-0002');
+ expect(host.textContent).not.toContain('#1');
  expect(host.textContent).toContain('生产单');
  expect(host.textContent).toContain('PROD-101 · 华东染厂');
  expect(host.textContent).toContain('对应采购');
