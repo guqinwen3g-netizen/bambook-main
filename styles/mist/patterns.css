@@ -483,8 +483,8 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 .mist-legend b { margin-left: auto; font-weight: var(--mist-fw-medium); font-variant-numeric: tabular-nums; }
 
 /* ════ 看板 Kanban ════ */
-.mist-kanban { display: grid; grid-template-columns: repeat(var(--mist-kb-cols, 5), minmax(240px, 1fr)); gap: 14px; overflow-x: auto; padding-bottom: 8px; align-items: start; }
-.mist-kb-col { background: var(--mist-fill); border-radius: var(--mist-r-card); padding: 12px; display: flex; flex-direction: column; gap: 10px; min-height: 200px; }
+.mist-kanban { display: grid; grid-template-columns: repeat(var(--mist-kb-cols, 5), minmax(184px, 1fr)); gap: 12px; overflow-x: auto; padding-bottom: 8px; align-items: start; }
+.mist-kb-col { background: var(--mist-fill); border-radius: var(--mist-r-card); padding: 10px; display: flex; flex-direction: column; gap: 10px; min-height: 200px; }
 .mist-kb-col[data-over] { background: var(--mist-accent-tint); }
 .mist-kb-h { display: flex; align-items: center; gap: 8px; padding: 4px 6px 2px; font-size: var(--mist-text-sm); font-weight: var(--mist-fw-medium); }
 .mist-kb-h i { width: 7px; height: 7px; border-radius: 50%; }
