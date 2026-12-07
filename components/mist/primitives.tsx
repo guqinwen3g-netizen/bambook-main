@@ -1,7 +1,7 @@
 import { uiText, ui } from '../../services/interfaceLanguage';
 import React from 'react';
 import type { LucideIcon } from 'lucide-react';
-import { AlertTriangle, ChevronLeft, ChevronRight, Info, Loader2, Sparkles } from 'lucide-react'; // mist-allow: Button 的 loading 态是唯一允许的 spinner
+import { AlertTriangle, ChevronLeft, ChevronRight, Info, Loader2 } from 'lucide-react'; // mist-allow: Button 的 loading 态是唯一允许的 spinner
 import { cx, toneAttr, type Size, type Tone } from './types';
 import { AssistantEyes } from './AssistantEyes';
 import { parseAvatarIdentity, parsePersonIdentity, parseInitialsIdentity, patternColorFromIdentity, defaultAvatarColor, AVATAR_COLORS } from '../../lib/avatarIdentity';
@@ -28,8 +28,7 @@ export function revealTruncatedTitle(e: React.PointerEvent<HTMLElement>) {
 export type IconProps = { icon: LucideIcon; size?: Exclude<Size, 'md'> | 'md'; className?: string; label?: string };
 /** 统一图标：lucide 线性图标，描边 1.5。size: xs 13 / sm 15 / md 18(默认) / lg 22 */
 export function Icon({ icon: I, size = 'md', className, label }: IconProps) {
-  const Component = I === Sparkles ? AssistantEyes : I;
-  return <Component className={cx('mist-icon', className)} data-size={size === 'md' ? undefined : size} aria-hidden={label ? undefined : true} aria-label={uiText(label)} />;
+  return <I className={cx('mist-icon', className)} data-size={size === 'md' ? undefined : size} aria-hidden={label ? undefined : true} aria-label={uiText(label)} />;
 }
 
 /* ───────────── Button ───────────── */
