@@ -31,6 +31,7 @@ import { usePageFailure } from '../runtime/errorPresentation';
 
 export function parseProductionSizes(value:string):FulfillmentSizeQuantity[] { if(!value.trim())return []; return value.split(/\n+/).map(line=>{ const match=line.trim().match(/^(.+?)[:：]\s*(\d+(?:\.\d{1,4})?)$/);if(!match)throw new Error('尺码数量请逐行填写，例如 M:10');return {size:match[1].trim(),quantity:Number(match[2])}; }); }
 export type ProductionRange = 'week' | 'month' | 'all';
+type ProductionDomainFilter = 'all' | 'garment' | 'fabric';
 export function productionWindow(range: ProductionRange, now = businessNow(), items: Pick<MistProduction,'startDate'|'due'>[] = []): {start:Date;end:Date} {
   if (range === 'all') {
     const dates = items.flatMap(item => [item.startDate ? mistDate(item.startDate) : null, mistDate(item.due)]).filter((date):date is Date=>!!date);
@@ -69,7 +70,7 @@ export function ProductionPage() {
   const [operation,setOperation]=React.useState<ModuleEditorSpec|null>(null);
   const [intakeMode,setIntakeMode]=React.useState<'initial'|'observe'|null>(null);
   const { state, workspace, loading, error, run, refresh } = useMistWorkspace();
-  const [q, setQ] = React.useState(''), [orderId, setOrderId] = React.useState('all');
+  const [q, setQ] = React.useState(''), [orderId, setOrderId] = React.useState('all'), [domainFilter, setDomainFilter] = React.useState<ProductionDomainFilter>('all');
   const [range, setRange] = React.useState<ProductionRange>('all'), [gantt, setGantt] = React.useState(false);
   const [selectedId, setSelectedId] = React.useState<string | null>(route.productionId ?? route.id ?? null);
   const [draft, setDraft] = React.useState({ pct: 0, risk: '', note: '', startDate: '', due: '' });
@@ -105,7 +106,7 @@ export function ProductionPage() {
   const units=new Map<string,number>();for(const item of items)if(item.col!=='done')units.set(productionUnit(item),(units.get(productionUnit(item))||0)+item.qty);
   const unreleased=items.filter(item=>!state?.fulfillment.productionFacts?.some(fact=>fact.productionId===item.id&&fact.release)).length;
   const nokCount=state?items.filter(item=>productionNok(state,item)).length:0;
-  React.useEffect(() => { const id=route.productionId??route.id;setSelectedId(id??null); if(id){setRange('all');setOrderId('all');setQ('');} }, [route.productionId,route.id]);
+  React.useEffect(() => { const id=route.productionId??route.id;setSelectedId(id??null); if(id){setRange('all');setOrderId('all');setDomainFilter('all');setQ('');} }, [route.productionId,route.id]);
   React.useEffect(() => { if (selected) setDraft({ pct: selected.pct, risk: productionRiskText(selected), note: '', startDate: selected.startDate ?? '', due: selected.due }); setFailure(''); }, [selected?.id]);
   const previousHold = React.useRef(fact?.hold);
   React.useEffect(() => {
@@ -114,13 +115,16 @@ export function ProductionPage() {
     }
     previousHold.current = fact?.hold;
   }, [fact?.hold, selected?.id, selected?.pct, selected?.risk]);
-  const matching = items.filter(item => !(orderId !== 'all' && item.orderId !== orderId || q && !`${item.name} ${item.code} ${item.factory} ${item.order}`.toLowerCase().includes(q.toLowerCase())));
+  const itemDomain=(item:MistProduction)=>state?.orders.find(order=>order.id===item.orderId)?.type;
+  const garmentCount=items.filter(item=>itemDomain(item)==='garment').length, fabricCount=items.filter(item=>itemDomain(item)==='fabric').length;
+  const matching = items.filter(item => !(domainFilter !== 'all' && itemDomain(item) !== domainFilter || orderId !== 'all' && item.orderId !== orderId || q && !`${item.name} ${item.code} ${item.factory} ${item.order}`.toLowerCase().includes(q.toLowerCase())));
   const window = productionWindow(range,businessNow(),matching);
   const shown = matching.filter(item => range==='all'||productionInWindow(state,item,window));
   const isOfflineInProgress=(item:MistProduction)=>!!state&&!!productionIntake(state,item.id)&&!fulfillmentProductionFact(state,item.id)?.completion;
   const offlineShown=shown.filter(isOfflineInProgress),normalShown=shown.filter(item=>!isOfflineInProgress(item));
-  const domains=new Set(shown.map(item=>state?.orders.find(order=>order.id===item.orderId)?.type));
-  const domain=domains.size===1?[...domains][0]:undefined;
+  const domains=new Set(shown.map(item=>itemDomain(item)));
+  const domain=domainFilter!=='all'?domainFilter:domains.size===1?[...domains][0]:undefined;
+  const showDomainTag=domainFilter==='all'&&garmentCount>0&&fabricCount>0;
   const stageTitles:Record<string,string>=domain==='garment'?{done:'已完成'}:domain==='fabric'?{cut:'坯布',sew:'染整',finish:'后整理',qc:'尾检',done:'已完成'}:{cut:'准备',sew:'制作',finish:'整理',qc:'尾检',done:'已完成'};
   const columns=PROD_COLUMNS.map(column=>({...column,title:stageTitles[column.id]||column.title}));
   const risks = shown.filter(item => productionRiskText(item));
@@ -143,22 +147,26 @@ export function ProductionPage() {
       actions={<><Segmented<ProductionRange> ariaLabel={uiText("范围")} value={range} onChange={setRange} options={[{ value: 'week', label: '本周' }, { value: 'month', label: '本月' },{ value:'all',label:'全部' }]} /><Button icon={CalendarRange} onClick={() => setGantt(value => !value)}>{uiText(gantt ? '看板' : '甘特图')}</Button></>} />
     <SummaryBar items={[{label:'在手分支',value:items.filter(item=>item.col!=='done').length,unit:'个',hint:[...units].map(([unit,qty])=>`${qty.toLocaleString(interfaceLocale(), { maximumFractionDigits: 4 })} ${unit}`).join(' · ')||'暂无在手数量'},{label:'待业务放行',value:unreleased,unit:'个'},{label:'QC NOK',value:nokCount,unit:'个',hintTone:nokCount?'bad':undefined},{label:'生产风险',value:items.filter(item=>productionRiskText(item)).length,unit:'个'},{label:range==='all'?'已完成':`本${range==='week'?'周':'月'}完成`,value:shown.filter(item=>item.col==='done').length,unit:'个'}]}/>
     {risks.length > 0 && <div className="mist-section"><Banner variant="status" tone="warn" title={ui`${risks.length} 个生产单有风险`} actions={<Button size="sm" onClick={() => { setSelectedId(risks[0].id); }}>{uiText("查看生产单")}</Button>} /></div>}
-    <Toolbar><SearchField value={q} onChange={setQ} placeholder={uiText("款式、生产单或工厂")} /><Dropdown label={uiText("订单")} value={orderId} onChange={setOrderId} options={[{ value: 'all', label: '全部' }, ...(state?.orders ?? []).map(order => ({ value: order.id, label: order.code }))]} /></Toolbar>
-    {!shown.length && !loading ? <Card><EmptyState title={uiText(q || orderId !== 'all' ? '没有匹配的生产单' : range==='all'?'暂无生产单':`本${range === 'week' ? '周' : '月'}没有计划中的生产单`)} action={range!=='all'||q||orderId!=='all'?<Button onClick={() => { setQ(''); setOrderId('all'); setRange('all'); }}>{uiText("查看全部生产单")}</Button>:undefined} /></Card> : gantt ? <Card><CardHeader title={uiText("生产计划")} sub={uiText(`${window.start.toLocaleDateString(interfaceLocale())} — ${new Date(window.end.getTime() - 1).toLocaleDateString(interfaceLocale())}`)} /><DataTable density={density} ariaLabel={uiText("生产甘特图")} rows={shown} loading={loading} rowKey={item => item.id} onRowClick={item => setSelectedId(item.id)} columns={[
+    <Toolbar>
+      <SearchField value={q} onChange={setQ} placeholder={uiText("款式、生产单或工厂")} />
+      <Segmented<ProductionDomainFilter> ariaLabel={uiText("业务板块")} value={domainFilter} onChange={setDomainFilter} options={[{ value: 'all', label: `全部 · ${items.length}` }, { value: 'garment', label: `成衣 · ${garmentCount}` }, { value: 'fabric', label: `面料 · ${fabricCount}` }]} />
+      <Dropdown label={uiText("订单")} value={orderId} onChange={setOrderId} options={[{ value: 'all', label: '全部' }, ...(state?.orders ?? []).filter(order => domainFilter === 'all' || order.type === domainFilter).map(order => ({ value: order.id, label: order.code }))]} />
+    </Toolbar>
+    {!shown.length && !loading ? <Card><EmptyState title={uiText(q || orderId !== 'all' || domainFilter !== 'all' ? '没有匹配的生产单' : range==='all'?'暂无生产单':`本${range === 'week' ? '周' : '月'}没有计划中的生产单`)} action={range!=='all'||q||orderId!=='all'||domainFilter!=='all'?<Button onClick={() => { setQ(''); setOrderId('all'); setDomainFilter('all'); setRange('all'); }}>{uiText("查看全部生产单")}</Button>:undefined} /></Card> : gantt ? <Card><CardHeader title={uiText("生产计划")} sub={uiText(`${window.start.toLocaleDateString(interfaceLocale())} — ${new Date(window.end.getTime() - 1).toLocaleDateString(interfaceLocale())}`)} /><DataTable density={density} ariaLabel={uiText("生产甘特图")} rows={shown} loading={loading} rowKey={item => item.id} onRowClick={item => setSelectedId(item.id)} columns={[
       { key: 'object', header: '生产单', width: 'minmax(180px,1fr)', render: item => <ObjectCell name={item.name} meta={<Mono>{item.code}</Mono>} /> },
       { key: 'factory', header: '工厂', width: '120px', render: item => item.factory },
       { key: 'schedule', header: '计划时间', width: 'minmax(220px,2fr)', render: item => <><svg width="100%" height="28" viewBox="0 0 100 12" role="img" aria-label={uiText(item.startDate ? `${item.startDate} 至 ${item.due}` : `交期 ${item.due}，未记录开始日`)}>
         {item.startDate ? <line x1={position(item.startDate)} y1="6" x2={position(item.due)} y2="6" stroke="var(--mist-accent)" strokeWidth="3" strokeLinecap="round" /> : <circle cx={position(item.due)} cy="6" r="2" fill="var(--mist-accent)" />}</svg><span className="mist-cell-sub">{uiText(item.startDate ? `${item.startDate} → ` : '交期 ')}{item.due}</span></> },
       { key: 'progress', header: '进度', width: '100px', render: item => uiText(state?productionProgressText(state,item):`${item.pct}%`) },
     ]} /></Card> : <>{offlineShown.length>0&&<Card className="mist-section"><CardHeader title={uiText('线下在制')} /><DataTable density={density} ariaLabel={uiText('线下在制生产')} rows={offlineShown} rowKey={item=>item.id} onRowClick={item=>setSelectedId(item.id)} columns={[
-      {key:'object',header:'生产单',width:'minmax(140px,1fr)',render:item=><ObjectCell name={item.name} meta={<><Mono>{item.code}</Mono> · {item.qty} {productionUnit(item)}</>}/>},
+      {key:'object',header:'生产单',width:'minmax(140px,1fr)',render:item=><ObjectCell name={item.name} meta={<>{showDomainTag?<>{uiText(itemDomain(item)==='fabric'?'面料':'成衣')} · </>:null}<Mono>{item.code}</Mono> · {item.qty} {productionUnit(item)}</>}/>},
       {key:'factory',header:'工厂',width:'140px',hideOnMobile:true,render:item=>item.factory},
       {key:'observed',header:'工厂进度',width:'120px',render:item=>{const row=productionObservation(state!,item.id);return <>{uiText(productionProgressText(state!,item))}<span className="mist-cell-sub">{uiText(row?.stage?observedProductionStages(state!.orders.find(o=>o.id===item.orderId)?.type)[row.stage]:'工序待核')}</span></>;}},
       {key:'asOf',header:'截至日',width:'110px',hideOnMobile:true,render:item=>productionObservation(state!,item.id)?.asOf||'—'},
       {key:'status',header:'状态',width:'100px',render:item=>{const r=productionIntake(state!,item.id),nok=productionNok(state!,item),conditional=productionConditionalQc(state!,item);return <Pill tone={nok?'bad':conditional||r?.status==='rejected'?'warn':'neutral'}>{uiText(nok?'QC NOK':conditional?conditional.state==='awaiting_business'?'待业务确认':'QC 有保留':r?.status==='pending'?'承接待确认':r?.status==='rejected'?'承接已退回':'承接已确认')}</Pill>;}},
     ]}/></Card>}{normalShown.length>0&&<Kanban columns={columns.map(column => ({ ...column, items: normalShown.filter(item => item.col === column.id) }))} itemKey={item => item.id}
       onMove={busy||!canPlan ? undefined : (id, col) => { void move(id, col); }} canMove={item=>!state||!fulfillmentProductionFact(state,item.id)?.hold} onOpen={item => setSelectedId(item.id)} renderCard={item => <>
-        <div className="mist-row"><Thumb src={IMG[item.img]} icon={Layers} size="sm" /><div style={{ minWidth: 0 }}><b>{item.name}</b><div className="mist-obj-meta" title={uiText(`${item.code} · ${item.order} · ${state?.orderLines.find(line=>line.id===item.lineId)?.style||'条目不可用'}`)}><Mono>{item.code}</Mono> · {item.order} · {state?.orderLines.find(line=>line.id===item.lineId)?.style||'条目不可用'}</div></div></div>
+        <div className="mist-row"><Thumb src={IMG[item.img]} icon={Layers} size="sm" /><div style={{ minWidth: 0 }}><b>{item.name}</b><div className="mist-obj-meta" title={uiText(`${item.code} · ${item.order} · ${state?.orderLines.find(line=>line.id===item.lineId)?.style||'条目不可用'}`)}>{showDomainTag?<>{uiText(itemDomain(item)==='fabric'?'面料':'成衣')} · </>:null}<Mono>{item.code}</Mono> · {item.order} · {state?.orderLines.find(line=>line.id===item.lineId)?.style||'条目不可用'}</div></div></div>
         {fulfillmentProductionFact(state!,item.id)?.completion?<div className="mist-cell-sub">{uiText('已完工')} · {fulfillmentProductionFact(state!,item.id)!.completion!.quantity} {productionUnit(item)}</div>:productionIntake(state!,item.id)?<div className="mist-cell-sub">{uiText(productionProgressText(state!,item))} · {uiText(productionObservation(state!,item.id)?.stage?observedProductionStages(state!.orders.find(o=>o.id===item.orderId)?.type)[productionObservation(state!,item.id)!.stage!]: '工序待核')} · {item.qty} {productionUnit(item)}</div>:<Meter segments={[{ value: item.pct, tone: item.pct === 100 ? 'ok' : 'accent' }]} caption={uiText(`${item.pct}% · ${item.qty.toLocaleString(interfaceLocale(), { maximumFractionDigits: 4 })} ${productionUnit(item)}`)} />}
         <div className="mist-kb-card-foot"><Factory className="mist-icon" data-size="xs" />{item.factory}<span className="mist-spacer" />{state&&productionNok(state,item) ? <Pill tone="bad">QC NOK</Pill> : state&&productionConditionalQc(state,item) ? <Pill tone="warn">{uiText("QC 有保留")}</Pill> : productionRiskText(item) ? <Pill tone="warn">{uiText(productionRiskText(item).length>14?productionRiskText(item).slice(0,14)+'…':productionRiskText(item))}</Pill> : !state?.fulfillment.productionFacts?.some(fact=>fact.productionId===item.id&&fact.release) ? <Pill tone="neutral">{uiText("待放行")}</Pill> : <span>{item.due}</span>}</div>
       </>} />}</>}
