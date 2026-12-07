@@ -540,8 +540,15 @@ describe('sample borrower account binding',()=>{
   f.root.fulfillment.receipts.push({id:'rcpt-1',purchaseId:id} as any);
   expect(()=>f.run({type:'fulfillment.procurement.delete',payload:{id}})).toThrow(/收货/);
   f.root.fulfillment.receipts=f.root.fulfillment.receipts.filter(r=>r.id!=='rcpt-1');
+  // 关联的已关闭分支上存在 QC 与未流转样品时，删除已取消采购单应一并级联清理
+  f.root.fulfillment.qcTasks.push({id:'qc-del-1',code:'QC-2612-099',kind:'production',domain:'fabric',source:{kind:'orderLine',orderId:'ord-1',lineId:'line-1',productionId:branchId},factory:'染厂',location:'A',contact:'',due:'2026-12-20',requestedBy:'业务员',assignee:'',state:'pending',reportIds:['qcr-del-1'],createdAt:f.ctx.now} as any);
+  f.root.fulfillment.qcReports.push({id:'qcr-del-1',taskId:'qc-del-1',result:'pass'} as any);
+  f.root.fulfillment.samples.push({id:'smp-del-1',code:'SMP-2612-099',source:{kind:'orderLine',orderId:'ord-1',lineId:'line-1',productionId:branchId}} as any);
   f.run({type:'fulfillment.procurement.delete',payload:{id}});
   expect(f.root.fulfillment.purchases.some(p=>p.id===id)).toBe(false);
   expect(f.root.productions.some(b=>b.id===branchId)).toBe(false);
+  expect(f.root.fulfillment.qcTasks.some(t=>t.id==='qc-del-1')).toBe(false);
+  expect(f.root.fulfillment.qcReports.some(r=>r.id==='qcr-del-1')).toBe(false);
+  expect(f.root.fulfillment.samples.some(s=>s.id==='smp-del-1')).toBe(false);
  });
 });

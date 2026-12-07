@@ -371,18 +371,22 @@ export function ProcurementPage() {
         onAttach={added => attachFiles(root=>root.fulfillment.purchases.find(row=>row.id===selected.id),(current,fileIds)=>{if(!['draft','rejected'].includes(current.state))throw new Error('采购已不在草稿状态，请重新打开后关联附件');return {type:'fulfillment.procurement.save',payload:{...current,fileIds}};},added)}
         onInventory={() => go('inventory', undefined, { section: selected.id })} onSupplier={() => go('suppliers', selected.supplierId)}
         onCancel={() => setDialog(cancelSpec(selected))}
-        onDelete={() => setDialog({
-          title: `删除已取消单据 ${selected.code}`,
-          description: `${purchaseName(state, selected)} · 删除后不可恢复，仅用于清理未产生收货或财务流水的已取消记录。`,
-          submitLabel: '确认删除',
-          submitVariant: 'danger',
-          fields: [],
-          initialValues: {},
-          submit: async () => {
-            await run({ type: 'fulfillment.procurement.delete', payload: { id: selected.id } });
-            setPicked(null); setDrawer(false); toast(`已删除 ${selected.code}`);
-          },
-        })}
+        onDelete={() => {
+          const branchIds = new Set(state.productions.filter(b => b.sourcePurchaseId === selected.id).map(b => b.id));
+          const qcCount = branchIds.size ? state.fulfillment.qcTasks.filter(t => t.source.kind === 'orderLine' && t.source.productionId && branchIds.has(t.source.productionId)).length : 0;
+          setDialog({
+            title: `删除已取消单据 ${selected.code}`,
+            description: `${purchaseName(state, selected)} · ${qcCount ? `将一并清理关联的已关闭生产分支及 ${qcCount} 条 QC 记录，` : ''}删除后不可恢复。`,
+            submitLabel: '确认删除',
+            submitVariant: 'danger',
+            fields: [],
+            initialValues: {},
+            submit: async () => {
+              await run({ type: 'fulfillment.procurement.delete', payload: { id: selected.id } });
+              setPicked(null); setDrawer(false); toast(`已删除 ${selected.code}`);
+            },
+          });
+        }}
         onTransfer={() => setDialog(transferSpec(selected))} onOpenPurchase={id => go('procurement', id)} onPayables={() => { const plan = state.payables?.plans?.find(x => x.purchaseId === selected.id && (x.stage || 'prepayment') === 'prepayment'); go('payment-vouchers', plan?.id, { section: 'payables' }); }}
         onSettle={session.canAccessView(AppView.PaymentVouchers) ? () => go('payment-vouchers', selected.id, { section: 'payables' }) : undefined} />
     : <EmptyState icon={entry === 'processing' ? Workflow : ShoppingCart} title={uiText(loading ? '正在读取采购' : '未选择单据')} compact />;

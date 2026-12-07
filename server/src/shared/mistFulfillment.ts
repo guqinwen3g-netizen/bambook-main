@@ -1132,8 +1132,6 @@ export function purchaseDeleteBlocker(root: MistState, purchase: FulfillmentPurc
     const branches = root.productions.filter(b => b.sourcePurchaseId === purchase.id);
     if (branches.length) {
         const branchIds = new Set(branches.map(b => b.id));
-        if (root.fulfillment.qcTasks.some(t => t.source.kind === 'orderLine' && t.source.productionId && branchIds.has(t.source.productionId))) return '该采购单关联的生产分支已有 QC 记录，不能删除';
-        if (root.fulfillment.samples.some(s => s.source.kind === 'orderLine' && s.source.productionId && branchIds.has(s.source.productionId))) return '该采购单关联的生产分支已有样品记录，不能删除';
         if (root.fulfillment.shipments.some(sh => sh.lines.some(l => l.productionId && branchIds.has(l.productionId)))) return '该采购单关联的生产分支已有出运记录，不能删除';
         if (root.fulfillment.productionFacts?.some(fact => branchIds.has(fact.productionId) && fact.completion)) return '该采购单关联的生产分支已有完工记录，不能删除';
     }
@@ -2428,6 +2426,22 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             if (droppedBranches.size) {
                 root.productions = root.productions.filter(b => !droppedBranches.has(b.id));
                 if (f.productionFacts) f.productionFacts = f.productionFacts.filter(fact => !droppedBranches.has(fact.productionId));
+                const droppedQcIds = new Set(f.qcTasks.filter(t => t.source.kind === 'orderLine' && t.source.productionId && droppedBranches.has(t.source.productionId)).map(t => t.id));
+                if (droppedQcIds.size) {
+                    f.qcTasks = f.qcTasks.filter(t => !droppedQcIds.has(t.id));
+                    f.qcReports = f.qcReports.filter(r => !droppedQcIds.has(r.taskId));
+                }
+                const nextSamples: FulfillmentSample[] = [];
+                for (const sample of f.samples) {
+                    if (sample.source.kind === 'orderLine' && sample.source.productionId && droppedBranches.has(sample.source.productionId)) {
+                        const hasMoves = f.sampleMovements.some(m => m.sampleId === sample.id);
+                        if (!hasMoves) continue;
+                        nextSamples.push({ ...sample, source: { kind: 'orderLine', orderId: sample.source.orderId, lineId: sample.source.lineId } });
+                        continue;
+                    }
+                    nextSamples.push(sample);
+                }
+                f.samples = nextSamples;
             }
             audit(root, ctx, 'procurement', purchase.id, `删除已取消采购单 ${purchase.code}`);
             return { id: purchase.id };
