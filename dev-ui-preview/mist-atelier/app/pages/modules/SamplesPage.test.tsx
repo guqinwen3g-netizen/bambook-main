@@ -392,9 +392,16 @@ it('shows delete action for scrapped samples with no custody/QC and dispatches f
  render(sample.id);
  await act(async()=>getByRole(host,'button',{name:'删除',exact:true}).click());
  const dialog=getByRole(document.body,'dialog',{name:`删除样品 · ${sample.code}`});
- fireEvent.change(getByRole(dialog,'textbox',{name:'删除原因'}),{target:{value:'清理测试废弃样'}});
+ act(()=>{fireEvent.change(getByRole(dialog,'textbox',{name:'删除原因'}),{target:{value:'清理测试废弃样'}});});
  await act(async()=>getByRole(dialog,'button',{name:'确认删除'}).click());
  expect(store.run).toHaveBeenCalledWith({type:'fulfillment.samples.delete',payload:{id:sample.id,reason:'清理测试废弃样'}});
+ const sentSample=fabric('smp-sent-blocked','米样','米',2,0);
+ store.state!.fulfillment.samples.push(sentSample);
+ store.state!.fulfillment.sampleMovements.push({id:'mv-send',sampleId:sentSample.id,kind:'send',sendPurpose:'confirmation',quantity:2,person:'客户',location:'Paris',note:'',actor:'业务员',at:'2026-10-12T08:00:00Z'});
+ render(sentSample.id);
+ const sentGroup=host.querySelector(`[data-sample-form="${sentSample.id}"]`) as HTMLElement;
+ expect((getByRole(sentGroup,'button',{name:'删除',exact:true}) as HTMLButtonElement).disabled).toBe(true);
+ expect(sentGroup.textContent).toContain('删除：已发生借出、寄送或退厂等流转的样品不能删除');
 });
 it('distinguishes sibling order lines with the same style code and shows production and PO codes in details',()=>{
  const s=store.state!;
