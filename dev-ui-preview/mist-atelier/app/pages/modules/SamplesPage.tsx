@@ -183,14 +183,45 @@ export function SamplesPage() {
     fields: [{...field('category', '大类', 'select', true, choices(['面料', '成衣', '其他'])),readonly:!!contextShelf}, {...field('categoryCustom', '其他类别', 'text', false),when:{key:'category',values:['其他']}}, field('name', '名称'),
       { ...field('source', '来源', 'select', true, sampleSources), readonly:hasProductionContext, hint: sourceHint }, {...field('sourceText', '来源说明', 'text', false),when:{key:'source',values:['manual']}}, ...manualFields,
       { ...field('role', '样品用途', 'select', true, roleOptions), readonly: hasShipmentContext, when:{key:'source',values:productionSources} },
-      { ...field('shipmentId', '出运批次', 'select', true, shipmentOptions), readonly: hasShipmentContext, when:[{key:'source',values:productionSources},{key:'role',values:['shipping']}] },
+      { ...field('shipmentId', '对应出运批次（选填）', 'select', false, shipmentOptions), readonly: hasShipmentContext, when:[{key:'source',values:productionSources},{key:'role',values:['shipping']}] },
       choiceField('form', '形态', SAMPLE_FORMS), ...(shippingGarment?[field('sizeQuantities','尺码与件数','sizes')]:[field('quantity', '数量 / 长度', 'number'), { ...field('sizeQuantities', '多件按尺码', 'sizes', false), syncQuantityKey: 'quantity', when: { key: 'category', values: ['成衣'] } }]), {...field('unit', '单位', 'select', true, choices(['米', '码', '公斤', '份', '张', '个', '色位', '卡', '件', '套'])),readonly:shippingGarment},
       ...(!shippingGarment?[{ ...field('size', '尺码', 'text', false), requiredIf: v => productionSources.includes(String(v.source || '')) && v.category === '成衣' && v.role === 'pp' }]:[]), field('color', '颜色', 'text', false), field('location', '存放位置', 'text', false), field('note', '备注', 'textarea', false)],
     // The operator records the actual specimen members; a production size plan does not identify these physical samples.
     initialValues: { category: defaultCategory, categoryCustom: '', name: contextLine?.name || '', source: hasShipmentContext ? (sourceProduction ? 'production:' + sourceProduction.id : '') : contextProduction ? 'production:' + contextProduction.id : defaultOrderLineSource, sourceText: '',
       role: contextRole,
-      shipmentId: sourceShipment?.id || '', form: hasShipmentContext ? '船样' : contextRole === 'pp' ? '产前样' : contextRole === 'pioneer' ? '先锋样' : '', quantity: 1,sizeQuantities:'',unit: defaultCategory === '面料' ? '' : '件', size: '', color: '', location: '', note: '' },
-    derive: (key, value) => key === 'role' && (value === 'pp' || value === 'shipping') ? { form: value === 'pp' ? '产前样' : '船样' } : {},
+      shipmentId: sourceShipment?.id || '', form: hasShipmentContext ? '船样' : contextRole === 'pp' ? '产前样' : contextRole === 'pioneer' ? '先锋样' : '', quantity: 1,sizeQuantities:'',unit: defaultCategory === '面料' ? '米' : '件', size: '', color: '', location: '', note: '' },
+    derive: (key, value, all) => {
+      if (key === 'role') {
+        const formMap: Record<string, string> = { pp: '产前样', pioneer: '先锋样', head: '匹头样', shipping: '船样' };
+        const roleForm = formMap[String(value || '')];
+        const rawSource = String(all?.source || '');
+        const prod = rawSource.startsWith('production:') ? state?.productions.find(p => p.id === rawSource.slice(11)) : undefined;
+        const line = prod ? state?.orderLines.find(l => l.id === prod.lineId && l.orderId === prod.orderId) : undefined;
+        const baseName = line?.name || prod?.name || '';
+        return { ...(roleForm ? { form: roleForm } : {}), ...(baseName && roleForm ? { name: `${baseName} · ${roleForm}` } : {}) };
+      }
+      if (key === 'source' && state) {
+        const raw = String(value || '');
+        if (raw.startsWith('production:')) {
+          const prod = state.productions.find(p => p.id === raw.slice(11));
+          const order = prod ? state.orders.find(o => o.id === prod.orderId) : undefined;
+          const line = prod ? state.orderLines.find(l => l.id === prod.lineId && l.orderId === prod.orderId) as (MistState['orderLines'][number] & { breakdown?: { kind: string; rows?: Array<{ color: string }> } }) | undefined : undefined;
+          const isFabric = order?.type === 'fabric';
+          const singleColor = line?.breakdown?.rows?.length === 1 ? line.breakdown.rows[0].color : '';
+          const defaultRole = hasShipmentContext ? 'shipping' : (isFabric ? 'pioneer' : 'pp');
+          const roleForm = defaultRole === 'shipping' ? '船样' : isFabric ? '先锋样' : '产前样';
+          return {
+            category: isFabric ? '面料' : '成衣',
+            unit: isFabric ? '米' : '件',
+            role: defaultRole,
+            form: roleForm,
+            ...(line?.name ? { name: `${line.name} · ${roleForm}` } : {}),
+            ...(singleColor ? { color: singleColor } : {}),
+          };
+        }
+      }
+      return {};
+    },
     review:manualSampleReview,
     openRecoveredRecord:id=>go('samples',id,{section:route.section,productionId:route.productionId,customerId:route.customerId,detail:'full'}),
     submitLabel: '登记样品',

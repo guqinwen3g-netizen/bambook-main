@@ -136,4 +136,32 @@ describe('订单条目样品门禁与生产/采购合同联动', () => {
     expect(summary).toContain('免产前样');
     expect(summary).toContain('需提交船样');
   });
+
+  it('大货完工后无需出运批次直接登记船样 → QC → 客户确认 → 出运门禁自动采纳通过', () => {
+    const f = setup('fabric', { pioneerRequired: false });
+    const source = { kind: 'orderLine' as const, orderId: f.orderId, lineId: f.lineId, productionId: f.branchId };
+    // 不传 shipmentId，直接按生产分支登记船样
+    const sampleId = f.run({
+      type: 'fulfillment.samples.create',
+      payload: {
+        name: '水洗亚麻 · 船样', category: '面料', form: '船样',
+        quantity: 2, unit: '米', size: '', color: '本色', location: '样品间',
+        source, role: 'shipping', fileIds: [], note: '大货完工先寄船样',
+      },
+    }).id as string;
+    const taskId = f.run({
+      type: 'fulfillment.qc.request',
+      payload: { source, sampleId, domain: 'fabric', kind: 'sample', factory: '华鹿纺织', location: '样品间', contact: '', due: '2026-10-15' },
+    }).id as string;
+    f.run({ type: 'fulfillment.qc.claim', payload: { id: taskId, domain: 'fabric' } }, { actorId: 'leader', actorName: '周总' });
+    f.run({ type: 'fulfillment.qc.report', payload: { id: taskId, domain: 'fabric', result: 'pass', report: 'SHIP-QC-01', opinion: '合格', measurements: [], fileIds: [], reviewedAt: f.ctx.now } }, { actorId: 'leader', actorName: '周总' });
+    f.run({ type: 'fulfillment.qc.confirm', payload: { id: taskId, result: 'approved', note: '客户邮件确认船样' } });
+    f.run({ type: 'fulfillment.qc.continue', payload: { id: taskId, note: '船样确认通过，可建出运' } });
+
+    const branch = f.state.productions.find(p => p.id === f.branchId)!;
+    const shippingReqs = productionSampleRequirements(f.state, branch, 'shipping', 'any-shipment-id');
+    expect(shippingReqs).toHaveLength(1);
+    expect(shippingReqs[0].ok).toBe(true);
+    expect(shippingReqs[0].sampleId).toBe(sampleId);
+  });
 });

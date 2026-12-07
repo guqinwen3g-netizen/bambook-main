@@ -259,19 +259,20 @@ it.each([false,true])('never falls back to all samples or offers creation for an
   expect(store.run).not.toHaveBeenCalled();
 });
 
-it('shows a required shipment only for a production shipping sample, keeping manual samples free of order roles',async()=>{
+it('shows optional shipment only for a production shipping sample, keeping manual samples free of order roles',async()=>{
   store.state!.orders.push({id:'order',code:'SO',type:'fabric'} as any);
   store.state!.productions.push({id:'branch',orderId:'order',lineId:'line',order:'SO',code:'FUL',factory:'Factory',qty:20,pct:0} as any);
   render();await act(async()=>getAllByRole(host,'button',{name:'新建样品',exact:true})[0].click());
-  expect(host.textContent).not.toContain('样品用途');expect(host.textContent).not.toContain('出运批次');
+  expect(host.textContent).not.toContain('样品用途');expect(host.textContent).not.toContain('对应出运批次');
   const change=async(label:string,value:string)=>{const select=getByRole(host,'combobox',{name:label}) as HTMLSelectElement;await act(async()=>{select.value=value;select.dispatchEvent(new Event('change',{bubbles:true}));});};
   await change('来源','production:branch');await change('样品用途','pioneer');
-  expect(host.textContent).not.toContain('出运批次');
-  await change('样品用途','shipping');expect(getByRole(host,'combobox',{name:'出运批次'})).toBeTruthy();
+  expect(host.textContent).not.toContain('对应出运批次');
+  await change('样品用途','shipping');expect(getByRole(host,'combobox',{name:'对应出运批次（选填）'})).toBeTruthy();
   const name=getByRole(host,'textbox',{name:'名称'}) as HTMLInputElement;await act(async()=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(name,'Fabric');name.dispatchEvent(new Event('input',{bubbles:true}));});
   await act(async()=>getByRole(host,'button',{name:'下一步'}).click());
-  expect(host.textContent).toContain('请填写出运批次');expect(store.run).not.toHaveBeenCalled();
-  await change('来源','manual');expect(host.textContent).not.toContain('样品用途');expect(host.textContent).not.toContain('出运批次');
+  expect(host.textContent).toContain('形态与数量');expect(store.run).not.toHaveBeenCalled();
+  await act(async()=>getByRole(host,'button',{name:'上一步'}).click());
+  await change('来源','manual');expect(host.textContent).not.toContain('样品用途');expect(host.textContent).not.toContain('对应出运批次');
 });
 
 it('registers one factory/shipment sample set from actual size counts without copying the bulk allocation',async()=>{
