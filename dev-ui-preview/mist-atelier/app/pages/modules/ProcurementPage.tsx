@@ -15,7 +15,7 @@ import { Banner, Button, Card, Checklist, DataTable, Dropdown, EmptyState, Facts
 import { MistCommandError, lineAmount, type MistCommand, type MistOrderLine, type MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { breakdownSummary, type OrderLineBreakdown } from '../../../../../server/src/shared/mistOrderBreakdown';
 import type { FulfillmentPurchase, FulfillmentReceipt, FulfillmentReceiptReturn } from '../../../../../server/src/shared/mistFulfillment';
-import { fulfillmentPositions, fulfillmentSourceLabel, purchaseAmendmentText, purchaseGroupMembers, receiptRejectionBlocker, receiptReturnedQuantity } from '../../../../../server/src/shared/mistFulfillment';
+import { fulfillmentPositions, fulfillmentProductionFact, fulfillmentSourceLabel, purchaseAmendmentText, purchaseGroupMembers, receiptRejectionBlocker, receiptReversalBlocker, receiptReturnedQuantity } from '../../../../../server/src/shared/mistFulfillment';
 import { prepaymentTransferTargets, purchaseContractMinor, purchasePayableReadback, purchasePrepaymentReadback, supplierSettlements } from '../../../../../server/src/shared/mistPayables';
 import { supplierBusinessDay, productionSupplierUnavailableReason } from '../../../../../server/src/shared/mistSupplierStatus';
 import { useMistWorkspace } from '../../runtime/workspace';
@@ -240,6 +240,8 @@ export function ProcurementPage() {
     } });
   const returnReverseSpec = (p: FulfillmentPurchase, r: FulfillmentReceipt, row: FulfillmentReceiptReturn): ModuleEditorSpec => ({ title: '冲回退换登记', description: `${row.date} 退回 ${row.quantity} ${p.unit}（${row.disposition === 'replace' ? '供应商补发' : '不再补发'}）。原记录保留并标记已冲回。`, submitLabel: '确认冲回',
     fields: [field('reason', '冲回原因', 'textarea')], initialValues: { reason: '' }, submit: values => run({ type: 'fulfillment.procurement.return.reverse', payload: { receiptId: r.id, returnId: row.id, reason: text(values, 'reason') } }) });
+  const reverseReceiptSpec = (p: FulfillmentPurchase, r: FulfillmentReceipt): ModuleEditorSpec => ({ title: '冲回误登记交付', description: `${r.date} · 实收 ${r.quantity} / 拒收 ${r.rejected} ${p.unit}（${r.location}）。原记录保留并标记已冲回。`, submitLabel: '确认冲回',
+    fields: [field('reason', '冲回原因', 'textarea')], initialValues: { reason: '' }, submit: values => run({ type: 'fulfillment.procurement.receive.reverse', payload: { receiptId: r.id, reason: text(values, 'reason') } }) });
   const cancelSpec = (p: FulfillmentPurchase): ModuleEditorSpec => {
     const source=state?purchaseClosureSource(state,p,day):'';
     const r = state ? purchasePrepaymentReadback(state, p.id) : null, prepaid = r?.available || 0, targets = state && prepaid > 0 ? prepaymentTransferTargets(state, p.id) : [];
@@ -304,7 +306,7 @@ export function ProcurementPage() {
         onSubmit={() => void act(() => run({ type: 'fulfillment.procurement.submit', payload: { id: selected.id } }), '已提交审批')}
         onWithdraw={() => void act(() => run({ type: 'fulfillment.procurement.withdraw', payload: { id: selected.id } }), '已撤回申请，可修改后重新提交')}
         onDecide={decision => setDialog(decideSpec(selected, decision))} onAmend={() => setDialog(amendSpec(selected))} onAmendWithdraw={id => void act(() => run({ type: 'fulfillment.procurement.amend.withdraw', payload: { id } }), '已撤回变更')}
-        onSend={() => setDialog(sendSpec(selected))} onConfirm={() => setDialog(confirmSpec(selected))} onReceive={() => setDialog(receiveSpec(selected))} onRejectReceived={r => setDialog(rejectReceivedSpec(selected, r))}
+        onSend={() => setDialog(sendSpec(selected))} onConfirm={() => setDialog(confirmSpec(selected))} onReceive={() => setDialog(receiveSpec(selected))} onReverseReceipt={r => setDialog(reverseReceiptSpec(selected, r))} onRejectReceived={r => setDialog(rejectReceivedSpec(selected, r))}
         onReturn={r => setDialog(returnSpec(selected, r))} onReturnReverse={(r, row) => setDialog(returnReverseSpec(selected, r, row))}
         onDownload={() => {
           const members = purchaseGroupMembers(state.fulfillment.purchases, selected);
@@ -413,10 +415,10 @@ function FabricStageBalancePanel({ balance: b }: { balance: FabricStageBalance }
     ]} />}
   </DetailBlock>;
 }
-function PurchaseDetail({ purchase: p, state, incoming, day, me, can, canApprove, inventory, finance, locked, onEdit, onSubmit, onWithdraw, onDecide, onAmend, onAmendWithdraw, onSend, onConfirm, onReceive, onRejectReceived, onReturn, onReturnReverse, onDownload, onAttach, onInventory, onSupplier, onCancel, onTransfer, onOpenPurchase, onPayables, onSettle }: {
+function PurchaseDetail({ purchase: p, state, incoming, day, me, can, canApprove, inventory, finance, locked, onEdit, onSubmit, onWithdraw, onDecide, onAmend, onAmendWithdraw, onSend, onConfirm, onReceive, onReverseReceipt, onRejectReceived, onReturn, onReturnReverse, onDownload, onAttach, onInventory, onSupplier, onCancel, onTransfer, onOpenPurchase, onPayables, onSettle }: {
   purchase: FulfillmentPurchase; state: MistState; incoming:import('../../../../../server/src/shared/mistInternalFabric').MaterialDeliveryRow[]; day: string; me: string; can: boolean; canApprove: boolean; inventory: boolean; finance: boolean; locked: boolean;
   onEdit: () => void; onSubmit: () => void; onWithdraw: () => void; onDecide: (decision: 'approved' | 'rejected') => void; onAmend: () => void; onAmendWithdraw: (id: string) => void; onSend: () => void; onConfirm: () => void; onReceive: () => void; onDownload: () => void;
-  onRejectReceived: (receipt: FulfillmentReceipt) => void; onReturn: (receipt: FulfillmentReceipt) => void; onReturnReverse: (receipt: FulfillmentReceipt, row: FulfillmentReceiptReturn) => void;
+  onReverseReceipt: (receipt: FulfillmentReceipt) => void; onRejectReceived: (receipt: FulfillmentReceipt) => void; onReturn: (receipt: FulfillmentReceipt) => void; onReturnReverse: (receipt: FulfillmentReceipt, row: FulfillmentReceiptReturn) => void;
   onAttach: (ids: string[]) => Promise<unknown>; onInventory: () => void; onSupplier: () => void; onCancel: () => void; onTransfer: () => void; onOpenPurchase: (id: string) => void; onPayables: () => void; onSettle?: () => void;
 }) {
   const stage = purchaseStage(p), flags = purchaseFlags(p, day), processing = p.kind === 'processing';
@@ -426,6 +428,9 @@ function PurchaseDetail({ purchase: p, state, incoming, day, me, can, canApprove
   const groupDocs = isGroup ? groupMembers.flatMap(item => item.documents || []).sort((a, b) => b.generatedAt.localeCompare(a.generatedAt)) : (p.documents || []).slice().reverse();
   const groupCanSubmit = !isGroup ? p.state === 'draft' : groupMembers.every(m => m.state === 'draft' || m.state === 'rejected') && groupMembers.some(m => m.state === 'draft');
   const receipts = state.fulfillment.receipts.filter(receipt => receipt.purchaseId === p.id);
+  const activeReceipts = receipts.filter(receipt => !receipt.reversed);
+  const sourceBranch = state.productions.find(branch => branch.sourcePurchaseId === p.id);
+  const hasFinalCompletion = !!sourceBranch && !!fulfillmentProductionFact(state, sourceBranch.id)?.completion;
   const held = deliveryOnHold(state, p);
   const stockIds = new Set(state.fulfillment.stock.filter(stock=>stock.purchaseId===p.id).map(stock=>stock.id));
   const disposed = inventory ? state.fulfillment.stockMovements.filter(m=>stockIds.has(m.stockId)&&m.quarantineDisposition&&m.quarantineDisposition.decision!=='release') : [];
@@ -433,13 +438,13 @@ function PurchaseDetail({ purchase: p, state, incoming, day, me, can, canApprove
   const settled = supplierSettlements(state, p.id), confirmedSt = settled.filter(x => x.state === 'confirmed'), pendingSt = settled.filter(x => x.state === 'pending').length;
   const settledQty = round(confirmedSt.reduce((n, x) => n + x.quantity, 0)), finalSt = confirmedSt.some(x => x.final);
   const billed = purchasePayableReadback(state, p.id, day).filter(r => r.bill.status !== 'void'), invoicedMinor = billed.reduce((n, r) => n + Math.round(r.lineAmount * 100), 0);
-  const rejectedQty = round(receipts.reduce((sum, receipt) => sum + receipt.rejected, 0));
-  const replaceQty = round(receipts.reduce((n, r) => n + receiptReturnedQuantity(r, 'replace'), 0)), noReplaceQty = round(receipts.reduce((n, r) => n + receiptReturnedQuantity(r, 'noReplace'), 0)), openRejected = round(rejectedQty - replaceQty - noReplaceQty);
+  const rejectedQty = round(activeReceipts.reduce((sum, receipt) => sum + receipt.rejected, 0));
+  const replaceQty = round(activeReceipts.reduce((n, r) => n + receiptReturnedQuantity(r, 'replace'), 0)), noReplaceQty = round(activeReceipts.reduce((n, r) => n + receiptReturnedQuantity(r, 'noReplace'), 0)), openRejected = round(rejectedQty - replaceQty - noReplaceQty);
   const amt = (v: number) => v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const writeReason = can ? false : '需要采购写权限';
   const canReview = canApprove && p.reviewerIds.includes(me);
   const pendingAmendment = p.amendments?.find(a => a.state === 'pending');
-  const cancelReason = writeReason || (hasMaterialAtFactory(state, p.id) ? '已有物料交给该分支，须先退回' : false) || (receipts.length ? '已有收货记录，不能直接取消；请走结算或拒收退换' : settled.some(x => x.state === 'pending' || x.state === 'confirmed') ? '有待复核或已确认的结算，不能取消' : billed.length ? '已登记供应商票据，请先由财务作废票据' : false);
+  const cancelReason = writeReason || (hasMaterialAtFactory(state, p.id) ? '已有物料交给该分支，须先退回' : false) || (activeReceipts.length ? '已有收货记录，请先冲回误登记收货，或走结算 / 拒收退换' : hasFinalCompletion ? '已有最终完工记录，请先在生产进度撤回完工' : settled.some(x => x.state === 'pending' || x.state === 'confirmed') ? '有待复核或已确认的结算，不能取消' : billed.length ? '已登记供应商票据，请先由财务作废票据' : false);
   const transferReason = writeReason || purchaseTransferBlocker(state, p) || (settled.some(x => x.state === 'pending' || x.state === 'confirmed') ? '有待复核或已确认的结算，不能转移' : billed.length ? '已登记供应商票据，请先由财务作废票据' : false);
   const next: { tone: Tone; title: string; text: string } = p.state === 'cancelled' ? { tone: 'neutral', title: p.transferredTo ? `已转给 ${p.transferredTo.supplier}（${p.transferredTo.purchaseCode}）` : '合同已取消', text: `${p.cancellation?.actor || ''} · ${p.cancellation ? shortWhen(p.cancellation.at) : ''} · ${p.cancellation?.reason || ''}。${p.cancellation?.prepayment === 'refund' ? `已付预付 ${amt(p.cancellation.prepaid)} ${p.currency} 选择让工厂退款${prepay.available > 0 ? `，待退回 ${amt(prepay.available)}，到账后由财务登记。` : '，已全部退回。'}` : p.cancellation?.prepayment === 'transfer' ? `已付预付 ${amt(p.cancellation.prepaid)} ${p.currency} 选择转抵到 ${p.cancellation.targetPurchaseCode}${prepay.available > 0 ? '，待财务办理。' : '，已处理。'}` : '取消时没有已付预付。'}取消后不恢复，需要时重新建单。` }
     : p.state === 'rejected' ? { tone: 'bad', title: '审批退回', text: `${p.decision?.actor || '审批人'}：${p.decision?.note || '未写明原因'}。修订草稿后重新提交。` }
@@ -489,8 +494,8 @@ function PurchaseDetail({ purchase: p, state, incoming, day, me, can, canApprove
       { label: isGroup ? `登记整单供应商确认（${groupMembers.length} 项）` : '登记供应商确认', icon: FileSignature, onClick: onConfirm, primary: true, reason: writeReason, hidden: !can || p.state !== 'approved' || !p.offlineSend || !!p.supplierConfirmation },
       { label: processing ? '登记加工回交' : '登记本次交付', icon: PackageCheck, onClick: onReceive, primary: !!p.supplierConfirmation && stage !== 'done', reason: writeReason || (!p.offlineSend ? '请先登记合同线下发出和供应商确认' : !p.supplierConfirmation ? '请先登记供应商确认' : held ? '生产分支已暂停' : false), hidden: !can || p.state !== 'approved' },
       { label: isGroup ? `${processing ? '生成合并加工合同' : '生成合并采购单'}（${groupMembers.length} 项）` : (processing ? '生成加工合同' : '生成采购单'), icon: Download, onClick: onDownload, reason: writeReason, hidden: !can || p.state !== 'approved' },
-      { label: '取消合同', icon: Undo2, onClick: onCancel, reason: cancelReason, hidden: !can || p.state !== 'approved' || stage === 'done' || receipts.length > 0 },
-      { label: '转给其他供应商', onClick: onTransfer, reason: transferReason, hidden: !can || p.state !== 'approved' || stage === 'done' || receipts.length > 0 },
+      { label: '取消合同', icon: Undo2, onClick: onCancel, reason: cancelReason, hidden: !can || p.state !== 'approved' || stage === 'done' || activeReceipts.length > 0 },
+      { label: '转给其他供应商', onClick: onTransfer, reason: transferReason, hidden: !can || p.state !== 'approved' || stage === 'done' || activeReceipts.length > 0 },
       // 交付后由采购发起结算（按实收），财务复核确认后才能关联票据付款。
       { label: '提交结算', icon: FileSignature, onClick: () => onSettle?.(), primary: stage === 'done' && !settled.length, reason: writeReason, hidden: !can || !onSettle || p.state !== 'approved' || p.received <= 0 || finalSt },
       { label: '查看预付去向', onClick: onPayables, hidden: p.state !== 'cancelled' || !(prepay.plans.length || prepay.moves.length || p.cancellation?.prepaid) },
@@ -531,15 +536,24 @@ function PurchaseDetail({ purchase: p, state, incoming, day, me, can, canApprove
     <DetailBlock title={uiText(processing ? '回交记录' : '交付记录')}>
       {receipts.length ? <DataTable ariaLabel={ui`${p.code} 交付记录`} rows={receipts} rowKey={receipt => receipt.id} columns={[
         { key: 'date', header: '日期', render: receipt => receipt.date },
-        { key: 'qty', header: '实收 / 拒收', align: 'right', render: receipt => `${receipt.quantity} / ${receipt.rejected} ${p.unit}` },
+        { key: 'qty', header: '实收 / 拒收', align: 'right', render: receipt => receipt.reversed ? <span className="mist-row" style={{ justifyContent: 'flex-end', gap: 6 }}><span className="mist-muted">{`${receipt.quantity} / ${receipt.rejected} ${p.unit}`}</span><Pill tone="neutral">{uiText('已冲回')}</Pill></span> : `${receipt.quantity} / ${receipt.rejected} ${p.unit}` },
         { key: 'loc', header: '实际地点', hideOnMobile: true, render: receipt => `${receipt.destination === 'warehouse' ? '入库' : processing ? '加工交付' : p.kind === 'finished' && !materialDeliveryRequired(state, p.id) ? '工厂或指定地点交接' : '直送加工方'} · ${receipt.location}` },
-        { key: 'evidence', header: '依据', hideOnMobile: true, render: receipt => <RecordDisclosure title="查看依据">{receipt.evidence}</RecordDisclosure> },
-        { key: 'action', header: '操作', render: receipt => { const reason = receiptRejectionBlocker(state, receipt); return receipt.quantity > 0 && receipt.destination === 'warehouse' && can ? <Button size="sm" variant="quiet" disabled={locked || !!reason} title={reason || undefined} onClick={() => onRejectReceived(receipt)}>{uiText('转为拒收')}</Button> : null; } },
+        { key: 'evidence', header: '依据', hideOnMobile: true, render: receipt => <RecordDisclosure title="查看依据">{receipt.evidence}{receipt.reversed && <div className="mist-note">{uiText('已冲回')}：{receipt.reversed.actor} · {shortWhen(receipt.reversed.at)} · {receipt.reversed.reason}</div>}</RecordDisclosure> },
+        { key: 'action', header: '操作', render: receipt => {
+          if (receipt.reversed) return <span className="mist-note">{receipt.reversed.actor}</span>;
+          if (!can) return null;
+          const rejectReason = receiptRejectionBlocker(state, receipt);
+          const reverseReason = receiptReversalBlocker(state, receipt);
+          return <span className="mist-row" style={{ gap: 4 }}>
+            {receipt.quantity > 0 && receipt.destination === 'warehouse' && <Button size="sm" variant="quiet" disabled={locked || !!rejectReason} title={rejectReason || undefined} onClick={() => onRejectReceived(receipt)}>{uiText('转为拒收')}</Button>}
+            <Button size="sm" variant="quiet" disabled={locked || !!reverseReason} title={reverseReason || undefined} onClick={() => onReverseReceipt(receipt)}>{uiText('冲回')}</Button>
+          </span>;
+        } },
       ]} /> : <span className="mist-note">{uiText("还没有")}{uiText(processing ? '回交' : '交付')}{uiText("记录")}</span>}
     </DetailBlock>
     {disposed.length>0&&<DetailBlock title={uiText('隔离料处置')}><Timeline events={disposed.map(row=>({who:row.quarantineDisposition!.actor,when:shortWhen(row.quarantineDisposition!.at),text:`${row.quarantineDisposition!.decision==='scrap'?'报废':'退供应商'} ${row.quarantinedQuantity} ${p.unit} · ${row.quarantineDisposition!.evidence}${finance?(row.quarantineDisposition!.financeReviews?.some(r=>!r.reversed)?' · 财务已核对':' · 采购结算待核对'):''}`}))}/></DetailBlock>}
     {receipts.some(r => r.postReceiptRejections?.length) && <DetailBlock title={uiText('收货后拒收记录')}><Timeline events={receipts.flatMap(r => (r.postReceiptRejections || []).map(row => ({ who: row.actor, when: shortWhen(row.at), text: `${row.quantity} ${p.unit} · ${row.location} · ${row.evidence}` })))} /></DetailBlock>}
-    {rejectedQty > 0 && <DetailBlock title={uiText("拒收退换")}>{receipts.filter(r => r.rejected > 0).map(r => { const left = round(r.rejected - receiptReturnedQuantity(r)); return <div className="mist-col" key={r.id} data-receipt-returns={r.id} style={{ gap: 4 }}>
+    {rejectedQty > 0 && <DetailBlock title={uiText("拒收退换")}>{activeReceipts.filter(r => r.rejected > 0).map(r => { const left = round(r.rejected - receiptReturnedQuantity(r)); return <div className="mist-col" key={r.id} data-receipt-returns={r.id} style={{ gap: 4 }}>
       <div className="mist-row mist-module-actions"><span>{r.date}{uiText(" 收货拒收 ")}{r.rejected} {uiText(p.unit)}</span><span className="mist-spacer" />{left > 0 ? <Pill tone="warn">{left} {uiText(p.unit)}{uiText(" 待登记退换")}</Pill> : <Pill tone="ok">{uiText("已登记退换")}</Pill>}{left > 0 && can && !locked && p.state === 'approved' && <Button size="sm" onClick={() => onReturn(r)}>{uiText("登记退货 / 换货")}</Button>}</div>
       {(r.returns || []).map(row => <div className="mist-row mist-module-actions" key={row.id} data-receipt-return={row.id}><span className="mist-note">{row.date}{uiText(" 退回 ")}{row.quantity} {uiText(p.unit)} · {uiText(row.disposition === 'replace' ? '供应商补发' : '不再补发')}{row.returnNo ? ` · ${row.returnNo}` : ''}{row.freight ? ` · ${uiText('运费')} ${row.freight} ${p.currency}（${uiText(row.freightBy === 'supplier' ? '供应商承担' : '我方承担')}）` : ''}{row.deduction ? ` · ${uiText('扣款')} ${row.deduction} ${p.currency}` : ''} · {row.evidence}</span><span className="mist-spacer" />{row.reversed ? <Pill>{uiText("已冲回")}</Pill> : can && !locked && <Button size="sm" variant="quiet" onClick={() => onReturnReverse(r, row)}>{uiText("冲回")}</Button>}</div>)}
     </div>; })}</DetailBlock>}
