@@ -1,5 +1,6 @@
 import { uiText, ui } from '../../services/interfaceLanguage';
 import React from 'react';
+import { createPortal } from 'react-dom';
 import type { LucideIcon } from 'lucide-react';
 import { AlertTriangle, ChevronLeft, ChevronRight, Info, Loader2 } from 'lucide-react'; // mist-allow: Button 的 loading 态是唯一允许的 spinner
 import { cx, toneAttr, type Size, type Tone } from './types';
@@ -41,9 +42,41 @@ export type ButtonProps = Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'c
  * 按钮。一屏只放一个 primary。
  * secondary = 浅填充（旧称 ghost），quiet = 无底文字按钮，white/glass 仅用于 Hero 大卡上。
  */
+/** 禁用按钮的即时浮动原因气泡：不受原生 title 延迟和父容器 overflow:hidden 裁切影响。 */
+function DisabledTip({ tip, block, children }: { tip: string; block?: boolean; children: React.ReactNode }) {
+  const wrapRef = React.useRef<HTMLSpanElement>(null);
+  const [pos, setPos] = React.useState<{ left: number; top: number; placement: 'top' | 'bottom'; portal: Element } | null>(null);
+  const show = () => {
+    const el = wrapRef.current;
+    if (!el || typeof window === 'undefined') return;
+    const rect = el.getBoundingClientRect();
+    const half = Math.min(140, Math.max(16, window.innerWidth / 2 - 12));
+    const left = Math.min(Math.max(rect.left + rect.width / 2, half), Math.max(half, window.innerWidth - half));
+    const placement: 'top' | 'bottom' = rect.top < 56 ? 'bottom' : 'top';
+    const top = placement === 'top' ? rect.top - 8 : rect.bottom + 8;
+    setPos({ left, top, placement, portal: el.closest('.mist-root') || document.body });
+  };
+  const hide = () => setPos(null);
+  React.useEffect(() => {
+    if (!pos) return;
+    window.addEventListener('scroll', hide, true);
+    window.addEventListener('resize', hide);
+    return () => { window.removeEventListener('scroll', hide, true); window.removeEventListener('resize', hide); };
+  }, [!!pos]);
+  return (
+    <span ref={wrapRef} className="mist-tip-wrap" data-block={block || undefined} onMouseEnter={show} onMouseLeave={hide}>
+      {children}
+      {pos && createPortal(
+        <span role="tooltip" className="mist-tip" data-placement={pos.placement} style={{ left: pos.left, top: pos.top }}>{tip}</span>,
+        pos.portal,
+      )}
+    </span>
+  );
+}
+
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(function Button(
   { variant = 'secondary', size = 'md', icon, iconRight, block, loading, children, className, type = 'button', disabled, ...rest }, ref) {
-  return (
+  const button = (
     <button ref={ref} type={type} className={cx('mist-btn', className)} disabled={disabled}
       data-full-text={typeof children === 'string' ? children : undefined} onPointerEnter={revealTruncatedTitle}
       data-variant={variant === 'secondary' ? undefined : variant} data-size={size === 'md' ? undefined : size}
@@ -54,6 +87,8 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(function 
       {iconRight && <Icon icon={iconRight} size="sm" />}
     </button>
   );
+  const tip = disabled && typeof rest.title === 'string' ? uiText(rest.title.trim()) : '';
+  return tip ? <DisabledTip tip={tip} block={block}>{button}</DisabledTip> : button;
 });
 
 export type IconButtonProps = Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'children'> & { icon: LucideIcon; label: string; size?: 'sm' | 'md'; dot?: boolean; count?: number };
