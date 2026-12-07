@@ -12,7 +12,7 @@ import React from 'react';
 import { ArrowLeftRight, Download, Layers, Package, Pencil, Plus, RefreshCw, SearchX, Send, Shirt, Undo2 } from 'lucide-react';
 import { Banner, Button, Card, DataTable, Dropdown, EmptyState, Facts, Icon, MistPage, Mono, ObjectCell, PageHeader, Pagination, Pill, Pipeline, SearchField, Tabs, TextLink, Thumb, Timeline, Toolbar, type Column } from '../../../../../components/mist';
 import type { FulfillmentSample, SampleMovement } from '../../../../../server/src/shared/mistFulfillment';
-import { fulfillmentSourceLabel, fulfillmentPositions, fulfillmentSampleRoleLabel, sampleLoanRemaining } from '../../../../../server/src/shared/mistFulfillment';
+import { fulfillmentSourceLabel, fulfillmentPositions, fulfillmentSampleRoleLabel, sampleDeleteBlocker, sampleLoanRemaining } from '../../../../../server/src/shared/mistFulfillment';
 import { developmentDomain } from '../../../../../server/src/shared/mistDevelopmentDomain';
 import type { MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { useMistWorkspace } from '../../runtime/workspace';
@@ -297,6 +297,18 @@ export function SamplesPage() {
         ...(kind === 'send' ? { destination: text(values, 'destination'), carrier: text(values, 'carrier'), trackingNo: text(values, 'trackingNo'), ...(Number(values.feeAmount) > 0 ? { fee: { amount: Number(values.feeAmount), currency: text(values, 'feeCurrency') || 'CNY' } } : {}) } : {}),
         ...(text(values, 'loanId') ? { loanId: text(values, 'loanId') } : {}), ...(text(values, 'expectedReturn') ? { expectedReturn: text(values, 'expectedReturn') } : {}), ...(text(values, 'sourceLocation') !== '__choose__' ? { sourceLocation: text(values, 'sourceLocation') } : {}) } }) });
   };
+  const removeSample = (sample: FulfillmentSample) => {
+    setDialog({
+      title: `删除样品 · ${sample.code}`,
+      fields: [field('reason', '删除原因', 'text', false)],
+      initialValues: { reason: '' },
+      submitLabel: '确认删除',
+      submit: async values => {
+        await run({ type: 'fulfillment.samples.delete', payload: { id: sample.id, reason: text(values, 'reason') } });
+        if (picked === sample.id) { setPicked(null); setDrawer(false); }
+      },
+    });
+  };
   const openSampleQc = (sample: FulfillmentSample) => {
     const source = sample.source; if (source.kind !== 'version' && source.kind !== 'orderLine' || !state) return;
     const existing = state.fulfillment.qcTasks.find(task => task.sampleId === sample.id);
@@ -333,7 +345,7 @@ export function SamplesPage() {
   const statusCounts = (key: StatusFilter) => shelfRows.filter(row => key === 'all' || statusOf(row).key === key || (key === 'lent' && statusOf(row).key === 'overdue')).length;
 
   const detail = selected && state ? <SampleDetail row={selected} state={state} day={day} can={can} locked={locked} commercialSources={workspace?.commercialSampleLoanSources}
-    onMove={movement} onBasis={confirmQuantityBasis} onEdit={sample => editor.open(editSpec(sample))} onQc={openSampleQc}
+    onMove={movement} onBasis={confirmQuantityBasis} onEdit={sample => editor.open(editSpec(sample))} onDelete={removeSample} onQc={openSampleQc}
     onAttach={(sample,added) => attachFiles(root=>root.fulfillment.samples.find(row=>row.id===sample.id),(current,fileIds)=>({type:'fulfillment.samples.edit',payload:{id:current.id,location:current.location,note:current.note,fileIds}}),added)} />
     : <EmptyState icon={shelf === 'garment' ? Shirt : Layers} title={uiText("样品详情")} description={uiText(loading ? '正在读取样品' : '从列表选择一条样品记录')} compact />;
 
@@ -379,10 +391,10 @@ export function SamplesPage() {
   </MistPage>;
 }
 
-function SampleDetail({ row, state, day, can, locked, commercialSources, onMove, onBasis, onEdit, onQc, onAttach }: {
+function SampleDetail({ row, state, day, can, locked, commercialSources, onMove, onBasis, onEdit, onDelete, onQc, onAttach }: {
   row: LedgerRow; state: MistState; day: string; can: boolean; locked: boolean;
   commercialSources?:Record<string,CommercialSampleLoanSources>;
-  onMove: (sample: FulfillmentSample, kind: MoveKind) => void; onBasis:(sample:FulfillmentSample)=>void; onEdit: (sample: FulfillmentSample) => void; onQc: (sample: FulfillmentSample) => void; onAttach: (sample: FulfillmentSample, ids: string[]) => Promise<unknown>;
+  onMove: (sample: FulfillmentSample, kind: MoveKind) => void; onBasis:(sample:FulfillmentSample)=>void; onEdit: (sample: FulfillmentSample) => void; onDelete: (sample: FulfillmentSample) => void; onQc: (sample: FulfillmentSample) => void; onAttach: (sample: FulfillmentSample, ids: string[]) => Promise<unknown>;
 }) {
   const { go } = useNav(), session = useMistSession();
   const primary = row.primary, status = rowStatus(state, row, day);
@@ -430,6 +442,7 @@ function SampleDetail({ row, state, day, can, locked, commercialSources, onMove,
           { label: '移位', onClick: () => onMove(sample, 'move'), hidden: !!why(sample, 'move') },
           { label: '退还工厂', onClick: () => onMove(sample, 'returnFactory'), hidden: !!why(sample, 'returnFactory') },
           { label: '报废', onClick: () => onMove(sample, 'scrap'), hidden: !!why(sample, 'scrap') },
+          { label: '删除', onClick: () => onDelete(sample), hidden: !!sampleDeleteBlocker(state, sample) },
         ]} />}
         {(sample.source.kind === 'version'||sample.source.kind==='orderLine') && (state.fulfillment.qcTasks.some(task=>task.sampleId===sample.id) || session.hasPermission(sample.source.kind==='version'?'products:write':'orders:write')) && <Button onClick={() => onQc(sample)}>{uiText("查看 / 发起本样品QC")}</Button>}
         {row.samples.length>1&&can&&<Button icon={Pencil} disabled={locked} onClick={()=>onEdit(sample)}>{uiText('编辑资料')}</Button>}

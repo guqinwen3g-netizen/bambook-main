@@ -558,6 +558,12 @@ export type FulfillmentCommand = ProductionIntakeCommand | ReplacementExportComm
         color?: string;
     };
 } | {
+    type: 'fulfillment.samples.delete';
+    payload: {
+        id: string;
+        reason?: string;
+    };
+} | {
     type: 'fulfillment.samples.move';
     payload: {
         commercialSources?:CommercialSampleSourceSelection[];
@@ -1271,6 +1277,17 @@ export function registerDevelopmentIncomingSample(root:MistState,input:Omit<Samp
 function sourceDomain(root: MistState, s: FulfillmentSource): 'garment' | 'fabric' { if (s.kind === 'orderLine')
     return get(root.orders, s.orderId, '订单').type; return s.kind === 'version' && developmentDomain(get(root.devs, s.devId, '开发案').values)==='fabric' ? 'fabric' : 'garment'; }
 export const fulfillmentSampleRoleLabel = (role?: FulfillmentSampleRole) => ({ pp: '产前样', pioneer: '先锋样', head: '匹头样', shipping: '船样' }[role || 'pp']);
+export function sampleDeleteBlocker(root: { devs?: Array<{ sampleReferences?: Array<{ sampleId: string }> }>; fulfillment: FulfillmentState }, sample: FulfillmentSample): string | null {
+    if (sample.source.kind === 'developmentIncoming') return '开发来样由开发案管理，不能直接删除';
+    if (sample.shippingQuantityBasis || sample.shippingQuantityBasisHistory?.length) return '已确认船样数量口径的样品不能删除';
+    if (root.fulfillment.qcTasks.some(task => task.sampleId === sample.id)) return '已关联 QC 检验任务的样品不能删除';
+    if ((root.devs || []).some(dev => (dev.sampleReferences || []).some(ref => ref.sampleId === sample.id))) return '已被开发案引用的样品不能删除';
+    if (root.fulfillment.samples.some(other => other.id !== sample.id && other.manualLinks?.archiveId === sample.id)) return '已有其他样品归并到本档案下，请先处理子样品';
+    const moves = root.fulfillment.sampleMovements.filter(m => m.sampleId === sample.id);
+    if (moves.some(m => !['receive', 'move', 'scrap'].includes(m.kind) || m.shipmentLink || m.incomingTransfer || m.referenceTransfer || m.commercialLoan || m.commercialReturn))
+        return '已发生借出、寄送或退厂等流转的样品不能删除';
+    return null;
+}
 /** 取消出运前须先撤销的事实；服务端拦截与出运页按钮提示共用同一组文字。 */
 export function shipmentCancelBlockers(root: MistState, shipment: Pick<FulfillmentShipment, 'id' | 'booking'>) {
     const f = root.fulfillment;
@@ -1736,6 +1753,19 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             }
             audit(root, ctx, 'sample', s.id, '更新样品资料');
             return { id: s.id };
+        }
+        case 'fulfillment.samples.delete': {
+            const s = get(f.samples, p.id, '样品');
+            const blocker = sampleDeleteBlocker(root, s);
+            if (blocker) fail(blocker, 'PRECONDITION');
+            const sampleIndex = f.samples.findIndex(item => item.id === s.id);
+            if (sampleIndex >= 0) f.samples.splice(sampleIndex, 1);
+            for (let i = f.sampleMovements.length - 1; i >= 0; i--) {
+                if (f.sampleMovements[i].sampleId === s.id) f.sampleMovements.splice(i, 1);
+            }
+            const reason = text(p.reason || '', '删除原因', false);
+            audit(root, ctx, 'sample', s.id, reason ? `删除样品 ${s.code} ${s.name}（${reason}）` : `删除样品 ${s.code} ${s.name}`);
+            return { id: s.id, deleted: true };
         }
         case 'fulfillment.samples.move': {
             const s = get(f.samples, p.id, '样品');
