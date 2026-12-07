@@ -1206,3 +1206,36 @@ it('preserves an exact legacy request when scoped storage migration fails and cl
   await mount();expect(api.pending?.requestId).toBe(saved.requestId);expect(localStorage.getItem('bambook.mist.pending:actor-a')).toBe(JSON.stringify(saved));
   writing.mockRestore();await act(async()=>{await api.recover();});expect(api.pending).toBeNull();expect(localStorage.getItem('bambook.mist.pending:actor-a')).toBeNull();expect(posts()).toHaveLength(0);
 });
+
+it('clears pending when recovering a command that the server definitively rejects with 400', async () => {
+  await mount();
+  intercept = request => request.url.endsWith('/commands') ? Promise.reject(new TypeError('断开')) : undefined;
+  await act(async () => { await capture(api.run(command('待核对'))); });
+  expect(api.pending).not.toBeNull();
+  intercept = request => request.url.endsWith('/commands') ? failure(400, 'BAD_REQUEST') : undefined;
+  await act(async () => { expect(await capture(api.recover())).toBeInstanceOf(Error); });
+  expect(api.pending).toBeNull();
+});
+
+it('discardPending clears pending after confirming 404 on server and adopts receipt if already committed', async () => {
+  await mount();
+  intercept = request => request.url.endsWith('/commands') ? Promise.reject(new TypeError('断开')) : undefined;
+  await act(async () => { await capture(api.run(command('未落库'))); });
+  expect(api.pending).not.toBeNull();
+  intercept = undefined;
+  await act(async () => { await api.discardPending!(); });
+  expect(api.pending).toBeNull();
+  expect(api.state?.settings.profileName).not.toBe('未落库');
+
+  // If the server actually committed the command, discardPending adopts its receipt instead of dropping state.
+  intercept = request => {
+    if (request.url.endsWith('/commands')) { commit(request); return Promise.reject(new TypeError('回执丢失')); }
+    return undefined;
+  };
+  await act(async () => { await capture(api.run(command('已落库'))); });
+  expect(api.pending).not.toBeNull();
+  intercept = undefined;
+  await act(async () => { await api.discardPending!(); });
+  expect(api.pending).toBeNull();
+  expect(api.state?.settings.profileName).toBe('已落库');
+});

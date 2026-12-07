@@ -61,6 +61,8 @@ export interface MistWorkspaceContext {
   mail?:(action:MistMailAction)=>Promise<MistMailResult>;
   /** 待人工核对的发送意图：本人核对已发送 / 待发送后关闭本机记录；不会发送任何邮件。 */
   closeMailReview?:()=>Promise<void>;
+  /** 放弃待核对操作：先向服务端核查回执，若确认未执行（404）则清除本机待核对记录并刷新最新快照；若已执行则自动采纳回执。 */
+  discardPending?: () => Promise<void>;
 }
 export type MistMailAction =
   | { kind: 'bind'; accountId: string; password: string }
@@ -493,7 +495,7 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
       put(value, bound); clearPending(bound); return acknowledged;
     } catch (failure) {
       if (mounted.current && live.current.key === bound.key && live.current.userId === bound.userId && live.current.status === 'authenticated') {
-        const known = reauthRejected(failure) || !restoring && failure instanceof RequestError && failure.status >= 400 && failure.status < 500 && ![408, 429].includes(failure.status) && failure.code !== 'REQUEST_CONFLICT';
+        const known = reauthRejected(failure) || failure instanceof RequestError && failure.status >= 400 && failure.status < 500 && ![408, 429].includes(failure.status) && failure.code !== 'REQUEST_CONFLICT' && (!restoring || failure.status === 400 || failure.status === 422);
         if (known) clearPending(bound);
         const message = (failure instanceof Error ? failure.message : '保存失败') + (known ? '' : '；结果尚未确认，请核对原请求');
         const refreshConflict = known && failure instanceof RequestError && failure.status === 409 && failure.code === 'REVISION_CONFLICT'
@@ -755,6 +757,41 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
     // 只关闭本机待核对记录，不提交、不重发；不写入结案登记（没有可认领的回执）。
     clearPending(authority);
   }, [authority.key, authority.userId, authority.status, assertIdentity, clearPending]);
+  const discardPending = React.useCallback(async () => {
+    assertIdentity(authority);
+    const intent = pendingRef.current; if (!intent) return;
+    if (intent.kind === 'mail-send') throw new RequestError('邮件发送记录请在邮箱页面核对后关闭');
+    if (intent.actorId && intent.actorId !== authority.userId) throw new RequestError('待核对请求属于其他账号');
+    const token = lock(); setError('');
+    try {
+      let data: any;
+      try { data = await request(BASE + '/' + encodeURIComponent(intent.workspaceId) + '/receipts/' + encodeURIComponent(intent.requestId)); }
+      catch (failure) {
+        if (failure instanceof RequestError && failure.status === 404) {
+          clearPending(authority); setError('');
+          if (intent.workspaceId === boundWorkspaceId) await load(authority, intent.workspaceId);
+          return;
+        }
+        throw failure;
+      }
+      assertIdentity(authority);
+      const acknowledged = receipt(data.receipt, intent);
+      if (intent.kind === 'archive' || intent.kind === 'restore') {
+        const target = intent.kind === 'restore' ? intent.workspaceId : acknowledged.result.activeWorkspaceId;
+        let next: any;
+        try { next = await request(BASE + '/' + encodeURIComponent(String(target))); } catch (failure) { if (!(failure instanceof RequestError) || failure.status !== 404) throw failure; next = await request(BASE + '/default'); }
+        await adoptLifecycle({ ...next, receipt: acknowledged }, intent, authority);
+        return;
+      }
+      const next = await request(BASE + '/' + encodeURIComponent(intent.workspaceId)); assertIdentity(authority);
+      const value = envelope(next.workspace, authority.userId!, intent.workspaceId);
+      validateReceiptState(value, acknowledged, intent);
+      put(value, authority); clearPending(authority);
+    } catch (failure) {
+      if (mounted.current && live.current.key === authority.key && live.current.userId === authority.userId && live.current.status === 'authenticated') setError(failure instanceof Error ? failure.message : '无法确认原请求状态');
+      throw failure;
+    } finally { unlock(token, authority); }
+  }, [authority.key, authority.userId, authority.status, boundWorkspaceId, assertIdentity, lock, clearPending, load, adoptLifecycle, put, unlock]);
   const switchWorkspace = React.useCallback(async (id: string) => {
     assertIdentity(authority);
     if (mutation.current || pendingRef.current || pendingCreateRef.current) throw new RequestError('请先核对未完成操作');
@@ -798,7 +835,7 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
   const noticeScope=agentTaskNoticeScope(session.sessionKey,visible?.id,session.user);
   const agentTaskNotices=useAgentTaskNotices(noticeScope,visible?.id,mistApiRequest,JSON.stringify([session.user?.id,visible?.id]));
   const dismissRejection = React.useCallback(() => { const message = rejection.current; if (!message) return; rejection.current = ''; setError(previous => previous === message ? '' : previous); }, []);
-  return <Context.Provider value={{ dismissRejection,agentTaskNotices,state: visible?.state ?? null, workspace: visible, workspaces: scopeIsCurrent ? workspaces : [], archivedWorkspaces:scopeIsCurrent?archivedWorkspaces:[],refreshArchived,archiveWorkspace:()=>changeArchive('archive'),restoreWorkspace:id=>changeArchive('restore',id),changeMember,mail,closeMailReview,loading: scopeIsCurrent ? loading : session.status !== 'anonymous', error: scopeIsCurrent && !pending ? error : '', saving: scopeIsCurrent ? saving : false, pending: scopeIsCurrent ? pending : null, pendingCreate: scopeIsCurrent ? pendingCreate : null, commandRecovery:scopeIsCurrent&&commandRecovery?.workspaceId===visible?.id&&commandRecovery?.actorId===session.user?.id?commandRecovery:null, run, dismissError, uploadFile, downloadFile, downloadTaskAttachment, readTaskAttachment, readFile, prepareCreditDocument, issueCreditDocument, downloadCreditDocument, fileUrl, refresh, recover, switchWorkspace, createWorkspace }}><AssistantConversationProvider scope={session.sessionKey+':'+(visible?.id??'')}>{uiText(children)}</AssistantConversationProvider></Context.Provider>;
+  return <Context.Provider value={{ dismissRejection,agentTaskNotices,state: visible?.state ?? null, workspace: visible, workspaces: scopeIsCurrent ? workspaces : [], archivedWorkspaces:scopeIsCurrent?archivedWorkspaces:[],refreshArchived,archiveWorkspace:()=>changeArchive('archive'),restoreWorkspace:id=>changeArchive('restore',id),changeMember,mail,closeMailReview,discardPending,loading: scopeIsCurrent ? loading : session.status !== 'anonymous', error: scopeIsCurrent && !pending ? error : '', saving: scopeIsCurrent ? saving : false, pending: scopeIsCurrent ? pending : null, pendingCreate: scopeIsCurrent ? pendingCreate : null, commandRecovery:scopeIsCurrent&&commandRecovery?.workspaceId===visible?.id&&commandRecovery?.actorId===session.user?.id?commandRecovery:null, run, dismissError, uploadFile, downloadFile, downloadTaskAttachment, readTaskAttachment, readFile, prepareCreditDocument, issueCreditDocument, downloadCreditDocument, fileUrl, refresh, recover, switchWorkspace, createWorkspace }}><AssistantConversationProvider scope={session.sessionKey+':'+(visible?.id??'')}>{uiText(children)}</AssistantConversationProvider></Context.Provider>;
 }
 export function useMistWorkspace(): MistWorkspaceContext {
   const context = React.useContext(Context); if (!context) throw new Error('useMistWorkspace must be used inside MistWorkspaceProvider'); return context;
