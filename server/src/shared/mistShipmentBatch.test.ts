@@ -165,4 +165,22 @@ describe('按票出运的模拟 2900 米面料', () => {
     expect(() => f.run(batchSubmit([warehouseAllocation(origin, otherLot.id, 100)]))).toThrow();
     expect(f.state).toEqual(before);
   });
+
+  it.each(['先排旧票', '先转仓'] as const)('已有历史整单交接时，旧客户端也不能跨路径重复占量（%s）', first => {
+    const f = shipmentBatchFixture();
+    const origin = f.finished(2900);
+    f.state.orders[0].handoffAt = f.context.now;
+    const draft = batchSubmit([]);
+    const old = {
+      ...draft, payload: { ...draft.payload, handoff: undefined, lines: [{
+        orderId: origin.orderId, lineId: origin.lineId, productionId: origin.productionId, quantity: 2000, factoryConfirmedAt: batchDate,
+      }] },
+    };
+    const transfer = dispatchWarehouse(origin.purchaseId, 1100);
+    const [successful, excess] = first === '先排旧票' ? [old, transfer] : [transfer, old];
+    expect(f.run(successful).id).toBeTruthy();
+    const before = structuredClone(f.state);
+    expect(() => f.run(excess)).toThrow();
+    expect(f.state).toEqual(before);
+  });
 });
