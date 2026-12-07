@@ -62,3 +62,21 @@ export function nextSerialCode(head: string, codes: Iterable<string | undefined>
 export function nextBusinessCode(prefix: string, codes: Iterable<string | undefined>, now: string, width = 4): string {
   return nextSerialCode(`${prefix}-${mistBusinessDate(now).slice(0, 4)}-`, codes, width);
 }
+
+/** 精简年度主单编号：`PREFIX-YY-001`（默认 3 位，年份取上海业务日后两位）。 */
+export function nextYearCode(prefix: string, codes: Iterable<string | undefined>, now: string, width = 3): string {
+  const yy = mistBusinessDate(now).slice(2, 4);
+  return nextSerialCode(`${prefix}-${yy}-`, codes, width);
+}
+
+/** 月度高频流转编号：`PREFIX-YYMM-001`（默认 3 位，年月取上海业务日）。 */
+export function nextMonthCode(prefix: string, codes: Iterable<string | undefined>, now: string, width = 3): string {
+  const yymm = mistBusinessDate(now).slice(2, 7).replace('-', '');
+  return nextSerialCode(`${prefix}-${yymm}-`, codes, width);
+}
+
+/** 日度资金流水编号：`PREFIX-YYMMDD-01`（默认 2 位，日期取上海业务日）。 */
+export function nextDayCode(prefix: string, codes: Iterable<string | undefined>, now: string, width = 2): string {
+  const yymmdd = mistBusinessDate(now).slice(2, 10).replace(/-/g, '');
+  return nextSerialCode(`${prefix}-${yymmdd}-`, codes, width);
+}

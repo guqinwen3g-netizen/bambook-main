@@ -8,7 +8,7 @@ import { reviewDecision, type MistReviewTask } from './mistReview';
 import { addAtPosition, consumeReservations, freeQuantity, fulfillmentPositions, removeAtPosition, reservationOpen, stockIssueRemaining, OTHER_RECEIPT_REASONS, type FulfillmentShipment, type FulfillmentStock, type OtherReceiptReason, type ShipmentLine, type StockRoll } from './mistFulfillment';
 import {isSampleLoanHold,ordinarySampleLoanReserved,stockSampleLoanQuantity} from './mistStockSampleLoan';
 import {unresolvedCommercialLoanSource,commercialSampleDepartureBlocker} from './mistCommercialSampleLoan';
-import { mistBusinessDate, nextBusinessCode } from './mistBusinessClock';
+import { mistBusinessDate, nextMonthCode } from './mistBusinessClock';
 
 export type StockCountLine = { stockId: string; location: string; counted: number };
 export type StockCount = { id: string; code: string; warehouseId?: string; lines: Array<StockCountLine & { book: number; difference: number }>; note: string; state: 'pending' | 'approved' | 'rejected'; requesterId: string; requester: string; at: string; reviewerIds: string[]; decision?: { actorId: string; actor: string; at: string; decision: 'approved' | 'rejected'; note: string } };
@@ -29,7 +29,7 @@ const fail = (message: string, code = 'VALIDATION'): never => { throw new MistCo
 const text = (v: unknown, label: string, max = 2000) => typeof v === 'string' && v.trim() && v.length <= max ? v.trim() : fail(`${label}未填写或格式无效`);
 const qty = (v: unknown, label: string, zero = false) => typeof v === 'number' && Number.isFinite(v) && (zero ? v >= 0 : v > 0) && v <= 1e9 && Math.abs(v * 10000 - Math.round(v * 10000)) < 1e-6 ? v : fail(`${label}须为${zero ? '非负' : '正'}数，最多四位小数`);
 const sum = (values: number[]) => Math.round(values.reduce((a, b) => a + Math.round(b * 10000), 0)) / 10000;
-const code = (prefix: string, rows: { code: string }[], ctx: MistContext) => nextBusinessCode(prefix, rows.map(r => r.code), ctx.now, 5);
+const code = (prefix: string, rows: { code: string }[], ctx: MistContext) => nextMonthCode(prefix, rows.map(r => r.code), ctx.now, 3);
 type Ops = { stockCounts: StockCount[]; stockTransfers: StockTransfer[] };
 const stockOps = (root: MistState): Ops => { const f = root.fulfillment; f.stockCounts ||= []; f.stockTransfers ||= []; return f as Ops; };
 const stockOf = (root: MistState, id: unknown) => root.fulfillment.stock.find(s => s.id === id) || fail('库存批次不存在', 'NOT_FOUND');
@@ -96,7 +96,7 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
       const from = removeAtPosition(stock, quantity, p.sourceLocation);
       // In transit the goods leave the lot's positions; the open transfer carries them until received (see stockInTransit).
       const ops = stockOps(root), id = ctx.id();
-      ops.stockTransfers.push({ id, code: code('TR', ops.stockTransfers, ctx), stockId: stock.id, ...(stock.warehouseId ? { fromWarehouseId: stock.warehouseId } : {}), fromLocation: from, toWarehouseId: to.id, toLocation: text(p.toLocation, '调入库位', 200), quantity, carrier: text(p.carrier, '承运 / 经手', 200), note: text(p.note, '调拨依据'), state: 'inTransit', sentAt: ctx.now, sentBy: ctx.actorName });
+      ops.stockTransfers.push({ id, code: code('TRF', ops.stockTransfers, ctx), stockId: stock.id, ...(stock.warehouseId ? { fromWarehouseId: stock.warehouseId } : {}), fromLocation: from, toWarehouseId: to.id, toLocation: text(p.toLocation, '调入库位', 200), quantity, carrier: text(p.carrier, '承运 / 经手', 200), note: text(p.note, '调拨依据'), state: 'inTransit', sentAt: ctx.now, sentBy: ctx.actorName });
       f.stockMovements.push({ id: ctx.id(), stockId: stock.id, kind: 'transferOut', quantity, location: to.name, sourceLocation: from, person: text(p.carrier, '承运 / 经手', 200), note: text(p.note, '调拨依据'), at: ctx.now, actor: ctx.actorName, transferId: id });
       event(root, ctx, stock.id, `调拨出库 ${quantity} ${stock.unit} → ${to.name}（在途）`);
       return { id };
@@ -135,7 +135,7 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
       const ops = stockOps(root), id = ctx.id(), differs = lines.some(l => l.difference !== 0);
       const reviewers = differs ? countReviewers(root, ctx, lines.map(l => l.stockId)) : [];
       if (differs && !reviewers.length) fail('盘点有差异，尚无除盘点人外的审批人', 'PRECONDITION');
-      ops.stockCounts.push({ id, code: code('ST', ops.stockCounts, ctx), ...(p.warehouseId ? { warehouseId: p.warehouseId } : {}), lines, note: text(p.note, '盘点说明'), state: differs ? 'pending' : 'approved', requesterId: ctx.actorId!, requester: ctx.actorName, at: ctx.now, reviewerIds: reviewers });
+      ops.stockCounts.push({ id, code: code('STK', ops.stockCounts, ctx), ...(p.warehouseId ? { warehouseId: p.warehouseId } : {}), lines, note: text(p.note, '盘点说明'), state: differs ? 'pending' : 'approved', requesterId: ctx.actorId!, requester: ctx.actorName, at: ctx.now, reviewerIds: reviewers });
       event(root, ctx, lines[0].stockId, differs ? `盘点有差异，待审批调整` : '盘点无差异');
       return { id };
     }

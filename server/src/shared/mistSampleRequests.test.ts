@@ -30,7 +30,7 @@ describe('ord19 客户索样申请 / ord18 样品费', () => {
     expect(() => f.run(request({ quantity: 1.5 }))).toThrow('整数');
     const id = f.run(request()).id;
     const r = () => readSampleRequests(f.state).find(x => x.id === id)!;
-    expect(r()).toMatchObject({ code: 'SR-2026-0001', state: 'open', fee: { amount: 30, currency: 'USD' } });
+    expect(r()).toMatchObject({ code: 'SR-26-001', state: 'open', fee: { amount: 30, currency: 'USD' } });
     expect(f.state.tasks.find(t => t.kind === 'sample-request:' + id)).toMatchObject({ done: false, assigneeIds: ['sales'], target: { view: 'samples', section: 'requests' } });
     expect(() => f.run({ type: 'sample.request.invoice', payload: { id, number: 'SF-1', due: '2026-12-01', fileIds: ['inv-file'] } })).toThrow('寄出后');
     f.run({ type: 'sample.request.fulfill', payload: { id, sampleId: f.sampleId, quantity: 1, carrier: 'DHL', trackingNo: '123', complete: false } }, { actorName: '样品间-李', actorId: 'room' });
@@ -76,7 +76,7 @@ describe('ord19 客户索样申请 / ord18 样品费', () => {
     expect(readSampleRequests(f.state)[0].fee).toBeUndefined();
     expect(() => f.run(request({ orderId: 'missing' }))).toThrow('订单不存在');
     f.run(request({ id, quantity: 3 }));
-    expect(readSampleRequests(f.state)[0]).toMatchObject({ quantity: 3, code: 'SR-2026-0001' });
+    expect(readSampleRequests(f.state)[0]).toMatchObject({ quantity: 3, code: 'SR-26-001' });
     f.run({ type: 'sample.request.cancel', payload: { id, reason: '客户改为看实物' } });
     expect(readSampleRequests(f.state)[0]).toMatchObject({ state: 'cancelled', cancelled: { reason: '客户改为看实物' } });
     expect(f.state.tasks.find(t => t.kind === 'sample-request:' + id)!.done).toBe(true);
