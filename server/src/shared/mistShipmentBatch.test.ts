@@ -42,7 +42,7 @@ function availableForDeparture(f: ReturnType<typeof shipmentBatchFixture>, id: s
     const documentId = f.run({
       type: 'fulfillment.documents.save',
       payload: { shipmentId: id, orderId: type === 'CI' ? f.orderId : '', type, number: `MOCK-${type}-${id}`,
-        title: type, dueDate: '', content: '模拟单证依据', fileIds: ['mock-po'] },
+        title: type, dueDate: type === 'CI' ? '2027-01-06' : '', content: '模拟单证依据', fileIds: ['mock-po'] },
     }, logistics).id!;
     f.run({ type: 'fulfillment.documents.issue', payload: { id: documentId } }, logistics);
   }
