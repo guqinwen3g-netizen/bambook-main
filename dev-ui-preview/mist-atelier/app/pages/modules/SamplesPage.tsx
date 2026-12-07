@@ -20,7 +20,7 @@ import { useMistSession } from '../../runtime/auth';
 import { memberSelectOptions, workspaceMembers } from '../../runtime/members';
 import { useNav } from '../../nav';
 import { ModuleEditorDialog, moduleFileIds, type ModuleEditorSpec } from './ModuleWorkbench';
-import { useRecordAttachment, choiceField, choices, emptyOption, exportRecords, field, number, parseSource, PositionSummary, RecordFiles, shipmentReturnTarget, SourceLink, sourceOptions, text, today, useEditor } from './fulfillmentKit';
+import { useRecordAttachment, choiceField, choices, emptyOption, exportRecords, field, number, parseSource, PositionSummary, productionOptionLabel, RecordFiles, shipmentReturnTarget, SourceLink, sourceOptions, text, today, useEditor } from './fulfillmentKit';
 import { useRouteDraft } from './useRouteDraft';
 import { ActionBar, DetailBlock, DetailBody, ListDetail, shortWhen } from './pageKit';
 import { SAMPLE_FORMS } from '../../runtime/tradeOptions';
@@ -160,9 +160,10 @@ export function SamplesPage() {
   const changeShelf = (next: Shelf) => { setShelf(next); setForm('all'); setStatusFilter('all'); setPicked(null); };
 
   const orderLineSourceOption = contextOrderLine ? { value: 'line:' + contextOrderLine.id, label: `${contextOrder?.code || '订单'} · ${contextOrderLine.style} · ${contextOrderLine.name}` } : null;
-  const sampleSources = hasShipmentContext ? [emptyOption, ...shipmentProductions.map(branch => ({ value: 'production:' + branch.id, label: `${branch.order} · ${branch.code} · ${branch.factory}` }))]
-    : hasProductionContext ? (contextProduction ? [{ value: 'production:' + contextProduction.id, label: `${contextProduction.order} · ${contextProduction.code} · ${contextProduction.factory}` }] : [emptyOption])
-    : hasOrderLineContext && orderLineSourceOption ? [...orderLineProductions.map(branch => ({ value: 'production:' + branch.id, label: `${branch.order} · ${branch.code} · ${branch.factory}` })), orderLineSourceOption]
+  const branchLabel = (branch: MistState['productions'][number]) => state ? productionOptionLabel(state, branch) : `${branch.order} · ${branch.code} · ${branch.factory}`;
+  const sampleSources = hasShipmentContext ? [emptyOption, ...shipmentProductions.map(branch => ({ value: 'production:' + branch.id, label: branchLabel(branch) }))]
+    : hasProductionContext ? (contextProduction ? [{ value: 'production:' + contextProduction.id, label: branchLabel(contextProduction) }] : [emptyOption])
+    : hasOrderLineContext && orderLineSourceOption ? [...orderLineProductions.map(branch => ({ value: 'production:' + branch.id, label: branchLabel(branch) })), orderLineSourceOption]
     : [{ value: 'manual', label: '手工 / 无系统来源' }, ...sourceOptions(state, true).filter(option => option.value && !option.value.startsWith('line:'))];
   const defaultOrderLineSource = hasOrderLineContext ? (orderLineProductions.length === 1 ? 'production:' + orderLineProductions[0].id : orderLineSourceOption ? orderLineSourceOption.value : 'manual') : 'manual';
   const contextRole = hasShipmentContext ? 'shipping' : route.productionId ? (state?.orders.find(order => order.id === state.productions.find(branch => branch.id === route.productionId)?.orderId)?.type === 'fabric' ? 'pioneer' : 'pp') : hasOrderLineContext && orderLineProductions.length === 1 ? (contextOrder?.type === 'fabric' ? 'pioneer' : 'pp') : '';
@@ -399,6 +400,9 @@ function SampleDetail({ row, state, day, can, locked, commercialSources, onMove,
   const { go } = useNav(), session = useMistSession();
   const primary = row.primary, status = rowStatus(state, row, day);
   const shipment = state.fulfillment.shipments.find(item => item.id === primary.shipmentId);
+  const sourceProductionId = primary.source.kind === 'orderLine' ? primary.source.productionId : undefined;
+  const prod = sourceProductionId ? state.productions.find(item => item.id === sourceProductionId) : undefined;
+  const po = prod?.sourcePurchaseId ? state.fulfillment.purchases.find(item => item.id === prod.sourcePurchaseId) : undefined;
   const events = row.samples.flatMap(sample => state.fulfillment.sampleMovements.filter(movement => movement.sampleId === sample.id).map(movement => ({ movement, sample })))
     .sort((a, b) => (incomingMovementDay(b.sample,b.movement)||b.movement.at).localeCompare(incomingMovementDay(a.sample,a.movement)||a.movement.at)||b.movement.at.localeCompare(a.movement.at));
   const why = (sample: FulfillmentSample, kind: MoveKind): string | false => {
@@ -417,6 +421,8 @@ function SampleDetail({ row, state, day, can, locked, commercialSources, onMove,
     <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill>{primary.category}</Pill><Pill tone={status.tone}>{uiText(status.label)}</Pill>{primary.role && <Pill tone="accent">{fulfillmentSampleRoleLabel(primary.role)}</Pill>}</div>
     <Facts items={[
       { label: '来源', value: <SourceLink source={primary.source} sampleId={primary.id} /> },
+      ...(prod ? [{ label: '生产单', value: <TextLink onClick={() => go('production-board', undefined, { productionId: prod.id, orderLineId: prod.lineId })}><Mono>{prod.code}</Mono>{prod.factory ? ` · ${prod.factory}` : ''}</TextLink> }] : []),
+      ...(po ? [{ label: '对应采购', value: <TextLink onClick={() => go('procurement', po.id, { detail: 'full' })}><Mono>{po.code}</Mono></TextLink> }] : []),
       ...(primary.source.kind==='developmentIncoming'&&primary.incoming?[{label:'实际收样日',value:primary.incoming.receivedAt}]:[]),
       { label: row.shelf === 'fabric' ? '样品数' : '规格', value: row.shelf === 'fabric' ? `${row.samples.length}` : [primary.size, primary.color].filter(Boolean).join(' · ') || '未记录' },
       ...(shipment ? [{ label: '出运批次', value: <TextLink onClick={()=>go('shipments',shipment.id,{detail:'full'})}><Mono>{shipment.code}</Mono></TextLink> }] : []),

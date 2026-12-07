@@ -43,7 +43,22 @@ export function parseRolls(raw: string): StockRoll[] | undefined {
 /** A delivery target select holds a production branch id, or `contract:<id>` for an intermediate fabric processing contract. */
 export const deliveryTargetPayload = (value: string): { targetProductionId: string } | { targetPurchaseId: string } => value.startsWith('contract:') ? { targetPurchaseId: value.slice('contract:'.length) } : { targetProductionId: value };
 export function useEditor() { const [spec, set] = useRouteDraft<ModuleEditorSpec | null>(null); return { open: set, view: spec ? (spec.fields.length > 3 ? <ModuleEditorPage spec={spec} onClose={() => set(null)}/> : <ModuleEditorDialog spec={spec} onClose={() => set(null)}/>) : null, spec }; }
-export function sourceOptions(s: MistState | null, versions = true) { return [emptyOption, ...(versions ? s?.versions.filter(v => v.returnedAt).map(v => ({ value: 'version:' + v.id, label: `${s.devs.find(d => d.id === v.devId)?.code} · ${v.label} · ${v.factory}` })) || [] : []), ...(s?.orderLines.map(l => ({ value: 'line:' + l.id, label: `${s.orders.find(o => o.id === l.orderId)?.code} · ${l.style} · ${l.name}` })) || []), ...(s?.productions.filter(p => !p.closed).map(p => ({ value: 'production:' + p.id, label: `${p.order} · ${p.code} · ${p.factory}` })) || [])]; }
+export function productionOptionLabel(s: MistState, p: MistState['productions'][number]): string {
+  const sourceText = fulfillmentSourceLabel(s, { kind: 'orderLine', orderId: p.orderId, lineId: p.lineId, productionId: p.id });
+  return [sourceText, p.factory].filter(Boolean).join(' · ');
+}
+export function sourceOptions(s: MistState | null, versions = true) {
+  return [
+    emptyOption,
+    ...(versions ? s?.versions.filter(v => v.returnedAt).map(v => ({ value: 'version:' + v.id, label: `${s.devs.find(d => d.id === v.devId)?.code} · ${v.label} · ${v.factory}` })) || [] : []),
+    ...(s?.orderLines.map(l => {
+      const base = fulfillmentSourceLabel(s, { kind: 'orderLine', orderId: l.orderId, lineId: l.id });
+      const label = l.name && !base.includes(l.name) ? `${base} · ${l.name}` : base;
+      return { value: 'line:' + l.id, label };
+    }) || []),
+    ...(s?.productions.filter(p => !p.closed).map(p => ({ value: 'production:' + p.id, label: productionOptionLabel(s, p) })) || []),
+  ];
+}
 export function parseSource(s: MistState, value: string): Exclude<FulfillmentSource, {
     kind: 'manual';
 }> { const [type, id] = value.split(':'); if (type === 'version') {

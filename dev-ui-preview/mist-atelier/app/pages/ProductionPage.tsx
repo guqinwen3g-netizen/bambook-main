@@ -117,7 +117,13 @@ export function ProductionPage() {
   }, [fact?.hold, selected?.id, selected?.pct, selected?.risk]);
   const itemDomain=(item:MistProduction)=>state?.orders.find(order=>order.id===item.orderId)?.type;
   const garmentCount=items.filter(item=>itemDomain(item)==='garment').length, fabricCount=items.filter(item=>itemDomain(item)==='fabric').length;
-  const matching = items.filter(item => !(domainFilter !== 'all' && itemDomain(item) !== domainFilter || orderId !== 'all' && item.orderId !== orderId || q && !`${item.name} ${item.code} ${item.factory} ${item.order}`.toLowerCase().includes(q.toLowerCase())));
+  const matching = items.filter(item => {
+    if (domainFilter !== 'all' && itemDomain(item) !== domainFilter || orderId !== 'all' && item.orderId !== orderId) return false;
+    if (!q) return true;
+    const line = state?.orderLines.find(l => l.id === item.lineId);
+    const po = item.sourcePurchaseId ? state?.fulfillment.purchases.find(p => p.id === item.sourcePurchaseId) : undefined;
+    return `${item.name} ${item.code} ${item.factory} ${item.order} ${line?.style || ''} ${po?.code || ''}`.toLowerCase().includes(q.toLowerCase());
+  });
   const window = productionWindow(range,businessNow(),matching);
   const shown = matching.filter(item => range==='all'||productionInWindow(state,item,window));
   const isOfflineInProgress=(item:MistProduction)=>!!state&&!!productionIntake(state,item.id)&&!fulfillmentProductionFact(state,item.id)?.completion;
@@ -170,11 +176,15 @@ export function ProductionPage() {
         return <Meter segments={[{ value: item.pct, tone: item.pct === 100 ? 'ok' : 'accent' }]} caption={uiText(`${item.pct}%`)} />;
       } },
     ]} /></Card> : <>{normalShown.length>0&&<div className="mist-section">{offlineShown.length>0&&<div className="mist-row" style={{marginBottom:8}}><b className="mist-h3">{ui`在手看板 · ${normalShown.length}`}</b></div>}<Kanban columns={columns.map(column => ({ ...column, items: normalShown.filter(item => item.col === column.id) }))} itemKey={item => item.id}
-      onMove={busy||!canPlan ? undefined : (id, col) => { void move(id, col); }} canMove={item=>!state||!fulfillmentProductionFact(state,item.id)?.hold} onOpen={item => setSelectedId(item.id)} renderCard={item => <>
-        <div className="mist-row"><Thumb src={IMG[item.img]} icon={Layers} size="sm" /><div style={{ minWidth: 0 }}><b>{item.name}</b><div className="mist-obj-meta" title={uiText(`${item.code} · ${item.order} · ${state?.orderLines.find(line=>line.id===item.lineId)?.style||'条目不可用'}`)}>{showDomainTag?<>{uiText(itemDomain(item)==='fabric'?'面料':'成衣')} · </>:null}<Mono>{item.code}</Mono> · {item.order} · {state?.orderLines.find(line=>line.id===item.lineId)?.style||'条目不可用'}</div></div></div>
+      onMove={busy||!canPlan ? undefined : (id, col) => { void move(id, col); }} canMove={item=>!state||!fulfillmentProductionFact(state,item.id)?.hold} onOpen={item => setSelectedId(item.id)} renderCard={item => {
+        const po = item.sourcePurchaseId ? state?.fulfillment.purchases.find(p => p.id === item.sourcePurchaseId) : undefined;
+        const poSuffix = po && po.code !== item.code ? ` / ${po.code}` : '';
+        const lineStyle = state?.orderLines.find(line => line.id === item.lineId)?.style || '条目不可用';
+        return <>
+        <div className="mist-row"><Thumb src={IMG[item.img]} icon={Layers} size="sm" /><div style={{ minWidth: 0 }}><b>{item.name}</b><div className="mist-obj-meta" title={uiText(`${item.code}${poSuffix} · ${item.order} · ${lineStyle}`)}>{showDomainTag?<>{uiText(itemDomain(item)==='fabric'?'面料':'成衣')} · </>:null}<Mono>{item.code}</Mono>{poSuffix} · {item.order} · {lineStyle}</div></div></div>
         {fulfillmentProductionFact(state!,item.id)?.completion?<div className="mist-cell-sub">{uiText('已完工')} · {fulfillmentProductionFact(state!,item.id)!.completion!.quantity} {productionUnit(item)}</div>:productionIntake(state!,item.id)?<div className="mist-cell-sub">{uiText(productionProgressText(state!,item))} · {uiText(productionObservation(state!,item.id)?.stage?observedProductionStages(state!.orders.find(o=>o.id===item.orderId)?.type)[productionObservation(state!,item.id)!.stage!]: '工序待核')} · {item.qty} {productionUnit(item)}</div>:<Meter segments={[{ value: item.pct, tone: item.pct === 100 ? 'ok' : 'accent' }]} caption={uiText(`${item.pct}% · ${item.qty.toLocaleString(interfaceLocale(), { maximumFractionDigits: 4 })} ${productionUnit(item)}`)} />}
         <div className="mist-kb-card-foot"><Factory className="mist-icon" data-size="xs" />{item.factory}<span className="mist-spacer" />{state&&productionNok(state,item) ? <Pill tone="bad">QC NOK</Pill> : state&&productionConditionalQc(state,item) ? <Pill tone="warn">{uiText("QC 有保留")}</Pill> : productionRiskText(item) ? <Pill tone="warn">{uiText(productionRiskText(item).length>14?productionRiskText(item).slice(0,14)+'…':productionRiskText(item))}</Pill> : !state?.fulfillment.productionFacts?.some(fact=>fact.productionId===item.id&&fact.release) ? <Pill tone="neutral">{uiText("待放行")}</Pill> : <span>{item.due}</span>}</div>
-      </>} /></div>}{offlineShown.length>0&&<Card className="mist-section"><CardHeader title={ui`线下在制 · ${offlineShown.length}`} sub={uiText('已登记线下承接、尚未完工的分支')} /><DataTable density={density} ariaLabel={uiText('线下在制生产')} rows={offlineShown} rowKey={item=>item.id} onRowClick={item=>setSelectedId(item.id)} columns={[
+      </>; }} /></div>}{offlineShown.length>0&&<Card className="mist-section"><CardHeader title={ui`线下在制 · ${offlineShown.length}`} sub={uiText('已登记线下承接、尚未完工的分支')} /><DataTable density={density} ariaLabel={uiText('线下在制生产')} rows={offlineShown} rowKey={item=>item.id} onRowClick={item=>setSelectedId(item.id)} columns={[
       {key:'object',header:'生产单',width:'minmax(140px,1fr)',render:item=><ObjectCell name={item.name} meta={<>{showDomainTag?<>{uiText(itemDomain(item)==='fabric'?'面料':'成衣')} · </>:null}<Mono>{item.code}</Mono> · {item.qty} {productionUnit(item)}</>}/>},
       {key:'factory',header:'工厂',width:'140px',hideOnMobile:true,render:item=>item.factory},
       {key:'observed',header:'工厂进度',width:'120px',render:item=>{const row=productionObservation(state!,item.id);return <>{uiText(productionProgressText(state!,item))}<span className="mist-cell-sub">{uiText(row?.stage?observedProductionStages(state!.orders.find(o=>o.id===item.orderId)?.type)[row.stage]:'工序待核')}</span></>;}},
