@@ -459,4 +459,31 @@ describe('sample borrower account binding',()=>{
   expect(()=>f.run({type:'fulfillment.samples.move',payload:{...payload,borrowerId:'duplicate'}},{...f.ctx,members:[...directory,{id:'duplicate',name:'停用人',active:false,groups:[]}]})).toThrow(/停用/);
   expect(f.root).toEqual(before);
  });
+ it('deletes unmoved or scrapped samples without external custody/QC and blocks protected samples',()=>{
+  const f=setup();
+  const s1=f.run({type:'fulfillment.samples.create',payload:{name:'误登样',category:'面料',form:'米样',quantity:2,unit:'米',location:'A',size:'',color:'',source:{kind:'manual',description:'误登'},fileIds:[],note:''}}).id!;
+  f.run({type:'fulfillment.samples.delete',payload:{id:s1,reason:'登记重复'}});
+  expect(f.root.fulfillment.samples.some(s=>s.id===s1)).toBe(false);
+  expect(f.root.fulfillment.sampleMovements.some(m=>m.sampleId===s1)).toBe(false);
+  expect(f.root.events.some(e=>e.entityType==='sample'&&e.entityId===s1&&e.text.includes('删除样品'))).toBe(true);
+
+  const s2=f.run({type:'fulfillment.samples.create',payload:{name:'废弃样',category:'面料',form:'色样',quantity:1,unit:'份',location:'A',size:'',color:'',source:{kind:'manual',description:'留样'},fileIds:[],note:''}}).id!;
+  f.run({type:'fulfillment.samples.move',payload:{id:s2,kind:'scrap',quantity:1,person:'',location:'',note:'剪坏废弃'}});
+  expect(f.root.fulfillment.samples.find(s=>s.id===s2)?.available).toBe(0);
+  f.run({type:'fulfillment.samples.delete',payload:{id:s2,reason:'清理已报废'}});
+  expect(f.root.fulfillment.samples.some(s=>s.id===s2)).toBe(false);
+  expect(f.root.fulfillment.sampleMovements.some(m=>m.sampleId===s2)).toBe(false);
+
+  const s3=f.run({type:'fulfillment.samples.create',payload:{name:'外借样',category:'面料',form:'米样',quantity:2,unit:'米',location:'A',size:'',color:'',source:{kind:'manual',description:'借出测试'},fileIds:[],note:''}}).id!;
+  f.run({type:'fulfillment.samples.move',payload:{id:s3,kind:'lend',quantity:1,person:'同事',location:'外借',note:''}});
+  expect(()=>f.run({type:'fulfillment.samples.delete',payload:{id:s3}})).toThrow(/借出/);
+
+  const sQc=f.run({type:'fulfillment.samples.create',payload:{name:'有QC样',category:'面料',form:'米样',quantity:1,unit:'米',location:'A',size:'',color:'',source:{kind:'manual',description:'待检'},fileIds:[],note:''}}).id!;
+  f.root.fulfillment.qcTasks.push({id:'qc-link',code:'QC-L',sampleId:sQc,domain:'fabric',kind:'sample',source:{kind:'version',devId:'d',versionId:'v'},factory:'厂',location:'A',contact:'',due:'2026-10-20',state:'waiting',reportIds:[],createdAt:f.ctx.now} as any);
+  expect(()=>f.run({type:'fulfillment.samples.delete',payload:{id:sQc}})).toThrow(/QC/);
+
+  const sBasis=f.run({type:'fulfillment.samples.create',payload:{name:'定口径样',category:'面料',form:'船样',quantity:1,unit:'米',location:'A',size:'',color:'',source:{kind:'manual',description:'船样'},fileIds:[],note:''}}).id!;
+  f.root.fulfillment.samples.find(s=>s.id===sBasis)!.shippingQuantityBasis={kind:'independent',evidence:'ok',independentSource:'extra',fileIds:[],actor:'业务员',at:f.ctx.now,sourceSnapshot:{shipmentId:'sh',shipmentRevision:1}} as any;
+  expect(()=>f.run({type:'fulfillment.samples.delete',payload:{id:sBasis}})).toThrow(/数量口径/);
+ });
 });

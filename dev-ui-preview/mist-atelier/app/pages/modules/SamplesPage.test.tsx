@@ -382,3 +382,17 @@ it('hides size input for fabric samples in create and edit forms while keeping i
  await act(async()=>getByRole(host,'button',{name:'下一步'}).click());
  expect(queryByRole(host,'textbox',{name:/^尺码/})).not.toBeNull();
 });
+it('shows delete action for scrapped samples with no custody/QC and dispatches fulfillment.samples.delete',async()=>{
+ const sample=fabric('smp-scrapped','米样','米',2,0);
+ store.state!.fulfillment.samples.push(sample);
+ store.state!.fulfillment.sampleMovements.push(
+  {id:'mv-recv',sampleId:sample.id,kind:'receive',quantity:2,person:'业务员',location:'A-01',note:'',actor:'业务员',at:'2026-10-10T08:00:00Z'},
+  {id:'mv-scrap',sampleId:sample.id,kind:'scrap',quantity:2,person:'',location:'',note:'剪坏报废',actor:'业务员',at:'2026-10-11T08:00:00Z'},
+ );
+ render(sample.id);
+ await act(async()=>getByRole(host,'button',{name:'删除',exact:true}).click());
+ const dialog=getByRole(document.body,'dialog',{name:`删除样品 · ${sample.code}`});
+ fireEvent.change(getByRole(dialog,'textbox',{name:'删除原因'}),{target:{value:'清理测试废弃样'}});
+ await act(async()=>getByRole(dialog,'button',{name:'确认删除'}).click());
+ expect(store.run).toHaveBeenCalledWith({type:'fulfillment.samples.delete',payload:{id:sample.id,reason:'清理测试废弃样'}});
+});
