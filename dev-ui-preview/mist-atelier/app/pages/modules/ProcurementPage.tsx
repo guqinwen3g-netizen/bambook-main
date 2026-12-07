@@ -10,13 +10,13 @@ import {businessNow} from '../../runtime/businessClock';
 /** 采购管理：面料 / 成衣业务组下分“采购订单”“委外加工单”两个入口；阶段流水线 + 单据详情轨迹，所有对外动作都登记真实依据。 */
 import React from 'react';
 import { stableJson } from '../../../../../server/src/shared/stableJson';
-import { CheckCircle2, Download, FileSignature, Layers, PackageCheck, Pencil, Plus, SearchX, Send, ShoppingCart, Truck, Undo2, Workflow } from 'lucide-react';
+import { CheckCircle2, Download, FileSignature, Layers, PackageCheck, Pencil, Plus, SearchX, Send, ShoppingCart, Trash2, Truck, Undo2, Workflow } from 'lucide-react';
 import { Banner, Button, Card, Checklist, DataTable, Dropdown, EmptyState, Facts, MistPage, Mono, PageHeader, Pill, Pipeline, SearchField, Segmented, Tabs, TextLink, Timeline, Toolbar, useToast, type Column, type Tone } from '../../../../../components/mist';
 import { MistCommandError, lineAmount, type MistCommand, type MistOrderLine, type MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { breakdownSummary, type OrderLineBreakdown } from '../../../../../server/src/shared/mistOrderBreakdown';
 import { orderLineSampleGateSummary } from '../../../../../server/src/shared/mistOrderSampleGate';
 import type { FulfillmentPurchase, FulfillmentReceipt, FulfillmentReceiptReturn } from '../../../../../server/src/shared/mistFulfillment';
-import { fulfillmentPositions, fulfillmentProductionFact, fulfillmentSourceLabel, purchaseAmendmentText, purchaseGroupMembers, receiptRejectionBlocker, receiptReversalBlocker, receiptReturnedQuantity } from '../../../../../server/src/shared/mistFulfillment';
+import { fulfillmentPositions, fulfillmentProductionFact, fulfillmentSourceLabel, purchaseAmendmentText, purchaseDeleteBlocker, purchaseGroupMembers, receiptRejectionBlocker, receiptReversalBlocker, receiptReturnedQuantity } from '../../../../../server/src/shared/mistFulfillment';
 import { prepaymentTransferTargets, purchaseContractMinor, purchasePayableReadback, purchasePrepaymentReadback, supplierSettlements } from '../../../../../server/src/shared/mistPayables';
 import { supplierBusinessDay, productionSupplierUnavailableReason } from '../../../../../server/src/shared/mistSupplierStatus';
 import { useMistWorkspace } from '../../runtime/workspace';
@@ -370,7 +370,20 @@ export function ProcurementPage() {
         }}
         onAttach={added => attachFiles(root=>root.fulfillment.purchases.find(row=>row.id===selected.id),(current,fileIds)=>{if(!['draft','rejected'].includes(current.state))throw new Error('采购已不在草稿状态，请重新打开后关联附件');return {type:'fulfillment.procurement.save',payload:{...current,fileIds}};},added)}
         onInventory={() => go('inventory', undefined, { section: selected.id })} onSupplier={() => go('suppliers', selected.supplierId)}
-        onCancel={() => setDialog(cancelSpec(selected))} onTransfer={() => setDialog(transferSpec(selected))} onOpenPurchase={id => go('procurement', id)} onPayables={() => { const plan = state.payables?.plans?.find(x => x.purchaseId === selected.id && (x.stage || 'prepayment') === 'prepayment'); go('payment-vouchers', plan?.id, { section: 'payables' }); }}
+        onCancel={() => setDialog(cancelSpec(selected))}
+        onDelete={() => setDialog({
+          title: `删除已取消单据 ${selected.code}`,
+          description: `${purchaseName(state, selected)} · 删除后不可恢复，仅用于清理未产生收货或财务流水的已取消记录。`,
+          submitLabel: '确认删除',
+          submitVariant: 'danger',
+          fields: [],
+          initialValues: {},
+          submit: async () => {
+            await run({ type: 'fulfillment.procurement.delete', payload: { id: selected.id } });
+            setPicked(null); setDrawer(false); toast(`已删除 ${selected.code}`);
+          },
+        })}
+        onTransfer={() => setDialog(transferSpec(selected))} onOpenPurchase={id => go('procurement', id)} onPayables={() => { const plan = state.payables?.plans?.find(x => x.purchaseId === selected.id && (x.stage || 'prepayment') === 'prepayment'); go('payment-vouchers', plan?.id, { section: 'payables' }); }}
         onSettle={session.canAccessView(AppView.PaymentVouchers) ? () => go('payment-vouchers', selected.id, { section: 'payables' }) : undefined} />
     : <EmptyState icon={entry === 'processing' ? Workflow : ShoppingCart} title={uiText(loading ? '正在读取采购' : '未选择单据')} compact />;
 
@@ -459,11 +472,11 @@ function FabricStageBalancePanel({ balance: b }: { balance: FabricStageBalance }
     ]} />}
   </DetailBlock>;
 }
-function PurchaseDetail({ purchase: p, state, incoming, day, me, can, canApprove, inventory, finance, locked, onEdit, onSubmit, onWithdraw, onDecide, onAmend, onAmendWithdraw, onSend, onConfirm, onSendWarehouse, onReceive, onReverseReceipt, onRejectReceived, onReturn, onReturnReverse, onDownload, onAttach, onInventory, onSupplier, onCancel, onTransfer, onOpenPurchase, onPayables, onSettle }: {
+function PurchaseDetail({ purchase: p, state, incoming, day, me, can, canApprove, inventory, finance, locked, onEdit, onSubmit, onWithdraw, onDecide, onAmend, onAmendWithdraw, onSend, onConfirm, onSendWarehouse, onReceive, onReverseReceipt, onRejectReceived, onReturn, onReturnReverse, onDownload, onAttach, onInventory, onSupplier, onCancel, onDelete, onTransfer, onOpenPurchase, onPayables, onSettle }: {
   purchase: FulfillmentPurchase; state: MistState; incoming:import('../../../../../server/src/shared/mistInternalFabric').MaterialDeliveryRow[]; day: string; me: string; can: boolean; canApprove: boolean; inventory: boolean; finance: boolean; locked: boolean;
   onEdit: () => void; onSubmit: () => void; onWithdraw: () => void; onDecide: (decision: 'approved' | 'rejected') => void; onAmend: () => void; onAmendWithdraw: (id: string) => void; onSend: () => void; onConfirm: () => void; onSendWarehouse: () => void; onReceive: () => void; onDownload: () => void;
   onReverseReceipt: (receipt: FulfillmentReceipt) => void; onRejectReceived: (receipt: FulfillmentReceipt) => void; onReturn: (receipt: FulfillmentReceipt) => void; onReturnReverse: (receipt: FulfillmentReceipt, row: FulfillmentReceiptReturn) => void;
-  onAttach: (ids: string[]) => Promise<unknown>; onInventory: () => void; onSupplier: () => void; onCancel: () => void; onTransfer: () => void; onOpenPurchase: (id: string) => void; onPayables: () => void; onSettle?: () => void;
+  onAttach: (ids: string[]) => Promise<unknown>; onInventory: () => void; onSupplier: () => void; onCancel: () => void; onDelete: () => void; onTransfer: () => void; onOpenPurchase: (id: string) => void; onPayables: () => void; onSettle?: () => void;
 }) {
   const stage = purchaseStage(p), flags = purchaseFlags(p, day), processing = p.kind === 'processing';
   const groupMembers = purchaseGroupMembers(state.fulfillment.purchases, p);
@@ -544,6 +557,7 @@ function PurchaseDetail({ purchase: p, state, incoming, day, me, can, canApprove
       // 交付后由采购发起结算（按实收），财务复核确认后才能关联票据付款。
       { label: '提交结算', icon: FileSignature, onClick: () => onSettle?.(), primary: stage === 'done' && !settled.length, reason: writeReason, hidden: !can || !onSettle || p.state !== 'approved' || p.received <= 0 || finalSt },
       { label: '查看预付去向', onClick: onPayables, hidden: p.state !== 'cancelled' || !(prepay.plans.length || prepay.moves.length || p.cancellation?.prepaid) },
+      { label: '删除', icon: Trash2, onClick: onDelete, reason: writeReason || purchaseDeleteBlocker(state, p) || false, hidden: !can || p.state !== 'cancelled', hoverOnly: true },
     ]} />
     {isGroup && <DetailBlock title={ui`同合同明细 · ${p.groupCode || p.code}（共 ${groupMembers.length} 项 · 合计 ${amt(groupTotal)} ${p.currency}）`}>
       <DataTable ariaLabel={uiText('同合同明细')} rows={groupMembers} rowKey={item => item.id} columns={[
