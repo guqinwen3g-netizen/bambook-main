@@ -412,6 +412,8 @@ function SampleDetail({ row, state, day, can, locked, commercialSources, onMove,
     if(kind==='lend'&&sample.shippingQuantityBasis?.kind==='included'){const caps=commercialSources?.[sample.id];if(caps?.status!=='available')return caps?caps.reason:'商业借样来源未读取，请刷新后重试';}
     const facts = sampleFacts(state, sample, day);
     if (kind === 'return') return facts.openLoans.length ? false : '没有未归还的借出';
+    if (kind === 'scrap' && state.fulfillment.qcTasks.some(t => t.sampleId === sample.id && ['pending', 'working'].includes(t.state)))
+      return '该样品尚有未完成的 QC 任务，请先取消 QC 任务后再报废';
     return sample.available > 0 ? false : '当前没有可用数量';
   };
   return <DetailBody data-sample-detail={row.id} heading={<div>
@@ -441,15 +443,19 @@ function SampleDetail({ row, state, day, can, locked, commercialSources, onMove,
           <div className="mist-row"><span>{uiText('数量口径')}</span><Pill tone={sample.shippingQuantityBasis?'neutral':'warn'}>{uiText(sample.shippingQuantityBasis?.consumption?'已随货出运':sample.shippingQuantityBasis?.kind==='included'?'大货内随本批出运':sample.shippingQuantityBasis?.kind==='independent'?'独立实物（不占本批大货）':'未确认')}</Pill><span className="mist-spacer"/>{can&&!sample.shippingQuantityBasis?.consumption&&<Button variant="quiet" disabled={locked} onClick={()=>onBasis(sample)}>{uiText(sample.shippingQuantityBasis?'更正口径':'确认数量口径')}</Button>}</div>
           {sample.shippingQuantityBasis&&<Timeline events={[...(sample.shippingQuantityBasisHistory||[]),sample.shippingQuantityBasis].map(b=>({who:b.actor,when:businessWhen(b.at),text:<>{uiText(b.kind==='included'?'大货内随本批出运':'独立实物（不占本批大货）')} · {b.independentSource?b.independentSource+' · ':''}{b.evidence}{b.consumption&&<> · {uiText(b.consumption.retrospective?'补记随货':'随货出运')} · {shipment?.code}</>}</>}))}/>}
         </div>}
-        {can && <ActionBar busy={locked} actions={[
-          { label: '借出', icon: ArrowLeftRight, onClick: () => onMove(sample, 'lend'), reason: why(sample,'lend'), hidden: !can||sample.available<=0||sample.source.kind==='developmentIncoming'||!!shippingSampleMovementBlocker(state,sample,'lend') },
-          { label: '寄出', icon: Send, onClick: () => onMove(sample, 'send'), hidden: !!why(sample, 'send') },
-          { label: '归还', icon: Undo2, onClick: () => onMove(sample, 'return'), hidden: !!why(sample, 'return') },
-          { label: '移位', onClick: () => onMove(sample, 'move'), hidden: !!why(sample, 'move') },
-          { label: '退还工厂', onClick: () => onMove(sample, 'returnFactory'), hidden: !!why(sample, 'returnFactory') },
-          { label: '报废', onClick: () => onMove(sample, 'scrap'), hidden: !!why(sample, 'scrap') },
-          { label: '删除', onClick: () => onDelete(sample), reason: sampleDeleteBlocker(state, sample) || false },
-        ]} />}
+        {can && (() => {
+          const scrapReason = why(sample, 'scrap');
+          const scrapBlockedByQc = sample.available > 0 && state.fulfillment.qcTasks.some(t => t.sampleId === sample.id && ['pending', 'working'].includes(t.state));
+          return <ActionBar busy={locked} actions={[
+            { label: '借出', icon: ArrowLeftRight, onClick: () => onMove(sample, 'lend'), reason: why(sample,'lend'), hidden: !can||sample.available<=0||sample.source.kind==='developmentIncoming'||!!shippingSampleMovementBlocker(state,sample,'lend') },
+            { label: '寄出', icon: Send, onClick: () => onMove(sample, 'send'), hidden: !!why(sample, 'send') },
+            { label: '归还', icon: Undo2, onClick: () => onMove(sample, 'return'), hidden: !!why(sample, 'return') },
+            { label: '移位', onClick: () => onMove(sample, 'move'), hidden: !!why(sample, 'move') },
+            { label: '退还工厂', onClick: () => onMove(sample, 'returnFactory'), hidden: !!why(sample, 'returnFactory') },
+            { label: '报废', onClick: () => onMove(sample, 'scrap'), reason: scrapReason, hidden: !scrapBlockedByQc && !!scrapReason, hoverOnly: true },
+            { label: '删除', onClick: () => onDelete(sample), reason: sampleDeleteBlocker(state, sample) || false, hoverOnly: true },
+          ]} />;
+        })()}
         {(sample.source.kind === 'version'||sample.source.kind==='orderLine') && (state.fulfillment.qcTasks.some(task=>task.sampleId===sample.id) || session.hasPermission(sample.source.kind==='version'?'products:write':'orders:write')) && <Button onClick={() => onQc(sample)}>{uiText("查看 / 发起本样品QC")}</Button>}
         {row.samples.length>1&&can&&<Button icon={Pencil} disabled={locked} onClick={()=>onEdit(sample)}>{uiText('编辑资料')}</Button>}
         {row.samples.length>1&&sample.note&&<p className="mist-sub">{sample.note}</p>}

@@ -452,3 +452,13 @@ it('allows a QC reschedule after unrelated synchronization using the checked ver
 it('shows superseded business evidence under its original report without using it as the current approval',async()=>{
  const at='2026-11-18T04:00:00Z';store.state!.fulfillment.qcTasks.push(task('archived-business',{state:'reported',reportIds:['old-report','new-report'],businessHistory:[{id:'archive',reportId:'old-report',qualityRevision:1,reason:'new_report',archivedBy:'Inspector',archivedById:'qc-a',archivedAt:at,confirmation:{result:'approved',reportId:'old-report',actor:'Original business',actorId:'biz',at,note:'Original customer basis'},continued:{reportId:'old-report',actor:'Original business',actorId:'biz',at,note:'Original continuation basis'}}]}));for(const[id,report]of[['old-report','QC-OLD'],['new-report','QC-NEW']])store.state!.fulfillment.qcReports.push({id,taskId:'archived-business',report,result:'pass',reviewer:'Inspector',reviewedAt:at,opinion:'Checked',measurements:[],fileIds:[],scopeRevision:1});render('archived-business');expect(queryByRole(host,'button',{name:'业务确认继续',exact:true})).toBeNull();await click(getByRole(host,'button',{name:'业务接续历史',exact:true}));const history=host.querySelector('[data-qc-business-history="archive"]')!;expect(history.textContent).toContain('QC-OLD');expect(history.textContent).toContain('Original customer basis');expect(history.textContent).toContain('Original continuation basis');expect(history.textContent).toContain('Original business');expect(history.textContent).toContain('新增报告');expect(store.run).not.toHaveBeenCalled();
 });
+it('shows cancel action on unreported pending/working QC tasks and dispatches fulfillment.qc.cancel',async()=>{
+ const t=task('cancelable',{code:'QC-CANCEL',state:'pending',source:{kind:'orderLine',orderId:'ord-1',lineId:'line-1'}});
+ store.state!.fulfillment.qcTasks.push(t);
+ render(t.id);
+ await click(getByRole(host,'button',{name:'取消 QC 任务',exact:true}));
+ const d=getByRole(document.body,'dialog',{name:'取消 QC 任务 · QC-CANCEL'});
+ typeInto(getByRole(d,'textbox',{name:'取消原因'}) as HTMLInputElement,'样品登记错误需删除');
+ await click(getByRole(d,'button',{name:'确认取消'}));
+ expect(store.run).toHaveBeenCalledWith({type:'fulfillment.qc.cancel',payload:{id:'cancelable',reason:'样品登记错误需删除',sourceKind:'orderLine'}});
+});

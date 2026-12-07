@@ -400,8 +400,10 @@ it('shows delete action for scrapped samples with no custody/QC and dispatches f
  store.state!.fulfillment.sampleMovements.push({id:'mv-send',sampleId:sentSample.id,kind:'send',sendPurpose:'confirmation',quantity:2,person:'客户',location:'Paris',note:'',actor:'业务员',at:'2026-10-12T08:00:00Z'});
  render(sentSample.id);
  const sentGroup=host.querySelector(`[data-sample-form="${sentSample.id}"]`) as HTMLElement;
- expect((getByRole(sentGroup,'button',{name:'删除',exact:true}) as HTMLButtonElement).disabled).toBe(true);
- expect(sentGroup.textContent).toContain('删除：已发生借出、寄送或退厂等流转的样品不能删除');
+ const blockedDelete=getByRole(sentGroup,'button',{name:'删除',exact:true}) as HTMLButtonElement;
+ expect(blockedDelete.disabled).toBe(true);
+ expect(blockedDelete.parentElement?.getAttribute('title')).toContain('已发生借出、寄送或退厂等流转的样品不能删除');
+ expect(sentGroup.querySelector('[data-action-reasons]')).toBeNull();
 });
 it('distinguishes sibling order lines with the same style code and shows production and PO codes in details',()=>{
  const s=store.state!;
