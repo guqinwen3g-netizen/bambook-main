@@ -443,6 +443,38 @@ it('retains the original intent when replay conflicts or receipt identity is inv
   await act(async () => { expect(await capture(api.recover())).toBeInstanceOf(Error); }); expect(api.pending).toEqual(original); expect(api.workspace?.revision).toBe(0);
 });
 
+it('settles a disconnected shipment request when the exact replay fails the handoff check', async () => {
+  await mount();
+  const shipment: MistCommand = {
+    type: 'fulfillment.shipments.save',
+    payload: {
+      consignee: 'Test Consignee', mode: 'sea', portOfLoading: 'Shanghai', portOfDischarge: 'Busan',
+      incoterm: 'FOB', plannedDate: '', booking: '', note: '', fileIds: [],
+      lines: [{ orderId: 'order-a', lineId: 'line-a', productionId: 'production-a', quantity: 100, factoryConfirmedAt: '2026-10-13' }],
+    },
+  };
+  intercept = request => request.url.endsWith('/commands') ? Promise.reject(new TypeError('断开')) : undefined;
+  await act(async () => { await capture(api.run(shipment)); });
+  const requestId = api.pending?.requestId;
+  expect(requestId).toBeTruthy();
+  const message = '订单尚未完成履约交接';
+  intercept = request => request.url.endsWith('/commands') ? response({ error: { code: 'VALIDATION', message } }, 422) : undefined;
+  await act(async () => { expect(await capture(api.recover())).toMatchObject({ message, status: 422 }); });
+
+  expect(calls.some(call => call.method === 'GET' && call.url === `${BASE}/${A}/receipts/${requestId}`)).toBe(true);
+  expect(posts()).toHaveLength(2);
+  expect(posts()[1].init.body).toBe(posts()[0].init.body);
+  expect(api.pending).toBeNull();
+  expect(localStorage.getItem('bambook.mist.pending:actor-a')).toBeNull();
+  expect(api.error).toBe(message);
+  expect(api.workspace?.revision).toBe(0);
+  expect(receipts.size).toBe(0);
+
+  intercept = undefined;
+  await act(async () => { await api.run(command('继续办理')); });
+  expect(api.state?.settings.profileName).toBe('继续办理');
+});
+
 it('refreshes a definitively conflicted command without remounting the draft or replaying it',async()=>{
   function Draft(){const [value,setValue]=React.useState('');return <input aria-label="未保存确认依据" value={value} onChange={event=>setValue(event.target.value)}/>;}
   function CurrentForm(){const value=useMistWorkspace();return value.workspace?<Draft key={value.workspace.id}/>:null;}

@@ -493,7 +493,11 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
       put(value, bound); clearPending(bound); return acknowledged;
     } catch (failure) {
       if (mounted.current && live.current.key === bound.key && live.current.userId === bound.userId && live.current.status === 'authenticated') {
-        const known = reauthRejected(failure) || !restoring && failure instanceof RequestError && failure.status >= 400 && failure.status < 500 && ![408, 429].includes(failure.status) && failure.code !== 'REQUEST_CONFLICT';
+        // The command transaction checks for the original receipt before applying business validation.
+        const rejectedReplay = restoring && intent.kind === 'command' && failure instanceof RequestError
+          && failure.status === 422 && failure.code === 'VALIDATION';
+        const known = rejectedReplay || reauthRejected(failure)
+          || !restoring && failure instanceof RequestError && failure.status >= 400 && failure.status < 500 && ![408, 429].includes(failure.status) && failure.code !== 'REQUEST_CONFLICT';
         if (known) clearPending(bound);
         const message = (failure instanceof Error ? failure.message : '保存失败') + (known ? '' : '；结果尚未确认，请核对原请求');
         const refreshConflict = known && failure instanceof RequestError && failure.status === 409 && failure.code === 'REVISION_CONFLICT'
