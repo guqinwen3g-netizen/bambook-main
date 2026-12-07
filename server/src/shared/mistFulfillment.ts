@@ -58,7 +58,7 @@ export type FulfillmentSampleSource=FulfillmentSource|DevelopmentIncomingSource;
 export type IncomingReceiptInfo={receivedAt:string;providerKind:'customer'|'internal';providerId:string;providerName:string;contact:string;recordedAt:string;recordedBy:string;recordedById:string};
 export type IncomingDelivery={kind:'courier'|'handover';recipient:string;address:string;carrier:string;trackingNo:string;evidence:string};
 export type IncomingTaskTransfer={dispatchId:string;devId:string;taskVersionId:string;supplierId:string;supplierName:string;returnExpected:boolean;direction:'out'|'return';occurredAt:string;delivery:IncomingDelivery;returnBatchId?:string;expenseId?:string;postage?:{amount:number;currency:string;zeroReason:string}};
-export type FulfillmentSampleRole = 'pp' | 'pioneer' | 'shipping';
+export type FulfillmentSampleRole = 'pp' | 'pioneer' | 'head' | 'shipping';
 export type FulfillmentSizeQuantity = { size: string; quantity: number };
 export type FulfillmentProductionFact = {
     productionId: string;
@@ -1244,8 +1244,8 @@ function addSample(root: MistState, input: Omit<SampleInput,'source'>&{source:Fu
     if (s.kind === 'orderLine') {
         if (!s.productionId) fail('订单样品必须关联准确生产分支');
         assertGarmentMaterial(root, s.orderId, s.lineId, ctx);
-        const order = get(root.orders, s.orderId, '订单'), expected = order.type === 'garment' ? 'pp' : 'pioneer';
-        if (![expected, 'shipping'].includes(input.role || '')) fail('请选择当前订单的产前/先锋样或船样角色');
+        const order = get(root.orders, s.orderId, '订单'), allowedRoles: FulfillmentSampleRole[] = order.type === 'garment' ? ['pp', 'shipping'] : ['pioneer', 'head', 'shipping'];
+        if (!allowedRoles.includes((input.role || '') as FulfillmentSampleRole)) fail(order.type === 'garment' ? '请选择当前订单的产前样或船样角色' : '请选择当前订单的先锋样、匹头样或船样角色');
         if (category !== (order.type === 'garment' ? '成衣' : '面料')) fail('实物类别与订单业务域不一致');
         if (order.type === 'garment' && !groupedShipping && !text(input.size, '实际样品尺码')) fail('请记录实际样品尺码');
         if (input.role === 'shipping') {
@@ -1268,7 +1268,7 @@ export function registerDevelopmentIncomingSample(root:MistState,input:Omit<Samp
 }
 function sourceDomain(root: MistState, s: FulfillmentSource): 'garment' | 'fabric' { if (s.kind === 'orderLine')
     return get(root.orders, s.orderId, '订单').type; return s.kind === 'version' && developmentDomain(get(root.devs, s.devId, '开发案').values)==='fabric' ? 'fabric' : 'garment'; }
-export const fulfillmentSampleRoleLabel = (role?: FulfillmentSampleRole) => ({ pp: '产前样', pioneer: '先锋样', shipping: '船样' }[role || 'pp']);
+export const fulfillmentSampleRoleLabel = (role?: FulfillmentSampleRole) => ({ pp: '产前样', pioneer: '先锋样', head: '匹头样', shipping: '船样' }[role || 'pp']);
 /** 取消出运前须先撤销的事实；服务端拦截与出运页按钮提示共用同一组文字。 */
 export function shipmentCancelBlockers(root: MistState, shipment: Pick<FulfillmentShipment, 'id' | 'booking'>) {
     const f = root.fulfillment;
@@ -1311,11 +1311,12 @@ function scopeRevision(root: MistState, task: FulfillmentQcTask): number {
 }
 function requireSampleRole(root: MistState, branch: MistProduction, role: FulfillmentSampleRole, shipmentId?: string) {
     const requirements = productionSampleRequirements(root, branch, role, shipmentId);
+    if (requirements.length && requirements.every(row => row.waived)) return [];
     if(role==='pp'){const materialPlan=garmentMaterialFingerprint(root,branch.orderId,branch.lineId),samples=root.fulfillment.samples.filter(sample=>sample.role==='pp'&&sample.source.kind==='orderLine'&&sample.source.productionId===branch.id);if(materialPlan&&samples.length&&!samples.some(sample=>sample.materialPlan===materialPlan))fail('用料计划已变化，请重新登记产前样');}
     const pending = requirements.find(row => !row.ok);
     if (pending) fail(`${fulfillmentSampleRoleLabel(role)}${pending.label ? `（${pending.label}）` : ''}：${pending.reason}`, 'PRECONDITION');
     if(role==='pp'){const materialPlan=garmentMaterialFingerprint(root,branch.orderId,branch.lineId);if(materialPlan&&requirements.some(row=>get(root.fulfillment.samples,row.evidence!.sampleId,'产前样').materialPlan!==materialPlan))fail('用料计划已变化，请重新登记产前样');}
-    return [...new Map(requirements.map(row => [row.evidence!.sampleId, row.evidence!])).values()];
+    return [...new Map(requirements.filter(row => row.evidence).map(row => [row.evidence!.sampleId, row.evidence!])).values()];
 }
 function requireProductionQc(root: MistState, branch: MistProduction) {
     const tasks = root.fulfillment.qcTasks.filter(task => task.kind === 'production' && task.source.kind === 'orderLine' && task.source.productionId === branch.id);
@@ -2952,7 +2953,11 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             for (const line of s.lines) {
                 assertMistOrderApproved(root, line.orderId);
                 sourceQuality(root, line, ctx);
-                if (line.productionId) requireSampleRole(root, get(root.productions, line.productionId, '准确生产分支'), 'shipping', s.id);
+                if (line.productionId) {
+                    const prodBranch = get(root.productions, line.productionId, '准确生产分支');
+                    requireSampleRole(root, prodBranch, 'shipping', s.id);
+                    if (s.domain === 'fabric' && root.orderLines.find(row => row.id === line.lineId && row.orderId === line.orderId)?.sampleGate?.headSampleRequired) requireSampleRole(root, prodBranch, 'head');
+                }
                 checkPhysicalReservation(root, line, s.id);
                 if (sum(f.packing.filter(a => a.shipmentId === s.id && a.lineId === line.lineId && a.productionId === line.productionId).map(a => a.quantity)) !== line.quantity)
                     fail('装箱数量未匹配计划');
@@ -2984,7 +2989,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 fail('出口清关尚未完成');
             const handoverBlocker = shipmentHandoverBlocker(root, s);
             if (handoverBlocker) fail(handoverBlocker, 'PRECONDITION');
-            s.lines.forEach(l => { assertMistOrderApproved(root, l.orderId); assertMistOrderDeposit(root, l.orderId); assertOrderShipmentPaymentCovered(root, l.orderId); sourceQuality(root, l, ctx); if (l.productionId) requireSampleRole(root, get(root.productions, l.productionId, '准确生产分支'), 'shipping', s.id); checkPhysicalReservation(root, l, s.id); });
+            s.lines.forEach(l => { assertMistOrderApproved(root, l.orderId); assertMistOrderDeposit(root, l.orderId); assertOrderShipmentPaymentCovered(root, l.orderId); sourceQuality(root, l, ctx); if (l.productionId) { const prodBranch = get(root.productions, l.productionId, '准确生产分支'); requireSampleRole(root, prodBranch, 'shipping', s.id); if (s.domain === 'fabric' && root.orderLines.find(row => row.id === l.lineId && row.orderId === l.orderId)?.sampleGate?.headSampleRequired) requireSampleRole(root, prodBranch, 'head'); } checkPhysicalReservation(root, l, s.id); });
             {const error=packingBreakdownBlocker(root,s);if(error)fail(error);}
             assertCurrentShipmentTolerance(root, s);
             requiredShipmentDocuments(root, s);
