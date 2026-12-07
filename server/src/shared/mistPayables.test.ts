@@ -11,9 +11,9 @@ const today = '2026-10-14';
 function demo() {
   const c = ctx(), state = createMistState(c, 'demo');
   state.payables!.bills = []; // 演示数据自带一张出口退税用的成品专票；本组用例从没有票据开始编号与核对。
-  const po1 = state.fulfillment.purchases.find(p => p.code === 'PO-2026-00001')!; // 华盛毛纺 2400 米 × 46.5 = 111600 CNY
+  const po1 = state.fulfillment.purchases[0]!; // 华盛毛纺 2400 米 × 46.5 = 111600 CNY
   const draft = state.fulfillment.purchases.find(p => p.state === 'draft' && p.supplierId === po1.supplierId)!;
-  const po2 = state.fulfillment.purchases.find(p => p.code === 'PO-2026-00002')!;
+  const po2 = state.fulfillment.purchases[1]!;
   return { c, state, po1, po2, draft };
 }
 let seq = 0;
@@ -39,7 +39,7 @@ describe('供应商票据登记', () => {
     expect(payableSources(state).find(r => r.purchase.id === po1.id)!.uninvoiced).toBe(111600);
     const { state: s1, result } = run(state, bill(po1.supplierId, [{ purchaseId: po1.id, amount: 33480 }], { taxAmount: 3851.68 }));
     const b = payableBills(s1, today).find(x => x.id === result.id)!;
-    expect(b).toMatchObject({ code: 'AP-2026-0001', supplier: '华盛毛纺', amount: 33480, paid: 0, open: 33480, status: 'unpaid', terms: [po1.terms] });
+    expect(b).toMatchObject({ code: 'AP-2610-001', supplier: '华盛毛纺', amount: 33480, paid: 0, open: 33480, status: 'unpaid', terms: [po1.terms] });
     expect(payableSources(s1).find(r => r.purchase.id === po1.id)).toMatchObject({ invoiced: 33480, uninvoiced: 78120 });
     expect(purchasePayableReadback(s1, po1.id, today)).toHaveLength(1);
     expect(s1.payments.length).toBe(state.payments.length);
@@ -169,7 +169,7 @@ describe('付款申请与主管审批', () => {
     expect(payableBills(s, today).find(x => x.id === a.id)!.status).toBe('paid');
     expect(payableBills(s, today).find(x => x.id === b.id)).toMatchObject({ status: 'partial', open: 10000 });
     expect(paymentRequests(s)[0]).toMatchObject({ state: 'paid', supplierPaymentId: r.result.id });
-    expect(supplierPayments(s)[0]).toMatchObject({ allocated: 40000, unallocated: 0, requestCode: 'PR-2026-0001' });
+    expect(supplierPayments(s)[0]).toMatchObject({ allocated: 40000, unallocated: 0, requestCode: 'PR-2610-001' });
     expect(s.payments.at(-1)).toMatchObject({ payee: '华盛毛纺', amount: 40000, ref: 'BANK-778' });
     expect(err(() => pay(s))).toContain('已登记实付');
   });
@@ -230,7 +230,7 @@ describe('合同预付款计划与预付', () => {
     expect(err(() => plan(state, 100, draft.id))).toContain('尚未批准');
     expect(err(() => plan(state, 111600.01))).toContain('超过合同金额');
     let s = plan(state, 33480).state; const pp = prepaymentPlans(s)[0];
-    expect(pp).toMatchObject({ code: 'PP-2026-0001', amount: 33480, requested: 0, available: 33480 });
+    expect(pp).toMatchObject({ code: 'PPL-2610-001', amount: 33480, requested: 0, available: 33480 });
     const ask = (st: MistState, amount: number) => as('业务-王', st, { type: 'payable.request.submit', payload: { purpose: 'prepayment', planId: pp.id, amount, reason: '合同已回签，按条款申请预付' } });
     expect(err(() => ask(s, 33480.01))).toContain('剩余可申请');
     const req = ask(s, 33480); s = req.state; const id = String(req.result.id);
@@ -376,7 +376,7 @@ describe('结算确认、预付抵扣与票据关联', () => {
     const r1 = receive(s, po1.id, 1000, 50), r2 = receive(s, po1.id, 1400);
     const st1 = submit(s, po1.id, [r1], { disputes: [{ description: '色差待确认扣款', amount: 500 }] }); s = st1.state;
     let v = supplierSettlements(s)[0];
-    expect(v).toMatchObject({ code: 'ST-2026-0001', quantity: 1000, rejected: 50, amount: 46500, final: false, state: 'pending', suggested: 13950, available: 33480 });
+    expect(v).toMatchObject({ code: 'ST-2610-001', quantity: 1000, rejected: 50, amount: 46500, final: false, state: 'pending', suggested: 13950, available: 33480 });
     expect(err(() => submit(s, po1.id, [r2]))).toContain('待财务复核');
     expect(err(() => confirm(s, v.id, 13950, {}, '业务-王'))).toContain('本人提交');
     expect(err(() => confirm(s, v.id, 14000))).toContain('调整原因');
@@ -491,7 +491,7 @@ describe('结算确认、预付抵扣与票据关联', () => {
     s = as('财务-林', s, { type: 'payable.bill.link', payload: { id: billId, links: [{ purchaseId: po1.id, settlementId: st.result.id }] } }).state;
     b = payableBills(s, today).find(x => x.id === billId)!;
     expect(b).toMatchObject({ held: false, status: 'partial', prepaymentCredit: 6975, open: 16275 });
-    expect(b.lines[0]).toMatchObject({ settlementCode: 'ST-2026-0001', linkedBy: '财务-林' });
+    expect(b.lines[0]).toMatchObject({ settlementCode: 'ST-2610-001', linkedBy: '财务-林' });
     expect(err(() => as('财务-林', s, { type: 'payable.bill.link', payload: { id: billId, links: [{ purchaseId: po1.id, settlementId: st.result.id }] } }))).toContain('没有待关联');
     expect(as('业务-王', s, { type: 'payable.request.submit', payload: { purpose: 'bill', supplierId: po1.supplierId, currency: 'CNY', lines: [{ billId, amount: 16275 }], reason: '结算已确认' } }).result.id).toBeTruthy();
   });
@@ -709,7 +709,7 @@ describe('付款收尾：不等票付款、合同取消预付、历史补登', (
   /** PO-2026-00004：与 PO-00001 同一工厂、未收货；批准后预付 5,000。 */
   function prepaidFresh() {
     const { state, po1 } = demo();
-    const po4 = state.fulfillment.purchases.find(p => p.code === 'PO-2026-00004')!; po4.state = 'approved';
+    const po4 = state.fulfillment.purchases[3]!; po4.state = 'approved';
     let s = run(state, { type: 'payable.plan.register', payload: { purchaseId: po4.id, amount: 5000, trigger: '签约后', basis: '合同第 3 条' } }).state;
     const planId = prepaymentPlans(s, po4.id)[0].id;
     const req = as('业务-王', s, { type: 'payable.request.submit', payload: { purpose: 'prepayment', planId, amount: 5000, reason: '按合同申请预付' } }); s = req.state;
@@ -802,7 +802,7 @@ describe('付款收尾：不等票付款、合同取消预付、历史补登', (
 
   it('历史补登：按凭证补到计划对应一期，不走审批、留操作人，占用计划额度，可冲回', () => {
     const { state, po1 } = demo();
-    const po2 = state.fulfillment.purchases.find(p => p.code === 'PO-2026-00003')!; po2.state = 'approved';
+    const po2 = state.fulfillment.purchases[2]!; po2.state = 'approved';
     let s = run(state, { type: 'payable.plan.register', payload: { purchaseId: po1.id, amount: 33480, trigger: '签约后', basis: '合同第 5 条' } }).state;
     const planId = prepaymentPlans(s)[0].id;
     const backfill = (st: MistState, payload: Record<string, unknown>) => as('财务-林', st, { type: 'payable.payment.backfill', payload: { planId, date: '2026-09-01', amount: 10000, reference: 'V-2026-089', note: '上线前已付', ...payload } });
@@ -832,7 +832,7 @@ describe('付款收尾：不等票付款、合同取消预付、历史补登', (
 
   it('审批规则前的旧付款：可事后对应到计划（须已分配到该合同票据），可取消对应', () => {
     const { state } = demo();
-    const po2 = state.fulfillment.purchases.find(p => p.code === 'PO-2026-00003')!; po2.state = 'approved';
+    const po2 = state.fulfillment.purchases[2]!; po2.state = 'approved';
     let s = run(state, { type: 'payable.plan.register', payload: { purchaseId: po2.id, stage: 'final', amount: 6000, trigger: '尾款', basis: '合同' } }).state;
     const plan = prepaymentPlans(s)[0];
     const b = run(s, bill(po2.supplierId, [{ purchaseId: po2.id, amount: 8000 }], { invoiceNo: 'VAT-L', currency: po2.currency })); s = b.state;
@@ -1043,7 +1043,7 @@ describe('往来冻结下的供应商付款', () => {
   const holdReason = '结算争议待核实';
   function fixture(purpose: 'bill' | 'prepayment' | 'settlement', shared = false, fresh = false) {
     const { state, po1: original } = demo();
-    const po1 = fresh ? state.fulfillment.purchases.find(p => p.code === 'PO-2026-00004')! : original;
+    const po1 = fresh ? state.fulfillment.purchases[3]! : original;
     if (fresh) po1.state = 'approved';
     let s = state;
     let relation = s.market.relations.find(r => r.supplierId === po1.supplierId);

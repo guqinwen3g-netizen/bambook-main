@@ -42,7 +42,7 @@ describe('warehouse transfer', () => {
     const id = f.run({ type: 'fulfillment.stock.transfer', payload: { stockId: 's', quantity: 40, sourceLocation: 'A-02', toWarehouseId: 'w2', toLocation: 'N-01', carrier: '顺丰物流', note: '宁波发货' } }).id!;
     expect(f.stock()).toMatchObject({ available: 60, warehouseId: 'w1' });
     expect(stockInTransit(f.root, 's')).toBe(40);
-    expect(f.root.fulfillment.stockTransfers![0]).toMatchObject({ code: 'TR-2026-00001', state: 'inTransit', fromLocation: 'A-02' });
+    expect(f.root.fulfillment.stockTransfers![0]).toMatchObject({ code: 'TRF-2611-001', state: 'inTransit', fromLocation: 'A-02' });
     f.run({ type: 'fulfillment.stock.transfer.receive', payload: { id, note: '点收无误' } });
     expect(f.stock()).toMatchObject({ available: 100, warehouseId: 'w1' });
     expect(stockInTransit(f.root, 's')).toBe(0);

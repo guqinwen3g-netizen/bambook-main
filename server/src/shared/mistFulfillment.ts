@@ -5,7 +5,7 @@ import {isSampleLoanHold,sampleLoanHoldOpen,ordinarySampleLoanReserved,type Stoc
 import {notifyMist,notificationOwners,notificationTargetOwners} from './mistNotifications';
 import {fixedShipmentReceivableDueProblem,shipmentReceivableDueCondition,type ReceivableDueCondition} from './mistTradeTerms';
 import {stableJson} from './stableJson';
-import { isCalendarDay, nextBusinessCode } from './mistBusinessClock';
+import { isCalendarDay, nextMonthCode } from './mistBusinessClock';
 import {packingBreakdownBlocker,packingFabricSpecification,packingFabricColorError,packingPhysicalKey,packingSkuError,canonicalPackingSkus,canSupplementPacking,type PackingSku} from './mistPackingBreakdown';
 import {recordReplacementExportReview,replacementDeclaredUnitPrice,type ReplacementExportCommand,type ReplacementExportReview} from './mistClaimReplacement';
 import { normalizeFabricStageTerms, fabricStageSubmitProblem, fabricStageTermsText, type FabricStageTerms } from './mistFabricStage';
@@ -1107,9 +1107,9 @@ function audit(root: MistState, ctx: MistContext, entity: string, id: string, me
     notifyMist(root, ctx, { title: message, detail: ctx.actorName, target: to, category:entity==='qc'?'qc':['shipment','customs','document'].includes(entity)?'shipping':'general' }, recipientIds); }
 const code = (prefix: string, rows: {
     code: string;
-}[], ctx: MistContext) => nextBusinessCode(prefix, rows.map(r => r.code), ctx.now, 5);
-const nextPurchaseCode = (purchases: readonly FulfillmentPurchase[], ctx: MistContext) =>
-    nextBusinessCode('PO', purchases.flatMap(item => [item.code, item.groupCode]), ctx.now, 5);
+}[], ctx: MistContext) => nextMonthCode(prefix, rows.map(r => r.code), ctx.now, 3);
+const nextPurchaseCode = (purchases: readonly FulfillmentPurchase[], domain: 'garment' | 'fabric', ctx: MistContext) =>
+    nextMonthCode(`CG-${domain === 'fabric' ? 'F' : 'G'}`, purchases.flatMap(item => [item.code, item.groupCode]), ctx.now, 3);
 export function purchaseGroupMembers(purchases: readonly FulfillmentPurchase[], purchase: FulfillmentPurchase): FulfillmentPurchase[] {
     if (!purchase.groupId) return [purchase];
     const members = purchases.filter(item => item.groupId === purchase.groupId && item.state !== 'cancelled');
@@ -2430,7 +2430,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const stageTerms = normalizeFabricStageTerms({ domain: order.type, kind: p.kind, materialKind, unit: text(p.unit, '单位') }, p.stageTerms, root.market.suppliers);
             if (p.iqcRequired !== undefined && typeof p.iqcRequired !== 'boolean') fail('来料检验标记无效');
             if (p.iqcRequired && p.kind !== 'material') fail('只有物料采购设置来料检验');
-            const record: FulfillmentPurchase = { id, code: existing?.code || nextPurchaseCode(f.purchases, ctx), ...(existing?.groupId ? { groupId: existing.groupId, groupCode: existing.groupCode } : {}), orderId: order.id, lineId: s.kind === 'orderLine' ? s.lineId : '', kind: p.kind, ...(materialKind?{materialKind}:{}), ...(stageTerms?{stageTerms}:{}), ...(p.iqcRequired?{iqcRequired:true}:{}), domain: order.type, supplierId, supplier, description: text(p.description, '采购内容'), quantity, unit: text(p.unit, '单位'), price, currency, due: day(p.due, '交期'), terms: text(p.terms, '付款条件'), destination: text(p.destination, '交付地点'), note: text(p.note, '备注', false), fileIds: files(root, p.fileIds), state: 'draft', requesterId: ctx.actorId || '', createdBy: existing?.createdBy || ctx.actorName, createdAt: existing?.createdAt || ctx.now, reviewerIds: [], configVersions: {}, received: existing?.received || 0 };
+            const record: FulfillmentPurchase = { id, code: existing?.code || nextPurchaseCode(f.purchases, order.type, ctx), ...(existing?.groupId ? { groupId: existing.groupId, groupCode: existing.groupCode } : {}), orderId: order.id, lineId: s.kind === 'orderLine' ? s.lineId : '', kind: p.kind, ...(materialKind?{materialKind}:{}), ...(stageTerms?{stageTerms}:{}), ...(p.iqcRequired?{iqcRequired:true}:{}), domain: order.type, supplierId, supplier, description: text(p.description, '采购内容'), quantity, unit: text(p.unit, '单位'), price, currency, due: day(p.due, '交期'), terms: text(p.terms, '付款条件'), destination: text(p.destination, '交付地点'), note: text(p.note, '备注', false), fileIds: files(root, p.fileIds), state: 'draft', requesterId: ctx.actorId || '', createdBy: existing?.createdBy || ctx.actorName, createdAt: existing?.createdAt || ctx.now, reviewerIds: [], configVersions: {}, received: existing?.received || 0 };
             if (existing) {
                 Object.assign(existing, record);
                 if (!materialKind) delete existing.materialKind;
@@ -2480,7 +2480,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 const itemNote = typeof item.note === 'string' && item.note.trim() ? item.note.trim() : commonNote;
                 prepared.push({ orderId: order.id, lineId: s.kind === 'orderLine' ? s.lineId : '', domain: order.type, materialKind, stageTerms, description: text(item.description, '采购内容'), quantity, unit, price, note: itemNote });
             }
-            const groupId = ctx.id(), groupCode = nextPurchaseCode(f.purchases, ctx);
+            const groupId = ctx.id(), groupCode = nextPurchaseCode(f.purchases, domain!, ctx);
             const created: FulfillmentPurchase[] = prepared.map((item, idx) => ({
                 id: ctx.id(),
                 code: `${groupCode}-${String(idx + 1).padStart(2, '0')}`,
@@ -3390,7 +3390,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             // sup51：已生成商品项时表头 HS 由商品项汇总，不再手填。
             const itemHs = [...new Set((old?.items || []).map(i => i.hsCode).filter(Boolean))];
             const hsCode = itemHs.length ? itemHs.join(' / ') : text(p.hsCode, 'HS编码', p.status !== 'draft' && !express);
-            const row: FulfillmentCustoms = { id, shipmentId: s.id, code: old?.code || code('CUS', f.customs, ctx), status: p.status, channel: express ? 'express' : 'general', declarationNo: text(p.declarationNo, express ? '快件运单号' : '报关单号', p.status !== 'draft'), broker: text(p.broker, express ? '快递 / 承运商' : '报关行', p.status !== 'draft'), hsCode, origin: text(p.origin, '原产地', p.status !== 'draft' && !express), tradeMode: text(p.tradeMode, '成交方式', p.status !== 'draft' && !express), declaredAt: day(p.declaredAt, '申报日', p.status !== 'draft'), clearedAt: day(p.clearedAt, '清关日', p.status === 'cleared'), evidence: text(p.evidence, '外部申报/清关依据', p.status === 'cleared'), fileIds, note: text(p.note, '备注', false) };
+            const row: FulfillmentCustoms = { id, shipmentId: s.id, code: old?.code || code('DEC', f.customs, ctx), status: p.status, channel: express ? 'express' : 'general', declarationNo: text(p.declarationNo, express ? '快件运单号' : '报关单号', p.status !== 'draft'), broker: text(p.broker, express ? '快递 / 承运商' : '报关行', p.status !== 'draft'), hsCode, origin: text(p.origin, '原产地', p.status !== 'draft' && !express), tradeMode: text(p.tradeMode, '成交方式', p.status !== 'draft' && !express), declaredAt: day(p.declaredAt, '申报日', p.status !== 'draft'), clearedAt: day(p.clearedAt, '清关日', p.status === 'cleared'), evidence: text(p.evidence, '外部申报/清关依据', p.status === 'cleared'), fileIds, note: text(p.note, '备注', false) };
             if (row.clearedAt && row.declaredAt && row.clearedAt < row.declaredAt)
                 fail('清关不能早于申报');
             if (row.clearedAt > platformBusinessDate(ctx.now) || row.declaredAt > platformBusinessDate(ctx.now))

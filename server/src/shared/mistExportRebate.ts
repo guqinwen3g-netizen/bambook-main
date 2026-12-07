@@ -14,7 +14,7 @@
  * - 撤回：未到账的申报可撤回（写原因），发票与报关单释放，可重新申报。
  * 不代替电子税务局申报，只登记已发生的事实与金额勾稽。
  */
-import { nextBusinessCode } from './mistBusinessClock';
+import { nextSerialCode, nextYearCode } from './mistBusinessClock';
 import { MIST_FINANCE_SCOPES } from './mistFinancePermissions';
 import { platformBusinessDate } from './mistPlatform';
 import type { FulfillmentCustoms } from './mistFulfillment';
@@ -210,7 +210,8 @@ export function orderRebate(root: Root, orderId: string) {
 }
 
 const nextCode = (prefix: string, existing: Array<{ code: string }>, now: string) => {
-  return nextBusinessCode(prefix, existing.map(r => r.code), now);
+  if (prefix === 'TXR') return nextSerialCode('TXR-', existing.map(r => r.code), 3);
+  return nextYearCode(prefix, existing.map(r => r.code), now, 3);
 };
 function event(root: Root, c: MistContext, entityId: string, message: string) { root.events.unshift({ id: c.id(), entityType: 'rebate', entityId, actor: c.actorName, at: c.now, text: message, fileIds: [] }); }
 function files(root: Root, value: unknown) {
@@ -235,7 +236,7 @@ export function applyExportRebateCommand(root: Root, command: ExportRebateComman
       const effectiveFrom = day(p.effectiveFrom, '生效日'), basis = text(p.basis, '依据（公告文号或退税率文库版本）', true, 300);
       if (s.rates.some(r => !r.voided && digits(r.hsCode) === digits(hsCode) && r.effectiveFrom === effectiveFrom)) fail(`HS ${hsCode} 在 ${effectiveFrom} 已有生效版本；如登记有误请先作废原版本`, 'CONFLICT');
       const id = c.id();
-      s.rates.push({ id, code: nextCode('TR', s.rates, c.now), hsCode, rate: String(Number(rate)), effectiveFrom, basis, createdAt: c.now, actor: c.actorName });
+      s.rates.push({ id, code: nextCode('TXR', s.rates, c.now), hsCode, rate: String(Number(rate)), effectiveFrom, basis, createdAt: c.now, actor: c.actorName });
       event(root, c, id, `登记退税率 HS ${hsCode} · ${Number(rate)}%（${effectiveFrom} 起）`);
       return { id };
     }

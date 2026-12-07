@@ -1,5 +1,5 @@
 import { hasMaterialAtFactory } from './mistInternalFabric';
-import { isCalendarDay } from './mistBusinessClock';
+import { isCalendarDay, nextYearCode } from './mistBusinessClock';
 import {assertGarmentProcurement,type MistMaterialKind} from './mistInternalFabric';
 /**
  * 供应商询价比价（RFQ，2026-10-18）。采购按订单条目发起询价，邀请至少两家可合作供应商；逐家登记报价（单价、币种、MOQ、承诺交期、付款条件、报价有效期）或谢绝。
@@ -123,8 +123,8 @@ export function applyRfqCommand(root: Root, command: RfqCommand, c: MistContext)
       const ids = [...new Set((Array.isArray(i.supplierIds) ? i.supplierIds : []).map(String))];
       if (ids.length < 2) fail('请至少邀请两家供应商报价');
       ids.forEach(id => supplierOk(root, id, today));
-      const head = 'RFQ-' + today.slice(0, 4) + '-'; let n = list.filter(r => r.code.startsWith(head)).length + 1; while (list.some(r => r.code === head + String(n).padStart(4, '0'))) n++;
-      const r: MistRfq = { id: c.id(), code: head + String(n).padStart(4, '0'), ...(dev ? { devId: dev.id } : {}), orderId: order?.id || '', lineId: line?.id || '', kind: i.kind, ...(order && line ? (assertGarmentProcurement(order,line,i.kind,i.materialKind,root)?{materialKind:i.materialKind}:{}) : i.kind === 'material' && i.materialKind ? { materialKind: i.materialKind } : {}), domain: order ? order.type : developmentDomain(dev!.values), description: text(i.description, '询价内容', true, 500), quantity: positive(i.quantity, '需求数量'), unit: text(i.unit, '单位', true, 20), currency: currencyOf(i.currency),
+      const code = nextYearCode('RFQ', list.map(r => r.code), c.now, 3);
+      const r: MistRfq = { id: c.id(), code, ...(dev ? { devId: dev.id } : {}), orderId: order?.id || '', lineId: line?.id || '', kind: i.kind, ...(order && line ? (assertGarmentProcurement(order,line,i.kind,i.materialKind,root)?{materialKind:i.materialKind}:{}) : i.kind === 'material' && i.materialKind ? { materialKind: i.materialKind } : {}), domain: order ? order.type : developmentDomain(dev!.values), description: text(i.description, '询价内容', true, 500), quantity: positive(i.quantity, '需求数量'), unit: text(i.unit, '单位', true, 20), currency: currencyOf(i.currency),
         due, destination: text(i.destination, '交付地点', true, 200), deadline, supplierIds: ids, quotes: [], note: text(i.note, '备注', false, 2000), state: 'open', createdAt: c.now, actor: c.actorName };
       list.unshift(r);
       event(root, c, r, `发起询价 ${r.code}：${r.description} ${r.quantity} ${r.unit}，邀请 ${ids.map(id => root.market.suppliers.find(s => s.id === id)!.name).join('、')}，${deadline} 截止报价`);

@@ -32,7 +32,7 @@ describe('供应商询价比价',()=>{
     expect(()=>f.run({type:'rfq.save',payload:{input:input(f,{deadline:'2026-11-21'})}} as MistCommand)).toThrow('不能晚于需求交期');
     expect(()=>f.run({type:'rfq.save',payload:{input:input(f,{lineId:'SO-G-2026-017-line-0'})}} as MistCommand)).toThrow('订单条目不存在');
     const {id}=f.run({type:'rfq.save',payload:{input:input(f)}} as MistCommand);
-    expect(f.rfq).toMatchObject({id,code:'RFQ-2026-0002',state:'open',quantity:1200,currency:'CNY',domain:'garment'});
+    expect(f.rfq).toMatchObject({id,code:'RFQ-26-002',state:'open',quantity:1200,currency:'CNY',domain:'garment'});
     expect(f.state.events.some(e=>e.entityType==='procurement'&&e.entityId===id&&e.text.includes('邀请 江南成衣、远山服装'))).toBe(true);
     expect(()=>f.run({type:'rfq.invite',payload:{id,supplierIds:[f.sup('江南成衣')]}} as MistCommand)).toThrow('尚未邀请');
     expect(mistCommandPermission({type:'rfq.save',payload:{input:input(f)}} as MistCommand)).toBe('procurement:write');
@@ -62,7 +62,7 @@ describe('供应商询价比价',()=>{
     const {purchaseId}=f.run({type:'rfq.award',payload:{id,quoteId:b,reason:'江南成衣产能已排满，远山可保交期'}} as MistCommand);
     const po=f.state.fulfillment.purchases.find(p=>p.id===purchaseId)!;
     expect(po).toMatchObject({state:'draft',kind:'processing',supplier:'远山服装',quantity:1200,price:90,currency:'CNY',due:'2026-11-15',terms:'月结 30 天',orderId:'SO-G-2026-018',lineId:'SO-G-2026-018-line-0'});
-    expect(po.note).toContain('询价 RFQ-2026-0002 定标（2 家报价）：江南成衣产能已排满');
+    expect(po.note).toContain('询价 RFQ-26-002 定标（2 家报价）：江南成衣产能已排满');
     expect(f.rfq).toMatchObject({state:'awarded',award:{supplier:'远山服装',purchaseCode:po.code,flags:['非最低价（排名第 2）']}});
     expect(()=>f.run(quote(id,f.sup('江南成衣')))).toThrow('已定标');
     expect(()=>f.run({type:'rfq.cancel',payload:{id,reason:'x'}} as MistCommand)).toThrow('已定标');
@@ -81,7 +81,7 @@ describe('供应商询价比价',()=>{
     expect(g.rfq.state).toBe('cancelled');
   });
   it.each(['同色批生产，缝线顺直；藏青S2/M4/L4/XL2，按确认分码交付。',''])('转供方保留原规格字段，转移原因独立留档：%s',requirements=>{
-    const f=fixture(),source=f.state.fulfillment.purchases.find(p=>p.code==='PO-2026-00003')!;
+    const f=fixture(),source=f.state.fulfillment.purchases[2]!;
     source.note=requirements;
     f.run({type:'fulfillment.procurement.submit',payload:{id:source.id}} as MistCommand);
     f.as('leader',()=>f.run({type:'fulfillment.procurement.decide',payload:{id:source.id,decision:'approved',note:'批准原规格'}} as MistCommand));
@@ -94,7 +94,7 @@ describe('供应商询价比价',()=>{
     expect(f.state.events.some(e=>e.entityId===next.id&&e.text.includes(reason))).toBe(true);
   });
   it('在手合同转给其他供应商：已批准未收货整单转移，原合同取消、生产分支关闭，新供应商草稿重新审批',()=>{
-    const f=fixture();const po=()=>f.state.fulfillment.purchases.find(p=>p.code==='PO-2026-00003')!;
+    const f=fixture();const po=()=>f.state.fulfillment.purchases[2]!;
     const transfer=(patch:Record<string,unknown>={})=>({type:'sourcing.purchase.transfer',payload:{purchaseId:po().id,supplierId:f.sup('江南成衣'),price:'88',currency:'CNY',due:'2026-11-18',reason:'远山服装产能被抽调，无法保交期',...patch}}) as MistCommand;
     expect(()=>f.run(transfer())).toThrow('尚未批准');
     f.run({type:'fulfillment.procurement.submit',payload:{id:po().id}} as MistCommand);
@@ -103,7 +103,7 @@ describe('供应商询价比价',()=>{
     expect(()=>f.run(transfer({supplierId:po().supplierId}))).toThrow('须与原供应商不同');
     expect(()=>f.run(transfer({supplierId:f.sup('恒彩印花')}))).toThrow('已暂停合作');
     expect(()=>f.run(transfer({reason:' '}))).toThrow('转移原因');
-    const received=f.state.fulfillment.purchases.find(p=>p.code==='PO-2026-00001')!;
+    const received=f.state.fulfillment.purchases[0]!;
     expect(()=>f.run(transfer({purchaseId:received.id}))).toThrow('已有收货，不能整单转移');
     const beforeCurrencyFailure=structuredClone(f.state);
     expect(()=>f.run(transfer({currency:'USD'}))).toThrow('人民币');
@@ -112,16 +112,16 @@ describe('供应商询价比价',()=>{
     const next=f.state.fulfillment.purchases.find(p=>p.id===id)!, old=po();
     expect(old).toMatchObject({state:'cancelled',transferredTo:{purchaseId:id,purchaseCode:next.code,supplier:'江南成衣'}});
     expect(old.cancellation!.reason).toBe('转给 江南成衣：远山服装产能被抽调，无法保交期');
-    expect(next).toMatchObject({state:'draft',supplier:'江南成衣',price:88,currency:'CNY',due:'2026-11-18',quantity:old.quantity,lineId:old.lineId,kind:'processing',terms:old.terms,transferredFrom:{purchaseCode:'PO-2026-00003',supplier:'远山服装'}});
+    expect(next).toMatchObject({state:'draft',supplier:'江南成衣',price:88,currency:'CNY',due:'2026-11-18',quantity:old.quantity,lineId:old.lineId,kind:'processing',terms:old.terms,transferredFrom:{purchaseCode:old.code,supplier:'远山服装'}});
     // 原合同交付地点是原加工厂本身（料送到厂里加工），换厂后改为新加工厂（fin81 走查）。
     expect(old.destination).toBe('远山服装');expect(next.destination).toBe('江南成衣');
-    expect(f.state.productions.find(j=>j.id===branch.id)!.closed!.reason).toContain('PO-2026-00003 取消');
+    expect(f.state.productions.find(j=>j.id===branch.id)!.closed!.reason).toContain(`${old.code} 取消`);
     expect(()=>f.run({type:'fulfillment.production.plan',payload:{productionId:branch.id,lines:[]}} as MistCommand)).toThrow('已随合同取消关闭');
     f.run({type:'fulfillment.procurement.submit',payload:{id}} as MistCommand);
     f.as('leader',()=>f.run({type:'fulfillment.procurement.decide',payload:{id,decision:'approved',note:'同意转单'}} as MistCommand));
     expect(f.state.productions.filter(j=>j.lineId===old.lineId&&!j.closed).map(j=>j.factory)).toEqual(['江南成衣']);
     expect(()=>f.run(transfer())).toThrow('已取消');
-    expect(f.state.events.some(e=>e.entityId===id&&e.text.includes('由 PO-2026-00003（远山服装）转入 江南成衣'))).toBe(true);
+    expect(f.state.events.some(e=>e.entityId===id&&e.text.includes(`由 ${old.code}（远山服装）转入 江南成衣`))).toBe(true);
   });
 });
 

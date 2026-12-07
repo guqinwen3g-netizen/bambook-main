@@ -29,7 +29,7 @@ import {createMarketState,applyMarketCommand,backfillQuoteLineFamilies,marketCom
 import {createCrmState,applyCrmCommand,crmCommandPermission,type CrmState,type CrmCommand} from './mistCrm';
 import {crmCalendarTaskLinks} from './mistCrmCalendar';
 import {seedDemoModules,DEMO_SEED_VERSION} from './mistDemoSeed';
-import {mistBusinessDate,isCalendarDay,shiftCalendarDay,nextBusinessCode,nextSerialCode} from './mistBusinessClock';
+import {mistBusinessDate,isCalendarDay,shiftCalendarDay,nextYearCode,nextDayCode,nextSerialCode} from './mistBusinessClock';
 import {getQcConcessionReviews} from './mistQcDisposition';
 import {getStockCountReviews} from './mistStockOperations';
 import {applyDocumentGeneration,documentGenerationPermission,type DocumentGenerationCommand} from './mistDocumentGeneration';
@@ -991,7 +991,7 @@ export function createMistOrderRecords(state:MistState,p:MistOrderInput,context:
       const c=governance.contract.kind==='internal'?null:find(state.customers,p.customerId,'客户');if(c){const held=relationHoldReason(state,{customerId:c.id});if(held)throw new MistCommandError('PRECONDITION',held);}if(!['garment','fabric'].includes(p.type)||!Array.isArray(p.lines)||!p.lines.length||p.lines.length>200)throw new MistCommandError('VALIDATION','订单类型或条目无效');
       const orderOwner=resolveMember(context,p.ownerId,'订单负责人');
       governance.contract=normalizeInternalSupply(governance.contract,{type:p.type,ownerId:orderOwner.id},context);
-      const id=context.id(),code=nextBusinessCode('SO-'+(p.type==='fabric'?'F':'G'),state.orders.map(o=>o.code),context.now),currency=text(p.currency,'币种',true,3).toUpperCase();
+      const id=context.id(),code=nextYearCode('SO-'+(p.type==='fabric'?'F':'G'),state.orders.map(o=>o.code),context.now,3),currency=text(p.currency,'币种',true,3).toUpperCase();
       if(!/^[A-Z]{3}$/.test(currency))throw new MistCommandError('VALIDATION','币种格式无效');
       const order:MistOrder={id,code,type:p.type,customerId:c?.id||'',customer:c?.name||governance.contract.receiver||'内部接收方待填写',governance,season:text(p.season,'季节'),lines:0,qty:0,amount:0,currency,due:date(p.due),progress:0,state:'订单草稿',tone:'neutral',owner:orderOwner.name,ownerId:orderOwner.id,img:p.type==='fabric'?'fabric':p.lines[0].img||'coat',checklist:MIST_ORDER_CHECKLIST.map((label,index)=>({id:id+'-check-'+index,label,done:false,note:''})),handoffAt:null,createdAt:context.now,updatedAt:context.now};
       // BB-ORD-2：来源与条目同一命令写入，先全部校验再落库，任何一条不合规整单拒绝
@@ -1081,7 +1081,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       assertDevelopmentFactories(state,v.factories,developmentDomain(v)==='fabric',context);
       const owner=resolveMember(context,context.actorId,'开发负责人');
       const customer=developmentCustomer(state,v);assertRequester(state,v);
-      const id=context.id(), code=nextBusinessCode('DEV',state.devs.map(d=>d.code),context.now);
+      const id=context.id(), code=nextYearCode('DEV-'+(developmentDomain(v)==='fabric'?'F':'G'),state.devs.map(d=>d.code),context.now,3);
       const dev:MistDev={id,code,name:v.name,style:v.style,owner:owner.name,ownerId:owner.id,due:v.due,dueRel:'',stage:0,state:'开发计划',tone:'neutral',ver:'—',fac:v.factories.length,img:developmentDomain(v)==='fabric'?'clay':v.category.includes('西装')?'suit':v.category.includes('Blazer')?'blazer':'coat',factory:v.factories[0]?factoryName(state,v.factories[0]):'待定',sample:'—',fabric:v.fabric,goal:v.goal,customer:customer?.name||'',customerId:customer?.id||'',currentVersionId:null,versionIds:[],values:{...v,customer:customer?.name||''},fileIds,createdAt:context.now,updatedAt:context.now};
       state.devs.unshift(dev); if(v.factories.length)createRound(state,dev,{factories:v.factories,requirements:v.goal||v.name,targetDate:v.due||mistBusinessDate(context.now),fileIds:[],...(v.stages?{stages:v.stages}:{})},context); updateDev(state,dev,context);
       if(p.draftId)state.drafts=state.drafts.filter(d=>d.id!==p.draftId);
@@ -1425,7 +1425,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       updateDev(state,dev,context);result={devId:dev.id,versionId:v.id};break;
     }
     case 'fabric.create': {
-      const id=context.id(), code=nextBusinessCode('SR-F',state.fabrics.map(f=>f.code),context.now);
+      const id=context.id(), code=nextYearCode('SR-F',state.fabrics.map(f=>f.code),context.now,3);
       state.fabrics.unshift({id,code,name:text(p.name,'面料'),request:text(p.request,'需求'),...(()=>{const o=resolveMember(context,p.ownerId,'寻样负责人');return{owner:o.name,ownerId:o.id};})(),due:date(p.due),state:'寻样中',tone:'warn',sub:'等待候选答复',answer:'',confirmed:false,fileIds:[]});
       event(state,context,'fabric',id,'创建面料寻样 '+code);result={id};break;
     }
@@ -1550,7 +1550,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
         if(value.date>platformBusinessDate(context.now))throw new MistCommandError('VALIDATION',`到账日期 ${value.date} 晚于今天，请核对银行流水`);
         if(into)assertAccountUsable(into,value.currency,value.date);
         if(value.ref&&state.receipts.some(r=>r.date===value.date&&r.payer===value.payer&&r.amount===value.amount&&r.currency===value.currency&&r.ref===value.ref&&(!into||!r.accountId||r.accountId===into.id))){skipped++;continue;}
-        const id=context.id();state.receipts.push({id,code:'BR-'+platformBusinessDate(context.now).replace(/-/g,'')+'-'+String(state.receipts.length+1).padStart(3,'0'),...value,remaining:amount,state:'unmatched',...(into?{accountId:into.id}:{})});imported++;}
+        const id=context.id();state.receipts.push({id,code:nextDayCode('BR',state.receipts.map(r=>r.code),context.now,2),...value,remaining:amount,state:'unmatched',...(into?{accountId:into.id}:{})});imported++;}
       event(state,context,'finance','receipts','导入 '+imported+' 笔到账流水'+(into?'（入账 '+into.code+'）':'')+'，跳过 '+skipped+' 笔已存在流水');result={imported,skipped};break;
     }
     case 'finance.reconcile':
@@ -1597,7 +1597,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       // 直接登记只有收款方文字，没有组织 ID：按组织名称、别名或供应商名称精确匹配，留登记时冻结事实，不拦银行实付。
       const payeeKey=payee.trim().toLowerCase();
       const held=(state.market?.relations||[]).filter(r=>r.hold&&r.supplierId&&[r.name,...r.aliases,state.market.suppliers.find(s=>s.id===r.supplierId)?.name].some(name=>name?.trim().toLowerCase()===payeeKey)).map(r=>relationHoldReason(state,{supplierId:r.supplierId})).filter(Boolean);
-      state.payments.push({id,code:nextBusinessCode('PAY',state.payments.map(x=>x.code),context.now),date:payDay,payee,amount,currency,ref:text(p.ref,'备注',false),origin:'finance',...(from?{accountId:from.id}:{})});
+      state.payments.push({id,code:nextDayCode('PAY',state.payments.map(x=>x.code),context.now,2),date:payDay,payee,amount,currency,ref:text(p.ref,'备注',false),origin:'finance',...(from?{accountId:from.id}:{})});
       event(state,context,'payment',id,'登记付款凭证'+(from?'（付出 '+from.code+'）':'')+(held.length?'；登记时：'+held.join('；'):''));result={id};break;
     }
     case 'finance.receivable.bankCharge': {
@@ -1677,7 +1677,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       const blocked=mistPaymentReverseBlock(state,v);if(blocked)throw new MistCommandError('PRECONDITION',blocked);
       const paidFrom=(state.bankAccounts||[]).find(x=>x.id===v.accountId);if(paidFrom?.closed)throw new MistCommandError('PRECONDITION','付款账户 '+paidFrom.code+' 已销户，不能再记入反向凭证；如确需冲回请先恢复该账户');
       const id=context.id(),voucherId=context.id();
-      state.payments.push({id:voucherId,code:nextBusinessCode('PAY',state.payments.map(x=>x.code),context.now),date:platformBusinessDate(context.now),payee:v.payee,amount:-v.amount,currency:v.currency,ref:'冲回 '+v.code+' · '+reason,origin:'finance',reversalOf:v.id,...(v.accountId?{accountId:v.accountId}:{})});
+      state.payments.push({id:voucherId,code:nextDayCode('PAY',state.payments.map(x=>x.code),context.now,2),date:platformBusinessDate(context.now),payee:v.payee,amount:-v.amount,currency:v.currency,ref:'冲回 '+v.code+' · '+reason,origin:'finance',reversalOf:v.id,...(v.accountId?{accountId:v.accountId}:{})});
       state.financeReversals=[...(state.financeReversals||[]),{id,kind:'payment',targetId:v.id,amount:v.amount,currency:v.currency,reason,at:context.now,actor:context.actorName,...(context.actorId?{actorId:context.actorId}:{}),voucherId}];
       event(state,context,'payment',v.id,'冲回付款凭证 '+v.code+'：'+reason+'；原凭证保留，另记反向凭证');
       result={id,voucherId};break;

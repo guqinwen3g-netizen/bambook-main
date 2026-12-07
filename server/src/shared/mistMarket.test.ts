@@ -22,7 +22,7 @@ describe('Mist market business handoffs',()=>{
   expect(first).toMatchObject({status:'Rejected',total:'0.30'});expect(second).toMatchObject({code:first.code+'-V2',revision:2,rootId:v1,previousId:v1,status:'Draft',total:'0.27'});
   expect(()=>run(s,{type:'market.quotation.save',payload:{input:{...input,previousId:v1}}},ctx)).toThrow(/已有新版本/);
   expect(quotationVersions(s.market,first).map(q=>q.id)).toEqual([v1,v2]);
-  const next=run(s,{type:'market.quotation.save',payload:{input}},ctx).id!;expect(s.market.quotations.find(q=>q.id===next)!.code).toBe('QT-2026-0002');});
+  const next=run(s,{type:'market.quotation.save',payload:{input}},ctx).id!;expect(s.market.quotations.find(q=>q.id===next)!.code).toBe('QT-26-002');});
  it('never turns acceptance into an order and explicit conversion preserves exact line source once',()=>{const {ctx,s}=setup();const p=run(s,{type:'market.product.save',payload:{input:productInput}},ctx).id!;const input=quoteInput(p);input.lines[0].cost='0.01';const id=run(s,{type:'market.quotation.save',payload:{input}},ctx).id!;run(s,{type:'market.quotation.status',payload:{id,status:'Sent',evidence:'线下已交付'}},ctx);run(s,{type:'market.quotation.status',payload:{id,status:'Accepted',evidence:'客户签回'}},ctx);expect(s.orders).toHaveLength(0);const command={type:'market.quotation.convert',payload:{id,type:'fabric',due:'2026-12-01',ownerId:'sales'}} as const;const receipt=run(s,command,ctx);expect(s.orders[0].amount).toBe(0.3);expect(s.orderLines[0]).toMatchObject({sourceProductId:p,quantityExact:'3',unitPriceExact:'0.10',amountExact:'0.30'});expect(s.orders[0].img).toBe('fabric');expect(s.orderLines[0].img).toBe('fabric');expect(s.orders[0].checklist.map(c=>c.label)).toEqual(['拟发范围确认','收货与贸易条款确认','收款条件核对']);expect(run(s,command,ctx).orderId).toBe(receipt.orderId);expect(s.orders).toHaveLength(1);});
  it('creates a supplier identity once and keeps its contacts in the relation',()=>{const {ctx,s}=setup();const id=run(s,{type:'market.supplier.save',payload:{input:{code:'S1',name:'织造厂',type:'面料厂',country:'CN',address:'生产地',capabilities:'织造',capacity:10000,capacityUnit:'米',leadDays:20}}},ctx).id!;run(s,{type:'market.contact.save',payload:{kind:'supplier',parentId:id,name:'联系人',role:'业务',phone:'123',email:'person@example.com',primary:true}},ctx);expect(s.market.relations).toHaveLength(1);expect(s.market.relations[0].supplierId).toBe(id);expect(s.market.relations[0].contacts[0].name).toBe('联系人');run(s,{type:'market.supplier.status',payload:{id,status:'blocked',reason:'整改'}},ctx);expect(()=>run(s,{type:'market.product.save',payload:{input:{...productInput,supplierId:id}}},ctx)).toThrow(/停用/);});
  it('voids an unreferenced season and refuses one a trend still points to',()=>{const {ctx,s}=setup();const input={code:'SS28',name:'春夏',startDate:'2028-01-01',endDate:'2028-06-30',status:'Planning' as const,milestones:[]};const id=run(s,{type:'market.season.save',payload:{input}},ctx).id!;const used=run(s,{type:'market.season.save',payload:{input:{...input,code:'SS29',name:'春夏29'}}},ctx).id!;run(s,{type:'market.trend.save',payload:{input:{name:'亚麻',type:'fabric',seasonId:used,source:'展会',productIds:[],note:'',fileIds:[]}}} as never,ctx);expect(()=>run(s,{type:'market.season.void',payload:{kind:'season',id:used,reason:'录错'}},ctx)).toThrow(/已被引用/);run(s,{type:'market.season.void',payload:{kind:'season',id,reason:'录错'}},ctx);expect(s.market.seasons.some(x=>x.id===id)).toBe(false);});
@@ -197,7 +197,7 @@ it('generates supplier codes and accepts only name and type while preserving exi
  const create=(name:string)=>run(s,{type:'market.supplier.save',payload:{input:{name,type:'成衣加工'}}},ctx).id!;
  const first=create('第一加工厂'),second=create('第二加工厂');
  const a=s.market.suppliers.find(x=>x.id===first)!,b=s.market.suppliers.find(x=>x.id===second)!;
- expect(a.code).toBe('SUP-2026-0001');expect(b.code).toBe('SUP-2026-0002');
+ expect(a.code).toBe('SUP-0001');expect(b.code).toBe('SUP-0002');
  expect(a).toMatchObject({country:'',address:'',capabilities:'',capacity:0,capacityUnit:'',leadDays:0});
  run(s,{type:'market.supplier.save',payload:{id:first,input:{name:'第一加工厂改名',type:'成衣加工'}}},ctx);
  expect(s.market.suppliers.find(x=>x.id===first)!.code).toBe(a.code);
@@ -205,9 +205,9 @@ it('generates supplier codes and accepts only name and type while preserving exi
 });
 it('skips occupied automatic supplier codes and still rejects missing identity or invalid supplied numbers',()=>{
  const {ctx,s}=setup();
- run(s,{type:'market.supplier.save',payload:{input:{name:'导入加工厂',type:'成衣加工',code:'SUP-2026-0002'}}},ctx);
+ run(s,{type:'market.supplier.save',payload:{input:{name:'导入加工厂',type:'成衣加工',code:'SUP-0002'}}},ctx);
  const id=run(s,{type:'market.supplier.save',payload:{input:{name:'新加工厂',type:'成衣加工'}}},ctx).id!;
- expect(s.market.suppliers.find(x=>x.id===id)!.code).not.toBe('SUP-2026-0002');
+ expect(s.market.suppliers.find(x=>x.id===id)!.code).not.toBe('SUP-0002');
  for(const input of [{name:'',type:'成衣加工'},{name:'新厂',type:''},{name:'新厂',type:'成衣加工',capacity:-1},{name:'新厂',type:'成衣加工',leadDays:Number.NaN}]){
   const before=s.market.suppliers.length;expect(()=>run(s,{type:'market.supplier.save',payload:{input}},ctx)).toThrow();expect(s.market.suppliers).toHaveLength(before);
  }

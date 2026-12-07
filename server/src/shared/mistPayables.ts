@@ -1,5 +1,5 @@
 import {notifyMist,notificationOwners} from './mistNotifications';
-import { nextBusinessCode, shiftCalendarDay } from './mistBusinessClock';
+import { nextDayCode, nextMonthCode, shiftCalendarDay } from './mistBusinessClock';
 import {recoveryOtherFulfilledMinor} from './mistClaimRecoveryReceipts';
 import {openQcChargebacks} from './mistQcDisposition';
 import {openReturnCharges} from './mistReturnCharges';
@@ -686,7 +686,8 @@ function files(root: Root, value: unknown) {
 const fx = (n: number) => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 export const nextPayableCode = (prefix: string, existing: Array<{ code: string }>, now: string) => nextCode(prefix, existing, now);
 const nextCode = (prefix: string, existing: Array<{ code: string }>, now: string) => {
-  return nextBusinessCode(prefix, existing.map(r => r.code), now);
+  if (prefix === 'PAY' || prefix === 'PM') return nextDayCode(prefix, existing.map(r => r.code), now, 2);
+  return nextMonthCode(prefix, existing.map(r => r.code), now, 3);
 };
 function allocate(root: Root, c: MistContext, payment: SupplierPayment, input: unknown) {
   if (input === undefined) return 0;
@@ -857,7 +858,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       const due = p.due ? day(p.due, '计划付款日') : '';
       const planned = s.plans.filter(x => x.purchaseId === po.id && x.state === 'active').reduce((n, x) => n + mistMoneyMinor(x.amount), 0);
       if (planned + amount > purchaseBillingLimitMinor(root, po)) fail(`${po.code} 付款计划合计会超过合同金额或确认扣款后的净额`);
-      const id = c.id(), code = nextCode('PP', s.plans, c.now);
+      const id = c.id(), code = nextCode('PPL', s.plans, c.now);
       s.plans.push({ stage, id, code, purchaseId: po.id, purchaseCode: po.code, supplierId: po.supplierId, supplier: po.supplier, currency: po.currency, amount: major(amount), trigger, basis, due, note: text(p.note, '备注', false), state: 'active', registeredAt: c.now, registeredBy: c.actorName });
       event(root, c, id, `登记 ${po.code} ${PLAN_STAGE_LABEL[stage]}计划 ${code}（${fx(major(amount))} ${po.currency}）`);
       return { id };
