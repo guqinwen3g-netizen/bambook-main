@@ -20,6 +20,7 @@ import {shipmentSampleCustodyBlocker,shipmentHasDeparted} from '../../../../../s
 import { OVER_SHIP_REQUIRED, SHORT_SHIP_HINT, pendingOverShip, shipmentToleranceCheck } from '../../../../../server/src/shared/mistOrderClosure';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
+import { preferredDomain, rememberPreferredDomain } from '../../runtime/domainPreference';
 import { useNav } from '../../nav';
 import { ModuleEditorDialog, moduleFileIds, type ModuleEditorSpec } from './ModuleWorkbench';
 import {useEditorStepFocus} from '../../runtime/editorFocus';
@@ -454,7 +455,7 @@ export function ShipmentsPage() {
   const all = state?.fulfillment.shipments || [];
   const scoped = all.filter(shipment => !hasOrderContext || !!sourceOrder && shipment.customerId === sourceOrder.customerId && shipment.lines.some(line => line.orderId === sourceOrder.id));
   const routed = all.find(shipment => shipment.id === route.id);
-  const domain: Domain = domainChoice || routed?.domain || (sourceOrder?.type as Domain | undefined) || (scoped.some(s => s.domain === 'garment') || !scoped.some(s => s.domain === 'fabric') ? 'garment' : 'fabric');
+  const domain: Domain = domainChoice || routed?.domain || (sourceOrder?.type as Domain | undefined) || preferredDomain({ userId: session.user?.id, workspaceId: workspace?.id, state }) || (scoped.some(s => s.domain === 'garment') || !scoped.some(s => s.domain === 'fabric') ? 'garment' : 'fabric');
   const domainRows = hasOrderContext ? scoped : scoped.filter(s => s.domain === domain);
   const needle = query.trim().toLowerCase();
   const searched = !state ? [] : domainRows.filter(s => (!needle || `${s.code} ${s.customer} ${s.consignee} ${s.portOfLoading} ${s.portOfDischarge} ${s.booking} ${s.requestedBy} ${s.lines.map(line => fulfillmentSourceLabel(state, { kind: 'orderLine', orderId: line.orderId, lineId: line.lineId })).join(' ')}`.toLowerCase().includes(needle))
@@ -467,7 +468,7 @@ export function ShipmentsPage() {
   if (editor.spec) return editor.view;
 
   const pick = (s: FulfillmentShipment) => { setPicked(s.id); setDrawer(true); const { view, id: _id, ...target } = route; go(view, s.id, target, { keepScroll: true }); };
-  const changeDomain = (value: Domain) => { setDomainChoice(value); setStageFilter('all'); setPicked(null); };
+  const changeDomain = (value: Domain) => { setDomainChoice(value); rememberPreferredDomain(value, { userId: session.user?.id, workspaceId: workspace?.id }); setStageFilter('all'); setPicked(null); };
   const toast = useToast();
   const act = async (work: () => Promise<unknown>, done?: string) => { setFailure(''); try { await work(); if (done) toast(done); } catch (e) { setFailure(e instanceof Error ? e.message : String(e)); } };
   const termsSpec = (orderId?:string): ModuleEditorSpec => ({

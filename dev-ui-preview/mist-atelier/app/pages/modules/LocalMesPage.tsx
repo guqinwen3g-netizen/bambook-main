@@ -3,6 +3,7 @@ import { uiText, ui } from '../../../../../services/interfaceLanguage';
 import React from 'react';
 import { View } from '../../../../../types';
 import { useMistSession } from '../../runtime/auth';
+import { preferredDomain, rememberPreferredDomain } from '../../runtime/domainPreference';
 import { Download, Factory, History, SearchX } from 'lucide-react';
 import { Banner, Button, Card, DataTable, Dropdown, EmptyState, Facts, MistPage, Mono, PageHeader, Pill, Pipeline, SearchField, Segmented, Toolbar, type Column, type Tone } from '../../../../../components/mist';
 import type { FulfillmentPurchase } from '../../../../../server/src/shared/mistFulfillment';
@@ -20,13 +21,13 @@ const STAGE: Record<Stage, { label: string; tone: Tone }> = { open: { label: '�
 const stageOf = (p: FulfillmentPurchase): Stage => p.received > p.quantity ? 'variance' : p.received === p.quantity ? 'done' : 'open';
 
 export function LocalMesPage() {
-  const { state, loading, error, refresh } = useMistWorkspace(), { go, route } = useNav(), session = useMistSession();
+  const { state, workspace, loading, error, refresh } = useMistWorkspace(), { go, route } = useNav(), session = useMistSession();
   const all = (state?.fulfillment?.purchases || []).filter(p => p.kind === 'processing' && p.state === 'approved');
   const [domainChoice, setDomainChoice] = React.useState<Domain | null>(null), [stage, setStage] = React.useState<StageFilter>('all'), [supplier, setSupplier] = React.useState('all'), [year, setYear] = React.useState('all'), [query, setQuery] = React.useState('');
   const [picked, setPicked] = React.useState<string | null>(route.id || null), [drawer, setDrawer] = React.useState(!!route.id);
   React.useEffect(() => { if (route.id) { setPicked(route.id); setDrawer(true); setDomainChoice(null); } }, [route.id]);
   const routed = all.find(p => p.id === route.id), day = today();
-  const domain: Domain = domainChoice || routed?.domain || (all.some(p => p.domain === 'garment') || !all.some(p => p.domain === 'fabric') ? 'garment' : 'fabric');
+  const domain: Domain = domainChoice || routed?.domain || preferredDomain({ userId: session.user?.id, workspaceId: workspace?.id, state }) || (all.some(p => p.domain === 'garment') || !all.some(p => p.domain === 'fabric') ? 'garment' : 'fabric');
   const inDomain = all.filter(p => (p.domain || 'garment') === domain);
   const orderCode = (id: string) => state?.orders.find(o => o.id === id)?.code || '';
   const suppliers = [...new Set(inDomain.map(p => p.supplier))].sort(), years = [...new Set(inDomain.map(p => (p.due || '').slice(0, 4)).filter(Boolean))].sort().reverse();
@@ -57,7 +58,7 @@ export function LocalMesPage() {
         <Button icon={Download} disabled={!rows.length} onClick={() => downloadModuleCsv('加工履行记录.csv', ['合同', '订单', '加工方', '加工内容', '合同数量', '单位', '已交付', '交期', '状态'], rows.map(p => [p.code, orderCode(p.orderId), p.supplier, p.description, p.quantity, p.unit, p.received, p.due, STAGE[stageOf(p)].label]))}>{uiText("导出")}</Button>
         {session.canAccessView(View.ProductionBoard) && <Button icon={Factory} variant="primary" onClick={() => go('production-board')}>{uiText("前往生产进度")}</Button>}
       </>} />
-    <div className="mist-section"><Segmented<Domain> ariaLabel={uiText("业务板块")} value={domain} onChange={value => { setDomainChoice(value); setStage('all'); setSupplier('all'); setPicked(null); }} options={[{ value: 'garment', label: state ? `成衣业务 · ${all.filter(p => (p.domain || 'garment') === 'garment').length}` : '成衣业务' }, { value: 'fabric', label: state ? `面料业务 · ${all.filter(p => p.domain === 'fabric').length}` : '面料业务' }]} /></div>
+    <div className="mist-section"><Segmented<Domain> ariaLabel={uiText("业务板块")} value={domain} onChange={value => { setDomainChoice(value); rememberPreferredDomain(value, { userId: session.user?.id, workspaceId: workspace?.id }); setStage('all'); setSupplier('all'); setPicked(null); }} options={[{ value: 'garment', label: state ? `成衣业务 · ${all.filter(p => (p.domain || 'garment') === 'garment').length}` : '成衣业务' }, { value: 'fabric', label: state ? `面料业务 · ${all.filter(p => p.domain === 'fabric').length}` : '面料业务' }]} /></div>
     <Toolbar>
       <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索加工合同、加工方、加工内容或来源订单")} />
       {suppliers.length > 1 && <Dropdown label={uiText("加工方")} value={supplier} onChange={setSupplier} options={[{ value: 'all', label: '全部加工方' }, ...suppliers.map(value => ({ value, label: value }))]} />}

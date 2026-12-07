@@ -16,6 +16,7 @@ import { useMistWorkspace } from '../runtime/workspace';
 import { useNav } from '../nav';
 import type {OrderGovernanceFields} from '../../../../server/src/shared/mistOrderGovernance';
 import { useMistSession } from '../runtime/auth';
+import { preferredDomain, rememberPreferredDomain } from '../runtime/domainPreference';
 import { OrderSourceDialog } from './OrderSourceDialog';
 import { InternalDeliveryInbox } from './InternalDeliveryPanel';
 import { currentLineStage, orderLineFlags } from './orderLineTrack';
@@ -50,14 +51,14 @@ export function mistDate(value: string): Date | null {
 export function OrderListPage() {
   const density = useDevice('density');
   const { go, route } = useNav();
-  const { state, loading, error, refresh } = useMistWorkspace();
-  const [tab, setTab] = React.useState<'garment' | 'fabric'>(route.section==='fabric'?'fabric':'garment');
+  const { state, loading, error, refresh, workspace } = useMistWorkspace();
+  const session = useMistSession(), canWrite = session.hasPermission('orders:write');
+  const [tab, setTab] = React.useState<'garment' | 'fabric'>(() => route.section === 'fabric' ? 'fabric' : route.section === 'garment' ? 'garment' : (preferredDomain({ userId: session.user?.id, workspaceId: workspace?.id, state }) || 'garment'));
   const [q, setQ] = React.useState('');
   const [status, setStatus] = React.useState('all');
   const [approvalFilter,setApprovalFilter]=React.useState('all');
   const [page, setPage] = React.useState(1);
   const [createOpen, setCreateOpen] = React.useState(false);
-  const session = useMistSession(), canWrite = session.hasPermission('orders:write');
   const allOrders = state?.orders ?? [];
   React.useEffect(()=>{if(route.section==='fabric'||route.section==='garment'){setTab(route.section);setStatus('all');}},[route.section]);
   const customerId = route.customerId;
@@ -103,7 +104,7 @@ export function OrderListPage() {
       <StatCard icon={Wallet} label={uiText("在途金额")} value={fmt(amounts[0]?.amount ?? 0, 2)} unit={uiText(amounts[0]?.currency ?? '')} foot={amounts.length > 1 ? amounts.slice(1).map(item => `${fmt(item.amount, 2)} ${item.currency}`).join(' · ') : '按原币种统计'} />
       <StatCard icon={AlertTriangle} label={uiText("逾期收款")} value={overdue.length} unit={uiText("笔")} foot={overdue.length ? '需跟进' : '暂无逾期'} onClick={() => go('payment-vouchers',undefined,{section:`overdue:${tab}`,customerId})} />
     </StatGrid>
-    <Tabs<'garment' | 'fabric'> value={tab} onChange={value=>{setTab(value);setStatus('all');}} options={[{ value: 'garment', label: '成衣订单', count: allOrders.filter(order => order.type === 'garment'&&(!customerId||order.customerId===customerId)).length }, { value: 'fabric', label: '面料订单', count: allOrders.filter(order => order.type === 'fabric'&&(!customerId||order.customerId===customerId)).length }]} />
+    <Tabs<'garment' | 'fabric'> value={tab} onChange={value=>{setTab(value);rememberPreferredDomain(value,{userId:session.user?.id,workspaceId:workspace?.id});setStatus('all');}} options={[{ value: 'garment', label: '成衣订单', count: allOrders.filter(order => order.type === 'garment'&&(!customerId||order.customerId===customerId)).length }, { value: 'fabric', label: '面料订单', count: allOrders.filter(order => order.type === 'fabric'&&(!customerId||order.customerId===customerId)).length }]} />
     <Toolbar><SearchField value={q} onChange={setQ} placeholder={uiText("订单号、客户或季节")} /><Dropdown label={uiText("主单审批")} value={approvalFilter} onChange={setApprovalFilter} options={[{value:'all',label:'全部有效'},{value:'draft',label:'草稿'},{value:'pending',label:'待审批'},{value:'approved',label:'已批准'},{value:'rejected',label:'已退回'},{value:'void',label:'已作废'},{value:'cancelled',label:'已取消'}]}/><Dropdown label={uiText("状态")} value={status} onChange={setStatus} options={[{ value: 'all', label: '全部' }, ...[...new Set(family.map(order => order.state))].map(value => ({ value, label: value }))]} />{customerId && <TextLink onClick={() => go('orders')}>{uiText("清除客户筛选")}</TextLink>}</Toolbar>
     <Card><DataTable density={density} ariaLabel={uiText("订单")} columns={cols} rows={rows.slice((currentPage - 1) * 20, currentPage * 20)} rowKey={order => order.id} loading={loading} onRowClick={order => go('orders/detail', order.id,{customerId,section:tab})}
       empty={<EmptyState icon={SearchX} title={uiText(filtersActive ? '没有匹配的订单' : `还没有${tab === 'garment' ? '成衣' : '面料'}订单`)} action={filtersActive ? <TextLink onClick={clearFilters}>{uiText("清除筛选")}</TextLink> : canWrite ? <Button icon={Plus} onClick={() => setCreateOpen(true)}>{uiText("新建订单")}</Button> : undefined} />}

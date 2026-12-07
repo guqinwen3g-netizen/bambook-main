@@ -20,6 +20,7 @@ import type { ClaimInventoryWarehouse } from '../../../../../server/src/shared/m
 import { View } from '../../../../../types';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
+import { preferredDomain, rememberPreferredDomain } from '../../runtime/domainPreference';
 import { Nav, useNav } from '../../nav';
 import { ModuleEditorDialog, ModuleWorkbench, type ModuleEditorSpec } from './ModuleWorkbench';
 import { choiceField, deliveryTargetPayload, emptyOption, exportRecords, field, number, parseRolls, PositionSummary, RecordFiles, SourceLink, text, today, useEditor } from './fulfillmentKit';
@@ -97,7 +98,7 @@ export function InventoryPage() {
   const scoped = invalidSource ? [] : (f?.stock || []).filter(stock => { if (hasClaim) return !!claim && stock.claimId === claim.id && (!receipt || stock.returnReceiptId === receipt.id); if(!route.section)return true;return stock.purchaseId === route.section; });
   const sourceMode = !!route.section||!!receipt;
   const routedDomain = state && incomingStock ? domainOf(state, incomingStock) : undefined;
-  const domain: Domain = domainChoice || routedDomain || (!state || scoped.some(stock => domainOf(state, stock) === 'garment') || !scoped.some(stock => domainOf(state, stock) === 'fabric') ? 'garment' : 'fabric');
+  const domain: Domain = domainChoice || routedDomain || preferredDomain({ userId: session.user?.id, workspaceId: workspace?.id, state }) || (!state || scoped.some(stock => domainOf(state, stock) === 'garment') || !scoped.some(stock => domainOf(state, stock) === 'fabric') ? 'garment' : 'fabric');
   const domainTabs = useTabNavigation(['fabric', 'garment'] as const, domain);
   const domainRows = sourceMode || !state ? scoped : scoped.filter(stock => { const value = domainOf(state, stock); return !value || value === domain; });
   const needle = query.trim().toLowerCase();
@@ -220,7 +221,7 @@ export function InventoryPage() {
   const receivingReason = !sourceGoods ? '请先选择退货条目' : terminal ? '来源案件已结束' : (sourceGoods.receivedQuantity || 0) >= sourceGoods.quantity ? '本条目已全部收货' : receivingBlocked ? '退货单仓库未启用' : '';
 
   const pick = (stock: FulfillmentStock) => { setPicked(stock.id); setDrawer(true); };
-  const changeDomain = (value: Domain) => { setDomainChoice(value); setStateFilter('all'); setPicked(null); };
+  const changeDomain = (value: Domain) => { setDomainChoice(value); rememberPreferredDomain(value, { userId: session.user?.id, workspaceId: workspace?.id }); setStateFilter('all'); setPicked(null); };
   const stateCount = (value: StateFilter) => !state ? 0 : value === 'all' ? searched.length : searched.filter(stock => stockState(state, stock) === value).length;
   const metrics = (value: Domain) => { const list = !state ? [] : scoped.filter(stock => domainOf(state, stock) === value); return { count: list.length, available: byUnit(list, stock => stock.available), isolated: byUnit(list, stock => stock.locked || 0), out: byUnit(list, stock => state ? stockOutstanding(state, stock) : 0) }; };
   const columns: Column<FulfillmentStock>[] = [

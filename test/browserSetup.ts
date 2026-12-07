@@ -5,4 +5,7 @@ let restore:(()=>void)|undefined;
 beforeEach(()=>{restore=typeof window==='undefined'?undefined:installMissingMatchMedia(window);});
 // Vitest runs afterEach in reverse registration order, after a suite's local
 // mock cleanup/unmount. Restore exactly the descriptor present before the test.
-afterEach(()=>{restore?.();restore=undefined;});
+afterEach(()=>{
+  restore?.();restore=undefined;
+  try{if(typeof localStorage!=='undefined'){for(const key of Object.keys(localStorage)){if(key.startsWith('bambook.mist.domain-pref:'))localStorage.removeItem(key);}}}catch{}
+});

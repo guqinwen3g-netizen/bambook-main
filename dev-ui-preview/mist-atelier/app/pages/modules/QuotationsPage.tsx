@@ -14,6 +14,7 @@ import { quotationDocumentBlocker, quotationDocuments, quotationFormalDocumentBl
 import { apiService } from '../../../../../services/apiService';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
+import { preferredDomain, rememberPreferredDomain } from '../../runtime/domainPreference';
 import { defaultMemberId, memberSelectOptions, workspaceMembers } from '../../runtime/members';
 import { useNav } from '../../nav';
 import { setComposeIntent } from '../../runtime/composeIntent';
@@ -90,7 +91,7 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
   const customerName = (id: string) => state?.customers.find(c => c.id === id)?.name || '未知客户';
   const routed = all.find(q => q.id === route.id);
   const domainOf = (q: MarketQuotation) => quotationDomain(state, q);
-  const domain: QuoteDomain = domainChoice || (routed ? domainOf(routed) : all.some(q => domainOf(q) === 'garment') || !all.some(q => domainOf(q) === 'fabric') ? 'garment' : 'fabric');
+  const domain: QuoteDomain = domainChoice || (routed ? domainOf(routed) : undefined) || preferredDomain({ userId: session.user?.id, workspaceId: activeWorkspace?.id, state }) || (all.some(q => domainOf(q) === 'garment') || !all.some(q => domainOf(q) === 'fabric') ? 'garment' : 'fabric');
   // mar23：从客户页进入时只看该客户的报价，可清除。
   const [customerOnly, setCustomerOnly] = React.useState(route.customerId || '');
   const domainRows = all.filter(q => domainOf(q) === domain && (!customerOnly || q.customerId === customerOnly));
@@ -104,7 +105,7 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
   const can = session.hasPermission('quotations:write'), canOrder = session.hasPermission('orders:write'), canApprove = session.hasPermission('quotations:approve'), me = session.user?.id || '';
   const locked = saving || !!pending;
   const pick = (q: MarketQuotation) => { setPicked(q.id); setDrawer(true); const { view, id: _id, ...target } = route; go(view, q.id, target, { keepScroll: true }); };
-  const changeDomain = (value: QuoteDomain) => { setDomainChoice(value); setStageFilter('all'); setPicked(null); };
+  const changeDomain = (value: QuoteDomain) => { setDomainChoice(value); rememberPreferredDomain(value, { userId: session.user?.id, workspaceId: activeWorkspace?.id }); setStageFilter('all'); setPicked(null); };
   const act = async (work: () => Promise<unknown>) => { setFailure(''); try { await work(); } catch (e) { setFailure(e instanceof Error ? e.message : String(e)); } };
   const evidenceSpec = (q: MarketQuotation, next: MarketQuotation['status']): ModuleEditorSpec => ({
     title: next === 'Sent' ? `登记 ${q.code} 已发送给客户` : next === 'Accepted' ? `登记客户接受 ${q.code}` : next === 'Rejected' ? `登记客户未接受 ${q.code}` : `标记 ${q.code} 已失效`,

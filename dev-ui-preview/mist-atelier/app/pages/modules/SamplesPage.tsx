@@ -17,6 +17,7 @@ import { developmentDomain } from '../../../../../server/src/shared/mistDevelopm
 import type { MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
+import { preferredDomain, rememberPreferredDomain } from '../../runtime/domainPreference';
 import { memberSelectOptions, workspaceMembers } from '../../runtime/members';
 import { useNav } from '../../nav';
 import { ModuleEditorDialog, moduleFileIds, type ModuleEditorSpec } from './ModuleWorkbench';
@@ -141,7 +142,7 @@ export function SamplesPage() {
   const counts: Record<Shelf, number> = { fabric: 0, garment: 0, other: 0 }; for (const row of allRows) counts[row.shelf]++;
   const [shelfChoice, setShelf] = React.useState<Shelf | null>(null);
   React.useEffect(() => { setShelf(null); }, [route.productionId, route.section]);
-  const shelf: Shelf = shelfChoice || routedRow?.shelf || contextShelf || (counts.fabric || !counts.garment ? (counts.fabric || counts.other === 0 ? 'fabric' : 'other') : 'garment');
+  const shelf: Shelf = shelfChoice || routedRow?.shelf || contextShelf || preferredDomain({ userId: session.user?.id, workspaceId: workspace?.id, state }) || (counts.fabric || !counts.garment ? (counts.fabric || counts.other === 0 ? 'fabric' : 'other') : 'garment');
   const shelfRows = allRows.filter(row => row.shelf === shelf);
   const forms = [...new Set(shelfRows.flatMap(row => row.samples.map(sample => sample.form)))];
   const statusOf = (row: LedgerRow) => state ? rowStatus(state, row, day) : { key: 'all' as StatusFilter, label: '', tone: 'neutral' as const };
@@ -157,7 +158,7 @@ export function SamplesPage() {
 
   const synchronize = async () => { if (syncing || locked) return; setSyncing(true); setSyncError(''); try { await run({ type: 'fulfillment.samples.sync', payload: {} }); } catch (problem) { setSyncError(problem instanceof Error ? problem.message : '来源实物同步失败'); } finally { setSyncing(false); } };
   const pick = (row: LedgerRow) => { setPicked(row.primary.id); setDrawer(true); const { view, id: _id, detail: _detail, ...target } = route; go(view, row.primary.id, target, { keepScroll: true }); };
-  const changeShelf = (next: Shelf) => { setShelf(next); setForm('all'); setStatusFilter('all'); setPicked(null); };
+  const changeShelf = (next: Shelf) => { setShelf(next); if (next === 'fabric' || next === 'garment') rememberPreferredDomain(next, { userId: session.user?.id, workspaceId: workspace?.id }); setForm('all'); setStatusFilter('all'); setPicked(null); };
 
   const orderLineSourceOption = contextOrderLine ? { value: 'line:' + contextOrderLine.id, label: `${contextOrder?.code || '订单'} · ${contextOrderLine.style} · ${contextOrderLine.name}` } : null;
   const branchLabel = (branch: MistState['productions'][number]) => state ? productionOptionLabel(state, branch) : `${branch.order} · ${branch.code} · ${branch.factory}`;
