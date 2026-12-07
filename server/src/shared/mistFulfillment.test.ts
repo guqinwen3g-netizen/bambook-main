@@ -530,4 +530,18 @@ describe('sample borrower account binding',()=>{
   f.root.fulfillment.qcTasks.find(t=>t.id===qcReported)!.state='reported';
   expect(()=>f.run({type:'fulfillment.qc.cancel',payload:{id:qcReported,sourceKind:'version'}})).toThrow(/当前状态/);
  });
+ it('allows deleting a cancelled purchase with no external receipts, payables, or active production records',()=>{
+  const f=setup();
+  const id='po-del-1', branchId='prod-del-1';
+  f.root.fulfillment.purchases.push({id,code:'CG-F-2612-099',orderId:'ord-1',lineId:'line-1',kind:'material',domain:'fabric',supplierId:'sup-1',supplier:'染厂',description:'测试面料',quantity:100,unit:'米',price:20,currency:'CNY',due:'2026-12-30',terms:'月结',destination:'仓库',note:'',fileIds:[],state:'approved',requesterId:'u1',createdBy:'业务员',createdAt:f.ctx.now,reviewerIds:[],configVersions:{},received:0});
+  expect(()=>f.run({type:'fulfillment.procurement.delete',payload:{id}})).toThrow(/仅已取消/);
+  f.root.fulfillment.purchases.find(p=>p.id===id)!.state='cancelled';
+  f.root.productions.push({id:branchId,sourcePurchaseId:id,code:'FUL-CG-F-2612-099',orderId:'ord-1',lineId:'line-1',order:'SO-F-26-001',name:'测试面料',factory:'染厂',qty:100,due:'2026-12-30',pct:0,img:'swatch',col:'cut',closed:{at:f.ctx.now,actor:'业务员',reason:'取消'}} as any);
+  f.root.fulfillment.receipts.push({id:'rcpt-1',purchaseId:id} as any);
+  expect(()=>f.run({type:'fulfillment.procurement.delete',payload:{id}})).toThrow(/收货/);
+  f.root.fulfillment.receipts=f.root.fulfillment.receipts.filter(r=>r.id!=='rcpt-1');
+  f.run({type:'fulfillment.procurement.delete',payload:{id}});
+  expect(f.root.fulfillment.purchases.some(p=>p.id===id)).toBe(false);
+  expect(f.root.productions.some(b=>b.id===branchId)).toBe(false);
+ });
 });

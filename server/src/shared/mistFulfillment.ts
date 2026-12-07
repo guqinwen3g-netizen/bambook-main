@@ -786,6 +786,9 @@ export type FulfillmentCommand = ProductionIntakeCommand | ReplacementExportComm
     type: 'fulfillment.procurement.amend.withdraw';
     payload: { id: string };
 } | {
+    type: 'fulfillment.procurement.delete';
+    payload: { id: string };
+} | {
     type: 'fulfillment.production.plan';
     payload: { productionId: string; sizes: FulfillmentSizeQuantity[] };
 } | {
@@ -1114,6 +1117,27 @@ export function purchaseGroupMembers(purchases: readonly FulfillmentPurchase[], 
     if (!purchase.groupId) return [purchase];
     const members = purchases.filter(item => item.groupId === purchase.groupId && item.state !== 'cancelled');
     return members.length ? members : [purchase];
+}
+export function purchaseDeleteBlocker(root: MistState, purchase: FulfillmentPurchase): string | null {
+    if (purchase.state !== 'cancelled') return '仅已取消的采购单可以删除';
+    if (root.fulfillment.receipts.some(r => r.purchaseId === purchase.id)) return '该采购单存在收货历史记录，不能删除';
+    if (root.fulfillment.stock.some(s => s.purchaseId === purchase.id)) return '该采购单已关联库存批次，不能删除';
+    const pay = root.payables;
+    if (pay?.bills.some(b => b.lines.some(l => l.purchaseId === purchase.id))) return '该采购单已关联供应商票据，不能删除';
+    if (pay?.settlements?.some(s => s.purchaseId === purchase.id)) return '该采购单已关联应付结算单，不能删除';
+    if (pay?.plans?.some(pl => pl.purchaseId === purchase.id)) return '该采购单已关联付款计划，不能删除';
+    if (pay?.requests?.some(r => r.purchaseId === purchase.id)) return '该采购单已关联付款申请，不能删除';
+    if (pay?.prepaymentMoves?.some(m => m.purchaseId === purchase.id || m.targetPurchaseId === purchase.id)) return '该采购单已关联预付退款或转抵记录，不能删除';
+    if (root.fulfillment.purchases.some(other => other.id !== purchase.id && other.transferredFrom?.purchaseId === purchase.id)) return '该采购单已转给其他供应商，需保留原单溯源';
+    const branches = root.productions.filter(b => b.sourcePurchaseId === purchase.id);
+    if (branches.length) {
+        const branchIds = new Set(branches.map(b => b.id));
+        if (root.fulfillment.qcTasks.some(t => t.source.kind === 'orderLine' && t.source.productionId && branchIds.has(t.source.productionId))) return '该采购单关联的生产分支已有 QC 记录，不能删除';
+        if (root.fulfillment.samples.some(s => s.source.kind === 'orderLine' && s.source.productionId && branchIds.has(s.source.productionId))) return '该采购单关联的生产分支已有样品记录，不能删除';
+        if (root.fulfillment.shipments.some(sh => sh.lines.some(l => l.productionId && branchIds.has(l.productionId)))) return '该采购单关联的生产分支已有出运记录，不能删除';
+        if (root.fulfillment.productionFacts?.some(fact => branchIds.has(fact.productionId) && fact.completion)) return '该采购单关联的生产分支已有完工记录，不能删除';
+    }
+    return null;
 }
 type PositionedStock = { location: string; available: number; positions?: FulfillmentPosition[] };
 /** Old records have one known location; new partial returns keep separate real balances. */
@@ -2393,6 +2417,19 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             if (ctx.actorId !== amendment.requesterId) fail('只有申请人可以撤回', 'FORBIDDEN');
             amendment.state = 'withdrawn'; amendment.withdrawnAt = ctx.now;
             audit(root, ctx, 'procurement', purchase.id, `撤回合同变更：${purchaseAmendmentText(purchase, amendment)}`);
+            return { id: purchase.id };
+        }
+        case 'fulfillment.procurement.delete': {
+            const purchase = get(f.purchases, p.id, '采购');
+            const blocker = purchaseDeleteBlocker(root, purchase);
+            if (blocker) fail(blocker);
+            f.purchases = f.purchases.filter(item => item.id !== purchase.id);
+            const droppedBranches = new Set(root.productions.filter(b => b.sourcePurchaseId === purchase.id).map(b => b.id));
+            if (droppedBranches.size) {
+                root.productions = root.productions.filter(b => !droppedBranches.has(b.id));
+                if (f.productionFacts) f.productionFacts = f.productionFacts.filter(fact => !droppedBranches.has(fact.productionId));
+            }
+            audit(root, ctx, 'procurement', purchase.id, `删除已取消采购单 ${purchase.code}`);
             return { id: purchase.id };
         }
         case 'fulfillment.procurement.save': {
