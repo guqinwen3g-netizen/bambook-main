@@ -13,6 +13,7 @@ import type { FulfillmentCommand, FulfillmentQcReport, FulfillmentQcTask } from 
 import { fulfillmentBranchCode, fulfillmentQcSourceBlocker, fulfillmentSampleRoleLabel, fulfillmentSourceLabel, fulfillmentSourceObjectTitle, qcCancelBlocker } from '../../../../../server/src/shared/mistFulfillment';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
+import { preferredDomain, rememberPreferredDomain } from '../../runtime/domainPreference';
 import { useNav } from '../../nav';
 import { memberSelectOptions, workspaceMembers } from '../../runtime/members';
 import { ModuleEditorDialog, type ModuleEditorSpec } from './ModuleWorkbench';
@@ -113,7 +114,7 @@ export function QcWorkbenchPage() {
   const { state, run, error, refresh, loading, saving, pending, workspace } = useMistWorkspace(), session = useMistSession(), { route, go } = useNav(), editor = useEditor(), toast = useToast();
   const liveSource=React.useRef({state,workspaceId:workspace?.id,revision:workspace?.revision??0});
   liveSource.current={state,workspaceId:workspace?.id,revision:workspace?.revision??0};
-  const [domain, setDomain] = React.useState<Domain>(() => session.hasPermission('qc:fabric_chain:write') && !session.hasPermission('qc:garment_chain:write') ? 'fabric' : 'garment'), [kind, setKind] = React.useState<Kind>('sample');
+  const [domain, setDomain] = React.useState<Domain>(() => session.hasPermission('qc:fabric_chain:write') && !session.hasPermission('qc:garment_chain:write') ? 'fabric' : (preferredDomain({ userId: session.user?.id, workspaceId: workspace?.id, state }) || 'garment')), [kind, setKind] = React.useState<Kind>('sample');
   const domainTabs = useTabNavigation(['fabric', 'garment'] as const, domain);
   const [query, setQuery] = React.useState(''), [stateFilter, setStateFilter] = React.useState<StateFilter>('all'), [owner, setOwner] = React.useState<Owner>('all'), [mode, setMode] = React.useState<'groups' | 'board'>('groups');
   const [selected, setSelected] = useRouteDraft(route.id || ''), [reportTaskId, setReportTaskId] = useRouteDraft(''), [failure, setFailure] = useRouteDraft('');
@@ -144,7 +145,7 @@ export function QcWorkbenchPage() {
   if (editor.spec) return editor.view;
 
   const pick = (task: FulfillmentQcTask) => { setSelected(task.id); setDrawer(true); go('qc-workbench', task.id, { section: task.kind }, { keepScroll: true }); };
-  const changeDomain = (value: Domain) => { setDomain(value); setSelected(''); setStateFilter('all'); go('qc-workbench', undefined, { section: kind }); };
+  const changeDomain = (value: Domain) => { setDomain(value); rememberPreferredDomain(value, { userId: session.user?.id, workspaceId: workspace?.id }); setSelected(''); setStateFilter('all'); go('qc-workbench', undefined, { section: kind }); };
   const changeKind = (value: Kind) => { setKind(value); setSelected(''); setStateFilter('all'); go('qc-workbench', undefined, { section: value }); };
   const act = async (command: FulfillmentCommand, done?: string) => { setFailure(''); setBusy(true); try { await run(command); if (done) toast(done); } catch (e) { setFailure(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); } };
   const sampleQcSources = [emptyOption, ...(state?.fulfillment.samples || []).filter(sample => (sample.source.kind === 'version' || sample.source.kind === 'orderLine') && (sample.source.kind === 'version' ? session.hasPermission('products:write') : session.hasPermission('orders:write'))).map(sample => ({ value: 'sample:' + sample.id, label: [sample.code, sample.name, sample.role ? fulfillmentSampleRoleLabel(sample.role) : '开发样', state ? fulfillmentBranchCode(state, sample.source.kind === 'orderLine' ? sample.source.productionId : undefined) : '', sample.color, sample.size].filter(Boolean).join(' · ') })), ...sourceOptions(state).filter(option => option.value.startsWith('version:') && session.hasPermission('products:write'))];

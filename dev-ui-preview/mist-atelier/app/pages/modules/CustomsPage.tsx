@@ -9,6 +9,7 @@ import { isRecognizedMistInvoice } from '../../../../../server/src/shared/mistWo
 import type { FulfillmentCustoms, FulfillmentShipment } from '../../../../../server/src/shared/mistFulfillment';
 import { useMistWorkspace, type MistWorkspaceContext } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
+import { preferredDomain, rememberPreferredDomain } from '../../runtime/domainPreference';
 import { useNav } from '../../nav';
 import { fmt } from '../../data';
 import { ModuleEditorDialog, ModuleEditorPage, moduleFileIds, type ModuleEditorSpec } from './ModuleWorkbench';
@@ -99,7 +100,7 @@ export function CustomsPage() {
   const lcAll = state ? [...readLetterOfCredits(state).map(lc => ({ type: lcOrderDomain(state, lc) })), ...(state.partialLettersOfCredit ?? []).flatMap(lc => { const order = state.orders.find(row => lc.orderIds.includes(row.id)); return order ? [{ type: order.type }] : []; })] : [];
   const hsAll = state ? readCustomsClassifications(state).filter(c => !c.voided) : [];
   const domainOf = (c: FulfillmentCustoms): Domain => shipmentOf(c)?.domain || 'garment';
-  const domain: Domain = domainChoice || (routed ? domainOf(routed) : undefined) || contextShipment?.domain || (records.some(c => domainOf(c) === 'garment') || !records.some(c => domainOf(c) === 'fabric') ? 'garment' : 'fabric');
+  const domain: Domain = domainChoice || (routed ? domainOf(routed) : undefined) || contextShipment?.domain || preferredDomain({ userId: session.user?.id, workspaceId: workspace?.id, state }) || (records.some(c => domainOf(c) === 'garment') || !records.some(c => domainOf(c) === 'fabric') ? 'garment' : 'fabric');
   const tab: Tab = hasContext ? (tabChoice==='hs'?'hs':'declarations') : tabChoice === 'lc' || tabChoice === 'hs' || !routed ? tabChoice : routed.status === 'draft' ? 'declarations' : tabChoice;
   React.useEffect(()=>{if(tab==='lc'&&!can)setDialog(null);},[tab,can]);
   const inDomain = hasContext ? records : records.filter(c => domainOf(c) === domain);
@@ -117,7 +118,7 @@ export function CustomsPage() {
   const selected = tab === 'lc' ? undefined : rows.find(c => c.id === picked) || (picked ? records.find(c => c.id === picked) : undefined);
 
   const pick = (c: FulfillmentCustoms) => { setPicked(c.id); setDrawer(true); const { view, id: _id, ...target } = route; go(view, c.id, target, { keepScroll: true }); };
-  const changeDomain = (value: Domain) => { setDomainChoice(value); setStatusFilter('all'); setPicked(null); };
+  const changeDomain = (value: Domain) => { setDomainChoice(value); rememberPreferredDomain(value, { userId: session.user?.id, workspaceId: workspace?.id }); setStatusFilter('all'); setPicked(null); };
   const changeTab = (value: Tab) => { setTab(value); setPicked(null); setDrawer(false); };
   const eligibleShipments = () => (f?.shipments || []).filter(s => isOpenShipment(s) && !f!.customs.some(c => c.shipmentId === s.id) && (!hasContext || s.id === route.section));
   const payload = (c: FulfillmentCustoms | undefined, patch: Partial<FulfillmentCustoms>) => ({ ...(c ? { id: c.id } : {}), shipmentId: c?.shipmentId || '', status: c?.status || 'draft', declarationNo: c?.declarationNo || '', broker: c?.broker || '', hsCode: c?.hsCode || '', origin: c?.origin || '', tradeMode: c?.tradeMode || '', declaredAt: c?.declaredAt || '', clearedAt: c?.clearedAt || '', evidence: c?.evidence || '', fileIds: c?.fileIds || [], note: c?.note || '', ...(c?.channel ? { channel: c.channel } : {}), ...patch });

@@ -12,6 +12,7 @@ import type { MistDev, MistFabric, MistState } from '../../../../server/src/shar
 import { IMG, STAGES, STAGE_COLORS } from '../data';
 import { useMistWorkspace } from '../runtime/workspace';
 import { useOptionalMistSession } from '../runtime/auth';
+import { preferredDomain, rememberPreferredDomain } from '../runtime/domainPreference';
 import { defaultMemberId, memberSelectOptions, workspaceMembers } from '../runtime/members';
 import { useNav } from '../nav';
 import { useCompactLayout } from './modules/pageKit';
@@ -46,7 +47,8 @@ export function developmentTabCounts(devs:ReadonlyArray<Pick<MistDev,'values'>>,
 
 /** 当前页签来自路由；切换页签时整页筛选状态随 key 重建，品类、负责人、客户、发起方、阶段、搜索词和页码一并重置。 */
 export function DevListPage(){
-  const {route}=useNav();const tab=developmentListTab(route.section);
+  const {route}=useNav();const {state,workspace}=useMistWorkspace();const session=useOptionalMistSession();
+  const tab:DevelopmentListTab=route.section?developmentListTab(route.section):(preferredDomain({userId:session?.user?.id,workspaceId:workspace?.id,state})||'garment');
   return <DevListTabPage key={tab} tab={tab} />;
 }
 type StageFilter=number|'draft';
@@ -107,7 +109,7 @@ function DevListTabPage({tab}:{tab:DevelopmentListTab}){
   ];
   return <MistPage width={mode==='board'?'wide':undefined}>
     <PageHeader eyebrow={uiText("订单履约 · 开发")} title={uiText("开发与寻样")} actions={canWrite?<Button variant="primary" icon={Plus} disabled={!state||loading} onClick={create}>{tabConfig.create}</Button>:undefined} />
-    <Tabs value={tab} onChange={value=>switchTab(value)} options={DEVELOPMENT_LIST_TABS.map(item=>({value:item.value,label:item.label,count:state?tabCounts[item.value]:undefined}))} />
+    <Tabs value={tab} onChange={value=>{if(value==='garment'||value==='fabric')rememberPreferredDomain(value,{userId:session?.user?.id,workspaceId:workspace?.id});switchTab(value);}} options={DEVELOPMENT_LIST_TABS.map(item=>({value:item.value,label:item.label,count:state?tabCounts[item.value]:undefined}))} />
     {(failure||error)&&<FailureNotice title={"操作未完成"} detail={failure||error} />}
     {pending&&!saving&&<div className="mist-section"><Banner tone="warn" title={uiText("原操作结果尚待核对")} actions={recovery}>{uiText("已保留原请求，请先核对后再继续操作。")}</Banner></div>}
     {state&&domain&&mode!=='board'&&<Pipeline<StageFilter> value={stage} onChange={chooseStage} items={[{value:-1,label:'全部',count:scoped.length,color:'var(--mist-ink-2)'},...STAGES.map((label,index)=>({value:index,label,count:scoped.filter(dev=>dev.stage===index).length,color:STAGE_COLORS[index]})),{value:'draft',label:'草稿',count:draftRows.length,color:'var(--mist-ink-3)'}]} />}

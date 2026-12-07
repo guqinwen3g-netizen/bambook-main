@@ -14,6 +14,7 @@ import { isPendingFinanceMistInvoice, isRecognizedMistInvoice, type MistState, t
 import type { FulfillmentDocument, FulfillmentShipment } from '../../../../../server/src/shared/mistFulfillment';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
+import { preferredDomain, rememberPreferredDomain } from '../../runtime/domainPreference';
 import { useNav } from '../../nav';
 import { fmt } from '../../data';
 import { ModuleEditorDialog, type ModuleEditorSpec, type ModuleField } from './ModuleWorkbench';
@@ -85,7 +86,7 @@ export function DocumentCenterPage() {
   const docs = (f?.documents || []).filter(d => !hasContext || d.shipmentId === route.section);
   const routed = docs.find(d => d.id === route.id);
   const domainOf = (d: FulfillmentDocument): Domain => shipmentOf(d)?.domain || 'garment';
-  const domain: Domain = domainChoice || (routed ? domainOf(routed) : undefined) || contextShipment?.domain || (docs.some(d => domainOf(d) === 'garment') || !docs.some(d => domainOf(d) === 'fabric') ? 'garment' : 'fabric');
+  const domain: Domain = domainChoice || (routed ? domainOf(routed) : undefined) || contextShipment?.domain || preferredDomain({ userId: session.user?.id, workspaceId: workspace?.id, state }) || (docs.some(d => domainOf(d) === 'garment') || !docs.some(d => domainOf(d) === 'fabric') ? 'garment' : 'fabric');
   const inDomain = hasContext ? docs : docs.filter(d => domainOf(d) === domain);
   const needle = query.trim().toLowerCase();
   const orderCode = (id: string) => state?.orders.find(o => o.id === id)?.code || '';
@@ -148,7 +149,7 @@ export function DocumentCenterPage() {
   }
 
   const pick = (d: FulfillmentDocument) => { setPicked(d.id); setDrawer(true); const { view, id: _id, ...target } = route; go(view, d.id, target, { keepScroll: true }); };
-  const changeDomain = (value: Domain) => { setDomainChoice(value); setStatusFilter('active'); setPicked(null); };
+  const changeDomain = (value: Domain) => { setDomainChoice(value); rememberPreferredDomain(value, { userId: session.user?.id, workspaceId: workspace?.id }); setStatusFilter('active'); setPicked(null); };
   const shipments = (f?.shipments || []).filter(s => s.state !== 'cancelled' && (!hasContext || s.id === route.section));
   const conditionalDueOrderIds=(state?.orders||[]).filter(order=>!order.replacementSource&&shipmentReceivableDueCondition(order.governance?.contract)).map(order=>order.id);
   const fixedDueOrderIds=(state?.orders||[]).filter(order=>!order.replacementSource&&!conditionalDueOrderIds.includes(order.id)).map(order=>order.id);

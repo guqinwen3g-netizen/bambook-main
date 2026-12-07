@@ -22,6 +22,7 @@ import { supplierBusinessDay, productionSupplierUnavailableReason } from '../../
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useOptionalMistReviews } from '../../runtime/reviews';
 import { useMistSession } from '../../runtime/auth';
+import { preferredDomain, rememberPreferredDomain } from '../../runtime/domainPreference';
 import { useNav } from '../../nav';
 import { ModuleEditorDialog, ModuleEditorPage, moduleFileIds, moduleSignature, signatureField, type ModuleEditorSpec } from './ModuleWorkbench';
 import { useRecordAttachment, choiceField, deliveryTargetPayload, emptyOption, Events, exportRecords, field, localNow, number, parseRolls, parseSource, RecordFiles, SourceLink, sourceOptions, status, text, today, useEditor } from './fulfillmentKit';
@@ -109,7 +110,7 @@ export function ProcurementPage() {
   const all = state?.fulfillment.purchases || [];
   const inScope = all.filter(p => !route.orderLineId || (!!sourceLine && p.lineId === sourceLine.id && p.orderId === sourceLine.orderId));
   const routed = all.find(p => p.id === route.id);
-  const domain: Domain = domainChoice || routedRfq?.domain || routed?.domain || sourceOrder?.type || (inScope.some(p => p.domain === 'garment') || !inScope.some(p => p.domain === 'fabric') ? 'garment' : 'fabric');
+  const domain: Domain = domainChoice || routedRfq?.domain || routed?.domain || sourceOrder?.type || preferredDomain({ userId: session.user?.id, workspaceId: workspace?.id, state }) || (inScope.some(p => p.domain === 'garment') || !inScope.some(p => p.domain === 'fabric') ? 'garment' : 'fabric');
   const domainRows = inScope.filter(p => p.domain === domain);
   const entry: Entry = entryChoice || (routed && routed.domain === domain ? entryOf(routed) : domainRows.some(p => entryOf(p) === 'purchase') || !domainRows.some(p => entryOf(p) === 'processing') ? 'purchase' : 'processing');
   const entryRows = domainRows.filter(p => entryOf(p) === entry);
@@ -133,7 +134,7 @@ export function ProcurementPage() {
   if (dialog?.sections?.length && canDialog) return <ModuleEditorPage spec={dialog} onClose={()=>setDialog(null)}/>;
 
   const pick = (purchase: FulfillmentPurchase) => { setPicked(purchase.id); setDrawer(true); const { view, id: _id, ...target } = route; go(view, purchase.id, target, { keepScroll: true }); };
-  const changeDomain = (value: Domain) => { setDomainChoice(value); setEntryChoice(null); setStageFilter('all'); setPicked(null); };
+  const changeDomain = (value: Domain) => { setDomainChoice(value); rememberPreferredDomain(value, { userId: session.user?.id, workspaceId: workspace?.id }); setEntryChoice(null); setStageFilter('all'); setPicked(null); };
   const changeEntry = (value: Entry) => { setEntryChoice(value); setStageFilter('all'); setPicked(null); };
   // sup16：直接动作成功后给出提示。
   const toast = useToast();
