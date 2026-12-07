@@ -448,7 +448,7 @@ function SampleDetail({ row, state, day, can, locked, commercialSources, onMove,
           { label: '移位', onClick: () => onMove(sample, 'move'), hidden: !!why(sample, 'move') },
           { label: '退还工厂', onClick: () => onMove(sample, 'returnFactory'), hidden: !!why(sample, 'returnFactory') },
           { label: '报废', onClick: () => onMove(sample, 'scrap'), hidden: !!why(sample, 'scrap') },
-          { label: '删除', onClick: () => onDelete(sample), hidden: !!sampleDeleteBlocker(state, sample) },
+          { label: '删除', onClick: () => onDelete(sample), reason: sampleDeleteBlocker(state, sample) || false },
         ]} />}
         {(sample.source.kind === 'version'||sample.source.kind==='orderLine') && (state.fulfillment.qcTasks.some(task=>task.sampleId===sample.id) || session.hasPermission(sample.source.kind==='version'?'products:write':'orders:write')) && <Button onClick={() => onQc(sample)}>{uiText("查看 / 发起本样品QC")}</Button>}
         {row.samples.length>1&&can&&<Button icon={Pencil} disabled={locked} onClick={()=>onEdit(sample)}>{uiText('编辑资料')}</Button>}
