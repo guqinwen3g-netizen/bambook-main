@@ -2,7 +2,7 @@ import {shippingSampleSourceSnapshot} from './mistShipmentSampleCustody';
 import { fixture as professionalFixture } from '../mist/__tests__/professionalFulfillment';
 import { describe, expect, it } from 'vitest';
 import { applyMistCommand, createMistState, type MistContext, type MistState } from './mistWorkspace';
-import { createFulfillmentState, applyFulfillmentCommand, getFulfillmentReviews, fulfillmentPositions, assertProductionTransition, type FulfillmentCommand, type FulfillmentPurchase } from './mistFulfillment';
+import { createFulfillmentState, applyFulfillmentCommand, fulfillmentSourceLabel, getFulfillmentReviews, fulfillmentPositions, assertProductionTransition, type FulfillmentCommand, type FulfillmentPurchase } from './mistFulfillment';
 import { openReturnCharges } from './mistReturnCharges';
 import { applyPlatformCommand } from './mistPlatform';
 
@@ -485,5 +485,26 @@ describe('sample borrower account binding',()=>{
   const sBasis=f.run({type:'fulfillment.samples.create',payload:{name:'定口径样',category:'面料',form:'船样',quantity:1,unit:'米',location:'A',size:'',color:'',source:{kind:'manual',description:'船样'},fileIds:[],note:''}}).id!;
   f.root.fulfillment.samples.find(s=>s.id===sBasis)!.shippingQuantityBasis={kind:'independent',evidence:'ok',independentSource:'extra',fileIds:[],actor:'业务员',at:f.ctx.now,sourceSnapshot:{shipmentId:'sh',shipmentRevision:1}} as any;
   expect(()=>f.run({type:'fulfillment.samples.delete',payload:{id:sBasis}})).toThrow(/数量口径/);
+ });
+ it('disambiguates duplicate order line styles and exposes production and purchase codes in source labels',()=>{
+  const f=setup();
+  const orderId='ord-fab',lineA='line-a',lineB='line-b',lineC='line-c';
+  f.root.orders.push({id:orderId,code:'SO-F-2026-0001',type:'fabric'} as any);
+  f.root.orderLines.push(
+   {id:lineA,orderId,name:'藏青斜纹',style:'144750',qty:100,unit:'米',price:20,img:'swatch',made:0,qc:0} as any,
+   {id:lineB,orderId,name:'米白斜纹',style:'144750',qty:100,unit:'米',price:20,img:'swatch',made:0,qc:0} as any,
+   {id:lineC,orderId,name:'米白斜纹',style:'144750',qty:100,unit:'米',price:20,img:'swatch',made:0,qc:0} as any,
+  );
+  f.root.fulfillment.purchases.push(
+   {id:'po-1',code:'PO-2026-0001'} as any,
+   {id:'po-2',code:'PO-2026-0002'} as any,
+  );
+  f.root.productions.push(
+   {id:'prod-1',orderId,lineId:lineA,order:'SO-F-2026-0001',code:'PROD-1',sourcePurchaseId:'po-1',name:'藏青斜纹',factory:'华东染厂',qty:100,due:'2026-12-01',pct:0,img:'swatch',col:'cut'} as any,
+   {id:'prod-2',orderId,lineId:lineB,order:'SO-F-2026-0001',code:'PROD-2',sourcePurchaseId:'po-2',name:'米白斜纹',factory:'苏南染厂',qty:100,due:'2026-12-01',pct:0,img:'swatch',col:'cut'} as any,
+  );
+  expect(fulfillmentSourceLabel(f.root,{kind:'orderLine',orderId,lineId:lineA,productionId:'prod-1'})).toBe('SO-F-2026-0001 · 144750 藏青斜纹 · PROD-1 / PO-2026-0001');
+  expect(fulfillmentSourceLabel(f.root,{kind:'orderLine',orderId,lineId:lineB,productionId:'prod-2'})).toBe('SO-F-2026-0001 · #2 144750 米白斜纹 · PROD-2 / PO-2026-0002');
+  expect(fulfillmentSourceLabel(f.root,{kind:'orderLine',orderId,lineId:lineC})).toBe('SO-F-2026-0001 · #3 144750 米白斜纹');
  });
 });

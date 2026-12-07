@@ -396,3 +396,26 @@ it('shows delete action for scrapped samples with no custody/QC and dispatches f
  await act(async()=>getByRole(dialog,'button',{name:'确认删除'}).click());
  expect(store.run).toHaveBeenCalledWith({type:'fulfillment.samples.delete',payload:{id:sample.id,reason:'清理测试废弃样'}});
 });
+it('distinguishes sibling order lines with the same style code and shows production and PO codes in details',()=>{
+ const s=store.state!;
+ s.orders.push({id:'ord-dup',code:'SO-F-2026-0001',type:'fabric'} as any);
+ s.orderLines.push(
+  {id:'dup-l1',orderId:'ord-dup',name:'藏青全棉斜纹',style:'144750',qty:200,unit:'米',price:20,img:'swatch',made:0,qc:0},
+  {id:'dup-l2',orderId:'ord-dup',name:'米白全棉斜纹',style:'144750',qty:200,unit:'米',price:20,img:'swatch',made:0,qc:0},
+ );
+ s.fulfillment.purchases.push({id:'dup-po1',code:'PO-2026-0001'} as any,{id:'dup-po2',code:'PO-2026-0002'} as any);
+ s.productions.push(
+  {id:'dup-p1',orderId:'ord-dup',lineId:'dup-l1',order:'SO-F-2026-0001',code:'PROD-101',sourcePurchaseId:'dup-po1',name:'藏青全棉斜纹',factory:'华东染厂',qty:200,due:'2026-12-20',pct:0,img:'swatch',col:'cut'},
+  {id:'dup-p2',orderId:'ord-dup',lineId:'dup-l2',order:'SO-F-2026-0001',code:'PROD-102',sourcePurchaseId:'dup-po2',name:'米白全棉斜纹',factory:'苏南染厂',qty:200,due:'2026-12-20',pct:0,img:'swatch',col:'cut'},
+ );
+ const smp1={...fabric('smp-dup-1','先锋样','米',2,2),name:'藏青斜纹样',source:{kind:'orderLine' as const,orderId:'ord-dup',lineId:'dup-l1',productionId:'dup-p1'}};
+ const smp2={...fabric('smp-dup-2','先锋样','米',2,2),name:'米白斜纹样',source:{kind:'orderLine' as const,orderId:'ord-dup',lineId:'dup-l2',productionId:'dup-p2'}};
+ s.fulfillment.samples.push(smp1,smp2);
+ render(smp1.id);
+ expect(host.textContent).toContain('SO-F-2026-0001 · 144750 藏青全棉斜纹 · PROD-101 / PO-2026-0001');
+ expect(host.textContent).toContain('SO-F-2026-0001 · 144750 米白全棉斜纹 · PROD-102 / PO-2026-0002');
+ expect(host.textContent).toContain('生产单');
+ expect(host.textContent).toContain('PROD-101 · 华东染厂');
+ expect(host.textContent).toContain('对应采购');
+ expect(host.textContent).toContain('PO-2026-0001');
+});
