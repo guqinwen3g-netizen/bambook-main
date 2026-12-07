@@ -91,7 +91,7 @@ export function shipmentBatchFixture(sales = 'sales') {
   });
   state.fulfillment.warehouses.push({
     id: batchWarehouse, code: 'MOCK-W', name: '模拟成品仓', address: '模拟仓址', active: true,
-    createdAt: context.now, createdBy: context.actorName,
+    createdAt: context.now, updatedAt: context.now,
   });
   const orderId = run({
     type: 'order.create',
