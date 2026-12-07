@@ -314,6 +314,11 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 .mist-tr[data-clickable]:hover { background: var(--mist-card-2); }
 .mist-tr[aria-selected="true"] { background: var(--mist-accent-tint); }
 .mist-tr[aria-selected="true"]::before { content: ""; position: absolute; left: 0; top: 16px; bottom: 16px; width: 3px; border-radius: 0 3px 3px 0; background: var(--mist-accent); }
+.mist-card > .mist-table:last-child > .mist-tr:last-child,
+.mist-card > .mist-table-scroll:last-child > .mist-table > .mist-tr:last-child,
+.mist-card > .mist-table-scroll:last-child { border-bottom-left-radius: var(--mist-r-card); border-bottom-right-radius: var(--mist-r-card); }
+.mist-card > .mist-table:first-child > .mist-tr:first-child,
+.mist-card > .mist-table-scroll:first-child > .mist-table > .mist-tr:first-child { border-top-left-radius: var(--mist-r-card); border-top-right-radius: var(--mist-r-card); }
 .mist-cell-r { text-align: right; justify-content: flex-end; }
 .mist-cell-sub { display: block; font-size: var(--mist-text-xs); color: var(--mist-ink-3); margin-top: 3px; white-space: nowrap; }
 .mist-cell-strong { font-weight: var(--mist-fw-medium); }
