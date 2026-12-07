@@ -652,6 +652,13 @@ export type FulfillmentCommand = ProductionIntakeCommand | ReplacementExportComm
         note: string;
     };
 } | {
+    type: 'fulfillment.qc.cancel';
+    payload: {
+        id: string;
+        reason?: string;
+        sourceKind?: 'version' | 'orderLine';
+    };
+} | {
     type: 'fulfillment.procurement.save';
     payload: PurchaseInput & {
         id?: string;
@@ -944,6 +951,8 @@ export function fulfillmentCommandPermission(command: FulfillmentCommand): strin
         return `qc:${command.payload.domain}_chain:write`;
     if (command.type === 'fulfillment.qc.request')
         return command.payload.source.kind === 'version' ? 'products:write' : 'orders:write';
+    if (command.type === 'fulfillment.qc.cancel')
+        return command.payload.sourceKind === 'version' ? 'products:write' : 'orders:write';
     if (command.type.startsWith('fulfillment.qc.'))
         return 'orders:write';
     if (command.type === 'fulfillment.procurement.decide' || command.type === 'fulfillment.procurement.amend.decide')
@@ -1304,6 +1313,13 @@ export function sampleDeleteBlocker(root: { devs?: Array<{ sampleReferences?: Ar
     const moves = root.fulfillment.sampleMovements.filter(m => m.sampleId === sample.id);
     if (moves.some(m => !['receive', 'move', 'scrap'].includes(m.kind) || m.shipmentLink || m.incomingTransfer || m.referenceTransfer || m.commercialLoan || m.commercialReturn))
         return '已发生借出、寄送或退厂等流转的样品不能删除';
+    return null;
+}
+export function qcCancelBlocker(root: { fulfillment: FulfillmentState }, task: FulfillmentQcTask): string | null {
+    if (!['sample', 'production', 'patrol'].includes(task.kind)) return '来料检验或退货隔离任务不能直接取消';
+    if (!['pending', 'working'].includes(task.state)) return '当前状态的 QC 任务不能取消';
+    if (task.reportIds.length > 0 || root.fulfillment.qcReports.some(r => r.taskId === task.id)) return '已提交检验报告的 QC 任务不能取消';
+    if (task.businessConfirmation || task.businessContinued || task.dispositions?.length) return '已有业务确认或处置记录的 QC 任务不能取消';
     return null;
 }
 /** 取消出运前须先撤销的事实；服务端拦截与出运页按钮提示共用同一组文字。 */
@@ -1790,6 +1806,8 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             if(['sampleLoan','commercialLoan','commercialReturn','commercialHolds','reservationIds'].some(key=>Object.prototype.hasOwnProperty.call(p,key)))fail('商业借样占用由系统按原实物建立');
             if(p.kind!=='lend'&&p.commercialSources!==undefined)fail('归还或移位不得改选原商业借出来源');
             const custodyBlocker=shippingSampleMovementBlocker(root as MistState,s,p.kind);if(custodyBlocker)fail(custodyBlocker,'PRECONDITION');
+            if (p.kind === 'scrap' && f.qcTasks.some(t => t.sampleId === s.id && ['pending', 'working'].includes(t.state)))
+                fail('该样品尚有未完成的 QC 任务，请先取消 QC 任务后再报废', 'PRECONDITION');
             // Only the dedicated case command can establish exact factory custody and parcel cost.
             if(s.source.kind==='developmentIncoming'&&!['move','scrap'].includes(p.kind)&&!options?.developmentIncomingCustody)fail('开发来样请从开发案办理寄厂与原样退回','PRECONDITION');
             let quantity = p.kind === 'move' ? 0 : qty(p.quantity);
@@ -1866,6 +1884,17 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             f.qcTasks.push({ id, code: code('QC', f.qcTasks, ctx), source: s, ...(sample ? { sampleId: sample.id } : {}), domain: p.domain, kind: p.kind, factory: text(p.factory, '工厂'), location: text(p.location, '检查地点'), contact: text(p.contact, '联系人', false), due: day(p.due, '预期检查日'), requestedBy: ctx.actorName, requesterId: ctx.actorId, assignee: '', state: 'pending', reportIds: [], createdAt: ctx.now });
             audit(root, ctx, 'qc', id, '已发起准确来源QC', { view: 'qc-workbench', id });
             return { id };
+        }
+        case 'fulfillment.qc.cancel': {
+            const t = get(f.qcTasks, p.id, 'QC任务');
+            if (p.sourceKind && p.sourceKind !== t.source.kind) fail('QC 来源类型不一致');
+            const blocker = qcCancelBlocker(root, t);
+            if (blocker) fail(blocker, 'PRECONDITION');
+            const idx = f.qcTasks.findIndex(item => item.id === t.id);
+            if (idx >= 0) f.qcTasks.splice(idx, 1);
+            const reason = text(p.reason || '', '取消原因', false);
+            audit(root, ctx, 'qc', t.id, reason ? `取消 QC 任务 ${t.code}（${reason}）` : `取消 QC 任务 ${t.code}`);
+            return { id: t.id, cancelled: true };
         }
         case 'fulfillment.qc.patrol': {
             // A QC-initiated in-line or final inspection on a released branch; it reports like a production check but never replaces one.

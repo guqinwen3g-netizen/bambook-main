@@ -507,4 +507,24 @@ describe('sample borrower account binding',()=>{
   expect(fulfillmentSourceLabel(f.root,{kind:'orderLine',orderId,lineId:lineB,productionId:'prod-2'})).toBe('SO-F-2026-0001 · #2 144750 米白斜纹 · PROD-2 / PO-2026-0002');
   expect(fulfillmentSourceLabel(f.root,{kind:'orderLine',orderId,lineId:lineC})).toBe('SO-F-2026-0001 · #3 144750 米白斜纹');
  });
+ it('blocks scrapping samples with active QC and allows cancelling unreported QC tasks to unlock scrap/delete',()=>{
+  const f=setup();
+  const sid=f.run({type:'fulfillment.samples.create',payload:{name:'待检样',category:'面料',form:'米样',quantity:2,unit:'米',location:'A',size:'',color:'',source:{kind:'manual',description:'留样'},fileIds:[],note:''}}).id!;
+  f.root.devs.push({id:'dev-qc',code:'DEV-QC',values:{domain:'fabric'},versionIds:['ver-qc']} as any);
+  f.root.versions.push({id:'ver-qc',devId:'dev-qc',label:'V1',returnedAt:f.ctx.now} as any);
+  const sVer=f.run({type:'fulfillment.samples.create',payload:{name:'返样布',category:'面料',form:'米样',quantity:1,unit:'米',location:'A',size:'',color:'',source:{kind:'version',devId:'dev-qc',versionId:'ver-qc'},fileIds:[],note:''}}).id!;
+  const qcId=f.run({type:'fulfillment.qc.request',payload:{source:{kind:'version',devId:'dev-qc',versionId:'ver-qc'},sampleId:sVer,domain:'fabric',kind:'sample',factory:'染厂',location:'A',contact:'',due:'2026-10-20'}}).id!;
+  expect(()=>f.run({type:'fulfillment.samples.move',payload:{id:sVer,kind:'scrap',quantity:1,person:'',location:'',note:'误操作'}})).toThrow(/未完成的 QC/);
+  expect(()=>f.run({type:'fulfillment.samples.delete',payload:{id:sVer}})).toThrow(/QC/);
+  f.run({type:'fulfillment.qc.cancel',payload:{id:qcId,reason:'样品登记有误需清理',sourceKind:'version'}});
+  expect(f.root.fulfillment.qcTasks.some(t=>t.id===qcId)).toBe(false);
+  f.run({type:'fulfillment.samples.move',payload:{id:sVer,kind:'scrap',quantity:1,person:'',location:'',note:'报废'}});
+  f.run({type:'fulfillment.samples.delete',payload:{id:sVer,reason:'清理'}});
+  expect(f.root.fulfillment.samples.some(s=>s.id===sVer)).toBe(false);
+  void sid;
+
+  const qcReported=f.run({type:'fulfillment.qc.request',payload:{source:{kind:'version',devId:'dev-qc',versionId:'ver-qc'},sampleId:f.run({type:'fulfillment.samples.create',payload:{name:'返样布2',category:'面料',form:'米样',quantity:1,unit:'米',location:'A',size:'',color:'',source:{kind:'version',devId:'dev-qc',versionId:'ver-qc'},fileIds:[],note:''}}).id!,domain:'fabric',kind:'sample',factory:'染厂',location:'A',contact:'',due:'2026-10-20'}}).id!;
+  f.root.fulfillment.qcTasks.find(t=>t.id===qcReported)!.state='reported';
+  expect(()=>f.run({type:'fulfillment.qc.cancel',payload:{id:qcReported,sourceKind:'version'}})).toThrow(/当前状态/);
+ });
 });

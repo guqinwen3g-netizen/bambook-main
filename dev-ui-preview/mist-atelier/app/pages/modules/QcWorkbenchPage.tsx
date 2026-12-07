@@ -10,7 +10,7 @@ import {fabricQcFacts,type FabricFactDraft} from '../fabricQcFacts';
 import type { MistCommand, MistQc, MistState } from '../../../../../server/src/shared/mistWorkspace';
 import {stableJson} from '../../../../../server/src/shared/stableJson';
 import type { FulfillmentCommand, FulfillmentQcReport, FulfillmentQcTask } from '../../../../../server/src/shared/mistFulfillment';
-import { fulfillmentQcSourceBlocker, fulfillmentSampleRoleLabel, fulfillmentSourceLabel } from '../../../../../server/src/shared/mistFulfillment';
+import { fulfillmentQcSourceBlocker, fulfillmentSampleRoleLabel, fulfillmentSourceLabel, qcCancelBlocker } from '../../../../../server/src/shared/mistFulfillment';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
 import { useNav } from '../../nav';
@@ -215,6 +215,18 @@ export function QcWorkbenchPage() {
   const patrolSpec = (): ModuleEditorSpec => ({ title: '新建巡检', submitLabel: '新建巡检', fields: [field('productionId', '生产分支', 'select', true, [emptyOption, ...(state?.productions || []).filter(job => !job.closed && state?.orders.find(o => o.id === job.orderId)?.type === domain && state.fulfillment.productionFacts?.some(fact => fact.productionId === job.id && fact.release)).map(job => ({ value: job.id, label: `${job.code} · ${job.factory}` }))]), field('purpose', '巡检目的', 'select', true, [emptyOption, ...['中期巡检', '尾期检验', '复查整改', '首件确认'].map(value => ({ value, label: value }))]), field('location', '检查地点'), field('contact', '现场联系人', 'text', false), field('due', '预计检查日', 'date')], initialValues: { productionId: '', purpose: '', location: '', contact: '', due: today() },
     submit: async values => { const saved = await run({ type: 'fulfillment.qc.patrol', payload: { productionId: text(values, 'productionId'), purpose: text(values, 'purpose'), location: text(values, 'location'), contact: text(values, 'contact'), due: text(values, 'due') } }); setKind('patrol'); setSelected(String(saved.result.id || '')); } });
   const continueSpec = (task: FulfillmentQcTask): ModuleEditorSpec => {const baseline=decisionFingerprint(task),workspaceId=workspace?.id;return { title: task.kind === 'production' ? '确认继续生产' : '业务确认继续', submitLabel: task.kind === 'production' ? '确认继续生产' : '确认继续', fields: [field('note', '业务处理与恢复依据', 'textarea')], initialValues: { note: '' }, submit: values => runDecision(task.id,baseline,workspaceId,{ type: 'fulfillment.qc.continue', payload: { id: task.id, note: text(values, 'note') } }) };};
+  const cancelSpec = (task: FulfillmentQcTask): ModuleEditorSpec => ({
+    title: `取消 QC 任务 · ${task.code}`,
+    submitLabel: '确认取消',
+    fields: [field('reason', '取消原因', 'text', false)],
+    initialValues: { reason: '' },
+    submit: async values => {
+      await run({ type: 'fulfillment.qc.cancel', payload: { id: task.id, reason: text(values, 'reason'), sourceKind: task.source.kind } });
+      toast(`已取消 ${task.code}`);
+      setSelected('');
+      setDrawer(false);
+    },
+  });
 
   const metrics = { fabric: qcDomainMetrics(all, 'fabric', state || undefined), garment: qcDomainMetrics(all, 'garment', state || undefined) };
   const stateCount = (value: StateFilter) => value === 'all' ? searched.length : searched.filter(t => t.state === value).length;
@@ -260,6 +272,7 @@ export function QcWorkbenchPage() {
         onContinue={() => setDialog(continueSpec(current))}
         onTransfer={() => setDialog(transferSpec(current))}
         onReschedule={() => setDialog(rescheduleSpec(current))}
+        onCancel={!qcCancelBlocker(state, current) && (current.source.kind === 'version' ? session.hasPermission('products:write') : session.hasPermission('orders:write')) ? () => setDialog(cancelSpec(current)) : undefined}
         canRelease={session.hasPermission('inventory:write')}
         onRelease={() => setDialog(releaseSpec(current))}
         onBack={sourceSample ? () => go('samples', sourceSample.id, sourceSample.role === 'shipping' && sourceSample.shipmentId ? { section: 'shipment:' + sourceSample.shipmentId, productionId: sourceSample.source.kind === 'orderLine' ? sourceSample.source.productionId : undefined } : sourceSample.source.kind === 'orderLine' ? {productionId:sourceSample.source.productionId} : {}) : undefined}
@@ -317,9 +330,9 @@ export function QcWorkbenchPage() {
   </MistPage>;
 }
 
-function QcTaskDetail({ task, state, me, canQc, canBusiness, canRelease, locked, onClaim, onReport, onConfirm, onContinue, onTransfer, onReschedule, onRelease, onBack, backLabel }: {
+function QcTaskDetail({ task, state, me, canQc, canBusiness, canRelease, locked, onClaim, onReport, onConfirm, onContinue, onTransfer, onReschedule, onCancel, onRelease, onBack, backLabel }: {
   task: FulfillmentQcTask; state: MistState; me: string; canQc: boolean; canBusiness: boolean; canRelease?: boolean; locked: boolean; onRelease?: () => void;
-  onClaim: () => void; onReport: () => void; onConfirm: () => void; onContinue: () => void; onTransfer: () => void; onReschedule: () => void; onBack?: () => void; backLabel: string;
+  onClaim: () => void; onReport: () => void; onConfirm: () => void; onContinue: () => void; onTransfer: () => void; onReschedule: () => void; onCancel?: () => void; onBack?: () => void; backLabel: string;
 }) {
   const reports = state.fulfillment.qcReports.filter(report => report.taskId === task.id).slice().reverse();
   const sourceBlocker = fulfillmentQcSourceBlocker(state, task.source);
@@ -372,10 +385,11 @@ function QcTaskDetail({ task, state, me, canQc, canBusiness, canRelease, locked,
         { label: '改期', icon: CalendarClock, onClick: onReschedule, reason: handoverReason('改期'), hidden: !canQc || task.state === 'reported' },
       ]} />
     </DetailBlock>}
-    {canBusiness && (confirmable || continuable) && <DetailBlock title={uiText("业务接续")}>
+    {(canBusiness && (confirmable || continuable) || !!onCancel) && <DetailBlock title={uiText(canBusiness && (confirmable || continuable) ? "业务接续" : "任务管理")}>
       <ActionBar busy={locked} actions={[
-        { label: externalCustomer(task, state) ? '记录客户确认' : '记录需求方确认', onClick: onConfirm, reason: canBusiness ? false : externalCustomer(task, state) ? '由业务员记录客户决定' : '由业务员记录需求方决定', hidden: !confirmable },
-        { label: task.kind === 'production' ? '确认继续生产' : '业务确认继续', onClick: onContinue, reason: canBusiness ? false : '由业务员确认恢复', hidden: !continuable, primary: true },
+        { label: externalCustomer(task, state) ? '记录客户确认' : '记录需求方确认', onClick: onConfirm, reason: canBusiness ? false : externalCustomer(task, state) ? '由业务员记录客户决定' : '由业务员记录需求方决定', hidden: !canBusiness || !confirmable },
+        { label: task.kind === 'production' ? '确认继续生产' : '业务确认继续', onClick: onContinue, reason: canBusiness ? false : '由业务员确认恢复', hidden: !canBusiness || !continuable, primary: true },
+        ...(onCancel ? [{ label: '取消 QC 任务', onClick: onCancel }] : []),
       ]} />
     </DetailBlock>}
     {task.kind === 'incoming' && task.incoming && <DetailBlock title={uiText('来料放行')}>
