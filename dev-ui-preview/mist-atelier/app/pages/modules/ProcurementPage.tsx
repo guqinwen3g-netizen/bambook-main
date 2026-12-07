@@ -14,6 +14,7 @@ import { CheckCircle2, Download, FileSignature, Layers, PackageCheck, Pencil, Pl
 import { Banner, Button, Card, Checklist, DataTable, Dropdown, EmptyState, Facts, MistPage, Mono, PageHeader, Pill, Pipeline, SearchField, Segmented, Tabs, TextLink, Timeline, Toolbar, useToast, type Column, type Tone } from '../../../../../components/mist';
 import { MistCommandError, lineAmount, type MistCommand, type MistOrderLine, type MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { breakdownSummary, type OrderLineBreakdown } from '../../../../../server/src/shared/mistOrderBreakdown';
+import { orderLineSampleGateSummary } from '../../../../../server/src/shared/mistOrderSampleGate';
 import type { FulfillmentPurchase, FulfillmentReceipt, FulfillmentReceiptReturn } from '../../../../../server/src/shared/mistFulfillment';
 import { fulfillmentPositions, fulfillmentProductionFact, fulfillmentSourceLabel, purchaseAmendmentText, purchaseGroupMembers, receiptRejectionBlocker, receiptReversalBlocker, receiptReturnedQuantity } from '../../../../../server/src/shared/mistFulfillment';
 import { prepaymentTransferTargets, purchaseContractMinor, purchasePayableReadback, purchasePrepaymentReadback, supplierSettlements } from '../../../../../server/src/shared/mistPayables';
@@ -519,6 +520,7 @@ function PurchaseDetail({ purchase: p, state, incoming, day, me, can, canApprove
       ...(srcLine?.style ? [{ label: '品号 / 款号', value: <Mono>{srcLine.style}</Mono> }] : []),
       ...(customerPo ? [{ label: '客户 PO 号', value: <Mono>{customerPo}</Mono> }] : []),
       ...(specText ? [{ label: '色号与规格', value: specText }] : []),
+      ...(p.kind !== 'material' && srcLine ? [{ label: '样品要求', value: orderLineSampleGateSummary(p.domain, srcLine.sampleGate) }] : []),
       { label: '供应商', value: p.supplier },
       { label: '数量 × 单价', value: `${p.quantity} ${p.unit} × ${p.price} ${p.currency}` },
       { label: '付款条件', value: p.terms || '未填' },

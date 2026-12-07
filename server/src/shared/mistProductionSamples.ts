@@ -3,6 +3,7 @@ import {MistCommandError} from './mistWorkspace';
 /** Exact physical sample evidence for a production branch. */
 import type { MistProduction, MistState } from './mistWorkspace';
 import type { FulfillmentSampleRole } from './mistFulfillment';
+import { isOrderLineSampleRoleRequired } from './mistOrderSampleGate';
 import { parseColors, type OrderLineBreakdown } from './mistOrderBreakdown';
 
 export type ProductionSampleEvidence = {
@@ -11,7 +12,7 @@ export type ProductionSampleEvidence = {
   size?: string; quantity?: number; unit?: string; sizeQuantities?:Array<{size:string;quantity:number}>;
 };
 export type ProductionSampleRequirement = {
-  key: string; label: string; ok: boolean; sampleId?: string; sampleCode?: string; taskId?: string;
+  key: string; label: string; ok: boolean; waived?: boolean; sampleId?: string; sampleCode?: string; taskId?: string;
   reason: string;
   evidence?: ProductionSampleEvidence;
 };
@@ -19,6 +20,13 @@ const normalized = (value: string) => value.normalize('NFC').trim().replace(/\s+
 
 export function productionSampleRequirements(state: MistState, branch: MistProduction, role: FulfillmentSampleRole, shipmentId?: string): ProductionSampleRequirement[] {
   const f = state.fulfillment;
+  const order = state.orders.find(row => row.id === branch.orderId);
+  const orderLine = state.orderLines.find(row => row.id === branch.lineId && row.orderId === branch.orderId);
+  if (order && !isOrderLineSampleRoleRequired(order.type, orderLine?.sampleGate, role)) {
+    const label = role === 'pioneer' ? '先锋样' : role === 'pp' ? '产前样' : role === 'head' ? '匹头样' : '船样';
+    const note = orderLine?.sampleGate?.note?.trim();
+    return [{ key: 'sample:waived', label: '', ok: true, waived: true, reason: note ? `已豁免（${note}）` : `已豁免（免${label}）` }];
+  }
   let materialPlan='';
   if(role==='pp'){try{materialPlan=garmentMaterialFingerprint(state,branch.orderId,branch.lineId);}catch(error){if(!(error instanceof MistCommandError))throw error;materialPlan='missing-material-plan';}}
   let samples = f.samples.filter(sample => sample.role === role && sample.source.kind === 'orderLine'
@@ -41,7 +49,7 @@ export function productionSampleRequirements(state: MistState, branch: MistProdu
       : task.businessContinued?.reportId !== report.id ? '待业务确认' : '已确认';
     return { key, label, ok, reason, sampleId: sample.id, sampleCode: sample.code, taskId: task?.id, evidence };
   };
-  if (role !== 'pioneer') {
+  if (role !== 'pioneer' && role !== 'head') {
     // Review only the standards actually registered, never invent one sample per production size.
     // A new physical specimen of the same size/colour/form is the current submission;
     // its pending or rejected review cannot be bypassed by an older approved specimen.

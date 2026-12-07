@@ -4,11 +4,12 @@ import { creditDocumentFingerprint } from './mistCreditDocuments';
 import { platformBusinessDate } from './mistPlatform';
 import { fabricStageTermsText } from './mistFabricStage';
 import { breakdownSummary, type OrderLineBreakdown } from './mistOrderBreakdown';
+import { orderLineSampleGateSummary } from './mistOrderSampleGate';
 import type { MistRfq } from './mistSourcing';
 
 export type PurchaseDocumentLine = {
   purchaseId: string; code: string; orderCode: string; customerPo?: string; style: string;
-  spec?: string;
+  spec?: string; sampleRequirements?: string;
   description: string; quantity: number; unit: string; price: number; amount: string;
   stageTerms?: string; note?: string;
 };
@@ -16,7 +17,7 @@ export type PurchaseDocumentSnapshot = {
   purchaseId: string; code: string; revision: number; templateVersion: 1; date: string;
   issuer: { legalName: string; englishName: string; address: string; englishAddress: string; phone: string; email: string; taxId: string };
   supplier: { name: string; address: string; contact?: string; phone?: string }; orderCode: string; customerPo?: string; style: string;
-  spec?: string;
+  spec?: string; sampleRequirements?: string;
   contract: FulfillmentPurchaseRevision['snapshot']; total: string;
   lines?: PurchaseDocumentLine[];
   generatedAt: string; generatedBy: string; generatedById: string;
@@ -97,6 +98,7 @@ export function preparePurchaseDocumentSnapshot(root: MistState, payload: unknow
       if (mLine.style) styles.add(mLine.style);
       const stageTerms = fabricStageTermsText(snap);
       const spec = lineSpecSummary(mLine);
+      const sampleRequirements = snap.kind !== 'material' ? orderLineSampleGateSummary(mOrder.type, mLine.sampleGate) : '';
       lines.push({
         purchaseId: member.id,
         code: member.code,
@@ -104,6 +106,7 @@ export function preparePurchaseDocumentSnapshot(root: MistState, payload: unknow
         ...(mCustomerPo ? { customerPo: mCustomerPo } : {}),
         style: mLine.style || '',
         ...(spec ? { spec } : {}),
+        ...(sampleRequirements ? { sampleRequirements } : {}),
         description: snap.description,
         quantity: snap.quantity,
         unit: snap.unit,
@@ -127,11 +130,13 @@ export function preparePurchaseDocumentSnapshot(root: MistState, payload: unknow
 
   const singleCustomerPo = includeCustomerPo ? order.governance?.contract.poNumber?.trim() || '' : '';
   const singleSpec = lineSpecSummary(line);
+  const singleSampleReq = contract.kind !== 'material' ? orderLineSampleGateSummary(order.type, line.sampleGate) : '';
   return {
     purchaseId: p.id, code: p.code, revision: revision.revision, templateVersion: 1, date: platformBusinessDate(ctx.now),
     issuer: { legalName: c.legalName, englishName: c.englishName || '', address: c.address || '', englishAddress: c.englishAddress || '', phone: c.phone || '', email: c.email || '', taxId: c.taxId || '' },
     supplier: supplierInfo, orderCode: order.code, ...(singleCustomerPo ? { customerPo: singleCustomerPo } : {}), style: line.style,
     ...(singleSpec ? { spec: singleSpec } : {}),
+    ...(singleSampleReq ? { sampleRequirements: singleSampleReq } : {}),
     contract, total: lineAmount(revision.snapshot.quantity, revision.snapshot.price).toFixed(2),
     generatedAt: ctx.now, generatedBy: ctx.actorName, generatedById: ctx.actorId,
   };
