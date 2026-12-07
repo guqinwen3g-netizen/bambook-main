@@ -147,36 +147,52 @@ export function QcWorkbenchPage() {
   const changeDomain = (value: Domain) => { setDomain(value); setSelected(''); setStateFilter('all'); go('qc-workbench', undefined, { section: kind }); };
   const changeKind = (value: Kind) => { setKind(value); setSelected(''); setStateFilter('all'); go('qc-workbench', undefined, { section: value }); };
   const act = async (command: FulfillmentCommand, done?: string) => { setFailure(''); setBusy(true); try { await run(command); if (done) toast(done); } catch (e) { setFailure(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); } };
-  const qcSources = [emptyOption, ...(state?.fulfillment.samples || []).filter(sample => (sample.source.kind === 'version'||sample.source.kind === 'orderLine')).map(sample => ({ value: 'sample:' + sample.id, label: `${sample.code} · ${sample.name} · ${sample.role ? fulfillmentSampleRoleLabel(sample.role) : '开发样'} · ${sample.size}` })), ...sourceOptions(state).filter(option => option.value.startsWith('version:') || option.value.startsWith('production:'))];
+  const sampleQcSources = [emptyOption, ...(state?.fulfillment.samples || []).filter(sample => (sample.source.kind === 'version' || sample.source.kind === 'orderLine') && (sample.source.kind === 'version' ? session.hasPermission('products:write') : session.hasPermission('orders:write'))).map(sample => ({ value: 'sample:' + sample.id, label: [sample.code, sample.name, sample.role ? fulfillmentSampleRoleLabel(sample.role) : '开发样', sample.color, sample.size].filter(Boolean).join(' · ') })), ...sourceOptions(state).filter(option => option.value.startsWith('version:') && session.hasPermission('products:write'))];
+  const productionQcSources = [emptyOption, ...sourceOptions(state).filter(option => option.value.startsWith('production:') && session.hasPermission('orders:write'))];
   // 生产检验默认在供应商的实际生产地址；样品评审沿用样品所在位置。
   const productionSite = (productionId: string) => { const job = state?.productions.find(p => p.id === productionId), purchase = job?.sourcePurchaseId ? state?.fulfillment?.purchases.find(p => p.id === job.sourcePurchaseId) : undefined; return state?.market?.suppliers.find(s => s.id === purchase?.supplierId)?.address || state?.market?.suppliers.find(s => s.name === job?.factory)?.address || ''; };
-  const request = () => editor.open({
-    title: '从准确来源发起QC', submitLabel: '发起QC',
-    sections: [
-      { id: 'source', label: '来源与类别', fields: ['source', 'kind'] },
-      { id: 'site', label: '现场安排', fields: ['factory', 'location', 'contact', 'due'] },
-    ],
-    fields: [field('source', '送检来源', 'select', true, qcSources.filter(option => !option.value || (option.value.startsWith('version:') ? session.hasPermission('products:write') : session.hasPermission('orders:write')))), field('kind', '任务类别', 'select', true, [{ value: 'sample', label: '样品评审' }, { value: 'production', label: '生产检验' }]), field('factory', '工厂'), field('location', '实际检查地点'), field('contact', '现场联系人', 'text', false), field('due', '预计检查日', 'date')],
-    initialValues: { source: route.productionId ? 'production:' + route.productionId : route.versionId ? 'version:' + route.versionId : route.orderLineId ? 'line:' + route.orderLineId : '', kind:kind==='quarantine'?'sample':kind, factory: state?.productions.find(p => p.id === route.productionId)?.factory || state?.versions.find(v => v.id === route.versionId)?.factory || '', location: route.productionId ? productionSite(route.productionId) : '', contact: '', due: today() },
-    derive: (key, value) => {
-      if (key !== 'source' || !state) return {};
-      const raw = String(value || ''), sample = raw.startsWith('sample:') ? state.fulfillment.samples.find(item => item.id === raw.slice(7)) : undefined;
-      const source = sample ? sample.source : raw.startsWith('production:') ? { kind: 'orderLine' as const, productionId: raw.slice(11) } : raw.startsWith('version:') ? { kind: 'version' as const, versionId: raw.slice(8) } : undefined;
-      const factory = source?.kind === 'orderLine' ? state.productions.find(p => p.id === source.productionId)?.factory : source?.kind === 'version' ? state.versions.find(v => v.id === source.versionId)?.factory : undefined;
-      const site = sample?.location || (source?.kind === 'orderLine' && source.productionId ? productionSite(source.productionId) : '');
-      return { ...(factory ? { factory } : {}), ...(site ? { location: site } : {}) };
-    },
-    submit: async values => {
-      if (!state) return;
-      const sample = text(values, 'source').startsWith('sample:') ? state.fulfillment.samples.find(item => item.id === text(values, 'source').slice(7)) : undefined;
-      const source = sample ? sample.source : parseSource(state, text(values, 'source'));
-      if (source.kind !== 'version'&&source.kind!=='orderLine') throw new Error('请选择准确系统实物');
-      const taskDomain = source.kind === 'version' ? developmentDomain(state.devs.find(d => d.id === source.devId)!.values) : state.orders.find(o => o.id === source.orderId)!.type;
-      const taskKind = text(values, 'kind') as 'sample' | 'production';
-      const saved = await run({ type: 'fulfillment.qc.request', payload: { source, ...(sample ? { sampleId: sample.id } : {}), domain: taskDomain, kind: taskKind, factory: text(values, 'factory'), location: text(values, 'location'), contact: text(values, 'contact'), due: text(values, 'due') } });
-      setDomain(taskDomain); setKind(taskKind); setSelected(String(saved.result.id || '')); setDrawer(true); go('qc-workbench', String(saved.result.id || ''));
-    },
-  });
+  const deriveQcSite = (raw: string) => {
+    if (!state || !raw) return {};
+    const sample = raw.startsWith('sample:') ? state.fulfillment.samples.find(item => item.id === raw.slice(7)) : undefined;
+    const source = sample ? sample.source : raw.startsWith('production:') ? { kind: 'orderLine' as const, productionId: raw.slice(11) } : raw.startsWith('version:') ? { kind: 'version' as const, versionId: raw.slice(8) } : undefined;
+    const factory = source?.kind === 'orderLine' ? state.productions.find(p => p.id === source.productionId)?.factory : source?.kind === 'version' ? state.versions.find(v => v.id === source.versionId)?.factory : undefined;
+    const site = sample?.location || (source?.kind === 'orderLine' && source.productionId ? productionSite(source.productionId) : '');
+    return { ...(factory ? { factory } : {}), ...(site ? { location: site } : {}) };
+  };
+  const request = () => {
+    const defaultKind = kind === 'quarantine' ? 'sample' : (route.productionId ? 'production' : kind);
+    const defaultProdSource = route.productionId ? 'production:' + route.productionId : '';
+    const defaultSampleSource = route.versionId ? (state?.fulfillment.samples.find(item => item.source.kind === 'version' && item.source.versionId === route.versionId) ? 'sample:' + state.fulfillment.samples.find(item => item.source.kind === 'version' && item.source.versionId === route.versionId)!.id : 'version:' + route.versionId) : '';
+    editor.open({
+      title: '从准确来源发起QC', submitLabel: '发起QC',
+      sections: [
+        { id: 'source', label: '类别与来源', fields: ['kind', 'sampleSource', 'productionSource'] },
+        { id: 'site', label: '现场安排', fields: ['factory', 'location', 'contact', 'due'] },
+      ],
+      fields: [
+        field('kind', '任务类别', 'select', true, [{ value: 'sample', label: '样品评审（样品 QC）' }, { value: 'production', label: '生产检验（大货 QC）' }]),
+        { ...field('sampleSource', '送检来源', 'select', true, sampleQcSources), when: { key: 'kind', values: ['sample'] } },
+        { ...field('productionSource', '送检来源', 'select', true, productionQcSources), when: { key: 'kind', values: ['production'] } },
+        field('factory', '工厂'), field('location', '实际检查地点'), field('contact', '现场联系人', 'text', false), field('due', '预计检查日', 'date'),
+      ],
+      initialValues: { kind: defaultKind, sampleSource: defaultSampleSource, productionSource: defaultProdSource, factory: state?.productions.find(p => p.id === route.productionId)?.factory || state?.versions.find(v => v.id === route.versionId)?.factory || '', location: route.productionId ? productionSite(route.productionId) : '', contact: '', due: today() },
+      derive: (key, value) => {
+        if (key === 'sampleSource' || key === 'productionSource') return deriveQcSite(String(value || ''));
+        return {};
+      },
+      submit: async values => {
+        if (!state) return;
+        const taskKind = text(values, 'kind') as 'sample' | 'production';
+        const rawSource = taskKind === 'sample' ? text(values, 'sampleSource') : text(values, 'productionSource');
+        const sample = rawSource.startsWith('sample:') ? state.fulfillment.samples.find(item => item.id === rawSource.slice(7)) : undefined;
+        const source = sample ? sample.source : parseSource(state, rawSource);
+        if (source.kind !== 'version' && source.kind !== 'orderLine') throw new Error('请选择准确系统实物');
+        const taskDomain = source.kind === 'version' ? developmentDomain(state.devs.find(d => d.id === source.devId)!.values) : state.orders.find(o => o.id === source.orderId)!.type;
+        const saved = await run({ type: 'fulfillment.qc.request', payload: { source, ...(sample ? { sampleId: sample.id } : {}), domain: taskDomain, kind: taskKind, factory: text(values, 'factory'), location: text(values, 'location'), contact: text(values, 'contact'), due: text(values, 'due') } });
+        setDomain(taskDomain); setKind(taskKind); setSelected(String(saved.result.id || '')); setDrawer(true); go('qc-workbench', String(saved.result.id || ''));
+      },
+    });
+  };
   const runDecision=(id:string,baseline:string,workspaceId:string|undefined,command:MistCommand)=>{
     const current=liveSource.current.state?.fulfillment.qcTasks.find(task=>task.id===id);
     if(liveSource.current.workspaceId!==workspaceId||!current||decisionFingerprint(current)!==baseline)throw new Error('QC资料已更新，请重新打开后核对');

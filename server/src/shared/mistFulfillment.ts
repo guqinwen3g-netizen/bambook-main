@@ -1249,11 +1249,13 @@ function addSample(root: MistState, input: Omit<SampleInput,'source'>&{source:Fu
         if (category !== (order.type === 'garment' ? '成衣' : '面料')) fail('实物类别与订单业务域不一致');
         if (order.type === 'garment' && !groupedShipping && !text(input.size, '实际样品尺码')) fail('请记录实际样品尺码');
         if (input.role === 'shipping') {
-            const shipment = get(f.shipments, input.shipmentId || '', '船样对应出运批次');
-            if (shipment.state === 'cancelled' || !shipment.lines.some(line => line.lineId === s.lineId && line.productionId === s.productionId)) fail('船样必须属于准确生产分支的有效出运批次');
-            if(!groupedShipping&&f.samples.some(sample=>sample.role==='shipping'&&sample.shipmentId===shipment.id&&sample.source.kind==='orderLine'&&sample.source.productionId===s.productionId&&sample.sizeQuantities?.length))fail('请登记本批船样完整尺码件数');
+            if (input.shipmentId) {
+                const shipment = get(f.shipments, input.shipmentId, '船样对应出运批次');
+                if (shipment.state === 'cancelled' || !shipment.lines.some(line => line.lineId === s.lineId && line.productionId === s.productionId)) fail('船样必须属于准确生产分支的有效出运批次');
+                if(!groupedShipping&&f.samples.some(sample=>sample.role==='shipping'&&sample.shipmentId===shipment.id&&sample.source.kind==='orderLine'&&sample.source.productionId===s.productionId&&sample.sizeQuantities?.length))fail('请登记本批船样完整尺码件数');
+            }
             if(sizeQuantities){const plan=fulfillmentProductionFact(root,s.productionId!)?.sizes||[];if(sizeQuantities.some(row=>!plan.some(size=>size.size===row.size)))fail('船样尺码不属于本工厂生产分支');}
-        } else if (input.shipmentId) fail('产前/先锋样不绑定出运批次');
+        } else if (input.shipmentId) fail('非船样不绑定出运批次');
     } else if (input.role || input.shipmentId) fail('订单样品角色仅用于准确订单生产分支');
     const id = ctx.id();
     const manualLinks=input.manualLinks===undefined?undefined:normalizeManualSampleLinks(root,ctx,{source:s,category},input.manualLinks);

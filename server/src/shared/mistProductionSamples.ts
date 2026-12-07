@@ -31,9 +31,13 @@ export function productionSampleRequirements(state: MistState, branch: MistProdu
   if(role==='pp'){try{materialPlan=garmentMaterialFingerprint(state,branch.orderId,branch.lineId);}catch(error){if(!(error instanceof MistCommandError))throw error;materialPlan='missing-material-plan';}}
   let samples = f.samples.filter(sample => sample.role === role && sample.source.kind === 'orderLine'
     && sample.source.orderId === branch.orderId && sample.source.lineId === branch.lineId && sample.source.productionId === branch.id
-    && (role !== 'shipping' || sample.shipmentId === shipmentId)
     && (!materialPlan || sample.materialPlan === materialPlan));
-  if(role==='shipping'){const sets=samples.filter(sample=>sample.sizeQuantities?.length);if(sets.length)samples=[sets.at(-1)!];}
+  if (role === 'shipping') {
+    const exact = shipmentId ? samples.filter(sample => sample.shipmentId === shipmentId) : [];
+    samples = exact.length ? exact : samples.filter(sample => !sample.shipmentId);
+    const sets = samples.filter(sample => sample.sizeQuantities?.length);
+    if (sets.length) samples = [sets.at(-1)!];
+  }
   const review = (sample: typeof samples[number], key: string, label: string): ProductionSampleRequirement => {
     const task = f.qcTasks.find(task => task.sampleId === sample.id && task.kind === 'sample'
       && task.source.kind === 'orderLine' && task.source.productionId === branch.id);
