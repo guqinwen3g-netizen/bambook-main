@@ -1,0 +1,168 @@
+import { describe, expect, it } from 'vitest';
+import {
+  batchDate, batchSubmit, dispatchWarehouse, factoryAllocation, receiveWarehouse,
+  shipmentBatchFixture, warehouseAllocation,
+} from '../mist/__tests__/shipmentBatchFixture';
+
+const logistics = { actorId: 'logistics', actorName: '模拟后勤' };
+const warehouse = { actorId: 'warehouse', actorName: '模拟仓管' };
+
+function availableForDeparture(f: ReturnType<typeof shipmentBatchFixture>, id: string) {
+  const shipment = f.state.fulfillment.shipments.find(row => row.id === id)!;
+  f.run({
+    type: 'fulfillment.shipments.pack',
+    payload: {
+      id, lines: shipment.lines.map((line, index) => ({
+        lineId: line.lineId, productionId: line.productionId, carton: `MOCK-ROLL-${index + 1}`,
+        quantity: line.quantity, netWeight: 10, grossWeight: 11, volume: 0.1, note: '',
+      })),
+    },
+  }, logistics);
+  for (const line of shipment.lines) {
+    const source = { kind: 'orderLine' as const, orderId: line.orderId, lineId: line.lineId, productionId: line.productionId };
+    const sampleId = f.run({
+      type: 'fulfillment.samples.create',
+      payload: { name: '模拟独立船样', category: '面料', form: '船样', quantity: 1, unit: '米',
+        size: '', color: '模拟色', location: '模拟样品间', source, role: 'shipping', note: '', fileIds: [] },
+    }).id!;
+    const qc = f.run({
+      type: 'fulfillment.qc.request',
+      payload: { source, sampleId, kind: 'sample', domain: 'fabric', factory: '模拟工厂', location: '模拟样品间', contact: '', due: batchDate },
+    }).id!;
+    f.run({ type: 'fulfillment.qc.claim', payload: { id: qc, domain: 'fabric' } });
+    f.run({
+      type: 'fulfillment.qc.report',
+      payload: { id: qc, domain: 'fabric', result: 'pass', report: 'MOCK-SHIPPING', opinion: '模拟船样合格',
+        measurements: [], fileIds: [], reviewedAt: f.context.now },
+    });
+    f.run({ type: 'fulfillment.qc.confirm', payload: { id: qc, result: 'approved', note: '模拟客户确认' } });
+    f.run({ type: 'fulfillment.qc.continue', payload: { id: qc, note: '模拟确认继续' } });
+  }
+  for (const type of ['CI', 'PL'] as const) {
+    const documentId = f.run({
+      type: 'fulfillment.documents.save',
+      payload: { shipmentId: id, orderId: type === 'CI' ? f.orderId : '', type, number: `MOCK-${type}-${id}`,
+        title: type, dueDate: '', content: '模拟单证依据', fileIds: ['mock-po'] },
+    }, logistics).id!;
+    f.run({ type: 'fulfillment.documents.issue', payload: { id: documentId } }, logistics);
+  }
+  f.run({ type: 'fulfillment.shipments.ready', payload: { id } }, logistics);
+  f.run({ type: 'fulfillment.shipments.sent', payload: { id, at: f.context.now } });
+  f.run({
+    type: 'fulfillment.customs.save',
+    payload: { shipmentId: id, status: 'cleared', declarationNo: `MOCK-CD-${id}`, broker: '模拟报关行', hsCode: '520832',
+      origin: 'CN', tradeMode: 'FOB', declaredAt: batchDate, clearedAt: batchDate, evidence: '模拟清关回执', fileIds: [], note: '' },
+  }, { ...logistics, can: scope => scope === 'customs:clear' });
+}
+
+describe('按票出运的模拟 2900 米面料', () => {
+  it('在整单未交接、相邻 4400 米未完工时，拆 1800 米直发和 1100 米仓发并与其他条目合票', () => {
+    const f = shipmentBatchFixture();
+    const origin = f.finished(2900);
+    const other = f.finished(600);
+    expect(f.state.orders[0].handoffAt).toBeNull();
+    expect(f.state.productions.map(row => row.qty).sort()).toEqual([2900, 600]);
+    const directLine = factoryAllocation(origin, 1800);
+    const direct = f.run(batchSubmit([directLine])).id!;
+    expect(f.state.fulfillment.shipments[0]).toMatchObject({ id: direct, handoff: expect.any(Object) });
+    expect(f.state.fulfillment.stock).toEqual([]);
+    expect(() => f.run(dispatchWarehouse(origin.purchaseId, 1101))).toThrow();
+    const transferId = f.run(dispatchWarehouse(origin.purchaseId, 1100)).id!;
+    expect(f.state.fulfillment.stock).toEqual([]);
+    expect(() => f.run(batchSubmit([factoryAllocation(origin, 1)]))).toThrow();
+
+    const receiptId = f.run(receiveWarehouse(origin.purchaseId, transferId, 1100), warehouse).id!;
+    const stock = f.state.fulfillment.stock.find(lot => lot.receiptId === receiptId)!;
+    expect(stock).toMatchObject({ available: 1100, quantity: 1100, lineId: origin.lineId });
+    const warehouseLine = warehouseAllocation(origin, stock.id, 1100);
+    const combined = f.run(batchSubmit([warehouseLine, factoryAllocation(other, 600)])).id!;
+    expect(f.state.fulfillment.shipments.find(row => row.id === combined)?.lines).toMatchObject([
+      { lineId: origin.lineId, quantity: 1100, sources: warehouseLine.sources },
+      { lineId: other.lineId, quantity: 600, sources: [{ kind: 'factory', quantity: 600 }] },
+    ]);
+    expect(f.state.fulfillment.stock.find(lot => lot.id === stock.id)?.available).toBe(1100);
+    expect(() => f.run(batchSubmit([warehouseAllocation(origin, stock.id, 1)]))).toThrow();
+    expect(() => f.run({ type: 'fulfillment.shipments.factoryHandover', payload: { id: direct, at: f.context.now, evidence: '模拟承运签收' } }, logistics)).toThrow();
+
+    f.run({ type: 'fulfillment.shipments.accept', payload: { id: direct } }, logistics);
+    f.run({
+      type: 'fulfillment.procurement.receive',
+      payload: { id: origin.purchaseId, destination: 'supplier', quantity: 1800, rejected: 0,
+        location: '模拟直发交货地点', date: batchDate, evidence: '模拟承运签收 1800 米', fileIds: [] },
+    });
+    f.run({ type: 'fulfillment.shipments.factoryHandover', payload: { id: direct, at: f.context.now, evidence: '模拟承运签收' } }, logistics);
+    expect(f.state.fulfillment.shipments.find(row => row.id === direct)).toMatchObject({ factoryHandover: expect.any(Object) });
+    expect(f.state.fulfillment.stockMovements.filter(move => move.kind === 'issue')).toEqual([]);
+
+    const issue = { type: 'fulfillment.shipments.warehouseIssue', payload: { id: combined, stockId: stock.id, evidence: '模拟装车交接' } } as const;
+    expect(() => f.run(issue, warehouse)).toThrow();
+    f.run({ type: 'fulfillment.shipments.accept', payload: { id: combined } }, logistics);
+    f.run(issue, warehouse);
+    expect(f.state.fulfillment.stock.find(lot => lot.id === stock.id)?.available).toBe(0);
+    const beforeRepeat = structuredClone(f.state.fulfillment);
+    expect(() => f.run(issue, warehouse)).toThrow();
+    expect(f.state.fulfillment).toEqual(beforeRepeat);
+    expect(f.state.fulfillment.stockMovements.filter(move => move.kind === 'issue')).toEqual([
+      expect.objectContaining({ stockId: stock.id, quantity: 1100, shipmentLink: expect.objectContaining({ shipmentId: combined }) }),
+    ]);
+    expect(f.state.fulfillment.purchases.find(purchase => purchase.id === origin.purchaseId)?.received).toBe(2900);
+    expect(f.state.orders[0].handoffAt).toBeNull();
+
+    f.run({
+      type: 'fulfillment.procurement.receive',
+      payload: { id: other.purchaseId, destination: 'supplier', quantity: 600, rejected: 0,
+        location: '模拟并票直发交货地点', date: batchDate, evidence: '模拟承运签收 600 米', fileIds: [] },
+    });
+    f.run({ type: 'fulfillment.shipments.factoryHandover', payload: { id: combined, at: f.context.now, evidence: '模拟承运签收' } }, logistics);
+    for (const id of [direct, combined]) {
+      availableForDeparture(f, id);
+      f.run({ type: 'fulfillment.shipments.depart', payload: { id, at: f.context.now, evidence: '模拟离港', fileIds: [] } }, logistics);
+    }
+    expect(f.state.fulfillment.shipments.map(row => row.state)).toEqual(['departed', 'departed']);
+    expect(f.state.fulfillment.stockMovements.filter(move => move.kind === 'issue')).toEqual(beforeRepeat.stockMovements.filter(move => move.kind === 'issue'));
+  });
+
+  it('按实际分次收货；库存被预留后禁止仓库普通出库，撤回本票后恢复可排量', () => {
+    const f = shipmentBatchFixture();
+    const origin = f.finished(2900);
+    const transferId = f.run(dispatchWarehouse(origin.purchaseId, 1100)).id!;
+    const firstReceipt = f.run(receiveWarehouse(origin.purchaseId, transferId, 600), warehouse).id!;
+    const first = f.state.fulfillment.stock.find(lot => lot.receiptId === firstReceipt)!;
+    expect(() => f.run(receiveWarehouse(origin.purchaseId, transferId, 501), warehouse)).toThrow();
+    expect(() => f.run(batchSubmit([warehouseAllocation(origin, first.id, 601)]))).toThrow();
+    const secondReceipt = f.run(receiveWarehouse(origin.purchaseId, transferId, 500), warehouse).id!;
+    const second = f.state.fulfillment.stock.find(lot => lot.receiptId === secondReceipt)!;
+    const stockLine = warehouseAllocation(origin, first.id, 600);
+    const command = batchSubmit([stockLine]);
+    const id = f.run(command).id!;
+    const beforeConflict = structuredClone(f.state);
+    expect(() => f.run(batchSubmit([warehouseAllocation(origin, first.id, 1)]))).toThrow();
+    expect(() => f.run({
+      type: 'fulfillment.inventory.move',
+      payload: { id: first.id, kind: 'issue', quantity: 1, person: '模拟其他领用', location: '模拟领用地', note: '模拟占用冲突' },
+    }, warehouse)).toThrow();
+    expect(f.state).toEqual(beforeConflict);
+    f.run({ type: 'fulfillment.shipments.cancel', payload: { id, reason: '模拟客户改期' } });
+    const combinedAllocation = {
+      ...stockLine, quantity: 1100,
+      sources: [...stockLine.sources, ...warehouseAllocation(origin, second.id, 500).sources],
+    };
+    expect(() => f.run(batchSubmit([combinedAllocation]))).not.toThrow();
+    expect(f.state.fulfillment.stock.map(lot => lot.available)).toEqual([600, 500]);
+  });
+
+  it('本票必须明确核对，来源分配必须一致，不能从另一个条目的仓批扣货', () => {
+    const f = shipmentBatchFixture();
+    const origin = f.finished(2900);
+    const other = f.finished(600);
+    const transferId = f.run(dispatchWarehouse(other.purchaseId, 600)).id!;
+    const receiptId = f.run(receiveWarehouse(other.purchaseId, transferId, 600), warehouse).id!;
+    const otherLot = f.state.fulfillment.stock.find(lot => lot.receiptId === receiptId)!;
+    const before = structuredClone(f.state);
+    const direct = batchSubmit([factoryAllocation(origin, 100)]);
+    expect(() => f.run({ ...direct, payload: { ...direct.payload, handoff: undefined } })).toThrow();
+    expect(() => f.run(batchSubmit([{ ...factoryAllocation(origin, 100), quantity: 50 }]))).toThrow();
+    expect(() => f.run(batchSubmit([warehouseAllocation(origin, otherLot.id, 100)]))).toThrow();
+    expect(f.state).toEqual(before);
+  });
+});
