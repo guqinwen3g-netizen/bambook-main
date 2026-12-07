@@ -11,7 +11,7 @@ import { quotationConversionComplete } from './mistQuotationLineConversion';
 /** 未关闭报价：草稿、待审批、已发送、已接受但还没全部转单。 */
 export function quotationOpen(q: MarketQuotation) {
   if (quotationConversionComplete(q)) return false;
-  return !['Rejected', 'Expired'].includes(q.status);
+  return !['Rejected', 'Expired', 'Voided'].includes(q.status);
 }
 export function supplierOpenPurchases(state: MistState | null, supplierId: string) {
   const f = state?.fulfillment;

@@ -22,7 +22,7 @@ import { fail, MistApiError } from './errors';
 import { mistApprovalAuthority, mistQcTransferAuthority } from './context';
 import {parseOrderMainApprovalSource,type SubmittedOrderMain} from '../shared/mistOrderApprovalSource';
 import {CompanyAccessError} from '../auth/companyAccess';
-import type { MistReviewTask } from '../shared/mistReview';
+import { canEscalateReview, resolveReviewQueueRole, type MistReviewTask } from '../shared/mistReview';
 const REVIEW_COMMAND_BY_KIND = {
   procurement:'fulfillment.procurement.decide',procurementAmendment:'fulfillment.procurement.amend.decide',quotation:'market.quotation.decide',
   claim:'platform.claim.decide',order:'order.governance.decide',
@@ -1908,6 +1908,7 @@ export class MistRepository {
       const signatureFacts = await this.signatureReceiptFacts(db,row);
       const tasks = this.reviews(row.state).filter(t=>!companyRow(row)&&row.ownerId===actor.userId||(t.reviewerIds.includes(actor.userId)&&hasScope(actor,t.requiredPermission as any)));
       const mainAuthorities=new Map<string,NonNullable<MistContext['authority']>|null>();
+      const nowMs = Date.now();
       for (const task of tasks) {
         const signatureId = this.reviewSignatureFileId(row.state,task,signatureFacts);
         let canDecide=task.status==='pending'&&task.reviewerIds.includes(actor.userId)&&hasScope(actor,task.requiredPermission as any);
@@ -1928,8 +1929,14 @@ export class MistRepository {
             }
           }
         }
+        const escalation = row.state.reviewEscalations?.[task.id];
+        const queueRole = canDecide ? resolveReviewQueueRole(task, actor.userId, nowMs, escalation) : null;
+        const canEscalate = canDecide && canEscalateReview(task, actor.userId, escalation);
         result.push({workspaceId:row.id,workspaceName:row.name,revision:row.revision,
           canDecide,
+          ...(queueRole ? { queueRole } : {}),
+          ...(escalation ? { escalation } : {}),
+          canEscalate,
           signatureRequired:mistCommandRequiresSignature({type:REVIEW_COMMAND_BY_KIND[task.kind],payload:{decision:'approved'}}),
           files:(task.fileIds||[]).filter(id=>!denied.has(id)).flatMap(id=>{const file=row.state.files.find(f=>f.id===id);return file?[{id:file.id,name:file.name,size:file.size}]:[];}),
           ...(signatureId&&!denied.has(signatureId)&&row.state.files.some(f=>f.id===signatureId)?{signatureFileId:signatureId}:{}),...task});
@@ -1963,6 +1970,12 @@ export class MistRepository {
     if(!item||item.actorId!==actor.userId)fail('NOT_FOUND','原审批回执不存在',404);
     return {requestId:item.requestId,...publicCommandReceiptResult(item.result)};
   });}
+  async escalateReview(prior:TokenPayload,workspaceId:string,reviewId:string,input:{requestId:string;expectedRevision:number;reason:string}){
+    if(!/^[0-9a-f-]{36}$/i.test(workspaceId))fail('INVALID_INPUT','公司编号无效',400);
+    requestIdentifier(input.requestId);revision(input.expectedRevision);identifier(reviewId,'审批编号');
+    if(typeof input.reason!=='string'||!input.reason.trim()||input.reason.length>2000)fail('INVALID_INPUT','请填写提级说明',400);
+    return this.execute(prior,workspaceId,{requestId:input.requestId,expectedRevision:input.expectedRevision,command:{type:'review.escalate',payload:{reviewId,reason:input.reason.trim()}}});
+  }
   async decideReview(prior:TokenPayload,workspaceId:string,reviewId:string,input:{requestId:string;expectedRevision:number;decision:'approved'|'rejected';note:string;signature?:{svg:string}}){
     if(!/^[0-9a-f-]{36}$/i.test(workspaceId))fail('INVALID_INPUT','公司编号无效',400);
     requestIdentifier(input.requestId);revision(input.expectedRevision);identifier(reviewId,'审批编号');

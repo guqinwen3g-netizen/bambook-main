@@ -26,7 +26,7 @@ export function productSpecSummary(p: MarketProduct): string {
 export function productPriceText(p: MarketProduct): string { return p.refPrice ? `${p.currency} ${p.refPrice} / ${uiText(p.unit)}` : ui`参考价未登记 · ${uiText(p.unit)}`; }
 
 type Reference = { key: string; kind: '报价' | '订单'; code: string; date: string; status: string; basis: string; open: () => void };
-const QUOTE_STATUS: Record<MarketQuotation['status'], string> = { Draft: '草稿', Sent: '已线下交付', Accepted: '客户已接受', Rejected: '客户未接受', Expired: '已过期' };
+const QUOTE_STATUS: Record<MarketQuotation['status'], string> = { Draft: '草稿', Sent: '已线下交付', Accepted: '客户已接受', Rejected: '客户未接受', Expired: '已过期', Voided: '已作废' };
 
 export function productReferences(product: MarketProduct, market: MarketState, orders: Array<{ id: string; code: string; createdAt: string; state: string }>, orderLines: Array<{ orderId: string; style: string }>, go: (view: string, id?: string) => void): Reference[] {
   const refs: Reference[] = [];

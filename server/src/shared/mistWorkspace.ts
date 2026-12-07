@@ -41,7 +41,7 @@ import {createEmailState,applyEmailCommand,emailCommandPermission,seedEmailExamp
 import {createPlatformState,applyPlatformCommand,platformCommandPermission,getPlatformReviews,platformCreditAppliedMinor,getRequiredBusinessNumberPlan as platformBusinessNumberPlan,platformBusinessDate,type PlatformState,type PlatformCommand} from './mistPlatform';
 import type {MistCreditDocumentIssue} from './mistCreditDocuments';
 import {DEV_NOTICE_TEMPLATE_VERSION,developmentNoticeBlocker,developmentNoticeContent,developmentNoticeFingerprint,developmentNoticeNo,type DevNoticeArtifact,type DevNoticeRecord,type DevNoticeSnapshot} from './mistDevelopmentNotice';
-import type {MistReviewTask} from './mistReview';
+import type {MistReviewEscalation,MistReviewTask} from './mistReview';
 import { getProductionIntakeReviews } from './mistProductionIntake';
 import {DEVELOPMENT_BILLING_LOCK,billingTotals,developmentBillingSettled,developmentSamplesOf,makingFeeBlocker,unbilledDevelopmentCharges,type MistDevBilling} from './mistDevelopmentBilling';
 import {confirmationNeedsForms,developmentVersionSamples,sampleDispatchBlocker,sampleFormBlocker,sampleRef,type MistSampleDispatch,type MistSampleFee,type MistSampleRef} from './mistDevelopmentSamples';
@@ -94,7 +94,7 @@ export type MistContext = {
   sealStamp?: MistSealStamp;
   /** 服务端按本次执行时的所有者、授权成员、账号状态与业务组构建（包 A）；负责人/经手人只能从这里按账号 ID 选，缺省一律拒绝。 */
   members?: MistMemberDirectoryEntry[];
-  authority?: { supplier: Record<string,{version:number;userIds:string[]}>; /** Current server-verified professional QC transfer recipients; never accepted from a command payload. */ qcAssigneeIds?:{garment:string[];fabric:string[]}; claimReviewerId?:string; businessReviewerId?:string; orderReviewerIds?:{garment:string[];fabric:string[]}; orderMainApprovalSources?:Partial<Record<'garment'|'fabric',OrderMainApprovalSource>>; /** 付款申请分档审批人：服务端按申请人与各档权限重建（见 mistPayables 付款审批分档）。 */ paymentTierReviewerIds?:Partial<Record<'pay_lt5'|'pay_gt5'|'pay_new_supplier',string[]>>; /** 风险处理与审批：服务端按当前账号岗位权限与部门主管路由重建，不接受 payload。 */ risk?:{ all:boolean; orders:boolean; customers:boolean }; riskReviewerIds?:string[] };
+  authority?: { supplier: Record<string,{version:number;userIds:string[]}>; /** Current server-verified professional QC transfer recipients; never accepted from a command payload. */ qcAssigneeIds?:{garment:string[];fabric:string[]}; claimReviewerId?:string; businessReviewerId?:string; businessReviewerIds?:string[]; orderReviewerIds?:{garment:string[];fabric:string[]}; orderMainApprovalSources?:Partial<Record<'garment'|'fabric',OrderMainApprovalSource>>; /** 付款申请分档审批人：服务端按申请人与各档权限重建（见 mistPayables 付款审批分档）。 */ paymentTierReviewerIds?:Partial<Record<'pay_lt5'|'pay_gt5'|'pay_new_supplier',string[]>>; /** 风险处理与审批：服务端按当前账号岗位权限与部门主管路由重建，不接受 payload。 */ risk?:{ all:boolean; orders:boolean; customers:boolean }; riskReviewerIds?:string[] };
 };
 export type DevelopmentValues = {
   domain?:DevelopmentDomain; sampleForm?:string; sampleUnit?:string; targetCurrency?:string; targetUnit?:string; fabricRequirements?:FabricDevelopmentRequirements;
@@ -393,6 +393,8 @@ export type MistState = {
   reportSchedules?: MistReportSchedule[];
   customers: MistCustomer[]; contacts: MistContact[]; files: MistFile[];
   events: MistEvent[]; tasks: MistTask[]; notifications: MistNotification[]; calendar: MistCalendarEvent[];
+  /** 审批主动提级记录（按 reviewId 索引）：直管上属提级给更高层后留痕并触发高层待办。 */
+  reviewEscalations?: Record<string, MistReviewEscalation>;
   settings: MistSettings; fulfillment:FulfillmentState; market:MarketState; platform:PlatformState; email:EmailState; crm:CrmState; reviewerIds?:string[];
   /** 所有者明确授权进入本公司的账号（只管进入，不授予业务权限）与授权历史。 */
   memberIds?:string[]; members?:MistWorkspaceMember[]; memberLog?:MistWorkspaceMemberLog[];
@@ -482,6 +484,7 @@ export type MistCommand = GarmentMaterialCommand | GarmentTrimTaskCommand | Deve
   | { type: 'settings.update'; payload: Partial<Omit<MistSettings,'companyProfile'|'businessClock'|'notifications'>> & { companyProfile?: Partial<MistCompanyProfile>; notifications?: Partial<MistSettings['notifications']> } }
   | { type: 'notification.read'; payload: { id: string } }
   | { type: 'notification.readAll'; payload: Record<string, never> }
+  | { type: 'review.escalate'; payload: { reviewId: string; reason: string } }
   | { type: 'task.complete'; payload: { id: string; done: boolean } }
   | { type: 'calendar.save'; payload: { id?: string; title: string; date: string; time: string; note: string; target?: MistTarget; personal?: boolean; participantIds?: string[]; remindMinutes?: number; repeat?: { every: 'week' | 'month'; until: string } | null } }
   | { type: 'calendar.delete'; payload: { id: string } }
@@ -968,7 +971,7 @@ export function mistCommandPermission(command: MistCommand): string | null {
   if(command.type.startsWith('finance.'))throw new MistCommandError('VALIDATION','未知财务操作');
   if(command.type.startsWith('customer.')||command.type.startsWith('contact.'))return 'relations:write';
   // member.groups.set：权限 null 由仓储层限定为公司所有者（与成员授权一致）。
-  if(['settings.update','notification.read','notification.readAll','task.complete','calendar.save','calendar.delete','task.save','member.groups.set'].includes(command.type))return null;
+  if(['settings.update','notification.read','notification.readAll','review.escalate','task.complete','calendar.save','calendar.delete','task.save','member.groups.set'].includes(command.type))return null;
   throw new MistCommandError('VALIDATION','未知操作');
 }
 /** 「核对出运交接」：后勤已实际接手该订单的出运（订舱、装箱、单据、报关任一已登记，或已备妥/已出运）即视为核对完毕，自动办结。 */
@@ -1834,6 +1837,20 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       const visible = context.visibleNotificationIds === undefined ? undefined : new Set(context.visibleNotificationIds);
       state.notifications.forEach(n => { if (context.actorId && n.recipientIds?.includes(context.actorId) && (!visible || visible.has(n.id))) (n.readBy ??= {})[context.actorId] = context.now; });
       result={};break;
+    }
+    case 'review.escalate': {
+      const reviewId=text(p.reviewId,'审批编号',true,200),reason=text(p.reason,'提级说明',true,2000);
+      const task=getMistReviewTasks(state).find(t=>t.id===reviewId);
+      if(!task)throw new MistCommandError('NOT_FOUND','审批事项不存在',404);
+      if(task.status!=='pending')throw new MistCommandError('PRECONDITION','该审批已处理，无需提级',409);
+      if(!context.actorId||task.reviewerIds[0]!==context.actorId)throw new MistCommandError('FORBIDDEN','仅当前直管审批人可主动提级上报',403);
+      const higherIds=task.reviewerIds.slice(1).filter(id=>id&&id!==context.actorId);
+      if(!higherIds.length)throw new MistCommandError('PRECONDITION','当前没有更高层审批人可提级',422);
+      state.reviewEscalations ??= {};
+      if(state.reviewEscalations[reviewId])throw new MistCommandError('CONFLICT','该审批已提级上报，请勿重复操作',409);
+      state.reviewEscalations[reviewId]={reviewId,escalatedBy:context.actorId,escalatedByName:context.actorName,escalatedAt:context.now,reason};
+      event(state,context,'approval',task.entityId,`审批提级上报：${task.title}（${reason}）`,{view:'approvals',id:reviewId},'general',higherIds);
+      result={id:reviewId,targetReviewerIds:higherIds};break;
     }
     case 'task.complete': {const task=find(state.tasks,p.id,'事项');if(!p.done&&task.kind==='crm-follow-up'&&state.crm?.followUps.some(f=>f.nextTaskId===task.id&&f.voided))throw new MistCommandError('PRECONDITION','原跟进记录已作废，不能重开待办');if(task.kind==='email-extraction-review')throw new MistCommandError('PRECONDITION','请在原邮件中记录处理结果');if(isInternalDeliveryTask(task))throw new MistCommandError('PRECONDITION','请在内部交付记录中办理');task.done=!!p.done;if(task.done){task.doneAt=context.now;task.doneBy=context.actorName;}else{delete task.doneAt;delete task.doneBy;}result={id:p.id};break;}
     case 'calendar.save': {

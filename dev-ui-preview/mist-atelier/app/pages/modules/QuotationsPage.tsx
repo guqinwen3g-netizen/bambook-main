@@ -49,7 +49,7 @@ export function quotationStage(q: MarketQuotation): QuoteStage {
   if (quotationConversionComplete(q)) return 'converted';
   if (q.status === 'Accepted') return 'accepted';
   if (q.status === 'Sent') return 'sent';
-  if (q.status === 'Rejected' || q.status === 'Expired') return 'closed';
+  if (q.status === 'Rejected' || q.status === 'Expired' || q.status === 'Voided') return 'closed';
   return q.approval?.status === 'pending' ? 'pending' : 'draft';
 }
 const daysBetween = (from: string, to: string) => Math.round((Date.parse(to + 'T00:00:00Z') - Date.parse(from + 'T00:00:00Z')) / 86400000);
@@ -67,7 +67,7 @@ export function quotationFlags(all: MarketQuotation[], q: MarketQuotation, day: 
 const margin = (price: string, cost: string) => { const p = Number(price), c = Number(cost); return cost && p > 0 && c > 0 && Number.isFinite(c) ? Math.round((p - c) / p * 1000) / 10 : null; };
 const version = (q: MarketQuotation) => 'V' + (q.revision || 1);
 // 审批通过后报价回到草稿等待发送；列表与详情一致标明“已批准待发送”，避免业务员误以为仍需审批。
-export const quotationStageLabel = (q: MarketQuotation) => { const s = quotationStage(q); return s === 'closed' ? (q.status === 'Expired' ? '已失效' : '客户未接受') : s === 'draft' && q.approval?.status === 'approved' ? '已批准待发送' : QUOTE_STAGE_LABEL[s]; };
+export const quotationStageLabel = (q: MarketQuotation) => { const s = quotationStage(q); return s === 'closed' ? (q.status === 'Voided' ? '已作废' : q.status === 'Expired' ? '已失效' : '客户未接受') : s === 'draft' && q.approval?.status === 'approved' ? '已批准待发送' : QUOTE_STAGE_LABEL[s]; };
 
 export type QuotationWorkbenchProps = {
   onCreate: () => void;
@@ -185,7 +185,7 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
   const detail = selected && state
     ? <QuotationDetail q={selected} state={state} canMaintainCompany={activeWorkspace?.access?.canManageCompany ?? activeWorkspace?.access?.role !== 'member'} all={all} day={day} me={me} can={can} canOrder={canOrder} canApprove={canApprove} locked={locked} customer={customerName(selected.customerId)}
         onEdit={() => onEdit(selected)} onRevise={() => onRevise(selected)} onSubmit={() => void act(() => run({ type: 'market.quotation.submit', payload: { id: selected.id } }))}
-        onDecide={d => setDialog(decideSpec(selected, d))} onStatus={s => setDialog(evidenceSpec(selected, s))} onConvert={() => setDialog(convertSpec(selected))} onSkip={() => setDialog(skipSpec(selected))} onDocument={draft => generateDocument(selected, draft)} onDownloadDocument={downloadDocument} onPrintDocument={printDocument}
+        onDecide={d => setDialog(decideSpec(selected, d))} onVoid={() => setDialog({ title: '作废报价草稿', submitLabel: '确认作废', fields: [{ key: 'reason', label: '作废原因', type: 'textarea', required: true }], initialValues: { reason: '' }, submit: values => run({ type: 'market.quotation.void', payload: { id: selected.id, reason: String(values.reason || '').trim() } }) })} onStatus={s => setDialog(evidenceSpec(selected, s))} onConvert={() => setDialog(convertSpec(selected))} onSkip={() => setDialog(skipSpec(selected))} onDocument={draft => generateDocument(selected, draft)} onDownloadDocument={downloadDocument} onPrintDocument={printDocument}
         onExport={() => exportQuote(selected)} onOpen={(view, id, extra) => go(view, id, extra)} attachments={attachments(selected, !can || selected.status !== 'Draft' || selected.approval?.status === 'pending')} history={history(selected.id)} />
     : <EmptyState icon={FileText} title={uiText("报价单详情")} description={uiText("从左侧列表选择一份报价，查看条目、版本、审批与客户反馈。")} compact />;
   const summary = selected ? (() => {
@@ -227,9 +227,9 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
   </MistPage>;
 }
 
-function QuotationDetail({ q, state, canMaintainCompany, all, day, me, can, canOrder, canApprove, locked, customer, onEdit, onRevise, onSubmit, onDecide, onStatus, onConvert, onSkip, onDocument, onDownloadDocument, onPrintDocument, onExport, onOpen, attachments, history }: {
+function QuotationDetail({ q, state, canMaintainCompany, all, day, me, can, canOrder, canApprove, locked, customer, onEdit, onRevise, onSubmit, onDecide, onVoid, onStatus, onConvert, onSkip, onDocument, onDownloadDocument, onPrintDocument, onExport, onOpen, attachments, history }: {
   q: MarketQuotation; state: MistState; canMaintainCompany: boolean; all: MarketQuotation[]; day: string; me: string; can: boolean; canOrder: boolean; canApprove: boolean; locked: boolean; customer: string;
-  onEdit: () => void; onRevise: () => void; onSubmit: () => void; onDecide: (d: 'approved' | 'rejected') => void; onStatus: (s: MarketQuotation['status']) => void; onConvert: () => void; onSkip: () => void; onExport: () => void;
+  onEdit: () => void; onRevise: () => void; onSubmit: () => void; onDecide: (d: 'approved' | 'rejected') => void; onVoid: () => void; onStatus: (s: MarketQuotation['status']) => void; onConvert: () => void; onSkip: () => void; onExport: () => void;
   onDocument: (draft: boolean) => void; onDownloadDocument: (fileId: string) => void; onPrintDocument: (fileId: string) => void;
   onOpen: (view: string, id?: string, extra?: Record<string, string | undefined>) => void; attachments: React.ReactNode; history: React.ReactNode;
 }) {
@@ -238,7 +238,7 @@ function QuotationDetail({ q, state, canMaintainCompany, all, day, me, can, canO
   const needsApproval = quotationNeedsApproval(q), approved = q.approval?.status === 'approved', expired = q.validUntil < day;
   const writeReason = !can ? '没有报价写权限' : false;
   const sendReason = writeReason || (q.approval?.status === 'pending' ? '审批中，等待业务负责人决定' : needsApproval && !approved ? '低于成本、低于最低毛利率或成本待核，须先取得业务审批' : expired ? '已过有效期，请修改有效期后再发送' : false);
-  const reviewer = q.approval?.status === 'pending' && q.approval.reviewerId === me;
+  const reviewer = q.approval?.status === 'pending' && (q.approval.reviewerIds?.length ? q.approval.reviewerIds.includes(me) : q.approval.reviewerId === me);
   const pending = quotationPendingLines(q), started = quotationConversionStarted(q), orders = quotationConvertedOrders(q, state.orders);
   const blockers = stage === 'accepted' ? quotationConversionBlockers(state, { lines: pending }) : [];
   const allBlocked = blockers.length > 0 && blockers.length >= pending.length;
@@ -258,7 +258,7 @@ function QuotationDetail({ q, state, canMaintainCompany, all, day, me, can, canO
     : stage === 'sent' ? { tone: expired ? 'bad' : 'accent', title: expired ? '已过有效期 · 待处理' : '已发送 · 等待客户反馈' }
     : stage === 'accepted' ? { tone: started ? 'accent' : 'ok', title: started ? `部分已转订单 · ${pending.length} 个条目待处理` : '客户已接受 · 待转订单' }
     : stage === 'converted' ? { tone: 'ok', title: '已转订单' }
-    : { tone: 'neutral', title: q.status === 'Expired' ? '已失效' : '客户未接受' };
+    : { tone: 'neutral', title: q.status === 'Voided' ? '已作废' : q.status === 'Expired' ? '已失效' : '客户未接受' };
   const track = [
     { label: '保存草稿', done: true, note: shortWhen(q.createdAt) },
     { label: '业务审批', done: approved || (!needsApproval && stage !== 'draft' && stage !== 'pending'), note: q.approval ? `${q.approval.status === 'approved' ? '已批准' : q.approval.status === 'rejected' ? '已退回' : '审批中'} · ${shortWhen(q.approval.decidedAt || q.approval.submittedAt)}` : needsApproval ? '须审批' : '无需审批', noteTone: q.approval?.status === 'rejected' ? 'bad' as const : undefined },
@@ -277,6 +277,7 @@ function QuotationDetail({ q, state, canMaintainCompany, all, day, me, can, canO
     {blockers.length > 0 && <Banner tone="warn" title={uiText(allBlocked ? '开发版本未获需求方认可 · 暂不能转订单' : '部分条目的开发版本未获需求方认可 · 这些条目暂不能转')}><span data-convert-blockers>{blockers.map(b => <span key={b.lineId} style={{ display: 'block' }}>{quotationConversionBlockerText(b)}</span>)}{uiText("请先在开发模块记录需求方认可后再转单；没有开发来源的产品档案条目不受此限制。")}</span></Banner>}
     <ActionBar busy={locked} actions={[
       { label: '编辑草稿', icon: Pencil, onClick: onEdit, reason: writeReason, hidden: stage !== 'draft' },
+      { label: '作废草稿', icon: Ban, onClick: onVoid, reason: writeReason, hidden: stage !== 'draft' },
       { label: '提交业务审批', icon: Send, onClick: onSubmit, primary: needsApproval && !approved, reason: writeReason, hidden: stage !== 'draft' || approved },
       { label: '批准', icon: CheckCircle2, onClick: () => onDecide('approved'), primary: true, reason: decideReason, hidden: stage !== 'pending' },
       { label: '退回修改', icon: Undo2, onClick: () => onDecide('rejected'), reason: decideReason, hidden: stage !== 'pending' },
