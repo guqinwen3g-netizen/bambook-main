@@ -243,11 +243,12 @@ export function ProcurementPage() {
   const reverseReceiptSpec = (p: FulfillmentPurchase, r: FulfillmentReceipt): ModuleEditorSpec => ({ title: '冲回误登记交付', description: `${r.date} · 实收 ${r.quantity} / 拒收 ${r.rejected} ${p.unit}（${r.location}）。原记录保留并标记已冲回。`, submitLabel: '确认冲回',
     fields: [field('reason', '冲回原因', 'textarea')], initialValues: { reason: '' }, submit: values => run({ type: 'fulfillment.procurement.receive.reverse', payload: { receiptId: r.id, reason: text(values, 'reason') } }) });
   const cancelSpec = (p: FulfillmentPurchase): ModuleEditorSpec => {
+    const isDraft = p.state === 'draft' || p.state === 'rejected';
     const source=state?purchaseClosureSource(state,p,day):'';
-    const r = state ? purchasePrepaymentReadback(state, p.id) : null, prepaid = r?.available || 0, targets = state && prepaid > 0 ? prepaymentTransferTargets(state, p.id) : [];
+    const r = state ? purchasePrepaymentReadback(state, p.id) : null, prepaid = isDraft ? 0 : (r?.available || 0), targets = state && prepaid > 0 ? prepaymentTransferTargets(state, p.id) : [];
     const amount = prepaid.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' ' + p.currency;
-    return { title: '取消合同', description: `${p.code} · ${p.supplier}。只适用于还没收货、没有结算和票据的合同；取消后不恢复，需要时重新建单。${prepaid > 0 ? `已付预付 ${amount}，须选择让工厂退款（到账前算待退回），或转抵到这家工厂的其他合同。` : ''}`, submitLabel: '确认取消',
-      fields: [field('reason', '取消原因与工厂确认依据', 'textarea'), ...(prepaid > 0 ? [field('prepayment', '已付预付怎么处理', 'select', true, [{ value: 'refund', label: `让工厂退款 ${amount}` }, ...(targets.length ? [{ value: 'transfer', label: '转抵到这家工厂的其他合同' }] : [])]), ...(targets.length ? [{ ...field('target', '转抵合同（选转抵时填写）', 'select', false, [{ value: '', label: '不转抵' }, ...targets.map(t => ({ value: t.id, label: `${t.code} · ${t.description}` }))]) }] : [])] : [])],
+    return { title: isDraft ? '作废草稿' : '取消合同', description: isDraft ? `${p.code} · ${p.supplier}。作废后移出在手草稿并保留记录，不再采购。` : `${p.code} · ${p.supplier}。只适用于还没收货、没有结算和票据的合同；取消后不恢复，需要时重新建单。${prepaid > 0 ? `已付预付 ${amount}，须选择让工厂退款（到账前算待退回），或转抵到这家工厂的其他合同。` : ''}`, submitLabel: isDraft ? '确认作废' : '确认取消',
+      fields: [field('reason', isDraft ? '作废原因' : '取消原因与工厂确认依据', 'textarea'), ...(prepaid > 0 ? [field('prepayment', '已付预付怎么处理', 'select', true, [{ value: 'refund', label: `让工厂退款 ${amount}` }, ...(targets.length ? [{ value: 'transfer', label: '转抵到这家工厂的其他合同' }] : [])]), ...(targets.length ? [{ ...field('target', '转抵合同（选转抵时填写）', 'select', false, [{ value: '', label: '不转抵' }, ...targets.map(t => ({ value: t.id, label: `${t.code} · ${t.description}` }))]) }] : [])] : [])],
       initialValues: { reason: '', prepayment: 'refund', target: '' },
       submit: values => {
         const checked=liveSource.current,current=checked.state?.fulfillment.purchases.find(row=>row.id===p.id);
@@ -494,7 +495,7 @@ function PurchaseDetail({ purchase: p, state, incoming, day, me, can, canApprove
       { label: isGroup ? `登记整单供应商确认（${groupMembers.length} 项）` : '登记供应商确认', icon: FileSignature, onClick: onConfirm, primary: true, reason: writeReason, hidden: !can || p.state !== 'approved' || !p.offlineSend || !!p.supplierConfirmation },
       { label: processing ? '登记加工回交' : '登记本次交付', icon: PackageCheck, onClick: onReceive, primary: !!p.supplierConfirmation && stage !== 'done', reason: writeReason || (!p.offlineSend ? '请先登记合同线下发出和供应商确认' : !p.supplierConfirmation ? '请先登记供应商确认' : held ? '生产分支已暂停' : false), hidden: !can || p.state !== 'approved' },
       { label: isGroup ? `${processing ? '生成合并加工合同' : '生成合并采购单'}（${groupMembers.length} 项）` : (processing ? '生成加工合同' : '生成采购单'), icon: Download, onClick: onDownload, reason: writeReason, hidden: !can || p.state !== 'approved' },
-      { label: '取消合同', icon: Undo2, onClick: onCancel, reason: cancelReason, hidden: !can || p.state !== 'approved' || stage === 'done' || activeReceipts.length > 0 },
+      { label: p.state === 'draft' || p.state === 'rejected' ? '作废草稿' : '取消合同', icon: Undo2, onClick: onCancel, reason: p.state === 'draft' || p.state === 'rejected' ? writeReason : cancelReason, hidden: !can || !['draft', 'rejected', 'approved'].includes(p.state) || (p.state === 'approved' && (stage === 'done' || activeReceipts.length > 0)) },
       { label: '转给其他供应商', onClick: onTransfer, reason: transferReason, hidden: !can || p.state !== 'approved' || stage === 'done' || activeReceipts.length > 0 },
       // 交付后由采购发起结算（按实收），财务复核确认后才能关联票据付款。
       { label: '提交结算', icon: FileSignature, onClick: () => onSettle?.(), primary: stage === 'done' && !settled.length, reason: writeReason, hidden: !can || !onSettle || p.state !== 'approved' || p.received <= 0 || finalSt },
