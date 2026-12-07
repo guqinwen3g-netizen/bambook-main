@@ -291,6 +291,40 @@ export function InventoryPage() {
       <Select aria-label={uiText("仓库筛选")} value={warehouseFilter} onChange={event => setWarehouseFilter(event.target.value)} options={[{ value: '', label: '全部仓库' }, ...(f?.warehouses || []).map(row => ({ value: row.id, label: row.code + ' · ' + row.name + (row.active ? '' : '（停用）') }))]} />
       <Dropdown<SourceFilter> label={uiText("来源")} value={sourceFilter} onChange={setSourceFilter} options={[{ value: 'all', label: '全部' }, { value: 'purchase', label: '采购交付入库' }, { value: 'other', label: '其他入库' }, { value: 'claimReturn', label: '退货入库' }]} />
     </Toolbar>
+    {!hasClaim && (() => {
+      const inTransitTransfers = (f?.purchases || []).flatMap(p => {
+        if (!sourceMode && p.domain !== domain) return [];
+        if (route.section && p.id !== route.section) return [];
+        return (p.warehouseTransfers || []).flatMap(t => {
+          if (warehouseFilter && t.warehouseId !== warehouseFilter) return [];
+          const used = (f?.receipts || []).filter(r => r.purchaseId === p.id && !r.reversed && r.factoryTransferId === t.id).reduce((n, r) => round(n + r.quantity + r.rejected), 0);
+          const remaining = round(t.quantity - used);
+          return remaining > 0 ? [{ purchase: p, transfer: t, remaining }] : [];
+        });
+      });
+      if (!inTransitTransfers.length) return null;
+      const canReceivePurchase = session.hasPermission('procurement:write');
+      return <div className="mist-section"><Card><div className="mist-card-body mist-col">
+        <span className="mist-eyebrow">{ui`工厂发仓待入库 · ${inTransitTransfers.length} 笔`}</span>
+        <DataTable ariaLabel={uiText('工厂发仓待入库')} rows={inTransitTransfers} rowKey={row => row.transfer.id} columns={[
+          { key: 'code', header: '采购单', render: row => <><Mono>{row.purchase.code}</Mono> · {row.purchase.supplier}</> },
+          { key: 'wh', header: '目标仓库', render: row => warehouseName(row.transfer.warehouseId) },
+          { key: 'qty', header: '在途待收', align: 'right', render: row => `${row.remaining} ${row.purchase.unit}` },
+          { key: 'act', header: '', align: 'right', render: row => canReceivePurchase ? <Button size="sm" disabled={locked} onClick={() => setDialog({
+            title: '工厂发仓入库验收', submitLabel: '确认入库',
+            fields: [
+              field('quantity', `实收数量（${row.purchase.unit}）`, 'number'),
+              field('rejected', `拒收数量（${row.purchase.unit}）`, 'number'),
+              field('location', '入库库位'),
+              field('date', '收货日期', 'date'),
+              field('evidence', '验收依据', 'textarea'),
+            ],
+            initialValues: { quantity: row.remaining, rejected: 0, location: '', date: today(), evidence: '' },
+            submit: v => run({ type: 'fulfillment.procurement.receive', payload: { id: row.purchase.id, factoryTransferId: row.transfer.id, warehouseId: row.transfer.warehouseId, destination: 'warehouse', quantity: number(v, 'quantity'), rejected: number(v, 'rejected'), location: text(v, 'location'), date: text(v, 'date'), evidence: text(v, 'evidence'), fileIds: [] } }),
+          })}>{uiText('登记入库')}</Button> : <span className="mist-note">{uiText('待采购/仓管验收')}</span> },
+        ]} />
+      </div></Card></div>;
+    })()}
     <ListDetail freezeLayout={!!dialog} drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected && state ? stockName(state, selected) : '库存详情'} drawerSub={selected ? `${selected.available} ${selected.unit} 可用` : undefined}
       list={<Card><DataTable ariaLabel={uiText("库存批次列表")} loading={loading} rows={rows} rowKey={stock => stock.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} /></Card>}
       detail={detail} />
@@ -387,7 +421,7 @@ function StockDetail({ stock, issueBlocker, state, can, locked, canClaims, canQc
         { key: 'line', header: '订单条目', render: r => <SourceLink source={{ kind: 'orderLine', orderId: r.orderId, lineId: r.lineId }} /> },
         { key: 'purpose', header: '用途', hideOnMobile: true, render: r => r.purpose },
         { key: 'qty', header: '占用', align: 'right', render: r => `${reservationOpen(r)} ${stock.unit}` },
-        { key: 'act', header: '', align: 'right', render: r => isSampleLoanHold(r)?<span className="mist-muted">{uiText('按原借出归还')}</span>:canReserve ? <Button size="sm" disabled={locked} onClick={() => onReleaseReservation(r.id)}>{uiText('释放')}</Button> : '—' },
+        { key: 'act', header: '', align: 'right', render: r => isSampleLoanHold(r)?<span className="mist-muted">{uiText('按原借出归还')}</span>:r.shipmentId?<span className="mist-muted">{uiText('随原出运释放')}</span>:canReserve ? <Button size="sm" disabled={locked} onClick={() => onReleaseReservation(r.id)}>{uiText('释放')}</Button> : '—' },
       ]} />
     </DetailBlock>}
     {!!stock.rolls?.length && <DetailBlock title={uiText(`码单 · ${stock.rolls.length} 卷`)}>

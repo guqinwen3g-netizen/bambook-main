@@ -66,7 +66,7 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
       return { id };
     }
     case 'fulfillment.stock.reserve': {
-      if (Object.hasOwn(p, 'shipmentId')) fail('出运预留须从原出运请求办理');
+      if (Object.prototype.hasOwnProperty.call(p, 'shipmentId')) fail('出运预留须从原出运请求办理');
       if(['sampleLoan','sampleLoanAllocations'].some(key=>Object.prototype.hasOwnProperty.call(p,key)))fail('商业借样占用须从原样品借出办理');
       const stock = stockOf(root, p.stockId); ordinary(stock); const unresolved=unresolvedCommercialLoanSource(root,stock);if(unresolved)fail(unresolved);
       const line = root.orderLines.find(l => l.id === p.lineId && l.orderId === p.orderId); if (!line) return fail('请选择准确的订单条目');
@@ -168,18 +168,18 @@ export type WarehouseShipmentStockOption = { id: string; lineId: string; product
 /** A warehouse lot is shippable only through its actual, still-effective receipt and sales source. */
 function warehouseStockSource(root: MistState, stock: FulfillmentStock) {
   if (stock.sourceKind === 'claimReturn' || !stock.purchaseId || !stock.receiptId) return;
-  const order = root.orders.find(row => row.id === stock.orderId);
-  const line = root.orderLines.find(row => row.id === stock.lineId && row.orderId === stock.orderId);
+  const order = (root.orders || []).find(row => row.id === stock.orderId);
+  const line = (root.orderLines || []).find(row => row.id === stock.lineId && row.orderId === stock.orderId);
   if (!order || order.governance?.contract.kind === 'internal' || !line || line.unit !== stock.unit) return;
-  const purchase = root.fulfillment.purchases.find(row => row.id === stock.purchaseId && row.state === 'approved'
+  const purchase = (root.fulfillment?.purchases || []).find(row => row.id === stock.purchaseId && row.state === 'approved'
     && row.orderId === stock.orderId && row.lineId === stock.lineId && row.unit === stock.unit);
-  if (!purchase || !root.fulfillment.receipts.some(row => row.id === stock.receiptId && row.purchaseId === purchase.id
+  if (!purchase || !(root.fulfillment?.receipts || []).some(row => row.id === stock.receiptId && row.purchaseId === purchase.id
     && row.destination === 'warehouse' && !row.reversed && row.quantity > 0)) return;
-  const branch = root.productions.find(row => row.sourcePurchaseId === purchase.id && row.orderId === stock.orderId
+  const branch = (root.productions || []).find(row => row.sourcePurchaseId === purchase.id && row.orderId === stock.orderId
     && row.lineId === stock.lineId && !row.closed);
   if (purchase.kind !== 'material' && branch) return { productionId: branch.id };
   if (purchase.kind === 'material' && purchase.materialKind === 'fabric' && order.type === 'fabric'
-    && !root.productions.some(row => row.lineId === stock.lineId && !row.closed)) return { productionId: undefined };
+    && !(root.productions || []).some(row => row.lineId === stock.lineId && !row.closed)) return { productionId: undefined };
 }
 
 /** Exclude only this shipment's unissued hold when replacing an existing allocation. */
@@ -196,14 +196,14 @@ export function warehouseShipmentAvailable(root: MistState, line: Pick<ShipmentL
 
 /** Only projects selectable source facts at the caller's visible order/production scope. */
 export function warehouseShipmentStockOptions(root: MistState, visible: MistState): WarehouseShipmentStockOption[] {
-  const lineIds = new Set(visible.orderLines.map(line => line.id));
-  const productionIds = new Set(visible.productions.map(branch => branch.id));
-  return root.fulfillment.stock.flatMap(stock => {
+  const lineIds = new Set((visible.orderLines || []).map(line => line.id));
+  const productionIds = new Set((visible.productions || []).map(branch => branch.id));
+  return (root.fulfillment?.stock || []).flatMap(stock => {
     if (!lineIds.has(stock.lineId)) return [];
     const source = warehouseStockSource(root, stock);
     if (!source || source.productionId && !productionIds.has(source.productionId) || unresolvedCommercialLoanSource(root, stock)) return [];
     const name = [stock.name, stock.batchNumber || stock.dyeLot].filter(Boolean).join(' · ');
-    const location = [root.fulfillment.warehouses.find(row => row.id === stock.warehouseId)?.name, stock.location].filter(Boolean).join(' · ');
+    const location = [(root.fulfillment?.warehouses || []).find(row => row.id === stock.warehouseId)?.name, stock.location].filter(Boolean).join(' · ');
     return [{ id: stock.id, lineId: stock.lineId, ...source, name, location, available: Math.max(0, freeQuantity(stock)) }];
   });
 }

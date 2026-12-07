@@ -1,4 +1,5 @@
 import sharp from 'sharp';
+import { warehouseShipmentStockOptions } from '../shared/mistStockOperations';
 import { isTaskAttachment, isTaskImage, TASK_ATTACHMENT_BYTES, TASK_ATTACHMENT_COUNT, TASK_ATTACHMENT_TOTAL_BYTES, type TaskAttachmentRef } from '../shared/mistTaskAttachments';
 import { composeTaskInstructions, splitTaskRequest } from '../shared/mistTaskHistoryText';
 import {materialReadKeys} from '../shared/mistGarmentMaterials';
@@ -211,11 +212,23 @@ const overlapping = (a: string[], b: string[]) => { for (let i = 0; i < Math.min
 /** Shipment forms inspect contract and physical sources as well as the row they write. */
 function shipmentReadKeys(state:MistState,command:MistCommand|undefined):string[][]{
   if(command?.type==='fulfillment.shipments.sourceTerms')return[['k:orders','i:'+command.payload.orderId],['k:fulfillment','k:shippingTerms']];
+  if(command?.type==='fulfillment.procurement.sendWarehouse'){
+    const purchase=state.fulfillment.purchases.find(row=>row.id===command.payload.id);
+    const lineId=purchase?.lineId;
+    return[
+      ['k:fulfillment','k:purchases','i:'+command.payload.id],
+      ['k:fulfillment','k:productionFacts'],
+      ...(lineId?state.fulfillment.shipments.filter(row=>row.lines.some(line=>line.lineId===lineId)).map(row=>['k:fulfillment','k:shipments','i:'+row.id]):[]),
+    ];
+  }
   if(command?.type!=='fulfillment.shipments.save')return[];
   const lines=command.payload.lines,orderIds=new Set(lines.map(line=>line.orderId)),lineIds=new Set(lines.map(line=>line.lineId));
   const branchIds=new Set([...lines.flatMap(line=>line.productionId?[line.productionId]:[]),...state.productions.filter(branch=>lineIds.has(branch.lineId)).map(branch=>branch.id)]);
+  const purchaseIds=new Set(state.productions.filter(branch=>branchIds.has(branch.id)&&branch.sourcePurchaseId).map(branch=>branch.sourcePurchaseId!));
+  const stockIds=new Set(lines.flatMap(line=>(line.sources||[]).flatMap(src=>src.kind==='warehouse'?[src.stockId]:[])));
   return[
     ...[...orderIds].map(id=>['k:orders','i:'+id]),...[...lineIds].map(id=>['k:orderLines','i:'+id]),...[...branchIds].map(id=>['k:productions','i:'+id]),
+    ...[...purchaseIds].map(id=>['k:fulfillment','k:purchases','i:'+id]),...[...stockIds].map(id=>['k:fulfillment','k:stock','i:'+id]),
     // These arrays have no record id, so revision markers represent the whole array.
     ['k:fulfillment','k:productionFacts'],['k:fulfillment','k:shippingTerms'],
     ...state.fulfillment.shipments.filter(row=>row.id===command.payload.id||row.lines.some(line=>lineIds.has(line.lineId))).map(row=>['k:fulfillment','k:shipments','i:'+row.id]),
@@ -554,6 +567,7 @@ export class MistRepository {
     const fabricAccess=scope&&hasScope(actor,'orders:read')&&hasScope(actor,'orders:write')?scopedFabricAccess(row.state,scope,actor.userId,actor.displayName||actor.userId,hasScope(actor,'production:read')&&hasScope(actor,'products:read')&&hasScope(actor,'qc:read')):undefined;
     const fabricDestinations=scope&&hasScope(actor,'orders:read')?scopedFabricDestinations(row.state,scope):undefined;
     const shipmentReleaseGates=projectShipmentReleaseGates(row.state,projected.state,actor,row.companyId);
+    const shipmentStockOptions=hasScope(actor,'shipments:read')||hasScope(actor,'orders:read')?warehouseShipmentStockOptions(row.state,projected.state):undefined;
     const visibleDevs=projected.state.devs||[];
     const incomingScope=scope?scopedVisibility(row.state,scope,false).get('devs')!:new Set(visibleDevs.map(dev=>dev.id));
     const incomingReadable=hasScope(actor,'products:read')?visibleDevs.filter(dev=>incomingScope.has(dev.id)).map(dev=>dev.id):[];
@@ -562,7 +576,7 @@ export class MistRepository {
     const visibleVersions=new Set((projected.state.versions??[]).map(v=>v.id));
     const developmentTaskClosePlans=hasScope(actor,'products:read')&&hasScope(actor,'products:write')?Object.fromEntries((projected.state.devs??[]).filter(dev=>incomingScope.has(dev.id)).map(dev=>{const plan=developmentTaskClosePlan(row.state,dev),visible=plan.tasks.filter(task=>visibleVersions.has(task.versionId));return[dev.id,visible.length===plan.tasks.length?plan:{...plan,tasks:visible,unavailable:true}];})):{};
 
-    return { ...publicWorkspace({ ...row, state: projected.state }), access,developmentIncomingAccess,developmentReferenceAccess,developmentTaskClosePlans,...(shipmentReleaseGates?{shipmentReleaseGates}:{}),...(projected.costMaterialBasis!==undefined?{costMaterialBasis:projected.costMaterialBasis}:{}),...(projected.costClaimBasis!==undefined?{costClaimBasis:projected.costClaimBasis}:{}),...(materialIssueTargets?{materialIssueTargets}:{}),...(directTargets?{materialDeliveryTargets:directTargets}:{}),...(financialDisposals?{financialDisposals}:{}),...(fabricAccess?{scopedFabricAccess:fabricAccess}:{}),...(fabricDestinations?{scopedFabricDestinations:fabricDestinations}:{}) };
+    return { ...publicWorkspace({ ...row, state: projected.state }), access,developmentIncomingAccess,developmentReferenceAccess,developmentTaskClosePlans,...(shipmentReleaseGates?{shipmentReleaseGates}:{}),...(shipmentStockOptions?{shipmentStockOptions}:{}),...(projected.costMaterialBasis!==undefined?{costMaterialBasis:projected.costMaterialBasis}:{}),...(projected.costClaimBasis!==undefined?{costClaimBasis:projected.costClaimBasis}:{}),...(materialIssueTargets?{materialIssueTargets}:{}),...(directTargets?{materialDeliveryTargets:directTargets}:{}),...(financialDisposals?{financialDisposals}:{}),...(fabricAccess?{scopedFabricAccess:fabricAccess}:{}),...(fabricDestinations?{scopedFabricDestinations:fabricDestinations}:{}) };
   }
   async list(prior: TokenPayload) { return this.transact(async db => { if(isAgentActor(prior)&&prior.agentWorkspaceId){const {row,actor}=await this.own(db,prior,prior.agentWorkspaceId);return[await this.preparedView(db,row,actor)];}const actor = await this.authorize(db, prior); const rows: MistWorkspaceRow[] = await db.mistWorkspace.findMany({ where: this.accessibleWhere(actor), orderBy: { updatedAt: 'desc' } }); const out = []; for (const row of rows.filter(row=>this.accessible(row,actor))) { if (companyRow(row)) { await applyCompanyRoster(db, row, row.companyId!); const scope = await companyDataScope(db, row, actor); if (scope) ROW_SCOPE.set(row, scope); OWN_TEAMS.set(row, scope?.teamIds ?? await companyTeamIds(db, row.companyId!, actor.userId)); } this.contract.normalizeMistState?.(row.state,this.context(actor)); out.push(await this.preparedView(db,row,actor)); } return out; }); }
   /** 公司会话只看本公司唯一的库；本机空间看自己拥有或被授权的。 */

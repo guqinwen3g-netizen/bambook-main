@@ -973,7 +973,7 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
  },
  {
   "type": "fulfillment.procurement.receive",
-  "payload": "{ id: string; /** Warehouse receipt: the warehouse, and for fabric the dye lot, shade and roll list. */ warehouseId?: string; dyeLot?: string; shade?: string; rolls?: StockRoll[]; targetProductionId?: string; /** Intermediate fabric processing contract receiving the goods (it has no production branch). */ targetPurchaseId?: string; quantity: number; rejected: number; destination: 'warehouse' | 'supplier'; location: string; date: string; evidence: string; fileIds: string[]; }",
+  "payload": "{ id: string; /** Warehouse receipt: the warehouse, and for fabric the dye lot, shade and roll list. */ warehouseId?: string; factoryTransferId?: string; dyeLot?: string; shade?: string; rolls?: StockRoll[]; targetProductionId?: string; /** Intermediate fabric processing contract receiving the goods (it has no production branch). */ targetPurchaseId?: string; quantity: number; rejected: number; destination: 'warehouse' | 'supplier'; location: string; date: string; evidence: string; fileIds: string[]; }",
   "types": {
    "StockRoll": "{ roll: string; quantity: number; weightKg?: number }"
   },
@@ -1004,7 +1004,7 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
   "payload": "PurchaseInput",
   "types": {
    "PurchaseInput": "Pick<FulfillmentPurchase, 'orderId' | 'lineId' | 'kind' | 'materialKind' | 'stageTerms' | 'iqcRequired' | 'supplierId' | 'supplier' | 'description' | 'quantity' | 'unit' | 'price' | 'currency' | 'due' | 'terms' | 'destination' | 'note' | 'fileIds'>",
-   "FulfillmentPurchase": "{ id: string; code: string; groupId?: string; groupCode?: string; orderId: string; lineId: string; kind: 'material' | 'finished' | 'processing'; materialKind?: MistMaterialKind; stageTerms?: FabricStageTerms; iqcRequired?: boolean; domain: 'garment' | 'fabric'; supplierId: string; supplier: string; description: string; quantity: number; unit: string; price: number; currency: string; due: string; terms: string; destination: string; note: string; fileIds: string[]; state: 'draft' | 'pending' | 'approved' | 'rejected' | 'cancelled'; cancellation?: { at: string; actor: string; reason: string; prepaid: number; prepayment?: 'refund' | 'transfer'; targetPurchaseId?: string; targetPurchaseCode?: string }; transferredTo?: { purchaseId: string; purchaseCode: string; supplierId: string; supplier: string; reason: string; at: string; actor: string }; transferredFrom?: { purchaseId: string; purchaseCode: string; supplierId: string; supplier: string; reason: string }; requesterId: string; createdBy: string; createdAt: string; submittedAt?: string; reviewerIds: string[]; configVersions: Record<string, number>; decision?: { actorId: string; actor: string; at: string; decision: 'approved' | 'rejected'; note: string; }; received: number; documents?: PurchaseDocumentRecord[]; revisionHistory?: FulfillmentPurchaseRevision[]; offlineSend?: { at: string; actor: string; evidence: string; fileIds: string[]; revision: number }; supplierConfirmation?: { at: string; actor: string; evidence: string; conf"
+   "FulfillmentPurchase": "{ id: string; code: string; groupId?: string; groupCode?: string; orderId: string; lineId: string; kind: 'material' | 'finished' | 'processing'; materialKind?: MistMaterialKind; stageTerms?: FabricStageTerms; iqcRequired?: boolean; domain: 'garment' | 'fabric'; supplierId: string; supplier: string; description: string; quantity: number; unit: string; price: number; currency: string; due: string; terms: string; destination: string; note: string; fileIds: string[]; state: 'draft' | 'pending' | 'approved' | 'rejected' | 'cancelled'; cancellation?: { at: string; actor: string; reason: string; prepaid: number; prepayment?: 'refund' | 'transfer'; targetPurchaseId?: string; targetPurchaseCode?: string }; transferredTo?: { purchaseId: string; purchaseCode: string; supplierId: string; supplier: string; reason: string; at: string; actor: string }; transferredFrom?: { purchaseId: string; purchaseCode: string; supplierId: string; supplier: string; reason: string }; requesterId: string; createdBy: string; createdAt: string; submittedAt?: string; reviewerIds: string[]; configVersions: Record<string, number>; decision?: { actorId: string; actor: string; at: string; decision: 'approved' | 'rejected'; note: string; }; received: number; warehouseTransfers?: FulfillmentWarehouseTransfer[]; documents?: PurchaseDocumentRecord[]; revisionHistory?: FulfillmentPurchaseRevision[]; offlineSend?: { at: string; actor: string; evidence: string; fileIds: string[]; revision: number }; supplierConfirmation?"
   },
   "source": "server/src/shared/mistFulfillment.ts"
  },
@@ -1012,9 +1012,10 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
   "type": "fulfillment.procurement.saveBatch",
   "payload": "{ kind: FulfillmentPurchase['kind']; materialKind?: MistMaterialKind; iqcRequired?: boolean; supplierId: string; supplier: string; currency: string; due: string; terms: string; destination: string; note: string; fileIds: string[]; items: Array<{ orderId: string; lineId: string; description: string; quantity: number; unit: string; price: number; stageTerms?: FabricStageTerms; note?: string; }>; }",
   "types": {
-   "FulfillmentPurchase": "{ id: string; code: string; groupId?: string; groupCode?: string; orderId: string; lineId: string; kind: 'material' | 'finished' | 'processing'; materialKind?: MistMaterialKind; stageTerms?: FabricStageTerms; iqcRequired?: boolean; domain: 'garment' | 'fabric'; supplierId: string; supplier: string; description: string; quantity: number; unit: string; price: number; currency: string; due: string; terms: string; destination: string; note: string; fileIds: string[]; state: 'draft' | 'pending' | 'approved' | 'rejected' | 'cancelled'; cancellation?: { at: string; actor: string; reason: string; prepaid: number; prepayment?: 'refund' | 'transfer'; targetPurchaseId?: string; targetPurchaseCode?: string }; transferredTo?: { purchaseId: string; purchaseCode: string; supplierId: string; supplier: string; reason: string; at: string; actor: string }; transferredFrom?: { purchaseId: string; purchaseCode: string; supplierId: string; supplier: string; reason: string }; requesterId: string; createdBy: string; createdAt: string; submittedAt?: string; reviewerIds: string[]; configVersions: Record<string, number>; decision?: { actorId: string; actor: string; at: string; decision: 'approved' | 'rejected'; note: string; }; received: number; documents?: PurchaseDocumentRecord[]; revisionHistory?: FulfillmentPurchaseRevision[]; offlineSend?: { at: string; actor: string; evidence: string; fileIds: string[]; revision: number }; supplierConfirmation?: { at: string; actor: string; evidence: string; conf",
+   "FulfillmentPurchase": "{ id: string; code: string; groupId?: string; groupCode?: string; orderId: string; lineId: string; kind: 'material' | 'finished' | 'processing'; materialKind?: MistMaterialKind; stageTerms?: FabricStageTerms; iqcRequired?: boolean; domain: 'garment' | 'fabric'; supplierId: string; supplier: string; description: string; quantity: number; unit: string; price: number; currency: string; due: string; terms: string; destination: string; note: string; fileIds: string[]; state: 'draft' | 'pending' | 'approved' | 'rejected' | 'cancelled'; cancellation?: { at: string; actor: string; reason: string; prepaid: number; prepayment?: 'refund' | 'transfer'; targetPurchaseId?: string; targetPurchaseCode?: string }; transferredTo?: { purchaseId: string; purchaseCode: string; supplierId: string; supplier: string; reason: string; at: string; actor: string }; transferredFrom?: { purchaseId: string; purchaseCode: string; supplierId: string; supplier: string; reason: string }; requesterId: string; createdBy: string; createdAt: string; submittedAt?: string; reviewerIds: string[]; configVersions: Record<string, number>; decision?: { actorId: string; actor: string; at: string; decision: 'approved' | 'rejected'; note: string; }; received: number; warehouseTransfers?: FulfillmentWarehouseTransfer[]; documents?: PurchaseDocumentRecord[]; revisionHistory?: FulfillmentPurchaseRevision[]; offlineSend?: { at: string; actor: string; evidence: string; fileIds: string[]; revision: number }; supplierConfirmation?",
    "MistMaterialKind": "'fabric' | 'greige' | 'trims' | 'packaging' | 'other'",
    "FabricStageTerms": "{ kgPerMetre?: number; lossPercent?: number; intermediate?: boolean; deliverToSupplierId?: string; deliverToSupplier?: string }",
+   "FulfillmentWarehouseTransfer": "{ id: string; warehouseId: string; quantity: number; evidence: string; at: string; actor: string; actorId?: string; }",
    "PurchaseDocumentRecord": "{ id: string; purchaseId: string; revision: number; fileId: string; fileName: string; sha256: string; bytes: number; snapshotFingerprint: string; snapshot: PurchaseDocumentSnapshot; generatedAt: string; generatedBy: string }",
    "FulfillmentPurchaseRevision": "{ revision: number; submittedAt: string; requesterId: string; reviewerIds: string[]; configVersions: Record<string, number>; snapshot: Pick<FulfillmentPurchase, 'orderId' | 'lineId' | 'kind' | 'materialKind' | 'stageTerms' | 'iqcRequired' | 'supplierId' | 'supplier' | 'description' | 'quantity' | 'unit' | 'price' | 'currency' | 'due' | 'terms' | 'destination' | 'note' | 'fileIds'>; decision?: FulfillmentPurchase['decision']; }"
   },
@@ -1023,6 +1024,11 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
  {
   "type": "fulfillment.procurement.send",
   "payload": "{ id: string; at: string; evidence: string; fileIds: string[] }",
+  "source": "server/src/shared/mistFulfillment.ts"
+ },
+ {
+  "type": "fulfillment.procurement.sendWarehouse",
+  "payload": "{ id: string; quantity: number; warehouseId: string; evidence: string }",
   "source": "server/src/shared/mistFulfillment.ts"
  },
  {
@@ -1098,6 +1104,11 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
  {
   "type": "fulfillment.production.resume",
   "payload": "{ productionId: string; note: string }",
+  "source": "server/src/shared/mistFulfillment.ts"
+ },
+ {
+  "type": "fulfillment.qc.cancel",
+  "payload": "{ id: string; reason?: string; sourceKind?: 'version' | 'orderLine'; }",
   "source": "server/src/shared/mistFulfillment.ts"
  },
  {
@@ -1181,6 +1192,11 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
   "source": "server/src/shared/mistFulfillment.ts"
  },
  {
+  "type": "fulfillment.samples.delete",
+  "payload": "{ id: string; reason?: string; }",
+  "source": "server/src/shared/mistFulfillment.ts"
+ },
+ {
   "type": "fulfillment.samples.edit",
   "payload": "{ manualLinks?:ManualSampleLinkEdit; id: string; location: string; note: string; fileIds: string[]; name?: string; form?: string; size?: string; color?: string; }",
   "types": {
@@ -1209,6 +1225,11 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
  {
   "type": "fulfillment.samples.sync",
   "payload": "Record<string",
+  "source": "server/src/shared/mistFulfillment.ts"
+ },
+ {
+  "type": "fulfillment.shipments.accept",
+  "payload": "{ id: string }",
   "source": "server/src/shared/mistFulfillment.ts"
  },
  {
@@ -1242,6 +1263,16 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
   "source": "server/src/shared/mistFulfillment.ts"
  },
  {
+  "type": "fulfillment.shipments.factoryHandover",
+  "payload": "{ id: string; at: string; evidence: string }",
+  "source": "server/src/shared/mistFulfillment.ts"
+ },
+ {
+  "type": "fulfillment.shipments.factoryHandover.reverse",
+  "payload": "{ id: string; evidence: string }",
+  "source": "server/src/shared/mistFulfillment.ts"
+ },
+ {
   "type": "fulfillment.shipments.pack",
   "payload": "{ id: string; lines: Array<Omit<FulfillmentPacking, 'id' | 'shipmentId'>>; packingDetailVersion?:2; packingColorVersion?:1; supplementEvidence?:string; }",
   "types": {
@@ -1259,8 +1290,8 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
   "type": "fulfillment.shipments.save",
   "payload": "ShipmentInput",
   "types": {
-   "ShipmentInput": "{packingDetailVersion?:2;packingColorVersion?:1} & Pick<FulfillmentShipment, 'consignee' | 'mode' | 'portOfLoading' | 'portOfDischarge' | 'incoterm' | 'plannedDate' | 'booking' | 'lines' | 'note' | 'fileIds'>",
-   "FulfillmentShipment": "{ hiddenCount?: number; packingDetailVersion?: 2; packingColorVersion?: 1; packingDetailEvidence?: {at:string;actor:string;evidence:string;documentIds:string[]}; id: string; code: string; customerId: string; customer: string; domain: 'garment' | 'fabric'; consignee: string; mode: 'sea' | 'air'; portOfLoading: string; portOfDischarge: string; incoterm: string; plannedDate: string; booking: string; lines: ShipmentLine[]; note: string; fileIds: string[]; state: 'preparing' | 'ready' | 'departed' | 'cancelled'; requestedBy: string; requesterId: string; createdAt: string; documentsSentAt?: string; documentDispatches?: Array<{ id: string; at: string; actor: string; documentIds: string[] }>; departedAt?: string; departureEvidence?: string; cancelReason?: string; transport?: ShipmentTransport; bookingChanges?: Array<{ from: string; to: string; reason: string; fee?: { amount: number; currency: string }; at: string; actor: string }>; arrival?: { at: string; evidence: string; actor: string }; reversedArrivals?: Array<{ at: string; evidence: string; actor: string; reversedAt: string; reversedBy: string; reason: string }>; delivered?: { at: string; receiver: string; evidence: string; fileIds: string[]; actor: string }; reversedDeliveries?: Array<{ at: string; receiver: string; evidence: string; fileIds: string[]; actor: string; reversedAt: string; reversedBy: string; reason: string }>; }"
+   "ShipmentInput": "{packingDetailVersion?:2;packingColorVersion?:1;handoff?:{scope:true;terms:true;payment:true}} & Pick<FulfillmentShipment, 'consignee' | 'mode' | 'portOfLoading' | 'portOfDischarge' | 'incoterm' | 'plannedDate' | 'booking' | 'lines' | 'note' | 'fileIds'>",
+   "FulfillmentShipment": "{ handoff?: ShipmentHandoff; accepted?: ShipmentAcceptance; factoryHandover?: ShipmentFactoryHandover; factoryHandoverHistory?: Array<ShipmentFactoryHandover & { reversed: { at: string; actor: string; actorId?: string; evidence: string } }>; warehouseIssues?: ShipmentWarehouseIssue[]; hiddenCount?: number; packingDetailVersion?: 2; packingColorVersion?: 1; packingDetailEvidence?: {at:string;actor:string;evidence:string;documentIds:string[]}; id: string; code: string; customerId: string; customer: string; domain: 'garment' | 'fabric'; consignee: string; mode: 'sea' | 'air'; portOfLoading: string; portOfDischarge: string; incoterm: string; plannedDate: string; booking: string; lines: ShipmentLine[]; note: string; fileIds: string[]; state: 'preparing' | 'ready' | 'departed' | 'cancelled'; requestedBy: string; requesterId: string; createdAt: string; documentsSentAt?: string; documentDispatches?: Array<{ id: string; at: string; actor: string; documentIds: string[] }>; departedAt?: string; departureEvidence?: string; cancelReason?: string; transport?: ShipmentTransport; bookingChanges?: Array<{ from: string; to: string; reason: string; fee?: { amount: number; currency: string }; at: string; actor: string }>; arrival?: { at: string; evidence: string; actor: string }; reversedArrivals?: Array<{ at: string; evidence: string; actor: string; reversedAt: string; reversedBy: string; reason: string }>; delivered?: { at: string; receiver: string; evidence: string; fileIds: string[]; actor: "
   },
   "source": "server/src/shared/mistFulfillment.ts"
  },
@@ -1273,7 +1304,7 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
   "type": "fulfillment.shipments.sourceTerms",
   "payload": "FulfillmentShippingTerms",
   "types": {
-   "FulfillmentShippingTerms": "{ orderId: string; consignee: string; partialAllowed: boolean; mode: 'sea' | 'air'; confirmedAt: string; evidence: string; }"
+   "FulfillmentShippingTerms": "{ orderId: string; consignee: string; partialAllowed: boolean; partialScope?: 'line' | 'order'; mode: 'sea' | 'air'; confirmedAt: string; evidence: string; }"
   },
   "source": "server/src/shared/mistFulfillment.ts"
  },
@@ -1283,6 +1314,16 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
   "types": {
    "ShipmentTransport": "{ vessel?: string; voyage?: string; forwarder?: string; forwarderRelationId?: string; etd?: string; eta?: string; cutoff?: string; containers?: Array<{ type: string; number: string; seal: string }>; mainMark?: string; sideMark?: string; }"
   },
+  "source": "server/src/shared/mistFulfillment.ts"
+ },
+ {
+  "type": "fulfillment.shipments.warehouseIssue",
+  "payload": "{ id: string; stockId: string; evidence: string }",
+  "source": "server/src/shared/mistFulfillment.ts"
+ },
+ {
+  "type": "fulfillment.shipments.warehouseIssue.reverse",
+  "payload": "{ id: string; stockId: string; evidence: string }",
   "source": "server/src/shared/mistFulfillment.ts"
  },
  {
@@ -2492,7 +2533,7 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
   "payload": "{ input: RfqInput }",
   "types": {
    "RfqInput": "{ devId?: string; orderId: string; lineId: string; kind: FulfillmentPurchase['kind']; materialKind?: MistMaterialKind; description: string; quantity: string | number; unit: string; currency: string; due: string; destination: string; deadline: string; supplierIds: string[]; note?: string }",
-   "FulfillmentPurchase": "{ id: string; code: string; groupId?: string; groupCode?: string; orderId: string; lineId: string; kind: 'material' | 'finished' | 'processing'; materialKind?: MistMaterialKind; stageTerms?: FabricStageTerms; iqcRequired?: boolean; domain: 'garment' | 'fabric'; supplierId: string; supplier: string; description: string; quantity: number; unit: string; price: number; currency: string; due: string; terms: string; destination: string; note: string; fileIds: string[]; state: 'draft' | 'pending' | 'approved' | 'rejected' | 'cancelled'; cancellation?: { at: string; actor: string; reason: string; prepaid: number; prepayment?: 'refund' | 'transfer'; targetPurchaseId?: string; targetPurchaseCode?: string }; transferredTo?: { purchaseId: string; purchaseCode: string; supplierId: string; supplier: string; reason: string; at: string; actor: string }; transferredFrom?: { purchaseId: string; purchaseCode: string; supplierId: string; supplier: string; reason: string }; requesterId: string; createdBy: string; createdAt: string; submittedAt?: string; reviewerIds: string[]; configVersions: Record<string, number>; decision?: { actorId: string; actor: string; at: string; decision: 'approved' | 'rejected'; note: string; }; received: number; documents?: PurchaseDocumentRecord[]; revisionHistory?: FulfillmentPurchaseRevision[]; offlineSend?: { at: string; actor: string; evidence: string; fileIds: string[]; revision: number }; supplierConfirmation?: { at: string; actor: string; evidence: string; conf",
+   "FulfillmentPurchase": "{ id: string; code: string; groupId?: string; groupCode?: string; orderId: string; lineId: string; kind: 'material' | 'finished' | 'processing'; materialKind?: MistMaterialKind; stageTerms?: FabricStageTerms; iqcRequired?: boolean; domain: 'garment' | 'fabric'; supplierId: string; supplier: string; description: string; quantity: number; unit: string; price: number; currency: string; due: string; terms: string; destination: string; note: string; fileIds: string[]; state: 'draft' | 'pending' | 'approved' | 'rejected' | 'cancelled'; cancellation?: { at: string; actor: string; reason: string; prepaid: number; prepayment?: 'refund' | 'transfer'; targetPurchaseId?: string; targetPurchaseCode?: string }; transferredTo?: { purchaseId: string; purchaseCode: string; supplierId: string; supplier: string; reason: string; at: string; actor: string }; transferredFrom?: { purchaseId: string; purchaseCode: string; supplierId: string; supplier: string; reason: string }; requesterId: string; createdBy: string; createdAt: string; submittedAt?: string; reviewerIds: string[]; configVersions: Record<string, number>; decision?: { actorId: string; actor: string; at: string; decision: 'approved' | 'rejected'; note: string; }; received: number; warehouseTransfers?: FulfillmentWarehouseTransfer[]; documents?: PurchaseDocumentRecord[]; revisionHistory?: FulfillmentPurchaseRevision[]; offlineSend?: { at: string; actor: string; evidence: string; fileIds: string[]; revision: number }; supplierConfirmation?",
    "MistMaterialKind": "'fabric' | 'greige' | 'trims' | 'packaging' | 'other'"
   },
   "source": "server/src/shared/mistSourcing.ts"
