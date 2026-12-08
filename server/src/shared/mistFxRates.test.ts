@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { applyMistCommand, createMistState, mistCommandPermission, type MistCommand, type MistContext } from './mistWorkspace';
-import { fxPeriodRateFor, fxRateFor, fxSettledAverage } from './mistFxRates';
+import { FX_DEVIATION_THRESHOLD, fxPeriodRateFor, fxRateDeviations, fxRateFor, fxSettledAverage } from './mistFxRates';
 
 function setup() {
   let n = 0; const ctx: MistContext = { id: () => `fx-${++n}`, now: '2026-10-17T04:00:00Z', actorName: '林舒', actorId: 'demo-finance' };
@@ -46,5 +46,23 @@ describe('月末汇率与报表折算口径', () => {
     expect(fxRateFor(s, 'EUR', 'actual', opts)).toBeUndefined();
     expect(fxRateFor(s, 'USD', 'period', opts)).toBeUndefined();
     expect(fxRateFor(s, 'CNY', 'period', opts)).toMatchObject({ rate: 1 });
+  });
+
+  it('月末汇率与市场参考逐币种比对：偏离超过阈值才提示，只提示不改写登记值', () => {
+    const f = setup();
+    f.run({ type: 'fxrate.period.save', payload: { month: '2026-10', currency: 'USD', rate: '7.20', source: '中行2026年10月参考汇率' } });
+    const market = [{ currency: 'USD', settlementBuy: 6.6594, centralReference: 6.7062, publishedAt: '2026-10-08T09:54:00+08:00' }];
+    const [row] = fxRateDeviations(f.state, market);
+    expect(row).toMatchObject({ currency: 'USD', month: '2026-10', registered: '7.20', registeredSource: '中行2026年10月参考汇率', reference: 6.6594, exceeded: true });
+    expect(row.deviation).toBeCloseTo(0.0812, 4);
+    expect(FX_DEVIATION_THRESHOLD).toBe(0.02);
+    // 阈值内不提示；缺登记、缺市场参考、报价不在登记月份时不比对。
+    expect(fxRateDeviations(f.state, [{ currency: 'USD', settlementBuy: 7.1, publishedAt: '2026-10-08T09:54:00+08:00' }])[0].exceeded).toBe(false);
+    expect(fxRateDeviations(f.state, [{ currency: 'EUR', settlementBuy: 7.8, publishedAt: '2026-10-08T09:54:00+08:00' }])).toEqual([]);
+    expect(fxRateDeviations(f.state, [{ currency: 'USD', settlementBuy: 6.6594, publishedAt: '2026-09-08T09:54:00+08:00' }])).toEqual([]);
+    expect(fxRateDeviations(f.state, null)).toEqual([]);
+    expect(fxRateDeviations(f.state, [{ currency: 'USD', settlementBuy: 0, publishedAt: '2026-10-08T09:54:00+08:00' }])).toEqual([]);
+    // 登记值原样保留：市场参考不参与记账，也不改写财务登记的汇率。
+    expect(fxPeriodRateFor(f.state, 'USD', '2026-10')?.rate).toBe('7.20');
   });
 });

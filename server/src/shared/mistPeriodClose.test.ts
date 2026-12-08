@@ -177,4 +177,86 @@ describe('monthly voucher export', () => {
     const sum = (k: 'debit' | 'credit') => lines.reduce((n, l) => n + (l[k] || 0), 0);
     expect(sum('debit')).toBe(sum('credit'));
   });
+
+  it('期末调汇按已登记记录出汇兑损益分录；结汇已实现部分不重复，作废记录不出数', async () => {
+    const { monthlyVouchers } = await import('./mistVoucherExport');
+    const f = setup();
+    const line = (kind: string, ref: string, amount: number, diff: number) => ({ kind, refId: ref, ref, currency: 'USD', amount, bookRate: '7.100000', closingRate: '7.150000', bookCny: 0, closingCny: 0, diff });
+    const record = { id: 'rv', code: 'FXR-2026-0001', month: '2026-09', monthEnd: '2026-09-30', note: '', createdAt: '', actor: '林舒',
+      lines: [line('bank', 'BA-001 · 美元收款户', 3800, 190), line('receivable', 'CI-1 · Nordic', 6000, 300), line('unapplied', 'R-1 · Nordic', -1000, -50), line('settlement', 'FX-1 · 2026-09-20', 2000, 200)],
+      currencies: [], unrealized: 440, realized: 200, total: 640 };
+    (f.state as any).fxRevaluations = [record];
+    const rows = monthlyVouchers(f.state, '2026-09').filter(l => l.source === 'FXR-2026-0001');
+    // 外币银行存款 / 应收按月末汇率调增，待核销到账（负债）调减，差额净额记财务费用-汇兑损益；结汇 200 不重复。
+    expect(rows.map(l => [l.date, l.account, l.accountName, l.currency, l.rate, l.debit, l.credit])).toEqual([
+      ['2026-09-30', '1002', '银行存款', 'CNY', 1, 190, null],
+      ['2026-09-30', '1122', '应收账款', 'CNY', 1, 300, null],
+      ['2026-09-30', '2203', '预收账款', 'CNY', 1, null, 50],
+      ['2026-09-30', '6603.02', '财务费用-汇兑损益', 'CNY', 1, null, 440],
+    ]);
+    expect(rows[0].summary).toContain('BA-001 · 美元收款户');
+    expect(rows[0].summary).toContain('记账 7.100000 → 月末 7.150000');
+    balancedByVoucher(rows);
+    // 登记月份之外的调汇记录不出数；作废后不出数。
+    expect(monthlyVouchers(f.state, '2026-10').filter(l => l.source === 'FXR-2026-0001')).toEqual([]);
+    (f.state as any).fxRevaluations = [{ ...record, voided: { at: '2026-10-01T02:00:00Z', actor: '林舒', reason: '漏登流水' } }];
+    expect(monthlyVouchers(f.state, '2026-09').filter(l => l.source === 'FXR-2026-0001')).toEqual([]);
+  });
+
+  it('合同预付款记预付账款而不是应付账款；结算确认时预付抵扣转为应付', async () => {
+    const { monthlyVouchers } = await import('./mistVoucherExport');
+    const f = setup();
+    (f.state as any).payables = { bills: [], allocations: [], reversals: [], plans: [], requests: [], deductions: [], prepaymentMoves: [],
+      payments: [{ id: 'sp1', paymentId: 'v1', code: 'PAY-1', supplierId: 'sup', supplier: '江阴盛泰', date: '2026-10-05', amount: 5000, currency: 'CNY', reference: '', fileIds: [], note: '', createdAt: '', actor: '', purpose: 'prepayment', purchaseId: 'po1' }],
+      settlements: [{ id: 'st1', code: 'ST-1', purchaseId: 'po1', purchaseCode: 'PO-1', supplierId: 'sup', supplier: '江阴盛泰', currency: 'CNY', unit: '米', price: 10, receiptIds: [], quantity: 1000, rejected: 0, amount: 10000, final: true, disputes: [], note: '', fileIds: [], state: 'confirmed', submitterId: '', submittedBy: '', submittedAt: '',
+        confirmation: { actorId: 'fin', actor: '林舒', at: '2026-10-20T02:00:00Z', suggestedPrepayment: 5000, prepaymentApplied: 5000, adjustReason: '', note: '' } }] };
+    f.state.payments = [{ id: 'v1', code: 'PAY-1', date: '2026-10-05', payee: '江阴盛泰', amount: 5000, currency: 'CNY', ref: '合同预付' }];
+    const rows = monthlyVouchers(f.state, '2026-10');
+    expect(rows.filter(l => l.source === 'PAY-1').map(l => [l.account, l.debit, l.credit])).toEqual([['1123', 5000, null], ['1002', null, 5000]]);
+    expect(rows.filter(l => l.source === 'ST-1').map(l => [l.account, l.debit, l.credit])).toEqual([['2202', 5000, null], ['1123', null, 5000]]);
+    // 预付抵扣后 1123 归零；非预付的付款仍是应付账款。
+    expect(rows.filter(l => l.account === '1123').reduce((n, l) => n + Math.round((l.debit || 0) * 100) - Math.round((l.credit || 0) * 100), 0)).toBe(0);
+    f.state.payments.push({ id: 'v2', code: 'PAY-2', date: '2026-10-06', payee: '物流商', amount: 800, currency: 'CNY', ref: '' });
+    expect(monthlyVouchers(f.state, '2026-10').filter(l => l.source === 'PAY-2').map(l => l.account)).toEqual(['2202', '1002']);
+    balancedByVoucher(rows);
+  });
+
+  it('退税申报确认应收出口退税并贷记应交税费；到账只冲应收出口退税，不重复记账', async () => {
+    const { monthlyVouchers } = await import('./mistVoucherExport');
+    const f = rebateSetup();
+    const code = f.state.exportRebate!.claims[0].code;
+    const tax = f.receipt('2026-10-16', '国家税务总局上海市税务局', 13000, 'TAX-REF');
+    f.run({ type: 'rebate.claim.receive', payload: { id: f.claimId, receiptId: tax.id, amount: 13000 } });
+    const rows = monthlyVouchers(f.state, '2026-10');
+    expect(rows.filter(l => l.source === code).map(l => [l.date, l.account, l.accountName, l.debit, l.credit])).toEqual([
+      ['2026-10-16', '1221.01', '其他应收款-应收出口退税', 13000, null],
+      ['2026-10-16', '2221.01.01', '应交税费-应交增值税(出口退税)', null, 13000],
+    ]);
+    // 申报借记与到账贷记相抵，1221.01 不留余额。
+    expect(rows.filter(l => l.account === '1221.01').reduce((n, l) => n + Math.round((l.debit || 0) * 100) - Math.round((l.credit || 0) * 100), 0)).toBe(0);
+    balancedByVoucher(rows);
+  });
+
+  it('核准调减与撤回按各自日期冲回应收出口退税；计税金额已脱敏的申报不出数', async () => {
+    const { monthlyVouchers } = await import('./mistVoucherExport');
+    const f = rebateSetup();
+    const code = f.state.exportRebate!.claims[0].code;
+    f.run({ type: 'rebate.claim.approve', payload: { id: f.claimId, date: '2026-10-19', amount: 12000, ref: '沪税批 01', reason: '审核调减' } });
+    expect(monthlyVouchers(f.state, '2026-10').filter(l => l.source === code).map(l => [l.date, l.account, l.debit, l.credit])).toEqual([
+      ['2026-10-16', '1221.01', 13000, null], ['2026-10-16', '2221.01.01', null, 13000],
+      ['2026-10-19', '2221.01.01', 1000, null], ['2026-10-19', '1221.01', null, 1000],
+    ]);
+    const g = rebateSetup();
+    g.run({ type: 'rebate.claim.withdraw', payload: { id: g.claimId, reason: '报关单有误' } });
+    const withdrawn = monthlyVouchers(g.state, '2026-10').filter(l => l.source === g.state.exportRebate!.claims[0].code);
+    expect(withdrawn.map(l => [l.date, l.account, l.debit, l.credit])).toEqual([
+      ['2026-10-16', '1221.01', 13000, null], ['2026-10-16', '2221.01.01', null, 13000],
+      ['2026-10-20', '2221.01.01', 13000, null], ['2026-10-20', '1221.01', null, 13000],
+    ]);
+    balancedByVoucher(withdrawn);
+    // 无 sensitive:tax_base 的账号拿到的是脱敏投影（金额置 0），不出数、不猜。
+    const h = rebateSetup();
+    h.state.exportRebate!.claims[0].taxMasked = true;
+    expect(monthlyVouchers(h.state, '2026-10').filter(l => l.source === code)).toEqual([]);
+  });
 });
