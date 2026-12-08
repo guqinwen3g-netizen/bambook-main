@@ -69,7 +69,7 @@ describe('信用证台账',()=>{
     expect(()=>f.run(present(id,f.shipmentId,{presentedAt:'2026-10-19'}))).toThrow('已发生');
     const r=f.run(present(id,f.shipmentId,{amount:'52500'}));
     const p=f.lc.presentations[0];
-    expect(p).toMatchObject({id:r.presentationId,no:1,shipmentCode:'SHP-2026-00001',deadline:'2026-10-16',result:'pending'});
+    expect(p).toMatchObject({id:r.presentationId,no:1,shipmentCode:'SHP-2610-001',deadline:'2026-10-16',result:'pending'});
     expect(p.autoDiscrepancies).toEqual(['迟装：装运日 2026-10-14 晚于最晚装运日 2026-10-12','信用证过期：交单日 2026-10-17 晚于有效期 2026-10-16']);
     expect(()=>f.run(present(id,f.shipmentId))).toThrow('已在本信用证下交单');
     expect(lcStatus(f.lc,'2026-10-18')).toBe('drawn');

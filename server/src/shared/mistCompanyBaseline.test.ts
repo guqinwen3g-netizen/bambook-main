@@ -11,10 +11,15 @@ import {shippingSampleSourceSnapshot} from './mistShipmentSampleCustody';
 
 // 服务端重建审批人：账号权限 = 岗位默认权限 + 种子写入的个人授权；部门路由同种子脚本（业务员 → 所在事业部经理，总领导 → 总经理）。
 const auth=vi.hoisted(()=>({permissions:new Map<string,string[]>(),head:new Map<string,string>(),leader:''}));
-vi.mock('../approvals/approvalRoutingService',()=>({createApprovalRoutingService:()=>({
- resolveReviewerByDepartment:async(id:string)=>{const reviewerId=auth.head.get(id);if(!reviewerId)throw Object.assign(new Error('none'),{code:'NO_REVIEWER_RESOLVED'});return{reviewerId};},
- resolveClaimLeader:async(id:string)=>{if(!auth.leader||auth.leader===id)throw Object.assign(new Error('none'),{code:'NO_REVIEWER_RESOLVED'});return{reviewerId:auth.leader};},
-})}));
+vi.mock('../approvals/approvalRoutingService',()=>{
+ const primary=async(id:string)=>{const reviewerId=auth.head.get(id);if(!reviewerId)throw Object.assign(new Error('none'),{code:'NO_REVIEWER_RESOLVED'});return{reviewerId};};
+ return{createApprovalRoutingService:()=>({
+  resolveReviewerByDepartment:primary,
+  // 组织审批链：第一顺位直管上属，其后为公司高层领导（申请人本人除外），与服务端 resolveReviewerChainByDepartment 同构。
+  resolveReviewerChainByDepartment:async(id:string)=>{const {reviewerId}=await primary(id);const reviewerIds=[reviewerId];if(auth.leader&&auth.leader!==id&&auth.leader!==reviewerId)reviewerIds.push(auth.leader);return{reviewerId,reviewerIds};},
+  resolveClaimLeader:async(id:string)=>{if(!auth.leader||auth.leader===id)throw Object.assign(new Error('none'),{code:'NO_REVIEWER_RESOLVED'});return{reviewerId:auth.leader};},
+ })};
+});
 vi.mock('../auth/tokenHelpers',()=>({
  loadUserWithRoles:async(_db:unknown,id:string)=>auth.permissions.has(id)?{id,status:'active',deletedAt:null}:null,
  buildLoadedAuthTokenPayload:async(_db:unknown,user:{id:string})=>({userId:user.id,roles:[],departmentIds:[],permissions:[...auth.permissions.get(user.id)!],authorizationLoaded:true}),

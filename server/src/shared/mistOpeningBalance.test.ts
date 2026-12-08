@@ -129,8 +129,8 @@ describe('期初未结应收', () => {
     const ap = (over: Record<string, string> = {}) => ({ supplier: 'sup-001', invoiceNo: '3301-881', invoiceDate: '2026-09-05', due: '2026-10-05', currency: 'cny', originalAmount: '113,000', taxAmount: '13000', amount: '60000', note: '已付 53000', ...over });
     expect(f.run({ type: 'opening.payable.import', payload: { rows: [ap(), ap({ supplier: '江南成衣厂', invoiceNo: '3301-882', originalAmount: '', taxAmount: '', amount: '500' })] } }).imported).toBe(2);
     const [bill, small] = (f.state as any).payables.bills;
-    expect(bill).toMatchObject({ code: 'AP-2026-0001', supplier: '江南成衣厂', invoiceNo: '3301-881', currency: 'CNY', amount: 60000, taxAmount: 13000, lines: [], state: 'open', opening: { originalAmount: 113000 } });
-    expect(small).toMatchObject({ code: 'AP-2026-0002', amount: 500, taxAmount: 0, opening: { originalAmount: 500 } });
+    expect(bill).toMatchObject({ code: 'AP-2610-001', supplier: '江南成衣厂', invoiceNo: '3301-881', currency: 'CNY', amount: 60000, taxAmount: 13000, lines: [], state: 'open', opening: { originalAmount: 113000 } });
+    expect(small).toMatchObject({ code: 'AP-2610-002', amount: 500, taxAmount: 0, opening: { originalAmount: 500 } });
     expect(billOpenMinor(f.state as any, bill)).toBe(6000000);
     let message = '';
     try { f.run({ type: 'opening.payable.import', payload: { rows: [ap(), ap({ invoiceNo: 'X1', supplier: '无此厂' }), ap({ invoiceNo: 'X2', taxAmount: '200000' }), ap({ invoiceNo: 'X3', invoiceDate: '2026-12-01', due: '2026-12-31' })] } }); } catch (e) { message = (e as Error).message; }

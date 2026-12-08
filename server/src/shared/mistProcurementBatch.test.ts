@@ -110,11 +110,11 @@ describe('consolidated multi-line procurement (saveBatch & whole-PO lifecycle)',
     const groupId = saved.groupId as string;
     const groupCode = saved.groupCode as string;
     expect(groupId).toBeTruthy();
-    expect(groupCode).toBe('PO-2026-00001');
+    expect(groupCode).toBe('CG-F-2610-001');
     expect(f.state.fulfillment.purchases).toHaveLength(3);
-    expect(f.state.fulfillment.purchases.map(p => p.code)).toEqual(['PO-2026-00001-01', 'PO-2026-00001-02', 'PO-2026-00001-03']);
+    expect(f.state.fulfillment.purchases.map(p => p.code)).toEqual(['CG-F-2610-001-01', 'CG-F-2610-001-02', 'CG-F-2610-001-03']);
 
-    // Next single PO must advance past PO-2026-00001 to PO-2026-00002
+    // Next single PO must advance past CG-F-2610-001 to CG-F-2610-002
     const primaryId = saved.id as string;
 
     // Submit once -> all 3 move to pending & review center shows 1 consolidated card
@@ -122,7 +122,7 @@ describe('consolidated multi-line procurement (saveBatch & whole-PO lifecycle)',
     expect(f.state.fulfillment.purchases.every(p => p.state === 'pending')).toBe(true);
     const reviews = getFulfillmentReviews(f.state).filter(r => r.kind === 'procurement');
     expect(reviews).toHaveLength(1);
-    expect(reviews[0].title).toContain('PO-2026-00001');
+    expect(reviews[0].title).toContain('CG-F-2610-001');
     expect(reviews[0].title).toContain('合并 3 项');
     expect(reviews[0].details.some(d => d.label === '合并总金额' && d.value.includes('186,500.00 CNY'))).toBe(true);
 
@@ -135,11 +135,11 @@ describe('consolidated multi-line procurement (saveBatch & whole-PO lifecycle)',
     f.run({ type: 'fulfillment.procurement.decide', payload: { id: primaryId, decision: 'approved', note: '整份同意' } }, { actorId: 'leader', actorName: 'Richard' });
     expect(f.state.fulfillment.purchases.every(p => p.state === 'approved')).toBe(true);
     expect(f.state.productions).toHaveLength(3);
-    expect(f.state.productions.map(p => p.code)).toEqual(['FUL-PO-2026-00001-01', 'FUL-PO-2026-00001-02', 'FUL-PO-2026-00001-03']);
+    expect(f.state.productions.map(p => p.code)).toEqual(['FUL-CG-F-2610-001-01', 'FUL-CG-F-2610-001-02', 'FUL-CG-F-2610-001-03']);
 
     // Consolidated PO PDF snapshot & HTML include all 3 rows, fabric color/spec, and optional customer PO
     const snapshot = preparePurchaseDocumentSnapshot(f.state, { id: primaryId }, f.ctx);
-    expect(snapshot.code).toBe('PO-2026-00001');
+    expect(snapshot.code).toBe('CG-F-2610-001');
     expect(snapshot.customerPo).toBeUndefined();
     expect(snapshot.lines).toHaveLength(3);
     expect(snapshot.lines![0].spec).toContain('PBLK 黑色');
@@ -213,7 +213,7 @@ describe('consolidated multi-line procurement (saveBatch & whole-PO lifecycle)',
       payload: { ...first, supplierId: 'sup-2', supplier: '宏达织造' },
     })).toThrow('同一供应商');
 
-    // Next single PO gets PO-2026-00002 (does not collide with PO-2026-00001)
+    // Next single PO gets CG-F-2610-002 (does not collide with CG-F-2610-001)
     const single = f.run({
       type: 'fulfillment.procurement.save',
       payload: {
@@ -222,6 +222,6 @@ describe('consolidated multi-line procurement (saveBatch & whole-PO lifecycle)',
         due: '2026-11-30', terms: '月结30天', destination: '南通仓', note: '', fileIds: [],
       },
     });
-    expect(f.state.fulfillment.purchases.find(p => p.id === single.id)!.code).toBe('PO-2026-00002');
+    expect(f.state.fulfillment.purchases.find(p => p.id === single.id)!.code).toBe('CG-F-2610-002');
   });
 });

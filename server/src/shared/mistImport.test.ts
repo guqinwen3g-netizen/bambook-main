@@ -32,7 +32,7 @@ describe('基础资料批量导入', () => {
     ])).toEqual({ imported: 2 });
     const [a, b] = f.state.customers;
     expect(a).toMatchObject({ name: 'Nordic Wear AB', currency: 'USD', owner: '顾言', ownerId: 'demo-sales', creditLimit: 50000, since: '2023-03-01', incoterm: 'FOB' });
-    expect(a.code).toMatch(/^CUS-2026-/);
+    expect(a.code).toMatch(/^CUS-\d{4}$/);
     expect(b).toMatchObject({ code: 'C-BY', ownerId: 'demo-reviewer' });
     expect(f.state.contacts.find(c => c.customerId === a.id)).toMatchObject({ name: 'Anna', email: 'anna@nordic.se' });
   });
@@ -79,5 +79,5 @@ it('imports suppliers with only name and type and assigns unique codes',()=>{
  const f=fixture();f.run('supplier',[{name:'甲加工厂',type:'成衣加工'},{name:'乙服务商',type:'服务商'}]);
  expect(f.state.market.suppliers).toHaveLength(2);
  expect(new Set(f.state.market.suppliers.map((s:any)=>s.code)).size).toBe(2);
- for(const supplier of f.state.market.suppliers)expect(supplier.code).toMatch(/^SUP-2026-000[12]$/);
+ for(const supplier of f.state.market.suppliers)expect(supplier.code).toMatch(/^SUP-000[12]$/);
 });
