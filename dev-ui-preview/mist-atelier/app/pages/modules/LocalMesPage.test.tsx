@@ -33,3 +33,33 @@ it('hides the processor and year filters when there is only one of each',()=>{
  const chips=[...host.querySelectorAll('button[aria-haspopup="menu"]')].map(b=>b.textContent||'');
  expect(chips.some(t=>t.includes('加工方'))).toBe(false);expect(chips.some(t=>t.includes('交期年份'))).toBe(false);
 });
+/** H10：数量差异同时覆盖短交与超耗；短交但仍在交付中的合同仍算履行中。 */
+const contract=(id:string,quantity:number,received:number,extra:Record<string,unknown>={})=>({id,code:'PO-'+id,orderId:'o',lineId:'l',domain:'fabric' as const,kind:'processing' as const,supplier:'染整厂',description:'染整加工',quantity,received,unit:'米',due:'2026-12-20',state:'approved' as const,destination:'上海仓',terms:'月结30天',...extra});
+const stageCount=(label:string)=>{const item=[...host.querySelectorAll('button')].find(b=>b.textContent?.includes(label));return Number((item?.textContent||'').replace(/[^\d]/g,''));};
+it('counts over-allowance loss as a quantity variance, including a short delivery still in progress',()=>{
+ const s=state.workspace.state;
+ // 染整加工单：投入来料 / 回交成品 / 约定损耗，按 fabricStageBalance 的口径与采购详情一致。
+ const feed=(processingId:string,accepted:number)=>{
+  s.fulfillment.purchases.push({id:'g-'+processingId,code:'PO-g-'+processingId,orderId:'o',lineId:'l',domain:'fabric',kind:'material',materialKind:'greige',supplier:'织造厂',description:'坯布',quantity:accepted,received:accepted,unit:'米',price:65,currency:'CNY',due:'2026-11-10',state:'approved',destination:'染整厂',terms:''} as any);
+  s.fulfillment.receipts.push({id:'r-'+processingId,purchaseId:'g-'+processingId,date:'2026-12-01',quantity:accepted,rejected:0,location:'染厂',evidence:'点收',materialDelivery:{contractId:processingId,orderId:'o',lineId:'l',supplierId:'w',supplier:'织造厂',receiverId:'sales',receiver:'业务',receivingChecks:[{id:'c-'+processingId,acceptedQuantity:String(accepted),rejectedQuantity:'0',previousQuantity:'0',previousRejected:'0',at:'2026-12-01T00:00:00Z',actorId:'sales',actor:'业务',evidence:'点收'}]}} as any);
+ };
+ // 实机 PO-2026-00004 口径：2100 投入 / 1950 回交 / 约定 5% → 实际 7.14%，短交且超耗。
+ s.fulfillment.purchases.push(contract('short',2000,1950,{stageTerms:{lossPercent:5}}));feed('short',2100);
+ // 交满合同数量但损耗仍超约定：2106 投入 / 2000 回交 → 5.03%。
+ s.fulfillment.purchases.push(contract('full',2000,2000,{stageTerms:{lossPercent:5}}));feed('full',2106);
+ // 未超耗且交满：2100 投入 / 2000 回交 → 4.76%，已交付。
+ s.fulfillment.purchases.push(contract('ok',2000,2000,{stageTerms:{lossPercent:5}}));feed('ok',2100);
+ render();
+ expect(stageCount('数量差异')).toBe(2);
+ expect(stageCount('已交付')).toBe(1);
+ expect(stageCount('履行中')).toBe(0);
+});
+it('treats a short delivery as open until the contract is finally settled, then as a quantity variance',()=>{
+ const s=state.workspace.state;
+ s.fulfillment.purchases.push(contract('open',2000,1950),contract('closed',2000,1950));
+ render();
+ expect(stageCount('履行中')).toBe(2);expect(stageCount('数量差异')).toBe(0);
+ s.payables={settlements:[{id:'st',purchaseId:'closed',state:'confirmed',final:true,disputes:[]} as any]} as any;
+ act(()=>root.render(<MistRoot><ToastProvider><Nav.Provider value={{route:{view:'mes'},go,theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><LocalMesPage/></Nav.Provider></ToastProvider></MistRoot>));
+ expect(stageCount('履行中')).toBe(1);expect(stageCount('数量差异')).toBe(1);
+});

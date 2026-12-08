@@ -51,6 +51,24 @@ describe('staged fabric outsourcing',()=>{
   expect(f.state.fulfillment.stock).toHaveLength(1);
   expect(f.state.fulfillment.stock[0]).toMatchObject({purchaseId:f.dyeing,unit:'米',quantity:3600,name:'棉弹斜纹 藏青'});
  });
+ it('locks the dyed return until the branch terminal QC passes, then releases it as usable stock',()=>{
+  // H8：加工回交入我方仓库的成品须过终期 QC 才可用；门禁挂在生产分支终期 QC 上，不另建来料检验任务。
+  const f=fixture({lossPercent:5});
+  f.run({type:'fulfillment.materials.confirm',payload:{kind:'direct',id:f.deliver(),acceptedQuantity:3800,rejectedQuantity:0,expectedReceivingRevision:0,evidence:'染厂验坯'}});
+  f.release();
+  f.run({type:'fulfillment.procurement.receive',payload:{id:f.dyeing,quantity:3550,rejected:0,destination:'warehouse',location:'上海仓',date:'2026-10-13',evidence:'染厂码单',fileIds:[]}});
+  expect(f.state.fulfillment.stock[0]).toMatchObject({quantity:3550,available:0,locked:3550,pendingBranchQc:true});
+  expect(f.state.fulfillment.qcTasks.some(t=>t.kind==='incoming')).toBe(false);
+  // 锁定期间不能预留。
+  expect(()=>f.run({type:'fulfillment.stock.reserve',payload:{stockId:f.state.fulfillment.stock[0].id,orderId:f.orderId,lineId:f.lineId,quantity:100,purpose:'出运备货'}})).toThrow('可预留数量不足');
+  const source={kind:'orderLine' as const,orderId:f.orderId,lineId:f.lineId,productionId:f.branch.id};
+  const task=f.run({type:'fulfillment.qc.request',payload:{source,domain:'fabric',kind:'production',factory:'盛泽染整',location:'上海仓',contact:'',due:'2026-10-13'}}).id!;
+  f.qc({type:'fulfillment.qc.claim',payload:{id:task,domain:'fabric'}});
+  f.qc({type:'fulfillment.qc.report',payload:{id:task,domain:'fabric',result:'pass',report:'FINAL-1',opinion:'色光与克重在容差内',measurements:[],fileIds:[],reviewedAt:'2026-10-13T12:00:00Z'}});
+  expect(f.state.fulfillment.stock[0]).toMatchObject({quantity:3550,available:3550,locked:0});
+  expect(f.state.fulfillment.stock[0].pendingBranchQc).toBeUndefined();
+  expect(f.state.fulfillment.stockMovements.some(m=>m.stockId===f.state.fulfillment.stock[0].id&&m.kind==='unlock')).toBe(true);
+ });
 });
 
 describe('staged fabric input, output and loss',()=>{
@@ -74,6 +92,22 @@ describe('staged fabric input, output and loss',()=>{
   g.run({type:'payable.settlement.submit',payload:{purchaseId:g.dyeing,receiptIds:[receiptId],final:true}});
   const st=g.state.payables!.settlements!.find(x=>x.purchaseId===g.dyeing)!;
   expect(st.disputes).toEqual([expect.objectContaining({overLoss:true,amount:516.34,description:expect.stringContaining('超耗扣款')})]);
+ });
+ it('carries the over-allowance loss into a progress settlement too, and only once per contract',()=>{
+  // B5：非最终结算同样带出超耗争议，否则进度结算可以无记录地按全额确认。
+  const g=fixture({lossPercent:5});count(g,g.deliver(),3800);g.release();
+  const first=g.run({type:'fulfillment.procurement.receive',payload:{id:g.dyeing,quantity:2000,rejected:0,destination:'warehouse',location:'上海仓',date:'2026-10-13',evidence:'首批码单',fileIds:[]}}).id!;
+  const second=g.run({type:'fulfillment.procurement.receive',payload:{id:g.dyeing,quantity:1550,rejected:0,destination:'warehouse',location:'上海仓',date:'2026-10-13',evidence:'尾批码单',fileIds:[]}}).id!;
+  const id=g.run({type:'payable.settlement.submit',payload:{purchaseId:g.dyeing,receiptIds:[first]}}).id!;
+  const st=g.state.payables!.settlements!.find(x=>x.id===id)!;
+  expect(st.final).toBe(false);
+  expect(st.disputes).toEqual([expect.objectContaining({overLoss:true,description:expect.stringContaining('超耗扣款')})]);
+  // 财务复核必须逐笔决策：什么都没说就全额确认不再允许。
+  expect(()=>g.run({type:'payable.settlement.confirm',payload:{id,prepaymentApplied:0,note:'按实收全额确认'}},'reviewer')).toThrow('未作决定');
+  g.run({type:'payable.settlement.confirm',payload:{id,prepaymentApplied:0,note:'超耗待供应商确认，本次不扣',disputeDecisions:[{disputeId:st.disputes[0].id,decision:'declined',reason:'供应商尚未书面同意'}]}},'reviewer');
+  // 同一合同不重复带出：第二批结算不再登记第二笔超耗争议。
+  g.run({type:'payable.settlement.submit',payload:{purchaseId:g.dyeing,receiptIds:[second]}});
+  expect(g.state.payables!.settlements!.at(-1)!.disputes.filter(d=>d.overLoss)).toHaveLength(0);
  });
  it('does not report a negative loss when more fabric is returned than greige was counted',()=>{
   const f=fixture();count(f,f.deliver(),3000);f.release();

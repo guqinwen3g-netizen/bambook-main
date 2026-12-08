@@ -42,10 +42,23 @@ function disputedSettlement(withFile = true) {
 function reviewNote(value:string) { const node=getByLabelText(document.body,'复核意见') as HTMLTextAreaElement;act(()=>{Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')!.set!.call(node,value);node.dispatchEvent(new Event('input',{bubbles:true}));}); }
 it('确认扣款须核金额、原件和新签字，开票默认使用扣后净额',async()=>{
  const id=disputedSettlement();await click('确认结算');let cd=dialog('确认结算');
+ // B5：争议必须逐笔决定；未决定时不能确认。
+ expect(cd.textContent).toContain('还有 1 笔争议未作决定');await click('确认结算',cd);expect(cd.textContent).toContain('未作决定');
+ select('供方书面质量折让 决定','adopted');expect((getByLabelText(cd,'价款折让金额') as HTMLInputElement).value).toBe('500');
  input('价款折让金额','500.01');await click('确认结算',cd);expect(cd.textContent).toMatch(/扣款.*超过/);expect((getByLabelText(cd,'价款折让金额') as HTMLInputElement).value).toBe('500.01');
  input('价款折让金额','500');expect(cd.textContent).toContain('factory-allowance.txt');reviewNote('已核对供方书面折让500元，按扣后111100元结算');expect(cd.textContent).toContain('111,100.00 CNY');await click('确认结算',cd);expect(cd.textContent).toContain('请先手写签字');
  await signPads(cd);await click('确认结算',cd);expect(store.value.state.payables.settlements.find((x:any)=>x.id===id)).toMatchObject({state:'confirmed',amount:111600,confirmation:{deductionAmount:500,deductionFileIds:['allowance-file'],prepaymentApplied:0}});
  await click('按结算登记票据');cd=dialog('登记供应商票据');expect((getByLabelText(cd,po.code+' 本票金额') as HTMLInputElement).value).toBe('111100');
+});
+it('不采纳的争议须写理由，按全额确认时记录逐笔决定',async()=>{
+ const id=disputedSettlement();await click('确认结算');const cd=dialog('确认结算');
+ select('供方书面质量折让 决定','declined');await click('确认结算',cd);expect(cd.textContent).toContain('不采纳的争议须写明理由');
+ input('供方书面质量折让 不采纳理由','供应商未书面同意，本次不扣');
+ reviewNote('按实收全额确认');await signPads(cd);await click('确认结算',cd);
+ const st=store.value.state.payables.settlements.find((x:any)=>x.id===id);
+ expect(st).toMatchObject({state:'confirmed',confirmation:{disputeDecisions:[{decision:'declined',reason:'供应商未书面同意，本次不扣'}]}});
+ expect(st.confirmation.deductionAmount).toBeUndefined();
+ expect(host.textContent).toContain('不采纳');
 });
 it('扣款缺原件时保留财务输入并拒绝确认',async()=>{
  disputedSettlement(false);await click('确认结算');const cd=dialog('确认结算');input('价款折让金额','500');reviewNote('金额正确但还未取得书面原件');await click('确认结算',cd);expect(cd.textContent).toMatch(/扣款.*(原件|文件|依据)/);expect(store.value.state.payables.settlements[0].state).toBe('pending');expect((getByLabelText(cd,'价款折让金额') as HTMLInputElement).value).toBe('500');
@@ -331,6 +344,7 @@ it('结算：业务员按收货提交，财务确认预付抵扣（与建议不�
   route = { view: 'payment-vouchers', section: 'payables', id: st.id }; render();
   expect(host.textContent).toContain('等待财务复核');
   await click('确认结算'); const cd = dialog('确认结算');
+  select('色差待确认扣款 决定', 'declined'); input('色差待确认扣款 不采纳理由', '色差在容差内，本次不扣');
   expect((getByLabelText(cd, '本次预付抵扣') as HTMLInputElement).value).toBe('13950');
   input('本次预付抵扣', '14000'); input('调整原因', '供应商同意首批多抵 50 元');
   await click('确认结算', dialog('确认结算'));

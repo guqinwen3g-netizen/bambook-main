@@ -8,6 +8,8 @@ export function fabricStagedFixture(options:{greigeUnit?:string;greigeQty?:numbe
  let state=createMistState(context,'empty');
  const as=(id:string)=>({...context,actorId:id,actorName:members.find(m=>m.id===id)!.name});
  const run=(command:MistCommand,actor='sales')=>{const result=applyMistCommand(state,command,as(actor));state=result.state;return result.result;};
+ /** 专业 QC 账号：认领与出报告只能由 QC 本人办理，业务员不能自检自放。 */
+ const qc=(command:MistCommand)=>{const result=applyMistCommand(state,command,{...context,actorId:'qc',actorName:'面料QC'});state=result.state;return result.result;};
  state.customers.push({id:'customer',name:'Northvale',code:'C',country:'GB',city:'',industry:'',owner:'面料业务',ownerId:'sales',grade:'',currency:'USD',terms:'',incoterm:'',categories:'',creditLimit:0,since:''});
  const supplier=(id:string,type:string)=>state.market.suppliers.push({id,code:id,name:id==='weaver'?'吴江织造':id==='finisher'?'嘉兴后整理':'盛泽染整',type,country:'中国',address:'苏州',capabilities:type,capacity:10000,capacityUnit:'米',leadDays:10,status:'active',blockReason:'',contacts:[],fileIds:[],note:'',createdAt:context.now,updatedAt:context.now});
  supplier('weaver','织造');supplier('dyer','染整');supplier('finisher','后整理');
@@ -27,12 +29,11 @@ export function fabricStagedFixture(options:{greigeUnit?:string;greigeQty?:numbe
   const source={kind:'orderLine' as const,orderId,lineId,productionId:branch.id};
   const sampleId=run({type:'fulfillment.samples.create',payload:{name:'藏青先锋样',category:'面料',form:'米样',quantity:1,unit:'米',size:'',color:'藏青',location:'样品室',source,role:'pioneer',fileIds:[],note:'染厂首缸'}}).id!;
   const task=run({type:'fulfillment.qc.request',payload:{source,sampleId,domain:'fabric',kind:'sample',factory:'盛泽染整',location:'染厂',contact:'',due:'2026-10-13'}}).id!;
-  const qc=(command:MistCommand)=>{const r=applyMistCommand(state,command,{...context,actorId:'qc',actorName:'面料QC'});state=r.state;};
   qc({type:'fulfillment.qc.claim',payload:{id:task,domain:'fabric'}});
   qc({type:'fulfillment.qc.report',payload:{id:task,domain:'fabric',result:'pass',report:'PIONEER-1',opinion:'色光在容差内',measurements:[],fileIds:[],reviewedAt:context.now}});
   run({type:'fulfillment.qc.confirm',payload:{id:task,result:'approved',note:'客户邮件确认色光'}});
   run({type:'fulfillment.qc.continue',payload:{id:task,note:'按确认色光大货'}});
   run({type:'fulfillment.production.release',payload:{productionId:branch.id,note:'坯布已到染厂，先锋样已确认'}});
  };
- return{run,orderId,lineId,greige,dyeing,branch,deliver,release,contract,get state(){return state;}};
+ return{run,qc,orderId,lineId,greige,dyeing,branch,deliver,release,contract,get state(){return state;}};
 }

@@ -129,7 +129,12 @@ export type PaymentRequest = {
 };
 /** 结算争议 / 未确认扣款：单列记录，不自动抵减。 */
 /** qcDispositionId: carried from a production QC chargeback (mistQcDisposition) rather than typed by hand. */
-export type SettlementDispute = { description: string; amount: number; qcDispositionId?: string; quarantineRecoveryId?: string; returnId?: string; overLoss?: boolean };
+/** id: 结算内稳定的争议标识，财务复核按它逐笔决策（采纳扣款 / 不采纳并写理由）。 */
+export type SettlementDispute = { id: string; description: string; amount: number; qcDispositionId?: string; quarantineRecoveryId?: string; returnId?: string; overLoss?: boolean };
+/** 财务复核对每一笔已登记争议的明确决定；不采纳必须写理由，不允许无记录地全额确认。 */
+export type SettlementDisputeDecision = { disputeId: string; decision: 'adopted' | 'declined'; reason: string };
+/** 争议标识：提交时生成；本改动之前登记的结算没有该字段，按结算内序号补齐，读写两侧口径一致。 */
+export const settlementDisputeId = (settlementId: string, index: number, row: Pick<SettlementDispute, 'id'>) => row.id || `${settlementId}-D${index + 1}`;
 /** 供应商结算：业务员按实际收货提交，财务复核确认；确认时决定预付抵扣。 */
 export type SupplierSettlement = {
   id: string; code: string; purchaseId: string; purchaseCode: string; supplierId: string; supplier: string; currency: string;
@@ -137,7 +142,7 @@ export type SupplierSettlement = {
   disputes: SettlementDispute[]; note: string; fileIds: string[];
   state: 'pending' | 'confirmed' | 'returned' | 'cancelled' | 'reversed';
   submitterId: string; submittedBy: string; submittedAt: string;
-  confirmation?: { actorId: string; actor: string; at: string; suggestedPrepayment: number; prepaymentApplied: number; adjustReason: string; note: string; deductionAmount?: number; deductionFileIds?: string[] };
+  confirmation?: { actorId: string; actor: string; at: string; suggestedPrepayment: number; prepaymentApplied: number; adjustReason: string; note: string; deductionAmount?: number; deductionFileIds?: string[]; disputeDecisions?: SettlementDisputeDecision[] };
   returned?: { at: string; actor: string; reason: string }; cancelled?: { at: string; actor: string; reason: string }; reversed?: { at: string; actor: string; reason: string };
 };
 /** 工厂索赔扣款：按售后追偿中工厂同意“从货款中扣”的金额，从指定票据的未付中扣减。冲回保留原记录。 */
@@ -204,9 +209,9 @@ export type PayablesCommand =
   | { type: 'payable.payment.allocate'; payload: { supplierPaymentId: string; allocations: AllocationInput } }
   | { type: 'payable.payment.reverse'; payload: { supplierPaymentId: string; reason: string } }
   | { type: 'payable.allocation.reverse'; payload: { allocationId: string; reason: string } }
-  | { type: 'payable.settlement.submit'; payload: { purchaseId: string; receiptIds: string[]; final?: boolean; disputes?: SettlementDispute[]; note?: string; fileIds?: string[] } }
+  | { type: 'payable.settlement.submit'; payload: { purchaseId: string; receiptIds: string[]; final?: boolean; disputes?: Array<Pick<SettlementDispute, 'description' | 'amount'>>; note?: string; fileIds?: string[] } }
   | { type: 'payable.settlement.cancel'; payload: { id: string; reason: string } }
-  | { type: 'payable.settlement.confirm'; payload: { id: string; prepaymentApplied: number; adjustReason?: string; note?: string; deductionAmount?: number; deductionFileIds?: string[] } }
+  | { type: 'payable.settlement.confirm'; payload: { id: string; prepaymentApplied: number; adjustReason?: string; note?: string; deductionAmount?: number; deductionFileIds?: string[]; disputeDecisions?: SettlementDisputeDecision[] } }
   | { type: 'payable.settlement.return'; payload: { id: string; reason: string } }
   | { type: 'payable.settlement.reverse'; payload: { id: string; reason: string } };
 export const PAYABLE_COMMANDS = ['payable.disposal.review','payable.disposal.reverse','payable.bill.classify','payable.bill.register', 'payable.bill.void', 'payable.plan.register', 'payable.plan.cancel', 'payable.request.submit', 'payable.request.decide', 'payable.request.cancel', 'payable.payment.register', 'payable.payment.allocate', 'payable.payment.reverse', 'payable.allocation.reverse', 'payable.settlement.submit', 'payable.settlement.cancel', 'payable.settlement.confirm', 'payable.settlement.return', 'payable.settlement.reverse', 'payable.bill.link', 'payable.deduction.register', 'payable.deduction.reverse', 'payable.prepayment.refund', 'payable.prepayment.transfer', 'payable.prepayment.reverse', 'payable.payment.backfill', 'payable.payment.plan', 'payable.purchase.cancel'] as const;
@@ -584,7 +589,7 @@ export function supplierSettlements(root: Root, purchaseId?: string): Settlement
   const order: Record<SupplierSettlement['state'], number> = { pending: 0, confirmed: 1, returned: 2, cancelled: 3, reversed: 4 };
   return read(root).settlements.filter(x => !purchaseId || x.purchaseId === purchaseId).map(x => {
     const invoiced = x.state === 'confirmed' ? settlementInvoicedMinor(root, x.id) : 0, applied = mistMoneyMinor(x.confirmation?.prepaymentApplied || 0);
-    return { ...x, invoiced: major(invoiced), uninvoiced: x.state === 'confirmed' ? major(Math.max(0, settlementNetMinor(x) - invoiced)) : 0, net: major(settlementNetMinor(x) - applied),
+    return { ...x, disputes: (x.disputes || []).map((row, index) => ({ ...row, id: settlementDisputeId(x.id, index, row) })), invoiced: major(invoiced), uninvoiced: x.state === 'confirmed' ? major(Math.max(0, settlementNetMinor(x) - invoiced)) : 0, net: major(settlementNetMinor(x) - applied),
       suggested: x.state === 'pending' ? major(settlementSuggestedPrepaymentMinor(root, x)) : major(mistMoneyMinor(x.confirmation?.suggestedPrepayment || 0)),
       available: x.state === 'pending' ? major(purchasePrepaymentAvailableMinor(root, x.purchaseId)) : 0 };
   }).sort((a, b) => order[a.state] - order[b.state] || b.submittedAt.localeCompare(a.submittedAt));
@@ -1044,14 +1049,18 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       const final = !!p.final || settledQuantity(root, po.id) + quantity >= po.quantity;
       if (final) assertFinalSettlementReceipts(root, po.id, ids);
       if (p.disputes !== undefined && (!Array.isArray(p.disputes) || p.disputes.length > 20)) fail('争议 / 扣款格式无效');
-      const disputes: SettlementDispute[] = ((p.disputes || []) as SettlementDispute[]).map(d => ({ description: text(d?.description, '争议 / 扣款说明', true, 500), amount: major(minor(d?.amount, '争议 / 扣款金额')) }));
-      // Production QC chargebacks against this contract are carried automatically so finance reviews them with the settlement.
-      for (const c of openQcChargebacks(root, po.id)) disputes.push({ description: `QC 扣款：${c.note}`, amount: c.amount!, qcDispositionId: c.id });
-      for (const recovery of openQuarantineRecoveries(root, po.id)) disputes.push({description:`隔离料追偿：${recovery.reason}`,amount:recovery.amount,quarantineRecoveryId:recovery.id});
-      for (const r of openReturnCharges(root, po.id)) disputes.push({ description: r.description, amount: r.amount, returnId: r.id });
-      // P1-1 超耗扣款：染整加工单的最终结算带出超约定损耗的来料货值，财务复核时决定是否扣。
-      { const b = final ? fabricStageBalance(root, po.id) : null; if (b?.lossCost && b.lossCost.overAmount > 0 && !s.settlements.some(x => x.purchaseId === po.id && (x.state === 'pending' || x.state === 'confirmed') && x.disputes.some(d => d.overLoss))) disputes.push({ description: `超耗扣款：实际损耗 ${b.lossPercent}%，约定 ${b.agreedLossPercent}%，超出 ${b.lossCost.overQuantity} ${b.unit}`, amount: b.lossCost.overAmount, overLoss: true }); }
       const id = c.id(), code = nextCode('ST', s.settlements, c.now);
+      // 争议标识在结算内稳定：财务复核按它逐笔决策，提交后不再重排。
+      let disputeSeq = 0;
+      const disputeId = () => `${id}-D${++disputeSeq}`;
+      const disputes: SettlementDispute[] = ((p.disputes || []) as SettlementDispute[]).map(d => ({ id: disputeId(), description: text(d?.description, '争议 / 扣款说明', true, 500), amount: major(minor(d?.amount, '争议 / 扣款金额')) }));
+      // Production QC chargebacks against this contract are carried automatically so finance reviews them with the settlement.
+      for (const chargeback of openQcChargebacks(root, po.id)) disputes.push({ id: disputeId(), description: `QC 扣款：${chargeback.note}`, amount: chargeback.amount!, qcDispositionId: chargeback.id });
+      for (const recovery of openQuarantineRecoveries(root, po.id)) disputes.push({ id: disputeId(), description:`隔离料追偿：${recovery.reason}`, amount:recovery.amount, quarantineRecoveryId:recovery.id });
+      for (const r of openReturnCharges(root, po.id)) disputes.push({ id: disputeId(), description: r.description, amount: r.amount, returnId: r.id });
+      // P1-1 超耗扣款：只要该加工单当前损耗超出约定就带出，不限最终结算——否则进度结算可以无记录地全额确认。
+      // 同一合同只带一次：已带入待复核 / 已确认结算后不再重复。
+      { const b = fabricStageBalance(root, po.id); if (b?.lossCost && b.lossCost.overAmount > 0 && !s.settlements.some(x => x.purchaseId === po.id && (x.state === 'pending' || x.state === 'confirmed') && x.disputes.some(d => d.overLoss))) disputes.push({ id: disputeId(), description: `超耗扣款：实际损耗 ${b.lossPercent}%，约定 ${b.agreedLossPercent}%，超出 ${b.lossCost.overQuantity} ${b.unit}`, amount: b.lossCost.overAmount, overLoss: true }); }
       s.settlements.push({ id, code, purchaseId: po.id, purchaseCode: po.code, supplierId: po.supplierId, supplier: po.supplier, currency: po.currency, unit: po.unit, price: po.price, receiptIds: ids, quantity, rejected, amount: major(amount), final, disputes, note: text(p.note, '结算说明', false, 1000), fileIds: files(root, p.fileIds), state: 'pending', submitterId: c.actorId, submittedBy: c.actorName, submittedAt: c.now });
       event(root, c, id, `提交 ${po.code} 结算 ${code}（实收 ${quantity} ${po.unit} · ${fx(major(amount))} ${po.currency}），待财务复核`);
       return { id };
@@ -1084,6 +1093,24 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       if (live + mistMoneyMinor(st.amount) > purchaseContractMinor(po)) fail(`${po.code} 累计结算金额会超过合同金额；超收部分须先走合同变更`);
       const deduction = minor(p.deductionAmount ?? 0, '确认扣款', true), disputed = st.disputes.reduce((n, row) => n + mistMoneyMinor(row.amount), 0), gross = mistMoneyMinor(st.amount);
       if (deduction > disputed || deduction > gross) fail('确认扣款不得超过登记争议金额或原结算金额');
+      // B5：每一笔已登记争议都要有明确决定——采纳（扣款）或不采纳并写理由；不允许什么都没说就全额确认。
+      if (p.disputeDecisions !== undefined && (!Array.isArray(p.disputeDecisions) || p.disputeDecisions.length > 50)) fail('争议决策格式无效');
+      const disputeIds = st.disputes.map((row, index) => settlementDisputeId(st.id, index, row));
+      const disputeDecisions: SettlementDisputeDecision[] = [], decided = new Set<string>();
+      for (const row of (p.disputeDecisions || []) as SettlementDisputeDecision[]) {
+        const disputeId = text(row?.disputeId, '争议');
+        if (!disputeIds.includes(disputeId)) fail('争议决策指向的争议不存在', 'NOT_FOUND');
+        if (decided.has(disputeId)) fail('同一笔争议重复决策');
+        decided.add(disputeId);
+        if (row.decision !== 'adopted' && row.decision !== 'declined') fail('争议决策无效');
+        disputeDecisions.push({ disputeId, decision: row.decision, reason: text(row.reason, '不采纳理由', row.decision === 'declined', 500) });
+      }
+      const undecided = disputeIds.filter(id => !decided.has(id));
+      if (undecided.length) fail(`还有 ${undecided.length} 笔争议未作决定：逐笔选择采纳扣款，或不采纳并写明理由`);
+      const adoptedMinor = disputeDecisions.filter(d => d.decision === 'adopted').reduce((n, d) => n + mistMoneyMinor(st.disputes[disputeIds.indexOf(d.disputeId)].amount), 0);
+      if (!adoptedMinor && deduction > 0) fail('没有采纳任何争议，不能确认扣款');
+      if (adoptedMinor > 0 && deduction <= 0) fail('已采纳争议，须确认对应扣款金额');
+      if (deduction > adoptedMinor) fail('确认扣款不得超过已采纳争议的金额');
       const note = text(p.note, '复核意见', deduction > 0, 1000), deductionFiles = files(root, p.deductionFileIds);
       if (deduction > 0 && !deductionFiles.length) fail('确认扣款须附供应商同意的依据文件');
       if (deduction > 0 && purchaseInvoicedMinor(root, po.id) > purchaseBillingLimitMinor(root, po) - deduction) fail('现有票据金额超过价款折让后的净额，请先核对并更正票据');
@@ -1092,7 +1119,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       if (applied > available) fail(`本次预付抵扣超过合同剩余可抵扣预付 ${fx(major(available))} ${st.currency}`);
       if (applied > gross - deduction) fail('本次预付抵扣不能超过扣后结算净额');
       const adjustReason = text(p.adjustReason, '调整原因', applied !== suggested, 500);
-      st.state = 'confirmed'; st.confirmation = { actorId: c.actorId, actor: c.actorName, at: c.now, suggestedPrepayment: major(suggested), prepaymentApplied: major(applied), adjustReason: applied !== suggested ? adjustReason : '', note, ...(deduction ? { deductionAmount: major(deduction), deductionFileIds: deductionFiles } : {}) };
+      st.state = 'confirmed'; st.confirmation = { actorId: c.actorId, actor: c.actorName, at: c.now, suggestedPrepayment: major(suggested), prepaymentApplied: major(applied), adjustReason: applied !== suggested ? adjustReason : '', note, ...(disputeDecisions.length ? { disputeDecisions } : {}), ...(deduction ? { deductionAmount: major(deduction), deductionFileIds: deductionFiles } : {}) };
       event(root,c,st.id,`确认结算 ${st.code}（${fx(st.amount)} ${st.currency}${deduction ? `，确认扣款 ${fx(major(deduction))}，扣后 ${fx(major(gross - deduction))}` : ''}${applied ? `，预付抵扣 ${fx(major(applied))}` : ''}${applied !== suggested ? `，调整原因：${adjustReason}` : ''}）`,[st.submitterId,...notificationOwners(root,'procurement',st.purchaseId)]);
       return { id: st.id };
     }
