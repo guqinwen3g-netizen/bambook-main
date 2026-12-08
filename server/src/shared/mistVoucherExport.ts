@@ -6,16 +6,22 @@
  * registered period rate when there is one, otherwise the CNY columns are left for the bookkeeper.
  */
 import { WRITEOFF_LABEL, mistMoneyMinor, type MistState } from './mistWorkspace';
-import { fxCnyMinor, readFxPeriodRates } from './mistFxRates';
+import { FX_REVAL_KIND_LABEL, fxCnyMinor, readFxPeriodRates, readFxRevaluations, type FxRevalLine, type FxRevalLineKind } from './mistFxRates';
 import { mistBusinessDate } from './mistBusinessClock';
+import { platformBusinessDate } from './mistPlatform';
 import { allocationFacts, allocationDate } from './mistAllocationFacts';
 import { rebateReceiptUsedMinor } from './mistExportRebate';
 
 export const ACCOUNTS = {
   bank: ['1002', '银行存款'], receivable: ['1122', '应收账款'], advance: ['2203', '预收账款'], payable: ['2202', '应付账款'],
   revenue: ['6001', '主营业务收入'], fee: ['6603', '财务费用'], fx: ['6603.02', '财务费用-汇兑损益'], badDebt: ['1231', '坏账准备'], other: ['1221', '其他应收款'],
-  rebateReceivable: ['1221.01', '其他应收款-应收出口退税'],
+  rebateReceivable: ['1221.01', '其他应收款-应收出口退税'], rebateTax: ['2221.01.01', '应交税费-应交增值税(出口退税)'],
+  prepayment: ['1123', '预付账款'],
 } as const;
+/** 期末调汇按项目种类落到对应的货币性科目；结汇的已实现损益已由结汇分录生成，不在这里重复。 */
+const REVAL_ACCOUNT: Record<Exclude<FxRevalLineKind, 'settlement'>, readonly [string, string]> = {
+  bank: ACCOUNTS.bank, receivable: ACCOUNTS.receivable, unapplied: ACCOUNTS.advance, payable: ACCOUNTS.payable, supplierUnapplied: ACCOUNTS.payable,
+};
 export type VoucherLine = { date: string; no: string; summary: string; account: string; accountName: string; currency: string; amount: number; rate: number | null; debit: number | null; credit: number | null; source: string };
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
@@ -53,6 +59,13 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
     }
   };
   const inMonth = (d: string | undefined) => !!d && d.slice(0, 7) === month;
+  /** 人民币分录：原币与记账金额同为人民币，汇率恒为 1（汇兑调整、退税确认等不涉及外币收付）。 */
+  const cnyPair = (date: string, summary: string, amountMinor: number, dr: readonly [string, string], cr: readonly [string, string], source: string) => {
+    if (!amountMinor) return;
+    const no = `记-${String(++seq).padStart(4, '0')}`, value = r2(amountMinor / 100);
+    out.push({ date, no, summary, account: dr[0], accountName: dr[1], currency: 'CNY', amount: value, rate: 1, debit: value, credit: null, source });
+    out.push({ date, no, summary, account: cr[0], accountName: cr[1], currency: 'CNY', amount: value, rate: 1, debit: null, credit: value, source });
+  };
   for (const i of root.invoices || []) if (!i.voidedAt && i.financeStatus !== 'pending' && i.financeStatus !== 'rejected' && inMonth(i.issuedAt)) pair(i.issuedAt!, `确认应收 ${i.code} ${i.customer}`, i.currency, i.amount, ACCOUNTS.receivable, ACCOUNTS.revenue, i.code);
   const receipts = new Map((root.receipts || []).map(r => [r.id, r]));
   // Reversed allocations remain immutable facts through the reversal snapshot.
@@ -94,7 +107,55 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
     for (const c of i.bankCharges || []) if (!c.reversed && inMonth(mistBusinessDate(c.at))) pair(mistBusinessDate(c.at), `银行扣费 ${i.code}`, c.currency, c.amount, ACCOUNTS.fee, ACCOUNTS.receivable, i.code);
     for (const w of i.writeoffs || []) if (!w.reversed && inMonth(mistBusinessDate(w.at))) pair(mistBusinessDate(w.at), `${WRITEOFF_LABEL[w.kind]} ${i.code}`, w.currency, w.amount, w.kind === 'badDebt' ? ACCOUNTS.badDebt : w.kind === 'correction' ? ACCOUNTS.revenue : ACCOUNTS.fee, ACCOUNTS.receivable, i.code);
   }
-  for (const p of root.payments || []) if (inMonth(p.date)) pair(p.date, `付款 ${p.payee}${p.ref ? ' ' + p.ref : ''}`, p.currency, Math.abs(p.amount), p.amount >= 0 ? ACCOUNTS.payable : ACCOUNTS.bank, p.amount >= 0 ? ACCOUNTS.bank : ACCOUNTS.payable, p.code);
+  // 合同预付款是为取得货物的预付（非货币性项目），记预付账款而不是应付账款；退回与冲回预付同理反向。
+  const prepaidVouchers = (() => {
+    const pay = root.payables, ids = new Set<string>();
+    if (!pay) return ids;
+    const prepayments = (pay.payments || []).filter(p => p.purpose === 'prepayment');
+    for (const p of prepayments) ids.add(p.paymentId);
+    for (const m of pay.prepaymentMoves || []) if (m.kind === 'refund' && m.paymentId) ids.add(m.paymentId);
+    // 冲回凭证不带付款编号，按「冲回 + 原付款编号」定位原预付款。
+    const codes = new Set(prepayments.map(p => p.code));
+    for (const v of root.payments || []) { const hit = /^冲回 (\S+)/.exec(v.ref || ''); if (hit && codes.has(hit[1])) ids.add(v.id); }
+    return ids;
+  })();
+  for (const p of root.payments || []) if (inMonth(p.date)) {
+    const account = prepaidVouchers.has(p.id) ? ACCOUNTS.prepayment : ACCOUNTS.payable;
+    pair(p.date, `付款 ${p.payee}${p.ref ? ' ' + p.ref : ''}`, p.currency, Math.abs(p.amount), p.amount >= 0 ? account : ACCOUNTS.bank, p.amount >= 0 ? ACCOUNTS.bank : account, p.code);
+  }
+  // 结算确认时把预付抵扣转为应付：预付不再是资产，应付减少对应金额。
+  for (const st of root.payables?.settlements || []) {
+    const applied = Math.round((st.confirmation?.prepaymentApplied || 0) * 100);
+    if (st.state !== 'confirmed' || !applied || !st.confirmation?.at) continue;
+    const date = platformBusinessDate(st.confirmation.at);
+    if (inMonth(date)) pair(date, `预付抵扣 ${st.code} ${st.supplier}`, st.currency, applied / 100, ACCOUNTS.payable, ACCOUNTS.prepayment, st.code);
+  }
+  // 出口退税申报确认应收（借 应收出口退税 / 贷 应交税费-应交增值税(出口退税)）；核准调减与撤回按各自日期冲回。
+  // 到账由上面按勾稽金额贷记应收出口退税，不在这里重复。计税金额已脱敏的申报不出数。
+  for (const c of root.exportRebate?.claims || []) {
+    if (c.taxMasked) continue;
+    const expected = Math.round((c.expected || 0) * 100);
+    if (expected && inMonth(c.filedAt)) cnyPair(c.filedAt, `确认应收出口退税 ${c.code} 报关单 ${c.declarationNo}`, expected, ACCOUNTS.rebateReceivable, ACCOUNTS.rebateTax, c.code);
+    const approved = c.approved, cut = approved ? expected - Math.round((approved.amount || 0) * 100) : 0;
+    if (approved && cut > 0 && inMonth(approved.date)) cnyPair(approved.date, `退税核准调减 ${c.code}（${approved.ref}）`, cut, ACCOUNTS.rebateTax, ACCOUNTS.rebateReceivable, c.code);
+    if (c.withdrawn && expected && inMonth(platformBusinessDate(c.withdrawn.at))) cnyPair(platformBusinessDate(c.withdrawn.at), `撤回退税申报 ${c.code}`, expected, ACCOUNTS.rebateTax, ACCOUNTS.rebateReceivable, c.code);
+  }
+  // 期末调汇：按已登记（未作废）记录冻结的明细，把外币货币性项目从记账汇率调整到月末汇率，差额记汇兑损益。
+  for (const rv of readFxRevaluations(root)) {
+    if (rv.voided || rv.month !== month) continue;
+    const lines = rv.lines.filter((l): l is FxRevalLine & { kind: Exclude<FxRevalLineKind, 'settlement'> } => l.kind !== 'settlement' && !!l.diff);
+    if (!lines.length) continue;
+    const no = `记-${String(++seq).padStart(4, '0')}`;
+    let total = 0;
+    for (const l of lines) {
+      const diff = Math.round(l.diff * 100), account = REVAL_ACCOUNT[l.kind];
+      total += diff;
+      out.push({ date: rv.monthEnd, no, summary: `期末调汇 ${rv.month} ${FX_REVAL_KIND_LABEL[l.kind]} ${l.ref} · ${l.currency} ${l.amount.toFixed(2)} · 记账 ${l.bookRate} → 月末 ${l.closingRate}`,
+        account: account[0], accountName: account[1], currency: 'CNY', amount: Math.abs(diff) / 100, rate: 1, debit: diff > 0 ? diff / 100 : null, credit: diff < 0 ? -diff / 100 : null, source: rv.code });
+    }
+    if (total) out.push({ date: rv.monthEnd, no, summary: `期末调汇 ${rv.month} 汇兑损益`, account: ACCOUNTS.fx[0], accountName: ACCOUNTS.fx[1],
+      currency: 'CNY', amount: Math.abs(total) / 100, rate: 1, debit: total < 0 ? -total / 100 : null, credit: total > 0 ? total / 100 : null, source: rv.code });
+  }
   for (const f of root.fxRecords || []) if (f.kind === 'settlement' && !f.reversed && inMonth(f.date)) {
     exchange(f.date, `结汇 ${f.code}`, f.code,
       { account: [ACCOUNTS.bank[0], `${ACCOUNTS.bank[1]}-${f.localCurrency === 'CNY' ? '人民币' : f.localCurrency}`], currency: f.localCurrency, amount: f.localAmount },

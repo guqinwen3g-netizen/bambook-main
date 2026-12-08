@@ -4,7 +4,7 @@ import {businessNow} from '../runtime/businessClock';
 /** 公司银行账户台账：登记账户与期初、逐笔流水归属账户。余额 = 期初 + 已归属到账 − 已归属付款，按原币，不折算汇率。 */
 import React from 'react';
 import { Banner, Button, Card, CardHeader, DataTable, Dialog, EmptyState, Field, FormGrid, Pill, Select, TextInput, useToast } from '../../../../components/mist';
-import { FX_REVAL_KIND_LABEL, fxPrevMonth, fxRevaluationPreview, readFxPeriodRates, readFxRevaluations, type FxPeriodRate, type FxRevalLine, type FxRevaluation } from '../../../../server/src/shared/mistFxRates';
+import { FX_DEVIATION_THRESHOLD, FX_REVAL_KIND_LABEL, fxPrevMonth, fxRateDeviations, fxRevaluationPreview, readFxPeriodRates, readFxRevaluations, type FxPeriodRate, type FxRevalLine, type FxRevaluation } from '../../../../server/src/shared/mistFxRates';
 import { ModuleEditorDialog, type ModuleEditorSpec } from './modules/ModuleWorkbench';
 import { MIST_FINANCE_SCOPES } from '../../../../server/src/shared/mistFinancePermissions';
 import { mistCommandPermission, mistFxLockUsage, mistFxRate, mistReceiptSettledMinor, type MistBankAccount, type MistCommand, type MistFxRecord, type MistPayment, type MistReceipt, type MistState } from '../../../../server/src/shared/mistWorkspace';
@@ -12,6 +12,7 @@ import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform
 import { latestClosedMonth } from '../../../../server/src/shared/mistPeriodClose';
 import { useMistWorkspace } from '../runtime/workspace';
 import { useMistSession } from '../runtime/auth';
+import { useMarketQuotes } from '../runtime/marketQuotes';
 import { OptionInput } from './OptionInput';
 import { BANKS, CURRENCIES, FX_RATE_SOURCES } from '../runtime/tradeOptions';
 
@@ -230,8 +231,13 @@ export function FxPeriodRatesCard() {
     submit: v => run({ type: 'fxrate.period.save', payload: { month: String(v.month || ''), currency: String(v.currency || ''), rate: String(v.rate || '').trim(), source: String(v.source || '') } }) };
   const voidSpec = (r: FxPeriodRate): ModuleEditorSpec => ({ title: `作废 ${r.month} ${r.currency} 月末汇率`, submitLabel: '作废', description: '作废后保留记录，可重新登记正确汇率。', fields: [{ key: 'reason', label: '作废原因', type: 'textarea', required: true }], initialValues: { reason: '' },
     submit: v => run({ type: 'fxrate.period.void', payload: { id: r.id, reason: String(v.reason || '') } }) });
+  // 市场参考不参与记账；这里只把两侧摆在一起，偏离超过阈值时提示，由财务决定是否作废重登。
+  const market = useMarketQuotes();
+  const deviations = fxRateDeviations(state || {}, market?.fx).filter(d => d.exceeded);
+  const deviationText = (d: typeof deviations[number]) => ui`${d.currency}：登记 ${d.month} ${d.registered}（${d.registeredSource}），中行现汇买入价 ${d.reference}（${d.publishedAt.slice(0, 10)} 发布），登记值${d.deviation > 0 ? '高' : '低'} ${(Math.abs(d.deviation) * 100).toFixed(2)}%`;
   return <Card>
     <CardHeader title={ui`月末汇率 · ${rows.filter(r => !r.voided).length}`} tools={canWrite ? <Button size="sm" disabled={busy} onClick={() => setSpec(add)}>{uiText("登记月末汇率")}</Button> : undefined} />
+    {deviations.length > 0 && <div className="mist-card-body mist-col"><Banner tone="warn" title={uiText(`与市场参考偏离超过 ${FX_DEVIATION_THRESHOLD * 100}%`)}>{deviations.map(deviationText).join('；')}</Banner></div>}
     <DataTable ariaLabel={uiText("月末汇率")} rows={rows} rowKey={r => r.id} loading={loading} columns={[
       { key: 'month', header: '月份', width: '100px', render: r => r.month },
       { key: 'currency', header: '币种', width: '72px', render: r => r.currency },
