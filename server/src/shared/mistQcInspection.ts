@@ -70,9 +70,11 @@ export function normalizeAql(input: unknown): AqlInspection {
 }
 
 /** Four-point system: each roll's inspected length and the points given (1–4 per defect, max 4 per linear yard). */
-export type FabricRoll = { roll: string; yards: number; points: number };
+export type FabricRoll = { roll: string; dyeLot?: string; yards: number; points: number };
 export type FabricLab = { shade?: string; shrinkageWarp?: number; shrinkageWeft?: number; colourfastness?: string };
 export type FabricInspection = { widthInches: number; limit: number; rolls: FabricRoll[]; lab: FabricLab };
+export type GarmentCheckStatus = 'pass' | 'fail' | 'na';
+export type GarmentPackagingChecks = { packaging?: GarmentCheckStatus; labelling?: GarmentCheckStatus; needleDetection?: GarmentCheckStatus; note?: string };
 export type FabricOutcome = { totalYards: number; totalPoints: number; pointsPer100: number; rejectedRolls: string[]; result: 'pass' | 'reject'; reasons: string[] };
 const round2 = (n: number) => Math.round(n * 100) / 100;
 export const pointsPer100 = (points: number, yards: number, widthInches: number) => yards > 0 && widthInches > 0 ? round2(points * 3600 / (yards * widthInches)) : 0;
@@ -93,7 +95,8 @@ export function normalizeFabricInspection(input: unknown): FabricInspection {
     const r = (raw || {}) as Record<string, unknown>, yards = positive(r.yards, `第 ${i + 1} 卷验布码数`, 10000), points = count(r.points, `第 ${i + 1} 卷扣分`);
     if (points > Math.ceil(yards) * 4) fail(`第 ${i + 1} 卷扣分超过每码最多 4 分`);
     const roll = typeof r.roll === 'string' && r.roll.trim() ? r.roll.trim().slice(0, 60) : fail(`第 ${i + 1} 卷请填写卷号`);
-    return { roll, yards, points };
+    const dyeLot = typeof r.dyeLot === 'string' && r.dyeLot.trim() ? r.dyeLot.trim().slice(0, 60) : undefined;
+    return { roll, ...(dyeLot ? { dyeLot } : {}), yards, points };
   });
   if (new Set(rolls.map(r => r.roll)).size !== rolls.length) fail('卷号不能重复');
   const lab = (v.lab || {}) as Record<string, unknown>, shrink = (value: unknown, label: string) => value === undefined || value === null || value === '' ? undefined : typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 30 ? value : fail(`${label}须在 ±30% 以内`);
@@ -104,4 +107,21 @@ export function normalizeFabricInspection(input: unknown): FabricInspection {
 /** A filed conclusion cannot be better than what the recorded sampling shows. */
 export function assertConclusionMatches(result: 'pass' | 'conditional' | 'reject', outcome: { result: 'pass' | 'reject'; reasons: string[] }): void {
   if (outcome.result === 'reject' && result !== 'reject') fail(`抽检结果不合格（${outcome.reasons.join('；')}），结论须为不通过；客户接受请走让步接收`);
+}
+const CHECK_VALUES: GarmentCheckStatus[] = ['pass', 'fail', 'na'];
+export function normalizeGarmentChecks(input: unknown): GarmentPackagingChecks | undefined {
+  if (input === undefined || input === null) return undefined;
+  if (typeof input !== 'object') return fail('成衣包装与标牌核查格式无效');
+  const v = input as Record<string, unknown>;
+  const pick = (raw: unknown, label: string): GarmentCheckStatus | undefined => {
+    if (raw === undefined || raw === null || raw === '') return undefined;
+    if (typeof raw === 'string' && CHECK_VALUES.includes(raw as GarmentCheckStatus)) return raw as GarmentCheckStatus;
+    return fail(`${label}结论无效`);
+  };
+  const packaging = pick(v.packaging, '包装与唛头');
+  const labelling = pick(v.labelling, '洗水标 / 吊牌');
+  const needleDetection = pick(v.needleDetection, '检针 / 金属检测');
+  const note = typeof v.note === 'string' && v.note.trim() ? v.note.trim().slice(0, 500) : undefined;
+  if (!packaging && !labelling && !needleDetection && !note) return undefined;
+  return { ...(packaging ? { packaging } : {}), ...(labelling ? { labelling } : {}), ...(needleDetection ? { needleDetection } : {}), ...(note ? { note } : {}) };
 }

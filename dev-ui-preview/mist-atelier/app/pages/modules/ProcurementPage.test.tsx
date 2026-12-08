@@ -612,7 +612,7 @@ it.each(['finished','processing'] as const)('names %s handover paths by the real
  const dialog=getByRole(document.body,'dialog',{name:kind==='finished'?'登记成品交接':'登记加工回交'});
  const paths=getByRole(dialog,'combobox',{name:'交付路径'}) as HTMLSelectElement;
  if(kind==='finished'){expect(paths.textContent).toContain('工厂或指定地点交接');expect(paths.textContent).not.toContain('加工方');}
- else{expect([...paths.options].some(option=>option.value==='warehouse')).toBe(false);expect(paths.value).toBe('supplier');}
+ else{expect([...paths.options].some(option=>option.value==='warehouse')).toBe(true);expect(paths.textContent).toContain('成品入我方仓库');expect(paths.value).toBe('supplier');}
 });
 it('defaults a new purchase due date before the order delivery and treats mainland suppliers as domestic',()=>{
  expect(factoryDueFor('2026-12-20','2026-10-31')).toBe('2026-12-10');
