@@ -376,23 +376,21 @@ if (quantity > 0 && p.destination === 'supplier' && materialDeliveryRequired(roo
 
 ---
 
-### H11. 关联完整性检查只覆盖 3 类关系，空态文案会让人误读为全量通过
+### H11. 关联完整性检查覆盖 6 类关系（不是 3 类），但多跳关系仍缺，空态文案会让人误读为全量通过
 
-**源码**：`dev-ui-preview/mist-atelier/app/pages/modules/PlatformPages.tsx`（`platformDataIssues`，压缩为 `n`）只检查三类：
+> 本条在修复前复核中被更正。原稿称 `platformDataIssues`「只检查三类」（订单条目、发票、核销）——**与当前源码不符**：函数已包含 `fin57` 一组检查，实测覆盖 6 类，且 `PlatformDataIssues.test.ts` 已按 6 类断言（`['订单条目:B','发票:CI-2','核销明细:a2','采购合同:PO-2','出运:SHP-2','到账流水:RC-2']`）。原稿只读到压缩成单行的前三个循环，漏了后面三行。
 
-```ts
-for (const l of state.orderLines) if (!state.orders.some(o => o.id === l.orderId)) ...
-for (const i of state.invoices)   if (!state.orders.some(o => o.id === i.orderId)) ...
-for (const a of state.allocations) if (!state.invoices.some(...) || !state.receipts.some(...)) ...
-```
+**源码**：`dev-ui-preview/mist-atelier/app/pages/modules/PlatformPages.tsx`（`platformDataIssues`，压缩为单行）
 
-**不检查**：采购 → 订单、生产 → 采购/订单、出运 → 订单、单据 → 出运、订单 → 客户、采购 → 供应商、流水 → 银行账户、发票 → 客户。
+已覆盖：订单条目 → 订单、发票 → 订单、核销明细 → 发票/到账、**采购合同 → 订单**（非取消态）、**出运 → 有效 CI**（已离港）、**到账流水 → 公司银行账户**（已登记账户时）。
+
+**仍不检查**：生产 → 采购/订单、单据 → 出运、订单 → 客户、采购 → 供应商、发票 → 客户、质检任务 → 来源对象。
 
 **界面**：数据中心首屏卡片「关联问题 **0**」，空态文案「**已检查关联没有发现问题**」。
 
-**问题**：「已检查」三个字是诚实的，但「关联问题 0」这个数字会被读成全量通过。实际只覆盖 3 类关系，而采购、生产、出运、单据这些多跳关系一条都没查。
+**问题**：「已检查」是诚实的，但「关联问题 0」会被读成全量通过。采购、生产、单据、客户、供应商这些关系一条都没查。
 
-**建议**：空态文案改为说明检查范围（例如「已检查订单条目、发票、核销三类关联，未发现问题」），或把检查扩展到全部外键关系。
+**建议**：空态文案改为说明检查范围（例如「已检查订单条目、发票、核销、采购合同、出运、到账流水六类关联，未发现问题」），并把检查扩展到剩余外键关系。
 
 ## 三、中
 
@@ -665,6 +663,7 @@ SO-G-2026-0001 已有产前样 SMP-2026-00001 与船样 SMP-2026-00002，但成�
 - 「业务员可写财务（核销/调整归属/释放归属）」—— 按钮确为 `disabled: true`。
 - 「`mistPlatform.ts:96` 定价公式未去税」—— 公式正确。
 - **「H2 的权限倒挂源于 `View.BOM` 缺 `sensitive` 键」——撤回归因。** 原稿据 `rolePermissionMatrix.ts:296` 没有 `sensitive` 键，断定掩码逻辑与矩阵声明不一致。读码后确认掩码由 `reports:admin` 强制（`access.ts:334` / `CostPage.tsx:30/31/35`），与 `View.BOM` 的 `sensitive` 声明无关，机制本身正常。另一处原稿判断「沈清澜无 `sensitive:cost` 却看到成本」也是误读——她的成本视野来自部门负责人派生的 `reports:admin`，而非 `sensitive:cost`。H2 已按复验结果重写（读侧 + 写侧），并把派生披露问题单列为 M17。
+- **「`platformDataIssues` 只检查 3 类关系」——更正。** 当前源码已含 `fin57` 一组检查，实测覆盖 6 类（订单条目、发票、核销明细、采购合同、出运、到账流水），`PlatformDataIssues.test.ts` 也按 6 类断言。原稿只读到压缩成单行的前三个循环。H11 已按「覆盖 6 类、多跳关系仍缺、空态文案仍会误读」重写。
 - **「AQL 0.65 在批量 ≥501 系统性放宽买方风险，锚点应为 L」——撤回。** 按 ISO 2859-1 表 2 / ANSI Z1.4 表 II-A，AQL 0.65 在字码 J/K/L/M/N/P/Q 的方案与系统完全一致（P 为 Ac 10 / Re 11，不是 Ac 1）；原稿的「标准值」把 OC 曲线标识字母（K、L、M…）当成了样本量字码。真正成立的是锚点整体大一格（0.65 应为 F、1.0 应为 E、1.5 应为 D、2.5 应为 C、4.0 应为 B、6.5 应为 A），已按此重写 B2。
 - **「AQL 批量 26–90 标准要求抽 20 件、Ac 1」——撤回。** 标准是批量 26–50 抽 8 件 Ac 0、51–90 抽 13 件 Ac 1、91–150 才是 20 件 Ac 1。原稿把相邻区间的值套到了更小的批量上。
 - **「业务员可删业务记录」——撤回。** `business:delete` 在 `danglingScopeConsumption.test.ts:104` 登记为 `superseded-by-mist`，删除实际按域写权限强制（`relations:write` / `suppliers:write` / `emails:write`），派生该码不带来删除能力。
