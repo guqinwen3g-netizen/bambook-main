@@ -9,10 +9,12 @@ import { WRITEOFF_LABEL, mistMoneyMinor, type MistState } from './mistWorkspace'
 import { fxCnyMinor, readFxPeriodRates } from './mistFxRates';
 import { mistBusinessDate } from './mistBusinessClock';
 import { allocationFacts, allocationDate } from './mistAllocationFacts';
+import { rebateReceiptUsedMinor } from './mistExportRebate';
 
 export const ACCOUNTS = {
   bank: ['1002', '银行存款'], receivable: ['1122', '应收账款'], advance: ['2203', '预收账款'], payable: ['2202', '应付账款'],
   revenue: ['6001', '主营业务收入'], fee: ['6603', '财务费用'], fx: ['6603.02', '财务费用-汇兑损益'], badDebt: ['1231', '坏账准备'], other: ['1221', '其他应收款'],
+  rebateReceivable: ['1221.01', '其他应收款-应收出口退税'],
 } as const;
 export type VoucherLine = { date: string; no: string; summary: string; account: string; accountName: string; currency: string; amount: number; rate: number | null; debit: number | null; credit: number | null; source: string };
 
@@ -83,7 +85,10 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
   for (const r of root.receipts || []) {
     if (!inMonth(r.date)) continue;
     // Recognize the full bank receipt once. Applications only move the advance.
-    pair(r.date, `到账待核销 ${r.code} ${r.payer}`, r.currency, mistMoneyMinor(r.amount) / 100, ACCOUNTS.bank, ACCOUNTS.advance, r.code);
+    // Cash tied to an export rebate claim settles 应收出口退税, never a customer advance; only the rest stays 预收账款.
+    const amount = mistMoneyMinor(r.amount), rebate = Math.min(amount, rebateReceiptUsedMinor(root, r.id));
+    if (rebate > 0) pair(r.date, `出口退税到账 ${r.code} ${r.payer}`, r.currency, rebate / 100, ACCOUNTS.bank, ACCOUNTS.rebateReceivable, r.code);
+    if (amount > rebate) pair(r.date, `到账待核销 ${r.code} ${r.payer}`, r.currency, (amount - rebate) / 100, ACCOUNTS.bank, ACCOUNTS.advance, r.code);
   }
   for (const i of root.invoices || []) {
     for (const c of i.bankCharges || []) if (!c.reversed && inMonth(mistBusinessDate(c.at))) pair(mistBusinessDate(c.at), `银行扣费 ${i.code}`, c.currency, c.amount, ACCOUNTS.fee, ACCOUNTS.receivable, i.code);
