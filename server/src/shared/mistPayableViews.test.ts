@@ -7,7 +7,7 @@ const ctx = (): MistContext => ({ id: () => `pv-${++n}`, now: '2026-10-14T02:00:
 const bill = (supplierId: string, purchaseId: string, amount: number, invoiceNo: string, invoiceDate: string, due: string) => ({ type: 'payable.bill.register', payload: { supplierId, invoiceNo, invoiceDate, currency: 'CNY', amount, taxAmount: 0, taxRate: '13%', lines: [{ purchaseId, amount }], due, dueBasis: '合同' } });
 function setup() {
   let state = createMistState(ctx(), 'demo'); state.payables!.bills = [];
-  const po = state.fulfillment.purchases.find(p => p.code === 'PO-2026-00001')!;
+  const po = state.fulfillment.purchases[0]!; // 华盛毛纺 2400 米 × 46.5 = 111600 CNY
   state = applyMistCommand(state, bill(po.supplierId, po.id, 30000, 'V-1', '2026-07-01', '2026-08-01') as never, ctx()).state;
   state = applyMistCommand(state, bill(po.supplierId, po.id, 20000, 'V-2', '2026-10-10', '2026-10-20') as never, ctx()).state;
   return { state: state as MistState, po };
@@ -37,7 +37,7 @@ describe('payables views', () => {
   });
   it('excludes unlinked payment plans from payment outlook once the contract is fully invoiced and paid', () => {
     let state = createMistState(ctx(), 'demo'); state.payables!.bills = []; state.payables!.plans = [];
-    const po = state.fulfillment.purchases.find(p => p.code === 'PO-2026-00001')!;
+    const po = state.fulfillment.purchases[0]!; // 华盛毛纺 2400 米 × 46.5 = 111600 CNY
     const rcpt = state.fulfillment.receipts.find(r => r.purchaseId === po.id);
     if (rcpt) rcpt.quantity = po.quantity;
     const fullAmount = Math.round(po.quantity * po.price * 100) / 100;

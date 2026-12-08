@@ -38,7 +38,7 @@ function setup() {
     authority: { supplier: {}, businessReviewerId: "reviewer" },
   };
   let s = createMistState(ctx, "demo");
-  const q = () => s.market.quotations.find((x) => x.code === "QT-2026-0005")!;
+  const q = () => s.market.quotations.find((x) => x.code === "QT-26-005")!;
   const run = (command: MistCommand) => {
     const r = applyMistCommand(s, command, ctx);
     s = r.state;
