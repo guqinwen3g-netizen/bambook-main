@@ -1,5 +1,5 @@
 import { businessInputInstant } from '../../runtime/businessClock';
-import {packingSpecification,packingFabricSpecification,packingBreakdownBlocker,canSupplementPacking,type PackingSku} from '../../../../../server/src/shared/mistPackingBreakdown';
+import {countPackingPackages,packingSpecification,packingFabricSpecification,packingBreakdownBlocker,canSupplementPacking,type PackingSku} from '../../../../../server/src/shared/mistPackingBreakdown';
 import {PackingAssortmentDialog} from './PackingAssortmentDialog';
 import {PackingRangeDialog} from './PackingRangeDialog';
 import {MistPresentedErrorContext} from '../../runtime/errorPresentation';
@@ -652,10 +652,7 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
   const issuedCiPl = issuedTradeDocuments.length > 0, customsFiled = customs.some(row => row.status !== 'draft');
   const unit = (lineId: string) => state.orderLines.find(line => line.id === lineId)?.unit || '';
   const blocker = readyBlocker(state, s), detailIssue=packingClientBlocker(state,s), matched = packingMatched(state, s);
-  const cartons = [...new Set(packingRows.map(row => row.carton.trim()).filter(Boolean))].reduce((sum, label) => {
-    const m = label.match(/^([A-Za-z_-]*?)(\d+)\s*[-–~]\s*([A-Za-z_-]*?)(\d+)$/);
-    return sum + (m && (!m[3] || m[3] === m[1]) && Number(m[4]) >= Number(m[2]) ? Number(m[4]) - Number(m[2]) + 1 : 1);
-  }, 0), net = round(packingRows.reduce((sum, row) => sum + row.netWeight, 0)), gross = round(packingRows.reduce((sum, row) => sum + row.grossWeight, 0)), volume = round(packingRows.reduce((sum, row) => sum + row.volume, 0));
+  const cartons = countPackingPackages(packingRows), net = round(packingRows.reduce((sum, row) => sum + row.netWeight, 0)), gross = round(packingRows.reduce((sum, row) => sum + row.grossWeight, 0)), volume = round(packingRows.reduce((sum, row) => sum + row.volume, 0));
   const awaitingAcceptance = !!s.handoff && !s.accepted;
   const logisticsReason = !logistics ? '需要后勤出运权限' : awaitingAcceptance ? '请先接手本票' : false;
   const hasFactory = s.lines.some(line => line.sources?.some(source => source.kind === 'factory'));

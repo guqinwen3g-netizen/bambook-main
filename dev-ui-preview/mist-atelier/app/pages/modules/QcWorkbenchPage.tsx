@@ -9,7 +9,7 @@ import { developmentDomain } from '../../../../../server/src/shared/mistDevelopm
 import {fabricQcFacts,type FabricFactDraft} from '../fabricQcFacts';
 import type { MistCommand, MistQc, MistState } from '../../../../../server/src/shared/mistWorkspace';
 import {stableJson} from '../../../../../server/src/shared/stableJson';
-import type { FulfillmentCommand, FulfillmentQcReport, FulfillmentQcTask } from '../../../../../server/src/shared/mistFulfillment';
+import type { FulfillmentCommand, FulfillmentQcReport, FulfillmentQcTask, FulfillmentSample } from '../../../../../server/src/shared/mistFulfillment';
 import { fulfillmentBranchCode, fulfillmentQcSourceBlocker, fulfillmentSampleRoleLabel, fulfillmentSourceLabel, fulfillmentSourceObjectTitle, qcCancelBlocker } from '../../../../../server/src/shared/mistFulfillment';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
@@ -148,8 +148,22 @@ export function QcWorkbenchPage() {
   const changeDomain = (value: Domain) => { setDomain(value); rememberPreferredDomain(value, { userId: session.user?.id, workspaceId: workspace?.id }); setSelected(''); setStateFilter('all'); go('qc-workbench', undefined, { section: kind }); };
   const changeKind = (value: Kind) => { setKind(value); setSelected(''); setStateFilter('all'); go('qc-workbench', undefined, { section: value }); };
   const act = async (command: FulfillmentCommand, done?: string) => { setFailure(''); setBusy(true); try { await run(command); if (done) toast(done); } catch (e) { setFailure(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); } };
-  const sampleQcSources = [emptyOption, ...(state?.fulfillment.samples || []).filter(sample => (sample.source.kind === 'version' || sample.source.kind === 'orderLine') && (sample.source.kind === 'version' ? session.hasPermission('products:write') : session.hasPermission('orders:write'))).map(sample => ({ value: 'sample:' + sample.id, label: [sample.code, sample.name, sample.role ? fulfillmentSampleRoleLabel(sample.role) : '开发样', state ? fulfillmentBranchCode(state, sample.source.kind === 'orderLine' ? sample.source.productionId : undefined) : '', sample.color, sample.size].filter(Boolean).join(' · ') })), ...sourceOptions(state).filter(option => option.value.startsWith('version:') && session.hasPermission('products:write'))];
-  const productionQcSources = [emptyOption, ...sourceOptions(state).filter(option => option.value.startsWith('production:') && session.hasPermission('orders:write'))];
+  const sampleDomain = (sample: FulfillmentSample): Domain | undefined => {
+    const src = sample.source;
+    if (src.kind === 'orderLine') return state?.orders.find(o => o.id === src.orderId)?.type;
+    if (src.kind === 'version') { const dev = state?.devs.find(d => d.id === state.versions.find(v => v.id === src.versionId)?.devId); return dev ? developmentDomain(dev.values) : undefined; }
+    return sample.category === '面料' ? 'fabric' : sample.category === '成衣' ? 'garment' : undefined;
+  };
+  const productionDomain = (productionId: string): Domain | undefined => {
+    const job = state?.productions.find(p => p.id === productionId);
+    return job ? state?.orders.find(o => o.id === job.orderId)?.type : undefined;
+  };
+  const versionDomain = (versionId: string): Domain | undefined => {
+    const dev = state?.devs.find(d => d.id === state.versions.find(v => v.id === versionId)?.devId);
+    return dev ? developmentDomain(dev.values) : undefined;
+  };
+  const sampleQcSources = [emptyOption, ...(state?.fulfillment.samples || []).filter(sample => (sample.source.kind === 'version' || sample.source.kind === 'orderLine') && (sample.source.kind === 'version' ? session.hasPermission('products:write') : session.hasPermission('orders:write')) && (!route.versionId ? sampleDomain(sample) === domain : true)).map(sample => ({ value: 'sample:' + sample.id, label: [sample.code, sample.name, sample.role ? fulfillmentSampleRoleLabel(sample.role) : '开发样', state ? fulfillmentBranchCode(state, sample.source.kind === 'orderLine' ? sample.source.productionId : undefined) : '', sample.color, sample.size].filter(Boolean).join(' · ') })), ...sourceOptions(state).filter(option => option.value.startsWith('version:') && session.hasPermission('products:write') && (route.versionId === option.value.slice(8) || versionDomain(option.value.slice(8)) === domain))];
+  const productionQcSources = [emptyOption, ...sourceOptions(state).filter(option => option.value.startsWith('production:') && session.hasPermission('orders:write') && (route.productionId === option.value.slice(11) || productionDomain(option.value.slice(11)) === domain))];
   // 生产检验默认在供应商的实际生产地址；样品评审沿用样品所在位置。
   const productionSite = (productionId: string) => { const job = state?.productions.find(p => p.id === productionId), purchase = job?.sourcePurchaseId ? state?.fulfillment?.purchases.find(p => p.id === job.sourcePurchaseId) : undefined; return state?.market?.suppliers.find(s => s.id === purchase?.supplierId)?.address || state?.market?.suppliers.find(s => s.name === job?.factory)?.address || ''; };
   const deriveQcSite = (raw: string) => {
@@ -213,7 +227,8 @@ export function QcWorkbenchPage() {
   };
   const releaseSpec = (task: FulfillmentQcTask): ModuleEditorSpec => { const rejected = state?.fulfillment.qcReports.find(r => r.id === task.reportIds.at(-1))?.result === 'reject'; return { title: rejected ? '登记来料拒收' : '放行入库', submitLabel: rejected ? '登记拒收' : '放行', fields: [field('evidence', rejected ? '拒收依据' : '放行依据', 'textarea')], initialValues: { evidence: '' }, submit: values => run({ type: 'fulfillment.qc.incoming.close', payload: { id: task.id, evidence: text(values, 'evidence') } }) }; };
   // QC opens its own patrol / final inspection on a released branch of this business line.
-  const patrolSpec = (): ModuleEditorSpec => ({ title: '新建巡检', submitLabel: '新建巡检', fields: [field('productionId', '生产分支', 'select', true, [emptyOption, ...(state?.productions || []).filter(job => !job.closed && state?.orders.find(o => o.id === job.orderId)?.type === domain && state.fulfillment.productionFacts?.some(fact => fact.productionId === job.id && fact.release)).map(job => ({ value: job.id, label: `${job.code} · ${job.factory}` }))]), field('purpose', '巡检目的', 'select', true, [emptyOption, ...['中期巡检', '尾期检验', '复查整改', '首件确认'].map(value => ({ value, label: value }))]), field('location', '检查地点'), field('contact', '现场联系人', 'text', false), field('due', '预计检查日', 'date')], initialValues: { productionId: '', purpose: '', location: '', contact: '', due: today() },
+  const patrolPurposes = domain === 'fabric' ? ['坯布下机检', '首缸 / 头匹检', '中期巡检', '成品出货前检', '复查整改'] : ['首件确认', '中期巡检', '尾期检验', '复查整改'];
+  const patrolSpec = (): ModuleEditorSpec => ({ title: '新建巡检', submitLabel: '新建巡检', fields: [field('productionId', '生产分支', 'select', true, [emptyOption, ...(state?.productions || []).filter(job => !job.closed && state?.orders.find(o => o.id === job.orderId)?.type === domain && state.fulfillment.productionFacts?.some(fact => fact.productionId === job.id && fact.release)).map(job => ({ value: job.id, label: `${job.code} · ${job.factory}` }))]), field('purpose', '巡检目的', 'select', true, [emptyOption, ...patrolPurposes.map(value => ({ value, label: value }))]), field('location', '检查地点'), field('contact', '现场联系人', 'text', false), field('due', '预计检查日', 'date')], initialValues: { productionId: '', purpose: '', location: '', contact: '', due: today() },
     submit: async values => { const saved = await run({ type: 'fulfillment.qc.patrol', payload: { productionId: text(values, 'productionId'), purpose: text(values, 'purpose'), location: text(values, 'location'), contact: text(values, 'contact'), due: text(values, 'due') } }); setKind('patrol'); setSelected(String(saved.result.id || '')); } });
   const continueSpec = (task: FulfillmentQcTask): ModuleEditorSpec => {const baseline=decisionFingerprint(task),workspaceId=workspace?.id;return { title: task.kind === 'production' ? '确认继续生产' : '业务确认继续', submitLabel: task.kind === 'production' ? '确认继续生产' : '确认继续', fields: [field('note', '业务处理与恢复依据', 'textarea')], initialValues: { note: '' }, submit: values => runDecision(task.id,baseline,workspaceId,{ type: 'fulfillment.qc.continue', payload: { id: task.id, note: text(values, 'note') } }) };};
   const cancelSpec = (task: FulfillmentQcTask): ModuleEditorSpec => ({
@@ -492,6 +507,10 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
     for (const check of checked) if (!(check.inspected > 0) || !check.evidence.trim()) return `尺码 ${check.size} 需填写实际检查件数和检查依据`;
     if (checked.some(check => check.result === 'reject') && result !== 'reject') return '存在尺码不通过时，总结论必须选择不通过';
     if (fabricQc) { try { fabricQcFacts(fabricMeasurements); } catch (error) { return error instanceof Error ? error.message : '面料实测尚未完整'; } }
+    if (useFabric) {
+      const hasAnyFabricInput = !!(fabricCheck.widthInches.trim() || fabricCheck.shade.trim() || fabricCheck.shrinkageWarp.trim() || fabricCheck.shrinkageWeft.trim() || fabricCheck.colourfastness.trim() || fabricCheck.rolls.some(r => r.roll.trim() || r.yards.trim() || r.points.trim()));
+      if (hasAnyFabricInput && !fabricFromDraft(fabricCheck)) return '已填写四分制验布或色差/缩水率/色牢度记录，请补全有效门幅（英寸）和至少一条验布卷号记录';
+    }
     if (measurements.some(item => !item.point.trim())) return '请填写每个测量点的名称，或移除空白测量点';
     return '';
   };

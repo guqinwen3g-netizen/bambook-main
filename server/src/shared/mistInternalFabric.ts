@@ -146,9 +146,10 @@ export function garmentMaterialBlocker(root: MistState, orderId: string, lineId:
 /** Material classification is a stored business field, never inferred from a description. */
 /** A finished garment purchase supplies the same physical pieces as its order line; materials keep their own units. */
 export function garmentFinishedPurchaseProblem(order:Pick<MistOrder,'type'>,line:Pick<MistOrderLine,'unit'>,kind:string,unit:string,quantity:number):string{
-  if(order.type!=='garment'||kind!=='finished')return '';
-  if(unit.trim()!==line.unit.trim())return `成衣成品计量单位须与订单条目一致（${line.unit}）；系统不自动换算`;
-  if(!Number.isInteger(quantity))return '成衣成品数量须为整数';
+  if(order.type!=='garment'||(kind!=='finished'&&kind!=='processing'))return '';
+  const label=kind==='processing'?'成衣委外加工':'成衣成品';
+  if(unit.trim()!==line.unit.trim())return `${label}计量单位须与订单条目一致（${line.unit}）；系统不自动换算`;
+  if(!Number.isInteger(quantity))return `${label}数量须为整数`;
   return '';
 }
 /** Finished garments and garment processing handovers count physical pieces/sets; materials retain their own quantity precision. */

@@ -1482,7 +1482,9 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       assertProductionTransition(state,job,p.col,job.pct,context);
       if(p.col==='done'&&job.pct<100)throw new MistCommandError('PRECONDITION','完成进度达到100%并完成尾期QC后才能待出运');
       job.col=p.col;const moveNote=text(p.note||'','工序备注',false,1000);
-      event(state,context,'production',job.id,'更新工序为 '+({cut:'裁剪',sew:'缝制',finish:'后整',qc:'质检',done:'待出运'} as const)[p.col as MistProduction['col']]+(moveNote?'：'+moveNote:''),{view:'production-board',id:job.id,productionId:job.id},'general',notificationOwners(state,'production',job.id));result={id:job.id,orderId:job.orderId};break;
+      const isFabric=state.orders.find(o=>o.id===job.orderId)?.type==='fabric';
+      const stageLabels=isFabric?({cut:'坯布',sew:'染整',finish:'后整理',qc:'尾检',done:'已完成'} as const):({cut:'裁剪',sew:'车缝',finish:'整烫包装',qc:'尾期 QC',done:'已完成'} as const);
+      event(state,context,'production',job.id,'更新工序为 '+stageLabels[p.col as MistProduction['col']]+(moveNote?'：'+moveNote:''),{view:'production-board',id:job.id,productionId:job.id},'general',notificationOwners(state,'production',job.id));result={id:job.id,orderId:job.orderId};break;
     }
     case 'production.update': {
       const job=find(state.productions,p.id,'生产单'),pct=positive(p.pct,'进度',true);if(job.closed)throw new MistCommandError('PRECONDITION',`生产单 ${job.code} 已随合同取消关闭`);if(pct>100)throw new MistCommandError('VALIDATION','进度不得超过100%');

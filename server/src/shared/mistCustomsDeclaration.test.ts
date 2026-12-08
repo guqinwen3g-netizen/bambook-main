@@ -103,7 +103,7 @@ describe('报关申报资料',()=>{
     f.run('fulfillment.customs.items',{id:f.customsId});
     const c=f.state.fulfillment.customs[0];
     expect(c.items).toEqual([expect.objectContaining({no:1,hsCode:'6203310000',declaredName:'男式羊毛西服上衣',elements:'3|0|机织|西服上衣|男式|100%羊毛|Northwind|货号CC-AW27-SUIT-102',quantity:500,unit:'件',legalQty:500,legalUnit:'件',secondQty:480,secondUnit:'千克',unitPrice:46.5,amount:23250,currency:'USD',origin:'中国',destination:'瑞典'})]);
-    expect(c).toMatchObject({packages:5,netWeight:480,grossWeight:540,hsCode:'6203310000'});
+    expect(c).toMatchObject({packages:100,netWeight:480,grossWeight:540,hsCode:'6203310000'});
     expect(customsItemsStale(f.state,c)).toBe(false);
     // PostgreSQL jsonb 存取后键顺序改变，不应误判为已变化
     c.items=c.items!.map(i=>Object.fromEntries(Object.entries(i).reverse()) as typeof i);

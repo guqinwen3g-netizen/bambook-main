@@ -1425,10 +1425,11 @@ function productionFact(root: MistState, productionId: string): FulfillmentProdu
     (root.fulfillment.productionFacts ||= []).push(created);
     return created;
 }
-function normalizeSizes(value: unknown, total: number, required: boolean): FulfillmentSizeQuantity[] {
+function normalizeSizes(value: unknown, total: number, required: boolean, integerOnly = false): FulfillmentSizeQuantity[] {
     const list: any[] = Array.isArray(value) ? value : fail('请登记准确生产尺码与数量');
     if (required && !list.length) fail('请登记准确生产尺码与数量');
     const rows = list.map(row => ({ size: text(row?.size, '尺码', true, 80), quantity: qty(row?.quantity, '尺码数量') }));
+    if (integerOnly && rows.some(row => !Number.isSafeInteger(row.quantity))) fail('成衣尺码件数须为正整数');
     if (new Set(rows.map(row => row.size)).size !== rows.length) fail('尺码不得重复');
     if (rows.length && sum(rows.map(row => row.quantity)) !== total) fail('尺码数量合计必须等于对应总数量');
     return rows;
@@ -2213,7 +2214,8 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const branch = liveBranch(root, p.productionId), fact = productionFact(root, branch.id);
             assertMistOrderOpen(root, branch.orderId);
             if (fact.release || fact.completion) fail('已放行生产不得改写计划尺码');
-            fact.sizes = normalizeSizes(p.sizes, branch.qty, get(root.orders, branch.orderId, '订单').type === 'garment');
+            const isGarment = get(root.orders, branch.orderId, '订单').type === 'garment';
+            fact.sizes = normalizeSizes(p.sizes, branch.qty, isGarment, isGarment);
             fact.revision++;
             audit(root, ctx, 'production', branch.id, '登记实际生产尺码计划');
             return { id: branch.id };

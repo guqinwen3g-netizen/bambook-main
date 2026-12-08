@@ -1,6 +1,6 @@
 import {replacementDeclaredUnitPrice} from './mistClaimReplacement';
 import { nextSerialCode } from './mistBusinessClock';
-import {packingBreakdownBlocker,packingFabricSpecification} from './mistPackingBreakdown';
+import {countPackingPackages,packingBreakdownBlocker,packingFabricSpecification} from './mistPackingBreakdown';
 import {convertLength} from '../lib/unitConversion';
 /**
  * 报关申报资料（2026-10-18 按《中华人民共和国海关进出口货物报关单填制规范》与《规范申报目录》的通行做法确定首版）。
@@ -141,7 +141,7 @@ export function draftCustomsDeclaration(root: MistState, shipment: FulfillmentSh
   }
   if (items.length > CUSTOMS_MAX_ITEMS) blockers.push(`商品项 ${items.length} 项，超过一份报关单 ${CUSTOMS_MAX_ITEMS} 项上限，请拆分出运`);
   const totals = new Map<string, number>(); for (const i of items) totals.set(i.currency, (totals.get(i.currency) || 0) + mistMoneyMinor(i.amount));
-  return { items, blockers, packages: new Set(packing.map(r => r.carton)).size, netWeight: round(packing.reduce((s, r) => s + r.netWeight, 0), 2), grossWeight: round(packing.reduce((s, r) => s + r.grossWeight, 0), 2), totals: [...totals].map(([currency, minor]) => ({ currency, amount: minor / 100 })) };
+  return { items, blockers, packages: countPackingPackages(packing), netWeight: round(packing.reduce((s, r) => s + r.netWeight, 0), 2), grossWeight: round(packing.reduce((s, r) => s + r.grossWeight, 0), 2), totals: [...totals].map(([currency, minor]) => ({ currency, amount: minor / 100 })) };
 }
 /** 已保存的商品项与当前出运 / 装箱是否仍一致（出运明细或装箱改了就要重新生成）。 */
 export function customsItemsStale(root: MistState, c: FulfillmentCustoms & { items?: CustomsDeclarationItem[] }) {
