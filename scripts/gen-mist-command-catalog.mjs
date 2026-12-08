@@ -22,6 +22,7 @@ export const AGENT_EXCLUDED_COMMANDS = {
   'seal.save': '电子公章由公司管理员本人维护（上传印章图片、指定用印人），不交给 Agent，也不能经 Agent 提议',
   'seal.disable': '同 seal.save：停用印章只由公司管理员本人操作',
   'development.trimTask.confirm': '辅料最终规格和实物由业务员本人线下核对后确认',
+  'fulfillment.procurement.delete': '删除已取消采购单会连带清除其生产分支、质检任务与质检报告并解绑样品，属不可逆删除；只由经办人在页面本人操作，不交给 Agent',
 };
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');

@@ -47,7 +47,9 @@ describe('Company-member platform assistant requests', () => {
     const answer = (await member.client.post(member.base).send({
       message: '概述我当前可见的业务数量。', sourceIds: [], history: [],
     }).expect(200)).body;
-    expect(answer).toMatchObject({ mode: 'read_only', text: '已按当前可见资料回答。', sources: [] });
+    expect(answer).toMatchObject({ mode: 'read_only', text: '已按当前可见资料回答。' });
+    // 概述类问题由助手自动取证：只附带当前账号可见的订单，不返回范围外资料。
+    expect(answer.sources.map((source: any) => source.id).sort()).toEqual(member.workspace.state.orders.map((order: any) => 'orders:' + order.id).sort());
     expect(network).toHaveBeenCalled();
     const after = (await member.client.get('/api/mist/workspaces/default').expect(200)).body.workspace;
     expect(after.revision).toBe(member.workspace.revision);

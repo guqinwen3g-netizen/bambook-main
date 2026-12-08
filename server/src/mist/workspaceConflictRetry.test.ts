@@ -301,7 +301,7 @@ it('allocates distinct supplier codes for concurrent creators and keeps the code
  const results=await Promise.all([repo.execute(owner,workspace.id,first),repo.execute(other,workspace.id,second)]);
  const suppliers=db.workspaces.get(workspace.id).state.market.suppliers;
  expect(new Set(suppliers.map((s:any)=>s.code)).size).toBe(2);
- for(const supplier of suppliers)expect(supplier.code).toMatch(/^SUP-\d{4}-000[12]$/);
+ for(const supplier of suppliers)expect(supplier.code).toMatch(/^SUP-000[12]$/);
  const replay=await repo.execute(owner,workspace.id,first);
  expect(replay.replayed).toBe(true);expect(replay.receipt.result).toEqual(results[0].receipt.result);
  expect(db.workspaces.get(workspace.id).state.market.suppliers).toHaveLength(2);

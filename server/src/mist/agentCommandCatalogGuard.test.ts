@@ -56,6 +56,7 @@ const NULL_PERMISSION_ALLOWLIST: Record<string, string> = {
   'settings.update': '仓储对 null 权限限定为公司管理员 / 工作区所有者',
   'member.groups.set': '仓储对 null 权限限定为公司管理员 / 工作区所有者',
   'handover.account': '按账号整体交接，仓储对 null 权限限定为公司管理员 / 工作区所有者',
+  'review.escalate': '提级上报不按模块权限判定：仓储对 null 权限限定为公司管理员 / 工作区所有者（repository.ts#execute），领域层再核对当前直管审批人本人（reviewerIds[0]）与更高层审批人',
 };
 /** 权限依赖 payload 字段的命令：给出最小有效 payload 才能取到映射。 */
 const PERMISSION_PAYLOAD: Record<string, Record<string, unknown>> = {

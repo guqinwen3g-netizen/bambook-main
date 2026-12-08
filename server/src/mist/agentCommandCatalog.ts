@@ -717,7 +717,7 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
  },
  {
   "type": "finance.receivable.confirm",
-  "payload": "{ invoiceId: string }",
+  "payload": "{ invoiceId: string; note?: string }",
   "source": "server/src/shared/mistWorkspace.ts"
  },
  {
@@ -1151,14 +1151,15 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
  },
  {
   "type": "fulfillment.qc.report",
-  "payload": "{ id: string; location?: string; domain: 'garment' | 'fabric'; result: MistQc['result']; report: string; opinion: string; measurements: NonNullable<MistQc['measurements']>; /** Development fabric facts, in their original measurement units. */ fabricMeasurements?: NonNullable<MistQc['fabricMeasurements']>; fileIds: string[]; reviewedAt: string; sizeChecks?: NonNullable<FulfillmentQcReport['sizeChecks']>; aql?: AqlInspection; fabricInspection?: FabricInspection; }",
+  "payload": "{ id: string; location?: string; domain: 'garment' | 'fabric'; result: MistQc['result']; report: string; opinion: string; measurements: NonNullable<MistQc['measurements']>; /** Development fabric facts, in their original measurement units. */ fabricMeasurements?: NonNullable<MistQc['fabricMeasurements']>; fileIds: string[]; reviewedAt: string; sizeChecks?: NonNullable<FulfillmentQcReport['sizeChecks']>; aql?: AqlInspection; fabricInspection?: FabricInspection; garmentChecks?: GarmentPackagingChecks; }",
   "types": {
    "MistQc": "{ result: 'pass' | 'conditional' | 'reject'; reviewer: string; reviewedAt: string; report: string; opinion: string; fabricMeasurements?:Array<{property:string;actual:number;unit:string}>; measurements?: Array<{ point: string; standard: number; actual: number; tolerance: number }>; appearanceDefects?: number; }",
-   "FulfillmentQcReport": "{ id: string; location?: string; taskId: string; result: MistQc['result']; report: string; opinion: string; measurements: NonNullable<MistQc['measurements']>; fabricMeasurements?: NonNullable<MistQc['fabricMeasurements']>; fileIds: string[]; reviewer: string; reviewedAt: string; previousReportId?: string; scopeRevision?: number; sizeChecks?: Array<{ size: string; inspected: number; result: 'pass' | 'reject'; evidence: string }>; aql?: AqlInspection & { outcome: AqlOutcome }; fabricInspection?: FabricInspection & { outcome: FabricOutcome }; }",
+   "FulfillmentQcReport": "{ id: string; location?: string; taskId: string; result: MistQc['result']; report: string; opinion: string; measurements: NonNullable<MistQc['measurements']>; fabricMeasurements?: NonNullable<MistQc['fabricMeasurements']>; fileIds: string[]; reviewer: string; reviewedAt: string; previousReportId?: string; scopeRevision?: number; sizeChecks?: Array<{ size: string; inspected: number; result: 'pass' | 'reject'; evidence: string }>; aql?: AqlInspection & { outcome: AqlOutcome }; fabricInspection?: FabricInspection & { outcome: FabricOutcome }; garmentChecks?: GarmentPackagingChecks; }",
    "AqlInspection": "{ lotSize: number; majorAql: AqlLevel; minorAql: AqlLevel; inspected: number; critical: number; major: number; minor: number; defects: string }",
    "AqlOutcome": "{ letter: string; major: AqlPlan; minor: AqlPlan; sampleSize: number; result: 'pass' | 'reject'; reasons: string[] }",
    "FabricInspection": "{ widthInches: number; limit: number; rolls: FabricRoll[]; lab: FabricLab }",
-   "FabricOutcome": "{ totalYards: number; totalPoints: number; pointsPer100: number; rejectedRolls: string[]; result: 'pass' | 'reject'; reasons: string[] }"
+   "FabricOutcome": "{ totalYards: number; totalPoints: number; pointsPer100: number; rejectedRolls: string[]; result: 'pass' | 'reject'; reasons: string[] }",
+   "GarmentPackagingChecks": "{ packaging?: GarmentCheckStatus; labelling?: GarmentCheckStatus; needleDetection?: GarmentCheckStatus; note?: string }"
   },
   "source": "server/src/shared/mistFulfillment.ts"
  },
@@ -1291,13 +1292,13 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
   "payload": "ShipmentInput",
   "types": {
    "ShipmentInput": "{packingDetailVersion?:2;packingColorVersion?:1;handoff?:{scope:true;terms:true;payment:true}} & Pick<FulfillmentShipment, 'consignee' | 'mode' | 'portOfLoading' | 'portOfDischarge' | 'incoterm' | 'plannedDate' | 'booking' | 'lines' | 'note' | 'fileIds'>",
-   "FulfillmentShipment": "{ handoff?: ShipmentHandoff; accepted?: ShipmentAcceptance; factoryHandover?: ShipmentFactoryHandover; factoryHandoverHistory?: Array<ShipmentFactoryHandover & { reversed: { at: string; actor: string; actorId?: string; evidence: string } }>; warehouseIssues?: ShipmentWarehouseIssue[]; hiddenCount?: number; packingDetailVersion?: 2; packingColorVersion?: 1; packingDetailEvidence?: {at:string;actor:string;evidence:string;documentIds:string[]}; id: string; code: string; customerId: string; customer: string; domain: 'garment' | 'fabric'; consignee: string; mode: 'sea' | 'air'; portOfLoading: string; portOfDischarge: string; incoterm: string; plannedDate: string; booking: string; lines: ShipmentLine[]; note: string; fileIds: string[]; state: 'preparing' | 'ready' | 'departed' | 'cancelled'; requestedBy: string; requesterId: string; createdAt: string; documentsSentAt?: string; documentDispatches?: Array<{ id: string; at: string; actor: string; documentIds: string[] }>; departedAt?: string; departureEvidence?: string; cancelReason?: string; transport?: ShipmentTransport; bookingChanges?: Array<{ from: string; to: string; reason: string; fee?: { amount: number; currency: string }; at: string; actor: string }>; arrival?: { at: string; evidence: string; actor: string }; reversedArrivals?: Array<{ at: string; evidence: string; actor: string; reversedAt: string; reversedBy: string; reason: string }>; delivered?: { at: string; receiver: string; evidence: string; fileIds: string[]; actor: "
+   "FulfillmentShipment": "{ handoff?: ShipmentHandoff; accepted?: ShipmentAcceptance; factoryHandover?: ShipmentFactoryHandover; factoryHandoverHistory?: Array<ShipmentFactoryHandover & { reversed: { at: string; actor: string; actorId?: string; evidence: string } }>; warehouseIssues?: ShipmentWarehouseIssue[]; hiddenCount?: number; packingDetailVersion?: 2; packingColorVersion?: 1; packingDetailEvidence?: {at:string;actor:string;evidence:string;documentIds:string[]}; id: string; code: string; customerId: string; customer: string; domain: 'garment' | 'fabric'; consignee: string; mode: 'sea' | 'air'; portOfLoading: string; portOfDischarge: string; incoterm: string; plannedDate: string; booking: string; lines: ShipmentLine[]; note: string; fileIds: string[]; state: 'preparing' | 'ready' | 'departed' | 'cancelled'; requestedBy: string; requesterId: string; createdAt: string; documentsSentAt?: string; documentDispatches?: Array<{ id: string; at: string; actor: string; documentIds: string[]; channel?: string; recipient?: string; evidence?: string }>; departedAt?: string; departureEvidence?: string; cancelReason?: string; transport?: ShipmentTransport; bookingChanges?: Array<{ from: string; to: string; reason: string; fee?: { amount: number; currency: string }; at: string; actor: string }>; arrival?: { at: string; evidence: string; actor: string }; reversedArrivals?: Array<{ at: string; evidence: string; actor: string; reversedAt: string; reversedBy: string; reason: string }>; delivered?: { at: string; recei"
   },
   "source": "server/src/shared/mistFulfillment.ts"
  },
  {
   "type": "fulfillment.shipments.sent",
-  "payload": "{ id: string; at: string; }",
+  "payload": "{ id: string; at: string; channel?: string; recipient?: string; evidence?: string; }",
   "source": "server/src/shared/mistFulfillment.ts"
  },
  {
