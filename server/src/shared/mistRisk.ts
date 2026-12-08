@@ -3,7 +3,8 @@ import { isCalendarDay } from './mistBusinessClock';
 /**
  * 风险管理与合规（CAP-risks-01/02 · G69）。
  * - 预警（signal）只从真实记录推出：逾期应收、客户授信超限、往来冻结、供应商认证到期 / 未登记 / 暂停、
- *   QC 不通过、生产逾期或风险说明（含交期无法核对）、委外超耗未带入结算、样品逾期未还、客诉已登记未处置。
+ *   QC 不通过、生产逾期或风险说明（含交期无法核对）、委外超耗未带入结算、样品逾期未还、客诉已登记未处置、
+ *   信用证效期 / 交单期 / 不符点与已收款未登记来证。
  *   预警不改任何来源记录，不自动冻结付款、删单或改 QC / 账务 / 审批；处理回到原记录。
  * - 风险登记：单一主负责人；同一来源预警只允许一条未关闭风险（合并提醒）。
  *   新发现 → 已接手 → 处理中（处置方案）→ 已升级（适用审批人受控授权 / 继续阻断）→ 已关闭（关闭依据，可回读）。
@@ -12,13 +13,14 @@ import { isCalendarDay } from './mistBusinessClock';
  *   只能提交申请，由申请人所在部门主管在统一审批中答复，结果写回原风险。审批人由服务端按部门路由确定，不能自审。
  */
 import { MistCommandError, isActiveMistInvoice, isRecognizedMistInvoice, type MistContext, type MistState } from './mistWorkspace';
+import { lcAvailableMinor, lcPresentationDeadline, lcPresentationSourceProblem, lcStatus, readLetterOfCredits } from './mistLetterOfCredit';
 import { isServiceSupplier, supplierStatusOn } from './mistSupplierStatus';
 import { mistInvoiceCustomerId, mistInvoiceCustomerName } from './mistOpeningBalance';
 import { reviewDecision, type MistReviewTask } from './mistReview';
 import { fabricStageBalance, isFabricProcessing } from './mistFabricStage';
 import { sampleLoanRemaining } from './mistFulfillment';
 
-export type RiskType = 'credit' | 'fx' | 'compliance' | 'quality' | 'delivery' | 'other';
+export type RiskType = 'credit' | 'compliance' | 'quality' | 'delivery' | 'other';
 export type RiskSourceKind = 'order' | 'invoice' | 'customer' | 'supplier' | 'production' | 'relation';
 export type RiskState = 'Open' | 'Acknowledged' | 'InProgress' | 'Escalated' | 'Resolved';
 /** 申请动作：关闭 / 豁免 / 带风险放行 / 其他受控授权（原“升级”语义，如额外费用）。 */
@@ -44,13 +46,13 @@ export type RiskRecord = {
 };
 export type RiskSignal = { key: string; type: RiskType; level: RiskRecord['level']; title: string; basis: string; source: { kind: RiskSourceKind; id: string; label: string }; orderId: string; since: string };
 
-export const RISK_TYPES: RiskType[] = ['credit', 'fx', 'compliance', 'quality', 'delivery', 'other'];
+export const RISK_TYPES: RiskType[] = ['credit', 'compliance', 'quality', 'delivery', 'other'];
 export const RISK_SOURCE_KINDS: RiskSourceKind[] = ['order', 'invoice', 'customer', 'supplier', 'production', 'relation'];
 export const CERT_NEAR_DAYS = 30;
 const DAY = 86400000;
 const days = (from: string, to: string) => Math.round((Date.parse(to.slice(0, 10) + 'T00:00:00Z') - Date.parse(from.slice(0, 10) + 'T00:00:00Z')) / DAY);
-/** 旧记录只有 orderId / Acknowledged / Resolved：按订单来源、其他类型读取，不改写历史。 */
-export function riskType(r: RiskRecord): RiskType { return r.type || 'other'; }
+/** 旧记录只有 orderId / Acknowledged / Resolved：按订单来源、其他类型读取，不改写历史。已不在现行类型表里的旧类型同样按其他显示。 */
+export function riskType(r: RiskRecord): RiskType { return r.type && RISK_TYPES.includes(r.type) ? r.type : 'other'; }
 export function riskSource(state: MistState | null, r: RiskRecord): { kind: RiskSourceKind; id: string; label: string } | null {
   if (r.source) return r.source;
   if (!r.orderId) return null;
@@ -208,8 +210,74 @@ export function riskSignals(state: MistState | null, day: string): RiskSignal[] 
     const problem = claim.problem.length > 200 ? claim.problem.slice(0, 200) + '…' : claim.problem, since = riskBusinessDay(claim.createdAt);
     out.push({ key: 'claim-unhandled:' + claim.id, type: 'other', level: 'warning', title: `${claim.code} 客诉已登记但尚无处置`, basis: `${since} 登记：${problem}。尚未形成任何处置方案。`, source: { kind: 'order', id: order.id, label: order.code + ' · ' + order.customer }, orderId: order.id, since });
   }
+  out.push(...letterOfCreditSignals(state, day));
   const rank = { critical: 0, warning: 1, info: 2 };
   return out.sort((a, b) => rank[a.level] - rank[b.level] || a.since.localeCompare(b.since));
+}
+
+/** 信用证临期窗口（天），与信用证台账的条款提示同一口径。 */
+const LC_NEAR_DAYS = 7;
+const lcMoney = (minor: number) => (minor / 100).toFixed(2);
+/**
+ * 信用证（单证）类预警：只从已登记来证、交单记录与核销记录推出，不代替银行审单。
+ * - 已过有效期 / 距有效期 ≤ 7 天；已实际出运但未登记交单，交单截止已过 / ≤ 7 天；交单存在不符点；
+ * - 合同约定信用证付款、已有核销到账，却没有任何未注销来证覆盖该订单：效期、交单期与不符点因此无监控。
+ * 来源统一挂订单（来证必对应订单），处理回到原记录：登记来证、登记交单或按不符点处理。
+ */
+function letterOfCreditSignals(state: MistState, day: string): RiskSignal[] {
+  const out: RiskSignal[] = [];
+  const orders = new Map(state.orders.map(o => [o.id, o]));
+  const lcs = readLetterOfCredits(state);
+  const anchor = (orderIds: string[]) => {
+    const order = orderIds.map(id => orders.get(id)).find(Boolean);
+    return order ? { source: { kind: 'order' as const, id: order.id, label: `${order.code} · ${order.customer}` }, orderId: order.id } : null;
+  };
+  for (const lc of lcs) {
+    if (lc.cancelled) continue;
+    const at = anchor(lc.orderIds);
+    if (!at) continue; // 来证对应订单不在可见范围：不生成回不到原记录的预警
+    const status = lcStatus(lc, day), available = `${lcMoney(lcAvailableMinor(lc))} ${lc.currency}`;
+    if (status === 'expired') out.push({ key: `lc-expired:${lc.id}`, type: 'compliance', level: 'critical', title: `信用证 ${lc.lcNo} 已过有效期`, basis: `有效期 ${lc.expiryDate}，未用余额 ${available}；过期后不能按本证交单收款，请确认是否已改证或另行收款。`, ...at, since: lc.expiryDate });
+    else if (status === 'active') {
+      const left = days(day, lc.expiryDate);
+      if (left <= LC_NEAR_DAYS) out.push({ key: `lc-expiring:${lc.id}`, type: 'compliance', level: 'warning', title: `信用证 ${lc.lcNo} 距有效期 ${left} 天`, basis: `有效期 ${lc.expiryDate}，可用余额 ${available}；请确认能否在有效期内完成交单。`, ...at, since: day });
+      for (const shipment of state.fulfillment?.shipments || []) {
+        if (lcPresentationSourceProblem(lc, shipment)) continue;
+        const shippedOn = shipment.departedAt ? riskBusinessDay(shipment.departedAt) : '';
+        if (!shippedOn) continue;
+        const deadline = lcPresentationDeadline(lc, shippedOn), leftDays = days(day, deadline);
+        const basis = `按实际出运 ${shippedOn} 推算交单截止 ${deadline}（装运后 ${lc.presentationDays} 天，且不晚于有效期 ${lc.expiryDate}）；该批次尚未登记交单。`;
+        if (leftDays < 0) out.push({ key: `lc-presentation-overdue:${lc.id}:${shipment.id}`, type: 'compliance', level: 'critical', title: `信用证 ${lc.lcNo} · ${shipment.code} 交单逾期 ${-leftDays} 天`, basis, ...at, since: deadline });
+        else if (leftDays <= LC_NEAR_DAYS) out.push({ key: `lc-presentation-due:${lc.id}:${shipment.id}`, type: 'compliance', level: 'warning', title: `信用证 ${lc.lcNo} · ${shipment.code} 距交单截止 ${leftDays} 天`, basis, ...at, since: day });
+      }
+    }
+    for (const p of lc.presentations) {
+      if (p.result !== 'discrepant') continue;
+      out.push({ key: `lc-discrepant:${lc.id}:${p.id}`, type: 'compliance', level: 'warning', title: `信用证 ${lc.lcNo} 第 ${p.no} 次交单存在不符点`, basis: `${p.shipmentCode} · 交单 ${p.presentedAt} · ${p.amount.toFixed(2)} ${lc.currency}；不符点：${p.discrepancies || '未填写'}${p.autoDiscrepancies.length ? `；系统识别：${p.autoDiscrepancies.join('；')}` : ''}。等待申请人接受、更正重交或改为托收。`, ...at, since: p.resultAt || p.presentedAt });
+    }
+  }
+  // 合同约定信用证付款、已有核销到账，却没有任何未注销来证覆盖。
+  const covered = new Set<string>();
+  for (const lc of lcs) if (!lc.cancelled) for (const id of lc.orderIds) covered.add(id);
+  for (const partial of state.partialLettersOfCredit || []) if (!partial.cancelled) for (const id of partial.orderIds) covered.add(id);
+  const received = new Map<string, { orderId: string; amount: number; currency: string; invoices: Set<string>; since: string }>();
+  for (const a of state.allocations) {
+    const invoice = state.invoices.find(i => i.id === a.invoiceId);
+    if (!invoice || !isActiveMistInvoice(invoice) || !invoice.orderId) continue;
+    // 核销金额按发票币种记；同一订单不同币种的发票分开累计，不混算。
+    const key = `${invoice.orderId}|${invoice.currency}`;
+    const row = received.get(key) || { orderId: invoice.orderId, amount: 0, currency: invoice.currency, invoices: new Set<string>(), since: '' };
+    row.amount += a.amount; row.invoices.add(invoice.code);
+    const receiptDay = state.receipts.find(r => r.id === a.receiptId)?.date || '';
+    if (receiptDay && (!row.since || receiptDay < row.since)) row.since = receiptDay;
+    received.set(key, row);
+  }
+  for (const row of received.values()) {
+    const order = orders.get(row.orderId);
+    if (!order || order.governance?.contract?.paymentMethod !== 'LC' || covered.has(order.id) || !(row.amount > 0)) continue;
+    out.push({ key: `lc-unregistered-received:${order.id}:${row.currency}`, type: 'compliance', level: 'warning', title: `${order.code} 已收款但未登记信用证`, basis: `合同约定信用证付款，已核销到账 ${row.amount.toFixed(2)} ${row.currency}（发票 ${[...row.invoices].join('、')}），系统内没有对应来证；效期、交单期与不符点无监控，请按来证补登信用证并登记交单与到账关联。`, source: { kind: 'order', id: order.id, label: `${order.code} · ${order.customer}` }, orderId: order.id, since: row.since || day });
+  }
+  return out;
 }
 
 function fail(message: string, code = 'VALIDATION'): never { throw new MistCommandError(code, message); }

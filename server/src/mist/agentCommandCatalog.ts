@@ -2419,7 +2419,7 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
   "types": {
    "RiskRecord": "{ id: string; orderId: string; title: string; level: 'info' | 'warning' | 'critical'; basis: string; owner: string; state: RiskState; resolution: string; createdAt: string; ownerId?: string; type?: RiskType; source?: { kind: RiskSourceKind; id: string; label: string }; signalKey?: string; createdBy?: string; acknowledgedAt?: string; plan?: string; planDue?: string; escalations?: RiskEscalation[]; closedAt?: string; closedBy?: string; updatedAt?: string; disposition?: 'closed' | 'waived'; release?: { escalationId: string; approvedBy: string; at: string; note: string; shipmentId?: string; shipmentCode?: string; usedAt?: string }; }",
    "RiskState": "'Open' | 'Acknowledged' | 'InProgress' | 'Escalated' | 'Resolved'",
-   "RiskType": "'credit' | 'fx' | 'compliance' | 'quality' | 'delivery' | 'other'",
+   "RiskType": "'credit' | 'compliance' | 'quality' | 'delivery' | 'other'",
    "RiskSourceKind": "'order' | 'invoice' | 'customer' | 'supplier' | 'production' | 'relation'",
    "RiskEscalation": "{ id: string; approver: string; reason: string; requestedBy: string; requestedAt: string; decision: 'pending' | 'approved' | 'rejected' | 'withdrawn'; decisionNote: string; decidedBy: string; decidedAt: string; action?: RiskRequestAction; requesterId?: string; reviewerIds?: string[]; level?: 'info' | 'warning' | 'critical'; snapshot?: Array<{ label: string; value: string }>; decidedById?: string; }"
   },

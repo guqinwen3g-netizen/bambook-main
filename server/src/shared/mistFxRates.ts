@@ -123,6 +123,32 @@ export function fxQuoteRateFor(root: Root, orderId: string, currency: string): F
   return { rate, label: used.length === 1 ? `报价 ${used[0].q!.code} 汇率 ${used[0].q!.fxRate}` : `${used.length} 个报价版本加权 ${rate.toFixed(4)}`, estimated: true };
 }
 
+/** 市场参考（平台每天抓取，只读）：中行现汇买入价（结汇价）与中行折算价（对照），1 单位外币兑人民币。 */
+export type FxMarketReference = { currency: string; settlementBuy: number; centralReference?: number | null; publishedAt: string };
+/**
+ * 偏离阈值 2%：登记的月末汇率与市场参考（中行现汇买入价）相差超过此幅度即提示。
+ * 依据：现汇买入价与中间价 / 折算价的正常点差在 1% 以内；超过 2% 说明两侧不在同一口径
+ * （录入错误、另一家银行报价，或含点差的内部记账汇率）。只提示，不改写登记值——月末汇率是财务的记账依据。
+ */
+export const FX_DEVIATION_THRESHOLD = 0.02;
+export type FxDeviation = { currency: string; month: string; registered: string; registeredSource: string; reference: number; publishedAt: string; deviation: number; exceeded: boolean };
+/**
+ * 登记的月末汇率与市场参考逐币种比对。市场参考按报价发布月份取“不晚于该月的最新一期”登记汇率，
+ * 与报表取数规则一致；缺登记或缺市场参考时不比对、不猜。市场参考不参与任何记账。
+ */
+export function fxRateDeviations(root: Pick<Root, 'fxPeriodRates'>, market: readonly FxMarketReference[] | null | undefined): FxDeviation[] {
+  const out: FxDeviation[] = [];
+  for (const q of market || []) {
+    const month = (q.publishedAt || '').slice(0, 7), reference = Number(q.settlementBuy);
+    if (!/^\d{4}-\d{2}$/.test(month) || !(reference > 0)) continue;
+    const registered = fxPeriodRateFor(root, q.currency, month), rate = Number(registered?.rate);
+    if (!registered || !(rate > 0)) continue;
+    const deviation = (rate - reference) / reference;
+    out.push({ currency: q.currency, month, registered: registered.rate, registeredSource: registered.source, reference, publishedAt: q.publishedAt, deviation, exceeded: Math.abs(deviation) > FX_DEVIATION_THRESHOLD });
+  }
+  return out;
+}
+
 export const readFxRevaluations = (root: Pick<Root, 'fxRevaluations'>) => root.fxRevaluations || [];
 const monthEndOf = (month: string) => { const [y, m] = month.split('-').map(Number); return month + '-' + String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, '0'); };
 export const fxPrevMonth = (month: string) => { const [y, m] = month.split('-').map(Number); return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`; };
