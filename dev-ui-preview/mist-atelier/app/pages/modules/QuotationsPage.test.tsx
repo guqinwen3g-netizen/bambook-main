@@ -30,41 +30,41 @@ it.each([true,false])('does not expose zero quotation stages or creation before 
 
 describe('报价管理', () => {
   it('blocks accepting an overdue sent offer while keeping customer feedback available',async()=>{
-    const q=code('QT-2026-0005');q.validUntil='2026-10-13';await mount(q.id);
+    const q=code('QT-26-005');q.validUntil='2026-10-13';await mount(q.id);
     expect(button('客户接受')?.disabled).toBe(true);expect(host.textContent).toContain('报价已过有效期，请新建版本后重新确认');
     expect(button('客户未接受')?.disabled).toBe(false);expect(button('查看客户反馈')?.disabled).toBe(false);
   });
   it('does not present an unverified zero cost as a 100 percent margin',async()=>{
-    const quote=code('QT-2026-0003-V2');quote.lines=quote.lines.slice(0,1);quote.lines[0].cost='0';quote.lines[0].costBasis='unverified';
+    const quote=code('QT-26-003-V2');quote.lines=quote.lines.slice(0,1);quote.lines[0].cost='0';quote.lines[0].costBasis='unverified';
     await mount(quote.id);const detail=host.querySelector('[data-quotation-detail]')!;
     expect(detail.textContent).toContain('成本待核');expect(detail.textContent).not.toContain('毛利 100%');
   });
   it('指定主管使用岗位报价审批权限可以办理当前待审报价', async () => {
     bridge.actorId='demo-reviewer';bridge.permissions=['quotations:read','quotations:approve'];
-    await mount(code('QT-2026-0003-V2').id);
+    await mount(code('QT-26-003-V2').id);
     expect(button('批准')?.disabled).toBe(false);
   });
   it('演示数据按成衣 / 面料分板块，阶段与提醒由真实记录推出', () => {
     const fabric = state.market.quotations.filter(q => quotationDomain(state, q) === 'fabric').map(q => q.code).sort();
-    expect(fabric).toEqual(['QT-2026-0001', 'QT-2026-0002', 'QT-2026-0004']);
-    expect(quotationStage(code('QT-2026-0002'))).toBe('converted');
-    expect(quotationStage(code('QT-2026-0003-V2'))).toBe('pending');
-    expect(quotationStage(code('QT-2026-0001'))).toBe('closed');
+    expect(fabric).toEqual(['QT-26-001', 'QT-26-002', 'QT-26-004']);
+    expect(quotationStage(code('QT-26-002'))).toBe('converted');
+    expect(quotationStage(code('QT-26-003-V2'))).toBe('pending');
+    expect(quotationStage(code('QT-26-001'))).toBe('closed');
     const all = state.market.quotations;
-    expect(quotationFlags(all, code('QT-2026-0005'), '2026-10-14').map(f => f.label)).toContain('4 天后到期');
-    expect(quotationFlags(all, code('QT-2026-0003'), '2026-10-14').map(f => f.label)).toContain('已有新版本 QT-2026-0003-V2');
-    expect(quotationFlags(all, code('QT-2026-0003-V2'), '2026-10-14').map(f => f.key)).toContain('belowCost');
+    expect(quotationFlags(all, code('QT-26-005'), '2026-10-14').map(f => f.label)).toContain('4 天后到期');
+    expect(quotationFlags(all, code('QT-26-003'), '2026-10-14').map(f => f.label)).toContain('已有新版本 QT-26-003-V2');
+    expect(quotationFlags(all, code('QT-26-003-V2'), '2026-10-14').map(f => f.key)).toContain('belowCost');
   });
   it('列表默认成衣板块，不混排面料报价，并显示临期提醒', async () => {
     await mount();
     expect(host.textContent).toMatch(/成衣业务\s*3/); expect(host.textContent).toMatch(/面料业务\s*3/);
-    expect(host.textContent).toContain('QT-2026-0005'); expect(host.textContent).not.toContain('QT-2026-0002');
+    expect(host.textContent).toContain('QT-26-005'); expect(host.textContent).not.toContain('QT-26-002');
     expect(host.textContent).toContain('4 天后到期');
     await click('面料业务3');
-    expect(host.textContent).toContain('QT-2026-0002'); expect(host.textContent).not.toContain('QT-2026-0005');
+    expect(host.textContent).toContain('QT-26-002'); expect(host.textContent).not.toContain('QT-26-005');
   });
   it('待审批的新版本：显示版本链，非指定审批人不能决定，并说明原因', async () => {
-    await mount(code('QT-2026-0003-V2').id);
+    await mount(code('QT-26-003-V2').id);
     const detail = host.querySelector('[data-quotation-detail]')!;
     expect(detail.textContent).toContain('待业务审批');
     expect(host.querySelector('[data-quotation-versions]')!.textContent).toMatch(/V1.*客户未接受.*V2.*待审批/);
@@ -74,22 +74,22 @@ describe('报价管理', () => {
     expect(detail.textContent).toContain('毛利 -2.4%');
   });
   it('已有新版本的旧报价不能再出版本；已转单报价可直接打开订单', async () => {
-    await mount(code('QT-2026-0003').id);
+    await mount(code('QT-26-003').id);
     expect(button('新建版本')!.disabled).toBe(true);
-    expect(host.textContent).toContain('新建版本：已有新版本 QT-2026-0003-V2');
+    expect(host.textContent).toContain('新建版本：已有新版本 QT-26-003-V2');
     await act(async () => root!.unmount()); root = undefined; host.remove();
-    const converted = code('QT-2026-0002');
+    const converted = code('QT-26-002');
     await mount(converted.id);
     await click('打开订单');
     expect(go).toHaveBeenCalledWith('orders/detail', converted.convertedOrderId, undefined);
   });
   it('基于已发送报价新建版本：沿用客户与条目，保存时带上来源版本，不改写原报价', async () => {
-    const near = code('QT-2026-0005');
+    const near = code('QT-26-005');
     // The demo holds this customer (no new quotations); release it so the version can be saved.
     for (const relation of state.market.relations) if (relation.customerId === near.customerId) delete relation.hold;
     await mount(near.id);
     await click('新建版本');
-    expect(host.textContent).toContain('新建版本 V2 · QT-2026-0005');
+    expect(host.textContent).toContain('新建版本 V2 · QT-26-005');
     const customer = host.querySelector('[aria-label="客户"]') as HTMLSelectElement | null;
     if (customer) expect(customer.disabled).toBe(true);
     const valid = host.querySelector('[aria-label="有效期"]') as HTMLInputElement;
@@ -99,7 +99,7 @@ describe('报价管理', () => {
     expect(near.status).toBe('Sent');
   });
   it('冻结客户不能基于原报价新建版本', async () => {
-    const near = code('QT-2026-0005');
+    const near = code('QT-26-005');
     await mount(near.id);
     await click('新建版本');
     expect(host.textContent).toContain('客户往来已冻结');
@@ -108,11 +108,11 @@ describe('报价管理', () => {
     expect(bridge.current.run).not.toHaveBeenCalled();
   });
   it('已过有效期的已发送报价才能标记失效；未到期时说明原因', async () => {
-    await mount(code('QT-2026-0005').id);
+    await mount(code('QT-26-005').id);
     expect(button('标记已失效')!.disabled).toBe(true);
     expect(host.textContent).toContain('有效期至 2026-10-18，到期后才能标记');
     await click('客户接受');
-    expect(document.body.textContent).toContain('登记客户接受 QT-2026-0005');
+    expect(document.body.textContent).toContain('登记客户接受 QT-26-005');
   });
 });
 it('labels an approved draft as ready to send instead of a plain draft', () => {

@@ -100,7 +100,7 @@ beforeEach(() => {
     authority: { supplier: {}, businessReviewerId: "reviewer" },
   };
   const state = createMistState(ctx, "demo");
-  const quote = state.market.quotations.find((q) => q.code === "QT-2026-0005")!;
+  const quote = state.market.quotations.find((q) => q.code === "QT-26-005")!;
   quote.status = "Draft";
   quote.approval = null;
   quote.convertedOrderId = null;
@@ -408,7 +408,7 @@ it("manually confirms historical evidence without importing its price, then expo
   await fill();
   const select = getByLabelText(host, "本次历史依据") as HTMLSelectElement;
   const option = Array.from(select.options).find(
-    (o) => o.value && o.textContent?.includes("QT-2026-0003"),
+    (o) => o.value && o.textContent?.includes("QT-26-003"),
   )!;
   expect(option).toBeDefined();
   field("本次历史依据", option.value);
@@ -423,7 +423,7 @@ it("manually confirms historical evidence without importing its price, then expo
   expect(host.textContent).toContain("软件验收人工对照");
   await click("保存核算");
   const evidence = q().costingSnapshots?.at(-1)?.historyEvidence;
-  expect(evidence?.source.quoteCode).toBe("QT-2026-0003");
+  expect(evidence?.source.quoteCode).toBe("QT-26-003");
   expect(q().lines[0].price).not.toBe("14.00");
   expect(host.textContent).toContain("人工确认的历史依据");
   await click("导出本条目核算");
