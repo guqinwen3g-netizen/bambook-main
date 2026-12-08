@@ -10,7 +10,7 @@ import {fabricQcFacts,type FabricFactDraft} from '../fabricQcFacts';
 import type { MistCommand, MistQc, MistState } from '../../../../../server/src/shared/mistWorkspace';
 import {stableJson} from '../../../../../server/src/shared/stableJson';
 import type { FulfillmentCommand, FulfillmentQcReport, FulfillmentQcTask, FulfillmentSample } from '../../../../../server/src/shared/mistFulfillment';
-import { fulfillmentBranchCode, fulfillmentQcSourceBlocker, fulfillmentSampleRoleLabel, fulfillmentSourceLabel, fulfillmentSourceObjectTitle, qcCancelBlocker } from '../../../../../server/src/shared/mistFulfillment';
+import { fulfillmentBranchCode, fulfillmentQcSourceBlocker, fulfillmentSampleRoleLabel, fulfillmentSourceLabel, fulfillmentSourceObjectTitle, qcCancelBlocker, qcTaskUsesFabricTool } from '../../../../../server/src/shared/mistFulfillment';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
 import { preferredDomain, rememberPreferredDomain } from '../../runtime/domainPreference';
@@ -22,7 +22,7 @@ import { useRouteDraft } from './useRouteDraft';
 import { ActionBar, DetailBlock, DetailBody, ListDetail, ListDetailPage, PreviewSummary, RecordDisclosure, shortWhen, useListDetailRoute } from './pageKit';
 import { ProductionSampleNotes } from '../ProductionSampleNotes';
 import { QcDispositionPanel } from './QcDispositionPanel';
-import { AqlCard, FabricInspectionCard, aqlFromDraft, emptyAql, emptyFabric, fabricFromDraft, type AqlDraft, type FabricDraft } from './QcSampling';
+import { AqlCard, FabricInspectionCard, GARMENT_CHECK_LABEL, GarmentChecksCard, aqlFromDraft, emptyAql, emptyFabric, emptyGarmentChecks, fabricFromDraft, garmentChecksFromDraft, type AqlDraft, type FabricDraft, type GarmentChecksDraft } from './QcSampling';
 import { businessWhen } from './pageKit';
 import { FailureNotice } from '../../runtime/FailureNotice';
 
@@ -162,8 +162,8 @@ export function QcWorkbenchPage() {
     const dev = state?.devs.find(d => d.id === state.versions.find(v => v.id === versionId)?.devId);
     return dev ? developmentDomain(dev.values) : undefined;
   };
-  const sampleQcSources = [emptyOption, ...(state?.fulfillment.samples || []).filter(sample => (sample.source.kind === 'version' || sample.source.kind === 'orderLine') && (sample.source.kind === 'version' ? session.hasPermission('products:write') : session.hasPermission('orders:write')) && (!route.versionId ? sampleDomain(sample) === domain : true)).map(sample => ({ value: 'sample:' + sample.id, label: [sample.code, sample.name, sample.role ? fulfillmentSampleRoleLabel(sample.role) : '开发样', state ? fulfillmentBranchCode(state, sample.source.kind === 'orderLine' ? sample.source.productionId : undefined) : '', sample.color, sample.size].filter(Boolean).join(' · ') })), ...sourceOptions(state).filter(option => option.value.startsWith('version:') && session.hasPermission('products:write') && (route.versionId === option.value.slice(8) || versionDomain(option.value.slice(8)) === domain))];
-  const productionQcSources = [emptyOption, ...sourceOptions(state).filter(option => option.value.startsWith('production:') && session.hasPermission('orders:write') && (route.productionId === option.value.slice(11) || productionDomain(option.value.slice(11)) === domain))];
+  const sampleQcSources = [emptyOption, ...[...(state?.fulfillment.samples || []).filter(sample => (sample.source.kind === 'version' || sample.source.kind === 'orderLine') && (sample.source.kind === 'version' ? session.hasPermission('products:write') : session.hasPermission('orders:write'))).map(sample => ({ value: 'sample:' + sample.id, label: [sample.code, sample.name, sample.role ? fulfillmentSampleRoleLabel(sample.role) : '开发样', state ? fulfillmentBranchCode(state, sample.source.kind === 'orderLine' ? sample.source.productionId : undefined) : '', sample.color, sample.size].filter(Boolean).join(' · '), same: sampleDomain(sample) === domain })), ...sourceOptions(state).filter(option => option.value.startsWith('version:') && session.hasPermission('products:write')).map(option => ({ ...option, same: versionDomain(option.value.slice(8)) === domain }))].sort((a, b) => Number(b.same) - Number(a.same)).map(({ same: _same, ...rest }) => rest)];
+  const productionQcSources = [emptyOption, ...sourceOptions(state).filter(option => option.value.startsWith('production:') && session.hasPermission('orders:write')).sort((a, b) => Number(productionDomain(b.value.slice(11)) === domain) - Number(productionDomain(a.value.slice(11)) === domain))];
   // 生产检验默认在供应商的实际生产地址；样品评审沿用样品所在位置。
   const productionSite = (productionId: string) => { const job = state?.productions.find(p => p.id === productionId), purchase = job?.sourcePurchaseId ? state?.fulfillment?.purchases.find(p => p.id === job.sourcePurchaseId) : undefined; return state?.market?.suppliers.find(s => s.id === purchase?.supplierId)?.address || state?.market?.suppliers.find(s => s.name === job?.factory)?.address || ''; };
   const deriveQcSite = (raw: string) => {
@@ -442,7 +442,13 @@ function QcReportCard({ report, domain, unit, production, latest }: { report: Fu
     {report.opinion && <p className="mist-sub">{report.opinion}</p>}
     {(production||!!report.sizeChecks?.length) && domain === 'garment' && <DataTable ariaLabel={ui`${report.report} · 生产尺码检查`} rows={report.sizeChecks || []} rowKey={check => check.size} columns={[{ key: 'size', width: '96px', header: '实际尺码', render: check => <span style={{ whiteSpace: 'nowrap' }}>{check.size}</span> }, { key: 'inspected', width: '112px', header: '实际检查件数', align: 'right', render: check => check.inspected }, { key: 'result', width: '96px', header: '各码结论', render: check => check.result === 'pass' ? '通过' : '不通过' }, { key: 'basis', width: 'minmax(180px,1fr)', header: '检查依据', render: check => check.evidence }]} empty={<EmptyState title={uiText("未记录本次实际尺码检查")} compact />} />}
     {report.aql && <Facts cols={2} items={[{ label: 'AQL 抽样', value: `批量 ${report.aql.lotSize} ${unit} · 抽检 ${report.aql.inspected} ${unit}（应抽 ${report.aql.outcome.sampleSize} ${unit}）` }, { label: '缺陷', value: `致命 ${report.aql.critical} · 严重 ${report.aql.major}（Ac ${report.aql.outcome.major.accept}）· 轻微 ${report.aql.minor}（Ac ${report.aql.outcome.minor.accept}）` }, { label: '抽样判定', value: report.aql.outcome.result === 'pass' ? '允收' : '拒收' }, ...(report.aql.defects ? [{ label: '缺陷内容', value: report.aql.defects }] : [])]} />}
-    {report.fabricInspection && <Facts cols={2} items={[{ label: '四分制', value: `${report.fabricInspection.rolls.length} 卷 · ${report.fabricInspection.outcome.totalYards} 码 · ${report.fabricInspection.outcome.pointsPer100} 分/100 平方码（允收 ${report.fabricInspection.limit}）` }, { label: '验布判定', value: report.fabricInspection.outcome.result === 'pass' ? '允收' : `拒收${report.fabricInspection.outcome.rejectedRolls.length ? ' · 超分卷 ' + report.fabricInspection.outcome.rejectedRolls.join('、') : ''}` }, ...Object.entries({ 色差: report.fabricInspection.lab.shade, 经向缩率: report.fabricInspection.lab.shrinkageWarp !== undefined ? report.fabricInspection.lab.shrinkageWarp + '%' : undefined, 纬向缩率: report.fabricInspection.lab.shrinkageWeft !== undefined ? report.fabricInspection.lab.shrinkageWeft + '%' : undefined, 色牢度: report.fabricInspection.lab.colourfastness }).filter(([, v]) => v !== undefined).map(([label, v]) => ({ label, value: String(v) }))]} />}
+    {report.fabricInspection && <Facts cols={2} items={[{ label: '四分制', value: `${report.fabricInspection.rolls.length} 卷 · ${report.fabricInspection.outcome.totalYards} 码 · ${report.fabricInspection.outcome.pointsPer100} 分/100 平方码（允收 ${report.fabricInspection.limit}）` }, { label: '验布判定', value: report.fabricInspection.outcome.result === 'pass' ? '允收' : `拒收${report.fabricInspection.outcome.rejectedRolls.length ? ' · 超分卷 ' + report.fabricInspection.outcome.rejectedRolls.join('、') : ''}` }, ...(() => { const lots = [...new Set(report.fabricInspection.rolls.map(r => r.dyeLot).filter(Boolean))]; return lots.length ? [{ label: '验布缸号', value: lots.join('、') }] : []; })(), ...Object.entries({ 色差: report.fabricInspection.lab.shade, 经向缩率: report.fabricInspection.lab.shrinkageWarp !== undefined ? report.fabricInspection.lab.shrinkageWarp + '%' : undefined, 纬向缩率: report.fabricInspection.lab.shrinkageWeft !== undefined ? report.fabricInspection.lab.shrinkageWeft + '%' : undefined, 色牢度: report.fabricInspection.lab.colourfastness }).filter(([, v]) => v !== undefined).map(([label, v]) => ({ label, value: String(v) }))]} />}
+    {report.garmentChecks && <Facts cols={2} items={[
+      ...(report.garmentChecks.packaging ? [{ label: '包装与正侧唛', value: GARMENT_CHECK_LABEL[report.garmentChecks.packaging] }] : []),
+      ...(report.garmentChecks.labelling ? [{ label: '洗水标 / 吊牌', value: GARMENT_CHECK_LABEL[report.garmentChecks.labelling] }] : []),
+      ...(report.garmentChecks.needleDetection ? [{ label: '检针 / 金属检测', value: GARMENT_CHECK_LABEL[report.garmentChecks.needleDetection] }] : []),
+      ...(report.garmentChecks.note ? [{ label: '核查备注', value: report.garmentChecks.note }] : []),
+    ]} />}
     {!!report.fabricMeasurements?.length && <DataTable ariaLabel={ui`${report.report} · 面料实测`} rows={report.fabricMeasurements.map((fact,index)=>({...fact,key:String(index)}))} rowKey={row=>row.key} columns={[{key:'property',header:'实测项目',render:row=>row.property},{key:'actual',header:'实测值',align:'right',render:row=>row.actual},{key:'unit',header:'原单位',render:row=>row.unit}]} />}
     {report.measurements.length > 0 && <MeasurementTable rows={report.measurements} unit={domain === 'fabric' ? '' : 'cm'} />}
     <RecordFiles key={report.id} ids={report.fileIds} />
@@ -478,8 +484,9 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
   const [result, setResult] = React.useState<MistQc['result'] | ''>(''), [report, setReport] = React.useState(''), [opinion, setOpinion] = React.useState(''), [at, setAt] = React.useState(localNow());
   const sampling = task.kind === 'production' || task.kind === 'patrol' || task.kind === 'incoming';
   const productionQty = task.source.kind === 'orderLine' ? state?.productions.find(job => job.id === (task.source as { productionId?: string }).productionId)?.qty : undefined;
-  const [aql, setAql] = React.useState<AqlDraft>(() => emptyAql(task.incoming?.quantity || productionQty || 0)), [fabricCheck, setFabricCheck] = React.useState<FabricDraft>(emptyFabric);
-  const useAql = sampling && task.domain === 'garment', useFabric = sampling && task.domain === 'fabric';
+  const [aql, setAql] = React.useState<AqlDraft>(() => emptyAql(task.incoming?.quantity || productionQty || 0)), [fabricCheck, setFabricCheck] = React.useState<FabricDraft>(emptyFabric), [garmentChecks, setGarmentChecks] = React.useState<GarmentChecksDraft>(emptyGarmentChecks);
+  const useFabric = sampling && qcTaskUsesFabricTool(state, task), useAql = sampling && !useFabric;
+  const useGarmentChecks = task.domain === 'garment' && (task.kind === 'production' || task.kind === 'patrol');
   const fabricQc = task.domain === 'fabric';
   const [fabricMeasurements,setFabricMeasurements] = React.useState<FabricFactDraft[]>([]);
   const [measurements, setMeasurements] = React.useState<Measurement[]>([]), [ids, setIds] = React.useState<string[]>([]), [failure, setFailure] = useRouteDraft(''), [busy, setBusy] = React.useState(false), [confirming, setConfirming] = React.useState(false);
@@ -520,8 +527,8 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
     setBusy(true); setFailure('');
     try {
       const checked=checkedSource(),problem=validate();if(problem)throw new Error(problem);
-      const aqlInput = useAql ? aqlFromDraft(aql) : null, fabricInput = useFabric ? fabricFromDraft(fabricCheck) : null;
-      await run({ type: 'fulfillment.qc.report', payload: { id: task.id, domain: task.domain, result, report, opinion, location, reviewedAt: businessInputInstant(at), measurements: fabricQc ? [] : measurements, ...(fabricQc ? {fabricMeasurements:fabricQcFacts(fabricMeasurements)} : {}), fileIds: ids, sizeChecks: sizeChecks.filter(check => check.result).map(check => ({ ...check, result: check.result as 'pass' | 'reject' })), ...(aqlInput ? { aql: aqlInput } : {}), ...(fabricInput ? { fabricInspection: fabricInput } : {}) } },{expectedRevision:checked.revision});
+      const aqlInput = useAql ? aqlFromDraft(aql) : null, fabricInput = useFabric ? fabricFromDraft(fabricCheck) : null, garmentChecksInput = useGarmentChecks ? garmentChecksFromDraft(garmentChecks) : null;
+      await run({ type: 'fulfillment.qc.report', payload: { id: task.id, domain: task.domain, result, report, opinion, location, reviewedAt: businessInputInstant(at), measurements: fabricQc ? [] : measurements, ...(fabricQc ? {fabricMeasurements:fabricQcFacts(fabricMeasurements)} : {}), fileIds: ids, sizeChecks: sizeChecks.filter(check => check.result).map(check => ({ ...check, result: check.result as 'pass' | 'reject' })), ...(aqlInput ? { aql: aqlInput } : {}), ...(fabricInput ? { fabricInspection: fabricInput } : {}), ...(garmentChecksInput ? { garmentChecks: garmentChecksInput } : {}) } },{expectedRevision:checked.revision});
       onClose();
     } catch (e) { setFailure(e instanceof Error ? e.message : '报告未保存'); setConfirming(false); }
     finally { setBusy(false); }
@@ -548,6 +555,7 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
         </Card>
         {useAql && <AqlCard value={aql} onChange={setAql} unit={qcSamplingUnit(task,state)} />}
         {useFabric && <FabricInspectionCard value={fabricCheck} onChange={setFabricCheck} />}
+        {useGarmentChecks && <GarmentChecksCard value={garmentChecks} onChange={setGarmentChecks} />}
         {garmentProduction && sizeChecks.length > 0 && <Card>
           <CardHeader title={uiText("本次实际尺码检查")} />
           <CardBody><div className="mist-col">{sizeChecks.map((check, index) => <FormGrid key={check.size}>

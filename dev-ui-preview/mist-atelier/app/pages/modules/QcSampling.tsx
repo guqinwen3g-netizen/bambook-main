@@ -2,7 +2,7 @@ import { uiText, ui } from '../../../../../services/interfaceLanguage';
 /** AQL sampling (garment) and four-point fabric inspection inputs for the QC report editor; the outcome is computed, not typed. */
 import React from 'react';
 import { Banner, Button, Card, CardBody, CardHeader, Facts, Field, FormGrid, Pill, Select, TextArea, TextInput } from '../../../../../components/mist';
-import { AQL_LEVELS, aqlOutcome, fabricOutcome, type AqlInspection, type AqlLevel, type FabricInspection } from '../../../../../server/src/shared/mistQcInspection';
+import { AQL_LEVELS, aqlOutcome, fabricOutcome, type AqlInspection, type AqlLevel, type FabricInspection, type GarmentCheckStatus, type GarmentPackagingChecks } from '../../../../../server/src/shared/mistQcInspection';
 
 export type AqlDraft = { lotSize: string; majorAql: AqlLevel; minorAql: AqlLevel; inspected: string; critical: string; major: string; minor: string; defects: string };
 export const emptyAql = (lot = 0): AqlDraft => ({ lotSize: lot ? String(lot) : '', majorAql: '2.5', minorAql: '4.0', inspected: '', critical: '0', major: '0', minor: '0', defects: '' });
@@ -36,30 +36,37 @@ export function AqlCard({ value, onChange, unit = '件' }: { value: AqlDraft; on
     </CardBody></Card>;
 }
 
-export type FabricDraft = { widthInches: string; limit: string; rolls: Array<{ roll: string; yards: string; points: string }>; shade: string; shrinkageWarp: string; shrinkageWeft: string; colourfastness: string };
-export const emptyFabric = (): FabricDraft => ({ widthInches: '', limit: '40', rolls: [{ roll: '', yards: '', points: '' }], shade: '', shrinkageWarp: '', shrinkageWeft: '', colourfastness: '' });
+export type FabricDraft = { widthInches: string; widthUnit: 'inch' | 'cm'; lengthUnit: 'yd' | 'm'; limit: string; rolls: Array<{ roll: string; dyeLot: string; yards: string; points: string }>; shade: string; shrinkageWarp: string; shrinkageWeft: string; colourfastness: string };
+export const emptyFabric = (): FabricDraft => ({ widthInches: '', widthUnit: 'inch', lengthUnit: 'yd', limit: '40', rolls: [{ roll: '', dyeLot: '', yards: '', points: '' }], shade: '', shrinkageWarp: '', shrinkageWeft: '', colourfastness: '' });
+const r2 = (n: number) => Math.round(n * 100) / 100;
 export function fabricFromDraft(d: FabricDraft): FabricInspection | null {
-  const rolls = d.rolls.filter(r => r.roll.trim() || r.yards || r.points);
+  const rolls = d.rolls.filter(r => r.roll.trim() || r.dyeLot.trim() || r.yards || r.points);
   if (!d.widthInches || !rolls.length) return null;
   const opt = (v: string) => v.trim() === '' ? undefined : Number(v);
-  return { widthInches: Number(d.widthInches), limit: Number(d.limit), rolls: rolls.map(r => ({ roll: r.roll.trim(), yards: Number(r.yards), points: Number(r.points || 0) })),
+  const rawWidth = Number(d.widthInches);
+  const widthInches = d.widthUnit === 'cm' ? r2(rawWidth / 2.54) : rawWidth;
+  return { widthInches, limit: Number(d.limit), rolls: rolls.map(r => { const rawLen = Number(r.yards); return { roll: r.roll.trim(), ...(r.dyeLot.trim() ? { dyeLot: r.dyeLot.trim() } : {}), yards: d.lengthUnit === 'm' ? r2(rawLen / 0.9144) : rawLen, points: Number(r.points || 0) }; }),
     lab: { ...(d.shade.trim() ? { shade: d.shade.trim() } : {}), ...(opt(d.shrinkageWarp) !== undefined ? { shrinkageWarp: opt(d.shrinkageWarp) } : {}), ...(opt(d.shrinkageWeft) !== undefined ? { shrinkageWeft: opt(d.shrinkageWeft) } : {}), ...(d.colourfastness.trim() ? { colourfastness: d.colourfastness.trim() } : {}) } };
 }
 export function FabricInspectionCard({ value, onChange }: { value: FabricDraft; onChange: (value: FabricDraft) => void }) {
   const parsed = fabricFromDraft(value), outcome = parsed && parsed.rolls.every(r => r.yards > 0) && parsed.limit > 0 ? fabricOutcome(parsed) : null;
   const set = (patch: Partial<FabricDraft>) => onChange({ ...value, ...patch });
   const setRoll = (i: number, patch: Partial<FabricDraft['rolls'][number]>) => set({ rolls: value.rolls.map((r, n) => n === i ? { ...r, ...patch } : r) });
-  return <Card><CardHeader title={uiText('四分制验布')} />
+  return <Card><CardHeader title={uiText('四分制验布')} tools={<div className="mist-row" style={{ gap: 8 }}>
+      <Select aria-label={uiText('门幅单位')} value={value.widthUnit} options={[{ value: 'inch', label: '门幅：英寸' }, { value: 'cm', label: '门幅：cm（自动换算）' }]} onChange={e => set({ widthUnit: e.target.value as 'inch' | 'cm' })} />
+      <Select aria-label={uiText('长度单位')} value={value.lengthUnit} options={[{ value: 'yd', label: '长度：码' }, { value: 'm', label: '长度：米（自动换算）' }]} onChange={e => set({ lengthUnit: e.target.value as 'yd' | 'm' })} />
+    </div>} />
     <CardBody><FormGrid>
-      <Field label={uiText('有效门幅（英寸）')}><TextInput aria-label={uiText('有效门幅（英寸）')} type="number" min={0} step="0.1" value={value.widthInches} onChange={e => set({ widthInches: e.target.value })} /></Field>
+      <Field label={uiText(value.widthUnit === 'cm' ? '有效门幅（cm）' : '有效门幅（英寸）')}><TextInput aria-label={uiText(value.widthUnit === 'cm' ? '有效门幅（cm）' : '有效门幅（英寸）')} type="number" min={0} step="0.1" value={value.widthInches} onChange={e => set({ widthInches: e.target.value })} /></Field>
       <Field label={uiText('允收分数（分/100 平方码）')}><TextInput aria-label={uiText('允收分数')} type="number" min={0} step="1" value={value.limit} onChange={e => set({ limit: e.target.value })} /></Field>
     </FormGrid>
     <div className="mist-col">{value.rolls.map((r, i) => <FormGrid key={i}>
       <Field label={uiText('卷号')}><TextInput aria-label={ui`卷号 ${i + 1}`} value={r.roll} onChange={e => setRoll(i, { roll: e.target.value })} /></Field>
-      <Field label={uiText('验布码数')}><TextInput aria-label={ui`验布码数 ${i + 1}`} type="number" min={0} step="0.1" value={r.yards} onChange={e => setRoll(i, { yards: e.target.value })} /></Field>
+      <Field label={uiText('缸号（选填）')}><TextInput aria-label={ui`缸号 ${i + 1}`} value={r.dyeLot} onChange={e => setRoll(i, { dyeLot: e.target.value })} /></Field>
+      <Field label={uiText(value.lengthUnit === 'm' ? '验布米数' : '验布码数')}><TextInput aria-label={ui`${value.lengthUnit === 'm' ? '验布米数' : '验布码数'} ${i + 1}`} type="number" min={0} step="0.1" value={r.yards} onChange={e => setRoll(i, { yards: e.target.value })} /></Field>
       <Field label={uiText('扣分')}><TextInput aria-label={ui`扣分 ${i + 1}`} type="number" min={0} step="1" value={r.points} onChange={e => setRoll(i, { points: e.target.value })} /></Field>
     </FormGrid>)}
-      <div className="mist-row"><Button size="sm" disabled={value.rolls.length >= 500} onClick={() => set({ rolls: [...value.rolls, { roll: '', yards: '', points: '' }] })}>{uiText('添加一卷')}</Button></div></div>
+      <div className="mist-row"><Button size="sm" disabled={value.rolls.length >= 500} onClick={() => set({ rolls: [...value.rolls, { roll: '', dyeLot: '', yards: '', points: '' }] })}>{uiText('添加一卷')}</Button></div></div>
     <FormGrid>
       <Field label={uiText('色差 / 色光')}><TextInput aria-label={uiText('色差 / 色光')} value={value.shade} onChange={e => set({ shade: e.target.value })} /></Field>
       <Field label={uiText('经向缩率（%）')}><TextInput aria-label={uiText('经向缩率')} type="number" step="0.1" value={value.shrinkageWarp} onChange={e => set({ shrinkageWarp: e.target.value })} /></Field>
@@ -73,4 +80,22 @@ export function FabricInspectionCard({ value, onChange }: { value: FabricDraft; 
     ]} />}
     {outcome?.reasons.length ? <Banner tone="bad" title={uiText('验布拒收')}>{outcome.reasons.join('；')}</Banner> : null}
     </CardBody></Card>;
+}
+export type GarmentChecksDraft = { packaging: '' | GarmentCheckStatus; labelling: '' | GarmentCheckStatus; needleDetection: '' | GarmentCheckStatus; note: string };
+export const emptyGarmentChecks = (): GarmentChecksDraft => ({ packaging: '', labelling: '', needleDetection: '', note: '' });
+export function garmentChecksFromDraft(d: GarmentChecksDraft): GarmentPackagingChecks | null {
+  if (!d.packaging && !d.labelling && !d.needleDetection && !d.note.trim()) return null;
+  return { ...(d.packaging ? { packaging: d.packaging } : {}), ...(d.labelling ? { labelling: d.labelling } : {}), ...(d.needleDetection ? { needleDetection: d.needleDetection } : {}), ...(d.note.trim() ? { note: d.note.trim() } : {}) };
+}
+export const GARMENT_CHECK_LABEL: Record<GarmentCheckStatus, string> = { pass: '通过', fail: '不通过', na: '不适用' };
+const CHECK_OPTIONS = [{ value: '', label: '未检' }, { value: 'pass', label: '通过' }, { value: 'fail', label: '不通过' }, { value: 'na', label: '不适用' }];
+export function GarmentChecksCard({ value, onChange }: { value: GarmentChecksDraft; onChange: (value: GarmentChecksDraft) => void }) {
+  const set = (patch: Partial<GarmentChecksDraft>) => onChange({ ...value, ...patch });
+  return <Card><CardHeader title={uiText('包装、标牌与检针核查')} />
+    <CardBody><FormGrid>
+      <Field label={uiText('包装与正侧唛')}><Select aria-label={uiText('包装与正侧唛')} value={value.packaging} options={CHECK_OPTIONS} onChange={e => set({ packaging: e.target.value as '' | GarmentCheckStatus })} /></Field>
+      <Field label={uiText('洗水标 / 成分标 / 吊牌')}><Select aria-label={uiText('洗水标 / 成分标 / 吊牌')} value={value.labelling} options={CHECK_OPTIONS} onChange={e => set({ labelling: e.target.value as '' | GarmentCheckStatus })} /></Field>
+      <Field label={uiText('检针 / 金属检测')}><Select aria-label={uiText('检针 / 金属检测')} value={value.needleDetection} options={CHECK_OPTIONS} onChange={e => set({ needleDetection: e.target.value as '' | GarmentCheckStatus })} /></Field>
+      <Field label={uiText('核查备注')} full><TextInput aria-label={uiText('核查备注')} value={value.note} onChange={e => set({ note: e.target.value })} /></Field>
+    </FormGrid></CardBody></Card>;
 }

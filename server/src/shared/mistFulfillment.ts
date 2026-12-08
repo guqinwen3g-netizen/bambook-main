@@ -9,7 +9,7 @@ import { isCalendarDay, nextMonthCode } from './mistBusinessClock';
 import {packingBreakdownBlocker,packingFabricSpecification,packingFabricColorError,packingPhysicalKey,packingSkuError,canonicalPackingSkus,canSupplementPacking,type PackingSku} from './mistPackingBreakdown';
 import {recordReplacementExportReview,replacementDeclaredUnitPrice,type ReplacementExportCommand,type ReplacementExportReview} from './mistClaimReplacement';
 import { normalizeFabricStageTerms, fabricStageSubmitProblem, fabricStageTermsText, type FabricStageTerms } from './mistFabricStage';
-import { aqlOutcome, assertConclusionMatches, fabricOutcome, normalizeAql, normalizeFabricInspection, normalizeFabricQcMeasurements, type AqlInspection, type AqlOutcome, type FabricInspection, type FabricOutcome } from './mistQcInspection';
+import { aqlOutcome, assertConclusionMatches, fabricOutcome, normalizeAql, normalizeFabricInspection, normalizeFabricQcMeasurements, normalizeGarmentChecks, type AqlInspection, type AqlOutcome, type FabricInspection, type FabricOutcome, type GarmentPackagingChecks } from './mistQcInspection';
 import { DOCUMENT_TYPES, isOwnDocumentType, POST_DEPARTURE_TYPES, type BillOfLadingDetails, type ShipmentDocumentType } from './mistDocumentTypes';
 import type { GeneratedDocRecord } from './mistGeneratedDocument';
 import { applyDocumentGeneration, type DocumentGenerationCommand } from './mistDocumentGeneration';
@@ -199,6 +199,8 @@ export type FulfillmentQcReport = {
     aql?: AqlInspection & { outcome: AqlOutcome };
     /** Fabric four-point inspection and lab results. */
     fabricInspection?: FabricInspection & { outcome: FabricOutcome };
+    /** Garment packaging, labelling and metal/needle detection checks. */
+    garmentChecks?: GarmentPackagingChecks;
 };
 export type FulfillmentPurchase = {
     id: string;
@@ -663,6 +665,7 @@ export type FulfillmentCommand = ProductionIntakeCommand | ReplacementExportComm
         sizeChecks?: NonNullable<FulfillmentQcReport['sizeChecks']>;
         aql?: AqlInspection;
         fabricInspection?: FabricInspection;
+        garmentChecks?: GarmentPackagingChecks;
     };
 } | {
     type: 'fulfillment.qc.confirm';
@@ -1417,6 +1420,14 @@ export function shipmentCancelBlockers(root: MistState, shipment: Pick<Fulfillme
         ...(f.stockMovements.some(m => m.shipmentLink?.shipmentId === shipment.id && stockIssueRemaining(root, m.id) > 0) ? ['已关联库存出库，请先解除关联'] : []),
     ];
 }
+export function qcTaskUsesFabricTool(root: MistState | null | undefined, task: Pick<FulfillmentQcTask, 'domain' | 'kind' | 'incoming'>): boolean {
+    if (task.domain === 'fabric') return true;
+    if (task.kind !== 'incoming' || !task.incoming || !root) return false;
+    const receipt = root.fulfillment.receipts.find(r => r.id === task.incoming!.receiptId);
+    const po = receipt ? root.fulfillment.purchases.find(p => p.id === receipt.purchaseId) : undefined;
+    if (po && (po.materialKind === 'fabric' || po.materialKind === 'greige')) return true;
+    return /^(米|码|卷|匹|m|yd|yds)$/i.test((po?.unit || task.incoming.unit || '').trim());
+}
 export function fulfillmentProductionFact(root: MistState, productionId: string) { return root.fulfillment.productionFacts?.find(fact => fact.productionId === productionId); }
 function productionFact(root: MistState, productionId: string): FulfillmentProductionFact {
     const existing = fulfillmentProductionFact(root, productionId);
@@ -2161,11 +2172,14 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             }
             const location = text(p.location === undefined ? t.location : p.location, '实际检查地点');
             // Sampling records are optional evidence; when given, the conclusion may not contradict them.
-            if (p.aql !== undefined && t.domain !== 'garment') fail('面料检验请用四分制验布');
-            if (p.fabricInspection !== undefined && t.domain !== 'fabric') fail('成衣检验请用 AQL 抽样');
+            const fabricTool = qcTaskUsesFabricTool(root, t);
+            if (p.aql !== undefined && fabricTool) fail('面料检验请用四分制验布');
+            if (p.fabricInspection !== undefined && !fabricTool) fail('成衣检验请用 AQL 抽样');
             const aql = p.aql === undefined ? undefined : (() => { const row = normalizeAql(p.aql); const outcome = aqlOutcome(row); assertConclusionMatches(p.result, outcome); return { ...row, outcome }; })();
             const fabricInspection = p.fabricInspection === undefined ? undefined : (() => { const row = normalizeFabricInspection(p.fabricInspection); const outcome = fabricOutcome(row); assertConclusionMatches(p.result, outcome); return { ...row, outcome }; })();
-            f.qcReports.push({ ...(aql ? { aql } : {}), ...(fabricInspection ? { fabricInspection } : {}), id, taskId: t.id, location, result: p.result, report, opinion, measurements, ...(fabricMeasurements.length ? { fabricMeasurements } : {}), fileIds, reviewer: ctx.actorName, reviewedAt, scopeRevision: scopeRevision(root, t), sizeChecks, ...(previous ? { previousReportId: previous } : {}) });
+            const garmentChecks = p.garmentChecks === undefined ? undefined : normalizeGarmentChecks(p.garmentChecks);
+            if (garmentChecks && (garmentChecks.packaging === 'fail' || garmentChecks.labelling === 'fail' || garmentChecks.needleDetection === 'fail') && p.result !== 'reject') fail('包装、标牌或检针存在不通过项时，总结论必须选择不通过');
+            f.qcReports.push({ ...(aql ? { aql } : {}), ...(fabricInspection ? { fabricInspection } : {}), ...(garmentChecks ? { garmentChecks } : {}), id, taskId: t.id, location, result: p.result, report, opinion, measurements, ...(fabricMeasurements.length ? { fabricMeasurements } : {}), fileIds, reviewer: ctx.actorName, reviewedAt, scopeRevision: scopeRevision(root, t), sizeChecks, ...(previous ? { previousReportId: previous } : {}) });
             t.reportIds.push(id);
             t.state = p.result === 'reject' ? 'blocked' : (t.kind === 'production' || t.kind === 'patrol') && (needsResume || p.result === 'conditional') ? 'awaiting_business' : 'reported';
             if (t.source.kind === 'orderLine' && t.source.productionId) {
@@ -2682,7 +2696,6 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const purchase = get(f.purchases, p.id, '采购');
             if (purchase.state !== 'approved') fail('仅已批准采购可登记发往仓库', 'PRECONDITION');
             if (!purchase.offlineSend || !purchase.supplierConfirmation) fail('请先登记批准合同线下发出和供应商确认');
-            if (purchase.kind === 'processing' && purchase.domain !== 'fabric') fail('加工服务交付不能发往仓库');
             const warehouse = f.warehouses.find(row => row.id === p.warehouseId && row.active) || fail('请选择启用中的仓库');
             const quantity = qty(p.quantity, '发往仓库数量'), evidence = text(p.evidence, '发往仓库依据');
             const order = get(root.orders, purchase.orderId, '订单');
@@ -2723,9 +2736,6 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 fail('收货日期不得在未来');
             if (!['warehouse', 'supplier'].includes(p.destination))
                 fail('收货路径无效');
-            // Dyed/finished fabric is physical goods and may enter stock; garment processing returns stay a service handover.
-            if (purchase.kind === 'processing' && purchase.domain !== 'fabric' && p.destination === 'warehouse')
-                fail('加工服务交付不能作为物料入库');
             let factoryTransferId: string | undefined;
             if (p.factoryTransferId !== undefined) {
                 if (p.destination !== 'warehouse') fail('工厂发仓在途记录仅用于入库收货');

@@ -9,6 +9,7 @@ import { addAtPosition, consumeReservations, freeQuantity, fulfillmentPositions,
 import {isSampleLoanHold,ordinarySampleLoanReserved,stockSampleLoanQuantity} from './mistStockSampleLoan';
 import {unresolvedCommercialLoanSource,commercialSampleDepartureBlocker} from './mistCommercialSampleLoan';
 import { mistBusinessDate, nextMonthCode } from './mistBusinessClock';
+import { fabricStageBalance } from './mistFabricStage';
 
 export type StockCountLine = { stockId: string; location: string; counted: number };
 export type StockCount = { id: string; code: string; warehouseId?: string; lines: Array<StockCountLine & { book: number; difference: number }>; note: string; state: 'pending' | 'approved' | 'rejected'; requesterId: string; requester: string; at: string; reviewerIds: string[]; decision?: { actorId: string; actor: string; at: string; decision: 'approved' | 'rejected'; note: string } };
@@ -381,12 +382,22 @@ export function getStockCountReviews(root: MistState): MistReviewTask[] {
 /** Quantity of this lot on the road between warehouses. */
 export const stockInTransit = (root: MistState, stockId: string) => sum((root.fulfillment?.stockTransfers || []).filter(t => t.stockId === stockId && t.state === 'inTransit').map(t => t.quantity));
 /**
- * Book unit cost of a lot: the purchase contract price for bought materials or finished goods, or the cost entered on an other receipt.
- * Processing contracts only price the service, so their lots have no full unit cost here.
+ * Book unit cost of a lot: the purchase contract price for bought materials or finished goods,
+ * the cost entered on an other receipt, or for fabric processing returns with same-currency
+ * greige inputs, the blended material + processing unit cost.
  */
 export function stockUnitCost(root: MistState, stock: FulfillmentStock): { unitCost: number; currency: string } | undefined {
   if (stock.sourceKind === 'other') return stock.otherReceipt?.unitCost !== undefined && stock.otherReceipt.currency ? { unitCost: stock.otherReceipt.unitCost, currency: stock.otherReceipt.currency } : undefined;
   if (stock.sourceKind === 'claimReturn') return undefined;
   const purchase = root.fulfillment.purchases.find(p => p.id === stock.purchaseId);
-  return purchase && purchase.kind !== 'processing' && purchase.unit === stock.unit && purchase.price > 0 ? { unitCost: purchase.price, currency: purchase.currency } : undefined;
+  if (!purchase || purchase.unit !== stock.unit) return undefined;
+  if (purchase.kind !== 'processing') return purchase.price > 0 ? { unitCost: purchase.price, currency: purchase.currency } : undefined;
+  if (purchase.domain !== 'fabric') return undefined;
+  const balance = fabricStageBalance(root, purchase.id);
+  if (!balance || !balance.inputs.length || !(balance.output > 0)) return undefined;
+  const sources = balance.inputs.map(row => ({ row, po: root.fulfillment.purchases.find(p => p.id === row.purchaseId) }));
+  if (sources.some(x => !x.po || x.po.currency !== purchase.currency || !(x.po.price > 0))) return undefined;
+  const materialTotal = sources.reduce((n, x) => n + x.row.accepted * x.po!.price, 0);
+  const unitCost = Math.round((materialTotal / balance.output + Math.max(0, purchase.price)) * 100) / 100;
+  return unitCost > 0 ? { unitCost, currency: purchase.currency } : undefined;
 }
