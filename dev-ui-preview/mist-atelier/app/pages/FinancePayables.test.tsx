@@ -7,7 +7,7 @@ import { MistRoot, ToastProvider } from '../../../../components/mist';
 import { createMistState, applyMistCommand } from '../../../../server/src/shared/mistWorkspace';
 import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform';
 import { MIST_FINANCE_SCOPES } from '../../../../server/src/shared/mistFinancePermissions';
-import { PAYMENT_REQUEST_SCOPES, SETTLEMENT_SCOPES } from '../../../../server/src/shared/mistPayables';
+import { PAYMENT_REQUEST_SCOPES, SETTLEMENT_SCOPES, payableSources } from '../../../../server/src/shared/mistPayables';
 import { Nav } from '../nav';
 const store = vi.hoisted(() => ({ value: null as any }));
 vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => store.value }));
@@ -110,6 +110,19 @@ it('does not replace an unavailable work-item contract with another approved con
 
 it('opens a routed settlement after workspace facts load and after navigating from another payable tab',async()=>{
  const state=store.value.state;state.payables.settlements=[{id:'handoff-settlement',code:'ST-HANDOFF',purchaseId:po.id,purchaseCode:po.code,supplierId:po.supplierId,supplier:po.supplier,currency:po.currency,unit:po.unit,price:po.price,receiptIds:[],quantity:1,rejected:0,amount:po.price,final:false,disputes:[],note:'原结算依据',fileIds:[],state:'pending',submitterId:'business',submittedBy:'业务员',submittedAt:ctx.now}];route.id='handoff-settlement';store.value.state=null;render();store.value.state=state;render();expect(getByRole(host,'table',{name:'供应商结算'})).toBeTruthy();expect(host.querySelector('[data-settlement="handoff-settlement"]')).toBeTruthy();await click(/^应付票据 ·/);expect(getByRole(host,'table',{name:'应付票据'})).toBeTruthy();state.payables.settlements.push({...state.payables.settlements[0],id:'another-settlement',code:'ST-ANOTHER'});route={...route,id:'another-settlement'};render();expect(getByRole(host,'table',{name:'供应商结算'})).toBeTruthy();expect(host.querySelector('[data-settlement="another-settlement"]')).toBeTruthy();
+});
+
+it('财务首屏「待登记票据」卡的深链直接打开待登记来源视图，之后手动切页签不被路由覆盖', async () => {
+  route = { view: 'payment-vouchers', section: 'payables:sources' }; render();
+  const table = getByRole(host, 'table', { name: '待登记来源合同' });
+  expect(table.textContent).toContain(po.code);
+  expect(table.textContent).toContain(payableSources(store.value.state).find(s => s.purchase.id === po.id)!.uninvoiced.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+  await click(/^应付票据 ·/); expect(getByRole(host, 'table', { name: '应付票据' })).toBeTruthy();
+  render(); expect(getByRole(host, 'table', { name: '应付票据' })).toBeTruthy();
+  // 带对象 ID 的深链仍按对象定位，不被这条视图路由覆盖。
+  reg('VAT-DEEPLINK', 100); route = { view: 'payment-vouchers', section: 'payables:sources', id: store.value.state.payables.bills[0].id }; render();
+  expect(getByRole(host, 'table', { name: '应付票据' })).toBeTruthy();
+  expect(host.querySelector(`[data-payable-bill="${store.value.state.payables.bills[0].id}"]`)).toBeTruthy();
 });
 
 it('从待登记来源登记供应商票据：形成应付，合同还没收到票的金额同步减少', async () => {
