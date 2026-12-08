@@ -23,7 +23,7 @@ import { FailureNotice } from '../../runtime/FailureNotice';
 type Tab = 'signals' | 'ledger';
 type LedgerFilter = 'open' | 'escalated' | 'closed' | 'all';
 type TypeFilter = 'all' | RiskType;
-export const RISK_TYPE_LABEL: Record<RiskType, string> = { credit: '信用', fx: '汇率', compliance: '合规', quality: '质量', delivery: '交期', other: '其他' };
+export const RISK_TYPE_LABEL: Record<RiskType, string> = { credit: '信用', compliance: '合规', quality: '质量', delivery: '交期', other: '其他' };
 const LEVEL: Record<RiskRecord['level'], { label: string; tone: Tone }> = { critical: { label: '严重', tone: 'bad' }, warning: { label: '警告', tone: 'warn' }, info: { label: '提示', tone: 'neutral' } };
 const STATE_TONE: Record<RiskRecord['state'], Tone> = { Open: 'warn', Acknowledged: 'accent', InProgress: 'accent', Escalated: 'warn', Resolved: 'ok' };
 const SOURCE_LABEL: Record<RiskSourceKind, string> = { order: '订单', invoice: '发票', customer: '客户', supplier: '供应商', production: '生产分支', relation: '组织' };
