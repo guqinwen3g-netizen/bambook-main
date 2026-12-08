@@ -150,7 +150,7 @@ describe('ChatGPT subscription completions', () => {
     expect(await createLlmCompleter({ platformProfile: 'quote-review', subscriptions })(input)).toBe('订阅回答');
     expect(subscriptions.complete).toHaveBeenLastCalledWith(PLATFORM_SUBJECT, input, { reasoning: 'max' });
     await createLlmCompleter({ platformProfile: 'assistant-chat', subscriptions })(input);
-    expect(subscriptions.complete).toHaveBeenLastCalledWith(PLATFORM_SUBJECT, input, { reasoning: 'medium' });
+    expect(subscriptions.complete).toHaveBeenLastCalledWith(PLATFORM_SUBJECT, input, { reasoning: 'low' });
     vi.stubEnv('BAMBOOK_PLATFORM_REASONING_QUOTE_REVIEW', 'high');
     expect(platformReasoning('quote-review')).toBe('high');
     subscriptions.complete.mockRejectedValueOnce(Object.assign(new Error('ChatGPT 订阅用量已达上限'), { code: 'AI_SUBSCRIPTION_LIMITED' }));

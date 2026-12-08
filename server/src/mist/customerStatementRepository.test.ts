@@ -61,12 +61,12 @@ describe('客户对账单',()=>{
   const sec=rec.snapshot.sections;expect(sec.map(s=>s.currency)).toEqual(['USD']);
   expect(sec[0].lines.map(l=>l.code)).toEqual(['INV-G-2026-0398','INV-G-2026-0405','CI-2026-0417']); // 按到期日排序
   expect(sec[0].lines[0]).toMatchObject({daysOverdue:11,bucket:'1-30'});
-  expect(sec[0].unapplied.map(u=>u.code)).toEqual(['BR-20261016-006','BR-ADV-1']); // 含异名付款的有效归属12555；不含未来到账。
+  expect(sec[0].unapplied.map(u=>u.code)).toEqual(['BR-261016-01','BR-ADV-1']); // 含异名付款的有效归属12555；不含未来到账。
   expect(sec[0]).toMatchObject({totalOpen:'62325.00',totalUnapplied:'15555.00',net:'46770.00'});
   expect(rec.totals).toEqual([{currency:'USD',net:'46770.00'}]);
   expect(sec[0].aging.reduce((n,a)=>n+Number(a.amount),0)).toBeCloseTo(62325);
   expect(sec[0].remit[0]).toMatchObject({accountNo:expect.any(String)});
-  const html=htmls[0];expect(html).toContain('STATEMENT OF ACCOUNT');expect(html).toContain('SOA-2026-0001');expect(html).toContain('INV-G-2026-0398');expect(html).toContain('BR-ADV-1');expect(html).toContain('BR-20261016-006');expect(html).not.toContain('BR-FUT-1');expect(html).toContain('46,770.00');
+  const html=htmls[0];expect(html).toContain('STATEMENT OF ACCOUNT');expect(html).toContain('SOA-2026-0001');expect(html).toContain('INV-G-2026-0398');expect(html).toContain('BR-ADV-1');expect(html).toContain('BR-261016-01');expect(html).not.toContain('BR-FUT-1');expect(html).toContain('46,770.00');
   const f=state().files.find(x=>x.id===rec.fileId)!;expect(f).toMatchObject({mimeType:'application/pdf'});expect(f.name).toContain('SOA-2026-0001');
   expect((await files.read(workspaceId,f)).subarray(0,8).toString()).toBe('%PDF-1.4');expect(await names()).toHaveLength(1);
   expect(state().events.some(e=>e.entityType==='invoice'&&e.entityId==='customer-1'&&e.text.includes('SOA-2026-0001'))).toBe(true);

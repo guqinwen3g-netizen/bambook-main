@@ -31,7 +31,6 @@ async function as(app: any, profileId: string, mode: 'read' | 'operate' = 'opera
   const tool = async (name: string, args: Record<string, unknown> = {}) => (await rpc('tools/call', { name, arguments: name === 'bambook_execute' ? { requestId: `test-${++id}`, ...args } : args })).result;
   return { client, workspace, token, sessionId: issued.sessionId as string, rpc, tool };
 }
-const purchase = (ws: any, code: string) => ws.state.fulfillment.purchases.find((p: any) => p.code === code);
 
 describe('MCP 接口：与页面同一套命令、权限与业务规则', () => {
   it('speaks MCP: initialize, tools/list, notifications and unknown methods', async () => {
@@ -129,7 +128,7 @@ describe('MCP 接口：与页面同一套命令、权限与业务规则', () => 
     expect(toolSchema.required).toEqual(['workspaceId', 'type', 'id']);
     expect(taskSchema.required).toEqual(['type', 'id']);
 
-    const quote = workspace.state.market.quotations.find((row: any) => row.code === 'QT-2026-0002');
+    const quote = workspace.state.market.quotations.find((row: any) => row.code === 'QT-26-002');
     const args = { workspaceId: workspace.id, type: 'order', id: quote.convertedOrderId };
     const unfiltered = (await tool('bambook_related', args)).structuredContent.object;
     const filtered = (await tool('bambook_related', { ...args, relatedType: 'quotation' })).structuredContent.object;
@@ -150,7 +149,7 @@ describe('MCP 接口：与页面同一套命令、权限与业务规则', () => 
     expect(taskMcpTools().find(entry => entry.name === 'bambook_get')!.inputSchema.properties).toMatchObject({ orderId: schema.properties.orderId, lineSourceHash: schema.properties.lineSourceHash });
 
     const state = structuredClone(workspace.state);
-    const quote = state.market.quotations.find((row: any) => row.code === 'QT-2026-0002');
+    const quote = state.market.quotations.find((row: any) => row.code === 'QT-26-002');
     const target = state.orders.find((order: any) => order.id === quote.convertedOrderId);
     const first = state.orders.find((order: any) => order.id !== target.id);
     const last = quote.lines[0];
@@ -197,7 +196,7 @@ describe('MCP 接口：与页面同一套命令、权限与业务规则', () => 
     const app = createMistServer(undefined, { local });
     const { workspace, tool } = await as(app, 'local-operator', 'read');
     const state = structuredClone(workspace.state);
-    const quote = state.market.quotations.find((row: any) => row.code === 'QT-2026-0002');
+    const quote = state.market.quotations.find((row: any) => row.code === 'QT-26-002');
     const template = quote.lines[0];
     quote.lines = Array.from({ length: 80 }, (_, index) => ({
       ...template, id: randomUUID(), name: `row ${index + 1} ` + 'synthetic specification '.repeat(40),
@@ -273,9 +272,9 @@ describe('MCP 接口：与页面同一套命令、权限与业务规则', () => 
     const local = createMistLocalRuntime({ directory });
     const app = createMistServer(undefined, { local });
     const { client, workspace, tool, sessionId } = await as(app, 'demo-buyer');
-    const po = purchase(workspace, 'PO-2026-00001'), receipt = workspace.state.fulfillment.receipts.find((r: any) => r.purchaseId === po.id);
-    const found = (await tool('bambook_query', { workspaceId: workspace.id, type: 'purchase', q: 'PO-2026-00001' })).structuredContent;
-    expect(JSON.stringify(found.results)).toContain('PO-2026-00001');
+    const po = workspace.state.fulfillment.purchases[0], receipt = workspace.state.fulfillment.receipts.find((r: any) => r.purchaseId === po.id);
+    const found = (await tool('bambook_query', { workspaceId: workspace.id, type: 'purchase', q: po.code })).structuredContent;
+    expect(JSON.stringify(found.results)).toContain(po.code);
     const commands = (await tool('bambook_commands', { prefix: 'payable.settlement.' })).structuredContent.commands;
     // 提交结算属中风险：委托只能建提议，本人确认后执行。
     expect(commands.find((c: any) => c.type === 'payable.settlement.submit')).toMatchObject({ via: 'confirm' });
@@ -318,7 +317,7 @@ describe('MCP 接口：与页面同一套命令、权限与业务规则', () => 
     vi.stubEnv('MIST_LOCAL_REAUTH_PASSWORD', 'local-reauth-secret');
     const app = createMistServer(undefined, { local });
     const buyer = await as(app, 'demo-buyer');
-    const po = purchase(buyer.workspace, 'PO-2026-00001'), receipt = buyer.workspace.state.fulfillment.receipts.find((r: any) => r.purchaseId === po.id);
+    const po = buyer.workspace.state.fulfillment.purchases[0], receipt = buyer.workspace.state.fulfillment.receipts.find((r: any) => r.purchaseId === po.id);
     // 结算由采购本人在页面提交（Agent 提交结算属中风险，须本人确认，另见上一用例）。
     await buyer.client.post('/api/mist/workspaces/' + buyer.workspace.id + '/commands').send({ requestId: randomUUID(), expectedRevision: buyer.workspace.revision, command: { type: 'payable.settlement.submit', payload: { purchaseId: po.id, receiptIds: [receipt.id] } } }).expect(200);
     const finance = await as(app, 'demo-finance');
@@ -329,7 +328,7 @@ describe('MCP 接口：与页面同一套命令、权限与业务规则', () => 
     const confirmArgs = { workspaceId: finance.workspace.id, command: confirm, requestId: 'finance-confirm-once' };
     const proposed = (await finance.tool('bambook_execute', confirmArgs)).structuredContent;
     expect(proposed).toMatchObject({ status: 'awaiting_confirmation' });
-    expect(proposed.summary.join('')).toContain('ST-2026-0001');
+    expect(proposed.summary.join('')).toContain(settlement.code);
     const proposalReceipt = await local.database.mistCommandReceipt.findUnique({ where: { workspaceId_requestId: { workspaceId: finance.workspace.id, requestId: agentAuditReceiptId('mcp-finance-confirm-once') } } });
     expect(proposalReceipt.result[AGENT_AUDIT_FIELD]).toMatchObject({ actor: { id: 'demo-finance' }, source: 'agent', phase: 'proposed', agentSessionId: finance.sessionId, proposalId: proposed.receipt.result.id, command: { type: 'agent.proposal.create' } });
     expect(JSON.stringify(proposed)).not.toContain(AGENT_AUDIT_FIELD);
@@ -396,7 +395,7 @@ describe('MCP 接口：与页面同一套命令、权限与业务规则', () => 
   it('read-only delegation and non-finance roles stay within their limits', async () => {
     const app = createMistServer(undefined, { local: createMistLocalRuntime({ directory }) });
     const reader = await as(app, 'demo-buyer', 'read');
-    const po = purchase(reader.workspace, 'PO-2026-00001');
+    const po = reader.workspace.state.fulfillment.purchases[0];
     const denied = await reader.tool('bambook_preview', { workspaceId: reader.workspace.id, command: { type: 'payable.settlement.submit', payload: { purchaseId: po.id, receiptIds: ['x'] } } });
     expect(denied.content[0].text).toContain('只读委托');
     const qc = await as(app, 'demo-qc');
