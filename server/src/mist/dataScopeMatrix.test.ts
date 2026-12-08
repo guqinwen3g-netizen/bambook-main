@@ -129,7 +129,7 @@ beforeEach(async () => {
   let n = 0; const state: any = createMistState({ id: () => `id-${++n}`, now: '2026-10-13T00:00:00Z', actorName: 'boss' } as any, 'demo');
   state.teamScopes = [{ teamId: 'team-lune', teamName: 'Maison Lune 组', conditions: [{ id: 'c1', customerId: 'customer-2' }], picks: [], exclusions: [], updatedAt: '', updatedById: 'boss', updatedBy: 'boss', history: [] }];
   const byCode = (code: string) => state.orders.find((o: any) => o.code === code)!.id as string;
-  F1 = byCode('SO-F-2026-0001'); F2 = byCode('SO-F-2026-0002'); F3 = byCode('SO-F-2026-0003'); ALL_ORDERS = [F3, F2, F1, ...GARMENT_ORDERS];
+  F1 = byCode('SO-F-26-001'); F2 = byCode('SO-F-26-002'); F3 = byCode('SO-F-26-003'); ALL_ORDERS = [F3, F2, F1, ...GARMENT_ORDERS];
   workspaceId = randomUUID();
   db.workspaces.set(workspaceId, { id: workspaceId, ownerId: 'boss', companyId: COMPANY, slug: `company@${COMPANY}`, name: '公司', revision: 0, state, createdAt: new Date(), updatedAt: new Date() });
   repo = new MistRepository(db, contract, new MistPrivateFiles(root), auth.authorize, () => new Date('2026-10-13T04:00:00Z'));

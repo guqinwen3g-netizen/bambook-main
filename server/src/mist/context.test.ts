@@ -1,6 +1,11 @@
 import {beforeEach,afterEach,describe,it,expect,vi} from 'vitest';
 const mocks=vi.hoisted(()=>({resolve:vi.fn(),dept:vi.fn(),main:vi.fn(),source:vi.fn(),submitted:vi.fn(),claim:vi.fn(),users:new Map<string,any>(),routes:new Map<string,any>(),build:vi.fn()}));
-vi.mock('../approvals/approvalRoutingService',()=>({createApprovalRoutingService:(options:any)=>({resolveReviewerByDepartment:mocks.dept,resolveOrderMainReviewers:mocks.main,resolveRequesterDepartmentSnapshot:mocks.source,resolveSubmittedOrderMainReviewers:mocks.submitted,resolveClaimLeader:mocks.claim,...mocks.routes.get(JSON.stringify(options?.eligibleReviewerIds))})}));
+vi.mock('../approvals/approvalRoutingService',()=>({createApprovalRoutingService:(options:any)=>{
+ const service:any={resolveReviewerByDepartment:mocks.dept,resolveOrderMainReviewers:mocks.main,resolveRequesterDepartmentSnapshot:mocks.source,resolveSubmittedOrderMainReviewers:mocks.submitted,resolveClaimLeader:mocks.claim,...mocks.routes.get(JSON.stringify(options?.eligibleReviewerIds))};
+ // 组织审批链：第一顺位为直管上属（与 resolveReviewerByDepartment 同一来源），本测试库无上级部门与 ADMIN 角色可再上抬。
+ service.resolveReviewerChainByDepartment=async(id:string)=>{const primary=await service.resolveReviewerByDepartment(id);return{...primary,reviewerIds:primary?.reviewerId?[primary.reviewerId]:[]};};
+ return service;
+}}));
 vi.mock('../orders/orderMainApprovalService',()=>({createOrderMainApprovalService:()=>({resolveEligibleReviewerIds:mocks.resolve})}));
 vi.mock('../auth/tokenHelpers',()=>({loadUserWithRoles:async(_db:any,id:string)=>mocks.users.get(id)||null,buildLoadedAuthTokenPayload:mocks.build}));
 import {mistApprovalAuthority,mistQcTransferAuthority} from './context';

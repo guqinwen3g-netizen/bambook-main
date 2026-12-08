@@ -8,10 +8,15 @@ import {MemoryMistDatabase,testActor,testAuthority} from './__tests__/support';
 import * as contract from '../shared/mistWorkspace';
 import { TEST_SIGNATURE } from './__tests__/signature';
 const env=vi.hoisted(()=>({leader:'' as string,routes:new Map<string,string>(),users:null as null|Map<string,{active:boolean;permissions:string[]}>}));
-vi.mock('../approvals/approvalRoutingService',()=>({createApprovalRoutingService:()=>({
- resolveReviewerByDepartment:async(id:string)=>{const reviewerId=env.routes.get(id);if(!reviewerId)throw Object.assign(new Error('missing'),{code:'NO_REVIEWER_RESOLVED'});return{reviewerId};},
- resolveClaimLeader:async(id:string)=>{if(!env.leader||env.leader===id)throw Object.assign(new Error('missing'),{code:'NO_REVIEWER_RESOLVED'});return{reviewerId:env.leader};},
-})}));
+vi.mock('../approvals/approvalRoutingService',()=>{
+ const byDepartment=async(id:string)=>{const reviewerId=env.routes.get(id);if(!reviewerId)throw Object.assign(new Error('missing'),{code:'NO_REVIEWER_RESOLVED'});return{reviewerId};};
+ return{createApprovalRoutingService:()=>({
+  resolveReviewerByDepartment:byDepartment,
+  // 组织审批链：第一顺位为直管上属（与 resolveReviewerByDepartment 同一来源），本测试库无上级部门与 ADMIN 角色可再上抬。
+  resolveReviewerChainByDepartment:async(id:string)=>{const primary=await byDepartment(id);return{...primary,reviewerIds:[primary.reviewerId]};},
+  resolveClaimLeader:async(id:string)=>{if(!env.leader||env.leader===id)throw Object.assign(new Error('missing'),{code:'NO_REVIEWER_RESOLVED'});return{reviewerId:env.leader};},
+ })};
+});
 vi.mock('../auth/tokenHelpers',()=>({
  loadUserWithRoles:async(_db:unknown,id:string)=>{const user=env.users?.get(id);return user?{id,status:user.active?'active':'disabled',deletedAt:null}:null;},
  buildLoadedAuthTokenPayload:async(_db:unknown,user:{id:string})=>({userId:user.id,displayName:user.id,permissions:[...(env.users?.get(user.id)?.permissions||[])],roles:[],departmentIds:[],authorizationLoaded:true}),
@@ -30,7 +35,7 @@ async function fixture(first=false,amount=100,extra:string[]=[]){
  const w=await repo.create(actor(),{name:'Payment approval',seed:'demo'});let revision=w.revision,sequence=0;
  const run=async(command:any)=>{const next=await repo.execute(actor(),w.id,{requestId:'setup-'+(++sequence),expectedRevision:revision,command});revision=next.workspace.revision;return next;};
  const row=db.workspaces.get(w.id)!;const ids=['manager','manager2','boss',...extra];row.state.memberIds=ids;row.state.members=ids.map(userId=>({userId,name:userId,addedBy:'owner',addedByName:'owner',addedAt:'2026-10-19T08:00:00Z'}));row.state.memberGroups=ids.map(userId=>({userId,groups:['fabric','garment']}));
- const state=(await repo.get(actor(),w.id)).state,po=state.fulfillment.purchases.find(p=>p.code==='PO-2026-00001')!;
+ const state=(await repo.get(actor(),w.id)).state,po=state.fulfillment.purchases.find(p=>p.code==='CG-F-2610-001')!;
  // 默认该供应商已有历史付款（非首笔），只走金额档一级。
  if(!first)db.workspaces.get(w.id)!.state.payables!.payments.push({id:'old-pay',paymentId:'old-v',code:'SP-OLD',supplierId:po.supplierId,supplier:po.supplier,date:'2026-09-01',amount:1,currency:po.currency,reference:'OLD',fileIds:[],note:'',createdAt:'2026-09-01T00:00:00Z',actor:'财务',backfill:true});
  const bill=(await run({type:'payable.bill.register',payload:{supplierId:po.supplierId,invoiceNo:'AP-PERMISSION',invoiceDate:'2026-10-19',currency:po.currency,amount,taxAmount:0,lines:[{purchaseId:po.id,amount}],due:'2026-11-30',dueBasis:'模拟合同'}})).receipt.result.id as string;
