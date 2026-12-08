@@ -9,10 +9,15 @@ import * as contract from '../shared/mistWorkspace';
 
 /** 真实 mistApprovalAuthority：只替换部门主管路由与账号读取，审批人资格与处理权都按此刻账号权限重建。 */
 const env=vi.hoisted(()=>({routes:new Map<string,string>(),users:null as null|Map<string,{active:boolean;permissions:string[]}>}));
-vi.mock('../approvals/approvalRoutingService',()=>({createApprovalRoutingService:()=>({
- resolveReviewerByDepartment:async(userId:string)=>{const reviewerId=env.routes.get(userId);if(!reviewerId)throw Object.assign(new Error('none'),{code:'NO_REVIEWER_RESOLVED'});return{reviewerId};},
- resolveClaimLeader:async()=>{throw Object.assign(new Error('none'),{code:'NO_REVIEWER_RESOLVED'});},
-})}));
+vi.mock('../approvals/approvalRoutingService',()=>{
+ const byDepartment=async(userId:string)=>{const reviewerId=env.routes.get(userId);if(!reviewerId)throw Object.assign(new Error('none'),{code:'NO_REVIEWER_RESOLVED'});return{reviewerId};};
+ return{createApprovalRoutingService:()=>({
+  resolveReviewerByDepartment:byDepartment,
+  // 组织审批链：第一顺位为直管上属（与 resolveReviewerByDepartment 同一来源），本测试库无上级部门与 ADMIN 角色可再上抬。
+  resolveReviewerChainByDepartment:async(userId:string)=>{const primary=await byDepartment(userId);return{...primary,reviewerIds:[primary.reviewerId]};},
+  resolveClaimLeader:async()=>{throw Object.assign(new Error('none'),{code:'NO_REVIEWER_RESOLVED'});},
+ })};
+});
 vi.mock('../auth/tokenHelpers',()=>({
  loadUserWithRoles:async(_db:unknown,id:string)=>{const u=env.users?.get(id);return u?{id,status:u.active?'active':'disabled',deletedAt:null}:null;},
  buildLoadedAuthTokenPayload:async(_db:unknown,user:{id:string})=>({userId:user.id,displayName:user.id,permissions:[...(env.users?.get(user.id)?.permissions||[])],roles:[],departmentIds:[],authorizationLoaded:true}),
