@@ -276,3 +276,25 @@ export function orderActualCost(root: MistState, orderId: string, basis: FxBasis
     estimated: transferEstimated || [...revenue, ...purchases].some(r => r.estimated) || [...rates.values()].some(r => r?.estimated), missing, status, pendingPurchases,
     internal, costCny: cost === null ? null : major(cost), internalSale };
 }
+
+/**
+ * 订单收入的发票口径拆分（管理汇总用）：已开票 = 本单有效销售发票金额；未开票 = 订单金额 − 已开票部分。
+ * 有效发票沿用 isRecognizedMistInvoice（作废、待财务确认、已驳回不计），折算沿用 fxRateFor 的所选口径，缺汇率不出数、不猜。
+ * 只读事实，不改 orderActualCost 的任何已有字段：管理口径的采购成本与毛利仍按 orderActualCost（含未开票暂估）。
+ */
+export type OrderRevenueSplit = { orderId: string; code: string; currency: string; invoicedCny: number | null; uninvoicedCny: number | null; missing: string[] };
+export function orderRevenueSplit(root: MistState, orderId: string, basis: FxBasis, month: string, asOf: string): OrderRevenueSplit {
+  const order = root.orders.find(o => o.id === orderId); if (!order) return fail('订单不存在或不可见', 'NOT_FOUND');
+  const o = order!, internal = o.governance?.contract.kind === 'internal', rates = new Map<string, FxResolved | undefined>();
+  const rateOf = (cur: string) => { if (cur === 'CNY') return { rate: 1, label: '人民币', estimated: false } as FxResolved; if (!rates.has(cur)) rates.set(cur, fxRateFor(root, cur, basis, { month, asOf, orderId })); return rates.get(cur); };
+  const cnyOf = (cur: string, minor: number) => { const r = rateOf(cur); return r ? Math.round(minor * r.rate) : null; };
+  // 内部订单金额是预算，不计对外收入，也不计在手订单金额。
+  const invoices = internal ? [] : root.invoices.filter(i => i.orderId === orderId && isRecognizedMistInvoice(i));
+  const invoicedRows = invoices.map(i => cnyOf(i.currency, mistMoneyMinor(i.amount)));
+  const invoiced = invoicedRows.some(v => v === null) ? null : invoicedRows.reduce<number>((n, v) => n + v!, 0);
+  const invoicedSame = invoices.filter(i => i.currency === o.currency).reduce((n, i) => n + mistMoneyMinor(i.amount), 0);
+  const rest = internal ? 0 : Math.max(0, mistMoneyMinor(o.amount) - invoicedSame);
+  const uninvoiced = rest ? cnyOf(o.currency, rest) : 0;
+  const missing = [...rates.entries()].filter(([, r]) => !r).map(([cur]) => cur);
+  return { orderId, code: o.code, currency: o.currency, invoicedCny: invoiced === null ? null : major(invoiced), uninvoicedCny: uninvoiced === null ? null : major(uninvoiced), missing };
+}

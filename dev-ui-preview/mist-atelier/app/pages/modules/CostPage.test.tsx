@@ -56,9 +56,35 @@ it('uses the financial material proportions when inventory is hidden and otherwi
  store.w.workspace.costMaterialBasis=undefined;render();expect(host.textContent).toContain('暂不能核算');expect(host.textContent).not.toContain('¥-20.00');
 });
 it('keeps order margin behind report permission for a local role profile',()=>{store.write=false;store.local=true;render();expect(host.textContent).toContain('需报表管理权限查看');store.local=undefined;});
+const rates=()=>{store.w.state.fxPeriodRates=[{id:'fx-usd',currency:'USD',month:'2026-10',rate:'7.2'},{id:'fx-eur',currency:'EUR',month:'2026-10',rate:'8'}];};
+const factLabels=()=>[...host.querySelectorAll('.mist-facts small')].map(e=>e.textContent);
+it('splits invoiced revenue from open order value instead of one combined revenue figure',()=>{
+ route.section='period';rates();render();
+ const labels=factLabels();
+ expect(labels).toContain('已开票收入');expect(labels).toContain('在手订单金额（未开票）');expect(labels).not.toContain('收入');
+ expect(labels).toContain('采购成本（含在手订单）');expect(labels).toContain('费用（含在手订单）');expect(labels).toContain('毛利（含退税 · 含在手订单）');
+ expect(host.textContent).toContain('已开票收入¥720.00');expect(host.textContent).toContain('在手订单金额（未开票）¥7,992.00');
+ expect(store.w.run).not.toHaveBeenCalled();
+});
+it('shows zero open order value when every accounted order is fully invoiced',()=>{
+ route.section='period';rates();store.w.state.invoices.push({id:'inv-eur',code:'INV-EUR',orderId:'other',order:'SO-TWO',customer:'客户乙',due:'2026-10-01',amount:999,open:999,currency:'EUR',financeStatus:'confirmed'} as any);render();
+ expect(host.textContent).toContain('已开票收入¥8,712.00');expect(host.textContent).toContain('在手订单金额（未开票）¥0.00');
+});
+it('does not count voided, pending or rejected invoices as invoiced revenue',()=>{
+ route.section='period';rates();const s=store.w.state;
+ s.invoices.push({id:'inv-pending',code:'INV-PENDING',orderId:'other',order:'SO-TWO',customer:'客户乙',due:'2026-10-01',amount:999,open:999,currency:'EUR',financeStatus:'pending'} as any,
+  {id:'inv-rejected',code:'INV-REJECTED',orderId:'other',order:'SO-TWO',customer:'客户乙',due:'2026-10-01',amount:999,open:0,currency:'EUR',financeStatus:'rejected'} as any,
+  {id:'inv-void-eur',code:'INV-VOID-EUR',orderId:'other',order:'SO-TWO',customer:'客户乙',due:'2026-10-01',amount:999,open:0,currency:'EUR',voidedAt:'2026-10-02'} as any);
+ render();
+ expect(host.textContent).toContain('已开票收入¥720.00');expect(host.textContent).toContain('在手订单金额（未开票）¥7,992.00');
+});
+it('keeps the whole operating summary masked without report permission',()=>{
+ route.section='period';rates();store.write=false;render();
+ expect(host.textContent).toContain('仅报表管理者可查看');expect(factLabels()).toEqual([]);expect(host.textContent).not.toContain('已开票收入');expect(host.textContent).not.toContain('在手订单金额');expect(host.textContent).not.toContain('¥720.00');
+});
 it('shows the rebate-inclusive margin as hidden and gives the margin without rebate when rebate amounts are masked or unreadable',()=>{
  route.section='period';store.w.state.exportRebate={rates:[],claims:[{id:'rc',code:'RC-1',orderIds:['order'],lines:[],receipts:[],taxable:0,expected:0,taxMasked:true,state:'filed'}]};render();
- expect(host.textContent).toContain('毛利（不含退税）');expect(host.textContent).toContain('毛利（含退税）已隐藏');
+ expect(host.textContent).toContain('毛利（不含退税 · 含在手订单）');expect(host.textContent).toContain('毛利（含退税 · 含在手订单）已隐藏');
  store.w.state={...store.w.state,exportRebate:{rates:[],claims:[]}};store.w.workspace={...(store.w.workspace||{}),access:{hidden:[{key:'exportRebate'}]}};render();
- expect(host.textContent).toContain('毛利（含退税）无权查看');
+ expect(host.textContent).toContain('毛利（含退税 · 含在手订单）无权查看');
 });
