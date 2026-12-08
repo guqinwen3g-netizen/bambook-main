@@ -64,8 +64,11 @@ describe('系统内置角色注册（DR-041 + GAP-R11）', () => {
     for (const s of ['vouchers:approve:pay_gt5', 'vouchers:approve:pay_new_supplier', 'invoices:approve:writeoff', 'orders:approve:cancel', 'risk:admin', 'pricing:admin', 'audit:export']) {
       expect(admin, `ADMIN 缺 ${s}`).toContain(s);
     }
-    // QC：BOM 共享管理权；Logistics：单证模板/签章配置
-    expect(qc).toContain('bom:admin');
+    // BOM 版本管理权现由业务主管与领导持有；QC 的成本域已整体移除（职责分离，见 QC_BASE 注释）。
+    for (const denied of ['bom:read', 'bom:write', 'bom:admin']) expect(qc, `QC 不得持有 ${denied}`).not.toContain(denied);
+    expect(sm).toContain('bom:admin');
+    expect(admin).toContain('bom:admin');
+    // Logistics：单证模板/签章配置
     expect(logistics).toContain('customs:admin');
   });
 

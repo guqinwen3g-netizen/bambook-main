@@ -46,6 +46,16 @@ it('clears no-result filters and returns actual source rows',async()=>{route.sec
 it('shows a true empty state instead of zero cost or profit',()=>{store.w.state.orders=[];store.w.state.platform.boms=[];store.w.state.fulfillment.purchases=[];store.w.state.invoices=[];store.w.state.payments=[];render();expect(host.textContent).toContain('尚无来源订单');route.section='sources';render();expect(host.textContent).toContain('尚无可核对的来源证据');});
 it('never auto-selects another order when the target is missing',()=>{route={view:'bom',section:'orders',id:'missing'};render();expect(host.textContent).toContain('未找到指定核算订单');expect(host.textContent).not.toContain('本单准确来源');});
 it('preserves readable evidence for a read-only actor',()=>{store.write=false;render();expect(host.textContent).toContain('需报表管理权限查看');expect(host.textContent).toContain('SO-ONE');expect(store.w.run).not.toHaveBeenCalled();});
+it('masks approved purchase commitment amounts behind the same report permission as margin',()=>{
+ render();expect(host.textContent).toContain('0.30 CNY');expect(host.textContent).toContain('10.00 USD');
+ store.write=false;render();expect(host.textContent).not.toContain('0.30 CNY');expect(host.textContent).not.toContain('10.00 USD');expect(host.textContent).toContain('需报表管理权限查看');expect(host.textContent).toContain('SO-ONE');
+ route={view:'bom',section:'orders',id:'order'};render();expect(host.textContent).toContain('已批准采购承诺');expect(host.textContent).not.toContain('0.30 CNY');expect(host.textContent).not.toContain('10.00 USD');
+});
+it('masks commitment amounts in the source table and in the exported evidence',async()=>{
+ route.section='sources';render();field('核算证据口径','commitment');render();expect(host.textContent).toContain('0.30 CNY');
+ store.write=false;render();expect(host.textContent).not.toContain('0.30 CNY');expect(host.textContent).toContain('PO-ONE');
+ await click('导出当前证据');expect(store.csv.mock.calls[0][2].every((r:any)=>r[2]==='采购承诺'&&r[3]==='需报表管理权限查看')).toBe(true);
+});
 it('recovers only the original request and surfaces a still-unknown outcome',async()=>{store.w.pending={requestId:'old'};store.w.recover.mockResolvedValue(null);render();await click('核对原请求');expect(store.w.recover).toHaveBeenCalledTimes(1);expect(host.textContent).toContain('原请求仍待核对');expect(store.w.run).not.toHaveBeenCalled();});
 it('ignores late recovery errors after switching workspace',async()=>{let reject!:(e:Error)=>void;store.w.pending={requestId:'old'};store.w.recover.mockReturnValue(new Promise((_,r)=>reject=r));render();await click('核对原请求');store.w={...store.w,workspace:{id:'new'},pending:null};render();await act(async()=>reject(Error('旧空间失败')));expect(host.textContent).not.toContain('旧空间失败');});
 it('clears source filters on workspace switch',()=>{route.section='sources';render();field('核算证据口径','unassigned');store.w={...store.w,workspace:{id:'new'}};render();expect((getByLabelText(host,'核算证据口径') as HTMLSelectElement).value).toBe('all');});
