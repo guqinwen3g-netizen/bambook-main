@@ -60,11 +60,12 @@ export const MIST_COMPANY_PAYMENT_SIGNER_SCOPES:Partial<Record<MistCompanyRoster
 };
 /**
  * 付款分档审批人（与服务端 mistApprovalAuthority 按申请人重建的结果一致）：金额档由申请人所在事业部经理审批
- * （≤5 万按岗位、>5 万按上面的个人授权）；新供应商首笔付款加签由总经理（公司管理员）审批。两级由不同的人分别签。
+ * （≤5 万按岗位、>5 万按上面的个人授权），总经理作为更高层始终可主动审批金额档；新供应商首笔付款加签由总经理审批。两级由不同的人分别签。
  */
 function paymentTierReviewers(roster:MistCompanyRoster,requester:MistCompanyRosterKey){
  const head=requester==='fabricSales'?roster.fabricManager.id:requester==='garmentSales'?roster.garmentManager.id:roster.owner.id;
- return{pay_lt5:[head],pay_gt5:[head],pay_new_supplier:[roster.owner.id]};
+ const amount=head===roster.owner.id?[roster.owner.id]:[head,roster.owner.id];
+ return{pay_lt5:amount,pay_gt5:amount,pay_new_supplier:[roster.owner.id]};
 }
 function contextFor(base:MistContext,roster:MistCompanyRoster,key:MistCompanyRosterKey,number:()=>string):MistContext{
  const members=memberDirectory(roster),reviewer=roster.owner.id;
