@@ -137,9 +137,11 @@
 
 剩余按报告顺序继续：① 第二优先（数据完整性与控制）B5 超耗扣款默认生效或强制财务确认、H10 历史加工记录「数量差异」计入短交与超耗、H11 扩展 `platformDataIssues` 覆盖采购/生产/出运/单据/客户/供应商关系并改空态文案、**H2 `QC_BASE` 移除 `bom:write`/`bom:admin` 且采购承诺金额列对无 `reports:admin` 者掩码**、H3 数据中心事件流按权限过滤、H9 QC 任务负责人不得为业务放行人、H8 成品入库补质检门禁、H4 SO-F-2026-0001 的 1,000 米出库与成本结转及 113,000 CNY 付款归属；② 第三优先（业务能力缺口）H5 信用证台账与 LC 到期/交单期风险规则、H6 汇率收敛为单一真源并给偏离提示、H7 凭证导出补成本/应付计提/期末调汇/退税分录、M13 + M14 风险规则与供应商认证、M12 成衣委外损耗字段、M10 参考成本库；③ 第四优先（体验与一致性）M1–M17 与 L1–L16。
 
-**新增头号欠账：编号体系迁移导致全量本地测试红（2026-12-08 发现，与本次修复无关）**
+**已收口：编号体系迁移导致的全量本地测试红（2026-12-08 发现 → 12-09 修复合入）**
 
-在纯净 main（`0567f51c`，无任何本地改动）上单独跑，`src/mist/agentCommandCatalogGuard.test.ts`、`src/mist/agentAcceptance.test.ts`、`src/shared/mistTeam.test.ts` 即失败；全量 `cd server && npm run test:mist` 约 22 文件 / 173 用例失败，`npm test` 约 11 文件失败（集中在 `QuotationCostingPage` / `QuotationFeedbackPage`）。根因：提交 `0b48dbdf`（feat(codes): adopt 4-rhythm business numbering…）把年度编号改为 2 位年（`nextYearCode` 取 `slice(2,4)`），但测试仍写死旧格式；演示态因此同时存在 `SO-F-26-001`（新生成）与 `SO-G-2026-017/018/015`（种子写死）、`QT-26-005` 与旧 `QT-2026-*` 期望——正是审计 L3 记的「编号格式不统一」。另有两处目录漂移：`fulfillment.procurement.delete` 已在 shared 声明并处理但未进 `MIST_COMMAND_CATALOG`；`review.escalate` 权限为 null 却未登记进守卫白名单。**先修这个再继续叠加新改动**；本次四项修复不碰编号，定向套件、双端 `tsc` 与 `mist:check` 全绿。
+纯净 main（`0567f51c`）上服务端 22 文件 / 173 用例失败、前端 11 文件 / 58 用例失败、`test:access:server` 3 文件失败，根因是 `0b48dbdf` 编号体系迁移（年度编号改 2 位年、采购单改 `CG-F/G-YYMM-NNN`、收款流水改 `BR-YYMMDD-NN`、主数据去年度）未同步测试期望，外加测试 mock 落后于生产代码（缺 `resolveReviewerChainByDepartment`）、命令目录与守卫白名单漂移、权限矩阵双文件不同步。已按文件归属分 5 路隔离工作树修复并合入 main（`eb98f10e` / `323cc6e5` / `50d30c05` / `3c4f81c8`）：**服务端 `test:mist` 287 文件 / 3497 用例全绿、前端 `npm test` 205 文件 / 3105 用例全绿、`test:access:server` 66 文件 / 792 用例全绿**。过程中只改测试期望与 mock，未削弱断言；唯一改到产品侧的是演示种子 `mistCompanyBaseline.paymentTierReviewers`（金额档改为 `[事业部经理, 总经理]`，对齐服务端「更高层可主动审批」，严格等值断言保留）与根 `lib` 真源补 `DEPARTMENT_HEAD_DERIVED_SCOPES`（单向漂移，只能补真源）。
+
+**两项待产品决策（本次未动）**：① `fulfillment.procurement.delete`（会连带删除生产分支、质检任务与报告）是否允许 Agent 调用——当前保守，登记进 `AGENT_EXCLUDED_COMMANDS`，Agent 不可调用；② `DEPARTMENT_HEAD_DERIVED_SCOPES` 含 `reports:admin`，使「业务员」账号可见成本与毛利（审计 M17 记为披露不一致、非越权）——是否收窄派生集属产品口径。
 
 走查未完成部分（续做时从这些开始）：① 剩余 5 个角色（林夏、陈默、赵衡、财务苏清和、后勤陆远舟）尚未登录走查，系统里最近登录均为「—」；② 窄屏/移动端视口全程未测；③ 报表中心其余 5 张报表、报价管理全量、数字档案、审批与放行、通知、搜索结果页、使用手册、日历、关系智库、季节性与趋势、营销推广、业务工具、小竹未走查；④ H2 读侧掩码已读码确认（`access.ts:334` 与 `CostPage.tsx:30` 一致），但未用直连 API 探针验证绕过界面后是否仍掩码；H2 写侧（QC 能否真正提交参考成本表）未提交验证；⑤ PO-2026-00003 的 `iqcRequired` 实际取值、L5 审计日志重复行是真双事件还是渲染缺陷、「部分可见到账余额」的作用域规则来源仍待核。
 
