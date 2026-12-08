@@ -90,7 +90,7 @@ it.each(['cancel','return'] as const)('automatically carries recovery once and r
  f.run({type:action==='cancel'?'payable.settlement.cancel':'payable.settlement.return',payload:{id,reason:'Recheck'}},action==='cancel'?'owner':'reviewer');
  expect(openQuarantineRecoveries(f.state,f.purchaseId)).toHaveLength(1);
  const next=submit();expect(f.state.payables!.settlements!.at(-1)!.disputes.filter(d=>d.quarantineRecoveryId===recovery.id)).toHaveLength(1);
- f.run({type:'payable.settlement.confirm',payload:{id:next,prepaymentApplied:0}},'reviewer');
+ f.run({type:'payable.settlement.confirm',payload:{id:next,prepaymentApplied:0,disputeDecisions:f.state.payables!.settlements!.find(s=>s.id===next)!.disputes.map(d=>({disputeId:d.id,decision:'declined' as const,reason:'本次结算不扣，另行走索赔'}))}},'reviewer');
  expect(openQuarantineRecoveries(f.state,f.purchaseId)).toEqual([]);
  expect(()=>f.run({type:'fulfillment.inventory.quarantine.recovery.revoke',payload:{returnId:returned,reason:'Correction'}},'reviewer')).toThrow('已带入结算');
 });
@@ -114,7 +114,7 @@ it('does not carry an already confirmed recovery into the following partial sett
  const reference=financialDisposalViews(f.state,new Set([f.purchaseId]))[0].referenceAmount;
  f.run({type:'fulfillment.inventory.quarantine.recovery',payload:{returnId:returned,amount:reference,reason:'Defect cost'}},'reviewer');
  const first=f.run({type:'payable.settlement.submit',payload:{purchaseId:f.purchaseId,receiptIds:[receipt.id]}}).id!;
- f.run({type:'payable.settlement.confirm',payload:{id:first,prepaymentApplied:0}},'reviewer');
+ f.run({type:'payable.settlement.confirm',payload:{id:first,prepaymentApplied:0,disputeDecisions:f.state.payables!.settlements!.find(s=>s.id===first)!.disputes.map(d=>({disputeId:d.id,decision:'declined' as const,reason:'本次结算不扣，另行走索赔'}))}},'reviewer');
  f.run({type:'payable.settlement.submit',payload:{purchaseId:f.purchaseId,receiptIds:['second-receipt']}});
  expect(f.state.payables!.settlements![0].disputes.filter(d=>d.quarantineRecoveryId)).toHaveLength(1);
  expect(f.state.payables!.settlements![1].disputes.filter(d=>d.quarantineRecoveryId)).toHaveLength(0);

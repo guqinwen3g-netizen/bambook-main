@@ -13,12 +13,26 @@ import { downloadModuleCsv } from './ModuleWorkbench';
 import { today } from './fulfillmentKit';
 import { DetailBlock, DetailBody, ListDetail } from './pageKit';
 import { platformBusinessDate } from '../../../../../server/src/shared/mistPlatform';
+import { fabricStageBalance } from '../../../../../server/src/shared/mistFabricStage';
 
 type Domain = FulfillmentPurchase['domain'];
 type Stage = 'open' | 'done' | 'variance';
 type StageFilter = 'all' | Stage;
+type MesState = NonNullable<ReturnType<typeof useMistWorkspace>['state']>;
 const STAGE: Record<Stage, { label: string; tone: Tone }> = { open: { label: '履行中', tone: 'accent' }, done: { label: '已交付', tone: 'ok' }, variance: { label: '数量差异', tone: 'warn' } };
-const stageOf = (p: FulfillmentPurchase): Stage => p.received > p.quantity ? 'variance' : p.received === p.quantity ? 'done' : 'open';
+/**
+ * 三态判定，超耗口径与采购详情一致（fabricStageBalance）：
+ * - 数量差异：超收、实际损耗超出约定，或合同已最终结算但实收少于合同数量（短交已结案）。
+ * - 已交付：实收等于合同数量且没有超约定损耗。
+ * - 履行中：实收少于合同数量且合同尚未最终结算，供应商仍可能交货。
+ * 本页只列已批准合同，已取消合同不出现；拒收数量不计入实收，短交按实收与合同数量比较。
+ */
+const stageOfContract = (p: FulfillmentPurchase, state: MesState): Stage => {
+  if (p.received > p.quantity) return 'variance';
+  if (fabricStageBalance(state, p.id)?.overAllowance) return 'variance';
+  if (p.received === p.quantity) return 'done';
+  return (state.payables?.settlements || []).some(row => row.purchaseId === p.id && row.state === 'confirmed' && row.final) ? 'variance' : 'open';
+};
 
 export function LocalMesPage() {
   const { state, workspace, loading, error, refresh } = useMistWorkspace(), { go, route } = useNav(), session = useMistSession();
@@ -29,6 +43,7 @@ export function LocalMesPage() {
   const routed = all.find(p => p.id === route.id), day = today();
   const domain: Domain = domainChoice || routed?.domain || preferredDomain({ userId: session.user?.id, workspaceId: workspace?.id, state }) || (all.some(p => p.domain === 'garment') || !all.some(p => p.domain === 'fabric') ? 'garment' : 'fabric');
   const inDomain = all.filter(p => (p.domain || 'garment') === domain);
+  const stageOf = (p: FulfillmentPurchase): Stage => state ? stageOfContract(p, state) : 'open';
   const orderCode = (id: string) => state?.orders.find(o => o.id === id)?.code || '';
   const suppliers = [...new Set(inDomain.map(p => p.supplier))].sort(), years = [...new Set(inDomain.map(p => (p.due || '').slice(0, 4)).filter(Boolean))].sort().reverse();
   const needle = query.trim().toLowerCase();
@@ -80,7 +95,7 @@ export function LocalMesPage() {
 function LocalMesDetail({ purchase: p, state, orderCode, go }: { purchase: FulfillmentPurchase; state: NonNullable<ReturnType<typeof useMistWorkspace>['state']>; orderCode: (id: string) => string; go: ReturnType<typeof useNav>['go'] }) {
   const session=useMistSession();
   const receipts = state.fulfillment.receipts.filter(receipt => receipt.purchaseId === p.id), production = state.productions.find(row => row.sourcePurchaseId === p.id);
-  const rejected = receipts.reduce((sum, receipt) => sum + (receipt.rejected || 0), 0), st = STAGE[stageOf(p)];
+  const rejected = receipts.reduce((sum, receipt) => sum + (receipt.rejected || 0), 0), st = STAGE[stageOfContract(p, state)];
   return <DetailBody data-mes-detail={p.id} heading={<div>
       <span className="mist-mono mist-muted">{p.code}</span>
       <div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{p.description}</div>

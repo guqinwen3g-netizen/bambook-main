@@ -2203,7 +2203,10 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
  },
  {
   "type": "payable.settlement.confirm",
-  "payload": "{ id: string; prepaymentApplied: number; adjustReason?: string; note?: string; deductionAmount?: number; deductionFileIds?: string[] }",
+  "payload": "{ id: string; prepaymentApplied: number; adjustReason?: string; note?: string; deductionAmount?: number; deductionFileIds?: string[]; disputeDecisions?: SettlementDisputeDecision[] }",
+  "types": {
+   "SettlementDisputeDecision": "{ disputeId: string; decision: 'adopted' | 'declined'; reason: string }"
+  },
   "source": "server/src/shared/mistPayables.ts"
  },
  {
@@ -2218,9 +2221,9 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
  },
  {
   "type": "payable.settlement.submit",
-  "payload": "{ purchaseId: string; receiptIds: string[]; final?: boolean; disputes?: SettlementDispute[]; note?: string; fileIds?: string[] }",
+  "payload": "{ purchaseId: string; receiptIds: string[]; final?: boolean; disputes?: Array<Pick<SettlementDispute, 'description' | 'amount'>>; note?: string; fileIds?: string[] }",
   "types": {
-   "SettlementDispute": "{ description: string; amount: number; qcDispositionId?: string; quarantineRecoveryId?: string; returnId?: string; overLoss?: boolean }"
+   "SettlementDispute": "{ id: string; description: string; amount: number; qcDispositionId?: string; quarantineRecoveryId?: string; returnId?: string; overLoss?: boolean }"
   },
   "source": "server/src/shared/mistPayables.ts"
  },

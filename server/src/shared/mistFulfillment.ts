@@ -336,6 +336,8 @@ export type FulfillmentStock = {
     available: number;
     onHand?: number;
     locked?: number;
+    /** 委外加工回交入我方仓库的成品：锁定待该生产分支终期 QC 通过后放行（与来料 IQC 的 locked 同一机制，不另建检验任务）。 */
+    pendingBranchQc?: boolean;
     warehouseId?: string;
     batchNumber?: string;
     ownership?: 'Owned' | 'Transferred';
@@ -1180,7 +1182,7 @@ export function receiptReversalBlocker(root: MistState, receipt: FulfillmentRece
         if (root.fulfillment.stockMovements.some(m => m.stockId === stock.id && m.kind !== 'receive')) return '本次收货库存已产生后续变动，不能冲回';
         const iqcTask = root.fulfillment.qcTasks.find(t => t.kind === 'incoming' && t.incoming?.receiptId === receipt.id);
         if (iqcTask && (iqcTask.reportIds.length > 0 || iqcTask.incoming?.releasedAt)) return '本次来料已出检验报告或已放行结案，不能直接冲回';
-        if (iqcTask) {
+        if (iqcTask || stock.pendingBranchQc) {
             if ((stock.locked ?? 0) !== receipt.quantity || stock.available !== 0) return '本次收货待检库存余额已变化，不能冲回';
         } else if (stock.available !== receipt.quantity || (stock.locked ?? 0) > 0) {
             return '本次收货库存余额已变化，不能冲回';
@@ -1491,6 +1493,23 @@ function requireProductionQc(root: MistState, branch: MistProduction) {
 export function fulfillmentProductionQcPassed(root: MistState, branch: MistProduction): boolean {
     try { requireProductionQc(root, branch); return true; }
     catch { return false; }
+}
+/**
+ * H8：委外加工回交入我方仓库的成品，终期 QC 通过后放行锁定量。
+ * 门禁挂在该生产分支的终期 QC 上（复用 requireProductionQc），不另建来料检验任务，避免同一批货被两套检验重复锁死。
+ */
+export function releaseProcessingReturnStock(root: MistState, branchId: string, context: MistContext) {
+    const branch = root.productions.find(job => job.id === branchId);
+    if (!branch?.sourcePurchaseId || !fulfillmentProductionQcPassed(root, branch)) return;
+    const f = root.fulfillment;
+    for (const stock of f.stock.filter(row => row.pendingBranchQc && row.purchaseId === branch.sourcePurchaseId && (row.locked || 0) > 0)) {
+        const quantity = stock.locked || 0;
+        stock.locked = 0;
+        delete stock.pendingBranchQc;
+        addAtPosition(stock, quantity, stock.location);
+        f.stockMovements.push({ id: context.id(), stockId: stock.id, kind: 'unlock', quantity, location: stock.location, person: context.actorName, note: '终期 QC 通过，放行加工回交成品', at: context.now, actor: context.actorName });
+        audit(root, context, 'procurement', stock.purchaseId!, `加工回交成品 ${quantity} ${stock.unit} 终期 QC 通过，已放行可用`, { view: 'procurement', id: stock.purchaseId! }, notificationOwners(root, 'procurement', stock.purchaseId!));
+    }
 }
 /** Completion is an explicit quantity fact; a legacy lane or percentage cannot replace it. */
 export function fulfillmentProductionColumn(root: MistState, branch: MistProduction): MistProduction['col'] {
@@ -1813,7 +1832,13 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
     f.productionFacts ||= [];
     fulfillmentCommandPermission(command);
     if (command.type === 'fulfillment.production.intake' || command.type === 'fulfillment.production.observe' || command.type === 'fulfillment.production.intake.decide') return applyProductionIntake(root, command, ctx);
-    if (command.type === 'fulfillment.qc.dispose' || command.type === 'fulfillment.qc.concession.decide') return applyQcDispositionCommand(root, command, ctx);
+    if (command.type === 'fulfillment.qc.dispose' || command.type === 'fulfillment.qc.concession.decide') {
+        const result = applyQcDispositionCommand(root, command, ctx);
+        // 让步接收获批同样解除终期 QC 门禁，加工回交成品随之放行。
+        const task = root.fulfillment.qcTasks.find(row => row.id === result.id);
+        if (task?.source.kind === 'orderLine' && task.source.productionId) releaseProcessingReturnStock(root, task.source.productionId, ctx);
+        return result;
+    }
     if(command.type.startsWith('fulfillment.claimInventory.'))return applyClaimInventoryCommand(root,command as ClaimInventoryCommand,ctx);
     if ((STOCK_OPERATION_COMMANDS as readonly string[]).includes(command.type)) return applyStockOperation(root, command as StockOperationCommand, ctx);
     if (command.type === 'fulfillment.documents.generate' || command.type === 'fulfillment.documents.bl') return applyDocumentGeneration(root, command as DocumentGenerationCommand, ctx);
@@ -2186,6 +2211,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 const job = liveBranch(root, t.source.productionId);
                 if (p.result === 'reject')
                     job.risk = `QC 不通过：${opinion}`;
+                releaseProcessingReturnStock(root, job.id, ctx);
             }
             audit(root,ctx,'qc',t.id,`QC报告：${({ pass: '通过', conditional: '有保留通过', reject: '不通过' } as const)[p.result as MistQc['result']]}`,target(t.source),notificationOwners(root,'qc',t.id));
             return { id, taskId: t.id };
@@ -2220,6 +2246,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 const job = liveBranch(root, t.source.productionId);
                 if (job.risk?.startsWith('QC 不通过：'))
                     job.risk = '';
+                releaseProcessingReturnStock(root, job.id, ctx);
             }
             audit(root,ctx,'qc',t.id,`业务确认继续：${note}`,target(t.source),notificationOwners(root,'qc',t.id));
             return { id: t.id };
@@ -2771,14 +2798,18 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 const stockName = purchase.kind === 'processing' && !intermediate ? get(root.orderLines, purchase.lineId, '订单条目').name : purchase.description;
                 // Material received into stock on a contract that requires incoming inspection waits for IQC before it can be used.
                 const iqc = purchase.kind === 'material' && purchase.iqcRequired === true;
+                // H8：委外加工回交入我方仓库的成品锁定到该生产分支终期 QC 通过为止；没有生产分支的前道加工不在此列（其产出交下一道工厂）。
+                const branchQcHold = !iqc && purchase.kind === 'processing' && !!branch && !fulfillmentProductionQcPassed(root, branch);
+                const held = iqc || branchQcHold;
                 const lot = receiptLot(root, p, quantity, purchase.unit);
-                f.stock.push({ id: stockId, purchaseId: purchase.id, receiptId: id, orderId: purchase.orderId, lineId: purchase.lineId, name: stockName, unit: purchase.unit, quantity, available: iqc ? 0 : quantity, ...(iqc ? { locked: quantity, positions: [{ location, available: 0 }] } : {}), ...lot, location, owner: '公司', createdAt: ctx.now });
+                f.stock.push({ id: stockId, purchaseId: purchase.id, receiptId: id, orderId: purchase.orderId, lineId: purchase.lineId, name: stockName, unit: purchase.unit, quantity, available: held ? 0 : quantity, ...(held ? { locked: quantity, positions: [{ location, available: 0 }] } : {}), ...(branchQcHold ? { pendingBranchQc: true } : {}), ...lot, location, owner: '公司', createdAt: ctx.now });
                 f.stockMovements.push({ id: ctx.id(), stockId, kind: 'receive', quantity, location, person: purchase.supplier, note: evidence, at: ctx.now, actor: ctx.actorName });
                 if (iqc) {
                     const taskId = ctx.id();
                     f.qcTasks.push({ id: taskId, code: code('QC', f.qcTasks, ctx), source: { kind: 'orderLine', orderId: purchase.orderId, lineId: purchase.lineId }, domain: purchase.domain, kind: 'incoming', incoming: { receiptId: id, stockId, quantity, unit: purchase.unit, name: stockName }, factory: purchase.supplier, location, contact: '', due: platformBusinessDate(ctx.now), requestedBy: ctx.actorName, requesterId: ctx.actorId, assignee: '', state: 'pending', reportIds: [], createdAt: ctx.now });
                     audit(root, ctx, 'qc', taskId, `${purchase.code} 来料 ${quantity} ${purchase.unit} 待检验`, { view: 'qc-workbench', id: taskId });
                 }
+                if (branchQcHold) audit(root, ctx, 'procurement', purchase.id, `${purchase.code} 加工回交 ${quantity} ${purchase.unit} 待终期 QC，暂不可用`, { view: 'procurement', id: purchase.id }, notificationOwners(root, 'procurement', purchase.id));
             }
             audit(root,ctx,'procurement',purchase.id,`登记真实交付 ${quantity} ${purchase.unit}${purchase.received !== purchase.quantity ? ' · 数量差异待处理' : ''}`,{ view: 'orders/detail', id: purchase.orderId, orderLineId: purchase.lineId },notificationOwners(root,'procurement',purchase.id));
             return { id, purchaseId: purchase.id };
@@ -2796,6 +2827,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 if (iqcTask?.incoming) { iqcTask.incoming.releasedAt = ctx.now; iqcTask.state = 'reported'; }
                 stock.available = 0;
                 if (stock.locked !== undefined) stock.locked = 0;
+                delete stock.pendingBranchQc;
                 if (stock.onHand !== undefined) stock.onHand = 0;
                 if (stock.positions) stock.positions = [];
                 stockMovementId = ctx.id();

@@ -28,7 +28,7 @@ export const AGENT_AUDIT_FIELD_LABELS:Record<string,string>={
   deliveryDate:'交期',shipDate:'出运日期',departureDate:'离港日期',warehouseId:'仓库',location:'库位',batch:'批次',lot:'批号',trackingNo:'运单号',
   exchangeRate:'汇率',rate:'汇率',localAmount:'本币金额',foreignAmount:'外币金额',fee:'费用',deduction:'扣款',paymentId:'付款记录',requestId:'申请编号',
   attachments:'附件',fileIds:'附件',fileId:'附件',contact:'联系人',contactId:'联系人',remark:'备注',remarks:'备注',enabled:'启用',active:'在用',
-  price:'单价',confirmation:'确认记录',disputes:'争议',adjustReason:'抵扣调整原因',final:'最终结算',finalSettlement:'最终结算',isFinal:'最终结算',submittedBy:'提交人',submitterId:'提交人',suggestedPrepayment:'建议预付抵扣',
+  price:'单价',confirmation:'确认记录',disputes:'争议',disputeDecisions:'争议决策',disputeId:'争议',adjustReason:'抵扣调整原因',final:'最终结算',finalSettlement:'最终结算',isFinal:'最终结算',submittedBy:'提交人',submitterId:'提交人',suggestedPrepayment:'建议预付抵扣',
 };
 export type AgentAuditQuery = { scope?: 'mine' | 'company'; actorId?: string; source?: AgentAuditSource; phase?: AgentAuditPhase; proposalId?:string; agentSessionId?:string; since?: string; until?: string; cursor?: string; limit?: number };
 export type AgentAuditEntry = {
