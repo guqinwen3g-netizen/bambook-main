@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { applyMistCommand, createMistState, type MistContext, type MistState } from './mistWorkspace';
 import { riskSignals, pendingEscalation, getRiskReviews, riskEffectiveLevel } from './mistRisk';
+import { fabricStagedFixture } from '../mist/__tests__/fabricStaged';
 import { platformCommandPermission } from './mistPlatform';
 import { platformBusinessDate } from './mistPlatform';
 
@@ -29,6 +30,81 @@ describe('风险预警只从真实记录推出', () => {
     const sig = riskSignals(state, '2026-10-14').find(x => x.key === 'invoice-overdue:' + inv.id)!;
     expect(sig.level).toBe('critical'); expect(sig.basis).toContain(inv.currency); expect(sig.orderId).toBe(inv.orderId);
     inv.open = 0; expect(riskSignals(state, '2026-10-14').some(x => x.key === 'invoice-overdue:' + inv.id)).toBe(false);
+  });
+});
+
+describe('预警覆盖：交期无法核对、认证未登记、授信超限、委外超耗、样品逾期未还、客诉未处置', () => {
+  const day = '2026-10-14';
+  const production = (state: MistState, due: string, risk = '') => state.productions.push({ id: 'p-due', code: 'PR-DUE', orderId: state.orders[0].id, lineId: '', order: state.orders[0].code, name: '面料', factory: '染厂', qty: 100, due, pct: 30, img: 'fabric', col: 'sew', risk } as MistState['productions'][number]);
+  it('交期不是有效日期时不再静默：给出「交期无法核对」，不算逾期，且保留生产风险说明', () => {
+    const { state } = demo(); production(state, '2026/11/01', '工厂排期紧张');
+    const keys = () => riskSignals(state, day).map(x => x.key);
+    const invalid = riskSignals(state, day).find(x => x.key === 'production-due-invalid:p-due')!;
+    expect(invalid).toMatchObject({ type: 'delivery', level: 'warning', source: { kind: 'production', id: 'p-due' } }); expect(invalid.basis).toContain('2026/11/01');
+    expect(keys()).toContain('production-risk:p-due'); expect(keys()).not.toContain('production-late:p-due');
+    state.productions.find(p => p.id === 'p-due')!.due = '2026-02-30';
+    expect(keys()).toContain('production-due-invalid:p-due');
+    state.productions.find(p => p.id === 'p-due')!.due = '2026-10-01';
+    expect(keys()).toContain('production-late:p-due'); expect(keys()).not.toContain('production-due-invalid:p-due');
+  });
+  it('合作中未登记任何认证可见：有业务为警告、无业务为提示；登记认证或服务商不报', () => {
+    const { state } = demo();
+    const supplier = (id: string, type: string) => state.market!.suppliers.push({ id, code: id, name: id, type, country: '中国', address: '', capabilities: '', capacity: 0, capacityUnit: '', leadDays: 0, status: 'active', blockReason: '', contacts: [], fileIds: [], note: '', createdAt: '2026-10-01T00:00:00Z', updatedAt: '2026-10-01T00:00:00Z' } as MistState['market']['suppliers'][number]);
+    supplier('sup-nocert', '染整'); supplier('sup-service', '服务商');
+    const signal = (id: string) => riskSignals(state, day).find(x => x.key === 'cert-missing:' + id);
+    expect(signal('sup-nocert')).toMatchObject({ type: 'compliance', level: 'info', source: { kind: 'supplier', id: 'sup-nocert' } });
+    expect(signal('sup-service')).toBeUndefined();
+    state.fulfillment!.purchases.push({ id: 'po-nocert', supplierId: 'sup-nocert', state: 'approved', quantity: 100, received: 40 } as MistState['fulfillment']['purchases'][number]);
+    expect(signal('sup-nocert')).toMatchObject({ level: 'warning' }); expect(signal('sup-nocert')!.basis).toContain('在手采购 1 张');
+    state.market!.suppliers.find(s => s.id === 'sup-nocert')!.certificates = [{ id: 'cert-1', name: 'GOTS', number: 'G-1', issuer: 'CU', validUntil: '2027-10-01', fileIds: [], updatedAt: '2026-10-01T00:00:00Z' }];
+    expect(signal('sup-nocert')).toBeUndefined();
+  });
+  it('客户授信超限：只比同币种已确认应收；额度内、跨币种与待财务确认票据不计', () => {
+    const { state } = demo();
+    state.customers.push({ id: 'c-credit', name: '授信客户', code: 'CC', country: '', city: '', industry: '', owner: '顾言', ownerId: 'id-顾言', grade: '', currency: 'USD', terms: '', incoterm: '', categories: '', creditLimit: 1000, since: '' });
+    const invoice = (id: string, open: number, currency = 'USD', extra: Record<string, unknown> = {}) => state.invoices.push({ id, code: id, orderId: '', order: '', customer: '授信客户', customerId: 'c-credit', due: '2026-12-01', amount: open, open, currency, ...extra } as MistState['invoices'][number]);
+    const over = () => riskSignals(state, day).find(x => x.key === 'credit-over:c-credit');
+    invoice('inv-1', 600); invoice('inv-2', 500); invoice('inv-cny', 9000, 'CNY'); invoice('inv-pending', 900, 'USD', { financeStatus: 'pending' });
+    expect(over()).toMatchObject({ type: 'credit', level: 'warning', source: { kind: 'customer', id: 'c-credit' } });
+    expect(over()!.basis).toContain('USD 1100.00'); expect(over()!.basis).toContain('超出 100.00');
+    state.invoices.find(i => i.id === 'inv-2')!.open = 300;
+    expect(over()).toBeUndefined();
+    state.customers.find(c => c.id === 'c-credit')!.creditLimit = 0;
+    expect(over()).toBeUndefined();
+  });
+  it('委外超耗未带入结算时预警；约定内不报，争议已带入待复核结算后不重复报警', () => {
+    type Staged = ReturnType<typeof fabricStagedFixture>;
+    const count = (f: Staged) => f.run({ type: 'fulfillment.materials.confirm', payload: { kind: 'direct', id: f.deliver(), acceptedQuantity: 3800, rejectedQuantity: 0, expectedReceivingRevision: 0, evidence: '染厂验坯' } });
+    const receive = (f: Staged, quantity: number) => f.run({ type: 'fulfillment.procurement.receive', payload: { id: f.dyeing, quantity, rejected: 0, destination: 'warehouse', location: '上海仓', date: '2026-10-13', evidence: '码单', fileIds: [] } }).id!;
+    const over = (f: Staged) => riskSignals(f.state, '2026-10-13').find(x => x.key === 'over-loss:' + f.dyeing);
+    const within = fabricStagedFixture({ lossPercent: 5 }); count(within); within.release(); receive(within, 3610);
+    expect(over(within)).toBeUndefined();
+    const f = fabricStagedFixture({ lossPercent: 5 }); count(f); f.release();
+    const receiptId = receive(f, 3550);
+    expect(over(f)).toMatchObject({ type: 'quality', level: 'warning', source: { kind: 'supplier', id: 'dyer' } }); expect(over(f)!.basis).toContain('516.34');
+    f.run({ type: 'payable.settlement.submit', payload: { purchaseId: f.dyeing, receiptIds: [receiptId], final: true } });
+    expect(f.state.payables!.settlements!.some(x => x.purchaseId === f.dyeing && x.disputes.some(d => d.overLoss))).toBe(true);
+    expect(over(f)).toBeUndefined();
+  });
+  it('样品逾期未还：预计归还日已过且仍有未还量才报；还清或非订单来源不报', () => {
+    const { state } = demo(); const order = state.orders[0];
+    const sample = (id: string, source: unknown) => state.fulfillment!.samples.push({ id, code: id, name: '先锋样', category: '面料', form: '米样', unit: '米', quantity: 5, available: 0, location: '版房', size: '', color: '', source, fileIds: [], note: '', createdAt: '2026-10-01T00:00:00Z' } as MistState['fulfillment']['samples'][number]);
+    const lend = (id: string, sampleId: string, expectedReturn: string) => state.fulfillment!.sampleMovements.push({ id, sampleId, kind: 'lend', quantity: 5, person: '沈禾', location: '版房', note: '', at: '2026-10-01T02:00:00Z', actor: '顾言', expectedReturn } as MistState['fulfillment']['sampleMovements'][number]);
+    const overdue = (id: string) => riskSignals(state, day).find(x => x.key === 'sample-overdue:' + id);
+    sample('smp-1', { kind: 'orderLine', orderId: order.id, lineId: '' }); lend('lend-1', 'smp-1', '2026-10-05');
+    expect(overdue('lend-1')).toMatchObject({ type: 'other', level: 'warning', source: { kind: 'order', id: order.id } }); expect(overdue('lend-1')!.basis).toContain('5 米');
+    state.fulfillment!.sampleMovements.push({ id: 'ret-1', sampleId: 'smp-1', kind: 'return', loanId: 'lend-1', quantity: 5, person: '沈禾', location: '版房', note: '', at: '2026-10-10T02:00:00Z', actor: '顾言' } as MistState['fulfillment']['sampleMovements'][number]);
+    expect(overdue('lend-1')).toBeUndefined();
+    sample('smp-2', { kind: 'manual', description: '客户来样' }); lend('lend-2', 'smp-2', '2026-10-05');
+    expect(overdue('lend-2')).toBeUndefined();
+  });
+  it('客诉已登记但尚无处置才报；形成处置后消失', () => {
+    const { state } = demo(); const order = state.orders[0];
+    state.platform!.claims.push({ id: 'clm-1', code: 'CLM-1', orderId: order.id, invoiceId: '', problem: '色差超标', fileIds: [], state: 'Registered', createdAt: '2026-10-01T02:00:00Z', dispositions: [] } as MistState['platform']['claims'][number]);
+    const unhandled = () => riskSignals(state, day).find(x => x.key === 'claim-unhandled:clm-1');
+    expect(unhandled()).toMatchObject({ type: 'other', level: 'warning', source: { kind: 'order', id: order.id } }); expect(unhandled()!.basis).toContain('色差超标');
+    state.platform!.claims[0].dispositions.push({ id: 'd-1', state: 'Draft' } as never);
+    expect(unhandled()).toBeUndefined();
   });
 });
 

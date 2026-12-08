@@ -2,7 +2,9 @@ import {notifyMist} from './mistNotifications';
 import { isCalendarDay } from './mistBusinessClock';
 /**
  * 风险管理与合规（CAP-risks-01/02 · G69）。
- * - 预警（signal）只从真实记录推出：逾期应收、往来冻结、供应商认证 / 暂停、QC 不通过、生产逾期或风险说明、信用证效期 / 交单期 / 不符点与已收款未登记来证。
+ * - 预警（signal）只从真实记录推出：逾期应收、客户授信超限、往来冻结、供应商认证到期 / 未登记 / 暂停、
+ *   QC 不通过、生产逾期或风险说明（含交期无法核对）、委外超耗未带入结算、样品逾期未还、客诉已登记未处置、
+ *   信用证效期 / 交单期 / 不符点与已收款未登记来证。
  *   预警不改任何来源记录，不自动冻结付款、删单或改 QC / 账务 / 审批；处理回到原记录。
  * - 风险登记：单一主负责人；同一来源预警只允许一条未关闭风险（合并提醒）。
  *   新发现 → 已接手 → 处理中（处置方案）→ 已升级（适用审批人受控授权 / 继续阻断）→ 已关闭（关闭依据，可回读）。
@@ -10,11 +12,13 @@ import { isCalendarDay } from './mistBusinessClock';
  *   低风险（提示 / 警告）由处理人直接关闭；高风险（严重，含来源预警升级后的当前等级）的关闭、豁免、带风险放行
  *   只能提交申请，由申请人所在部门主管在统一审批中答复，结果写回原风险。审批人由服务端按部门路由确定，不能自审。
  */
-import { MistCommandError, isActiveMistInvoice, type MistContext, type MistState } from './mistWorkspace';
+import { MistCommandError, isActiveMistInvoice, isRecognizedMistInvoice, type MistContext, type MistState } from './mistWorkspace';
 import { lcAvailableMinor, lcPresentationDeadline, lcPresentationSourceProblem, lcStatus, readLetterOfCredits } from './mistLetterOfCredit';
-import { supplierStatusOn } from './mistSupplierStatus';
-import { mistInvoiceCustomerName } from './mistOpeningBalance';
+import { isServiceSupplier, supplierStatusOn } from './mistSupplierStatus';
+import { mistInvoiceCustomerId, mistInvoiceCustomerName } from './mistOpeningBalance';
 import { reviewDecision, type MistReviewTask } from './mistReview';
+import { fabricStageBalance, isFabricProcessing } from './mistFabricStage';
+import { sampleLoanRemaining } from './mistFulfillment';
 
 export type RiskType = 'credit' | 'compliance' | 'quality' | 'delivery' | 'other';
 export type RiskSourceKind = 'order' | 'invoice' | 'customer' | 'supplier' | 'production' | 'relation';
@@ -140,15 +144,71 @@ export function riskSignals(state: MistState | null, day: string): RiskSignal[] 
       const open = (state.fulfillment?.purchases || []).filter(p => p.supplierId === s.id && p.state !== 'rejected' && p.state !== 'cancelled' && p.received < p.quantity).length;
       if (open) out.push({ key: `supplier-${now}:${s.id}`, type: 'compliance', level: now === 'blocked' ? 'critical' : 'warning', title: `${s.name} 已${now === 'blocked' ? '停用' : '暂停'}，仍有 ${open} 张在途采购`, basis: `${s.blockReason || '未填原因'}${s.statusFrom ? `（${s.statusFrom} 起）` : ''}。在途采购需逐张确认继续或转厂。`, source: { kind: 'supplier', id: s.id, label: s.name }, orderId: '', since: s.statusFrom || day });
     }
+    // M14：合作中却没有任何认证记录时，认证到期规则永远无从触发；未登记本身必须可见。服务商不做货物 / 加工采购，不适用。
+    else if (!isServiceSupplier(s) && !(s.certificates || []).length) {
+      const rows = (state.fulfillment?.purchases || []).filter(p => p.supplierId === s.id && p.state !== 'rejected' && p.state !== 'cancelled');
+      const open = rows.filter(p => p.received < p.quantity).length, received = rows.filter(p => p.received > 0).length;
+      out.push({ key: 'cert-missing:' + s.id, type: 'compliance', level: open || received ? 'warning' : 'info', title: `${s.name} 未登记任何认证`, basis: open || received ? `合作中，未登记任何资质 / 认证；在手采购 ${open} 张、已收货合同 ${received} 张。请索取并登记认证后再继续下单。` : '合作中，未登记任何资质 / 认证；当前没有在手采购与收货，下单前请先登记。', source: { kind: 'supplier', id: s.id, label: s.name }, orderId: '', since: day });
+    }
   }
   for (const p of state.productions) {
     if (p.closed) continue;
     const order = state.orders.find(o => o.id === p.orderId), label = p.code + ' · ' + (order?.code || p.order);
     if (p.risk?.startsWith('QC 不通过')) { out.push({ key: 'qc-nok:' + p.id, type: 'quality', level: 'critical', title: `${p.name} QC 不通过`, basis: p.risk, source: { kind: 'production', id: p.id, label }, orderId: p.orderId, since: day }); continue; }
     if (p.col === 'done') continue;
-    const late = /^\d{4}-\d{2}-\d{2}$/.test(p.due) ? days(p.due, day) : 0;
+    const note: RiskSignal | null = p.risk?.trim() ? { key: 'production-risk:' + p.id, type: 'delivery', level: 'info', title: `${p.name} 生产风险说明`, basis: `${p.factory} · 交期 ${p.due} · ${p.risk}`, source: { kind: 'production', id: p.id, label }, orderId: p.orderId, since: day } : null;
+    if (!isCalendarDay(p.due)) {
+      // 交期不是有效日期时不能静默当作未逾期：交期预警无法计算，须明确提示去生产分支更正。
+      out.push({ key: 'production-due-invalid:' + p.id, type: 'delivery', level: 'warning', title: `${p.name} 交期无法核对`, basis: `${p.factory} · 交期「${p.due || '未填写'}」不是有效日期（YYYY-MM-DD），无法判断是否逾期；请在生产分支更正交期。`, source: { kind: 'production', id: p.id, label }, orderId: p.orderId, since: day });
+      if (note) out.push(note);
+      continue;
+    }
+    const late = days(p.due, day);
     if (late > 0) out.push({ key: 'production-late:' + p.id, type: 'delivery', level: late > 7 ? 'critical' : 'warning', title: `${p.name} 超过工厂交期 ${late} 天`, basis: `${p.factory} · 交期 ${p.due} · 进度 ${p.pct}%${p.risk ? ' · ' + p.risk : ''}`, source: { kind: 'production', id: p.id, label }, orderId: p.orderId, since: p.due });
-    else if (p.risk?.trim()) out.push({ key: 'production-risk:' + p.id, type: 'delivery', level: 'info', title: `${p.name} 生产风险说明`, basis: `${p.factory} · 交期 ${p.due} · ${p.risk}`, source: { kind: 'production', id: p.id, label }, orderId: p.orderId, since: day });
+    else if (note) out.push(note);
+  }
+  // 客户授信超限：只比同币种、已确认（不含待财务确认 / 已驳回 / 已作废）的应收余额，跨币种不换算；额度为 0 表示未授信。
+  {
+    const currencyOf = new Map(state.customers.map(c => [c.id, c.currency])), exposure = new Map<string, { cents: number; count: number }>();
+    for (const i of state.invoices) {
+      if (!isRecognizedMistInvoice(i) || !(i.open > 0)) continue;
+      const customerId = mistInvoiceCustomerId(state, i);
+      if (!customerId || currencyOf.get(customerId) !== i.currency) continue;
+      const row = exposure.get(customerId) || { cents: 0, count: 0 };
+      row.cents += Math.round(i.open * 100); row.count += 1; exposure.set(customerId, row);
+    }
+    for (const c of state.customers) {
+      const limit = Math.round(c.creditLimit * 100), open = exposure.get(c.id);
+      if (!(limit > 0) || !open || open.cents <= limit) continue;
+      out.push({ key: 'credit-over:' + c.id, type: 'credit', level: 'warning', title: `${c.name} 应收超出授信额度`, basis: `已确认应收 ${c.currency} ${(open.cents / 100).toFixed(2)}（${open.count} 张票据），授信额度 ${c.currency} ${(limit / 100).toFixed(2)}，超出 ${((open.cents - limit) / 100).toFixed(2)}；只计同币种已确认应收，未换算。`, source: { kind: 'customer', id: c.id, label: c.name }, orderId: '', since: day });
+    }
+  }
+  // 委外超耗：与采购详情、结算复核同一口径（fabricStageBalance）。已带入待复核 / 已确认结算的超耗争议由财务在结算复核逐笔决策，这里不再重复报警。
+  for (const po of state.fulfillment?.purchases || []) {
+    if (!isFabricProcessing(po) || po.state === 'rejected' || po.state === 'cancelled') continue;
+    const b = fabricStageBalance(state, po.id);
+    if (!b?.lossCost || !(b.lossCost.overAmount > 0)) continue;
+    if ((state.payables?.settlements || []).some(x => x.purchaseId === po.id && (x.state === 'pending' || x.state === 'confirmed') && (x.disputes || []).some(d => d.overLoss))) continue;
+    out.push({ key: 'over-loss:' + po.id, type: 'quality', level: 'warning', title: `${po.code} 加工损耗 ${b.lossPercent}% 超出约定 ${b.agreedLossPercent}%`, basis: `超出 ${b.lossCost.overQuantity} ${b.unit}，建议扣款 ${b.lossCost.currency} ${b.lossCost.overAmount.toFixed(2)}；尚未带入任何结算，提交结算时须带出超耗争议由财务逐笔决策。`, source: { kind: 'supplier', id: po.supplierId, label: po.supplier }, orderId: po.orderId, since: day });
+  }
+  // 样品逾期未还：借出时登记的预计归还日已过且仍有未还量；只有订单来源的样品能登记为订单风险。
+  for (const m of state.fulfillment?.sampleMovements || []) {
+    if (m.kind !== 'lend' || !isCalendarDay(m.expectedReturn) || m.expectedReturn >= day) continue;
+    const left = sampleLoanRemaining(state, m.id);
+    if (!(left > 0)) continue;
+    const sample = (state.fulfillment?.samples || []).find(s => s.id === m.sampleId), src = sample?.source;
+    if (!sample || !src || src.kind !== 'orderLine') continue;
+    const order = state.orders.find(o => o.id === src.orderId);
+    if (!order) continue;
+    out.push({ key: 'sample-overdue:' + m.id, type: 'other', level: 'warning', title: `${sample.name} 样品逾期未还 ${days(m.expectedReturn, day)} 天`, basis: `${riskBusinessDay(m.at)} 借出 ${m.quantity} ${sample.unit} 给 ${m.person}，预计归还日 ${m.expectedReturn}，仍有 ${left} ${sample.unit} 未还。`, source: { kind: 'order', id: order.id, label: order.code + ' · ' + order.customer }, orderId: order.id, since: m.expectedReturn });
+  }
+  // 客诉已登记但尚无任何处置：客户问题已成立而我方未给出折让 / 退货退款 / 换货补发 / 返修方案。
+  for (const claim of state.platform?.claims || []) {
+    if (claim.state !== 'Registered' || claim.dispositions.length) continue;
+    const order = state.orders.find(o => o.id === claim.orderId);
+    if (!order) continue;
+    const problem = claim.problem.length > 200 ? claim.problem.slice(0, 200) + '…' : claim.problem, since = riskBusinessDay(claim.createdAt);
+    out.push({ key: 'claim-unhandled:' + claim.id, type: 'other', level: 'warning', title: `${claim.code} 客诉已登记但尚无处置`, basis: `${since} 登记：${problem}。尚未形成任何处置方案。`, source: { kind: 'order', id: order.id, label: order.code + ' · ' + order.customer }, orderId: order.id, since });
   }
   out.push(...letterOfCreditSignals(state, day));
   const rank = { critical: 0, warning: 1, info: 2 };
