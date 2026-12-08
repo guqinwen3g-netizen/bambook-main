@@ -50,9 +50,10 @@ describe('落点普查 · 不许留第二份顺序', () => {
     expect(routeSrc.match(/req\.cookies\?\.\[COOKIE_NAME\] \|\| bearer/g)?.length ?? 0).toBe(0);
   });
 
-  it('原三处、refresh、当前设备及所有设备退出、公司列表与切换公司都调用同一份实现', () => {
+  it('原三处、refresh、当前设备及所有设备退出、公司列表、切换公司与换绑邮箱都调用同一份实现', () => {
     // 当前设备退出也必须沿同一凭据选择规则，不以被动 cookie 覆盖显式身份。
-    expect(routeSrc.match(/pickRequestToken\(req\)/g)?.length ?? 0).toBe(8);
+    // 第 9 处落点是 80bc5465 新增的 POST /change-email，同样走 pickRequestToken，没有第二份顺序。
+    expect(routeSrc.match(/pickRequestToken\(req\)/g)?.length ?? 0).toBe(9);
   });
 
   it('中间件自己也住在这份实现里（规则不再散在两个文件）', () => {
