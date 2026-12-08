@@ -27,35 +27,42 @@ const LETTERS = Object.keys(SAMPLE_SIZE);
 export const AQL_LEVELS = ['0.65', '1.0', '1.5', '2.5', '4.0', '6.5'] as const;
 export type AqlLevel = typeof AQL_LEVELS[number];
 /**
- * Master table II-A, single normal sampling. In each AQL column the diagonal reads 0/1, ↑, 1/2, 2/3, 3/4, 5/6, 7/8, 10/11, 14/15, 21/22,
- * then ↑ for larger rows; rows before the 0/1 cell carry ↓. FIRST_LETTER is the row holding 0/1 for each AQL.
+ * Master table II-A, single normal sampling. Each AQL column starts at the row holding 0/1 (FIRST_LETTER) and then reads down the
+ * rows 0/1, 0/1, 1/2, 1/2, 2/3, 3/4, 5/6, 7/8, 10/11, 14/15, 21/22 — the first two plans repeat because the AQL series and the
+ * sample-size series step at different ratios. Rows above the first plan carry ↓ (use the first plan below, 100 % inspection when
+ * that sample size reaches the lot); rows past 21/22 carry ↑ (use the last plan above).
  */
-const AC_BY_OFFSET: Record<number, number> = { 0: 0, 2: 1, 3: 2, 4: 3, 5: 5, 6: 7, 7: 10, 8: 14, 9: 21 };
-const FIRST_LETTER: Record<AqlLevel, string> = { '0.65': 'G', '1.0': 'F', '1.5': 'E', '2.5': 'D', '4.0': 'C', '6.5': 'B' };
+const AC_BY_ROW: number[] = [0, 0, 1, 1, 2, 3, 5, 7, 10, 14, 21];
+const FIRST_LETTER: Record<AqlLevel, string> = { '0.65': 'F', '1.0': 'E', '1.5': 'D', '2.5': 'C', '4.0': 'B', '6.5': 'A' };
 
 export type AqlPlan = { lotSize: number; letter: string; sampleSize: number; aql: AqlLevel; accept: number; reject: number };
-/** Single normal sampling plan for one AQL; arrow cells resolve to the plan they point at, and small lots are inspected 100%. */
+/** Plan for one AQL read on a given code-letter row; arrow cells resolve to the plan they point at, and small lots are inspected 100%. */
+function planAtRow(letterIndex: number, lotSize: number, aql: AqlLevel): AqlPlan {
+  const first = LETTERS.indexOf(FIRST_LETTER[aql]), lastRow = Math.min(AC_BY_ROW.length - 1, LETTERS.length - 1 - first);
+  const row = Math.max(0, Math.min(letterIndex - first, lastRow)); // ↓ above the first plan, ↑ past the last one
+  const letter = LETTERS[first + row], accept = AC_BY_ROW[row];
+  return { lotSize, letter, sampleSize: Math.min(SAMPLE_SIZE[letter], lotSize), aql, accept, reject: accept + 1 };
+}
+/** Single normal sampling plan for one AQL at general inspection level II. */
 export function aqlPlan(lotSize: number, aql: AqlLevel): AqlPlan {
   if (!Number.isSafeInteger(lotSize) || lotSize < 2) fail('批量须为 2 以上的整数');
   if (!(AQL_LEVELS as readonly string[]).includes(aql)) fail('AQL 等级无效');
-  const first = LETTERS.indexOf(FIRST_LETTER[aql]), lotIndex = LETTERS.indexOf(LOT_LETTERS.find(([max]) => lotSize <= max)![1]);
-  let offset = lotIndex - first;
-  if (offset < 0 || offset === 1) offset = 0; // ↓ before the first plan, ↑ right after it
-  if (offset > 9) offset = 9;                  // ↑ beyond Ac 21
-  const letter = LETTERS[first + offset], accept = AC_BY_OFFSET[offset];
-  const sampleSize = Math.min(SAMPLE_SIZE[letter], lotSize);
-  return { lotSize, letter, sampleSize, aql, accept, reject: accept + 1 };
+  return planAtRow(LETTERS.indexOf(LOT_LETTERS.find(([max]) => lotSize <= max)![1]), lotSize, aql);
 }
 
 export type AqlInspection = { lotSize: number; majorAql: AqlLevel; minorAql: AqlLevel; inspected: number; critical: number; major: number; minor: number; defects: string };
-export type AqlOutcome = { major: AqlPlan; minor: AqlPlan; sampleSize: number; result: 'pass' | 'reject'; reasons: string[] };
+export type AqlOutcome = { letter: string; major: AqlPlan; minor: AqlPlan; sampleSize: number; result: 'pass' | 'reject'; reasons: string[] };
 export function aqlOutcome(input: AqlInspection): AqlOutcome {
-  const major = aqlPlan(input.lotSize, input.majorAql), minor = aqlPlan(input.lotSize, input.minorAql);
-  const sampleSize = Math.max(major.sampleSize, minor.sampleSize), reasons: string[] = [];
+  const own = [aqlPlan(input.lotSize, input.majorAql), aqlPlan(input.lotSize, input.minorAql)];
+  // One sample serves both classes: draw the larger plan's code letter and read each AQL's Ac/Re on that row, so the
+  // sample size on the report always belongs to the same row as the acceptance numbers.
+  const letterIndex = Math.max(...own.map(plan => LETTERS.indexOf(plan.letter)));
+  const major = planAtRow(letterIndex, input.lotSize, input.majorAql), minor = planAtRow(letterIndex, input.lotSize, input.minorAql);
+  const drawn = major.sampleSize >= minor.sampleSize ? major : minor, sampleSize = drawn.sampleSize, reasons: string[] = [];
   if (input.critical > 0) reasons.push(`致命缺陷 ${input.critical} 件（零容忍）`);
   if (input.major >= major.reject) reasons.push(`严重缺陷 ${input.major} 件 ≥ 拒收数 ${major.reject}`);
   if (input.minor >= minor.reject) reasons.push(`轻微缺陷 ${input.minor} 件 ≥ 拒收数 ${minor.reject}`);
-  return { major, minor, sampleSize, result: reasons.length ? 'reject' : 'pass', reasons };
+  return { letter: drawn.letter, major, minor, sampleSize, result: reasons.length ? 'reject' : 'pass', reasons };
 }
 const count = (value: unknown, label: string) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : fail(`${label}须为非负整数`);
 export function normalizeAql(input: unknown): AqlInspection {

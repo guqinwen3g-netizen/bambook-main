@@ -27,7 +27,7 @@ export function AqlCard({ value, onChange, unit = '件' }: { value: AqlDraft; on
       <Field label={uiText('缺陷内容与部位')} full><TextArea aria-label={uiText('缺陷内容与部位')} value={value.defects} onChange={e => set({ defects: e.target.value })} /></Field>
     </FormGrid>
     {outcome && <Facts cols={2} items={[
-      { label: '应抽样本', value: `${outcome.sampleSize} ${unit}（字码 ${outcome.major.letter}）` },
+      { label: '应抽样本', value: `${outcome.sampleSize} ${unit}（字码 ${outcome.letter}）` },
       { label: '严重 Ac / Re', value: `${outcome.major.accept} / ${outcome.major.reject}` },
       { label: '轻微 Ac / Re', value: `${outcome.minor.accept} / ${outcome.minor.reject}` },
       { label: '抽样判定', value: <Pill tone={outcome.result === 'pass' ? 'ok' : 'bad'}>{uiText(outcome.result === 'pass' ? '允收' : '拒收')}</Pill> },

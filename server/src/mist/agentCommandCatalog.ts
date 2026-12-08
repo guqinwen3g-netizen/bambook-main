@@ -1156,7 +1156,7 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
    "MistQc": "{ result: 'pass' | 'conditional' | 'reject'; reviewer: string; reviewedAt: string; report: string; opinion: string; fabricMeasurements?:Array<{property:string;actual:number;unit:string}>; measurements?: Array<{ point: string; standard: number; actual: number; tolerance: number }>; appearanceDefects?: number; }",
    "FulfillmentQcReport": "{ id: string; location?: string; taskId: string; result: MistQc['result']; report: string; opinion: string; measurements: NonNullable<MistQc['measurements']>; fabricMeasurements?: NonNullable<MistQc['fabricMeasurements']>; fileIds: string[]; reviewer: string; reviewedAt: string; previousReportId?: string; scopeRevision?: number; sizeChecks?: Array<{ size: string; inspected: number; result: 'pass' | 'reject'; evidence: string }>; aql?: AqlInspection & { outcome: AqlOutcome }; fabricInspection?: FabricInspection & { outcome: FabricOutcome }; }",
    "AqlInspection": "{ lotSize: number; majorAql: AqlLevel; minorAql: AqlLevel; inspected: number; critical: number; major: number; minor: number; defects: string }",
-   "AqlOutcome": "{ major: AqlPlan; minor: AqlPlan; sampleSize: number; result: 'pass' | 'reject'; reasons: string[] }",
+   "AqlOutcome": "{ letter: string; major: AqlPlan; minor: AqlPlan; sampleSize: number; result: 'pass' | 'reject'; reasons: string[] }",
    "FabricInspection": "{ widthInches: number; limit: number; rolls: FabricRoll[]; lab: FabricLab }",
    "FabricOutcome": "{ totalYards: number; totalPoints: number; pointsPer100: number; rejectedRolls: string[]; result: 'pass' | 'reject'; reasons: string[] }"
   },
