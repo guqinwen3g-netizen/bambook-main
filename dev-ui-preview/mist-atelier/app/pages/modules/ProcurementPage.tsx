@@ -229,8 +229,9 @@ export function ProcurementPage() {
         ...(pendingTransfers.length ? [{ ...field('factoryTransferId', '对应工厂发仓在途', 'select', false, [emptyOption, ...pendingTransfers.map(t => ({ value: t.value, label: t.label }))]), when: inWarehouse }] : []),
         ...(warehouses.length ? [{ ...field('warehouseId', '入库仓库', 'select', true, [emptyOption, ...warehouses]), when: inWarehouse }] : []), field('location', '实际交接地点'), field('date', '实际交付日', 'date'),
         ...(p.domain === 'fabric' ? [{ ...field('dyeLot', '缸号', 'text', false), when: inWarehouse }, { ...field('shade', '色号', 'text', false), when: inWarehouse }, { ...field('rolls', '码单（逐卷明细）', 'rolls', false), syncQuantityKey: 'quantity', when: inWarehouse }] : []),
-        field('evidence', '点数与交接依据', 'textarea'), field('files', '送货单 / 码单', 'files', false)],
-      initialValues: { quantity: pendingTransfers.length === 1 ? pendingTransfers[0].left : Math.max(0, round(p.quantity - p.received)), rejected: 0, destination: (p.kind === 'processing' && !fabricProcessing) || (!!p.stageTerms?.deliverToSupplierId && linked && targets.length > 0) ? 'supplier' : 'warehouse', location: p.destination, date: today(), evidence: '', files: '', targetProductionId: targets.length === 1 ? targets[0].value : '', factoryTransferId: pendingTransfers.length === 1 ? pendingTransfers[0].value : '', warehouseId: pendingTransfers.length === 1 ? pendingTransfers[0].warehouseId : warehouses.length === 1 ? warehouses[0].value : '', dyeLot: '', shade: '', rolls: '' },
+        field('evidence', '点数与交接依据', 'textarea'), field('files', '送货单 / 码单', 'files', false),
+        ...(p.kind === 'material' && p.iqcRequired === true ? [{ ...field('contact', '现场联系人', 'text', false), when: inWarehouse }] : [])],
+      initialValues: { quantity: pendingTransfers.length === 1 ? pendingTransfers[0].left : Math.max(0, round(p.quantity - p.received)), rejected: 0, destination: (p.kind === 'processing' && !fabricProcessing) || (!!p.stageTerms?.deliverToSupplierId && linked && targets.length > 0) ? 'supplier' : 'warehouse', location: p.destination, date: today(), evidence: '', files: '', contact: '', targetProductionId: targets.length === 1 ? targets[0].value : '', factoryTransferId: pendingTransfers.length === 1 ? pendingTransfers[0].value : '', warehouseId: pendingTransfers.length === 1 ? pendingTransfers[0].warehouseId : warehouses.length === 1 ? warehouses[0].value : '', dyeLot: '', shade: '', rolls: '' },
       derive: (key, value, all) => {
         const warehouseName = (id: string) => {
           const found = state?.fulfillment.warehouses.find(w => w.id === id);
@@ -260,7 +261,7 @@ export function ProcurementPage() {
         const rolls = destination === 'warehouse' ? parseRolls(text(values, 'rolls')) : undefined;
         const transferId = destination === 'warehouse' ? text(values, 'factoryTransferId') : '';
         const lot = destination !== 'warehouse' ? {} : { ...(transferId ? { factoryTransferId: transferId } : {}), ...(text(values, 'warehouseId') ? { warehouseId: text(values, 'warehouseId') } : {}), ...(text(values, 'dyeLot').trim() ? { dyeLot: text(values, 'dyeLot').trim() } : {}), ...(text(values, 'shade').trim() ? { shade: text(values, 'shade').trim() } : {}), ...(rolls ? { rolls } : {}) };
-        return linked && destination === 'supplier' && quantity > 0 ? run({ type: 'fulfillment.materials.deliver', payload: { ...payload, ...deliveryTargetPayload(text(values, 'targetProductionId')) } }) : run({ type: 'fulfillment.procurement.receive', payload: { ...payload, destination, ...lot } });
+        return linked && destination === 'supplier' && quantity > 0 ? run({ type: 'fulfillment.materials.deliver', payload: { ...payload, ...deliveryTargetPayload(text(values, 'targetProductionId')) } }) : run({ type: 'fulfillment.procurement.receive', payload: { ...payload, destination, ...lot, ...(destination === 'warehouse' && text(values, 'contact').trim() ? { contact: text(values, 'contact').trim() } : {}) } });
       },
     };
   };

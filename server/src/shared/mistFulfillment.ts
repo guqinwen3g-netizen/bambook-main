@@ -760,6 +760,8 @@ export type FulfillmentCommand = ProductionIntakeCommand | ReplacementExportComm
         date: string;
         evidence: string;
         fileIds: string[];
+        /** On-site contact for the incoming inspection task this receipt opens (IQC contracts only). */
+        contact?: string;
     };
 } | {
     type: 'fulfillment.procurement.receive.reverse';
@@ -2724,7 +2726,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const completion = production && fulfillmentProductionFact(root, production.id)?.completion;
             const intermediate = isFabricIntermediateProcessing(purchase);
             if (production && (purchase.kind === 'processing' || purchase.domain === 'garment' && purchase.kind === 'finished')) requireProductionRelease(root, production, ctx);
-            const quantity = qty(p.quantity, '实收数量', true), rejected = qty(p.rejected, '拒收数量', true), location = text(p.location, '实际收货地点'), date = day(p.date, '收货日期'), evidence = text(p.evidence, '交接依据'), fileIds = files(root, p.fileIds);
+            const quantity = qty(p.quantity, '实收数量', true), rejected = qty(p.rejected, '拒收数量', true), location = text(p.location, '实际收货地点'), date = day(p.date, '收货日期'), evidence = text(p.evidence, '交接依据'), fileIds = files(root, p.fileIds), contact = p.contact === undefined ? '' : text(p.contact, '现场联系人', false, 120);
             const order = get(root.orders, purchase.orderId, '订单');
             for (const [value,label] of [[quantity,'实收数量'],[rejected,'拒收数量']] as const) {
                 const problem = garmentDeliveryQuantityProblem(order,purchase.kind,value,label);
@@ -2776,7 +2778,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 f.stockMovements.push({ id: ctx.id(), stockId, kind: 'receive', quantity, location, person: purchase.supplier, note: evidence, at: ctx.now, actor: ctx.actorName });
                 if (iqc) {
                     const taskId = ctx.id();
-                    f.qcTasks.push({ id: taskId, code: code('QC', f.qcTasks, ctx), source: { kind: 'orderLine', orderId: purchase.orderId, lineId: purchase.lineId }, domain: purchase.domain, kind: 'incoming', incoming: { receiptId: id, stockId, quantity, unit: purchase.unit, name: stockName }, factory: purchase.supplier, location, contact: '', due: platformBusinessDate(ctx.now), requestedBy: ctx.actorName, requesterId: ctx.actorId, assignee: '', state: 'pending', reportIds: [], createdAt: ctx.now });
+                    f.qcTasks.push({ id: taskId, code: code('QC', f.qcTasks, ctx), source: { kind: 'orderLine', orderId: purchase.orderId, lineId: purchase.lineId }, domain: purchase.domain, kind: 'incoming', incoming: { receiptId: id, stockId, quantity, unit: purchase.unit, name: stockName }, factory: purchase.supplier, location, contact, due: platformBusinessDate(ctx.now), requestedBy: ctx.actorName, requesterId: ctx.actorId, assignee: '', state: 'pending', reportIds: [], createdAt: ctx.now });
                     audit(root, ctx, 'qc', taskId, `${purchase.code} 来料 ${quantity} ${purchase.unit} 待检验`, { view: 'qc-workbench', id: taskId });
                 }
             }

@@ -973,7 +973,7 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
  },
  {
   "type": "fulfillment.procurement.receive",
-  "payload": "{ id: string; /** Warehouse receipt: the warehouse, and for fabric the dye lot, shade and roll list. */ warehouseId?: string; factoryTransferId?: string; dyeLot?: string; shade?: string; rolls?: StockRoll[]; targetProductionId?: string; /** Intermediate fabric processing contract receiving the goods (it has no production branch). */ targetPurchaseId?: string; quantity: number; rejected: number; destination: 'warehouse' | 'supplier'; location: string; date: string; evidence: string; fileIds: string[]; }",
+  "payload": "{ id: string; /** Warehouse receipt: the warehouse, and for fabric the dye lot, shade and roll list. */ warehouseId?: string; factoryTransferId?: string; dyeLot?: string; shade?: string; rolls?: StockRoll[]; targetProductionId?: string; /** Intermediate fabric processing contract receiving the goods (it has no production branch). */ targetPurchaseId?: string; quantity: number; rejected: number; destination: 'warehouse' | 'supplier'; location: string; date: string; evidence: string; fileIds: string[]; /** On-site contact for the incoming inspection task this receipt opens (IQC contracts only). */ contact?: string; }",
   "types": {
    "StockRoll": "{ roll: string; quantity: number; weightKg?: number }"
   },
