@@ -387,7 +387,7 @@ export function ProcurementPage() {
             },
           });
         }}
-        onTransfer={() => setDialog(transferSpec(selected))} onOpenPurchase={id => go('procurement', id)} onPayables={() => { const plan = state.payables?.plans?.find(x => x.purchaseId === selected.id && (x.stage || 'prepayment') === 'prepayment'); go('payment-vouchers', plan?.id, { section: 'payables' }); }}
+        onTransfer={() => setDialog(transferSpec(selected))} onOpenPurchase={id => go('procurement', id, route.detail ? { detail: route.detail } : undefined)} onPayables={() => { const plan = state.payables?.plans?.find(x => x.purchaseId === selected.id && (x.stage || 'prepayment') === 'prepayment'); go('payment-vouchers', plan?.id, { section: 'payables' }); }}
         onSettle={session.canAccessView(AppView.PaymentVouchers) ? () => go('payment-vouchers', selected.id, { section: 'payables' }) : undefined} />
     : <EmptyState icon={entry === 'processing' ? Workflow : ShoppingCart} title={uiText(loading ? '正在读取采购' : '未选择单据')} compact />;
 
@@ -553,8 +553,8 @@ function PurchaseDetail({ purchase: p, state, incoming, day, me, can, canApprove
       { label: isGroup ? '退回整份合同' : '退回修改', icon: Undo2, onClick: () => onDecide('rejected'), hidden: !canReview || stage !== 'pending' },
       { label: isGroup ? `登记整单线下发出（${groupMembers.length} 项）` : '登记合同线下发出', icon: Send, onClick: onSend, primary: !p.offlineSend, reason: writeReason, hidden: !can || p.state !== 'approved' || !!p.offlineSend },
       { label: isGroup ? `登记整单供应商确认（${groupMembers.length} 项）` : '登记供应商确认', icon: FileSignature, onClick: onConfirm, primary: true, reason: writeReason, hidden: !can || p.state !== 'approved' || !p.offlineSend || !!p.supplierConfirmation },
-      { label: '发往仓库', icon: Truck, onClick: onSendWarehouse, reason: writeReason || (!p.offlineSend ? '请先登记合同线下发出和供应商确认' : !p.supplierConfirmation ? '请先登记供应商确认' : held ? '生产分支已暂停' : !state.fulfillment.warehouses.some(w => w.active) ? '请先在库存管理启用仓库' : false), hidden: !can || p.state !== 'approved' || (processing && p.domain !== 'fabric') },
-      { label: processing ? '登记加工回交' : '登记本次交付', icon: PackageCheck, onClick: onReceive, primary: !!p.supplierConfirmation && stage !== 'done', reason: writeReason || (!p.offlineSend ? '请先登记合同线下发出和供应商确认' : !p.supplierConfirmation ? '请先登记供应商确认' : held ? '生产分支已暂停' : false), hidden: !can || p.state !== 'approved' },
+      { label: '发往仓库', icon: Truck, onClick: onSendWarehouse, reason: writeReason || (finalSt ? '合同已完成最终结算' : !p.offlineSend ? '请先登记合同线下发出和供应商确认' : !p.supplierConfirmation ? '请先登记供应商确认' : held ? '生产分支已暂停' : !state.fulfillment.warehouses.some(w => w.active) ? '请先在库存管理启用仓库' : false), hidden: !can || p.state !== 'approved' || (processing && p.domain !== 'fabric') },
+      { label: processing ? '登记加工回交' : '登记本次交付', icon: PackageCheck, onClick: onReceive, primary: !!p.supplierConfirmation && stage !== 'done' && !finalSt, reason: writeReason || (finalSt ? '合同已完成最终结算' : !p.offlineSend ? '请先登记合同线下发出和供应商确认' : !p.supplierConfirmation ? '请先登记供应商确认' : held ? '生产分支已暂停' : false), hidden: !can || p.state !== 'approved' },
       { label: isGroup ? `${processing ? '生成合并加工合同' : '生成合并采购单'}（${groupMembers.length} 项）` : (processing ? '生成加工合同' : '生成采购单'), icon: Download, onClick: onDownload, reason: writeReason, hidden: !can || p.state !== 'approved' },
       { label: p.state === 'draft' || p.state === 'rejected' ? '作废草稿' : '取消合同', icon: Undo2, onClick: onCancel, reason: p.state === 'draft' || p.state === 'rejected' ? writeReason : cancelReason, hidden: !can || !['draft', 'rejected', 'approved'].includes(p.state) || (p.state === 'approved' && (stage === 'done' || activeReceipts.length > 0)) },
       { label: '转给其他供应商', onClick: onTransfer, reason: transferReason, hidden: !can || p.state !== 'approved' || stage === 'done' || activeReceipts.length > 0 },

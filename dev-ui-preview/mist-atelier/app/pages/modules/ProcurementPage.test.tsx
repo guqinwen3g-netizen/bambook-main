@@ -331,7 +331,7 @@ it('transfers an approved contract without receipts to another active supplier a
   detail=host.querySelector('[data-purchase-detail="new"]') as HTMLElement;
   expect(detail.textContent).toContain('由 MOVED（青禾辅料）转入');
   await click(getByRole(detail,'button',{name:'查看原合同'}));
-  expect(go).toHaveBeenCalledWith('procurement','moved');
+  expect(go).toHaveBeenCalledWith('procurement','moved',{detail:'full'});
 });
 
 it.each(['rfq',undefined])('opens the exact fabric RFQ from a return link with section %s',section=>{

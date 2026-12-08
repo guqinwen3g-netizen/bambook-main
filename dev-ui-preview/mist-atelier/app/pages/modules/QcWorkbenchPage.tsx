@@ -304,7 +304,7 @@ export function QcWorkbenchPage() {
     {(failure || error&&error!==presentedError) && <FailureNotice title="QC操作未完成" detail={failure || error} retry={error ? () => void refresh() : undefined} />}
     {!state ? <Card><EmptyState icon={ClipboardCheck} title={uiText(loading?'正在读取QC资料':'QC资料未读取')} /></Card> : <><div className="mist-domains" role="tablist" aria-label={uiText("QC 专业板块")} {...domainTabs.listProps}>
       {(['fabric', 'garment'] as const).map(value => { const m = metrics[value]; return <CardButton key={value} role="tab" aria-selected={domain === value} className="mist-domain" {...domainTabs.tabProps(value)} onClick={() => changeDomain(value)}>
-        <span className="mist-domain-h"><Tile icon={value === 'fabric' ? Layers : Shirt} tone={domain === value ? 'accent' : undefined} /><b>{DOMAIN_LABEL[value]}</b><span className="mist-spacer" /><span className="mist-note">{uiText(canQc(value) ? '可处理' : '只读')}{uiText(" · 共 ")}{m.total}{uiText(" 条")}</span></span>
+        <span className="mist-domain-h"><Tile icon={value === 'fabric' ? Layers : Shirt} tone={domain === value ? 'accent' : undefined} /><b>{DOMAIN_LABEL[value]}</b><span className="mist-spacer" /><span className="mist-note">{uiText(canQc(value) ? '可操作' : '只读')}{uiText(" · 共 ")}{m.total}{uiText(" 条")}</span></span>
         <span className="mist-domain-nums">
           <span><small>{uiText("待处理样品")}</small><b>{m.samples}</b></span>
           <span><small>{uiText("未结生产检验")}</small><b>{m.branches}</b></span>

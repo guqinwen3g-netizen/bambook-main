@@ -3563,11 +3563,16 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
         }
         case 'fulfillment.documents.void': {
             const d = get(f.documents, p.id, '单据');
-            if (d.status !== 'issued')
-                fail('仅有效签发单据可作废');
+            if (d.status === 'void')
+                fail('单据已作废');
             const s = get(f.shipments, d.shipmentId, '出运');
-            if (POST_DEPARTURE_TYPES.includes(d.type)) { if (s.state === 'cancelled') fail('出运已取消'); } else requireEditableShipment(s);
             const reason = text(p.reason, '作废原因');
+            if (d.status === 'draft') {
+                d.status = 'void';
+                audit(root, ctx, 'document', d.id, `单据草稿作废：${reason}`);
+                return { id: d.id };
+            }
+            if (POST_DEPARTURE_TYPES.includes(d.type)) { if (s.state === 'cancelled') fail('出运已取消'); } else requireEditableShipment(s);
             if (d.invoiceId) {
                 const inv = get(root.invoices, d.invoiceId, '应收来源');
                 const claimIds = new Set((root.platform?.claims || []).filter(c => c.invoiceId === inv.id && c.state !== 'Cancelled').map(c => c.id));

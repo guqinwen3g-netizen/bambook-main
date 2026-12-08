@@ -27,15 +27,16 @@ function Lead({ members, department }: { members?: TeamPerson[]; department?: bo
 }
 
 export function organizationEntry(input: {
-  organization: Organization; department: string | null | undefined; teamId: string;
+  organization: Organization; department: string | null | undefined; companyName?: string | null; teamId: string;
   onSelect: (teamId: string) => void; onCompanyProfile?: () => void; onManageTeams?: () => void;
 }) {
   const { organization, teamId } = input, teams = organization.teams;
   const selected = teams.find(team => team.id === teamId);
   const hasTeams = teams.length > 0;
   const members = selected ? selected.members ?? [] : unionMembers(teams);
-  const name = !hasTeams ? input.department?.trim() || '部门未设置' : selected ? selected.name : '全部小组';
-  const caption = organization.error ? '小组归属待核对' : organization.loading ? '正在读取小组' : hasTeams ? '当前小组' : '当前部门';
+  const dept = input.department?.trim(), company = input.companyName?.trim();
+  const name = !hasTeams ? dept || company || '部门未设置' : selected ? selected.name : '全部小组';
+  const caption = organization.error ? '小组归属待核对' : organization.loading ? '正在读取小组' : hasTeams ? '当前小组' : dept ? '当前部门' : company ? '公司视角' : '当前部门';
   const row = (id: string, label: string, list: TeamPerson[], count: number) => {
     const checked = id === (selected ? selected.id : ALL_TEAMS);
     return <li key={id}><button type="button" role="menuitemradio" aria-checked={checked} className="mist-team-row" onClick={() => input.onSelect(id)}>
