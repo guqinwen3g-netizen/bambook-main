@@ -34,7 +34,7 @@ export function OrderLineFulfillment({ state, order, line, go, onCloseLine }: { 
     <Facts cols={2} items={[
       { label: '订单 · 客户', value: <><Mono>{order.code}</Mono> · {order.customer}</> },
       { label: 'PO / 合同号', value: contract?.kind === 'internal' ? contract.internalPurpose || '内部用途待填' : contract?.poNumber || '待补充' },
-      { label: '规格 / 分色分码', value: <><span>{spec || `${line.style} · ${line.name}`}</span><span className="mist-cell-sub" data-line-breakdown-summary>{breakdownSummary((line as MistOrderLine & { breakdown?: OrderLineBreakdown }).breakdown, unit)}</span></> },
+      { label: order.type === 'fabric' ? '面料规格与分色' : '规格 / 分色分码', value: <><span>{spec || `${line.style} · ${line.name}`}</span><span className="mist-cell-sub" data-line-breakdown-summary>{breakdownSummary((line as MistOrderLine & { breakdown?: OrderLineBreakdown }).breakdown, unit)}</span></> },
       { label: '订单数量', value: `${q(line.qty)} ${unit}` },
       { label: '履约模式', value: order.type==='garment'?garmentFulfillmentLabel(line):lineTrackLabel(order) },
       ...(order.type==='garment'?[{label:'CMT 包含',value:cmtIncludedLabel(line)}]:[]),

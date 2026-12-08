@@ -266,9 +266,9 @@ export function FxRevaluationCard() {
   React.useEffect(() => {
     if (manualMonth.current || !state || month !== last) return;
     const prevView = fxRevaluationPreview(state, last, today);
-    if (prevView.lines.length === 0) {
+    if (prevView.blockers.some(b => b.includes('没有外币余额或结汇'))) {
       const curView = fxRevaluationPreview(state, curMonth, today);
-      if (curView.lines.length > 0) setMonth(curMonth);
+      if (!curView.blockers.some(b => b.includes('没有外币余额或结汇'))) setMonth(curMonth);
     }
   }, [state, last, curMonth, today, month]);
   const [spec, setSpec] = React.useState<ModuleEditorSpec | null>(null);

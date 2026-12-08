@@ -18,6 +18,7 @@ import { useRouteDraft } from './useRouteDraft';
 import { ActionBar, DetailBlock, DetailBody, ListDetail, shortWhen, type ReasonedAction } from './pageKit';
 import { CustomsClassificationLedger, CustomsItemsBlock } from './CustomsDeclarationPanel';
 import { readCustomsClassifications, draftCustomsDeclaration } from '../../../../../server/src/shared/mistCustomsDeclaration';
+import { countPackingPackages } from '../../../../../server/src/shared/mistPackingBreakdown';
 import { generatedDocFingerprint } from '../../../../../server/src/shared/mistGeneratedDocument';
 import { REBATE_TONE, RebateClaimBlock, RebateDeadlinesCard, RebateRatesCard, rebateSummary } from './RebatePanel';
 import { REBATE_STATE_LABEL } from '../../../../../server/src/shared/mistExportRebate';
@@ -238,7 +239,7 @@ function CustomsDetail({ record: c, state, onAmend, can, canClear, canInvoices, 
   const baseReason = !can ? '需要报关单证权限' : closed ? '出运已离港或已取消，报关记录不能再修改' : false;
   const evidence = rebateEvidence(state, c);
   const unit = (lineId: string) => state.orderLines.find(line => line.id === lineId)?.unit || '';
-  const cartons = new Set(packingRows.map(row => row.carton)).size, net = round(packingRows.reduce((sum, row) => sum + row.netWeight, 0)), gross = round(packingRows.reduce((sum, row) => sum + row.grossWeight, 0)), volume = round(packingRows.reduce((sum, row) => sum + row.volume, 0));
+  const cartons = countPackingPackages(packingRows), net = round(packingRows.reduce((sum, row) => sum + row.netWeight, 0)), gross = round(packingRows.reduce((sum, row) => sum + row.grossWeight, 0)), volume = round(packingRows.reduce((sum, row) => sum + row.volume, 0));
   return <DetailBody data-customs-detail={c.id} heading={<div>
       <span className="mist-mono mist-muted">{c.code}</span>
       <div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{uiText(c.declarationNo ? `报关单 ${c.declarationNo}` : `${s?.code || '出运'} · 未申报`)}</div>

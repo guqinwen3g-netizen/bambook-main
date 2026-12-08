@@ -17,7 +17,7 @@ import type { FulfillmentDocument, FulfillmentShipment } from './mistFulfillment
 import { platformBusinessDate } from './mistPlatform';
 import { customsItemsStale, draftCustomsDeclaration } from './mistCustomsDeclaration';
 import { breakdownSummary, fabricSpecText, type OrderLineBreakdown } from './mistOrderBreakdown';
-import {canonicalPackingSkus,packingSkuError,packingFabricColorError} from './mistPackingBreakdown';
+import {canonicalPackingSkus,countPackingPackages,packingSkuError,packingFabricColorError} from './mistPackingBreakdown';
 import { readLetterOfCredits } from './mistLetterOfCredit';
 import { replacementDeclaredUnitPrice } from './mistClaimReplacement';
 import { amountInWords, generatedDocContent, generatedDocFingerprint, GENERATED_DOCUMENT_TEMPLATE_VERSION, issuerOf, money2, qtyText, type GeneratedDocArtifact, type GeneratedDocRecord, type GeneratedDocSnapshot } from './mistGeneratedDocument';
@@ -51,7 +51,7 @@ const packingOf = (root: MistState, s: FulfillmentShipment) => root.fulfillment.
 function packingTotals(root: MistState, s: FulfillmentShipment, orderId?: string) {
   const lineIds=orderId?new Set(s.lines.filter(line=>line.orderId===orderId).map(line=>line.lineId)):null;
   const rows = packingOf(root, s).filter(row=>!lineIds||lineIds.has(row.lineId));
-  return { packages: new Set(rows.map(r => r.carton)).size, net: r2(rows.reduce((n, r) => n + r.netWeight, 0)), gross: r2(rows.reduce((n, r) => n + r.grossWeight, 0)), volume: r4(rows.reduce((n, r) => n + r.volume, 0)) };
+  return { packages: countPackingPackages(rows), net: r2(rows.reduce((n, r) => n + r.netWeight, 0)), gross: r2(rows.reduce((n, r) => n + r.grossWeight, 0)), volume: r4(rows.reduce((n, r) => n + r.volume, 0)) };
 }
 /** Unit price for the CI of an order on this shipment: the order line price, or the reviewed declared value for a replacement. */
 const unitPriceOf = (root: MistState, s: FulfillmentShipment, order: MistOrder, lineId: string) => order.replacementSource ? replacementDeclaredUnitPrice(root, s.id, order.id, lineId)! : lineOf(root, lineId)!.price;
@@ -110,7 +110,7 @@ function ciSnapshot(root: MistState, s: FulfillmentShipment, order: MistOrder) {
       ...(order.replacementSource ? [{ label: { zh: '货值用途', en: 'Value purpose' }, value: '免费补发，无需付款。仅供报关估值。 / Free replacement, no charge. Value for customs purposes only.' }] : []),
       ...(payment ? [{ label: { zh: '付款方式', en: 'Payment' }, value: payment }] : []),
       ...(lc ? [{ label: { zh: '信用证号', en: 'L/C no.' }, value: `${lc.lcNo} · ${lc.issuingBank}` }] : []),
-      ...(pack.packages ? [{ label: { zh: '件数 / 毛净重', en: 'Packages / Weights' }, value: `${pack.packages} · N.W. ${money2(pack.net)} kg · G.W. ${money2(pack.gross)} kg` }] : [])],
+      ...(pack.packages ? [{ label: { zh: s.domain === 'fabric' ? '卷 / 件数 / 毛净重' : '箱数 / 毛净重', en: 'Packages / Weights' }, value: `${pack.packages} · N.W. ${money2(pack.net)} kg · G.W. ${money2(pack.gross)} kg` }] : [])],
     table: { columns: [{ key: 'style', label: { zh: '款号', en: 'Style' } }, { key: 'desc', label: { zh: '品名 / 规格', en: 'Description' } }, { key: 'qty', label: { zh: '数量', en: 'Quantity' }, num: true }, { key: 'price', label: { zh: `单价 ${order.currency}`, en: 'Unit price' }, num: true }, { key: 'amount', label: { zh: `金额 ${order.currency}`, en: 'Amount' }, num: true }],
       rows: rows.map(({ _amount, ...r }) => r), totals: { amount: `${order.currency} ${money2(total)}` } },
     amountInWords: amountInWords(total, order.currency),
@@ -118,10 +118,11 @@ function ciSnapshot(root: MistState, s: FulfillmentShipment, order: MistOrder) {
 }
 /** 装箱单按行业惯例合并连续且内容完全相同的箱号段（如 1-100），数量与毛净重、体积按段合计。 */
 function cartonRanges<R extends { lineId: string; productionId?: string; carton: string; quantity: number; netWeight: number; grossWeight: number; volume: number }>(items: Array<{ row: R; detail: string }>) {
+  const split = (label: string) => { const m = label.trim().match(/^(.*?)(\d+)$/); return m ? { prefix: m[1], num: Number(m[2]) } : null; };
   const out: Array<{ row: R; detail: string; first: string; last: string; count: number }> = [];
   for (const item of items) {
-    const prev = out[out.length - 1], r = item.row, n = /^\d+$/.test(r.carton) ? Number(r.carton) : NaN;
-    if (prev && Number.isFinite(n) && /^\d+$/.test(prev.last) && Number(prev.last) + 1 === n && prev.row.lineId === r.lineId && (prev.row.productionId || '') === (r.productionId || '') && prev.detail === item.detail
+    const prev = out[out.length - 1], r = item.row, cur = split(r.carton), last = prev ? split(prev.last) : null;
+    if (prev && cur && last && cur.prefix === last.prefix && last.num + 1 === cur.num && prev.row.lineId === r.lineId && (prev.row.productionId || '') === (r.productionId || '') && prev.detail === item.detail
       && prev.row.quantity === r.quantity && prev.row.netWeight === r.netWeight && prev.row.grossWeight === r.grossWeight && prev.row.volume === r.volume) { prev.last = r.carton; prev.count += 1; continue; }
     out.push({ ...item, first: r.carton, last: r.carton, count: 1 });
   }
@@ -135,7 +136,7 @@ function plSnapshot(root: MistState, s: FulfillmentShipment) {
     parties: [buyerParty(root, s), consigneeParty(s)],
     facts: [...transportFacts(s), { label: { zh: fabric ? '件数' : '箱数', en: 'Packages' }, value: String(pack.packages) }],
     table: { columns: [{ key: 'carton', label: fabric ? { zh: '卷 / 包号', en: 'Roll / Bale' } : { zh: '箱号', en: 'Carton' } }, { key: 'style', label: { zh: '款号 / 品名', en: 'Style / Description' } }, { key: 'detail', label: { zh: fabric ? '颜色' : '分色分码', en: fabric ? 'Colour' : 'Assortment' } }, { key: 'qty', label: { zh: '数量', en: 'Quantity' }, num: true }, { key: 'nw', label: { zh: '净重 kg', en: 'N.W.' }, num: true }, { key: 'gw', label: { zh: '毛重 kg', en: 'G.W.' }, num: true }, { key: 'cbm', label: { zh: '体积 m³', en: 'CBM' }, num: true }],
-      rows: cartonRanges(rows.map(r => ({ row: r, detail: r.fabricColor || (r.assortment || []).filter(a => a.quantity > 0).map(a => `${a.color} ${a.size}×${a.quantity}`).join(' / ') }))).map(({ row: r, detail, first, last, count }) => { const line = lineOf(root, r.lineId), unit = line?.unit || ''; return { carton: count > 1 ? `${first}-${last}` : r.carton, style: `${line?.style || ''} ${line ? externalGoodsName(line) : ''}`.trim(), detail, qty: count > 1 ? `${qtyText(r4(r.quantity * count))} ${unit} (${count} × ${qtyText(r.quantity)})` : `${qtyText(r.quantity)} ${unit}`, nw: money2(r.netWeight * count), gw: money2(r.grossWeight * count), cbm: qtyText(r4(r.volume * count)) }; }),
+      rows: cartonRanges(rows.map(r => ({ row: r, detail: r.fabricColor || (r.assortment || []).filter(a => a.quantity > 0).map(a => `${a.color} ${a.size}×${a.quantity}`).join(' / ') }))).map(({ row: r, detail, first, last, count }) => { const line = lineOf(root, r.lineId), unit = line?.unit || '', spec = fabric && line?.breakdown?.kind === 'fabric' ? fabricSpecText(line.breakdown) : ''; return { carton: count > 1 ? `${first}-${last}` : r.carton, style: `${line?.style || ''} ${line ? externalGoodsName(line) : ''}`.trim() + (spec ? '\n' + spec : ''), detail, qty: count > 1 ? `${qtyText(r4(r.quantity * count))} ${unit} (${count} × ${qtyText(r.quantity)})` : `${qtyText(r.quantity)} ${unit}`, nw: money2(r.netWeight * count), gw: money2(r.grossWeight * count), cbm: qtyText(r4(r.volume * count)) }; }),
       totals: { qty: [...new Set(rows.map(r => lineOf(root, r.lineId)?.unit || ''))].map(u => `${qtyText(r4(rows.filter(r => (lineOf(root, r.lineId)?.unit || '') === u).reduce((n, r) => n + r.quantity, 0)))} ${u}`).join(' / '), nw: money2(pack.net), gw: money2(pack.gross), cbm: qtyText(pack.volume) } },
   };
 }

@@ -101,3 +101,10 @@ export function canSupplementPacking(root:MistState,shipment:FulfillmentShipment
   &&root.fulfillment.documents.some(d=>d.shipmentId===shipment.id&&d.status==='issued'&&['CI','PL'].includes(d.type))
   &&!root.fulfillment.customs.some(c=>c.shipmentId===shipment.id&&c.status!=='draft');
 }
+/** 统一统计装箱总箱数 / 总包件数：支持逐箱号及区间写法（如 CTN01-25、R01-R10、1-25），确保货运、CI/PL 与报关单口径完全一致。 */
+export function countPackingPackages(rows: Array<{ carton: string }>): number {
+ return [...new Set(rows.map(row => row.carton.trim()).filter(Boolean))].reduce((sum, text) => {
+  const m = text.match(/^([A-Za-z_-]*?)(\d+)\s*[-–~]\s*([A-Za-z_-]*?)(\d+)$/);
+  return sum + (m && (!m[3] || m[3] === m[1]) && Number(m[4]) >= Number(m[2]) ? Number(m[4]) - Number(m[2]) + 1 : 1);
+ }, 0);
+}
