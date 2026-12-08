@@ -39,11 +39,19 @@ it('automatically derives department-head supervisory scopes for an active depar
  const f=fixture(false,'role-sales');
  f.db.department.findFirst=vi.fn(async({where}:any)=>where.companyId===companyId&&where.headId===userId&&where.status==='active'&&where.parentId?.not===null?{id:'sales-dept'}:null);
  const actor=await buildLoadedAuthTokenPayload(f.db,f.user,companyId);
- for(const scope of DEPARTMENT_HEAD_DERIVED_SCOPES)expect(actor.permissions,scope).toContain(scope);
+ // 派生的是主管增量权限；QC 双链写入仍按部门业务属性门禁收窄（成衣业务部负责人不派生面料链）。
+ for(const scope of DEPARTMENT_HEAD_DERIVED_SCOPES) if(scope!=='qc:fabric_chain:write')expect(actor.permissions,scope).toContain(scope);
+ expect(actor.permissions).toContain('qc:garment_chain:write');
+ expect(actor.permissions).not.toContain('qc:fabric_chain:write');
  expect(hasScope(actor,'relations:admin')).toBe(true);
  expect(hasScope(actor,'quotations:approve')).toBe(true);
  expect(actor.globalBusinessScope).toBe(false);
  expect(hasScope(actor,'vouchers:approve:pay_gt5')).toBe(false);
+ // 面料业务部负责人反向同理：派生面料链、不派生成衣链（是部门门禁收窄，不是派生实现漏授）。
+ const fabric={...f.user.primaryDepartment,metadata:{businessAttributes:['fabric_business']}};
+ const fabricActor=await buildLoadedAuthTokenPayload(f.db,{...f.user,primaryDepartment:fabric,roles:[{...f.user.roles[0],department:fabric}]},companyId);
+ expect(fabricActor.permissions).toContain('qc:fabric_chain:write');
+ expect(fabricActor.permissions).not.toContain('qc:garment_chain:write');
 });
 it('does not derive department-head scopes when the user is no longer an active business department head',async()=>{
  const f=fixture(false,'role-sales');
