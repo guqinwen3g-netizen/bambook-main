@@ -365,7 +365,12 @@ export function settlementAdvanceOpenMinor(root: Root, settlementId: string) { r
 export function settlementAdvanceRoomMinor(root: Root, settlementId: string, exceptRequestId = '') {
   const s = read(root), st = s.settlements.find(x => x.id === settlementId);
   if (!st || st.state !== 'confirmed') return 0;
-  const uninvoiced = settlementNetMinor(st) - settlementInvoicedMinor(root, st.id), prepayLeft = mistMoneyMinor(st.confirmation?.prepaymentApplied || 0) - sumMap(settlementCreditsMinor(root, st.id));
+  const po = (root.fulfillment?.purchases || []).find(x => x.id === st.purchaseId);
+  const settlementUninvoiced = settlementNetMinor(st) - settlementInvoicedMinor(root, st.id);
+  // 防止旧票据仅挂在采购合同未关联 settlementId 时，已全额开票的合同仍可从结算入口重复申请不等票付款。
+  const contractUninvoiced = po ? Math.max(0, purchaseBillingLimitMinor(root, po) - purchaseInvoicedMinor(root, po.id)) : settlementUninvoiced;
+  const uninvoiced = Math.min(settlementUninvoiced, contractUninvoiced);
+  const prepayLeft = mistMoneyMinor(st.confirmation?.prepaymentApplied || 0) - sumMap(settlementCreditsMinor(root, st.id));
   const live = s.requests.filter(r => r.purpose === 'settlement' && r.settlementId === st.id && r.id !== exceptRequestId && LIVE_REQUEST.includes(r.state)).reduce((n, r) => n + mistMoneyMinor(r.amount), 0);
   return Math.max(0, uninvoiced - Math.max(0, prepayLeft) - (live - sumMap(settlementAdvanceCreditsMinor(root, st.id))));
 }

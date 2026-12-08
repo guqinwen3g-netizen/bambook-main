@@ -260,11 +260,20 @@ function RevalLinesTable({ lines, label }: { lines: FxRevalLine[]; label: string
 export function FxRevaluationCard() {
   const { state, run, loading, saving, pending } = useMistWorkspace(), session = useMistSession();
   const canWrite = session.hasPermission(MIST_FINANCE_SCOPES.voucher), busy = loading || saving || !!pending;
-  const today = platformBusinessDate(businessNow()), last = fxPrevMonth(today.slice(0, 7));
+  const today = platformBusinessDate(businessNow()), curMonth = today.slice(0, 7), last = fxPrevMonth(curMonth);
   const [month, setMonth] = React.useState(last);
+  const manualMonth = React.useRef(false);
+  React.useEffect(() => {
+    if (manualMonth.current || !state || month !== last) return;
+    const prevView = fxRevaluationPreview(state, last, today);
+    if (prevView.lines.length === 0) {
+      const curView = fxRevaluationPreview(state, curMonth, today);
+      if (curView.lines.length > 0) setMonth(curMonth);
+    }
+  }, [state, last, curMonth, today, month]);
   const [spec, setSpec] = React.useState<ModuleEditorSpec | null>(null);
   const [detail, setDetail] = React.useState<FxRevaluation | null>(null);
-  const months = Array.from({ length: 12 }, (_, i) => { let m = today.slice(0, 7); for (let k = 0; k < i; k++) m = fxPrevMonth(m); return m; });
+  const months = Array.from({ length: 12 }, (_, i) => { let m = curMonth; for (let k = 0; k < i; k++) m = fxPrevMonth(m); return m; });
   const view = state ? fxRevaluationPreview(state, month, today) : null;
   const history = [...readFxRevaluations(state || {})].sort((a, b) => Number(!!a.voided) - Number(!!b.voided) || b.month.localeCompare(a.month));
   const post: ModuleEditorSpec | null = view && { title: `登记 ${month} 期末调汇`, submitLabel: '登记', description: `按 ${view.monthEnd} 账面余额冻结明细：未实现 ${cny(view.unrealized)}、结汇已实现 ${cny(view.realized)}，合计 ${cny(view.total)}（正数为收益）。登记后作为外部账务期末调汇凭证依据；有误可作废重登。`,
@@ -273,8 +282,8 @@ export function FxRevaluationCard() {
     submit: v => run({ type: 'fxrate.reval.void', payload: { id: r.id, reason: String(v.reason || '') } }) });
   return <Card>
     <CardHeader title={uiText("期末调汇 · 汇兑损益")} tools={<span className="mist-row">
-      <Select aria-label={uiText("调汇月份")} value={month} onChange={e => setMonth(e.target.value)} options={months.map(m => ({ value: m, label: m }))} />
-      {canWrite && <Button size="sm" disabled={busy || !view || view.blockers.length > 0} onClick={() => post && setSpec(post)}>{uiText("登记期末调汇")}</Button>}</span>} />
+      <Select aria-label={uiText("调汇月份")} value={month} onChange={e => { manualMonth.current = true; setMonth(e.target.value); }} options={months.map(m => ({ value: m, label: m }))} />
+      {canWrite && <Button size="sm" disabled={busy || !view || view.blockers.length > 0} title={view && view.blockers.length > 0 ? uiText(view.blockers.join('；')) : undefined} onClick={() => post && setSpec(post)}>{uiText("登记期末调汇")}</Button>}</span>} />
     <div className="mist-card-body mist-col">
       {view && view.blockers.length > 0 && <Banner variant="notice" tone="warn" title={uiText("暂不能登记")}>{view.blockers.join('；')}</Banner>}
       {view && view.currencies.length > 0 && <div className="mist-row" style={{ flexWrap: 'wrap', gap: 16 }}>{view.currencies.map(c => <span key={c.currency} className="mist-col" style={{ gap: 2 }}><b>{c.currency} · {c.bookRate} → {c.closingRate || '缺月末汇率'}</b><small className="mist-muted">{uiText("未实现 ")}{cny(c.unrealized)}{uiText(" · 结汇 ")}{cny(c.realized)}{uiText(" · 合计 ")}{cny(c.total)}</small></span>)}</div>}

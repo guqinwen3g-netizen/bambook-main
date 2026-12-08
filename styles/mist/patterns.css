@@ -489,7 +489,7 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 .mist-legend b { margin-left: auto; font-weight: var(--mist-fw-medium); font-variant-numeric: tabular-nums; }
 
 /* ════ 看板 Kanban ════ */
-.mist-kanban { display: grid; grid-template-columns: repeat(var(--mist-kb-cols, 5), minmax(184px, 1fr)); gap: 12px; overflow-x: auto; padding-bottom: 8px; align-items: start; }
+.mist-kanban { display: grid; grid-template-columns: repeat(var(--mist-kb-cols, 5), minmax(184px, 1fr)); gap: 12px; min-width: 0; max-width: 100%; overflow-x: auto; padding-bottom: 8px; align-items: start; }
 .mist-kb-col { background: var(--mist-fill); border-radius: var(--mist-r-card); padding: 10px; display: flex; flex-direction: column; gap: 10px; min-height: 200px; }
 .mist-kb-col[data-over] { background: var(--mist-accent-tint); }
 .mist-kb-h { display: flex; align-items: center; gap: 8px; padding: 4px 6px 2px; font-size: var(--mist-text-sm); font-weight: var(--mist-fw-medium); }
@@ -499,7 +499,7 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 .mist-kb-card:hover { background: var(--mist-card-2); }
 .mist-kb-card[data-dragging] { opacity: .5; }
 .mist-kb-card b { font-weight: var(--mist-fw-medium); font-size: var(--mist-text-md); }
-.mist-kb-card-foot { display: flex; align-items: center; gap: 8px; font-size: var(--mist-text-xs); color: var(--mist-ink-3); }
+.mist-kb-card-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; font-size: var(--mist-text-xs); color: var(--mist-ink-3); white-space: nowrap; }
 
 /* Colour/size entry stays inside its form; additional sizes scroll within the grid. */
 .mist-breakdown-scroll { min-width: 0; max-width: 100%; overflow-x: auto; }
