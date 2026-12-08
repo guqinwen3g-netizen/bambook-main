@@ -413,7 +413,7 @@ it('shows a pending Agent proposal only to its owner, as an urgent item to confi
 });
 it('reminds only the contract handler to request an active prepayment plan, overdue after the planned date, and stops once a request is pending',()=>{
  const state=createMistState({id:()=>'id',now:'2026-10-30T08:00:00.000Z',actorName:'系统'} as any,'demo');
- const po=state.fulfillment.purchases.find(p=>p.code==='PO-2026-00001')!;
+ const po=state.fulfillment.purchases.find(p=>p.code==='CG-G-2610-001')!;
  state.payables!.plans=[{id:'plan',code:'PP-2026-0001',stage:'prepayment',purchaseId:po.id,purchaseCode:po.code,supplierId:po.supplierId,supplier:po.supplier,currency:'CNY',amount:33480,trigger:'合同签订后',basis:'30% 预付',due:'2026-10-20',note:'',state:'active',registeredAt:'2026-10-18T02:00:00.000Z',registeredBy:'林舒'}] as any;
  const options={canRead:()=>true,can:(scope:string)=>scope==='finance:payment_request:create',today:'2026-10-30'};
  expect(mistWorkQueue(state,{...options,me:po.requesterId}).filter(i=>i.id==='plan-request:plan')).toMatchObject([{title:'PP-2026-0001 · 待申请预付款',when:'已逾期',urgent:true}]);
@@ -423,7 +423,7 @@ it('reminds only the contract handler to request an active prepayment plan, over
 });
 it('short-closes a contract: reminds the purchaser to submit the final settlement once the supplier will not resupply, then reminds finance about the residual prepayment',()=>{
  let k=0;const state=createMistState({id:()=>'sc-'+(++k),now:'2026-10-30T08:00:00.000Z',actorName:'系统'} as any,'demo');
- const po=state.fulfillment.purchases.find(p=>p.code==='PO-2026-00001')!, receipt=state.fulfillment.receipts.find(r=>r.purchaseId===po.id&&r.quantity>0)!;
+ const po=state.fulfillment.purchases.find(p=>p.code==='CG-F-2610-001')!, receipt=state.fulfillment.receipts.find(r=>r.purchaseId===po.id&&r.quantity>0)!;
  state.payables!.payments.push({id:'adv',code:'PAY-1',supplierId:po.supplierId,supplier:po.supplier,purchaseId:po.id,purpose:'prepayment',amount:33480,currency:'CNY',date:'2026-10-20',reference:'B'} as any);
  const confirmed=(id:string,receiptIds:string[],final:boolean,applied:number,quantity:number,amount:number)=>({id,code:id,purchaseId:po.id,purchaseCode:po.code,supplierId:po.supplierId,supplier:po.supplier,currency:'CNY',unit:po.unit,price:po.price,receiptIds,quantity,rejected:0,amount,final,disputes:[],note:'',fileIds:[],submitterId:'x',submittedBy:'x',submittedAt:'2026-10-28T00:00:00Z',state:'confirmed',confirmation:{actorId:'f',actor:'林舒',at:'2026-10-29T00:00:00Z',suggestedPrepayment:applied,prepaymentApplied:applied,adjustReason:'',note:''}});
  state.payables!.settlements=[confirmed('ST-1',[receipt.id],false,33201,2380,110670)] as any;
@@ -432,12 +432,12 @@ it('short-closes a contract: reminds the purchaser to submit the final settlemen
  const close=()=>mistWorkQueue(state,buyer).filter(i=>i.id==='settlement-close:'+po.id), residual=()=>mistWorkQueue(state,finance).filter(i=>i.id==='prepayment-residual:'+po.id);
  expect(close()).toHaveLength(0);
  receipt.returns=[{id:'ret',quantity:receipt.rejected,disposition:'noReplace',date:'2026-10-29',evidence:'供应商邮件',actor:'沈禾',at:'2026-10-29T00:00:00Z'}];
- expect(close()).toMatchObject([{title:'PO-2026-00001 · 待最终结算',target:{view:'payment-vouchers',id:po.id,section:'payables'}}]);
+ expect(close()).toMatchObject([{title:'CG-F-2610-001 · 待最终结算',target:{view:'payment-vouchers',id:po.id,section:'payables'}}]);
  expect(mistWorkQueue(state,buyer).filter(i=>i.id==='settlement-submit:'+po.id)).toHaveLength(0);
  expect(residual()).toHaveLength(0);
  state.payables!.settlements.push(confirmed('ST-2',[],true,0,0,0) as any);
  expect(close()).toHaveLength(0);
- expect(residual()).toMatchObject([{title:'PO-2026-00001 · 剩余预付待处理',meta:expect.stringContaining('CNY 279.00'),target:{id:'ST-2'}}]);
+ expect(residual()).toMatchObject([{title:'CG-F-2610-001 · 剩余预付待处理',meta:expect.stringContaining('CNY 279.00'),target:{id:'ST-2'}}]);
 });
 it('reminds the order owner to hand an approved order to logistics until it is handed off',()=>{
  const state=createMistState({id:()=>'id',now:'2026-10-30T08:00:00.000Z',actorName:'系统'} as any,'empty');

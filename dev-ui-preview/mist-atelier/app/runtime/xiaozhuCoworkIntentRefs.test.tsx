@@ -73,7 +73,7 @@ it('refreshes the foreground task every second without waiting for a slower back
   await act(async()=>{root.render(<Probe conversationId="current"/>);await cowork.reload();});
   expect(calls).toEqual(['foreground','background']);
   await act(async()=>{await vi.advanceTimersByTimeAsync(2000);});
-  expect(calls).toEqual(['foreground','background','foreground','foreground']);
+  expect(calls).toEqual(['foreground','background','foreground','foreground','foreground']);
   await act(async()=>{releaseBackground({item:other});});
   await act(async()=>{await vi.advanceTimersByTimeAsync(1000);});
   expect(calls.slice(-2)).toEqual(['foreground','background']);

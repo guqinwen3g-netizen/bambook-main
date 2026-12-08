@@ -10,7 +10,7 @@ vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => ({ state: { set
 vi.mock('../runtime/organizationContext', () => ({ useOrganizationContext: () => ({ teams: [{ name: '面料一组' }], retry: vi.fn() }) }));
 vi.mock('../nav', () => ({ useNav: () => ({ route: { section: seam.section }, go: seam.go }) }));
 vi.mock('./AvatarStudio', () => ({ AvatarSettingRow: () => <button>编辑头像</button> }));
-vi.mock('./ChangePassword', () => ({ ChangePasswordRow: () => <button>修改密码</button>, LogoutAllRow: () => <button>退出所有设备</button> }));
+vi.mock('./ChangePassword', () => ({ ChangePasswordRow: () => <button>修改密码</button>, ChangeEmailRow: () => <button>修改邮箱</button>, LogoutAllRow: () => <button>退出所有设备</button> }));
 import { AccountPage } from './AccountPage';
 let root: Root, host: HTMLDivElement;
 function paint() { root.render(<MistRoot><ToastProvider><AccountPage /></ToastProvider></MistRoot>); }

@@ -50,7 +50,7 @@ describe('BB-QUO-3 定价参数 · 报价底价线', () => {
     expect(host.querySelector('[data-floor-reason]')?.textContent).toContain('不追溯');
   });
   it('报价详情标出低于冻结底价线的条目，并说明须审批', async () => {
-    const q = state.market.quotations.find(x => x.code === 'QT-2026-0004')!; q.approval = null; q.requiresApproval = false;
+    const q = state.market.quotations.find(x => x.code === 'QT-26-004')!; q.approval = null; q.requiresApproval = false;
     q.lines = q.lines.map((l, i) => i === 0 ? { ...l, price: '100.00', cost: '88.00', costBasis: 'product', marginFloor: { id: 'f', family: 'fabric', version: 1, minMarginPercent: '15', effectiveFrom: '2026-10-01' } } : { ...l, price: '10.00', cost: '1.00', costBasis: 'product' });
     host = document.createElement('div'); document.body.append(host); root = createRoot(host); const Page = MARKET_PAGES.quotations;
     await act(async () => root!.render(<Nav.Provider value={{ route: { view: 'quotations', id: q.id, detail: 'full' }, go: vi.fn(), theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><Page /></Nav.Provider>));

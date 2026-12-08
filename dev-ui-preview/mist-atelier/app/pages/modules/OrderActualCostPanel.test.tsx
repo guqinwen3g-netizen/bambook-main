@@ -47,7 +47,7 @@ it('lists every effective order with actual revenue, purchase, expenses and marg
   await click(row);
   const detail=document.querySelector('[data-order-cost-detail]') as HTMLElement;
   expect(getByRole(detail,'table',{name:'分摊费用'}).textContent).toContain('海运/空运费');
-  expect(getByRole(detail,'table',{name:'采购成本'}).textContent).toContain('PO-2026-00005');
+  expect(getByRole(detail,'table',{name:'采购成本'}).textContent).toContain('CG-G-2610-003');
 });
 it('registers an expense split across picked orders and voids one with a reason',async()=>{
   state=applyMistCommand(state,{type:'cost.expense.register',payload:{category:'bank',date:'2026-10-15',currency:'CNY',amount:30,scope:'orders',orderIds:[state.orders[1].id],basis:'equal'}} as MistCommand,ctx).state;

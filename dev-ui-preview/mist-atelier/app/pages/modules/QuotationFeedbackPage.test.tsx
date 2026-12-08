@@ -102,7 +102,7 @@ beforeEach(() => {
     actorName: "软件测试",
   };
   const state = createMistState(ctx, "demo"),
-    quote = state.market.quotations.find((q) => q.code === "QT-2026-0005")!;
+    quote = state.market.quotations.find((q) => q.code === "QT-26-005")!;
   route = { view: "quotations", id: quote.id, section: "feedback-new" };
   bridge.w = {
     state,
