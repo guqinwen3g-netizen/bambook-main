@@ -750,10 +750,8 @@ const QC_BASE: RolePermissionMatrix = {
   'qc:garment_chain:write': true,
   'production:write': true, // 阶段登记/疵点录入
   'production:pp_release:production_sign': true, // DR-053 阶段 2：产前样放行生产部签署
-  'bom:read': true,
-  'bom:write': true, // Draft 编辑
-  // BOM 版本/工艺模型管理（与 SM 共享；GAP-R11 FinMan 位移）
-  'bom:admin': true,
+  // 成本域整体不授 QC：检验只需要 PO 号、规格、数量、供应商与检验要求（procurement/orders/products/qc 读权限已覆盖），
+  // 参考成本表是报价与定价试算的输入，属商务与财务职责；bom:admin 仍由业务主管与领导持有。
   // 平台域
   'knowledge:read': true,
   'knowledge:write': true,
