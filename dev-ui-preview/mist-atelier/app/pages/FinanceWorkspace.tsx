@@ -3,7 +3,7 @@ import { uiText, ui } from '../../../../services/interfaceLanguage';
 import {businessNow} from '../runtime/businessClock';
 /** Four finance entrances. Only existing workspace facts are projected; unavailable accounting capabilities stay explicit. */
 import React from 'react';
-import { ArrowDownLeft, ArrowUpRight, Landmark, ReceiptText } from 'lucide-react';
+import { ArrowDownLeft, ArrowUpRight, FileText, Landmark, ReceiptText } from 'lucide-react';
 import { Banner, Button, Card, CardHeader, DataTable, Dialog, EmptyState, Facts, Mono, ObjectCell, Pill, SearchField, Segmented, StatCard, StatGrid, Tabs, Toolbar, type Column } from '../../../../components/mist';
 import type { MistState, MistReceipt, MistPayment } from '../../../../server/src/shared/mistWorkspace';
 import { isRecognizedMistInvoice, mistBankAccountBalances, mistFxLockUsage, type MistFxRecord } from '../../../../server/src/shared/mistWorkspace';
@@ -16,11 +16,11 @@ import { useNav } from '../nav';
 import { ActionBar, businessWhen, DetailBlock, DetailBody, ListDetail, ListDetailPage, PreviewSummary, useListDetailRoute } from './modules/pageKit';
 import { downloadMistCsv } from './OrderListPage';
 import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform';
-import { supplierPayableSummary } from '../../../../server/src/shared/mistPayables';
+import { payableSources, supplierPayableSummary } from '../../../../server/src/shared/mistPayables';
 export { FinancePayables } from './FinancePayables';
 
 export type FinanceArea = 'receivables' | 'payables' | 'records' | 'accounts';
-export function financeArea(section?: string): FinanceArea { return section?.startsWith('records:') ? 'records' : section === 'payables' || section === 'records' || section === 'accounts' ? section : 'receivables'; }
+export function financeArea(section?: string): FinanceArea { return section?.startsWith('records:') ? 'records' : section?.startsWith('payables:') ? 'payables' : section === 'payables' || section === 'records' || section === 'accounts' ? section : 'receivables'; }
 export function financeCurrencyTotals(rows: ReadonlyArray<{ currency: string; amount: number }>) {
   const totals = new Map<string, number>();
   for (const row of rows) totals.set(row.currency, (totals.get(row.currency) || 0) + Math.round(row.amount * 100));
@@ -29,7 +29,9 @@ export function financeCurrencyTotals(rows: ReadonlyArray<{ currency: string; am
 const money = (amount: number, currency: string) => `${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}`;
 const totalsText = (totals: ReturnType<typeof financeCurrencyTotals>) => totals.map(t => money(t.amount, t.currency)).join(' · ') || '暂无已登记金额';
 
-export function FinanceEntrances({ state, area, onChange, accounts = true }: { state: MistState | null; area: FinanceArea; onChange: (area: FinanceArea) => void; accounts?: boolean }) {
+export function FinanceEntrances({ state, area, onChange, accounts = true }: { state: MistState | null; area: FinanceArea; onChange: (area: FinanceArea, section?: string) => void; accounts?: boolean }) {
+  // 应付数据被服务端按读权限隐藏时不下发；没有票据事实就不能给出“还没收到票”的金额。
+  const payablesHidden = (useMistWorkspace().workspace?.access?.hidden ?? []).some(section => section.key === 'payables');
   const open = financeCurrencyTotals((state?.invoices || []).filter(i => isRecognizedMistInvoice(i) && i.open > 0).map(i => ({ currency: i.currency, amount: i.open })));
   const unallocated = financeCurrencyTotals((state?.receipts || []).filter(r => r.remaining > 0).map(r => ({ currency: r.currency, amount: r.remaining })));
   const payable = financeCurrencyTotals(state ? supplierPayableSummary(state, platformBusinessDate(businessNow())).filter(r => r.open > 0).map(r => ({ currency: r.currency, amount: r.open })) : []);
@@ -39,12 +41,17 @@ export function FinanceEntrances({ state, area, onChange, accounts = true }: { s
   // 多币种时每个币种一行（与报表中心统计卡一致），不折算、不合计。
   const stat = (totals: ReturnType<typeof financeCurrencyTotals>): React.ReactNode => totals.length === 1 ? amount(totals[0].amount) : totals.length ? <span className="mist-stat-lines">{totals.map(t => <span key={t.currency}>{t.currency} {amount(t.amount)}</span>)}</span> : '暂无';
   const foot = (totals: ReturnType<typeof financeCurrencyTotals>, fallback: string) => totals.length ? '' : fallback;
+  // 待登记票据与「待登记来源」列表同源：同一份 payableSources 行，取同一列 uninvoiced。
+  const partialPayable = !!state?.partialPayableBills?.length;
+  const unregistered = state && !payablesHidden ? payableSources(state).filter(s => s.uninvoiced > 0) : [];
+  const unregisteredTotals = financeCurrencyTotals(unregistered.map(s => ({ currency: s.purchase.currency, amount: s.uninvoiced })));
   return <div className="mist-section" data-finance-entrances>
-    <StatGrid>
+    <StatGrid cols={(accounts ? 4 : 3) + (payablesHidden ? 0 : 1)}>
       <StatCard icon={ReceiptText} label={uiText("应收未收")} value={stat(open)} unit={uiText(open.length === 1 ? open[0].currency : undefined)} foot={foot(open, totalsText(open))} onClick={() => onChange('receivables')} />
       <StatCard icon={ArrowUpRight} label={uiText("应付未付")} value={state?.partialPayableBills?.length ? '—' : stat(payable)} unit={uiText(!state?.partialPayableBills?.length && payable.length === 1 ? payable[0].currency : undefined)} foot={state?.partialPayableBills?.length ? uiText('部分票据余额不可完整核对') : foot(payable, '按已登记的供应商票据计算')} onClick={() => onChange('payables')} />
       <StatCard icon={ArrowDownLeft} label={uiText("到账待核销")} value={state?.partialReceipts?.length ? '—' : stat(unallocated)} unit={uiText(!state?.partialReceipts?.length && unallocated.length === 1 ? unallocated[0].currency : undefined)} foot={state?.partialReceipts?.length ? uiText('部分到账余额不可见') : foot(unallocated, totalsText(unallocated))} onClick={() => onChange('records')} />
       {accounts && <StatCard icon={Landmark} label={uiText("公司账户余额")} value={bank?.accounts.length ? stat(balances) : '—'} unit={uiText(balances.length === 1 ? balances[0].currency : undefined)} foot={bank?.accounts.length ? (unassigned ? ui`待归属 · ${unassigned}` : undefined) : uiText('未登记账户')} onClick={() => onChange('accounts')} />}
+      {!payablesHidden && <StatCard icon={FileText} label={uiText("待登记票据")} value={partialPayable ? '—' : stat(unregisteredTotals)} unit={uiText(!partialPayable && unregisteredTotals.length === 1 ? unregisteredTotals[0].currency : undefined)} foot={partialPayable ? uiText('部分票据余额不可完整核对') : unregistered.length ? ui`${unregistered.length} 张合同` : undefined} onClick={() => onChange('payables', 'payables:sources')} />}
     </StatGrid>
     <Tabs<FinanceArea> value={area} onChange={onChange} options={[{ value: 'receivables', label: '应收待办' }, { value: 'payables', label: '应付待办' }, { value: 'records', label: '收付款记录' }, ...(accounts ? [{ value: 'accounts' as const, label: '账户与余额' }] : [])]} />
   </div>;

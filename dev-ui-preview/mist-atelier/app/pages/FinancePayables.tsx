@@ -37,6 +37,8 @@ function payableTargetView(state: MistState | null | undefined, id?: string): Vi
   if (state?.payables?.plans?.some(row=>row.id===id)) return 'prepay';
   if (state?.payables?.bills?.some(row=>row.id===id)) return 'bills';
 }
+/** 应付区内的视图深链：section 形如 payables:sources（财务首屏「待登记票据」卡）。 */
+function payableSectionView(section?: string): View | undefined { return section?.split(':')[1] === 'sources' ? 'sources' : undefined; }
 const REQ: Record<PaymentRequest['state'], { tone: Tone; label: string }> = { pending: { tone: 'warn', label: '待主管审批' }, approved: { tone: 'accent', label: '已批准待付' }, rejected: { tone: 'bad', label: '已退回' }, paid: { tone: 'ok', label: '已付款' }, cancelled: { tone: 'neutral', label: '已撤回' } };
 const requestBadge = (r: PaymentRequest): { tone: Tone; label: string } => r.state === 'pending' && (r.approvals || []).some(a => a.decision === 'approved') ? { tone: 'warn', label: '待二级审批' } : REQ[r.state];
 const STATUS: Record<PayableBillView['status'], { tone: Tone; label: string }> = { unpaid: { tone: 'warn', label: '未付款' }, partial: { tone: 'accent', label: '部分付款' }, paid: { tone: 'ok', label: '已付清' }, void: { tone: 'neutral', label: '已作废' }, held: { tone: 'warn', label: '待关联结算' } };
@@ -86,8 +88,8 @@ const REASON: Record<ReasonKind, { title: string; label: string; action: string;
 export function FinancePayables() {
   const { state, loading, run, saving, pending, workspace, recover, dismissError } = useMistWorkspace(), session = useMistSession(), { route, go } = useNav(), toast = useToast();
   const canBill = session.hasPermission(MIST_FINANCE_SCOPES.invoice), canPay = session.hasPermission(MIST_FINANCE_SCOPES.voucher), canAllocate = session.hasPermission(MIST_FINANCE_SCOPES.reconcile), canRequest = session.hasPermission(PAYMENT_REQUEST_SCOPES.create as any), canSettle = session.hasPermission(SETTLEMENT_SCOPES.submit as any), canConfirm = canAllocate, day = today();
-  const routedView = payableTargetView(state, route.id);
-  const [view, setView] = React.useState<View>(() => routedView ?? 'bills');
+  const routedView = payableTargetView(state, route.id), sectionView = payableSectionView(route.section);
+  const [view, setView] = React.useState<View>(() => routedView ?? sectionView ?? 'bills');
   const [selected, setSelected] = React.useState(route.id || ''), [drawer, setDrawer] = React.useState(!!route.id);
   const [filter, setFilter] = React.useState<'open' | 'overdue' | 'all'>('open');
   const [billDraft, setBillDraft] = React.useState<BillDraft | null>(null), [payDraft, setPayDraft] = React.useState<PayDraft | null>(null), [reasonDraft, setReasonDraft] = React.useState<{ kind: ReasonKind; id: string; reason: string } | null>(null);
@@ -114,6 +116,8 @@ export function FinancePayables() {
     if (settlementPurchaseId && route.id === settlementPurchaseId) return;
     setSelected(route.id || ''); setDrawer(!!route.id); if (routedView) setView(routedView);
   }, [route.id, routedView, settlementPurchaseId]);
+  // 财务首屏卡片带 section 深链进来时切到对应视图（route 每次导航都是新对象，重复点击仍生效）；带对象 ID 的深链仍按对象定位。
+  React.useEffect(() => { if (sectionView && !route.id) { setView(sectionView); setSelected(''); setDrawer(false); } }, [sectionView, route]);
 
   const bills = state ? payableBills(state, day) : [], payments = state ? supplierPayments(state, day) : [], sources = state ? payableSources(state) : [], summary = state ? supplierPayableSummary(state, day) : [];
   const suppliers = payableSupplierOptions(state), requests = state ? paymentRequests(state) : [], plans = state ? prepaymentPlans(state) : [], settlements = state ? supplierSettlements(state) : [];

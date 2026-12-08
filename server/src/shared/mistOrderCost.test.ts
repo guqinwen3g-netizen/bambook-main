@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { applyMistCommand, createMistState, mistCommandPermission, type MistCommand, type MistContext, type MistState } from './mistWorkspace';
-import { activeExpenses, orderActualCost, shipmentOrderBases, splitMinor } from './mistOrderCost';
+import { activeExpenses, orderActualCost, orderRevenueSplit, shipmentOrderBases, splitMinor } from './mistOrderCost';
 import {frozenCreditDocumentFixture,appendFrozenCreditDocumentV2,CREDIT_DOCUMENT_IDS} from '../mist/__tests__/creditDocumentsFixture';
 
 function fixture() {
@@ -196,5 +196,41 @@ describe('订单实际成本与费用分摊', () => {
     f.state.fxPeriodRates = [];
     const n = orderActualCost(f.state, f.o17.id, 'period', '2026-10', '2026-10-18');
     expect(n).toMatchObject({ status: 'norate', marginEx: null, missing: ['USD'] });
+  });
+
+  it('splits invoiced revenue from open order value on the same FX basis without changing orderActualCost', () => {
+    const ctx = { id: () => '', now: '2026-10-24T00:00:00Z', actorName: '财务' } as unknown as MistContext;
+    const state = createMistState(ctx, 'empty') as MistState & Record<string, any>;
+    state.orders.push(
+      { id: 'invoiced', code: 'SO-INV', customer: '客户', currency: 'USD', amount: 34000 } as any,
+      { id: 'partial', code: 'SO-PART', customer: '客户', currency: 'USD', amount: 34000 } as any,
+      { id: 'open', code: 'SO-OPEN', customer: '客户', currency: 'USD', amount: 34000 } as any,
+      { id: 'internal', code: 'INT-1', customer: '生产', currency: 'CNY', amount: 500, governance: { contract: { kind: 'internal' } } } as any);
+    state.fxPeriodRates = [{ id: 'fx', currency: 'USD', month: '2026-10', rate: '7.2' }];
+    state.invoices.push(
+      { id: 'ci-full', code: 'CI-FULL', orderId: 'invoiced', order: 'SO-INV', customer: '客户', due: '2026-12-01', amount: 34000, open: 0, currency: 'USD', financeStatus: 'confirmed' } as any,
+      { id: 'ci-part', code: 'CI-PART', orderId: 'partial', order: 'SO-PART', customer: '客户', due: '2026-12-01', amount: 20000, open: 20000, currency: 'USD', financeStatus: 'confirmed' } as any,
+      { id: 'ci-void', code: 'CI-VOID', orderId: 'open', order: 'SO-OPEN', customer: '客户', due: '2026-12-01', amount: 34000, open: 0, currency: 'USD', voidedAt: '2026-10-02' } as any,
+      { id: 'ci-pending', code: 'CI-PENDING', orderId: 'open', order: 'SO-OPEN', customer: '客户', due: '2026-12-01', amount: 34000, open: 34000, currency: 'USD', financeStatus: 'pending' } as any,
+      { id: 'ci-rejected', code: 'CI-REJECTED', orderId: 'open', order: 'SO-OPEN', customer: '客户', due: '2026-12-01', amount: 34000, open: 0, currency: 'USD', financeStatus: 'rejected' } as any);
+    const before = structuredClone(state);
+    // 全部已开票：在手订单金额为 0。
+    expect(orderRevenueSplit(state, 'invoiced', 'period', '2026-10', '2026-10-24')).toMatchObject({ invoicedCny: 244800, uninvoicedCny: 0, missing: [] });
+    // 部分开票：两项合计等于订单金额（同一汇率口径），可自证。
+    const partial = orderRevenueSplit(state, 'partial', 'period', '2026-10', '2026-10-24');
+    expect(partial).toMatchObject({ invoicedCny: 144000, uninvoicedCny: 100800, missing: [] });
+    expect(partial.invoicedCny! + partial.uninvoicedCny!).toBe(244800);
+    // 作废、待财务确认、已驳回的发票既不计入已开票，也不抬高在手订单金额。
+    expect(orderRevenueSplit(state, 'open', 'period', '2026-10', '2026-10-24')).toMatchObject({ invoicedCny: 0, uninvoicedCny: 244800, missing: [] });
+    // 内部订单金额是预算，不计对外收入，也不计在手订单金额。
+    expect(orderRevenueSplit(state, 'internal', 'period', '2026-10', '2026-10-24')).toMatchObject({ invoicedCny: 0, uninvoicedCny: 0, missing: [] });
+    // orderActualCost 的已有字段语义不变：未开票部分仍按合同暂估计入管理口径收入。
+    expect(orderActualCost(state, 'open', 'period', '2026-10', '2026-10-24').revenueCny).toBe(244800);
+    expect(state).toEqual(before);
+    // 缺汇率不出数、不猜。
+    state.fxPeriodRates = [];
+    expect(orderRevenueSplit(state, 'invoiced', 'period', '2026-10', '2026-10-24')).toMatchObject({ invoicedCny: null, uninvoicedCny: 0, missing: ['USD'] });
+    expect(orderRevenueSplit(state, 'open', 'period', '2026-10', '2026-10-24')).toMatchObject({ invoicedCny: 0, uninvoicedCny: null, missing: ['USD'] });
+    expect(() => orderRevenueSplit(state, 'no-such-order', 'period', '2026-10', '2026-10-24')).toThrow('订单不存在或不可见');
   });
 });

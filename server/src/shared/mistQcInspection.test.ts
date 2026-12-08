@@ -5,8 +5,13 @@ import {fixture} from '../mist/__tests__/professionalFulfillment';
 import {fabricStagedFixture} from '../mist/__tests__/fabricStaged';
 
 describe('AQL sampling plan (ISO 2859-1 normal, level II)',()=>{
- it.each([[1200,'2.5','J',80,5],[1200,'4.0','J',80,7],[1200,'1.0','J',80,2],[3000,'2.5','K',125,7],[500,'2.5','H',50,3],[150,'2.5','F',20,1],[80,'2.5','D',8,0],[6,'2.5','D',6,0],[200000,'2.5','N',500,21]] as const)('lot %i at AQL %s → %s n=%i Ac=%i',(lot,aql,letter,n,ac)=>{
+ it.each([[1200,'2.5','J',80,5],[1200,'4.0','J',80,7],[1200,'1.0','J',80,2],[3000,'2.5','K',125,7],[500,'2.5','H',50,3],[150,'2.5','F',20,1],[80,'2.5','E',13,1],[6,'2.5','C',5,0],[200000,'2.5','N',500,21],[1000000,'2.5','N',500,21],
+   [100,'0.65','F',20,0],[500,'0.65','H',50,1],[60,'0.65','F',20,0],[20,'0.65','F',20,0],[100,'1.0','F',20,0],[200,'1.0','G',32,1],[10000,'6.5','L',200,21],[20000,'6.5','L',200,21]] as const)('lot %i at AQL %s → %s n=%i Ac=%i',(lot,aql,letter,n,ac)=>{
   expect(aqlPlan(lot,aql as any)).toMatchObject({letter,sampleSize:n,accept:ac,reject:ac+1});
+ });
+ it('reads both defect classes on the row of the drawn sample',()=>{
+  expect(aqlOutcome({lotSize:80,majorAql:'2.5',minorAql:'4.0',inspected:13,critical:0,major:1,minor:1,defects:'门襟跳针'})).toMatchObject({letter:'E',sampleSize:13,major:{letter:'E',sampleSize:13,accept:1,reject:2},minor:{letter:'E',sampleSize:13,accept:1,reject:2},result:'pass'});
+  expect(aqlOutcome({lotSize:30,majorAql:'0.65',minorAql:'6.5',inspected:20,critical:0,major:0,minor:3,defects:'线头'})).toMatchObject({letter:'F',sampleSize:20,major:{letter:'F',accept:0,reject:1},minor:{letter:'F',accept:3,reject:4},result:'pass'});
  });
  it('rejects on any critical defect, or major/minor at their reject numbers',()=>{
   const base={lotSize:1200,majorAql:'2.5' as const,minorAql:'4.0' as const,inspected:80,defects:'门襟跳针'};

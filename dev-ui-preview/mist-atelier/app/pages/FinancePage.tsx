@@ -154,7 +154,7 @@ export function FinancePage() {
   const submitReversal=()=>{if(!reversal)return;const reason=reversalReason.trim();if(!reason){setFailure('请填写冲回原因。');return;}
     const command:MistCommand=reversal.kind==='allocation'?{type:'finance.allocation.reverse',payload:{allocationId:reversal.id,reason}}:{type:'finance.payment.reverse',payload:{paymentId:reversal.id,reason}};
     void execute(command,()=>{setReversal(null);setReversalReason('');toast(reversal.kind==='allocation'?'核销已冲回':'付款凭证已冲回');});};
-  const openArea=(next:FinanceArea)=>{setArea(next);setInvoiceId(null);if(next==='receivables')setTab('inv');go('payment-vouchers',undefined,{section:next});};
+  const openArea=(next:FinanceArea,section:string=next)=>{setArea(next);setInvoiceId(null);if(next==='receivables')setTab('inv');go('payment-vouchers',undefined,{section});};
   const openReceipt=(id:string)=>{setArea('receivables');setTab('recv');setSel(id);go('payment-vouchers',id);};
   const currencies=[...new Set([...receipts.map(row=>row.currency),...invoices.map(row=>row.currency)])];
   const displayCurrency=previewInvoice?.currency||receipt?.currency||(currencies.includes('USD')?'USD':currencies[0])||'USD';
