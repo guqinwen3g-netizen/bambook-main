@@ -986,8 +986,11 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       if (signerIds(request).has(c.actorId)) fail(`你已签过本次付款申请的一级审批，另一级须由其他审批人签；还差：${left.map(l => PAYMENT_APPROVAL_LABEL[l.level]).join('、')}`, 'FORBIDDEN');
       // 审批人须在提交时冻结的该级名单里，且此刻仍按当前岗位权限被重建为该级审批人（撤权、改派即失效）。
       const eligible = left.filter(l => l.reviewerIds.includes(c.actorId!) && currentTierReviewers(c, l.level).includes(c.actorId!));
-      // 同一人可签多级时，先签其他人签不了的那一级，把另一级留给别人。
-      const level = eligible.find(l => left.filter(o => o !== l).every(o => o.reviewerIds.some(id => id !== c.actorId))) ?? eligible[0];
+      // 同一人可签多级时，排除发起人本人与已签人后，优先签「其他人签不了」且可签人数最少的稀缺档位，防止把唯一高阶审批人误耗在普通档造成死锁。
+      const blockedSigners = new Set([...signerIds(request), c.actorId!, request.requesterId]);
+      const validCount = (o: typeof left[number]) => o.reviewerIds.filter(id => !blockedSigners.has(id) && currentTierReviewers(c, o.level).includes(id)).length;
+      const safeEligible = eligible.filter(l => left.filter(o => o !== l).every(o => validCount(o) > 0));
+      const level = (safeEligible.length ? safeEligible : eligible).slice().sort((a, b) => validCount(a) - validCount(b))[0];
       if (!level) fail(`当前账号不是本次付款申请的有效审批主管；还差：${left.map(l => PAYMENT_APPROVAL_LABEL[l.level]).join('、')}`, 'FORBIDDEN');
       const note = text(p.note, '审批意见', true, 4000);
       (request.approvals ||= []).push({ level: level!.level, actorId: c.actorId, actor: c.actorName, at: c.now, decision: p.decision, note });
