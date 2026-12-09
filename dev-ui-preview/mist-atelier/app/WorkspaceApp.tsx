@@ -343,7 +343,7 @@ function AppInner({ theme, locale, toggleTheme }: WorkspaceProps) {
   useHotkey('j', () => { if (session.status === 'authenticated') openAI(); }, { meta: true });
   const commands: CommandItem[] = [
     ...(state ? workspaceSearchRecords(state, view => session.canAccessView(view as View)).map(r => ({ id: r.view + '-' + r.id, group: r.group, label: r.label, hint: r.hint, keywords: r.keywords, icon: SEARCH_ICONS[r.group], run: () => go(r.view, r.id, r.target) })) : []),
-    ...sections.flatMap(section => section.items.map(item => ({ id: 'go-' + item.id, group: '跳转', label: item.label, hint: section.label, icon: item.icon, run: () => navigateModule(item.id) }))),
+    ...sections.flatMap(section => section.items.map(item => ({ id: 'go-' + item.id, group: '跳转', label: item.label, hint: section.label, ...(item.id === 'customs' ? { keywords: '出口退税 退税 退税率 信用证 LC 报关 清关' } : {}), icon: item.icon, run: () => navigateModule(item.id) }))),
     ...(canDevelopment ? DEVELOPMENT_LIST_TABS.flatMap(tab => {
       const list = developmentListTarget(tab.value), create = developmentCreateTarget(tab.value);
       return [

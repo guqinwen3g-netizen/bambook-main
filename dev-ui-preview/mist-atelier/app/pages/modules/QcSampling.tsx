@@ -53,8 +53,8 @@ export function FabricInspectionCard({ value, onChange }: { value: FabricDraft; 
   const set = (patch: Partial<FabricDraft>) => onChange({ ...value, ...patch });
   const setRoll = (i: number, patch: Partial<FabricDraft['rolls'][number]>) => set({ rolls: value.rolls.map((r, n) => n === i ? { ...r, ...patch } : r) });
   return <Card><CardHeader title={uiText('四分制验布')} tools={<div className="mist-row" style={{ gap: 8 }}>
-      <Select aria-label={uiText('门幅单位')} value={value.widthUnit} options={[{ value: 'inch', label: '门幅：英寸' }, { value: 'cm', label: '门幅：cm（自动换算）' }]} onChange={e => set({ widthUnit: e.target.value as 'inch' | 'cm' })} />
-      <Select aria-label={uiText('长度单位')} value={value.lengthUnit} options={[{ value: 'yd', label: '长度：码' }, { value: 'm', label: '长度：米（自动换算）' }]} onChange={e => set({ lengthUnit: e.target.value as 'yd' | 'm' })} />
+      <Select aria-label={uiText('门幅单位')} value={value.widthUnit} options={[{ value: 'inch', label: '门幅：英寸' }, { value: 'cm', label: '门幅：cm（自动换算）' }]} onChange={e => { const next = e.target.value as 'inch' | 'cm'; if (next === value.widthUnit) return; const n = Number(value.widthInches); const converted = value.widthInches.trim() && Number.isFinite(n) && n > 0 ? String(next === 'cm' ? r2(n * 2.54) : r2(n / 2.54)) : value.widthInches; set({ widthUnit: next, widthInches: converted }); }} />
+      <Select aria-label={uiText('长度单位')} value={value.lengthUnit} options={[{ value: 'yd', label: '长度：码' }, { value: 'm', label: '长度：米（自动换算）' }]} onChange={e => { const next = e.target.value as 'yd' | 'm'; if (next === value.lengthUnit) return; set({ lengthUnit: next, rolls: value.rolls.map(r => { const n = Number(r.yards); return r.yards.trim() && Number.isFinite(n) && n > 0 ? { ...r, yards: String(next === 'm' ? r2(n * 0.9144) : r2(n / 0.9144)) } : r; }) }); }} />
     </div>} />
     <CardBody><FormGrid>
       <Field label={uiText(value.widthUnit === 'cm' ? '有效门幅（cm）' : '有效门幅（英寸）')}><TextInput aria-label={uiText(value.widthUnit === 'cm' ? '有效门幅（cm）' : '有效门幅（英寸）')} type="number" min={0} step="0.1" value={value.widthInches} onChange={e => set({ widthInches: e.target.value })} /></Field>
