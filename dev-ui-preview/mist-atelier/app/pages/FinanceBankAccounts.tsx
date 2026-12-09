@@ -251,7 +251,7 @@ export function FxPeriodRatesCard() {
 
 const cny = (v: number) => (v < 0 ? '−' : '') + '¥' + Math.abs(v).toLocaleString(interfaceLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const gain = (v: number) => <span className="mist-num" style={{ color: v > 0 ? 'var(--mist-ok)' : v < 0 ? 'var(--mist-bad)' : undefined }}>{uiText(v > 0 ? '收益 ' : v < 0 ? '损失 ' : '')}{cny(Math.abs(v))}</span>;
-function RevalLinesTable({ lines, label }: { lines: FxRevalLine[]; label: string }) {
+function RevalLinesTable({ lines, label, emptyTitle = '没有外币项目' }: { lines: FxRevalLine[]; label: string; emptyTitle?: string }) {
   return <div data-report-results><DataTable ariaLabel={uiText(label)} rows={lines} rowKey={l => l.kind + l.refId} columns={[
     { key: 'kind', header: '项目', width: '110px', render: l => FX_REVAL_KIND_LABEL[l.kind] },
     { key: 'ref', header: '对象', width: 'minmax(160px,2fr)', render: l => l.ref },
@@ -260,7 +260,7 @@ function RevalLinesTable({ lines, label }: { lines: FxRevalLine[]; label: string
     { key: 'book', header: '账面人民币', width: '130px', align: 'right', render: l => <span className="mist-num">{cny(l.bookCny)}</span> },
     { key: 'closing', header: '重估 / 实收', width: '130px', align: 'right', render: l => <span className="mist-num">{cny(l.closingCny)}</span> },
     { key: 'diff', header: '汇兑损益', width: '140px', align: 'right', render: l => gain(l.diff) },
-  ]} empty={<EmptyState title={uiText("没有外币项目")} compact />} /></div>;
+  ]} empty={<EmptyState title={uiText(emptyTitle)} compact />} /></div>;
 }
 /** 期末调汇：月初汇率记账、月末汇率重估外币银行存款 / 应收 / 待核销到账，当月结汇差额计已实现损益。 */
 export function FxRevaluationCard() {
@@ -293,7 +293,7 @@ export function FxRevaluationCard() {
     <div className="mist-card-body mist-col">
       {view && view.blockers.length > 0 && <Banner variant="notice" tone="warn" title={uiText("暂不能登记")}>{view.blockers.join('；')}</Banner>}
       {view && view.currencies.length > 0 && <div className="mist-row" style={{ flexWrap: 'wrap', gap: 16 }}>{view.currencies.map(c => <span key={c.currency} className="mist-col" style={{ gap: 2 }}><b>{c.currency} · {c.bookRate} → {c.closingRate || '缺月末汇率'}</b><small className="mist-muted">{uiText("未实现 ")}{cny(c.unrealized)}{uiText(" · 结汇 ")}{cny(c.realized)}{uiText(" · 合计 ")}{cny(c.total)}</small></span>)}</div>}
-      {view && <RevalLinesTable lines={view.lines} label={ui`${month} 期末调汇预览`} />}
+      {view && <RevalLinesTable lines={view.lines} label={ui`${month} 期末调汇预览`} emptyTitle={view.blockers.some(b => b.includes('缺少汇率')) ? '缺少汇率，暂无法试算外币项目' : '没有外币项目'} />}
       <span className="mist-note">{uiText("余额按月末截止：银行按流水日期，应收按开票日期、核销按到账日期计入；外币应付按发票日期、付款按付款日计入，合同预付款不重估。须按月连续登记。")}</span>
     </div>
     <DataTable ariaLabel={uiText("已登记期末调汇")} rows={history} rowKey={r => r.id} loading={loading} onRowClick={r => setDetail(r)} columns={[
