@@ -4,7 +4,7 @@ import { hasScope } from '../auth/permissionService';
 import type { MistState } from '../shared/mistWorkspace';
 import type { AgentAuditDetail, AgentAuditEntry, AgentAuditVisibleChange } from '../shared/mistAgentAudit';
 import { AGENT_AUDIT_FIELD_LABELS, agentAuditActionLabel } from '../shared/mistAgentAudit';
-import { MIST_READ_SECTIONS, maskTaxBaseInput } from './access';
+import { MIST_READ_SECTIONS, canReadProcurementPrice, maskProcurementPriceInput, maskTaxBaseInput } from './access';
 import { AGENT_OBJECT_TYPES } from './agentRead';
 import { AGENT_AUDIT_FIELD, AGENT_AUDIT_HASH, agentAuditReceiptId, redactAgentAuditValue, type AgentCommandAudit, type AgentAuditChange } from './agentAudit';
 
@@ -140,7 +140,7 @@ export function readableCommand(command: AgentCommandAudit['command'], actor: To
   if(command.type.startsWith('settings.'))return hasScope(actor,'settings:system:read');
   if(['finance.account.save','finance.account.close','finance.account.reopen'].includes(command.type))return hasScope(actor,'vouchers:write');
   if((command.type.startsWith('payable.')||command.type.startsWith('market.supplier.bank.')) && (!hasScope(actor,'invoices:read')||!hasScope(actor,'vouchers:read')))return false;
-  try { const scope=permission(command);if(scope==='ai:chat'||scope==='relations:admin')return hasScope(actor,scope);if(scope)return hasScope(actor,(scope.split(':')[0]+':read') as any);return /^(calendar\.|notification\.|task\.)/.test(command.type); } catch{return false;}
+  try { const scope=permission(command);if(scope==='ai:chat'||scope==='relations:admin')return hasScope(actor,scope);if(scope)return hasScope(actor,(scope.split(':')[0]+':read') as any);return /^(calendar\.|notification\.|task\.)/.test(command.type)||command.type==='review.escalate'; } catch{return false;}
 }
 
 /** Project historical deltas with today's authority AND today's live-record visibility. Never return raw internal JSON. */
@@ -195,6 +195,8 @@ export function projectAgentAudit(a: AgentCommandAudit, input: { actor:TokenPayl
   }
   // 原始填写里的专票税额 / 税率、退税核准与到账金额属于计税依据：无 sensitive:tax_base 时不回传（含本人与全量审计读者）。
   if(projectedPayload&&!hasScope(actor,'sensitive:tax_base' as any))projectedPayload=a.command.type==='agent.proposal.create'?maskTaxBaseInput(body.type,projectedPayload):maskTaxBaseInput(a.command.type,projectedPayload);
+  // 采购单价与询价报价属于采购商业敏感信息（H2）：无采购写权限且无 reports:admin 时审计输入里同样不回传明文单价。
+  if(projectedPayload&&!canReadProcurementPrice(actor))projectedPayload=a.command.type==='agent.proposal.create'?maskProcurementPriceInput(body.type,projectedPayload):maskProcurementPriceInput(a.command.type,projectedPayload);
   const commandRestricted=!projectedPayload||!same(projectedPayload,a.command.payload),commandAvailable=projectedPayload!==undefined;
   const selected=allowed.slice(input.offset,input.offset+input.limit),end=input.offset+selected.length;
   const names=new Map<string,string>(),currentIds=ids(current),currentVisibleIds=ids(visible);ids(visible,new Set(),names);

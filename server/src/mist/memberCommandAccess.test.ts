@@ -221,3 +221,37 @@ it.each(['owner','other'])('rejects %s claim approval with business write permis
  await expect(execute({type:'platform.claim.decide',payload:{id:'pending-disposition',decision:'approved',note:'attempt'}},'claim-approve-denied',actor(subject))).rejects.toMatchObject({status:403,code:'FORBIDDEN'});
  expect(db.workspaces.get(workspaceId)).toEqual(before);expect(db.receipts.size).toBe(receiptCount);
 });
+
+it('非管理员的直管审批人可调用 review.escalate 主动提级上报，非直管审批人仍被领域层拒绝', async () => {
+  const row = db.workspaces.get(workspaceId);
+  // 模拟公司工作区（有 companyId），other 为非管理员的业务部主管（无 users:write），owner 为高层审批人
+  row.companyId = 'company-1';
+  db.companyMembers.push(
+    { companyId: 'company-1', userId: 'owner', status: 'active' },
+    { companyId: 'company-1', userId: 'other', status: 'active' },
+    { companyId: 'company-1', userId: 'sales-1', status: 'active' },
+  );
+  auth.users.get('other')!.permissions = ['quotations:read', 'quotations:write'];
+  auth.users.get('other')!.companyId = 'company-1';
+  auth.users.get('owner')!.companyId = 'company-1';
+  row.state.memberIds = ['owner', 'other', 'sales-1'];
+  row.state.market.quotations.push({
+    id: 'q-esc', code: 'QT-26-099', customerId: 'c-1', customer: 'Nordic Wool', style: '大衣', currency: 'USD',
+    total: 10000, status: 'pending-approval', validUntil: '2026-12-31', lines: [], createdAt: now, updatedAt: now,
+    approval: {
+      id: 'quotation:q-esc', status: 'pending', submittedAt: now, requesterId: 'sales-1', reviewerId: 'other',
+      reviewerIds: ['other', 'owner'], details: [], fileIds: [],
+    },
+  } as any);
+  const reviewId = 'quotation:q-esc';
+  // 非直管审批人（owner 是第二层）提级会被领域层拒绝，但不再误报"公司设置只能由公司管理员修改"
+  await expect(repo.escalateReview({ ...actor('owner'), companyId: 'company-1' }, workspaceId, reviewId, {
+    requestId: 'esc-higher', expectedRevision: row.revision, reason: '越级测试',
+  })).rejects.toThrow(/直管审批人/);
+  // 非管理员直管审批人（other）可顺利提级上报给高层（owner）
+  const escalated = await repo.escalateReview({ ...actor('other'), companyId: 'company-1' }, workspaceId, reviewId, {
+    requestId: 'esc-supervisor', expectedRevision: row.revision, reason: '涉及特殊毛利条款，请总经理审批',
+  });
+  expect(escalated.receipt.result).toMatchObject({ id: reviewId, targetReviewerIds: ['owner'] });
+  expect(db.workspaces.get(workspaceId).state.reviewEscalations?.[reviewId]?.escalatedBy).toBe('other');
+});

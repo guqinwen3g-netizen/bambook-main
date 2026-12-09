@@ -26,7 +26,7 @@ const { spawn } = require('child_process');
 const readline = require('readline');
 
 // ========== 配置 ==========
-const WORKSPACE_ROOT = '/Users/qinwengu/WorkBuddy/Claw/knowledge-base';
+const WORKSPACE_ROOT = process.env.BAMBOOK_KB_DIR || path.resolve(__dirname, '../../knowledge-base');
 const PROJECT_NAME = 'Bambook';
 // ==========================
 

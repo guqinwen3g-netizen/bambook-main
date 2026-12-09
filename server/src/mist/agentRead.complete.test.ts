@@ -205,3 +205,49 @@ it('keeps continuations on the same visible quotation and order snapshot', () =>
  expect(()=>read(first.nextOffset,first.sourceHash)).toThrow(/已变化/);
  expect(read(undefined).orderConversion.sourceHash).not.toBe(first.sourceHash);
 });
+
+it('derives accurate payable_bill balance (paid/deducted/open) without mutating data fingerprint and resolves allocation business codes', () => {
+  const s = state();
+  const reader = { ...actor, permissions: ['invoices:read', 'aftersales:read', 'qc:read', 'inventory:read', 'shipments:read', 'customs:read', 'crm:read', 'orders:read'] } as TokenPayload;
+  const bill = {
+    id: 'b-1', code: 'AP-2612-001', supplierId: 'sup-1', supplier: '杭州锦盛', invoiceType: 'vat-special',
+    invoiceNo: 'INV-001', invoiceDate: '2026-12-10', currency: 'CNY', amount: 152000, taxAmount: 17486.73, taxRate: '13%',
+    lines: [{ id: 'l-1', purchaseId: 'po-1', purchaseCode: 'CG-G-2612-001', description: '成衣加工', amount: 152000 }],
+    terms: [], due: '2027-01-09', dueBasis: '票到30天', fileIds: [], note: '', state: 'open', registeredAt: '2026-12-10T00:00:00Z', registeredBy: '财务',
+  } as any;
+  s.payables!.bills.push(bill);
+  s.payables!.payments.push({ id: 'pay-1', code: 'PAY-261210-01', supplierId: 'sup-1', supplier: '杭州锦盛', currency: 'CNY', amount: 60000, date: '2026-12-10', method: 'bank', reference: 'REF-1', note: '', at: '2026-12-10T00:00:00Z', actor: '财务' } as any);
+  s.payables!.allocations.push({ id: 'pa-1', supplierPaymentId: 'pay-1', billId: 'b-1', amount: 60000, currency: 'CNY', at: '2026-12-10T00:00:00Z', actor: '财务' } as any);
+  s.payables!.deductions!.push({ id: 'dd-1', code: 'DD-2612-001', supplierId: 'sup-1', supplier: '杭州锦盛', currency: 'CNY', amount: 1400, claimId: 'clm-1', claimCode: 'CLM-2026-0013', recoveryId: 'rec-1', billId: 'b-1', billCode: 'AP-2612-001', reference: '', note: '', at: '2026-12-10T00:00:00Z', actor: '财务' } as any);
+  s.platform.claims.push({ id: 'clm-1', code: 'CLM-2026-0013', title: '瑕疵扣款' } as any);
+
+  const queried = agentQuery(s, reader, { type: 'payable_bill', q: 'AP-2612-001' });
+  expect(queried.results[0].summary).toMatchObject({ amount: 152000, paid: 60000, deducted: 1400, open: 90600, balanceStatus: 'partial' });
+  const fetched = agentGet(s, reader, 'payable_bill', 'AP-2612-001');
+  expect(fetched.balance).toMatchObject({ amount: 152000, paid: 60000, deducted: 1400, open: 90600, status: 'partial' });
+  expect(fetched.data).toEqual(bill);
+  expect(fetched.data).not.toHaveProperty('balance');
+
+  expect(agentQuery(s, reader, { type: 'payment_allocation', q: 'AP-2612-001' }).results.map(r => r.id)).toEqual(['pa-1']);
+  expect(agentQuery(s, reader, { type: 'payment_allocation', q: 'PAY-261210-01' }).results.map(r => r.id)).toEqual(['pa-1']);
+  expect(agentQuery(s, reader, { type: 'payable_deduction', q: 'CLM-2026-0013' }).results.map(r => r.id)).toEqual(['dd-1']);
+  const billRelated = agentRelated(s, reader, 'payable_bill', 'AP-2612-001').related;
+  expect(billRelated.map(r => r.type).sort()).toEqual(['payable_deduction', 'payment_allocation']);
+
+  s.receipts.push({ id: 'rc-1', code: 'BR-261210-01', amount: 17000, remaining: 0, currency: 'USD', customer: 'Nordic' } as any);
+  s.invoices.push({ id: 'inv-1', code: 'CI-2612-001', amount: 17000, open: 0, currency: 'USD', customer: 'Nordic' } as any);
+  s.allocations.push({ id: 'al-1', receiptId: 'rc-1', invoiceId: 'inv-1', amount: 17000, currency: 'USD' } as any);
+  expect(agentQuery(s, reader, { type: 'receipt_allocation', q: 'BR-261210-01' }).results.map(r => r.id)).toEqual(['al-1']);
+  expect(agentQuery(s, reader, { type: 'receipt_allocation', q: 'CI-2612-001' }).results.map(r => r.id)).toEqual(['al-1']);
+  expect(agentGet(s, reader, 'receipt_record', 'BR-261210-01').balance).toMatchObject({ amount: 17000, allocated: 17000, remaining: 0 });
+  expect(agentRelated(s, reader, 'receipt_record', 'BR-261210-01').related.map(r => r.id)).toEqual(['al-1']);
+
+  s.orders.push({ id: 'ord-1', code: 'SO-G-26-001' } as any);
+  s.fulfillment.qcTasks.push({ id: 'qc-1', code: 'QC-2612-001', domain: 'garment', kind: 'production', source: { kind: 'order', orderId: 'ord-1' } } as any);
+  s.fulfillment.shipments.push({ id: 'shp-1', code: 'SHP-2612-001' } as any);
+  s.fulfillment.customs.push({ id: 'cus-1', code: 'CUS-2612-001', shipmentId: 'shp-1', status: 'cleared' } as any);
+  s.fulfillment.packing.push({ id: 'pkg-1', shipmentId: 'shp-1', carton: '1-10', quantity: 250 } as any);
+  expect(agentRelated(s, reader, 'order', 'SO-G-26-001').related.some(r => r.type === 'qc_task' && r.id === 'qc-1')).toBe(true);
+  expect(agentRelated(s, reader, 'shipment', 'SHP-2612-001').related.map(r => r.type).sort()).toEqual(['customs', 'packing']);
+  expect(() => agentQuery(s, { ...actor, permissions: ['orders:read'] } as TokenPayload, { type: 'qc_task' })).toThrow(/无权读取/);
+});

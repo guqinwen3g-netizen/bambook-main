@@ -13,6 +13,7 @@ import { emailSendEffectiveStatus, emailSendRecipients } from '../shared/mistEma
 import { developmentReopenSource } from '../shared/mistDevelopmentLifecycle';
 import type { MarketQuotation } from '../shared/mistMarket';
 import { quotationLegacyConverted } from '../shared/mistQuotationLineConversion';
+import { billAdvanceCreditMinor, billDeductedMinor, billHeld, billOpenMinor, billPaidMinor, billPrepaymentCreditMinor, supplierPaymentUnallocatedMinor } from '../shared/mistPayables';
 import {agentCommandSources,unavailableCommandSources,type AgentGetContext,type AgentCommandSources} from './agentReadCommandSources';
 import { MistApiError } from './errors';
 
@@ -45,11 +46,24 @@ export const AGENT_OBJECT_TYPES: ObjectType[] = [
   { type: 'payment_request', label: '付款申请', scope: 'invoices:read', path: ['payables', 'requests'], view: 'payment-vouchers', section: 'payables' },
   { type: 'supplier_payment', label: '供应商付款', scope: 'invoices:read', path: ['payables', 'payments'], view: 'payment-vouchers', section: 'payables' },
   { type: 'payment_allocation', label: '付款分配', scope: 'invoices:read', path: ['payables', 'allocations'], view: 'payment-vouchers', section: 'payables', linkId: r=>r.supplierPaymentId },
+  { type: 'payable_deduction', label: '索赔扣款', scope: 'invoices:read', path: ['payables', 'deductions'], view: 'payment-vouchers', section: 'payables', linkId: r=>r.billId },
+  { type: 'payable_reversal', label: '应付冲回', scope: 'invoices:read', path: ['payables', 'reversals'], view: 'payment-vouchers', section: 'payables', linkId: r=>r.targetId },
   { type: 'prepayment_move', label: '预付退款/转抵', scope: 'invoices:read', path: ['payables', 'prepaymentMoves'], view: 'procurement', linkId: r=>r.purchaseId },
   { type: 'production', label: '生产', scope: 'production:read', path: ['productions'], view: 'production-board' },
+  // 质检、库存、装箱与报关：与 access.ts 对应读分区一致；行级范围由仓储投影裁剪。
+  { type: 'qc_task', label: '质检任务', scope: 'qc:read', path: ['fulfillment', 'qcTasks'], view: 'qc-workbench' },
+  { type: 'qc_report', label: '质检报告', scope: 'qc:read', path: ['fulfillment', 'qcReports'], view: 'qc-workbench', linkId: r => r.taskId },
+  { type: 'warehouse', label: '仓库', scope: 'inventory:read', path: ['fulfillment', 'warehouses'], view: 'inventory' },
+  { type: 'stock', label: '库存批次', scope: 'inventory:read', path: ['fulfillment', 'stock'], view: 'inventory' },
+  { type: 'stock_transfer', label: '库存调拨', scope: 'inventory:read', path: ['fulfillment', 'stockTransfers'], view: 'inventory' },
+  { type: 'stock_count', label: '库存盘点', scope: 'inventory:read', path: ['fulfillment', 'stockCounts'], view: 'inventory' },
   { type: 'shipment', label: '出运', scope: 'shipments:read', path: ['fulfillment', 'shipments'], view: 'shipments' },
+  { type: 'packing', label: '装箱单', scope: 'shipments:read', path: ['fulfillment', 'packing'], view: 'shipments', linkId: r => r.shipmentId },
+  { type: 'shipping_terms', label: '出运条款', scope: 'shipments:read', path: ['fulfillment', 'shippingTerms'], view: 'shipments', linkId: r => r.orderId || r.id, flatten: state => ((state as any).fulfillment?.shippingTerms ?? []).filter((t: any) => t && (typeof t.id === 'string' || typeof t.orderId === 'string')).map((t: any) => ({ ...t, id: typeof t.id === 'string' ? t.id : t.orderId })) },
+  { type: 'customs', label: '报关单', scope: 'customs:read', path: ['fulfillment', 'customs'], view: 'customs' },
   // 出运单据（CI/PL/BL 等）：与报关与单证分区同一读权限；只给元数据与文件编号，不给文件字节，生成快照不入模型。
   { type: 'shipment_document', label: '出运单据', scope: 'customs:read', path: ['fulfillment', 'documents'], view: 'shipments', linkId: r => r.shipmentId },
+  { type: 'opportunity', label: '商机', scope: 'crm:read', path: ['crm', 'opportunities'], view: 'crm' },
   // 报价单、PI/SC 生成记录：嵌在报价/订单记录内，按所属记录的读权限展开；只给文件元数据，不给快照与字节。
   { type: 'quotation_document', label: '报价单文件', scope: 'quotations:read', path: ['market', 'quotations'], view: 'quotations', linkId: r => r.quotationId, flatten: state => ((state as any).market?.quotations ?? []).flatMap((q: any) => (q.documents ?? []).map((d: any) => ({ ...d, code: q.code, kind: 'QUOTATION' }))) },
   { type: 'order_document', label: '订单合同文件', scope: 'orders:read', path: ['orders'], view: 'orders/detail', linkId: r => r.orderId, flatten: state => ((state as any).orders ?? []).flatMap((o: any) => (o.documents ?? []).map((d: any) => ({ ...d, orderId: o.id, code: d.number }))) },
@@ -112,8 +126,8 @@ function bankAccountReadRecord(row:any){
 function mailReadRecord(type:string,row:any){
   if(type==='development')return developmentReferenceCaseReadRecord(row);
   if(type==='bank_account')return bankAccountReadRecord(row);
-  // 报价和订单记录里内嵌的生成文件也不带快照，和单独读取文件一致。
-  if((type==='order'||type==='quotation')&&Array.isArray(row.documents))return{...row,documents:row.documents.map(({snapshot:_snapshot,...document}:any)=>document)};
+  // 报价、订单与采购记录里内嵌的生成文件都不带快照，和单独读取文件一致（同时避免采购合同快照向无单价权限岗位泄漏价格）。
+  if((type==='order'||type==='quotation'||type==='purchase')&&Array.isArray(row.documents))return{...row,documents:row.documents.map(({snapshot:_snapshot,...document}:any)=>document)};
   if(type==='shipment_document')return documentReadRecord(row);
   if(type==='quotation_document'||type==='order_document')return generatedFileReadRecord(row);
   if(!['email_draft','email_send'].includes(type))return row;
@@ -173,10 +187,68 @@ function completeDataWithinLimit(row:unknown,limit=GET_LIMIT):Record<string,unkn
   };
   const data=read(row,0);return complete&&data&&JSON.stringify(data).length<=limit?data:undefined;
 }
-function summary(row: any, type?:ObjectType) {
+/** 财务派生余额（不改原记录 data，保持任务来源指纹契约）：避免模型只看原始票面 amount 误判应付/应收未结金额。 */
+function financialReadBalance(state: MistState, typeName: string, row: any): Record<string, unknown> {
+  if (typeName === 'payable_bill' && typeof row.amount === 'number' && Array.isArray(row.lines)) {
+    const paid = billPaidMinor(state, row.id) / 100;
+    const prepaymentCredit = billPrepaymentCreditMinor(state, row) / 100;
+    const advanceCredit = billAdvanceCreditMinor(state, row) / 100;
+    const deducted = billDeductedMinor(state, row.id) / 100;
+    const open = billOpenMinor(state, row) / 100;
+    const held = billHeld(row);
+    const status = row.state === 'void' ? 'void' : held ? 'held' : open <= 0 ? 'paid' : paid > 0 || prepaymentCredit > 0 || advanceCredit > 0 || deducted > 0 ? 'partial' : 'unpaid';
+    return { balance: { amount: row.amount, paid, prepaymentCredit, advanceCredit, deducted, open, status, held } };
+  }
+  if (typeName === 'supplier_payment' && typeof row.amount === 'number') {
+    const reversedAllocIds = new Set((state.payables?.reversals || []).filter(r => r.kind === 'allocation').map(r => r.targetId));
+    const reversedPaymentIds = new Set((state.payables?.reversals || []).filter(r => r.kind === 'payment').map(r => r.targetId));
+    const allocated = reversedPaymentIds.has(row.id)
+      ? 0
+      : (state.payables?.allocations || []).filter(a => a.supplierPaymentId === row.id && !reversedAllocIds.has(a.id)).reduce((n, a) => n + Math.round((Number(a.amount) || 0) * 100), 0) / 100;
+    const unallocated = supplierPaymentUnallocatedMinor(state, row) / 100;
+    return { balance: { amount: row.amount, allocated, unallocated } };
+  }
+  if (typeName === 'receipt_record' && typeof row.amount === 'number') {
+    const allocated = (state.allocations || []).filter(a => a.receiptId === row.id).reduce((n, a) => n + Math.round((Number((a as any).receiptAmount ?? a.amount) || 0) * 100), 0) / 100;
+    const remaining = typeof row.remaining === 'number' ? row.remaining : Math.max(0, Math.round(row.amount * 100 - allocated * 100) / 100);
+    return { balance: { amount: row.amount, allocated, remaining } };
+  }
+  if (typeName === 'invoice' && typeof row.amount === 'number') {
+    const allocated = (state.allocations || []).filter(a => a.invoiceId === row.id).reduce((n, a) => n + Math.round((Number(a.amount) || 0) * 100), 0) / 100;
+    const open = typeof row.open === 'number' ? row.open : Math.max(0, Math.round(row.amount * 100 - allocated * 100) / 100);
+    return { balance: { amount: row.amount, allocated, open } };
+  }
+  return {};
+}
+function summary(row: any, type?: ObjectType, state?: MistState) {
   // Draft values stay nested in detail reads so task source fingerprints still match storage.
   if(type?.type==='development_draft')return Object.fromEntries(Object.entries({id:row.id,name:row.values?.name,customer:row.values?.customer,style:row.values?.style,domain:row.values?.domain,updatedAt:row.updatedAt}).filter(([,v])=>v!==undefined).map(([k,v])=>[k,compact(v,0)]));
-  return Object.fromEntries(Object.entries(row).filter(([k, v]) => k !== 'img' && (v === null || ['string', 'number', 'boolean'].includes(typeof v))).slice(0, 14).map(([k, v]) => [k, compact(v, 0)]));
+  const base = Object.fromEntries(Object.entries(row).filter(([k, v]) => k !== 'img' && (v === null || ['string', 'number', 'boolean'].includes(typeof v))).slice(0, 14).map(([k, v]) => [k, compact(v, 0)]));
+  if (!state || !type) return base;
+  if (type.type === 'payable_bill') {
+    const b = (financialReadBalance(state, 'payable_bill', row) as any).balance;
+    if (b) return { ...base, paid: b.paid, deducted: b.deducted, ...(b.prepaymentCredit ? { prepaymentCredit: b.prepaymentCredit } : {}), ...(b.advanceCredit ? { advanceCredit: b.advanceCredit } : {}), open: b.open, balanceStatus: b.status };
+  }
+  if (type.type === 'supplier_payment') {
+    const b = (financialReadBalance(state, 'supplier_payment', row) as any).balance;
+    if (b) return { ...base, allocated: b.allocated, unallocated: b.unallocated };
+  }
+  if (type.type === 'receipt_allocation') {
+    const receiptCode = (state.receipts || []).find(r => r.id === row.receiptId)?.code;
+    const invoiceCode = (state.invoices || []).find(i => i.id === row.invoiceId)?.code;
+    return { ...base, ...(receiptCode ? { receiptCode } : {}), ...(invoiceCode ? { invoiceCode } : {}) };
+  }
+  if (type.type === 'payment_allocation') {
+    const paymentCode = (state.payables?.payments || []).find(p => p.id === row.supplierPaymentId)?.code;
+    const billCode = (state.payables?.bills || []).find(b => b.id === row.billId)?.code;
+    return { ...base, ...(paymentCode ? { paymentCode } : {}), ...(billCode ? { billCode } : {}) };
+  }
+  if (type.type === 'payable_deduction') {
+    const billCode = row.billCode || (state.payables?.bills || []).find(b => b.id === row.billId)?.code;
+    const claimCode = row.claimCode || (state.platform?.claims || []).find(c => c.id === row.claimId)?.code;
+    return { ...base, ...(billCode ? { billCode } : {}), ...(claimCode ? { claimCode } : {}) };
+  }
+  return base;
 }
 function link(type: ObjectType, row: any) {
   const id = type.linkId ? type.linkId(row) : row.id;
@@ -200,7 +272,21 @@ const TYPE_QUERY_ALIASES: Record<string, readonly string[]> = {
   quotation: ['报价', '报价单', 'quotation', 'quotations'],
   sample: ['样品', '样衣', '先锋样', '产前样', 'sample', 'samples'],
   shipment: ['出运', '发运', '订舱', 'shipment', 'shipments'],
+  packing: ['装箱', '装箱单', 'packing'],
+  customs: ['报关', '报关单', 'customs'],
+  qc_task: ['质检', '验货', 'qc', 'inspection'],
+  qc_report: ['质检报告', '验货报告'],
+  stock: ['库存', '仓存', 'stock', 'inventory'],
+  stock_transfer: ['调拨', '移库', 'transfer'],
+  stock_count: ['盘点', '库存盘点'],
   invoice: ['发票', '应收', '账单', 'invoice', 'invoices'],
+  receipt_record: ['收款', '回款', '到账', '客户收款'],
+  receipt_allocation: ['收款核销', '回款核销', '核销'],
+  payable_bill: ['应付', '应付票据', '供应商票据', 'ap'],
+  payable_deduction: ['扣款', '索赔扣款', '应付扣款'],
+  supplier_payment: ['付款', '供应商付款', '实付'],
+  payment_allocation: ['付款分配', '付款核销'],
+  opportunity: ['商机', '线索商机', 'opportunity'],
   risk: ['风险', '预警', 'risk', 'risks'],
   claim: ['售后', '客诉', '索赔', 'claim', 'claims'],
 };
@@ -249,12 +335,12 @@ export function agentQuery(state: MistState, actor: TokenPayload, input: { type?
     if (overview && list.length > 0) countsByType[type.type] = list.length;
     for (const row of list) {
       if (terms.length) {
-        const hay = JSON.stringify(summary(row,type)).toLowerCase();
+        const hay = JSON.stringify(summary(row, type, state)).toLowerCase();
         if (!terms.every(term => hay.includes(term))) continue;
       }
       total++;
       if (matches.length < limit) {
-        const result = { ...ref(type, row), summary: summary(row,type) }, length = JSON.stringify(result).length + 1;
+        const result = { ...ref(type, row), summary: summary(row, type, state) }, length = JSON.stringify(result).length + 1;
         if (size + length <= QUERY_RESULT_MAX) { matches.push(result); size += length; }
       }
     }
@@ -294,12 +380,12 @@ function developmentReadMetadata(state:MistState,row:any):{reopenSource:{closure
   const source=developmentReopenSource(state,row),exact=(value:unknown):value is string=>typeof value==='string'&&!!value&&value===value.trim()&&value.length<=200&&!value.startsWith('data:');
   return{reopenSource:source&&exact(source.closureId)&&(source.expectedVersionId===null||exact(source.expectedVersionId))?{closureId:source.closureId,expectedVersionId:source.expectedVersionId}:null};
 }
-export function agentGet(state: MistState, actor: TokenPayload, typeName: unknown, id: unknown,context:AgentGetContext={}):ReturnType<typeof ref>&AgentCommandSources&{data:Record<string,unknown>;truncated:boolean;readHint?:string;attachments?:Array<{fileId:string;name:string;mimeType:string;size:number}>;attachmentsTotal?:number;reopenSource?:{closureId:string;expectedVersionId:string|null}|null} {
+export function agentGet(state: MistState, actor: TokenPayload, typeName: unknown, id: unknown,context:AgentGetContext={}):ReturnType<typeof ref>&AgentCommandSources&{data:Record<string,unknown>;truncated:boolean;readHint?:string;attachments?:Array<{fileId:string;name:string;mimeType:string;size:number}>;attachmentsTotal?:number;reopenSource?:{closureId:string;expectedVersionId:string|null}|null;balance?:Record<string,unknown>} {
   const { type, row } = find(state, actor, typeName, id);
   const files=attachmentsOf(state,row);
   // Keep computed IDs outside data and preserve its existing source-fingerprint contract.
   // Computed identity consumes the existing record budget instead of enlarging it.
-  const existing=type.type==='development'?developmentReadMetadata(state,row):{};
+  const existing={...(type.type==='development'?developmentReadMetadata(state,row):{}),...financialReadBalance(state,type.type,row)};
   const commandSources=agentCommandSources(state,actor,type.type,row,context);
   let metadata={...existing,...commandSources},metadataIncomplete=false;
   if(JSON.stringify({data:{id:row.id},...metadata}).length>GET_LIMIT){metadata={...existing,...unavailableCommandSources(commandSources)};metadataIncomplete=true;}
@@ -384,6 +470,7 @@ export function agentRelated(state: MistState, actor: TokenPayload, typeName: un
   // 明细行里的引用也算（如票据 lines[].purchaseId、付款申请 lines[].billId），只展开一层。
   const scalarRefs = (descriptor: ObjectType, r: any) => new Set([
     ...idsOf(r),
+    ...(r.source && typeof r.source === 'object' && !Array.isArray(r.source) ? idsOf(r.source) : []),
     ...(r.source?.kind === 'developmentIncoming' && typeof r.source.devId === 'string' ? [r.source.devId] : []),
     ...(typeof r.referenceTransfer?.referenceId === 'string' ? [r.referenceTransfer.referenceId] : []),
     ...Object.values(r).flatMap(value => Array.isArray(value)

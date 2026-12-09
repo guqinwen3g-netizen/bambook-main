@@ -20,14 +20,23 @@ export function taxOriginalFileIds(state: MistState): Set<string> {
     ...(state.exportRebate?.claims || []).flatMap(claim => claim.fileIds || []),
   ]);
 }
+export function procurementDocumentFileIds(state: MistState): Set<string> {
+  return new Set([
+    ...(state.fulfillment?.purchases || []).flatMap(p => (p.documents || []).map(d => d.fileId).filter(Boolean)),
+    ...(state.rfqs || []).flatMap(r => (r.quotes || []).flatMap(q => q.fileIds || []).filter(Boolean)),
+  ]);
+}
 export function sensitiveOriginalFileIds(state: MistState): Set<string> {
-  return new Set([...taxOriginalFileIds(state), ...(state.seals || []).flatMap(seal => seal.fileId ? [seal.fileId] : [])]);
+  return new Set([...taxOriginalFileIds(state), ...procurementDocumentFileIds(state), ...(state.seals || []).flatMap(seal => seal.fileId ? [seal.fileId] : [])]);
 }
 export function fileMaintainer(actor: TokenPayload, ownerId?: string): boolean {
   return hasScope(actor, COMPANY_MAINTAIN_SCOPE as PermissionScope) || !!ownerId && ownerId === actor.userId;
 }
 function deniedOriginals(state: MistState, actor: TokenPayload, ownerId: string | undefined, review: boolean): Set<string> {
   const denied = hasScope(actor, 'sensitive:tax_base') ? new Set<string>() : taxOriginalFileIds(state);
+  if (!hasScope(actor, 'procurement:write') && !hasScope(actor, 'reports:admin')) {
+    for (const fileId of procurementDocumentFileIds(state)) denied.add(fileId);
+  }
   const maintainer = fileMaintainer(actor, ownerId), agent = (actor as { actorKind?: string }).actorKind === 'agent';
   for (const seal of state.seals || []) if (seal.fileId && (review || !sealImageAllowed(seal, actor.userId, maintainer, agent))) denied.add(seal.fileId);
   return denied;
