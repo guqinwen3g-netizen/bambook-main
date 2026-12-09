@@ -72,6 +72,7 @@ describe('A1 team contact privacy, A3 digest convergence, and H2 server purchase
       {
         id: 'po-1', code: 'CG-F-2612-001', supplier: '华盛毛纺', price: 85.5, currency: 'CNY', quantity: 1000, unit: '米', state: 'approved',
         fileIds: ['f-spec'],
+        decision: { decision: 'approved', note: '批准以 160,000 CNY 下达该合同', at: ctx.now, actor: '顾总' },
         documents: [{
           id: 'doc-1', purchaseId: 'po-1', revision: 1, fileId: 'f-po-pdf', fileName: 'CG-F-2612-001-V1-01.pdf', sha256: '', bytes: 200,
           snapshotFingerprint: 'fp', generatedAt: ctx.now, generatedBy: '林夏',
@@ -122,12 +123,14 @@ describe('A1 team contact privacy, A3 digest convergence, and H2 server purchase
     expect(qcRfq.quotes[0].price).toBe(0);
     expect(qcRfq.award.price).toBe(0);
 
-    // 4. Procurement & development RFQ events masked
+    // 4. Procurement & development RFQ events + approval decision notes masked
     for (const ev of qcView.events) {
       expect(ev.text).not.toContain('85.5');
       expect(ev.text).not.toContain('88');
       expect(ev.text).toContain('已隐藏');
     }
+    expect((qcView.fulfillment.purchases[0] as any).decision.note).not.toContain('160,000');
+    expect((qcView.fulfillment.purchases[0] as any).decision.note).toContain('已隐藏');
 
     // 5. Audit payload masking strips price fields
     expect(maskProcurementPriceInput('fulfillment.procurement.save', { supplier: '华盛毛纺', price: 85.5, quantity: 1000 })).toEqual({ supplier: '华盛毛纺', quantity: 1000 });
