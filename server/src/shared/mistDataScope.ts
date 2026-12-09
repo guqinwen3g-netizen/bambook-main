@@ -354,6 +354,25 @@ export function applyDataScope(state: MistState, scope: MistDataScope, actorId: 
   // CRM follow-up tasks navigate to the responsible customer's main page. The
   // shared directory alone must not grant access to another customer's activity.
   const ownedCustomerIds = new Set((state.customers ?? []).filter(customer => scope.userIds.includes(customer.ownerId)).map(customer => customer.id));
+  // 2026-12-09 A1 用户定案：防撞单但护隐私——客户基础档案（名称/国家/负责人）全公司可查，
+  // 但非本人/非本小组业务范围客户的联系人手机/邮箱在服务端直接裁剪不下发。
+  const scopedCustomerIds = new Set(ownedCustomerIds);
+  for (const path of ['crm.opportunities', 'devs', 'market.quotations', 'orders'] as const) {
+    for (const row of get(next, path)) if (row?.customerId) scopedCustomerIds.add(row.customerId);
+  }
+  if (Array.isArray(next.contacts)) {
+    next.contacts = next.contacts.filter((c: any) => scopedCustomerIds.has(c.customerId));
+  }
+  if (Array.isArray(next.market?.relations)) {
+    next.market = {
+      ...next.market,
+      relations: next.market.relations.map((rel: any) =>
+        rel?.category === 'Customer' && rel.customerId && !scopedCustomerIds.has(rel.customerId)
+          ? { ...rel, contacts: [] }
+          : rel,
+      ),
+    };
+  }
   const targetOk = (target?: { view?: string; id?: string;section?:string }) => {
     // Sample-request notices use the samples route, not an order/development target.
     if (target?.view === 'samples') return !!target.id && hasAny(target.id, target.section === 'requests' ? ['sampleRequests'] : ['fulfillment.samples']);
@@ -386,7 +405,9 @@ export function applyDataScope(state: MistState, scope: MistDataScope, actorId: 
     if (event.entityType === 'sampleRequest') return hasAny(event.entityId, ['sampleRequests']);
     if (event.entityType === 'inventory') return hasAny(event.entityId, ['fulfillment.stock']);
     if (event.entityType === 'orderFunding') return hasAny(event.entityId, ['orderFunding.assignments']);
-    if (event.entityType === 'rebate') return hasAny(event.entityId, ['exportRebate.claims']) || (state.exportRebate?.rates ?? []).some(row => row.id === event.entityId);
+    // 2026-12-09 A3 用户定案：受限业务员动态流严格收敛，过滤公共退税率版本登记与非本线供应商经手人变更等杂项事件。
+    if (event.entityType === 'rebate') return hasAny(event.entityId, ['exportRebate.claims']);
+    if (event.entityType === 'supplier') return false;
     if (event.entityType === 'attachment') return false;
     const path = ENTITY_COLLECTION[event.entityType]; return !path || visible.get(path)!.has(event.entityId);
   });
