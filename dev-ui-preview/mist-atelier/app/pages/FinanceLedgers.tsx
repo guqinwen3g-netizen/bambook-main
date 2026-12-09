@@ -4,6 +4,7 @@ import { Button, Card, CardHeader, DataTable, EmptyState, Field, FormGrid, Pill,
 import { uiText } from '../../../../services/interfaceLanguage';
 import { useMistWorkspace } from '../runtime/workspace';
 import { useMistSession } from '../runtime/auth';
+import { useNav } from '../nav';
 import { businessNow } from '../runtime/businessClock';
 import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform';
 import { AGING_BUCKETS, paymentOutlook, payablesAging, supplierStatement } from '../../../../server/src/shared/mistPayableViews';
@@ -13,8 +14,9 @@ import { fmt } from '../data';
 
 type Tab = 'outlook' | 'aging' | 'statement' | 'vouchers';
 export function FinanceLedgers() {
-  const { state } = useMistWorkspace(), session = useMistSession();
-  const today = platformBusinessDate(businessNow()), [tab, setTab] = React.useState<Tab>('outlook');
+  const { state } = useMistWorkspace(), session = useMistSession(), { route } = useNav();
+  const today = platformBusinessDate(businessNow()), [tab, setTab] = React.useState<Tab>(() => route.id === 'vouchers' ? 'vouchers' : 'outlook');
+  React.useEffect(() => { if (route.id === 'vouchers') setTab('vouchers'); }, [route.id]);
   const suppliers = [...new Map((state?.payables?.bills || []).map(b => [b.supplierId, b.supplier])).entries()];
   const [supplierId, setSupplierId] = React.useState(''), [from, setFrom] = React.useState(today.slice(0, 4) + '-01-01'), [to, setTo] = React.useState(today);
   const lastMonth = (() => { const [y, m] = today.split('-').map(Number); return `${m === 1 ? y - 1 : y}-${String(m === 1 ? 12 : m - 1).padStart(2, '0')}`; })(), [month, setMonth] = React.useState(lastMonth);

@@ -24,6 +24,8 @@ export interface AuthUser {
   permissionCeiling?: string[];
   departmentIds: string[];
   department: string | null;
+  /** 当前账号是否为其任职部门的部门主管（仅用于界面展示，不作为授权真源）。 */
+  isDepartmentHead?: boolean;
   /** 首次登录（初始密码）或管理员重置密码后为 true：须先修改密码才能继续使用。 */
   mustChangePassword?: boolean;
   /** 强制改密的原因：initial = 首次登录，reset = 管理员重置。 */

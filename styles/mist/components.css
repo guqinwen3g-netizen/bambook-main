@@ -77,8 +77,8 @@
 .mist-seg > button[aria-pressed="true"] { background: var(--mist-card); color: var(--mist-ink); }
 .mist-root[data-theme="dark"] .mist-seg > button[aria-pressed="true"], :is(.dark,[data-theme="dark"]) .mist-root:not([data-theme="light"]) .mist-seg > button[aria-pressed="true"] { background: var(--mist-card-2); }
 
-.mist-tabs { display: flex; gap: 26px; border-bottom: 1px solid var(--mist-line); margin-bottom: 18px; overflow-x: auto; scrollbar-width: none; }
-.mist-tabs > button { position: relative; height: 42px; font-size: var(--mist-text-lg); color: var(--mist-ink-3); display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+.mist-tabs { display: flex; gap: 26px; border-bottom: 1px solid var(--mist-line); margin-bottom: 18px; max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: thin; }
+.mist-tabs > button { position: relative; flex: none; height: 42px; font-size: var(--mist-text-lg); color: var(--mist-ink-3); display: flex; align-items: center; gap: 8px; white-space: nowrap; }
 .mist-tabs > button:hover { color: var(--mist-ink-2); }
 .mist-tabs > button[aria-selected="true"] { color: var(--mist-ink); font-weight: var(--mist-fw-medium); }
 .mist-tabs > button[aria-selected="true"]::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; border-radius: 2px; background: var(--mist-accent); }

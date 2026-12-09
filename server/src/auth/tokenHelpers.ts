@@ -55,6 +55,9 @@ export function serializeAuthUser(user: any, roles: AgentRole[], permissions: st
     const name = assigned?.role?.name;
     return typeof name === 'string' && name.trim() ? [{ id, name }] : [];
   });
+  const isDepartmentHead = Boolean(
+    user.id && (user.primaryDepartment?.headUserId === user.id || (user.roles || []).some((entry: any) => entry.department?.headUserId === user.id)),
+  );
   return {
     id: user.id,
     companyId: assignedCompany ?? null,
@@ -65,6 +68,7 @@ export function serializeAuthUser(user: any, roles: AgentRole[], permissions: st
     roles,
     roleIds: extra?.newRoleIds || [],
     roleLabels,
+    ...(isDepartmentHead ? { isDepartmentHead: true } : {}),
     ...(extra?.permissionCeiling !== undefined ? { permissionCeiling: [...extra.permissionCeiling] } : {}),
     ...(extra?.authorizationLoaded === true ? { authorizationLoaded: true } : {}),
     departmentIds: departmentIds.length ? departmentIds : [user.primaryDeptId || 'company'],
