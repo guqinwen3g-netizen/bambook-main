@@ -33,6 +33,7 @@ describe('A1 team contact privacy, A3 digest convergence, and H2 server purchase
     state.events = [
       { id: 'e-rate', entityType: 'rebate', entityId: 'rate-1', actor: '财务', at: ctx.now, text: '登记退税率 HS 5112190000', fileIds: [] },
       { id: 'e-sup', entityType: 'supplier', entityId: 'sup-1', actor: '总经理', at: ctx.now, text: '面料经手人：未指定→沈清澜', fileIds: [] },
+      { id: 'e-rel', entityType: 'relation', entityId: 'rel-1', actor: '总经理', at: ctx.now, text: '保存联系人 陈丽华', fileIds: [] },
     ];
     const scoped = applyDataScope(state, { userIds: ['u-garment'], teamIds: [] });
     expect(scoped.events).toEqual([]);
