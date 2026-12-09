@@ -405,9 +405,9 @@ export function applyDataScope(state: MistState, scope: MistDataScope, actorId: 
     if (event.entityType === 'sampleRequest') return hasAny(event.entityId, ['sampleRequests']);
     if (event.entityType === 'inventory') return hasAny(event.entityId, ['fulfillment.stock']);
     if (event.entityType === 'orderFunding') return hasAny(event.entityId, ['orderFunding.assignments']);
-    // 2026-12-09 A3 用户定案：受限业务员动态流严格收敛，过滤公共退税率版本登记与非本线供应商经手人变更等杂项事件。
+    // 2026-12-09 A3 用户定案：受限业务员动态流严格收敛，过滤公共退税率版本登记与非本线供应商/关系档案事件。
     if (event.entityType === 'rebate') return hasAny(event.entityId, ['exportRebate.claims']);
-    if (event.entityType === 'supplier') return false;
+    if (event.entityType === 'supplier' || event.entityType === 'relation') return false;
     if (event.entityType === 'attachment') return false;
     const path = ENTITY_COLLECTION[event.entityType]; return !path || visible.get(path)!.has(event.entityId);
   });
