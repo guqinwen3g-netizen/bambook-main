@@ -140,8 +140,18 @@ export async function loadEffectivePermissionScopes(
     if (membership?.companyId === companyId && membership.company?.id === companyId && isCompanyAdministrator(membership,userId)) for (const scope of COMPANY_ADMINISTRATION_SCOPES) scopes.add(scope);
   }
   if (companyId && typeof prisma.department?.findFirst === 'function') {
-    const ledDept = await prisma.department.findFirst({ where: { companyId, headId: userId, status: 'active', parentId: { not: null } }, select: { id: true } });
-    if (ledDept) for (const scope of DEPARTMENT_HEAD_DERIVED_SCOPES) scopes.add(scope);
+    const ledDept = await prisma.department.findFirst({ where: { companyId, headId: userId, status: 'active', parentId: { not: null } }, select: { id: true, metadata: true } });
+    if (ledDept) {
+      const attrs = Array.isArray((ledDept.metadata as { businessAttributes?: unknown } | null)?.businessAttributes)
+        ? ((ledDept.metadata as { businessAttributes: unknown[] }).businessAttributes.filter((v): v is string => typeof v === 'string'))
+        : [];
+      // 2026-12-09 用户定案：仅业务部门主管派生 reports:admin（看本部门毛利），后勤/QC/人事等非业务部门主管不派生 reports:admin。
+      const isBusinessDept = attrs.length === 0 || attrs.includes('fabric_business') || attrs.includes('garment_business');
+      for (const scope of DEPARTMENT_HEAD_DERIVED_SCOPES) {
+        if (scope === 'reports:admin' && !isBusinessDept) continue;
+        scopes.add(scope);
+      }
+    }
   }
   return Array.from(scopes).sort();
 }

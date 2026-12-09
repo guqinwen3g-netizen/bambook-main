@@ -14,7 +14,9 @@ import { rebateReceiptUsedMinor } from './mistExportRebate';
 
 export const ACCOUNTS = {
   bank: ['1002', '银行存款'], receivable: ['1122', '应收账款'], advance: ['2203', '预收账款'], payable: ['2202', '应付账款'],
-  revenue: ['6001', '主营业务收入'], fee: ['6603', '财务费用'], fx: ['6603.02', '财务费用-汇兑损益'], badDebt: ['1231', '坏账准备'], other: ['1221', '其他应收款'],
+  revenue: ['6001', '主营业务收入'], cogs: ['6401', '主营业务成本'], fee: ['6603', '财务费用'], fx: ['6603.02', '财务费用-汇兑损益'], badDebt: ['1231', '坏账准备'], other: ['1221', '其他应收款'],
+  rawMaterial: ['1403', '原材料'], inventoryGoods: ['1405', '库存商品'], outsourcedProcessing: ['1408', '委托加工物资'],
+  inputVat: ['2221.01.01', '应交税费-应交增值税(进项税额)'],
   rebateReceivable: ['1221.01', '其他应收款-应收出口退税'], rebateTax: ['2221.01.01', '应交税费-应交增值税(出口退税)'],
   prepayment: ['1123', '预付账款'],
 } as const;
@@ -130,7 +132,38 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
     const date = platformBusinessDate(st.confirmation.at);
     if (inMonth(date)) pair(date, `预付抵扣 ${st.code} ${st.supplier}`, st.currency, applied / 100, ACCOUNTS.payable, ACCOUNTS.prepayment, st.code);
   }
-  // 出口退税申报确认应收（借 应收出口退税 / 贷 应交税费-应交增值税(出口退税)）；核准调减与撤回按各自日期冲回。
+  // 2026-12-09 定案：供应商票据计提分录——采购借 1405 库存商品 / 1403 原材料、委外借 1408 委托加工物资，含税拆 2221.01.01 进项税，贷 2202 应付账款。
+  const purchasesById = new Map((root.fulfillment?.purchases || []).map(p => [p.id, p]));
+  for (const b of root.payables?.bills || []) {
+    if (b.state === 'void' || b.taxMasked) continue;
+    const date = b.invoiceDate || platformBusinessDate(b.registeredAt);
+    if (!inMonth(date)) continue;
+    const totalMinor = mistMoneyMinor(b.amount);
+    if (!totalMinor) continue;
+    const firstPurchase = b.lines?.map(l => purchasesById.get(l.purchaseId)).find(Boolean);
+    const debitAccount = firstPurchase?.kind === 'processing'
+      ? ACCOUNTS.outsourcedProcessing
+      : firstPurchase?.kind === 'material'
+        ? ACCOUNTS.rawMaterial
+        : ACCOUNTS.inventoryGoods;
+    const taxMinor = Math.min(totalMinor, Math.max(0, mistMoneyMinor(b.taxAmount || 0)));
+    const summary = `供应商票据计提 ${b.code} ${b.supplier}${b.invoiceNo ? ' ' + b.invoiceNo : ''}`;
+    if (!taxMinor) {
+      pair(date, summary, b.currency, totalMinor / 100, debitAccount, ACCOUNTS.payable, b.code);
+    } else {
+      const no = `记-${String(++seq).padStart(4, '0')}`, fxText = rateText(b.currency), fx = fxText ? Number(fxText) : null;
+      const totalCnyMinor = fxText ? fxCnyMinor(totalMinor, fxText) : null;
+      const taxCnyMinor = fxText ? fxCnyMinor(taxMinor, fxText) : null;
+      const netMinor = totalMinor - taxMinor;
+      const netCnyMinor = totalCnyMinor !== null && taxCnyMinor !== null ? totalCnyMinor - taxCnyMinor : null;
+      if (netMinor > 0) {
+        out.push({ date, no, summary, account: debitAccount[0], accountName: debitAccount[1], currency: b.currency, amount: r2(netMinor / 100), rate: fx, debit: netCnyMinor !== null ? r2(netCnyMinor / 100) : null, credit: null, source: b.code });
+      }
+      out.push({ date, no, summary: `${summary} 进项税`, account: ACCOUNTS.inputVat[0], accountName: ACCOUNTS.inputVat[1], currency: b.currency, amount: r2(taxMinor / 100), rate: fx, debit: taxCnyMinor !== null ? r2(taxCnyMinor / 100) : null, credit: null, source: b.code });
+      out.push({ date, no, summary, account: ACCOUNTS.payable[0], accountName: ACCOUNTS.payable[1], currency: b.currency, amount: r2(totalMinor / 100), rate: fx, debit: null, credit: totalCnyMinor !== null ? r2(totalCnyMinor / 100) : null, source: b.code });
+    }
+  }
+  // 出口退税申报确认应收（借 应收出口退税 / 贷 应交税费-应交增值税(出口退税)）；核准调减、撤回与少收结清转成本按各自日期处理。
   // 到账由上面按勾稽金额贷记应收出口退税，不在这里重复。计税金额已脱敏的申报不出数。
   for (const c of root.exportRebate?.claims || []) {
     if (c.taxMasked) continue;
@@ -139,6 +172,13 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
     const approved = c.approved, cut = approved ? expected - Math.round((approved.amount || 0) * 100) : 0;
     if (approved && cut > 0 && inMonth(approved.date)) cnyPair(approved.date, `退税核准调减 ${c.code}（${approved.ref}）`, cut, ACCOUNTS.rebateTax, ACCOUNTS.rebateReceivable, c.code);
     if (c.withdrawn && expected && inMonth(platformBusinessDate(c.withdrawn.at))) cnyPair(platformBusinessDate(c.withdrawn.at), `撤回退税申报 ${c.code}`, expected, ACCOUNTS.rebateTax, ACCOUNTS.rebateReceivable, c.code);
+    // 2026-12-09 定案：退税少收结清差额转入 6401 主营业务成本（借 6401 / 贷 1221.01）。
+    if (c.settled && !c.withdrawn && inMonth(platformBusinessDate(c.settled.at))) {
+      const basis = approved ? Math.round((approved.amount || 0) * 100) : expected;
+      const received = (c.receipts || []).filter(r => !r.reversed).reduce((sum, r) => sum + Math.round((r.amount || 0) * 100), 0);
+      const shortfall = basis - received;
+      if (shortfall > 0) cnyPair(platformBusinessDate(c.settled.at), `退税少收结清转成本 ${c.code}（${c.settled.reason}）`, shortfall, ACCOUNTS.cogs, ACCOUNTS.rebateReceivable, c.code);
+    }
   }
   // 期末调汇：按已登记（未作废）记录冻结的明细，把外币货币性项目从记账汇率调整到月末汇率，差额记汇兑损益。
   for (const rv of readFxRevaluations(root)) {
