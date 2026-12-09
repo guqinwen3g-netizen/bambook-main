@@ -285,7 +285,11 @@ export function purchaseContractMinor(p: { quantity: number; price: number }) { 
 export function settlementDeductionMinor(st: Pick<SupplierSettlement, 'amount' | 'confirmation'>) { return mistMoneyMinor(st.confirmation?.deductionAmount || 0); }
 export function settlementNetMinor(st: Pick<SupplierSettlement, 'amount' | 'confirmation'>) { return Math.max(0, mistMoneyMinor(st.amount) - settlementDeductionMinor(st)); }
 /** The original contract stays intact; confirmed allowances reduce its invoicing ceiling. */
-function purchaseBillingLimitMinor(root: Root, p: { id: string; quantity: number; price: number }) { return Math.max(0, purchaseContractMinor(p) - confirmedSettlements(root, p.id).reduce((n, st) => n + settlementDeductionMinor(st), 0)); }
+function purchaseBillingLimitMinor(root: Root, p: { id: string; quantity: number; price: number }) {
+  const confirmed = confirmedSettlements(root, p.id);
+  if (confirmed.some(st => st.final)) return Math.max(0, confirmed.reduce((n, st) => n + settlementNetMinor(st), 0));
+  return Math.max(0, purchaseContractMinor(p) - confirmed.reduce((n, st) => n + settlementDeductionMinor(st), 0));
+}
 /**
  * 材料合同的已验收货值（分）= 实收合格数量（不含拒收、不含待接收人点收）× 合同单价，用于票据三单匹配：
  * 不关联结算的票据累计不能超过它；超出部分先登记“待关联结算”，由业务员按实收提交结算、财务确认后再付。
@@ -773,7 +777,6 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
         if (po.currency !== currency) fail(`${po.code} 币种为 ${po.currency}，与票据币种 ${currency} 不同`);
         const m = minor(row.amount, po.code + ' 对应金额');
         if (m + purchaseInvoicedMinor(root, po.id) > purchaseContractMinor(po)) fail(`${po.code} 累计登记票据金额会超过合同金额，请核对或先走合同变更`);
-        if (m + purchaseInvoicedMinor(root, po.id) > purchaseBillingLimitMinor(root, po)) fail(`${po.code} 累计票据金额超过确认扣款后的结算净额`);
         let link: Pick<SupplierBillLine, 'settlementId' | 'settlementCode' | 'awaitingSettlement'> = {};
         if (row.settlementId) {
           const st = s.settlements.find(x => x.id === text(row.settlementId, '关联结算')) || fail('关联结算不存在', 'NOT_FOUND');
@@ -792,6 +795,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
           const accepted = purchaseAcceptedMinor(root, po);
           if (accepted !== null && m + purchaseInvoicedMinor(root, po.id) > accepted) fail(`${po.code} 已验收货值 ${fx(major(accepted))} ${po.currency}，累计票额会超出；请核对票面，或登记为“待关联结算”，按实收结算确认后再付款`, 'PRECONDITION');
         }
+        if (m + purchaseInvoicedMinor(root, po.id) > purchaseBillingLimitMinor(root, po)) fail(`${po.code} 累计票据金额超过确认扣款后的结算净额`);
         sum += m; supplier = po.supplier;
         return { purchaseId: po.id, purchaseCode: po.code, kind: po.kind, amount: major(m), ...link };
       });
