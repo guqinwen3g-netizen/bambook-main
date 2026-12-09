@@ -56,7 +56,7 @@ export function serializeAuthUser(user: any, roles: AgentRole[], permissions: st
     return typeof name === 'string' && name.trim() ? [{ id, name }] : [];
   });
   const isDepartmentHead = Boolean(
-    user.id && (user.primaryDepartment?.headUserId === user.id || (user.roles || []).some((entry: any) => entry.department?.headUserId === user.id)),
+    user.id && ((user.primaryDepartment?.headId ?? user.primaryDepartment?.headUserId) === user.id || (user.roles || []).some((entry: any) => (entry.department?.headId ?? entry.department?.headUserId) === user.id)),
   );
   return {
     id: user.id,

@@ -62,11 +62,22 @@ export function FinanceLedgers() {
             <span className="mist-spacer" />
             <Button variant="primary" disabled={!lines.length} onClick={() => downloadModuleXlsx(`凭证-${month}.xlsx`, [{ name: '凭证', headers: VOUCHER_HEADERS, rows: lines.map(voucherRow) }])}>{uiText('导出凭证 Excel')}</Button>
           </div>
-          {lines.length ? <div className="mist-row" style={{ flexWrap: 'wrap', gap: 8 }} data-voucher-summary>
-            <span className="mist-note">{uiText(`${month} 共 ${lines.length} 条分录 · 借方合计 ${fmt(debitMinor / 100, 2)} CNY · 贷方合计 ${fmt(creditMinor / 100, 2)} CNY`)}</span>
-            <Pill tone={balanced ? 'ok' : 'bad'}>{uiText(balanced ? '借贷平衡' : '存在借贷差额')}</Pill>
-            {missingRate > 0 && <Pill tone="warn">{uiText(`${missingRate} 条外币分录缺当月月末汇率`)}</Pill>}
-          </div> : <EmptyState compact title={uiText(`${month} 暂无可导出的财务分录`)} />}
+          {lines.length ? <>
+            <div className="mist-row" style={{ flexWrap: 'wrap', gap: 8 }} data-voucher-summary>
+              <span className="mist-note">{uiText(`${month} 共 ${lines.length} 条分录 · 借方合计 ${fmt(debitMinor / 100, 2)} CNY · 贷方合计 ${fmt(creditMinor / 100, 2)} CNY`)}</span>
+              <Pill tone={balanced ? 'ok' : 'bad'}>{uiText(balanced ? '借贷平衡' : '存在借贷差额')}</Pill>
+              {missingRate > 0 && <Pill tone="warn">{uiText(`${missingRate} 条外币分录缺当月月末汇率`)}</Pill>}
+            </div>
+            <DataTable ariaLabel={uiText('凭证分录预览')} rows={lines.map((l, i) => ({ ...l, id: `${i}:${l.no}:${l.account}` }))} rowKey={l => l.id} density="comfy" columns={[
+              { key: 'd', header: '日期', width: '96px', render: l => l.date },
+              { key: 'n', header: '凭证号', width: '88px', render: l => l.no },
+              { key: 's', header: '摘要', width: 'minmax(160px,2fr)', render: l => l.summary },
+              { key: 'a', header: '科目', width: 'minmax(140px,1.4fr)', render: l => `${l.account} ${l.accountName}` },
+              { key: 'o', header: '原币', width: '120px', align: 'right', hideOnMobile: true, render: l => `${fmt(l.amount, 2)} ${l.currency}${l.currency !== 'CNY' && l.rate != null ? ` @${l.rate}` : ''}` },
+              { key: 'dr', header: '借方（CNY）', width: '112px', align: 'right', render: l => l.debit != null ? fmt(l.debit, 2) : '' },
+              { key: 'cr', header: '贷方（CNY）', width: '112px', align: 'right', render: l => l.credit != null ? fmt(l.credit, 2) : '' },
+            ]} />
+          </> : <EmptyState compact title={uiText(`${month} 暂无可导出的财务分录`)} />}
         </div>;
       })()}
     </div>
