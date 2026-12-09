@@ -163,6 +163,17 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
       out.push({ date, no, summary, account: ACCOUNTS.payable[0], accountName: ACCOUNTS.payable[1], currency: b.currency, amount: r2(totalMinor / 100), rate: fx, debit: null, credit: totalCnyMinor !== null ? r2(totalCnyMinor / 100) : null, source: b.code });
     }
   }
+  // 2026-12-10：供应商质量索赔货款扣款抵应付（借 2202 应付账款 / 贷 6401 主营业务成本），使应付科目与系统未付余额严格一致。
+  const billsById = new Map((root.payables?.bills || []).map(b => [b.id, b]));
+  for (const d of root.payables?.deductions || []) {
+    if (d.reversed) continue;
+    const date = platformBusinessDate(d.at);
+    if (!inMonth(date)) continue;
+    const bill = billsById.get(d.billId);
+    const amountMinor = mistMoneyMinor(d.amount);
+    if (!amountMinor) continue;
+    pair(date, `索赔扣款抵应付 ${d.code}${bill ? ' ' + bill.supplier : ''}（${d.claimCode}）`, d.currency, amountMinor / 100, ACCOUNTS.payable, ACCOUNTS.cogs, d.code);
+  }
   // 出口退税申报确认应收（借 应收出口退税 / 贷 应交税费-应交增值税(出口退税)）；核准调减、撤回与少收结清转成本按各自日期处理。
   // 到账由上面按勾稽金额贷记应收出口退税，不在这里重复。计税金额已脱敏的申报不出数。
   for (const c of root.exportRebate?.claims || []) {
