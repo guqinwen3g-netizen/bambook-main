@@ -305,6 +305,19 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
   }
   // 敏感字段 sensitive:tax_base：退税计税金额与供应商专票税额只给持码人；其余人按 0 返回并标 taxMasked，界面显示“已隐藏”。
   if (!hasScope(actor, 'sensitive:tax_base' as PermissionScope)) maskTaxBase(next);
+  // 2026-12-09 H2 服务端读侧掩码：无采购写权限且无 reports:admin 的只读岗位（如 QC）在 API 层即脱敏采购单价，防止绕过界面读取。
+  if (!hasScope(actor, 'procurement:write') && !hasScope(actor, 'reports:admin') && next.fulfillment?.purchases?.length) {
+    next.fulfillment = {
+      ...next.fulfillment,
+      purchases: next.fulfillment.purchases.map(p => ({
+        ...p,
+        price: 0,
+        priceMasked: true,
+        ...(p.revisionHistory?.length ? { revisionHistory: p.revisionHistory.map(rev => ({ ...rev, snapshot: { ...rev.snapshot, price: 0 } })) } : {}),
+        ...(p.amendments?.length ? { amendments: p.amendments.map(a => ({ ...a, from: { ...a.from, price: 0 }, to: { ...a.to, price: 0 } })) } : {}),
+      })) as typeof next.fulfillment.purchases,
+    };
+  }
   // Warehouse readers without payable access must not receive financial review evidence.
   if(hidden.some(section=>section.key==='payables') && next.fulfillment?.stockMovements){
     next.fulfillment={...next.fulfillment,stockMovements:next.fulfillment.stockMovements.map(row=>{
