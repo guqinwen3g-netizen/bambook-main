@@ -256,7 +256,7 @@ export function CompositionInput({
     <span className="mist-composition-box">
       {format === 'colon' ? (
         <TextArea
-          rows={2}
+          rows={Math.max(2, Math.min(6, Math.max(rows.length, value.split(/\r?\n/).length)))}
           aria-label={uiText(ariaLabel)}
           value={value}
           disabled={disabled}
