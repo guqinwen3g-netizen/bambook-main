@@ -405,6 +405,7 @@ function QcTaskDetail({ task, state, me, canQc, canBusiness, canRelease, locked,
       ]} />
     </DetailBlock>}
     {(canBusiness && (confirmable || continuable) || !!onCancel) && <DetailBlock title={uiText(canBusiness && (confirmable || continuable) ? "业务接续" : "任务管理")}>
+      {canBusiness && (confirmable || continuable) && mine && reports.length > 0 && <Banner variant="notice" tone="warn" title={uiText("当前账号同时为本批次 QC 报告人")}>{uiText("如公司实行质检与业务放行分离，建议由其他业务人员确认。")}</Banner>}
       <ActionBar busy={locked} actions={[
         { label: externalCustomer(task, state) ? '记录客户确认' : '记录需求方确认', onClick: onConfirm, reason: canBusiness ? false : externalCustomer(task, state) ? '由业务员记录客户决定' : '由业务员记录需求方决定', hidden: !canBusiness || !confirmable },
         { label: task.kind === 'production' ? '确认继续生产' : '业务确认继续', onClick: onContinue, reason: canBusiness ? false : '由业务员确认恢复', hidden: !canBusiness || !continuable, primary: true },
@@ -413,6 +414,7 @@ function QcTaskDetail({ task, state, me, canQc, canBusiness, canRelease, locked,
     </DetailBlock>}
     {task.kind === 'incoming' && task.incoming && <DetailBlock title={uiText('来料放行')}>
       <Facts items={[{ label: '待检批次', value: `${task.incoming.name} · ${task.incoming.quantity} ${task.incoming.unit}` }, { label: '状态', value: task.incoming.releasedAt ? (task.incoming.rejectedQuantity ? `已拒收 ${task.incoming.rejectedQuantity} ${task.incoming.unit}` : '已放行入库') : '待检锁定' }]} />
+      {canRelease && !task.incoming.releasedAt && mine && reports.length > 0 && <Banner variant="notice" tone="warn" title={uiText("当前账号同时为本批次 QC 报告人")}>{uiText("如公司实行质检与放行分离，建议由其他仓库或业务人员放行。")}</Banner>}
       {canRelease && !task.incoming.releasedAt && <ActionBar busy={locked} actions={[{ label: reports[0]?.result === 'reject' ? '登记来料拒收' : '放行入库', onClick: onRelease!, primary: true, reason: !reports.length || !['reported', 'blocked'].includes(task.state) ? '请先完成来料检验报告' : false }]} />}
     </DetailBlock>}
     <QcDispositionPanel task={task} state={state} canDispose={canBusiness && (!ownerId || ownerId === me)} locked={locked} />
