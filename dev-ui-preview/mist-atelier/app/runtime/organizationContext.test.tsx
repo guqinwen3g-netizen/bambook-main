@@ -27,6 +27,23 @@ it('uses the own-membership endpoint and hides prior-account groups immediately'
  await act(async()=>finish({ok:false}));expect(host.textContent).toContain('小组归属待核对');
  await act(async()=>root.unmount());expect(fetcher.mock.calls[1][1].signal.aborted).toBe(true);
 });
+it('deduplicates concurrent mounts and does not abort an in-flight load on window focus',async()=>{
+ (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
+ session.sessionKey='dedup';session.user={id:'dedup',department:'成衣部'};
+ let finish!:(value:any)=>void;
+ const fetcher=vi.fn().mockImplementation(()=>new Promise(resolve=>{finish=resolve;}));
+ vi.stubGlobal('fetch',fetcher);
+ const host=document.createElement('div'),root=createRoot(host);
+ function Pair(){const a=useOrganizationContext(),b=useOrganizationContext();return <div>{a.name}|{b.name}|{a.caption}</div>;}
+ await act(async()=>root.render(<Pair/>));
+ expect(fetcher).toHaveBeenCalledTimes(1);
+ window.dispatchEvent(new Event('focus'));
+ expect(fetcher).toHaveBeenCalledTimes(1);
+ expect(fetcher.mock.calls[0][1].signal.aborted).toBe(false);
+ await act(async()=>finish({ok:true,json:async()=>({ok:true,teams:[{id:'t1',name:'成衣一组',status:'active'}]})}));
+ expect(host.textContent).toBe('成衣一组|成衣一组|当前小组');
+ await act(async()=>root.unmount());
+});
 it.each([
  ['a platform-only operator',{id:'p',platformRole:'platform_admin',roleIds:[]}],
  ['a platform operator managing a company',{id:'p',platformRole:'platform_admin',roleIds:['role-super-admin@c1'],platformCompany:{companyId:'c1',companyName:'雾织',startedAt:''}}],
