@@ -261,12 +261,13 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
   if (canRead('shipments')) for (const shipment of state.fulfillment.shipments) {
     const stage = shipmentStage(state, shipment), logisticsDuty = can(MIST_LOGISTICS_DUTY);
     const intake = stage === 'intake' && logisticsDuty, preparing = stage === 'logistics' && logisticsDuty, departure = stage === 'departure' && logisticsDuty;
+    const returned = stage === 'returned' && can('orders:write');
     const business = stage === 'business' && can('orders:write'), unsent = stage === 'departed' && !shipment.documentsSentAt && can('orders:write');
-    if (!intake && !preparing && !departure && !business && !unsent) continue;
-    const action = intake ? '待物流接手' : preparing ? '单证准备' : departure ? shipment.mode === 'air' ? '待起飞' : '待离港' : business ? '待对客交单' : '单据待补交';
-    const when = intake ? '待接手' : preparing ? '处理中' : departure ? shipment.mode === 'air' ? '待起飞' : '待离港' : '待交单';
-    push({ id: 'shipping:' + shipment.id, source: 'shipping', title: `${shipment.code} · ${uiText(action)}`, meta: [shipment.customer, (unsent ? shipment.departedAt : shipment.plannedDate)?.slice(0, 10)].filter(Boolean).join(' · '),
-      when, urgent: !unsent && !!shipment.plannedDate && shipment.plannedDate <= today, at: (unsent ? shipment.departedAt : shipment.plannedDate) || '', due: unsent ? undefined : shipment.plannedDate || undefined,
+    if (!intake && !returned && !preparing && !departure && !business && !unsent) continue;
+    const action = intake ? '待物流接手' : returned ? '后勤已退回，待核对重提' : preparing ? '单证准备' : departure ? shipment.mode === 'air' ? '待起飞' : '待离港' : business ? '待对客交单' : '单据待补交';
+    const when = intake ? '待接手' : returned ? '已退回' : preparing ? '处理中' : departure ? shipment.mode === 'air' ? '待起飞' : '待离港' : '待交单';
+    push({ id: 'shipping:' + shipment.id, source: 'shipping', title: `${shipment.code} · ${uiText(action)}`, meta: [shipment.customer, returned && shipment.returned?.reason ? shipment.returned.reason : (unsent ? shipment.departedAt : shipment.plannedDate)?.slice(0, 10)].filter(Boolean).join(' · '),
+      when, urgent: returned || (!unsent && !!shipment.plannedDate && shipment.plannedDate <= today), at: (returned ? shipment.returned?.at : unsent ? shipment.departedAt : shipment.plannedDate) || '', due: unsent ? undefined : shipment.plannedDate || undefined,
       target: { view: 'shipments', id: shipment.id, detail: 'full' } });
   }
   if (canRead('payment-vouchers')) {

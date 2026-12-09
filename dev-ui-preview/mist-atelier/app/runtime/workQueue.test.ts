@@ -186,8 +186,9 @@ describe('my work queue sources', () => {
     const state = base();
     state.fulfillment.shipments = [{ id: 'sh-1', code: 'SH-1', customer: '客户', state: 'departed', departedAt: '2026-10-14T00:00:00Z' }, { id: 'sh-2', code: 'SH-2', customer: '客户', state: 'departed', documentsSentAt: '2026-10-14' }, { id: 'sh-3', code: 'SH-3', customer: '客户', state: 'ready' }] as any;
     state.fulfillment.shipments.push({ id: 'sh-4', code: 'SH-4', customer: '客户', state: 'preparing', plannedDate: '2026-10-20', lines: [] } as any);
+    state.fulfillment.shipments.push({ id: 'sh-5', code: 'SH-5', customer: '客户', state: 'preparing', plannedDate: '2026-10-22', handoff: { at: '2026-10-14T00:00:00Z', actor: '业务', scope: true, terms: true, payment: true }, returned: { at: '2026-10-15T01:00:00Z', actor: '后勤', reason: '目的港有误' }, lines: [] } as any);
     const business = (p: string) => p === 'orders:write', logistics = (p: string) => p === 'logistics:handle';
-    expect(mistWorkQueue(state, { canRead: all, can: business, me: 'me', today: '2026-10-15' }).map(item => item.target)).toEqual([{ view: 'shipments', id: 'sh-1',detail:'full' }, { view: 'shipments', id: 'sh-3',detail:'full' }]);
+    expect(mistWorkQueue(state, { canRead: all, can: business, me: 'me', today: '2026-10-15' }).map(item => [item.target.id, item.when])).toEqual([['sh-1', '待交单'], ['sh-3', '待交单'], ['sh-5', '已退回']]);
     expect(mistWorkQueue(state, { canRead: all, can: logistics, me: 'me', today: '2026-10-15' }).map(item => [item.target.id, item.when])).toEqual([['sh-4', '待接手']]);
     // 业务员也有 shipments:write，但没有后勤岗位标识，不接收待物流接手。
     expect(mistWorkQueue(state, { canRead: all, can: p => p === 'shipments:write', me: 'me', today: '2026-10-15' })).toEqual([]);

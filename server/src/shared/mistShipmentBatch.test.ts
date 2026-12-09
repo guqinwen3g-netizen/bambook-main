@@ -183,4 +183,49 @@ describe('按票出运的模拟 2900 米面料', () => {
     expect(() => f.run(excess)).toThrow();
     expect(f.state).toEqual(before);
   });
+
+  it('supports logistics returning a batch handoff with reason, blocks acceptance while returned, and clears return on business resubmission', () => {
+    const f = shipmentBatchFixture();
+    const origin = f.finished(2900);
+    const shipmentId = f.run(batchSubmit([{
+      orderId: origin.orderId, lineId: origin.lineId, productionId: origin.productionId, quantity: 1200, factoryConfirmedAt: batchDate,
+      sources: [{ kind: 'factory', quantity: 1200 }],
+    }])).id;
+
+    // 1. 后勤退回业务员并保留原因
+    f.run({ type: 'fulfillment.shipments.return', payload: { id: shipmentId, reason: '目的港与信用证条款不符，请改为 Gothenburg' } }, logistics);
+    const returnedShipment = f.state.fulfillment.shipments.find(s => s.id === shipmentId)!;
+    expect(returnedShipment.returned?.reason).toBe('目的港与信用证条款不符，请改为 Gothenburg');
+    expect(returnedShipment.returnHistory).toHaveLength(1);
+    expect(returnedShipment.accepted).toBeUndefined();
+
+    // 2. 退回状态下不能直接接手，也不能重复退回
+    expect(() => f.run({ type: 'fulfillment.shipments.accept', payload: { id: shipmentId } }, logistics)).toThrow('已退回业务修改');
+    expect(() => f.run({ type: 'fulfillment.shipments.return', payload: { id: shipmentId, reason: '重复退回' } }, logistics)).toThrow('已退回业务');
+
+    // 3. 业务修改后重新提交本票交接，自动清除 returned 但保留历史，回到待物流接手
+    f.run({
+      type: 'fulfillment.shipments.save',
+      payload: {
+        ...batchSubmit([{
+          orderId: origin.orderId, lineId: origin.lineId, productionId: origin.productionId, quantity: 1200, factoryConfirmedAt: batchDate,
+          sources: [{ kind: 'factory', quantity: 1200 }],
+        }]).payload,
+        id: shipmentId,
+        portOfDischarge: 'Gothenburg',
+      },
+    });
+    const resubmitted = f.state.fulfillment.shipments.find(s => s.id === shipmentId)!;
+    expect(resubmitted.returned).toBeUndefined();
+    expect(resubmitted.returnHistory).toHaveLength(1);
+
+    // 4. 后勤重新接手成功
+    f.run({ type: 'fulfillment.shipments.accept', payload: { id: shipmentId } }, logistics);
+    expect(f.state.fulfillment.shipments.find(s => s.id === shipmentId)!.accepted).toBeTruthy();
+
+    // 5. 已登记工厂交运后禁止直接退回（须先撤回交运）
+    f.run({ type: 'fulfillment.procurement.receive', payload: { id: origin.purchaseId, quantity: 1200, rejected: 0, date: batchDate, destination: 'supplier', location: '工厂出货区', evidence: '厂内放行单', note: '', fileIds: [] } });
+    f.run({ type: 'fulfillment.shipments.factoryHandover', payload: { id: shipmentId, at: `${batchDate}T10:00:00Z`, evidence: '提货回执' } }, logistics);
+    expect(() => f.run({ type: 'fulfillment.shipments.return', payload: { id: shipmentId, reason: '已交运后退回' } }, logistics)).toThrow('已有工厂交运或仓库出库记录');
+  });
 });
