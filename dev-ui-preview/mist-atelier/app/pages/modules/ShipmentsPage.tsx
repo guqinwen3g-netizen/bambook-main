@@ -750,15 +750,19 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
       { label: '发起业务员', value: s.requestedBy },
     ]} />
     {s.note && <p className="mist-sub">{uiText("后勤要求：")}{s.note}</p>}
-    {!closed && s.state === 'preparing' && (() => {
-      const pendingSamples = s.lines.flatMap(line => {
+    {!closed && (() => {
+      const pendingSamples = s.state === 'preparing' ? s.lines.flatMap(line => {
         const branch = line.productionId ? state.productions.find(row => row.id === line.productionId) : undefined;
         if (!branch) return [];
         return productionSampleRequirements(state, branch, 'shipping', s.id)
           .filter(req => !req.ok)
           .map(req => ({ branch, req }));
-      });
-      if (!pendingSamples.length) return null;
+      }) : [];
+      const custodyIssue = shipmentSampleCustodyBlocker(state, s);
+      const pendingCustodySamples = custodyIssue
+        ? state.fulfillment.samples.filter(sample => sample.role === 'shipping' && sample.shipmentId === s.id && (!sample.shippingQuantityBasis || custodyIssue.startsWith(sample.code)))
+        : [];
+      if (!pendingSamples.length && !custodyIssue) return null;
       return <DetailBlock title={uiText("出运前样品与 QC 核对")}>
         <div className="mist-col" style={{ gap: 8 }}>
           {pendingSamples.map(({ branch, req }) => (
@@ -771,6 +775,14 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
                 if (req.sampleId) { go('samples', req.sampleId, { productionId: branch.id, orderLineId: branch.lineId }); return; }
                 go('samples', undefined, { productionId: branch.id, orderLineId: branch.lineId, ...(req.key === 'shipping' ? { section: 'shipment:' + s.id } : {}) });
               }}>{uiText(req.taskId ? '去处理 QC' : req.sampleId ? '去送检样品' : '去登记样品')}</Button>
+            </div>
+          ))}
+          {custodyIssue && (pendingCustodySamples.length ? pendingCustodySamples : [undefined]).map((sample, idx) => (
+            <div key={sample ? `custody:${sample.id}` : `custody:${idx}`} className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}>
+              <Pill tone="warn">{uiText("船样数量口径")}</Pill>
+              <span className="mist-note">{sample ? `${sample.code} · ${uiText(sample.shippingQuantityBasis ? '样品或装箱来源已变，请重核数量口径' : '请确认样品数量口径（离港前须由业务确认）')}` : uiText(custodyIssue)}</span>
+              <span className="mist-spacer" />
+              <Button size="sm" variant="quiet" onClick={() => go('samples', sample?.id, { customerId: s.customerId, ...(sample ? {} : { section: 'shipment:' + s.id }) })}>{uiText("去确认数量口径")}</Button>
             </div>
           ))}
         </div>
