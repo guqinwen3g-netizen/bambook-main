@@ -46,7 +46,8 @@ it('uses the brand mark as the mobile menu trigger and opens the menu with a lef
       sidebar={<MistSidebarPresentation sections={[{ id: 'g', label: '我的事务', items: [{ id: 'cockpit', label: '我的工作', icon: LayoutGrid }] }]} activeId="cockpit" onNavigate={() => {}} collapsed={false} onToggleCollapsed={() => {}} account={{ name: '顾言' }} />}
       topbar={() => <MistTopbar crumbs={[{ label: '我的工作' }]} />}><p>内容</p></MistAppShell>));
     const side = host.querySelector('.mist-side') as HTMLElement;
-    expect(host.querySelector('[aria-label="打开菜单"] .mist-top-menu-mark')).not.toBeNull();
+    expect(host.querySelector('[aria-label="打开菜单"] .mist-top-menu-mark')).toBeNull();
+    expect(host.querySelector('[aria-label="打开菜单"] .mist-icon')).not.toBeNull();
     act(() => { touch('touchstart', 120); touch('touchend', 260); });
     expect(side.dataset.menuOpen).toBeUndefined();
     act(() => { touch('touchstart', 8); touch('touchend', 120); });

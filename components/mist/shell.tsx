@@ -153,7 +153,7 @@ export function MistTopbar({ crumbs, scrolled, sync, theme, onToggleTheme, onSea
   const menu = React.useContext(MobileNavCtx);
   return (
     <header className="mist-topbar" data-scrolled={scrolled || undefined} data-has-back={onBack ? true : undefined}>
-      {menu && <button type="button" className="mist-top-menu" aria-label={uiText("打开菜单")} title={uiText("菜单")} aria-controls="mist-side" aria-expanded={menu.open} onClick={() => menu.setOpen(true)}><MistMark className="mist-top-menu-mark" /><Icon icon={Menu} size="xs" /></button>}
+      {menu && <button type="button" className="mist-top-menu" aria-label={uiText("打开菜单")} title={uiText("菜单")} aria-controls="mist-side" aria-expanded={menu.open} onClick={() => menu.setOpen(true)}><Icon icon={Menu} /></button>}
       {onBack && <button type="button" className="mist-top-back" aria-label={uiText(backLabel)} title={uiText(backLabel)} onClick={onBack}><Icon icon={ArrowLeft} /></button>}
       <div className="mist-crumbs">
         {crumbs.map((c, i) => {
