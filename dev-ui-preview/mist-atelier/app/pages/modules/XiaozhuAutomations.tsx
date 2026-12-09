@@ -32,11 +32,11 @@ function readRuleIntent(scope:string):RuleIntent|undefined {
   } catch { /* The active page can still retry in memory. */ }
 }
 
-export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, seed, newRule, returnRuleId }: { open: boolean; onClose: () => void; workspaceId?: string; scopeKey?:string; seed?: string; newRule?: number; returnRuleId?: string }) {
+export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, seed, newRule, returnRuleId, canChat = true }: { open: boolean; onClose: () => void; workspaceId?: string; scopeKey?:string; seed?: string; newRule?: number; returnRuleId?: string; canChat?: boolean }) {
   const { go } = useNav(), toast = useToast(), base = workspaceId ? '/api/mist/workspaces/' + encodeURIComponent(workspaceId) + '/agent-automations' : '';
   const scope=scopeKey??workspaceId??'';
   const liveScope=React.useRef(scope);liveScope.current=scope;
-  const [rules, setRules] = React.useState<Rule[] | null>(null), [loading, setLoading] = React.useState(false);
+  const [rules, setRules] = React.useState<Rule[] | null>(null), [loading, setLoading] = React.useState(false), [readDenied, setReadDenied] = React.useState(false);
   const [expandedRuns, setExpandedRuns] = React.useState<Record<string,boolean>>({});
   const returnedRule = React.useRef<HTMLDivElement>(null);
   const lastRestoredRule = React.useRef<string|undefined>(undefined);
@@ -61,7 +61,7 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, seed,
     activeIntent.current=restored;
     setPending(restored?{scope,intent:restored}:undefined);
     setDraft(restored?.draft??null);
-    setRules(null);setExpandedRuns({});setError('');setReadError('');setBusy(false);
+    setRules(null);setExpandedRuns({});setError('');setReadError('');setReadDenied(false);setBusy(false);
     return()=>{mutation.current?.abort();mutation.current=undefined;listing.current?.abort();readGeneration.current++;};
   },[scope]);
   const load = React.useCallback(async () => {
@@ -78,9 +78,11 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, seed,
       if (generation !== readGeneration.current) return;
       setRules(result.items);
       setReadError('');
+      setReadDenied(false);
     } catch (e) {
       if (generation !== readGeneration.current) return;
-      if (e instanceof Error && 'status' in e && [401, 403, 404].includes(Number(e.status))) setRules(null);
+      const denied = e instanceof Error && 'status' in e && [401, 403, 404].includes(Number(e.status));
+      if (denied) { setRules(null); setReadDenied(true); }
       setReadError(e instanceof Error ? e.message : '读取失败');
     } finally {
       if (generation === readGeneration.current){listing.current=undefined;setLoading(false);}
@@ -106,7 +108,15 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, seed,
   React.useEffect(() => { if (open && newRule && !activeIntent.current) start(); }, [open, newRule]);
   React.useEffect(() => { if (!open) return; const timer = setInterval(() => { if (document.visibilityState !== 'hidden') void load(); }, 10_000); return () => clearInterval(timer); }, [open, load]);
   const start = () => { const t = TRIGGERS[0]; setDraft({ trigger: t.value, name: t.name, instructions: t.instructions, time: '09:00' }); };
-  const pick = (value: Trigger) => { const t = TRIGGERS.find(x => x.value === value)!; setDraft(d => d && { ...d, trigger: value, name: t.name, instructions: t.instructions }); };
+  const pick = (value: Trigger) => {
+    const t = TRIGGERS.find(x => x.value === value)!;
+    setDraft(d => {
+      if (!d) return d;
+      const keepName = d.name.trim() && !TRIGGERS.some(item => item.name === d.name);
+      const keepInstructions = d.instructions.trim() && !TRIGGERS.some(item => item.instructions === d.instructions);
+      return { ...d, trigger: value, name: keepName ? d.name : t.name, instructions: keepInstructions ? d.instructions : t.instructions };
+    });
+  };
   const act = async <T,>(run:(signal:AbortSignal)=>Promise<T>,apply:(result:T)=>void) => {
     if(busy||activeIntent.current||mutation.current)return;
     const controller=new AbortController();
@@ -168,7 +178,7 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, seed,
       if(result?.removed!==true)throw Error('规则操作结果待核对');
       setRules(old=>old?.filter(item=>item.id!==rule.id)??old);
     });
-  return <Drawer open={open} onClose={onClose} size="lg" title={uiText('自动')} tone="ai" footer={draft ? undefined : <Button icon={Plus} variant="primary" onClick={start}>{uiText('新建规则')}</Button>}>
+  return <Drawer open={open} onClose={onClose} size="lg" title={uiText('自动')} tone="ai" footer={draft || !canChat || readDenied ? undefined : <Button icon={Plus} variant="primary" onClick={start}>{uiText('新建规则')}</Button>}>
     <div className="mist-col">
       {readError && <FailureNotice title={uiText("规则读取失败")} detail={readError} retry={loading ? undefined : () => void load()} retryLabel="重新读取" />}
       {error&&!pendingHere&&<Banner tone="bad" title={uiText(error)} />}

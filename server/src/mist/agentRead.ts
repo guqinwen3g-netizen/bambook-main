@@ -67,22 +67,22 @@ export const AGENT_OBJECT_TYPES: ObjectType[] = [
   // 报价单、PI/SC 生成记录：嵌在报价/订单记录内，按所属记录的读权限展开；只给文件元数据，不给快照与字节。
   { type: 'quotation_document', label: '报价单文件', scope: 'quotations:read', path: ['market', 'quotations'], view: 'quotations', linkId: r => r.quotationId, flatten: state => ((state as any).market?.quotations ?? []).flatMap((q: any) => (q.documents ?? []).map((d: any) => ({ ...d, code: q.code, kind: 'QUOTATION' }))) },
   { type: 'order_document', label: '订单合同文件', scope: 'orders:read', path: ['orders'], view: 'orders/detail', linkId: r => r.orderId, flatten: state => ((state as any).orders ?? []).flatMap((o: any) => (o.documents ?? []).map((d: any) => ({ ...d, orderId: o.id, code: d.number }))) },
-  // 收款与核销链、锁汇结汇、信用证、询价、索样、报表订阅：读权限与 access.ts 读分区一致，分区缺权限时仓储投影已清空，这里再复核一次。
-  { type: 'receipt_record', label: '客户收款', scope: 'invoices:read', path: ['receipts'], view: 'receipts' },
-  { type: 'receipt_allocation', label: '收款核销', scope: 'invoices:read', path: ['allocations'], view: 'receipts', linkId: r => r.receiptId },
-  { type: 'finance_reversal', label: '财务冲正', scope: 'invoices:read', path: ['financeReversals'], view: 'receipts' },
+  // 收款与核销链、锁汇结汇、信用证、询价、索样、报表订阅：读权限与 access.ts 读分区一致，路由与前端已注册视图对齐。
+  { type: 'receipt_record', label: '客户收款', scope: 'invoices:read', path: ['receipts'], view: 'payment-vouchers', section: 'receivables' },
+  { type: 'receipt_allocation', label: '收款核销', scope: 'invoices:read', path: ['allocations'], view: 'payment-vouchers', section: 'receivables', linkId: r => r.receiptId },
+  { type: 'finance_reversal', label: '财务冲正', scope: 'invoices:read', path: ['financeReversals'], view: 'payment-vouchers', section: 'receivables' },
   { type: 'customer_statement', label: '客户对账单', scope: 'invoices:read', path: ['customerStatements'], view: 'invoices' },
   // 月结：记录以月份为键（无 id），读取时用月份作 id；状态（已关/已重开）、关账人与重开原因都是公司内可见的账期事实。
-  { type: 'period_close', label: '月结', scope: 'invoices:read', path: ['periodCloses'], view: 'receipts', flatten: state => ((state as any).periodCloses ?? []).filter((c: any) => c && typeof c.month === 'string').map((c: any) => ({ ...c, id: c.month, code: c.month, status: c.reopened ? 'reopened' : 'closed' })) },
-  { type: 'bank_account', label: '公司银行账户', scope: 'vouchers:write', path: ['bankAccounts'], view: 'receipts' },
-  { type: 'fx_record', label: '锁汇结汇', scope: 'vouchers:read', path: ['fxRecords'], view: 'receipts' },
-  { type: 'letter_of_credit', label: '信用证', scope: 'customs:read', path: ['letterOfCredits'], view: 'shipments' },
+  { type: 'period_close', label: '月结', scope: 'invoices:read', path: ['periodCloses'], view: 'payment-vouchers', section: 'accounts', flatten: state => ((state as any).periodCloses ?? []).filter((c: any) => c && typeof c.month === 'string').map((c: any) => ({ ...c, id: c.month, code: c.month, status: c.reopened ? 'reopened' : 'closed' })) },
+  { type: 'bank_account', label: '公司银行账户', scope: 'vouchers:write', path: ['bankAccounts'], view: 'payment-vouchers', section: 'accounts' },
+  { type: 'fx_record', label: '锁汇结汇', scope: 'vouchers:read', path: ['fxRecords'], view: 'payment-vouchers', section: 'accounts' },
+  { type: 'letter_of_credit', label: '信用证', scope: 'customs:read', path: ['letterOfCredits'], view: 'customs', section: 'lc' },
   { type: 'rfq', label: '供应商询价', scope: 'procurement:read', path: ['rfqs'], view: 'procurement', section: 'rfq' },
   { type: 'sample_request', label: '客户索样', scope: 'products:read', path: ['sampleRequests'], view: 'samples' },
   { type: 'report_schedule', label: '报表订阅', scope: 'reports:read', path: ['reportSchedules'], view: 'reports' },
   // 出口退税：嵌在 exportRebate 内，读权限 tax:read；计税基数由仓储投影按 sensitive:tax_base 脱敏（金额置 0，标 taxMasked），这里不另行处理。
-  { type: 'rebate_rate', label: '退税率版本', scope: 'tax:read', path: ['exportRebate', 'rates'], view: 'rebate' },
-  { type: 'rebate_claim', label: '出口退税申报', scope: 'tax:read', path: ['exportRebate', 'claims'], view: 'rebate' },
+  { type: 'rebate_rate', label: '退税率版本', scope: 'tax:read', path: ['exportRebate', 'rates'], view: 'customs', section: 'rebate' },
+  { type: 'rebate_claim', label: '出口退税申报', scope: 'tax:read', path: ['exportRebate', 'claims'], view: 'customs', section: 'rebate' },
   { type: 'invoice', label: '发票', scope: 'invoices:read', path: ['invoices'], view: 'invoices' },
   { type: 'risk', label: '风险', scope: 'risk:read', path: ['platform', 'risks'], view: 'risks' },
   { type: 'claim', label: '售后案件', scope: 'aftersales:read', path: ['platform', 'claims'], view: 'claims' },

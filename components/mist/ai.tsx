@@ -15,7 +15,7 @@ export type ChatMessage =
  * 小竹抽屉。只负责展示；消息状态与发送逻辑由调用方管理（接真实 Agent 接口）。
  * html 字段仅用于可信的内部模板；来自模型的文本请用 content（React 节点）渲染。
  */
-export function AssistantDrawer({ open, onClose, messages, onSend, suggestions = [], title = '小竹', sub = '基于本公司的业务数据回答', icon = AssistantEyes, onExpand }: {
+export function AssistantDrawer({ open, onClose, messages, onSend, suggestions = [], title = '小竹', sub, icon = AssistantEyes, onExpand }: {
   open: boolean; onClose: () => void; messages: ChatMessage[]; onSend: (text: string) => void; suggestions?: string[]; title?: string; sub?: string; icon?: LucideIcon; onExpand?: () => void;
 }) {
   const [draft, setDraft] = React.useState('');
@@ -23,7 +23,7 @@ export function AssistantDrawer({ open, onClose, messages, onSend, suggestions =
   React.useEffect(() => { list.current?.scrollTo({ top: list.current.scrollHeight }); }, [messages, open]);
   const send = (t: string) => { const v = t.trim(); if (!v) return; onSend(v); setDraft(''); };
   return (
-    <Drawer open={open} onClose={onClose} title={uiText(title)} sub={uiText(sub)} tone="ai" leading={<AIBadge icon={icon} size="lg" />} bodyless>
+    <Drawer open={open} onClose={onClose} title={uiText(title)} sub={sub ? uiText(sub) : undefined} tone="ai" leading={<AIBadge icon={icon} size="lg" />} bodyless>
       <div className="mist-drawer-body" ref={list}>
         <div className="mist-msgs">
           {messages.map((m, i) => m.role === 'user' ? <div key={i} className="mist-msg" data-role="user">{m.text}</div>
@@ -35,7 +35,7 @@ export function AssistantDrawer({ open, onClose, messages, onSend, suggestions =
               </div>)}
         </div>
       </div>
-      {suggestions.length > 0 && <div className="mist-sugg">{suggestions.map(s => <button key={s} type="button" onClick={() => send(s)}>{s}</button>)}</div>}
+      {suggestions.length > 0 && <div className="mist-sugg">{suggestions.map(s => <button key={s} type="button" onClick={() => send(s)}>{uiText(s)}</button>)}</div>}
       {onExpand && <div className="mist-row"><span className="mist-spacer" /><Button size="sm" variant="quiet" onClick={onExpand}>{uiText('完整版')}</Button></div>}
       <div className="mist-composer">
         <textarea value={draft} placeholder={uiText("问小竹，或让它帮你做事…")} aria-label={uiText("输入问题")} onChange={e => setDraft(e.target.value)}

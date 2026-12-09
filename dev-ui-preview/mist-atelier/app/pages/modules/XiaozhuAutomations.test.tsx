@@ -91,3 +91,19 @@ it('restores a lost creation receipt and replays the identical request after rem
   expect(rules).toHaveLength(1);
   expect(sessionStorage.getItem('mist.xiaozhu.rule-submission:ws')).toBeNull();
 });
+
+it('preserves user-seeded instructions when switching triggers and hides create button when canChat is false', async () => {
+  await act(async () => root.render(<MistRoot><ToastProvider><XiaozhuAutomations open onClose={() => undefined} workspaceId="ws" seed="每周跟进 Nordic 订单出运" /></ToastProvider></MistRoot>));
+  await flush();
+  const trigger = getByLabelText(document.body, '触发条件') as HTMLSelectElement;
+  await act(async () => {
+    trigger.value = 'due_soon';
+    trigger.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  expect((getByLabelText(document.body, '规则要做什么') as HTMLTextAreaElement).value).toBe('每周跟进 Nordic 订单出运');
+
+  await act(async () => root.render(<MistRoot><ToastProvider><XiaozhuAutomations open onClose={() => undefined} workspaceId="ws" canChat={false} /></ToastProvider></MistRoot>));
+  await flush();
+  expect(document.body.querySelector('button[aria-label="新建规则"]')).toBeNull();
+  expect(Array.from(document.body.querySelectorAll('button')).some(b => b.textContent === '新建规则')).toBe(false);
+});
