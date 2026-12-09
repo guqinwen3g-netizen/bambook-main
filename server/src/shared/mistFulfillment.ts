@@ -406,10 +406,13 @@ export type ShipmentLine = {
 export type ShipmentHandoff = { at: string; actor: string; actorId?: string; scope: true; terms: true; payment: true };
 export type ShipmentAcceptance = { at: string; actor: string; actorId?: string };
 export type ShipmentFactoryHandover = { at: string; actor: string; actorId?: string; evidence: string };
+export type ShipmentReturn = { at: string; actor: string; actorId?: string; reason: string };
 export type ShipmentWarehouseIssue = { stockId: string; at: string; actor: string; actorId: string; evidence: string; reversed?: { at: string; actor: string; actorId: string; evidence: string } };
 export type FulfillmentShipment = {
     handoff?: ShipmentHandoff;
     accepted?: ShipmentAcceptance;
+    returned?: ShipmentReturn;
+    returnHistory?: ShipmentReturn[];
     factoryHandover?: ShipmentFactoryHandover;
     factoryHandoverHistory?: Array<ShipmentFactoryHandover & { reversed: { at: string; actor: string; actorId?: string; evidence: string } }>;
     warehouseIssues?: ShipmentWarehouseIssue[];
@@ -878,6 +881,9 @@ export type FulfillmentCommand = ProductionIntakeCommand | ReplacementExportComm
 } | {
     type: 'fulfillment.shipments.accept';
     payload: { id: string };
+} | {
+    type: 'fulfillment.shipments.return';
+    payload: { id: string; reason: string };
 } | {
     type: 'fulfillment.shipments.factoryHandover';
     payload: { id: string; at: string; evidence: string };
@@ -1606,6 +1612,18 @@ const purchaseWarehouseBoundQuantity = (root: MistState, purchase: Pick<Fulfillm
     ...root.fulfillment.receipts.filter(r => r.purchaseId === purchase.id && !r.reversed && r.destination === 'warehouse' && !r.factoryTransferId).map(r => r.quantity),
 ]);
 const shipmentLineFactoryQuantity = (line: Pick<ShipmentLine, 'quantity' | 'sources'>) => line.sources ? sum(line.sources.filter(src => src.kind === 'factory').map(src => src.quantity)) : line.quantity;
+/** Returns available factory-direct quantity for a production branch, or null when final completion is not yet recorded. */
+export function shipmentSourceFactoryAvailable(root: MistState, lineId: string, productionId?: string, excludeShipmentId?: string): number | null {
+    if (!productionId) return 0;
+    const branch = root.productions.find(row => row.id === productionId);
+    if (!branch) return 0;
+    const completion = fulfillmentProductionFact(root, branch.id)?.completion;
+    if (!completion) return null;
+    const purchase = branch.sourcePurchaseId ? root.fulfillment.purchases.find(row => row.id === branch.sourcePurchaseId) : undefined;
+    const otherFactory = sum(root.fulfillment.shipments.filter(s => s.id !== excludeShipmentId && s.state !== 'cancelled').flatMap(s => s.lines.filter(l => l.lineId === lineId && l.productionId === productionId).map(shipmentLineFactoryQuantity)));
+    const warehouseBound = purchase ? purchaseWarehouseBoundQuantity(root, purchase) : 0;
+    return Math.max(0, sum([completion.quantity, -otherFactory, -warehouseBound]));
+}
 function checkPhysicalReservation(root: MistState, line: ShipmentLine, excludeShipmentId?: string) {
     const capacity = physicalCapacity(root, line);
     const reserved = sum(root.fulfillment.shipments.filter(s => s.id !== excludeShipmentId && s.state !== 'cancelled').flatMap(s => s.lines.filter(l => l.lineId === line.lineId && l.productionId === line.productionId).map(l => l.quantity)));
@@ -3205,6 +3223,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                     fail('已有装箱/正式单据/申报事实，不能覆盖出运来源');
                 Object.assign(old, row);
                 delete old.accepted;
+                delete old.returned;
                 replaceWarehouseShipmentReservations(root, old, ctx);
             } else {
                 f.shipments.push(row);
@@ -3217,9 +3236,26 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const s = get(f.shipments, p.id, '出运');
             requireEditableShipment(s);
             if (!s.handoff) fail('该出运为历史整单交接记录，无需单独接手', 'PRECONDITION');
+            if (s.returned) fail('本票已退回业务修改，等待业务重新提交本票交接', 'PRECONDITION');
             if (s.accepted) fail('本票已由后勤接手', 'CONFLICT');
             s.accepted = { at: ctx.now, actor: ctx.actorName, ...(ctx.actorId ? { actorId: ctx.actorId } : {}) };
             audit(root, ctx, 'shipment', s.id, '后勤接手本票出运', { view: 'shipments', id: s.id }, notificationOwners(root, 'shipment', s.id));
+            return { id: s.id };
+        }
+        case 'fulfillment.shipments.return': {
+            const s = get(f.shipments, p.id, '出运');
+            requireEditableShipment(s);
+            if (!s.handoff) fail('仅按票交接的出运支持退回业务修改', 'PRECONDITION');
+            if (s.state !== 'preparing') fail('单证已准备完毕，不能退回本票交接', 'PRECONDITION');
+            if (s.returned) fail('本票已退回业务，请等待业务重新提交', 'CONFLICT');
+            if (s.factoryHandover || s.warehouseIssues?.some(issue => !issue.reversed)) fail('已有工厂交运或仓库出库记录，请先撤回后再退回业务', 'PRECONDITION');
+            if (f.documents.some(d => d.shipmentId === s.id && d.status === 'issued') || f.customs.some(c => c.shipmentId === s.id && c.status !== 'draft')) fail('已有正式单据或非草稿报关记录，不能退回业务', 'PRECONDITION');
+            const reason = text(p.reason, '退回原因');
+            const record: ShipmentReturn = { at: ctx.now, actor: ctx.actorName, ...(ctx.actorId ? { actorId: ctx.actorId } : {}), reason };
+            s.returned = record;
+            (s.returnHistory ||= []).push(record);
+            delete s.accepted;
+            audit(root, ctx, 'shipment', s.id, `后勤退回本票交接：${reason}`, { view: 'shipments', id: s.id }, notificationOwners(root, 'shipment', s.id));
             return { id: s.id };
         }
         case 'fulfillment.shipments.factoryHandover': {
