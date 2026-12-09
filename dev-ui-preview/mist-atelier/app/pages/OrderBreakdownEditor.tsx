@@ -7,6 +7,8 @@ import { Plus, X } from 'lucide-react';
 import { Button, Field, FormGrid, IconButton, TextInput } from '../../../../components/mist';
 import { breakdownTotal, type FabricBreakdown, type GarmentBreakdown, type OrderLineBreakdown } from '../../../../server/src/shared/mistOrderBreakdown';
 import { formatOrderQuantity } from './orderAmounts';
+import { CompositionInput } from './modules/SpecInputs';
+import { FABRIC_WEIGHT_PRESETS, FABRIC_WIDTH_PRESETS, SIZE_RUN_PRESETS } from '../runtime/tradeOptions';
 
 export function blankBreakdown(type: 'garment' | 'fabric'): OrderLineBreakdown {
   return type === 'garment' ? { kind: 'garment', sizes: ['S', 'M', 'L', 'XL'], rows: [{ color: '', quantities: [0, 0, 0, 0] }] } : { kind: 'fabric', composition: '', width: null, weight: null, rows: [{ color: '', quantity: 0 }] };
@@ -24,7 +26,28 @@ export function OrderBreakdownEditor({ type, value, seed, unit, disabled, label 
   const footer = <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><b className="mist-num" data-breakdown-total>{uiText("合计 ")}{formatOrderQuantity(total)} {uiText(unit)}</b><span className="mist-spacer" /><Button size="sm" variant="quiet" disabled={disabled} onClick={() => onChange(undefined)}>{uiText(type === 'fabric' ? '清除面料规格' : '清除分色分码')}</Button></div>;
   if (value.kind === 'garment') {
     const set = (next: GarmentBreakdown) => onChange(next);
+    const applySizeRun = (nextSizes: string[]) => {
+      const indexBySize = new Map(value.sizes.map((s, idx) => [s.trim().toUpperCase(), idx]));
+      set({
+        kind: 'garment',
+        sizes: [...nextSizes],
+        rows: value.rows.map(row => ({
+          ...row,
+          quantities: nextSizes.map(size => {
+            const oldIndex = indexBySize.get(size.trim().toUpperCase());
+            return oldIndex !== undefined ? row.quantities[oldIndex] ?? 0 : 0;
+          }),
+        })),
+      });
+    };
+    const sizeSig = value.sizes.map(s => s.trim().toUpperCase()).join(',');
     return <div className="mist-col" style={{ gap: 8 }} data-breakdown="garment">
+      {!disabled && <div className="mist-preset-bar" role="group" aria-label={ui`${prefix}常用码段`}>
+        {SIZE_RUN_PRESETS.map(preset => {
+          const active = sizeSig === preset.sizes.map(s => s.toUpperCase()).join(',');
+          return <button key={preset.label} type="button" className="mist-preset-chip" aria-pressed={active} onClick={() => applySizeRun(preset.sizes)}>{uiText(preset.label)}</button>;
+        })}
+      </div>}
       <div className="mist-breakdown-scroll" data-mist-scroll="x"><table className="mist-breakdown" aria-label={ui`${prefix}颜色 × 尺码数量`} style={{ borderCollapse: 'separate', borderSpacing: 6, tableLayout: 'fixed', width: '100%', minWidth: 280 + value.sizes.length * 120 }}>
         <colgroup><col style={{ width: 160 }} />{value.sizes.map((_, index) => <col key={index} />)}<col style={{ width: 80 }} /><col style={{ width: 40 }} /></colgroup>
         <thead><tr><th scope="col">{uiText("颜色")}</th>{value.sizes.map((size, index) => <th key={index} scope="col" style={cellStyle}><div className="mist-row" style={{ gap: 2 }}><TextInput aria-label={ui`${prefix}尺码 ${index + 1}`} value={size} disabled={disabled} onChange={event => set({ ...value, sizes: value.sizes.map((item, i) => i === index ? event.target.value : item) })} />{value.sizes.length > 1 && <IconButton size="sm" icon={X} label={ui`${prefix}删除尺码 ${size || index + 1}`} disabled={disabled} onClick={() => set({ sizes: value.sizes.filter((_, i) => i !== index), kind: 'garment', rows: value.rows.map(row => ({ ...row, quantities: row.quantities.filter((_, i) => i !== index) })) })} />}</div></th>)}<th scope="col">{uiText("小计")}</th><th /></tr></thead>
@@ -43,9 +66,9 @@ export function OrderBreakdownEditor({ type, value, seed, unit, disabled, label 
   const measure = (text: string) => text.trim() === '' ? null : Number(text);
   return <div className="mist-col mist-breakdown" style={{ gap: 8 }} data-breakdown="fabric">
     <FormGrid>
-      <Field label={uiText("门幅（cm）")}><TextInput aria-label={ui`${prefix}门幅（cm）`} type="number" min="0" step="any" value={value.width ?? ''} disabled={disabled} onChange={event => set({ ...value, width: measure(event.target.value) })} /></Field>
-      <Field label={uiText("克重（g/m²）")}><TextInput aria-label={ui`${prefix}克重（g/m²）`} type="number" min="0" step="any" value={value.weight ?? ''} disabled={disabled} onChange={event => set({ ...value, weight: measure(event.target.value) })} /></Field>
-      <Field label={uiText("成分")} full><TextInput aria-label={ui`${prefix}成分`} value={value.composition} disabled={disabled} onChange={event => set({ ...value, composition: event.target.value })} /></Field>
+      <Field label={uiText("门幅（cm）")}><span className="mist-col" style={{ gap: 6 }}><TextInput aria-label={ui`${prefix}门幅（cm）`} type="number" min="0" step="any" suffix="cm" value={value.width ?? ''} disabled={disabled} onChange={event => set({ ...value, width: measure(event.target.value) })} />{!disabled && <span className="mist-preset-bar">{FABRIC_WIDTH_PRESETS.map(p => <button key={p.value} type="button" className="mist-preset-chip" aria-pressed={value.width === Number(p.value)} onClick={() => set({ ...value, width: Number(p.value) })}>{p.label}</button>)}</span>}</span></Field>
+      <Field label={uiText("克重（g/m²）")}><span className="mist-col" style={{ gap: 6 }}><TextInput aria-label={ui`${prefix}克重（g/m²）`} type="number" min="0" step="any" suffix="g/m²" value={value.weight ?? ''} disabled={disabled} onChange={event => set({ ...value, weight: measure(event.target.value) })} />{!disabled && <span className="mist-preset-bar">{FABRIC_WEIGHT_PRESETS.slice(1, 6).map(p => <button key={p.value} type="button" className="mist-preset-chip" aria-pressed={value.weight === Number(p.value)} onClick={() => set({ ...value, weight: Number(p.value) })}>{p.label}</button>)}</span>}</span></Field>
+      <Field label={uiText("成分")} full><CompositionInput ariaLabel={`${prefix}成分`} value={value.composition} disabled={disabled} onChange={composition => set({ ...value, composition })} /></Field>
     </FormGrid>
     <div className="mist-col" style={{ gap: 6 }} role="group" aria-label={ui`${prefix}分色数量`}>
       {value.rows.map((row, rowIndex) => <div key={rowIndex} className="mist-row" style={{ gap: 6 }}>

@@ -117,6 +117,53 @@ export const WEAVES: TradeOption[] = plain(['平纹', '斜纹', '缎纹', '提�
 export const FINISHES: TradeOption[] = plain(['磨毛', '砂洗', '水洗', '柔软', '防水', '防污', '抗皱免烫', '抗菌', '阻燃', '涂层', '压光', '烂花', '数码印花', '活性印花']);
 export const WEIGHT_UNITS: TradeOption[] = plain(['g/m²', 'oz/yd²']);
 export const WIDTH_UNITS: TradeOption[] = plain(['cm', 'inch']);
+export const FABRIC_WEIGHT_PRESETS: TradeOption[] = ['120', '160', '220', '280', '320', '450', '550'].map(value => ({ value, label: `${value} g/m²` }));
+export const FABRIC_WIDTH_PRESETS: TradeOption[] = ['145', '150', '155', '160'].map(value => ({ value, label: `${value} cm` }));
+export const YARN_COUNTS: TradeOption[] = plain(['21S', '32S', '40S/2', '60S/2', '80S/2', '1/15NM', '2/48NM', '75D/72F', '150D', '300D']);
+export const FABRIC_HANDLES: TradeOption[] = plain(['柔软顺滑', '挺括有骨感', '糯软蓬松', '干爽透气', '微弹舒适', '厚实垂坠', '轻薄飘逸', '毛感丰满']);
+export const FIBER_TYPES: TradeOption[] = plain(['羊毛', '羊绒', '棉', '有机棉', '亚麻', '桑蚕丝', '涤纶', '再生涤纶', '锦纶', '粘胶', '天丝', '莫代尔', '氨纶', '腈纶', '醋酸', '马海毛']);
+export const COMPOSITION_PRESETS: Array<{ label: string; rows: Array<{ fiber: string; percent: string }> }> = [
+  { label: '100% 羊毛', rows: [{ fiber: '羊毛', percent: '100' }] },
+  { label: '100% 棉', rows: [{ fiber: '棉', percent: '100' }] },
+  { label: '80% 羊毛 20% 羊绒', rows: [{ fiber: '羊毛', percent: '80' }, { fiber: '羊绒', percent: '20' }] },
+  { label: '95% 棉 5% 氨纶', rows: [{ fiber: '棉', percent: '95' }, { fiber: '氨纶', percent: '5' }] },
+  { label: '65% 涤纶 35% 棉', rows: [{ fiber: '涤纶', percent: '65' }, { fiber: '棉', percent: '35' }] },
+  { label: '70% 羊毛 30% 涤纶', rows: [{ fiber: '羊毛', percent: '70' }, { fiber: '涤纶', percent: '30' }] },
+  { label: '100% 亚麻', rows: [{ fiber: '亚麻', percent: '100' }] },
+  { label: '100% 涤纶', rows: [{ fiber: '涤纶', percent: '100' }] },
+];
+/** 服装尺码常用体系：单码、尺码段、整组码段及开发基码。 */
+export const GARMENT_SINGLE_SIZES: TradeOption[] = plain(['XS', 'S', 'M', 'L', 'XL', 'XXL', '36', '38', '40', '均码 F']);
+export const DEV_SIZE_BASES: TradeOption[] = plain(['XS', 'S', 'M（常规）', 'L', 'XL', '36', '38', '40', '均码 F']);
+export const SIZE_RANGE_PRESETS: TradeOption[] = [
+  { value: 'XS-XL', label: 'XS–XL' },
+  { value: 'XS-XXL', label: 'XS–XXL' },
+  { value: 'S-XL', label: 'S–XL' },
+  { value: 'S-XXL', label: 'S–XXL' },
+  { value: 'S-3XL', label: 'S–3XL' },
+  { value: '34-44', label: '34–44 欧码' },
+  { value: '36-46', label: '36–46 欧码' },
+  { value: '26-34', label: '26–34 裤码' },
+  { value: 'F', label: '均码 F' },
+];
+export const SIZE_RUN_PRESETS: Array<{ label: string; sizes: string[] }> = [
+  { label: 'S–XL', sizes: ['S', 'M', 'L', 'XL'] },
+  { label: 'XS–XXL', sizes: ['XS', 'S', 'M', 'L', 'XL', 'XXL'] },
+  { label: '34–44 欧码', sizes: ['34', '36', '38', '40', '42', '44'] },
+  { label: '28–36 裤码', sizes: ['28', '30', '32', '34', '36'] },
+  { label: '均码 F', sizes: ['F'] },
+];
+export const COMMON_COLORS: TradeOption[] = plain(['黑色', '白色', '本白', '米白', '燕麦色', '浅灰', '中灰', '炭黑', '藏青', '卡其', '驼色', '焦糖', '咖啡色', '军绿', '酒红']);
+export const TRIM_TYPES: TradeOption[] = plain(['纽扣', '拉链', '里布', '粘合衬', '织唛', '洗水唛', '吊牌', '松紧带', '织带', '缝纫线', '五金件', '包装袋']);
+export const TRIM_SIZES: TradeOption[] = plain(['18L', '24L', '32L', '3#', '5#', '8#', '15mm', '20mm', '25mm', '30mm']);
+/** 出口外贸常用纸箱外径（cm，长×宽×高），用于快捷推算单箱体积 m³。 */
+export const CARTON_DIM_PRESETS: Array<{ label: string; l: string; w: string; h: string }> = [
+  { label: '60×40×30 cm', l: '60', w: '40', h: '30' },
+  { label: '60×40×40 cm', l: '60', w: '40', h: '40' },
+  { label: '58×38×38 cm', l: '58', w: '38', h: '38' },
+  { label: '50×40×30 cm', l: '50', w: '40', h: '30' },
+  { label: '60×45×40 cm', l: '60', w: '45', h: '40' },
+];
 export const GARMENT_CATEGORIES: TradeOption[] = plain(['大衣', '西装', '套装', '夹克', '外套', '羽绒服', '风衣', '衬衫', 'T恤', 'Polo 衫', '针织', '卫衣', '毛衫', '连衣裙', '半身裙', '裤装', '牛仔', '运动服', '家居服', '童装']);
 export const FABRIC_CATEGORIES: TradeOption[] = plain(['梭织', '针织', '毛纺 / 呢绒', '双面呢', '牛仔', '色织', '印花', '功能面料', '蕾丝 / 网布', '里布']);
 /** 面料报价只接受 米 / 码 / 公斤（服务端 QUOTE_UNITS）。 */

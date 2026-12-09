@@ -32,6 +32,7 @@ import { relationHoldReason } from '../../../../../server/src/shared/mistRelatio
 import { uiText, ui } from '../../../../../services/interfaceLanguage';
 import { CURRENCIES, SUPPLIER_PAYMENT_TERMS, UNITS } from '../../runtime/tradeOptions';
 import { OptionInput } from '../OptionInput';
+import { PresetTextInput } from './SpecInputs';
 import { parsePurchaseContent, purchaseChoices, sourceOrderBlocker } from './purchaseContent';
 import { emptyOption, today } from './fulfillmentKit';
 
@@ -414,7 +415,13 @@ export function BatchPurchaseEditor({
                 />
               </Field>
               <Field label={uiText('主要交付地点')} required>
-                <TextInput aria-label={uiText('主要交付地点')} value={destination} onChange={e => setDestination(e.target.value)} placeholder={uiText('仓库或指定交货地点')} />
+                <PresetTextInput
+                  ariaLabel="主要交付地点"
+                  presets={[...new Set([...(state.fulfillment.warehouses || []).filter(w => w.active).map(w => w.name), '直送加工厂', '工厂交货'])].map(v => ({ value: v, label: v }))}
+                  value={destination}
+                  onChange={setDestination}
+                  placeholder="仓库或指定交货地点"
+                />
               </Field>
               {kindChoice.startsWith('material:') && (
                 <Field label={undefined}>

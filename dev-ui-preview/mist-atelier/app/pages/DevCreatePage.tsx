@@ -15,10 +15,11 @@ import { withPrimaryImage } from '../../../../server/src/shared/mistPrimaryImage
 import { useNav } from '../nav';
 import { FileName } from '../runtime/files';
 import { OptionInput } from './OptionInput';
+import { CompositionInput, PresetTextInput } from './modules/SpecInputs';
 import { DevSampleModeChoice, DevStageChainEditor, emptyStagePlan } from './DevStageChain';
 import { devStageChainText, devStagePlanError, devStagesOf } from '../../../../server/src/shared/mistDevelopmentStages';
 import { businessNow } from '../runtime/businessClock';
-import { CURRENCIES, FABRIC_CATEGORIES, FABRIC_PRICE_UNITS, FABRIC_SAMPLE_FORMS, FINISHES, GARMENT_CATEGORIES, WEAVES, WEIGHT_UNITS, WIDTH_UNITS, sampleFormUnit, seasonOptions } from '../runtime/tradeOptions';
+import { COMMON_COLORS, CURRENCIES, DEV_SIZE_BASES, FABRIC_CATEGORIES, FABRIC_HANDLES, FABRIC_PRICE_UNITS, FABRIC_SAMPLE_FORMS, FABRIC_WEIGHT_PRESETS, FABRIC_WIDTH_PRESETS, FINISHES, GARMENT_CATEGORIES, WEAVES, WEIGHT_UNITS, WIDTH_UNITS, YARN_COUNTS, sampleFormUnit, seasonOptions } from '../runtime/tradeOptions';
 import { FailureNotice } from '../runtime/FailureNotice';
 
 const STEPS = [{id:'basic',label:'基本信息'},{id:'style',label:'款式与面料'},{id:'plan',label:'工厂与计划'},{id:'files',label:'附件'},{id:'review',label:'确认提交'}];
@@ -139,6 +140,8 @@ export function DevCreatePage(){
   const next=()=>{setTouched(true);if(Object.keys(errors).length)return;setDone(previous=>({...previous,[step]:true}));setTouched(false);setStep(STEPS[idx+1].id);};
   const selectedFiles=fileIds.map(id=>state?.files.find(file=>file.id===id)).filter((file):file is MistFile=>!!file);
   const factories=developmentFactoryOptions(state,f.factories,domain);
+  const garmentFabricPresets=[...((state?.market?.products||[]).filter(p=>p.status==='active'&&p.category==='fabric').slice(0,6).map(p=>({value:p.name,label:p.name}))),{value:'待寻样',label:'待寻样'}];
+  const yarnPresets=[{value:'待工厂分析',label:'待工厂分析'},...YARN_COUNTS];
   const customerName=state?.customers.find(c=>c.id===f.customer)?.name||f.customer;
   const backToSource=()=>sourceProduct?go('products',sourceProduct.id,{detail:'full'}):productRoute?go('products'):route.customerId?go('crm',route.customerId,{customerId:route.customerId}):go('development',undefined,{section:domain});
   const continueEditing=()=>{pendingNavigation.current=undefined;setLeave(false);};
@@ -180,10 +183,10 @@ export function DevCreatePage(){
           <FormSection title={uiText("开发类型")}><ChoiceCards ariaLabel={uiText("开发类型")} value={f.kind} onChange={value=>set('kind',value)} options={[{value:'new',title:'全新开发'},{value:'rev',title:'基于已有改版'},{value:'copy',title:'复制其他客户款'}]} /></FormSection>
         </>}
         {step==='style'&&!fabricDomain&&<FormSection title={uiText("款式与面料")}><FormGrid>
-          <Field label={uiText("面料")} required error={err('fabric')}><TextInput icon={Palette} value={f.fabric} onChange={event=>set('fabric',event.target.value)} placeholder={uiText("成分 / 克重 / 名称")} /></Field>
-          <Field label={uiText("颜色")}><TextInput value={f.color} onChange={event=>set('color',event.target.value)} placeholder={uiText("例如：浅石色")} /></Field>
+          <Field label={uiText("面料")} required error={err('fabric')}><PresetTextInput icon={Palette} ariaLabel="面料" presets={garmentFabricPresets} value={f.fabric} onChange={value=>set('fabric',value)} placeholder="成分 / 克重 / 名称，或点选在用面料" /></Field>
+          <Field label={uiText("颜色")}><PresetTextInput ariaLabel="颜色" presets={COMMON_COLORS} value={f.color} onChange={value=>set('color',value)} placeholder="例如：浅石色" /></Field>
           <Field label={uiText("目标 FOB 单价")} error={err('target')}><TextInput value={f.target} onChange={event=>set('target',event.target.value)} suffix="USD / 件" placeholder="0.00" inputMode="decimal" /></Field>
-          <Field label={uiText("尺码基准")}><Select icon={Ruler} value={f.sizeBase} onChange={event=>set('sizeBase',event.target.value)} options={['M（常规）','S','L']} /></Field>
+          <Field label={uiText("尺码基准")}><OptionInput ariaLabel="尺码基准" options={DEV_SIZE_BASES} value={f.sizeBase} onChange={value=>set('sizeBase',value)} /></Field>
           <Field label={uiText("开发目标")} full><TextArea value={f.goal} onChange={event=>set('goal',event.target.value)} rows={4} placeholder={uiText("要验证的版型、手感、工艺重点…")} /></Field>
         </FormGrid></FormSection>}
         {step==='style'&&fabricDomain&&<>
@@ -191,16 +194,16 @@ export function DevCreatePage(){
             {err('fabricRequirements')&&<Banner tone="bad" title={uiText("规格尚未完整")}>{err('fabricRequirements')}</Banner>}
             <FormGrid>
               <Field label={uiText("面料描述")} full><TextInput value={f.fabric} onChange={e=>set('fabric',e.target.value)} placeholder={uiText("名称、手感或参考来源；未知可注明待寻样")}/></Field>
-              <Field label={uiText("目标成分")} full hint={uiText("纤维:比例，合计100%")}><TextArea value={requirements.composition} placeholder={uiText("例如：羊毛:80\n涤纶:20")} onChange={e=>setRequirement('composition',e.target.value)} rows={3}/></Field>
-              <Field label={uiText("目标克重")}><TextInput value={requirements.weightValue} inputMode="decimal" onChange={e=>setRequirement('weightValue',e.target.value)}/></Field>
+              <Field label={uiText("目标成分")} full><CompositionInput ariaLabel="目标成分" format="colon" allowPending defaultExpanded value={requirements.composition} onChange={value=>setRequirement('composition',value)}/></Field>
+              <Field label={uiText("目标克重")}><PresetTextInput ariaLabel="目标克重" inputMode="decimal" presets={FABRIC_WEIGHT_PRESETS} value={requirements.weightValue} onChange={value=>set('fabricRequirements',{...requirements,weightValue:value,...(value.trim()&&!requirements.weightUnit?{weightUnit:'g/m²'}:{})})}/></Field>
               <Field label={uiText("克重原单位")}><OptionInput ariaLabel="克重原单位" options={WEIGHT_UNITS} value={requirements.weightUnit} onChange={value=>setRequirement('weightUnit',value)}/></Field>
-              <Field label={uiText("目标幅宽")} hint={uiText("在开发目标中说明全幅或有效幅宽")}><TextInput value={requirements.widthValue} inputMode="decimal" onChange={e=>setRequirement('widthValue',e.target.value)}/></Field>
+              <Field label={uiText("目标幅宽")}><PresetTextInput ariaLabel="目标幅宽" inputMode="decimal" presets={FABRIC_WIDTH_PRESETS} value={requirements.widthValue} onChange={value=>set('fabricRequirements',{...requirements,widthValue:value,...(value.trim()&&!requirements.widthUnit?{widthUnit:'cm'}:{})})}/></Field>
               <Field label={uiText("幅宽原单位")}><OptionInput ariaLabel="幅宽原单位" options={WIDTH_UNITS} value={requirements.widthUnit} onChange={value=>setRequirement('widthUnit',value)}/></Field>
-              <Field label={uiText("纱支要求")}><TextInput value={requirements.yarn} onChange={e=>setRequirement('yarn',e.target.value)}/></Field>
+              <Field label={uiText("纱支要求")}><PresetTextInput ariaLabel="纱支要求" presets={yarnPresets} value={requirements.yarn} onChange={value=>setRequirement('yarn',value)}/></Field>
               <Field label={uiText("组织 / 花型")}><OptionInput ariaLabel="组织 / 花型" options={WEAVES} value={requirements.weave} onChange={value=>setRequirement('weave',value)}/></Field>
-              <Field label={uiText("颜色参考")}><TextInput value={f.color} onChange={e=>set('color',e.target.value)}/></Field>
+              <Field label={uiText("颜色参考")}><PresetTextInput ariaLabel="颜色参考" presets={COMMON_COLORS} value={f.color} onChange={value=>set('color',value)}/></Field>
               <Field label={uiText("用途")}><OptionInput ariaLabel="用途" options={GARMENT_CATEGORIES} value={requirements.usage} onChange={value=>setRequirement('usage',value)}/></Field>
-              <Field label={uiText("手感要求")}><TextInput value={requirements.handle} onChange={e=>setRequirement('handle',e.target.value)}/></Field>
+              <Field label={uiText("手感要求")}><PresetTextInput ariaLabel="手感要求" presets={FABRIC_HANDLES} value={requirements.handle} onChange={value=>setRequirement('handle',value)}/></Field>
               <Field label={uiText("后整理")}><OptionInput ariaLabel="后整理" options={FINISHES} value={requirements.finish} onChange={value=>setRequirement('finish',value)}/></Field>
               <Field label={uiText("性能要求")} full><TextArea value={requirements.performance} onChange={e=>setRequirement('performance',e.target.value)}/></Field>
               <Field label={uiText("目标单价")} error={err('target')}><TextInput value={f.target} inputMode="decimal" onChange={e=>set('target',e.target.value)}/></Field>

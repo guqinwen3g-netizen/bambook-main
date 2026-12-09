@@ -24,7 +24,7 @@ import { ModuleEditorDialog, moduleFileIds, type ModuleEditorSpec } from './Modu
 import { useRecordAttachment, choiceField, choices, emptyOption, exportRecords, field, number, parseSource, PositionSummary, productionOptionLabel, RecordFiles, shipmentReturnTarget, SourceLink, sourceOptions, text, today, useEditor } from './fulfillmentKit';
 import { useRouteDraft } from './useRouteDraft';
 import { ActionBar, DetailBlock, DetailBody, ListDetail, shortWhen } from './pageKit';
-import { FABRIC_SAMPLE_FORMS, GARMENT_SAMPLE_FORMS, SAMPLE_FORMS } from '../../runtime/tradeOptions';
+import { COMMON_COLORS, FABRIC_SAMPLE_FORMS, GARMENT_SAMPLE_FORMS, GARMENT_SINGLE_SIZES, SAMPLE_FORMS } from '../../runtime/tradeOptions';
 import { SampleRequests } from './SampleRequests';
 import { manualLinkFields,newManualLinks,changedManualLinks,manualLinkInitial,manualSearchTerms,ManualSampleLinksView,manualSampleReview } from './SampleManualLinks';
 import { readSampleRequests } from '../../../../../server/src/shared/mistSampleRequests';
@@ -191,6 +191,18 @@ export function SamplesPage() {
   const manualFields=manualLinkFields(state,canLinkCustomers,canLinkSuppliers);
   const formOptionsForShelf = defaultCategory === '面料' ? FABRIC_SAMPLE_FORMS : defaultCategory === '成衣' ? GARMENT_SAMPLE_FORMS : SAMPLE_FORMS;
   const unitOptionsForShelf = contextShelf === 'fabric' ? ['米', '码', '公斤', '张', '卡', '色位', '份'] : contextShelf === 'garment' ? ['件', '套', '个', '份'] : ['米', '码', '公斤', '份', '张', '个', '色位', '卡', '件', '套'];
+  const sampleLocationPresets = [...new Set([...(state?.fulfillment.samples || []).map(s => s.location.trim()).filter(l => l && l !== '多个位置'), '样品间 A架', '样品间 B架', '面料样布架', '展示厅'])].slice(0, 8).map(v => ({ value: v, label: v }));
+  const sampleColorPresetsOf = (sourceVal: string) => {
+    const orderColors: string[] = [];
+    if (state) {
+      let lineId = '';
+      if (sourceVal.startsWith('production:')) lineId = state.productions.find(p => p.id === sourceVal.slice(11))?.lineId || '';
+      else if (sourceVal.startsWith('line:')) lineId = sourceVal.slice(5);
+      const line = lineId ? state.orderLines.find(l => l.id === lineId) as (MistOrderLine & { breakdown?: { rows?: Array<{ color?: string }> } }) | undefined : undefined;
+      for (const r of line?.breakdown?.rows || []) if (r.color?.trim() && !orderColors.includes(r.color.trim())) orderColors.push(r.color.trim());
+    }
+    return [...orderColors.map(c => ({ value: c, label: c })), ...COMMON_COLORS.filter(c => !orderColors.includes(c.value))];
+  };
   const createSpec: ModuleEditorSpec = {
     title: shippingGarment?'登记船样':'新建样品',
     sections: [
@@ -203,7 +215,7 @@ export function SamplesPage() {
       { ...field('role', '样品用途', 'select', true, roleOptions), readonly: hasShipmentContext, when:{key:'source',values:productionSources} },
       { ...field('shipmentId', '对应出运批次（选填）', 'select', false, shipmentOptions), readonly: hasShipmentContext, when:[{key:'source',values:productionSources},{key:'role',values:['shipping']}] },
       choiceField('form', '形态', formOptionsForShelf), ...(shippingGarment?[field('sizeQuantities','尺码与件数','sizes')]:[field('quantity', '数量 / 长度', 'number'), { ...field('sizeQuantities', '多件按尺码', 'sizes', false), syncQuantityKey: 'quantity', when: { key: 'category', values: ['成衣'] } }]), {...field('unit', '单位', 'select', true, choices(unitOptionsForShelf)),readonly:shippingGarment},
-      ...(!shippingGarment?[{ ...field('size', '尺码', 'text', false), when: { key: 'category', values: ['成衣', '其他'] }, requiredIf: v => productionSources.includes(String(v.source || '')) && v.category === '成衣' && v.role === 'pp' }]:[]), { ...field('color', '颜色', 'text', false), requiredIf: v => { if (v.category !== '面料' || !['pioneer', 'head'].includes(String(v.role || ''))) return false; const raw = String(v.source || ''); if (!raw.startsWith('production:')) return false; const prod = state?.productions.find(p => p.id === raw.slice(11)); const line = prod ? state?.orderLines.find(l => l.id === prod.lineId && l.orderId === prod.orderId) as (MistOrderLine & { breakdown?: { kind?: string; rows?: unknown[] } }) | undefined : undefined; return line?.breakdown?.kind === 'fabric' && (line.breakdown.rows?.length || 0) > 0; } }, field('location', '存放位置', 'text', false), field('note', '备注', 'textarea', false)],
+      ...(!shippingGarment?[{ ...field('size', '尺码', 'preset', false, GARMENT_SINGLE_SIZES), when: { key: 'category', values: ['成衣', '其他'] }, requiredIf: v => productionSources.includes(String(v.source || '')) && v.category === '成衣' && v.role === 'pp' }]:[]), { ...field('color', '颜色', 'preset', false), optionsOf: v => sampleColorPresetsOf(String(v.source || '')), requiredIf: v => { if (v.category !== '面料' || !['pioneer', 'head'].includes(String(v.role || ''))) return false; const raw = String(v.source || ''); if (!raw.startsWith('production:')) return false; const prod = state?.productions.find(p => p.id === raw.slice(11)); const line = prod ? state?.orderLines.find(l => l.id === prod.lineId && l.orderId === prod.orderId) as (MistOrderLine & { breakdown?: { kind?: string; rows?: unknown[] } }) | undefined : undefined; return line?.breakdown?.kind === 'fabric' && (line.breakdown.rows?.length || 0) > 0; } }, field('location', '存放位置', 'preset', false, sampleLocationPresets), field('note', '备注', 'textarea', false)],
     // The operator records the actual specimen members; a production size plan does not identify these physical samples.
     initialValues: { category: defaultCategory, categoryCustom: '', name: contextLine?.name || '', source: hasShipmentContext ? (sourceProduction ? 'production:' + sourceProduction.id : '') : contextProduction ? 'production:' + contextProduction.id : defaultOrderLineSource, sourceText: '',
       role: contextRole,
@@ -269,7 +281,7 @@ export function SamplesPage() {
     const hideSize = sample.category === '面料' && !sample.size;
     return {
       title: '编辑样品资料',
-      fields: [field('name', '样品名称'), choiceField('form', '样品形态', SAMPLE_FORMS), ...(hideSize ? [] : [field('size', '尺码', 'text', false)]), field('color', '颜色', 'text', false), field('note', '备注', 'textarea', false),field('files','附件','files',false),...(sample.source.kind==='manual'?manualLinkFields(state,canLinkCustomers,canLinkSuppliers,sample):[])],
+      fields: [field('name', '样品名称'), choiceField('form', '样品形态', SAMPLE_FORMS), ...(hideSize ? [] : [field('size', '尺码', 'preset', false, GARMENT_SINGLE_SIZES)]), field('color', '颜色', 'preset', false, COMMON_COLORS), field('note', '备注', 'textarea', false),field('files','附件','files',false),...(sample.source.kind==='manual'?manualLinkFields(state,canLinkCustomers,canLinkSuppliers,sample):[])],
       initialValues: { ...manualLinkInitial(sample),name: sample.name, form: sample.form, size: sample.size, color: sample.color, note: sample.note, files:sample.fileIds.join(',') },
       submit: values => {
         const manualLinks=changedManualLinks(sample,values);

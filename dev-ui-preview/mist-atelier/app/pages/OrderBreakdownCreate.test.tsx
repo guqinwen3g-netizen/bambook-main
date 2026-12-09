@@ -111,4 +111,10 @@ it('keeps cleared colour quantities blank instead of restoring zero', async () =
   input(label, '020');
   expect((getByLabelText(host, label) as HTMLInputElement).value).toBe('20');
   expect(host.querySelector('[data-breakdown-total]')!.textContent).toBe('合计 20 件');
+
+  // Switching to XS–XXL preset preserves already-entered S quantity
+  await click(getByRole(host, 'button', { name: 'XS–XXL' }));
+  expect((getByLabelText(host, '条目 1 颜色 1 · S 数量') as HTMLInputElement).value).toBe('20');
+  expect(getByLabelText(host, '条目 1 颜色 1 · XS 数量')).toBeTruthy();
+  expect(getByLabelText(host, '条目 1 颜色 1 · XXL 数量')).toBeTruthy();
 });
