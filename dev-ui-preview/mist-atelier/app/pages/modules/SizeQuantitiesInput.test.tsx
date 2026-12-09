@@ -36,4 +36,8 @@ it('builds structured size-quantity pairs, totals, and syncs to total quantity',
   expect(host.textContent).toContain('共 4 个尺码 · 合计 500');
   await act(async () => getByRole(host, 'button', { name: '同步到数量' }).click());
   expect(synced).toBe(500);
+
+  await act(async () => getByRole(host, 'button', { name: '清空' }).click());
+  await act(async () => getByRole(host, 'button', { name: '+ 34–44 欧码' }).click());
+  expect(host.textContent).toContain('共 6 个尺码');
 });

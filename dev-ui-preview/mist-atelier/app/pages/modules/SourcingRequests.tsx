@@ -60,6 +60,7 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
   const available = (state?.market.suppliers || []).filter(s => !productionSupplierUnavailableReason(s, day));
   const preset = presetSupplierId ? state?.market.suppliers.find(s => s.id === presetSupplierId) : undefined;
 
+  const destinationPresets = [...new Set([...(state?.fulfillment.warehouses || []).filter(w => w.active).map(w => w.name), '直送加工厂', '工厂交货'])].map(v => ({ value: v, label: v }));
   const createSpec = (): ModuleEditorSpec => ({
     title: '发起询价', submitLabel: '发起询价',
     sections: [
@@ -67,7 +68,7 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
       { id: 'suppliers', label: '邀请供应商', fields: available.map(s => `s:${s.id}`) },
     ],
     fields: [field('source', '来源条目', 'select', true, sourceOptions(state || null, false).filter(option => !option.value || state?.orderLines.some(line => option.value === `line:${line.id}` && state.orders.some(order => order.id === line.orderId && order.type === domain && !sourceOrderBlocker(order)))).concat(devOptions)), field('kind', '采购内容', 'select', true, [emptyOption, ...purchaseChoices(domain)]), field('description', '询价内容'), field('quantity', '需求数量', 'number'), choiceField('unit', '单位', UNITS), choiceField('currency', '比价币种', CURRENCIES, true, true),
-      field('due', '需求交期', 'date'), field('destination', '交付地点'), field('deadline', '报价截止日', 'date'), field('note', '技术要求 / 备注', 'textarea', false),
+      field('due', '需求交期', 'date'), field('destination', '交付地点', 'preset', true, destinationPresets), field('deadline', '报价截止日', 'date'), field('note', '技术要求 / 备注', 'textarea', false),
       ...available.map(s => field(`s:${s.id}`, `${s.name} · ${s.type}`, 'checkbox', false))],
     initialValues: { source: sourceLine ? 'line:' + sourceLine.id : '', kind: domain === 'garment' ? 'processing' : '', description: sourceLine?.name || '', quantity: sourceLine?.qty || '', unit: sourceLine?.unit || (domain === 'garment' ? '件' : '米'), currency: 'CNY', due: sourceOrder?.due || '', destination: sourceOrder?.governance?.contract.deliveryPlace || '', deadline: plusWorkdays(today(), 3), note: '', ...Object.fromEntries(available.map(s => [`s:${s.id}`, s.id === preset?.id])) },
     submit: async v => {

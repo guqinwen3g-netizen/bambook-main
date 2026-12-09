@@ -1420,3 +1420,23 @@ button.mist-xz-item:hover { background: var(--mist-card-2); }
   .mist-xz-empty h2 { font-size: var(--mist-text-2xl); }
   .mist-xz-user { max-width: 88%; }
 }
+
+/* ───────────── 结构化规格 / 尺码 / 成分快捷输入 ───────────── */
+.mist-preset-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.mist-preset-chip {
+  display: inline-flex; align-items: center; gap: 4px;
+  height: 26px; padding: 0 9px; border-radius: var(--mist-r-sm);
+  font-size: var(--mist-text-xs); font-weight: var(--mist-fw-medium);
+  color: var(--mist-ink-2); background: var(--mist-fill);
+  white-space: nowrap; transition: background var(--mist-dur), color var(--mist-dur);
+}
+.mist-preset-chip:hover:not(:disabled) { background: var(--mist-fill-2); color: var(--mist-ink); }
+.mist-preset-chip[aria-pressed="true"] { background: var(--mist-accent-tint-2); color: var(--mist-accent-ink); }
+.mist-preset-chip:disabled { opacity: .5; cursor: not-allowed; }
+.mist-composition-box { display: flex; flex-direction: column; gap: 8px; }
+.mist-composition-grid { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: var(--mist-r-md); background: var(--mist-sunken); }
+.mist-composition-row { display: grid; grid-template-columns: minmax(140px, 1.5fr) minmax(96px, 0.9fr) 32px; gap: 6px; align-items: center; }
+.mist-dims-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+@media (max-width: 640px) {
+  .mist-composition-row { grid-template-columns: minmax(0, 1.3fr) minmax(84px, 0.9fr) 32px; }
+}

@@ -2,6 +2,7 @@ import React from 'react';
 import { Layers, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { Button, Mono, TextInput } from '../../../../../components/mist';
 import { uiText } from '../../../../../services/interfaceLanguage';
+import { SIZE_RUN_PRESETS } from '../../runtime/tradeOptions';
 
 type SizeRow = { size: string; quantity: string };
 
@@ -57,9 +58,9 @@ export function SizeQuantitiesInput({ value, onChange, disabled, ariaLabel = '�
     commit([...rows, { size: nextPreset, quantity: '' }]);
   };
 
-  const addPreset = () => {
+  const addPreset = (sizes: string[] = PRESET_SIZES) => {
     const used = new Set(rows.map(r => r.size.trim().toUpperCase()));
-    const additions = PRESET_SIZES.filter(s => !used.has(s)).map(size => ({ size, quantity: '' }));
+    const additions = sizes.filter(s => !used.has(s.toUpperCase())).map(size => ({ size, quantity: '' }));
     if (additions.length) commit([...rows, ...additions]);
   };
 
@@ -75,7 +76,12 @@ export function SizeQuantitiesInput({ value, onChange, disabled, ariaLabel = '�
     <div className="mist-col" style={{ gap: 8 }} role="group" aria-label={uiText(ariaLabel)}>
       <div className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }}>
         <Button size="sm" icon={Plus} aria-label={uiText('添加尺码')} disabled={disabled} onClick={addRow}>{uiText('添加尺码')}</Button>
-        <Button size="sm" icon={Layers} aria-label={uiText('常用码段 S/M/L/XL')} disabled={disabled} onClick={addPreset}>{uiText('常用码段 S/M/L/XL')}</Button>
+        <Button size="sm" icon={Layers} aria-label={uiText('常用码段 S/M/L/XL')} disabled={disabled} onClick={() => addPreset(PRESET_SIZES)}>{uiText('常用码段 S/M/L/XL')}</Button>
+        {!disabled && SIZE_RUN_PRESETS.slice(1).map(preset => (
+          <button key={preset.label} type="button" className="mist-preset-chip" onClick={() => addPreset(preset.sizes)}>
+            {uiText(`+ ${preset.label}`)}
+          </button>
+        ))}
         {rows.length > 0 && <Button size="sm" variant="quiet" aria-label={uiText('清空')} disabled={disabled} onClick={() => commit([])}>{uiText('清空')}</Button>}
       </div>
 
