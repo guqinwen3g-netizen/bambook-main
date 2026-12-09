@@ -383,7 +383,8 @@ function AppInner({ theme, locale, toggleTheme }: WorkspaceProps) {
   const user = session.user!;
   const workspaceProfileName = state?.settings.profileName?.trim() || '';
   const name = (workspace.workspace?.ownerId === user.id ? workspaceProfileName : '') || user.displayName || user.email;
-  const roles = platformOnly ? '平台管理员' : platformCompany ? '平台管理' : user.roleLabels?.filter(role => !role.name.endsWith('标准岗位补充')).map(role => role.name).join(' · ') || user.roles.map(role => ({ owner: '负责人', admin: '管理员', manager: '管理者', merchandiser: '业务员', finance: '财务', sales: '业务员', viewer: '查看人员', agent_operator: '助手操作员' })[role]).join(' · ');
+  const baseRoles = platformOnly ? '平台管理员' : platformCompany ? '平台管理' : user.roleLabels?.filter(role => !role.name.endsWith('标准岗位补充')).map(role => role.name).join(' · ') || user.roles.map(role => ({ owner: '负责人', admin: '管理员', manager: '管理者', merchandiser: '业务员', finance: '财务', sales: '业务员', viewer: '查看人员', agent_operator: '助手操作员' })[role]).join(' · ');
+  const roles = !platformOnly && !platformCompany && user.isDepartmentHead && !baseRoles.includes('部门主管') ? (baseRoles ? `部门主管 · ${baseRoles}` : '部门主管') : baseRoles;
   // Shell status floats under the topbar (MistAppShell notices) instead of pushing the page title down.
   const canAdminister = session.hasRole('owner', 'admin') || session.hasPermission('users:admin'), errorGap = workspace.error ? settingsGap(workspace.error) : null;
   const shellNoticeList = [

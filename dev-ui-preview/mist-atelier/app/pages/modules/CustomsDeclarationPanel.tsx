@@ -2,7 +2,7 @@ import { uiText, ui } from '../../../../../services/interfaceLanguage';
 /** 报关申报资料：商品归类库（款号 → HS、申报品名、申报要素、法定单位）与按出运生成的申报商品项。 */
 import React from 'react';
 import { Ban, Download, FileText, ListChecks, Pencil, Plus } from 'lucide-react';
-import { Banner, Button, Card, CardHeader, DataTable, Facts, Mono, Pill, type Column } from '../../../../../components/mist';
+import { Banner, Button, Card, CardHeader, DataTable, EmptyState, Facts, Mono, Pill, type Column } from '../../../../../components/mist';
 import type { MistCommand, MistState } from '../../../../../server/src/shared/mistWorkspace';
 import type { FulfillmentCustoms } from '../../../../../server/src/shared/mistFulfillment';
 import { CUSTOMS_BRAND_TYPES, CUSTOMS_ELEMENT_LABELS, CUSTOMS_FIELD_LABEL, CUSTOMS_FAMILY_LABEL, CUSTOMS_PREFERENCES, classificationForStyle, customsItemsStale, customsQuantityProblem, customsQuantityStep, defaultLegalUnits, hsDigits, draftCustomsDeclaration, generatedItem, readCustomsClassifications, type CustomsClassification, type CustomsDeclarationItem, type CustomsFamily } from '../../../../../server/src/shared/mistCustomsDeclaration';
@@ -37,9 +37,12 @@ export function classificationSpec(family: CustomsFamily, run: (c: MistCommand) 
   };
 }
 
-export function CustomsClassificationLedger({ state, domain, needle, can, locked, open, run }: { state: MistState; domain: CustomsFamily; needle: string; can: boolean; locked: boolean; open: (spec: ModuleEditorSpec) => void; run: (c: MistCommand) => Promise<unknown> }) {
+export function CustomsClassificationLedger({ state, domain, needle, can, locked, open, run, onSwitchDomain }: { state: MistState; domain: CustomsFamily; needle: string; can: boolean; locked: boolean; open: (spec: ModuleEditorSpec) => void; run: (c: MistCommand) => Promise<unknown>; onSwitchDomain?: (next: CustomsFamily) => void }) {
   const [showVoided, setShowVoided] = React.useState(false);
-  const all = readCustomsClassifications(state).filter(c => c.family === domain);
+  const allClassifications = readCustomsClassifications(state);
+  const all = allClassifications.filter(c => c.family === domain);
+  const otherDomain: CustomsFamily = domain === 'fabric' ? 'garment' : 'fabric';
+  const otherCount = allClassifications.filter(c => c.family === otherDomain && !c.voided).length;
   const rows = all.filter(c => (showVoided || !c.voided) && (!needle || `${c.code} ${c.hsCode} ${c.declaredName} ${c.styles.join(' ')} ${(c.colors||[]).join(' ')}`.toLowerCase().includes(needle)));
   const voidSpec = (c: CustomsClassification): ModuleEditorSpec => ({ title: `作废商品归类 ${c.code}`, submitLabel: '作废', description: '作废后不再用于新生成的申报商品项；已生成的保留原样。', fields: [field('reason', '作废原因', 'textarea')], initialValues: { reason: '' }, submit: v => run({ type: 'fulfillment.customs.classify.void', payload: { id: c.id, reason: text(v, 'reason') } } as MistCommand) });
   const columns: Column<CustomsClassification>[] = [
@@ -53,7 +56,7 @@ export function CustomsClassificationLedger({ state, domain, needle, can, locked
   return <div className="mist-section"><Card data-customs-classifications>
     <CardHeader title={ui`${CUSTOMS_FAMILY_LABEL[domain]}商品归类 · ${all.filter(c => !c.voided).length}`}
       tools={<span className="mist-row"><Button size="sm" onClick={() => setShowVoided(v => !v)}>{uiText(showVoided ? '隐藏已作废' : '显示已作废')}</Button>{can && <Button size="sm" variant="primary" icon={Plus} disabled={locked} onClick={() => open(classificationSpec(domain, run))}>{uiText("新建归类")}</Button>}</span>} />
-    <DataTable ariaLabel={uiText("商品归类库")} rows={rows} rowKey={c => c.id} columns={columns} empty={all.length ? '没有符合条件的归类' : '尚未建立商品归类'} />
+    <DataTable ariaLabel={uiText("商品归类库")} rows={rows} rowKey={c => c.id} columns={columns} empty={all.length ? '没有符合条件的归类' : otherCount > 0 && onSwitchDomain ? <EmptyState compact title={uiText(`尚未建立${CUSTOMS_FAMILY_LABEL[domain]}商品归类`)} description={ui`${CUSTOMS_FAMILY_LABEL[otherDomain]}业务已有 ${otherCount} 条有效归类`} action={<Button size="sm" onClick={() => onSwitchDomain(otherDomain)}>{ui`切换到${CUSTOMS_FAMILY_LABEL[otherDomain]}业务`}</Button>} /> : '尚未建立商品归类'} />
   </Card></div>;
 }
 
