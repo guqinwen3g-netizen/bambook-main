@@ -78,8 +78,8 @@ export const TAX_BASE_MASKED_TEXT = '已隐藏';
  */
 export const maskTaxBaseText = (text: string) => text.replace(REBATE_EVENT_AMOUNT, TAX_BASE_MASKED_TEXT);
 export const isTaxBaseCommand = (type?: string) => typeof type === 'string' && type.startsWith('rebate.');
-/** 采购单价与询价报价文字脱敏（H2）：无采购写权限且无 reports:admin 的只读岗位（如 QC）在事件、预演与提议说明里不露出明文单价。 */
-const PROCUREMENT_PRICE_TEXT = /单价\s*-?\d[\d,]*(?:\.\d+)?\s*(?:→\s*-?\d[\d,]*(?:\.\d+)?\s*)?(?:[A-Z]{3}(?:\/[^\s，。；（）]+)?)?|-?\d[\d,]*(?:\.\d+)?\s+[A-Z]{3}\/[^\s，。；（）]+/g;
+/** 采购单价与询价报价文字脱敏（H2）：无采购写权限且无 reports:admin 的只读岗位（如 QC）在事件、审批备注、预演与提议说明里不露出明文单价或合同金额。 */
+const PROCUREMENT_PRICE_TEXT = /单价\s*-?\d[\d,]*(?:\.\d+)?\s*(?:→\s*-?\d[\d,]*(?:\.\d+)?\s*)?(?:[A-Z]{3}(?:\/[^\s，。；（）]+)?)?|-?\d[\d,]*(?:\.\d+)?\s*[A-Z]{3}(?:\/[^\s，。；（）]+)?/g;
 export const PROCUREMENT_PRICE_MASKED_TEXT = '已隐藏';
 export const canReadProcurementPrice = (actor: TokenPayload) => hasScope(actor, 'procurement:write') || hasScope(actor, 'reports:admin');
 export const isProcurementPriceCommand = (type?: string) => typeof type === 'string' && (type.startsWith('fulfillment.procurement.') || type.startsWith('rfq.') || type === 'sourcing.purchase.transfer');
@@ -326,8 +326,23 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
           ...p,
           price: 0,
           priceMasked: true,
-          ...(p.revisionHistory?.length ? { revisionHistory: p.revisionHistory.map(rev => ({ ...rev, snapshot: { ...rev.snapshot, price: 0 } })) } : {}),
-          ...(p.amendments?.length ? { amendments: p.amendments.map(a => ({ ...a, from: { ...a.from, price: 0 }, to: { ...a.to, price: 0 } })) } : {}),
+          ...(p.decision?.note ? { decision: { ...p.decision, note: maskProcurementPriceText(p.decision.note) } } : {}),
+          ...(p.revisionHistory?.length ? {
+            revisionHistory: p.revisionHistory.map(rev => ({
+              ...rev,
+              snapshot: { ...rev.snapshot, price: 0 },
+              ...(rev.decision?.note ? { decision: { ...rev.decision, note: maskProcurementPriceText(rev.decision.note) } } : {}),
+            })),
+          } : {}),
+          ...(p.amendments?.length ? {
+            amendments: p.amendments.map(a => ({
+              ...a,
+              from: { ...a.from, price: 0 },
+              to: { ...a.to, price: 0 },
+              ...(a.reason ? { reason: maskProcurementPriceText(a.reason) } : {}),
+              ...(a.decision?.note ? { decision: { ...a.decision, note: maskProcurementPriceText(a.decision.note) } } : {}),
+            })),
+          } : {}),
           ...(p.documents?.length ? {
             documents: p.documents.map(doc => ({
               ...doc,
