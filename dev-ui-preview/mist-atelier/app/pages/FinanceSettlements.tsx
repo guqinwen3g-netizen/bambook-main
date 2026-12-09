@@ -151,7 +151,7 @@ export function SettlementSubmitDialog({ open, state, initialPurchaseId, busy, c
       {po && prepay && (prepay.paid > 0 || prepay.transferredIn > 0) && <Facts items={[{label:'已付预付',value:money(prepay.paid,po.currency)},...(prepay.transferredIn>0?[{label:'转入预付',value:money(prepay.transferredIn,po.currency)}]:[]),{label:'已抵扣',value:money(prepay.applied,po.currency)},{label:'剩余可抵扣',value:money(prepay.available,po.currency)},{label:'建议抵扣',value:money(suggested/100,po.currency)}]}/>}
       <FieldGroup label={uiText("争议 / 未确认扣款")}>
         <div className="mist-col">
-          {autoOverLoss && po && <Banner variant="status" tone="warn" title={uiText('提交后将自动带入超耗扣款')}>{ui`实际损耗 ${autoOverLoss.lossPercent}%，约定 ${autoOverLoss.agreedLossPercent}%，超出 ${autoOverLoss.lossCost!.overQuantity} ${autoOverLoss.unit} · ${money(autoOverLoss.lossCost!.overAmount, po.currency)}（无需重复手填，由财务复核确认）。`}</Banner>}
+          {autoOverLoss && po && <Banner variant="status" tone="warn" title={uiText('提交后将自动带入超耗扣款')}>{ui`实际损耗 ${autoOverLoss.lossPercent}%，约定 ${autoOverLoss.agreedLossPercent}%，超出 ${autoOverLoss.lossCost!.overQuantity} ${autoOverLoss.unit} · ${money(autoOverLoss.lossCost!.overAmount, po.currency)}（按实投 × (实耗% − 约定损耗%) 核算，无需重复手填，由财务复核确认）。`}</Banner>}
           {draft.disputes.map((d, i) => <FormGrid key={i}>
           <TextInput aria-label={ui`争议说明 ${i + 1}`} value={d.description} onChange={e => setDraft({ ...draft, disputes: draft.disputes.map((x, j) => j === i ? { ...x, description: e.target.value } : x) })} />
           <TextInput aria-label={ui`争议金额 ${i + 1}`} type="number" min="0.01" step="0.01" value={d.amount} onChange={e => setDraft({ ...draft, disputes: draft.disputes.map((x, j) => j === i ? { ...x, amount: e.target.value } : x) })} />

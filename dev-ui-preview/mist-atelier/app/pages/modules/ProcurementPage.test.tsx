@@ -199,7 +199,7 @@ it('derives stages only from recorded facts and puts exceptions first',()=>{
   );
   render();
   const pipeline=(label:string)=>getAllByRole(host,'button').find(button=>button.textContent?.startsWith(label))!;
-  expect(pipeline('需求草稿').textContent).toBe('需求草稿1');
+  expect(pipeline('草稿').textContent).toBe('草稿1');
   expect(pipeline('待审批').textContent).toBe('待审批1');
   expect(pipeline('待供应商确认').textContent).toBe('待供应商确认2');
   expect(pipeline('已完成').textContent).toBe('已完成0');

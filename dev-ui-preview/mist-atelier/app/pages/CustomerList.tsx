@@ -13,7 +13,7 @@ export function customerRows(state: MistState): Row[] {
   const archived = new Set((state.market?.relations || []).filter(r => r.status === 'archived' && r.customerId).map(r => r.customerId));
   return state.customers.map(c => {
     const orders = state.orders.filter(o => o.customerId === c.id);
-    return { ...c, lastOrder: orders.map(o => platformBusinessDate(o.createdAt)).sort().at(-1) || '', openOrders: orders.filter(o => !['已作废', '已取消', '已出运'].includes(o.state)).length, archived: archived.has(c.id) };
+    return { ...c, lastOrder: orders.map(o => platformBusinessDate(o.createdAt)).sort().at(-1) || '', openOrders: orders.filter(o => !['已作废', '已取消', '已出运', '履约完成', '已完成', '待收尾款', '内部交付完成', '已交接'].includes(o.state)).length, archived: archived.has(c.id) };
   });
 }
 
