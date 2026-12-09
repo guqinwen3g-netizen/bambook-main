@@ -18,6 +18,7 @@ export function taskScopeHash(scope?: MistDataScope, state?: MistState) {
 function rows(state: MistState, path: string): Array<{row:any;partial:boolean}> {
   // A virtual read path only. Its parent and source have already passed the current projection.
   if(path==='devs.sampleReferences')return(state.devs||[]).flatMap(dev=>(dev.sampleReferences||[]).filter(ref=>ref&&typeof ref.id==='string').map(ref=>({row:{...ref,devId:dev.id},partial:!ref.snapshots?.length||!state.fulfillment?.samples?.some(sample=>sample.id===ref.sampleId)})));
+  if(path==='fulfillment.shippingTerms')return(state.fulfillment?.shippingTerms||[]).filter((r:any)=>r&&(typeof r.id==='string'||typeof r.orderId==='string')).map((r:any)=>({row:{...r,id:typeof r.id==='string'?r.id:r.orderId},partial:false}));
   let value: any = state; for(const key of path.split('.'))value=value?.[key];
   const full = Array.isArray(value)?value.filter(r=>r&&typeof r.id==='string'):[];
   const partial = (state as any)[PARTIAL[path]];

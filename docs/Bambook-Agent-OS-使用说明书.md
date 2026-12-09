@@ -1,6 +1,12 @@
 # Bambook Agent OS 使用说明书
 
-> 适用版本：v3.x（Enterprise Agent OS 阶段）
+> [!WARNING]
+> **历史归档文档（已过时，请勿作为当前 Mist Atelier / 小竹系统依据）**
+> 本文档对应早期 v3.x（旧 App/Manager 与旧 Agent OS 阶段）。当前唯一运行前端为 Mist Atelier，最新 Agent / MCP 架构、权限边界与员工 SOP 请查阅：
+> - 架构与能力边界：[docs/CODE_WIKI.md 第 6 节](CODE_WIKI.md)
+> - 员工使用 SOP：[小竹业务问答 SOP](../wiki/sop/platform-ai.md)、[长期 Agent 任务 SOP](../wiki/sop/agent-tasks.md)、[Agent 连接与提议确认 SOP](../wiki/sop/agent-connections.md)
+
+> 适用版本：v3.x（Enterprise Agent OS 阶段，历史归档）
 > 适用人群：Panda Clothing 全员（admin / 管理岗 / 跟单 / 财务 / 销售 / 只读访客 / AI 运营）
 > 公网入口：`https://jiangsupanda.com/bambook`
 > 运维入口：`https://jiangsupanda.com/bambook/ops`

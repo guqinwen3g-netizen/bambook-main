@@ -1,5 +1,12 @@
 # Bambook Agent Runtime Architecture
 
+> [!WARNING]
+> **Historical Archive Document (Superseded — Do Not Use as Current Runtime Contract)**
+> This document reflects an earlier pre-Mist Agent runtime proposal. For the current production Mist Atelier MCP/Agent runtime architecture, tool catalog, delegation credentials, task leases, and security boundaries, see:
+> - Architecture & boundaries: [docs/CODE_WIKI.md §6](CODE_WIKI.md) and [server/src/mist/README.md](../server/src/mist/README.md)
+> - MCP contract: [docs/mist-atelier/work-assistant-plan.md §14](mist-atelier/work-assistant-plan.md)
+> - Operator SOPs: [wiki/sop/agent-tasks.md](../wiki/sop/agent-tasks.md) & [wiki/sop/platform-ai.md](../wiki/sop/platform-ai.md)
+
 ## 1. Product Boundary
 
 Bambook Agent is not a chatbot embedded in the UI. It is the native automation layer of Bambook.

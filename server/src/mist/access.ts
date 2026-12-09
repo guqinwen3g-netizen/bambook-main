@@ -78,6 +78,18 @@ export const TAX_BASE_MASKED_TEXT = '已隐藏';
  */
 export const maskTaxBaseText = (text: string) => text.replace(REBATE_EVENT_AMOUNT, TAX_BASE_MASKED_TEXT);
 export const isTaxBaseCommand = (type?: string) => typeof type === 'string' && type.startsWith('rebate.');
+/** 采购单价与询价报价文字脱敏（H2）：无采购写权限且无 reports:admin 的只读岗位（如 QC）在事件、预演与提议说明里不露出明文单价。 */
+const PROCUREMENT_PRICE_TEXT = /单价\s*-?\d[\d,]*(?:\.\d+)?\s*(?:→\s*-?\d[\d,]*(?:\.\d+)?\s*)?(?:[A-Z]{3}(?:\/[^\s，。；（）]+)?)?|-?\d[\d,]*(?:\.\d+)?\s+[A-Z]{3}\/[^\s，。；（）]+/g;
+export const PROCUREMENT_PRICE_MASKED_TEXT = '已隐藏';
+export const canReadProcurementPrice = (actor: TokenPayload) => hasScope(actor, 'procurement:write') || hasScope(actor, 'reports:admin');
+export const isProcurementPriceCommand = (type?: string) => typeof type === 'string' && (type.startsWith('fulfillment.procurement.') || type.startsWith('rfq.') || type === 'sourcing.purchase.transfer');
+export const maskProcurementPriceText = (text: string) => text.replace(PROCUREMENT_PRICE_TEXT, PROCUREMENT_PRICE_MASKED_TEXT);
+export function maskProcurementPriceInput(type: string, payload: Record<string, unknown>): Record<string, unknown> {
+  if (!isProcurementPriceCommand(type)) return payload;
+  const strip = (value: unknown): unknown => typeof value === 'string' ? maskProcurementPriceText(value) : Array.isArray(value) ? value.map(strip)
+    : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).filter(([key]) => key !== 'price').map(([key, item]) => [key, strip(item)])) : value;
+  return strip(payload) as Record<string, unknown>;
+}
 /** 命令输入里属于计税依据的字段：专票税额、税率；退税核准额与到账勾稽额。 */
 const TAX_INPUT_KEYS = new Set(['taxAmount', 'taxRate']);
 export function maskTaxBaseInput(type: string, payload: Record<string, unknown>): Record<string, unknown> {
@@ -127,8 +139,8 @@ export const members = (state: MistState): MistMemberRecord[] => Array.isArray(s
 export const isOwner = (row: { ownerId: string }, actor: TokenPayload) => row.ownerId === actor.userId;
 export const isMember = (row: { state: MistState }, actor: TokenPayload) => memberIds(row.state).includes(actor.userId);
 export function hiddenSections(actor: TokenPayload) { return MIST_READ_SECTIONS.filter(section => section.permissions.some(scope => !hasScope(actor, scope))); }
-/** 无权限点命令仅限个人提醒及本人授权清理；命令仍校验归属，不能修改公司设置。 */
-export const MEMBER_PERSONAL_COMMANDS = ['notification.read', 'notification.readAll', 'task.complete', 'calendar.save', 'calendar.delete', 'task.save', 'agent.proposal.reject', 'agent.task.cancel'];
+/** 无权限点命令仅限个人提醒、本人授权清理及当前直管审批人提级；命令仍由仓储与领域层核对归属，不能修改公司设置。 */
+export const MEMBER_PERSONAL_COMMANDS = ['notification.read', 'notification.readAll', 'review.escalate', 'task.complete', 'calendar.save', 'calendar.delete', 'task.save', 'agent.proposal.reject', 'agent.task.cancel'];
 /** 读取与提醒动作使用同一来源边界；未知路由不能绕过受限账号的读投影。 */
 function targetVisibility(hidden: Section[]) {
   if (!hidden.length) return (_target?: { view?: string }) => true;
@@ -305,18 +317,45 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
   }
   // 敏感字段 sensitive:tax_base：退税计税金额与供应商专票税额只给持码人；其余人按 0 返回并标 taxMasked，界面显示“已隐藏”。
   if (!hasScope(actor, 'sensitive:tax_base' as PermissionScope)) maskTaxBase(next);
-  // 2026-12-09 H2 服务端读侧掩码：无采购写权限且无 reports:admin 的只读岗位（如 QC）在 API 层即脱敏采购单价，防止绕过界面读取。
-  if (!hasScope(actor, 'procurement:write') && !hasScope(actor, 'reports:admin') && next.fulfillment?.purchases?.length) {
-    next.fulfillment = {
-      ...next.fulfillment,
-      purchases: next.fulfillment.purchases.map(p => ({
-        ...p,
-        price: 0,
+  // 2026-12-09/10 H2 服务端读侧掩码：无采购写权限且无 reports:admin 的只读岗位（如 QC）在 API/MCP 层即脱敏采购单价、合同快照、询价报价及关联事件/提议，防止绕过界面读取。
+  if (!canReadProcurementPrice(actor)) {
+    if (next.fulfillment?.purchases?.length) {
+      next.fulfillment = {
+        ...next.fulfillment,
+        purchases: next.fulfillment.purchases.map(p => ({
+          ...p,
+          price: 0,
+          priceMasked: true,
+          ...(p.revisionHistory?.length ? { revisionHistory: p.revisionHistory.map(rev => ({ ...rev, snapshot: { ...rev.snapshot, price: 0 } })) } : {}),
+          ...(p.amendments?.length ? { amendments: p.amendments.map(a => ({ ...a, from: { ...a.from, price: 0 }, to: { ...a.to, price: 0 } })) } : {}),
+          ...(p.documents?.length ? {
+            documents: p.documents.map(doc => ({
+              ...doc,
+              snapshot: doc.snapshot ? {
+                ...doc.snapshot,
+                total: '0',
+                contract: doc.snapshot.contract ? { ...doc.snapshot.contract, price: 0 } : doc.snapshot.contract,
+                ...(doc.snapshot.lines?.length ? { lines: doc.snapshot.lines.map(l => ({ ...l, price: 0, amount: '0' })) } : {}),
+              } : doc.snapshot,
+            })),
+          } : {}),
+        })) as typeof next.fulfillment.purchases,
+      };
+    }
+    if (next.rfqs?.length) {
+      next.rfqs = next.rfqs.map(r => ({
+        ...r,
         priceMasked: true,
-        ...(p.revisionHistory?.length ? { revisionHistory: p.revisionHistory.map(rev => ({ ...rev, snapshot: { ...rev.snapshot, price: 0 } })) } : {}),
-        ...(p.amendments?.length ? { amendments: p.amendments.map(a => ({ ...a, from: { ...a.from, price: 0 }, to: { ...a.to, price: 0 } })) } : {}),
-      })) as typeof next.fulfillment.purchases,
-    };
+        quotes: (r.quotes || []).map(q => ({ ...q, price: 0 })),
+        ...(r.award ? { award: { ...r.award, ...(r.award.price !== undefined ? { price: 0 } : {}) } } : {}),
+      })) as typeof next.rfqs;
+    }
+    if (next.events?.some(e => e.entityType === 'procurement' || (e.entityType === 'development' && e.text.includes('询价')))) {
+      next.events = next.events.map(e => (e.entityType === 'procurement' || (e.entityType === 'development' && e.text.includes('询价'))) ? { ...e, text: maskProcurementPriceText(e.text) } : e);
+    }
+    if (next.agentProposals?.some(p => isProcurementPriceCommand(p.command?.type))) {
+      next.agentProposals = next.agentProposals.map(p => isProcurementPriceCommand(p.command?.type) ? { ...p, summary: p.summary.map(maskProcurementPriceText) } : p);
+    }
   }
   // Warehouse readers without payable access must not receive financial review evidence.
   if(hidden.some(section=>section.key==='payables') && next.fulfillment?.stockMovements){
