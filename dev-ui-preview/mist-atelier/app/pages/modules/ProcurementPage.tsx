@@ -345,7 +345,7 @@ export function ProcurementPage() {
     ? <EmptyState icon={SearchX} title={uiText("没有符合条件的单据")} description={uiText("换个关键词或清除筛选。")} action={<Button onClick={() => { setQuery(''); setStageFilter('all'); setFlagFilter('all'); }}>{uiText("清除筛选")}</Button>} />
     : <EmptyState icon={entry === 'processing' ? Workflow : ShoppingCart} title={uiText(sourceLine ? `本条目还没有${ENTRY_LABEL[entry]}` : `还没有${domain === 'fabric' ? '面料' : '成衣'}${ENTRY_LABEL[entry]}`)} action={can ? <Button icon={Plus} disabled={locked || !!blockedSource} title={uiText(blockedSource || undefined)} onClick={() => editor.open(purchaseSpec())}>{ui`新建${ENTRY_LABEL[entry]}`}</Button> : undefined} />;
   const detail = selected && state
-    ? <PurchaseDetail purchase={selected} state={state} incoming={Object.values(workspace?.scopedFabricAccess||{}).flatMap(a=>a.deliveries)} day={day} me={me} can={can} canApprove={canApprove} inventory={session.hasPermission('inventory:read')} finance={session.hasPermission('invoices:read')&&session.hasPermission('vouchers:read')} locked={locked}
+    ? <PurchaseDetail purchase={selected} state={state} incoming={Object.values(workspace?.scopedFabricAccess||{}).flatMap(a=>a.deliveries)} day={day} me={me} can={can} canSeePrice={can || session.hasPermission('reports:admin')} canApprove={canApprove} inventory={session.hasPermission('inventory:read')} finance={session.hasPermission('invoices:read')&&session.hasPermission('vouchers:read')} locked={locked}
         onEdit={() => editor.open(purchaseSpec(selected))}
         onSubmit={() => void act(() => run({ type: 'fulfillment.procurement.submit', payload: { id: selected.id } }), '已提交审批')}
         onWithdraw={() => void act(() => run({ type: 'fulfillment.procurement.withdraw', payload: { id: selected.id } }), '已撤回申请，可修改后重新提交')}
@@ -392,13 +392,14 @@ export function ProcurementPage() {
         onSettle={session.canAccessView(AppView.PaymentVouchers) ? () => go('payment-vouchers', selected.id, { section: 'payables' }) : undefined} />
     : <EmptyState icon={entry === 'processing' ? Workflow : ShoppingCart} title={uiText(loading ? '正在读取采购' : '未选择单据')} compact />;
 
+  const canSeePrice = can || session.hasPermission('reports:admin');
   const summary = selected && state ? (() => { const p = selected, stage = purchaseStage(p), flags = purchaseFlags(p, day).filter(flag => flag.key !== 'returned');
     return <PreviewSummary openLabel={`打开${ENTRY_LABEL[entryOf(p)]}`} onOpen={() => full.open(p.id)} data={{
       code: p.code, status: <Pill tone={p.state === 'rejected' ? 'bad' : p.state === 'cancelled' ? 'neutral' : STAGE_TONE[stage]}>{uiText(p.state === 'rejected' ? '已退回' : p.state === 'cancelled' ? '已取消' : STAGE_LABEL[stage])}</Pill>,
       title: purchaseName(state, p), description: `${uiText(purchaseContent(p))} · ${lineLabel(p)}`,
       facts: [
         { label: '供应商', value: p.supplier }, { label: '数量', value: `${p.quantity} ${p.unit}` },
-        { label: '单价', value: `${p.price} ${p.currency}` }, { label: '要求交期', value: p.due || '未填' },
+        { label: '单价', value: canSeePrice ? `${p.price} ${p.currency}` : '已隐藏' }, { label: '要求交期', value: p.due || '未填' },
         { label: entryOf(p) === 'processing' ? '累计回交' : '累计交付', value: `${p.received} / ${p.quantity} ${p.unit}` }, { label: '付款条件', value: p.terms || '未填' },
       ],
       extra: flags.length ? <div className="mist-row" style={{ flexWrap: 'wrap' }}>{flags.map(flag => <Pill key={flag.key} tone="bad">{uiText(flag.label)}</Pill>)}</div> : undefined,
@@ -414,7 +415,7 @@ export function ProcurementPage() {
       actions={<>
         {sourceOrder && sourceLine && <Button onClick={() => go('orders/detail', sourceOrder.id, { orderLineId: sourceLine.id, customerId: sourceOrder.customerId, section: sourceOrder.type })}>{uiText("返回来源订单")}</Button>}
         {route.orderLineId && <Button onClick={() => go('procurement')}>{uiText("查看全部采购")}</Button>}
-        <Button icon={Download} disabled={!state || !exportCount} onClick={() => rfqTab?exportRfq():exportRecords('采购台账', ['编号', '入口', '供应商', '内容', '数量', '单位', '单价', '币种', '要求交期', '承诺交期', '审批', '阶段', '累计交付'], rows.map(p => [p.code, ENTRY_LABEL[entryOf(p)], p.supplier, p.description, p.quantity, p.unit, p.price, p.currency, p.due, p.supplierConfirmation?.confirmedDue || '', status[p.state], STAGE_LABEL[purchaseStage(p)], p.received]))}>{uiText("导出")}</Button>
+        <Button icon={Download} disabled={!state || !exportCount} onClick={() => rfqTab?exportRfq():exportRecords('采购台账', ['编号', '入口', '供应商', '内容', '数量', '单位', '单价', '币种', '要求交期', '承诺交期', '审批', '阶段', '累计交付'], rows.map(p => [p.code, ENTRY_LABEL[entryOf(p)], p.supplier, p.description, p.quantity, p.unit, canSeePrice ? p.price : '已隐藏', p.currency, p.due, p.supplierConfirmation?.confirmedDue || '', status[p.state], STAGE_LABEL[purchaseStage(p)], p.received]))}>{uiText("导出")}</Button>
         {!rfqTab && batchButton}
         {!rfqTab && createButton}
       </>} />
@@ -454,7 +455,7 @@ export function ProcurementPage() {
 }
 
 /** Greige accepted at the dyer against processed fabric returned: the dyer is paid on output, loss is checked against the agreed rate. */
-function FabricStageBalancePanel({ balance: b }: { balance: FabricStageBalance }) {
+function FabricStageBalancePanel({ balance: b, canSeePrice }: { balance: FabricStageBalance; canSeePrice: boolean }) {
   const qty = (n: number | null) => n === null ? '—' : `${n} ${b.unit}`;
   const loss = b.lossPercent === null ? '—' : `${b.lossPercent}%`;
   return <DetailBlock title={uiText('投入与产出')}>
@@ -467,7 +468,7 @@ function FabricStageBalancePanel({ balance: b }: { balance: FabricStageBalance }
       { label: '实际损耗', value: loss },
       { label: '约定损耗', value: b.agreedLossPercent === undefined ? '未约定' : `${b.agreedLossPercent}%` },
       ...(b.plannedInput !== null ? [{ label: '按约定应投来料', value: b.input !== null && b.input < b.plannedInput ? `${qty(b.plannedInput)}（当前已投 ${qty(b.input)}，尚差 ${qty(Math.round((b.plannedInput - b.input) * 100) / 100)}）` : qty(b.plannedInput) }] : []),
-      ...(b.lossCost ? [{ label: '损耗货值', value: `${b.lossCost.amount.toLocaleString()} ${b.lossCost.currency}` }, ...(b.lossCost.overAmount > 0 ? [{ label: '超耗扣款建议', value: `${b.lossCost.overAmount.toLocaleString()} ${b.lossCost.currency}（${b.lossCost.overQuantity} ${b.unit} · 按实投 × (实耗% − 约定损耗%)）` }] : [])] : []),
+      ...(b.lossCost && canSeePrice ? [{ label: '损耗货值', value: `${b.lossCost.amount.toLocaleString()} ${b.lossCost.currency}` }, ...(b.lossCost.overAmount > 0 ? [{ label: '超耗扣款建议', value: `${b.lossCost.overAmount.toLocaleString()} ${b.lossCost.currency}（${b.lossCost.overQuantity} ${b.unit} · 按实投 × (实耗% − 约定损耗%)）` }] : [])] : []),
     ]} />
     {b.inputs.length > 0 && <DataTable ariaLabel={uiText('投入来料')} rows={b.inputs} rowKey={row => row.purchaseId} columns={[
       { key: 'code', header: '来料单', render: row => <Mono>{row.code}</Mono> },
@@ -477,8 +478,8 @@ function FabricStageBalancePanel({ balance: b }: { balance: FabricStageBalance }
     ]} />}
   </DetailBlock>;
 }
-function PurchaseDetail({ purchase: p, state, incoming, day, me, can, canApprove, inventory, finance, locked, onEdit, onSubmit, onWithdraw, onDecide, onAmend, onAmendWithdraw, onSend, onConfirm, onSendWarehouse, onReceive, onReverseReceipt, onRejectReceived, onReturn, onReturnReverse, onDownload, onAttach, onInventory, onSupplier, onCancel, onDelete, onTransfer, onOpenPurchase, onPayables, onSettle }: {
-  purchase: FulfillmentPurchase; state: MistState; incoming:import('../../../../../server/src/shared/mistInternalFabric').MaterialDeliveryRow[]; day: string; me: string; can: boolean; canApprove: boolean; inventory: boolean; finance: boolean; locked: boolean;
+function PurchaseDetail({ purchase: p, state, incoming, day, me, can, canSeePrice, canApprove, inventory, finance, locked, onEdit, onSubmit, onWithdraw, onDecide, onAmend, onAmendWithdraw, onSend, onConfirm, onSendWarehouse, onReceive, onReverseReceipt, onRejectReceived, onReturn, onReturnReverse, onDownload, onAttach, onInventory, onSupplier, onCancel, onDelete, onTransfer, onOpenPurchase, onPayables, onSettle }: {
+  purchase: FulfillmentPurchase; state: MistState; incoming:import('../../../../../server/src/shared/mistInternalFabric').MaterialDeliveryRow[]; day: string; me: string; can: boolean; canSeePrice: boolean; canApprove: boolean; inventory: boolean; finance: boolean; locked: boolean;
   onEdit: () => void; onSubmit: () => void; onWithdraw: () => void; onDecide: (decision: 'approved' | 'rejected') => void; onAmend: () => void; onAmendWithdraw: (id: string) => void; onSend: () => void; onConfirm: () => void; onSendWarehouse: () => void; onReceive: () => void; onDownload: () => void;
   onReverseReceipt: (receipt: FulfillmentReceipt) => void; onRejectReceived: (receipt: FulfillmentReceipt) => void; onReturn: (receipt: FulfillmentReceipt) => void; onReturnReverse: (receipt: FulfillmentReceipt, row: FulfillmentReceiptReturn) => void;
   onAttach: (ids: string[]) => Promise<unknown>; onInventory: () => void; onSupplier: () => void; onCancel: () => void; onDelete: () => void; onTransfer: () => void; onOpenPurchase: (id: string) => void; onPayables: () => void; onSettle?: () => void;
@@ -564,12 +565,12 @@ function PurchaseDetail({ purchase: p, state, incoming, day, me, can, canApprove
       { label: '查看预付去向', onClick: onPayables, hidden: p.state !== 'cancelled' || !(prepay.plans.length || prepay.moves.length || p.cancellation?.prepaid) },
       { label: '删除', icon: Trash2, onClick: onDelete, reason: writeReason || purchaseDeleteBlocker(state, p) || false, hidden: !can || p.state !== 'cancelled', hoverOnly: true },
     ]} />
-    {isGroup && <DetailBlock title={ui`同合同明细 · ${p.groupCode || p.code}（共 ${groupMembers.length} 项 · 合计 ${amt(groupTotal)} ${p.currency}）`}>
+    {isGroup && <DetailBlock title={canSeePrice ? ui`同合同明细 · ${p.groupCode || p.code}（共 ${groupMembers.length} 项 · 合计 ${amt(groupTotal)} ${p.currency}）` : ui`同合同明细 · ${p.groupCode || p.code}（共 ${groupMembers.length} 项）`}>
       <DataTable ariaLabel={uiText('同合同明细')} rows={groupMembers} rowKey={item => item.id} columns={[
         { key: 'code', header: '明细编号', render: item => item.id === p.id ? <b><Mono>{item.code}</Mono>（当前）</b> : <TextLink onClick={() => onOpenPurchase(item.id)}><Mono>{item.code}</Mono></TextLink> },
         { key: 'desc', header: '品名 / 规格', render: item => purchaseName(state, item) },
-        { key: 'qty', header: '数量 × 单价', align: 'right', render: item => `${item.quantity} ${item.unit} × ${item.price}` },
-        { key: 'amt', header: '小计', align: 'right', render: item => `${amt(lineAmount(item.quantity, item.price))} ${item.currency}` },
+        { key: 'qty', header: canSeePrice ? '数量 × 单价' : '数量', align: 'right', render: item => canSeePrice ? `${item.quantity} ${item.unit} × ${item.price}` : `${item.quantity} ${item.unit}` },
+        ...(canSeePrice ? [{ key: 'amt', header: '小计', align: 'right' as const, render: (item: FulfillmentPurchase) => `${amt(lineAmount(item.quantity, item.price))} ${item.currency}` }] : []),
       ]} />
     </DetailBlock>}
     <Facts items={(() => {
@@ -584,7 +585,7 @@ function PurchaseDetail({ purchase: p, state, incoming, day, me, can, canApprove
       ...(specText ? [{ label: '色号与规格', value: specText }] : []),
       ...(p.kind !== 'material' && srcLine ? [{ label: '样品要求', value: orderLineSampleGateSummary(p.domain, srcLine.sampleGate) }] : []),
       { label: '供应商', value: p.supplier },
-      { label: '数量 × 单价', value: `${p.quantity} ${p.unit} × ${p.price} ${p.currency}` },
+      { label: canSeePrice ? '数量 × 单价' : '数量', value: canSeePrice ? `${p.quantity} ${p.unit} × ${p.price} ${p.currency}` : `${p.quantity} ${p.unit}` },
       { label: '付款条件', value: p.terms || '未填' },
       ...(fabricStageTermsText(p) ? [{ label: '工序约定', value: fabricStageTermsText(p) }] : []),
       ...(links.feeds.length ? [{ label: '交给加工单', value: <span className="mist-row" style={{ flexWrap: 'wrap' }}>{links.feeds.map(x => <TextLink key={x.id} onClick={() => onOpenPurchase(x.id)}>{x.code} · {x.supplier}</TextLink>)}</span> }] : []),
@@ -631,13 +632,13 @@ function PurchaseDetail({ purchase: p, state, incoming, day, me, can, canApprove
     </div>; })}</DetailBlock>}
     <div className="mist-row mist-module-actions">{inventory && <Button onClick={onInventory}>{uiText("查看来源库存")}</Button>}<Button onClick={onSupplier}>{uiText("供应商档案")}</Button></div>
     {!!groupDocs.length && <DetailBlock title={uiText("合同文件")}><RecordFiles ids={groupDocs.map(d => d.fileId)} /></DetailBlock>}
-    {stageBalance && <FabricStageBalancePanel balance={stageBalance} />}
+    {stageBalance && <FabricStageBalancePanel balance={stageBalance} canSeePrice={canSeePrice} />}
     <MaterialDeliveryPanel rows={deliveries} />
     <DetailBlock title={uiText("附件")}>
       <RecordFiles key={p.id} ids={p.fileIds} onAttach={can && stage === 'draft' ? onAttach : undefined} />
     </DetailBlock>
     {!!p.revisionHistory?.length && <RecordDisclosure title="审批版本">
-      <Timeline events={p.revisionHistory.slice().reverse().map(revision => ({ who: revision.decision?.actor || p.createdBy, when: businessWhen(revision.decision?.at || revision.submittedAt), text: <><div>{uiText("第 ")}{revision.revision}{uiText(" 版 · ")}{uiText(revision.decision ? status[revision.decision.decision] : '待审批')}</div><div>{revision.snapshot.supplier} · {revision.snapshot.description} · {revision.snapshot.quantity} {uiText(revision.snapshot.unit)} × {revision.snapshot.price} {revision.snapshot.currency}</div><div>{revision.snapshot.terms} · {revision.snapshot.destination} · {revision.snapshot.due}</div>{revision.decision && <div>{revision.decision.note}</div>}<RecordFiles ids={revision.snapshot.fileIds} /></> }))} />
+      <Timeline events={p.revisionHistory.slice().reverse().map(revision => ({ who: revision.decision?.actor || p.createdBy, when: businessWhen(revision.decision?.at || revision.submittedAt), text: <><div>{uiText("第 ")}{revision.revision}{uiText(" 版 · ")}{uiText(revision.decision ? status[revision.decision.decision] : '待审批')}</div><div>{revision.snapshot.supplier} · {revision.snapshot.description} · {canSeePrice ? `${revision.snapshot.quantity} ${uiText(revision.snapshot.unit)} × ${revision.snapshot.price} ${revision.snapshot.currency}` : `${revision.snapshot.quantity} ${uiText(revision.snapshot.unit)}`}</div><div>{revision.snapshot.terms} · {revision.snapshot.destination} · {revision.snapshot.due}</div>{revision.decision && <div>{revision.decision.note}</div>}<RecordFiles ids={revision.snapshot.fileIds} /></> }))} />
     </RecordDisclosure>}
     {!!p.amendments?.length && <RecordDisclosure title="合同变更">
       <Timeline events={p.amendments.slice().reverse().map(a => ({ who: a.decision?.actor || a.requester, when: shortWhen(a.decision?.at || a.withdrawnAt || a.submittedAt), text: <><div>{uiText(AMENDMENT_STATE[a.state])} · {purchaseAmendmentText(p, a)}</div><div>{a.reason}</div>{a.decision && <div>{a.decision.note}</div>}<RecordFiles ids={a.fileIds} /></> }))} />
