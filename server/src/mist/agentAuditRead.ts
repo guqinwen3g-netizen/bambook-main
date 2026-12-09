@@ -140,7 +140,7 @@ export function readableCommand(command: AgentCommandAudit['command'], actor: To
   if(command.type.startsWith('settings.'))return hasScope(actor,'settings:system:read');
   if(['finance.account.save','finance.account.close','finance.account.reopen'].includes(command.type))return hasScope(actor,'vouchers:write');
   if((command.type.startsWith('payable.')||command.type.startsWith('market.supplier.bank.')) && (!hasScope(actor,'invoices:read')||!hasScope(actor,'vouchers:read')))return false;
-  try { const scope=permission(command);if(scope==='ai:chat'||scope==='relations:admin')return hasScope(actor,scope);if(scope)return hasScope(actor,(scope.split(':')[0]+':read') as any);return /^(calendar\.|notification\.|task\.)/.test(command.type)||command.type==='review.escalate'; } catch{return false;}
+  try { const scope=permission(command);if(scope==='ai:chat'||scope==='relations:admin')return hasScope(actor,scope);if(scope)return hasScope(actor,(scope.split(':')[0]+':read') as any);return /^(calendar\.|notification\.|task\.)/.test(command.type)||command.type==='review.escalate'||command.type==='agent.proposal.reject'||command.type==='agent.task.cancel'; } catch{return false;}
 }
 
 /** Project historical deltas with today's authority AND today's live-record visibility. Never return raw internal JSON. */

@@ -108,4 +108,12 @@ describe('Audit deltas use current section, field and row visibility',()=>{
     const result=view(a,after,actor(['suppliers:read','audit:read'],'auditor'));
     expect(result.targets).toEqual([]);expect(JSON.stringify(result)).not.toContain('Hidden audit association');
   });
+
+  it('allows the acting user to read their own agent.proposal.reject and agent.task.cancel audit input without false restriction', () => {
+    const s = empty();
+    const a = audit(s, s, { type: 'agent.proposal.reject', payload: { reason: '验证后拒绝' } }, 'sales');
+    const result = view(a, s, actor(['orders:read'], 'sales'));
+    expect(result.commandRestricted).toBe(false);
+    expect(result.command.payload).toEqual({ reason: '验证后拒绝' });
+  });
 });

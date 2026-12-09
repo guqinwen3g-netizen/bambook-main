@@ -21,8 +21,15 @@ it('lets a finance reader see receipts, allocations, treasury, credits and reque
  const f=await view(SYSTEM_ROLE_IDS.SUPER_ADMIN);const types=agentCatalog(f.actor).map(t=>t.type);
  expect(types).toEqual(expect.arrayContaining(['receipt_record','receipt_allocation','bank_account','fx_record','letter_of_credit','rfq','sample_request','report_schedule','customer_statement','finance_reversal']));
  expect(agentGet(f.state,f.actor,'receipt_record','r1').data).toMatchObject({amount:1200,currency:'USD'});
+ expect(agentGet(f.state,f.actor,'receipt_record','r1').link).toContain('view=payment-vouchers');
+ expect(agentGet(f.state,f.actor,'receipt_record','r1').link).toContain('section=receivables');
  expect(agentGet(f.state,f.actor,'receipt_allocation','a1').link).toContain('id=r1');
  const bank=agentGet(f.state,f.actor,'bank_account','b1');expect(bank.data).toMatchObject({name:'USD main',accountNo:'****5678'});expect(JSON.stringify(bank)).not.toContain('6222');
+ expect(bank.link).toContain('view=payment-vouchers');expect(bank.link).toContain('section=accounts');
+ expect(agentGet(f.state,f.actor,'letter_of_credit','lc1').link).toContain('view=customs');
+ expect(agentGet(f.state,f.actor,'letter_of_credit','lc1').link).toContain('section=lc');
+ expect(agentGet(f.state,f.actor,'rebate_claim','cl1').link).toContain('view=customs');
+ expect(agentGet(f.state,f.actor,'rebate_claim','cl1').link).toContain('section=rebate');
  for(const [type,id] of [['fx_record','fx1'],['letter_of_credit','lc1'],['rfq','rfq1'],['sample_request','sr1'],['report_schedule','rs1']])expect(agentGet(f.state,f.actor,type,id).data).toMatchObject({id});
  expect(()=>agentGet(f.state,f.actor,'report_schedule','rs2')).toThrow();
 });

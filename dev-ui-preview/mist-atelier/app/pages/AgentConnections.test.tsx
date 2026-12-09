@@ -58,3 +58,22 @@ it('shows 连接读取失败 without claiming an empty list and preserves retry'
   expect(host.textContent).toContain('暂无 Agent 连接');
   expect(seam.api.mock.calls.every(([,init])=>!init?.method||init.method==='GET')).toBe(true);
 });
+
+it('unlocks creation form inputs after an explicit 422 validation error so the user can edit and retry', async () => {
+  seam.api.mockImplementation((_url: string, init: any) =>
+    init?.method === 'POST'
+      ? Promise.reject(Object.assign(new Error('连接名称重复'), { status: 422 }))
+      : Promise.resolve(page()),
+  );
+  act(paint); await flush();
+  await act(async () => getByRole(host, 'button', { name: '新建连接' }).click());
+  const input = getByLabelText(document.body, '连接名称') as HTMLInputElement;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '重复名');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await act(async () => getByRole(document.body, 'button', { name: '创建连接' }).click());
+  await flush();
+  expect(document.body.textContent).toContain('连接名称重复');
+  expect((getByLabelText(document.body, '连接名称') as HTMLInputElement).disabled).toBe(false);
+});

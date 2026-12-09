@@ -75,7 +75,9 @@ export function CustomsPage() {
   const can = session.hasPermission('customs:write'), canClear = session.hasPermission('customs:clear'), canInvoices = session.hasPermission('invoices:read');
   const canRebate = session.hasPermission('tax:write'), canRebateApprove = session.hasPermission('tax:approve'), canTaxRead = session.hasPermission('tax:read'), canReconcile = session.hasPermission('invoices:reconcile');
   const [dialog, setDialog] = useRouteDraft<ModuleEditorSpec | null>(null);
-  const [tabChoice, setTab] = React.useState<Tab>('declarations'), [domainChoice, setDomainChoice] = React.useState<Domain | null>(null);
+  const routeTab: Tab | undefined = route.section === 'declarations' || route.section === 'lc' || route.section === 'rebate' || route.section === 'hs' ? route.section : undefined;
+  const [tabChoice, setTab] = React.useState<Tab>(routeTab || 'declarations'), [domainChoice, setDomainChoice] = React.useState<Domain | null>(null);
+  React.useEffect(() => { if (routeTab) setTab(routeTab); }, [routeTab]);
   const [statusFilter, setStatusFilter] = React.useState<StatusFilter>('all'), [flagFilter, setFlagFilter] = React.useState<FlagFilter>('all'), [query, setQuery] = React.useState('');
   const [picked, setPicked] = React.useState<string | null>(route.id || null), [drawer, setDrawer] = React.useState(!!route.id), [allPending, setAllPending] = React.useState(false);
   React.useEffect(() => { if (route.id) { setPicked(route.id); setDrawer(true); setDomainChoice(null); } }, [route.id]);
@@ -94,9 +96,10 @@ export function CustomsPage() {
     };
   };
   const shipmentOf = (c: FulfillmentCustoms) => f?.shipments.find(s => s.id === c.shipmentId);
-  const contextShipment = route.section ? f?.shipments.find(s => s.id === route.section) : undefined;
-  const hasContext = !!route.section, invalidContext = hasContext && !!state && !contextShipment;
-  const records = (f?.customs || []).filter(c => !hasContext || c.shipmentId === route.section);
+  const contextShipmentId = route.section && !routeTab ? route.section : undefined;
+  const contextShipment = contextShipmentId ? f?.shipments.find(s => s.id === contextShipmentId) : undefined;
+  const hasContext = !!contextShipmentId, invalidContext = hasContext && !!state && !contextShipment;
+  const records = (f?.customs || []).filter(c => !hasContext || c.shipmentId === contextShipmentId);
   const routed = records.find(c => c.id === route.id);
   const lcAll = state ? [...readLetterOfCredits(state).map(lc => ({ type: lcOrderDomain(state, lc) })), ...(state.partialLettersOfCredit ?? []).flatMap(lc => { const order = state.orders.find(row => lc.orderIds.includes(row.id)); return order ? [{ type: order.type }] : []; })] : [];
   const hsAll = state ? readCustomsClassifications(state).filter(c => !c.voided) : [];

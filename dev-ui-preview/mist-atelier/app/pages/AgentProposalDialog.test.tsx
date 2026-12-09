@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { describe, expect, it, vi } from 'vitest';
 import { MistRoot } from '../../../../components/mist';
 import { createMistState } from '../../../../server/src/shared/mistWorkspace';
-import { AgentProposalDialog } from './AgentProposalDialog';
+import { AgentProposalDialog, proposalFieldChanges } from './AgentProposalDialog';
 
 function reopenProposalFixture(){
  const state=createMistState({id:()=>crypto.randomUUID(),now:'2026-11-18T04:00:00Z',actorName:'业务员'},'empty');
@@ -330,4 +330,31 @@ it('labels customer acceptance facts in an existing finance confirmation proposa
  const proposal:any={id:'accept-proposal',ownerId:'u',owner:'财务',summary:['确认应收'],state:'pending',createdAt:'2026-11-18',command:{type:'finance.receivable.due',payload:{invoiceId:'ar-private',acceptanceDate:'2026-11-18',acceptanceBasis:'Customer AC-1 and POD-1'}}};
  (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;const host=document.createElement('div'),root=createRoot(host);document.body.append(host);
  try{act(()=>root.render(<MistRoot><AgentProposalDialog proposal={proposal} state={state} run={vi.fn()} onClose={()=>{}} onDone={()=>{}}/></MistRoot>));expect(host.textContent).toContain('客户验收日');expect(host.textContent).toContain('验收依据');expect(host.textContent).toContain('Customer AC-1 and POD-1');expect(host.textContent).not.toContain('acceptanceDate');expect(host.textContent).not.toContain('acceptanceBasis');}finally{act(()=>root.unmount());host.remove();}
+});
+
+it('resolves business labels for procurement receipt reversals, quotation void, shipment return, review escalation, and claim deduction without leaking UUIDs or mislabeling receiptId', () => {
+  const state = createMistState({ id: () => 'id', now: '2026-12-10T00:00:00Z', actorName: 'Test' }, 'empty');
+  state.fulfillment.purchases = [{ id: 'po-1', code: 'CG-F-2612-001', unit: '米' } as any];
+  state.fulfillment.receipts = [{ id: 'rec-1', purchaseId: 'po-1', quantity: 500 } as any];
+  state.market.quotations = [{ id: 'qt-1', code: 'QT-26-009' } as any];
+  state.fulfillment.shipments = [{ id: 'shp-1', code: 'SHP-2612-001' } as any];
+  state.payables!.bills = [{ id: 'bill-1', code: 'AP-2612-001' } as any];
+  state.platform.claims = [{ id: 'clm-1', code: 'CLM-2026-0013', coordination: { recoveries: [{ id: 'recov-1' }] } } as any];
+
+  const r1 = proposalFieldChanges({ type: 'fulfillment.procurement.receive.reverse', payload: { receiptId: 'rec-1', reason: '数量录错' } } as any, true, state);
+  expect(r1.rows.find(r => r.path === 'receiptId')).toMatchObject({ field: '收货记录', value: 'CG-F-2612-001 · 500 米' });
+
+  const r2 = proposalFieldChanges({ type: 'market.quotation.void', payload: { id: 'qt-1', reason: '客户取消' } } as any, false, state);
+  expect(r2.rows.find(r => r.path === 'id')).toMatchObject({ field: '报价单', value: 'QT-26-009' });
+
+  const r3 = proposalFieldChanges({ type: 'fulfillment.shipments.return', payload: { id: 'shp-1', reason: '条款待核对' } } as any, false, state);
+  expect(r3.rows.find(r => r.path === 'id')).toMatchObject({ field: '出运批次', value: 'SHP-2612-001' });
+
+  const r4 = proposalFieldChanges({ type: 'review.escalate', payload: { reviewId: 'quotation:qt-1', reason: '低于参考毛利' } } as any, false, state);
+  expect(r4.rows.find(r => r.path === 'reviewId')).toMatchObject({ field: '审批事项', value: 'QT-26-009' });
+
+  const r5 = proposalFieldChanges({ type: 'payable.deduction.register', payload: { recoveryId: 'recov-1', billId: 'bill-1', amount: 1400, reference: 'REF-1' } } as any, true, state);
+  expect(r5.rows.find(r => r.path === 'recoveryId')).toMatchObject({ field: '索赔追偿', value: 'CLM-2026-0013 追偿' });
+  expect(r5.rows.find(r => r.path === 'billId')).toMatchObject({ field: '应付单', value: 'AP-2612-001' });
+  expect(r5.rows.find(r => r.path === 'reference')).toMatchObject({ field: '参考号', value: 'REF-1' });
 });
