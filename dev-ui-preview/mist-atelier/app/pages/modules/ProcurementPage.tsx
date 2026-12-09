@@ -51,7 +51,7 @@ const purchaseClosureSource = (state:MistState,p:FulfillmentPurchase,day:string)
 });
 
 const ENTRY_LABEL: Record<Entry, string> = { purchase: '采购订单', processing: '委外加工单' };
-const STAGE_LABEL: Record<Stage, string> = { draft: '需求草稿', pending: '待审批', supplier: '待供应商确认', fulfilling: '供应履约中', done: '已完成', cancelled: '已取消' };
+const STAGE_LABEL: Record<Stage, string> = { draft: '草稿', pending: '待审批', supplier: '待供应商确认', fulfilling: '供应履约中', done: '已完成', cancelled: '已取消' };
 const STAGE_TONE: Record<Stage, Tone> = { draft: 'neutral', pending: 'warn', supplier: 'accent', fulfilling: 'accent', done: 'ok', cancelled: 'neutral' };
 const entryOf = (purchase: FulfillmentPurchase): Entry => purchase.kind === 'processing' ? 'processing' : 'purchase';
 /** Approval state plus real offline facts; never infers supplier progress that was not recorded. */
@@ -335,7 +335,7 @@ export function ProcurementPage() {
   const columns: Column<FulfillmentPurchase>[] = [
     { key: 'code', header: ENTRY_LABEL[entry], width: 'minmax(200px,2.2fr)', render: p => { const grp = state && p.groupId ? purchaseGroupMembers(state.fulfillment.purchases, p) : []; return <div className="mist-col" style={{ gap: 2 }}><span><Mono>{p.code}</Mono> · {state ? purchaseName(state, p) : p.description}{grp.length > 1 && <> <Pill tone="accent">{ui`合单 ${p.groupCode || p.code} · ${grp.length} 项`}</Pill></>}</span><small className="mist-muted">{uiText(purchaseContent(p))} · {lineLabel(p)}</small></div>; } },
     { key: 'supplier', header: '供应商', width: 'minmax(120px,1fr)', hideOnMobile: true, render: p => <div className="mist-col" style={{ gap: 2 }}><span>{p.supplier}</span></div> },
-    { key: 'due', header: '要求 / 承诺交期', width: '128px', hideOnMobile: true, render: p => <div className="mist-col" style={{ gap: 2 }}><span className={purchaseFlags(p, day).some(flag => flag.key === 'overdue') ? 'mist-tone-bad' : undefined}>{p.due || '未填'}</span><small className="mist-muted">{uiText(p.supplierConfirmation ? `承诺 ${shortWhen(p.supplierConfirmation.confirmedDue)}` : '供应商未确认')}</small></div> },
+    { key: 'due', header: '要求 / 承诺交期', width: '128px', hideOnMobile: true, render: p => <div className="mist-col" style={{ gap: 2 }}><span className={purchaseFlags(p, day).some(flag => flag.key === 'overdue') ? 'mist-tone-bad' : undefined}>{p.due || '未填'}</span><small className="mist-muted">{uiText(p.supplierConfirmation ? `承诺 ${p.supplierConfirmation.confirmedDue}` : '供应商未确认')}</small></div> },
     { key: 'received', header: entry === 'processing' ? '累计回交' : '累计交付', width: '136px', align: 'right', hideOnMobile: true, render: p => <div className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><span className="mist-num" style={{ whiteSpace: 'nowrap' }}>{p.received} / {p.quantity} {uiText(p.unit)}</span>{purchaseFlags(p, day).filter(flag => flag.key === 'variance').map(flag => <small key={flag.key} className="mist-tone-bad">{uiText(flag.label)}</small>)}</div> },
     { key: 'state', header: '审批 / 阶段', width: '104px', render: p => <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={p.state === 'approved' ? STAGE_TONE[purchaseStage(p)] : p.state === 'rejected' ? 'bad' : p.state === 'pending' ? 'warn' : 'neutral'}>{status[p.state]}</Pill>{p.state === 'approved' && <small className="mist-muted">{STAGE_LABEL[purchaseStage(p)]}</small>}</div> },
   ];
@@ -432,7 +432,7 @@ export function ProcurementPage() {
     </> : <>
     <Pipeline<StageFilter> value={stageFilter} onChange={setStageFilter} items={[
       { value: 'all', label: '全部', count: stageCount('all'), color: 'var(--mist-ink-2)' },
-      { value: 'draft', label: '需求草稿', count: stageCount('draft'), color: 'var(--mist-ink-3)' },
+      { value: 'draft', label: '草稿', count: stageCount('draft'), color: 'var(--mist-ink-3)' },
       { value: 'pending', label: '待审批', count: stageCount('pending'), color: 'var(--mist-warn)' },
       { value: 'supplier', label: '待供应商确认', count: stageCount('supplier'), color: 'var(--mist-accent)' },
       { value: 'fulfilling', label: entry === 'processing' ? '加工 / 回交中' : '供应履约中', count: stageCount('fulfilling'), color: 'var(--mist-accent)' },
@@ -466,8 +466,8 @@ function FabricStageBalancePanel({ balance: b }: { balance: FabricStageBalance }
       { label: '回交成品', value: qty(b.output) },
       { label: '实际损耗', value: loss },
       { label: '约定损耗', value: b.agreedLossPercent === undefined ? '未约定' : `${b.agreedLossPercent}%` },
-      ...(b.plannedInput !== null ? [{ label: '按约定应投来料', value: qty(b.plannedInput) }] : []),
-      ...(b.lossCost ? [{ label: '损耗货值', value: `${b.lossCost.amount.toLocaleString()} ${b.lossCost.currency}` }, ...(b.lossCost.overAmount > 0 ? [{ label: '超耗扣款建议', value: `${b.lossCost.overAmount.toLocaleString()} ${b.lossCost.currency}（${b.lossCost.overQuantity} ${b.unit}）` }] : [])] : []),
+      ...(b.plannedInput !== null ? [{ label: '按约定应投来料', value: b.input !== null && b.input < b.plannedInput ? `${qty(b.plannedInput)}（当前已投 ${qty(b.input)}，尚差 ${qty(Math.round((b.plannedInput - b.input) * 100) / 100)}）` : qty(b.plannedInput) }] : []),
+      ...(b.lossCost ? [{ label: '损耗货值', value: `${b.lossCost.amount.toLocaleString()} ${b.lossCost.currency}` }, ...(b.lossCost.overAmount > 0 ? [{ label: '超耗扣款建议', value: `${b.lossCost.overAmount.toLocaleString()} ${b.lossCost.currency}（${b.lossCost.overQuantity} ${b.unit} · 按实投 × (实耗% − 约定损耗%)）` }] : [])] : []),
     ]} />
     {b.inputs.length > 0 && <DataTable ariaLabel={uiText('投入来料')} rows={b.inputs} rowKey={row => row.purchaseId} columns={[
       { key: 'code', header: '来料单', render: row => <Mono>{row.code}</Mono> },

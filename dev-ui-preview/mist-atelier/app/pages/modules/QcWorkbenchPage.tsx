@@ -264,7 +264,7 @@ export function QcWorkbenchPage() {
     : <div className="mist-col" data-qc-groups>
         {!groups.length && <Card>{empty}</Card>}
         {groups.map(group => { const open = !collapsed.includes(group.key); return <Card key={group.key} data-qc-group={group.key}>
-          <CardHeader title={uiText(`${group.factory} · ${group.location}`)} sub={uiText([group.open ? `${group.open} 条待办` : '全部已回传', group.earliest ? `最早 ${shortWhen(group.earliest)}` : '', group.contacts.length ? `联系人 ${group.contacts.join('、')}` : '现场联系人未记录'].filter(Boolean).join(' · '))}
+          <CardHeader title={uiText(`${group.factory} · ${group.location}`)} sub={uiText([group.open ? `${group.open} 条待办` : '已回传', group.earliest ? `最早 ${shortWhen(group.earliest)}` : '', group.contacts.length ? `联系人 ${group.contacts.join('、')}` : '现场联系人未记录'].filter(Boolean).join(' · '))}
             leading={<Tile icon={domain === 'fabric' ? Layers : Shirt} tone={group.open ? 'accent' : undefined} />}
             tools={<Button size="sm" variant="quiet" icon={open ? ChevronDown : ChevronRight} aria-expanded={open} aria-label={uiText(`${open ? '收起' : '展开'} ${group.factory} · ${group.location}`)} onClick={() => toggleGroup(group.key)}>{group.tasks.length}{uiText(" 条")}</Button>} />
           {open && <div className="mist-tasks">{group.tasks.map(task => <button key={task.id} type="button" className="mist-task" data-workbench-item aria-pressed={task.id === current?.id} onClick={() => pick(task)}>
