@@ -2,7 +2,7 @@ import { addCalendarMonths, calendarSourceId, calendarVisibleTo, calendarWithDer
 import { workspaceMembers } from '../runtime/members';
 import { interfaceLocale } from '../../../../services/interfaceLanguage';
 import { uiText, ui } from '../../../../services/interfaceLanguage';
-import {businessNow} from '../runtime/businessClock';
+import { businessDate, businessNow } from '../runtime/businessClock';
 import React from 'react';
 import { ArrowUpRight, CalendarDays, ChevronLeft, ChevronRight, Plus, RefreshCw } from 'lucide-react';
 import {
@@ -16,18 +16,25 @@ import { useMistSession } from '../runtime/auth';
 import { rememberMistSource, useNav } from '../nav';
 import { FailureNotice } from '../runtime/FailureNotice';
 
-const dayKey = (date: Date) => `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,'0')}-${String(date.getDate()).padStart(2,'0')}`;
-const parseDay = (date: string) => new Date(`${date}T12:00:00`);
-const shiftDay = (date: string, distance: number) => { const result=parseDay(date); result.setDate(result.getDate()+distance); return dayKey(result); };
+const dayKey = (date: Date) => businessDate(date);
+const utcDayKey = (date: Date) => `${date.getUTCFullYear()}-${String(date.getUTCMonth()+1).padStart(2,'0')}-${String(date.getUTCDate()).padStart(2,'0')}`;
+const parseDay = (date: string) => new Date(`${date}T12:00:00Z`);
+const shiftDay = (date: string, distance: number) => { const result=parseDay(date); result.setUTCDate(result.getUTCDate()+distance); return utcDayKey(result); };
 export function calendarWeek(date: string) {
-  const selected=parseDay(date),offset=(selected.getDay()+6)%7,first=shiftDay(date,-offset);
-  return Array.from({length:7},(_,index)=>({key:shiftDay(first,index),weekday:['一','二','三','四','五','六','日'][index],day:parseDay(shiftDay(first,index)).getDate()}));
+  const selected=parseDay(date),offset=(selected.getUTCDay()+6)%7,first=shiftDay(date,-offset);
+  return Array.from({length:7},(_,index)=>({key:shiftDay(first,index),weekday:['一','二','三','四','五','六','日'][index],day:parseDay(shiftDay(first,index)).getUTCDate()}));
 }
-export function calendarFormError(form: {title:string;date:string;time:string}) {
+export function calendarFormError(form: {title:string;date:string;time:string;repeat?:''|'week'|'month';until?:string}) {
   if(!form.title.trim())return '请填写日程名称';
   const parsed=parseDay(form.date);
-  if(!/^\d{4}-\d{2}-\d{2}$/.test(form.date)||Number.isNaN(parsed.getTime())||dayKey(parsed)!==form.date)return '请选择有效日期';
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(form.date)||Number.isNaN(parsed.getTime())||utcDayKey(parsed)!==form.date)return '请选择有效日期';
   if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(form.time))return '请选择有效时间';
+  if(form.repeat){
+    const until=form.until||'';
+    const parsedUntil=parseDay(until);
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(until)||Number.isNaN(parsedUntil.getTime())||utcDayKey(parsedUntil)!==until)return '请选择有效的重复截止日期';
+    if(until<form.date)return '重复截止日期不能早于日程日期';
+  }
   return null;
 }
 
@@ -101,7 +108,7 @@ export function CalendarPage() {
     go(target.view,target.id,target);
   };
   const save = async () => {
-    if(locked.current||!state||loading||saving||pending||formScope!==scopeKey)return;const invalid=calendarFormError(form);if(invalid){setFailure(invalid);return;}
+    if(locked.current||!state||loading||saving||pending||formScope!==scopeKey)return;const invalid=calendarFormError({...form,repeat:extra.repeat,until:extra.until});if(invalid){setFailure(invalid);return;}
     const target=form.targetKey==='original'?originalTarget:targets.find(choice=>choice.value===form.targetKey)?.target;
     if(form.targetKey&&form.targetKey!=='original'&&!target){setFailure('关联业务已不可用，请重新选择或取消关联');return;}
     const checked=liveSource.current,current=checked.state?.calendar.find(event=>event.id===editing),revision=checked.revision;
@@ -140,7 +147,7 @@ export function CalendarPage() {
     {!pending&&activeEditing===undefined&&(visibleFailure||error)&&<FailureNotice title={"日程操作未完成"} detail={visibleFailure||error} retry={()=>void retry()} retryLabel="重试读取" />}
     {pending&&!saving&&<div className="mist-section"><Banner tone="warn" title={uiText("原操作结果尚待核对")} actions={recovery}>{uiText("核对原请求后再继续保存。")}</Banner></div>}
     <Card>
-      <CardHeader title={uiText(parseDay(selected).toLocaleDateString(interfaceLocale(),{year:'numeric',month:'long',day:'numeric',weekday:'long'}))} tools={<span className="mist-muted">{events.length}{uiText(" 项安排")}</span>} />
+      <CardHeader title={uiText(parseDay(selected).toLocaleDateString(interfaceLocale(),{timeZone:'UTC',year:'numeric',month:'long',day:'numeric',weekday:'long'}))} tools={<span className="mist-muted">{events.length}{uiText(" 项安排")}</span>} />
       {mode==='week'?<WeekStrip days={week} value={selected} onChange={setSelected} />:<MonthGrid selected={selected} counts={allEvents.reduce((m,e)=>m.set(e.date,(m.get(e.date)||0)+1),new Map<string,number>())} onPick={setSelected} />}
       {loading?<div className="mist-card-body"><Skeleton height={56} /><Skeleton height={56} /></div>:events.length?<Agenda events={events.map(event=>({time:event.time,title:isDerivedCalendarEvent(event)?<TextLink onClick={()=>event.target&&link(event.target)}>{event.title}</TextLink>:<TextLink disabled={activeEditing!==undefined||saving||!!pending} onClick={()=>open(event)}>{event.title}</TextLink>,meta:<><span>{event.note}</span>{event.target&&<TextLink iconRight={ArrowUpRight} onClick={()=>link(event.target!)}>{uiText("打开关联业务")}</TextLink>}</>}))} />:<EmptyState icon={CalendarDays} title={uiText("当天暂无日程")} action={<Button disabled={!state||loading||saving||!!pending||activeEditing!==undefined} onClick={()=>open()}>{uiText("添加日程")}</Button>} />}
     </Card>

@@ -33,9 +33,9 @@ export function productReferences(product: MarketProduct, market: MarketState, o
   const quoted = market.quotations.filter(q => q.lines.some(l => l.productId === product.id));
   for (const q of quoted) refs.push({ key: 'q-' + q.id, kind: '报价', code: q.code, date: platformBusinessDate(q.updatedAt), status: QUOTE_STATUS[q.status], basis: '报价行引用本档案', open: () => go('quotations', q.id) });
   const seen = new Set<string>();
-  for (const q of quoted) { const o = q.convertedOrderId ? orders.find(x => x.id === q.convertedOrderId) : undefined; if (o && !seen.has(o.id)) { seen.add(o.id); refs.push({ key: 'o-' + o.id, kind: '订单', code: o.code, date: o.createdAt.slice(0, 10), status: o.state, basis: '由引用报价转单', open: () => go('orders', o.id) }); } }
+  for (const q of quoted) { const o = q.convertedOrderId ? orders.find(x => x.id === q.convertedOrderId) : undefined; if (o && !seen.has(o.id)) { seen.add(o.id); refs.push({ key: 'o-' + o.id, kind: '订单', code: o.code, date: o.createdAt.slice(0, 10), status: o.state, basis: '由引用报价转单', open: () => go('orders/detail', o.id) }); } }
   const sku = product.sku.trim().toLowerCase();
-  for (const o of orders) if (!seen.has(o.id) && sku && orderLines.some(l => l.orderId === o.id && l.style.trim().toLowerCase() === sku)) { seen.add(o.id); refs.push({ key: 'o-' + o.id, kind: '订单', code: o.code, date: o.createdAt.slice(0, 10), status: o.state, basis: '按款号匹配，请核对', open: () => go('orders', o.id) }); }
+  for (const o of orders) if (!seen.has(o.id) && sku && orderLines.some(l => l.orderId === o.id && l.style.trim().toLowerCase() === sku)) { seen.add(o.id); refs.push({ key: 'o-' + o.id, kind: '订单', code: o.code, date: o.createdAt.slice(0, 10), status: o.state, basis: '按款号匹配，请核对', open: () => go('orders/detail', o.id) }); }
   return refs.sort((a, b) => b.date.localeCompare(a.date));
 }
 
