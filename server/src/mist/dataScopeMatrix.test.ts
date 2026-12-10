@@ -628,3 +628,68 @@ describe('weekly archives keep the caller business projection', () => {
   });
 
 });
+
+describe('contact.delete and market.lead.convertToCrm enforce customer and lead scope', () => {
+  it('blocks cross-scope contact.delete with 404 and syncs market.relations contacts on authorized deletion', async () => {
+    const raw = db.workspaces.get(workspaceId)!.state as any;
+    raw.contacts.push(
+      { id: 'c-own', customerId: 'customer-0', name: 'Own Contact', role: 'Buyer', email: 'own@example.com' },
+      { id: 'c-other', customerId: 'customer-1', name: 'Other Contact', role: 'Buyer', email: 'other@example.com' },
+    );
+    raw.market.relations = raw.market.relations || [];
+    raw.market.relations.push(
+      { id: 'rel-own', kind: 'customer', customerId: 'customer-0', contacts: [{ id: 'c-own', name: 'Own Contact', role: 'Buyer', email: 'own@example.com' }], updatedAt: '' },
+      { id: 'rel-other', kind: 'customer', customerId: 'customer-1', contacts: [{ id: 'c-other', name: 'Other Contact', role: 'Buyer', email: 'other@example.com' }], updatedAt: '' },
+    );
+    const before = structuredClone(raw);
+    await expect(repo.execute(actor('demo-sales'), workspaceId, {
+      requestId: randomUUID(), expectedRevision: 0, command: { type: 'contact.delete', payload: { id: 'c-other' } },
+    })).rejects.toMatchObject({ status: 404 });
+    expect(db.workspaces.get(workspaceId)!.state).toEqual(before);
+
+    await repo.execute(actor('demo-sales'), workspaceId, {
+      requestId: randomUUID(), expectedRevision: 0, command: { type: 'contact.delete', payload: { id: 'c-own' } },
+    });
+    const after = db.workspaces.get(workspaceId)!.state as any;
+    expect(after.contacts.some((c: any) => c.id === 'c-own')).toBe(false);
+    expect(after.market.relations.find((r: any) => r.id === 'rel-own').contacts).toEqual([]);
+    expect(after.contacts.some((c: any) => c.id === 'c-other')).toBe(true);
+    expect(after.market.relations.find((r: any) => r.id === 'rel-other').contacts).toHaveLength(1);
+  });
+
+  it('requires marketing:write and enforces lead/customer scope on market.lead.convertToCrm', async () => {
+    const raw = db.workspaces.get(workspaceId)!.state as any;
+    raw.market.leads.push(
+      { id: 'lead-own', company: 'Own Lead Co', contact: 'Amy', email: 'amy@own.test', source: 'show', status: 'New', owner: 'demo-sales', ownerId: 'demo-sales', note: '', fileIds: [], updated: '2026-10-13' },
+      { id: 'lead-other', company: 'Other Lead Co', contact: 'Bob', email: 'bob@other.test', source: 'show', status: 'New', owner: 'demo-buyer', ownerId: 'demo-buyer', note: '', fileIds: [], updated: '2026-10-13' },
+    );
+    const salesGrants = auth.users.get('demo-sales')!.permissions;
+    const prevGrants = [...salesGrants];
+    try {
+      auth.users.get('demo-sales')!.permissions = prevGrants.filter(p => p !== 'marketing:write');
+      await expect(repo.execute(actor('demo-sales'), workspaceId, {
+        requestId: randomUUID(), expectedRevision: 0,
+        command: { type: 'market.lead.convertToCrm', payload: { id: 'lead-own', createOpportunity: false } },
+      })).rejects.toMatchObject({ status: 403 });
+
+      auth.users.get('demo-sales')!.permissions = [...prevGrants, 'marketing:write'];
+      await expect(repo.execute(actor('demo-sales'), workspaceId, {
+        requestId: randomUUID(), expectedRevision: 0,
+        command: { type: 'market.lead.convertToCrm', payload: { id: 'lead-other', createOpportunity: false } },
+      })).rejects.toMatchObject({ status: 404 });
+
+      await expect(repo.execute(actor('demo-sales'), workspaceId, {
+        requestId: randomUUID(), expectedRevision: 0,
+        command: { type: 'market.lead.convertToCrm', payload: { id: 'lead-own', customerId: 'customer-1', createOpportunity: false } },
+      })).rejects.toMatchObject({ status: 404 });
+
+      const ok = await repo.execute(actor('demo-sales'), workspaceId, {
+        requestId: randomUUID(), expectedRevision: 0,
+        command: { type: 'market.lead.convertToCrm', payload: { id: 'lead-own', customerId: 'customer-0', createOpportunity: false } },
+      });
+      expect(ok.receipt.result).toMatchObject({ customerId: 'customer-0' });
+    } finally {
+      auth.users.get('demo-sales')!.permissions = prevGrants;
+    }
+  });
+});

@@ -1490,9 +1490,17 @@ export class MistRepository {
           if (ownerId !== undefined && ownerId !== customer!.ownerId && !hasScope(actor, 'relations:admin')) fail('FORBIDDEN', '客户负责人变更需要客户管理权限', 403);
         }
         const customerPermissions=customerCommand?assertCustomerCommandFieldAuthority({can:scope=>hasScope(actor,scope as any)},row.state,customerCommand):[];
-        if (earlyScope && ['market.contact.save','market.contact.delete','contact.save'].includes(input.command?.type)) {
-          const payload=input.command.payload, customerId=input.command.type==='contact.save'?payload?.customerId:payload?.kind==='customer'?payload.parentId:payload?.kind==='relation'?row.state.market.relations.find(item=>item.id===payload.parentId)?.customerId:undefined;
+        if (earlyScope && ['market.contact.save','market.contact.delete','contact.save','contact.delete'].includes(input.command?.type)) {
+          const payload=input.command.payload, customerId=input.command.type==='contact.save'?payload?.customerId:input.command.type==='contact.delete'?row.state.contacts.find(item=>item.id===payload?.id)?.customerId:payload?.kind==='customer'?payload.parentId:payload?.kind==='relation'?row.state.market.relations.find(item=>item.id===payload.parentId)?.customerId:undefined;
           const customer = row.state.customers.find(item => item.id === customerId);
+          if (customer && !earlyScope.userIds.includes(customer.ownerId)) fail('NOT_FOUND', '客户不在当前可维护范围内', 404);
+        }
+        if (earlyScope && input.command?.type === 'market.lead.convertToCrm') {
+          const payload = input.command.payload;
+          const lead = row.state.market.leads.find(item => item.id === payload?.id);
+          if (lead?.ownerId && !earlyScope.userIds.includes(lead.ownerId)) fail('NOT_FOUND', '线索不在当前可维护范围内', 404);
+          const customerId = payload?.customerId || lead?.customerId;
+          const customer = customerId ? row.state.customers.find(item => item.id === customerId) : undefined;
           if (customer && !earlyScope.userIds.includes(customer.ownerId)) fail('NOT_FOUND', '客户不在当前可维护范围内', 404);
         }
         if (earlyScope && input.command?.type === 'handover.customer') {

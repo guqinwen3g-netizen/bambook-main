@@ -57,4 +57,21 @@ describe('mar19/mar20 void follow-up, reopen opportunity',()=>{
     const o=f.state.crm.opportunities.find(x=>x.id===id)!;
     expect(o).toMatchObject({stage:'quoting',lossReason:''});expect(o.history.map(h=>h.to).slice(-2)).toEqual(['lost','quoting']);
   });
+  it('blocks winning an opportunity when linked orders are only draft, pending, cancelled or voided', () => {
+    const f = fixture();
+    const base = structuredClone(f.order);
+    const badOrders = [
+      { ...base, id: 'o-draft', code: 'SO-D', governance: { ...(base as any).governance, status: 'draft' } },
+      { ...base, id: 'o-pending', code: 'SO-P', governance: { ...(base as any).governance, status: 'pending' } },
+      { ...base, id: 'o-cancel', code: 'SO-C', state: '已取消', governance: { ...(base as any).governance, status: 'cancelled' } },
+      { ...base, id: 'o-void', code: 'SO-V', state: '已作废', governance: { ...(base as any).governance, status: 'void' } },
+      { ...base, id: 'o-cancelling', code: 'SO-CP', state: '取消审批中', governance: { ...(base as any).governance, status: 'approved', cancellation: { status: 'pending' } } },
+    ] as any[];
+    f.state.orders.push(...badOrders);
+    const { id } = f.run({ type: 'crm.opportunity.save', payload: { input: opp(f.customer.id, { orderIds: badOrders.map(o => o.id) }) } });
+    expect(() => f.run({ type: 'crm.opportunity.stage', payload: { id, stage: 'won', note: '试赢单' } })).toThrow(/已批准/);
+    f.run({ type: 'crm.opportunity.save', payload: { id, input: opp(f.customer.id, { orderIds: [f.order.id] }) } });
+    f.run({ type: 'crm.opportunity.stage', payload: { id, stage: 'won', note: '正式订单已批' } });
+    expect(f.state.crm.opportunities.find(x => x.id === id)!.stage).toBe('won');
+  });
 });

@@ -426,7 +426,7 @@ export function applyEmailCommand(root: MistState, command: EmailCommand, contex
       root.tasks.unshift({ id, title: `跟进邮件：${row.subject}`, due, done: false, kind: 'email-follow-up', target, assigneeIds: [ownerId!] });
       root.calendar.push({ id: context.id(), title: `邮件跟进 · ${row.subject}`, date: due, time: '', note: `${owner}${note ? ' · ' + note : ''} · 来源：${row.from.name || row.from.address}`, target });
       // Linked to a customer: the follow-up also appears in the customer's follow-up history.
-      if (customerLink && root.crm) root.crm.followUps.unshift({ id: context.id(), customerId: customerLink, method: 'email', content: `邮件：${row.subject}${note ? '\n' + note : ''}`, at: row.at, nextDate: due, nextTaskId: id, link: null, actor: context.actorName, createdAt: context.now });
+      if (customerLink && root.crm) root.crm.followUps.unshift({ id: context.id(), customerId: customerLink, method: 'email', content: `邮件：${row.subject}${note ? '\n' + note : ''}`, at: row.at, nextDate: due, nextTaskId: id, link: null, actor: context.actorName, ...(context.actorId ? { actorId: context.actorId } : {}), createdAt: context.now });
       row.followUpTaskIds.push(id); log(root, context, row.id, `生成邮件跟进（${owner}，${due}）`); return { id };
     }
     case 'email.submitExtraction': {

@@ -168,7 +168,14 @@ export function applyCrmCommand(root: MistState, command: CrmCommand, context: M
       if (row.stage === 'won' || row.stage === 'lost') fail('商机已结束', 'PRECONDITION');
       if (row.stage === stage) return { id: row.id };
       if (stage === 'lost' && !note) fail('请填写流失原因');
-      if (stage === 'won' && !row.orderIds.length) fail('请先关联实际订单，再标记为已下单', 'PRECONDITION');
+      if (stage === 'won') {
+        if (!row.orderIds.length) fail('请先关联实际订单，再标记为已下单', 'PRECONDITION');
+        const hasApprovedOrder = row.orderIds.some(orderId => {
+          const order = root.orders.find(o => o.id === orderId && o.customerId === row.customerId);
+          return !!order && order.governance?.status === 'approved' && order.governance.cancellation?.status !== 'pending' && order.state !== '已取消' && order.state !== '已作废';
+        });
+        if (!hasApprovedOrder) fail('关联订单须存在至少一笔有效且已批准的订单，才能标记为已下单', 'PRECONDITION');
+      }
       if (stage === 'quoting' && !row.quotationIds.length && !note) fail('请关联报价，或说明报价依据');
       row.history.push({ at: context.now, actor: context.actorName, from: row.stage, to: stage, note }); row.stage = stage; if (stage === 'lost') row.lossReason = note; row.updatedAt = context.now;
       log(root, context, row.customerId, `商机 ${row.title} 推进到${CRM_STAGE_LABEL[stage]}`, { kind: 'opportunity', id: row.id }); return { id: row.id };

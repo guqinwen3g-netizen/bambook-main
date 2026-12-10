@@ -12,12 +12,12 @@
  *   费用 = 分摊到本单的费用；退税 = 本单分摊的出口退税（已核准按核准额，否则按应退额）。
  *   全部按所选汇率口径折人民币；缺任何币种汇率不出结果，不猜。
  */
-import { MistCommandError, isRecognizedMistInvoice, mistMoneyMinor, type MistContext, type MistState } from './mistWorkspace';
+import { MistCommandError, WRITEOFF_LABEL, isRecognizedMistInvoice, mistMoneyMinor, type MistContext, type MistState } from './mistWorkspace';
 import { MIST_FINANCE_SCOPES } from './mistFinancePermissions';
 import { platformBusinessDate } from './mistPlatform';
 import {orderClaimCostLines,type OrderClaimCostBasis} from './mistClaimCost';
 import { fxOrderActual, fxRateFor, type FxBasis, type FxResolved } from './mistFxRates';
-import { orderRebate } from './mistExportRebate';
+import { orderRebate, orderRebateEffective } from './mistExportRebate';
 import { createPayablesState, nextPayableCode, settlementDeductionMinor, settlementNetMinor, type SupplierBill } from './mistPayables';
 import { internalFabricCostShare,type InternalFabricCostBasis } from './mistInternalFabric';
 
@@ -187,6 +187,9 @@ export function orderActualCost(root: MistState, orderId: string, basis: FxBasis
   // 收入：已确认销售发票；未开票部分按合同暂估
   const invoices = internal ? [] : root.invoices.filter(i => i.orderId === orderId && isRecognizedMistInvoice(i));
   const revenue: OrderCostLine[] = invoices.map(i => line('inv:' + i.id, `发票 ${i.code}`, i.currency, mistMoneyMinor(i.amount)));
+  // 有效开票更正（红冲）直接冲减销售收入。
+  for (const i of invoices) for (const w of (i.writeoffs || []).filter(w => !w.reversed && w.kind === 'correction'))
+    revenue.push(line('wo:' + w.id, `${i.code} ${WRITEOFF_LABEL[w.kind]}`, w.currency || i.currency, -mistMoneyMinor(w.amount), { note: w.reason }));
   const claimLines=internal?[]:orderClaimCostLines(root,orderId,claimCostBasis),credits=claimLines.filter(row=>row.kind==='credit');
   const invoicedSame = invoices.filter(i => i.currency === o.currency).reduce((n, i) => n + mistMoneyMinor(i.amount), 0), rest = mistMoneyMinor(o.amount) - invoicedSame;
   if (!internal && rest > 0) revenue.push(line('rev:rest', invoices.length ? '未开票部分（按合同暂估）' : '合同金额（尚未开票，暂估）', o.currency, rest, { estimated: true }));
@@ -256,11 +259,15 @@ export function orderActualCost(root: MistState, orderId: string, basis: FxBasis
   const expenses: OrderCostLine[] = [];
   for (const e of activeExpenses(root)) for (const s of e.shares.filter(s => s.orderId === orderId))
     expenses.push(line('exp:' + e.id, `${e.code} ${EXPENSE_CATEGORIES[e.category]}${e.shipmentCode ? ` · ${e.shipmentCode}` : ''}（${ALLOCATION_BASES[e.basis]}）`, e.currency, mistMoneyMinor(s.amount), { note: e.vendor }));
-  // 客户汇款被银行扣费的短收：收入仍按发票，扣费计入本单费用。
-  for (const i of invoices) for (const c of (i.bankCharges || []).filter(c => !c.reversed))
-    expenses.push(line('bank:' + c.id, `${i.code} 客户汇款银行扣费`, c.currency, mistMoneyMinor(c.amount), { note: c.reason }));
+  // 客户汇款被银行扣费的短收与尾差/坏账核销：收入仍按发票，扣费及尾差/坏账计入本单费用。
+  for (const i of invoices) {
+    for (const c of (i.bankCharges || []).filter(c => !c.reversed))
+      expenses.push(line('bank:' + c.id, `${i.code} 客户汇款银行扣费`, c.currency || i.currency, mistMoneyMinor(c.amount), { note: c.reason }));
+    for (const w of (i.writeoffs || []).filter(w => !w.reversed && (w.kind === 'difference' || w.kind === 'badDebt')))
+      expenses.push(line('wo:' + w.id, `${i.code} ${WRITEOFF_LABEL[w.kind]}`, w.currency || i.currency, mistMoneyMinor(w.amount), { note: w.reason }));
+  }
   // 内部订单没有出口销售，不计退税（其采购票据的退税不归属本单）。
-  const rebateRaw = internal ? { expected: 0, approved: 0, received: 0 } : orderRebate(root as never, orderId), used = rebateRaw.approved || rebateRaw.expected;
+  const rebateRaw = internal ? { expected: 0, approved: 0, received: 0 } : orderRebate(root as never, orderId), used = internal ? 0 : orderRebateEffective(root as never, orderId);
   const sum = (rows: OrderCostLine[]) => rows.some(r => r.cny === null) ? null : Math.round(rows.reduce((n, r) => n + (r.cny! < 0 ? -mistMoneyMinor(-r.cny!) : mistMoneyMinor(r.cny!)), 0));
   const rv = sum(revenue), pc = sum(purchases), ex = sum(expenses);
   const missing = [...new Set([...rates.entries()].filter(([, r]) => !r).map(([cur]) => cur).concat([...transferMissing]))], status: OrderActualCost['status'] = missing.length ? 'norate' : !internal && !purchases.length ? 'nocost' : 'ok';

@@ -95,4 +95,60 @@ describe('月末汇率与报表折算口径', () => {
     const oct = fxRevaluationPreview(state, '2026-10', '2026-12-01');
     expect(oct.lines.find(l => l.refId === 'inv-fx')?.amount).toBe(500);
   });
+
+  it('期末调汇按 monthEnd 还原历史核销/冲回与工厂赔偿水单占用，并禁止作废已被未作废调汇引用的月末汇率', async () => {
+    const { fxRevaluationPreview } = await import('./mistFxRates');
+    let n = 0;
+    const ctx: MistContext = { id: () => `fx-snap-${++n}`, now: '2026-11-05T02:00:00Z', actorName: '林舒', actorId: 'demo-finance' };
+    let state = createMistState(ctx, 'empty');
+    const run = (command: MistCommand) => { const out = applyMistCommand(state, command, ctx); state = out.state; return out.result as { id: string }; };
+    state.bankAccounts = [{ id: 'ba-u', code: 'BA-1', name: 'USD', bankName: '中行', accountNo: '1', currency: 'USD', openingBalance: 0, openingDate: '2026-08-01' }];
+    state.invoices.push({
+      id: 'inv-sep', code: 'CI-SEP', orderId: 'o1', order: 'SO-1', customer: 'Buyer',
+      currency: 'USD', issuedAt: '2026-09-05', due: '2026-10-05', amount: 1000, open: 1000, financeStatus: 'confirmed',
+    });
+    // R-1：9 月收 600 USD，9 月已核销 400（10 月冲回），9 月末有效核销应仍为 400 -> 9 月末应收余 600，R-1 待核销余 200
+    // R-2：9 月收 500 USD，10 月才核销 500 -> 9 月末 R-2 仍应为 500 待核销
+    // R-3：9 月收 300 USD，9 月已作工厂赔偿占用 200（10 月未冲回）-> 9 月末待核销只剩 100
+    state.receipts.push(
+      { id: 'r1', code: 'BR-1', date: '2026-09-10', payer: 'Buyer', amount: 600, remaining: 600, currency: 'USD', ref: 'R1', state: 'unmatched', accountId: 'ba-u' },
+      { id: 'r2', code: 'BR-2', date: '2026-09-15', payer: 'Buyer', amount: 500, remaining: 0, currency: 'USD', ref: 'R2', state: 'matched', accountId: 'ba-u' },
+      { id: 'r3', code: 'BR-3', date: '2026-09-20', payer: 'Factory', amount: 300, remaining: 100, currency: 'USD', ref: 'R3', state: 'partial', accountId: 'ba-u' },
+    );
+    state.allocations = [
+      { id: 'al-2', receiptId: 'r2', invoiceId: 'inv-sep', amount: 500, currency: 'USD', receiptAmount: 500, receiptCurrency: 'USD', createdAt: '2026-10-05T02:00:00Z' } as any,
+    ];
+    state.financeReversals = [
+      {
+        id: 'rev-1', kind: 'allocation', targetId: 'al-1', at: '2026-10-08T02:00:00Z', actor: '林舒', reason: '10月冲回9月核销',
+        allocation: { id: 'al-1', receiptId: 'r1', invoiceId: 'inv-sep', amount: 400, currency: 'USD', receiptAmount: 400, receiptCurrency: 'USD', createdAt: '2026-09-12T02:00:00Z' },
+      } as any,
+    ];
+    state.platform.claims.push({
+      id: 'cl-fx', code: 'CL-FX', orderId: 'o1', customerId: 'c1', problem: '质量', state: 'Open', fileIds: [], createdAt: '2026-09-18T00:00:00Z',
+      coordination: {
+        recoveries: [{
+          id: 'rec-fx', supplierId: 'sup-1', supplier: 'Factory', currency: 'USD', requested: 200, agreed: 200, method: 'payment', state: 'Settled',
+          settlements: [{ id: 'set-fx', kind: 'receipt', receiptId: 'r3', amount: 200, date: '2026-09-22', at: '2026-09-22T02:00:00Z', actor: '林舒' }],
+        }],
+      },
+    } as any);
+    const augRate = run({ type: 'fxrate.period.save', payload: { month: '2026-08', currency: 'USD', rate: '7.10', source: '8月末' } }).id;
+    const sepRate = run({ type: 'fxrate.period.save', payload: { month: '2026-09', currency: 'USD', rate: '7.15', source: '9月末' } }).id;
+
+    const sep = fxRevaluationPreview(state, '2026-09', '2026-11-05');
+    expect(sep.lines.find(l => l.kind === 'receivable' && l.refId === 'inv-sep')?.amount).toBe(600);
+    expect(sep.lines.find(l => l.kind === 'unapplied' && l.refId === 'r1')?.amount).toBe(-200);
+    expect(sep.lines.find(l => l.kind === 'unapplied' && l.refId === 'r2')?.amount).toBe(-500);
+    expect(sep.lines.find(l => l.kind === 'unapplied' && l.refId === 'r3')?.amount).toBe(-100);
+
+    // 登记 9 月调汇后，引用到的 8 月（期初记账）与 9 月（期末重估）汇率均不得直接作废
+    const revalId = run({ type: 'fxrate.reval.post', payload: { month: '2026-09', note: '9月调汇' } }).id;
+    expect(() => run({ type: 'fxrate.period.void', payload: { id: sepRate, reason: '尝试作废已引用期末汇率' } })).toThrow(/已被期末调汇/);
+    expect(() => run({ type: 'fxrate.period.void', payload: { id: augRate, reason: '尝试作废已引用期初汇率' } })).toThrow(/已被期末调汇/);
+    // 先作废调汇后才允许作废汇率
+    run({ type: 'fxrate.reval.void', payload: { id: revalId, reason: '重做调汇' } });
+    run({ type: 'fxrate.period.void', payload: { id: sepRate, reason: '更正9月末汇率' } });
+    expect(fxPeriodRateFor(state, 'USD', '2026-09')?.id).toBe(augRate);
+  });
 });

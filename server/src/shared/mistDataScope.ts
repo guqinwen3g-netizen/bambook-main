@@ -173,7 +173,7 @@ export function scopedVisibility(state: MistState, scope: MistDataScope, include
   const linkedPath: Record<string, ScopedCollection> = {development:'devs',quotation:'market.quotations',order:'orders',opportunity:'crm.opportunities',invoice:'invoices'};
   for (const row of state.crm?.followUps ?? []) {
     const path = row.link?.kind ? linkedPath[row.link.kind] : undefined;
-    if (row.link?.id ? !!path && has(path, row.link.id) : ownedCustomers.has(row.customerId) || users.has((row as any).ownerId)) add('crm.followUps', row.id);
+    if (row.link?.id ? !!path && has(path, row.link.id) : ownedCustomers.has(row.customerId) || !!row.actorId && users.has(row.actorId)) add('crm.followUps', row.id);
   }
   for (const row of get(state, 'customerStatements')) if (customers.has(row.customerId)) add('customerStatements', row.id);
   // Financial source facts must be provably linked to visible business; mixed bills remain hidden until a safe partial view exists.
@@ -241,8 +241,19 @@ function partialReceipt(state: MistState, visible: ScopedVisibility, receiptId: 
   const hiddenAllocations = allocations.filter(row => !visibleInvoices.has(row.invoiceId));
   const assignments = (state.orderFunding?.assignments ?? []).filter(row => row.receiptId === receiptId && row.state === 'active');
   const hiddenAssignments = assignments.filter(row => !row.orderId || !visible.get('orders')!.has(row.orderId));
+  const hiddenRebates = (state.exportRebate?.claims ?? []).filter(claim =>
+    !visible.get('exportRebate.claims')!.has(claim.id)
+    && (claim.receipts ?? []).some(row => !row.reversed && row.receiptId === receiptId),
+  );
+  const hiddenClaimRecoveries = (state.platform?.claims ?? []).filter(claim =>
+    !visible.get('platform.claims')!.has(claim.id)
+    && (claim.coordination?.recoveries ?? []).some(recovery =>
+      (recovery.settlements ?? []).some(row => row.kind === 'receipt' && !row.reversed && row.receiptId === receiptId),
+    ),
+  );
   const receipt = (state.receipts ?? []).find(row => row.id === receiptId);
-  return { allocations, hiddenCount: hiddenAllocations.length + hiddenAssignments.length, partial: hiddenAllocations.length > 0 || hiddenAssignments.length > 0 || !!receipt && receipt.remaining > 0 };
+  const hiddenCount = hiddenAllocations.length + hiddenAssignments.length + hiddenRebates.length + hiddenClaimRecoveries.length;
+  return { allocations, hiddenCount, partial: hiddenCount > 0 || !!receipt && receipt.remaining > 0 };
 }
 
 /** A customer-wide original must never be generated from a scope that omits any of its financial facts. */
@@ -351,6 +362,10 @@ export function applyDataScope(state: MistState, scope: MistDataScope, actorId: 
   const financePaths = ['invoices', 'allocations', 'payments', 'financeReversals', 'payables.bills', 'payables.payments', 'payables.requests', 'payables.settlements', 'payables.plans', 'payables.allocations', 'payables.reversals'];
   const actualDocuments = new Set((next.fulfillment?.documents ?? []).map((row: any) => row.id));
   const actualCustoms = new Set((next.fulfillment?.customs ?? []).map((row: any) => row.id));
+  const actualLetterOfCredits = new Set((next.letterOfCredits ?? []).map((row: any) => row.id));
+  const actualStatements = new Set((next.customerStatements ?? []).map((row: any) => row.id));
+  const approvalPaths = ['orders', 'market.quotations', 'fulfillment.purchases', 'payables.requests', 'platform.claims', 'platform.credits', 'platform.risks', 'fulfillment.qcTasks', 'fulfillment.stockCounts', 'productions', 'invoices', 'devs'];
+  const safeSharedEventTypes = new Set(['workspace', 'email', 'product', 'fabric', 'season', 'trend', 'show', 'campaign', 'lead', 'lookbook']);
   // CRM follow-up tasks navigate to the responsible customer's main page. The
   // shared directory alone must not grant access to another customer's activity.
   const ownedCustomerIds = new Set((state.customers ?? []).filter(customer => scope.userIds.includes(customer.ownerId)).map(customer => customer.id));
@@ -385,6 +400,8 @@ export function applyDataScope(state: MistState, scope: MistDataScope, actorId: 
     const path = target.view ? VIEW_COLLECTION[target.view] : undefined;
     return !path || visible.get(path)!.has(target.id);
   };
+  next.tasks = (state.tasks ?? []).filter(task => task.kind === 'personal' ? !!task.assigneeIds?.includes(actorId) : (task.assigneeIds?.includes(actorId) || targetOk(task.target)));
+  const actualTasks = new Set(next.tasks.map((task: any) => task.id));
   next.events = (state.events ?? []).filter(event => {
     if (event.entityType === 'customer') {
       if (event.businessRef) {
@@ -401,17 +418,23 @@ export function applyDataScope(state: MistState, scope: MistDataScope, actorId: 
     if (event.entityType === 'payable') return hasAny(event.entityId, financePaths);
     if (event.entityType === 'document') return actualDocuments.has(event.entityId);
     if (event.entityType === 'customs') return actualCustoms.has(event.entityId);
+    if (event.entityType === 'letterOfCredit') return actualLetterOfCredits.has(event.entityId);
+    if (event.entityType === 'customerStatement') return actualStatements.has(event.entityId);
+    if (event.entityType === 'approval') return hasAny(event.entityId, approvalPaths);
+    if (event.entityType === 'task') return actualTasks.has(event.entityId);
+    if (event.entityType === 'reportSchedule') return (state.reportSchedules ?? []).some(row => row.id === event.entityId && row.ownerId === actorId);
     if (event.entityType === 'sample') return hasAny(event.entityId, ['fulfillment.samples']);
     if (event.entityType === 'sampleRequest') return hasAny(event.entityId, ['sampleRequests']);
     if (event.entityType === 'inventory') return hasAny(event.entityId, ['fulfillment.stock']);
     if (event.entityType === 'orderFunding') return hasAny(event.entityId, ['orderFunding.assignments']);
     // 2026-12-09 A3 用户定案：受限业务员动态流严格收敛，过滤公共退税率版本登记与非本线供应商/关系档案事件。
     if (event.entityType === 'rebate') return hasAny(event.entityId, ['exportRebate.claims']);
-    if (event.entityType === 'supplier' || event.entityType === 'relation') return false;
-    if (event.entityType === 'attachment') return false;
-    const path = ENTITY_COLLECTION[event.entityType]; return !path || visible.get(path)!.has(event.entityId);
+    if (event.entityType === 'supplier' || event.entityType === 'relation' || event.entityType === 'market.relation' || event.entityType === 'attachment') return false;
+    const path = ENTITY_COLLECTION[event.entityType];
+    if (path) return visible.get(path)!.has(event.entityId);
+    // Fail-closed: only explicitly allowlisted shared/workspace event types pass through.
+    return safeSharedEventTypes.has(event.entityType);
   });
-  next.tasks = (state.tasks ?? []).filter(task => task.assigneeIds?.includes(actorId) || targetOk(task.target));
   next.notifications = (state.notifications ?? []).filter(item => targetOk(item.target));
   // An opportunity owner may read its exact follow-up without owning the whole
   // customer. Prove the appointment from the source record and system task;

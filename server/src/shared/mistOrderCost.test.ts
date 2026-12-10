@@ -233,4 +233,54 @@ describe('订单实际成本与费用分摊', () => {
     expect(orderRevenueSplit(state, 'open', 'period', '2026-10', '2026-10-24')).toMatchObject({ invoicedCny: 0, uninvoicedCny: null, missing: ['USD'] });
     expect(() => orderRevenueSplit(state, 'no-such-order', 'period', '2026-10', '2026-10-24')).toThrow('订单不存在或不可见');
   });
+
+  it('核算口径纳入有效红冲减收入、尾差/坏账计费用，且已少收结清退税按实收计入含退税毛利', () => {
+    const ctx = { id: () => '', now: '2026-10-24T00:00:00Z', actorName: '财务' } as unknown as MistContext;
+    const state = createMistState(ctx, 'empty') as MistState & Record<string, any>;
+    state.orders.push({ id: 'o-adj', code: 'SO-ADJ', customer: '客户', currency: 'CNY', amount: 10000 } as any);
+    state.invoices.push({
+      id: 'inv-adj', code: 'CI-ADJ', orderId: 'o-adj', order: 'SO-ADJ', customer: '客户',
+      due: '2026-11-30', issuedAt: '2026-10-05', amount: 10000, open: 8500, currency: 'CNY', financeStatus: 'confirmed',
+      writeoffs: [
+        { id: 'w-corr', kind: 'correction', currency: 'CNY', amount: 1000, date: '2026-10-10', reason: '单价更正红冲', at: ctx.now, actor: '财务' },
+        { id: 'w-diff', kind: 'difference', currency: 'CNY', amount: 200, date: '2026-10-11', reason: '汇损尾差', at: ctx.now, actor: '财务' },
+        { id: 'w-bad', kind: 'badDebt', currency: 'CNY', amount: 300, date: '2026-10-12', reason: '确认坏账', at: ctx.now, actor: '财务' },
+        { id: 'w-rev', kind: 'badDebt', currency: 'CNY', amount: 999, date: '2026-10-12', reason: '误记已冲回', at: ctx.now, actor: '财务', reversed: { at: ctx.now, actor: '财务', reason: '冲回' } },
+      ],
+    } as any);
+    state.financeReversals = [{ id: 'rev-w', kind: 'writeoff', targetId: 'w-rev', at: ctx.now, actor: '财务', reason: '冲回' }];
+    state.fulfillment.purchases.push({
+      id: 'po-adj', code: 'PO-ADJ', orderId: 'o-adj', supplier: '工厂', state: 'approved',
+      quantity: 100, price: 60, currency: 'CNY', kind: 'finished', domain: 'garment',
+    } as any);
+    state.payables = {
+      ...(state.payables || {}),
+      bills: [{
+        id: 'bill-adj', code: 'AP-ADJ', state: 'open', amount: 6000, currency: 'CNY',
+        lines: [{ purchaseId: 'po-adj', purchaseCode: 'PO-ADJ', kind: 'finished', amount: 6000 }],
+      }],
+    } as any;
+    state.fulfillment.shipments.push({ id: 'sh-adj', code: 'SH-ADJ', state: 'departed', lines: [{ orderId: 'o-adj', qty: 100 }] } as any);
+    state.fulfillment.customs.push({ id: 'cu-adj', code: 'CU-ADJ', shipmentId: 'sh-adj', orderId: 'o-adj', hsCode: '6203310000' } as any);
+    state.exportRebate = {
+      rates: [],
+      claims: [{
+        id: 'rc-adj', code: 'RC-ADJ', customsId: 'cu-adj', customsCode: 'CU-ADJ', declarationNo: 'D-ADJ',
+        shipmentId: 'sh-adj', shipmentCode: 'SH-ADJ', orderIds: ['o-adj'], hsCode: '6203310000', exportDate: '2026-10-10',
+        rateId: 'rt-1', rate: '13',
+        lines: [{ billId: 'bill-adj', billCode: 'AP-ADJ', invoiceNo: 'INV-ADJ', supplier: '工厂', invoiceDate: '2026-10-08', taxable: 5000, rebate: 650 }],
+        taxable: 5000, expected: 650,
+        approved: { date: '2026-10-15', amount: 650, ref: '批复', reason: '', at: ctx.now, actor: '财务' },
+        filedAt: '2026-10-12', batchRef: 'B1', fileIds: [], note: '', state: 'received',
+        receipts: [{ id: 'rr-1', receiptId: 'r-1', receiptCode: 'BR-1', date: '2026-10-18', amount: 500, at: ctx.now, actor: '财务' }],
+        settled: { date: '2026-10-20', reason: '少退 150 税务核定结清', at: ctx.now, actor: '财务' },
+        createdAt: ctx.now, actor: '财务',
+      }],
+    };
+    const r = orderActualCost(state, 'o-adj', 'period', '2026-10', '2026-10-24');
+    // 收入 = 10000 - 1000 (红冲) = 9000; 采购暂估 = 6000; 费用 = 200 (尾差) + 300 (坏账) = 500
+    // 不含退税毛利 = 9000 - 6000 - 500 = 2500; 已少收结清退税按实收 500 计入 -> 含退税毛利 = 3000
+    expect(r).toMatchObject({ status: 'ok', revenueCny: 9000, purchaseCny: 6000, expenseCny: 500, marginEx: 2500, marginIn: 3000 });
+    expect(r.rebate.used).toBe(500);
+  });
 });

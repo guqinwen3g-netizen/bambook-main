@@ -154,4 +154,33 @@ describe('Mist platform business evidence',()=>{
  });
  it('preserves business archive events without modifying authentication identity',()=>{const f=fixture();const r=run(f.state,{type:'platform.employee.save',payload:{name:'林',department:'业务',position:'跟单',contact:'',startDate:'2026-10-01',note:'入组记录',active:true}},f.c);expect(r.state.platform.employees[0].history[0].actor).toBe('业务员');expect(r.state.platform.employees[0]).not.toHaveProperty('permissions');expect(platformCommandPermission({type:'platform.employee.save',payload:{} as any})).toBe('hr:write');expect(platformCommandPermission({type:'platform.credit.refund',payload:{} as any})).toBe('invoices:reconcile');});
  it('does not resolve risk without first acknowledging it and providing evidence',()=>{const f=fixture();const rc={...f.c,authority:{...f.c.authority!,risk:{all:true,orders:true,customers:true}}};const r=run(f.state,{type:'platform.risk.save',payload:{orderId:f.orderId,title:'交期风险',level:'warning',basis:'厂方回复',owner:'业务员'}},rc);expect(()=>run(r.state,{type:'platform.risk.transition',payload:{id:r.result.id!,state:'Resolved',resolution:'done'}},rc)).toThrow(/先确认/);});
+ it('guards credit.apply against pending invoices and bankCharges/writeoffs, and validates optional accountId on credit.refund',()=>{
+  const f=approvedClaim('Allowance');
+  let r=run(f.state,{type:'platform.claim.execute',payload:{id:f.dispositionId,warehouseId:f.warehouseId}},f.c);
+  const credit=r.state.platform.credits[0];
+  // 1) 待财务确认发票不能抵扣
+  const pendingState=structuredClone(r.state);
+  pendingState.invoices.push({...pendingState.invoices[0],id:'inv-pending',code:'CI-PEND',financeStatus:'pending',amount:100,open:100});
+  expect(()=>run(pendingState,{type:'platform.credit.apply',payload:{creditId:credit.id,invoiceId:'inv-pending',amount:10}},f.c)).toThrow(/确认|作废/);
+  // 2) 已确认发票扣除银行扣费(15)与冲销(75)后，实际未结仅剩 10，抵扣 15 必须被拦截，抵扣 10 允许
+  const adjState=structuredClone(r.state);
+  const targetInv=adjState.invoices.find(i=>i.id===f.invoiceId)!;
+  targetInv.amount=100;targetInv.open=100;
+  targetInv.bankCharges=[{id:'bc-1',amount:15,date:'2026-10-13',reason:'银行扣费',at:f.c.now,actor:'财务'}];
+  targetInv.writeoffs=[{id:'wo-1',kind:'difference',amount:75,date:'2026-10-13',reason:'尾差核销',at:f.c.now,actor:'财务'}];
+  expect(()=>run(adjState,{type:'platform.credit.apply',payload:{creditId:credit.id,invoiceId:f.invoiceId,amount:15}},f.c)).toThrow(/超出发票或贷项余额/);
+  const applied=run(adjState,{type:'platform.credit.apply',payload:{creditId:credit.id,invoiceId:f.invoiceId,amount:10}},f.c);
+  expect(applied.state.platform.creditApplications).toHaveLength(1);
+  // 3) credit.refund 校验可选 accountId：错币种 / 已停用账户拒绝，同币种有效账户写入 payment.accountId
+  const refundBase=structuredClone(r.state);
+  refundBase.bankAccounts=[
+    {id:'ba-usd',code:'BA-USD',name:'美元户',bankName:'中行',accountNo:'111',currency:'USD',openingDate:'2026-01-01',openingBalance:1000},
+    {id:'ba-cny',code:'BA-CNY',name:'人民币户',bankName:'中行',accountNo:'222',currency:'CNY',openingDate:'2026-01-01',openingBalance:1000},
+    {id:'ba-closed',code:'BA-CLS',name:'停用美元户',bankName:'中行',accountNo:'333',currency:'USD',openingDate:'2026-01-01',openingBalance:1000,closed:{date:'2026-10-01',reason:'销户',at:'2026-10-01T00:00:00Z',actor:'财务'}},
+  ];
+  expect(()=>run(refundBase,{type:'platform.credit.refund',payload:{creditId:credit.id,amount:10,date:'2026-10-13',reference:'R1',accountId:'ba-cny'}},f.c)).toThrow(/币种/);
+  expect(()=>run(refundBase,{type:'platform.credit.refund',payload:{creditId:credit.id,amount:10,date:'2026-10-13',reference:'R2',accountId:'ba-closed'}},f.c)).toThrow(/销户|停用|关闭/);
+  const refunded=run(refundBase,{type:'platform.credit.refund',payload:{creditId:credit.id,amount:10,date:'2026-10-13',reference:'R3',accountId:'ba-usd'}},f.c);
+  expect(refunded.state.payments[0].accountId).toBe('ba-usd');
+ });
 });
