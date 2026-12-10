@@ -143,7 +143,7 @@ it('lists derived work from QC returns and rejected payment requests and opens t
   expect(host.querySelector('.mist-hero h2')?.textContent?.match(/QC-BACK/g)).toHaveLength(1);
   expect(host.querySelector('.mist-page-head')?.textContent).not.toContain('件来自审批、QC、出运或财务');
   await click(rows.find(row=>row.textContent?.includes('PR-BACK'))!);expect(go).toHaveBeenLastCalledWith('payment-vouchers','pr-back',{view:'payment-vouchers',id:'pr-back',section:'payables'});
-  await click(rows.find(row=>row.textContent?.includes('QC-BACK'))!);expect(go).toHaveBeenLastCalledWith('qc-workbench','qc-back',{view:'qc-workbench',id:'qc-back'});
+  await click(rows.find(row=>row.textContent?.includes('QC-BACK'))!);expect(go).toHaveBeenLastCalledWith('qc-workbench','qc-back',{view:'qc-workbench',id:'qc-back',detail:'full'});
 });
 
 
