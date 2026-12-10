@@ -24,6 +24,7 @@ import { ActionBar, DetailBlock, DetailBody, ListDetail, ListDetailPage, Preview
 import { FileName, PreviewButton } from '../../runtime/files';
 import { businessWhen } from './pageKit';
 import { FailureNotice } from '../../runtime/FailureNotice';
+import { LinkedEmailsBlock } from './LinkedEmailsBlock';
 
 /** 报价金额是十进制字符串；只在显示时加千分位，导出与计算仍用原值。 */
 const quoteMoney = (value: string) => { const n = Number(value); return value && Number.isFinite(n) ? n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : value; };
@@ -339,6 +340,7 @@ function QuotationDetail({ q, state, canMaintainCompany, all, day, me, can, canO
       </div>) : <span className="mist-muted">{uiText("尚未生成报价单。")}</span>}</div>
     </DetailBlock>
     <DetailBlock title={uiText("附件")}>{attachments}</DetailBlock>
+    <LinkedEmailsBlock state={state} link={{ kind: 'quotation', id: q.id }} defaultTo={(state.contacts || []).find(c => c.customerId === q.customerId && c.email)?.email || ''} defaultSubject={`${q.code}${customer ? ' · ' + customer : ''}`} extraLinks={q.customerId ? [{ kind: 'customer', id: q.customerId }] : []} />
     <DetailBlock title={uiText("处理记录")}>{history}</DetailBlock>
   </DetailBody>;
 }

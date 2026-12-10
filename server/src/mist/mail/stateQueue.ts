@@ -54,7 +54,16 @@ async function save(db: any, row: any, r: MailStateRecord, patch: Partial<MailSt
 }
 export async function mailStateRecords(db: any, workspaceId: string): Promise<MailStateRecord[]> {
   const rows = await db.mistCommandReceipt.findMany({ where: { workspaceId, inputHash: MAIL_STATE_HASH, requestId: { startsWith: MAIL_STATE_PREFIX }, OR: ['pending','running','failed','unknown','blocked'].map(phase=>({result:{path:[MAIL_STATE_FIELD,'phase'],equals:phase}})) }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
-  return rows.map(value).filter(active);
+  const out: MailStateRecord[] = [];
+  for (const row of rows) {
+    try {
+      const record = value(row);
+      if (active(record)) out.push(record);
+    } catch {
+      console.warn('[mail-state] skipping invalid record', { workspaceId, requestId: row?.requestId });
+    }
+  }
+  return out;
 }
 export async function taskHasPendingMail(db:any,workspaceId:string,taskId:string){
   const rows=await db.mistCommandReceipt.findMany({where:{workspaceId,inputHash:MAIL_STATE_HASH,AND:[{OR:[{result:{path:[MAIL_STATE_FIELD,'sourceTasks',taskId],equals:true}},{result:{path:[MAIL_STATE_FIELD,'sourceTaskId'],equals:taskId}},{result:{path:[MAIL_STATE_FIELD,'authority','agentTaskLease','taskId'],equals:taskId}}]},{OR:['pending','running','failed','unknown','blocked'].map(phase=>({result:{path:[MAIL_STATE_FIELD,'phase'],equals:phase}}))}]},take:1});return rows.length>0;
@@ -73,9 +82,75 @@ export async function pendingMailFields(db: any, workspaceId: string, exclude?: 
   }
   return out;
 }
-export async function enqueueMailState(db: any, workspace: { id: string; state: MistState }, after: MistState, command: any, actor: TokenPayload, prior: TokenPayload, now: number,originTaskId?:string) {
-  if (!['email.flag', 'email.move', 'email.state.retry'].includes(command?.type)) return false;
-  const observedTaskId=originTaskId??(prior as AgentActor).agentTaskLease?.taskId;
+export const MAIL_STATE_MAX_FAILURES = 20;
+
+async function enqueueSingleOperation(
+  db: any,
+  workspaceId: string,
+  a: MistState['email']['accounts'][number],
+  m: MistState['email']['messages'][number],
+  operation: MailStateOperation,
+  records: MailStateRecord[],
+  accountCounts: Map<string, number>,
+  actor: TokenPayload,
+  prior: TokenPayload,
+  now: number,
+  observedTaskId?: string,
+) {
+  const rows = records.filter(r => r.messageId === m.id);
+  const field = operation.kind === 'move' ? 'folder' : operation.flag;
+  const superseded: MailStateRecord[] = [];
+  for (const candidate of rows.filter(r => mailStateField(r) === field)) {
+    const current = await readMailState(db, workspaceId, candidate.id), old = current.record;
+    if (!active(old)) continue;
+    if (field === 'folder' && (old.phase === 'running' || old.phase === 'unknown' || (old.attempt?.issued && !old.attempt.confirmedNotApplied) || old.attempt?.result)) fail('MAIL_STATE_PENDING', '先核对上一项移动的结果，再继续移动', 409);
+    superseded.push(old);
+    await save(db, current.row, current.record, { phase: 'superseded', nextRunAt: 0 });
+    const idx = records.findIndex(r => r.id === old.id);
+    if (idx >= 0) records.splice(idx, 1);
+    accountCounts.set(a.id, Math.max(0, (accountCounts.get(a.id) || 0) - 1));
+  }
+  if ((accountCounts.get(a.id) || 0) >= 500 && !rows.length) fail('MAIL_STATE_LIMIT', '待同步操作过多，请先处理同步异常', 409);
+  const id = randomUUID(), source = m.source || 1, valid = source === (a.sourceGeneration || 1) && !!a.credentialSet;
+  const r: MailStateRecord = { schemaVersion: 1, id, workspaceId, accountId: a.id, messageId: m.id, source, sourceHash: receiveSource(a), initiatorId: actor.userId,
+    authority: authority(actor, prior), authorizedAt: now, ...taskObservers(observedTaskId, superseded), operation, phase: valid ? 'pending' : 'blocked', version: 1, createdAt: new Date(now).toISOString(), nextRunAt: valid ? now : 0, failures: 0,
+    ...(!valid ? { error: source !== (a.sourceGeneration || 1) ? '这是旧来源邮件，请在原邮箱处理' : '邮箱未连接，请重新绑定凭据' } : {}) };
+  await db.mistCommandReceipt.create({ data: { id: randomUUID(), workspaceId, requestId: MAIL_STATE_PREFIX + id, actorId: r.initiatorId, inputHash: MAIL_STATE_HASH, expectedRevision: 0, createdAt: new Date(r.createdAt), result: { revision: 0, [MAIL_STATE_FIELD]: r } } });
+  records.push(r);
+  accountCounts.set(a.id, (accountCounts.get(a.id) || 0) + 1);
+}
+
+export async function enqueueMailState(db: any, workspace: { id: string; state: MistState }, after: MistState, command: any, actor: TokenPayload, prior: TokenPayload, now: number, originTaskId?: string) {
+  if (!['email.flag', 'email.move', 'email.bulk', 'email.state.retry'].includes(command?.type)) return false;
+  const observedTaskId = originTaskId ?? (prior as AgentActor).agentTaskLease?.taskId;
+  if (command.type === 'email.bulk') {
+    const action = command.payload?.action;
+    if (!['read', 'unread', 'archive', 'trash', 'restore'].includes(action)) return false;
+    const rawIds: unknown[] = Array.isArray(command.payload?.ids) ? command.payload.ids : [];
+    const ids: string[] = [...new Set<string>(rawIds.map(x => String(x)))];
+    if (!ids.length) return false;
+    const records = await mailStateRecords(db, workspace.id);
+    const accountCounts = new Map<string, number>();
+    for (const r of records) accountCounts.set(r.accountId, (accountCounts.get(r.accountId) || 0) + 1);
+    const beforeMap = new Map((workspace.state.email?.messages || []).map(m => [m.id, m]));
+    let queued = 0;
+    for (const id of ids) {
+      const m = after.email.messages.find(row => row.id === id), a = m && after.email.accounts.find(acc => acc.id === m.accountId);
+      if (!m || !a || m.example || a.example || !m.remote) continue;
+      const beforeMsg = beforeMap.get(id);
+      let operation: MailStateOperation;
+      if (action === 'read' || action === 'unread') {
+        if (beforeMsg && beforeMsg.read === m.read) continue;
+        operation = { kind: 'flag', flag: 'read', value: m.read };
+      } else {
+        if (beforeMsg && beforeMsg.folder === m.folder) continue;
+        operation = { kind: 'move', folder: m.folder };
+      }
+      await enqueueSingleOperation(db, workspace.id, a, m, operation, records, accountCounts, actor, prior, now, observedTaskId);
+      queued++;
+    }
+    return queued > 0;
+  }
   const m = after.email.messages.find(m => m.id === command.payload.id), a = m && after.email.accounts.find(a => a.id === m.accountId);
   if (!m || !a || m.example || a.example || !m.remote) return false;
   const records = await mailStateRecords(db, workspace.id);
@@ -87,25 +162,14 @@ export async function enqueueMailState(db: any, workspace: { id: string; state: 
     if (!a.credentialSet) fail('MAIL_CREDENTIAL_MISSING', '请先重新连接邮箱', 422);
     const current = await readMailState(db, workspace.id, retry.id);
     if (current.record.phase === 'running' || !active(current.record)) return false;
-    await save(db, current.row, current.record, { phase: 'pending', acceptRemote:command.payload.acceptRemote===true, authority: authority(actor, prior), authorizedAt: now,...taskObservers(observedTaskId,[current.record]), nextRunAt: now, error: undefined, retries: [...(retry.retries || []), { actorId: actor.userId, at: now }].slice(-20) });
+    await save(db, current.row, current.record, { phase: 'pending', acceptRemote:command.payload.acceptRemote===true, authority: authority(actor, prior), authorizedAt: now,...taskObservers(observedTaskId,[current.record]), nextRunAt: now, failures: 0, error: undefined, retries: [...(retry.retries || []), { actorId: actor.userId, at: now }].slice(-20) });
     return true;
   }
   if (command.type === 'email.flag' && command.payload.flag === 'important') return false;
   const operation: MailStateOperation = command.type === 'email.flag' ? { kind: 'flag', flag: command.payload.flag, value: !!command.payload.value } : { kind: 'move', folder: m.folder };
-  const field = operation.kind === 'move' ? 'folder' : operation.flag;
-  const superseded:MailStateRecord[]=[];
-  for (const candidate of rows.filter(r => mailStateField(r) === field)) {
-    const current = await readMailState(db, workspace.id, candidate.id), old = current.record;
-    if (!active(old)) continue;
-    if (field === 'folder' && (old.phase === 'running' || old.phase === 'unknown' || (old.attempt?.issued && !old.attempt.confirmedNotApplied) || old.attempt?.result)) fail('MAIL_STATE_PENDING', '先核对上一项移动的结果，再继续移动', 409);
-    superseded.push(old);await save(db, current.row, current.record, { phase: 'superseded', nextRunAt: 0 });
-  }
-  if (records.filter(r=>r.accountId===a.id).length >= 500 && !rows.length) fail('MAIL_STATE_LIMIT', '待同步操作过多，请先处理同步异常', 409);
-  const id = randomUUID(), source = m.source || 1, valid = source === (a.sourceGeneration || 1) && a.credentialSet;
-  const r: MailStateRecord = { schemaVersion: 1, id, workspaceId: workspace.id, accountId: a.id, messageId: m.id, source, sourceHash: receiveSource(a), initiatorId: actor.userId,
-    authority: authority(actor, prior), authorizedAt: now,...taskObservers(observedTaskId,superseded), operation, phase: valid ? 'pending' : 'blocked', version: 1, createdAt: new Date(now).toISOString(), nextRunAt: valid ? now : 0, failures: 0,
-    ...(!valid ? { error: source !== (a.sourceGeneration || 1) ? '这是旧来源邮件，请在原邮箱处理' : '邮箱未连接，请重新绑定凭据' } : {}) };
-  await db.mistCommandReceipt.create({ data: { id: randomUUID(), workspaceId: workspace.id, requestId: MAIL_STATE_PREFIX + id, actorId: r.initiatorId, inputHash: MAIL_STATE_HASH, expectedRevision: 0, createdAt: new Date(r.createdAt), result: { revision: 0, [MAIL_STATE_FIELD]: r } } });
+  const accountCounts = new Map<string, number>();
+  for (const r of records) accountCounts.set(r.accountId, (accountCounts.get(r.accountId) || 0) + 1);
+  await enqueueSingleOperation(db, workspace.id, a, m, operation, records, accountCounts, actor, prior, now, observedTaskId);
   return true;
 }
 export async function mailStateViews(db: any, workspaceId: string, state: MistState, actor: TokenPayload): Promise<MailStateView[]> {
@@ -119,8 +183,26 @@ export async function mailStateViews(db: any, workspaceId: string, state: MistSt
   });
 }
 export async function dueMailState(db: any, now: number, take = 2): Promise<MailStateRecord[]> {
-  const rows = await db.mistCommandReceipt.findMany({ where: { inputHash: MAIL_STATE_HASH, requestId: { startsWith: MAIL_STATE_PREFIX }, AND: [{ OR: [{ result: { path: [MAIL_STATE_FIELD, 'phase'], equals: 'pending' } }, { result: { path: [MAIL_STATE_FIELD, 'phase'], equals: 'running' } }] }, { result: { path: [MAIL_STATE_FIELD, 'nextRunAt'], lte: now } }] }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take });
-  return rows.map(value);
+  if (take <= 0) return [];
+  const candidateLimit = Math.min(200, Math.max(take * 10, 20));
+  const rows = await db.mistCommandReceipt.findMany({ where: { inputHash: MAIL_STATE_HASH, requestId: { startsWith: MAIL_STATE_PREFIX }, AND: [{ OR: [{ result: { path: [MAIL_STATE_FIELD, 'phase'], equals: 'pending' } }, { result: { path: [MAIL_STATE_FIELD, 'phase'], equals: 'running' } }] }, { result: { path: [MAIL_STATE_FIELD, 'nextRunAt'], lte: now } }] }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take: candidateLimit });
+  const valid: MailStateRecord[] = [];
+  for (const row of rows) {
+    try {
+      const record = value(row);
+      if (['pending', 'running'].includes(record.phase) && record.nextRunAt <= now) valid.push(record);
+    } catch { /* skip corrupt head-of-queue rows so healthy accounts are never starved */ }
+  }
+  valid.sort((a, b) => a.nextRunAt - b.nextRunAt || a.createdAt.localeCompare(b.createdAt));
+  // Prefer distinct accounts in one batch so a busy/failing account never starves other accounts.
+  const picked: MailStateRecord[] = [], seenAccounts = new Set<string>(), deferred: MailStateRecord[] = [];
+  for (const record of valid) {
+    const accountKey = `${record.workspaceId}:${record.accountId}`;
+    if (!seenAccounts.has(accountKey)) { seenAccounts.add(accountKey); picked.push(record); if (picked.length >= take) return picked; }
+    else deferred.push(record);
+  }
+  for (const record of deferred) { picked.push(record); if (picked.length >= take) break; }
+  return picked;
 }
 export async function claimMailState(db: any, job: MailStateRecord, leaseId: string, expiresAt: number, now: number) {
   const { row, record } = await readMailState(db, job.workspaceId, job.id);
@@ -141,7 +223,10 @@ export async function failMailState(db: any, job: MailStateRecord, phase: 'pendi
   const { row, record } = await readMailState(db, job.workspaceId, job.id);
   if (!active(record) || record.leaseId !== job.leaseId) return;
   const failures = record.failures + 1;
-  return save(db, row, record, { phase, error, failures, ...(confirmedNotApplied && record.attempt ? {attempt:{...record.attempt,confirmedNotApplied:true}} : {}), leaseId: undefined, nextRunAt: phase === 'pending' ? now + Math.min(30 * 60_000, 5 * 60_000 * 2 ** Math.min(failures - 1, 3)) : 0 });
+  const blockedByLimit = phase === 'pending' && failures >= MAIL_STATE_MAX_FAILURES;
+  const nextPhase = blockedByLimit ? 'blocked' : phase;
+  const nextError = blockedByLimit ? `连续同步失败已达 ${MAIL_STATE_MAX_FAILURES} 次，已暂停同步，请核对后重试（${error}）` : error;
+  return save(db, row, record, { phase: nextPhase, error: nextError, failures, ...(confirmedNotApplied && record.attempt ? {attempt:{...record.attempt,confirmedNotApplied:true}} : {}), leaseId: undefined, nextRunAt: nextPhase === 'pending' ? now + Math.min(30 * 60_000, 5 * 60_000 * 2 ** Math.min(failures - 1, 3)) : 0 });
 }
 export async function completeMailState(db: any, workspaceId: string, operationId: string, attemptId: string, observation: MailStateObservation, leaseId: string) {
   const { row, record } = await readMailState(db, workspaceId, operationId);

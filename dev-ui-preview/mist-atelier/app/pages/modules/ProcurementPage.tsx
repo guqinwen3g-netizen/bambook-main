@@ -33,6 +33,7 @@ import { purchaseTransferBlocker, readRfqs } from '../../../../../server/src/sha
 import { parsePurchaseContent, purchaseChoices, purchaseContent, sourceOrderBlocker } from './purchaseContent';
 import { CURRENCIES, SUPPLIER_PAYMENT_TERMS, UNITS } from '../../runtime/tradeOptions';
 import { businessWhen } from './pageKit';
+import { LinkedEmailsBlock } from './LinkedEmailsBlock';
 import { usePageFailure } from '../../runtime/errorPresentation';
 import { relationHoldReason } from '../../../../../server/src/shared/mistRelationHold';
 import { View as AppView } from '../../../../../types';
@@ -644,6 +645,11 @@ function PurchaseDetail({ purchase: p, state, incoming, day, me, can, canSeePric
     {!!p.amendments?.length && <RecordDisclosure title="合同变更">
       <Timeline events={p.amendments.slice().reverse().map(a => ({ who: a.decision?.actor || a.requester, when: shortWhen(a.decision?.at || a.withdrawnAt || a.submittedAt), text: <><div>{uiText(AMENDMENT_STATE[a.state])} · {purchaseAmendmentText(p, a)}</div><div>{a.reason}</div>{a.decision && <div>{a.decision.note}</div>}<RecordFiles ids={a.fileIds} /></> }))} />
     </RecordDisclosure>}
+    {(() => {
+      const sup = (state.market?.suppliers || []).find(s => s.id === p.supplierId || s.name === p.supplier);
+      const email = (sup?.contacts || []).find(c => c.primary && c.email)?.email || (sup?.contacts || []).find(c => c.email)?.email || '';
+      return <LinkedEmailsBlock state={state} link={{ kind: 'purchase', id: p.id }} defaultTo={email} defaultSubject={`${p.code} · ${p.supplier}`} extraLinks={sup ? [{ kind: 'supplier', id: sup.id }] : []} />;
+    })()}
     <RecordDisclosure title="处理记录"><Events entity="procurement" id={p.id} /></RecordDisclosure>
   </DetailBody>;
 }

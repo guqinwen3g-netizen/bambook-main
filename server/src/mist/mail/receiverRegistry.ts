@@ -10,6 +10,10 @@ export const RECEIVING_HASH = 'mist-mail-receiving:v1';
 export const RECEIVING_FIELD = '__mailReceiving';
 export const RECEIVE_INTERVAL_MS = 5 * 60_000;
 export const RECEIVE_LEASE_MS = 120_000;
+export const RECEIVE_MAX_FAILURES = 20;
+const ALLOWED_RECEIVING_CEILING = new Set(['emails:read', 'emails:write', 'emails:admin']);
+const canManageReceiving = (account: EmailAccount, actor: TokenPayload) =>
+  !account.example && !account.removed && hasScope(actor, 'emails:write') && (actor.userId === account.ownerId || (account.kind === 'shared' && hasScope(actor, 'emails:admin')));
 type Problem = { code: string; message: string };
 export type ReceiveAuthority = {
   ownerId: string; companyId?: string; issuedAt: number;
@@ -62,19 +66,20 @@ function base(workspaceId: string, account: EmailAccount, now: number): Receivin
   return { schemaVersion: 1, workspaceId, accountId: account.id, ownerId: account.ownerId!, sourceHash: receiveSource(account), version: 0, enabled: false, createdAt: new Date(now).toISOString(), nextRunAt: 0, failures: 0, pending: 0 };
 }
 export function receivingView(value: ReceivingRecord | null, account: EmailAccount, actor: TokenPayload, now: number): MailReceivingView {
-  const validSource = !value || value.ownerId === account.ownerId && value.sourceHash === receiveSource(account);
-  const ready = !account.example && !!account.transport && !!account.credentialSet;
+  const validSource = !value || (value.sourceHash === receiveSource(account) && (value.ownerId === account.ownerId || account.kind === 'shared'));
+  const ready = !account.example && !account.removed && !!account.transport && !!account.credentialSet;
   const problem = !validSource ? changed : value?.blocked ?? null;
   const enabled = !!value?.enabled && validSource && ready;
+  const manageable = canManageReceiving(account, actor);
   return { accountId: account.id, version: value?.version ?? 0, enabled,
     state: problem ? 'blocked' : !enabled ? 'off' : value?.lease && value.lease.kind !== 'state' && value.lease.expiresAt > now ? 'running' : value?.error ? 'retrying' : 'waiting',
-    canEnable: ready && actor.userId === account.ownerId && hasScope(actor, 'emails:write'),
-    canDisable: actor.userId === account.ownerId && hasScope(actor, 'emails:write'),
+    canEnable: ready && manageable,
+    canDisable: manageable,
     lastAttemptAt: value?.lastAttemptAt ? new Date(value.lastAttemptAt).toISOString() : null,
     lastSuccessAt: value?.lastSuccessAt ? new Date(value.lastSuccessAt).toISOString() : null,
     nextRunAt: enabled && value?.nextRunAt ? new Date(value.nextRunAt).toISOString() : null,
     pending: value?.pending ?? 0, error: problem ?? value?.error ?? null,
-    ...(actor.userId===account.ownerId&&value?.lastRequestId?{lastChangeId:value.lastRequestId}:{}) };
+    ...(manageable && value?.lastRequestId ? { lastChangeId: value.lastRequestId } : {}) };
 }
 async function event(db: any, value: ReceivingRecord, actorId: string, action: 'enabled' | 'disabled' | 'blocked', requestId: string, now: number) {
   const suffix = createHash('sha256').update(requestId).digest('hex').slice(0, 32);
@@ -84,7 +89,8 @@ async function event(db: any, value: ReceivingRecord, actorId: string, action: '
   await db.mistCommandReceipt.create({ data: { id: randomUUID(), workspaceId: value.workspaceId, requestId: id, actorId, inputHash: 'mist-mail-receiving-event:v1', expectedRevision: 0, result: { revision: 0, accountId: value.accountId, action, at: new Date(now).toISOString(), ownerId: value.ownerId, version: value.version }, createdAt: new Date(now) } });
 }
 export async function setReceiving(db: any, actor: TokenPayload, workspaceId: string, account: EmailAccount, input: Record<string, unknown>, now: number, companyId?: string) {
-  if (account.example || actor.userId !== account.ownerId) fail('FORBIDDEN', '只有邮箱接入人可以设置自动收件', 403);
+  const adminShared = account.kind === 'shared' && hasScope(actor, 'emails:admin');
+  if (account.example || account.removed || (actor.userId !== account.ownerId && !adminShared)) fail('FORBIDDEN', '只有邮箱接入人可以设置自动收件', 403);
   if (Object.keys(input).some(k => !['enabled', 'version', 'requestId','sourceGeneration'].includes(k)) || typeof input.enabled !== 'boolean' || !Number.isSafeInteger(input.version) || !Number.isSafeInteger(input.sourceGeneration) || Number(input.sourceGeneration)<1 || typeof input.requestId !== 'string' || !input.requestId || input.requestId.trim() !== input.requestId || input.requestId.length > 116) fail('INVALID_INPUT', '自动收件设置无效', 400);
   const { row, value } = await receivingRecord(db, workspaceId, account.id), c = value ?? base(workspaceId, account, now);
   if (c.lastRequestId === input.requestId) {
@@ -96,18 +102,20 @@ export async function setReceiving(db: any, actor: TokenPayload, workspaceId: st
   if (input.enabled&&input.version !== c.version) fail('MAIL_RECEIVING_CHANGED', '收件状态已变化，请核对后重试', 409);
   if(input.enabled&&input.sourceGeneration!==(account.sourceGeneration||1))fail('MAIL_SOURCE_CHANGED','邮箱设置已变化，请核对后重新开启',409);
   if (input.enabled && (!account.transport || !account.credentialSet)) fail('MAIL_CREDENTIAL_MISSING', '请先绑定邮箱凭据', 422);
-  const next: ReceivingRecord = { ...c, ownerId: account.ownerId!, sourceHash: receiveSource(account), version: c.version + 1, enabled: input.enabled, nextRunAt: input.enabled ? now : 0, failures: 0, pending: 0, blocked: undefined, error: undefined, lastRequestId: input.requestId as string, lastExpectedVersion: input.version as number, lastEnabled: input.enabled,lastSourceGeneration:input.sourceGeneration as number,
-    authority: input.enabled ? { ownerId: actor.userId, ...(companyId ? { companyId } : {}), issuedAt: now, ...(actor.credentialVersion ? { credentialVersion: actor.credentialVersion } : {}), ceiling: ['emails:read', 'emails:write'].filter(p => hasScope(actor, p as any)) } : undefined,
+  const ceiling = ['emails:read', 'emails:write', ...(adminShared ? ['emails:admin'] : [])].filter(p => hasScope(actor, p as any));
+  const next: ReceivingRecord = { ...c, ownerId: actor.userId, sourceHash: receiveSource(account), version: c.version + 1, enabled: input.enabled, nextRunAt: input.enabled ? now : 0, failures: 0, pending: 0, blocked: undefined, error: undefined, lastRequestId: input.requestId as string, lastExpectedVersion: input.version as number, lastEnabled: input.enabled,lastSourceGeneration:input.sourceGeneration as number,
+    authority: input.enabled ? { ownerId: actor.userId, ...(companyId ? { companyId } : {}), issuedAt: now, ...(actor.credentialVersion ? { credentialVersion: actor.credentialVersion } : {}), ceiling } : undefined,
     lease: c.lease?.background ? undefined : c.lease };
   await event(db, next, actor.userId, input.enabled ? 'enabled' : 'disabled', input.requestId as string, now);
   await save(db, row, value, next);
   return receivingView(next, account, actor, now);
 }
 export async function claimReceiving(db: any, actor: TokenPayload, workspaceId: string, account: EmailAccount, now: number, background: boolean, leaseMs: number, expected?: ReceivingJob, kind: 'receive' | 'state' = 'receive') {
-  if (account.example || !account.ownerId || !account.transport || !account.credentialSet) fail('MAIL_CREDENTIAL_MISSING', '请先绑定邮箱凭据', 422);
+  if (account.example || account.removed || !account.ownerId || !account.transport || !account.credentialSet) fail('MAIL_CREDENTIAL_MISSING', '请先绑定邮箱凭据', 422);
   const { row, value } = await receivingRecord(db, workspaceId, account.id), c = value ?? base(workspaceId, account, now), sourceHash = receiveSource(account);
-  const sameSource = c.ownerId === account.ownerId && c.sourceHash === sourceHash;
-  if (background && (!sameSource || !c.enabled || !c.authority || c.authority.ownerId !== actor.userId || expected?.version !== c.version || c.nextRunAt > now)) fail('MAIL_RECEIVING_CHANGED', '自动收件授权已变化', 409);
+  const sameSource = c.sourceHash === sourceHash && (c.ownerId === account.ownerId || account.kind === 'shared');
+  const authorizedForBackground = actor.userId === account.ownerId || (account.kind === 'shared' && hasScope(actor, 'emails:admin'));
+  if (background && (!sameSource || !c.enabled || !c.authority || c.authority.ownerId !== actor.userId || !authorizedForBackground || expected?.version !== c.version || c.nextRunAt > now)) fail('MAIL_RECEIVING_CHANGED', '自动收件授权已变化', 409);
   if (sameSource && c.lease && c.lease.expiresAt > now) fail('MAIL_BUSY', '该邮箱正在同步，请稍后核对', 409);
   const lease: MailSyncLease = { id: randomUUID(), workspaceId, accountId: account.id, actorId: actor.userId, sourceHash, background, expiresAt: now + leaseMs, kind, stateCursor: c.stateCursor || 0 };
   const next: ReceivingRecord = { ...c, ...(!sameSource ? { enabled: false, authority: undefined, blocked: changed, sourceHash, ownerId: account.ownerId } : {}), version: c.version + 1, lease, ...(kind === 'receive' ? {lastAttemptAt:now,nextRunAt:c.enabled && sameSource ? lease.expiresAt : 0} : {}) };
@@ -117,7 +125,7 @@ export async function claimReceiving(db: any, actor: TokenPayload, workspaceId: 
 export async function assertReceivingLease(db: any, actor: TokenPayload, lease: MailSyncLease, workspace: { id: string; state: { email?: { accounts: EmailAccount[] } } }, now: number, lock = false) {
   const { row, value: c } = await receivingRecord(db, lease.workspaceId, lease.accountId);
   const account = workspace.state.email?.accounts.find(a => a.id === lease.accountId);
-  if (workspace.id !== lease.workspaceId || !account || !account.credentialSet || account.example || !emailAccountAccessible(account, actor.userId) || !c?.lease || c.lease.id !== lease.id || c.lease.actorId !== actor.userId || c.lease.expiresAt <= now || receiveSource(account) !== lease.sourceHash || c.sourceHash !== lease.sourceHash || lease.background && !c.enabled) fail('MAIL_SYNC_STOPPED', '收件操作已停止或邮箱授权已变化', 409);
+  if (workspace.id !== lease.workspaceId || !account || account.removed || !account.credentialSet || account.example || !emailAccountAccessible(account, actor.userId) || !c?.lease || c.lease.id !== lease.id || c.lease.actorId !== actor.userId || c.lease.expiresAt <= now || receiveSource(account) !== lease.sourceHash || c.sourceHash !== lease.sourceHash || lease.background && !c.enabled) fail('MAIL_SYNC_STOPPED', '收件操作已停止或邮箱授权已变化', 409);
   if (lock) {
     const touched = await db.mistCommandReceipt.updateMany({ where: { id: row.id, workspaceId: lease.workspaceId, inputHash: RECEIVING_HASH, result: { path: [RECEIVING_FIELD, 'version'], equals: c.version } }, data: { result: { revision: 0, [RECEIVING_FIELD]: c } } });
     if (touched.count !== 1) fail('MAIL_SYNC_STOPPED', '收件操作已停止，请核对邮箱状态', 409);
@@ -128,10 +136,17 @@ export async function finishReceiving(db: any, lease: MailSyncLease, outcome: { 
   if (!c || c.lease?.id !== lease.id) return;
   if (lease.kind === 'state') { await save(db, row, c, {...c,version:c.version+1,lease:undefined}); return; }
   const failures = outcome.ok ? 0 : c.failures + 1;
+  const blockedByLimit = !outcome.ok && !outcome.block && failures >= RECEIVE_MAX_FAILURES;
+  const shouldBlock = !!outcome.block || blockedByLimit;
+  const blockProblem: Problem | undefined = shouldBlock
+    ? blockedByLimit
+      ? { code: outcome.error?.code || 'MAIL_RECEIVE_REPEATED_FAILURE', message: `连续收信失败已达 ${RECEIVE_MAX_FAILURES} 次，自动收件已暂停，请检查邮箱设置后重新开启` }
+      : outcome.error ?? { code: 'MAIL_AUTH_CHANGED', message: '邮箱授权已失效，请重新绑定并开启自动收件' }
+    : undefined;
   const delay = outcome.ok ? outcome.pending ? Math.min(intervalMs, 5000) : intervalMs : Math.min(30 * 60_000, intervalMs * 2 ** Math.min(failures - 1, 6));
   const next: ReceivingRecord = { ...c, version: c.version + 1, lease: undefined, failures, ...(outcome.stateCursor !== undefined ? {stateCursor:outcome.stateCursor} : {}), pending: outcome.pending ?? 0, ...(outcome.ok ? { lastSuccessAt: now, error: undefined } : { error: outcome.error ?? { code: 'MAIL_RECEIVE_FAILED', message: '暂时无法收信，将自动重试' } }),
-    ...(outcome.block ? { enabled: false, authority: undefined, blocked: outcome.error ?? { code: 'MAIL_AUTH_CHANGED', message: '邮箱授权已失效，请重新绑定并开启自动收件' } } : {}), nextRunAt: c.enabled && !outcome.block ? now + delay : 0 };
-  if (outcome.block && c.enabled) await event(db, next, c.ownerId, 'blocked', lease.id, now);
+    ...(shouldBlock ? { enabled: false, authority: undefined, blocked: blockProblem } : {}), nextRunAt: c.enabled && !shouldBlock ? now + delay : 0 };
+  if (shouldBlock && c.enabled) await event(db, next, c.ownerId, 'blocked', lease.id, now);
   await save(db, row, c, next);
 }
 export async function blockReceiving(db: any, job: ReceivingJob, problem: Problem, now: number) {
@@ -147,10 +162,16 @@ export async function invalidateReceiving(db: any, workspaceId: string, accountI
   await save(db, row, c, next);
 }
 export async function dueReceiving(db: any, now: number, take: number): Promise<ReceivingJob[]> {
-  const rows = await db.mistCommandReceipt.findMany({ where: { inputHash: RECEIVING_HASH, requestId: { startsWith: RECEIVING_PREFIX }, AND: [{ result: { path: [RECEIVING_FIELD, 'enabled'], equals: true } }, { result: { path: [RECEIVING_FIELD, 'nextRunAt'], lte: now } }] }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take });
-  return rows.flatMap((row: any) => {
+  if (take <= 0) return [];
+  const candidateLimit = Math.min(200, Math.max(take * 10, 20));
+  const rows = await db.mistCommandReceipt.findMany({ where: { inputHash: RECEIVING_HASH, requestId: { startsWith: RECEIVING_PREFIX }, AND: [{ result: { path: [RECEIVING_FIELD, 'enabled'], equals: true } }, { result: { path: [RECEIVING_FIELD, 'nextRunAt'], lte: now } }] }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take: candidateLimit });
+  const valid: Array<{ nextRunAt: number; lastAttemptAt: number; job: ReceivingJob }> = [];
+  for (const row of rows) {
     const c = row.result?.[RECEIVING_FIELD] as ReceivingRecord;
-    if (c?.schemaVersion !== 1 || row.workspaceId !== c.workspaceId || row.actorId !== c.ownerId || typeof c.accountId!=='string' || !/^[A-Za-z0-9-]{1,120}$/.test(c.accountId) || row.requestId !== key(c.accountId) || !c.enabled || !c.authority || c.authority.ownerId !== c.ownerId || !Number.isSafeInteger(c.version) || !Number.isFinite(c.authority.issuedAt) || c.authority.issuedAt>now+30_000 || !Array.isArray(c.authority.ceiling) || !c.authority.ceiling.includes('emails:write') || c.authority.ceiling.some(s=>!['emails:read','emails:write'].includes(s))) return [];
-    return [{ workspaceId: c.workspaceId, accountId: c.accountId, version: c.version, authority: c.authority }];
-  });
+    if (c?.schemaVersion !== 1 || row.workspaceId !== c.workspaceId || row.actorId !== c.ownerId || typeof c.accountId !== 'string' || !/^[A-Za-z0-9-]{1,120}$/.test(c.accountId) || row.requestId !== key(c.accountId) || !c.enabled || !c.authority || c.authority.ownerId !== c.ownerId || !Number.isSafeInteger(c.version) || !Number.isFinite(c.authority.issuedAt) || c.authority.issuedAt > now + 30_000 || !Array.isArray(c.authority.ceiling) || !c.authority.ceiling.includes('emails:write') || c.authority.ceiling.some(s => !ALLOWED_RECEIVING_CEILING.has(s))) continue;
+    if (c.lease && c.lease.expiresAt > now) continue;
+    valid.push({ nextRunAt: Number(c.nextRunAt) || 0, lastAttemptAt: Number(c.lastAttemptAt) || 0, job: { workspaceId: c.workspaceId, accountId: c.accountId, version: c.version, authority: c.authority } });
+  }
+  valid.sort((a, b) => a.nextRunAt - b.nextRunAt || a.lastAttemptAt - b.lastAttemptAt);
+  return valid.slice(0, take).map(item => item.job);
 }

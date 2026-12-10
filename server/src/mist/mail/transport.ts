@@ -7,7 +7,7 @@ import type { MistMailSecret } from './credentials';
 
 /** 远端文件夹与 IMAP 会话；接口刻意很小，测试可注入假实现，生产走 imap-simple / nodemailer。 */
 export type MailFolderInfo = { path: string; attribs: string[] };
-export type MailFetched = { uid: number; seen: boolean; starred?: boolean; raw: Buffer };
+export type MailFetched = { uid: number; seen: boolean; starred?: boolean; raw: Buffer; omitted?: string; size?: number };
 export type MailMetadata = { uid: number; seen: boolean; starred: boolean };
 export interface MailImapSession {
   folders(): Promise<MailFolderInfo[]>;
@@ -41,8 +41,8 @@ export function smtpRejectedReplies(source: any): Array<{ address: string; reply
  */
 export type MailConnectTarget = EmailTransport & { imapServername?: string; smtpServername?: string };
 export interface MailTransport {
-  imap(config: MailConnectTarget, secret: MistMailSecret, insecureTls: boolean): Promise<MailImapSession>;
-  smtpVerify(config: MailConnectTarget, secret: MistMailSecret, insecureTls: boolean): Promise<void>;
+  imap(config: MailConnectTarget, secret: MistMailSecret, insecureTls: boolean, signal?: AbortSignal): Promise<MailImapSession>;
+  smtpVerify(config: MailConnectTarget, secret: MistMailSecret, insecureTls: boolean, signal?: AbortSignal): Promise<void>;
   smtpSend(config: MailConnectTarget, secret: MistMailSecret, insecureTls: boolean, envelope: { from: string; to: string[] }, raw: Buffer): Promise<MailSendResult>;
 }
 
@@ -69,32 +69,86 @@ function flatten(boxes: Record<string, any>, prefix = '', out: MailFolderInfo[] 
 }
 export const MAIL_FETCH_MAX_BYTES=64*1024*1024;
 const SEEN = '\\Seen';
+const OVERSIZED_OMITTED = '邮件原件超过 64MiB 上限，未下载正文与附件，请在原邮箱中查看';
+const TRANSIENT_CONNECT_CODES = new Set(['ECONNRESET', 'ETIMEDOUT', 'ECONNECTION', 'EAI_AGAIN', 'ECONNREFUSED', 'EPIPE', 'ENOTFOUND']);
+export const MAIL_CONNECT_RETRY_DELAYS_MS = [150, 300] as const;
+
+function isTransientConnectError(error: any, requirePreDataStage = false): boolean {
+  if (!error) return false;
+  if (requirePreDataStage && error.mailStage !== 'connect') return false;
+  const code = String(error.code || ''), detail = String(error.message || ''), text = String(error.textCode || error.source || '');
+  if (code === 'EAUTH' || /AUTHENTICATIONFAILED|authentication/i.test(text)) return false;
+  if (/SELF_SIGNED|CERT|UNABLE_TO_VERIFY|DEPTH_ZERO/i.test(code + ' ' + detail)) return false;
+  if (Number(error.responseCode) >= 400) return false;
+  return TRANSIENT_CONNECT_CODES.has(code);
+}
+
+async function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) throw Object.assign(new Error('Mail operation timed out'), { code: 'ETIMEDOUT' });
+  if (ms <= 0) return;
+  await new Promise<void>((resolve, reject) => {
+    const onAbort = () => { clearTimeout(timer); reject(Object.assign(new Error('Mail operation timed out'), { code: 'ETIMEDOUT' })); };
+    const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, ms);
+    timer.unref?.();
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+/** 仅在连接建立阶段（pre-DATA）对瞬时网络错误做短重试，绝不重试 SMTP send 阶段。 */
+export async function retryPreDataConnect<T>(
+  attempt: () => Promise<T>,
+  options: { requirePreDataStage?: boolean; delaysMs?: readonly number[]; signal?: AbortSignal } = {},
+): Promise<T> {
+  const delays = options.delaysMs ?? MAIL_CONNECT_RETRY_DELAYS_MS;
+  for (let i = 0; ; i++) {
+    if (options.signal?.aborted) throw Object.assign(new Error('Mail operation timed out'), { code: 'ETIMEDOUT' });
+    try {
+      return await attempt();
+    } catch (error) {
+      if (i >= delays.length || options.signal?.aborted || !isTransientConnectError(error, options.requirePreDataStage)) throw error;
+      await sleepAbortable(delays[i], options.signal);
+    }
+  }
+}
 
 class ImapSimpleSession implements MailImapSession {
   constructor(private readonly connection: any) {}
-  private operation<T>(start: (finish: (error?: unknown, value?: T) => void) => void): Promise<T> {
+  private operation<T>(start: (finish: (error?: unknown, value?: T) => void) => void, onAbort?: () => void): Promise<T> {
     return new Promise((resolve, reject) => {
       let settled = false;
-      const closed = () => finish(Object.assign(new Error('IMAP connection closed before acknowledgement'), {code:'ECONNRESET'}));
+      const imap = this.connection.imap;
+      const closed = () => finish(Object.assign(new Error('IMAP connection closed before acknowledgement'), { code: 'ECONNRESET' }));
       const finish = (error?: unknown, value?: T) => {
         if (settled) return; settled = true;
-        this.connection.imap.removeListener('end', closed); this.connection.imap.removeListener('close', closed); this.connection.imap.removeListener('error', finish);
-        if (error) reject(error); else resolve(value as T);
+        imap?.removeListener?.('end', closed); imap?.removeListener?.('close', closed); imap?.removeListener?.('error', finish);
+        if (error) { try { onAbort?.(); } catch { /* ignore */ } reject(error); } else resolve(value as T);
       };
-      this.connection.imap.once('end', closed); this.connection.imap.once('close', closed); this.connection.imap.once('error', finish);
+      imap?.once?.('end', closed); imap?.once?.('close', closed); imap?.once?.('error', finish);
       try { start(finish); } catch (error) { finish(error); }
     });
   }
-  async folders() { return flatten(await this.connection.getBoxes()); }
-  async open(path: string, writable = false) { const box = await this.connection.openBox(path, !writable); return { uidValidity: Number(box?.uidvalidity) || 0, uidNext: Number(box?.uidnext) || 0 }; }
+  folders() {
+    return this.operation<MailFolderInfo[]>(finish => {
+      Promise.resolve(this.connection.getBoxes()).then(boxes => finish(undefined, flatten(boxes)), error => finish(error));
+    });
+  }
+  open(path: string, writable = false) {
+    return this.operation<{ uidValidity: number; uidNext: number }>(finish => {
+      Promise.resolve(this.connection.openBox(path, !writable)).then(
+        box => finish(undefined, { uidValidity: Number(box?.uidvalidity) || 0, uidNext: Number(box?.uidnext) || 0 }),
+        error => finish(error),
+      );
+    });
+  }
   metadata(uids: number[]): Promise<MailMetadata[]> {
     if (!uids.length) return Promise.resolve([]);
-    return new Promise((resolve, reject) => {
+    return this.operation<MailMetadata[]>(finish => {
       const rows: MailMetadata[] = [], fetch = this.connection.imap.fetch(uids, { markSeen: false }); let messages = 0;
       fetch.on('message', (message: any) => { messages++; message.once('attributes', (attrs: any) => {
         if (Number.isSafeInteger(attrs.uid) && Array.isArray(attrs.flags)) rows.push({ uid: attrs.uid, seen: attrs.flags.includes(SEEN), starred: attrs.flags.includes('\\Flagged') });
       }); });
-      fetch.once('error', reject); fetch.once('end', () => messages === rows.length ? resolve(rows) : reject(Object.assign(new Error('原邮箱未返回完整状态，请稍后核对'), {code:'MAIL_STATE_METADATA_INVALID'})));
+      fetch.once('error', (error: unknown) => finish(error));
+      fetch.once('end', () => messages === rows.length ? finish(undefined, rows) : finish(Object.assign(new Error('原邮箱未返回完整状态，请稍后核对'), { code: 'MAIL_STATE_METADATA_INVALID' })));
     });
   }
   updateFlag(uid: number, flag: 'read' | 'starred', value: boolean): Promise<void> {
@@ -111,54 +165,84 @@ class ImapSimpleSession implements MailImapSession {
     }));
   }
   searchMessageId(messageId: string): Promise<number[]> {
-    if (!messageId || messageId.length > 300 || /[\r\n\0]/.test(messageId)) return Promise.reject(Object.assign(new Error('邮件标识无效，请在原邮箱核对'), {code:'MAIL_STATE_AMBIGUOUS'}));
-    return new Promise((resolve, reject) => this.connection.imap.search([['HEADER', 'MESSAGE-ID', messageId]], (error: unknown, ids: number[]) => error ? reject(error) : resolve((ids || []).map(Number))));
+    if (!messageId || messageId.length > 300 || /[\r\n\0]/.test(messageId)) return Promise.reject(Object.assign(new Error('邮件标识无效，请在原邮箱核对'), { code: 'MAIL_STATE_AMBIGUOUS' }));
+    return this.operation<number[]>(finish => this.connection.imap.search([['HEADER', 'MESSAGE-ID', messageId]], (error: unknown, ids: number[]) => error ? finish(error) : finish(undefined, (ids || []).map(Number))));
   }
   uidsAfter(afterUid: number): Promise<number[]> {
-    return new Promise((resolve, reject) => this.connection.imap.search([['UID', `${afterUid + 1}:*`]], (error: Error | null, uids: number[]) => error ? reject(error) : resolve((uids || []).map(Number).filter(uid => uid > afterUid).sort((a, b) => a - b))));
+    return this.operation<number[]>(finish => this.connection.imap.search([['UID', `${afterUid + 1}:*`]], (error: Error | null, uids: number[]) => error ? finish(error) : finish(undefined, (uids || []).map(Number).filter(uid => uid > afterUid).sort((a, b) => a - b))));
   }
-  /** Query sizes first, then fetch only a UID prefix within the per-request raw-byte budget. */
-  async fetch(uids:number[]):Promise<MailFetched[]> {
-    if(!uids.length)return[];
-    const sizes=await new Promise<Map<number,number>>((resolve,reject)=>{
-      const result=new Map<number,number>(),fetch=this.connection.imap.fetch(uids,{size:true,markSeen:false});let messages=0;
-      fetch.on('message',(message:any)=>{messages++;message.once('attributes',(attrs:any)=>{if(Number.isSafeInteger(attrs?.uid))result.set(attrs.uid,attrs.size);});});
-      fetch.once('error',reject);fetch.once('end',()=>{if(messages!==result.size)reject(Object.assign(new Error('Incomplete IMAP size metadata'),{code:'MAIL_MESSAGE_SIZE_UNKNOWN'}));else resolve(result);});
+  /** Query sizes first; messages exceeding 64MiB become omitted placeholders (advancing lastUid without wedging), and normal messages fetch within the per-request raw-byte budget. */
+  async fetch(uids: number[]): Promise<MailFetched[]> {
+    if (!uids.length) return [];
+    const sizes = await this.operation<Map<number, { size: number; seen: boolean; starred: boolean }>>(finish => {
+      const result = new Map<number, { size: number; seen: boolean; starred: boolean }>(), fetch = this.connection.imap.fetch(uids, { size: true, markSeen: false }); let messages = 0;
+      fetch.on('message', (message: any) => {
+        messages++;
+        message.once('attributes', (attrs: any) => {
+          if (Number.isSafeInteger(attrs?.uid)) {
+            const flags = Array.isArray(attrs?.flags) ? attrs.flags : [];
+            result.set(attrs.uid, { size: attrs.size, seen: flags.includes(SEEN), starred: flags.includes('\\Flagged') });
+          }
+        });
+      });
+      fetch.once('error', (error: unknown) => finish(error));
+      fetch.once('end', () => { if (messages !== result.size) finish(Object.assign(new Error('Incomplete IMAP size metadata'), { code: 'MAIL_MESSAGE_SIZE_UNKNOWN' })); else finish(undefined, result); });
     });
-    const chosen:number[]=[];let planned=0;
-    for(const uid of uids){
-      if(!sizes.has(uid))continue; // A concurrently deleted UID has no body to import.
-      const size=sizes.get(uid)!;
-      if(!Number.isSafeInteger(size)||size<0)throw Object.assign(new Error('Missing RFC822.SIZE'),{code:'MAIL_MESSAGE_SIZE_UNKNOWN'});
-      if(!chosen.length&&size>MAIL_FETCH_MAX_BYTES)throw Object.assign(new Error('Raw message exceeds64MiB'),{code:'MAIL_MESSAGE_TOO_LARGE'});
-      if(planned+size>MAIL_FETCH_MAX_BYTES)break;
-      chosen.push(uid);planned+=size;
+    const chosen: number[] = [], oversized: MailFetched[] = []; let planned = 0;
+    for (const uid of uids) {
+      const info = sizes.get(uid);
+      if (!info) continue; // A concurrently deleted UID has no body to import.
+      const size = info.size;
+      if (!Number.isSafeInteger(size) || size < 0) throw Object.assign(new Error('Missing RFC822.SIZE'), { code: 'MAIL_MESSAGE_SIZE_UNKNOWN' });
+      if (size > MAIL_FETCH_MAX_BYTES) {
+        oversized.push({ uid, seen: info.seen, starred: info.starred, raw: Buffer.alloc(0), size, omitted: OVERSIZED_OMITTED });
+        continue;
+      }
+      if (planned + size > MAIL_FETCH_MAX_BYTES) break;
+      chosen.push(uid); planned += size;
     }
-    if(!chosen.length)return[];
-    return new Promise((resolve,reject)=>{
-      const rows:MailFetched[]=[],pending:Promise<void>[]=[],buffers:Buffer[][]=[];let received=0,failed=false;
-      const stop=(error:unknown)=>{if(failed)return;failed=true;for(const chunks of buffers)chunks.length=0;rows.length=0;this.connection.imap.destroy();reject(error);};
-      const fetch=this.connection.imap.fetch(chosen,{bodies:'',markSeen:false});
-      fetch.on('message',(message:any)=>{
-        const chunks:Buffer[]=[];buffers.push(chunks);let uid=0,flags:string[]=[];
-        pending.push(new Promise<void>(done=>{
-          message.on('body',(stream:any)=>stream.on('data',(chunk:Buffer)=>{
-            if(failed)return;received+=chunk.length;
-            if(received>MAIL_FETCH_MAX_BYTES){stop(Object.assign(new Error('Raw fetch budget exceeded'),{code:'MAIL_MESSAGE_TOO_LARGE'}));return;}
+    if (!chosen.length) return oversized.sort((a, b) => a.uid - b.uid);
+    const buffers: Buffer[][] = [];
+    const fetched = await this.operation<MailFetched[]>(finish => {
+      const rows: MailFetched[] = [], pending: Promise<void>[] = []; let received = 0, failed = false;
+      const clearBuffers = () => { for (const chunks of buffers) chunks.length = 0; rows.length = 0; };
+      const stop = (error: unknown) => { if (failed) return; failed = true; clearBuffers(); this.connection.imap.destroy?.(); finish(error); };
+      const fetch = this.connection.imap.fetch(chosen, { bodies: '', markSeen: false });
+      fetch.on('message', (message: any) => {
+        const chunks: Buffer[] = []; buffers.push(chunks); let uid = 0, flags: string[] = [];
+        pending.push(new Promise<void>(done => {
+          message.on('body', (stream: any) => stream.on('data', (chunk: Buffer) => {
+            if (failed) return; received += chunk.length;
+            if (received > MAIL_FETCH_MAX_BYTES) {
+              if (chosen.length === 1) {
+                failed = true; clearBuffers(); this.connection.imap.destroy?.();
+                const info = sizes.get(chosen[0]);
+                finish(undefined, [{ uid: chosen[0], seen: info?.seen ?? false, starred: info?.starred ?? false, raw: Buffer.alloc(0), size: received, omitted: OVERSIZED_OMITTED }]);
+                return;
+              }
+              stop(Object.assign(new Error('Raw fetch budget exceeded'), { code: 'MAIL_MESSAGE_TOO_LARGE' }));
+              return;
+            }
             chunks.push(Buffer.from(chunk));
           }));
-          message.once('attributes',(attrs:any)=>{uid=Number(attrs?.uid);flags=Array.isArray(attrs?.flags)?attrs.flags:[];});
-          message.once('end',()=>{if(!failed&&Number.isSafeInteger(uid)&&uid>0&&chunks.length)rows.push({uid,seen:flags.includes(SEEN),starred:flags.includes('\\Flagged'),raw:Buffer.concat(chunks)});done();});
+          message.once('attributes', (attrs: any) => { uid = Number(attrs?.uid); flags = Array.isArray(attrs?.flags) ? attrs.flags : []; });
+          message.once('end', () => { if (!failed && Number.isSafeInteger(uid) && uid > 0 && chunks.length) rows.push({ uid, seen: flags.includes(SEEN), starred: flags.includes('\\Flagged'), raw: Buffer.concat(chunks) }); done(); });
         }));
       });
-      fetch.once('error',stop);fetch.once('end',()=>{void Promise.all(pending).then(()=>{if(!failed)resolve(rows.sort((a,b)=>a.uid-b.uid));});});
-    });
+      fetch.once('error', stop);
+      fetch.once('end', () => { void Promise.all(pending).then(() => { if (!failed) finish(undefined, rows); }); });
+    }, () => { for (const chunks of buffers) chunks.length = 0; });
+    return [...oversized, ...fetched].sort((a, b) => a.uid - b.uid);
   }
   hasMessageId(messageId: string): Promise<boolean> {
-    return new Promise((resolve, reject) => this.connection.imap.search([['HEADER', 'MESSAGE-ID', messageId]], (error: Error | null, uids: number[]) => error ? reject(error) : resolve((uids || []).length > 0)));
+    return this.operation<boolean>(finish => this.connection.imap.search([['HEADER', 'MESSAGE-ID', messageId]], (error: Error | null, uids: number[]) => error ? finish(error) : finish(undefined, (uids || []).length > 0)));
   }
-  async append(path: string, raw: Buffer) { await this.connection.append(raw, { mailbox: path, flags: [SEEN] }); }
-  async close(force=false) { try { if(force)this.connection.imap.destroy();else this.connection.end(); } catch { /* already closed */ } }
+  append(path: string, raw: Buffer) {
+    return this.operation<void>(finish => {
+      Promise.resolve(this.connection.append(raw, { mailbox: path, flags: [SEEN] })).then(() => finish(), error => finish(error));
+    });
+  }
+  async close(force = false) { try { if (force) this.connection.imap.destroy(); else this.connection.end(); } catch { /* already closed */ } }
 }
 
 /** servername 显式取原主机名：连接地址被钉成 IP 时仍按原主机名做 SNI 与证书校验；原主机本身是 IP 时不发 SNI（按 IP 校验证书）。 */
@@ -170,18 +254,23 @@ export const mailTls = (servername: string, insecureTls: boolean) => ({ serverna
  * 底层套接字错误不论阶段都标为 CONN，不能凭错误码判断，所以这里自行记录阶段。
  */
 type Stage = 'connect' | 'login' | 'send';
-function smtpSession(config: MailConnectTarget, secret: MistMailSecret, insecureTls: boolean, deliver?: { envelope: { from: string; to: string[] }; raw: Buffer }): Promise<MailSendResult> {
+function smtpSession(config: MailConnectTarget, secret: MistMailSecret, insecureTls: boolean, deliver?: { envelope: { from: string; to: string[] }; raw: Buffer }, signal?: AbortSignal): Promise<MailSendResult> {
+  if (signal?.aborted) return Promise.reject(Object.assign(new Error('SMTP operation timed out'), { code: 'ETIMEDOUT', mailStage: 'connect' as Stage, mailReplied: false }));
   const connection = new SMTPConnection({ host: config.smtpHost, port: config.smtpPort, secure: config.smtpSecure, requireTLS: !config.smtpSecure, ...(config.smtpServername && !isIP(config.smtpServername) ? { servername: config.smtpServername } : {}), tls: mailTls(config.smtpServername || config.smtpHost, insecureTls), connectionTimeout: 15000, greetingTimeout: 15000, socketTimeout: 60000, logger: false, debug: false } as any);
   let stage: Stage = 'connect', settled = false;
   return new Promise((resolve, reject) => {
+    const onAbort = () => finish(Object.assign(new Error('SMTP operation timed out'), { code: 'ETIMEDOUT' }));
     const finish = (error: any, info?: MailSendResult, replied = false) => {
       if (settled) return; settled = true;
+      signal?.removeEventListener('abort', onAbort);
       if (error) { const failure = error instanceof Error ? error : new Error(String(error)); Object.assign(failure, { mailStage: stage, mailReplied: replied }); try { connection.close(); } catch { /* closed */ } reject(failure); return; }
       try { connection.quit(); } catch { /* closed */ } resolve(info!);
     };
+    signal?.addEventListener('abort', onAbort, { once: true });
     connection.on('error', (error: any) => finish(error));
     connection.once('end', () => finish(Object.assign(new Error('Connection closed unexpectedly'), { code: 'ECONNECTION' })));
     connection.connect(() => {
+      if (settled) return;
       stage = 'login';
       connection.login({ user: secret.username, pass: secret.password } as any, (error: any) => {
         if (error) return finish(error);
@@ -197,17 +286,27 @@ function smtpSession(config: MailConnectTarget, secret: MistMailSecret, insecure
 }
 
 export const imapSmtpTransport: MailTransport = {
-  async imap(config, secret, insecureTls) {
-    const connection = await imaps.connect({ imap: {
-      user: secret.username, password: secret.password, host: config.imapHost, port: config.imapPort, tls: config.imapSecure, autotls: config.imapSecure ? 'never' : 'required',
-      authTimeout: 15000, connTimeout: 15000, socketTimeout:60000,tlsOptions: mailTls(config.imapServername || config.imapHost, insecureTls),
-    } } as any);
-    // 断线等异步错误不能让进程退出；当前操作会因连接失效而得到明确错误。
-    (connection as any).on?.('error', () => undefined);
-    return new ImapSimpleSession(connection);
+  async imap(config, secret, insecureTls, signal) {
+    return retryPreDataConnect(async () => {
+      const connection = await imaps.connect({ imap: {
+        user: secret.username, password: secret.password, host: config.imapHost, port: config.imapPort, tls: config.imapSecure, autotls: config.imapSecure ? 'never' : 'required',
+        authTimeout: 15000, connTimeout: 15000, socketTimeout: 60000, tlsOptions: mailTls(config.imapServername || config.imapHost, insecureTls),
+      } } as any);
+      // 断线等异步错误不能让进程退出；当前操作会因连接失效而得到明确错误。
+      (connection as any).on?.('error', () => undefined);
+      if (signal?.aborted) {
+        try { connection.imap?.destroy?.(); } catch { /* closed */ }
+        throw Object.assign(new Error('IMAP connection timed out'), { code: 'ETIMEDOUT' });
+      }
+      return new ImapSimpleSession(connection);
+    }, { signal });
   },
-  async smtpVerify(config, secret, insecureTls) { await smtpSession(config, secret, insecureTls); },
-  smtpSend(config, secret, insecureTls, envelope, raw) { return smtpSession(config, secret, insecureTls, { envelope, raw }); },
+  async smtpVerify(config, secret, insecureTls, signal) {
+    await retryPreDataConnect(() => smtpSession(config, secret, insecureTls, undefined, signal), { requirePreDataStage: true, signal });
+  },
+  smtpSend(config, secret, insecureTls, envelope, raw) {
+    return retryPreDataConnect(() => smtpSession(config, secret, insecureTls, { envelope, raw }), { requirePreDataStage: true });
+  },
 };
 
 /** 明确未送出 (failed) 与结果不确定 (unknown)：只有连接/登录阶段失败，或投递阶段服务器明确回复拒绝，才算 failed。 */

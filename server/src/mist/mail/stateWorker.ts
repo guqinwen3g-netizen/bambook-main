@@ -79,7 +79,7 @@ export class MistMailStateWorker {
           if(!source.length&&matches.length===1&&(job.acceptRemote||matches[0].remote.folder===attempt.target?.path))result={id:m.id,expected:m.remote!,...matches[0]};
           else if(source.length===1&&matches.filter(r=>r.remote.folder===attempt.target?.path).length===0){
             const verifiedBox=await wait(session.open(origin.folder)),raw=await wait(session.fetch([origin.uid]));
-            if(verifiedBox.uidValidity===origin.uidValidity&&raw.length===1&&rawMailHash(raw[0].raw)===attempt.hash)throw problem('MAIL_MOVE_NOT_APPLIED','原移动未完成，请重试或以原邮箱为准');
+            if(verifiedBox.uidValidity===origin.uidValidity&&raw.length===1&&!raw[0].omitted&&rawMailHash(raw[0].raw)===attempt.hash)throw problem('MAIL_MOVE_NOT_APPLIED','原移动未完成，请重试或以原邮箱为准');
             throw problem('MAIL_STATE_AMBIGUOUS','原邮箱位置或副本不明确，请先人工核对');
           }
           else throw problem('MAIL_STATE_AMBIGUOUS','原邮箱位置或副本不明确，请先人工核对');
@@ -100,6 +100,7 @@ export class MistMailStateWorker {
             result={id:m.id,expected:m.remote!,remote:m.remote!,folder:target.folder,read:metadata[0].seen,starred:metadata[0].starred};
           }else{
             const raw=await wait(session.fetch([m.remote!.uid]));if(raw.length!==1)throw problem('MAIL_STATE_MISSING','原邮箱邮件已变化，请先同步邮箱');
+            if(raw[0].omitted)throw problem('MAIL_MESSAGE_TOO_LARGE','邮件原件超过 64MiB 上限，请在原邮箱处理');
             attempt.hash=rawMailHash(raw[0].raw);if(m.remote!.hash&&attempt.hash!==m.remote!.hash)throw problem('MAIL_STATE_SOURCE_CHANGED','原邮箱原件不一致，请先核对');
             const targetBox=await wait(session.open(target.remote));if(!Number.isSafeInteger(targetBox.uidValidity)||targetBox.uidValidity<1||!Number.isSafeInteger(targetBox.uidNext)||targetBox.uidNext<1)throw problem('MAIL_STATE_SOURCE_CHANGED','原邮箱编号无效，请先核对');attempt.target={path:target.remote,folder:target.folder,...targetBox};
             const originBox=await wait(session.open(m.remote!.folder,true));if(originBox.uidValidity!==m.remote!.uidValidity)throw problem('MAIL_STATE_SOURCE_CHANGED','原邮箱编号已变化');
@@ -107,7 +108,7 @@ export class MistMailStateWorker {
             const uid=await wait(session.move!(m.remote!.uid,target.remote));
             if(uid){
               const box=await wait(session.open(target.remote));const raw=await wait(session.fetch([uid]));
-              if(box.uidValidity===targetBox.uidValidity&&raw.length===1&&rawMailHash(raw[0].raw)===attempt.hash)result={id:m.id,expected:m.remote!,remote:{folder:target.remote,uid,uidValidity:box.uidValidity,hash:attempt.hash},folder:target.folder,read:raw[0].seen,starred:!!raw[0].starred};
+              if(box.uidValidity===targetBox.uidValidity&&raw.length===1&&!raw[0].omitted&&rawMailHash(raw[0].raw)===attempt.hash)result={id:m.id,expected:m.remote!,remote:{folder:target.remote,uid,uidValidity:box.uidValidity,hash:attempt.hash},folder:target.folder,read:raw[0].seen,starred:!!raw[0].starred};
             }
             if(!result){const matches=await wait(locateMail(session,attempt,[target],check));if(matches.length===1)result={id:m.id,expected:m.remote!,...matches[0]};}
             if(!result)throw problem('MAIL_STATE_AMBIGUOUS','移动结果待核对，请勿重复移动');
