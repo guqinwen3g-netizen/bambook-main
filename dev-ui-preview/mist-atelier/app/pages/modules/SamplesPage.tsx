@@ -5,6 +5,7 @@ import {MistPresentedErrorContext} from '../../runtime/errorPresentation';
 import {SAMPLE_SEND_PURPOSES,sampleSendPurpose} from '../../../../../server/src/shared/mistSampleSending';
 import { uiText, ui } from '../../../../../services/interfaceLanguage';
 /** 样品仓库：面料按档案汇总形态余额，成衣按每件实物；详情卡承接借出、寄出、归还、移位与送检。 */
+import { breakdownSizeTotals, type OrderLineBreakdown } from '../../../../../server/src/shared/mistOrderBreakdown';
 import { parseShippingSampleSizes } from '../../../../../server/src/shared/mistShippingSample';
 import {shippingSampleSourceSnapshot,shippingSampleMovementBlocker,shipmentHasDeparted} from '../../../../../server/src/shared/mistShipmentSampleCustody';
 import type {CommercialSampleLoanSources} from '../../../../../server/src/shared/mistCommercialSampleLoan';
@@ -203,6 +204,61 @@ export function SamplesPage() {
     }
     return [...orderColors.map(c => ({ value: c, label: c })), ...COMMON_COLORS.filter(c => !orderColors.includes(c.value))];
   };
+  const sampleBranchSizesOf = (sourceVal: string): string[] => {
+    if (!state) return [];
+    const raw = sourceVal.trim();
+    const dedupe = (list: string[]) => {
+      const out: string[] = [];
+      for (const item of list) {
+        const s = item.trim();
+        if (s && !out.some(x => x.toLowerCase() === s.toLowerCase())) out.push(s);
+      }
+      return out;
+    };
+    let lineId = '';
+    if (raw.startsWith('production:')) {
+      const prodId = raw.slice(11);
+      const fact = state.fulfillment.productionFacts?.find(f => f.productionId === prodId);
+      const factSizes = fact?.sizes?.filter(r => r.size?.trim() && r.quantity > 0).map(r => r.size.trim())
+        || fact?.sizes?.map(r => r.size?.trim() || '')
+        || [];
+      const prod = state.productions.find(p => p.id === prodId) as (MistState['productions'][number] & { sizeQuantities?: Array<{ size?: string; quantity?: number }> }) | undefined;
+      const directSizes = (prod?.sizeQuantities || []).filter(r => r.size?.trim() && (r.quantity === undefined || r.quantity > 0)).map(r => r.size!.trim());
+      const fromBranch = dedupe([...factSizes, ...directSizes]);
+      if (fromBranch.length) return fromBranch;
+      lineId = prod?.lineId || '';
+    } else if (raw.startsWith('line:')) {
+      lineId = raw.slice(5);
+    }
+    if (!lineId) return [];
+    const line = state.orderLines.find(l => l.id === lineId) as (MistOrderLine & { breakdown?: OrderLineBreakdown }) | undefined;
+    const bd = line?.breakdown;
+    if (bd?.kind === 'garment') {
+      const totals = breakdownSizeTotals(bd);
+      const nonZero = totals.filter(t => t.quantity > 0).map(t => t.size);
+      return dedupe(nonZero.length ? nonZero : bd.sizes);
+    }
+    return [];
+  };
+  const validateSampleSizes = (val: string | number | boolean | undefined, values: Record<string, string | number | boolean>) => {
+    const raw = String(val ?? '').trim();
+    if (!raw) return undefined;
+    let parsed: ReturnType<typeof parseShippingSampleSizes>;
+    try {
+      parsed = parseShippingSampleSizes(raw);
+    } catch (err) {
+      return err instanceof Error ? err.message : '尺码与件数请逐行填写，如 M:1';
+    }
+    const sourceVal = String(values.source || '');
+    if ((shippingGarment || values.role === 'shipping') && sourceVal.startsWith('production:') && state) {
+      const prodId = sourceVal.slice(11);
+      const planSizes = state.fulfillment.productionFacts?.find(f => f.productionId === prodId)?.sizes?.map(s => s.size).filter(Boolean) || [];
+      if (planSizes.length && parsed.some(row => !planSizes.includes(row.size))) {
+        return `船样尺码不属于本工厂生产分支（可选：${planSizes.join(' / ')}）`;
+      }
+    }
+    return undefined;
+  };
   const createSpec: ModuleEditorSpec = {
     title: shippingGarment?'登记船样':'新建样品',
     sections: [
@@ -215,7 +271,7 @@ export function SamplesPage() {
       { ...field('role', '样品用途', 'select', true, roleOptions), readonly: hasShipmentContext, when:{key:'source',values:productionSources} },
       { ...field('shipmentId', '对应出运批次（选填）', 'select', false, shipmentOptions), readonly: hasShipmentContext, when:[{key:'source',values:productionSources},{key:'role',values:['shipping']}] },
       { ...field('shippingQuantityBasisKind', '数量口径', 'radio', true, [{ value: 'independent', label: '另做/额外样品，不扣大货' }, { value: 'included', label: '大货内随货出运' }]), when:[{key:'source',values:productionSources},{key:'role',values:['shipping']},{key:'shipmentId',values:shipmentOptions.filter(o=>o.value).map(o=>o.value)}] },
-      choiceField('form', '形态', formOptionsForShelf), ...(shippingGarment?[field('sizeQuantities','尺码与件数','sizes')]:[field('quantity', '数量 / 长度', 'number'), { ...field('sizeQuantities', '多件按尺码', 'sizes', false), syncQuantityKey: 'quantity', when: { key: 'category', values: ['成衣'] } }]), {...field('unit', '单位', 'select', true, choices(unitOptionsForShelf)),readonly:shippingGarment},
+      choiceField('form', '形态', formOptionsForShelf), ...(shippingGarment?[{ ...field('sizeQuantities','尺码与件数','sizes'), optionsOf: v => sampleBranchSizesOf(String(v.source || '')).map(s => ({ value: s, label: s })), defaultQuantity: '1', validate: validateSampleSizes }]:[field('quantity', '数量 / 长度', 'number'), { ...field('sizeQuantities', '多件按尺码', 'sizes', false), syncQuantityKey: 'quantity', optionsOf: v => sampleBranchSizesOf(String(v.source || '')).map(s => ({ value: s, label: s })), defaultQuantity: '1', validate: validateSampleSizes, when: { key: 'category', values: ['成衣'] } }]), {...field('unit', '单位', 'select', true, choices(unitOptionsForShelf)),readonly:shippingGarment},
       ...(!shippingGarment?[{ ...field('size', '尺码', 'preset', false, GARMENT_SINGLE_SIZES), when: { key: 'category', values: ['成衣', '其他'] }, requiredIf: v => productionSources.includes(String(v.source || '')) && v.category === '成衣' && v.role === 'pp' }]:[]), { ...field('color', '颜色', 'preset', false), optionsOf: v => sampleColorPresetsOf(String(v.source || '')), requiredIf: v => { if (v.category !== '面料' || !['pioneer', 'head'].includes(String(v.role || ''))) return false; const raw = String(v.source || ''); if (!raw.startsWith('production:')) return false; const prod = state?.productions.find(p => p.id === raw.slice(11)); const line = prod ? state?.orderLines.find(l => l.id === prod.lineId && l.orderId === prod.orderId) as (MistOrderLine & { breakdown?: { kind?: string; rows?: unknown[] } }) | undefined : undefined; return line?.breakdown?.kind === 'fabric' && (line.breakdown.rows?.length || 0) > 0; } }, field('location', '存放位置', 'preset', false, sampleLocationPresets), field('note', '备注', 'textarea', false)],
     // The operator records the actual specimen members; a production size plan does not identify these physical samples.
     initialValues: { category: defaultCategory, categoryCustom: '', name: contextLine?.name || '', source: hasShipmentContext ? (sourceProduction ? 'production:' + sourceProduction.id : '') : contextProduction ? 'production:' + contextProduction.id : defaultOrderLineSource, sourceText: '',

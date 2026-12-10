@@ -79,7 +79,7 @@ export function SourceLink({ source,sampleId }: {
 export function shipmentReturnTarget(state:MistState|null,shipment:FulfillmentShipment){
     const orderIds=new Set(shipment.lines.map(line=>line.orderId));
     const order=state?.orders.find(order=>orderIds.size===1&&orderIds.has(order.id)&&order.customerId===shipment.customerId);
-    return order?{section:'order:'+order.id,customerId:order.customerId}:{customerId:shipment.customerId};
+    return order?{section:'order:'+order.id,customerId:order.customerId,detail:'full' as const}:{customerId:shipment.customerId,detail:'full' as const};
 }
 export type RecordAttachmentRun = (command:MistCommand,options?:{expectedRevision?:number})=>Promise<unknown>;
 /** Merge only this upload's IDs into the same committed source snapshot used for the write. */

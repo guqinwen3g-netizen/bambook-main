@@ -124,7 +124,7 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
     return <DetailBlock title={uiText("退税申报")} aside={<span className="mist-muted">{uiText("未申报")}</span>}>
       <Facts items={[
         { label: '出口日期', value: exportDate || '未离港' },
-        { label: '文库退税率', value: rateText },
+        { label: '适用退税率', value: rateText },
         { label: '可配专票', value: `${candidates.length} 张` },
         { label: '预计应退', value: plan && !plan.blockers.length && candidates.length ? cny(preview) : '—' },
       ]} />
@@ -146,7 +146,7 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
         }] : []),
         { key: 'taxable', header: hasSplitCandidate ? '本票计税额' : '计税金额', align: 'right', render: b => { const r = billPlan(b.id); return <div className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><span>{cny((r?.taxable ?? rebateBillTaxableMinor(b)) / 100)}</span>{r?.isSplit && <small className="mist-muted">{ui`整票 ${cny(r.billTotalTaxable / 100)}`}</small>}</div>; } },
         {key:'inputTax',header:'对应进项税额',align:'right',hideOnMobile:true,render:b=>cny((billPlan(b.id)?.inputTaxCap??0)/100)},
-        ...(byItems ? [{ key: 'items', header: '商品项 · 文库率', render: (b: typeof candidates[number]) => billPlan(b.id)?.parts.map(x => `第 ${x.itemNo} 项 ${x.rate}%`).join('；') || '—' }] : []),
+        ...(byItems ? [{ key: 'items', header: '商品项 · 适用退税率', render: (b: typeof candidates[number]) => billPlan(b.id)?.parts.map(x => `第 ${x.itemNo} 项 ${x.rate}%`).join('；') || '—' }] : []),
         {key:'rebate',header:'预计应退',align:'right',render:b=><span className="mist-col">{cny((billPlan(b.id)?.rebate??0)/100)}{billPlan(b.id)?.taxLimited&&<Pill>{uiText('进项封顶')}</Pill>}</span>},
       ]} />}
       <ActionBar busy={locked} actions={[{ label: '登记退税申报', icon: Receipt, primary: true, onClick: () => open(fileSpec), hidden:!canWrite, reason: reason }] as ReasonedAction[]} />
@@ -172,7 +172,7 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
     <Facts items={[
       { label: '申报', value: `${claim.code} · ${claim.batchRef}` },
       { label: '申报日 / 出口日期', value: `${claim.filedAt} / ${claim.exportDate}` },
-      { label: '文库退税率', value: claim.byItems ? `按商品项 ${claim.rate}%（HS ${claim.hsCode}）` : `${claim.rate}%（HS ${claim.hsCode}）` },
+      { label: '适用退税率', value: claim.byItems ? `按商品项 ${claim.rate}%（HS ${claim.hsCode}）` : `${claim.rate}%（HS ${claim.hsCode}）` },
       { label: '计税金额', value: amount(claim.taxable) },
       { label: '应退税额', value: amount(claim.expected) },
       { label: '核准退税额', value: claim.approved ? `${amount(claim.approved.amount)} · ${claim.approved.ref}` : '待税务审核' },

@@ -32,7 +32,8 @@ import { ModuleEditorDialog, moduleFileIds, type ModuleEditorSpec, type ModuleFi
 import { SEAL_KIND_LABEL, usableSeals } from './CompanySeals';
 import {useEditorStepFocus} from '../../runtime/editorFocus';
 import { choiceField, choices, documentTypeLabel, emptyOption, Events, exportRecords, field, localNow, parseSource, RecordFiles, SourceLink, sourceOptions, status, text, today, useEditor } from './fulfillmentKit';
-import { useRouteDraft, useRouteScope } from './useRouteDraft';
+import { useRouteDraft } from './useRouteDraft';
+import { useFilePreview } from '../../runtime/files';
 import { ShipmentDepartureDialog } from './ShipmentDepartureDialog';
 import { ActionBar, DetailBlock, DetailBody, ListDetail, ListDetailPage, PreviewSummary, shortWhen,businessWhen,RecordDisclosure, useListDetailRoute, type ReasonedAction } from './pageKit';
 import { OptionInput } from '../OptionInput';
@@ -482,8 +483,8 @@ function shipmentDocIssueBlocker(root: MistState, d: FulfillmentDocument): strin
 
 export function ShipmentsPage() {
   const presentedError = React.useContext(MistPresentedErrorContext);
-  const { state, workspace, run, error, refresh, loading, saving, pending, readFile } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), editor = useEditor();
-  const scope = useRouteScope();
+  const { state, workspace, run, error, refresh, loading, saving, pending } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), editor = useEditor();
+  const filePreview = useFilePreview();
   const liveSource=React.useRef({state,workspaceId:workspace?.id,revision:workspace?.revision,loading,error});liveSource.current={state,workspaceId:workspace?.id,revision:workspace?.revision,loading,error};
   const [resumeDraft,setResumeDraft]=useRouteDraft<ShipmentEditorDraft|null>(null), [editing, setEditing] = useRouteDraft<FulfillmentShipment | 'new' | null>(null), [packing, setPacking] = useRouteDraft<FulfillmentShipment | null>(null);
   const [dialog, setDialog] = useRouteDraft<ModuleEditorSpec | null>(null), [failure, setFailure] = useRouteDraft('');
@@ -591,27 +592,14 @@ export function ShipmentsPage() {
 
   const sentSpec = (s: FulfillmentShipment): ModuleEditorSpec => ({ title: '登记已向客户发送 CI / PL', submitLabel: '登记发送', fields: [{ ...field('at', '向客户发送时间', 'datetime-local'), hint: '发送的是当前有效签发版本；作废或重签后需重新登记。' }, choiceField('channel', '发送方式', choices(['邮件', '微信 / 即时通讯', '客户门户', '纸质快递']), false), field('recipient', '接收人', 'text', false), field('evidence', '发送依据 / 备注', 'textarea', false)], initialValues: { at: localNow(), channel: '', recipient: '', evidence: '' }, submit: v => run({ type: 'fulfillment.shipments.sent', payload: { id: s.id, at: businessInputInstant(text(v, 'at')), ...(text(v, 'channel').trim() ? { channel: text(v, 'channel').trim() } : {}), ...(text(v, 'recipient').trim() ? { recipient: text(v, 'recipient').trim() } : {}), ...(text(v, 'evidence').trim() ? { evidence: text(v, 'evidence').trim() } : {}) } }) });
   const cancelSpec = (s: FulfillmentShipment): ModuleEditorSpec => ({ title: '取消本次出运请求', submitLabel: '确认取消', fields: [field('reason', '取消原因', 'textarea')], initialValues: { reason: '' }, submit: v => run({ type: 'fulfillment.shipments.cancel', payload: { id: s.id, reason: text(v, 'reason') } }) });
-  const previewDocument = async (d: FulfillmentDocument) => {
+  const previewDocument = (d: FulfillmentDocument) => {
     if (!state) return;
+    const files = d.fileIds.map(id => state.files.find(row => row.id === id)).filter((row): row is MistFile => !!row);
     const latestFileId = d.generated?.at(-1)?.fileId;
-    const fileId = (latestFileId && d.fileIds.includes(latestFileId) ? latestFileId : d.fileIds[0]) || '';
-    const file: MistFile | undefined = state.files.find(row => row.id === fileId);
+    const file = (latestFileId && d.fileIds.includes(latestFileId) ? files.find(row => row.id === latestFileId) : undefined) || files[0];
     if (!file) { setFailure('未找到可预览的单据文件'); return; }
-    const workspaceId = workspace?.id;
-    const isCurrent = () => scope.isCurrent() && liveSource.current.workspaceId === workspaceId;
     setFailure('');
-    const preview = window.open('', '_blank');
-    if (!preview) { setFailure('请允许打开预览窗口'); return; }
-    try {
-      const blob = await readFile(file);
-      if (!isCurrent()) { preview.close(); return; }
-      const url = URL.createObjectURL(new Blob([blob], { type: file.mimeType || 'application/pdf' }));
-      preview.location.href = url;
-      window.setTimeout(() => URL.revokeObjectURL(url), 60000);
-    } catch (cause) {
-      preview.close();
-      if (isCurrent()) setFailure(cause instanceof Error ? cause.message : String(cause));
-    }
+    filePreview.open(file, files);
   };
   const openGenerateDocument = (s: FulfillmentShipment, type: 'CI' | 'PL', presetOrderId?: string) => {
     if (!state) return;
@@ -809,7 +797,7 @@ export function ShipmentsPage() {
         onArrive={() => setDialog(arriveSpec(selected))} onReverseArrive={() => setDialog(reverseArriveSpec(selected))} onDeliver={() => setDialog(deliverSpec(selected))} onReverseDeliver={() => setDialog(reverseDeliverSpec(selected))}
         onSent={() => setDialog(sentSpec(selected))} onDepart={() => setDeparture(selected)} onCancel={() => setDialog(cancelSpec(selected))}
         onGenerateDoc={(type, orderId) => openGenerateDocument(selected, type, orderId)}
-        onPreviewDoc={doc => void previewDocument(doc)}
+        onPreviewDoc={doc => previewDocument(doc)}
         onIssueDoc={doc => openIssueDocument(doc)}
         onCreateCustomsDraft={() => createCustomsDraft(selected)}
         onSampleBasis={sample => openSampleBasis(sample)}
@@ -824,7 +812,7 @@ export function ShipmentsPage() {
       facts: [{ label: '收货方', value: selected.consignee || '未填' }, { label: '贸易术语', value: selected.incoterm || '未填' }, { label: '计划出运', value: selected.plannedDate || '未定' }, ...(selected.departedAt ? [{ label: '实际离港', value: `ATD ${shortWhen(selected.departedAt)}` }] : []), { label: '订舱号', value: selected.booking || '未订舱' }, { label: '来源', value: `${orders} 个订单 · ${selected.lines.length} 条目` }],
       extra: flags.length ? <div className="mist-row" style={{ flexWrap: 'wrap' }}>{flags.map(flag => <Pill key={flag.key} tone="bad">{uiText(flag.label)}</Pill>)}</div> : undefined }} />;
   })() : null;
-  if (full.active && selected && state) return <ListDetailPage backLabel="货运管理" onBack={full.back} after={<><ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />{departure && <ShipmentDepartureDialog key={departure.id} shipment={departure} onClose={() => setDeparture(null)} />}{domesticInvoice && <DomesticInvoiceDialog open={true} busy={locked} onClose={() => setDomesticInvoice(null)} state={state} initialOrderId={domesticInvoice.orderId} initialShipmentId={domesticInvoice.shipmentId} onSubmit={async command => { await run(command); toast('国内含税发票已开具，待财务确认应收'); setDomesticInvoice(null); }} />}</>}>{visibleFailure && <FailureNotice title={"出运操作未完成"} detail={visibleFailure} />}{detail}</ListDetailPage>;
+  if (full.active && selected && state) return <ListDetailPage backLabel="货运管理" onBack={full.back} after={<><ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />{departure && <ShipmentDepartureDialog key={departure.id} shipment={departure} onClose={() => setDeparture(null)} />}{domesticInvoice && <DomesticInvoiceDialog open={true} busy={locked} onClose={() => setDomesticInvoice(null)} state={state} initialOrderId={domesticInvoice.orderId} initialShipmentId={domesticInvoice.shipmentId} onSubmit={async command => { await run(command); toast('国内含税发票已开具，待财务确认应收'); setDomesticInvoice(null); }} />}{filePreview.node}</>}>{visibleFailure && <FailureNotice title={"出运操作未完成"} detail={visibleFailure} />}{detail}</ListDetailPage>;
 
   return <MistPage width="wide">
     <PageHeader description={uiText(invalidSource ? '订单来源不匹配' : sourceOrder ? `${sourceOrder.code} · ${sourceOrder.customer}` : undefined)} eyebrow={uiText("订单履约 · 出运")} title={uiText("货运管理")}
@@ -858,6 +846,7 @@ export function ShipmentsPage() {
     <ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />
     {departure && <ShipmentDepartureDialog key={departure.id} shipment={departure} onClose={() => setDeparture(null)} />}
     {state && domesticInvoice && <DomesticInvoiceDialog open={true} busy={locked} onClose={() => setDomesticInvoice(null)} state={state} initialOrderId={domesticInvoice.orderId} initialShipmentId={domesticInvoice.shipmentId} onSubmit={async command => { await run(command); toast('国内含税发票已开具，待财务确认应收'); setDomesticInvoice(null); }} />}
+    {filePreview.node}
   </MistPage>;
 }
 

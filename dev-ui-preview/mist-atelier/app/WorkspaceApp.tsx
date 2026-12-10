@@ -411,7 +411,8 @@ function AppInner({ theme, locale, toggleTheme }: WorkspaceProps) {
   const toastNotice = toastItems.length ? <NotificationToast key="toast" items={toastItems} onDismiss={() => setToastIds([])}
     onOpen={n => { setToastIds([]); void openMistNotice(workspace,n,target=>go(target.view,target.id,target)).catch(report); }}
     onOpenAll={() => { setToastIds([]); setNotifications(true); }} /> : null;
-  const shellNotices = (shellNoticeList.length && !noticesHidden) || toastNotice ? [...(noticesHidden ? [] : shellNoticeList), ...(toastNotice ? [toastNotice] : [])] : undefined;
+  const visibleShellNotices = noticesHidden ? [] : shellNoticeList;
+  const shellNotices = visibleShellNotices.length || toastNotice ? [...visibleShellNotices, ...(toastNotice ? [toastNotice] : [])] : undefined;
   const orgEntry = platformOnly || platformCompany ? null : organizationEntry({
     organization: { ...organization, teams: organization.teams.map(team => ({ ...team, members: team.members?.map(person => person.id === user.id ? { ...person, avatarUrl: user.avatarUrl ?? undefined } : person) })) },
     department: user.department, companyName: workspace.workspace?.name, teamId: teamView.teamId,
@@ -422,7 +423,7 @@ function AppInner({ theme, locale, toggleTheme }: WorkspaceProps) {
   const localizedOrgEntry = orgEntry && (orgEntry.name === '全部小组' || orgEntry.name === '部门未设置') ? { ...orgEntry, name: uiText(orgEntry.name) } : orgEntry;
   return (
     <AvatarDirectory people={directoryPeople}><Nav.Provider value={nav}><MistReviewProvider><MistDensityContext.Provider value={density||'default'}>
-      <PageNavigationGuardContext.Provider value={registerNavigationGuard}><PageBackRegistrationContext.Provider value={registerPageBack}><MistAppShell collapsed={collapsed} scrollKey={scrollPosition.current.key} notices={shellNotices} onCloseNotices={() => setHiddenNoticeKey(shellNoticeKey)}
+      <PageNavigationGuardContext.Provider value={registerNavigationGuard}><PageBackRegistrationContext.Provider value={registerPageBack}><MistAppShell collapsed={collapsed} scrollKey={scrollPosition.current.key} notices={shellNotices} onCloseNotices={visibleShellNotices.length ? () => setHiddenNoticeKey(shellNoticeKey) : undefined}
         sidebar={<CountedSidebar sections={sections} activeId={base === 'development' ? 'development' : COMPANY_ADMIN_VIEWS.has(base) && !(platformOnly && ['system-settings','settings'].includes(base)) ? 'company-settings' : base}
           onNavigate={navigateModule} collapsed={collapsed} onToggleCollapsed={() => setCollapsed(value => !value)}
           workspace={platformOnly ? { symbol: 'S', name: 'Sylway Cloud', caption: '平台运营', onClick:()=>go('platform-admin') } : platformCompany ? { symbol: platformCompany.companyName.slice(0,1), name: platformCompany.companyName, caption: '平台管理', onClick:()=>go('company-settings') } : { ...localizedOrgEntry!,
