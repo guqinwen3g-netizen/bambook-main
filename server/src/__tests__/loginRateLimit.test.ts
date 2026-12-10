@@ -8,7 +8,7 @@
  * 测试通过 createAuthRouter 的 loginRateLimit 注入显式阈值，不影响生产默认值
  * （15 分钟 / 5 次）；亦可用 BAMBOOK_LOGIN_RATE_LIMIT_DISABLED=1 整体关闭。
  */
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 import bcrypt from 'bcryptjs';
@@ -60,6 +60,28 @@ describe('createLoginRateLimiter（单元）', () => {
     expect(limiter.check('ip|a').blocked).toBe(true);
     now += 31_000; // 第一次失败已滑出 60s 窗口
     expect(limiter.check('ip|a').blocked).toBe(false);
+    limiter.dispose();
+  });
+
+  it('遵守 maxKeys 内存上限：先淘汰过期键，再优先淘汰未封锁键，防随机键洪泛 OOM 与冲刷封锁', () => {
+    let now = 1_000_000;
+    const limiter = createLoginRateLimiter({ windowMs: 60_000, maxFailures: 2, maxKeys: 3, now: () => now });
+    // 封锁受害者键
+    limiter.recordFailure('victim');
+    limiter.recordFailure('victim');
+    expect(limiter.check('victim').blocked).toBe(true);
+    // 写入 2 个未封锁键填满容量 3
+    limiter.recordFailure('noise-1');
+    limiter.recordFailure('noise-2');
+    expect(limiter.size()).toBe(3);
+    // 写入第 4 个键触发淘汰：应淘汰未封锁键而非已封锁的 victim
+    limiter.recordFailure('noise-3');
+    expect(limiter.size()).toBe(3);
+    expect(limiter.check('victim').blocked).toBe(true);
+    // 超过时间窗后过期键会被回收
+    now += 61_000;
+    limiter.recordFailure('fresh');
+    expect(limiter.size()).toBe(1);
     limiter.dispose();
   });
 });
@@ -169,5 +191,96 @@ describe('/login 防爆破（集成）', () => {
       const res = await request(app).post('/auth/login').send({ email: 'nobody@bambook.test', password: 'wrong' });
       expect(res.status).toBe(401);
     }
+  });
+});
+
+describe('生产防降级与 /send-code IP 限流与错误脱敏', () => {
+  const prevNodeEnv = process.env.NODE_ENV;
+  const prevJwt = process.env.JWT_SECRET;
+  const prevDisabled = process.env.BAMBOOK_LOGIN_RATE_LIMIT_DISABLED;
+  const prevFallback = process.env.AUTH_ALLOW_DEV_EMAIL_FALLBACK;
+
+  afterEach(() => {
+    if (prevNodeEnv === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = prevNodeEnv;
+    if (prevJwt === undefined) delete process.env.JWT_SECRET; else process.env.JWT_SECRET = prevJwt;
+    if (prevDisabled === undefined) delete process.env.BAMBOOK_LOGIN_RATE_LIMIT_DISABLED; else process.env.BAMBOOK_LOGIN_RATE_LIMIT_DISABLED = prevDisabled;
+    if (prevFallback === undefined) delete process.env.AUTH_ALLOW_DEV_EMAIL_FALLBACK; else process.env.AUTH_ALLOW_DEV_EMAIL_FALLBACK = prevFallback;
+  });
+
+  it('生产环境禁止 BAMBOOK_LOGIN_RATE_LIMIT_DISABLED=1 关闭登录限流', async () => {
+    process.env.NODE_ENV = 'production';
+    process.env.JWT_SECRET = 'p'.repeat(48);
+    process.env.BAMBOOK_LOGIN_RATE_LIMIT_DISABLED = '1';
+    const app = express();
+    app.use(express.json());
+    app.use('/auth', createAuthRouter({ prisma: buildPrismaMock() }));
+    for (let i = 0; i < 5; i++) {
+      const res = await request(app).post('/auth/login').send({ email: 'nobody@bambook.test', password: 'wrong' });
+      expect(res.status).toBe(401);
+    }
+    const blocked = await request(app).post('/auth/login').send({ email: 'nobody@bambook.test', password: 'wrong' });
+    expect(blocked.status).toBe(429);
+    expect(blocked.body.error).toBe('RATE_LIMITED');
+  });
+
+  it('非生产环境仍允许 BAMBOOK_LOGIN_RATE_LIMIT_DISABLED=1 关闭登录限流', async () => {
+    process.env.NODE_ENV = 'development';
+    process.env.BAMBOOK_LOGIN_RATE_LIMIT_DISABLED = '1';
+    const app = express();
+    app.use(express.json());
+    app.use('/auth', createAuthRouter({ prisma: buildPrismaMock() }));
+    for (let i = 0; i < 7; i++) {
+      const res = await request(app).post('/auth/login').send({ email: 'nobody@bambook.test', password: 'wrong' });
+      expect(res.status).toBe(401);
+    }
+  });
+
+  it('POST /send-code 按 IP 限流并脱敏底层 SMTP/Resend 异常，不在响应暴露传输凭据与错误原文', async () => {
+    const email: any = {
+      isReal: true,
+      describe: () => 'smtp://secret-user@internal-smtp.local:465 (TLS)',
+      send: vi.fn(async () => { throw new Error('535 5.7.8 Authentication credentials invalid for secret-user'); }),
+    };
+    const app = express();
+    app.use(express.json());
+    app.use('/auth', createAuthRouter({
+      prisma: buildPrismaMock(),
+      email,
+      sendCodeRateLimit: { windowMs: 60_000, maxRequests: 2 },
+    }));
+
+    const r1 = await request(app).post('/auth/send-code').send({ email: 'a1@example.test', purpose: 'reset_password' });
+    expect(r1.status).toBe(502);
+    expect(r1.body.error).toBe('EMAIL_FAILED');
+    expect(JSON.stringify(r1.body)).not.toContain('535');
+    expect(JSON.stringify(r1.body)).not.toContain('secret-user');
+    expect(JSON.stringify(r1.body)).not.toContain('internal-smtp');
+
+    const r2 = await request(app).post('/auth/send-code').send({ email: 'a2@example.test', purpose: 'reset_password' });
+    expect(r2.status).toBe(502);
+
+    const r3 = await request(app).post('/auth/send-code').send({ email: 'a3@example.test', purpose: 'reset_password' });
+    expect(r3.status).toBe(429);
+    expect(r3.body.error).toBe('RATE_LIMITED');
+    expect(Number(r3.headers['retry-after'])).toBeGreaterThan(0);
+  });
+
+  it('生产环境即使配置 AUTH_ALLOW_DEV_EMAIL_FALLBACK=1 也不回显 devCode', async () => {
+    process.env.NODE_ENV = 'production';
+    process.env.JWT_SECRET = 'p'.repeat(48);
+    process.env.AUTH_ALLOW_DEV_EMAIL_FALLBACK = '1';
+    const email: any = {
+      isReal: false,
+      describe: () => 'console',
+      send: vi.fn(async () => undefined),
+    };
+    const app = express();
+    app.use(express.json());
+    app.use('/auth', createAuthRouter({ prisma: buildPrismaMock(), email }));
+    const res = await request(app).post('/auth/send-code').send({ email: 'prod@example.test', purpose: 'reset_password' });
+    expect(res.status).toBe(503);
+    expect(res.body.error).toBe('EMAIL_NOT_CONFIGURED');
+    expect(res.body.devCode).toBeUndefined();
+    expect(res.body.transport).toBeUndefined();
   });
 });

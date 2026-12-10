@@ -9,7 +9,13 @@ import path from 'path';
 const SERVER_ROOT = path.resolve(__dirname, '..');
 dotenv.config({ path: path.join(SERVER_ROOT, '.env.local'), override: true });
 dotenv.config({ path: path.join(SERVER_ROOT, '.env') });
-import { createHealthHandler } from './healthRoute';
+import {
+  createHealthHandler,
+  resolveTrustProxy,
+  createSecurityHeadersMiddleware,
+  createGracefulShutdown,
+  isLoopbackOrigin,
+} from './healthRoute';
 import { assertBusinessClockConfiguration } from './shared/businessClock';
 
 import express from 'express';
@@ -49,6 +55,7 @@ import { installAuditCompanyStamp } from './audit/auditCompanyStamp';
 // 非双库模式（生产 / 未开 BAMBOOK_DEV_PANEL）维持原单例行为，零改动。
 assertBusinessClockConfiguration();
 let prisma: PrismaClient;
+const prismaClientsToDisconnect: PrismaClient[] = [];
 if (isDualMode()) {
   const baseUrl = process.env.DATABASE_URL || '';
   const clients = new Map<string, PrismaClient>();
@@ -59,6 +66,7 @@ if (isDualMode()) {
     installEntityRefPurge(client as unknown as Parameters<typeof installEntityRefPurge>[0]);
     installAuditCompanyStamp(client as any);
     clients.set(c.dbName, client);
+    prismaClientsToDisconnect.push(client);
   }
   const dualFallback = clients.get(getActiveDb()) ?? clients.values().next().value!;
   prisma = new Proxy(dualFallback, {
@@ -72,6 +80,7 @@ if (isDualMode()) {
   prisma = new PrismaClient({
     log: [{ emit: 'event', level: 'query' }],
   });
+  prismaClientsToDisconnect.push(prisma);
   // ★★ 装「删实体清引用」中间件（2026-09-18 · 根因修复 ✓）
   installEntityRefPurge(prisma as unknown as Parameters<typeof installEntityRefPurge>[0]);
   // 审计日志按请求公司上下文补 companyId（公司后台只看本公司审计）。
@@ -130,6 +139,8 @@ const SDK_CONFIG = {
 const AGENT_API_KEY_ACTORS: Map<string, TokenPayload> = new Map();
 
 const app = express();
+app.disable('x-powered-by');
+app.set('trust proxy', resolveTrustProxy());
 const PORT = process.env.PORT || 8081;
 
 // 进程级 unhandledRejection 兜底（Express 4 async 错误三件套之一）：
@@ -139,23 +150,40 @@ const PORT = process.env.PORT || 8081;
 registerUnhandledRejectionGuard();
 
 // Middlewares
-// CORS 显式白名单（P2 安全收紧）：不再反射任意 Origin——携带凭证请求若来自未知站点
-// 会被浏览器拦截（服务端不返回 Allow-Origin）。无 Origin 的请求（curl / Electron
-// 原生 fetch / 同源隧道）一律放行，避免误伤非浏览器调用方。
-const ALLOWED_ORIGINS = new Set<string>([
+app.use(createSecurityHeadersMiddleware());
+// CORS 显式白名单（P2 / P0-5 安全收紧）：
+// - 生产环境（NODE_ENV === 'production'）严禁 localhost / 127.0.0.1 跨域携带凭证；
+// - 非生产环境允许本地开发前端源，避免影响本地调试；
+// - 无 Origin 的请求（curl / Electron 原生 fetch / 同源隧道）放行。
+const EXTRA_CORS_ORIGINS = (process.env.BAMBOOK_CORS_ORIGINS || '')
+    .split(',')
+    .map((v) => v.trim())
+    .filter(Boolean);
+const PROD_ALLOWED_ORIGINS = new Set<string>([
+    'https://jiangsupanda.com', // 生产（Cloudflare Tunnel 同域）
+    'https://bambook.jiangsupanda.com', // 生产子域名入口
+    ...EXTRA_CORS_ORIGINS,
+]);
+const DEV_LOCAL_ORIGINS = new Set<string>([
     'http://localhost:3000', // 本地 dev 前端（vite）
     'http://127.0.0.1:3000',
-    'http://localhost:3001', // 历史 mobile dev 端口（已退役，保留兼容）
+    'http://localhost:3001', // Mist 本地 dev 端口
     'http://localhost:4173', // vite preview
-    'https://jiangsupanda.com', // 生产（Cloudflare Tunnel 同域，含 /bambook/api/app webapp）
-    'https://bambook.jiangsupanda.com', // 生产子域名入口
     'http://localhost:3005', // 客户门户 dev（customer-portal）
     'http://localhost:8081', // dev 后端自身
 ]);
 const corsWithCredentials: express.RequestHandler = (req, res, next) => cors({
     origin(origin, cb) {
         const host = String(req.headers.host ?? '');
-        cb(null, publicOriginAllowed(host, origin) && (!origin || ALLOWED_ORIGINS.has(origin) || samePublicOrigin(host, origin)));
+        const isProduction = process.env.NODE_ENV === 'production';
+        if (!publicOriginAllowed(host, origin)) return cb(null, false);
+        if (!origin) return cb(null, true);
+        if (isProduction && isLoopbackOrigin(origin)) return cb(null, false);
+        const allowed =
+            PROD_ALLOWED_ORIGINS.has(origin)
+            || (!isProduction && DEV_LOCAL_ORIGINS.has(origin))
+            || samePublicOrigin(host, origin);
+        cb(null, allowed);
     },
     credentials: true,
 })(req, res, next);
@@ -185,17 +213,6 @@ app.use('/api', createPublicEntryHostGuard());
 app.use('/api', tenantSurfaceGuard);
 // 请求耗时日志：5xx→error / 慢请求→warn / 其余→debug（Phase 1 · 任务 1.2）
 app.use(createRequestTimingMiddleware());
-app.use((req, res, next) => {
-    // 与 corsWithCredentials 同口径：仅白名单 Origin 回显（不反射任意 Origin，
-    // 否则带凭证请求可被任意站点读取——P2 双保险，该手写中间件与 cors 包并存）。
-    const origin = req.headers.origin;
-    if (origin && publicOriginAllowed(String(req.headers.host ?? ''), origin) && (ALLOWED_ORIGINS.has(origin) || samePublicOrigin(String(req.headers.host ?? ''), origin))) {
-        res.header('Access-Control-Allow-Origin', origin);
-        res.header('Vary', 'Origin');
-        res.header('Access-Control-Allow-Credentials', 'true');
-    }
-    next();
-});
 
 // Serialization helper for BigInt
 // @ts-ignore
@@ -301,20 +318,29 @@ loadAgentApiKeyActors(prisma, SDK_CONFIG.apiKeys)
     .finally(() => {
         // BAMBOOK_HOST 显式指定监听地址（开发服务器只监听回环，由 nginx/隧道转入）；未设置时行为不变。
         const listenHost = process.env.BAMBOOK_HOST?.trim() || (process.env.BAMBOOK_ACCEPTANCE_SANDBOX ? '127.0.0.1' : undefined);
-        app.listen({ port: Number(PORT), ...(listenHost ? { host: listenHost } : {}) }, () => {
-    logger.info(`Sovereign Neural Core Online on port ${PORT}`);
-    logger.info('Database Connection: Postgres via Prisma');
-    logger.info(`SDK API: ${SDK_CONFIG.requireAuth ? 'Protected (API Key Required)' : 'Open (Local Access)'}`);
-        if (process.env.BAMBOOK_MELO_PREWARM_ON_START === 'true') {
-            prewarmMeloTts()
-                .then(result => {
-                    if (!result.skipped) {
-                        logger.info(`[tts] Melo prewarmed in ${result.elapsedMs}ms`);
-                    }
-                })
-                .catch(error => {
-                    logger.warn(`[tts] Melo prewarm failed: ${error?.message || error}`);
-                });
-        }
-    });
+        const server = app.listen({ port: Number(PORT), ...(listenHost ? { host: listenHost } : {}) }, () => {
+            logger.info(`Sovereign Neural Core Online on port ${PORT}`);
+            logger.info('Database Connection: Postgres via Prisma');
+            logger.info(`SDK API: ${SDK_CONFIG.requireAuth ? 'Protected (API Key Required)' : 'Open (Local Access)'}`);
+            if (process.env.BAMBOOK_MELO_PREWARM_ON_START === 'true') {
+                prewarmMeloTts()
+                    .then(result => {
+                        if (!result.skipped) {
+                            logger.info(`[tts] Melo prewarmed in ${result.elapsedMs}ms`);
+                        }
+                    })
+                    .catch(error => {
+                        logger.warn(`[tts] Melo prewarm failed: ${error?.message || error}`);
+                    });
+            }
+        });
+        const shutdown = createGracefulShutdown({
+            label: 'main-api',
+            server,
+            disconnect: () => Promise.allSettled(prismaClientsToDisconnect.map((client) => client.$disconnect())),
+            log: (msg) => logger.info(msg),
+            logError: (msg) => logger.error(msg),
+        });
+        process.once('SIGINT', () => shutdown('SIGINT'));
+        process.once('SIGTERM', () => shutdown('SIGTERM'));
     });

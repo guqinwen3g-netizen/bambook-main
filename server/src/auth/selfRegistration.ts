@@ -21,6 +21,7 @@ import { logger } from '../lib/logger';
 import type { VerificationStore } from './verification';
 import { passwordProblem } from './passwordPolicy';
 import { matchingCompany, validCompanyLookupQuery } from '../shared/companyLookup';
+import { createLoginRateLimiter } from './loginRateLimiter';
 export { passwordProblem };
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -28,6 +29,7 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 export const COMPANY_BUSINESS = ['fabric', 'garment', 'both'] as const;
 export const COMPANY_SIZE = ['1-20', '21-100', '100+'] as const;
 const SEARCH_WINDOW_MS = 60_000, SEARCH_MAX = 30;
+const REGISTER_IP_WINDOW_MS = 15 * 60 * 1000, REGISTER_IP_MAX = 10;
 const SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{1,48}[a-z0-9]$/;
 
 type Options = {
@@ -35,6 +37,8 @@ type Options = {
   verification: VerificationStore;
   hashPassword: (password: string) => Promise<string>;
   requireEmailVerification: boolean;
+  /** 注册提交按 IP 限流（默认每 IP 每 15 分钟各接口最多 10 次）。 */
+  registerRateLimit?: { windowMs?: number; maxRequests?: number } | false;
 };
 
 const fail = (res: Response, status: number, error: string, message: string) => res.status(status).json({ ok: false, error, message });
@@ -71,6 +75,33 @@ export function selfRegistrationRouter(options: Options) {
     if (recent.length >= SEARCH_MAX) { searches.set(key, recent); return false; }
     recent.push(now); searches.set(key, recent);
     if (searches.size > 5000) searches.clear();
+    return true;
+  };
+
+  const envRegWindowMs = Number(process.env.BAMBOOK_REGISTER_RATE_LIMIT_WINDOW_MS);
+  const envRegMax = Number(process.env.BAMBOOK_REGISTER_RATE_LIMIT_MAX);
+  const registerIpLimiter = options.registerRateLimit === false
+    ? null
+    : createLoginRateLimiter({
+        windowMs: (options.registerRateLimit && options.registerRateLimit.windowMs) || envRegWindowMs || REGISTER_IP_WINDOW_MS,
+        maxFailures: (options.registerRateLimit && options.registerRateLimit.maxRequests) || envRegMax || REGISTER_IP_MAX,
+      });
+
+  const enforceRegisterIpLimit = (scope: 'company' | 'join', req: Request, res: Response): boolean => {
+    if (!registerIpLimiter) return true;
+    const key = `${scope}|${req.ip || 'unknown'}`;
+    const verdict = registerIpLimiter.check(key);
+    if (verdict.blocked) {
+      res.set('Retry-After', String(Math.max(1, Math.ceil(verdict.retryAfterMs / 1000))));
+      res.status(429).json({
+        ok: false,
+        error: 'RATE_LIMITED',
+        message: '操作过于频繁，请稍后再试。',
+        retryAfterMs: verdict.retryAfterMs,
+      });
+      return false;
+    }
+    registerIpLimiter.recordFailure(key);
     return true;
   };
 
@@ -113,6 +144,7 @@ export function selfRegistrationRouter(options: Options) {
   const metadata = (req: Request, extra: Record<string, unknown>) => ({ emailVerified: options.requireEmailVerification, registeredAt: new Date().toISOString(), registeredIp: req.ip || null, ...extra });
 
   router.post('/register/company', async (req: Request, res: Response) => {
+    if (!enforceRegisterIpLimit('company', req, res)) return;
     try {
       const companyName = text(req.body?.companyName);
       if (companyName.length < 2 || companyName.length > 60) return fail(res, 400, 'VALIDATION_FAILED', '请填写公司名称（2–60 个字）。');
@@ -141,6 +173,7 @@ export function selfRegistrationRouter(options: Options) {
   });
 
   router.post('/register/join', async (req: Request, res: Response) => {
+    if (!enforceRegisterIpLimit('join', req, res)) return;
     try {
       const companyId = text(req.body?.companyId), companyCode = text(req.body?.companyCode).toLowerCase();
       if (companyId ? !UUID_PATTERN.test(companyId) : !SLUG_PATTERN.test(companyCode)) return fail(res, 400, 'INVALID_COMPANY_CODE', companyId ? '请重新选择公司。' : '公司代码格式不正确，请向公司管理员核对。');

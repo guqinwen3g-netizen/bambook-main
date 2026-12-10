@@ -1,33 +1,110 @@
 import path from 'node:path';
 import dotenv from 'dotenv';
-// Load the existing server configuration before importing auth or Prisma.
-const root = path.resolve(__dirname, '../..');
-const explicitRuntime=Object.fromEntries(['NODE_ENV','MIST_LOCAL_WORKSPACE','MIST_HOST','MIST_PORT'].flatMap(key=>process.env[key]===undefined?[]:[[key,process.env[key]!]]));
-dotenv.config({ path: path.join(root, '.env.local'), override: true });
-dotenv.config({ path: path.join(root, '.env') });
-Object.assign(process.env,explicitRuntime);
-async function main() {
-  const {mistLocalRequested,assertMistLocalMode}=await import('./local');
-  const { createMistServer } = await import('./server');
-  const port = Number(process.env.MIST_PORT || 8082);
-  const host=process.env.MIST_HOST||'127.0.0.1';
-  if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error('Invalid MIST_PORT');
-  let disconnect:()=>Promise<unknown>,app:ReturnType<typeof createMistServer>;
-  if(mistLocalRequested()){
-    assertMistLocalMode(host);app=createMistServer(undefined,{host});await app.locals.mistLocal.ready;
-    disconnect=()=>app.locals.mistLocal.database.$disconnect();
-  }else{
-    const {PrismaClient}=await import('@prisma/client');const prisma=new PrismaClient();(await import('../audit/auditCompanyStamp')).installAuditCompanyStamp(prisma as any);
-    app=createMistServer(prisma,{host});disconnect=()=>prisma.$disconnect();
+import { assertMistProductionConfig } from '../auth/secretPolicy';
+import { createGracefulShutdown } from '../healthRoute';
+
+const SERVER_ROOT = path.resolve(__dirname, '../..');
+
+export function loadStandaloneEnv(root = SERVER_ROOT): void {
+  // Load the existing server configuration before importing auth or Prisma.
+  const explicitRuntime = Object.fromEntries(
+    ['NODE_ENV', 'MIST_LOCAL_WORKSPACE', 'MIST_HOST', 'MIST_PORT'].flatMap((key) =>
+      process.env[key] === undefined ? [] : [[key, process.env[key]!]],
+    ),
+  );
+  dotenv.config({ path: path.join(root, '.env.local'), override: true });
+  dotenv.config({ path: path.join(root, '.env') });
+  Object.assign(process.env, explicitRuntime);
+}
+
+/**
+ * 格式化可安全输出到日志的启动失败信息（附错误码，自动脱敏连接串密码与 Bearer 令牌）。
+ */
+export function formatSafeStartupError(error: unknown): { code: string; message: string } {
+  const rawCode = typeof (error as any)?.code === 'string' && /^[A-Z0-9_]+$/.test((error as any).code)
+    ? (error as any).code
+    : 'MIST_STARTUP_FAILED';
+  const rawMsg = error instanceof Error ? error.message : String(error ?? 'unknown error');
+  const safeMsg = rawMsg
+    .replace(/(postgres(?:ql)?:\/\/[^:\s/]+:)[^@\s/]+@/gi, '$1***@')
+    .replace(/(Bearer\s+)[A-Za-z0-9._~+/-]+=*/gi, '$1***');
+  return { code: rawCode, message: safeMsg || 'unknown error' };
+}
+
+/**
+ * 启动前统一配置校验：端口合法性 + 生产环境 fail-fast（JWT_SECRET / 持久化目录 / 禁止开发开关）。
+ */
+export function validateStandaloneStartup(
+  env: NodeJS.ProcessEnv = process.env,
+  serverRoot = SERVER_ROOT,
+): { port: number; host: string } {
+  const port = Number(env.MIST_PORT || 8082);
+  const host = env.MIST_HOST || '127.0.0.1';
+  if (!Number.isSafeInteger(port) || port < 1 || port > 65535) {
+    throw Object.assign(new Error('Invalid MIST_PORT'), { code: 'INVALID_PORT' });
   }
-  if(process.env.MIST_MAIL_RECEIVER_ENABLED!=='0')app.locals.mailReceiver.start();
-  if(process.env.MIST_PLATFORM_AGENT_ENABLED!=='0'){app.locals.platformTaskWorker.start();app.locals.automationWorker.start();console.log('[platform-agent] started');}
+  assertMistProductionConfig(env, { serverRoot });
+  return { port, host };
+}
+
+async function main() {
+  loadStandaloneEnv(SERVER_ROOT);
+  const { port, host } = validateStandaloneStartup(process.env, SERVER_ROOT);
+  const { mistLocalRequested, assertMistLocalMode } = await import('./local');
+  const { createMistServer } = await import('./server');
+  let disconnect: () => Promise<unknown>;
+  let app: ReturnType<typeof createMistServer>;
+  if (mistLocalRequested()) {
+    assertMistLocalMode(host);
+    app = createMistServer(undefined, { host });
+    await app.locals.mistLocal.ready;
+    disconnect = () => app.locals.mistLocal.database.$disconnect();
+  } else {
+    const { PrismaClient } = await import('@prisma/client');
+    const prisma = new PrismaClient();
+    (await import('../audit/auditCompanyStamp')).installAuditCompanyStamp(prisma as any);
+    app = createMistServer(prisma, { host });
+    disconnect = () => prisma.$disconnect();
+  }
+  if (process.env.MIST_MAIL_RECEIVER_ENABLED !== '0') app.locals.mailReceiver.start();
+  if (process.env.MIST_PLATFORM_AGENT_ENABLED !== '0') {
+    app.locals.platformTaskWorker.start();
+    app.locals.automationWorker.start();
+    console.log('[platform-agent] started');
+  }
   // Platform market reference quotes (Bank of China settlement rates, domestic spot materials) refresh daily via Exa MCP.
   app.locals.marketWorker.start();
-  const server = app.listen(port, host, () => { console.log(`[mist] ${mistLocalRequested()?'local-file workspace':'workspace server'} listening on ${host}:${port}`); });
+  const server = app.listen(port, host, () => {
+    console.log(`[mist] ${mistLocalRequested() ? 'local-file workspace' : 'workspace server'} listening on ${host}:${port}`);
+  });
   const stopVoice = app.locals.voice.attach(server);
-  let stopping=false;
-  const stop = () => {if(stopping)return;stopping=true;stopVoice();app.locals.marketWorker.stop();void Promise.allSettled([app.locals.mailReceiver.stop(),app.locals.platformTaskWorker.stop()]).finally(()=>server.close(()=>{void disconnect().finally(()=>process.exit(0));}));};
-  process.once('SIGINT', stop); process.once('SIGTERM', stop);
+  const stop = createGracefulShutdown({
+    label: 'mist',
+    server,
+    stopWorkers: async () => {
+      stopVoice();
+      app.locals.marketWorker.stop();
+      app.locals.automationWorker?.stop();
+      await Promise.allSettled([
+        app.locals.mailReceiver.stop(),
+        app.locals.platformTaskWorker.stop(),
+      ]);
+    },
+    disconnect,
+  });
+  process.once('SIGINT', () => stop('SIGINT'));
+  process.once('SIGTERM', () => stop('SIGTERM'));
 }
-void main().catch(() => { console.error('[mist] startup failed; check the local server configuration'); process.exitCode = 1; });
+
+const isDirectRun =
+  typeof require !== 'undefined' && typeof module !== 'undefined'
+    ? require.main === module
+    : Boolean(process.argv[1] && path.resolve(process.argv[1]).endsWith(path.join('mist', 'standalone.ts')));
+
+if (isDirectRun) {
+  void main().catch((error) => {
+    const { code, message } = formatSafeStartupError(error);
+    console.error(`[mist] startup failed [${code}]: ${message}`);
+    process.exitCode = 1;
+  });
+}

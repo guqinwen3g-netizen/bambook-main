@@ -7,6 +7,7 @@
  *   服务器环境变量配置的提供方不在此存储，始终排在最后作兜底。
  */
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 
@@ -30,13 +31,122 @@ function text(value: unknown, label: string, max: number): string {
   return v;
 }
 
-/** OpenAI 兼容接口根地址：https；仅本机地址允许 http；不得带账号密码、查询串或片段。 */
-export function normalizeBaseUrl(value: unknown): string {
+function isPrivateOrSpecialIpv4(ip: string): boolean {
+  const parts = ip.split('.');
+  if (parts.length !== 4) return true;
+  const octets = parts.map((p) => Number(p));
+  if (octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+  const [a, b, c] = octets;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT / 云内网元数据（如 100.100.100.200）
+  if (a === 169 && b === 254) return true; // Link-local / 云元数据（169.254.169.254）
+  if (a === 172 && b >= 16 && b <= 31) return true; // RFC 1918
+  if (a === 192 && b === 168) return true; // RFC 1918
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true;
+  if (a === 198 && (b === 18 || b === 19)) return true;
+  if (a === 198 && b === 51 && c === 100) return true;
+  if (a === 203 && b === 0 && c === 113) return true;
+  if (a >= 224) return true; // Multicast & Reserved
+  return false;
+}
+
+function parseIpv6Groups(raw: string): number[] | null {
+  let addr = raw.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  const zoneIdx = addr.indexOf('%');
+  if (zoneIdx >= 0) addr = addr.slice(0, zoneIdx);
+  if (!addr) return null;
+
+  // 处理尾部内嵌 IPv4（如 ::ffff:127.0.0.1）
+  const lastColon = addr.lastIndexOf(':');
+  if (lastColon >= 0 && addr.slice(lastColon + 1).includes('.')) {
+    const ipv4 = addr.slice(lastColon + 1);
+    const parts = ipv4.split('.').map(Number);
+    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+    const hi = ((parts[0] << 8) | parts[1]).toString(16);
+    const lo = ((parts[2] << 8) | parts[3]).toString(16);
+    addr = `${addr.slice(0, lastColon)}:${hi}:${lo}`;
+  }
+
+  const halves = addr.split('::');
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const missing = halves.length === 2 ? 8 - (left.length + right.length) : 0;
+  if (missing < 0 || (halves.length === 1 && left.length !== 8)) return null;
+  const full = [...left, ...Array(missing).fill('0'), ...right];
+  if (full.length !== 8) return null;
+  const groups: number[] = [];
+  for (const part of full) {
+    if (!/^[0-9a-f]{1,4}$/.test(part)) return null;
+    groups.push(parseInt(part, 16));
+  }
+  return groups;
+}
+
+function isPrivateOrSpecialIpv6(ip: string): boolean {
+  const g = parseIpv6Groups(ip);
+  if (!g) return true;
+  const allZero = g.every((v) => v === 0);
+  if (allZero) return true; // ::
+  if (g.slice(0, 7).every((v) => v === 0) && g[7] === 1) return true; // ::1
+  // IPv4-mapped (::ffff:0:0/96)、IPv4-compatible、NAT64 (64:ff9b::/96)
+  const isV4Mapped = g.slice(0, 5).every((v) => v === 0) && g[5] === 0xffff;
+  const isV4Compat = g.slice(0, 6).every((v) => v === 0) && (g[6] !== 0 || g[7] > 1);
+  const isNat64 = g[0] === 0x0064 && g[1] === 0xff9b && g.slice(2, 6).every((v) => v === 0);
+  if (isV4Mapped || isV4Compat || isNat64) {
+    const ipv4 = `${(g[6] >> 8) & 0xff}.${g[6] & 0xff}.${(g[7] >> 8) & 0xff}.${g[7] & 0xff}`;
+    return isPrivateOrSpecialIpv4(ipv4);
+  }
+  if ((g[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
+  if ((g[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+  if ((g[0] & 0xffc0) === 0xfec0) return true; // fec0::/10 deprecated site-local
+  if ((g[0] & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+  if (g[0] === 0x0100 && g[1] === 0 && g[2] === 0 && g[3] === 0) return true; // 100::/64 discard
+  if (g[0] === 0x2001 && g[1] === 0x0db8) return true; // 2001:db8::/32 documentation
+  return false;
+}
+
+/**
+ * 生产 SSRF 防护：判断目标主机名是否为内网 IP、回环地址、云元数据地址或内部域名。
+ */
+export function isForbiddenProductionHost(hostname: string): boolean {
+  const clean = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  if (!clean) return true;
+  const ipKind = net.isIP(clean);
+  if (ipKind === 4) return isPrivateOrSpecialIpv4(clean);
+  if (ipKind === 6) return isPrivateOrSpecialIpv6(clean);
+  if (
+    clean === 'localhost'
+    || clean.endsWith('.localhost')
+    || clean.endsWith('.local')
+    || clean.endsWith('.internal')
+    || clean.endsWith('.localdomain')
+    || clean.endsWith('.home.arpa')
+    || clean === 'metadata.goog'
+    || !clean.includes('.')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/** OpenAI 兼容接口根地址：生产仅允许公网 https（禁止内网/回环/元数据地址防 SSRF）；非生产允许本机 http 便于本地调试。 */
+export function normalizeBaseUrl(value: unknown, options: { production?: boolean } = {}): string {
   const raw = text(value, '接口地址', 300);
   let url: URL;
   try { url = new URL(raw); } catch { return invalid('接口地址不是有效网址'); }
-  const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
-  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) invalid('接口地址须使用 https（本机地址可用 http）');
+  const isProduction = options.production ?? process.env.NODE_ENV === 'production';
+  if (isProduction) {
+    if (isForbiddenProductionHost(url.hostname)) {
+      invalid('生产环境禁止配置内网或本机地址作为 AI 接口地址');
+    }
+    if (url.protocol !== 'https:') {
+      invalid('生产环境接口地址须使用 https');
+    }
+  } else {
+    const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+    if (url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) invalid('接口地址须使用 https（本机地址可用 http）');
+  }
   if (url.username || url.password) invalid('接口地址不能包含账号或密码，请在 API Key 中填写');
   if (url.search || url.hash) invalid('接口地址不能包含查询参数');
   return url.toString().replace(/\/+$/, '');
