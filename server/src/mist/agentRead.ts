@@ -28,10 +28,12 @@ export const AGENT_OBJECT_TYPES: ObjectType[] = [
   { type: 'contact', label: '联系人', scope: 'relations:read', path: ['contacts'], view: 'crm', linkId: r => r.customerId },
   { type: 'order', label: '订单', scope: 'orders:read', path: ['orders'], view: 'orders/detail' },
   { type: 'order_line', label: '订单行', scope: 'orders:read', path: ['orderLines'], view: 'orders/detail', linkId: r => r.orderId },
+  { type: 'internal_delivery', label: '内部交付', scope: 'orders:read', path: ['internalDeliveries'], view: 'orders/detail', linkId: r => r.orderId },
   { type: 'development', label: '开发单', scope: 'products:read', path: ['devs'], view: 'development/detail' },
   {type:'development_reference',label:'开发参考实物',scope:'products:read',path:['devs','sampleReferences'],view:'development/detail',section:'references',linkId:r=>r.devId,flatten:developmentReferenceReadRows},
   { type: 'development_draft', label: '开发草稿', scope: 'products:read', path: ['drafts'], view: 'development/new' },
   { type: 'dev_version', label: '开发版本', scope: 'products:read', path: ['versions'], view: 'development/detail', linkId: r => r.devId },
+  { type: 'fabric_sourcing', label: '面料寻样', scope: 'products:read', path: ['fabrics'], view: 'fabric-sourcing' },
   { type: 'product', label: '产品档案', scope: 'products:read', path: ['market', 'products'], view: 'products' },
   { type: 'sample', label: '样品', scope: 'products:read', path: ['fulfillment', 'samples'], view: 'samples' },
   { type: 'sample_movement', label: '样品流转', scope: 'products:read', path: ['fulfillment', 'sampleMovements'], view: 'samples', linkId:r=>r.sampleId },
@@ -55,6 +57,7 @@ export const AGENT_OBJECT_TYPES: ObjectType[] = [
   { type: 'qc_report', label: '质检报告', scope: 'qc:read', path: ['fulfillment', 'qcReports'], view: 'qc-workbench', linkId: r => r.taskId },
   { type: 'warehouse', label: '仓库', scope: 'inventory:read', path: ['fulfillment', 'warehouses'], view: 'inventory' },
   { type: 'stock', label: '库存批次', scope: 'inventory:read', path: ['fulfillment', 'stock'], view: 'inventory' },
+  { type: 'stock_movement', label: '库存流水', scope: 'inventory:read', path: ['fulfillment', 'stockMovements'], view: 'inventory', linkId: r => r.stockId },
   { type: 'stock_transfer', label: '库存调拨', scope: 'inventory:read', path: ['fulfillment', 'stockTransfers'], view: 'inventory' },
   { type: 'stock_count', label: '库存盘点', scope: 'inventory:read', path: ['fulfillment', 'stockCounts'], view: 'inventory' },
   { type: 'shipment', label: '出运', scope: 'shipments:read', path: ['fulfillment', 'shipments'], view: 'shipments' },
@@ -139,14 +142,25 @@ function mailReadRecord(type:string,row:any){
   return{...common,draftId:row.draftId,sentMessageId:row.sentMessageId,forwardOfId:row.forwardOfId,supersededById:row.supersededById,createdBy:row.createdBy,createdById:row.createdById,recipients:recipients.map(r=>({address:r.address,role:r.role,status:r.status,reply:r.reply,at:r.at})),recipientCounts,attemptCount:attempts.length,latestAttempt:attempts.at(-1)??null,attempts,links:row.links,fileIds:row.fileIds};
 }
 function readable(actor: TokenPayload,excludeTypes:readonly string[] = []) { return AGENT_OBJECT_TYPES.filter(t => hasScope(actor, t.scope)&&!excludeTypes.includes(t.type)); }
+const TYPE_INPUT_ALIASES: Record<string, string> = { fabric: 'fabric_sourcing' };
 function typeOf(name: unknown, actor: TokenPayload): ObjectType {
-  const type = AGENT_OBJECT_TYPES.find(t => t.type === name);
+  const canonical = typeof name === 'string' && TYPE_INPUT_ALIASES[name] ? TYPE_INPUT_ALIASES[name] : name;
+  const type = AGENT_OBJECT_TYPES.find(t => t.type === canonical);
   if (!type) deny('INVALID_INPUT', `不支持的对象类型；可用：${AGENT_OBJECT_TYPES.map(t => t.type).join(', ')}`);
   if (!hasScope(actor, type!.scope)) deny('FORBIDDEN', `当前账号无权读取${type!.label}`, 403);
   return type!;
 }
-function labelOf(row: any): string {
+function labelOf(row: any, typeName?: string): string {
+  if (typeName === 'internal_delivery') {
+    const text = [row.orderCode, row.lineName].filter(v => typeof v === 'string' && v.trim()).join(' · ');
+    if (text) return text.slice(0, 120);
+  }
   for (const key of LABEL_FIELDS) if (typeof row[key] === 'string' && row[key].trim()) return row[key].trim().slice(0, 120);
+  if (typeName === 'stock_movement') {
+    const qty = typeof row.quantity === 'number' ? String(row.quantity) + (typeof row.unit === 'string' ? row.unit : '') : '';
+    const text = [typeof row.kind === 'string' ? row.kind : '', qty].filter(Boolean).join(' ');
+    if (text) return text.slice(0, 120);
+  }
   return row.id;
 }
 /** 去掉图片数据、截短长文本；嵌套对象只保留到给定深度。 */
@@ -254,7 +268,7 @@ function link(type: ObjectType, row: any) {
   const id = type.linkId ? type.linkId(row) : row.id;
   return typeof id === 'string' && id ? `bambook://open?${new URLSearchParams({view:type.view,id,...(type.section?{section:type.section}:{}),...(type.type==='dev_version'?{versionId:row.id}:{}),...(type.type==='development_reference'?{section:'reference:'+row.id}:{}),...(type.type==='order_line'?{orderLineId:row.id}:{})})}` : null;
 }
-function ref(type: ObjectType, row: any) { return { type: type.type, id: row.id as string, label: labelOf(type.type==='development_draft'?{id:row.id,name:row.values?.name}:row), link: link(type, row) }; }
+function ref(type: ObjectType, row: any) { return { type: type.type, id: row.id as string, label: labelOf(type.type==='development_draft'?{id:row.id,name:row.values?.name}:row, type.type), link: link(type, row) }; }
 
 export function agentCatalog(actor: TokenPayload) {
   return readable(actor).map(t => ({ type: t.type, label: t.label }));
@@ -264,11 +278,13 @@ const GENERIC_QUERY_TERMS = new Set(['业务', '全部', '所有', '列表', '�
 const TYPE_QUERY_ALIASES: Record<string, readonly string[]> = {
   order: ['订单', '销售订单', '单子', 'order', 'orders'],
   order_line: ['订单行', '订单条目', '明细'],
+  internal_delivery: ['内部交付', '内部发料', '内部点收', '内供交付', 'internal_delivery'],
   customer: ['客户', '买家', 'customer', 'customers'],
   supplier: ['供应商', '工厂', '面辅料商', 'supplier', 'suppliers'],
   purchase: ['采购', '采购单', '采购合同', '委外', 'po', 'purchase', 'purchases'],
   production: ['生产', '生产单', '生产进度', '排产', 'production', 'productions'],
   development: ['开发', '开发单', '开发案', '打样', 'development', 'developments'],
+  fabric_sourcing: ['面料寻样', '寻样', '找布', 'fabric', 'fabrics', 'fabric_sourcing'],
   quotation: ['报价', '报价单', 'quotation', 'quotations'],
   sample: ['样品', '样衣', '先锋样', '产前样', 'sample', 'samples'],
   shipment: ['出运', '发运', '订舱', 'shipment', 'shipments'],
@@ -277,6 +293,7 @@ const TYPE_QUERY_ALIASES: Record<string, readonly string[]> = {
   qc_task: ['质检', '验货', 'qc', 'inspection'],
   qc_report: ['质检报告', '验货报告'],
   stock: ['库存', '仓存', 'stock', 'inventory'],
+  stock_movement: ['库存流水', '出入库', '出库', '入库', '发料记录', '退料记录', 'stock_movement'],
   stock_transfer: ['调拨', '移库', 'transfer'],
   stock_count: ['盘点', '库存盘点'],
   invoice: ['发票', '应收', '账单', 'invoice', 'invoices'],
@@ -471,8 +488,13 @@ export function agentRelated(state: MistState, actor: TokenPayload, typeName: un
   const scalarRefs = (descriptor: ObjectType, r: any) => new Set([
     ...idsOf(r),
     ...(r.source && typeof r.source === 'object' && !Array.isArray(r.source) ? idsOf(r.source) : []),
+    ...(descriptor.type === 'internal_delivery' && typeof r.source?.id === 'string' && r.source.id ? [r.source.id] : []),
     ...(r.source?.kind === 'developmentIncoming' && typeof r.source.devId === 'string' ? [r.source.devId] : []),
     ...(typeof r.referenceTransfer?.referenceId === 'string' ? [r.referenceTransfer.referenceId] : []),
+    ...(r.materialDelivery && typeof r.materialDelivery === 'object' && !Array.isArray(r.materialDelivery) ? idsOf(r.materialDelivery) : []),
+    ...(r.shipmentLink && typeof r.shipmentLink === 'object' && !Array.isArray(r.shipmentLink) ? idsOf(r.shipmentLink) : []),
+    ...(r.quarantineDisposition && typeof r.quarantineDisposition === 'object' && !Array.isArray(r.quarantineDisposition) ? idsOf(r.quarantineDisposition) : []),
+    ...(r.sampleLoan && typeof r.sampleLoan === 'object' && !Array.isArray(r.sampleLoan) ? idsOf(r.sampleLoan) : []),
     ...Object.values(r).flatMap(value => Array.isArray(value)
       ? value.filter(item => item && typeof item === 'object' && !Array.isArray(item)).flatMap(idsOf)
       : []),

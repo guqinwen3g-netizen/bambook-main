@@ -28,10 +28,15 @@ type AuthRouterOptions = {
   requireEmailVerification?: boolean;
   /**
    * 登录防爆破限流配置（默认：同一 IP+账号 15 分钟内最多 5 次失败）。
-   * 传 false 显式关闭（测试场景）；亦可用环境变量 BAMBOOK_LOGIN_RATE_LIMIT_DISABLED=1 关闭，
-   * 或用 BAMBOOK_LOGIN_RATE_LIMIT_WINDOW_MS / BAMBOOK_LOGIN_RATE_LIMIT_MAX_FAILURES 调整阈值。
+   * 传 false 显式关闭（测试场景）；非生产环境可用 BAMBOOK_LOGIN_RATE_LIMIT_DISABLED=1 关闭，
+   * 生产环境禁止通过环境变量关闭登录限流。
+   * 亦可用 BAMBOOK_LOGIN_RATE_LIMIT_WINDOW_MS / BAMBOOK_LOGIN_RATE_LIMIT_MAX_FAILURES 调整阈值。
    */
   loginRateLimit?: { windowMs?: number; maxFailures?: number } | false;
+  /** POST /send-code 按 IP 限流配置（默认：同 IP 15 分钟内最多 10 次）。 */
+  sendCodeRateLimit?: { windowMs?: number; maxRequests?: number } | false;
+  /** POST /register/company 与 /register/join 按 IP 限流配置。 */
+  registerRateLimit?: { windowMs?: number; maxRequests?: number } | false;
 };
 
 const COOKIE_NAME = 'bambook_token';
@@ -54,16 +59,37 @@ export function createAuthRouter(options: AuthRouterOptions) {
   const email = options.email || createEmailService();
   const verification = options.verification || createVerificationStore();
   router.use('/account-access', accountAccessRouter(options.prisma, { email }));
-  router.use(selfRegistrationRouter({ prisma: options.prisma, verification, hashPassword: password => auth.hashPassword(password), requireEmailVerification: options.requireEmailVerification !== false }));
+  router.use(selfRegistrationRouter({
+    prisma: options.prisma,
+    verification,
+    hashPassword: password => auth.hashPassword(password),
+    requireEmailVerification: options.requireEmailVerification !== false,
+    registerRateLimit: options.registerRateLimit,
+  }));
 
+  const isProduction = process.env.NODE_ENV === 'production';
+  const envDisableLoginRateLimit = process.env.BAMBOOK_LOGIN_RATE_LIMIT_DISABLED === '1';
+  if (isProduction && envDisableLoginRateLimit) {
+    logger.warn('[SECURITY] 生产环境禁止通过 BAMBOOK_LOGIN_RATE_LIMIT_DISABLED=1 关闭登录限流，已强制保持开启');
+  }
   const envWindowMs = Number(process.env.BAMBOOK_LOGIN_RATE_LIMIT_WINDOW_MS);
   const envMaxFailures = Number(process.env.BAMBOOK_LOGIN_RATE_LIMIT_MAX_FAILURES);
   const loginRateLimiter =
-    options.loginRateLimit === false || process.env.BAMBOOK_LOGIN_RATE_LIMIT_DISABLED === '1'
+    options.loginRateLimit === false || (!isProduction && envDisableLoginRateLimit)
       ? null
       : createLoginRateLimiter({
           windowMs: (options.loginRateLimit && options.loginRateLimit.windowMs) || envWindowMs || undefined,
           maxFailures: (options.loginRateLimit && options.loginRateLimit.maxFailures) || envMaxFailures || undefined,
+        });
+
+  const envSendCodeWindowMs = Number(process.env.BAMBOOK_SEND_CODE_RATE_LIMIT_WINDOW_MS);
+  const envSendCodeMax = Number(process.env.BAMBOOK_SEND_CODE_RATE_LIMIT_MAX);
+  const sendCodeIpLimiter =
+    options.sendCodeRateLimit === false
+      ? null
+      : createLoginRateLimiter({
+          windowMs: (options.sendCodeRateLimit && options.sendCodeRateLimit.windowMs) || envSendCodeWindowMs || 15 * 60 * 1000,
+          maxFailures: (options.sendCodeRateLimit && options.sendCodeRateLimit.maxRequests) || envSendCodeMax || 10,
         });
 
   /**
@@ -222,6 +248,21 @@ export function createAuthRouter(options: AuthRouterOptions) {
 
   router.post('/send-code', async (req: Request, res: Response) => {
     try {
+      if (sendCodeIpLimiter) {
+        const ipKey = `send-code|${req.ip || 'unknown'}`;
+        const ipVerdict = sendCodeIpLimiter.check(ipKey);
+        if (ipVerdict.blocked) {
+          res.set('Retry-After', String(Math.max(1, Math.ceil(ipVerdict.retryAfterMs / 1000))));
+          return res.status(429).json({
+            ok: false,
+            error: 'RATE_LIMITED',
+            message: '请求过于频繁，请稍后再试。',
+            retryAfterMs: ipVerdict.retryAfterMs,
+          });
+        }
+        sendCodeIpLimiter.recordFailure(ipKey);
+      }
+
       const { email: targetEmail, purpose } = req.body || {};
       if (!targetEmail || typeof targetEmail !== 'string') {
         return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '请提供邮箱。' });
@@ -250,8 +291,8 @@ export function createAuthRouter(options: AuthRouterOptions) {
       message.to = normalizedEmail;
 
       // 凭证类邮件（注册验证码 / 重置密码）不允许静默降级：通道没配好时必须显式失败，
-      // 不能回「已发送」却永远送不到。本地联调可显式设 AUTH_ALLOW_DEV_EMAIL_FALLBACK=1 放行。
-      const devFallback = isDevEmailFallbackAllowed();
+      // 不能回「已发送」却永远送不到。本地联调可显式设 AUTH_ALLOW_DEV_EMAIL_FALLBACK=1 放行（生产环境始终禁止）。
+      const devFallback = process.env.NODE_ENV !== 'production' && isDevEmailFallbackAllowed();
       if (!email.isReal && !devFallback) {
         logger.error('[send-code] 邮件通道未配置，验证码无法送达', {
           to: normalizedEmail,
@@ -261,7 +302,6 @@ export function createAuthRouter(options: AuthRouterOptions) {
           ok: false,
           error: 'EMAIL_NOT_CONFIGURED',
           message: '邮件发送通道未配置，验证码无法送达。请联系管理员配置邮件服务后再试。',
-          transport: email.describe(),
         });
       }
 
@@ -270,8 +310,11 @@ export function createAuthRouter(options: AuthRouterOptions) {
       } catch (err) {
         logger.error('[send-code] email send failed', { error: err instanceof Error ? err.message : String(err) });
         if (!devFallback) {
-          const detail = err instanceof Error ? err.message : String(err);
-          return res.status(502).json({ ok: false, error: 'EMAIL_FAILED', message: `邮件发送失败：${detail}` });
+          return res.status(502).json({
+            ok: false,
+            error: 'EMAIL_FAILED',
+            message: '验证码邮件发送失败，请稍后重试。',
+          });
         }
         logger.warn('[send-code] dev fallback 生效：发送失败仍放行', { to: normalizedEmail });
       }
@@ -281,9 +324,8 @@ export function createAuthRouter(options: AuthRouterOptions) {
         message: `验证码已发送至 ${normalizedEmail}，10 分钟内有效。`,
         expiresAt: issued.expiresAt.toISOString(),
         cooldownMs: issued.cooldownMs,
-        transport: email.describe(),
-        // 仅显式开启开发降级时回显，便于本地跑通注册流程；真实通道下绝不回显。
-        ...(devFallback ? { devCode: issued.code } : {}),
+        // 仅显式开启开发降级时回显，便于本地跑通注册流程；真实通道与生产环境绝不回显。
+        ...(devFallback ? { devCode: issued.code, transport: email.describe() } : {}),
       });
     } catch (err) {
       logger.error('[send-code] unexpected failure', { error: err instanceof Error ? err.message : String(err) });

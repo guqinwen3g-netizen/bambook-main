@@ -224,4 +224,51 @@ describe('Durable bidirectional mailbox state',()=>{
     vi.setSystemTime(Date.parse(delegated.expiresAt)+1);await f.worker.tick();expect(f.box.flags).toBe(0);expect((await f.states())[0].state).toBe('blocked');
     await f.command('email.state.retry',{id:m.id});await f.worker.tick();expect(f.box.boxes.INBOX[0].starred).toBe(true);expect(await f.states()).toEqual([]);
   });
+  it('enqueues email.bulk flag and move operations only for changed remote messages and syncs them to IMAP',async()=>{
+    const f=await fixture();f.box.put();
+    await f.client.post(`${f.base}/accounts/${f.accountId}/sync`).send({}).expect(200);
+    const msgs=(await f.read()).state.email.messages.filter((m:any)=>m.accountId===f.accountId);
+    expect(msgs).toHaveLength(2);
+    // Mark first read already, then bulk read both -> only second actually changed and queues!
+    await f.command('email.flag',{id:msgs[0].id,flag:'read',value:true});await f.worker.tick();
+    const bulkRead=await f.command('email.bulk',{ids:msgs.map((m:any)=>m.id),action:'read'});
+    expect(bulkRead.body.receipt.result.remoteQueued).toBe(true);
+    expect((await f.states()).map((s:any)=>s.messageId)).toEqual([msgs[1].id]);
+    await f.worker.tick();
+    expect(await f.states()).toEqual([]);
+    expect(f.box.boxes.INBOX.every(r=>r.seen)).toBe(true);
+    // Bulk archive queues move for both and moves both to Archive
+    const bulkArchive=await f.command('email.bulk',{ids:msgs.map((m:any)=>m.id),action:'archive'});
+    expect(bulkArchive.body.receipt.result.remoteQueued).toBe(true);
+    expect(await f.states()).toHaveLength(2);
+    await f.worker.tick();await f.worker.tick();
+    expect(await f.states()).toEqual([]);
+    expect(f.box.boxes.INBOX).toHaveLength(0);
+    expect(f.box.boxes.Archive).toHaveLength(2);
+  });
+  it('prevents corrupt head-of-queue records from starving healthy accounts and blocks after 20 consecutive failures',async()=>{
+    const {dueMailState,MAIL_STATE_HASH,MAIL_STATE_PREFIX,MAIL_STATE_FIELD,MAIL_STATE_MAX_FAILURES}=await import('./stateQueue');
+    const f=await fixture(),m=await f.message();
+    // Insert 2 corrupt head-of-queue rows with older createdAt
+    for(const badId of ['corrupt-1','corrupt-2']){
+      await f.local.database.mistCommandReceipt.create({
+        data:{id:randomUUID(),workspaceId:f.workspaceId,requestId:MAIL_STATE_PREFIX+badId,actorId:'wrong-actor',inputHash:MAIL_STATE_HASH,expectedRevision:0,createdAt:new Date('2020-01-01T00:00:00Z'),result:{revision:0,[MAIL_STATE_FIELD]:{schemaVersion:1,id:badId,workspaceId:f.workspaceId,accountId:'x',messageId:'m',phase:'pending',nextRunAt:0,version:1,initiatorId:'other'}}},
+      });
+    }
+    f.box.failFlag=true;
+    await f.command('email.flag',{id:m.id,flag:'starred',value:true});
+    const due=await dueMailState(f.local.database,Date.now(),2);
+    expect(due.map(d=>d.messageId)).toEqual([m.id]);
+    for(let i=0;i<MAIL_STATE_MAX_FAILURES;i++){
+      await f.worker.tick();
+      const s=(await f.states())[0];
+      if(i<MAIL_STATE_MAX_FAILURES-1){
+        expect(s.state).toBe('failed');
+        vi.setSystemTime(Date.now()+31*60_000);
+      }else{
+        expect(s.state).toBe('blocked');
+        expect(s.error).toContain(`${MAIL_STATE_MAX_FAILURES}`);
+      }
+    }
+  });
 });

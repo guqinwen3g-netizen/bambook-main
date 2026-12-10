@@ -25,6 +25,7 @@ import { CustomerStatementCard } from './CustomerStatements';
 import { FileName } from '../../runtime/files';
 import { RecordFiles } from './fulfillmentKit';
 import { FailureNotice } from '../../runtime/FailureNotice';
+import { LinkedEmailsBlock } from './LinkedEmailsBlock';
 
 type Age = 'unknown' | 'not-due' | '1-30' | '31-60' | '61-90' | '90+';
 type Status = 'all' | 'pending' | 'open' | 'overdue' | 'settled' | 'void' | 'draft';
@@ -236,6 +237,7 @@ export function InvoicePage() {
         </div>) : <span className="mist-note">{uiText("暂无催收记录")}</span>}
         {current.state === 'open' && <ActionBar actions={[{ label: '登记催收', onClick: () => setDialog(collectSpec(current)), reason: !canCollect ? '需要客户关系登记权限（业务员）' : !customerId ? '未找到来源客户，不能登记催收' : false }]} />}
       </DetailBlock></div></Card> : null}
+      {w.state && <Card><div className="mist-card-body mist-col"><LinkedEmailsBlock state={w.state} link={{ kind: 'invoice', id: current.id }} defaultTo={customerId ? ((w.state.contacts || []).find(c => c.customerId === customerId && c.email)?.email || '') : ''} defaultSubject={`${current.code} · ${current.customer}`} extraLinks={[...(customerId ? [{ kind: 'customer' as const, id: customerId }] : []), ...(current.orderId ? [{ kind: 'order' as const, id: current.orderId }] : [])]} /></div></Card>}
       <Card><div className="mist-card-body mist-col"><DetailBlock title={uiText("票据与来源操作记录")}>{events.length ? events.map(e => <div className="mist-col" key={e.id}><span>{e.text}</span><span className="mist-note">{invoiceWhen(e.at)} · {e.actor}</span></div>) : <span className="mist-note">{uiText("暂无操作记录")}</span>}</DetailBlock></div></Card>
     </div> : <>
       <StatGrid><StatCard icon={ShieldCheck} label={uiText("待财务确认")} value={pendingRows.length} unit={uiText("笔")} onClick={() => { setTab('ar'); setStatus('pending'); }} /><StatCard icon={Receipt} label={uiText("未结票据")} value={open.length} unit={uiText("笔")} onClick={() => { setTab('ar'); setStatus('open'); }} foot={totalsText(totals)} /><StatCard icon={Clock} label={uiText("逾期应收")} value={overdue.length} unit={uiText("笔")} onClick={() => { setTab('ar'); setStatus('overdue'); }} foot={totalsText(overdueTotals)} /><StatCard icon={FileText} label={uiText("历史草稿")} value={rows.filter(r => r.draft).length} unit={uiText("笔")} onClick={() => { setTab('ar'); setStatus('draft'); }} /><StatCard icon={ArrowUpRight} label={uiText("供应商应付")} value={new Set(payableOpen.map(r => r.supplierId)).size} unit={uiText("家")} foot={payableOpen.length ? `${totalsText(payableTotals)} · 在财务管理办理` : '暂无未付'} onClick={() => setTab('ap')} /></StatGrid>

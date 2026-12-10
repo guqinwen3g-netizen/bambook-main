@@ -1439,4 +1439,14 @@ button.mist-xz-item:hover { background: var(--mist-card-2); }
 .mist-dims-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
 @media (max-width: 640px) {
   .mist-composition-row { grid-template-columns: minmax(0, 1.3fr) minmax(84px, 0.9fr) 32px; }
+  /* 满宽等分的 2 项容器不横向滚动，保持清晰边缘；窄屏横向滚动邮件导航补充右侧渐隐提示 */
+  .mist-auth-form .mist-seg { padding-right: 3px; -webkit-mask-image: none; mask-image: none; }
+  .mist-avatar-studio > .mist-tabs { padding-right: 0; -webkit-mask-image: none; mask-image: none; }
+  .mist-mail-nav {
+    padding-right: 24px;
+    -webkit-mask-image: linear-gradient(to right, black 0, black calc(100% - 28px), transparent 100%);
+    mask-image: linear-gradient(to right, black 0, black calc(100% - 28px), transparent 100%);
+    scrollbar-width: none;
+  }
+  .mist-mail-nav::-webkit-scrollbar { display: none; }
 }

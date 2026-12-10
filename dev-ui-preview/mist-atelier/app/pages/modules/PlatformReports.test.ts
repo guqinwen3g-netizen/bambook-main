@@ -18,11 +18,20 @@ describe('报表中心', () => {
     expect(buildCustomerSales(s).map(row=>[row.orders,row.amount])).toEqual([[1,100]]);
     expect(buildOrderMargin(s).map(row=>row.id)).toEqual(['external']);
   });
-  it('sums customer sales per currency, excludes void invoices and uses the Shanghai business day', () => {
-    const s = state([order('1'), order('2', { currency: 'CNY', amount: 50 }), order('3', { createdAt: '2026-09-30T17:00:00Z' }), order('4', { customer: 'B', customerId: 'c-B', amount: 300 })],
-      [invoice('i1', '1', { open: 40 }), invoice('i2', '1', { voidedAt: '2026-10-02T00:00:00Z', open: 100 }), invoice('i3', '2', { currency: 'CNY', amount: 50, open: 50 })]);
+  it('sums customer sales per currency, excludes void invoices and separates real cash receipts from non-cash adjustments', () => {
+    const s = {
+      ...state(
+        [order('1'), order('2', { currency: 'CNY', amount: 50 }), order('3', { createdAt: '2026-09-30T17:00:00Z' }), order('4', { customer: 'B', customerId: 'c-B', amount: 300 })],
+        [invoice('i1', '1', { open: 25 }), invoice('i2', '1', { voidedAt: '2026-10-02T00:00:00Z', open: 100 }), invoice('i3', '2', { currency: 'CNY', amount: 50, open: 50 })],
+      ),
+      allocations: [{ id: 'a1', receiptId: 'r1', invoiceId: 'i1', amount: 60, currency: 'USD' }],
+    };
     const rows = buildCustomerSales(s, '2026-10-01');
-    expect(rows.map(r => [r.customer, r.currency, r.orders, r.amount, r.invoiced, r.received, r.open])).toEqual([['A', 'CNY', 1, 50, 50, 0, 50], ['B', 'USD', 1, 300, 0, 0, 0], ['A', 'USD', 2, 200, 100, 60, 40]]);
+    expect(rows.map(r => [r.customer, r.currency, r.orders, r.amount, r.invoiced, r.received, r.adjusted, r.open])).toEqual([
+      ['A', 'CNY', 1, 50, 50, 0, 0, 50],
+      ['B', 'USD', 1, 300, 0, 0, 0, 0],
+      ['A', 'USD', 2, 200, 100, 60, 15, 25],
+    ]);
     expect(buildCustomerSales(s, '2026-10-02')).toEqual([]);
   });
   it('counts sales by shipment departure or invoice date when asked, skipping orders without that date', () => {
@@ -83,6 +92,11 @@ describe('报表中心', () => {
     expect(buildOrderMarginCny(s, 'actual', '2026-07', '2026-10-17').find(r => r.code === 'SO-G-2026-017')).toMatchObject({ status: 'norate', marginEx: null, missing: ['USD'] });
     const eur = buildOrderMarginCny(s, 'quote', '2026-10', '2026-10-17').find(r => r.currency === 'EUR')!;
     expect(eur.status).toBe('norate');
+    // 少收结清后按实收退税额计入含退税毛利（不虚增未到账部分）
+    s.receipts.push({ id: 'r-tax-short', code: 'BR-TX', date: '2026-10-17', payer: '国家金库', amount: 20000, remaining: 20000, currency: 'CNY', ref: '退税', state: 'unmatched' });
+    run({ type: 'rebate.claim.receive', payload: { id: s.exportRebate!.claims[0].id, receiptId: 'r-tax-short', amount: 20000, settle: true, reason: '少退 5000 结清' } });
+    const settledPeriod = pick('period');
+    expect(Math.round((settledPeriod.marginIn! - settledPeriod.marginEx!) * 100) / 100).toBe(20000);
   });
 });
 

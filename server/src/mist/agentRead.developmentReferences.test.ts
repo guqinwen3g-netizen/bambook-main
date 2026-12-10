@@ -59,7 +59,9 @@ it('provides only an opaque withdrawable relation for a lost source and never ex
 it('passes the fresh response-only reference capability through the real MCP dispatcher and ignores tool-supplied authority',async()=>{
  const f=developmentReferenceFixture(),ref=f.link().referenceId,full=read(f);let current=actor;
  const repository:any={getForAgent:async()=>({workspace:{id:'workspace',revision:7,state:full.state,...full.context},actor:current})};
- const call=()=>handleMcpMessage(repository,actor,{jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'bambook_get',arguments:{workspaceId:'workspace',type:'development_reference',id:ref,developmentReferenceAccess:{writableDevIds:['fake-dev'],writableSampleIds:['fake-sample']}}}},String) as Promise<any>;
+ const forged=await handleMcpMessage(repository,actor,{jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'bambook_get',arguments:{workspaceId:'workspace',type:'development_reference',id:ref,developmentReferenceAccess:{writableDevIds:['fake-dev'],writableSampleIds:['fake-sample']}}}},String) as any;
+ expect(forged.result.isError).toBe(true);expect(forged.result.content[0].text).toContain('developmentReferenceAccess');
+ const call=()=>handleMcpMessage(repository,actor,{jsonrpc:'2.0',id:2,method:'tools/call',params:{name:'bambook_get',arguments:{workspaceId:'workspace',type:'development_reference',id:ref}}},String) as Promise<any>;
  let reply=await call();expect(reply.result.structuredContent.object.referenceSource).toMatchObject({devId:f.devId,referenceId:ref,sampleId:f.sampleId});current={...actor,permissionCeiling:['products:read']};reply=await call();expect(reply.result.structuredContent.object.referenceSource).toBeNull();
 });
 it.each(['development.reference.add','development.reference.remove','development.reference.dispatch','development.reference.return'])('keeps %s at medium risk and requires the existing human-confirmation path',type=>{

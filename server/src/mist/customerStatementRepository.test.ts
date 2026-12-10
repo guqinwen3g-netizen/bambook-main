@@ -69,7 +69,7 @@ describe('客户对账单',()=>{
   const html=htmls[0];expect(html).toContain('STATEMENT OF ACCOUNT');expect(html).toContain('SOA-2026-0001');expect(html).toContain('INV-G-2026-0398');expect(html).toContain('BR-ADV-1');expect(html).toContain('BR-261016-01');expect(html).not.toContain('BR-FUT-1');expect(html).toContain('46,770.00');
   const f=state().files.find(x=>x.id===rec.fileId)!;expect(f).toMatchObject({mimeType:'application/pdf'});expect(f.name).toContain('SOA-2026-0001');
   expect((await files.read(workspaceId,f)).subarray(0,8).toString()).toBe('%PDF-1.4');expect(await names()).toHaveLength(1);
-  expect(state().events.some(e=>e.entityType==='invoice'&&e.entityId==='customer-1'&&e.text.includes('SOA-2026-0001'))).toBe(true);
+  expect(state().events.some(e=>e.entityType==='customerStatement'&&e.entityId===rec.id&&e.text.includes('SOA-2026-0001'))).toBe(true);
   await generate('soa-2',{customerId:'customer-0'});
   expect(customerStatementsOf(state(),'customer-0')[0].statementNo).toBe('SOA-2026-0002');
   const replay=await repo.execute(testActor(),workspaceId,{requestId:'soa-2',expectedRevision:revision-1,command:{type:'finance.statement.generate',payload:{customerId:'customer-0'}}} as never);

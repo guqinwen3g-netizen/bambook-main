@@ -80,7 +80,8 @@ describe.skipIf(!url)('PostgreSQL automation scan', () => {
         }
       };
       spy.mockImplementationOnce(readTogether).mockImplementationOnce(readTogether);
-      const launch = () => repo.runAutomation(owner, workspaceId!, rule.id, () => 'bma1_test', Date.now(), rule.version);
+      const runAt = Date.now() + 86_400_000;
+      const launch = () => repo.runAutomation(owner, workspaceId!, rule.id, () => 'bma1_test', runAt, rule.version);
       const results = await Promise.all([launch(), launch()]);
       const fired = results.filter(result => result.fired);
       expect(fired).toHaveLength(1);

@@ -44,11 +44,13 @@ const newRequestKey = () => (typeof crypto !== 'undefined' && 'randomUUID' in cr
 const isReal = (a?: EmailAccount) => !!a && !a.example && !!a.transport;
 export function sendBlocked(a?: EmailAccount): string | false {
   if (!a) return '请选择发件邮箱';
+  if (a.removed) return '该邮箱已移除，不能发送';
   if (a.example) return '示例邮箱只用于演示，不能发送真实邮件';
   if (!a.transport || !a.credentialSet || a.connection === 'not_connected') return '该邮箱尚未绑定凭据 · 邮箱账号中绑定后可发送';
   return false;
 }
 export function connectionLabel(a: EmailAccount): { label: string; tone: Tone } {
+  if (a.removed) return { label: '已移除', tone: 'neutral' };
   if (a.example || a.connection === 'example') return { label: `示例 · 同步于 ${a.lastSyncAt ? when(a.lastSyncAt) : '—'}`, tone: 'neutral' };
   if (!a.credentialSet || a.connection === 'not_connected') return { label: '未绑定凭据', tone: 'neutral' };
   if (a.connection === 'syncing') return { label: '同步中', tone: 'accent' };
@@ -72,15 +74,54 @@ const sizeText = (bytes: number) => bytes >= 1024 * 1024 ? `${(bytes / 1024 / 10
 const problemText = (problem: unknown, fallback: string) => problem instanceof Error ? problem.message : typeof problem === 'string' && problem.trim() ? problem : problem && typeof problem === 'object' && typeof (problem as { message?: unknown }).message === 'string' ? (problem as { message: string }).message : fallback;
 const linkKey = (link: EmailLink) => `${link.kind}:${link.id}`;
 
-/** 发件人与已有联系人邮箱完全一致、且尚未关联该客户时，给出需人工确认的关联建议。 */
+/** 发件人或已发送邮件收件人/抄送与已有联系人邮箱完全一致、且尚未关联该客户/供应商时，给出需人工确认的关联建议。 */
 export function contactSuggestion(state: MistState, m: EmailMessage) {
-  const address = m.from.address.toLowerCase(), contact = state.contacts.find(row => row.email && row.email.toLowerCase() === address);
-  const customer = contact && state.customers.find(row => row.id === contact.customerId);
-  if (contact && customer && !m.links.some(link => link.kind === 'customer' && link.id === customer.id)) return { contact, customer, kind: 'customer' as const, id: customer.id, name: customer.name };
-  // Factory and mill correspondence: a supplier contact's address suggests the supplier.
-  const supplier = state.market.suppliers.find(row => row.contacts.some(c => c.email && c.email.toLowerCase() === address));
-  if (supplier && !m.links.some(link => link.kind === 'supplier' && link.id === supplier.id)) return { contact: supplier.contacts.find(c => c.email.toLowerCase() === address)!, customer: undefined, kind: 'supplier' as const, id: supplier.id, name: supplier.name };
+  const candidates: Array<{ address: string; role: '发件人' | '收件人' }> = m.folder === 'sent'
+    ? [...m.to, ...m.cc].filter(r => r.address).map(r => ({ address: r.address.toLowerCase(), role: '收件人' as const }))
+    : [
+        ...(m.from.address ? [{ address: m.from.address.toLowerCase(), role: '发件人' as const }] : []),
+        ...[...m.to, ...m.cc].filter(r => r.address).map(r => ({ address: r.address.toLowerCase(), role: '收件人' as const })),
+      ];
+  const seen = new Set<string>();
+  for (const candidate of candidates) {
+    if (!candidate.address || seen.has(candidate.address)) continue;
+    seen.add(candidate.address);
+    const contact = state.contacts.find(row => row.email && row.email.toLowerCase() === candidate.address);
+    const customer = contact && state.customers.find(row => row.id === contact.customerId);
+    if (contact && customer && !m.links.some(link => link.kind === 'customer' && link.id === customer.id)) {
+      return { contact, customer, kind: 'customer' as const, id: customer.id, name: customer.name, address: candidate.address, role: candidate.role };
+    }
+    const supplier = state.market.suppliers.find(row => row.contacts.some(c => c.email && c.email.toLowerCase() === candidate.address));
+    if (supplier && !m.links.some(link => link.kind === 'supplier' && link.id === supplier.id)) {
+      return { contact: supplier.contacts.find(c => c.email.toLowerCase() === candidate.address)!, customer: undefined, kind: 'supplier' as const, id: supplier.id, name: supplier.name, address: candidate.address, role: candidate.role };
+    }
+  }
   return null;
+}
+
+export type DocumentLinkSuggestion = { kind: 'order' | 'quotation' | 'development' | 'purchase'; id: string; code: string; label: string };
+const DOC_CODE_RE = /\b(?:SO|QT|DV|DEV|CG|PO)-[A-Za-z0-9-]+\b/gi;
+// 从主题与正文中识别本公司单号（SO-*、QT-*、DV-*/DEV-*、CG-*/PO-*），返回尚未关联的建议单据。
+export function documentLinkSuggestions(state: MistState, m: EmailMessage): DocumentLinkSuggestion[] {
+  const haystack = `${m.subject || ''}\n${m.body || ''}`;
+  const tokens = new Set((haystack.match(DOC_CODE_RE) || []).map(token => token.toUpperCase()));
+  if (!tokens.size) return [];
+  const out: DocumentLinkSuggestion[] = [];
+  const added = new Set<string>();
+  const push = (kind: DocumentLinkSuggestion['kind'], id: string, code: string, label: string) => {
+    const key = `${kind}:${id}`;
+    if (added.has(key) || m.links.some(l => l.kind === kind && l.id === id)) return;
+    added.add(key);
+    out.push({ kind, id, code, label });
+  };
+  for (const row of state.orders || []) if (tokens.has(row.code.toUpperCase())) push('order', row.id, row.code, `${row.code} · ${row.customer}`);
+  for (const row of state.market?.quotations || []) if (tokens.has(row.code.toUpperCase())) {
+    const cust = state.customers.find(c => c.id === row.customerId)?.name || '';
+    push('quotation', row.id, row.code, cust ? `${row.code} · ${cust}` : row.code);
+  }
+  for (const row of state.devs || []) if (tokens.has(row.code.toUpperCase())) push('development', row.id, row.code, `${row.code} · ${row.name}`);
+  for (const row of state.fulfillment?.purchases || []) if (tokens.has(row.code.toUpperCase())) push('purchase', row.id, row.code, `${row.code} · ${row.supplier}`);
+  return out.slice(0, 5);
 }
 export function mailMatches(state: MistState, m: EmailMessage, scope: MailScope) {
   if (scope.kind === 'folder') return m.folder === scope.value;
@@ -154,7 +195,7 @@ export function EmailsPage() {
     const sent = (email.sends || []).find(row => row.id === id); return sent ? { kind: 'send', id: sent.id, send: sent } : undefined;
   };
   const selected = rows.find(row => row.id === picked) || find(picked);
-  const exec: Exec = async (command, done) => { setFailure(''); try { const receipt = await run(command); if (done) toast(receipt.result?.remoteQueued ? '已保存，待同步原邮箱' : done); return receipt; } catch (problem) { setFailure(problemText(problem, '操作未保存，请重试')); return null; } };
+  const exec: Exec = async (command, done) => { setFailure(''); try { const receipt = await run(command); if (done) toast(receipt.result?.remoteQueued ? `${done}，待同步原邮箱` : done); return receipt; } catch (problem) { setFailure(problemText(problem, '操作未保存，请重试')); return null; } };
   const pick = (row: Row) => {
     pickedFromList.current = row.id; setPicked(row.id); setDrawer(true); go('emails', row.id, undefined, { keepScroll: true });
     if (row.kind === 'message' && !row.message.read && can && !locked) void exec({ type: 'email.flag', payload: { id: row.id, flag: 'read', value: true } });
@@ -233,20 +274,26 @@ export function EmailsPage() {
   const closeReview = async () => { setFailure(''); try { await closeMailReview?.(); toast('已关闭待人工核对记录，未发送任何邮件'); } catch (problem) { setFailure(problemText(problem, '记录未关闭，请重试')); } };
   const retrySend = async (row: EmailSend, confirmUnknown = false) => { const result = await callMail({ kind: 'retry', sendId: row.id, ...(confirmUnknown ? { confirmUnknown: true } : {}) }); if (result) reportSend(result); setConfirmResend(null); };
   const verifySend = async (row: EmailSend) => { const result = await callMail({ kind: 'verify', sendId: row.id }); if (result) reportSend(result, true); };
-  const syncable = accounts.filter(a => isReal(a) && a.credentialSet && a.connection !== 'not_connected' && inAccount(a.id));
+  const activeAccounts = accounts.filter(a => !a.removed);
+  const syncable = activeAccounts.filter(a => isReal(a) && a.credentialSet && a.connection !== 'not_connected' && inAccount(a.id));
   const syncNow = async () => {
-    setNotice(null); const problems: string[] = []; let remaining = 0;
+    setFailure(''); setNotice(null); const problems: string[] = []; let remaining = 0; let succeeded = 0;
     for (const a of syncable) {
-      const result = await callMail({ kind: 'sync', accountId: a.id }); if (!result) return;
-      if (result.sync?.error || result.sync?.failedFolders?.length) problems.push(`${a.displayName}：${result.sync.error || `${result.sync.failedFolders!.join('、')}未能同步`}`);
-      remaining += Number(result.sync?.remaining || 0);
+      try {
+        const result = await mail({ kind: 'sync', accountId: a.id });
+        if (result.sync?.error || result.sync?.failedFolders?.length) problems.push(`${a.displayName}：${result.sync.error || `${result.sync.failedFolders!.join('、')}未能同步`}`);
+        else succeeded++;
+        remaining += Number(result.sync?.remaining || 0);
+      } catch (problem) {
+        problems.push(`${a.displayName}：${problemText(problem, '同步失败')}`);
+      }
     }
-    if (problems.length) setNotice({ tone: 'warn', title: '部分邮箱未完成同步', text: problems.join('；') });
+    if (problems.length) setNotice({ tone: succeeded ? 'warn' : 'bad', title: succeeded ? '部分邮箱未完成同步' : '邮箱同步失败', text: problems.join('；') });
     else toast(remaining ? `已同步一批，还有约 ${remaining} 封待同步，可再次同步` : '同步完成');
   };
   const downloadAttachment = async (fileId: string) => { const file = state?.files.find(row => row.id === fileId); if (!file) { setFailure('附件文件不可用，请重新同步'); return; } setFailure(''); try { await downloadFile(file); } catch (problem) { setFailure(problemText(problem, '附件下载失败，请重试')); } };
   const blankInput = (account?: EmailAccount): EmailDraftInput => ({ accountId: account?.id || '', from: account?.address || '', to: '', cc: '', bcc: '', subject: '', body: account?.signature ? `\n\n--\n${account.signature}` : '', template: '', links: [], fileIds: [] });
-  const defaultAccount = accounts.find(a => a.id === accountId) || accounts.find(a => a.kind === 'personal') || accounts[0];
+  const defaultAccount = activeAccounts.find(a => a.id === accountId) || activeAccounts.find(a => a.kind === 'personal') || activeAccounts[0];
   // A business page asked to send something (quote, lookbook, statement): start one draft from it.
   React.useEffect(() => {
     if (!state || !can || compose) return;
@@ -309,7 +356,7 @@ export function EmailsPage() {
   const navItem = (key: string, active: boolean, onClick: () => void, icon: React.ReactNode, label: React.ReactNode, badge?: number, title?: string) =>
     <button key={key} type="button" className="mist-mail-navitem" data-active={active || undefined} onClick={onClick} title={uiText(title)}>{icon}<span className="mist-mail-navlabel">{uiText(label)}</span>{badge ? <b>{badge}</b> : null}</button>;
   const nav = <nav className="mist-mail-nav" aria-label={uiText("邮箱与文件夹")} data-mist-scroll="x">
-    {can && <div className="mist-mail-compose"><Button variant="primary" icon={PenLine} disabled={!accounts.length || locked} title={uiText(accounts.length ? undefined : '尚未接入任何邮箱')} onClick={() => setCompose({ input: blankInput(defaultAccount) })}>{uiText("写邮件")}</Button></div>}
+    {can && <div className="mist-mail-compose"><Button variant="primary" icon={PenLine} disabled={!activeAccounts.length || locked} title={uiText(activeAccounts.length ? undefined : '尚未接入任何可用邮箱')} onClick={() => setCompose({ input: blankInput(defaultAccount) })}>{uiText("写邮件")}</Button></div>}
     <div className="mist-mail-navgroup">
       {FOLDERS.map(f => navItem(f.value, scope.kind === 'folder' && scope.value === f.value, () => changeScope({ kind: 'folder', value: f.value }), <f.icon size={15} />, f.label, f.value === 'inbox' ? messages.filter(m => m.folder === 'inbox' && !m.read).length : count({ kind: 'folder', value: f.value })))}
     </div>
@@ -401,7 +448,7 @@ function MessageDetail({ message: m, state, can, locked, exec, onOpen, onRespond
   message: EmailMessage; state: MistState; can: boolean; locked: boolean; exec: Exec; onOpen: (view: string, id: string) => void; onRespond: (mode: 'reply' | 'all' | 'forward') => void; onFollowUp: () => void; onDownload: (fileId: string) => void;
 }) {
   const record = m.sendId ? (state.email.sends || []).find(row => row.id === m.sendId) : undefined;
-  const account = state.email.accounts.find(a => a.id === m.accountId), suggestion = contactSuggestion(state, m), source = SOURCE_LABEL[m.category.source];
+  const account = state.email.accounts.find(a => a.id === m.accountId), suggestion = contactSuggestion(state, m), docSuggestions = documentLinkSuggestions(state, m), source = SOURCE_LABEL[m.category.source];
   const noWrite = can ? false : '需要邮件编辑权限';
   const [kind, setKind] = React.useState<EmailLinkKind>('order'), [target, setTarget] = React.useState('');
   React.useEffect(() => { setTarget(''); }, [m.id]);
@@ -469,7 +516,10 @@ function MessageDetail({ message: m, state, can, locked, exec, onOpen, onRespond
     </DetailBlock>}
     <div className="mist-mail-assist-title"><Sparkles size={14} />{uiText("业务关联与智能整理")}</div>
     <DetailBlock title={uiText("业务关联")}>
-      {suggestion && <Banner tone="accent" icon={Link2} title={uiText(`建议关联${EMAIL_LINK_LABEL[suggestion.kind]}`)} actions={can ? <Button size="sm" disabled={locked} onClick={() => void link({ kind: suggestion.kind, id: suggestion.id }, `已关联${EMAIL_LINK_LABEL[suggestion.kind]} ${suggestion.name}`)}>{uiText("确认关联")}</Button> : undefined}>{uiText("发件人 ")}{m.from.address}{uiText(" 是 ")}{suggestion.name}{uiText(" 的联系人 ")}{suggestion.contact.name}</Banner>}
+      {suggestion && <Banner tone="accent" icon={Link2} title={uiText(`建议关联${EMAIL_LINK_LABEL[suggestion.kind]}`)} actions={can ? <Button size="sm" disabled={locked} onClick={() => void link({ kind: suggestion.kind, id: suggestion.id }, `已关联${EMAIL_LINK_LABEL[suggestion.kind]} ${suggestion.name}`)}>{uiText("确认关联")}</Button> : undefined}>{uiText(`${suggestion.role} `)}{suggestion.address}{uiText(" 是 ")}{suggestion.name}{uiText(" 的联系人 ")}{suggestion.contact.name}</Banner>}
+      {docSuggestions.length > 0 && <div className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }} data-doc-suggestions>{docSuggestions.map(s => (
+        <Button key={`${s.kind}:${s.id}`} size="sm" variant="quiet" icon={Link2} disabled={!can || locked} onClick={() => void link({ kind: s.kind, id: s.id }, `已关联${EMAIL_LINK_LABEL[s.kind]} ${s.code}`)}>{uiText(`关联 ${EMAIL_LINK_LABEL[s.kind]} ${s.code}`)}</Button>
+      ))}</div>}
       {m.links.length ? <div className="mist-col" style={{ gap: 6 }}>{m.links.map(row => {
         const t = emailLinkTarget(state, row), submitted = m.submissions.some(s => linkKey(s.link) === linkKey(row));
         return <div key={linkKey(row)} className="mist-row mist-mail-link">
@@ -549,7 +599,7 @@ function ComposePane({ state, initial, locked, onClose, onSave, onSend }: { stat
   const [requestKey] = React.useState(newRequestKey);
   const set = <K extends keyof EmailDraftInput>(key: K, value: EmailDraftInput[K]) => setV(prev => ({ ...prev, [key]: value }));
   const account = state.email.accounts.find(a => a.id === v.accountId);
-  const senders = state.email.accounts.flatMap(a => [a.address, ...a.aliases].map(address => ({ value: `${a.id}\n${address}`, label: `${a.displayName} <${address}>` })));
+  const senders = state.email.accounts.filter(a => !a.removed).flatMap(a => [a.address, ...a.aliases].map(address => ({ value: `${a.id}\n${address}`, label: `${a.displayName} <${address}>` })));
   const contacts = [...state.contacts.filter(c => c.email).map(c => ({ email: c.email, label: `${c.name} · ${state.customers.find(row => row.id === c.customerId)?.name || ''}` })), ...state.market.suppliers.flatMap(sup => sup.contacts.filter(c => c.email).map(c => ({ email: c.email, label: `${c.name} · ${sup.name}` })))].filter((c, i, all) => all.findIndex(x => x.email.toLowerCase() === c.email.toLowerCase()) === i);
   const templates = [...(state.email.templates || []).filter(t => !t.archived).map(t => ({ value: 'c:' + t.id, label: t.name, subject: fillEmailTemplate(state, t.subject, v.links), body: fillEmailTemplate(state, t.body, v.links) })), ...EMAIL_TEMPLATES];
   const { uploadFile } = useMistWorkspace(), [uploading, setUploading] = React.useState(''), uploadRef = React.useRef<HTMLInputElement>(null);
@@ -626,7 +676,7 @@ const detectProviderByTransport = (transport?: EmailAccountInput['transport']): 
 };
 type AccountForm = EmailAccountInput & { password: string; aliasText: string };
 const blankAccount = (): AccountForm => ({ address: '', displayName: '', kind: 'personal', memberIds: [], aliases: [], aliasText: '', signature: '', password: '', transport: { imapHost: '', imapPort: 993, imapSecure: true, smtpHost: '', smtpPort: 587, smtpSecure: false, username: '' } });
-const accountForm = (a: EmailAccount): AccountForm => ({ address: a.address, displayName: a.displayName, kind: a.kind, memberIds: a.memberIds || [], aliases: a.aliases, aliasText: a.aliases.join(', '), signature: a.signature, password: '', transport: a.transport || blankAccount().transport });
+const accountForm = (a: EmailAccount): AccountForm => ({ address: a.address, displayName: a.displayName, kind: a.kind, ...(a.ownerId ? { ownerId: a.ownerId } : {}), memberIds: a.memberIds || [], aliases: a.aliases, aliasText: a.aliases.join(', '), signature: a.signature, password: '', transport: a.transport || blankAccount().transport });
 
 /** 邮箱账号：本人接入个人邮箱、有权限者接入共享邮箱并选择成员；密码只提交给服务端校验并加密保存，不回显、不进入公司数据。 */
 function AccountsDrawer({ state, me, can, canAdmin, locked, run, mail, onClose }: { state: MistState; me: string; can: boolean; canAdmin: boolean; locked: boolean; run: (command: MistCommand) => Promise<{ result: { id?: string } }>; mail: Mail; onClose: () => void }) {
@@ -634,7 +684,9 @@ function AccountsDrawer({ state, me, can, canAdmin, locked, run, mail, onClose }
   const [provider, setProvider] = React.useState<MailProviderId>('custom'), [showAdvanced, setShowAdvanced] = React.useState(false), [nameTouched, setNameTouched] = React.useState(false);
   const [confirming, setConfirming] = React.useState<{ kind: 'disconnect' | 'remove'; id: string; name: string } | null>(null), [removeReason, setRemoveReason] = React.useState('');
   const receiving=useMailReceiving(state.email.accounts);
-  const members = ((state as MistState & { members?: Array<{ userId: string; name: string }> }).members || []).filter(row => row.userId !== me);
+  const allMembers = ((state as MistState & { members?: Array<{ userId: string; name: string }> }).members || []);
+  const activeOwnerId = editing?.form.ownerId || me;
+  const members = allMembers.filter(row => row.userId !== activeOwnerId);
   const attempt = async (work: () => Promise<unknown>, done: string) => { setProblem(''); try { await work(); toast(done); return true; } catch (failure) { setProblem(problemText(failure, '操作未完成，请重试')); return false; } };
   const chooseProvider = (id: MailProviderId) => {
     const preset = MAIL_PROVIDERS.find(p => p.id === id)!;
@@ -698,21 +750,35 @@ function AccountsDrawer({ state, me, can, canAdmin, locked, run, mail, onClose }
     setEditing({ id: a.id, form: accountForm(a) });
   };
   const save = async () => {
-    if (!editing) return; const { password, aliasText, ...input } = editing.form;
+    if (!editing) return; const { password, aliasText, ownerId, ...input } = editing.form;
     const displayName = input.displayName.trim() || input.address.trim().split('@')[0] || input.address.trim();
-    const payload = { ...input, displayName, aliases: aliasText.split(/[,，\s]+/).map(item => item.trim()).filter(Boolean), memberIds: input.kind === 'shared' ? input.memberIds : [], transport: { ...input.transport, username: input.transport.username.trim() || input.address.trim() } };
+    const transport = { ...input.transport, username: input.transport.username.trim() || input.address.trim() };
+    const payload = {
+      ...input,
+      displayName,
+      aliases: aliasText.split(/[,，\s]+/).map(item => item.trim()).filter(Boolean),
+      memberIds: input.kind === 'shared' ? input.memberIds.filter(mid => mid !== (ownerId || me)) : [],
+      ...(editing.id && input.kind === 'shared' && canAdmin && ownerId ? { ownerId } : {}),
+      transport,
+    };
     let id = editing.id;
+    const existing = editing.id ? state.email.accounts.find(a => a.id === editing.id) : undefined;
+    const imapChanged = !!existing && (
+      existing.address.toLowerCase() !== payload.address.trim().toLowerCase() ||
+      existing.transport?.imapHost?.toLowerCase() !== transport.imapHost.trim().toLowerCase() ||
+      existing.transport?.imapPort !== transport.imapPort ||
+      existing.transport?.imapSecure !== transport.imapSecure ||
+      existing.transport?.username?.toLowerCase() !== transport.username.toLowerCase()
+    );
+    const nextSourceGeneration = existing ? (existing.sourceGeneration || 1) + (imapChanged ? 1 : 0) : 1;
     const saved = await attempt(async () => {
       const receipt = await run({ type: 'email.account.save', payload: { ...(id ? { id } : {}), input: payload } } as MistCommand);
       id = String(receipt.result.id || id || '');
       if (password) {
         await mail({ kind: 'bind', accountId: id, password });
-        // 登录绑定成功后立即拉取一次邮件并尽力开启自动收件，不让用户再手动操作
+        // 先刷新自动收件状态并开启自动收件，再触发首次同步，避免新账号未入列表或与立即同步抢锁撞 MAIL_BUSY
+        await receiving.ensureEnabled({ id, displayName, sourceGeneration: nextSourceGeneration }).catch(() => false);
         void mail({ kind: 'sync', accountId: id }).catch(() => {});
-        if (receiving.page.serviceAvailable) {
-          const fakeAccount = { id, displayName } as EmailAccount;
-          receiving.toggle(fakeAccount, true);
-        }
       }
     }, password ? '邮箱已连接，正在同步邮件' : '邮箱设置已保存');
     if (saved) setEditing(null); else if (id && !editing.id) setEditing(prev => prev ? { ...prev, id } : prev);
@@ -747,6 +813,7 @@ function AccountsDrawer({ state, me, can, canAdmin, locked, run, mail, onClose }
         <Field label={uiText("显示名称")} required><TextInput aria-label={uiText("显示名称")} value={f.displayName} onChange={event => { setNameTouched(true); set('displayName', event.target.value); }} /></Field>
         <Field label={uiText("类型")} required hint={uiText(canAdmin ? '共享邮箱对所选成员可见' : '接入共享邮箱需要邮件账户管理权限')}><Select aria-label={uiText("邮箱类型")} value={f.kind} onChange={event => set('kind', event.target.value as AccountForm['kind'])} options={[{ value: 'personal', label: '个人邮箱' }, ...(canAdmin || f.kind === 'shared' ? [{ value: 'shared', label: '共享邮箱' }] : [])]} /></Field>
         <Field label={uiText("别名")} hint={uiText("可用作发件身份的其他地址，逗号分隔")}><TextInput aria-label={uiText("别名")} value={f.aliasText} onChange={event => set('aliasText', event.target.value)} /></Field>
+        {editing.id && f.kind === 'shared' && canAdmin && allMembers.length > 0 && <Field label={uiText("接入人")} full><Select aria-label={uiText("接入人")} value={f.ownerId || me} onChange={event => { const nextOwner = event.target.value; setEditing(prev => prev ? { ...prev, form: { ...prev.form, ownerId: nextOwner, memberIds: prev.form.memberIds.filter(mid => mid !== nextOwner) } } : prev); }} options={[...(f.ownerId && !allMembers.some(m => m.userId === f.ownerId) ? [{ value: f.ownerId, label: state.email.accounts.find(a => a.id === editing.id)?.ownerName || f.ownerId }] : []), ...allMembers.map(row => ({ value: row.userId, label: row.name }))]} /></Field>}
         {f.kind === 'shared' && <Field label={uiText("共享成员")} full hint={uiText("只能选择本公司已授权的账号")}>{members.length ? <div className="mist-col">{members.map(row => <Checkbox key={row.userId} checked={f.memberIds.includes(row.userId)} onChange={on => set('memberIds', on ? [...f.memberIds, row.userId] : f.memberIds.filter(id => id !== row.userId))} label={uiText(row.name)} />)}</div> : <span className="mist-note">{uiText("本公司还没有其他成员。")}</span>}</Field>}
         <Field label={uiText("收信服务器（IMAP）")} required><TextInput aria-label={uiText("IMAP 服务器")} value={f.transport.imapHost} onChange={event => setT('imapHost', event.target.value)} placeholder="imap.company.com" /></Field>
         <Field label={uiText("IMAP 端口与加密")}><span style={PORT_ROW}><TextInput aria-label={uiText("IMAP 端口")} type="number" value={String(f.transport.imapPort)} onChange={event => setT('imapPort', Number(event.target.value))} /><Select aria-label={uiText("IMAP 加密")} value={f.transport.imapSecure ? 'ssl' : 'starttls'} onChange={event => setT('imapSecure', event.target.value === 'ssl')} options={[{ value: 'ssl', label: 'SSL/TLS' }, { value: 'starttls', label: 'STARTTLS' }]} /></span></Field>
@@ -757,22 +824,22 @@ function AccountsDrawer({ state, me, can, canAdmin, locked, run, mail, onClose }
       </>}
     </FormGrid>
     : state.email.accounts.length ? <div className="mist-col" style={{ gap: 12 }}>{state.email.accounts.map(a => {
-      const c = connectionLabel(a), owner = !a.example && (!me || a.ownerId === me);
+      const c = connectionLabel(a), isOwner = !a.example && (!me || a.ownerId === me), canManage = !a.example && !a.removed && (isOwner || (a.kind === 'shared' && canAdmin));
       return <Card key={a.id} className="mist-col" style={{ gap: 8 }} data-email-account={a.id}>
         <div className="mist-row" style={{ flexWrap: 'wrap' }}><b>{a.displayName}</b><small className="mist-muted">{a.address}</small><span className="mist-spacer" /><Pill>{uiText(a.kind === 'shared' ? '共享邮箱' : '个人邮箱')}</Pill><Pill tone={c.tone}>{uiText(c.label)}</Pill></div>
         {a.lastError && <span className="mist-note" data-tone="bad">{a.lastError.message}（{when(a.lastError.at)}）</span>}
         {(a.folders || []).filter(row => row.error).map(row => <span key={row.remote} className="mist-note">{row.remote}：{row.error}</span>)}
         <small className="mist-muted">{uiText(a.example ? '演示公司合成数据，不连接服务器' : `接入人 ${a.ownerName}${a.kind === 'shared' ? ` · 成员 ${a.memberNames.join('、') || '无'}` : ''}${a.transport ? ` · ${a.transport.imapHost}:${a.transport.imapPort} / ${a.transport.smtpHost}:${a.transport.smtpPort}` : ''}`)}</small>
-        <MailReceivingControl account={a} control={receiving} locked={locked}/>
-        {owner && can && (binding?.id === a.id
-          ? <div className="mist-row" style={{ flexWrap: 'wrap' }}><TextInput aria-label={ui`${a.displayName} 密码或授权码`} type="password" autoComplete="new-password" value={binding.password} onChange={event => setBinding({ id: a.id, password: event.target.value })} /><Button onClick={() => setBinding(null)}>{uiText("取消")}</Button><Button variant="primary" disabled={locked || !binding.password} onClick={() => void attempt(() => mail({ kind: 'bind', accountId: a.id, password: binding.password }), '凭据验证通过，已绑定').then(ok => { if (ok) setBinding(null); })}>{uiText("验证并绑定")}</Button></div>
+        {a.removed ? <span className="mist-note">{uiText(`已移除：${a.removed.reason}`)}</span> : <MailReceivingControl account={a} control={receiving} locked={locked}/>}
+        {canManage && can && (binding?.id === a.id
+          ? <div className="mist-row" style={{ flexWrap: 'wrap' }}><TextInput aria-label={ui`${a.displayName} 密码或授权码`} type="password" autoComplete="new-password" value={binding.password} onChange={event => setBinding({ id: a.id, password: event.target.value })} /><Button onClick={() => setBinding(null)}>{uiText("取消")}</Button><Button variant="primary" disabled={locked || !binding.password} onClick={() => void attempt(() => mail({ kind: 'bind', accountId: a.id, password: binding.password }), '凭据验证通过，已绑定').then(ok => { if (ok) { setBinding(null); void receiving.refresh(); } })}>{uiText("验证并绑定")}</Button></div>
           : <div className="mist-row" style={{ flexWrap: 'wrap' }}>
             <Button size="sm" icon={Settings2} disabled={locked||a.kind==='shared'&&!canAdmin} title={uiText(a.kind==='shared'&&!canAdmin?'需要邮件账户管理权限':undefined)} onClick={() => openEdit(a)}>{uiText("修改设置")}</Button>
             <Button size="sm" icon={KeyRound} disabled={locked || !a.transport} onClick={() => setBinding({ id: a.id, password: '' })}>{uiText(a.credentialSet ? '重新绑定凭据' : '绑定凭据')}</Button>
             {a.credentialSet && <Button size="sm" icon={Unlink} disabled={locked} onClick={() => setConfirming({ kind: 'disconnect', id: a.id, name: a.address })}>{uiText("断开")}</Button>}
             {!a.credentialSet && !a.example && <Button size="sm" variant="quiet" disabled={locked} onClick={() => setConfirming({ kind: 'remove', id: a.id, name: a.address })}>{uiText("移除邮箱")}</Button>}
           </div>)}
-        {!owner && !a.example && <span className="mist-note">{uiText("由 ")}{a.ownerName}{uiText(" 接入；只有接入人可以修改设置或凭据。")}</span>}
+        {!canManage && !a.example && !a.removed && <span className="mist-note">{uiText("由 ")}{a.ownerName}{uiText(" 接入；只有接入人可以修改设置或凭据。")}</span>}
       </Card>; })}</div>
     : <EmptyState icon={Mail} title={uiText("还没有邮箱")} description={can ? undefined : uiText('你的账号没有邮件编辑权限，不能接入邮箱。')} compact />}
     {canAdmin && !editing && <TemplateManager state={state} locked={locked} run={run} />}

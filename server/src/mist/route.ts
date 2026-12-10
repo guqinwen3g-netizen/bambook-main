@@ -39,10 +39,18 @@ import type { MistMailReceiver } from './mail/receiverWorker';
 import { MistMailService } from './mail/service';
 import { MistMailCredentials } from './mail/credentials';
 import type { MailTransport } from './mail/transport';
-/** 服务端模式：委托签名密钥从 JWT 密钥派生（生产启动已强制配置）；还原的执行者没有任何权限，仓储会在事务里重新加载真实账号。 */
+/** 服务端模式：委托签名密钥从 JWT 密钥派生（生产环境严禁回退公开默认常量）；还原的执行者没有任何权限，仓储会在事务里重新加载真实账号。 */
+const DEV_DELEGATION_FALLBACK_SECRET = 'change-me-in-production-at-least-32-chars';
 export function defaultAgentDelegation(): AgentDelegation {
   return createAgentDelegation({
-    rootSecret: () => process.env.JWT_SECRET || 'change-me-in-production-at-least-32-chars',
+    rootSecret: () => {
+      const configured = process.env.JWT_SECRET?.trim() ?? '';
+      if (configured && configured !== DEV_DELEGATION_FALLBACK_SECRET) return configured;
+      if (process.env.NODE_ENV === 'production') {
+        throw new MistApiError('SERVER_MISCONFIGURED', '生产环境未配置有效的 JWT_SECRET，拒绝使用默认委托签名密钥', 500);
+      }
+      return DEV_DELEGATION_FALLBACK_SECRET;
+    },
     resolve: userId => ({ userId, roles: [], permissions: [], departmentIds: [], authorizationLoaded: true }),
   });
 }
@@ -71,6 +79,19 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   const repository = options.repository ?? new MistRepository(options.prisma, options.contract ?? require('../shared/mistWorkspace') as MistContract, new MistPrivateFiles(options.filesRoot ?? path.resolve(__dirname, '../../private/mist-files')));
   const router = Router();
   const workspaceReads = new Map<string, { lane: Semaphore; pending: number }>();
+  const assistantRateWindow = new Map<string, number[]>();
+  const ASSISTANT_RATE_WINDOW_MS = 60_000;
+  const ASSISTANT_RATE_MAX_PER_MIN = 20;
+  const checkAssistantRateLimit = (userId: string) => {
+    const now = Date.now();
+    const recent = (assistantRateWindow.get(userId) ?? []).filter(ts => now - ts < ASSISTANT_RATE_WINDOW_MS);
+    if (recent.length >= ASSISTANT_RATE_MAX_PER_MIN) {
+      assistantRateWindow.set(userId, recent);
+      fail('MIST_ASSISTANT_RATE_LIMITED', '小竹提问过于频繁，请稍后再试', 429);
+    }
+    recent.push(now);
+    assistantRateWindow.set(userId, recent);
+  };
   const authenticate = options.authenticate ?? requireAuth;
   const delegation = options.delegation ?? defaultAgentDelegation();
   // 带委托头的请求一律按工作助手身份处理（比本人会话更窄），且只放行工作助手读取接口。
@@ -100,7 +121,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
             const params=req.body.params,args=params?.arguments??{};
             if(!args||typeof args!=='object'||Array.isArray(args)||params.name==='bambook_workspaces')fail('AGENT_FORBIDDEN','任务连接已绑定公司和任务',403);
             if(args.workspaceId!==undefined&&args.workspaceId!==control.workspaceId||params.name==='bambook_task'&&args.taskId!==undefined&&args.taskId!==control.taskId)fail('AGENT_FORBIDDEN','任务连接不能切换公司或任务',403);
-            req.body={...req.body,params:{...params,arguments:{...args,...(params.name!=='bambook_commands'?{workspaceId:control.workspaceId}:{}),...(params.name==='bambook_task'?{taskId:control.taskId}:{})}}};
+            req.body={...req.body,params:{...params,arguments:{...args,...(!['bambook_commands','bambook_manual'].includes(params.name)?{workspaceId:control.workspaceId}:{}),...(params.name==='bambook_task'?{taskId:control.taskId}:{})}}};
             if(params.name!=='bambook_task'||!['status','finish'].includes(args.action)){
               agent=await delegation.hydrateServiceActor(await repository.taskSessionActor(agent,workerId,delegation.makeTaskCredential));agent.agentTaskWorkerId=workerId;
               req.headers['x-bambook-task-operation']='session_'+createHash('sha256').update(workerId+':'+JSON.stringify(req.body.id)).digest('hex');
@@ -502,6 +523,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   router.get('/workspaces/:id/assistant/status',run(async(req,res)=>{await repository.getForAssistant(actor(req),req.params.id);res.json(getMistAssistantStatus());}));
   router.post('/workspaces/:id/assistant',run(async(req,res)=>{
     const context=await repository.getForAssistant(actor(req),req.params.id);
+    checkAssistantRateLimit(context.actor.userId);
     const controller=new AbortController();
     res.once('close',()=>{if(!res.writableEnded)controller.abort();});
     const body=withResponseLocale(req.body,req.get('X-Bambook-Locale'));
@@ -525,7 +547,8 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     }catch(error){
       if(!res.writableEnded){
         const message=error instanceof MistApiError?error.message:'模型服务暂时不可用，请稍后重试；业务数据没有被修改';
-        res.write('event: error\ndata: '+JSON.stringify({message})+'\n\n');
+        const code=error instanceof MistApiError?error.code:'MIST_ASSISTANT_FAILED';
+        res.write('event: error\ndata: '+JSON.stringify({code,message})+'\n\n');
         res.end();
       }
     }

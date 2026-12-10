@@ -105,8 +105,9 @@ it('never borrows another order reservation and never consumes offsite goods thr
  unchangedReject(x,{type:'fulfillment.samples.move',payload:{id:x.sampleId,kind:'lend',quantity:4,person:'',borrowerId:'borrower',location:'',note:'不能动他单预留'}},/不足/);
 });
 it('does not turn an existing counted stock shortage into a larger suspended reservation than the physical group',()=>{
- const x=setup();x.f.run({type:'fulfillment.stock.reserve',payload:{stockId:x.stockId,orderId:stock(x).orderId,lineId:stock(x).lineId,quantity:10,purpose:'原单预留'}});const count=x.f.run({type:'fulfillment.stock.count',payload:{lines:[{stockId:x.stockId,location:'成品仓',counted:5}],note:'实际盘亏待核原预留'}}).id!;
- x.f.run({type:'fulfillment.stock.count.decide',payload:{id:count,decision:'approved',note:'核实仓内盘亏'}},{...x.f.context,actorId:'reviewer'});expect(freeQuantity(stock(x))).toBe(-5);
+ const x=setup();x.f.run({type:'fulfillment.stock.reserve',payload:{stockId:x.stockId,orderId:stock(x).orderId,lineId:stock(x).lineId,quantity:10,purpose:'原单预留'}});
+ // 模拟历史盘亏已形成负可用余额（新盘亏审批已禁止穿透普通预留，故直接构造历史状态测试商业借样防御）
+ stock(x).available=5;stock(x).positions=[{location:'成品仓',available:5}];expect(freeQuantity(stock(x))).toBe(-5);
  unchangedReject(x,{type:'fulfillment.samples.move',payload:{id:x.sampleId,kind:'lend',quantity:4,person:'',borrowerId:'borrower',location:'',note:'先解决原占用差额'}},/商业库存/);
 });
 it('requires a new physical count if a commercial loan changed the warehouse book before count approval',()=>{

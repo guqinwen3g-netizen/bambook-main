@@ -228,4 +228,61 @@ describe('按票出运的模拟 2900 米面料', () => {
     f.run({ type: 'fulfillment.shipments.factoryHandover', payload: { id: shipmentId, at: `${batchDate}T10:00:00Z`, evidence: '提货回执' } }, logistics);
     expect(() => f.run({ type: 'fulfillment.shipments.return', payload: { id: shipmentId, reason: '已交运后退回' } }, logistics)).toThrow('已有工厂交运或仓库出库记录');
   });
+
+  it('blocks pack and ready before accept or while returned, and clears draft packing on return to prevent resubmission deadlock (P1-1)', () => {
+    const f = shipmentBatchFixture();
+    const origin = f.finished(2900);
+    const shipmentId = f.run(batchSubmit([factoryAllocation(origin, 1000)])).id!;
+    const packCmd = {
+      type: 'fulfillment.shipments.pack' as const,
+      payload: { id: shipmentId, lines: [{ lineId: origin.lineId, productionId: origin.productionId, carton: 'R-1', quantity: 1000, netWeight: 100, grossWeight: 110, volume: 1, note: '' }] },
+    };
+
+    // Unaccepted handoff shipment cannot pack or mark ready
+    expect(() => f.run(packCmd, logistics)).toThrow('接手');
+    expect(() => f.run({ type: 'fulfillment.shipments.ready', payload: { id: shipmentId } }, logistics)).toThrow('接手');
+
+    // Accept and record draft packing, then return -> draft packing is cleared and noted in event
+    f.run({ type: 'fulfillment.shipments.accept', payload: { id: shipmentId } }, logistics);
+    f.run(packCmd, logistics);
+    expect(f.state.fulfillment.packing.filter(p => p.shipmentId === shipmentId)).toHaveLength(1);
+
+    f.run({ type: 'fulfillment.shipments.return', payload: { id: shipmentId, reason: '数量改 800 米' } }, logistics);
+    expect(f.state.fulfillment.packing.filter(p => p.shipmentId === shipmentId)).toHaveLength(0);
+    expect(f.state.events[0].text).toContain('已清除 1 条草稿装箱');
+
+    // While returned, pack and ready remain blocked
+    expect(() => f.run(packCmd, logistics)).toThrow('已退回业务');
+    expect(() => f.run({ type: 'fulfillment.shipments.ready', payload: { id: shipmentId } }, logistics)).toThrow('已退回业务');
+
+    // Business can now edit & resubmit without being deadlocked by stale draft packing
+    f.run({
+      type: 'fulfillment.shipments.save',
+      payload: { ...batchSubmit([factoryAllocation(origin, 800)]).payload, id: shipmentId },
+    });
+    expect(f.state.fulfillment.shipments.find(s => s.id === shipmentId)!.lines[0].quantity).toBe(800);
+  });
+
+  it('enforces capacity conservation for direct warehouse receipts without factoryTransferId and releases rejected transfer balance (P1-3)', () => {
+    const f = shipmentBatchFixture();
+    const origin = f.finished(2900);
+    // Reserve 1800 factory direct + 1100 warehouse transfer = 2900 (0 remaining)
+    f.run(batchSubmit([factoryAllocation(origin, 1800)]));
+    const transferId = f.run(dispatchWarehouse(origin.purchaseId, 1100)).id!;
+
+    // Direct warehouse receipt without factoryTransferId cannot bypass factoryShipped + warehouseBound
+    expect(() => f.run({
+      type: 'fulfillment.procurement.receive',
+      payload: { id: origin.purchaseId, quantity: 100, rejected: 0, destination: 'warehouse', location: '主仓', date: batchDate, evidence: '绕过在途直接入库', fileIds: [] },
+    }, warehouse)).toThrow('超过最终完工数量');
+
+    // Receiving the 1100 transfer with 900 accepted + 200 rejected releases 200 back to factory balance
+    f.run({
+      type: 'fulfillment.procurement.receive',
+      payload: { id: origin.purchaseId, factoryTransferId: transferId, warehouseId: f.warehouseId, quantity: 900, rejected: 200, destination: 'warehouse', location: '主仓', date: batchDate, evidence: '点收900拒收200', fileIds: [] },
+    }, warehouse);
+    // Released 200 can now be dispatched to warehouse or shipped factory-direct, but 201 is rejected
+    expect(() => f.run(dispatchWarehouse(origin.purchaseId, 201))).toThrow('超过工厂可发余额');
+    expect(f.run(dispatchWarehouse(origin.purchaseId, 200)).id).toBeTruthy();
+  });
 });

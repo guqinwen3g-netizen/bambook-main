@@ -99,9 +99,23 @@ export function rebateExportDate(root: Pick<MistState, 'fulfillment'>, customs: 
 }
 /** 适用退税率：编码最长前缀匹配，同一编码取生效日不晚于出口日期的最新版本；作废版本不参与。 */
 export function rebateRateFor(root: Pick<Root, 'exportRebate'>, hsCode: string, date: string): RebateRate | undefined {
-  const code = digits(hsCode); if (!code || !date) return undefined;
-  return readRebate(root).rates.filter(r => !r.voided && code.startsWith(digits(r.hsCode)) && r.effectiveFrom <= date)
+  const code = digits(hsCode), dayStr = typeof date === 'string' ? date.trim().slice(0, 10) : '';
+  if (!code || !dayStr) return undefined;
+  return readRebate(root).rates.filter(r => !r.voided && code.startsWith(digits(r.hsCode)) && (r.effectiveFrom || '').trim().slice(0, 10) <= dayStr)
     .sort((a, b) => digits(b.hsCode).length - digits(a.hsCode).length || b.effectiveFrom.localeCompare(a.effectiveFrom) || b.createdAt.localeCompare(a.createdAt))[0];
+}
+/** 报关单是否全部适用 0% 退税率（未登记退税率不视为 0%，仍需提醒财务核对）。 */
+export function isZeroRebateCustoms(root: Pick<Root, 'exportRebate'>, customs: Pick<FulfillmentCustoms, 'hsCode' | 'items'>, exportDate: string): boolean {
+  if (!exportDate) return false;
+  const items = customs.items || [];
+  if (!items.length) {
+    const rate = rebateRateFor(root, customs.hsCode, exportDate);
+    return !!rate && rebateRateBasisPoints(rate.rate) <= 0;
+  }
+  return items.every(item => {
+    const rate = rebateRateFor(root, item.hsCode || customs.hsCode, exportDate);
+    return !!rate && rebateRateBasisPoints(rate.rate) <= 0;
+  });
 }
 export const liveRebateClaims = (root: Pick<Root, 'exportRebate'>) => readRebate(root).claims.filter(c => c.state !== 'withdrawn');
 export const rebateClaimForCustoms = (root: Pick<Root, 'exportRebate'>, customsId: string) => liveRebateClaims(root).find(c => c.customsId === customsId);
@@ -156,10 +170,11 @@ export function rebatePlan(root: Root, customs: FulfillmentCustoms, exportDate: 
       const item = purchase ? items.find(it => it.lineKeys.some(k => k.split(':')[0] === purchase.lineId)) : undefined;
       if (!item) { excluded += shares[i]; return; }
       inputTaxCap+=taxShares[i];
-      const rate = exportDate ? rebateRateFor(root, item.hsCode, exportDate) : undefined;
-      if (!rate) { if (exportDate) own.push(`商品项 ${item.no}（HS ${item.hsCode}）没有适用于出口日期 ${exportDate} 的退税率，请先登记退税率版本`); return; }
+      const hs = item.hsCode || customs.hsCode;
+      const rate = exportDate ? rebateRateFor(root, hs, exportDate) : undefined;
+      if (!rate) { if (exportDate) own.push(`商品项 ${item.no}（HS ${hs}）没有适用于出口日期 ${exportDate} 的退税率，请先登记退税率版本`); return; }
       rates.set(rate.id, rate);
-      parts.push({ purchaseId: line.purchaseId, purchaseCode: line.purchaseCode, itemNo: item.no, hsCode: item.hsCode, rateId: rate.id, rate: rate.rate, taxable: major(shares[i]), rebate: 0,inputTaxShare:major(taxShares[i]) });
+      parts.push({ purchaseId: line.purchaseId, purchaseCode: line.purchaseCode, itemNo: item.no, hsCode: hs, rateId: rate.id, rate: rate.rate, taxable: major(shares[i]), rebate: 0,inputTaxShare:major(taxShares[i]) });
     });
     // A declaration item can include multiple purchase contracts. Calculate
     // and cap that item once, then preserve exact cents in its source split.
@@ -175,6 +190,15 @@ export function rebatePlan(root: Root, customs: FulfillmentCustoms, exportDate: 
     own.forEach(b => blockers.add(b));
     return { bill, taxable: parts.reduce((n, p) => n + mistMoneyMinor(p.taxable), 0), rebate: parts.reduce((n, p) => n + mistMoneyMinor(p.rebate), 0),inputTaxCap,taxLimited:parts.some(p=>!!p.taxLimited), excluded, parts, blockers: own };
   });
+  // 尚无专票配单（或候选专票均未命中商品项）时，仍按报关单商品项自身的 HS（回退表头 HS）解析适用退税率，避免列表误判为“缺退税率”。
+  if (exportDate && !rates.size && ![...blockers].some(b => b.includes('退税率'))) {
+    for (const item of items) {
+      const hs = item.hsCode || customs.hsCode;
+      const rate = rebateRateFor(root, hs, exportDate);
+      if (rate) rates.set(rate.id, rate);
+      else if (!bills.length) blockers.add(`商品项 ${item.no}（HS ${hs}）没有适用于出口日期 ${exportDate} 的退税率，请先登记退税率版本`);
+    }
+  }
   const rebate = rows.reduce((n, r) => n + r.rebate, 0);
   if (exportDate && rows.length && !blockers.size && rebate <= 0) blockers.add('本次无可退税额，不能申报退税');
   return { mode: 'items', rates: [...rates.values()], bills: rows, blockers: [...blockers], taxable: rows.reduce((n, r) => n + r.taxable, 0), rebate };
@@ -190,9 +214,9 @@ export function rebateReceiptUsedMinor(root: Pick<Root, 'exportRebate'>, receipt
   return readRebate(root).claims.reduce((n, c) => n + c.receipts.filter(r => !r.reversed && r.receiptId === receiptId).reduce((m, r) => m + mistMoneyMinor(r.amount), 0), 0);
 }
 /** 按订单归集退税（人民币）：发票按各采购合同行金额占价税合计的比例分摊到订单；expected 应退、approved 核准（未核准按应退）、received 已到账。 */
-export function orderRebate(root: Root, orderId: string) {
+function orderRebateBreakdown(root: Root, orderId: string) {
   const purchases = root.fulfillment?.purchases || [], bills = root.payables?.bills || [];
-  let expected = 0, received = 0, approved = 0;
+  let expected = 0, received = 0, approved = 0, effective = 0;
   for (const claim of liveRebateClaims(root)) {
     const total = mistMoneyMinor(claim.expected); if (!total) continue;
     let share = 0;
@@ -204,9 +228,21 @@ export function orderRebate(root: Root, orderId: string) {
     }
     if (!share) continue;
     const ratio = share / total, totals = rebateClaimTotals(claim);
-    expected += share; approved += mistMoneyMinor(totals.basis) * ratio; received += mistMoneyMinor(totals.received) * ratio;
+    expected += share;
+    approved += mistMoneyMinor(totals.basis) * ratio;
+    received += mistMoneyMinor(totals.received) * ratio;
+    // 已少收结清的退税按实收计入含退税毛利，未结清按核准额（未核准按应退额）。
+    effective += (claim.settled ? mistMoneyMinor(totals.received) : mistMoneyMinor(totals.basis)) * ratio;
   }
-  return { expected: major(Math.round(expected)), approved: major(Math.round(approved)), received: major(Math.round(received)) };
+  return { expected: major(Math.round(expected)), approved: major(Math.round(approved)), received: major(Math.round(received)), effective: major(Math.round(effective)) };
+}
+export function orderRebate(root: Root, orderId: string) {
+  const { expected, approved, received } = orderRebateBreakdown(root, orderId);
+  return { expected, approved, received };
+}
+/** 计入含退税毛利的订单退税额（人民币）：已少收结清（settled）的申报按实收计入，未结清按核准/应退额。 */
+export function orderRebateEffective(root: Root, orderId: string): number {
+  return orderRebateBreakdown(root, orderId).effective;
 }
 
 const nextCode = (prefix: string, existing: Array<{ code: string }>, now: string) => {
@@ -300,12 +336,14 @@ export function applyExportRebateCommand(root: Root, command: ExportRebateComman
       if (claim.state === 'withdrawn' || claim.state === 'received') fail(claim.state === 'withdrawn' ? '申报已撤回' : '该申报已到账结清', 'PRECONDITION');
       const receiptId = text(p.receiptId, '到账流水'), receipt = root.receipts.find(r => r.id === receiptId) || fail('到账流水不存在', 'NOT_FOUND');
       if (receipt.currency !== 'CNY') fail('退税款为人民币，请选择人民币到账流水');
+      const receiptDate = receipt.date.slice(0, 10);
+      if (claim.exportDate && receiptDate < claim.exportDate) fail(`退税到账日 ${receiptDate} 不能早于出口日期 ${claim.exportDate}`);
       const amount = minor(p.amount, '勾稽金额');
       if (amount > mistMoneyMinor(receipt.remaining)) fail(`流水 ${receipt.code} 未分配余额不足`);
       const open = mistMoneyMinor(rebateClaimTotals(claim).open); if (amount > open) fail(c.can?.('sensitive:tax_base') ? `超过本申报待到账金额 ${major(open).toFixed(2)} CNY；如到账多于核准额请先核对` : '超过本申报待到账金额；如到账多于核准额请先核对');
       if (p.settle !== undefined && typeof p.settle !== 'boolean') fail('结清标记无效');
       const reason = p.settle === true && amount < open ? text(p.reason, '少收原因', true, 500) : '';
-      const entry: RebateClaimReceipt = { id: c.id(), receiptId: receipt.id, receiptCode: receipt.code, amount: major(amount), date: receipt.date.slice(0, 10), at: c.now, actor: c.actorName };
+      const entry: RebateClaimReceipt = { id: c.id(), receiptId: receipt.id, receiptCode: receipt.code, amount: major(amount), date: receiptDate, at: c.now, actor: c.actorName };
       claim.receipts.push(entry);
       if (reason) claim.settled = { at: c.now, actor: c.actorName, reason };
       settleState(claim);

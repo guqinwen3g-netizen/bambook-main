@@ -414,3 +414,23 @@ it('includes all current credit originals when adding an uploaded amendment lett
  store.state=structuredClone(store.state);store.state!.letterOfCredits![0].fileIds=['old','peer'];store.workspace={id:'workspace',revision:2};render();await act(async()=>{finish({id:'upload',name:'new.txt',mimeType:'text/plain',size:3,storageKey:'workspace/upload',createdAt:''});});
  expect(store.run).toHaveBeenCalledWith({type:'lc.files',payload:{id:'lc-files',fileIds:['old','peer','upload']}},{expectedRevision:2});
 });
+
+it('matches item-level rebate rate on the rebate checklist when no VAT invoice is registered yet (SHP-2026-00002)', async () => {
+  const st = store.state!, f = st.fulfillment;
+  f.shipments.push(shipment('live-p1', { code: 'SHP-2026-00002', state: 'departed', departedAt: '2026-12-02T02:00:00Z' } as any));
+  f.customs.push(customs('live-p1', 'cleared', {
+    declarationNo: '220120270001999002',
+    hsCode: '6203310000',
+    items: [{ no: 1, hsCode: '6203310000', lineKeys: ['l:1'] }],
+  } as any));
+  (st as any).exportRebate = {
+    rates: [{ id: 'rt-620331', code: 'RT-1', hsCode: '6203310000', rate: '13', effectiveFrom: '2026-12-01', basis: '公告', createdAt: '2026-12-01T00:00:00Z', actor: '财务' }],
+    claims: [],
+  };
+  render();
+  await click(getByRole(host, 'tab', { name: /退税/ }));
+  const table = getByRole(host, 'table', { name: '退税资料核对' });
+  expect(table.textContent).toContain('220120270001999002');
+  expect(table.textContent).toContain('未申报');
+  expect(table.textContent).not.toContain('缺退税率');
+});

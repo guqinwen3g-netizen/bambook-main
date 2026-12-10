@@ -356,10 +356,12 @@ describe('P2-3 shipment transport, booking history, arrival and customs amendmen
  });
  it('adds amendments to a cleared declaration and lets a not-yet-departed shipment withdraw it',()=>{
   const f=setup();terms(f);const id=shipment(f);
+  const logistics={...f.ctx,can:(scope:string)=>scope==='customs:clear'};
   f.root.fulfillment.customs.push({id:'cus',shipmentId:id,code:'CUS-1',status:'cleared',declarationNo:'D1',broker:'B',hsCode:'6203',origin:'CN',tradeMode:'FOB',declaredAt:'2026-10-12',clearedAt:'2026-10-12',evidence:'放行',fileIds:[],note:''} as never);
-  expect(()=>f.run({type:'fulfillment.customs.amend',payload:{id:'cus',kind:'attach',reason:'补放行单',fileIds:[]}})).toThrow('请上传');
-  f.run({type:'fulfillment.customs.amend',payload:{id:'cus',kind:'amend',reason:'改毛重，海关回执 R-1',fileIds:[]}});
-  f.run({type:'fulfillment.customs.amend',payload:{id:'cus',kind:'withdraw',reason:'客户取消本票',fileIds:[]}});
+  expect(()=>f.run({type:'fulfillment.customs.amend',payload:{id:'cus',kind:'amend',reason:'无权改单',fileIds:[]}},{...f.ctx,can:(scope:string)=>scope==='customs:write'})).toThrow('后勤/单证');
+  expect(()=>f.run({type:'fulfillment.customs.amend',payload:{id:'cus',kind:'attach',reason:'补放行单',fileIds:[]}},logistics)).toThrow('请上传');
+  f.run({type:'fulfillment.customs.amend',payload:{id:'cus',kind:'amend',reason:'改毛重，海关回执 R-1',fileIds:[]}},logistics);
+  f.run({type:'fulfillment.customs.amend',payload:{id:'cus',kind:'withdraw',reason:'客户取消本票',fileIds:[]}},logistics);
   const c=f.root.fulfillment.customs.find(x=>x.id==='cus')!;
   expect(c.status).toBe('draft');expect(c.amendments!.map(a=>a.kind)).toEqual(['amend','withdraw']);
  });
@@ -551,5 +553,114 @@ describe('sample borrower account binding',()=>{
   expect(f.root.fulfillment.qcTasks.some(t=>t.id==='qc-del-1')).toBe(false);
   expect(f.root.fulfillment.qcReports.some(r=>r.id==='qcr-del-1')).toBe(false);
   expect(f.root.fulfillment.samples.some(s=>s.id==='smp-del-1')).toBe(false);
+ });
+});
+
+describe('Wave 1 supply chain & QC hardening',()=>{
+ it('blocks procurement.rejectReceived beyond unreserved freeQuantity (P0-3)',()=>{
+  const f=setup(),poId=purchase(f);approve(f,poId);
+  const receiptId=f.run({type:'fulfillment.procurement.receive',payload:{id:poId,quantity:10,rejected:0,destination:'warehouse',location:'上海仓',date:'2026-10-13',evidence:'点收',fileIds:[]}}).id!;
+  const stock=f.root.fulfillment.stock[0];
+  f.run({type:'fulfillment.stock.reserve',payload:{stockId:stock.id,orderId:f.root.orders[0].id,lineId:f.root.orderLines[0].id,quantity:7,purpose:'大货预留'}});
+  expect(()=>f.run({type:'fulfillment.procurement.rejectReceived',payload:{receiptId,quantity:4,location:'拒收区',evidence:'抽检不良'}})).toThrow('未预留可用库存不足');
+  f.run({type:'fulfillment.procurement.rejectReceived',payload:{receiptId,quantity:3,location:'拒收区',evidence:'退回未预留部分'}});
+  expect(f.root.fulfillment.stock[0].available).toBe(7);
+ });
+
+ it('prevents duplicate customs records on the same shipment and enforces customs:clear on submitted->draft and amend (P0-4, P1-2)',()=>{
+  const f=setup();terms(f);const shId=shipment(f);
+  const salesOnly={...f.ctx,can:(scope:string)=>scope==='customs:write'};
+  const logistics={...f.ctx,can:(scope:string)=>scope==='customs:clear'};
+  const cId=f.run({type:'fulfillment.customs.save',payload:{shipmentId:shId,status:'draft',declarationNo:'',broker:'报关行',hsCode:'',origin:'CN',tradeMode:'FOB',declaredAt:'',clearedAt:'',evidence:'',fileIds:[],note:''}},salesOnly).id!;
+  expect(()=>f.run({type:'fulfillment.customs.save',payload:{shipmentId:shId,status:'draft',declarationNo:'',broker:'报关行2',hsCode:'',origin:'CN',tradeMode:'FOB',declaredAt:'',clearedAt:'',evidence:'',fileIds:[],note:''}},logistics)).toThrow(expect.objectContaining({code:'CONFLICT'}));
+  f.run({type:'fulfillment.customs.save',payload:{id:cId,shipmentId:shId,status:'submitted',declarationNo:'D-1',broker:'报关行',hsCode:'6203',origin:'CN',tradeMode:'FOB',declaredAt:'2026-10-13',clearedAt:'',evidence:'已报',fileIds:[],note:''}},logistics);
+  // Sales cannot revert submitted customs back to draft
+  expect(()=>f.run({type:'fulfillment.customs.save',payload:{id:cId,shipmentId:shId,status:'draft',declarationNo:'D-1',broker:'报关行',hsCode:'6203',origin:'CN',tradeMode:'FOB',declaredAt:'2026-10-13',clearedAt:'',evidence:'',fileIds:[],note:''}},salesOnly)).toThrow('退回草稿须由后勤/单证');
+  // Logistics can revert submitted customs back to draft
+  f.run({type:'fulfillment.customs.save',payload:{id:cId,shipmentId:shId,status:'draft',declarationNo:'D-1',broker:'报关行',hsCode:'6203',origin:'CN',tradeMode:'FOB',declaredAt:'2026-10-13',clearedAt:'',evidence:'',fileIds:[],note:''}},logistics);
+  expect(f.root.fulfillment.customs.find(c=>c.id===cId)!.status).toBe('draft');
+ });
+
+ it('blocks saving and issuing DFT for internal or free replacement orders (P1-5)',()=>{
+  const f=setup();terms(f);const shId=shipment(f);
+  f.root.files.push({id:'dft-file',name:'dft.pdf',mimeType:'application/pdf',size:10,storageKey:'ws/dft',createdAt:f.ctx.now});
+  f.root.orders[0].governance!.contract.kind='internal';
+  expect(()=>f.run({type:'fulfillment.documents.save',payload:{shipmentId:shId,orderId:f.root.orders[0].id,type:'DFT',number:'DFT-1',title:'汇票',dueDate:'',content:'汇票',fileIds:['dft-file']}})).toThrow('内部或免费补发');
+  f.root.orders[0].governance!.contract.kind='external';
+  const dftId=f.run({type:'fulfillment.documents.save',payload:{shipmentId:shId,orderId:f.root.orders[0].id,type:'DFT',number:'DFT-1',title:'汇票',dueDate:'',content:'汇票',fileIds:['dft-file']}}).id!;
+  (f.root.orders[0] as any).replacementSource={claimId:'cl-1',dispositionId:'d-1',sourceOrderId:'orig'};
+  expect(()=>f.run({type:'fulfillment.documents.issue',payload:{id:dftId}})).toThrow('内部或免费补发');
+ });
+
+ it('blocks production QC gate when a patrol is blocked, blocks qc.report on cancelled orders and departed shipping samples (P1-6)',()=>{
+  const f=setup();terms(f);const poId=purchase(f,'processing');approve(f,poId);
+  const branch=f.root.productions[0];
+  f.run({type:'fulfillment.procurement.receive',payload:{id:poId,quantity:4,rejected:0,destination:'warehouse',location:'成品仓',date:'2026-10-13',evidence:'加工回交',fileIds:[]}});
+  expect(f.root.fulfillment.stock[0]).toMatchObject({available:0,locked:4,pendingBranchQc:true});
+  f.run({type:'fulfillment.production.complete',payload:{productionId:branch.id,quantity:10,sizeQuantities:[{size:'M',quantity:10}],date:'2026-10-13',evidence:'完工',fileIds:[]}});
+  const patrolId=f.run({type:'fulfillment.qc.patrol',payload:{productionId:branch.id,purpose:'突击巡检',location:'车间',contact:'',due:'2026-10-13'}}).id!;
+  f.run({type:'fulfillment.qc.report',payload:{id:patrolId,domain:'garment',result:'reject',report:'PATROL-NOK',opinion:'车缝不良',measurements:[],fileIds:[],reviewedAt:f.ctx.now}});
+
+  // Failed patrol blocks requireProductionQc even after production QC passes (keeps processing return stock locked)
+  const pqcId=f.run({type:'fulfillment.qc.request',payload:{source:{kind:'orderLine',orderId:branch.orderId,lineId:branch.lineId,productionId:branch.id},domain:'garment',kind:'production',factory:'工厂',location:'车间',contact:'',due:'2026-10-13'}}).id!;
+  f.run({type:'fulfillment.qc.claim',payload:{id:pqcId,domain:'garment'}});
+  f.run({type:'fulfillment.qc.report',payload:{id:pqcId,domain:'garment',result:'pass',report:'PQC-1',opinion:'尾检通过',measurements:[],sizeChecks:[{size:'M',inspected:1,result:'pass',evidence:'抽检'}],fileIds:[],reviewedAt:f.ctx.now}});
+  expect(f.root.fulfillment.stock[0]).toMatchObject({available:0,locked:4,pendingBranchQc:true});
+  // Passing patrol + business continue releases the gate and unlocks processing return stock
+  f.run({type:'fulfillment.qc.report',payload:{id:patrolId,domain:'garment',result:'pass',report:'PATROL-OK',opinion:'整改复验通过',measurements:[],fileIds:[],reviewedAt:f.ctx.now}});
+  expect(f.root.fulfillment.stock[0]).toMatchObject({available:0,locked:4,pendingBranchQc:true});
+  f.run({type:'fulfillment.qc.continue',payload:{id:patrolId,note:'业务确认恢复'}});
+  expect(f.root.fulfillment.stock[0]).toMatchObject({available:4,locked:0});
+
+  // Departed shipping sample cannot have its QC overwritten
+  const shId=shipment(f);
+  const shipSample=f.root.fulfillment.samples.find(s=>s.role==='shipping'&&s.shipmentId===shId)!;
+  const shipQc=f.root.fulfillment.qcTasks.find(t=>t.sampleId===shipSample.id)!;
+  f.root.fulfillment.shipments.find(s=>s.id===shId)!.state='departed';
+  expect(()=>f.run({type:'fulfillment.qc.report',payload:{id:shipQc.id,domain:'garment',result:'reject',report:'LATE-EDIT',opinion:'事后改写',measurements:[],sizeChecks:[{size:'M',inspected:1,result:'reject',evidence:'改写'}],fileIds:[],reviewedAt:f.ctx.now}})).toThrow('已离港');
+
+  // Cancelled order blocks qc.report
+  f.root.orders[0].governance!.status='cancelled';
+  expect(()=>f.run({type:'fulfillment.qc.report',payload:{id:pqcId,domain:'garment',result:'pass',report:'CANCELLED-QC',opinion:'取消单补录',measurements:[],sizeChecks:[{size:'M',inspected:1,result:'pass',evidence:'抽检'}],fileIds:[],reviewedAt:f.ctx.now}})).toThrow('已取消');
+ });
+
+ it('maintains onHand on inventory.move, permits post-departure external doc void without reverting departed state, and aligns IQC/quarantine conditional approval (P2-1, P2-3, P2-4)',()=>{
+  const f=setup();terms(f);const poId=purchase(f);approve(f,poId);
+  f.root.fulfillment.purchases.find(p=>p.id===poId)!.iqcRequired=true;
+  f.run({type:'fulfillment.procurement.receive',payload:{id:poId,quantity:10,rejected:0,destination:'warehouse',location:'上海仓',date:'2026-10-13',evidence:'收货',fileIds:[]}});
+  const stockId=f.root.fulfillment.stock[0].id;f.root.fulfillment.stock[0].onHand=10;
+  const iqcTask=f.root.fulfillment.qcTasks.find(t=>t.kind==='incoming')!;
+  f.run({type:'fulfillment.qc.claim',payload:{id:iqcTask.id,domain:'garment'}});
+  // IQC conditional enters awaiting_business and requires business qc.continue before incoming.close
+  f.run({type:'fulfillment.qc.report',payload:{id:iqcTask.id,domain:'garment',result:'conditional',report:'IQC-COND',opinion:'轻微色差有保留通过',measurements:[],fileIds:[],reviewedAt:f.ctx.now}});
+  expect(f.root.fulfillment.qcTasks.find(t=>t.id===iqcTask.id)!.state).toBe('awaiting_business');
+  expect(()=>f.run({type:'fulfillment.qc.incoming.close',payload:{id:iqcTask.id,evidence:'未经业务直接放行'}})).toThrow('有保留通过');
+  f.run({type:'fulfillment.qc.continue',payload:{id:iqcTask.id,note:'业务确认接受'}});
+  f.run({type:'fulfillment.qc.incoming.close',payload:{id:iqcTask.id,evidence:'业务同意后放行'}});
+  expect(f.root.fulfillment.stock.find(s=>s.id===stockId)).toMatchObject({available:10,locked:0,onHand:10});
+
+  // inventory.move maintains onHand on issue, return and move
+  const procId=purchase(f,'processing');approve(f,procId);
+  const targetProd=f.root.productions.find(p=>p.sourcePurchaseId===procId)!.id;
+  const issueId=f.run({type:'fulfillment.inventory.move',payload:{id:stockId,kind:'issue',targetProductionId:targetProd,quantity:6,person:'工厂',location:'车间',note:'领料'}}).id!;
+  expect(f.root.fulfillment.stock.find(s=>s.id===stockId)).toMatchObject({available:4,onHand:4});
+  f.run({type:'fulfillment.inventory.move',payload:{id:stockId,kind:'move',quantity:2,location:'B-1',person:'仓管',note:'移位'}});
+  expect(f.root.fulfillment.stock.find(s=>s.id===stockId)!.onHand).toBe(4);
+  f.run({type:'fulfillment.inventory.move',payload:{id:stockId,kind:'return',issueId,quantity:2,person:'工厂',location:'上海仓',note:'余料退回'}});
+  expect(f.root.fulfillment.stock.find(s=>s.id===stockId)).toMatchObject({available:6,onHand:6});
+
+  // Post-departure external document void is allowed and never reverts departed state
+  f.run({type:'fulfillment.production.complete',payload:{productionId:targetProd,quantity:10,sizeQuantities:[{size:'M',quantity:10}],date:'2026-10-13',evidence:'完工',fileIds:[]}});
+  const shId=shipment(f);
+  f.root.files.push({id:'bl-file',name:'bl.pdf',mimeType:'application/pdf',size:10,storageKey:'ws/bl',createdAt:f.ctx.now});
+  const blId=f.run({type:'fulfillment.documents.save',payload:{shipmentId:shId,orderId:'',type:'BL',number:'BL-1',title:'提单',dueDate:'',content:'原件',fileIds:['bl-file']}}).id!;
+  f.run({type:'fulfillment.documents.archiveExternal',payload:{id:blId,issuer:'COSCO',at:f.ctx.now,evidence:'船公司签发'}});
+  const shBefore=f.root.fulfillment.shipments.find(s=>s.id===shId)!;
+  shBefore.state='departed';shBefore.departedAt=f.ctx.now;shBefore.documentsSentAt=f.ctx.now;
+  f.run({type:'fulfillment.documents.void',payload:{id:blId,reason:'船公司改单重发提单'}});
+  const shAfter=f.root.fulfillment.shipments.find(s=>s.id===shId)!;
+  expect(f.root.fulfillment.documents.find(d=>d.id===blId)!.status).toBe('void');
+  expect(shAfter.state).toBe('departed');
+  expect(shAfter.documentsSentAt).toBe(f.ctx.now);
  });
 });

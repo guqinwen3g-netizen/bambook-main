@@ -1554,6 +1554,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       assertOrderFundingAfterInvoiceRemoval(state,i.id);
       Object.assign(i,{financeStatus:'rejected',financeRejectedAt:context.now,financeRejectedBy:context.actorName,financeRejectReason:reason,voidedAt:context.now,voidReason:'财务驳回：'+reason,voidedBy:context.actorName,voidSourceDocumentId:d.id,open:0},context.actorId?{financeRejectedById:context.actorId,voidedById:context.actorId}:{});
       d.status='draft';delete d.invoiceId;delete d.issuedAt;d.financeRejection={reason,at:context.now,actor:context.actorName,invoiceId:i.id};
+      unsealDraft(state,d.id);
       if(s.state==='ready')s.state='preparing';delete s.documentsSentAt;
       event(state,context,'invoice',i.id,'财务驳回应收 '+i.code+'：'+reason+'；CI 退回草稿待修正',{view:'invoices',id:i.id},'general',notificationOwners(state,'invoice',i.id));result={id:i.id,documentId:d.id};break;
     }
@@ -1577,6 +1578,10 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       let applied=0;
       for(const pair of pairs){
         const r=find(state.receipts,pair.receiptId,'到账流水'),i=state.invoices.find(v=>v.id===pair.invoiceId||v.code===pair.invoiceId);
+        if(rebateReceiptUsedMinor(state,r.id)>0){
+          if(command.type==='finance.acceptSuggestions')continue;
+          if(!context.can?.('sensitive:tax_base'))throw new MistCommandError('PRECONDITION','该到账不能用于应收核销');
+        }
         if(command.type==='finance.acceptSuggestions'&&(!i||!isRecognizedMistInvoice(i)||(r.confidence||0)<80||r.remaining<=0||i.open<=0||i.currency!==r.currency))continue;
         if(!i)throw new MistCommandError('VALIDATION','请选择发票');
         if(!isActiveMistInvoice(i))throw new MistCommandError('PRECONDITION','已作废发票不能核销');
@@ -1818,7 +1823,19 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       const row:MistContact={id,customerId:p.customerId,name:text(p.name,'姓名',true,120),role:text(p.role,'职务',false,240),email,phone:text(p.phone,'电话',false,80),tone:'accent'};
       state.contacts=state.contacts.filter(c=>c.id!==id);state.contacts.push(row);event(state,context,'customer',p.customerId,'保存联系人 '+row.name,{view:'crm',id:p.customerId},'general',notificationOwners(state,'customer',p.customerId));result={id,contactId:id};break;
     }
-    case 'contact.delete': {const c=find(state.contacts,p.id,'联系人');state.contacts=state.contacts.filter(x=>x.id!==c.id);event(state,context,'customer',c.customerId,'删除联系人 '+c.name,{view:'crm',id:c.customerId},'general',notificationOwners(state,'customer',c.customerId));result={id:c.id};break;}
+    case 'contact.delete': {
+      const c=find(state.contacts,p.id,'联系人');
+      state.contacts=state.contacts.filter(x=>x.id!==c.id);
+      for(const rel of state.market?.relations||[]){
+        if(rel.customerId===c.customerId&&Array.isArray(rel.contacts)){
+          const before=rel.contacts.length;
+          rel.contacts=rel.contacts.filter(x=>x.id!==c.id);
+          if(rel.contacts.length!==before)rel.updatedAt=context.now;
+        }
+      }
+      event(state,context,'customer',c.customerId,'删除联系人 '+c.name,{view:'crm',id:c.customerId},'general',notificationOwners(state,'customer',c.customerId));
+      result={id:c.id};break;
+    }
     case 'settings.update': {
       if(Object.prototype.hasOwnProperty.call(p,'businessClock'))throw new MistCommandError('VALIDATION','业务时钟不能由公司设置修改');
       const beforeSettings=JSON.stringify(state.settings);

@@ -44,3 +44,24 @@ it('refuses oversized sources and validates the character limit',async()=>{
  expect(fileTextLimit(undefined)).toBe(FILE_TEXT_DEFAULT);
  for(const bad of [0,199,20001,1.5,'8000',null])expect(()=>fileTextLimit(bad)).toThrow(RangeError);
 });
+
+it('falls back to GB18030 for Chinese GBK/GB18030 CSV files and reports encoding metadata', async () => {
+  // GBK/GB18030 bytes for "订单号,客户,金额\nSO-1,上海,100"
+  const gbkCsv = new Uint8Array([
+    0xb6, 0xa9, 0xb5, 0xa5, 0xba, 0xc5, 0x2c, 0xbf, 0xcd, 0xbb, 0xa7, 0x2c, 0xbd, 0xf0, 0xb6, 0xee, 0x0a,
+    0x53, 0x4f, 0x2d, 0x31, 0x2c, 0xc9, 0xcf, 0xba, 0xa3, 0x2c, 0x31, 0x30, 0x30,
+  ]);
+  const res = await extractFileText({ name: '银行流水.csv', mimeType: 'text/csv' }, gbkCsv, 500);
+  expect(res).toMatchObject({ kind: 'text', encoding: 'gb18030', text: '订单号,客户,金额\nSO-1,上海,100', truncated: false });
+
+  // Mostly ASCII CSV with just a few GBK Chinese header chars (< 5% bad in UTF-8) should still decode cleanly as GB18030
+  const longAsciiRows = '\nSO-2026-0001,USD,12500.00'.repeat(15);
+  const mixedGbk = Buffer.concat([Buffer.from(gbkCsv), Buffer.from(longAsciiRows, 'ascii')]);
+  const mixedRes = await extractFileText({ name: 'statement.csv', mimeType: 'text/csv' }, new Uint8Array(mixedGbk), 2000);
+  expect(mixedRes.kind).toBe('text');
+  expect(mixedRes.encoding).toBe('gb18030');
+  expect(mixedRes.text).toContain('订单号,客户,金额');
+
+  const utf8Res = await extractFileText({ name: 'utf8.csv', mimeType: 'text/csv' }, bytes('订单号,金额\nSO-2,500'), 500);
+  expect(utf8Res).toMatchObject({ kind: 'text', encoding: 'utf-8', text: '订单号,金额\nSO-2,500' });
+});

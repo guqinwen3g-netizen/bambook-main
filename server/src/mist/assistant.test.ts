@@ -87,3 +87,62 @@ it('injects Bambook software manual guidance and currentView context for UI/oper
   expect(sent).toContain('增值税专用发票');
   expect(sent).toContain('外贸与报关');
 });
+
+it('indexes quotations, productions, internalDeliveries, samples, payables, receipts, claims, emails, internalSupply and shipment paths', async () => {
+  const f = fixture();
+  const fullActor = {
+    ...f.actor,
+    permissions: ['ai:chat', 'orders:read', 'invoices:read', 'risk:read', 'quotations:read', 'production:read', 'products:read', 'shipments:read', 'aftersales:read', 'emails:read'],
+  } as unknown as TokenPayload;
+  (f.workspace.state.orders[0] as any).governance = {
+    status: 'approved',
+    contract: { kind: 'internal', receiver: '成衣 / 李敏', internalSupply: { group: 'garment', receiverId: 'u-2', markupPercent: 6 } },
+  };
+  f.workspace.state.market.quotations.push({ id: 'q-1', code: 'QT-26-888', customerId: 'customer', currency: 'USD', season: 'AW', validUntil: '2026-12-31', deliveryTerms: 'FOB', paymentTerms: 'T/T', status: 'Sent', lines: [], total: '12000', deliveryEvidence: '', responseEvidence: '', approval: null, convertedOrderId: 'order', createdAt: '', updatedAt: '', fileIds: [], note: '' });
+  f.workspace.state.productions.push({ id: 'p-1', code: 'PR-26-888', orderId: 'order', lineId: 'l-1', order: 'SO-TEST', name: '羊毛大衣', factory: '江南成衣', qty: 500, due: '2026-12-20', pct: 60, img: 'coat', col: 'sew' });
+  f.workspace.state.internalDeliveries = [{ id: 'd-1', orderId: 'order', lineId: 'l-1', productionId: 'p-1', orderCode: 'SO-TEST', lineName: '面料A', style: 'ST-1', unit: '米', physicalKey: 'k', productionCode: 'PR-26-888', source: { kind: 'receipt', id: 'r-1' }, quantity: 300, receiverId: 'u-2', receiver: '李敏', intendedReceiver: '李敏', location: '工厂', date: '2026-12-01', created: { at: '', actorId: 'u', actor: '顾言', evidence: '' }, checks: [], returns: [] }];
+  f.workspace.state.fulfillment.samples.push({ id: 'smp-1', code: 'SMP-26-888', name: '产前样', category: '成衣', form: '件', unit: '件', quantity: 2, available: 2, location: '样衣间', size: 'M', color: '黑', source: { kind: 'order', orderId: 'order' } as any, fileIds: [], note: '', createdAt: '' });
+  f.workspace.state.fulfillment.shipments.push({ id: 'shp-1', code: 'SHP-26-888', customerId: 'customer', customer: '测试客户', domain: 'garment', consignee: 'Buyer', mode: 'sea', portOfLoading: 'Shanghai', portOfDischarge: 'London', incoterm: 'FOB', plannedDate: '2026-12-28', booking: 'BK-1', lines: [{ lineId: 'l-1', orderId: 'order', quantity: 200, factoryConfirmedAt: '', sources: [{ kind: 'factory', quantity: 200 }] }], note: '', fileIds: [], state: 'preparing', requestedBy: '顾言', requesterId: 'user', createdAt: '', returned: { at: '2026-12-05', actor: '后勤', reason: '箱单尺码未核齐' } });
+  f.workspace.state.payables.bills.push({ id: 'ap-1', code: 'AP-26-888', supplierId: 'sup-1', supplier: '江南成衣', invoiceNo: 'INV-888', invoiceDate: '2026-12-01', currency: 'CNY', amount: 8000, taxAmount: 0, lines: [], due: '2026-12-30', dueBasis: '合同', state: 'open' } as any);
+  f.workspace.state.receipts.push({ id: 'rc-1', code: 'BR-26-888', date: '2026-12-02', payer: '测试客户', amount: 5000, remaining: 5000, currency: 'USD', ref: 'TT', state: 'unmatched' });
+  f.workspace.state.platform!.claims.push({ id: 'clm-1', code: 'CLM-26-888', orderId: 'order', invoiceId: 'invoice', problem: '色差客诉', fileIds: [], state: 'Registered', createdAt: '2026-12-03', dispositions: [] });
+  f.workspace.state.email.messages.push(
+    { id: 'em-real', accountId: 'acc', folder: 'inbox', threadId: 't1', from: { name: 'Buyer', address: 'b@x.test' }, to: [], cc: [], subject: 'SO-TEST 确认邮件', body: '确认交期', at: '2026-12-04T00:00:00Z', attachments: [], read: false, starred: false, important: false, category: { label: '', source: 'none', detail: '' }, extracted: [], links: [{ kind: 'order', id: 'order' }], followUpTaskIds: [], submissions: [], example: false },
+    { id: 'em-demo', accountId: 'acc', folder: 'inbox', threadId: 't2', from: { name: 'Demo', address: 'd@x.test' }, to: [], cc: [], subject: 'SO-TEST 示例邮件', body: '示例内容', at: '2026-12-04T00:00:00Z', attachments: [], read: false, starred: false, important: false, category: { label: '', source: 'none', detail: '' }, extracted: [], links: [{ kind: 'order', id: 'order' }], followUpTaskIds: [], submissions: [], example: true },
+  );
+
+  const res = await runMistAssistant({ workspace: f.workspace, actor: fullActor, body: { message: '查看 SO-TEST 的出运 SHP-26-888、报价 QT-26-888、生产 PR-26-888、索赔 CLM-26-888、应付 AP-26-888 和收款 BR-26-888' } }, f.deps);
+  const sent = JSON.stringify(f.complete.mock.calls[0][0].messages);
+  expect(res.sources.map(s => s.id)).toEqual(expect.arrayContaining(['orders:order', 'shipments:shp-1', 'quotations:q-1', 'productions:p-1', 'claims:clm-1', 'payableBills:ap-1', 'receipts:rc-1']));
+  expect(sent).toContain('internalSupply');
+  expect(sent).toContain('箱单尺码未核齐');
+  expect(sent).toContain('factory');
+  expect(sent).not.toContain('em-demo');
+});
+
+it('limits each user to 1 concurrent assistant request and rejects queue overflow with 429', async () => {
+  const f = fixture();
+  const releases: Array<() => void> = [];
+  const blockingComplete = vi.fn(() => new Promise<string>(resolve => { releases.push(() => resolve('完成')); }));
+  const deps = { ...f.deps, complete: blockingComplete };
+
+  // Same user concurrent request → immediate 429 MIST_ASSISTANT_BUSY
+  const first = runMistAssistant({ workspace: f.workspace, actor: f.actor, body: { message: '第一个问题' } }, deps);
+  await vi.waitFor(() => expect(blockingComplete).toHaveBeenCalledTimes(1));
+  await expect(runMistAssistant({ workspace: f.workspace, actor: f.actor, body: { message: '第二个并发问题' } }, deps))
+    .rejects.toMatchObject({ code: 'MIST_ASSISTANT_BUSY', status: 429 });
+
+  // Fill remaining 2 global slots with distinct member users, then 4th user times out in queue with 429
+  const memberWorkspace = { ...f.workspace, access: { role: 'member' as const } };
+  const second = runMistAssistant({ workspace: memberWorkspace, actor: { ...f.actor, userId: 'u2' } as any, body: { message: 'u2' } }, deps);
+  const third = runMistAssistant({ workspace: memberWorkspace, actor: { ...f.actor, userId: 'u3' } as any, body: { message: 'u3' } }, deps);
+  await vi.waitFor(() => expect(blockingComplete).toHaveBeenCalledTimes(3));
+
+  await expect(runMistAssistant(
+    { workspace: memberWorkspace, actor: { ...f.actor, userId: 'u4' } as any, body: { message: 'u4' } },
+    { ...deps, queueTimeoutMs: 20 },
+  )).rejects.toMatchObject({ code: 'MIST_ASSISTANT_QUEUE_TIMEOUT', status: 429 });
+
+  for (const done of releases) done();
+  await Promise.all([first, second, third]);
+});

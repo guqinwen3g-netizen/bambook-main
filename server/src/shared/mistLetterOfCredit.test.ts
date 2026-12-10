@@ -48,7 +48,7 @@ describe('信用证台账',()=>{
     expect(lcStatus(f.lc,'2026-10-18')).toBe('active');
     expect(lcAlerts(f.lc,'2026-10-18')).toEqual(['距最晚装运日 7 天']);
     expect(()=>f.run(save())).toThrow('已登记');
-    expect(f.state.events.some(e=>e.entityType==='customs'&&e.entityId===id&&e.text.includes('登记信用证 LC26NW0412'))).toBe(true);
+    expect(f.state.events.some(e=>e.entityType==='letterOfCredit'&&e.entityId===id&&e.text.includes('登记信用证 LC26NW0412'))).toBe(true);
     expect(mistCommandPermission(save())).toBe('customs:write');
   });
   it('修改书逐项记录原条款与新条款；无变化或上限低于已交单时拒绝',()=>{
@@ -133,9 +133,65 @@ describe('信用证不符点处理与承付到账',()=>{
     f.run({type:'lc.discrepancy.action',payload:{id,presentationId,kind:'waiverRequested',date:'2026-10-18',note:'已邮件请 Nordvik 接受'}} as MistCommand);
     expect(f.lc.presentations[0].discrepancyAction).toMatchObject({kind:'waiverRequested',note:'已邮件请 Nordvik 接受'});
     f.run({type:'lc.presentation.result',payload:{id,presentationId,result:'honoured',date:'2026-10-18'}} as MistCommand);
-    const receipt=f.state.receipts.find(r=>r.currency==='USD')!;
+    const receipt=f.state.receipts.find(r=>r.id==='BR-2026-1011-07')!;
     expect(mistCommandPermission({type:'lc.receipt.link',payload:{id,presentationId,receiptId:receipt.id}} as MistCommand)).toBe('invoices:reconcile');
     f.run({type:'lc.receipt.link',payload:{id,presentationId,receiptId:receipt.id}} as MistCommand);
     expect(f.lc.presentations[0].receiptIds).toEqual([receipt.id]);
+    expect(f.state.events.find(e => e.entityId === id)?.entityType).toBe('letterOfCredit');
+  });
+
+  it('enforces UCP 600 guards across lc.save, cross-LC duplicate presentation, discrepancy dates, and lc.receipt.link', () => {
+    const f = fixture();
+    // 1) lc.save 拒绝未批准/内部/补发订单（在隔离副本上验证，不污染主夹具）
+    const saveOn = (extraOrder: any, lcNo: string) => {
+      const cloned = structuredClone(f.state);
+      cloned.orders.push(extraOrder);
+      return applyMistCommand(cloned, save({ lcNo, orderIds: [extraOrder.id] }), { id: () => 'x', now: '2026-10-18T02:00:00Z', actorId: 'docs', actorName: '单证 林' });
+    };
+    const draftOrder = structuredClone(f.state.orders.find(o => o.id === 'SO-G-2026-017')!);
+    draftOrder.id = 'SO-DRAFT'; draftOrder.code = 'SO-DRAFT'; draftOrder.governance = { status: 'draft', contract: { kind: 'external', paymentMethod: 'LC' } } as any;
+    const internalOrder = structuredClone(f.state.orders.find(o => o.id === 'SO-G-2026-017')!);
+    internalOrder.id = 'SO-INT'; internalOrder.code = 'SO-INT'; internalOrder.governance = { status: 'approved', contract: { kind: 'internal', paymentMethod: 'LC' } } as any;
+    const replacementOrder = structuredClone(f.state.orders.find(o => o.id === 'SO-G-2026-017')!);
+    replacementOrder.id = 'SO-REP'; replacementOrder.code = 'SO-REP'; (replacementOrder as any).replacementSource = { schemaVersion: 1, claimId: 'cl-1', dispositionId: 'd-1' };
+    expect(() => saveOn(draftOrder, 'LC-BAD-1')).toThrow(/尚未批准/);
+    expect(() => saveOn(internalOrder, 'LC-BAD-2')).toThrow(/内部订单/);
+    expect(() => saveOn(replacementOrder, 'LC-BAD-3')).toThrow(/补发订单/);
+
+    // 2) 跨未注销信用证防同一出运重叠订单重复交单
+    const lc1 = f.run(save({ lcNo: 'LC-CROSS-1', amount: '50000' })).id;
+    const lc2 = f.run(save({ lcNo: 'LC-CROSS-2', amount: '50000' })).id;
+    const { presentationId } = f.run(present(lc1, f.shipmentId));
+    expect(() => f.run(present(lc2, f.shipmentId))).toThrow(/已在信用证.*交单/);
+
+    // 3) 不符点处理：日期不能早于通知日；更正重交不得超过交单期截止
+    f.run({ type: 'lc.presentation.result', payload: { id: lc1, presentationId, result: 'discrepant', date: '2026-10-18', discrepancies: '发票抬头拼写' } } as MistCommand);
+    expect(() => f.run({ type: 'lc.discrepancy.action', payload: { id: lc1, presentationId, kind: 'waiverRequested', date: '2026-10-17', note: '倒填日期' } } as MistCommand)).toThrow(/不符点通知日/);
+    // 出运日 2026-10-14 + 21 天 = 2026-11-04 为交单期截止；在 2026-11-06 当天以 2026-11-05 更正重交应命中交单期守卫
+    expect(() => applyMistCommand(f.state, { type: 'lc.discrepancy.action', payload: { id: lc1, presentationId, kind: 'corrected', date: '2026-11-05', note: '超交单期重交' } } as MistCommand, { id: () => 'late', now: '2026-11-06T02:00:00Z', actorId: 'docs', actorName: '单证 林' })).toThrow(/交单期/);
+    f.run({ type: 'lc.discrepancy.action', payload: { id: lc1, presentationId, kind: 'corrected', date: '2026-10-18', note: '交单期内重交' } } as MistCommand);
+    f.run({ type: 'lc.presentation.result', payload: { id: lc1, presentationId, result: 'honoured', date: '2026-10-18' } } as MistCommand);
+
+    // 4) lc.receipt.link 守卫：拒绝他客水单、累计超承付额、退税水单（无 sensitive:tax_base 中性拒绝）、工厂补偿水单
+    const otherReceipt = f.state.receipts.find(r => r.id === 'BR-2026-1012-03')!; // Cedar & Crown, 42240 USD
+    expect(() => f.run({ type: 'lc.receipt.link', payload: { id: lc1, presentationId, receiptId: otherReceipt.id } } as MistCommand)).toThrow(/不匹配|其他客户|超过/);
+
+    f.state.receipts.push(
+      { id: 'r-lc-ok', code: 'BR-LC-1', date: '2026-10-20', payer: 'Northwind Atelier', amount: 25000, remaining: 25000, currency: 'USD', ref: 'LC1', state: 'unmatched' },
+      { id: 'r-lc-over', code: 'BR-LC-2', date: '2026-10-20', payer: 'Northwind Atelier', amount: 10000, remaining: 10000, currency: 'USD', ref: 'LC2', state: 'unmatched' },
+      { id: 'r-lc-rebate', code: 'BR-LC-REB', date: '2026-10-20', payer: 'Northwind Atelier', amount: 5000, remaining: 0, currency: 'USD', ref: 'REB', state: 'matched' },
+      { id: 'r-lc-rec', code: 'BR-LC-REC', date: '2026-10-20', payer: 'Northwind Atelier', amount: 5000, remaining: 0, currency: 'USD', ref: 'REC', state: 'matched' },
+    );
+    f.state.exportRebate = { rates: [], claims: [{ id: 'rc-x', customsId: 'c1', status: 'received', receipts: [{ id: 'rr-1', receiptId: 'r-lc-rebate', amount: 5000, date: '2026-10-20' }] }] as any };
+    f.state.platform.claims.push({
+      id: 'cl-lc', orderId: 'SO-G-2026-017', customerId: f.lc.customerId, problem: '质量', state: 'Open', fileIds: [], createdAt: '',
+      coordination: { recoveries: [{ id: 'rec-x', settlements: [{ id: 's-x', kind: 'receipt', receiptId: 'r-lc-rec', amount: 5000, date: '2026-10-20' }] }] },
+    } as any);
+    // 无 sensitive:tax_base 时拒绝退税水单且不暴露"退税"字样
+    const noTaxRun = (cmd: MistCommand) => applyMistCommand(f.state, cmd, { id: () => 'x', now: '2026-10-20T02:00:00Z', actorId: 'fin', actorName: '财务', can: () => false });
+    expect(() => noTaxRun({ type: 'lc.receipt.link', payload: { id: lc1, presentationId, receiptId: 'r-lc-rebate' } } as MistCommand)).toThrow(/不能关联信用证承付/);
+    expect(() => f.run({ type: 'lc.receipt.link', payload: { id: lc1, presentationId, receiptId: 'r-lc-rec' } } as MistCommand)).toThrow(/工厂补偿|不能关联/);
+    f.run({ type: 'lc.receipt.link', payload: { id: lc1, presentationId, receiptId: 'r-lc-ok' } } as MistCommand);
+    expect(() => f.run({ type: 'lc.receipt.link', payload: { id: lc1, presentationId, receiptId: 'r-lc-over' } } as MistCommand)).toThrow(/超过承付金额/);
   });
 });

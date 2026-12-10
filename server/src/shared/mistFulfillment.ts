@@ -1,4 +1,4 @@
-import {cdDocumentIssueProblem} from './mistDocumentGeneration';
+import {generatedDocumentIssueProblem} from './mistDocumentGeneration';
 import {confirmShippingSampleBasis,consumeShipmentSamples,shipmentSampleCustodyBlocker,shippingSampleMovementBlocker,shipmentHasDeparted,type ShippingSampleBasisInput} from './mistShipmentSampleCustody';
 import {openCommercialSampleLoan,returnCommercialSampleLoan,commercialSampleHasLoan,unresolvedCommercialLoanSource,type CommercialSampleSourceSelection} from './mistCommercialSampleLoan';
 import {isSampleLoanHold,sampleLoanHoldOpen,ordinarySampleLoanReserved,type StockSampleLoanHold} from './mistStockSampleLoan';
@@ -1038,6 +1038,8 @@ export function fulfillmentCommandPermission(command: FulfillmentCommand): strin
     // 登记“已申报/已清关”是后勤/单证的专属事实；草稿仍是报关单证写权限。
     if (command.type === 'fulfillment.customs.save' && ['submitted', 'cleared'].includes(command.payload?.status))
         return FULFILLMENT_CUSTOMS_CLEAR_SCOPE;
+    if (command.type === 'fulfillment.customs.amend')
+        return FULFILLMENT_CUSTOMS_CLEAR_SCOPE;
     if (command.type === 'fulfillment.customs.reviewReplacement')return FULFILLMENT_CUSTOMS_CLEAR_SCOPE;
     if (command.type.startsWith('fulfillment.customs.') || command.type.startsWith('fulfillment.documents.'))
         return 'customs:write';
@@ -1168,6 +1170,7 @@ export function receiptRejectionBlocker(root: MistState, receipt: FulfillmentRec
     const stocks = root.fulfillment.stock.filter(row => row.receiptId === receipt.id && row.purchaseId === purchase.id);
     if (stocks.length !== 1) return '请先核对本次收货对应的库存批次';
     if (stocks[0].available <= 0) return '本次收货已无可用库存';
+    if (freeQuantity(stocks[0]) <= 0) return '本次收货库存已被预留，请先释放预留';
     return null;
 }
 /** 误登记收货冲回的前置条件校验：须未最终完工、未结算、未开票、无未冲回退换、且入库批次或下道交接未被后续动用。 */
@@ -1496,6 +1499,13 @@ function requireProductionQc(root: MistState, branch: MistProduction) {
             }
         }
     }
+    const patrolBlocked = root.fulfillment.qcTasks.some(task => {
+        if (task.kind !== 'patrol' || task.source.kind !== 'orderLine' || task.source.productionId !== branch.id) return false;
+        if (['blocked', 'awaiting_business'].includes(task.state)) return true;
+        const latest = root.fulfillment.qcReports.find(report => report.id === task.reportIds.at(-1));
+        return !!latest && latest.result === 'reject' && !qcConcessionReleases(task);
+    });
+    if (patrolBlocked) fail('当前生产分支存在未解除的巡检质量问题，须复验及业务恢复', 'PRECONDITION');
 }
 /** Read projections share the shipping gate's current-scope and size coverage rules. */
 export function fulfillmentProductionQcPassed(root: MistState, branch: MistProduction): boolean {
@@ -1575,7 +1585,7 @@ export function assertProductionTransition(root: MistState, production: MistProd
 }
 function requireEditableShipment(s: FulfillmentShipment) { if (s.state === 'departed' || s.state === 'cancelled')
     fail('已出运或已取消记录不能修改', 'PRECONDITION'); }
-/** Finished-fabric direct-purchase capacity: fabric orders fulfilled via finished fabric PO (materialKind='fabric') without outsourced processing branches, counted only from QC-released stock (quantity - locked). */
+/** Finished-fabric direct-purchase capacity: fabric orders fulfilled via approved finished fabric PO (materialKind='fabric') without outsourced processing branches, counted only from non-reversed QC-released stock minus locked, rejected/reversed/scrapped and net stock count loss. */
 export function directFabricFinishedCapacity(root: MistState, lineId: string): number {
     const line = root.orderLines.find(row => row.id === lineId);
     if (!line) return 0;
@@ -1583,13 +1593,21 @@ export function directFabricFinishedCapacity(root: MistState, lineId: string): n
     if (!order || order.type !== 'fabric') return 0;
     if (root.productions.some(branch => branch.lineId === lineId && !branch.closed)) return 0;
     const directPurchases = root.fulfillment.purchases.filter(
-        purchase => purchase.lineId === lineId && purchase.state !== 'cancelled' && purchase.kind === 'material' && purchase.materialKind === 'fabric' && purchase.unit === line.unit,
+        purchase => purchase.orderId === line.orderId && purchase.lineId === lineId && purchase.state === 'approved' && purchase.kind === 'material' && purchase.materialKind === 'fabric' && purchase.unit === line.unit,
     );
     if (!directPurchases.length) return 0;
     const purchaseIds = new Set(directPurchases.map(purchase => purchase.id));
     const released = root.fulfillment.stock
-        .filter(stock => stock.lineId === lineId && stock.purchaseId && purchaseIds.has(stock.purchaseId) && stock.unit === line.unit)
-        .map(stock => Math.max(0, sum([stock.quantity, -(stock.locked || 0)])));
+        .filter(stock => stock.orderId === line.orderId && stock.lineId === lineId && stock.sourceKind !== 'claimReturn' && stock.purchaseId && purchaseIds.has(stock.purchaseId) && stock.unit === line.unit)
+        .map(stock => {
+            const receipt = stock.receiptId ? root.fulfillment.receipts.find(r => r.id === stock.receiptId) : undefined;
+            if (receipt?.reversed) return 0;
+            const moves = (root.fulfillment.stockMovements || []).filter(m => m.stockId === stock.id);
+            const removed = sum(moves.filter(m => m.kind === 'reject' || m.kind === 'reverse' || m.kind === 'scrap').map(m => m.quantity));
+            const netAdjust = sum(moves.filter(m => m.kind === 'adjust').map(m => m.quantity));
+            const netLoss = netAdjust < 0 ? -netAdjust : 0;
+            return Math.max(0, sum([stock.quantity, -(stock.locked || 0), -removed, -netLoss]));
+        });
     return sum(released);
 }
 function physicalCapacity(root: MistState, line: ShipmentLine): number {
@@ -1606,11 +1624,19 @@ function physicalCapacity(root: MistState, line: ShipmentLine): number {
     if (fact.completion.quantity !== branch.qty && fact.customerAcceptance?.completionId !== fact.completion.id) fail('最终完工数量与计划存在差异，须取得客户明确接受', 'PRECONDITION');
     return fact.completion.quantity;
 }
-const purchaseWarehouseTransferQuantity = (purchase: Pick<FulfillmentPurchase, 'warehouseTransfers'>) => sum((purchase.warehouseTransfers || []).map(t => t.quantity));
-const purchaseWarehouseBoundQuantity = (root: MistState, purchase: Pick<FulfillmentPurchase, 'id' | 'warehouseTransfers'>) => sum([
+const purchaseWarehouseTransferRejectedQuantity = (root: MistState, purchase: Pick<FulfillmentPurchase, 'id' | 'warehouseTransfers'>) => {
+    const transferIds = new Set((purchase.warehouseTransfers || []).map(t => t.id));
+    if (!transferIds.size) return 0;
+    return sum(root.fulfillment.receipts.filter(r => r.purchaseId === purchase.id && !r.reversed && r.destination === 'warehouse' && !!r.factoryTransferId && transferIds.has(r.factoryTransferId)).map(r => r.rejected));
+};
+const purchaseWarehouseTransferQuantity = (root: MistState, purchase: Pick<FulfillmentPurchase, 'id' | 'warehouseTransfers'>) => Math.max(0, sum([
     ...(purchase.warehouseTransfers || []).map(t => t.quantity),
+    -purchaseWarehouseTransferRejectedQuantity(root, purchase),
+]));
+const purchaseWarehouseBoundQuantity = (root: MistState, purchase: Pick<FulfillmentPurchase, 'id' | 'warehouseTransfers'>) => Math.max(0, sum([
+    purchaseWarehouseTransferQuantity(root, purchase),
     ...root.fulfillment.receipts.filter(r => r.purchaseId === purchase.id && !r.reversed && r.destination === 'warehouse' && !r.factoryTransferId).map(r => r.quantity),
-]);
+]));
 const shipmentLineFactoryQuantity = (line: Pick<ShipmentLine, 'quantity' | 'sources'>) => line.sources ? sum(line.sources.filter(src => src.kind === 'factory').map(src => src.quantity)) : line.quantity;
 /** Returns available factory-direct quantity for a production branch, or null when final completion is not yet recorded. */
 export function shipmentSourceFactoryAvailable(root: MistState, lineId: string, productionId?: string, excludeShipmentId?: string): number | null {
@@ -1639,7 +1665,7 @@ function checkPhysicalReservation(root: MistState, line: ShipmentLine, excludeSh
                 if (sum([otherFactory, thisFactory, warehouseBound]) > capacity) fail('本次与已有工厂直发及发往仓库数量超过该来源分支可直发数量', 'PRECONDITION');
             }
         } else {
-            const transfers = purchase ? purchaseWarehouseTransferQuantity(purchase) : 0;
+            const transfers = purchase ? purchaseWarehouseTransferQuantity(root, purchase) : 0;
             if (sum([otherFactory, line.quantity, transfers]) > capacity) fail('本次与已有出运或发往仓库数量超过该来源分支实际完工数量', 'PRECONDITION');
         }
     }
@@ -1656,7 +1682,7 @@ export function shipmentHandoverBlocker(root: MistState, shipment: FulfillmentSh
             const sourceLine = root.orderLines.find(row => row.id === line.lineId);
             if (!sourceLine) return '来源订单条目不可用';
             const directPurchases = root.fulfillment.purchases.filter(
-                row => row.lineId === line.lineId && row.state !== 'cancelled' && row.kind === 'material' && row.materialKind === 'fabric' && row.unit === sourceLine.unit,
+                row => row.orderId === line.orderId && row.lineId === line.lineId && row.state === 'approved' && row.kind === 'material' && row.materialKind === 'fabric' && row.unit === sourceLine.unit,
             );
             if (!directPurchases.length) return '来源成品面料采购合同不可用';
             const departed = root.fulfillment.shipments.filter(row => row.id !== shipment.id && row.state === 'departed').flatMap(row => row.lines.filter(item => item.lineId === line.lineId && !item.productionId).map(item => item.quantity));
@@ -1690,7 +1716,7 @@ function sourceQuality(root: MistState, line: ShipmentLine, context: InternalFab
     if(get(root.orders,line.orderId,'订单').governance?.contract.kind==='internal')fail('内部订单请登记库存交接');
     physicalCapacity(root, line);
     if (!line.productionId && directFabricFinishedCapacity(root, line.lineId) > 0) {
-        const incomingBlocked = root.fulfillment.qcTasks.some(task => task.kind === 'incoming' && task.source.kind === 'orderLine' && task.source.lineId === line.lineId && ['blocked', 'awaiting_business'].includes(task.state));
+        const incomingBlocked = root.fulfillment.qcTasks.some(task => task.kind === 'incoming' && task.source.kind === 'orderLine' && task.source.lineId === line.lineId && !task.incoming?.releasedAt && ['blocked', 'awaiting_business'].includes(task.state));
         if (incomingBlocked) fail('来源成品面料存在未处置的来料质量异常，须复验放行后出运', 'PRECONDITION');
         return;
     }
@@ -2076,7 +2102,9 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const t = get(f.qcTasks, p.id, 'QC任务');
             if (t.kind !== 'incoming' || !t.incoming || t.incoming.releasedAt) fail('没有待放行的来料检验');
             const report = f.qcReports.find(r => r.id === t.reportIds.at(-1));
+            if (t.state === 'awaiting_business') return fail('来料有保留通过，须先由业务确认接受后再放行', 'PRECONDITION');
             if (!report || !['reported', 'blocked'].includes(t.state)) return fail('请先完成来料检验报告', 'PRECONDITION');
+            if (report.result === 'conditional' && t.businessContinued?.reportId !== report.id) return fail('来料有保留通过，须先由业务确认接受后再放行', 'PRECONDITION');
             const stock = get(f.stock, t.incoming!.stockId, '来料库存'), receipt = get(f.receipts, t.incoming!.receiptId, '收货记录');
             if ((stock.locked || 0) < t.incoming!.quantity) fail('待检库存不一致', 'CONFLICT');
             const evidence = text(p.evidence, '放行 / 拒收依据'), quantity = t.incoming!.quantity;
@@ -2088,6 +2116,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 if (stock.onHand !== undefined) stock.onHand = sum([stock.onHand, -quantity]);
                 f.stockMovements.push({ id: ctx.id(), stockId: stock.id, kind: 'reject', quantity, location: stock.location, person: purchase.supplier, note: evidence, at: ctx.now, actor: ctx.actorName });
                 t.incoming!.rejectedQuantity = quantity;
+                t.state = 'reported';
             } else {
                 addAtPosition(stock, quantity, stock.location);
                 f.stockMovements.push({ id: ctx.id(), stockId: stock.id, kind: 'unlock', quantity, location: stock.location, person: ctx.actorName, note: evidence, at: ctx.now, actor: ctx.actorName });
@@ -2156,9 +2185,15 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             if (t.kind === 'incoming' && t.incoming?.releasedAt) fail('来料已处置，请按新的收货或库存复检流程办理', 'PRECONDITION');
             if (t.domain !== p.domain)
                 fail('QC业务域不一致');
+            if (t.source.kind === 'orderLine') assertMistOrderOpen(root, t.source.orderId);
             const sourceBlocker = fulfillmentQcSourceBlocker(root, t.source); if (sourceBlocker) fail(sourceBlocker);
             if (!ctx.actorId || t.assigneeId !== ctx.actorId)
                 fail('请先由当前QC认领任务');
+            if (t.kind === 'sample' && t.sampleId) {
+                const sample = f.samples.find(item => item.id === t.sampleId);
+                if (sample?.role === 'shipping' && (sample.shippingQuantityBasis?.consumption || (sample.shipmentId && shipmentHasDeparted(f.shipments.find(row => row.id === sample.shipmentId)))))
+                    fail('该船样对应出运已离港，不能改写船样检验报告', 'PRECONDITION');
+            }
             if (t.kind === 'quarantine') {
                 const held = t.quarantine && get(f.stockMovements, t.quarantine.returnId, '隔离退回记录');
                 if (!held || held.stockId !== t.quarantine!.stockId || held.quarantinedQuantity !== t.quarantine!.quantity || held.quarantineDisposition) fail('隔离退回记录已处置或不一致');
@@ -2226,7 +2261,11 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             if (garmentChecks && (garmentChecks.packaging === 'fail' || garmentChecks.labelling === 'fail' || garmentChecks.needleDetection === 'fail') && p.result !== 'reject') fail('包装、标牌或检针存在不通过项时，总结论必须选择不通过');
             f.qcReports.push({ ...(aql ? { aql } : {}), ...(fabricInspection ? { fabricInspection } : {}), ...(garmentChecks ? { garmentChecks } : {}), id, taskId: t.id, location, result: p.result, report, opinion, measurements, ...(fabricMeasurements.length ? { fabricMeasurements } : {}), fileIds, reviewer: ctx.actorName, reviewedAt, scopeRevision: scopeRevision(root, t), sizeChecks, ...(previous ? { previousReportId: previous } : {}) });
             t.reportIds.push(id);
-            t.state = p.result === 'reject' ? 'blocked' : (t.kind === 'production' || t.kind === 'patrol') && (needsResume || p.result === 'conditional') ? 'awaiting_business' : 'reported';
+            t.state = p.result === 'reject' ? 'blocked'
+                : ((t.kind === 'production' || t.kind === 'patrol') && (needsResume || p.result === 'conditional'))
+                    || ((t.kind === 'incoming' || t.kind === 'quarantine') && p.result === 'conditional')
+                    ? 'awaiting_business'
+                    : 'reported';
             if (t.source.kind === 'orderLine' && t.source.productionId) {
                 const job = liveBranch(root, t.source.productionId);
                 if (p.result === 'reject')
@@ -2791,10 +2830,12 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 const already = sum(f.receipts.filter(r => r.purchaseId === purchase.id && !r.reversed && r.factoryTransferId === transfer.id).map(r => sum([r.quantity, r.rejected])));
                 if (sum([already, quantity, rejected]) > transfer.quantity) fail(`收货数量超过该笔发仓在途剩余数量（剩余 ${Math.max(0, sum([transfer.quantity, -already]))} ${purchase.unit}）`, 'PRECONDITION');
                 factoryTransferId = transfer.id;
-            } else if (p.destination === 'supplier' && completion) {
+            } else if (completion) {
                 const supplierDelivered = sum(f.receipts.filter(r => r.purchaseId === purchase.id && !r.reversed && r.destination === 'supplier').map(r => r.quantity));
+                const factoryShipped = production ? sum(f.shipments.filter(s => s.state !== 'cancelled').flatMap(s => s.lines.filter(l => l.productionId === production.id).map(shipmentLineFactoryQuantity))) : 0;
                 const warehouseBound = purchaseWarehouseBoundQuantity(root, purchase);
-                if (sum([supplierDelivered, warehouseBound, quantity]) > completion.quantity) fail('累计直发交付与发往仓库数量不能超过最终完工数量', 'PRECONDITION');
+                const used = p.destination === 'warehouse' ? sum([Math.max(supplierDelivered, factoryShipped), warehouseBound]) : sum([supplierDelivered, warehouseBound]);
+                if (sum([used, quantity]) > completion.quantity) fail(p.destination === 'warehouse' ? '累计入库、发往仓库与直发数量不能超过最终完工数量' : '累计直发交付与发往仓库数量不能超过最终完工数量', 'PRECONDITION');
             }
             let materialDelivery: MaterialDeliveryLink | undefined;
             if (quantity > 0 && p.destination === 'supplier' && materialDeliveryRequired(root, purchase.id)) {
@@ -2826,7 +2867,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 f.stockMovements.push({ id: ctx.id(), stockId, kind: 'receive', quantity, location, person: purchase.supplier, note: evidence, at: ctx.now, actor: ctx.actorName });
                 if (iqc) {
                     const taskId = ctx.id();
-                    f.qcTasks.push({ id: taskId, code: code('QC', f.qcTasks, ctx), source: { kind: 'orderLine', orderId: purchase.orderId, lineId: purchase.lineId }, domain: purchase.domain, kind: 'incoming', incoming: { receiptId: id, stockId, quantity, unit: purchase.unit, name: stockName }, factory: purchase.supplier, location, contact, due: platformBusinessDate(ctx.now), requestedBy: ctx.actorName, requesterId: ctx.actorId, assignee: '', state: 'pending', reportIds: [], createdAt: ctx.now });
+                    f.qcTasks.push({ id: taskId, code: code('QC', f.qcTasks, ctx), source: { kind: 'orderLine', orderId: purchase.orderId, lineId: purchase.lineId }, domain: purchase.domain || order.type, kind: 'incoming', incoming: { receiptId: id, stockId, quantity, unit: purchase.unit, name: stockName }, factory: purchase.supplier, location, contact, due: platformBusinessDate(ctx.now), requestedBy: ctx.actorName, requesterId: ctx.actorId, assignee: '', state: 'pending', reportIds: [], createdAt: ctx.now });
                     audit(root, ctx, 'qc', taskId, `${purchase.code} 来料 ${quantity} ${purchase.unit} 待检验`, { view: 'qc-workbench', id: taskId });
                 }
                 if (branchQcHold) audit(root, ctx, 'procurement', purchase.id, `${purchase.code} 加工回交 ${quantity} ${purchase.unit} 待终期 QC，暂不可用`, { view: 'procurement', id: purchase.id }, notificationOwners(root, 'procurement', purchase.id));
@@ -2876,6 +2917,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const stock = f.stock.find(row => row.receiptId === receipt.id && row.purchaseId === purchase.id)!;
             const unresolved=unresolvedCommercialLoanSource(root,stock);if(unresolved)fail(unresolved);
             if (quantity > stock.available) fail('本次收货的可用库存不足');
+            if (quantity > freeQuantity(stock)) fail(`本次收货的未预留可用库存不足（可转拒收 ${Math.max(0, freeQuantity(stock))} ${stock.unit}，已预留 ${stockReservedQuantity(stock)} ${stock.unit}）`, 'PRECONDITION');
             const sourceLocation = removeAtPosition(stock, quantity, p.sourceLocation);
             if (stock.onHand !== undefined) stock.onHand = sum([stock.onHand, -quantity]);
             const id = ctx.id(), stockMovementId = ctx.id();
@@ -2972,6 +3014,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             if (p.kind === 'return') {
                 if (quantity > quarantinedQuantity) addAtPosition(stock, sum([quantity, -quarantinedQuantity]), location);
                 if (quarantinedQuantity) stock.locked = sum([stock.locked || 0, quarantinedQuantity]);
+                if (stock.onHand !== undefined) stock.onHand = sum([stock.onHand, quantity]);
             }
             else {
                 const position = sourcePosition(stock, p.sourceLocation);
@@ -2980,6 +3023,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 if (p.kind === 'issue') consumeReservations(stock, quantity, materialDelivery ? { orderId: materialDelivery.orderId, lineId: materialDelivery.lineId } : undefined);
                 sourceLocation = removeAtPosition(stock, quantity, position.location);
                 if (p.kind === 'move') addAtPosition(stock, quantity, location);
+                if (p.kind === 'issue' && stock.onHand !== undefined) stock.onHand = sum([stock.onHand, -quantity]);
             }
             const id = ctx.id();
             f.stockMovements.push({ id, stockId: stock.id, kind: p.kind, quantity, location, person, note, at: ctx.now, actor: ctx.actorName, ...(sourceLocation === undefined ? {} : { sourceLocation }), ...(issue ? { issueId: issue.id } : {}), ...(issue?.materialDelivery?.receivingChecks?.length ? { quarantinedQuantity } : {}), ...(materialDelivery ? { materialDelivery } : {}) });
@@ -3045,7 +3089,9 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const task = f.qcTasks.find(task => task.kind === 'quarantine' && task.quarantine?.returnId === returned.id);
             const report = task && f.qcReports.find(item => item.id === task.reportIds.at(-1));
             if (!['release','supplierReturn','scrap'].includes(p.decision) || !task || returned.quarantineTaskId !== task.id || !report || report.taskId !== task.id) fail('请先完成本批隔离料复检');
-            if (p.decision === 'release' ? task!.state !== 'reported' || report!.result !== 'pass' : task!.state !== 'blocked' || report!.result !== 'reject') fail(p.decision === 'release' ? '请先完成本批隔离料复检并确认通过' : '退供应商或报废须有本批最新的不合格复检报告');
+            if (p.decision === 'release' && task!.state === 'awaiting_business') fail('隔离料有保留通过，须先由业务确认接受后再恢复可用');
+            const releaseAllowed = task!.state === 'reported' && (report!.result === 'pass' || (report!.result === 'conditional' && task!.businessContinued?.reportId === report!.id));
+            if (p.decision === 'release' ? !releaseAllowed : task!.state !== 'blocked' || report!.result !== 'reject') fail(p.decision === 'release' ? '请先完成本批隔离料复检并确认通过' : '退供应商或报废须有本批最新的不合格复检报告');
             if (task!.quarantine?.stockId !== stock.id || task!.quarantine!.quantity !== returned.quarantinedQuantity || (stock.locked || 0) < returned.quarantinedQuantity!) fail('隔离库存不一致');
             const evidence = text(p.evidence, '处置依据'), movementId = ctx.id(), quantity = returned.quarantinedQuantity!;
             const purchase = p.decision === 'supplierReturn' ? get(f.purchases, stock.purchaseId || '', '来源采购') : undefined;
@@ -3251,11 +3297,13 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             if (s.factoryHandover || s.warehouseIssues?.some(issue => !issue.reversed)) fail('已有工厂交运或仓库出库记录，请先撤回后再退回业务', 'PRECONDITION');
             if (f.documents.some(d => d.shipmentId === s.id && d.status === 'issued') || f.customs.some(c => c.shipmentId === s.id && c.status !== 'draft')) fail('已有正式单据或非草稿报关记录，不能退回业务', 'PRECONDITION');
             const reason = text(p.reason, '退回原因');
+            const clearedPacking = f.packing.filter(a => a.shipmentId === s.id).length;
+            if (clearedPacking) f.packing = f.packing.filter(a => a.shipmentId !== s.id);
             const record: ShipmentReturn = { at: ctx.now, actor: ctx.actorName, ...(ctx.actorId ? { actorId: ctx.actorId } : {}), reason };
             s.returned = record;
             (s.returnHistory ||= []).push(record);
             delete s.accepted;
-            audit(root, ctx, 'shipment', s.id, `后勤退回本票交接：${reason}`, { view: 'shipments', id: s.id }, notificationOwners(root, 'shipment', s.id));
+            audit(root, ctx, 'shipment', s.id, `后勤退回本票交接${clearedPacking ? `（已清除 ${clearedPacking} 条草稿装箱）` : ''}：${reason}`, { view: 'shipments', id: s.id }, notificationOwners(root, 'shipment', s.id));
             return { id: s.id };
         }
         case 'fulfillment.shipments.factoryHandover': {
@@ -3312,6 +3360,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             requireEditableShipment(s);
             const signed=f.documents.filter(document=>document.shipmentId===s.id&&document.status==='issued'&&['CI','PL'].includes(document.type));
             const supplement=(s.domain==='fabric'?p.packingColorVersion===1:p.packingDetailVersion===2)&&canSupplementPacking(root,s);
+            if(s.handoff&&!supplement&&(!s.accepted||s.returned))fail(s.returned?'本票已退回业务修改，等待业务重新提交后再装箱':'请先由后勤接手本票后再登记装箱','PRECONDITION');
             if(signed.length&&!supplement)fail('已有有效正式单据，请先作废原件再修改装箱分配');
             if(p.packingDetailVersion!==undefined&&p.packingDetailVersion!==2)fail('装箱明细版本无效');
             if(p.packingColorVersion!==undefined&&p.packingColorVersion!==1)fail('面料颜色明细版本无效');
@@ -3409,6 +3458,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
         case 'fulfillment.shipments.ready': {
             const s = get(f.shipments, p.id, '出运');
             requireEditableShipment(s);
+            if (s.handoff && (!s.accepted || s.returned)) fail(s.returned ? '本票已退回业务修改，等待业务重新提交后再准备单据' : '请先由后勤接手本票后再确认单据准备完毕', 'PRECONDITION');
             for (const line of s.lines) {
                 assertMistOrderApproved(root, line.orderId);
                 sourceQuality(root, line, ctx);
@@ -3503,6 +3553,8 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const s = get(f.shipments, p.shipmentId, '出运');
             requireEditableShipment(s);
             const old = p.id ? get(f.customs, p.id, '报关单') : undefined;
+            if (!old && f.customs.some(c => c.shipmentId === s.id))
+                fail('本票出运已有报关记录，请在原记录上修改', 'CONFLICT');
             if (old && old.shipmentId !== s.id)
                 fail('报关来源不可更换');
             if (old?.status === 'cleared')
@@ -3514,6 +3566,8 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 throw new MistCommandError('FORBIDDEN', '登记已申报须由后勤/单证办理', 403);
             if (p.status === 'cleared' && !ctx.can?.(FULFILLMENT_CUSTOMS_CLEAR_SCOPE))
                 throw new MistCommandError('FORBIDDEN', '清关完成须由后勤/单证登记', 403);
+            if (old?.status === 'submitted' && p.status === 'draft' && !ctx.can?.(FULFILLMENT_CUSTOMS_CLEAR_SCOPE))
+                throw new MistCommandError('FORBIDDEN', '将已申报报关单退回草稿须由后勤/单证办理', 403);
             if (p.status !== 'draft' && old && customsItemsStale(root, old))
                 fail('出运、装箱或商品归类已变更，请重新生成申报商品项', 'PRECONDITION');
             if(p.status!=='draft')for(const line of s.lines)if(root.orders.find(o=>o.id===line.orderId)?.replacementSource){assertMistOrderApproved(root,line.orderId);replacementDeclaredUnitPrice(root,s.id,line.orderId,line.lineId);}
@@ -3536,6 +3590,8 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             return { id };
         }
         case 'fulfillment.customs.amend': {
+            if (!ctx.can?.(FULFILLMENT_CUSTOMS_CLEAR_SCOPE))
+                throw new MistCommandError('FORBIDDEN', '报关改单、退关或补充附件须由后勤/单证办理', 403);
             const c = get(f.customs, p.id, '报关单');
             if (c.status !== 'cleared') fail('未放行的报关单请直接修改');
             if (!['amend', 'withdraw', 'attach'].includes(p.kind)) fail('请选择改单、退关或补充附件');
@@ -3562,6 +3618,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             if ((p.type === 'CI' || p.type === 'DFT') && !p.orderId)
                 fail('CI与汇票须绑定一份准确订单');
             if(p.type==='CI'&&get(root.orders,p.orderId,'订单').governance?.contract.kind==='internal')fail('内部订单不生成销售发票');
+            if(p.type==='DFT'){const dftOrder=get(root.orders,p.orderId,'订单');if(dftOrder.governance?.contract.kind==='internal'||dftOrder.replacementSource)fail('内部或免费补发订单不生成汇票');}
             const old = p.id ? get(f.documents, p.id, '单据') : undefined;
             if (old && (old.shipmentId !== s.id || old.type !== p.type || old.orderId !== p.orderId))
                 fail('单据来源/类型不可更换');
@@ -3593,11 +3650,12 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             if (d.status !== 'draft')
                 fail('仅草稿可签发');
             if(d.type==='CI'&&get(root.orders,d.orderId,'订单').governance?.contract.kind==='internal')fail('内部订单不生成销售发票');
+            if(d.type==='DFT'){const dftOrder=get(root.orders,d.orderId,'订单');if(dftOrder.governance?.contract.kind==='internal'||dftOrder.replacementSource)fail('内部或免费补发订单不生成汇票');}
             const s = get(f.shipments, d.shipmentId, '出运');
-            if (POST_DEPARTURE_TYPES.includes(d.type)) { if (s.state === 'cancelled') fail('出运已取消'); } else requireEditableShipment(s);
+            if (POST_DEPARTURE_TYPES.includes(d.type) || !isOwnDocumentType(d.type)) { if (s.state === 'cancelled') fail('出运已取消'); } else requireEditableShipment(s);
             if (!d.fileIds.length)
                 fail('请生成或上传核对后的正式单据文件');
-            const cdIssueProblem=cdDocumentIssueProblem(root,d);if(cdIssueProblem)fail(cdIssueProblem);
+            const docIssueProblem=generatedDocumentIssueProblem(root,d);if(docIssueProblem)fail(docIssueProblem);
             if (f.documents.some(o => o.id !== d.id && o.shipmentId === d.shipmentId && o.orderId === d.orderId && o.type === d.type && o.status === 'issued'))
                 fail('相同来源已有有效签发版本');
             if(d.type==='PL'){const error=packingBreakdownBlocker(root,s);if(error)fail(error);}
@@ -3654,7 +3712,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 audit(root, ctx, 'document', d.id, `单据草稿作废：${reason}`);
                 return { id: d.id };
             }
-            if (POST_DEPARTURE_TYPES.includes(d.type)) { if (s.state === 'cancelled') fail('出运已取消'); } else requireEditableShipment(s);
+            if (POST_DEPARTURE_TYPES.includes(d.type) || !isOwnDocumentType(d.type)) { if (s.state === 'cancelled') fail('出运已取消'); } else requireEditableShipment(s);
             if (d.invoiceId) {
                 const inv = get(root.invoices, d.invoiceId, '应收来源');
                 const claimIds = new Set((root.platform?.claims || []).filter(c => c.invoiceId === inv.id && c.state !== 'Cancelled').map(c => c.id));
@@ -3671,8 +3729,8 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 inv.open = 0;
             }
             d.status = 'void';
-            // Only the documents that gate departure send the shipment back to preparation.
-            if (['CI', 'PL', 'BL', 'CO', 'OTHER'].includes(d.type)) { s.state = 'preparing'; delete s.documentsSentAt; }
+            // Only the documents that gate departure send an undeparted shipment back to preparation.
+            if (s.state !== 'departed' && ['CI', 'PL', 'BL', 'CO', 'OTHER'].includes(d.type)) { s.state = 'preparing'; delete s.documentsSentAt; }
             audit(root, ctx, 'document', d.id, `单据作废：${reason}`);
             return { id: d.id };
         }

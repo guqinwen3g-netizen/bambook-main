@@ -10,7 +10,7 @@ import { MemoryMistDatabase, testAuthority } from './__tests__/support';
 import { MistRepository } from './repository';
 import { MistPrivateFiles } from './files';
 import { MistAutomationWorker } from './agentAutomationWorker';
-import { AUTOMATION_HASH, evaluateAutomation, type AutomationRecord } from './agentAutomations';
+import { AUTOMATION_HASH, evaluateAutomation, saveAutomation, type AutomationRecord } from './agentAutomations';
 import { TASK_FIELD } from './agentTasks';
 
 const DAY = 86400_000, t0 = Date.parse('2026-11-07T03:00:00Z');
@@ -189,4 +189,74 @@ it('keeps retrying through a short outage, then stops with a reason once failure
   await expect(repo.runAutomation(actor, workspaceId, saved.id, offline, now + 31 * 60_000)).rejects.toThrow();
   [rule] = (await repo.listAutomations(clerk(), workspaceId)).items;
   expect(rule.enabled).toBe(false); expect(rule.halted?.message).toMatch(/持续无法运行.*系统暂时无法创建任务/);
+});
+
+it('ignores example emails and preserves new emails beyond the 20-item batch limit for the next tick', () => {
+  let c = rule({ primed: true, since: t0, seen: [] });
+  const messages = [
+    { id: 'demo-mail', folder: 'inbox', subject: '示例邮件', at: new Date(t0 + 1000).toISOString(), example: true },
+    ...Array.from({ length: 25 }, (_, i) => ({
+      id: `real-${i + 1}`, folder: 'inbox', subject: `客户询价 ${i + 1}`, at: new Date(t0 + (i + 2) * 1000).toISOString(), example: false,
+    })),
+  ];
+  const state = { email: { messages } } as any;
+
+  const first = evaluateAutomation(c, state, t0 + 60_000);
+  expect(first.fire?.sources).toHaveLength(20);
+  expect(first.fire?.facts).not.toContain('示例邮件');
+  expect(first.next.seen).toHaveLength(20);
+  expect(first.next.seen).not.toContain('real-21');
+
+  c = { ...c, ...first.next };
+  const second = evaluateAutomation(c, state, t0 + 90_000);
+  expect(second.fire?.sources).toHaveLength(5);
+  expect(second.fire?.facts).toContain('客户询价 21');
+  expect(second.fire?.facts).toContain('客户询价 25');
+  expect(second.next.seen).toHaveLength(25);
+
+  c = { ...c, ...second.next };
+  expect(evaluateAutomation(c, state, t0 + 120_000).fire).toBeUndefined();
+});
+
+it('sets initial lastDay when creating a daily or due_soon rule after today’s scheduled time', async () => {
+  // 2026-11-07T06:00:00Z = 14:00 Asia/Shanghai
+  const afternoon = Date.parse('2026-11-07T06:00:00Z');
+  const created = await saveAutomation(db, clerk(), workspaceId, undefined, {
+    name: '早九点汇报', trigger: 'daily', time: '09:00', instructions: '汇总',
+  }, afternoon);
+  expect(created.lastDay).toBe('2026-11-07');
+  expect(evaluateAutomation(created, { orders: [] } as any, afternoon + 60_000).fire).toBeUndefined();
+  // Next day 09:00 Asia/Shanghai (01:00Z) fires normally
+  expect(evaluateAutomation(created, { orders: [] } as any, Date.parse('2026-11-08T01:00:00Z')).fire).toBeDefined();
+
+  // Creating before scheduled time (e.g. 15:00 at 14:00) still fires today
+  const laterToday = await saveAutomation(db, clerk(), workspaceId, undefined, {
+    name: '下午三点汇报', trigger: 'daily', time: '15:00', instructions: '汇总',
+  }, afternoon);
+  expect(laterToday.lastDay).toBeUndefined();
+});
+
+it('awaits an in-flight automation tick when worker.stop() is called', async () => {
+  let releaseTick!: () => void;
+  const blocked = new Promise<void>(resolve => { releaseTick = resolve; });
+  let started = false;
+  const fakeRepo = {
+    dueAutomations: vi.fn(async () => {
+      started = true;
+      await blocked;
+      return { jobs: [] };
+    }),
+  } as unknown as MistRepository;
+  const w = new MistAutomationWorker(fakeRepo, { make: () => 'bma1_test' });
+  const tickPromise = w.tick();
+  await vi.waitFor(() => expect(started).toBe(true));
+
+  let stoppedResolved = false;
+  const stopPromise = w.stop().then(() => { stoppedResolved = true; });
+  await Promise.resolve();
+  expect(stoppedResolved).toBe(false);
+
+  releaseTick();
+  await Promise.all([tickPromise, stopPromise]);
+  expect(stoppedResolved).toBe(true);
 });

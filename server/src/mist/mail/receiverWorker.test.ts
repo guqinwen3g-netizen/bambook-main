@@ -16,19 +16,23 @@ const password = 'synthetic-mail-password';
 let directory: string;
 const workers: Array<{ stop(): Promise<void> }> = [];
 class Mailbox {
-  messages: Array<{ uid: number; raw: Buffer; seen: boolean }> = [];
+  messagesByFolder: Record<string, Array<{ uid: number; raw: Buffer; seen: boolean }>> = { INBOX: [], Sent: [] };
   opens: string[] = []; connections = 0; fail = false;
   pending?: Promise<void>;
-  put() { this.messages.push({ uid: this.messages.length + 1, seen: false, raw: Buffer.from(`From: Buyer <buyer@example.test>\r\nTo: staff@example.test\r\nSubject: Incoming ${this.messages.length + 1}\r\nMessage-ID: <${randomUUID()}@example.test>\r\nDate: Sat, 31 Oct 2026 10:00:00 +0000\r\n\r\nPlease check the attached order.`) }); }
+  put(folder: 'INBOX' | 'Sent' = 'INBOX') {
+    const list = this.messagesByFolder[folder] || (this.messagesByFolder[folder] = []);
+    list.push({ uid: list.length + 1, seen: folder === 'Sent', raw: Buffer.from(`From: ${folder === 'Sent' ? 'staff@example.test' : 'Buyer <buyer@example.test>'}\r\nTo: ${folder === 'Sent' ? 'buyer@example.test' : 'staff@example.test'}\r\nSubject: ${folder} ${list.length + 1}\r\nMessage-ID: <${randomUUID()}@example.test>\r\nDate: Sat, 31 Oct 2026 10:00:00 +0000\r\n\r\nPlease check the attached order.`) });
+  }
   transport: MailTransport = {
     imap: async (_config, secret) => {
       this.connections++; if (secret.password !== password) throw Object.assign(new Error('AUTHENTICATIONFAILED'), { code: 'EAUTH' });
       if (this.fail) throw Object.assign(new Error('Connection unavailable'), { code: 'ECONNRESET' });
+      let current = 'INBOX';
       return {
         folders: async () => [{ path: 'INBOX', attribs: [] }, { path: 'Sent', attribs: ['\\Sent'] }],
-        open: async folder => { this.opens.push(folder); return { uidValidity: 7, uidNext: this.messages.length + 1 }; },
-        uidsAfter: async after => this.messages.filter(m => m.uid > after).map(m => m.uid),
-        fetch: async ids => { if (this.pending) await this.pending; return this.messages.filter(m => ids.includes(m.uid)); },
+        open: async folder => { current = folder; this.opens.push(folder); const list = this.messagesByFolder[folder] || []; return { uidValidity: 7, uidNext: list.length + 1 }; },
+        uidsAfter: async after => (this.messagesByFolder[current] || []).filter(m => m.uid > after).map(m => m.uid),
+        fetch: async ids => { if (this.pending) await this.pending; return (this.messagesByFolder[current] || []).filter(m => ids.includes(m.uid)); },
         hasMessageId: async () => false, append: async () => undefined, close: async () => undefined,
       };
     },
@@ -69,18 +73,66 @@ async function enable(owner: Awaited<ReturnType<typeof account>>, enabled = true
 }
 
 describe('Durable opt-in background inbox receiver', () => {
-  it('keeps receiving without any page, deduplicates new UIDs and avoids business writes for empty polls', async () => {
-    const box = new Mailbox(), r = runtime(box), owner = await account(r.app); box.put();
+  it('keeps receiving without any page, deduplicates new UIDs, imports INBOX and Sent incrementally and avoids business writes for empty polls', async () => {
+    const box = new Mailbox(), r = runtime(box), owner = await account(r.app); box.put('INBOX'); box.put('Sent');
     await r.worker.tick(); expect(box.opens).toEqual([]);
-    await enable(owner); await r.worker.tick(); expect(box.opens).toEqual(['INBOX']);
+    await enable(owner); await r.worker.tick(); expect(box.opens).toEqual(['INBOX', 'Sent']);
     let workspace = (await owner.client.get('/api/mist/workspaces/default').expect(200)).body.workspace;
-    expect(workspace.state.email.messages.filter((m: any) => m.accountId === owner.id)).toHaveLength(1);
+    const imported = workspace.state.email.messages.filter((m: any) => m.accountId === owner.id);
+    expect(imported).toHaveLength(2);
+    expect(imported.map((m: any) => m.folder).sort()).toEqual(['inbox', 'sent']);
     const revision = workspace.revision; vi.setSystemTime(Date.now() + 1100); await r.worker.tick();
     workspace = (await owner.client.get('/api/mist/workspaces/default').expect(200)).body.workspace;
     expect(workspace.revision).toBe(revision); expect((await status(owner)).lastSuccessAt).toBeTruthy();
-    box.put(); vi.setSystemTime(Date.now() + 1100); await r.worker.tick();
+    box.put('INBOX'); vi.setSystemTime(Date.now() + 1100); await r.worker.tick();
     workspace = (await owner.client.get('/api/mist/workspaces/default').expect(200)).body.workspace;
-    expect(workspace.state.email.messages.filter((m: any) => m.accountId === owner.id)).toHaveLength(2);
+    expect(workspace.state.email.messages.filter((m: any) => m.accountId === owner.id)).toHaveLength(3);
+  });
+  it('imports up to MAIL_BG_SYNC_BATCH (default 20) messages per background tick and supports env override', async () => {
+    const box = new Mailbox(), r = runtime(box), owner = await account(r.app);
+    for (let i = 0; i < 25; i++) box.put('INBOX');
+    await enable(owner);
+    await r.worker.tick();
+    let workspace = (await owner.client.get('/api/mist/workspaces/default').expect(200)).body.workspace;
+    expect(workspace.state.email.messages.filter((m: any) => m.accountId === owner.id)).toHaveLength(20);
+    expect((await status(owner)).pending).toBe(5);
+    vi.setSystemTime(Date.now() + 5100);
+    await r.worker.tick();
+    workspace = (await owner.client.get('/api/mist/workspaces/default').expect(200)).body.workspace;
+    expect(workspace.state.email.messages.filter((m: any) => m.accountId === owner.id)).toHaveLength(25);
+    expect((await status(owner)).pending).toBe(0);
+  });
+  it('blocks receiving after 20 consecutive failures and never lets corrupt head-of-queue records starve healthy accounts', async () => {
+    const { dueReceiving, RECEIVING_HASH, RECEIVING_PREFIX, RECEIVING_FIELD, RECEIVE_MAX_FAILURES } = await import('./receiverRegistry');
+    const box = new Mailbox(), r = runtime(box), owner = await account(r.app);
+    await enable(owner);
+    // Insert 2 corrupt head-of-queue rows with older createdAt timestamps
+    for (const badId of ['bad-1', 'bad-2']) {
+      await r.local.database.mistCommandReceipt.create({
+        data: {
+          id: randomUUID(), workspaceId: owner.workspace.id, requestId: RECEIVING_PREFIX + badId, actorId: 'wrong-actor',
+          inputHash: RECEIVING_HASH, expectedRevision: 0, createdAt: new Date('2020-01-01T00:00:00Z'),
+          result: { revision: 0, [RECEIVING_FIELD]: { schemaVersion: 1, workspaceId: owner.workspace.id, accountId: badId, ownerId: 'someone-else', enabled: true, nextRunAt: 0, version: 1 } },
+        },
+      });
+    }
+    const jobs = await dueReceiving(r.local.database, Date.now(), 2);
+    expect(jobs.map(j => j.accountId)).toEqual([owner.id]);
+
+    // 20 consecutive temporary failures auto-block the receiving registration
+    box.fail = true;
+    for (let i = 0; i < RECEIVE_MAX_FAILURES; i++) {
+      await r.worker.tick();
+      const s = await status(owner);
+      if (i < RECEIVE_MAX_FAILURES - 1) {
+        expect(s.state).toBe('retrying');
+        vi.setSystemTime(Date.parse(s.nextRunAt));
+      } else {
+        expect(s.enabled).toBe(false);
+        expect(s.state).toBe('blocked');
+        expect(s.error?.message).toContain(`${RECEIVE_MAX_FAILURES}`);
+      }
+    }
   });
   it('resumes a persisted registration in a fresh service process without a browser login', async () => {
     const box = new Mailbox(), first = runtime(box), owner = await account(first.app); await enable(owner); await first.worker.stop();
@@ -172,5 +224,27 @@ describe('Durable opt-in background inbox receiver', () => {
     const stored=await local.database.mistWorkspace.findUnique({where:{id:owner.workspace.id}});expect(stored.state.email.messages.filter((m:any)=>m.accountId===owner.id)).toHaveLength(1);
     version='v2';vi.setSystemTime(Date.now()+1001);const count=box.connections;await app.locals.mailReceiver.tick();expect(box.connections).toBe(count);
     const fresh=await person(app),state=await status({...owner,client:fresh.client});expect(state.state).toBe('blocked');expect(state.enabled).toBe(false);
+  });
+  it('allows an emails:admin member to manage shared mailbox receiving, credentials and disconnect', async () => {
+    const box = new Mailbox(), r = runtime(box), owner = await person(r.app, 'local-operator');
+    owner.workspace = (await owner.client.post(`/api/mist/workspaces/${owner.workspace.id}/members`).send({ requestId: randomUUID(), expectedRevision: owner.workspace.revision, action: 'add', account: 'local-reviewer' }).expect(200)).body.workspace;
+    const input = { address: 'shared@example.test', displayName: '公共邮箱', kind: 'shared', memberIds: ['local-reviewer'], aliases: [], signature: '', transport: { imapHost: 'mail.test', imapPort: 993, imapSecure: true, smtpHost: 'mail.test', smtpPort: 465, smtpSecure: true, username: 'shared@example.test' } };
+    const created = (await owner.client.post(`/api/mist/workspaces/${owner.workspace.id}/commands`).send({ requestId: randomUUID(), expectedRevision: owner.workspace.revision, command: { type: 'email.account.save', payload: { input } } }).expect(200)).body;
+    const id = created.receipt.result.id;
+    const admin = await person(r.app, 'local-reviewer');
+    // Admin (not ownerId) binds credentials on shared mailbox
+    await admin.client.put(admin.base + `/accounts/${id}/credential`).send({ password }).expect(200);
+    // Admin sees canEnable=true and enables auto-receiving
+    const beforeView = (await admin.client.get(admin.base + '/receiving').expect(200)).body.items.find((x: any) => x.accountId === id);
+    expect(beforeView.canEnable).toBe(true);
+    await admin.client.put(admin.base + `/accounts/${id}/receiving`).send({ enabled: true, version: beforeView.version, sourceGeneration: 1, requestId: randomUUID() }).expect(200);
+    box.put('INBOX');
+    await r.worker.tick();
+    const afterSync = (await admin.client.get('/api/mist/workspaces/default').expect(200)).body.workspace;
+    expect(afterSync.state.email.messages.filter((m: any) => m.accountId === id)).toHaveLength(1);
+    // Admin disconnects shared mailbox (disables receiving and clears credentialSet)
+    await admin.client.delete(admin.base + `/accounts/${id}/credential`).expect(200);
+    const afterDisconnect = (await admin.client.get(admin.base + '/receiving').expect(200)).body.items.find((x: any) => x.accountId === id);
+    expect(afterDisconnect.enabled).toBe(false);
   });
 });

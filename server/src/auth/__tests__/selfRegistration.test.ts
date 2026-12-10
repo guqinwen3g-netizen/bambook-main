@@ -190,4 +190,31 @@ describe('company search and the redesigned flow', () => {
     expect(res.status).toBe(400);
     expect(res.body.message).toContain(message);
   });
+
+  it('rate limits POST /register/company and POST /register/join per IP', async () => {
+    const a = express();
+    a.use(express.json());
+    a.use('/auth', selfRegistrationRouter({
+      prisma,
+      verification: { verifyCode, issueCode: vi.fn() } as any,
+      hashPassword: async p => 'hash:' + p,
+      requireEmailVerification: true,
+      registerRateLimit: { windowMs: 60_000, maxRequests: 2 },
+    }));
+
+    expect((await request(a).post('/auth/register/company').send(company)).status).toBe(201);
+    expect((await request(a).post('/auth/register/company').send(company)).status).toBe(201);
+    const companyLimited = await request(a).post('/auth/register/company').send(company);
+    expect(companyLimited.status).toBe(429);
+    expect(companyLimited.body.error).toBe('RATE_LIMITED');
+    expect(Number(companyLimited.headers['retry-after'])).toBeGreaterThan(0);
+
+    prisma.company.findUnique.mockResolvedValue({ id: 'co-1', name: '雾织贸易', status: 'active' });
+    expect((await request(a).post('/auth/register/join').send(join)).status).toBe(201);
+    expect((await request(a).post('/auth/register/join').send(join)).status).toBe(201);
+    const joinLimited = await request(a).post('/auth/register/join').send(join);
+    expect(joinLimited.status).toBe(429);
+    expect(joinLimited.body.error).toBe('RATE_LIMITED');
+    expect(Number(joinLimited.headers['retry-after'])).toBeGreaterThan(0);
+  });
 });

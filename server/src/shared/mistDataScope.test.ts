@@ -275,3 +275,126 @@ it('lets an ordinary actor create and read their unlinked assistant draft withou
   expect(applyDataScope(after, ownScope, 'author').platform.assistantDrafts).toHaveLength(1);
   expect(applyDataScope(after, otherScope, 'manager').platform.assistantDrafts).toEqual([]);
 });
+
+it('isolates personal tasks, fail-closes unknown/sensitive events, and filters actor-owned followUps', () => {
+  const state: any = {
+    customers: [{ id: 'c-mine', ownerId: 'member' }, { id: 'c-other', ownerId: 'other' }],
+    crm: {
+      opportunities: [],
+      followUps: [
+        { id: 'fu-actor', customerId: 'c-other', actorId: 'member', link: null, note: '我的邮件跟进' },
+        { id: 'fu-other', customerId: 'c-other', actorId: 'other', link: null, note: '他人跟进' },
+      ],
+    },
+    devs: [],
+    market: { quotations: [], suppliers: [] },
+    orders: [
+      { id: 'o-mine', customerId: 'c-mine', ownerId: 'member', type: 'garment' },
+      { id: 'o-other', customerId: 'c-other', ownerId: 'other', type: 'garment' },
+    ],
+    orderLines: [],
+    invoices: [
+      { id: 'inv-mine', customerId: 'c-mine', orderId: 'o-mine', amount: 100, open: 100, currency: 'USD' },
+      { id: 'inv-other', customerId: 'c-other', orderId: 'o-other', amount: 100, open: 100, currency: 'USD' },
+    ],
+    allocations: [],
+    receipts: [],
+    fulfillment: {},
+    letterOfCredits: [
+      { id: 'lc-mine', code: 'LC-1', lcNo: 'LC-1', customerId: 'c-mine', orderIds: ['o-mine'] },
+      { id: 'lc-shared', code: 'LC-2', lcNo: 'LC-2', customerId: 'c-mine', orderIds: ['o-mine', 'o-other'] },
+      { id: 'lc-other', code: 'LC-3', lcNo: 'LC-3', customerId: 'c-other', orderIds: ['o-other'] },
+    ],
+    customerStatements: [
+      { id: 'st-mine', customerId: 'c-mine', snapshot: { sections: [{ currency: 'USD', lines: [{ invoiceId: 'inv-mine' }], unapplied: [] }] } },
+      { id: 'st-shared', customerId: 'c-mine', snapshot: { sections: [{ currency: 'USD', lines: [{ invoiceId: 'inv-mine' }, { invoiceId: 'inv-other' }], unapplied: [] }] } },
+      { id: 'st-other', customerId: 'c-other', snapshot: { sections: [{ currency: 'USD', lines: [{ invoiceId: 'inv-other' }], unapplied: [] }] } },
+    ],
+    platform: {},
+    tasks: [
+      { id: 't-p-mine', kind: 'personal', assigneeIds: ['member'], title: '我的个人' },
+      { id: 't-p-team', kind: 'personal', assigneeIds: ['teammate'], title: '组员个人' },
+      { id: 't-biz-mine', kind: 'approval', assigneeIds: ['member'], target: { view: 'orders/detail', id: 'o-mine' }, title: '我的审批' },
+      { id: 't-biz-other', kind: 'approval', assigneeIds: ['other'], target: { view: 'orders/detail', id: 'o-other' }, title: '他人审批' },
+    ],
+    events: [
+      { id: 'e-ws', entityType: 'workspace', entityId: 'w', text: '系统初始化' },
+      { id: 'e-unknown', entityType: 'mysteryEntity', entityId: 'x', text: '未知敏感事件' },
+      { id: 'e-rel', entityType: 'market.relation', entityId: 'rel-1', text: '关系变动' },
+      { id: 'e-ap-mine', entityType: 'approval', entityId: 'o-mine', text: '我的审批事件' },
+      { id: 'e-ap-other', entityType: 'approval', entityId: 'o-other', text: '他人审批事件' },
+      { id: 'e-t-mine', entityType: 'task', entityId: 't-p-mine', text: '我的待办事件' },
+      { id: 'e-t-team', entityType: 'task', entityId: 't-p-team', text: '组员个人待办事件' },
+      { id: 'e-lc-mine', entityType: 'letterOfCredit', entityId: 'lc-mine', text: '我的信用证' },
+      { id: 'e-lc-shared', entityType: 'letterOfCredit', entityId: 'lc-shared', text: '跨组信用证' },
+      { id: 'e-st-mine', entityType: 'customerStatement', entityId: 'st-mine', text: '我的对账单' },
+      { id: 'e-st-shared', entityType: 'customerStatement', entityId: 'st-shared', text: '跨组对账单' },
+    ],
+    notifications: [],
+    calendar: [],
+  };
+  const scope = { actorId: 'member', userIds: ['member', 'teammate'], teamIds: [] };
+  const view: any = applyDataScope(state, scope, 'member');
+  expect(view.tasks.map((t: any) => t.id)).toEqual(['t-p-mine', 't-biz-mine']);
+  expect(view.events.map((e: any) => e.id)).toEqual(['e-ws', 'e-ap-mine', 'e-t-mine', 'e-lc-mine', 'e-st-mine']);
+  expect(view.crm.followUps.map((f: any) => f.id)).toEqual(['fu-actor']);
+});
+
+it('marks receipts shared with hidden rebate claims or factory claim recoveries as partialReceipts and blocks writes', () => {
+  const state: any = {
+    customers: [{ id: 'c-mine', ownerId: 'member' }, { id: 'c-other', ownerId: 'other' }],
+    crm: { opportunities: [], followUps: [] },
+    devs: [],
+    market: { quotations: [], suppliers: [] },
+    orders: [
+      { id: 'o-mine', customerId: 'c-mine', ownerId: 'member', type: 'garment' },
+      { id: 'o-other', customerId: 'c-other', ownerId: 'other', type: 'garment' },
+    ],
+    orderLines: [],
+    invoices: [{ id: 'inv-mine', customerId: 'c-mine', orderId: 'o-mine', amount: 100, open: 0, currency: 'USD' }],
+    allocations: [
+      { id: 'a-reb', invoiceId: 'inv-mine', receiptId: 'r-rebate', amount: 50 },
+      { id: 'a-rec', invoiceId: 'inv-mine', receiptId: 'r-recovery', amount: 50 },
+    ],
+    receipts: [
+      { id: 'r-rebate', code: 'BR-REB', amount: 150, remaining: 0, currency: 'USD', payer: 'P', date: '2026-10-10' },
+      { id: 'r-recovery', code: 'BR-REC', amount: 150, remaining: 0, currency: 'USD', payer: 'F', date: '2026-10-10' },
+    ],
+    fulfillment: {
+      shipments: [{ id: 's-other', lines: [{ orderId: 'o-other', qty: 10 }] }],
+      customs: [{ id: 'cus-other', shipmentId: 's-other', orderId: 'o-other' }],
+    },
+    exportRebate: {
+      rates: [],
+      claims: [{
+        id: 'reb-other', customsId: 'cus-other', status: 'received',
+        receipts: [{ id: 'rr-1', receiptId: 'r-rebate', amount: 100, date: '2026-10-10' }],
+      }],
+    },
+    platform: {
+      claims: [{
+        id: 'cl-other', orderId: 'o-other', customerId: 'c-other',
+        coordination: {
+          recoveries: [{
+            id: 'rec-1',
+            settlements: [{ id: 'set-1', kind: 'receipt', receiptId: 'r-recovery', amount: 100, date: '2026-10-10' }],
+          }],
+        },
+      }],
+    },
+    events: [],
+    tasks: [],
+    notifications: [],
+    calendar: [],
+  };
+  const scope = { actorId: 'member', userIds: ['member'], teamIds: [] };
+  const view: any = applyDataScope(state, scope, 'member');
+  expect(view.receipts).toEqual([]);
+  expect(view.partialReceipts.map((r: any) => r.id).sort()).toEqual(['r-rebate', 'r-recovery']);
+  const mutatedReb = structuredClone(state);
+  mutatedReb.receipts[0].ref = 'tampered';
+  expect(scopedWriteViolation(state, mutatedReb, scope)).toMatchObject({ path: 'receipts', id: 'r-rebate' });
+  const mutatedRec = structuredClone(state);
+  mutatedRec.receipts[1].ref = 'tampered';
+  expect(scopedWriteViolation(state, mutatedRec, scope)).toMatchObject({ path: 'receipts', id: 'r-recovery' });
+});

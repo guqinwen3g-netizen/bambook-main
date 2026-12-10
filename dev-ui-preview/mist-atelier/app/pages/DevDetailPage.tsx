@@ -33,6 +33,7 @@ import { ToProductDialog, developmentVersionLinks, productConversionBlocker } fr
 import { DevSampleFormsCard } from './DevSampleForms';
 import { DEVELOPMENT_BILLING_LOCK } from '../../../../server/src/shared/mistDevelopmentBilling';
 import { DevBillingCard } from './DevBilling';
+import { LinkedEmailsBlock } from './modules/LinkedEmailsBlock';
 import { DevCompareCard, readCompareIds, writeCompareIds } from './DevCompare';
 import { versionSource } from '../../../../server/src/shared/mistDevelopmentCompare';
 import { confirmationNeedsForms, developmentVersionSamples, sampleRef } from '../../../../server/src/shared/mistDevelopmentSamples';
@@ -323,6 +324,7 @@ export function DevDetailPage(){
             ...(dev.customerId?[{icon:Users,title:dev.customer,sub:'客户档案',onClick:()=>go('crm',dev.customerId,{customerId:dev.customerId})}]:[])]} />
           {links.product?<div className="mist-row" style={{padding:'6px 22px 10px',gap:8}}><span className="mist-note">{uiText("本版产品档案")}</span><TextLink onClick={()=>go('products',links.product!.id)}><Mono>{links.product.sku}</Mono></TextLink></div>
             :<div className="mist-row" style={{padding:'6px 22px 10px',gap:8,flexWrap:'wrap'}}><Button size="sm" icon={Archive} disabled={!version||busy||!!productBlocker} title={uiText(productBlocker||undefined)} onClick={()=>{setFailure('');setDialog('product');}}>{uiText("转为产品档案")}</Button>{productBlocker&&<span className="mist-note">{productBlocker}</span>}</div>}<CardFooter><span className="mist-note">{uiText(version?.archivedAt?`本版已留档 · ${new Date(version.archivedAt).toLocaleDateString(interfaceLocale(),{timeZone:'Asia/Shanghai',})}`:'本版尚未留档')}</span><Button size="sm" disabled={!version||busy||!!version.archivedAt} onClick={()=>setDialog('archive')}>{uiText("成果留档")}</Button></CardFooter></Card>
+        {state&&<LinkedEmailsBlock state={state} variant="card" link={{kind:'development',id:dev.id}} defaultTo={(state.contacts||[]).find(c=>c.customerId===dev.customerId&&c.email)?.email||''} defaultSubject={`${dev.code} · ${dev.name}`} extraLinks={dev.customerId?[{kind:'customer',id:dev.customerId}]:[]} />}
         {state&&!fabricDomain&&<GarmentTrimTasks key={dev.id} dev={dev}/>}
         {state&&version&&!fabricDomain&&<GarmentMaterials key={version.id} dev={dev} version={version}/>}
         {state&&version&&!version.minor&&<DevNoticeCard state={state} dev={dev} version={version} busy={busy} onGenerate={()=>void generateNotice()} onDownload={downloadNotice} onPrint={printNotice}/>}

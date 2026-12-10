@@ -125,6 +125,6 @@ export function applyCustomerStatementCommand(root: MistState, command: Customer
   root.files.push(structuredClone(artifact!.file) as MistState['files'][number]);
   all.push(structuredClone(record));
   const totals = record.totals.map(t => `${t.net} ${t.currency}`).join('、');
-  root.events.unshift({ id: context.id(), entityType: 'invoice', entityId: record.customerId, actor: context.actorName, at: context.now, text: `生成客户对账单 ${record.statementNo}（截至 ${record.asOf}，净欠 ${totals}）`, fileIds: [record.fileId] });
+  root.events.unshift({ id: context.id(), entityType: 'customerStatement', entityId: record.id, actor: context.actorName, at: context.now, text: `生成客户对账单 ${record.statementNo}（截至 ${record.asOf}，净欠 ${totals}）`, fileIds: [record.fileId] });
   return { id: record.customerId, statementId: record.id, fileId: record.fileId };
 }

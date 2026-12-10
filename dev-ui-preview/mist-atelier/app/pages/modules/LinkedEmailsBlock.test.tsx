@@ -1,0 +1,83 @@
+// @vitest-environment jsdom
+import React, { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MistRoot } from '../../../../../components/mist';
+import { createMistState, type MistState } from '../../../../../server/src/shared/mistWorkspace';
+import { Nav } from '../../nav';
+import { takeComposeIntent } from '../../runtime/composeIntent';
+
+const perms = vi.hoisted(() => ({ denied: new Set<string>() }));
+vi.mock('../../runtime/auth', () => {
+  const useMistSession = () => ({ user: { id: 'sales', displayName: '顾言' }, sessionKey: 's', hasPermission: (p: string) => !perms.denied.has(p) });
+  return { useMistSession, useOptionalMistSession: useMistSession };
+});
+
+import { LinkedEmailsBlock } from './LinkedEmailsBlock';
+
+(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+let host: HTMLDivElement, root: Root;
+const go = vi.fn();
+let seq = 0;
+const ctx = { id: () => `le-${++seq}`, now: '2026-10-14T02:00:00Z', actorName: '顾言', actorId: 'sales' } as any;
+
+function paint(node: React.ReactNode) {
+  act(() => root.render(
+    <MistRoot>
+      <Nav.Provider value={{ route: { view: 'orders/detail' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+        {node}
+      </Nav.Provider>
+    </MistRoot>,
+  ));
+}
+
+beforeEach(() => {
+  perms.denied = new Set();
+  go.mockReset();
+  takeComposeIntent();
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+});
+afterEach(() => { act(() => root.unmount()); host.remove(); });
+
+describe('LinkedEmailsBlock', () => {
+  it('renders linked non-trash emails, opens message on click and starts a linked compose intent', async () => {
+    const state = createMistState(ctx, 'demo') as MistState;
+    const order = state.orders.find(o => state.email.messages.some(m => m.links.some(l => l.kind === 'order' && l.id === o.id)))!;
+    const linked = state.email.messages.find(m => m.links.some(l => l.kind === 'order' && l.id === order.id))!;
+    // Add a trashed message with same link to ensure trash is excluded
+    state.email.messages.push({ ...linked, id: 'trashed-1', subject: '已删邮件不显示', folder: 'trash' });
+
+    paint(<LinkedEmailsBlock state={state} variant="card" link={{ kind: 'order', id: order.id }} defaultTo="buyer@example.com" defaultSubject={`${order.code} · ${order.customer}`} extraLinks={[{ kind: 'customer', id: order.customerId }]} />);
+    expect(host.textContent).toContain('关联邮件 · 1');
+    expect(host.textContent).toContain(linked.subject);
+    expect(host.textContent).not.toContain('已删邮件不显示');
+
+    const msgLink = [...host.querySelectorAll('button')].find(b => b.textContent?.includes(linked.subject))!;
+    await act(async () => msgLink.click());
+    expect(go).toHaveBeenCalledWith('emails', linked.id);
+
+    const composeBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === '写邮件')!;
+    await act(async () => composeBtn.click());
+    expect(go).toHaveBeenLastCalledWith('emails');
+    expect(takeComposeIntent()).toEqual({
+      to: 'buyer@example.com',
+      subject: `${order.code} · ${order.customer}`,
+      fileIds: [],
+      links: [{ kind: 'order', id: order.id }, { kind: 'customer', id: order.customerId }],
+    });
+  });
+
+  it('shows concise empty state when no emails are linked and hides block without emails:read permission', () => {
+    const state = createMistState(ctx, 'empty') as MistState;
+    paint(<LinkedEmailsBlock state={state} link={{ kind: 'quotation', id: 'q-none' }} />);
+    expect(host.textContent).toContain('关联邮件 · 0');
+    expect(host.textContent).toContain('暂无关联邮件');
+    expect([...host.querySelectorAll('button')].find(b => b.textContent?.trim() === '写邮件')).toBeUndefined();
+
+    perms.denied = new Set(['emails:read']);
+    paint(<LinkedEmailsBlock state={state} link={{ kind: 'quotation', id: 'q-none' }} />);
+    expect(host.textContent?.trim()).toBe('');
+  });
+});

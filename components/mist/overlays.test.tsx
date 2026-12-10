@@ -130,6 +130,31 @@ it('resets a controlled search on opening and executes a real result after typin
   key(input, 'Enter'); expect(run).toHaveBeenCalledTimes(1); expect(host.querySelector('[role="dialog"]')).toBeNull();
 });
 
+it('shows an explicit no-match empty state while preserving the open-all-search-results entry', () => {
+  const openSearchAll = vi.fn();
+  const openOrder = vi.fn();
+  function Example() {
+    const [open, setOpen] = React.useState(true);
+    const [query, setQuery] = React.useState('');
+    const items = [
+      { id: 'order-1', group: '订单', label: '订单 SO-1', run: openOrder },
+      ...(query.trim() ? [{ id: 'search-all', group: '搜索', label: '打开搜索结果页查看全部', keywords: query.trim(), run: openSearchAll }] : []),
+    ];
+    return <MistRoot><CommandPalette open={open} onClose={() => setOpen(false)} query={query} onQueryChange={setQuery} items={items} /></MistRoot>;
+  }
+  const host = render(<Example />);
+  const input = host.querySelector<HTMLInputElement>('input')!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '不存在的单号XYZ');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(host.textContent).toContain('未找到匹配结果');
+  expect(host.textContent).toContain('打开搜索结果页查看全部');
+  key(input, 'Enter');
+  expect(openSearchAll).toHaveBeenCalledTimes(1);
+  expect(openOrder).not.toHaveBeenCalled();
+});
+
 
 it('clears the toast timer on unmount so no callback outlives the workspace', () => {
   vi.useFakeTimers();

@@ -425,3 +425,90 @@ it('can verify an actual due date without also confirming the pending invoice am
  f.run({type:'finance.receivable.due',payload:{invoiceId,acceptanceDate:'2026-10-21',acceptanceBasis:'Customer AC1'}},{...f.context,now:'2026-10-22T04:00:00Z'});
  expect(f.state.invoices.find(i=>i.id===invoiceId)).toMatchObject({financeStatus:'pending',open:0,amount:100,due:'2026-11-20'});expect(f.state.invoices.find(i=>i.id===invoiceId)!.financeConfirmedAt).toBeUndefined();
 });
+
+describe('Wave 1 hardening: generated draft freshness, DFT guards and B/L integrity', () => {
+  it('blocks issuing stale generated CI, PL and DFT drafts while keeping manual uploads working (P0-2)', () => {
+    const { f, shipmentId } = ready();
+    const line = f.state.fulfillment.shipments.find(s => s.id === shipmentId)!.lines[0];
+    f.run({ type: 'fulfillment.shipments.pack', payload: { id: shipmentId, lines: [{ lineId: line.lineId, productionId: line.productionId, carton: '1', quantity: line.quantity, netWeight: 10, grossWeight: 12, volume: 0.5, note: '' }] } });
+
+    // Stale PL: packing netWeight changes after PL PDF generation (before CI is issued)
+    const pl = generate(f, { type: 'fulfillment.documents.generate', payload: { shipmentId, type: 'PL' } });
+    f.run({ type: 'fulfillment.shipments.pack', payload: { id: shipmentId, lines: [{ lineId: line.lineId, productionId: line.productionId, carton: '1', quantity: line.quantity, netWeight: 11, grossWeight: 13, volume: 0.5, note: '' }] } });
+    expect(() => f.run({ type: 'fulfillment.documents.issue', payload: { id: pl.result.id! } })).toThrow('重新生成PL草稿');
+    // Manual replacement file bypasses generated freshness check
+    const manualPlFile = { id: 'manual-pl', name: 'manual-pl.pdf', mimeType: 'application/pdf', size: 10, storageKey: 'ws/manual-pl', createdAt: f.context.now };
+    f.state.files.push(manualPlFile);
+    f.state.fulfillment.documents.find(d => d.id === pl.result.id!)!.fileIds = [manualPlFile.id];
+    expect(() => f.run({ type: 'fulfillment.documents.issue', payload: { id: pl.result.id! } })).not.toThrow();
+
+    // Stale CI: price changes after CI PDF generation
+    const ci = generate(f, { type: 'fulfillment.documents.generate', payload: { shipmentId, type: 'CI', orderId: f.orderId, dueDate: '2026-12-01' } });
+    f.state.orderLines[0].price = 15;
+    expect(() => f.run({ type: 'fulfillment.documents.issue', payload: { id: ci.result.id! } })).toThrow('重新生成CI草稿');
+    // Regenerate CI and issue succeeds
+    generate(f, { type: 'fulfillment.documents.generate', payload: { shipmentId, type: 'CI', orderId: f.orderId, dueDate: '2026-12-01' } });
+    f.run({ type: 'fulfillment.documents.issue', payload: { id: ci.result.id! } });
+
+    // Stale DFT: company legalName changes after DFT PDF generation
+    const dft = generate(f, { type: 'fulfillment.documents.generate', payload: { shipmentId, type: 'DFT', orderId: f.orderId } });
+    f.state.settings.companyProfile!.legalName = '改名后的出口公司';
+    f.state.settings.companyProfile!.englishName = 'Renamed Exporter Co., Ltd.';
+    expect(() => f.run({ type: 'fulfillment.documents.issue', payload: { id: dft.result.id! } })).toThrow('重新生成DFT草稿');
+    generate(f, { type: 'fulfillment.documents.generate', payload: { shipmentId, type: 'DFT', orderId: f.orderId } });
+    expect(() => f.run({ type: 'fulfillment.documents.issue', payload: { id: dft.result.id! } })).not.toThrow();
+  });
+
+  it('blocks DFT on internal or free replacement orders and scopes DFT L/C to the exact order in consolidated shipments (P1-5)', () => {
+    const { f, shipmentId } = withSightCredit();
+    const first = f.state.orders.find(o => o.id === f.orderId)!, shipment = f.state.fulfillment.shipments.find(s => s.id === shipmentId)!;
+
+    // Consolidated T/T order on same shipment must not borrow first order's L/C on its DFT
+    const ttOrder = { ...structuredClone(first), id: 'order-tt', code: 'SO-TT' };
+    Object.assign(ttOrder.governance!.contract, { paymentMethod: 'TT', paymentNote: 'T/T 见提单' });
+    const ttLine = { ...structuredClone(f.state.orderLines[0]), id: 'line-tt', orderId: ttOrder.id };
+    f.state.orders.push(ttOrder);
+    f.state.orderLines.push(ttLine);
+    shipment.lines.push({ ...shipment.lines[0], orderId: ttOrder.id, lineId: ttLine.id, productionId: 'prod-tt' });
+    const ttCi = generate(f, { type: 'fulfillment.documents.generate', payload: { shipmentId, type: 'CI', orderId: ttOrder.id, dueDate: '2026-12-01' } });
+    f.run({ type: 'fulfillment.documents.issue', payload: { id: ttCi.result.id! } });
+    const ttDft = prepareGeneratedSnapshot(f.state, { type: 'fulfillment.documents.generate', payload: { shipmentId, type: 'DFT', orderId: ttOrder.id } }, f.context);
+    expect(ttDft.parties[0].name).toBe(shipment.customer);
+    expect(ttDft.facts.some(row => row.label.en === 'Drawn under L/C')).toBe(false);
+
+    // Internal and replacement orders are blocked from DFT generation
+    const liveShipment = f.state.fulfillment.shipments.find(s => s.id === shipmentId)!;
+    const liveTtOrder = f.state.orders.find(o => o.id === ttOrder.id)!;
+    const repOrder = { ...structuredClone(liveTtOrder), id: 'order-rep', code: 'SO-REP', replacementSource: { claimId: 'cl-1', dispositionId: 'disp-1', sourceOrderId: f.orderId } };
+    const repLine = { ...structuredClone(ttLine), id: 'line-rep', orderId: repOrder.id };
+    f.state.orders.push(repOrder as any);
+    f.state.orderLines.push(repLine);
+    liveShipment.lines.push({ ...liveShipment.lines[0], orderId: repOrder.id, lineId: repLine.id, productionId: 'prod-rep' });
+    expect(documentGenerationBlocker(f.state, liveShipment, 'DFT', repOrder.id)).toContain('内部或免费补发');
+
+    liveTtOrder.governance!.contract.kind = 'internal';
+    expect(documentGenerationBlocker(f.state, liveShipment, 'DFT', liveTtOrder.id)).toContain('内部或免费补发');
+  });
+
+  it('guards B/L updates on cancelled shipments, archived originals, and switching released telex B/L to original (P2-3)', () => {
+    const { f, shipmentId } = ready();
+    const blId = f.run({ type: 'fulfillment.documents.save', payload: { shipmentId, orderId: '', type: 'BL', number: '待补', title: '提单', dueDate: '', content: '海运提单', fileIds: ['contract'] } }).id!;
+    f.run({ type: 'fulfillment.documents.bl', payload: { id: blId, blNo: 'COSU999', kind: 'telex', originals: 0, confirmDraft: '草稿确认' } });
+    f.run({ type: 'fulfillment.documents.archiveExternal', payload: { id: blId, issuer: 'COSCO', at: f.context.now, evidence: '船公司签发扫描件' } });
+
+    // Archived B/L forbids mutating blNo, kind, or originals, but allows recording release
+    expect(() => f.run({ type: 'fulfillment.documents.bl', payload: { id: blId, blNo: 'COSU888', kind: 'telex', originals: 0 } })).toThrow('已归档提单');
+    expect(() => f.run({ type: 'fulfillment.documents.bl', payload: { id: blId, blNo: 'COSU999', kind: 'seaway', originals: 0 } })).toThrow('已归档提单');
+    f.run({ type: 'fulfillment.documents.bl', payload: { id: blId, blNo: 'COSU999', kind: 'telex', originals: 0, release: '收到电放保函' } });
+    expect(f.state.fulfillment.documents.find(d => d.id === blId)!.bl?.released).toBeTruthy();
+
+    // Draft telex B/L with release cannot switch to original while released is set
+    const bl2 = f.run({ type: 'fulfillment.documents.save', payload: { shipmentId, orderId: '', type: 'BL', number: '待补2', title: '提单2', dueDate: '', content: '海运提单2', fileIds: [] } }).id!;
+    f.run({ type: 'fulfillment.documents.bl', payload: { id: bl2, blNo: 'COSU777', kind: 'telex', originals: 0, confirmDraft: '已核对', release: '已电放' } });
+    expect(() => f.run({ type: 'fulfillment.documents.bl', payload: { id: bl2, blNo: 'COSU777', kind: 'original', originals: 3 } })).toThrow('正本提单');
+
+    // Cancelled shipment blocks B/L updates
+    f.state.fulfillment.shipments.find(s => s.id === shipmentId)!.state = 'cancelled';
+    expect(() => f.run({ type: 'fulfillment.documents.bl', payload: { id: bl2, blNo: 'COSU777', kind: 'telex', originals: 0 } })).toThrow('已取消出运');
+  });
+});

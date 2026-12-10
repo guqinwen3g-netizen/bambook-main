@@ -184,4 +184,35 @@ describe('报关申报资料',()=>{
     f.state.fulfillment.customs[0].status='cleared';
     expect(()=>f.run('fulfillment.customs.item.adjust',{...adj,reason:'改单'})).toThrow('已放行');
   });
+  it('已申报（submitted）报关记录禁止重算或手工微调商品项，直到后勤退回草稿',()=>{
+    const f=fixture();
+    f.run('fulfillment.customs.classify.save',suit);
+    f.run('fulfillment.customs.items',{id:f.customsId});
+    const item=f.state.fulfillment.customs[0].items![0];
+    f.state.fulfillment.customs[0].status='submitted';
+    const before=structuredClone(f.state);
+    expect(()=>f.run('fulfillment.customs.items',{id:f.customsId})).toThrow('已申报');
+    expect(()=>f.run('fulfillment.customs.item.adjust',{id:f.customsId,no:1,declaredName:'改名',elements:item.elements,legalQty:500,secondQty:480,reason:'企图改单'})).toThrow('已申报');
+    expect(f.state).toEqual(before);
+  });
+  it('未装箱时非重量法定单位无法换算仍无条件追加 blocker，多商品项表头 hsCode 用斜杠拼接',()=>{
+    const f=fixture(),s=f.state,ship=s.fulfillment.shipments[0];
+    s.fulfillment.packing=s.fulfillment.packing.filter(r=>r.shipmentId!==ship.id);
+    f.run('fulfillment.customs.classify.save',{...suit,hsCode:'6203110000',declaredName:'男式羊毛西服套装',elements:['机织','西服套装','男式','100%羊毛','Northwind'],legalUnit:'套',secondUnit:''});
+    const draft=draftCustomsDeclaration(f.state,ship);
+    expect(draft.blockers.join('；')).toContain('成交单位“件”无法换算为法定单位“套”');
+    expect(()=>f.run('fulfillment.customs.items',{id:f.customsId})).toThrow('无法换算');
+
+    // 多商品项不同 HS 编码拼接与 customs.save 口径一致
+    const f2=fixture(),s2=f2.state,ship2=s2.fulfillment.shipments[0],line2=s2.orderLines.find(l=>l.id===ship2.lines[0].lineId)!;
+    s2.orders.find(o=>o.id===line2.orderId)!.type='fabric';Object.assign(line2,{style:'FAB-MULTI',unit:'米',price:3.8,qty:10,breakdown:{kind:'fabric',composition:'棉',width:150,weight:141,rows:[{color:'本白',quantity:5},{color:'藏蓝',quantity:5}]}});
+    Object.assign(ship2,{domain:'fabric',packingColorVersion:1});ship2.lines[0].quantity=10;
+    s2.fulfillment.packing=s2.fulfillment.packing.filter(r=>r.shipmentId!==ship2.id);
+    s2.fulfillment.packing.push({id:'w',shipmentId:ship2.id,lineId:line2.id,productionId:ship2.lines[0].productionId,carton:'R1',quantity:5,netWeight:2,grossWeight:3,volume:1,note:'',fabricColor:'本白'} as any,{id:'n',shipmentId:ship2.id,lineId:line2.id,productionId:ship2.lines[0].productionId,carton:'R2',quantity:5,netWeight:2.5,grossWeight:3,volume:1,note:'',fabricColor:'藏蓝'} as any);
+    const common={family:'fabric',brandType:'0',preference:'0',styles:['FAB-MULTI'],legalUnit:'米',secondUnit:'千克'};
+    f2.run('fulfillment.customs.classify.save',{...common,hsCode:'5513110000',declaredName:'漂白布',elements:['机织','漂白','棉','150cm','无品牌'],colors:['本白']});
+    f2.run('fulfillment.customs.classify.save',{...common,hsCode:'5513210000',declaredName:'染色布',elements:['机织','染色','棉','150cm','无品牌'],colors:['藏蓝']});
+    f2.run('fulfillment.customs.items',{id:f2.customsId});
+    expect(f2.state.fulfillment.customs[0].hsCode).toBe('5513110000 / 5513210000');
+  });
 });

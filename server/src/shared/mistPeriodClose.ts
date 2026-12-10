@@ -52,7 +52,7 @@ function datedFacts(root: Root): Dated[] {
     for (const w of i.writeoffs || []) put('writeoff:' + w.id, instantMonth(w.reversed?.at || w.at), w);
   }
   const pay = root.payables;
-  for (const b of pay?.bills || []) put('bill:' + b.id, month(b.invoiceDate), b);
+  for (const b of pay?.bills || []) put('bill:' + b.id, month(b.invoiceDate) || instantMonth(b.registeredAt), b);
   for (const p of pay?.payments || []) put('supplierPayment:' + p.id, month(p.date), p);
   const supplierPaymentDate = new Map((pay?.payments || []).map(p => [p.id, p.date]));
   const supplierAllocationDate = new Map((pay?.allocations || []).map(a => [a.id, supplierPaymentDate.get(a.supplierPaymentId)]));
@@ -72,6 +72,15 @@ function datedFacts(root: Root): Dated[] {
     for (const r of c.receipts || []) {
       // Hooking or reversing a rebate receipt reclassifies that bank receipt's month between 1221.01 and 2203.
       put(`rebateReceipt:${c.id}:${r.id}`, month(receiptDate.get(r.receiptId)) || instantMonth(r.at), r);
+    }
+  }
+  for (const claim of root.platform?.claims || []) {
+    for (const rec of claim.coordination?.recoveries || []) {
+      for (const s of rec.settlements || []) {
+        if (s.kind !== 'receipt') continue;
+        // Hooking or reversing a factory recovery receipt reclassifies that bank receipt's month between 1221 and 2203.
+        put(`claimRecoveryReceipt:${claim.id}:${rec.id}:${s.id}`, month(receiptDate.get(s.receiptId || '')) || month(s.date) || instantMonth(s.at), s);
+      }
     }
   }
   for (const e of root.orderCosts?.expenses || []) put('orderExpense:' + e.id, month(e.date), e);

@@ -123,7 +123,7 @@ export function draftCustomsDeclaration(root: MistState, shipment: FulfillmentSh
       g.lines.push({key:part.color?`${key}:${colorKey(part.color)}`:key,style:ol.style,quantity:part.quantity,amountMinor:minor[i],net:part.net});groups.set(gk,g);
     }
   }
-  const needsWeight = [...groups.values()].some(g => normalizeUnit(g.cls.legalUnit) === '千克' || g.cls.secondUnit);
+  const needsWeight = [...groups.values()].some(g => normalizeUnit(g.cls.legalUnit) === '千克' || normalizeUnit(g.cls.secondUnit) === '千克');
   if (needsWeight && !packing.length) blockers.push('尚未装箱：法定数量（千克）须取装箱净重');
   const items: CustomsDeclarationItem[] = [];
   for (const g of groups.values()) {
@@ -131,8 +131,11 @@ export function draftCustomsDeclaration(root: MistState, shipment: FulfillmentSh
     const styles = [...new Set(g.lines.map(l => l.style).filter(Boolean))];
     const convert = (target: string): number | null => { const t = normalizeUnit(target); if (!t) return null; if (t === g.unit) return quantity; if (t === '千克') return net > 0 ? net : null; return convertLength(quantity,g.unit,t); };
     const legalQty = convert(g.cls.legalUnit), secondQty = g.cls.secondUnit ? convert(g.cls.secondUnit) : null;
-    if (legalQty === null && packing.length) blockers.push(`${g.cls.declaredName}（${styles.join('/')}）：成交单位“${g.unit}”无法换算为法定单位“${g.cls.legalUnit}”，请核对归类档案的法定单位`);
-    if (g.cls.secondUnit && secondQty === null && packing.length) blockers.push(`${g.cls.declaredName}（${styles.join('/')}）：第二单位“${g.cls.secondUnit}”取不到装箱净重`);
+    if (legalQty === null && (normalizeUnit(g.cls.legalUnit) !== '千克' || packing.length)) blockers.push(`${g.cls.declaredName}（${styles.join('/')}）：成交单位“${g.unit}”无法换算为法定单位“${g.cls.legalUnit}”，请核对归类档案的法定单位`);
+    if (g.cls.secondUnit && secondQty === null) {
+      if (normalizeUnit(g.cls.secondUnit) !== '千克') blockers.push(`${g.cls.declaredName}（${styles.join('/')}）：成交单位“${g.unit}”无法换算为第二单位“${g.cls.secondUnit}”，请核对归类档案的法定单位`);
+      else if (packing.length) blockers.push(`${g.cls.declaredName}（${styles.join('/')}）：第二单位“${g.cls.secondUnit}”取不到装箱净重`);
+    }
     for (const [value, unit, label] of [[legalQty, g.cls.legalUnit, '法定数量'], [secondQty, g.cls.secondUnit, '第二数量']] as const) {
       const problem = value === null ? '' : customsQuantityProblem(value, unit, label);
       if (problem) blockers.push(`${g.cls.declaredName}（${styles.join('/')}）：${problem}`);
@@ -219,21 +222,21 @@ export function applyCustomsDeclarationCommand(root: MistState, command: Customs
   }
   if (command.type === 'fulfillment.customs.items') {
     const c = f.customs.find(x => x.id === command.payload?.id) as (FulfillmentCustoms & { items?: CustomsDeclarationItem[] }) | undefined || fail('报关记录不存在', 'NOT_FOUND');
-    if (c.status === 'cleared') fail('已放行的报关记录不可改动');
+    if (c.status !== 'draft') fail(c.status === 'cleared' ? '已放行的报关记录不可改动' : '已申报的报关记录不可改动，请先由后勤退回草稿');
     const s = f.shipments.find(x => x.id === c.shipmentId) || fail('出运不存在', 'NOT_FOUND');
     if (s.state === 'departed' || s.state === 'cancelled') fail('出运已离港或已取消，报关记录不能再修改');
     const draft = draftCustomsDeclaration(root, s);
     if (draft.blockers.length) fail(draft.blockers.join('；'), 'PRECONDITION');
-    const main = [...draft.items].sort((a, b) => b.amount - a.amount)[0];
+    const hsCode = [...new Set(draft.items.map(i => i.hsCode).filter(Boolean))].join(' / ');
     const kept = carryAdjustments(c.items || [], draft.items);
-    Object.assign(c, { items: draft.items, itemsAt: ctx.now, itemsBy: ctx.actorName, packages: draft.packages, netWeight: draft.netWeight, grossWeight: draft.grossWeight, hsCode: main.hsCode });
+    Object.assign(c, { items: draft.items, itemsAt: ctx.now, itemsBy: ctx.actorName, packages: draft.packages, netWeight: draft.netWeight, grossWeight: draft.grossWeight, hsCode });
     event(c.id, `生成申报商品项 ${draft.items.length} 项：${draft.totals.map(t => `${t.currency} ${t.amount.toFixed(2)}`).join(' / ')}；${draft.packages} 件、毛重 ${draft.grossWeight} kg、净重 ${draft.netWeight} kg${kept ? `；保留 ${kept} 项手工调整` : ''}`);
     return { id: c.id };
   }
   if (command.type === 'fulfillment.customs.item.adjust') {
     const p = command.payload || ({} as never);
     const c = f.customs.find(x => x.id === p.id) as (FulfillmentCustoms & { items?: CustomsDeclarationItem[] }) | undefined || fail('报关记录不存在', 'NOT_FOUND');
-    if (c.status === 'cleared') fail('已放行的报关记录不可改动');
+    if (c.status !== 'draft') fail(c.status === 'cleared' ? '已放行的报关记录不可改动' : '已申报的报关记录不可改动，请先由后勤退回草稿');
     const s = f.shipments.find(x => x.id === c.shipmentId) || fail('出运不存在', 'NOT_FOUND');
     if (s.state === 'departed' || s.state === 'cancelled') fail('出运已离港或已取消，报关记录不能再修改');
     const item = (c.items || []).find(i => i.no === p.no) || fail('申报商品项不存在，请先生成', 'NOT_FOUND');

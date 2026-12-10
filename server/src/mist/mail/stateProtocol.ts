@@ -28,7 +28,7 @@ export async function locateMail(session: MailImapSession, attempt: MailStateAtt
     if (ids.length > 10) throw error('MAIL_STATE_AMBIGUOUS', '原邮箱中有多份候选邮件，请人工核对');
     if (!ids.length) continue;
     const raws = await session.fetch(ids);
-    if (raws.length !== ids.length) throw error('MAIL_STATE_AMBIGUOUS', '邮件位置暂时无法确认，请稍后核对');
+    if (raws.length !== ids.length || raws.some(row => row.omitted)) throw error('MAIL_STATE_AMBIGUOUS', '邮件位置暂时无法确认，请稍后核对');
     for (const row of raws) if (rawMailHash(row.raw) === attempt.hash) found.push({ remote: { folder:folder.remote,uid:row.uid,uidValidity:box.uidValidity,hash:attempt.hash }, folder:folder.folder,read:row.seen,starred:!!row.starred });
   }
   return found;

@@ -57,6 +57,7 @@ import {assertConnection,listConnections,getConnection,createConnection,changeCo
 import {ensurePersonalIdentity,personalIdentityId,assertPersonalVoiceAvailable,assertServiceLease,listIdentities,createIdentity,configureIdentity,issueServiceKey,revokeServiceKey,resolveServiceCredential,identityRecord,identityHistory,serviceActorFromIdentity,serviceCanManage,type MakeServiceCredential} from './agentIdentities';
 import { assertReceivingLease, receivingRecord, receivingView, setReceiving, claimReceiving, finishReceiving, blockReceiving, invalidateReceiving, dueReceiving, RECEIVE_LEASE_MS, RECEIVE_INTERVAL_MS, type MailSyncActor, type MailSyncLease, type ReceivingJob, receiveSource } from './mail/receiverRegistry';
 import { enqueueMailState, taskHasPendingMail, mailStateViews, pendingMailFields, dueMailState, readMailState, claimMailState, planMailState, rememberMailState, failMailState, completeMailState, type MailStateRecord, type MailStateAttempt } from './mail/stateQueue';
+import { orphanedEmailFiles } from './mail/service';
 import type { MailStateObservation } from '../shared/mistMailState';
 import { AGENT_AUDIT_FIELD, AGENT_AUDIT_HASH, AGENT_AUDIT_PREFIX, agentAuditReceiptId, createAgentCommandAudit, publicCommandReceiptResult } from './agentAudit';
 import { auditFromReceipt, auditMatchesParent, auditEntry, projectAgentAudit, readableCommand } from './agentAuditRead';
@@ -83,7 +84,7 @@ import { preparePurchaseDocumentSnapshot } from '../shared/mistPurchaseDocument'
 import { bindDevelopmentNotice, buildDevelopmentNotice, prepareDevelopmentNoticeSnapshot } from './developmentNoticePrint';
 import { bindCustomerStatement, buildCustomerStatement, prepareCustomerStatementSnapshot } from './customerStatementPrint';
 import { bindGeneratedDocument, buildGeneratedDocument, generatedDocumentImages } from './generatedDocumentPrint';
-import { GENERATING_COMMANDS, prepareGeneratedSnapshot, cdDocumentIssueProblem } from '../shared/mistDocumentGeneration';
+import { GENERATING_COMMANDS, prepareGeneratedSnapshot, generatedDocumentIssueProblem } from '../shared/mistDocumentGeneration';
 import { mistCommandRequiresSignature, normalizeSignatureSvg, signatureEntityId, pendingSignatureReviewId, resolveReviewDecisionSignature, signatureReceiptFact, REVIEW_SIGNATURE_COMMANDS, type MistDecisionSignature, type MistSignatureReceiptFact, type MistSignatureReviewBinding } from '../shared/mistSignatures';
 import { prepareSeal, requestsSeal, sealFileIds, SEAL_COMMANDS, SEAL_IMAGE_MIME_TYPES, withoutSeal, type MistSealStamp } from '../shared/mistSeals';
 import type { PdfRenderResult } from '../templates/pdf';
@@ -1427,6 +1428,7 @@ export class MistRepository {
     // 每次尝试都是一笔全新事务：重新读取最新状态并重新核验账号、成员、权限与业务门禁；不复用旧整份状态。
     for (let attempt = 1; ; attempt++) {
       let stored: MistStoredFile | undefined;
+      let purgedMailFiles: MistStoredFile[] = [];
       let platformTaskQueued=false;
       try { const response = await this.writeTransact(workspaceId, async db => {
         const permission = await permissionFor(db);
@@ -1490,9 +1492,17 @@ export class MistRepository {
           if (ownerId !== undefined && ownerId !== customer!.ownerId && !hasScope(actor, 'relations:admin')) fail('FORBIDDEN', '客户负责人变更需要客户管理权限', 403);
         }
         const customerPermissions=customerCommand?assertCustomerCommandFieldAuthority({can:scope=>hasScope(actor,scope as any)},row.state,customerCommand):[];
-        if (earlyScope && ['market.contact.save','market.contact.delete','contact.save'].includes(input.command?.type)) {
-          const payload=input.command.payload, customerId=input.command.type==='contact.save'?payload?.customerId:payload?.kind==='customer'?payload.parentId:payload?.kind==='relation'?row.state.market.relations.find(item=>item.id===payload.parentId)?.customerId:undefined;
+        if (earlyScope && ['market.contact.save','market.contact.delete','contact.save','contact.delete'].includes(input.command?.type)) {
+          const payload=input.command.payload, customerId=input.command.type==='contact.save'?payload?.customerId:input.command.type==='contact.delete'?row.state.contacts.find(item=>item.id===payload?.id)?.customerId:payload?.kind==='customer'?payload.parentId:payload?.kind==='relation'?row.state.market.relations.find(item=>item.id===payload.parentId)?.customerId:undefined;
           const customer = row.state.customers.find(item => item.id === customerId);
+          if (customer && !earlyScope.userIds.includes(customer.ownerId)) fail('NOT_FOUND', '客户不在当前可维护范围内', 404);
+        }
+        if (earlyScope && input.command?.type === 'market.lead.convertToCrm') {
+          const payload = input.command.payload;
+          const lead = row.state.market.leads.find(item => item.id === payload?.id);
+          if (lead?.ownerId && !earlyScope.userIds.includes(lead.ownerId)) fail('NOT_FOUND', '线索不在当前可维护范围内', 404);
+          const customerId = payload?.customerId || lead?.customerId;
+          const customer = customerId ? row.state.customers.find(item => item.id === customerId) : undefined;
           if (customer && !earlyScope.userIds.includes(customer.ownerId)) fail('NOT_FOUND', '客户不在当前可维护范围内', 404);
         }
         if (earlyScope && input.command?.type === 'handover.customer') {
@@ -1579,7 +1589,7 @@ export class MistRepository {
         const context = this.context(actor, input.command?.type?.startsWith('email.') ? undefined : row.state);
         if(input.command?.type==='fulfillment.documents.issue'){
           const document=row.state.fulfillment.documents.find(item=>item.id===input.command.payload.id);
-          if(document?.status==='draft'){const problem=cdDocumentIssueProblem(row.state,document);if(problem)fail('PRECONDITION',problem,422);}
+          if(document?.status==='draft'){const problem=generatedDocumentIssueProblem(row.state,document);if(problem)fail('PRECONDITION',problem,422);}
         }
         if (input.command?.type === 'team.weekly.archive') context.teamReportInput = { state: this.accessView(row,actor,scopeOf(row)).state, workspaceId: row.id, companyId: actor.companyId ?? null, permissions: teamReportReadPermissions(actor) };
         // 经 Agent（委托令牌）的写入在业务事件经办人后标注，账号与权限判断不受影响。
@@ -1721,6 +1731,7 @@ export class MistRepository {
         }
         const remoteQueued = await enqueueMailState(db, row, applied.state, command, actor, prior, Date.now(),humanTaskProposal?.taskId);
         if (remoteQueued) applied.result = {...applied.result, remoteQueued:true};
+        if (command?.type === 'email.purge' && !dryRun) purgedMailFiles = orphanedEmailFiles(row.state, applied.state);
         if (command?.type === 'email.server.state') await completeMailState(db,workspaceId,command.payload.operationId,command.payload.attemptId,command.payload.observation,(prior as MailSyncActor).mailSyncLease!.id);
         numbers.assertConsumed();
         if (signatureSvg) {
@@ -1801,7 +1812,8 @@ export class MistRepository {
         await this.prepareTaskProposalAccess(db,saved,actor);
         return { workspace: await this.preparedView(db,saved, actor), receipt: { requestId: input.requestId, ...result, expectedRevision: input.expectedRevision }, replayed: false };
       });
-        if (input.command?.type && ['email.flag','email.move','email.state.retry'].includes(input.command.type)) this.mailStateWake?.();
+        for (const file of purgedMailFiles) await this.files.remove(workspaceId, file).catch(() => undefined);
+        if (input.command?.type && ['email.flag','email.move','email.bulk','email.state.retry'].includes(input.command.type)) this.mailStateWake?.();
         if(platformTaskQueued)this.wakePlatformTasks();
         return response;
       } catch (error: any) {
@@ -2127,7 +2139,7 @@ export class MistRepository {
   async dueMailReceiving(now=Date.now(),take=2){return this.transact(db=>dueReceiving(db,now,take));}
   async blockMailReceiving(job:ReceivingJob,problem:{code:string;message:string},now=Date.now()){return this.connectionTransaction(db=>blockReceiving(db,job,problem,now));}
   async invalidateMailReceiving(prior:TokenPayload,workspaceId:string,accountId:string,now=Date.now()) {
-    return this.connectionTransaction(async db=>{const{actor,row}=await this.own(db,prior,workspaceId,'emails:write');const state=this.accessView(row, actor, scopeOf(row)).state;const a=state.email?.accounts.find(a=>a.id===accountId);if(!a||a.ownerId!==actor.userId)fail('FORBIDDEN','只有邮箱接入人可以断开',403);await invalidateReceiving(db,workspaceId,accountId,now);});
+    return this.connectionTransaction(async db=>{const{actor,row}=await this.own(db,prior,workspaceId,'emails:write');const state=this.accessView(row, actor, scopeOf(row)).state;const a=state.email?.accounts.find(a=>a.id===accountId);if(!a||(a.ownerId!==actor.userId&&!(a.kind==='shared'&&hasScope(actor,'emails:admin'))))fail('FORBIDDEN','只有邮箱接入人或邮箱管理员可以断开',403);await invalidateReceiving(db,workspaceId,accountId,now);});
   }
   /** 邮件服务写回真实收发结果：每次读取最新版本作为基线，经同一命令事务（权限、成员、邮箱归属复核）落库。 */
   async executeMail(prior: TokenPayload, workspaceId: string, command: { type: string; payload: Record<string, unknown> }) {

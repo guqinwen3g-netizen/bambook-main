@@ -5,27 +5,62 @@ import type { AutomationAuthority } from './agentAutomations';
 import type { MistRepository } from './repository';
 
 export class MistAutomationWorker {
-  private timer?: ReturnType<typeof setInterval>; private scanning = false;
-  constructor(private repository: MistRepository, private options: { make: MakeServiceCredential; localActor?: (id: string) => Promise<TokenPayload> | TokenPayload; tickMs?: number; onError?: (code: string) => void; now?: () => number }) {}
+  private timer?: ReturnType<typeof setInterval>;
+  private scanning = false;
+  private stopped = false;
+  private scanDone: Promise<void> = Promise.resolve();
+
+  constructor(
+    private repository: MistRepository,
+    private options: { make: MakeServiceCredential; localActor?: (id: string) => Promise<TokenPayload> | TokenPayload; tickMs?: number; onError?: (code: string) => void; now?: () => number },
+  ) {}
+
   private now() { return this.options.now?.() ?? Date.now(); }
+
   async actor(grant: AutomationAuthority): Promise<TokenPayload> {
     const base = this.options.localActor ? await this.options.localActor(grant.ownerId) : { userId: grant.ownerId, roles: [], permissions: [], departmentIds: [], authorizationLoaded: true as const };
     return { ...base, ...(grant.companyId ? { companyId: grant.companyId } : {}), iat: Math.floor(grant.issuedAt / 1000), credentialVersion: grant.credentialVersion } as TokenPayload;
   }
-  start(tickMs = this.options.tickMs ?? 30_000) { if (this.timer) return; this.timer = setInterval(() => void this.tick(), tickMs); this.timer.unref?.(); }
-  stop() { clearInterval(this.timer); this.timer = undefined; }
+
+  start(tickMs = this.options.tickMs ?? 30_000) {
+    if (this.timer) return;
+    this.stopped = false;
+    this.timer = setInterval(() => void this.tick(), tickMs);
+    this.timer.unref?.();
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true;
+    clearInterval(this.timer);
+    this.timer = undefined;
+    await this.scanDone;
+  }
+
   async tick() {
-    if (this.scanning) return; this.scanning = true;
+    if (this.scanning || this.stopped) return this.scanDone;
+    this.scanning = true;
+    let end!: () => void;
+    this.scanDone = new Promise<void>(resolve => { end = resolve; });
     try {
       let after: string | undefined;
       do {
+        if (this.stopped) break;
         const page = await this.repository.dueAutomations(50, after);
         for (const job of page.jobs) {
-          try { await this.repository.runAutomation(await this.actor(job.authority), job.workspaceId, job.id, this.options.make, this.now(), job.version); }
-          catch (error) { this.options.onError?.('AUTOMATION_RUN_FAILED ' + (error as Error)?.message); }
+          if (this.stopped) break;
+          try {
+            await this.repository.runAutomation(await this.actor(job.authority), job.workspaceId, job.id, this.options.make, this.now(), job.version);
+          } catch (error) {
+            this.options.onError?.('AUTOMATION_RUN_FAILED ' + (error as Error)?.message);
+          }
         }
         after = page.next;
-      } while (after);
-    } catch (error) { this.options.onError?.('AUTOMATION_SCAN_FAILED ' + (error as Error)?.message); } finally { this.scanning = false; }
+      } while (after && !this.stopped);
+    } catch (error) {
+      this.options.onError?.('AUTOMATION_SCAN_FAILED ' + (error as Error)?.message);
+    } finally {
+      this.scanning = false;
+      end();
+    }
   }
 }

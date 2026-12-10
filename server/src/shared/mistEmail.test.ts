@@ -72,4 +72,39 @@ describe('智能邮箱公司切片',()=>{
     expect(emailSendFingerprint({...base,from:'sales@sylway.cloud',to:'C@d.co；a@b.co a@b.co',subject:'（无主题）',fileIds:['f1','f2']})).toBe(fp);
     for(const patch of [{to:'a@b.co'},{cc:'c@d.co'},{subject:'新'},{body:'y'},{fileIds:['f1']},{replyToId:'m1'},{accountId:'other'}]) expect(emailSendFingerprint({...base,...patch})).not.toBe(fp);
   });
+  it('email.followUp 写入 crm.followUps 时保留 actorId；共享邮箱管理员可接管/移交/移除，且移除后可重新接入同一地址',()=>{
+    const f=fixture();
+    const customer=f.state.customers[0];
+    f.run({type:'email.link',payload:{id:'mail-ex-3',link:{kind:'customer',id:customer.id}}});
+    f.run({type:'email.followUp',payload:{id:'mail-ex-3',due:'2026-10-20',note:'跟进付款'}});
+    expect(f.state.crm.followUps[0]).toMatchObject({customerId:customer.id,method:'email',actorId:'sales',actor:'顾言'});
+
+    // 共享邮箱管理员接管与移除后重绑
+    const empty=fixture('empty');
+    empty.state.members=[{userId:'owner-1',name:'原接入人'},{userId:'admin-1',name:'邮件管理员'},{userId:'member-1',name:'成员甲'}];
+    (empty.state as any).memberIds=['owner-1','admin-1','member-1'];
+    const transport={imapHost:'mail.sylway.cloud',imapPort:993,imapSecure:true,smtpHost:'mail.sylway.cloud',smtpPort:587,smtpSecure:false,username:'orders@sylway.cloud'};
+    const ownerCtx:MistContext={...empty.ctx,actorId:'owner-1',actorName:'原接入人',can:s=>s==='emails:admin'};
+    const adminCtx:MistContext={...empty.ctx,actorId:'admin-1',actorName:'邮件管理员',can:s=>s==='emails:admin'};
+    const memberCtx:MistContext={...empty.ctx,actorId:'member-1',actorName:'成员甲',can:()=>false};
+    let s=empty.state;
+    const runAs=(command:MistCommand,c:MistContext)=>{const r=applyMistCommand(s,command,c);s=r.state;return r.result;};
+    const created=runAs({type:'email.account.save',payload:{input:{address:'orders@sylway.cloud',displayName:'订单共享',kind:'shared',memberIds:['admin-1','member-1'],aliases:[],signature:'',transport}}},ownerCtx) as {id:string};
+    // 非管理员成员不能修改或移除他人共享邮箱
+    expect(()=>runAs({type:'email.account.save',payload:{id:created.id,input:{address:'orders@sylway.cloud',displayName:'改名',kind:'shared',memberIds:['admin-1'],aliases:[],signature:'',transport}}},memberCtx)).toThrow('只有接入该邮箱的本人');
+    expect(()=>runAs({type:'email.account.remove',payload:{id:created.id,reason:'无权移除'}},memberCtx)).toThrow('只能由开通人移除');
+    // 管理员可修改成员并移交管理权（ownerId），写清晰审计日志
+    runAs({type:'email.account.save',payload:{id:created.id,input:{address:'orders@sylway.cloud',displayName:'订单共享',kind:'shared',ownerId:'admin-1',memberIds:['member-1','admin-1'],aliases:[],signature:'',transport}}},adminCtx);
+    const updated=s.email.accounts.find(a=>a.id===created.id)!;
+    expect(updated.ownerId).toBe('admin-1');
+    expect(updated.ownerName).toBe('邮件管理员');
+    expect(updated.memberIds).toEqual(['member-1']);
+    expect(s.events.some(e=>e.entityId===created.id&&e.text.includes('管理权：原接入人→邮件管理员'))).toBe(true);
+    // 管理员接管移除共享邮箱后，可重新接入同一地址
+    runAs({type:'email.account.remove',payload:{id:created.id,reason:'更换服务器重新接入'}},adminCtx);
+    expect(s.email.accounts.find(a=>a.id===created.id)!.removed).toMatchObject({reason:'更换服务器重新接入'});
+    const rebound=runAs({type:'email.account.save',payload:{input:{address:'orders@sylway.cloud',displayName:'订单共享（新）',kind:'shared',memberIds:['member-1'],aliases:[],signature:'',transport}}},adminCtx) as {id:string};
+    expect(rebound.id).not.toBe(created.id);
+    expect(s.email.accounts.filter(a=>!a.removed&&a.address==='orders@sylway.cloud')).toHaveLength(1);
+  });
 });

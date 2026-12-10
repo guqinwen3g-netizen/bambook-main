@@ -1,0 +1,69 @@
+import React from 'react';
+import { Mail } from 'lucide-react';
+import { Button, Card, CardHeader, Pill, TextLink } from '../../../../../components/mist';
+import { ui, uiText } from '../../../../../services/interfaceLanguage';
+import type { EmailLink, EmailMessage } from '../../../../../server/src/shared/mistEmail';
+import type { MistState } from '../../../../../server/src/shared/mistWorkspace';
+import { useNav } from '../../nav';
+import { useMistSession } from '../../runtime/auth';
+import { setComposeIntent } from '../../runtime/composeIntent';
+import { DetailBlock } from './pageKit';
+
+export type LinkedEmailsBlockProps = {
+  state: MistState;
+  link: EmailLink;
+  defaultTo?: string;
+  defaultSubject?: string;
+  extraLinks?: EmailLink[];
+  variant?: 'block' | 'card';
+  className?: string;
+};
+
+/** 仅消费经权限投影的 state.email.messages，按明确关联的 links 过滤展示；支持点击查看与一键写关联邮件。 */
+export function linkedEmailsOf(state: MistState, link: EmailLink): EmailMessage[] {
+  return (state.email?.messages || [])
+    .filter(m => m.folder !== 'trash' && (m.links || []).some(l => l.kind === link.kind && l.id === link.id))
+    .sort((a, b) => b.at.localeCompare(a.at))
+    .slice(0, 20);
+}
+
+export function LinkedEmailsBlock({ state, link, defaultTo = '', defaultSubject = '', extraLinks = [], variant = 'block', className }: LinkedEmailsBlockProps) {
+  const { go } = useNav(), session = useMistSession();
+  if (!session.hasPermission('emails:read')) return null;
+  const rows = linkedEmailsOf(state, link);
+  const canCompose = session.hasPermission('emails:write') && (state.email?.accounts || []).some(a => !a.removed);
+  const composeLinks = [link, ...extraLinks].filter((item, index, list) => list.findIndex(x => x.kind === item.kind && x.id === item.id) === index);
+  const openCompose = () => {
+    setComposeIntent({ to: defaultTo, subject: defaultSubject, links: composeLinks });
+    go('emails');
+  };
+  const action = canCompose ? <Button size="sm" variant="quiet" icon={Mail} onClick={openCompose}>{uiText('写邮件')}</Button> : undefined;
+  const body = rows.length ? (
+    <div className="mist-col" style={{ gap: 6 }} data-linked-emails={`${link.kind}:${link.id}`}>
+      {rows.map(m => {
+        const party = m.folder === 'sent' ? (m.to.map(t => t.name || t.address).join('、') || '—') : (m.from.name || m.from.address || '—');
+        return (
+          <div key={m.id} className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}>
+            {m.folder === 'sent' && <Pill tone="neutral">{uiText('已发')}</Pill>}
+            {!m.read && m.folder !== 'sent' && <Pill tone="accent">{uiText('未读')}</Pill>}
+            <TextLink onClick={() => go('emails', m.id)}>{m.subject || uiText('（无主题）')}</TextLink>
+            <span className="mist-spacer" />
+            <small className="mist-muted">{party} · {m.at.slice(0, 10)}</small>
+          </div>
+        );
+      })}
+    </div>
+  ) : (
+    <span className="mist-muted" data-linked-emails-empty={`${link.kind}:${link.id}`}>{uiText('暂无关联邮件')}</span>
+  );
+
+  if (variant === 'card') {
+    return (
+      <Card as="section" className={className}>
+        <CardHeader title={ui`关联邮件 · ${rows.length}`} tools={action} />
+        <div className="mist-card-body mist-col">{body}</div>
+      </Card>
+    );
+  }
+  return <DetailBlock title={ui`关联邮件 · ${rows.length}`} aside={action}>{body}</DetailBlock>;
+}

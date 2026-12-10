@@ -430,7 +430,7 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
   "type": "email.account.save",
   "payload": "{ id?: string; input: EmailAccountInput }",
   "types": {
-   "EmailAccountInput": "{ address: string; displayName: string; kind: 'personal' | 'shared'; memberIds: string[]; aliases: string[]; signature: string; transport: EmailTransport }",
+   "EmailAccountInput": "{ address: string; displayName: string; kind: 'personal' | 'shared'; ownerId?: string; memberIds: string[]; aliases: string[]; signature: string; transport: EmailTransport }",
    "EmailTransport": "{ imapHost: string; imapPort: number; imapSecure: boolean; smtpHost: string; smtpPort: number; smtpSecure: boolean; username: string }"
   },
   "source": "server/src/shared/mistEmail.ts"
@@ -2377,7 +2377,7 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
  },
  {
   "type": "platform.credit.refund",
-  "payload": "{creditId:string;amount:number;date:string;reference:string}",
+  "payload": "{creditId:string;amount:number;date:string;reference:string;accountId?:string}",
   "source": "server/src/shared/mistPlatform.ts"
  },
  {

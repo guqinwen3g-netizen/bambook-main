@@ -19,7 +19,28 @@ else
   stamp="$(date '+%Y%m%d-%H%M%S')"
   file="$BACKUP_DIR/bambook-postgres-$stamp.dump"
   log "Running pg_dump to $file"
-  pg_dump "$DATABASE_URL" --format=custom --file="$file"
+  # Prisma 接受 ?schema=public，libpq/pg_dump 不认；剥离 schema 参数并通过 PGPASSWORD 避免口令出现在进程命令行
+  if command -v node >/dev/null 2>&1; then
+    dump_url="$(node -e '
+const u = new URL(process.env.DATABASE_URL);
+u.searchParams.delete("schema");
+u.password = "";
+process.stdout.write(u.toString());
+')"
+    dump_password="$(node -e '
+const u = new URL(process.env.DATABASE_URL);
+process.stdout.write(u.password ? decodeURIComponent(u.password) : "");
+')"
+    if [[ -n "$dump_password" ]]; then
+      PGPASSWORD="$dump_password" pg_dump "$dump_url" --format=custom --no-owner --no-acl --file="$file"
+    else
+      pg_dump "$dump_url" --format=custom --no-owner --no-acl --file="$file"
+    fi
+    unset dump_password
+  else
+    dump_url="$(printf '%s' "$DATABASE_URL" | sed -E 's/([?&])schema=[^&]*&/\1/g; s/[?&]schema=[^&]*$//')"
+    pg_dump "$dump_url" --format=custom --no-owner --no-acl --file="$file"
+  fi
 fi
 
 log "Recent backups"

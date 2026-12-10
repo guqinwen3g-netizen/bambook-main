@@ -74,3 +74,27 @@ it('does not call a missing or external worksheet a complete empty workbook',asy
   expect(r).toMatchObject({kind:'unreadable',text:''});
  }
 });
+
+it('rejects a ZIP bomb even when uncompressedSize headers are forged to a tiny value', async () => {
+  const realBomb = await zip({ 'word/document.xml': `<w:document ${W}><w:body><w:p><w:r><w:t>${'A'.repeat(31 * 1024 * 1024)}</w:t></w:r></w:p></w:body></w:document>` });
+  const forged = new Uint8Array(realBomb);
+  const view = new DataView(forged.buffer, forged.byteOffset, forged.byteLength);
+  let patchedHeaders = 0;
+  for (let i = 0; i <= forged.length - 30; i++) {
+    // Local file header signature 0x04034b50: uncompressed size at offset +22
+    if (view.getUint32(i, true) === 0x04034b50) {
+      view.setUint32(i + 22, 16, true);
+      patchedHeaders++;
+    }
+    // Central directory header signature 0x02014b50: uncompressed size at offset +24
+    if (i <= forged.length - 46 && view.getUint32(i, true) === 0x02014b50) {
+      view.setUint32(i + 24, 16, true);
+      patchedHeaders++;
+    }
+  }
+  expect(patchedHeaders).toBeGreaterThanOrEqual(2);
+  const loaded = await JSZip.loadAsync(forged);
+  expect((loaded.file('word/document.xml') as any)._data.uncompressedSize).toBe(16);
+  const result = await extractFileText({ name: 'forged-bomb.docx', mimeType: '' }, forged, 500);
+  expect(result).toMatchObject({ kind: 'unreadable', reason: expect.stringContaining('过大') });
+});
