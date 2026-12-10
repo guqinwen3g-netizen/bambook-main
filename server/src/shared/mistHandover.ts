@@ -36,14 +36,18 @@ export function customerHandoverScope(root: MistState, customerId: string) {
 /** 账号名下的负责人显示名（取已有记录快照）。 */
 function snapshotName(root: MistState, id: string) {
   return [...root.customers, ...root.orders, ...(root.devs || []), ...(root.fabrics || []), ...(root.crm?.opportunities || [])].find(r => r.ownerId === id)?.owner
-    || (root.market?.suppliers || []).flatMap(s => MIST_BUSINESS_GROUPS.map(g => s.handlers?.[g])).find(h => h?.id === id)?.name || id;
+    || (root.market?.suppliers || []).flatMap(s => MIST_BUSINESS_GROUPS.map(g => s.handlers?.[g])).find(h => h?.id === id)?.name
+    || (root.email?.accounts || []).find(a => !a.example && !a.removed && a.ownerId === id)?.ownerName
+    || id;
 }
 /** 业务记录中出现过的全部负责人账号（含已撤销授权的前成员），用于选择“原负责人”。 */
 export function accountOwners(root: MistState): Array<{ id: string; name: string; count: number }> {
   const ids = new Set<string>();
   for (const r of [...root.customers, ...root.orders, ...(root.devs || []), ...(root.fabrics || []), ...(root.crm?.opportunities || [])]) if (r.ownerId) ids.add(r.ownerId);
   for (const s of root.market?.suppliers || []) for (const g of MIST_BUSINESS_GROUPS) if (s.handlers?.[g]?.id) ids.add(s.handlers[g]!.id);
-  return [...ids].map(id => ({ id, name: snapshotName(root, id), count: accountOwnedObjects(root, id).length }));
+  const sharedMailAccounts = (root.email?.accounts || []).filter(a => !a.example && !a.removed && a.kind === 'shared' && a.ownerId);
+  for (const a of sharedMailAccounts) ids.add(a.ownerId!);
+  return [...ids].map(id => ({ id, name: snapshotName(root, id), count: accountOwnedObjects(root, id).length + sharedMailAccounts.filter(a => a.ownerId === id).length }));
 }
 /** 整体交接的阻断项：审批中的订单内容锁定（业务员通用，不再按业务组阻断）。 */
 export function accountHandoverBlockers(root: MistState, fromId: string, to?: { id: string; name: string; groups: string[] }) {
@@ -62,8 +66,9 @@ function applyAccountHandover(root: MistState, p: Extract<HandoverCommand, { typ
   if (!reason) fail('请填写交接原因');
   if (reason.length > 1000) fail('交接原因过长');
   const owned = accountOwnedObjects(root, fromId);
+  const sharedMailboxes = (root.email?.accounts || []).filter(a => !a.example && !a.removed && a.kind === 'shared' && a.ownerId === fromId);
   const pendingTasks = root.tasks.filter(t => !t.done && t.assigneeIds.includes(fromId));
-  if (!owned.length && !pendingTasks.length) fail('该账号名下没有负责对象或未完成待办，无需交接');
+  if (!owned.length && !pendingTasks.length && !sharedMailboxes.length) fail('该账号名下没有负责对象或未完成待办，无需交接');
   const entry = c.members?.find(m => m.id === to.id);
   const blockers = accountHandoverBlockers(root, fromId, { id: to.id, name: to.name, groups: entry?.groups || [] });
   if (blockers.length) fail(blockers.join('；'), 'PRECONDITION');
@@ -85,13 +90,25 @@ function applyAccountHandover(root: MistState, p: Extract<HandoverCommand, { typ
     event('order', r.id);
   }
   for (const t of pendingTasks) t.assigneeIds = [...new Set(t.assigneeIds.map(id => id === fromId ? to.id : id))];
+  // Hand over shared mailbox ownership so departing staff do not leave company shared mailboxes orphaned.
+  for (const mailbox of sharedMailboxes) {
+    mailbox.ownerId = to.id;
+    mailbox.ownerName = to.name;
+    const nextMemberIds = (mailbox.memberIds || []).filter(id => id !== to.id && id !== fromId);
+    mailbox.memberIds = nextMemberIds;
+    mailbox.memberNames = nextMemberIds.map(id => (root.members || []).find(m => m.userId === id)?.name || c.members?.find(m => m.id === id)?.name || id);
+    root.events.unshift({ id: c.id(), entityType: 'email', entityId: mailbox.id, actor: c.actorName, at: c.now, text: `成员交接 · 共享邮箱管理权：${from}→${to.name}：${reason}`, fileIds: [] });
+  }
   // Internal deliveries name one exact receiver; reassign the still-open ones so the goods are not stranded.
   for (const moved of reassignInternalDeliveryReceiver(root, fromId, to, { at: c.now, actor: c.actorName, reason })) root.events.unshift({ id: c.id(), entityType: 'order', entityId: moved.orderId, actor: c.actorName, at: c.now, text: `内部交付接收人：${moved.from}→${to.name}：${reason}`, fileIds: [] });
   const counts: MistAccountHandover['counts'] = {};
   for (const o of owned) counts[o.kind] = (counts[o.kind] || 0) + 1;
-  const record: MistAccountHandover = { id: c.id(), at: c.now, actor: c.actorName, fromId, from, toId: to.id, to: to.name, reason, counts, objects: owned.map(o => `${o.role} ${o.label}`), tasks: pendingTasks.length };
+  const mailboxObjects = sharedMailboxes.map(a => `共享邮箱管理权 ${a.displayName} (${a.address})`);
+  const record: MistAccountHandover = { id: c.id(), at: c.now, actor: c.actorName, fromId, from, toId: to.id, to: to.name, reason, counts, objects: [...owned.map(o => `${o.role} ${o.label}`), ...mailboxObjects], tasks: pendingTasks.length };
   ((root as MistState & { memberHandovers?: MistAccountHandover[] }).memberHandovers ||= []).push(record);
-  const summary = Object.entries(counts).map(([k, n]) => `${MIST_OWNED_KIND_LABEL[k as MistOwnedObject['kind']]} ${n}`).join('、') || '无负责对象';
+  const summaryParts = Object.entries(counts).map(([k, n]) => `${MIST_OWNED_KIND_LABEL[k as MistOwnedObject['kind']]} ${n}`);
+  if (sharedMailboxes.length) summaryParts.push(`共享邮箱 ${sharedMailboxes.length}`);
+  const summary = summaryParts.join('、') || '无负责对象';
   root.events.unshift({ id: c.id(), entityType: 'workspace', entityId: fromId, actor: c.actorName, at: c.now, text: `成员交接：${from}→${to.name}；${summary}；改派待办 ${pendingTasks.length} 条。原因：${reason}`, fileIds: [] });
   const due = mistBusinessDate(new Date(Date.parse(c.now) + 3 * 86400000));
   root.tasks.unshift({ id: c.id(), title: `接手 ${from} 的业务（${summary}）：核对在手订单、报价、未收款与供应商`, due, done: false, kind: 'account-handover', target: { view: 'relations' }, assigneeIds: [to.id] });

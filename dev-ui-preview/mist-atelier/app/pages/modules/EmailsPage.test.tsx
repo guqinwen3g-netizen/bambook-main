@@ -9,7 +9,7 @@ const store=vi.hoisted(()=>({state:null as MistState|null,loading:false,error:''
 const session=vi.hoisted(()=>({denied:new Set<string>()}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store}));
 vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:'sales',displayName:'顾言'},sessionKey:'s',hasPermission:(p:string)=>!session.denied.has(p),canAccessView:()=>true}); return { useMistSession, useOptionalMistSession: useMistSession }; });
-import {EmailsPage,contactSuggestion} from './EmailsPage';
+import {EmailsPage,contactSuggestion,documentLinkSuggestions} from './EmailsPage';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
 let host:HTMLElement,root:Root;const go=vi.fn();let n=0;
 const ctx={id:()=>'id-'+(++n),now:'2026-10-14T02:00:00Z',actorName:'顾言'} as any;
@@ -331,4 +331,71 @@ it('auto-detects Gmail and supports one-click Alibaba Mail setup without exposin
   await click(button('保存并验证登录')!);
   expect(store.run.mock.calls[0][0]).toMatchObject({type:'email.account.save',payload:{input:{address:'guqinwen3g@gmail.com',displayName:'guqinwen3g',transport:{imapHost:'imap.gmail.com',imapPort:993,imapSecure:true,smtpHost:'smtp.gmail.com',smtpPort:465,smtpSecure:true,username:'guqinwen3g@gmail.com'}}}});
   expect(store.mail).toHaveBeenCalledWith({kind:'bind',accountId:'acc-preset',password:'abcd efgh ijkl mnop'});
+});
+
+it('excludes removed accounts from defaultAccount and compose senders, and continues syncing other accounts when one fails',async()=>{
+  const s=realState() as any;
+  s.email.accounts=[
+    {...s.email.accounts[0],id:'acc-removed',address:'old@sylway.cloud',displayName:'已移除邮箱',removed:{at:'2026-10-14T00:00:00Z',actor:'顾言',reason:'停用'}},
+    {...s.email.accounts[0],id:'acc-1',address:'one@sylway.cloud',displayName:'邮箱一',credentialSet:true,connection:'connected'},
+    {...s.email.accounts[0],id:'acc-2',address:'two@sylway.cloud',displayName:'邮箱二',credentialSet:true,connection:'connected'},
+  ];
+  store.state=s;
+  store.mail.mockRejectedValueOnce(new Error('连接超时')).mockResolvedValueOnce({sync:{remaining:0,failedFolders:[],error:null}});
+  render();
+  await click(button('同步')!);
+  expect(store.mail).toHaveBeenCalledTimes(2);
+  expect(store.mail).toHaveBeenNthCalledWith(1,{kind:'sync',accountId:'acc-1'});
+  expect(store.mail).toHaveBeenNthCalledWith(2,{kind:'sync',accountId:'acc-2'});
+  expect(host.textContent).toContain('部分邮箱未完成同步');
+  expect(host.textContent).toContain('邮箱一：连接超时');
+  await click(button('写邮件')!);
+  const senderSelect=document.querySelector('[aria-label="发件人"]') as HTMLSelectElement;
+  expect([...senderSelect.options].map(o=>o.textContent)).not.toContain('已移除邮箱 <old@sylway.cloud>');
+  expect(senderSelect.value).toContain('acc-1');
+});
+
+it('shows remoteQueued feedback on bulk actions, matches sent-mail recipients and suggests SO/QT/DV/CG document links',async()=>{
+  const s=createMistState(ctx,'demo') as any;
+  const order=s.orders[0],quote=s.market.quotations[0],dev=s.devs[0],po=s.fulfillment.purchases[0];
+  const buyerEmail=s.contacts.find((c:any)=>c.email)?.email||'emma.clarke@cedarcrown.example.invalid';
+  s.email.messages.unshift({
+    id:'mail-sent-suggest',accountId:'mail-personal',folder:'sent',threadId:'t-s',
+    from:{name:'顾言',address:'gu.yan@bambook.example.invalid'},
+    to:[{name:'Buyer',address:buyerEmail}],cc:[],
+    subject:`跟进 ${order.code} 与 ${quote.code}`,
+    body:`同步 ${dev.code} 及采购 ${po.code} 进展`,
+    at:'2026-10-14T03:00:00Z',attachments:[],read:true,starred:false,important:false,
+    category:{label:'',source:'none',detail:''},extracted:[],links:[],followUpTaskIds:[],submissions:[],example:false,
+  });
+  store.state=s;
+  const sentMsg=s.email.messages[0];
+  expect(contactSuggestion(s,sentMsg)?.address).toBe(buyerEmail.toLowerCase());
+  const docSugs=documentLinkSuggestions(s,sentMsg);
+  expect(docSugs.map(d=>d.kind)).toEqual(expect.arrayContaining(['order','quotation','development','purchase']));
+  render('mail-sent-suggest');
+  await click(button(`关联 订单 ${order.code}`)!);
+  expect(store.run).toHaveBeenCalledWith({type:'email.link',payload:{id:'mail-sent-suggest',link:{kind:'order',id:order.id}}});
+  // Bulk action toast shows 待同步原邮箱 when remoteQueued is true
+  store.run.mockResolvedValueOnce({result:{applied:1,remoteQueued:true}});
+  render();
+  await click(button('多选')!);
+  const checkbox=host.querySelector('[data-mail-bulk] input[type="checkbox"]') as HTMLInputElement;
+  await click(checkbox);
+  await click(button('归档')!);
+  expect(document.body.textContent).toContain('待同步原邮箱');
+});
+
+it('lets emails:admin manage a shared mailbox owned by another member',async()=>{
+  const s=realState('other-user') as any;
+  s.members=[{userId:'other-user',name:'原接入人'},{userId:'sales',name:'顾言'}];
+  s.email.accounts[0].kind='shared';
+  s.email.accounts[0].ownerName='原接入人';
+  s.email.accounts[0].memberIds=['sales'];
+  store.state=s;
+  render();
+  await click(button('邮箱账号')!);
+  expect(button('修改设置')).toBeDefined();
+  expect(button('重新绑定凭据')).toBeDefined();
+  expect(button('断开')).toBeDefined();
 });

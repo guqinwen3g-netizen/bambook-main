@@ -30,6 +30,7 @@ import { OrderChangeImpactList } from './OrderChangeImpactList';
 import { OrderTerminationBanner, OrderTerminationButton, orderLocked } from './OrderTermination';
 import { OrderSplitMerge } from './OrderSplitMerge';
 import { OrderHistory } from './OrderHistory';
+import { LinkedEmailsBlock } from './modules/LinkedEmailsBlock';
 import { fulfillmentProductionQcPassed, fulfillmentProductionFact } from '../../../../server/src/shared/mistFulfillment';
 import { lineShipping, lineStages } from './orderLineTrack';
 import { productionObservation, productionProgressText } from '../../../../server/src/shared/mistProductionIntake';
@@ -322,6 +323,7 @@ export function OrderDetailPage() {
         {!mergedSourceWithoutLines&&<Card><CardHeader title={uiText("收款")} />{replacement?<KeyValue items={[{label:'客户收款',value:uiText('无需收款')}]}/>:remaining === null ? <Banner variant="notice" tone="warn" title={uiText("待核对订单金额")}>{uiText("金额核对完成后显示收款比例。")}</Banner> : <Donut centerLabel="已收" slices={[{ label: '已确认到账', value: received.total!, display: amountLabel(received.total), color: 'var(--mist-accent)' }, { label: '合同待收', value: remaining, display: amountLabel(remaining), color: 'transparent' }]} caption={<><span className="mist-note">{uiText("已核销 ")}{amountLabel(reconciled.total)} {order.currency}</span><Button variant="quiet" onClick={() => go('payment-vouchers',undefined,{section:'funding:'+order.id,customerId:order.customerId})}>{uiText("查看收款核销")}</Button></>} />}</Card>}
       </div>}
     </section>
+    {state&&<LinkedEmailsBlock state={state} variant="card" className="mist-section" link={{kind:'order',id:order.id}} defaultTo={(state.contacts||[]).find(c=>c.customerId===order.customerId&&c.email)?.email||''} defaultSubject={`${order.code} · ${order.customer}`} extraLinks={order.customerId?[{kind:'customer',id:order.customerId}]:[]} />}
     {state&&<OrderHistory state={state} orderId={order.id} go={go}/>}
     {internal&&<InternalDeliveryPanel key={scope} order={order}/>}
     <Drawer open={!!selectedLine} onClose={() => {setLineId(null);go('orders/detail',order.id,{customerId:route.customerId,section:order.type});}} title={uiText(selectedLine?.name ?? '订单条目')} sub={uiText(selectedLine?.style)} size="lg">

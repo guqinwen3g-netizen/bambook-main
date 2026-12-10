@@ -152,3 +152,31 @@ it('hands the internal fabric receiver over with the account so the fabric can s
   expect(after.governance!.approvedSnapshot!.contract.internalSupply!.receiverId).toBe('demo-new');
   expect(() => assertOrderApproved(state, after.id)).not.toThrow();
 });
+
+it('hands over shared mailbox ownership on account handover and updates memberIds cleanly', async () => {
+  const { accountOwners } = await import('./mistHandover');
+  let id = 0;
+  const ctx = {
+    id: () => `mb-ho-${++id}`, now: '2026-10-18T02:00:00Z', actorId: 'owner', actorName: '所有者',
+    members: [
+      { id: 'departing', name: '离职员工', active: true, groups: ['garment'] },
+      { id: 'successor', name: '接任主管', active: true, groups: ['garment'] },
+      { id: 'teammate', name: '团队成员', active: true, groups: ['garment'] },
+    ],
+  } as unknown as MistContext;
+  let state = createMistState(ctx, 'empty');
+  state.members = [{ userId: 'departing', name: '离职员工' }, { userId: 'successor', name: '接任主管' }, { userId: 'teammate', name: '团队成员' }];
+  state.email.accounts.push({
+    id: 'shared-1', address: 'orders@company.test', displayName: '订单公共邮箱', kind: 'shared',
+    ownerId: 'departing', ownerName: '离职员工', memberIds: ['successor', 'teammate'], memberNames: ['接任主管', '团队成员'],
+    aliases: [], signature: '', connection: 'connected', lastSyncAt: null, failedFolders: [], example: false, credentialSet: true,
+  });
+  expect(accountOwners(state)).toContainEqual({ id: 'departing', name: '离职员工', count: 1 });
+  state = applyMistCommand(state, { type: 'handover.account', payload: { fromUserId: 'departing', toUserId: 'successor', reason: '员工离职，交接共享邮箱' } } as MistCommand, ctx).state as MistState;
+  const mailbox = state.email.accounts.find(a => a.id === 'shared-1')!;
+  expect(mailbox.ownerId).toBe('successor');
+  expect(mailbox.ownerName).toBe('接任主管');
+  expect(mailbox.memberIds).toEqual(['teammate']);
+  expect(mailbox.memberNames).toEqual(['团队成员']);
+  expect(state.events.some(e => e.entityType === 'email' && e.entityId === 'shared-1' && e.text.includes('共享邮箱管理权：离职员工→接任主管'))).toBe(true);
+});

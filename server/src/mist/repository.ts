@@ -57,6 +57,7 @@ import {assertConnection,listConnections,getConnection,createConnection,changeCo
 import {ensurePersonalIdentity,personalIdentityId,assertPersonalVoiceAvailable,assertServiceLease,listIdentities,createIdentity,configureIdentity,issueServiceKey,revokeServiceKey,resolveServiceCredential,identityRecord,identityHistory,serviceActorFromIdentity,serviceCanManage,type MakeServiceCredential} from './agentIdentities';
 import { assertReceivingLease, receivingRecord, receivingView, setReceiving, claimReceiving, finishReceiving, blockReceiving, invalidateReceiving, dueReceiving, RECEIVE_LEASE_MS, RECEIVE_INTERVAL_MS, type MailSyncActor, type MailSyncLease, type ReceivingJob, receiveSource } from './mail/receiverRegistry';
 import { enqueueMailState, taskHasPendingMail, mailStateViews, pendingMailFields, dueMailState, readMailState, claimMailState, planMailState, rememberMailState, failMailState, completeMailState, type MailStateRecord, type MailStateAttempt } from './mail/stateQueue';
+import { orphanedEmailFiles } from './mail/service';
 import type { MailStateObservation } from '../shared/mistMailState';
 import { AGENT_AUDIT_FIELD, AGENT_AUDIT_HASH, AGENT_AUDIT_PREFIX, agentAuditReceiptId, createAgentCommandAudit, publicCommandReceiptResult } from './agentAudit';
 import { auditFromReceipt, auditMatchesParent, auditEntry, projectAgentAudit, readableCommand } from './agentAuditRead';
@@ -1427,6 +1428,7 @@ export class MistRepository {
     // 每次尝试都是一笔全新事务：重新读取最新状态并重新核验账号、成员、权限与业务门禁；不复用旧整份状态。
     for (let attempt = 1; ; attempt++) {
       let stored: MistStoredFile | undefined;
+      let purgedMailFiles: MistStoredFile[] = [];
       let platformTaskQueued=false;
       try { const response = await this.writeTransact(workspaceId, async db => {
         const permission = await permissionFor(db);
@@ -1729,6 +1731,7 @@ export class MistRepository {
         }
         const remoteQueued = await enqueueMailState(db, row, applied.state, command, actor, prior, Date.now(),humanTaskProposal?.taskId);
         if (remoteQueued) applied.result = {...applied.result, remoteQueued:true};
+        if (command?.type === 'email.purge' && !dryRun) purgedMailFiles = orphanedEmailFiles(row.state, applied.state);
         if (command?.type === 'email.server.state') await completeMailState(db,workspaceId,command.payload.operationId,command.payload.attemptId,command.payload.observation,(prior as MailSyncActor).mailSyncLease!.id);
         numbers.assertConsumed();
         if (signatureSvg) {
@@ -1809,7 +1812,8 @@ export class MistRepository {
         await this.prepareTaskProposalAccess(db,saved,actor);
         return { workspace: await this.preparedView(db,saved, actor), receipt: { requestId: input.requestId, ...result, expectedRevision: input.expectedRevision }, replayed: false };
       });
-        if (input.command?.type && ['email.flag','email.move','email.state.retry'].includes(input.command.type)) this.mailStateWake?.();
+        for (const file of purgedMailFiles) await this.files.remove(workspaceId, file).catch(() => undefined);
+        if (input.command?.type && ['email.flag','email.move','email.bulk','email.state.retry'].includes(input.command.type)) this.mailStateWake?.();
         if(platformTaskQueued)this.wakePlatformTasks();
         return response;
       } catch (error: any) {
@@ -2135,7 +2139,7 @@ export class MistRepository {
   async dueMailReceiving(now=Date.now(),take=2){return this.transact(db=>dueReceiving(db,now,take));}
   async blockMailReceiving(job:ReceivingJob,problem:{code:string;message:string},now=Date.now()){return this.connectionTransaction(db=>blockReceiving(db,job,problem,now));}
   async invalidateMailReceiving(prior:TokenPayload,workspaceId:string,accountId:string,now=Date.now()) {
-    return this.connectionTransaction(async db=>{const{actor,row}=await this.own(db,prior,workspaceId,'emails:write');const state=this.accessView(row, actor, scopeOf(row)).state;const a=state.email?.accounts.find(a=>a.id===accountId);if(!a||a.ownerId!==actor.userId)fail('FORBIDDEN','只有邮箱接入人可以断开',403);await invalidateReceiving(db,workspaceId,accountId,now);});
+    return this.connectionTransaction(async db=>{const{actor,row}=await this.own(db,prior,workspaceId,'emails:write');const state=this.accessView(row, actor, scopeOf(row)).state;const a=state.email?.accounts.find(a=>a.id===accountId);if(!a||(a.ownerId!==actor.userId&&!(a.kind==='shared'&&hasScope(actor,'emails:admin'))))fail('FORBIDDEN','只有邮箱接入人或邮箱管理员可以断开',403);await invalidateReceiving(db,workspaceId,accountId,now);});
   }
   /** 邮件服务写回真实收发结果：每次读取最新版本作为基线，经同一命令事务（权限、成员、邮箱归属复核）落库。 */
   async executeMail(prior: TokenPayload, workspaceId: string, command: { type: string; payload: Record<string, unknown> }) {

@@ -6,7 +6,7 @@ import path from 'node:path';
 import { createMistLocalRuntime } from '../local';
 import { createMistServer } from '../server';
 import { composeMail, classifySmtpError, describeMailError, type MailImapSession, type MailTransport } from './transport';
-import { pickMailFolders } from './service';
+import { htmlToPlainText, MAIL_OUTBOUND_MAX_ATTACHMENTS, orphanedEmailFileIds, orphanedEmailFiles, pickMailFolders, sanitizeMailAttachmentName } from './service';
 /** Test mail hosts are fakes behind a stub transport; resolve them to a documentation-range public address. */
 const publicMailHost = async () => ['203.0.113.10'];
 
@@ -524,5 +524,171 @@ describe('智能邮箱真实收发（服务端）', () => {
     expect(describeMailError({ responseCode: 550, response: '550 5.1.1 <x@y.test>: Recipient address rejected\r\n' }, 'smtp')).toEqual({ code: 'SMTP_REJECTED', message: '发信服务器拒绝（550：550 5.1.1 <x@y.test>: Recipient address rejected）' });
     expect(describeMailError({ responseCode: 451, response: '451 try later' }, 'smtp').code).toBe('SMTP_TEMPORARY_FAILURE');
     expect(describeMailError({ code: 'EAUTH', responseCode: 535 }, 'smtp').code).toBe('MAIL_AUTH_FAILED');
+  });
+
+  it('毒丸邮件免疫：超长/危险文件名、超 50 附件、写盘失败、>64MiB 占位项均降级进 omitted 并推进 lastUid', async () => {
+    // 1) 文件名消毒与 HTML 清洗纯函数验证
+    const longName = 'a'.repeat(210) + '.pdf';
+    const sanitized = sanitizeMailAttachmentName(longName);
+    expect(sanitized.length).toBeLessThanOrEqual(180);
+    expect(sanitized.endsWith('.pdf')).toBe(true);
+    expect(sanitizeMailAttachmentName('..')).toBe('未命名附件');
+    expect(sanitizeMailAttachmentName('.')).toBe('未命名附件');
+    expect(sanitizeMailAttachmentName('foo/bar/\u0000evil.txt')).toBe('evil.txt');
+    expect(htmlToPlainText('<style>.a{color:red}</style><script>alert(1)</script><p>Hello&nbsp;&amp;&nbsp;&lt;World&gt;&#39;!</p>')).toBe("Hello & <World>'!");
+
+    // 2) 构造 55 个附件（含超长文件名与危险文件名）+ 一封 >64MiB 占位邮件 + 一封正常邮件
+    const t = await setup(), id = await t.account('sales@sylway.cloud'); await t.bind(id);
+    const manyAttachments = Array.from({ length: 55 }, (_, i) => ({
+      filename: i === 0 ? 'x'.repeat(220) + '.xlsx' : i === 1 ? '..' : `att-${i}.txt`,
+      contentType: 'text/plain',
+      content: Buffer.from(`content-${i}`),
+    }));
+    const rawMany = await composeMail({
+      from: { name: 'Buyer', address: 'customer-demo@sylway.cloud' },
+      to: ['sales@sylway.cloud'], cc: [], subject: '大量附件毒丸测试', text: '请查收',
+      messageId: '<poison-att@sylway.cloud>', date: new Date('2026-10-16T08:00:00Z'),
+      attachments: manyAttachments,
+    });
+    const rawHtmlOnly = Buffer.from(
+      'From: Buyer <customer-demo@sylway.cloud>\r\nTo: sales@sylway.cloud\r\nSubject: HTML Only\r\nMessage-ID: <html-only@sylway.cloud>\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<html><head><style>body{display:none}</style><script>evil()</script></head><body><p>PO&nbsp;Confirmed &amp; Ready</p></body></html>',
+    );
+    const rawNormal = await raw('超大邮件之后的正常邮件');
+    fake.put('sales@sylway.cloud', 'INBOX', rawMany);
+    fake.put('sales@sylway.cloud', 'INBOX', rawHtmlOnly);
+    fake.put('sales@sylway.cloud', 'INBOX', rawNormal);
+
+    // 注入一条 transport 返回的 >64MiB 占位项在 uid=4（模拟 transport.ts 返回 omitted）
+    const origTransport = fake.transport.bind(fake);
+    const wrappedTransport: MailTransport = {
+      ...origTransport(),
+      async imap(config, secret, insecure) {
+        const s = await origTransport().imap(config, secret, insecure);
+        let currentFolder = '';
+        return {
+          ...s,
+          async open(folder) {
+            currentFolder = folder;
+            return s.open(folder);
+          },
+          async uidsAfter(after) {
+            const base = await s.uidsAfter(after);
+            return currentFolder === 'INBOX' && after < 4 ? [...base, 4] : base;
+          },
+          async fetch(uids) {
+            const base = await s.fetch(uids.filter(u => !(currentFolder === 'INBOX' && u === 4)));
+            if (currentFolder === 'INBOX' && uids.includes(4)) base.push({ uid: 4, seen: false, starred: false, raw: Buffer.alloc(0), size: 70 * 1024 * 1024, omitted: '邮件原件超过 64MiB 上限，未下载正文与附件，请在原邮箱中查看' });
+            return base.sort((a, b) => a.uid - b.uid);
+          },
+        };
+      },
+    };
+    const local2 = createMistLocalRuntime({ directory });
+    const app2 = createMistServer(undefined, { local: local2, mailTransport: wrappedTransport, mailResolve: publicMailHost });
+    const owner2 = request.agent(app2); await owner2.get('/api/mist/session').expect(200);
+    const synced = await owner2.post(W + t.ws.id + '/email/accounts/' + id + '/sync').send({}).expect(200);
+    expect(synced.body.sync).toMatchObject({ added: 4, failedFolders: [] });
+    const ws = synced.body.workspace;
+    const acct = ws.state.email.accounts.find((a: any) => a.id === id);
+    expect(acct.folders.find((f: any) => f.remote === 'INBOX').lastUid).toBe(4);
+    const manyMsg = ws.state.email.messages.find((m: any) => m.subject === '大量附件毒丸测试');
+    expect(manyMsg.attachments).toHaveLength(50);
+    expect(manyMsg.attachments[0].name.length).toBeLessThanOrEqual(180);
+    expect(manyMsg.attachments[0].name.endsWith('.xlsx')).toBe(true);
+    expect(manyMsg.attachments[49].omitted).toContain('超过 50 个附件上限');
+    const oversizedMsg = ws.state.email.messages.find((m: any) => m.remote?.uid === 4);
+    expect(oversizedMsg.attachments[0].omitted).toContain('64MiB');
+    const htmlMsg = ws.state.email.messages.find((m: any) => m.subject === 'HTML Only');
+    expect(htmlMsg.body).not.toContain('display:none');
+    expect(htmlMsg.body).not.toContain('evil()');
+    expect(htmlMsg.body).toContain('PO Confirmed & Ready');
+  });
+
+  it('出站附件封顶（最多 20 个、总大小 25MiB）、完整 references 链与 orphanedEmailFileIds 回收', async () => {
+    const t = await setup(), id = await t.account('sales@sylway.cloud'); await t.bind(id);
+    // 1) 多跳回复链：同步一封带 References 的邮件再回复，验证发出原件带完整 References
+    const threadRaw = await composeMail({
+      from: { name: 'Buyer', address: 'customer-demo@sylway.cloud' },
+      to: ['sales@sylway.cloud'], cc: [], subject: 'Re: 订单核对', text: '收到',
+      messageId: '<msg-2@sylway.cloud>', inReplyTo: '<msg-1@sylway.cloud>', references: ['<msg-0@sylway.cloud>', '<msg-1@sylway.cloud>'],
+      date: new Date('2026-10-16T08:00:00Z'), attachments: [],
+    });
+    fake.put('sales@sylway.cloud', 'INBOX', threadRaw);
+    const synced = await t.sync(id);
+    const parent = synced.body.workspace.state.email.messages.find((m: any) => m.messageId === '<msg-2@sylway.cloud>');
+    expect(parent.references).toEqual(expect.arrayContaining(['<msg-0@sylway.cloud>', '<msg-1@sylway.cloud>']));
+    const replyRes = await t.owner.post(W + t.ws.id + '/email/sends').send({
+      requestKey: 'send-ref-chain-1',
+      input: { accountId: id, from: 'sales@sylway.cloud', to: 'customer-demo@sylway.cloud', cc: '', bcc: '', subject: 'Re: 订单核对', body: '好的', template: '', links: [], fileIds: [], replyToId: parent.id },
+    }).expect(200);
+    expect(replyRes.body.send.status).toBe('sent');
+    const sentRaw = fake.deliveries.at(-1)!.raw.toString('utf8');
+    expect(sentRaw).toContain('<msg-0@sylway.cloud>');
+    expect(sentRaw).toContain('<msg-1@sylway.cloud>');
+    expect(sentRaw).toContain('<msg-2@sylway.cloud>');
+
+    // 2) 出站超过 20 个附件：在投递前明确失败（MAIL_ATTACHMENT_LIMIT），不调用 SMTP
+    const uploadedIds: string[] = [];
+    for (let i = 0; i < MAIL_OUTBOUND_MAX_ATTACHMENTS + 1; i++) {
+      const wsCur = await t.latest();
+      const up = await t.owner.post(W + t.ws.id + '/files')
+        .field('requestId', `up-limit-${i}`)
+        .field('expectedRevision', String(wsCur.revision))
+        .attach('file', Buffer.from(`f-${i}`), { filename: `f-${i}.txt`, contentType: 'text/plain' })
+        .expect(201);
+      uploadedIds.push(up.body.receipt.result.id || up.body.workspace.state.files.at(-1).id);
+    }
+    const deliveriesBefore = fake.deliveries.length;
+    const tooMany = await t.owner.post(W + t.ws.id + '/email/sends').send({
+      requestKey: 'send-too-many-att',
+      input: { accountId: id, from: 'sales@sylway.cloud', to: 'customer-demo@sylway.cloud', cc: '', bcc: '', subject: '附件过多', body: '测试', template: '', links: [], fileIds: uploadedIds },
+    }).expect(200);
+    expect(tooMany.body.send.status).toBe('failed');
+    expect(tooMany.body.send.message).toContain('20');
+    expect(fake.deliveries).toHaveLength(deliveriesBefore);
+
+    // 3) orphanedEmailFileIds / orphanedEmailFiles 只返回已彻底删除且零引用的邮件附件
+    const beforeState: any = {
+      files: [
+        { id: 'f-orphan', name: 'a.pdf', mimeType: 'application/pdf', size: 10, storageKey: 'w/f-orphan', createdAt: '2026-10-16T00:00:00Z' },
+        { id: 'f-shared', name: 'b.pdf', mimeType: 'application/pdf', size: 10, storageKey: 'w/f-shared', createdAt: '2026-10-16T00:00:00Z' },
+      ],
+      orders: [{ id: 'o-1', fileIds: ['f-shared'] }],
+      email: { messages: [{ id: 'm-1', attachments: [{ id: 'a1', fileId: 'f-orphan' }, { id: 'a2', fileId: 'f-shared' }] }] },
+    };
+    const afterState: any = {
+      files: [{ id: 'f-shared', name: 'b.pdf', mimeType: 'application/pdf', size: 10, storageKey: 'w/f-shared', createdAt: '2026-10-16T00:00:00Z' }],
+      orders: [{ id: 'o-1', fileIds: ['f-shared'] }],
+      email: { messages: [] },
+    };
+    expect(orphanedEmailFileIds(beforeState, afterState)).toEqual(['f-orphan']);
+    expect(orphanedEmailFiles(beforeState, afterState).map(f => f.id)).toEqual(['f-orphan']);
+  });
+
+  it('bindCredential 与 verify 墙钟超时中止并强制关闭套接字', async () => {
+    const closeSpy = vi.fn(async () => undefined);
+    const hangingTransport: MailTransport = {
+      async imap() {
+        return {
+          folders: () => new Promise(() => undefined),
+          open: async () => ({ uidValidity: 1, uidNext: 1 }),
+          uidsAfter: async () => [],
+          fetch: async () => [],
+          hasMessageId: async () => false,
+          append: async () => undefined,
+          close: closeSpy,
+        };
+      },
+      smtpVerify: async () => undefined,
+      smtpSend: async () => { throw new Error('not used'); },
+    };
+    const local = createMistLocalRuntime({ directory });
+    const app = createMistServer(undefined, { local, mailTransport: hangingTransport, mailResolve: publicMailHost, mailReceive: { bindTimeoutMs: 40, verifyTimeoutMs: 40 } as any });
+    const owner = request.agent(app); await owner.get('/api/mist/session').expect(200);
+    const ws = (await owner.get(W + 'default').expect(200)).body.workspace;
+    const acc = (await owner.post(W + ws.id + '/commands').send({ requestId: 'to-acc-1', expectedRevision: ws.revision, command: { type: 'email.account.save', payload: { input: { address: 'sales@sylway.cloud', displayName: 'sales', kind: 'personal', memberIds: [], aliases: [], signature: '', transport: { ...transport(), username: 'sales@sylway.cloud' } } } } }).expect(200)).body.receipt.result.id;
+    const res = await owner.put(W + ws.id + '/email/accounts/' + acc + '/credential').send({ password: SECRET }).expect(422);
+    expect(res.body.error.code).toBe('MAIL_TIMEOUT');
+    expect(closeSpy).toHaveBeenCalledWith(true);
   });
 });

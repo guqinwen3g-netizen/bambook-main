@@ -21,19 +21,21 @@ export function useMailReceiving(accounts: EmailAccount[]) {
   const readAbort = React.useRef<AbortController | null>(null), writeAbort = React.useRef<AbortController | null>(null), pendingRef = React.useRef(pending);
   const readFailure = React.useRef(false);
   live.current = scope; pendingRef.current = pending;
-  const load = React.useCallback(async () => {
-    if (!workspaceId) return;
+  const load = React.useCallback(async (): Promise<MailReceivingPage | null> => {
+    if (!workspaceId) return null;
     const serial = ++reads.current, abort = new AbortController(); readAbort.current?.abort(); readAbort.current = abort;
     try {
       const result = await mistApiRequest(`/api/mist/workspaces/${encodeURIComponent(workspaceId)}/email/receiving`, { signal: abort.signal });
       if (!Array.isArray(result.items) || typeof result.serviceAvailable !== 'boolean') throw new Error('收件状态响应无效');
-      if (!mounted.current || live.current !== scope || serial !== reads.current) return;
+      if (!mounted.current || live.current !== scope || serial !== reads.current) return null;
       setPage(result);
       const plan = pendingRef.current;
       if (!plan && readFailure.current) { readFailure.current = false; setError(''); }
       if (plan && result.items.some((item: MailReceivingView) => item.accountId === plan.accountId && item.lastChangeId === plan.requestId)) { setPending(null); setError(''); }
+      return result;
     } catch (failure) {
       if (mounted.current && live.current === scope && serial === reads.current && !abort.signal.aborted) { readFailure.current = true; setError(failure instanceof Error ? failure.message : '收件状态读取失败'); }
+      return null;
     }
   }, [scope, workspaceId]);
   React.useEffect(() => {
@@ -41,16 +43,17 @@ export function useMailReceiving(accounts: EmailAccount[]) {
     const timer = setInterval(() => { if (document.visibilityState !== 'hidden') void load(); }, 15_000);
     return () => { mounted.current = false; reads.current++; writes.current++; clearInterval(timer); readAbort.current?.abort(); writeAbort.current?.abort(); };
   }, [load, signature]);
-  const submit = async (plan: Plan) => {
-    if (!workspaceId || busy) return;
+  const submit = async (plan: Plan): Promise<boolean> => {
+    if (!workspaceId || busy) return false;
     const serial = ++writes.current, abort = new AbortController(); writeAbort.current = abort;
     readFailure.current = false; setPending(plan); setBusy(true); setError('');
     try {
       const result = await mistApiRequest(`/api/mist/workspaces/${encodeURIComponent(workspaceId)}/email/accounts/${encodeURIComponent(plan.accountId)}/receiving`, { method: 'PUT', signal: abort.signal, body: JSON.stringify({ enabled: plan.enabled, version: plan.version, sourceGeneration: plan.sourceGeneration, requestId: plan.requestId }) });
       if (result.item?.accountId !== plan.accountId || result.item?.lastChangeId !== plan.requestId) throw new Error('收件设置响应无效，请核对状态');
-      if (!mounted.current || live.current !== scope || serial !== writes.current) return;
+      if (!mounted.current || live.current !== scope || serial !== writes.current) return false;
       setPage(previous => ({ ...previous, items: [...previous.items.filter(item => item.accountId !== plan.accountId), result.item] }));
       setPending(null); void load();
+      return true;
     } catch (failure) {
       if (mounted.current && live.current === scope && serial === writes.current && !abort.signal.aborted) {
         const known = Number((failure as any)?.status) >= 400 && Number((failure as any)?.status) < 500;
@@ -58,9 +61,19 @@ export function useMailReceiving(accounts: EmailAccount[]) {
         setError(known && failure instanceof Error ? failure.message : '自动收件设置结果待核对');
         void load();
       }
+      return false;
     } finally { if (mounted.current && live.current === scope && serial === writes.current) setBusy(false); }
   };
-  return { page, error, pending, busy, available: !!workspaceId, refresh: load, retry: () => pending && submit(pending),
+  /** 绑定新邮箱后先刷新列表拿到最新 version，再开启自动收件，避免新账号尚未出现在 page.items 或与立即同步抢锁。 */
+  const ensureEnabled = async (account: Pick<EmailAccount, 'id' | 'displayName' | 'sourceGeneration'>): Promise<boolean> => {
+    const fresh = await load();
+    if (!fresh || !fresh.serviceAvailable) return false;
+    const item = fresh.items.find(r => r.accountId === account.id);
+    if (!item || !item.canEnable) return false;
+    if (item.enabled) return true;
+    return submit({ accountId: account.id, enabled: true, version: item.version, sourceGeneration: account.sourceGeneration || 1, requestId: crypto.randomUUID() });
+  };
+  return { page, error, pending, busy, available: !!workspaceId, refresh: load, retry: () => pending && submit(pending), ensureEnabled,
     toggle: (account: EmailAccount, enabled: boolean) => { const item = page.items.find(r => r.accountId === account.id); if (item) void submit({ accountId: account.id, enabled, version: item.version, sourceGeneration: account.sourceGeneration || 1, requestId: crypto.randomUUID() }); } };
 }
 

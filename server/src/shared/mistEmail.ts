@@ -47,7 +47,7 @@ export type EmailMessage = {
   remoteState?: { folder: EmailMessageFolder; read: boolean; starred: boolean };
   remoteMissing?: boolean;
   /** 真实邮件所属的收信来源代际（同步入库或本系统发出时的账号代际），缺省按 1。 */
-  source?: number; inReplyTo?: string; sendId?: string; forwardOfId?: string;
+  source?: number; inReplyTo?: string; references?: string[]; sendId?: string; forwardOfId?: string;
 };
 /** sent = 全部收件人都被发信服务器接收；partial = 部分接收、其余被明确拒绝或未送出（只能对未接收者重发）。接收不等于对方最终收到。 */
 export type EmailSendStatus = 'sending' | 'sent' | 'partial' | 'failed' | 'unknown';
@@ -75,7 +75,7 @@ export type EmailDraft = EmailDraftInput & { id: string; createdAt: string; upda
 /** Company mail template. Placeholders in braces are filled from the draft's linked records: {客户} {订单号} {款号} {交期} {报价号} {出运号}. */
 export type EmailTemplate = { id: string; name: string; subject: string; body: string; updatedAt: string; updatedBy: string; archived?: boolean };
 export type EmailState = { accounts: EmailAccount[]; messages: EmailMessage[]; drafts: EmailDraft[]; sends: EmailSend[]; templates?: EmailTemplate[] };
-export type EmailAccountInput = { address: string; displayName: string; kind: 'personal' | 'shared'; memberIds: string[]; aliases: string[]; signature: string; transport: EmailTransport };
+export type EmailAccountInput = { address: string; displayName: string; kind: 'personal' | 'shared'; ownerId?: string; memberIds: string[]; aliases: string[]; signature: string; transport: EmailTransport };
 export type EmailSyncedMessage = {
   remote: { folder: string; uid: number; uidValidity: number }; folder: EmailMessageFolder; messageId: string; inReplyTo: string; references: string[];
   from: EmailAddress; to: EmailAddress[]; cc: EmailAddress[]; subject: string; body: string; at: string; read: boolean; starred?: boolean; hash?: string; attachments: EmailAttachment[];
@@ -150,6 +150,12 @@ export function createEmailState(_context: MistContext, _root: unknown): EmailSt
 export function emailAccountAccessible(account: Pick<EmailAccount, 'ownerId' | 'memberIds'>, actorId?: string) {
   if (!account.ownerId || actorId === undefined) return true;
   return account.ownerId === actorId || (account.memberIds || []).includes(actorId);
+}
+/** 邮箱管理权：个人邮箱仅本人；共享邮箱为接入人或持有 emails:admin 的管理员（示例/已移除邮箱不可管理）。 */
+export function canManageEmailAccount(account: Pick<EmailAccount, 'kind' | 'ownerId' | 'example' | 'removed'>, actorId?: string, canAdmin = false) {
+  if (account.example || account.removed) return false;
+  if (account.ownerId && actorId && account.ownerId === actorId) return true;
+  return account.kind === 'shared' && canAdmin;
 }
 /** 当前账号可见的邮件数据范围（账号、邮件、草稿、发送记录以及它们的 ID）。 */
 export function emailVisibleScope(email: EmailState | undefined, actorId?: string) {
@@ -263,11 +269,12 @@ function recordSent(root: MistState, row: EmailSend, context: MistContext) {
   if (row.sentMessageId) return row.sentMessageId;
   const owner = root.email.accounts.find(item => item.id === row.accountId)!, parent = row.replyToId ? root.email.messages.find(item => item.id === row.replyToId) : undefined;
   const id = context.id();
+  const parentRefs = parent ? [...new Set([...(parent.references || []), ...(parent.inReplyTo ? [parent.inReplyTo] : []), ...(parent.messageId ? [parent.messageId] : [])])].slice(-20) : [];
   root.email.messages.unshift({
     id, accountId: row.accountId, folder: 'sent', threadId: parent?.threadId || id, from: { name: owner.displayName, address: row.from }, to: addressRows(row.to), cc: addressRows(row.cc), subject: row.subject, body: row.body, at: context.now,
     attachments: row.fileIds.map(fileId => root.files.find(file => file.id === fileId)).filter((file): file is NonNullable<typeof file> => !!file).map(file => ({ id: context.id(), name: file.name, size: file.size, contentType: file.mimeType, fileId: file.id })),
     read: true, starred: false, important: false, category: { label: '', source: 'none', detail: '未配置分类规则' }, extracted: [], links: row.links.map(item => ({ ...item })), followUpTaskIds: [], submissions: [], example: false,
-    messageId: row.messageId, sendId: row.id, source: owner.sourceGeneration || 1, ...(parent?.messageId ? { inReplyTo: parent.messageId } : {}), ...(row.forwardOfId ? { forwardOfId: row.forwardOfId } : {}),
+    messageId: row.messageId, sendId: row.id, source: owner.sourceGeneration || 1, ...(parent?.messageId ? { inReplyTo: parent.messageId } : {}), ...(parentRefs.length ? { references: parentRefs } : {}), ...(row.forwardOfId ? { forwardOfId: row.forwardOfId } : {}),
   });
   row.sentMessageId = id;
   if (row.draftId) root.email.drafts = root.email.drafts.filter(item => item.id !== row.draftId);
@@ -404,15 +411,19 @@ export function applyEmailCommand(root: MistState, command: EmailCommand, contex
       return { id: row?.id || list.at(-1)!.id };
     }
     case 'email.account.remove': {
-      const row = account(root, command.payload.id, context), reason = text(command.payload.reason, '移除原因', true, 300);
-      if (row.credentialSet) fail('请先断开邮箱连接', 'PRECONDITION');
-      if (row.ownerId && row.ownerId !== context.actorId) fail('邮箱只能由开通人移除', 'FORBIDDEN');
-      if (root.email.sends.some(sd => sd.accountId === row.id && ['sending', 'unknown'].includes(emailSendEffectiveStatus(sd)))) fail('还有结果待核对的发送，请先核对', 'PRECONDITION');
+      const row = root.email.accounts.find(item => item.id === command.payload.id);
+      const canAdminShared = row?.kind === 'shared' && !row.example && context.can?.('emails:admin') === true;
+      if (!row || (!emailAccountAccessible(row, context.actorId) && !canAdminShared)) fail('邮箱不存在或当前账号无权使用', 'NOT_FOUND');
+      const reason = text(command.payload.reason, '移除原因', true, 300);
+      if (row!.credentialSet) fail('请先断开邮箱连接', 'PRECONDITION');
+      if (row!.ownerId && row!.ownerId !== context.actorId && !canAdminShared) fail('邮箱只能由开通人移除', 'FORBIDDEN');
+      if (root.email.sends.some(sd => sd.accountId === row!.id && ['sending', 'unknown'].includes(emailSendEffectiveStatus(sd)))) fail('还有结果待核对的发送，请先核对', 'PRECONDITION');
       // Messages, drafts and send records stay readable as history under the removed account.
-      row.removed = { at: context.now, actor: context.actorName, reason };
-      row.connection = 'not_connected';
-      log(root, context, row.id, `移除邮箱 ${row.address}：${reason}`);
-      return { id: row.id };
+      row!.removed = { at: context.now, actor: context.actorName, reason };
+      row!.connection = 'not_connected';
+      const byAdmin = !!row!.ownerId && row!.ownerId !== context.actorId && canAdminShared;
+      log(root, context, row!.id, byAdmin ? `管理员移除共享邮箱 ${row!.address}（原接入人 ${row!.ownerName || row!.ownerId}）：${reason}` : `移除邮箱 ${row!.address}：${reason}`);
+      return { id: row!.id };
     }
     case 'email.followUp': {
       const row = message(root, String(p.id), context), note = text(p.note, '说明', false, 500), due = text(p.due, '截止日', true, 10);
@@ -461,15 +472,19 @@ export function applyEmailCommand(root: MistState, command: EmailCommand, contex
     }
     case 'email.account.save': { const old = command.payload.id ? root.email.accounts.find(a => a.id === command.payload.id) : undefined; if (old?.removed) fail('该邮箱已移除', 'PRECONDITION'); return saveAccount(root, command.payload, context); }
     case 'email.server.account': {
-      const row = account(root, p.id, context); if (row.example) fail('示例邮箱没有真实连接', 'PRECONDITION');
+      const row = root.email.accounts.find(item => item.id === p.id);
+      const canAdminShared = row?.kind === 'shared' && !row.example && context.can?.('emails:admin') === true;
+      if (!row || (!emailAccountAccessible(row, context.actorId) && !canAdminShared)) fail('邮箱不存在或当前账号无权使用', 'NOT_FOUND');
+      if (row!.example) fail('示例邮箱没有真实连接', 'PRECONDITION');
       const v = command.payload;
-      if (v.connection !== undefined) { if (!['not_connected', 'connected', 'syncing', 'partial', 'error'].includes(v.connection)) fail('连接状态无效'); row.connection = v.connection; }
-      if (v.credentialSet !== undefined) row.credentialSet = !!v.credentialSet;
-      if (v.lastError !== undefined) row.lastError = v.lastError ? { code: clip(v.lastError.code, 60), message: clip(v.lastError.message, 300), at: isoAt(v.lastError.at, context.now) } : null;
-      if (v.syncStartedAt !== undefined) row.syncStartedAt = v.syncStartedAt ? isoAt(v.syncStartedAt, context.now) : null;
-      if (v.credentialSet === false) { row.connection = 'not_connected'; log(root, context, row.id, `断开邮箱 ${row.address}`); }
-      else if (v.credentialSet === true) log(root, context, row.id, `邮箱 ${row.address} 已通过登录校验并绑定凭据`);
-      return { id: row.id };
+      if (v.connection !== undefined) { if (!['not_connected', 'connected', 'syncing', 'partial', 'error'].includes(v.connection)) fail('连接状态无效'); row!.connection = v.connection; }
+      if (v.credentialSet !== undefined) row!.credentialSet = !!v.credentialSet;
+      if (v.lastError !== undefined) row!.lastError = v.lastError ? { code: clip(v.lastError.code, 60), message: clip(v.lastError.message, 300), at: isoAt(v.lastError.at, context.now) } : null;
+      if (v.syncStartedAt !== undefined) row!.syncStartedAt = v.syncStartedAt ? isoAt(v.syncStartedAt, context.now) : null;
+      const byAdmin = !!row!.ownerId && row!.ownerId !== context.actorId && canAdminShared;
+      if (v.credentialSet === false) { row!.connection = 'not_connected'; log(root, context, row!.id, byAdmin ? `管理员断开共享邮箱 ${row!.address}（接入人 ${row!.ownerName || row!.ownerId}）` : `断开邮箱 ${row!.address}`); }
+      else if (v.credentialSet === true) log(root, context, row!.id, byAdmin ? `管理员为共享邮箱 ${row!.address} 绑定凭据并通过登录校验` : `邮箱 ${row!.address} 已通过登录校验并绑定凭据`);
+      return { id: row!.id };
     }
     case 'email.server.sync': return applySync(root, command.payload, context);
     case 'email.server.state': {
@@ -556,26 +571,48 @@ function saveAccount(root: MistState, payload: { id?: string; input: EmailAccoun
   const transport = transportOf(input.transport);
   const roster = Array.isArray((root as any).members) ? (root as any).members as Array<{ userId: string; name: string }> : [];
   const allowed = new Set([...(Array.isArray((root as any).memberIds) ? (root as any).memberIds : []), ...roster.map(item => item.userId)]);
-  const memberIds = kind === 'personal' ? [] : [...new Set((Array.isArray(input.memberIds) ? input.memberIds : []).map(String))].filter(id => id !== context.actorId);
+  const existing = payload?.id ? root.email.accounts.find(row => row.id === payload.id) : undefined;
+  const canAdminShared = existing?.kind === 'shared' && !existing.example && context.can?.('emails:admin') === true;
+  if (payload?.id && (!existing || (!emailAccountAccessible(existing, context.actorId) && !canAdminShared))) fail('邮箱不存在或当前账号无权使用', 'NOT_FOUND');
+  if (existing && (existing.example || (existing.ownerId !== context.actorId && !canAdminShared))) fail(existing.example ? '示例邮箱不能改为真实邮箱，请新建账号' : '只有接入该邮箱的本人可以修改账号设置', 'FORBIDDEN');
+  if (root.email.accounts.some(row => row.id !== existing?.id && !row.example && !row.removed && row.address === address)) fail('该邮箱已在本公司接入', 'CONFLICT');
+  let nextOwnerId = existing?.ownerId || context.actorId!;
+  if (input.ownerId !== undefined && input.ownerId !== nextOwnerId) {
+    if (!existing || existing.kind !== 'shared' || !canAdminShared) fail('只有邮件管理员可以移交共享邮箱接入人', 'FORBIDDEN');
+    const requestedOwnerId = text(input.ownerId, '接入人', true, 200);
+    if (requestedOwnerId !== context.actorId && !allowed.has(requestedOwnerId)) fail('新接入人必须是本公司的成员', 'NOT_FOUND');
+    nextOwnerId = requestedOwnerId;
+  }
+  if (existing && existing.kind === 'shared' && kind === 'personal' && nextOwnerId !== context.actorId) fail('不能将他人的共享邮箱改为个人邮箱', 'FORBIDDEN');
+  const nextOwnerName = existing && nextOwnerId === existing.ownerId
+    ? existing.ownerName
+    : nextOwnerId === context.actorId
+      ? context.actorName
+      : roster.find(item => item.userId === nextOwnerId)?.name || nextOwnerId;
+  const memberIds = kind === 'personal' ? [] : [...new Set((Array.isArray(input.memberIds) ? input.memberIds : []).map(String))].filter(id => id !== nextOwnerId);
   for (const id of memberIds) if (!allowed.has(id)) fail('共享成员必须是本公司的成员', 'NOT_FOUND');
   const memberNames = memberIds.map(id => roster.find(item => item.userId === id)?.name || id);
-  const existing = payload?.id ? root.email.accounts.find(row => row.id === payload.id) : undefined;
-  if (payload?.id && (!existing || !emailAccountAccessible(existing, context.actorId))) fail('邮箱不存在或当前账号无权使用', 'NOT_FOUND');
-  if (existing && (existing.example || existing.ownerId !== context.actorId)) fail(existing.example ? '示例邮箱不能改为真实邮箱，请新建账号' : '只有接入该邮箱的本人可以修改账号设置', 'FORBIDDEN');
-  if (root.email.accounts.some(row => row.id !== existing?.id && !row.example && row.address === address)) fail('该邮箱已在本公司接入', 'CONFLICT');
   if (existing) {
     // 先比较再写入：收信来源（地址/收信服务器/端口/加密/用户名）变化 → 新代际并清空游标；仅发信设置变化 → 只需重新校验凭据，保留收信游标与历史。
     const before = existing.transport, sourceChanged = imapSourceKey(existing.address, before) !== imapSourceKey(address, transport);
     const smtpChanged = !before || before.smtpHost !== transport.smtpHost || before.smtpPort !== transport.smtpPort || before.smtpSecure !== transport.smtpSecure;
+    const ownerChanged = existing.ownerId !== nextOwnerId, oldOwnerName = existing.ownerName || existing.ownerId || '未指定';
+    const adminManaged = existing.ownerId !== context.actorId && canAdminShared;
     const rebind = sourceChanged || smtpChanged, kept = root.email.messages.filter(row => row.accountId === existing.id && !row.example).length;
-    Object.assign(existing, { address, displayName, kind, memberIds, memberNames, aliases, signature, transport });
+    Object.assign(existing, { address, displayName, kind, ownerId: nextOwnerId, ownerName: nextOwnerName, memberIds, memberNames, aliases, signature, transport });
     if (rebind) Object.assign(existing, { credentialSet: false, connection: 'not_connected', lastError: null });
     if (sourceChanged) Object.assign(existing, { sourceGeneration: (existing.sourceGeneration || 1) + 1, folders: [], failedFolders: [], lastSyncAt: null, syncStartedAt: null });
-    log(root, context, existing.id, sourceChanged ? `更换邮箱 ${address} 的收信来源，需要重新校验凭据；将从新来源重新同步，已同步的 ${kept} 封邮件保留` : rebind ? `修改邮箱 ${address} 的发信设置，需要重新校验凭据（收信同步进度保留）` : `更新邮箱 ${address} 的设置`);
+    const baseLog = sourceChanged
+      ? `更换邮箱 ${address} 的收信来源，需要重新校验凭据；将从新来源重新同步，已同步的 ${kept} 封邮件保留`
+      : rebind ? `修改邮箱 ${address} 的发信设置，需要重新校验凭据（收信同步进度保留）` : `更新邮箱 ${address} 的设置`;
+    const auditText = ownerChanged
+      ? `管理员移交共享邮箱 ${address} 管理权：${oldOwnerName}→${nextOwnerName}${rebind ? `；${baseLog}` : ''}`
+      : adminManaged ? `管理员维护共享邮箱：${baseLog}` : baseLog;
+    log(root, context, existing.id, auditText);
     return { id: existing.id };
   }
   const id = context.id();
-  root.email.accounts.push({ id, address, displayName, kind, ownerId: context.actorId, ownerName: context.actorName, memberIds, memberNames, aliases, signature, transport, connection: 'not_connected', credentialSet: false, lastError: null, lastSyncAt: null, failedFolders: [], folders: [], syncStartedAt: null, sourceGeneration: 1, example: false });
+  root.email.accounts.push({ id, address, displayName, kind, ownerId: nextOwnerId, ownerName: nextOwnerName, memberIds, memberNames, aliases, signature, transport, connection: 'not_connected', credentialSet: false, lastError: null, lastSyncAt: null, failedFolders: [], folders: [], syncStartedAt: null, sourceGeneration: 1, example: false });
   log(root, context, id, `接入${kind === 'shared' ? '共享' : '个人'}邮箱 ${address}（待校验凭据）`);
   return { id };
 }
@@ -650,7 +687,7 @@ function applySync(root: MistState, payload: Extract<EmailCommand, { type: 'emai
     const row: EmailMessage = {
       id, accountId: owner.id, folder: m.folder, threadId: parent?.threadId || id, from: addressRow(m.from), to: (Array.isArray(m.to) ? m.to : []).slice(0, 100).map(addressRow), cc: (Array.isArray(m.cc) ? m.cc : []).slice(0, 100).map(addressRow),
       subject: clip(m.subject, 300) || '（无主题）', body: clip(m.body, 100000), at: isoAt(m.at, context.now), attachments, read: m.folder === 'sent' ? true : !!m.read, starred: !!m.starred, important: false, remoteState: {folder:m.folder,read:m.folder === 'sent' || !!m.read,starred:!!m.starred},
-      category: { label: '', source: 'none', detail: '未配置分类规则' }, extracted: [], links: [], followUpTaskIds: [], submissions: [], example: false, remote, source: generation, ...(messageId ? { messageId } : {}), ...(m.inReplyTo ? { inReplyTo: clip(m.inReplyTo, 300) } : {}),
+      category: { label: '', source: 'none', detail: '未配置分类规则' }, extracted: [], links: [], followUpTaskIds: [], submissions: [], example: false, remote, source: generation, ...(messageId ? { messageId } : {}), ...(m.inReplyTo ? { inReplyTo: clip(m.inReplyTo, 300) } : {}), ...(refs.length ? { references: [...new Set(refs)].slice(-20) } : {}),
     };
     root.email.messages.push(row); mine.push(row); added++;
   }

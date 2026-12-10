@@ -4,7 +4,7 @@ import type { EmailTransport } from '../../shared/mistEmail';
 
 const connect = vi.hoisted(() => vi.fn());
 vi.mock('imap-simple', () => ({ default: { connect } }));
-import { imapSmtpTransport, MAIL_FETCH_MAX_BYTES } from './transport';
+import { imapSmtpTransport, MAIL_FETCH_MAX_BYTES, retryPreDataConnect } from './transport';
 
 const config = { imapHost: 'mail.example.test', imapPort: 993, imapSecure: true } as EmailTransport;
 function connection(sizes: Record<number, number>, chunks = 1) {
@@ -57,23 +57,83 @@ describe('IMAP raw receive resource budget', () => {
     await expect(session.move!(1,'Archive')).rejects.toMatchObject({code:'ECONNRESET'});
     expect(imap.listenerCount('end')).toBe(0);expect(imap.listenerCount('close')).toBe(0);
   });
-  it('rejects an oversized advertised message before fetching its body', async () => {
+  it('returns an omitted placeholder for an oversized advertised message without fetching its body', async () => {
     const f = connection({ 1: MAIL_FETCH_MAX_BYTES + 1 });
     const session = await imapSmtpTransport.imap(config, { password: 'test' } as any, false);
-    await expect(session.fetch([1])).rejects.toMatchObject({ code: 'MAIL_MESSAGE_TOO_LARGE' });
+    const rows = await session.fetch([1]);
+    expect(rows).toEqual([expect.objectContaining({ uid: 1, raw: Buffer.alloc(0), size: MAIL_FETCH_MAX_BYTES + 1, omitted: expect.stringContaining('64MiB') })]);
     expect(f.calls).toEqual([{ ids: [1], options: { size: true, markSeen: false } }]);
   });
-  it('fetches only a bounded UID prefix and leaves later messages for the next run', async () => {
-    const f = connection({ 1: 40 * 1024 * 1024, 2: 40 * 1024 * 1024 });
+  it('interleaves oversized placeholders without skipping unfetched normal UIDs', async () => {
+    const f = connection({ 1: MAIL_FETCH_MAX_BYTES + 10, 2: 1024 });
     const session = await imapSmtpTransport.imap(config, { password: 'test' } as any, false);
-    expect((await session.fetch([1, 2])).map(row => row.uid)).toEqual([1]);
+    const rows = await session.fetch([1, 2]);
+    expect(rows.map(r => r.uid)).toEqual([1, 2]);
+    expect(rows[0].omitted).toContain('64MiB');
+    expect(rows[1].omitted).toBeUndefined();
+    expect(f.calls[1].ids).toEqual([2]);
+  });
+  it('fetches only a bounded UID prefix and leaves later messages for the next run', async () => {
+    const f = connection({ 1: 40 * 1024 * 1024, 2: 40 * 1024 * 1024, 3: MAIL_FETCH_MAX_BYTES + 1 });
+    const session = await imapSmtpTransport.imap(config, { password: 'test' } as any, false);
+    expect((await session.fetch([1, 2, 3])).map(row => row.uid)).toEqual([1]);
     expect(f.calls[1].ids).toEqual([1]);
   });
-  it('enforces actual stream bytes even when a server advertises a false size', async () => {
+  it('enforces actual stream bytes even when a server advertises a false size, destroys socket and returns omitted placeholder', async () => {
     const f = connection({ 1: 1 }, 65);
     const session = await imapSmtpTransport.imap(config, { password: 'test' } as any, false);
-    await expect(session.fetch([1])).rejects.toMatchObject({ code: 'MAIL_MESSAGE_TOO_LARGE' });
+    const rows = await session.fetch([1]);
+    expect(rows).toEqual([expect.objectContaining({ uid: 1, raw: Buffer.alloc(0), omitted: expect.stringContaining('64MiB') })]);
     expect(f.destroy).toHaveBeenCalledOnce();
+  });
+  it('rejects all disconnected IMAP operations cleanly and removes listeners', async () => {
+    const makeImap = () => Object.assign(new EventEmitter(), {
+      search: () => queueMicrotask(() => imap.emit('end')),
+      fetch: () => { const f = new EventEmitter(); queueMicrotask(() => imap.emit('close')); return f; },
+      destroy: vi.fn(),
+    });
+    let imap = makeImap();
+    connect.mockResolvedValue({
+      imap,
+      getBoxes: () => new Promise(() => queueMicrotask(() => imap.emit('end'))),
+      openBox: () => new Promise(() => queueMicrotask(() => imap.emit('close'))),
+      append: () => new Promise(() => queueMicrotask(() => imap.emit('end'))),
+    });
+    const session = await imapSmtpTransport.imap(config, { password: 'test' } as any, false);
+    await expect(session.folders()).rejects.toMatchObject({ code: 'ECONNRESET' });
+    await expect(session.open('INBOX')).rejects.toMatchObject({ code: 'ECONNRESET' });
+    await expect(session.uidsAfter(0)).rejects.toMatchObject({ code: 'ECONNRESET' });
+    await expect(session.hasMessageId('<a@b>')).rejects.toMatchObject({ code: 'ECONNRESET' });
+    await expect(session.metadata!([1])).rejects.toMatchObject({ code: 'ECONNRESET' });
+    await expect(session.append('Sent', Buffer.from('x'))).rejects.toMatchObject({ code: 'ECONNRESET' });
+    await expect(session.fetch([1])).rejects.toMatchObject({ code: 'ECONNRESET' });
+    expect(imap.listenerCount('end')).toBe(0);
+    expect(imap.listenerCount('close')).toBe(0);
+    expect(imap.listenerCount('error')).toBe(0);
+  });
+  it('retries transient pre-DATA connect failures and never retries send-stage or auth failures', async () => {
+    let attempts = 0;
+    const ok = await retryPreDataConnect(async () => {
+      attempts++;
+      if (attempts < 3) throw Object.assign(new Error('reset'), { code: 'ECONNRESET', mailStage: 'connect' });
+      return 'connected';
+    }, { requirePreDataStage: true, delaysMs: [1, 1] });
+    expect(ok).toBe('connected');
+    expect(attempts).toBe(3);
+
+    let sendAttempts = 0;
+    await expect(retryPreDataConnect(async () => {
+      sendAttempts++;
+      throw Object.assign(new Error('dropped during DATA'), { code: 'ECONNRESET', mailStage: 'send' });
+    }, { requirePreDataStage: true, delaysMs: [1, 1] })).rejects.toMatchObject({ mailStage: 'send' });
+    expect(sendAttempts).toBe(1);
+
+    let authAttempts = 0;
+    await expect(retryPreDataConnect(async () => {
+      authAttempts++;
+      throw Object.assign(new Error('bad password'), { code: 'EAUTH', mailStage: 'connect' });
+    }, { requirePreDataStage: true, delaysMs: [1, 1] })).rejects.toMatchObject({ code: 'EAUTH' });
+    expect(authAttempts).toBe(1);
   });
   it('skips concurrently deleted UIDs but rejects missing size metadata for an existing UID', async () => {
     connection({ 2: Number.NaN });

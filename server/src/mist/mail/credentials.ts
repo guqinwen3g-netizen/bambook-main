@@ -5,6 +5,25 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID }
 /** 邮箱登录凭据：只写入服务端私有目录（目录 0700、文件 0600），不进入公司状态、接口响应、仓库或日志。 */
 export type MistMailSecret = { username: string; password: string };
 const ID = /^[A-Za-z0-9-]{1,120}$/;
+const KNOWN_PUBLIC_KEYS = new Set([
+  'change-me-in-production-at-least-32-chars',
+  'replace-with-a-long-random-secret',
+  'replace-me',
+  'secret',
+  'changeme',
+  'test-only-mail-public-host-key-32-characters',
+]);
+const WEAK_PLACEHOLDER_KEY = /(?:replace[-_ ]?with|change[-_ ]?me|placeholder|example[-_ ]?key|your[-_ ]?secret|test[-_ ]?only|default[-_ ]?key|dummy[-_ ]?key)/i;
+
+function isWeakCredentialKey(raw: string): boolean {
+  const key = raw.trim();
+  if (key.length < 32) return true;
+  if (KNOWN_PUBLIC_KEYS.has(key.toLowerCase())) return true;
+  if (WEAK_PLACEHOLDER_KEY.test(key)) return true;
+  // Require reasonable character diversity so repeated-character placeholders like "x".repeat(32) are rejected.
+  if (new Set(key).size < 8) return true;
+  return false;
+}
 
 export class MistMailCredentials {
   readonly root: string;
@@ -16,7 +35,10 @@ export class MistMailCredentials {
   }
   private seal(value: MistMailSecret) {
     const plain = Buffer.from(JSON.stringify({ v: 1, ...value }));
-    if (!this.key) return JSON.stringify({ v: 1, plain: plain.toString('base64') });
+    if (!this.key) {
+      if (this.env.NODE_ENV === 'production') throw Object.assign(new Error('生产环境禁止明文保存邮箱凭据'), { code: 'MAIL_CREDENTIAL_STORE_UNAVAILABLE' });
+      return JSON.stringify({ v: 1, plain: plain.toString('base64') });
+    }
     const iv = randomBytes(12), cipher = createCipheriv('aes-256-gcm', createHash('sha256').update(this.key).digest(), iv);
     const data = Buffer.concat([cipher.update(plain), cipher.final()]);
     return JSON.stringify({ v: 1, iv: iv.toString('base64'), tag: cipher.getAuthTag().toString('base64'), data: data.toString('base64') });
@@ -24,9 +46,13 @@ export class MistMailCredentials {
   private open(raw: string): MistMailSecret | null {
     const value = JSON.parse(raw);
     let plain: Buffer;
-    if (typeof value.plain === 'string') plain = Buffer.from(value.plain, 'base64');
-    else {
-      if (!this.key) return null;
+    if (typeof value.plain === 'string') {
+      if (this.env.NODE_ENV === 'production') {
+        throw Object.assign(new Error('生产环境禁止读取历史明文邮箱凭据，请重新绑定'), { code: 'MAIL_CREDENTIAL_PLAIN_FORBIDDEN' });
+      }
+      plain = Buffer.from(value.plain, 'base64');
+    } else {
+      if (!this.key) throw Object.assign(new Error('缺少邮箱凭据解密密钥'), { code: 'MAIL_CREDENTIAL_KEY_MISSING' });
       const decipher = createDecipheriv('aes-256-gcm', createHash('sha256').update(this.key).digest(), Buffer.from(value.iv, 'base64'));
       decipher.setAuthTag(Buffer.from(value.tag, 'base64'));
       plain = Buffer.concat([decipher.update(Buffer.from(value.data, 'base64')), decipher.final()]);
@@ -37,20 +63,22 @@ export class MistMailCredentials {
   /** Production must not keep a reversible plain copy, nor store passwords inside a release directory that each deploy replaces. */
   static productionProblem(env: NodeJS.ProcessEnv = process.env): string | null {
     if (env.NODE_ENV !== 'production') return null;
-    if (!env.MIST_MAIL_CREDENTIAL_KEY || env.MIST_MAIL_CREDENTIAL_KEY.length < 32) return '服务器未配置邮箱凭据加密密钥（MIST_MAIL_CREDENTIAL_KEY，至少 32 位）';
+    const key = typeof env.MIST_MAIL_CREDENTIAL_KEY === 'string' ? env.MIST_MAIL_CREDENTIAL_KEY.trim() : '';
+    if (!key || key.length < 32) return '服务器未配置邮箱凭据加密密钥（MIST_MAIL_CREDENTIAL_KEY，至少 32 位）';
+    if (isWeakCredentialKey(key)) return '邮箱凭据加密密钥过弱或仍为公开占位值（MIST_MAIL_CREDENTIAL_KEY）';
     if (!env.MIST_MAIL_CREDENTIAL_DIR) return '服务器未配置邮箱凭据持久目录（MIST_MAIL_CREDENTIAL_DIR）';
     return null;
   }
   async save(workspaceId: string, accountId: string, secret: MistMailSecret) {
-    const problem = MistMailCredentials.productionProblem(this.env);
+    const problem = MistMailCredentials.productionProblem({ ...this.env, ...(this.key !== undefined ? { MIST_MAIL_CREDENTIAL_KEY: this.key } : {}) });
     if (problem) { console.error('[mail-credentials]', problem); throw Object.assign(new Error(problem), { code: 'MAIL_CREDENTIAL_STORE_UNAVAILABLE' }); }
     const { dir, file } = this.file(workspaceId, accountId);
     try {
-    await fs.mkdir(dir, { recursive: true, mode: 0o700 });
-    const temporary = path.join(dir, `.${randomUUID()}.tmp`);
-    const handle = await fs.open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
-    try { await handle.writeFile(this.seal(secret)); await handle.sync(); } finally { await handle.close(); }
-    await fs.rename(temporary, file);
+      await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+      const temporary = path.join(dir, `.${randomUUID()}.tmp`);
+      const handle = await fs.open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+      try { await handle.writeFile(this.seal(secret)); await handle.sync(); } finally { await handle.close(); }
+      await fs.rename(temporary, file);
     } catch (error: any) {
       // Log only the filesystem code; the path and secret never leave the server process.
       console.error('[mail-credentials] save failed', error?.code || 'UNKNOWN');
@@ -61,7 +89,15 @@ export class MistMailCredentials {
     const { file } = this.file(workspaceId, accountId);
     let handle;
     try { handle = await fs.open(file, constants.O_RDONLY | constants.O_NOFOLLOW); } catch (error: any) { if (error?.code === 'ENOENT') return null; throw error; }
-    try { return this.open(await handle.readFile('utf8')); } catch { return null; } finally { await handle.close(); }
+    try {
+      return this.open(await handle.readFile('utf8'));
+    } catch (error: any) {
+      const code = typeof error?.code === 'string' && error.code ? error.code : 'MAIL_CREDENTIAL_DECRYPT_FAILED';
+      console.warn('[mail-credentials] load failed', { workspaceId, accountId, code });
+      return null;
+    } finally {
+      await handle.close();
+    }
   }
   async remove(workspaceId: string, accountId: string) {
     const { file } = this.file(workspaceId, accountId);

@@ -82,3 +82,26 @@ it('clears a failed status read when the user successfully checks again', async 
   await act(async () => getByRole(host, 'button', { name: '核对状态' }).click()); await flush();
   expect(queryByText(host, '收件状态读取失败')).toBeNull();
 });
+it('refreshes receiving list before enabling a newly bound account via ensureEnabled', async () => {
+  let latestControl!: ReturnType<typeof useMailReceiving>;
+  let bound = false;
+  seam.api.mockImplementation(async (_url: string, init: any) => {
+    if (init?.method === 'PUT') {
+      const body = JSON.parse(init.body);
+      return { item: { ...row(true), accountId: 'account-new', version: 1, lastChangeId: body.requestId } };
+    }
+    return { serviceAvailable: true, items: bound ? [{ ...row(false), accountId: 'account-new', version: 2 }] : [] };
+  });
+  function Probe() { latestControl = useMailReceiving([]); return <MistRoot><div /></MistRoot>; }
+  act(() => root.render(<Probe />));
+  await flush();
+  expect(latestControl.page.items).toEqual([]);
+  bound = true;
+  let enabled = false;
+  await act(async () => { enabled = await latestControl.ensureEnabled({ id: 'account-new', displayName: '新邮箱', sourceGeneration: 1 }); });
+  expect(enabled).toBe(true);
+  const put = seam.api.mock.calls.find(([, init]) => init?.method === 'PUT');
+  expect(put).toBeDefined();
+  expect(put![0]).toContain('/accounts/account-new/receiving');
+  expect(JSON.parse(put![1].body)).toMatchObject({ enabled: true, version: 2, sourceGeneration: 1 });
+});
