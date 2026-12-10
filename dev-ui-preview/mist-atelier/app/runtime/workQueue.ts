@@ -1,12 +1,11 @@
-import { sampleLoanRemaining } from '../../../../server/src/shared/mistFulfillment';
 import { uiText, ui, localizedPageTitle } from '../../../../services/interfaceLanguage';
-import { isActiveMistInvoice, isPendingFinanceMistInvoice, mistFxLockUsage, mistMoneyMinor, MIST_LOGISTICS_DUTY, type MistState, type MistTarget, type MistTask } from '../../../../server/src/shared/mistWorkspace';
+import { addBusinessDays, isActiveMistInvoice, isPendingFinanceMistInvoice, mistFxLockUsage, mistMoneyMinor, MIST_LOGISTICS_DUTY, pendingEscalation, pendingWeeklyArchive, sampleLoanRemaining } from '../../../../server/src/shared/mistWorkspacePure';
+import type { MistState, MistTarget, MistTask } from '../../../../server/src/shared/mistWorkspace';
 import type { MistReview } from './reviews';
-import { addBusinessDays, pendingWeeklyArchive } from '../../../../server/src/shared/mistTeam';
 import { shipmentStage } from './shipmentStage';
 import { advanceBalances } from '../../../../server/src/shared/mistOrderFunding';
 import { financeReceiptDisplay } from './financeReceiptDisplay';
-import { materialDeliveryRows, materialReceiverIds } from '../../../../server/src/shared/mistInternalFabric';
+import { materialDeliveryRows, materialReceiverIds } from '../../../../server/src/shared/mistInternalFabricRead';
 import { developmentVersionSamples } from '../../../../server/src/shared/mistDevelopmentSamples';
 import { disposalReviewBlocker, financialDisposalViews, type FinancialDisposalView, SETTLEMENT_SCOPES, PAYMENT_REQUEST_SCOPES, settlementReceipts, purchaseRequiresSettlementLink, shortClosureBlocker, purchasePrepaymentReadback, payableBills, billRequestedUnpaidMinor, prepaymentPlans } from '../../../../server/src/shared/mistPayables';
 import { MIST_FINANCE_SCOPES } from '../../../../server/src/shared/mistFinancePermissions';
@@ -14,7 +13,6 @@ import { businessDate } from './businessClock';
 import { quotationPendingLines } from '../../../../server/src/shared/mistQuotationLineConversion';
 import { calendarVisibleTo, expandRepeats } from './derivedCalendar';
 import { dueReportSchedules, REPORT_SCHEDULE_KINDS } from '../../../../server/src/shared/mistReportSchedules';
-import { pendingEscalation } from '../../../../server/src/shared/mistRisk';
 
 type CanRead = (view: string) => boolean;
 export type MistWorkSource = 'review' | 'agent' | 'qc' | 'shipping' | 'finance' | 'report' | 'material' | 'task' | 'calendar';

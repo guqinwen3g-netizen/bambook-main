@@ -22,7 +22,7 @@ function filed() {
   state.exportRebate = { rates: [], claims: [] }; state.payables!.bills = [];
   const order = state.orders.find(o => o.code === 'SO-G-2026-017')!, line = state.orderLines.find(l => l.orderId === order.id)!;
   const customs = state.fulfillment.customs.find(c => state.fulfillment.shipments.find(s => s.id === c.shipmentId)?.state === 'departed')!;
-  const po = { ...state.fulfillment.purchases[0], id: 'po-017', code: 'PC-017', orderId: order.id, lineId: line.id, kind: 'finished' as const, state: 'approved' as const };
+  const po = { ...state.fulfillment.purchases[0], id: 'po-017', code: 'PC-017', orderId: order.id, lineId: line.id, kind: 'finished' as const, state: 'approved' as const, quantity: 500 };
   state.fulfillment.purchases.push(po);
   state.files.push({ id: 'vat-original', name: 'vat.pdf', mimeType: 'application/pdf', size: 10, storageKey: 'test/vat', createdAt: ctx.now } as any);
   state.payables!.bills.push({ invoiceType: 'vat-special', id: 'b1', code: 'AP-b1', supplierId: po.supplierId, supplier: po.supplier, invoiceNo: '0451001', invoiceDate: '2026-10-10', currency: 'CNY', amount: 113000, taxAmount: 13000, taxRate: '13%',

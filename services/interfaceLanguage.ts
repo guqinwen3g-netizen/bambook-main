@@ -1,7 +1,6 @@
 import React from 'react';
-import { readDevice, useDevice } from './devicePreferences';
-import english from './locales/en-US.json';
-import { reviewedEnglish } from './locales/en-US-reviewed';
+import { readDevice, useDevice, writeDevice } from './devicePreferences';
+import type { EnglishBundle } from './locales/en-US-bundle';
 
 export type InterfaceLocale = 'zh-CN' | 'en-US';
 function systemLocale(): InterfaceLocale {
@@ -9,23 +8,53 @@ function systemLocale(): InterfaceLocale {
   const language = navigator.languages?.[0] || navigator.language;
   return /^zh(?:[-_]|$)/i.test(language) ? 'zh-CN' : 'en-US';
 }
+
 /** Resolve the local preference before formatting dates or sending it to AI. */
 export function interfaceLocale(): InterfaceLocale {
   const preference = readDevice('locale');
   return preference === 'system' ? systemLocale() : preference;
 }
-const catalogue: Record<string, string> = { ...english, ...reviewedEnglish };
-const patterns = Object.entries(catalogue).filter(([key]) => /\{\d+\}/.test(key))
-  .sort(([a], [b]) => b.replace(/\{\d+\}/g, '').length - a.replace(/\{\d+\}/g, '').length)
-  .map(([key, value]) => {
-  const slots: number[] = [];
-  const expression = key.split(/(\{\d+\})/).map(part => {
-    if (/^\{\d+\}$/.test(part)) { slots.push(Number(part.slice(1, -1))); return '([\\s\\S]*?)'; }
-    return part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  }).join('');
-  return { expression: new RegExp('^' + expression + '$'), value, slots };
-});
+
+let englishBundle: EnglishBundle | null = null;
+let pendingLoad: Promise<void> | null = null;
+let bundleVersion = 0;
+const listeners = new Set<() => void>();
 const cache = new Map<string, string>();
+
+const subscribeBundle = (listener: () => void) => {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+};
+const getBundleVersion = () => bundleVersion;
+
+export function isEnglishCatalogueLoaded(): boolean {
+  return englishBundle !== null;
+}
+
+/** Single-flight idempotent loader for the English UI catalogue; zero cost in zh-CN mode. */
+export function ensureEnglishCatalogue(): Promise<void> {
+  if (englishBundle) return Promise.resolve();
+  if (!pendingLoad) {
+    pendingLoad = import('./locales/en-US-bundle')
+      .then(mod => {
+        englishBundle = mod.getEnglishBundle();
+        cache.clear();
+        bundleVersion += 1;
+        for (const notify of listeners) notify();
+      })
+      .catch(error => {
+        pendingLoad = null;
+        throw error;
+      });
+  }
+  return pendingLoad;
+}
+
+/** Update device locale preference and kick off English bundle loading if needed. */
+export function setInterfaceLanguage(preference: 'system' | InterfaceLocale): void {
+  writeDevice('locale', preference);
+  if (interfaceLocale() === 'en-US') void ensureEnglishCatalogue().catch(() => {});
+}
 
 export function localizedPageTitle(title: string): string {
   return title.split(' · ').map(uiText).join(' · ');
@@ -34,6 +63,11 @@ export function localizedPageTitle(title: string): string {
 /** Translate interface copy only. Call sites must keep business content and form values intact. */
 export function uiText<T>(source: T): T {
   if (typeof source !== 'string' || interfaceLocale() !== 'en-US') return source;
+  if (!englishBundle) {
+    void ensureEnglishCatalogue().catch(() => {});
+    return source;
+  }
+  const { catalogue, patterns } = englishBundle;
   const key = source.trim();
   let translated = catalogue[key] ?? cache.get(key);
   if (translated === undefined) for (const pattern of patterns) {
@@ -51,12 +85,17 @@ export function uiText<T>(source: T): T {
 /** Whole-sentence interpolation keeps record names and numbers outside the catalogue. */
 export function ui(strings: TemplateStringsArray, ...values: unknown[]): string {
   const key = strings.reduce((text, part, i) => text + (i ? `{${i - 1}}` : '') + part, '');
-  const translated = interfaceLocale() === 'en-US' ? catalogue[key] ?? key : key;
+  let translated = key;
+  if (interfaceLocale() === 'en-US') {
+    if (englishBundle) translated = englishBundle.catalogue[key] ?? key;
+    else void ensureEnglishCatalogue().catch(() => {});
+  }
   return translated.replace(/\{(\d+)\}/g, (_, index) => String(values[Number(index)] ?? ''));
 }
 
 export function useInterfaceLanguage() {
   const preference = useDevice('locale');
+  React.useSyncExternalStore(subscribeBundle, getBundleVersion, getBundleVersion);
   const [deviceLocale, setDeviceLocale] = React.useState(systemLocale);
   React.useEffect(() => {
     const update = () => setDeviceLocale(systemLocale());
@@ -64,6 +103,9 @@ export function useInterfaceLanguage() {
     return () => window.removeEventListener('languagechange', update);
   }, []);
   const locale = preference === 'system' ? deviceLocale : preference;
-  React.useEffect(() => { document.documentElement.lang = locale; }, [locale]);
+  React.useEffect(() => {
+    document.documentElement.lang = locale;
+    if (locale === 'en-US' && !englishBundle) void ensureEnglishCatalogue().catch(() => {});
+  }, [locale]);
   return locale;
 }

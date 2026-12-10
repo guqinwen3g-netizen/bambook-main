@@ -1,6 +1,6 @@
 import type { MistState } from '../../../../server/src/shared/mistWorkspace';
 import type { FulfillmentShipment } from '../../../../server/src/shared/mistFulfillment';
-import { isDomesticShipment } from '../../../../server/src/shared/mistDomesticTrade';
+import { isDomesticShipmentPure as isDomesticShipment } from '../../../../server/src/shared/mistWorkspacePure';
 
 export type ShipmentStage = 'intake' | 'returned' | 'logistics' | 'business' | 'departure' | 'departed' | 'cancelled';
 /** Explicit batch handoffs start logistics work at acceptance; logistics returns go back to business until re-submitted. */

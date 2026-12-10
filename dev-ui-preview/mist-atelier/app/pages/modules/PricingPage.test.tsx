@@ -88,3 +88,26 @@ it('requires a deviation reason below standard and freezes the version on the sa
 it('offers the registered month-end USD rate without guessing one',async()=>{store.value.state.fxPeriodRates=[{id:'fx',code:'FX',month:today().slice(0,7),currency:'USD',rate:'7.1234',source:'人民银行中间价',createdAt:'',actor:''}];render();field('来源订单 / 报价','o:order');await click(`填入 ${today().slice(0,7)} 月末汇率 7.1234`);expect((getByLabelText(host,/^汇率 CNY \/ USD/) as HTMLInputElement).value).toBe('7.1234');});
 it('lets pricing admins add a parameter version from the standard parameters tab',async()=>{route={view:'pricing',section:'params'};render();field('标准成本加成率','22.5');field('标准佣金率','4');field('参数调整原因','原料上涨');await click('保存参数版本');expect(store.value.run).toHaveBeenCalledWith({type:'platform.pricingParams.set',payload:{family:'garment',profitMargin:'22.5',commissionRate:'4',effectiveFrom:today(),reason:'原料上涨'}});expect(store.value.state.platform.pricingParams[0]).toMatchObject({version:1,profitMargin:22.5,commissionRate:4});expect(host.querySelector('[data-params-current="garment"]')?.textContent).toContain('加成 22.5%');});
 it('keeps standard parameters read-only without pricing admin',()=>{store.write=false;route={view:'pricing',section:'params'};render();expect((getByRole(host,'button',{name:'保存参数版本'}) as HTMLButtonElement).disabled).toBe(true);expect(host.textContent).toContain('仅管理层（定价管理权限）可修改标准参数');});
+it('masks approved purchase commitments in order cost sources without reports:admin permission',()=>{
+ store.value.state.fulfillment.purchases=[{id:'po-1',orderId:'order',quantity:10,price:25,currency:'CNY',state:'approved'}] as any;
+ route.section='orders';
+ render();
+ expect(getByRole(host,'table',{name:'订单成本来源'}).textContent).toContain('250.00 CNY');
+ store.write=false;
+ render();
+ const tableText=getByRole(host,'table',{name:'订单成本来源'}).textContent!;
+ expect(tableText).not.toContain('250.00 CNY');
+ expect(tableText).toContain('已隐藏');
+});
+it('shows standard parameter and month-end FX quick-fill bar when pricing a quotation line',async()=>{
+ standard(18,3);
+ store.value.state.fxPeriodRates=[{id:'fx',code:'FX',month:today().slice(0,7),currency:'USD',rate:'7.1500',source:'人民银行中间价',createdAt:'',actor:''}];
+ store.value.state.market.quotations=[{id:'q1',code:'QT-001',currency:'USD',customerId:'customer',status:'Draft',lines:[{id:'l1',style:'ST-1',name:'外套',qty:'100',unit:'件',family:'garment'}]}];
+ render();
+ field('来源订单 / 报价','q:q1:l1');
+ const bar=host.querySelector('[data-pricing-standard]');
+ expect(bar).toBeTruthy();
+ expect(bar!.textContent).toContain('成衣标准参数 V1');
+ await click(`填入 ${today().slice(0,7)} 月末汇率 7.1500`);
+ expect((getByLabelText(host,/^汇率 CNY \/ USD/) as HTMLInputElement).value).toBe('7.1500');
+});

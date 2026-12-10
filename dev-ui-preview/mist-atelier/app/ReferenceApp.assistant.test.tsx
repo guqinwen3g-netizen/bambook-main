@@ -104,4 +104,38 @@ it('immediately re-renders sidebar navigation labels and team selector when swit
   expect(sidebar.textContent).toContain('全部小组');
 });
 
+it('links known record codes in drawer replies and closes the drawer on navigation', async () => {
+  bridge.fetch.mockResolvedValue(response({ mode: 'read_only', text: '请核对订单 SO-ONE 的交期。', revision: 2, sources: [] }));
+  await mount();
+  const drawer = await open();
+  await send('查一下订单');
+  await act(async () => { await import('./pages/modules/XiaozhuMarkdown'); });
+  const link = getByRole(drawer, 'button', { name: 'SO-ONE' });
+  await click(link);
+  expect(queryByRole(document.body, 'dialog', { name: uiText('小竹') })).toBeNull();
+  expect(new URLSearchParams(location.search).get('view')).toBe('orders/detail');
+  expect(new URLSearchParams(location.search).get('id')).toBe('order-a');
+});
+
+it.each([
+  { view: 'crm', id: 'cust-1', expectedId: 'customers:cust-1', expectedLabel: 'Maison Lune' },
+  { view: 'procurement', id: 'po-1', expectedId: 'purchases:po-1', expectedLabel: 'PO-2026-001' },
+  { view: 'shipments', id: 'sh-1', expectedId: 'shipments:sh-1', expectedLabel: 'SHP-2026-001' },
+  { view: 'development/detail', id: 'dev-1', expectedId: 'developments:dev-1', expectedLabel: 'DVI-2026-001 精纺羊毛大衣' },
+])('supports citing current $view source in the drawer', async ({ view, id, expectedId, expectedLabel }) => {
+  const ws = workspace();
+  ws.state.customers.push({ id: 'cust-1', code: 'CUS-001', name: 'Maison Lune' } as any);
+  ws.state.fulfillment.purchases.push({ id: 'po-1', code: 'PO-2026-001' } as any);
+  ws.state.fulfillment.shipments.push({ id: 'sh-1', code: 'SHP-2026-001' } as any);
+  ws.state.devs.push({ id: 'dev-1', code: 'DVI-2026-001', name: '精纺羊毛大衣', stage: 1, state: '开发计划' } as any);
+  bridge.workspace = ws;
+  history.replaceState(null, '', `/?intro=0&theme=light&view=${encodeURIComponent(view)}&id=${encodeURIComponent(id)}`);
+  bridge.fetch.mockResolvedValue(response({ mode: 'read_only', text: '已核对。', revision: 2, sources: [{ id: expectedId, entityId: id, label: expectedLabel, view }] }));
+  await mount();
+  const drawer = await open();
+  await click(getByRole(drawer, 'button', { name: `引用当前来源：${expectedLabel}` }));
+  await send('请核对当前记录');
+  expect(JSON.parse(bridge.fetch.mock.calls[0][1].body).sourceIds).toEqual([expectedId]);
+});
+
 function readLocalPreference(){return JSON.parse(localStorage.getItem('bambook.device.locale')!);}

@@ -271,9 +271,19 @@ describe('人事管理', () => {
     await render(HrOrganizationPage,'hr');await openDepartment();await click('修改部门');const caption=[...document.querySelectorAll('.mist-field-label')].find(e=>e.textContent==='业务属性')!,field=caption.closest('.mist-field')!,first=field.querySelector('input[type="checkbox"]') as HTMLInputElement;
     expect([...first.labels!].map(l=>l.textContent?.trim())).toEqual(['面料业务']);expect(field.getAttribute('role')).toBe('group');expect(document.getElementById(field.getAttribute('aria-labelledby')!)?.textContent).toBe('业务属性');const checked=first.checked;await act(async()=> (caption as HTMLElement).click());expect(first.checked).toBe(checked);
   });
-  it('restores focus to the department edit trigger after closing the top editor with Escape',async()=>{
-    await render(HrOrganizationPage,'hr');await openDepartment();const trigger=[...document.querySelectorAll('button')].find(b=>b.textContent==='修改部门')!;act(()=>trigger.focus());await click('修改部门');
-    await act(async()=>document.activeElement!.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true})));expect(document.activeElement).toBe(trigger);expect(trigger.isConnected).toBe(true);expect(bridge.calls.some(c=>c.method==='PATCH')).toBe(false);
+  it('closes the underlying department drawer before opening the edit drawer and returns on Escape without double stacking',async()=>{
+    await render(HrOrganizationPage,'hr');await openDepartment();expect(document.querySelectorAll('.mist-drawer')).toHaveLength(1);
+    await click('修改部门');expect(document.querySelectorAll('.mist-drawer')).toHaveLength(1);
+    await act(async()=>document.activeElement!.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true})));
+    expect(document.querySelectorAll('.mist-drawer')).toHaveLength(1);
+    expect([...document.querySelectorAll('button')].some(b=>b.textContent==='修改部门')).toBe(true);
+    expect(bridge.calls.some(c=>c.method==='PATCH')).toBe(false);
+  });
+  it('routes 新建账号 from HR people tab directly to account creation intent',async()=>{
+    bridge.perms=['hr:read','hr:write','users:admin'];
+    await render(HrOrganizationPage,'hr','people');
+    await click('新建账号');
+    expect(go).toHaveBeenCalledWith('company-settings','new',{section:'accounts'});
   });
   it('shows the appointed department head but keeps ordinary HR edits from submitting appointment fields',async()=>{
     headFixture();await render(HrOrganizationPage,'hr');await openDepartment();const term=[...document.querySelectorAll('dt')].find(t=>t.textContent==='部门负责人');expect(term?.nextElementSibling?.textContent).toBe('林一');await click('修改部门');expect(document.querySelector('select[aria-label="部门负责人"]')).toBeNull();await type(labelled('部门名称'),'面料一部');await click('保存');const call=bridge.calls.find(c=>c.method==='PATCH'&&c.url==='/api/hr/departments/d1');expect(call?.body).toEqual({name:'面料一部',businessAttributes:['fabric_business'],expectedUpdatedAt:departmentVersion});

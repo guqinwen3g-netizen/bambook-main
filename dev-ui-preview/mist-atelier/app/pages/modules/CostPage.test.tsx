@@ -98,3 +98,13 @@ it('shows the rebate-inclusive margin as hidden and gives the margin without reb
  store.w.state={...store.w.state,exportRebate:{rates:[],claims:[]}};store.w.workspace={...(store.w.workspace||{}),access:{hidden:[{key:'exportRebate'}]}};render();
  expect(host.textContent).toContain('毛利（含退税 · 含在手订单）无权查看');
 });
+it('labels orders without approved procurement as 待采购 with neutral tone instead of 缺汇率',()=>{
+ rates();
+ store.w.state.fulfillment.purchases=[];
+ render();
+ const row=getByRole(host,'row',{name:/SO-ONE/});
+ const pill=row.querySelector('.mist-pill');
+ expect(pill?.textContent).toBe('待采购');
+ expect(pill?.getAttribute('data-tone')).toBeNull();
+ expect(row.textContent).not.toContain('缺汇率');
+});

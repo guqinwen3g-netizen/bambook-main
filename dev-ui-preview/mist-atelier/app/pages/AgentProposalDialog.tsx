@@ -44,7 +44,7 @@ export function mailProposalDetails(proposal: AgentProposal, state?: MistState |
  * 确认时列出将要执行的内容：按提议命令的 payload 逐项展开（嵌套对象按路径，数组逐项）。
  * 中风险超长值截断；高风险不截断——本人输入密码确认的必须是完整内容。超出显示上限时返回 omitted，调用方须禁用确认。
  */
-const FIELD_LABEL: Record<string, string> = { acceptanceDate:'客户验收日',acceptanceBasis:'验收依据', grade:'客户等级', creditLimit:'信用额度', title: '标题', due: '期限', name: '名称', note: '备注', notes: '备注', amount: '金额', currency: '币种', date: '日期', start: '开始', end: '结束', status: '状态', reason: '原因', assigneeId: '负责人', ownerId: '负责人', customerId: '客户', supplierId: '供应商', orderId: '订单', lineId: '订单条目', purchaseId: '采购合同', productionId: '生产分支', shipmentId: '出运批次', stockId: '库存批次', warehouseId: '仓库', sampleId: '样品', reviewId: '审批事项', recoveryId: '索赔追偿', deductionId: '索赔扣款', chargeId: '银行扣费', writeoffId: '坏账核销', evidence: '依据', reference: '参考号', disposition: '处置方式', returnNo: '退货单号', month: '月份', quantity: '数量', qty: '数量', price: '单价', unitPrice: '单价', terms: '条款', email: '邮箱', phone: '电话', address: '地址', subject: '主题', body: '正文', to: '收件人', cc: '抄送', code: '编号', kind: '类型', type: '类型', decision: '决定', allocations: '分配', lines: '明细', items: '明细', billId: '应付单', invoiceId: '发票', paymentId: '付款', receiptId: '到账', id: '对象', target: '关联对象', view: '页面', tags: '标签', remark: '备注' };
+const FIELD_LABEL: Record<string, string> = { acceptanceDate:'客户验收日',acceptanceBasis:'验收依据', grade:'客户等级', creditLimit:'信用额度', title: '标题', due: '期限', name: '名称', note: '备注', notes: '备注', amount: '金额', currency: '币种', date: '日期', start: '开始', end: '结束', status: '状态', reason: '原因', assigneeId: '负责人', ownerId: '负责人', customerId: '客户', supplierId: '供应商', orderId: '订单', lineId: '订单条目', lineIds: '报价条目', purchaseId: '采购合同', productionId: '生产分支', shipmentId: '出运批次', stockId: '库存批次', warehouseId: '仓库', sampleId: '样品', reviewId: '审批事项', recoveryId: '索赔追偿', deductionId: '索赔扣款', chargeId: '银行扣费', writeoffId: '坏账核销', evidence: '依据', reference: '参考号', disposition: '处置方式', returnNo: '退货单号', month: '月份', quantity: '数量', qty: '数量', price: '单价', unitPrice: '单价', terms: '条款', email: '邮箱', phone: '电话', address: '地址', subject: '主题', body: '正文', to: '收件人', cc: '抄送', code: '编号', kind: '类型', type: '类型', decision: '决定', allocations: '分配', lines: '明细', items: '明细', billId: '应付单', invoiceId: '发票', paymentId: '付款', receiptId: '到账', id: '对象', target: '关联对象', view: '页面', tags: '标签', remark: '备注', vatRate: '增值税率（%）', issuedAt: '开票日期', vatInvoiceNo: '税务发票号', fileIds: '附件', bankChangeReason: '银行信息变更原因', tradeScope: '贸易范围', poNumber: 'PO / 合同号', season: '季节 / 批次', confirmationFileIds: '客户依据', confirmationEmailIds: '客户确认邮件', shippingQuantityBasisKind: '船样数量口径', shippingQuantityBasisEvidence: '船样数量依据', shippingQuantityBasisSource: '独立船样来源', companyProfile: '公司资料', workspaceName: '公司显示名称', legalName: '公司全称', englishName: '英文全称', englishAddress: '英文地址', registeredAddress: '注册地址', registeredEnglishAddress: '注册英文地址', taxId: '税号', customsCode: '海关编码', defaultCurrency: '默认币种', bankName: '开户行', bankAddress: '开户行地址', bankAccount: '银行账号', swift: 'SWIFT / BIC' };
 /** 字段路径转成业务名称；包装层 patch / payload 不显示，未登记的字段保留原名，避免误译。 */
 export function proposalFieldLabel(path: string): string {
   if (!path) return '内容';
@@ -71,7 +71,7 @@ function quotationSourceMissing(command:AgentProposal['command'],state?:MistStat
     ||Array.isArray(input.fileIds)&&input.fileIds.some(id=>missing(id,state.files))
     ||Array.isArray(input.lines)&&input.lines.some(line=>line&&typeof line==='object'&&(missing(line.productId,state.market.products)||missing(line.sourceDevId,state.devs)||missing(line.sourceVersionId,state.versions)));
 }
-const ORDER_LABEL:Record<string,string>={type:'订单类型',season:'季节 / 批次',due:'交期',name:'品名',nameEn:'英文品名',style:'款号 / 品号',unit:'单位',governance:'合同',poNumber:'PO / 合同号',confirmationFileIds:'客户依据',internalPurpose:'内部用途',receiver:'接收团队 / 负责人',paymentMethod:'付款方式',depositPercent:'定金比例（%）',preShipmentPercent:'出运前累计收款（%）',paymentNote:'付款条款',incoterm:'贸易术语',deliveryPlace:'交付地点',overPercent:'溢装上限（%）',shortPercent:'短装下限（%）',quantityBasis:'数量口径',quantityBasisNote:'数量依据',breakdown:'规格明细',composition:'成分',width:'门幅（cm）',weight:'克重（g/m²）',rows:'颜色明细',color:'颜色 / 色号',sizes:'尺码',quantities:'各码数量',sourceProductId:'来源产品',sourceDevId:'来源开发案',sourceVersionId:'来源版本',sourceQuotationId:'来源报价',sourceQuotationLineId:'来源报价条目',internalSupply:'内部供料',receiverId:'接收负责人',markupPercent:'内部加价（%）'};
+const ORDER_LABEL:Record<string,string>={type:'订单类型',tradeScope:'贸易范围',season:'季节 / 批次',due:'交期',name:'品名',nameEn:'英文品名',style:'款号 / 品号',unit:'单位',governance:'合同',poNumber:'PO / 合同号',confirmationFileIds:'客户依据',confirmationEmailIds:'客户确认邮件',internalPurpose:'内部用途',receiver:'接收团队 / 负责人',paymentMethod:'付款方式',depositPercent:'定金比例（%）',preShipmentPercent:'出运前累计收款（%）',paymentNote:'付款条款',incoterm:'贸易术语',deliveryPlace:'交付地点',overPercent:'溢装上限（%）',shortPercent:'短装下限（%）',quantityBasis:'数量口径',quantityBasisNote:'数量依据',breakdown:'规格明细',composition:'成分',width:'门幅（cm）',weight:'克重（g/m²）',rows:'颜色明细',color:'颜色 / 色号',sizes:'尺码',quantities:'各码数量',sourceProductId:'来源产品',sourceDevId:'来源开发案',sourceVersionId:'来源版本',sourceQuotationId:'来源报价',sourceQuotationLineId:'来源报价条目',internalSupply:'内部供料',receiverId:'接收负责人',markupPercent:'内部加价（%）'};
 function orderSourceMissing(command:AgentProposal['command'],state?:MistState|null){
   const contractDraft=command.type==='order.governance.saveDraft';
   if(command.type!=='order.create'&&!contractDraft)return false;
@@ -155,12 +155,15 @@ export function proposalFieldChanges(command: AgentProposal['command'], full = f
       else if(key==='ownerId'||key==='receiverId')text=state?.members?.find(m=>m.userId===value)?.name||'负责人已不可见';
       else if(orderContract&&/^lines\.\d+\.price$/.test(path))text=typeof value==='number'&&Number.isFinite(value)?value.toFixed(2)+' '+String(contractPatch?.currency||currentOrder?.governance?.changeDraft?.orderPatch?.currency||currentOrder?.currency||''):'金额无效';
       else if(/^(governance|input)\.confirmationFileIds\.\d+$/.test(path))text=state?.files.find(f=>f.id===value)?.name||'附件已不可见';
+      else if(/^(governance|input)\.confirmationEmailIds\.\d+$/.test(path)){const msg=state?.email?.messages?.find(m=>m.id===value);text=msg?(msg.subject||'（无主题）'):'已关联确认邮件（不可查看）';}
       else if(key==='sourceProductId')text=value?state?.market.products.find(p=>p.id===value)?.name||'产品已不可见':'未指定';
       else if(key==='sourceDevId')text=value?state?.devs.find(d=>d.id===value)?.code||'开发案已不可见':'未指定';
       else if(key==='sourceVersionId')text=value?state?.versions.find(v=>v.id===value)?.label||'版本已不可见':'未指定';
       else if(key==='sourceQuotationId')text=value?state?.market.quotations.find(q=>q.id===value)?.code||'报价已不可见':'未指定';
       else if(key==='sourceQuotationLineId')text=value?state?.market.quotations.flatMap(q=>q.lines).find(l=>l.id===value)?.name||'报价条目已不可见':'未指定';
       else if(path==='type'||key==='group'||path.endsWith('breakdown.kind'))text=({garment:'成衣',fabric:'面料'} as Record<string,string>)[text]||text;
+      else if(key==='tradeScope')text=({domestic:'国内贸易（内销）',export:'外贸出口'} as Record<string,string>)[text]||text;
+      else if(key==='shippingQuantityBasisKind')text=({independent:'另做/额外样品，不扣大货',included:'大货内随货出运'} as Record<string,string>)[text]||text;
       else if(/^(governance|input)\.kind$/.test(path))text=({external:'外部客户订单',internal:'内部用途订单'} as Record<string,string>)[text]||text;
       else if(key==='paymentMethod')text=paymentMethodLabel(text);
       else if(key==='quantityBasis')text=({total:'按总量',size:'按尺码'} as Record<string,string>)[text]||text;
@@ -203,62 +206,81 @@ export function proposalFieldChanges(command: AgentProposal['command'], full = f
       else if(text==='[]')text='未指定';
       if(!text)text='未填写';
     }
-    if (!orderCreate && !orderContract && !development && !quotation && !rfqCommand && state && typeof value === 'string') {
+    if (!orderCreate && !orderContract && !development && !quotation && !rfqCommand && typeof value === 'string') {
       const key = path.split('.').at(-1) ?? '';
-      // 采购收货/退货命令里的 receiptId 指向采购收货记录，不能误标成财务“到账”
-      if (command.type.startsWith('fulfillment.procurement.') && key === 'receiptId') {
-        field = '收货记录';
-        const rec = state.fulfillment.receipts.find(r => r.id === value);
-        const po = rec ? state.fulfillment.purchases.find(p => p.id === rec.purchaseId) : undefined;
-        text = rec ? `${po?.code ? po.code + ' · ' : ''}${rec.quantity} ${po?.unit || ''}`.trim() : '收货记录已不可见';
-      } else if (command.type.startsWith('market.quotation.') && path === 'id') {
-        field = '报价单';
-        text = state.market.quotations.find(q => q.id === value)?.code || '报价已不可见';
-      } else if (command.type.startsWith('fulfillment.shipments.') && path === 'id') {
-        field = '出运批次';
-        text = state.fulfillment.shipments.find(s => s.id === value)?.code || '出运已不可见';
-      } else if (command.type.startsWith('fulfillment.procurement.') && path === 'id') {
-        field = '采购合同';
-        text = state.fulfillment.purchases.find(p => p.id === value)?.code || '采购合同已不可见';
-      } else if (command.type.startsWith('payable.deduction.') && path === 'id') {
-        field = '索赔扣款';
-        text = state.payables?.deductions?.find(d => d.id === value)?.code || '索赔扣款已不可见';
-      } else if (key === 'customerId') {
-        text = state.customers.find(c => c.id === value)?.name || text;
-      } else if (key === 'supplierId') {
-        text = state.market.suppliers.find(s => s.id === value)?.name || text;
-      } else if (key === 'orderId') {
-        text = state.orders.find(o => o.id === value)?.code || text;
-      } else if (key === 'lineId') {
-        const line = state.orderLines.find(l => l.id === value);
-        text = line ? (line.style || line.name || text) : text;
-      } else if (key === 'purchaseId') {
-        text = state.fulfillment.purchases.find(p => p.id === value)?.code || text;
-      } else if (key === 'productionId') {
-        const prod = state.productions.find(p => p.id === value);
-        text = prod?.code || prod?.name || text;
-      } else if (key === 'shipmentId') {
-        text = state.fulfillment.shipments.find(s => s.id === value)?.code || text;
-      } else if (key === 'stockId') {
-        const lot = state.fulfillment.stock.find(st => st.id === value);
-        text = lot ? `${lot.batchNumber || lot.name || value}${lot.batchNumber && lot.name ? ' · ' + lot.name : ''}` : text;
-      } else if (key === 'billId') {
-        text = state.payables?.bills.find(b => b.id === value)?.code || text;
-      } else if (key === 'invoiceId') {
-        text = state.invoices.find(i => i.id === value)?.code || text;
-      } else if (key === 'receiptId') {
-        text = state.receipts.find(r => r.id === value)?.code || text;
-      } else if (key === 'recoveryId') {
-        const claim = state.platform.claims.find(c => (c.coordination?.recoveries || []).some(rec => rec.id === value));
-        text = claim ? `${claim.code} 追偿` : text;
-      } else if (key === 'reviewId') {
-        const [kind, entityId] = value.split(':');
-        const resolved = kind === 'quotation' ? state.market.quotations.find(q => q.id === entityId)?.code
-          : kind === 'order' ? state.orders.find(o => o.id === entityId)?.code
-          : kind === 'procurement' ? state.fulfillment.purchases.find(p => p.id === entityId)?.code
-          : kind === 'paymentRequest' ? state.payables?.requests?.find(r => r.id === entityId)?.code
-          : undefined;
-        if (resolved) text = resolved;
+      if (key === 'tradeScope') {
+        text = ({ domestic: '国内贸易（内销）', export: '外贸出口' } as Record<string, string>)[text] || text;
+      } else if (key === 'shippingQuantityBasisKind') {
+        text = ({ independent: '另做/额外样品，不扣大货', included: '大货内随货出运' } as Record<string, string>)[text] || text;
+      } else if (key === 'type' && (text === 'garment' || text === 'fabric')) {
+        text = ({ garment: '成衣', fabric: '面料' } as Record<string, string>)[text];
+      } else if (/^(?:.*\.)?confirmationEmailIds\.\d+$/.test(path)) {
+        const msg = state?.email?.messages?.find(m => m.id === value);
+        text = msg ? (msg.subject || '（无主题）') : '已关联确认邮件（不可查看）';
+      } else if (state) {
+        // 采购收货/退货命令里的 receiptId 指向采购收货记录，不能误标成财务“到账”
+        if (command.type.startsWith('fulfillment.procurement.') && key === 'receiptId') {
+          field = '收货记录';
+          const rec = state.fulfillment.receipts.find(r => r.id === value);
+          const po = rec ? state.fulfillment.purchases.find(p => p.id === rec.purchaseId) : undefined;
+          text = rec ? `${po?.code ? po.code + ' · ' : ''}${rec.quantity} ${po?.unit || ''}`.trim() : '收货记录已不可见';
+        } else if (command.type.startsWith('market.quotation.') && path === 'id') {
+          field = '报价单';
+          text = state.market.quotations.find(q => q.id === value)?.code || '报价已不可见';
+        } else if (command.type === 'market.quotation.convert' && /^lineIds\.\d+$/.test(path)) {
+          const quote = state.market.quotations.find(q => q.id === command.payload.id);
+          const qLine = quote?.lines.find(l => l.id === value) ?? state.market.quotations.flatMap(q => q.lines).find(l => l.id === value);
+          text = qLine ? (qLine.name || qLine.style || text) : '报价条目已不可见';
+        } else if (command.type.startsWith('fulfillment.shipments.') && path === 'id') {
+          field = '出运批次';
+          text = state.fulfillment.shipments.find(s => s.id === value)?.code || '出运已不可见';
+        } else if (command.type.startsWith('fulfillment.procurement.') && path === 'id') {
+          field = '采购合同';
+          text = state.fulfillment.purchases.find(p => p.id === value)?.code || '采购合同已不可见';
+        } else if (command.type.startsWith('payable.deduction.') && path === 'id') {
+          field = '索赔扣款';
+          text = state.payables?.deductions?.find(d => d.id === value)?.code || '索赔扣款已不可见';
+        } else if (key === 'ownerId' || key === 'assigneeId') {
+          text = state.members?.find(m => m.userId === value)?.name || '负责人已不可见';
+        } else if (/^(?:.*\.)?(fileIds|confirmationFileIds)\.\d+$/.test(path)) {
+          text = state.files.find(f => f.id === value)?.name || '附件已不可见';
+        } else if (key === 'customerId') {
+          text = state.customers.find(c => c.id === value)?.name || text;
+        } else if (key === 'supplierId') {
+          text = state.market.suppliers.find(s => s.id === value)?.name || text;
+        } else if (key === 'orderId') {
+          text = state.orders.find(o => o.id === value)?.code || text;
+        } else if (key === 'lineId') {
+          const line = state.orderLines.find(l => l.id === value);
+          text = line ? (line.style || line.name || text) : text;
+        } else if (key === 'purchaseId') {
+          text = state.fulfillment.purchases.find(p => p.id === value)?.code || text;
+        } else if (key === 'productionId') {
+          const prod = state.productions.find(p => p.id === value);
+          text = prod?.code || prod?.name || text;
+        } else if (key === 'shipmentId') {
+          text = state.fulfillment.shipments.find(s => s.id === value)?.code || text;
+        } else if (key === 'stockId') {
+          const lot = state.fulfillment.stock.find(st => st.id === value);
+          text = lot ? `${lot.batchNumber || lot.name || value}${lot.batchNumber && lot.name ? ' · ' + lot.name : ''}` : text;
+        } else if (key === 'billId') {
+          text = state.payables?.bills.find(b => b.id === value)?.code || text;
+        } else if (key === 'invoiceId') {
+          text = state.invoices.find(i => i.id === value)?.code || text;
+        } else if (key === 'receiptId') {
+          text = state.receipts.find(r => r.id === value)?.code || text;
+        } else if (key === 'recoveryId') {
+          const claim = state.platform.claims.find(c => (c.coordination?.recoveries || []).some(rec => rec.id === value));
+          text = claim ? `${claim.code} 追偿` : text;
+        } else if (key === 'reviewId') {
+          const [kind, entityId] = value.split(':');
+          const resolved = kind === 'quotation' ? state.market.quotations.find(q => q.id === entityId)?.code
+            : kind === 'order' ? state.orders.find(o => o.id === entityId)?.code
+            : kind === 'procurement' ? state.fulfillment.purchases.find(p => p.id === entityId)?.code
+            : kind === 'paymentRequest' ? state.payables?.requests?.find(r => r.id === entityId)?.code
+            : undefined;
+          if (resolved) text = resolved;
+        }
       }
     }
     rows.push({ field, path, value: !full && text.length > 200 ? text.slice(0, 200) + '…' : text });

@@ -5,7 +5,8 @@
  */
 import React from 'react';
 import type { MistState } from '../../../../server/src/shared/mistWorkspace';
-import { applyDataScope, type ScopedMaterialDeliveryTargets, type ScopedFabricDestinations } from '../../../../server/src/shared/mistDataScope';
+import { applyDataScope } from '../../../../server/src/shared/mistDataScopeCore';
+import type { ScopedMaterialDeliveryTargets, ScopedFabricDestinations } from '../../../../server/src/shared/mistDataScope';
 import { buildTeamScopeGraph, resolveTeamScope, type MistTeamScope, type TeamScopeNodeKind, type TeamScopeRef } from '../../../../server/src/shared/mistTeamScope';
 import { MistWorkspaceScope, useMistWorkspace } from './workspace';
 import type { OwnTeam } from './organizationContext';

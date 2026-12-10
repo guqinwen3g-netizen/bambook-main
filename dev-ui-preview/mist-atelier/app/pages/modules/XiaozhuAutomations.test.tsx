@@ -10,7 +10,7 @@ let host:HTMLDivElement,root:Root;let rules:any[];
 const rule=(o:any={})=>({id:'r1',name:'每日汇总',trigger:'daily',time:'09:00',instructions:'汇总待办',enabled:true,version:1,runs:[],...o});
 const flush=()=>act(async()=>{for(let i=0;i<5;i++)await Promise.resolve();});
 const paint=async()=>{await act(async()=>root.render(<MistRoot><ToastProvider><XiaozhuAutomations open onClose={()=>undefined} workspaceId="ws"/></ToastProvider></MistRoot>));await flush();};
-beforeEach(()=>{(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;sessionStorage.clear();rules=[];seam.go.mockClear();seam.api.mockReset();seam.api.mockImplementation(async(_u:string,i:any)=>{if(!i?.method||i.method==='GET')return{items:rules};if(i.method==='POST'){rules=[rule(JSON.parse(i.body))];return{item:rules[0]};}if(i.method==='PATCH'){rules=[{...rules[0],enabled:JSON.parse(i.body).enabled,version:rules[0].version+1}];return{item:rules[0]};}rules=[];return {removed:true};});host=document.createElement('div');document.body.append(host);root=createRoot(host);});
+beforeEach(()=>{(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;sessionStorage.clear();rules=[];seam.go.mockClear();seam.api.mockReset();seam.api.mockImplementation(async(_u:string,i:any)=>{if(!i?.method||i.method==='GET')return{items:rules};if(i.method==='POST'){rules=[rule(JSON.parse(i.body))];return{item:rules[0]};}if(i.method==='PUT'){const body=JSON.parse(i.body);rules=[{...rules[0],name:body.name,trigger:body.trigger,time:body.time,instructions:body.instructions,enabled:body.enabled,version:rules[0].version+1}];return{item:rules[0]};}if(i.method==='PATCH'){rules=[{...rules[0],enabled:JSON.parse(i.body).enabled,version:rules[0].version+1}];return{item:rules[0]};}rules=[];return {removed:true};});host=document.createElement('div');document.body.append(host);root=createRoot(host);});
 afterEach(()=>{act(()=>root.unmount());host.remove();});
 const button=(name:string)=>getByRole(document.body,'button',{name});
 it('expands retained runs per rule and opens the exact older task', async () => {
@@ -27,7 +27,7 @@ it('expands retained runs per rule and opens the exact older task', async () => 
   expect(runButtons()).toHaveLength(3);
 });
 it('creates a rule from a template and shows it',async()=>{await paint();expect(document.body.textContent).toContain('还没有规则');await act(async()=>button('新建规则').click());expect((getByLabelText(document.body,'规则名称') as HTMLInputElement).value).toBe('新邮件整理');await act(async()=>button('开启').click());await flush();const post=seam.api.mock.calls.find(([,i])=>i?.method==='POST')!;expect(JSON.parse(post[1].body)).toMatchObject({trigger:'new_mail',enabled:true});expect(document.body.textContent).toContain('收到新邮件');});
-it('switches a rule off and removes it',async()=>{rules=[rule()];await paint();await act(async()=>getByRole(document.body,'switch',{name:'开启 每日汇总'}).click());await flush();expect(JSON.parse(seam.api.mock.calls.find(([,i])=>i?.method==='PATCH')![1].body)).toEqual({enabled:false,expectedVersion:1});await act(async()=>button('删除 每日汇总').click());await flush();expect(seam.api.mock.calls.find(([,i])=>i?.method==='DELETE')?.[0]).toMatch(/expectedVersion=2$/);expect(document.body.textContent).toContain('还没有规则');});
+it('switches a rule off and removes it after confirmation',async()=>{rules=[rule()];await paint();await act(async()=>getByRole(document.body,'switch',{name:'开启 每日汇总'}).click());await flush();expect(JSON.parse(seam.api.mock.calls.find(([,i])=>i?.method==='PATCH')![1].body)).toEqual({enabled:false,expectedVersion:1});await act(async()=>button('删除 每日汇总').click());expect(seam.api.mock.calls.some(([,i])=>i?.method==='DELETE')).toBe(false);await act(async()=>button('取消').click());expect(seam.api.mock.calls.some(([,i])=>i?.method==='DELETE')).toBe(false);await act(async()=>button('删除 每日汇总').click());await act(async()=>button('确认删除').click());await flush();expect(seam.api.mock.calls.find(([,i])=>i?.method==='DELETE')?.[0]).toMatch(/expectedVersion=2$/);expect(document.body.textContent).toContain('还没有规则');});
 it('shows why a rule stopped and opens a run',async()=>{rules=[rule({enabled:false,halted:{message:'权限已变化，请重新启用规则'},runs:[{at:'2026-11-07T01:00:00Z',taskId:'t1',detail:'每日定时'}]})];await paint();expect(document.body.textContent).toContain('权限已变化');await act(async()=>button('查看').click());expect(seam.go).toHaveBeenCalledWith('assistant','t1',{section:'tasks',automationId:'r1'});});
 it('refreshes the newer rule after a stale pause or delete instead of applying either change', async()=>{
   rules=[rule()];
@@ -48,6 +48,7 @@ it('refreshes the newer rule after a stale pause or delete instead of applying e
   expect(document.body.textContent).toContain('21:12');
   expect((getByRole(document.body,'switch',{name:'开启 每日汇总'}) as HTMLInputElement).checked).toBe(true);
   await act(async()=>button('删除 每日汇总').click());
+  await act(async()=>button('确认删除').click());
   expect(seam.api.mock.calls.find(([,i])=>i?.method==='DELETE')?.[0]).toMatch(/expectedVersion=2$/);
   expect(document.body.textContent).toContain('22:13');
   expect((getByRole(document.body,'switch',{name:'开启 每日汇总'}) as HTMLInputElement).checked).toBe(true);
@@ -106,4 +107,33 @@ it('preserves user-seeded instructions when switching triggers and hides create 
   await flush();
   expect(document.body.querySelector('button[aria-label="新建规则"]')).toBeNull();
   expect(Array.from(document.body.querySelectorAll('button')).some(b => b.textContent === '新建规则')).toBe(false);
+});
+
+it('edits an existing rule and submits PUT with expectedVersion', async () => {
+  rules = [rule({ id: 'r-edit', name: '每日汇总', trigger: 'daily', time: '09:00', instructions: '旧说明', version: 3 })];
+  await paint();
+  await act(async () => button('编辑 每日汇总').click());
+  const nameInput = getByLabelText(document.body, '规则名称') as HTMLInputElement;
+  const instInput = getByLabelText(document.body, '规则要做什么') as HTMLTextAreaElement;
+  expect(nameInput.value).toBe('每日汇总');
+  expect(instInput.value).toBe('旧说明');
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameInput, '每日风险汇总');
+    nameInput.dispatchEvent(new Event('input', { bubbles: true }));
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(instInput, '新说明：检查全部逾期');
+    instInput.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await act(async () => button('保存').click());
+  await flush();
+  const putCall = seam.api.mock.calls.find(([, i]) => i?.method === 'PUT')!;
+  expect(putCall[0]).toMatch(/\/agent-automations\/r-edit$/);
+  expect(JSON.parse(putCall[1].body)).toEqual({
+    name: '每日风险汇总',
+    trigger: 'daily',
+    time: '09:00',
+    instructions: '新说明：检查全部逾期',
+    enabled: true,
+    expectedVersion: 3,
+  });
+  expect(document.body.textContent).toContain('每日风险汇总');
 });

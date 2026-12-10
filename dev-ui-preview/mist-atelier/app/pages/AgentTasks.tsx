@@ -2,8 +2,8 @@ import {agentSource} from '../runtime/agentSource';
 import {recordIndex} from '../runtime/xiaozhuRecords';
 import {XiaozhuMarkdown} from './modules/XiaozhuMarkdown';
 import React from 'react';
-import { Bot, Copy, Plus, RefreshCw } from 'lucide-react';
-import { Banner, Button, Card, CardBody, CardHeader, DataTable, Dialog, Drawer, EmptyState, Field, FormGrid, KeyValue, Pill, Select, Skeleton, TextArea, TextInput, useToast, type Column, type Tone } from '../../../../components/mist';
+import { Bot, Check, Clock, Copy, HelpCircle, PenLine, Plus, RefreshCw, Search } from 'lucide-react';
+import { Banner, Button, Card, CardBody, CardHeader, DataTable, Dialog, Drawer, EmptyState, Field, FormGrid, Icon, KeyValue, Pill, Select, Skeleton, TextArea, TextInput, useToast, type Column, type Tone } from '../../../../components/mist';
 import type { AgentTaskEvent, AgentTaskPage, AgentTaskView } from '../../../../server/src/shared/mistAgentTasks';
 import type { AgentIdentityView } from '../../../../server/src/shared/mistAgentIdentities';
 import { uiText, interfaceLocale } from '../../../../services/interfaceLanguage';
@@ -15,6 +15,8 @@ import { FailureNotice } from '../runtime/FailureNotice';
 import { withRequestDeadline } from '../runtime/requestDeadline';
 
 const LABEL:Record<AgentTaskView['state'],string>={queued:'待领取',running:'执行中',waiting_time:'等待继续',waiting_condition:'等待资料变化',waiting_human:'待本人确认',paused:'已暂停',succeeded:'执行结束',failed:'执行失败',cancelled:'已停止',expired:'已到期',budget_exhausted:'达到限额',access_changed:'权限已变化'};
+const TRAIL_ICON={read:Search,write:PenLine,ask:HelpCircle,wait:Clock,note:Check};
+const TRAIL_VIEW:Record<string,string>={order:'orders/detail',customer:'crm',development:'development/detail',purchase:'procurement',shipment:'shipments',invoice:'invoices',quotation:'quotations',supplier:'suppliers',email:'emails',production:'production-board',risk:'risks',claim:'claims'};
 const ACTION:Record<string,string>={created:'安排任务',connected:'签发任务连接',claimed:'执行器领取',checkpoint:'保存检查点',waiting_human:'等待本人确认',question:'请求补充资料',waiting_time:'等待约定时间',waiting_condition:'等待资料变化',condition_changed:'资料已变化',condition_deadline:'到达最晚时间',answered:'本人补充资料',model_retry:'模型重试',model_paused:'模型已暂停',recovering:'等待接续',confirmed:'本人确认',rejected:'本人拒绝',pause:'暂停任务',resume:'继续任务',cancel:'停止任务',finished:'执行结束'};
 const statusLabel=(row:AgentTaskView)=>row.runnerStatus==='heartbeat_stale'?'执行进度暂未更新':row.runnerStatus==='awaiting_reclaim'?'待重新领取':row.state==='waiting_human'&&row.questions?.some(q=>!q.answeredAt)?'待补充资料':row.state==='queued'&&row.executionIssue?'等待重试':row.state==='queued'&&row.executor==='platform'?'待执行':row.state==='queued'&&row.lastHeartbeatAt?'待重新领取':LABEL[row.state];
 const contentRestricted=(row:AgentTaskView)=>'contentRestricted' in row&&row.contentRestricted===true;
@@ -243,7 +245,36 @@ function TaskPanel({workspaceId,onConnections,rowAction,refreshSignal,onTaskUpda
     {(detail.waitingFor||detail.resumeAt||detail.wakeReason)&&<KeyValue items={[...(detail.waitingFor?[{label:uiText('等待资料'),value:detail.waitingFor.label}]:[]),...(detail.resumeAt?[{label:uiText(detail.waitingFor?'等待截止':'计划继续'),value:time(detail.resumeAt)}]:[]),...(detail.wakeReason?[{label:uiText('继续原因'),value:uiText(detail.wakeReason==='changed'?'资料已变化':'到达最晚时间')}]:[])]}/>}
     {detail.waitingFor?.link&&<Button onClick={openOriginal}>{uiText('查看原资料')}</Button>}
     {detail.instructions&&<div className="mist-col"><span className="mist-label">{uiText('任务内容')}</span><p className="mist-sub">{detail.instructions}</p></div>}
-    {detail.executionIssue&&<Banner tone="bad" title={uiText(detail.executionIssue.code==='model_response_invalid'?'模型响应无效':'模型暂不可用')}>{detail.executionIssue.retryAt?uiText('下次重试')+' '+time(detail.executionIssue.retryAt):undefined}</Banner>}{detail.checkpoint&&<Banner tone="ai" title={uiText('最近检查点')}>{detail.checkpoint}</Banner>}{detail.result&&<Card><CardHeader title={uiText('Agent执行报告')}/><CardBody><XiaozhuMarkdown text={detail.result} index={recordIndex(w.state)} onOpen={(view,id,target)=>nav.go(view,id,target)}/></CardBody></Card>}
+    {detail.executionIssue&&<Banner tone="bad" title={uiText(detail.executionIssue.code==='model_response_invalid'?'模型响应无效':'模型暂不可用')}>{detail.executionIssue.retryAt?uiText('下次重试')+' '+time(detail.executionIssue.retryAt):undefined}</Banner>}{detail.checkpoint&&<Banner tone="ai" title={uiText('最近检查点')}>{detail.checkpoint}</Banner>}
+    {!!detail.trail?.length&&<div className="mist-col" data-task-trail>
+      <span className="mist-label">{uiText('办理过程')}</span>
+      <ol className="mist-xz-steps">
+        {detail.trail.map((step,i)=>{
+          const ref=step.ref;
+          const view=ref&&(ref.view??TRAIL_VIEW[ref.type]);
+          return <li key={i} data-failed={step.failed||undefined}>
+            <Icon icon={TRAIL_ICON[step.kind]} size="xs"/>
+            <div className="mist-xz-step-body">
+              {ref&&view
+                ?<button type="button" className="mist-xz-ref" onClick={()=>nav.go(view,ref.id,ref.section?{section:ref.section}:undefined)}>{uiText(step.label)}</button>
+                :<span>{uiText(step.label)}</span>}
+              {step.progress&&<p>{step.progress}</p>}
+              {!!step.refs?.length&&<p>{step.refs.map(({id,label:refLabel,type,view:refView,section},idx)=>{
+                const targetView=refView??TRAIL_VIEW[type];
+                return <React.Fragment key={id}>
+                  {idx>0&&' · '}
+                  {targetView
+                    ?<button type="button" className="mist-xz-ref" onClick={()=>nav.go(targetView,id,section?{section}:undefined)}>{refLabel}</button>
+                    :refLabel}
+                </React.Fragment>;
+              })}</p>}
+              {step.detail&&<p>{uiText(step.detail)}</p>}
+            </div>
+          </li>;
+        })}
+      </ol>
+    </div>}
+    {detail.result&&<Card><CardHeader title={uiText('Agent执行报告')}/><CardBody><XiaozhuMarkdown text={detail.result} index={recordIndex(w.state)} onOpen={(view,id,target)=>nav.go(view,id,target)}/></CardBody></Card>}
     {(detail.questions??[]).map(q=><div className="mist-col" key={q.id}><span className="mist-label">{uiText(q.answeredAt?'Agent提问':'待补充资料')}</span><p className="mist-sub">{q.question}</p>{q.answer&&<><span className="mist-label">{uiText('本人答复')}</span><p className="mist-sub">{q.answer}</p></>}{!q.answeredAt&&detail.canControl&&['waiting_human','paused'].includes(detail.state)&&<Button onClick={()=>begin({kind:'answer',row:detail,questionId:q.id,answer:'',requestId:crypto.randomUUID()})}>{uiText('补充资料')}</Button>}</div>)}
     {detail.state==='waiting_human'&&detail.waitingProposalIds.length>0&&<Button onClick={()=>nav.go('cockpit')}>{uiText('查看待确认事项')}</Button>}
     <Button variant="quiet" icon={Copy} onClick={()=>void copy(detail.id)}>{uiText('复制任务编号')}</Button>
