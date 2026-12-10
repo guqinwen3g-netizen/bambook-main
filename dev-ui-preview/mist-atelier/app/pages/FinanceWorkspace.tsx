@@ -137,14 +137,18 @@ export function financeCustomerReceivables(state: MistState | null) {
   return [...groups.entries()].map(([id, g]) => ({ id, ...g, amount: g.amount / 100 }));
 }
 export function FinanceAccounts() {
-  const { state, loading } = useMistWorkspace(), { go } = useNav(); const customers = financeCustomerReceivables(state);
+  const { state, loading } = useMistWorkspace(), { route, go } = useNav(); const customers = financeCustomerReceivables(state);
   const { canWrite, canLock } = useBankAccountCommand(), [editing, setEditing] = React.useState<ReturnType<typeof newAccountDraft> | null>(null);
   const [fx, setFx] = React.useState<ReturnType<typeof newFxDraft> | null>(null), [reversing, setReversing] = React.useState<MistFxRecord | null>(null), [linking, setLinking] = React.useState<MistFxRecord | null>(null);
   const fxRows = [...(state?.fxRecords || [])].sort((a, b) => b.date.localeCompare(a.date) || b.code.localeCompare(a.code)), accountCode = (id?: string) => (state?.bankAccounts || []).find(a => a.id === id)?.code || '';
+  const routedFx = route.id ? fxRows.find(r => r.id === route.id) : undefined;
+  const fxCardRef = React.useRef<HTMLDivElement>(null);
+  React.useEffect(() => { if (routedFx) fxCardRef.current?.scrollIntoView?.({ block: 'nearest' }); }, [routedFx?.id]);
   const currencies = new Set((state?.bankAccounts || []).map(a => a.currency)), canSettle = currencies.size >= 2;
   const bank = state ? mistBankAccountBalances(state) : { accounts: [], unassigned: { receipts: 0, payments: 0 } }, unassigned = bank.unassigned.receipts + bank.unassigned.payments;
   const used = (id?: string) => !!id && !!bank.accounts.find(a => a.account.id === id && a.receiptCount + a.paymentCount > 0);
   const [viewing, setViewing] = React.useState(''), viewingRow = bank.accounts.find(r => r.account.id === viewing);
+  const routedLockRemaining = routedFx && routedFx.kind === 'lock' && !routedFx.reversed && state ? mistFxLockUsage(state, routedFx.id).remaining : 0;
   return <div className="mist-col">
     {!bank.accounts.length ? <Banner variant="notice" tone="warn" title={uiText("还没有登记公司银行账户")} />
       : unassigned > 0 ? <Banner variant="status" tone="warn" title={ui`待归属 · ${unassigned}`}>{uiText("余额未含待归属流水")}</Banner> : null}
@@ -163,7 +167,11 @@ export function FinanceAccounts() {
       <Facts items={[{ label: '开户行', value: viewingRow.account.bankName }, { label: '账号', value: viewingRow.account.accountNo }, { label: '币种', value: viewingRow.account.currency }, { label: '期初日', value: viewingRow.account.openingDate }, { label: '期初余额', value: money(viewingRow.account.openingBalance, viewingRow.account.currency) }, { label: '账户余额', value: money(viewingRow.balance, viewingRow.account.currency) }, { label: '归属到账', value: ui`${money(viewingRow.receipts, viewingRow.account.currency)} · ${viewingRow.receiptCount} 笔` }, { label: '归属付款', value: ui`${money(viewingRow.payments, viewingRow.account.currency)} · ${viewingRow.paymentCount} 笔` }]} />
     </Dialog>}
     {editing && <BankAccountDialog draft={editing} used={used(editing.id)} onClose={() => setEditing(null)} />}
-    <Card><DataTable ariaLabel={uiText("锁汇与结汇记录")} rows={fxRows} rowKey={r => r.id} loading={loading} columns={[
+    <div ref={fxCardRef} className="mist-col" style={{ gap: 10 }}>
+      {routedFx && <Banner variant="status" tone="accent" title={ui`${routedFx.code} · ${routedFx.ref}`} actions={routedLockRemaining > 0 && canWrite && canSettle ? <Button size="sm" variant="primary" onClick={() => setFx(newFxDraft('settlement', state, routedFx.id))}>{uiText('立即交割')}</Button> : undefined}>
+        {routedFx.kind === 'lock' ? ui`${routedFx.bankName} · 剩余 ${money(routedLockRemaining, routedFx.currency)}${routedFx.settleBy ? ` · 交割截止 ${routedFx.settleBy}` : ''}` : ui`${money(routedFx.amount, routedFx.currency)} → ${money(routedFx.localAmount, routedFx.localCurrency)}`}
+      </Banner>}
+      <Card><DataTable ariaLabel={uiText("锁汇与结汇记录")} rows={fxRows} rowKey={r => r.id} selectedKey={routedFx?.id} loading={loading} columns={[
       { key: 'code', header: '记录', width: 'minmax(160px,1.2fr)', render: r => <ObjectCell name={<><Mono>{r.code}</Mono> {uiText(r.kind === 'lock' ? '锁汇' : '结汇')}</>} meta={`${r.date} · ${r.ref}${r.kind === 'lock' ? ' · 交割截止 ' + r.settleBy : ''} · ${r.actor} ${businessWhen(r.createdAt)}`} /> },
       { key: 'amount', header: '原币', width: '140px', align: 'right', render: r => <span className="mist-num">{money(r.amount, r.currency)}</span> },
       { key: 'rate', header: '汇率', width: '100px', align: 'right', hideOnMobile: true, render: r => <span className="mist-num" title={uiText(r.kind === 'lock' ? '锁定汇率' : '由水单金额得出')}>{r.rate}</span> },
@@ -172,6 +180,7 @@ export function FinanceAccounts() {
       { key: 'state', header: '状态', width: '150px', render: r => r.reversed ? <Pill tone="neutral">{uiText("已冲回")}</Pill> : r.kind === 'lock' ? (() => { const u = mistFxLockUsage(state!, r.id); return <Pill tone={u.remaining > 0 ? 'accent' : 'ok'}>{uiText(u.remaining > 0 ? `剩余 ${money(u.remaining, r.currency)}` : '已全部交割')}</Pill>; })() : fxUnallocatedMinor(r) > 0 ? <Pill tone="warn">{uiText("未对应到账 ")}{money(fxUnallocatedMinor(r) / 100, r.currency)}</Pill> : <Pill tone="ok">{uiText("已入账 · 已对应到账")}</Pill> },
       { key: 'act', header: '操作', width: '150px', render: r => r.reversed ? <span className="mist-note">{r.reversed.actor} {businessWhen(r.reversed.at)} · {r.reversed.reason}</span> : <span className="mist-row">{r.kind === 'lock' && mistFxLockUsage(state!, r.id).remaining > 0 && canWrite && canSettle && <Button size="sm" onClick={() => setFx(newFxDraft('settlement', state, r.id))}>{uiText("交割")}</Button>}{r.kind === 'settlement' && fxUnallocatedMinor(r) > 0 && canWrite && <Button size="sm" onClick={() => setLinking(r)}>{uiText("对应到账")}</Button>}{canWrite && <Button size="sm" onClick={() => setReversing(r)}>{uiText("冲回")}</Button>}</span> },
     ]} empty={<EmptyState title={uiText("暂无锁汇或结汇记录")} />} /></Card>
+    </div>
     {fx && state && <FxDialog state={state} draft={fx} onClose={() => setFx(null)} />}
     {reversing && <FxReverseDialog record={reversing} onClose={() => setReversing(null)} />}
     {linking && state && <FxAllocateDialog state={state} record={linking} onClose={() => setLinking(null)} />}

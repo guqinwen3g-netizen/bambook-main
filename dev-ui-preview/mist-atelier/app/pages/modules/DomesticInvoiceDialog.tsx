@@ -220,6 +220,18 @@ export function DomesticInvoiceDialog({
                 options={DOMESTIC_VAT_RATES.map(r => ({ value: String(r), label: `${r}%` }))}
               />
             </Field>
+          </FormGrid>
+          {preview && (
+            <Facts
+              cols={3}
+              items={[
+                { label: uiText('含税总额'), value: `${fmt(preview.grossMinor / 100, 2)} CNY` },
+                { label: uiText('不含税金额'), value: `${fmt(preview.netMinor / 100, 2)} CNY` },
+                { label: ui`销项税额（${preview.vatRatePercent}%）`, value: `${fmt(preview.taxMinor / 100, 2)} CNY` },
+              ]}
+            />
+          )}
+          <FormGrid>
             <Field label={uiText('到期日')} required>
               <TextInput
                 aria-label={uiText('到期日')}
@@ -256,15 +268,6 @@ export function DomesticInvoiceDialog({
               />
             </Field>
           </FormGrid>
-          {preview && (
-            <Facts
-              items={[
-                { label: '含税总额', value: `${fmt(preview.grossMinor / 100, 2)} CNY` },
-                { label: '不含税金额', value: `${fmt(preview.netMinor / 100, 2)} CNY` },
-                { label: `销项税额（${preview.vatRatePercent}%）`, value: `${fmt(preview.taxMinor / 100, 2)} CNY` },
-              ]}
-            />
-          )}
         </div>
       )}
     </Dialog>

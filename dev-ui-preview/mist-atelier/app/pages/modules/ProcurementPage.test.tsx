@@ -11,9 +11,9 @@ import type {FulfillmentPurchase} from '../../../../../server/src/shared/mistFul
 import {purchasePrepaymentReadback} from '../../../../../server/src/shared/mistPayables';
 import {Nav} from '../../nav';
 const store=vi.hoisted(()=>({state:null as MistState|null,workspace:null as any,loading:false,error:'',saving:false,pending:null,run:vi.fn(),refresh:vi.fn(),uploadFile:vi.fn(),downloadFile:vi.fn(),recover:vi.fn()}));
-const session=vi.hoisted(()=>({id:'buyer',denied:new Set<string>()}));
+const session=vi.hoisted(()=>({id:'buyer',denied:new Set<string>(),deniedViews:new Set<string>()}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store}));
-vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:session.id,displayName:'经办人'},sessionKey:'s',hasPermission:(p:string)=>!session.denied.has(p),canAccessView:()=>true}); return { useMistSession, useOptionalMistSession: useMistSession }; });
+vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:session.id,displayName:'经办人'},sessionKey:'s',hasPermission:(p:string)=>!session.denied.has(p),canAccessView:(v:string)=>!session.deniedViews.has(v)}); return { useMistSession, useOptionalMistSession: useMistSession }; });
 import {ProcurementPage,factoryDueFor,isDomesticSupplier} from './ProcurementPage';
 import { SIGNED, signPads } from '../../runtime/signTestUtils';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
@@ -98,7 +98,7 @@ it('recognizes counted direct deliveries while keeping rejected goods awaiting r
   store.state=f.state;render(f.processingId);expect(host.textContent).toContain('1 笔已收 · 0 笔待收');
   expect(host.textContent).not.toContain('1 笔拒收待退');
 });
-beforeEach(()=>{store.loading=false;store.error='';store.pending=null;store.saving=false;store.uploadFile.mockReset();store.recover.mockReset();store.workspace=null;session.id='buyer';session.denied=new Set();store.state=createMistState({id:()=>crypto.randomUUID(),now:'2026-10-13T10:00:00Z',actorName:'经办人'},'empty');store.state.orders.push({id:'o',code:'SO-1',type:'garment',customerId:'c',currency:'USD'} as any);store.state.orderLines.push({id:'l',orderId:'o',name:'风衣',style:'TR-1',img:'coat',qty:100,unit:'件',price:10,made:0,qc:0,fulfillmentMode:'trims_cmt',cmtIncludedItems:[]});store.run.mockReset();store.run.mockResolvedValue({result:{}});go.mockReset();host=document.createElement('div');document.body.append(host);root=createRoot(host);});
+beforeEach(()=>{store.loading=false;store.error='';store.pending=null;store.saving=false;store.uploadFile.mockReset();store.recover.mockReset();store.workspace=null;session.id='buyer';session.denied=new Set();session.deniedViews=new Set();store.state=createMistState({id:()=>crypto.randomUUID(),now:'2026-10-13T10:00:00Z',actorName:'经办人'},'empty');store.state.orders.push({id:'o',code:'SO-1',type:'garment',customerId:'c',currency:'USD'} as any);store.state.orderLines.push({id:'l',orderId:'o',name:'风衣',style:'TR-1',img:'coat',qty:100,unit:'件',price:10,made:0,qc:0,fulfillmentMode:'trims_cmt',cmtIncludedItems:[]});store.run.mockReset();store.run.mockResolvedValue({result:{}});go.mockReset();host=document.createElement('div');document.body.append(host);root=createRoot(host);});
 afterEach(()=>{act(()=>root.unmount());host.remove();vi.useRealTimers();});
 
 it('shows isolated stock disposal on its source purchase only to an inventory reader',()=>{
@@ -630,12 +630,47 @@ it('points to supplier setup when no supplier can take a purchase order',async()
   session.denied.add('procurement:write');render();expect(host.textContent).not.toContain('还没有可下采购单的供应商');
 });
 
-it('offers settlement submission once goods are delivered and opens it in payables',async()=>{
+it('opens SettlementSubmitDialog in-place once goods are delivered even without finance view access',async()=>{
   store.state!.fulfillment.purchases.push(purchase('fresh',approved()),purchase('done',approved({received:100})));
+  store.state!.fulfillment.receipts.push({id:'rc-done',purchaseId:'done',quantity:100,rejected:0,destination:'warehouse',location:'嘉兴仓',date:'2026-10-12',evidence:'点数合格',fileIds:[],actor:'仓库',createdAt:'2026-10-12T08:00:00Z'});
+  session.deniedViews.add('payment-vouchers');
   render('fresh');expect(queryByRole(host,'button',{name:'提交结算'})).toBeNull();
   render('done');await click(getByRole(host,'button',{name:'提交结算'}));
-  expect(go).toHaveBeenCalledWith('payment-vouchers','done',{section:'payables'});
+  expect(go).not.toHaveBeenCalledWith('payment-vouchers','done',{section:'payables'});
+  const dialog=getByRole(document.body,'dialog',{name:'提交结算'});
+  await act(async()=>dialog.querySelector<HTMLInputElement>('[data-settle-receipt="rc-done"] input')!.click());
+  store.run.mockResolvedValueOnce({result:{id:'st-new'}});
+  await click(getByRole(dialog,'button',{name:'提交复核'}));
+  expect(store.run).toHaveBeenCalledWith(expect.objectContaining({type:'payable.settlement.submit',payload:expect.objectContaining({purchaseId:'done',receiptIds:['rc-done']})}));
+  expect(queryByRole(document.body,'dialog',{name:'提交结算'})).toBeNull();
   session.denied.add('procurement:write');render('done');expect(queryByRole(host,'button',{name:'提交结算'})).toBeNull();
+});
+it('shows settlement and payment overview on approved purchase and hides all amounts for H2 masked roles',async()=>{
+  store.state!.fulfillment.purchases.push(purchase('fin-po',approved({quantity:100,price:50,received:60})));
+  store.state!.payables={
+    bills:[{id:'b1',code:'AP-1',supplierId:'s',supplier:'青禾辅料',invoiceNo:'INV-1',invoiceDate:'2026-10-10',currency:'CNY',amount:3000,taxAmount:0,taxRate:'13%',lines:[{purchaseId:'fin-po',purchaseCode:'FIN-PO',kind:'material',amount:3000,settlementId:'st1'}],due:'2026-11-10',dueBasis:'月结30天',state:'open',registeredAt:'2026-10-10T00:00:00Z',registeredBy:'财务',fileIds:[],note:''} as any],
+    payments:[
+      {id:'pay-pre',code:'SP-PRE',purpose:'prepayment',purchaseId:'fin-po',supplierId:'s',supplier:'青禾辅料',currency:'CNY',amount:1000,date:'2026-10-05',reference:'PRE-1',actor:'财务',createdAt:'2026-10-05T00:00:00Z',fileIds:[],note:''} as any,
+      {id:'pay-bill',code:'SP-BILL',purpose:'bill',supplierId:'s',supplier:'青禾辅料',currency:'CNY',amount:500,date:'2026-10-11',reference:'BILL-1',actor:'财务',createdAt:'2026-10-11T00:00:00Z',fileIds:[],note:''} as any,
+    ],
+    allocations:[{id:'al1',supplierPaymentId:'pay-bill',billId:'b1',amount:500,currency:'CNY',at:'2026-10-11T00:00:00Z',actor:'财务'} as any],
+    reversals:[],requests:[],plans:[],deductions:[],prepaymentMoves:[],
+    settlements:[{id:'st1',code:'ST-1',purchaseId:'fin-po',purchaseCode:'FIN-PO',supplierId:'s',supplier:'青禾辅料',currency:'CNY',unit:'个',price:50,receiptIds:['r1'],quantity:60,rejected:0,amount:3000,final:false,disputes:[],note:'',fileIds:[],state:'confirmed',submitterId:'buyer',submittedBy:'经办人',submittedAt:'2026-10-09T00:00:00Z',confirmation:{actorId:'fin',actor:'财务',at:'2026-10-09T10:00:00Z',suggestedPrepayment:600,prepaymentApplied:600,adjustReason:'',note:''}} as any],
+  };
+  render('fin-po');
+  const box=host.querySelector('[data-procurement-finance-summary="fin-po"]')!;
+  expect(box).toBeTruthy();
+  expect(box.textContent).toContain('5,000.00 CNY');
+  expect(box.textContent).toContain('3,000.00 CNY');
+  expect(box.textContent).toContain('1,500.00 CNY');
+  expect(box.textContent).toContain('3,500.00 CNY');
+  await click(getByRole(box as HTMLElement,'button',{name:'查看票据'}));
+  expect(go).toHaveBeenCalledWith('payment-vouchers','b1',{section:'payables'});
+  // H2 掩码角色（如 QC，无采购写权限且无 reports:admin）不得看到结算与付款概览及任何金额。
+  session.denied.add('procurement:write');session.denied.add('reports:admin');
+  render('fin-po');
+  expect(host.querySelector('[data-procurement-finance-summary="fin-po"]')).toBeNull();
+  expect(host.textContent).not.toContain('5,000.00 CNY');
 });
 
 function draftConcurrencyFixture(){

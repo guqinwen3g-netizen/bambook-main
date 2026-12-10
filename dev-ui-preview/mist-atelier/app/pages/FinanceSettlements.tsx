@@ -39,6 +39,40 @@ export function settlementColumns(): Column<SettlementView>[] {
   ];
 }
 
+function SettlementContractContext({ state, purchaseId, compact = false }: { state: MistState | null; purchaseId: string; compact?: boolean }) {
+  const purchase = state?.fulfillment?.purchases?.find(p => p.id === purchaseId);
+  if (!state || !purchase) return null;
+  const settledQty = Math.round((state.payables?.settlements || []).filter(row => row.purchaseId === purchase.id && row.state === 'confirmed').reduce((sum, row) => sum + row.quantity, 0) * 10000) / 10000;
+  const stageBalance = purchase.kind === 'processing' && purchase.domain === 'fabric' ? fabricStageBalance(state, purchase.id) : null;
+  const overText = stageBalance ? (() => {
+    if (stageBalance.lossCost && stageBalance.lossCost.overQuantity > 0) {
+      return <span className="mist-tone-bad">{stageBalance.lossCost.overQuantity} {uiText(stageBalance.unit)} · {money(stageBalance.lossCost.overAmount, stageBalance.lossCost.currency)}</span>;
+    }
+    if (stageBalance.overAllowance && stageBalance.input !== null && stageBalance.lossPercent !== null && stageBalance.agreedLossPercent !== undefined) {
+      const overQty = Math.round(stageBalance.input * (stageBalance.lossPercent - stageBalance.agreedLossPercent) / 100 * 100) / 100;
+      return <span className="mist-tone-bad">{overQty} {uiText(stageBalance.unit)}</span>;
+    }
+    return uiText('未超耗');
+  })() : null;
+  const contractFacts = <Facts cols={compact ? 3 : 2} items={[
+    { label: uiText('合同编号'), value: <Mono>{purchase.code}</Mono> },
+    { label: uiText('总量 / 单位'), value: `${purchase.quantity} ${uiText(purchase.unit)}` },
+    { label: uiText('合同单价'), value: money(purchase.price, purchase.currency) },
+    { label: uiText('付款条款'), value: purchase.terms || uiText('未填写') },
+    { label: uiText('已累计结算量'), value: `${settledQty} / ${purchase.quantity} ${uiText(purchase.unit)}` },
+  ]} />;
+  const lossFacts = stageBalance ? <Facts cols={compact ? 4 : 2} items={[
+    { label: uiText('实投来料'), value: stageBalance.input === null ? '—' : `${stageBalance.input} ${uiText(stageBalance.unit)}` },
+    { label: uiText('回交成品'), value: `${stageBalance.output} ${uiText(stageBalance.unit)}` },
+    { label: uiText('实耗% vs 约定损耗%'), value: <span className={stageBalance.overAllowance ? 'mist-tone-bad' : undefined}>{stageBalance.lossPercent === null ? '—' : `${stageBalance.lossPercent}%`} / {stageBalance.agreedLossPercent === undefined ? uiText('未约定') : `${stageBalance.agreedLossPercent}%`}</span> },
+    { label: uiText('超耗量 / 金额'), value: overText },
+  ]} /> : null;
+  return <div className="mist-col" data-settlement-contract-context={purchase.id} style={{ gap: 10 }}>
+    <DetailBlock title={uiText('来源合同摘要')}>{contractFacts}</DetailBlock>
+    {lossFacts && <DetailBlock title={uiText('委外投入产出与损耗核对')}>{lossFacts}</DetailBlock>}
+  </div>;
+}
+
 export function SettlementDetail({ settlement: st, state, me, busy, canSettle, canConfirm, canBill, onConfirm, onReason, onBill, onLinkBill, onPurchase, children }: {
   settlement: SettlementView; state: MistState; me: string; busy: boolean; canSettle: boolean; canConfirm: boolean; canBill: boolean;
   onConfirm: () => void; onReason: (kind: 'return-settlement' | 'cancel-settlement' | 'reverse-settlement') => void; onBill: () => void; onLinkBill: (id:string) => void; onPurchase: () => void; children?: React.ReactNode;
@@ -72,6 +106,7 @@ export function SettlementDetail({ settlement: st, state, me, busy, canSettle, c
       { label: '冲回结算', onClick: () => onReason('reverse-settlement'), reason: !canConfirm ? '需要核销权限（财务）' : st.invoiced > 0 ? '已关联票据，请先作废关联票据' : settlementHasLiveAdvance(state, st.id) ? '有不等票付款申请或付款，请先撤回申请、冲回付款' : moved ? '剩余预付已退款或转抵，请先冲回这些记录' : undefined, hidden: !canConfirm || st.state !== 'confirmed' },
       { label: '查看合同', onClick: onPurchase },
     ]} />
+    <SettlementContractContext state={state} purchaseId={st.purchaseId} />
     {st.state==='confirmed'&&heldBills.length>0&&<DetailBlock title={uiText('待关联票据')}>
       {heldBills.map(bill=><div className="mist-row mist-module-actions" key={bill.id} data-settlement-held-bill={bill.id}>
         <Mono>{bill.code}</Mono><span>{bill.invoiceNo}</span><span className="mist-spacer"/>
@@ -215,6 +250,7 @@ export function SettlementConfirmDialog({ settlement: st, busy, canConfirm, fail
       {message && <Banner tone="bad" title={uiText("还不能确认")}>{message}</Banner>}
       {undecided > 0 && <Banner variant="notice" tone="warn" title={ui`还有 ${undecided} 笔争议未作决定`} />}
       <Facts items={[{ label: '实收结算数量', value: `${st.quantity} ${uiText(st.unit)} × ${money(st.price, st.currency)}` }, { label: '结算金额', value: money(st.amount, st.currency) }, ...(st.disputes.length ? [{ label: '扣后结算', value: money(net / 100, st.currency) }] : []), { label: '建议预付抵扣', value: money(suggested / 100, st.currency) }, { label: '合同剩余可抵扣', value: money(st.available, st.currency) }]} />
+      <SettlementContractContext state={state} purchaseId={st.purchaseId} compact />
       {!!st.disputes.length && <FieldGroup label={uiText('争议决定')} required>
         <div className="mist-col">{st.disputes.map(row => <div className="mist-col" key={row.id} data-dispute-decision={row.id}>
           <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}><span>{row.description}</span><span className="mist-spacer" /><span className="mist-num">{money(row.amount, st.currency)}</span></div>
