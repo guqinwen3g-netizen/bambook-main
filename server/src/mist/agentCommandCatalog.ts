@@ -1940,7 +1940,7 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
   "payload": "MistOrderInput",
   "types": {
    "MistOrderInput": "{ type: 'garment' | 'fabric'; customerId: string; season: string; currency: string; due: string; ownerId: string; governance?:OrderGovernanceInput; lines: Array<Omit<MistOrderLine, 'id' | 'orderId' | 'made' | 'qc'> & OrderLineSource & {breakdown?:OrderLineBreakdown}> }",
-   "OrderGovernanceInput": "{ internalSupply?:InternalSupply; kind:'external'|'internal';poNumber:string;confirmationFileIds:string[];internalPurpose:string;receiver:string; paymentMethod:'TT'|'LC'|'OA'|'OTHER';depositPercent:number|null;paymentNote:string;incoterm:string;deliveryPlace:string; overPercent?:number|null;shortPercent?:number|null; quantityBasis?:'total'|'size';quantityBasisNote?:string; preShipmentPercent?:number|null; }",
+   "OrderGovernanceInput": "{ internalSupply?:InternalSupply; kind:'external'|'internal';poNumber:string;confirmationFileIds:string[];confirmationEmailIds?:string[];internalPurpose:string;receiver:string; paymentMethod:'TT'|'LC'|'OA'|'OTHER';depositPercent:number|null;paymentNote:string;incoterm:string;deliveryPlace:string; overPercent?:number|null;shortPercent?:number|null; quantityBasis?:'total'|'size';quantityBasisNote?:string; preShipmentPercent?:number|null; }",
    "MistOrderLine": "GarmentFulfillmentFields & { id: string; orderId: string; name: string; nameEn?: string; style: string; img: MistImage; qty: number; unit: string; price: number; made: number; qc: number; sampleGate?: OrderLineSampleGate }",
    "OrderLineSource": "{sourceDevId?:string;sourceVersionId?:string;sourceProductId?:string}",
    "OrderLineBreakdown": "GarmentBreakdown|FabricBreakdown"
@@ -2001,7 +2001,7 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
   "type": "order.governance.saveDraft",
   "payload": "{orderId:string;input:OrderGovernanceInput;orderPatch?:Partial<Pick<MistOrder,'season'|'currency'|'due'|'ownerId'>>;lines?:OrderGovernanceLine[];reason?:string}",
   "types": {
-   "OrderGovernanceInput": "{ internalSupply?:InternalSupply; kind:'external'|'internal';poNumber:string;confirmationFileIds:string[];internalPurpose:string;receiver:string; paymentMethod:'TT'|'LC'|'OA'|'OTHER';depositPercent:number|null;paymentNote:string;incoterm:string;deliveryPlace:string; overPercent?:number|null;shortPercent?:number|null; quantityBasis?:'total'|'size';quantityBasisNote?:string; preShipmentPercent?:number|null; }",
+   "OrderGovernanceInput": "{ internalSupply?:InternalSupply; kind:'external'|'internal';poNumber:string;confirmationFileIds:string[];confirmationEmailIds?:string[];internalPurpose:string;receiver:string; paymentMethod:'TT'|'LC'|'OA'|'OTHER';depositPercent:number|null;paymentNote:string;incoterm:string;deliveryPlace:string; overPercent?:number|null;shortPercent?:number|null; quantityBasis?:'total'|'size';quantityBasisNote?:string; preShipmentPercent?:number|null; }",
    "InternalSupply": "{ group: 'garment'; receiverId: string; markupPercent?: number }",
    "MistOrder": "{ fileIds?: string[]; replacementSource?:ClaimReplacementSource; governance?:OrderGovernanceFields; id: string; code: string; type: 'garment' | 'fabric'; customerId: string; customer: string; season: string; lines: number; qty: number; amount: number; currency: string; due: string; progress: number; state: string; tone: MistTone; owner: string; img: MistImage; ownerId: string; checklist: MistChecklistItem[]; handoffAt: string | null; createdAt: string; updatedAt: string; }",
    "ClaimReplacementSource": "{schemaVersion:1;claimId:string;dispositionId:string;goodsId:string;sourceOrderId:string;sourceLineId:string;createdAt:string;createdById:string}",
@@ -2579,10 +2579,10 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
  },
  {
   "type": "settings.update",
-  "payload": "Partial<Omit<MistSettings",
+  "payload": "MistSettingsUpdatePayload",
   "types": {
+   "MistSettingsUpdatePayload": "Partial<Omit<MistSettings,'companyProfile'|'businessClock'|'notifications'>> & { companyProfile?: Partial<MistCompanyProfile>; bankChangeReason?: string; notifications?: Partial<MistSettings['notifications']> }",
    "MistSettings": "{ businessClock?: MistBusinessClock; companyProfile?:MistCompanyProfile; theme: 'light' | 'dark' | 'system'; density: 'compact' | 'default' | 'comfy'; reducedMotion: boolean; notifications: { qc: boolean; shipping: boolean; suggestions: boolean; digest: boolean }; workspaceName: string; profileName: string; profileEmail: string; locale: string; demoSeed?: { version: number; seededAt: string }; companyBaseline?: { version: number; seededAt: string; dataset: string } }",
-   "MistBusinessClock": "{ mode: 'fixed'; at: string; timezone: 'Asia/Shanghai' }",
    "MistCompanyProfile": "{legalName:string;englishName:string;address:string;englishAddress:string;registeredAddress?:string;registeredEnglishAddress?:string;phone:string;email:string;taxId:string;customsCode:string;bankName:string;bankAddress?:string;bankAccount:string;swift:string;defaultCurrency:string}"
   },
   "source": "server/src/shared/mistWorkspace.ts"

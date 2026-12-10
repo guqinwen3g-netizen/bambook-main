@@ -24,6 +24,7 @@ import { downloadMistCsv } from './OrderListPage';
 import { SettlementConfirmDialog, SettlementDetail, SettlementSubmitDialog, settlementColumns } from './FinanceSettlements';
 import { BillLinkDialog, DeductionDialog, DeductionList, PrepaymentMoveDialog, PrepaymentResidual } from './FinanceCloseout';
 import { AdvanceRequestDialog, BackfillDialog, PlanLinkDialog, SettlementAdvance, advancePill, PayingAccountField, defaultPayingAccount } from './FinancePayments';
+import { InlineReviewBar } from './InlineReviewBar';
 import { OptionInput } from './OptionInput';
 import { SUPPLIER_PAYMENT_TRIGGERS, VAT_RATES } from '../runtime/tradeOptions';
 import { usePageFailure } from '../runtime/errorPresentation';
@@ -303,6 +304,7 @@ export function FinancePayables() {
 
   const allocations = state?.payables?.allocations || [];
   const detail = bill ? <DetailBody data-payable-bill={bill.id} heading={<h2 className="mist-h2">{bill.code}</h2>}>
+    <InlineReviewBar entityIds={requests.filter(r => r.state === 'pending' && r.lines.some(l => l.billId === bill.id)).map(r => r.id)} kinds={['payment']} compact />
     <Facts items={[
       { label: '发票类型',value:bill.invoiceType?uiText(SUPPLIER_INVOICE_TYPES[bill.invoiceType]):uiText('待核对')},{ label: '供应商', value: bill.supplier }, { label: '供应商发票号', value: <Mono>{bill.invoiceNo}</Mono> }, { label: '发票日期', value: bill.invoiceDate },
       { label: '价税合计', value: apMoney(bill.amount, bill.currency) }, { label: '税额 / 税率', value: bill.taxMasked ? '已隐藏' : apMoney(bill.taxAmount, bill.currency) + ' · ' + (bill.taxRate || '未填写') },
@@ -344,6 +346,7 @@ export function FinancePayables() {
     <DetailBlock title={uiText("分配到的票据")}>{allocations.filter(a => a.supplierPaymentId === payment.id).map(a => { const b = bills.find(x => x.id === a.billId); return <div className="mist-row mist-module-actions" key={a.id}><Mono>{b?.code || '票据未找到'}</Mono><span className="mist-note">{uiText(b ? '发票 ' + b.invoiceNo : '')}</span><span className="mist-spacer" /><span className="mist-num">{apMoney(a.amount, a.currency)}</span>{allocationReversal(a.id) ? <Pill tone="neutral">{uiText("已冲回")}</Pill> : canAllocate ? <Button size="sm" disabled={busy} onClick={() => askReason('reverse-allocation', a.id)}>{uiText("冲回分配")}</Button> : null}{b && <Button size="sm" onClick={() => { setView('bills'); open(b.id); }}>{uiText("查看票据")}</Button>}</div>; })}
       {!allocations.some(a => a.supplierPaymentId === payment.id) && <span className="mist-note">{uiText(payment.purpose === 'prepayment' ? '预付款不分配到票据。' : payment.purpose === 'settlement' ? '按结算先付的款不分配，票到后自动抵到关联结算的票据。' : '尚未分配。')}</span>}</DetailBlock>
   </DetailBody> : request ? <DetailBody data-payment-request={request.id} heading={<h2 className="mist-h2">{request.code}</h2>}>
+    <InlineReviewBar entityId={request.id} kinds={['payment']} compact />
     <div className="mist-row"><Pill tone={requestBadge(request).tone}>{uiText(requestBadge(request).label)}</Pill><span className="mist-note">{request.requester}{uiText(" · 提交于 ")}{fmtDay(request.submittedAt)}</span></div>
     {(() => { const tier = paymentTierDetails(request); return tier.length ? <Banner variant="status" tone={request.state === 'pending' ? 'warn' : 'neutral'} title={uiText('付款审批进度')}><span data-payment-tier>{tier.map(d => d.value).join('。')}</span></Banner> : null; })()}
     <DetailBlock title={uiText("申请依据")}><Facts items={request.snapshot.map(d => ({ label: d.label, value: d.value }))} /></DetailBlock>

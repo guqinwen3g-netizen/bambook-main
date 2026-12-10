@@ -95,9 +95,12 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
     const normalized = Object.fromEntries(Object.entries(values).map(([key, value]) => [key, value.trim()])) as DraftValues;
     normalized.defaultCurrency = normalized.defaultCurrency.toUpperCase();
     const companyProfile = Object.fromEntries((Object.keys(EMPTY_COMPANY) as Array<keyof LocalCompanyProfile>).map(key => [key, normalized[key]])) as LocalCompanyProfile;
-    const payload: Partial<MistSettings> & { companyProfile: LocalCompanyProfile } = {
+    const previous = workspace.state?.settings.companyProfile;
+    const bankChanged = (['bankName', 'bankAccount', 'swift'] as const).some(key => companyProfile[key] !== (previous?.[key] ?? ''));
+    const payload: Partial<MistSettings> & { companyProfile: LocalCompanyProfile; bankChangeReason?: string } = {
       workspaceName: normalized.workspaceName, profileName: normalized.profileName,
       profileEmail: normalized.profileEmail, companyProfile,
+      ...(bankChanged ? { bankChangeReason: '本机演示公司资料维护' } : {}),
     };
     savingRef.current = true; setBusy(true); setError('');
     try {
