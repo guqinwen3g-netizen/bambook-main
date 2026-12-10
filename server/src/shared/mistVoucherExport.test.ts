@@ -73,4 +73,79 @@ describe('monthlyVouchers credit refund reversal accounting (P1-4)', () => {
     ]);
     expect(rows.some(l => l.account === ACCOUNTS.payable[0])).toBe(false);
   });
+
+  it('splits domestic VAT invoice credit application and correction writeoff into Dr 6001 + Dr 2221.01.02 / Cr 1122 symmetrically and balanced', () => {
+    const state = createMistState(ctx, 'empty');
+    state.invoices.push({
+      id: 'dvi-1',
+      code: 'DVI-2026-001',
+      orderId: 'o-dom',
+      order: 'SO-DOM-1',
+      customerId: 'c-dom',
+      customer: '华东品牌商',
+      due: '2026-11-15',
+      issuedAt: '2026-10-05',
+      amount: 11300,
+      open: 11300,
+      currency: 'CNY',
+      financeStatus: 'confirmed',
+      invoiceKind: 'domestic_vat',
+      vatRate: 13,
+      taxAmount: 1300,
+      vatInvoiceNo: '26310001',
+      writeoffs: [
+        { id: 'wo-corr-1', kind: 'correction', currency: 'CNY', amount: 2260, reason: '部分红冲退货', at: '2026-10-12T04:00:00Z', actor: '林舒' },
+      ],
+    } as any);
+    state.platform.credits.push({
+      id: 'cn-dom',
+      code: 'CLM-2026-0099',
+      claimId: 'cl-dom',
+      orderId: 'o-dom',
+      customerId: 'c-dom',
+      currency: 'CNY',
+      amount: 1130,
+      createdAt: '2026-10-10T02:00:00Z',
+    } as any);
+    state.platform.creditApplications.push({
+      id: 'ca-dom',
+      creditId: 'cn-dom',
+      invoiceId: 'dvi-1',
+      amount: 1130,
+      at: '2026-10-14T02:00:00Z',
+      actor: '林舒',
+    } as any);
+
+    const rows = monthlyVouchers(state, '2026-10');
+    // 每张凭证借贷严格平衡
+    for (const no of new Set(rows.map(l => l.no))) {
+      const voucher = rows.filter(l => l.no === no);
+      const dr = voucher.reduce((n, l) => n + Math.round((l.debit || 0) * 100), 0);
+      const cr = voucher.reduce((n, l) => n + Math.round((l.credit || 0) * 100), 0);
+      expect(dr).toBe(cr);
+    }
+
+    // 1. 红冲更正 2,260（13%）：借 6001 2,000 + 借 2221.01.02 260 / 贷 1122 2,260
+    const corrNo = rows.find(l => l.summary.includes('红冲') || l.summary.includes('开票更正'))!.no;
+    const corrLines = rows.filter(l => l.no === corrNo);
+    expect(corrLines.map(l => [l.account, l.debit, l.credit])).toEqual([
+      [ACCOUNTS.revenue[0], 2000, null],
+      [ACCOUNTS.outputVat[0], 260, null],
+      [ACCOUNTS.receivable[0], null, 2260],
+    ]);
+
+    // 2. 贷项抵扣 1,130（13%）：借 6001 1,000 + 借 2221.01.02 130 / 贷 1122 1,130
+    const creditLines = rows.filter(l => l.source === 'CLM-2026-0099');
+    expect(creditLines.map(l => [l.account, l.debit, l.credit])).toEqual([
+      [ACCOUNTS.revenue[0], 1000, null],
+      [ACCOUNTS.outputVat[0], 130, null],
+      [ACCOUNTS.receivable[0], null, 1130],
+    ]);
+
+    // 3. 净发生额与原开票对称：收入净贷方 10000 - 2000 - 1000 = 7000；销项税净贷方 1300 - 260 - 130 = 910；应收净借方 7910
+    const netCredit = (account: string) => rows.filter(l => l.account === account).reduce((n, l) => n + (l.credit || 0) - (l.debit || 0), 0);
+    expect(netCredit(ACCOUNTS.revenue[0])).toBe(7000);
+    expect(netCredit(ACCOUNTS.outputVat[0])).toBe(910);
+    expect(netCredit(ACCOUNTS.receivable[0])).toBe(-7910);
+  });
 });

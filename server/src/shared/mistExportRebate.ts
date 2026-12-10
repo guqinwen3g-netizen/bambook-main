@@ -226,7 +226,16 @@ function allocateBillLinesForShipment(root: Root, customs: FulfillmentCustoms, b
   const fullLineTaxables = splitByWeight(remaining.billTotalTaxable, lineWeights);
   const fullLineInputTaxes = splitByWeight(remaining.billTotalInputTax, lineWeights);
 
+  const confirmedSettlements = (root.payables?.settlements || []).filter(st => st.state === 'confirmed');
+  const effectivePurchaseQtyOf = (purchase: { id: string; quantity?: number } | undefined) => {
+    if (!purchase) return 0;
+    const mine = confirmedSettlements.filter(st => st.purchaseId === purchase.id);
+    if (mine.some(st => st.final)) return sumQty(mine.map(st => st.quantity));
+    return Math.max(0, purchase.quantity || 0);
+  };
+
   let hasOtherShipment = false;
+  let hasPartialPurchaseShipment = false;
   const lineInfos = bill.lines.map((line, i) => {
     const purchase = purchases.find(p => p.id === line.purchaseId);
     const lineId = purchase?.lineId || '';
@@ -235,10 +244,15 @@ function allocateBillLinesForShipment(root: Root, customs: FulfillmentCustoms, b
       : [];
     const others = batchShipments.filter(s => s.id !== customs.shipmentId);
     if (others.length > 0) hasOtherShipment = true;
-    return { line, index: i, purchase, lineId, batchShipments, others };
+    const curQty = lineId ? shipmentLineQty(currentShipment, lineId) : 0;
+    const effectivePurchaseQty = effectivePurchaseQtyOf(purchase);
+    if (curQty > 0 && effectivePurchaseQty > 0 && curQty < effectivePurchaseQty) {
+      hasPartialPurchaseShipment = true;
+    }
+    return { line, index: i, purchase, lineId, batchShipments, others, curQty, effectivePurchaseQty };
   });
 
-  const isSplit = hasOtherShipment || remaining.alreadyClaimedTaxable > 0;
+  const isSplit = hasOtherShipment || remaining.alreadyClaimedTaxable > 0 || hasPartialPurchaseShipment;
   const seenLineIds = new Set<string>();
   let allocatedQuantity = 0;
   let totalQuantity = 0;
@@ -246,7 +260,7 @@ function allocateBillLinesForShipment(root: Root, customs: FulfillmentCustoms, b
   const perLine = lineInfos.map(info => {
     const fullTaxable = fullLineTaxables[info.index];
     const fullInputTax = fullLineInputTaxes[info.index];
-    const curQty = info.lineId ? shipmentLineQty(currentShipment, info.lineId) : 0;
+    const curQty = info.curQty;
 
     if (!isSplit) {
       if (info.lineId && !seenLineIds.has(info.lineId)) {
@@ -263,7 +277,7 @@ function allocateBillLinesForShipment(root: Root, customs: FulfillmentCustoms, b
     }
 
     const allShippedQty = sumQty(info.batchShipments.map(s => shipmentLineQty(s, info.lineId)));
-    const purchaseQty = Math.max(0, info.purchase?.quantity || 0);
+    const purchaseQty = info.effectivePurchaseQty;
     const denominator = Math.max(purchaseQty, allShippedQty);
 
     if (info.lineId && !seenLineIds.has(info.lineId)) {
@@ -539,12 +553,24 @@ function orderRebateBreakdown(root: Root, orderId: string) {
   let expected = 0, received = 0, approved = 0, effective = 0;
   for (const claim of liveRebateClaims(root)) {
     const total = mistMoneyMinor(claim.expected); if (!total) continue;
+    const claimOrderIds = claim.orderIds || [];
     let share = 0;
     for (const line of claim.lines) {
       const bill = bills.find(b => b.id === line.billId), billTotal = bill ? mistMoneyMinor(bill.amount) : 0; if (!bill || !billTotal) continue;
       if (line.parts) { share += line.parts.filter(x => purchases.find(p => p.id === x.purchaseId)?.orderId === orderId).reduce((n, x) => n + mistMoneyMinor(x.rebate), 0); continue; }
+      if (claimOrderIds.length > 0 && !claimOrderIds.includes(orderId)) continue;
       const mine = bill.lines.filter(l => purchases.find(p => p.id === l.purchaseId)?.orderId === orderId).reduce((n, l) => n + mistMoneyMinor(l.amount), 0);
-      share += mistMoneyMinor(line.rebate) * mine / billTotal;
+      if (!mine) continue;
+      const eligibleBillTotal = claimOrderIds.length > 0
+        ? bill.lines
+            .filter(l => {
+              const pOrderId = purchases.find(p => p.id === l.purchaseId)?.orderId;
+              return !!pOrderId && claimOrderIds.includes(pOrderId);
+            })
+            .reduce((n, l) => n + mistMoneyMinor(l.amount), 0)
+        : 0;
+      const denom = eligibleBillTotal > 0 ? eligibleBillTotal : billTotal;
+      share += mistMoneyMinor(line.rebate) * mine / denom;
     }
     if (!share) continue;
     const ratio = share / total, totals = rebateClaimTotals(claim);

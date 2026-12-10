@@ -358,3 +358,70 @@ it('resolves business labels for procurement receipt reversals, quotation void, 
   expect(r5.rows.find(r => r.path === 'billId')).toMatchObject({ field: '应付单', value: 'AP-2612-001' });
   expect(r5.rows.find(r => r.path === 'reference')).toMatchObject({ field: '参考号', value: 'REF-1' });
 });
+
+it('renders domestic invoice, quotation convert, company bank update, and order/shipping basis proposals with Chinese labels and zero raw UUIDs or technical keys', () => {
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  const state = createMistState({ id: () => 'id', now: '2026-12-10T00:00:00Z', actorName: 'Test' }, 'empty');
+  state.members = [{ userId: 'u-sales-uuid', name: '陈明' } as any];
+  state.customers = [{ id: 'c-dom-uuid', name: '华东品牌商' } as any];
+  state.orders = [{ id: 'o-dom-uuid', code: 'SO-DOM-2026-001', currency: 'CNY' } as any];
+  state.fulfillment.shipments = [{ id: 'shp-dom-uuid', code: 'SHP-DOM-001' } as any];
+  state.files = [{ id: 'file-vat-uuid', name: '国内专票扫描件.pdf' } as any, { id: 'file-po-uuid', name: '客户确认函.pdf' } as any];
+  state.email.messages = [{ id: 'mail-vis-uuid', subject: '确认 2026 秋季订单 PO-88' } as any];
+  state.market.quotations = [{ id: 'qt-conv-uuid', code: 'QT-2026-0088', lines: [{ id: 'ql-uuid-1', name: '双面羊绒大衣', style: 'CT-88' }] } as any];
+  state.settings.companyProfile = { legalName: '旧公司名', bankName: '中国银行', bankAccount: '11112222', swift: 'BKCHCNBJ' } as any;
+
+  const base = { ownerId: 'u-sales-uuid', owner: '陈明', summary: ['提议'], state: 'pending' as const, createdAt: '2026-12-10T00:00:00Z' };
+  const host = document.createElement('div'); document.body.append(host); const root = createRoot(host);
+  const renderProposal = (id: string, command: any) => {
+    act(() => root.render(<MistRoot><AgentProposalDialog proposal={{ ...base, id, command }} state={state} run={vi.fn()} onClose={() => {}} onDone={() => {}} /></MistRoot>));
+    return document.body.textContent || '';
+  };
+
+  try {
+    // 1. finance.domesticInvoice.issue
+    const t1 = renderProposal('p-dvi', {
+      type: 'finance.domesticInvoice.issue',
+      payload: { orderId: 'o-dom-uuid', shipmentId: 'shp-dom-uuid', amount: 11300, vatRate: 13, due: '2026-12-30', issuedAt: '2026-12-10', vatInvoiceNo: '263100088', fileIds: ['file-vat-uuid'] },
+    });
+    for (const s of ['SO-DOM-2026-001', 'SHP-DOM-001', '增值税率（%）', '开票日期', '税务发票号', '国内专票扫描件.pdf']) expect(t1).toContain(s);
+    for (const raw of ['o-dom-uuid', 'shp-dom-uuid', 'file-vat-uuid', 'vatRate', 'issuedAt', 'vatInvoiceNo', 'fileIds']) expect(t1).not.toContain(raw);
+
+    // 2. market.quotation.convert（含可见与不可见确认邮件、报价条目、成员、枚举）
+    const t2 = renderProposal('p-conv', {
+      type: 'market.quotation.convert',
+      payload: {
+        id: 'qt-conv-uuid', type: 'garment', tradeScope: 'domestic', ownerId: 'u-sales-uuid', poNumber: 'PO-88', season: 'AW26',
+        lineIds: ['ql-uuid-1'], confirmationFileIds: ['file-po-uuid'], confirmationEmailIds: ['mail-vis-uuid', 'mail-hidden-uuid'],
+      },
+    });
+    for (const s of ['QT-2026-0088', '成衣', '国内贸易（内销）', '陈明', '双面羊绒大衣', '客户确认函.pdf', '确认 2026 秋季订单 PO-88', '已关联确认邮件（不可查看）']) expect(t2).toContain(s);
+    for (const raw of ['qt-conv-uuid', 'u-sales-uuid', 'ql-uuid-1', 'file-po-uuid', 'mail-vis-uuid', 'mail-hidden-uuid', 'tradeScope', 'lineIds', 'confirmationEmailIds', 'poNumber']) expect(t2).not.toContain(raw);
+
+    // 3. settings.update（含 companyProfile + bankChangeReason + workspaceName）
+    const t3 = renderProposal('p-set', {
+      type: 'settings.update',
+      payload: {
+        workspaceName: '竹简纺织',
+        companyProfile: { legalName: '竹简纺织有限公司', bankName: '招商银行', bankAccount: '6225999900001111', swift: 'CMBCCNBS' },
+        bankChangeReason: '切换基本户银行',
+      },
+    });
+    for (const s of ['公司显示名称', '竹简纺织', '公司全称', '竹简纺织有限公司', '银行信息变更原因', '切换基本户银行', '6225999900001111']) expect(t3).toContain(s);
+    for (const raw of ['workspaceName', 'companyProfile', 'bankChangeReason', 'legalName']) expect(t3).not.toContain(raw);
+
+    // 4. 出运/船样数量口径字段
+    const t4 = renderProposal('p-ship', {
+      type: 'fulfillment.shipments.save',
+      payload: {
+        orderId: 'o-dom-uuid', tradeScope: 'export', shippingQuantityBasisKind: 'independent',
+        shippingQuantityBasisEvidence: '已单独留样不扣大货', shippingQuantityBasisSource: '版房独立样衣间',
+      },
+    });
+    for (const s of ['外贸出口', '船样数量口径', '另做/额外样品，不扣大货', '船样数量依据', '独立船样来源']) expect(t4).toContain(s);
+    for (const raw of ['o-dom-uuid', 'shippingQuantityBasisKind', 'shippingQuantityBasisEvidence', 'shippingQuantityBasisSource']) expect(t4).not.toContain(raw);
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
+});

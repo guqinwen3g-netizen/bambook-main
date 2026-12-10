@@ -142,3 +142,22 @@ it('hides the export rebate and the rebate-inclusive margin when the rebate amou
   act(()=>root.render(<MistRoot><ToastProvider><OrderActualCostPanel state={state} asOf="2026-10-18" canWrite={false} busy={false} run={run} rebate="denied"/></ToastProvider></MistRoot>));
   expect(rebateText()).toContain('无权查看');
 });
+
+it('shows 内销不适用 for export rebate in table and drawer for pure domestic orders', async () => {
+  state.orders.push({ id: 'dom-order', code: 'SO-DOM-99', customer: '华东品牌商', currency: 'CNY', amount: 11300, tradeScope: 'domestic' } as any);
+  state.invoices.push({ id: 'dvi-99', code: 'DVI-2026-099', orderId: 'dom-order', order: 'SO-DOM-99', customer: '华东品牌商', due: '2026-11-30', issuedAt: '2026-10-10', amount: 11300, open: 11300, currency: 'CNY', financeStatus: 'confirmed', invoiceKind: 'domestic_vat', vatRate: 13, taxAmount: 1300 } as any);
+  state.fulfillment.purchases.push({ id: 'po-dom-99', code: 'PO-DOM-99', orderId: 'dom-order', supplier: '国内工厂', state: 'approved', quantity: 100, price: 90.4, currency: 'CNY', kind: 'finished', domain: 'garment' } as any);
+  state.payables!.bills.push({ id: 'bill-dom-99', code: 'AP-DOM-99', state: 'open', invoiceType: 'vat-special', supplierId: 's1', supplier: '国内工厂', invoiceNo: 'V-99', invoiceDate: '2026-10-10', currency: 'CNY', amount: 9040, taxAmount: 1040, taxRate: '13%', lines: [{ purchaseId: 'po-dom-99', purchaseCode: 'PO-DOM-99', kind: 'finished', amount: 9040 }], terms: [], due: '2026-11-10', dueBasis: '月结', fileIds: [], note: '', registeredAt: ctx.now, registeredBy: '财务' } as any);
+  render();
+  const table = getByRole(host, 'table', { name: '订单实际核算' });
+  const headers = [...table.querySelectorAll('[role="columnheader"]')].map(h => h.textContent);
+  const row = [...table.querySelectorAll('[role="row"]')].find(r => r.textContent?.includes('SO-DOM-99'))!;
+  const cells = row.querySelectorAll('[role="cell"],[role="gridcell"]');
+  expect(cells[headers.indexOf('退税')]!.textContent).toBe('内销不适用');
+  expect(cells[headers.indexOf('收入 CNY')]!.textContent).toBe('10,000.00');
+  expect(cells[headers.indexOf('采购 CNY')]!.textContent).toBe('8,000.00');
+  await click(row);
+  const detail = document.querySelector('[data-order-cost-detail="dom-order"]') as HTMLElement;
+  expect(detail.textContent).toContain('内销不适用');
+  expect(detail.textContent).not.toContain('应退 0.00');
+});

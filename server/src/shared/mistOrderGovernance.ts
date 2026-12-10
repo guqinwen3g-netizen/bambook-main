@@ -166,7 +166,7 @@ function reviewAmount(snapshot:OrderGovernanceSnapshot):string{
 }
 function confirmationEmailSummary(root:MistState,id:string):string{
  const message=root.email?.messages?.find(m=>m.id===id);
- if(!message)return `确认邮件（${id}）`;
+ if(!message)return '已关联确认邮件（当前不可查看）';
  const from=message.from?.name&&message.from?.address?`${message.from.name} <${message.from.address}>`:(message.from?.name||message.from?.address||'未知发件人');
  const day=(message.at||'').slice(0,10);
  return [message.subject||'（无主题）',from,day].filter(Boolean).join(' · ');

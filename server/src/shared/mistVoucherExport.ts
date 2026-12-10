@@ -5,7 +5,8 @@
  * Accounting staff review and post them; nothing here is a posted ledger. Foreign amounts are converted at the month's
  * registered period rate when there is one, otherwise the CNY columns are left for the bookkeeper.
  */
-import { WRITEOFF_LABEL, mistMoneyMinor, type MistState } from './mistWorkspace';
+import { WRITEOFF_LABEL, mistMoneyMinor, type MistInvoice, type MistState } from './mistWorkspace';
+import { domesticInvoiceTaxSplit } from './mistDomesticTrade';
 import { FX_REVAL_KIND_LABEL, fxCnyMinor, fxPrevMonth, readFxPeriodRates, readFxRevaluations, type FxRevalLine, type FxRevalLineKind } from './mistFxRates';
 import { mistBusinessDate } from './mistBusinessClock';
 import { platformBusinessDate } from './mistPlatform';
@@ -144,6 +145,27 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
   }
   const invoicesById = new Map((root.invoices || []).map(i => [i.id, i]));
   const creditsById = new Map((root.platform?.credits || []).map(c => [c.id, c]));
+  /** 国内含税发票红冲/贷项抵扣冲减：与开票分录严格对称，拆分借 6001 主营业务收入 + 借 2221.01.02 销项税额 / 贷 1122 应收账款。 */
+  const reverseRevenue = (date: string, summary: string, currency: string, amount: number, source: string, invoice?: MistInvoice) => {
+    const grossMinor = mistMoneyMinor(amount);
+    if (invoice?.invoiceKind === 'domestic_vat' && (invoice.vatRate ?? 0) > 0 && grossMinor > 0) {
+      const split = domesticInvoiceTaxSplit(grossMinor, invoice.vatRate!);
+      if (split.taxMinor > 0) {
+        const no = `记-${String(++seq).padStart(4, '0')}`;
+        const fxText = rateText(currency), fx = fxText ? Number(fxText) : null;
+        const totalCnyMinor = fxText ? fxCnyMinor(grossMinor, fxText) : null;
+        const taxCnyMinor = fxText ? fxCnyMinor(split.taxMinor, fxText) : null;
+        const netCnyMinor = totalCnyMinor !== null && taxCnyMinor !== null ? totalCnyMinor - taxCnyMinor : null;
+        if (split.netMinor > 0) {
+          out.push({ date, no, summary, account: ACCOUNTS.revenue[0], accountName: ACCOUNTS.revenue[1], currency, amount: r2(split.netMinor / 100), rate: fx, debit: netCnyMinor !== null ? r2(netCnyMinor / 100) : null, credit: null, source });
+        }
+        out.push({ date, no, summary: `${summary} 销项税冲减`, account: ACCOUNTS.outputVat[0], accountName: ACCOUNTS.outputVat[1], currency, amount: r2(split.taxMinor / 100), rate: fx, debit: taxCnyMinor !== null ? r2(taxCnyMinor / 100) : null, credit: null, source });
+        out.push({ date, no, summary, account: ACCOUNTS.receivable[0], accountName: ACCOUNTS.receivable[1], currency, amount: r2(grossMinor / 100), rate: fx, debit: null, credit: totalCnyMinor !== null ? r2(totalCnyMinor / 100) : null, source });
+        return;
+      }
+    }
+    pair(date, summary, currency, amount, ACCOUNTS.revenue, ACCOUNTS.receivable, source);
+  };
   for (const a of root.platform?.creditApplications || []) {
     if (!a.invoiceId) continue;
     const date = platformBusinessDate(a.at);
@@ -151,11 +173,14 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
     const credit = creditsById.get(a.creditId), invoice = invoicesById.get(a.invoiceId);
     const currency = invoice?.currency || credit?.currency;
     if (!currency || !(a.amount > 0)) continue;
-    pair(date, `贷项抵扣 ${credit?.code || a.creditId} → ${invoice?.code || a.invoiceId}`, currency, a.amount, ACCOUNTS.revenue, ACCOUNTS.receivable, credit?.code || a.id);
+    reverseRevenue(date, `贷项抵扣 ${credit?.code || a.creditId} → ${invoice?.code || a.invoiceId}`, currency, a.amount, credit?.code || a.id, invoice);
   }
   for (const i of root.invoices || []) {
     for (const c of i.bankCharges || []) if (!c.reversed && inMonth(mistBusinessDate(c.at))) pair(mistBusinessDate(c.at), `银行扣费 ${i.code}`, c.currency, c.amount, ACCOUNTS.fee, ACCOUNTS.receivable, i.code);
-    for (const w of i.writeoffs || []) if (!w.reversed && inMonth(mistBusinessDate(w.at))) pair(mistBusinessDate(w.at), `${WRITEOFF_LABEL[w.kind]} ${i.code}`, w.currency, w.amount, w.kind === 'badDebt' ? ACCOUNTS.badDebt : w.kind === 'correction' ? ACCOUNTS.revenue : ACCOUNTS.fee, ACCOUNTS.receivable, i.code);
+    for (const w of i.writeoffs || []) if (!w.reversed && inMonth(mistBusinessDate(w.at))) {
+      if (w.kind === 'correction') reverseRevenue(mistBusinessDate(w.at), `${WRITEOFF_LABEL[w.kind]} ${i.code}`, w.currency, w.amount, i.code, i);
+      else pair(mistBusinessDate(w.at), `${WRITEOFF_LABEL[w.kind]} ${i.code}`, w.currency, w.amount, w.kind === 'badDebt' ? ACCOUNTS.badDebt : ACCOUNTS.fee, ACCOUNTS.receivable, i.code);
+    }
   }
   // 合同预付款是为取得货物的预付（非货币性项目），记预付账款而不是应付账款；退回与冲回预付同理反向。
   const prepaidVouchers = (() => {

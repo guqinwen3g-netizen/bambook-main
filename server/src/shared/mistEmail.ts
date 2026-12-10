@@ -384,6 +384,18 @@ export function applyEmailCommand(root: MistState, command: EmailCommand, contex
       const rows = [...new Set(ids.map(String))].map(id => message(root, id, context));
       if (rows.some(row => row.folder !== 'trash')) fail('只能彻底删除「已删除」中的邮件', 'PRECONDITION');
       if (rows.some(row => row.submissions.length)) fail('已提交过业务资料的邮件需保留记录，不能彻底删除', 'PRECONDITION');
+      const orderConfirmationEmailIds = new Set<string>();
+      for (const order of root.orders || []) {
+        const gov = order.governance;
+        if (!gov) continue;
+        for (const emailId of gov.contract?.confirmationEmailIds || []) orderConfirmationEmailIds.add(emailId);
+        for (const emailId of gov.changeDraft?.contract?.confirmationEmailIds || []) orderConfirmationEmailIds.add(emailId);
+        for (const emailId of gov.approvedSnapshot?.contract?.confirmationEmailIds || []) orderConfirmationEmailIds.add(emailId);
+        for (const round of gov.rounds || []) {
+          for (const emailId of round.snapshot?.contract?.confirmationEmailIds || []) orderConfirmationEmailIds.add(emailId);
+        }
+      }
+      if (rows.some(row => orderConfirmationEmailIds.has(row.id))) fail('已作为订单确认依据的邮件需保留记录，不能彻底删除', 'PRECONDITION');
       const gone = new Set(rows.map(row => row.id)), files = new Set(rows.flatMap(row => row.attachments.map(a => a.fileId).filter(Boolean) as string[]));
       root.email.messages = root.email.messages.filter(row => !gone.has(row.id));
       // Mail attachments can also be evidence on business records. Check all remaining

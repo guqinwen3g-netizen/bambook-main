@@ -79,7 +79,7 @@ describe('monthly voucher export', () => {
     state.exportRebate = { rates: [], claims: [] }; state.payables!.bills = [];
     const order = state.orders.find(o => o.code === 'SO-G-2026-017')!, line = state.orderLines.find(l => l.orderId === order.id)!;
     const customs = state.fulfillment.customs.find(x => state.fulfillment.shipments.find(s => s.id === x.shipmentId)?.state === 'departed')!;
-    const po = { ...state.fulfillment.purchases[0], id: 'po-017', code: 'PC-017', orderId: order.id, lineId: line.id, kind: 'finished' as const, state: 'approved' as const };
+    const po = { ...state.fulfillment.purchases[0], id: 'po-017', code: 'PC-017', orderId: order.id, lineId: line.id, kind: 'finished' as const, state: 'approved' as const, quantity: 500 };
     state.fulfillment.purchases.push(po);
     state.files.push({ id: 'vat-original', name: 'supplier-invoice.pdf', mimeType: 'application/pdf', size: 10, storageKey: 'test/vat-original', createdAt: c.now });
     const bill: SupplierBill = { invoiceType: 'vat-special', id: 'b1', code: 'AP-b1', supplierId: po.supplierId, supplier: po.supplier, invoiceNo: '0451001', invoiceDate: '2026-10-10', currency: 'CNY',

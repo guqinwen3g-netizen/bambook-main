@@ -283,4 +283,81 @@ describe('订单实际成本与费用分摊', () => {
     expect(r).toMatchObject({ status: 'ok', revenueCny: 9000, purchaseCny: 6000, expenseCny: 500, marginEx: 2500, marginIn: 3000 });
     expect(r.rebate.used).toBe(500);
   });
+
+  it('纯内销订单双边不含税核算：11,300 销项发票与 9,040 专票算出 2,000 毛利；普票与脱敏专票不抵扣，未到票标注含税暂估', () => {
+    const ctx = { id: () => '', now: '2026-10-24T00:00:00Z', actorName: '财务' } as unknown as MistContext;
+    const baseState = () => {
+      const state = createMistState(ctx, 'empty') as MistState & Record<string, any>;
+      state.orders.push({ id: 'dom-1', code: 'SO-DOM-1', customer: '国内客户', currency: 'CNY', amount: 11300, tradeScope: 'domestic' } as any);
+      state.invoices.push({
+        id: 'dvi-1', code: 'DVI-2026-001', orderId: 'dom-1', order: 'SO-DOM-1', customer: '国内客户',
+        due: '2026-11-30', issuedAt: '2026-10-10', amount: 11300, open: 11300, currency: 'CNY',
+        financeStatus: 'confirmed', invoiceKind: 'domestic_vat', vatRate: 13, taxAmount: 1300,
+      } as any);
+      state.fulfillment.purchases.push({
+        id: 'po-dom', code: 'PO-DOM', orderId: 'dom-1', supplier: '国内工厂', state: 'approved',
+        quantity: 100, price: 90.4, currency: 'CNY', kind: 'finished', domain: 'garment',
+      } as any);
+      return state;
+    };
+
+    // 1. 增值税专用发票（13%，9,040 含税，进项税 1,040）：双边去税 -> 收入 10,000，成本 8,000，毛利 2,000，毛利率 20%
+    const specialState = baseState();
+    specialState.payables = {
+      ...(specialState.payables || {}),
+      bills: [{
+        id: 'bill-sp', code: 'AP-SP', state: 'open', invoiceType: 'vat-special',
+        amount: 9040, taxAmount: 1040, taxRate: '13%', currency: 'CNY',
+        lines: [{ purchaseId: 'po-dom', purchaseCode: 'PO-DOM', kind: 'finished', amount: 9040 }],
+      }],
+    } as any;
+    const special = orderActualCost(specialState, 'dom-1', 'period', '2026-10', '2026-10-24');
+    expect(special).toMatchObject({
+      domestic: true,
+      status: 'ok',
+      revenueCny: 10000,
+      purchaseCny: 8000,
+      expenseCny: 0,
+      marginEx: 2000,
+      marginIn: 2000,
+      estimated: false,
+      rebate: { expected: 0, approved: 0, received: 0, used: 0 },
+    });
+    expect(special.rateIn).toBeCloseTo(0.2, 6);
+    expect(orderRevenueSplit(specialState, 'dom-1', 'period', '2026-10', '2026-10-24')).toEqual({
+      orderId: 'dom-1', code: 'SO-DOM-1', currency: 'CNY', invoicedCny: 10000, uninvoicedCny: 0, missing: [],
+    });
+
+    // 2. 增值税普通发票（不可抵扣）：维持全额含税 9,040 计入成本 -> 毛利 960
+    const generalState = baseState();
+    generalState.payables = {
+      ...(generalState.payables || {}),
+      bills: [{
+        id: 'bill-gen', code: 'AP-GEN', state: 'open', invoiceType: 'vat-general',
+        amount: 9040, taxAmount: 1040, taxRate: '13%', currency: 'CNY',
+        lines: [{ purchaseId: 'po-dom', purchaseCode: 'PO-DOM', kind: 'finished', amount: 9040 }],
+      }],
+    } as any;
+    const general = orderActualCost(generalState, 'dom-1', 'period', '2026-10', '2026-10-24');
+    expect(general).toMatchObject({ domestic: true, revenueCny: 10000, purchaseCny: 9040, marginEx: 960, marginIn: 960 });
+
+    // 3. 脱敏专票（taxMasked: true）：禁止扣税防推算
+    const maskedState = baseState();
+    maskedState.payables = {
+      ...(maskedState.payables || {}),
+      bills: [{
+        id: 'bill-mask', code: 'AP-MASK', state: 'open', invoiceType: 'vat-special', taxMasked: true,
+        amount: 9040, taxAmount: 1040, taxRate: '', currency: 'CNY',
+        lines: [{ purchaseId: 'po-dom', purchaseCode: 'PO-DOM', kind: 'finished', amount: 9040 }],
+      }],
+    } as any;
+    expect(orderActualCost(maskedState, 'dom-1', 'period', '2026-10', '2026-10-24')).toMatchObject({ purchaseCny: 9040, marginEx: 960 });
+
+    // 4. 未到票采购合同：维持合同估算并备注标明含税暂估
+    const unbilledState = baseState();
+    unbilledState.payables = { ...(unbilledState.payables || {}), bills: [] } as any;
+    const unbilled = orderActualCost(unbilledState, 'dom-1', 'period', '2026-10', '2026-10-24');
+    expect(unbilled).toMatchObject({ domestic: true, revenueCny: 10000, purchaseCny: 9040, estimated: true });
+    expect(unbilled.purchases[0]?.note).toContain('含税暂估');
+  });
 });
