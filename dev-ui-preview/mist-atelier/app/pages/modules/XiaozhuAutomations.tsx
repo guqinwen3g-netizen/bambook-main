@@ -1,8 +1,8 @@
 /** 小竹页的自动模式（2026-11-07 定案）：常驻规则，什么情况发生就做什么；触发一次做一次，要改业务的事留给本人确认。 */
 import React from 'react';
-import { Plus, Trash2 } from 'lucide-react';
-import { Banner, Button, Drawer, EmptyState, Field, IconButton, Pill, Select, Switch, TextArea, TextInput, useToast } from '../../../../../components/mist';
-import { uiText, interfaceLocale } from '../../../../../services/interfaceLanguage';
+import { PenLine, Plus, Trash2 } from 'lucide-react';
+import { Banner, Button, Dialog, Drawer, EmptyState, Field, IconButton, Pill, Select, Switch, TextArea, TextInput, useToast } from '../../../../../components/mist';
+import { ui, uiText, interfaceLocale } from '../../../../../services/interfaceLanguage';
 import { mistApiRequest } from '../../runtime/workspace';
 import { useNav } from '../../nav';
 import { FailureNotice } from '../../runtime/FailureNotice';
@@ -43,7 +43,7 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, seed,
   const [readError, setReadError] = React.useState(''), [error, setError] = React.useState('');
   const readGeneration = React.useRef(0);
   const listing=React.useRef<AbortController|undefined>(undefined);
-  const [draft, setDraft] = React.useState<RuleDraft | null>(null), [busy, setBusy] = React.useState(false);
+  const [draft, setDraft] = React.useState<RuleDraft | null>(null), [editing, setEditing] = React.useState<Rule | null>(null), [deleting, setDeleting] = React.useState<Rule | null>(null), [busy, setBusy] = React.useState(false);
   const [pending,setPending]=React.useState<{scope:string;intent:RuleIntent}>();
   const activeIntent=React.useRef<RuleIntent|undefined>(undefined);
   const mutation=React.useRef<AbortController|undefined>(undefined);
@@ -61,6 +61,7 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, seed,
     activeIntent.current=restored;
     setPending(restored?{scope,intent:restored}:undefined);
     setDraft(restored?.draft??null);
+    setEditing(null);setDeleting(null);
     setRules(null);setExpandedRuns({});setError('');setReadError('');setReadDenied(false);setBusy(false);
     return()=>{mutation.current?.abort();mutation.current=undefined;listing.current?.abort();readGeneration.current++;};
   },[scope]);
@@ -92,7 +93,8 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, seed,
     if (open) void load();
     else {
       setExpandedRuns({});
-      if (!activeIntent.current) setDraft(null);
+      setDeleting(null);
+      if (!activeIntent.current) { setDraft(null); setEditing(null); }
     }
   }, [open, load]);
   React.useEffect(() => {
@@ -107,7 +109,8 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, seed,
   React.useEffect(() => { if (open && seed && !activeIntent.current) setDraft({ trigger: 'daily', name: seed.slice(0, 20), instructions: seed, time: '09:00' }); }, [open, seed]);
   React.useEffect(() => { if (open && newRule && !activeIntent.current) start(); }, [open, newRule]);
   React.useEffect(() => { if (!open) return; const timer = setInterval(() => { if (document.visibilityState !== 'hidden') void load(); }, 10_000); return () => clearInterval(timer); }, [open, load]);
-  const start = () => { const t = TRIGGERS[0]; setDraft({ trigger: t.value, name: t.name, instructions: t.instructions, time: '09:00' }); };
+  const start = () => { const t = TRIGGERS[0]; setEditing(null); setError(''); setDraft({ trigger: t.value, name: t.name, instructions: t.instructions, time: '09:00' }); };
+  const startEdit = (rule: Rule) => { setError(''); setEditing(rule); setDraft({ trigger: rule.trigger, name: rule.name, instructions: rule.instructions, time: rule.time || '09:00' }); };
   const pick = (value: Trigger) => {
     const t = TRIGGERS.find(x => x.value === value)!;
     setDraft(d => {
@@ -164,6 +167,21 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, seed,
       if(isCurrent()){mutation.current=undefined;setBusy(false);}
     }
   };
+  const update = () => {
+    if (!base || !editing || !draft) return;
+    const target = editing;
+    const body = { name: draft.name, trigger: draft.trigger, time: draft.time, instructions: draft.instructions, enabled: target.enabled, expectedVersion: target.version };
+    return act(signal =>
+      mistApiRequest(base + '/' + encodeURIComponent(target.id), {
+        method: 'PUT', signal, body: JSON.stringify(body),
+      }) as Promise<{ item: Rule }>, result => {
+        if (result.item?.id !== target.id) throw Error('规则操作结果待核对');
+        setRules(old => old?.map(item => item.id === target.id && item.version <= result.item.version ? result.item : item) ?? old);
+        setEditing(null);
+        setDraft(null);
+        toast(uiText('规则已更新'));
+      });
+  };
   const toggle = (rule:Rule,enabled:boolean) => act(signal=>
     mistApiRequest(base+'/'+encodeURIComponent(rule.id),{
       method:'PATCH',signal,body:JSON.stringify({enabled,expectedVersion:rule.version}),
@@ -190,7 +208,7 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, seed,
         {timed(draft.trigger) && <Field label={uiText('每天几点')}><TextInput aria-label={uiText('每天几点')} disabled={!!pendingHere} type="time" value={draft.time} onChange={e => setDraft({ ...draft, time: e.target.value })} /></Field>}
         <Field label={uiText('规则名称')} required><TextInput aria-label={uiText('规则名称')} disabled={!!pendingHere} value={draft.name} maxLength={40} onChange={e => setDraft({ ...draft, name: e.target.value })} /></Field>
         <Field label={uiText('要做什么')} required><TextArea aria-label={uiText('规则要做什么')} disabled={!!pendingHere} rows={3} maxLength={2000} value={draft.instructions} onChange={e => setDraft({ ...draft, instructions: e.target.value })} /></Field>
-        <div className="mist-row"><span className="mist-spacer" /><Button disabled={busy||!!pendingHere} onClick={() => setDraft(null)}>{uiText('取消')}</Button><Button variant="primary" loading={busy} disabled={busy || !draft.name.trim() || !draft.instructions.trim()} onClick={() => void create()}>{uiText(pendingHere?'用原请求重试':'开启')}</Button></div>
+        <div className="mist-row"><span className="mist-spacer" /><Button disabled={busy||!!pendingHere} onClick={() => { setDraft(null); setEditing(null); }}>{uiText('取消')}</Button><Button variant="primary" loading={busy} disabled={busy || !draft.name.trim() || !draft.instructions.trim()} onClick={() => void (editing ? update() : create())}>{uiText(pendingHere?'用原请求重试':editing?'保存':'开启')}</Button></div>
       </div>}
       {rules?.length === 0 && !draft && !loading && !readError && <EmptyState title={uiText('还没有规则')} compact />}
       {rules?.map(r => {
@@ -199,7 +217,8 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, seed,
         return <div className="mist-col mist-section" key={r.id} ref={r.id===returnRuleId?returnedRule:undefined}>
           <div className="mist-row"><b>{r.name}</b><Pill tone="ai">{uiText(label(r.trigger))}{timed(r.trigger) ? ' ' + r.time : ''}</Pill><span className="mist-spacer" />
             <Switch ariaLabel={uiText(`开启 ${r.name}`)} checked={r.enabled} disabled={busy||!!pendingHere} onChange={v => void toggle(r, v)} />
-            <IconButton icon={Trash2} label={uiText(`删除 ${r.name}`)} disabled={busy||!!pendingHere} onClick={() => void remove(r)} /></div>
+            <IconButton icon={PenLine} label={uiText(`编辑 ${r.name}`)} disabled={busy||!!pendingHere} onClick={() => startEdit(r)} />
+            <IconButton icon={Trash2} label={uiText(`删除 ${r.name}`)} disabled={busy||!!pendingHere} onClick={() => setDeleting(r)} /></div>
           {r.halted && <Banner tone="warn" title={uiText(r.halted.message)} />}
           <p className="mist-sub">{r.instructions}</p>
           {!!runs.length && <div className="mist-col" id={runsId}>
@@ -214,5 +233,6 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, seed,
         </div>;
       })}
     </div>
+    <Dialog open={!!deleting} onClose={() => { if (!busy) setDeleting(null); }} title={uiText('删除自动规则')} description={deleting ? ui`确定删除「${deleting.name}」？删除后将不再自动执行，已产生的历史任务会保留。` : undefined} tone="warn" footer={<><Button variant="quiet" disabled={busy} onClick={() => setDeleting(null)}>{uiText('取消')}</Button><Button variant="danger" loading={busy} disabled={busy} onClick={() => { const target = deleting; setDeleting(null); if (target) void remove(target); }}>{uiText('确认删除')}</Button></>} />
   </Drawer>;
 }

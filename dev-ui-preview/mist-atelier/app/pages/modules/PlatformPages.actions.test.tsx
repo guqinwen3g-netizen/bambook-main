@@ -206,3 +206,34 @@ it('removes financial posting actions once the approved credit is fully settled'
  expect([...host.querySelectorAll('button')].some(b=>b.textContent?.trim()==='抵扣发票')).toBe(false);
  expect([...host.querySelectorAll('button')].some(b=>b.textContent?.trim()==='登记实际退款')).toBe(false);
 });
+
+it('lets a pure aftersales:approve reviewer decide a pending claim disposition without aftersales:write',async()=>{
+ const invoiceId=invoice();
+ const claimId=command({type:'platform.claim.create',payload:{orderId,invoiceId,problem:'纯审批角色核验',fileIds:[]}}).result.id!;
+ const dispId=command({type:'platform.claim.disposition',payload:{claimId,kind:'Allowance',amount:15,quantity:0,unit:'',returnDisposition:'',basis:'已核实折让',fileIds:[]}}).result.id!;
+ command({type:'platform.claim.submit',payload:{id:dispId}});
+ bridge.actor='reviewer';
+ bridge.permissions=['aftersales:read','aftersales:approve'];
+ await mount(ClaimsPage,'claims',claimId);
+ expect(queryByRole(host,'button',{name:'编辑草稿'})).toBeNull();
+ expect(getByRole(host,'button',{name:'记录审批决定'})).toBeTruthy();
+ await click('记录审批决定');await field('决定','approved');await field('审批意见','审批角色批准');await click('保存');
+ expect(bridge.current.state.platform.claims.find((c:any)=>c.id===claimId).dispositions[0].state).toBe('approved');
+});
+
+it('guards claim payables shortcut by PaymentVouchers access and deep-links to the deductible supplier bill',async()=>{
+ const invoiceId=invoice();
+ const claimId=command({type:'platform.claim.create',payload:{orderId,invoiceId,problem:'工厂扣款跳转',fileIds:[]}}).result.id!;
+ bridge.current.state.market.suppliers.push({id:'sup-1',name:'测试工厂',status:'active',contacts:[]} as any);
+ const recId=command({type:'platform.claim.recovery.open',payload:{claimId,supplierId:'sup-1',currency:'CNY',requested:200,basis:'质量扣款'}}).result.id!;
+ command({type:'platform.claim.recovery.agree',payload:{id:recId,agreed:200,method:'deduction',note:'同意货款扣'}});
+ bridge.current.state.payables={...bridge.current.state.payables,bills:[{id:'ap-bill-1',code:'AP-1',supplierId:'sup-1',supplier:'测试工厂',currency:'CNY',amount:1000,open:1000,paid:0,due:'2026-12-01',status:'unpaid',state:'open',lines:[]}],requests:[],payments:[],deductions:[],plans:[],settlements:[]};
+ bridge.permissions=['aftersales:read','aftersales:write'];
+ await mount(ClaimsPage,'claims',claimId);
+ expect([...host.querySelectorAll('button')].some(b=>b.textContent?.trim()==='去应付扣款')).toBe(false);
+ bridge.permissions=['aftersales:read','aftersales:write','invoices:read'];
+ await act(async()=>root!.unmount());root=undefined;host.remove();
+ await mount(ClaimsPage,'claims',claimId);
+ await click('去应付扣款');
+ expect(bridge.go).toHaveBeenCalledWith('payment-vouchers','ap-bill-1',{section:'payables'});
+});

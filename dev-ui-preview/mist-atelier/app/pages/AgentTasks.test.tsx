@@ -271,3 +271,48 @@ it('reports an unread task list and shows an empty state only after a successful
   expect(getByText(host, '暂无可用的Agent连接')).toBeTruthy();
   expect(host.textContent).not.toContain('任务读取失败');
 });
+
+it('renders detail.trail steps with clickable document links in the task drawer', async () => {
+  const withTrail = {
+    ...row(),
+    state: 'succeeded' as const,
+    canControl: false,
+    trail: [
+      {
+        at: '2026-11-01T00:05:00Z',
+        kind: 'read' as const,
+        label: '查看订单 SO-100',
+        ref: { type: 'order', id: 'ord-100', label: 'SO-100' },
+        detail: '核对交期与生产进度',
+      },
+      {
+        at: '2026-11-01T00:06:00Z',
+        kind: 'read' as const,
+        label: '检查关联发票',
+        refs: [{ type: 'invoice', id: 'inv-200', label: 'INV-200', view: 'invoices' }],
+      },
+    ],
+  };
+  seam.routeId = 'task';
+  seam.api.mockImplementation((url: string) =>
+    Promise.resolve(
+      url.endsWith('/task')
+        ? { item: withTrail }
+        : url.includes('/history')
+          ? { items: [], nextCursor: null }
+          : url.includes('agent-identities')
+            ? { items: [identity()] }
+            : { items: [withTrail], nextCursor: null },
+    ),
+  );
+  act(paint);
+  await flush();
+  const trail = document.querySelector('[data-task-trail]');
+  expect(trail).toBeTruthy();
+  expect(trail!.textContent).toContain('办理过程');
+  expect(trail!.textContent).toContain('核对交期与生产进度');
+  await click(getByRole(trail as HTMLElement, 'button', { name: '查看订单 SO-100' }));
+  expect(seam.go).toHaveBeenCalledWith('orders/detail', 'ord-100', undefined);
+  await click(getByRole(trail as HTMLElement, 'button', { name: 'INV-200' }));
+  expect(seam.go).toHaveBeenCalledWith('invoices', 'inv-200', undefined);
+});

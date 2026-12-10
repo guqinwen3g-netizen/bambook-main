@@ -50,6 +50,14 @@ export function projectedReviewEvidence(task: MistReviewTask, state: Pick<MistSt
   return { files, ...(signature && readable.has(signature.fileId) ? { signatureFileId: signature.fileId } : {}) };
 }
 
+/** 打开原业务：按审批类型补齐目标页签/定位参数。 */
+export function openApprovalOrigin(go: ReturnType<typeof useNav>['go'], selected: Pick<Row, 'kind' | 'target'>) {
+  if (selected.kind === 'payment') return go(selected.target.view, selected.target.id, { section: 'payables' });
+  if (selected.kind === 'productionIntake') return go('production-board', undefined, { productionId: selected.target.id });
+  if (selected.kind === 'risk') return go('risks', selected.target.id, { section: 'ledger' });
+  return go(selected.target.view, selected.target.id || undefined);
+}
+
 export function ApprovalsPage() {
   const reviews = useMistReviews(), workspace = useMistWorkspace(), session = useMistSession(), { route, go } = useNav();
   const me = session.user?.id ?? '', state = workspace.state, current = workspace.workspace;
@@ -88,6 +96,20 @@ export function ApprovalsPage() {
   React.useEffect(() => { if (kind !== 'all' && !kinds.includes(kind)) setKind('all'); }, [tab, kinds.join(',')]);
   const open = (r: Row) => { setDrawer(true); go('approvals', rowKey(r), { section: tab }); };
   const requester = (r: Row) => r.requesterId === me ? '我' : state?.members?.find(m => m.userId === r.requesterId)?.name ?? (current && r.workspaceId === current.id && current.ownerId === r.requesterId ? '公司所有者' : '其他成员');
+  const advanceAfterAction = (acted: Row) => {
+    const compact = typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 900px)').matches;
+    const actedKey = rowKey(acted);
+    const idx = shown.findIndex(r => rowKey(r) === actedKey);
+    const remaining = shown.filter(r => rowKey(r) !== actedKey);
+    const next = idx >= 0 ? (remaining[idx] ?? remaining[idx - 1] ?? null) : (remaining[0] ?? null);
+    if (compact) {
+      setDrawer(false);
+      go('approvals', undefined, { section: tab }, { keepScroll: true });
+      return;
+    }
+    if (next) go('approvals', rowKey(next), { section: tab }, { keepScroll: true });
+    else { setDrawer(false); go('approvals', undefined, { section: tab }, { keepScroll: true }); }
+  };
   const decide = async (decision: 'approved' | 'rejected') => {
     if (!selected) return;
     if (!note.trim()) { setLocal(decision === 'rejected' ? '请填写退回理由。' : '请填写批准依据。'); return; }
@@ -96,14 +118,14 @@ export function ApprovalsPage() {
     const needsSignature = decision === 'approved' && !!selected.signatureRequired;
     if (needsSignature && !signature) { setLocal('请先手写签字。'); return; }
     setLocal('');
-    if (await reviews.decide(selected, decision, note, needsSignature && signature ? { svg: signature.svg } : undefined)) { setNote(''); setSignature(null); setSignKey(k => k + 1); }
+    if (await reviews.decide(selected, decision, note, needsSignature && signature ? { svg: signature.svg } : undefined)) { setNote(''); setSignature(null); setSignKey(k => k + 1); advanceAfterAction(selected); }
   };
   const escalate = async () => {
     if (!selected) return;
     if (!note.trim()) { setLocal('请先在意见框填写提级说明。'); return; }
     if (note.trim().length > 2000) { setLocal('提级说明不能超过 2000 字。'); return; }
     setLocal('');
-    if (await reviews.escalate(selected, note)) { setNote(''); }
+    if (await reviews.escalate(selected, note)) { setNote(''); advanceAfterAction(selected); }
   };
   const queuePill = (r: Row) => r.status !== 'pending' ? null
     : r.queueRole === 'escalated' ? <Pill tone="accent">{uiText('已提级')}</Pill>
@@ -126,7 +148,7 @@ export function ApprovalsPage() {
     <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={STATUS[selected.status].tone}>{uiText(STATUS[selected.status].label)}</Pill><Pill tone="neutral">{APPROVAL_KIND_LABEL[selected.kind]}</Pill>{queuePill(selected)}</div>
     {selected.escalation && <Banner variant="status" tone="accent" title={ui`已由 ${selected.escalation.escalatedByName} 提级上报`}>{selected.escalation.reason} · {when(selected.escalation.escalatedAt)}</Banner>}
     {selected.status === 'pending' && selected.queueRole === 'overdue_escalated' && !selected.escalation && <Banner variant="status" tone="warn" title={uiText('超过 24 小时未处理，已自动提级')}>{uiText('原直管审批人与上级均可立即处理。')}</Banner>}
-    <Facts items={[{ label: '发起人', value: requester(selected) }, { label: '提交时间', value: day(selected.submittedAt) }, ...(selected.roundNumber === undefined ? [] : [{ label: '审批轮次', value: reviewRoundLabel(selected.roundNumber) }]), { label: selected.kind==='order'&&selected.id.startsWith('order:')?'提交时审批人':'审批人', value: selected.reviewerIds.includes(me) ? (selected.reviewerIds.length > 1 ? `我及另外 ${selected.reviewerIds.length - 1} 人` : '我') : `${selected.reviewerIds.length} 人` }]} />
+    <Facts items={[{ label: '发起人', value: uiText(requester(selected)) }, { label: '提交时间', value: day(selected.submittedAt) }, ...(selected.roundNumber === undefined ? [] : [{ label: '审批轮次', value: reviewRoundLabel(selected.roundNumber) }]), { label: selected.kind==='order'&&selected.id.startsWith('order:')?'提交时审批人':'审批人', value: selected.reviewerIds.includes(me) ? (selected.reviewerIds.length > 1 ? ui`我及另外 ${selected.reviewerIds.length - 1} 人` : uiText('我')) : ui`${selected.reviewerIds.length} 人` }]} />
     {selected.kind === 'payment' && tierNote(selected) && <Banner variant="status" tone={selected.status === 'pending' ? 'warn' : 'neutral'} title={uiText('付款审批档位')}><span data-payment-tier>{tierNote(selected)}</span></Banner>}
     <DetailBlock title={uiText("审批内容")}>{selected.details.length ? <KeyValue items={selected.details.map(item=>['处置方式','退回去向','审批内容','订单用途','客户收款','溢短装','数量口径'].includes(item.label)?{...item,value:uiText(item.value)}:item)} /> : <span className="mist-note">{uiText("缺少审批内容")}</span>}
       </DetailBlock>
@@ -140,7 +162,7 @@ export function ApprovalsPage() {
       { label: '批准', icon: Check, primary: true, onClick: () => void decide('approved'), reason: decideReason, hidden: selected.status !== 'pending'||!selected.canDecide },
       { label: '退回', icon: CornerUpLeft, onClick: () => void decide('rejected'), reason: decideReason, hidden: selected.status !== 'pending'||!selected.canDecide },
       { label: '提级上报', icon: ArrowUpCircle, onClick: () => void escalate(), hidden: selected.status !== 'pending' || !selected.canEscalate },
-      { label: '打开原业务', icon: ArrowUpRight, onClick: () => selected.kind === 'payment' ? go(selected.target.view, selected.target.id, { section: 'payables' }) : go(selected.target.view, selected.target.id), reason: openReason },
+      { label: '打开原业务', icon: ArrowUpRight, onClick: () => openApprovalOrigin(go, selected), reason: openReason },
     ]} />
   </DetailBody> : <EmptyState title={uiText("选择一项审批")} />;
   return <MistPage>
