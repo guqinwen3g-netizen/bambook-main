@@ -14,7 +14,7 @@ type CanAccessView = (view: string) => boolean;
 export function setupItems(state: MistState, _workspace?: Workspace, canAccessView?: CanAccessView) {
   const profile = state.settings.companyProfile, members = state.members?.length;
   const all = [
-    { id: 'profile', label: '填写公司抬头与地址', done: !!profile?.legalName && !!profile?.address, go: ['settings', undefined, { section: 'company' }] as const },
+    { id: 'profile', label: '维护公司资料与单据抬头', done: !!profile?.legalName && !!profile?.address, go: ['settings', undefined, { section: 'profile' }] as const },
     { id: 'departments', label: '建立业务部门并配置业务属性', done: members === undefined || members > 1, go: ['hr', undefined, {}] as const },
     { id: 'accounts', label: '为自己与同事设置岗位及部门', done: members === undefined || members > 1, go: ['admin-panel', undefined, {}] as const },
     { id: 'groups', label: '设置成员业务分组（成衣 / 面料）', done: !state.members?.length || (state.memberGroups || []).some(g => g.groups.length), go: ['admin-panel', undefined, {}] as const },

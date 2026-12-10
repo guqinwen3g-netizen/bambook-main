@@ -5,6 +5,7 @@
  * 单证：报关单已放行且有报关单号与附件、出运已离港、有可配的增值税专用发票（含原件附件）。已申报的不再列出。
  */
 import type { MistState } from './mistWorkspace';
+import { isDomesticShipment } from './mistDomesticTrade';
 import { isZeroRebateCustoms, rebateCandidateBills, rebateClaimForCustoms, rebateExportDate } from './mistExportRebate';
 
 export const REBATE_DEADLINE_WARN_DAYS = 60;
@@ -18,6 +19,8 @@ export function rebateDeadlines(root: MistState, today: string): RebateDeadlineR
     if (rebateClaimForCustoms(root, c.id)) continue;
     const shipment = root.fulfillment?.shipments.find(s => s.id === c.shipmentId);
     if (!shipment || shipment.state === 'cancelled') continue;
+    // 纯内销发运不适用出口退税，不进入待申报退税期限清单。
+    if (isDomesticShipment(root, shipment)) continue;
     // 补发订单不支持单独申报退税，不计入待申报退税期限清单。
     if (shipment.lines.some(line => root.orders.find(order => order.id === line.orderId)?.replacementSource)) continue;
     const exportDate = rebateExportDate(root, c);

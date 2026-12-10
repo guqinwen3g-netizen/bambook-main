@@ -13,10 +13,12 @@ import {normalizeOrderLineSampleGate,orderLineSampleGateSummary,type OrderLineSa
 import {breakdownSummary,lineQuantityFromBreakdown,type OrderLineBreakdown} from './mistOrderBreakdown';
 import {CLOSE_SETTLEMENT_HINT,closureLabel,closureSource,orderLineClosures,lineShipmentFacts,normalizeTolerancePercent,toleranceRange,toleranceText,type ClosableLine,type OrderLineClosure,lineShipLimit,overShipLabel,pendingOverShip,assertOrderLineOpen,type OverShipRequest} from './mistOrderClosure';
 import {assertOrderChangeAllowed,createOrderChangeTasks,orderChangeImpact,orderChangeImpactDetails} from './mistOrderChangeImpact';
+import {emailAccountAccessible,type EmailMessage} from './mistEmail';
+import {domesticOrderContractRequiredFields,type TradeScope} from './mistDomesticTrade';
 
 export type OrderGovernanceInput={
  internalSupply?:InternalSupply;
- kind:'external'|'internal';poNumber:string;confirmationFileIds:string[];internalPurpose:string;receiver:string;
+ kind:'external'|'internal';poNumber:string;confirmationFileIds:string[];confirmationEmailIds?:string[];internalPurpose:string;receiver:string;
  paymentMethod:'TT'|'LC'|'OA'|'OTHER';depositPercent:number|null;paymentNote:string;incoterm:string;deliveryPlace:string;
  /** BB-ORD-5：溢装上限 % / 短装下限 %（0–10）；未填不写入，按「未约定，按足量」。 */
  overPercent?:number|null;shortPercent?:number|null;
@@ -26,16 +28,16 @@ export type OrderGovernanceInput={
  preShipmentPercent?:number|null;
 };
 /** Shared submission requirements. Drafts may be saved without these fields. */
-export function orderContractRequiredFields(contract: OrderGovernanceInput): ReadonlyArray<keyof OrderGovernanceInput> {
- return contract.kind==='external' ? ['poNumber','confirmationFileIds','incoterm','deliveryPlace','paymentNote'] : ['internalPurpose','receiver','paymentNote'];
+export function orderContractRequiredFields(contract: OrderGovernanceInput, tradeScope?: TradeScope): ReadonlyArray<keyof OrderGovernanceInput> {
+ return domesticOrderContractRequiredFields(tradeScope, contract.kind) as ReadonlyArray<keyof OrderGovernanceInput>;
 }
-export function missingOrderContractFields(contract: OrderGovernanceInput): string[] {
- const labels:Partial<Record<keyof OrderGovernanceInput,string>>={poNumber:'PO或合同号',confirmationFileIds:'客户书面确认依据',incoterm:'合同贸易术语',deliveryPlace:'指定地点',paymentNote:contract.kind==='internal'?'内部交接约定':'实际付款条款',internalPurpose:'内部用途',receiver:'接收团队和负责人'};
- return orderContractRequiredFields(contract).filter(key=>key==='confirmationFileIds'?!contract.confirmationFileIds.length:!String(contract[key]??'').trim()).map(key=>labels[key]!);
+export function missingOrderContractFields(contract: OrderGovernanceInput, tradeScope?: TradeScope): string[] {
+ const labels:Partial<Record<keyof OrderGovernanceInput,string>>={poNumber:'PO或合同号',confirmationFileIds:'客户 PO 原件或已同步确认邮件',incoterm:'合同贸易术语',deliveryPlace:tradeScope==='domestic'?'交货地点':'指定地点',paymentNote:contract.kind==='internal'?'内部交接约定':'实际付款条款',internalPurpose:'内部用途',receiver:'接收团队和负责人'};
+ return orderContractRequiredFields(contract, tradeScope).filter(key=>key==='confirmationFileIds'?!contract.confirmationFileIds.length&&!(contract.confirmationEmailIds?.length):!String(contract[key]??'').trim()).map(key=>labels[key]!);
 }
 /** 主单首次提交审批的前置项（服务端校验与前端提示共用）：合同必填项，外部 T/T 订单另须确定出运前累计收款比例（0 有效）。 */
-export function missingOrderSubmissionFields(contract: OrderGovernanceInput, replacement = false): string[] {
- const missing=missingOrderContractFields(contract);
+export function missingOrderSubmissionFields(contract: OrderGovernanceInput, replacement = false, tradeScope?: TradeScope): string[] {
+ const missing=missingOrderContractFields(contract, tradeScope);
  if(contract.kind==='external'&&!replacement&&(contract.paymentMethod||'TT')==='TT'&&contract.preShipmentPercent==null)missing.push('出运前累计收款比例');
  return missing;
 }
@@ -67,15 +69,34 @@ function normalize(input:Partial<OrderGovernanceInput>|undefined):OrderGovernanc
  if(i.depositPercent!==undefined&&i.depositPercent!==null&&(typeof i.depositPercent!=='number'||!Number.isFinite(i.depositPercent)||i.depositPercent<0||i.depositPercent>100))fail('定金比例须为0至100之间的百分数');
  if(i.preShipmentPercent!==undefined&&i.preShipmentPercent!==null){if(typeof i.preShipmentPercent!=='number'||!Number.isFinite(i.preShipmentPercent)||i.preShipmentPercent<0||i.preShipmentPercent>100)fail('出运前累计收款比例须为0至100');mistMoneyMinor(i.preShipmentPercent);if((i.paymentMethod||'TT')==='TT'&&typeof i.depositPercent==='number'&&i.preShipmentPercent<i.depositPercent)fail('出运前累计收款比例不得低于定金比例');}
  if(i.confirmationFileIds!==undefined&&(!Array.isArray(i.confirmationFileIds)||i.confirmationFileIds.length>100))fail('合同附件格式无效');
+ if(i.confirmationEmailIds!==undefined&&(!Array.isArray(i.confirmationEmailIds)||i.confirmationEmailIds.length>100))fail('确认邮件格式无效');
+ const confirmationEmailIds=[...new Set((i.confirmationEmailIds||[]).map(id=>text(id,'邮件ID',true,200)))];
+ if(confirmationEmailIds.length>20)fail('确认邮件最多关联 20 封');
  if(i.internalSupply&&((i.kind||'external')!=='internal'||i.internalSupply.group!=='garment'||typeof i.internalSupply.receiverId!=='string'||!i.internalSupply.receiverId.trim()))fail('内部面料接收方无效');
  const markup=i.internalSupply?.markupPercent;if(markup!=null&&(typeof markup!=='number'||!Number.isFinite(markup)||markup<0||markup>100||!/^\d+(?:\.\d{1,2})?$/.test(String(markup))))fail('内部加成率须为 0–100，最多两位小数');
- return{...(i.internalSupply?{internalSupply:{group:'garment' as const,receiverId:i.internalSupply.receiverId,...(markup!=null?{markupPercent:markup}:{})}}:{}),kind:i.kind||'external',poNumber:text(i.poNumber||'','PO/合同号'),confirmationFileIds:[...new Set((i.confirmationFileIds||[]).map(id=>text(id,'附件ID',true,200)))],internalPurpose:text(i.internalPurpose||'','内部用途'),receiver:text(i.receiver||'','接收团队或负责人'),paymentMethod:i.paymentMethod||'TT',depositPercent:i.depositPercent??null,paymentNote:text(i.paymentNote||'','付款条款'),incoterm:text(i.incoterm||'','贸易术语'),deliveryPlace:text(i.deliveryPlace||'','指定地点'),...tolerance(i),...(i.quantityBasis?{quantityBasis:i.quantityBasis,quantityBasisNote:text(i.quantityBasisNote,'数量依据',true)}:{}),...(i.preShipmentPercent!=null?{preShipmentPercent:i.preShipmentPercent}:{})};
+ return{...(i.internalSupply?{internalSupply:{group:'garment' as const,receiverId:i.internalSupply.receiverId,...(markup!=null?{markupPercent:markup}:{})}}:{}),kind:i.kind||'external',poNumber:text(i.poNumber||'','PO/合同号'),confirmationFileIds:[...new Set((i.confirmationFileIds||[]).map(id=>text(id,'附件ID',true,200)))],...(confirmationEmailIds.length?{confirmationEmailIds}:{}),internalPurpose:text(i.internalPurpose||'','内部用途'),receiver:text(i.receiver||'','接收团队或负责人'),paymentMethod:i.paymentMethod||'TT',depositPercent:i.depositPercent??null,paymentNote:text(i.paymentNote||'','付款条款'),incoterm:text(i.incoterm||'','贸易术语'),deliveryPlace:text(i.deliveryPlace||'','指定地点'),...tolerance(i),...(i.quantityBasis?{quantityBasis:i.quantityBasis,quantityBasisNote:text(i.quantityBasisNote,'数量依据',true)}:{}),...(i.preShipmentPercent!=null?{preShipmentPercent:i.preShipmentPercent}:{})};
+}
+export function isSyncedConfirmationEmail(root:MistState,message:EmailMessage|undefined):message is EmailMessage{
+ if(!message||message.example)return false;
+ const account=root.email?.accounts?.find(a=>a.id===message.accountId);
+ return !!account&&!account.example&&account.connection!=='example'&&account.id!=='demo';
+}
+export function assertOrderConfirmationEmails(root:MistState,input:OrderGovernanceInput,context?:MistContext,existingEmailIds?:ReadonlySet<string>){
+ for(const id of input.confirmationEmailIds||[]){
+  const message=root.email?.messages?.find(m=>m.id===id);
+  if(!message)fail('关联的确认邮件不存在');
+  if(!isSyncedConfirmationEmail(root,message))fail('示例邮件不能作为订单确认依据，请关联已同步的真实客户邮件');
+  if(existingEmailIds&&!existingEmailIds.has(id)){
+   const account=root.email?.accounts?.find(a=>a.id===message.accountId);
+   if(!account||!emailAccountAccessible(account,context?.actorId))fail('关联的确认邮件不在当前账号可见邮箱中','FORBIDDEN');
+  }
+ }
 }
 export function createOrderGovernance(_context:MistContext,input?:Partial<OrderGovernanceInput>):OrderGovernanceFields{return{contract:normalize(input),status:'draft',rounds:[],effectiveVersion:0};}
 export function orderGovernancePermission(command:OrderGovernanceCommand){if(!['order.governance.saveDraft','order.governance.submit','order.governance.decide','order.governance.discardChange','order.governance.closeLine','order.governance.requestOverShip','order.governance.void','order.governance.requestCancel'].includes(command.type))fail('未知订单治理操作');return 'orders:write';}
 function getOrder(root:MistState,id:string):GovernedOrder{return root.orders.find(o=>o.id===id)||fail('订单不存在','NOT_FOUND');}
 function governance(order:GovernedOrder):OrderGovernanceFields{return order.governance||fail('订单合同与审批资料尚未初始化','PRECONDITION');}
-function idsExist(root:MistState,input:OrderGovernanceInput){input.confirmationFileIds.forEach(id=>{if(!root.files.some(f=>f.id===id))fail('合同确认附件不属于本公司');});}
+function idsExist(root:MistState,input:OrderGovernanceInput,context?:MistContext,existingEmailIds?:ReadonlySet<string>){input.confirmationFileIds.forEach(id=>{if(!root.files.some(f=>f.id===id))fail('合同确认附件不属于本公司');});assertOrderConfirmationEmails(root,input,context,existingEmailIds);}
 export function normalizeOrderLineNameEn(value:unknown):string|undefined{
  if(value===undefined)return undefined;
  if(typeof value!=='string'||value.trim().length>200)fail('英文品名格式无效（最多200字）');
@@ -112,7 +133,7 @@ function validateSubmission(root:MistState,s:OrderGovernanceSnapshot,context:Mis
  idsExist(root,s.contract);if(!s.lines.length)fail('至少需要一个条目');date(s.due);currency(s.currency);
  if(s.contract.kind==='external'&&(!s.customerId||!root.customers.some(c=>c.id===s.customerId)))fail('请选择实际客户');
  // 外部 T/T 订单的出运放行依赖出运前比例（0 有效），须在审批前确定，不能拖到出运时才被拦下。
- const missing=missingOrderSubmissionFields(s.contract,!!order.replacementSource);
+ const missing=missingOrderSubmissionFields(s.contract,!!order.replacementSource,order.tradeScope);
  if(missing.length)fail('提交审批前请补齐：'+missing.join('、'));
  // 信用证付款：客户通常在订单确认后开证，来证由单证员在信用证台账登记与审核，不阻断订单审批。
 }
@@ -143,17 +164,26 @@ function reviewAmount(snapshot:OrderGovernanceSnapshot):string{
   return `${snapshot.currency} ${(minor/BigInt(100)).toLocaleString('en-US')}.${String(minor%BigInt(100)).padStart(2,'0')}`;
  }catch{return '金额待核对';}
 }
+function confirmationEmailSummary(root:MistState,id:string):string{
+ const message=root.email?.messages?.find(m=>m.id===id);
+ if(!message)return `确认邮件（${id}）`;
+ const from=message.from?.name&&message.from?.address?`${message.from.name} <${message.from.address}>`:(message.from?.name||message.from?.address||'未知发件人');
+ const day=(message.at||'').slice(0,10);
+ return [message.subject||'（无主题）',from,day].filter(Boolean).join(' · ');
+}
 export function getOrderGovernanceReviews(root:MistState):MistReviewTask[]{
  const tasks=root.orders.flatMap(source=>{
   const order=source as GovernedOrder;
   return(order.governance?.rounds||[]).map((round,index)=>{
    const snapshot=round.snapshot,contract=snapshot.contract,internal=contract.kind==='internal',replacement=!!order.replacementSource;
    const sourceCase=replacement?root.platform?.claims.find(claim=>claim.id===order.replacementSource!.claimId):undefined;
+   const confirmationEmails=contract.confirmationEmailIds||[];
    return{id:'order:'+round.id,roundNumber:index+1,kind:'order' as const,entityId:order.id,title:order.code+(round.kind==='change'?' 订单变更审批':' 订单主单审批'),requesterId:round.requesterId,reviewerIds:round.reviewerIds,status:round.status,submittedAt:round.submittedAt,decision:reviewDecision(round.decidedName,round.decidedAt,round.note),requiredPermission:'orders:write',target:{view:'orders/detail',id:order.id},fileIds:contract.confirmationFileIds,details:[
     {label:'订单用途',value:replacement?'换货补发':internal?'内部用途订单':'外部客户订单'},
     ...(sourceCase?[{label:'来源案件',value:sourceCase.code}]:[]),
     {label:internal?'接收负责人':'客户',value:internal?contract.receiver:snapshot.customer},
     {label:internal?'内部用途':'合同',value:internal?contract.internalPurpose:contract.poNumber},
+    ...(confirmationEmails.length?confirmationEmails.map((id,i)=>({label:confirmationEmails.length>1?`确认邮件 ${i+1}`:'确认邮件',value:confirmationEmailSummary(root,id)})):[]),
     ...(!replacement?[{label:internal?'内部预算':'合同金额',value:reviewAmount(snapshot)}]:[]),
     ...(internal?[{label:'交接约定',value:contract.paymentNote}]:replacement?[{label:'客户收款',value:'无需收款'}]:[{label:'付款',value:(contract.paymentMethod==='OTHER'?'其他':contract.paymentMethod)+' · '+contract.paymentNote},...(contract.paymentMethod==='TT'?[{label:'出运前累计收款',value:contract.preShipmentPercent==null?'待核对':contract.preShipmentPercent+'%'}]:[])]),
     {label:'交期',value:snapshot.due},{label:internal?'交付方式 / 地点':'贸易条件',value:internal?[contract.incoterm,contract.deliveryPlace].filter(Boolean).join(' / '):contract.incoterm+' '+contract.deliveryPlace},{label:'溢短装',value:replacement?'按批准数量':toleranceText(contract)},...(snapshot.type==='garment'?[{label:'数量口径',value:contract.quantityBasis==='size'?'按尺码':contract.quantityBasis==='total'?'按总量':'待核对'},{label:'数量依据',value:contract.quantityBasisNote||'待核对'}]:[]),
@@ -176,7 +206,7 @@ export function applyOrderGovernanceCommand(root:MistState,command:OrderGovernan
  if(command.type==='order.governance.requestCancel')return requestCancel(root,command.payload,context);
  const id=command.type==='order.governance.decide'?command.payload.id:command.payload.orderId,order=getOrder(root,id);if(!order.governance&&command.type==='order.governance.saveDraft')order.governance=createOrderGovernance(context);const g=governance(order);orderGovernancePermission(command);assertOrderWritable(order);
  if(command.type==='order.governance.saveDraft'){
-  if(g.status==='pending'||g.changeDraft?.status==='pending')fail('审批中订单内容已锁定');const p=command.payload,contract=normalizeInternalSupply(normalize(p.input),{type:order.type,ownerId:p.orderPatch?.ownerId??order.ownerId},context);assertOrderPurposeChangeAllowed(root,order,contract);idsExist(root,contract);
+  if(g.status==='pending'||g.changeDraft?.status==='pending')fail('审批中订单内容已锁定');const p=command.payload,contract=normalizeInternalSupply(normalize(p.input),{type:order.type,ownerId:p.orderPatch?.ownerId??order.ownerId},context);assertOrderPurposeChangeAllowed(root,order,contract);const existingEmailIds=new Set([...(g.contract.confirmationEmailIds||[]),...(g.changeDraft?.contract.confirmationEmailIds||[])]);idsExist(root,contract,context,existingEmailIds);
   const orderPatch={season:p.orderPatch?.season===undefined?order.season:text(p.orderPatch.season,'季节'),currency:p.orderPatch?.currency===undefined?order.currency:currency(p.orderPatch.currency),due:p.orderPatch?.due===undefined?order.due:date(p.orderPatch.due)};
   const lines=checkLineSources(root,order,validateLines(root,order,p.lines||root.orderLines.filter(l=>l.orderId===id).map(snapshotLine)),contract.kind==='internal');
   assertReplacementOrder(root,order,{contract,lines,currency:orderPatch.currency});

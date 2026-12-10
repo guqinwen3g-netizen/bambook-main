@@ -839,3 +839,27 @@ it('exposes per-shipment preparation immediately after order approval without or
  await act(async()=>getByRole(host,'button',{name:'出运准备',exact:true}).click());
  expect(go).toHaveBeenCalledWith('shipments',undefined,{section:'order:'+orderId,customerId:'customer-a'});
 });
+
+it('submits external order approval using only a synced confirmation email and displays it in contract summary and round snapshot',async()=>{
+ const ctx={...context,actorId:'sales',authority:{supplier:{},orderReviewerIds:{garment:['leader'],fabric:[]}}};
+ store.state!.email.accounts.push({id:'acct-real',address:'sales@company.com',displayName:'业务邮箱',kind:'personal',ownerId:'sales',memberIds:[],ownerName:'业务员甲',memberNames:[],aliases:[],signature:'',connection:'connected',lastSyncAt:context.now,failedFolders:[],example:false});
+ store.state!.email.messages.push({id:'mail-confirm-1',accountId:'acct-real',folder:'inbox',threadId:'t1',from:{name:'Buyer Alice',address:'alice@client-a.com'},to:[],cc:[],subject:'Order Confirmation PO-MAIL-1',body:'Confirmed.',at:'2026-10-12T10:00:00Z',attachments:[],read:true,starred:false,important:false,category:{label:'客户',source:'rule',detail:''},extracted:[],links:[{kind:'customer',id:'customer-a'}],followUpTaskIds:[],submissions:[],example:false});
+ const order=store.state!.orders[0];
+ order.governance!.contract={...order.governance!.contract,poNumber:'PO-MAIL-1',paymentNote:'T/T 30% 定金，70% 发货前付清',incoterm:'FOB',deliveryPlace:'上海',preShipmentPercent:30,confirmationFileIds:[]};
+ store.run.mockImplementation(async(command:any)=>{const next=applyMistCommand(store.state!,command,ctx);store.state=next.state;store.workspace={...store.workspace,revision:store.workspace.revision+1};return{requestId:'gov-mail',revision:store.workspace.revision,result:next.result};});
+ render();
+ await act(async()=>getByRole(host,'button',{name:'提交主单审批'}).click());
+ const dialog=getByRole(document.body,'dialog',{name:'合同与审批资料'});
+ expect(dialog.textContent).toContain('客户 PO 原件或已同步确认邮件');
+ expect((getByRole(dialog,'button',{name:'保存并提交主单审批'}) as HTMLButtonElement).disabled).toBe(true);
+ await act(async()=>getByRole(dialog,'button',{name:'关联已同步确认邮件'}).click());
+ await act(async()=>getByRole(dialog,'checkbox',{name:'Order Confirmation PO-MAIL-1'}).click());
+ expect((getByRole(dialog,'button',{name:'保存并提交主单审批'}) as HTMLButtonElement).disabled).toBe(false);
+ await act(async()=>getByRole(dialog,'button',{name:'保存并提交主单审批'}).click());
+ render();
+ expect(store.state!.orders[0].governance?.status).toBe('pending');
+ expect(host.textContent).toContain('Order Confirmation PO-MAIL-1');
+ await act(async()=>getByRole(host,'button',{name:'查看提交快照'}).click());
+ const snapshotDialog=getByRole(document.body,'dialog',{name:'主单审批提交快照'});
+ expect(snapshotDialog.textContent).toContain('Order Confirmation PO-MAIL-1');
+});

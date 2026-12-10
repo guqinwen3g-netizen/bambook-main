@@ -8,7 +8,7 @@ import { SYSTEM_ROLE_IDS } from '../_shared/rolePermissionMatrix';
 import { companyAdministratorIds } from '../auth/companyAdministration';
 import { applyMistCommand, createMistState, MistCommandError, type MistCommand, type MistSettings, type MistState } from '../shared/mistWorkspace';
 
-export type CompanySettingsPatch = Pick<Extract<MistCommand, { type: 'settings.update' }>['payload'], 'workspaceName' | 'notifications' | 'companyProfile'>;
+export type CompanySettingsPatch = Pick<Extract<MistCommand, { type: 'settings.update' }>['payload'], 'workspaceName' | 'notifications' | 'companyProfile' | 'bankChangeReason'>;
 export type CompanySettingsSnapshot = { companyId: string; workspaceId: string | null; ownerId: string | null; revision: number; settings: Pick<MistSettings, 'workspaceName' | 'companyProfile' | 'notifications'>; events: MistState['events'] };
 const fail = (code: string, message: string, status = 400): never => { throw new CompanyAccessError(code, message, status); };
 const stable = (value: any): string => value && typeof value === 'object'
@@ -44,7 +44,7 @@ export function createPlatformCompanySettings(prisma: PrismaClient) {
     }),
     update: (prior: TokenPayload, companyId: string, input: { requestId: string; expectedRevision: number; patch: CompanySettingsPatch }) => prisma.$transaction(async db => {
       if (!input || Object.keys(input).some(key => !['requestId', 'expectedRevision', 'patch'].includes(key)) || typeof input.requestId !== 'string' || !/^[a-zA-Z0-9_-]{8,120}$/.test(input.requestId) || !Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 0) fail('VALIDATION_FAILED', '保存请求无效。');
-      if (!input.patch || typeof input.patch !== 'object' || Array.isArray(input.patch) || Object.keys(input.patch).some(key => !['workspaceName', 'companyProfile', 'notifications'].includes(key))) fail('VALIDATION_FAILED', '公司设置字段无效。');
+      if (!input.patch || typeof input.patch !== 'object' || Array.isArray(input.patch) || Object.keys(input.patch).some(key => !['workspaceName', 'companyProfile', 'notifications', 'bankChangeReason'].includes(key))) fail('VALIDATION_FAILED', '公司设置字段无效。');
       if (input.patch.workspaceName !== undefined && (typeof input.patch.workspaceName !== 'string' || !input.patch.workspaceName.trim() || input.patch.workspaceName.trim().length > 120)) fail('VALIDATION_FAILED', '公司显示名称须为1至120字。');
       if (input.patch.notifications !== undefined && (!input.patch.notifications || typeof input.patch.notifications !== 'object' || Array.isArray(input.patch.notifications) || Object.entries(input.patch.notifications).some(([key, value]) => !['qc', 'shipping', 'suggestions', 'digest'].includes(key) || typeof value !== 'boolean'))) fail('VALIDATION_FAILED', '通知设置无效。');
       const { user, company } = await authorize(db, prior, companyId);

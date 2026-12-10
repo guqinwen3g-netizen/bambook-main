@@ -1,8 +1,8 @@
 import { View } from '../../../../types';
 import { productionQuantityBasis } from '../../../../server/src/shared/mistProductionQuantity';
 import { productionName } from './businessNames';
-import { RecordDisclosure } from './modules/pageKit';
-import { Events, RecordFiles } from './modules/fulfillmentKit';
+import { RecordDisclosure, businessWhen } from './modules/pageKit';
+import { Events, RecordFiles, choiceField, choices, field, number, text } from './modules/fulfillmentKit';
 import { ProductionIntakeEditor } from './ProductionIntakeEditor';
 import { observedProductionStages, productionIntake, productionObservation, productionProgressText } from '../../../../server/src/shared/mistProductionIntake';
 import { interfaceLocale } from '../../../../services/interfaceLanguage';
@@ -11,24 +11,27 @@ import {businessNow,businessToday} from '../runtime/businessClock';
 /** T8 生产看板：沿用原 Mist 卡片和布局，拖动保存到公司共享数据。 */
 import React from 'react';
 import { CalendarRange, Factory, Layers } from 'lucide-react';
-import { Banner, Button, Card, CardHeader, Checklist, DataTable, Drawer, Dropdown, EmptyState, Field, FormGrid, Kanban, KeyValue, Meter, MistPage, Mono, ObjectCell, PageHeader, Pill, SearchField, Segmented, SummaryBar, Tabs, TextArea, TextInput, Thumb, Toolbar, useToast } from '../../../../components/mist';
-import type { MistProduction, MistState } from '../../../../server/src/shared/mistWorkspace';
+import { Banner, Button, Card, CardHeader, Checklist, DataTable, Dialog, Drawer, Dropdown, EmptyState, Facts, Field, FormGrid, Kanban, KeyValue, Meter, MistPage, Mono, ObjectCell, PageHeader, Pill, SearchField, Segmented, Select, SummaryBar, Tabs, TextArea, TextInput, Thumb, Toolbar, useToast, type Tone } from '../../../../components/mist';
+import type { MistOrderLine, MistProduction, MistQc, MistState } from '../../../../server/src/shared/mistWorkspace';
 import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform';
+import { stableJson } from '../../../../server/src/shared/stableJson';
+import { sampleUnitAllowsDecimal } from '../../../../server/src/shared/mistDevelopmentDomain';
 import { IMG, PROD_COLUMNS } from '../data';
 import { useNav } from '../nav';
 import { useMistWorkspace } from '../runtime/workspace';
 import { useMistSession } from '../runtime/auth';
 import { preferredDomain, rememberPreferredDomain } from '../runtime/domainPreference';
 import { ModuleEditorPage, ModuleEditorDialog, type ModuleEditorSpec } from './modules/ModuleWorkbench';
-import { PRODUCTION_HOLD_CATEGORIES, fulfillmentBranchCode, fulfillmentProductionColumn, fulfillmentProductionFact, productionCompletionReversalBlocker, type FulfillmentSizeQuantity } from '../../../../server/src/shared/mistFulfillment';
+import { PRODUCTION_HOLD_CATEGORIES, fulfillmentBranchCode, fulfillmentProductionColumn, fulfillmentProductionFact, productionCompletionReversalBlocker, type FulfillmentQcTask, type FulfillmentSampleRole, type FulfillmentSizeQuantity } from '../../../../server/src/shared/mistFulfillment';
 import { mistDate } from './OrderListPage';
-import { productionNok, productionConditionalQc, productionReleaseGate, productionRiskText } from './productionGate';
+import { productionNok, productionConditionalQc, productionReleaseGate, productionRiskText, type GateSampleMeta } from './productionGate';
 import { productionSampleRequirements } from '../../../../server/src/shared/mistProductionSamples';
 import { workspaceMembers } from '../runtime/members';
 import { ProductionSampleNotes } from './ProductionSampleNotes';
 import { breakdownSizeTotals, type OrderLineBreakdown } from '../../../../server/src/shared/mistOrderBreakdown';
 import { useDevice } from '../runtime/devicePreferences';
 import { usePageFailure } from '../runtime/errorPresentation';
+import { COMMON_COLORS, FABRIC_SAMPLE_FORMS, GARMENT_SAMPLE_FORMS, GARMENT_SINGLE_SIZES } from '../runtime/tradeOptions';
 
 export function parseProductionSizes(value:string):FulfillmentSizeQuantity[] { if(!value.trim())return []; return value.split(/\n+/).map(line=>{ const match=line.trim().match(/^(.+?)[:：]\s*(\d+(?:\.\d{1,4})?)$/);if(!match)throw new Error('尺码数量请逐行填写，例如 M:10');return {size:match[1].trim(),quantity:Number(match[2])}; }); }
 export type ProductionRange = 'week' | 'month' | 'all';
@@ -69,6 +72,8 @@ export function ProductionPage() {
   const density = useDevice('density');
   const { go, route } = useNav(), toast = useToast(), session = useMistSession();
   const [operation,setOperation]=React.useState<ModuleEditorSpec|null>(null);
+  const [quickDialog,setQuickDialog]=React.useState<ModuleEditorSpec|null>(null);
+  const [qcReviewTaskId,setQcReviewTaskId]=React.useState<string|null>(null);
   const [intakeMode,setIntakeMode]=React.useState<'initial'|'observe'|null>(null);
   const { state, workspace, loading, error, run, refresh } = useMistWorkspace();
   const [q, setQ] = React.useState(''), [orderId, setOrderId] = React.useState('all'), [domainChoice, setDomainChoice] = React.useState<ProductionDomainFilter | null>(null);
@@ -83,14 +88,88 @@ export function ProductionPage() {
   const intake=state&&selected?productionIntake(state,selected.id):undefined;
   const observed=state&&selected?productionObservation(state,selected.id):undefined;
   const intakeScopeChanged=!!intake&&!!selected&&(intake.scope.factory!==selected.factory||intake.scope.quantity!==selected.qty||intake.scope.orderId!==selected.orderId||intake.scope.lineId!==selected.lineId);
-  React.useEffect(()=>{setIntakeMode(null);},[workspace?.id,session.user?.id]);
+  React.useEffect(()=>{setIntakeMode(null);setQuickDialog(null);setQcReviewTaskId(null);},[workspace?.id,session.user?.id]);
+  React.useEffect(()=>{setQuickDialog(null);setQcReviewTaskId(null);},[selectedId]);
   const quantityBasis=state&&selected?productionQuantityBasis(state,selected.orderId):null;
   const selectedDomain=state?.orders.find(order=>order.id===selected?.orderId)?.type;
   const finishedSupply=!!selected&&!!state?.fulfillment.purchases.some(purchase=>purchase.id===selected.sourcePurchaseId&&purchase.kind==='finished');
   const releaseLabel=finishedSupply?'放行供货':selectedDomain==='fabric'?'放行量产':'放行开产';
   const sampleChecks = fact?.release?.sampleChecks ?? (state && selected ? productionSampleRequirements(state, selected, selectedDomain === 'fabric' ? 'pioneer' : 'pp').flatMap(row => row.evidence ? [row.evidence] : []) : []);
   const productionUnit=(item:MistProduction)=>state?.orderLines.find(line=>line.id===item.lineId&&line.orderId===item.orderId)?.unit||'单位未记录';
-  const canPlan=session.hasPermission('production:write'), canRelease=session.hasPermission('orders:write');
+  const canPlan=session.hasPermission('production:write'), canRelease=session.hasPermission('orders:write'), canSample=session.hasPermission('products:write');
+  const openQuickSample=(meta:GateSampleMeta)=>{
+    if(!state||!selected)return;
+    const isFabric=selectedDomain==='fabric';
+    const orderLine=state.orderLines.find(line=>line.id===selected.lineId&&line.orderId===selected.orderId) as (MistOrderLine&{breakdown?:{kind?:string;rows?:Array<{color?:string}>}})|undefined;
+    const orderColors=[...new Set((orderLine?.breakdown?.rows||[]).map(row=>row.color?.trim()).filter((color):color is string=>!!color))];
+    const colorPresets=[...orderColors.map(color=>({value:color,label:color})),...COMMON_COLORS.filter(item=>!orderColors.includes(item.value))];
+    const defaultColor=meta.color||(orderColors.length===1?orderColors[0]:'');
+    const branchSizes=(fact?.sizes||[]).map(row=>row.size).filter(Boolean);
+    const sizePresets=[...branchSizes.map(size=>({value:size,label:size})),...GARMENT_SINGLE_SIZES.filter(item=>!branchSizes.includes(item.value))];
+    const defaultSize=!isFabric?(branchSizes[0]||''):'';
+    const locationPresets=[...new Set([...state.fulfillment.samples.map(s=>s.location.trim()).filter(l=>l&&l!=='多个位置'),'样品间 A架','样品间 B架','面料样布架','展示厅'])].slice(0,8).map(v=>({value:v,label:v}));
+    const roleLabelMap:Record<'pp'|'pioneer'|'head',string>={pp:'产前样',pioneer:'先锋样',head:'匹头样'};
+    const initialRole: 'pp'|'pioneer'|'head'=isFabric?(meta.role==='head'?'head':'pioneer'):'pp';
+    const initialForm=roleLabelMap[initialRole];
+    const baseName=orderLine?.name||selected.name;
+    const fabricColorRequired=isFabric&&orderLine?.breakdown?.kind==='fabric'&&orderColors.length>0;
+    const fabricUnits=['米','码','公斤','张','卡','色位','份'];
+    setQuickDialog({
+      title:`快捷登记${roleLabelMap[initialRole]}`,
+      submitLabel:'登记样品',
+      fields:[
+        ...(isFabric?[field('role','样品用途','select',true,[{value:'pioneer',label:'面料先锋样'},{value:'head',label:'面料匹头样'}])]:[]),
+        field('name','名称'),
+        choiceField('form','形态',isFabric?FABRIC_SAMPLE_FORMS:GARMENT_SAMPLE_FORMS),
+        ...(isFabric?[field('quantity','数量 / 长度','number'),field('unit','单位','select',true,choices(fabricUnits))]:[{...field('size','尺码','preset',true,sizePresets)}]),
+        {...field('color','颜色','preset',fabricColorRequired,colorPresets)},
+        field('location','存放位置','preset',false,locationPresets),
+        field('note','备注','textarea',false),
+      ],
+      initialValues:{
+        role:initialRole,
+        name:`${baseName} · ${initialForm}`,
+        form:initialForm,
+        quantity:1,
+        unit:isFabric?'米':'件',
+        size:defaultSize,
+        color:defaultColor,
+        location:'',
+        note:'',
+      },
+      derive:(key,value)=>{
+        if(key==='role'){
+          const nextForm=roleLabelMap[String(value) as 'pp'|'pioneer'|'head'];
+          if(nextForm)return {form:nextForm,name:`${baseName} · ${nextForm}`};
+        }
+        return {};
+      },
+      submit:async values=>{
+        const unit=isFabric?text(values,'unit'):'件';
+        const quantity=isFabric?number(values,'quantity'):1;
+        if(!sampleUnitAllowsDecimal(unit)&&!Number.isInteger(quantity))throw new Error(`按${unit}计的样品须按整数登记`);
+        const sampleRole:(FulfillmentSampleRole)=(isFabric?text(values,'role'):'pp') as FulfillmentSampleRole;
+        await run({
+          type:'fulfillment.samples.create',
+          payload:{
+            name:text(values,'name'),
+            category:isFabric?'面料':'成衣',
+            form:text(values,'form'),
+            unit,
+            quantity,
+            location:text(values,'location'),
+            size:isFabric?'':text(values,'size'),
+            color:text(values,'color'),
+            note:text(values,'note'),
+            fileIds:[],
+            role:sampleRole,
+            source:{kind:'orderLine',orderId:selected.orderId,lineId:selected.lineId,productionId:selected.id},
+          },
+        });
+      },
+    });
+  };
+  const qcReviewTask=qcReviewTaskId?state?.fulfillment.qcTasks.find(task=>task.id===qcReviewTaskId):undefined;
   const sizesText=(sizes:FulfillmentSizeQuantity[])=>sizes.map(size=>`${size.size}:${size.quantity}`).join('\n');
   const openPlan=()=>selected&&setOperation({title:'登记生产分支尺码',fields:[{key:'sizes',label:'实际生产尺码与计划数量',type:'sizes',required:true}],initialValues:{sizes:sizesText(fact?.sizes?.length?fact.sizes:breakdownSizeTotals((state?.orderLines.find(line=>line.id===selected.lineId) as {breakdown?:OrderLineBreakdown}|undefined)?.breakdown))},submit:values=>run({type:'fulfillment.production.plan',payload:{productionId:selected.id,sizes:parseProductionSizes(String(values.sizes||''))}})});
   const openRelease=()=>selected&&setOperation({title:releaseLabel,fields:[{key:'note',label:'放行依据',type:'textarea',required:true}],initialValues:{note:''},submit:values=>run({type:'fulfillment.production.release',payload:{productionId:selected.id,note:String(values.note||'')}})});
@@ -201,9 +280,25 @@ export function ProductionPage() {
       }}>{uiText(intake||fact?.completion||fact?.hold?"保存计划与跟进":"保存进度")}</Button>}</>}>
       <div className="mist-col" data-module-detail>{failure && <Banner tone="bad" title={uiText("保存失败")}>{failure}</Banner>}
       {nok&&<Banner variant="notice" tone="bad" title={uiText(nok.kind==='sample'?"样品 QC NOK":"生产 QC NOK")} actions={<Button onClick={()=>go('qc-workbench',nok.id,{productionId:selected!.id,orderLineId:selected!.lineId,section:nok.kind})}>{uiText("查看 QC 结论")}</Button>}>{nok.code}{uiText(" · 待复验与业务确认")}</Banner>}
-      {!nok&&conditionalQc&&<Banner variant="notice" tone="warn" title={uiText("生产 QC 有保留")} actions={<Button onClick={()=>go('qc-workbench',conditionalQc.id,{productionId:selected!.id,orderLineId:selected!.lineId,section:'production'})}>{uiText("查看 QC 结论")}</Button>}>{conditionalQc.code}{uiText(conditionalQc.state==='awaiting_business'?' · 待业务确认':' · 已由业务处理')}</Banner>}
+      {!nok&&conditionalQc&&<Banner variant="notice" tone="warn" title={uiText("生产 QC 有保留")} actions={<>{conditionalQc.state==='awaiting_business'&&<Button onClick={()=>setQcReviewTaskId(conditionalQc.id)}>{uiText("查看报告并继续")}</Button>}<Button onClick={()=>go('qc-workbench',conditionalQc.id,{productionId:selected!.id,orderLineId:selected!.lineId,section:'production'})}>{uiText("查看 QC 结论")}</Button></>}>{conditionalQc.code}{uiText(conditionalQc.state==='awaiting_business'?' · 待业务确认':' · 已由业务处理')}</Banner>}
       {fact?.hold&&<Banner variant="status" tone="warn" title={uiText("生产已异常暂停")}>{PRODUCTION_HOLD_CATEGORIES[fact.hold.category]}：{fact.hold.reason}（{fact.hold.actor} · {platformBusinessDate(fact.hold.at)}{uiText("）")}</Banner>}
-      {!fact?.release&&<div className="mist-col" style={{gap:6}} data-release-gate><div className="mist-row" style={{justifyContent:'space-between',alignItems:'center'}}><b className="mist-h3">{uiText(finishedSupply?'供货核对':selectedDomain==='fabric'?'量产核对':'开产核对')}</b>{canRelease&&<Button variant="primary" disabled={!!gateBlocked} title={uiText(gateBlocked?`${gateBlocked.label}：${gateBlocked.detail}`:undefined)} onClick={openRelease}>{uiText(releaseLabel)}</Button>}</div><Checklist items={gate.map(item=>({label:item.label,done:item.ok,note:!item.ok&&item.target&&(session.canAccessView?.(item.target.view.split('/')[0] as View)??true)?<>{item.detail} <Button variant="quiet" size="sm" onClick={()=>go(item.target!.view,item.target!.id,item.target!.view==='samples'&&selected?{productionId:selected.id}:undefined)}>{uiText('去处理')}</Button></>:item.detail,noteTone:item.ok?undefined:'bad'}))}/></div>}
+      {!fact?.release&&<div className="mist-col" style={{gap:6}} data-release-gate><div className="mist-row" style={{justifyContent:'space-between',alignItems:'center'}}><b className="mist-h3">{uiText(finishedSupply?'供货核对':selectedDomain==='fabric'?'量产核对':'开产核对')}</b>{canRelease&&<Button variant="primary" disabled={!!gateBlocked} title={uiText(gateBlocked?`${gateBlocked.label}：${gateBlocked.detail}`:undefined)} onClick={openRelease}>{uiText(releaseLabel)}</Button>}</div><Checklist items={gate.map(item=>{
+        const meta=item.sampleMeta;
+        const canQuickRegister=!item.ok&&!!meta&&!meta.sampleId&&canSample&&!!selected&&!selected.closed;
+        const task=meta?.taskId?state.fulfillment.qcTasks.find(row=>row.id===meta.taskId):undefined;
+        const latestReport=task?state.fulfillment.qcReports.find(row=>row.id===task.reportIds.at(-1)):undefined;
+        const needsConfirm=!!task&&!!latestReport&&task.kind==='sample'&&task.source.kind==='orderLine'&&task.state==='reported'&&latestReport.result!=='reject'&&task.businessConfirmation?.result!=='approved';
+        const needsContinue=!!task&&!!latestReport&&(task.state==='awaiting_business'||(task.kind==='sample'&&task.state==='reported'&&task.businessConfirmation?.result==='approved'&&task.businessContinued?.reportId!==latestReport.id));
+        const canInlineQc=!item.ok&&!!task&&!!latestReport&&(needsConfirm||needsContinue);
+        const canGoTarget=!item.ok&&!!item.target&&(session.canAccessView?.(item.target.view.split('/')[0] as View)??true);
+        const hasActions=canQuickRegister||canInlineQc||canGoTarget;
+        return {
+          label:item.label,
+          done:item.ok,
+          note:hasActions?<>{item.detail}{canQuickRegister&&<> <Button variant="quiet" size="sm" onClick={()=>openQuickSample(meta!)}>{uiText('快捷登记')}</Button></>}{canInlineQc&&<> <Button variant="quiet" size="sm" onClick={()=>setQcReviewTaskId(task!.id)}>{uiText(needsConfirm?'查看报告并确认':'查看报告并继续')}</Button></>}{canGoTarget&&<> <Button variant="quiet" size="sm" onClick={()=>go(item.target!.view,item.target!.id,item.target!.view==='samples'&&selected?{productionId:selected.id}:undefined)}>{uiText('去处理')}</Button></>}</>:item.detail,
+          noteTone:item.ok?undefined:'bad',
+        };
+      })}/></div>}
       <ProductionSampleNotes key={selectedId} checks={sampleChecks} />
       {intakeScopeChanged&&<Banner variant="notice" tone="warn" title={uiText('生产范围已变更，请重新核对在制承接')}/>}
       {intake&&observed&&<><KeyValue items={[{label:'线下状态',value:'已开产'},{label:'承接状态',value:intake.status==='pending'?'待确认':intake.status==='approved'?'已确认':'已退回'},{label:fact?.completion?'上次进度截至日':'进度截至日',value:observed.asOf},{label:'实际开产日',value:observed.startedOn||intake.snapshot.startedOn||'待核'},{label:fact?.completion?'上次工厂工序':'实际工序',value:observed.stage?observedProductionStages(selectedDomain)[observed.stage]:'待核'},{label:fact?.completion?'上次工厂进度':'工厂进度',value:observed.percent===null?'进度待核':`${observed.percent}%`},{label:'本工序已完成数量',value:observed.quantity===null?'待核':`${observed.quantity} ${productionUnit(selected!)}`}]} /><RecordDisclosure title="在制承接记录">{fact!.intakes!.map(round=><div key={round.id} className="mist-section"><KeyValue items={[{label:'登记人',value:round.snapshot.recordedBy},{label:'登记时间',value:round.snapshot.recordedAt},{label:'资料来源',value:round.snapshot.sourceName},{label:'事实依据',value:round.snapshot.evidence},...(round.decision?[{label:'核验人',value:round.decision.actor},{label:'核验时间',value:round.decision.at},{label:'核验意见',value:round.decision.note}]:[])]}/><RecordFiles ids={round.snapshot.fileIds}/></div>)}</RecordDisclosure><RecordDisclosure title="实际进度记录">{fact!.observations!.map(row=><div key={row.id} className="mist-section"><KeyValue items={[{label:'进度截至日',value:row.asOf},{label:'工厂进度',value:row.percent===null?'待核':`${row.percent}%`},{label:'资料来源',value:row.sourceName},{label:'登记人',value:row.recordedBy},{label:'登记时间',value:row.recordedAt},{label:'事实依据',value:row.evidence}]}/><RecordFiles ids={row.fileIds}/></div>)}</RecordDisclosure></>}
@@ -217,5 +312,143 @@ export function ProductionPage() {
       </div>
     </Drawer>
     <ModuleEditorDialog spec={operation} onClose={()=>setOperation(null)}/>
+    <ModuleEditorDialog spec={quickDialog} onClose={()=>setQuickDialog(null)}/>
+    {qcReviewTask&&<ProductionQcReviewDialog task={qcReviewTask} state={state} workspaceId={workspace?.id} revision={workspace?.revision} canBusiness={canRelease} onClose={()=>setQcReviewTaskId(null)} onOpenWorkbench={()=>go('qc-workbench',qcReviewTask.id,{productionId:selected?.id,orderLineId:selected?.lineId,section:qcReviewTask.kind})} />}
   </MistPage>;
+}
+
+const QC_RESULT_LABEL:Record<MistQc['result'],string>={pass:'通过',conditional:'有保留通过',reject:'不通过'};
+const QC_RESULT_TONE:Record<MistQc['result'],Tone>={pass:'ok',conditional:'warn',reject:'bad'};
+const qcDecisionFingerprint=(task:FulfillmentQcTask)=>stableJson({source:task.source,domain:task.domain,kind:task.kind,sampleId:task.sampleId,state:task.state,reportIds:task.reportIds,confirmation:task.businessConfirmation||null,continued:task.businessContinued||null,dispositions:task.dispositions||[]});
+
+function ProductionQcReviewDialog({ task, state, workspaceId, revision, canBusiness, onClose, onOpenWorkbench }: {
+  task: FulfillmentQcTask; state: MistState; workspaceId?: string; revision?: number; canBusiness: boolean; onClose: () => void; onOpenWorkbench: () => void;
+}) {
+  const { run, saving, pending } = useMistWorkspace(), toast = useToast();
+  const [confirmResult, setConfirmResult] = React.useState<'approved' | 'rejected'>('approved');
+  const [confirmNote, setConfirmNote] = React.useState('');
+  const [continueNote, setContinueNote] = React.useState('');
+  const [busy, setBusy] = React.useState(false), [error, setError] = React.useState('');
+  const latestReport = state.fulfillment.qcReports.find(row => row.id === task.reportIds.at(-1));
+  const baseline = React.useRef({ workspaceId, taskId: task.id, fingerprint: qcDecisionFingerprint(task) });
+  React.useEffect(() => {
+    baseline.current = { workspaceId, taskId: task.id, fingerprint: qcDecisionFingerprint(task) };
+    setConfirmResult('approved');
+    setConfirmNote('');
+    setContinueNote('');
+    setError('');
+  }, [task.id, workspaceId]);
+  const external = task.source.kind === 'orderLine' && state.orders.find(order => order.id === (task.source as { orderId: string }).orderId)?.governance?.contract.kind === 'external';
+  const sample = task.sampleId ? state.fulfillment.samples.find(item => item.id === task.sampleId) : undefined;
+  const confirmable = task.kind === 'sample' && task.source.kind === 'orderLine' && task.state === 'reported' && !!latestReport && latestReport.result !== 'reject' && task.businessConfirmation?.result !== 'approved';
+  const continuable = !!latestReport && (task.state === 'awaiting_business' || (task.kind === 'sample' && task.state === 'reported' && task.businessConfirmation?.result === 'approved' && task.businessContinued?.reportId !== latestReport.id));
+  const disabled = busy || saving || !!pending;
+  const runChecked = (command: Parameters<typeof run>[0]) => {
+    const current = state.fulfillment.qcTasks.find(row => row.id === task.id);
+    if (!current || baseline.current.workspaceId !== workspaceId || qcDecisionFingerprint(current) !== baseline.current.fingerprint) {
+      throw new Error('QC资料已更新，请重新打开后核对');
+    }
+    return revision !== undefined ? run(command, { expectedRevision: revision }) : run(command);
+  };
+  const submitConfirm = async () => {
+    if (disabled) return;
+    const note = confirmNote.trim();
+    if (!note) { setError(external ? '请填写客户确认依据' : '请填写需求方确认依据'); return; }
+    setBusy(true); setError('');
+    try {
+      await runChecked({ type: 'fulfillment.qc.confirm', payload: { id: task.id, result: confirmResult, note } });
+      if (confirmResult === 'approved') {
+        baseline.current = { workspaceId, taskId: task.id, fingerprint: qcDecisionFingerprint({ ...task, businessConfirmation: { result: 'approved', note, reportId: latestReport!.id, actor: '', at: '' } }) };
+        toast(external ? '已记录客户确认采用，请完成业务继续' : '已记录需求方确认采用，请完成业务继续');
+      } else {
+        toast(external ? '已记录客户不采用' : '已记录需求方不采用');
+        onClose();
+      }
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : '确认未保存');
+    } finally {
+      setBusy(false);
+    }
+  };
+  const submitContinue = async () => {
+    if (disabled) return;
+    const note = continueNote.trim();
+    if (!note) { setError('请填写业务处理与恢复依据'); return; }
+    setBusy(true); setError('');
+    try {
+      await runChecked({ type: 'fulfillment.qc.continue', payload: { id: task.id, note } });
+      toast(task.kind === 'production' ? '已确认继续生产' : '已确认业务继续');
+      onClose();
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : '业务继续未保存');
+    } finally {
+      setBusy(false);
+    }
+  };
+  // Update fingerprint automatically after our own confirm mutation refreshes props so the chained continue step sees the fresh state.
+  React.useEffect(() => {
+    if (task.businessConfirmation?.result === 'approved' && !task.businessContinued) {
+      baseline.current = { workspaceId, taskId: task.id, fingerprint: qcDecisionFingerprint(task) };
+    }
+  }, [task.businessConfirmation?.at, task.businessContinued?.at, task.id, workspaceId]);
+  return <Dialog open title={ui`${task.code} · QC 报告与处理`} onClose={() => { if (!busy) onClose(); }} width={720}
+    footer={<><Button disabled={busy} onClick={onOpenWorkbench}>{uiText('前往 QC 工作台')}</Button><span className="mist-spacer" /><Button disabled={busy} onClick={onClose}>{uiText('关闭')}</Button></>}>
+    <div className="mist-col" style={{ gap: 14 }} data-inline-qc-dialog={task.id}>
+      {error && <Banner tone="bad" title={uiText('未能保存')}>{uiText(error)}</Banner>}
+      {latestReport ? <>
+        <div className="mist-row" style={{ flexWrap: 'wrap', gap: 8 }}>
+          <Mono>{latestReport.report}</Mono>
+          <Pill tone={QC_RESULT_TONE[latestReport.result]}>{uiText(QC_RESULT_LABEL[latestReport.result])}</Pill>
+          {sample && <span className="mist-note">{sample.code} · {[sample.form, sample.color, sample.size].filter(Boolean).join(' · ')}</span>}
+          <span className="mist-spacer" />
+          <span className="mist-note">{latestReport.reviewer} · {businessWhen(latestReport.reviewedAt)}</span>
+        </div>
+        <Facts items={[
+          { label: '检查结论', value: uiText(QC_RESULT_LABEL[latestReport.result]) },
+          { label: '检查地点', value: latestReport.location || task.location || '—' },
+          ...(latestReport.aql ? [{ label: 'AQL 抽样', value: `${latestReport.aql.outcome.result === 'pass' ? '允收' : '拒收'} · 抽检 ${latestReport.aql.inspected}/${latestReport.aql.lotSize}` }] : []),
+          ...(latestReport.fabricInspection ? [{ label: '四分制验布', value: `${latestReport.fabricInspection.outcome.result === 'pass' ? '允收' : '拒收'} · ${latestReport.fabricInspection.outcome.pointsPer100} 分/100 平方码` }] : []),
+        ]} />
+        {latestReport.opinion && <p className="mist-sub" style={{ margin: 0, whiteSpace: 'pre-wrap' }}>{latestReport.opinion}</p>}
+        {!!latestReport.sizeChecks?.length && <DataTable ariaLabel={ui`${latestReport.report} 尺码检查`} rows={latestReport.sizeChecks} rowKey={row => row.size} columns={[
+          { key: 'size', header: '尺码', width: '72px', render: row => row.size },
+          { key: 'inspected', header: '实检', width: '72px', align: 'right', render: row => row.inspected },
+          { key: 'result', header: '结论', width: '80px', render: row => uiText(row.result === 'pass' ? '通过' : '不通过') },
+          { key: 'evidence', header: '检查依据', render: row => row.evidence },
+        ]} />}
+        {!!latestReport.fileIds?.length && <RecordFiles key={latestReport.id} ids={latestReport.fileIds} />}
+      </> : <EmptyState title={uiText('暂无 QC 报告')} compact />}
+      {task.businessConfirmation && <Facts items={[
+        { label: external ? '客户决定' : '需求方决定', value: uiText(task.businessConfirmation.result === 'approved' ? '确认采用' : '不采用') },
+        { label: '确认依据', value: task.businessConfirmation.note },
+      ]} />}
+      {canBusiness && confirmable && (
+        <div className="mist-col mist-section" style={{ gap: 10 }} data-inline-qc-confirm>
+          <b className="mist-h3">{uiText(external ? '记录客户确认' : '记录需求方确认')}</b>
+          <FormGrid>
+            <Field label={uiText(external ? '客户决定' : '需求方决定')} required>
+              <Select aria-label={uiText(external ? '客户决定' : '需求方决定')} value={confirmResult} disabled={disabled} options={[{ value: 'approved', label: '确认采用' }, { value: 'rejected', label: '不采用' }]} onChange={e => setConfirmResult(e.target.value as 'approved' | 'rejected')} />
+            </Field>
+            <Field label={uiText(external ? '客户确认依据' : '需求方确认依据')} required full>
+              <TextArea rows={3} aria-label={uiText(external ? '客户确认依据' : '需求方确认依据')} value={confirmNote} disabled={disabled} onChange={e => setConfirmNote(e.target.value)} />
+            </Field>
+          </FormGrid>
+          <div className="mist-row" style={{ justifyContent: 'flex-end' }}>
+            <Button variant="primary" loading={busy} disabled={disabled} onClick={() => void submitConfirm()}>{uiText(external ? '记录客户确认' : '记录需求方确认')}</Button>
+          </div>
+        </div>
+      )}
+      {canBusiness && continuable && (
+        <div className="mist-col mist-section" style={{ gap: 10 }} data-inline-qc-continue>
+          <b className="mist-h3">{uiText(task.kind === 'production' ? '确认继续生产' : '业务确认继续')}</b>
+          <Field label={uiText('业务处理与恢复依据')} required full>
+            <TextArea rows={3} aria-label={uiText('业务处理与恢复依据')} value={continueNote} disabled={disabled} onChange={e => setContinueNote(e.target.value)} />
+          </Field>
+          <div className="mist-row" style={{ justifyContent: 'flex-end' }}>
+            <Button variant="primary" loading={busy} disabled={disabled} onClick={() => void submitContinue()}>{uiText(task.kind === 'production' ? '确认继续生产' : '业务确认继续')}</Button>
+          </div>
+        </div>
+      )}
+    </div>
+  </Dialog>;
 }

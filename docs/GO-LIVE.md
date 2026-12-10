@@ -6,6 +6,8 @@
 
 ## 1. 用户定案（2026-10-17 / 10-18，持续更新至 2026-12-10）
 
+- **全站高频动线线性化、门禁颗粒度与内外贸全闭环定案（2026-12-10 用户逐条确认 9 项）**：① 出运详情原地支持生成、预览、签发 CI/PL 及一键建报关草稿，单据中心退居全局台账；② 跨模块不加顶部返回条，保持界面简洁；③ 生产详情开产/量产核对区原地支持快捷登记本单样品、查看最新 QC 报告并执行客户确认/业务继续（专业 QC 保留独立工作台）；④ 登记船样默认选中「另做/额外样品，不扣大货」直接建立数量口径，不再额外卡离港，出运页支持原地修改；⑤ 客户订单下单依据允许「上传客户 PO 原件」或「关联已同步的真实客户确认邮件」二选一，杜绝无凭证下单；⑥ 保持 7 类合同/资金审批全手写签字不变，并在订单、采购变更、付款申请、应付票据、盘点等单据详情页补齐原地手写审批条；⑦ 统一「公司资料与单据抬头」一处维护，银行字段变更（含首次填写）强制填写变更原因并写入审计；⑧ 出口退税支持「一票增值税专票按数量比例拆配多张报关单」且跨票总额严格守恒防超额；⑨ 补齐「纯内销 / 国内贸易」轻路径（免国际贸易术语/起运目的港/报关/退税/CI/PL，支持国内发货签收 + 开具国内含税发票 + 借 `1122` / 贷 `6001` + `2221.01.02` 销项税凭证）。
+
 - **正式生产环境与项目收尾定案（2026-12-10 用户明确纠正）**：当前腾讯云 SaaS（公司入口 `https://bambook.sylway.cloud/`、平台管理入口 `https://bambook-admin.sylway.cloud/`，历史域名/服务/脚本/数据库名中的 `bambook-dev` / `panda_hub_dev` 仅为技术标识）**即为当前唯一正式生产环境**；旧 Mac mini / `jiangsupanda.com` 为早期老环境，已彻底停用退役，不再维护、不再作为部署目标。当前全站 99%+ 攻坚与 Final Audit 终审收敛已完成并上线运行至生产 SaaS（`157b7713`），核心开发与上线收口基本完结。后续严禁再将 Mac mini 误记为待发布正式环境，亦严禁因历史 `dev` 命名对生产库或真实租户执行任何破坏性操作。
 
 - **审批手写签字与电子公章（2026-11-05 用户定案）**：① 合同与资金类审批须当场手写签字才能批准：订单主单（含变更）审批、采购合同及变更审批、付款申请审批、最终结算确认、坏账 / 更正核销、盘点差异审批、退税申报审批；报价、QC 处置、开发确认等日常审批不签字。签字在每次批准时当场手写，笔迹随这次决定存档，不预存签名、不套用。手写效果参考 Bencho Signature 块（MIT，本地 `Downloads/bambook-frontend/components/ui/bencho/blocks/Signature.tsx`），移植为 Mist 组件。② 对外单据（CI、PL、PI、SC 等）的电子公章：公司管理员上传印章并为每枚章指定用印人；用印人签发时选章并填写用印事由后直接盖章，每次用印留记录（谁、何时、哪份单据、事由）；非用印人签发的单据不带章；草稿不盖章。印章图片只有管理员和该章用印人可读。印章停用后不能再用，历史记录保留。操作规则写入员工手册与 Agent Wiki，界面只保留影响操作的短信息。
@@ -993,6 +995,11 @@
 - SaaS 生产服务器访问：`docs/ops/dev-server-access.md`（腾讯云正式生产 SaaS，历史技术标识 `bambook-dev`，默认本机验证后直传发布；旧 Mac mini / `jiangsupanda.com` 已退役弃用）。
 
 ## 7. 进度记录
+
+- 2026-12-10（用户逐项确认的 8 项高频动线线性化与内外贸业务升级三线并行落地：`integrate/ux-trade-8-upgrades`）：
+  - **线 A（履约动线线性化 #1 / #3 / #4）**：`ShipmentsPage.tsx` 出运详情原地打通 CI/PL 生成、预览、签发（含印章与新鲜度预检）及「一键建报关草稿」；`ProductionPage.tsx` 与 `productionGate.ts` 在开产/量产核对区补齐原地「快捷登记」样品与「查看报告并确认/继续」弹窗；`mistShipmentSampleCustody.ts`、`mistFulfillment.ts`、`SamplesPage.tsx`、`ShipmentsPage.tsx` 将船样默认数量口径改为「另做/额外样品，不扣大货」且支持在出运页原地修改。
+  - **线 B（订单邮件凭证 / 详情直批 / 统一公司抬头 #5 / #6 / #7）**：`mistOrderGovernance.ts`、`ConfirmationEmailPicker.tsx`、`OrderCreatePage.tsx`、`OrderDetailPage.tsx` 支持上传客户 PO 原件或关联已同步真实客户确认邮件二选一（严拒示例邮件与越权邮箱）；新建通用 `<InlineReviewBar>`（复用 `useMistReviews` + 手写 `<SignaturePad>`）挂载至订单详情、付款申请、应付票据、不等票预付、库存盘点与采购变更详情；`mistWorkspace.ts`、`CompanyProfileSection.tsx`、`SettingsPage.tsx`、`SetupChecklist.tsx` 统一「公司资料与单据抬头」入口并强制银行字段变更填写 `bankChangeReason` 留痕审计。
+  - **线 C 与主线挂接（专票拆批退税与纯内销轻路径 #8 / #9）**：`mistExportRebate.ts`、`RebatePanel.tsx`、`mistPayables.ts` 移除一票专票整票对应单张报关单拦截，改为按数量比例最大余数法拆配 + 跨票已用额度扣减防超额；新建 `mistDomesticTrade.ts`、`DomesticInvoiceDialog.tsx` 并接通 `mistWorkspace.ts`、`mistOrderGovernance.ts`、`mistFulfillment.ts`、`mistVoucherExport.ts`、`shipmentStage.ts`、`OrderCreatePage`、`OrderDetailPage`、`ShipmentsPage`、`FinancePage`、`CustomsPage`，打通纯内销订单（免国际贸易术语/起运目的港/出口 CI/PL/报关/退税）→ 国内发货 → 开具国内含税发票（`DVI-*`）→ 财务确认应收 → 导出 `1122 / 6001 / 2221.01.02` 借贷平衡凭证全闭环；同步重生成 `agentCommandCatalog.ts`（414 命令）并补齐 `en-US-reviewed.ts` 英文词条。
 
 - 2026-12-10（正式生产环境定案更正与首版全面收尾）：用户明确纠正——当前腾讯云 SaaS（`https://bambook.sylway.cloud/` 与 `https://bambook-admin.sylway.cloud/`，历史技术标识 `bambook-dev` / `panda_hub_dev`）**即为真实正式生产环境**，旧 Mac mini / `jiangsupanda.com` 已彻底退役不再使用；同步更正 `AGENTS.md`、`docs/GO-LIVE.md` 与 `docs/ops/dev-server-access.md` 口径。线上生产 SaaS 当前稳定运行 `157b7713`（双入口 `/api/health` 与 `/mist-version.json` 复核 `ok`），全站 7,625 例测试与终审收敛已全部交付上线，项目进入正式收尾；仅保留可选零锁性能索引 SQL（`server/scripts/ops/sql/20261210-perf-indexes.sql`）按后续数据量增长再行评估执行。
 

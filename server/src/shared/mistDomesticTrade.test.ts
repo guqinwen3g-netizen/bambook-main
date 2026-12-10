@@ -1,0 +1,505 @@
+import { describe, expect, it } from 'vitest';
+import { applyMistCommand, createMistState, mistCommandPermission, type MistCommand, type MistContext, type MistState } from './mistWorkspace';
+import {
+  domesticInvoiceBadgeText,
+  domesticInvoiceEligibleOrders,
+  domesticInvoiceTaxSplit,
+  domesticOrderContractRequiredFields,
+  domesticShipmentDepartureRequirements,
+  isDomesticOrder,
+  isDomesticShipment,
+  isDomesticVatInvoice,
+  orderTradeScope,
+  shipmentTradeScopeConflict,
+} from './mistDomesticTrade';
+import { ACCOUNTS, monthlyVouchers } from './mistVoucherExport';
+import { rebateCandidateBills } from './mistExportRebate';
+import { rebateDeadlines } from './mistRebateDeadlines';
+
+function setupDomestic() {
+  let n = 0;
+  const ctx: MistContext = {
+    id: () => `dom-${++n}`,
+    now: '2026-10-17T04:00:00Z',
+    actorName: '林舒',
+    actorId: 'demo-finance',
+  };
+  let state = createMistState(ctx, 'empty');
+  state.customers.push({
+    id: 'cust-cn',
+    name: '华东品牌服饰有限公司',
+    code: 'CN-001',
+    country: '中国',
+    city: '上海',
+    industry: '品牌女装',
+    owner: '林舒',
+    ownerId: 'demo-finance',
+    grade: 'A',
+    currency: 'CNY',
+    terms: '月结30天',
+    incoterm: '',
+    categories: '成衣',
+    creditLimit: 500000,
+    since: '2026-01-01',
+  });
+  state.orders.push(
+    {
+      id: 'ord-dom',
+      code: 'SO-G-2026-901',
+      type: 'garment',
+      tradeScope: 'domestic',
+      customerId: 'cust-cn',
+      customer: '华东品牌服饰有限公司',
+      season: '26AW',
+      lines: 1,
+      qty: 100,
+      amount: 113000,
+      currency: 'CNY',
+      due: '2026-11-30',
+      progress: 0,
+      state: '已生效',
+      tone: 'ok',
+      owner: '林舒',
+      ownerId: 'demo-finance',
+      img: 'coat',
+      checklist: [],
+      handoffAt: '2026-10-05T00:00:00Z',
+      createdAt: '2026-10-01T00:00:00Z',
+      updatedAt: '2026-10-05T00:00:00Z',
+      governance: {
+        status: 'approved',
+        effectiveVersion: 1,
+        approvedAt: '2026-10-02T00:00:00Z',
+        approvedBy: '审批主管',
+        approvedSnapshot: {
+          orderId: 'ord-dom',
+          code: 'SO-G-2026-901',
+          type: 'garment',
+          customerId: 'cust-cn',
+          customer: '华东品牌服饰有限公司',
+          season: '26AW',
+          currency: 'CNY',
+          due: '2026-11-30',
+          contract: {
+            kind: 'external',
+            poNumber: 'PO-CN-901',
+            confirmationFileIds: [],
+            internalPurpose: '',
+            receiver: '',
+            paymentMethod: 'OA',
+            depositPercent: null,
+            paymentNote: '验收后30天人民币转账',
+            incoterm: '',
+            deliveryPlace: '上海青浦仓',
+          },
+          lines: [{ id: 'line-dom', name: '双面呢大衣', style: 'CN-COAT-1', img: 'coat', qty: 100, unit: '件', price: 1130 }],
+        },
+        rounds: [],
+        contract: {
+          kind: 'external',
+          poNumber: 'PO-CN-901',
+          confirmationFileIds: [],
+          internalPurpose: '',
+          receiver: '',
+          paymentMethod: 'OA',
+          depositPercent: null,
+          paymentNote: '验收后30天人民币转账',
+          incoterm: '',
+          deliveryPlace: '上海青浦仓',
+        },
+      },
+    },
+    {
+      id: 'ord-exp',
+      code: 'SO-G-2026-902',
+      type: 'garment',
+      customerId: 'cust-cn',
+      customer: '华东品牌服饰有限公司',
+      season: '26AW',
+      lines: 1,
+      qty: 100,
+      amount: 10000,
+      currency: 'USD',
+      due: '2026-11-30',
+      progress: 0,
+      state: '已生效',
+      tone: 'ok',
+      owner: '林舒',
+      ownerId: 'demo-finance',
+      img: 'coat',
+      checklist: [],
+      handoffAt: '2026-10-05T00:00:00Z',
+      createdAt: '2026-10-01T00:00:00Z',
+      updatedAt: '2026-10-05T00:00:00Z',
+      governance: {
+        status: 'approved',
+        effectiveVersion: 1,
+        rounds: [],
+        contract: {
+          kind: 'external',
+          poNumber: 'PO-EXP-902',
+          confirmationFileIds: [],
+          internalPurpose: '',
+          receiver: '',
+          paymentMethod: 'TT',
+          depositPercent: 30,
+          paymentNote: '30% 定金 + 70% 见提单',
+          incoterm: 'FOB',
+          deliveryPlace: '上海港',
+        },
+      },
+    },
+  );
+  state.orderLines.push(
+    { id: 'line-dom', orderId: 'ord-dom', name: '双面呢大衣', style: 'CN-COAT-1', img: 'coat', qty: 100, unit: '件', price: 1130, made: 100, qc: 100 },
+    { id: 'line-exp', orderId: 'ord-exp', name: '出口大衣', style: 'EXP-COAT-1', img: 'coat', qty: 100, unit: '件', price: 100, made: 100, qc: 100 },
+  );
+  state.fulfillment.shipments.push({
+    id: 'shp-dom',
+    code: 'SHP-DOM-001',
+    customerId: 'cust-cn',
+    customer: '华东品牌服饰有限公司',
+    domain: 'garment',
+    consignee: '华东品牌服饰青浦仓',
+    mode: 'sea',
+    portOfLoading: '苏州仓',
+    portOfDischarge: '上海青浦仓',
+    incoterm: '',
+    plannedDate: '2026-10-15',
+    booking: '',
+    lines: [{ lineId: 'line-dom', orderId: 'ord-dom', quantity: 100, factoryConfirmedAt: '2026-10-12' }],
+    note: '国内物流直发',
+    fileIds: [],
+    state: 'departed',
+    departedAt: '2026-10-15T04:00:00Z',
+    requestedBy: '林舒',
+    requesterId: 'demo-finance',
+    createdAt: '2026-10-12T04:00:00Z',
+  });
+  const run = (command: MistCommand, overrideCtx: MistContext = ctx) => {
+    const out = applyMistCommand(state, command, overrideCtx);
+    state = out.state;
+    return out.result;
+  };
+  return { get state(): MistState { return state; }, run, ctx };
+}
+
+describe('纯内销 / 国内贸易轻路径', () => {
+  it('贸易范围判定兼容存量缺省出口，准确拦截出口与内销混装，并给出内销豁免规则', () => {
+    const f = setupDomestic();
+    const domOrder = f.state.orders.find(o => o.id === 'ord-dom')!;
+    const expOrder = f.state.orders.find(o => o.id === 'ord-exp')!;
+    const domShipment = f.state.fulfillment.shipments[0];
+
+    expect(orderTradeScope(undefined)).toBe('export');
+    expect(orderTradeScope(expOrder)).toBe('export');
+    expect(isDomesticOrder(expOrder)).toBe(false);
+    expect(orderTradeScope(domOrder)).toBe('domestic');
+    expect(isDomesticOrder(domOrder)).toBe(true);
+
+    expect(isDomesticShipment(f.state, domShipment)).toBe(true);
+    expect(isDomesticShipment(f.state, { lines: [{ orderId: 'ord-exp' }] })).toBe(false);
+    expect(isDomesticShipment(f.state, { tradeScope: 'domestic', lines: [] })).toBe(true);
+    expect(isDomesticShipment(f.state, { tradeScope: 'export', lines: [{ orderId: 'ord-dom' }] })).toBe(false);
+
+    // 混装拦截
+    expect(shipmentTradeScopeConflict(f.state, ['ord-dom'])).toBeNull();
+    expect(shipmentTradeScopeConflict(f.state, ['ord-exp'])).toBeNull();
+    expect(shipmentTradeScopeConflict(f.state, ['ord-dom', 'ord-exp'])).toContain('不能将出口订单与纯内销订单混装');
+
+    // 内销轻路径豁免（无需海关清关与出口 CI/PL；合同不强制国际贸易术语）
+    expect(domesticShipmentDepartureRequirements(f.state, domShipment)).toEqual({
+      requiresCustomsClearance: false,
+      requiresExportCiPl: false,
+    });
+    expect(domesticShipmentDepartureRequirements(f.state, { lines: [{ orderId: 'ord-exp' }] })).toEqual({
+      requiresCustomsClearance: true,
+      requiresExportCiPl: true,
+    });
+    expect(domesticOrderContractRequiredFields('domestic', 'external')).not.toContain('incoterm');
+    expect(domesticOrderContractRequiredFields('export', 'external')).toContain('incoterm');
+    expect(domesticInvoiceEligibleOrders(f.state).map(o => o.id)).toEqual(['ord-dom']);
+  });
+
+  it.each([
+    [11300000, 13, 10000000, 1300000],
+    [10000, 13, 8850, 1150],
+    [10900, 9, 10000, 900],
+    [10600, 6, 10000, 600],
+    [10300, 3, 10000, 300],
+    [10000, 0, 10000, 0],
+    [1, 13, 1, 0],
+    [10001, 13, 8850, 1151],
+  ])('domesticInvoiceTaxSplit(%i分, %i%%) 精确拆分且严格守恒 net + tax === gross', (grossMinor, rate, expectedNet, expectedTax) => {
+    const split = domesticInvoiceTaxSplit(grossMinor, rate);
+    expect(split.netMinor).toBe(expectedNet);
+    expect(split.taxMinor).toBe(expectedTax);
+    expect(split.netMinor + split.taxMinor).toBe(grossMinor);
+  });
+
+  it('国内含税发票开具 → 财务确认应收 → 登记人民币到账 → 核销闭环，并导出 1122 / 6001 / 2221.01.02 借贷平衡凭证', () => {
+    const f = setupDomestic();
+    expect(mistCommandPermission({
+      type: 'finance.domesticInvoice.issue',
+      payload: { orderId: 'ord-dom', amount: 113000, vatRate: 13, due: '2026-11-30' },
+    })).toBe('invoices:write');
+
+    // 出口订单不允许走国内含税开票
+    expect(() => f.run({
+      type: 'finance.domesticInvoice.issue',
+      payload: { orderId: 'ord-exp', amount: 1000, vatRate: 13, due: '2026-11-30' },
+    })).toThrow(/仅纯内销订单/);
+
+    // 开具第一张 13% 含税国内发票（不要求 CI/PL 或报关放行）
+    const res = f.run({
+      type: 'finance.domesticInvoice.issue',
+      payload: {
+        orderId: 'ord-dom',
+        shipmentId: 'shp-dom',
+        amount: 56500,
+        vatRate: 13,
+        due: '2026-11-30',
+        issuedAt: '2026-10-16',
+        vatInvoiceNo: '3100261130-001',
+        note: '第一批国内发货结算',
+      },
+    });
+    const inv1 = f.state.invoices.find(i => i.id === res.invoiceId)!;
+    expect(inv1).toMatchObject({
+      invoiceKind: 'domestic_vat',
+      currency: 'CNY',
+      amount: 56500,
+      vatRate: 13,
+      taxAmount: 6500,
+      vatInvoiceNo: '3100261130-001',
+      domesticShipmentId: 'shp-dom',
+      financeStatus: 'pending',
+      open: 0,
+    });
+    expect(isDomesticVatInvoice(inv1)).toBe(true);
+    expect(domesticInvoiceBadgeText(inv1)).toBe('国内发票（含税 13%）');
+
+    // 待财务确认阶段不出凭证
+    expect(monthlyVouchers(f.state, '2026-10').filter(v => v.source === inv1.code)).toEqual([]);
+
+    // 财务确认应收
+    f.run({ type: 'finance.receivable.confirm', payload: { invoiceId: inv1.id, note: '已核对数电发票' } });
+    expect(f.state.invoices.find(i => i.id === inv1.id)).toMatchObject({ financeStatus: 'confirmed', open: 56500 });
+
+    // 验证凭证导出：借 1122 56500 / 贷 6001 50000 + 贷 2221.01.02 6500，借贷严格平衡
+    const vouchers1 = monthlyVouchers(f.state, '2026-10').filter(v => v.source === inv1.code);
+    expect(vouchers1.map(v => [v.account, v.debit, v.credit])).toEqual([
+      [ACCOUNTS.receivable[0], 56500, null],
+      [ACCOUNTS.revenue[0], null, 50000],
+      [ACCOUNTS.outputVat[0], null, 6500],
+    ]);
+    const dr1 = vouchers1.reduce((s, v) => s + Math.round((v.debit || 0) * 100), 0);
+    const cr1 = vouchers1.reduce((s, v) => s + Math.round((v.credit || 0) * 100), 0);
+    expect(dr1).toBe(cr1);
+
+    // 开具第二张 0% 税率国内发票（检验税额为 0 时全额贷 6001，不生成 2221.01.02）
+    const res0 = f.run({
+      type: 'finance.domesticInvoice.issue',
+      payload: { orderId: 'ord-dom', amount: 56500, vatRate: 0, due: '2026-11-30', issuedAt: '2026-10-16' },
+    });
+    const inv0 = f.state.invoices.find(i => i.id === res0.invoiceId)!;
+    f.run({ type: 'finance.receivable.confirm', payload: { invoiceId: inv0.id } });
+    const vouchers0 = monthlyVouchers(f.state, '2026-10').filter(v => v.source === inv0.code);
+    expect(vouchers0.map(v => [v.account, v.debit, v.credit])).toEqual([
+      [ACCOUNTS.receivable[0], 56500, null],
+      [ACCOUNTS.revenue[0], null, 56500],
+    ]);
+
+    // 超过订单剩余额度开票被拦截
+    expect(() => f.run({
+      type: 'finance.domesticInvoice.issue',
+      payload: { orderId: 'ord-dom', amount: 1, vatRate: 13, due: '2026-11-30' },
+    })).toThrow(/超过订单尚未开票金额/);
+
+    // 登记到账并核销第一张国内发票
+    f.run({
+      type: 'finance.importReceipts',
+      payload: { receipts: [{ date: '2026-10-17', payer: '华东品牌服饰有限公司', amount: 56500, currency: 'CNY', ref: 'CN-BANK-001' }] },
+    });
+    const receipt = f.state.receipts[0];
+    f.run({ type: 'finance.reconcile', payload: { receiptId: receipt.id, invoiceId: inv1.id } });
+    expect(f.state.invoices.find(i => i.id === inv1.id)!.open).toBe(0);
+    expect(f.state.receipts[0].remaining).toBe(0);
+  });
+
+  it('待财务确认的国内发票可由财务驳回作废，释放订单开票额度', () => {
+    const f = setupDomestic();
+    const res = f.run({
+      type: 'finance.domesticInvoice.issue',
+      payload: { orderId: 'ord-dom', amount: 113000, vatRate: 13, due: '2026-11-30' },
+    });
+    f.run({ type: 'finance.receivable.reject', payload: { invoiceId: res.invoiceId!, reason: '税率填错，请改开 9%' } });
+    const rejected = f.state.invoices.find(i => i.id === res.invoiceId)!;
+    expect(rejected.financeStatus).toBe('rejected');
+    expect(rejected.voidedAt).toBeTruthy();
+
+    // 释放额度后可重新开具 9% 国内发票
+    const res2 = f.run({
+      type: 'finance.domesticInvoice.issue',
+      payload: { orderId: 'ord-dom', amount: 113000, vatRate: 9, due: '2026-11-30' },
+    });
+    expect(f.state.invoices.find(i => i.id === res2.invoiceId)!.vatRate).toBe(9);
+  });
+
+  it('内销发运自动排除出退税候选专票、退税申报与退税期限待办清单', () => {
+    const f = setupDomestic();
+    const domCustoms = {
+      id: 'cus-dom',
+      code: 'DEC-DOM-001',
+      shipmentId: 'shp-dom',
+      status: 'cleared' as const,
+      declarationNo: 'DOM-DEC-001',
+      broker: '',
+      hsCode: '6203.31',
+      origin: 'CN',
+      tradeMode: '',
+      declaredAt: '2026-10-14',
+      clearedAt: '2026-10-15',
+      evidence: 'test',
+      fileIds: [],
+      note: '',
+    };
+    f.state.fulfillment.customs.push(domCustoms);
+    f.state.files.push({ id: 'vat-dom', name: 'vat.pdf', mimeType: 'application/pdf', size: 10, storageKey: 'test/vat', createdAt: f.ctx.now });
+    f.state.fulfillment.purchases.push({
+      id: 'po-dom',
+      code: 'PC-DOM-1',
+      orderId: 'ord-dom',
+      lineId: 'line-dom',
+      kind: 'finished',
+      supplierId: 'sup-1',
+      supplier: '工厂甲',
+      description: '成衣',
+      quantity: 100,
+      unit: '件',
+      price: 500,
+      currency: 'CNY',
+      due: '2026-10-10',
+      terms: '月结',
+      destination: '仓',
+      note: '',
+      fileIds: [],
+      state: 'approved',
+      requesterId: 'demo-finance',
+      createdBy: '林舒',
+      createdAt: f.ctx.now,
+      reviewerIds: [],
+      configVersions: {},
+      received: 100,
+    });
+    f.state.payables!.bills.push({
+      id: 'bill-dom',
+      code: 'AP-DOM-1',
+      supplierId: 'sup-1',
+      supplier: '工厂甲',
+      invoiceNo: '99887766',
+      invoiceDate: '2026-10-10',
+      currency: 'CNY',
+      amount: 56500,
+      taxAmount: 6500,
+      taxRate: '13%',
+      invoiceType: 'vat-special',
+      lines: [{ purchaseId: 'po-dom', purchaseCode: 'PC-DOM-1', kind: 'finished', amount: 56500 }],
+      terms: [],
+      due: '2026-11-10',
+      dueBasis: '月结',
+      fileIds: ['vat-dom'],
+      note: '',
+      state: 'open',
+      registeredAt: f.ctx.now,
+      registeredBy: '林舒',
+    });
+
+    expect(rebateCandidateBills(f.state, domCustoms)).toEqual([]);
+    expect(rebateDeadlines(f.state, '2026-10-17')).toEqual([]);
+    expect(() => f.run({
+      type: 'rebate.claim.file',
+      payload: { customsId: domCustoms.id, billIds: ['bill-dom'], filedAt: '2026-10-16', batchRef: 'DOM-TRY' },
+    })).toThrow(/纯内销发运不适用出口退税/);
+  });
+
+  it('supports domestic order creation without incoterm, domestic shipment without ports/CI/PL/customs, and rejects export+domestic mix or customs', () => {
+    const f = setupDomestic();
+    f.state.files.push({ id: 'po-cn', name: 'cn-po.pdf', mime: 'application/pdf', size: 1200, uploadedAt: f.ctx.now, uploadedBy: '林舒', url: '/files/po-cn' });
+    const created = f.run({
+      type: 'order.create',
+      payload: {
+        type: 'fabric',
+        tradeScope: 'domestic',
+        customerId: 'cust-cn',
+        season: '2026FW',
+        currency: 'CNY',
+        due: '2026-11-30',
+        ownerId: 'demo-finance',
+        governance: {
+          kind: 'external',
+          poNumber: 'CN-PO-2026-01',
+          confirmationFileIds: ['po-cn'],
+          internalPurpose: '',
+          receiver: '',
+          paymentMethod: 'OA',
+          depositPercent: 0,
+          paymentNote: '月结30天',
+          incoterm: '',
+          deliveryPlace: '上海总仓',
+        },
+        lines: [{ name: '双面羊绒面料', style: 'CN-FAB-201', img: 'fabric', qty: 200, unit: '米', price: 120, sampleGate: { pilotRequired: false, headRequired: false, note: '内销翻单' } }],
+      },
+    });
+    const orderId = String(created.orderId);
+    const createdOrder = f.state.orders.find(o => o.id === orderId)!;
+    expect(createdOrder.tradeScope).toBe('domestic');
+    expect(isDomesticOrder(createdOrder)).toBe(true);
+
+    // Domestic order submits approval cleanly without international incoterm.
+    f.ctx.authority = { orderReviewerIds: { garment: ['mgr-1'], fabric: ['mgr-1'] } };
+    expect(() => f.run({ type: 'order.governance.submit', payload: { orderId } })).not.toThrow();
+    f.run({ type: 'order.governance.decide', payload: { id: orderId, decision: 'approved', note: '批准内销订单' } }, { ...f.ctx, actorId: 'mgr-1', actorName: '周敏' });
+
+    // Prepare approved finished purchase + direct receipt (no production branch needed for direct fabric supply) & shipping terms.
+    const lineId = f.state.orderLines.find(l => l.orderId === orderId)!.id;
+    f.state.fulfillment.shippingTerms.push({ orderId, consignee: '华东品牌上海仓', partialAllowed: true, mode: 'sea', confirmedAt: '2026-10-15', evidence: '内销送货约定' });
+    f.state.orders.find(o => o.id === orderId)!.handoffAt = '2026-10-15T02:00:00Z';
+    f.state.fulfillment.purchases.push({ id: 'po-cn-1', code: 'CG-F-2610-001', orderId, lineId, kind: 'material', materialKind: 'fabric', supplierId: 'sup-1', supplier: '华鹿面料厂', description: '双面羊绒面料', quantity: 200, unit: '米', price: 80, currency: 'CNY', due: '2026-10-15', terms: '月结', destination: 'warehouse', note: '', fileIds: [], state: 'approved', requesterId: 'demo-finance', createdBy: '林舒', createdAt: '2026-10-10T00:00:00Z', reviewerIds: [], configVersions: {}, received: 200 } as any);
+    f.state.fulfillment.receipts.push({ id: 'rec-cn-1', purchaseId: 'po-cn-1', orderId, lineId, quantity: 200, unit: '米', destination: 'warehouse', receivedAt: '2026-10-15', actor: '林舒', at: '2026-10-15T00:00:00Z', note: '' } as any);
+    f.state.fulfillment.stock.push({ id: 'stk-cn-1', orderId, lineId, purchaseId: 'po-cn-1', receiptId: 'rec-cn-1', domain: 'fabric', name: '双面羊绒面料', batchNumber: 'LOT-CN-1', unit: '米', quantity: 200, onHand: 200, available: 200, reserved: 0, locked: 0, location: 'A01', warehouseId: 'wh-1' } as any);
+
+    // Domestic shipment saves cleanly without ports/incoterm.
+    const saved = f.run({
+      type: 'fulfillment.shipments.save',
+      payload: {
+        consignee: '华东品牌上海仓',
+        mode: 'sea',
+        portOfLoading: '',
+        portOfDischarge: '',
+        incoterm: '',
+        plannedDate: '2026-10-18',
+        booking: 'SF1234567890',
+        note: '顺丰直发',
+        fileIds: [],
+        lines: [{ orderId, lineId, quantity: 200, factoryConfirmedAt: '2026-10-15' }],
+      },
+    });
+    const shipmentId = String(saved.id);
+    const shp = f.state.fulfillment.shipments.find(s => s.id === shipmentId)!;
+    expect(shp.tradeScope).toBe('domestic');
+    expect(isDomesticShipment(f.state, shp)).toBe(true);
+
+    // Domestic shipment cannot create customs declaration.
+    expect(() => f.run({
+      type: 'fulfillment.customs.save',
+      payload: { shipmentId, status: 'draft', channel: 'general', declarationNo: '', broker: '', hsCode: '', origin: '', tradeMode: '', declaredAt: '', clearedAt: '', evidence: '', fileIds: [], note: '' },
+    })).toThrow(/纯内销发运无需报关/);
+
+    // Packing + ready + depart works without CI/PL, documentsSentAt, or customs clearance!
+    f.state.fulfillment.packing.push({ id: 'pkg-cn-1', shipmentId, lineId, carton: 'R01-04', quantity: 200, netWeight: 60, grossWeight: 62, volume: 0.4, assortment: [] });
+    expect(() => f.run({ type: 'fulfillment.shipments.ready', payload: { id: shipmentId } })).not.toThrow();
+    expect(() => f.run({ type: 'fulfillment.shipments.depart', payload: { id: shipmentId, at: '2026-10-16T08:00:00Z', evidence: '顺丰揽收', fileIds: [] } })).not.toThrow();
+    expect(f.state.fulfillment.shipments.find(s => s.id === shipmentId)?.state).toBe('departed');
+  });
+});

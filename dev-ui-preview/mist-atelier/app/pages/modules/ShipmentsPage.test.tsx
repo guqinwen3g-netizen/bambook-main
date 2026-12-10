@@ -5,9 +5,11 @@ import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import {fireEvent,getAllByRole,getByRole,queryByRole} from '@testing-library/dom';
 import {MistRoot,ToastProvider} from '../../../../../components/mist';
 import {createMistState,type MistState} from '../../../../../server/src/shared/mistWorkspace';
+import {prepareGeneratedSnapshot} from '../../../../../server/src/shared/mistDocumentGeneration';
+import {generatedDocFingerprint} from '../../../../../server/src/shared/mistGeneratedDocument';
 import type {FulfillmentShipment,FulfillmentDocument} from '../../../../../server/src/shared/mistFulfillment';
 import {Nav} from '../../nav';
-const store=vi.hoisted(()=>({state:null as MistState|null,workspace:{id:'w',revision:0,shipmentStockOptions: [] as Array<{id:string;lineId:string;productionId?:string;name:string;location:string;available:number}>,shipmentReleaseGates:undefined as Record<string,{held:boolean;unusedAuthorized:boolean}>|undefined},loading:false,error:'',saving:false,pending:null,run:vi.fn(),refresh:vi.fn(),uploadFile:vi.fn(),downloadFile:vi.fn()}));
+const store=vi.hoisted(()=>({state:null as MistState|null,workspace:{id:'w',revision:0,shipmentStockOptions: [] as Array<{id:string;lineId:string;productionId?:string;name:string;location:string;available:number}>,shipmentReleaseGates:undefined as Record<string,{held:boolean;unusedAuthorized:boolean}>|undefined},loading:false,error:'',saving:false,pending:null,run:vi.fn(),refresh:vi.fn(),uploadFile:vi.fn(),downloadFile:vi.fn(),readFile:vi.fn()}));
 const session=vi.hoisted(()=>({id:'biz',denied:new Set<string>()}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store}));
 vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:session.id,displayName:'经办人'},sessionKey:'s',hasPermission:(p:string)=>!session.denied.has(p),canAccessView:()=>true}); return { useMistSession, useOptionalMistSession: useMistSession }; });
@@ -631,4 +633,98 @@ it('keeps export clearance blocking even with an unused credit release',()=>{
 
 it('keeps customer document dispatch blocking even with an unused credit release',()=>{
  const f=store.state!.fulfillment;f.shipments.push(shipment('s',{state:'ready'}));f.customs.push(customs('s','cleared'));store.workspace.shipmentReleaseGates={s:{held:true,unusedAuthorized:true}};render('s');const detail=host.querySelector('[data-shipment-detail="s"]')as HTMLElement;expect((getByRole(detail,'button',{name:'登记实际离港'})as HTMLButtonElement).disabled).toBe(true);expect(detail.textContent).toContain('等待业务登记对客发送 CI / PL');
+});
+
+it('generates PL and CI drafts, previews and issues with optional seal inline on shipment detail',async()=>{
+ const s=store.state!,f=s.fulfillment;
+ s.settings.companyProfile={legalName:'模拟公司',englishName:'Sim Co',address:'上海',englishAddress:'Shanghai',phone:'123',email:'a@b.com',taxId:'TAX',customsCode:'CUS',bankName:'Bank',swift:'SW',bankAccount:'123'} as any;
+ s.seals=[{id:'seal-1',name:'报关专用章',kind:'customs',fileId:'seal-file',status:'active',userIds:['biz'],createdAt:'2026-10-01T00:00:00Z',actor:'管理员'} as any];
+ s.files.push({id:'ci-pdf',name:'CI-1.pdf',mimeType:'application/pdf',size:100,storageKey:'w/ci-pdf',createdAt:'2026-10-10T00:00:00Z'});
+ f.shipments.push(shipment('doc-ship',{booking:'BK-1'}));
+ f.packing.push(pack('doc-ship',10));
+ store.workspace.revision=4;
+ render('doc-ship');
+ const detail=host.querySelector('[data-shipment-detail="doc-ship"]') as HTMLElement;
+ // Generate PL directly inline
+ await click(getByRole(detail,'button',{name:'生成 PL',exact:true}));
+ expect(store.run).toHaveBeenCalledWith({type:'fulfillment.documents.generate',payload:{shipmentId:'doc-ship',type:'PL'}});
+ // Generate CI opens dialog with dueDate and submits
+ store.run.mockClear();
+ await click(getByRole(detail,'button',{name:'生成 CI',exact:true}));
+ const ciDialog=getByRole(document.body,'dialog',{name:'生成 CI'});
+ typeInto(ciDialog.querySelector('input[type="date"]') as HTMLInputElement,'2026-12-31');
+ await click(getByRole(ciDialog,'button',{name:'生成 CI',exact:true}));
+ expect(store.run).toHaveBeenCalledWith({type:'fulfillment.documents.generate',payload:{shipmentId:'doc-ship',type:'CI',orderId:'o',dueDate:'2026-12-31'}});
+ // Stale generated CI draft disables issue and surfaces Regenerate button
+ const staleDraft:FulfillmentDocument={...doc('ci-stale','doc-ship','CI','draft'),orderId:'o',dueDate:'2026-12-31',fileIds:['ci-pdf'],generated:[{fileId:'ci-pdf',kind:'CI',snapshot:{kind:'PL'} as any,generatedAt:'2026-10-10T08:00:00Z',actor:'后勤'} as any]};
+ f.documents.push(staleDraft);
+ render('doc-ship');
+ expect((getByRole(host,'button',{name:'签发',exact:true}) as HTMLButtonElement).disabled).toBe(true);
+ expect(getByRole(host,'button',{name:'重新生成',exact:true})).toBeTruthy();
+ // Replace with a genuinely generated CI draft from prepareGeneratedSnapshot and test preview + issue with seal
+ const genCtx={id:()=>'gen-id',now:'2026-10-10T08:00:00Z',actorId:'biz',actorName:'经办人'};
+ const snapshot=prepareGeneratedSnapshot(s,{type:'fulfillment.documents.generate',payload:{shipmentId:'doc-ship',type:'CI',orderId:'o',dueDate:'2026-12-31'}},genCtx);
+ const generatedDoc:FulfillmentDocument={id:'generated-ci',shipmentId:'doc-ship',orderId:'o',type:'CI',number:snapshot.number,version:1,title:'商业发票',dueDate:'2026-12-31',content:'原正文',fileIds:['ci-pdf'],status:'draft',createdAt:genCtx.now,actor:'后勤',generated:[{id:'ci-gen',kind:'CI',number:snapshot.number,fileId:'ci-pdf',fileName:'CI-1.pdf',sha256:'x',bytes:100,templateVersion:1,snapshotFingerprint:generatedDocFingerprint(snapshot),snapshot,generatedAt:genCtx.now,generatedBy:'后勤'}]};
+ f.documents=[generatedDoc];
+ store.readFile.mockReset().mockResolvedValue(new Blob(['%PDF'],{type:'application/pdf'}));
+ const opened={location:{href:''},close:vi.fn()};
+ const openSpy=vi.spyOn(window,'open').mockReturnValue(opened as any);
+ const createUrlSpy=vi.spyOn(URL,'createObjectURL').mockReturnValue('blob:ci-preview');
+ const revokeSpy=vi.spyOn(URL,'revokeObjectURL').mockImplementation(()=>{});
+ try{
+  render('doc-ship');
+  await click(getByRole(host,'button',{name:'预览',exact:true}));
+  expect(store.readFile).toHaveBeenCalledWith(expect.objectContaining({id:'ci-pdf'}));
+  expect(opened.location.href).toBe('blob:ci-preview');
+ }finally{openSpy.mockRestore();createUrlSpy.mockRestore();revokeSpy.mockRestore();}
+ // Issue CI draft inline with seal selection
+ store.run.mockClear();
+ await click(getByRole(host,'button',{name:'签发',exact:true}));
+ const issueDialog=getByRole(document.body,'dialog',{name:new RegExp(`签发 ${generatedDoc.number}`)});
+ act(()=>fireEvent.change(getByRole(issueDialog,'combobox',{name:'加盖印章'}),{target:{value:'seal-1'}}));
+ typeInto(getByRole(issueDialog,'textbox',{name:'用印事由'}) as HTMLInputElement,'本票商业发票签发');
+ await click(getByRole(issueDialog,'button',{name:'确认签发',exact:true}));
+ expect(store.run).toHaveBeenCalledWith({type:'fulfillment.documents.issue',payload:{id:'generated-ci',sealId:'seal-1',sealReason:'本票商业发票签发'}},{expectedRevision:4});
+});
+
+it('creates a customs draft inline with one click and hides document/customs actions without customs:write or when cancelled',async()=>{
+ const f=store.state!.fulfillment;
+ f.shipments.push(shipment('cus-ship'));
+ render('cus-ship');
+ const detail=host.querySelector('[data-shipment-detail="cus-ship"]') as HTMLElement;
+ await click(getByRole(detail,'button',{name:'一键建报关草稿',exact:true}));
+ expect(store.run).toHaveBeenCalledWith({type:'fulfillment.customs.save',payload:expect.objectContaining({shipmentId:'cus-ship',status:'draft',channel:'general'})});
+ // Once created, shows status and direct link to edit items
+ f.customs.push(customs('cus-ship','draft'));
+ render('cus-ship');
+ expect(queryByRole(host,'button',{name:'一键建报关草稿',exact:true})).toBeNull();
+ await click(getByRole(host,'button',{name:'完善报关商品项',exact:true}));
+ expect(go).toHaveBeenCalledWith('customs','cus-cus-ship',{section:'cus-ship'});
+ // Without customs:write, buttons are hidden
+ f.customs=[];session.denied.add('customs:write');render('cus-ship');
+ expect(queryByRole(host,'button',{name:'生成 CI',exact:true})).toBeNull();
+ expect(queryByRole(host,'button',{name:'生成 PL',exact:true})).toBeNull();
+ expect(queryByRole(host,'button',{name:'一键建报关草稿',exact:true})).toBeNull();
+ // Cancelled shipment hides inline generate and customs draft buttons even with permission
+ session.denied.delete('customs:write');f.shipments[0].state='cancelled';render('cus-ship');
+ expect(queryByRole(host,'button',{name:'生成 CI',exact:true})).toBeNull();
+ expect(queryByRole(host,'button',{name:'一键建报关草稿',exact:true})).toBeNull();
+});
+
+it('displays shipping sample quantity basis and allows editing it inline on shipment detail',async()=>{
+ const s=store.state!,f=s.fulfillment;
+ s.productions.push({id:'p',code:'PR-1',orderId:'o',lineId:'l',order:'SO-1',name:'大衣',factory:'工厂',qty:10,due:'2026-11-01',pct:100,img:'coat',col:'done'});
+ f.shipments.push(shipment('smp-ship'));
+ f.packing.push({...pack('smp-ship',10),assortment:[{color:'Blue',size:'M',quantity:10}]});
+ f.samples.push({id:'smp-1',code:'SMP-1',name:'大衣船样',category:'成衣',form:'船样',unit:'件',quantity:2,available:2,location:'A01',positions:[{location:'A01',available:2}],color:'Blue',size:'M 2',sizeQuantities:[{size:'M',quantity:2}],role:'shipping',shipmentId:'smp-ship',source:{kind:'orderLine',orderId:'o',lineId:'l',productionId:'p'},fileIds:[],note:'',createdAt:'2026-10-10T08:00:00Z',shippingQuantityBasis:{id:'b1',kind:'independent',sourceSnapshot:{sampleId:'smp-1',shipmentId:'smp-ship',orderId:'o',lineId:'l',productionId:'p',quantity:2,unit:'件',color:'Blue',sizeQuantities:[{size:'M',quantity:2}],shipmentQuantity:10,commercialUnit:'件',packing:[]},evidence:'默认口径',independentSource:'工厂另行提供船样',fileIds:[],at:'2026-10-10T08:00:00Z',actor:'经办人',custodySnapshot:{available:2,positions:[{location:'A01',available:2}],openLoans:[]}}});
+ render('smp-ship');
+ const row=host.querySelector('[data-shipping-sample-basis="smp-1"]') as HTMLElement;
+ expect(row).toBeTruthy();
+ expect(row.textContent).toContain('另做/额外样品，不扣大货');
+ await click(getByRole(row,'button',{name:'修改数量口径',exact:true}));
+ const dialog=getByRole(document.body,'dialog',{name:'修改船样数量口径'});
+ await click(getByRole(dialog,'radio',{name:'大货内随货出运'}));
+ typeInto(getByRole(dialog,'textbox',{name:'确认依据'}) as HTMLTextAreaElement,'已核对随大货装箱出运');
+ await click(getByRole(dialog,'button',{name:'保存数量口径',exact:true}));
+ expect(store.run).toHaveBeenCalledWith({type:'fulfillment.samples.shippingBasis',payload:expect.objectContaining({id:'smp-1',kind:'included',evidence:'已核对随大货装箱出运'})});
 });

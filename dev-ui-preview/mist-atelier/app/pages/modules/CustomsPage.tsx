@@ -22,6 +22,7 @@ import { countPackingPackages } from '../../../../../server/src/shared/mistPacki
 import { generatedDocFingerprint } from '../../../../../server/src/shared/mistGeneratedDocument';
 import { REBATE_TONE, RebateClaimBlock, RebateDeadlinesCard, RebateRatesCard, rebateSummary } from './RebatePanel';
 import { REBATE_STATE_LABEL } from '../../../../../server/src/shared/mistExportRebate';
+import { isDomesticShipment } from '../../../../../server/src/shared/mistDomesticTrade';
 import { LetterOfCreditLedger, lcOrderDomain } from './LetterOfCredits';
 import { readLetterOfCredits } from '../../../../../server/src/shared/mistLetterOfCredit';
 import { MODE_LABEL, packedFor, packingMatched, shipmentStage, STAGE_LABEL, STAGE_TONE } from './ShipmentsPage';
@@ -96,10 +97,11 @@ export function CustomsPage() {
     };
   };
   const shipmentOf = (c: FulfillmentCustoms) => f?.shipments.find(s => s.id === c.shipmentId);
+  const isExportShipment = (s?: FulfillmentShipment) => !s || !state || !isDomesticShipment(state, s);
   const contextShipmentId = route.section && !routeTab ? route.section : undefined;
   const contextShipment = contextShipmentId ? f?.shipments.find(s => s.id === contextShipmentId) : undefined;
   const hasContext = !!contextShipmentId, invalidContext = hasContext && !!state && !contextShipment;
-  const records = (f?.customs || []).filter(c => !hasContext || c.shipmentId === contextShipmentId);
+  const records = (f?.customs || []).filter(c => isExportShipment(shipmentOf(c)) && (!hasContext || c.shipmentId === contextShipmentId));
   const routed = records.find(c => c.id === route.id);
   const lcAll = state ? [...readLetterOfCredits(state).map(lc => ({ type: lcOrderDomain(state, lc) })), ...(state.partialLettersOfCredit ?? []).flatMap(lc => { const order = state.orders.find(row => lc.orderIds.includes(row.id)); return order ? [{ type: order.type }] : []; })] : [];
   const hsAll = state ? readCustomsClassifications(state).filter(c => !c.voided) : [];
@@ -116,7 +118,7 @@ export function CustomsPage() {
   const declarationRows = searched.filter(c => statusFilter === 'all' || c.status === statusFilter)
     .sort((a, b) => Number(flagsOf(b).some(x => x.key === 'awaiting')) - Number(flagsOf(a).some(x => x.key === 'awaiting')) || Number(flagsOf(b).length > 0) - Number(flagsOf(a).length > 0) || statusOrder[a.status] - statusOrder[b.status] || (shipmentOf(a)?.plannedDate || '9').localeCompare(shipmentOf(b)?.plannedDate || '9'));
   const rebateRows = !state ? [] : inDomain.filter(c => c.status !== 'draft' && matches(c)).sort((a, b) => rebateEvidence(state, a).ready - rebateEvidence(state, b).ready || (b.clearedAt || b.declaredAt).localeCompare(a.clearedAt || a.declaredAt));
-    const shipmentsInDomain = (f?.shipments || []).filter(s => hasContext ? s.id === route.section : s.domain === domain);
+  const shipmentsInDomain = (f?.shipments || []).filter(s => isExportShipment(s) && (hasContext ? s.id === route.section : s.domain === domain));
   const pendingShipments = shipmentsInDomain.filter(s => isOpenShipment(s) && !f!.customs.some(c => c.shipmentId === s.id)).sort((a, b) => (a.plannedDate || '9').localeCompare(b.plannedDate || '9'));
   const rows = tab === 'rebate' ? rebateRows : declarationRows;
   const selected = tab === 'lc' ? undefined : rows.find(c => c.id === picked) || (picked ? records.find(c => c.id === picked) : undefined);
@@ -124,7 +126,7 @@ export function CustomsPage() {
   const pick = (c: FulfillmentCustoms) => { setPicked(c.id); setDrawer(true); const { view, id: _id, ...target } = route; go(view, c.id, target, { keepScroll: true }); };
   const changeDomain = (value: Domain) => { setDomainChoice(value); rememberPreferredDomain(value, { userId: session.user?.id, workspaceId: workspace?.id }); setStatusFilter('all'); setPicked(null); };
   const changeTab = (value: Tab) => { setTab(value); setPicked(null); setDrawer(false); };
-  const eligibleShipments = () => (f?.shipments || []).filter(s => isOpenShipment(s) && !f!.customs.some(c => c.shipmentId === s.id) && (!hasContext || s.id === route.section));
+  const eligibleShipments = () => (f?.shipments || []).filter(s => isExportShipment(s) && isOpenShipment(s) && !f!.customs.some(c => c.shipmentId === s.id) && (!hasContext || s.id === route.section));
   const payload = (c: FulfillmentCustoms | undefined, patch: Partial<FulfillmentCustoms>) => ({ ...(c ? { id: c.id } : {}), shipmentId: c?.shipmentId || '', status: c?.status || 'draft', declarationNo: c?.declarationNo || '', broker: c?.broker || '', hsCode: c?.hsCode || '', origin: c?.origin || '', tradeMode: c?.tradeMode || '', declaredAt: c?.declaredAt || '', clearedAt: c?.clearedAt || '', evidence: c?.evidence || '', fileIds: c?.fileIds || [], note: c?.note || '', ...(c?.channel ? { channel: c.channel } : {}), ...patch });
   const prepFields = [field('broker', '报关行', 'text', false), field('hsCode', 'HS 编码', 'text', false), field('origin', '原产地', 'choice', false, COUNTRIES), field('tradeMode', '贸易方式 / 成交方式', 'choice', false, CUSTOMS_TRADE_MODES), field('note', '备注', 'textarea', false)];
   const createSpec = (shipmentId = ''): ModuleEditorSpec => ({ title: '建立报关记录', submitLabel: '建立记录',

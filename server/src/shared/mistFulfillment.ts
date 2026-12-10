@@ -1,5 +1,6 @@
 import {generatedDocumentIssueProblem} from './mistDocumentGeneration';
-import {confirmShippingSampleBasis,consumeShipmentSamples,shipmentSampleCustodyBlocker,shippingSampleMovementBlocker,shipmentHasDeparted,type ShippingSampleBasisInput} from './mistShipmentSampleCustody';
+import {confirmShippingSampleBasis,consumeShipmentSamples,initializeShippingSampleBasis,shipmentSampleCustodyBlocker,shippingSampleMovementBlocker,shipmentHasDeparted,type ShippingSampleBasisInput} from './mistShipmentSampleCustody';
+import {domesticShipmentDepartureRequirements,isDomesticOrder,isDomesticShipment,shipmentTradeScopeConflict} from './mistDomesticTrade';
 import {openCommercialSampleLoan,returnCommercialSampleLoan,commercialSampleHasLoan,unresolvedCommercialLoanSource,type CommercialSampleSourceSelection} from './mistCommercialSampleLoan';
 import {isSampleLoanHold,sampleLoanHoldOpen,ordinarySampleLoanReserved,type StockSampleLoanHold} from './mistStockSampleLoan';
 import {notifyMist,notificationOwners,notificationTargetOwners} from './mistNotifications';
@@ -427,6 +428,8 @@ export type FulfillmentShipment = {
     customerId: string;
     customer: string;
     domain: 'garment' | 'fabric';
+    /** 贸易类型：缺省为外贸出口；纯内销订单生成的发运自动标记为 domestic。 */
+    tradeScope?: 'export' | 'domestic';
     consignee: string;
     mode: 'sea' | 'air';
     portOfLoading: string;
@@ -569,7 +572,7 @@ export type FulfillmentState = {
     documents: FulfillmentDocument[];
 };
 type PurchaseInput = Pick<FulfillmentPurchase, 'orderId' | 'lineId' | 'kind' | 'materialKind' | 'stageTerms' | 'iqcRequired' | 'supplierId' | 'supplier' | 'description' | 'quantity' | 'unit' | 'price' | 'currency' | 'due' | 'terms' | 'destination' | 'note' | 'fileIds'>;
-type SampleInput = Pick<FulfillmentSample, 'name' | 'category' | 'form' | 'unit' | 'quantity' | 'location' | 'size' | 'color' | 'fileIds' | 'note' | 'role' | 'shipmentId' | 'sizeQuantities'>&{source:FulfillmentSource;manualLinks?:ManualSampleLinks};
+type SampleInput = Pick<FulfillmentSample, 'name' | 'category' | 'form' | 'unit' | 'quantity' | 'location' | 'size' | 'color' | 'fileIds' | 'note' | 'role' | 'shipmentId' | 'sizeQuantities'>&{source:FulfillmentSource;manualLinks?:ManualSampleLinks;shippingQuantityBasisKind?:'included'|'independent';shippingQuantityBasisEvidence?:string;shippingQuantityBasisSource?:string};
 type ShipmentInput = {packingDetailVersion?:2;packingColorVersion?:1;handoff?:{scope:true;terms:true;payment:true}} & Pick<FulfillmentShipment, 'consignee' | 'mode' | 'portOfLoading' | 'portOfDischarge' | 'incoterm' | 'plannedDate' | 'booking' | 'lines' | 'note' | 'fileIds'>;
 export type FulfillmentCommand = ProductionIntakeCommand | ReplacementExportCommand | QcDispositionCommand | {type:'fulfillment.samples.shippingBasis';payload:ShippingSampleBasisInput} | {
     type: 'fulfillment.samples.create';
@@ -1391,8 +1394,12 @@ function addSample(root: MistState, input: Omit<SampleInput,'source'>&{source:Fu
     } else if (input.role || input.shipmentId) fail('订单样品角色仅用于准确订单生产分支');
     const id = ctx.id();
     const manualLinks=input.manualLinks===undefined?undefined:normalizeManualSampleLinks(root,ctx,{source:s,category},input.manualLinks);
-    f.samples.push({ id, ...(manualLinks?{manualLinks}:{}), code: code('SMP', f.samples, ctx), name: text(input.name, '名称'), category, form: text(input.form, '形态'), unit, quantity, available: quantity, location: text(input.location, '位置', false), size: sizeQuantities?sizeQuantities.map(row=>`${row.size} ${row.quantity}`).join(' / '):text(input.size, '尺码', false),...(sizeQuantities?{sizeQuantities}:{}), color: text(input.color, '颜色', false), source: s, ...(s.kind === 'manual' && ctx.actorId ? {registeredById:ctx.actorId} : {}), ...(s.kind === 'version' ? { sourceSampleCode: get(root.versions, s.versionId, '来源版本').sample } : {}), ...(input.role ? { role: input.role } : {}), ...(s.kind === 'orderLine' && input.role === 'pp' ? {materialPlan:garmentMaterialFingerprint(root,s.orderId,s.lineId)} : {}), ...(input.shipmentId ? { shipmentId: input.shipmentId } : {}), qualityRevision: 1, fileIds: files(root, input.fileIds), note: text(input.note, '备注', false), createdAt: ctx.now });
+    const created: FulfillmentSample = { id, ...(manualLinks?{manualLinks}:{}), code: code('SMP', f.samples, ctx), name: text(input.name, '名称'), category, form: text(input.form, '形态'), unit, quantity, available: quantity, location: text(input.location, '位置', false), size: sizeQuantities?sizeQuantities.map(row=>`${row.size} ${row.quantity}`).join(' / '):text(input.size, '尺码', false),...(sizeQuantities?{sizeQuantities}:{}), color: text(input.color, '颜色', false), source: s, ...(s.kind === 'manual' && ctx.actorId ? {registeredById:ctx.actorId} : {}), ...(s.kind === 'version' ? { sourceSampleCode: get(root.versions, s.versionId, '来源版本').sample } : {}), ...(input.role ? { role: input.role } : {}), ...(s.kind === 'orderLine' && input.role === 'pp' ? {materialPlan:garmentMaterialFingerprint(root,s.orderId,s.lineId)} : {}), ...(input.shipmentId ? { shipmentId: input.shipmentId } : {}), qualityRevision: 1, fileIds: files(root, input.fileIds), note: text(input.note, '备注', false), createdAt: ctx.now };
+    f.samples.push(created);
     f.sampleMovements.push({ id: ctx.id(), sampleId: id, kind: 'receive', quantity, person: ctx.actorName, location: input.location, note: input.note, at: ctx.now, actor: ctx.actorName });
+    if (input.role === 'shipping' && input.shipmentId) {
+        initializeShippingSampleBasis(root, created, { kind: input.shippingQuantityBasisKind, evidence: input.shippingQuantityBasisEvidence, independentSource: input.shippingQuantityBasisSource }, ctx);
+    }
     return id;
 }
 /** Called only by the development intake command after its case and receipt are verified. */
@@ -3168,6 +3175,8 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             if (!Array.isArray(p.lines) || !p.lines.length)
                 fail('请选准确订单条目');
             if(p.lines.some((line:ShipmentLine)=>get(root.orders,line.orderId,'订单').governance?.contract.kind==='internal'))fail('内部订单请登记库存交接');
+            const scopeConflict = shipmentTradeScopeConflict(root, p.lines.map((line: ShipmentLine) => line.orderId));
+            if (scopeConflict) fail(scopeConflict);
             if(new Set(p.lines.map((line:ShipmentLine)=>!!get(root.orders,line.orderId,'订单').replacementSource)).size>1)fail('补发货物与销售货物请分开出运');
             const old = p.id ? get(f.shipments, p.id, '出运') : undefined;
             if (old)
@@ -3260,8 +3269,9 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             if(p.packingDetailVersion!==undefined&&p.packingDetailVersion!==2)fail('装箱明细版本无效');
             if(p.packingColorVersion!==undefined&&p.packingColorVersion!==1)fail('面料颜色明细版本无效');
             if((old?.packingColorVersion===1||p.packingColorVersion===1)&&(first.type!=='fabric'||!lines.some(line=>packingFabricSpecification(root,line.lineId))))fail('当前出运没有可核对的面料颜色明细');
+            const domestic = isDomesticOrder(first);
             const handoff: ShipmentHandoff | undefined = explicitHandoff ? { at: ctx.now, actor: ctx.actorName, ...(ctx.actorId ? { actorId: ctx.actorId } : {}), scope: true, terms: true, payment: true } : undefined;
-            const row: FulfillmentShipment = { ...(old?.packingDetailVersion===2||p.packingDetailVersion===2?{packingDetailVersion:2 as const}:{}), ...(old?.packingColorVersion===1||p.packingColorVersion===1?{packingColorVersion:1 as const}:{}), ...(handoff ? { handoff } : {}), id, code: old?.code || code('SHP', f.shipments, ctx), customerId: first.customerId, customer: first.customer, domain: first.type, consignee: text(p.consignee, '收货方'), mode: p.mode, portOfLoading: text(p.portOfLoading, '起运港'), portOfDischarge: text(p.portOfDischarge, '目的港'), incoterm: text(p.incoterm, '贸易术语'), plannedDate: day(p.plannedDate, '计划出运日', false), booking: text(p.booking, '订舱号', false), lines, note: text(p.note, '备注', false), fileIds: files(root, p.fileIds), state: 'preparing', requestedBy: old?.requestedBy || ctx.actorName, requesterId: old?.requesterId || ctx.actorId || '', createdAt: old?.createdAt || ctx.now };
+            const row: FulfillmentShipment = { ...(old?.packingDetailVersion===2||p.packingDetailVersion===2?{packingDetailVersion:2 as const}:{}), ...(old?.packingColorVersion===1||p.packingColorVersion===1?{packingColorVersion:1 as const}:{}), ...(handoff ? { handoff } : {}), ...(domestic ? { tradeScope: 'domestic' as const } : {}), id, code: old?.code || code('SHP', f.shipments, ctx), customerId: first.customerId, customer: first.customer, domain: first.type, consignee: text(p.consignee, '收货方'), mode: p.mode, portOfLoading: text(p.portOfLoading, '起运港', !domestic), portOfDischarge: text(p.portOfDischarge, '目的港', !domestic), incoterm: text(p.incoterm, '贸易术语', !domestic), plannedDate: day(p.plannedDate, '计划出运日', false), booking: text(p.booking, '订舱号', false), lines, note: text(p.note, '备注', false), fileIds: files(root, p.fileIds), state: 'preparing', requestedBy: old?.requestedBy || ctx.actorName, requesterId: old?.requesterId || ctx.actorId || '', createdAt: old?.createdAt || ctx.now };
             if (old) {
                 if (old.factoryHandover || old.warehouseIssues?.some(issue => !issue.reversed)) fail('已有工厂交运或仓库出库记录，请先撤回后再修改出运');
                 if (f.stockMovements.some(m => m.shipmentLink?.shipmentId === id && stockIssueRemaining(root, m.id) > 0)) fail('已有库存出库关联，请先解除关联再修改出运');
@@ -3473,9 +3483,10 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             }
             {const error=packingBreakdownBlocker(root,s);if(error)fail(error);}
             assertCurrentShipmentTolerance(root, s);
-            requiredShipmentDocuments(root, s);
+            const readyReq = domesticShipmentDepartureRequirements(root, s);
+            if (readyReq.requiresExportCiPl) requiredShipmentDocuments(root, s);
             s.state = 'ready';
-            audit(root,ctx,'shipment',s.id,'单据准备完毕，返回业务发送',{ view: 'shipments', id: s.id },notificationOwners(root,'shipment',s.id));
+            audit(root,ctx,'shipment',s.id,readyReq.requiresExportCiPl ? '单据准备完毕，返回业务发送' : '内销发货准备完毕，可登记发货',{ view: 'shipments', id: s.id },notificationOwners(root,'shipment',s.id));
             return { id: s.id };
         }
         case 'fulfillment.shipments.sent': {
@@ -3496,9 +3507,10 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
         case 'fulfillment.shipments.depart': {
             const s = get(f.shipments, p.id, '出运');
             if(shipmentHasDeparted(s))fail('本批已登记实际出运','PRECONDITION');
-            if (s.state !== 'ready' || !s.documentsSentAt)
-                fail('需完成单据准备并由业务登记对客发送');
-            if (!f.customs.some(c => c.shipmentId === s.id && c.status === 'cleared'))
+            const departReq = domesticShipmentDepartureRequirements(root, s);
+            if (s.state !== 'ready' || (departReq.requiresExportCiPl && !s.documentsSentAt))
+                fail(departReq.requiresExportCiPl ? '需完成单据准备并由业务登记对客发送' : '请先完成内销发货准备');
+            if (departReq.requiresCustomsClearance && !f.customs.some(c => c.shipmentId === s.id && c.status === 'cleared'))
                 fail('出口清关尚未完成');
             if (s.handoff) {
                 if (!s.accepted) fail('请先由后勤接手本票', 'PRECONDITION');
@@ -3512,10 +3524,10 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             s.lines.forEach(l => { assertMistOrderApproved(root, l.orderId); assertMistOrderDeposit(root, l.orderId); assertOrderShipmentPaymentCovered(root, l.orderId); sourceQuality(root, l, ctx); if (l.productionId) { const prodBranch = get(root.productions, l.productionId, '准确生产分支'); requireSampleRole(root, prodBranch, 'shipping', s.id); if (s.domain === 'fabric' && root.orderLines.find(row => row.id === l.lineId && row.orderId === l.orderId)?.sampleGate?.headSampleRequired) requireSampleRole(root, prodBranch, 'head'); } checkPhysicalReservation(root, l, s.id); });
             {const error=packingBreakdownBlocker(root,s);if(error)fail(error);}
             assertCurrentShipmentTolerance(root, s);
-            requiredShipmentDocuments(root, s);
+            if (departReq.requiresExportCiPl) requiredShipmentDocuments(root, s);
             const sampleCustodyBlocker=shipmentSampleCustodyBlocker(root as MistState,s);if(sampleCustodyBlocker)fail(sampleCustodyBlocker,'PRECONDITION');
             const at = instant(p.at, ctx, '实际离港/起飞时间');
-            if (at < s.documentsSentAt!)
+            if (departReq.requiresExportCiPl && at < s.documentsSentAt!)
                 fail('实际出运不得早于单据发送');
             const hold = heldShipmentRelease(root as any, s.customerId);
             if (hold.held && !hold.risk)
@@ -3551,6 +3563,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
         case 'fulfillment.customs.reviewReplacement':return recordReplacementExportReview(root,command.payload,ctx);
         case 'fulfillment.customs.save': {
             const s = get(f.shipments, p.shipmentId, '出运');
+            if (isDomesticShipment(root, s)) fail('纯内销发运无需报关', 'PRECONDITION');
             requireEditableShipment(s);
             const old = p.id ? get(f.customs, p.id, '报关单') : undefined;
             if (!old && f.customs.some(c => c.shipmentId === s.id))

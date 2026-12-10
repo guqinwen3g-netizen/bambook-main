@@ -16,7 +16,7 @@ function paint() { root!.render(<MistRoot><ToastProvider><SettingsPage /></Toast
 function render() { host = document.createElement('div'); document.body.append(host); root = createRoot(host); act(paint); }
 function button(text: string) { const found = [...host.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.trim() === text); expect(found).toBeDefined(); return found!; }
 async function click(item: HTMLElement) { await act(async () => item.click()); }
-function input(label: string, value: string) { const field = host.querySelector<HTMLInputElement | HTMLSelectElement>(`input[aria-label="${label}"],select[aria-label="${label}"]`)!; act(() => { if (field instanceof HTMLSelectElement) { field.value = value; field.dispatchEvent(new Event('change', { bubbles: true })); return; } Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value); field.dispatchEvent(new Event('input', { bubbles: true })); }); return field; }
+function input(label: string, value: string) { const field = host.querySelector<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(`input[aria-label="${label}"],select[aria-label="${label}"],textarea[aria-label="${label}"]`)!; act(() => { if (field instanceof HTMLSelectElement) { field.value = value; field.dispatchEvent(new Event('change', { bubbles: true })); return; } Object.getOwnPropertyDescriptor(field.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype, 'value')!.set!.call(field, value); field.dispatchEvent(new Event('input', { bubbles: true })); }); return field; }
 async function blur(field: HTMLElement) { await act(async () => field.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))); }
 beforeEach(() => {
   localStorage.removeItem('bambook.device.locale');
@@ -29,14 +29,14 @@ describe('original Mist settings with server workspace commands', () => {
   it('shows the company profile footer only in its section', async () => {
     render(); expect(button('保存公司资料')).toBeTruthy();
     await click(button('通知')); expect([...document.querySelectorAll('button')].some(button => button.textContent?.trim() === '保存公司资料')).toBe(false);
-    await click(button('公司资料')); expect(button('保存公司资料')).toBeTruthy();
+    await click(button('公司资料与单据抬头')); expect(button('保存公司资料')).toBeTruthy();
   });
   it('does not expose workspace archive or switching actions in company settings',async()=>{render();expect(host.textContent).not.toContain('回收站');expect(host.textContent).not.toContain('恢复公司');expect(seam.value.archiveWorkspace).not.toHaveBeenCalled();expect(seam.value.refreshArchived).not.toHaveBeenCalled();});
 
   it('keeps only company sections and no personal appearance or security controls', () => {
     render(); expect(host.querySelector('.mist-wizard')).toBeTruthy();
     const labels=[...host.querySelectorAll('.mist-vsteps button')].map(item=>item.textContent);
-    expect(labels).toEqual(['公司资料','印章','数据访问','通知','设置记录']);
+    expect(labels).toEqual(['公司资料与单据抬头','印章','数据访问','通知','设置记录']);
     expect(host.querySelector('[aria-label="界面语言"]')).toBeNull();
     expect(host.textContent).not.toContain('查看账号安全');
   });
@@ -80,16 +80,25 @@ describe('workspace default currency and local-only settings',()=>{
 describe('company profile maintenance in system settings',()=>{
  const full={legalName:'示例公司',englishName:'Sample Co',address:'示例地址',englishAddress:'Sample Address',registeredAddress:'注册地址',registeredEnglishAddress:'Registered Address',phone:'000',email:'ops@example.com',taxId:'TAX-SAMPLE',customsCode:'CUS-SAMPLE',bankName:'示例银行',bankAddress:'Bank Address',bankAccount:'0000',swift:'SAMPLEXX',defaultCurrency:'USD'};
  const value=(label:string)=>host.querySelector<HTMLInputElement|HTMLSelectElement>(`input[aria-label="${label}"],select[aria-label="${label}"]`)!.value;
- const open=async()=>{render();await click(button('公司资料'));};
- it('shows an empty state, saves all twelve fields and reads them back after a fresh mount',async()=>{
+ const open=async()=>{render();await click(button('公司资料与单据抬头'));};
+ it('shows an empty state, saves all fields with bank change reason and reads them back after a fresh mount',async()=>{
   await open();expect(host.textContent).toContain('尚未填写公司资料');
   const labels:[string,string][]=[['公司中文抬头',full.legalName],['公司英文抬头',full.englishName],['中文联系地址',full.address],['英文联系地址',full.englishAddress],['中文注册地址',full.registeredAddress],['英文注册地址',full.registeredEnglishAddress],['联系电话',full.phone],['公司联系邮箱',full.email],['税务登记编号',full.taxId],['海关登记编码',full.customsCode],['收款银行名称',full.bankName],['银行地址',full.bankAddress],['收款账号',full.bankAccount],['SWIFT / BIC',full.swift],['常用结算币种','USD']];
-  for(const [label,v] of labels)input(label,v);await click(button('保存公司资料'));
-  expect(seam.value.run).toHaveBeenCalledWith({type:'settings.update',payload:{companyProfile:full}});expect(seam.value.state.settings.companyProfile).toEqual(full);
+  for(const [label,v] of labels)input(label,v);
+  // Bank fields edited -> reason field appears and is required before submit
+  expect(host.querySelector('textarea[aria-label="银行信息变更原因"]')).toBeTruthy();
+  await click(button('保存公司资料'));
+  expect(host.textContent).toContain('修改银行信息须填写变更原因');expect(seam.value.run).not.toHaveBeenCalled();
+  input('银行信息变更原因','初始化公司收款账户');
+  await click(button('保存公司资料'));
+  expect(seam.value.run).toHaveBeenCalledWith({type:'settings.update',payload:{companyProfile:full,bankChangeReason:'初始化公司收款账户'}});expect(seam.value.state.settings.companyProfile).toEqual(full);
+  expect(host.querySelector('textarea[aria-label="银行信息变更原因"]')).toBeNull();
   act(()=>root!.unmount());host.remove();await open();for(const [label] of labels)expect(value(label)).toBe(label==='常用结算币种'?'USD':full[Object.keys(full)[labels.findIndex(x=>x[0]===label)] as keyof typeof full]);expect(host.textContent).not.toContain('尚未填写公司资料');
  });
- it('submits only the edited field so the other fields and the currency are kept',async()=>{
-  seam.value.state.settings.companyProfile={...full};await open();input('联系电话','111');await click(button('保存公司资料'));
+ it('submits only the edited non-bank field without showing or requiring bankChangeReason',async()=>{
+  seam.value.state.settings.companyProfile={...full};await open();input('联系电话','111');
+  expect(host.querySelector('textarea[aria-label="银行信息变更原因"]')).toBeNull();
+  await click(button('保存公司资料'));
   expect(seam.value.run).toHaveBeenLastCalledWith({type:'settings.update',payload:{companyProfile:{phone:'111'}}});expect(seam.value.state.settings.companyProfile).toEqual({...full,phone:'111'});
   input('常用结算币种','EUR');await click(button('保存公司资料'));expect(seam.value.state.settings.companyProfile).toEqual({...full,phone:'111',defaultCurrency:'EUR'});
  });
@@ -99,7 +108,7 @@ describe('company profile maintenance in system settings',()=>{
   const currency=host.querySelector<HTMLSelectElement>('select[aria-label="常用结算币种"]')!;expect([...currency.options].map(option=>option.value).filter(Boolean).every(code=>/^[A-Z]{3}$/.test(code))).toBe(true);expect([...currency.options].some(option=>option.value==='__custom__')).toBe(false);
  });
  it('keeps the draft after a failed save and can retry it',async()=>{
-  seam.value.state.settings.companyProfile={...full};seam.value.run.mockRejectedValueOnce(new Error('网络中断'));await open();input('收款银行名称','新的示例银行');await click(button('保存公司资料'));
+  seam.value.state.settings.companyProfile={...full};seam.value.run.mockRejectedValueOnce(new Error('网络中断'));await open();input('收款银行名称','新的示例银行');input('银行信息变更原因','更换主结算行');await click(button('保存公司资料'));
   expect(host.textContent).toContain('网络中断');expect(host.textContent).toContain('公司资料未保存');expect(value('收款银行名称')).toBe('新的示例银行');expect(seam.value.state.settings.companyProfile.bankName).toBe(full.bankName);
   await click(button('保存公司资料'));expect(seam.value.state.settings.companyProfile).toEqual({...full,bankName:'新的示例银行'});
  });
@@ -124,9 +133,13 @@ it('puts accounts, 岗位 and company settings in one page, leaves HR to its own
  vi.stubGlobal('fetch',vi.fn(()=>new Promise(()=>{})));
  try{
   seam.session={...seam.session,hasPermission:(p:string)=>['users:admin','hr:read'].includes(p)} as any;seam.nav={route:{view:'admin-panel',section:'roles'},go:vi.fn()};render();
-  expect([...host.querySelectorAll('.mist-vsteps button')].map(item=>item.textContent)).toEqual(['账号','岗位与权限','审批资格','公司资料','印章','数据访问','通知','设置记录','审计日志']);
+  expect([...host.querySelectorAll('.mist-vsteps button')].map(item=>item.textContent)).toEqual(['账号','岗位与权限','审批资格','公司资料与单据抬头','印章','数据访问','通知','设置记录','审计日志']);
   expect(host.textContent).toContain('只读');
   expect(host.textContent).not.toContain('平台设置');expect(seam.nav.go).not.toHaveBeenCalled();
+  // Consolidates legacy ExporterProfilePanel into CompanyProfileSection without duplicating exporter profile forms
+  await click(button('公司资料与单据抬头'));
+  expect(host.textContent).not.toContain('出口方与收款档案');
+  expect(host.textContent).not.toContain('保存服务器配置');
  }finally{vi.unstubAllGlobals();}
 });
 it('keeps device display choices out of the company settings history',async()=>{render();await click(button('设置记录'));expect(host.textContent).not.toContain('更新列表密度');expect(host.textContent).not.toContain('外观与语言');expect(host.textContent).not.toContain('列表密度');expect(seam.value.run).not.toHaveBeenCalled();});

@@ -52,7 +52,7 @@ export function seedDemoModules(initial: MistState, context: MistContext): { sta
   if (!c0 || !c1 || !c2) return { state, failures: [{ step: 'customers', message: '演示客户不足' }] };
 
   // 公司资料：报价单、合同等正式单据的抬头与收款信息；未维护时报价单无法生成，演示公司须与正式公司一样可走完报价 → 订单。
-  run('company profile', { type: 'settings.update', payload: { companyProfile: { ...MIST_COMPANY_PROFILE } } }, reviewer);
+  run('company profile', { type: 'settings.update', payload: { companyProfile: { ...MIST_COMPANY_PROFILE }, bankChangeReason: '演示公司初始化收款银行信息' } }, reviewer);
 
   /* ───────── 订单主单审批：演示订单按真实流程提交并批准，之后才能进入采购与履约 ───────── */
   const approveOrder = (orderId: string, po: string, depositPercent: number) => {

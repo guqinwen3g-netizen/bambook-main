@@ -432,3 +432,22 @@ it('distinguishes sibling order lines with the same style code and shows product
  expect(host.textContent).toContain('对应采购');
  expect(host.textContent).toContain('PO-2026-0001');
 });
+
+it('defaults shipping sample quantity basis radio to independent and allows switching to included',async()=>{
+ const s=store.state!;
+ s.orders.push({id:'basis-ord',code:'SO-BASIS',type:'fabric'} as any);
+ s.orderLines.push({id:'basis-line',orderId:'basis-ord',name:'纯棉斜纹',style:'TW-1',qty:500,unit:'米',price:18,img:'swatch',made:500,qc:500});
+ s.productions.push({id:'basis-prod',orderId:'basis-ord',lineId:'basis-line',order:'SO-BASIS',code:'PROD-BASIS',name:'纯棉斜纹',factory:'染厂',qty:500,pct:100,col:'done',img:'swatch',due:'2026-12-01'});
+ s.fulfillment.shipments.push({id:'basis-ship',code:'SHP-BASIS',domain:'fabric',state:'preparing',customerId:'buyer',lines:[{orderId:'basis-ord',lineId:'basis-line',productionId:'basis-prod',quantity:500}]} as any);
+ render(undefined,{section:'shipment:basis-ship'});
+ await act(async()=>getAllByRole(host,'button',{name:'新建样品',exact:true})[0].click());
+ const independentRadio=getByRole(host,'radio',{name:'另做/额外样品，不扣大货'});
+ const includedRadio=getByRole(host,'radio',{name:'大货内随货出运'});
+ expect(independentRadio.getAttribute('aria-checked')).toBe('true');
+ expect(includedRadio.getAttribute('aria-checked')).toBe('false');
+ await act(async()=>includedRadio.click());
+ expect(includedRadio.getAttribute('aria-checked')).toBe('true');
+ while(queryByRole(host,'button',{name:'下一步',exact:true}))await act(async()=>getByRole(host,'button',{name:'下一步',exact:true}).click());
+ await act(async()=>getByRole(host,'button',{name:'登记样品',exact:true}).click());
+ expect(store.run).toHaveBeenCalledWith({type:'fulfillment.samples.create',payload:expect.objectContaining({role:'shipping',shipmentId:'basis-ship',shippingQuantityBasisKind:'included'})});
+});
