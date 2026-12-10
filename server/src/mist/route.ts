@@ -75,23 +75,68 @@ export function bearerAsAgentCredential(req: Request) {
   if (!target) return;
   req.headers[target] = token; delete req.headers.authorization;
 }
-export function createMistRouter(options: { prisma?: any; voice?: MistVoiceService; voiceSettings?: PlatformVoiceStore; marketStore?: MarketStore; platformProviders?: PlatformProviderStore; filesRoot?: string; repository?: MistRepository; contract?: MistContract; authenticate?: RequestHandler; subscriptions?: CodexSubscriptionService; mail?: MistMailService; mailReceiver?: MistMailReceiver; mailTransport?: MailTransport; mailCredentialsRoot?: string; delegation?: AgentDelegation; delegationGuard?: (req: Request) => void }) {
+export type MistRouterRateLimits = {
+  windowMs?: number;
+  assistantMaxPerMin?: number;
+  quoteAdvisorMaxPerMin?: number;
+  emailAnalyzeMaxPerMin?: number;
+  fileUploadMaxPerMin?: number;
+  maxTrackedKeys?: number;
+};
+export function createMistRouter(options: { prisma?: any; voice?: MistVoiceService; voiceSettings?: PlatformVoiceStore; marketStore?: MarketStore; platformProviders?: PlatformProviderStore; filesRoot?: string; repository?: MistRepository; contract?: MistContract; authenticate?: RequestHandler; subscriptions?: CodexSubscriptionService; mail?: MistMailService; mailReceiver?: MistMailReceiver; mailTransport?: MailTransport; mailCredentialsRoot?: string; delegation?: AgentDelegation; delegationGuard?: (req: Request) => void; rateLimits?: MistRouterRateLimits }) {
   const repository = options.repository ?? new MistRepository(options.prisma, options.contract ?? require('../shared/mistWorkspace') as MistContract, new MistPrivateFiles(options.filesRoot ?? path.resolve(__dirname, '../../private/mist-files')));
   const router = Router();
   const workspaceReads = new Map<string, { lane: Semaphore; pending: number }>();
-  const assistantRateWindow = new Map<string, number[]>();
-  const ASSISTANT_RATE_WINDOW_MS = 60_000;
-  const ASSISTANT_RATE_MAX_PER_MIN = 20;
-  const checkAssistantRateLimit = (userId: string) => {
-    const now = Date.now();
-    const recent = (assistantRateWindow.get(userId) ?? []).filter(ts => now - ts < ASSISTANT_RATE_WINDOW_MS);
-    if (recent.length >= ASSISTANT_RATE_MAX_PER_MIN) {
-      assistantRateWindow.set(userId, recent);
-      fail('MIST_ASSISTANT_RATE_LIMITED', '小竹提问过于频繁，请稍后再试', 429);
-    }
-    recent.push(now);
-    assistantRateWindow.set(userId, recent);
+  const RATE_WINDOW_MS = options.rateLimits?.windowMs ?? 60_000;
+  const MAX_TRACKED_KEYS = Math.max(1, Math.floor(options.rateLimits?.maxTrackedKeys ?? 5_000));
+  const createBoundedUserRateLimiter = (maxPerWindow: number, code: string, message: string) => {
+    const windowMap = new Map<string, number[]>();
+    return (userId: string) => {
+      const key = userId || 'anonymous';
+      const now = Date.now();
+      const recent = (windowMap.get(key) ?? []).filter(ts => now - ts < RATE_WINDOW_MS);
+      if (recent.length >= maxPerWindow) {
+        windowMap.set(key, recent);
+        fail(code, message, 429);
+      }
+      recent.push(now);
+      windowMap.delete(key);
+      windowMap.set(key, recent);
+      if (windowMap.size > MAX_TRACKED_KEYS) {
+        for (const [k, list] of windowMap) {
+          if (k === key) continue;
+          if (list.length === 0 || now - list[list.length - 1] >= RATE_WINDOW_MS) {
+            windowMap.delete(k);
+          }
+        }
+        for (const k of windowMap.keys()) {
+          if (windowMap.size <= MAX_TRACKED_KEYS) break;
+          if (k === key) continue;
+          windowMap.delete(k);
+        }
+      }
+    };
   };
+  const checkAssistantRateLimit = createBoundedUserRateLimiter(
+    options.rateLimits?.assistantMaxPerMin ?? 20,
+    'MIST_ASSISTANT_RATE_LIMITED',
+    '小竹提问过于频繁，请稍后再试',
+  );
+  const checkQuoteAdvisorRateLimit = createBoundedUserRateLimiter(
+    options.rateLimits?.quoteAdvisorMaxPerMin ?? 30,
+    'MIST_QUOTE_ADVISOR_RATE_LIMITED',
+    '报价成本分析请求过于频繁，请稍后再试',
+  );
+  const checkEmailAnalyzeRateLimit = createBoundedUserRateLimiter(
+    options.rateLimits?.emailAnalyzeMaxPerMin ?? 30,
+    'MIST_EMAIL_ANALYZE_RATE_LIMITED',
+    '邮件智能分析请求过于频繁，请稍后再试',
+  );
+  const checkFileUploadRateLimit = createBoundedUserRateLimiter(
+    options.rateLimits?.fileUploadMaxPerMin ?? 60,
+    'MIST_FILE_UPLOAD_RATE_LIMITED',
+    '文件上传过于频繁，请稍后再试',
+  );
   const authenticate = options.authenticate ?? requireAuth;
   const delegation = options.delegation ?? defaultAgentDelegation();
   // 带委托头的请求一律按工作助手身份处理（比本人会话更窄），且只放行工作助手读取接口。
@@ -553,7 +598,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
       }
     }
   }));
-  router.post('/workspaces/:id/quotation-cost-advisor',run(async(req,res)=>{const context=await repository.getForAssistant(actor(req),req.params.id);const controller=new AbortController();res.once('close',()=>{if(!res.writableEnded)controller.abort();});res.setHeader('Cache-Control','private, no-store');res.json(await runQuoteCostAdvisor({...context,body:withResponseLocale(req.body,req.get('X-Bambook-Locale')),signal:controller.signal}));}));
+  router.post('/workspaces/:id/quotation-cost-advisor',run(async(req,res)=>{const context=await repository.getForAssistant(actor(req),req.params.id);checkQuoteAdvisorRateLimit(context.actor.userId);const controller=new AbortController();res.once('close',()=>{if(!res.writableEnded)controller.abort();});res.setHeader('Cache-Control','private, no-store');res.json(await runQuoteCostAdvisor({...context,body:withResponseLocale(req.body,req.get('X-Bambook-Locale')),signal:controller.signal}));}));
   router.get('/workspaces/:id/team-scopes', run(async (req, res) => { res.json(await repository.teamScopes(actor(req), req.params.id)); }));
   router.get('/workspaces/:id/internal-receivers', run(async (req, res) => { res.setHeader('Cache-Control', 'private, no-store'); res.json(await repository.internalReceivers(actor(req), req.params.id)); }));
   router.post('/workspaces/:id/team-scopes/preview', run(async (req, res) => { res.json(await repository.previewTeamScope(actor(req), req.params.id, exactBody(req.body, ['teamId', 'conditions', 'picks', 'exclusions', 'note']))); }));
@@ -583,6 +628,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   router.delete('/workspaces/:id/email/accounts/:accountId/credential', mailCall(req => mail.disconnect(actor(req), req.params.id, req.params.accountId)));
   router.post('/workspaces/:id/email/accounts/:accountId/sync', mailCall(req => { exactBody(req.body ?? {}, []); return mail.sync(actor(req), req.params.id, req.params.accountId); }));
   router.post('/workspaces/:id/email/messages/:messageId/analyze', mailCall(req => {
+    checkEmailAnalyzeRateLimit(actor(req).userId);
     const controller = new AbortController(); req.res!.once('close', () => { if (!req.res!.writableEnded) controller.abort(); });
     return analyzeEmail(repository, actor(req), req.params.id, req.params.messageId, withResponseLocale(req.body, req.get('X-Bambook-Locale')), controller.signal);
   }));
@@ -606,11 +652,14 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   }));
   const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MIST_FILE_MAX_BYTES, files: 1, fields: 3, fieldSize: 200 } }).single('file');
   router.post('/workspaces/:id/files', (req: Request, res: Response, next: NextFunction) => {
-    // Check owner/account before allocating an uploaded body.
-    void repository.get(actor(req), req.params.id).then(() => upload(req, res, error => {
-      if (error) { publicError(res, new MistApiError('INVALID_UPLOAD', '请上传单个不超过50MiB的文件', 400)); return; }
-      next();
-    })).catch(error => publicError(res, error));
+    // Check owner/account and per-user rate limit before allocating an uploaded body.
+    void repository.get(actor(req), req.params.id).then(() => {
+      checkFileUploadRateLimit(actor(req).userId);
+      upload(req, res, error => {
+        if (error) { publicError(res, new MistApiError('INVALID_UPLOAD', '请上传单个不超过50MiB的文件', 400)); return; }
+        next();
+      });
+    }).catch(error => publicError(res, error));
   }, run(async (req, res) => {
     const body = exactBody(req.body, ['requestId', 'expectedRevision', 'claimId']);
     if (!req.file) fail('FILE_REQUIRED', '请选择实际文件', 400);

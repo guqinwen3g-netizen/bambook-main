@@ -18,6 +18,7 @@
  *     （演示/彩排库不是生产库；确需演练请用 PROD_INIT_ALLOW_DEMO=1 显式放行）。
  */
 import path from 'node:path';
+import dotenv from 'dotenv';
 import { PrismaClient } from '@prisma/client';
 import { revokeAllSessions } from '../src/auth/sessionRevocation';
 import {
@@ -67,6 +68,7 @@ export type ProductionInitResult = {
   exitCode: number;
   refusedDemoDb: boolean;
   disabledInternalCount: number;
+  deactivatedMemberCount: number;
   disabledPortalCount: number;
   cleanedPendingCount: number;
   deletedCodeCount: number;
@@ -101,6 +103,7 @@ export async function runProductionInit(options: ProductionInitOptions): Promise
       exitCode: 1,
       refusedDemoDb: true,
       disabledInternalCount: 0,
+      deactivatedMemberCount: 0,
       disabledPortalCount: 0,
       cleanedPendingCount: 0,
       deletedCodeCount: 0,
@@ -149,9 +152,11 @@ export async function runProductionInit(options: ProductionInitOptions): Promise
   for (const u of portalDemo) logger.log(`  - ${u.email} (${u.status})`);
 
   let disabledInternalCount = 0;
+  let deactivatedMemberCount = 0;
   let disabledPortalCount = 0;
   let cleanedPendingCount = 0;
   const handledPendingIds = new Set<string>();
+  const disabledInternalIds: string[] = [];
 
   if (apply) {
     const deletedAtMs = BigInt(now.getTime());
@@ -165,6 +170,7 @@ export async function runProductionInit(options: ProductionInitOptions): Promise
         },
       });
       handledPendingIds.add(u.id);
+      disabledInternalIds.push(u.id);
       cleanedPendingCount += 1;
     }
 
@@ -177,7 +183,16 @@ export async function runProductionInit(options: ProductionInitOptions): Promise
           metadata: revokeAllSessions(u.metadata, now) as any,
         },
       });
+      disabledInternalIds.push(u.id);
       disabledInternalCount += 1;
+    }
+
+    if (disabledInternalIds.length > 0 && typeof prisma.companyMember?.updateMany === 'function') {
+      const rMem = await prisma.companyMember.updateMany({
+        where: { userId: { in: disabledInternalIds }, status: { not: 'inactive' } },
+        data: { status: 'inactive' },
+      });
+      deactivatedMemberCount = rMem?.count ?? 0;
     }
 
     if (portalDemo.length > 0) {
@@ -188,7 +203,7 @@ export async function runProductionInit(options: ProductionInitOptions): Promise
       disabledPortalCount = r2.count;
     }
     logger.log(
-      `[prod-init] ✓ 已停用 内部 ${disabledInternalCount} + 门户 ${disabledPortalCount}，清理 pending 残留 ${cleanedPendingCount}`,
+      `[prod-init] ✓ 已停用 内部 ${disabledInternalCount} + 门户 ${disabledPortalCount}，停用公司成员关系 ${deactivatedMemberCount}，清理 pending 残留 ${cleanedPendingCount}`,
     );
   } else {
     if (demoUsers.length > 0) {
@@ -295,6 +310,7 @@ export async function runProductionInit(options: ProductionInitOptions): Promise
       exitCode: 2,
       refusedDemoDb: false,
       disabledInternalCount,
+      deactivatedMemberCount,
       disabledPortalCount,
       cleanedPendingCount,
       deletedCodeCount,
@@ -310,6 +326,7 @@ export async function runProductionInit(options: ProductionInitOptions): Promise
     exitCode: 0,
     refusedDemoDb: false,
     disabledInternalCount,
+    deactivatedMemberCount,
     disabledPortalCount,
     cleanedPendingCount,
     deletedCodeCount,
@@ -321,6 +338,8 @@ export async function runProductionInit(options: ProductionInitOptions): Promise
 }
 
 async function main() {
+  // 仅在外部未预设环境变量时从 server/.env 补齐（dotenv 默认 override: false），不影响调用方显式传参。
+  dotenv.config({ path: path.resolve(__dirname, '../.env') });
   const prisma = new PrismaClient();
   const apply = process.argv.includes('--apply');
   try {

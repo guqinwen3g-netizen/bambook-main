@@ -69,48 +69,68 @@ export function createMistServer(prisma?: any,options:{local?:MistLocalRuntime;h
     else callback(null, false);
   } })(req, res, next));
   app.use(express.json({ limit: '4mb' })); app.use(cookieParser());
+  // Cloudflare Tunnel / 反向代理前缀兼容：剥离 /bambook 前缀（同 index.ts:201-206），保持 /api/* 路由契约统一。
+  app.use((req, _res, next) => {
+    if (req.url === '/bambook/api' || req.url.startsWith('/bambook/api/')) {
+      req.url = req.url.slice('/bambook'.length);
+    }
+    next();
+  });
   const filesRoot = local ? path.join(local.database.directory, 'files') : (process.env.MIST_FILES_DIR || path.resolve(__dirname, '../../private/mist-files'));
   const buildId = options.build ?? resolveSafeBuildId();
   const healthDbTimeoutMs = options.healthDbTimeoutMs ?? DEFAULT_HEALTH_DB_TIMEOUT_MS;
   app.get('/api/health', async (_req, res) => {
-    const filesWritable = await checkDirectoryWritable(filesRoot);
-    if (!filesWritable) {
-      console.error('[mist-health] files directory is not writable');
-    }
-    if (local) {
-      let storageOk = false;
+    try {
+      const filesWritable = await checkDirectoryWritable(filesRoot);
+      if (!filesWritable) {
+        console.error('[mist-health] files directory is not writable');
+      }
+      if (local) {
+        let storageOk = false;
+        try {
+          await withHealthTimeout((async () => { await local.ready; await local.database.health(); })(), healthDbTimeoutMs, 'mist local storage check');
+          storageOk = true;
+        } catch (error) {
+          console.error('[mist-health] storage check failed', error instanceof Error ? error.message : error);
+        }
+        const ok = storageOk && filesWritable;
+        res.status(ok ? 200 : 503).json({
+          status: ok ? 'ok' : 'error',
+          service: 'mist-workspace',
+          mode: 'local',
+          build: buildId,
+          storage: storageOk ? 'local-file' : 'unavailable',
+          filesStorage: filesWritable ? 'ok' : 'unavailable',
+        });
+        return;
+      }
+      let dbOk = false;
       try {
-        await withHealthTimeout((async () => { await local.ready; await local.database.health(); })(), healthDbTimeoutMs, 'mist local storage check');
-        storageOk = true;
+        await withHealthTimeout(prisma.$queryRawUnsafe('SELECT 1'), healthDbTimeoutMs, 'mist database check');
+        dbOk = true;
       } catch (error) {
         console.error('[mist-health] storage check failed', error instanceof Error ? error.message : error);
       }
-      const ok = storageOk && filesWritable;
+      const ok = dbOk && filesWritable;
       res.status(ok ? 200 : 503).json({
         status: ok ? 'ok' : 'error',
         service: 'mist-workspace',
-        mode: 'local',
         build: buildId,
-        storage: storageOk ? 'local-file' : 'unavailable',
+        database: dbOk ? 'ok' : 'unavailable',
         filesStorage: filesWritable ? 'ok' : 'unavailable',
       });
-      return;
-    }
-    let dbOk = false;
-    try {
-      await withHealthTimeout(prisma.$queryRawUnsafe('SELECT 1'), healthDbTimeoutMs, 'mist database check');
-      dbOk = true;
     } catch (error) {
-      console.error('[mist-health] storage check failed', error instanceof Error ? error.message : error);
+      console.error('[mist-health] unexpected health check error', error instanceof Error ? error.message : error);
+      if (!res.headersSent) {
+        res.status(503).json({
+          status: 'error',
+          service: 'mist-workspace',
+          build: buildId,
+          database: 'unavailable',
+          filesStorage: 'unavailable',
+        });
+      }
     }
-    const ok = dbOk && filesWritable;
-    res.status(ok ? 200 : 503).json({
-      status: ok ? 'ok' : 'error',
-      service: 'mist-workspace',
-      build: buildId,
-      database: dbOk ? 'ok' : 'unavailable',
-      filesStorage: filesWritable ? 'ok' : 'unavailable',
-    });
   });
   if(local){
     app.locals.mistLocal=local;
@@ -137,9 +157,25 @@ export function createMistServer(prisma?: any,options:{local?:MistLocalRuntime;h
     agentRuntime(repository,defaultAgentDelegation());
     app.use('/api/mist', createMistRouter({ prisma,repository,marketStore,voice,voiceSettings,...mailRuntime(repository),contract:mistContract as MistContract,filesRoot }));
   }
-  app.use((error: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
-    const tooLarge = error?.type === 'entity.too.large';
-    res.status(tooLarge ? 413 : 400).json({ ok: false, error: { code: tooLarge ? 'BODY_TOO_LARGE' : 'INVALID_REQUEST', message: tooLarge ? '请求超过大小限制' : '请求格式无效' } });
+  app.use((error: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (res.headersSent) return next(error);
+    if (error?.type === 'entity.too.large') {
+      return res.status(413).json({ ok: false, error: { code: 'BODY_TOO_LARGE', message: '请求超过大小限制' } });
+    }
+    const isClientParseError =
+      error?.type === 'entity.parse.failed' ||
+      (error instanceof SyntaxError && (error as any)?.status === 400) ||
+      (typeof error?.status === 'number' && error.status >= 400 && error.status < 500 && error?.expose === true);
+    if (isClientParseError) {
+      return res.status(Number(error?.status) || 400).json({ ok: false, error: { code: 'INVALID_REQUEST', message: '请求格式无效' } });
+    }
+    console.error('[mist-server] unhandled route error', {
+      method: req.method,
+      path: req.originalUrl,
+      code: error?.code,
+      message: error instanceof Error ? error.message : String(error),
+    });
+    return res.status(500).json({ ok: false, error: { code: 'INTERNAL_ERROR', message: '服务暂时不可用，请稍后重试' } });
   });
   return app;
 }

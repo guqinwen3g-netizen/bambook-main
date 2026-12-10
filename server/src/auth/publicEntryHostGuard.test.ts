@@ -46,4 +46,9 @@ describe('public entry route boundary',()=>{
     expect((await request(app()).get('/api/platform/companies').set('Host','localhost:3002')).status).toBe(200);
     expect((await request(app({platformOnly:true})).post('/api/auth/logout').set('Host',company)).status).toBe(200);
   });
+  it.each(['jiangsupanda.com', 'bambook.jiangsupanda.com'])('enforces company entry isolation on production host %s', async (prodHost) => {
+    expect((await request(app()).get('/api/platform/companies').set('Host', prodHost)).status).toBe(403);
+    expect((await request(app({ platformOnly: true })).get('/api/auth/me').set('Host', prodHost)).status).toBe(403);
+    expect((await request(app({ companyId: 'co-1' })).get('/api/mist/workspaces').set('Host', prodHost)).status).toBe(200);
+  });
 });

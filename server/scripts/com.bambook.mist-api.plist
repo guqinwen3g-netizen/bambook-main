@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  com.bambook.mist-api — Bambook Mist 工作区 API（launchd 常驻托管，端口 8082）
+
+  安装（在 Mac mini 上执行）：
+    1. cp server/scripts/com.bambook.mist-api.plist ~/Library/LaunchAgents/
+    2. sed -i '' "s|CHANGE_ME_HOME|$HOME|g" ~/Library/LaunchAgents/com.bambook.mist-api.plist
+    3. launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.bambook.mist-api.plist
+  重启：
+    launchctl kickstart -k gui/$(id -u)/com.bambook.mist-api
+  卸载：
+    launchctl bootout gui/$(id -u)/com.bambook.mist-api
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.bambook.mist-api</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>CHANGE_ME_HOME/bambook-main-api/scripts/run-mist-api.sh</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/tmp/bambook-mist-api.log</string>
+  <key>StandardErrorPath</key>
+  <string>/tmp/bambook-mist-api.log</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>NODE_ENV</key>
+    <string>production</string>
+    <key>MIST_HOST</key>
+    <string>127.0.0.1</string>
+    <key>MIST_PORT</key>
+    <string>8082</string>
+  </dict>
+</dict>
+</plist>

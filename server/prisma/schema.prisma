@@ -1329,6 +1329,7 @@ model UserAccount {
 
   @@index([status])
   @@index([primaryDeptId])
+  @@index([platformRole])
 }
 
 model Department {
@@ -5036,6 +5037,8 @@ model AuditLog {
   @@index([targetType, targetId])
   @@index([transactionId])
   @@index([companyId, createdAt])
+  @@index([companyId, action, createdAt])
+  @@index([companyId, actorId, createdAt])
 }
 
 // ════════════════════════════════════════════════════════════════════
@@ -9819,6 +9822,9 @@ model MistCommandReceipt {
   workspace MistWorkspace @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
   @@unique([workspaceId, requestId])
   @@index([actorId, createdAt])
+  @@index([inputHash, createdAt, id])
+  @@index([workspaceId, inputHash, createdAt, id])
+  @@index([workspaceId, actorId, inputHash, createdAt, id])
 }
 
 /// 公司（租户）。一台服务器上的一个客户企业；角色、部门、工作空间与成员都归属于它。
@@ -9868,5 +9874,6 @@ model CompanyMember {
 
   @@unique([companyId, userId])
   @@index([userId])
+  @@index([userId, status])
   @@index([companyId, status])
 }

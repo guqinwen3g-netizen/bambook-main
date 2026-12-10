@@ -39,6 +39,56 @@ function args(argv) {
   for (const a of argv) { const m = /^--([a-z-]+)(?:=(.*))?$/.exec(a); if (m) out[m[1]] = m[2] ?? true; else out._.push(a); }
   return out;
 }
+
+/**
+ * 纯 JS 安全解析 .env 内容（不执行任何 shell 表达式）：
+ * 支持 export 前缀、单引号、双引号与无引号值，跳过空行与注释。
+ */
+export function parseDotEnvContent(content) {
+  const result = {};
+  for (const rawLine of String(content || '').split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const line = trimmed.startsWith('export ') ? trimmed.slice(7).trim() : trimmed;
+    const eq = line.indexOf('=');
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq).trim();
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
+    let val = line.slice(eq + 1).trim();
+    if (val.length >= 2 && val.startsWith('"') && val.endsWith('"')) {
+      val = val
+        .slice(1, -1)
+        .replace(/\\n/g, '\n')
+        .replace(/\\r/g, '\r')
+        .replace(/\\t/g, '\t')
+        .replace(/\\"/g, '"')
+        .replace(/\\\\/g, '\\');
+    } else if (val.length >= 2 && val.startsWith("'") && val.endsWith("'")) {
+      val = val.slice(1, -1);
+    } else {
+      const commentIdx = val.search(/\s+#/);
+      if (commentIdx >= 0) val = val.slice(0, commentIdx).trim();
+    }
+    result[key] = val;
+  }
+  return result;
+}
+
+/**
+ * 当目标 env 未设值时，从指定 .env 文件回填（绝不覆盖已有的非空环境变量）。
+ */
+export function loadEnvFileIfMissing(envPath = path.join(SERVER, '.env'), targetEnv = process.env) {
+  if (!envPath || !fs.existsSync(envPath)) return {};
+  const parsed = parseDotEnvContent(fs.readFileSync(envPath, 'utf8'));
+  const loaded = {};
+  for (const [key, value] of Object.entries(parsed)) {
+    if (targetEnv[key] === undefined || targetEnv[key] === '') {
+      targetEnv[key] = value;
+      loaded[key] = value;
+    }
+  }
+  return loaded;
+}
 function run(cmd, list, opts = {}) {
   const r = spawnSync(cmd, list, { encoding: 'utf8', maxBuffer: 1 << 28, ...opts });
   if (r.error) throw new Error(`${cmd} 无法执行：${r.error.code || r.error.message}`);
@@ -244,6 +294,10 @@ export function packFiles(dir, out) {
 export const tarCount = (file) => countTarVerboseEntries(run('tar', ['-tvzf', file]));
 
 export async function backup(o) {
+  const explicitDatabaseUrl = typeof o['database-url'] === 'string' ? o['database-url'].trim() : '';
+  if (!explicitDatabaseUrl && !process.env.DATABASE_URL) {
+    loadEnvFileIfMissing(typeof o['env-file'] === 'string' ? o['env-file'] : path.join(SERVER, '.env'), process.env);
+  }
   const mode = o.mode || (process.env.MIST_LOCAL_WORKSPACE === '1' ? 'local' : 'pg');
   if (mode !== 'pg' && mode !== 'local') refuse('--mode 只能是 pg 或 local');
   const root = path.resolve(o.out || process.env.BAMBOOK_BACKUP_DIR || path.join(SERVER, 'private/backups'));
@@ -260,8 +314,9 @@ export async function backup(o) {
     const manifest = { format: 1, mode, createdAt: new Date().toISOString(), artifacts: {}, excluded: ['mail-credentials（邮箱授权凭据）', 'session.key（本地会话密钥）'] };
     try {
       if (mode === 'pg') {
-        if (!process.env.DATABASE_URL) refuse('pg 模式需要 DATABASE_URL');
-        const pg = preparePgConnection(process.env.DATABASE_URL, 'DATABASE_URL');
+        const databaseUrl = explicitDatabaseUrl || process.env.DATABASE_URL || '';
+        if (!databaseUrl) refuse('pg 模式需要 DATABASE_URL');
+        const pg = preparePgConnection(databaseUrl, explicitDatabaseUrl ? '--database-url' : 'DATABASE_URL');
         const dump = path.join(work, 'database.dump');
         say('导出数据库（pg_dump -Fc）…');
         run('pg_dump', [pg.url, '--format=custom', '--no-owner', '--no-acl', `--file=${dump}`], { env: pg.env });

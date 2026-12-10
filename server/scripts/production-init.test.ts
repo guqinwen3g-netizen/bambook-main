@@ -76,6 +76,9 @@ describe('production-init', () => {
         findMany: vi.fn(async () => [{ id: 'cusu_1', email: 'buyer@portal.demo', status: 'active' }]),
         updateMany: vi.fn(async () => ({ count: 1 })),
       },
+      companyMember: {
+        updateMany: vi.fn(async () => ({ count: 4 })),
+      },
       userVerificationCode: {
         count: vi.fn(async () => 3),
         deleteMany: vi.fn(async () => ({ count: 3 })),
@@ -96,8 +99,18 @@ describe('production-init', () => {
     expect(result.highRiskIssues).toEqual([]);
     expect(result.cleanedPendingCount).toBe(1);
     expect(result.disabledInternalCount).toBe(3);
+    expect(result.deactivatedMemberCount).toBe(4);
     expect(result.disabledPortalCount).toBe(1);
     expect(result.deletedCodeCount).toBe(3);
+
+    // CompanyMember rows for disabled demo/pending users are synchronously set to status='inactive'
+    expect(prisma.companyMember.updateMany).toHaveBeenCalledWith({
+      where: {
+        userId: { in: expect.arrayContaining(['usr_pending_1', 'usr_demo_1', 'usr_demo_2', 'usr_demo_3']) },
+        status: { not: 'inactive' },
+      },
+      data: { status: 'inactive' },
+    });
 
     // Every disabled internal user has status='disabled', sessionsRevokedAt, and unique credentialVersion
     expect(updates).toHaveLength(4);

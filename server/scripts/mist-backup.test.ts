@@ -11,7 +11,9 @@ import {
   backup,
   countTarVerboseEntries,
   isBenignTarExitOne,
+  loadEnvFileIfMissing,
   packFiles,
+  parseDotEnvContent,
   preparePgConnection,
   restore,
   sha256,
@@ -154,45 +156,108 @@ describe('mist-backup hardening', () => {
     }
   });
 
-  it('ops-backup-postgres.sh strips Prisma ?schema= and moves password out of pg_dump CLI args', () => {
+  it('parses .env safely and loads missing keys without overriding explicit process env', () => {
+    const parsed = parseDotEnvContent([
+      '# comment line',
+      'DATABASE_URL="postgresql://u:p@localhost:5432/bambook?schema=public"',
+      "export MIST_FILES_DIR='/srv/bambook/shared/mist-files'",
+      'BAMBOOK_BACKUP_RETENTION_DAYS=21 # trailing comment',
+      'INVALID-KEY=ignored',
+    ].join('\n'));
+    expect(parsed).toEqual({
+      DATABASE_URL: 'postgresql://u:p@localhost:5432/bambook?schema=public',
+      MIST_FILES_DIR: '/srv/bambook/shared/mist-files',
+      BAMBOOK_BACKUP_RETENTION_DAYS: '21',
+    });
+
+    const dir = makeTmpDir('mist-bkp-env-');
+    try {
+      const envPath = path.join(dir, '.env');
+      fs.writeFileSync(
+        envPath,
+        'DATABASE_URL=postgresql://fromenv:pw@db:5432/prod\nMIST_FILES_DIR=/srv/fromenv/files\n',
+      );
+      const targetEnv: Record<string, string | undefined> = {
+        DATABASE_URL: 'postgresql://explicit:pw@db:5432/explicit',
+      };
+      loadEnvFileIfMissing(envPath, targetEnv);
+      expect(targetEnv.DATABASE_URL).toBe('postgresql://explicit:pw@db:5432/explicit');
+      expect(targetEnv.MIST_FILES_DIR).toBe('/srv/fromenv/files');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('ops-backup-postgres.sh runs mist-backup.mjs --mode=pg (DB + files) without leaking password or ?schema= in pg_dump args', () => {
     const tmp = makeTmpDir('ops-bkp-sh-');
     try {
       const fakeServerRoot = path.join(tmp, 'server');
+      const filesDir = path.join(tmp, 'mist-files');
       const backupDir = path.join(tmp, 'backups');
+      const stubBin = path.join(tmp, 'bin');
       fs.mkdirSync(fakeServerRoot, { recursive: true });
+      fs.mkdirSync(path.join(filesDir, 'ws1'), { recursive: true });
+      fs.mkdirSync(stubBin, { recursive: true });
+      fs.writeFileSync(path.join(filesDir, 'ws1', 'sample.txt'), 'attachment-body');
+
+      // 模拟 .env 回退读取（不通过外部 env 传 DATABASE_URL，验证自动读取 .env）
+      fs.writeFileSync(
+        path.join(fakeServerRoot, '.env'),
+        'DATABASE_URL="postgresql://opsuser:Top%23Secret@db.local:5432/panda_hub?schema=public&sslmode=require"\n',
+      );
 
       const captureFile = path.join(tmp, 'pg_dump_capture.txt');
-      // _common.sh prepends /opt/homebrew/bin to PATH, so override pg_dump via BASH_ENV function
-      const bashEnvFile = path.join(tmp, 'stub_pg_dump.sh');
+      const pgDumpStub = path.join(stubBin, 'pg_dump');
       fs.writeFileSync(
-        bashEnvFile,
-        `pg_dump() {
-  printf 'ARGS=%s\\nPGPASSWORD=%s\\n' "$*" "\${PGPASSWORD:-}" > "${captureFile}"
-  for a in "$@"; do
-    case "$a" in --file=*) touch "\${a#--file=}" ;; esac
-  done
-}
+        pgDumpStub,
+        `#!/usr/bin/env bash
+set -euo pipefail
+printf 'ARGS=%s\\nPGPASSWORD=%s\\n' "$*" "\${PGPASSWORD:-}" > "${captureFile}"
+for a in "$@"; do
+  case "$a" in --file=*) printf 'FAKE_PG_DUMP_DATA\\n' > "\${a#--file=}" ;; esac
+done
 `,
+        { mode: 0o755 },
+      );
+      const pgRestoreStub = path.join(stubBin, 'pg_restore');
+      fs.writeFileSync(
+        pgRestoreStub,
+        `#!/usr/bin/env bash
+set -euo pipefail
+printf '1; 0 0 TABLE DATA public UserAccount postgres\\n'
+`,
+        { mode: 0o755 },
       );
 
       const scriptPath = path.resolve(__dirname, 'ops', 'ops-backup-postgres.sh');
+      const envForRun: NodeJS.ProcessEnv = {
+        ...process.env,
+        PATH: `${stubBin}:${path.dirname(process.execPath)}:${process.env.PATH || '/usr/bin:/bin'}`,
+        SERVER_ROOT: fakeServerRoot,
+        BAMBOOK_BACKUP_DIR: backupDir,
+        MIST_FILES_DIR: filesDir,
+      };
+      delete envForRun.DATABASE_URL;
+
       const r = spawnSync('bash', [scriptPath], {
         encoding: 'utf8',
-        env: {
-          ...process.env,
-          BASH_ENV: bashEnvFile,
-          SERVER_ROOT: fakeServerRoot,
-          BACKUP_DIR: backupDir,
-          BAMBOOK_BACKUP_DIR: backupDir,
-          DATABASE_URL: 'postgresql://opsuser:Top%23Secret@db.local:5432/panda_hub?schema=public&sslmode=require',
-        },
+        env: envForRun,
       });
       expect(r.status, r.stderr).toBe(0);
+
       const captured = fs.readFileSync(captureFile, 'utf8');
       expect(captured).toContain('postgresql://opsuser@db.local:5432/panda_hub?sslmode=require');
       expect(captured).not.toContain('schema=public');
       expect(captured).not.toContain('Top%23Secret');
       expect(captured).toContain('PGPASSWORD=Top#Secret');
+
+      // 验证统一备份产出了 mist-pg-* 目录，包含 database.dump + files.tar.gz + manifest.json
+      const dirs = fs.readdirSync(backupDir).filter((n) => /^mist-pg-\d{8}-\d{6}$/.test(n));
+      expect(dirs).toHaveLength(1);
+      const manifest = JSON.parse(fs.readFileSync(path.join(backupDir, dirs[0], 'manifest.json'), 'utf8'));
+      expect(manifest.mode).toBe('pg');
+      expect(manifest.artifacts['database.dump'].tableData).toBe(1);
+      expect(manifest.artifacts['files.tar.gz'].files).toBe(1);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

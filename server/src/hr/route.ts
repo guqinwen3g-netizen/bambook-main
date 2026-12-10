@@ -15,6 +15,7 @@ import { safeRouteError } from '../shared/routeError';
 // ★ S4 任务3：订单金额口径收口到唯一真源（原写法裸用 quoteAmount，跳过真源②totalNet）
 import { orderAmountOf } from '../shared/orderAmount';
 import { invalidateTeamMembershipCache, createTeamShareService } from '../teams/teamShareService';
+import { asyncHandler } from '../lib/asyncHandler';
 
 type HRRouterOptions = {
   prisma: PrismaClient;
@@ -79,7 +80,7 @@ export function createHRRouter(options: HRRouterOptions) {
   const departmentAudit=(req:Request,action:'create'|'edit'|'retire')=>async(tx:Prisma.TransactionClient,before:Department|null,after:Record<string,unknown>)=>{
     await writeRouteAuditLog({prisma:tx,actorId:actorIdFromRequest(req),companyId:extractActorFromRequest(req)?.companyId,source:`route:hr:${action}_department`,operation:`${action}_department`,targetType:'Department',targetId:before?.id||(after as Department).id,before,after,ip:req.ip||null});
   };
-  router.post('/departments', async (req, res) => {
+  router.post('/departments', asyncHandler(async (req, res) => {
     try {
       const department = await createOrganizationDepartment(prisma, req.body || {},{...departmentAuthority(req),audit:departmentAudit(req,'create')});
       res.json({ ok: true, department });
@@ -88,10 +89,10 @@ export function createHRRouter(options: HRRouterOptions) {
       const result = safeRouteError(error, { fallbackCode: 'HR_DEPARTMENT_CREATE_FAILED' });
       res.status(result.status).json({ ok: false, error: result.code, message: result.message });
     }
-  });
+  }));
 
   for (const action of ['edit', 'retire'] as const) {
-    router[action === 'edit' ? 'patch' : 'post'](`/departments/:id${action === 'retire' ? '/retire' : ''}`, async (req, res) => {
+    router[action === 'edit' ? 'patch' : 'post'](`/departments/:id${action === 'retire' ? '/retire' : ''}`, asyncHandler(async (req, res) => {
       try {
         const options={...departmentAuthority(req),audit:departmentAudit(req,action)};
         const result = action === 'edit' ? await updateOrganizationDepartment(prisma, req.params.id, req.body || {},options) : await retireOrganizationDepartment(prisma, req.params.id, req.body || {},options);
@@ -102,7 +103,7 @@ export function createHRRouter(options: HRRouterOptions) {
         const result = safeRouteError(error, { fallbackCode: 'HR_DEPARTMENT_UPDATE_FAILED' });
         res.status(result.status).json({ ok: false, error: result.code, message: result.message });
       }
-    });
+    }));
   }
 
   router.post('/personnel', (_req, res) => res.status(410).json({ ok: false, error: 'ACCOUNT_CREATION_MOVED', message: '请在管理后台创建用户，或审批注册申请；HR 仅维护已有账号的人员归属。' }));
@@ -110,7 +111,7 @@ export function createHRRouter(options: HRRouterOptions) {
   // ════════════════════════════════════════════
   // Personnel Overview (aggregated from UserAccount)
   // ════════════════════════════════════════════
-  router.get('/personnel', async (req: Request, res: Response) => {
+  router.get('/personnel', asyncHandler(async (req: Request, res: Response) => {
     try {
       // 查询条件：未软删 或 停用（status='disabled'）。
       // 已抹除个人数据(metadata.erased/deletionMode='erase-personal-data')的用户
@@ -118,26 +119,46 @@ export function createHRRouter(options: HRRouterOptions) {
       // 与 admin/route.ts L91-L94 保持一致 — 设计真源:
       // docs/design/04-模块设计/08-设置与后台/Settings-设置/管理后台AdminPanel.md L264-275
       // 「抹除个人数据(deletionMode='erase-personal-data')：从列表过滤，数据保留但不可见」
-      const usersRaw = await prisma.userAccount.findMany({
-        where: {
-          OR: [{ deletedAt: null }, { status: 'disabled' }],
-        },
-        include: {
-          roles: { include: { role: true } },
-          primaryDepartment: true,
-        },
-        orderBy: { createdAt: 'desc' },
-      });
       const companyId = extractActorFromRequest(req)?.companyId;
-      const companyPeople = companyId ? await options.prisma.userAccount.findMany({
-        where: { companyMembers: { some: { companyId, status: { in: ['active', 'suspended'] } } } },
-        include: { roles: { where: { role: { companyId } }, include: { role: true, department: true } }, companyMembers: { where: { companyId }, select: { status: true } } },
-        orderBy: { createdAt: 'desc' },
-      }) : null;
-      const projected = companyPeople?.map(u => ({ ...u, primaryDeptId: u.roles[0]?.departmentId ?? null,
-        primaryDepartment: u.roles[0]?.department ?? null,
-        status: u.companyMembers[0]?.status === 'suspended' ? 'disabled' : u.status }));
-      const users = (projected ?? usersRaw).filter(u => {
+      let rawPeople: Array<{
+        id: string;
+        displayName: string;
+        email: string | null;
+        avatarUrl?: string | null;
+        status: string;
+        passwordHash?: string | null;
+        metadata?: unknown;
+        roles: Array<{ roleId: string; role: { name: string }; departmentId?: string | null; department?: { name: string } | null }>;
+        primaryDeptId: string | null;
+        primaryDepartment: { name: string } | null;
+        lastLoginAt: Date | null;
+        createdAt: Date;
+      }>;
+      if (companyId) {
+        const companyPeople = await options.prisma.userAccount.findMany({
+          where: { companyMembers: { some: { companyId, status: { in: ['active', 'suspended'] } } } },
+          include: { roles: { where: { role: { companyId } }, include: { role: true, department: true } }, companyMembers: { where: { companyId }, select: { status: true } } },
+          orderBy: { createdAt: 'desc' },
+        });
+        rawPeople = companyPeople.map(u => ({
+          ...u,
+          primaryDeptId: u.roles[0]?.departmentId ?? null,
+          primaryDepartment: u.roles[0]?.department ?? null,
+          status: u.companyMembers[0]?.status === 'suspended' ? 'disabled' : u.status,
+        }));
+      } else {
+        rawPeople = await prisma.userAccount.findMany({
+          where: {
+            OR: [{ deletedAt: null }, { status: 'disabled' }],
+          },
+          include: {
+            roles: { include: { role: true } },
+            primaryDepartment: true,
+          },
+          orderBy: { createdAt: 'desc' },
+        });
+      }
+      const users = rawPeople.filter(u => {
         const metadata = (u.metadata || {}) as any;
         // 'system' 是审计外键哨兵账号，不是人员。
         return u.id !== 'system' && u.status !== 'pending' && !metadata.personnelOnly && !!u.passwordHash && !metadata.erased && metadata.deletionMode !== 'erase-personal-data';
@@ -183,7 +204,7 @@ export function createHRRouter(options: HRRouterOptions) {
       const r = safeRouteError(err, { fallbackCode: 'HR_PERSONNEL_FETCH_FAILED' });
       res.status(r.status).json({ ok: false, error: r.code, message: r.message });
     }
-  });
+  }));
 
   // ════════════════════════════════════════════
   // Job Positions CRUD
@@ -300,7 +321,7 @@ export function createHRRouter(options: HRRouterOptions) {
 
   // v2.1 P0（DR-042 §0/T-31）：删除组 = 解散组——统一走 dissolveTeam 事务
   // （批量 revoke 全部授权 → 软删组 → 审计），消除「HR 界面删组留僵尸授权行」的分叉。
-  router.delete('/teams/:id', async (req: Request, res: Response) => {
+  router.delete('/teams/:id', asyncHandler(async (req: Request, res: Response) => {
     const actor = extractActorFromRequest(req);
     const result = await teamShareSvc.dissolveTeam(actor, req.params.id, req.ip);
     if (!result.ok) {
@@ -321,7 +342,7 @@ export function createHRRouter(options: HRRouterOptions) {
       ip: req.ip || null,
     });
     return res.json({ ok: true, deleted: true, ...result.data });
-  });
+  }));
 
   // ════════════════════════════════════════════
   // DR-042 小组数据共享（设计真源：docs/design/03-业务规则/小组与业务数据共享.md §7）
@@ -331,7 +352,7 @@ export function createHRRouter(options: HRRouterOptions) {
   // ════════════════════════════════════════════
 
   // 解散组（事务化：批量 revoke 授权 → 软删组 → 审计；重复解散 409，T-04/T-05）
-  router.post('/teams/:id/dissolve', async (req: Request, res: Response) => {
+  router.post('/teams/:id/dissolve', asyncHandler(async (req: Request, res: Response) => {
     const actor = extractActorFromRequest(req);
     const result = await teamShareSvc.dissolveTeam(actor, req.params.id, req.ip);
     if (!result.ok) {
@@ -342,7 +363,7 @@ export function createHRRouter(options: HRRouterOptions) {
       return res.status(hrStatusForBareCode(result.error!.code)).json({ ok: false, error: result.error!.code, message: result.error!.message });
     }
     return res.json({ ok: true, ...result.data });
-  });
+  }));
 
   // 组内授权列表（含已撤销，审计视图，分页）
   router.get('/teams/:id/grants', async (req: Request, res: Response) => {
@@ -680,7 +701,7 @@ export function createHRRouter(options: HRRouterOptions) {
   // 业务受管任务只能由来源业务推进；HR权限不能替代费用核对/财务门禁。
   const isDevelopmentManaged = (metadata: unknown) =>
     !!metadata && typeof metadata === 'object' && (metadata as Record<string, unknown>).managedBy === 'development_cost_closure';
-  router.use(['/assignments/:id', '/assignments'], async (req: Request, res: Response, next) => {
+  router.use(['/assignments/:id', '/assignments'], asyncHandler(async (req: Request, res: Response, next) => {
     if (!['POST', 'PATCH', 'DELETE'].includes(req.method)) return next();
     const reject = () => res.status(409).json({ok:false,error:'MANAGED_ASSIGNMENT',message:'开发费用受管任务须通过对应业务入口处理，不能在人事任务中创建、更改或删除。'});
     if (isDevelopmentManaged(req.body?.metadata)) return reject();
@@ -694,7 +715,7 @@ export function createHRRouter(options: HRRouterOptions) {
       }
     }
     return next();
-  });
+  }));
 
   router.get('/assignments', async (req: Request, res: Response) => {
     try {

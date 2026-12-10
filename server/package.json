@@ -6,6 +6,7 @@
   "scripts": {
     "agent:acceptance": "tsx scripts/agent-acceptance.ts",
     "start": "node dist/index.js",
+    "start:mist": "node dist/mist/standalone.js",
     "dev": "ts-node src/index.ts",
     "dev:mist": "MIST_LOCAL_WORKSPACE=1 node scripts/mist-dev.mjs",
     "build": "tsc",

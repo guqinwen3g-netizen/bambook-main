@@ -16,6 +16,7 @@ check_url() {
 
 log "Bambook ops healthcheck started"
 check_url "main api" "$MAIN_API_URL"
+check_url "mist api" "$MIST_API_URL"
 check_url "knowledge api" "$KNOWLEDGE_API_URL"
 check_url "local public api origin" "$LOCAL_PUBLIC_API_URL"
 check_url "public api" "$PUBLIC_API_URL"
