@@ -12,13 +12,14 @@ import { isCalendarDay } from './mistBusinessClock';
  *   低风险（提示 / 警告）由处理人直接关闭；高风险（严重，含来源预警升级后的当前等级）的关闭、豁免、带风险放行
  *   只能提交申请，由申请人所在部门主管在统一审批中答复，结果写回原风险。审批人由服务端按部门路由确定，不能自审。
  */
-import { MistCommandError, isActiveMistInvoice, isRecognizedMistInvoice, type MistContext, type MistState } from './mistWorkspace';
+import { MistCommandError, isActiveMistInvoice, isRecognizedMistInvoice } from './mistWorkspacePure';
+import type { MistContext, MistState } from './mistWorkspace';
 import { lcAvailableMinor, lcPresentationDeadline, lcPresentationSourceProblem, lcStatus, readLetterOfCredits } from './mistLetterOfCredit';
 import { isServiceSupplier, supplierStatusOn } from './mistSupplierStatus';
 import { mistInvoiceCustomerId, mistInvoiceCustomerName } from './mistOpeningBalance';
 import { reviewDecision, type MistReviewTask } from './mistReview';
 import { fabricStageBalance, isFabricProcessing } from './mistFabricStage';
-import { sampleLoanRemaining } from './mistFulfillment';
+import { sampleLoanRemaining } from './mistWorkspacePure';
 
 export type RiskType = 'credit' | 'compliance' | 'quality' | 'delivery' | 'other';
 export type RiskSourceKind = 'order' | 'invoice' | 'customer' | 'supplier' | 'production' | 'relation';

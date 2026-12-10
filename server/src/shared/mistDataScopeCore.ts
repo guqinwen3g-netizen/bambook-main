@@ -1,0 +1,601 @@
+/**
+ * 行级数据范围（公司-部门-小组与数据范围 §2，P3）。
+ *
+ * 可见业务记录 = 本人（及作为部门领导：本部门与下级部门在职成员）负责或经手的业务 ∪ 所在小组协作范围；
+ * 岗位为全公司范围者（老板/管理员/财务/QC/后勤等）不经过本模块。两类来源都按同一条业务链推导（mistTeamScope）：
+ * 向下全覆盖、向上只读、订单下游随订单。
+ *
+ * 档案是公司共享资料（R6）：客户、联系人、供应商、产品、季节、趋势、展会、活动、看册、面料寻样等不裁剪。
+ * 营销与季节类共享资料仅按模块权限控制；财务来源按可证明的业务关系裁剪，银行及外汇全局资料仅供全公司岗位。
+ */
+import type { MistState } from './mistWorkspace';
+import { crmCalendarTaskLinks } from './mistCrmCalendar';
+import type { OrderCostState } from './mistOrderCost';
+import { buildTeamScopeGraph, resolveTeamScope, type MistTeamScope, type TeamScopeRef } from './mistTeamScope';
+import { mistInvoiceCustomerId } from './mistOpeningBalance';
+import { customerReceiptUnappliedMinor } from './mistOrderFunding';
+import { materialDeliveryRows, materialReceiverIds } from './mistInternalFabricRead';
+
+/** 受限账号的数据范围：账号集合为本人 + 部门领导所辖成员；teamIds 为本人所在的在用小组。 */
+export type MistDataScope = { actorId?: string; userIds: string[]; teamIds: string[]; lines?: Array<'fabric' | 'garment'> };
+
+/** 受行级范围裁剪的集合（路径 = 状态内位置）。写入校验也只对这些集合生效。 */
+export const SCOPED_COLLECTIONS = [
+  'crm.opportunities', 'crm.followUps', 'devs', 'drafts', 'versions', 'rounds', 'market.quotations', 'orders', 'orderLines',
+  'productions', 'invoices', 'allocations', 'receipts', 'internalFabricAllocations', 'internalDeliveries',
+  'fulfillment.purchases', 'fulfillment.receipts', 'fulfillment.stock', 'fulfillment.stockMovements', 'fulfillment.stockCounts', 'fulfillment.stockTransfers', 'fulfillment.returnReceipts', 'fulfillment.receivedRecords', 'fulfillment.documents', 'fulfillment.qcTasks', 'fulfillment.qcReports', 'fulfillment.samples', 'fulfillment.sampleMovements',
+  'fulfillment.packing', 'fulfillment.shipments', 'fulfillment.customs', 'fulfillment.shippingTerms', 'fulfillment.productionFacts',
+  'platform.pricing', 'platform.risks', 'platform.claims', 'platform.claimGoods', 'platform.credits', 'platform.creditApplications', 'platform.boms', 'platform.invoiceDrafts', 'platform.assistantDrafts',
+  'orderFunding.assignments', 'rfqs', 'sampleRequests', 'letterOfCredits', 'customerStatements',
+  'payments', 'financeReversals', 'bankAccounts', 'fxRecords', 'fxRevaluations', 'exportRebate.claims', 'orderCosts.expenses',
+  'payables.bills', 'payables.payments', 'payables.allocations', 'payables.plans', 'payables.requests', 'payables.reversals', 'payables.settlements', 'payables.deductions', 'payables.prepaymentMoves',
+] as const;
+export type ScopedCollection = typeof SCOPED_COLLECTIONS[number];
+export type ScopedVisibility = Map<string, Set<string>>;
+export type ScopedFabricDestinations = Record<string,Array<{allocationId:string;orderCode:string;lineStyle:string;lineName:string}>>;
+
+/** Source handlers need exact allocation identifiers, not the garment contract or write access. */
+export function scopedFabricDestinations(state:MistState,scope:MistDataScope):ScopedFabricDestinations {
+ const visible=scopedVisibility(state,scope,false),result:ScopedFabricDestinations={};
+ const sources=new Set(state.orders.filter(o=>o.type==='fabric'&&o.governance?.contract.kind==='internal'&&o.governance.contract.internalSupply&&visible.get('orders')!.has(o.id)).map(o=>o.id));
+ const orders=new Map(state.orders.filter(o=>o.type==='garment').map(o=>[o.id,o])),lines=new Map(state.orderLines.map(line=>[line.id,line]));
+ for(const row of state.internalFabricAllocations??[]){
+  if(row.status!=='active'||!sources.has(row.fabricOrderId)||!visible.get('orderLines')!.has(row.fabricLineId))continue;
+  const sourceLine=lines.get(row.fabricLineId),order=orders.get(row.orderId),line=lines.get(row.lineId);
+  if(sourceLine?.orderId!==row.fabricOrderId||!order||line?.orderId!==order.id)continue;
+  (result[row.fabricLineId]??=[]).push({allocationId:row.id,orderCode:order.code,lineStyle:line.style,lineName:line.name});
+ }
+ return result;
+}
+
+/** Proof files addressed to the exact current garment receiver; source contracts and quotes stay private. */
+export function scopedMaterialDeliveryFileIds(state:MistState,scope:MistDataScope,actorId:string):Set<string> {
+  const orders=scopedVisibility(state,scope,false).get('orders')!;
+  return new Set(materialDeliveryRows(state).filter(row=>{
+    const order=state.orders.find(o=>o.id===row.delivery.orderId);
+    return row.kind==='direct'&&order?.type==='garment'&&order.ownerId===actorId&&orders.has(order.id)&&state.orderLines.some(l=>l.id===row.delivery.lineId&&l.orderId===order.id)&&materialReceiverIds(state,row).includes(actorId);
+  }).flatMap(row=>row.fileIds||[]));
+}
+const HIDDEN_FILES = Symbol('scoped-hidden-files');
+export const scopedHiddenFiles = (state: MistState): Set<string> => (state as any)[HIDDEN_FILES] ?? new Set<string>();
+
+const get = (state: any, path: string): any[] => { const [a, b] = path.split('.'); const value = b ? state?.[a]?.[b] : state?.[a]; return Array.isArray(value) ? value : []; };
+/** 行的主键：多数集合用 id；少数没有 id 的按其来源键识别。 */
+export const rowKey = (path: string, row: any): string => path === 'fulfillment.shippingTerms' ? row?.orderId : path === 'fulfillment.productionFacts' ? row?.productionId : row?.id;
+
+/** 计算受限账号在当前状态下可见的记录编号（按集合）。 */
+export function scopedVisibility(state: MistState, scope: MistDataScope, includeReadonly = true): ScopedVisibility {
+  const users = new Set(scope.userIds), graph = buildTeamScopeGraph(state);
+  const ownedCustomers = new Set((state.customers ?? []).filter(c => users.has(c.ownerId)).map(c => c.id));
+  // 本人锚点：负责人是本人（或所辖成员）的商机、开发案、订单，及跟进人是本人的客户名下的商机、开发案、报价、订单。
+  const picks: TeamScopeRef[] = [];
+  for (const o of state.crm?.opportunities ?? []) if (users.has(o.ownerId) || ownedCustomers.has(o.customerId)) picks.push({ kind: 'opportunity', id: o.id });
+  for (const d of state.devs ?? []) if (users.has(d.ownerId) || ownedCustomers.has(d.customerId)) picks.push({ kind: 'development', id: d.id });
+  for (const q of state.market?.quotations ?? []) if (ownedCustomers.has(q.customerId)) picks.push({ kind: 'quotation', id: q.id });
+  for (const o of state.orders ?? []) if (users.has(o.ownerId) || ownedCustomers.has(o.customerId)) picks.push({ kind: 'order', id: o.id });
+  const teams = new Set(scope.teamIds), resolutions = [resolveTeamScope(state, { conditions: [], picks, exclusions: [] }, graph)];
+  for (const team of (state.teamScopes ?? []) as MistTeamScope[]) if (teams.has(team.teamId)) resolutions.push(resolveTeamScope(state, team, graph));
+  if (scope.lines?.length) resolutions.push(resolveTeamScope(state, { conditions: scope.lines.map(line => ({ id: `line-${line}`, line })), picks: [], exclusions: [] }, graph));
+  const collaboratingOrders = new Set(resolutions.flatMap(result => [...result.collaborate].filter(id => id.startsWith('order:')).map(id => id.slice(6))));
+  const collaboratingDevs = new Set(resolutions.flatMap(result => [...result.collaborate].filter(id => id.startsWith('development:')).map(id => id.slice(12))));
+  const out: ScopedVisibility = new Map(SCOPED_COLLECTIONS.map(path => [path, new Set<string>()]));
+  const add = (path: string, id: unknown) => { if (typeof id === 'string' && id) out.get(path)!.add(id); };
+  const nodePath = { opportunity: 'crm.opportunities', development: 'devs', quotation: 'market.quotations', order: 'orders' } as const;
+  for (const r of resolutions) {
+    for (const key of [...r.collaborate, ...(includeReadonly ? r.readonly : [])]) { const node = graph.nodes.get(key); if (node) add(nodePath[node.kind], node.id); }
+    for (const [path, ids] of Object.entries(r.records)) if (out.has(path)) for (const id of ids) add(path, id);
+  }
+  const f: any = state.fulfillment ?? {}, p: any = state.platform ?? {};
+  const orders = out.get('orders')!, devs = out.get('devs')!, has = (path: string, id: unknown) => typeof id === 'string' && out.get(path)!.has(id);
+  for (const row of state.orderLines ?? []) if (orders.has(row.orderId)) add('orderLines', row.id);
+  for(const row of state.internalDeliveries??[])if(orders.has(row.orderId)||includeReadonly&&users.has(row.receiverId))add('internalDeliveries',row.id);
+  // The source team needs its committed metres to avoid allocating them twice.
+  // This is read-only reachability: it must not grant edits to the target allocation/order.
+  if (includeReadonly) for (const row of state.internalFabricAllocations ?? []) if (orders.has(row.fabricOrderId)) add('internalFabricAllocations', row.id);
+  for (const draft of state.drafts ?? []) if (users.has(draft.ownerId ?? '') || users.has(draft.values?.requesterId ?? '') || !!draft.values?.sourceDevId && collaboratingDevs.has(draft.values.sourceDevId)) add('drafts', draft.id);
+  for (const row of state.versions ?? []) if (devs.has(row.devId)) add('versions', row.id);
+  for (const row of state.rounds ?? []) if (devs.has(row.devId)) add('rounds', row.id);
+  // Development billing has no sales order. Follow its exact source development,
+  // including read-only upstream reachability, without sharing all customer AR.
+  for (const row of state.invoices ?? []) if (row.devId && devs.has(row.devId)) add('invoices', row.id);
+  // A standalone opening receivable belongs directly to the customer. Seeing one
+  // of that customer's orders or upstream records does not grant this balance.
+  for (const invoice of state.invoices ?? []) {
+    if (invoice.opening && !invoice.orderId && !invoice.devId && !invoice.sampleRequestId && invoice.customerId && ownedCustomers.has(invoice.customerId)) {
+      add('invoices', invoice.id);
+    }
+  }
+  // Establish request-backed invoices before deriving their allocations and collection records.
+  for (const row of get(state, 'sampleRequests')) if (ownedCustomers.has(row.customerId) || users.has(row.requesterId) || row.orderId && orders.has(row.orderId)) add('sampleRequests', row.id);
+  for (const row of state.invoices ?? []) if (row.sampleRequestId && has('sampleRequests', row.sampleRequestId)) add('invoices', row.id);
+  for (const row of state.allocations ?? []) if (has('invoices', row.invoiceId)) add('allocations', row.id);
+  for (const row of f.qcTasks ?? []) if (row.source?.kind === 'version' && devs.has(row.source.devId)) add('fulfillment.qcTasks', row.id);
+  for (const row of f.qcReports ?? []) if (has('fulfillment.qcTasks', row.taskId)) add('fulfillment.qcReports', row.id);
+  // A manual physical sample has no customer/order/development edge. Anchor only
+  // to trusted registering IDs and exact persisted borrower IDs, including returned
+  // loans for traceability. Display names and non-manual source chains add no reachability.
+  const handledManualSamples=new Set((f.sampleMovements??[]).filter((move:any)=>move.kind==='lend'&&typeof move.borrowerId==='string'&&users.has(move.borrowerId)).map((move:any)=>move.sampleId));
+  for (const row of f.samples ?? []) { const s = row.source; if (s?.kind === 'version' && devs.has(s.devId) || s?.kind==='developmentIncoming'&&collaboratingDevs.has(s.devId) || s?.kind === 'orderLine' && collaboratingOrders.has(s.orderId) || s?.kind === 'manual'&&(users.has(row.registeredById)||handledManualSamples.has(row.id))) add('fulfillment.samples', row.id); }
+  for (const row of f.shipments ?? []) if (row.lines?.some((line: any) => collaboratingOrders.has(line.orderId))) add('fulfillment.shipments', row.id);
+  for (const row of f.shippingTerms ?? []) if (collaboratingOrders.has(row.orderId)) add('fulfillment.shippingTerms', row.orderId);
+  for (const row of f.productionFacts ?? []) if (has('productions', row.productionId)) add('fulfillment.productionFacts', row.productionId);
+  for (const row of p.creditApplications ?? []) if (has('platform.credits', row.creditId)) add('platform.creditApplications', row.id);
+  for (const row of f.sampleMovements ?? []) if (has('fulfillment.samples', row.sampleId)) add('fulfillment.sampleMovements', row.id);
+  for (const row of f.returnReceipts ?? []) if (has('platform.claims', row.claimId)) add('fulfillment.returnReceipts', row.id);
+  for (const row of f.receivedRecords ?? []) if (has('platform.claimGoods', row.goodsId)) add('fulfillment.receivedRecords', row.id);
+  for (const row of f.stockMovements ?? []) if (has('fulfillment.stock', row.stockId)) {
+    const stock=(f.stock ?? []).find((item:any)=>item.id===row.stockId),allocation=(state.internalFabricAllocations ?? []).find(item=>item.id===row.materialDelivery?.allocationId);
+    const ownSupply=!!allocation && allocation.fabricOrderId===stock?.orderId && allocation.fabricLineId===stock?.lineId && allocation.orderId===row.materialDelivery?.orderId && allocation.lineId===row.materialDelivery?.lineId;
+    if (!row.materialDelivery?.orderId || collaboratingOrders.has(row.materialDelivery.orderId) || ownSupply) add('fulfillment.stockMovements', row.id);
+  }
+  // Counts and transfers are visible only when every lot they touch is visible.
+  for (const row of f.stockCounts ?? []) if (row.lines?.length && row.lines.every((line: any) => has('fulfillment.stock', line.stockId))) add('fulfillment.stockCounts', row.id);
+  for (const row of f.stockTransfers ?? []) if (has('fulfillment.stock', row.stockId)) add('fulfillment.stockTransfers', row.id);
+  for (const row of (state as MistState & { orderCosts?: OrderCostState }).orderCosts?.expenses ?? []) if (row.shares?.length && row.shares.every(share => collaboratingOrders.has(share.orderId))) add('orderCosts.expenses', row.id);
+
+  for (const path of ['platform.boms', 'platform.invoiceDrafts'] as const) for (const row of get(state, path)) if (collaboratingOrders.has(row.orderId)) add(path, row.id);
+  for (const draft of state.platform?.assistantDrafts ?? []) {
+    if (draft.orderId ? collaboratingOrders.has(draft.orderId) : !!scope.actorId && draft.ownerId === scope.actorId) add('platform.assistantDrafts', draft.id);
+  }
+  // Pricing trials on a quotation line and reference costs on a development version follow that quotation / development.
+  for (const row of get(state, 'platform.pricing')) if (row.quotationId && out.get('market.quotations')!.has(row.quotationId)) add('platform.pricing', row.id);
+  for (const row of get(state, 'platform.boms')) if (!row.orderId && row.devId && devs.has(row.devId)) add('platform.boms', row.id);
+  // 客户跟进与对账单：本人跟进的客户，或可见业务所属的客户。
+  const customers = new Set(ownedCustomers);
+  for (const path of ['crm.opportunities', 'devs', 'market.quotations', 'orders'] as const) for (const row of get(state, path)) if (out.get(path)!.has(row.id) && row.customerId) customers.add(row.customerId);
+  // Customer / relation risks have no orderId. Follow their actual customer business,
+  // not the shared relation directory or a freely assigned risk owner. The writable
+  // projection above excludes upstream read-only business as usual.
+  const knownCustomers = new Set((state.customers ?? []).map(row => row.id));
+  for (const row of p.risks ?? []) {
+    if (row.orderId) continue; // Order-bound risks retain the existing exact order scope.
+    const source = row.source;
+    const customerId = source?.kind === 'customer' ? source.id : source?.kind === 'relation' ? state.market?.relations?.find(relation => relation.id === source.id)?.customerId : undefined;
+    if (customerId && knownCustomers.has(customerId) && customers.has(customerId)) add('platform.risks', row.id);
+  }
+  const linkedPath: Record<string, ScopedCollection> = {development:'devs',quotation:'market.quotations',order:'orders',opportunity:'crm.opportunities',invoice:'invoices'};
+  for (const row of state.crm?.followUps ?? []) {
+    const path = row.link?.kind ? linkedPath[row.link.kind] : undefined;
+    if (row.link?.id ? !!path && has(path, row.link.id) : ownedCustomers.has(row.customerId) || !!row.actorId && users.has(row.actorId)) add('crm.followUps', row.id);
+  }
+  for (const row of get(state, 'customerStatements')) if (customers.has(row.customerId)) add('customerStatements', row.id);
+  // Financial source facts must be provably linked to visible business; mixed bills remain hidden until a safe partial view exists.
+  const purchases = out.get('fulfillment.purchases')!, payables: any = state.payables ?? {};
+  for (const bill of payables.bills ?? []) if (Array.isArray(bill.lines) && bill.lines.length && bill.lines.every((line: any) => purchases.has(line.purchaseId))) add('payables.bills', bill.id);
+  for (const row of payables.plans ?? []) if (purchases.has(row.purchaseId)) add('payables.plans', row.id);
+  for (const row of payables.settlements ?? []) if (purchases.has(row.purchaseId)) add('payables.settlements', row.id);
+  for (const row of payables.requests ?? []) {
+    const hasPurchase = !!row.purchaseId, lines = Array.isArray(row.lines) ? row.lines : [];
+    if ((hasPurchase || lines.length > 0) && (!hasPurchase || purchases.has(row.purchaseId)) && lines.every((line: any) => has('payables.bills', line.billId))) add('payables.requests', row.id);
+  }
+  for (const row of payables.payments ?? []) {
+    const allocations = (payables.allocations ?? []).filter((item: any) => item.supplierPaymentId === row.id);
+    const sourceVisible = row.purchaseId ? purchases.has(row.purchaseId) : row.requestId ? has('payables.requests', row.requestId) : false;
+    if (sourceVisible && allocations.every((item: any) => has('payables.bills', item.billId))) { add('payables.payments', row.id); add('payments', row.paymentId); }
+  }
+  for (const row of payables.allocations ?? []) if (has('payables.payments', row.supplierPaymentId) && has('payables.bills', row.billId)) add('payables.allocations', row.id);
+  for (const row of payables.deductions ?? []) if (has('payables.bills', row.billId) && has('platform.claims', row.claimId)) add('payables.deductions', row.id);
+  for (const row of payables.prepaymentMoves ?? []) if (purchases.has(row.purchaseId) && (!row.targetPurchaseId || purchases.has(row.targetPurchaseId))) add('payables.prepaymentMoves', row.id);
+  for (const row of payables.reversals ?? []) if (row.kind === 'payment' ? has('payables.payments', row.targetId) : has('payables.allocations', row.targetId)) add('payables.reversals', row.id);
+  for (const row of state.platform?.creditApplications ?? []) if (has('platform.creditApplications', row.id) && row.paymentId) add('payments', row.paymentId);
+  for (const row of state.financeReversals ?? []) if (row.kind === 'allocation' ? has('invoices', row.invoiceId) : has('payments', row.targetId)) add('financeReversals', row.id);
+  for (const row of state.exportRebate?.claims ?? []) if (row.orderIds?.length && row.orderIds.every(id => collaboratingOrders.has(id)) && has('fulfillment.customs', row.customsId)) add('exportRebate.claims', row.id);
+  // FX lock and period revaluation facts can cover unrelated orders and have no complete per-order provenance yet.
+
+  return out;
+}
+
+
+/** 目标（待办、通知、日历）指向的业务记录；无法对应到受限集合的目标不在此裁剪。 */
+const VIEW_COLLECTION: Record<string, ScopedCollection> = {
+  'orders/detail': 'orders', 'development/detail': 'devs', 'quotations': 'market.quotations', 'procurement': 'fulfillment.purchases', 'production-board': 'productions',
+  'qc-workbench': 'fulfillment.qcTasks', 'shipments': 'fulfillment.shipments', 'claims': 'platform.claims', 'invoices': 'invoices', 'risks': 'platform.risks',
+  'orders': 'orders', 'orders/list': 'orders', 'development/list': 'devs', 'production': 'productions', 'customs': 'fulfillment.customs', 'documents': 'fulfillment.documents',
+};
+const ENTITY_COLLECTION: Record<string, ScopedCollection> = {
+  order: 'orders', development: 'devs', dev: 'devs', quotation: 'market.quotations', opportunity: 'crm.opportunities', procurement: 'fulfillment.purchases', purchase: 'fulfillment.purchases', rfq: 'rfqs',
+  production: 'productions', qc: 'fulfillment.qcTasks', shipment: 'fulfillment.shipments', customs: 'fulfillment.customs', claim: 'platform.claims', credit: 'platform.credits', invoice: 'invoices', risk: 'platform.risks', pricing: 'platform.pricing', bom: 'platform.boms',
+};
+
+/** 收集投影后状态中所有可读审批主对象及 8 类子记录/复合键审批 entityId，避免行级范围与模块读投影误杀审批提级事件。 */
+export function visibleApprovalEntityIds(state: MistState): Set<string> {
+  const ids = new Set<string>();
+  const add = (id: unknown) => { if (typeof id === 'string' && id) ids.add(id); };
+  for (const order of state.orders ?? []) {
+    add(order?.id);
+    const cancellation = (order as any)?.governance?.cancellation;
+    if (order?.id && cancellation?.id) add(`${order.id}#cancel:${cancellation.id}`);
+  }
+  for (const line of state.orderLines ?? []) {
+    const row = line as any;
+    if (row?.orderId && row?.id && (row.closure || row.closureHistory?.length)) {
+      add(`${row.orderId}#close:${row.id}`);
+    }
+    for (const overShip of row?.overShips ?? []) {
+      if (row?.orderId && overShip?.id) add(`${row.orderId}#overship:${overShip.id}`);
+    }
+  }
+  for (const q of state.market?.quotations ?? []) add(q?.id);
+  for (const p of state.fulfillment?.purchases ?? []) {
+    add(p?.id);
+    for (const amendment of (p as any)?.amendments ?? []) add(amendment?.id);
+  }
+  for (const r of state.payables?.requests ?? []) add(r?.id);
+  for (const claim of state.platform?.claims ?? []) {
+    add(claim?.id);
+    for (const disposition of (claim as any)?.dispositions ?? []) add(disposition?.id);
+  }
+  for (const credit of state.platform?.credits ?? []) add(credit?.id);
+  for (const risk of state.platform?.risks ?? []) {
+    add(risk?.id);
+    for (const escalation of (risk as any)?.escalations ?? []) add(escalation?.id);
+  }
+  for (const task of state.fulfillment?.qcTasks ?? []) {
+    add(task?.id);
+    for (const disposition of (task as any)?.dispositions ?? []) add(disposition?.id);
+  }
+  for (const count of state.fulfillment?.stockCounts ?? []) add(count?.id);
+  for (const prod of state.productions ?? []) add(prod?.id);
+  for (const fact of state.fulfillment?.productionFacts ?? []) {
+    for (const round of (fact as any)?.intakes ?? []) add(round?.id);
+  }
+  for (const inv of state.invoices ?? []) add(inv?.id);
+  for (const dev of state.devs ?? []) add(dev?.id);
+  return ids;
+}
+
+/** Shared/unassigned money must not expose the original receipt balance in a partial scope. */
+function partialReceipt(state: MistState, visible: ScopedVisibility, receiptId: string) {
+  const allocations = (state.allocations ?? []).filter(row => row.receiptId === receiptId);
+  const visibleInvoices = visible.get('invoices')!;
+  const hiddenAllocations = allocations.filter(row => !visibleInvoices.has(row.invoiceId));
+  const assignments = (state.orderFunding?.assignments ?? []).filter(row => row.receiptId === receiptId && row.state === 'active');
+  const hiddenAssignments = assignments.filter(row => !row.orderId || !visible.get('orders')!.has(row.orderId));
+  const hiddenRebates = (state.exportRebate?.claims ?? []).filter(claim =>
+    !visible.get('exportRebate.claims')!.has(claim.id)
+    && (claim.receipts ?? []).some(row => !row.reversed && row.receiptId === receiptId),
+  );
+  const hiddenClaimRecoveries = (state.platform?.claims ?? []).filter(claim =>
+    !visible.get('platform.claims')!.has(claim.id)
+    && (claim.coordination?.recoveries ?? []).some(recovery =>
+      (recovery.settlements ?? []).some(row => row.kind === 'receipt' && !row.reversed && row.receiptId === receiptId),
+    ),
+  );
+  const receipt = (state.receipts ?? []).find(row => row.id === receiptId);
+  const hiddenCount = hiddenAllocations.length + hiddenAssignments.length + hiddenRebates.length + hiddenClaimRecoveries.length;
+  return { allocations, hiddenCount, partial: hiddenCount > 0 || !!receipt && receipt.remaining > 0 };
+}
+
+/** A customer-wide original must never be generated from a scope that omits any of its financial facts. */
+export function canGenerateScopedStatement(state: MistState, scope: MistDataScope, customerId: string): boolean {
+  const customer = (state.customers ?? []).find(row => row.id === customerId);
+  if (!customer) return false;
+  const visible = scopedVisibility(state, scope, false);
+  if ((state.invoices ?? []).some(row => mistInvoiceCustomerId(state, row) === customerId && !visible.get('invoices')!.has(row.id))) return false;
+  const payer = customer.name.trim().toLocaleLowerCase();
+  return !(state.receipts ?? []).some(row => row.remaining > 0 && customerReceiptUnappliedMinor(state,row.id,customerId,row.payer.trim().toLocaleLowerCase()===payer)>0 && (!visible.get('receipts')!.has(row.id) || partialReceipt(state, visible, row.id).partial));
+}
+
+/** 按受限范围裁剪状态（不改原对象）。动态、待办、通知、日历按其指向的记录同步裁剪；本人被指派的待办始终保留。 */
+/** Partial projections carry hiddenCount 1/0 only: the exact number of out-of-scope rows is itself hidden data. */
+export function applyDataScope(state: MistState, scope: MistDataScope, actorId: string): MistState {
+  const viewer = { ...scope, actorId };
+  const visible = scopedVisibility(state, viewer), writable = scopedVisibility(state, viewer, false), next: any = { ...state };
+  const hiddenFiles = new Set<string>(), knownFiles = new Set((state.files ?? []).map(file => file.id));
+  const hideFiles = (value: unknown): void => { if (typeof value === 'string') { if (knownFiles.has(value)) hiddenFiles.add(value); } else if (Array.isArray(value)) value.forEach(hideFiles); else if (value && typeof value === 'object') Object.values(value).forEach(hideFiles); };
+  Object.defineProperty(next, HIDDEN_FILES, { value: hiddenFiles });
+  for (const path of SCOPED_COLLECTIONS) {
+    const [a, b] = path.split('.'), ids = visible.get(path)!, rows = get(state, path);
+    if (!rows.length) continue;
+    const kept = rows.filter(row => ids.has(rowKey(path, row)));
+    if (b) next[a] = { ...next[a], [b]: kept }; else next[a] = kept;
+  }
+  // The source owner needs the physical movement, not the other team's full order or private handover notes.
+  next.fulfillment = { ...next.fulfillment, stockMovements:(next.fulfillment?.stockMovements || []).map((row:any)=>{
+    if (!row.materialDelivery?.orderId || writable.get('orders')!.has(row.materialDelivery.orderId)) return row;
+    const { materialDelivery:_private, person:_person, location:_location, note:_note, ...safe }=row;
+    return { ...safe, person:'协作交接', location:'', note:'内部供料交接' };
+  }) };
+  next.partialPayableBills = [];
+  for (const bill of state.payables?.bills ?? []) {
+    const lines = Array.isArray(bill.lines) ? bill.lines : [], shown = lines.filter(line => visible.get('fulfillment.purchases')!.has(line.purchaseId)), hiddenCount = lines.length - shown.length;
+    if (shown.length && hiddenCount) { hideFiles(bill); next.partialPayableBills.push({ id:bill.id,code:bill.code,supplier:bill.supplier,currency:bill.currency,lines:shown,hiddenCount:1,voided:bill.state==='void' }); }
+  }
+  next.partialExpenses = [];
+  for (const expense of (state as MistState & {orderCosts?: OrderCostState}).orderCosts?.expenses ?? []) {
+    const shares = Array.isArray(expense.shares) ? expense.shares : [], shown = shares.filter(share => writable.get('orders')!.has(share.orderId)), hiddenCount = shares.length - shown.length;
+    if (shown.length && hiddenCount) next.partialExpenses.push({id:expense.id,code:expense.code,category:expense.category,date:expense.date,currency:expense.currency,shares:shown,hiddenCount:1,voided:!!expense.voided});
+  }
+  // Partial receipts are separate response-only summaries: never counterfeit original totals or balances.
+  next.partialReceipts = [];
+  next.receipts = (next.receipts ?? []).filter((receipt: any) => {
+    const partial = partialReceipt(state, visible, receipt.id);
+    if (!partial.partial) return true;
+    const visibleAllocations = partial.allocations.filter(row => visible.get('invoices')!.has(row.invoiceId) && (row.receiptCurrency ?? row.currency) === receipt.currency);
+    const cents = visibleAllocations.reduce((sum, row) => sum + Math.round((row.receiptAmount ?? row.amount) * 100), 0);
+    if (Number.isSafeInteger(cents)) next.partialReceipts.push({ id: receipt.id, code: receipt.code, date: receipt.date, payer: receipt.payer, currency: receipt.currency, visibleAllocatedAmount: cents / 100, hiddenCount: partial.hiddenCount ? 1 : 0 });
+    return false;
+  });
+  // 共用单据部分遮罩：出运只列可见订单的条目，信用证只列可见订单。
+  const partialShipmentIds = new Set<string>();
+  if (Array.isArray(next.fulfillment?.shipments)) {
+    const orders = writable.get('orders')!;
+    const shipments = next.fulfillment.shipments.map((row: any) => {
+      const lines = Array.isArray(row.lines) ? row.lines : [];
+      const visibleLines = lines.filter((line: any) => line.orderId && orders.has(line.orderId));
+      const hiddenCount = lines.length - visibleLines.length;
+      if (!hiddenCount) return { ...row, lines: visibleLines };
+      partialShipmentIds.add(row.id);
+      hideFiles(row);
+      for (const document of state.fulfillment?.documents ?? []) if ((document as any).shipmentId === row.id) hideFiles(document);
+      for (const customs of state.fulfillment?.customs ?? []) if ((customs as any).shipmentId === row.id) hideFiles(customs);
+      const { departureEvidence: _evidence, cancelReason: _reason, packingDetailEvidence: _packingEvidence, ...safe } = row;
+      return { ...safe, lines: visibleLines, hiddenCount: 1, note: '', fileIds: [], documentDispatches: [] };
+    });
+    next.fulfillment = { ...next.fulfillment, shipments,
+      documents: (next.fulfillment.documents ?? []).filter((row: any) => !partialShipmentIds.has(row.shipmentId)),
+      customs: (next.fulfillment.customs ?? []).filter((row: any) => !partialShipmentIds.has(row.shipmentId)) };
+  }
+  // Frozen full PDFs cannot be partially redacted: expose only visible invoice lines as a separate summary.
+  next.partialStatements = [];
+  const receiptIds = new Set((next.receipts ?? []).map((row: any) => row.id));
+  next.customerStatements = (next.customerStatements ?? []).filter((statement: any) => {
+    const sections = statement.snapshot?.sections;
+    if (!Array.isArray(sections)) { hideFiles(statement); return false; }
+    let hidden = 0, shown = 0;
+    const partialSections = sections.map((section: any) => {
+      const lines = Array.isArray(section.lines) ? section.lines : [];
+      const unapplied = Array.isArray(section.unapplied) ? section.unapplied : [];
+      const visibleLines = lines.filter((line: any) => visible.get('invoices')!.has(line.invoiceId));
+      const hiddenCount = lines.length - visibleLines.length + unapplied.filter((row: any) => !receiptIds.has(row.receiptId)).length;
+      hidden += hiddenCount; shown += visibleLines.length;
+      return { currency: section.currency, lines: visibleLines, hiddenCount: hiddenCount ? 1 : 0 };
+    });
+    if (!hidden) return true;
+    hideFiles(statement);
+    if (shown) next.partialStatements.push({ id: statement.id, customerId: statement.customerId, statementNo: statement.statementNo, asOf: statement.asOf, hiddenCount: hidden ? 1 : 0, sections: partialSections.filter((section: any) => section.lines.length) });
+    return false;
+  });
+  next.partialLettersOfCredit = [];
+  if (Array.isArray(next.letterOfCredits)) {
+    const orders = writable.get('orders')!;
+    next.letterOfCredits = next.letterOfCredits.filter((lc: any) => {
+      const ids = Array.isArray(lc.orderIds) ? lc.orderIds : [], visibleIds = ids.filter((id: string) => orders.has(id)), hiddenCount = ids.length - visibleIds.length;
+      if (!hiddenCount) return true;
+      hideFiles(lc);
+      if (visibleIds.length) next.partialLettersOfCredit.push({ id: lc.id, code: lc.code, lcNo: lc.lcNo, customerId: lc.customerId, customer: lc.customer, currency: lc.currency, orderIds: visibleIds, hiddenCount: 1, cancelled: !!lc.cancelled });
+      return false;
+    });
+  }
+  const hasAny = (id: string, paths: string[]) => paths.some(path => visible.get(path)?.has(id));
+  const safeReceiptIds = new Set((next.receipts ?? []).map((row: any) => row.id));
+  const financePaths = ['invoices', 'allocations', 'payments', 'financeReversals', 'payables.bills', 'payables.payments', 'payables.requests', 'payables.settlements', 'payables.plans', 'payables.allocations', 'payables.reversals', 'payables.prepaymentMoves'];
+  const actualDocuments = new Set((next.fulfillment?.documents ?? []).map((row: any) => row.id));
+  const actualCustoms = new Set((next.fulfillment?.customs ?? []).map((row: any) => row.id));
+  const actualLetterOfCredits = new Set((next.letterOfCredits ?? []).map((row: any) => row.id));
+  const actualStatements = new Set((next.customerStatements ?? []).map((row: any) => row.id));
+  const approvalPaths = ['orders', 'market.quotations', 'fulfillment.purchases', 'payables.requests', 'platform.claims', 'platform.credits', 'platform.risks', 'fulfillment.qcTasks', 'fulfillment.stockCounts', 'productions', 'invoices', 'devs'];
+  const safeSharedEventTypes = new Set(['workspace', 'email', 'product', 'fabric', 'season', 'trend', 'show', 'campaign', 'lead', 'lookbook']);
+  // CRM follow-up tasks navigate to the responsible customer's main page. The
+  // shared directory alone must not grant access to another customer's activity.
+  const ownedCustomerIds = new Set((state.customers ?? []).filter(customer => scope.userIds.includes(customer.ownerId)).map(customer => customer.id));
+  // 2026-12-09 A1 用户定案：防撞单但护隐私——客户基础档案（名称/国家/负责人）全公司可查，
+  // 但非本人/非本小组业务范围客户的联系人手机/邮箱在服务端直接裁剪不下发。
+  const scopedCustomerIds = new Set(ownedCustomerIds);
+  for (const path of ['crm.opportunities', 'devs', 'market.quotations', 'orders'] as const) {
+    for (const row of get(next, path)) if (row?.customerId) scopedCustomerIds.add(row.customerId);
+  }
+  if (Array.isArray(next.contacts)) {
+    next.contacts = next.contacts.filter((c: any) => scopedCustomerIds.has(c.customerId));
+  }
+  if (Array.isArray(next.market?.relations)) {
+    next.market = {
+      ...next.market,
+      relations: next.market.relations.map((rel: any) =>
+        rel?.category === 'Customer' && rel.customerId && !scopedCustomerIds.has(rel.customerId)
+          ? { ...rel, contacts: [] }
+          : rel,
+      ),
+    };
+  }
+  const targetOk = (target?: { view?: string; id?: string;section?:string }) => {
+    // Sample-request notices use the samples route, not an order/development target.
+    if (target?.view === 'samples') return !!target.id && hasAny(target.id, target.section === 'requests' ? ['sampleRequests'] : ['fulfillment.samples']);
+    if(target?.section==='internal-deliveries'&&['orders','orders/list'].includes(target.view||''))return !!target.id&&hasAny(target.id,['internalDeliveries']);
+    if (!target?.id) return !target?.view || !(target.view in VIEW_COLLECTION || ['payment-vouchers', 'finance', 'crm', 'inventory'].includes(target.view));
+    if (target.view === 'payment-vouchers' || target.view === 'finance') return safeReceiptIds.has(target.id) || hasAny(target.id, financePaths);
+    if (target.view === 'crm') return ownedCustomerIds.has(target.id) || hasAny(target.id, ['crm.opportunities', 'crm.followUps']);
+    if (target.view === 'inventory') return hasAny(target.id, ['fulfillment.stock']);
+    if (target.view === 'shipments' && partialShipmentIds.has(target.id)) return false;
+    const path = target.view ? VIEW_COLLECTION[target.view] : undefined;
+    return !path || visible.get(path)!.has(target.id);
+  };
+  next.tasks = (state.tasks ?? []).filter(task => task.kind === 'personal' ? !!task.assigneeIds?.includes(actorId) : (task.assigneeIds?.includes(actorId) || targetOk(task.target)));
+  const actualTasks = new Set(next.tasks.map((task: any) => task.id));
+  const approvalEntityIds = visibleApprovalEntityIds(next);
+  next.events = (state.events ?? []).filter(event => {
+    if (event.entityType === 'customer') {
+      if (event.businessRef) {
+        const path = event.businessRef.kind === 'opportunity' ? 'crm.opportunities' : event.businessRef.kind === 'followUp' ? 'crm.followUps' : undefined;
+        return !!path && hasAny(event.businessRef.id, [path]) && get(state, path).some(row => row.id === event.businessRef!.id && row.customerId === event.entityId);
+      }
+      // Older customer-level activity can contain private opportunity/follow-up details.
+      // Without a concrete source, shared archive access does not prove access to that text.
+      return (state.customers ?? []).some(customer => customer.id === event.entityId && scope.userIds.includes(customer.ownerId));
+    }
+    if (event.entityType === 'shipment' && partialShipmentIds.has(event.entityId)) return false;
+    if (event.entityType === 'finance') return safeReceiptIds.has(event.entityId) || hasAny(event.entityId, financePaths);
+    if (event.entityType === 'payment') return hasAny(event.entityId, ['payments']);
+    if (event.entityType === 'payable') return hasAny(event.entityId, [...financePaths, 'fulfillment.purchases', 'fulfillment.stock']);
+    if (event.entityType === 'procurement') return hasAny(event.entityId, ['fulfillment.purchases', 'rfqs']);
+    if (event.entityType === 'document') return actualDocuments.has(event.entityId);
+    if (event.entityType === 'customs') return actualCustoms.has(event.entityId);
+    if (event.entityType === 'letterOfCredit') return actualLetterOfCredits.has(event.entityId);
+    if (event.entityType === 'customerStatement') return actualStatements.has(event.entityId);
+    if (event.entityType === 'approval') return approvalEntityIds.has(event.entityId) || hasAny(event.entityId, approvalPaths);
+    if (event.entityType === 'task') return actualTasks.has(event.entityId);
+    if (event.entityType === 'reportSchedule') return (state.reportSchedules ?? []).some(row => row.id === event.entityId && row.ownerId === actorId);
+    if (event.entityType === 'sample') return hasAny(event.entityId, ['fulfillment.samples']);
+    if (event.entityType === 'sampleRequest') return hasAny(event.entityId, ['sampleRequests']);
+    if (event.entityType === 'inventory') return hasAny(event.entityId, ['fulfillment.stock']);
+    if (event.entityType === 'orderFunding') return hasAny(event.entityId, ['orderFunding.assignments']);
+    // 2026-12-09 A3 用户定案：受限业务员动态流严格收敛，过滤公共退税率版本登记与非本线供应商/关系档案事件。
+    if (event.entityType === 'rebate') return hasAny(event.entityId, ['exportRebate.claims']);
+    if (event.entityType === 'supplier' || event.entityType === 'relation' || event.entityType === 'market.relation' || event.entityType === 'attachment') return false;
+    const path = ENTITY_COLLECTION[event.entityType];
+    if (path) return visible.get(path)!.has(event.entityId);
+    // Fail-closed: only explicitly allowlisted shared/workspace event types pass through.
+    return safeSharedEventTypes.has(event.entityType);
+  });
+  next.notifications = (state.notifications ?? []).filter(item => targetOk(item.target));
+  // An opportunity owner may read its exact follow-up without owning the whole
+  // customer. Prove the appointment from the source record and system task;
+  // neither a shared customer ID nor a copied task pointer proves its contents.
+  const calendarLinks=crmCalendarTaskLinks(state);
+  const calendarSources=new Map<string,{id:string;customerId:string;content:string;voided?:unknown}|null>();
+  for(const follow of state.crm?.followUps??[]){
+    if(!follow.nextTaskId)continue;
+    calendarSources.set(follow.nextTaskId,calendarSources.has(follow.nextTaskId)?null:follow);
+  }
+  next.calendar = (state.calendar ?? []).filter(item => {
+    if(targetOk(item.target))return true;
+    const task=calendarLinks.get(item.id),source=task&&calendarSources.get(task.id);
+    return !!source&&!source.voided&&hasAny(source.id,['crm.followUps'])
+      &&item.target?.view==='crm'&&item.target.id===source.customerId
+      &&task?.target?.view==='crm'&&task.target.id===source.customerId
+      &&item.title===task.title&&item.note===source.content.slice(0,200);
+  });
+  return next;
+}
+
+/** Only the server-derived replacement shipment facts may refresh on an unrelated claim. */
+function verifiedReplacementSync(before: any, after: any, state: MistState): boolean {
+  if (!Array.isArray(before?.dispositions) || !Array.isArray(after?.dispositions) || before.dispositions.length !== after.dispositions.length) return false;
+  const left = structuredClone(before), right = structuredClone(after);
+  for (let index = 0; index < left.dispositions.length; index++) {
+    const previous = left.dispositions[index], current = right.dispositions[index];
+    if (!previous || !current || previous.id !== current.id) return false;
+    if (JSON.stringify(previous.replacementShipments) !== JSON.stringify(current.replacementShipments)) {
+      const order = (state.orders ?? []).find(row => row.id === current.replacementOrderId && row.replacementSource?.claimId === after.id && row.replacementSource?.dispositionId === current.id);
+      const lines = (state.orderLines ?? []).filter(row => row.orderId === order?.id);
+      if (!order || lines.length !== 1) return false;
+      const facts = (state.fulfillment?.shipments ?? []).filter(shipment => shipment.state === 'departed' && shipment.lines.some(line => line.orderId === order.id && line.lineId === lines[0].id)).map(shipment => ({shipmentId:shipment.id,code:shipment.code,quantity:shipment.lines.filter(line => line.orderId === order.id && line.lineId === lines[0].id).reduce((sum,line)=>sum+line.quantity,0),departedAt:shipment.departedAt}));
+      if (JSON.stringify(current.replacementShipments) !== JSON.stringify(facts)) return false;
+    }
+    delete previous.replacementShipments; delete current.replacementShipments;
+  }
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+/** Existing source ids must already be readable before a command can link them into new visible records. */
+export function scopedReferenceViolation(state: MistState, scope: MistDataScope, payload: unknown, allowProductSourceRefs = false, allowedExtra: ReadonlySet<string> = new Set()): {path:string;id:string} | null {
+  const visible = scopedVisibility(state, scope), known = new Map<string,string>(), allowed = new Set<string>();
+  for (const path of SCOPED_COLLECTIONS) for (const row of get(state,path)) {
+    const id = rowKey(path,row); if (typeof id !== 'string' || !id) continue;
+    known.set(id,path); if (visible.get(path)!.has(id)) allowed.add(id);
+  }
+  let violation: {path:string;id:string} | null = null;
+  const walk=(value:unknown):void=>{
+    if(violation)return;
+    if(typeof value==='string'&&known.has(value)&&!allowed.has(value)&&!allowedExtra.has(value))violation={path:known.get(value)!,id:value};
+    else if(Array.isArray(value))value.forEach(walk);
+    else if(value&&typeof value==='object') {
+      const record=value as Record<string,unknown>, productId=record.productId??record.sourceProductId;
+      const product=allowProductSourceRefs && typeof productId==='string' ? state.market?.products.find(item=>item.id===productId) : undefined;
+      for(const [key,item] of Object.entries(record)) {
+        if(product && (key==='sourceDevId' && item===product.sourceDevId || key==='sourceVersionId' && item===product.sourceVersionId)) continue;
+        walk(item);
+      }
+    }
+  };
+  walk(payload);return violation;
+}
+
+/** Reject common direct-target writes before domain validation or document generation. Approval decisions retain their own assignment rules. */
+export function scopedTargetViolation(state: MistState, scope: MistDataScope, command?: {type?: string;payload?: any}, claimId?: string, actorId?:string): {path: string; id: string} | null {
+  const type = command?.type ?? '', payload = command?.payload ?? {};
+  let path: ScopedCollection | undefined, id: unknown;
+  if(['order.internal.receive','order.internal.reverseCheck'].includes(type)){const row=state.internalDeliveries?.find(d=>d.id===payload.id&&d.receiverId===actorId);return row?null:{path:'internalDeliveries',id:String(payload.id||'')};}
+  if(type==='order.internal.send'){path='orders';id=payload.orderId;}
+  if(['order.internal.cancel','order.internal.returnRejected'].includes(type)){path='internalDeliveries';id=payload.id;}
+  if (type.startsWith('finance.account.') || type.startsWith('finance.fx.') || type.startsWith('fxrate.')) return {path:'bankAccounts', id:'company-finance'};
+  if (claimId) { path='platform.claims'; id=claimId; }
+  else if (['order.update','order.checklist','order.handoff','order.files.add','order.split','order.merge'].includes(type) || type.startsWith('order.governance.') && type !== 'order.governance.decide') { path='orders'; id=payload.orderId; }
+  else if (type === 'development.saveDraft' || type === 'development.submit') { path='drafts'; id=payload.draftId; }
+  else if (type.startsWith('development.')) { path='devs'; id=payload.devId; }
+  else if (['production.move','production.update'].includes(type)) { path='productions'; id=payload.id; }
+  else if (type === 'sample.request.invoice') { path='sampleRequests'; id=payload.id; }
+  else if (type === 'fulfillment.samples.shippingBasis') { path='fulfillment.samples'; id=payload.id; }
+  else if (['fulfillment.production.intake','fulfillment.production.observe'].includes(type)) { path='productions'; id=payload.productionId; }
+  else if (type.startsWith('market.quotation.') && type !== 'market.quotation.decide') { path='market.quotations'; id=payload.quotationId ?? payload.id; }
+  else if (['finance.receivable.confirm','finance.receivable.due','finance.receivable.reject','finance.receivable.bankCharge','finance.receivable.bankCharge.reverse'].includes(type)) { path='invoices'; id=payload.invoiceId; }
+  else if (type === 'platform.credit.issue') { path='platform.credits'; id=payload.creditId; }
+  else if (type === 'fulfillment.procurement.document') { path='fulfillment.purchases'; id=payload.id; }
+  if (!path || typeof id !== 'string' || !id) return null;
+  return scopedVisibility(state, scope, false).get(path)?.has(id) ? null : {path,id};
+}
+
+/** 写入校验：每条改动的受限记录，原有的须本来可见，新建的须建成后可见（不能改看不到的业务，也不能在看不到的业务下新建）。返回第一条越权记录。 */
+type MaterialReceivingWrite = {issueId?:string;receiptId?:string;purchaseId?:string;actorId?:string;sourceOrderId:string};
+const deliveryUnits=(value:unknown):bigint|null=>{
+  if(typeof value!=='number'&&typeof value!=='string')return null;
+  const match=/^(\d+)(?:\.(\d{1,4}))?$/.exec(String(value));
+  return match?BigInt(match[1])*BigInt(10000)+BigInt((match[2]||'').padEnd(4,'0')):null;
+};
+/** Only an append-only count, its matching rejected quantity and the original sent total may cross source scope. */
+function directReceivingRejected(a:any,b:any,actorId?:string):bigint|null {
+  if(!a?.materialDelivery||!b?.materialDelivery||!actorId)return null;
+  const left=structuredClone(a),right=structuredClone(b),old=left.materialDelivery,next=right.materialDelivery;
+  const oldChecks=old.receivingChecks||[],checks=next.receivingChecks||[];
+  if(checks.length===oldChecks.length){
+    if(old.confirmation||!next.confirmation||next.confirmation.actorId!==actorId||typeof next.confirmation.evidence!=='string'||!next.confirmation.evidence.trim())return null;
+    delete old.confirmation;delete next.confirmation;
+    return JSON.stringify(left)===JSON.stringify(right)?BigInt(0):null;
+  }
+  if(checks.length!==oldChecks.length+1||JSON.stringify(checks.slice(0,-1))!==JSON.stringify(oldChecks)||old.confirmation||next.confirmation)return null;
+  const check=checks.at(-1),keys=new Set(['id','acceptedQuantity','rejectedQuantity','previousQuantity','previousRejected','at','actorId','actor','evidence']);
+  if(check.actorId!==actorId||typeof check.id!=='string'||!check.id||typeof check.at!=='string'||!check.at||typeof check.evidence!=='string'||!check.evidence.trim()||Object.keys(check).some(key=>!keys.has(key))||oldChecks.some((row:any)=>row.id===check.id))return null;
+  const quantity=deliveryUnits(a.quantity),rejected=deliveryUnits(a.rejected),acceptedDelta=deliveryUnits(check.acceptedQuantity),rejectedDelta=deliveryUnits(check.rejectedQuantity),sent=deliveryUnits(old.sentQuantity??a.quantity);
+  if(quantity===null||rejected===null||acceptedDelta===null||rejectedDelta===null||sent===null)return null;
+  let counted=BigInt(0);for(const row of oldChecks){const accepted=deliveryUnits(row.acceptedQuantity),refused=deliveryUnits(row.rejectedQuantity);if(accepted===null||refused===null)return null;counted+=accepted+refused;}
+  if(acceptedDelta+rejectedDelta<=BigInt(0)||acceptedDelta+rejectedDelta>sent-counted||rejectedDelta>quantity)return null;
+  if(deliveryUnits(check.previousQuantity)!==quantity||deliveryUnits(check.previousRejected)!==rejected||deliveryUnits(b.quantity)!==quantity-rejectedDelta||deliveryUnits(b.rejected)!==rejected+rejectedDelta||deliveryUnits(next.sentQuantity)!==sent)return null;
+  delete left.quantity;delete right.quantity;delete left.rejected;delete right.rejected;
+  for(const meta of [old,next]){delete meta.receivingChecks;delete meta.sentQuantity;delete meta.confirmation;}
+  return JSON.stringify(left)===JSON.stringify(right)?rejectedDelta:null;
+}
+export function scopedWriteViolation(before: MistState, after: MistState, scope: MistDataScope, incoming?:MaterialReceivingWrite,internalIncoming?:{deliveryId:string;sourceOrderId:string},mainReview?:{orderId:string}): { path: string; id: string } | null {
+  const directBefore=incoming?.receiptId?before.fulfillment.receipts.find(r=>r.id===incoming.receiptId&&r.purchaseId===incoming.purchaseId):undefined;
+  const directAfter=incoming?.receiptId?after.fulfillment.receipts.find(r=>r.id===incoming.receiptId):undefined;
+  const directRejected=directBefore?directReceivingRejected(directBefore,directAfter,incoming?.actorId):null;
+  let pre: ScopedVisibility | undefined, post: ScopedVisibility | undefined;
+  for (const path of SCOPED_COLLECTIONS) {
+    const left = get(before, path), right = get(after, path);
+    if (left === right || !left.length && !right.length) continue;
+    const old = new Map(left.map(row => [rowKey(path, row), JSON.stringify(row)]));
+    const fresh = new Map(right.map(row => [rowKey(path, row), JSON.stringify(row)]));
+    for (const id of new Set([...old.keys(), ...fresh.keys()])) {
+      if (old.get(id) === fresh.get(id)) continue;
+      // A server-authorized submitted review grants only its exact contract and lines,
+      // never the submitter's other records or an ordinary editor on this order.
+      if(mainReview&&(path==='orders'&&id===mainReview.orderId||path==='orderLines'&&[left.find(row=>rowKey(path,row)===id),right.find(row=>rowKey(path,row)===id)].every(row=>!row||row.orderId===mainReview.orderId)))continue;
+      if (old.has(id)) {
+        pre ??= scopedVisibility(before, scope, false);
+        const shipment = path === 'fulfillment.shipments' ? get(before, path).find(row => row.id === id) : null;
+        const partialShipment = shipment?.lines?.some((line: any) => !line.orderId || !pre!.get('orders')!.has(line.orderId));
+        const lc = path === 'letterOfCredits' ? get(before, path).find(row => row.id === id) : null;
+        const partialLc = lc?.orderIds?.some((orderId: string) => !pre!.get('orders')!.has(orderId));
+        const derivedOnly = path === 'platform.claims' && verifiedReplacementSync(left.find(row => rowKey(path, row) === id), right.find(row => rowKey(path, row) === id), after);
+        const receivingOnly=path==='fulfillment.stockMovements'&&id===incoming?.issueId&&(()=>{const a=structuredClone(left.find(row=>rowKey(path,row)===id)),b=structuredClone(right.find(row=>rowKey(path,row)===id));if(!a?.materialDelivery||!b?.materialDelivery)return false;delete a.materialDelivery.receivingChecks;delete b.materialDelivery.receivingChecks;delete a.materialDelivery.confirmation;delete b.materialDelivery.confirmation;return JSON.stringify(a)===JSON.stringify(b);})();
+        const directReceivingOnly=path==='fulfillment.receipts'&&id===incoming?.receiptId&&directRejected!==null;
+        const directPurchaseOnly=path==='fulfillment.purchases'&&id===incoming?.purchaseId&&directRejected!==null&&(()=>{const a=structuredClone(left.find(row=>rowKey(path,row)===id)),b=structuredClone(right.find(row=>rowKey(path,row)===id));const received=deliveryUnits(a?.received);if(received===null||deliveryUnits(b?.received)!==received-directRejected!)return false;delete a.received;delete b.received;return JSON.stringify(a)===JSON.stringify(b);})();
+        // Receiving recalculates both the source order's status and its display tone.
+        const sourceStateOnly=path==='orders'&&(id===incoming?.sourceOrderId&&(!!incoming?.issueId||directRejected!==null)||id===internalIncoming?.sourceOrderId)&&(()=>{const a=structuredClone(left.find(row=>rowKey(path,row)===id)),b=structuredClone(right.find(row=>rowKey(path,row)===id));if(!a||!b)return false;delete a.state;delete b.state;delete a.tone;delete b.tone;return JSON.stringify(a)===JSON.stringify(b);})();
+        const internalReceivingOnly=path==='internalDeliveries'&&id===internalIncoming?.deliveryId&&(()=>{const a=structuredClone(left.find(row=>rowKey(path,row)===id)),b=structuredClone(right.find(row=>rowKey(path,row)===id));if(!a||!b)return false;delete a.checks;delete b.checks;return JSON.stringify(a)===JSON.stringify(b);})();
+        if ((!pre.get(path)!.has(id) && !derivedOnly && !receivingOnly && !directReceivingOnly && !directPurchaseOnly && !sourceStateOnly && !internalReceivingOnly) || path === 'receipts' && partialReceipt(before, pre, id).partial || partialShipment || partialLc) return { path, id };
+      }
+      else { post ??= scopedVisibility(after, scope, false); if (!post.get(path)!.has(id)) return { path, id }; }
+    }
+  }
+  return null;
+}

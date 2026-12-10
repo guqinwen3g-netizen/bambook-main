@@ -7,7 +7,8 @@
  *   向下全覆盖（逐层）、向上只读（不扩散到兄弟分支）、订单整单为单位、条件看节点自身字段、排除切断只经由它进入的下游。
  * - 本期只负责存储、匹配、推导与预览；按范围裁剪读写（含共用单据的部分遮罩、内部供料只见分配记录）在 P3。
  */
-import { MistCommandError, type MistContext, type MistState } from './mistWorkspace';
+import { MistCommandError } from './mistWorkspacePure';
+import type { MistContext, MistState } from './mistWorkspace';
 import { developmentDomain } from './mistDevelopmentDomain';
 
 export type TeamScopeLine = 'fabric' | 'garment';

@@ -1,0 +1,304 @@
+/**
+ * Pure read-only helpers, value constants, and error class shared by the Mist frontend shell
+ * and server domain engines. Must NOT import command engines, demo seeds, or mutable state builders.
+ */
+import { isCalendarDay, mistBusinessDate, shiftCalendarDay } from './mistBusinessClock';
+import type { TradeScope } from './mistDomesticTrade';
+import type { FulfillmentQcTask, FulfillmentReceipt, FulfillmentReceiptReturn } from './mistFulfillment';
+import type { QcDisposition } from './mistQcDisposition';
+import type { RiskRecord } from './mistRisk';
+import type {
+  MistAllocation,
+  MistBankAccount,
+  MistBankAccountBalance,
+  MistInvoice,
+  MistInvoiceWriteoff,
+  MistOrder,
+  MistPayment,
+  MistState,
+} from './mistWorkspace';
+
+export class MistCommandError extends Error {
+  constructor(public code: string, message: string, public status = 422) {
+    super(message);
+    this.name = 'MistCommandError';
+  }
+}
+
+export function mistMoneyMinor(value: number | string): number {
+  const source = String(value);
+  if (!/^\d{1,12}(\.\d{1,2})?$/.test(source)) throw new MistCommandError('VALIDATION', '金额须为最多两位小数的非负数');
+  const [whole, fraction = ''] = source.split('.');
+  const cents = Number(whole) * 100 + Number(fraction.padEnd(2, '0'));
+  if (!Number.isSafeInteger(cents)) throw new MistCommandError('VALIDATION', '金额超出支持范围');
+  return cents;
+}
+
+export const lineAmount = (qty: number, price: number) => {
+  const q = String(qty);
+  if (!/^\d{1,9}(\.\d{1,4})?$/.test(q)) throw new MistCommandError('VALIDATION', '数量最多支持四位小数');
+  const [whole, fraction = ''] = q.split('.');
+  const units = BigInt(whole) * BigInt(10000) + BigInt(fraction.padEnd(4, '0'));
+  const cents = (units * BigInt(mistMoneyMinor(price)) + BigInt(5000)) / BigInt(10000);
+  if (cents > BigInt(Number.MAX_SAFE_INTEGER)) throw new MistCommandError('VALIDATION', '条目金额超出支持范围');
+  return Number(cents) / 100;
+};
+
+/** 实际成交汇率：本币 ÷ 原币，6 位小数（由两笔实际金额得出）。 */
+export function mistFxRate(amount: number, localAmount: number): string {
+  const a = BigInt(Math.round(amount * 100)), l = BigInt(Math.round(localAmount * 100));
+  if (a <= BigInt(0)) return '0';
+  const scaled = (l * BigInt(1000000) * BigInt(2) + a) / (a * BigInt(2)), text = scaled.toString().padStart(7, '0');
+  return text.slice(0, -6) + '.' + text.slice(-6);
+}
+
+/** 锁汇合同的已结与剩余（原币，按分）。 */
+export function mistFxLockUsage(state: Pick<MistState, 'fxRecords'>, lockId: string): { settled: number; remaining: number } {
+  const lock = (state.fxRecords || []).find(r => r.id === lockId && r.kind === 'lock');
+  const settled = (state.fxRecords || []).filter(r => r.kind === 'settlement' && r.lockId === lockId && !r.reversed).reduce((t, r) => t + Math.round(r.amount * 100), 0);
+  return { settled: settled / 100, remaining: lock ? (Math.round(lock.amount * 100) - settled) / 100 : 0 };
+}
+
+/** 到账流水已被未冲回结汇分配的原币金额（按分）。 */
+export function mistReceiptSettledMinor(state: Pick<MistState, 'fxRecords'>, receiptId: string): number {
+  return (state.fxRecords || []).filter(r => r.kind === 'settlement' && !r.reversed).reduce((t, r) => t + (r.receipts || []).filter(x => x.receiptId === receiptId).reduce((n, x) => n + Math.round(x.amount * 100), 0), 0);
+}
+
+/** 各账户余额（原币，按分计算）与未归属账户的流水笔数。 */
+export function mistBankAccountBalances(state: Pick<MistState, 'receipts' | 'payments' | 'bankAccounts' | 'fxRecords'>): { accounts: MistBankAccountBalance[]; unassigned: { receipts: number; payments: number } } {
+  const minor = (v: number) => Math.round(v * 100);
+  const accounts = (state.bankAccounts || []).map(account => {
+    const rs = state.receipts.filter(r => r.accountId === account.id), ps = state.payments.filter(x => x.accountId === account.id);
+    const receipts = rs.reduce((t, r) => t + minor(r.amount), 0), payments = ps.reduce((t, x) => t + minor(x.amount), 0);
+    const fx = (state.fxRecords || []).filter(r => r.kind === 'settlement' && !r.reversed);
+    const fxIn = fx.filter(r => r.toAccountId === account.id).reduce((t, r) => t + minor(r.localAmount), 0), fxOut = fx.filter(r => r.fromAccountId === account.id).reduce((t, r) => t + minor(r.amount), 0);
+    return { account, receipts: receipts / 100, payments: payments / 100, receiptCount: rs.length, paymentCount: ps.length, fxIn: fxIn / 100, fxOut: fxOut / 100, balance: (minor(account.openingBalance) + receipts - payments + fxIn - fxOut) / 100 };
+  });
+  const known = new Set((state.bankAccounts || []).map(a => a.id));
+  return { accounts, unassigned: { receipts: state.receipts.filter(r => !r.accountId || !known.has(r.accountId)).length, payments: state.payments.filter(x => !x.accountId || !known.has(x.accountId)).length } };
+}
+
+/** 账户可记入新流水：币种一致、不早于期初、未销户。 */
+export function assertAccountUsable(account: MistBankAccount, currency: string, day: string) {
+  if (account.closed) throw new MistCommandError('PRECONDITION', '账户 ' + account.code + ' 已于 ' + account.closed.date + ' 销户，不能再记入流水');
+  if (account.currency !== currency) throw new MistCommandError('VALIDATION', '账户币种 ' + account.currency + ' 与流水币种 ' + currency + ' 不同');
+  if (day < account.openingDate) throw new MistCommandError('PRECONDITION', '交易日期早于账户期初日期 ' + account.openingDate + '，已含在期初余额中');
+}
+
+/** Void preserves the original face value while removing the invoice from current receivables. */
+export function isActiveMistInvoice(invoice: Pick<MistInvoice, 'voidedAt'>): boolean {
+  return !invoice.voidedAt;
+}
+
+/** 已作废之外，CI 应收待财务确认或已驳回时也不计入余额、账龄、报表、催收与核销。 */
+export function isRecognizedMistInvoice(invoice: Pick<MistInvoice, 'voidedAt' | 'financeStatus'>): boolean {
+  return isActiveMistInvoice(invoice) && invoice.financeStatus !== 'pending' && invoice.financeStatus !== 'rejected';
+}
+
+export function isOverdueMistInvoice(invoice: Pick<MistInvoice, 'voidedAt' | 'financeStatus' | 'due' | 'open'>, today: string): boolean {
+  return isRecognizedMistInvoice(invoice) && invoice.open > 0 && isCalendarDay(invoice.due) && isCalendarDay(today) && invoice.due < today;
+}
+
+export function isPendingFinanceMistInvoice(invoice: Pick<MistInvoice, 'voidedAt' | 'financeStatus'>): boolean {
+  return isActiveMistInvoice(invoice) && invoice.financeStatus === 'pending';
+}
+
+/** 单张发票累计银行扣费上限（发票币种）：超出说明不是扣费，须走贷项通知或索赔。 */
+export const MIST_BANK_CHARGE_LIMIT = 100;
+export const mistInvoiceBankChargeMinor = (invoice: Pick<MistInvoice, 'bankCharges'>) =>
+  (invoice.bankCharges || []).filter(c => !c.reversed).reduce((n, c) => n + mistMoneyMinor(c.amount), 0);
+
+export const mistAllocationReceiptMinor = (a: Pick<MistAllocation, 'amount' | 'receiptAmount'>) =>
+  mistMoneyMinor(a.receiptAmount ?? a.amount);
+
+export const MIST_WRITEOFF_DIFFERENCE_LIMIT = 50;
+export const WRITEOFF_LABEL: Record<MistInvoiceWriteoff['kind'], string> = {
+  difference: '尾差核销',
+  badDebt: '坏账核销',
+  correction: '红冲更正',
+};
+export const mistInvoiceWriteoffMinor = (invoice: { writeoffs?: MistInvoiceWriteoff[] }) =>
+  (invoice.writeoffs || []).filter(w => !w.reversed).reduce((n, w) => n + mistMoneyMinor(w.amount), 0);
+
+/** 后勤岗位标识（logistics:handle）：只决定出运交接、待物流接手等事项归谁，不授予任何操作；与清关等操作权限分开调整。 */
+export const MIST_LOGISTICS_DUTY = 'logistics:handle';
+
+/** 订单负责人账号（变更、取消、客诉后续由订单负责人跟进）。 */
+export function mistOrderOwnerIds(root: Pick<MistState, 'orders'>, orderId: string): string[] {
+  const owner = root.orders.find(order => order.id === orderId)?.ownerId;
+  return owner ? [owner] : [];
+}
+
+/** 付款凭证能否在付款凭证页冲回：返回不能冲回的原因，可冲回时返回 null。供应商付款生成的凭证走应付冲回。 */
+export function mistPaymentReverseBlock(state: Pick<MistState, 'payments' | 'payables'>, v: MistPayment): string | null {
+  if ((state.payables?.payments || []).some(x => x.paymentId === v.id) || (state.payables?.prepaymentMoves || []).some(x => x.paymentId === v.id)) {
+    return '供应商付款生成的凭证请在应付页冲回供应商付款';
+  }
+  if (v.reversalOf || !(v.amount > 0) || (!v.origin && v.ref.startsWith('冲回'))) return '反向冲回凭证不能再次冲回';
+  if (state.payments.some(x => x.reversalOf === v.id)) return v.code + ' 已冲回';
+  return null;
+}
+
+const sum4 = (values: number[]) => Math.round(values.reduce((a, b) => a + Math.round(b * 10000), 0)) / 10000;
+
+/** 样衣借出单的未还余量（与 mistFulfillment.sampleLoanRemaining 同口径）。 */
+export function sampleLoanRemaining(root: Pick<MistState, 'fulfillment'>, id: string): number {
+  const loan = root.fulfillment.sampleMovements.find(movement => movement.id === id && movement.kind === 'lend');
+  return loan ? sum4([loan.quantity, -sum4(root.fulfillment.sampleMovements.filter(movement => movement.kind === 'return' && movement.loanId === id).map(movement => movement.quantity))]) : 0;
+}
+
+/** 某次收货中已登记退换（未冲回）的拒收数量（与 mistFulfillment.receiptReturnedQuantity 同口径）。 */
+export function receiptReturnedQuantity(receipt: Pick<FulfillmentReceipt, 'returns'>, disposition?: FulfillmentReceiptReturn['disposition']): number {
+  return (receipt.returns || []).filter(r => !r.reversed && (!disposition || r.disposition === disposition)).reduce((n, r) => Math.round((n + r.quantity) * 1e6) / 1e6, 0);
+}
+
+/** 是否纯内销出运（与 mistDomesticTrade.isDomesticShipment 同口径）。 */
+export function isDomesticShipmentPure(
+  state: Pick<MistState, 'orders'>,
+  shipment?: { tradeScope?: TradeScope; lines?: ReadonlyArray<{ orderId: string }> } | null,
+): boolean {
+  if (!shipment) return false;
+  if (shipment.tradeScope === 'domestic') return true;
+  if (shipment.tradeScope === 'export') return false;
+  const lines = shipment.lines || [];
+  if (!lines.length) return false;
+  return lines.some(line => (state.orders.find(o => o.id === line.orderId) as Pick<MistOrder, 'tradeScope'> | undefined)?.tradeScope === 'domestic');
+}
+
+/** 某笔到账流水被退税勾稽占用的金额（与 mistExportRebate.rebateReceiptUsedMinor 同口径）。 */
+export function rebateReceiptUsedMinor(root: Pick<MistState, 'exportRebate'>, receiptId: string): number {
+  return (root.exportRebate?.claims || []).reduce(
+    (n, c) => n + c.receipts.filter(r => !r.reversed && r.receiptId === receiptId).reduce((m, r) => m + mistMoneyMinor(r.amount), 0),
+    0,
+  );
+}
+
+/** Supplier deductions for a purchase not yet carried by a pending or confirmed settlement (与 mistQcDisposition.openQcChargebacks 同口径). */
+export function openQcChargebacks(root: MistState, purchaseId: string): QcDisposition[] {
+  const carried = new Set(
+    (root.payables?.settlements || [])
+      .filter(s => s.purchaseId === purchaseId && (s.state === 'pending' || s.state === 'confirmed'))
+      .flatMap(s => s.disputes.map(d => d.qcDispositionId).filter(Boolean)),
+  );
+  return (root.fulfillment?.qcTasks || [])
+    .flatMap((task: FulfillmentQcTask) => task.dispositions || [])
+    .filter(d => d.kind === 'chargeback' && d.purchaseId === purchaseId && !carried.has(d.id));
+}
+
+export function pendingEscalation(r: Pick<RiskRecord, 'escalations'>) {
+  return (r.escalations || []).find(e => e.decision === 'pending');
+}
+
+export const addBusinessDays = (day: string, n: number) => shiftCalendarDay(day.slice(0, 10), n);
+
+export function weekStartOf(day: string): string {
+  const n = Math.floor(Date.parse(day.slice(0, 10) + 'T00:00:00Z') / 86400000);
+  const dow = (new Date(n * 86400000).getUTCDay() + 6) % 7;
+  return shiftCalendarDay(day.slice(0, 10), -dow);
+}
+
+export function pendingWeeklyArchive(root: MistState, viewerId: string, today: string): string | null {
+  const last = addBusinessDays(weekStartOf(today), -7), end = addBusinessDays(last, 6);
+  const inWeek = (at?: string) => { const d = at ? mistBusinessDate(at) : ''; return !!d && d >= last && d <= end; };
+  const active = (root.events || []).some(e => inWeek(e.at)) || (root.tasks || []).some(t => t.done && inWeek(t.doneAt));
+  const reports = (root as MistState & { teamReports?: Array<{ generatedById: string; weekStart: string }> }).teamReports || [];
+  const hasArchived = reports.some(r => r.generatedById === viewerId && r.weekStart === last);
+  return viewerId && active && !hasArchived ? last : null;
+}
+
+/** 纯前端空工作区壳（供平台公司设置等只消费 settings/events 的页面使用，避免裹挟演示种子与命令引擎）。 */
+export function createEmptyMistStateShell(actorName: string): MistState {
+  return {
+    schemaVersion: 1,
+    devs: [],
+    versions: [],
+    rounds: [],
+    drafts: [],
+    fabrics: [],
+    orders: [],
+    orderLines: [],
+    productions: [],
+    receipts: [],
+    invoices: [],
+    allocations: [],
+    payments: [],
+    customers: [],
+    contacts: [],
+    files: [],
+    events: [],
+    tasks: [],
+    notifications: [],
+    calendar: [],
+    internalFabricAllocations: [],
+    settings: {
+      theme: 'system',
+      density: 'default',
+      reducedMotion: false,
+      notifications: { qc: true, shipping: true, suggestions: true, digest: false },
+      workspaceName: '成衣一组',
+      profileName: actorName,
+      profileEmail: '',
+      locale: 'zh-CN',
+    },
+    fulfillment: {
+      warehouses: [],
+      returnReceipts: [],
+      receivedRecords: [],
+      productionFacts: [],
+      shippingTerms: [],
+      samples: [],
+      sampleMovements: [],
+      qcTasks: [],
+      qcReports: [],
+      purchases: [],
+      receipts: [],
+      stock: [],
+      stockMovements: [],
+      shipments: [],
+      packing: [],
+      customs: [],
+      customsClassifications: [],
+      documents: [],
+    },
+    market: {
+      products: [],
+      suppliers: [],
+      relations: [],
+      seasons: [],
+      trends: [],
+      shows: [],
+      campaigns: [],
+      leads: [],
+      quotations: [],
+      lookbooks: [],
+    },
+    platform: {
+      invoiceDrafts: [],
+      boms: [],
+      pricing: [],
+      risks: [],
+      employees: [],
+      claims: [],
+      credits: [],
+      creditApplications: [],
+      claimGoods: [],
+      assistantDrafts: [],
+      pricingParams: [],
+    },
+    email: { accounts: [], messages: [], drafts: [], sends: [] },
+    crm: { followUps: [], opportunities: [] },
+    orderFunding: { assignments: [] },
+    payables: {
+      bills: [],
+      payments: [],
+      allocations: [],
+      plans: [],
+      requests: [],
+      reversals: [],
+      settlements: [],
+      deductions: [],
+      prepaymentMoves: [],
+    },
+    exportRebate: { rates: [], claims: [] },
+  } as unknown as MistState;
+}

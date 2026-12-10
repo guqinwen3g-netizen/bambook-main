@@ -1,5 +1,8 @@
 import {afterEach,beforeEach} from 'vitest';
 import {installMissingMatchMedia} from './browserEnvironment';
+import {ensureEnglishCatalogue} from '../services/interfaceLanguage';
+
+await ensureEnglishCatalogue();
 
 let restore:(()=>void)|undefined;
 beforeEach(()=>{restore=typeof window==='undefined'?undefined:installMissingMatchMedia(window);});
