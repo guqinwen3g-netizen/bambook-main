@@ -286,8 +286,98 @@ describe('多人保存冲突自动重试：只在最新状态上重新执行可�
     expect(mistChangeKeys({ list: [{ id: 'a', v: 1 }] }, { list: [{ id: 'a', v: 2 }] })).toEqual([['k:list', 'i:a']]);
     expect(mistChangeKeys({ tags: ['x'] }, { tags: ['x', 'y'] })).toEqual([['k:tags']]);
     expect(mistChangeKeys({ reviewerIds: ['a'], s: { n: 1 } }, { reviewerIds: ['b'], s: { n: 2 } })).toEqual([['k:s', 'k:n']]);
-    expect(mistChangeKeys({}, { list: Array.from({ length: 2001 }, (_, i) => ({ id: String(i) })) })).toEqual([['k:list']]);
+    expect(mistChangeKeys({}, { list: [{ id: 'a', v: 1 }] })).toEqual([['k:list', 'i:a']]);
+    expect(mistChangeKeys({ list: [{ id: 'a', v: 1 }] }, {})).toEqual([['k:list', 'i:a']]);
+    expect(mistChangeKeys({}, { tags: ['x'] })).toEqual([['k:tags']]);
+    expect(mistChangeKeys({}, { list: Array.from({ length: 2001 }, (_, i) => ({ id: String(i) })) })).toBeNull();
     expect(mistChangeKeys({ list: [] }, { list: Array.from({ length: 2001 }, (_, i) => ({ id: String(i) })) })).toBeNull();
+  });
+
+  it('快照签发、过账、结账与退税申报命令拒绝基于陈旧版本静默自动合并 (P0-4)', async () => {
+    auth.users.get('owner')!.permissions.push('sensitive:tax_base');
+    const repo = repoFor(db), id = await sharedWorkspace(repo);
+    await repo.execute(owner, id, note('advance-rev', 0, '推进版本'));
+    for (const type of [
+      'order.document.generate',
+      'fulfillment.documents.generate',
+      'development.trimTask.notice',
+      'fxrate.reval.post',
+      'finance.period.close',
+      'rebate.claim.file',
+    ]) {
+      await expect(repo.execute(owner, id, {
+        requestId: 'stale-' + type,
+        expectedRevision: 0,
+        command: { type, payload: {} } as any,
+      })).rejects.toMatchObject({ code: 'REVISION_CONFLICT', status: 409, message: expect.stringContaining('重新确认') });
+    }
+    expect(db.workspaces.get(id).revision).toBe(1);
+  });
+
+  it('自然键集合按业务键精准生成冲突键，periodCloses 保持整表串行护栏，未初始化可选集合首写并发不误报 409 (P1-1)', async () => {
+    // 1) 自然键精准 diff：teamScopes(teamId)、productionFacts(productionId)、shippingTerms(orderId)、memberGroups/members(userId)
+    expect(mistChangeKeys(
+      { teamScopes: [{ teamId: 't1', picks: [] }] },
+      { teamScopes: [{ teamId: 't1', picks: [] }, { teamId: 't2', picks: [] }] },
+    )).toEqual([['k:teamScopes', 'i:t2']]);
+    expect(mistChangeKeys(
+      { fulfillment: { productionFacts: [{ productionId: 'p1', pct: 10 }], shippingTerms: [{ orderId: 'o1', mode: 'sea' }] } },
+      { fulfillment: { productionFacts: [{ productionId: 'p1', pct: 10 }, { productionId: 'p2', pct: 20 }], shippingTerms: [{ orderId: 'o1', mode: 'sea' }, { orderId: 'o2', mode: 'air' }] } },
+    )).toEqual([['k:fulfillment', 'k:productionFacts', 'i:p2'], ['k:fulfillment', 'k:shippingTerms', 'i:o2']]);
+    expect(mistChangeKeys(
+      { memberGroups: [{ userId: 'u1', groups: ['fabric'] }], members: [{ userId: 'u1', name: '甲' }] },
+      { memberGroups: [{ userId: 'u1', groups: ['fabric'] }, { userId: 'u2', groups: ['garment'] }], members: [{ userId: 'u1', name: '甲' }, { userId: 'u2', name: '乙' }] },
+    )).toEqual([['k:memberGroups', 'i:u2'], ['k:members', 'i:u2']]);
+    // periodCloses 故意不拆自然键，保持整表串行安全护栏
+    expect(mistChangeKeys(
+      { periodCloses: [{ month: '2026-09' }] },
+      { periodCloses: [{ month: '2026-09' }, { month: '2026-10' }] },
+    )).toEqual([['k:periodCloses']]);
+    // 2) 未初始化可选集合首写并发：两人基于同一版本向原本 undefined 的 rfqs 分别新增记录，均成功无 409
+    const optContract: MistContract = {
+      ...testContract,
+      applyMistCommand: (state: any, command: any, context: any) => {
+        if (command.type === 'rfq.add') {
+          (state.rfqs ||= []).push({ id: command.payload.id, title: command.payload.title });
+          return { state, result: { id: command.payload.id } };
+        }
+        return testContract.applyMistCommand(state, command, context);
+      },
+    };
+    const repo = repoFor(db, optContract), id = await sharedWorkspace(repo);
+    expect(db.workspaces.get(id).state.rfqs).toBeUndefined();
+    const first = await repo.execute(owner, id, { requestId: 'rfq-1', expectedRevision: 0, command: { type: 'rfq.add', payload: { id: 'rfq-a', title: '甲询价' } } });
+    const second = await repo.execute(other, id, { requestId: 'rfq-2', expectedRevision: 0, command: { type: 'rfq.add', payload: { id: 'rfq-b', title: '乙询价' } } });
+    expect(first.receipt.revision).toBe(1);
+    expect(second.receipt.revision).toBe(2);
+    expect(db.workspaces.get(id).state.rfqs.map((r: any) => r.id)).toEqual(['rfq-a', 'rfq-b']);
+  });
+
+  it('shipmentReadKeys 与 qcReportReadKeys 收窄至关联 orderId/productionId，他单 shippingTerms/productionFacts 并发不阻塞 (P1-1)', async () => {
+    const all = [...new Set(MIST_READ_SECTIONS.flatMap(section => section.permissions)), 'orders:write', 'shipments:write', 'production:write', 'qc:garment_chain:write'];
+    auth.users.get('owner')!.permissions = all; auth.users.get('other')!.permissions = all;
+    const repo = repoFor(db, contract), created = await repo.create(owner, { name: 'Narrow keys', seed: 'empty' });
+    const f = shipmentFixture();
+    f.approveOrder();
+    const state = structuredClone(f.state);
+    // 构造另一张无交集订单 o-other 与另一条生产分支 p-other
+    const otherOrder = structuredClone(state.orders[0]);
+    otherOrder.id = 'o-other'; otherOrder.code = 'SO-OTHER';
+    state.orders.push(otherOrder);
+    state.memberIds = ['other'];
+    db.workspaces.get(created.id).state = state;
+
+    // 并发：other 先登记 o-other 的 shippingTerms，owner 基于旧版本登记 f.orderId 的 shippingTerms，应互不阻塞自动合并
+    await repo.execute(other, created.id, {
+      requestId: 'terms-other', expectedRevision: 0,
+      command: { type: 'fulfillment.shipments.sourceTerms', payload: { orderId: 'o-other', consignee: '乙仓', partialAllowed: true, mode: 'sea', confirmedAt: '2026-10-13', evidence: '乙合同' } } as any,
+    });
+    const merged = await repo.execute(owner, created.id, {
+      requestId: 'terms-mine', expectedRevision: 0,
+      command: { type: 'fulfillment.shipments.sourceTerms', payload: { orderId: f.orderId, consignee: '甲仓', partialAllowed: true, mode: 'sea', confirmedAt: '2026-10-13', evidence: '甲合同' } } as any,
+    });
+    expect(merged.receipt.revision).toBe(2);
+    expect(db.workspaces.get(created.id).state.fulfillment.shippingTerms.map((t: any) => t.orderId).sort()).toEqual([f.orderId, 'o-other'].sort());
   });
 });
 

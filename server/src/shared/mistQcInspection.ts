@@ -67,11 +67,11 @@ export function aqlOutcome(input: AqlInspection): AqlOutcome {
     major = planAtRow(letterIndex, input.lotSize, input.majorAql);
     minor = planAtRow(letterIndex, input.lotSize, input.minorAql);
   }
-  const drawn = major.sampleSize >= minor.sampleSize ? major : minor, sampleSize = drawn.sampleSize, reasons: string[] = [];
+  const letter = LETTERS[letterIndex], sampleSize = Math.max(major.sampleSize, minor.sampleSize), reasons: string[] = [];
   if (input.critical > 0) reasons.push(`致命缺陷 ${input.critical} 件（零容忍）`);
   if (input.major >= major.reject) reasons.push(`严重缺陷 ${input.major} 件 ≥ 拒收数 ${major.reject}`);
   if (input.minor >= minor.reject) reasons.push(`轻微缺陷 ${input.minor} 件 ≥ 拒收数 ${minor.reject}`);
-  return { letter: drawn.letter, major, minor, sampleSize, result: reasons.length ? 'reject' : 'pass', reasons };
+  return { letter, major, minor, sampleSize, result: reasons.length ? 'reject' : 'pass', reasons };
 }
 const count = (value: unknown, label: string) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : fail(`${label}须为非负整数`);
 export function normalizeAql(input: unknown): AqlInspection {

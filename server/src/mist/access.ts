@@ -12,7 +12,7 @@ import type { TokenPayload } from '../auth/service';
 import { hasScope } from '../auth/permissionService';
 import type { PermissionScope } from '../_shared/rolePermissionMatrix';
 import { emailVisibleScope } from '../shared/mistEmail';
-import { applyDataScope, scopedHiddenFiles, scopedMaterialDeliveryFileIds, type MistDataScope } from '../shared/mistDataScope';
+import { applyDataScope, scopedHiddenFiles, scopedMaterialDeliveryFileIds, visibleApprovalEntityIds, type MistDataScope } from '../shared/mistDataScope';
 import type { MistCalendarEvent, MistState, MistShipmentReleaseGate, MistTask, MistWorkspaceMember, MistWorkspaceMemberLog, MistWorkspaceAccess as SharedAccess } from '../shared/mistWorkspace';
 import { MIST_BUSINESS_GROUPS, MIST_BUSINESS_GROUP_LABEL, type MistOwnedObject } from '../shared/mistAccounts';
 import { accountHandovers, type MistAccountHandover } from '../shared/mistHandover';
@@ -61,7 +61,7 @@ export const MIST_READ_SECTIONS: Section[] = [
   { key: 'risks', label: '风险台账', permissions: ['risk:read'], paths: [['platform', 'risks']], entityTypes: ['risk'], views: ['risks'] },
   { key: 'employees', label: '员工档案', permissions: ['hr:read'], paths: [['platform', 'employees']], entityTypes: ['employee'], views: ['hr'] },
   { key: 'assistant', label: '助手草稿', permissions: ['ai:chat'], paths: [['platform', 'assistantDrafts']], entityTypes: ['assistant'], views: ['ai-assistant'] },
-  { key: 'procurement', label: '采购合同与收货', permissions: ['procurement:read'], paths: [['fulfillment', 'purchases'], ['fulfillment', 'receipts'], ['rfqs']], entityTypes: ['procurement'], views: ['procurement'] },
+  { key: 'procurement', label: '采购合同与收货', permissions: ['procurement:read'], paths: [['fulfillment', 'purchases'], ['fulfillment', 'receipts'], ['rfqs']], entityTypes: ['procurement', 'purchase', 'rfq'], views: ['procurement'] },
   { key: 'qc', label: '质检工作台', permissions: ['qc:read'], paths: [['fulfillment', 'qcTasks'], ['fulfillment', 'qcReports']], entityTypes: ['qc'], views: ['qc-workbench'] },
   { key: 'inventory', label: '库存', permissions: ['inventory:read'], paths: [['fulfillment', 'warehouses'], ['fulfillment', 'returnReceipts'], ['fulfillment', 'receivedRecords'], ['fulfillment', 'stock'], ['fulfillment', 'stockMovements'], ['fulfillment', 'stockCounts'], ['fulfillment', 'stockTransfers']], entityTypes: ['inventory', 'stock'], views: ['inventory'] },
   { key: 'shipments', label: '出运与装箱', permissions: ['shipments:read'], paths: [['fulfillment', 'shipments'], ['fulfillment', 'packing'], ['fulfillment', 'shippingTerms']], entityTypes: ['shipment', 'packing'], views: ['shipments', 'shipping', 'packing'] },
@@ -228,6 +228,8 @@ function projectMemberHandovers(next: MistState, actor: TokenPayload) {
     return object ? { ...event, text: object[1] } : event;
   });
   next.tasks = (next.tasks || []).filter(task => task.kind !== 'account-handover' || task.assigneeIds?.includes(actor.userId));
+  const handoverVisibleTaskIds = new Set(next.tasks.map(task => task.id));
+  next.events = (next.events || []).filter(event => event.entityType !== 'task' || handoverVisibleTaskIds.has(event.entityId));
 }
 const canManageMemberHandover = (actor: TokenPayload, ownerId?: string) => hasScope(actor, COMPANY_MAINTAIN_SCOPE as PermissionScope) || !!ownerId && ownerId === actor.userId;
 /** Derive from the full company state before risk masking; expose no risk or credit details. */
@@ -258,8 +260,10 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
   });
   // 私人日程只给本人与参与人，不论账号权限多大或有无行级范围（日程原文不进入他人的任何读投影、预演和命令可见性校验）。
   next.calendar = (next.calendar || []).filter(item => calendarVisibleTo(item, actor.userId));
-  // 个人待办只给本人，不论账号权限多大或有无行级范围。
+  // 个人待办只给本人，不论账号权限多大或有无行级范围；关联 task 事件同步按过滤后待办白名单收敛，防止全权限/管理员看到他人个人待办内容。
   next.tasks = (next.tasks || []).filter(task => task.kind !== 'personal' || !!task.assigneeIds?.includes(actor.userId));
+  const personalVisibleTaskIds = new Set(next.tasks.map(task => task.id));
+  next.events = (next.events || []).filter(event => event.entityType !== 'task' || personalVisibleTaskIds.has(event.entityId));
   // Account balances require the complete company ledger; a row-scoped projection cannot compute them safely.
   if (scope && !hidden.some(section => section.key === 'bankAccounts')) hidden.push(MIST_READ_SECTIONS.find(section => section.key === 'bankAccounts')!);
   // 无 sensitive:tax_base 时退税到账流水不下发；账户余额须完整流水，同时隐藏公司银行账户。
@@ -297,10 +301,17 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
     }
     const deniedTypes = new Set(hidden.flatMap(s => s.entityTypes)), allowedTypes = new Set(MIST_READ_SECTIONS.flatMap(s => s.entityTypes));
     const visibleTarget = targetVisibility(hidden);
-    next.events = (next.events || []).filter(event => event.entityType === 'workspace' || allowedTypes.has(event.entityType) && !deniedTypes.has(event.entityType));
     next.tasks = (next.tasks || []).filter(task => visibleTarget(task.target));
     next.notifications = (next.notifications || []).filter(item => visibleTarget(item.target));
     next.calendar = (next.calendar || []).filter(item => visibleTarget(item.target));
+    const visibleTaskIds = new Set(next.tasks.map(task => task.id));
+    const visibleApprovals = visibleApprovalEntityIds(next);
+    next.events = (next.events || []).filter(event =>
+      event.entityType === 'workspace'
+      || (event.entityType === 'task' && visibleTaskIds.has(event.entityId))
+      || (event.entityType === 'approval' && visibleApprovals.has(event.entityId))
+      || (allowedTypes.has(event.entityType) && !deniedTypes.has(event.entityType)),
+    );
   }
   sanitizeDevelopmentReferenceState(next);
   // 在分区隐藏之后执行：交接清单只按本账号最终可见的对象过滤。
@@ -367,8 +378,10 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         ...(r.award ? { award: { ...r.award, ...(r.award.price !== undefined ? { price: 0 } : {}) } } : {}),
       })) as typeof next.rfqs;
     }
-    if (next.events?.some(e => e.entityType === 'procurement' || (e.entityType === 'development' && e.text.includes('询价')))) {
-      next.events = next.events.map(e => (e.entityType === 'procurement' || (e.entityType === 'development' && e.text.includes('询价'))) ? { ...e, text: maskProcurementPriceText(e.text) } : e);
+    const isProcurementPriceEvent = (e: MistState['events'][number]) =>
+      e.entityType === 'procurement' || e.entityType === 'purchase' || e.entityType === 'rfq' || (e.entityType === 'development' && e.text.includes('询价'));
+    if (next.events?.some(isProcurementPriceEvent)) {
+      next.events = next.events.map(e => isProcurementPriceEvent(e) ? { ...e, text: maskProcurementPriceText(e.text) } : e);
     }
     if (next.agentProposals?.some(p => isProcurementPriceCommand(p.command?.type))) {
       next.agentProposals = next.agentProposals.map(p => isProcurementPriceCommand(p.command?.type) ? { ...p, summary: p.summary.map(maskProcurementPriceText) } : p);
@@ -383,17 +396,21 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
     })};
   }
   // 邮箱按用户 ID 隔离：个人邮箱只给本人，共享邮箱给本人与授权成员；不可见邮箱的邮件、草稿、发送记录、处理记录与跟进来源一并移除，附件随引用隐藏。
+  // email 动态采用白名单 fail-closed，堵死 email.purge 后原邮件 ID 不在当前列表导致的历史事件泄漏。
   if (next.email && !hidden.some(section => section.key === 'email')) {
-    const scope = emailVisibleScope(next.email, actor.userId), denied = new Set<string>();
-    for (const list of [next.email.accounts, next.email.messages, next.email.drafts, next.email.sends || []] as Array<Array<{ id: string }>>) for (const row of list) if (!scope.entityIds.has(row.id)) denied.add(row.id);
+    const emailScope = emailVisibleScope(next.email, actor.userId), denied = new Set<string>();
+    const allowedEmailEventIds = new Set<string>([...emailScope.entityIds, ...(next.email.templates || []).map(t => t.id)]);
+    for (const list of [next.email.accounts, next.email.messages, next.email.drafts, next.email.sends || []] as Array<Array<{ id: string }>>) for (const row of list) if (!emailScope.entityIds.has(row.id)) denied.add(row.id);
     if (denied.size) {
-      next.email = { ...next.email, accounts: scope.accounts, messages: scope.messages, drafts: scope.drafts, sends: scope.sends };
+      next.email = { ...next.email, accounts: emailScope.accounts, messages: emailScope.messages, drafts: emailScope.drafts, sends: emailScope.sends };
       const allowed = (target?: { view?: string; id?: string }) => !(target?.view === 'emails' && target.id && denied.has(target.id));
-      next.events = (next.events || []).filter(event => !(event.entityType === 'email' && denied.has(event.entityId)));
       next.tasks = (next.tasks || []).filter(task => allowed(task.target));
       next.notifications = (next.notifications || []).filter(item => allowed(item.target as { view?: string; id?: string } | undefined));
       next.calendar = (next.calendar || []).filter(item => allowed(item.target));
+      const keptTaskIds = new Set(next.tasks.map(task => task.id));
+      next.events = (next.events || []).filter(event => event.entityType !== 'task' || keptTaskIds.has(event.entityId));
     }
+    next.events = (next.events || []).filter(event => event.entityType !== 'email' || allowedEmailEventIds.has(event.entityId));
   }
   next.events = projectOrderFlowEvents(next.events || [], next.orders || []);
   const restrictedFiles = new Set(scopedHiddenFiles(next));

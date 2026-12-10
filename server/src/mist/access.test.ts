@@ -198,3 +198,92 @@ it('isolates personal tasks to the assigned owner even for privileged roles and 
   expect(orderOnly.events).toEqual([]);
   expect(state).toEqual(before);
 });
+
+it('hides other users personal task events even for full-permission admin/owner (P0-1)', () => {
+  const state = empty();
+  state.tasks = [
+    { id: 't-personal-alice', kind: 'personal', title: 'Alice 私人备忘', assigneeIds: ['alice'], target: { view: 'cockpit' } },
+    { id: 't-personal-bob', kind: 'personal', title: 'Bob 私人薪资谈判', assigneeIds: ['bob'], target: { view: 'cockpit' } },
+    { id: 't-biz', kind: 'approval', title: '公开业务待办', assigneeIds: ['bob'], target: { view: 'orders/detail', id: 'o1' } },
+  ] as any;
+  state.events = [
+    { id: 'ev-alice', entityType: 'task', entityId: 't-personal-alice', actor: 'Alice', at: context.now, text: '调整事项 Alice 私人备忘', fileIds: [] },
+    { id: 'ev-bob', entityType: 'task', entityId: 't-personal-bob', actor: 'Bob', at: context.now, text: '调整事项 Bob 私人薪资谈判', fileIds: [] },
+    { id: 'ev-deleted', entityType: 'task', entityId: 't-personal-deleted', actor: 'Bob', at: context.now, text: '调整事项 已删私人事项', fileIds: [] },
+    { id: 'ev-biz', entityType: 'task', entityId: 't-biz', actor: 'Bob', at: context.now, text: '调整事项 公开业务待办', fileIds: [] },
+  ];
+  const fullAdmin = { ...actor([], 'alice'), roles: ['owner'] } as unknown as TokenPayload;
+  const adminView = projectState(state, fullAdmin, empty, 'alice').state;
+  expect(adminView.events.map(e => e.id)).toEqual(['ev-alice', 'ev-biz']);
+  expect(JSON.stringify(adminView.events)).not.toContain('私人薪资谈判');
+  expect(JSON.stringify(adminView.events)).not.toContain('已删私人事项');
+});
+
+it('fail-closes email events on whitelist so purged private email history never leaks to other accounts (P0-2)', () => {
+  const state = empty();
+  state.email = {
+    accounts: [
+      { id: 'acc-alice', kind: 'personal', ownerId: 'alice', address: 'alice@example.com' },
+      { id: 'acc-bob', kind: 'personal', ownerId: 'bob', address: 'bob@example.com' },
+    ],
+    messages: [
+      { id: 'msg-alice', accountId: 'acc-alice', subject: 'Alice mail' },
+    ],
+    drafts: [],
+    sends: [],
+    templates: [{ id: 'tpl-shared', name: '标准报价模板' }],
+  } as any;
+  state.events = [
+    { id: 'ev-alice-msg', entityType: 'email', entityId: 'msg-alice', actor: 'Alice', at: context.now, text: '归档邮件 Alice mail', fileIds: [] },
+    { id: 'ev-bob-purged', entityType: 'email', entityId: 'msg-bob-purged', actor: 'Bob', at: context.now, text: '删除邮件 机密底价合同', fileIds: [] },
+    { id: 'ev-tpl', entityType: 'email', entityId: 'tpl-shared', actor: 'Bob', at: context.now, text: '新增邮件模板 标准报价模板', fileIds: [] },
+  ];
+  // 即使 Bob 的邮件已 purge 且 Bob 账号被删（denied.size === 0），Alice 也绝不能看到已 purge 的私密邮件事件
+  const aliceWithBobAccount = projectState(state, actor(['emails:read'], 'alice'), empty).state;
+  expect(aliceWithBobAccount.events.map(e => e.id)).toEqual(['ev-alice-msg', 'ev-tpl']);
+  expect(JSON.stringify(aliceWithBobAccount.events)).not.toContain('机密底价合同');
+
+  const noDeniedState = structuredClone(state);
+  noDeniedState.email.accounts = [noDeniedState.email.accounts[0]];
+  const aliceNoDenied = projectState(noDeniedState, actor(['emails:read'], 'alice'), empty).state;
+  expect(aliceNoDenied.events.map(e => e.id)).toEqual(['ev-alice-msg', 'ev-tpl']);
+});
+
+it('retains purchase/rfq, visible task, and visible approval events for non-superadmin roles while blocking hidden modules (P0-3 / P1-1)', () => {
+  const state = empty();
+  state.orders = [{ id: 'o1', code: 'SO-1', governance: { cancellation: { id: 'can-1', status: 'pending' } } }] as any;
+  state.orderLines = [{ id: 'l1', orderId: 'o1', closure: { id: 'cl-1', status: 'pending' }, overShips: [{ id: 'os-1', status: 'pending' }] }] as any;
+  state.fulfillment.purchases = [{ id: 'po-1', code: 'PO-1', amendments: [{ id: 'am-1', state: 'pending' }] }] as any;
+  state.rfqs = [{ id: 'rfq-1', code: 'RFQ-1' }] as any;
+  state.payables = { bills: [], payments: [], allocations: [], plans: [], requests: [{ id: 'pay-req-1', code: 'PR-1' }], reversals: [], settlements: [], deductions: [], prepaymentMoves: [] } as any;
+  state.tasks = [
+    { id: 't-own', kind: 'personal', title: '我的待办', assigneeIds: ['buyer'], target: { view: 'cockpit' } },
+    { id: 't-ord', kind: 'order', title: '订单待办', assigneeIds: ['buyer'], target: { view: 'orders/detail', id: 'o1' } },
+    { id: 't-pay', kind: 'payable', title: '应付机密待办', assigneeIds: ['fin'], target: { view: 'payables', id: 'pay-req-1' } },
+  ] as any;
+  state.events = [
+    { id: 'ev-proc', entityType: 'procurement', entityId: 'po-1', actor: '采购', at: context.now, text: '采购合同 单价 88 CNY', fileIds: [] },
+    { id: 'ev-purch', entityType: 'purchase', entityId: 'po-1', actor: '采购', at: context.now, text: '合同确认 单价 88 CNY', fileIds: [] },
+    { id: 'ev-rfq', entityType: 'rfq', entityId: 'rfq-1', actor: '采购', at: context.now, text: '询价单报价 92 USD/米', fileIds: [] },
+    { id: 'ev-t-own', entityType: 'task', entityId: 't-own', actor: '买手', at: context.now, text: '调整事项 我的待办', fileIds: [] },
+    { id: 'ev-t-ord', entityType: 'task', entityId: 't-ord', actor: '买手', at: context.now, text: '调整事项 订单待办', fileIds: [] },
+    { id: 'ev-t-pay', entityType: 'task', entityId: 't-pay', actor: '财务', at: context.now, text: '调整事项 应付机密待办', fileIds: [] },
+    { id: 'ev-ap-order', entityType: 'approval', entityId: 'o1', actor: '主管', at: context.now, text: '订单提级', fileIds: [] },
+    { id: 'ev-ap-cancel', entityType: 'approval', entityId: 'o1#cancel:can-1', actor: '主管', at: context.now, text: '取消订单提级', fileIds: [] },
+    { id: 'ev-ap-close', entityType: 'approval', entityId: 'o1#close:l1', actor: '主管', at: context.now, text: '结案提级', fileIds: [] },
+    { id: 'ev-ap-over', entityType: 'approval', entityId: 'o1#overship:os-1', actor: '主管', at: context.now, text: '超量出运提级', fileIds: [] },
+    { id: 'ev-ap-amend', entityType: 'approval', entityId: 'am-1', actor: '主管', at: context.now, text: '采购变更提级', fileIds: [] },
+    { id: 'ev-ap-pay', entityType: 'approval', entityId: 'pay-req-1', actor: '财务主管', at: context.now, text: '机密大额付款提级', fileIds: [] },
+  ];
+  const view = projectState(state, actor(['orders:read', 'procurement:read'], 'buyer'), empty).state;
+  expect(view.events.map(e => e.id)).toEqual([
+    'ev-proc', 'ev-purch', 'ev-rfq',
+    'ev-t-own', 'ev-t-ord',
+    'ev-ap-order', 'ev-ap-cancel', 'ev-ap-close', 'ev-ap-over', 'ev-ap-amend',
+  ]);
+  // 无 procurement:write / reports:admin 时 purchase/rfq 事件中的明文价格同样按 H2 脱敏
+  expect(view.events.find(e => e.id === 'ev-purch')?.text).not.toContain('88 CNY');
+  expect(view.events.find(e => e.id === 'ev-rfq')?.text).not.toContain('92 USD');
+  expect(JSON.stringify(view.events)).not.toContain('应付机密待办');
+  expect(JSON.stringify(view.events)).not.toContain('机密大额付款提级');
+});

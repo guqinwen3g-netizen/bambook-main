@@ -220,7 +220,12 @@ function findWikiDir(): string | null {
   ];
   for (const dir of candidates) {
     try {
-      if (fs.existsSync(dir) && fs.statSync(dir).isDirectory()) return dir;
+      if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) continue;
+      const hasContentDir = ['pages', 'sop'].some(sub => {
+        const subDir = path.join(dir, sub);
+        return fs.existsSync(subDir) && fs.statSync(subDir).isDirectory();
+      });
+      if (hasContentDir) return dir;
     } catch { /* ignore */ }
   }
   return null;

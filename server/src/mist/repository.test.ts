@@ -6,6 +6,8 @@ import { randomUUID } from 'node:crypto';
 import sharp from 'sharp';
 import { MistPrivateFiles, MIST_FILE_MAX_BYTES } from './files';
 import { MistRepository } from './repository';
+import { createMistState, applyMistCommand, mistCommandPermission } from '../shared/mistWorkspace';
+import { SYSTEM_ROLE_IDS } from '../_shared/rolePermissionMatrix';
 import { MemoryMistDatabase, requestReceiptCount, testActor, testAuthority, testContract } from './__tests__/support';
 let root: string, db: MemoryMistDatabase, auth: ReturnType<typeof testAuthority>, repo: MistRepository;
 beforeEach(async () => { root = await mkdtemp(path.join(tmpdir(), 'mist-repo-')); db = new MemoryMistDatabase(); auth = testAuthority(); repo = new MistRepository(db, testContract, new MistPrivateFiles(root), auth.authorize); });
@@ -179,5 +181,50 @@ describe('Mist transactional workspace', () => {
     await expect(files.read(id, { id: randomUUID(), name: 'x', size: 1, mimeType: 'text/plain', createdAt: '', storageKey: '../x' })).rejects.toMatchObject({ code: 'INVALID_FILE_PATH' });
     const outside = path.join(root, 'outside'); await mkdir(outside); await symlink(outside, path.join(root, id));
     await expect(files.write(id, { bytes: Buffer.from('x'), name: 'x', mimeType: 'text/plain' }, '')).rejects.toMatchObject({ code: 'INVALID_FILE_PATH' });
+  });
+  it('returns 404 instead of a 422 precondition oracle when a scoped actor tries to issue a cross-group consolidated shipment draft document (P1-2)', async () => {
+    const companyId = '22222222-2222-4222-8222-222222222222';
+    const fullRepo = new MistRepository(db, { createMistState, applyMistCommand, mistCommandPermission }, new MistPrivateFiles(root), auth.authorize);
+    const salesActor: any = {
+      userId: 'sales-a', displayName: '业务甲', roles: [], roleIds: [`${SYSTEM_ROLE_IDS.SALES}@${companyId}`],
+      departmentIds: [], companyId, authorizationLoaded: true,
+    };
+    auth.users.set('sales-a', { active: true, permissions: ['orders:read', 'shipments:read', 'customs:read', 'customs:write'] });
+    db.companyMembers.push(
+      { companyId, userId: 'sales-a', status: 'active' },
+      { companyId, userId: 'sales-b', status: 'active' },
+    );
+    const state = createMistState({ id: () => 'seed', now: '2026-10-14T00:00:00Z', actorName: '测试' }, 'empty');
+    state.memberIds = ['sales-a', 'sales-b'];
+    state.orders = [
+      { id: 'o-a', code: 'SO-A', customerId: 'c1', customer: '客户', ownerId: 'sales-a', owner: '业务甲', type: 'garment' } as any,
+      { id: 'o-b', code: 'SO-B', customerId: 'c1', customer: '客户', ownerId: 'sales-b', owner: '业务乙', type: 'garment' } as any,
+    ];
+    state.orderLines = [
+      { id: 'l-a', orderId: 'o-a', style: 'S1', name: 'A', qty: 10, unit: '件', price: 10, made: 0, qc: '' } as any,
+      { id: 'l-b', orderId: 'o-b', style: 'S2', name: 'B', qty: 10, unit: '件', price: 10, made: 0, qc: '' } as any,
+    ];
+    state.fulfillment.shipments = [{
+      id: 'ship-cross', code: 'SH-CROSS', customerId: 'c1', customer: '客户', state: 'draft',
+      lines: [
+        { orderId: 'o-a', lineId: 'l-a', productionId: 'p-a', quantity: 10 },
+        { orderId: 'o-b', lineId: 'l-b', productionId: 'p-b', quantity: 10 },
+      ],
+    } as any];
+    // 草稿单据带有 generated 记录：若跳过可见性检查会触发 generatedDocumentIssueProblem 返回 422 存在性 Oracle
+    state.fulfillment.documents = [{
+      id: 'doc-cross-ci', shipmentId: 'ship-cross', orderId: 'o-a', type: 'CI', number: 'CI-CROSS-1',
+      status: 'draft', fileIds: ['f-gen'], generated: [{ fileId: 'f-gen', kind: 'CI', snapshot: { kind: 'CI' } }],
+    } as any];
+    const wsId = randomUUID();
+    db.workspaces.set(wsId, { id: wsId, ownerId: 'owner', companyId, slug: 'company', name: '测试公司', revision: 0, state });
+
+    // 确认该草稿单据在读投影中对跨组业务甲不可见，且直接签发返回 404 NOT_FOUND 而非 422
+    expect((await fullRepo.get(salesActor, wsId)).state.fulfillment.documents).toEqual([]);
+    await expect(fullRepo.execute(salesActor, wsId, {
+      requestId: 'probe-cross-doc',
+      expectedRevision: 0,
+      command: { type: 'fulfillment.documents.issue', payload: { id: 'doc-cross-ci' } } as any,
+    })).rejects.toMatchObject({ status: 404, code: 'NOT_FOUND' });
   });
 });
