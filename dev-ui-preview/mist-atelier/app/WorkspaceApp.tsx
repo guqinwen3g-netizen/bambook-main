@@ -14,8 +14,9 @@ import { preloadPagesWhenIdle } from './pagePreload';
 import { primaryImageId } from '../../../server/src/shared/mistPrimaryImage';
 import { useAssistantConversation } from './runtime/assistantConversation';
 import { useXiaozhuActivity, xiaozhuActivityLabel } from './runtime/xiaozhuActivity';
-import { XiaozhuMarkdown } from './pages/modules/XiaozhuMarkdown';
+import { recordIndex } from './runtime/xiaozhuRecords';
 import { Bell, ClipboardList, Component, KeyRound, Layers, ListTodo, Moon, Search, Settings2, ShieldCheck, Sparkles, SquareDashed, Users } from 'lucide-react';
+const LazyXiaozhuMarkdown = React.lazy(() => import('./pages/modules/XiaozhuMarkdown').then(m => ({ default: m.XiaozhuMarkdown })));
 
 import {
   AvatarDirectory, AssistantDrawer, Banner, TaskList, Button, IconButton, CommandPalette, Drawer, EmptyState, MistAppShell, MistPage, MistSidebarPresentation, MistTopbar, MistDensityContext, useHotkey, useToast,
@@ -39,7 +40,7 @@ import { MistReviewButton, MistReviewProvider, useOptionalMistReviews } from './
 import { mistMyWork, mistNavCounts, mistWorkModule, type MistWorkOptions } from './runtime/workQueue';
 import { workspaceSearchRecords } from './runtime/search';
 import { getAuthHeaders } from '../../../services/authHeaders';
-import { platformBusinessDate } from '../../../server/src/shared/mistPlatform';
+import { mistBusinessDate as platformBusinessDate } from '../../../server/src/shared/mistBusinessClock';
 import { visibleMistNotifications, mistDailyDigest } from './runtime/notificationPreferences';
 import { NotificationCenter, NotificationToast } from './runtime/NotificationCenter';
 import { canPlayNotificationSound, playNotificationSound } from '../../../services/uiSoundService';
@@ -297,21 +298,44 @@ function AppInner({ theme, locale, toggleTheme }: WorkspaceProps) {
   const density = useDevice('density');
   const report = (failure: unknown) => toast(failure instanceof Error ? failure.message : '操作未完成', 'bad');
   const routeBase=route.view.split('/')[0];
-  const currentAiSource=route.id&&routeBase==='orders'&&canOrders&&session.hasPermission('orders:read')
-    ?state?.orders.find(row=>row.id===route.id)
-      ?{id:'orders:'+route.id,label:state.orders.find(row=>row.id===route.id)!.code,view:'orders/detail',entityId:route.id}:null
-    :route.id&&routeBase==='invoices'&&session.hasPermission('invoices:read')
-      ?state?.invoices.find(row=>row.id===route.id)
-        ?{id:'invoices:'+route.id,label:state.invoices.find(row=>row.id===route.id)!.code,view:'invoices',entityId:route.id}:null
-      :route.id&&routeBase==='risks'&&session.hasPermission('risk:read')
-        ?state?.platform?.risks.find(row=>row.id===route.id)
-          ?{id:'risks:'+route.id,label:state.platform.risks.find(row=>row.id===route.id)!.title,view:'risks',entityId:route.id}:null
-        :null;
+  const currentAiSource=(() => {
+    if (!route.id || !state) return null;
+    if (routeBase === 'orders' && canOrders && session.hasPermission('orders:read')) {
+      const row = state.orders.find(item => item.id === route.id);
+      return row ? { id: 'orders:' + row.id, label: row.code, view: 'orders/detail', entityId: row.id } : null;
+    }
+    if (routeBase === 'invoices' && session.hasPermission('invoices:read')) {
+      const row = state.invoices.find(item => item.id === route.id);
+      return row ? { id: 'invoices:' + row.id, label: row.code, view: 'invoices', entityId: row.id } : null;
+    }
+    if (routeBase === 'risks' && session.hasPermission('risk:read')) {
+      const row = state.platform?.risks.find(item => item.id === route.id);
+      return row ? { id: 'risks:' + row.id, label: row.title, view: 'risks', entityId: row.id } : null;
+    }
+    if (routeBase === 'crm' && canCustomers && session.hasPermission('relations:read')) {
+      const row = state.customers.find(item => item.id === route.id);
+      return row ? { id: 'customers:' + row.id, label: row.name, view: 'crm', entityId: row.id } : null;
+    }
+    if (routeBase === 'procurement' && session.canAccessView('procurement' as View) && session.hasPermission('procurement:read')) {
+      const row = state.fulfillment?.purchases.find(item => item.id === route.id);
+      return row ? { id: 'purchases:' + row.id, label: row.code, view: 'procurement', entityId: row.id } : null;
+    }
+    if (routeBase === 'shipments' && session.canAccessView('shipments' as View) && session.hasPermission('shipments:read')) {
+      const row = state.fulfillment?.shipments.find(item => item.id === route.id);
+      return row ? { id: 'shipments:' + row.id, label: row.code, view: 'shipments', entityId: row.id } : null;
+    }
+    if (route.view === 'development/detail' && canDevelopment && session.hasPermission('products:read')) {
+      const row = state.devs.find(item => item.id === route.id);
+      return row ? { id: 'developments:' + row.id, label: `${row.code} ${row.name}`.trim(), view: 'development/detail', entityId: row.id } : null;
+    }
+    return null;
+  })();
+  const drawerRecordIndex = React.useMemo(() => recordIndex(state), [state]);
   const overview = (): ChatMessage => {
     if (!state) return {role:'assistant',content:'公司数据尚未读取，请稍后再试。'};
     const visibleDevs=canDevelopment?state.devs:[],visibleOrders=canOrders?state.orders:[],visibleTasks=state.tasks.filter(t=>session.canAccessView(t.target.view.split('/')[0] as View));
     const devs=visibleDevs.filter(d=>d.stage<4).slice(0,4),late=(canProduction?state.productions:[]).filter(p=>!p.closed&&p.col!=='done'&&p.due<platformBusinessDate(businessNow()));
-    return {role:'assistant',content:<div><p>{uiText("当前公司有 ")}{visibleDevs.length}{uiText(" 个可见开发案、")}{visibleOrders.length}{uiText(" 张订单；")}{visibleTasks.filter(t=>!t.done).length}{uiText(" 项待办未完成，")}{late.length}{uiText(" 项生产已过交期。")}</p>{devs.map(d=><p key={d.id}><Button variant="quiet" onClick={()=>go('development/detail',d.id,{versionId:d.currentVersionId||undefined})}>{d.code} · {d.name} · {d.state}</Button></p>)}</div>,sources:[state.settings.workspaceName || '当前公司'],actions:<>{currentAiSource?<Button aria-pressed={aiUseRouteSource} disabled={aiBusy} onClick={()=>setAiUseRouteSource(value=>!value)}>{uiText(aiUseRouteSource?'取消引用：':'引用当前来源：')}{uiText(currentAiSource.label)}</Button>:null}</>};
+    return {role:'assistant',content:<div><p>{uiText("当前公司有 ")}{visibleDevs.length}{uiText(" 个可见开发案、")}{visibleOrders.length}{uiText(" 张订单；")}{visibleTasks.filter(t=>!t.done).length}{uiText(" 项待办未完成，")}{late.length}{uiText(" 项生产已过交期。")}</p>{devs.map(d=><p key={d.id}><Button variant="quiet" onClick={()=>{setAI(false);go('development/detail',d.id,{versionId:d.currentVersionId||undefined});}}>{d.code} · {d.name} · {d.state}</Button></p>)}</div>,sources:[state.settings.workspaceName || '当前公司'],actions:<>{currentAiSource?<Button aria-pressed={aiUseRouteSource} disabled={aiBusy} onClick={()=>setAiUseRouteSource(value=>!value)}>{uiText(aiUseRouteSource?'取消引用：':'引用当前来源：')}{uiText(currentAiSource.label)}</Button>:null}</>};
   };
   const send = async (question:string,retrySources?:string[]) => {
     const content=question.trim();if(!content)return;
@@ -332,7 +356,7 @@ function AppInner({ theme, locale, toggleTheme }: WorkspaceProps) {
       if(result?.mode!=='read_only'||typeof result.text!=='string'||!result.text.trim()||!Number.isSafeInteger(result.revision)||!Array.isArray(result.sources)||result.sources.some((source:any)=>!source||(sourceIds.length>0&&!sourceIds.includes(source.id))||typeof source.label!=='string'||typeof source.entityId!=='string'||!viewPrefix[source.view]||source.id!==viewPrefix[source.view]+':'+source.entityId))throw new Error('助手响应格式无效，请重试');
       if(!available()||aiRun.current!==token)return;
       aiHistory.current=[...aiHistory.current,{role:'user',content},{role:'assistant',content:result.text}];
-      setMsgs(items=>[...items,{role:'assistant',content:<><XiaozhuMarkdown text={result.text} index={[]} onOpen={(view,id,target)=>go(view,id,target)}/>{result.truncated&&<p className="mist-note">{uiText("回复过长，已截断；可缩小问题范围继续询问。")}</p>}</>,actions:<>{result.sources.map((source:any)=><Button key={source.id} variant="quiet" onClick={()=>go(source.view,source.entityId)}>{uiText(source.label)}</Button>)}</>}]);
+      setMsgs(items=>[...items,{role:'assistant',content:<><React.Suspense fallback={<p>{result.text}</p>}><LazyXiaozhuMarkdown text={result.text} index={drawerRecordIndex} onOpen={(view,id,target)=>{setAI(false);go(view,id,target);}}/></React.Suspense>{result.truncated&&<p className="mist-note">{uiText("回复过长，已截断；可缩小问题范围继续询问。")}</p>}</>,actions:<>{result.sources.map((source:any)=><Button key={source.id} variant="quiet" onClick={()=>{setAI(false);go(source.view,source.entityId);}}>{uiText(source.label)}</Button>)}</>}]);
     }catch(error){if(available()&&aiRun.current===token&&!(error instanceof Error&&error.name==='AbortError'))setMsgs(items=>[...items,errorMessage(error instanceof Error?error.message:'模型服务暂不可用，请重试')]);}
     finally{if(available()&&aiRun.current===token){aiRun.current=null;aiController.current=null;setAiBusy(false);}}
   };

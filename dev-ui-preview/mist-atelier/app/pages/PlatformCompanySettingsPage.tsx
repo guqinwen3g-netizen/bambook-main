@@ -1,5 +1,6 @@
 import React from 'react';
-import { createMistState, type MistCommand, type MistWorkspaceEnvelope } from '../../../../server/src/shared/mistWorkspace';
+import { createEmptyMistStateShell } from '../../../../server/src/shared/mistWorkspacePure';
+import type { MistCommand, MistWorkspaceEnvelope } from '../../../../server/src/shared/mistWorkspace';
 import type { CompanySettingsSnapshot } from '../../../../server/src/platform/companySettings';
 import { platformAdminApi } from '../runtime/platformAdmin';
 import { useMistSession } from '../runtime/auth';
@@ -40,7 +41,7 @@ export function PlatformCompanySettingsPage() {
   };
   const state = React.useMemo(() => {
     if (!active) return null;
-    const empty = createMistState({ id: () => crypto.randomUUID(), now: new Date().toISOString(), actorName: session.user?.displayName ?? '', can: () => false }, 'empty');
+    const empty = createEmptyMistStateShell(session.user?.displayName ?? '');
     empty.settings = { ...empty.settings, ...active.settings }; empty.events = active.events;
     return empty;
   }, [active, session.user?.displayName]);

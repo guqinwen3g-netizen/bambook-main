@@ -1,6 +1,5 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { motion } from 'framer-motion';
 import { BambookBrandMark } from '../brand/BambookBrandMark';
 
 export type AuthEntrancePhase = 'opening' | 'handoff' | 'done';
@@ -47,17 +46,18 @@ export default function AuthBrandEntrance({ onPhase, ready = true, dock = true }
     media.addEventListener('change', quiet);
     return () => { ended = true; clearTimeout(handoff); clearTimeout(done); window.removeEventListener('resize', end); document.removeEventListener('visibilitychange', hidden); media.removeEventListener('change', quiet); };
   }, [onPhase, playbackReady]);
+  const handoffScale = typeof window !== 'undefined' ? Math.hypot(window.innerWidth, window.innerHeight) / 140 : 12;
+  const breathStyle = { '--bds-handoff-scale': String(handoffScale) } as React.CSSProperties;
   return createPortal(<div className="bds-auth-entrance-anchor" role={phase !== 'done' ? 'status' : undefined} aria-label={phase !== 'done' ? '正在启动 Bambook' : undefined}>
-    {phase !== 'done' && <div className="bds-auth-entrance" data-phase={phase}>
-      <motion.div className="bds-auth-entrance__curtain" initial={{ opacity: 1 }} animate={{ opacity: phase === 'handoff' ? 0 : 1 }} transition={{ delay: phase === 'handoff' ? 1.25 : 0, duration: .9 }} />
-      {!quietMode && <motion.div className="bds-auth-entrance__mark" data-destination={dock ? 'login' : 'workspace'}
-        initial={{ opacity: 1 }} animate={{ opacity: phase === 'handoff' ? 0 : 1 }} transition={{ delay: 1.4, duration: .75 }}>
-        <motion.div className="bds-auth-entrance__breath" initial={{ scale: .74 }} animate={{ scale: !playbackReady ? .74 : phase === 'handoff' ? Math.hypot(window.innerWidth, window.innerHeight) / 140 : 1 }} transition={phase === 'handoff' ? { delay: 1.2, duration: .95, ease: [.65, 0, .35, 1] } : { type: 'spring', stiffness: 65, damping: 12, mass: 1.2 }}>
-        <div className="bds-auth-entrance__line">
-          <BambookBrandMark size={220} form="strands" motion="construct" state="starting" paused={!playbackReady} settleToSolid label="Bambook 六叶轻扣" />
+    {phase !== 'done' && <div className="bds-auth-entrance" data-phase={phase} data-playback={playbackReady ? 'ready' : 'idle'}>
+      <div className="bds-auth-entrance__curtain" />
+      {!quietMode && <div className="bds-auth-entrance__mark" data-destination={dock ? 'login' : 'workspace'}>
+        <div className="bds-auth-entrance__breath" style={breathStyle}>
+          <div className="bds-auth-entrance__line">
+            <BambookBrandMark size={220} form="strands" motion="construct" state="starting" paused={!playbackReady} settleToSolid label="Bambook 六叶轻扣" />
+          </div>
         </div>
-        </motion.div>
-      </motion.div>}
+      </div>}
     </div>}
   </div>, document.body);
 }

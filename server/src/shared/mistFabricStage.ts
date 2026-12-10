@@ -5,9 +5,10 @@
  * Input = greige the order owner counted as accepted at the dyer; output = processed fabric returned on the contract.
  * Actual loss = (input − output) ÷ input. These are read facts only: no stock, cost or payable is created here.
  */
-import { MistCommandError, type MistState } from './mistWorkspace';
+import { MistCommandError } from './mistWorkspacePure';
+import type { MistState } from './mistWorkspace';
 import type { FulfillmentPurchase } from './mistFulfillment';
-import { deliveryContractId, isFabricStageMaterial, isFabricStageSource, materialDeliveryRows } from './mistInternalFabric';
+import { deliveryContractId, isFabricStageMaterial, isFabricStageSource, materialDeliveryRows } from './mistInternalFabricRead';
 
 /** intermediate: this processing step (e.g. weaving or dyeing before finishing) hands its output to the next processing contract. */
 /** deliverTo: the processing supplier (dyer, finisher) that receives this greige or intermediate output (sup1). */

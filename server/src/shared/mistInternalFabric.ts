@@ -1,16 +1,56 @@
 /** Internal garment supply plans. All facts live in the current Mist workspace. */
-import { MistCommandError, type MistContext, type MistState, type MistOrder, type MistOrderLine, type MistCommandResult } from './mistWorkspace';
+import { MistCommandError } from './mistWorkspacePure';
+import type { MistContext, MistState, MistOrder, MistOrderLine, MistCommandResult } from './mistWorkspace';
 import { resolveMember } from './mistAccounts';
 import { assertOrderApproved, assertOrderWritable, type OrderGovernanceInput, type OrderGovernanceLine } from './mistOrderGovernance';
 import { assertOrderLineOpen } from './mistOrderClosure';
+import {
+  deliveryContractId,
+  hasMaterialAtFactory,
+  internalFabricDeliveryState,
+  isFabricIntermediateProcessing,
+  isFabricStageMaterial,
+  isFabricStageSource,
+  materialDeliveryRequired,
+  materialDeliveryRows,
+  materialIssueReturnTotals,
+  materialReceiverIds,
+  metresMinor,
+  metresText,
+  normalizeInternalMetres,
+  quantityMinor,
+  type CmtIncludedItem,
+  type GarmentFulfillmentFields,
+  type GarmentFulfillmentMode,
+  type InternalSupply,
+  type MaterialDeliveryLink,
+  type MaterialDeliveryRow,
+  type MaterialReceivingCheck,
+  type MistMaterialKind,
+} from './mistInternalFabricRead';
+export {
+  deliveryContractId,
+  hasMaterialAtFactory,
+  internalFabricDeliveryState,
+  isFabricIntermediateProcessing,
+  isFabricStageMaterial,
+  isFabricStageSource,
+  materialDeliveryRequired,
+  materialDeliveryRows,
+  materialIssueReturnTotals,
+  materialReceiverIds,
+  normalizeInternalMetres,
+  type CmtIncludedItem,
+  type GarmentFulfillmentFields,
+  type GarmentFulfillmentMode,
+  type InternalSupply,
+  type MaterialDeliveryLink,
+  type MaterialDeliveryRow,
+  type MaterialReceivingCheck,
+  type MistMaterialKind,
+} from './mistInternalFabricRead';
 import { materialDeliveryQualityBlocker } from './mistFulfillment';
 
-export type GarmentFulfillmentMode = 'cmt' | 'trims_cmt' | 'full_package';
-export type CmtIncludedItem = 'trims' | 'packaging';
-export type MistMaterialKind = 'fabric' | 'greige' | 'trims' | 'packaging' | 'other';
-export type GarmentFulfillmentFields = { fulfillmentMode?: GarmentFulfillmentMode; cmtIncludedItems?: CmtIncludedItem[] };
-/** ord39: markupPercent is the fabric group's agreed profit on internal supply (internal price = cost × (1 + markup)); absent = at cost. */
-export type InternalSupply = { group: 'garment'; receiverId: string; markupPercent?: number };
 export type InternalFabricContext = Pick<MistContext, 'members' | 'actorId' | 'actorName'>;
 type AllocationFact = { fabricOrderId: string; fabricLineId: string; metres: string; status: 'active' | 'cancelled'; revision: number; updatedAt: string; updatedBy: string; updatedByName: string };
 type InternalShortClosure = { quantity:string; accepted:string; reason:string; at:string; actorId:string; actor:string };
@@ -20,42 +60,12 @@ export type InternalFabricCommand =
   | { type: 'order.fabric.cancel'; payload: { id: string; expectedRevision: number } }
   | { type: 'order.fabric.shortClose'; payload: { id:string; expectedRevision:number; reason:string } };
 export type InternalFabricCandidate = { fabricOrderId: string; fabricLineId: string; orderCode: string; lineName: string; quantity: string; allocated: string; remaining: string };
-/** A physical delivery keeps its destination and allocation revision even when master data changes later. */
-export type MaterialDeliveryLink = {
-  /** Receiving production branch. Absent when the receiver is an intermediate fabric processing contract (see contractId). */
-  productionId?: string;
-  /** Receiving intermediate fabric processing contract, which has no production branch of its own. */
-  contractId?: string;
-  orderId: string; lineId: string; supplierId: string; supplier: string;
-  receiverId: string; receiver: string; allocationId?: string; allocationRevision?: number;
-  sourceQcReportIds?: string[];
-  confirmation?: { at: string; actorId: string; actor: string; evidence: string };
-  /** Added only when the receiver first counts a direct delivery; legacy confirmations stay unchanged. */
-  sentQuantity?: string;
-  receivingChecks?: MaterialReceivingCheck[];
-};
-export type MaterialReceivingCheck = { id: string; acceptedQuantity: string; rejectedQuantity: string; previousQuantity: string; previousRejected: string; at: string; actorId: string; actor: string; evidence: string };
-export type MaterialDeliveryRow = { id: string; kind: 'issue' | 'direct'; purchaseId: string; sourcePurchaseCode?:string; fileIds?:string[]; quantity: string; outstanding: string; accepted: string; rejected: string; pending: string; returned: string; unit: string; at: string; location: string; evidence: string; delivery: MaterialDeliveryLink };
 export const GARMENT_FULFILLMENT_LABELS: Record<GarmentFulfillmentMode, string> = { cmt: '纯 CMT', trims_cmt: '辅料 + CMT', full_package: '全包' };
 export const CMT_INCLUDED_ITEM_LABELS: Record<CmtIncludedItem, string> = { trims: '辅料', packaging: '包装' };
 export const MATERIAL_KIND_LABELS: Record<MistMaterialKind, string> = { fabric: '面料', greige: '坯布 / 纱线', trims: '辅料', packaging: '包装', other: '其他原料' };
 const fail = (message: string, code = 'PRECONDITION'): never => { throw new MistCommandError(code, message, code === 'FORBIDDEN' ? 403 : 422); };
 const identity = (value: unknown, label: string): string => typeof value === 'string' && value.trim() === value && value.length > 0 && value.length <= 200 ? value : fail(`请选择${label}`, 'VALIDATION');
 function revision(value: unknown) { if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) fail('分配版本无效', 'VALIDATION'); return value as number; }
-function metresMinor(value: unknown): bigint {
-  if ((typeof value !== 'string' && typeof value !== 'number') || !/^\d{1,14}(?:\.\d{1,4})?$/.test(String(value))) fail('米数须为正数，最多四位小数', 'VALIDATION');
-  const [whole, decimal = ''] = String(value).split('.');
-  const result = BigInt(whole) * BigInt(10000) + BigInt(decimal.padEnd(4, '0'));
-  if (result <= BigInt(0)) fail('米数须大于零', 'VALIDATION');
-  return result;
-}
-function metresText(value: bigint): string { const fraction = String(value % BigInt(10000)).padStart(4, '0').replace(/0+$/, ''); return String(value / BigInt(10000)) + (fraction ? '.' + fraction : ''); }
-export function normalizeInternalMetres(value: unknown): string { return metresText(metresMinor(value)); }
-function quantityMinor(value: unknown): bigint {
-  if ((typeof value !== 'string' && typeof value !== 'number') || !/^\d{1,14}(?:\.\d{1,4})?$/.test(String(value))) fail('数量须为非负数，最多四位小数', 'VALIDATION');
-  const [whole, decimal = ''] = String(value).split('.');
-  return BigInt(whole) * BigInt(10000) + BigInt(decimal.padEnd(4, '0'));
-}
 export function effectiveInternalMetres(row: MistInternalFabricAllocation): string {
   const effective=metresMinor(row.metres)-quantityMinor(row.shortClosure?.quantity || 0);
   if(effective<BigInt(0)) fail('短结数量超过原分配');
@@ -265,73 +275,7 @@ export function applyInternalFabricCommand(root: MistState, command: InternalFab
   return { id: saved.id, orderId: target.order.id, lineId: target.line.id, revision: saved.revision };
 }
 
-/** Read the frozen return split; old returns without one retain their rejected-first interpretation. */
-export function materialIssueReturnTotals(root: MistState, issueId: string): { returned: string; rejectedReturned: string } {
-  const issue = root.fulfillment.stockMovements.find(row => row.id === issueId && row.kind === 'issue');
-  const returns = root.fulfillment.stockMovements.filter(row => row.kind === 'return' && row.issueId === issueId);
-  const returned = returns.reduce((sum, row) => sum + quantityMinor(row.quantity), BigInt(0));
-  const frozenRejected = returns.reduce((sum, row) => sum + quantityMinor(row.quarantinedQuantity ?? 0), BigInt(0));
-  const legacy = returns.filter(row => row.quarantinedQuantity === undefined).reduce((sum, row) => sum + quantityMinor(row.quantity), BigInt(0));
-  const rejected = (issue?.materialDelivery?.receivingChecks || []).reduce((sum, check) => sum + quantityMinor(check.rejectedQuantity), BigInt(0));
-  const remaining = rejected > frozenRejected ? rejected - frozenRejected : BigInt(0);
-  return { returned: metresText(returned), rejectedReturned: metresText(frozenRejected + (legacy < remaining ? legacy : remaining)) };
-}
-
-/** Actual issues/receipts, never planned allocations, are the physical and cost-transfer evidence. */
-export function materialDeliveryRows(root: MistState): MaterialDeliveryRow[] {
-  const f = root.fulfillment, result: MaterialDeliveryRow[] = [];
-  for (const m of f.stockMovements.filter(m => m.kind === 'issue' && m.materialDelivery)) {
-    const stock = f.stock.find(stock => stock.id === m.stockId); if (!stock?.purchaseId) continue;
-    const totals = materialIssueReturnTotals(root, m.id), returned = quantityMinor(totals.returned);
-    const left = metresMinor(m.quantity) - returned;
-    const outstanding = metresText(left > BigInt(0) ? left : BigInt(0));
-    const checks = m.materialDelivery!.receivingChecks || [];
-    const checkedAccepted = checks.reduce((sum, check) => sum + quantityMinor(check.acceptedQuantity), BigInt(0));
-    const checkedRejected = checks.reduce((sum, check) => sum + quantityMinor(check.rejectedQuantity), BigInt(0));
-    // A later rejection must not turn an earlier accepted surplus return into rejected goods.
-    const acceptedReturned = returned - quantityMinor(totals.rejectedReturned);
-    const accepted = checks.length ? checkedAccepted - acceptedReturned : m.materialDelivery!.confirmation ? left : BigInt(0);
-    const pending = checks.length ? metresMinor(m.quantity) - checkedAccepted - checkedRejected : m.materialDelivery!.confirmation ? BigInt(0) : left;
-    result.push({ id: m.id, kind: 'issue', purchaseId: stock.purchaseId, quantity: normalizeInternalMetres(m.quantity), outstanding, accepted: metresText(accepted > BigInt(0) ? accepted : BigInt(0)), rejected: metresText(checkedRejected), pending: metresText(pending), returned: metresText(returned), unit: stock.unit, at: m.at, location: m.location, evidence: m.note, delivery: m.materialDelivery! });
-  }
-  for (const r of f.receipts.filter(r => !r.reversed && r.materialDelivery && (r.quantity > 0 || r.materialDelivery.sentQuantity))) {
-    const p = f.purchases.find(p => p.id === r.purchaseId); if (!p) continue;
-    const delivery = r.materialDelivery!, checks = delivery.receivingChecks || [], quantity = quantityMinor(delivery.sentQuantity ?? r.quantity);
-    const rejected = checks.reduce((sum, check) => sum + quantityMinor(check.rejectedQuantity), BigInt(0));
-    const accepted = checks.length ? checks.reduce((sum, check) => sum + quantityMinor(check.acceptedQuantity), BigInt(0)) : delivery.confirmation ? quantity : BigInt(0);
-    // Sender-side rejection never reached the receiver. Allocate physical returns to that pool first.
-    const senderRejected = quantityMinor(r.rejected || 0) - rejected;
-    const allReturned = (r.returns || []).filter(row => !row.reversed).reduce((sum, row) => sum + quantityMinor(row.quantity), BigInt(0));
-    const receiverReturned = allReturned > senderRejected ? allReturned - senderRejected : BigInt(0);
-    const returned = receiverReturned < rejected ? receiverReturned : rejected;
-    result.push({ id: r.id, kind: 'direct', purchaseId: p.id, ...(r.fileIds?.length?{fileIds:[...r.fileIds]}:{}), quantity: metresText(quantity), outstanding: metresText(quantity - returned), accepted: metresText(accepted), rejected: metresText(rejected), pending: metresText(quantity - accepted - rejected), returned: metresText(returned), unit: p.unit, at: r.date, location: r.location, evidence: r.evidence, delivery });
-  }
-  return result;
-}
-export function internalFabricDeliveryState(root: MistState, orderId: string): '已交接' | '部分交接' | '待接收' | undefined {
-  const rows = materialDeliveryRows(root).filter(row => row.delivery.allocationId && root.fulfillment.purchases.find(p => p.id === row.purchaseId)?.orderId === orderId && row.outstanding !== '0');
-  if (!rows.length) return;
-  const lines = root.orderLines.filter(l => l.orderId === orderId);
-  if (lines.length && lines.every(line => rows.filter(row => root.fulfillment.purchases.find(p => p.id === row.purchaseId)?.lineId === line.id).reduce((sum, row) => sum + quantityMinor(row.accepted), BigInt(0)) >= metresMinor(line.qty))) return '已交接';
-  return rows.some(row => row.accepted !== '0') ? '部分交接' : '待接收';
-}
-/** The processing contract that received this physical handover. */
-export function deliveryContractId(root: MistState, delivery: Pick<MaterialDeliveryLink, 'productionId' | 'contractId'>): string | undefined {
-  return delivery.contractId ?? root.productions.find(branch => branch.id === delivery.productionId)?.sourcePurchaseId;
-}
-export const hasMaterialAtFactory = (root: MistState, purchaseId: string): boolean =>
-  materialDeliveryRows(root).some(row => row.outstanding !== '0' && deliveryContractId(root, row.delivery) === purchaseId);
-/** Greige or yarn bought for a fabric item feeds that item's own processing contract (weaving, dyeing, finishing). */
-export const isFabricStageMaterial = (p: Pick<FulfillmentPurchaseLike, 'domain' | 'kind' | 'materialKind'> | undefined): boolean => p?.domain === 'fabric' && p.kind === 'material' && p.materialKind === 'greige';
-/** An intermediate fabric processing contract hands its output to the next processing contract of the same item; it has no production branch. */
-export const isFabricIntermediateProcessing = (p: Pick<FulfillmentPurchaseLike, 'domain' | 'kind' | 'stageTerms'> | undefined): boolean => p?.domain === 'fabric' && p.kind === 'processing' && p.stageTerms?.intermediate === true;
-/** Physical goods that move along a fabric item's own process chain. */
-export const isFabricStageSource = (p: FulfillmentPurchaseLike | undefined): boolean => isFabricStageMaterial(p) || isFabricIntermediateProcessing(p);
 type FulfillmentPurchaseLike = MistState['fulfillment']['purchases'][number];
-export function materialDeliveryRequired(root: MistState, purchaseId: string): boolean {
-  const p = root.fulfillment.purchases.find(p => p.id === purchaseId), o = root.orders.find(o => o.id === p?.orderId);
-  return !!o?.governance?.contract.internalSupply || p?.domain === 'garment' && p.kind === 'material' || isFabricStageSource(p);
-}
 /** Target select value for an intermediate contract; production branches use their own id. */
 export const CONTRACT_TARGET_PREFIX = 'contract:';
 const readyProcessing = (c: FulfillmentPurchaseLike | undefined) => c?.kind === 'processing' && c.state === 'approved' && !!c.offlineSend && !!c.supplierConfirmation;
@@ -468,14 +412,6 @@ export function assertMaterialReturnReversal(root: MistState, receiptId: string,
   if (used + restored > metresMinor(allocation.metres)) return fail('冲回退换将超过面料分配数量，请先核对后续补发');
 }
 /** Current accountable owners may receive after a recorded staff handover; the original delivery identity stays frozen. */
-export function materialReceiverIds(root: MistState, row: MaterialDeliveryRow): string[] {
-  const target = root.orders.find(o => o.id === row.delivery.orderId), purchase = root.fulfillment.purchases.find(p => p.id === row.purchaseId);
-  const source = root.orders.find(o => o.id === purchase?.orderId);
-  // Greige at the next mill is counted for the fabric owner; the garment receiver only takes finished internal fabric.
-  if (isFabricStageSource(purchase)) return target?.ownerId ? [target.ownerId] : [];
-  return [...new Set([target?.ownerId, source?.governance?.contract.internalSupply?.receiverId].filter((id): id is string => !!id))];
-}
-
 /** Preserve every cent across the source's remaining material and all confirmed destination orders. */
 export type InternalFabricCostBasis={purchaseId:string;weights:Array<{orderId:string;weight:string}>};
 const bigGcd = (a: bigint, b: bigint): bigint => b === BigInt(0) ? a : bigGcd(b, a % b);

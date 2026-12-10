@@ -5,7 +5,8 @@
  * 是否为本公司有效成员、属于哪个业务组，由服务端按本次执行时的成员目录（context.members）判断，
  * 命令 payload 只能提交账号 ID，不能提交或改写显示名。目录缺失时一律拒绝（失败关闭）。
  */
-import { MistCommandError, type MistContext, type MistState } from './mistWorkspace';
+import { MistCommandError } from './mistWorkspacePure';
+import type { MistContext, MistState } from './mistWorkspace';
 
 export type MistBusinessGroup = 'fabric' | 'garment';
 export const MIST_BUSINESS_GROUPS: readonly MistBusinessGroup[] = ['fabric', 'garment'];

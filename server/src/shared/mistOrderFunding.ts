@@ -1,8 +1,8 @@
 import {claimRecoveryReceiptUsedMinor} from './mistClaimRecoveryReceipts';
-import {rebateReceiptUsedMinor} from './mistExportRebate';
 import { MIST_FINANCE_SCOPES } from './mistFinancePermissions';
 import { mistInvoiceCustomerId } from './mistOpeningBalance';
-import { MistCommandError, isRecognizedMistInvoice, mistAllocationReceiptMinor, mistMoneyMinor, type MistState, type MistContext, type MistCommandResult } from './mistWorkspace';
+import { MistCommandError, isRecognizedMistInvoice, mistAllocationReceiptMinor, mistMoneyMinor, rebateReceiptUsedMinor } from './mistWorkspacePure';
+import type { MistState, MistContext, MistCommandResult } from './mistWorkspace';
 
 export type OrderFundingAssignment = {
   id:string; receiptId:string; customerId:string; orderId:string|null; amount:number; currency:string;
