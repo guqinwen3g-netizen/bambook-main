@@ -100,7 +100,7 @@ export function createMistCompanyBaseline(base:MistContext,roster:MistCompanyRos
  state.members=memberDirectory(roster).filter(row=>!row.owner).map(row=>({userId:row.id,name:row.name,addedBy:roster.owner.id,addedByName:roster.owner.name,addedAt:base.now}));
  state.memberGroups=memberDirectory(roster).filter(row=>row.groups.length).map(row=>({userId:row.id,name:row.name,groups:row.groups,updatedAt:base.now,updatedBy:roster.owner.name}));
  state.reviewerIds=[roster.owner.id];
- run('company profile',{type:'settings.update',payload:{workspaceName:MIST_COMPANY_WORKSPACE_NAME,profileName:roster.owner.name,profileEmail:'shen.ji@mistweave-textile.com',companyProfile:{...MIST_COMPANY_PROFILE}}},owner);
+ run('company profile',{type:'settings.update',payload:{workspaceName:MIST_COMPANY_WORKSPACE_NAME,profileName:roster.owner.name,profileEmail:'shen.ji@mistweave-textile.com',companyProfile:{...MIST_COMPANY_PROFILE},bankChangeReason:'验收公司基线初始化收款银行信息'}},owner);
 
  const accountIds:Record<string,string>={};
  for(const row of [

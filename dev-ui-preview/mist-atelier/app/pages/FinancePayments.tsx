@@ -9,6 +9,7 @@ import { type MistState } from '../../../../server/src/shared/mistWorkspace';
 import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform';
 import { ADVANCE_INVOICE_REMIND_DAYS, backfillBillOptions, legacyPaymentPlanOptions, paymentPlanStageLabel, settlementAdvanceOpenMinor, settlementAdvancePaidMinor, settlementAdvanceRoomMinor, settlementHasLiveAdvance, type PayablesCommand, type PrepaymentPlanView, type SettlementView, type SupplierPaymentView } from '../../../../server/src/shared/mistPayables';
 import { DetailBlock } from './modules/pageKit';
+import { InlineReviewBar } from './InlineReviewBar';
 
 const money = (amount: number, currency: string) => `${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}`;
 const cents = (value: string) => { const n = Number(value); return value.trim() && Number.isFinite(n) ? Math.round(n * 100) : NaN; };
@@ -28,8 +29,10 @@ type Common = { state: MistState; busy: boolean; allowed: boolean; failure: stri
 export function SettlementAdvance({ state, settlement: st, busy, canRequest, onRequest }: { state: MistState; settlement: SettlementView; busy: boolean; canRequest: boolean; onRequest: () => void }) {
   if (st.state !== 'confirmed') return null;
   const room = settlementAdvanceRoomMinor(state, st.id) / 100, paid = settlementAdvancePaidMinor(state, st.id) / 100, open = settlementAdvanceOpenMinor(state, st.id) / 100;
+  const pendingAdvanceIds = (state.payables?.requests || []).filter(r => r.state === 'pending' && r.purpose === 'settlement' && r.settlementId === st.id).map(r => r.id);
   if (room <= 0 && paid <= 0 && !settlementHasLiveAdvance(state, st.id)) return null;
   return <DetailBlock title={uiText("不等票付款")}>
+    <InlineReviewBar entityIds={pendingAdvanceIds} kinds={['payment']} compact />
     <Facts items={[{ label: '不等票可申请', value: money(room, st.currency) }, ...(paid > 0 ? [{ label: '已先付 / 其中未收票', value: money(paid, st.currency) + ' / ' + money(open, st.currency) }] : [])]} />
     {open > 0 && <Banner variant="status" tone="warn" title={uiText("已付未收票")}>{uiText("供应商票据到后按本结算登记，先付款自动抵到票据；超过 ")}{ADVANCE_INVOICE_REMIND_DAYS}{uiText(" 天未收票会在应付汇总中提醒催票。")}</Banner>}
     {room > 0 && canRequest && <div className="mist-row"><Button size="sm" disabled={busy} onClick={onRequest}>{uiText("不等票申请付款")}</Button></div>}

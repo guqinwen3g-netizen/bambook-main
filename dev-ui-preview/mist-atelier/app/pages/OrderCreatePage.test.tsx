@@ -174,3 +174,28 @@ it('offers a path to create a customer when no customer can take an order',async
  await act(async()=>getByRole(host,'button',{name:'去建立客户'}).click());
  expect(go).toHaveBeenCalledWith('crm');
 });
+
+it('allows linking synced real customer confirmation emails, filters out example emails, prioritizes current customer and summarizes in review',async()=>{
+ store.state!.email.accounts.push(
+  {id:'acct-real',address:'sales@company.com',displayName:'业务邮箱',kind:'personal',ownerId:'sales',memberIds:[],ownerName:'业务员甲',memberNames:[],aliases:[],signature:'',connection:'connected',lastSyncAt:context.now,failedFolders:[],example:false},
+  {id:'acct-demo',address:'demo@example.com',displayName:'示例邮箱',kind:'shared',ownerName:'演示',memberNames:[],aliases:[],signature:'',connection:'example',lastSyncAt:null,failedFolders:[],example:true},
+ );
+ store.state!.email.messages.push(
+  {id:'mail-other-newer',accountId:'acct-real',folder:'inbox',threadId:'t1',from:{name:'Other Client',address:'other@other.com'},to:[],cc:[],subject:'Other Newer Mail',body:'',at:'2026-10-13T01:00:00Z',attachments:[],read:true,starred:false,important:false,category:{label:'客户',source:'rule',detail:''},extracted:[],links:[],followUpTaskIds:[],submissions:[],example:false},
+  {id:'mail-customer-po',accountId:'acct-real',folder:'inbox',threadId:'t2',from:{name:'Alice Client',address:'alice@client-a.com'},to:[],cc:[],subject:'PO-2026-EMAIL Confirmed',body:'',at:'2026-10-12T08:00:00Z',attachments:[],read:true,starred:false,important:false,category:{label:'客户',source:'rule',detail:''},extracted:[],links:[{kind:'customer',id:'customer-a'}],followUpTaskIds:[],submissions:[],example:false},
+  {id:'mail-example-1',accountId:'acct-demo',folder:'inbox',threadId:'t3',from:{name:'Demo',address:'demo@example.com'},to:[],cc:[],subject:'Example Demo Mail',body:'',at:'2026-10-13T02:00:00Z',attachments:[],read:true,starred:false,important:false,category:{label:'示例',source:'rule',detail:''},extracted:[],links:[],followUpTaskIds:[],submissions:[],example:true},
+ );
+ await enterLine('10','20');await next();
+ input('交期','2026-12-01');input('出运前累计收款（%）','0');
+ await act(async()=>getByRole(host,'button',{name:'关联已同步确认邮件'}).click());
+ const options=[...host.querySelectorAll<HTMLElement>('[data-confirmation-email-option]')].map(node=>node.getAttribute('data-confirmation-email-option'));
+ expect(options).toEqual(['mail-customer-po','mail-other-newer']);
+ expect(host.textContent).not.toContain('Example Demo Mail');
+ expect(host.textContent).toContain('本客户');
+ await act(async()=>getByRole(host,'checkbox',{name:'PO-2026-EMAIL Confirmed'}).click());
+ expect(host.textContent).toContain('已关联 1 封确认邮件');
+ await next();await next();
+ expect(host.textContent).toContain('PO-2026-EMAIL Confirmed');
+ await act(async()=>getByRole(host,'button',{name:'创建订单草稿'}).click());
+ expect(store.state!.orders[0].governance?.contract.confirmationEmailIds).toEqual(['mail-customer-po']);
+});

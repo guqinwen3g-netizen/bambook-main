@@ -18,7 +18,6 @@ import { CompanyProfileSection } from './CompanyProfileSection';
 import { AdminAccounts, AdminAuditLog, AdminRoles } from './modules/AdminAccounts';
 import { AdminApprovalAuthorities } from './modules/AdminApprovalAuthorities';
 import { LocalAdminPanel } from './modules/LocalAdminPanel';
-import { ExporterProfilePanel } from './modules/ExporterProfilePanel';
 import { CompanySealsSection } from './modules/CompanySeals';
 import {AgentIdentities} from './AgentIdentities';
 import { FailureNotice } from '../runtime/FailureNotice';
@@ -95,14 +94,14 @@ export function SettingsPage() {
   const saveCurrency=(defaultCurrency:string)=>{if(!settings)return;void save({companyProfile:{defaultCurrency}});};
   const notify = (key: keyof MistSettings['notifications'], value: boolean) => settings && void save({ notifications: { [key]: value } });
 
-  const local = !!session.localMode, scoped = !!session.user?.companyId, platformCompany = !!session.user?.platformCompany;
+  const local = !!session.localMode, platformCompany = !!session.user?.platformCompany;
   const manager = !local && (session.hasRole('owner', 'admin') || session.hasPermission('users:admin'));
   const settingsAccess = platformCompany || session.canAccessView(View.SystemSettings);
   const steps = ([
     manager && { id: 'accounts', label: '账号', icon: Users },
     manager && { id: 'jobs', label: '岗位与权限', icon: Briefcase },
     manager && { id: 'approvals', label: '审批资格', icon: Stamp },
-    settingsAccess && { id: 'profile', label: '公司资料', icon: Landmark },
+    settingsAccess && { id: 'profile', label: '公司资料与单据抬头', icon: Landmark },
     settingsAccess && !platformCompany && { id: 'seals', label: '印章', icon: Stamp },
     settingsAccess && !platformCompany && { id: 'access', label: '数据访问', icon: ShieldCheck },
     settingsAccess && !platformCompany && !local && session.hasPermission('hr:write') && { id: 'teams', label: '小组范围', icon: UsersRound },
@@ -153,7 +152,6 @@ export function SettingsPage() {
             <div hidden={sec !== 'profile'}><CompanyProfileSection member={member} active={sec === 'profile'} /></div>
             </>}
           </Card>}
-          {sec === 'profile' && manager && !scoped && !platformCompany && <ExporterProfilePanel />}
         </div>
       </div>}
     </MistPage>

@@ -50,7 +50,7 @@ import {assertOrderLineSource,type OrderLineSource} from './mistOrderSource';
 import {lineQuantityFromBreakdown,type OrderLineBreakdown} from './mistOrderBreakdown';
 import {isLineClosed} from './mistOrderClosure';
 import {quotationContract} from './mistTradeTerms';
-import {normalizeOrderLineNameEn,createOrderGovernance,applyOrderGovernanceCommand,orderGovernancePermission,getOrderGovernanceReviews,assertOrderApproved,assertOrderWritable,assertOrderNotTerminated,type OrderGovernanceFields,type OrderGovernanceCommand,type OrderGovernanceInput} from './mistOrderGovernance';
+import {normalizeOrderLineNameEn,createOrderGovernance,assertOrderConfirmationEmails,applyOrderGovernanceCommand,orderGovernancePermission,getOrderGovernanceReviews,assertOrderApproved,assertOrderWritable,assertOrderNotTerminated,type OrderGovernanceFields,type OrderGovernanceCommand,type OrderGovernanceInput} from './mistOrderGovernance';
 import {createOrderFundingState,applyOrderFundingCommand,orderFundingCommandPermission,assertOrderDepositCovered,assertOrderFundingIntegrity,assertOrderFundingAfterInvoiceRemoval,advanceBalances,type OrderFundingState,type OrderFundingCommand} from './mistOrderFunding';
 import {applyAgentProposalCommand,agentProposalCommandPermission,type AgentProposal,type AgentProposalCommand} from './mistAgentProposals';
 import type { AgentTaskCommand } from './mistAgentTasks';
@@ -351,6 +351,7 @@ export type MistCalendarEvent = { id: string; sourceTaskId?: string; title: stri
   participants?: Array<{ id: string; name: string }>; remindMinutes?: number; repeat?: { every: 'week' | 'month'; until: string } };
 export type MistCompanyProfile={legalName:string;englishName:string;address:string;englishAddress:string;registeredAddress?:string;registeredEnglishAddress?:string;phone:string;email:string;taxId:string;customsCode:string;bankName:string;bankAddress?:string;bankAccount:string;swift:string;defaultCurrency:string};
 export type MistSettings = { businessClock?: MistBusinessClock; companyProfile?:MistCompanyProfile; theme: 'light' | 'dark' | 'system'; density: 'compact' | 'default' | 'comfy'; reducedMotion: boolean; notifications: { qc: boolean; shipping: boolean; suggestions: boolean; digest: boolean }; workspaceName: string; profileName: string; profileEmail: string; locale: string; /** 仅演示公司：示例数据版本；客户端不可设置。 */ demoSeed?: { version: number; seededAt: string }; /** 开发 / 验收公司经营基线的内部版本；只由服务端种子写入。 */ companyBaseline?: { version: number; seededAt: string; dataset: string } };
+export type MistSettingsUpdatePayload = Partial<Omit<MistSettings,'companyProfile'|'businessClock'|'notifications'>> & { companyProfile?: Partial<MistCompanyProfile>; bankChangeReason?: string; notifications?: Partial<MistSettings['notifications']> };
 export type MistState = {
   internalFabricAllocations?: MistInternalFabricAllocation[];
   internalDeliveries?: InternalDelivery[];
@@ -484,7 +485,7 @@ export type MistCommand = GarmentMaterialCommand | GarmentTrimTaskCommand | Deve
   | { type: 'member.groups.set'; payload: { userId: string; groups: Array<'fabric' | 'garment'> } }
   | { type: 'contact.save'; payload: { id?: string; customerId: string; name: string; role: string; email: string; phone: string } }
   | { type: 'contact.delete'; payload: { id: string } }
-  | { type: 'settings.update'; payload: Partial<Omit<MistSettings,'companyProfile'|'businessClock'|'notifications'>> & { companyProfile?: Partial<MistCompanyProfile>; notifications?: Partial<MistSettings['notifications']> } }
+  | { type: 'settings.update'; payload: MistSettingsUpdatePayload }
   | { type: 'notification.read'; payload: { id: string } }
   | { type: 'notification.readAll'; payload: Record<string, never> }
   | { type: 'review.escalate'; payload: { reviewId: string; reason: string } }
@@ -993,6 +994,7 @@ function closeTakenOverHandoffs(state: MistState){
 /** Shared record creation; approved source producers must apply their own authorization separately. */
 export function createMistOrderRecords(state:MistState,p:MistOrderInput,context:MistContext):MistCommandResult{
       const governance=createOrderGovernance(context,p.governance);
+      assertOrderConfirmationEmails(state,governance.contract,context,new Set());
       const c=governance.contract.kind==='internal'?null:find(state.customers,p.customerId,'客户');if(c){const held=relationHoldReason(state,{customerId:c.id});if(held)throw new MistCommandError('PRECONDITION',held);}if(!['garment','fabric'].includes(p.type)||!Array.isArray(p.lines)||!p.lines.length||p.lines.length>200)throw new MistCommandError('VALIDATION','订单类型或条目无效');
       const orderOwner=resolveMember(context,p.ownerId,'订单负责人');
       governance.contract=normalizeInternalSupply(governance.contract,{type:p.type,ownerId:orderOwner.id},context);
@@ -1842,6 +1844,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       if(Object.prototype.hasOwnProperty.call(p,'businessClock'))throw new MistCommandError('VALIDATION','业务时钟不能由公司设置修改');
       const beforeSettings=JSON.stringify(state.settings);
       const patch=p;
+      let bankAudit:{fields:string[];reason:string}|null=null;
       if(patch.companyProfile!==undefined){
         const input=patch.companyProfile;if(!input||typeof input!=='object'||Array.isArray(input))throw new MistCommandError('VALIDATION','公司资料格式无效');
         const fields=['legalName','englishName','address','englishAddress','registeredAddress','registeredEnglishAddress','phone','email','taxId','customsCode','bankName','bankAddress','bankAccount','swift','defaultCurrency'] as const;
@@ -1849,7 +1852,20 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
         const previous=state.settings.companyProfile,value={} as MistCompanyProfile;for(const key of fields){if(['registeredAddress','registeredEnglishAddress','bankAddress'].includes(key)&&input[key]===undefined&&previous?.[key]===undefined)continue;value[key]=text(input[key]??previous?.[key]??'',key,false,500);}
         if(value.email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.email))throw new MistCommandError('VALIDATION','公司邮箱格式无效，请填写如 name@example.com 的完整地址');
         if(value.defaultCurrency&&!/^[A-Z]{3}$/.test(value.defaultCurrency))throw new MistCommandError('VALIDATION','币种须使用三位大写代码，如 USD、CNY、EUR');
+        const bankFieldLabels={bankName:'收款银行名称',bankAddress:'银行地址',bankAccount:'收款账号',swift:'SWIFT / BIC'} as const;
+        const bankKeys=['bankName','bankAddress','bankAccount','swift'] as const;
+        const changedBankFields=bankKeys.filter(key=>(value[key]??'')!==(previous?.[key]??''));
+        if(changedBankFields.length){
+          const rawReason=patch.bankChangeReason;
+          if(typeof rawReason!=='string'||!rawReason.trim())throw new MistCommandError('VALIDATION','修改银行信息须填写变更原因');
+          if(rawReason.trim().length>500)throw new MistCommandError('VALIDATION','银行信息变更原因不能超过500字');
+          bankAudit={fields:changedBankFields.map(key=>bankFieldLabels[key]),reason:rawReason.trim()};
+        }else if(patch.bankChangeReason!==undefined){
+          text(patch.bankChangeReason,'bankChangeReason',false,500);
+        }
         state.settings.companyProfile=value;
+      }else if(patch.bankChangeReason!==undefined){
+        text(patch.bankChangeReason,'bankChangeReason',false,500);
       }
       if(patch.theme!==undefined&&!['light','dark','system'].includes(patch.theme))throw new MistCommandError('VALIDATION','主题无效');
       if(patch.density!==undefined&&!['compact','default','comfy'].includes(patch.density))throw new MistCommandError('VALIDATION','密度无效');
@@ -1860,7 +1876,10 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       if(beforeSettings!==JSON.stringify(state.settings)){
         const names:Record<string,string>={companyProfile:'公司资料',workspaceName:'公司显示名称',profileName:'显示姓名',profileEmail:'显示邮箱',locale:'语言偏好',theme:'主题',density:'列表密度',reducedMotion:'动效',notifications:'通知偏好'};
         const changed=Object.keys(patch).filter(key=>names[key]).map(key=>names[key]);
-        if(changed.length)event(state,context,'settings','company','更新'+changed.join('、'));
+        if(changed.length){
+          const bankNote=bankAudit?`（银行信息变更：${bankAudit.fields.join('、')}；原因：${bankAudit.reason}）`:'';
+          event(state,context,'settings','company','更新'+changed.join('、')+bankNote);
+        }
       }
       result={};break;
     }

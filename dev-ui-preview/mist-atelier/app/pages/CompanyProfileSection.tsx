@@ -2,7 +2,7 @@ import { uiText, ui } from '../../../../services/interfaceLanguage';
 /** 公司资料：系统设置中的唯一维护入口，写入 settings.companyProfile；报价单、CI/PL 生成时读取当前值并冻结快照。 */
 import React from 'react';
 import { ArrowLeft, Copy, Save } from 'lucide-react';
-import { FormFooter, Banner, Button, Field, FormGrid, FormSection, Mono, TextInput, useToast } from '../../../../components/mist';
+import { FormFooter, Banner, Button, Field, FormGrid, FormSection, Mono, TextArea, TextInput, useToast } from '../../../../components/mist';
 import { apiService } from '../../../../services/apiService';
 import { getAuthApiBase } from '../../../../services/authService';
 import type { MistCompanyProfile } from '../../../../server/src/shared/mistWorkspace';
@@ -57,6 +57,7 @@ export const EMPTY_COMPANY: Required<MistCompanyProfile> = {
   legalName: '', englishName: '', address: '', englishAddress: '', registeredAddress: '', registeredEnglishAddress: '', phone: '', email: '',
   taxId: '', customsCode: '', bankName: '', bankAddress: '', bankAccount: '', swift: '', defaultCurrency: '',
 };
+export const BANK_PROFILE_KEYS: readonly CompanyProfileKey[] = ['bankName', 'bankAddress', 'bankAccount', 'swift'];
 const KEYS = Object.keys(EMPTY_COMPANY) as CompanyProfileKey[];
 const label = (key: CompanyProfileKey) => [...COMPANY_FIELDS, ...EXPORT_FIELDS].find(field => field.key === key)!.label;
 export const readCompanyProfile = (profile?: Partial<MistCompanyProfile>): Required<MistCompanyProfile> => ({ ...EMPTY_COMPANY, ...profile });
@@ -76,15 +77,17 @@ export function CompanyProfileSection({ member, active = true }: { member: boole
   const stored = workspace.state?.settings.companyProfile;
   const host = React.useRef<HTMLDivElement>(null), dirty = React.useRef(new Set<CompanyProfileKey>()), working = React.useRef(false), mounted = React.useRef(false);
   const [draft, setDraft] = React.useState(() => ({ scope, values: readCompanyProfile(stored) }));
-  const [problem, setProblem] = React.useState<{ key?: CompanyProfileKey; message: string } | null>(null), [busy, setBusy] = React.useState(false), [saved, setSaved] = React.useState(false);
+  const [bankChangeReason, setBankChangeReason] = React.useState('');
+  const [problem, setProblem] = React.useState<{ key?: CompanyProfileKey | 'bankChangeReason'; message: string } | null>(null), [busy, setBusy] = React.useState(false), [saved, setSaved] = React.useState(false);
   React.useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   // 切换账号或公司：丢弃草稿与错误，绝不把上一家公司的资料带入。
-  React.useEffect(() => { dirty.current.clear(); working.current = false; setBusy(false); setProblem(null); setSaved(false); setDraft({ scope, values: readCompanyProfile(workspace.state?.settings.companyProfile) }); }, [scope]);
+  React.useEffect(() => { dirty.current.clear(); working.current = false; setBusy(false); setProblem(null); setSaved(false); setBankChangeReason(''); setDraft({ scope, values: readCompanyProfile(workspace.state?.settings.companyProfile) }); }, [scope]);
   // 读回服务端最新值；只保留本公司内正在编辑的字段。
   React.useEffect(() => { setDraft(previous => { const values = readCompanyProfile(stored); if (previous.scope === scope) for (const key of dirty.current) values[key] = previous.values[key]; return { scope, values }; }); }, [stored, scope]);
   const values = draft.scope === scope ? draft.values : readCompanyProfile(stored);
   const locked = member || !workspace.state || workspace.loading || workspace.saving || !!workspace.pending || !!workspace.pendingCreate || busy;
   const empty = !KEYS.some(key => stored?.[key]?.trim());
+  const bankChanged = BANK_PROFILE_KEYS.some(key => values[key].trim() !== (stored?.[key] ?? ''));
   const returnId = nav?.route?.section === 'company' && nav.route.id ? nav.route.id : undefined;
   const edit = (key: CompanyProfileKey, value: string) => { dirty.current.add(key); setSaved(false); setProblem(current => current?.key === key || !current?.key ? null : current); setDraft(previous => ({ scope, values: { ...(previous.scope === scope ? previous.values : readCompanyProfile(stored)), [key]: value } })); };
   const save = async () => {
@@ -94,14 +97,27 @@ export function CompanyProfileSection({ member, active = true }: { member: boole
     if (invalid) { setProblem(invalid); const target = invalid.key && host.current?.querySelector<HTMLInputElement>(`input[aria-label="${label(invalid.key)}"]`); if (target) { target.focus(); target.scrollIntoView?.({ block: 'center' }); } return; }
     const changed = KEYS.filter(key => dirty.current.has(key) && normalized[key] !== (stored?.[key] ?? ''));
     if (!changed.length) { dirty.current.clear(); toast('公司资料没有改动'); return; }
+    const bankModified = BANK_PROFILE_KEYS.some(key => changed.includes(key));
+    const trimmedReason = bankChangeReason.trim();
+    if (bankModified && !trimmedReason) {
+      setProblem({ key: 'bankChangeReason', message: '修改银行信息须填写变更原因' });
+      const target = host.current?.querySelector<HTMLTextAreaElement>('textarea[aria-label="银行信息变更原因"]');
+      if (target) { target.focus(); target.scrollIntoView?.({ block: 'center' }); }
+      return;
+    }
+    if (bankModified && trimmedReason.length > 500) {
+      setProblem({ key: 'bankChangeReason', message: '银行信息变更原因不能超过500字' });
+      return;
+    }
     // 只提交改动的字段；服务端按字段合并，未提交的字段保持原值。
     const companyProfile = Object.fromEntries(changed.map(key => [key, normalized[key]])) as Partial<MistCompanyProfile>;
     const bound = scope; working.current = true; setBusy(true); setProblem(null);
     try {
-      await workspace.run({ type: 'settings.update', payload: { companyProfile } });
+      await workspace.run({ type: 'settings.update', payload: { companyProfile, ...(bankModified ? { bankChangeReason: trimmedReason } : {}) } });
       if (!mounted.current || activeScope.current !== bound) return;
       for (const key of changed) dirty.current.delete(key);
       setDraft(previous => ({ scope: bound, values: { ...previous.values, ...companyProfile } }));
+      if (bankModified) setBankChangeReason('');
       setSaved(true); toast('公司资料已保存');
     } catch (failure) {
       // 保存失败保留草稿（dirty 不清），用户可修正后重试。
@@ -116,17 +132,32 @@ export function CompanyProfileSection({ member, active = true }: { member: boole
   const notices = empty || !stored?.legalName?.trim() || (problem && !problem.key);
   return <div data-company-profile ref={host}>
     <CompanyJoinCode />
-    <FormSection title={uiText("公司资料")}>
+    <FormSection title={uiText("公司资料与单据抬头")} description={uiText("作用于报价单、采购合同、CI/PL 等对外单据")}>
       {notices && <div className="mist-col" style={{ gap: 12, marginBottom: 16 }}>
       {member && empty && <Banner tone="neutral" title={uiText("公司资料待补全")}>{uiText("请联系管理员")}</Banner>}
-      {!member && empty && <Banner tone="neutral" title={uiText("尚未填写公司资料")}>{uiText("生成报价单需中文抬头。")}</Banner>}
-      {!member && !empty && !stored?.legalName?.trim() && <Banner tone="warn" title={uiText("缺少公司中文抬头")}>{uiText("报价单需要中文抬头，补全后才能生成。")}</Banner>}
+      {!member && empty && <Banner tone="neutral" title={uiText("尚未填写公司资料")}>{uiText("报价单、采购合同、CI/PL 等对外单据依赖此处抬头。")}</Banner>}
+      {!member && !empty && !stored?.legalName?.trim() && <Banner tone="warn" title={uiText("缺少公司中文抬头")}>{uiText("报价单与合同需要中文抬头，补全后才能生成。")}</Banner>}
       {problem && !problem.key && <FailureNotice title="公司资料未保存" detail={problem.message} retry={locked ? undefined : () => { setProblem(null); void workspace.refresh(); }} retryLabel="重新读取" />}
       </div>}
       <FormGrid>{COMPANY_FIELDS.map(field)}</FormGrid>
     </FormSection>
     <FormSection title={uiText("出口与收款")}>
       <FormGrid>{EXPORT_FIELDS.map(field)}</FormGrid>
+      {bankChanged && !member && <div style={{ marginTop: 12 }}>
+        <Field label={uiText("银行信息变更原因")} required error={problem?.key === 'bankChangeReason' ? problem.message : undefined}>
+          <TextArea
+            aria-label={uiText("银行信息变更原因")}
+            rows={2}
+            maxLength={500}
+            value={bankChangeReason}
+            disabled={locked}
+            onChange={event => {
+              setBankChangeReason(event.target.value);
+              setProblem(current => current?.key === 'bankChangeReason' || !current?.key ? null : current);
+            }}
+          />
+        </Field>
+      </div>}
     </FormSection>
     {active && <FormFooter>
       <span className="mist-note">{uiText(busy ? '正在保存…' : saved ? '已保存' : member ? '只读' : '')}</span><span className="mist-spacer" />

@@ -81,7 +81,7 @@ describe('formal order governance',()=>{
   const g=(f.state.orders.find(o=>o.id==='order') as unknown as {governance:{rounds:Array<{snapshot:unknown}>}}).governance;g.rounds[0].snapshot=reorder(g.rounds[0].snapshot);
   f.run({type:'order.governance.decide',payload:{id:'order',decision:'approved',note:'核对PO通过'}},{...f.c,actorId:'leader'});expect(assertOrderApproved(f.state,'order').id).toBe('order');});
  it('blocks downstream fulfillment until the order main approval is complete',()=>{const f=fixture();expect(()=>assertOrderApproved(f.state,'order')).toThrow(/尚未批准/);f.run({type:'order.governance.submit',payload:{orderId:'order'}});expect(()=>assertOrderApproved(f.state,'order')).toThrow(/尚未批准/);f.run({type:'order.governance.decide',payload:{id:'order',decision:'approved',note:'核对PO通过'}},{...f.c,actorId:'leader'});expect(assertOrderApproved(f.state,'order').id).toBe('order');});
- it('requires external written evidence and the current domain approval list',()=>{const f=fixture();f.order.governance.contract.confirmationFileIds=[];expect(()=>f.run({type:'order.governance.submit',payload:{orderId:'order'}})).toThrow(/书面/);f.order.governance.contract=f.contract;expect(()=>f.run({type:'order.governance.submit',payload:{orderId:'order'}},{...f.c,authority:{supplier:{}}})).toThrow(/审批负责人/);});
+ it('requires external written evidence and the current domain approval list',()=>{const f=fixture();f.order.governance.contract.confirmationFileIds=[];expect(()=>f.run({type:'order.governance.submit',payload:{orderId:'order'}})).toThrow(/客户 PO 原件或已同步确认邮件/);f.order.governance.contract=f.contract;expect(()=>f.run({type:'order.governance.submit',payload:{orderId:'order'}},{...f.c,authority:{supplier:{}}})).toThrow(/审批负责人/);});
  it('allows an explicitly authorized requester to review their own order and resolves only once',()=>{const f=fixture();f.run({type:'order.governance.submit',payload:{orderId:'order'}});f.run({type:'order.governance.decide',payload:{id:'order',decision:'approved',note:'本人授权范围内核对'}});expect(f.order.governance.approvedBy).toBe('sales');expect(()=>f.run({type:'order.governance.decide',payload:{id:'order',decision:'approved',note:'重复'}},{...f.c,actorId:'leader'})).toThrow(/没有待决定/);});
  it('locks pending content and preserves a rejected round when edited and resubmitted',()=>{const f=fixture();f.run({type:'order.governance.submit',payload:{orderId:'order'}});expect(()=>f.run({type:'order.governance.saveDraft',payload:{orderId:'order',input:f.contract}})).toThrow(/锁定/);f.run({type:'order.governance.decide',payload:{id:'order',decision:'rejected',note:'修改交期'}},{...f.c,actorId:'leader'});f.run({type:'order.governance.saveDraft',payload:{orderId:'order',input:f.contract,orderPatch:{due:'2026-12-03'}}});f.run({type:'order.governance.submit',payload:{orderId:'order'}});const reviews=getOrderGovernanceReviews(f.state);expect(reviews.map(r=>r.status)).toEqual(['rejected','pending']);expect(reviews.map(r=>r.roundNumber)).toEqual([1,2]);expect(f.order.governance.rounds[0].snapshot.due).toBe('2026-12-01');});
  it('keeps approved content active while a change is drafted, and applies it only after approval',()=>{const f=fixture();f.run({type:'order.governance.submit',payload:{orderId:'order'}});f.run({type:'order.governance.decide',payload:{id:'order',decision:'approved',note:'通过'}},{...f.c,actorId:'leader'});f.run({type:'order.governance.saveDraft',payload:{orderId:'order',input:f.contract,orderPatch:{due:'2026-12-10'},reason:'客户书面调整交期'}});expect(f.order.due).toBe('2026-12-01');f.run({type:'order.governance.submit',payload:{orderId:'order'}});expect(assertOrderApproved(f.state,'order').due).toBe('2026-12-01');f.run({type:'order.governance.decide',payload:{id:'order',decision:'approved',note:'变更批准'}},{...f.c,actorId:'leader'});expect(f.order.due).toBe('2026-12-10');expect(f.order.governance.effectiveVersion).toBe(2);});
@@ -190,7 +190,7 @@ it('requires an explicit T/T pre-shipment percentage before submission, accepts 
 it('reports all missing commercial approval fields together without changing the draft',()=>{
  const f=fixture();f.order.governance.contract={...f.contract,poNumber:'',confirmationFileIds:[],incoterm:'',deliveryPlace:'',paymentNote:''};const before=structuredClone(f.state);
  let message='';try{f.run({type:'order.governance.submit',payload:{orderId:'order'}});}catch(e){message=(e as Error).message;}
- for(const field of ['PO','书面确认','贸易术语','指定地点','付款条款'])expect(message).toContain(field);
+ for(const field of ['PO','客户 PO 原件或已同步确认邮件','贸易术语','指定地点','付款条款'])expect(message).toContain(field);
  expect(f.state).toEqual(before);
 });
 
@@ -226,5 +226,41 @@ describe('order line external English name',()=>{
  it('detects nameEn tampering after submission',()=>{
   const f=fixture();f.run({type:'order.governance.submit',payload:{orderId:'order'}});f.state.orderLines[0].nameEn='FORGED';
   expect(()=>f.run({type:'order.governance.decide',payload:{id:'order',decision:'approved',note:'通过'}},{...f.c,actorId:'leader'})).toThrow('快照不一致');
+ });
+});
+
+describe('external order confirmation email evidence',()=>{
+ function seedEmails(state:MistState){
+  state.email.accounts.push(
+   {id:'acct-real',address:'sales@company.com',displayName:'业务邮箱',kind:'personal',ownerId:'sales',memberIds:[],ownerName:'业务员',memberNames:[],aliases:[],signature:'',connection:'connected',lastSyncAt:'2026-10-13T07:00:00Z',failedFolders:[],example:false},
+   {id:'acct-other',address:'other@company.com',displayName:'他人邮箱',kind:'personal',ownerId:'other-user',memberIds:[],ownerName:'其他同事',memberNames:[],aliases:[],signature:'',connection:'connected',lastSyncAt:'2026-10-13T07:00:00Z',failedFolders:[],example:false},
+   {id:'acct-demo',address:'demo@example.com',displayName:'示例邮箱',kind:'shared',ownerName:'演示',memberNames:[],aliases:[],signature:'',connection:'example',lastSyncAt:null,failedFolders:[],example:true},
+  );
+  state.email.messages.push(
+   {id:'mail-real-1',accountId:'acct-real',folder:'inbox',threadId:'t1',from:{name:'Alice Buyer',address:'alice@client.com'},to:[{name:'Sales',address:'sales@company.com'}],cc:[],subject:'Confirmed PO-001 AW26 Coat',body:'Please proceed with PO-001.',at:'2026-10-12T10:30:00Z',attachments:[],read:true,starred:false,important:false,category:{label:'客户',source:'rule',detail:''},extracted:[],links:[{kind:'customer',id:'customer'}],followUpTaskIds:[],submissions:[],example:false},
+   {id:'mail-example-flag',accountId:'acct-real',folder:'inbox',threadId:'t2',from:{name:'Sample',address:'sample@example.com'},to:[],cc:[],subject:'Example PO',body:'Example',at:'2026-10-12T10:00:00Z',attachments:[],read:true,starred:false,important:false,category:{label:'示例',source:'rule',detail:''},extracted:[],links:[],followUpTaskIds:[],submissions:[],example:true},
+   {id:'mail-demo-account',accountId:'acct-demo',folder:'inbox',threadId:'t3',from:{name:'Demo',address:'demo@example.com'},to:[],cc:[],subject:'Demo Account PO',body:'Demo',at:'2026-10-12T10:00:00Z',attachments:[],read:true,starred:false,important:false,category:{label:'示例',source:'rule',detail:''},extracted:[],links:[],followUpTaskIds:[],submissions:[],example:false},
+   {id:'mail-private-other',accountId:'acct-other',folder:'inbox',threadId:'t4',from:{name:'Private',address:'priv@client.com'},to:[],cc:[],subject:'Private Mail',body:'Private',at:'2026-10-12T10:00:00Z',attachments:[],read:true,starred:false,important:false,category:{label:'客户',source:'rule',detail:''},extracted:[],links:[],followUpTaskIds:[],submissions:[],example:false},
+  );
+ }
+ it('allows submitting and approving an external order with synced confirmation email only and includes summary in review details',()=>{
+  const f=fixture();seedEmails(f.state);
+  f.run({type:'order.governance.saveDraft',payload:{orderId:'order',input:{...f.contract,confirmationFileIds:[],confirmationEmailIds:['mail-real-1','mail-real-1']}}});
+  expect(f.order.governance.contract.confirmationEmailIds).toEqual(['mail-real-1']);
+  f.run({type:'order.governance.submit',payload:{orderId:'order'}});
+  const review=getOrderGovernanceReviews(f.state)[0];
+  expect(review.details).toContainEqual({label:'确认邮件',value:'Confirmed PO-001 AW26 Coat · Alice Buyer <alice@client.com> · 2026-10-12'});
+  // Reviewer approves even though the mail lives in the requester's personal mailbox
+  f.run({type:'order.governance.decide',payload:{id:'order',decision:'approved',note:'已核对确认邮件'}},{...f.c,actorId:'leader'});
+  expect(assertOrderApproved(f.state,'order').governance?.contract.confirmationEmailIds).toEqual(['mail-real-1']);
+ });
+ it('rejects example emails, demo-account emails, missing emails, private other-user emails and >20 linked emails',()=>{
+  const f=fixture();seedEmails(f.state);
+  expect(()=>f.run({type:'order.governance.saveDraft',payload:{orderId:'order',input:{...f.contract,confirmationFileIds:[],confirmationEmailIds:['mail-example-flag']}}})).toThrow(/示例邮件/);
+  expect(()=>f.run({type:'order.governance.saveDraft',payload:{orderId:'order',input:{...f.contract,confirmationFileIds:[],confirmationEmailIds:['mail-demo-account']}}})).toThrow(/示例邮件/);
+  expect(()=>f.run({type:'order.governance.saveDraft',payload:{orderId:'order',input:{...f.contract,confirmationFileIds:[],confirmationEmailIds:['no-such-mail']}}})).toThrow(/不存在/);
+  expect(()=>f.run({type:'order.governance.saveDraft',payload:{orderId:'order',input:{...f.contract,confirmationFileIds:[],confirmationEmailIds:['mail-private-other']}}})).toThrow(/可见邮箱/);
+  const tooMany=Array.from({length:21},(_,i)=>`m-${i}`);
+  expect(()=>f.run({type:'order.governance.saveDraft',payload:{orderId:'order',input:{...f.contract,confirmationEmailIds:tooMany}}})).toThrow(/20 封/);
  });
 });
