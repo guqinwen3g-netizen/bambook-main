@@ -1,5 +1,5 @@
 import {generatedDocumentIssueProblem} from './mistDocumentGeneration';
-import {confirmShippingSampleBasis,consumeShipmentSamples,shipmentSampleCustodyBlocker,shippingSampleMovementBlocker,shipmentHasDeparted,type ShippingSampleBasisInput} from './mistShipmentSampleCustody';
+import {confirmShippingSampleBasis,consumeShipmentSamples,initializeShippingSampleBasis,shipmentSampleCustodyBlocker,shippingSampleMovementBlocker,shipmentHasDeparted,type ShippingSampleBasisInput} from './mistShipmentSampleCustody';
 import {openCommercialSampleLoan,returnCommercialSampleLoan,commercialSampleHasLoan,unresolvedCommercialLoanSource,type CommercialSampleSourceSelection} from './mistCommercialSampleLoan';
 import {isSampleLoanHold,sampleLoanHoldOpen,ordinarySampleLoanReserved,type StockSampleLoanHold} from './mistStockSampleLoan';
 import {notifyMist,notificationOwners,notificationTargetOwners} from './mistNotifications';
@@ -569,7 +569,7 @@ export type FulfillmentState = {
     documents: FulfillmentDocument[];
 };
 type PurchaseInput = Pick<FulfillmentPurchase, 'orderId' | 'lineId' | 'kind' | 'materialKind' | 'stageTerms' | 'iqcRequired' | 'supplierId' | 'supplier' | 'description' | 'quantity' | 'unit' | 'price' | 'currency' | 'due' | 'terms' | 'destination' | 'note' | 'fileIds'>;
-type SampleInput = Pick<FulfillmentSample, 'name' | 'category' | 'form' | 'unit' | 'quantity' | 'location' | 'size' | 'color' | 'fileIds' | 'note' | 'role' | 'shipmentId' | 'sizeQuantities'>&{source:FulfillmentSource;manualLinks?:ManualSampleLinks};
+type SampleInput = Pick<FulfillmentSample, 'name' | 'category' | 'form' | 'unit' | 'quantity' | 'location' | 'size' | 'color' | 'fileIds' | 'note' | 'role' | 'shipmentId' | 'sizeQuantities'>&{source:FulfillmentSource;manualLinks?:ManualSampleLinks;shippingQuantityBasisKind?:'included'|'independent';shippingQuantityBasisEvidence?:string;shippingQuantityBasisSource?:string};
 type ShipmentInput = {packingDetailVersion?:2;packingColorVersion?:1;handoff?:{scope:true;terms:true;payment:true}} & Pick<FulfillmentShipment, 'consignee' | 'mode' | 'portOfLoading' | 'portOfDischarge' | 'incoterm' | 'plannedDate' | 'booking' | 'lines' | 'note' | 'fileIds'>;
 export type FulfillmentCommand = ProductionIntakeCommand | ReplacementExportCommand | QcDispositionCommand | {type:'fulfillment.samples.shippingBasis';payload:ShippingSampleBasisInput} | {
     type: 'fulfillment.samples.create';
@@ -1391,8 +1391,12 @@ function addSample(root: MistState, input: Omit<SampleInput,'source'>&{source:Fu
     } else if (input.role || input.shipmentId) fail('订单样品角色仅用于准确订单生产分支');
     const id = ctx.id();
     const manualLinks=input.manualLinks===undefined?undefined:normalizeManualSampleLinks(root,ctx,{source:s,category},input.manualLinks);
-    f.samples.push({ id, ...(manualLinks?{manualLinks}:{}), code: code('SMP', f.samples, ctx), name: text(input.name, '名称'), category, form: text(input.form, '形态'), unit, quantity, available: quantity, location: text(input.location, '位置', false), size: sizeQuantities?sizeQuantities.map(row=>`${row.size} ${row.quantity}`).join(' / '):text(input.size, '尺码', false),...(sizeQuantities?{sizeQuantities}:{}), color: text(input.color, '颜色', false), source: s, ...(s.kind === 'manual' && ctx.actorId ? {registeredById:ctx.actorId} : {}), ...(s.kind === 'version' ? { sourceSampleCode: get(root.versions, s.versionId, '来源版本').sample } : {}), ...(input.role ? { role: input.role } : {}), ...(s.kind === 'orderLine' && input.role === 'pp' ? {materialPlan:garmentMaterialFingerprint(root,s.orderId,s.lineId)} : {}), ...(input.shipmentId ? { shipmentId: input.shipmentId } : {}), qualityRevision: 1, fileIds: files(root, input.fileIds), note: text(input.note, '备注', false), createdAt: ctx.now });
+    const created: FulfillmentSample = { id, ...(manualLinks?{manualLinks}:{}), code: code('SMP', f.samples, ctx), name: text(input.name, '名称'), category, form: text(input.form, '形态'), unit, quantity, available: quantity, location: text(input.location, '位置', false), size: sizeQuantities?sizeQuantities.map(row=>`${row.size} ${row.quantity}`).join(' / '):text(input.size, '尺码', false),...(sizeQuantities?{sizeQuantities}:{}), color: text(input.color, '颜色', false), source: s, ...(s.kind === 'manual' && ctx.actorId ? {registeredById:ctx.actorId} : {}), ...(s.kind === 'version' ? { sourceSampleCode: get(root.versions, s.versionId, '来源版本').sample } : {}), ...(input.role ? { role: input.role } : {}), ...(s.kind === 'orderLine' && input.role === 'pp' ? {materialPlan:garmentMaterialFingerprint(root,s.orderId,s.lineId)} : {}), ...(input.shipmentId ? { shipmentId: input.shipmentId } : {}), qualityRevision: 1, fileIds: files(root, input.fileIds), note: text(input.note, '备注', false), createdAt: ctx.now };
+    f.samples.push(created);
     f.sampleMovements.push({ id: ctx.id(), sampleId: id, kind: 'receive', quantity, person: ctx.actorName, location: input.location, note: input.note, at: ctx.now, actor: ctx.actorName });
+    if (input.role === 'shipping' && input.shipmentId) {
+        initializeShippingSampleBasis(root, created, { kind: input.shippingQuantityBasisKind, evidence: input.shippingQuantityBasisEvidence, independentSource: input.shippingQuantityBasisSource }, ctx);
+    }
     return id;
 }
 /** Called only by the development intake command after its case and receipt are verified. */

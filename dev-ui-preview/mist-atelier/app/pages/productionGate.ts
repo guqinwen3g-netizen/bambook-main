@@ -6,7 +6,14 @@ import { uiText } from '../../../../services/interfaceLanguage';
 import { garmentMaterialBlocker, type InternalFabricContext } from '../../../../server/src/shared/mistInternalFabric';
 import type { ScopedSampleGate } from '../../../../server/src/shared/mistDataScope';
 
-export type GateItem = { key: string; label: string; ok: boolean; detail: string; target?: { view: string; id?: string } };
+export type GateSampleMeta = {
+  role: 'pp' | 'pioneer' | 'head';
+  color?: string;
+  sampleId?: string;
+  taskId?: string;
+  reason: string;
+};
+export type GateItem = { key: string; label: string; ok: boolean; detail: string; target?: { view: string; id?: string }; sampleMeta?: GateSampleMeta };
 const message = (check: () => void) => { try { check(); return ''; } catch (problem) { return problem instanceof Error ? problem.message : '未通过'; } };
 
 export function productionReleaseGate(state: MistState, branch: MistProduction, context: InternalFabricContext = { actorName: '' }, scopedMaterialBlocker?: string, scopedSamples?: ScopedSampleGate[]): GateItem[] {
@@ -31,9 +38,12 @@ export function productionReleaseGate(state: MistState, branch: MistProduction, 
   }
   const role = fabric ? 'pioneer' : 'pp', roleLabel = fabric ? '先锋样' : '产前样';
   for (const row of scopedSamples ?? productionSampleRequirements(state, branch, role)) {
+    const waived = !!(row as ProductionSampleRequirement).waived;
+    const sample = row.sampleId ? f?.samples.find(item => item.id === row.sampleId) : undefined;
     items.push({ key: row.key, label: uiText(roleLabel) + (row.label ? ` · ${row.label}` : ''), ok: row.ok,
       detail: uiText(row.ok && (row as ProductionSampleRequirement).evidence?.result === 'conditional' ? '有保留通过' : row.reason),
-      target: row.taskId ? { view: 'qc-workbench', id: row.taskId } : row.sampleId ? { view: 'samples', id: row.sampleId } : { view: 'samples' } });
+      target: row.taskId ? { view: 'qc-workbench', id: row.taskId } : row.sampleId ? { view: 'samples', id: row.sampleId } : { view: 'samples' },
+      ...(!waived ? { sampleMeta: { role, color: sample?.color || (!row.sampleId && fabric ? row.label : undefined), sampleId: row.sampleId, taskId: row.taskId, reason: row.reason } } : {}) });
   }
   return items;
 }

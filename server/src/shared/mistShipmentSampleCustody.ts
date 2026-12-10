@@ -16,6 +16,10 @@ export type ShippingSampleQuantityBasis={
  consumption?:{movementId:string;shipmentId:string;departureAt:string;departureEvidence:string;at:string;retrospective:boolean};
 };
 export type ShippingSampleBasisInput={id:string;kind:'included'|'independent';sourceSnapshot:ShippingSampleSourceSnapshot;evidence:string;independentSource?:string;fileIds:string[];reconcileDeparted?:boolean};
+export type DefaultShippingSampleBasisOptions={kind?:'included'|'independent';evidence?:string;independentSource?:string};
+export const DEFAULT_INDEPENDENT_SHIPPING_EVIDENCE='登记船样默认：另做/额外样品，不占大货出运数';
+export const DEFAULT_INDEPENDENT_SHIPPING_SOURCE='工厂另行提供船样';
+export const DEFAULT_INCLUDED_SHIPPING_EVIDENCE='登记船样确认：大货内随本批出运';
 function fail(message:string):never{throw new MistCommandError('PRECONDITION',message);}
 const same=(a:unknown,b:unknown)=>stableJson(a)===stableJson(b);
 function currentBasisSource(basis:ShippingSampleQuantityBasis,current:ShippingSampleSourceSnapshot){
@@ -118,4 +122,17 @@ export function shipmentSampleCustodyBlocker(state:MistState,shipment:Fulfillmen
 }
 export function consumeShipmentSamples(state:MistState,shipment:FulfillmentShipment,context:MistContext){
  for(const sample of state.fulfillment.samples.filter(s=>s.role==='shipping'&&s.shipmentId===shipment.id&&s.shippingQuantityBasis?.kind==='included'))consume(state,sample,shipment,context,false);
+}
+/** Establish the structured quantity basis when a new shipping sample is bound to an open shipment. */
+export function initializeShippingSampleBasis(state:MistState,sample:FulfillmentSample,options:DefaultShippingSampleBasisOptions|undefined,context:MistContext){
+ if(sample.role!=='shipping'||!sample.shipmentId||sample.shippingQuantityBasis)return;
+ const explicitKind=options?.kind;
+ if(explicitKind!==undefined&&!['included','independent'].includes(explicitKind))fail('请选择样品数量口径');
+ let snapshot:ShippingSampleSourceSnapshot;
+ try{snapshot=shippingSampleSourceSnapshot(state,sample);}
+ catch(error){if(explicitKind!==undefined)throw error;return;}
+ const kind=explicitKind||'independent';
+ const evidence=options?.evidence?.trim()||(kind==='included'?DEFAULT_INCLUDED_SHIPPING_EVIDENCE:DEFAULT_INDEPENDENT_SHIPPING_EVIDENCE);
+ const independentSource=kind==='independent'?(options?.independentSource?.trim()||DEFAULT_INDEPENDENT_SHIPPING_SOURCE):undefined;
+ return confirmShippingSampleBasis(state,{id:sample.id,kind,sourceSnapshot:snapshot,evidence,...(independentSource!==undefined?{independentSource}:{}),fileIds:[...sample.fileIds]},context);
 }
