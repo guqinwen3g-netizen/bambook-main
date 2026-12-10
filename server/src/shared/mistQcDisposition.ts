@@ -60,6 +60,7 @@ export function applyQcDispositionCommand(root: MistState, command: QcDispositio
     const task = f.qcTasks.find(t => qcDispositions(t).some(d => d.id === command.payload.id));
     const row = task && qcDispositions(task).find(d => d.id === command.payload.id);
     if (!task || !row || row.kind !== 'concession') return fail('让步接收申请不存在', 'NOT_FOUND');
+    if (task.source.kind === 'orderLine') assertMistOrderOpen(root, task.source.orderId);
     if (row.status !== 'pending' || row !== currentQcDisposition(task)) fail('该申请已处理或已有新的QC报告', 'CONFLICT');
     if (context.actorId === row.requesterId || !row.reviewerIds?.includes(context.actorId!) || !reviewersFor(root, task, { ...context, actorId: row.requesterId }).includes(context.actorId!)) fail('当前账号不在本次及当前有效审批名单', 'FORBIDDEN');
     if (!['approved', 'rejected'].includes(command.payload.decision)) fail('请选择审批结论');

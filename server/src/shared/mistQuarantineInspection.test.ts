@@ -100,3 +100,14 @@ it('releases one rejected return, scraps the other and reviews no recovery witho
  expect(f.state).toEqual(before);
  expect(f.state.fulfillment.stockMovements.filter(m=>m.kind==='scrap'&&m.quarantineReturnId===scrap)).toHaveLength(1);
 });
+
+it('requires business qc.continue before releasing quarantine stock with a conditional reinspection report (P2-4)',()=>{
+ const f=fixture(),taskId=f.request().id!;
+ f.run({type:'fulfillment.qc.claim',payload:{id:taskId,domain:'fabric'}},'qc');
+ f.run({type:'fulfillment.qc.report',payload:{id:taskId,domain:'fabric',result:'conditional',report:'RET-COND',opinion:'轻微色差可降级使用',location:'Hold A',reviewedAt:f.context.now,measurements:[],fileIds:[]}},'qc');
+ expect(f.state.fulfillment.qcTasks.find(t=>t.id===taskId)!.state).toBe('awaiting_business');
+ expect(()=>f.dispose()).toThrow('有保留通过');
+ f.run({type:'fulfillment.qc.continue',payload:{id:taskId,note:'业务确认接受降级使用'}});
+ f.dispose();
+ expect(f.state.fulfillment.stock[0]).toMatchObject({available:4,locked:0});
+});

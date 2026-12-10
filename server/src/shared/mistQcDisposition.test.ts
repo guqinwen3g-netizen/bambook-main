@@ -119,4 +119,12 @@ describe('NOK rework and repeated inspection scenarios',()=>{
   expect(()=>assertProductionTransition(t.f.state,t.branch(),'done',100)).toThrow('质量问题暂停');
   rework();expect(t.task().dispositions).toHaveLength(3);
  });
+ it('refuses concession approval after the source order has been cancelled or voided',()=>{
+  const t=failed();
+  const r=t.run({type:'fulfillment.qc.dispose',payload:{id:t.taskId,kind:'concession',note:'色差',scope:'M 码',customerEvidence:'邮件',fileIds:['buyer-ok']}}) as {dispositionId:string};
+  t.f.state.orders[0].governance!.status='cancelled';
+  const before=structuredClone(t.f.state);
+  expect(()=>t.run({type:'fulfillment.qc.concession.decide',payload:{id:r.dispositionId,decision:'approved',note:'批准'}},'reviewer')).toThrow('已取消');
+  expect(t.f.state).toEqual(before);
+ });
 });
