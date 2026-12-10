@@ -2,7 +2,7 @@ import React from 'react';
 import type { LucideIcon } from 'lucide-react';
 import { Plus, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { Button, Pill, TextArea, TextInput } from '../../../../../components/mist';
-import { uiText } from '../../../../../services/interfaceLanguage';
+import { ui, uiText } from '../../../../../services/interfaceLanguage';
 import { COMPOSITION_PRESETS, FIBER_TYPES, SIZE_RANGE_PRESETS, type TradeOption } from '../../runtime/tradeOptions';
 
 export type CompositionRow = { fiber: string; percent: string };
@@ -95,7 +95,7 @@ export function PresetTextInput({
     <span className="mist-col" style={{ gap: 6 }}>
       <TextInput
         aria-label={uiText(ariaLabel)}
-        value={value}
+        value={value ?? ''}
         disabled={disabled}
         readOnly={readOnly}
         suffix={suffix}
@@ -105,7 +105,7 @@ export function PresetTextInput({
         onChange={e => onChange(e.target.value)}
       />
       {presets.length > 0 && !locked && (
-        <span className="mist-preset-bar" role="group" aria-label={uiText(`${ariaLabel}常用选项`)}>
+        <span className="mist-preset-bar" role="group" aria-label={ui`${uiText(ariaLabel)}常用选项`}>
           {shown.map(option => {
             const active = current !== '' && current.toLowerCase() === option.value.toLowerCase();
             return (
@@ -124,9 +124,10 @@ export function PresetTextInput({
             <button
               type="button"
               className="mist-preset-chip"
+              aria-expanded={expanded}
               onClick={() => setExpanded(v => !v)}
             >
-              {uiText(expanded ? '收起' : `更多 +${presets.length - maxVisiblePresets}`)}
+              {expanded ? uiText('收起') : ui`更多 +${presets.length - maxVisiblePresets}`}
             </button>
           )}
         </span>
@@ -190,22 +191,25 @@ export function CompositionInput({
   disabled?: boolean;
   readOnly?: boolean;
 }) {
-  const parsed = React.useMemo(() => parseComposition(value), [value]);
-  const [rows, setRows] = React.useState<CompositionRow[]>(() => parsed.rows);
+  const safeValue = value ?? '';
+  const parsed = React.useMemo(() => parseComposition(safeValue), [safeValue]);
+  const nextRowId = React.useRef(0);
+  const tagRows = React.useCallback((list: CompositionRow[]) => list.map(r => ({ ...r, id: `cr-${++nextRowId.current}` })), []);
+  const [rows, setRows] = React.useState<Array<CompositionRow & { id: string }>>(() => tagRows(parsed.rows));
   const [builderOpen, setBuilderOpen] = React.useState(defaultExpanded || (parsed.rows.length > 0 && format === 'colon'));
-  const lastSerialized = React.useRef(value);
+  const lastSerialized = React.useRef(safeValue);
   const fiberListId = React.useId();
   const locked = disabled || readOnly;
 
   React.useEffect(() => {
-    if (value !== lastSerialized.current) {
-      lastSerialized.current = value;
-      const next = parseComposition(value);
-      setRows(next.rows);
+    if (safeValue !== lastSerialized.current) {
+      lastSerialized.current = safeValue;
+      const next = parseComposition(safeValue);
+      setRows(tagRows(next.rows));
     }
-  }, [value]);
+  }, [safeValue, tagRows]);
 
-  const commitRows = (nextRows: CompositionRow[], pending = false) => {
+  const commitRows = (nextRows: Array<CompositionRow & { id: string }>, pending = false) => {
     setRows(nextRows);
     const serialized = serializeComposition(nextRows, format, pending);
     lastSerialized.current = serialized;
@@ -213,10 +217,11 @@ export function CompositionInput({
   };
 
   const applyRaw = (next: string) => {
-    lastSerialized.current = next;
-    const parsedNext = parseComposition(next);
-    setRows(parsedNext.rows);
-    onChange(next);
+    const clean = next ?? '';
+    lastSerialized.current = clean;
+    const parsedNext = parseComposition(clean);
+    setRows(tagRows(parsedNext.rows));
+    onChange(clean);
   };
 
   const sum = round2(rows.reduce((acc, r) => acc + (Number.isFinite(Number(r.percent)) ? Number(r.percent) : 0), 0));
@@ -224,8 +229,12 @@ export function CompositionInput({
   const hasNumericRows = rows.some(r => r.percent.trim() !== '');
   const exact100 = hasNumericRows && Math.abs(sum - 100) < 1e-6;
 
-  const updateRow = (index: number, patch: Partial<CompositionRow>) => {
-    commitRows(rows.map((r, i) => (i === index ? { ...r, ...patch } : r)));
+  const updateRow = (id: string, patch: Partial<CompositionRow>) => {
+    if (patch.percent !== undefined) {
+      const rawPct = patch.percent;
+      if (rawPct.includes('-') || (rawPct.trim() !== '' && Number(rawPct) < 0)) return;
+    }
+    commitRows(rows.map(r => (r.id === id ? { ...r, ...patch } : r)));
   };
 
   const addFiberRow = () => {
@@ -233,50 +242,50 @@ export function CompositionInput({
     const used = new Set(rows.map(r => r.fiber.trim()));
     const nextFiber = FIBER_TYPES.find(f => !used.has(f.value))?.value || '';
     const autoPct = remaining > 0 && remaining <= 100 ? String(remaining) : '';
-    commitRows([...rows, { fiber: nextFiber, percent: autoPct }]);
+    commitRows([...rows, { id: `cr-${++nextRowId.current}`, fiber: nextFiber, percent: autoPct }]);
   };
 
-  const removeRow = (index: number) => {
-    commitRows(rows.filter((_, i) => i !== index));
+  const removeRow = (id: string) => {
+    commitRows(rows.filter(r => r.id !== id));
   };
 
   const fillRemaining = () => {
     if (!(remaining > 0)) return;
-    const emptyIdx = rows.findIndex(r => !r.percent.trim());
-    if (emptyIdx >= 0) {
-      updateRow(emptyIdx, { percent: String(remaining) });
+    const emptyRow = rows.find(r => !r.percent.trim());
+    if (emptyRow) {
+      updateRow(emptyRow.id, { percent: String(remaining) });
       return;
     }
     const used = new Set(rows.map(r => r.fiber.trim()));
     const nextFiber = FIBER_TYPES.find(f => !used.has(f.value))?.value || '';
-    commitRows([...rows, { fiber: nextFiber, percent: String(remaining) }]);
+    commitRows([...rows, { id: `cr-${++nextRowId.current}`, fiber: nextFiber, percent: String(remaining) }]);
   };
 
   return (
     <span className="mist-composition-box">
       {format === 'colon' ? (
         <TextArea
-          rows={Math.max(2, Math.min(6, Math.max(rows.length, value.split(/\r?\n/).length)))}
+          rows={Math.max(2, Math.min(6, Math.max(rows.length, safeValue.split(/\r?\n/).length)))}
           aria-label={uiText(ariaLabel)}
-          value={value}
+          value={safeValue}
           disabled={disabled}
           readOnly={readOnly}
-          placeholder={uiText('点下方快捷配方或逐项配比，如 羊毛:80 / 涤纶:20')}
+          placeholder={uiText('如 羊毛:80 / 涤纶:20')}
           onChange={e => applyRaw(e.target.value)}
         />
       ) : (
         <TextInput
           aria-label={uiText(ariaLabel)}
-          value={value}
+          value={safeValue}
           disabled={disabled}
           readOnly={readOnly}
-          placeholder={uiText('点下方快捷配方或展开配比器，如 80% 羊毛 20% 羊绒')}
+          placeholder={uiText('如 80% 羊毛 20% 羊绒')}
           onChange={e => applyRaw(e.target.value)}
         />
       )}
 
       {!locked && (
-        <span className="mist-preset-bar" role="group" aria-label={uiText(`${ariaLabel}常用配比`)}>
+        <span className="mist-preset-bar" role="group" aria-label={ui`${uiText(ariaLabel)}常用配比`}>
           {allowPending && (
             <button
               type="button"
@@ -289,14 +298,14 @@ export function CompositionInput({
           )}
           {COMPOSITION_PRESETS.slice(0, 6).map(preset => {
             const targetValue = serializeComposition(preset.rows, format);
-            const active = value.trim() === targetValue;
+            const active = safeValue.trim() === targetValue;
             return (
               <button
                 key={preset.label}
                 type="button"
                 className="mist-preset-chip"
                 aria-pressed={active}
-                onClick={() => commitRows(preset.rows.map(r => ({ ...r })))}
+                onClick={() => commitRows(tagRows(preset.rows.map(r => ({ ...r }))))}
               >
                 {uiText(preset.label)}
               </button>
@@ -310,7 +319,7 @@ export function CompositionInput({
               const nextOpen = !builderOpen;
               setBuilderOpen(nextOpen);
               if (nextOpen && rows.length === 0 && !parsed.unparsed) {
-                setRows([{ fiber: '', percent: '' }]);
+                setRows([{ id: `cr-${++nextRowId.current}`, fiber: '', percent: '' }]);
               }
             }}
           >
@@ -322,29 +331,32 @@ export function CompositionInput({
               {exact100
                 ? uiText('合计 100%')
                 : remaining > 0
-                  ? uiText(`合计 ${sum}% · 差 ${remaining}%`)
-                  : uiText(`合计 ${sum}% · 超 ${round2(-remaining)}%`)}
+                  ? ui`合计 ${sum}% · 差 ${remaining}%`
+                  : ui`合计 ${sum}% · 超 ${round2(-remaining)}%`}
             </Pill>
           )}
         </span>
       )}
 
       {!locked && builderOpen && (
-        <span className="mist-composition-grid" role="group" aria-label={uiText(`${ariaLabel}配比明细`)}>
+        <span className="mist-composition-grid" role="group" aria-label={ui`${uiText(ariaLabel)}配比明细`}>
           <datalist id={fiberListId}>
             {FIBER_TYPES.map(f => <option key={f.value} value={f.value} />)}
           </datalist>
+          {parsed.unparsed && (
+            <span className="mist-note" role="status">{uiText('原文本无法按比例拆解，添加纤维将替换原内容')}</span>
+          )}
           {rows.map((row, idx) => (
-            <span key={idx} className="mist-composition-row">
+            <span key={row.id} className="mist-composition-row">
               <TextInput
-                aria-label={uiText(`${ariaLabel}第 ${idx + 1} 种纤维`)}
+                aria-label={ui`${uiText(ariaLabel)}第 ${idx + 1} 种纤维`}
                 list={fiberListId}
                 placeholder={uiText('纤维（如 羊毛）')}
                 value={row.fiber}
-                onChange={e => updateRow(idx, { fiber: e.target.value })}
+                onChange={e => updateRow(row.id, { fiber: e.target.value })}
               />
               <TextInput
-                aria-label={uiText(`${ariaLabel}第 ${idx + 1} 种比例`)}
+                aria-label={ui`${uiText(ariaLabel)}第 ${idx + 1} 种比例`}
                 type="number"
                 min={0}
                 max={100}
@@ -352,14 +364,15 @@ export function CompositionInput({
                 suffix="%"
                 placeholder="0"
                 value={row.percent}
-                onChange={e => updateRow(idx, { percent: e.target.value })}
+                onKeyDown={e => { if (['-', 'e', 'E', '+'].includes(e.key)) e.preventDefault(); }}
+                onChange={e => updateRow(row.id, { percent: e.target.value })}
               />
               <Button
                 size="sm"
                 variant="quiet"
                 icon={Trash2}
-                aria-label={uiText(`删除第 ${idx + 1} 种纤维`)}
-                onClick={() => removeRow(idx)}
+                aria-label={ui`删除第 ${idx + 1} 种纤维`}
+                onClick={() => removeRow(row.id)}
               />
             </span>
           ))}
@@ -367,7 +380,7 @@ export function CompositionInput({
             <Button size="sm" icon={Plus} onClick={addFiberRow}>{uiText('添加纤维')}</Button>
             {remaining > 0 && remaining < 100 && (
               <Button size="sm" variant="quiet" onClick={fillRemaining}>
-                {uiText(`补齐余下 ${remaining}%`)}
+                {ui`补齐余下 ${remaining}%`}
               </Button>
             )}
           </span>

@@ -2,7 +2,9 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
-import { CommandPalette, Dialog, Drawer, Dropdown, MistRoot, ToastProvider, useToast } from './index';
+import { ActionMenu, CommandPalette, Dialog, Drawer, Dropdown, MistRoot, ToastProvider, useToast } from './index';
+import { MoreHorizontal } from 'lucide-react';
+import { writeDevice } from '../../services/devicePreferences';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -183,4 +185,63 @@ it('replaces an earlier toast timer and expires only the latest feedback', () =>
     act(()=>vi.advanceTimersByTime(1000));
     expect(host.querySelector('[role="status"]')).toBeNull();
   } finally { vi.useRealTimers(); }
+});
+
+it('translates toast text in English and gives bad toasts alert role with 4500ms timeout', () => {
+  vi.useFakeTimers();
+  try {
+    writeDevice('locale', 'en-US');
+    function Trigger() {
+      const toast = useToast();
+      return <>
+        <button onClick={() => toast('草稿已保存')}>save</button>
+        <button onClick={() => toast('操作未保存，请重试', 'bad')}>fail</button>
+      </>;
+    }
+    const host = render(<MistRoot><ToastProvider><Trigger /></ToastProvider></MistRoot>);
+    const buttons = host.querySelectorAll<HTMLButtonElement>('button');
+    click(buttons[0]);
+    expect(host.querySelector('[role="status"]')?.textContent).toContain('Draft saved');
+    click(buttons[1]);
+    const alert = host.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain('Action not saved. Try again.');
+    act(() => vi.advanceTimersByTime(2600));
+    expect(host.querySelector('[role="alert"]')).not.toBeNull();
+    act(() => vi.advanceTimersByTime(1900));
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+  } finally {
+    writeDevice('locale', 'zh-CN');
+    vi.useRealTimers();
+  }
+});
+
+it('tags ActionMenu portal with its dialog owner so keyboard focus stays in the menu and Escape closes only the menu', () => {
+  const closeDialog = vi.fn(), selectFirst = vi.fn(), selectSecond = vi.fn();
+  const host = render(
+    <MistRoot>
+      <Dialog open onClose={closeDialog} title="操作弹窗">
+        <ActionMenu
+          label="更多操作"
+          icon={MoreHorizontal}
+          items={[
+            { label: '编辑', onSelect: selectFirst },
+            { label: '删除', tone: 'bad', onSelect: selectSecond },
+          ]}
+        />
+      </Dialog>
+    </MistRoot>,
+  );
+  const dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
+  const trigger = dialog.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!;
+  click(trigger);
+  const menu = host.querySelector<HTMLElement>('[role="menu"]')!;
+  expect(menu.dataset.mistOwner).toBe(dialog.id);
+  expect(document.activeElement?.getAttribute('role')).toBe('menuitem');
+  expect(document.activeElement?.textContent).toBe('编辑');
+  key(document.activeElement!, 'ArrowDown');
+  expect(document.activeElement?.textContent).toBe('删除');
+  key(document.activeElement!, 'Escape');
+  expect(closeDialog).not.toHaveBeenCalled();
+  expect(host.querySelector('[role="menu"]')).toBeNull();
+  expect(document.activeElement).toBe(trigger);
 });

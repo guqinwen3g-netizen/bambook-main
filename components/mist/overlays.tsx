@@ -241,6 +241,7 @@ export function ActionMenu({ label, icon, items, className, size = 'sm' }: { lab
   return <span ref={wrap} className={'mist-menu-wrap' + (className ? ' ' + className : '')} data-open={open || undefined}>
     <IconButton size={size} icon={icon} label={label} aria-haspopup="menu" aria-expanded={open} onClick={e => { e.stopPropagation(); byPointer.current = e.detail > 0; open ? close() : setOpen(true); }} />
     {open && <Portal><div ref={menu} className="mist-menu mist-action-menu" role="menu" tabIndex={-1} aria-label={uiText(label)} style={position}
+      data-mist-owner={trigger()?.closest('[role="dialog"]')?.id || undefined}
       onKeyDown={e => { if (['ArrowDown', 'ArrowUp'].includes(e.key)) { e.preventDefault(); const down = e.key === 'ArrowDown'; move(active < 0 ? (down ? 0 : items.length - 1) : (active + (down ? 1 : -1) + items.length) % items.length); } else if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); e.stopPropagation(); close(); } }}>
       {items.map((it, i) => <button key={it.label} type="button" role="menuitem" tabIndex={i === active ? 0 : -1} data-tone={it.tone} onFocus={() => setActive(i)} onClick={e => { e.stopPropagation(); close(false); it.onSelect(); }}>{it.icon && <Icon icon={it.icon} size="sm" />}{uiText(it.label)}</button>)}
     </div></Portal>}
@@ -259,9 +260,9 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   const show = React.useCallback((text: string, tone?: 'ok' | 'bad') => {
     window.clearTimeout(timer.current); setT({ id: Date.now(), text, tone });
     if (tone === 'bad') playFeedbackSound('failure');
-    timer.current = window.setTimeout(() => setT(null), 2600);
+    timer.current = window.setTimeout(() => setT(null), tone === 'bad' ? 4500 : 2600);
   }, []);
-  return <ToastCtx.Provider value={show}>{uiText(children)}{t && <Portal><div key={t.id} className="mist-toast" role="status" data-tone={t.tone === 'bad' ? 'bad' : undefined}><Icon icon={t.tone === 'bad' ? AlertCircle : CircleCheck} size="sm" />{t.text}</div></Portal>}</ToastCtx.Provider>;
+  return <ToastCtx.Provider value={show}>{uiText(children)}{t && <Portal><div key={t.id} className="mist-toast" role={t.tone === 'bad' ? 'alert' : 'status'} data-tone={t.tone === 'bad' ? 'bad' : undefined}><Icon icon={t.tone === 'bad' ? AlertCircle : CircleCheck} size="sm" />{uiText(t.text)}</div></Portal>}</ToastCtx.Provider>;
 }
 export const useToast = () => React.useContext(ToastCtx);
 

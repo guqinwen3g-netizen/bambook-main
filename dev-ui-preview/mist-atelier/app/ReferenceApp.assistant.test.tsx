@@ -10,6 +10,7 @@ const bridge=vi.hoisted(()=>({workspace:null as any,sessionKey:'session-a',canAs
 vi.mock('./runtime/auth',()=>({MistSessionProvider:({children}:any)=>children,useMistSession:()=>({status:'authenticated',sessionKey:bridge.sessionKey,user:{id:bridge.sessionKey,displayName:'Test user',email:'test@example.test',roles:['sales'],permissions:['*'],roleLabels:[]},hasRole:()=>false,hasPermission:()=>bridge.canAsk,canAccessView:()=>true})}));
 vi.mock('./runtime/workspace',()=>({MistWorkspaceProvider:({children}:any)=>children,useMistWorkspace:()=>bridge.workspace,mistApiRequest:bridge.activity}));
 vi.mock('../../../services/apiService',()=>({apiService:{getAuthHeaders:()=>({'X-Test-Auth':'authenticated'})}}));
+vi.mock('../../../services/authHeaders',()=>({getAuthHeaders:()=>({'X-Test-Auth':'authenticated'})}));
 vi.mock('./runtime/reviews',()=>({MistReviewButton:()=>null,MistReviewProvider:({children}:{children:React.ReactNode})=>children,useOptionalMistReviews:()=>null}));
 vi.mock('./pages/HomePage',()=>({HomePage:()=>null}));
 vi.mock('./pages/OrderDetailPage',()=>({OrderDetailPage:()=>null}));
@@ -77,5 +78,30 @@ it('provides the full assistant page without replacing the drawer trigger',async
 it('passes the current device language on every question without saving company settings',async()=>{bridge.fetch.mockResolvedValue(response({mode:'read_only',text:'Short answer.',revision:2,sources:[]}));writeDevice('locale','en-US');await mount();await open();await send('First question');expect(bridge.fetch.mock.calls[0][1].headers['X-Bambook-Locale']).toBe('en-US');await act(async()=>writeDevice('locale','zh-CN'));await send('Second question');const body=JSON.parse(bridge.fetch.mock.calls[1][1].body);expect(bridge.fetch.mock.calls[1][1].headers['X-Bambook-Locale']).toBe('zh-CN');expect(body).not.toHaveProperty('locale');expect(body.history).toContainEqual({role:'assistant',content:'Short answer.'});expect(bridge.workspace.run).not.toHaveBeenCalled();});
 
 it('sends the resolved device language to AI and follows a system language change',async()=>{const languages=vi.spyOn(navigator,'languages','get').mockReturnValue(['en-GB']);bridge.fetch.mockResolvedValue(response({mode:'read_only',text:'Short answer.',revision:2,sources:[]}));writeDevice('locale','system');await mount();await open();await send('Hello');expect(bridge.fetch.mock.calls[0][1].headers['X-Bambook-Locale']).toBe('en-US');languages.mockReturnValue(['zh-CN']);await act(async()=>window.dispatchEvent(new Event('languagechange')));await send('你好');expect(bridge.fetch.mock.calls[1][1].headers['X-Bambook-Locale']).toBe('zh-CN');expect(readLocalPreference()).toBe('system');expect(bridge.workspace.run).not.toHaveBeenCalled();});
+
+it('immediately re-renders sidebar navigation labels and team selector when switching interface language', async () => {
+  bridge.sessionKey = 'session-locale';
+  vi.stubGlobal('fetch', (url: unknown, init?: RequestInit) =>
+    url === '/api/hr/teams/mine'
+      ? Promise.resolve({ ok: true, json: async () => ({ ok: true, teams: [{ id: 'team-1', name: 'Studio Team', members: [] }] }) })
+      : bridge.fetch(url, init));
+  writeDevice('locale', 'zh-CN');
+  await mount();
+  const sidebar = host.querySelector('#mist-side')!;
+  expect(sidebar.textContent).toContain('订单管理');
+  expect(sidebar.textContent).toContain('全部小组');
+  expect(sidebar.textContent).toContain('业务员');
+
+  await act(async () => writeDevice('locale', 'en-US'));
+  expect(sidebar.textContent).toContain('Orders');
+  expect(sidebar.textContent).toContain('All teams');
+  expect(sidebar.textContent).toContain('Sales');
+  expect(sidebar.textContent).not.toContain('订单管理');
+  expect(sidebar.textContent).not.toContain('全部小组');
+
+  await act(async () => writeDevice('locale', 'zh-CN'));
+  expect(sidebar.textContent).toContain('订单管理');
+  expect(sidebar.textContent).toContain('全部小组');
+});
 
 function readLocalPreference(){return JSON.parse(localStorage.getItem('bambook.device.locale')!);}

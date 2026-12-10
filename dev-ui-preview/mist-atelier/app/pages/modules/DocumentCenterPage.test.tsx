@@ -284,3 +284,28 @@ it('keeps the CD issue window above the detail drawer when the viewport narrows'
  const previous=window.matchMedia,listeners=new Set<()=>void>(),media={matches:false,addEventListener:(_type:string,fn:()=>void)=>listeners.add(fn),removeEventListener:(_type:string,fn:()=>void)=>listeners.delete(fn)};Object.defineProperty(window,'matchMedia',{configurable:true,writable:true,value:()=>media});
  try{const{shipmentId,cd}=generatedCdFixture();render(cd.id,shipmentId);const detail=host.querySelector('[data-document-detail="'+cd.id+'"]')as HTMLElement;await click(getByRole(detail,'button',{name:'签发',exact:true}));const d=getByRole(document.body,'dialog',{name:'签发 '+cd.number+' · V1',exact:true});act(()=>{media.matches=true;listeners.forEach(fn=>fn());});expect(getAllByRole(document.body,'dialog')).toHaveLength(1);expect(getByRole(document.body,'dialog',{name:'签发 '+cd.number+' · V1',exact:true})).toBe(d);expect(store.run).not.toHaveBeenCalled();}finally{Object.defineProperty(window,'matchMedia',{configurable:true,writable:true,value:previous});}
 });
+
+it('blocks issuing a stale system-generated CI draft before submitting a request', async () => {
+ const f = fulfillmentFixture(), { productionId, purchaseId } = f.released();
+ f.receiveAndComplete(productionId, purchaseId);
+ const shipmentId = f.shipment(productionId), order = f.state.orders[0];
+ f.state.settings.companyProfile = { legalName: '竹语服饰', englishName: 'Bamboo Apparel', address: '杭州', englishAddress: 'Hangzhou', phone: '0571-1', email: 'doc@example.invalid', taxId: 'TAX-1', customsCode: 'CUS-1', bankName: 'Bank', bankAccount: '123', swift: 'SWIFT', defaultCurrency: 'USD' };
+ const snapshot = prepareGeneratedSnapshot(f.state, { type: 'fulfillment.documents.generate', payload: { shipmentId, type: 'CI', orderId: order.id, dueDate: '2026-12-01' } }, f.context);
+ const file = { id: 'ci-pdf', name: 'CI.pdf', mimeType: 'application/pdf', size: 10, storageKey: 'ci-pdf', createdAt: f.context.now };
+ const ci = { id: 'generated-ci', shipmentId, orderId: order.id, type: 'CI' as const, number: snapshot.number, version: 1, title: '商业发票', dueDate: '2026-12-01', content: '原正文', fileIds: [file.id], status: 'draft' as const, createdAt: f.context.now, actor: '后勤', generated: [{ id: 'ci-gen', kind: 'CI', number: snapshot.number, fileId: file.id, fileName: file.name, sha256: 'x', bytes: 10, templateVersion: 1, snapshotFingerprint: generatedDocFingerprint(snapshot), snapshot, generatedAt: f.context.now, generatedBy: '后勤' }] };
+ f.state.files.push(file);
+ f.state.fulfillment.documents.push(ci as any);
+ store.state = f.state;
+ render(ci.id, shipmentId);
+ const detail = host.querySelector(`[data-document-detail="${ci.id}"]`) as HTMLElement;
+ await click(getByRole(detail, 'button', { name: '签发', exact: true }));
+ const dialog = getByRole(document.body, 'dialog');
+ // Mutate source shipment port after dialog opened -> generated CI snapshot is now stale
+ store.state = structuredClone(store.state);
+ store.state!.fulfillment.shipments.find(s => s.id === shipmentId)!.portOfDischarge = 'Rotterdam';
+ store.workspace = { ...store.workspace, revision: 2 };
+ render(ci.id, shipmentId);
+ await click(getByRole(dialog, 'button', { name: '确认签发', exact: true }));
+ expect(store.run).not.toHaveBeenCalled();
+ expect(dialog.textContent).toContain('业务资料已更新，请重新生成CI草稿');
+});

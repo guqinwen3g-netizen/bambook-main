@@ -449,7 +449,7 @@ div.mist-note, p.mist-note { display: flex; flex-wrap: wrap; margin-top: 2px; }
 .mist-date-clear { display: flex; justify-content: flex-end; margin-top: 8px; }
 
 .mist-toast { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: var(--mist-z-toast); display: flex; align-items: center; gap: 10px; padding: 12px 16px 12px 14px; border-radius: 14px; background: var(--mist-ink); color: var(--mist-canvas); font-size: var(--mist-text-sm); animation: mist-toast .35s var(--mist-ease) both; max-width: 92vw; }
-.mist-toast[data-tone="bad"] { background: var(--mist-bad); color: #fff; }
+.mist-toast[data-tone="bad"] { background: var(--mist-bad); color: var(--mist-on-accent, #fff); }
 @keyframes mist-toast { from { opacity: 0; transform: translate(-50%, 10px); } }
 
 /* AI 对话 */
@@ -468,7 +468,7 @@ div.mist-note, p.mist-note { display: flex; flex-wrap: wrap; margin-top: 2px; }
 .mist-composer { margin: 0 14px 14px; display: flex; align-items: flex-end; gap: 8px; padding: 8px 8px 8px 14px; border-radius: 18px; background: var(--mist-fill); }
 .mist-composer textarea { flex: 1; border: 0; outline: 0; background: none; resize: none; font-size: var(--mist-text-md); height: 36px; padding-top: 7px; color: var(--mist-ink); }
 .mist-composer textarea::placeholder { color: var(--mist-ink-3); }
-.mist-send { width: 32px; height: 32px; border-radius: 10px; display: grid; place-items: center; background: var(--mist-ai); color: #fff; flex: none; }
+.mist-send { width: 32px; height: 32px; border-radius: 10px; display: grid; place-items: center; background: var(--mist-ai); color: var(--mist-on-accent, #fff); flex: none; }
 .mist-root[data-theme="dark"] .mist-send, :is(.dark,[data-theme="dark"]) .mist-root:not([data-theme="light"]) .mist-send { color: var(--mist-brand-deep-1); }
 .mist-typing { display: inline-flex; gap: 4px; padding: 14px; }
 .mist-typing i { width: 6px; height: 6px; border-radius: 50%; background: var(--mist-ink-3); animation: mist-blink 1.2s infinite; }

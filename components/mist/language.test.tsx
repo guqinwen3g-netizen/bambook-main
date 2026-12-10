@@ -128,3 +128,38 @@ it('translates department appointments and stale-head recovery while preserving 
 it('translates the retained main assignment fact without exposing technical source fields',()=>{
  writeDevice('locale','en-US');expect(uiText('原主单待审保留原指派')).toBe('Existing main reviews keep their assigned reviewers');expect(uiText('原订单审批归属不可核验，请联系管理员')).toBe('The submitted order review source cannot be verified. Contact an administrator.');expect(uiText('申请人的部门归属不可核验，请联系管理员')).toBe('The requester’s department cannot be verified. Contact an administrator.');writeDevice('locale','zh-CN');expect(uiText('原主单待审保留原指派')).toBe('原主单待审保留原指派');
 });
+
+it('covers live-audit and recent module additions in English without Chinese remnants', () => {
+  try {
+    writeDevice('locale', 'en-US');
+    const samples: Array<[string, string]> = [
+      ['关联邮件 · 3', 'Linked emails · 3'],
+      ['暂无关联邮件', 'No linked emails'],
+      ['已发', 'Sent'],
+      ['未找到匹配结果', 'No matching results'],
+      ['非现金冲减', 'Non-cash adjustments'],
+      ['结汇转入', 'FX settlement in'],
+      ['结汇转出', 'FX settlement out'],
+      ['报表频率', 'Report frequency'],
+      ['本期', 'This period'],
+      ['订单创建日', 'Order creation date'],
+      ['出运离港日', 'Shipment departure date'],
+      ['开票日', 'Invoice date'],
+      ['全部小组', 'All teams'],
+      ['内部加价比例', 'Internal markup rate'],
+      ['已提交订单变更审批', 'Order change submitted for approval'],
+      ['已提交订单主单审批', 'Order submitted for approval'],
+      ['查看出运', 'View shipment'],
+      ['待核对账期', 'Terms to verify'],
+      ['净流入', 'Net cash flow'],
+      ['退税到账', 'Tax refund received'],
+      ['彻底删除 5 封', 'Delete 5 permanently'],
+      ['80% 羊毛 20% 羊绒', '80% Wool 20% Cashmere'],
+    ];
+    for (const [zh, en] of samples) {
+      expect(uiText(zh), zh).toBe(en);
+    }
+  } finally {
+    writeDevice('locale', 'zh-CN');
+  }
+});
