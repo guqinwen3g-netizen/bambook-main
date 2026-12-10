@@ -30,7 +30,7 @@ async function fixture(){
  const seal=await files.write(workspaceId,{bytes:Buffer.from('seal-image'),name:'seal.png',mimeType:'application/octet-stream'},now),sealCopy=await files.write(workspaceId,{bytes:Buffer.from('seal-image'),name:'logo.png',mimeType:'application/octet-stream'},now);
  state.files=[original,{...copy,uploadedBy:'reader'},ordinary,seal,sealCopy];state.market.products=[{id:'product',fileIds:[copy.id,ordinary.id,sealCopy.id]} as any];
  state.payables!.bills=[{id:'bill',code:'AP',supplierId:'supplier',supplier:'Supplier',invoiceType:'vat-special',invoiceNo:'INV',invoiceDate:'2026-11-13',currency:'CNY',amount:88000,taxAmount:10123.89,taxRate:'13%',lines:[],terms:[],due:'2026-11-13',dueBasis:'Contract',fileIds:[original.id],note:'Tax10123.89',state:'open',registeredAt:now,registeredBy:'Finance',invoiceTypeHistory:[{invoiceType:'vat-special',fileIds:[original.id],reason:'Tax10123.89',at:now,actor:'Finance',actorId:'finance'}]}];
- state.seals=[{id:'seal',fileId:seal.id,userIds:['signer'],name:'Company',kind:'company',state:'active',createdAt:now,createdBy:'owner'} as any];
+ state.seals=[{id:'seal',fileId:seal.id,userIds:['signer'],name:'Company',kind:'company',status:'active',createdAt:now,createdBy:'owner'} as any];
  return{state,bytes,original,copy,ordinary,seal,sealCopy};
 }
 it('denies byte-identical renamed copies despite a visible reference/uploader, keeps unrelated same-size data, and does not rewrite state',async()=>{

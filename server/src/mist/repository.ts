@@ -83,7 +83,7 @@ import { preparePurchaseDocumentSnapshot } from '../shared/mistPurchaseDocument'
 import { bindDevelopmentNotice, buildDevelopmentNotice, prepareDevelopmentNoticeSnapshot } from './developmentNoticePrint';
 import { bindCustomerStatement, buildCustomerStatement, prepareCustomerStatementSnapshot } from './customerStatementPrint';
 import { bindGeneratedDocument, buildGeneratedDocument, generatedDocumentImages } from './generatedDocumentPrint';
-import { GENERATING_COMMANDS, prepareGeneratedSnapshot, cdDocumentIssueProblem } from '../shared/mistDocumentGeneration';
+import { GENERATING_COMMANDS, prepareGeneratedSnapshot, generatedDocumentIssueProblem } from '../shared/mistDocumentGeneration';
 import { mistCommandRequiresSignature, normalizeSignatureSvg, signatureEntityId, pendingSignatureReviewId, resolveReviewDecisionSignature, signatureReceiptFact, REVIEW_SIGNATURE_COMMANDS, type MistDecisionSignature, type MistSignatureReceiptFact, type MistSignatureReviewBinding } from '../shared/mistSignatures';
 import { prepareSeal, requestsSeal, sealFileIds, SEAL_COMMANDS, SEAL_IMAGE_MIME_TYPES, withoutSeal, type MistSealStamp } from '../shared/mistSeals';
 import type { PdfRenderResult } from '../templates/pdf';
@@ -1587,7 +1587,7 @@ export class MistRepository {
         const context = this.context(actor, input.command?.type?.startsWith('email.') ? undefined : row.state);
         if(input.command?.type==='fulfillment.documents.issue'){
           const document=row.state.fulfillment.documents.find(item=>item.id===input.command.payload.id);
-          if(document?.status==='draft'){const problem=cdDocumentIssueProblem(row.state,document);if(problem)fail('PRECONDITION',problem,422);}
+          if(document?.status==='draft'){const problem=generatedDocumentIssueProblem(row.state,document);if(problem)fail('PRECONDITION',problem,422);}
         }
         if (input.command?.type === 'team.weekly.archive') context.teamReportInput = { state: this.accessView(row,actor,scopeOf(row)).state, workspaceId: row.id, companyId: actor.companyId ?? null, permissions: teamReportReadPermissions(actor) };
         // 经 Agent（委托令牌）的写入在业务事件经办人后标注，账号与权限判断不受影响。

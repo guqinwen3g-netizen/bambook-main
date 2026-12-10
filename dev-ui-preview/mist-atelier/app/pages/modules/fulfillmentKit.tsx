@@ -169,9 +169,9 @@ export function DraftFiles({ ids, onChange, onBusyChange, disabled, hint = '上�
         {!disabled && <UploadZone hint={uiText(busy ? '正在上传…' : hint)} onFiles={files => { if (!busy) void add(files); }} />}</div>;
 }
 export function Events({ entity, id }: {
-    entity: string;
+    entity: string | string[];
     id: string;
-}) { const { state } = useMistWorkspace(); return <Timeline events={(state?.events || []).filter(e => e.entityType === entity && e.entityId === id).map(e => ({ who: e.actor, when: businessWhen(e.at), text: e.text.replace(/^登记外部报关事实：(draft|submitted|cleared)$/,(_,status:'draft'|'submitted'|'cleared')=>({draft:'报关资料已保存',submitted:'已登记申报',cleared:'已登记放行'}[status]||status)) }))}/>; }
+}) { const { state } = useMistWorkspace(); const types = Array.isArray(entity) ? entity : [entity]; return <Timeline events={(state?.events || []).filter(e => types.includes(e.entityType) && e.entityId === id).map(e => ({ who: e.actor, when: businessWhen(e.at), text: e.text.replace(/^登记外部报关事实：(draft|submitted|cleared)$/,(_,status:'draft'|'submitted'|'cleared')=>({draft:'报关资料已保存',submitted:'已登记申报',cleared:'已登记放行'}[status]||status)) }))}/>; }
 export function PositionSummary({ row }: { row: FulfillmentSample | FulfillmentStock }) {
     const positions = fulfillmentPositions(row);
     if (positions.length < 2) return null;
