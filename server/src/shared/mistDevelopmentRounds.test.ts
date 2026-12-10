@@ -98,6 +98,17 @@ describe('acceptance review #59: round creation boundaries',()=>{
     const t=setup();expect(()=>t.run({type:'development.close',payload:{devId:t.devId,kind:'cancelled',reason:'  '}})).toThrow();
     expect(t.state.devs.find(d=>d.id===t.devId)!.closure).toBeUndefined();
   });
+  for(const kind of ['cancelled','archived'] as const)it(`blocks update, sample, qc, move and archive on a ${kind} case`,()=>{
+    const t=setup();
+    t.run({type:'development.close',payload:{devId:t.devId,kind,reason:'终止测试',...retainFixtureFactoryTasks(t.state,t.devId)}});
+    const before=JSON.stringify(t.state),expected=kind==='cancelled'?/已取消/:/已归档/;
+    expect(()=>t.run({type:'development.update',payload:{devId:t.devId,patch:{name:'改名'}}})).toThrow(expected);
+    expect(()=>t.run({type:'development.recordSample',payload:{devId:t.devId,versionId:t.versionId,sample:'S',quantity:1,returnedAt:t.ctx.now}})).toThrow(expected);
+    expect(()=>t.run({type:'development.recordQc',payload:{devId:t.devId,versionId:t.versionId,qc:{result:'pass',reviewer:'QC',reviewedAt:t.ctx.now,report:'R',opinion:'通过',measurements:[]}}})).toThrow(expected);
+    expect(()=>t.run({type:'development.move',payload:{devId:t.devId,stage:1}})).toThrow(expected);
+    expect(()=>t.run({type:'development.archive',payload:{devId:t.devId,versionId:t.versionId}})).toThrow(expected);
+    expect(JSON.stringify(t.state)).toBe(before);
+  });
 });
 
 it('numbers each factory physical attempt independently from the round and preserves prior versions',()=>{

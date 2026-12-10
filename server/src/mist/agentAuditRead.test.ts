@@ -111,9 +111,14 @@ describe('Audit deltas use current section, field and row visibility',()=>{
 
   it('allows the acting user to read their own agent.proposal.reject and agent.task.cancel audit input without false restriction', () => {
     const s = empty();
-    const a = audit(s, s, { type: 'agent.proposal.reject', payload: { reason: '验证后拒绝' } }, 'sales');
+    const a = audit(s, s, { type: 'agent.proposal.reject', payload: { id: 'proposal-uuid-1', note: '验证后拒绝' } }, 'sales');
     const result = view(a, s, actor(['orders:read'], 'sales'));
     expect(result.commandRestricted).toBe(false);
-    expect(result.command.payload).toEqual({ reason: '验证后拒绝' });
+    expect(result.commandAvailable).toBe(true);
+    expect(result.command.payload).toEqual({ id: 'proposal-uuid-1', note: '验证后拒绝' });
+    const t = audit(s, s, { type: 'agent.task.cancel', payload: { id: 'task-uuid-1', version: 2 } }, 'sales');
+    const taskResult = view(t, s, actor(['orders:read'], 'sales'));
+    expect(taskResult.commandRestricted).toBe(false);
+    expect(taskResult.command.payload).toEqual({ id: 'task-uuid-1', version: 2 });
   });
 });

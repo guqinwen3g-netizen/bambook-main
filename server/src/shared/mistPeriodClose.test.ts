@@ -259,4 +259,44 @@ describe('monthly voucher export', () => {
     h.state.exportRebate!.claims[0].taxMasked = true;
     expect(monthlyVouchers(h.state, '2026-10').filter(l => l.source === code)).toEqual([]);
   });
+
+  it('结账锁同时拦截已结账月的退税勾稽、期末调汇与订单费用；缺汇率跨币种结汇不出单边不平分录，且结汇按上月末记账汇率转出', async () => {
+    const { monthlyVouchers } = await import('./mistVoucherExport');
+    const f = setup();
+    // 1) 结汇缺汇率时借贷 CNY 均留空（绝不出单边 7120 / null 不平衡凭证）
+    f.state.bankAccounts = [
+      { id: 'ba-usd', code: 'BA-1', name: 'USD', bankName: '中行', accountNo: '1', currency: 'USD', openingBalance: 1000, openingDate: '2026-09-01' },
+      { id: 'ba-cny', code: 'BA-2', name: 'CNY', bankName: '招行', accountNo: '2', currency: 'CNY', openingBalance: 0, openingDate: '2026-09-01' },
+    ];
+    f.run({ type: 'finance.fx.settle', payload: { date: '2026-10-15', fromAccountId: 'ba-usd', toAccountId: 'ba-cny', amount: 1000, localAmount: 7120, ref: 'FX-BAL' } });
+    const unpricedRows = monthlyVouchers(f.state, '2026-10').filter(l => l.summary.startsWith('结汇 '));
+    expect(unpricedRows).toHaveLength(2);
+    expect(unpricedRows[0].debit).toBeNull();
+    expect(unpricedRows[1].credit).toBeNull();
+    balancedByVoucher(unpricedRows);
+
+    // 2) 登记 2026-09（记账汇率 7.10）与 2026-10（月末汇率 7.20）：结汇贷出 1000 USD 应按上月末 7.10 折 7100，确认汇兑收益 +20（而非按 7.20 误记损失 80）
+    f.run({ type: 'fxrate.period.save', payload: { month: '2026-09', currency: 'USD', rate: '7.10', source: '九月末' } });
+    f.run({ type: 'fxrate.period.save', payload: { month: '2026-10', currency: 'USD', rate: '7.20', source: '十月末' } });
+    const settledRows = monthlyVouchers(f.state, '2026-10').filter(l => l.summary.startsWith('结汇 '));
+    expect(settledRows.map(l => [l.account, l.currency, l.rate, l.debit, l.credit])).toEqual([
+      ['1002', 'CNY', 1, 7120, null],
+      ['1002', 'USD', 7.1, null, 7100],
+      ['6603.02', 'CNY', 1, null, 20],
+    ]);
+    balancedByVoucher(settledRows);
+
+    // 3) 期末结账后锁定已结账月的期末调汇作废与订单费用补录
+    f.run({ type: 'fxrate.reval.post', payload: { month: '2026-10', note: '十月调汇' } });
+    const revalId = (f.state as any).fxRevaluations[0].id;
+    f.run({ type: 'finance.period.close', payload: { month: '2026-10', note: '十月结账' } });
+    expect(() => f.run({ type: 'fxrate.reval.void', payload: { id: revalId, reason: '尝试改已结账月' } })).toThrow('2026-10 已结账');
+
+    // 4) 结账后锁定已结账月银行流水的退税勾稽（避免事后改写 1221.01 / 2203 凭证分类）
+    const r = rebateSetup();
+    const octReceipt = r.receipt('2026-10-16', '国税局', 13000, 'TAX-LOCK');
+    applyMistCommand(r.state, { type: 'finance.period.close', payload: { month: '2026-10', note: '十月结账' } }, { ...ctx, now: '2026-11-05T02:00:00Z' });
+    const closed = applyMistCommand(r.state, { type: 'finance.period.close', payload: { month: '2026-10', note: '十月结账' } }, { ...ctx, now: '2026-11-05T02:00:00Z' }).state;
+    expect(() => applyMistCommand(closed, { type: 'rebate.claim.receive', payload: { id: r.claimId, receiptId: octReceipt.id, amount: 13000 } }, { ...ctx, now: '2026-11-05T02:00:00Z' })).toThrow('2026-10 已结账');
+  });
 });

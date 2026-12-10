@@ -173,7 +173,8 @@ export function projectAgentAudit(a: AgentCommandAudit, input: { actor:TokenPayl
   const currentLocations=new Map<string,string>(),visibleLocations=new Map<string,string>();ids(current,new Set(),undefined,currentLocations);ids(visible,new Set(),undefined,visibleLocations);
   const hiddenIds=new Set([...currentLocations].filter(([key])=>!visibleLocations.has(key)).map(([,id])=>id));
   const canReadInput=readableCommand(body,actor,input.permission);
-  const payloadAllowed=!restricted&&(a.actor.id===actor.userId||fullReader)&&canReadInput&&referencesVisible(body.payload,known,seen,hiddenIds);
+  const selfAgentControl=(a.command.type==='agent.proposal.reject'||a.command.type==='agent.task.cancel')&&(a.actor.id===actor.userId||fullReader);
+  const payloadAllowed=!restricted&&(a.actor.id===actor.userId||fullReader)&&canReadInput&&(selfAgentControl||referencesVisible(body.payload,known,seen,hiddenIds));
   const primaryKind=PRIMARY_TYPES.find(([prefix])=>body.type.startsWith(prefix))?.[1],primaryDefinition=AGENT_OBJECT_TYPES.find(t=>t.type===primaryKind);
   const contexts:any[]=[];
   if(primaryDefinition){

@@ -165,11 +165,11 @@ export function mistInvoiceDate(root: MistState, invoice: Pick<MistInvoice, 'iss
   const doc = invoice.sourceDocumentId ? (root as any).fulfillment?.documents?.find((d: { id: string }) => d.id === invoice.sourceDocumentId) : undefined;
   return typeof doc?.issuedAt === 'string' ? doc.issuedAt.slice(0, 10) : '';
 }
-/** 截至月末的外币货币性项目与当月结汇，按“月初汇率记账、月末调汇”计算汇兑损益（不改动任何数据）。 */
-export function fxRevaluationPreview(root: Root, month: string, today: string): FxRevalPreview {
-  const monthEnd = monthEndOf(month), monthStart = month + '-01', prev = fxPrevMonth(month), blockers: string[] = [], missing: string[] = [];
+type FxRawPosition = Omit<FxRevalLine, 'bookRate' | 'closingRate' | 'bookCny' | 'closingCny' | 'diff'> & { localMinor?: number; dealRate?: string };
+function fxRawPositions(root: Root, month: string): { monthEnd: string; raw: FxRawPosition[] } {
+  const monthEnd = monthEndOf(month), monthStart = month + '-01';
   const minor = (v: number) => Math.round(Number(v) * 100), cur = (c: string) => (c || '').toUpperCase();
-  const raw: Array<Omit<FxRevalLine, 'bookRate' | 'closingRate' | 'bookCny' | 'closingCny' | 'diff'> & { localMinor?: number; dealRate?: string }> = [];
+  const raw: FxRawPosition[] = [];
   const receipts = root.receipts || [], receiptDate = new Map(receipts.map(r => [r.id, r.date]));
   const settlements = (root.fxRecords || []).filter(r => r.kind === 'settlement' && !r.reversed);
   for (const a of root.bankAccounts || []) {
@@ -189,7 +189,7 @@ export function fxRevaluationPreview(root: Root, month: string, today: string): 
     // Bank charges and write-offs (尾差 / 坏账 / 红冲) and their reversals take effect on their Beijing business date, not today's state.
     const effective = (x: { at: string; reversed?: { at: string } }) => platformBusinessDate(x.at) <= monthEnd && (!x.reversed || platformBusinessDate(x.reversed.at) > monthEnd);
     const reduced = [...(inv.bankCharges || []), ...(inv.writeoffs || [])].filter(effective).reduce((n, x) => n + minor(x.amount), 0);
-    const open = Math.max(0, minor(inv.amount) - paid - platformCreditAppliedMinor(root as any, inv.id) - reduced);
+    const open = Math.max(0, minor(inv.amount) - paid - platformCreditAppliedMinor(root as any, inv.id, monthEnd) - reduced);
     if (open) raw.push({ kind: 'receivable', refId: inv.id, ref: `${inv.code} · ${inv.customer}`, currency: cur(inv.currency), amount: open / 100 });
   }
   for (const r of receipts) {
@@ -202,6 +202,13 @@ export function fxRevaluationPreview(root: Root, month: string, today: string): 
   for (const l of payablesFxPositions(root as any, monthEnd)) if (l.currency !== 'CNY') raw.push(l);
   for (const r of settlements) if (cur(r.currency) !== 'CNY' && cur(r.localCurrency) === 'CNY' && r.date >= monthStart && r.date <= monthEnd)
     raw.push({ kind: 'settlement', refId: r.id, ref: `${r.code} · ${r.date}`, currency: cur(r.currency), amount: r.amount, localMinor: minor(r.localAmount), dealRate: r.rate });
+  return { monthEnd, raw };
+}
+/** 截至月末的外币货币性项目与当月结汇，按“月初汇率记账、月末调汇”计算汇兑损益（不改动任何数据）。 */
+export function fxRevaluationPreview(root: Root, month: string, today: string): FxRevalPreview {
+  const { monthEnd, raw } = fxRawPositions(root, month);
+  const prev = fxPrevMonth(month), blockers: string[] = [], missing: string[] = [];
+  const minor = (v: number) => Math.round(Number(v) * 100);
   const currencies = [...new Set(raw.map(l => l.currency))].sort();
   const rates = new Map<string, { book?: FxPeriodRate; closing?: FxPeriodRate }>();
   for (const c of currencies) {
@@ -224,7 +231,15 @@ export function fxRevaluationPreview(root: Root, month: string, today: string): 
   const live = readFxRevaluations(root).filter(r => !r.voided).sort((a, b) => b.month.localeCompare(a.month));
   if (live.some(r => r.month === month)) blockers.push(`${month} 已登记期末调汇；如需重算请先作废原记录`);
   else if (live[0] && live[0].month > month) blockers.push(`已登记 ${live[0].month} 期末调汇，不能回头登记更早月份；请先倒序作废后续月份`);
-  else if (live[0] && nextMonth(live[0].month) !== month) blockers.push(`期末调汇须按月连续登记：上一期为 ${live[0].month}，本次应登记 ${nextMonth(live[0].month)}`);
+  else if (live[0] && nextMonth(live[0].month) !== month) {
+    // 无外币余额与结汇的空月无需调汇，不阻断后续有外币业务月份的连续登记；仅当中间月份存在未调汇外币余额/结汇时拦截。
+    let cursor = nextMonth(live[0].month), missingMonth = '';
+    while (cursor < month) {
+      if (fxRawPositions(root, cursor).raw.length > 0) { missingMonth = cursor; break; }
+      cursor = nextMonth(cursor);
+    }
+    if (missingMonth) blockers.push(`期末调汇须按月连续登记：上一期为 ${live[0].month}，本次应登记 ${missingMonth}`);
+  }
   if (missing.length) blockers.push('缺少汇率：' + missing.join('、'));
   if (!raw.length) blockers.push(`${month} 没有外币余额或结汇，无需调汇`);
   const unrealized = sum(lines.filter(l => l.kind !== 'settlement')), realized = sum(lines.filter(l => l.kind === 'settlement'));
@@ -236,7 +251,7 @@ export function applyFxRateCommand(root: Root, command: FxRateCommand, c: MistCo
   const p = command.payload as Record<string, unknown>;
   if (command.type === 'fxrate.period.save') {
     const month = text(p.month, '月份', 7); if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) fail('月份格式应为 YYYY-MM');
-    if (month > c.now.slice(0, 7)) fail('不能登记未来月份的月末汇率');
+    if (month > platformBusinessDate(c.now).slice(0, 7)) fail('不能登记未来月份的月末汇率');
     const currency = text(p.currency, '币种', 3).toUpperCase(); if (!/^[A-Z]{3}$/.test(currency)) fail('币种无效'); if (currency === 'CNY') fail('人民币不需要登记汇率');
     const rate = text(p.rate, '汇率', 20); if (!/^\d{1,6}(\.\d{1,6})?$/.test(rate) || !(Number(rate) > 0)) fail('汇率须为正数，最多 6 位小数（1 单位外币兑人民币）');
     const source = text(p.source, '汇率依据');

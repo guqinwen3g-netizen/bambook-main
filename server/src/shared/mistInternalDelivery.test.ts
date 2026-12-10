@@ -166,4 +166,12 @@ it('blocks inactive recipients and cancelled source orders without changing deli
  const snapshot=structuredClone(cancelled.state);
  expect(()=>cancelled.send()).toThrow();expect(cancelled.state).toEqual(snapshot);
  expect(internalDeliverySources(cancelled.state,cancelled.target.orderId)).toEqual([]);
+
+ // Cancelled order also blocks receiver from recording receive/reverseCheck, and rejection returns block cancel
+ const g=internalDeliveryFixture(),gid=g.send();
+ g.run({type:'order.internal.receive',payload:{id:gid,accepted:0,rejected:4,expectedRevision:0,evidence:'Partial reject'}},'warehouse');
+ g.run({type:'order.internal.returnRejected',payload:{id:gid,quantity:4,date:'2026-10-30',expectedRevision:1,evidence:'Returned rejected'}});
+ expect(()=>g.run({type:'order.internal.cancel',payload:{id:gid,expectedRevision:2,reason:'Try recall after return'}})).toThrow('已有拒收退回记录');
+ g.state.orders.find(o=>o.id===g.target.orderId)!.governance!.status='cancelled';
+ expect(()=>g.run({type:'order.internal.receive',payload:{id:gid,accepted:6,rejected:0,expectedRevision:2,evidence:'Late count'}},'warehouse')).toThrow('已取消');
 });

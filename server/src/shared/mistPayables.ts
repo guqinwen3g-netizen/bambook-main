@@ -1238,7 +1238,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       const reason = text(p.reason, '冲回原因', true, 500);
       m.reversed = { at: c.now, actor: c.actorName, reason };
       const refundAccount = root.payments.find(v => v.id === m.paymentId)?.accountId;
-      if (m.kind === 'refund') root.payments.push({ id: c.id(), code: nextCode('PAY', root.payments, c.now), date: today, payee: m.supplier, amount: m.amount, currency: m.currency, ref: `冲回退款登记 ${m.code} · ${reason}`, ...(refundAccount ? { accountId: refundAccount } : {}) } as MistPayment);
+      if (m.kind === 'refund') root.payments.push({ id: c.id(), code: nextCode('PAY', root.payments, c.now), date: today, payee: m.supplier, amount: m.amount, currency: m.currency, ref: `冲回退款登记 ${m.code} · ${reason}`, ...(refundAccount ? { accountId: refundAccount } : {}), ...(m.paymentId ? { reversalOf: m.paymentId } : {}) } as MistPayment);
       event(root, c, m.id, `冲回剩余预付${m.kind === 'refund' ? '退款' : '转抵'} ${m.code}：${reason}`);
       return { id: m.id };
     }

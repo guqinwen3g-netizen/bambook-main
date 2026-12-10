@@ -174,7 +174,7 @@ export function applyOrderGovernanceCommand(root:MistState,command:OrderGovernan
  if(command.type==='order.governance.decide'&&command.payload.id.includes(CANCEL_MARK))return decideCancel(root,command.payload,context);
  if(command.type==='order.governance.void')return voidOrder(root,command.payload,context);
  if(command.type==='order.governance.requestCancel')return requestCancel(root,command.payload,context);
- const id=command.type==='order.governance.decide'?command.payload.id:command.payload.orderId,order=getOrder(root,id);if(!order.governance&&command.type==='order.governance.saveDraft')order.governance=createOrderGovernance(context);const g=governance(order);orderGovernancePermission(command);if(command.type!=='order.governance.decide')assertOrderWritable(order);
+ const id=command.type==='order.governance.decide'?command.payload.id:command.payload.orderId,order=getOrder(root,id);if(!order.governance&&command.type==='order.governance.saveDraft')order.governance=createOrderGovernance(context);const g=governance(order);orderGovernancePermission(command);assertOrderWritable(order);
  if(command.type==='order.governance.saveDraft'){
   if(g.status==='pending'||g.changeDraft?.status==='pending')fail('审批中订单内容已锁定');const p=command.payload,contract=normalizeInternalSupply(normalize(p.input),{type:order.type,ownerId:p.orderPatch?.ownerId??order.ownerId},context);assertOrderPurposeChangeAllowed(root,order,contract);idsExist(root,contract);
   const orderPatch={season:p.orderPatch?.season===undefined?order.season:text(p.orderPatch.season,'季节'),currency:p.orderPatch?.currency===undefined?order.currency:currency(p.orderPatch.currency),due:p.orderPatch?.due===undefined?order.due:date(p.orderPatch.due)};
@@ -293,12 +293,25 @@ export function assertOrderWritable(order:MistOrder){const g=(order as GovernedO
 /** 履约侧（采购 / 生产 / 出运）入口：已取消或作废订单不能再进入；取消审批中暂停。 */
 export function assertOrderNotTerminated(order:GovernedOrder){const g=order.governance;if(g?.status==='cancelled')fail(`订单 ${order.code} 已取消，不能再进行采购、生产或出运`,'PRECONDITION');if(g?.status==='void')fail(`订单 ${order.code} 已作废，不能进入采购或履约`,'PRECONDITION');if(g?.cancellation?.status==='pending')fail(`订单 ${order.code} 取消审批中，暂停新的采购、生产或出运`,'PRECONDITION');}
 export function isOrderTerminated(order:MistOrder){const st=(order as GovernedOrder).governance?.status;return st==='void'||st==='cancelled';}
-/** 不能整单取消的事实：已有离港出运、已开票（未作废发票）。 */
+/** 不能整单取消的事实：已有离港出运、已开票（未作废）、已放行报关、未注销信用证、未释放预收定金或未解除的内部面料分配。 */
 export function orderCancelBlockers(root:MistState,order:Pick<MistOrder,'id'>){
  const lineIds=new Set(root.orderLines.filter(l=>l.orderId===order.id).map(l=>l.id));
- const departed=(root.fulfillment?.shipments||[]).filter(s=>s.state==='departed'&&s.lines.some(l=>l.orderId===order.id||lineIds.has(l.lineId)));
+ const orderShipments=(root.fulfillment?.shipments||[]).filter(s=>s.lines.some(l=>l.orderId===order.id||lineIds.has(l.lineId)));
+ const shipmentIds=new Set(orderShipments.map(s=>s.id));
+ const departed=orderShipments.filter(s=>s.state==='departed');
  const invoices=root.invoices.filter(i=>i.orderId===order.id&&!i.voidedAt);
- return [...(departed.length?[`已有离港出运（${departed.map(s=>s.code).join('、')}）`]:[]),...(invoices.length?[`已开票（${invoices.map(i=>i.code).join('、')}）`]:[])];
+ const clearedCustoms=(root.fulfillment?.customs||[]).filter(c=>c.status==='cleared'&&!c.amendments?.some(a=>a.kind==='withdraw')&&shipmentIds.has(c.shipmentId));
+ const activeLcs=(root.letterOfCredits||[]).filter(lc=>!lc.cancelled&&lc.orderIds.includes(order.id));
+ const activeFunding=(root.orderFunding?.assignments||[]).filter(a=>a.state==='active'&&a.orderId===order.id);
+ const activeInternal=(root.internalFabricAllocations||[]).filter(a=>a.status==='active'&&(a.orderId===order.id||a.fabricOrderId===order.id));
+ return [
+  ...(departed.length?[`已有离港出运（${departed.map(s=>s.code).join('、')}）`]:[]),
+  ...(invoices.length?[`已开票（${invoices.map(i=>i.code).join('、')}）`]:[]),
+  ...(clearedCustoms.length?[`已有放行报关单（${clearedCustoms.map(c=>c.code).join('、')}）`]:[]),
+  ...(activeLcs.length?[`已有有效信用证（${activeLcs.map(lc=>lc.code).join('、')}）`]:[]),
+  ...(activeFunding.length?[`已有未释放客户预收归属（${activeFunding.length} 笔），请先由财务释放归属`]:[]),
+  ...(activeInternal.length?[`已有未取消的内部面料供料分配（${activeInternal.length} 项），请先处理内部供料`]:[]),
+ ];
 }
 export const ORDER_CANCEL_ALTERNATIVE='不能整单取消，请改用条目结案';
 function voidOrder(root:MistState,p:{orderId:string;reason:string},context:MistContext):MistCommandResult{
@@ -341,7 +354,7 @@ function decideCancel(root:MistState,p:{id:string;decision:'approved'|'rejected'
  c!.status=p.decision;c!.decidedBy=context.actorId;c!.decidedName=context.actorName;c!.decidedAt=context.now;c!.note=note;
  let created=0;
  if(p.decision==='approved'){
-  g.status='cancelled';g.termination={kind:'cancelled',reason:c!.reason,at:context.now,byId:context.actorId,byName:context.actorName};order.state='已取消';order.tone='bad';
+  g.status='cancelled';g.termination={kind:'cancelled',reason:c!.reason,at:context.now,byId:context.actorId,byName:context.actorName};delete g.changeDraft;order.state='已取消';order.tone='bad';
   // ord33：批准取消时冻结尚未生效的采购草稿 / 退回单，关闭尚未开工（未登记进度与完工）的生产分支；已生效的采购与已开工生产仍由负责人逐条处理。
   let voidedPurchases=0,closedBranches=0;
   for(const po of (root.fulfillment?.purchases||[]).filter(x=>x.orderId===order.id&&(x.state==='draft'||x.state==='rejected'))){po.state='cancelled';po.cancellation={at:context.now,actor:context.actorName,reason:`订单 ${order.code} 取消：${c!.reason}`,prepaid:0};voidedPurchases++;}

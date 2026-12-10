@@ -87,5 +87,6 @@ describe('BB-ORD-3 colour × size and fabric spec breakdown',()=>{
   expect(breakdownFromSource('fabric',{width:'150',weight:'320 g/m²',composition:'待工厂分析',colors:'藏青'})).toEqual({kind:'fabric',composition:'',width:150,weight:320,rows:[{color:'藏青',quantity:0}]});
   expect(breakdownSizeTotals(garment([['藏青',[10,20,30,40]],['黑',[5,0,15,0]]]))).toEqual([{size:'S',quantity:15},{size:'M',quantity:20},{size:'L',quantity:45},{size:'XL',quantity:40}]);
   expect(()=>normalizeOrderBreakdown('fabric',{kind:'fabric',rows:[]})).toThrow(/至少需要一个颜色/);
+  expect(breakdownDiff(garment([['Navy',[10,20]]],['S','M']),garment([['navy',[10,25]]],['s','m'])).map(r=>[r.label,r.before,r.after])).toEqual([['navy · m','20','25']]);
  });
 });

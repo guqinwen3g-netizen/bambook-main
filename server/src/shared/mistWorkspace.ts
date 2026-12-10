@@ -711,6 +711,9 @@ function syncDevelopmentBilling(state: MistState, context: MistContext) {
     else if(!settled&&dev.billing.settledAt){delete dev.billing.settledAt;updateDev(state,dev,context);event(state,context,'development',dev.id,'开发收费核销已冲回，恢复待收款',{view:'development/detail',id:dev.id},'general',notificationOwners(state,'development',dev.id));}
   }
 }
+function assertDevOpen(dev: MistDev) {
+  if (dev.closure) throw new MistCommandError('PRECONDITION', '开发案已' + (dev.closure.kind === 'cancelled' ? '取消' : '归档') + '，请先恢复后再操作');
+}
 function versionOf(state: MistState, devId: string, versionId: string): [MistDev, MistVersion] {
   const dev = find(state.devs,devId,'开发案'), version = find(state.versions,versionId,'版本');
   if (version.devId !== dev.id || !dev.versionIds.includes(version.id)) throw new MistCommandError('VALIDATION','版本不属于当前开发案');
@@ -1090,6 +1093,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
     }
     case 'development.update': {
       const dev=find(state.devs,p.devId,'开发案');
+      assertDevOpen(dev);
       if(p.patch?.domain!==undefined&&p.patch.domain!==developmentDomain(dev.values))throw new MistCommandError('PRECONDITION','已有开发案不能改变业务域，请另建案');
       const v=values({...dev.values,domain:developmentDomain(dev.values),...p.patch},true);
       if(developmentInitiator(v)!==developmentInitiator(dev.values))throw new MistCommandError('PRECONDITION','已立项开发案不能改变发起方，请另建案');
@@ -1102,11 +1106,13 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
     }
     case 'development.saveConfirmationDraft': {
       const [dev,version]=versionOf(state,p.devId,p.versionId);
+      assertDevOpen(dev);
       if(version.archivedAt)throw new MistCommandError('PRECONDITION','本版已留档，请通过新版本继续记录');
       version.confirmationDraft={...p.draft};dev.updatedAt=context.now;result={devId:dev.id,versionId:version.id};break;
     }
     case 'development.confirm': {
       const [dev,version]=versionOf(state,p.devId,p.versionId);
+      assertDevOpen(dev);
       if(version.archivedAt)throw new MistCommandError('PRECONDITION','本版已留档，请通过新版本继续记录');
       if(!version.returnedAt)throw new MistCommandError('PRECONDITION','请先记录本版实际返样');
       if(!version.qc)throw new MistCommandError('PRECONDITION','本版尚未完成 QC 评审，QC 通过或有保留通过后才能记录需求方确认');
@@ -1118,7 +1124,9 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       event(state,context,'development',dev.id,'记录 '+version.label+' 需求方确认'+(confirmed?'（'+confirmed.map(s=>s.form+' '+s.code).join('、')+'）':''),{view:'development/detail',id:dev.id,versionId:version.id},'general',notificationOwners(state,'development',dev.id));result={devId:dev.id,versionId:version.id};break;
     }
     case 'development.recordSample': {
-      const [dev,v]=versionOf(state,p.devId,p.versionId),workBlocked=developmentFactoryWorkBlocker(state,dev,v);if(workBlocked)throw new MistCommandError('PRECONDITION',workBlocked);
+      const [dev,v]=versionOf(state,p.devId,p.versionId);
+      assertDevOpen(dev);
+      const workBlocked=developmentFactoryWorkBlocker(state,dev,v);if(workBlocked)throw new MistCommandError('PRECONDITION',workBlocked);
       if(dev.billing?.request)throw new MistCommandError('PRECONDITION',DEVELOPMENT_BILLING_LOCK);
       if(v.minor)throw new MistCommandError('PRECONDITION','小版本 '+v.label+' 沿用大版本实物，不登记新实物');
       if(v.archivedAt||v.qc||v.confirmations.length)throw new MistCommandError('PRECONDITION','已有QC、确认或留档记录的实物不可替换，请创建新版本');
@@ -1131,6 +1139,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
     }
     case 'development.recordQc': {
       const [dev,v]=versionOf(state,p.devId,p.versionId);
+      assertDevOpen(dev);
       if(v.minor)throw new MistCommandError('PRECONDITION','小版本 '+v.label+' 沿用大版本 QC 结论，不单独记录 QC');
       if(minorVersions(state,v).length)throw new MistCommandError('PRECONDITION','本版已有小版本 '+minorVersions(state,v).map(x=>x.label).join('、')+' 沿用当前 QC 结论，不能改写');
       if(v.archivedAt)throw new MistCommandError('PRECONDITION','本版已留档，请通过新版本继续记录');
@@ -1159,6 +1168,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
     }
     case 'development.move': {
       const dev=find(state.devs,p.devId,'开发案'), v=state.versions.find(x=>x.id===dev.currentVersionId);
+      assertDevOpen(dev);
       if(!Number.isInteger(p.stage)||p.stage<0||p.stage>4)throw new MistCommandError('VALIDATION','阶段无效');
       if(p.stage>=1&&!v)throw new MistCommandError('PRECONDITION','请先指定工厂并建立样品版本');
       if(p.stage>=2&&!v?.returnedAt)throw new MistCommandError('PRECONDITION','请先记录实际返样');
@@ -1208,6 +1218,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
     }
     case 'development.qc.decide': {
       const [dev,v]=versionOf(state,p.devId,p.versionId);
+      assertDevOpen(dev);
       if(v.archivedAt)throw new MistCommandError('PRECONDITION','本版已留档，请通过新版本继续记录');
       if(v.qc?.result!=='reject')throw new MistCommandError('PRECONDITION','只有最新 QC 不通过的版本才需要选择处理方式');
       if(v.qcDecision)throw new MistCommandError('PRECONDITION','本版已选择处理方式');
@@ -1405,6 +1416,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
     case 'development.version.recordMinor': {
       const [dev,parent]=versionOf(state,p.devId,p.versionId), blocked=minorVersionBlocker(state,dev,parent);
       if(blocked)throw new MistCommandError('PRECONDITION',blocked);
+      assertDevOpen(dev);
       const change=text(p.change,'调整内容'), siblings=minorVersions(state,parent), seq=siblings.length+1, id=context.id();
       const uses=garmentMaterialUses(state,parent);
       const minor:MistVersion={id,devId:dev.id,label:minorVersionLabel(physicalVersionLabel(state,dev,parent),seq),factoryId:parent.factoryId,factory:parent.factory,sample:parent.sample,sampleQuantity:parent.sampleQuantity,
@@ -1420,6 +1432,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
     }
     case 'development.archive': {
       const [dev,v]=versionOf(state,p.devId,p.versionId);
+      assertDevOpen(dev);
       if(!v.qc||v.qc.result==='reject')throw new MistCommandError('PRECONDITION','准确版本QC通过或有保留通过后才能留档');
       if(!v.archivedAt){v.archivedAt=context.now;event(state,context,'development',dev.id,'留档 '+v.label);}
       updateDev(state,dev,context);result={devId:dev.id,versionId:v.id};break;

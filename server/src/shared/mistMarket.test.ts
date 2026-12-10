@@ -243,4 +243,22 @@ describe('market history and lookbook specifications',()=>{
   expect(snapshots[1].specification).toBe('客户签认规格');expect(s.events[0].text).toBe('准备画册');
   s.market.products.find(p=>p.id===ids[0])!.specs!.finish='防泼水';expect(snapshots[0].specification).toContain('磨毛');
  });
+ it('blocks cancelled dev quotes and handles revision voiding / Accepted lock safely',()=>{
+  const {s,ctx}=setup(),p=run(s,{type:'market.product.save',payload:{input:productInput}},ctx).id!;
+  const base=quoteInput(p);base.lines[0].price='12';
+  const q1=run(s,{type:'market.quotation.save',payload:{input:base}},ctx).id!;
+  // 1) 已接受未转单的报价建立修订版后，原版待转条目自动标为 skipped 防双转单；作废修订版后恢复原版条目并可再建 V3
+  run(s,{type:'market.quotation.status',payload:{id:q1,status:'Sent',evidence:'发客户'}},ctx);
+  run(s,{type:'market.quotation.status',payload:{id:q1,status:'Accepted',evidence:'客户先口头确认'}},ctx);
+  const q2=run(s,{type:'market.quotation.save',payload:{input:{...base,previousId:q1,lines:[{...base.lines[0],price:'12.5'}]}}},ctx).id!;
+  expect(s.market.quotations.find(x=>x.id===q1)!.lines[0].skipped?.reason).toContain('转入新版本');
+  run(s,{type:'market.quotation.void',payload:{id:q2,reason:'客户改回原价'}},ctx);
+  expect(s.market.quotations.find(x=>x.id===q1)!.lines[0].skipped).toBeUndefined();
+  const q3=run(s,{type:'market.quotation.save',payload:{input:{...base,previousId:q1,lines:[{...base.lines[0],price:'12.2'}]}}},ctx).id!;
+  expect(s.market.quotations.find(x=>x.id===q3)!.code).toMatch(/-V3$/);
+  // 3) 已取消开发案不能再报价
+  s.devs.push({id:'dev-cancel',code:'DV-C',name:'取消款',style:'DC-1',customerId:'c',customer:'客户',season:'AW26',stage:0,state:'已取消',tone:'neutral',owner:'业务员',due:'2026-11-01',img:'coat',values:{initiator:'customer',requestType:'replicate',name:'取消款',customer:'c',style:'DC-1',season:'AW26',category:'大衣',kind:'new',fabric:'棉',color:'黑',target:'',sizeBase:'M',goal:'',factories:[],due:'2026-11-01',collaborators:[],sampleQuantity:1},currentVersionId:'ver-cancel',versionIds:['ver-cancel'],fileIds:[],updatedAt:ctx.now,closure:{id:'cl-1',kind:'cancelled',at:ctx.now,by:'业务员',reason:'取消'}} as never);
+  s.versions.push({id:'ver-cancel',devId:'dev-cancel',label:'R1-A-1',factoryId:'f1',factory:'A厂',sample:'S1',sampleQuantity:1,size:'M',fabric:'棉',img:'coat',fileIds:[],returnedAt:ctx.now,qc:{result:'pass',reviewer:'QC',reviewedAt:ctx.now,report:'Q1',opinion:'ok',measurements:[]},confirmations:[],archivedAt:null,note:''} as never);
+  expect(()=>run(s,{type:'market.quotation.save',payload:{input:{...base,lines:[{productId:'',sourceDevId:'dev-cancel',sourceVersionId:'ver-cancel',name:'取消款',style:'DC-1',specification:'',qty:'10',unit:'件',price:'20',cost:'10'}]}} as never},ctx)).toThrow(/已取消/);
+ });
 });
