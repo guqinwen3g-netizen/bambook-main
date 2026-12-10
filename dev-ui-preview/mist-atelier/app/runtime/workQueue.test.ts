@@ -32,7 +32,7 @@ describe('risk owner work', () => {
   ] as const)('derives %s (%s, %s) as %s without mutating the risk', (status, plan, planDue, when, urgent) => {
     const state = fixture(); Object.assign(state.platform.risks[0], { state: status, plan, planDue });
     const before = structuredClone(state);
-    expect(mistWorkQueue(state, options)).toEqual([expect.objectContaining({ id: 'risk:risk-1', source: 'task', module: 'risks', title: '交期风险', meta: 'SO-1', when, urgent, due: planDue, target: { view: 'risks', id: 'risk-1', section: 'ledger' } })]);
+    expect(mistWorkQueue(state, options)).toEqual([expect.objectContaining({ id: 'risk:risk-1', source: 'task', module: 'risks', title: '交期风险', meta: 'SO-1', when, urgent, due: planDue, target: { view: 'risks', id: 'risk-1', section: 'ledger', detail: 'full' } })]);
     expect(state).toEqual(before);
   });
   it('requires the bound owner account and risk read access, never matching names or source owners', () => {
@@ -92,6 +92,15 @@ describe('approved quotation business continuation',()=>{
  });
  it('does not create a conversion action for an already converted legacy quote',()=>{
   const state=fixture();state.market.quotations[0].status='Accepted';state.market.quotations[0].convertedOrderId='legacy-order';expect(mistWorkQueue(state,options)).toEqual([]);
+ });
+ it('includes a normal-margin accepted quotation without approval for its customer owner',()=>{
+  const state=base();
+  state.customers.push({id:'c-norm',name:'正常毛利客户',ownerId:'sales'} as any);
+  state.market.quotations.push({id:'quote-norm',code:'QT-NORM',customerId:'c-norm',status:'Accepted',requiresApproval:false,convertedOrderId:null,lines:[{id:'l1'}],updatedAt:'2026-10-28T18:55:00Z'} as any);
+  expect(mistWorkQueue(state,options)).toEqual([expect.objectContaining({id:'quote-convert:quote-norm',when:'待转订单',meta:'正常毛利客户 · 1 个待转条目',target:{view:'quotations',id:'quote-norm',detail:'full'}})]);
+  expect(mistWorkQueue(state,{...options,me:'other'})).toEqual([]);
+  state.market.quotations[0].requiresApproval=true;
+  expect(mistWorkQueue(state,options)).toEqual([]);
  });
  it('requires the requester identity and the permission for each actual action',()=>{
   const state=fixture();expect(mistWorkQueue(state,{...options,me:'supervisor'})).toEqual([]);expect(mistWorkQueue(state,{...options,can:()=>false})).toEqual([]);expect(mistWorkQueue(state,{...options,canRead:()=>false})).toEqual([]);
@@ -269,7 +278,7 @@ describe('development QC return follows the exact version decision', () => {
     expect(mistWorkQueue(state, { ...options, canRead: view => view !== 'development' })).toEqual([]);
     state.fulfillment.qcTasks[0].state = 'pending';
     const inspector = { ...options, can: (permission: string) => permission === 'qc:inspect' || permission === 'qc:garment_chain:write' };
-    expect(mistWorkQueue(state, inspector)[0].target).toEqual({ view: 'qc-workbench', id: 'qc-1' });
+    expect(mistWorkQueue(state, inspector)[0].target).toEqual({ view: 'qc-workbench', id: 'qc-1', detail: 'full' });
   });
   it('does not consume a decision on another version or inherit the parent decision for a minor version', () => {
     const state = scenario();

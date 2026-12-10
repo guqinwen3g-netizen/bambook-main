@@ -341,3 +341,142 @@ it('issues a domestic VAT invoice from receivables with live tax split preview a
   await act(async () => getByRole(detailDialog, 'button', { name: '确认应收' }).click());
   expect(store.value.state.invoices.find((i: any) => i.id === domInvoice.id)).toMatchObject({ financeStatus: 'confirmed', open: 11300 });
 });
+
+it('L3: renders DomesticInvoiceDialog tax breakdown directly below VAT rate and before tax invoice number and note', async () => {
+  const st = store.value.state;
+  st.orders.push({
+    id: 'o-dom2', code: 'SO-DOM-02', type: 'garment', tradeScope: 'domestic',
+    customerId: 'customer', customer: '内销客户2', season: '26AW', lines: 1, qty: 10, amount: 1130, currency: 'CNY',
+    due: today(), progress: 0, state: '已生效', tone: 'ok', owner: '财务', ownerId: 'finance',
+    img: 'coat', checklist: [], handoffAt: null, createdAt: '', updatedAt: '',
+    governance: {
+      status: 'approved', effectiveVersion: 1, rounds: [],
+      approvedSnapshot: {
+        orderId: 'o-dom2', code: 'SO-DOM-02', type: 'garment', customerId: 'customer', customer: '内销客户2',
+        season: '26AW', currency: 'CNY', due: today(),
+        contract: { kind: 'external', poNumber: 'PO-2', confirmationFileIds: [], internalPurpose: '', receiver: '', paymentMethod: 'OA', depositPercent: null, paymentNote: '', incoterm: '', deliveryPlace: '上海' },
+        lines: [{ id: 'l-dom2', name: '外套', style: 'CN-2', img: 'coat', qty: 10, unit: '件', price: 113 }],
+      },
+      contract: { kind: 'external', poNumber: 'PO-2', confirmationFileIds: [], internalPurpose: '', receiver: '', paymentMethod: 'OA', depositPercent: null, paymentNote: '', incoterm: '', deliveryPlace: '上海' },
+    },
+  });
+  st.orderLines.push({ id: 'l-dom2', orderId: 'o-dom2', name: '外套', style: 'CN-2', img: 'coat', qty: 10, unit: '件', price: 113, made: 0, qc: 0 });
+  render();
+  await click('开具国内发票');
+  const dialog = getByRole(document.body, 'dialog', { name: '开具国内含税发票' });
+  const text = dialog.textContent || '';
+  const idxRate = text.indexOf('增值税率');
+  const idxNet = text.indexOf('不含税金额');
+  const idxTaxNo = text.indexOf('税务发票号');
+  const idxNote = text.indexOf('备注');
+  expect(idxRate).toBeGreaterThan(-1);
+  expect(idxNet).toBeGreaterThan(idxRate);
+  expect(idxTaxNo).toBeGreaterThan(idxNet);
+  expect(idxNote).toBeGreaterThan(idxTaxNo);
+});
+
+it('W4: auto-selects sole bank account on manual receipt, focuses created receipt, and launches prefilled FxDialog with amount auto-sync', async () => {
+  const st = store.value.state;
+  st.bankAccounts = [
+    { id: 'acc-usd', code: 'BA-001', name: '美元基本户', bankName: '中行', accountNo: '62220001', currency: 'USD', openingDate: '2026-01-01', openingBalance: 0 },
+    { id: 'acc-eur', code: 'BA-002', name: '欧元基本户', bankName: '中行', accountNo: '62220002', currency: 'EUR', openingDate: '2026-01-01', openingBalance: 0 },
+    { id: 'acc-cny', code: 'BA-003', name: '人民币户', bankName: '中行', accountNo: '62220003', currency: 'CNY', openingDate: '2026-01-01', openingBalance: 0 },
+  ];
+  st.receipts = [
+    { id: 'r-old', code: 'BR-OLD', date: today(), payer: '旧客户', amount: 100, remaining: 100, currency: 'USD', ref: 'OLD-1', state: 'unmatched', accountId: 'acc-usd' },
+  ];
+  render();
+  await click('登记到账');
+  const drawer = getByRole(document.body, 'dialog', { name: '登记银行到账' });
+  expect((getByLabelText(drawer, '收款入账账户') as HTMLSelectElement).value).toBe('acc-usd');
+  // 切换币种到 EUR，自动联动唯一的 EUR 账户
+  input('到账币种', 'EUR');
+  expect((getByLabelText(drawer, '收款入账账户') as HTMLSelectElement).value).toBe('acc-eur');
+  // 切回 USD 并保存新到账，保存后自动选中刚建流水
+  input('到账币种', 'USD');
+  expect((getByLabelText(drawer, '收款入账账户') as HTMLSelectElement).value).toBe('acc-usd');
+  input('付款方', '新外币客户');
+  input('到账金额', '250');
+  input('银行参考号 / 附言', 'TT-NEW-250');
+  await click('保存收款');
+  const created = store.value.state.receipts.find((r: any) => r.ref === 'TT-NEW-250');
+  expect(created).toBeTruthy();
+  expect(created.accountId).toBe('acc-usd');
+  // 右侧核销面板聚焦新流水，并显示入账账户、未结汇余额与「结汇入人民币户」入口
+  expect(host.textContent).toContain(created.code);
+  expect(host.textContent).toContain('BA-001 · 美元基本户');
+  expect(host.textContent).toContain('250.00 USD');
+  await click('结汇入人民币户');
+  const fxDlg = getByRole(document.body, 'dialog', { name: '登记结汇' });
+  expect((getByLabelText(fxDlg, '卖出账户') as HTMLSelectElement).value).toBe('acc-usd');
+  expect((getByLabelText(fxDlg, '入账账户') as HTMLSelectElement).value).toBe('acc-cny');
+  expect((getByLabelText(fxDlg, '卖出原币金额') as HTMLInputElement).value).toBe('250.00');
+  expect((getByLabelText(fxDlg, `${created.code} 分配金额`) as HTMLInputElement).value).toBe('250.00');
+  // 在 ReceiptLinksField 点击另一笔到账（BR-OLD）的「全额」，顶部卖出原币金额自动同步为合计 350.00
+  const oldRow = getByLabelText(fxDlg, 'BR-OLD 分配金额').closest('.mist-row') as HTMLElement;
+  await act(async () => getByRole(oldRow, 'button', { name: '全额' }).click());
+  expect((getByLabelText(fxDlg, '卖出原币金额') as HTMLInputElement).value).toBe('350.00');
+  // 手工修改顶部卖出原币金额后，不再被勾选联动覆盖
+  input('卖出原币金额', '400');
+  await act(async () => {
+    const inp = getByLabelText(fxDlg, `${created.code} 分配金额`) as HTMLInputElement;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(inp, '100');
+    inp.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect((getByLabelText(fxDlg, '卖出原币金额') as HTMLInputElement).value).toBe('400');
+});
+
+it('W7: routes fx lock deep link to accounts without unknown-target warning and highlights lock with quick settle', async () => {
+  const st = store.value.state;
+  st.bankAccounts = [
+    { id: 'acc-usd', code: 'BA-001', name: '美元户', bankName: '中行', accountNo: '62220001', currency: 'USD', openingDate: '2026-01-01', openingBalance: 1000 },
+    { id: 'acc-cny', code: 'BA-002', name: '人民币户', bankName: '中行', accountNo: '62220002', currency: 'CNY', openingDate: '2026-01-01', openingBalance: 0 },
+  ];
+  st.fxRecords = [
+    { id: 'fx-lock-1', code: 'FX-001', kind: 'lock', date: today(), bankName: '中行', currency: 'USD', amount: 500, rate: '7.15', localCurrency: 'CNY', localAmount: 3575, settleBy: today(), ref: 'LOCK-001', note: '', createdAt: new Date().toISOString(), actor: '财务' },
+  ];
+  route = { view: 'payment-vouchers', id: 'fx-lock-1', section: 'accounts' };
+  render();
+  expect(host.textContent).not.toContain('未找到目标票据或流水');
+  const fxTable = getByRole(host, 'table', { name: '锁汇与结汇记录' });
+  expect(fxTable.querySelector('[aria-selected="true"]')?.textContent).toContain('FX-001');
+  await click('立即交割');
+  const dlg = getByRole(document.body, 'dialog', { name: '登记结汇' });
+  expect((getByLabelText(dlg, '交割锁汇合同') as HTMLSelectElement).value).toBe('fx-lock-1');
+});
+
+it('W8: supports search, payer preference/filter, row full-fill, and due-date auto-fill in FinanceMultiAllocate', async () => {
+  const st = store.value.state;
+  st.receipts = [{ id: 'rc-m', code: 'BR-M', date: today(), payer: 'Alpha Co', amount: 150, remaining: 150, currency: 'USD', ref: 'TT-M', state: 'unmatched' }];
+  st.invoices = [
+    { id: 'inv-other', code: 'INV-OTHER', orderId: 'o1', order: 'SO-OTHER', customer: 'Beta Ltd', due: '2026-10-01', amount: 80, open: 80, currency: 'USD' },
+    { id: 'inv-a2', code: 'INV-A2', orderId: 'o2', order: 'SO-A2', customer: 'Alpha Co', due: '2026-10-20', amount: 100, open: 100, currency: 'USD' },
+    { id: 'inv-a1', code: 'INV-A1', orderId: 'o3', order: 'SO-A1', customer: 'Alpha Co', due: '2026-10-10', amount: 90, open: 90, currency: 'USD' },
+  ];
+  render();
+  await click('多张 / 跨币种核销');
+  const dlg = getByRole(document.body, 'dialog', { name: /核销到多张发票/ });
+  // 默认优先显示本付款方 Alpha Co（按到期日 INV-A1 在 INV-A2 前，INV-OTHER 排最后）
+  const rows = Array.from(dlg.querySelectorAll('[role="row"]')).slice(1).map(r => r.textContent || '');
+  expect(rows[0]).toContain('INV-A1');
+  expect(rows[1]).toContain('INV-A2');
+  expect(rows[2]).toContain('INV-OTHER');
+  // 切换「仅同客户」筛选后隐藏 Beta Ltd
+  await act(async () => getByRole(dlg, 'button', { name: /仅同客户/ }).click());
+  expect(dlg.textContent).not.toContain('INV-OTHER');
+  // 一键「按到期日顺次填满」：150 USD 先填满 INV-A1 (90.00)，再填 INV-A2 (60.00)
+  await act(async () => getByRole(dlg, 'button', { name: '按到期日顺次填满' }).click());
+  expect((getByLabelText(dlg, 'INV-A1 核销金额') as HTMLInputElement).value).toBe('90.00');
+  expect((getByLabelText(dlg, 'INV-A2 核销金额') as HTMLInputElement).value).toBe('60.00');
+  // 清空后测试搜索与单行「全额」按钮
+  await act(async () => getByRole(dlg, 'button', { name: '清空' }).click());
+  const search = getByRole(dlg, 'textbox', { name: '搜索发票号、客户或订单号' }) as HTMLInputElement;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'SO-A2');
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(dlg.textContent).toContain('INV-A2');
+  expect(dlg.textContent).not.toContain('INV-A1');
+  await act(async () => getByRole(dlg, 'button', { name: '全额' }).click());
+  expect((getByLabelText(dlg, 'INV-A2 核销金额') as HTMLInputElement).value).toBe('100.00');
+});

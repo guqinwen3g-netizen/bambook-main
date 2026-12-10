@@ -8,6 +8,7 @@ import { createMistState, applyMistCommand } from '../../../../server/src/shared
 import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform';
 import { MIST_FINANCE_SCOPES } from '../../../../server/src/shared/mistFinancePermissions';
 import { PAYMENT_REQUEST_SCOPES, SETTLEMENT_SCOPES, payableSources } from '../../../../server/src/shared/mistPayables';
+import { fabricStagedFixture } from '../../../../server/src/mist/__tests__/fabricStaged';
 import { Nav } from '../nav';
 const store = vi.hoisted(() => ({ value: null as any }));
 vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => store.value }));
@@ -672,4 +673,50 @@ it('两级付款申请完成一级审批后，付款申请页显示“待二级�
   const tierEl = host.querySelector('[data-payment-tier]') as HTMLElement;
   expect(tierEl?.textContent).toContain('已批：5 万元以上档（周明远）');
   expect(tierEl?.textContent).toContain('还差：首笔付款加签（总经理级）');
+});
+
+it('W6: embeds source contract summary and fabric processing loss verification in SettlementDetail and SettlementConfirmDialog', async () => {
+  const f = fabricStagedFixture({ greigeQty: 1000, lossPercent: 5 });
+  const deliveryId = f.deliver(1000);
+  f.run({ type: 'fulfillment.materials.confirm', payload: { kind: 'direct', id: deliveryId, acceptedQuantity: 1000, rejectedQuantity: 0, expectedReceivingRevision: 0, evidence: '染厂点收' } });
+  f.release();
+  f.run({ type: 'fulfillment.procurement.receive', payload: { id: f.dyeing, quantity: 900, rejected: 0, destination: 'supplier', location: '上海仓', date: '2026-10-13', evidence: '出缸回交', fileIds: [] } });
+  const dye = f.state.fulfillment.purchases.find(p => p.id === f.dyeing)!;
+  const rc = f.state.fulfillment.receipts.find(r => r.purchaseId === f.dyeing)!;
+  f.state.payables!.settlements = [{ id: 'st-dye', code: 'ST-DYE-01', purchaseId: dye.id, purchaseCode: dye.code, supplierId: dye.supplierId, supplier: dye.supplier, currency: dye.currency, unit: dye.unit, price: dye.price, receiptIds: [rc.id], quantity: 900, rejected: 0, amount: 3780, final: false, disputes: [], note: '', fileIds: [], state: 'pending', submitterId: 'sales', submittedBy: '业务员', submittedAt: '2026-10-13T12:00:00Z' }];
+  store.value.state = f.state;
+  route = { view: 'payment-vouchers', section: 'payables', id: 'st-dye' }; render();
+  const detailCtx = host.querySelector(`[data-settlement-contract-context="${dye.id}"]`)!;
+  expect(detailCtx).toBeTruthy();
+  expect(detailCtx.textContent).toContain(dye.code);
+  expect(detailCtx.textContent).toContain('3600 米');
+  expect(detailCtx.textContent).toContain('月结30天');
+  expect(detailCtx.textContent).toContain('1000 米');
+  expect(detailCtx.textContent).toContain('900 米');
+  expect(detailCtx.textContent).toContain('10% / 5%');
+  expect(detailCtx.textContent).toContain('50 米');
+  expect(detailCtx.textContent).toContain('430.00 CNY');
+  await click('确认结算');
+  const cd = getByRole(document.body, 'dialog', { name: '确认结算' });
+  const dlgCtx = cd.querySelector(`[data-settlement-contract-context="${dye.id}"]`)!;
+  expect(dlgCtx).toBeTruthy();
+  expect(dlgCtx.textContent).toContain('月结30天');
+  expect(dlgCtx.textContent).toContain('10% / 5%');
+  expect(dlgCtx.textContent).toContain('430.00 CNY');
+});
+
+it('W6: adds source contract full-detail jump on payment request and shows qty x price and received on bill source checkboxes', async () => {
+  const s = store.value.state;
+  po.quantity = 200; po.price = 45; po.received = 120; po.unit = '米';
+  s.payables.bills = [{ id: 'bill-w6', code: 'AP-W6', supplierId: po.supplierId, supplier: po.supplier, invoiceNo: 'INV-W6', invoiceDate: day, currency: po.currency, amount: 5400, taxAmount: 621.24, taxRate: '13%', lines: [{ purchaseId: po.id, purchaseCode: po.code, kind: po.kind, amount: 5400 }], due: day, dueBasis: '验收后付', state: 'open', registeredAt: ctx.now, registeredBy: '财务', fileIds: [], note: '' }];
+  s.payables.requests = [{ id: 'req-w6', code: 'PR-W6', purpose: 'bill', supplierId: po.supplierId, supplier: po.supplier, currency: po.currency, amount: 5400, lines: [{ billId: 'bill-w6', billCode: 'AP-W6', invoiceNo: 'INV-W6', amount: 5400 }], reason: '到期付款', fileIds: [], requesterId: 'buyer', requester: '经办人', submittedAt: ctx.now, reviewerIds: ['manager'], snapshot: [{ label: '金额', value: '5,400.00 CNY' }], state: 'pending', paymentHistory: [] }];
+  route = { view: 'payment-vouchers', section: 'payables', id: 'req-w6' }; render();
+  await click('查看来源合同');
+  expect(go).toHaveBeenCalledWith('procurement', po.id, { detail: 'full' });
+  await click('登记供应商票据');
+  const dlg = getByRole(document.body, 'dialog', { name: '登记供应商票据' });
+  select('供应商', po.supplierId);
+  const row = dlg.querySelector(`[data-bill-source="${po.id}"]`)!;
+  expect(row.textContent).toContain('200 米 × 45.00 CNY');
+  expect(row.textContent).toContain('已收货 120 米');
 });
