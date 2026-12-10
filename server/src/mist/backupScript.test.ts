@@ -54,14 +54,16 @@ describe('Mist 备份与恢复脚本', () => {
   it('PostgreSQL：调用 pg_dump / pg_restore，附件一并打包；恢复须显式目标库且为空库，不读 DATABASE_URL；日志不含连接串', () => {
     const bin = tmp(), files = path.join(tmp(), 'mist-files'), out = tmp(), log = path.join(bin, 'calls.log');
     fs.mkdirSync(path.join(files, 'ws'), { recursive: true }); fs.writeFileSync(path.join(files, 'ws', 'a'), 'x');
-    const stub = (name: string, body: string) => { fs.writeFileSync(path.join(bin, name), `#!/bin/sh\necho "${name} $*" >> "${log}"\n${body}\n`); fs.chmodSync(path.join(bin, name), 0o755); };
+    const stub = (name: string, body: string) => { fs.writeFileSync(path.join(bin, name), `#!/bin/sh\necho "${name} $*" >> "${log}"\n[ -n "$PGPASSWORD" ] && echo "ENV_PGPASS=$PGPASSWORD" >> "${log}.env"\n${body}\n`); fs.chmodSync(path.join(bin, name), 0o755); };
     stub('pg_dump', 'for a in "$@"; do case "$a" in --file=*) printf DUMP > "${a#--file=}";; esac; done');
     stub('pg_restore', '[ "$1" = "--list" ] && { echo "1; 0 0 TABLE DATA public MistWorkspace x"; echo "2; 0 0 TABLE DATA public UserAccount x"; }; exit 0');
     stub('psql', 'echo "${TABLES:-0}"');
     const env = { PATH: `${bin}:${process.env.PATH}`, DATABASE_URL: 'postgresql://u:secret-pass@db.local:5432/bambook?schema=public', MIST_FILES_DIR: files };
     const b = run(['backup', `--out=${out}`], env); expect(b.code, b.out).toBe(0);
     expect(b.out).not.toContain('secret-pass');
-    expect(fs.readFileSync(log, 'utf8')).toContain('pg_dump postgresql://u:secret-pass@db.local:5432/bambook --format=custom');
+    expect(fs.readFileSync(log, 'utf8')).toContain('pg_dump postgresql://u@db.local:5432/bambook --format=custom');
+    expect(fs.readFileSync(log, 'utf8')).not.toContain('secret-pass');
+    expect(fs.readFileSync(`${log}.env`, 'utf8')).toContain('ENV_PGPASS=secret-pass');
     const [dir] = only(out); expect(path.basename(dir)).toMatch(/^mist-pg-/);
     expect(JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8')).artifacts).toMatchObject({ 'database.dump': { tableData: 2 }, 'files.tar.gz': { files: 1 } });
     const noTarget = run(['restore', dir, `--files-dir=${tmp()}/f`], env); expect(noTarget.code).toBe(2); expect(noTarget.out).toContain('--target-database-url');

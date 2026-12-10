@@ -2377,7 +2377,7 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
  },
  {
   "type": "platform.credit.refund",
-  "payload": "{creditId:string;amount:number;date:string;reference:string}",
+  "payload": "{creditId:string;amount:number;date:string;reference:string;accountId?:string}",
   "source": "server/src/shared/mistPlatform.ts"
  },
  {
