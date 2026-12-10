@@ -251,3 +251,51 @@ it('derives accurate payable_bill balance (paid/deducted/open) without mutating 
   expect(agentRelated(s, reader, 'shipment', 'SHP-2612-001').related.map(r => r.type).sort()).toEqual(['customs', 'packing']);
   expect(() => agentQuery(s, { ...actor, permissions: ['orders:read'] } as TokenPayload, { type: 'qc_task' })).toThrow(/无权读取/);
 });
+
+it('supports internal_delivery, fabric, and stock_movement queries, details, aliases, scopes, and nested relations', () => {
+  const s = state();
+  const reader = {
+    ...actor,
+    permissions: ['orders:read', 'products:read', 'inventory:read', 'suppliers:read', 'shipments:read', 'production:read'],
+  } as TokenPayload;
+  s.orders.push({ id: 'ord-f', code: 'SO-F-26-009' } as any);
+  s.productions.push({ id: 'prod-1', code: 'PR-26-001', orderId: 'ord-f' } as any);
+  s.market.suppliers.push({ id: 'sup-1', code: 'SUP-01', name: '织造厂' } as any);
+  s.fulfillment.stock.push({ id: 'stk-1', code: 'LOT-001', name: '羊毛坯布' } as any);
+  s.fulfillment.shipments.push({ id: 'shp-2', code: 'SHP-2612-009' } as any);
+  s.fulfillment.stockMovements.push({
+    id: 'mov-1', stockId: 'stk-1', kind: 'issue', quantity: 120, unit: '米', location: 'A仓', person: '张工', note: '发往加工厂', at: '2026-12-01T00:00:00Z', actor: '顾言',
+    materialDelivery: { orderId: 'ord-f', lineId: 'line-1', productionId: 'prod-1', supplierId: 'sup-1', supplier: '织造厂', receiverId: 'u-1', receiver: '李敏' },
+    shipmentLink: { shipmentId: 'shp-2', productionId: 'prod-1', evidence: '出库', actor: '顾言', at: '2026-12-01T00:00:00Z' },
+  } as any);
+  s.internalDeliveries = [{
+    id: 'idlv-1', orderId: 'ord-f', lineId: 'line-1', productionId: 'prod-1', orderCode: 'SO-F-26-009', lineName: '双面羊毛呢', style: 'F-01', unit: '米',
+    physicalKey: 'pk', productionCode: 'PR-26-001', source: { kind: 'stockIssue', id: 'mov-1' }, quantity: 120,
+    receiverId: 'u-1', receiver: '李敏', intendedReceiver: '李敏', location: '加工厂', date: '2026-12-01',
+    created: { at: '2026-12-01T00:00:00Z', actorId: 'owner', actor: '顾言', evidence: '送货单' }, checks: [], returns: [],
+  } as any];
+  s.fabrics.push({
+    id: 'fab-1', code: 'FAB-26-001', name: '斜纹精纺羊毛', owner: '顾言', ownerId: 'owner', due: '2026-12-15',
+    state: '寻样中', tone: 'accent', sub: '', request: '320g', answer: '', confirmed: false, fileIds: [],
+    candidates: [{ id: 'cand-1', supplierId: 'sup-1', supplier: '织造厂', article: 'W-320', price: '85', currency: 'CNY', moq: '300', leadDays: '15', note: '' }],
+  } as any);
+
+  expect(agentQuery(s, reader, { q: '内部交付 SO-F-26-009' }).results.map(r => r.id)).toEqual(['idlv-1']);
+  expect(agentQuery(s, reader, { q: '面料寻样 斜纹精纺羊毛' }).results.map(r => r.id)).toEqual(['fab-1']);
+  expect(agentQuery(s, reader, { q: '库存流水 发往加工厂' }).results.map(r => r.id)).toEqual(['mov-1']);
+
+  expect(agentGet(s, reader, 'internal_delivery', 'idlv-1')).toMatchObject({ type: 'internal_delivery', label: 'SO-F-26-009 · 双面羊毛呢' });
+  expect(agentGet(s, reader, 'fabric_sourcing', 'FAB-26-001')).toMatchObject({ type: 'fabric_sourcing', id: 'fab-1' });
+  expect(agentGet(s, reader, 'fabric', 'FAB-26-001')).toMatchObject({ type: 'fabric_sourcing', id: 'fab-1' });
+  expect(agentGet(s, reader, 'stock_movement', 'mov-1')).toMatchObject({ type: 'stock_movement', label: 'issue 120米' });
+
+  const idlvRel = agentRelated(s, reader, 'internal_delivery', 'idlv-1').related;
+  expect(idlvRel.map(r => `${r.type}:${r.id}`)).toEqual(expect.arrayContaining(['order:ord-f', 'production:prod-1', 'stock_movement:mov-1']));
+  const movRel = agentRelated(s, reader, 'stock_movement', 'mov-1').related;
+  expect(movRel.map(r => `${r.type}:${r.id}`)).toEqual(expect.arrayContaining(['stock:stk-1', 'order:ord-f', 'production:prod-1', 'shipment:shp-2', 'internal_delivery:idlv-1']));
+  const fabRel = agentRelated(s, reader, 'fabric_sourcing', 'fab-1').related;
+  expect(fabRel.map(r => `${r.type}:${r.id}`)).toContain('supplier:sup-1');
+
+  expect(() => agentGet(s, { ...actor, permissions: ['orders:read'] } as TokenPayload, 'stock_movement', 'mov-1')).toThrow(/无权读取/);
+  expect(() => agentGet(s, { ...actor, permissions: ['orders:read'] } as TokenPayload, 'fabric_sourcing', 'fab-1')).toThrow(/无权读取/);
+});

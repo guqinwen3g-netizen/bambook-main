@@ -78,14 +78,21 @@ function automationAuthority(actor: TokenPayload, now: number): AutomationAuthor
   return { ownerId: actor.userId, ...(actor.companyId ? { companyId: actor.companyId } : {}), issuedAt: now, ...(actor.credentialVersion ? { credentialVersion: actor.credentialVersion } : {}) };
 }
 
+function initialScheduledLastDay(trigger: AutomationTrigger, time: string, now: number): string | undefined {
+  if (trigger !== 'daily' && trigger !== 'due_soon') return undefined;
+  return clock(now) >= time ? mistBusinessDate(new Date(now)) : undefined;
+}
+
 function updatedAutomation(rule: AutomationRecord, settings: Partial<ReturnType<typeof parseAutomationInput>>, actor: TokenPayload, now: number): AutomationRecord {
   const enabled = settings.enabled ?? rule.enabled;
   const reset = settings.trigger !== undefined && rule.trigger !== settings.trigger;
+  const nextTrigger = settings.trigger ?? rule.trigger;
+  const nextTime = settings.time ?? rule.time;
   return {
     ...rule, ...settings, version: rule.version + 1, updatedAt: new Date(now).toISOString(),
     authority: enabled ? automationAuthority(actor, now) : undefined, halted: undefined, failures: undefined,
-    // 改了触发条件就重新记起点，已有邮件和到账不算新事件。
-    ...(reset ? { seen: [], primed: false, lastDay: undefined, since: undefined } : {}),
+    // 改了触发条件就重新记起点，已有邮件和到账不算新事件；定时规则若已过当日设定时刻，次日再首次触发。
+    ...(reset ? { seen: [], primed: false, lastDay: initialScheduledLastDay(nextTrigger, nextTime, now), since: undefined } : {}),
   };
 }
 
@@ -125,7 +132,8 @@ export async function saveAutomation(db: any, actor: TokenPayload, workspaceId: 
     }
   }
   if ((await listAutomations(db, workspaceId, actor.userId)).length >= AUTOMATION_RULE_LIMIT) fail('PRECONDITION', `每人最多 ${AUTOMATION_RULE_LIMIT} 条规则`, 422);
-  const c: AutomationRecord = { schemaVersion: 1, id: randomUUID(), workspaceId, ownerId: actor.userId, ownerName: actor.displayName || actor.userId, version: 1, ...fields, createdAt: at, updatedAt: at, ...(fields.enabled ? { authority } : {}), seen: [], primed: false, runs: [] };
+  const initialLastDay = initialScheduledLastDay(fields.trigger, fields.time, now);
+  const c: AutomationRecord = { schemaVersion: 1, id: randomUUID(), workspaceId, ownerId: actor.userId, ownerName: actor.displayName || actor.userId, version: 1, ...fields, createdAt: at, updatedAt: at, ...(fields.enabled ? { authority } : {}), ...(initialLastDay ? { lastDay: initialLastDay } : {}), seen: [], primed: false, runs: [] };
   await db.mistCommandReceipt.create({ data: { id: randomUUID(), workspaceId, requestId: key(c.id), actorId: actor.userId, inputHash: AUTOMATION_HASH, expectedRevision: 0, result: { revision: 0, [AUTOMATION_FIELD]: c }, createdAt: new Date(now) } });
   if (request) {
     await db.mistCommandReceipt.create({ data: { id: randomUUID(), workspaceId, requestId: request, actorId: actor.userId,
@@ -180,7 +188,7 @@ export function evaluateAutomation(c: AutomationRecord, state: MistState, now: n
   if (c.trigger === 'new_mail' || c.trigger === 'new_receipt') {
     const time = (v: unknown) => { const t = typeof v === 'string' ? Date.parse(v) : NaN; return Number.isFinite(t) ? t : 0; };
     const rows: Array<{ id: string; line: string; at: number }> = c.trigger === 'new_mail'
-      ? ((state as any).email?.messages ?? []).filter((m: any) => m.folder === 'inbox').map((m: any) => ({ id: m.id, at: time(m.at), line: `email ${m.id}：${String(m.subject ?? '').slice(0, 80)}` }))
+      ? ((state as any).email?.messages ?? []).filter((m: any) => m.folder === 'inbox' && m.example !== true).map((m: any) => ({ id: m.id, at: time(m.at), line: `email ${m.id}：${String(m.subject ?? '').slice(0, 80)}` }))
       : ((state as any).receipts ?? []).map((r: any) => ({ id: r.id, at: time(r.date), line: `receipt_record ${r.id}：${r.payer ?? ''} ${r.amount ?? ''} ${r.currency ?? ''}` }));
     const window = FRESH_WINDOW_MS[c.trigger], newest = rows.reduce((m, r) => Math.max(m, r.at), 0);
     const inWindow = (since: number) => rows.filter(r => r.at >= since - window);
@@ -190,12 +198,18 @@ export function evaluateAutomation(c: AutomationRecord, state: MistState, now: n
       return { next: { ...base, seen: inWindow(since).map(r => r.id).slice(-SEEN_LIMIT), primed: true, since } };
     }
     const known = new Set(c.seen), fresh = inWindow(c.since).filter(r => !known.has(r.id));
-    const since = Math.max(c.since, ...fresh.map(r => r.at)), keep = new Set(inWindow(since).map(r => r.id));
-    const seen = [...c.seen.filter(id => keep.has(id)), ...fresh.map(r => r.id)].slice(-SEEN_LIMIT);
-    if (!fresh.length) return { next: seen.length === c.seen.length ? base : { ...base, seen } };
+    if (!fresh.length) {
+      const keep = new Set(inWindow(c.since).map(r => r.id));
+      const seen = c.seen.filter(id => keep.has(id)).slice(-SEEN_LIMIT);
+      return { next: seen.length === c.seen.length ? base : { ...base, seen } };
+    }
     const label = c.trigger === 'new_mail' ? '封新邮件' : '笔新到账';
     const facts = fresh.slice(0, FACT_LIMIT);
-    return { next: { ...base, seen, since }, fire: { detail: `${fresh.length} ${label}`, facts: facts.map(r => r.line).join('\n'),
+    // 仅将本批纳入 facts 的记录记入 seen 与时间水位，超过 FACT_LIMIT 的留到下轮继续处理，避免静默漏掉第 21 条及以后。
+    const since = Math.max(c.since, ...facts.map(r => r.at)), keep = new Set(inWindow(since).map(r => r.id));
+    const seen = [...c.seen.filter(id => keep.has(id)), ...facts.map(r => r.id)].slice(-SEEN_LIMIT);
+    const detail = fresh.length > facts.length ? `${facts.length} ${label}（另有 ${fresh.length - facts.length} 条待下批处理）` : `${facts.length} ${label}`;
+    return { next: { ...base, seen, since }, fire: { detail, facts: facts.map(r => r.line).join('\n'),
       sources: fullFactSources(c.trigger === 'new_mail' ? 'email.messages' : 'receipts', facts) } };
   }
   if (c.lastDay === day || clock(now) < c.time) return { next: base };

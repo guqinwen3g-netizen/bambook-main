@@ -50,15 +50,54 @@ function partTargets(xml: string, directory: string) {
   return targets;
 }
 
-/** 按条目原始大小限额后读取文本；条目不存在返回 undefined。 */
+/** 按实际流式解压字节数限额后读取文本（不信任可伪造的 ZIP 头 uncompressedSize）；条目不存在返回 undefined。 */
+function readEntryBounded(entry: JSZip.JSZipObject, remainingTotal: number): Promise<{ text: string; bytes: number }> {
+  const limit = Math.min(ENTRY_MAX, remainingTotal);
+  if (limit < 0) return Promise.reject(new OfficeLimit());
+  return new Promise((resolve, reject) => {
+    const stream = entry.nodeStream('nodebuffer');
+    const chunks: Buffer[] = [];
+    let bytes = 0;
+    let settled = false;
+    const abort = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      stream.removeAllListeners();
+      stream.on('error', () => {});
+      stream.pause();
+      if (typeof (stream as NodeJS.ReadableStream & { destroy?: () => void }).destroy === 'function') {
+        (stream as NodeJS.ReadableStream & { destroy?: () => void }).destroy!();
+      }
+      reject(err);
+    };
+    stream.on('data', (chunk: Buffer | Uint8Array) => {
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      bytes += buf.length;
+      if (bytes > limit) {
+        abort(new OfficeLimit());
+        return;
+      }
+      chunks.push(buf);
+    });
+    stream.on('error', err => abort(err));
+    stream.on('end', () => {
+      if (settled) return;
+      settled = true;
+      resolve({ text: Buffer.concat(chunks, bytes).toString('utf8'), bytes });
+    });
+  });
+}
+
 function reader(zip: JSZip) {
   let total = 0;
   return async (path: string): Promise<string | undefined> => {
     const entry = zip.file(path);
     if (!entry) return undefined;
-    const size = Number((entry as any)._data?.uncompressedSize);
-    if (!Number.isFinite(size) || size < 0 || size > ENTRY_MAX || (total += size) > TOTAL_MAX) throw new OfficeLimit();
-    return entry.async('string');
+    const { text, bytes } = await readEntryBounded(entry, TOTAL_MAX - total);
+    total += bytes;
+    if (total > TOTAL_MAX) throw new OfficeLimit();
+    return text;
   };
 }
 

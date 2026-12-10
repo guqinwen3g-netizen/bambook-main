@@ -35,11 +35,23 @@ class DirectDeliveryTests(unittest.TestCase):
             self.assertEqual(command.call_count, 1)
 
     def test_runtime_bundle_excludes_private_files_and_test_sources(self):
-        for path in ['server/.env', 'server/private/session.key', 'server/node_modules/a.js', 'server/src/__tests__/a.ts', 'server/src/foo.test.ts', 'server/uploads/customer.pdf', 'server/logs/trace.log', '.git/config', 'private-files/photo.png']:
+        for path in ['server/.env', 'server/private/session.key', 'server/node_modules/a.js', 'server/src/__tests__/a.ts', 'server/src/foo.test.ts', 'server/uploads/customer.pdf', 'server/logs/trace.log', '.git/config', 'private-files/photo.png', 'wiki/assets/lessons/a.webp', 'wiki/lessons/order-approve.json', 'wiki/README.md']:
             with self.subTest(path=path):
                 self.assertFalse(direct.runtime_source(path))
-        for path in ['.nvmrc', 'server/package-lock.json', 'server/src/index.ts', 'server/prisma/schema.prisma', 'scripts/deploy/bambook-dev-release.sh']:
+        for path in ['.nvmrc', 'server/package-lock.json', 'server/src/index.ts', 'server/prisma/schema.prisma', 'scripts/deploy/bambook-dev-release.sh', 'wiki/pages/45-内部面料发料与点收.md', 'wiki/sop/mail-receiving.md']:
             self.assertTrue(direct.runtime_source(path))
+        self.assertEqual(direct.bundle_path('wiki/pages/45-内部面料发料与点收.md'), 'server/wiki/pages/45-内部面料发料与点收.md')
+        self.assertEqual(direct.bundle_path('wiki/sop/mail-receiving.md'), 'server/wiki/sop/mail-receiving.md')
+        self.assertEqual(direct.bundle_path('server/src/index.ts'), 'server/src/index.ts')
+
+    def test_bundled_wiki_paths_pass_receiver_validation(self):
+        receiver_spec = importlib.util.spec_from_file_location('receiver', Path(__file__).with_name('bambook-dev-receiver.py'))
+        receiver = importlib.util.module_from_spec(receiver_spec)
+        receiver_spec.loader.exec_module(receiver)
+        items = [tarfile.TarInfo(name) for name in receiver.REQUIRED]
+        for wiki_name in ['wiki/pages/00-阅读指引.md', 'wiki/sop/mail-receiving.md']:
+            items.append(tarfile.TarInfo(direct.bundle_path(wiki_name)))
+        receiver.validate_members(items)
 
     def test_archive_is_byte_stable_and_contains_no_owner_metadata(self):
         with tempfile.TemporaryDirectory() as folder:

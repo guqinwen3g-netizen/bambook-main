@@ -124,6 +124,9 @@ export function CommandPalette({ open, onClose, items, query, onQueryChange, pla
   useModalFocus(open, onClose, ref);
   React.useEffect(() => { if (open) { setQ(''); setActive(0); } }, [open]);
   const filtered = React.useMemo(() => { const s = q.trim().toLowerCase(); return items.filter(x => !s || `${x.label} ${uiText(x.label)} ${x.hint ?? ''} ${uiText(x.hint ?? '')} ${x.keywords ?? ''}`.toLowerCase().includes(s)); }, [q, items]);
+  const hasQuery = q.trim().length > 0;
+  const directFiltered = React.useMemo(() => hasQuery ? filtered.filter(x => x.id !== 'search-all') : filtered, [hasQuery, filtered]);
+  const noDirectMatch = hasQuery && directFiltered.length === 0;
   const groups = [...new Set(filtered.map(x => x.group))];
   const flat = groups.flatMap(g => filtered.filter(x => x.group === g).slice(0, 6));
   if (!open) return null;
@@ -134,12 +137,13 @@ export function CommandPalette({ open, onClose, items, query, onQueryChange, pla
         onChange={e => { setQ(e.target.value); setActive(0); }}
         onKeyDown={e => { if (e.key === 'ArrowDown') { e.preventDefault(); setActive(a => Math.min(flat.length - 1, a + 1)); } else if (e.key === 'ArrowUp') { e.preventDefault(); setActive(a => Math.max(0, a - 1)); } else if (e.key === 'Enter') exec(flat[active]); }} /><Kbd>ESC</Kbd></div>
       <div className="mist-palette-list">
-        {flat.length ? groups.map(g => <div key={g} className="mist-palette-grp"><small>{g}</small>
+        {noDirectMatch && <EmptyState icon={Search} title={uiText("未找到匹配结果")} compact />}
+        {flat.length ? groups.map(g => <div key={g} className="mist-palette-grp"><small>{uiText(g)}</small>
           {filtered.filter(x => x.group === g).slice(0, 6).map(it => { const idx = flat.indexOf(it); return (
             <button key={it.id} type="button" className="mist-palette-it" data-active={idx === active || undefined} onMouseEnter={() => setActive(idx)} onClick={() => exec(it)}>
               <span className="mist-tile">{it.image ? <img src={it.image} alt="" /> : it.icon && <Icon icon={it.icon} size="sm" />}</span>{uiText(it.label)}{it.hint && <small className={it.hintMono ? 'mist-mono' : undefined}>{uiText(it.hint)}</small>}
             </button>); })}
-        </div>) : <EmptyState icon={Search} title={ui`没有找到「${q}」`} description={uiText("换个关键词，或输入编号试试")} compact />}
+        </div>) : !noDirectMatch && <EmptyState icon={Search} title={uiText("未找到匹配结果")} compact />}
       </div>
       <div className="mist-palette-ft"><span>{uiText("↑↓ 选择")}</span><span>{uiText("↵ 打开")}</span><span>{uiText("⌘K 随时唤起")}</span></div>
     </div></Portal>;

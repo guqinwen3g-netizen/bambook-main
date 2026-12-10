@@ -14,7 +14,7 @@ class PdfPageOutOfRange extends RangeError {}
 const TEXT_MIME = /^(text\/|application\/(json|xml|csv)\b)/i;
 const TEXT_EXT = /\.(txt|csv|json|xml|md|log)$/i;
 
-export type FileTextResult = { kind: 'text' | 'pdf' | 'docx' | 'xlsx' | 'pptx' | 'unsupported' | 'unreadable'; text: string; truncated: boolean; pages?: number; window?: {start:number;end:number}; pagesWithoutText?:number[]; sheets?: string[]; reason?: string };
+export type FileTextResult = { kind: 'text' | 'pdf' | 'docx' | 'xlsx' | 'pptx' | 'unsupported' | 'unreadable'; text: string; truncated: boolean; encoding?: 'utf-8' | 'gb18030'; pages?: number; window?: {start:number;end:number}; pagesWithoutText?:number[]; sheets?: string[]; reason?: string };
 
 export const fileTextLimit = (value: unknown): number => {
   if (value === undefined) return FILE_TEXT_DEFAULT;
@@ -46,10 +46,20 @@ export async function extractFileText(file: { name: string; mimeType: string }, 
     finally { try { await parser?.destroy(); } catch { /* parser already released */ } }
   }
   if (TEXT_MIME.test(file.mimeType) || TEXT_EXT.test(file.name)) {
-    const decoded = new TextDecoder('utf-8').decode(bytes);
-    const bad = (decoded.match(/�/g) ?? []).length;
-    if (bad > decoded.length * 0.05) return { kind: 'unreadable', text: '', truncated: false, reason: '文本编码无法识别' };
-    return { kind: 'text', ...cut(clean(decoded), limit) };
+    const utf8 = new TextDecoder('utf-8').decode(bytes);
+    const utf8Bad = (utf8.match(/\uFFFD/g) ?? []).length;
+    if (utf8Bad > 0) {
+      try {
+        const gb = new TextDecoder('gb18030').decode(bytes);
+        const gbBad = (gb.match(/\uFFFD/g) ?? []).length;
+        const gbCtrl = (gb.match(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g) ?? []).length;
+        if (gbBad < utf8Bad && gbBad <= gb.length * 0.05 && gbCtrl <= gb.length * 0.02) {
+          return { kind: 'text', encoding: 'gb18030', ...cut(clean(gb), limit) };
+        }
+      } catch { /* fallback to utf-8 check */ }
+    }
+    if (utf8Bad > utf8.length * 0.05) return { kind: 'unreadable', text: '', truncated: false, reason: '文本编码无法识别' };
+    return { kind: 'text', encoding: 'utf-8', ...cut(clean(utf8), limit) };
   }
   const office = officeKind(file);
   if (office) {

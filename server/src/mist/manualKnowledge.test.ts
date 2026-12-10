@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { needsSoftwareGuide, searchManualGuides } from './manualKnowledge';
+import { needsSoftwareGuide, searchManualGuides, viewDisplayLabel } from './manualKnowledge';
 
 describe('manualKnowledge software operation retrieval', () => {
   it('detects UI/operation questions without triggering on generic chat', () => {
@@ -35,5 +35,22 @@ describe('manualKnowledge software operation retrieval', () => {
     const combined = hits.map(h => `${h.title}\n${h.content}`).join('\n');
     expect(combined).toContain('核对票种');
     expect(combined).toContain('成品面料直采');
+  });
+
+  it('covers updated core views and builtin guides for internal fabric, team privacy, email sync, and claims/quote changes', () => {
+    for (const view of ['emails', 'products', 'risks', 'claims', 'marketing', 'business-tools']) {
+      expect(viewDisplayLabel(view)).toBeTruthy();
+    }
+    const internal = searchManualGuides('内部面料供料怎么分配、发料和工厂点收？', { currentView: 'orders/detail' });
+    expect(internal[0]?.content).toContain('登记点收');
+
+    const privacy = searchManualGuides('同组可见数据范围下为什么看不到其他组客户的联系人？防撞单怎么生效？', { currentView: 'crm' });
+    expect(privacy[0]?.content).toContain('联系人');
+
+    const email = searchManualGuides('智能邮箱怎么接入配置和开启自动收件？原邮箱同步失败怎么办？', { currentView: 'emails' });
+    expect(email[0]?.content).toContain('自动收件');
+
+    const claims = searchManualGuides('售后索赔怎么对供应商追偿并在应付票据登记索赔扣款？', { currentView: 'claims' });
+    expect(claims[0]?.content).toContain('登记索赔扣款');
   });
 });

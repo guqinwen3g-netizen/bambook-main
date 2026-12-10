@@ -38,6 +38,7 @@ export type LlmCompletionInput = {
   beforeFallback?: () => Promise<void>;
 };
 
+import { createHash } from 'node:crypto';
 import { codexSubscriptions, PLATFORM_SUBJECT, type CodexSubscriptionService } from './codexSubscription';
 import { platformReasoning, type PlatformAiProfile } from './platformModel';
 import { platformProviders, type PlatformApiProvider, type PlatformProviderStore } from './platformProviders';
@@ -114,16 +115,88 @@ export type LlmCompleterOptions = {
   subscriptions?: Pick<CodexSubscriptionService, 'isConnected' | 'complete'>;
   platformProviders?: Pick<PlatformProviderStore, 'chain'>;
   validateResponse?: (response: string) => void;
+  /** 流式首字节超时（毫秒），默认 30_000。 */
+  streamFirstByteTimeoutMs?: number;
+  /** 流式块间空闲超时（毫秒），默认 20_000。 */
+  streamIdleTimeoutMs?: number;
 };
 
 // Reserve time for a second provider inside the Agent's overall model deadline.
 const AGENT_PROVIDER_ATTEMPT_MS = 45_000;
 const KIMI_VISION_ATTEMPT_MS = 25_000;
+const STREAM_FIRST_BYTE_TIMEOUT_MS = 30_000;
+const STREAM_IDLE_TIMEOUT_MS = 20_000;
 const ARK_AGENT_PLAN_URL = 'https://ark.cn-beijing.volces.com/api/plan/v3';
 const ARK_KIMI = 'kimi-k3.1-pro';
 const ARK_DEEPSEEK_FLASH = 'deepseek-v4.1-flash';
 
+export const LLM_CIRCUIT_FAILURE_THRESHOLD = 3;
+export const LLM_CIRCUIT_COOLDOWN_MS = 60_000;
+
+class ProviderHttpError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+    this.name = 'ProviderHttpError';
+  }
+}
+
+class StreamTimeoutError extends Error {
+  constructor(readonly kind: 'first_byte' | 'idle') {
+    super(kind === 'first_byte' ? 'STREAM_FIRST_BYTE_TIMEOUT' : 'STREAM_IDLE_TIMEOUT');
+    this.name = 'StreamTimeoutError';
+  }
+}
+
+type CircuitState = { failures: number; openUntil: number };
+const providerCircuits = new Map<string, CircuitState>();
+
+/** 仅供测试清理进程内 provider 熔断状态。 */
+export function resetLlmProviderCircuitBreakers(): void {
+  providerCircuits.clear();
+}
+
+function circuitKeyOf(step: { kind: 'subscription' } | { kind: 'api'; provider: LlmProviderConfig }): string {
+  if (step.kind === 'subscription') return 'chatgpt-subscription';
+  const keyHash = createHash('sha256').update(step.provider.apiKey).digest('hex').slice(0, 12);
+  return `${step.provider.id}|${step.provider.baseUrl}|${step.provider.model}|${keyHash}`;
+}
+
+function isCircuitOpen(key: string, now = Date.now()): boolean {
+  const entry = providerCircuits.get(key);
+  if (!entry) return false;
+  if (entry.openUntil > now) return true;
+  return false;
+}
+
+function recordCircuitSuccess(key: string): void {
+  providerCircuits.delete(key);
+}
+
+function isCircuitBreakerFailure(err: unknown, timedOut: boolean): boolean {
+  if (timedOut || err instanceof StreamTimeoutError) return true;
+  if (err instanceof ProviderHttpError) {
+    return err.status >= 500 || err.status === 401 || err.status === 403;
+  }
+  const anyErr = err as { cause?: { code?: unknown }; message?: unknown } | null;
+  if (typeof anyErr?.cause?.code === 'string') return true;
+  const msg = String(anyErr?.message || '');
+  return /fetch failed|ECONNRESET|ETIMEDOUT|ECONNREFUSED|ENOTFOUND|UND_ERR|timeout/i.test(msg);
+}
+
+function recordCircuitFailure(key: string, now = Date.now()): void {
+  const prev = providerCircuits.get(key);
+  const failures = (prev?.failures ?? 0) + 1;
+  const openUntil = failures >= LLM_CIRCUIT_FAILURE_THRESHOLD ? now + LLM_CIRCUIT_COOLDOWN_MS : 0;
+  providerCircuits.set(key, { failures, openUntil });
+}
+
+function supportsNativeJsonMode(baseUrl: string, model: string): boolean {
+  return baseUrl === ARK_AGENT_PLAN_URL && [ARK_KIMI, ARK_DEEPSEEK_FLASH].includes(model);
+}
+
 export function createLlmCompleter(options: LlmCompleterOptions = {}) {
+  const streamFirstByteTimeoutMs = options.streamFirstByteTimeoutMs ?? STREAM_FIRST_BYTE_TIMEOUT_MS;
+  const streamIdleTimeoutMs = options.streamIdleTimeoutMs ?? STREAM_IDLE_TIMEOUT_MS;
   return async function complete(input: LlmCompletionInput): Promise<string> {
     const subscriptions = options.subscriptions ?? codexSubscriptions();
     const steps = [
@@ -138,26 +211,43 @@ export function createLlmCompleter(options: LlmCompleterOptions = {}) {
     for (const [index, step] of steps.entries()) {
       if (!available(step)) continue;
       input.signal.throwIfAborted();
+      const providerId = step.kind === 'subscription' ? 'chatgpt-subscription' : step.provider.id;
+      const circuitKey = circuitKeyOf(step);
+      if (isCircuitOpen(circuitKey)) {
+        failures.push({ providerId, error: 'PROVIDER_CIRCUIT_OPEN' });
+        continue;
+      }
       if (attemptedProvider && input.beforeFallback) {
         await input.beforeFallback();
         input.signal.throwIfAborted();
       }
       attemptedProvider = true;
-      const remaining = steps.slice(index + 1).filter(available);
-      const deadline = profile === 'agent-task' && !input.onDelta && remaining.length ? new AbortController() : undefined;
+      const remaining = steps.slice(index + 1).filter(next => available(next) && !isCircuitOpen(circuitKeyOf(next)));
+      const deadline = profile === 'agent-task' && remaining.length ? new AbortController() : undefined;
       const hasDeepseekBackup = remaining.some(next => next.kind === 'api'
         && next.provider.baseUrl === ARK_AGENT_PLAN_URL && next.provider.model === ARK_DEEPSEEK_FLASH);
       const kimiVision = !input.model && input.images?.length && step.kind === 'api'
         && step.provider.baseUrl === ARK_AGENT_PLAN_URL && step.provider.model === ARK_KIMI && hasDeepseekBackup;
       const timer = deadline ? setTimeout(() => deadline.abort(), kimiVision ? KIMI_VISION_ATTEMPT_MS : AGENT_PROVIDER_ATTEMPT_MS) : undefined;
       timer?.unref?.();
-      const attempt = deadline ? { ...input, signal: AbortSignal.any([input.signal, deadline.signal]) } : input;
-      const providerId = step.kind === 'subscription' ? 'chatgpt-subscription' : step.provider.id;
+      let emittedDelta = false;
+      const trackedOnDelta = input.onDelta
+        ? (chunk: string) => {
+            if (chunk.length > 0) emittedDelta = true;
+            input.onDelta!(chunk);
+          }
+        : undefined;
+      const attempt: LlmCompletionInput = {
+        ...input,
+        ...(trackedOnDelta ? { onDelta: trackedOnDelta } : {}),
+        ...(deadline ? { signal: AbortSignal.any([input.signal, deadline.signal]) } : {}),
+      };
       try {
         const reply = step.kind === 'api'
-          ? await completeWithProvider(step.provider, attempt)
+          ? await completeWithProvider(step.provider, attempt, { streamFirstByteTimeoutMs, streamIdleTimeoutMs })
           : await subscriptions.complete(PLATFORM_SUBJECT, attempt, { reasoning: profile && platformReasoning(profile) });
         input.signal.throwIfAborted();
+        recordCircuitSuccess(circuitKey);
         try {
           options.validateResponse?.(reply);
         } catch (err) {
@@ -166,7 +256,12 @@ export function createLlmCompleter(options: LlmCompleterOptions = {}) {
         }
         return reply;
       } catch (err: any) {
-        if (input.signal.aborted || (!deadline?.signal.aborted && err?.name === 'AbortError')) throw err;
+        const timedOut = Boolean(deadline?.signal.aborted && !input.signal.aborted);
+        if (!input.signal.aborted && isCircuitBreakerFailure(err, timedOut)) {
+          recordCircuitFailure(circuitKey);
+        }
+        // 已向调用方输出过流式字节时禁止静默回退下一个 provider，避免半截输出拼接污染。
+        if (input.signal.aborted || emittedDelta || (!deadline?.signal.aborted && err?.name === 'AbortError')) throw err;
         const code = step.kind === 'subscription' && typeof err?.code === 'string' ? err.code + ': ' : '';
         failures.push({ providerId, error: deadline?.signal.aborted ? 'PROVIDER_ATTEMPT_TIMEOUT' : code + String(err?.message || err) });
       } finally {
@@ -184,7 +279,11 @@ export function testLlmProvider(provider: LlmProviderConfig, signal: AbortSignal
   return completeWithProvider(provider, { systemPrompt: 'Reply with the single word OK.', messages: [{ role: 'user', content: 'ping' }], temperature: 0, signal });
 }
 
-async function completeWithProvider(provider: LlmProviderConfig, input: LlmCompletionInput): Promise<string> {
+async function completeWithProvider(
+  provider: LlmProviderConfig,
+  input: LlmCompletionInput,
+  timeouts: { streamFirstByteTimeoutMs?: number; streamIdleTimeoutMs?: number } = {},
+): Promise<string> {
   const model = input.model || provider.model;
   // Ark requires temperature=1.0 for Kimi K3.1 Pro on its standard API and Agent Plan.
   const arkKimi = (model === 'kimi-k3-1-pro-261024' && provider.baseUrl === 'https://ark.cn-beijing.volces.com/api/v3')
@@ -194,22 +293,31 @@ async function completeWithProvider(provider: LlmProviderConfig, input: LlmCompl
     { role: 'system' as const, content: input.systemPrompt },
     ...input.messages,
   ];
+  const useJsonObject = Boolean(input.jsonMode && supportsNativeJsonMode(provider.baseUrl, model));
 
-  // 流式路径：有 onDelta 时走 stream:true，失败降级非流式（同一 provider 内）
+  // 流式路径：有 onDelta 时走 stream:true；仅在尚未向 onDelta 输出任何字节时降级非流式。
   if (input.onDelta && !input.images?.length) {
+    let streamEmitted = false;
     try {
       return await streamChatCompletion({
         baseUrl: provider.baseUrl, apiKey: provider.apiKey, model, messages,
         temperature,
-        signal: input.signal, onDelta: input.onDelta,
+        jsonObject: useJsonObject,
+        signal: input.signal,
+        firstByteTimeoutMs: timeouts.streamFirstByteTimeoutMs ?? STREAM_FIRST_BYTE_TIMEOUT_MS,
+        idleTimeoutMs: timeouts.streamIdleTimeoutMs ?? STREAM_IDLE_TIMEOUT_MS,
+        onDelta: chunk => {
+          if (chunk.length > 0) streamEmitted = true;
+          input.onDelta!(chunk);
+        },
       });
     } catch (streamErr: any) {
-      if (streamErr?.name === 'AbortError' || input.signal.aborted) throw streamErr;
+      if (streamEmitted || streamErr?.name === 'AbortError' || input.signal.aborted) throw streamErr;
       if (input.beforeFallback) {
         await input.beforeFallback();
         input.signal.throwIfAborted();
       }
-      // 流式失败，降级到非流式后仍由外层链负责转移到下一个 provider
+      // 尚未输出任何字节时流式失败，降级到非流式后仍由外层链负责转移到下一个 provider
     }
   }
 
@@ -226,7 +334,7 @@ async function completeWithProvider(provider: LlmProviderConfig, input: LlmCompl
     }] : messages,
   };
   // Limit native JSON output to the verified Agent Plan adapters.
-  if (input.jsonMode && provider.baseUrl === ARK_AGENT_PLAN_URL && [ARK_KIMI, ARK_DEEPSEEK_FLASH].includes(model)) {
+  if (useJsonObject) {
     body.response_format = { type: 'json_object' };
   }
   const res = await aiFetch(`${provider.baseUrl}/chat/completions`, {
@@ -240,7 +348,7 @@ async function completeWithProvider(provider: LlmProviderConfig, input: LlmCompl
   });
   if (!res.ok) {
     const data: any = await res.json().catch(() => ({}));
-    throw new Error(data?.error?.message || data?.message || `Model API failed with ${res.status}`);
+    throw new ProviderHttpError(data?.error?.message || data?.message || `Model API failed with ${res.status}`, res.status);
   }
   const data: any = await res.json().catch(() => ({}));
   const text = String(data?.choices?.[0]?.message?.content || '').trim();
@@ -250,27 +358,79 @@ async function completeWithProvider(provider: LlmProviderConfig, input: LlmCompl
   return text;
 }
 
+function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      value => { signal.removeEventListener('abort', onAbort); resolve(value); },
+      err => { signal.removeEventListener('abort', onAbort); reject(err); },
+    );
+  });
+}
+
 async function streamChatCompletion(params: {
   baseUrl: string; apiKey: string; model: string;
   messages: Array<{ role: string; content: string }>;
   temperature: number; signal: AbortSignal;
+  jsonObject?: boolean;
+  firstByteTimeoutMs: number;
+  idleTimeoutMs: number;
   onDelta: (chunk: string) => void;
 }): Promise<string> {
-  const res = await aiFetch(`${params.baseUrl}/chat/completions`, {
-    method: 'POST', signal: params.signal,
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${params.apiKey}` },
-    body: JSON.stringify({ model: params.model, temperature: params.temperature, stream: true, messages: params.messages }),
-  });
-  if (!res.ok) throw new Error(`Model API stream failed with ${res.status}`);
-  if (!res.body) throw new Error('Model API stream returned no body');
+  const localAbort = new AbortController();
+  const combinedSignal = AbortSignal.any([params.signal, localAbort.signal]);
+  let timeoutKind: 'first_byte' | 'idle' | null = null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const arm = (kind: 'first_byte' | 'idle') => {
+    clearTimeout(timer);
+    const ms = kind === 'first_byte' ? params.firstByteTimeoutMs : params.idleTimeoutMs;
+    timer = setTimeout(() => {
+      timeoutKind = kind;
+      localAbort.abort(new StreamTimeoutError(kind));
+    }, ms);
+    timer.unref?.();
+  };
+  const body: Record<string, unknown> = {
+    model: params.model,
+    temperature: params.temperature,
+    stream: true,
+    messages: params.messages,
+  };
+  if (params.jsonObject) {
+    body.response_format = { type: 'json_object' };
+  }
+  arm('first_byte');
+  let res: Response;
+  try {
+    res = await raceWithAbort(aiFetch(`${params.baseUrl}/chat/completions`, {
+      method: 'POST', signal: combinedSignal,
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${params.apiKey}` },
+      body: JSON.stringify(body),
+    }), combinedSignal);
+  } catch (err) {
+    clearTimeout(timer);
+    if (timeoutKind && !params.signal.aborted) throw new StreamTimeoutError(timeoutKind);
+    throw err;
+  }
+  if (!res.ok) {
+    clearTimeout(timer);
+    throw new ProviderHttpError(`Model API stream failed with ${res.status}`, res.status);
+  }
+  if (!res.body) {
+    clearTimeout(timer);
+    throw new Error('Model API stream returned no body');
+  }
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
   let fullText = '';
   try {
     while (true) {
-      const { done, value } = await reader.read();
+      const { done, value } = await raceWithAbort(reader.read(), combinedSignal);
       if (done) break;
+      arm('idle');
       buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split('\n');
       buffer = lines.pop() || '';
@@ -286,7 +446,14 @@ async function streamChatCompletion(params: {
         } catch { /* skip */ }
       }
     }
-  } finally { reader.releaseLock(); }
+  } catch (err) {
+    void reader.cancel().catch(() => {});
+    if (timeoutKind && !params.signal.aborted) throw new StreamTimeoutError(timeoutKind);
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    reader.releaseLock();
+  }
   const text = fullText.trim();
   if (!text) throw new Error('Model API stream returned no content');
   return text;

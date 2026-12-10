@@ -7,7 +7,7 @@
  *   C. 同 provider 内流式失败降级非流式
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { resolveLlmProviderChain, createLlmCompleter, testLlmProvider } from '../llmProviders';
+import { resolveLlmProviderChain, createLlmCompleter, testLlmProvider, resetLlmProviderCircuitBreakers, LLM_CIRCUIT_COOLDOWN_MS } from '../llmProviders';
 
 const ENV_KEYS = [
   'ARK_API_KEY', 'VOLCENGINE_API_KEY', 'TENCENT_API_KEY', 'ZHIPU_API_KEY',
@@ -19,6 +19,7 @@ const ENV_KEYS = [
 const savedEnv: Record<string, string | undefined> = {};
 
 beforeEach(() => {
+  resetLlmProviderCircuitBreakers();
   for (const key of ENV_KEYS) {
     savedEnv[key] = process.env[key];
     delete process.env[key];
@@ -324,4 +325,122 @@ it('tries DeepSeek after a 25-second Kimi image wait and requests JSON on both A
   } finally {
     vi.useRealTimers();
   }
+});
+
+describe('D. 流式超时降级、jsonMode 透传与熔断保护', () => {
+  it('enforces the 45s agent-task deadline even when onDelta is supplied, and falls back to backup before any delta is emitted', async () => {
+    vi.useFakeTimers();
+    try {
+      process.env.ARK_API_KEY = 'test-primary';
+      process.env.BAMBOOK_LLM_BACKUP_URL = 'https://backup.example/v1';
+      process.env.BAMBOOK_LLM_BACKUP_KEY = 'test-backup';
+      const sseOk = new Response('data: {"choices":[{"delta":{"content":"backup-stream"}}]}\ndata: [DONE]\n', { status: 200 });
+      const waitForAbort = (_url: string, init: RequestInit) => new Promise<Response>((_resolve, reject) => {
+        init.signal!.addEventListener('abort', () => reject(init.signal!.reason), { once: true });
+      });
+      const fetchMock = vi.fn().mockImplementationOnce(waitForAbort).mockResolvedValueOnce(sseOk);
+      vi.stubGlobal('fetch', fetchMock);
+
+      const deltas: string[] = [];
+      const answer = createLlmCompleter({
+        platformProfile: 'agent-task',
+        streamFirstByteTimeoutMs: 60_000,
+      })({ ...BASE_INPUT, onDelta: c => deltas.push(c) });
+      await vi.advanceTimersByTimeAsync(44_999);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(answer).resolves.toBe('backup-stream');
+      expect(deltas).toEqual(['backup-stream']);
+      expect(String(fetchMock.mock.calls[1][0])).toBe('https://backup.example/v1/chat/completions');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('forwards jsonMode response_format on verified Ark Agent Plan streaming calls', async () => {
+    const sseOk = new Response('data: {"choices":[{"delta":{"content":"{\\"ok\\":true}"}}]}\ndata: [DONE]\n', { status: 200 });
+    const fetchMock = vi.fn().mockResolvedValueOnce(sseOk);
+    vi.stubGlobal('fetch', fetchMock);
+    const chain = () => [{
+      kind: 'api' as const,
+      provider: {
+        id: 'kimi', name: 'kimi', baseUrl: 'https://ark.cn-beijing.volces.com/api/plan/v3',
+        model: 'kimi-k3.1-pro', apiKey: 'plan-key', enabled: true, createdAt: '', updatedAt: '',
+      },
+    }];
+    const reply = await createLlmCompleter({ platformProfile: 'agent-task', platformProviders: { chain } })({
+      ...BASE_INPUT, jsonMode: true, onDelta: vi.fn(),
+    });
+    expect(reply).toBe('{"ok":true}');
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({
+      stream: true,
+      response_format: { type: 'json_object' },
+    });
+  });
+
+  it('does not fallback after partial streaming chunks were emitted to onDelta (prevents output splicing)', async () => {
+    vi.useFakeTimers();
+    try {
+      process.env.ARK_API_KEY = 'test-primary';
+      process.env.BAMBOOK_LLM_BACKUP_URL = 'https://backup.example/v1';
+      process.env.BAMBOOK_LLM_BACKUP_KEY = 'test-backup';
+      const encoder = new TextEncoder();
+      const hangingStream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"半截"}}]}\n'));
+          // never closes — triggers idle timeout
+        },
+      });
+      const fetchMock = vi.fn()
+        .mockResolvedValueOnce(new Response(hangingStream, { status: 200 }))
+        .mockResolvedValueOnce(okCompletion('should-not-be-called'));
+      vi.stubGlobal('fetch', fetchMock);
+
+      const deltas: string[] = [];
+      const pending = createLlmCompleter({ streamFirstByteTimeoutMs: 5_000, streamIdleTimeoutMs: 1_000 })({
+        ...BASE_INPUT, onDelta: c => deltas.push(c),
+      });
+      const rejection = expect(pending).rejects.toThrow(/STREAM_IDLE_TIMEOUT/);
+      await vi.advanceTimersByTimeAsync(1_050);
+      await rejection;
+      expect(deltas).toEqual(['半截']);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('opens circuit breaker for 60s after 3 consecutive 5xx/auth/timeout failures and recovers after cooldown', async () => {
+    vi.useFakeTimers();
+    try {
+      process.env.ARK_API_KEY = 'test-primary';
+      process.env.BAMBOOK_LLM_BACKUP_URL = 'https://backup.example/v1';
+      process.env.BAMBOOK_LLM_BACKUP_KEY = 'test-backup';
+      const fetchMock = vi.fn(async (url: string) => {
+        if (String(url).includes('ark.cn-beijing')) return new Response('down', { status: 503 });
+        return okCompletion('from-backup');
+      });
+      vi.stubGlobal('fetch', fetchMock);
+      const complete = createLlmCompleter();
+
+      // 3 consecutive failures on primary → trips breaker
+      for (let i = 0; i < 3; i++) {
+        await expect(complete(BASE_INPUT)).resolves.toBe('from-backup');
+      }
+      const callsBeforeOpen = fetchMock.mock.calls.filter(([u]) => String(u).includes('ark.cn-beijing')).length;
+      expect(callsBeforeOpen).toBe(3);
+
+      // 4th call during cooldown skips primary completely
+      await expect(complete(BASE_INPUT)).resolves.toBe('from-backup');
+      expect(fetchMock.mock.calls.filter(([u]) => String(u).includes('ark.cn-beijing')).length).toBe(3);
+
+      // After 60s cooldown, primary is probed again and resets circuit on success
+      await vi.advanceTimersByTimeAsync(LLM_CIRCUIT_COOLDOWN_MS + 1);
+      fetchMock.mockImplementationOnce(async () => okCompletion('primary-recovered'));
+      await expect(complete(BASE_INPUT)).resolves.toBe('primary-recovered');
+      expect(fetchMock.mock.calls.filter(([u]) => String(u).includes('ark.cn-beijing')).length).toBe(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
