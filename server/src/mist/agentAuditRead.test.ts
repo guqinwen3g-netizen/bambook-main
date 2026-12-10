@@ -121,4 +121,48 @@ describe('Audit deltas use current section, field and row visibility',()=>{
     expect(taskResult.commandRestricted).toBe(false);
     expect(taskResult.command.payload).toEqual({ id: 'task-uuid-1', version: 2 });
   });
+
+  it('labels finance.domesticInvoice.issue with invoice target and allows settings:system:read readers to inspect companyProfile and bankChangeReason', async () => {
+    const { agentAuditActionLabel } = await import('../shared/mistAgentAudit');
+    expect(agentAuditActionLabel('finance.domesticInvoice.issue', 'zh-CN')).toBe('签发国内含税发票');
+    expect(agentAuditActionLabel('finance.domesticInvoice.issue', 'en-US')).toBe('Issue domestic VAT invoice');
+
+    // 1. 国内含税发票审计：识别 invoice 目标与新增中文变更字段
+    const beforeInv = empty();
+    const afterInv = structuredClone(beforeInv);
+    afterInv.invoices.push({
+      id: 'dvi-audit-1', code: 'DVI-2026-009', orderId: 'o-1', order: 'SO-DOM-1', customer: '华东品牌商',
+      due: '2026-11-30', amount: 11300, open: 0, currency: 'CNY', issuedAt: '2026-10-15',
+      financeStatus: 'pending', invoiceKind: 'domestic_vat', vatRate: 13, taxAmount: 1300, vatInvoiceNo: '26310009',
+    } as any);
+    const invAudit = audit(beforeInv, afterInv, {
+      type: 'finance.domesticInvoice.issue',
+      payload: { orderId: 'o-1', amount: 11300, vatRate: 13, due: '2026-11-30', issuedAt: '2026-10-15', vatInvoiceNo: '26310009' },
+    }, 'finance-owner');
+    const invDetail = view(invAudit, afterInv, actor(['invoices:read', 'sensitive:tax_base'], 'finance-reviewer'));
+    expect(invDetail.label).toBe('签发国内含税发票');
+    expect(invDetail.targets).toContainEqual(expect.objectContaining({ label: 'DVI-2026-009', view: 'invoices', id: 'dvi-audit-1' }));
+
+    // 2. settings.update：持有 settings:system:read 的非本人读者可完整看到 companyProfile 字段中文名与 bankChangeReason
+    const beforeSet = empty();
+    beforeSet.settings.companyProfile = { legalName: '旧公司名', bankName: '中国银行', bankAccount: '1111', swift: 'BKCHCNBJ' } as any;
+    const afterSet = structuredClone(beforeSet);
+    afterSet.settings.companyProfile = { legalName: '竹简纺织有限公司', bankName: '招商银行苏州分行', bankAccount: '6225888800001234', swift: 'CMBCCNBS' } as any;
+    const setAudit = audit(beforeSet, afterSet, {
+      type: 'settings.update',
+      payload: {
+        companyProfile: { legalName: '竹简纺织有限公司', bankName: '招商银行苏州分行', bankAccount: '6225888800001234', swift: 'CMBCCNBS' },
+        bankChangeReason: '企业基本户变更为招商银行苏州分行',
+      },
+    }, 'owner-1');
+    const setDetail = view(setAudit, afterSet, actor(['settings:system:read'], 'admin-reader'));
+    expect(setDetail.commandRestricted).toBe(false);
+    expect(setDetail.commandAvailable).toBe(true);
+    expect(setDetail.command.payload).toEqual({
+      companyProfile: { legalName: '竹简纺织有限公司', bankName: '招商银行苏州分行', bankAccount: '6225888800001234', swift: 'CMBCCNBS' },
+      bankChangeReason: '企业基本户变更为招商银行苏州分行',
+    });
+    expect(setDetail.changes.some(c => c.label === '其他信息')).toBe(false);
+    expect(setDetail.changes.map(c => c.label)).toEqual(expect.arrayContaining(['公司全称', '银行', '银行账号', 'SWIFT / BIC']));
+  });
 });

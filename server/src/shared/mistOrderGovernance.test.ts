@@ -263,4 +263,16 @@ describe('external order confirmation email evidence',()=>{
   const tooMany=Array.from({length:21},(_,i)=>`m-${i}`);
   expect(()=>f.run({type:'order.governance.saveDraft',payload:{orderId:'order',input:{...f.contract,confirmationEmailIds:tooMany}}})).toThrow(/20 封/);
  });
+ it('masks invisible or missing confirmation email IDs in review details without leaking raw UUIDs',()=>{
+  const f=fixture();seedEmails(f.state);
+  const privateEmailId='9f2c8e1a-4b7d-4e3f-8c1a-222233334444';
+  f.state.email.messages.push({...f.state.email.messages[0],id:privateEmailId,subject:'Secret Private Mail'});
+  f.run({type:'order.governance.saveDraft',payload:{orderId:'order',input:{...f.contract,confirmationFileIds:[],confirmationEmailIds:[privateEmailId]}}});
+  f.run({type:'order.governance.submit',payload:{orderId:'order'}});
+  const projected=structuredClone(f.state);
+  projected.email.messages=projected.email.messages.filter(m=>m.id!==privateEmailId);
+  const review=getOrderGovernanceReviews(projected)[0];
+  expect(review.details).toContainEqual({label:'确认邮件',value:'已关联确认邮件（当前不可查看）'});
+  expect(JSON.stringify(review.details)).not.toContain(privateEmailId);
+ });
 });

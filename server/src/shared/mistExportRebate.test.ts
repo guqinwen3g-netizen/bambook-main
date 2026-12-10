@@ -10,7 +10,7 @@ function setup() {
   state.exportRebate = { rates: [], claims: [] }; state.payables!.bills = [];
   const order = state.orders.find(o => o.code === 'SO-G-2026-017')!, line = state.orderLines.find(l => l.orderId === order.id)!;
   const customs = state.fulfillment.customs.find(c => state.fulfillment.shipments.find(s => s.id === c.shipmentId)?.state === 'departed')!;
-  const po = { ...state.fulfillment.purchases[0], id: 'po-017', code: 'PC-017', orderId: order.id, lineId: line.id, kind: 'finished' as const, state: 'approved' as const };
+  const po = { ...state.fulfillment.purchases[0], id: 'po-017', code: 'PC-017', orderId: order.id, lineId: line.id, kind: 'finished' as const, state: 'approved' as const, quantity: 500 };
   state.fulfillment.purchases.push(po);
   const bill = (id: string, invoiceNo: string, amount: number, taxAmount: number, extra: Partial<SupplierBill> = {}): SupplierBill => ({ invoiceType:'vat-special',id, code: 'AP-' + id, supplierId: po.supplierId, supplier: po.supplier, invoiceNo, invoiceDate: '2026-10-10', currency: 'CNY', amount, taxAmount, taxRate: '13%', lines: [{ purchaseId: po.id, purchaseCode: po.code, kind: 'finished', amount }], terms: [], due: '2026-11-10', dueBasis: '月结', fileIds: ['vat-original'], note: '', state: 'open', registeredAt: ctx.now, registeredBy: '林舒', ...extra });
   state.files.push({id:'vat-original',name:'supplier-invoice.pdf',mimeType:'application/pdf',size:10,storageKey:'test/vat-original',createdAt:ctx.now});
@@ -347,4 +347,100 @@ it('rejects rebate receipt dates earlier than exportDate and uses received amoun
   f.run({ type: 'rebate.claim.receive', payload: { id: claimId, receiptId: 'r-tax', amount: 10000, settle: true, reason: '少退 3000 结清' } });
   expect(orderRebate(f.state, f.order.id)).toEqual({ expected: 13000, approved: 13000, received: 10000 });
   expect(orderRebateEffective(f.state, f.order.id)).toBe(10000);
+});
+
+it.each(['header', 'items'] as const)('首批部分出运 625/1000 在第二批未建单前保留 375 额度防超报（%s），最终短交结算实收=出运量时视为整票', mode => {
+  const f = setup(), bill = f.state.payables!.bills[0], purchase = f.state.fulfillment.purchases.find(p => p.id === bill.lines[0].purchaseId)!;
+  const shipment1 = f.state.fulfillment.shipments.find(s => s.id === f.customs.shipmentId)!;
+  purchase.quantity = 1000;
+  shipment1.lines = [{ ...shipment1.lines[0], lineId: purchase.lineId, orderId: purchase.orderId, quantity: 625 }];
+  bill.amount = 113000;
+  bill.taxAmount = 13000;
+  bill.lines[0].amount = 113000;
+  if (mode === 'items') f.customs.items = [{ no: 1, hsCode: f.customs.hsCode, lineKeys: [purchase.lineId + ':one'] }] as any;
+  else delete f.customs.items;
+  f.run({ type: 'rebate.rate.save', payload: { hsCode: f.customs.hsCode, rate: '13', effectiveFrom: '2020-01-01', basis: '文库' } });
+
+  // 第二批尚未建单：首批 625 / 1000 = 62.5%，保留 375 / 1000 = 37.5% 给后续批次
+  const plan1 = rebatePlan(f.state, f.customs, '2026-10-13', [bill]);
+  expect(plan1.blockers).toEqual([]);
+  expect(plan1.bills[0]).toMatchObject({
+    isSplit: true,
+    allocatedQuantity: 625,
+    totalQuantity: 1000,
+    taxable: 6250000,
+    inputTaxCap: 812500,
+    rebate: 812500,
+  });
+  expect(plan1.bills[0].splitRatio).toBeCloseTo(0.625, 6);
+
+  const claim1Id = f.run({ type: 'rebate.claim.file', payload: { customsId: f.customs.id, billIds: [bill.id], filedAt: '2026-10-16', batchRef: 'PARTIAL-1', fileIds: ['vat-original'] } }).id;
+  expect(readRebate(f.state).claims.find(c => c.id === claim1Id)!).toMatchObject({ taxable: 62500, expected: 8125 });
+
+  // 随后第二批 375 件建单出运：正好拿走剩余的 37,500 计税额与 4,875 退税额
+  const shipment2 = {
+    ...shipment1,
+    id: 'shp-partial-2',
+    code: 'SHP-PARTIAL-2',
+    departedAt: '2026-10-14T04:00:00Z',
+    lines: [{ lineId: purchase.lineId, orderId: purchase.orderId, quantity: 375, factoryConfirmedAt: '2026-10-10' }],
+  };
+  const customs2 = {
+    ...f.customs,
+    id: 'cus-partial-2',
+    code: 'DEC-PARTIAL-2',
+    declarationNo: '2201202600000625',
+    shipmentId: shipment2.id,
+    ...(mode === 'items' ? { items: [{ no: 1, hsCode: f.customs.hsCode, lineKeys: [purchase.lineId + ':two'] }] as any } : {}),
+  };
+  f.state.fulfillment.shipments.push(shipment2);
+  f.state.fulfillment.customs.push(customs2);
+  const plan2 = rebatePlan(f.state, customs2, '2026-10-14', [bill]);
+  expect(plan2.bills[0]).toMatchObject({ taxable: 3750000, inputTaxCap: 487500, rebate: 487500 });
+
+  // 最终短交结算确认实收 625 件（且无第二批出运）：视为整票 100% 申报
+  const fShort = setup(), billShort = fShort.state.payables!.bills[0], poShort = fShort.state.fulfillment.purchases.find(p => p.id === billShort.lines[0].purchaseId)!;
+  const shpShort = fShort.state.fulfillment.shipments.find(s => s.id === fShort.customs.shipmentId)!;
+  poShort.quantity = 1000;
+  shpShort.lines = [{ ...shpShort.lines[0], lineId: poShort.lineId, orderId: poShort.orderId, quantity: 625 }];
+  if (mode === 'items') fShort.customs.items = [{ no: 1, hsCode: fShort.customs.hsCode, lineKeys: [poShort.lineId + ':one'] }] as any;
+  else delete fShort.customs.items;
+  fShort.state.payables!.settlements = [{
+    id: 'st-final-short', code: 'ST-SHORT', purchaseId: poShort.id, purchaseCode: poShort.code,
+    supplierId: poShort.supplierId, supplier: poShort.supplier, currency: 'CNY', unit: '件', price: 100,
+    receiptIds: ['rc-1'], quantity: 625, rejected: 0, amount: 62500, final: true, disputes: [], note: '短交结案', fileIds: [],
+    state: 'confirmed', submitterId: 'buyer', submittedBy: '采购', submittedAt: '2026-10-12T00:00:00Z',
+  }];
+  fShort.run({ type: 'rebate.rate.save', payload: { hsCode: fShort.customs.hsCode, rate: '13', effectiveFrom: '2020-01-01', basis: '文库' } });
+  const planShort = rebatePlan(fShort.state, fShort.customs, '2026-10-13', [billShort]);
+  expect(planShort.bills[0]).toMatchObject({ isSplit: false, splitRatio: 1, taxable: 10000000, rebate: 1300000 });
+});
+
+it('表头 HS 模式下跨订单专票 orderRebateBreakdown 不串账到未参与本报关单的订单且不被其稀释', () => {
+  const f = setup();
+  const orderA = f.order;
+  const orderB = f.state.orders.find(o => o.id !== orderA.id)!;
+  const lineB = f.state.orderLines.find(l => l.orderId === orderB.id)!;
+  const poA = f.state.fulfillment.purchases.find(p => p.id === 'po-017')!;
+  const poB = { ...poA, id: 'po-order-b', code: 'PC-ORDER-B', orderId: orderB.id, lineId: lineB.id, quantity: 500 };
+  f.state.fulfillment.purchases.push(poB);
+
+  const bill = f.state.payables!.bills.find(b => b.id === 'b1')!;
+  // 同一张专票含订单 A（56,500）和订单 B（56,500），但本报关单仅出口订单 A
+  bill.amount = 113000;
+  bill.taxAmount = 13000;
+  bill.lines = [
+    { purchaseId: poA.id, purchaseCode: poA.code, kind: 'finished', amount: 56500 },
+    { purchaseId: poB.id, purchaseCode: poB.code, kind: 'finished', amount: 56500 },
+  ];
+  delete f.customs.items;
+  f.run({ type: 'rebate.rate.save', payload: { hsCode: f.customs.hsCode, rate: '13', effectiveFrom: '2020-01-01', basis: '文库' } });
+  const claimId = f.run({ type: 'rebate.claim.file', payload: { customsId: f.customs.id, billIds: [bill.id], filedAt: '2026-10-16', batchRef: 'HEADER-CROSS' } }).id;
+  const claim = readRebate(f.state).claims.find(c => c.id === claimId)!;
+  expect(claim.orderIds).toEqual([orderA.id]);
+  expect(claim.lines[0].parts).toBeUndefined();
+
+  // 订单 A 完整归集本票全部退税，订单 B 严格为 0（不串账、不稀释）
+  expect(orderRebate(f.state, orderA.id)).toEqual({ expected: claim.expected, approved: claim.expected, received: 0 });
+  expect(orderRebate(f.state, orderB.id)).toEqual({ expected: 0, approved: 0, received: 0 });
 });

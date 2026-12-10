@@ -31,7 +31,7 @@ function visibleHistoricalValue(raw:any, projected:any):any {
 }
 const SYSTEM = new Set(['events', 'tasks', 'notifications', 'agentProposals', 'reviewerIds', 'schemaVersion']);
 const PERSONAL = new Set(['calendar', 'files']);
-const PRIMARY_TYPES:[string,string][]=[['payable.settlement.','payable_settlement'],['payable.bill.','payable_bill'],['payable.request.','payment_request'],['payable.payment.','supplier_payment'],['fulfillment.procurement.','purchase'],['market.quotation.','quotation'],['order.','order'],['production.','production'],['market.customer.','customer'],['customer.','customer'],['market.supplier.','supplier'],['development.','development'],['contact.','contact']];
+const PRIMARY_TYPES:[string,string][]=[['payable.settlement.','payable_settlement'],['payable.bill.','payable_bill'],['payable.request.','payment_request'],['payable.payment.','supplier_payment'],['finance.domesticInvoice.','invoice'],['finance.invoice.','invoice'],['fulfillment.procurement.','purchase'],['market.quotation.','quotation'],['order.','order'],['production.','production'],['market.customer.','customer'],['customer.','customer'],['market.supplier.','supplier'],['development.','development'],['contact.','contact']];
 
 /** Partial ledger projections deliberately live outside full collections. Reattach ONLY those
  * already-authorized header/line fields for delta comparison; never recreate hidden totals. */
@@ -191,7 +191,20 @@ export function projectAgentAudit(a: AgentCommandAudit, input: { actor:TokenPayl
   }
   let projectedPayload:Record<string,unknown>|undefined=payloadAllowed?a.command.payload:undefined;
   if(!projectedPayload&&canReadInput){
-    const proven=evidencedInput(body.payload,contexts);
+    let proven=evidencedInput(body.payload,contexts);
+    if(body.type==='settings.update'&&hasScope(actor,'settings:system:read')){
+      const settingsContexts=[visible.settings,old.settings,next.settings].filter(Boolean);
+      const profileContexts=settingsContexts.map(s=>s?.companyProfile).filter(Boolean);
+      const safeSettings:Record<string,unknown>={...(evidencedInput(body.payload,settingsContexts)||{})};
+      if(plain(body.payload.companyProfile)){
+        const provenProfile=evidencedInput(body.payload.companyProfile as Record<string,unknown>,profileContexts);
+        if(provenProfile)safeSettings.companyProfile=provenProfile;
+      }
+      if(typeof body.payload.bankChangeReason==='string'){
+        safeSettings.bankChangeReason=body.payload.bankChangeReason;
+      }
+      if(Object.keys(safeSettings).length)proven={...(proven||{}),...safeSettings};
+    }
     if(proven&&referencesVisible(proven,known,seen,hiddenIds))projectedPayload=a.command.type==='agent.proposal.create'?{command:{type:body.type,payload:proven}}:proven;
   }
   // 原始填写里的专票税额 / 税率、退税核准与到账金额属于计税依据：无 sensitive:tax_base 时不回传（含本人与全量审计读者）。

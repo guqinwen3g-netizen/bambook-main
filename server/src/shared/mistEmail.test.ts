@@ -107,4 +107,27 @@ describe('智能邮箱公司切片',()=>{
     expect(rebound.id).not.toBe(created.id);
     expect(s.email.accounts.filter(a=>!a.removed&&a.address==='orders@sylway.cloud')).toHaveLength(1);
   });
+
+  it('email.purge blocks permanent deletion of emails referenced as order confirmation evidence (contract, changeDraft, or rounds)', () => {
+    const scenarios = ['contract', 'changeDraft', 'rounds'] as const;
+    for (const where of scenarios) {
+      const f = fixture();
+      const targetMsg = f.state.email.messages.find(m => m.id === 'mail-ex-3')!;
+      // 先移入已删除，否则会触发“只能彻底删除已删除中的邮件”
+      f.run({ type: 'email.move', payload: { id: targetMsg.id, folder: 'trash' } });
+      const order = f.state.orders[0] as any;
+      order.governance = order.governance || { status: 'draft', contract: { kind: 'external', poNumber: 'PO-1', confirmationFileIds: [], confirmationEmailIds: [] }, rounds: [] };
+      if (where === 'contract') {
+        order.governance.contract.confirmationEmailIds = [targetMsg.id];
+      } else if (where === 'changeDraft') {
+        order.governance.contract.confirmationEmailIds = [];
+        order.governance.changeDraft = { contract: { ...order.governance.contract, confirmationEmailIds: [targetMsg.id] }, orderPatch: {}, lines: [], reason: '变更', status: 'draft' };
+      } else {
+        order.governance.contract.confirmationEmailIds = [];
+        order.governance.rounds = [{ id: 'r-1', kind: 'initial', status: 'approved', requesterId: 'sales', reviewerIds: ['leader'], submittedAt: f.ctx.now, snapshot: { orderId: order.id, code: order.code, type: order.type, customerId: order.customerId, customer: order.customer, season: order.season, currency: order.currency, due: order.due, contract: { ...order.governance.contract, confirmationEmailIds: [targetMsg.id] }, lines: [] } }];
+      }
+      expect(() => f.run({ type: 'email.purge', payload: { ids: [targetMsg.id] } })).toThrow('已作为订单确认依据的邮件需保留记录，不能彻底删除');
+      expect(f.state.email.messages.some(m => m.id === targetMsg.id)).toBe(true);
+    }
+  });
 });

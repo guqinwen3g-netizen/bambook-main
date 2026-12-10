@@ -57,6 +57,28 @@ describe('manualKnowledge software operation retrieval', () => {
     expect(claims[0]?.content).toContain('登记索赔扣款');
   });
 
+  it('retrieves all 5 newly added builtin guides (domestic VAT, split rebate, order confirmation email, company bank audit, shipping sample basis)', () => {
+    const domestic = searchManualGuides('纯内销订单怎么开具国内含税发票 DVI？内销核算怎么算毛利？', { currentView: 'invoices' });
+    expect(domestic[0]?.id).toBe('builtin:domestic-trade-vat-invoice');
+    expect(domestic[0]?.content).toContain('DVI-*');
+
+    const splitRebate = searchManualGuides('一票专票分批出运怎么拆配多张报关单退税？首批未建二批前怎么防超报？', { currentView: 'customs' });
+    expect(splitRebate[0]?.id).toBe('builtin:rebate-split-allocation');
+    expect(splitRebate[0]?.content).toContain('最大余数法');
+
+    const confirmMail = searchManualGuides('订单没有 PO 原件怎么用确认邮件提交审批？确认邮件为什么不能彻底删除？', { currentView: 'orders/detail' });
+    expect(confirmMail[0]?.id).toBe('builtin:order-confirmation-email');
+    expect(confirmMail[0]?.content).toContain('email.purge');
+
+    const bankAudit = searchManualGuides('修改公司资料里的收款银行信息为什么必须填银行信息变更原因？审计里怎么看？', { currentView: 'company-settings' });
+    expect(bankAudit[0]?.id).toBe('builtin:company-bank-audit');
+    expect(bankAudit[0]?.content).toContain('银行信息变更原因');
+
+    const shippingSample = searchManualGuides('船样数量口径另做和大货内随货出运有什么区别？怎么在出运页原地签发 CI/PL？', { currentView: 'shipments' });
+    expect(shippingSample[0]?.id).toBe('builtin:shipping-sample-basis-and-inline-docs');
+    expect(shippingSample[0]?.content).toContain('原地');
+  });
+
   it('ignores an empty wiki/ directory without pages or sop subdirectories when locating real wiki docs (P2)', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'manual-knowledge-wiki-'));
     fs.mkdirSync(path.join(tmpDir, 'wiki'));
