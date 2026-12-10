@@ -176,8 +176,8 @@ function setupDomestic() {
     requesterId: 'demo-finance',
     createdAt: '2026-10-12T04:00:00Z',
   });
-  const run = (command: MistCommand) => {
-    const out = applyMistCommand(state, command, ctx);
+  const run = (command: MistCommand, overrideCtx: MistContext = ctx) => {
+    const out = applyMistCommand(state, command, overrideCtx);
     state = out.state;
     return out.result;
   };
@@ -421,5 +421,85 @@ describe('纯内销 / 国内贸易轻路径', () => {
       type: 'rebate.claim.file',
       payload: { customsId: domCustoms.id, billIds: ['bill-dom'], filedAt: '2026-10-16', batchRef: 'DOM-TRY' },
     })).toThrow(/纯内销发运不适用出口退税/);
+  });
+
+  it('supports domestic order creation without incoterm, domestic shipment without ports/CI/PL/customs, and rejects export+domestic mix or customs', () => {
+    const f = setupDomestic();
+    f.state.files.push({ id: 'po-cn', name: 'cn-po.pdf', mime: 'application/pdf', size: 1200, uploadedAt: f.ctx.now, uploadedBy: '林舒', url: '/files/po-cn' });
+    const created = f.run({
+      type: 'order.create',
+      payload: {
+        type: 'fabric',
+        tradeScope: 'domestic',
+        customerId: 'cust-cn',
+        season: '2026FW',
+        currency: 'CNY',
+        due: '2026-11-30',
+        ownerId: 'demo-finance',
+        governance: {
+          kind: 'external',
+          poNumber: 'CN-PO-2026-01',
+          confirmationFileIds: ['po-cn'],
+          internalPurpose: '',
+          receiver: '',
+          paymentMethod: 'OA',
+          depositPercent: 0,
+          paymentNote: '月结30天',
+          incoterm: '',
+          deliveryPlace: '上海总仓',
+        },
+        lines: [{ name: '双面羊绒面料', style: 'CN-FAB-201', img: 'fabric', qty: 200, unit: '米', price: 120, sampleGate: { pilotRequired: false, headRequired: false, note: '内销翻单' } }],
+      },
+    });
+    const orderId = String(created.orderId);
+    const createdOrder = f.state.orders.find(o => o.id === orderId)!;
+    expect(createdOrder.tradeScope).toBe('domestic');
+    expect(isDomesticOrder(createdOrder)).toBe(true);
+
+    // Domestic order submits approval cleanly without international incoterm.
+    f.ctx.authority = { orderReviewerIds: { garment: ['mgr-1'], fabric: ['mgr-1'] } };
+    expect(() => f.run({ type: 'order.governance.submit', payload: { orderId } })).not.toThrow();
+    f.run({ type: 'order.governance.decide', payload: { id: orderId, decision: 'approved', note: '批准内销订单' } }, { ...f.ctx, actorId: 'mgr-1', actorName: '周敏' });
+
+    // Prepare approved finished purchase + direct receipt (no production branch needed for direct fabric supply) & shipping terms.
+    const lineId = f.state.orderLines.find(l => l.orderId === orderId)!.id;
+    f.state.fulfillment.shippingTerms.push({ orderId, consignee: '华东品牌上海仓', partialAllowed: true, mode: 'sea', confirmedAt: '2026-10-15', evidence: '内销送货约定' });
+    f.state.orders.find(o => o.id === orderId)!.handoffAt = '2026-10-15T02:00:00Z';
+    f.state.fulfillment.purchases.push({ id: 'po-cn-1', code: 'CG-F-2610-001', orderId, lineId, kind: 'material', materialKind: 'fabric', supplierId: 'sup-1', supplier: '华鹿面料厂', description: '双面羊绒面料', quantity: 200, unit: '米', price: 80, currency: 'CNY', due: '2026-10-15', terms: '月结', destination: 'warehouse', note: '', fileIds: [], state: 'approved', requesterId: 'demo-finance', createdBy: '林舒', createdAt: '2026-10-10T00:00:00Z', reviewerIds: [], configVersions: {}, received: 200 } as any);
+    f.state.fulfillment.receipts.push({ id: 'rec-cn-1', purchaseId: 'po-cn-1', orderId, lineId, quantity: 200, unit: '米', destination: 'warehouse', receivedAt: '2026-10-15', actor: '林舒', at: '2026-10-15T00:00:00Z', note: '' } as any);
+    f.state.fulfillment.stock.push({ id: 'stk-cn-1', orderId, lineId, purchaseId: 'po-cn-1', receiptId: 'rec-cn-1', domain: 'fabric', name: '双面羊绒面料', batchNumber: 'LOT-CN-1', unit: '米', quantity: 200, onHand: 200, available: 200, reserved: 0, locked: 0, location: 'A01', warehouseId: 'wh-1' } as any);
+
+    // Domestic shipment saves cleanly without ports/incoterm.
+    const saved = f.run({
+      type: 'fulfillment.shipments.save',
+      payload: {
+        consignee: '华东品牌上海仓',
+        mode: 'sea',
+        portOfLoading: '',
+        portOfDischarge: '',
+        incoterm: '',
+        plannedDate: '2026-10-18',
+        booking: 'SF1234567890',
+        note: '顺丰直发',
+        fileIds: [],
+        lines: [{ orderId, lineId, quantity: 200, factoryConfirmedAt: '2026-10-15' }],
+      },
+    });
+    const shipmentId = String(saved.id);
+    const shp = f.state.fulfillment.shipments.find(s => s.id === shipmentId)!;
+    expect(shp.tradeScope).toBe('domestic');
+    expect(isDomesticShipment(f.state, shp)).toBe(true);
+
+    // Domestic shipment cannot create customs declaration.
+    expect(() => f.run({
+      type: 'fulfillment.customs.save',
+      payload: { shipmentId, status: 'draft', channel: 'general', declarationNo: '', broker: '', hsCode: '', origin: '', tradeMode: '', declaredAt: '', clearedAt: '', evidence: '', fileIds: [], note: '' },
+    })).toThrow(/纯内销发运无需报关/);
+
+    // Packing + ready + depart works without CI/PL, documentsSentAt, or customs clearance!
+    f.state.fulfillment.packing.push({ id: 'pkg-cn-1', shipmentId, lineId, carton: 'R01-04', quantity: 200, netWeight: 60, grossWeight: 62, volume: 0.4, assortment: [] });
+    expect(() => f.run({ type: 'fulfillment.shipments.ready', payload: { id: shipmentId } })).not.toThrow();
+    expect(() => f.run({ type: 'fulfillment.shipments.depart', payload: { id: shipmentId, at: '2026-10-16T08:00:00Z', evidence: '顺丰揽收', fileIds: [] } })).not.toThrow();
+    expect(f.state.fulfillment.shipments.find(s => s.id === shipmentId)?.state).toBe('departed');
   });
 });

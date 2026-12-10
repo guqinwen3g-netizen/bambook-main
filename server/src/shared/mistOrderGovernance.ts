@@ -14,6 +14,7 @@ import {breakdownSummary,lineQuantityFromBreakdown,type OrderLineBreakdown} from
 import {CLOSE_SETTLEMENT_HINT,closureLabel,closureSource,orderLineClosures,lineShipmentFacts,normalizeTolerancePercent,toleranceRange,toleranceText,type ClosableLine,type OrderLineClosure,lineShipLimit,overShipLabel,pendingOverShip,assertOrderLineOpen,type OverShipRequest} from './mistOrderClosure';
 import {assertOrderChangeAllowed,createOrderChangeTasks,orderChangeImpact,orderChangeImpactDetails} from './mistOrderChangeImpact';
 import {emailAccountAccessible,type EmailMessage} from './mistEmail';
+import {domesticOrderContractRequiredFields,type TradeScope} from './mistDomesticTrade';
 
 export type OrderGovernanceInput={
  internalSupply?:InternalSupply;
@@ -27,16 +28,16 @@ export type OrderGovernanceInput={
  preShipmentPercent?:number|null;
 };
 /** Shared submission requirements. Drafts may be saved without these fields. */
-export function orderContractRequiredFields(contract: OrderGovernanceInput): ReadonlyArray<keyof OrderGovernanceInput> {
- return contract.kind==='external' ? ['poNumber','confirmationFileIds','incoterm','deliveryPlace','paymentNote'] : ['internalPurpose','receiver','paymentNote'];
+export function orderContractRequiredFields(contract: OrderGovernanceInput, tradeScope?: TradeScope): ReadonlyArray<keyof OrderGovernanceInput> {
+ return domesticOrderContractRequiredFields(tradeScope, contract.kind) as ReadonlyArray<keyof OrderGovernanceInput>;
 }
-export function missingOrderContractFields(contract: OrderGovernanceInput): string[] {
- const labels:Partial<Record<keyof OrderGovernanceInput,string>>={poNumber:'PO或合同号',confirmationFileIds:'客户 PO 原件或已同步确认邮件',incoterm:'合同贸易术语',deliveryPlace:'指定地点',paymentNote:contract.kind==='internal'?'内部交接约定':'实际付款条款',internalPurpose:'内部用途',receiver:'接收团队和负责人'};
- return orderContractRequiredFields(contract).filter(key=>key==='confirmationFileIds'?!contract.confirmationFileIds.length&&!(contract.confirmationEmailIds?.length):!String(contract[key]??'').trim()).map(key=>labels[key]!);
+export function missingOrderContractFields(contract: OrderGovernanceInput, tradeScope?: TradeScope): string[] {
+ const labels:Partial<Record<keyof OrderGovernanceInput,string>>={poNumber:'PO或合同号',confirmationFileIds:'客户 PO 原件或已同步确认邮件',incoterm:'合同贸易术语',deliveryPlace:tradeScope==='domestic'?'交货地点':'指定地点',paymentNote:contract.kind==='internal'?'内部交接约定':'实际付款条款',internalPurpose:'内部用途',receiver:'接收团队和负责人'};
+ return orderContractRequiredFields(contract, tradeScope).filter(key=>key==='confirmationFileIds'?!contract.confirmationFileIds.length&&!(contract.confirmationEmailIds?.length):!String(contract[key]??'').trim()).map(key=>labels[key]!);
 }
 /** 主单首次提交审批的前置项（服务端校验与前端提示共用）：合同必填项，外部 T/T 订单另须确定出运前累计收款比例（0 有效）。 */
-export function missingOrderSubmissionFields(contract: OrderGovernanceInput, replacement = false): string[] {
- const missing=missingOrderContractFields(contract);
+export function missingOrderSubmissionFields(contract: OrderGovernanceInput, replacement = false, tradeScope?: TradeScope): string[] {
+ const missing=missingOrderContractFields(contract, tradeScope);
  if(contract.kind==='external'&&!replacement&&(contract.paymentMethod||'TT')==='TT'&&contract.preShipmentPercent==null)missing.push('出运前累计收款比例');
  return missing;
 }
@@ -132,7 +133,7 @@ function validateSubmission(root:MistState,s:OrderGovernanceSnapshot,context:Mis
  idsExist(root,s.contract);if(!s.lines.length)fail('至少需要一个条目');date(s.due);currency(s.currency);
  if(s.contract.kind==='external'&&(!s.customerId||!root.customers.some(c=>c.id===s.customerId)))fail('请选择实际客户');
  // 外部 T/T 订单的出运放行依赖出运前比例（0 有效），须在审批前确定，不能拖到出运时才被拦下。
- const missing=missingOrderSubmissionFields(s.contract,!!order.replacementSource);
+ const missing=missingOrderSubmissionFields(s.contract,!!order.replacementSource,order.tradeScope);
  if(missing.length)fail('提交审批前请补齐：'+missing.join('、'));
  // 信用证付款：客户通常在订单确认后开证，来证由单证员在信用证台账登记与审核，不阻断订单审批。
 }

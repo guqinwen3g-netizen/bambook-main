@@ -20,6 +20,8 @@ import { POST_DEPARTURE_TYPES, isOwnDocumentType } from '../../../../../server/s
 import { suggestedReceivableDue, shipmentReceivableDueCondition } from '../../../../../server/src/shared/mistTradeTerms';
 import { heldShipmentRelease } from '../../../../../server/src/shared/mistRelationHold';
 import {shipmentSampleCustodyBlocker,shipmentHasDeparted,shippingSampleSourceSnapshot} from '../../../../../server/src/shared/mistShipmentSampleCustody';
+import { isDomesticOrder, isDomesticShipment, isDomesticVatInvoice, domesticInvoiceBadgeText } from '../../../../../server/src/shared/mistDomesticTrade';
+import { DomesticInvoiceDialog } from './DomesticInvoiceDialog';
 import { OVER_SHIP_REQUIRED, SHORT_SHIP_HINT, pendingOverShip, shipmentToleranceCheck } from '../../../../../server/src/shared/mistOrderClosure';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
@@ -169,7 +171,7 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
         const order = state?.orders.find(row => row.id === source?.orderId);
         return !shipment && sourceOrder && index === 0
             ? order?.id === sourceOrder.id
-            : order?.customerId === sourceAnchor.customerId && order.type === sourceAnchor.type;
+            : order?.customerId === sourceAnchor.customerId && order.type === sourceAnchor.type && isDomesticOrder(order) === isDomesticOrder(sourceAnchor);
     });
     const dispatchOptions = (line:ShipmentEditorLine) => {
         const source = resolveSource(line.source);
@@ -306,19 +308,23 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
               ? <Banner tone="warn" title={uiText("来源订单尚未核对合同收货条款")} actions={onCheckTerms ? <Button size="sm" icon={ScrollText} disabled={blocked} onClick={() => onCheckTerms(missingTermsOrder,{step,lines:lines.map(row => ({...row})),form:{...form}})}>{uiText("核对合同收货条款")}</Button> : undefined}/>
               : terms ? <KeyValue items={[{ label:'合同收货方', value:terms.consignee }, { label:'运输方式', value:terms.mode === 'sea' ? '海运' : '空运' }, { label:'分批条款', value:terms.partialAllowed ? '允许分批' : terms.partialScope === 'order' ? '整个订单须一票发齐' : '同一条目须一票发齐' }, { label:'合同依据', value:terms.evidence }]}/>
                 : <Banner tone="neutral" title={uiText("选择已核对合同条款的来源")}/>}
-          </FormSection> : step === 1 ? <FormSection title={uiText("运输与后勤要求")}>
+          </FormSection> : step === 1 ? <FormSection title={uiText(isDomesticOrder(sourceAnchor) ? "国内发货与物流要求" : "运输与后勤要求")}>
             <FormGrid>
-              {(['portOfLoading','portOfDischarge','incoterm','plannedDate','booking'] as const).map((key,index) => <Field key={key} label={uiText(['起运港','目的港','贸易术语','计划出运日','订舱号'][index])} required={index < 3}>
+              {(['portOfLoading','portOfDischarge','incoterm','plannedDate','booking'] as const).filter(key => !isDomesticOrder(sourceAnchor) || key === 'plannedDate' || key === 'booking').map((key) => {
+                const domesticEditor = isDomesticOrder(sourceAnchor);
+                const labelMap: Record<typeof key, string> = { portOfLoading: '起运港', portOfDischarge: '目的港', incoterm: '贸易术语', plannedDate: domesticEditor ? '计划发货日' : '计划出运日', booking: domesticEditor ? '国内物流单号' : '订舱号' };
+                const req = !domesticEditor && (key === 'portOfLoading' || key === 'portOfDischarge' || key === 'incoterm');
+                return <Field key={key} label={uiText(labelMap[key])} required={req}>
                 {key === 'incoterm' ? <OptionInput ariaLabel="贸易术语" strict options={INCOTERMS} value={form.incoterm} onChange={incoterm => setForm(current => ({...current,incoterm}))}/>
                   : key === 'portOfLoading' || key === 'portOfDischarge'
                     ? <OptionInput ariaLabel={key === 'portOfLoading' ? '起运港' : '目的港'} options={terms?.mode === 'air' ? key === 'portOfLoading' ? LOADING_AIRPORTS : DISCHARGE_AIRPORTS : key === 'portOfLoading' ? LOADING_PORTS : DISCHARGE_PORTS} value={form[key]} onChange={value => setForm(current => ({...current,[key]:value}))}/>
-                    : <TextInput aria-label={uiText(key === 'plannedDate' ? '计划出运日' : '订舱号')} type={key === 'plannedDate' ? 'date' : 'text'} value={form[key]} onChange={event => setForm(current => ({...current,[key]:event.target.value}))}/>}
-              </Field>)}
+                    : <TextInput aria-label={uiText(labelMap[key])} type={key === 'plannedDate' ? 'date' : 'text'} value={form[key]} onChange={event => setForm(current => ({...current,[key]:event.target.value}))}/>}
+              </Field>;})}
               <Field label={uiText("后勤要求")} full><TextArea value={form.note} onChange={event => setForm(current => ({...current,note:event.target.value}))}/></Field>
             </FormGrid>
           </FormSection> : <>
             <FormSection title={uiText("核对本次请求")}>
-              <KeyValue items={[{ label:'收货方', value:terms?.consignee }, { label:'运输', value:`${form.portOfLoading} → ${form.portOfDischarge}` }, { label:'贸易术语', value:form.incoterm }, { label:'计划出运日', value:form.plannedDate || '未记录' }, { label:'后勤要求', value:form.note || '未记录' }]}/>
+              <KeyValue items={[{ label:'收货方', value:terms?.consignee }, ...(isDomesticOrder(sourceAnchor) ? [{ label:'贸易类型', value:'国内贸易（内销）' }, ...(form.booking ? [{ label:'国内物流单号', value:form.booking }] : [])] : [{ label:'运输', value:`${form.portOfLoading} → ${form.portOfDischarge}` }, { label:'贸易术语', value:form.incoterm }]), { label:isDomesticOrder(sourceAnchor)?'计划发货日':'计划出运日', value:form.plannedDate || '未记录' }, { label:'后勤要求', value:form.note || '未记录' }]}/>
               {lines.map((line,index) => <p key={index}>
                 {sourceOptionsForShipment.find(option => option.value === line.source)?.label} · {line.quantity}
                 {explicit ? <> · {dispatchOptions(line).find(option => option.value === line.dispatchSource)?.label}</> : null}
@@ -337,7 +343,7 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
         return;
     } try {
         validate();
-        if (step === 1 && (!form.portOfLoading.trim() || !form.portOfDischarge.trim() || !form.incoterm.trim()))
+        if (step === 1 && !isDomesticOrder(sourceAnchor) && (!form.portOfLoading.trim() || !form.portOfDischarge.trim() || !form.incoterm.trim()))
             throw new Error('请填写起运港、目的港与贸易术语');
         setFailure('');
         changeStep(step + 1);
@@ -445,9 +451,11 @@ function shipmentFlags(root: MistState, s: FulfillmentShipment, day: string) {
 function readyBlocker(root: MistState, s: FulfillmentShipment) {
   const detailError=packingClientBlocker(root,s);if(detailError)return detailError;
   if (!packingMatched(root, s)) return '逐条目装箱数量须等于本次计划数量';
-  const issued = root.fulfillment.documents.filter(row => row.shipmentId === s.id && row.status === 'issued');
-  if (!issued.some(row => row.type === 'PL')) return '请先在单据中心签发本票装箱单';
-  if ([...new Set(s.lines.map(line => line.orderId))].some(orderId => !issued.some(row => row.type === 'CI' && row.orderId === orderId))) return '请按原订单分别签发 CI';
+  if (!isDomesticShipment(root, s)) {
+    const issued = root.fulfillment.documents.filter(row => row.shipmentId === s.id && row.status === 'issued');
+    if (!issued.some(row => row.type === 'PL')) return '请先在单据中心签发本票装箱单';
+    if ([...new Set(s.lines.map(line => line.orderId))].some(orderId => !issued.some(row => row.type === 'CI' && row.orderId === orderId))) return '请按原订单分别签发 CI';
+  }
   for (const line of s.lines) {
     if (!line.productionId && directFabricFinishedCapacity(root, line.lineId) > 0) continue;
     const branch = root.productions.find(row => row.id === line.productionId);
@@ -480,6 +488,7 @@ export function ShipmentsPage() {
   const [resumeDraft,setResumeDraft]=useRouteDraft<ShipmentEditorDraft|null>(null), [editing, setEditing] = useRouteDraft<FulfillmentShipment | 'new' | null>(null), [packing, setPacking] = useRouteDraft<FulfillmentShipment | null>(null);
   const [dialog, setDialog] = useRouteDraft<ModuleEditorSpec | null>(null), [failure, setFailure] = useRouteDraft('');
   const [departure, setDeparture] = useRouteDraft<FulfillmentShipment | null>(null);
+  const [domesticInvoice, setDomesticInvoice] = React.useState<{ orderId: string; shipmentId: string } | null>(null);
   const visibleFailure = (failure && failure !== presentedError ? failure : '') || (error !== presentedError ? error : '');
   const full = useListDetailRoute();
   const [domainChoice, setDomainChoice] = React.useState<Domain | null>(null), [stageFilter, setStageFilter] = React.useState<StageFilter>('all'), [flagFilter, setFlagFilter] = React.useState<FlagFilter>('all'), [query, setQuery] = React.useState('');
@@ -489,7 +498,7 @@ export function ShipmentsPage() {
   const incomingOrder = state?.orders.find(order => order.id === sourceOrderId);
   const sourceOrder = incomingOrder && (!route.customerId || incomingOrder.customerId === route.customerId) ? incomingOrder : undefined;
   const invalidSource = hasOrderContext && !!state && !sourceOrder;
-  const business = session.hasPermission('orders:write'), logistics = session.hasPermission('shipments:write'), canDocs = session.hasPermission('customs:write'), canSampleWrite = session.hasPermission('products:write'), me = session.user?.id || '';
+  const business = session.hasPermission('orders:write'), logistics = session.hasPermission('shipments:write'), canDocs = session.hasPermission('customs:write'), canSampleWrite = session.hasPermission('products:write'), canInvoiceWrite = session.hasPermission('invoices:write'), me = session.user?.id || '';
   const day = today(), locked = saving || !!pending;
   const all = state?.fulfillment.shipments || [];
   const scoped = all.filter(shipment => !hasOrderContext || !!sourceOrder && shipment.customerId === sourceOrder.customerId && shipment.lines.some(line => line.orderId === sourceOrder.id));
@@ -766,7 +775,7 @@ export function ShipmentsPage() {
     ? <EmptyState icon={SearchX} title={uiText("没有符合条件的出运")} description={uiText("换个关键词或清除筛选。")} action={<Button onClick={() => { setQuery(''); setStageFilter('all'); setFlagFilter('all'); }}>{uiText("清除筛选")}</Button>} />
     : <EmptyState icon={Ship} title={uiText(invalidSource ? '来源不匹配' : sourceOrder ? '本订单还没有出运' : `还没有${domain === 'fabric' ? '面料' : '成衣'}出运`)} description={invalidSource ? uiText('请返回来源订单重新进入。') : undefined} action={canCreate && !invalidSource ? <Button icon={Plus} onClick={() => setEditing('new')}>{uiText("新建出运")}</Button> : undefined} />;
   const detail = selected && state
-    ? <ShipmentDetail shipment={selected} releaseGate={workspace?.shipmentReleaseGates?.[selected.id]} state={state} day={day} me={me} business={business} logistics={logistics} canDocs={canDocs} canSampleWrite={canSampleWrite} inventory={session.hasPermission('inventory:read')} warehouse={session.hasPermission('inventory:write')} stockOptions={workspace?.shipmentStockOptions || []} locked={locked} canReviewOrders={session.hasPermission('orders:approve:cancel')}
+    ? <ShipmentDetail shipment={selected} releaseGate={workspace?.shipmentReleaseGates?.[selected.id]} state={state} day={day} me={me} business={business} logistics={logistics} canDocs={canDocs} canSampleWrite={canSampleWrite} canInvoiceWrite={canInvoiceWrite} inventory={session.hasPermission('inventory:read')} warehouse={session.hasPermission('inventory:write')} stockOptions={workspace?.shipmentStockOptions || []} locked={locked} canReviewOrders={session.hasPermission('orders:approve:cancel')}
         onEdit={() => setEditing(selected)} onPack={() => setPacking(selected)} onTransport={() => setDialog(transportSpec(selected))}
         onAccept={() => void act(() => run({type:'fulfillment.shipments.accept',payload:{id:selected.id}}),'已接手本票')}
         onReturn={() => setDialog({
@@ -795,7 +804,8 @@ export function ShipmentsPage() {
           fields:[field('evidence','更正依据','textarea')],initialValues:{evidence:''},
           submit:values => run({type:'fulfillment.shipments.warehouseIssue.reverse',payload:{id:selected.id,stockId,evidence:text(values,'evidence')}}),
         })}
-        onReady={() => void act(() => run({ type: 'fulfillment.shipments.ready', payload: { id: selected.id } }), '单证准备已完成，已交回业务发送')}
+        onReady={() => void act(() => run({ type: 'fulfillment.shipments.ready', payload: { id: selected.id } }), isDomesticShipment(state, selected) ? '内销发货准备已完成' : '单证准备已完成，已交回业务发送')}
+        onDomesticInvoice={orderId => setDomesticInvoice({ orderId, shipmentId: selected.id })}
         onArrive={() => setDialog(arriveSpec(selected))} onReverseArrive={() => setDialog(reverseArriveSpec(selected))} onDeliver={() => setDialog(deliverSpec(selected))} onReverseDeliver={() => setDialog(reverseDeliverSpec(selected))}
         onSent={() => setDialog(sentSpec(selected))} onDepart={() => setDeparture(selected)} onCancel={() => setDialog(cancelSpec(selected))}
         onGenerateDoc={(type, orderId) => openGenerateDocument(selected, type, orderId)}
@@ -814,7 +824,7 @@ export function ShipmentsPage() {
       facts: [{ label: '收货方', value: selected.consignee || '未填' }, { label: '贸易术语', value: selected.incoterm || '未填' }, { label: '计划出运', value: selected.plannedDate || '未定' }, ...(selected.departedAt ? [{ label: '实际离港', value: `ATD ${shortWhen(selected.departedAt)}` }] : []), { label: '订舱号', value: selected.booking || '未订舱' }, { label: '来源', value: `${orders} 个订单 · ${selected.lines.length} 条目` }],
       extra: flags.length ? <div className="mist-row" style={{ flexWrap: 'wrap' }}>{flags.map(flag => <Pill key={flag.key} tone="bad">{uiText(flag.label)}</Pill>)}</div> : undefined }} />;
   })() : null;
-  if (full.active && selected && state) return <ListDetailPage backLabel="货运管理" onBack={full.back} after={<><ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />{departure && <ShipmentDepartureDialog key={departure.id} shipment={departure} onClose={() => setDeparture(null)} />}</>}>{visibleFailure && <FailureNotice title={"出运操作未完成"} detail={visibleFailure} />}{detail}</ListDetailPage>;
+  if (full.active && selected && state) return <ListDetailPage backLabel="货运管理" onBack={full.back} after={<><ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />{departure && <ShipmentDepartureDialog key={departure.id} shipment={departure} onClose={() => setDeparture(null)} />}{domesticInvoice && <DomesticInvoiceDialog open={true} busy={locked} onClose={() => setDomesticInvoice(null)} state={state} initialOrderId={domesticInvoice.orderId} initialShipmentId={domesticInvoice.shipmentId} onSubmit={async command => { await run(command); toast('国内含税发票已开具，待财务确认应收'); setDomesticInvoice(null); }} />}</>}>{visibleFailure && <FailureNotice title={"出运操作未完成"} detail={visibleFailure} />}{detail}</ListDetailPage>;
 
   return <MistPage width="wide">
     <PageHeader description={uiText(invalidSource ? '订单来源不匹配' : sourceOrder ? `${sourceOrder.code} · ${sourceOrder.customer}` : undefined)} eyebrow={uiText("订单履约 · 出运")} title={uiText("货运管理")}
@@ -847,12 +857,13 @@ export function ShipmentsPage() {
       detail={detail} summary={summary} /></>}
     <ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />
     {departure && <ShipmentDepartureDialog key={departure.id} shipment={departure} onClose={() => setDeparture(null)} />}
+    {state && domesticInvoice && <DomesticInvoiceDialog open={true} busy={locked} onClose={() => setDomesticInvoice(null)} state={state} initialOrderId={domesticInvoice.orderId} initialShipmentId={domesticInvoice.shipmentId} onSubmit={async command => { await run(command); toast('国内含税发票已开具，待财务确认应收'); setDomesticInvoice(null); }} />}
   </MistPage>;
 }
 
-function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, logistics, canDocs, canSampleWrite, inventory, warehouse, stockOptions, locked, canReviewOrders = false, onEdit, onPack, onTransport, onAccept, onReturn, onFactoryHandover, onReverseFactoryHandover, onWarehouseIssue, onReverseWarehouseIssue, onReady, onSent, onDepart, onCancel, onGenerateDoc, onPreviewDoc, onIssueDoc, onCreateCustomsDraft, onSampleBasis, onCustoms, onDocuments, onSamples, onArrive, onReverseArrive, onDeliver, onReverseDeliver }: {
-  shipment: FulfillmentShipment; releaseGate?:MistShipmentReleaseGate; state: MistState; day: string; me: string; business: boolean; logistics: boolean; canDocs: boolean; canSampleWrite: boolean; inventory: boolean; warehouse:boolean; stockOptions:Array<{id:string;name:string;location:string}>; locked: boolean; canReviewOrders?: boolean;
-  onEdit: () => void; onPack: () => void; onTransport: () => void; onReady: () => void; onSent: () => void; onDepart: () => void; onCancel: () => void; onGenerateDoc: (type: 'CI' | 'PL', orderId?: string) => void; onPreviewDoc: (doc: FulfillmentDocument) => void; onIssueDoc: (doc: FulfillmentDocument) => void; onCreateCustomsDraft: () => void; onSampleBasis: (sample: FulfillmentSample) => void; onCustoms: (id?: string) => void; onDocuments: () => void; onSamples: () => void; onArrive: () => void; onReverseArrive: () => void; onDeliver: () => void; onReverseDeliver: () => void;
+function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, logistics, canDocs, canSampleWrite, canInvoiceWrite = false, inventory, warehouse, stockOptions, locked, canReviewOrders = false, onEdit, onPack, onTransport, onAccept, onReturn, onFactoryHandover, onReverseFactoryHandover, onWarehouseIssue, onReverseWarehouseIssue, onReady, onSent, onDepart, onCancel, onGenerateDoc, onPreviewDoc, onIssueDoc, onCreateCustomsDraft, onSampleBasis, onDomesticInvoice, onCustoms, onDocuments, onSamples, onArrive, onReverseArrive, onDeliver, onReverseDeliver }: {
+  shipment: FulfillmentShipment; releaseGate?:MistShipmentReleaseGate; state: MistState; day: string; me: string; business: boolean; logistics: boolean; canDocs: boolean; canSampleWrite: boolean; canInvoiceWrite?: boolean; inventory: boolean; warehouse:boolean; stockOptions:Array<{id:string;name:string;location:string}>; locked: boolean; canReviewOrders?: boolean;
+  onEdit: () => void; onPack: () => void; onTransport: () => void; onReady: () => void; onSent: () => void; onDepart: () => void; onCancel: () => void; onGenerateDoc: (type: 'CI' | 'PL', orderId?: string) => void; onPreviewDoc: (doc: FulfillmentDocument) => void; onIssueDoc: (doc: FulfillmentDocument) => void; onCreateCustomsDraft: () => void; onSampleBasis: (sample: FulfillmentSample) => void; onDomesticInvoice?: (orderId: string) => void; onCustoms: (id?: string) => void; onDocuments: () => void; onSamples: () => void; onArrive: () => void; onReverseArrive: () => void; onDeliver: () => void; onReverseDeliver: () => void;
   onAccept:() => void; onReturn:() => void; onFactoryHandover:() => void; onReverseFactoryHandover:() => void; onWarehouseIssue:(stockId:string) => void; onReverseWarehouseIssue:(stockId:string) => void;
 }) {
   const { go } = useNav();
@@ -864,7 +875,7 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
       ]} />
     </DetailBlock>
   </DetailBody>;
-  const f = state.fulfillment, stage = shipmentStage(state, s), flags = shipmentFlags(state, s, day), closed = stage === 'departed' || stage === 'cancelled';
+  const f = state.fulfillment, domestic = isDomesticShipment(state, s), stage = shipmentStage(state, s), flags = shipmentFlags(state, s, day), closed = stage === 'departed' || stage === 'cancelled';
   const packingRows = f.packing.filter(row => row.shipmentId === s.id), documents = f.documents.filter(row => row.shipmentId === s.id), customs = f.customs.filter(row => row.shipmentId === s.id);
   const issued = documents.filter(row => row.status === 'issued'), cleared = customs.some(row => row.status === 'cleared');
   const issuedTradeDocuments = issued.filter(row => row.type === 'CI' || row.type === 'PL');
@@ -894,24 +905,28 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
   const paymentBlocker = [...new Set(s.lines.map(line=>line.orderId))].map(orderId=>orderShipmentPaymentBlocker(state,orderId)).find(Boolean);
   const physicalBlocker = s.handoff && (hasFactory && !s.factoryHandover ? '请先登记工厂交运'
     : [...warehouseSources].some(stockId => !issuedStocks.has(stockId)) ? '请先登记本票出库' : false);
-  const departReason = logisticsReason || (shipmentHasDeparted(s)?'本批已登记实际出运':false) || packingClientBlocker(state,s) || paymentBlocker || (!s.documentsSentAt ? '等待业务登记对客发送 CI / PL' : !cleared ? '出口清关尚未完成' : physicalBlocker || (!s.handoff && shipmentHandoverBlocker(state, s)) || shipmentSampleCustodyBlocker(state,s) || ((releaseGate?.held??!!hold.held) && !(releaseGate?.unusedAuthorized??!!hold.risk) ? '客户往来已冻结：须先经部门主管批准带风险放行' : false));
+  const departReason = logisticsReason || (shipmentHasDeparted(s)?'本批已登记实际出运':false) || packingClientBlocker(state,s) || paymentBlocker || (!domestic && !s.documentsSentAt ? '等待业务登记对客发送 CI / PL' : !domestic && !cleared ? '出口清关尚未完成' : physicalBlocker || (!s.handoff && shipmentHandoverBlocker(state, s)) || shipmentSampleCustodyBlocker(state,s) || ((releaseGate?.held??!!hold.held) && !(releaseGate?.unusedAuthorized??!!hold.risk) ? '客户往来已冻结：须先经部门主管批准带风险放行' : false));
   const track = [
     { label: s.handoff ? '本票交接' : '业务发起', done: true, note: s.handoff ? `${s.handoff.actor} · ${shortWhen(s.handoff.at)}` : `${s.requestedBy} · ${shortWhen(s.createdAt)}` },
     ...(s.handoff ? [{label:'后勤接手',done:!!s.accepted,note:s.accepted ? `${s.accepted.actor} · ${shortWhen(s.accepted.at)}` : s.returned ? `已退回业务：${s.returned.reason}` : '待物流接手', ...(s.returned ? { noteTone: 'bad' as const } : {})}] : []),
     { label: '逐条目装箱核实', done: matched, note: packingRows.length ? `${cartons} ${s.domain === 'fabric' ? '件' : '箱'} · ${detailIssue ? '明细待核对' : matched ? '与计划一致' : '与计划不符'}` : '未装箱', noteTone: packingRows.length && !matched ? 'bad' as const : undefined },
-    { label: '订舱', done: !!s.booking, note: s.booking || '未订舱' },
-    { label: 'CI / PL 签发', done: tradeDocumentsComplete, note: tradeDocumentsComplete ? '已签发' : issuedTradeDocuments.length ? '部分签发' : '未签发' },
-    { label: '出口报关', done: cleared, note: customs.length ? customs.map(row => status[row.status] || row.status).join('、') : '未建报关记录' },
-    { label: '单证准备完毕 · 交回业务', done: s.state === 'ready' || s.state === 'departed', note: s.state === 'ready' || s.state === 'departed' ? '已交回' : '未完成' },
-    { label: '业务对客发送', done: !!s.documentsSentAt, note: s.documentsSentAt ? shortWhen(s.documentsSentAt) : '未登记' },
-    { label: s.mode === 'air' ? '实际起飞' : '实际离港', done: !!s.departedAt, note: s.departedAt ? `ATD ${shortWhen(s.departedAt)}` : '未登记' },
-    ...(s.state === 'departed' ? [{ label: '到港', done: !!s.arrival, note: s.arrival ? `ATA ${shortWhen(s.arrival.at)}` : s.transport?.eta ? `ETA ${s.transport.eta}` : '未登记' }, { label: '客户签收', done: !!s.delivered, note: s.delivered ? `${shortWhen(s.delivered.at)} · ${s.delivered.receiver}` : '未登记' }] : []),
+    ...(!domestic ? [
+      { label: '订舱', done: !!s.booking, note: s.booking || '未订舱' },
+      { label: 'CI / PL 签发', done: tradeDocumentsComplete, note: tradeDocumentsComplete ? '已签发' : issuedTradeDocuments.length ? '部分签发' : '未签发' },
+      { label: '出口报关', done: cleared, note: customs.length ? customs.map(row => status[row.status] || row.status).join('、') : '未建报关记录' },
+      { label: '单证准备完毕 · 交回业务', done: s.state === 'ready' || s.state === 'departed', note: s.state === 'ready' || s.state === 'departed' ? '已交回' : '未完成' },
+      { label: '业务对客发送', done: !!s.documentsSentAt, note: s.documentsSentAt ? shortWhen(s.documentsSentAt) : '未登记' },
+    ] : [
+      { label: '发货准备完毕', done: s.state === 'ready' || s.state === 'departed', note: s.state === 'ready' || s.state === 'departed' ? '已就绪' : '未完成' },
+    ]),
+    { label: domestic ? '实际发货' : s.mode === 'air' ? '实际起飞' : '实际离港', done: !!s.departedAt, note: s.departedAt ? `${domestic ? '' : 'ATD '}${shortWhen(s.departedAt)}` : '未登记' },
+    ...(s.state === 'departed' ? [{ label: domestic ? '到达目的地' : '到港', done: !!s.arrival, note: s.arrival ? `${domestic ? '' : 'ATA '}${shortWhen(s.arrival.at)}` : s.transport?.eta ? `ETA ${s.transport.eta}` : '未登记' }, { label: '客户签收', done: !!s.delivered, note: s.delivered ? `${shortWhen(s.delivered.at)} · ${s.delivered.receiver}` : '未登记' }] : []),
   ];
   return <DetailBody data-shipment-detail={s.id} heading={<div>
       <span className="mist-mono mist-muted">{s.code}</span>
       <div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{s.customer}</div>
     </div>}>
-    <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={STAGE_TONE[stage]}>{shipmentStageLabel(s, stage)}</Pill><Pill>{uiText(s.domain === 'fabric' ? '面料业务' : '成衣业务')}</Pill><Pill>{MODE_LABEL[s.mode]}</Pill>{flags.map(flag => <Pill key={flag.key} tone="bad">{uiText(flag.label)}</Pill>)}</div>
+    <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={STAGE_TONE[stage]}>{shipmentStageLabel(s, stage)}</Pill>{domestic && <Pill tone="accent">{uiText('纯内销')}</Pill>}<Pill>{uiText(s.domain === 'fabric' ? '面料业务' : '成衣业务')}</Pill>{!domestic && <Pill>{MODE_LABEL[s.mode]}</Pill>}{flags.map(flag => <Pill key={flag.key} tone="bad">{uiText(flag.label)}</Pill>)}</div>
     {s.returned && <Banner tone="warn" title={uiText("后勤已退回本票")}>{s.returned.reason}<span className="mist-row" style={{ gap: 16, marginTop: 4, flexWrap: 'wrap' }}><span>{s.returned.actor}</span><time>{shortWhen(s.returned.at)}</time></span></Banner>}
     {stage === 'cancelled' && s.cancelReason && <RecordDisclosure title="取消记录">{s.cancelReason}</RecordDisclosure>}
     {s.transport && <DetailBlock title={uiText(s.mode==='air'?'运输安排':'船期与集装箱')}><Facts items={[{ label: s.mode==='air'?'航班号':'船名 / 航次', value: (s.mode==='air'?s.transport.vessel:[s.transport.vessel, s.transport.voyage].filter(Boolean).join(' ')) || '—' }, ...(s.mode==='air'&&s.transport.voyage?[{label:'航次（已有记录）',value:s.transport.voyage}]:[]), { label: 'ETD / ETA', value: `${s.transport.etd || '—'} / ${s.transport.eta || '—'}` }, { label: '货代', value: s.transport.forwarder || '—' }, { label: s.mode==='air'?'截货':'截关', value: s.transport.cutoff || '—' }, ...(s.transport.containers?.length ? [{ label: s.mode==='air'?'容器记录':'集装箱', value: s.transport.containers.map(c => [c.type, c.number, c.seal].filter(Boolean).join(' ')).join('；') }] : []), ...(s.transport.mainMark ? [{ label: '正唛', value: <span style={{ whiteSpace: 'pre-line' }}>{s.transport.mainMark}</span> }] : []), ...(s.transport.sideMark ? [{ label: '侧唛', value: <span style={{ whiteSpace: 'pre-line' }}>{s.transport.sideMark}</span> }] : [])]} /></DetailBlock>}
@@ -923,8 +938,8 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
         { label: supplement?(s.domain==='fabric'?'补充颜色明细':'补充分色分码'):'分配装箱', icon: Boxes, onClick: onPack, primary: !awaitingAcceptance && (stage === 'intake' || (stage === 'logistics' && !matched)), reason: packReason, hidden: closed },
         { label: '更新运输安排', icon: Anchor, onClick: onTransport, reason: logisticsReason, hidden: closed },
         { label:'登记工厂交运', icon:Ship, onClick:onFactoryHandover, reason:logisticsReason, hidden:closed || !s.handoff || !hasFactory || !!s.factoryHandover },
-        { label: '完成单证准备', icon: CheckCircle2, onClick: onReady, primary: stage === 'logistics' && !blocker, reason: logisticsReason || blocker || false, hidden: s.state !== 'preparing' },
-        { label: s.mode === 'air' ? '登记实际起飞' : '登记实际离港', icon: s.mode === 'air' ? Plane : Ship, onClick: onDepart, primary: stage === 'departure', reason: departReason, hidden: s.state !== 'ready' },
+        { label: domestic ? '完成发货准备' : '完成单证准备', icon: CheckCircle2, onClick: onReady, primary: stage === 'logistics' && !blocker, reason: logisticsReason || blocker || false, hidden: s.state !== 'preparing' },
+        { label: domestic ? '登记实际发货' : s.mode === 'air' ? '登记实际起飞' : '登记实际离港', icon: s.mode === 'air' ? Plane : Ship, onClick: onDepart, primary: stage === 'departure', reason: departReason, hidden: s.state !== 'ready' },
         { label: '登记到港', onClick: onArrive, hidden: s.state !== 'departed' || !!s.arrival },
         { label: '撤回误登记到港', onClick: onReverseArrive, reason: shipmentArrivalReversalBlocker(s) || false, hidden: s.state !== 'departed' || !s.arrival || !!s.delivered },
         { label: '登记客户签收', onClick: onDeliver, hidden: s.state !== 'departed' || !!s.delivered },
@@ -932,7 +947,7 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
       ] as ReasonedAction[] : []),
       ...(business ? [
         { label: '编辑出运请求', icon: Pencil, onClick: onEdit, primary: stage === 'returned', reason: businessReason, hidden: s.state !== 'preparing' || !!editReason },
-        { label: '登记已向客户发送CI/PL', icon: Send, onClick: onSent, primary: stage === 'business', reason: businessReason, hidden: s.state !== 'ready' },
+        { label: '登记已向客户发送CI/PL', icon: Send, onClick: onSent, primary: stage === 'business', reason: businessReason, hidden: domestic || s.state !== 'ready' },
         { label: '取消请求', icon: X, onClick: onCancel, reason: cancelReason, hidden: closed },
       ] as ReasonedAction[] : []),
     ]} />}
@@ -1051,7 +1066,18 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
       {key:'assortment',header:s.domain === 'fabric' ? '颜色' : '分色分码',render:row=>row.fabricColor|| (row.assortment?.length?row.assortment.map(cell=>`${cell.color} · ${cell.size} ${cell.quantity}`).join(' / '):packingSpecification(state,row.lineId)?'待补录':packingFabricSpecification(state,row.lineId)?'待补录':'—')},
     ]}/></RecordDisclosure>}
     {s.packingDetailEvidence&&<RecordDisclosure title={s.domain==='fabric'?'颜色核对记录':'分色分码核对记录'}><p>{s.packingDetailEvidence.actor} · {businessWhen(s.packingDetailEvidence.at)}</p><p>{s.packingDetailEvidence.evidence}</p></RecordDisclosure>}
-    <DetailBlock title={uiText("单证与报关")} aside={<span className="mist-row"><TextLink icon={FileText} onClick={onDocuments}>{uiText("处理本票单据")}</TextLink><TextLink onClick={() => onCustoms()}>{uiText("处理本票报关")}</TextLink></span>}>
+    {domestic ? (() => {
+      const shipmentOrderIds = [...new Set(s.lines.map(line => line.orderId))];
+      const domesticInvoices = (state.invoices || []).filter(inv => isDomesticVatInvoice(inv) && (inv.domesticShipmentId === s.id || shipmentOrderIds.includes(inv.orderId)));
+      return <DetailBlock title={uiText("国内开票与应收")} aside={canInvoiceWrite && !closed && shipmentOrderIds[0] && onDomesticInvoice ? <Button size="sm" icon={FilePlus2} disabled={locked} onClick={() => onDomesticInvoice(shipmentOrderIds[0])}>{uiText("开具国内发票")}</Button> : undefined}>
+        {domesticInvoices.length ? <DataTable ariaLabel={ui`${s.code} 国内发票`} rows={domesticInvoices} rowKey={inv => inv.id} columns={[
+          { key: 'code', header: '发票编号', render: inv => <Mono>{inv.code}</Mono> },
+          { key: 'kind', header: '类型', render: inv => <Pill tone="accent">{uiText(domesticInvoiceBadgeText(inv))}</Pill> },
+          { key: 'amount', header: '含税金额', align: 'right', render: inv => `${fmt(inv.amount, 2)} ${inv.currency}` },
+          { key: 'status', header: '状态', render: inv => <Pill tone={inv.financeStatus === 'confirmed' ? 'ok' : 'warn'}>{uiText(inv.financeStatus === 'confirmed' ? '已确认应收' : '待财务确认')}</Pill> },
+        ]} /> : <span className="mist-note">{uiText("纯内销发运免出口报关与 CI/PL，可直接开具国内含税发票并办理收款核销。")}</span>}
+      </DetailBlock>;
+    })() : <DetailBlock title={uiText("单证与报关")} aside={<span className="mist-row"><TextLink icon={FileText} onClick={onDocuments}>{uiText("处理本票单据")}</TextLink><TextLink onClick={() => onCustoms()}>{uiText("处理本票报关")}</TextLink></span>}>
       {canDocs && !closed && (() => {
         const shipmentOrderIds = [...new Set(s.lines.map(line => line.orderId))];
         const missingCiOrders = shipmentOrderIds.filter(orderId => !issuedTradeDocuments.some(row => row.type === 'CI' && row.orderId === orderId));
@@ -1100,7 +1126,7 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
           <Button size="sm" variant="quiet" onClick={() => onCustoms(row.id)}>{uiText(row.status === 'draft' ? '完善报关商品项' : '查看报关')}</Button>
         </div>
       ))}
-    </DetailBlock>
+    </DetailBlock>}
     {(() => {
       const shippingSamples = f.samples.filter(sample => sample.shipmentId === s.id);
       const shippingChecks = s.lines.flatMap(line => { const branch = state.productions.find(row => row.id === line.productionId); return branch ? productionSampleRequirements(state, branch, 'shipping', s.id) : []; });
