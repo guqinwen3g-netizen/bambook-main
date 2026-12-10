@@ -64,7 +64,7 @@ export function NotificationCenter({ open, onClose, items, digest, digestEnabled
 export function NotificationToast({ items, onOpen, onOpenAll, onDismiss }: { items: MistNotification[]; onOpen: (n: MistNotification) => void; onOpenAll: () => void; onDismiss: () => void }) {
   if (!items.length) return null;
   const single = items.length === 1 ? items[0] : null;
-  return <div className="mist-shell-notice mist-notice-toast" role="status" aria-live="polite">
+  return <div className="mist-notice-toast" role="status" aria-live="polite">
     <button type="button" className="mist-notice-row" data-unread onClick={() => single ? onOpen(single) : onOpenAll()}>
       <span className="mist-notice-dot" aria-hidden="true" />
       <span className="mist-notice-main"><span className="mist-notice-title">{single ? uiText(single.title) : ui`${items.length} 条新通知`}</span><span className="mist-notice-meta">{single ? [single.detail, noticeWhen(single.at)].filter(Boolean).join(' · ') : uiText(items.slice(0, 2).map(n => n.title).join('；'))}</span></span>
