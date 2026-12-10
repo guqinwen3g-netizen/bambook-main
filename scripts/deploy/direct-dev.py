@@ -94,12 +94,23 @@ def verify(tree, node, force=False):
         raise ValueError('Source changed during verification.')
     save_json(cache, {'tree': tree, 'node': node, 'commands': CHECKS, 'log': str(log), 'logSha256': digest(log)})
 
+def wiki_source(name):
+    parts = Path(name).parts
+    return bool(len(parts) >= 3 and parts[0] == 'wiki' and parts[1] in ('pages', 'sop') and name.endswith('.md'))
+
 def runtime_source(name):
     if name in ('.nvmrc', 'scripts/deploy/bambook-dev-release.sh'):
+        return True
+    if wiki_source(name):
         return True
     parts = Path(name).parts
     blocked = {'node_modules', '__tests__', 'private', 'private-files', 'uploads', 'logs', 'storage', 'data', 'output', 'dist', 'docs', 'acceptance-tests', 'knowledge_api', 'scaffold-output', 'ops-panel'}
     return bool(parts and parts[0] == 'server' and not any(p in blocked or p.startswith(('.env', 'knowledge-base-')) for p in parts) and not re.search(r'\.(test|spec)\.[cm]?[jt]sx?$', name))
+
+def bundle_path(name):
+    # Receiver accepts only server/ and web/ trees; server runtime starts in <release>/server
+    # where manualKnowledge.findWikiDir() loads <cwd>/wiki.
+    return 'server/' + name if wiki_source(name) else name
 
 def archive_files(files, destination):
     """Stable metadata; only explicit regular-file bytes can enter the bundle."""
@@ -143,7 +154,7 @@ def package(revision, tree):
         if runtime_source(name):
             if meta.split()[0] != '100644' and meta.split()[0] != '100755':
                 raise ValueError('Runtime source contains a non-regular file.')
-            files[name] = subprocess.check_output(['git', 'show', revision + ':' + name], cwd=ROOT)
+            files[bundle_path(name)] = subprocess.check_output(['git', 'show', revision + ':' + name], cwd=ROOT)
     web = ROOT / 'dist'
     for path in sorted(web.rglob('*')):
         relative = path.relative_to(web)

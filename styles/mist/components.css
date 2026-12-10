@@ -524,6 +524,16 @@ div.mist-note, p.mist-note { display: flex; flex-wrap: wrap; margin-top: 2px; }
   .mist-viewer-tools { order: 3; width: 100%; justify-content: space-between; }
   .mist-viewer-stage { margin: 0 8px 8px; }
 }
+@media (max-width: 640px) {
+  /* 窄屏横向滚动页签/分段器右侧柔和渐隐提示，避免末项文字硬裁切 */
+  .mist-tabs, .mist-seg, .mist-viewer-tabs {
+    padding-right: 24px;
+    -webkit-mask-image: linear-gradient(to right, black 0, black calc(100% - 28px), transparent 100%);
+    mask-image: linear-gradient(to right, black 0, black calc(100% - 28px), transparent 100%);
+    scrollbar-width: none;
+  }
+  .mist-tabs::-webkit-scrollbar, .mist-seg::-webkit-scrollbar, .mist-viewer-tabs::-webkit-scrollbar { display: none; }
+}
 
 @media (prefers-reduced-motion: reduce) { .mist-root *, .mist-root *::before, .mist-root *::after { animation: none !important; transition: none !important; } }
 

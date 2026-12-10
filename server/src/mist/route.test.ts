@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it,vi } from 'vitest';
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { createMistRouter } from './route';
+import { createMistRouter, defaultAgentDelegation } from './route';
 import { MistRepository } from './repository';
 import { MistPrivateFiles } from './files';
 import { MemoryMistDatabase, testAuthority, testActor, testContract } from './__tests__/support';
@@ -177,4 +177,19 @@ it('does not let customer settings commands set the internal business clock',asy
  expect(response.status).toBeGreaterThanOrEqual(400);
  const after=(await request(app).get(`/api/mist/workspaces/${workspace.id}`).set('x-test-user','owner')).body.workspace;
  expect(after.state.settings.businessClock).toBeUndefined();
+});
+
+it('refuses to fall back to the public default delegation secret in production', () => {
+  vi.stubEnv('NODE_ENV', 'production');
+  vi.stubEnv('JWT_SECRET', '');
+  try {
+    const delegation = defaultAgentDelegation();
+    expect(() => delegation.taskSession('task-1', 'hash-1')).toThrow(/JWT_SECRET/);
+    vi.stubEnv('JWT_SECRET', 'change-me-in-production-at-least-32-chars');
+    expect(() => delegation.taskSession('task-1', 'hash-1')).toThrow(/JWT_SECRET/);
+    vi.stubEnv('JWT_SECRET', 'prod-real-secret-key-with-sufficient-entropy-0123456789');
+    expect(delegation.taskSession('task-1', 'hash-1')).toBeTruthy();
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });

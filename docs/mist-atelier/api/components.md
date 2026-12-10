@@ -42,7 +42,7 @@
 | `Icon` | 统一图标：lucide 线性图标，描边 1.5。size: xs 13 / sm 15 / md 18(默认) / lg 22 | `({ icon: I, size = 'md', className, label }: IconProps)` |
 | `ButtonVariant` | — | `type ButtonVariant = 'primary' \| 'secondary' \| 'quiet' \| 'danger' \| 'ai' \| 'white' \| 'glass';` |
 | `ButtonProps` | — | `type ButtonProps = Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'children'> & { variant?: ButtonVariant; size?: 'sm' \| 'md' \| 'lg'; icon?: LucideIcon; iconRight?: LucideIcon; block?: boolean; loading?: boolean; children?: React.ReactNode; };` |
-| `Button` | 按钮。一屏只放一个 primary。 secondary = 浅填充（旧称 ghost），quiet = 无底文字按钮，white/glass 仅用于 Hero 大卡上。 | `forwardRef<HTMLButtonElement, ButtonProps>` |
+| `Button` | — | `forwardRef<HTMLButtonElement, ButtonProps>` |
 | `IconButtonProps` | — | `type IconButtonProps = Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'children'> & { icon: LucideIcon; label: string; size?: 'sm' \| 'md'; dot?: boolean; count?: number };` |
 | `IconButton` | 纯图标按钮。label 必填（无障碍 + tooltip）。dot = 右上角红点（未读通知）；count > 0 时改为数字角标（待处理条数）。 | `({ icon, label, size = 'md', dot, count, className, type = 'button', ...rest }: IconButtonProps)` |
 | `TextLink` | — | `({ icon, iconRight, children, ...rest }: React.ButtonHTMLAttributes<HTMLButtonElement> & { icon?: LucideIcon; iconRight?: LucideIcon })` |
@@ -56,6 +56,7 @@
 | `useTabNavigation` | 横向标签键盘：tablist 的直接子按钮复用，左右键/Home/End 只移动焦点，原生按钮确认切换。 | `(values: readonly V[], value: V)` |
 | `Tabs` | 页面级标签：左右键/Home/End 移动焦点，Enter/Space 或点击切换；Tab 进出只停一项。 | `({ options, value, onChange }: { options: Option<V>[]; value: V; onChange: (v: V) => void })` |
 | `useAvatarSource` | 预设头像（dicebear:v1:…）按需加载生成器，转为可直接显示的 SVG 地址；普通图片地址原样返回。 | `(src?: string \| null, onError?: () => void): string \| undefined` |
+| `avatarInitials` | — | `(name: string): string` |
 | `Avatar` | — | `({ name, src, tone, size, identityKey }: { name: string; src?: string \| null; tone?: Tone; size?: 'xs' \| 'sm' \| 'md' \| 'lg' \| 'xl'; identityKey?: string })` |
 | `AvatarStack` | overlap：小组头像沿用个人配色，主题框色分隔重叠边缘。 | `({ people, size = 'sm', max = 4, overlap = false }: { people: Array<{ name: string; tone?: Tone; src?: string; identityKey?: string }>; size?: 'xs' \| 'sm'; max?: number; overlap?: boolean })` |
 | `CardProps` | — | `type CardProps = React.HTMLAttributes<HTMLElement> & { as?: 'article' \| 'section' \| 'div' \| 'aside' \| 'nav'; tone?: 'ai' \| 'accent'; clip?: boolean; interactive?: boolean };` |
@@ -185,7 +186,7 @@
 | 导出 | 说明 | Props / 签名 |
 |---|---|---|
 | `ChatMessage` | — | `type ChatMessage = \| { role: 'user'; text: string } \| { role: 'assistant'; html?: string; content?: React.ReactNode; sources?: string[]; actions?: React.ReactNode } \| { role: 'typing' };` |
-| `AssistantDrawer` | 小竹抽屉。只负责展示；消息状态与发送逻辑由调用方管理（接真实 Agent 接口）。 html 字段仅用于可信的内部模板；来自模型的文本请用 content（React 节点）渲染。 | `({ open, onClose, messages, onSend, suggestions = [], title = '小竹', sub = '基于本公司的业务数据回答', icon = AssistantEyes, onExpand }: { open: boolean; onClose: () => void; messages: ChatMessage[]; onSend: (text: string) => void; suggestions?: string[]; title?: string; sub?: string; icon?: LucideIcon; onExpand?: () => void; })` |
+| `AssistantDrawer` | 小竹抽屉。只负责展示；消息状态与发送逻辑由调用方管理（接真实 Agent 接口）。 html 字段仅用于可信的内部模板；来自模型的文本请用 content（React 节点）渲染。 | `({ open, onClose, messages, onSend, suggestions = [], title = '小竹', sub, icon = AssistantEyes, onExpand }: { open: boolean; onClose: () => void; messages: ChatMessage[]; onSend: (text: string) => void; suggestions?: string[]; title?: string; sub?: string; icon?: LucideIcon; onExpand?: () => void; })` |
 
 ## 品牌 · `components/mist/MistMark.tsx`
 
@@ -206,4 +207,4 @@
 | `cx` | — | `(...parts: Array<string \| false \| null \| undefined>)` |
 
 
-共 143 个导出声明（110 个组件/函数/值，33 个类型）。重导出别名不重复计数。
+共 144 个导出声明（111 个组件/函数/值，33 个类型）。重导出别名不重复计数。

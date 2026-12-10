@@ -14,7 +14,9 @@ function sampleFixture(){const f=fixture(),s=f.state;const sample={id:'shipping-
 describe('current command source metadata on existing agent get kinds',()=>{
  it('threads only the current repository envelope and actor through MCP get, never caller-supplied source plans',async()=>{
   const f=fixture();let current=actor;const repository={getForAgent:async()=>({workspace:{id:'workspace',name:'公司',revision:7,state:f.state,...f.view},actor:current})} as any;
-  const call=async()=>handleMcpMessage(repository,actor,{jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'bambook_get',arguments:{workspaceId:'workspace',type:'development',id:'dev',developmentTaskClosePlans:{dev:{tasks:[],followups:{qcCount:0,originalLoanCount:0,financialPending:false}}}}}},String) as Promise<any>;
+  const forged=await handleMcpMessage(repository,actor,{jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'bambook_get',arguments:{workspaceId:'workspace',type:'development',id:'dev',developmentTaskClosePlans:{dev:{tasks:[],followups:{qcCount:0,originalLoanCount:0,financialPending:false}}}}}},String) as any;
+  expect(forged.result.isError).toBe(true);expect(forged.result.content[0].text).toContain('developmentTaskClosePlans');
+  const call=async()=>handleMcpMessage(repository,actor,{jsonrpc:'2.0',id:2,method:'tools/call',params:{name:'bambook_get',arguments:{workspaceId:'workspace',type:'development',id:'dev'}}},String) as Promise<any>;
   let reply=await call();expect(reply.result.structuredContent.object.taskClosePlan).toEqual(f.plan);current={...actor,permissionCeiling:['products:read']};reply=await call();expect(reply.result.structuredContent.object.taskClosePlan).toBeNull();
  });
  it('uses the authorized envelope plan, including hidden-followup counts, without recomputing projected zeros or changing data/hash',()=>{

@@ -582,3 +582,72 @@ it('identifies stale order lines after a real preview conflict without upgrading
   expect(retried.result.structuredContent.revision).toBe(63);
   expect(preview.mock.calls[1][2].expectedRevision).toBe(63);
 });
+
+describe('MCP 全部 13 个工具严格参数白名单校验、错误归类与 bmc1_ 绑定', () => {
+  it('enforces additionalProperties: false on all 13 tool schemas and rejects misspelled arguments with allowed key hints', async () => {
+    const app = createMistServer(undefined, { local: createMistLocalRuntime({ directory }) });
+    const { rpc, workspace, tool } = await as(app, 'local-operator', 'operate');
+    const tools = (await rpc('tools/list')).result.tools as Array<{ name: string; inputSchema: { additionalProperties?: boolean } }>;
+    expect(tools).toHaveLength(13);
+    for (const entry of tools) {
+      expect(entry.inputSchema.additionalProperties, `${entry.name} missing additionalProperties:false`).toBe(false);
+    }
+
+    const badQuery = await tool('bambook_query', { workspaceId: workspace.id, keyword: 'SO-1' });
+    expect(badQuery.isError).toBe(true);
+    expect(badQuery.content[0].text).toContain('keyword');
+    expect(badQuery.content[0].text).toContain('bambook_query');
+    expect(badQuery.content[0].text).toContain('q');
+
+    const badManual = await tool('bambook_manual', { query: '退税', workspaceId: workspace.id });
+    expect(badManual.isError).toBe(true);
+    expect(badManual.content[0].text).toContain('workspaceId');
+    expect(badManual.content[0].text).toContain('currentView');
+
+    const badCommandTopLevel = await tool('bambook_preview', {
+      workspaceId: workspace.id,
+      command: { type: 'calendar.save', payload: {}, title: '错放顶层' },
+    });
+    expect(badCommandTopLevel.isError).toBe(true);
+    expect(badCommandTopLevel.content[0].text).toContain('command.payload');
+  });
+
+  it('does not misclassify an internal repository TypeError as a missing command payload field', async () => {
+    const repo = {
+      getForAgent: vi.fn().mockResolvedValue({ workspace: { revision: 1, state: {} } }),
+      preview: vi.fn().mockRejectedValueOnce(new TypeError('db connection pool is undefined')),
+    } as unknown as McpRepository;
+    const actor = { actorKind: 'agent', agentMode: 'operate' } as any;
+    const res = await handleMcpMessage(
+      repo,
+      actor,
+      { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'bambook_preview', arguments: { workspaceId: 'ws', command: { type: 'calendar.save', payload: {} } } } },
+      () => '操作未完成，请稍后重试',
+    ) as any;
+    expect(res.result.isError).toBe(true);
+    expect(res.result.content[0].text).toBe('操作未完成，请稍后重试');
+    expect(res.result.content[0].text).not.toContain('缺少必填字段');
+  });
+
+  it('does not inject workspaceId into bambook_manual on bmc1_ task control MCP connections', async () => {
+    const app = createMistServer(undefined, { local: createMistLocalRuntime({ directory }) });
+    const client = request.agent(app);
+    await client.get('/api/mist/session').expect(200);
+    await client.post('/api/mist/session').send({ profileId: 'local-operator' }).expect(200);
+    const workspace = (await client.get('/api/mist/workspaces/default').expect(200)).body.workspace;
+    const identity = (await client.post(`/api/mist/workspaces/${workspace.id}/agent-identities`).send({ id: randomUUID(), name: '任务助手', ownerId: 'local-operator', mode: 'read' }).expect(201)).body;
+    await client.post(`/api/mist/workspaces/${workspace.id}/agent-identities/${identity.id}/issue`).send({ requestId: randomUUID(), version: identity.version }).expect(200);
+    const task = (await client.post(`/api/mist/workspaces/${workspace.id}/agent-tasks`).send({ requestId: randomUUID(), identityId: identity.id, name: '查手册', instructions: '查退税步骤', executor: 'external' }).expect(201)).body.item;
+    const issued = (await client.post(`/api/mist/workspaces/${workspace.id}/agent-tasks/${task.id}/issue`).send({ requestId: randomUUID(), version: task.version }).expect(200)).body;
+    const controlToken = (issued.connection?.token ?? issued.token) as string;
+    expect(controlToken.startsWith('bmc1_')).toBe(true);
+
+    const init = await request(app).post('/api/mist/mcp').set('Authorization', `Bearer ${controlToken}`).send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } } }).expect(200);
+    const sessionId = init.headers['mcp-session-id'];
+    expect(sessionId).toBeTruthy();
+
+    const manual = await request(app).post('/api/mist/mcp').set('Authorization', `Bearer ${controlToken}`).set('Mcp-Session-Id', sessionId).send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'bambook_manual', arguments: { query: '退税 专票' } } }).expect(200);
+    expect(manual.body.result.isError).toBeUndefined();
+    expect(manual.body.result.structuredContent.guides.length).toBeGreaterThan(0);
+  });
+});

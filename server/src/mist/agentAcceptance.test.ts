@@ -202,7 +202,7 @@ it('replays the same automation creation without duplicating the rule or resetti
   expect(await rules(c)).toEqual([first]);
   await c.human.post(c.base + '/agent-automations').send({ ...intent, instructions: '另一条规则' }).expect(409);
 
-  await fire(c);
+  await fire(c, Date.now() + 86_400_000);
   const runs = (await rules(c))[0].runs;
   expect(runs).toHaveLength(1);
   const paused = (await c.human.put(c.base + '/agent-automations/' + first.id)
@@ -222,7 +222,7 @@ it('rejects stale automation changes and pauses only the live rule at the confir
   const initial = await automation(c, fields);
   const endpoint = c.base + '/agent-automations/' + initial.id;
 
-  await fire(c);
+  await fire(c, Date.now() + 86_400_000);
   const [beforeEdit] = await rules(c);
   expect(beforeEdit.runs).toHaveLength(1);
   const newerFields = { ...fields, name: '修改后的汇总', time: '12:30', instructions: '只列出未处理待办' };
@@ -277,7 +277,7 @@ it('runs a new-mail rule once per new mail with no one logged in, ignoring mail 
   await fire(c); expect((await rules(c))[0].runs).toHaveLength(0);
   const repo = (c.human as any).app.locals.mistRepository; void repo;
   const base = c.workspace.state.email.messages[0];
-  const added = { ...base, id: 'auto-new-mail', subject: '新询价', folder: 'inbox' };
+  const added = { ...base, id: 'auto-new-mail', subject: '新询价', folder: 'inbox', example: false };
   const db = (c.human as any).app.locals.acceptanceDb; await db.mistWorkspace.update({ where: { id: c.workspace.id }, data: { state: { ...(await c.state()).state, email: { ...(await c.state()).state.email, messages: [added, ...(await c.state()).state.email.messages] } } } });
   await fire(c); const after = await rules(c); expect(after[0].runs).toHaveLength(1); expect(after[0].runs[0].detail).toBe('1 封新邮件');
   const task = await c.read(after[0].runs[0].taskId); expect(task).toMatchObject({ state: 'succeeded', result: '已整理新邮件', automationId: rule.id }); expect(task.instructions).toContain('新询价');
@@ -288,12 +288,13 @@ it('leaves a change as a proposal, ends the run, and the person can still confir
   let mail = ''; const c = await cowork((_i, n) => n === 1 ? tool('bambook_get', { type: 'email', id: mail }) : tool('bambook_execute', { command: { type: 'email.move', payload: { id: mail, folder: 'archive' } } }));
   mail = c.workspace.state.email.messages[0].id;
   await automation(c, { name: '每日归档', trigger: 'daily', time: '00:00', instructions: '归档邮件' });
-  await fire(c); const run = (await rules(c))[0].runs[0]; expect(run.detail).toBe('每日定时');
+  const nextDay = Date.now() + 86_400_000;
+  await fire(c, nextDay); const run = (await rules(c))[0].runs[0]; expect(run.detail).toBe('每日定时');
   expect(await c.read(run.taskId)).toMatchObject({ state: 'succeeded', waitingProposalIds: [] });
   const proposal = (await c.state()).state.agentProposals.find((p: any) => p.state === 'pending'); expect(proposal).toBeTruthy();
   expect((await c.command('agent.proposal.confirm', { id: proposal.id })).status).toBe(200);
   expect((await c.state()).state.email.messages.find((m: any) => m.id === mail).folder).toBe('archive');
-  await fire(c); expect((await rules(c))[0].runs).toHaveLength(1);
+  await fire(c, nextDay); expect((await rules(c))[0].runs).toHaveLength(1);
 });
 
 it('stops when switched off, keeps rules private, and lists order due dates', async () => {
