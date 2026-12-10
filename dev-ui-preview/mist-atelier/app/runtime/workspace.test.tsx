@@ -9,6 +9,7 @@ import type { MistCommand, MistFile, MistRunReceipt, MistState, MistWorkspaceEnv
 const auth = vi.hoisted(() => ({ session: { sessionKey: 'session-a', user: { id: 'actor-a' }, status: 'authenticated' } }));
 vi.mock('./auth', () => ({ useMistSession: () => auth.session }));
 vi.mock('../../../../services/apiService', () => ({ apiService: { getAuthHeaders: () => ({ 'Content-Type': 'application/json', 'X-Test-Actor': auth.session.user.id }) } }));
+vi.mock('../../../../services/authHeaders', () => ({ getAuthHeaders: () => ({ 'Content-Type': 'application/json', 'X-Test-Actor': auth.session.user.id }) }));
 import { MistWorkspaceProvider, shareStructure, useMistWorkspace, workspaceAccessibleBy, type MistWorkspaceContext } from './workspace';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;

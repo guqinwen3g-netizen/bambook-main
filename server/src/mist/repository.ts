@@ -166,7 +166,8 @@ const retryableTransaction = (error: any) => RETRYABLE_TRANSACTION_CODES.include
  */
 // A physical count must retain the book balance inspected by its requester.
 // Reapplying its writes to a newer stock snapshot would silently invent a variance.
-const NON_REBASABLE_COMMAND = /\.(issue|document)$|^fulfillment\.stock\.count$/;
+// 快照签发、过账、结账与退税申报均依赖提交时所见全局快照，禁止落后版本静默自动合并。
+const NON_REBASABLE_COMMAND = /\.(issue|document)$|^fulfillment\.stock\.count$|^development\.notice\.generate$|^finance\.statement\.generate$|^order\.document\.generate$|^fulfillment\.documents\.generate$|^development\.trimTask\.notice$|^fxrate\.reval\.post$|^finance\.period\.close$|^rebate\.claim\.file$/;
 function requestIdentifier(value: unknown, maxLength = 120): string {
   const id = identifier(value, '请求编号', maxLength);
   if (id.startsWith(REVISION_MARKER_PREFIX)) fail('INVALID_INPUT', '请求编号无效', 400);
@@ -174,24 +175,41 @@ function requestIdentifier(value: unknown, maxLength = 120): string {
 }
 const revisionMarker = (value: number) => `${REVISION_MARKER_PREFIX}${value}`;
 function plainRecord(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype; }
-function keyedById(list: unknown[]): Map<string, unknown> | null {
+/** 部分集合使用自然业务键而非 id；periodCloses 故意保持整表串行安全护栏（避免跨月并发结账/反结账破坏连续月份不变量）。 */
+const COLLECTION_NATURAL_KEY: Record<string, string> = {
+  'k:teamScopes': 'teamId',
+  'k:fulfillment/k:productionFacts': 'productionId',
+  'k:fulfillment/k:shippingTerms': 'orderId',
+  'k:memberGroups': 'userId',
+  'k:members': 'userId',
+};
+function keyedById(list: unknown[], path: string[]): Map<string, unknown> | null {
+  const keyField = COLLECTION_NATURAL_KEY[path.join('/')] ?? 'id';
   const map = new Map<string, unknown>();
-  for (const item of list) { if (!plainRecord(item) || typeof item.id !== 'string' || !item.id || map.has(item.id)) return null; map.set(item.id, item); }
+  for (const item of list) {
+    if (!plainRecord(item)) return null;
+    const key = item[keyField];
+    if (typeof key !== 'string' || !key || map.has(key)) return null;
+    map.set(key, item);
+  }
   return map;
 }
 /**
- * 本次命令实际写入的位置：对象逐字段下钻，带唯一 id 的记录数组按记录（整条记录为最小单位）比较，
- * 其余数组或值整体比较。返回 null 表示写入范围过大，无法作为安全合并依据。
+ * 本次命令实际写入的位置：对象逐字段下钻，带唯一 id（或自然业务键）的记录数组按记录（整条记录为最小单位）比较，
+ * 未初始化可选集合按 [] 对齐 diff 以避免首写整表冲突；其余数组或值整体比较。返回 null 表示写入范围过大，无法作为安全合并依据。
  */
 export function mistChangeKeys(before: unknown, after: unknown): string[][] | null {
   const out = new Map<string, string[]>();
   const add = (path: string[]) => { out.set(JSON.stringify(path), path); };
   const walk = (a: unknown, b: unknown, path: string[]) => {
     if (out.size > MAX_CHANGE_KEYS || Object.is(a, b)) return;
-    if (Array.isArray(a) && Array.isArray(b)) {
-      const left = keyedById(a), right = keyedById(b);
+    const leftArr = a === undefined && Array.isArray(b) ? [] : a;
+    const rightArr = b === undefined && Array.isArray(a) ? [] : b;
+    if (Array.isArray(leftArr) && Array.isArray(rightArr)) {
+      const left = keyedById(leftArr, path), right = keyedById(rightArr, path);
       if (left && right) {
         for (const id of new Set([...left.keys(), ...right.keys()])) {
+          if (out.size > MAX_CHANGE_KEYS) return;
           const x = left.get(id), y = right.get(id);
             if (x === undefined || y === undefined) add([...path, 'i:' + id]);
             else if (path.length === 2 && path[0] === 'k:email' && path[1] === 'k:messages') walk(x, y, [...path, 'i:' + id]);
@@ -212,13 +230,14 @@ export function mistChangeKeys(before: unknown, after: unknown): string[][] | nu
 const overlapping = (a: string[], b: string[]) => { for (let i = 0; i < Math.min(a.length, b.length); i++) if (a[i] !== b[i]) return false; return true; };
 /** Shipment forms inspect contract and physical sources as well as the row they write. */
 function shipmentReadKeys(state:MistState,command:MistCommand|undefined):string[][]{
-  if(command?.type==='fulfillment.shipments.sourceTerms')return[['k:orders','i:'+command.payload.orderId],['k:fulfillment','k:shippingTerms']];
+  if(command?.type==='fulfillment.shipments.sourceTerms')return[['k:orders','i:'+command.payload.orderId],['k:fulfillment','k:shippingTerms','i:'+command.payload.orderId]];
   if(command?.type==='fulfillment.procurement.sendWarehouse'){
     const purchase=state.fulfillment.purchases.find(row=>row.id===command.payload.id);
     const lineId=purchase?.lineId;
+    const branchIds=new Set(state.productions.filter(job=>job.sourcePurchaseId===command.payload.id||(lineId&&job.lineId===lineId)).map(job=>job.id));
     return[
       ['k:fulfillment','k:purchases','i:'+command.payload.id],
-      ['k:fulfillment','k:productionFacts'],
+      ...[...branchIds].map(id=>['k:fulfillment','k:productionFacts','i:'+id]),
       ...(lineId?state.fulfillment.shipments.filter(row=>row.lines.some(line=>line.lineId===lineId)).map(row=>['k:fulfillment','k:shipments','i:'+row.id]):[]),
     ];
   }
@@ -230,8 +249,8 @@ function shipmentReadKeys(state:MistState,command:MistCommand|undefined):string[
   return[
     ...[...orderIds].map(id=>['k:orders','i:'+id]),...[...lineIds].map(id=>['k:orderLines','i:'+id]),...[...branchIds].map(id=>['k:productions','i:'+id]),
     ...[...purchaseIds].map(id=>['k:fulfillment','k:purchases','i:'+id]),...[...stockIds].map(id=>['k:fulfillment','k:stock','i:'+id]),
-    // These arrays have no record id, so revision markers represent the whole array.
-    ['k:fulfillment','k:productionFacts'],['k:fulfillment','k:shippingTerms'],
+    ...[...branchIds].map(id=>['k:fulfillment','k:productionFacts','i:'+id]),
+    ...[...orderIds].map(id=>['k:fulfillment','k:shippingTerms','i:'+id]),
     ...state.fulfillment.shipments.filter(row=>row.id===command.payload.id||row.lines.some(line=>lineIds.has(line.lineId))).map(row=>['k:fulfillment','k:shipments','i:'+row.id]),
   ];
 }
@@ -244,7 +263,7 @@ function qcReportReadKeys(state:MistState,command:MistCommand|undefined):string[
   else if(task.source.kind==='version')keys.push(['k:versions','i:'+task.source.versionId]);
   else if(task.source.kind==='orderLine'){
     keys.push(['k:orderLines','i:'+task.source.lineId]);
-    if(task.source.productionId)keys.push(['k:productions','i:'+task.source.productionId],['k:fulfillment','k:productionFacts']);
+    if(task.source.productionId)keys.push(['k:productions','i:'+task.source.productionId],['k:fulfillment','k:productionFacts','i:'+task.source.productionId]);
   }
   return keys;
 }
@@ -1588,6 +1607,7 @@ export class MistRepository {
         if(upload&&input.claimId!==undefined)activeUploadClaim(row.state,input.claimId);
         const context = this.context(actor, input.command?.type?.startsWith('email.') ? undefined : row.state);
         if(input.command?.type==='fulfillment.documents.issue'){
+          if(earlyScope&&!this.accessView(row,actor,earlyScope).state.fulfillment.documents.some(d=>d.id===input.command.payload?.id))fail('NOT_FOUND','单据不存在或不在当前账号的业务范围内',404);
           const document=row.state.fulfillment.documents.find(item=>item.id===input.command.payload.id);
           if(document?.status==='draft'){const problem=generatedDocumentIssueProblem(row.state,document);if(problem)fail('PRECONDITION',problem,422);}
         }
@@ -1860,7 +1880,7 @@ export class MistRepository {
   private async concurrentChanges(db: any, workspaceId: string, current: number, expected: number, type: string | undefined, sourceOnly=false): Promise<string[][]> {
     const refuse = (message: string): never => fail('REVISION_CONFLICT', message, 409);
     if (expected > current) refuse('公司版本无效，请刷新后重试');
-    if (!sourceOnly&&(!type || NON_REBASABLE_COMMAND.test(type) || type === 'development.notice.generate' || type === 'finance.statement.generate')) refuse('公司已被他人更新，此操作需基于最新内容重新确认，请刷新后重试');
+    if (!sourceOnly&&(!type || NON_REBASABLE_COMMAND.test(type))) refuse('公司已被他人更新，此操作需基于最新内容重新确认，请刷新后重试');
     if (current - expected > MIST_MAX_REBASE_GAP) refuse('公司已有较多更新，无法自动合并，请刷新后重试');
     const keys: string[][] = [], wanted = Array.from({ length: current - expected }, (_, i) => revisionMarker(expected + 1 + i));
     const found = new Map<string, any>((await db.mistCommandReceipt.findMany({ where: { workspaceId, requestId: { in: wanted } } })).map((row: any) => [row.requestId, row]));

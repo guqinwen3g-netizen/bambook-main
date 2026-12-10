@@ -1,5 +1,8 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { needsSoftwareGuide, searchManualGuides, viewDisplayLabel } from './manualKnowledge';
+import { needsSoftwareGuide, resetManualKnowledgeCache, searchManualGuides, viewDisplayLabel } from './manualKnowledge';
 
 describe('manualKnowledge software operation retrieval', () => {
   it('detects UI/operation questions without triggering on generic chat', () => {
@@ -52,5 +55,22 @@ describe('manualKnowledge software operation retrieval', () => {
 
     const claims = searchManualGuides('售后索赔怎么对供应商追偿并在应付票据登记索赔扣款？', { currentView: 'claims' });
     expect(claims[0]?.content).toContain('登记索赔扣款');
+  });
+
+  it('ignores an empty wiki/ directory without pages or sop subdirectories when locating real wiki docs (P2)', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'manual-knowledge-wiki-'));
+    fs.mkdirSync(path.join(tmpDir, 'wiki'));
+    const origCwd = process.cwd();
+    try {
+      process.chdir(tmpDir);
+      resetManualKnowledgeCache();
+      // 空 wiki/ 不含 pages/sop，应跳过并继续命中仓库真实 wiki/pages 或 wiki/sop 章节
+      const hits = searchManualGuides('退税率版本 报关单放行 专票 操作步骤', { limit: 5 });
+      expect(hits.some(h => h.id.startsWith('wiki:'))).toBe(true);
+    } finally {
+      process.chdir(origCwd);
+      resetManualKnowledgeCache();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

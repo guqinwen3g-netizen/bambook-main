@@ -2,7 +2,7 @@ import { businessInputInstant } from '../../runtime/businessClock';
 import {MistPresentedErrorContext} from '../../runtime/errorPresentation';
 import {fulfillmentDocumentFamily} from '../../../../../server/src/shared/mistFulfillment';
 import {BL_KIND_LABEL,DOCUMENT_TYPE_LABEL,DOCUMENT_TYPES,OWN_DOCUMENT_TYPES,PER_ORDER_TYPES,POST_DEPARTURE_TYPES,isOwnDocumentType,type BillOfLadingKind,type OwnDocumentType} from '../../../../../server/src/shared/mistDocumentTypes';
-import {documentGenerationBlocker,cdDocumentIssueProblem,cdDocumentIssueBasis} from '../../../../../server/src/shared/mistDocumentGeneration';
+import {documentGenerationBlocker,generatedDocumentIssueProblem,cdDocumentIssueBasis} from '../../../../../server/src/shared/mistDocumentGeneration';
 import {suggestedReceivableDue,shipmentReceivableDueCondition} from '../../../../../server/src/shared/mistTradeTerms';
 import { uiText, ui } from '../../../../../services/interfaceLanguage';
 import { View } from '../../../../../types';
@@ -54,7 +54,7 @@ export function issueBlocker(root: MistState, d: FulfillmentDocument) {
   if (!d.fileIds.length) return OWN(d.type) ? '请先生成或上传正式单据文件' : '请先上传外部机构签发的原件';
   if (root.fulfillment.documents.some(o => o.id !== d.id && family(o) === family(d) && o.status === 'issued')) return '相同来源已有有效版本，请先作废';
   if(d.type==='CI'&&root.orders.find(o=>o.id===d.orderId)?.replacementSource&&!root.fulfillment.customs.some(c=>c.shipmentId===s.id&&c.replacementReviews?.some(r=>r.orderId===d.orderId&&r.unitPrice>0)))return '补发申报货值尚未核定';
-  const cdIssueProblem=cdDocumentIssueProblem(root,d);if(cdIssueProblem)return cdIssueProblem;
+  const genIssueProblem=generatedDocumentIssueProblem(root,d);if(genIssueProblem)return genIssueProblem;
   if (d.type === 'PL' && !packingMatched(root, s)) return '装箱分配与计划数量不一致';
   return '';
 }
@@ -239,13 +239,14 @@ export function DocumentCenterPage() {
     return { title: `签发 ${d.number} · V${d.version}`, submitLabel: '确认签发', ...(amount !== null ? { description: `将生成应收 ${order!.currency} ${fmt(amount, 2)}，${dueText}，${review}。` } : {}), fields: sealFields, initialValues: seals.length ? { sealId: '', sealReason: '' } : {},
       submit: v => {
         const command={type:'fulfillment.documents.issue' as const,payload:{id:d.id,...(text(v,'sealId')?{sealId:text(v,'sealId'),sealReason:text(v,'sealReason').trim()}:{})}};
-        if(d.type!=='CD')return run(command);
+        const hasGenerated=!!(d.generated?.length&&d.generated.some(record=>d.fileIds.includes(record.fileId)));
+        if(d.type!=='CD'&&!hasGenerated)return run(command);
         const checked=liveCdIssue.current;
         if(!checked.state||!checked.workspaceId||checked.loading||checked.error||typeof checked.revision!=='number'||!Number.isSafeInteger(checked.revision)||checked.revision<0)throw new Error('单据资料未读取，请重新打开后核对');
         const current=checked.state.fulfillment.documents.find(row=>row.id===d.id);
         if(checked.workspaceId!==sourceWorkspaceId||!current||current.status!=='draft')throw new Error('单据已更新，请重新打开后核对');
-        const problem=cdDocumentIssueProblem(checked.state,current);if(problem)throw new Error(problem);
-        if(cdDocumentIssueBasis(checked.state,current)!==cdSource)throw new Error('报关资料或原件已更新，请重新打开后核对');
+        const problem=generatedDocumentIssueProblem(checked.state,current);if(problem)throw new Error(problem);
+        if(d.type==='CD'&&cdDocumentIssueBasis(checked.state,current)!==cdSource)throw new Error('报关资料或原件已更新，请重新打开后核对');
         return run(command,{expectedRevision:checked.revision});
       } };
   };

@@ -146,7 +146,18 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
     for (const v of root.payments || []) { const hit = /^冲回 (\S+)/.exec(v.ref || ''); if (hit && codes.has(hit[1])) ids.add(v.id); }
     return ids;
   })();
-  const creditRefundVouchers = new Set((root.platform?.creditApplications || []).map(a => a.paymentId).filter((id): id is string => !!id));
+  const creditRefundVouchers = (() => {
+    const baseIds = new Set((root.platform?.creditApplications || []).map(a => a.paymentId).filter((id): id is string => !!id));
+    if (!baseIds.size) return baseIds;
+    const ids = new Set(baseIds);
+    const codes = new Set((root.payments || []).filter(v => baseIds.has(v.id)).map(v => v.code));
+    for (const v of root.payments || []) {
+      if (v.reversalOf && baseIds.has(v.reversalOf)) { ids.add(v.id); continue; }
+      const hit = /^冲回 (\S+)/.exec(v.ref || '');
+      if (hit && codes.has(hit[1])) ids.add(v.id);
+    }
+    return ids;
+  })();
   for (const p of root.payments || []) if (inMonth(p.date)) {
     const isCreditRefund = creditRefundVouchers.has(p.id);
     const account = isCreditRefund ? ACCOUNTS.revenue : prepaidVouchers.has(p.id) ? ACCOUNTS.prepayment : ACCOUNTS.payable;

@@ -945,14 +945,15 @@
 
 **部署须知（PR #170 起）**：正式运行的默认配置不携带公司抬头 / 银行信息；PR #185 的专用开发经营基线只含虚构档案，并有开发库与备份门禁，不用于正式初始化。正式部署后第一件事是由管理员在 管理后台 › 出口方档案 填写公司英文名、地址、受益人与收款银行（首次填写银行信息需写变更原因）；未填写前报价单、合同、商业发票、装箱单、签署快照等单据生成会被拒绝（409，提示先填写）。旧的真实信息仍留在 git 历史中，改写历史须先征得用户同意（尚未做）。
 
-**首日上线配置清单（PR #171 主链实操走查得出）**：以下任一项缺失都会让主链卡住，部署后按顺序办理——
+**首日上线配置清单（PR #171 实操走查 + 2026-12-10 Final Audit 修订）**：以下任一项缺失都会让主链卡住，部署后按顺序办理——
+0. 生产环境变量与托管核对（`server/.env`，模板见 `server/.env.example`）：必配 `NODE_ENV=production`、`JWT_SECRET`（≥32 字符随机高熵密钥）、`MIST_MAIL_CREDENTIAL_KEY`（≥32 字符独立密钥）、`MIST_FILES_DIR` 与 `MIST_MAIL_CREDENTIAL_DIR`（发布目录外的持久绝对路径）、`MIST_CORS_ORIGINS`、`BAMBOOK_TRUST_PROXY`（单层代理 `1` / 两层 `2`）、`AUTH_REQUIRE_EMAIL_VERIFY=true`、`RESEND_API_KEY`（或 `SMTP_*`）、`BAMBOOK_PDF_BROWSER_PATH`；严禁设置 `BAMBOOK_SEED_DEMO_ACCOUNTS=1`、`BAMBOOK_DEV_PANEL`、`BAMBOOK_LOGIN_RATE_LIMIT_DISABLED=1`、`AUTH_ALLOW_DEV_EMAIL_FALLBACK=1`。执行 `npx prisma migrate deploy` 与 `npm run seed:base`，托管启动 8081（`com.bambook.main-data-api.plist`）、8082（`com.bambook.mist-api.plist`）与统一备份（`com.bambook.postgres-backup.plist` → `mist-backup.mjs backup --mode=pg`），由平台管理员开设首家公司并绑定首位管理员/总经理。
 1. 管理后台 › 出口方档案：公司英文名、地址、受益人、收款银行（见上条）。
-2. 系统设置 › 公司资料（工作区所有者）：工作区里的报价单 PDF、CI / PL 抬头取这里，与出口方档案分开维护；未填时报价单 PDF 生成被拒。
-3. 系统设置 › 工作空间（成员与业务组）：所有者把各账号授权进工作区，并为业务员、主管设置所属业务组（面料 / 成衣）；供应商、订单按业务组可见与可写。
+2. 系统设置 › 公司资料（公司管理员 / 所有者）：工作区里的报价单 PDF、CI / PL 抬头取这里，与出口方档案分开维护；未填时报价单 PDF 生成被拒。
+3. 公司后台 › 账号与人事（多租户架构）：通过 `CompanyMember` 开通成员与岗位、配置业务部门/业务组（面料 / 成衣）与灵活多小组；未命名首位总经理时由公司管理员在「修改资料与岗位」任命。
 4. 管理后台 › 审批资格（PR #171 新增）：面料 / 成衣订单审批负责人（须持有订单写入权限），以及面料 / 成衣 × 采购合同 / 加工合同共 4 项供应商承诺审批人（须持有采购审批权限，老板或管理员填写并写理由）。未配置时订单无法提交审批、采购 / 加工合同无法提交。
-5. 服务器装 Google Chrome（报价单等 PDF 由 Playwright 驱动 Chrome 渲染）；不装 Chrome 时在 `server/.env` 设 `BAMBOOK_PDF_BROWSER_PATH` 指向已安装的 Chromium。
+5. 服务器装 Google Chrome（报价单等 PDF 由 Playwright 驱动 Chrome 渲染）；不装 Chrome 时在 `server/.env` 设 `BAMBOOK_PDF_BROWSER_PATH` 指向已安装的 Chromium，上线当日在目标主机执行一次真实报价单/CI PDF 渲染并核验中文字体显示正常。
 6. 财务在财务管理里登记收款银行账户（美元收汇户、人民币基本户等），到账导入与结汇都按账户记。
-7. 正式库停用演示账号：`cd server && npx tsx scripts/production-init.ts` 先 dry-run 核对，再加 `--apply`。演示账号（`usr_demo_*`，含超级管理员 / 管理员）用的是仓库公开的密码；PR #175 起 `seed:base` 只在设置 `BAMBOOK_SEED_DEMO_ACCOUNTS=1` 时才创建它们（开发库初始化脚本自带），**正式环境永远不要设置这个变量**。若正式库以前跑过 `seed:base` / 运维面板的 RBAC 种子，必须先执行本项。
+7. 正式库停用演示账号：`cd server && npx tsx scripts/production-init.ts`（CLI 自动加载 `server/.env`）先 dry-run 核对，再加 `--apply`（自动停用演示账号、`CompanyMember` 并撤销会话；存在未解高危项时返回退出码 2）。演示账号用的是仓库公开密码，**正式环境永远不要设置 `BAMBOOK_SEED_DEMO_ACCOUNTS=1`**。
 8. 索赔审批人：索赔处置的审批人按申请人所在部门负责人（须持管理员角色）确定，找不到时取全局唯一的在用管理员账号；该账号必须已被授权进公司工作区，否则索赔处置提交后无人能审批（PR #175 走查发现）。
 
 **本轮全量验收（2026-10-19，布局与覆盖见 PR #180）**：原 8 组布局问题与扩扫新增的长邮箱、QC 任务间距、长客户名筛选框已修，原漏扫 11 状态已补。隔离 PostgreSQL 公司账号模式完整复扫 82/82 状态 × 16 宽度 × 深浅色，共 2624 组合，0 问题、0 未覆盖、0 运行错误；同内容、同视口、同主题对照修改前 main，保存 60 组前后截图。完整 verify:mist：前端 1181、服务端 1001（含 11 项真库并发）、账号权限 / 后台 / 人事 759、工具链 4 全过，类型 / 构建 / Mist 检查通过。付款审批入口不一致已修：直接命令与统一审批都按申请人当前部门重建主管名单，保留审批人的实时权限校验；补两入口的主管改派、申请人停用、审批权撤销、自批与幂等重放 10 项回归。隔离 PostgreSQL 实际公司账号续跑面料与成衣：供应商结算、票据、分笔审批实付、收汇核销、剩余美元结汇全部通过，USD 70,000 = 供应商实付 14,000 + 结汇 56,000，人民币入账 397,600，金额勾稽一致（均为模拟登记，无真实资金）。完整 verify:mist：前端 1181、服务端 1011（含 11 项真库并发）、账号权限 / 后台 / 人事 759、工具链 4 全过，类型 / 构建 / Mist 检查通过。下一步完成共享开发模拟公司、岗位账号与同源预览，再在同一候选版本重跑包含成衣供料、报关商品项的完整主链及异常交接。日志、模拟库、截图、私有验收脚本不入公开仓库。
@@ -990,6 +991,13 @@
 - 开发服务器访问：`docs/ops/dev-server-access.md`（默认本机验证、直接发布；GitHub 自动部署已取消，正式环境不在范围）。
 
 ## 7. 进度记录
+
+- 2026-12-10（Final Audit 四路终极审查与 Final Polish 三线清零：`fix/final-redteam-backend` + `fix/final-db-security-ops` + `fix/final-frontend-i18n-perf`）：
+  - **四路终极审查**：完成 4 个非总经理受限岗位（成衣业务林夏、财务主管苏清和、后勤单证陆远舟、面料 QC 许砚秋）实机只读对抗审计（全部 Pass、0 Console Error、0 HTTP 4xx/5xx），并同步完成红队跨模块审查、前端全站 i18n/性能/A11y 终审、后端数据库索引/并发键/正式上线托管演练终审。
+  - **线 F1（红队跨模块事件隔离、凭证、并发键、编号锁与 PDF 自愈）**：`access.ts` 无条件过滤全权限查看他人个人待办事件、`email.purge` 后对 `entityType === 'email'` 改白名单 fail-closed 防隐私泄漏；彻底对齐 `access.ts` 与 `mistDataScope.ts`（`procurement` 补 `purchase`/`rfq`、`financePaths` 补 `prepaymentMoves` 与隔离料 `purchases`/`stock`、`approval` 覆盖全部 8 类子记录/复合键审批、`task` 按裁剪结果放行）；堵死跨组合票 `fulfillment.documents.issue` 422 存在性 Oracle（改 404）；`mistVoucherExport.ts` 贷项退款冲回准确记入 `6001`；`businessNumbers.ts` 废除 `FOR UPDATE` 锁内全表拉取所有租户 JSONB；将 `order.document.generate`/`fulfillment.documents.generate`/`development.trimTask.notice`/`fxrate.reval.post`/`finance.period.close`/`rebate.claim.file` 纳入 `NON_REBASABLE_COMMAND`；`mistChangeKeys` 升级 5 类自然键并对齐未初始化可选集合首写并发；`templates/pdf.ts` 增加 Chromium `disconnected` 自愈、`Semaphore(3)` 与 25s 超时；修复 AQL 极小批量全检字码与 `manualKnowledge` 空 `wiki` 目录防御；`mistEmail.ts:emailLinkTarget` 补全可选链空安全防御。
+  - **线 F2（后台权限清零、数据库索引、路由稳定性与 Mac mini 生产托管）**：新增安全幂等索引迁移 `20261210170000_perf_indexes`（覆盖 `MistCommandReceipt` 4 个轮询队列、`UserAccount(LOWER(email))` / `platformRole`、`AuditLog` 复合索引、`CompanyMember(userId,status)`）；`admin/route.ts` `erase-personal-data` 补 `rejectIfSuperAdminTarget` 与最后管理员保护并清会话/缓存、禁公司租户写全局 `Permission`、`PATCH /roles/:id/permissions` 限老板且事务化、`approve` 脱敏 `emailError`、`/audit-logs/export` 限流；`mist/standalone.ts` 接入 `registerUnhandledRejectionGuard()`，全站裸 async 路由补 `asyncHandler`、`platform` 补 UUID 校验、`hr/personnel` 消双查、`mist/route.ts` 补高开销端点有界限流；`bambookPublicOrigins.ts` 正式接入 `jiangsupanda.com` / `bambook.jiangsupanda.com` 与环境变量扩展，`mist/server.ts` 兼容 `/bambook/api`；补齐 `run-mist-api.sh`、`com.bambook.mist-api.plist`、`start:mist`、`production-init.ts` / `mist-backup.mjs` 自动加载 `.env`，更新 `run-main-data-api.sh`（去 KeepAlive 联网安装与硬编码 Node 路径）、备份与健康探活脚本。
+  - **线 F3（全站 i18n、Toast/弹窗焦点、A11y、性能与边缘 UX）**：`overlays.tsx` `ToastProvider` 全局接入 `uiText`（一步打通全站 179 处提示）且错误提示改 `role="alert"` / 4500ms、`ActionMenu` 补 `data-mist-owner` 修复弹窗焦点陷阱；`index.html` 恢复无障碍缩放；`en-US-reviewed.ts` 补齐 500+ 条最新英文译文；修复 `WorkspaceApp` 切语后侧栏即时刷新、`InvoicePage` 草稿隐藏关联邮件与 `LinkedEmailsBlock` 权限过滤/真实总数/空日期保护；`SpecInputs` 补空值兜底、`unparsed` 提示、防负数与稳定行 ID；`DataTable` 补 `useLayoutEffect` 依赖防高频回流与 `aria-sort`；新建轻量 `services/authHeaders.ts` 解除工作区 286 KB `apiService.ts` 静态依赖并 `useMemo` 稳定 `WorkspaceContext`；`DocumentCenterPage` 扩展至全自有单据签发新鲜度预检；收拢残留 `#fff` 至语义 token。
+  - **全量验证结果**：前端 `npm test` **207 文件 / 3,140 例**、服务端 `test:mist` **292 文件 / 3,632 例**、权限 `test:access` **68 文件 / 817 例**、运维脚本 **2 文件 / 14 例**、Python 部署/接收器 **22 例**（合计 **7,625 条测试 0 失败**），`prisma validate`、双端 `tsc` 0 错误、`mist:check` **492 文件 · 0 error · 0 warning**。正式环境（Mac mini / `jiangsupanda.com`）全程未触碰。
 
 - 2026-12-10（全站各域 99%+ 攻坚双波五线合批：`fix/wave1-supply-chain-99` + `fix/wave1-finance-risk-scope-99` + `fix/wave1-prod-ops-99` + `fix/wave2-smart-email-99` + `fix/wave2-ai-mcp-ux-99`）：
   - **供应链 / QC / 出运报关 / 单证公章**：修复成品面料直采三重守恒/死锁（容量排除未批/冲回/拒收/盘亏、IQC 拒收结案置 `reported` 解锁补货、直采离港自动扣库存与 `onHand`）；自制单据签发（`CI`/`PL`/`CD`/`DFT` 等）统一校验草稿快照新鲜度并接入 `repository.ts`；盘亏与收货转拒收严守普通业务预留防负可用量；同票出运禁重复新建报关；后勤退回自动清草稿装箱并补未接手/已退回门禁；报关改单/退关与撤回草稿收紧 `customs:clear`；工厂直入仓容量守恒与发仓拒收余额释放；ISO 2859-1 / GB/T 2828.1 AQL Table II-A 双向箭头与联合不动点解析；`DFT` 汇票拦截内部/补发单并按订单精确匹配 LC；巡检 `patrol` 阻塞纳入生产质检门禁、终态防覆写；停用公章撤销原用印人下载权、财务驳回带章 CI 立即脱章；补跨仓源仓识别、`onHand` 维护、法定单位换算拦截与离港后外部单据作废纠错。

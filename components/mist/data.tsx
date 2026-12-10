@@ -53,6 +53,9 @@ export function DataTable<T>({ columns, rows, rowKey, selectedKey, onRowClick, o
   const density = explicitDensity ?? inheritedDensity;
   const [sort, setSort] = React.useState<{ key: string; dir: 1 | -1 } | null>(null);
   const cols = columns.map(c => fitTrack(c.width)).join(' ');
+  const colFitSignature = columns.map(c => `${c.key}:${c.width || ''}:${c.hideOnMobile ? 1 : 0}`).join('|');
+  const columnsRef = React.useRef(columns);
+  columnsRef.current = columns;
   const tableRef = React.useRef<HTMLDivElement>(null);
   // 自适应：按表格自身宽度（而非视口）判断能否放下全部列。放不下 → 先隐藏次要列 → 仍放不下 → 卡片式堆叠。
   // 只改 data-fit 属性，不触发 React 重渲染；minWidth 表格是设计好的表内横向滚动，不参与。
@@ -68,12 +71,13 @@ export function DataTable<T>({ columns, rows, rowKey, selectedKey, onRowClick, o
       markHidden(el, new Set());
       if (!tableOverflows(el)) return;
       // 次要列从右往左逐列隐藏，放得下就停：尽量保留信息，而不是一次隐藏全部次要列。
-      const hideable = columns.map((c, i) => c.hideOnMobile ? i : -1).filter(i => i >= 0).reverse();
+      const currentCols = columnsRef.current;
+      const hideable = currentCols.map((c, i) => c.hideOnMobile ? i : -1).filter(i => i >= 0).reverse();
       const hidden = new Set<number>();
       if (hideable.length) el.dataset.fit = 'compact';
       for (const index of hideable) {
         hidden.add(index);
-        el.style.setProperty('--mist-cols-fit', columns.filter((_, i) => !hidden.has(i)).map(c => fitTrack(c.width)).join(' '));
+        el.style.setProperty('--mist-cols-fit', currentCols.filter((_, i) => !hidden.has(i)).map(c => fitTrack(c.width)).join(' '));
         markHidden(el, hidden);
         if (!tableOverflows(el)) return;
       }
@@ -84,7 +88,7 @@ export function DataTable<T>({ columns, rows, rowKey, selectedKey, onRowClick, o
     const ro = new ResizeObserver(() => fit());
     ro.observe(el);
     return () => ro.disconnect();
-  });
+  }, [minWidth, colFitSignature, rows.length, loading, density]);
   const sorted = React.useMemo(() => {
     if (!sort) return rows;
     const col = columns.find(c => c.key === sort.key);
@@ -96,7 +100,7 @@ export function DataTable<T>({ columns, rows, rowKey, selectedKey, onRowClick, o
     <div ref={tableRef} className="mist-table" role="table" aria-label={uiText(ariaLabel)} aria-busy={loading || undefined} style={style}>
       <div className="mist-thead" role="row">
         {columns.map((c, ci) => c.sortValue
-          ? <button key={c.key} type="button" role="columnheader" className={c.align === 'right' ? 'mist-cell-r' : undefined} data-hide-sm={c.hideOnMobile || undefined} data-col={ci}
+          ? <button key={c.key} type="button" role="columnheader" aria-sort={sort?.key === c.key ? (sort.dir === 1 ? 'ascending' : 'descending') : 'none'} className={c.align === 'right' ? 'mist-cell-r' : undefined} data-hide-sm={c.hideOnMobile || undefined} data-col={ci}
               onClick={() => setSort(s => s?.key === c.key ? (s.dir === 1 ? { key: c.key, dir: -1 } : null) : { key: c.key, dir: 1 })}>
               {uiText(c.header)}<Icon icon={sort?.key === c.key ? (sort.dir === 1 ? ArrowUp : ArrowDown) : ChevronsUpDown} size="xs" />
             </button>

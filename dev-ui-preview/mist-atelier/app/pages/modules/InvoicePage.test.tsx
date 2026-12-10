@@ -273,3 +273,15 @@ it('opens the exact visible customer sample request, with no shipping or CI acti
   render();
   expect((getByRole(host, 'button', { name: '来源索样单' }) as HTMLButtonElement).disabled).toBe(true);
 });
+
+it('hides LinkedEmailsBlock on historical draft invoices while rendering it on real invoices', () => {
+  route.id = 'draft';
+  render();
+  expect(host.querySelector('[data-linked-emails]')).toBeNull();
+  expect(host.querySelector('[data-linked-emails-empty]')).toBeNull();
+  expect(host.textContent).not.toContain('关联邮件');
+
+  route.id = 'a';
+  render();
+  expect(host.textContent).toContain('关联邮件 · 0');
+});

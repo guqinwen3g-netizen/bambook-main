@@ -17,6 +17,7 @@ import { buildLoadedAuthTokenPayload, loadUserWithRoles, serializeAuthUser, plat
 import { createPlatformCompanySettings } from './companySettings';
 import { sessionOf, writeSession } from '../auth/sessionLifetime';
 import {issueLogoutTicket} from '../auth/currentSessionRevocation';
+import { asyncHandler } from '../lib/asyncHandler';
 
 type PlatformRouterOptions = AccountAccessOptions & {
   prisma: PrismaClient;
@@ -24,6 +25,13 @@ type PlatformRouterOptions = AccountAccessOptions & {
 
 const SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{1,48}[a-z0-9]$/;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isUuidParseError(error: unknown): boolean {
+  const code = (error as any)?.code;
+  const msg = error instanceof Error ? error.message : String(error ?? '');
+  return code === 'P2023' || /22P02|invalid input syntax for type uuid|Error creating UUID/i.test(msg);
+}
 
 /**
  * 平台后台：跨公司的运营入口，只有 platformRole = 'platform_admin' 的账号可访问。
@@ -75,7 +83,7 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
         action,
         targetType: 'Company',
         targetId,
-        companyId: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(targetId) ? targetId : null,
+        companyId: UUID_PATTERN.test(targetId) ? targetId : null,
         ...(detail === undefined ? {} : { detail: detail as any }),
       },
     }).catch(() => undefined);
@@ -83,65 +91,67 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
 
   router.use(platformSettingsRouter(options.prisma, requirePlatformAdmin, options));
 
-  router.post('/companies/:id/invitations/:userId', async (req, res, next) => {
-    try { const admin=await requirePlatformAdmin(req,res);if(!admin)return;
-      if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(req.params.id))return res.status(404).json({ok:false,message:'公司不存在。'});
-      const member=await options.prisma.companyMember.findFirst({where:{companyId:req.params.id,userId:req.params.userId,status:'active',company:{status:'active'}},include:{company:true}});
-      if(!member)return res.status(404).json({ok:false,message:'有效公司成员不存在。'});
-      return res.json({ok:true,invitation:await access.deliver(member.userId,'invite',admin.userId,member.company.name)});
-    }catch(e){next(e);}
-  });
+  router.post('/companies/:id/invitations/:userId', asyncHandler(async (req, res) => {
+    const admin=await requirePlatformAdmin(req,res);if(!admin)return;
+    if(!UUID_PATTERN.test(req.params.id))return res.status(404).json({ok:false,error:'NOT_FOUND',message:'公司不存在。'});
+    const member=await options.prisma.companyMember.findFirst({where:{companyId:req.params.id,userId:req.params.userId,status:'active',company:{status:'active'}},include:{company:true}});
+    if(!member)return res.status(404).json({ok:false,error:'NOT_FOUND',message:'有效公司成员不存在。'});
+    return res.json({ok:true,invitation:await access.deliver(member.userId,'invite',admin.userId,member.company.name)});
+  }));
 
   // 平台身份选择公司范围，不成为该公司成员，也不依赖公司的角色配置。
   // 进出公司后台沿用本次登录会话（保持登录与否、90 天上限不变）。
   const managementSession = (req: Request, res: Response, payload: Parameters<typeof auth.signToken>[0]) => writeSession(res, auth, payload, sessionOf(auth.verifyToken(pickRequestToken(req)!),pickRequestToken(req)));
-  router.post('/companies/:id/management-session', async (req: Request, res: Response, next) => {
+  router.post('/companies/:id/management-session', asyncHandler(async (req: Request, res: Response) => {
+    const admin = await requirePlatformAdmin(req, res);
+    if (!admin) return;
+    let company;
     try {
-      const admin = await requirePlatformAdmin(req, res);
-      if (!admin) return;
-      const company = await options.prisma.company.findFirst({ where: { id: req.params.id }, select: { id: true, name: true, slug: true } });
-      if (!company) return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '公司不存在。' });
-      const user = await loadUserWithRoles(options.prisma, admin.userId);
-      if (!user) return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '账号不可用。' });
-      const now = new Date();
-      const platformCompany = { companyId: company.id, companyName: company.name, startedAt: now.toISOString() };
-      let current;
-      try { current = await buildLoadedAuthTokenPayload(options.prisma, user, company.id, platformCompany); }
-      catch (error) { if (error instanceof CompanyAccessError) return res.status(error.status).json({ ok: false, error: error.code, message: error.message }); throw error; }
-      const token = managementSession(req, res, current);
-      await audit(admin.userId, 'platform_company_enter', company.id, {});
-      const acting = await platformCompanyUser(options.prisma, user, platformCompany, company.id);
-      return res.json({ ok: true, token,logoutTicket:issueLogoutTicket(auth,auth.verifyToken(token),token), company, platformCompany, user: { ...serializeAuthUser(acting, current.roles, current.permissions, current.departmentIds, { companyId: company.id, newRoleIds: current.roleIds, authorizationLoaded: true }), platformCompany } });
-    } catch (error) { next(error); }
-  });
+      company = await options.prisma.company.findFirst({ where: { id: req.params.id }, select: { id: true, name: true, slug: true } });
+    } catch (error) {
+      if (isUuidParseError(error)) return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '公司不存在。' });
+      throw error;
+    }
+    if (!company) return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '公司不存在。' });
+    const user = await loadUserWithRoles(options.prisma, admin.userId);
+    if (!user) return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '账号不可用。' });
+    const now = new Date();
+    const platformCompany = { companyId: company.id, companyName: company.name, startedAt: now.toISOString() };
+    let current;
+    try { current = await buildLoadedAuthTokenPayload(options.prisma, user, company.id, platformCompany); }
+    catch (error) { if (error instanceof CompanyAccessError) return res.status(error.status).json({ ok: false, error: error.code, message: error.message }); throw error; }
+    const token = managementSession(req, res, current);
+    await audit(admin.userId, 'platform_company_enter', company.id, {});
+    const acting = await platformCompanyUser(options.prisma, user, platformCompany, company.id);
+    return res.json({ ok: true, token,logoutTicket:issueLogoutTicket(auth,auth.verifyToken(token),token), company, platformCompany, user: { ...serializeAuthUser(acting, current.roles, current.permissions, current.departmentIds, { companyId: company.id, newRoleIds: current.roleIds, authorizationLoaded: true }), platformCompany } });
+  }));
 
-  router.post('/management-session/exit', async (req: Request, res: Response, next) => {
-    try {
-      const admin = await requirePlatformAdmin(req, res);
-      if (!admin) return;
-      const prior = auth.verifyToken(pickRequestToken(req)!);
-      if (prior.platformCompany) await audit(admin.userId, 'platform_company_exit', prior.platformCompany.companyId, { startedAt: prior.platformCompany.startedAt });
-      const user = await loadUserWithRoles(options.prisma, admin.userId);
-      if (!user) return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '账号不可用。' });
-      const current = await buildLoadedAuthTokenPayload(options.prisma, user, null);
-      const token = managementSession(req, res, current);
-      return res.json({ ok: true, token,logoutTicket:issueLogoutTicket(auth,auth.verifyToken(token),token), user: serializeAuthUser(user, current.roles, current.permissions, current.departmentIds, { companyId: null, newRoleIds: current.roleIds, authorizationLoaded: true }) });
-    } catch (error) { next(error); }
-  });
+  router.post('/management-session/exit', asyncHandler(async (req: Request, res: Response) => {
+    const admin = await requirePlatformAdmin(req, res);
+    if (!admin) return;
+    const prior = auth.verifyToken(pickRequestToken(req)!);
+    if (prior.platformCompany) await audit(admin.userId, 'platform_company_exit', prior.platformCompany.companyId, { startedAt: prior.platformCompany.startedAt });
+    const user = await loadUserWithRoles(options.prisma, admin.userId);
+    if (!user) return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '账号不可用。' });
+    const current = await buildLoadedAuthTokenPayload(options.prisma, user, null);
+    const token = managementSession(req, res, current);
+    return res.json({ ok: true, token,logoutTicket:issueLogoutTicket(auth,auth.verifyToken(token),token), user: serializeAuthUser(user, current.roles, current.permissions, current.departmentIds, { companyId: null, newRoleIds: current.roleIds, authorizationLoaded: true }) });
+  }));
 
-  for (const method of ['get', 'patch'] as const) router[method]('/companies/:id/settings', async (req: Request, res: Response, next) => {
+  for (const method of ['get', 'patch'] as const) router[method]('/companies/:id/settings', asyncHandler(async (req: Request, res: Response) => {
+    if (!await requirePlatformAdmin(req, res)) return;
+    if (!UUID_PATTERN.test(req.params.id)) return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '公司不存在。' });
     try {
-      if (!await requirePlatformAdmin(req, res)) return;
       const prior = auth.verifyToken(pickRequestToken(req)!);
       const result = method === 'get' ? { snapshot: await companySettings.read(prior, req.params.id) } : await companySettings.update(prior, req.params.id, req.body);
       res.json({ ok: true, ...result });
     } catch (error) {
       if (error instanceof CompanyAccessError) return res.status(error.status).json({ ok: false, error: error.code, message: error.message });
-      next(error);
+      throw error;
     }
-  });
+  }));
 
-  router.get('/companies', async (req: Request, res: Response) => {
+  router.get('/companies', asyncHandler(async (req: Request, res: Response) => {
     const admin = await requirePlatformAdmin(req, res);
     if (!admin) return;
     try {
@@ -168,9 +178,9 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
       logger.error('[platform] list companies failed', { error: (error as Error).message });
       return res.status(500).json({ ok: false, error: 'INTERNAL_ERROR', message: '读取公司列表失败。' });
     }
-  });
+  }));
 
-  router.post('/companies', async (req: Request, res: Response) => {
+  router.post('/companies', asyncHandler(async (req: Request, res: Response) => {
     const admin = await requirePlatformAdmin(req, res);
     if (!admin) return;
     const body = req.body || {};
@@ -263,12 +273,15 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
       logger.error('[platform] create company failed', { slug, error: (error as Error).message });
       return res.status(500).json({ ok: false, error: 'INTERNAL_ERROR', message: '创建公司失败。' });
     }
-  });
+  }));
 
-  router.patch('/companies/:id', async (req: Request, res: Response) => {
+  router.patch('/companies/:id', asyncHandler(async (req: Request, res: Response) => {
     const admin = await requirePlatformAdmin(req, res);
     if (!admin) return;
     const id = req.params.id;
+    if (!UUID_PATTERN.test(id)) {
+      return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '公司不存在。' });
+    }
     const body = req.body || {};
     const data: Record<string, unknown> = {};
     if (typeof body.status === 'string') {
@@ -304,11 +317,14 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
       logger.error('[platform] update company failed', { id, error: (error as Error).message });
       return res.status(500).json({ ok: false, error: 'INTERNAL_ERROR', message: '更新公司失败。' });
     }
-  });
+  }));
 
-  router.get('/companies/:id/members', async (req: Request, res: Response) => {
+  router.get('/companies/:id/members', asyncHandler(async (req: Request, res: Response) => {
     const admin = await requirePlatformAdmin(req, res);
     if (!admin) return;
+    if (!UUID_PATTERN.test(req.params.id)) {
+      return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '公司不存在。' });
+    }
     try {
       const rows = await options.prisma.companyMember.findMany({
         where: { companyId: req.params.id },
@@ -335,12 +351,15 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
       logger.error('[platform] list members failed', { error: (error as Error).message });
       return res.status(500).json({ ok: false, error: 'INTERNAL_ERROR', message: '读取成员失败。' });
     }
-  });
+  }));
 
-  router.post('/companies/:id/members', async (req: Request, res: Response) => {
+  router.post('/companies/:id/members', asyncHandler(async (req: Request, res: Response) => {
     const admin = await requirePlatformAdmin(req, res);
     if (!admin) return;
     const companyId = req.params.id;
+    if (!UUID_PATTERN.test(companyId)) {
+      return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '公司不存在。' });
+    }
     const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
     if (!EMAIL_PATTERN.test(email)) {
       return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '请填写有效邮箱。' });
@@ -378,11 +397,14 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
       logger.error('[platform] add member failed', { error: (error as Error).message });
       return res.status(500).json({ ok: false, error: 'INTERNAL_ERROR', message: '添加成员失败。' });
     }
-  });
+  }));
 
-  router.delete('/companies/:id/members/:userId', async (req: Request, res: Response) => {
+  router.delete('/companies/:id/members/:userId', asyncHandler(async (req: Request, res: Response) => {
     const admin = await requirePlatformAdmin(req, res);
     if (!admin) return;
+    if (!UUID_PATTERN.test(req.params.id)) {
+      return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '公司不存在。' });
+    }
     try {
       const { id: companyId, userId } = req.params;
       const removed = await options.prisma.$transaction(async tx => {
@@ -401,7 +423,7 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
       logger.error('[platform] remove member failed', { error: (error as Error).message });
       return res.status(500).json({ ok: false, error: 'INTERNAL_ERROR', message: '移除成员失败。' });
     }
-  });
+  }));
 
   return router;
 }

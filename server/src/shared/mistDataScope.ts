@@ -230,9 +230,56 @@ const VIEW_COLLECTION: Record<string, ScopedCollection> = {
   'orders': 'orders', 'orders/list': 'orders', 'development/list': 'devs', 'production': 'productions', 'customs': 'fulfillment.customs', 'documents': 'fulfillment.documents',
 };
 const ENTITY_COLLECTION: Record<string, ScopedCollection> = {
-  order: 'orders', development: 'devs', dev: 'devs', quotation: 'market.quotations', opportunity: 'crm.opportunities', procurement: 'fulfillment.purchases', purchase: 'fulfillment.purchases',
+  order: 'orders', development: 'devs', dev: 'devs', quotation: 'market.quotations', opportunity: 'crm.opportunities', procurement: 'fulfillment.purchases', purchase: 'fulfillment.purchases', rfq: 'rfqs',
   production: 'productions', qc: 'fulfillment.qcTasks', shipment: 'fulfillment.shipments', customs: 'fulfillment.customs', claim: 'platform.claims', credit: 'platform.credits', invoice: 'invoices', risk: 'platform.risks', pricing: 'platform.pricing', bom: 'platform.boms',
 };
+
+/** 收集投影后状态中所有可读审批主对象及 8 类子记录/复合键审批 entityId，避免行级范围与模块读投影误杀审批提级事件。 */
+export function visibleApprovalEntityIds(state: MistState): Set<string> {
+  const ids = new Set<string>();
+  const add = (id: unknown) => { if (typeof id === 'string' && id) ids.add(id); };
+  for (const order of state.orders ?? []) {
+    add(order?.id);
+    const cancellation = (order as any)?.governance?.cancellation;
+    if (order?.id && cancellation?.id) add(`${order.id}#cancel:${cancellation.id}`);
+  }
+  for (const line of state.orderLines ?? []) {
+    const row = line as any;
+    if (row?.orderId && row?.id && (row.closure || row.closureHistory?.length)) {
+      add(`${row.orderId}#close:${row.id}`);
+    }
+    for (const overShip of row?.overShips ?? []) {
+      if (row?.orderId && overShip?.id) add(`${row.orderId}#overship:${overShip.id}`);
+    }
+  }
+  for (const q of state.market?.quotations ?? []) add(q?.id);
+  for (const p of state.fulfillment?.purchases ?? []) {
+    add(p?.id);
+    for (const amendment of (p as any)?.amendments ?? []) add(amendment?.id);
+  }
+  for (const r of state.payables?.requests ?? []) add(r?.id);
+  for (const claim of state.platform?.claims ?? []) {
+    add(claim?.id);
+    for (const disposition of (claim as any)?.dispositions ?? []) add(disposition?.id);
+  }
+  for (const credit of state.platform?.credits ?? []) add(credit?.id);
+  for (const risk of state.platform?.risks ?? []) {
+    add(risk?.id);
+    for (const escalation of (risk as any)?.escalations ?? []) add(escalation?.id);
+  }
+  for (const task of state.fulfillment?.qcTasks ?? []) {
+    add(task?.id);
+    for (const disposition of (task as any)?.dispositions ?? []) add(disposition?.id);
+  }
+  for (const count of state.fulfillment?.stockCounts ?? []) add(count?.id);
+  for (const prod of state.productions ?? []) add(prod?.id);
+  for (const fact of state.fulfillment?.productionFacts ?? []) {
+    for (const round of (fact as any)?.intakes ?? []) add(round?.id);
+  }
+  for (const inv of state.invoices ?? []) add(inv?.id);
+  for (const dev of state.devs ?? []) add(dev?.id);
+  return ids;
+}
 
 /** Shared/unassigned money must not expose the original receipt balance in a partial scope. */
 function partialReceipt(state: MistState, visible: ScopedVisibility, receiptId: string) {
@@ -359,7 +406,7 @@ export function applyDataScope(state: MistState, scope: MistDataScope, actorId: 
   }
   const hasAny = (id: string, paths: string[]) => paths.some(path => visible.get(path)?.has(id));
   const safeReceiptIds = new Set((next.receipts ?? []).map((row: any) => row.id));
-  const financePaths = ['invoices', 'allocations', 'payments', 'financeReversals', 'payables.bills', 'payables.payments', 'payables.requests', 'payables.settlements', 'payables.plans', 'payables.allocations', 'payables.reversals'];
+  const financePaths = ['invoices', 'allocations', 'payments', 'financeReversals', 'payables.bills', 'payables.payments', 'payables.requests', 'payables.settlements', 'payables.plans', 'payables.allocations', 'payables.reversals', 'payables.prepaymentMoves'];
   const actualDocuments = new Set((next.fulfillment?.documents ?? []).map((row: any) => row.id));
   const actualCustoms = new Set((next.fulfillment?.customs ?? []).map((row: any) => row.id));
   const actualLetterOfCredits = new Set((next.letterOfCredits ?? []).map((row: any) => row.id));
@@ -402,6 +449,7 @@ export function applyDataScope(state: MistState, scope: MistDataScope, actorId: 
   };
   next.tasks = (state.tasks ?? []).filter(task => task.kind === 'personal' ? !!task.assigneeIds?.includes(actorId) : (task.assigneeIds?.includes(actorId) || targetOk(task.target)));
   const actualTasks = new Set(next.tasks.map((task: any) => task.id));
+  const approvalEntityIds = visibleApprovalEntityIds(next);
   next.events = (state.events ?? []).filter(event => {
     if (event.entityType === 'customer') {
       if (event.businessRef) {
@@ -415,12 +463,13 @@ export function applyDataScope(state: MistState, scope: MistDataScope, actorId: 
     if (event.entityType === 'shipment' && partialShipmentIds.has(event.entityId)) return false;
     if (event.entityType === 'finance') return safeReceiptIds.has(event.entityId) || hasAny(event.entityId, financePaths);
     if (event.entityType === 'payment') return hasAny(event.entityId, ['payments']);
-    if (event.entityType === 'payable') return hasAny(event.entityId, financePaths);
+    if (event.entityType === 'payable') return hasAny(event.entityId, [...financePaths, 'fulfillment.purchases', 'fulfillment.stock']);
+    if (event.entityType === 'procurement') return hasAny(event.entityId, ['fulfillment.purchases', 'rfqs']);
     if (event.entityType === 'document') return actualDocuments.has(event.entityId);
     if (event.entityType === 'customs') return actualCustoms.has(event.entityId);
     if (event.entityType === 'letterOfCredit') return actualLetterOfCredits.has(event.entityId);
     if (event.entityType === 'customerStatement') return actualStatements.has(event.entityId);
-    if (event.entityType === 'approval') return hasAny(event.entityId, approvalPaths);
+    if (event.entityType === 'approval') return approvalEntityIds.has(event.entityId) || hasAny(event.entityId, approvalPaths);
     if (event.entityType === 'task') return actualTasks.has(event.entityId);
     if (event.entityType === 'reportSchedule') return (state.reportSchedules ?? []).some(row => row.id === event.entityId && row.ownerId === actorId);
     if (event.entityType === 'sample') return hasAny(event.entityId, ['fulfillment.samples']);

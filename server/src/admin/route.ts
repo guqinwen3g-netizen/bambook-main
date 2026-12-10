@@ -21,6 +21,7 @@ import { passwordProblem } from '../auth/passwordPolicy';
 import { initialGeneralManagerEligibility } from './initialGeneralManager';
 import { mistBusinessDate } from '../shared/mistBusinessClock';
 import { createAccountAccessService, type Delivery } from '../auth/accountAccess';
+import { companyAdministratorIds } from '../auth/companyAdministration';
 
 type AdminRouterOptions = {
   prisma: PrismaClient;
@@ -31,6 +32,8 @@ type AdminRouterOptions = {
   apiKeys?: Set<string>;
   /** 邀请邮件发送（默认复用平台开户的账号访问链接服务；测试可替换）。 */
   accountAccess?: { deliver: (userId: string, kind: 'invite', actorId?: string, companyName?: string) => Promise<Delivery> };
+  /** 审计日志导出每用户滑动窗口限流（默认每分钟 10 次；传 false 关闭）。 */
+  auditExportRateLimit?: { windowMs?: number; maxPerWindow?: number } | false;
 };
 
 function auditId(): string {
@@ -162,6 +165,44 @@ export function createAdminRouter(options: AdminRouterOptions) {
   const orderMainApprovals = createOrderMainApprovalService(options.prisma);
   const email = options.email || createEmailService();
   const accountAccess = options.accountAccess ?? createAccountAccessService(options.prisma, { email });
+
+  const AUDIT_EXPORT_WINDOW_MS =
+    options.auditExportRateLimit && options.auditExportRateLimit.windowMs
+      ? options.auditExportRateLimit.windowMs
+      : 60_000;
+  const AUDIT_EXPORT_MAX_PER_WINDOW =
+    options.auditExportRateLimit && options.auditExportRateLimit.maxPerWindow
+      ? options.auditExportRateLimit.maxPerWindow
+      : 10;
+  const AUDIT_EXPORT_MAX_KEYS = 2_000;
+  const auditExportRateMap = new Map<string, number[]>();
+  function checkAuditExportRateLimit(userKey: string): { limited: boolean; retryAfterSec: number } {
+    if (options.auditExportRateLimit === false) return { limited: false, retryAfterSec: 0 };
+    const now = Date.now();
+    const recent = (auditExportRateMap.get(userKey) ?? []).filter(ts => now - ts < AUDIT_EXPORT_WINDOW_MS);
+    if (recent.length >= AUDIT_EXPORT_MAX_PER_WINDOW) {
+      auditExportRateMap.set(userKey, recent);
+      const retryAfterMs = Math.max(1000, recent[0] + AUDIT_EXPORT_WINDOW_MS - now);
+      return { limited: true, retryAfterSec: Math.ceil(retryAfterMs / 1000) };
+    }
+    recent.push(now);
+    auditExportRateMap.delete(userKey);
+    auditExportRateMap.set(userKey, recent);
+    if (auditExportRateMap.size > AUDIT_EXPORT_MAX_KEYS) {
+      for (const [k, list] of auditExportRateMap) {
+        if (k === userKey) continue;
+        if (list.length === 0 || now - list[list.length - 1] >= AUDIT_EXPORT_WINDOW_MS) {
+          auditExportRateMap.delete(k);
+        }
+      }
+      for (const k of auditExportRateMap.keys()) {
+        if (auditExportRateMap.size <= AUDIT_EXPORT_MAX_KEYS) break;
+        if (k === userKey) continue;
+        auditExportRateMap.delete(k);
+      }
+    }
+    return { limited: false, retryAfterSec: 0 };
+  }
 
   /**
    * 老板账号防线：管理员（非老板）不得修改、停用老板账号，也不得重置其密码或两步验证——
@@ -568,6 +609,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
 
   router.post('/users/:id/erase-personal-data', withRouteErrorGuard(async (req: Request, res: Response) => {
     const { id } = req.params;
+    if (await rejectIfSuperAdminTarget(req, res, id)) return;
     const actor = (req as any).actor;
     if (actor?.userId === id) {
       return res.status(400).json({ ok: false, error: 'SELF_ERASE_FORBIDDEN', message: '不能抹除当前登录账号。' });
@@ -578,7 +620,98 @@ export function createAdminRouter(options: AdminRouterOptions) {
       return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '用户不存在。' });
     }
 
-    await options.prisma.$transaction([
+    // 公司最后管理员 / 总经理保护：不允许抹除本公司（或全局）唯一在职总经理或管理员账号
+    const companyId = actorCompanyId(req);
+    if (companyId) {
+      const targetRoles = typeof options.prisma.userRole?.findMany === 'function'
+        ? await options.prisma.userRole.findMany({ where: { userId: id, role: { companyId } }, include: { role: true } })
+        : [];
+      const isTargetSuperAdmin = targetRoles.some((ur: any) => ur.role && isSuperAdminRole(ur.role));
+      const isTargetAdmin = isTargetSuperAdmin || targetRoles.some((ur: any) => ur.role && systemRoleCode(ur.role.id) === SYSTEM_ROLE_IDS.ADMIN);
+      const company = typeof options.prisma.company?.findUnique === 'function'
+        ? await options.prisma.company.findUnique({ where: { id: companyId }, select: { settings: true } })
+        : null;
+      const administrators = companyAdministratorIds(company?.settings);
+      const isConfiguredAdmin = administrators.includes(id);
+
+      if (isTargetSuperAdmin && typeof options.prisma.companyMember?.count === 'function') {
+        const otherSuperAdmins = await options.prisma.companyMember.count({
+          where: {
+            companyId,
+            status: 'active',
+            userId: { not: id },
+            user: {
+              status: 'active',
+              deletedAt: null,
+              roles: {
+                some: {
+                  role: {
+                    companyId,
+                    OR: [
+                      { code: SYSTEM_ROLE_IDS.SUPER_ADMIN },
+                      { id: `${SYSTEM_ROLE_IDS.SUPER_ADMIN}@${companyId}` },
+                    ],
+                  },
+                },
+              },
+            },
+          },
+        });
+        if (otherSuperAdmins === 0) {
+          return res.status(409).json({ ok: false, error: 'LAST_OWNER', message: '不能抹除公司的最后一位总经理，请先安排接替人。' });
+        }
+      }
+      if ((isTargetAdmin || isConfiguredAdmin) && typeof options.prisma.companyMember?.count === 'function') {
+        const otherAdmins = await options.prisma.companyMember.count({
+          where: {
+            companyId,
+            status: 'active',
+            userId: { not: id },
+            user: {
+              status: 'active',
+              deletedAt: null,
+              OR: [
+                ...(administrators.length ? [{ id: { in: administrators } }] : []),
+                {
+                  roles: {
+                    some: {
+                      role: {
+                        companyId,
+                        OR: [
+                          { code: { in: [SYSTEM_ROLE_IDS.SUPER_ADMIN, SYSTEM_ROLE_IDS.ADMIN] } },
+                          { id: { in: [`${SYSTEM_ROLE_IDS.SUPER_ADMIN}@${companyId}`, `${SYSTEM_ROLE_IDS.ADMIN}@${companyId}`] } },
+                        ],
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        });
+        if (otherAdmins === 0) {
+          return res.status(409).json({ ok: false, error: 'LAST_ADMIN', message: '不能抹除公司的最后一位管理员或总经理，请先安排接替人。' });
+        }
+      }
+    } else if (typeof options.prisma.userRole?.findMany === 'function' && typeof options.prisma.userRole?.count === 'function') {
+      const targetRoles = await options.prisma.userRole.findMany({ where: { userId: id }, include: { role: true } });
+      const isTargetSuperAdmin = targetRoles.some((ur: any) => ur.role && isSuperAdminRole(ur.role));
+      if (isTargetSuperAdmin) {
+        const otherSuperAdmins = await options.prisma.userRole.count({
+          where: {
+            userId: { not: id },
+            role: { OR: [{ id: SYSTEM_ROLE_IDS.SUPER_ADMIN }, { code: SYSTEM_ROLE_IDS.SUPER_ADMIN }] },
+            user: { status: 'active', deletedAt: null },
+          },
+        });
+        if (otherSuperAdmins === 0) {
+          return res.status(409).json({ ok: false, error: 'LAST_OWNER', message: '不能抹除最后一位总经理账号，请先安排接替人。' });
+        }
+      }
+    }
+
+    const revoked = revokeAllSessions({});
+    const txOps: any[] = [
       options.prisma.agentToolRun.deleteMany({ where: { userId: id } }),
       options.prisma.agentMemory.deleteMany({ where: { userId: id } }),
       options.prisma.agentMessage.deleteMany({ where: { userId: id } }),
@@ -593,20 +726,37 @@ export function createAdminRouter(options: AdminRouterOptions) {
           status: 'disabled',
           primaryDeptId: null,
           metadata: {
+            ...revoked,
             erased: true,
             erasedAt: new Date().toISOString(),
             erasedBy: actor?.userId || 'system',
             deletionMode: 'erase-personal-data',
-          },
+          } as any,
           lastLoginAt: null,
           lastLoginIp: null,
           deletedAt: deletionStamp(),
         },
       }),
-    ]);
+    ];
+    if (companyId && typeof options.prisma.companyMember?.updateMany === 'function') {
+      txOps.push(options.prisma.companyMember.updateMany({ where: { companyId, userId: id }, data: { status: 'left' } }));
+    }
+    await options.prisma.$transaction(txOps);
+
+    // 即时失效账号状态缓存，杜绝 30s TTL 窗口内已签发 JWT 继续通行
+    invalidateAccountStatusCache(id);
 
     await options.prisma.auditLog.create({
-      data: { id: auditId(), actorId: actor?.userId || 'system', action: 'erase_personal_data', targetType: 'UserAccount', targetId: id, detail: { scope: 'personal-only' }, ip: req.ip },
+      data: {
+        id: auditId(),
+        actorId: actor?.userId || 'system',
+        action: 'erase_personal_data',
+        targetType: 'UserAccount',
+        targetId: id,
+        ...(companyId ? { companyId } : {}),
+        detail: { scope: 'personal-only' },
+        ip: req.ip,
+      },
     });
     res.json({ ok: true });
   }));
@@ -702,8 +852,9 @@ export function createAdminRouter(options: AdminRouterOptions) {
         emailStatus = 'sent';
       } catch (err: any) {
         emailStatus = 'failed';
-        emailError = err?.message || String(err);
-        logger.warn('[admin/approve] failed to send approval email', { error: emailError });
+        const rawEmailError = err instanceof Error ? err.message : String(err);
+        emailError = '审批通知邮件发送失败，请稍后提醒员工登录或检查邮件服务配置。';
+        logger.warn('[admin/approve] failed to send approval email', { userId: id, error: rawEmailError });
       }
     }
 
@@ -951,6 +1102,12 @@ export function createAdminRouter(options: AdminRouterOptions) {
 
   // 审计日志导出（CSV）：与列表同一套筛选与校验，按 audit:export 把关；只读，单次最多 5000 条，到顶显式写截断行。
   router.get('/audit-logs/export', withRouteErrorGuard(async (req: Request, res: Response) => {
+    const actorKey = String((req as any).actor?.userId || req.ip || 'anonymous');
+    const rateVerdict = checkAuditExportRateLimit(actorKey);
+    if (rateVerdict.limited) {
+      res.setHeader('Retry-After', String(rateVerdict.retryAfterSec));
+      return res.status(429).json({ ok: false, error: 'RATE_LIMITED', message: '审计日志导出过于频繁，请稍后再试。' });
+    }
     const PAGE = 500, MAX = 5000;
     const rows: any[] = [];
     let truncated = false;
@@ -1054,6 +1211,14 @@ export function createAdminRouter(options: AdminRouterOptions) {
   }));
 
   router.post('/permissions', withRouteErrorGuard(async (req: Request, res: Response) => {
+    // 权限目录为全平台共享字典（无 companyId），禁止公司租户写入，纵深防御覆盖绕过 tenantSurfaceGuard 的路径。
+    if (actorCompanyId(req)) {
+      return res.status(403).json({ ok: false, error: 'FORBIDDEN', message: '权限目录由平台统一维护，公司账号不可新增权限项。' });
+    }
+    const actor = (req as any).actor;
+    if (!actorIsOwner(req) && actor?.platformRole !== 'platform_admin' && !actor?.platformOnly) {
+      return res.status(403).json({ ok: false, error: 'FORBIDDEN', message: '仅平台或最高管理员可新增权限项。' });
+    }
     const { scope, description } = req.body || {};
     if (!scope) {
       return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: 'scope is required.' });
@@ -1070,41 +1235,45 @@ export function createAdminRouter(options: AdminRouterOptions) {
   router.patch('/roles/:id/permissions', withRouteErrorGuard(async (req: Request, res: Response) => {
     const { id } = req.params;
     const { addPermissions, removePermissions } = req.body || {};
+    // 角色权限调整仅老板/总经理（owner / role-super-admin）可执行，防止非老板管理员借修改任意角色自我提权；
+    // 与 POST/PATCH/DELETE /roles 及前端「岗位与权限（非老板只读）」保持同一口径。
+    if (!actorIsOwner(req)) {
+      return res.status(403).json({ ok: false, error: 'FORBIDDEN', message: '岗位权限仅总经理可调整。' });
+    }
     const role = await roleInCompany(req, id);
     if (!role) {
       return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '岗位不存在。' });
     }
-    // SuperAdmin 防线（安全修复）：admin 修改 role-super-admin 权限集合 = 静默自我提权，
-    // 与矩阵「SuperAdmin 最高权限、不可删除」不变量冲突——仅 owner（SuperAdmin）可改。
-    if (isSuperAdminRole(role) && !actorIsOwner(req)) {
-      return res.status(403).json({ ok: false, error: 'FORBIDDEN', message: '总经理岗位的权限仅 总经理 可修改。' });
-    }
     if (Array.isArray(addPermissions) && addPermissions.includes('*') && !isSuperAdminRole(role)) {
       return res.status(400).json({ ok: false, error: 'INVALID_PERMISSION', message: '全部权限只属于“总经理”岗位，其他岗位须逐项组合权限。' });
     }
-    if (Array.isArray(addPermissions)) {
-      for (const scope of addPermissions) {
-        const perm = await options.prisma.permission.findUnique({ where: { scope } });
+    const addScopes = Array.isArray(addPermissions)
+      ? [...new Set(addPermissions.filter((s: unknown): s is string => typeof s === 'string' && s.trim().length > 0))]
+      : [];
+    const removeScopes = Array.isArray(removePermissions)
+      ? [...new Set(removePermissions.filter((s: unknown): s is string => typeof s === 'string' && s.trim().length > 0))]
+      : [];
+    const actor = (req as any).actor;
+    await options.prisma.$transaction(async tx => {
+      for (const scope of addScopes) {
+        const perm = await tx.permission.findUnique({ where: { scope } });
         if (perm) {
-          await options.prisma.rolePermission.upsert({
+          await tx.rolePermission.upsert({
             where: { roleId_permissionId: { roleId: id, permissionId: perm.id } },
             create: { id: `rp_${id}_${perm.id}`, roleId: id, permissionId: perm.id },
             update: {},
           });
         }
       }
-    }
-    if (Array.isArray(removePermissions)) {
-      for (const scope of removePermissions) {
-        const perm = await options.prisma.permission.findUnique({ where: { scope } });
+      for (const scope of removeScopes) {
+        const perm = await tx.permission.findUnique({ where: { scope } });
         if (perm) {
-          await options.prisma.rolePermission.deleteMany({ where: { roleId: id, permissionId: perm.id } });
+          await tx.rolePermission.deleteMany({ where: { roleId: id, permissionId: perm.id } });
         }
       }
-    }
-    const actor = (req as any).actor;
-    await options.prisma.auditLog.create({
-      data: { id: auditId(), actorId: actor?.userId || 'system', action: 'update_role_permissions', targetType: 'Role', targetId: id, detail: { addPermissions, removePermissions }, ip: req.ip },
+      await tx.auditLog.create({
+        data: { id: auditId(), actorId: actor?.userId || 'system', action: 'update_role_permissions', targetType: 'Role', targetId: id, detail: { addPermissions: addScopes, removePermissions: removeScopes }, ip: req.ip },
+      });
     });
     res.json({ ok: true });
   }));

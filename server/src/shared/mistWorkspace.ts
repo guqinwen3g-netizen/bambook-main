@@ -60,7 +60,7 @@ import {applyRfqCommand,rfqCommandPermission,type RfqCommand,type MistRfq} from 
 import {applyHandoverCommand,handoverCommandPermission,type HandoverCommand} from './mistHandover';
 import {applyTeamCommand,teamCommandPermission,type TeamCommand} from './mistTeam';
 import {applyTeamScopeCommand,teamScopeCommandPermission,type MistTeamScope,type TeamScopeCommand,type TeamScopeTeam} from './mistTeamScope';
-import {applyOrderCostCommand,orderCostCommandPermission,type OrderCostCommand} from './mistOrderCost';
+import {applyOrderCostCommand,orderCostCommandPermission,type OrderCostCommand,type OrderCostState} from './mistOrderCost';
 import {applyReportScheduleCommand,reportSchedulePermission,type ReportScheduleCommand,type MistReportSchedule} from './mistReportSchedules';
 import {applyOrderSplitCommand,orderDownstreamFacts,type OrderSplitCommand} from './mistOrderSplit';
 import {applySampleRequestCommand,type SampleRequestCommand,type MistSampleRequest} from './mistSampleRequests';
@@ -360,6 +360,8 @@ export type MistState = {
   partialPayableBills?: Array<{id:string;code:string;supplier:string;currency:string;lines:import('./mistPayables').SupplierBillLine[];hiddenCount:number;voided:boolean}>;
   /** 出口退税：退税率版本与退税申报（配单、核准、到账勾稽）。 */
   exportRebate?:ExportRebateState;
+  /** 订单费用与分摊台账，见 mistOrderCost。 */
+  orderCosts?:OrderCostState;
   workspaceArchive?: {at:string;actorId:string};
   schemaVersion: 1; devs: MistDev[]; versions: MistVersion[]; rounds?: MistRound[]; drafts: MistDraft[]; fabrics: MistFabric[];
   orders: MistOrder[]; orderLines: MistOrderLine[]; productions: MistProduction[];

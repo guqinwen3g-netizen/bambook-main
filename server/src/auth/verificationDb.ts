@@ -83,14 +83,6 @@ export function createDbVerificationStore(options: DbVerificationStoreOptions): 
     });
   }
 
-  async function countRecent(email: string, purpose: VerificationPurpose, at: number): Promise<number> {
-    if (typeof (prisma.userVerificationCode as any)?.count !== 'function') return 0;
-    const since = new Date(at - HOUR_MS);
-    return prisma.userVerificationCode.count({
-      where: { email: email.toLowerCase(), purpose, issuedAt: { gte: since } },
-    });
-  }
-
   return {
     async issueCode(email, purpose): Promise<IssueResult> {
       const mail = email.toLowerCase();
@@ -119,9 +111,7 @@ export function createDbVerificationStore(options: DbVerificationStoreOptions): 
         };
       }
 
-      const dbRecent = await countRecent(mail, purpose, now);
-      const recentCount = Math.max(recentTimestamps.length, dbRecent);
-      if (recentCount >= maxPerHour) {
+      if (recentTimestamps.length >= maxPerHour) {
         const oldest = recentTimestamps[0];
         const retryAfterMs = oldest !== undefined ? Math.max(oldest + HOUR_MS - now, 1000) : HOUR_MS;
         return {

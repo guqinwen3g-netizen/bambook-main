@@ -4,6 +4,7 @@ import { businessNowDate } from '../lib/businessClock';
 import { parseShipmentCiSources, parseSourceDocumentSet, type SourceDocumentSetData, type ShipmentCiSources, type ShipmentDocumentSourceBinding } from './documentSourceContracts';
 import type { SavedOrderRow } from '../types';
 import { getAuthState, hasPermission, subscribe } from './authService';
+import { getApiKey, getAuthHeaders, jsonHeaders, jwtAuthHeaders } from './authHeaders';
 import { EMAIL_CONTEXT_EVENT } from './emailClientContext';
 import { emailRequestJson, fetchImapEmailDetail, fetchImapEmailPage } from './emailReadService';
 
@@ -385,42 +386,8 @@ const buildApiUrl = (path: string, endpoint?: string): string => {
   return `${base}${cleanPath.startsWith('/api/') ? cleanPath : `/api${cleanPath}`}`;
 };
 
-/**
- * API Key 取值。
- *
- * 刻意**不**再从 import.meta.env 读取 VITE_BAMBOOK_API_KEY：
- * Vite 会把 VITE_ 前缀变量原样内联进客户端产物，等于把服务端密钥印在
- * 任何人都可下载的 JS 里（实测线上 assets/App-*.js 可直接 grep 出 48 位 key，
- * 前端并在 /api/v2/orders、/api/v2/relations、/api/v1/finance 等 13 个业务接口上
- * 携带它发出）。浏览器无法保守秘密，因此网页端一律走 JWT 会话鉴权；
- * 只有在系统配置里显式填了 sdkApiKey 时才带 X-Bambook-API-Key 头。
- */
-const getApiKey = (): string => {
-  try {
-    const saved = localStorage.getItem('panda_system_config');
-    if (!saved) return '';
-    return String(JSON.parse(saved)?.sdkApiKey || '').trim();
-  } catch {
-    return '';
-  }
-};
-
-const jsonHeaders = (): Record<string, string> => {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  const key = getApiKey();
-  if (key) headers['X-Bambook-API-Key'] = key;
-  return headers;
-};
-
-/** JWT 头（写操作需 JWT 的路由使用，如 email-signatures；token 取自登录态存储） */
-const jwtAuthHeaders = (): Record<string, string> => {
-  try {
-    const token = localStorage.getItem('bambook_auth_token') || sessionStorage.getItem('bambook_auth_token');
-    return token ? { Authorization: `Bearer ${token}` } : {};
-  } catch {
-    return {};
-  }
-};
+// getApiKey / jsonHeaders / jwtAuthHeaders 统一维护在 ./authHeaders.ts，
+// 供 apiService 与轻量入口（WorkspaceApp / runtime/workspace）共享同一实现，避免静态引入整个 apiService。
 
 /**
  * requestJson 默认超时（ms）：弱网/服务无响应时避免界面无限挂起。
@@ -963,7 +930,7 @@ export const apiService = {
   buildApiUrl,
   getApiKey,
   /** 统一认证头：Content-Type + API key + 登录会话 JWT（写操作必需，后端审计/角色校验依赖真实用户身份） */
-  getAuthHeaders: (): Record<string, string> => ({ ...jsonHeaders(), ...jwtAuthHeaders() }),
+  getAuthHeaders,
 
   subscribeToDataChanges(endpoint: string | undefined, onChange: (event: { entity: string; action: string; ids?: string[]; timestamp: number }) => void, onReconnect?: () => void): () => void {
     let connected = false;

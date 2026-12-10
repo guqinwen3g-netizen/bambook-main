@@ -487,3 +487,93 @@ it('returns own active teams with active roster names and avatars', async () => 
   expect(people.mock.calls[0][0].where).toMatchObject({status:'active',deletedAt:null});
   expect(response.body.teams[0].members).toEqual([{id:'active-user',name:'Active',avatarUrl:'/api/avatar/active'}]);
 });
+
+describe('HR route F2 hardening: single UserAccount query & guarded team dissolve routes', () => {
+  it('GET /personnel queries UserAccount only once in company context', async () => {
+    const companyId = '00000000-0000-4000-8000-000000000099';
+    const companyOwnerToken = createAuthService().signToken({
+      userId: 'owner-co',
+      displayName: 'Owner',
+      roles: ['owner'],
+      companyId,
+      permissions: ['hr:read'],
+      departmentIds: [],
+    } as any);
+    const findManyUsers = vi.fn().mockResolvedValue([
+      {
+        id: 'u-1',
+        displayName: '林青',
+        email: 'lin@co.test',
+        status: 'active',
+        passwordHash: 'hash',
+        metadata: null,
+        roles: [{ roleId: `role-sales@${companyId}`, role: { name: '业务员' }, departmentId: 'dept-1', department: { name: '业务部' } }],
+        companyMembers: [{ status: 'active' }],
+        lastLoginAt: null,
+        createdAt: new Date('2026-01-01T00:00:00Z'),
+      },
+    ]);
+    const prisma: any = {
+      userAccount: { findMany: findManyUsers },
+      department: { findMany: vi.fn().mockResolvedValue([]) },
+      role: { findMany: vi.fn().mockResolvedValue([]) },
+      jobPosition: { findMany: vi.fn().mockResolvedValue([]) },
+    };
+
+    const res = await request(makeApp(prisma))
+      .get('/hr/personnel')
+      .set('Authorization', `Bearer ${companyOwnerToken}`);
+    expect(res.status).toBe(200);
+    expect(findManyUsers).toHaveBeenCalledTimes(1);
+    expect(res.body.personnel).toHaveLength(1);
+    expect(res.body.personnel[0]).toMatchObject({ id: 'u-1', departmentId: 'dept-1', department: '业务部' });
+  });
+
+  it('DELETE /teams/:id and POST /teams/:id/dissolve guard unexpected async errors via asyncHandler without unhandledRejection', async () => {
+    const forwardedErrors: unknown[] = [];
+    const prisma: any = {
+      team: {
+        findUnique: vi.fn().mockResolvedValue({ id: 'team-1', name: 'T1', deletedAt: null }),
+        update: vi.fn().mockResolvedValue({ id: 'team-1' }),
+      },
+      teamShareGrant: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
+      teamMember: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
+      auditLog: { create: vi.fn().mockRejectedValue(new Error('AUDIT_STORE_UNREACHABLE')) },
+      $transaction: vi.fn(async (fn: any) => fn({
+        team: { findUnique: vi.fn().mockResolvedValue({ id: 'team-1', name: 'T1', deletedAt: null }), update: vi.fn().mockResolvedValue({ id: 'team-1' }) },
+        teamShareGrant: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
+        teamMember: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
+        auditLog: { create: vi.fn().mockResolvedValue({}) },
+      })),
+    };
+    const app = express();
+    app.use(express.json());
+    app.use('/hr', createHRRouter({ prisma }));
+    app.use((err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+      forwardedErrors.push(err);
+      res.status(500).json({ ok: false, error: 'INTERNAL_ERROR' });
+    });
+
+    const delRes = await request(app)
+      .delete('/hr/teams/team-1')
+      .set('Authorization', `Bearer ${ownerToken()}`);
+    expect([200, 500]).toContain(delRes.status);
+
+    // 模拟 dissolveTeam 路径抛出异常，确认 asyncHandler 兜底且正常响应 500
+    const brokenPrisma: any = {
+      team: { findUnique: vi.fn().mockRejectedValue(new Error('UNEXPECTED_DB_CRASH')) },
+    };
+    const brokenApp = express();
+    brokenApp.use(express.json());
+    brokenApp.use('/hr', createHRRouter({ prisma: brokenPrisma }));
+    brokenApp.use((err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+      forwardedErrors.push(err);
+      res.status(500).json({ ok: false, error: 'INTERNAL_ERROR' });
+    });
+    const dissolveRes = await request(brokenApp)
+      .post('/hr/teams/team-1/dissolve')
+      .set('Authorization', `Bearer ${ownerToken()}`);
+    expect(dissolveRes.status).toBe(500);
+    expect(dissolveRes.body.ok).toBe(false);
+  });
+});

@@ -398,3 +398,114 @@ it('marks receipts shared with hidden rebate claims or factory claim recoveries 
   mutatedRec.receipts[1].ref = 'tampered';
   expect(scopedWriteViolation(state, mutatedRec, scope)).toMatchObject({ path: 'receipts', id: 'r-recovery' });
 });
+
+it('preserves all 8 sub-record/composite approval escalation events plus purchase/rfq/prepaymentMoves/quarantine payable events within scope while hiding cross-group ones', () => {
+  const state: any = {
+    customers: [{ id: 'c-mine', ownerId: 'member' }, { id: 'c-other', ownerId: 'other' }],
+    crm: { opportunities: [], followUps: [] },
+    devs: [],
+    market: { quotations: [], suppliers: [] },
+    orders: [
+      { id: 'o-mine', customerId: 'c-mine', ownerId: 'member', type: 'garment', governance: { cancellation: { id: 'can-mine', status: 'pending' } } },
+      { id: 'o-other', customerId: 'c-other', ownerId: 'other', type: 'garment', governance: { cancellation: { id: 'can-other', status: 'pending' } } },
+    ],
+    orderLines: [
+      { id: 'l-mine', orderId: 'o-mine', closure: { id: 'cl-mine', status: 'pending' }, overShips: [{ id: 'os-mine', status: 'pending' }] },
+      { id: 'l-other', orderId: 'o-other', closure: { id: 'cl-other', status: 'pending' }, overShips: [{ id: 'os-other', status: 'pending' }] },
+    ],
+    productions: [
+      { id: 'pr-mine', orderId: 'o-mine', lineId: 'l-mine' },
+      { id: 'pr-other', orderId: 'o-other', lineId: 'l-other' },
+    ],
+    invoices: [],
+    allocations: [],
+    receipts: [],
+    rfqs: [
+      { id: 'rfq-mine', orderId: 'o-mine', lineId: 'l-mine' },
+      { id: 'rfq-other', orderId: 'o-other', lineId: 'l-other' },
+    ],
+    fulfillment: {
+      purchases: [
+        { id: 'po-mine', orderId: 'o-mine', lineId: 'l-mine', amendments: [{ id: 'am-mine', state: 'pending' }] },
+        { id: 'po-other', orderId: 'o-other', lineId: 'l-other', amendments: [{ id: 'am-other', state: 'pending' }] },
+      ],
+      productionFacts: [
+        { productionId: 'pr-mine', intakes: [{ id: 'in-mine', status: 'pending' }] },
+        { productionId: 'pr-other', intakes: [{ id: 'in-other', status: 'pending' }] },
+      ],
+      qcTasks: [
+        { id: 'qc-mine', source: { kind: 'orderLine', orderId: 'o-mine', lineId: 'l-mine', productionId: 'pr-mine' }, dispositions: [{ id: 'conc-mine', kind: 'concession', status: 'pending' }] },
+        { id: 'qc-other', source: { kind: 'orderLine', orderId: 'o-other', lineId: 'l-other', productionId: 'pr-other' }, dispositions: [{ id: 'conc-other', kind: 'concession', status: 'pending' }] },
+      ],
+      stock: [
+        { id: 'st-mine', orderId: 'o-mine', lineId: 'l-mine', purchaseId: 'po-mine' },
+        { id: 'st-other', orderId: 'o-other', lineId: 'l-other', purchaseId: 'po-other' },
+      ],
+    },
+    platform: {
+      claims: [
+        { id: 'claim-mine', orderId: 'o-mine', dispositions: [{ id: 'disp-mine', state: 'pending' }] },
+        { id: 'claim-other', orderId: 'o-other', dispositions: [{ id: 'disp-other', state: 'pending' }] },
+      ],
+      risks: [
+        { id: 'risk-mine', orderId: 'o-mine', escalations: [{ id: 'esc-mine', decision: 'pending' }] },
+        { id: 'risk-other', orderId: 'o-other', escalations: [{ id: 'esc-other', decision: 'pending' }] },
+      ],
+    },
+    payables: {
+      bills: [],
+      payments: [],
+      allocations: [],
+      plans: [],
+      requests: [],
+      reversals: [],
+      settlements: [],
+      deductions: [],
+      prepaymentMoves: [
+        { id: 'pm-mine', purchaseId: 'po-mine', kind: 'refund', amount: 100 },
+        { id: 'pm-other', purchaseId: 'po-other', kind: 'refund', amount: 200 },
+      ],
+    },
+    events: [
+      { id: 'ap-amend-m', entityType: 'approval', entityId: 'am-mine', text: '我方采购变更提级' },
+      { id: 'ap-amend-o', entityType: 'approval', entityId: 'am-other', text: '他方采购变更提级' },
+      { id: 'ap-close-m', entityType: 'approval', entityId: 'o-mine#close:l-mine', text: '我方条目结案提级' },
+      { id: 'ap-close-o', entityType: 'approval', entityId: 'o-other#close:l-other', text: '他方条目结案提级' },
+      { id: 'ap-over-m', entityType: 'approval', entityId: 'o-mine#overship:os-mine', text: '我方超量出运提级' },
+      { id: 'ap-over-o', entityType: 'approval', entityId: 'o-other#overship:os-other', text: '他方超量出运提级' },
+      { id: 'ap-cancel-m', entityType: 'approval', entityId: 'o-mine#cancel:can-mine', text: '我方取消订单提级' },
+      { id: 'ap-cancel-o', entityType: 'approval', entityId: 'o-other#cancel:can-other', text: '他方取消订单提级' },
+      { id: 'ap-claim-m', entityType: 'approval', entityId: 'disp-mine', text: '我方索赔处置提级' },
+      { id: 'ap-claim-o', entityType: 'approval', entityId: 'disp-other', text: '他方索赔处置提级' },
+      { id: 'ap-intake-m', entityType: 'approval', entityId: 'in-mine', text: '我方在制承接提级' },
+      { id: 'ap-intake-o', entityType: 'approval', entityId: 'in-other', text: '他方在制承接提级' },
+      { id: 'ap-conc-m', entityType: 'approval', entityId: 'conc-mine', text: '我方让步接收提级' },
+      { id: 'ap-conc-o', entityType: 'approval', entityId: 'conc-other', text: '他方让步接收提级' },
+      { id: 'ap-risk-m', entityType: 'approval', entityId: 'esc-mine', text: '我方风险提级' },
+      { id: 'ap-risk-o', entityType: 'approval', entityId: 'esc-other', text: '他方风险提级' },
+      { id: 'ev-proc-rfq-m', entityType: 'procurement', entityId: 'rfq-mine', text: '我方询价动态' },
+      { id: 'ev-proc-rfq-o', entityType: 'procurement', entityId: 'rfq-other', text: '他方询价动态' },
+      { id: 'ev-rfq-m', entityType: 'rfq', entityId: 'rfq-mine', text: '我方rfq动态' },
+      { id: 'ev-rfq-o', entityType: 'rfq', entityId: 'rfq-other', text: '他方rfq动态' },
+      { id: 'ev-purch-m', entityType: 'purchase', entityId: 'po-mine', text: '我方purchase动态' },
+      { id: 'ev-purch-o', entityType: 'purchase', entityId: 'po-other', text: '他方purchase动态' },
+      { id: 'ev-pay-pm-m', entityType: 'payable', entityId: 'pm-mine', text: '我方预付退转动态' },
+      { id: 'ev-pay-pm-o', entityType: 'payable', entityId: 'pm-other', text: '他方预付退转动态' },
+      { id: 'ev-pay-po-m', entityType: 'payable', entityId: 'po-mine', text: '我方隔离料核对动态' },
+      { id: 'ev-pay-po-o', entityType: 'payable', entityId: 'po-other', text: '他方隔离料核对动态' },
+      { id: 'ev-pay-st-m', entityType: 'payable', entityId: 'st-mine', text: '我方撤回隔离料核对' },
+      { id: 'ev-pay-st-o', entityType: 'payable', entityId: 'st-other', text: '他方撤回隔离料核对' },
+    ],
+    tasks: [],
+    notifications: [],
+    calendar: [],
+  };
+  const scope = { actorId: 'member', userIds: ['member'], teamIds: [] };
+  const view: any = applyDataScope(state, scope, 'member');
+  expect(view.events.map((e: any) => e.id)).toEqual([
+    'ap-amend-m', 'ap-close-m', 'ap-over-m', 'ap-cancel-m',
+    'ap-claim-m', 'ap-intake-m', 'ap-conc-m', 'ap-risk-m',
+    'ev-proc-rfq-m', 'ev-rfq-m', 'ev-purch-m',
+    'ev-pay-pm-m', 'ev-pay-po-m', 'ev-pay-st-m',
+  ]);
+});

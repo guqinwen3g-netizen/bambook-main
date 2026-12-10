@@ -1,6 +1,5 @@
 import { publicEntryForHost } from '../../../server/src/shared/bambookPublicOrigins';
-import { interfaceLocale } from '../../../services/interfaceLanguage';
-import { uiText, ui, localizedPageTitle, type InterfaceLocale } from '../../../services/interfaceLanguage';
+import { interfaceLocale, localizedPageTitle, ui, uiText, useInterfaceLanguage, type InterfaceLocale } from '../../../services/interfaceLanguage';
 import {businessNow} from './runtime/businessClock';
 import { ManualLink } from './pages/ManualLink';
 import { exitCompanyManagement } from './runtime/platformAdmin';
@@ -39,7 +38,7 @@ import { canOpenCompanyAdmin, canOpenMistView, COMPANY_ADMIN_VIEWS, personalSett
 import { MistReviewButton, MistReviewProvider, useOptionalMistReviews } from './runtime/reviews';
 import { mistMyWork, mistNavCounts, mistWorkModule, type MistWorkOptions } from './runtime/workQueue';
 import { workspaceSearchRecords } from './runtime/search';
-import { apiService } from '../../../services/apiService';
+import { getAuthHeaders } from '../../../services/authHeaders';
 import { platformBusinessDate } from '../../../server/src/shared/mistPlatform';
 import { visibleMistNotifications, mistDailyDigest } from './runtime/notificationPreferences';
 import { NotificationCenter, NotificationToast } from './runtime/NotificationCenter';
@@ -58,7 +57,7 @@ const GROUPS: Record<string, string> = { overview: '我的事务', customer: '�
 
 /** 平台管理范围：账号、组织人事及公司设置；业务执行仍走公司端。 */
 const COMPANY_MANAGEMENT_VIEWS = ['admin-panel', 'hr', 'system-settings', 'settings', 'company-settings', 'workspace-settings'];
-function useSections(): NavSection[] {
+function useSections(locale: InterfaceLocale): NavSection[] {
   const session = useMistSession();
   return React.useMemo(() => {
     const platformOnly = session.user?.platformRole === 'platform_admin' && !session.user.roleIds?.length;
@@ -77,7 +76,7 @@ function useSections(): NavSection[] {
     ];
     const reference = REFERENCE_PREVIEW ? [{ id: 'design-system', label: '设计系统', icon: Component }, { id: 'states', label: '空 / 加载 / 错误', icon: SquareDashed }, ...(!session.localMode ? [{ id: 'login', label: '登录页', icon: KeyRound }] : [])] : [];
     return [...real, ...(items.length ? [{ id: 'handoff', label: '管理', items }] : []), ...(reference.length ? [{ id: 'reference', label: '开发预览', items: reference }] : [])];
-  }, [session.sessionKey, session.status, session.hasRole, session.canAccessView, interfaceLocale()]);
+  }, [session.sessionKey, session.status, session.hasRole, session.canAccessView, locale]);
 }
 /** 侧栏数字、模块页「待我处理」、首页合计共用同一口径（见 runtime/workQueue）。 */
 function useMyWorkOptions(): MistWorkOptions {
@@ -85,6 +84,7 @@ function useMyWorkOptions(): MistWorkOptions {
   return { canRead: view => session.canAccessView(view as View), can: permission => session.hasPermission(permission), me: session.user?.id ?? '', reviews: reviews?.rows, today: platformBusinessDate(businessNow()), now: businessNow().toISOString(), workspaceId: workspace?.id, financialDisposals: workspace?.financialDisposals };
 }
 function CountedSidebar({ sections, ...rest }: React.ComponentProps<typeof MistSidebarPresentation>) {
+  useInterfaceLanguage();
   const { state } = useMistWorkspace(), counts = mistNavCounts(state, useMyWorkOptions());
   const counted = sections.map(section => ({ ...section, items: section.items.map(item => ({ ...item, count: counts[item.id] || undefined })) }));
   return <MistSidebarPresentation sections={counted} {...rest} />;
@@ -144,6 +144,7 @@ function PageIdlePreloads({ sections, platformOnly, platformCompany }: { section
 type WorkspaceProps = { theme: ThemeMode; locale: InterfaceLocale; toggleTheme: () => void };
 
 function AppInner({ theme, locale, toggleTheme }: WorkspaceProps) {
+  const activeLocale = useInterfaceLanguage() ?? locale;
   const session = useMistSession(), toast = useToast(), workspace = useMistWorkspace(), claimedUpload = useClaimedUploadRecovery(), pendingClaimed = usePendingRecoveryClaimed(), pageFailures = usePageFailures();
   usePageFailureHost();
   const [hiddenNoticeKey, setHiddenNoticeKey] = React.useState('');
@@ -164,7 +165,7 @@ function AppInner({ theme, locale, toggleTheme }: WorkspaceProps) {
   React.useEffect(() => { dismissRejection?.(); }, [route.view, route.id, dismissRejection]);
   const personalSection = personalSettingsSection(route);
   const documentTitle = pageDocumentTitle(personalSection ? 'account' : session.status === 'anonymous' && publicEntryForHost(location.host) === 'platform' ? 'platform-login' : route.view, { anonymous: session.status === 'anonymous', loading: session.status === 'loading', platformOnly, mustChangePassword: !session.localMode && session.user?.mustChangePassword, invitation: new URLSearchParams(location.search).get('kind') === 'invite' });
-  React.useEffect(() => { document.title = localizedPageTitle(documentTitle); }, [documentTitle, locale]);
+  React.useEffect(() => { document.title = localizedPageTitle(documentTitle); }, [documentTitle, activeLocale]);
   const scrollPosition = React.useRef<{ key: string; route: Route; list: boolean }>(null as never);
   if (!scrollPosition.current) { const list = typeof history.state?.mistListState === 'boolean' ? history.state.mistListState : isListState(route); scrollPosition.current = { key: scrollKeyOf(route, list), route, list }; }
   const [collapsed, setCollapsed] = React.useState(false);
@@ -216,7 +217,7 @@ function AppInner({ theme, locale, toggleTheme }: WorkspaceProps) {
   React.useEffect(()=>{aiMounted.current=true;return()=>{aiMounted.current=false;aiController.current?.abort();aiRun.current=null;};},[]);
   React.useEffect(()=>{aiController.current?.abort();aiController.current=null;aiRun.current=null;aiHistory.current=[];setAiBusy(false);setAiUseRouteSource(false);},[aiScope]);
   React.useEffect(()=>setAiUseRouteSource(false),[route.view,route.id]);
-  const sections = useSections();
+  const sections = useSections(activeLocale);
   // 侧栏「开发与寻样」回到本次会话最近查看的页签；未查看过时为「成衣开发」。
   const lastDevelopmentTab = React.useRef<DevelopmentListTab | null>(null);
   if (route.view === 'development') lastDevelopmentTab.current = developmentListTab(route.section);
@@ -324,7 +325,7 @@ function AppInner({ theme, locale, toggleTheme }: WorkspaceProps) {
     if(content.length>4000){setMsgs(items=>[...items,{role:'user',text:content},{role:'assistant',content:'问题超过4000个字符，请缩短后重试。'}]);return;}
     const token=Symbol('assistant-run'),controller=new AbortController();aiRun.current=token;aiController.current=controller;setAiBusy(true);setMsgs(items=>[...items,{role:'user',text:content}]);
     try{
-      const response=await fetch('/api/mist/workspaces/'+encodeURIComponent(workspace.workspace.id)+'/assistant',{method:'POST',headers:{...apiService.getAuthHeaders(),'Content-Type':'application/json','X-Bambook-Locale':interfaceLocale()},credentials:'include',signal:controller.signal,body:JSON.stringify({message:content,history:aiHistory.current.slice(-8).map(m=>({...m,content:m.content.slice(0,2000)})),sourceIds,currentView:route.view})});
+      const response=await fetch('/api/mist/workspaces/'+encodeURIComponent(workspace.workspace.id)+'/assistant',{method:'POST',headers:{...getAuthHeaders(),'Content-Type':'application/json','X-Bambook-Locale':interfaceLocale()},credentials:'include',signal:controller.signal,body:JSON.stringify({message:content,history:aiHistory.current.slice(-8).map(m=>({...m,content:m.content.slice(0,2000)})),sourceIds,currentView:route.view})});
       const result=await response.json().catch(()=>null);
       if(!response.ok)throw new Error(result?.error?.message??'模型请求未完成，请重试');
       const viewPrefix:Record<string,string>={'orders/detail':'orders',invoices:'invoices',risks:'risks',crm:'customers',procurement:'purchases',shipments:'shipments','development/detail':'developments'};
@@ -367,6 +368,12 @@ function AppInner({ theme, locale, toggleTheme }: WorkspaceProps) {
     if((Number(history.state?.mistDepth)||0)>0)history.back();
     else if(route.view.includes('/'))go(route.view.split('/')[0]);
   });
+  const sessionUser = session.user;
+  const directoryPeople = React.useMemo(() => [
+    ...(state?.members ?? []).map(member => ({ id: member.userId, name: member.name })),
+    ...organization.teams.flatMap(team => (team.members ?? []).map(person => ({ id: person.id, name: person.name, src: person.avatarUrl }))),
+    ...(sessionUser ? [{ id: sessionUser.id, name: sessionUser.displayName || sessionUser.email, src: sessionUser.avatarUrl }] : []),
+  ], [state?.members, organization.teams, sessionUser?.id, sessionUser?.displayName, sessionUser?.email, sessionUser?.avatarUrl]);
   const publicMode = publicEntryMode(route.view, session);
   if (publicMode) return <PublicEntry mode={publicMode} nav={nav} />;
   const base = route.view.split('/')[0], module = getModuleByView(base as View);
@@ -383,8 +390,8 @@ function AppInner({ theme, locale, toggleTheme }: WorkspaceProps) {
   const user = session.user!;
   const workspaceProfileName = state?.settings.profileName?.trim() || '';
   const name = (workspace.workspace?.ownerId === user.id ? workspaceProfileName : '') || user.displayName || user.email;
-  const baseRoles = platformOnly ? '平台管理员' : platformCompany ? '平台管理' : user.roleLabels?.filter(role => !role.name.endsWith('标准岗位补充')).map(role => role.name).join(' · ') || user.roles.map(role => ({ owner: '负责人', admin: '管理员', manager: '管理者', merchandiser: '业务员', finance: '财务', sales: '业务员', viewer: '查看人员', agent_operator: '助手操作员' })[role]).join(' · ');
-  const roles = !platformOnly && !platformCompany && user.isDepartmentHead && !baseRoles.includes('部门主管') ? (baseRoles ? `部门主管 · ${baseRoles}` : '部门主管') : baseRoles;
+  const baseRoles = platformOnly ? uiText('平台管理员') : platformCompany ? uiText('平台管理') : user.roleLabels?.filter(role => !role.name.endsWith('标准岗位补充')).map(role => uiText(role.name)).join(' · ') || user.roles.map(role => uiText({ owner: '负责人', admin: '管理员', manager: '管理者', merchandiser: '业务员', finance: '财务', sales: '业务员', viewer: '查看人员', agent_operator: '助手操作员' }[role])).join(' · ');
+  const roles = !platformOnly && !platformCompany && user.isDepartmentHead && !baseRoles.includes('部门主管') && !baseRoles.includes(uiText('部门主管')) ? (baseRoles ? ui`部门主管 · ${baseRoles}` : uiText('部门主管')) : baseRoles;
   // Shell status floats under the topbar (MistAppShell notices) instead of pushing the page title down.
   const canAdminister = session.hasRole('owner', 'admin') || session.hasPermission('users:admin'), errorGap = workspace.error ? settingsGap(workspace.error) : null;
   const shellNoticeList = [
@@ -405,14 +412,20 @@ function AppInner({ theme, locale, toggleTheme }: WorkspaceProps) {
     onOpen={n => { setToastIds([]); void openMistNotice(workspace,n,target=>go(target.view,target.id,target)).catch(report); }}
     onOpenAll={() => { setToastIds([]); setNotifications(true); }} /> : null;
   const shellNotices = (shellNoticeList.length && !noticesHidden) || toastNotice ? [...(noticesHidden ? [] : shellNoticeList), ...(toastNotice ? [toastNotice] : [])] : undefined;
+  const orgEntry = platformOnly || platformCompany ? null : organizationEntry({
+    organization: { ...organization, teams: organization.teams.map(team => ({ ...team, members: team.members?.map(person => person.id === user.id ? { ...person, avatarUrl: user.avatarUrl ?? undefined } : person) })) },
+    department: user.department, companyName: workspace.workspace?.name, teamId: teamView.teamId,
+    onSelect: id => { teamView.select(id); setOrganizationOpen(false); },
+    onCompanyProfile: session.canAccessView(View.SystemSettings) ? () => { setOrganizationOpen(false); go('company-settings', undefined, { section: 'profile' }); } : undefined,
+    onManageTeams: session.hasPermission('hr:write') && session.canAccessView(View.SystemSettings) ? () => { setOrganizationOpen(false); go('company-settings', undefined, { section: 'teams' }); } : undefined,
+  });
+  const localizedOrgEntry = orgEntry && (orgEntry.name === '全部小组' || orgEntry.name === '部门未设置') ? { ...orgEntry, name: uiText(orgEntry.name) } : orgEntry;
   return (
-    <AvatarDirectory people={[...(state?.members ?? []).map(member=>({id:member.userId,name:member.name})),...organization.teams.flatMap(team=>(team.members ?? []).map(person=>({id:person.id,name:person.name,src:person.avatarUrl}))),{id:user.id,name:user.displayName || user.email,src:user.avatarUrl}]}><Nav.Provider value={nav}><MistReviewProvider><MistDensityContext.Provider value={density||'default'}>
+    <AvatarDirectory people={directoryPeople}><Nav.Provider value={nav}><MistReviewProvider><MistDensityContext.Provider value={density||'default'}>
       <PageNavigationGuardContext.Provider value={registerNavigationGuard}><PageBackRegistrationContext.Provider value={registerPageBack}><MistAppShell collapsed={collapsed} scrollKey={scrollPosition.current.key} notices={shellNotices} onCloseNotices={() => setHiddenNoticeKey(shellNoticeKey)}
         sidebar={<CountedSidebar sections={sections} activeId={base === 'development' ? 'development' : COMPANY_ADMIN_VIEWS.has(base) && !(platformOnly && ['system-settings','settings'].includes(base)) ? 'company-settings' : base}
           onNavigate={navigateModule} collapsed={collapsed} onToggleCollapsed={() => setCollapsed(value => !value)}
-          workspace={platformOnly ? { symbol: 'S', name: 'Sylway Cloud', caption: '平台运营', onClick:()=>go('platform-admin') } : platformCompany ? { symbol: platformCompany.companyName.slice(0,1), name: platformCompany.companyName, caption: '平台管理', onClick:()=>go('company-settings') } : { ...organizationEntry({ organization:{...organization,teams:organization.teams.map(team=>({...team,members:team.members?.map(person=>person.id===user.id?{...person,avatarUrl:user.avatarUrl ?? undefined}:person)}))}, department: user.department, companyName: workspace.workspace?.name, teamId: teamView.teamId, onSelect: id => { teamView.select(id); setOrganizationOpen(false); },
-              onCompanyProfile: session.canAccessView(View.SystemSettings) ? () => { setOrganizationOpen(false); go('company-settings', undefined, { section: 'profile' }); } : undefined,
-              onManageTeams: session.hasPermission('hr:write') && session.canAccessView(View.SystemSettings) ? () => { setOrganizationOpen(false); go('company-settings', undefined, { section: 'teams' }); } : undefined }),
+          workspace={platformOnly ? { symbol: 'S', name: 'Sylway Cloud', caption: '平台运营', onClick:()=>go('platform-admin') } : platformCompany ? { symbol: platformCompany.companyName.slice(0,1), name: platformCompany.companyName, caption: '平台管理', onClick:()=>go('company-settings') } : { ...localizedOrgEntry!,
             expanded: organizationOpen, onClick:()=>{setOrganizationOpen(value=>!value);if(!organizationOpen)organization.retry();} }}
           account={{ name, identityKey:user.id, caption: roles, avatarUrl: user.avatarUrl ?? undefined, onClick: () => go('account') }}
           onSearch={() => setPalette(true)}

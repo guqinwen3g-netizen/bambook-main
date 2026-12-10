@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
 import { formatSafeStartupError, validateStandaloneStartup } from './standalone';
 
 describe('Mist standalone startup validation & error reporting', () => {
@@ -79,5 +81,24 @@ describe('Mist standalone startup validation & error reporting', () => {
     expect(formatted.message).not.toContain('SuperSecretPass');
     expect(formatted.message).not.toContain('tok_secret_123');
     expect(formatted.message).toContain('Bearer ***');
+  });
+
+  it('registers process-level unhandledRejection guard in standalone entrypoint and keeps KeepAlive runner scripts offline', () => {
+    const standaloneSrc = fs.readFileSync(path.resolve(__dirname, 'standalone.ts'), 'utf8');
+    expect(standaloneSrc).toContain('registerUnhandledRejectionGuard');
+
+    const scriptsDir = path.resolve(__dirname, '../../scripts');
+    for (const scriptName of ['run-main-data-api.sh', 'run-mist-api.sh']) {
+      const content = fs.readFileSync(path.join(scriptsDir, scriptName), 'utf8');
+      // 剔除注释行后再校验，确保执行体绝不执行联网安装/迁移/构建或硬编码 v22.22.2
+      const executableLines = content
+        .split('\n')
+        .filter((l) => !l.trim().startsWith('#'))
+        .join('\n');
+      expect(executableLines).not.toMatch(/^\s*npm\s+install\b/m);
+      expect(executableLines).not.toMatch(/^\s*(npx\s+)?prisma\s+migrate\b/m);
+      expect(executableLines).not.toMatch(/^\s*npm\s+run\s+build\b/m);
+      expect(executableLines).not.toContain('v22.22.2');
+    }
   });
 });

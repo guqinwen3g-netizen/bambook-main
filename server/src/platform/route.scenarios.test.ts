@@ -165,4 +165,23 @@ describe('platform company REST scenarios without a database', () => {
     expect(JSON.stringify([first.body, second.body, f.db.auditLog.create.mock.calls])).not.toContain(rawToken);
     expect(JSON.stringify(second.body)).not.toMatch(/passwordHash|codeHash|credentialVersion/);
   });
+
+  it('rejects non-UUID company :id parameters with 404 before querying PostgreSQL ::uuid casts', async () => {
+    const f = fixture();
+    expect((await f.call('patch', '/companies/not-a-uuid').send({ name: 'X' })).status).toBe(404);
+    expect((await f.call('get', '/companies/not-a-uuid/members')).status).toBe(404);
+    expect((await f.call('post', '/companies/not-a-uuid/members').send({ email: 'member@example.invalid' })).status).toBe(404);
+    expect((await f.call('delete', '/companies/not-a-uuid/members/member')).status).toBe(404);
+    expect((await f.call('get', '/companies/not-a-uuid/settings')).status).toBe(404);
+    expect((await f.call('patch', '/companies/not-a-uuid/settings').send({})).status).toBe(404);
+    expect(f.db.$queryRawUnsafe).not.toHaveBeenCalled();
+    expect(f.db.company.update).not.toHaveBeenCalled();
+  });
+
+  it('forwards unexpected async auth DB errors via asyncHandler instead of unhandledRejection', async () => {
+    const f = fixture();
+    f.db.userAccount.findUnique.mockRejectedValueOnce(new Error('DB_TRANSIENT_FAILURE'));
+    const res = await f.call('get', '/companies');
+    expect(res.status).toBe(500);
+  });
 });

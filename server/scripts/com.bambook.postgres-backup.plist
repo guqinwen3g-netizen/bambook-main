@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  com.bambook.postgres-backup — Bambook PostgreSQL 每日定时备份（launchd，每天 02:00）
+  com.bambook.postgres-backup — Bambook 数据库与附件每日统一备份（launchd，每天 02:00）
+  统一调用 scripts/ops/ops-backup-postgres.sh → node scripts/mist-backup.mjs backup --mode=pg，
+  将 PostgreSQL（pg_dump -Fc）与 Mist 附件目录（files.tar.gz）+ SHA-256 manifest 一并备份与留存清理。
 
-  安装（在 Mac Mini 上执行；部署后脚本真实路径为 ~/bambook-main-api/scripts/backup-postgres.sh）：
+  安装（在 Mac mini 上执行）：
     1. cp server/scripts/com.bambook.postgres-backup.plist ~/Library/LaunchAgents/
     2. sed -i '' "s|CHANGE_ME_HOME|$HOME|g" ~/Library/LaunchAgents/com.bambook.postgres-backup.plist
     3. launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.bambook.postgres-backup.plist
@@ -13,9 +15,10 @@
   卸载：
     launchctl bootout gui/$(id -u)/com.bambook.postgres-backup
 
-  密码说明：postgres 用户若设了密码，不要写进本 plist；
-  用 ~/.pgpass（内容 localhost:5432:pandahub:postgres:<密码>，chmod 600），
-  或在下方 EnvironmentVariables 中自行加入 PGPASSWORD（注意 plist 文件权限）。
+  凭据安全说明：
+    严禁在本 plist 或命令行中写入明文数据库密码；
+    ops-backup-postgres.sh 与 mist-backup.mjs 会自动读取 server/.env 中的 DATABASE_URL，
+    并安全剥离连接串密码转入子进程环境变量 PGPASSWORD，避免进程列表泄露口令。
 -->
 <plist version="1.0">
 <dict>
@@ -24,7 +27,7 @@
   <key>ProgramArguments</key>
   <array>
     <string>/bin/bash</string>
-    <string>CHANGE_ME_HOME/bambook-main-api/scripts/backup-postgres.sh</string>
+    <string>CHANGE_ME_HOME/bambook-main-api/scripts/ops/ops-backup-postgres.sh</string>
   </array>
   <key>StartCalendarInterval</key>
   <dict>

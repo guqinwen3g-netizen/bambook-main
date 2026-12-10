@@ -183,9 +183,15 @@ describe('createDbVerificationStore 小时发送上限与防绕过', () => {
     if (!blocked.ok) expect(blocked.error).toBe('RATE_LIMITED');
   });
 
-  it('有界内存跟踪 maxTrackedKeys 防大量邮箱键泄漏', async () => {
+  it('有界内存跟踪 maxTrackedKeys 防大量邮箱键泄漏，且不再执行冗余 count 查询', async () => {
     const now = 1_700_000_000_000;
     const prisma = makeMockPrisma();
+    let countCalls = 0;
+    const origCount = prisma.userVerificationCode.count;
+    prisma.userVerificationCode.count = async (args: any) => {
+      countCalls += 1;
+      return origCount(args);
+    };
     const store = createDbVerificationStore({
       prisma: prisma as any,
       maxTrackedKeys: 3,
@@ -195,5 +201,6 @@ describe('createDbVerificationStore 小时发送上限与防绕过', () => {
       const r = await store.issueCode(`u${i}@example.com`, 'register');
       expect(r.ok).toBe(true);
     }
+    expect(countCalls).toBe(0);
   });
 });

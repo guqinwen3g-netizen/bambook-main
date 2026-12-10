@@ -193,3 +193,47 @@ it('refuses to fall back to the public default delegation secret in production',
     vi.unstubAllEnvs();
   }
 });
+
+it('enforces bounded per-user rate limits on quote advisor, email analyze, and file upload endpoints', async () => {
+  const repo = new MistRepository(new MemoryMistDatabase(), testContract, new MistPrivateFiles(root), auth.authorize);
+  const limitedApp = express();
+  limitedApp.use(express.json());
+  limitedApp.use('/api/mist', createMistRouter({
+    repository: repo,
+    rateLimits: {
+      quoteAdvisorMaxPerMin: 2,
+      emailAnalyzeMaxPerMin: 2,
+      fileUploadMaxPerMin: 2,
+      maxTrackedKeys: 2,
+    },
+    authenticate: (req, res, next) => {
+      const id = req.headers['x-test-user'];
+      if (typeof id !== 'string') { res.status(401).json({ error: 'UNAUTHORIZED' }); return; }
+      (req as any).actor = testActor(id);
+      next();
+    },
+  }));
+  const workspace = (await request(limitedApp).get('/api/mist/workspaces/default').set('x-test-user', 'owner').expect(200)).body.workspace;
+  auth.users.get('owner')!.permissions.push('ai:chat', 'quotations:read');
+
+  // 1. quotation-cost-advisor: 2 requests pass rate-limit (400 body validation), 3rd hits 429
+  await request(limitedApp).post(`/api/mist/workspaces/${workspace.id}/quotation-cost-advisor`).set('x-test-user', 'owner').send({}).expect(400);
+  await request(limitedApp).post(`/api/mist/workspaces/${workspace.id}/quotation-cost-advisor`).set('x-test-user', 'owner').send({}).expect(400);
+  const quoteLimited = await request(limitedApp).post(`/api/mist/workspaces/${workspace.id}/quotation-cost-advisor`).set('x-test-user', 'owner').send({});
+  expect(quoteLimited.status).toBe(429);
+  expect(quoteLimited.body.error.code).toBe('MIST_QUOTE_ADVISOR_RATE_LIMITED');
+
+  // 2. email analyze: 3rd request hits 429
+  await request(limitedApp).post(`/api/mist/workspaces/${workspace.id}/email/messages/msg-1/analyze`).set('x-test-user', 'owner').send({});
+  await request(limitedApp).post(`/api/mist/workspaces/${workspace.id}/email/messages/msg-1/analyze`).set('x-test-user', 'owner').send({});
+  const emailLimited = await request(limitedApp).post(`/api/mist/workspaces/${workspace.id}/email/messages/msg-1/analyze`).set('x-test-user', 'owner').send({});
+  expect(emailLimited.status).toBe(429);
+  expect(emailLimited.body.error.code).toBe('MIST_EMAIL_ANALYZE_RATE_LIMITED');
+
+  // 3. file upload: 3rd request hits 429 before upload body persistence
+  await request(limitedApp).post(`/api/mist/workspaces/${workspace.id}/files`).set('x-test-user', 'owner').field('requestId', 'rl-1').field('expectedRevision', '0').expect(400);
+  await request(limitedApp).post(`/api/mist/workspaces/${workspace.id}/files`).set('x-test-user', 'owner').field('requestId', 'rl-2').field('expectedRevision', '0').expect(400);
+  const uploadLimited = await request(limitedApp).post(`/api/mist/workspaces/${workspace.id}/files`).set('x-test-user', 'owner').field('requestId', 'rl-3').field('expectedRevision', '0');
+  expect(uploadLimited.status).toBe(429);
+  expect(uploadLimited.body.error.code).toBe('MIST_FILE_UPLOAD_RATE_LIMITED');
+});

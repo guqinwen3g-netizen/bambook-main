@@ -23,6 +23,8 @@ describe('AQL sampling plan (ISO 2859-1 normal, level II)',()=>{
   expect(aqlOutcome({lotSize:80,majorAql:'1.5',minorAql:'2.5',inspected:32,critical:0,major:1,minor:2,defects:'线头'})).toMatchObject({letter:'G',sampleSize:32,major:{letter:'G',sampleSize:32,accept:1,reject:2},minor:{letter:'G',sampleSize:32,accept:2,reject:3},result:'pass'});
   // Larger row hits ↑ for stricter AQL: lot 20 (C): Major 1.0 → ↓ E (13, 0/1), Minor 2.5 on E hits ↓ → F (20, 1/2), Major 1.0 on F hits ↑ → E (13, 0/1)
   expect(aqlOutcome({lotSize:20,majorAql:'1.0',minorAql:'2.5',inspected:20,critical:0,major:0,minor:1,defects:'线头'})).toMatchObject({letter:'F',sampleSize:20,major:{letter:'E',sampleSize:13,accept:0,reject:1},minor:{letter:'F',sampleSize:20,accept:1,reject:2},result:'pass'});
+  // Tiny lot where both classes cap at 100% inspection (lot 10): fixed-point code letter must still be F, not E (P2)
+  expect(aqlOutcome({lotSize:10,majorAql:'1.0',minorAql:'2.5',inspected:10,critical:0,major:0,minor:1,defects:'线头'})).toMatchObject({letter:'F',sampleSize:10,major:{letter:'E',sampleSize:10,accept:0,reject:1},minor:{letter:'F',sampleSize:10,accept:1,reject:2},result:'pass'});
  });
  it('rejects on any critical defect, or major/minor at their reject numbers',()=>{
   const base={lotSize:1200,majorAql:'2.5' as const,minorAql:'4.0' as const,inspected:80,defects:'门襟跳针'};

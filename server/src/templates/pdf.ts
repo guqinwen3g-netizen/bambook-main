@@ -12,12 +12,61 @@
 import crypto from 'crypto';
 import { documentFontStyles } from './documentFont';
 
+const MAX_CONCURRENT_PDF_RENDERS = 3;
+const PDF_OPERATION_TIMEOUT_MS = 25_000;
+
+class Semaphore {
+  private active = 0;
+  private readonly queue: Array<() => void> = [];
+  constructor(private readonly max: number) {}
+  async acquire(): Promise<() => void> {
+    if (this.active < this.max) {
+      this.active++;
+    } else {
+      await new Promise<void>(resolve => this.queue.push(resolve));
+    }
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const next = this.queue.shift();
+      if (next) next();
+      else this.active = Math.max(0, this.active - 1);
+    };
+  }
+}
+
+const renderSemaphore = new Semaphore(MAX_CONCURRENT_PDF_RENDERS);
+
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`PDF render timed out (${label}, ${timeoutMs}ms)`)), timeoutMs);
+        if (typeof timer.unref === 'function') timer.unref();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 let browserPromise: Promise<any> | null = null;
 
 async function getBrowser(): Promise<any> {
-  if (browserPromise) return browserPromise;
+  if (browserPromise) {
+    try {
+      const existing = await browserPromise;
+      if (typeof existing?.isConnected !== 'function' || existing.isConnected()) return existing;
+    } catch {
+      // Previous launch failed or crashed; fall through to relaunch cleanly.
+    }
+    browserPromise = null;
+  }
   // 动态加载，避免主进程在不渲染 PDF 时也启动浏览器
-  browserPromise = (async () => {
+  const pending = (async () => {
     let chromium: any;
     try {
       // playwright 在仓库根（apps/Bambook/node_modules/playwright）
@@ -31,15 +80,26 @@ async function getBrowser(): Promise<any> {
     const browser = await chromium.launch(executablePath
       ? { executablePath, headless: true }
       : { channel: 'chrome', headless: true });
+    if (typeof browser?.on === 'function') {
+      browser.on('disconnected', () => {
+        if (browserPromise === pending) browserPromise = null;
+      });
+    }
     process.once('beforeExit', () => browser.close().catch(() => {}));
     return browser;
   })();
+  browserPromise = pending;
   try {
-    return await browserPromise;
+    return await pending;
   } catch (err) {
-    browserPromise = null;
+    if (browserPromise === pending) browserPromise = null;
     throw err;
   }
+}
+
+/** 仅供测试重置单例浏览器句柄。 */
+export function resetPdfBrowserForTest() {
+  browserPromise = null;
 }
 
 export interface PdfRenderOptions {
@@ -50,6 +110,8 @@ export interface PdfRenderOptions {
   margin?: { top?: string; bottom?: string; left?: string; right?: string };
   /** 打印背景色（模板内嵌的 @media print 已用 -webkit-print-color-adjust:exact） */
   printBackground?: boolean;
+  /** 单步渲染超时（毫秒），默认 25000ms */
+  timeoutMs?: number;
 }
 
 export interface PdfRenderResult {
@@ -65,30 +127,47 @@ export async function renderHtmlToPdf(
   html: string,
   options: PdfRenderOptions = {},
 ): Promise<PdfRenderResult> {
-  const browser = await getBrowser();
-  const context = await browser.newContext();
-  const page = await context.newPage();
+  const release = await renderSemaphore.acquire();
+  const timeoutMs = options.timeoutMs ?? PDF_OPERATION_TIMEOUT_MS;
+  let browser: any = null;
+  let context: any = null;
+  let page: any = null;
   try {
-    await page.setContent(html, { waitUntil: 'networkidle' });
+    browser = await getBrowser();
+    context = await browser.newContext();
+    page = await context.newPage();
+    await withTimeout(
+      Promise.resolve(page.setContent(html, { waitUntil: 'networkidle', timeout: timeoutMs })),
+      timeoutMs,
+      'setContent',
+    );
     await page.addStyleTag({ content: documentFontStyles() });
-    const loaded = await page.evaluate(async () => {
-      const faces = await Promise.all([400, 700].map(weight =>
-        document.fonts.load(`${weight} 12px "Bambook Document CJK"`, '长至禾辰')));
-      await document.fonts.ready;
-      return faces.every(group => group.length > 0 && group.every(face => face.status === 'loaded'));
-    });
+    const loaded = await withTimeout(
+      Promise.resolve(page.evaluate(async () => {
+        const faces = await Promise.all([400, 700].map(weight =>
+          document.fonts.load(`${weight} 12px "Bambook Document CJK"`, '长至禾辰')));
+        await document.fonts.ready;
+        return faces.every(group => group.length > 0 && group.every(face => face.status === 'loaded'));
+      })),
+      timeoutMs,
+      'fonts',
+    );
     if (!loaded) throw new Error('Document CJK font did not load');
-    const pdfBuffer: Buffer = await page.pdf({
-      format: options.format ?? 'A4',
-      landscape: options.landscape ?? false,
-      printBackground: options.printBackground ?? true,
-      margin: {
-        top: options.margin?.top ?? '12mm',
-        bottom: options.margin?.bottom ?? '12mm',
-        left: options.margin?.left ?? '12mm',
-        right: options.margin?.right ?? '12mm',
-      },
-    });
+    const pdfBuffer: Buffer = await withTimeout(
+      Promise.resolve(page.pdf({
+        format: options.format ?? 'A4',
+        landscape: options.landscape ?? false,
+        printBackground: options.printBackground ?? true,
+        margin: {
+          top: options.margin?.top ?? '12mm',
+          bottom: options.margin?.bottom ?? '12mm',
+          left: options.margin?.left ?? '12mm',
+          right: options.margin?.right ?? '12mm',
+        },
+      })),
+      timeoutMs,
+      'pdf',
+    );
     const sha = crypto.createHash('sha256').update(pdfBuffer).digest('hex');
     return {
       pdf: pdfBuffer,
@@ -97,8 +176,14 @@ export async function renderHtmlToPdf(
       generatedAt: new Date().toISOString(),
       format: options.format ?? 'A4',
     };
+  } catch (err) {
+    if (browser && typeof browser.isConnected === 'function' && !browser.isConnected()) {
+      browserPromise = null;
+    }
+    throw err;
   } finally {
-    await page.close().catch(() => {});
-    await context.close().catch(() => {});
+    if (page) await Promise.resolve(page.close?.()).catch(() => {});
+    if (context) await Promise.resolve(context.close?.()).catch(() => {});
+    release();
   }
 }
