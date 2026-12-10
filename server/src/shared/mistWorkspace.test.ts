@@ -240,3 +240,26 @@ it('stores registered and contact addresses separately and preserves bank addres
  state=applyMistCommand(state,{type:'settings.update',payload:{companyProfile:{phone:'123'}}},ctx).state;
  expect(state.settings.companyProfile).toMatchObject({...companyProfile,phone:'123'});
 });
+
+it('unseals the returned CI draft immediately when finance rejects a pending receivable', () => {
+  const ctx = { ...context(), actorId: 'fin' };
+  const state = createMistState(ctx, 'empty');
+  state.fulfillment.shipments.push({ id: 'ship-1', code: 'SHP-1', state: 'ready', lines: [] } as any);
+  state.fulfillment.documents.push({
+    id: 'doc-ci-1', type: 'CI', status: 'issued', shipmentId: 'ship-1', invoiceId: 'inv-1', issuedAt: ctx.now,
+    fileIds: ['file-stamped'], sealUseId: 'seal-use-1',
+    generated: [
+      { fileId: 'file-base', snapshotFingerprint: 'fp-1' },
+      { fileId: 'file-stamped', snapshotFingerprint: 'fp-1', sealUseId: 'seal-use-1' },
+    ],
+  } as any);
+  state.invoices.push({
+    id: 'inv-1', code: 'CI-1', orderId: 'o-1', order: 'SO-1', customer: 'Buyer',
+    currency: 'USD', due: '2026-11-01', amount: 100, open: 0, financeStatus: 'pending', sourceDocumentId: 'doc-ci-1',
+  } as any);
+  const next = applyMistCommand(state, { type: 'finance.receivable.reject', payload: { invoiceId: 'inv-1', reason: '单价需修正' } }, ctx).state;
+  const doc = next.fulfillment.documents.find(d => d.id === 'doc-ci-1') as any;
+  expect(doc.status).toBe('draft');
+  expect(doc.sealUseId).toBeUndefined();
+  expect(doc.fileIds).toEqual(['file-base']);
+});

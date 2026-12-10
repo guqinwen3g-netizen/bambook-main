@@ -3,7 +3,7 @@ import { applyMistCommand, createMistState, mistBankAccountBalances, mistCommand
 import { shortClosureBlocker, supplierSettlements, invoiceableSettlements, payablesCommandPermission, payableBills, payableSources, supplierPayableSummary, supplierPayments, purchasePayableReadback, prepaymentPlans, paymentRequests, purchasePrepaymentReadback, getPayableReviews, payablesCommandPermissions, supplierDeductions, deductibleRecoveries, prepaymentMoves, prepaymentTransferTargets } from './mistPayables';
 import { getMistReviewTasks } from './mistWorkspace';
 import { payablesAging, paymentOutlook, supplierStatement } from './mistPayableViews';
-import { settlementAdvanceRoomMinor } from './mistPayables';
+import { settlementAdvanceRoomMinor, payablesFxPositions } from './mistPayables';
 import { orderActualCost } from './mistOrderCost';
 
 function ctx(actorName = '财务-林', now = '2026-10-14T02:00:00.000Z'): MistContext { let n = 0; return { id: () => `ap-${actorName}-${++n}`, now, actorName, actorId: actorName } as MistContext; }
@@ -1139,5 +1139,41 @@ describe('往来冻结下的供应商付款', () => {
     expect(thawed.state.events.find(e => e.entityId === thawed.result.id)!.text).not.toContain('冻结');
     expect(thawed.state.events.find(e => e.id === audit.id)!.text).toBe(audit.text);
     expect(() => run(paid.state, { type: 'finance.payment.reverse', payload: { paymentId: paid.result.id, reason: '流水重复登记' } })).not.toThrow();
+  });
+});
+
+describe('payablesFxPositions 历史月末快照口径', () => {
+  it('按 asOf 准确计算跨月供应商未分配付款与跨月冲回，不被后续月份动作倒灌', () => {
+    const c = ctx('财务-林', '2026-10-15T02:00:00.000Z');
+    const s = createMistState(c, 'empty');
+    s.payables = {
+      bills: [
+        { id: 'b-sep', code: 'AP-SEP', supplierId: 'sup-u', supplier: 'Overseas Mill', invoiceNo: 'INV-SEP', invoiceDate: '2026-09-10', currency: 'USD', amount: 1000, taxAmount: 0, taxRate: '0%', lines: [], terms: [], due: '2026-10-10', dueBasis: '', fileIds: [], note: '', state: 'open', registeredAt: '2026-09-10T02:00:00Z', registeredBy: '林' },
+        { id: 'b-oct', code: 'AP-OCT', supplierId: 'sup-u', supplier: 'Overseas Mill', invoiceNo: 'INV-OCT', invoiceDate: '2026-10-05', currency: 'USD', amount: 500, taxAmount: 0, taxRate: '0%', lines: [], terms: [], due: '2026-11-05', dueBasis: '', fileIds: [], note: '', state: 'open', registeredAt: '2026-10-05T02:00:00Z', registeredBy: '林' },
+      ],
+      payments: [
+        // p1: 9月付款 700，9月分配 300 给 b-sep，10月才分配剩余 400 给 b-oct -> 9月末未分配应为 400
+        { id: 'sp-1', paymentId: 'v1', code: 'PAY-1', supplierId: 'sup-u', supplier: 'Overseas Mill', date: '2026-09-15', amount: 700, currency: 'USD', reference: 'P1', fileIds: [], note: '', createdAt: '2026-09-15T02:00:00Z', actor: '林' },
+        // p2: 9月付款 200 未分配，10月才被冲回 -> 9月末未分配仍应含 200
+        { id: 'sp-2', paymentId: 'v2', code: 'PAY-2', supplierId: 'sup-u', supplier: 'Overseas Mill', date: '2026-09-20', amount: 200, currency: 'USD', reference: 'P2', fileIds: [], note: '', createdAt: '2026-09-20T02:00:00Z', actor: '林' },
+      ],
+      allocations: [
+        { id: 'pa-1', billId: 'b-sep', supplierPaymentId: 'sp-1', amount: 300, at: '2026-09-15T02:00:00Z', actor: '林' },
+        { id: 'pa-2', billId: 'b-oct', supplierPaymentId: 'sp-1', amount: 400, at: '2026-10-06T02:00:00Z', actor: '林' },
+      ],
+      reversals: [
+        { id: 'rev-p2', kind: 'payment', targetId: 'sp-2', at: '2026-10-08T02:00:00Z', actor: '林', reason: '10月冲回9月付款' },
+      ],
+      plans: [], requests: [], settlements: [], deductions: [], prepaymentMoves: [],
+    };
+    const sep = payablesFxPositions(s, '2026-09-30');
+    expect(sep.find(x => x.kind === 'payable' && x.refId === 'b-sep')?.amount).toBe(-700);
+    expect(sep.some(x => x.refId === 'b-oct')).toBe(false);
+    expect(sep.find(x => x.kind === 'supplierUnapplied' && x.refId === 'sp-1')?.amount).toBe(400);
+    expect(sep.find(x => x.kind === 'supplierUnapplied' && x.refId === 'sp-2')?.amount).toBe(200);
+
+    const oct = payablesFxPositions(s, '2026-10-31');
+    expect(oct.find(x => x.kind === 'payable' && x.refId === 'b-oct')?.amount).toBe(-100);
+    expect(oct.some(x => x.kind === 'supplierUnapplied')).toBe(false);
   });
 });

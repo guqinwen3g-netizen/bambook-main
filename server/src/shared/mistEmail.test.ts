@@ -72,4 +72,11 @@ describe('智能邮箱公司切片',()=>{
     expect(emailSendFingerprint({...base,from:'sales@sylway.cloud',to:'C@d.co；a@b.co a@b.co',subject:'（无主题）',fileIds:['f1','f2']})).toBe(fp);
     for(const patch of [{to:'a@b.co'},{cc:'c@d.co'},{subject:'新'},{body:'y'},{fileIds:['f1']},{replyToId:'m1'},{accountId:'other'}]) expect(emailSendFingerprint({...base,...patch})).not.toBe(fp);
   });
+  it('email.followUp 写入客户跟进历史时补全 actorId', () => {
+    const f = fixture();
+    const customer = f.state.customers[0];
+    f.run({ type: 'email.link', payload: { id: 'mail-ex-3', link: { kind: 'customer', id: customer.id } } });
+    f.run({ type: 'email.followUp', payload: { id: 'mail-ex-3', due: '2026-10-18', note: '发新报价' } });
+    expect(f.state.crm.followUps[0]).toMatchObject({ customerId: customer.id, method: 'email', actor: '顾言', actorId: 'sales' });
+  });
 });

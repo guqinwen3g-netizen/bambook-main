@@ -13,6 +13,7 @@ import { MIST_FINANCE_SCOPES } from './mistFinancePermissions';
 import { MistCommandError, isRecognizedMistInvoice, type MistContext, type MistInvoice, type MistState } from './mistWorkspace';
 import { platformBusinessDate, platformCreditAppliedMinor } from './mistPlatform';
 import { payablesFxPositions } from './mistPayables';
+import { allocationFacts, allocationDate } from './mistAllocationFacts';
 
 export type FxPeriodRate = { id: string; code: string; month: string; currency: string; rate: string; source: string; createdAt: string; actor: string; voided?: { at: string; actor: string; reason: string } };
 export type FxRateCommand =
@@ -182,20 +183,38 @@ function fxRawPositions(root: Root, month: string): { monthEnd: string; raw: FxR
     if (bal) raw.push({ kind: 'bank', refId: a.id, ref: `${a.code} · ${a.name}`, currency: cur(a.currency), amount: bal / 100 });
   }
   const invoiceIssued = new Map<string, boolean>();
+  const allocReversedOn = new Map<string, string>();
+  for (const rev of root.financeReversals || []) {
+    if (rev.kind !== 'allocation') continue;
+    const targetId = rev.targetId || rev.allocation?.id;
+    if (targetId) allocReversedOn.set(targetId, platformBusinessDate(rev.at));
+  }
+  const effectiveAllocations = allocationFacts(root).filter(a => {
+    const aDay = allocationDate(a, receiptDate.get(a.receiptId) || '');
+    if (aDay > monthEnd) return false;
+    const revDay = allocReversedOn.get(a.id);
+    return !revDay || revDay > monthEnd;
+  });
   for (const inv of root.invoices || []) {
     const issued = isRecognizedMistInvoice(inv) && mistInvoiceDate(root, inv) <= monthEnd; invoiceIssued.set(inv.id, issued);
     if (!issued || cur(inv.currency) === 'CNY') continue;
-    const paid = (root.allocations || []).filter(x => x.invoiceId === inv.id && (receiptDate.get(x.receiptId) || '') <= monthEnd).reduce((n, x) => n + minor(x.amount), 0);
+    const paid = effectiveAllocations.filter(x => x.invoiceId === inv.id).reduce((n, x) => n + minor(x.amount), 0);
     // Bank charges and write-offs (尾差 / 坏账 / 红冲) and their reversals take effect on their Beijing business date, not today's state.
     const effective = (x: { at: string; reversed?: { at: string } }) => platformBusinessDate(x.at) <= monthEnd && (!x.reversed || platformBusinessDate(x.reversed.at) > monthEnd);
     const reduced = [...(inv.bankCharges || []), ...(inv.writeoffs || [])].filter(effective).reduce((n, x) => n + minor(x.amount), 0);
     const open = Math.max(0, minor(inv.amount) - paid - platformCreditAppliedMinor(root as any, inv.id, monthEnd) - reduced);
     if (open) raw.push({ kind: 'receivable', refId: inv.id, ref: `${inv.code} · ${inv.customer}`, currency: cur(inv.currency), amount: open / 100 });
   }
+  const rebateUsedAsOf = (receiptId: string) => (root.exportRebate?.claims || []).flatMap(c => c.receipts || [])
+    .filter(row => row.receiptId === receiptId && (row.at ? platformBusinessDate(row.at) : row.date) <= monthEnd && (!row.reversed || platformBusinessDate(row.reversed.at) > monthEnd))
+    .reduce((n, row) => n + minor(row.amount), 0);
+  const recoveryUsedAsOf = (receiptId: string) => (root.platform?.claims || []).flatMap(c => c.coordination?.recoveries || []).flatMap(rec => rec.settlements || [])
+    .filter(row => row.kind === 'receipt' && row.receiptId === receiptId && (row.at ? platformBusinessDate(row.at) : row.date) <= monthEnd && (!row.reversed || platformBusinessDate(row.reversed.at) > monthEnd))
+    .reduce((n, row) => n + minor(row.amount), 0);
   for (const r of receipts) {
     if (cur(r.currency) === 'CNY' || r.date > monthEnd) continue;
-    const applied = (root.allocations || []).filter(x => x.receiptId === r.id && invoiceIssued.get(x.invoiceId)).reduce((n, x) => n + minor(x.receiptAmount ?? x.amount), 0);
-    const left = minor(r.amount) - applied;
+    const applied = effectiveAllocations.filter(x => x.receiptId === r.id && invoiceIssued.get(x.invoiceId)).reduce((n, x) => n + minor(x.receiptAmount ?? x.amount), 0);
+    const left = minor(r.amount) - applied - rebateUsedAsOf(r.id) - recoveryUsedAsOf(r.id);
     if (left > 0) raw.push({ kind: 'unapplied', refId: r.id, ref: `${r.code} · ${r.payer}`, currency: cur(r.currency), amount: -left / 100 });
   }
   // 外币应付为负债（负数），未分配到票据的供应商付款抵减应付（正数）；汇率上升时应付折人民币增加，形成汇兑损失。
@@ -265,6 +284,12 @@ export function applyFxRateCommand(root: Root, command: FxRateCommand, c: MistCo
   if (command.type === 'fxrate.period.void') {
     const r = list.find(x => x.id === p.id) || fail('月末汇率记录不存在', 'NOT_FOUND');
     if (r.voided) fail('该记录已作废', 'PRECONDITION');
+    const usedBy = readFxRevaluations(root).find(rv =>
+      !rv.voided
+      && (rv.month === r.month || fxPrevMonth(rv.month) === r.month)
+      && (rv.currencies.some(cur => cur.currency === r.currency) || rv.lines.some(line => line.currency === r.currency)),
+    );
+    if (usedBy) fail(`${r.month} ${r.currency} 月末汇率已被期末调汇 ${usedBy.code}（${usedBy.month}）使用，请先作废该期末调汇再作废汇率`, 'PRECONDITION');
     r.voided = { at: c.now, actor: c.actorName, reason: text(p.reason, '作废原因') };
     root.events.unshift({ id: c.id(), entityType: 'finance', entityId: r.id, actor: c.actorName, at: c.now, text: `作废 ${r.month} ${r.currency} 月末汇率 ${r.rate}`, fileIds: [] });
     return { id: r.id };

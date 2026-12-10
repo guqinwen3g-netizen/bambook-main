@@ -5,7 +5,7 @@
  * 单证：报关单已放行且有报关单号与附件、出运已离港、有可配的增值税专用发票（含原件附件）。已申报的不再列出。
  */
 import type { MistState } from './mistWorkspace';
-import { rebateCandidateBills, rebateClaimForCustoms, rebateExportDate } from './mistExportRebate';
+import { isZeroRebateCustoms, rebateCandidateBills, rebateClaimForCustoms, rebateExportDate } from './mistExportRebate';
 
 export const REBATE_DEADLINE_WARN_DAYS = 60;
 export type RebateDeadlineRow = { customsId: string; code: string; shipment: string; exportDate: string; deadline: string; daysLeft: number; missing: string[]; state: 'ready' | 'missing' | 'due' | 'overdue' };
@@ -18,8 +18,12 @@ export function rebateDeadlines(root: MistState, today: string): RebateDeadlineR
     if (rebateClaimForCustoms(root, c.id)) continue;
     const shipment = root.fulfillment?.shipments.find(s => s.id === c.shipmentId);
     if (!shipment || shipment.state === 'cancelled') continue;
+    // 补发订单不支持单独申报退税，不计入待申报退税期限清单。
+    if (shipment.lines.some(line => root.orders.find(order => order.id === line.orderId)?.replacementSource)) continue;
     const exportDate = rebateExportDate(root, c);
     if (!exportDate) continue;
+    // 适用 0% 退税率的报关单不享出口退税，不进入申报期限提醒。
+    if (isZeroRebateCustoms(root, c, exportDate)) continue;
     const missing: string[] = [];
     if (c.status !== 'cleared') missing.push('报关单未放行');
     if (!c.declarationNo?.trim()) missing.push('报关单号');

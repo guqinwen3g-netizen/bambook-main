@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { applyMistCommand, createMistState, mistCommandPermission, type MistCommand, type MistContext, type MistState } from './mistWorkspace';
-import { orderRebate, rebatePlan, rebateCandidateBills, rebateClaimTotals, rebateRateFor, readRebate } from './mistExportRebate';
+import { orderRebate, orderRebateEffective, rebatePlan, rebateCandidateBills, rebateClaimTotals, rebateRateFor, readRebate } from './mistExportRebate';
 import type { SupplierBill } from './mistPayables';
 
 function setup() {
@@ -196,4 +196,35 @@ it('freezes the source invoice category and cancellation after filing until the 
  expect(()=>f.run(classify)).toThrow('退税申报');expect(()=>f.run({type:'payable.bill.void',payload:{id:'b1',reason:'更正'}})).toThrow('退税申报');
  f.run({type:'rebate.claim.withdraw',payload:{id:claim,reason:'更正进货凭证'}});f.run(classify);
  expect(f.state.payables!.bills.find(b=>b.id==='b1')!.invoiceType).toBe('vat-general');expect(rebateCandidateBills(f.state,f.customs).some(b=>b.id==='b1')).toBe(false);
+});
+
+it('resolves item-level rebate rates even when no VAT special invoice is registered yet (SHP-2026-00002 regression)', () => {
+  const f = setup();
+  const customs = {
+    ...f.customs,
+    id: 'cus-live-p1',
+    declarationNo: '220120270001999002',
+    hsCode: '6203310000',
+    items: [{ no: 1, hsCode: '6203310000', lineKeys: [f.state.orderLines[0].id + ':one'] }],
+  } as any;
+  f.state.fulfillment.customs.push(customs);
+  f.run({ type: 'rebate.rate.save', payload: { hsCode: '6203310000', rate: '13', effectiveFrom: '2026-12-01', basis: '财政部公告' } });
+  const plan = rebatePlan(f.state, customs, '2026-12-02', []);
+  expect(plan.mode).toBe('items');
+  expect(plan.blockers).toEqual([]);
+  expect(plan.rates).toHaveLength(1);
+  expect(plan.rates[0]).toMatchObject({ hsCode: '6203310000', rate: '13' });
+});
+
+it('rejects rebate receipt dates earlier than exportDate and uses received amount in orderRebateEffective once settled short', () => {
+  const f = setup();
+  f.run({ type: 'rebate.rate.save', payload: { hsCode: '6203.31', rate: '13', effectiveFrom: '2020-03-20', basis: '公告' } });
+  const claimId = f.run({ type: 'rebate.claim.file', payload: { customsId: f.customs.id, billIds: ['b1'], filedAt: '2026-10-16', batchRef: 'SB-DT' } }).id;
+  f.run({ type: 'rebate.claim.approve', payload: { id: claimId, date: '2026-10-16', amount: 13000, ref: '批复', reason: '' } });
+  f.state.receipts.push({ id: 'r-early', code: 'BR-EARLY', date: '2026-10-10', payer: '国家金库', amount: 13000, remaining: 13000, currency: 'CNY', ref: '早于出口日', state: 'unmatched' });
+  expect(() => f.run({ type: 'rebate.claim.receive', payload: { id: claimId, receiptId: 'r-early', amount: 10000 } })).toThrow(/早于出口日期/);
+
+  f.run({ type: 'rebate.claim.receive', payload: { id: claimId, receiptId: 'r-tax', amount: 10000, settle: true, reason: '少退 3000 结清' } });
+  expect(orderRebate(f.state, f.order.id)).toEqual({ expected: 13000, approved: 13000, received: 10000 });
+  expect(orderRebateEffective(f.state, f.order.id)).toBe(10000);
 });

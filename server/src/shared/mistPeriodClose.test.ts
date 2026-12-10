@@ -74,7 +74,7 @@ describe('closed month locks CI receivable confirmation, rejection and void (by 
 describe('monthly voucher export', () => {
   /** 出口退税：演示报关单 + 一张 13% 专票（应退 13,000 CNY），退税流水按真实命令勾稽。 */
   function rebateSetup() {
-    let n = 0; const c: MistContext = { id: () => `rv-${++n}`, now: '2026-10-20T02:00:00Z', actorId: 'fin', actorName: '林舒' };
+    let n = 0; const c: MistContext = { id: () => `rv-${++n}`, now: '2026-10-20T02:00:00Z', actorId: 'fin', actorName: '林舒', can: scope => scope === 'sensitive:tax_base' };
     let state = createMistState(c, 'demo');
     state.exportRebate = { rates: [], claims: [] }; state.payables!.bills = [];
     const order = state.orders.find(o => o.code === 'SO-G-2026-017')!, line = state.orderLines.find(l => l.orderId === order.id)!;
@@ -230,7 +230,7 @@ describe('monthly voucher export', () => {
     const rows = monthlyVouchers(f.state, '2026-10');
     expect(rows.filter(l => l.source === code).map(l => [l.date, l.account, l.accountName, l.debit, l.credit])).toEqual([
       ['2026-10-16', '1221.01', '其他应收款-应收出口退税', 13000, null],
-      ['2026-10-16', '2221.01.01', '应交税费-应交增值税(出口退税)', null, 13000],
+      ['2026-10-16', '2221.01.06', '应交税费-应交增值税(出口退税)', null, 13000],
     ]);
     // 申报借记与到账贷记相抵，1221.01 不留余额。
     expect(rows.filter(l => l.account === '1221.01').reduce((n, l) => n + Math.round((l.debit || 0) * 100) - Math.round((l.credit || 0) * 100), 0)).toBe(0);
@@ -243,15 +243,15 @@ describe('monthly voucher export', () => {
     const code = f.state.exportRebate!.claims[0].code;
     f.run({ type: 'rebate.claim.approve', payload: { id: f.claimId, date: '2026-10-19', amount: 12000, ref: '沪税批 01', reason: '审核调减' } });
     expect(monthlyVouchers(f.state, '2026-10').filter(l => l.source === code).map(l => [l.date, l.account, l.debit, l.credit])).toEqual([
-      ['2026-10-16', '1221.01', 13000, null], ['2026-10-16', '2221.01.01', null, 13000],
-      ['2026-10-19', '2221.01.01', 1000, null], ['2026-10-19', '1221.01', null, 1000],
+      ['2026-10-16', '1221.01', 13000, null], ['2026-10-16', '2221.01.06', null, 13000],
+      ['2026-10-19', '2221.01.06', 1000, null], ['2026-10-19', '1221.01', null, 1000],
     ]);
     const g = rebateSetup();
     g.run({ type: 'rebate.claim.withdraw', payload: { id: g.claimId, reason: '报关单有误' } });
     const withdrawn = monthlyVouchers(g.state, '2026-10').filter(l => l.source === g.state.exportRebate!.claims[0].code);
     expect(withdrawn.map(l => [l.date, l.account, l.debit, l.credit])).toEqual([
-      ['2026-10-16', '1221.01', 13000, null], ['2026-10-16', '2221.01.01', null, 13000],
-      ['2026-10-20', '2221.01.01', 13000, null], ['2026-10-20', '1221.01', null, 13000],
+      ['2026-10-16', '1221.01', 13000, null], ['2026-10-16', '2221.01.06', null, 13000],
+      ['2026-10-20', '2221.01.06', 13000, null], ['2026-10-20', '1221.01', null, 13000],
     ]);
     balancedByVoucher(withdrawn);
     // 无 sensitive:tax_base 的账号拿到的是脱敏投影（金额置 0），不出数、不猜。
@@ -298,5 +298,84 @@ describe('monthly voucher export', () => {
     applyMistCommand(r.state, { type: 'finance.period.close', payload: { month: '2026-10', note: '十月结账' } }, { ...ctx, now: '2026-11-05T02:00:00Z' });
     const closed = applyMistCommand(r.state, { type: 'finance.period.close', payload: { month: '2026-10', note: '十月结账' } }, { ...ctx, now: '2026-11-05T02:00:00Z' }).state;
     expect(() => applyMistCommand(closed, { type: 'rebate.claim.receive', payload: { id: r.claimId, receiptId: octReceipt.id, amount: 13000 } }, { ...ctx, now: '2026-11-05T02:00:00Z' })).toThrow('2026-10 已结账');
+  });
+
+  it('退税核准调减后撤回仅冲回剩余应收退税额；无 sensitive:tax_base 不能借核销探测退税水单', async () => {
+    const { monthlyVouchers } = await import('./mistVoucherExport');
+    const f = rebateSetup();
+    const code = f.state.exportRebate!.claims[0].code;
+    f.run({ type: 'rebate.claim.approve', payload: { id: f.claimId, date: '2026-10-19', amount: 12000, ref: '沪税批 02', reason: '审核调减 1000' } });
+    f.run({ type: 'rebate.claim.withdraw', payload: { id: f.claimId, reason: '核准后发现单证需重报' } });
+    const rows = monthlyVouchers(f.state, '2026-10').filter(l => l.source === code);
+    expect(rows.map(l => [l.date, l.account, l.debit, l.credit])).toEqual([
+      ['2026-10-16', '1221.01', 13000, null], ['2026-10-16', '2221.01.06', null, 13000],
+      ['2026-10-19', '2221.01.06', 1000, null], ['2026-10-19', '1221.01', null, 1000],
+      ['2026-10-20', '2221.01.06', 12000, null], ['2026-10-20', '1221.01', null, 12000],
+    ]);
+    expect(rows.filter(l => l.account === '1221.01').reduce((n, l) => n + Math.round((l.debit || 0) * 100) - Math.round((l.credit || 0) * 100), 0)).toBe(0);
+    expect(rows.filter(l => l.account === '2221.01.06').reduce((n, l) => n + Math.round((l.debit || 0) * 100) - Math.round((l.credit || 0) * 100), 0)).toBe(0);
+    balancedByVoucher(rows);
+
+    const g = rebateSetup();
+    const tax = g.receipt('2026-10-16', '国税局', 20000, 'TAX-PROBE');
+    g.run({ type: 'rebate.claim.receive', payload: { id: g.claimId, receiptId: tax.id, amount: 13000 } });
+    const noTaxCtx: MistContext = { id: () => 'probe-1', now: '2026-10-20T02:00:00Z', actorId: 'fin-no-tax', actorName: '普通财务', can: () => false };
+    expect(() => applyMistCommand(g.state, { type: 'finance.reconcile', payload: { receiptId: tax.id, invoiceId: 'inv-cny', amount: 100, payerBasis: '探测' } }, noTaxCtx)).toThrow('该到账不能用于应收核销');
+  });
+
+  it('贷项抵扣应收与现金退款分录准确；期初应收/应付不重复确认收入与进货；工厂赔偿分流至 1221 且受月结锁与无票日回退保护', async () => {
+    const { monthlyVouchers } = await import('./mistVoucherExport');
+    const f = setup();
+    // 1) 期初应收/应付：不生成 1122/6001 或 1405/2202 确认分录，但保留核销与付款分录
+    f.state.invoices.push(
+      { id: 'inv-open', code: 'OPEN-AR-1', orderId: '', order: '', customer: 'A', currency: 'CNY', issuedAt: '2026-10-02', due: '2026-10-20', amount: 5000, open: 5000, financeStatus: 'confirmed', opening: { originalAmount: 5000, note: '期初', registeredAt: ctx.now, registeredBy: '林舒' } },
+      { id: 'inv-cur', code: 'CI-CUR-1', orderId: 'o1', order: 'SO-1', customer: 'A', currency: 'CNY', issuedAt: '2026-10-05', due: '2026-10-25', amount: 3000, open: 2000, financeStatus: 'confirmed' },
+    );
+    f.state.payables!.bills.push({
+      id: 'bill-open', code: 'OPEN-AP-1', supplierId: 'sup-1', supplier: '华盛', invoiceNo: 'OP-1', invoiceDate: '2026-10-03',
+      currency: 'CNY', amount: 4000, taxAmount: 0, taxRate: '0%', lines: [], terms: [], due: '2026-10-30', dueBasis: '期初',
+      fileIds: [], note: '', state: 'open', registeredAt: ctx.now, registeredBy: '林舒',
+      opening: { originalAmount: 4000, note: '期初应付', registeredAt: ctx.now, registeredBy: '林舒' },
+    } as any);
+    // 2) 贷项抵扣应收 + 贷项现金退款
+    f.state.platform.credits.push({ id: 'cn-1', code: 'CN-2026-0001', claimId: 'cl-1', orderId: 'o1', currency: 'CNY', amount: 1500, createdAt: '2026-10-10T02:00:00Z' } as any);
+    f.state.platform.creditApplications.push(
+      { id: 'ca-inv', creditId: 'cn-1', invoiceId: 'inv-cur', amount: 1000, at: '2026-10-11T02:00:00Z', actor: '林舒' } as any,
+      { id: 'ca-pay', creditId: 'cn-1', paymentId: 'pay-cn', amount: 500, at: '2026-10-12T02:00:00Z', actor: '林舒' } as any,
+    );
+    f.state.payments.push({ id: 'pay-cn', code: 'PV-CN-1', date: '2026-10-12', payee: 'A', amount: 500, currency: 'CNY', ref: 'CN退款' });
+    // 3) 工厂赔偿到账分流至 1221（非 2203）
+    f.state.receipts.push({ id: 'r-fac', code: 'BR-FAC-1', date: '2026-10-15', payer: '工厂甲', amount: 2500, remaining: 500, currency: 'CNY', ref: '质量赔款', state: 'partial' });
+    f.state.platform.claims.push({
+      id: 'cl-fac', code: 'CL-1', orderId: 'o1', customerId: 'c1', problem: '质量', state: 'Open', fileIds: [], createdAt: ctx.now,
+      coordination: {
+        recoveries: [{
+          id: 'rec-fac', supplierId: 'sup-1', supplier: '工厂甲', currency: 'CNY', requested: 2000, agreed: 2000, method: 'payment', state: 'Settled', events: [], createdById: 'fin',
+          settlements: [{ id: 's-fac', kind: 'receipt', receiptId: 'r-fac', amount: 2000, date: '2026-10-15', at: '2026-10-15T02:00:00Z', actor: '林舒', reference: 'BR-FAC-1' }],
+        }],
+      },
+    } as any);
+
+    const rows = monthlyVouchers(f.state, '2026-10');
+    expect(rows.some(l => l.source === 'OPEN-AR-1' && l.account === '6001')).toBe(false);
+    expect(rows.some(l => l.source === 'OPEN-AP-1' && l.account === '1405')).toBe(false);
+    expect(rows.filter(l => l.source === 'CI-CUR-1').map(l => [l.account, l.debit, l.credit])).toEqual([['1122', 3000, null], ['6001', null, 3000]]);
+    expect(rows.filter(l => l.source === 'CN-2026-0001').map(l => [l.account, l.debit, l.credit])).toEqual([['6001', 1000, null], ['1122', null, 1000]]);
+    expect(rows.filter(l => l.source === 'PV-CN-1').map(l => [l.account, l.debit, l.credit])).toEqual([['6001', 500, null], ['1002', null, 500]]);
+    expect(rows.filter(l => l.source === 'BR-FAC-1').map(l => [l.account, l.debit, l.credit])).toEqual([
+      ['1002', 2000, null], ['1221', null, 2000],
+      ['1002', 500, null], ['2203', null, 500],
+    ]);
+    balancedByVoucher(rows);
+
+    // 4) 月结锁：工厂补偿水单挂钩 + 缺 invoiceDate 票据按 registeredAt 月份锁
+    f.state.payables!.bills.push({
+      id: 'bill-nodate', code: 'AP-ND', supplierId: 'sup-1', supplier: '华盛', invoiceNo: 'ND-1', invoiceDate: '',
+      currency: 'CNY', amount: 800, taxAmount: 0, taxRate: '0%', lines: [], terms: [], due: '2026-11-10', dueBasis: '',
+      fileIds: [], note: '', state: 'open', registeredAt: '2026-10-18T02:00:00Z', registeredBy: '林舒',
+    } as any);
+    f.run({ type: 'finance.period.close', payload: { month: '2026-10', note: '十月结账' } });
+    expect(() => f.run({ type: 'platform.claim.recovery.settlement.reverse', payload: { id: 'rec-fac', settlementId: 's-fac', reason: '改已结账月工厂赔款' } })).toThrow('2026-10 已结账');
+    expect(() => f.run({ type: 'payable.bill.void', payload: { id: 'bill-nodate', reason: '尝试作废缺票日已结账月票据' } })).toThrow('2026-10 已结账');
   });
 });

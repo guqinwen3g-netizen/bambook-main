@@ -32,7 +32,7 @@ export type MistMemberLog = MistWorkspaceMemberLog;
 export type MistWorkspaceAccess = SharedAccess;
 type Section = { key: string; label: string; permissions: PermissionScope[]; paths: string[][]; entityTypes: string[]; views: string[] };
 export const MIST_READ_SECTIONS: Section[] = [
-  { key: 'receivables', label: '应收票据', permissions: ['invoices:read'], paths: [['invoices'], ['platform', 'invoiceDrafts'], ['customerStatements'], ['partialStatements']], entityTypes: ['invoice'], views: ['invoices'] },
+  { key: 'receivables', label: '应收票据', permissions: ['invoices:read'], paths: [['invoices'], ['platform', 'invoiceDrafts'], ['customerStatements'], ['partialStatements']], entityTypes: ['invoice', 'customerStatement'], views: ['invoices'] },
   { key: 'receipts', label: '收款与核销', permissions: ['invoices:read', 'vouchers:read'], paths: [['receipts'], ['partialReceipts'], ['allocations'], ['financeReversals']], entityTypes: ['finance', 'receipt'], views: ['receipts', 'payment-vouchers'] },
   { key: 'payments', label: '付款记录', permissions: ['vouchers:read'], paths: [['payments']], entityTypes: ['payment'], views: [] },
   { key: 'payables', label: '供应商票据与应付', permissions: ['invoices:read', 'vouchers:read'], paths: [['payables'], ['partialPayableBills']], entityTypes: ['payable'], views: ['payables'] },
@@ -65,7 +65,7 @@ export const MIST_READ_SECTIONS: Section[] = [
   { key: 'qc', label: '质检工作台', permissions: ['qc:read'], paths: [['fulfillment', 'qcTasks'], ['fulfillment', 'qcReports']], entityTypes: ['qc'], views: ['qc-workbench'] },
   { key: 'inventory', label: '库存', permissions: ['inventory:read'], paths: [['fulfillment', 'warehouses'], ['fulfillment', 'returnReceipts'], ['fulfillment', 'receivedRecords'], ['fulfillment', 'stock'], ['fulfillment', 'stockMovements'], ['fulfillment', 'stockCounts'], ['fulfillment', 'stockTransfers']], entityTypes: ['inventory', 'stock'], views: ['inventory'] },
   { key: 'shipments', label: '出运与装箱', permissions: ['shipments:read'], paths: [['fulfillment', 'shipments'], ['fulfillment', 'packing'], ['fulfillment', 'shippingTerms']], entityTypes: ['shipment', 'packing'], views: ['shipments', 'shipping', 'packing'] },
-  { key: 'customs', label: '报关与单证', permissions: ['customs:read'], paths: [['fulfillment', 'customs'], ['fulfillment', 'customsClassifications'], ['fulfillment', 'documents'], ['letterOfCredits'], ['partialLettersOfCredit']], entityTypes: ['customs', 'document'], views: ['customs', 'documents'] },
+  { key: 'customs', label: '报关与单证', permissions: ['customs:read'], paths: [['fulfillment', 'customs'], ['fulfillment', 'customsClassifications'], ['fulfillment', 'documents'], ['letterOfCredits'], ['partialLettersOfCredit']], entityTypes: ['customs', 'document', 'letterOfCredit'], views: ['customs', 'documents'] },
   { key: 'orders', label: '订单', permissions: ['orders:read'], paths: [['orders'], ['orderLines'], ['internalFabricAllocations'], ['internalDeliveries']], entityTypes: ['order'], views: ['orders', 'orders/detail', 'orders/list', 'orders/new'] },
   { key: 'production', label: '生产', permissions: ['production:read'], paths: [['productions'], ['fulfillment', 'productionFacts']], entityTypes: ['production'], views: ['production-board'] },
 ];
@@ -258,6 +258,8 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
   });
   // 私人日程只给本人与参与人，不论账号权限多大或有无行级范围（日程原文不进入他人的任何读投影、预演和命令可见性校验）。
   next.calendar = (next.calendar || []).filter(item => calendarVisibleTo(item, actor.userId));
+  // 个人待办只给本人，不论账号权限多大或有无行级范围。
+  next.tasks = (next.tasks || []).filter(task => task.kind !== 'personal' || !!task.assigneeIds?.includes(actor.userId));
   // Account balances require the complete company ledger; a row-scoped projection cannot compute them safely.
   if (scope && !hidden.some(section => section.key === 'bankAccounts')) hidden.push(MIST_READ_SECTIONS.find(section => section.key === 'bankAccounts')!);
   // 无 sensitive:tax_base 时退税到账流水不下发；账户余额须完整流水，同时隐藏公司银行账户。

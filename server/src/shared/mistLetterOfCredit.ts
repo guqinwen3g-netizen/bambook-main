@@ -6,9 +6,12 @@
  * 交单金额不得超过可用余额（金额 ×（1 + 溢装%）− 未被拒付的交单）。银行审单结果：相符、不符（列明不符点，等待申请人接受/拒绝）、
  * 承付（登记承付日与金额，到账另由财务按银行流水核销）、拒付。不代替银行审单，不做 SWIFT 报文。
  */
-import { MistCommandError, mistMoneyMinor, type MistContext, type MistState } from './mistWorkspace';
+import { MistCommandError, mistAllocationReceiptMinor, mistMoneyMinor, type MistContext, type MistState } from './mistWorkspace';
 import { isCalendarDay, shiftCalendarDay } from './mistBusinessClock';
 import { platformBusinessDate } from './mistPlatform';
+import { rebateReceiptUsedMinor } from './mistExportRebate';
+import { claimRecoveryReceiptUsedMinor } from './mistClaimRecoveryReceipts';
+import { mistInvoiceCustomerId, mistPayerMatchesInvoice } from './mistOpeningBalance';
 
 export type LcAvailableBy = 'sight' | 'usance';
 export type LcPresentationResult = 'pending' | 'complying' | 'discrepant' | 'honoured' | 'refused';
@@ -95,13 +98,24 @@ export function lcAutoDiscrepancies(lc: MistLetterOfCredit, shipmentDate: string
 export function lcCommandPermission(command: LcCommand) { return command.type === 'lc.receipt.link' ? 'invoices:reconcile' : 'customs:write'; }
 
 export function lcPresentationSourceProblem(
-  credit: Pick<MistLetterOfCredit, 'orderIds' | 'presentations'>,
+  credit: Pick<MistLetterOfCredit, 'orderIds' | 'presentations'> & { id?: string },
   shipment: Pick<MistState['fulfillment']['shipments'][number], 'id' | 'state' | 'lines'>,
+  allCredits?: ReadonlyArray<Pick<MistLetterOfCredit, 'id' | 'lcNo' | 'orderIds' | 'presentations' | 'cancelled'>>,
 ) {
   if (shipment.state === 'cancelled') return { message: '已取消的出运不能交单', code: 'PRECONDITION' } as const;
   if (shipment.state !== 'departed') return { message: '该批次尚未实际出运，不能登记交单', code: 'PRECONDITION' } as const;
-  if (!shipment.lines.some(line => credit.orderIds.includes(line.orderId))) return { message: '该出运不含本信用证对应订单的货物', code: 'VALIDATION' } as const;
+  const coveredOrderIds = [...new Set(shipment.lines.filter(line => credit.orderIds.includes(line.orderId)).map(line => line.orderId))];
+  if (!coveredOrderIds.length) return { message: '该出运不含本信用证对应订单的货物', code: 'VALIDATION' } as const;
   if (credit.presentations.some(row => row.shipmentId === shipment.id && row.result !== 'refused')) return { message: '该出运已在本信用证下交单', code: 'CONFLICT' } as const;
+  if (allCredits) {
+    const duplicate = allCredits.find(other =>
+      !other.cancelled
+      && other.id !== credit.id
+      && other.presentations.some(row => row.shipmentId === shipment.id && row.result !== 'refused')
+      && coveredOrderIds.some(orderId => other.orderIds.includes(orderId)),
+    );
+    if (duplicate) return { message: `该出运已在信用证 ${duplicate.lcNo} 下交单，不能重复交单`, code: 'CONFLICT' } as const;
+  }
   return null;
 }
 
@@ -110,12 +124,15 @@ function orderSet(root: Root, raw: unknown, currency: string) {
   const ids = [...new Set((raw as unknown[]).map(String))], orders = ids.map(id => root.orders.find(o => o.id === id) || fail('订单不存在', 'NOT_FOUND'));
   if (new Set(orders.map(o => o.customerId)).size > 1) fail('一张信用证只能对应同一客户的订单');
   for (const o of orders) {
+    if (o.governance?.contract?.kind === 'internal') fail(`内部订单 ${o.code} 不能登记对外信用证`, 'PRECONDITION');
+    if (o.replacementSource) fail(`补发订单 ${o.code} 不能登记信用证`, 'PRECONDITION');
+    if (o.governance?.status !== 'approved') fail(`订单 ${o.code} 尚未批准或已终止，不能登记信用证`, 'PRECONDITION');
     if ((o as { governance?: { contract?: { paymentMethod?: string } } }).governance?.contract?.paymentMethod !== 'LC') fail(`订单 ${o.code} 合同付款方式不是信用证`);
     if ((o.currency || '').toUpperCase() !== currency) fail(`订单 ${o.code} 币种 ${o.currency} 与信用证币种 ${currency} 不同`);
   }
   return orders;
 }
-function event(root: Root, c: MistContext, lc: MistLetterOfCredit, value: string) { root.events.unshift({ id: c.id(), entityType: 'customs', entityId: lc.id, actor: c.actorName, at: c.now, text: value, fileIds: [] }); }
+function event(root: Root, c: MistContext, lc: MistLetterOfCredit, value: string) { root.events.unshift({ id: c.id(), entityType: 'letterOfCredit', entityId: lc.id, actor: c.actorName, at: c.now, text: value, fileIds: [] }); }
 
 export function applyLcCommand(root: Root, command: LcCommand, c: MistContext): { id: string; presentationId?: string } {
   const list = root.letterOfCredits ||= [], today = platformBusinessDate(c.now), p = command.payload as Record<string, unknown>;
@@ -166,7 +183,7 @@ export function applyLcCommand(root: Root, command: LcCommand, c: MistContext): 
     case 'lc.present': {
       const lc = find(root, p.id); if (lc.cancelled) fail('已注销的信用证不能交单', 'PRECONDITION');
       const s = (root.fulfillment?.shipments || []).find(x => x.id === p.shipmentId) || fail('出运不存在', 'NOT_FOUND');
-      const sourceProblem = lcPresentationSourceProblem(lc, s);
+      const sourceProblem = lcPresentationSourceProblem(lc, s, list);
       if (sourceProblem) fail(sourceProblem.message, sourceProblem.code);
       const shipmentDate = day(p.shipmentDate, '装运日（运输单据日）'), presentedAt = day(p.presentedAt, '交单日');
       if (shipmentDate > today || presentedAt > today) fail('装运日与交单日须为已发生日期');
@@ -199,12 +216,17 @@ export function applyLcCommand(root: Root, command: LcCommand, c: MistContext): 
     }
     case 'lc.discrepancy.action': {
       // UCP 600 art. 16: on a discrepancy notice the beneficiary may ask the applicant to waive, re-present corrected documents
-      // within expiry, or let the documents go forward as a collection outside the credit.
+      // within expiry and presentation period, or let the documents go forward as a collection outside the credit.
       const lc = find(root, p.id), row = lc.presentations.find(x => x.id === p.presentationId) || fail('交单记录不存在', 'NOT_FOUND');
       if (row.result !== 'discrepant') fail('只有存在不符点的交单可以登记后续处理', 'PRECONDITION');
       const kind = p.kind as 'waiverRequested' | 'corrected' | 'collection'; if (!['waiverRequested', 'corrected', 'collection'].includes(kind)) fail('处理方式无效');
       const date = day(p.date, '处理日'); if (date > today) fail('处理日不能晚于今天');
-      if (kind === 'corrected' && date > lc.expiryDate) fail('信用证已过有效期，不能重新交单');
+      const earliest = row.resultAt || row.presentedAt;
+      if (earliest && date < earliest) fail(`处理日不能早于不符点通知日 ${earliest}`);
+      if (kind === 'corrected') {
+        if (date > lc.expiryDate) fail('信用证已过有效期，不能重新交单');
+        if (row.deadline && date > row.deadline) fail(`已过交单期截止 ${row.deadline}，不能更正重交`);
+      }
       row.discrepancyAction = { kind, date, at: c.now, actor: c.actorName, note: text(p.note, '处理说明', true, 2000) };
       row.history.push({ at: c.now, actor: c.actorName, result: row.result, date, note: `${{ waiverRequested: '请申请人接受不符点', corrected: '更正单据重新交单', collection: '改为托收' }[kind]}：${row.discrepancyAction.note}` });
       event(root, c, lc, `信用证 ${lc.lcNo} 第 ${row.no} 次交单不符点：${{ waiverRequested: '已请申请人接受', corrected: '已更正单据重新交单', collection: '改为托收' }[kind]}`);
@@ -214,8 +236,57 @@ export function applyLcCommand(root: Root, command: LcCommand, c: MistContext): 
       const lc = find(root, p.id), row = lc.presentations.find(x => x.id === p.presentationId) || fail('交单记录不存在', 'NOT_FOUND');
       if (row.result !== 'honoured') fail('承付后才能关联到账', 'PRECONDITION');
       const receipt = root.receipts.find(r => r.id === p.receiptId) || fail('到账流水不存在', 'NOT_FOUND');
+      if (rebateReceiptUsedMinor(root, receipt.id) > 0) {
+        fail(c.can?.('sensitive:tax_base') ? '该到账已用于出口退税，不能关联信用证承付' : '该到账不能关联信用证承付', 'PRECONDITION');
+      }
+      if (claimRecoveryReceiptUsedMinor(root, receipt.id) > 0) fail('该到账已用于工厂补偿，不能关联信用证承付', 'PRECONDITION');
       if (receipt.currency !== lc.currency) fail('到账币种与信用证不同');
       if ((row.receiptIds || []).includes(receipt.id)) return { id: lc.id, presentationId: row.id };
+      const lcOrders = new Set(lc.orderIds);
+      const allocs = (root.allocations || []).filter(a => a.receiptId === receipt.id);
+      if (allocs.length) {
+        for (const a of allocs) {
+          const inv = root.invoices.find(x => x.id === a.invoiceId);
+          if (inv && mistInvoiceCustomerId(root, inv) !== lc.customerId) fail('该到账已核销到其他客户应收，与信用证客户不一致', 'PRECONDITION');
+        }
+        const orderAllocs = allocs.map(a => root.invoices.find(x => x.id === a.invoiceId)).filter((inv): inv is NonNullable<typeof inv> => !!inv && !!inv.orderId);
+        if (orderAllocs.length && !orderAllocs.some(inv => lcOrders.has(inv.orderId))) fail('该到账已核销到其他订单，与本信用证订单不一致', 'PRECONDITION');
+      }
+      const assignments = (root.orderFunding?.assignments || []).filter(a => a.receiptId === receipt.id && a.state === 'active');
+      if (assignments.some(a => a.customerId !== lc.customerId)) fail('该到账已归属其他客户，与信用证客户不一致', 'PRECONDITION');
+      const orderAssignments = assignments.filter(a => !!a.orderId);
+      if (orderAssignments.length && !orderAssignments.some(a => lcOrders.has(a.orderId!))) fail('该到账已归属其他订单，与本信用证订单不一致', 'PRECONDITION');
+      if (!allocs.length && !assignments.length) {
+        const payerNorm = (receipt.payer || '').trim().toLowerCase();
+        const matchesBank = [lc.issuingBank, lc.advisingBank].some(b => {
+          const bn = (b || '').trim().toLowerCase();
+          return !!bn && !!payerNorm && (payerNorm.includes(bn) || bn.includes(payerNorm));
+        });
+        const matchesOwnCustomer = mistPayerMatchesInvoice(root, { customerId: lc.customerId, customer: lc.customer, orderId: '' }, receipt.payer);
+        if (!matchesBank && !matchesOwnCustomer) {
+          const otherCustomer = (root.customers || []).find(cust => cust.id !== lc.customerId && mistPayerMatchesInvoice(root, { customerId: cust.id, customer: cust.name, orderId: '' }, receipt.payer));
+          if (otherCustomer) fail(`该到账付款方属于其他客户「${otherCustomer.name}」，与本信用证客户不一致`, 'PRECONDITION');
+          if (receipt.suggest) {
+            const suggested = root.invoices.find(x => x.id === receipt.suggest || x.code === receipt.suggest);
+            if (suggested && mistInvoiceCustomerId(root, suggested) && mistInvoiceCustomerId(root, suggested) !== lc.customerId) fail('该到账对应其他客户应收，与本信用证客户不一致', 'PRECONDITION');
+          }
+        }
+      }
+      const receiptAppliedForLcMinor = (receiptId: string) => {
+        const r = root.receipts.find(x => x.id === receiptId);
+        if (!r) return 0;
+        const rAllocs = (root.allocations || []).filter(a => a.receiptId === receiptId);
+        const lcOrderAllocs = rAllocs.filter(a => {
+          const inv = root.invoices.find(x => x.id === a.invoiceId);
+          return !!inv && !!inv.orderId && lcOrders.has(inv.orderId);
+        });
+        if (lcOrderAllocs.length) return lcOrderAllocs.reduce((sum, a) => sum + mistAllocationReceiptMinor(a), 0);
+        return mistMoneyMinor(r.amount);
+      };
+      const honouredMinor = mistMoneyMinor(row.honouredAmount ?? row.amount);
+      const existingLinkedMinor = (row.receiptIds || []).reduce((sum, rid) => sum + receiptAppliedForLcMinor(rid), 0);
+      const addingMinor = receiptAppliedForLcMinor(receipt.id);
+      if (existingLinkedMinor + addingMinor > honouredMinor) fail(`关联到账累计金额超过承付金额 ${fmt(honouredMinor / 100)} ${lc.currency}`);
       row.receiptIds = [...(row.receiptIds || []), receipt.id];
       event(root, c, lc, `信用证 ${lc.lcNo} 第 ${row.no} 次交单关联到账 ${receipt.code}（${fmt(receipt.amount)} ${receipt.currency}）`);
       return { id: lc.id, presentationId: row.id };

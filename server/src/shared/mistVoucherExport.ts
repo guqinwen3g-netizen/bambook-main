@@ -11,13 +11,14 @@ import { mistBusinessDate } from './mistBusinessClock';
 import { platformBusinessDate } from './mistPlatform';
 import { allocationFacts, allocationDate } from './mistAllocationFacts';
 import { rebateReceiptUsedMinor } from './mistExportRebate';
+import { claimRecoveryReceiptUsedMinor } from './mistClaimRecoveryReceipts';
 
 export const ACCOUNTS = {
   bank: ['1002', '银行存款'], receivable: ['1122', '应收账款'], advance: ['2203', '预收账款'], payable: ['2202', '应付账款'],
   revenue: ['6001', '主营业务收入'], cogs: ['6401', '主营业务成本'], fee: ['6603', '财务费用'], fx: ['6603.02', '财务费用-汇兑损益'], badDebt: ['1231', '坏账准备'], other: ['1221', '其他应收款'],
   rawMaterial: ['1403', '原材料'], inventoryGoods: ['1405', '库存商品'], outsourcedProcessing: ['1408', '委托加工物资'],
   inputVat: ['2221.01.01', '应交税费-应交增值税(进项税额)'],
-  rebateReceivable: ['1221.01', '其他应收款-应收出口退税'], rebateTax: ['2221.01.01', '应交税费-应交增值税(出口退税)'],
+  rebateReceivable: ['1221.01', '其他应收款-应收出口退税'], rebateTax: ['2221.01.06', '应交税费-应交增值税(出口退税)'],
   prepayment: ['1123', '预付账款'],
 } as const;
 /** 期末调汇按项目种类落到对应的货币性科目；结汇的已实现损益已由结汇分录生成，不在这里重复。 */
@@ -77,7 +78,7 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
     out.push({ date, no, summary, account: dr[0], accountName: dr[1], currency: 'CNY', amount: value, rate: 1, debit: value, credit: null, source });
     out.push({ date, no, summary, account: cr[0], accountName: cr[1], currency: 'CNY', amount: value, rate: 1, debit: null, credit: value, source });
   };
-  for (const i of root.invoices || []) if (!i.voidedAt && i.financeStatus !== 'pending' && i.financeStatus !== 'rejected' && inMonth(i.issuedAt)) pair(i.issuedAt!, `确认应收 ${i.code} ${i.customer}`, i.currency, i.amount, ACCOUNTS.receivable, ACCOUNTS.revenue, i.code);
+  for (const i of root.invoices || []) if (!i.voidedAt && !i.opening && i.financeStatus !== 'pending' && i.financeStatus !== 'rejected' && inMonth(i.issuedAt)) pair(i.issuedAt!, `确认应收 ${i.code} ${i.customer}`, i.currency, i.amount, ACCOUNTS.receivable, ACCOUNTS.revenue, i.code);
   const receipts = new Map((root.receipts || []).map(r => [r.id, r]));
   // Reversed allocations remain immutable facts through the reversal snapshot.
   const allocations = allocationFacts(root);
@@ -109,10 +110,25 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
   for (const r of root.receipts || []) {
     if (!inMonth(r.date)) continue;
     // Recognize the full bank receipt once. Applications only move the advance.
-    // Cash tied to an export rebate claim settles 应收出口退税, never a customer advance; only the rest stays 预收账款.
-    const amount = mistMoneyMinor(r.amount), rebate = Math.min(amount, rebateReceiptUsedMinor(root, r.id));
+    // Cash tied to an export rebate claim settles 应收出口退税; factory claim recoveries settle 其他应收款; only the rest stays 预收账款.
+    const amount = mistMoneyMinor(r.amount);
+    const rebate = Math.min(amount, rebateReceiptUsedMinor(root, r.id));
+    const recovery = Math.min(amount - rebate, claimRecoveryReceiptUsedMinor(root, r.id));
+    const customer = amount - rebate - recovery;
     if (rebate > 0) pair(r.date, `出口退税到账 ${r.code} ${r.payer}`, r.currency, rebate / 100, ACCOUNTS.bank, ACCOUNTS.rebateReceivable, r.code);
-    if (amount > rebate) pair(r.date, `到账待核销 ${r.code} ${r.payer}`, r.currency, (amount - rebate) / 100, ACCOUNTS.bank, ACCOUNTS.advance, r.code);
+    if (recovery > 0) pair(r.date, `工厂补偿到账 ${r.code} ${r.payer}`, r.currency, recovery / 100, ACCOUNTS.bank, ACCOUNTS.other, r.code);
+    if (customer > 0) pair(r.date, `到账待核销 ${r.code} ${r.payer}`, r.currency, customer / 100, ACCOUNTS.bank, ACCOUNTS.advance, r.code);
+  }
+  const invoicesById = new Map((root.invoices || []).map(i => [i.id, i]));
+  const creditsById = new Map((root.platform?.credits || []).map(c => [c.id, c]));
+  for (const a of root.platform?.creditApplications || []) {
+    if (!a.invoiceId) continue;
+    const date = platformBusinessDate(a.at);
+    if (!inMonth(date)) continue;
+    const credit = creditsById.get(a.creditId), invoice = invoicesById.get(a.invoiceId);
+    const currency = invoice?.currency || credit?.currency;
+    if (!currency || !(a.amount > 0)) continue;
+    pair(date, `贷项抵扣 ${credit?.code || a.creditId} → ${invoice?.code || a.invoiceId}`, currency, a.amount, ACCOUNTS.revenue, ACCOUNTS.receivable, credit?.code || a.id);
   }
   for (const i of root.invoices || []) {
     for (const c of i.bankCharges || []) if (!c.reversed && inMonth(mistBusinessDate(c.at))) pair(mistBusinessDate(c.at), `银行扣费 ${i.code}`, c.currency, c.amount, ACCOUNTS.fee, ACCOUNTS.receivable, i.code);
@@ -130,9 +146,12 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
     for (const v of root.payments || []) { const hit = /^冲回 (\S+)/.exec(v.ref || ''); if (hit && codes.has(hit[1])) ids.add(v.id); }
     return ids;
   })();
+  const creditRefundVouchers = new Set((root.platform?.creditApplications || []).map(a => a.paymentId).filter((id): id is string => !!id));
   for (const p of root.payments || []) if (inMonth(p.date)) {
-    const account = prepaidVouchers.has(p.id) ? ACCOUNTS.prepayment : ACCOUNTS.payable;
-    pair(p.date, `付款 ${p.payee}${p.ref ? ' ' + p.ref : ''}`, p.currency, Math.abs(p.amount), p.amount >= 0 ? account : ACCOUNTS.bank, p.amount >= 0 ? ACCOUNTS.bank : account, p.code);
+    const isCreditRefund = creditRefundVouchers.has(p.id);
+    const account = isCreditRefund ? ACCOUNTS.revenue : prepaidVouchers.has(p.id) ? ACCOUNTS.prepayment : ACCOUNTS.payable;
+    const label = isCreditRefund ? '贷项退款' : '付款';
+    pair(p.date, `${label} ${p.payee}${p.ref ? ' ' + p.ref : ''}`, p.currency, Math.abs(p.amount), p.amount >= 0 ? account : ACCOUNTS.bank, p.amount >= 0 ? ACCOUNTS.bank : account, p.code);
   }
   // 结算确认时把预付抵扣转为应付：预付不再是资产，应付减少对应金额。
   for (const st of root.payables?.settlements || []) {
@@ -144,7 +163,7 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
   // 2026-12-09 定案：供应商票据计提分录——采购借 1405 库存商品 / 1403 原材料、委外借 1408 委托加工物资，含税拆 2221.01.01 进项税，贷 2202 应付账款。
   const purchasesById = new Map((root.fulfillment?.purchases || []).map(p => [p.id, p]));
   for (const b of root.payables?.bills || []) {
-    if (b.state === 'void' || b.taxMasked) continue;
+    if (b.state === 'void' || b.taxMasked || b.opening) continue;
     const date = b.invoiceDate || platformBusinessDate(b.registeredAt);
     if (!inMonth(date)) continue;
     const totalMinor = mistMoneyMinor(b.amount);
@@ -191,7 +210,8 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
     if (expected && inMonth(c.filedAt)) cnyPair(c.filedAt, `确认应收出口退税 ${c.code} 报关单 ${c.declarationNo}`, expected, ACCOUNTS.rebateReceivable, ACCOUNTS.rebateTax, c.code);
     const approved = c.approved, cut = approved ? expected - Math.round((approved.amount || 0) * 100) : 0;
     if (approved && cut > 0 && inMonth(approved.date)) cnyPair(approved.date, `退税核准调减 ${c.code}（${approved.ref}）`, cut, ACCOUNTS.rebateTax, ACCOUNTS.rebateReceivable, c.code);
-    if (c.withdrawn && expected && inMonth(platformBusinessDate(c.withdrawn.at))) cnyPair(platformBusinessDate(c.withdrawn.at), `撤回退税申报 ${c.code}`, expected, ACCOUNTS.rebateTax, ACCOUNTS.rebateReceivable, c.code);
+    const withdrawBasis = approved ? Math.round((approved.amount || 0) * 100) : expected;
+    if (c.withdrawn && withdrawBasis > 0 && inMonth(platformBusinessDate(c.withdrawn.at))) cnyPair(platformBusinessDate(c.withdrawn.at), `撤回退税申报 ${c.code}`, withdrawBasis, ACCOUNTS.rebateTax, ACCOUNTS.rebateReceivable, c.code);
     // 2026-12-09 定案：退税少收结清差额转入 6401 主营业务成本（借 6401 / 贷 1221.01）。
     if (c.settled && !c.withdrawn && inMonth(platformBusinessDate(c.settled.at))) {
       const basis = approved ? Math.round((approved.amount || 0) * 100) : expected;

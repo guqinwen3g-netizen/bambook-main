@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { applyMistCommand, createMistState, type MistContext, type MistState } from './mistWorkspace';
-import { riskSignals, pendingEscalation, getRiskReviews, riskEffectiveLevel } from './mistRisk';
+import { riskSignals, pendingEscalation, getRiskReviews, riskEffectiveLevel, riskBusinessOwner } from './mistRisk';
 import { fabricStagedFixture } from '../mist/__tests__/fabricStaged';
 import { platformCommandPermission } from './mistPlatform';
 import { platformBusinessDate } from './mistPlatform';
@@ -353,5 +353,40 @@ describe('来源负责人按稳定账号判断，不按显示姓名', () => {
     // 负责人不变的其他修改保留原账号。
     s = run(s, { type: 'market.customer.update', payload: { id: cu.id, patch: { city: '苏州' } } }, me).state;
     expect(s.customers.find(x => x.id === cu.id)!.ownerId).toBe('id-业务甲');
+  });
+
+  it('resolves riskBusinessOwner for opening/dev/sample receivables, skips pending invoices in overdue signals, and suppresses lc-unregistered-received after honoured LC cancellation', () => {
+    const { state } = demo();
+    const cu = state.customers[0]; cu.ownerId = 'id-cust-owner';
+    state.devs.push({ id: 'dev-r', ownerId: 'id-dev-owner', owner: '开发员', customerId: cu.id } as any);
+    state.sampleRequests = [{ id: 'sr-r', requesterId: 'id-sr-owner', requester: '样品员', customerId: cu.id } as any];
+    state.invoices.push(
+      { id: 'inv-open', code: 'OPEN-1', orderId: '', order: '', customerId: cu.id, customer: cu.name, currency: 'USD', due: '2026-09-01', amount: 100, open: 100, financeStatus: 'confirmed', opening: { originalAmount: 100, note: '期初', registeredAt: '', registeredBy: '' } } as any,
+      { id: 'inv-dev', code: 'DEV-1', orderId: '', order: '', devId: 'dev-r', customerId: cu.id, customer: cu.name, currency: 'USD', due: '2026-09-01', amount: 100, open: 100, financeStatus: 'confirmed' } as any,
+      { id: 'inv-sr', code: 'SR-1', orderId: '', order: '', sampleRequestId: 'sr-r', customerId: cu.id, customer: cu.name, currency: 'USD', due: '2026-09-01', amount: 100, open: 100, financeStatus: 'confirmed' } as any,
+      { id: 'inv-pend', code: 'PEND-1', orderId: state.orders[0].id, order: state.orders[0].code, customerId: cu.id, customer: cu.name, currency: 'USD', due: '2026-09-01', amount: 100, open: 100, financeStatus: 'pending' } as any,
+    );
+    expect(riskBusinessOwner(state, 'invoice', 'inv-open')).toMatchObject({ domain: 'customers', ownerId: 'id-cust-owner' });
+    expect(riskBusinessOwner(state, 'invoice', 'inv-dev')).toMatchObject({ domain: 'customers', ownerId: 'id-dev-owner' });
+    expect(riskBusinessOwner(state, 'invoice', 'inv-sr')).toMatchObject({ domain: 'customers', ownerId: 'id-sr-owner' });
+    const sigs = riskSignals(state, '2026-10-14');
+    expect(sigs.some(x => x.key === 'invoice-overdue:inv-pend')).toBe(false);
+    expect(sigs.some(x => x.key === 'invoice-overdue:inv-open')).toBe(true);
+
+    // 已承付后注销的信用证不得误报“信用证订单未登记信用证但已收到款项”
+    const lcOrder = state.orders[0];
+    (lcOrder as any).governance = { status: 'approved', contract: { kind: 'external', paymentMethod: 'LC' } };
+    state.invoices.push({ id: 'inv-lc-paid', code: 'CI-LC', orderId: lcOrder.id, order: lcOrder.code, customerId: lcOrder.customerId, customer: lcOrder.customer, currency: 'USD', due: '2026-11-01', amount: 500, open: 0, financeStatus: 'confirmed' } as any);
+    state.allocations.push({ id: 'al-lc', invoiceId: 'inv-lc-paid', receiptId: state.receipts[0].id, amount: 500, currency: 'USD' } as any);
+    state.letterOfCredits = [{
+      id: 'lc-done', code: 'LC-DONE', lcNo: 'LC-DONE', customerId: lcOrder.customerId, customer: lcOrder.customer,
+      orderIds: [lcOrder.id], issuingBank: 'Bank', advisingBank: 'Bank', availableBy: 'sight', currency: 'USD', amount: 500,
+      tolerancePct: 0, issueDate: '2026-09-01', latestShipmentDate: '2026-10-01', expiryDate: '2026-10-30', expiryPlace: '中国',
+      presentationDays: 21, partialShipment: true, documentsRequired: 'CI',
+      presentations: [{ id: 'p-1', shipmentId: 's-1', shipmentCode: 'S-1', shipmentDate: '2026-09-20', presentedAt: '2026-09-22', amount: 500, documents: 'CI', status: 'honoured', resultDate: '2026-09-28', receiptIds: [state.receipts[0].id] }],
+      amendments: [], fileIds: [], note: '',
+      cancelled: { date: '2026-10-10', reason: '全部承付收汇后闭卷注销', at: '2026-10-10T02:00:00Z', actor: '单证' },
+    } as any];
+    expect(riskSignals(state, '2026-10-14').some(x => x.key === `lc-unregistered-received:${lcOrder.id}`)).toBe(false);
   });
 });

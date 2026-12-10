@@ -89,7 +89,23 @@ export function riskBusinessOwner(state: MistState | null, kind: RiskSourceKind,
   const customer = (customerId: string) => of(state.customers.find(c => c.id === customerId));
   switch (kind) {
     case 'order': return { ...order(id), domain: 'orders' };
-    case 'invoice': { const i = state.invoices.find(x => x.id === id); return { ...(i ? order(i.orderId) : none), domain: 'orders' }; }
+    case 'invoice': {
+      const i = state.invoices.find(x => x.id === id);
+      if (!i) return { ...none, domain: 'orders' };
+      if (i.orderId) return { ...order(i.orderId), domain: 'orders' };
+      if (i.devId) {
+        const dev = (state.devs || []).find(d => d.id === i.devId);
+        const resolved = dev?.ownerId || dev?.owner ? of(dev) : customer(mistInvoiceCustomerId(state, i) || '');
+        return { ...resolved, domain: 'customers' };
+      }
+      if (i.sampleRequestId) {
+        const req = (state.sampleRequests || []).find(r => r.id === i.sampleRequestId);
+        if (req?.orderId) return { ...order(req.orderId), domain: 'orders' };
+        if (req?.requesterId || req?.requester) return { owner: req.requester || '', ownerId: req.requesterId || '', domain: 'customers' };
+      }
+      const customerId = mistInvoiceCustomerId(state, i);
+      return { ...(customerId ? customer(customerId) : none), domain: 'customers' };
+    }
     case 'production': { const p = state.productions.find(x => x.id === id); return { ...(p ? order(p.orderId) : none), domain: 'orders' }; }
     case 'customer': return { ...customer(id), domain: 'customers' };
     case 'relation': { const r = (state.market?.relations || []).find(x => x.id === id); return { ...(r?.customerId ? customer(r.customerId) : none), domain: 'customers' }; }
@@ -114,7 +130,7 @@ export function riskSignals(state: MistState | null, day: string): RiskSignal[] 
   if (!state) return [];
   const out: RiskSignal[] = [];
   for (const i of state.invoices) {
-    if (!isActiveMistInvoice(i) || !(i.open > 0) || !i.due || i.due >= day) continue;
+    if (!isRecognizedMistInvoice(i) || !(i.open > 0) || !i.due || i.due >= day) continue;
     const late = days(i.due, day);
     out.push({ key: 'invoice-overdue:' + i.id, type: 'credit', level: late > 30 ? 'critical' : 'warning', title: `${mistInvoiceCustomerName(state, i)} 应收逾期 ${late} 天`, basis: `${i.code} 到期 ${i.due}，未收 ${i.currency} ${i.open.toFixed(2)}（原币，未换算）。`, source: { kind: 'invoice', id: i.id, label: i.code + ' · ' + i.customer }, orderId: i.orderId, since: i.due });
   }
@@ -242,7 +258,7 @@ function letterOfCreditSignals(state: MistState, day: string): RiskSignal[] {
       const left = days(day, lc.expiryDate);
       if (left <= LC_NEAR_DAYS) out.push({ key: `lc-expiring:${lc.id}`, type: 'compliance', level: 'warning', title: `信用证 ${lc.lcNo} 距有效期 ${left} 天`, basis: `有效期 ${lc.expiryDate}，可用余额 ${available}；请确认能否在有效期内完成交单。`, ...at, since: day });
       for (const shipment of state.fulfillment?.shipments || []) {
-        if (lcPresentationSourceProblem(lc, shipment)) continue;
+        if (lcPresentationSourceProblem(lc, shipment, lcs)) continue;
         const shippedOn = shipment.departedAt ? riskBusinessDay(shipment.departedAt) : '';
         if (!shippedOn) continue;
         const deadline = lcPresentationDeadline(lc, shippedOn), leftDays = days(day, deadline);
@@ -256,14 +272,14 @@ function letterOfCreditSignals(state: MistState, day: string): RiskSignal[] {
       out.push({ key: `lc-discrepant:${lc.id}:${p.id}`, type: 'compliance', level: 'warning', title: `信用证 ${lc.lcNo} 第 ${p.no} 次交单存在不符点`, basis: `${p.shipmentCode} · 交单 ${p.presentedAt} · ${p.amount.toFixed(2)} ${lc.currency}；不符点：${p.discrepancies || '未填写'}${p.autoDiscrepancies.length ? `；系统识别：${p.autoDiscrepancies.join('；')}` : ''}。等待申请人接受、更正重交或改为托收。`, ...at, since: p.resultAt || p.presentedAt });
     }
   }
-  // 合同约定信用证付款、已有核销到账，却没有任何未注销来证覆盖。
+  // 合同约定信用证付款、已有核销到账，却没有任何未注销（或曾实际承付后注销结清）来证覆盖。
   const covered = new Set<string>();
-  for (const lc of lcs) if (!lc.cancelled) for (const id of lc.orderIds) covered.add(id);
+  for (const lc of lcs) if (!lc.cancelled || lc.presentations.some(p => p.result === 'honoured')) for (const id of lc.orderIds) covered.add(id);
   for (const partial of state.partialLettersOfCredit || []) if (!partial.cancelled) for (const id of partial.orderIds) covered.add(id);
   const received = new Map<string, { orderId: string; amount: number; currency: string; invoices: Set<string>; since: string }>();
   for (const a of state.allocations) {
     const invoice = state.invoices.find(i => i.id === a.invoiceId);
-    if (!invoice || !isActiveMistInvoice(invoice) || !invoice.orderId) continue;
+    if (!invoice || !isRecognizedMistInvoice(invoice) || !invoice.orderId) continue;
     // 核销金额按发票币种记；同一订单不同币种的发票分开累计，不混算。
     const key = `${invoice.orderId}|${invoice.currency}`;
     const row = received.get(key) || { orderId: invoice.orderId, amount: 0, currency: invoice.currency, invoices: new Set<string>(), since: '' };

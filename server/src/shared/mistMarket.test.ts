@@ -1,6 +1,6 @@
 import {describe,it,expect} from 'vitest';
 import {createMistState,type MistContext,type MistState} from './mistWorkspace';
-import {createMarketState,applyMarketCommand,marketCommandPermission,marketLineAmount,marketSum,getMarketReviews,quotationVersions,type MarketState,type MarketCommand} from './mistMarket';
+import {createMarketState,applyMarketCommand,marketCommandPermission,marketCommandExtraPermissions,marketLineAmount,marketSum,getMarketReviews,quotationVersions,type MarketState,type MarketCommand} from './mistMarket';
 const setup=()=>{let n=0;const ctx:MistContext={id:()=>`m-${++n}`,now:'2026-10-13T08:00:00.000Z',actorName:'业务员',actorId:'sales',can:()=>true,members:[{id:'sales',name:'业务员',active:true,groups:['fabric','garment']}],authority:{supplier:{},businessReviewerId:'leader'}};const s=createMistState(ctx,'empty') as MistState&{market:MarketState};s.market=createMarketState(ctx,s);s.customers.push({id:'c',name:'客户',code:'C',country:'CN',city:'',industry:'',owner:'业务员',ownerId:'sales',grade:'',currency:'USD',terms:'',incoterm:'',categories:'',creditLimit:0,since:'2026-01-01'});return {ctx,s};};
 const productInput={sku:'P1',name:'面料',category:'fabric' as const,season:'AW26',supplierId:'',supplierCode:'',composition:'棉',specification:'150cm',color:'蓝',unit:'米',cost:'0.10',currency:'USD',sourceDevId:'',sourceVersionId:''};
 const quoteInput=(productId:string)=>({customerId:'c',currency:'USD',season:'AW26',validUntil:'2026-11-01',deliveryTerms:'FOB',paymentTerms:'T/T',lines:[{productId,sourceDevId:'',sourceVersionId:'',name:'面料',style:'P1',specification:'150cm',qty:'3',unit:'米',price:'0.10',cost:'0.20'}]});
@@ -260,5 +260,8 @@ describe('market history and lookbook specifications',()=>{
   s.devs.push({id:'dev-cancel',code:'DV-C',name:'取消款',style:'DC-1',customerId:'c',customer:'客户',season:'AW26',stage:0,state:'已取消',tone:'neutral',owner:'业务员',due:'2026-11-01',img:'coat',values:{initiator:'customer',requestType:'replicate',name:'取消款',customer:'c',style:'DC-1',season:'AW26',category:'大衣',kind:'new',fabric:'棉',color:'黑',target:'',sizeBase:'M',goal:'',factories:[],due:'2026-11-01',collaborators:[],sampleQuantity:1},currentVersionId:'ver-cancel',versionIds:['ver-cancel'],fileIds:[],updatedAt:ctx.now,closure:{id:'cl-1',kind:'cancelled',at:ctx.now,by:'业务员',reason:'取消'}} as never);
   s.versions.push({id:'ver-cancel',devId:'dev-cancel',label:'R1-A-1',factoryId:'f1',factory:'A厂',sample:'S1',sampleQuantity:1,size:'M',fabric:'棉',img:'coat',fileIds:[],returnedAt:ctx.now,qc:{result:'pass',reviewer:'QC',reviewedAt:ctx.now,report:'Q1',opinion:'ok',measurements:[]},confirmations:[],archivedAt:null,note:''} as never);
   expect(()=>run(s,{type:'market.quotation.save',payload:{input:{...base,lines:[{productId:'',sourceDevId:'dev-cancel',sourceVersionId:'ver-cancel',name:'取消款',style:'DC-1',specification:'',qty:'10',unit:'件',price:'20',cost:'10'}]}} as never},ctx)).toThrow(/已取消/);
+ });
+ it('requires marketing:write extra permission for market.lead.convertToCrm',()=>{
+  expect(marketCommandExtraPermissions({type:'market.lead.convertToCrm',payload:{id:'lead-1'}} as MarketCommand)).toEqual(['marketing:write']);
  });
 });

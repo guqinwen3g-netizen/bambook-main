@@ -15,4 +15,20 @@ describe('monthly finance summary', () => {
       { month: '2026-10', currency: 'USD', cashIn: 1000, cashOut: 200, net: 800, rebate: 0, fx: 0, expense: 0 },
     ]);
   });
+
+  it('reports active FX settlement transfers separately without changing cashIn/cashOut/net', () => {
+    const s = {
+      receipts: [{ date: '2026-10-03', currency: 'USD', amount: 10000 }],
+      payments: [],
+      fxRecords: [
+        { kind: 'settlement', date: '2026-10-12', currency: 'USD', amount: 4000, localCurrency: 'CNY', localAmount: 28400 },
+        { kind: 'settlement', date: '2026-10-15', currency: 'USD', amount: 1000, localCurrency: 'CNY', localAmount: 7100, reversed: { at: '2026-10-16', actor: '林舒', reason: '错录' } },
+        { kind: 'lock', date: '2026-10-10', currency: 'USD', amount: 5000, localCurrency: 'CNY', localAmount: 35500 },
+      ],
+    } as never;
+    expect(monthlyFinanceSummary(s, '2026-10-01', '2026-10-31')).toEqual([
+      { month: '2026-10', currency: 'CNY', cashIn: 0, cashOut: 0, net: 0, fxTransferIn: 28400, rebate: 0, fx: 0, expense: 0 },
+      { month: '2026-10', currency: 'USD', cashIn: 10000, cashOut: 0, net: 10000, fxTransferOut: 4000, rebate: 0, fx: 0, expense: 0 },
+    ]);
+  });
 });

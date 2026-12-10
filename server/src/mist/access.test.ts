@@ -172,3 +172,29 @@ it('keeps new unlinked assistant drafts on the author account without rewriting 
   expect(projectState(state, actor([], 'author'), empty).state.platform.assistantDrafts).toEqual([]);
   expect(state).toEqual(before);
 });
+
+it('isolates personal tasks to the assigned owner even for privileged roles and gates customerStatement/letterOfCredit events', () => {
+  const state = empty();
+  state.tasks = [
+    { id: 't-personal-mine', kind: 'personal', title: '我的个人备忘', assigneeIds: ['alice'], status: 'todo' },
+    { id: 't-personal-other', kind: 'personal', title: '他人隐私待办', assigneeIds: ['bob'], status: 'todo' },
+    { id: 't-personal-unassigned', kind: 'personal', title: '无指派个人待办', assigneeIds: [], status: 'todo' },
+    { id: 't-biz', kind: 'approval', title: '业务待办', assigneeIds: ['bob'], status: 'todo' },
+  ] as any;
+  state.events = [
+    { id: 'e-stmt', entityType: 'customerStatement', entityId: 'stmt-1', text: '客户对账单已签发' },
+    { id: 'e-lc', entityType: 'letterOfCredit', entityId: 'lc-1', text: '信用证已登记' },
+  ] as any;
+  const before = structuredClone(state);
+  const aliceAdmin = projectState(state, actor(['*'], 'alice'), empty, 'owner').state;
+  expect(aliceAdmin.tasks.map((t: any) => t.id)).toEqual(['t-personal-mine', 't-biz']);
+  const bobSales = projectState(state, actor(['orders:read'], 'bob'), empty, 'sales', { actorId: 'bob', userIds: ['bob'], teamIds: [] }).state;
+  expect(bobSales.tasks.map((t: any) => t.id)).toEqual(['t-personal-other', 't-biz']);
+  const invReader = projectState(state, actor(['invoices:read'], 'fin'), empty).state;
+  expect(invReader.events.map((e: any) => e.id)).toEqual(['e-stmt']);
+  const customsReader = projectState(state, actor(['customs:read'], 'doc'), empty).state;
+  expect(customsReader.events.map((e: any) => e.id)).toEqual(['e-lc']);
+  const orderOnly = projectState(state, actor(['orders:read'], 'ops'), empty).state;
+  expect(orderOnly.events).toEqual([]);
+  expect(state).toEqual(before);
+});

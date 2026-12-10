@@ -468,18 +468,36 @@ export function prepaymentHeldMinor(root: Root, payment: SupplierPayment) { retu
 export function payablesFxPositions(root: Root, asOf: string): Array<{ kind: 'payable' | 'supplierUnapplied'; refId: string; ref: string; currency: string; amount: number }> {
   const s = read(root), out: Array<{ kind: 'payable' | 'supplierUnapplied'; refId: string; ref: string; currency: string; amount: number }> = [];
   const paidOn = new Map(s.payments.map(p => [p.id, p.date])), day = (v: string) => (v || '').slice(0, 10);
+  const billDate = new Map(s.bills.map(b => [b.id, day(b.invoiceDate) || platformBusinessDate(b.registeredAt)]));
+  const paymentRevDay = new Map<string, string>(), allocRevDay = new Map<string, string>();
+  for (const r of s.reversals) {
+    const revDay = platformBusinessDate(r.at);
+    if (r.kind === 'payment') paymentRevDay.set(r.targetId, revDay);
+    else if (r.kind === 'allocation') allocRevDay.set(r.targetId, revDay);
+  }
+  const paymentReversedAsOf = (paymentId: string) => { const rev = paymentRevDay.get(paymentId); return !!rev && rev <= asOf; };
+  const effectiveAllocations = s.allocations.filter(a => {
+    const rev = allocRevDay.get(a.id);
+    if (rev && rev <= asOf) return false;
+    if (paymentReversedAsOf(a.supplierPaymentId)) return false;
+    const pDay = paidOn.get(a.supplierPaymentId) || '9999';
+    if (pDay > asOf) return false;
+    if (a.at && platformBusinessDate(a.at) > asOf) return false;
+    const bDay = billDate.get(a.billId) || '';
+    return !bDay || bDay <= asOf;
+  });
   for (const b of s.bills) {
-    if (b.state !== 'open' || (day(b.invoiceDate) || platformBusinessDate(b.registeredAt)) > asOf) continue;
+    if (b.state !== 'open' || (billDate.get(b.id) || '') > asOf) continue;
     const sids = [...new Set(b.lines.map(l => l.settlementId).filter(Boolean) as string[])];
-    const paid = activeAllocations(root).filter(a => a.billId === b.id && (paidOn.get(a.supplierPaymentId) || '9999') <= asOf).reduce((n, a) => n + mistMoneyMinor(a.amount), 0);
+    const paid = effectiveAllocations.filter(a => a.billId === b.id).reduce((n, a) => n + mistMoneyMinor(a.amount), 0);
     const credit = sids.reduce((n, id) => n + (settlementCreditsMinor(root, id, asOf).get(b.id) || 0) + (settlementAdvanceCreditsMinor(root, id, asOf).get(b.id) || 0), 0);
     const deducted = activeDeductions(root).filter(d => d.billId === b.id && platformBusinessDate(d.at) <= asOf).reduce((n, d) => n + mistMoneyMinor(d.amount), 0);
     const open = Math.max(0, mistMoneyMinor(b.amount) - paid - credit - deducted);
     if (open) out.push({ kind: 'payable', refId: b.id, ref: `${b.code} · ${b.supplier}`, currency: (b.currency || '').toUpperCase(), amount: -open / 100 });
   }
   for (const p of s.payments) {
-    if (p.date > asOf || paymentReversed(root, p.id) || p.purpose === 'prepayment' || p.purpose === 'settlement') continue;
-    const left = mistMoneyMinor(p.amount) - activeAllocations(root).filter(a => a.supplierPaymentId === p.id).reduce((n, a) => n + mistMoneyMinor(a.amount), 0);
+    if (p.date > asOf || paymentReversedAsOf(p.id) || p.purpose === 'prepayment' || p.purpose === 'settlement') continue;
+    const left = Math.max(0, mistMoneyMinor(p.amount) - effectiveAllocations.filter(a => a.supplierPaymentId === p.id).reduce((n, a) => n + mistMoneyMinor(a.amount), 0));
     if (left > 0) out.push({ kind: 'supplierUnapplied', refId: p.id, ref: `${p.code} · ${p.supplier}`, currency: (p.currency || '').toUpperCase(), amount: left / 100 });
   }
   return out;
