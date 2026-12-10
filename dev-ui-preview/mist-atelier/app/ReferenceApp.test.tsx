@@ -428,6 +428,38 @@ describe('one Mist entry with real authentication and workspace state', () => {
     expect(host!.querySelector('.mist-notice-toast')).toBeNull();
   });
 
+  it('does not overlap shell collapse and toast dismiss icons when a notification toast pops up', async () => {
+    await signIn('staff-a', ['products:read', 'orders:read', 'crm:read', 'ai:chat']); const ctx = currentContext();
+    await mount(); await waitFor(() => expect(probes.home).toHaveBeenCalled());
+    // Push a fresh Agent failure notice with no shell banners
+    ctx.state = { ...ctx.state!, notifications: [{ id: 'agent-fail-1', title: 'Agent 执行失败', detail: '网络超时', at: '2026-10-13T03:10:00Z', readAt: null, target: { view: 'assistant', id: 'task-1', section: 'tasks' } }] };
+    await act(async () => publish());
+    const region = getByRole(host!, 'region', { name: '系统状态' });
+    expect(region.querySelector('.mist-notice-toast')?.textContent).toContain('Agent 执行失败');
+    // Must render only the toast dismiss button, never an overlapping shell collapse icon
+    expect(region.querySelectorAll('.mist-shell-notices-close')).toHaveLength(0);
+    expect(region.querySelectorAll('.mist-notice-toast-x')).toHaveLength(1);
+    expect(queryByRole(region, 'button', { name: '收起' })).toBeNull();
+    await click(getByRole(region, 'button', { name: '关闭' }));
+    expect(host!.querySelector('.mist-notice-toast')).toBeNull();
+
+    // When both a shell banner and a toast exist, collapse stays on the banner while toast keeps its own dismiss button
+    ctx.error = '本次读取失败';
+    ctx.state = { ...ctx.state!, notifications: [{ id: 'agent-fail-2', title: 'Agent 执行失败', detail: '再次超时', at: '2026-10-13T03:12:00Z', readAt: null, target: { view: 'assistant', id: 'task-2', section: 'tasks' } }, ...ctx.state!.notifications] };
+    await act(async () => publish());
+    const bothRegion = getByRole(host!, 'region', { name: '系统状态' });
+    const noticeCards = Array.from(bothRegion.querySelectorAll<HTMLElement>(':scope > .mist-shell-notice'));
+    expect(noticeCards).toHaveLength(2);
+    expect(noticeCards[0].querySelector('.mist-shell-notices-close')).not.toBeNull();
+    expect(noticeCards[0].querySelector('.mist-notice-toast-x')).toBeNull();
+    expect(noticeCards[1].querySelector('.mist-shell-notices-close')).toBeNull();
+    expect(noticeCards[1].querySelector('.mist-notice-toast-x')).not.toBeNull();
+    await click(getByRole(bothRegion, 'button', { name: '收起' }));
+    const afterCollapse = getByRole(host!, 'region', { name: '系统状态' });
+    expect(afterCollapse.querySelectorAll('.mist-shell-notices-close')).toHaveLength(0);
+    expect(afterCollapse.querySelectorAll('.mist-notice-toast-x')).toHaveLength(1);
+  });
+
   it('marks a notification read before following its precise target and keeps the drawer on rejection', async () => {
     await signIn(); const ctx = currentContext();
     ctx.state!.notifications.push({ id: 'notice-a', title: '审核完成', detail: '指定版本可以继续', at: '2026-10-13', readAt: null, target: { view: 'orders/detail', id: 'order-staff-a', orderLineId: 'line-a', productionId: 'production-a', customerId: 'customer-staff-a' } });

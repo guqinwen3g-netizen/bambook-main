@@ -451,3 +451,32 @@ it('defaults shipping sample quantity basis radio to independent and allows swit
  await act(async()=>getByRole(host,'button',{name:'登记样品',exact:true}).click());
  expect(store.run).toHaveBeenCalledWith({type:'fulfillment.samples.create',payload:expect.objectContaining({role:'shipping',shipmentId:'basis-ship',shippingQuantityBasisKind:'included'})});
 });
+
+it('shows branch actual sizes as quick chips with default qty 1 and validates step 2 immediately on Next',async()=>{
+ const s=store.state!;
+ s.orders.push({id:'sz-ord',code:'SO-SZ',type:'garment'} as any);
+ s.orderLines.push({id:'sz-line',orderId:'sz-ord',name:'风衣',style:'TR-1',qty:60,unit:'件',price:120,img:'coat',made:60,qc:60});
+ s.productions.push({id:'sz-prod',orderId:'sz-ord',lineId:'sz-line',order:'SO-SZ',code:'PROD-SZ',name:'风衣',factory:'制衣厂',qty:60,pct:100,col:'done',img:'coat',due:'2026-12-01'});
+ s.fulfillment.productionFacts.push({productionId:'sz-prod',revision:1,sizes:[{size:'S',quantity:20},{size:'M',quantity:20},{size:'L',quantity:20}]});
+ s.fulfillment.shipments.push({id:'sz-ship',code:'SHP-SZ',domain:'garment',state:'preparing',customerId:'buyer',lines:[{orderId:'sz-ord',lineId:'sz-line',productionId:'sz-prod',quantity:60}]} as any);
+ render(undefined,{section:'shipment:sz-ship'});
+ await act(async()=>getAllByRole(host,'button',{name:'新建样品',exact:true})[0].click());
+ await act(async()=>getByRole(host,'button',{name:'下一步',exact:true}).click());
+ expect(getByRole(host,'button',{name:'+ S',exact:true})).toBeTruthy();
+ expect(getByRole(host,'button',{name:'+ M',exact:true})).toBeTruthy();
+ expect(getByRole(host,'button',{name:'+ L',exact:true})).toBeTruthy();
+ expect(queryByRole(host,'button',{name:'+ 均码 F'})).toBeNull();
+ // Manual row with empty quantity is rejected immediately on Step 2 Next
+ await act(async()=>getByRole(host,'button',{name:'添加尺码',exact:true}).click());
+ await act(async()=>getByRole(host,'button',{name:'下一步',exact:true}).click());
+ expect(host.textContent).toContain('尺码与件数请逐行填写');
+ expect(host.textContent).toContain('形态与数量');
+ // Clicking quick chip + S fills quantity 1 for existing empty row, and + M adds M:1
+ await act(async()=>getByRole(host,'button',{name:'+ S',exact:true}).click());
+ await act(async()=>getByRole(host,'button',{name:'+ M',exact:true}).click());
+ await act(async()=>getByRole(host,'button',{name:'下一步',exact:true}).click());
+ expect(host.textContent).toContain('规格与位置');
+ await act(async()=>getByRole(host,'button',{name:'下一步',exact:true}).click());
+ await act(async()=>getByRole(host,'button',{name:'登记样品',exact:true}).click());
+ expect(store.run).toHaveBeenCalledWith({type:'fulfillment.samples.create',payload:expect.objectContaining({quantity:2,role:'shipping',shipmentId:'sz-ship',sizeQuantities:[{size:'S',quantity:1},{size:'M',quantity:1}]})});
+});

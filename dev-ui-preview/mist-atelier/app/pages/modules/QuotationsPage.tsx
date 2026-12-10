@@ -3,7 +3,7 @@ import {businessNow} from '../../runtime/businessClock';
 /** 报价管理：成衣 / 面料两个板块分开；阶段流水线 + 报价单详情（版本链、审批、发送与客户反馈、转订单）。所有对外事实都登记真实依据。 */
 import React from 'react';
 import { Ban, Building2, CheckCircle2, CopyPlus, Download, FileText, Printer, Pencil, Plus, SearchX, Send, ShoppingBag, ThumbsDown, ThumbsUp, TimerOff, Undo2 } from 'lucide-react';
-import { Banner, Button, Card, Checklist, DataTable, Dropdown, EmptyState, Facts, MistPage, Mono, ObjectCell, PageHeader, Pill, Pipeline, SearchField, Tabs, Timeline, Toolbar, type Column, type Tone, TextLink } from '../../../../../components/mist';
+import { Banner, Button, Card, Checkbox, Checklist, DataTable, Dialog, Dropdown, EmptyState, Facts, Field, FormGrid, MistPage, Mono, ObjectCell, PageHeader, Pill, Pipeline, SearchField, Select, Tabs, TextInput, Timeline, Toolbar, UploadZone, useToast, type Column, type Tone, TextLink } from '../../../../../components/mist';
 import type { MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { developmentDomain } from '../../../../../server/src/shared/mistDevelopmentDomain';
 import { marketBusinessDate, quotationConversionBlockerText, quotationConversionBlockers, quotationNeedsApproval, quoteLineFamily, quotationVersions, type MarketQuotation } from '../../../../../server/src/shared/mistMarket';
@@ -25,6 +25,9 @@ import { FileName, PreviewButton } from '../../runtime/files';
 import { businessWhen } from './pageKit';
 import { FailureNotice } from '../../runtime/FailureNotice';
 import { LinkedEmailsBlock } from './LinkedEmailsBlock';
+import { OptionInput } from '../OptionInput';
+import { ConfirmationEmailPicker } from '../ConfirmationEmailPicker';
+import { seasonOptions, splitIncoterm } from '../../runtime/tradeOptions';
 
 /** 报价金额是十进制字符串；只在显示时加千分位，导出与计算仍用原值。 */
 const quoteMoney = (value: string) => { const n = Number(value); return value && Number.isFinite(n) ? n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : value; };
@@ -80,11 +83,11 @@ export type QuotationWorkbenchProps = {
 };
 
 export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, history }: QuotationWorkbenchProps) {
-  const { state, run, error, refresh, loading, saving, pending, downloadFile, fileUrl, workspace: activeWorkspace } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav();
+  const { state, run, error, refresh, loading, saving, pending, uploadFile, downloadFile, fileUrl, workspace: activeWorkspace } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), toast = useToast();
   const members = workspaceMembers(activeWorkspace, state, session.user);
   const [domainChoice, setDomainChoice] = React.useState<QuoteDomain | null>(null), [stageFilter, setStageFilter] = React.useState<StageFilter>('all'), [flagFilter, setFlagFilter] = React.useState<FlagFilter>('all'), [query, setQuery] = React.useState('');
   const [picked, setPicked] = React.useState<string | null>(route.id || null), [drawer, setDrawer] = React.useState(!!route.id);
-  const [dialog, setDialog] = useRouteDraft<ModuleEditorSpec | null>(null), [failure, setFailure] = useRouteDraft('');
+  const [dialog, setDialog] = useRouteDraft<ModuleEditorSpec | null>(null), [convertTarget, setConvertTarget] = useRouteDraft<MarketQuotation | null>(null), [failure, setFailure] = useRouteDraft('');
   const full = useListDetailRoute();
   React.useEffect(() => { if (route.id) { setPicked(route.id); setDomainChoice(null); } }, [route.id]);
   const day = marketBusinessDate(businessNow());
@@ -135,20 +138,7 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
     });
   };
   const checkedLines = (v: Record<string, unknown>) => Object.keys(v).filter(k => k.startsWith('line:') && v[k]).map(k => k.slice(5));
-  const convertSpec = (q: MarketQuotation): ModuleEditorSpec => {
-    const choices = lineChoices(q), domain = domainOf(q);
-    return {
-      title: `从 ${q.code} 创建订单`, submitLabel: '创建订单草稿',
-      initialValues: { type: domain, due: '', ownerId: defaultMemberId(members, session.user?.id), ...Object.fromEntries(choices.map(c => ['line:' + c.line.id, !c.blocked && (!c.family || c.family === domain)])) },
-      fields: [
-        ...choices.map(c => ({ key: 'line:' + c.line.id, label: `${c.blocked ? '暂不能转' : '转入'}：${c.line.name} · ${c.line.qty} ${c.line.unit} × ${c.line.price}`, type: 'checkbox' as const, readonly: !!c.blocked, hint: c.blocked || undefined })),
-        { key: 'type', label: '订单类型', type: 'select', required: true, options: [{ value: 'garment', label: '成衣订单' }, { value: 'fabric', label: '面料订单' }] },
-        { key: 'due', label: '本次订单交期', type: 'date', required: true },
-        { key: 'ownerId', label: '业务负责人', type: 'select', required: true, options: memberSelectOptions(members) },
-      ],
-      submit: async v => { const lineIds = checkedLines(v); if (!lineIds.length) throw new Error('请至少勾选一个条目'); const r = await run({ type: 'market.quotation.convert', payload: { id: q.id, type: v.type as QuoteDomain, due: String(v.due ?? ''), ownerId: String(v.ownerId ?? ''), lineIds } }); go('orders/detail', String((r.result as { orderId?: string }).orderId)); },
-    };
-  };
+  const convertDialog = <QuotationConvertDialog quotation={convertTarget} state={state} members={members} defaultOwnerId={defaultMemberId(members, session.user?.id)} domainOf={domainOf} lineChoices={lineChoices} locked={locked} uploadFile={uploadFile} onClose={() => setConvertTarget(null)} onSubmit={async payload => { const r = await run({ type: 'market.quotation.convert', payload }); setConvertTarget(null); toast('订单草稿已创建'); go('orders/detail', String((r.result as { orderId?: string }).orderId)); }} />;
   const skipSpec = (q: MarketQuotation): ModuleEditorSpec => ({
     title: `${q.code} 条目标记不再转`, submitLabel: '标记不再转',
     description: '标记后这些条目不能再转单。',
@@ -188,7 +178,7 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
   const detail = selected && state
     ? <QuotationDetail q={selected} state={state} canMaintainCompany={activeWorkspace?.access?.canManageCompany ?? activeWorkspace?.access?.role !== 'member'} all={all} day={day} me={me} can={can} canOrder={canOrder} canApprove={canApprove} locked={locked} customer={customerName(selected.customerId)}
         onEdit={() => onEdit(selected)} onRevise={() => onRevise(selected)} onSubmit={() => void act(() => run({ type: 'market.quotation.submit', payload: { id: selected.id } }))}
-        onDecide={d => setDialog(decideSpec(selected, d))} onVoid={() => setDialog({ title: '作废报价草稿', submitLabel: '确认作废', fields: [{ key: 'reason', label: '作废原因', type: 'textarea', required: true }], initialValues: { reason: '' }, submit: values => run({ type: 'market.quotation.void', payload: { id: selected.id, reason: String(values.reason || '').trim() } }) })} onStatus={s => setDialog(evidenceSpec(selected, s))} onConvert={() => setDialog(convertSpec(selected))} onSkip={() => setDialog(skipSpec(selected))} onDocument={draft => generateDocument(selected, draft)} onDownloadDocument={downloadDocument} onPrintDocument={printDocument}
+        onDecide={d => setDialog(decideSpec(selected, d))} onVoid={() => setDialog({ title: '作废报价草稿', submitLabel: '确认作废', fields: [{ key: 'reason', label: '作废原因', type: 'textarea', required: true }], initialValues: { reason: '' }, submit: values => run({ type: 'market.quotation.void', payload: { id: selected.id, reason: String(values.reason || '').trim() } }) })} onStatus={s => setDialog(evidenceSpec(selected, s))} onConvert={() => setConvertTarget(selected)} onSkip={() => setDialog(skipSpec(selected))} onDocument={draft => generateDocument(selected, draft)} onDownloadDocument={downloadDocument} onPrintDocument={printDocument}
         onExport={() => exportQuote(selected)} onOpen={(view, id, extra) => go(view, id, extra)} attachments={attachments(selected, !can || selected.status !== 'Draft' || selected.approval?.status === 'pending')} history={history(selected.id)} />
     : <EmptyState icon={FileText} title={uiText("报价单详情")} description={uiText("从左侧列表选择一份报价，查看条目、版本、审批与客户反馈。")} compact />;
   const summary = selected ? (() => {
@@ -199,7 +189,7 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
       extra: flags.length ? <div className="mist-row" style={{ flexWrap: 'wrap' }}>{flags.map(f => <Pill key={f.key} tone={f.tone}>{uiText(f.label)}</Pill>)}</div> : undefined }} />;
   })() : null;
   if(!state)return <MistPage><PageHeader eyebrow={uiText('订单履约 · 报价')} title={uiText('报价管理')} actions={<><Button icon={Download} disabled>{uiText('导出')}</Button>{can&&<Button variant="primary" icon={Plus} disabled>{uiText('新建报价')}</Button>}</>}/><Card><EmptyState title={uiText(loading?'正在读取报价资料':'报价资料未读取')}/></Card></MistPage>;
-  if (full.active && selected && state) return <ListDetailPage backLabel="报价管理" onBack={full.back} after={<ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />}>{(error || failure) && <FailureNotice title={"报价操作未完成"} detail={failure || error} />}{detail}</ListDetailPage>;
+  if (full.active && selected && state) return <ListDetailPage backLabel="报价管理" onBack={full.back} after={<><ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />{convertDialog}</>}>{(error || failure) && <FailureNotice title={"报价操作未完成"} detail={failure || error} />}{detail}</ListDetailPage>;
   return <MistPage>
     <PageHeader eyebrow={uiText("订单履约 · 报价")} title={uiText("报价管理")}
       actions={<>
@@ -227,7 +217,188 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
       list={<Card><DataTable ariaLabel={ui`${domain === 'fabric' ? '面料' : '成衣'}报价列表`} loading={loading} rows={rows} rowKey={q => q.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} /></Card>}
       detail={detail} summary={summary} />
     <ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />
+    {convertDialog}
   </MistPage>;
+}
+
+/** 报价转订单弹窗：除条目与交期外，支持可选贸易类型、季节、PO 号、PO 原件与已同步确认邮件，转出后即可直接提审。 */
+function QuotationConvertDialog({
+  quotation,
+  state,
+  members,
+  defaultOwnerId,
+  domainOf,
+  lineChoices,
+  locked,
+  uploadFile,
+  onClose,
+  onSubmit,
+}: {
+  quotation: MarketQuotation | null;
+  state: MistState | null;
+  members: ReturnType<typeof workspaceMembers>;
+  defaultOwnerId: string;
+  domainOf: (q: MarketQuotation) => QuoteDomain;
+  lineChoices: (q: MarketQuotation) => Array<{ line: MarketQuotation['lines'][number]; family: QuoteDomain | undefined; blocked: string }>;
+  locked: boolean;
+  uploadFile: (file: File) => Promise<{ id: string }>;
+  onClose: () => void;
+  onSubmit: (payload: {
+    id: string;
+    type: QuoteDomain;
+    due: string;
+    ownerId: string;
+    lineIds: string[];
+    season?: string;
+    tradeScope?: 'export' | 'domestic';
+    poNumber?: string;
+    confirmationFileIds?: string[];
+    confirmationEmailIds?: string[];
+  }) => Promise<void>;
+}) {
+  const choices = React.useMemo(() => (quotation ? lineChoices(quotation) : []), [quotation, state]);
+  const [selectedLines, setSelectedLines] = React.useState<Record<string, boolean>>({});
+  const [type, setType] = React.useState<QuoteDomain>('garment');
+  const [tradeScope, setTradeScope] = React.useState<'export' | 'domestic'>('export');
+  const [season, setSeason] = React.useState('');
+  const [due, setDue] = React.useState('');
+  const [ownerId, setOwnerId] = React.useState(defaultOwnerId);
+  const [poNumber, setPoNumber] = React.useState('');
+  const [confirmationFileIds, setConfirmationFileIds] = React.useState<string[]>([]);
+  const [confirmationEmailIds, setConfirmationEmailIds] = React.useState<string[]>([]);
+  const [busy, setBusy] = React.useState(false);
+  const [uploading, setUploading] = React.useState(false);
+  const [error, setError] = React.useState('');
+
+  React.useEffect(() => {
+    if (!quotation) return;
+    const initialDomain = domainOf(quotation);
+    const initialChoices = lineChoices(quotation);
+    setSelectedLines(Object.fromEntries(initialChoices.map(c => [c.line.id, !c.blocked && (!c.family || c.family === initialDomain)])));
+    setType(initialDomain);
+    const suggestDomestic = quotation.currency.trim().toUpperCase() === 'CNY' && !splitIncoterm(quotation.deliveryTerms || '').code;
+    setTradeScope(suggestDomestic ? 'domestic' : 'export');
+    setSeason(quotation.season || '');
+    setDue('');
+    setOwnerId(defaultOwnerId);
+    setPoNumber('');
+    setConfirmationFileIds([]);
+    setConfirmationEmailIds([]);
+    setBusy(false);
+    setUploading(false);
+    setError('');
+  }, [quotation?.id]);
+
+  const disabled = busy || uploading || locked;
+  const handleUpload = async (files: File[]) => {
+    if (disabled || !files.length) return;
+    setUploading(true);
+    setError('');
+    try {
+      const next = [...confirmationFileIds];
+      for (const file of files) {
+        const stored = await uploadFile(file);
+        if (!next.includes(stored.id)) next.push(stored.id);
+      }
+      setConfirmationFileIds(next);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'PO 原件上传未完成');
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleSubmit = async () => {
+    if (!quotation || disabled) return;
+    const lineIds = choices.filter(c => !c.blocked && selectedLines[c.line.id]).map(c => c.line.id);
+    if (!lineIds.length) { setError('请至少勾选一个条目'); return; }
+    if (!due.trim()) { setError('请填写本次订单交期'); return; }
+    if (!ownerId.trim()) { setError('请选择业务负责人'); return; }
+    setBusy(true);
+    setError('');
+    try {
+      await onSubmit({
+        id: quotation.id,
+        type,
+        due: due.trim(),
+        ownerId: ownerId.trim(),
+        lineIds,
+        ...(season.trim() ? { season: season.trim() } : {}),
+        ...(tradeScope === 'domestic' ? { tradeScope: 'domestic' as const } : {}),
+        ...(poNumber.trim() ? { poNumber: poNumber.trim() } : {}),
+        ...(confirmationFileIds.length ? { confirmationFileIds } : {}),
+        ...(confirmationEmailIds.length ? { confirmationEmailIds } : {}),
+      });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '订单草稿未创建，请重试');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog
+      open={!!quotation}
+      title={uiText(quotation ? `从 ${quotation.code} 创建订单` : '创建订单')}
+      onClose={() => { if (!busy && !uploading) onClose(); }}
+      width={760}
+      footer={<>
+        <Button disabled={busy || uploading} onClick={onClose}>{uiText('取消')}</Button>
+        <Button variant="primary" loading={busy} disabled={disabled} onClick={() => void handleSubmit()}>{uiText('创建订单草稿')}</Button>
+      </>}
+    >
+      {error && <Banner tone="bad" title={uiText('未能创建订单')}>{uiText(error)}</Banner>}
+      <FormGrid>
+        {choices.map(c => (
+          <Field key={c.line.id} label={undefined} hint={uiText(c.blocked || undefined)} full>
+            <Checkbox
+              label={uiText(`${c.blocked ? '暂不能转' : '转入'}：${c.line.name} · ${c.line.qty} ${c.line.unit} × ${c.line.price}`)}
+              checked={!!selectedLines[c.line.id]}
+              disabled={disabled || !!c.blocked}
+              onChange={checked => setSelectedLines(prev => ({ ...prev, [c.line.id]: checked }))}
+            />
+          </Field>
+        ))}
+        <Field label={uiText('订单类型')} required>
+          <Select aria-label={uiText('订单类型')} value={type} disabled={disabled} options={[{ value: 'garment', label: '成衣订单' }, { value: 'fabric', label: '面料订单' }]} onChange={e => setType(e.target.value as QuoteDomain)} />
+        </Field>
+        <Field label={uiText('贸易类型')}>
+          <Select aria-label={uiText('贸易类型')} value={tradeScope} disabled={disabled} options={[{ value: 'export', label: '外贸出口' }, { value: 'domestic', label: '国内贸易（内销）' }]} onChange={e => setTradeScope(e.target.value as 'export' | 'domestic')} />
+        </Field>
+        <Field label={uiText('本次订单交期')} required>
+          <TextInput aria-label={uiText('本次订单交期')} type="date" value={due} disabled={disabled} onChange={e => setDue(e.target.value)} />
+        </Field>
+        <Field label={uiText('业务负责人')} required>
+          <Select aria-label={uiText('业务负责人')} value={ownerId} disabled={disabled} options={memberSelectOptions(members)} onChange={e => setOwnerId(e.target.value)} />
+        </Field>
+        <Field label={uiText('季节')}>
+          <OptionInput ariaLabel="季节" options={seasonOptions(businessNow().getFullYear(), state?.market?.seasons)} value={season} disabled={disabled} onChange={setSeason} />
+        </Field>
+        <Field label={uiText('PO / 合同号')}>
+          <TextInput aria-label={uiText('PO / 合同号')} value={poNumber} disabled={disabled} onChange={e => setPoNumber(e.target.value)} />
+        </Field>
+        <Field label={uiText('客户 PO 原件')} group full>
+          <div className="mist-col" style={{ gap: 8 }}>
+            {!disabled && <UploadZone title={uiText('上传客户 PO 原件')} onFiles={files => void handleUpload(files)} />}
+            {uploading && <span className="mist-note">{uiText('上传中…')}</span>}
+            {confirmationFileIds.map(id => {
+              const file = state?.files.find(f => f.id === id);
+              return (
+                <div key={id} className="mist-row" style={{ gap: 8 }}>
+                  {file ? <FileName file={file} /> : <span>{uiText('附件已上传')}</span>}
+                  <span className="mist-spacer" />
+                  {!disabled && <Button size="sm" variant="quiet" onClick={() => setConfirmationFileIds(ids => ids.filter(item => item !== id))}>{uiText('移除')}</Button>}
+                </div>
+              );
+            })}
+          </div>
+        </Field>
+        <Field label={uiText('确认邮件')} group full>
+          <ConfirmationEmailPicker state={state} customerId={quotation?.customerId} value={confirmationEmailIds} disabled={disabled} onChange={setConfirmationEmailIds} />
+        </Field>
+      </FormGrid>
+    </Dialog>
+  );
 }
 
 function QuotationDetail({ q, state, canMaintainCompany, all, day, me, can, canOrder, canApprove, locked, customer, onEdit, onRevise, onSubmit, onDecide, onVoid, onStatus, onConvert, onSkip, onDocument, onDownloadDocument, onPrintDocument, onExport, onOpen, attachments, history }: {

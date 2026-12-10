@@ -262,7 +262,7 @@ it('distinguishes the published rebate rate from a lower input VAT ceiling',asyn
  st.payables!.bills.push({invoiceType:'vat-special',id:'low-bill',code:'AP-LOW',supplierId:'sup',supplier:'嘉兴制衣',invoiceNo:'LOW-3',invoiceDate:'2026-10-10',currency:'CNY',amount:10300,taxAmount:300,taxRate:'3%',lines:[{purchaseId:'low-po',amount:10300}],terms:[],due:'2026-11-10',dueBasis:'月结',fileIds:['low-vat'],note:'',state:'open',registeredAt:'2026-10-10T00:00:00Z',registeredBy:'财务'} as any);
  st.exportRebate={rates:[{id:'low-policy',code:'RR-LOW',hsCode:'6202200000',rate:'13',effectiveFrom:'2020-03-20',basis:'文库',createdAt:'2026-10-01T00:00:00Z',actor:'财务'}],claims:[]};
  render();await click(getByRole(host,'tab',{name:/退税/}));const table=getByRole(host,'table',{name:'退税资料核对'});expect(table.textContent).toContain('预计 300.00 CNY');await click(Array.from(table.querySelectorAll('[role="row"]')).find(r=>r.textContent?.includes('D-low-rate')) as HTMLElement);
- const detail=host.querySelector('[data-customs-detail="cus-low-rate"]') as HTMLElement;expect(detail.textContent).toContain('文库退税率');const bills=getByRole(detail,'table',{name:'CUS-LOW-RATE 可配专票'});expect(bills.textContent).toContain('对应进项税额');expect(bills.textContent).toContain('进项封顶');expect(bills.textContent).not.toContain('1,300.00');expect(store.run).not.toHaveBeenCalled();
+ const detail=host.querySelector('[data-customs-detail="cus-low-rate"]') as HTMLElement;expect(detail.textContent).toContain('适用退税率');expect(detail.textContent).not.toContain('文库退税率');const bills=getByRole(detail,'table',{name:'CUS-LOW-RATE 可配专票'});expect(bills.textContent).toContain('对应进项税额');expect(bills.textContent).toContain('进项封顶');expect(bills.textContent).not.toContain('1,300.00');expect(store.run).not.toHaveBeenCalled();
 });
 
 it('computes the rebate per declaration item HS once items exist, and blocks filing until every item has a rate',async()=>{
@@ -496,4 +496,22 @@ it('excludes domestic trade shipments from pending customs, declaration list, an
   await click(getByRole(host, 'tab', { name: /退税/ }));
   expect(host.textContent).not.toContain('D-DOM-HIDDEN');
   expect(host.textContent).not.toContain('缺退税率');
+});
+
+it('keeps 18-digit declaration numbers unwrapped and hides secondary columns on mobile to avoid vertical breaks', () => {
+  const st = store.state!, f = st.fulfillment;
+  f.shipments.push(shipment('mob', { code: 'SHP-2612-002' }));
+  f.customs.push(customs('mob', 'cleared', { declarationNo: '222920260000123456' }));
+  render();
+  const table = getByRole(host, 'table', { name: '报关列表' });
+  const row = Array.from(table.querySelectorAll('[role="row"]')).find(r => r.textContent?.includes('222920260000123456')) as HTMLElement;
+  expect(row).toBeTruthy();
+  const cells = Array.from(row.querySelectorAll<HTMLElement>('[role="cell"]'));
+  const mono = cells[0].querySelector<HTMLElement>('.mist-mono');
+  expect(mono?.textContent).toBe('222920260000123456');
+  expect(mono?.style.whiteSpace).toBe('nowrap');
+  expect(cells[0].textContent).toContain('SHP-2612-002');
+  // Mobile 2-column grid keeps only primary code + status visible; shipment / hs / date carry data-hide-sm
+  const mobileVisible = cells.filter(cell => !cell.hasAttribute('data-hide-sm'));
+  expect(mobileVisible).toHaveLength(2);
 });

@@ -143,11 +143,11 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
       : risk.state === 'Acknowledged' && !risk.plan?.trim() ? '待制定方案'
       : overdue ? '已逾期' : '待处理';
     push({ id: `risk:${risk.id}`, source: 'task', title: risk.title, meta: risk.source?.label || '', when, urgent: overdue,
-      at: risk.updatedAt || risk.createdAt, due: risk.planDue || undefined, target: { view: 'risks', id: risk.id, section: 'ledger' } });
+      at: risk.updatedAt || risk.createdAt, due: risk.planDue || undefined, target: { view: 'risks', id: risk.id, section: 'ledger', detail: 'full' } });
   }
   if (me && canRead('quotations')) {
     for (const quote of state.market?.quotations || []) {
-      const customer=state.customers.find(row=>row.id===quote.customerId)?.name;
+      const customerRow=state.customers.find(row=>row.id===quote.customerId),customer=customerRow?.name;
       if (quote.status === 'Draft' && can('quotations:write')) {
         const returned = quote.approval?.status === 'rejected' ? quote.approval
           : !quote.approval && quote.requiresApproval ? quote.approvalHistory?.at(-1) : undefined;
@@ -159,11 +159,11 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
         } else if (quote.approval?.status === 'approved' && quote.approval.requesterId === me) {
           push({id:`quote-issue:${quote.id}`,source:'task',title:`${quote.code} 报价`,meta:[customer,quote.approval.note].filter(Boolean).join(' · '),when:'待发送',urgent:true,at:quote.approval.decidedAt||quote.approval.submittedAt,target:{view:'quotations',id:quote.id,detail:'full'}});
         }
-      } else if (quote.status === 'Sent' && can('quotations:write') && (quote.approval?.requesterId || state.customers.find(row => row.id === quote.customerId)?.ownerId) === me && !!quote.validUntil && quote.validUntil <= addDays(options.today, QUOTE_EXPIRY_NOTICE_DAYS)) {
+      } else if (quote.status === 'Sent' && can('quotations:write') && (quote.approval?.requesterId || customerRow?.ownerId) === me && !!quote.validUntil && quote.validUntil <= addDays(options.today, QUOTE_EXPIRY_NOTICE_DAYS)) {
         // ord25：已发送报价到期前 7 天提醒负责人跟进客户；过期后提醒登记失效或出新版本。
         const expired = quote.validUntil < options.today;
         push({ id: `quote-expiry:${quote.id}`, source: 'task', title: `${quote.code} 报价`, meta: [customer, `有效期至 ${quote.validUntil}`].filter(Boolean).join(' · '), when: expired ? '已过有效期' : '即将到期', urgent: expired, at: quote.updatedAt, due: quote.validUntil, target: { view: 'quotations', id: quote.id, detail: 'full' } });
-      } else if (quote.status === 'Accepted' && quote.approval?.status === 'approved' && quote.approval.requesterId === me && canRead('orders') && can('orders:write')) {
+      } else if (quote.status === 'Accepted' && (!quote.approval || quote.approval.status === 'approved') && (!quote.requiresApproval || quote.approval?.status === 'approved') && (quote.approval?.requesterId || customerRow?.ownerId) === me && canRead('orders') && can('orders:write')) {
         const remaining=quotationPendingLines(quote).length;
         if(remaining)push({id:`quote-convert:${quote.id}`,source:'task',title:`${quote.code} 报价`,meta:[customer,`${remaining} 个待转条目`].filter(Boolean).join(' · '),when:'待转订单',urgent:true,at:quote.updatedAt,target:{view:'quotations',id:quote.id,detail:'full'}});
       }
@@ -256,7 +256,7 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
     const what = open ? '待认领' : working ? '检验中' : rejectedSample ? '检验不通过，待业务决定' : incomingBack ? (task.state === 'blocked' ? '来料不合格，待登记拒收' : '来料待放行入库') : task.kind === 'sample' ? task.source.kind === 'orderLine' && task.businessConfirmation?.result === 'approved' ? '待业务确认' : task.source.kind === 'orderLine' && state.orders.find(order => order.id === (task.source as { orderId: string }).orderId)?.governance?.contract.kind === 'external' ? '待客户确认' : '待需求方确认' : task.state === 'blocked' ? '检验不通过，待业务决定' : '检验结果待业务确认';
     push({ id: 'qc:' + task.id, source: 'qc', title: `${task.code} · ${uiText(what)}`, meta: [task.factory, task.requestedBy && uiText('发起人') + ' ' + task.requestedBy].filter(Boolean).join(' · '),
       when: task.state === 'blocked' ? '已阻断' : open ? '待认领' : working ? '处理中' : '待确认', urgent: task.state === 'blocked' || (!!task.due && task.due <= today), at: task.due || task.createdAt, due: task.due || undefined,
-      target: sampleBack && task.source.kind === 'version' ? { view: 'development/detail', id: task.source.devId, versionId: task.source.versionId } : { view: 'qc-workbench', id: task.id } });
+      target: sampleBack && task.source.kind === 'version' ? { view: 'development/detail', id: task.source.devId, versionId: task.source.versionId } : { view: 'qc-workbench', id: task.id, detail: 'full' } });
   }
   if (canRead('shipments')) for (const shipment of state.fulfillment.shipments) {
     const stage = shipmentStage(state, shipment), logisticsDuty = can(MIST_LOGISTICS_DUTY);

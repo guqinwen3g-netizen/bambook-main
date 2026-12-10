@@ -667,16 +667,21 @@ it('generates PL and CI drafts, previews and issues with optional seal inline on
  const generatedDoc:FulfillmentDocument={id:'generated-ci',shipmentId:'doc-ship',orderId:'o',type:'CI',number:snapshot.number,version:1,title:'商业发票',dueDate:'2026-12-31',content:'原正文',fileIds:['ci-pdf'],status:'draft',createdAt:genCtx.now,actor:'后勤',generated:[{id:'ci-gen',kind:'CI',number:snapshot.number,fileId:'ci-pdf',fileName:'CI-1.pdf',sha256:'x',bytes:100,templateVersion:1,snapshotFingerprint:generatedDocFingerprint(snapshot),snapshot,generatedAt:genCtx.now,generatedBy:'后勤'}]};
  f.documents=[generatedDoc];
  store.readFile.mockReset().mockResolvedValue(new Blob(['%PDF'],{type:'application/pdf'}));
- const opened={location:{href:''},close:vi.fn()};
- const openSpy=vi.spyOn(window,'open').mockReturnValue(opened as any);
- const createUrlSpy=vi.spyOn(URL,'createObjectURL').mockReturnValue('blob:ci-preview');
- const revokeSpy=vi.spyOn(URL,'revokeObjectURL').mockImplementation(()=>{});
+ store.downloadFile.mockReset().mockResolvedValue(undefined);
+ const openSpy=vi.spyOn(window,'open');
  try{
   render('doc-ship');
   await click(getByRole(host,'button',{name:'预览',exact:true}));
+  const viewer=document.body.querySelector('[data-file-preview="ci-pdf"]') as HTMLElement;
+  expect(viewer).not.toBeNull();
+  expect(viewer.textContent).toContain('CI-1.pdf');
   expect(store.readFile).toHaveBeenCalledWith(expect.objectContaining({id:'ci-pdf'}));
-  expect(opened.location.href).toBe('blob:ci-preview');
- }finally{openSpy.mockRestore();createUrlSpy.mockRestore();revokeSpy.mockRestore();}
+  expect(openSpy).not.toHaveBeenCalled();
+  await click(getByRole(viewer,'button',{name:'下载',exact:true}));
+  expect(store.downloadFile).toHaveBeenCalledWith(expect.objectContaining({id:'ci-pdf'}));
+  await click(getByRole(viewer,'button',{name:'关闭',exact:true}));
+  expect(document.body.querySelector('[data-file-preview="ci-pdf"]')).toBeNull();
+ }finally{openSpy.mockRestore();}
  // Issue CI draft inline with seal selection
  store.run.mockClear();
  await click(getByRole(host,'button',{name:'签发',exact:true}));
@@ -727,4 +732,26 @@ it('displays shipping sample quantity basis and allows editing it inline on ship
  typeInto(getByRole(dialog,'textbox',{name:'确认依据'}) as HTMLTextAreaElement,'已核对随大货装箱出运');
  await click(getByRole(dialog,'button',{name:'保存数量口径',exact:true}));
  expect(store.run).toHaveBeenCalledWith({type:'fulfillment.samples.shippingBasis',payload:expect.objectContaining({id:'smp-1',kind:'included',evidence:'已核对随大货装箱出运'})});
+});
+
+it('shows an inline preview error state and failure notice when a document file cannot be loaded or is missing',async()=>{
+ const s=store.state!,f=s.fulfillment;
+ s.files.push({id:'pl-pdf',name:'PL-2612-002.pdf',mimeType:'application/pdf',size:256,storageKey:'w/pl-pdf',createdAt:'2026-10-10T08:00:00Z'});
+ f.shipments.push(shipment('preview-ship'));
+ f.documents.push(
+  {...doc('pl-ok','preview-ship','PL','issued'),fileIds:['pl-pdf']},
+  {...doc('ci-missing','preview-ship','CI','issued'),fileIds:['missing-file-id']},
+ );
+ store.readFile.mockReset().mockRejectedValueOnce(new Error('文件原件读取失败'));
+ render('preview-ship');
+ const buttons=getAllByRole(host,'button',{name:'预览',exact:true});
+ await click(buttons[0]);
+ const viewer=document.body.querySelector('[data-file-preview="pl-pdf"]') as HTMLElement;
+ expect(viewer).not.toBeNull();
+ expect(viewer.textContent).toContain('预览未能打开');
+ expect(viewer.textContent).toContain('文件原件读取失败');
+ await click(getByRole(viewer,'button',{name:'关闭',exact:true}));
+ await click(buttons[1]);
+ expect(document.body.querySelector('[data-file-preview]')).toBeNull();
+ expect(host.textContent).toContain('未找到可预览的单据文件');
 });

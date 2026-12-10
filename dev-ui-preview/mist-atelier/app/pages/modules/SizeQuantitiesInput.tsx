@@ -27,16 +27,28 @@ export function serializeSizeRows(rows: SizeRow[]): string {
     .join('\n');
 }
 
-export function SizeQuantitiesInput({ value, onChange, disabled, ariaLabel = '尺码与数量', currentQuantity, onSyncTotal }: {
+export function SizeQuantitiesInput({ value, onChange, disabled, ariaLabel = '尺码与数量', currentQuantity, onSyncTotal, suggestedSizes, defaultQuantity }: {
   value: string;
   onChange: (next: string) => void;
   disabled?: boolean;
   ariaLabel?: string;
   currentQuantity?: number;
   onSyncTotal?: (total: number) => void;
+  /** 当来源生产分支 / 订单明细已有明确尺码时，优先展示分支实际尺码，避免误点无关码段。 */
+  suggestedSizes?: string[];
+  /** 点击快捷尺码按钮新增行（或补填数量为空的已有行）时的默认数量。 */
+  defaultQuantity?: string;
 }) {
   const [rows, setRows] = React.useState<SizeRow[]>(() => parseSizeRows(value));
   const lastSerialized = React.useRef(value);
+  const branchSizes = React.useMemo(() => {
+    const out: string[] = [];
+    for (const raw of suggestedSizes || []) {
+      const s = raw.trim();
+      if (s && !out.some(item => item.toLowerCase() === s.toLowerCase())) out.push(s);
+    }
+    return out;
+  }, [suggestedSizes]);
 
   React.useEffect(() => {
     if (value !== lastSerialized.current) {
@@ -54,14 +66,36 @@ export function SizeQuantitiesInput({ value, onChange, disabled, ariaLabel = '�
 
   const addRow = () => {
     const used = new Set(rows.map(r => r.size.trim().toUpperCase()));
-    const nextPreset = PRESET_SIZES.find(s => !used.has(s)) || '';
+    const pool = branchSizes.length ? branchSizes : PRESET_SIZES;
+    const nextPreset = pool.find(s => !used.has(s.toUpperCase())) || '';
     commit([...rows, { size: nextPreset, quantity: '' }]);
   };
 
-  const addPreset = (sizes: string[] = PRESET_SIZES) => {
-    const used = new Set(rows.map(r => r.size.trim().toUpperCase()));
-    const additions = sizes.filter(s => !used.has(s.toUpperCase())).map(size => ({ size, quantity: '' }));
-    if (additions.length) commit([...rows, ...additions]);
+  const addSingleSize = (size: string) => {
+    const fillQty = defaultQuantity ?? '1';
+    const existingIndex = rows.findIndex(r => r.size.trim().toUpperCase() === size.toUpperCase());
+    if (existingIndex >= 0) {
+      if (!rows[existingIndex].quantity.trim() && fillQty) {
+        commit(rows.map((r, i) => (i === existingIndex ? { ...r, quantity: fillQty } : r)));
+      }
+      return;
+    }
+    commit([...rows, { size, quantity: fillQty }]);
+  };
+
+  const addPreset = (sizes: string[] = PRESET_SIZES, fillDefault?: string) => {
+    const fillQty = fillDefault ?? defaultQuantity ?? '';
+    let changed = false;
+    const nextRows = rows.map(r => {
+      if (fillQty && !r.quantity.trim() && sizes.some(s => s.toUpperCase() === r.size.trim().toUpperCase())) {
+        changed = true;
+        return { ...r, quantity: fillQty };
+      }
+      return r;
+    });
+    const used = new Set(nextRows.map(r => r.size.trim().toUpperCase()));
+    const additions = sizes.filter(s => !used.has(s.toUpperCase())).map(size => ({ size, quantity: fillQty }));
+    if (additions.length || changed) commit([...nextRows, ...additions]);
   };
 
   const updateRow = (index: number, patch: Partial<SizeRow>) =>
@@ -76,12 +110,29 @@ export function SizeQuantitiesInput({ value, onChange, disabled, ariaLabel = '�
     <div className="mist-col" style={{ gap: 8 }} role="group" aria-label={uiText(ariaLabel)}>
       <div className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }}>
         <Button size="sm" icon={Plus} aria-label={uiText('添加尺码')} disabled={disabled} onClick={addRow}>{uiText('添加尺码')}</Button>
-        <Button size="sm" icon={Layers} aria-label={uiText('常用码段 S/M/L/XL')} disabled={disabled} onClick={() => addPreset(PRESET_SIZES)}>{uiText('常用码段 S/M/L/XL')}</Button>
-        {!disabled && SIZE_RUN_PRESETS.slice(1).map(preset => (
-          <button key={preset.label} type="button" className="mist-preset-chip" onClick={() => addPreset(preset.sizes)}>
-            {uiText(`+ ${preset.label}`)}
-          </button>
-        ))}
+        {branchSizes.length > 0 ? (
+          <>
+            {!disabled && branchSizes.map(size => (
+              <button key={size} type="button" className="mist-preset-chip" onClick={() => addSingleSize(size)}>
+                {uiText(`+ ${size}`)}
+              </button>
+            ))}
+            {branchSizes.length > 1 && (
+              <Button size="sm" icon={Layers} aria-label={uiText('本分支全部尺码')} disabled={disabled} onClick={() => addPreset(branchSizes, defaultQuantity ?? '1')}>
+                {uiText('本分支全部尺码')}
+              </Button>
+            )}
+          </>
+        ) : (
+          <>
+            <Button size="sm" icon={Layers} aria-label={uiText('常用码段 S/M/L/XL')} disabled={disabled} onClick={() => addPreset(PRESET_SIZES)}>{uiText('常用码段 S/M/L/XL')}</Button>
+            {!disabled && SIZE_RUN_PRESETS.slice(1).map(preset => (
+              <button key={preset.label} type="button" className="mist-preset-chip" onClick={() => addPreset(preset.sizes)}>
+                {uiText(`+ ${preset.label}`)}
+              </button>
+            ))}
+          </>
+        )}
         {rows.length > 0 && <Button size="sm" variant="quiet" aria-label={uiText('清空')} disabled={disabled} onClick={() => commit([])}>{uiText('清空')}</Button>}
       </div>
 

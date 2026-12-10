@@ -43,9 +43,10 @@ function linkOptions(state: MistState, customerId: string, withOpportunity = tru
   ];
 }
 
-export function FollowUpPanel({ customer, state, can, compact }: { customer: MistCustomer; state: MistState; can: boolean; compact?: boolean }) {
+export function FollowUpPanel({ customer, state, can, compact, openSignal, onOpenSignalConsumed }: { customer: MistCustomer; state: MistState; can: boolean; compact?: boolean; openSignal?: number; onOpenSignalConsumed?: () => void }) {
   const { run } = useMistWorkspace(), { go } = useNav();
   const [dialog, setDialog] = React.useState<ModuleEditorSpec | null>(null);
+  const lastSignal = React.useRef(0);
   const rows = state.crm.followUps.filter(row => row.customerId === customer.id);
   const voidSpec = (row: CrmFollowUp): ModuleEditorSpec => ({ title: '作废跟进记录', submitLabel: '作废', submitVariant: 'danger', fields: [field('reason', '作废原因', 'textarea')], initialValues: { reason: '' }, submit: v => run({ type: 'crm.followUp.void', payload: { id: row.id, reason: text(v, 'reason') } }) });
   const nextOpen = rows.filter(row => !row.voided).map(row => state.tasks.find(task => task.id === row.nextTaskId)).filter(task => task && !task.done).sort((a, b) => a!.due.localeCompare(b!.due))[0];
@@ -53,6 +54,13 @@ export function FollowUpPanel({ customer, state, can, compact }: { customer: Mis
     fields: [field('method', '方式', 'select', true, Object.entries(CRM_METHOD_LABEL).map(([value, label]) => ({ value, label }))), field('at', '实际时间', 'datetime-local'), field('content', '跟进内容', 'textarea'), { ...field('nextDate', '下次跟进日', 'date', false), hint: '留空表示暂不安排' }, field('link', '关联对象', 'select', false, [{ value: '', label: '不关联' }, ...linkOptions(state, customer.id)])],
     initialValues: { method: 'call', at: localNow(), content: '', nextDate: '', link: '' },
     submit: v => run({ type: 'crm.followUp.save', payload: { customerId: customer.id, method: text(v, 'method') as CrmFollowUp['method'], content: text(v, 'content'), at: businessInputInstant(text(v, 'at')), nextDate: text(v, 'nextDate'), link: parseLink(text(v, 'link')) } }) });
+  React.useEffect(() => {
+    if (openSignal && openSignal !== lastSignal.current) {
+      lastSignal.current = openSignal;
+      if (can) setDialog(spec());
+      onOpenSignalConsumed?.();
+    }
+  }, [openSignal, can]);
   const shown = compact ? rows.slice(0, 4) : rows;
   const target = (row: CrmFollowUp) => row.link ? crmLinkTarget(state, customer.id, row.link) : null;
   return <Card>
@@ -84,6 +92,18 @@ export function OpportunityPanel({ customer, state, can }: { customer: MistCusto
     fields: [{ ...field('note', stage === 'lost' ? '流失原因' : '说明', 'textarea', stage === 'lost' || (stage === 'quoting' && !row.quotationIds.length)), ...(stage === 'quoting' && !row.quotationIds.length ? { hint: '未关联报价时须说明报价依据' } : {}) }], initialValues: { note: '' },
     submit: v => run({ type: 'crm.opportunity.stage', payload: { id: row.id, stage, note: text(v, 'note') } }) });
   const next = (row: CrmOpportunity): CrmStage | null => row.stage === 'intent' ? 'sampling' : row.stage === 'sampling' ? 'quoting' : row.stage === 'quoting' ? 'won' : null;
+  const canDev = session ? session.hasPermission('products:write') : true;
+  const canQuote = session ? session.hasPermission('quotations:write') : true;
+  const approvedVersionFor = (row: CrmOpportunity) => {
+    for (const devId of [...row.devIds].reverse()) {
+      const dev = state.devs.find(d => d.id === devId);
+      const candidates = state.versions.filter(v => v.devId === devId);
+      const current = dev?.currentVersionId ? candidates.find(v => v.id === dev.currentVersionId) : undefined;
+      const picked = [current, ...candidates.slice().reverse()].find(v => v?.confirmations.at(-1)?.result === 'approved');
+      if (picked) return picked;
+    }
+    return undefined;
+  };
   return <Card>
     <CardHeader title={uiText("商机")} sub={uiText(rows.length ? `${rows.filter(row => OPEN.includes(row.stage)).length} 个进行中` : undefined)} tools={can ? <Button size="sm" icon={Plus} onClick={() => setDialog(editSpec())}>{uiText("新建商机")}</Button> : undefined} />
     {totals.length > 0 && <div style={{ padding: '0 20px 12px' }}><SummaryBar items={totals.map(t => ({ label: `进行中 · ${t.currency}`, value: fmt(t.amount, 2), unit: t.currency, hint: `${t.count} 个商机` }))} /></div>}
@@ -96,15 +116,17 @@ export function OpportunityPanel({ customer, state, can }: { customer: MistCusto
         { key: 'date', header: '预计成交', width: '96px', hideOnMobile: true, render: row => row.expectedDate },
       ]} />
     <Drawer open={!!selected} onClose={() => setPicked(null)} title={uiText(selected?.title || '商机')} sub={uiText(selected ? `${customer.name} · ${CRM_STAGE_LABEL[selected.stage]}` : undefined)} size="lg">
-      {selected && <OpportunityDetail row={selected} state={state} customer={customer} can={can} busy={saving} next={next(selected)}
+      {selected && <OpportunityDetail row={selected} state={state} customer={customer} can={can} canDev={canDev} canQuote={canQuote} busy={saving} next={next(selected)}
         onEdit={() => setDialog(editSpec(selected))} onStage={stage => setDialog(stageSpec(selected, stage))} onReopen={() => setDialog(reopenSpec(selected))}
-        onDevelop={() => go('development/new', undefined, { customerId: customer.id, section: selected.domain })} onQuote={() => go('quotations', undefined, { customerId: customer.id, section: 'new-for-customer' })} onOpen={(view, id) => go(view, id)} />}
+        onDevelop={() => go('development/new', undefined, { customerId: customer.id, section: selected.domain })}
+        onQuote={() => { const approved = approvedVersionFor(selected); go('quotations', undefined, { customerId: customer.id, section: approved ? 'version:' + approved.id : 'new-for-customer' }); }}
+        onOpen={(view, id) => go(view, id, { customerId: customer.id })} />}
     </Drawer>
     <ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />
   </Card>;
 }
 
-function OpportunityDetail({ row, state, customer, can, busy, next, onEdit, onStage, onReopen, onDevelop, onQuote, onOpen }: { row: CrmOpportunity; state: MistState; customer: MistCustomer; can: boolean; busy: boolean; next: CrmStage | null; onEdit: () => void; onStage: (stage: CrmStage) => void; onReopen: () => void; onDevelop: () => void; onQuote: () => void; onOpen: (view: string, id: string) => void }) {
+function OpportunityDetail({ row, state, customer, can, canDev, canQuote, busy, next, onEdit, onStage, onReopen, onDevelop, onQuote, onOpen }: { row: CrmOpportunity; state: MistState; customer: MistCustomer; can: boolean; canDev: boolean; canQuote: boolean; busy: boolean; next: CrmStage | null; onEdit: () => void; onStage: (stage: CrmStage) => void; onReopen: () => void; onDevelop: () => void; onQuote: () => void; onOpen: (view: string, id: string) => void }) {
   const open = OPEN.includes(row.stage);
   const links: CrmLink[] = [...row.devIds.map(id => ({ kind: 'development' as const, id })), ...row.quotationIds.map(id => ({ kind: 'quotation' as const, id })), ...row.orderIds.map(id => ({ kind: 'order' as const, id }))];
   const wonReason = next === 'won' && !row.orderIds.length ? '请先在编辑中关联实际订单' : '';
@@ -116,12 +138,11 @@ function OpportunityDetail({ row, state, customer, can, busy, next, onEdit, onSt
       <div className="mist-row mist-module-actions" style={{ flexWrap: 'wrap' }}>
         {next && <Button variant="primary" icon={ArrowRight} disabled={busy || !!wonReason} title={uiText(wonReason || undefined)} onClick={() => onStage(next)}>{uiText("推进到")}{CRM_STAGE_LABEL[next]}</Button>}
         <Button icon={Pencil} disabled={busy} onClick={onEdit}>{uiText("编辑 / 关联")}</Button>
-        <Button icon={FilePlus2} onClick={onDevelop}>{uiText("发起开发")}</Button>
-        <Button icon={Receipt} onClick={onQuote}>{uiText("发起报价")}</Button>
+        {canDev && <Button icon={FilePlus2} onClick={onDevelop}>{uiText("发起开发")}</Button>}
+        {canQuote && <Button icon={Receipt} onClick={onQuote}>{uiText("发起报价")}</Button>}
         <Button icon={XCircle} disabled={busy} onClick={() => onStage('lost')}>{uiText("标记流失")}</Button>
       </div>
       {wonReason && <span className="mist-note">{uiText("推进到已下单：")}{wonReason}</span>}
-      <span className="mist-note">{uiText("发起开发 / 报价会带入客户 ")}{customer.name}{uiText("；建好后回到这里关联。")}</span>
     </div>}
     <Facts items={[{ label: '预计金额', value: `${fmt(Number(row.amount), 2)} ${row.currency}` }, { label: '预计成交日', value: row.expectedDate }, { label: '负责人', value: row.owner }, { label: '最后更新', value: when(row.updatedAt) }]} />
     {row.note && <p className="mist-sub" style={{ whiteSpace: 'pre-wrap' }}>{row.note}</p>}
