@@ -6,7 +6,7 @@
  * registered period rate when there is one, otherwise the CNY columns are left for the bookkeeper.
  */
 import { WRITEOFF_LABEL, mistMoneyMinor, type MistState } from './mistWorkspace';
-import { FX_REVAL_KIND_LABEL, fxCnyMinor, readFxPeriodRates, readFxRevaluations, type FxRevalLine, type FxRevalLineKind } from './mistFxRates';
+import { FX_REVAL_KIND_LABEL, fxCnyMinor, fxPrevMonth, readFxPeriodRates, readFxRevaluations, type FxRevalLine, type FxRevalLineKind } from './mistFxRates';
 import { mistBusinessDate } from './mistBusinessClock';
 import { platformBusinessDate } from './mistPlatform';
 import { allocationFacts, allocationDate } from './mistAllocationFacts';
@@ -33,29 +33,38 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
   const periodRates = new Map(readFxPeriodRates(root)
     .filter(row => row.month === month && !row.voided)
     .map(row => [row.currency, row.rate]));
+  const prevMonth = fxPrevMonth(month);
+  const prevPeriodRates = new Map(readFxPeriodRates(root)
+    .filter(row => row.month === prevMonth && !row.voided)
+    .map(row => [row.currency, row.rate]));
   const rateText = (currency: string) => currency === 'CNY' ? '1' : periodRates.get(currency);
+  /** 结汇卖出外币按期初记账汇率（上月末汇率）转出，与期末调汇口径一致；无上月末汇率（如建账首月）时回退至当月末汇率。 */
+  const settlementRateText = (currency: string) => currency === 'CNY' ? '1' : prevPeriodRates.get(currency) ?? periodRates.get(currency);
   const pair = (date: string, summary: string, currency: string, amount: number, dr: readonly [string, string], cr: readonly [string, string], source: string) => {
     const no = `记-${String(++seq).padStart(4, '0')}`, fx = Number(rateText(currency)) || null, cny = fx ? r2(amount * fx) : null;
     out.push({ date, no, summary, account: dr[0], accountName: dr[1], currency, amount, rate: fx, debit: cny, credit: null, source });
     out.push({ date, no, summary, account: cr[0], accountName: cr[1], currency, amount, rate: fx, debit: null, credit: cny, source });
   };
-  // Each side keeps its own original currency. Only converted CNY minor units may
-  // be subtracted for the exchange gain/loss; a missing rate leaves that side unpriced.
+  // Each side keeps its own original currency. Only when BOTH sides have rates can CNY
+  // amounts and exchange gain/loss be priced; otherwise leave both CNY columns null so no
+  // one-sided unbalanced voucher is ever emitted.
   const exchange = (date: string, summary: string, source: string,
     dr: { account: readonly [string, string]; currency: string; amount: number },
-    cr: { account: readonly [string, string]; currency: string; amount: number }) => {
+    cr: { account: readonly [string, string]; currency: string; amount: number },
+    lookup: (currency: string) => string | undefined = rateText) => {
     const no = `记-${String(++seq).padStart(4, '0')}`;
     const convert = (side: typeof dr) => {
-      const text = rateText(side.currency);
+      const text = lookup(side.currency);
       return { rate: text ? Number(text) : null, minor: text ? fxCnyMinor(mistMoneyMinor(side.amount), text) : null };
     };
     const debit = convert(dr), credit = convert(cr);
+    const priced = debit.minor !== null && credit.minor !== null;
     out.push({ date, no, summary, account: dr.account[0], accountName: dr.account[1], currency: dr.currency, amount: dr.amount,
-      rate: debit.rate, debit: debit.minor === null ? null : debit.minor / 100, credit: null, source });
+      rate: debit.rate, debit: priced ? debit.minor! / 100 : null, credit: null, source });
     out.push({ date, no, summary, account: cr.account[0], accountName: cr.account[1], currency: cr.currency, amount: cr.amount,
-      rate: credit.rate, debit: null, credit: credit.minor === null ? null : credit.minor / 100, source });
-    if (debit.minor !== null && credit.minor !== null) {
-      const gain = debit.minor - credit.minor;
+      rate: credit.rate, debit: null, credit: priced ? credit.minor! / 100 : null, source });
+    if (priced) {
+      const gain = debit.minor! - credit.minor!;
       if (gain) out.push({ date, no, summary: summary + ' 汇兑差', account: ACCOUNTS.fx[0], accountName: ACCOUNTS.fx[1],
         currency: 'CNY', amount: Math.abs(gain) / 100, rate: 1, debit: gain < 0 ? -gain / 100 : null, credit: gain > 0 ? gain / 100 : null, source });
     }
@@ -210,7 +219,8 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
   for (const f of root.fxRecords || []) if (f.kind === 'settlement' && !f.reversed && inMonth(f.date)) {
     exchange(f.date, `结汇 ${f.code}`, f.code,
       { account: [ACCOUNTS.bank[0], `${ACCOUNTS.bank[1]}-${f.localCurrency === 'CNY' ? '人民币' : f.localCurrency}`], currency: f.localCurrency, amount: f.localAmount },
-      { account: [ACCOUNTS.bank[0], `${ACCOUNTS.bank[1]}-${f.currency}`], currency: f.currency, amount: f.amount });
+      { account: [ACCOUNTS.bank[0], `${ACCOUNTS.bank[1]}-${f.currency}`], currency: f.currency, amount: f.amount },
+      settlementRateText);
   }
   return out.sort((a, b) => a.date.localeCompare(b.date) || a.no.localeCompare(b.no));
 }

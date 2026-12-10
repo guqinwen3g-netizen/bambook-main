@@ -243,3 +243,36 @@ it('CMT with internal main fabric saves only processing, never a duplicate fabri
  expect(()=>f.purchase('material','trims')).toThrow('纯 CMT 不另行采购物料');
  expect(f.state).toEqual(before);
 });
+
+it('cascades greige fabric purchase cost through dyeing processing to garment CMT orders and uses settled quantity denominator after final settlement', async () => {
+ const { internalFabricCostShare } = await import('./mistInternalFabric');
+ const f = fixture(2000);
+ const s = f.state;
+ f.revise(f.target, { fulfillmentMode: 'cmt', cmtIncludedItems: [] });
+ f.approve(f.target.orderId);
+ const allocId = String(f.allocate('2000').id);
+ const greigePo = { id: 'po-greige', code: 'CG-F-1', domain: 'fabric' as const, kind: 'material' as const, materialKind: 'greige' as const, orderId: f.source.orderId, lineId: f.source.lineId, supplierId: 'factory', supplier: '坯布厂', description: '坯布', quantity: 2100, received: 2100, unit: '米', price: 30, currency: 'CNY', due: '2026-11-10', terms: '', destination: '', note: '', state: 'approved' as const, fileIds: [], createdAt: f.context.now, updatedAt: f.context.now };
+ const dyePo = { id: 'po-dye', code: 'CG-F-2', domain: 'fabric' as const, kind: 'processing' as const, orderId: f.source.orderId, lineId: f.source.lineId, supplierId: 'alternate', supplier: '染整厂', description: '染整', quantity: 2000, received: 2000, unit: '米', price: 10, currency: 'CNY', due: '2026-11-15', terms: '', destination: '', note: '', state: 'approved' as const, fileIds: [], createdAt: f.context.now, updatedAt: f.context.now };
+ s.fulfillment.purchases.push(greigePo as any, dyePo as any);
+ s.productions.push({ id: 'prod-dye', code: 'FUL-DYE', orderId: f.source.orderId, lineId: f.source.lineId, sourcePurchaseId: dyePo.id, order: 'SO-F', style: 'F1', name: '染整', factory: '染整厂', qty: 2000, unit: '米', due: '2026-11-15', col: '产前', pct: 0, risk: '', img: 'clay' } as any);
+ s.fulfillment.receipts.push(
+  { id: 'rec-greige', purchaseId: greigePo.id, quantity: 2100, rejected: 0, destination: 'supplier', location: '染整厂', date: '2026-11-05', evidence: '送染整', fileIds: [], at: f.context.now, actor: '面料', materialDelivery: { productionId: 'prod-dye', orderId: f.source.orderId, lineId: f.source.lineId, supplierId: 'alternate', supplier: '染整厂', receiverId: 'fabric', receiver: '面料业务', confirmation: { at: f.context.now, actorId: 'fabric', actor: '面料业务', evidence: '染整点收' } } } as any,
+  { id: 'rec-dye', purchaseId: dyePo.id, quantity: 2000, rejected: 0, destination: 'supplier', location: '成衣厂', date: '2026-11-12', evidence: '发成衣厂', fileIds: [], at: f.context.now, actor: '面料', materialDelivery: { productionId: 'prod-g', orderId: f.target.orderId, lineId: f.target.lineId, supplierId: 'factory', supplier: 'factory', receiverId: 'garment', receiver: '成衣业务', allocationId: allocId, allocationRevision: 1, confirmation: { at: f.context.now, actorId: 'garment', actor: '成衣业务', evidence: '成衣点收' } } } as any,
+ );
+ expect(internalFabricCostShare(s, dyePo.id, f.target.orderId, 2000000)).toBe(2000000);
+ expect(internalFabricCostShare(s, greigePo.id, f.target.orderId, 6300000)).toBe(6300000);
+ expect(internalFabricCostShare(s, greigePo.id, f.source.orderId, 6300000)).toBe(0);
+
+ s.fulfillment.receipts[1].quantity = 1800;
+ s.payables!.settlements!.push({ id: 'st-dye', code: 'ST-1', purchaseId: dyePo.id, purchaseCode: dyePo.code, supplierId: 'alternate', supplier: '染整厂', currency: 'CNY', unit: '米', price: 10, receiptIds: ['rec-dye'], quantity: 1800, rejected: 0, amount: 18000, final: true, disputes: [], note: '', fileIds: [], state: 'confirmed', submitterId: 'fabric', submittedBy: '面料', submittedAt: f.context.now } as any);
+ expect(internalFabricCostShare(s, dyePo.id, f.target.orderId, 1800000)).toBe(1800000);
+ expect(internalFabricCostShare(s, dyePo.id, f.source.orderId, 1800000)).toBe(0);
+});
+
+it('rejects allocating internal fabric designated for receiver A onto receiver B garment order', () => {
+ const f = fixture();
+ f.context.members!.push({ id: 'garment-b', name: '成衣业务B', active: true, groups: ['garment'] });
+ const other = f.create('garment', 'cmt', 10, { ...f.context, actorId: 'garment-b', actorName: '成衣业务B' });
+ f.approve(other.orderId, { ...f.context, actorId: 'garment-b', actorName: '成衣业务B' });
+ expect(() => f.allocate('10', other, 0, f.source, { ...f.context, actorId: 'garment-b', actorName: '成衣业务B' })).toThrow('指定接收人与目标成衣订单负责人不一致');
+});

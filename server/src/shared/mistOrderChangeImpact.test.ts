@@ -90,4 +90,16 @@ describe('BB-ORD-4 quantity change after work has started',()=>{
   expect(row.value).toContain('采购 PO-1（已批准，20 米）');expect(row.value).toContain('生产 PR-1（一厂，车缝，分配 10，已完工 6）');expect(row.value).toContain('出运 SH-1（准备中，5 件）');expect(row.value).toContain('需同步调整生产分配');
   expect(review.details.find(d=>d.label==='影响清单 · 发票')!.value).toContain('INV-1');
  });
+ it('forbids clearing garment breakdown after size completions and creates review tasks when unit changes',()=>{
+  const f=started();
+  f.state.orderLines[0].breakdown={kind:'garment',sizes:['S','M'],rows:[{color:'藏青',quantities:[5,5]}]} as never;
+  f.order.governance.approvedSnapshot!.lines[0].breakdown=structuredClone(f.state.orderLines[0].breakdown);
+  expect(()=>change(f,[line(10,{breakdown:undefined})])).toThrow(/已有按尺码完工记录/);
+  const g=started();
+  change(g,[line(10,{unit:'套'})]);
+  g.run({type:'order.governance.submit',payload:{orderId:'order'}});
+  g.run({type:'order.governance.decide',payload:{id:'order',decision:'approved',note:'改单位'}},leader(g));
+  const titles=g.state.tasks.filter(t=>t.kind.startsWith('order-change-review:')).map(t=>t.title);
+  expect(titles.some(t=>t.includes('件')&&t.includes('套'))).toBe(true);
+ });
 });

@@ -248,6 +248,8 @@ export function applyInternalFabricCommand(root: MistState, command: InternalFab
   resolveMember(context, target.order.ownerId, '成衣负责人', 'garment');
   if (target.order.governance?.status === 'pending' || target.order.governance?.changeDraft?.status === 'pending') fail('审批中不能调整面料分配');
   const supply = supplyFor(root, identity(input.fabricOrderId, '面料订单'), identity(input.fabricLineId, '面料条目'), context);
+  const receiverId = supply.order.governance?.contract.internalSupply?.receiverId;
+  if (receiverId && receiverId !== target.order.ownerId) fail('该内部面料的指定接收人与目标成衣订单负责人不一致');
   const found = rows.filter(row => row.lineId === target.line.id); if (found.length > 1) fail('分配记录冲突');
   if (typeof input.metres !== 'string') fail('米数须按十进制填写', 'VALIDATION');
   const row = found[0], expected = revision(input.expectedRevision), metres = normalizeInternalMetres(input.metres);
@@ -476,18 +478,62 @@ export function materialReceiverIds(root: MistState, row: MaterialDeliveryRow): 
 
 /** Preserve every cent across the source's remaining material and all confirmed destination orders. */
 export type InternalFabricCostBasis={purchaseId:string;weights:Array<{orderId:string;weight:string}>};
-function internalFabricCostWeights(root:MistState,purchaseId:string):Map<string,bigint>|null{
- const p=root.fulfillment.purchases.find(p=>p.id===purchaseId);if(!p||!root.orders.find(o=>o.id===p.orderId)?.governance?.contract.internalSupply)return null;
+const bigGcd = (a: bigint, b: bigint): bigint => b === BigInt(0) ? a : bigGcd(b, a % b);
+const bigLcm = (a: bigint, b: bigint): bigint => a === BigInt(0) || b === BigInt(0) ? BigInt(0) : (a / bigGcd(a, b)) * b;
+function purchaseDenominator(root: MistState, p: FulfillmentPurchaseLike & { id: string; quantity: number; received: number }, allocated: bigint): bigint {
+  const settled = root.payables?.settlements?.filter(s => s.purchaseId === p.id && s.state === 'confirmed') || [];
+  const final = settled.some(s => s.final), settledQuantity = settled.reduce((sum, s) => sum + (s.quantity > 0 ? quantityMinor(s.quantity) : BigInt(0)), BigInt(0));
+  if (final && settledQuantity > BigInt(0)) return settledQuantity > allocated ? settledQuantity : allocated;
+  const base = quantityMinor(p.quantity), received = p.received > 0 ? quantityMinor(p.received) : BigInt(0);
+  return [base, received, allocated].reduce((max, n) => n > max ? n : max, BigInt(0));
+}
+function internalFabricCostWeights(root: MistState, purchaseId: string, visited = new Set<string>()): Map<string, bigint> | null {
+  const p = root.fulfillment.purchases.find(p => p.id === purchaseId);
+  if (!p || !root.orders.find(o => o.id === p.orderId)?.governance?.contract.internalSupply) return null;
+  if (visited.has(p.id)) return new Map([[p.orderId, BigInt(1)]]);
+  if (isFabricStageSource(p)) {
+    // 坯布采购与前道中间加工发往同条目后道染整加工单（无 allocationId），按发往各后道加工单的已接收比例级联分摊至最终成衣订单。
+    const stageRows = materialDeliveryRows(root).filter(row => row.purchaseId === p.id && row.accepted !== '0' && !!deliveryContractId(root, row.delivery));
+    const byContract = new Map<string, bigint>();
+    for (const row of stageRows) {
+      const targetId = deliveryContractId(root, row.delivery)!;
+      if (targetId === p.id || visited.has(targetId)) continue;
+      byContract.set(targetId, (byContract.get(targetId) || BigInt(0)) + quantityMinor(row.accepted));
+    }
+    if (!byContract.size) return new Map([[p.orderId, BigInt(1)]]);
+    const stageAllocated = [...byContract.values()].reduce((sum, n) => sum + n, BigInt(0));
+    const denominator = purchaseDenominator(root, p, stageAllocated);
+    const nextVisited = new Set(visited); nextVisited.add(p.id);
+    const children: Array<{ qty: bigint; weights: Map<string, bigint>; total: bigint }> = [];
+    let commonDenom = BigInt(1);
+    for (const [contractId, qty] of byContract) {
+      const child = internalFabricCostWeights(root, contractId, nextVisited) || new Map([[p.orderId, BigInt(1)]]);
+      const total = [...child.values()].reduce((s, n) => s + n, BigInt(0));
+      if (total <= BigInt(0)) continue;
+      children.push({ qty, weights: child, total });
+      commonDenom = bigLcm(commonDenom, total);
+    }
+    const weights = new Map<string, bigint>();
+    const remainder = denominator - stageAllocated;
+    if (remainder > BigInt(0)) weights.set(p.orderId, remainder * commonDenom);
+    for (const child of children) {
+      const factor = child.qty * (commonDenom / child.total);
+      for (const [orderId, w] of child.weights) {
+        if (w <= BigInt(0)) continue;
+        weights.set(orderId, (weights.get(orderId) || BigInt(0)) + factor * w);
+      }
+    }
+    if (!weights.has(p.orderId)) weights.set(p.orderId, BigInt(0));
+    const divisor = [...weights.values()].reduce((a, n) => bigGcd(a, n), BigInt(0)) || BigInt(1);
+    for (const [k, v] of weights) weights.set(k, v / divisor);
+    return weights;
+  }
   const rows = materialDeliveryRows(root).filter(row => row.purchaseId === p.id && row.delivery.allocationId && row.accepted !== '0');
-  if (!rows.length) return new Map([[p.orderId,BigInt(1)]]);
+  if (!rows.length) return new Map([[p.orderId, BigInt(1)]]);
   const weights = new Map<string, bigint>();
   for (const row of rows) weights.set(row.delivery.orderId, (weights.get(row.delivery.orderId) || BigInt(0)) + metresMinor(row.accepted));
-  const settled = root.payables?.settlements?.filter(s => s.purchaseId === p.id && s.state === 'confirmed') || [];
-  const final = settled.some(s => s.final), settledQuantity = settled.reduce((sum, s) => sum + (s.quantity > 0 ? metresMinor(s.quantity) : BigInt(0)), BigInt(0));
   const allocated = [...weights.values()].reduce((sum, n) => sum + n, BigInt(0));
-  const base = final && settledQuantity > BigInt(0) ? settledQuantity : metresMinor(p.quantity);
-  const received = p.received > 0 ? metresMinor(p.received) : BigInt(0);
-  const denominator = [base, received, allocated].reduce((max, n) => n > max ? n : max, BigInt(0));
+  const denominator = purchaseDenominator(root, p, allocated);
   weights.set(p.orderId, denominator - allocated);
   return weights;
 }

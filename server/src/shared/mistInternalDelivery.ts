@@ -168,7 +168,8 @@ export function applyInternalDeliveryCommand(root:MistState,command:InternalDeli
  const p=command.payload,row=(root.internalDeliveries||[]).find(r=>r.id===p.id)||fail('内部交付记录不存在','NOT_FOUND');current(row,p.expectedRevision);
  const receiverCommand=command.type==='order.internal.receive'||command.type==='order.internal.reverseCheck';
  if(receiverCommand&&row.receiverId!==ctx.actorId)fail('仅本次指定接收账号可办理点收或更正','FORBIDDEN');
- if(!receiverCommand){const order=assertOrderApproved(root,row.orderId);assertOrderWritable(order);}
+ const order=assertOrderApproved(root,row.orderId);assertOrderWritable(order);
+ const line=root.orderLines.find(l=>l.id===row.lineId&&l.orderId===row.orderId)||fail('订单条目不存在');assertOrderLineOpen(line);
  if(command.type==='order.internal.receive'){
   const p=command.payload,a=minor(p.accepted),r=minor(p.rejected),totals=internalDeliveryTotals(row);
   if(a+r<=BigInt(0)||a+r>minor(totals.pending))fail('本次点收须大于零且不超过待接收数量');
@@ -184,6 +185,7 @@ export function applyInternalDeliveryCommand(root:MistState,command:InternalDeli
   row.returns.push({id:ctx.id(),quantity:number(quantity),date:day,...stamp(ctx,text(p.evidence,'拒收料实际退回依据'))});
  }else if(command.type==='order.internal.cancel'){
   if(internalDeliveryTotals(row).accepted>0)fail('已有接收数量，不能撤回整笔交付');
+  if(row.returns.length>0)fail('已有拒收退回记录，不能撤回整笔交付');
   row.cancelled=stamp(ctx,text(command.payload.reason,'撤回原因与实物去向'));
  }
  assertInternalDeliveryIntegrity(root);

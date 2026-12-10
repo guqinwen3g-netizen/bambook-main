@@ -61,7 +61,7 @@ export function quotationFlags(all: MarketQuotation[], q: MarketQuotation, day: 
   else if (open && daysBetween(day, q.validUntil) <= NEAR_DAYS) flags.push({ key: 'expiring', label: `${daysBetween(day, q.validUntil)} 天后到期`, tone: 'warn' });
   if ((stage === 'draft' || stage === 'pending') && quotationNeedsApproval(q) && q.approval?.status !== 'approved') flags.push({ key: 'belowCost', label: '低于成本或成本待核', tone: 'warn' });
   if (q.approval?.status === 'rejected' && stage === 'draft') flags.push({ key: 'returned', label: '审批退回', tone: 'bad' });
-  const next = all.find(x => x.previousId === q.id);
+  const next = all.find(x => x.previousId === q.id && x.status !== 'Voided');
   if (next) flags.push({ key: 'superseded', label: `已有新版本 ${next.code}`, tone: 'neutral' });
   return flags;
 }
@@ -179,7 +179,7 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
     { key: 'lines', header: '条目', width: 'minmax(110px,1fr)', hideOnMobile: true, render: q => <span className="mist-col" style={{ gap: 2 }}><span>{q.lines[0]?.name || '—'}</span><small className="mist-muted">{uiText(q.lines.length > 1 ? `等 ${q.lines.length} 项` : q.lines[0] ? `${q.lines[0].qty} ${q.lines[0].unit}` : '')}</small></span> },
     { key: 'total', header: '金额 / 术语', width: '118px', align: 'right', render: q => <span className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><span className="mist-num" style={{ whiteSpace: 'nowrap' }}>{q.currency} {quoteMoney(q.total)}</span><small className="mist-muted">{q.deliveryTerms}</small></span> },
     { key: 'valid', header: '有效期', width: '96px', render: q => { const f = quotationFlags(all, q, day).find(x => x.key === 'overdue' || x.key === 'expiring'); return <span className="mist-col" style={{ gap: 2 }}><span className="mist-num">{q.validUntil}</span>{f && <small className={f.tone === 'bad' ? 'mist-tone-bad' : 'mist-tone-warn'}>{uiText(f.label)}</small>}</span>; } },
-    { key: 'stage', header: '状态', width: '112px', render: q => { const s = quotationStage(q), superseded = all.some(x => x.previousId === q.id); return <span className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={s === 'draft' && q.approval?.status === 'approved' ? 'accent' : STAGE_TONE[s]}>{quotationStageLabel(q)}</Pill>{superseded && <small className="mist-muted">{uiText("已出新版本")}</small>}</span>; } },
+    { key: 'stage', header: '状态', width: '112px', render: q => { const s = quotationStage(q), superseded = all.some(x => x.previousId === q.id && x.status !== 'Voided'); return <span className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={s === 'draft' && q.approval?.status === 'approved' ? 'accent' : STAGE_TONE[s]}>{quotationStageLabel(q)}</Pill>{superseded && <small className="mist-muted">{uiText("已出新版本")}</small>}</span>; } },
   ];
   const empty = domainRows.length
     ? <EmptyState icon={SearchX} title={uiText("没有符合条件的报价")} description={uiText("换个关键词或清除筛选。")} action={<Button onClick={() => { setQuery(''); setStageFilter('all'); setFlagFilter('all'); }}>{uiText("清除筛选")}</Button>} />
@@ -236,7 +236,7 @@ function QuotationDetail({ q, state, canMaintainCompany, all, day, me, can, canO
   onOpen: (view: string, id?: string, extra?: Record<string, string | undefined>) => void; attachments: React.ReactNode; history: React.ReactNode;
 }) {
   const { go } = useNav(), session = useMistSession();
-  const stage = quotationStage(q), flags = quotationFlags(all, q, day), versions = quotationVersions(state.market, q), next = all.find(x => x.previousId === q.id);
+  const stage = quotationStage(q), flags = quotationFlags(all, q, day), versions = quotationVersions(state.market, q), next = all.find(x => x.previousId === q.id && x.status !== 'Voided');
   const needsApproval = quotationNeedsApproval(q), approved = q.approval?.status === 'approved', expired = q.validUntil < day;
   const writeReason = !can ? '没有报价写权限' : false;
   const sendReason = writeReason || (q.approval?.status === 'pending' ? '审批中，等待业务负责人决定' : needsApproval && !approved ? '低于成本、低于最低毛利率或成本待核，须先取得业务审批' : expired ? '已过有效期，请修改有效期后再发送' : false);

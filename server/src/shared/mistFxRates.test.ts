@@ -65,4 +65,34 @@ describe('月末汇率与报表折算口径', () => {
     // 登记值原样保留：市场参考不参与记账，也不改写财务登记的汇率。
     expect(fxPeriodRateFor(f.state, 'USD', '2026-10')?.rate).toBe('7.20');
   });
+
+  it('无外币余额的空月不造成后续月份期末调汇永久死锁；贷项抵扣按 monthEnd 截止不倒灌历史重估', async () => {
+    const { fxRevaluationPreview } = await import('./mistFxRates');
+    let n = 0;
+    const ctx: MistContext = { id: () => `fx-gap-${++n}`, now: '2026-12-01T02:00:00Z', actorName: '林舒', actorId: 'demo-finance' };
+    let state = createMistState(ctx, 'empty');
+    const run = (command: MistCommand) => { const out = applyMistCommand(state, command, ctx); state = out.state; return out.result; };
+    state.bankAccounts = [{ id: 'ba-u', code: 'BA-1', name: 'USD', bankName: '中行', accountNo: '1', currency: 'USD', openingBalance: 0, openingDate: '2026-08-01' }];
+    // 2026-09 有余额 100 USD 并结清于 2026-09-30 后清零 -> 2026-10 全月 0 外币余额 -> 2026-11 再次收款 200 USD
+    run({ type: 'finance.importReceipts', payload: { receipts: [{ date: '2026-09-10', payer: 'A', amount: 100, currency: 'USD', ref: 'R1', accountId: 'ba-u' }] } });
+    run({ type: 'fxrate.period.save', payload: { month: '2026-08', currency: 'USD', rate: '7.10', source: '8月末' } });
+    run({ type: 'fxrate.period.save', payload: { month: '2026-09', currency: 'USD', rate: '7.15', source: '9月末' } });
+    run({ type: 'fxrate.reval.post', payload: { month: '2026-09', note: '9月调汇' } });
+    // 10 月初把 9 月余额全部付清，使 10 月末外币余额与当月结汇均为 0
+    state.receipts = []; // 清空未核销到账，确保 2026-10 没有任何外币头寸
+    state.bankAccounts[0].openingBalance = 0;
+    run({ type: 'finance.importReceipts', payload: { receipts: [{ date: '2026-11-10', payer: 'B', amount: 200, currency: 'USD', ref: 'R2', accountId: 'ba-u' }] } });
+    run({ type: 'fxrate.period.save', payload: { month: '2026-10', currency: 'USD', rate: '7.18', source: '10月末' } });
+    run({ type: 'fxrate.period.save', payload: { month: '2026-11', currency: 'USD', rate: '7.20', source: '11月末' } });
+    // 2026-10 无外币业务无需调汇，2026-11 必须允许跳过空月直接登记，不得死锁
+    const nov = fxRevaluationPreview(state, '2026-11', '2026-12-01');
+    expect(nov.blockers).toEqual([]);
+    run({ type: 'fxrate.reval.post', payload: { month: '2026-11', note: '跳过空月 2026-10 正常调汇' } });
+
+    // 后续月份的贷项抵扣不倒灌历史月份（2026-10）的应收重估余额
+    state.invoices.push({ id: 'inv-fx', code: 'CI-FX', orderId: 'o', order: 'SO', customer: 'C', due: '2026-11-30', issuedAt: '2026-10-10', amount: 500, open: 200, currency: 'USD', financeStatus: 'confirmed' });
+    state.platform.creditApplications.push({ id: 'ca-1', creditId: 'cn-1', invoiceId: 'inv-fx', amount: 300, at: '2026-11-05T02:00:00Z', actor: '林舒' } as any);
+    const oct = fxRevaluationPreview(state, '2026-10', '2026-12-01');
+    expect(oct.lines.find(l => l.refId === 'inv-fx')?.amount).toBe(500);
+  });
 });

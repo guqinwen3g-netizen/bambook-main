@@ -65,17 +65,21 @@ export function breakdownDiff(before:OrderLineBreakdown|undefined|null,after:Ord
   if(!before||!after||before.kind!==after.kind)return [{key:'breakdown',label:'分色分码',before:breakdownSummary(before),after:breakdownSummary(after)}];
   const rows:BreakdownDiffRow[]=[];const add=(key:string,label:string,a:string,b:string)=>{if(a!==b)rows.push({key,label,before:a||'—',after:b||'—'});};
   if(before.kind==='garment'&&after.kind==='garment'){
-    const cell=(b:GarmentBreakdown,color:string,size:string)=>{const r=b.rows.find(row=>row.color===color),i=b.sizes.indexOf(size);return r&&i>=0?String(r.quantities[i]):'';};
-    const colors=[...new Set([...before.rows,...after.rows].map(row=>row.color))],sizes=[...new Set([...before.sizes,...after.sizes])];
-    for(const color of colors)for(const size of sizes)add(`${color}|${size}`,`${color} · ${size}`,cell(before,color,size),cell(after,color,size));
+    const norm=(s:string)=>s.trim().toLowerCase();
+    const cell=(b:GarmentBreakdown,colorKey:string,sizeKey:string)=>{const r=b.rows.find(row=>norm(row.color)===colorKey),i=b.sizes.findIndex(s=>norm(s)===sizeKey);return r&&i>=0?String(r.quantities[i]):'';};
+    const colorMap=new Map<string,string>();for(const row of [...after.rows,...before.rows]){const k=norm(row.color);if(!colorMap.has(k))colorMap.set(k,row.color);}
+    const sizeMap=new Map<string,string>();for(const s of [...after.sizes,...before.sizes]){const k=norm(s);if(!sizeMap.has(k))sizeMap.set(k,s);}
+    for(const [ck,color] of colorMap)for(const [sk,size] of sizeMap)add(`${ck}|${sk}`,`${color} · ${size}`,cell(before,ck,sk),cell(after,ck,sk));
     return rows;
   }
   const b=before as FabricBreakdown,a=after as FabricBreakdown;
   add('width','门幅',b.width===null?'':`${n(b.width)} cm`,a.width===null?'':`${n(a.width)} cm`);
   add('weight','克重',b.weight===null?'':`${n(b.weight)} g/m²`,a.weight===null?'':`${n(a.weight)} g/m²`);
   add('composition','成分',b.composition,a.composition);
-  const qty=(x:FabricBreakdown,color:string)=>{const r=x.rows.find(row=>row.color===color);return r?n(r.quantity):'';};
-  for(const color of [...new Set([...b.rows,...a.rows].map(row=>row.color))])add(`color|${color}`,`颜色 ${color}`,qty(b,color),qty(a,color));
+  const norm=(s:string)=>s.trim().toLowerCase();
+  const qty=(x:FabricBreakdown,colorKey:string)=>{const r=x.rows.find(row=>norm(row.color)===colorKey);return r?n(r.quantity):'';};
+  const colorMap=new Map<string,string>();for(const row of [...a.rows,...b.rows]){const k=norm(row.color);if(!colorMap.has(k))colorMap.set(k,row.color);}
+  for(const [ck,color] of colorMap)add(`color|${ck}`,`颜色 ${color}`,qty(b,ck),qty(a,ck));
   return rows;
 }
 

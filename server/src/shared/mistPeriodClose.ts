@@ -11,6 +11,7 @@ import { MistCommandError, type MistContext, type MistState } from './mistWorksp
 import { mistBusinessDate } from './mistBusinessClock';
 import { stableJson } from './stableJson';
 import { allocationFacts, allocationDate } from './mistAllocationFacts';
+import type { OrderCostState } from './mistOrderCost';
 
 export type PeriodClose = { month: string; closedAt: string; closedBy: string; note: string; reopened?: { at: string; actor: string; reason: string } };
 export type PeriodCloseCommand =
@@ -18,7 +19,7 @@ export type PeriodCloseCommand =
   | { type: 'finance.period.reopen'; payload: { month: string; reason: string } };
 export const PERIOD_CLOSE_COMMANDS = ['finance.period.close', 'finance.period.reopen'] as const;
 export const periodClosePermission = (command: PeriodCloseCommand) => command.type === 'finance.period.reopen' ? 'invoices:approve:writeoff' : 'vouchers:write';
-type Root = MistState & { periodCloses?: PeriodClose[] };
+type Root = MistState & { periodCloses?: PeriodClose[]; orderCosts?: OrderCostState };
 const fail = (message: string, code = 'PRECONDITION'): never => { throw new MistCommandError(code, message, code === 'VALIDATION' ? 422 : 409); };
 
 export const closedMonths = (root: Pick<Root, 'periodCloses'>) => new Set((root.periodCloses || []).filter(c => !c.reopened).map(c => c.month));
@@ -61,7 +62,22 @@ function datedFacts(root: Root): Dated[] {
   for (const r of pay?.reversals || []) put('supplierReversal:' + r.id, month(r.kind === 'payment' ? supplierPaymentDate.get(r.targetId) : supplierAllocationDate.get(r.targetId)), r);
   for (const s of pay?.settlements || []) if (s.confirmation) put('supplierSettlement:' + s.id, instantMonth(s.confirmation.at), s);
   for (const d of pay?.deductions || []) put('supplierDeduction:' + d.id, instantMonth(d.at), d);
+  for (const m of pay?.prepaymentMoves || []) put('prepaymentMove:' + m.id, month(m.date) || instantMonth(m.at), m);
+  for (const c of root.exportRebate?.claims || []) {
+    const core = { ...c, receipts: undefined, approved: undefined, withdrawn: undefined, settled: undefined };
+    put('rebateClaim:' + c.id, month(c.filedAt), core);
+    if (c.approved) put('rebateApproved:' + c.id, month(c.approved.date), c.approved);
+    if (c.withdrawn) put('rebateWithdrawn:' + c.id, instantMonth(c.withdrawn.at), c.withdrawn);
+    if (c.settled) put('rebateSettled:' + c.id, instantMonth(c.settled.at), c.settled);
+    for (const r of c.receipts || []) {
+      // Hooking or reversing a rebate receipt reclassifies that bank receipt's month between 1221.01 and 2203.
+      put(`rebateReceipt:${c.id}:${r.id}`, month(receiptDate.get(r.receiptId)) || instantMonth(r.at), r);
+    }
+  }
+  for (const e of root.orderCosts?.expenses || []) put('orderExpense:' + e.id, month(e.date), e);
+  for (const ca of root.platform?.creditApplications || []) put('creditApplication:' + ca.id, instantMonth(ca.at), ca);
   for (const r of (root as unknown as { fxPeriodRates?: Array<{ id: string; month: string }> }).fxPeriodRates || []) put('fxRate:' + r.id, r.month, r);
+  for (const rv of (root as unknown as { fxRevaluations?: Array<{ id: string; month: string }> }).fxRevaluations || []) put('fxReval:' + rv.id, rv.month, rv);
   return out;
 }
 /** Throws when a command changed a fact of a locked month. Called by applyMistCommand after the command ran. */

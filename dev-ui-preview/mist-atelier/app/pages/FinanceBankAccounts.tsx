@@ -223,7 +223,7 @@ export function FxPeriodRatesCard() {
   const [spec, setSpec] = React.useState<ModuleEditorSpec | null>(null);
   const rows = [...readFxPeriodRates(state || {})].sort((a, b) => Number(!!a.voided) - Number(!!b.voided) || b.month.localeCompare(a.month) || a.currency.localeCompare(b.currency));
   const currencies = [...new Set([...(state?.orders || []).map(o => o.currency), ...(state?.bankAccounts || []).map(a => a.currency)])].filter(c => c && c !== 'CNY').sort();
-  const lastMonth = (() => { const d = businessNow(); d.setUTCDate(1); d.setUTCMonth(d.getUTCMonth() - 1); return d.toISOString().slice(0, 7); })();
+  const lastMonth = fxPrevMonth(platformBusinessDate(businessNow()).slice(0, 7));
   const add: ModuleEditorSpec = { title: '登记月末汇率', submitLabel: '登记', description: '每月每币种一条。',
     fields: [{ key: 'month', label: '月份', type: 'month', required: true }, { key: 'currency', label: '币种', type: 'select', required: true, options: (currencies.length ? currencies : ['USD', 'EUR']).map(c => ({ value: c, label: c })) },
       { key: 'rate', label: '汇率（1 单位外币兑人民币）', type: 'text', required: true, hint: '最多 6 位小数，如 7.1234' }, { key: 'source', label: '依据', type: 'choice', options: FX_RATE_SOURCES, required: true }],
@@ -335,7 +335,7 @@ export function PeriodCloseCard() {
   const rows = [...(state?.periodCloses || [])].sort((a, b) => b.month.localeCompare(a.month) || b.closedAt.localeCompare(a.closedAt));
   const latest = latestClosedMonth(state || {}), today = platformBusinessDate(businessNow()).slice(0, 7);
   const next = latest ? (() => { const [y, m] = latest.split('-').map(Number); return `${m === 12 ? y + 1 : y}-${String(m === 12 ? 1 : m + 1).padStart(2, '0')}`; })() : fxPrevMonth(today);
-  const close: ModuleEditorSpec = { title: `结账 ${next}`, submitLabel: '结账', description: `结账后 ${next} 及以前日期的到账、核销、付款、结汇、票据和月末汇率不能再补登或修改。`, fields: [{ key: 'note', label: '结账核对说明', type: 'textarea', required: true }], initialValues: { note: '' }, submit: v => run({ type: 'finance.period.close', payload: { month: next, note: String(v.note ?? '') } }) };
+  const close: ModuleEditorSpec = { title: latest ? `结账 ${next}` : '首次期末结账', submitLabel: '结账', description: latest ? `结账后 ${next} 及以前日期的到账、核销、付款、结汇、票据、费用、退税、期末调汇和月末汇率不能再补登或修改。` : '首次结账可选择任一已过去月份；结账后该月及以前日期的财务记录全部锁定。', fields: [...(!latest ? [{ key: 'month', label: '结账月份', type: 'month' as const, required: true }] : []), { key: 'note', label: '结账核对说明', type: 'textarea' as const, required: true }], initialValues: { ...(!latest ? { month: next } : {}), note: '' }, submit: v => run({ type: 'finance.period.close', payload: { month: latest ? next : String(v.month || next), note: String(v.note ?? '') } }) };
   const reopen: ModuleEditorSpec = { title: `反结账 ${latest}`, submitLabel: '反结账', submitVariant: 'danger', fields: [{ key: 'reason', label: '反结账原因', type: 'textarea', required: true }], initialValues: { reason: '' }, submit: v => run({ type: 'finance.period.reopen', payload: { month: latest, reason: String(v.reason ?? '') } }) };
   return <Card>
     <CardHeader title={uiText('期末结账')} tools={<span className="mist-row">{canReopen && latest && <Button size="sm" disabled={busy} onClick={() => setSpec(reopen)}>{uiText(`反结账 ${latest}`)}</Button>}{canClose && next < today && <Button size="sm" variant="primary" disabled={busy} onClick={() => setSpec(close)}>{uiText(`结账 ${next}`)}</Button>}</span>} />

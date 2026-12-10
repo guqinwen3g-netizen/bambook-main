@@ -82,3 +82,31 @@ it.each([
  expect(()=>f.run({type:'order.governance.decide',payload:{id:review.entityId,decision:'approved',note:'不应改变已锁定订单'}},leader(f))).toThrow(status==='pending'?'取消审批中':'订单已取消');
  expect(f.state).toEqual(before);
 });
+
+it('blocks whole-order cancellation on cleared customs, active LC, active funding or internal fabric allocations, and clears changeDraft on approval',()=>{
+ const check=(mutate:(f:ReturnType<typeof approved>)=>void,match:RegExp)=>{
+  const f=approved();mutate(f);
+  expect(orderCancelBlockers(f.state,f.order).join('；')).toMatch(match);
+  expect(()=>requestCancel(f)).toThrow(match);
+ };
+ check(f=>{
+  f.state.fulfillment.shipments.push({id:'sh1',code:'SH-1',lines:[{lineId:'line',orderId:'order',quantity:5}],state:'preparing'} as never);
+  f.state.fulfillment.customs.push({id:'cus1',code:'CUS-1',shipmentId:'sh1',status:'cleared'} as never);
+ },/放行报关单/);
+ check(f=>{
+  (f.state.letterOfCredits||=[]).push({id:'lc1',code:'LC-01',orderIds:['order']} as never);
+ },/有效信用证/);
+ check(f=>{
+  (f.state.orderFunding||={assignments:[]}).assignments.push({id:'af1',orderId:'order',state:'active'} as never);
+ },/客户预收归属/);
+ check(f=>{
+  (f.state.internalFabricAllocations||=[]).push({id:'ifa1',orderId:'order',fabricOrderId:'f-ord',status:'active'} as never);
+ },/内部面料供料分配/);
+ const f=approved();
+ f.run({type:'order.governance.saveDraft',payload:{orderId:'order',input:f.contract,lines:[{id:'line',fulfillmentMode:'trims_cmt',cmtIncludedItems:[],name:'外套',style:'A',img:'coat',qty:12,unit:'件',price:10}],reason:'拟增数量'}});
+ expect(g(f).changeDraft).toBeDefined();
+ requestCancel(f);
+ f.run({type:'order.governance.decide',payload:{id:cancelId(f),decision:'approved',note:'确认取消'}},leader(f));
+ expect(g(f).status).toBe('cancelled');
+ expect(g(f).changeDraft).toBeUndefined();
+});

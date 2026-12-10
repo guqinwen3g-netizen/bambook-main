@@ -51,9 +51,10 @@ export function assertOrderChangeAllowed(root:MistState,order:Pick<MistOrder,'id
  for(const line of impact.lines){
   if(line.removed){const facts=[line.purchases.length&&'采购 '+line.purchases.map(p=>p.code).join('、'),line.productions.length&&'生产 '+line.productions.map(p=>p.code).join('、'),line.shipments.length&&'出运 '+line.shipments.map(s=>s.code).join('、')].filter(Boolean);if(facts.length)fail(`条目「${line.label}」已有${facts.join('；')}，不能删除，只能减量`,'PRECONDITION');continue;}
   const next=proposed.find(l=>l.id===line.lineId),prior=root.orderLines.find(l=>l.id===line.lineId&&l.orderId===order.id) as (ChangeLine&{orderId:string})|undefined;
-  // 数量与分色分码都没动的条目不重核下限（避免历史溢装让交期等无关修改也被卡住）
-  if(prior&&next&&prior.qty===next.qty&&stableJson(prior.breakdown||null)===stableJson(next.breakdown||null))continue;
+  // 数量、单位与分色分码都没动的条目不重核下限（避免历史溢装让交期等无关修改也被卡住）
+  if(prior&&next&&prior.qty===next.qty&&prior.unit===next.unit&&stableJson(prior.breakdown||null)===stableJson(next.breakdown||null))continue;
   if(line.after!==null&&line.after<line.floor)fail(`条目「${line.label}」新数量 ${line.after} ${line.unit} 低于下限 ${line.floor} ${line.unit}（已完工 ${line.completed}、已排出运 ${line.shipped}）`);
+  if(line.sizeCompleted.length&&prior?.breakdown?.kind==='garment'&&!next?.breakdown)fail(`条目「${line.label}」已有按尺码完工记录，不能清除分色分码`);
   if(next?.breakdown?.kind==='garment'&&line.sizeCompleted.length){const totals=breakdownSizeTotals(next.breakdown);for(const done of line.sizeCompleted){const planned=totals.find(t=>t.size.toLowerCase()===done.size.toLowerCase())?.quantity??0;if(planned<done.quantity)fail(`条目「${line.label}」${done.size} 码各色合计 ${planned} 低于已完工 ${done.quantity}`);}}
  }
  return impact;
@@ -69,8 +70,8 @@ type ChangeLineFull=ChangeLine&{price?:number};
 export function createOrderChangeTasks(root:MistState,context:MistContext,order:Pick<MistOrder,'id'|'code'|'due'>,before:ChangeLineFull[],after:ChangeLineFull[],beforeDue?:string){
  let created=0;const owners=mistOrderOwnerIds(root,order.id);
  const put=(kind:string,title:string,target:MistTask['target'],extra:Partial<MistTask>={})=>{root.tasks=root.tasks.filter(t=>!(t.kind===kind&&!t.done));root.tasks.unshift({id:context.id(),title,due:order.due,done:false,kind,target,assigneeIds:owners,...extra});created++;};
- const changed=after.filter(line=>{const prior=before.find(l=>l.id===line.id);return prior&&(prior.qty!==line.qty||stableJson(prior.breakdown||null)!==stableJson(line.breakdown||null));});
- for(const line of changed){const facts=orderLineFacts(root,line.id),prior=before.find(l=>l.id===line.id)!,what=`${prior.qty} → ${line.qty} ${line.unit}`;
+ const changed=after.filter(line=>{const prior=before.find(l=>l.id===line.id);return prior&&(prior.qty!==line.qty||prior.unit!==line.unit||stableJson(prior.breakdown||null)!==stableJson(line.breakdown||null));});
+ for(const line of changed){const facts=orderLineFacts(root,line.id),prior=before.find(l=>l.id===line.id)!,what=prior.unit!==line.unit?`${prior.qty} ${prior.unit} → ${line.qty} ${line.unit}`:`${prior.qty} → ${line.qty} ${line.unit}`;
   for(const p of facts.purchases)put(`order-change-review:${order.id}:purchase:${p.id}`,`订单 ${order.code} 数量已变更，请核对采购 ${p.code}（${line.style} ${what}）`,{view:'procurement',id:p.id,orderLineId:line.id});
   for(const job of facts.productions)put(`order-change-review:${order.id}:production:${job.id}`,`订单 ${order.code} 数量已变更，请核对生产 ${job.code}（${line.style} ${what}）`,{view:'production-board',productionId:job.id,orderLineId:line.id});
  }
