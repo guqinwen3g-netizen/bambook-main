@@ -1,0 +1,68 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { isForbiddenProductionHost, normalizeBaseUrl } from './platformProviders';
+
+describe('platformProviders SSRF protection', () => {
+  const prevNodeEnv = process.env.NODE_ENV;
+  afterEach(() => {
+    if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevNodeEnv;
+  });
+
+  it.each([
+    'http://localhost:11434/v1',
+    'https://localhost:8443/v1',
+    'https://sub.localhost/v1',
+    'http://127.0.0.1:11434/v1',
+    'https://127.0.0.1/v1',
+    'https://127.1.2.3/v1',
+    'https://0.0.0.0/v1',
+    'https://10.0.0.1/v1',
+    'https://172.16.0.1/v1',
+    'https://172.31.255.254/v1',
+    'https://192.168.1.1/v1',
+    'https://169.254.169.254/latest/meta-data', // AWS/GCP/Tencent metadata
+    'https://100.100.100.200/latest/meta-data', // Alibaba CGNAT metadata
+    'https://[::1]/v1',
+    'http://[::1]:11434/v1',
+    'https://[::ffff:127.0.0.1]/v1',
+    'https://[::ffff:169.254.169.254]/v1',
+    'https://[::ffff:10.0.0.5]/v1',
+    'https://[fd00::1]/v1',
+    'https://[fe80::1]/v1',
+    'https://[::]/v1',
+    'https://0x7f000001/v1',
+    'https://2130706433/v1',
+    'https://redis/v1',
+    'https://metadata.google.internal/v1',
+    'https://internal-gateway.local/v1',
+    'http://api.openai.com/v1',
+  ])('blocks private/loopback/internal/non-HTTPS URL in production: %s', (badUrl) => {
+    process.env.NODE_ENV = 'production';
+    expect(() => normalizeBaseUrl(badUrl)).toThrow();
+  });
+
+  it.each([
+    'https://ark.cn-beijing.volces.com/api/v3/',
+    'https://api.openai.com/v1',
+    'https://api.anthropic.com/v1',
+    'https://8.8.8.8/v1',
+  ])('allows public HTTPS AI endpoints in production: %s', (goodUrl) => {
+    process.env.NODE_ENV = 'production';
+    expect(normalizeBaseUrl(goodUrl)).toBe(goodUrl.replace(/\/+$/, ''));
+  });
+
+  it('still allows localhost/127.0.0.1/[::1] HTTP in non-production for local model debugging', () => {
+    process.env.NODE_ENV = 'development';
+    expect(normalizeBaseUrl('http://localhost:11434/v1/')).toBe('http://localhost:11434/v1');
+    expect(normalizeBaseUrl('http://127.0.0.1:11434/v1')).toBe('http://127.0.0.1:11434/v1');
+    expect(normalizeBaseUrl('http://[::1]:11434/v1')).toBe('http://[::1]:11434/v1');
+  });
+
+  it('correctly classifies public vs private/special hostnames', () => {
+    expect(isForbiddenProductionHost('ark.cn-beijing.volces.com')).toBe(false);
+    expect(isForbiddenProductionHost('172.32.0.1')).toBe(false);
+    expect(isForbiddenProductionHost('172.16.0.1')).toBe(true);
+    expect(isForbiddenProductionHost('::ffff:7f00:1')).toBe(true);
+    expect(isForbiddenProductionHost('::ffff:a9fe:a9fe')).toBe(true);
+  });
+});

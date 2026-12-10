@@ -27,8 +27,20 @@ import{defaultAgentDelegation}from'./route';
 import type{AgentDelegation}from'./agentDelegation';
 import { MistVoiceService, type VoiceOptions } from './voice/service';
 import { createPlatformVoiceStore } from '../ai/platformVoice';
-export function createMistServer(prisma?: any,options:{local?:MistLocalRuntime;host?:string;mailTransport?:MailTransport;mailResolve?:(host:string)=>Promise<string[]>;mailReceive?:Pick<MailReceiverOptions,'tickMs'|'concurrency'>&{intervalMs?:number;leaseMs?:number;timeoutMs?:number};agentTasks?:Omit<PlatformTaskWorkerOptions,'makeCredential'>;voice?:VoiceOptions}={}) {
-  const app = express(); app.disable('x-powered-by');
+import {
+  resolveTrustProxy,
+  createSecurityHeadersMiddleware,
+  isLoopbackOrigin,
+  withHealthTimeout,
+  checkDirectoryWritable,
+  resolveSafeBuildId,
+  DEFAULT_HEALTH_DB_TIMEOUT_MS,
+} from '../healthRoute';
+export function createMistServer(prisma?: any,options:{local?:MistLocalRuntime;host?:string;mailTransport?:MailTransport;mailResolve?:(host:string)=>Promise<string[]>;mailReceive?:Pick<MailReceiverOptions,'tickMs'|'concurrency'>&{intervalMs?:number;leaseMs?:number;timeoutMs?:number};agentTasks?:Omit<PlatformTaskWorkerOptions,'makeCredential'>;voice?:VoiceOptions;healthDbTimeoutMs?:number;build?:string}={}) {
+  const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', resolveTrustProxy());
+  app.use(createSecurityHeadersMiddleware());
   const host=options.host??process.env.MIST_HOST??'127.0.0.1';
   const local=options.local??(mistLocalRequested()?createMistLocalRuntime({host}):undefined);
   if(local)assertMistLocalMode(host);
@@ -49,13 +61,56 @@ export function createMistServer(prisma?: any,options:{local?:MistLocalRuntime;h
   const configured = new Set((local?'':process.env.MIST_CORS_ORIGINS || '').split(',').map(value => value.trim()).filter(Boolean));
   app.use((req, res, next) => cors({ credentials: true, origin(origin, callback) {
     const requestHost = String(req.headers.host ?? '');
-    if (publicOriginAllowed(requestHost, origin) && (!origin || /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin) || configured.has(origin) || samePublicOrigin(requestHost, origin))) callback(null, true);
+    const isProduction = process.env.NODE_ENV === 'production';
+    if (!publicOriginAllowed(requestHost, origin)) { callback(null, false); return; }
+    if (!origin) { callback(null, true); return; }
+    if (isProduction && isLoopbackOrigin(origin)) { callback(null, false); return; }
+    if ((!isProduction && isLoopbackOrigin(origin)) || configured.has(origin) || samePublicOrigin(requestHost, origin)) callback(null, true);
     else callback(null, false);
   } })(req, res, next));
   app.use(express.json({ limit: '4mb' })); app.use(cookieParser());
+  const filesRoot = local ? path.join(local.database.directory, 'files') : (process.env.MIST_FILES_DIR || path.resolve(__dirname, '../../private/mist-files'));
+  const buildId = options.build ?? resolveSafeBuildId();
+  const healthDbTimeoutMs = options.healthDbTimeoutMs ?? DEFAULT_HEALTH_DB_TIMEOUT_MS;
   app.get('/api/health', async (_req, res) => {
-    try { if(local){await local.ready;await local.database.health();res.json({status:'ok',service:'mist-workspace',mode:'local',storage:'local-file'});return;}await prisma.$queryRawUnsafe('SELECT 1'); res.json({ status: 'ok', service: 'mist-workspace', database: 'ok' }); }
-    catch (error) { console.error('[mist-health] storage check failed', error instanceof Error ? error.message : error); res.status(503).json(local?{status:'error',service:'mist-workspace',mode:'local',storage:'unavailable'}:{ status: 'error', service: 'mist-workspace', database: 'unavailable' }); }
+    const filesWritable = await checkDirectoryWritable(filesRoot);
+    if (!filesWritable) {
+      console.error('[mist-health] files directory is not writable');
+    }
+    if (local) {
+      let storageOk = false;
+      try {
+        await withHealthTimeout((async () => { await local.ready; await local.database.health(); })(), healthDbTimeoutMs, 'mist local storage check');
+        storageOk = true;
+      } catch (error) {
+        console.error('[mist-health] storage check failed', error instanceof Error ? error.message : error);
+      }
+      const ok = storageOk && filesWritable;
+      res.status(ok ? 200 : 503).json({
+        status: ok ? 'ok' : 'error',
+        service: 'mist-workspace',
+        mode: 'local',
+        build: buildId,
+        storage: storageOk ? 'local-file' : 'unavailable',
+        filesStorage: filesWritable ? 'ok' : 'unavailable',
+      });
+      return;
+    }
+    let dbOk = false;
+    try {
+      await withHealthTimeout(prisma.$queryRawUnsafe('SELECT 1'), healthDbTimeoutMs, 'mist database check');
+      dbOk = true;
+    } catch (error) {
+      console.error('[mist-health] storage check failed', error instanceof Error ? error.message : error);
+    }
+    const ok = dbOk && filesWritable;
+    res.status(ok ? 200 : 503).json({
+      status: ok ? 'ok' : 'error',
+      service: 'mist-workspace',
+      build: buildId,
+      database: dbOk ? 'ok' : 'unavailable',
+      filesStorage: filesWritable ? 'ok' : 'unavailable',
+    });
   });
   if(local){
     app.locals.mistLocal=local;
@@ -78,7 +133,6 @@ export function createMistServer(prisma?: any,options:{local?:MistLocalRuntime;h
     // desktop builds) read any 200 as a local session, so without the header they keep the legacy 404.
     app.get('/api/mist/session', (req, res, next) => { if (req.get('X-Mist-Session-Probe') !== '2') { next(); return; } res.set('Cache-Control', 'private, no-store').json({ ok: true, mode: 'remote' }); });
     app.all('/api/mist/session', (_req, res) => { res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Local workspace session is not available on this server' } }); });
-    const filesRoot=process.env.MIST_FILES_DIR||path.resolve(__dirname,'../../private/mist-files');
     const repository=new MistRepository(prisma,mistContract as MistContract,new MistPrivateFiles(filesRoot));
     agentRuntime(repository,defaultAgentDelegation());
     app.use('/api/mist', createMistRouter({ prisma,repository,marketStore,voice,voiceSettings,...mailRuntime(repository),contract:mistContract as MistContract,filesRoot }));

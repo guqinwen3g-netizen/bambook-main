@@ -21,6 +21,8 @@ export type LoginRateLimiter = {
   recordFailure: (key: string) => LoginRateLimitVerdict;
   /** 登录成功后清除该键计数。 */
   reset: (key: string) => void;
+  /** 当前跟踪的活跃键数量（用于监控与测试）。 */
+  size: () => number;
   /** 停止定期清理（测试/热重载场景防泄漏）。 */
   dispose: () => void;
 };
@@ -32,24 +34,56 @@ export type LoginRateLimiterOptions = {
   maxFailures?: number;
   /** 过期键清理周期（毫秒），默认等于 windowMs。 */
   sweepIntervalMs?: number;
+  /** 内存中最多保留的键数量，防止随机键洪泛导致 OOM（默认 20000）。 */
+  maxKeys?: number;
   /** 注入时钟（测试用）。 */
   now?: () => number;
 };
 
 const DEFAULT_WINDOW_MS = 15 * 60 * 1000;
 const DEFAULT_MAX_FAILURES = 5;
+const DEFAULT_MAX_KEYS = 20_000;
 
 export function createLoginRateLimiter(options: LoginRateLimiterOptions = {}): LoginRateLimiter {
   const windowMs = options.windowMs ?? DEFAULT_WINDOW_MS;
-  const maxFailures = options.maxFailures ?? DEFAULT_MAX_FAILURES;
+  const maxFailures = Math.max(1, Math.floor(options.maxFailures ?? DEFAULT_MAX_FAILURES));
+  const maxKeys = Math.max(1, Math.floor(options.maxKeys ?? DEFAULT_MAX_KEYS));
   const now = options.now ?? (() => Date.now());
   const failures = new Map<string, number[]>();
 
   const prune = (key: string, at: number): number[] => {
-    const kept = (failures.get(key) ?? []).filter((ts) => at - ts < windowMs);
+    const existing = failures.get(key);
+    if (!existing) return [];
+    const kept = existing.filter((ts) => at - ts < windowMs);
     if (kept.length === 0) failures.delete(key);
     else failures.set(key, kept);
     return kept;
+  };
+
+  const evictIfNeeded = (at: number, protectKey: string): void => {
+    if (failures.size <= maxKeys) return;
+    // 第一轮：优先清理已完全过期的键
+    for (const [k, list] of failures) {
+      if (k === protectKey) continue;
+      if (list.length === 0 || at - list[list.length - 1] >= windowMs) {
+        failures.delete(k);
+      }
+    }
+    if (failures.size <= maxKeys) return;
+    // 第二轮：仍超限时，优先淘汰最早的未封锁键（避免攻击者用随机键冲掉已封锁账号）
+    for (const [k, list] of failures) {
+      if (failures.size <= maxKeys) break;
+      if (k === protectKey) continue;
+      if (list.length < maxFailures) {
+        failures.delete(k);
+      }
+    }
+    // 第三轮：全为封锁键时，按最久未活跃顺序（Map 插入序）淘汰，严格守住内存上限
+    for (const k of failures.keys()) {
+      if (failures.size <= maxKeys) break;
+      if (k === protectKey) continue;
+      failures.delete(k);
+    }
   };
 
   const verdictOf = (kept: number[], at: number): LoginRateLimitVerdict => {
@@ -76,11 +110,19 @@ export function createLoginRateLimiter(options: LoginRateLimiterOptions = {}): L
       const at = now();
       const kept = prune(key, at);
       kept.push(at);
-      failures.set(key, kept);
-      return verdictOf(kept, at);
+      // 单键数组长度上限为 maxFailures，避免已封锁键被持续打满内存
+      const bounded = kept.length > maxFailures ? kept.slice(-maxFailures) : kept;
+      // 刷新 Map 插入序，实现最近活跃优先保留
+      failures.delete(key);
+      failures.set(key, bounded);
+      evictIfNeeded(at, key);
+      return verdictOf(bounded, at);
     },
     reset(key) {
       failures.delete(key);
+    },
+    size() {
+      return failures.size;
     },
     dispose() {
       clearInterval(sweep);

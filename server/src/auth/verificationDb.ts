@@ -17,7 +17,14 @@ export interface DbVerificationStoreOptions {
   cooldownMs?: number;
   maxPerHour?: number;
   maxAttempts?: number;
+  /** 进程内滑动窗口最大跟踪键数（防内存泄漏，默认 10000）。 */
+  maxTrackedKeys?: number;
+  /** 注入时钟（测试用）。 */
+  now?: () => number;
 }
+
+const HOUR_MS = 60 * 60 * 1000;
+const DEFAULT_MAX_TRACKED_KEYS = 10_000;
 
 function hashCode(code: string): string {
   return crypto.createHash('sha256').update(code).digest('hex');
@@ -33,8 +40,42 @@ export function createDbVerificationStore(options: DbVerificationStoreOptions): 
   const prisma = options.prisma;
   const codeTtlMs = options.codeTtlMs ?? 10 * 60 * 1000;
   const cooldownMs = options.cooldownMs ?? 60 * 1000;
-  const maxPerHour = options.maxPerHour ?? 5;
+  const maxPerHour = Math.max(1, Math.floor(options.maxPerHour ?? 5));
   const maxAttempts = options.maxAttempts ?? 5;
+  const maxTrackedKeys = Math.max(1, Math.floor(options.maxTrackedKeys ?? DEFAULT_MAX_TRACKED_KEYS));
+  const clock = options.now ?? (() => Date.now());
+
+  // UserVerificationCode 有 @@unique([email, purpose]) 约束，每次重发 upsert 覆盖同一行，
+  // 单靠 prisma.count() 永远 <= 1；因此用有界内存滑动窗口记录同邮箱同用途 1 小时内的发送时间，
+  // 并结合库内现有行的 issuedAt，在单机运行期与重启后首条记录下均保证每小时上限与冷却生效。
+  const hourlyHistory = new Map<string, number[]>();
+
+  const historyKey = (mail: string, purpose: VerificationPurpose) => `${purpose}:${mail}`;
+
+  function pruneHistory(key: string, at: number): number[] {
+    const existing = hourlyHistory.get(key);
+    if (!existing) return [];
+    const kept = existing.filter((ts) => at - ts < HOUR_MS);
+    if (kept.length === 0) hourlyHistory.delete(key);
+    else hourlyHistory.set(key, kept);
+    return kept;
+  }
+
+  function evictHistoryIfNeeded(at: number, protectKey: string): void {
+    if (hourlyHistory.size <= maxTrackedKeys) return;
+    for (const [k, list] of hourlyHistory) {
+      if (k === protectKey) continue;
+      if (list.length === 0 || at - list[list.length - 1] >= HOUR_MS) {
+        hourlyHistory.delete(k);
+      }
+    }
+    if (hourlyHistory.size <= maxTrackedKeys) return;
+    for (const k of hourlyHistory.keys()) {
+      if (hourlyHistory.size <= maxTrackedKeys) break;
+      if (k === protectKey) continue;
+      hourlyHistory.delete(k);
+    }
+  }
 
   async function loadActive(email: string, purpose: VerificationPurpose) {
     return prisma.userVerificationCode.findUnique({
@@ -42,8 +83,9 @@ export function createDbVerificationStore(options: DbVerificationStoreOptions): 
     });
   }
 
-  async function countRecent(email: string, purpose: VerificationPurpose): Promise<number> {
-    const since = new Date(Date.now() - 60 * 60 * 1000);
+  async function countRecent(email: string, purpose: VerificationPurpose, at: number): Promise<number> {
+    if (typeof (prisma.userVerificationCode as any)?.count !== 'function') return 0;
+    const since = new Date(at - HOUR_MS);
     return prisma.userVerificationCode.count({
       where: { email: email.toLowerCase(), purpose, issuedAt: { gte: since } },
     });
@@ -52,11 +94,23 @@ export function createDbVerificationStore(options: DbVerificationStoreOptions): 
   return {
     async issueCode(email, purpose): Promise<IssueResult> {
       const mail = email.toLowerCase();
-      const now = Date.now();
+      const now = clock();
+      const k = historyKey(mail, purpose);
       const existing = await loadActive(mail, purpose);
+      let recentTimestamps = pruneHistory(k, now);
 
-      if (existing && now - existing.issuedAt.getTime() < cooldownMs) {
-        const retryAfterMs = cooldownMs - (now - existing.issuedAt.getTime());
+      // 若进程刚重启导致内存窗口为空，但库内已有 1 小时内发送记录，将其纳入窗口计数
+      if (recentTimestamps.length === 0 && existing && now - existing.issuedAt.getTime() < HOUR_MS) {
+        recentTimestamps = [existing.issuedAt.getTime()];
+        hourlyHistory.set(k, recentTimestamps);
+      }
+
+      const dbIssuedAt = existing ? existing.issuedAt.getTime() : 0;
+      const memIssuedAt = recentTimestamps.length > 0 ? recentTimestamps[recentTimestamps.length - 1] : 0;
+      const lastIssuedAt = Math.max(dbIssuedAt, memIssuedAt);
+
+      if (lastIssuedAt > 0 && now - lastIssuedAt < cooldownMs) {
+        const retryAfterMs = cooldownMs - (now - lastIssuedAt);
         return {
           ok: false,
           error: 'COOLDOWN',
@@ -65,47 +119,59 @@ export function createDbVerificationStore(options: DbVerificationStoreOptions): 
         };
       }
 
-      const recent = await countRecent(mail, purpose);
-      if (recent >= maxPerHour) {
+      const dbRecent = await countRecent(mail, purpose, now);
+      const recentCount = Math.max(recentTimestamps.length, dbRecent);
+      if (recentCount >= maxPerHour) {
+        const oldest = recentTimestamps[0];
+        const retryAfterMs = oldest !== undefined ? Math.max(oldest + HOUR_MS - now, 1000) : HOUR_MS;
         return {
           ok: false,
           error: 'RATE_LIMITED',
           message: `已达每小时最多 ${maxPerHour} 次发送上限，请稍后再试。`,
-          retryAfterMs: 60 * 60 * 1000,
+          retryAfterMs,
         };
       }
 
       const code = generateCode();
+      const issuedAtDate = new Date(now);
+      const expiresAtDate = new Date(now + codeTtlMs);
       // upsert：同邮箱同用途覆盖（语义=旧码立即作废）
       await prisma.userVerificationCode.upsert({
         where: { email_purpose: { email: mail, purpose } },
         create: {
-          id: `vcode__${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}`,
+          id: `vcode__${now.toString(36)}${crypto.randomBytes(3).toString('hex')}`,
           email: mail,
           purpose,
           codeHash: hashCode(code),
-          expiresAt: new Date(now + codeTtlMs),
+          issuedAt: issuedAtDate,
+          expiresAt: expiresAtDate,
         },
         update: {
           codeHash: hashCode(code),
-          issuedAt: new Date(now),
-          expiresAt: new Date(now + codeTtlMs),
+          issuedAt: issuedAtDate,
+          expiresAt: expiresAtDate,
           attempts: 0,
           consumedAt: null,
         },
       });
 
-      return { ok: true, code, expiresAt: new Date(now + codeTtlMs), cooldownMs };
+      const nextHistory = [...recentTimestamps, now].slice(-maxPerHour);
+      hourlyHistory.delete(k);
+      hourlyHistory.set(k, nextHistory);
+      evictHistoryIfNeeded(now, k);
+
+      return { ok: true, code, expiresAt: expiresAtDate, cooldownMs };
     },
 
     async verifyCode(email, code, purpose): Promise<VerifyResult> {
       const mail = email.toLowerCase();
+      const now = clock();
       const entry = await loadActive(mail, purpose);
       if (!entry || entry.consumedAt) {
         return { ok: false, error: 'CODE_NOT_FOUND', message: '请先发送验证码。' };
       }
       // 惰性清理：过期/耗尽尝试即删行（表保持小）
-      if (entry.expiresAt.getTime() < Date.now()) {
+      if (entry.expiresAt.getTime() < now) {
         await prisma.userVerificationCode.delete({ where: { id: entry.id } }).catch(() => {});
         return { ok: false, error: 'CODE_EXPIRED', message: '验证码已过期，请重新发送。' };
       }
@@ -127,7 +193,7 @@ export function createDbVerificationStore(options: DbVerificationStoreOptions): 
 
     async hasActiveCode(email, purpose): Promise<boolean> {
       const entry = await loadActive(email.toLowerCase(), purpose);
-      return !!entry && !entry.consumedAt && entry.expiresAt.getTime() > Date.now();
+      return !!entry && !entry.consumedAt && entry.expiresAt.getTime() > clock();
     },
   };
 }

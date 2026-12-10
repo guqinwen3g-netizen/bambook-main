@@ -12,6 +12,8 @@ import {
   jwtSecretProblems,
   hasFatalSecretProblem,
   KNOWN_PUBLIC_JWT_SECRETS,
+  validateMistProductionConfig,
+  assertMistProductionConfig,
 } from '../secretPolicy';
 import { createAuthService } from '../service';
 import { createCustomerAuthService } from '../../customer/authService';
@@ -86,5 +88,89 @@ describe('生产启动断言', () => {
   it('对照：非生产 + 模板占位值 → 只告警不中断（不阻塞本地开发）', () => {
     process.env.NODE_ENV = 'development';
     expect(() => createAuthService({ jwtSecret: 'replace-with-a-long-random-secret' })).not.toThrow();
+  });
+
+  it('生产 + 过短密钥（<32 位）→ 升级为 fatal 并拒绝启动（内部与客户门户）', () => {
+    process.env.NODE_ENV = 'production';
+    const problems = jwtSecretProblems('short-but-random-value');
+    expect(hasFatalSecretProblem(problems)).toBe(true);
+    expect(() => createAuthService({ jwtSecret: 'short-but-random-value' })).toThrow(/SECURITY/);
+    expect(() => createCustomerAuthService({ jwtSecret: 'short-but-random-value' })).toThrow(/SECURITY/);
+  });
+
+  it('对照：非生产 + 过短密钥（<32 位）→ 仅告警不阻断', () => {
+    process.env.NODE_ENV = 'development';
+    const problems = jwtSecretProblems('short-but-random-value');
+    expect(hasFatalSecretProblem(problems)).toBe(false);
+    expect(problems.some((p) => p.level === 'warn')).toBe(true);
+    expect(() => createAuthService({ jwtSecret: 'short-but-random-value' })).not.toThrow();
+  });
+});
+
+describe('validateMistProductionConfig & assertMistProductionConfig', () => {
+  const serverRoot = '/srv/bambook/releases/20261210/server';
+
+  it('非生产环境跳过生产强校验（不阻断本地开发）', () => {
+    const problems = validateMistProductionConfig({ NODE_ENV: 'development' }, { serverRoot });
+    expect(problems).toEqual([]);
+    expect(() => assertMistProductionConfig({ NODE_ENV: 'development' }, { serverRoot })).not.toThrow();
+  });
+
+  it('生产环境配置强密钥与发布目录外持久路径 → 通过', () => {
+    const env = {
+      NODE_ENV: 'production',
+      JWT_SECRET: STRONG,
+      MIST_FILES_DIR: '/srv/bambook/shared/mist-files',
+      MIST_MAIL_CREDENTIAL_DIR: '/srv/bambook/shared/mist-mail-credentials',
+      MIST_MAIL_CREDENTIAL_KEY: 'k'.repeat(48),
+    };
+    expect(validateMistProductionConfig(env, { serverRoot })).toEqual([]);
+    expect(() => assertMistProductionConfig(env, { serverRoot })).not.toThrow();
+  });
+
+  it('生产环境拒绝相对路径与发布目录内的 MIST_FILES_DIR', () => {
+    const rel = validateMistProductionConfig(
+      { NODE_ENV: 'production', JWT_SECRET: STRONG, MIST_FILES_DIR: './private/mist-files' },
+      { serverRoot },
+    );
+    expect(rel.some((p) => p.level === 'fatal' && p.code === 'UNSAFE_STORAGE_PATH')).toBe(true);
+
+    const insideRelease = validateMistProductionConfig(
+      { NODE_ENV: 'production', JWT_SECRET: STRONG, MIST_FILES_DIR: `${serverRoot}/private/mist-files` },
+      { serverRoot },
+    );
+    expect(insideRelease.some((p) => p.level === 'fatal' && p.code === 'UNSAFE_STORAGE_PATH')).toBe(true);
+
+    const unsetInRelease = validateMistProductionConfig(
+      { NODE_ENV: 'production', JWT_SECRET: STRONG },
+      { serverRoot },
+    );
+    expect(unsetInRelease.some((p) => p.level === 'fatal' && p.code === 'UNSAFE_STORAGE_PATH')).toBe(true);
+  });
+
+  it('生产环境拒绝开发调试开关与弱邮箱凭据密钥', () => {
+    const problems = validateMistProductionConfig(
+      {
+        NODE_ENV: 'production',
+        JWT_SECRET: STRONG,
+        MIST_FILES_DIR: '/srv/bambook/shared/mist-files',
+        MIST_MAIL_CREDENTIAL_KEY: 'too-short',
+        BAMBOOK_DEV_PANEL: '1',
+        AUTH_ALLOW_DEV_EMAIL_FALLBACK: '1',
+        BAMBOOK_LOGIN_RATE_LIMIT_DISABLED: '1',
+      },
+      { serverRoot: '/opt/bambook/server' },
+    );
+    expect(problems.filter((p) => p.level === 'fatal').length).toBeGreaterThanOrEqual(4);
+    expect(() =>
+      assertMistProductionConfig(
+        {
+          NODE_ENV: 'production',
+          JWT_SECRET: 'short',
+          MIST_FILES_DIR: '/srv/bambook/shared/mist-files',
+        },
+        { serverRoot: '/opt/bambook/server' },
+      ),
+    ).toThrow(/SECURITY/);
   });
 });
