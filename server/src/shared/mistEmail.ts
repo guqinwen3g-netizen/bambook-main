@@ -206,14 +206,14 @@ export function fillEmailTemplate(root: MistState, value: string, links: EmailLi
 
 /** 关联目标必须是本公司里真实存在的对象。 */
 export function emailLinkTarget(root: MistState, link: EmailLink): { label: string; view: string; id: string } | null {
-  if (link.kind === 'customer') { const row = root.customers.find(item => item.id === link.id); return row ? { label: row.name, view: 'crm', id: row.id } : null; }
-  if (link.kind === 'development') { const row = root.devs.find(item => item.id === link.id); return row ? { label: `${row.code} · ${row.name}`, view: 'development/detail', id: row.id } : null; }
-  if (link.kind === 'order') { const row = root.orders.find(item => item.id === link.id); return row ? { label: `${row.code} · ${row.customer}`, view: 'orders/detail', id: row.id } : null; }
-  if (link.kind === 'supplier') { const row = root.market.suppliers.find(item => item.id === link.id); return row ? { label: row.name, view: 'suppliers', id: row.id } : null; }
-  if (link.kind === 'purchase') { const row = root.fulfillment.purchases.find(item => item.id === link.id); return row ? { label: `${row.code} · ${row.supplier}`, view: 'procurement', id: row.id } : null; }
-  if (link.kind === 'quotation') { const row = root.market.quotations.find(item => item.id === link.id); return row ? { label: `${row.code} · ${root.customers.find(c => c.id === row.customerId)?.name || ''}`, view: 'quotations', id: row.id } : null; }
-  if (link.kind === 'rfq') { const row = (root as MistState & { rfqs?: Array<{ id: string; code: string; description: string }> }).rfqs?.find(item => item.id === link.id); return row ? { label: `${row.code} · ${row.description}`, view: 'procurement', id: row.id } : null; }
-  const row = root.invoices.find(item => item.id === link.id); return row ? { label: `${row.code} · ${row.customer}`, view: 'payment-vouchers', id: row.id } : null;
+  if (link.kind === 'customer') { const row = root?.customers?.find(item => item.id === link.id); return row ? { label: row.name, view: 'crm', id: row.id } : null; }
+  if (link.kind === 'development') { const row = root?.devs?.find(item => item.id === link.id); return row ? { label: `${row.code} · ${row.name}`, view: 'development/detail', id: row.id } : null; }
+  if (link.kind === 'order') { const row = root?.orders?.find(item => item.id === link.id); return row ? { label: `${row.code} · ${row.customer}`, view: 'orders/detail', id: row.id } : null; }
+  if (link.kind === 'supplier') { const row = root?.market?.suppliers?.find(item => item.id === link.id); return row ? { label: row.name, view: 'suppliers', id: row.id } : null; }
+  if (link.kind === 'purchase') { const row = root?.fulfillment?.purchases?.find(item => item.id === link.id); return row ? { label: `${row.code} · ${row.supplier}`, view: 'procurement', id: row.id } : null; }
+  if (link.kind === 'quotation') { const row = root?.market?.quotations?.find(item => item.id === link.id); return row ? { label: `${row.code} · ${root?.customers?.find(c => c.id === row.customerId)?.name || ''}`, view: 'quotations', id: row.id } : null; }
+  if (link.kind === 'rfq') { const row = (root as MistState & { rfqs?: Array<{ id: string; code: string; description: string }> })?.rfqs?.find(item => item.id === link.id); return row ? { label: `${row.code} · ${row.description}`, view: 'procurement', id: row.id } : null; }
+  const row = root?.invoices?.find(item => item.id === link.id); return row ? { label: `${row.code} · ${row.customer}`, view: 'payment-vouchers', id: row.id } : null;
 }
 function link(root: MistState, value: EmailLink): EmailLink {
   if (!value || !LINK_KINDS.includes(value.kind)) fail('关联对象类型无效');
