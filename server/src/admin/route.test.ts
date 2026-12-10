@@ -3,6 +3,8 @@ import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
 import { createAuthService } from '../auth/service';
 import { createAdminRouter } from './route';
+import { tenantSurfaceGuard } from '../auth/tenantSurfaceGuard';
+import { isTokenRevoked } from '../auth/sessionRevocation';
 
 function adminToken() {
   return createAuthService().signToken({
@@ -451,7 +453,7 @@ describe('admin route error guard（P1 DoS 面：假 ID P2025 → 404，异常 �
 
 describe('admin SuperAdmin 角色权限编辑防线', () => {
   function makeRolePrisma(role: any) {
-    return {
+    const prisma: any = {
       role: {
         findUnique: vi.fn().mockResolvedValue(role),
       },
@@ -464,6 +466,8 @@ describe('admin SuperAdmin 角色权限编辑防线', () => {
       },
       auditLog: { create: vi.fn().mockResolvedValue({}) },
     };
+    prisma.$transaction = vi.fn(async (fn: any) => fn(prisma));
+    return prisma;
   }
 
   it('PATCH /roles/:id/permissions admin（非 owner）改 SuperAdmin 角色 → 403 不落权限变更', async () => {
@@ -481,7 +485,7 @@ describe('admin SuperAdmin 角色权限编辑防线', () => {
     expect(prisma.auditLog.create).not.toHaveBeenCalled();
   });
 
-  it('PATCH /roles/:id/permissions owner 改 SuperAdmin 角色 → 200 放行（防线只挡非 owner）', async () => {
+  it('PATCH /roles/:id/permissions owner 改 SuperAdmin 角色 → 200 放行并在事务内落库', async () => {
     const prisma = makeRolePrisma({ id: 'role-super-admin', name: '超级管理员', isSystem: true });
 
     const res = await request(makeApp(prisma))
@@ -490,19 +494,39 @@ describe('admin SuperAdmin 角色权限编辑防线', () => {
       .send({ addPermissions: ['orders:read'] });
 
     expect(res.status).toBe(200);
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
     expect(prisma.rolePermission.upsert).toHaveBeenCalledTimes(1);
+    expect(prisma.auditLog.create).toHaveBeenCalledTimes(1);
   });
 
-  it('PATCH /roles/:id/permissions admin 改普通角色 → 200 不受防线影响', async () => {
+  it('PATCH /roles/:id/permissions admin（非 owner）改普通角色 → 403 阻止借普通角色自我提权', async () => {
     const prisma = makeRolePrisma({ id: 'role-sales', name: '业务员', isSystem: true });
 
     const res = await request(makeApp(prisma))
       .patch('/admin/roles/role-sales/permissions')
       .set('Authorization', `Bearer ${plainAdminToken()}`)
-      .send({ addPermissions: ['orders:read'] });
+      .send({ addPermissions: ['orders:read', 'sensitive:salary'] });
+
+    expect(res.status).toBe(403);
+    expect(res.body).toMatchObject({ ok: false, error: 'FORBIDDEN' });
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(prisma.rolePermission.upsert).not.toHaveBeenCalled();
+    expect(prisma.auditLog.create).not.toHaveBeenCalled();
+  });
+
+  it('PATCH /roles/:id/permissions owner 改普通角色 → 200 在单事务内增删权限并审计', async () => {
+    const prisma = makeRolePrisma({ id: 'role-sales', name: '业务员', isSystem: true });
+
+    const res = await request(makeApp(prisma))
+      .patch('/admin/roles/role-sales/permissions')
+      .set('Authorization', `Bearer ${adminToken()}`)
+      .send({ addPermissions: ['orders:read'], removePermissions: ['orders:read'] });
 
     expect(res.status).toBe(200);
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
     expect(prisma.rolePermission.upsert).toHaveBeenCalledTimes(1);
+    expect(prisma.rolePermission.deleteMany).toHaveBeenCalledTimes(1);
+    expect(prisma.auditLog.create).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -634,5 +658,213 @@ describe('admin custom roles', () => {
     const res = await request(makeApp(prisma)).patch('/admin/roles/role-sales/permissions').set('Authorization', owner()).send({ addPermissions: ['*'] });
     expect([res.status, res.body.error]).toEqual([400, 'INVALID_PERMISSION']);
     expect(rolePermissions).toHaveLength(1);
+  });
+});
+
+describe('F2 后台安全加固：erase-personal-data、权限目录写禁令、邮件错误脱敏与审计导出限流', () => {
+  it('erase-personal-data 拦截非老板抹除老板账号（403）且不写库', async () => {
+    const prisma: any = {
+      userRole: { findMany: vi.fn().mockResolvedValue([{ role: { id: 'role-super-admin', name: '总经理' } }]) },
+      userAccount: { findUnique: vi.fn(), update: vi.fn() },
+      $transaction: vi.fn(),
+    };
+    const res = await request(makeApp(prisma))
+      .post('/admin/users/boss-1/erase-personal-data')
+      .set('Authorization', `Bearer ${plainAdminToken()}`);
+    expect(res.status).toBe(403);
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(prisma.userAccount.update).not.toHaveBeenCalled();
+  });
+
+  it('erase-personal-data 保护公司最后一位总经理或管理员（409），并对普通员工写入 revokeAllSessions', async () => {
+    const companyId = '00000000-0000-4000-8000-000000000011';
+    const companyOwnerToken = createAuthService().signToken({
+      userId: 'owner-actor',
+      displayName: 'Owner',
+      roles: ['owner'],
+      companyId,
+      permissions: ['users:admin'],
+      departmentIds: [],
+    } as any);
+    const prisma: any = {
+      companyMember: {
+        findMany: vi.fn().mockResolvedValue([{ companyId }]),
+        count: vi.fn().mockResolvedValue(0),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      company: {
+        findUnique: vi.fn().mockResolvedValue({ settings: { administratorIds: ['last-gm'] } }),
+      },
+      userRole: {
+        findMany: vi.fn().mockResolvedValue([{ role: { id: `role-super-admin@${companyId}`, name: '总经理' } }]),
+        deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      userAccount: {
+        findUnique: vi.fn().mockResolvedValue({ id: 'last-gm', displayName: 'GM', email: 'gm@co.test', metadata: { secret: 'old' } }),
+        update: vi.fn().mockResolvedValue({}),
+      },
+      agentToolRun: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
+      agentMemory: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
+      agentMessage: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
+      agentSession: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
+      auditLog: { create: vi.fn().mockResolvedValue({}) },
+      $transaction: vi.fn(async (ops: Promise<unknown>[]) => Promise.all(ops)),
+    };
+
+    const blocked = await request(makeApp(prisma))
+      .post('/admin/users/last-gm/erase-personal-data')
+      .set('Authorization', `Bearer ${companyOwnerToken}`);
+    expect(blocked.status).toBe(409);
+    expect(blocked.body.error).toBe('LAST_OWNER');
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+
+    // 当存在其他总经理/管理员且目标为普通员工时，放行并写入 revokeAllSessions + 停用公司成员
+    prisma.userRole.findMany.mockResolvedValue([{ role: { id: `role-sales@${companyId}`, name: '业务员' } }]);
+    prisma.company.findUnique.mockResolvedValue({ settings: { administratorIds: ['owner-actor'] } });
+    const ok = await request(makeApp(prisma))
+      .post('/admin/users/staff-1/erase-personal-data')
+      .set('Authorization', `Bearer ${companyOwnerToken}`);
+    expect(ok.status).toBe(200);
+    const updatedMeta = prisma.userAccount.update.mock.calls[0][0].data.metadata;
+    expect(updatedMeta.erased).toBe(true);
+    expect(updatedMeta.secret).toBeUndefined();
+    expect(typeof updatedMeta.credentialVersion).toBe('string');
+    expect(typeof updatedMeta.sessionsRevokedAt).toBe('string');
+    expect(isTokenRevoked(updatedMeta, Math.floor(Date.now() / 1000) - 60, 'old-ver')).toBe(true);
+    expect(prisma.companyMember.updateMany).toHaveBeenCalledWith({
+      where: { companyId, userId: 'staff-1' },
+      data: { status: 'left' },
+    });
+  });
+
+  it('禁止公司租户写入 POST /admin/permissions（tenantSurfaceGuard 与路由双重拦截），仅允许 GET 读取', async () => {
+    const companyId = '00000000-0000-4000-8000-000000000022';
+    const companyOwnerToken = createAuthService().signToken({
+      userId: 'owner-co',
+      displayName: 'Owner',
+      roles: ['owner'],
+      companyId,
+      permissions: ['users:admin'],
+      departmentIds: [],
+    } as any);
+    const prisma: any = {
+      permission: {
+        findMany: vi.fn().mockResolvedValue([{ id: 'p1', scope: 'orders:read', description: null }]),
+        findUnique: vi.fn().mockResolvedValue(null),
+        create: vi.fn(),
+      },
+    };
+    // 1. 经 tenantSurfaceGuard 拦截写，放行读
+    const guarded = express();
+    guarded.use(express.json());
+    guarded.use((req, _res, next) => {
+      const authHeader = req.headers.authorization;
+      if (authHeader?.startsWith('Bearer ')) (req as any).actor = createAuthService().verifyToken(authHeader.slice(7));
+      next();
+    });
+    guarded.use(tenantSurfaceGuard);
+    guarded.use('/admin', createAdminRouter({ prisma }));
+
+    const getRes = await request(guarded).get('/admin/permissions').set('Authorization', `Bearer ${companyOwnerToken}`);
+    expect(getRes.status).toBe(200);
+    const postBlockedByGuard = await request(guarded)
+      .post('/admin/permissions')
+      .set('Authorization', `Bearer ${companyOwnerToken}`)
+      .send({ scope: 'evil:backdoor' });
+    expect(postBlockedByGuard.status).toBe(403);
+    expect(prisma.permission.create).not.toHaveBeenCalled();
+
+    // 2. 即使绕过 tenantSurfaceGuard 直连 admin router，公司会话仍被 403 拒绝
+    const postBlockedByRoute = await request(makeApp(prisma))
+      .post('/admin/permissions')
+      .set('Authorization', `Bearer ${companyOwnerToken}`)
+      .send({ scope: 'evil:backdoor' });
+    expect(postBlockedByRoute.status).toBe(403);
+    expect(prisma.permission.create).not.toHaveBeenCalled();
+
+    // 3. 普通非 owner admin 亦不可新增全局权限
+    const postBlockedByNonOwner = await request(makeApp(prisma))
+      .post('/admin/permissions')
+      .set('Authorization', `Bearer ${plainAdminToken()}`)
+      .send({ scope: 'evil:backdoor' });
+    expect(postBlockedByNonOwner.status).toBe(403);
+    expect(prisma.permission.create).not.toHaveBeenCalled();
+  });
+
+  it('POST /users/:id/approve 邮件发送失败时脱敏 emailError，不泄露 SMTP/Resend 内部异常', async () => {
+    const prisma: any = {
+      userAccount: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: 'pending-1',
+          displayName: '新员工',
+          email: 'newbie@co.test',
+          status: 'pending',
+          primaryDeptId: 'dept-1',
+          metadata: {},
+        }),
+        update: vi.fn().mockResolvedValue({}),
+      },
+      department: {
+        findUnique: vi.fn().mockResolvedValue({ id: 'dept-1', name: '业务部', parentId: 'root', status: 'active' }),
+      },
+      role: {
+        findUnique: vi.fn().mockResolvedValue({ id: 'role-sales', name: '业务员' }),
+      },
+      userRole: {
+        deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
+        create: vi.fn().mockResolvedValue({}),
+      },
+      auditLog: { create: vi.fn().mockResolvedValue({}) },
+      $queryRaw: vi.fn().mockResolvedValue([]),
+      $transaction: vi.fn(async (fn: any) => fn(prisma)),
+    };
+    const app = express();
+    app.use(express.json());
+    app.use('/admin', createAdminRouter({
+      prisma,
+      email: {
+        isReal: true,
+        describe: () => 'smtp',
+        send: vi.fn().mockRejectedValue(new Error('535 5.7.8 Auth failed for smtp.internal.secret:587 token=re_live_secret_xyz')),
+      },
+    }));
+
+    const res = await request(app)
+      .post('/admin/users/pending-1/approve')
+      .set('Authorization', `Bearer ${adminToken()}`)
+      .send({ roles: ['role-sales'], departmentId: 'dept-1' });
+    expect(res.status).toBe(200);
+    expect(res.body.emailStatus).toBe('failed');
+    expect(res.body.emailError).toBeTruthy();
+    expect(res.body.emailError).not.toContain('535');
+    expect(res.body.emailError).not.toContain('smtp.internal.secret');
+    expect(res.body.emailError).not.toContain('re_live_secret_xyz');
+  });
+
+  it('GET /audit-logs/export 按用户每分钟限流，超限返回 429 与 Retry-After', async () => {
+    const prisma: any = {
+      auditLog: {
+        findMany: vi.fn().mockResolvedValue([]),
+      },
+    };
+    const app = express();
+    app.use(express.json());
+    app.use('/admin', createAdminRouter({ prisma, auditExportRateLimit: { windowMs: 60_000, maxPerWindow: 2 } }));
+    const exportToken = (userId: string) => createAuthService().signToken({
+      userId,
+      displayName: userId,
+      roles: ['owner'],
+      permissions: ['users:admin', 'audit:export'],
+      departmentIds: [],
+    } as any);
+
+    expect((await request(app).get('/admin/audit-logs/export').set('Authorization', `Bearer ${exportToken('u-a')}`)).status).toBe(200);
+    expect((await request(app).get('/admin/audit-logs/export').set('Authorization', `Bearer ${exportToken('u-a')}`)).status).toBe(200);
+    const third = await request(app).get('/admin/audit-logs/export').set('Authorization', `Bearer ${exportToken('u-a')}`);
+    expect(third.status).toBe(429);
+    expect(third.body.error).toBe('RATE_LIMITED');
+    expect(Number(third.headers['retry-after'])).toBeGreaterThanOrEqual(1);
+    // 不同用户互不影响
+    expect((await request(app).get('/admin/audit-logs/export').set('Authorization', `Bearer ${exportToken('u-b')}`)).status).toBe(200);
   });
 });

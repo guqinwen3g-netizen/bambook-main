@@ -2,6 +2,7 @@ import path from 'node:path';
 import dotenv from 'dotenv';
 import { assertMistProductionConfig } from '../auth/secretPolicy';
 import { createGracefulShutdown } from '../healthRoute';
+import { registerUnhandledRejectionGuard } from '../lib/asyncHandler';
 
 const SERVER_ROOT = path.resolve(__dirname, '../..');
 
@@ -48,6 +49,7 @@ export function validateStandaloneStartup(
 }
 
 async function main() {
+  const disposeUnhandledRejection = registerUnhandledRejectionGuard();
   loadStandaloneEnv(SERVER_ROOT);
   const { port, host } = validateStandaloneStartup(process.env, SERVER_ROOT);
   const { mistLocalRequested, assertMistLocalMode } = await import('./local');
@@ -89,6 +91,7 @@ async function main() {
         app.locals.platformTaskWorker.stop(),
         app.locals.automationWorker?.stop(),
       ]);
+      disposeUnhandledRejection();
     },
     disconnect,
   });
@@ -99,7 +102,7 @@ async function main() {
 const isDirectRun =
   typeof require !== 'undefined' && typeof module !== 'undefined'
     ? require.main === module
-    : Boolean(process.argv[1] && path.resolve(process.argv[1]).endsWith(path.join('mist', 'standalone.ts')));
+    : Boolean(process.argv[1] && /mist[\\/]standalone\.[tj]s$/.test(path.resolve(process.argv[1])));
 
 if (isDirectRun) {
   void main().catch((error) => {

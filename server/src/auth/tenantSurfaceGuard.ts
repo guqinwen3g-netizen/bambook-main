@@ -10,7 +10,9 @@ export function tenantSurfaceGuard(req: Request, res: Response, next: NextFuncti
   if (actor.platformCompany && /^\/mist(\/|$)/.test(req.path)) return res.status(403).json({ ok: false, error: 'PLATFORM_COMPANY_ROUTE_UNAVAILABLE', message: '请从公司管理页面操作。' });
   const route = req.path;
   if (/^\/(auth|platform|mist)(\/|$)/.test(route) || route === '/health') return next();
-  if (/^\/admin\/(users|roles|permissions|audit-logs|order-approval-authorities)(\/|$)/.test(route)) return next();
+  if (/^\/admin\/(users|roles|audit-logs|order-approval-authorities)(\/|$)/.test(route)) return next();
+  // 权限目录为全平台共享字典：公司租户仅允许 GET 只读浏览，禁止写操作。
+  if ((req.method || '').toUpperCase() === 'GET' && /^\/admin\/permissions(\/|$)/.test(route)) return next();
   // 供应商承诺审批名单按公司 scope 存放（procurement/supplierCommitmentAuthority.ts）。
   if (/^\/v1\/procurement\/contracts\/approval-authority\/[^/]+\/[^/]+\/?$/.test(route)) return next();
   if (/^\/hr\/(personnel|departments|positions|teams|employees|employment-events)(\/|$)/.test(route) && !/\/(overview|grants)(\/|$)/.test(route)) return next();

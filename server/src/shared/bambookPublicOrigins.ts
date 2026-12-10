@@ -6,8 +6,46 @@ export const BAMBOOK_PUBLIC_ORIGINS = {
   supplier: 'https://bambook-supplier.sylway.cloud',
 } as const;
 export type PublicEntry = 'company' | 'platform';
-const companyHost = BAMBOOK_PUBLIC_ORIGINS.company.slice('https://'.length);
-const platformHost = BAMBOOK_PUBLIC_ORIGINS.platform.slice('https://'.length);
+
+const DEFAULT_COMPANY_HOSTS = [
+  BAMBOOK_PUBLIC_ORIGINS.company.slice('https://'.length),
+  'bambook-dev.sylway.cloud',
+  'jiangsupanda.com',
+  'bambook.jiangsupanda.com',
+] as const;
+
+const DEFAULT_PLATFORM_HOSTS = [
+  BAMBOOK_PUBLIC_ORIGINS.platform.slice('https://'.length),
+] as const;
+
+function readRuntimeEnv(key: string): string {
+  const proc = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process;
+  return typeof proc?.env?.[key] === 'string' ? proc.env[key]! : '';
+}
+
+function parseConfiguredHosts(raw: string): Set<string> {
+  const hosts = new Set<string>();
+  for (const part of raw.split(/[\s,;]+/)) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    let candidate = trimmed;
+    if (/^https?:\/\//i.test(candidate)) {
+      try {
+        const parsed = new URL(candidate);
+        if (parsed.pathname !== '/' || parsed.search || parsed.hash || parsed.username || parsed.password) continue;
+        candidate = parsed.hostname;
+      } catch {
+        continue;
+      }
+    }
+    const normalized = publicHostname(candidate);
+    if (!normalized || normalized.includes('*') || normalized === 'localhost' || /^127\./.test(normalized) || normalized === '::1') {
+      continue;
+    }
+    hosts.add(normalized);
+  }
+  return hosts;
+}
 
 export function publicHostname(host: string): string {
   if (!host || /[\s/@\\?#]/.test(host)) return '';
@@ -16,8 +54,15 @@ export function publicHostname(host: string): string {
 }
 export function publicEntryForHost(host: string): PublicEntry | null {
   const name = publicHostname(host);
-  if (name === platformHost) return 'platform';
-  if (name === companyHost || name === 'bambook-dev.sylway.cloud') return 'company';
+  if (!name) return null;
+  const platformHosts = parseConfiguredHosts(readRuntimeEnv('BAMBOOK_PUBLIC_ADMIN_HOSTS'));
+  if ((DEFAULT_PLATFORM_HOSTS as readonly string[]).includes(name) || platformHosts.has(name)) {
+    return 'platform';
+  }
+  const companyHosts = parseConfiguredHosts(readRuntimeEnv('BAMBOOK_PUBLIC_COMPANY_HOSTS'));
+  if ((DEFAULT_COMPANY_HOSTS as readonly string[]).includes(name) || companyHosts.has(name)) {
+    return 'company';
+  }
   return null;
 }
 export function loginEntryForHost(host: string, view: string): PublicEntry {

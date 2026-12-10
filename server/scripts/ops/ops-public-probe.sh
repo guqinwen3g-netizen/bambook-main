@@ -34,7 +34,11 @@ probe_url() {
 }
 
 failures=0
+probe_url "mist_api_local" "$MIST_API_URL" 200 || failures=$((failures + 1))
 probe_url "public_api" "$PUBLIC_API_URL" 200 || failures=$((failures + 1))
+if [[ -n "$PUBLIC_MIST_API_URL" ]]; then
+  probe_url "public_mist_api" "$PUBLIC_MIST_API_URL" 200 || failures=$((failures + 1))
+fi
 probe_url "public_knowledge" "$PUBLIC_KNOWLEDGE_URL" 200 || failures=$((failures + 1))
 probe_url "public_ops" "$PUBLIC_OPS_URL" 200 || failures=$((failures + 1))
 probe_url "retired_ops" "$RETIRED_OPS_URL" 404 || failures=$((failures + 1))

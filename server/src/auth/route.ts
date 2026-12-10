@@ -20,6 +20,7 @@ import { invalidateAccountStatusCache } from './accountStatusGuard';
 import { isTokenRevoked,revokeAllSessions } from './sessionRevocation';
 import {createCurrentSessionGuard,currentSessionKey,currentLogoutTarget,issueLogoutTicket,targetFromLogoutTicket,revokeLogoutTarget} from './currentSessionRevocation';
 import { newSession, sessionOf, writeSession, type SessionClaims } from './sessionLifetime';
+import { asyncHandler } from '../lib/asyncHandler';
 
 type AuthRouterOptions = {
   prisma: PrismaClient;
@@ -110,7 +111,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
     }>>;
   }
 
-  router.post('/login', async (req: Request, res: Response) => {
+  router.post('/login', asyncHandler(async (req: Request, res: Response) => {
     const { email, identifier, password } = req.body || {};
     const loginIdentifier = normalizeLoginIdentifier(identifier || email);
     if (!loginIdentifier || !password) {
@@ -209,7 +210,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
       ? activeCompanies.find((m) => m.companyId === requestedCompanyId)!.company
       : activeCompanies[0]?.company ?? null;
     return issueSession(req, res, user, newSession(req.body?.remember === true), entryCompany ? { id: entryCompany.id, name: entryCompany.name, slug: entryCompany.slug } : null);
-  });
+  }));
 
   async function issueSession(req: Request, res: Response, user: any, session: SessionClaims, company: { id: string; name: string; slug: string } | null = null) {
     let tokenPayload;
@@ -246,7 +247,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
     res.status(410).json({ ok: false, error: 'AUTH_METHOD_RETIRED', message: '此验证方式已停用，请返回登录页使用账号密码登录。' });
   });
 
-  router.post('/send-code', async (req: Request, res: Response) => {
+  router.post('/send-code', asyncHandler(async (req: Request, res: Response) => {
     try {
       if (sendCodeIpLimiter) {
         const ipKey = `send-code|${req.ip || 'unknown'}`;
@@ -331,9 +332,9 @@ export function createAuthRouter(options: AuthRouterOptions) {
       logger.error('[send-code] unexpected failure', { error: err instanceof Error ? err.message : String(err) });
       return res.status(500).json({ ok: false, error: 'SEND_CODE_FAILED', message: '验证码暂时无法发送，请稍后重试。' });
     }
-  });
+  }));
 
-  router.post('/register', async (req: Request, res: Response) => {
+  router.post('/register', asyncHandler(async (req: Request, res: Response) => {
     const { email, password, displayName, requestedDepartment, code } = req.body || {};
     if (!email || !password || !displayName) {
       return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '邮箱、密码与姓名为必填项。' });
@@ -398,9 +399,9 @@ export function createAuthRouter(options: AuthRouterOptions) {
       message: '注册成功，账号已提交审批，管理员通过后即可登录。',
       user: { id: user.id, email: user.email, displayName: user.displayName, status: user.status },
     });
-  });
+  }));
 
-  router.get('/me', async (req: Request, res: Response) => {
+  router.get('/me', asyncHandler(async (req: Request, res: Response) => {
     // 取凭证走全仓唯一那份规则：显式 Bearer 优先。此处曾写作 cookie 优先（与业务路由相反），
     // 于是同一会话里"屏面显示的身份"（这里）和"数据判决的身份"（middleware）可以判给两个人。
     const token = pickRequestToken(req);
@@ -446,10 +447,10 @@ export function createAuthRouter(options: AuthRouterOptions) {
       res.clearCookie(COOKIE_NAME, { path: '/' });
       return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' });
     }
-  });
+  }));
 
   // 当前账号可进入的公司列表（登录后切换公司用）。
-  router.get('/companies', async (req: Request, res: Response) => {
+  router.get('/companies', asyncHandler(async (req: Request, res: Response) => {
     const token = pickRequestToken(req);
     if (!token) return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Not logged in.' });
     let prior: ReturnType<typeof auth.verifyToken>;
@@ -467,10 +468,10 @@ export function createAuthRouter(options: AuthRouterOptions) {
         id: m.company.id, name: m.company.name, slug: m.company.slug, jobTitle: m.jobTitle,
       })),
     });
-  });
+  }));
 
   // 切换当前公司：换发携带公司上下文的令牌，权限按该公司重新计算。
-  router.post('/switch-company', async (req: Request, res: Response) => {
+  router.post('/switch-company', asyncHandler(async (req: Request, res: Response) => {
     const token = pickRequestToken(req);
     if (!token) return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Not logged in.' });
     const companyId = typeof req.body?.companyId === 'string' ? req.body.companyId.trim() : '';
@@ -504,9 +505,9 @@ export function createAuthRouter(options: AuthRouterOptions) {
       user: serializeAuthUser(user, current.roles, current.permissions, current.departmentIds, { companyId: current.companyId, newRoleIds: current.roleIds, authorizationLoaded: true }),
       company: { id: membership.company.id, name: membership.company.name, slug: membership.company.slug },
     });
-  });
+  }));
 
-  router.post('/logout', async (req: Request, res: Response) => {
+  router.post('/logout', asyncHandler(async (req: Request, res: Response) => {
     const token=pickRequestToken(req),bearer=pickRequestToken({headers:req.headers});let target:ReturnType<typeof currentLogoutTarget>=null;
     const ticket=!bearer?req.body?.logoutTicket:undefined;
     if(ticket!==undefined){try{if(typeof ticket!=='string')throw Error('invalid ticket');target=targetFromLogoutTicket(auth,ticket);}catch{return res.status(400).json({ok:false,error:'INVALID_LOGOUT_TICKET',message:'退出凭据不可用，请重新登录后退出所有设备。'});}}
@@ -522,10 +523,10 @@ export function createAuthRouter(options: AuthRouterOptions) {
       logger.warn('[auth] current logout could not be persisted',{error:error instanceof Error?error.message:'unknown'});
       return res.status(503).json({ok:false,error:'SESSION_REVOCATION_UNAVAILABLE',message:'服务器退出未确认，请重试。'});
     }
-  });
+  }));
 
   // 退出所有设备：写入 sessionsRevokedAt，此前签发的令牌（含本次请求所用）全部失效。
-  router.post('/logout-all', async (req: Request, res: Response) => {
+  router.post('/logout-all', asyncHandler(async (req: Request, res: Response) => {
     const token = pickRequestToken(req);
     if (!token) return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Not logged in.' });
     let userId: string;
@@ -545,9 +546,9 @@ export function createAuthRouter(options: AuthRouterOptions) {
       logger.error('[auth] logout-all failed', { error: (err as Error).message });
       return res.status(500).json({ ok: false, error: 'INTERNAL_ERROR', message: '未能退出所有设备，请重试。' });
     }
-  });
+  }));
 
-  router.patch('/me', async (req: Request, res: Response) => {
+  router.patch('/me', asyncHandler(async (req: Request, res: Response) => {
     // 取凭证走全仓唯一那份规则：显式 Bearer 优先。此处曾写作 cookie 优先（与业务路由相反），
     // 于是同一会话里"屏面显示的身份"（这里）和"数据判决的身份"（middleware）可以判给两个人。
     const token = pickRequestToken(req);
@@ -591,9 +592,9 @@ export function createAuthRouter(options: AuthRouterOptions) {
       res.clearCookie(COOKIE_NAME, { path: '/' });
       return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' });
     }
-  });
+  }));
 
-  router.post('/refresh', async (req: Request, res: Response) => {
+  router.post('/refresh', asyncHandler(async (req: Request, res: Response) => {
     const token = pickRequestToken(req);
     if (!token) {
       return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'No token to refresh.' });
@@ -621,9 +622,9 @@ export function createAuthRouter(options: AuthRouterOptions) {
       res.clearCookie(COOKIE_NAME, { path: '/' });
       return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' });
     }
-  });
+  }));
 
-  router.post('/change-password', async (req: Request, res: Response) => {
+  router.post('/change-password', asyncHandler(async (req: Request, res: Response) => {
     // 取凭证走全仓唯一那份规则：显式 Bearer 优先。此处曾写作 cookie 优先（与业务路由相反），
     // 于是同一会话里"屏面显示的身份"（这里）和"数据判决的身份"（middleware）可以判给两个人。
     const token = pickRequestToken(req);
@@ -673,9 +674,9 @@ export function createAuthRouter(options: AuthRouterOptions) {
       logger.error('[auth] change-password failed', { userId: payload.userId, error: (err as Error).message });
       return res.status(500).json({ ok: false, error: 'INTERNAL_ERROR', message: '密码未修改，请稍后重试。' });
     }
-  });
+  }));
 
-  router.post('/change-email', async (req: Request, res: Response) => {
+  router.post('/change-email', asyncHandler(async (req: Request, res: Response) => {
     const token = pickRequestToken(req);
     if (!token) {
       return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Not logged in.' });
@@ -730,7 +731,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
       logger.error('[auth] change-email failed', { userId: payload.userId, error: (err as Error).message });
       return res.status(500).json({ ok: false, error: 'INTERNAL_ERROR', message: '邮箱未换绑，请稍后重试。' });
     }
-  });
+  }));
 
   return router;
 }
