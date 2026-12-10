@@ -746,8 +746,8 @@ function supplierInvoiceType(value:unknown):SupplierInvoiceType|undefined{
  if(typeof value!=='string'||!Object.prototype.hasOwnProperty.call(SUPPLIER_INVOICE_TYPES,value))fail('发票类型无效');return value as SupplierInvoiceType;
 }
 export function billRebateLock(root:Root,billId:string):string|undefined{
- const claim=root.exportRebate?.claims.find(row=>row.state!=='withdrawn'&&row.lines.some(line=>line.billId===billId));
- return claim?`票据已用于退税申报 ${claim.code}，请先处理原申报`:undefined;
+ const claims=(root.exportRebate?.claims||[]).filter(row=>row.state!=='withdrawn'&&row.lines.some(line=>line.billId===billId));
+ return claims.length?`票据已用于退税申报 ${claims.map(c=>c.code).join('、')}，请先处理原申报`:undefined;
 }
 function invoiceOriginals(invoiceType:SupplierInvoiceType|undefined,currency:string,fileIds:string[]){
  if(invoiceType==='vat-special'&&currency!=='CNY')fail('增值税专票须按人民币登记');

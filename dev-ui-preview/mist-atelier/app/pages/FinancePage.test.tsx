@@ -285,3 +285,59 @@ it('does not turn a confirmed receivable with an unresolved due date into overdu
  store.value.state.invoices[0].due='';route={view:'payment-vouchers',section:'overdue:fabric'};render();
  const card=[...host.querySelectorAll<HTMLElement>('.mist-sumbar > div')].find(el=>el.textContent?.includes('逾期应收'));expect(card?.textContent).toContain('0.00');expect(host.querySelector('[aria-label="发票"]')?.textContent||'').not.toContain('INV-EUR');
 });
+
+it('issues a domestic VAT invoice from receivables with live tax split preview and displays its domestic badge and breakdown', async () => {
+  const st = store.value.state;
+  st.orders.push({
+    id: 'o-dom', code: 'SO-G-DOM-01', type: 'garment', tradeScope: 'domestic',
+    customerId: 'customer', customer: '华东品牌', season: '26AW', lines: 1, qty: 100, amount: 11300,
+    currency: 'CNY', due: '2026-12-01', progress: 0, state: '已生效', tone: 'ok', owner: '财务', ownerId: 'finance',
+    img: 'coat', checklist: [], handoffAt: null, createdAt: '', updatedAt: '',
+    governance: {
+      status: 'approved', effectiveVersion: 1, rounds: [],
+      approvedSnapshot: {
+        orderId: 'o-dom', code: 'SO-G-DOM-01', type: 'garment', customerId: 'customer', customer: '华东品牌',
+        season: '26AW', currency: 'CNY', due: '2026-12-01',
+        contract: { kind: 'external', poNumber: 'PO-CN', confirmationFileIds: [], internalPurpose: '', receiver: '', paymentMethod: 'OA', depositPercent: null, paymentNote: '月结', incoterm: '', deliveryPlace: '上海' },
+        lines: [{ id: 'l-dom', name: '双面呢大衣', style: 'CN-1', img: 'coat', qty: 100, unit: '件', price: 113 }],
+      },
+      contract: { kind: 'external', poNumber: 'PO-CN', confirmationFileIds: [], internalPurpose: '', receiver: '', paymentMethod: 'OA', depositPercent: null, paymentNote: '月结', incoterm: '', deliveryPlace: '上海' },
+    },
+  });
+  st.orderLines.push({ id: 'l-dom', orderId: 'o-dom', name: '双面呢大衣', style: 'CN-1', img: 'coat', qty: 100, unit: '件', price: 113, made: 0, qc: 0 });
+  render();
+
+  await click('开具国内发票');
+  const dialog = getByRole(document.body, 'dialog', { name: '开具国内含税发票' });
+  expect(dialog.textContent).toContain('10,000.00 CNY');
+  expect(dialog.textContent).toContain('1,300.00 CNY');
+  // 切换税率到 9%，实时预览重算
+  await act(async () => getByRole(dialog, 'button', { name: '9%' }).click());
+  expect(dialog.textContent).toContain('10,366.97 CNY');
+  expect(dialog.textContent).toContain('933.03 CNY');
+  // 切回 13% 并填写税务发票号提交
+  await act(async () => getByRole(dialog, 'button', { name: '13%' }).click());
+  input('税务发票号', '310026-888');
+  await act(async () => getByRole(dialog, 'button', { name: '开具国内发票' }).click());
+
+  expect(store.value.run).toHaveBeenLastCalledWith({
+    type: 'finance.domesticInvoice.issue',
+    payload: expect.objectContaining({ orderId: 'o-dom', amount: 11300, vatRate: 13, vatInvoiceNo: '310026-888' }),
+  });
+
+  // 发票列表中清晰显示「国内发票（含税 13%）」标识
+  const table = getByRole(host, 'table', { name: '发票' });
+  expect(table.textContent).toContain('国内发票（含税 13%）');
+  expect(table.textContent).toContain('SO-G-DOM-01');
+
+  // 点击该行打开详情弹窗，查看不含税/销项税并可确认应收
+  const domInvoice = store.value.state.invoices.find((i: any) => i.invoiceKind === 'domestic_vat')!;
+  await act(async () => getByRole(table, 'row', { name: new RegExp(domInvoice.code) }).click());
+  const detailDialog = getByRole(document.body, 'dialog', { name: domInvoice.code });
+  expect(detailDialog.textContent).toContain('国内发票（含税 13%）');
+  expect(detailDialog.textContent).toContain('10,000.00 CNY');
+  expect(detailDialog.textContent).toContain('1,300.00 CNY');
+  expect(detailDialog.textContent).toContain('310026-888');
+  await act(async () => getByRole(detailDialog, 'button', { name: '确认应收' }).click());
+  expect(store.value.state.invoices.find((i: any) => i.id === domInvoice.id)).toMatchObject({ financeStatus: 'confirmed', open: 11300 });
+});

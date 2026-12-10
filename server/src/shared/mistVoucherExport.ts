@@ -18,6 +18,7 @@ export const ACCOUNTS = {
   revenue: ['6001', '主营业务收入'], cogs: ['6401', '主营业务成本'], fee: ['6603', '财务费用'], fx: ['6603.02', '财务费用-汇兑损益'], badDebt: ['1231', '坏账准备'], other: ['1221', '其他应收款'],
   rawMaterial: ['1403', '原材料'], inventoryGoods: ['1405', '库存商品'], outsourcedProcessing: ['1408', '委托加工物资'],
   inputVat: ['2221.01.01', '应交税费-应交增值税(进项税额)'],
+  outputVat: ['2221.01.02', '应交税费-应交增值税(销项税额)'],
   rebateReceivable: ['1221.01', '其他应收款-应收出口退税'], rebateTax: ['2221.01.06', '应交税费-应交增值税(出口退税)'],
   prepayment: ['1123', '预付账款'],
 } as const;
@@ -78,7 +79,29 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
     out.push({ date, no, summary, account: dr[0], accountName: dr[1], currency: 'CNY', amount: value, rate: 1, debit: value, credit: null, source });
     out.push({ date, no, summary, account: cr[0], accountName: cr[1], currency: 'CNY', amount: value, rate: 1, debit: null, credit: value, source });
   };
-  for (const i of root.invoices || []) if (!i.voidedAt && !i.opening && i.financeStatus !== 'pending' && i.financeStatus !== 'rejected' && inMonth(i.issuedAt)) pair(i.issuedAt!, `确认应收 ${i.code} ${i.customer}`, i.currency, i.amount, ACCOUNTS.receivable, ACCOUNTS.revenue, i.code);
+  for (const i of root.invoices || []) {
+    if (i.voidedAt || i.opening || i.financeStatus === 'pending' || i.financeStatus === 'rejected' || !inMonth(i.issuedAt)) continue;
+    const totalMinor = mistMoneyMinor(i.amount);
+    const taxMinor = i.invoiceKind === 'domestic_vat' ? Math.min(totalMinor, Math.max(0, mistMoneyMinor(i.taxAmount || 0))) : 0;
+    const summary = i.invoiceKind === 'domestic_vat'
+      ? `确认国内应收 ${i.code} ${i.customer}${i.vatInvoiceNo ? ' ' + i.vatInvoiceNo : ''}`
+      : `确认应收 ${i.code} ${i.customer}`;
+    if (taxMinor > 0) {
+      const no = `记-${String(++seq).padStart(4, '0')}`;
+      const fxText = rateText(i.currency), fx = fxText ? Number(fxText) : null;
+      const totalCnyMinor = fxText ? fxCnyMinor(totalMinor, fxText) : null;
+      const taxCnyMinor = fxText ? fxCnyMinor(taxMinor, fxText) : null;
+      const netMinor = totalMinor - taxMinor;
+      const netCnyMinor = totalCnyMinor !== null && taxCnyMinor !== null ? totalCnyMinor - taxCnyMinor : null;
+      out.push({ date: i.issuedAt!, no, summary, account: ACCOUNTS.receivable[0], accountName: ACCOUNTS.receivable[1], currency: i.currency, amount: r2(totalMinor / 100), rate: fx, debit: totalCnyMinor !== null ? r2(totalCnyMinor / 100) : null, credit: null, source: i.code });
+      if (netMinor > 0) {
+        out.push({ date: i.issuedAt!, no, summary, account: ACCOUNTS.revenue[0], accountName: ACCOUNTS.revenue[1], currency: i.currency, amount: r2(netMinor / 100), rate: fx, debit: null, credit: netCnyMinor !== null ? r2(netCnyMinor / 100) : null, source: i.code });
+      }
+      out.push({ date: i.issuedAt!, no, summary: `${summary} 销项税`, account: ACCOUNTS.outputVat[0], accountName: ACCOUNTS.outputVat[1], currency: i.currency, amount: r2(taxMinor / 100), rate: fx, debit: null, credit: taxCnyMinor !== null ? r2(taxCnyMinor / 100) : null, source: i.code });
+    } else {
+      pair(i.issuedAt!, summary, i.currency, i.amount, ACCOUNTS.receivable, ACCOUNTS.revenue, i.code);
+    }
+  }
   const receipts = new Map((root.receipts || []).map(r => [r.id, r]));
   // Reversed allocations remain immutable facts through the reversal snapshot.
   const allocations = allocationFacts(root);
