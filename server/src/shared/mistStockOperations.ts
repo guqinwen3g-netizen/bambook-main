@@ -3,7 +3,7 @@
  * All quantities stay on the existing lot fields: `available` (by position), `locked` (held), `onHand` when tracked.
  * Every change writes one stock movement; nothing is edited in place without a record.
  */
-import { MistCommandError, type MistContext, type MistState, type MistCommandResult } from './mistWorkspace';
+import { MistCommandError, assertMistOrderOpen, type MistContext, type MistState, type MistCommandResult } from './mistWorkspace';
 import { reviewDecision, type MistReviewTask } from './mistReview';
 import { addAtPosition, consumeReservations, freeQuantity, fulfillmentPositions, removeAtPosition, reservationOpen, stockIssueRemaining, OTHER_RECEIPT_REASONS, type FulfillmentShipment, type FulfillmentStock, type OtherReceiptReason, type ShipmentLine, type StockRoll } from './mistFulfillment';
 import {isSampleLoanHold,ordinarySampleLoanReserved,stockSampleLoanQuantity} from './mistStockSampleLoan';
@@ -35,6 +35,15 @@ type Ops = { stockCounts: StockCount[]; stockTransfers: StockTransfer[] };
 const stockOps = (root: MistState): Ops => { const f = root.fulfillment; f.stockCounts ||= []; f.stockTransfers ||= []; return f as Ops; };
 const stockOf = (root: MistState, id: unknown) => root.fulfillment.stock.find(s => s.id === id) || fail('库存批次不存在', 'NOT_FOUND');
 const warehouseOf = (root: MistState, id: unknown) => { const w = root.fulfillment.warehouses.find(row => row.id === id); if (!w || !w.active) fail('请选择启用中的仓库'); return w!; };
+/** Resolve which warehouse holds a specific lot position (cross-warehouse split positions are prefixed with `<warehouseName> · `). */
+function positionWarehouseId(root: MistState, stock: FulfillmentStock, location: string): string | undefined {
+  const candidates = [...(root.fulfillment.warehouses || [])].flatMap(w => [
+    ...(w.name ? [{ id: w.id, prefix: `${w.name} · ` }] : []),
+    { id: w.id, prefix: `${w.id} · ` },
+  ]).sort((a, b) => b.prefix.length - a.prefix.length);
+  const matched = candidates.find(entry => location.startsWith(entry.prefix));
+  return matched ? matched.id : stock.warehouseId;
+}
 const event = (root: MistState, ctx: MistContext, id: string, message: string) => root.events.unshift({ id: ctx.id(), entityType: 'inventory', entityId: id, actor: ctx.actorName, at: ctx.now, text: message, fileIds: [] });
 const ordinary = (stock: FulfillmentStock) => { if (stock.sourceKind === 'claimReturn') fail('退回隔离库存仅可按案件实际处置'); };
 /** Count reviewers: the company's order reviewers for the lot's business line, excluding the counter. */
@@ -50,6 +59,7 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
     case 'fulfillment.stock.receiveOther': {
       const order = root.orders.find(o => o.id === p.orderId), line = root.orderLines.find(l => l.id === p.lineId && l.orderId === p.orderId);
       if (!order || !line) return fail('请选择准确的订单条目');
+      assertMistOrderOpen(root, order.id);
       if (typeof p.reason !== 'string' || !Object.prototype.hasOwnProperty.call(OTHER_RECEIPT_REASONS, p.reason)) fail('请选择入库来源类型');
       const quantity = qty(p.quantity, '入库数量'), unit = text(p.unit, '单位', 20), location = text(p.location, '库位', 200);
       const warehouseId = p.warehouseId === undefined ? undefined : warehouseOf(root, p.warehouseId).id;
@@ -92,12 +102,20 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
     case 'fulfillment.stock.transfer': {
       const stock = stockOf(root, p.stockId); ordinary(stock);const unresolved=unresolvedCommercialLoanSource(root,stock);if(unresolved)fail(unresolved);
       const quantity = qty(p.quantity, '调拨数量'), to = warehouseOf(root, p.toWarehouseId);
-      if (to.id === stock.warehouseId) fail('调入仓库与原仓库相同，请用移位');
+      const activePositions = fulfillmentPositions(stock);
+      const inferredFromWarehouseId = p.sourceLocation !== undefined
+        ? positionWarehouseId(root, stock, String(p.sourceLocation))
+        : (() => {
+            const whIds = new Set(activePositions.map(pos => positionWarehouseId(root, stock, pos.location)));
+            return whIds.size === 1 ? [...whIds][0] : undefined;
+          })();
+      if (inferredFromWarehouseId && to.id === inferredFromWarehouseId) fail('调入仓库与原仓库相同，请用移位');
       if (quantity > freeQuantity(stock)) fail(`可调拨数量不足（可用 ${freeQuantity(stock)} ${stock.unit}）`);
       const from = removeAtPosition(stock, quantity, p.sourceLocation);
+      const fromWarehouseId = positionWarehouseId(root, stock, from);
       // In transit the goods leave the lot's positions; the open transfer carries them until received (see stockInTransit).
       const ops = stockOps(root), id = ctx.id();
-      ops.stockTransfers.push({ id, code: code('TRF', ops.stockTransfers, ctx), stockId: stock.id, ...(stock.warehouseId ? { fromWarehouseId: stock.warehouseId } : {}), fromLocation: from, toWarehouseId: to.id, toLocation: text(p.toLocation, '调入库位', 200), quantity, carrier: text(p.carrier, '承运 / 经手', 200), note: text(p.note, '调拨依据'), state: 'inTransit', sentAt: ctx.now, sentBy: ctx.actorName });
+      ops.stockTransfers.push({ id, code: code('TRF', ops.stockTransfers, ctx), stockId: stock.id, ...(fromWarehouseId ? { fromWarehouseId } : {}), fromLocation: from, toWarehouseId: to.id, toLocation: text(p.toLocation, '调入库位', 200), quantity, carrier: text(p.carrier, '承运 / 经手', 200), note: text(p.note, '调拨依据'), state: 'inTransit', sentAt: ctx.now, sentBy: ctx.actorName });
       f.stockMovements.push({ id: ctx.id(), stockId: stock.id, kind: 'transferOut', quantity, location: to.name, sourceLocation: from, person: text(p.carrier, '承运 / 经手', 200), note: text(p.note, '调拨依据'), at: ctx.now, actor: ctx.actorName, transferId: id });
       event(root, ctx, stock.id, `调拨出库 ${quantity} ${stock.unit} → ${to.name}（在途）`);
       return { id };
@@ -108,13 +126,17 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
       const stock = stockOf(root, t.stockId);
       // The lot keeps one identity; when all of it sits at the destination the lot's warehouse moves too.
       // Positions name the warehouse while the lot is split across warehouses; a whole lot moves its warehouse.
-      const prefix = `${f.warehouses.find(w => w.id === t.toWarehouseId)?.name || t.toWarehouseId} · `;
-      addAtPosition(stock, t.quantity, prefix + t.toLocation);
-      const positions = (stock.positions || []).filter(pos => pos.available > 0), stillAway = ops.stockTransfers.some(x => x.stockId === stock.id && x.state === 'inTransit' && x.id !== t.id);
-      if (!stillAway && !(stock.locked || 0) && !stockSampleLoanQuantity(stock) && positions.every(pos => pos.location.startsWith(prefix))) {
-        stock.warehouseId = t.toWarehouseId;
-        stock.positions = positions.map(pos => ({ location: pos.location.startsWith(prefix) ? pos.location.slice(prefix.length) : pos.location, available: pos.available }));
-        stock.location = stock.positions.length === 1 ? stock.positions[0].location : '多个位置';
+      if (stock.warehouseId === t.toWarehouseId) {
+        addAtPosition(stock, t.quantity, t.toLocation);
+      } else {
+        const prefix = `${f.warehouses.find(w => w.id === t.toWarehouseId)?.name || t.toWarehouseId} · `;
+        addAtPosition(stock, t.quantity, prefix + t.toLocation);
+        const positions = (stock.positions || []).filter(pos => pos.available > 0), stillAway = ops.stockTransfers.some(x => x.stockId === stock.id && x.state === 'inTransit' && x.id !== t.id);
+        if (!stillAway && !(stock.locked || 0) && !stockSampleLoanQuantity(stock) && positions.every(pos => pos.location.startsWith(prefix))) {
+          stock.warehouseId = t.toWarehouseId;
+          stock.positions = positions.map(pos => ({ location: pos.location.startsWith(prefix) ? pos.location.slice(prefix.length) : pos.location, available: pos.available }));
+          stock.location = stock.positions.length === 1 ? stock.positions[0].location : '多个位置';
+        }
       }
       t.state = 'received'; t.receivedAt = ctx.now; t.receivedBy = ctx.actorName;
       f.stockMovements.push({ id: ctx.id(), stockId: stock.id, kind: 'transferIn', quantity: t.quantity, location: t.toLocation, person: ctx.actorName, note: text(p.note, '到仓点收依据'), at: ctx.now, actor: ctx.actorName, transferId: t.id, warehouseId: t.toWarehouseId });
@@ -123,16 +145,17 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
     }
     case 'fulfillment.stock.count': {
       if (!Array.isArray(p.lines) || !p.lines.length || p.lines.length > 500) fail('请逐批登记盘点数量，最多 500 行');
+      if (p.warehouseId !== undefined) warehouseOf(root, p.warehouseId);
       const seen = new Set<string>();
       const lines = (p.lines as any[]).map(row => {
         const stock = stockOf(root, row?.stockId); ordinary(stock);const unresolved=unresolvedCommercialLoanSource(root,stock);if(unresolved)fail(unresolved);
         const location = text(row?.location, '盘点库位', 200), key = stock.id + '\u0000' + location;
+        if (p.warehouseId !== undefined && positionWarehouseId(root, stock, location) !== p.warehouseId) fail(`${stock.name} 在 ${location} 不属于所选仓库`);
         if (seen.has(key)) fail('同一批次同一库位只能登记一次'); seen.add(key);
         const book = (stock.positions ?? [{ location: stock.location, available: stock.available }]).find(pos => pos.location === location)?.available ?? 0;
         const counted = qty(row?.counted, '实盘数量', true);
         return { stockId: stock.id, location, counted, book, difference: sum([counted, -book]) };
       });
-      if (p.warehouseId !== undefined) warehouseOf(root, p.warehouseId);
       const ops = stockOps(root), id = ctx.id(), differs = lines.some(l => l.difference !== 0);
       const reviewers = differs ? countReviewers(root, ctx, lines.map(l => l.stockId)) : [];
       if (differs && !reviewers.length) fail('盘点有差异，尚无除盘点人外的审批人', 'PRECONDITION');
@@ -149,8 +172,8 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
         const stock = stockOf(root, line.stockId);const unresolved=unresolvedCommercialLoanSource(root,stock);if(unresolved)fail(unresolved);
         const now = (stock.positions ?? [{ location: stock.location, available: stock.available }]).find(pos => pos.location === line.location)?.available ?? 0;
         if (now !== line.book) fail(`${stock.name} 在 ${line.location} 的账面已变化，请重新盘点`, 'CONFLICT');
-      if (line.difference < 0 && -line.difference > freeQuantity(stock) && stock.reservations?.some(row => row.shipmentId && reservationOpen(row) > 0))
-        fail('盘亏涉及出运已预留货物，请先调整对应出运请求', 'PRECONDITION');
+      if (line.difference < 0 && -line.difference > freeQuantity(stock))
+        fail(stock.reservations?.some(row => row.shipmentId && reservationOpen(row) > 0) ? '盘亏涉及出运已预留货物，请先调整对应出运请求' : '盘亏涉及已预留货物，请先释放对应预留', 'PRECONDITION');
         if (line.difference > 0) addAtPosition(stock, line.difference, line.location); else removeAtPosition(stock, -line.difference, line.location);
         if (stock.onHand !== undefined) stock.onHand = sum([stock.onHand, line.difference]);
         f.stockMovements.push({ id: ctx.id(), stockId: stock.id, kind: 'adjust', quantity: line.difference, location: line.location, person: count.requester, note: `${count.code} 盘${line.difference > 0 ? '盈' : '亏'}：${count.note}`, at: ctx.now, actor: ctx.actorName, countId: count.id });
@@ -343,11 +366,40 @@ export function autoIssueForDeparture(root: MistState, shipment: FulfillmentShip
   const f = root.fulfillment;
   for (const line of shipment.lines) {
     if (line.sources) continue;
+    const order = root.orders.find(o => o.id === line.orderId);
+    if (order?.governance?.contract.kind === 'internal') continue;
+    const unit = root.orderLines.find(row => row.id === line.lineId)?.unit;
+    if (!line.productionId) {
+      if (!order || order.type !== 'fabric' || root.productions.some(job => job.lineId === line.lineId && !job.closed)) continue;
+      if (shipment.lines.filter(row => row.lineId === line.lineId && !row.productionId).length !== 1) continue;
+      const directPurchases = f.purchases.filter(row => row.orderId === line.orderId && row.lineId === line.lineId && row.state === 'approved' && row.kind === 'material' && row.materialKind === 'fabric' && row.unit === unit);
+      if (!directPurchases.length) continue;
+      const purchaseIds = new Set(directPurchases.map(row => row.id));
+      const sourceStock = f.stock.filter(s => s.purchaseId && purchaseIds.has(s.purchaseId) && s.orderId === line.orderId && s.lineId === line.lineId && s.sourceKind !== 'claimReturn' && !(s.receiptId && f.receipts.find(r => r.id === s.receiptId)?.reversed));
+      if (!sourceStock.length && !f.receipts.some(r => purchaseIds.has(r.purchaseId) && !r.reversed && r.destination === 'warehouse' && r.quantity > 0)) continue;
+      const stockIds = new Set(sourceStock.map(s => s.id));
+      const linked = sum(f.stockMovements.filter(m => m.kind === 'issue' && stockIds.has(m.stockId) && m.shipmentLink?.shipmentId === shipment.id && !(m.shipmentLink.productionId || '')).map(m => stockIssueRemaining(root, m.id)));
+      let need = sum([line.quantity, -linked]);
+      const lots = sourceStock.filter(s => s.unit === unit && s.available > 0).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+      for (const lot of lots) {
+        let allowance = sum([freeQuantity(lot), ...(lot.reservations || []).filter(r => !r.shipmentId && !isSampleLoanHold(r) && r.orderId === line.orderId && r.lineId === line.lineId).map(reservationOpen)]);
+        for (const position of (lot.positions ?? [{ location: lot.location, available: lot.available }]).filter(pos => pos.available > 0).map(pos => ({ ...pos }))) {
+          if (need <= 0 || allowance <= 0) break;
+          const take = Math.min(need, position.available, allowance);
+          consumeReservations(lot, take, line);
+          const from = removeAtPosition(lot, take, position.location);
+          if (lot.onHand !== undefined) lot.onHand = sum([lot.onHand, -take]);
+          f.stockMovements.push({ id: ctx.id(), stockId: lot.id, kind: 'issue', quantity: take, location: shipment.code, sourceLocation: from, person: shipment.consignee, note: `${shipment.code} 离港出库`, at: ctx.now, actor: ctx.actorName, shipmentLink: { shipmentId: shipment.id, productionId: '', evidence: `${shipment.code} 离港自动出库`, actor: ctx.actorName, at: ctx.now } });
+          need = sum([need, -take]); allowance = sum([allowance, -take]);
+        }
+      }
+      if (need > 0) fail(`${shipment.code} 来源库存可出库数量不足（尚缺 ${need} ${unit || ''}）`, 'PRECONDITION');
+      continue;
+    }
     const branch = root.productions.find(job => job.id === line.productionId);
     const purchase = branch?.sourcePurchaseId ? f.purchases.find(row => row.id === branch.sourcePurchaseId) : undefined;
-    if (!branch || !purchase || purchase.kind === 'material' || root.orders.find(o => o.id === line.orderId)?.governance?.contract.kind === 'internal') continue;
+    if (!branch || !purchase || purchase.kind === 'material') continue;
     if (shipment.lines.filter(row => row.productionId === branch.id).length !== 1) continue;
-    const unit = root.orderLines.find(row => row.id === line.lineId)?.unit;
     const linked = sum(f.stockMovements.filter(m => m.kind === 'issue' && m.shipmentLink?.shipmentId === shipment.id && m.shipmentLink.productionId === branch.id).map(m => stockIssueRemaining(root, m.id)));
     let need = sum([line.quantity, -linked]);
     const sourceStock=f.stock.filter(s=>s.purchaseId===purchase.id&&s.orderId===line.orderId&&s.lineId===line.lineId);
@@ -361,6 +413,7 @@ export function autoIssueForDeparture(root: MistState, shipment: FulfillmentShip
         const take = Math.min(need, position.available, allowance);
         consumeReservations(lot, take, line);
         const from = removeAtPosition(lot, take, position.location);
+        if (lot.onHand !== undefined) lot.onHand = sum([lot.onHand, -take]);
         f.stockMovements.push({ id: ctx.id(), stockId: lot.id, kind: 'issue', quantity: take, location: shipment.code, sourceLocation: from, person: shipment.consignee, note: `${shipment.code} 离港出库`, at: ctx.now, actor: ctx.actorName, shipmentLink: { shipmentId: shipment.id, productionId: branch.id, evidence: `${shipment.code} 离港自动出库`, actor: ctx.actorName, at: ctx.now } });
         need = sum([need, -take]); allowance = sum([allowance, -take]);
       }

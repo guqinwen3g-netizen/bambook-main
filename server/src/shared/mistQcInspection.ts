@@ -27,19 +27,21 @@ const LETTERS = Object.keys(SAMPLE_SIZE);
 export const AQL_LEVELS = ['0.65', '1.0', '1.5', '2.5', '4.0', '6.5'] as const;
 export type AqlLevel = typeof AQL_LEVELS[number];
 /**
- * Master table II-A, single normal sampling. Each AQL column starts at the row holding 0/1 (FIRST_LETTER) and then reads down the
- * rows 0/1, 0/1, 1/2, 1/2, 2/3, 3/4, 5/6, 7/8, 10/11, 14/15, 21/22 — the first two plans repeat because the AQL series and the
- * sample-size series step at different ratios. Rows above the first plan carry ↓ (use the first plan below, 100 % inspection when
+ * Master table II-A, single normal sampling (ISO 2859-1 / GB/T 2828.1). Each AQL column starts at the row holding 0/1
+ * (FIRST_LETTER), followed by ↑ at offset 1 (back to row 0: 0/1), ↓ at offset 2 (down to row 3: 1/2), and then
+ * 1/2, 2/3, 3/4, 5/6, 7/8, 10/11, 14/15, 21/22. Rows above the first plan carry ↓ (use row 0, 100% inspection when
  * that sample size reaches the lot); rows past 21/22 carry ↑ (use the last plan above).
  */
 const AC_BY_ROW: number[] = [0, 0, 1, 1, 2, 3, 5, 7, 10, 14, 21];
 const FIRST_LETTER: Record<AqlLevel, string> = { '0.65': 'F', '1.0': 'E', '1.5': 'D', '2.5': 'C', '4.0': 'B', '6.5': 'A' };
 
 export type AqlPlan = { lotSize: number; letter: string; sampleSize: number; aql: AqlLevel; accept: number; reject: number };
-/** Plan for one AQL read on a given code-letter row; arrow cells resolve to the plan they point at, and small lots are inspected 100%. */
+/** Plan for one AQL read on a given code-letter row; bidirectional arrow cells resolve to the exact row and letter they point at. */
 function planAtRow(letterIndex: number, lotSize: number, aql: AqlLevel): AqlPlan {
   const first = LETTERS.indexOf(FIRST_LETTER[aql]), lastRow = Math.min(AC_BY_ROW.length - 1, LETTERS.length - 1 - first);
-  const row = Math.max(0, Math.min(letterIndex - first, lastRow)); // ↓ above the first plan, ↑ past the last one
+  const raw = letterIndex - first;
+  // raw <= 0: ↓ to row 0 (0/1); raw === 1: ↑ back to row 0 (0/1); raw === 2: ↓ to row 3 (1/2); raw > lastRow: ↑ to lastRow (21/22).
+  const row = raw <= 1 ? 0 : raw === 2 ? Math.min(3, lastRow) : Math.min(raw, lastRow);
   const letter = LETTERS[first + row], accept = AC_BY_ROW[row];
   return { lotSize, letter, sampleSize: Math.min(SAMPLE_SIZE[letter], lotSize), aql, accept, reject: accept + 1 };
 }
@@ -54,10 +56,17 @@ export type AqlInspection = { lotSize: number; majorAql: AqlLevel; minorAql: Aql
 export type AqlOutcome = { letter: string; major: AqlPlan; minor: AqlPlan; sampleSize: number; result: 'pass' | 'reject'; reasons: string[] };
 export function aqlOutcome(input: AqlInspection): AqlOutcome {
   const own = [aqlPlan(input.lotSize, input.majorAql), aqlPlan(input.lotSize, input.minorAql)];
-  // One sample serves both classes: draw the larger plan's code letter and read each AQL's Ac/Re on that row, so the
-  // sample size on the report always belongs to the same row as the acceptance numbers.
-  const letterIndex = Math.max(...own.map(plan => LETTERS.indexOf(plan.letter)));
-  const major = planAtRow(letterIndex, input.lotSize, input.majorAql), minor = planAtRow(letterIndex, input.lotSize, input.minorAql);
+  // One sample serves both classes: start from the larger code letter and resolve both AQLs with Table II-A arrows
+  // until reaching a fixed point (handling downward arrow cascades when the larger row hits a ↓ cell on the other AQL).
+  let letterIndex = Math.max(...own.map(plan => LETTERS.indexOf(plan.letter)));
+  let major = planAtRow(letterIndex, input.lotSize, input.majorAql), minor = planAtRow(letterIndex, input.lotSize, input.minorAql);
+  while (true) {
+    const nextIndex = Math.max(letterIndex, LETTERS.indexOf(major.letter), LETTERS.indexOf(minor.letter));
+    if (nextIndex === letterIndex) break;
+    letterIndex = nextIndex;
+    major = planAtRow(letterIndex, input.lotSize, input.majorAql);
+    minor = planAtRow(letterIndex, input.lotSize, input.minorAql);
+  }
   const drawn = major.sampleSize >= minor.sampleSize ? major : minor, sampleSize = drawn.sampleSize, reasons: string[] = [];
   if (input.critical > 0) reasons.push(`致命缺陷 ${input.critical} 件（零容忍）`);
   if (input.major >= major.reject) reasons.push(`严重缺陷 ${input.major} 件 ≥ 拒收数 ${major.reject}`);

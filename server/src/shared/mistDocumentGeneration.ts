@@ -47,6 +47,11 @@ const MODE = { sea: { zh: '海运', en: 'By sea' }, air: { zh: '空运', en: 'By
 const lineOf = (root: MistState, id: string) => root.orderLines.find(l => l.id === id) as (MistOrderLine & { breakdown?: OrderLineBreakdown }) | undefined;
 const shipmentOrders = (root: MistState, s: FulfillmentShipment) => [...new Set(s.lines.map(l => l.orderId))].map(id => root.orders.find(o => o.id === id)).filter(Boolean) as MistOrder[];
 const lcFor = (root: MistState, s: FulfillmentShipment) => readLetterOfCredits(root).find(lc => !lc.cancelled && s.lines.some(l => lc.orderIds.includes(l.orderId)));
+const lcForOrder = (root: MistState, order: MistOrder) => {
+  if (order.governance?.contract?.paymentMethod !== 'LC' || order.replacementSource) return undefined;
+  const credits = readLetterOfCredits(root).filter(credit => !credit.cancelled && credit.orderIds.includes(order.id));
+  return credits.length === 1 ? credits[0] : undefined;
+};
 const packingOf = (root: MistState, s: FulfillmentShipment) => root.fulfillment.packing.filter(p => p.shipmentId === s.id);
 function packingTotals(root: MistState, s: FulfillmentShipment, orderId?: string) {
   const lineIds=orderId?new Set(s.lines.filter(line=>line.orderId===orderId).map(line=>line.lineId)):null;
@@ -99,8 +104,7 @@ function ciSnapshot(root: MistState, s: FulfillmentShipment, order: MistOrder) {
   const rows = lines.map(g => { const price = unitPriceOf(root, s, order, g.line.id); return { style: g.line.style, desc: externalGoodsName(g.line) + (g.detail ? '\n' + g.detail : ''), qty: `${qtyText(g.quantity)} ${g.line.unit}`, price: money2(price), amount: money2(lineAmount(g.quantity, price)), _amount: lineAmount(g.quantity, price) }; });
   const total = r2(rows.reduce((n, r) => n + r._amount, 0)), pack = packingTotals(root, s, order.id);
   const contract = order.governance?.contract, creditOrder = contract?.paymentMethod === 'LC' && !order.replacementSource;
-  const credits = creditOrder ? readLetterOfCredits(root).filter(credit => !credit.cancelled && credit.orderIds.includes(order.id)) : [];
-  const lc = credits.length === 1 ? credits[0] : undefined;
+  const lc = lcForOrder(root, order);
   const payment = creditOrder
     ? lc ? lc.availableBy === 'sight' ? '即期信用证 / L/C at sight' : `远期信用证 / L/C usance · ${lc.usanceDays} days` : '按信用证条款付款 / Payment by letter of credit'
     : contract?.paymentMethod ? [contract.paymentMethod, contract.paymentNote].filter(Boolean).join(' · ') : '';
@@ -159,11 +163,13 @@ function shipmentDocContent(root: MistState, s: FulfillmentShipment, type: OwnDo
     case 'SA': { const dep = s.departedAt ? platformBusinessDate(s.departedAt) : ''; return { parties: [buyerParty(root, s), consigneeParty(s)], facts: [...transportFacts(s), ...(dep ? [{ label: { zh: '实际离港', en: 'Departed' }, value: dep }] : []), ...(bl?.bl?.blNo ? [{ label: { zh: '提单号', en: 'B/L no.' }, value: bl.bl.blNo }] : []), ...(lc ? [{ label: { zh: '信用证号', en: 'L/C no.' }, value: lc.lcNo }] : [])], table: cargoTable(root, s), paragraphs: [{ text: `We hereby advise that the above goods have been shipped${dep ? ' on ' + dep : ''}.` }] }; }
     case 'BC': { if (!lc) return fail('本票没有对应的有效信用证，无需受益人证明'); return { parties: [{ label: { zh: '开证行', en: 'Issuing bank' }, name: lc.issuingBank, detail: '' }, { label: { zh: '受益人', en: 'Beneficiary' }, name: c.englishName || c.legalName, detail: c.englishAddress || '' }], facts: [{ label: { zh: '信用证号', en: 'L/C no.' }, value: lc.lcNo }, ...transportFacts(s)], paragraphs: [{ title: { zh: '证明', en: 'Certificate' }, text: `WE HEREBY CERTIFY THAT ONE SET OF NON-NEGOTIABLE SHIPPING DOCUMENTS FOR SHIPMENT ${s.code} HAS BEEN SENT TO THE APPLICANT ${s.customer.toUpperCase()} AS REQUIRED UNDER L/C ${lc.lcNo}.` }] }; }
     case 'DFT': {
+      if (order!.governance?.contract.kind === 'internal' || order!.replacementSource) return fail('内部或免费补发订单不生成汇票');
       const ci = ciSnapshot(root, s, order!), ciDoc = root.fulfillment.documents.find(d => d.shipmentId === s.id && d.orderId === order!.id && d.type === 'CI' && d.status === 'issued');
-      const usance = lc?.availableBy === 'usance' ? `AT ${lc.usanceDays} DAYS AFTER SIGHT` : 'AT SIGHT';
-      return { parties: [{ label: { zh: '付款人', en: 'Drawee' }, name: lc ? lc.issuingBank : s.customer, detail: '' }, { label: { zh: '出票人', en: 'Drawer' }, name: c.englishName || c.legalName, detail: '' }],
-        facts: [{ label: { zh: '金额', en: 'Amount' }, value: `${order!.currency} ${money2(ci.total)}` }, { label: { zh: '期限', en: 'Tenor' }, value: usance }, ...(lc ? [{ label: { zh: '信用证号', en: 'Drawn under L/C' }, value: `${lc.lcNo} · ${lc.issuingBank}` }] : []), ...(ciDoc ? [{ label: { zh: '发票号', en: 'Invoice no.' }, value: ciDoc.number }] : [])],
-        paragraphs: [{ text: `${usance} OF THIS FIRST OF EXCHANGE (SECOND OF THE SAME TENOR AND DATE UNPAID) PAY TO THE ORDER OF ${(lc?.advisingBank || c.bankName || 'OURSELVES').toUpperCase()} THE SUM OF ${amountInWords(ci.total, order!.currency)}.` }], total: ci.total };
+      const dftLc = lcForOrder(root, order!);
+      const usance = dftLc?.availableBy === 'usance' ? `AT ${dftLc.usanceDays} DAYS AFTER SIGHT` : 'AT SIGHT';
+      return { parties: [{ label: { zh: '付款人', en: 'Drawee' }, name: dftLc ? dftLc.issuingBank : s.customer, detail: '' }, { label: { zh: '出票人', en: 'Drawer' }, name: c.englishName || c.legalName, detail: '' }],
+        facts: [{ label: { zh: '金额', en: 'Amount' }, value: `${order!.currency} ${money2(ci.total)}` }, { label: { zh: '期限', en: 'Tenor' }, value: usance }, ...(dftLc ? [{ label: { zh: '信用证号', en: 'Drawn under L/C' }, value: `${dftLc.lcNo} · ${dftLc.issuingBank}` }] : []), ...(ciDoc ? [{ label: { zh: '发票号', en: 'Invoice no.' }, value: ciDoc.number }] : [])],
+        paragraphs: [{ text: `${usance} OF THIS FIRST OF EXCHANGE (SECOND OF THE SAME TENOR AND DATE UNPAID) PAY TO THE ORDER OF ${(dftLc?.advisingBank || c.bankName || 'OURSELVES').toUpperCase()} THE SUM OF ${amountInWords(ci.total, order!.currency)}.` }], total: ci.total };
     }
     case 'CD': {
       const draft = draftCustomsDeclaration(root, s), pack = packingTotals(root, s);
@@ -200,7 +206,9 @@ export function documentGenerationBlocker(root: MistState, s: FulfillmentShipmen
   if (s.state === 'departed' && !POST_DEPARTURE_TYPES.includes(type)) return '出运已离港';
   if (type === 'SA' && s.state !== 'departed') return '离港后才能出装船通知';
   if (PER_ORDER_TYPES.includes(type) && (!orderId || !s.lines.some(l => l.orderId === orderId))) return '请选择本票的准确订单';
-  if (type === 'CI' && root.orders.find(o => o.id === orderId)?.governance?.contract.kind === 'internal') return '内部订单不生成销售发票';
+  const targetOrder = PER_ORDER_TYPES.includes(type) ? root.orders.find(o => o.id === orderId) : undefined;
+  if (type === 'CI' && targetOrder?.governance?.contract.kind === 'internal') return '内部订单不生成销售发票';
+  if (type === 'DFT' && (targetOrder?.governance?.contract.kind === 'internal' || targetOrder?.replacementSource)) return '内部或免费补发订单不生成汇票';
   if (type === 'PL' && !packingOf(root, s).length) return '请先登记装箱分配';
   const customs = type === 'CD' ? root.fulfillment.customs.find(c => c.shipmentId === s.id) : undefined;
   if (customs && customsItemsStale(root, customs)) return '报关商品项已过期，请先重新生成商品项';
@@ -236,24 +244,41 @@ export function prepareShipmentDocumentSnapshot(root: MistState, payload: unknow
 const contentText = (s: GeneratedDocSnapshot) => [...s.facts.map(f => `${f.label.zh}：${f.value}`), ...(s.table ? s.table.rows.map(r => Object.values(r).filter(v => String(v ?? '').trim()).join(' · ')) : []), ...s.paragraphs.map(p => (p.title ? p.title.zh + '：' : '') + p.text), s.amountInWords || ''].filter(Boolean).join('\n').slice(0, 8000);
 
 
-/** A generated CD must still describe the saved review and current source facts.
+/** Any system-generated shipment draft must still match current source facts before issue.
  * Generation identity/date remain frozen; manually supplied originals keep their own review path. */
-export function cdDocumentIssueProblem(root:MistState,document:FulfillmentDocument):string {
-  if(document.type!=='CD')return '';
+export function generatedDocumentIssueProblem(root:MistState,document:FulfillmentDocument):string {
+  if(!isOwnDocumentType(document.type))return '';
   const active=((document as FulfillmentDocument&{generated?:GeneratedDocRecord[]}).generated||[]).filter(record=>document.fileIds.includes(record.fileId));
   if(!active.length)return '';
-  const shipment=root.fulfillment.shipments.find(row=>row.id===document.shipmentId),blocked=documentGenerationBlocker(root,shipment,'CD');
+  const type=document.type,orderId=PER_ORDER_TYPES.includes(type)?document.orderId:undefined;
+  const shipment=root.fulfillment.shipments.find(row=>row.id===document.shipmentId),blocked=documentGenerationBlocker(root,shipment,type,orderId);
   if(blocked)return blocked;
   const issuer=issuerOf(root.settings.companyProfile);if(!issuer)return '请先补全公司抬头';
+  const order=PER_ORDER_TYPES.includes(type)?root.orders.find(o=>o.id===document.orderId):undefined;
+  if(PER_ORDER_TYPES.includes(type)&&!order)return `${type}订单来源不可用，请重新核对`;
+  const condition=type==='CI'&&!order?.replacementSource?shipmentReceivableDueCondition(order?.governance?.contract):null;
+  const due=type==='CI'&&!order?.replacementSource&&!condition?document.dueDate||'':'';
   try{
-    const parts=shipmentDocContent(root,shipment!,'CD',undefined,'');
+    const {total:_total,...parts}=shipmentDocContent(root,shipment!,type,order,due);
     for(const record of active){
-      if(record.kind!=='CD'||record.snapshot?.kind!=='CD')return 'CD原件记录异常，请重新生成CD草稿';
-      const current:GeneratedDocSnapshot={...record.snapshot,number:document.number,issuer,...parts,signatures:[{label:{zh:'授权签字及公司盖章',en:'Authorized signature'},name:issuer.englishName||issuer.legalName}]};
-      if(generatedDocFingerprint(generatedDocContent(current))!==generatedDocFingerprint(generatedDocContent(record.snapshot)))return '报关资料已更新，请重新生成CD草稿';
+      if(record.kind!==type||record.snapshot?.kind!==type)return `${type}原件记录异常，请重新生成${type}草稿`;
+      const current:GeneratedDocSnapshot={
+        templateVersion:record.snapshot.templateVersion,kind:type,number:document.number,date:record.snapshot.date,
+        title:{zh:ZH_TITLE[type],en:EN_TITLE[type]},issuer,
+        signatures:[{label:{zh:'授权签字及公司盖章',en:'Authorized signature'},name:issuer.englishName||issuer.legalName}],
+        ...parts,paragraphs:parts.paragraphs||[],
+        generatedAt:record.snapshot.generatedAt,generatedBy:record.snapshot.generatedBy,generatedById:record.snapshot.generatedById,
+      };
+      if(generatedDocFingerprint(generatedDocContent(current))!==generatedDocFingerprint(generatedDocContent(record.snapshot)))
+        return type==='CD'?'报关资料已更新，请重新生成CD草稿':`业务资料已更新，请重新生成${type}草稿`;
     }
     return '';
-  }catch{return 'CD来源不可用，请重新核对';}
+  }catch{return `${type}来源不可用，请重新核对`;}
+}
+/** A generated CD must still describe the saved review and current source facts.
+ * Kept for compatibility; prefer generatedDocumentIssueProblem for all own generated documents. */
+export function cdDocumentIssueProblem(root:MistState,document:FulfillmentDocument):string {
+  return document.type==='CD'?generatedDocumentIssueProblem(root,document):'';
 }
 /** The issue window binds the reviewed record and physical original, not the entire workspace. */
 export function cdDocumentIssueBasis(root:MistState,document:FulfillmentDocument):string {
@@ -356,12 +381,19 @@ export function applyDocumentGeneration(root: MistState, command: DocumentGenera
   const p = command.payload, d = root.fulfillment.documents.find(x => x.id === p.id) as (FulfillmentDocument & { bl?: BillOfLadingDetails }) | undefined;
   if (!d || d.type !== 'BL') return fail('提单不存在', 'NOT_FOUND');
   if (d.status === 'void') fail('已作废提单不能修改');
+  const shipment = root.fulfillment.shipments.find(x => x.id === d.shipmentId);
+  if (!shipment) return fail('出运不存在', 'NOT_FOUND');
+  if (shipment.state === 'cancelled') fail('已取消出运的提单不能修改');
   if (!['original', 'telex', 'seaway'].includes(p.kind)) fail('请选择提单类型', 'VALIDATION');
   const originals = p.kind === 'original' ? (Number.isInteger(p.originals) && p.originals >= 1 && p.originals <= 6 ? p.originals : fail('正本份数须为 1–6', 'VALIDATION')) : 0;
   if (p.siDocumentId !== undefined && p.siDocumentId !== '' && !root.fulfillment.documents.some(x => x.id === p.siDocumentId && x.type === 'SI' && x.shipmentId === d.shipmentId)) fail('补料须为本票提单补料单', 'VALIDATION');
-  if (p.release !== undefined && p.kind === 'original') fail('正本提单按正本交付，不登记电放', 'VALIDATION');
+  if (p.kind === 'original' && (p.release !== undefined || d.bl?.released)) fail('正本提单按正本交付，不登记电放', 'VALIDATION');
   if (p.release !== undefined && !(d.bl?.draftConfirmed || p.confirmDraft !== undefined)) fail('请先核对提单草稿');
   const blNo = text(p.blNo, '提单号', 60);
+  if (d.status === 'issued') {
+    if (!d.bl ? blNo !== d.number : blNo !== d.bl.blNo || p.kind !== d.bl.kind || originals !== d.bl.originals)
+      fail('已归档提单不能修改提单号、提单类型或正本份数，请作废后重新归档');
+  }
   d.bl = { ...(d.bl || {}), blNo, kind: p.kind, originals, ...(p.siDocumentId ? { siDocumentId: p.siDocumentId } : {}), updatedAt: ctx.now, updatedBy: ctx.actorName } as BillOfLadingDetails;
   if (p.confirmDraft !== undefined) d.bl.draftConfirmed = { at: ctx.now, actor: ctx.actorName, evidence: text(p.confirmDraft, '草稿核对依据') };
   if (p.release !== undefined) d.bl.released = { at: ctx.now, actor: ctx.actorName, evidence: text(p.release, p.kind === 'telex' ? '电放依据' : '放货依据') };

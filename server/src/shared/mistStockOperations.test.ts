@@ -244,3 +244,46 @@ it('stock age counts Beijing business days since receipt', () => {
   expect(stockAgeDays({ createdAt: '2026-10-01T17:00:00Z' }, '2026-11-03T02:00:00Z')).toBe(32);
   expect(stockAgeDays({ createdAt: '' }, '2026-11-03T02:00:00Z')).toBe(0);
 });
+
+describe('Wave 1 hardening: reservations, cross-warehouse transfer, onHand and count guards', () => {
+  it('blocks stock count loss approval when it eats into ordinary business reservations (P0-3)', () => {
+    const f = fixture();
+    f.run({ type: 'fulfillment.stock.reserve', payload: { stockId: 's', orderId: 'o2', lineId: 'l2', quantity: 90, purpose: 'SO-2 普通业务预留' } });
+    const countId = f.run({ type: 'fulfillment.stock.count', payload: { lines: [{ stockId: 's', location: 'A-01', counted: 40 }], note: '盘亏 20 米' } }).id!;
+    const before = structuredClone(f.root);
+    expect(() => f.run({ type: 'fulfillment.stock.count.decide', payload: { id: countId, decision: 'approved', note: '批准盘亏' } }, reviewer)).toThrow('已预留货物');
+    expect(f.root).toEqual(before);
+  });
+
+  it('resolves split position warehouse to block same-warehouse transfer and allow return transfer to primary warehouse (P2-1)', () => {
+    const f = fixture();
+    const t1 = f.run({ type: 'fulfillment.stock.transfer', payload: { stockId: 's', quantity: 40, sourceLocation: 'A-02', toWarehouseId: 'w2', toLocation: 'N-01', carrier: '卡车', note: '调往宁波仓' } }).id!;
+    f.run({ type: 'fulfillment.stock.transfer.receive', payload: { id: t1, note: '宁波仓点收' } });
+
+    // Trying to transfer from '宁波仓 · N-01' back into 'w2' (宁波仓) is blocked as same-warehouse
+    expect(() => f.run({ type: 'fulfillment.stock.transfer', payload: { stockId: 's', quantity: 10, sourceLocation: '宁波仓 · N-01', toWarehouseId: 'w2', toLocation: 'N-02', carrier: '卡车', note: '同仓自调' } })).toThrow('请用移位');
+
+    // Transferring from '宁波仓 · N-01' back to 'w1' (上海仓) succeeds with accurate fromWarehouseId = 'w2' and clean location
+    const t2 = f.run({ type: 'fulfillment.stock.transfer', payload: { stockId: 's', quantity: 40, sourceLocation: '宁波仓 · N-01', toWarehouseId: 'w1', toLocation: 'A-03', carrier: '卡车', note: '调回上海仓' } }).id!;
+    expect(f.root.fulfillment.stockTransfers!.find(t => t.id === t2)).toMatchObject({ fromWarehouseId: 'w2', toWarehouseId: 'w1', fromLocation: '宁波仓 · N-01' });
+    f.run({ type: 'fulfillment.stock.transfer.receive', payload: { id: t2, note: '上海仓点收' } });
+    expect(f.stock().positions).toContainEqual({ location: 'A-03', available: 40 });
+    expect(f.stock().positions!.some(pos => pos.location.includes('上海仓 · '))).toBe(false);
+  });
+
+  it('maintains onHand during autoIssueForDeparture, guards receiveOther on cancelled orders and validates stock.count warehouseId (P2-1)', () => {
+    const f = fixture();
+    f.stock().onHand = 100;
+    const shipment = { id: 'sh', code: 'SHP-ONHAND', consignee: '收货人', state: 'departed', lines: [{ orderId: 'o', lineId: 'l', productionId: 'p', quantity: 35 }] } as any;
+    autoIssueForDeparture(f.root, shipment, ctx);
+    expect(f.stock()).toMatchObject({ available: 65, onHand: 65 });
+
+    // stock.count with warehouseId rejects lots/positions in another warehouse
+    expect(() => f.run({ type: 'fulfillment.stock.count', payload: { warehouseId: 'w2', lines: [{ stockId: 's', location: 'A-01', counted: 25 }], note: '跨仓错盘' } })).toThrow('不属于所选仓库');
+    expect(f.run({ type: 'fulfillment.stock.count', payload: { warehouseId: 'w1', lines: [{ stockId: 's', location: 'A-01', counted: 25 }], note: '上海仓盘点' } }).id).toBeTruthy();
+
+    // receiveOther rejects cancelled/void orders
+    f.root.orders[0].governance = { status: 'cancelled' } as any;
+    expect(() => f.run({ type: 'fulfillment.stock.receiveOther', payload: { orderId: 'o', lineId: 'l', reason: 'leftover', source: '退料', name: '余料', unit: '米', quantity: 5, location: 'C-1', evidence: '单据' } })).toThrow('已取消');
+  });
+});

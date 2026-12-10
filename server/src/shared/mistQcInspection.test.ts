@@ -5,13 +5,24 @@ import {fixture} from '../mist/__tests__/professionalFulfillment';
 import {fabricStagedFixture} from '../mist/__tests__/fabricStaged';
 
 describe('AQL sampling plan (ISO 2859-1 normal, level II)',()=>{
- it.each([[1200,'2.5','J',80,5],[1200,'4.0','J',80,7],[1200,'1.0','J',80,2],[3000,'2.5','K',125,7],[500,'2.5','H',50,3],[150,'2.5','F',20,1],[80,'2.5','E',13,1],[6,'2.5','C',5,0],[200000,'2.5','N',500,21],[1000000,'2.5','N',500,21],
-   [100,'0.65','F',20,0],[500,'0.65','H',50,1],[60,'0.65','F',20,0],[20,'0.65','F',20,0],[100,'1.0','F',20,0],[200,'1.0','G',32,1],[10000,'6.5','L',200,21],[20000,'6.5','L',200,21]] as const)('lot %i at AQL %s → %s n=%i Ac=%i',(lot,aql,letter,n,ac)=>{
+ it.each([
+   [1200,'2.5','J',80,5],[1200,'4.0','J',80,7],[1200,'1.0','J',80,2],[3000,'2.5','K',125,7],[500,'2.5','H',50,3],[150,'2.5','F',20,1],
+   // Bidirectional arrows in Table II-A: raw=1 (↑ back to row 0: 0/1) & raw=2 (↓ down to row 3: 1/2)
+   [40,'2.5','C',5,0],[80,'2.5','F',20,1],[6,'2.5','C',5,0],[200000,'2.5','N',500,21],[1000000,'2.5','N',500,21],
+   [100,'0.65','F',20,0],[200,'0.65','F',20,0],[500,'0.65','J',80,1],[60,'0.65','F',20,0],[20,'0.65','F',20,0],[15,'0.65','F',15,0],
+   [100,'1.0','E',13,0],[200,'1.0','H',50,1],[80,'1.5','D',8,0],[120,'1.5','G',32,1],[20,'4.0','B',3,0],[40,'4.0','E',13,1],[12,'6.5','A',2,0],[20,'6.5','D',8,1],
+   [10000,'6.5','L',200,21],[20000,'6.5','L',200,21],
+ ] as const)('lot %i at AQL %s → %s n=%i Ac=%i',(lot,aql,letter,n,ac)=>{
   expect(aqlPlan(lot,aql as any)).toMatchObject({letter,sampleSize:n,accept:ac,reject:ac+1});
  });
- it('reads both defect classes on the row of the drawn sample',()=>{
-  expect(aqlOutcome({lotSize:80,majorAql:'2.5',minorAql:'4.0',inspected:13,critical:0,major:1,minor:1,defects:'门襟跳针'})).toMatchObject({letter:'E',sampleSize:13,major:{letter:'E',sampleSize:13,accept:1,reject:2},minor:{letter:'E',sampleSize:13,accept:1,reject:2},result:'pass'});
+ it('reads both defect classes on the row of the drawn sample, including Table II-A arrows and arrow cascades',()=>{
+  // lot 80 (E): Major 2.5 hits ↓ → F (n=20, 1/2); Minor 4.0 on F → F (n=20, 2/3)
+  expect(aqlOutcome({lotSize:80,majorAql:'2.5',minorAql:'4.0',inspected:20,critical:0,major:1,minor:2,defects:'门襟跳针'})).toMatchObject({letter:'F',sampleSize:20,major:{letter:'F',sampleSize:20,accept:1,reject:2},minor:{letter:'F',sampleSize:20,accept:2,reject:3},result:'pass'});
   expect(aqlOutcome({lotSize:30,majorAql:'0.65',minorAql:'6.5',inspected:20,critical:0,major:0,minor:3,defects:'线头'})).toMatchObject({letter:'F',sampleSize:20,major:{letter:'F',accept:0,reject:1},minor:{letter:'F',accept:3,reject:4},result:'pass'});
+  // Cascade: lot 80 (E): Major 1.5 → ↑ D (8, 0/1), Minor 2.5 → ↓ F (20, 1/2); on F Major 1.5 hits ↓ → G (32, 1/2); on G Minor 2.5 → G (32, 2/3)
+  expect(aqlOutcome({lotSize:80,majorAql:'1.5',minorAql:'2.5',inspected:32,critical:0,major:1,minor:2,defects:'线头'})).toMatchObject({letter:'G',sampleSize:32,major:{letter:'G',sampleSize:32,accept:1,reject:2},minor:{letter:'G',sampleSize:32,accept:2,reject:3},result:'pass'});
+  // Larger row hits ↑ for stricter AQL: lot 20 (C): Major 1.0 → ↓ E (13, 0/1), Minor 2.5 on E hits ↓ → F (20, 1/2), Major 1.0 on F hits ↑ → E (13, 0/1)
+  expect(aqlOutcome({lotSize:20,majorAql:'1.0',minorAql:'2.5',inspected:20,critical:0,major:0,minor:1,defects:'线头'})).toMatchObject({letter:'F',sampleSize:20,major:{letter:'E',sampleSize:13,accept:0,reject:1},minor:{letter:'F',sampleSize:20,accept:1,reject:2},result:'pass'});
  });
  it('rejects on any critical defect, or major/minor at their reject numbers',()=>{
   const base={lotSize:1200,majorAql:'2.5' as const,minorAql:'4.0' as const,inspected:80,defects:'门襟跳针'};
