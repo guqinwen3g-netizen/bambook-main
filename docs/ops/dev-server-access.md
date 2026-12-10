@@ -1,8 +1,8 @@
-# SaaS 服务器访问（历史运维标识仍为 dev）
+# SaaS 生产服务器访问（历史技术标识仍为 bambook-dev）
 
-适用范围：腾讯云开发服务器 `bambook-dev`（`124.222.56.61`，`https://bambook-dev.sylway.cloud`，库 `panda_hub_dev`）。**不适用**于 Mac mini 与 `jiangsupanda.com` 正式环境，也不涉及真实资金——这些仍须用户单独授权。
+适用范围：腾讯云**正式生产 SaaS 服务器**（对外主入口 `https://bambook.sylway.cloud`、平台管理 `https://bambook-admin.sylway.cloud`，主机 `124.222.56.61`，历史技术标识 `bambook-dev` / `https://bambook-dev.sylway.cloud` / 库 `panda_hub_dev`）。旧 Mac mini 与 `jiangsupanda.com` 环境已彻底退役弃用（2026-12-10 用户明确确认），不再维护或部署。
 
-当前服务按正式 SaaS 基础设施保护，测试和真实生产租户可能共存。域名、脚本、服务名中的 dev 只是历史技术标识，不授权重置数据库、批量替换账号或覆盖真实租户文件。任何数据写入必须核对目标租户，并保留可恢复备份。详见 GO-LIVE.md 最新裁决。
+当前服务即为正式生产 SaaS 基础设施，生产租户与受控模拟租户共存。域名、脚本、服务名与库名中的 `dev` 仅为历史技术标识，绝不授权重置数据库、批量替换账号或覆盖真实租户数据与文件。任何测试或验收写入必须限定在明确授权的模拟租户，并保留可恢复备份。详见 GO-LIVE.md 最新裁决。
 
 ## 对外入口（2026-10-26）
 
@@ -81,7 +81,7 @@ GitHub 的 deployment / ops 工作流均已停用，旧服务器授权及仓库 
 - `rollback` 写明健康检查失败时的处理：`previous` 表示负责人已核实旧代码能在新表结构上运行，失败切回上一版；`stop` 表示失败时停止两个服务，不在新表结构上运行旧代码。首次激活只接受 `stop`。
 - 门禁不执行迁移，也不判断破坏性迁移是否安全；它只核对迁移是否已按记录执行。表结构升级仍是单独受审的人工步骤。
 
-每次提交仍正常推送 GitHub。`.github/workflows/mist.yml` 保留手动验证入口；`bambook-dev-deploy.yml` 虽保留历史定义，GitHub 实际工作流已停用且所需私钥已撤销，不是可用的应急发布通道。发布与运维只走本机 SSH，不能依据历史 YAML 恢复远端执行。正式环境不适用本命令。
+每次提交仍正常推送 GitHub。`.github/workflows/mist.yml` 保留手动验证入口；`bambook-dev-deploy.yml` 虽保留历史定义，GitHub 实际工作流已停用且所需私钥已撤销，不是可用的应急发布通道。发布与运维只走本机 SSH，不能依据历史 YAML 恢复远端执行。历史命令名中的 `dev` 仅作技术兼容标识，实际部署目标即为当前腾讯云正式生产 SaaS 服务。
 
 ## 撤销 / 轮换
 

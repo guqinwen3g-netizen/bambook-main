@@ -4,7 +4,9 @@
 >
 > 接手顺序：先读 [AGENTS.md](../AGENTS.md)（工作方式）→ 本文件（方向与停点）→ 按任务查 [文档导航](README.md)。
 
-## 1. 用户定案（2026-10-17 / 10-18）
+## 1. 用户定案（2026-10-17 / 10-18，持续更新至 2026-12-10）
+
+- **正式生产环境与项目收尾定案（2026-12-10 用户明确纠正）**：当前腾讯云 SaaS（公司入口 `https://bambook.sylway.cloud/`、平台管理入口 `https://bambook-admin.sylway.cloud/`，历史域名/服务/脚本/数据库名中的 `bambook-dev` / `panda_hub_dev` 仅为技术标识）**即为当前唯一正式生产环境**；旧 Mac mini / `jiangsupanda.com` 为早期老环境，已彻底停用退役，不再维护、不再作为部署目标。当前全站 99%+ 攻坚与 Final Audit 终审收敛已完成并上线运行至生产 SaaS（`157b7713`），核心开发与上线收口基本完结。后续严禁再将 Mac mini 误记为待发布正式环境，亦严禁因历史 `dev` 命名对生产库或真实租户执行任何破坏性操作。
 
 - **审批手写签字与电子公章（2026-11-05 用户定案）**：① 合同与资金类审批须当场手写签字才能批准：订单主单（含变更）审批、采购合同及变更审批、付款申请审批、最终结算确认、坏账 / 更正核销、盘点差异审批、退税申报审批；报价、QC 处置、开发确认等日常审批不签字。签字在每次批准时当场手写，笔迹随这次决定存档，不预存签名、不套用。手写效果参考 Bencho Signature 块（MIT，本地 `Downloads/bambook-frontend/components/ui/bencho/blocks/Signature.tsx`），移植为 Mist 组件。② 对外单据（CI、PL、PI、SC 等）的电子公章：公司管理员上传印章并为每枚章指定用印人；用印人签发时选章并填写用印事由后直接盖章，每次用印留记录（谁、何时、哪份单据、事由）；非用印人签发的单据不带章；草稿不盖章。印章图片只有管理员和该章用印人可读。印章停用后不能再用，历史记录保留。操作规则写入员工手册与 Agent Wiki，界面只保留影响操作的短信息。
 
@@ -84,7 +86,7 @@
 - **数据**：仅明确指定的测试租户使用虚构经营资料；既有 SaaS 数据按真实数据保留。测试种子不得覆盖整个共享数据库，所有写入先核对租户与记录范围。
 - **业务规则**：按外贸纺织服装行业最专业、最权威的做法自主判断；首版按此上线，特殊需求放第二版微调。旧讨论文档只作业务参考，互相冲突以最新为准，不当教条。
 - **外部对接**：邮件要接通（已接通 IMAP/SMTP）；银行流水、邮费 / DHL 等不做 API 对接，由业务 / 财务上传截图、凭证或按月汇总逐笔登记。
-- **仍须先问用户**：正式环境（Mac mini、`jiangsupanda.com`）、真实数据或真实资金、对外发送（真实客户 / 供应商邮件等）。不绕过自动审核或权限拒绝。
+- **仍须先问用户**：真实生产租户数据、真实资金、对外发送（真实客户 / 供应商邮件等）及共享生产库表结构变更（旧 Mac mini / `jiangsupanda.com` 已于 2026-12-10 再次确认退役弃用）。不绕过自动审核或权限拒绝。
 - **仓库已公开**：任何密钥、真实客户 / 资金信息、服务器私有地址细节都不能入库。
 
 - **开发公司命名（2026-10-19）**：公司为“雾织贸易”，法定名“雾织国际贸易（上海）有限公司”，英文 Mistweave Textile & Apparel Trading (Shanghai) Co., Ltd.；原周敏统一改为沈霁、原顾言统一改为林澈。当前共享库就地替换显示资料和基线附件，不重建业务、不改账号 ID 或金额；后续公司基线初始化沿用新命名。
@@ -945,8 +947,8 @@
 
 **部署须知（PR #170 起）**：正式运行的默认配置不携带公司抬头 / 银行信息；PR #185 的专用开发经营基线只含虚构档案，并有开发库与备份门禁，不用于正式初始化。正式部署后第一件事是由管理员在 管理后台 › 出口方档案 填写公司英文名、地址、受益人与收款银行（首次填写银行信息需写变更原因）；未填写前报价单、合同、商业发票、装箱单、签署快照等单据生成会被拒绝（409，提示先填写）。旧的真实信息仍留在 git 历史中，改写历史须先征得用户同意（尚未做）。
 
-**首日上线配置清单（PR #171 实操走查 + 2026-12-10 Final Audit 修订）**：以下任一项缺失都会让主链卡住，部署后按顺序办理——
-0. 生产环境变量与托管核对（`server/.env`，模板见 `server/.env.example`）：必配 `NODE_ENV=production`、`JWT_SECRET`（≥32 字符随机高熵密钥）、`MIST_MAIL_CREDENTIAL_KEY`（≥32 字符独立密钥）、`MIST_FILES_DIR` 与 `MIST_MAIL_CREDENTIAL_DIR`（发布目录外的持久绝对路径）、`MIST_CORS_ORIGINS`、`BAMBOOK_TRUST_PROXY`（单层代理 `1` / 两层 `2`）、`AUTH_REQUIRE_EMAIL_VERIFY=true`、`RESEND_API_KEY`（或 `SMTP_*`）、`BAMBOOK_PDF_BROWSER_PATH`；严禁设置 `BAMBOOK_SEED_DEMO_ACCOUNTS=1`、`BAMBOOK_DEV_PANEL`、`BAMBOOK_LOGIN_RATE_LIMIT_DISABLED=1`、`AUTH_ALLOW_DEV_EMAIL_FALLBACK=1`。执行 `npx prisma migrate deploy` 与 `npm run seed:base`，托管启动 8081（`com.bambook.main-data-api.plist`）、8082（`com.bambook.mist-api.plist`）与统一备份（`com.bambook.postgres-backup.plist` → `mist-backup.mjs backup --mode=pg`），由平台管理员开设首家公司并绑定首位管理员/总经理。
+**新租户首日启用与自托管参考清单（PR #171 实操走查 + 2026-12-10 修订）**：当前腾讯云生产 SaaS（`bambook.sylway.cloud` / `bambook-admin.sylway.cloud`）已运行 `systemd` 双 API、`bambook-dev-backup` 每日备份与 `bambook-dev-monitor` 主机告警（旧 Mac mini / `jiangsupanda.com` 已退役弃用，不再部署）。新公司开通上线时按以下顺序办理，任一项缺失都会让对应业务链卡住——
+0. （仅重建或新主机参考）生产环境变量核对（模板见 `server/.env.example`）：必配 `NODE_ENV=production`、`JWT_SECRET`（≥32 字符随机高熵密钥）、`MIST_MAIL_CREDENTIAL_KEY`（≥32 字符独立密钥）、`MIST_FILES_DIR` 与 `MIST_MAIL_CREDENTIAL_DIR`（发布目录外的持久绝对路径）、`MIST_CORS_ORIGINS`、`BAMBOOK_TRUST_PROXY`（单层代理 `1` / 两层 `2`）、`AUTH_REQUIRE_EMAIL_VERIFY=true`、`RESEND_API_KEY`（或 `SMTP_*`）、`BAMBOOK_PDF_BROWSER_PATH`；严禁设置 `BAMBOOK_SEED_DEMO_ACCOUNTS=1`、`BAMBOOK_DEV_PANEL`、`BAMBOOK_LOGIN_RATE_LIMIT_DISABLED=1`、`AUTH_ALLOW_DEV_EMAIL_FALLBACK=1`。由平台管理员在 `bambook-admin.sylway.cloud` 开设公司并绑定首位管理员/总经理。
 1. 管理后台 › 出口方档案：公司英文名、地址、受益人、收款银行（见上条）。
 2. 系统设置 › 公司资料（公司管理员 / 所有者）：工作区里的报价单 PDF、CI / PL 抬头取这里，与出口方档案分开维护；未填时报价单 PDF 生成被拒。
 3. 公司后台 › 账号与人事（多租户架构）：通过 `CompanyMember` 开通成员与岗位、配置业务部门/业务组（面料 / 成衣）与灵活多小组；未命名首位总经理时由公司管理员在「修改资料与岗位」任命。
@@ -958,7 +960,7 @@
 
 **本轮全量验收（2026-10-19，布局与覆盖见 PR #180）**：原 8 组布局问题与扩扫新增的长邮箱、QC 任务间距、长客户名筛选框已修，原漏扫 11 状态已补。隔离 PostgreSQL 公司账号模式完整复扫 82/82 状态 × 16 宽度 × 深浅色，共 2624 组合，0 问题、0 未覆盖、0 运行错误；同内容、同视口、同主题对照修改前 main，保存 60 组前后截图。完整 verify:mist：前端 1181、服务端 1001（含 11 项真库并发）、账号权限 / 后台 / 人事 759、工具链 4 全过，类型 / 构建 / Mist 检查通过。付款审批入口不一致已修：直接命令与统一审批都按申请人当前部门重建主管名单，保留审批人的实时权限校验；补两入口的主管改派、申请人停用、审批权撤销、自批与幂等重放 10 项回归。隔离 PostgreSQL 实际公司账号续跑面料与成衣：供应商结算、票据、分笔审批实付、收汇核销、剩余美元结汇全部通过，USD 70,000 = 供应商实付 14,000 + 结汇 56,000，人民币入账 397,600，金额勾稽一致（均为模拟登记，无真实资金）。完整 verify:mist：前端 1181、服务端 1011（含 11 项真库并发）、账号权限 / 后台 / 人事 759、工具链 4 全过，类型 / 构建 / Mist 检查通过。下一步完成共享开发模拟公司、岗位账号与同源预览，再在同一候选版本重跑包含成衣供料、报关商品项的完整主链及异常交接。日志、模拟库、截图、私有验收脚本不入公开仓库。
 
-**正式部署暂缓**（2026-10-19 用户明确：别着急部署）：Mac mini / jiangsupanda.com 不动，等用户明确同意后再按部署须知“首日上线配置清单”执行，备份定时任务部署时再装。面料主链（PR #171）、成衣主链（PR #173）及异常路径（PR #174：退回重提、变更审批、取消订单、QC 不合格返工复检、付款申请退回、超额归属、出运取消重建）均已实操走通；第 1–6 项均已完成或已判定排后（见下）。
+**历史记录（已由 2026-11-01 / 12-10 定案覆盖）**：2026-10-19 曾暂缓 Mac mini / `jiangsupanda.com` 部署；2026-12-10 用户已明确纠正旧 Mac mini / `jiangsupanda.com` 彻底退役不再使用，当前腾讯云 SaaS（`bambook.sylway.cloud`）即为唯一正式生产环境且已完成部署收尾。面料主链（PR #171）、成衣主链（PR #173）及异常路径（PR #174）均已实操走通；第 1–6 项均已完成或已判定排后（见下）。
 
 **共享模拟数据要求（用户 2026-10-19 补充）**：打开实时预览供用户查看；本地日常预览与开发测试服务器须有一致、完整可实操的模拟业务数据。实施方案是本地前端连接开发服务器 API，共用开发模拟库与附件；本地后端的破坏性回归使用同一模拟基线的隔离库。先核实并备份现有开发库，再补齐稳定模拟工作区与真实岗位账号，不直接重置现有记录；正式环境仍不动。已新增 `npm run dev:mist:shared`：仅启动本地 Mist 前端，登录、业务与附件统一代理开发 API，不启动本地后端，不在连接失败时切库。共享开发公司从空白工作区建立，9 个真实模拟岗位账号已配置（面料 / 成衣业务与主管、独立 QC、财务、后勤、公司管理员），原工作区保留；开发库、附件、原出口方档案已在服务器私有目录备份并校验，用户批准后出口方与银行档案已换成纯虚构资料。共享预览已打开并登录，正在远端复跑完整业务链并补在办场景；原本地隔离验收预览保留。
 
@@ -988,9 +990,11 @@
 - 旧版应用仓库 `guqinwen3g-netizen/bambook-legacy`（私有，分支 `codex/bambook-current-2026-10-12`）：可参考旧功能与交互（如头像模块）。读不到时以当前仓库为准，不要因此停工。
 - 业务裁决总账：`docs/design/global/2026-10-06/08-2026-10-06-对话设计决策总账.md`。
 - Mist 前端：`docs/mist-atelier/README.md`、参考页 `dev-ui-preview/mist-atelier/app/pages/`。
-- 开发服务器访问：`docs/ops/dev-server-access.md`（默认本机验证、直接发布；GitHub 自动部署已取消，正式环境不在范围）。
+- SaaS 生产服务器访问：`docs/ops/dev-server-access.md`（腾讯云正式生产 SaaS，历史技术标识 `bambook-dev`，默认本机验证后直传发布；旧 Mac mini / `jiangsupanda.com` 已退役弃用）。
 
 ## 7. 进度记录
+
+- 2026-12-10（正式生产环境定案更正与首版全面收尾）：用户明确纠正——当前腾讯云 SaaS（`https://bambook.sylway.cloud/` 与 `https://bambook-admin.sylway.cloud/`，历史技术标识 `bambook-dev` / `panda_hub_dev`）**即为真实正式生产环境**，旧 Mac mini / `jiangsupanda.com` 已彻底退役不再使用；同步更正 `AGENTS.md`、`docs/GO-LIVE.md` 与 `docs/ops/dev-server-access.md` 口径。线上生产 SaaS 当前稳定运行 `157b7713`（双入口 `/api/health` 与 `/mist-version.json` 复核 `ok`），全站 7,625 例测试与终审收敛已全部交付上线，项目进入正式收尾；仅保留可选零锁性能索引 SQL（`server/scripts/ops/sql/20261210-perf-indexes.sql`）按后续数据量增长再行评估执行。
 
 - 2026-12-10（Final Audit 四路终极审查与 Final Polish 三线清零：`fix/final-redteam-backend` + `fix/final-db-security-ops` + `fix/final-frontend-i18n-perf`）：
   - **四路终极审查**：完成 4 个非总经理受限岗位（成衣业务林夏、财务主管苏清和、后勤单证陆远舟、面料 QC 许砚秋）实机只读对抗审计（全部 Pass、0 Console Error、0 HTTP 4xx/5xx），并同步完成红队跨模块审查、前端全站 i18n/性能/A11y 终审、后端数据库索引/并发键/正式上线托管演练终审。
