@@ -84,10 +84,10 @@ async function main() {
     stopWorkers: async () => {
       stopVoice();
       app.locals.marketWorker.stop();
-      app.locals.automationWorker?.stop();
       await Promise.allSettled([
         app.locals.mailReceiver.stop(),
         app.locals.platformTaskWorker.stop(),
+        app.locals.automationWorker?.stop(),
       ]);
     },
     disconnect,
