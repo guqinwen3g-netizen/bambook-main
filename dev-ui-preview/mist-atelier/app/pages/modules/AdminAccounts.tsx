@@ -104,7 +104,18 @@ export function AdminAccounts() {
   const owner = session.hasRole('owner'), hrRead = session.hasPermission('hr:read') || session.hasPermission('hr:write'), hrWrite = session.hasPermission('hr:write');
   const [query, setQuery] = React.useState(''), [status, setStatus] = React.useState('');
   const [selected, setSelected] = React.useState<string | null>(null), [form, setForm] = React.useState<Form | null>(null);
-  React.useEffect(() => { setSelected(route.id ?? null); }, [route.id]);
+  const autoCreate = route.section === 'accounts-new' || route.id === 'new';
+  const autoOpened = React.useRef(false);
+  React.useEffect(() => { setSelected(route.id && route.id !== 'new' ? route.id : null); }, [route.id]);
+  React.useEffect(() => {
+    if (autoCreate && data && !autoOpened.current) {
+      autoOpened.current = true;
+      setFormError('');
+      setForm(blank());
+    } else if (!autoCreate) {
+      autoOpened.current = false;
+    }
+  }, [autoCreate, !!data]);
   const [busy, setBusy] = React.useState(false), [formError, setFormError] = React.useState('');
   const [confirm, setConfirm] = React.useState<{ kind: 'disable' | 'enable' | 'reset' | 'reject'; account: AdminAccount } | null>(null), [reason, setReason] = React.useState('');
   const [decisionError, setDecisionError] = React.useState('');
@@ -167,19 +178,36 @@ export function AdminAccounts() {
           if (results.some(r => r.status === 'rejected')) toast('账号已保存，但部分小组同步未完成，请在人事管理确认', 'bad');
         }
       }
-      if (userId && session.hasPermission('users:admin') && departmentId && roleLayer(selectedRole) !== 'company') {
-        const targetDept = data?.departments.find(d => d.id === departmentId);
-        if (targetDept?.updatedAt) {
-          const wasHead = targetDept.headId === userId;
-          if (f.isDepartmentHead !== wasHead) {
+      if (userId && session.hasPermission('users:admin')) {
+        const prevDeptId = f.mode === 'edit' ? (f.account?.departmentId || null) : null;
+        if (prevDeptId && prevDeptId !== departmentId) {
+          const prevDept = data?.departments.find(d => d.id === prevDeptId);
+          if (prevDept?.updatedAt && prevDept.headId === userId) {
             try {
-              await organizationApi.updateDepartment(targetDept.id, {
-                headId: f.isDepartmentHead ? userId : null,
-                expectedHeadId: targetDept.headId ?? null,
-                expectedUpdatedAt: targetDept.updatedAt,
+              await organizationApi.updateDepartment(prevDept.id, {
+                headId: null,
+                expectedHeadId: userId,
+                expectedUpdatedAt: prevDept.updatedAt,
               });
             } catch (headErr) {
-              toast(`账号已保存，但部门主管设置未完成：${message(headErr, '请在人事管理重试')}`, 'bad');
+              toast(`账号已保存，但原部门主管卸任未完成：${message(headErr, '请在人事管理重试')}`, 'bad');
+            }
+          }
+        }
+        if (departmentId && roleLayer(selectedRole) !== 'company') {
+          const targetDept = data?.departments.find(d => d.id === departmentId);
+          if (targetDept?.updatedAt) {
+            const wasHead = targetDept.headId === userId;
+            if (f.isDepartmentHead !== wasHead) {
+              try {
+                await organizationApi.updateDepartment(targetDept.id, {
+                  headId: f.isDepartmentHead ? userId : null,
+                  expectedHeadId: targetDept.headId ?? null,
+                  expectedUpdatedAt: targetDept.updatedAt,
+                });
+              } catch (headErr) {
+                toast(`账号已保存，但部门主管设置未完成：${message(headErr, '请在人事管理重试')}`, 'bad');
+              }
             }
           }
         }
@@ -259,7 +287,7 @@ export function AdminAccounts() {
           { label: '状态', value: ACCOUNT_STATUS[current.status]?.label ?? current.status },
           { label: '组织归属', value: departmentDisplay(current) },
           { label: '岗位', value: current.roleIds.map(roleName).join('、') || '未设岗位' },
-          { label: '生效数据视野', value: dataScopePreview({ role: data?.roles.find(r => r.id === current.roleIds[0]), userId: current.id, departmentName: current.department, departments: data?.departments ?? [], teamNames: (data?.teams ?? []).filter(t => t.status === 'active' && t.members.some(m => m.userId === current.id && !m.leftAt)).map(t => t.name) }) },
+          { label: '生效数据视野', value: uiText(dataScopePreview({ role: data?.roles.find(r => r.id === current.roleIds[0]), userId: current.id, departmentName: current.department, departments: data?.departments ?? [], teamNames: (data?.teams ?? []).filter(t => t.status === 'active' && t.members.some(m => m.userId === current.id && !m.leftAt)).map(t => t.name) })) },
           { label: '创建时间', value: when(current.createdAt) },
           { label: '最近登录', value: when(current.lastLoginAt) },
         ]} />

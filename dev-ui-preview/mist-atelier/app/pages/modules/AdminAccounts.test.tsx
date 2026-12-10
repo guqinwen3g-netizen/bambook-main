@@ -6,13 +6,13 @@ import { MistRoot, ToastProvider } from '../../../../../components/mist';
 import { AdminAccounts, AdminAuditLog } from './AdminAccounts';
 
 const api = vi.hoisted(() => ({
-  listAccounts: vi.fn(), listRoles: vi.fn(), teams: vi.fn(), createAccount: vi.fn(), auditLogs: vi.fn(), exportAuditLogs: vi.fn(),
+  listAccounts: vi.fn(), listRoles: vi.fn(), teams: vi.fn(), createAccount: vi.fn(), saveAccountAssignment: vi.fn(), updateDepartment: vi.fn(), auditLogs: vi.fn(), exportAuditLogs: vi.fn(),
 }));
 vi.mock('../../runtime/organization', async orig => ({ ...(await orig<typeof import('../../runtime/organization')>()), organizationApi: api }));
 vi.mock('../../runtime/workspace', () => ({ useMistWorkspace: () => ({ workspace: null, state: null }) }));
 vi.mock('../../runtime/auth', () => { const useMistSession = () => ({ sessionKey: 'a', user: { id: 'owner', companyId: 'c1' }, hasRole: () => true, hasPermission: () => true }); return { useMistSession, useOptionalMistSession: useMistSession }; });
-const nav = vi.hoisted(() => ({ go: vi.fn() }));
-vi.mock('../../nav', () => ({ useNav: () => ({ route: { view: 'admin-panel' }, go: nav.go }) }));
+const nav = vi.hoisted(() => ({ route: { view: 'admin-panel' } as any, go: vi.fn() }));
+vi.mock('../../nav', () => ({ useNav: () => ({ route: nav.route, go: nav.go }) }));
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 let host: HTMLElement, root: Root;
@@ -30,8 +30,11 @@ beforeEach(async () => {
   api.listRoles.mockResolvedValue({ roles: [{ id: 'role-sales@c1', name: '业务员', permissions: [], isSystem: true }] });
   api.teams.mockResolvedValue({ teams: [] });
   api.createAccount.mockReset();
+  api.saveAccountAssignment.mockReset().mockResolvedValue({});
+  api.updateDepartment.mockReset().mockResolvedValue({});
   api.auditLogs.mockReset();
   api.exportAuditLogs.mockReset();
+  nav.route = { view: 'admin-panel' };
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
   await act(async () => root.render(<MistRoot><ToastProvider><AdminAccounts /></ToastProvider></MistRoot>));
 });
@@ -134,4 +137,44 @@ it('identifies an export failure without labelling valid audit rows as unread', 
   expect(host.textContent).toContain('审计日志导出未完成');
   expect(host.textContent).not.toContain('审计日志读取失败');
   expect(host.textContent).toContain('department-one');
+});
+
+it('releases old department headship when transferring a head to another department or company top-level', async () => {
+  act(() => root.unmount());
+  const departments = [
+    { id: 'company', name: '公司', parentId: null, updatedAt: '2026-11-15T00:00:00Z' },
+    { id: 'd1', name: '面料部', parentId: 'company', headId: 'head-u1', updatedAt: '2026-11-15T00:00:00Z' },
+    { id: 'd2', name: '成衣部', parentId: 'company', headId: null, updatedAt: '2026-11-15T00:00:00Z' },
+  ];
+  api.listAccounts.mockResolvedValue({
+    users: [{ id: 'head-u1', displayName: '张主管', email: 'head@example.test', status: 'active', departmentId: 'd1', department: '面料部', roleIds: ['role-sales@c1'] }],
+    departments,
+  });
+  api.listRoles.mockResolvedValue({
+    roles: [
+      { id: 'role-sales@c1', name: '业务员', permissions: [], isSystem: true },
+      { id: 'role-finance@c1', name: '财务', permissions: [], isSystem: true },
+    ],
+  });
+  root = createRoot(host);
+  await act(async () => root.render(<MistRoot><ToastProvider><AdminAccounts /></ToastProvider></MistRoot>));
+  const row = [...host.querySelectorAll<HTMLElement>('[role="row"]')].find(el => el.textContent?.includes('张主管'))!;
+  await act(async () => row.click());
+  await act(async () => button('修改资料与岗位').click());
+  choose('任职部门', 'd2');
+  await act(async () => button('保存').click());
+  expect(api.updateDepartment).toHaveBeenCalledWith('d1', {
+    headId: null,
+    expectedHeadId: 'head-u1',
+    expectedUpdatedAt: '2026-11-15T00:00:00Z',
+  });
+});
+
+it('auto-opens the create account drawer when routed with id=new or section=accounts-new', async () => {
+  act(() => root.unmount());
+  nav.route = { view: 'company-settings', id: 'new', section: 'accounts' };
+  root = createRoot(host);
+  await act(async () => root.render(<MistRoot><ToastProvider><AdminAccounts /></ToastProvider></MistRoot>));
+  expect(document.body.textContent).toContain('创建账号');
+  expect(field('登录邮箱')).toBeTruthy();
 });

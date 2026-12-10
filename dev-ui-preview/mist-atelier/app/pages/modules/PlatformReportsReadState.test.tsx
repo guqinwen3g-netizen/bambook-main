@@ -8,14 +8,14 @@ import {createMistState} from '../../../../../server/src/shared/mistWorkspace';
 import {Nav} from '../../nav';
 import {PlatformReportsPage} from './PlatformReports';
 
-const seam=vi.hoisted(()=>({state:null as any,loading:false,error:'',refresh:vi.fn(),exportCsv:vi.fn()}));
+const seam=vi.hoisted(()=>({state:null as any,loading:false,error:'',refresh:vi.fn(),exportCsv:vi.fn(),go:vi.fn()}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>({...seam,workspace:{id:'read-state'}})}));
 vi.mock('../../runtime/auth',()=>{const useMistSession=()=>({sessionKey:'finance-session',user:{id:'finance'},hasPermission:()=>true});return{useMistSession,useOptionalMistSession:useMistSession};});
 vi.mock('./ModuleWorkbench',async()=>({...await vi.importActual<typeof import('./ModuleWorkbench')>('./ModuleWorkbench'),downloadModuleCsv:seam.exportCsv}));
 vi.mock('./ReportSchedules',()=>({ReportSchedules:()=>null}));
 let host:HTMLDivElement,root:Root;
-const render=(section:string)=>act(()=>root.render(<MistRoot><Nav.Provider value={{route:{view:'reports',section},go:vi.fn(),theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><PlatformReportsPage/></Nav.Provider></MistRoot>));
-beforeEach(()=>{(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;seam.state=null;seam.loading=false;seam.error='读取失败';seam.exportCsv.mockReset();host=document.createElement('div');document.body.append(host);root=createRoot(host);});
+const render=(section:string)=>act(()=>root.render(<MistRoot><Nav.Provider value={{route:{view:'reports',section},go:seam.go,theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><PlatformReportsPage/></Nav.Provider></MistRoot>));
+beforeEach(()=>{(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;seam.state=null;seam.loading=false;seam.error='读取失败';seam.exportCsv.mockReset();seam.go.mockReset();host=document.createElement('div');document.body.append(host);root=createRoot(host);});
 afterEach(()=>{act(()=>root.unmount());host.remove();});
 
 it.each(['sales','margin','aging','cash','orders','actual'])('does not turn a failed %s report into an empty-business conclusion or an export',section=>{
@@ -41,4 +41,24 @@ it('names the 100 percent of an unshipped order as production progress',()=>{
 it('exports production progress with its explicit percent basis and unchanged shipping state',async()=>{
  completedProductionBeforeDeparture();render('orders');await act(async()=>getByRole(host,'button',{name:'导出 CSV',exact:true}).click());
  expect(seam.exportCsv).toHaveBeenCalledWith(expect.stringMatching(/^订单进度-/),['订单','客户','交期','生产进度%','交期状态','逾期天数','当前环节'],[expect.arrayContaining(['SO-PRODUCTION-COMPLETE',100,'出运准备中'])]);
+});
+it('links aging customers to CRM 360, labels domestic margin rebate as 内销不适用 with 含税估算, and prints',async()=>{
+ seam.error='';seam.state=createMistState({id:()=>'',now:'2026-11-18T04:00:00Z',actorName:'财务'},'empty');
+ seam.state.customers=[{id:'cust-9',name:'江南服饰'}];
+ seam.state.orders=[{id:'ord-dom',code:'SO-DOM-1',customerId:'cust-9',customer:'江南服饰',type:'garment',qty:10,amount:1000,currency:'CNY',tradeScope:'domestic',createdAt:'2026-11-18T04:00:00Z',due:'2026-12-12',progress:50,state:'生产中',tone:'neutral',governance:{status:'approved'}}];
+ seam.state.fulfillment.purchases=[{id:'po-dom',code:'PO-DOM',orderId:'ord-dom',state:'approved',quantity:10,price:60,currency:'CNY'}];
+ seam.state.fxPeriodRates=[{id:'fx1',currency:'USD',month:'2026-11',rate:'7.2'}];
+ seam.state.invoices=[{id:'inv-1',code:'DVI-1',orderId:'ord-dom',customerId:'cust-9',customer:'江南服饰',currency:'CNY',amount:1000,open:500,due:'2026-12-01'}];
+ render('aging');
+ await act(async()=>getByRole(host,'button',{name:'江南服饰'}).click());
+ expect(seam.go).toHaveBeenCalledWith('crm','cust-9',{customerId:'cust-9'});
+ const printSpy=vi.spyOn(window,'print').mockImplementation(()=>{});
+ await act(async()=>getByRole(host,'button',{name:'打印'}).click());
+ expect(printSpy).toHaveBeenCalledOnce();
+ printSpy.mockRestore();
+ render('margin');
+ const marginTable=getByRole(host,'table',{name:'订单毛利（人民币）'});
+ expect(marginTable.textContent).toContain('内销不适用');
+ expect(marginTable.textContent).toContain('含税估算');
+ expect(marginTable.textContent).not.toContain('未申报');
 });

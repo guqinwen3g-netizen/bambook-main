@@ -62,4 +62,12 @@ describe('data center integrity checks', () => {
   it('describes the checked scope so an empty result is not read as a full pass', () => {
     expect(platformDataIssueChecks(base())).toEqual(['订单条目→订单', '发票→订单', '核销明细→发票/到账', '采购合同→订单', '出运→CI', '到账流水→公司账户', '生产→订单', '生产→采购合同', '单据→出运', '订单→客户', '采购合同→供应商', '发票→客户', '质检任务→来源对象']);
   });
+
+  it('excludes domestic departed shipments without export CI and opening invoices without source orders', () => {
+    const s = base();
+    s.orders.push({ id: 'o-dom', code: 'SO-DOM', customerId: 'c1', tradeScope: 'domestic' });
+    s.fulfillment.shipments.push({ id: 's-dom', code: 'SHP-DOM', state: 'departed', tradeScope: 'domestic', lines: [{ orderId: 'o-dom' }] });
+    s.invoices.push({ id: 'inv-open', code: 'OP-INV-1', orderId: '', customerId: 'c1', opening: { asOf: '2026-01-01' } });
+    expect(platformDataIssues(s)).toEqual([]);
+  });
 });

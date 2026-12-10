@@ -99,9 +99,9 @@ export function contactSuggestion(state: MistState, m: EmailMessage) {
   return null;
 }
 
-export type DocumentLinkSuggestion = { kind: 'order' | 'quotation' | 'development' | 'purchase'; id: string; code: string; label: string };
-const DOC_CODE_RE = /\b(?:SO|QT|DV|DEV|CG|PO)-[A-Za-z0-9-]+\b/gi;
-// 从主题与正文中识别本公司单号（SO-*、QT-*、DV-*/DEV-*、CG-*/PO-*），返回尚未关联的建议单据。
+export type DocumentLinkSuggestion = { kind: 'order' | 'quotation' | 'development' | 'purchase' | 'invoice'; id: string; code: string; label: string };
+const DOC_CODE_RE = /\b(?:SO|QT|DV|DEV|CG|PO|INV|DVI)-[A-Za-z0-9-]+\b/gi;
+// 从主题与正文中识别本公司单号（SO-*、QT-*、DV-*/DEV-*、CG-*/PO-*、INV-*/DVI-*），返回尚未关联的建议单据。
 export function documentLinkSuggestions(state: MistState, m: EmailMessage): DocumentLinkSuggestion[] {
   const haystack = `${m.subject || ''}\n${m.body || ''}`;
   const tokens = new Set((haystack.match(DOC_CODE_RE) || []).map(token => token.toUpperCase()));
@@ -121,6 +121,7 @@ export function documentLinkSuggestions(state: MistState, m: EmailMessage): Docu
   }
   for (const row of state.devs || []) if (tokens.has(row.code.toUpperCase())) push('development', row.id, row.code, `${row.code} · ${row.name}`);
   for (const row of state.fulfillment?.purchases || []) if (tokens.has(row.code.toUpperCase())) push('purchase', row.id, row.code, `${row.code} · ${row.supplier}`);
+  for (const row of state.invoices || []) if (!row.voidedAt && tokens.has(row.code.toUpperCase())) push('invoice', row.id, row.code, `${row.code} · ${row.customer}`);
   return out.slice(0, 5);
 }
 export function mailMatches(state: MistState, m: EmailMessage, scope: MailScope) {
@@ -200,8 +201,8 @@ export function EmailsPage() {
     pickedFromList.current = row.id; setPicked(row.id); setDrawer(true); go('emails', row.id, undefined, { keepScroll: true });
     if (row.kind === 'message' && !row.message.read && can && !locked) void exec({ type: 'email.flag', payload: { id: row.id, flag: 'read', value: true } });
   };
-  const changeScope = (next: MailScope) => { setScope(next); setPicked(null); setDrawer(false); setCategory('all'); if (route.id) go('emails', undefined, undefined, { keepScroll: true }); };
-  const changeAccount = (id: string) => { setAccountId(id); setPicked(null); setDrawer(false); if (route.id) go('emails', undefined, undefined, { keepScroll: true }); };
+  const changeScope = (next: MailScope) => { setScope(next); setSelecting(false); setChosen([]); setPicked(null); setDrawer(false); setCategory('all'); if (route.id) go('emails', undefined, undefined, { keepScroll: true }); };
+  const changeAccount = (id: string) => { setAccountId(id); setSelecting(false); setChosen([]); setPicked(null); setDrawer(false); if (route.id) go('emails', undefined, undefined, { keepScroll: true }); };
   /** 调用收发服务：服务端错误原样提示；返回结果供调用方区分已发送 / 失败 / 不确定。 */
   const callMail = async (action: MistMailAction): Promise<MistMailResult | null> => { setFailure(''); try { return await mail(action); } catch (problem) { setFailure(problemText(problem, '操作未完成，请重试')); return null; } };
   const reportSend = (result: MistMailResult | null, again = false) => {

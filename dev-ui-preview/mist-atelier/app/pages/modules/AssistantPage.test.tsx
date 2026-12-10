@@ -793,3 +793,23 @@ it('retries a failed automation read and only shows an empty list after success'
   expect(document.body.textContent).toContain('还没有规则');
   expect(document.body.textContent).not.toContain('规则暂时无法读取');
 });
+
+it('preserves carried-over drawer messages instead of showing the empty welcome state when cowork is available', async () => {
+  sessionStorage.setItem('mist.assistant.conversation:session-a:workspace', JSON.stringify({
+    question: '',
+    selected: [],
+    messages: [
+      { role: 'user', content: '抽屉里的提问：本周哪些订单快到期？' },
+      { role: 'assistant', content: '目前有 1 张订单将在 3 天内到期。' },
+    ],
+  }));
+  mock.api.mockImplementation(async (url: string) => {
+    if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: true };
+    return { items: [], nextCursor: null };
+  });
+  mock.fetch.mockResolvedValue(response({ configured: true, models: ['test-model'] }));
+  await mount();
+  expect(host.textContent).toContain('抽屉里的提问：本周哪些订单快到期？');
+  expect(host.textContent).toContain('目前有 1 张订单将在 3 天内到期。');
+  expect(host.querySelector('.mist-xz-empty')).toBeNull();
+});

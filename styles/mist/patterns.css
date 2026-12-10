@@ -811,6 +811,7 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
   .mist-mail-navfoot { margin: 0; flex: none; }
 }
 @media (max-width: 900px) { .mist-mail { grid-template-columns: minmax(0, 1fr); } .mist-mail-listpane { border-right: 0; } }
+@media (max-width: 760px) { .mist-mail-tools { flex-wrap: wrap; margin: 0; padding: 10px 0 8px; } }
 @media (max-width: 640px) {
   .mist-mail { height: auto; min-height: 0; grid-template-rows: none; }
   .mist-mail-listpane { overflow: visible; }
@@ -1050,7 +1051,7 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 .mist-mail-cform { display: flex; flex-direction: column; }
 .mist-mail-crow { display: flex; align-items: center; gap: 10px; min-height: 48px; border-bottom: 1px solid var(--mist-line); min-width: 0; }
 .mist-mail-crow[data-meta] { border-bottom: 0; flex-wrap: wrap; min-height: 44px; }
-.mist-mail-clabel { flex: none; width: 52px; font-size: var(--mist-text-sm); color: var(--mist-ink-3); }
+.mist-mail-clabel { min-width: 52px; width: auto; flex-shrink: 0; font-size: var(--mist-text-sm); color: var(--mist-ink-3); }
 .mist-mail-crow > .mist-input, .mist-mail-crow > input, .mist-mail-crow > div:not(.mist-mail-cpair), .mist-mail-cpair > * { flex: 1; min-width: 0; }
 .mist-mail-crow input, .mist-mail-crow select, .mist-mail-crow .mist-input, .mist-mail-cbody .mist-input { background: transparent; }
 .mist-mail-crow .mist-input, .mist-mail-cbody .mist-input { padding-left: 0; padding-right: 0; }

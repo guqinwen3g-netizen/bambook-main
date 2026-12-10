@@ -196,4 +196,30 @@ describe('风险审批与操作记录的日期口径', () => {
     expect(await inList(r.id, 'ledger', () => summaryValue('本月关闭'))).toBe('0');
     expect(detail(r.id).textContent).toContain('周敏 · 12/01');
   });
+
+  it('带风险放行获批后展示出运直达按钮，并允许 0 订单或仅持客户权限者手工登记风险', async () => {
+    const bound = orderRisk({ id: 'risk-rel-bound', release: { at: '2026-10-14T02:00:00.000Z', approvedBy: '周敏', note: '先放一票', shipmentId: 'shp-88', shipmentCode: 'SHP-088' } });
+    await mount(bound.id, 'ledger');
+    await click(button('打开出运单', detail(bound.id)));
+    expect(go).toHaveBeenLastCalledWith('shipments', 'shp-88');
+
+    await act(async () => root!.unmount()); host.remove();
+    const unbound = orderRisk({ id: 'risk-rel-open', release: { at: '2026-10-14T02:00:00.000Z', approvedBy: '周敏', note: '批准放行一票' } });
+    await mount(unbound.id, 'ledger');
+    await click(button('前往出运办理', detail(unbound.id)));
+    expect(go).toHaveBeenLastCalledWith('shipments', undefined);
+
+    // 0 订单新公司 + 仅持客户写权限也可手工登记客户风险
+    await act(async () => root!.unmount()); host.remove();
+    bridge.perms = ['risk:read', 'relations:write'];
+    state.orders = [];
+    state.customers = [{ id: 'cust-mine', name: '本人客户', ownerId: bridge.user.id, owner: bridge.user.displayName } as any];
+    await mount(undefined, 'signals', 'list');
+    const manualBtn = button('手工登记')!;
+    expect(manualBtn).toBeTruthy();
+    expect(manualBtn.disabled).toBe(false);
+    await click(manualBtn);
+    const kindSelect = document.body.querySelector('select[aria-label="来源类型"]') as HTMLSelectElement;
+    expect(kindSelect.value).toBe('customer');
+  });
 });

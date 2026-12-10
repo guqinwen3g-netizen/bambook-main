@@ -399,3 +399,42 @@ it('lets emails:admin manage a shared mailbox owned by another member',async()=>
   expect(button('重新绑定凭据')).toBeDefined();
   expect(button('断开')).toBeDefined();
 });
+
+it('clears multi-select state when switching folders or accounts to prevent deleting hidden messages',async()=>{
+  const s=realState() as any;
+  s.email.accounts.push({...s.email.accounts[0],id:'acc-second',address:'second@sylway.cloud',displayName:'第二邮箱'});
+  s.email.messages.push(
+    {...s.email.messages[0],id:'mail-inbox-2',folder:'inbox',subject:'收件箱邮件二'},
+    {...s.email.messages[0],id:'mail-sent-1',folder:'sent',subject:'已发送邮件一'},
+    {...s.email.messages[0],id:'mail-acc-2',accountId:'acc-second',folder:'inbox',subject:'第二邮箱邮件'},
+  );
+  store.state=s;
+  render();
+  const nav=(label:string)=>[...document.querySelectorAll<HTMLButtonElement>('.mist-mail-navitem')].find(b=>b.querySelector('.mist-mail-navlabel')?.textContent?.startsWith(label))!;
+  await click(button('多选')!);
+  const bulkCheck=host.querySelector('[data-mail-bulk] input[type="checkbox"]') as HTMLInputElement;
+  await click(bulkCheck);
+  expect(host.querySelector('[data-mail-bulk]')?.textContent).toContain('已选');
+  // Switching folder exits selecting mode and clears chosen ids
+  await click(nav('已发送'));
+  expect(host.querySelector('[data-mail-bulk]')).toBeNull();
+  // Switching back to inbox and selecting again, then switching account also clears selection
+  await click(nav('收件箱'));
+  await click(button('多选')!);
+  await click(host.querySelector('[data-mail-bulk] input[type="checkbox"]') as HTMLInputElement);
+  expect(host.querySelector('[data-mail-bulk]')?.textContent).toContain('已选');
+  await click(nav('第二邮箱'));
+  expect(host.querySelector('[data-mail-bulk]')).toBeNull();
+});
+
+it('recognizes INV-* and DVI-* invoice codes in documentLinkSuggestions while skipping voided invoices',()=>{
+  const s=createMistState(ctx,'demo') as any;
+  s.invoices.push(
+    {id:'inv-export',code:'INV-2026-099',orderId:s.orders[0].id,order:s.orders[0].code,customer:'海外客户',due:'2026-11-01',amount:500,open:500,currency:'USD'},
+    {id:'inv-dom',code:'DVI-2026-088',orderId:s.orders[0].id,order:s.orders[0].code,customer:'内销客户',due:'2026-11-01',amount:300,open:300,currency:'CNY'},
+    {id:'inv-void',code:'INV-2026-VOID',orderId:s.orders[0].id,order:s.orders[0].code,customer:'作废客户',due:'2026-11-01',amount:100,open:0,currency:'USD',voidedAt:'2026-10-12T00:00:00Z'},
+  );
+  const msg={...s.email.messages[0],subject:'付款确认 INV-2026-099 与 INV-2026-VOID',body:'请查收内销发票 DVI-2026-088 对应款项',links:[]};
+  const sugs=documentLinkSuggestions(s,msg);
+  expect(sugs.filter(x=>x.kind==='invoice').map(x=>x.code)).toEqual(['INV-2026-099','DVI-2026-088']);
+});

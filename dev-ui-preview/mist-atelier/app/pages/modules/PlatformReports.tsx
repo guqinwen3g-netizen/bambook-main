@@ -4,7 +4,7 @@ import { uiText, ui } from '../../../../../services/interfaceLanguage';
 import {businessNow} from '../../runtime/businessClock';
 /** 报表中心：客户销售额、订单毛利、应收账龄、订单进度与逾期。销售额与账龄按币种分别统计、不折算；订单毛利可按所选口径（实际结汇 / 月末暂估 / 报价预计）折算人民币，并列不含 / 含出口退税。 */
 import React from 'react';
-import { Clock, Download, Package, Receipt, RefreshCw, TrendingUp } from 'lucide-react';
+import { Clock, Download, Package, Printer, Receipt, RefreshCw, TrendingUp } from 'lucide-react';
 import { Banner, Button, Card, CardHeader, DataTable, EmptyState, Field, MistPage, PageHeader, Pill, Select, StatCard, StatGrid, Tabs, TextInput, Toolbar, type Column } from '../../../../../components/mist';
 import { platformBusinessDate } from '../../../../../server/src/shared/mistPlatform';
 import { isActiveMistInvoice, isRecognizedMistInvoice, mistMoneyMinor, type MistState } from '../../../../../server/src/shared/mistWorkspace';
@@ -19,6 +19,7 @@ import { FX_BASIS_LABEL, fxOrderActual, fxRateFor, fxUnallocatedSettlements, typ
 import { orderRebate, orderRebateEffective } from '../../../../../server/src/shared/mistExportRebate';
 import { monthlyFinanceSummary } from '../../../../../server/src/shared/mistFinanceReports';
 import { mistInvoiceCustomerId, mistInvoiceCustomerName } from '../../../../../server/src/shared/mistOpeningBalance';
+import { isDomesticOrder } from '../../../../../server/src/shared/mistDomesticTrade';
 import { FailureNotice } from '../../runtime/FailureNotice';
 
 const money = (n: number) => new Intl.NumberFormat(interfaceLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n);
@@ -60,7 +61,7 @@ export function buildCustomerSales(state: MistState, from = '', to = '', currenc
     .sort((a, b) => a.currency.localeCompare(b.currency) || b.amount - a.amount || a.customer.localeCompare(b.customer, 'zh-CN'));
 }
 
-export type OrderMarginRow = { id: string; code: string; customer: string; currency: string; revenue: number; cost: number; billed: number; margin: number | null; rate: number | null; purchases: number; pending: number; foreign: string; status: 'ok' | 'nocost' | 'foreign' };
+export type OrderMarginRow = { id: string; code: string; customer: string; currency: string; revenue: number; cost: number; billed: number; margin: number | null; rate: number | null; purchases: number; pending: number; foreign: string; status: 'ok' | 'nocost' | 'foreign'; domestic?: boolean };
 /**
  * 订单预估毛利（贸易公司通行做法：合同口径）：
  * 销售收入 = 已生效订单金额（未走审批或审批已通过；草稿、待审、退回不计）；
@@ -82,11 +83,11 @@ export function buildOrderMargin(state: MistState, from = '', to = '', currency 
     const revenue = minor(o.amount), status: OrderMarginRow['status'] = foreign.size ? 'foreign' : approved.length ? 'ok' : 'nocost';
     const margin = status === 'ok' ? revenue - cost : null;
     return { id: o.id, code: o.code, customer: o.customer, currency: o.currency, revenue: revenue / 100, cost: cost / 100, billed: billed / 100, margin: margin === null ? null : margin / 100, rate: margin === null || !revenue ? null : margin / revenue,
-      purchases: approved.length, pending: mine.filter(p => p.state === 'pending' || p.state === 'draft').length, foreign: [...foreign.entries()].map(([c, v]) => `${c} ${money(v / 100)}`).join(' · '), status };
+      purchases: approved.length, pending: mine.filter(p => p.state === 'pending' || p.state === 'draft').length, foreign: [...foreign.entries()].map(([c, v]) => `${c} ${money(v / 100)}`).join(' · '), status, ...(isDomesticOrder(o) ? { domestic: true } : {}) };
   }).sort((a, b) => a.currency.localeCompare(b.currency) || ({ ok: 0, foreign: 1, nocost: 2 }[a.status] - { ok: 0, foreign: 1, nocost: 2 }[b.status]) || (a.rate ?? 0) - (b.rate ?? 0) || a.code.localeCompare(b.code));
 }
 export type OrderMarginCnyRow = { id: string; code: string; customer: string; currency: string; revenue: number; fx?: FxResolved; revenueCny: number | null; costCny: number | null; marginEx: number | null; rateEx: number | null;
-  rebate: { expected: number; approved: number; received: number; used?: number }; marginIn: number | null; rateIn: number | null; estimated: boolean; missing: string[]; purchases: number; pending: number; status: 'ok' | 'norate' | 'nocost' };
+  rebate: { expected: number; approved: number; received: number; used?: number }; marginIn: number | null; rateIn: number | null; estimated: boolean; missing: string[]; purchases: number; pending: number; status: 'ok' | 'norate' | 'nocost'; domestic?: boolean };
 /**
  * 订单毛利（人民币管理口径）：收入与非人民币采购按所选口径的汇率折算；同一口径缺任何币种的汇率就不出毛利，标“缺汇率”，不猜、不换口径。
  * 不含退税毛利 = 收入 × 汇率 − 已批准采购（通常含税价，折人民币）；含退税毛利 = 不含退税毛利 + 本单分摊的退税（已核准按核准额，未核准按应退额；未申报不计）。
@@ -109,7 +110,7 @@ export function buildOrderMarginCny(state: MistState, basis: FxBasis, month: str
     const marginEx = status === 'ok' && revenueCny !== null ? revenueCny - cost : null, marginIn = marginEx === null ? null : marginEx + rebateMinor;
     return { id: o.id, code: o.code, customer: o.customer, currency: o.currency, revenue: revenue / 100, fx, revenueCny: revenueCny === null ? null : revenueCny / 100, costCny: status === 'norate' ? null : cost / 100,
       marginEx: marginEx === null ? null : marginEx / 100, rateEx: marginEx === null || !revenueCny ? null : marginEx / revenueCny, rebate, marginIn: marginIn === null ? null : marginIn / 100, rateIn: marginIn === null || !revenueCny ? null : marginIn / revenueCny,
-      estimated: [...rates.values()].some(r => r?.estimated), missing, purchases: approved.length, pending: mine.filter(p => p.state === 'pending' || p.state === 'draft').length, status };
+      estimated: [...rates.values()].some(r => r?.estimated), missing, purchases: approved.length, pending: mine.filter(p => p.state === 'pending' || p.state === 'draft').length, status, ...(isDomesticOrder(o) ? { domestic: true } : {}) };
   }).sort((a, b) => ({ ok: 0, norate: 1, nocost: 2 }[a.status] - { ok: 0, norate: 1, nocost: 2 }[b.status]) || (a.rateIn ?? 0) - (b.rateIn ?? 0) || a.code.localeCompare(b.code));
 }
 const CNY_STATUS = { ok: { label: '已计算', tone: 'ok' }, norate: { label: '缺汇率', tone: 'warn' }, nocost: { label: '无已批准采购', tone: 'neutral' } } as const;
@@ -120,16 +121,17 @@ const percent = (r: number | null) => r === null ? '—' : (r * 100).toFixed(1) 
 export const AGING_BUCKETS = [{ key: 'current', label: '未到期' }, { key: 'd30', label: '逾期 1–30 天' }, { key: 'd60', label: '31–60 天' }, { key: 'd90', label: '61–90 天' }, { key: 'over', label: '90 天以上' },{key:'unknown',label:'待核对账期'}] as const;
 type Bucket = typeof AGING_BUCKETS[number]['key'];
 export const agingBucket = (due: string, asOf: string): Bucket => { if(!isCalendarDay(due)||!isCalendarDay(asOf))return 'unknown';const late = days(due, asOf); return late <= 0 ? 'current' : late <= 30 ? 'd30' : late <= 60 ? 'd60' : late <= 90 ? 'd90' : 'over'; };
-export type AgingRow = { id: string; customer: string; currency: string; invoices: number; total: number } & Record<Bucket, number>;
+export type AgingRow = { id: string; customerId: string; customer: string; currency: string; invoices: number; total: number } & Record<Bucket, number>;
 /** 只统计有效且仍有未收余额的发票；按到期日计算逾期天数。 */
 export function buildReceivableAging(state: MistState, asOf: string): AgingRow[] {
-  const map = new Map<string, { customer: string; currency: string; invoices: number } & Record<Bucket | 'total', number>>();
+  const map = new Map<string, { customerId: string; customer: string; currency: string; invoices: number } & Record<Bucket | 'total', number>>();
   for (const i of state.invoices) {
     if (!isRecognizedMistInvoice(i) || !(i.open > 0)) continue;
-    const name = mistInvoiceCustomerName(state, i), key = (mistInvoiceCustomerId(state, i) || name) + '|' + i.currency, row = map.get(key) ?? { customer: name, currency: i.currency, invoices: 0, total: 0, current: 0, d30: 0, d60: 0, d90: 0, over: 0,unknown:0 };
+    const customerId = mistInvoiceCustomerId(state, i) || '';
+    const name = mistInvoiceCustomerName(state, i), key = (customerId || name) + '|' + i.currency, row = map.get(key) ?? { customerId, customer: name, currency: i.currency, invoices: 0, total: 0, current: 0, d30: 0, d60: 0, d90: 0, over: 0,unknown:0 };
     const value = minor(i.open); row.invoices++; row.total += value; row[agingBucket(i.due, asOf)] += value; map.set(key, row);
   }
-  return [...map.entries()].map(([id, r]) => ({ id, customer: r.customer, currency: r.currency, invoices: r.invoices, total: r.total / 100, current: r.current / 100, d30: r.d30 / 100, d60: r.d60 / 100, d90: r.d90 / 100, over: r.over / 100,unknown:r.unknown/100 }))
+  return [...map.entries()].map(([id, r]) => ({ id, customerId: r.customerId, customer: r.customer, currency: r.currency, invoices: r.invoices, total: r.total / 100, current: r.current / 100, d30: r.d30 / 100, d60: r.d60 / 100, d90: r.d90 / 100, over: r.over / 100,unknown:r.unknown/100 }))
     .sort((a, b) => a.currency.localeCompare(b.currency) || b.total - a.total);
 }
 
@@ -215,20 +217,20 @@ export function PlatformReportsPage() {
     { key: 'margin', header: '毛利', align: 'right', render: r => r.margin === null ? <span className="mist-note">—</span> : <b className={r.margin < 0 ? 'mist-tone-bad' : undefined}>{money(r.margin)}</b>, sortValue: r => r.margin ?? -Infinity },
     { key: 'rate', header: '毛利率', width: '80px', align: 'right', render: r => <span className={r.rate !== null && r.rate < 0 ? 'mist-tone-bad' : undefined}>{percent(r.rate)}</span>, sortValue: r => r.rate ?? -Infinity },
     { key: 'billed', header: '已到票', align: 'right', render: r => r.billed ? money(r.billed) : <span className="mist-note">—</span>, sortValue: r => r.billed },
-    { key: 'status', header: '说明', width: 'minmax(150px,1.4fr)', render: r => <><Pill tone={MARGIN_STATUS[r.status].tone}>{uiText(MARGIN_STATUS[r.status].label)}</Pill>{r.foreign && <div className="mist-note">{uiText("另有 ")}{r.foreign}</div>}{r.pending > 0 && <div className="mist-note">{r.pending}{uiText(" 张采购未批准，未计入")}</div>}</> },
+    { key: 'status', header: '说明', width: 'minmax(150px,1.4fr)', render: r => <><Pill tone={MARGIN_STATUS[r.status].tone}>{uiText(MARGIN_STATUS[r.status].label)}</Pill>{r.domestic && <div className="mist-note">{uiText("含税估算")}</div>}{r.foreign && <div className="mist-note">{uiText("另有 ")}{r.foreign}</div>}{r.pending > 0 && <div className="mist-note">{r.pending}{uiText(" 张采购未批准，未计入")}</div>}</> },
   ];
   const cnyColumns: Column<OrderMarginCnyRow>[] = [
     { key: 'code', header: '订单', width: 'minmax(130px,1fr)', render: r => <div className="mist-col" style={{ gap: 2 }}><Button variant="quiet" onClick={() => openSource('orders/detail', r.id)}>{r.code}</Button><small className="mist-muted">{r.customer}</small></div>, sortValue: r => r.code },
     { key: 'revenue', header: '收入', align: 'right', render: r => <div className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><span>{uiText(r.revenueCny === null ? '—' : money(r.revenueCny))}</span><small className="mist-muted">{r.currency} {money(r.revenue)}</small></div>, sortValue: r => r.revenueCny ?? -Infinity },
     { key: 'fx', header: '汇率', width: 'minmax(120px,1fr)', hideOnMobile: true, render: r => r.fx ? <div className="mist-col" style={{ gap: 2 }}><span>{uiText(r.fx.label)}</span>{r.estimated && <small className="mist-tone-warn">{uiText("暂估")}</small>}</div> : <span className="mist-tone-bad">{uiText("缺 ")}{r.currency}{uiText(" 汇率")}</span> },
     { key: 'cost', header: '采购成本', align: 'right', render: r => r.costCny === null || !r.purchases ? <span className="mist-note">—</span> : money(r.costCny), sortValue: r => r.costCny ?? 0 },
-    { key: 'ex', header: '毛利 · 不含退税', align: 'right', render: r => r.marginEx === null ? <span className="mist-note">—</span> : <div className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><b className={r.marginEx < 0 ? 'mist-tone-bad' : undefined}>{money(r.marginEx)}</b><small className="mist-muted">{percent(r.rateEx)}</small></div>, sortValue: r => r.marginEx ?? -Infinity },
-    { key: 'rebate', header: '出口退税', align: 'right', render: r => !rebateShown ? <span className="mist-note">{uiText(rebateHidden)}</span> : !r.rebate.expected ? <span className="mist-note">{uiText("未申报")}</span> : <div className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><span>{money(r.rebate.approved)}</span><small className={r.rebate.received && r.rebate.received < r.rebate.approved ? 'mist-tone-warn' : 'mist-muted'}>{uiText(r.rebate.approved !== r.rebate.expected ? `应退 ${money(r.rebate.expected)} · ` : '')}{uiText(r.rebate.received ? `到账 ${money(r.rebate.received)}${r.rebate.received !== r.rebate.approved ? ` · 差 ${money(r.rebate.received - r.rebate.approved)}` : ''}` : '未到账')}</small></div>, sortValue: r => rebateShown ? r.rebate.approved : 0 },
+    { key: 'ex', header: '毛利 · 不含退税', align: 'right', render: r => r.marginEx === null ? <span className="mist-note">—</span> : <div className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><b className={r.marginEx < 0 ? 'mist-tone-bad' : undefined}>{money(r.marginEx)}</b><small className="mist-muted">{percent(r.rateEx)}{r.domestic ? ` · ${uiText('含税估算')}` : ''}</small></div>, sortValue: r => r.marginEx ?? -Infinity },
+    { key: 'rebate', header: '出口退税', align: 'right', render: r => r.domestic ? <span className="mist-note">{uiText("内销不适用")}</span> : !rebateShown ? <span className="mist-note">{uiText(rebateHidden)}</span> : !r.rebate.expected ? <span className="mist-note">{uiText("未申报")}</span> : <div className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><span>{money(r.rebate.approved)}</span><small className={r.rebate.received && r.rebate.received < r.rebate.approved ? 'mist-tone-warn' : 'mist-muted'}>{uiText(r.rebate.approved !== r.rebate.expected ? `应退 ${money(r.rebate.expected)} · ` : '')}{uiText(r.rebate.received ? `到账 ${money(r.rebate.received)}${r.rebate.received !== r.rebate.approved ? ` · 差 ${money(r.rebate.received - r.rebate.approved)}` : ''}` : '未到账')}</small></div>, sortValue: r => !r.domestic && rebateShown ? r.rebate.approved : 0 },
     { key: 'in', header: '毛利 · 含退税', align: 'right', render: r => !rebateShown ? <span className="mist-note">{uiText(rebateHidden)}</span> : r.marginIn === null ? <span className="mist-note">—</span> : <div className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><b className={r.marginIn < 0 ? 'mist-tone-bad' : undefined}>{money(r.marginIn)}</b><small className="mist-muted">{percent(r.rateIn)}</small></div>, sortValue: r => rebateShown ? r.marginIn ?? -Infinity : 0 },
-    { key: 'status', header: '说明', width: 'minmax(120px,1fr)', render: r => <><Pill tone={CNY_STATUS[r.status].tone}>{uiText(CNY_STATUS[r.status].label)}</Pill>{r.missing.length > 0 && <div className="mist-note">{uiText("缺 ")}{r.missing.join('、')}</div>}{r.pending > 0 && <div className="mist-note">{r.pending}{uiText(" 张采购未批准，未计入")}</div>}</> },
+    { key: 'status', header: '说明', width: 'minmax(120px,1fr)', render: r => <><Pill tone={CNY_STATUS[r.status].tone}>{uiText(CNY_STATUS[r.status].label)}</Pill>{r.domestic && <div className="mist-note">{uiText("含税估算")}</div>}{r.missing.length > 0 && <div className="mist-note">{uiText("缺 ")}{r.missing.join('、')}</div>}{r.pending > 0 && <div className="mist-note">{r.pending}{uiText(" 张采购未批准，未计入")}</div>}</> },
   ];
   const agingColumns: Column<AgingRow>[] = [
-    { key: 'customer', header: '客户', width: 'minmax(160px,2fr)', render: r => r.customer, sortValue: r => r.customer },
+    { key: 'customer', header: '客户', width: 'minmax(160px,2fr)', render: r => r.customerId ? <Button variant="quiet" onClick={() => openSource('crm', r.customerId, { customerId: r.customerId })}>{r.customer}</Button> : r.customer, sortValue: r => r.customer },
     { key: 'currency', header: '币种', width: '72px', render: r => r.currency },
     ...AGING_BUCKETS.map(b => ({ key: b.key, header: b.label, align: 'right' as const, render: (r: AgingRow) => r[b.key] ? <span className={b.key === 'over' || b.key === 'd90' ? 'mist-tone-bad' : undefined}>{money(r[b.key])}</span> : <span className="mist-note">—</span>, sortValue: (r: AgingRow) => r[b.key] })),
     { key: 'total', header: '未收合计', align: 'right', render: r => <b>{money(r.total)}</b>, sortValue: r => r.total },
@@ -244,18 +246,21 @@ export function PlatformReportsPage() {
   const cannotExport = !state || (invalid && (tab === 'sales' || tab === 'margin' || tab === 'cash'));
   const exportCurrent = (format: 'csv' | 'xlsx' = 'csv') => {
     if (cannotExport) return;
-    const out = (name: string, headers: string[], rows: unknown[][]) => format === 'xlsx' ? downloadModuleXlsx(name.replace(/\.csv$/, '.xlsx'), [{ name: name.replace(/\.csv$/, ''), headers, rows }]) : downloadModuleCsv(name, headers, rows);
-    if (tab === 'sales') out('客户销售额.csv', ['客户', '币种', '订单数', '订单金额', '已开票', '已收', '非现金冲减', '未收'], sales.map(r => [r.customer, r.currency, r.orders, r.amount, r.invoiced, r.received, r.adjusted, r.open]));
-    else if (tab === 'margin' && view !== 'none') out(`订单毛利-人民币-${FX_BASIS_LABEL[view]}.csv`, ['订单', '客户', '币种', '原币收入', '汇率口径', '汇率', '暂估', '收入CNY', '采购成本CNY', '毛利不含退税', '毛利率不含退税%', '退税核准或应退', '退税应退', '退税到账', '毛利含退税', '毛利率含退税%', '说明'], cny.map(r => [r.code, r.customer, r.currency, r.revenue, FX_BASIS_LABEL[view], r.fx ? Math.round(r.fx.rate * 1e6) / 1e6 : '', r.estimated ? '是' : '', r.revenueCny ?? '', r.costCny ?? '', r.marginEx ?? '', r.rateEx === null ? '' : Math.round(r.rateEx * 1000) / 10, ...(rebateShown ? [r.rebate.used ?? r.rebate.approved, r.rebate.expected, r.rebate.received, r.marginIn ?? '', r.rateIn === null ? '' : Math.round(r.rateIn * 1000) / 10] : Array(5).fill(rebateHidden)), CNY_STATUS[r.status].label + (r.missing.length ? ' ' + r.missing.join('/') : '')]));
-    else if (tab === 'margin') out('订单毛利.csv', ['订单', '客户', '币种', '销售收入', '采购成本', '毛利', '毛利率%', '已到票', '说明', '异币种采购', '未批准采购数'], margin.map(r => [r.code, r.customer, r.currency, r.revenue, r.purchases ? r.cost : '', r.margin ?? '', r.rate === null ? '' : Math.round(r.rate * 1000) / 10, r.billed, MARGIN_STATUS[r.status].label, r.foreign, r.pending]));
-    else if (tab === 'cash') out('资金月报.csv', ['月份', '币种', '收款', '付款', '净流入', '结汇转入', '结汇转出', '退税到账', '汇兑损益', '费用'], cash.map(r => [r.month, r.currency, r.cashIn, r.cashOut, r.net, r.fxTransferIn ?? 0, r.fxTransferOut ?? 0, rebateShown ? r.rebate : rebateHidden, r.fx, r.expense]));
-    else if (tab === 'aging') out(`应收账龄-${asOf}.csv`, ['客户', '币种', ...AGING_BUCKETS.map(b => b.label), '未收合计'], aging.map(r => [r.customer, r.currency, ...AGING_BUCKETS.map(b => r[b.key]), r.total]));
-    else out(`订单进度-${asOf}.csv`, ['订单', '客户', '交期', '生产进度%', '交期状态', '逾期天数', '当前环节'], shownProgress.map(r => [r.code, r.customer, r.due, r.progress, PROGRESS_STATUS[r.status].label, r.lateDays, r.state]));
+    const out = (name: string, headers: string[], rows: unknown[][]) => {
+      const localHeaders = headers.map(h => uiText(h));
+      return format === 'xlsx' ? downloadModuleXlsx(name.replace(/\.csv$/, '.xlsx'), [{ name: name.replace(/\.csv$/, ''), headers: localHeaders, rows }]) : downloadModuleCsv(name, localHeaders, rows);
+    };
+    if (tab === 'sales') out(`${uiText('客户销售额')}.csv`, ['客户', '币种', '订单数', '订单金额', '已开票', '已收', '非现金冲减', '未收'], sales.map(r => [r.customer, r.currency, r.orders, r.amount, r.invoiced, r.received, r.adjusted, r.open]));
+    else if (tab === 'margin' && view !== 'none') out(`${uiText('订单毛利')}-${uiText('人民币')}-${uiText(FX_BASIS_LABEL[view])}.csv`, ['订单', '客户', '币种', '原币收入', '汇率口径', '汇率', '暂估', '收入CNY', '采购成本CNY', '毛利不含退税', '毛利率不含退税%', '退税核准或应退', '退税应退', '退税到账', '毛利含退税', '毛利率含退税%', '说明'], cny.map(r => [r.code, r.customer, r.currency, r.revenue, uiText(FX_BASIS_LABEL[view]), r.fx ? Math.round(r.fx.rate * 1e6) / 1e6 : '', r.estimated ? uiText('是') : '', r.revenueCny ?? '', r.costCny ?? '', r.marginEx ?? '', r.rateEx === null ? '' : Math.round(r.rateEx * 1000) / 10, ...(r.domestic ? [uiText('内销不适用'), '', '', r.marginIn ?? '', r.rateIn === null ? '' : Math.round(r.rateIn * 1000) / 10] : rebateShown ? [r.rebate.used ?? r.rebate.approved, r.rebate.expected, r.rebate.received, r.marginIn ?? '', r.rateIn === null ? '' : Math.round(r.rateIn * 1000) / 10] : Array(5).fill(uiText(rebateHidden))), uiText(CNY_STATUS[r.status].label) + (r.missing.length ? ' ' + r.missing.join('/') : '') + (r.domestic ? ' · ' + uiText('含税估算') : '')]));
+    else if (tab === 'margin') out(`${uiText('订单毛利')}.csv`, ['订单', '客户', '币种', '销售收入', '采购成本', '毛利', '毛利率%', '已到票', '说明', '异币种采购', '未批准采购数'], margin.map(r => [r.code, r.customer, r.currency, r.revenue, r.purchases ? r.cost : '', r.margin ?? '', r.rate === null ? '' : Math.round(r.rate * 1000) / 10, r.billed, uiText(MARGIN_STATUS[r.status].label) + (r.domestic ? ' · ' + uiText('含税估算') : ''), r.foreign, r.pending]));
+    else if (tab === 'cash') out(`${uiText('资金月报')}.csv`, ['月份', '币种', '收款', '付款', '净流入', '结汇转入', '结汇转出', '退税到账', '汇兑损益', '费用'], cash.map(r => [r.month, r.currency, r.cashIn, r.cashOut, r.net, r.fxTransferIn ?? 0, r.fxTransferOut ?? 0, rebateShown ? r.rebate : uiText(rebateHidden), r.fx, r.expense]));
+    else if (tab === 'aging') out(`${uiText('应收账龄')}-${asOf}.csv`, ['客户', '币种', ...AGING_BUCKETS.map(b => b.label), '未收合计'], aging.map(r => [r.customer, r.currency, ...AGING_BUCKETS.map(b => r[b.key]), r.total]));
+    else out(`${uiText('订单进度')}-${asOf}.csv`, ['订单', '客户', '交期', '生产进度%', '交期状态', '逾期天数', '当前环节'], shownProgress.map(r => [r.code, r.customer, r.due, r.progress, uiText(PROGRESS_STATUS[r.status].label), r.lateDays, uiText(r.state)]));
   };
 
   if(!state)return <MistPage><PageHeader title={uiText('报表中心')} actions={<Button icon={RefreshCw} disabled={workspace.loading} onClick={()=>void workspace.refresh()}>{uiText('刷新')}</Button>}/>{workspace.error&&<FailureNotice title={'读取失败'} detail={workspace.error}/>}<EmptyState title={uiText(workspace.loading?'正在读取报表':'报表未读取')} compact/></MistPage>;
   return <MistPage>
-    <PageHeader title={uiText("报表中心")} actions={<>{tab !== 'actual' && <><Button icon={Download} disabled={cannotExport} onClick={() => exportCurrent('csv')}>{uiText("导出 CSV")}</Button><Button icon={Download} disabled={cannotExport} onClick={() => exportCurrent('xlsx')}>{uiText("导出 Excel")}</Button></>}</>} />
+    <PageHeader title={uiText("报表中心")} actions={<><Button icon={Printer} onClick={() => window.print()}>{uiText("打印")}</Button>{tab !== 'actual' && <><Button icon={Download} disabled={cannotExport} onClick={() => exportCurrent('csv')}>{uiText("导出 CSV")}</Button><Button icon={Download} disabled={cannotExport} onClick={() => exportCurrent('xlsx')}>{uiText("导出 Excel")}</Button></>}</>} />
     {workspace.error && <FailureNotice title={"读取失败"} detail={workspace.error} />}
     {state && <ReportSchedules state={state} canAdmin={canSeeMargin} asOf={asOf} />}
     <Tabs<ReportTab> value={tab} onChange={next => go('reports', undefined, { section: next })} options={[{ value: 'sales', label: '客户销售额' }, ...(canSeeMargin ? [{ value: 'margin' as const, label: '订单毛利' }, { value: 'actual' as const, label: '订单核算' }] : []), { value: 'aging', label: '应收账龄' }, ...(canSeeMargin ? [{ value: 'cash' as const, label: '资金月报' }] : []), { value: 'orders', label: '订单进度与逾期', count: progress.filter(r => r.status === 'overdue').length || undefined }]} />
