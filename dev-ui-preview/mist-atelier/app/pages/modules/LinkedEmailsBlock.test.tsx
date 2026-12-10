@@ -6,6 +6,7 @@ import { MistRoot } from '../../../../../components/mist';
 import { createMistState, type MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { Nav } from '../../nav';
 import { takeComposeIntent } from '../../runtime/composeIntent';
+import { writeDevice } from '../../../../../services/devicePreferences';
 
 const perms = vi.hoisted(() => ({ denied: new Set<string>() }));
 vi.mock('../../runtime/auth', () => {
@@ -79,5 +80,45 @@ describe('LinkedEmailsBlock', () => {
     perms.denied = new Set(['emails:read']);
     paint(<LinkedEmailsBlock state={state} link={{ kind: 'quotation', id: 'q-none' }} />);
     expect(host.textContent?.trim()).toBe('');
+  });
+
+  it('shows total linked count beyond 20, guards empty date, filters invisible extraLinks and localizes cleanly in English', async () => {
+    const state = createMistState(ctx, 'demo') as MistState;
+    const order = state.orders[0];
+    const baseMsg = state.email.messages[0];
+    state.email.messages = Array.from({ length: 24 }, (_, idx) => ({
+      ...baseMsg,
+      id: `bulk-mail-${idx}`,
+      folder: idx === 23 ? 'sent' : 'inbox',
+      subject: `Thread #${idx + 1}`,
+      at: idx === 0 ? '' : `2026-10-${String((idx % 28) + 1).padStart(2, '0')}T08:00:00Z`,
+      to: [{ name: 'Alice', address: 'a@example.test' }, { name: 'Bob', address: 'b@example.test' }],
+      links: [{ kind: 'order', id: order.id }],
+    }));
+
+    paint(
+      <LinkedEmailsBlock
+        state={state}
+        variant="card"
+        link={{ kind: 'order', id: order.id }}
+        extraLinks={[{ kind: 'customer', id: 'hidden-customer-no-read-perm' }]}
+      />,
+    );
+    expect(host.textContent).toContain('关联邮件 · 24');
+    expect(host.querySelectorAll('[data-linked-emails] > div')).toHaveLength(20);
+
+    const composeBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === '写邮件')!;
+    await act(async () => composeBtn.click());
+    expect(takeComposeIntent()?.links).toEqual([{ kind: 'order', id: order.id }]);
+
+    try {
+      writeDevice('locale', 'en-US');
+      paint(<LinkedEmailsBlock state={state} variant="card" link={{ kind: 'order', id: order.id }} />);
+      expect(host.textContent).toContain('Linked emails · 24');
+      expect(host.textContent).toContain('Sent');
+      expect(host.textContent).toContain('Alice, Bob');
+    } finally {
+      writeDevice('locale', 'zh-CN');
+    }
   });
 });

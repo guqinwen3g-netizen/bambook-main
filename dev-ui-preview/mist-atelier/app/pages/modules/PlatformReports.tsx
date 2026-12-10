@@ -264,7 +264,7 @@ export function PlatformReportsPage() {
       {invalid && <Banner tone="bad" title={uiText("起始日期不能晚于结束日期")} />}
       <StatGrid><StatCard icon={Package} label={uiText("订单金额")} value={totals(sales, r => r.amount)} /><StatCard icon={Receipt} label={uiText("已收")} value={totals(sales, r => r.received)} /><StatCard icon={Clock} label={uiText("未收")} value={totals(sales, r => r.open)} /></StatGrid>
       <section className="mist-section"><Card><DataTable ariaLabel={uiText("客户销售额")} rows={sales} rowKey={r => r.id} loading={workspace.loading} columns={salesColumns} empty={<EmptyState title={uiText("当前范围没有订单")} description={uiText("调整日期或币种后重新查看。")} />} /></Card></section>
-      <p className="mist-note">{uiText(`按${SALES_BASIS_LABEL[salesBasis]}统计；“已收”仅计银行核销实收，贷项、扣费与核销调整单列“非现金冲减”。`)}</p>
+      <p className="mist-note">{ui`按${uiText(SALES_BASIS_LABEL[salesBasis])}统计；“已收”仅计银行核销实收，贷项、扣费与核销调整单列“非现金冲减”。`}</p>
     </> : tab === 'margin' ? <>
       <Toolbar><Field label={uiText("订单创建起日")}><TextInput type="date" value={from} onChange={e => setFrom(e.target.value)} /></Field><Field label={uiText("订单创建止日")}><TextInput type="date" value={to} onChange={e => setTo(e.target.value)} /></Field>{currencyFilter}
         <Field label={uiText("折算口径")}><Select aria-label={uiText("折算口径")} value={view} onChange={e => setView(e.target.value as MarginView)} options={[{ value: 'actual', label: '人民币 · 实际结汇' }, { value: 'period', label: '人民币 · 月末暂估' }, { value: 'quote', label: '人民币 · 报价预计' }, { value: 'none', label: '原币（不折算）' }]} /></Field>
@@ -281,10 +281,10 @@ export function PlatformReportsPage() {
           <StatCard icon={Receipt} label={uiText("出口退税（核准 / 应退）")} value={rebateShown ? money(cnyTotals.rebate) : uiText(rebateHidden)} />
           <StatCard icon={TrendingUp} label={uiText("毛利 · 含退税")} value={rebateShown ? `${money(cnyTotals.inc)}（${percent(cnyTotals.revenue ? cnyTotals.inc / cnyTotals.revenue : null)}）` : uiText(rebateHidden)} />
         </StatGrid>
-        {cnyTotals.estimated > 0 && <Banner tone="warn" title={ui`${cnyTotals.estimated} 单${view === 'actual' ? '含暂估部分' : '按暂估 / 预计汇率折算'}`}>{uiText(view === 'actual' ? '已收未结汇（外币留存）与未收部分按所选月份的月末汇率暂估；结汇并分配到对应到账后转为实际汇率。' : view === 'period' ? '月末暂估汇率仅用于管理报表，结汇后以实际结汇口径为准。' : '报价预计汇率取订单来源报价版本上的报价汇率，仅反映报价时的预期。')}</Banner>}
+        {cnyTotals.estimated > 0 && <Banner tone="warn" title={ui`${cnyTotals.estimated} 单${uiText(view === 'actual' ? '含暂估部分' : '按暂估 / 预计汇率折算')}`}>{uiText(view === 'actual' ? '已收未结汇（外币留存）与未收部分按所选月份的月末汇率暂估；结汇并分配到对应到账后转为实际汇率。' : view === 'period' ? '月末暂估汇率仅用于管理报表，结汇后以实际结汇口径为准。' : '报价预计汇率取订单来源报价版本上的报价汇率，仅反映报价时的预期。')}</Banner>}
         {view === 'actual' && unallocated.length > 0 && <Banner tone="accent" title={ui`有结汇未对应到账：${unallocated.map(u => `${u.currency} ${money(u.amount)}（${u.count} 笔）`).join('、')}`}>{uiText("未对应到账的结汇不计入任何订单。请在“账户与余额 → 锁汇 / 结汇”为该结汇补登对应到账。")}</Banner>}
         <section className="mist-section"><Card><DataTable ariaLabel={uiText("订单毛利（人民币）")} rows={cny} rowKey={r => r.id} loading={workspace.loading} columns={cnyColumns} empty={<EmptyState title={uiText("当前范围没有已生效订单")} description={uiText("草稿、待审批或被退回的订单不计入毛利。")} />} /></Card></section>
-        <p className="mist-note">{FX_BASIS_LABEL[view]} · {uiText("合同采购额口径（实际结算扣款后采购额及费用见“订单核算”）；少收结清退税按实收计入含退税毛利。")}</p>
+        <p className="mist-note">{uiText(FX_BASIS_LABEL[view])} · {uiText("合同采购额口径（实际结算扣款后采购额及费用见“订单核算”）；少收结清退税按实收计入含退税毛利。")}</p>
       </>}
     </> : tab === 'cash' ? <>
       <Toolbar><Field label={uiText("起日")}><TextInput type="date" value={from} onChange={e => setFrom(e.target.value)} /></Field><Field label={uiText("止日")}><TextInput type="date" value={to} onChange={e => setTo(e.target.value)} /></Field>{currencyFilter}</Toolbar>
