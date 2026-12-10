@@ -24,6 +24,9 @@ import { supplierBusinessDay, supplierUnavailableReason, productionSupplierUnava
 import { relationHoldReason } from './mistRelationHold';
 import { relationBusiness } from './mistRelationBusiness';
 import { MIST_BUSINESS_GROUPS, MIST_BUSINESS_GROUP_LABEL, ownerChangeText, resolveMember, type MistAccountRef, type MistBusinessGroup } from './mistAccounts';
+import { assertOrderConfirmationEmails, createOrderGovernance, normalizeOrderLineNameEn } from './mistOrderGovernance';
+import { quotationContract } from './mistTradeTerms';
+import { breakdownTotal, normalizeOrderBreakdown, parseColors, parseSizeRange, type OrderLineBreakdown } from './mistOrderBreakdown';
 
 type RecordBase = { id:string; createdAt:string; updatedAt:string; fileIds:string[]; note:string };
 /** ord27: an order line converted from a quotation shows the source development picture key, else the product's own source dev, else a placeholder by order type. */
@@ -32,7 +35,37 @@ function quoteLineImage(root: MistState, m: { products: Array<{ id: string; sour
  const devId = line.sourceDevId || m.products.find(p => p.id === line.productId)?.sourceDevId;
  return (devId && root.devs.find(d => d.id === devId)?.img) || mistPlaceholderImage(type);
 }
-export type MarketProduct = RecordBase & { materialUses?:GarmentMaterialUse[]; trimProfile?:TrimCatalogProfile; sku:string; name:string; category:'garment'|'fabric'|'trimming'; status:'active'|'archived'; season:string; supplierId:string; supplierCode:string; composition:string; specification:string; color:string; unit:string; cost:string; currency:string; sourceDevId:string; sourceVersionId:string; specs?:Record<string,string>; customerCodes?:Array<{customerId:string;code:string}>; refPrice?:string; /** mar56：同一档案的其他可供工厂与各自报价；价格变动留历史。 */ sources?:ProductSource[]; priceHistory?:ProductPriceChange[] };
+/** 将报价条目结构化 specs 尽量无损映射为合法的订单条目 breakdown；无法保证合法且无臆造时返回 undefined。 */
+function quoteLineOrderBreakdown(root: MistState, m: MarketState, l: MarketQuoteLine, type: 'garment' | 'fabric', qty: number): OrderLineBreakdown | undefined {
+ const specs = l.specs;
+ if (!specs || !Object.values(specs).some(v => typeof v === 'string' && v.trim())) return undefined;
+ const product = l.productId ? m.products.find(p => p.id === l.productId) : undefined;
+ const version = l.sourceVersionId ? root.versions.find(v => v.id === l.sourceVersionId) : undefined;
+ const dev = l.sourceDevId ? root.devs.find(d => d.id === l.sourceDevId) : undefined;
+ const colors = parseColors(product?.color || version?.sampleColor || dev?.values.color);
+ const colorLabel = colors.length === 1 ? colors[0] : colors.length > 1 ? colors.join(' / ').slice(0, 60) : '待分色';
+ let candidate: OrderLineBreakdown | undefined;
+ if (type === 'fabric') {
+  const composition = (specs.composition || '').trim();
+  const weight = specs.weight && Number.isFinite(Number(specs.weight)) && Number(specs.weight) > 0 ? Number(specs.weight) : null;
+  const width = specs.width && Number.isFinite(Number(specs.width)) && Number(specs.width) > 0 ? Number(specs.width) : null;
+  if (!composition && weight === null && width === null) return undefined;
+  candidate = { kind: 'fabric', composition, width, weight, rows: [{ color: colorLabel, quantity: qty }] };
+ } else {
+  if (!Number.isInteger(qty) || qty <= 0) return undefined;
+  const sizes = parseSizeRange(specs.sizeRange);
+  if (sizes.length !== 1) return undefined;
+  candidate = { kind: 'garment', sizes, rows: [{ color: colorLabel, quantities: [qty] }] };
+ }
+ try {
+  const normalized = normalizeOrderBreakdown(type, candidate);
+  if (normalized && Math.abs(breakdownTotal(normalized) - qty) <= 1e-9) return normalized;
+ } catch {
+  return undefined;
+ }
+ return undefined;
+}
+export type MarketProduct = RecordBase & { materialUses?:GarmentMaterialUse[]; trimProfile?:TrimCatalogProfile; sku:string; name:string; nameEn?:string; category:'garment'|'fabric'|'trimming'; status:'active'|'archived'; season:string; supplierId:string; supplierCode:string; composition:string; specification:string; color:string; unit:string; cost:string; currency:string; sourceDevId:string; sourceVersionId:string; specs?:Record<string,string>; customerCodes?:Array<{customerId:string;code:string}>; refPrice?:string; /** mar56：同一档案的其他可供工厂与各自报价；价格变动留历史。 */ sources?:ProductSource[]; priceHistory?:ProductPriceChange[] };
 export type ProductSource={quoteTerms?:TrimQuoteTerms;supplierId:string;supplierCode:string;price:string;currency:string;moq:string;leadDays:number;note:string;updatedAt:string;updatedBy:string};
 export type ProductPriceChange={previousTerms?:TrimQuoteTerms;newTerms?:TrimQuoteTerms;supplierId:string;from:string;to:string;currency:string;at:string;actor:string;note:string};
 /** 数字档案按板块的结构化规格；面料不预设“件”，单位以实际计价单位为准。 */
@@ -144,7 +177,7 @@ export type MarketCommand =
  | {type:'market.quotation.costing.save';payload:{quotationId:string;lineId:string;expectedTarget:string;input:QuoteCostInput;applyPrice:boolean;historyReference?:QuoteHistoryReference}}
  | {type:'market.quotation.status';payload:{id:string;status:MarketQuotation['status'];evidence:string;/** ord22：客户只接受部分条目时列出接受的条目，其余标记不再转。 */acceptLineIds?:string[]}}
  | {type:'market.quotation.void';payload:{id:string;reason:string}}
- | {type:'market.quotation.convert';payload:{id:string;type:'garment'|'fabric';due:string;ownerId:string;/** BB-QUO-5 本次转单的条目；缺省为全部未处理条目（兼容旧调用）。 */lineIds?:string[]}}
+ | {type:'market.quotation.convert';payload:{id:string;type:'garment'|'fabric';due:string;ownerId:string;/** BB-QUO-5 本次转单的条目；缺省为全部未处理条目（兼容旧调用）。 */lineIds?:string[];season?:string;tradeScope?:'export'|'domestic';poNumber?:string;confirmationFileIds?:string[];confirmationEmailIds?:string[]}}
  | {type:'market.quotation.skipLines';payload:{id:string;lineIds:string[];reason:string}}
  | {type:'market.quotation.document';payload:{id:string;draft:boolean}}
  | {type:'market.marginFloor.set';payload:{family:'fabric'|'garment';minMarginPercent:string;effectiveFrom:string;reason:string}}
@@ -605,11 +638,19 @@ function execute(root:MistState,command:MarketCommand,ctx:MistContext):MistComma
    // 旧调用（不带 lineIds）在整单已转同一订单时保持幂等返回。
    if(asked===undefined&&!pending.length&&q.convertedOrderId&&q.lines.every(l=>!l.skipped&&(!l.conversion||l.conversion.orderId===q.convertedOrderId))){find(root.orders,q.convertedOrderId,'已转订单');return {id:q.id,orderId:q.convertedOrderId};}
    const selected=asked===undefined?pending:pickQuoteLines(root,q,asked);if(!selected.length)fail('报价条目已全部处理，没有可转的条目','PRECONDITION');
-   {const held=relationHoldReason(root,{customerId:q.customerId});if(held)fail(held,'PRECONDITION');}const type=one(command.payload.type,['garment','fabric'],'订单类型');for(const line of selected){const product=line.productId?find(m.products,line.productId,'报价产品'):undefined;const family=product?.category||(line.sourceDevId?developmentDomain(find(root.devs,line.sourceDevId,'来源开发案').values)==='fabric'?'fabric':'garment':undefined);if(family&&family!==type)fail('订单类型与报价来源不一致，请按业务类型分别转单');}{const blocked=quotationConversionBlockers(root,{lines:selected});if(blocked.length)fail(`${blocked.map(quotationConversionBlockerText).join('；')}，不能转订单。请先在开发模块记录需求方认可`,'PRECONDITION');}for(const line of selected){const problem=orderLineSourceProblem(root,{type,customerId:q.customerId,internal:false},{sourceProductId:line.productId,sourceDevId:line.sourceDevId,sourceVersionId:line.sourceVersionId},line.name||line.style||'未命名');if(problem)fail(`${problem}，不能转订单`,'PRECONDITION');}const due=day(command.payload.due,'订单交期'),owner=resolveMember(ctx,command.payload.ownerId,'订单负责人'),customer=find(root.customers,q.customerId,'客户');const id=ctx.id(),code=nextYearCode(`SO-${type==='fabric'?'F':'G'}`,root.orders.map(o=>o.code),ctx.now,3);
+   {const held=relationHoldReason(root,{customerId:q.customerId});if(held)fail(held,'PRECONDITION');}const type=one(command.payload.type,['garment','fabric'],'订单类型');
+   const tradeScope=command.payload.tradeScope;if(tradeScope!==undefined&&tradeScope!=='export'&&tradeScope!=='domestic')fail('贸易类型无效');
+   const season=command.payload.season!==undefined?(str(command.payload.season,'季节',false,200)||q.season):q.season;
+   for(const line of selected){const product=line.productId?find(m.products,line.productId,'报价产品'):undefined;const family=product?.category||(line.sourceDevId?developmentDomain(find(root.devs,line.sourceDevId,'来源开发案').values)==='fabric'?'fabric':'garment':undefined);if(family&&family!==type)fail('订单类型与报价来源不一致，请按业务类型分别转单');}{const blocked=quotationConversionBlockers(root,{lines:selected});if(blocked.length)fail(`${blocked.map(quotationConversionBlockerText).join('；')}，不能转订单。请先在开发模块记录需求方认可`,'PRECONDITION');}for(const line of selected){const problem=orderLineSourceProblem(root,{type,customerId:q.customerId,internal:false},{sourceProductId:line.productId,sourceDevId:line.sourceDevId,sourceVersionId:line.sourceVersionId},line.name||line.style||'未命名');if(problem)fail(`${problem}，不能转订单`,'PRECONDITION');}const due=day(command.payload.due,'订单交期'),owner=resolveMember(ctx,command.payload.ownerId,'订单负责人'),customer=find(root.customers,q.customerId,'客户');const id=ctx.id(),code=nextYearCode(`SO-${type==='fabric'?'F':'G'}`,root.orders.map(o=>o.code),ctx.now,3);
    // Existing order consumers use numeric money; reject any value that cannot round-trip exactly.
    selected.forEach(l=>{if(decimal(String(Number(l.price)),'单价').minor!==decimal(l.price,'单价').minor||decimal(String(Number(l.qty)),'数量',4).minor!==decimal(l.qty,'数量',4).minor)fail('报价数量或金额超出现有订单可精确承接的范围');});
-   root.orders.unshift({id,code,type,customerId:customer.id,customer:customer.name,season:q.season,lines:selected.length,qty:selected.reduce((n,l)=>n+Number(l.qty),0),amount:Number(marketSum(selected.map(l=>l.amount))),currency:q.currency,due,progress:0,state:'待安排',tone:'neutral',owner:owner.name,ownerId:owner.id,img:mistPlaceholderImage(type),checklist:MIST_ORDER_CHECKLIST.map((label,index)=>({id:id+'-check-'+index,label,done:false,note:''})),handoffAt:null,createdAt:ctx.now,updatedAt:ctx.now});
-   selected.forEach(l=>{root.orderLines.push(Object.assign({id:ctx.id(),orderId:id,name:l.name,style:l.style,img:quoteLineImage(root,m,l,type),qty:Number(l.qty),unit:l.unit,price:Number(l.price),made:0,qc:0},{sourceQuotationId:q.id,sourceQuotationLineId:l.id,sourceProductId:l.productId,sourceDevId:l.sourceDevId,sourceVersionId:l.sourceVersionId,quantityExact:l.qty,unitPriceExact:l.price,amountExact:l.amount,specification:l.specification}));l.conversion={orderId:id,orderCode:code,at:ctx.now,by:ctx.actorName,byId:ctx.actorId||''};});
+   const confirmationFileIds=command.payload.confirmationFileIds!==undefined?attachmentIds(root,command.payload.confirmationFileIds):undefined;
+   const baseContract=quotationContract(q);
+   const domesticDeliveryPlace=tradeScope==='domestic'&&!baseContract.deliveryPlace?.trim()?(q.deliveryTerms?.trim()||customer.city?.trim()||''):'';
+   const governance=createOrderGovernance(ctx,{...baseContract,...(domesticDeliveryPlace?{deliveryPlace:domesticDeliveryPlace}:{}),...(command.payload.poNumber!==undefined?{poNumber:command.payload.poNumber}:{}),...(confirmationFileIds!==undefined?{confirmationFileIds}:{}),...(command.payload.confirmationEmailIds!==undefined?{confirmationEmailIds:command.payload.confirmationEmailIds}:{})});
+   assertOrderConfirmationEmails(root,governance.contract,ctx,new Set());
+   root.orders.unshift({id,code,type,...(tradeScope==='domestic'?{tradeScope:'domestic' as const}:{}),customerId:customer.id,customer:customer.name,governance,season,lines:selected.length,qty:selected.reduce((n,l)=>n+Number(l.qty),0),amount:Number(marketSum(selected.map(l=>l.amount))),currency:q.currency,due,progress:0,state:'订单草稿',tone:'neutral',owner:owner.name,ownerId:owner.id,img:mistPlaceholderImage(type),checklist:MIST_ORDER_CHECKLIST.map((label,index)=>({id:id+'-check-'+index,label,done:false,note:''})),handoffAt:null,createdAt:ctx.now,updatedAt:ctx.now});
+   selected.forEach(l=>{const qtyNum=Number(l.qty),product=l.productId?m.products.find(p=>p.id===l.productId):undefined,nameEn=normalizeOrderLineNameEn(product?.nameEn),breakdown=quoteLineOrderBreakdown(root,m,l,type,qtyNum),specParts=[l.specification?.trim(),!breakdown&&l.specs?.sizeRange&&!(l.specification||'').includes(l.specs.sizeRange)?`尺码段 ${l.specs.sizeRange}`:'',!breakdown&&l.specs?.mainFabric&&!(l.specification||'').includes(l.specs.mainFabric)?`主面料 ${l.specs.mainFabric}`:''].filter(Boolean);root.orderLines.push(Object.assign({id:ctx.id(),orderId:id,name:l.name,...(nameEn?{nameEn}:{}),style:l.style,img:quoteLineImage(root,m,l,type),qty:qtyNum,unit:l.unit,price:Number(l.price),made:0,qc:0,...(breakdown?{breakdown}:{})},{sourceQuotationId:q.id,sourceQuotationLineId:l.id,sourceProductId:l.productId,sourceDevId:l.sourceDevId,sourceVersionId:l.sourceVersionId,quantityExact:l.qty,unitPriceExact:l.price,amountExact:l.amount,specification:specParts.join(' · ')}));l.conversion={orderId:id,orderCode:code,at:ctx.now,by:ctx.actorName,byId:ctx.actorId||''};});
    // convertedOrderId 保留为首次转出的订单指针（其它模块按它反查来源）；“已转单”按条目全部处理判断。
    if(!q.convertedOrderId)q.convertedOrderId=id;q.updatedAt=ctx.now;const part=selected.length===q.lines.length?'':`（${selected.length}/${q.lines.length} 个条目）`;history(root,ctx,'order',id,'从已接受报价 '+q.code+' 创建订单'+part);history(root,ctx,'quotation',q.id,`条目转入订单 ${code}：${selected.map(l=>l.name).join('、')}`);result={id:q.id,orderId:id};break;}
   case 'market.quotation.document':{const q=find(m.quotations,command.payload.id,'报价'),snapshot=prepareQuotationDocumentSnapshot(root,command.payload,ctx),artifact=(ctx as MistContext&{quotationDocument?:QuoteDocumentArtifact}).quotationDocument;
