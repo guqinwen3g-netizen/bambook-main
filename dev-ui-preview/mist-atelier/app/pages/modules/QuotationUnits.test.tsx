@@ -40,19 +40,20 @@ describe('BB-QUO-1 quotation editor units',()=>{
   await fill('条目1成本','0.9144');await fill('条目1单位','米');expect(el('条目1成本').value).toBe('1.00');expect((el('条目1成本') as HTMLInputElement).readOnly).toBe(true);
   await click('上一步');await fill('币种','CNY');await click('下一步');expect(el('条目1成本').value).toBe('');expect((el('条目1成本') as HTMLInputElement).readOnly).toBe(false);
  });
- it('leaves the unit empty for a fabric development version and only offers 米 / 码 / 公斤',async()=>{
+ it('defaults to 米 for a fabric development version and only offers 米 / 码 / 公斤',async()=>{
   await toLines();expect(el('条目1单位').tagName).toBe('INPUT');expect(el('条目1单位').value).toBe('');
   await fill('条目1来源','v:'+fabricVersion().id);
-  expect(el('条目1单位').tagName).toBe('SELECT');expect(el('条目1单位').value).toBe('');expect(options('条目1单位')).toEqual(['','米','码','公斤']);
+  expect(el('条目1单位').tagName).toBe('SELECT');expect(el('条目1单位').value).toBe('米');expect(options('条目1单位')).toEqual(['','米','码','公斤']);
   expect(host.textContent).not.toContain('计价，不换算');
-  await fill('条目1款号','F-STYLE-1');await fill('条目1单价','3.20');await click('下一步');
+  await fill('条目1款号','F-STYLE-1');await fill('条目1单价','3.20');await fill('条目1单位','');await click('下一步');
   expect(host.textContent).toContain('第 1 个条目计价单位：请从 米 / 码 / 公斤 中选择');expect(host.textContent).toContain('第 2 / 3 步');
   await fill('条目1单位','码');await click('下一步');await click('保存报价草稿');
   const command=bridge.current.run.mock.calls.at(-1)[0];expect(command.type).toBe('market.quotation.save');expect(command.payload.input.lines[0].unit).toBe('码');
  });
- it('offers only 件 / 套 for garment versions and clears the unit when switching source',async()=>{
-  await toLines();await fill('条目1来源','v:'+garmentVersion().id);expect(options('条目1单位')).toEqual(['','件','套']);await fill('条目1单位','套');
-  await fill('条目1来源','v:'+fabricVersion().id);expect(el('条目1单位').value).toBe('');expect(options('条目1单位')).toEqual(['','米','码','公斤']);
+ it('offers only 件 / 套 for garment versions and switches to the target domain default unit when crossing domains',async()=>{
+  await toLines();await fill('条目1来源','v:'+garmentVersion().id);expect(el('条目1单位').value).toBe('件');expect(options('条目1单位')).toEqual(['','件','套']);await fill('条目1单位','套');
+  await fill('条目1来源','v:'+fabricVersion().id);expect(el('条目1单位').value).toBe('米');expect(options('条目1单位')).toEqual(['','米','码','公斤']);
+  await fill('条目1单位','码');await fill('条目1来源','v:'+fabricVersion().id);expect(el('条目1单位').value).toBe('码');
  });
  it('does not carry an illegal archive unit into a fabric line',async()=>{
   await toLines();const p=bridge.current.state.market.products.find((x:any)=>x.sku==='LEGACY-F');await fill('条目1来源','p:'+p.id);

@@ -230,7 +230,7 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
   const detail = selected && state
     ? <SupplierDetail s={selected} state={state} day={day} can={can} canAdmin={canAdmin} canContacts={canContacts} locked={locked} perf={perf.get(selected.id)!} canProcure={session.hasPermission('procurement:write')} canBank={session.hasPermission('invoices:write')} onBank={currency => setDialog(bankSpec(selected, currency))} onBankDisable={a => setDialog(bankDisableSpec(selected, a))} onRfq={() => go('procurement', undefined, { section: 'rfq:' + selected.id })}
         onEdit={() => setDialog(profileSpec(selected))} onRate={() => setDialog(rateSpec(selected))} onCert={c => setDialog(certSpec(selected, c))} onDeleteCert={c => setDialog(deleteCertSpec(selected, c))}
-        onStatus={n => setDialog(statusSpec(selected, n))} onContact={c => setDialog(contactSpec(selected, c))} onContactDelete={c => setDialog(contactSpec(selected,c,true))} onOpen={(view, id) => go(view, id)}
+        onStatus={n => setDialog(statusSpec(selected, n))} onContact={c => setDialog(contactSpec(selected, c))} onContactDelete={c => setDialog(contactSpec(selected,c,true))} onOpen={(view, id, extra) => (extra ? go(view, id, extra) : go(view, id))}
         attachments={attachments(selected, !can)} history={history(selected.id)} />
     : <EmptyState icon={Building2} title={uiText("供应商档案")} compact />;
   const summary = selected ? (() => {
@@ -301,7 +301,7 @@ function SupplierCertificateFiles({ids,files}:{ids:string[];files:MistFile[]}){
 function SupplierDetail({ s, state, day, can, canAdmin, canContacts, canProcure, canBank, onBank, onBankDisable, onRfq, locked, perf, onEdit, onRate, onCert, onDeleteCert, onStatus, onContact, onContactDelete, onOpen, attachments, history }: {
   s: MarketSupplier; state: MistState; day: string; can: boolean; canAdmin: boolean; canContacts: boolean; canProcure: boolean; canBank: boolean; onBank: (currency?: string) => void; onBankDisable: (a: NonNullable<MarketSupplier['bankAccounts']>[number]) => void; onRfq: () => void; locked: boolean; perf: ReturnType<typeof supplierPerformance>;
   onEdit: () => void; onRate: () => void; onCert: (c?: SupplierCertificate) => void; onDeleteCert: (c: SupplierCertificate) => void; onStatus: (s: MarketSupplier['status']) => void;
-  onContact: (c?: MarketSupplier['contacts'][number]) => void; onContactDelete: (c: MarketSupplier['contacts'][number]) => void; onOpen: (view: string, id?: string) => void; attachments: React.ReactNode; history: React.ReactNode;
+  onContact: (c?: MarketSupplier['contacts'][number]) => void; onContactDelete: (c: MarketSupplier['contacts'][number]) => void; onOpen: (view: string, id?: string, extra?: Record<string, string | undefined>) => void; attachments: React.ReactNode; history: React.ReactNode;
 }) {
   const service=isServiceSupplier(s);
   const now = supplierStatusOn(s, day), grade = supplierGrade(s), flags = supplierFlags(s, day), certs = s.certificates || [];
@@ -372,7 +372,7 @@ function SupplierDetail({ s, state, day, can, canAdmin, canContacts, canProcure,
     </DetailBlock>}
     {/* mar36：应付余额、近期付款与询价历史（只读，有财务或采购读权限才有数据）。 */}
     {(() => { const pay = supplierPayableSummary(state, day).filter(r => r.supplierId === s.id), payments = supplierPayments(state, day).filter(p => p.supplierId === s.id).slice(0, 5), rfqs = readRfqs(state).filter(r => r.supplierIds.includes(s.id)).slice(0, 5);
-      return <>{!!pay.length && <DetailBlock title={uiText('应付余额')} aside={<TextLink onClick={() => onOpen('payment-vouchers', undefined)}>{uiText('应付待办')}</TextLink>}>{pay.map(r => <div key={r.currency} className="mist-row"><span>{r.currency}</span><span className="mist-spacer" /><span className="mist-num">{uiText('未付 ')}{fmt(r.open, 2)}{r.overdue ? ` · ${uiText('逾期')} ${r.overdue}` : ''}</span></div>)}</DetailBlock>}
+      return <>{!!pay.length && <DetailBlock title={uiText('应付余额')} aside={<TextLink onClick={() => onOpen('payment-vouchers', undefined, { section: 'payables' })}>{uiText('应付待办')}</TextLink>}>{pay.map(r => <div key={r.currency} className="mist-row"><span>{r.currency}</span><span className="mist-spacer" /><span className="mist-num">{uiText('未付 ')}{fmt(r.open, 2)}{r.overdue ? ` · ${uiText('逾期')} ${r.overdue}` : ''}</span></div>)}</DetailBlock>}
         {!!payments.length && <DetailBlock title={uiText('近期付款')}>{payments.map(p => <div key={p.id} className="mist-row"><Mono>{p.code}</Mono><span className="mist-note">{p.date}</span><span className="mist-spacer" /><span className="mist-num">{fmt(p.amount, 2)} {p.currency}</span></div>)}</DetailBlock>}
         {!!rfqs.length && <DetailBlock title={uiText('询价历史')}>{rfqs.map(r => <div key={r.id} className="mist-row"><TextLink onClick={() => onOpen('procurement', r.id)}>{r.code}</TextLink><span className="mist-note">{r.description}</span><span className="mist-spacer" /><Pill tone={r.award?.supplierId === s.id ? 'ok' : 'neutral'}>{uiText(r.award?.supplierId === s.id ? '中标' : RFQ_STATE_LABEL[r.state])}</Pill></div>)}</DetailBlock>}</>; })()}
     <DetailBlock title={ui`联系人 · ${s.contacts.length}`} aside={canContacts ? <Button variant="quiet" icon={UserPlus} disabled={locked} onClick={() => onContact()}>{uiText("添加")}</Button> : undefined}>

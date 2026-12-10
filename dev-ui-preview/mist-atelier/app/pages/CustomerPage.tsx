@@ -8,8 +8,8 @@ import {formatMoneyText} from '../../../../lib/moneyFormat';
 import { BaseDataImportButton } from './modules/BaseDataImport';
 import React from 'react';
 import { View } from '../../../../types';
-import { ArrowLeft, BadgeDollarSign, CalendarClock, ClipboardList, Download, Ellipsis, Layers, Mail, Plus, Sparkles, TrendingUp, Wallet } from 'lucide-react';
-import { Avatar, Banner, Button, Card, Checkbox, CardHeader, DataTable, Dialog, Drawer, EmptyState, Field, FormGrid, IconButton, IdentityHeader, KeyValue, MistPage, Mono, ObjectCell, PageHeader, Pill, Select, StageProgress, StatCard, StatGrid, Tabs, TextInput, Thumb, Timeline, useToast } from '../../../../components/mist';
+import { ArrowLeft, BadgeDollarSign, CalendarClock, ClipboardList, Download, Ellipsis, FileText, Layers, Mail, MessageSquarePlus, Plus, Ship, ShoppingBag, Sparkles, TrendingUp, Wallet } from 'lucide-react';
+import { Avatar, Banner, Button, Card, Checkbox, CardHeader, DataTable, Dialog, Drawer, EmptyState, Field, FormGrid, IconButton, IdentityHeader, KeyValue, MistPage, Mono, ObjectCell, PageHeader, Pill, Select, StageProgress, StatCard, StatGrid, Tabs, TextInput, Thumb, Timeline, useToast, type Tone } from '../../../../components/mist';
 import type { MistCommand, MistContact, MistCustomer, MistState } from '../../../../server/src/shared/mistWorkspace';
 import { IMG, STAGES, fmt } from '../data';
 import { rememberMistSource, useNav } from '../nav';
@@ -25,8 +25,11 @@ import { IncotermPlaceInput, OptionInput } from './OptionInput';
 import { COUNTRIES, CURRENCIES, CUSTOMER_GRADES, CUSTOMER_PAYMENT_TERMS, INDUSTRIES, PRODUCT_CATEGORIES, withCurrent, type TradeOption } from '../runtime/tradeOptions';
 import { FailureNotice } from '../runtime/FailureNotice';
 import { useRouteScope } from './modules/useRouteDraft';
+import { quotationStage, quotationStageLabel } from './modules/QuotationsPage';
 const CUSTOMER_CHOICES: Partial<Record<string, TradeOption[]>> = { country: COUNTRIES, industry: INDUSTRIES, grade: CUSTOMER_GRADES, terms: CUSTOMER_PAYMENT_TERMS, categories: PRODUCT_CATEGORIES };
-const CUSTOMER_TABS = ['overview', 'orders', 'dev', 'followups', 'opportunities', 'mail', 'contacts', 'files'];
+const CUSTOMER_TABS = ['overview', 'quotes', 'orders', 'shipments', 'dev', 'followups', 'opportunities', 'mail', 'contacts', 'files'];
+const QUOTE_TONE: Record<ReturnType<typeof quotationStage>, Tone> = { draft: 'neutral', pending: 'warn', sent: 'accent', accepted: 'ok', closed: 'neutral', converted: 'ok' };
+const SHIPMENT_STATE_LABEL: Record<string, { label: string; tone: Tone }> = { preparing: { label: '备货中', tone: 'neutral' }, ready: { label: '已备妥', tone: 'accent' }, departed: { label: '已出运', tone: 'ok' } };
 type CustomerCurrencyTotal = { currency:string;minor:number };
 function customerCurrencyTotals(rows:Array<{currency:string;amount:number}>,fallback:string):CustomerCurrencyTotal[]{
   const amounts=new Map<string,number>();for(const row of rows)amounts.set(row.currency,(amounts.get(row.currency)||0)+Math.round(row.amount*100));
@@ -58,7 +61,8 @@ export function CustomerPage() {
   const [creating, setCreating] = React.useState(false);
   const canChangeOwner = session.localMode || session.hasPermission('relations:admin');
   const canGrade = session.hasPermission(CUSTOMER_GRADE_SCOPE), canCredit = session.hasPermission(CUSTOMER_CREDIT_SCOPE);
-  const canCreate = session.hasPermission('relations:write'), canDevelop=session.hasPermission('products:write')&&session.canAccessView(View.Development), canMail=session.hasPermission('emails:write');
+  const canCreate = session.hasPermission('relations:write'), canDevelop=session.hasPermission('products:write')&&session.canAccessView(View.Development), canQuote=session.hasPermission('quotations:write')&&session.canAccessView(View.Quotations), canOrder=session.hasPermission('orders:write')&&session.canAccessView(View.Orders), canFollowUp=session.hasPermission('crm:write'), canMail=session.hasPermission('emails:write');
+  const [followUpSignal, setFollowUpSignal] = React.useState(0);
   const manageableCustomers = workspace?.access?.manageableCustomerIds;
   const canMaintainCustomer = canCreate && (manageableCustomers ? !!customer && manageableCustomers.includes(customer.id) : !!session.localMode || canChangeOwner || customer?.ownerId === session.user?.id);
   React.useEffect(()=>{if(!canCreate)setCreating(false);if(!canMaintainCustomer){setEdit(null);setDeleteContact(false);}},[canCreate,canMaintainCustomer]);
@@ -87,6 +91,7 @@ export function CustomerPage() {
   // mar25：客户文件汇总开发案、动态、报价、订单、关系档案与关联邮件的附件。
   const relation = state?.market.relations.find(r => r.customerId === customer?.id);
   const quotes = (state?.market.quotations ?? []).filter(q => q.customerId === customer?.id);
+  const shipments = (state?.fulfillment?.shipments ?? []).filter(s => s.customerId === customer?.id && s.state !== 'cancelled');
   const mails = (state?.email?.messages ?? []).filter(m => m.folder !== 'trash' && m.links.some(l => l.kind === 'customer' && l.id === customer?.id));
   const fileIds = new Set([...devs.flatMap(dev => dev.fileIds), ...events.flatMap(event => event.fileIds), ...quotes.flatMap(q => [...q.fileIds, ...(q.documents || []).map(d => d.fileId)]), ...orders.flatMap(o => (o as { fileIds?: string[] }).fileIds || []), ...(relation?.fileIds || []), ...mails.flatMap(m => (m.attachments || []).map(a => a.fileId).filter((id): id is string => !!id))]);
   const files = (state?.files ?? []).filter(file => fileIds.has(file.id));
@@ -175,24 +180,39 @@ export function CustomerPage() {
     <IdentityHeader thumb={<span className="mist-thumb" data-size="lg" style={{ fontSize: 22, fontWeight: 300, color: 'var(--mist-accent-ink)', background: 'var(--mist-accent-tint)' }}>{customer.name.slice(0, 2)}</span>}
       meta={[`${customer.country} · ${customer.city}`, customer.industry, <Mono key="code">{customer.code}</Mono>]} title={uiText(customer.name)}
       facts={[{ label: '客户经理', value: <><Avatar name={customer.owner} identityKey={customer.ownerId} size="xs" />{customer.owner}</> }, { label: '等级', value: <Pill tone={customer.grade ? "accent" : "neutral"}>{customer.grade || uiText('未评级')}</Pill> }]}
-      actions={<>{customerActions}{canMail&&<Button icon={Mail} disabled={!customerEmail} title={uiText(customerEmail?'使用本机邮件应用撰写，Bambook不会发送邮件':'请先添加含有效邮箱的联系人')} onClick={() => writeMail(customerEmail)}>{uiText("写邮件")}</Button>}{canDevelop&&<Button variant="primary" icon={Plus} onClick={() => go('development/new', undefined, { customerId: customer.id })}>{uiText("新建开发案")}</Button>}{canMaintainCustomer&&<IconButton icon={Ellipsis} label={uiText("编辑客户资料")} onClick={() => { setEdit({ ...customer }); setEditOrigin(customerProfileSource(customer)); setFailure(''); }} />}</>} />
+      actions={<>{customerActions}{canQuote&&<Button icon={FileText} onClick={() => go('quotations', undefined, { customerId: customer.id, section: 'new-for-customer' })}>{uiText("新建报价")}</Button>}{canOrder&&<Button icon={ShoppingBag} onClick={() => go('orders/new', undefined, { customerId: customer.id })}>{uiText("新建订单")}</Button>}{canFollowUp&&<Button icon={MessageSquarePlus} onClick={() => { selectTab('followups'); setFollowUpSignal(n => n + 1); }}>{uiText("记跟进")}</Button>}{canMail&&<Button icon={Mail} disabled={!customerEmail} title={uiText(customerEmail?'使用本机邮件应用撰写，Bambook不会发送邮件':'请先添加含有效邮箱的联系人')} onClick={() => writeMail(customerEmail)}>{uiText("写邮件")}</Button>}{canDevelop&&<Button variant="primary" icon={Plus} onClick={() => go('development/new', undefined, { customerId: customer.id })}>{uiText("新建开发案")}</Button>}{canMaintainCustomer&&<IconButton icon={Ellipsis} label={uiText("编辑客户资料")} onClick={() => { setEdit({ ...customer }); setEditOrigin(customerProfileSource(customer)); setFailure(''); }} />}</>} />
     {!edit && !contact && !deleteContact && !pending && (error || failure) && <FailureNotice title={"操作尚未完成"} detail={failure || error} />}
-    <Tabs value={tab} onChange={selectTab} options={[{ value: 'overview', label: '概览' }, { value: 'orders', label: '订单', count: orders.length }, { value: 'dev', label: '开发', count: devs.length }, { value: 'followups', label: '跟进', count: (state?.crm?.followUps ?? []).filter(row => row.customerId === customer.id).length }, { value: 'opportunities', label: '商机', count: (state?.crm?.opportunities ?? []).filter(row => row.customerId === customer.id && !['won', 'lost'].includes(row.stage)).length }, { value: 'mail', label: '邮件' }, { value: 'contacts', label: '联系人', count: contacts.length }, { value: 'files', label: '文件', count: files.length }]} />
+    <Tabs value={tab} onChange={selectTab} options={[{ value: 'overview', label: '概览' }, { value: 'quotes', label: '报价', count: quotes.length }, { value: 'orders', label: '订单', count: orders.length }, { value: 'shipments', label: '在途出运', count: shipments.length }, { value: 'dev', label: '开发', count: devs.length }, { value: 'followups', label: '跟进', count: (state?.crm?.followUps ?? []).filter(row => row.customerId === customer.id).length }, { value: 'opportunities', label: '商机', count: (state?.crm?.opportunities ?? []).filter(row => row.customerId === customer.id && !['won', 'lost'].includes(row.stage)).length }, { value: 'mail', label: '邮件' }, { value: 'contacts', label: '联系人', count: contacts.length }, { value: 'files', label: '文件', count: files.length }]} />
     <StatGrid>
       <StatCard icon={BadgeDollarSign} label={uiText("今年下单")} value={<CustomerCurrencyValues totals={orderTotals}/>} foot={`共 ${yearOrders.length} 个订单`} />
       <StatCard icon={ClipboardList} label={uiText("在途订单")} value={active.length} unit={uiText("单")} foot={active.map(order => order.code).join(' · ')} onClick={() => selectTab('orders')} />
-      <StatCard icon={Wallet} label={uiText("应收余额")} value={<CustomerCurrencyValues totals={receivableTotals}/>} foot={`${invoices.length} 张发票`} onClick={() => go('payment-vouchers')} />
+      <StatCard icon={Wallet} label={uiText("应收余额")} value={<CustomerCurrencyValues totals={receivableTotals}/>} foot={`${invoices.length} 张发票`} onClick={() => go('payment-vouchers', undefined, { section: 'open', customerId: customer.id })} />
       <StatCard icon={CalendarClock} label={uiText("合作时长")} value={years} unit={uiText("年")} foot={customer.since ? `${uiText("起始")} ${customer.since}` : undefined} />
     </StatGrid>
     <div className="mist-detail" data-layout="main-rail">
       <div>
         {tab === 'overview' && <Banner tone="ai" icon={Sparkles} title={uiText("小竹洞察")} actions={<Button size="sm" variant="ai" onClick={() => openAI(`仅根据以下已读取事实概括客户 ${customer.name}（${customer.code}）：${active.length} 个在途订单，${devs.length} 个开发案，待收 ${receivableText}。说明缺失信息，不要推断未提供的对客沟通或承诺。`)}>{uiText("展开")}</Button>}>{customer.name}{uiText(" 当前有 ")}{active.length}{uiText(" 个在途订单、")}{devs.length}{uiText(" 个开发案；待收 ")}{receivableText}。</Banner>}
+        {tab === 'quotes' && <Card><CardHeader title={uiText("报价")} tools={<Button variant="quiet" size="sm" onClick={() => go('quotations', undefined, { customerId: customer.id })}>{uiText("全部报价")}</Button>} />
+          <DataTable density={density} ariaLabel={uiText("客户报价")} rows={quotes} rowKey={q => q.id} onRowClick={q => go('quotations', q.id, { customerId: customer.id, detail: 'full' })} empty={<EmptyState compact icon={FileText} title={uiText("还没有报价")} action={canQuote ? <Button onClick={() => go('quotations', undefined, { customerId: customer.id, section: 'new-for-customer' })}>{uiText("新建报价")}</Button> : undefined} />} columns={[
+            { key: 'code', header: '报价单', width: 'minmax(160px,1.4fr)', render: q => <ObjectCell name={<Mono>{q.code}</Mono>} meta={q.season || q.deliveryTerms} /> },
+            { key: 'lines', header: '条目', width: 'minmax(120px,1.2fr)', hideOnMobile: true, render: q => <span className="mist-col" style={{ gap: 2 }}><span>{q.lines[0]?.name || '—'}</span>{q.lines.length > 1 && <small className="mist-muted">{uiText(`等 ${q.lines.length} 项`)}</small>}</span> },
+            { key: 'total', header: '金额', width: '120px', align: 'right', render: q => <b className="mist-cell-strong mist-num">{formatMoneyText(Number(q.total))} <span className="mist-muted">{q.currency}</span></b> },
+            { key: 'valid', header: '有效期', width: '96px', hideOnMobile: true, render: q => <span className="mist-num">{q.validUntil}</span> },
+            { key: 'stage', header: '状态', width: '112px', render: q => <Pill tone={QUOTE_TONE[quotationStage(q)]}>{quotationStageLabel(q)}</Pill> },
+          ]} /></Card>}
         {(tab === 'overview' || tab === 'orders') && <Card><CardHeader title={uiText("订单")} tools={<Button variant="quiet" size="sm" onClick={() => go('orders', undefined, { customerId: customer.id })}>{uiText("全部订单")}</Button>} />
           <DataTable density={density} ariaLabel={uiText("客户订单")} rows={orders} rowKey={order => order.id} onRowClick={order => go('orders/detail', order.id, { customerId: customer.id })} empty={<EmptyState compact title={uiText("还没有订单")} action={<Button onClick={() => go('orders/new', undefined, { customerId: customer.id })}>{uiText("新建订单")}</Button>} />} columns={[
             { key: 'id', header: '订单', width: 'minmax(180px,1.6fr)', render: order => <ObjectCell thumb={<Thumb src={IMG[order.img]} icon={Layers} size="sm" />} name={<Mono>{order.code}</Mono>} meta={order.season} /> },
             { key: 'a', header: '金额', width: '120px', align: 'right', render: order => <b className="mist-cell-strong mist-num">{fmt(order.amount, 2)} <span className="mist-muted">{order.currency}</span></b> },
             { key: 'd', header: '交期', width: '88px', hideOnMobile: true, render: order => <span className="mist-num">{order.due}</span> },
             { key: 's', header: '状态', width: '120px', render: order => <Pill tone={order.tone}>{order.state}</Pill> },
+          ]} /></Card>}
+        {tab === 'shipments' && <Card><CardHeader title={uiText("在途出运")} tools={<Button variant="quiet" size="sm" onClick={() => go('shipments', undefined, { customerId: customer.id })}>{uiText("货运管理")}</Button>} />
+          <DataTable density={density} ariaLabel={uiText("客户在途出运")} rows={shipments} rowKey={s => s.id} onRowClick={s => go('shipments', s.id, { detail: 'full', customerId: customer.id })} empty={<EmptyState compact icon={Ship} title={uiText("还没有在途出运")} />} columns={[
+            { key: 'code', header: '出运单', width: 'minmax(160px,1.3fr)', render: s => <ObjectCell name={<Mono>{s.code}</Mono>} meta={uiText(s.domain === 'fabric' ? '面料业务' : '成衣业务')} /> },
+            { key: 'route', header: '收货方 / 路线', width: 'minmax(150px,1.4fr)', hideOnMobile: true, render: s => <span className="mist-col" style={{ gap: 2 }}><span>{s.consignee || '—'}</span>{(s.portOfLoading || s.portOfDischarge) && <small className="mist-muted">{[s.portOfLoading, s.portOfDischarge].filter(Boolean).join(' → ')}</small>}</span> },
+            { key: 'date', header: '计划日期', width: '100px', hideOnMobile: true, render: s => <span className="mist-num">{s.plannedDate || '待定'}</span> },
+            { key: 'state', header: '状态', width: '104px', render: s => { const info = s.delivered ? { label: '已签收', tone: 'ok' as Tone } : (SHIPMENT_STATE_LABEL[s.state] || { label: s.state, tone: 'neutral' as Tone }); return <Pill tone={info.tone}>{uiText(info.label)}</Pill>; } },
           ]} /></Card>}
         {(tab === 'overview' || tab === 'dev') && <Card><CardHeader title={uiText("进行中的开发")} sub={ui`${devs.length} 个开发案`} tools={<Button variant="quiet" size="sm" onClick={() => go('development', undefined, { customerId: customer.id })}>{uiText("开发与寻样")}</Button>} />
           <DataTable density={density} ariaLabel={uiText("客户开发案")} rows={devs} rowKey={dev => dev.id} onRowClick={dev => go('development/detail', dev.id, { customerId: customer.id, versionId: dev.currentVersionId ?? undefined })} empty={<EmptyState compact title={uiText("还没有开发案")} />} columns={[
@@ -201,7 +221,7 @@ export function CustomerPage() {
             { key: 's', header: '状态', width: '118px', render: dev => <Pill tone={dev.tone}>{dev.state}</Pill> },
           ]} /></Card>}
         {state?.crm && (tab === 'overview' || tab === 'opportunities') && <OpportunityPanel customer={customer} state={state} can={session.hasPermission('crm:write')} />}
-        {state?.crm && tab === 'followups' && <FollowUpPanel customer={customer} state={state} can={session.hasPermission('crm:write')} />}
+        {state?.crm && tab === 'followups' && <FollowUpPanel customer={customer} state={state} can={session.hasPermission('crm:write')} openSignal={followUpSignal} onOpenSignalConsumed={() => setFollowUpSignal(0)} />}
         {state && tab === 'mail' && <CustomerMailPanel customer={customer} state={state} />}
         {tab === 'contacts' && <Card><CardHeader title={uiText("联系人")} tools={canMaintainCustomer?<IconButton icon={Plus} label={uiText("添加联系人")} onClick={() => { openContact({ name: '', role: '', email: '', phone: '' }); setFailure(''); }} />:undefined} />{contactList}</Card>}
         {tab === 'files' && <Card><CardHeader title={uiText("客户关联文件")} /><DataTable density={density} rows={files} rowKey={file => file.id} onRowClick={file => filePreview.open(file, files)} empty={<EmptyState compact title={uiText("还没有关联文件")} description={uiText("开发案及沟通记录的附件会汇总到这里。")} />} columns={[
