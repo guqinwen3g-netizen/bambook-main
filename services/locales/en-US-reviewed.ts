@@ -2738,4 +2738,9 @@ export const reviewedEnglish: Record<string, string> = {
   "已取消出运的提单不能修改": "B/L for a cancelled shipment cannot be modified",
   "已放行的报关记录不可改动": "Released customs declarations cannot be modified",
   "已申报的报关记录不可改动，请先由后勤退回草稿": "Declared customs records cannot be modified; have logistics return them to draft first",
+  "收款": "Receipts",
+  "毛利率 {0}": "Gross margin {0}",
+  "实际结汇": "Actual FX settlement",
+  "月末暂估": "Month-end estimate",
+  "报价预计": "Quoted FX rate",
 };
