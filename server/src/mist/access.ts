@@ -119,13 +119,13 @@ export function maskTaxBase(next: MistState) {
   }) };
   const rebate = next.exportRebate;
   const refundReceipts = rebateReceiptIds(next);
-  if (rebate?.claims?.length) next.exportRebate = { ...rebate, claims: rebate.claims.map(c => ({ ...c, taxable: 0, expected: 0, taxMasked: true, note: '',
+  if (rebate?.claims?.length) next.exportRebate = { ...rebate, claims: rebate.claims.map(({ billAllocations: _billAllocations, ...c }) => ({ ...c, taxable: 0, expected: 0, taxMasked: true, note: '',
     ...(c.approved ? { approved: { ...c.approved, amount: 0, reason: '' } } : {}),
     ...(c.withdrawn ? { withdrawn: { ...c.withdrawn, reason: '' } } : {}),
     ...(c.settled ? { settled: { ...c.settled, reason: '' } } : {}),
     // 去掉到账流水 id：否则可凭 id 经资金归属等命令的提示拿到到账金额；勾稽编号与日期保留。
     receipts: (c.receipts || []).map(({ receiptId: _receipt, ...r }) => ({ ...r, receiptId: '', amount: 0, ...(r.reversed ? { reversed: { ...r.reversed, reason: '' } } : {}) })),
-    lines: (c.lines || []).map(({ parts: _parts, inputTaxCap: _cap, excluded: _excluded, taxLimited: _limited, ...l }) => ({ ...l, taxable: 0, rebate: 0 })) })) };
+    lines: (c.lines || []).map(({ parts: _parts, inputTaxCap: _cap, excluded: _excluded, taxLimited: _limited, billTotalTaxable: _billTotal, ...l }) => ({ ...l, taxable: 0, rebate: 0 })) })) };
   if (next.events?.some(e => e.entityType === 'rebate')) next.events = next.events.map(e => e.entityType === 'rebate' ? { ...e, text: maskTaxBaseText(e.text) } : e);
   // Agent 提议说明来自预演事件或调用方填写，历史提议已入库：退税命令的说明按同一规则脱敏。
   if (next.agentProposals?.some(p => isTaxBaseCommand(p.command?.type))) next.agentProposals = next.agentProposals.map(p => isTaxBaseCommand(p.command?.type) ? { ...p, summary: p.summary.map(maskTaxBaseText) } : p);
