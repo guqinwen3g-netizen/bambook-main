@@ -206,7 +206,7 @@ export function SamplesPage() {
   const createSpec: ModuleEditorSpec = {
     title: shippingGarment?'登记船样':'新建样品',
     sections: [
-      { id: 'identity', label: '类别与来源', fields: ['category', 'categoryCustom', 'name', 'source', 'sourceText', ...manualFields.map(f=>f.key), 'role', 'shipmentId'] },
+      { id: 'identity', label: '类别与来源', fields: ['category', 'categoryCustom', 'name', 'source', 'sourceText', ...manualFields.map(f=>f.key), 'role', 'shipmentId', 'shippingQuantityBasisKind'] },
       { id: 'form', label: '形态与数量', fields: shippingGarment?['form','sizeQuantities','unit']:['form', 'quantity', 'sizeQuantities', 'unit'] },
       { id: 'place', label: '规格与位置', fields: shippingGarment?['color','location','note']:['size', 'color', 'location', 'note'] },
     ],
@@ -214,12 +214,13 @@ export function SamplesPage() {
       { ...field('source', '来源', 'select', true, sampleSources), readonly:hasProductionContext, hint: sourceHint }, {...field('sourceText', '来源说明', 'text', false),when:{key:'source',values:['manual']}}, ...manualFields,
       { ...field('role', '样品用途', 'select', true, roleOptions), readonly: hasShipmentContext, when:{key:'source',values:productionSources} },
       { ...field('shipmentId', '对应出运批次（选填）', 'select', false, shipmentOptions), readonly: hasShipmentContext, when:[{key:'source',values:productionSources},{key:'role',values:['shipping']}] },
+      { ...field('shippingQuantityBasisKind', '数量口径', 'radio', true, [{ value: 'independent', label: '另做/额外样品，不扣大货' }, { value: 'included', label: '大货内随货出运' }]), when:[{key:'source',values:productionSources},{key:'role',values:['shipping']},{key:'shipmentId',values:shipmentOptions.filter(o=>o.value).map(o=>o.value)}] },
       choiceField('form', '形态', formOptionsForShelf), ...(shippingGarment?[field('sizeQuantities','尺码与件数','sizes')]:[field('quantity', '数量 / 长度', 'number'), { ...field('sizeQuantities', '多件按尺码', 'sizes', false), syncQuantityKey: 'quantity', when: { key: 'category', values: ['成衣'] } }]), {...field('unit', '单位', 'select', true, choices(unitOptionsForShelf)),readonly:shippingGarment},
       ...(!shippingGarment?[{ ...field('size', '尺码', 'preset', false, GARMENT_SINGLE_SIZES), when: { key: 'category', values: ['成衣', '其他'] }, requiredIf: v => productionSources.includes(String(v.source || '')) && v.category === '成衣' && v.role === 'pp' }]:[]), { ...field('color', '颜色', 'preset', false), optionsOf: v => sampleColorPresetsOf(String(v.source || '')), requiredIf: v => { if (v.category !== '面料' || !['pioneer', 'head'].includes(String(v.role || ''))) return false; const raw = String(v.source || ''); if (!raw.startsWith('production:')) return false; const prod = state?.productions.find(p => p.id === raw.slice(11)); const line = prod ? state?.orderLines.find(l => l.id === prod.lineId && l.orderId === prod.orderId) as (MistOrderLine & { breakdown?: { kind?: string; rows?: unknown[] } }) | undefined : undefined; return line?.breakdown?.kind === 'fabric' && (line.breakdown.rows?.length || 0) > 0; } }, field('location', '存放位置', 'preset', false, sampleLocationPresets), field('note', '备注', 'textarea', false)],
     // The operator records the actual specimen members; a production size plan does not identify these physical samples.
     initialValues: { category: defaultCategory, categoryCustom: '', name: contextLine?.name || '', source: hasShipmentContext ? (sourceProduction ? 'production:' + sourceProduction.id : '') : contextProduction ? 'production:' + contextProduction.id : defaultOrderLineSource, sourceText: '',
       role: contextRole,
-      shipmentId: sourceShipment?.id || '', form: hasShipmentContext ? '船样' : contextRole === 'pp' ? '产前样' : contextRole === 'pioneer' ? '先锋样' : '', quantity: 1,sizeQuantities:'',unit: defaultCategory === '面料' ? '米' : '件', size: '', color: '', location: '', note: '' },
+      shipmentId: sourceShipment?.id || '', shippingQuantityBasisKind: 'independent', form: hasShipmentContext ? '船样' : contextRole === 'pp' ? '产前样' : contextRole === 'pioneer' ? '先锋样' : '', quantity: 1,sizeQuantities:'',unit: defaultCategory === '面料' ? '米' : '件', size: '', color: '', location: '', note: '' },
     derive: (key, value, all) => {
       if (key === 'category' && value === '面料') {
         return { size: '', sizeQuantities: '', unit: '米' };
@@ -272,6 +273,7 @@ export function SamplesPage() {
       const manualLinks=newManualLinks(values);
       const result=await run({ type: 'fulfillment.samples.create', payload: { name: text(values, 'name'), category, form: text(values, 'form'), unit: text(values, 'unit'), quantity: actualQuantity,...(sizeQuantities?{sizeQuantities}:{}),location: text(values, 'location'), size: category === '面料' ? '' : text(values, 'size'), color: text(values, 'color'), note: text(values, 'note'), fileIds: [],
         ...(text(values, 'role') ? { role: text(values, 'role') as FulfillmentSample['role'] } : {}), ...(text(values, 'shipmentId') ? { shipmentId: text(values, 'shipmentId') } : {}),
+        ...(text(values, 'role') === 'shipping' && text(values, 'shipmentId') ? { shippingQuantityBasisKind: (text(values, 'shippingQuantityBasisKind') || 'independent') as 'included' | 'independent' } : {}),
         ...(manualLinks?{manualLinks}:{}),
         source: text(values, 'source') === 'manual' ? { kind: 'manual', description: text(values, 'sourceText') } : parseSource(state, text(values, 'source')) } });
       if(values.source==='manual'&&typeof result?.result?.id==='string')go('samples',result.result.id,{detail:'full'});

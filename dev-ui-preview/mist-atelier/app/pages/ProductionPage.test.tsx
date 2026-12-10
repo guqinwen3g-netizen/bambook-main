@@ -297,3 +297,59 @@ it('does not resubmit a stale percentage after recording final completion in the
  expect(queryByRole(document.body,'spinbutton',{name:'生产进度（%）'})).toBeNull();
  await click('保存计划与跟进');expect(bridge.run.mock.calls.at(-1)?.[0]).toMatchObject({type:'production.update',payload:{id:branch.id,pct:100}});
 });
+
+it('registers a missing gate sample inline via quick dialog with prefilled branch context',async()=>{
+ const state=bridge.state!,f=state.fulfillment,branch=state.productions[1];
+ f.productionFacts.find(row=>row.productionId===branch.id)!.release=undefined;
+ f.samples=f.samples.filter(s=>s.source.kind!=='orderLine'||s.source.productionId!==branch.id);
+ await mount({view:'production-board',productionId:branch.id});
+ const gate=document.querySelector('[data-release-gate]') as HTMLElement;
+ await act(async()=>within(gate).getByRole('button',{name:'快捷登记',exact:true}).click());
+ const dialog=getByRole(document.body,'dialog',{name:'快捷登记产前样'});
+ expect((getByRole(dialog,'textbox',{name:'名称'}) as HTMLInputElement).value).toContain(branch.name);
+ expect((getByRole(dialog,'textbox',{name:'尺码'}) as HTMLInputElement).value).toBe('M');
+ await act(async()=>getByRole(dialog,'button',{name:'登记样品',exact:true}).click());
+ expect(bridge.run).toHaveBeenCalledWith({type:'fulfillment.samples.create',payload:expect.objectContaining({category:'成衣',role:'pp',unit:'件',quantity:1,size:'M',source:{kind:'orderLine',orderId:branch.orderId,lineId:branch.lineId,productionId:branch.id}})});
+});
+
+it('reviews the latest sample QC report inline, completes customer confirmation and business continuation, and enables release',async()=>{
+ const state=bridge.state!,f=state.fulfillment,branch=state.productions[1];
+ f.productionFacts.find(row=>row.productionId===branch.id)!.release=undefined;
+ const task=f.qcTasks.find(t=>t.source.kind==='orderLine'&&t.source.productionId===branch.id)!;
+ delete task.businessConfirmation;
+ delete task.businessContinued;
+ await mount({view:'production-board',productionId:branch.id});
+ const gate=document.querySelector('[data-release-gate]') as HTMLElement;
+ expect((within(gate).getByRole('button',{name:'放行开产'}) as HTMLButtonElement).disabled).toBe(true);
+ await act(async()=>within(gate).getByRole('button',{name:'查看报告并确认',exact:true}).click());
+ const dialog=getByRole(document.body,'dialog',{name:`${task.code} · QC 报告与处理`});
+ expect(dialog.textContent).toContain('核对通过');
+ const confirmNote=getByRole(dialog,'textbox',{name:'客户确认依据'}) as HTMLTextAreaElement;
+ await act(async()=>{Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')!.set!.call(confirmNote,'客户邮件确认产前样');confirmNote.dispatchEvent(new Event('input',{bubbles:true}));});
+ await act(async()=>getByRole(dialog,'button',{name:'记录客户确认',exact:true}).click());
+ expect(bridge.run).toHaveBeenCalledWith({type:'fulfillment.qc.confirm',payload:{id:task.id,result:'approved',note:'客户邮件确认产前样'}});
+ // Re-render with updated state so dialog smoothly transitions to business continue
+ await act(async()=>root!.render(<React.StrictMode><MistRoot><ToastProvider><Nav.Provider value={{route:{view:'production-board',productionId:branch.id},go,theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><ProductionPage/></Nav.Provider></ToastProvider></MistRoot></React.StrictMode>));
+ const continueNote=getByRole(dialog,'textbox',{name:'业务处理与恢复依据'}) as HTMLTextAreaElement;
+ await act(async()=>{Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')!.set!.call(continueNote,'已核对报告与客户确认，放行开产');continueNote.dispatchEvent(new Event('input',{bubbles:true}));});
+ await act(async()=>getByRole(dialog,'button',{name:'业务确认继续',exact:true}).click());
+ expect(bridge.run).toHaveBeenLastCalledWith({type:'fulfillment.qc.continue',payload:{id:task.id,note:'已核对报告与客户确认，放行开产'}});
+ await act(async()=>root!.render(<React.StrictMode><MistRoot><ToastProvider><Nav.Provider value={{route:{view:'production-board',productionId:branch.id},go,theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><ProductionPage/></Nav.Provider></ToastProvider></MistRoot></React.StrictMode>));
+ expect((within(document.querySelector('[data-release-gate]') as HTMLElement).getByRole('button',{name:'放行开产'}) as HTMLButtonElement).disabled).toBe(false);
+});
+
+it('hides quick sample registration without products:write and keeps inline QC dialog read-only without orders:write',async()=>{
+ const state=bridge.state!,f=state.fulfillment,branch=state.productions[1];
+ f.productionFacts.find(row=>row.productionId===branch.id)!.release=undefined;
+ bridge.denied=new Set(['products:write','orders:write']);
+ const task=f.qcTasks.find(t=>t.source.kind==='orderLine'&&t.source.productionId===branch.id)!;
+ delete task.businessConfirmation;delete task.businessContinued;
+ await mount({view:'production-board',productionId:branch.id});
+ const gate=document.querySelector('[data-release-gate]') as HTMLElement;
+ expect(within(gate).queryByRole('button',{name:'快捷登记',exact:true})).toBeNull();
+ await act(async()=>within(gate).getByRole('button',{name:'查看报告并确认',exact:true}).click());
+ const dialog=getByRole(document.body,'dialog',{name:`${task.code} · QC 报告与处理`});
+ expect(dialog.textContent).toContain('核对通过');
+ expect(within(dialog).queryByRole('button',{name:'记录客户确认',exact:true})).toBeNull();
+ expect(within(dialog).queryByRole('button',{name:'业务确认继续',exact:true})).toBeNull();
+});

@@ -119,3 +119,33 @@ it.each(['lend','send','scrap','returnFactory'])('retains the existing %s flow f
 it('does not treat a normal unbound reference sample as commercial shipment stock',()=>{
  const f=fixture(),sample=f.state.fulfillment.samples[0];delete sample.role;delete sample.shipmentId;sample.source={kind:'manual',description:'Extra reference from supplier'};const next=applyMistCommand(f.state,{type:'fulfillment.samples.move',payload:{id:'sample',kind:'lend',quantity:4,person:'Sales',location:'Reference room',note:'Independent ordinary reference'}}as any,f.context);expect(next.state.fulfillment.samples[0].available).toBe(0);
 });
+
+it('defaults newly created shipping samples bound to an open shipment to independent basis without blocking departure',()=>{
+ const f=fixture(),ship=f.state.fulfillment.shipments[0];ship.state='preparing';delete ship.departedAt;f.state.fulfillment.samples=[];
+ Object.assign(f.state.orderLines[0],{fulfillmentMode:'cmt',cmtIncludedItems:[]});
+ f.state.fulfillment.productionFacts.push({productionId:'p',revision:1,sizes:[{size:'S',quantity:2},{size:'M',quantity:2},{size:'L',quantity:2},{size:'XL',quantity:2}]});
+ const created=applyMistCommand(f.state,{type:'fulfillment.samples.create',payload:{role:'shipping',shipmentId:'ship',source:{kind:'orderLine',orderId:'o',lineId:'l',productionId:'p'},name:'新船样',category:'成衣',form:'船样',quantity:2,unit:'件',size:'',sizeQuantities:[{size:'M',quantity:2}],color:'Blue',location:'A01',fileIds:[],note:''}} as any,f.context);
+ const sample=created.state.fulfillment.samples[0];
+ expect(sample.shippingQuantityBasis).toMatchObject({kind:'independent',evidence:'登记船样默认：另做/额外样品，不占大货出运数',independentSource:'工厂另行提供船样'});
+ expect(shipmentSampleCustodyBlocker(created.state,created.state.fulfillment.shipments[0])).toBe(false);
+});
+
+it('enforces included quantity validation when creating a shipping sample with shippingQuantityBasisKind=included',()=>{
+ const f=fixture(),ship=f.state.fulfillment.shipments[0];ship.state='preparing';delete ship.departedAt;f.state.fulfillment.samples=[];
+ Object.assign(f.state.orderLines[0],{fulfillmentMode:'cmt',cmtIncludedItems:[]});
+ f.state.fulfillment.productionFacts.push({productionId:'p',revision:1,sizes:[{size:'S',quantity:2},{size:'M',quantity:2},{size:'L',quantity:2},{size:'XL',quantity:2}]});
+ const valid=applyMistCommand(f.state,{type:'fulfillment.samples.create',payload:{role:'shipping',shipmentId:'ship',shippingQuantityBasisKind:'included',shippingQuantityBasisEvidence:'装箱单核对随货2件',source:{kind:'orderLine',orderId:'o',lineId:'l',productionId:'p'},name:'随货船样',category:'成衣',form:'船样',quantity:2,unit:'件',size:'',sizeQuantities:[{size:'M',quantity:2}],color:'Blue',location:'A01',fileIds:[],note:''}} as any,f.context);
+ expect(valid.state.fulfillment.samples[0].shippingQuantityBasis).toMatchObject({kind:'included',evidence:'装箱单核对随货2件'});
+ expect(shipmentSampleCustodyBlocker(valid.state,valid.state.fulfillment.shipments[0])).toBe(false);
+ // Exceeding packed M quantity (2) must fail and leave no partial sample.
+ expect(()=>applyMistCommand(f.state,{type:'fulfillment.samples.create',payload:{role:'shipping',shipmentId:'ship',shippingQuantityBasisKind:'included',source:{kind:'orderLine',orderId:'o',lineId:'l',productionId:'p'},name:'超量随货船样',category:'成衣',form:'船样',quantity:3,unit:'件',size:'',sizeQuantities:[{size:'M',quantity:3}],color:'Blue',location:'A01',fileIds:[],note:''}} as any,f.context)).toThrow(/分码/);
+ expect(f.state.fulfillment.samples).toHaveLength(0);
+});
+
+it('preserves explicit evidence and source for independent shipping samples created via samples.create',()=>{
+ const f=fixture(),ship=f.state.fulfillment.shipments[0];ship.state='preparing';delete ship.departedAt;f.state.fulfillment.samples=[];
+ Object.assign(f.state.orderLines[0],{fulfillmentMode:'cmt',cmtIncludedItems:[]});
+ f.state.fulfillment.productionFacts.push({productionId:'p',revision:1,sizes:[{size:'M',quantity:8}]});
+ const created=applyMistCommand(f.state,{type:'fulfillment.samples.create',payload:{role:'shipping',shipmentId:'ship',shippingQuantityBasisKind:'independent',shippingQuantityBasisEvidence:'客户额外留样确认',shippingQuantityBasisSource:'打样车间另做留档',source:{kind:'orderLine',orderId:'o',lineId:'l',productionId:'p'},name:'留档船样',category:'成衣',form:'船样',quantity:1,unit:'件',size:'',sizeQuantities:[{size:'M',quantity:1}],color:'Blue',location:'A01',fileIds:[],note:''}} as any,f.context);
+ expect(created.state.fulfillment.samples[0].shippingQuantityBasis).toMatchObject({kind:'independent',evidence:'客户额外留样确认',independentSource:'打样车间另做留档'});
+});
