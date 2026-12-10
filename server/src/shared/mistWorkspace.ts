@@ -66,6 +66,7 @@ import {applyOrderSplitCommand,orderDownstreamFacts,type OrderSplitCommand} from
 import {applySampleRequestCommand,type SampleRequestCommand,type MistSampleRequest} from './mistSampleRequests';
 import {applyFxRateCommand,fxCommandPermission,type FxPeriodRate,type FxRateCommand,type FxRevaluation} from './mistFxRates';
 import {createExportRebateState,applyExportRebateCommand,exportRebateCommandPermission,rebateReceiptUsedMinor,type ExportRebateState,type ExportRebateCommand} from './mistExportRebate';
+import {applyDomesticTradeCommand,domesticTradeCommandPermission,type DomesticTradeCommand} from './mistDomesticTrade';
 import {createPayablesState,applyPayablesCommand,payablesCommandPermission,getPayableReviews,type PayablesState,type PayablesCommand} from './mistPayables';
 
 /** Mist's typed business workspace. Shared by its API and the approved frontend. */
@@ -189,6 +190,8 @@ export type MistFabric = { id: string; code: string; name: string; owner: string
 export type MistOrderLine = GarmentFulfillmentFields & { id: string; orderId: string; name: string; nameEn?: string; style: string; img: MistImage; qty: number; unit: string; price: number; made: number; qc: number; sampleGate?: OrderLineSampleGate };
 export type MistChecklistItem = { id: string; label: string; done: boolean; note: string; actor?: string; at?: string };
 export type MistOrder = {
+  /** 贸易范围：缺省一律视为出口（'export'）；'domestic' 为纯内销轻路径。 */
+  tradeScope?: 'export' | 'domestic';
   /** Supporting originals, separate from the approved commercial contract snapshot. */
   fileIds?: string[];
   replacementSource?:ClaimReplacementSource;
@@ -300,7 +303,11 @@ export type MistInvoice = { id: string; code: string; orderId: string; order: st
   /** CI 开票时各订单条目单价（lineId → 单价）；条目分摊已开金额的权重。旧记录没有，则按当前单价分摊。 */
   issuedLinePrices?: Record<string, number>;
   financeConfirmedAt?: string; financeConfirmedBy?: string; financeConfirmedById?: string;
-  financeRejectedAt?: string; financeRejectedBy?: string; financeRejectedById?: string; financeRejectReason?: string };
+  financeRejectedAt?: string; financeRejectedBy?: string; financeRejectedById?: string; financeRejectReason?: string;
+  /** 发票类型：缺省为出口商业发票（export_ci）；domestic_vat 为纯内销国内含税发票。 */
+  invoiceKind?: 'export_ci' | 'domestic_vat';
+  /** 国内含税发票增值税率（%，如 13 / 9 / 6 / 3 / 0）与销项税额（人民币元）。 */
+  vatRate?: number; taxAmount?: number; vatInvoiceNo?: string; domesticShipmentId?: string; domesticNote?: string };
 export type MistReceivableDueConfirmation={acceptanceDate:string;basis:string;due:string;shipmentId:string;sourceDocumentId:string;deliveryAt:string;at:string;actor:string;actorId?:string;reason?:string};
 export type MistReceivableFinanceStatus = 'pending' | 'confirmed' | 'rejected';
 /** Void preserves the original face value while removing the invoice from current receivables. */
@@ -412,7 +419,7 @@ export type MistState = {
 };
 export type MistOrderInput = { type: 'garment' | 'fabric'; customerId: string; season: string; currency: string; due: string; ownerId: string; governance?:OrderGovernanceInput; lines: Array<Omit<MistOrderLine, 'id' | 'orderId' | 'made' | 'qc'> & OrderLineSource & {breakdown?:OrderLineBreakdown}> };
 export type MistCommand = GarmentMaterialCommand | GarmentTrimTaskCommand | DevelopmentTaskEndCommand | DevelopmentReferenceCommand
-  | DevelopmentIncomingCommand | SealCommand | PeriodCloseCommand | Extract<DocumentGenerationCommand, { type: 'order.document.generate' | 'market.lookbook.document' }> | AgentTaskCommand | AgentProposalCommand | InternalFabricCommand | InternalDeliveryCommand | FulfillmentCommand | MarketCommand | PlatformCommand | EmailCommand | CrmCommand | OrderGovernanceCommand | OrderFundingCommand | PayablesCommand | ExportRebateCommand | FxRateCommand | CustomerStatementCommand | LcCommand | RfqCommand | SampleRequestCommand | OrderSplitCommand | ReportScheduleCommand | HandoverCommand | TeamCommand | TeamScopeCommand | OrderCostCommand | OpeningCommand
+  | DevelopmentIncomingCommand | SealCommand | PeriodCloseCommand | Extract<DocumentGenerationCommand, { type: 'order.document.generate' | 'market.lookbook.document' }> | AgentTaskCommand | AgentProposalCommand | InternalFabricCommand | InternalDeliveryCommand | FulfillmentCommand | MarketCommand | PlatformCommand | EmailCommand | CrmCommand | OrderGovernanceCommand | OrderFundingCommand | PayablesCommand | ExportRebateCommand | DomesticTradeCommand | FxRateCommand | CustomerStatementCommand | LcCommand | RfqCommand | SampleRequestCommand | OrderSplitCommand | ReportScheduleCommand | HandoverCommand | TeamCommand | TeamScopeCommand | OrderCostCommand | OpeningCommand
   | { type: 'development.saveDraft'; payload: { draftId?: string; values: DevelopmentValues; fileIds: string[] } }
   | { type: 'development.submit'; payload: { draftId?: string; values: DevelopmentValues; fileIds: string[] } }
   | { type: 'development.update'; payload: { devId: string; patch: Partial<DevelopmentValues> } }
@@ -944,6 +951,7 @@ export function mistCommandPermission(command: MistCommand): string | null {
   if(command.type.startsWith('funding.'))return orderFundingCommandPermission(command as OrderFundingCommand);
   if(command.type.startsWith('payable.'))return payablesCommandPermission(command as PayablesCommand);
   if(command.type.startsWith('rebate.'))return exportRebateCommandPermission(command as ExportRebateCommand);
+  if(command.type.startsWith('finance.domesticInvoice.'))return domesticTradeCommandPermission(command as DomesticTradeCommand);
   if(command.type.startsWith('fxrate.'))return fxCommandPermission(command as FxRateCommand);
   if(command.type.startsWith('opening.'))return openingCommandPermission(command as OpeningCommand);
   if(command.type.startsWith('agent.proposal.'))return agentProposalCommandPermission(command.type);
@@ -1052,6 +1060,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
   if(command.type.startsWith('sample.request.')){const result=applySampleRequestCommand(state,command as SampleRequestCommand,context);recalculate(state);return {state,result};}
   if(command.type.startsWith('rfq.')||command.type.startsWith('sourcing.')){const result=applyRfqCommand(state,command as RfqCommand,context);closeTakenOverHandoffs(state);normalizeMistState(state,context);recalculate(state);return {state,result};}
   if(command.type.startsWith('rebate.')){const result=applyExportRebateCommand(state,command as ExportRebateCommand,context);recalculate(state);assertOrderFundingIntegrity(state);return {state,result};}
+  if(command.type.startsWith('finance.domesticInvoice.')){const result=applyDomesticTradeCommand(state,command as DomesticTradeCommand,context);recalculate(state);return {state,result};}
   if(command.type.startsWith('fulfillment.')){const result=applyFulfillmentCommand(state,command as FulfillmentCommand,context);
     // Workbench QC on a development sample keeps the case status in step (待 QC 认领 / QC 待评审 / QC result).
     if(command.type.startsWith('fulfillment.qc.')){const task=state.fulfillment.qcTasks.find(t=>t.id===(command.payload as {id?:string}).id||t.id===result?.id);if(task?.source.kind==='version'){const dev=state.devs.find(d=>d.id===(task.source as {devId:string}).devId);if(dev)updateDev(state,dev,context);}}
@@ -1547,6 +1556,11 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       if(i.devId&&i.developmentChargeIds?.length){
         Object.assign(i,{financeStatus:'rejected',financeRejectedAt:context.now,financeRejectedBy:context.actorName,financeRejectReason:reason,voidedAt:context.now,voidReason:'财务驳回：'+reason,voidedBy:context.actorName,open:0},context.actorId?{financeRejectedById:context.actorId,voidedById:context.actorId}:{});
         event(state,context,'invoice',i.id,'财务驳回开发应收 '+i.code+'：'+reason,{view:'development/detail',id:i.devId},'general',notificationOwners(state,'invoice',i.id));result={id:i.id,devId:i.devId};break;
+      }
+      if(i.invoiceKind==='domestic_vat'){
+        assertOrderFundingAfterInvoiceRemoval(state,i.id);
+        Object.assign(i,{financeStatus:'rejected',financeRejectedAt:context.now,financeRejectedBy:context.actorName,financeRejectReason:reason,voidedAt:context.now,voidReason:'财务驳回：'+reason,voidedBy:context.actorName,open:0},context.actorId?{financeRejectedById:context.actorId,voidedById:context.actorId}:{});
+        event(state,context,'invoice',i.id,'财务驳回国内发票 '+i.code+'：'+reason,{view:'invoices',id:i.id},'general',notificationOwners(state,'invoice',i.id));result={id:i.id};break;
       }
 
       const docs=(f?.documents||[]).filter(d=>d.type==='CI'&&d.invoiceId===i.id&&d.status==='issued');

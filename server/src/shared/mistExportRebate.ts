@@ -15,22 +15,39 @@
  * 不代替电子税务局申报，只登记已发生的事实与金额勾稽。
  */
 import { nextSerialCode, nextYearCode } from './mistBusinessClock';
+import { isDomesticShipment } from './mistDomesticTrade';
 import { MIST_FINANCE_SCOPES } from './mistFinancePermissions';
 import { platformBusinessDate } from './mistPlatform';
-import type { FulfillmentCustoms } from './mistFulfillment';
+import type { FulfillmentCustoms, FulfillmentShipment } from './mistFulfillment';
 import type { SupplierBill } from './mistPayables';
 import { MistCommandError, mistMoneyMinor, type MistContext, type MistState } from './mistWorkspace';
 
 export type RebateRate = { id: string; code: string; hsCode: string; rate: string; effectiveFrom: string; basis: string; createdAt: string; actor: string; voided?: { at: string; actor: string; reason: string } };
 /** 按商品项计算时，专票每一行（对应一份采购合同）落到的报关商品项与适用退税率。 */
 export type RebateLinePart = { purchaseId: string; purchaseCode: string; itemNo: number; hsCode: string; rateId: string; rate: string; taxable: number; rebate: number; inputTaxShare?:number; taxLimited?:boolean };
+/** 拆批申报时记录本票申报对每张专票实际占用的计税额与进项税上限，供后续报关单精确扣减剩余额度。 */
+export type RebateBillAllocation = {
+  billId: string;
+  billCode: string;
+  invoiceNo: string;
+  taxable: number;
+  inputTaxCap: number;
+  rebate: number;
+  splitRatio?: number;
+  allocatedQuantity?: number;
+  totalQuantity?: number;
+};
 export type RebateClaimLine = { billId: string; billCode: string; invoiceNo: string; supplier: string; invoiceDate: string; taxable: number; rebate: number;
   /** 按商品项计算的明细；excluded 为票内不在本报关单商品项中的计税金额（不计退税）。 */
-  parts?: RebateLinePart[]; excluded?: number; inputTaxCap?:number; taxLimited?:boolean };
+  parts?: RebateLinePart[]; excluded?: number; inputTaxCap?:number; taxLimited?:boolean;
+  /** 专票拆配元数据（单票整票时可省略或 splitRatio=1）。 */
+  isSplit?: boolean; splitRatio?: number; allocatedQuantity?: number; totalQuantity?: number; billTotalTaxable?: number };
 export type RebateClaimReceipt = { id: string; receiptId: string; receiptCode: string; amount: number; date: string; at: string; actor: string; reversed?: { at: string; actor: string; reason: string } };
 export type RebateClaim = {
   id: string; code: string; customsId: string; customsCode: string; declarationNo: string; shipmentId: string; shipmentCode: string; orderIds: string[];
   hsCode: string; exportDate: string; rateId: string; rate: string; lines: RebateClaimLine[]; taxable: number; expected: number;
+  /** 本票申报对每张专票实际占用的计税额与进项税上限（用于分批出运跨票总额守恒校验）。 */
+  billAllocations?: RebateBillAllocation[];
   /** 按报关商品项逐项适用退税率（报关单已生成商品项时）；rateIds 为用到的全部退税率版本。 */
   byItems?: boolean; rateIds?: string[];
   filedAt: string; batchRef: string; fileIds: string[]; note: string; state: 'filed' | 'approved' | 'received' | 'withdrawn';
@@ -121,22 +138,67 @@ export const liveRebateClaims = (root: Pick<Root, 'exportRebate'>) => readRebate
 export const rebateClaimForCustoms = (root: Pick<Root, 'exportRebate'>, customsId: string) => liveRebateClaims(root).find(c => c.customsId === customsId);
 export const rebateBillTaxableMinor = (bill: Pick<SupplierBill, 'amount' | 'taxAmount'>) => mistMoneyMinor(bill.amount) - mistMoneyMinor(bill.taxAmount);
 const shipmentOrderIds = (root: Pick<MistState, 'fulfillment'>, shipmentId: string) => [...new Set((root.fulfillment?.shipments.find(s => s.id === shipmentId)?.lines || []).map(l => l.orderId))];
-/** 可配单的进项发票：本票订单的采购合同对应、人民币、税额大于零（增值税专用发票）、未作废、未被其他有效申报占用。 */
+
+/** 统计某张专票已被其他有效退税申报占用的计税额与进项税上限（单位：分；已撤回申报自动释放不计入）。 */
+export function rebateBillClaimedUsage(root: Pick<Root, 'exportRebate'>, billId: string, excludeCustomsId?: string): {
+  taxableMinor: number;
+  inputTaxCapMinor: number;
+  claims: RebateClaim[];
+} {
+  let taxableMinor = 0;
+  let inputTaxCapMinor = 0;
+  const claims: RebateClaim[] = [];
+  for (const claim of liveRebateClaims(root)) {
+    if (excludeCustomsId && claim.customsId === excludeCustomsId) continue;
+    const alloc = claim.billAllocations?.find(a => a.billId === billId);
+    if (alloc) {
+      taxableMinor += mistMoneyMinor(alloc.taxable);
+      inputTaxCapMinor += mistMoneyMinor(alloc.inputTaxCap);
+      claims.push(claim);
+      continue;
+    }
+    const line = claim.lines.find(l => l.billId === billId);
+    if (line) {
+      taxableMinor += mistMoneyMinor(line.taxable);
+      inputTaxCapMinor += line.inputTaxCap !== undefined ? mistMoneyMinor(line.inputTaxCap) : mistMoneyMinor(line.rebate);
+      claims.push(claim);
+    }
+  }
+  return { taxableMinor, inputTaxCapMinor, claims };
+}
+
+/** 某张专票扣除其他有效申报后的剩余可用退税额度（单位：分）。 */
+export function rebateBillRemainingMinor(root: Pick<Root, 'exportRebate'>, bill: Pick<SupplierBill, 'id' | 'amount' | 'taxAmount'>, excludeCustomsId?: string) {
+  const billTotalTaxable = rebateBillTaxableMinor(bill);
+  const billTotalInputTax = mistMoneyMinor(bill.taxAmount);
+  const used = rebateBillClaimedUsage(root, bill.id, excludeCustomsId);
+  return {
+    billTotalTaxable,
+    billTotalInputTax,
+    alreadyClaimedTaxable: used.taxableMinor,
+    alreadyClaimedInputTax: used.inputTaxCapMinor,
+    remainingTaxable: Math.max(0, billTotalTaxable - used.taxableMinor),
+    remainingInputTax: Math.max(0, billTotalInputTax - used.inputTaxCapMinor),
+    claimedBy: used.claims,
+  };
+}
+
+/** 可配单的进项发票：本票订单的采购合同对应、人民币、税额大于零（增值税专用发票）、未作废、且仍有剩余可申报额度；纯内销发运不参与出口退税。 */
 export function rebateCandidateBills(root: Root, customs: FulfillmentCustoms): SupplierBill[] {
+  const shipment = root.fulfillment?.shipments.find(s => s.id === customs.shipmentId);
+  if (shipment && isDomesticShipment(root, shipment)) return [];
   const orders = new Set(shipmentOrderIds(root, customs.shipmentId)), purchases = root.fulfillment?.purchases || [];
-  const used = new Set(liveRebateClaims(root).flatMap(c => c.lines.map(l => l.billId)));
-  return (root.payables?.bills || []).filter(b => b.state === 'open' && b.invoiceType==='vat-special' && b.fileIds.some(id=>root.files.some(file=>file.id===id)) && b.currency === 'CNY' && mistMoneyMinor(b.taxAmount) > 0 && !used.has(b.id)
-    && b.lines.some(l => orders.has(purchases.find(p => p.id === l.purchaseId)?.orderId || '')));
+  const currentClaim = rebateClaimForCustoms(root, customs.id);
+  const usedInCurrent = new Set((currentClaim?.lines || []).map(l => l.billId));
+  return (root.payables?.bills || []).filter(b => {
+    if (b.state !== 'open' || b.invoiceType !== 'vat-special' || !b.fileIds.some(id => root.files.some(file => file.id === id)) || b.currency !== 'CNY' || mistMoneyMinor(b.taxAmount) <= 0) return false;
+    if (usedInCurrent.has(b.id)) return false;
+    if (!b.lines.some(l => orders.has(purchases.find(p => p.id === l.purchaseId)?.orderId || ''))) return false;
+    const rem = rebateBillRemainingMinor(root, b, customs.id);
+    return rem.remainingTaxable > 0 && rem.remainingInputTax > 0;
+  });
 }
-/**
- * 首版一张专票整票对应一张报关单：票内货物另有其他出运时不能拆票申报，明确拒绝而不是整票计入本单。
- */
-export function rebateBillSplitBlocker(root: Root, customs: FulfillmentCustoms, bill: SupplierBill) {
-  const purchases = root.fulfillment?.purchases || [];
-  const lines = new Set(bill.lines.map(l => purchases.find(p => p.id === l.purchaseId)?.lineId).filter(Boolean) as string[]);
-  const others = (root.fulfillment?.shipments || []).filter(s => s.id !== customs.shipmentId && s.state !== 'cancelled' && s.lines.some(l => lines.has(l.lineId))).map(s => s.code);
-  return others.length ? `专票 ${bill.invoiceNo} 的货物另在 ${others.join('、')} 出运；首版只支持一张专票整票对应一张报关单` : '';
-}
+
 /** 最大余数法分配（分），合计等于 total。 */
 function splitByWeight(total: number, weights: number[]) {
   const sum = weights.reduce((n, w) => n + w, 0); if (!(sum > 0)) return weights.map(() => 0);
@@ -144,51 +206,309 @@ function splitByWeight(total: number, weights: number[]) {
   for (const { i } of raw.map((v, i) => ({ i, f: v - Math.floor(v) })).sort((a, b) => b.f - a.f || a.i - b.i)) { if (rest <= 0) break; out[i]++; rest--; }
   return out;
 }
-export type RebateBillPlan = { bill: SupplierBill; taxable: number; rebate: number; inputTaxCap:number; taxLimited:boolean; excluded: number; parts: RebateLinePart[]; blockers: string[] };
+
+const sumQty = (nums: number[]) => Math.round(nums.reduce((n, v) => n + Math.max(0, v || 0), 0) * 1e6) / 1e6;
+const shipmentLineQty = (shipment: FulfillmentShipment | undefined, lineId: string) =>
+  shipment ? sumQty(shipment.lines.filter(sl => sl.lineId === lineId).map(sl => sl.quantity)) : 0;
+
+/**
+ * 计算某张专票各采购行在本报关单中应分摊的计税额、进项税上限与拆配元数据（单位：分）。
+ * - 单票整票（无其他非取消出运包含该专票任意采购条目，且无其他有效申报占用该专票）：按 100% 整票保留，与历史口径逐分一致；
+ * - 分批出运（同一采购条目在多票非取消出运中分批出运，或该专票已被其他有效申报部分占用）：
+ *   按各出运数量占 `max(采购总量, 全部非取消出运总量)` 的比例用最大余数法（splitByWeight）精确分摊，确保多批合计无 1 分误差。
+ */
+function allocateBillLinesForShipment(root: Root, customs: FulfillmentCustoms, bill: SupplierBill) {
+  const purchases = root.fulfillment?.purchases || [];
+  const activeShipments = (root.fulfillment?.shipments || []).filter(s => s.state !== 'cancelled');
+  const currentShipment = activeShipments.find(s => s.id === customs.shipmentId);
+  const remaining = rebateBillRemainingMinor(root, bill, customs.id);
+  const lineWeights = bill.lines.map(l => typeof l.amount === 'number' && Number.isFinite(l.amount) ? Math.max(0, mistMoneyMinor(l.amount)) : 1);
+  const fullLineTaxables = splitByWeight(remaining.billTotalTaxable, lineWeights);
+  const fullLineInputTaxes = splitByWeight(remaining.billTotalInputTax, lineWeights);
+
+  let hasOtherShipment = false;
+  const lineInfos = bill.lines.map((line, i) => {
+    const purchase = purchases.find(p => p.id === line.purchaseId);
+    const lineId = purchase?.lineId || '';
+    const batchShipments = lineId
+      ? activeShipments.filter(s => s.lines.some(sl => sl.lineId === lineId)).sort((a, b) => a.id.localeCompare(b.id))
+      : [];
+    const others = batchShipments.filter(s => s.id !== customs.shipmentId);
+    if (others.length > 0) hasOtherShipment = true;
+    return { line, index: i, purchase, lineId, batchShipments, others };
+  });
+
+  const isSplit = hasOtherShipment || remaining.alreadyClaimedTaxable > 0;
+  const seenLineIds = new Set<string>();
+  let allocatedQuantity = 0;
+  let totalQuantity = 0;
+
+  const perLine = lineInfos.map(info => {
+    const fullTaxable = fullLineTaxables[info.index];
+    const fullInputTax = fullLineInputTaxes[info.index];
+    const curQty = info.lineId ? shipmentLineQty(currentShipment, info.lineId) : 0;
+
+    if (!isSplit) {
+      if (info.lineId && !seenLineIds.has(info.lineId)) {
+        seenLineIds.add(info.lineId);
+        allocatedQuantity = sumQty([allocatedQuantity, curQty]);
+        totalQuantity = sumQty([totalQuantity, curQty]);
+      }
+      return {
+        ...info,
+        taxable: fullTaxable,
+        inputTax: fullInputTax,
+        excludedBySplit: 0,
+      };
+    }
+
+    const allShippedQty = sumQty(info.batchShipments.map(s => shipmentLineQty(s, info.lineId)));
+    const purchaseQty = Math.max(0, info.purchase?.quantity || 0);
+    const denominator = Math.max(purchaseQty, allShippedQty);
+
+    if (info.lineId && !seenLineIds.has(info.lineId)) {
+      seenLineIds.add(info.lineId);
+      allocatedQuantity = sumQty([allocatedQuantity, curQty]);
+      totalQuantity = sumQty([totalQuantity, denominator]);
+    }
+
+    const currentIdx = info.batchShipments.findIndex(s => s.id === customs.shipmentId);
+    if (currentIdx < 0 || !(denominator > 0) || !(curQty > 0)) {
+      return {
+        ...info,
+        taxable: 0,
+        inputTax: 0,
+        excludedBySplit: fullTaxable,
+      };
+    }
+
+    const unshippedQty = Math.max(0, sumQty([denominator]) - allShippedQty);
+    const weights = [...info.batchShipments.map(s => shipmentLineQty(s, info.lineId)), ...(unshippedQty > 0 ? [unshippedQty] : [])];
+    const allocTaxable = splitByWeight(fullTaxable, weights)[currentIdx];
+    const allocInputTax = splitByWeight(fullInputTax, weights)[currentIdx];
+    return {
+      ...info,
+      taxable: allocTaxable,
+      inputTax: allocInputTax,
+      excludedBySplit: fullTaxable - allocTaxable,
+    };
+  });
+
+  const splitRatio = !isSplit
+    ? 1
+    : totalQuantity > 0
+      ? Math.min(1, Math.max(0, allocatedQuantity / totalQuantity))
+      : remaining.billTotalTaxable > 0
+        ? Math.min(1, Math.max(0, perLine.reduce((n, l) => n + l.taxable, 0) / remaining.billTotalTaxable))
+        : 0;
+
+  return {
+    isSplit,
+    splitRatio,
+    allocatedQuantity,
+    totalQuantity,
+    perLine,
+    remaining,
+  };
+}
+
+export type RebateBillPlan = {
+  bill: SupplierBill;
+  taxable: number;
+  rebate: number;
+  inputTaxCap: number;
+  taxLimited: boolean;
+  excluded: number;
+  parts: RebateLinePart[];
+  blockers: string[];
+  /** 是否属于分批出运/多报关单拆配场景 */
+  isSplit: boolean;
+  /** 本票拆配比例（0–1，单票整票为 1） */
+  splitRatio: number;
+  /** 本票出运对应条目数量 */
+  allocatedQuantity: number;
+  /** 专票对应条目总基准数量（max(采购量, 总出运量)） */
+  totalQuantity: number;
+  /** 专票整票计税金额（分） */
+  billTotalTaxable: number;
+  /** 专票整票进项税额（分） */
+  billTotalInputTax: number;
+  /** 其他有效退税申报已占用计税额（分） */
+  alreadyClaimedTaxable: number;
+  /** 其他有效退税申报已占用进项税上限（分） */
+  alreadyClaimedInputTax: number;
+  /** 扣除其他申报后专票剩余可用计税额（分） */
+  remainingTaxable: number;
+  /** 扣除其他申报后专票剩余可用进项税上限（分） */
+  remainingInputTax: number;
+};
 export type RebatePlan = { mode: 'items' | 'header'; rate?: RebateRate; rates: RebateRate[]; bills: RebateBillPlan[]; blockers: string[]; taxable: number; rebate: number };
 /**
  * 应退税额计算方案（金额为分）。
+ * - 支持一张增值税专票按出运数量比例拆配到多张报关单，并按其他有效申报已用额度严格守恒封顶；
  * - 报关单已生成商品项：专票每一行按“采购合同 → 订单条目 → 含该条目的商品项”找到报关 HS，按出口日期取该 HS 的退税率逐项计算；
- *   票内计税金额（价税合计 − 税额）按各行金额比例拆到行；不在本报关单商品项中的行不计退税（excluded）。外贸企业“进货凭证与出口商品逐项关联”的做法。
- * - 尚未生成商品项：沿用表头 HS 一个退税率整票计算。
+ * - 尚未生成商品项：沿用表头 HS 一个退税率计算。
  */
 export function rebatePlan(root: Root, customs: FulfillmentCustoms, exportDate: string, bills: SupplierBill[]): RebatePlan {
   const items = customs.items || [];
   if (!items.length) {
     const rate = exportDate ? rebateRateFor(root, customs.hsCode, exportDate) : undefined;
-    const rows = bills.map(bill => { const taxable = rebateBillTaxableMinor(bill),inputTaxCap=mistMoneyMinor(bill.taxAmount),calculated=rate?rebateFor(taxable,rate.rate):0,split=rebateBillSplitBlocker(root,customs,bill); return { bill, taxable, rebate: Math.min(calculated,inputTaxCap),inputTaxCap,taxLimited:calculated>inputTaxCap, excluded: 0, parts: [], blockers: split?[split]:[] }; });
-    const blockers = !exportDate ? [] : !rate ? [`没有适用于 HS ${customs.hsCode}（出口日期 ${exportDate}）的退税率，请先登记退税率版本`] : rebateRateBasisPoints(rate.rate) <= 0 ? [`HS ${customs.hsCode} 适用退税率为 0，不能申报退税`] : rows.flatMap(r => r.blockers);
+    const rows: RebateBillPlan[] = bills.map(bill => {
+      const alloc = allocateBillLinesForShipment(root, customs, bill);
+      const rem = alloc.remaining;
+      const own: string[] = [];
+      let taxable = 0;
+      let inputTaxCap = 0;
+      let excluded = 0;
+      if (rem.remainingTaxable <= 0 || rem.remainingInputTax <= 0) {
+        own.push(`专票 ${bill.invoiceNo}：该专票退税额度已在其他申报单用尽`);
+      } else {
+        const rawTaxable = alloc.perLine.reduce((sum, l) => sum + l.taxable, 0);
+        const rawInputTax = alloc.perLine.reduce((sum, l) => sum + l.inputTax, 0);
+        excluded = alloc.perLine.reduce((sum, l) => sum + l.excludedBySplit, 0);
+        taxable = Math.min(rawTaxable, rem.remainingTaxable);
+        inputTaxCap = Math.min(rawInputTax, rem.remainingInputTax);
+        if (taxable <= 0 || inputTaxCap <= 0) own.push(`${bill.invoiceNo} 在本票出运中无可拆配数量`);
+      }
+      const calculated = rate && taxable > 0 ? rebateFor(taxable, rate.rate) : 0;
+      const rebate = Math.min(calculated, inputTaxCap);
+      return {
+        bill,
+        taxable,
+        rebate,
+        inputTaxCap,
+        taxLimited: calculated > inputTaxCap && inputTaxCap > 0,
+        excluded,
+        parts: [],
+        blockers: own,
+        isSplit: alloc.isSplit,
+        splitRatio: alloc.splitRatio,
+        allocatedQuantity: alloc.allocatedQuantity,
+        totalQuantity: alloc.totalQuantity,
+        billTotalTaxable: rem.billTotalTaxable,
+        billTotalInputTax: rem.billTotalInputTax,
+        alreadyClaimedTaxable: rem.alreadyClaimedTaxable,
+        alreadyClaimedInputTax: rem.alreadyClaimedInputTax,
+        remainingTaxable: rem.remainingTaxable,
+        remainingInputTax: rem.remainingInputTax,
+      };
+    });
+    const blockers = !exportDate
+      ? rows.flatMap(r => r.blockers)
+      : !rate
+        ? [`没有适用于 HS ${customs.hsCode}（出口日期 ${exportDate}）的退税率，请先登记退税率版本`]
+        : rebateRateBasisPoints(rate.rate) <= 0
+          ? [`HS ${customs.hsCode} 适用退税率为 0，不能申报退税`]
+          : rows.flatMap(r => r.blockers);
     return { mode: 'header', rate, rates: rate ? [rate] : [], bills: rows, blockers, taxable: rows.reduce((n, r) => n + r.taxable, 0), rebate: rows.reduce((n, r) => n + r.rebate, 0) };
   }
-  const purchases = root.fulfillment?.purchases || [], rates = new Map<string, RebateRate>(), blockers = new Set<string>();
-  const rows = bills.map(bill => {
-    const shares = splitByWeight(rebateBillTaxableMinor(bill), bill.lines.map(l => Math.max(0, mistMoneyMinor(l.amount))));
-    const taxShares=splitByWeight(mistMoneyMinor(bill.taxAmount),bill.lines.map(l=>Math.max(0,mistMoneyMinor(l.amount))));
-    const parts: RebateLinePart[] = [], own: string[] = []; let excluded = 0,inputTaxCap=0;
-    bill.lines.forEach((line, i) => {
-      const purchase = purchases.find(p => p.id === line.purchaseId);
-      const item = purchase ? items.find(it => it.lineKeys.some(k => k.split(':')[0] === purchase.lineId)) : undefined;
-      if (!item) { excluded += shares[i]; return; }
-      inputTaxCap+=taxShares[i];
+  const rates = new Map<string, RebateRate>(), blockers = new Set<string>();
+  const rows: RebateBillPlan[] = bills.map(bill => {
+    const alloc = allocateBillLinesForShipment(root, customs, bill);
+    const rem = alloc.remaining;
+    const parts: RebateLinePart[] = [], own: string[] = [];
+    let excluded = 0, inputTaxCap = 0;
+
+    if (rem.remainingTaxable <= 0 || rem.remainingInputTax <= 0) {
+      own.push(`专票 ${bill.invoiceNo}：该专票退税额度已在其他申报单用尽`);
+      own.forEach(b => blockers.add(b));
+      return {
+        bill, taxable: 0, rebate: 0, inputTaxCap: 0, taxLimited: false, excluded: 0, parts: [], blockers: own,
+        isSplit: alloc.isSplit, splitRatio: alloc.splitRatio, allocatedQuantity: alloc.allocatedQuantity, totalQuantity: alloc.totalQuantity,
+        billTotalTaxable: rem.billTotalTaxable, billTotalInputTax: rem.billTotalInputTax,
+        alreadyClaimedTaxable: rem.alreadyClaimedTaxable, alreadyClaimedInputTax: rem.alreadyClaimedInputTax,
+        remainingTaxable: rem.remainingTaxable, remainingInputTax: rem.remainingInputTax,
+      };
+    }
+
+    for (const entry of alloc.perLine) {
+      const item = entry.purchase ? items.find(it => it.lineKeys.some(k => k.split(':')[0] === entry.purchase!.lineId)) : undefined;
+      if (!item) {
+        excluded += entry.taxable + entry.excludedBySplit;
+        continue;
+      }
+      if (entry.taxable <= 0 && entry.inputTax <= 0) {
+        excluded += entry.excludedBySplit;
+        continue;
+      }
+      excluded += entry.excludedBySplit;
+      inputTaxCap += entry.inputTax;
       const hs = item.hsCode || customs.hsCode;
       const rate = exportDate ? rebateRateFor(root, hs, exportDate) : undefined;
-      if (!rate) { if (exportDate) own.push(`商品项 ${item.no}（HS ${hs}）没有适用于出口日期 ${exportDate} 的退税率，请先登记退税率版本`); return; }
+      if (!rate) {
+        if (exportDate) own.push(`商品项 ${item.no}（HS ${hs}）没有适用于出口日期 ${exportDate} 的退税率，请先登记退税率版本`);
+        continue;
+      }
       rates.set(rate.id, rate);
-      parts.push({ purchaseId: line.purchaseId, purchaseCode: line.purchaseCode, itemNo: item.no, hsCode: hs, rateId: rate.id, rate: rate.rate, taxable: major(shares[i]), rebate: 0,inputTaxShare:major(taxShares[i]) });
-    });
+      parts.push({
+        purchaseId: entry.line.purchaseId,
+        purchaseCode: entry.line.purchaseCode,
+        itemNo: item.no,
+        hsCode: hs,
+        rateId: rate.id,
+        rate: rate.rate,
+        taxable: major(entry.taxable),
+        rebate: 0,
+        inputTaxShare: major(entry.inputTax),
+      });
+    }
+
+    // 跨报关单守恒封顶：若本票拆配汇总超出该专票在其他申报扣减后的剩余计税额或进项税额，按各 part 权重精确回缩。
+    const rawPartsTaxable = parts.reduce((sum, part) => sum + mistMoneyMinor(part.taxable), 0);
+    const rawPartsInputTax = parts.reduce((sum, part) => sum + mistMoneyMinor(part.inputTaxShare || 0), 0);
+    if (parts.length && rawPartsTaxable > rem.remainingTaxable) {
+      const scaled = splitByWeight(rem.remainingTaxable, parts.map(part => mistMoneyMinor(part.taxable)));
+      parts.forEach((part, idx) => { part.taxable = major(scaled[idx]); });
+    }
+    if (parts.length && rawPartsInputTax > rem.remainingInputTax) {
+      const scaled = splitByWeight(rem.remainingInputTax, parts.map(part => mistMoneyMinor(part.inputTaxShare || 0)));
+      parts.forEach((part, idx) => { part.inputTaxShare = major(scaled[idx]); });
+      inputTaxCap = rem.remainingInputTax;
+    } else if (inputTaxCap > rem.remainingInputTax) {
+      inputTaxCap = rem.remainingInputTax;
+    }
+
     // A declaration item can include multiple purchase contracts. Calculate
     // and cap that item once, then preserve exact cents in its source split.
-    const groups=new Map<string,RebateLinePart[]>();
-    for(const part of parts){const key=part.itemNo+':'+part.rateId,group=groups.get(key)||[];group.push(part);groups.set(key,group);}
-    for(const group of groups.values()){
-      const taxable=group.reduce((sum,part)=>sum+mistMoneyMinor(part.taxable),0),cap=group.reduce((sum,part)=>sum+mistMoneyMinor(part.inputTaxShare||0),0),calculated=rebateFor(taxable,group[0].rate);
-      const allocated=splitByWeight(Math.min(calculated,cap),group.map(part=>mistMoneyMinor(part.taxable)));
-      group.forEach((part,index)=>{part.rebate=major(allocated[index]);if(calculated>cap)part.taxLimited=true;});
+    const groups = new Map<string, RebateLinePart[]>();
+    for (const part of parts) {
+      const key = part.itemNo + ':' + part.rateId;
+      const group = groups.get(key) || [];
+      group.push(part);
+      groups.set(key, group);
+    }
+    for (const group of groups.values()) {
+      const taxable = group.reduce((sum, part) => sum + mistMoneyMinor(part.taxable), 0);
+      const cap = group.reduce((sum, part) => sum + mistMoneyMinor(part.inputTaxShare || 0), 0);
+      const calculated = rebateFor(taxable, group[0].rate);
+      const allocated = splitByWeight(Math.min(calculated, cap), group.map(part => mistMoneyMinor(part.taxable)));
+      group.forEach((part, index) => {
+        part.rebate = major(allocated[index]);
+        if (calculated > cap) part.taxLimited = true;
+      });
     }
     if (!parts.length && !own.length) own.push(`${bill.invoiceNo} 的货物不在本报关单的商品项中`);
-    const split = rebateBillSplitBlocker(root, customs, bill); if (split) own.push(split);
     own.forEach(b => blockers.add(b));
-    return { bill, taxable: parts.reduce((n, p) => n + mistMoneyMinor(p.taxable), 0), rebate: parts.reduce((n, p) => n + mistMoneyMinor(p.rebate), 0),inputTaxCap,taxLimited:parts.some(p=>!!p.taxLimited), excluded, parts, blockers: own };
+    return {
+      bill,
+      taxable: parts.reduce((n, p) => n + mistMoneyMinor(p.taxable), 0),
+      rebate: parts.reduce((n, p) => n + mistMoneyMinor(p.rebate), 0),
+      inputTaxCap,
+      taxLimited: parts.some(p => !!p.taxLimited),
+      excluded,
+      parts,
+      blockers: own,
+      isSplit: alloc.isSplit,
+      splitRatio: alloc.splitRatio,
+      allocatedQuantity: alloc.allocatedQuantity,
+      totalQuantity: alloc.totalQuantity,
+      billTotalTaxable: rem.billTotalTaxable,
+      billTotalInputTax: rem.billTotalInputTax,
+      alreadyClaimedTaxable: rem.alreadyClaimedTaxable,
+      alreadyClaimedInputTax: rem.alreadyClaimedInputTax,
+      remainingTaxable: rem.remainingTaxable,
+      remainingInputTax: rem.remainingInputTax,
+    };
   });
   // 尚无专票配单（或候选专票均未命中商品项）时，仍按报关单商品项自身的 HS（回退表头 HS）解析适用退税率，避免列表误判为“缺退税率”。
   if (exportDate && !rates.size && ![...blockers].some(b => b.includes('退税率'))) {
@@ -288,6 +608,7 @@ export function applyExportRebateCommand(root: Root, command: ExportRebateComman
       const customsId = text(p.customsId, '报关单'), customs = (root.fulfillment?.customs || []).find(x => x.id === customsId) || fail('报关单不存在', 'NOT_FOUND');
       if (customs.status !== 'cleared') fail('报关单尚未海关放行，不能申报退税', 'PRECONDITION');
       const shipment = root.fulfillment.shipments.find(x => x.id === customs.shipmentId);
+      if (shipment && isDomesticShipment(root, shipment)) fail('纯内销发运不适用出口退税', 'PRECONDITION');
       if(shipment?.lines.some(line=>root.orders.find(order=>order.id===line.orderId)?.replacementSource))fail('当前不支持补发单独申报退税','PRECONDITION');
       const exportDate = rebateExportDate(root, customs); if (!exportDate) fail('出运尚未登记实际离港，取得出口日期后才能申报退税', 'PRECONDITION');
       const existing = rebateClaimForCustoms(root, customs.id); if (existing) fail(`报关单已在 ${existing.code} 中申报`, 'CONFLICT');
@@ -301,21 +622,62 @@ export function applyExportRebateCommand(root: Root, command: ExportRebateComman
         const bill = candidates.find(b => b.id === id);
         if (!bill) {
           const any = (root.payables?.bills || []).find(b => b.id === id);
-          fail(!any ? '发票不存在' : any.state !== 'open' ? `${any.invoiceNo} 已作废` : any.currency !== 'CNY' ? `${any.invoiceNo} 不是人民币发票` : mistMoneyMinor(any.taxAmount) <= 0 ? `${any.invoiceNo} 税额为零，不是可退税的增值税专用发票` : any.invoiceType!=='vat-special' ? `${any.invoiceNo} 未核对为增值税专用发票` : !any.fileIds.some(id=>root.files.some(file=>file.id===id)) ? `${any.invoiceNo} 缺少专票原件` : liveRebateClaims(root).some(cl => cl.lines.some(l => l.billId === id)) ? `${any.invoiceNo} 已被其他退税申报占用` : `${any.invoiceNo} 不属于本票出运的订单采购`, 'PRECONDITION');
+          if (!any) fail('发票不存在', 'PRECONDITION');
+          if (any.state !== 'open') fail(`${any.invoiceNo} 已作废`, 'PRECONDITION');
+          if (any.currency !== 'CNY') fail(`${any.invoiceNo} 不是人民币发票`, 'PRECONDITION');
+          if (mistMoneyMinor(any.taxAmount) <= 0) fail(`${any.invoiceNo} 税额为零，不是可退税的增值税专用发票`, 'PRECONDITION');
+          if (any.invoiceType !== 'vat-special') fail(`${any.invoiceNo} 未核对为增值税专用发票`, 'PRECONDITION');
+          if (!any.fileIds.some(fid => root.files.some(file => file.id === fid))) fail(`${any.invoiceNo} 缺少专票原件`, 'PRECONDITION');
+          const rem = rebateBillRemainingMinor(root, any, customs.id);
+          if (rem.remainingTaxable <= 0 || rem.remainingInputTax <= 0) fail(`${any.invoiceNo}：该专票退税额度已在其他申报单用尽`, 'PRECONDITION');
+          fail(`${any.invoiceNo} 不属于本票出运的订单采购`, 'PRECONDITION');
         }
         return bill;
       });
       const plan = rebatePlan(root, customs, exportDate, selected);
       if (plan.blockers.length) fail(plan.blockers[0], 'PRECONDITION');
       const rate = plan.rates[0]!;
-      const lines: RebateClaimLine[] = plan.bills.map(r => ({ billId: r.bill.id, billCode: r.bill.code, invoiceNo: r.bill.invoiceNo, supplier: r.bill.supplier, invoiceDate: r.bill.invoiceDate, taxable: major(r.taxable), rebate: major(r.rebate),
-        inputTaxCap:major(r.inputTaxCap),...(r.taxLimited?{taxLimited:true}:{}),
-        ...(byItems ? { parts: r.parts, ...(r.excluded ? { excluded: major(r.excluded) } : {}) } : {}) }));
+      const lines: RebateClaimLine[] = plan.bills.map(r => ({
+        billId: r.bill.id,
+        billCode: r.bill.code,
+        invoiceNo: r.bill.invoiceNo,
+        supplier: r.bill.supplier,
+        invoiceDate: r.bill.invoiceDate,
+        taxable: major(r.taxable),
+        rebate: major(r.rebate),
+        inputTaxCap: major(r.inputTaxCap),
+        ...(r.taxLimited ? { taxLimited: true } : {}),
+        ...(r.isSplit ? {
+          isSplit: true,
+          splitRatio: r.splitRatio,
+          allocatedQuantity: r.allocatedQuantity,
+          totalQuantity: r.totalQuantity,
+          billTotalTaxable: major(r.billTotalTaxable),
+        } : {}),
+        ...(byItems ? { parts: r.parts, ...(r.excluded ? { excluded: major(r.excluded) } : {}) } : {}),
+      }));
+      const billAllocations: RebateBillAllocation[] = plan.bills.map(r => ({
+        billId: r.bill.id,
+        billCode: r.bill.code,
+        invoiceNo: r.bill.invoiceNo,
+        taxable: major(r.taxable),
+        inputTaxCap: major(r.inputTaxCap),
+        rebate: major(r.rebate),
+        ...(r.isSplit ? { splitRatio: r.splitRatio, allocatedQuantity: r.allocatedQuantity, totalQuantity: r.totalQuantity } : {}),
+      }));
       const taxable = lines.reduce((n, l) => n + mistMoneyMinor(l.taxable), 0), expected = lines.reduce((n, l) => n + mistMoneyMinor(l.rebate), 0);
       const batchRef = text(p.batchRef, '申报批次号 / 受理回执号', true, 120);
       const id = c.id(), code = nextCode('RB', s.claims, c.now);
-      s.claims.push({ id, code, customsId: customs.id, customsCode: customs.code, declarationNo: customs.declarationNo, shipmentId: customs.shipmentId, shipmentCode: shipment?.code || '', orderIds: shipmentOrderIds(root, customs.shipmentId),
-        hsCode: byItems ? [...new Set(plan.bills.flatMap(r => r.parts.map(x => x.hsCode)))].join('、') : customs.hsCode, exportDate, rateId: rate.id, rate: byItems ? [...new Set(plan.rates.map(r => r.rate))].sort((a, b) => Number(a) - Number(b)).join('/') : rate.rate, ...(byItems ? { byItems: true, rateIds: plan.rates.map(r => r.id) } : {}), lines, taxable: major(taxable), expected: major(expected), filedAt, batchRef, fileIds: files(root, p.fileIds), note: text(p.note, '备注', false, 1000), state: 'filed', receipts: [], createdAt: c.now, actor: c.actorName });
+      s.claims.push({
+        id, code, customsId: customs.id, customsCode: customs.code, declarationNo: customs.declarationNo, shipmentId: customs.shipmentId, shipmentCode: shipment?.code || '', orderIds: shipmentOrderIds(root, customs.shipmentId),
+        hsCode: byItems ? [...new Set(plan.bills.flatMap(r => r.parts.map(x => x.hsCode)))].join('、') : customs.hsCode,
+        exportDate, rateId: rate.id,
+        rate: byItems ? [...new Set(plan.rates.map(r => r.rate))].sort((a, b) => Number(a) - Number(b)).join('/') : rate.rate,
+        ...(byItems ? { byItems: true, rateIds: plan.rates.map(r => r.id) } : {}),
+        lines, billAllocations, taxable: major(taxable), expected: major(expected),
+        filedAt, batchRef, fileIds: files(root, p.fileIds), note: text(p.note, '备注', false, 1000),
+        state: 'filed', receipts: [], createdAt: c.now, actor: c.actorName,
+      });
       event(root, c, id, `登记退税申报 ${code}：报关单 ${customs.declarationNo} · ${lines.length} 张专票 · 应退 ${major(expected).toFixed(2)} CNY（${byItems ? `按 ${plan.rates.length} 个退税率逐项计算` : rate.rate + '%'}）`);
       return { id };
     }

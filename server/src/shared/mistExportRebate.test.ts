@@ -31,17 +31,137 @@ describe('出口退税', () => {
     const claim=readRebate(f.state).claims.find(c=>c.id===id)!;expect(claim.expected).toBe(300);expect(claim.lines[0]).toMatchObject({inputTaxCap:300,taxLimited:true});
     expect(()=>f.run({type:'rebate.claim.approve',payload:{id,date:'2026-10-17',amount:1300,ref:'ADJ',reason:'超出本票进项税额'}})).toThrow(/不能超过/);
   });
-  it.each(['header','items'] as const)('专票货物另有出运时（%s）明确拒绝，不整票计入本报关单',mode=>{
-    const f=setup(),bill=f.state.payables!.bills[0],purchase=f.state.fulfillment.purchases.find(p=>p.id===bill.lines[0].purchaseId)!;
-    const shipment=f.state.fulfillment.shipments.find(s=>s.id===f.customs.shipmentId)!;
-    if(mode==='items')f.customs.items=[{no:1,hsCode:f.customs.hsCode,lineKeys:[purchase.lineId+':one']}] as any;else delete f.customs.items;
-    f.run({type:'rebate.rate.save',payload:{hsCode:f.customs.hsCode,rate:'13',effectiveFrom:'2020-01-01',basis:'文库'}});
-    expect(rebatePlan(f.state,f.customs,'2026-10-13',[bill]).blockers).toEqual([]);
-    f.state.fulfillment.shipments.push({...shipment,id:'second-batch',code:'SHP-SECOND',state:'preparing',lines:[{lineId:purchase.lineId,orderId:purchase.orderId,quantity:1,factoryConfirmedAt:''}]});
-    expect(rebatePlan(f.state,f.customs,'2026-10-13',[bill]).blockers).toEqual([expect.stringContaining('SHP-SECOND')]);
-    expect(()=>f.run({type:'rebate.claim.file',payload:{customsId:f.customs.id,billIds:[bill.id],filedAt:'2026-10-17',batchRef:'SPLIT',fileIds:['vat-original']}})).toThrow(/整票对应一张报关单/);
-    f.state.fulfillment.shipments.find(s=>s.id==='second-batch')!.state='cancelled';
-    expect(rebatePlan(f.state,f.customs,'2026-10-13',[bill]).blockers).toEqual([]);
+  it.each(['header', 'items'] as const)('一票专票按 250 + 150 两批出运拆配多张报关单（%s）：合计逐分守恒、支持跨票扣减、撤回释放与超额拦截', mode => {
+    const f = setup(), bill = f.state.payables!.bills[0], purchase = f.state.fulfillment.purchases.find(p => p.id === bill.lines[0].purchaseId)!;
+    const shipment1 = f.state.fulfillment.shipments.find(s => s.id === f.customs.shipmentId)!;
+    // 采购 400 件，专票价税合计 113,001.13 元（不含税 100,001.00 元，进项税 13,000.13 元，检验奇数分最大余数分配无 1 分误差）
+    purchase.quantity = 400;
+    shipment1.lines = [{ ...shipment1.lines[0], lineId: purchase.lineId, orderId: purchase.orderId, quantity: 250 }];
+    bill.amount = 113001.13;
+    bill.taxAmount = 13000.13;
+    bill.lines[0].amount = 113001.13;
+
+    const shipment2 = {
+      ...shipment1,
+      id: 'shp-batch-2',
+      code: 'SHP-BATCH-2',
+      state: 'departed' as const,
+      departedAt: '2026-10-14T04:00:00Z',
+      lines: [{ lineId: purchase.lineId, orderId: purchase.orderId, quantity: 150, factoryConfirmedAt: '2026-10-10' }],
+    };
+    const customs2 = {
+      ...f.customs,
+      id: 'cus-batch-2',
+      code: 'DEC-BATCH-2',
+      declarationNo: '2201202600000002',
+      shipmentId: shipment2.id,
+      status: 'cleared' as const,
+      clearedAt: '2026-10-14',
+    };
+    f.state.fulfillment.shipments.push(shipment2);
+    f.state.fulfillment.customs.push(customs2);
+
+    if (mode === 'items') {
+      f.customs.items = [{ no: 1, hsCode: f.customs.hsCode, lineKeys: [purchase.lineId + ':one'] }] as any;
+      customs2.items = [{ no: 1, hsCode: f.customs.hsCode, lineKeys: [purchase.lineId + ':two'] }] as any;
+    } else {
+      delete f.customs.items;
+      delete customs2.items;
+    }
+
+    f.run({ type: 'rebate.rate.save', payload: { hsCode: f.customs.hsCode, rate: '13', effectiveFrom: '2020-01-01', basis: '文库' } });
+
+    // 第一批：250 / 400 = 62.5%
+    const plan1 = rebatePlan(f.state, f.customs, '2026-10-13', [bill]);
+    expect(plan1.blockers).toEqual([]);
+    expect(plan1.bills[0]).toMatchObject({
+      isSplit: true,
+      allocatedQuantity: 250,
+      totalQuantity: 400,
+      billTotalTaxable: 10000100,
+      alreadyClaimedTaxable: 0,
+      remainingTaxable: 10000100,
+    });
+    expect(plan1.bills[0].splitRatio).toBeCloseTo(250 / 400, 6);
+
+    const claim1Id = f.run({ type: 'rebate.claim.file', payload: { customsId: f.customs.id, billIds: [bill.id], filedAt: '2026-10-16', batchRef: 'SPLIT-1', fileIds: ['vat-original'] } }).id;
+    const claim1 = readRebate(f.state).claims.find(c => c.id === claim1Id)!;
+    expect(claim1.billAllocations).toHaveLength(1);
+    expect(claim1.billAllocations![0]).toMatchObject({ billId: bill.id, allocatedQuantity: 250, totalQuantity: 400 });
+
+    // 第二批：同一张专票仍有余额，仍在候选列表，按 150 / 400 = 37.5% 拆配
+    expect(rebateCandidateBills(f.state, customs2).some(b => b.id === bill.id)).toBe(true);
+    const plan2 = rebatePlan(f.state, customs2, '2026-10-14', [bill]);
+    expect(plan2.blockers).toEqual([]);
+    expect(plan2.bills[0]).toMatchObject({
+      isSplit: true,
+      allocatedQuantity: 150,
+      totalQuantity: 400,
+      alreadyClaimedTaxable: plan1.bills[0].taxable,
+      remainingTaxable: 10000100 - plan1.bills[0].taxable,
+    });
+    expect(plan2.bills[0].splitRatio).toBeCloseTo(150 / 400, 6);
+    // 两批合计精确等于整票计税额与进项税上限，0 分误差
+    expect(plan1.bills[0].taxable + plan2.bills[0].taxable).toBe(10000100);
+    expect(plan1.bills[0].inputTaxCap + plan2.bills[0].inputTaxCap).toBe(1300013);
+
+    const claim2Id = f.run({ type: 'rebate.claim.file', payload: { customsId: customs2.id, billIds: [bill.id], filedAt: '2026-10-16', batchRef: 'SPLIT-2', fileIds: ['vat-original'] } }).id;
+    const claim2 = readRebate(f.state).claims.find(c => c.id === claim2Id)!;
+    expect(Math.round((claim1.taxable + claim2.taxable) * 100)).toBe(10000100);
+    expect(Math.round(((claim1.lines[0].inputTaxCap || 0) + (claim2.lines[0].inputTaxCap || 0)) * 100)).toBe(1300013);
+
+    // 额度用尽后：第三张报关单不可再用该专票申报，明确拦阻提示
+    const shipment3 = { ...shipment2, id: 'shp-batch-3', code: 'SHP-BATCH-3', lines: [{ lineId: purchase.lineId, orderId: purchase.orderId, quantity: 10, factoryConfirmedAt: '2026-10-10' }] };
+    const customs3 = { ...customs2, id: 'cus-batch-3', code: 'DEC-BATCH-3', declarationNo: '2201202600000003', shipmentId: shipment3.id };
+    f.state.fulfillment.shipments.push(shipment3);
+    f.state.fulfillment.customs.push(customs3);
+    expect(rebateCandidateBills(f.state, customs3).some(b => b.id === bill.id)).toBe(false);
+    expect(rebatePlan(f.state, customs3, '2026-10-14', [bill]).blockers[0]).toContain('该专票退税额度已在其他申报单用尽');
+    expect(() => f.run({ type: 'rebate.claim.file', payload: { customsId: customs3.id, billIds: [bill.id], filedAt: '2026-10-16', batchRef: 'SPLIT-OVER', fileIds: ['vat-original'] } })).toThrow(/该专票退税额度已在其他申报单用尽/);
+
+    // 撤回第一批申报后，其占用的额度立即释放，可重新申报
+    f.run({ type: 'rebate.claim.withdraw', payload: { id: claim1Id, reason: '核对重新申报' } });
+    // 移除第三批测试出运，恢复 250 + 150 两批状态
+    f.state.fulfillment.shipments.pop();
+    f.state.fulfillment.customs.pop();
+    expect(rebateCandidateBills(f.state, f.customs).some(b => b.id === bill.id)).toBe(true);
+    const replan1 = rebatePlan(f.state, f.customs, '2026-10-13', [bill]);
+    expect(replan1.blockers).toEqual([]);
+    expect(replan1.bills[0].alreadyClaimedTaxable).toBe(plan2.bills[0].taxable);
+    expect(replan1.bills[0].remainingTaxable).toBe(plan1.bills[0].taxable);
+    const refiledId = f.run({ type: 'rebate.claim.file', payload: { customsId: f.customs.id, billIds: [bill.id], filedAt: '2026-10-17', batchRef: 'SPLIT-1-REFILE', fileIds: ['vat-original'] } }).id;
+    expect(readRebate(f.state).claims.find(c => c.id === refiledId)!.taxable).toBe(claim1.taxable);
+  });
+
+  it('三批 100+100+100 除不尽金额拆配：最大余数法确保三批计税额与进项税额合计严格等于整票（0 分误差）', () => {
+    const f = setup(), bill = f.state.payables!.bills[0], purchase = f.state.fulfillment.purchases.find(p => p.id === bill.lines[0].purchaseId)!;
+    const s1 = f.state.fulfillment.shipments.find(s => s.id === f.customs.shipmentId)!;
+    purchase.quantity = 300;
+    s1.lines = [{ ...s1.lines[0], lineId: purchase.lineId, orderId: purchase.orderId, quantity: 100 }];
+    // 价税合计 113.00，计税 100.00（10000 分，除以 3 得 3334 + 3333 + 3333），税额 13.00（1300 分，除以 3 得 434 + 433 + 433）
+    bill.amount = 113;
+    bill.taxAmount = 13;
+    bill.lines[0].amount = 113;
+    delete f.customs.items;
+
+    const s2 = { ...s1, id: 'shp-3-2', code: 'SHP-3-2', lines: [{ lineId: purchase.lineId, orderId: purchase.orderId, quantity: 100, factoryConfirmedAt: '2026-10-10' }] };
+    const s3 = { ...s1, id: 'shp-3-3', code: 'SHP-3-3', lines: [{ lineId: purchase.lineId, orderId: purchase.orderId, quantity: 100, factoryConfirmedAt: '2026-10-10' }] };
+    const c2 = { ...f.customs, id: 'cus-3-2', code: 'DEC-3-2', declarationNo: 'D-3-2', shipmentId: s2.id };
+    const c3 = { ...f.customs, id: 'cus-3-3', code: 'DEC-3-3', declarationNo: 'D-3-3', shipmentId: s3.id };
+    f.state.fulfillment.shipments.push(s2, s3);
+    f.state.fulfillment.customs.push(c2, c3);
+    f.run({ type: 'rebate.rate.save', payload: { hsCode: f.customs.hsCode, rate: '13', effectiveFrom: '2020-01-01', basis: '文库' } });
+
+    const id1 = f.run({ type: 'rebate.claim.file', payload: { customsId: f.customs.id, billIds: [bill.id], filedAt: '2026-10-16', batchRef: 'B3-1' } }).id;
+    const id2 = f.run({ type: 'rebate.claim.file', payload: { customsId: c2.id, billIds: [bill.id], filedAt: '2026-10-16', batchRef: 'B3-2' } }).id;
+    const id3 = f.run({ type: 'rebate.claim.file', payload: { customsId: c3.id, billIds: [bill.id], filedAt: '2026-10-16', batchRef: 'B3-3' } }).id;
+    const claims = [id1, id2, id3].map(id => readRebate(f.state).claims.find(c => c.id === id)!);
+    expect(claims.map(c => Math.round(c.taxable * 100)).sort((a, b) => b - a)).toEqual([3334, 3333, 3333]);
+    expect(claims.reduce((s, c) => s + Math.round(c.taxable * 100), 0)).toBe(10000);
+    expect(claims.reduce((s, c) => s + Math.round((c.lines[0].inputTaxCap || 0) * 100), 0)).toBe(1300);
+    // 每批申报严格按 min(round(本票计税额 × 退税率), 本票进项税上限) 计，合计不超过整票进项税额 1300 分
+    expect(claims.map(c => Math.round(c.expected * 100))).toEqual([433, 433, 433]);
+    expect(claims.reduce((s, c) => s + Math.round(c.expected * 100), 0)).toBeLessThanOrEqual(1300);
   });
   it('多商品项按各自进项税额封顶，未出口行与零退税率行不能抬高其他商品的可退额度',()=>{
     const f=setup(),bill=f.state.payables!.bills[0],purchase=f.state.fulfillment.purchases.find(p=>p.id===bill.lines[0].purchaseId)!;

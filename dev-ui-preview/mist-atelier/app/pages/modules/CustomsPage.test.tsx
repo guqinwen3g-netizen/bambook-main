@@ -434,3 +434,66 @@ it('matches item-level rebate rate on the rebate checklist when no VAT invoice i
   expect(table.textContent).toContain('未申报');
   expect(table.textContent).not.toContain('缺退税率');
 });
+
+it('displays split ratio, current taxable, already claimed, and remaining amounts when a VAT invoice is split across shipments', async () => {
+  const st = store.state!, f = st.fulfillment;
+  f.shipments.push(
+    shipment('sp1', { code: 'SHP-SP-1', state: 'departed', departedAt: '2026-10-13T02:00:00Z', lines: [{ orderId: 'o', lineId: 'l', productionId: 'p', quantity: 250, factoryConfirmedAt: '2026-10-09' }] } as any),
+    shipment('sp2', { code: 'SHP-SP-2', state: 'departed', departedAt: '2026-10-14T02:00:00Z', lines: [{ orderId: 'o', lineId: 'l', productionId: 'p', quantity: 150, factoryConfirmedAt: '2026-10-09' }] } as any),
+  );
+  f.customs.push(
+    customs('sp1', 'cleared', { hsCode: '6202.1300' }),
+    customs('sp2', 'cleared', { hsCode: '6202.1300' }),
+  );
+  f.purchases.push({ id: 'po-sp', code: 'PC-SP', orderId: 'o', lineId: 'l', quantity: 400, state: 'approved' } as any);
+  st.files.push({ id: 'vat-sp', name: 'vat-sp.pdf', mimeType: 'application/pdf', size: 10, storageKey: 'test/vat-sp', createdAt: '2026-10-10T00:00:00Z' });
+  st.payables!.bills.push({
+    invoiceType: 'vat-special', id: 'b-sp', code: 'AP-SP', supplierId: 'sup', supplier: '嘉兴制衣',
+    invoiceNo: '0451999', invoiceDate: '2026-10-10', currency: 'CNY', amount: 113000, taxAmount: 13000, taxRate: '13%',
+    lines: [{ purchaseId: 'po-sp', purchaseCode: 'PC-SP', kind: 'finished', amount: 113000 }],
+    terms: [], due: '2026-11-10', dueBasis: '', fileIds: ['vat-sp'], note: '', state: 'open',
+    registeredAt: '2026-10-10T00:00:00Z', registeredBy: '财务',
+  } as any);
+  (st as any).exportRebate = {
+    rates: [{ id: 'rt-sp', code: 'RR-SP', hsCode: '6202.13', rate: '13', effectiveFrom: '2020-03-20', basis: '公告', createdAt: '2026-10-01T00:00:00Z', actor: '财务' }],
+    claims: [{
+      id: 'cl-sp1', code: 'RB-2026-001', customsId: 'cus-sp1', customsCode: 'CUS-SP1', declarationNo: 'D-sp1',
+      shipmentId: 'sp1', shipmentCode: 'SHP-SP-1', orderIds: ['o'], hsCode: '6202.1300', exportDate: '2026-10-13',
+      rateId: 'rt-sp', rate: '13', taxable: 62500, expected: 8125, filedAt: '2026-10-16', batchRef: 'B-1',
+      fileIds: [], note: '', state: 'filed', receipts: [], createdAt: '2026-10-16T00:00:00Z', actor: '财务',
+      lines: [{ billId: 'b-sp', billCode: 'AP-SP', invoiceNo: '0451999', supplier: '嘉兴制衣', invoiceDate: '2026-10-10', taxable: 62500, rebate: 8125, inputTaxCap: 8125, isSplit: true, splitRatio: 0.625, allocatedQuantity: 250, totalQuantity: 400, billTotalTaxable: 100000 }],
+      billAllocations: [{ billId: 'b-sp', billCode: 'AP-SP', invoiceNo: '0451999', taxable: 62500, inputTaxCap: 8125, rebate: 8125, splitRatio: 0.625, allocatedQuantity: 250, totalQuantity: 400 }],
+    }],
+  };
+
+  render('cus-sp2');
+  const detail = host.querySelector('[data-customs-detail="cus-sp2"]') as HTMLElement;
+  const billsTable = getByRole(detail, 'table', { name: 'CUS-SP2 可配专票' });
+  expect(billsTable.textContent).toContain('150/400 · 37.5%');
+  expect(billsTable.textContent).toContain('其他申报已用 62,500.00 CNY');
+  expect(billsTable.textContent).toContain('专票剩余 37,500.00 CNY');
+  expect(billsTable.textContent).toContain('37,500.00 CNY');
+  expect(billsTable.textContent).toContain('4,875.00 CNY');
+
+  await click(getByRole(detail, 'button', { name: '登记退税申报' }));
+  const dialog = getByRole(document.body, 'dialog');
+  expect(dialog.textContent).toContain('150/400 · 37.5%');
+  expect(dialog.textContent).toContain('其他申报已用 62,500.00 CNY');
+  expect(dialog.textContent).toContain('专票剩余 37,500.00 CNY');
+});
+
+it('excludes domestic trade shipments from pending customs, declaration list, and rebate tabs', async () => {
+  const st = store.state!, f = st.fulfillment;
+  st.orders.push({ id: 'o-dom', code: 'SO-DOM-1', type: 'garment', tradeScope: 'domestic', customerId: 'c', customer: '华东品牌', currency: 'CNY', due: '2026-11-08' } as any);
+  f.shipments.push(
+    shipment('dom-open', { code: 'SHP-DOM-OPEN', state: 'preparing', lines: [{ orderId: 'o-dom', lineId: 'l-dom', quantity: 10, factoryConfirmedAt: '2026-10-09' }] }),
+    shipment('dom-dep', { code: 'SHP-DOM-DEP', state: 'departed', departedAt: '2026-10-13T02:00:00Z', lines: [{ orderId: 'o-dom', lineId: 'l-dom', quantity: 10, factoryConfirmedAt: '2026-10-09' }] } as any),
+  );
+  f.customs.push(customs('dom-dep', 'cleared', { declarationNo: 'D-DOM-HIDDEN' }));
+  render();
+  expect(host.textContent).not.toContain('SHP-DOM-OPEN');
+  expect(host.textContent).not.toContain('D-DOM-HIDDEN');
+  await click(getByRole(host, 'tab', { name: /退税/ }));
+  expect(host.textContent).not.toContain('D-DOM-HIDDEN');
+  expect(host.textContent).not.toContain('缺退税率');
+});
