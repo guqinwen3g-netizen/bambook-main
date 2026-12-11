@@ -755,3 +755,122 @@ it('shows an inline preview error state and failure notice when a document file 
  expect(document.body.querySelector('[data-file-preview]')).toBeNull();
  expect(host.textContent).toContain('未找到可预览的单据文件');
 });
+
+it('switches to shipping plans tab, creates cross-PO plans from backlog pool, and converts a plan into shipment editor',async()=>{
+ const s=store.state!;
+ s.orders[0]={...s.orders[0],state:'生产中',governance:{status:'approved',contract:{kind:'external',poNumber:'PO-101',incoterm:'FOB 上海',preShipmentPercent:0}}} as any;
+ s.orders.push({id:'o2',code:'SO-2',type:'garment',customerId:'c',customer:'Cedar',currency:'USD',amount:200,state:'生产中',governance:{status:'approved',contract:{kind:'external',poNumber:'PO-102',incoterm:'FOB 上海',preShipmentPercent:0}}} as any);
+ (s.orderLines[0] as any).due='2027-01-10';
+ s.orderLines.push({id:'l2',orderId:'o2',name:'风衣',style:'TRENCH-1',img:'',qty:20,unit:'件',price:10,made:0,qc:0,due:'2027-01-20',note:'二批配色'} as any);
+ s.productions.push({id:'p',code:'PR-1',orderId:'o',lineId:'l',order:'SO-1',name:'大衣',factory:'华泰成衣厂',qty:10,due:'2027-01-05',pct:100,img:'',col:'done'});
+ s.fulfillment.shippingPlans=[{
+  id:'spl-1',code:'SPL-2612-001',customerId:'c',customer:'Cedar',domain:'garment',
+  targetDate:'2027-01-15',consignee:'PT. DAESE',portOfDischarge:'',mode:'sea',
+  lines:[{orderId:'o',lineId:'l',productionId:'p',quantity:6}],
+  note:'FOB 待定目的港',state:'planned',ownerId:'biz',ownerName:'经办人',
+  createdAt:'2026-12-10T00:00:00Z',updatedAt:'2026-12-10T00:00:00Z',
+ }];
+ render();
+ await click(getByRole(host,'tab',{name:/出运计划\s*1/}));
+ const planTable=getByRole(host,'table',{name:'出运计划列表'});
+ expect(planTable.textContent).toContain('SPL-2612-001');
+ expect(planTable.textContent).toContain('PT. DAESE');
+ expect(planTable.textContent).toContain('FOB 待定');
+ const poolTable=getByRole(host,'table',{name:'待发余量池'});
+ expect(poolTable.textContent).toContain('PO-101');
+ expect(poolTable.textContent).toContain('PO-102');
+
+ // 从待发余量池跨 PO 勾选两条并编入出运计划
+ await click(getByRole(poolTable,'checkbox',{name:'勾选 SO-1 COAT-1'}));
+ await click(getByRole(poolTable,'checkbox',{name:'勾选 SO-2 TRENCH-1'}));
+ await click(getByRole(host,'button',{name:'编入出运计划',exact:true}));
+ const planDialog=getByRole(document.body,'dialog',{name:'新建出运计划'});
+ typeInto(getByRole(planDialog,'textbox',{name:'拟发收货方 / 指定成衣厂'}) as HTMLInputElement,'SWISS GARMENTS');
+ await click(getByRole(planDialog,'button',{name:'保存计划',exact:true}));
+ expect(store.run).toHaveBeenCalledWith({
+  type:'fulfillment.shippingPlans.save',
+  payload:expect.objectContaining({
+   consignee:'SWISS GARMENTS',
+   lines:[
+    expect.objectContaining({orderId:'o',lineId:'l',productionId:'p',quantity:4}),
+    expect.objectContaining({orderId:'o2',lineId:'l2',quantity:20}),
+   ],
+  }),
+ });
+
+ // 点击转正式出运办理，带入预填草稿与条目交期辨识，并支持在 consigneePerShipment 下自定义本票收货方提交
+ s.fulfillment.shippingTerms.push({orderId:'o',consignee:'Cedar HQ',consigneePerShipment:true,partialAllowed:true,mode:'sea',confirmedAt:'2026-10-12',evidence:'主合同允许每票指定收货方'});
+ render();
+ await click(getByRole(host,'tab',{name:/出运计划\s*1/}));
+ await click(getByRole(getByRole(host,'table',{name:'出运计划列表'}),'button',{name:'转正式出运办理',exact:true}));
+ const srcSelect=getByRole(host,'combobox',{name:'来源条目 1'}) as HTMLSelectElement;
+ expect(srcSelect.value).toBe('production:p');
+ expect([...srcSelect.options].find(opt=>opt.value==='production:p')?.textContent).toContain('交期 2027-01-10');
+ await click(getByRole(host,'button',{name:'下一步'}));
+ const consigneeInput=getByRole(host,'textbox',{name:'收货方（Consignee）'}) as HTMLInputElement;
+ expect(consigneeInput.value).toBe('PT. DAESE');
+ typeInto(consigneeInput,'SWISS GARMENTS');
+ act(()=>fireEvent.change(getByRole(host,'combobox',{name:'目的港'}),{target:{value:'__custom__'}}));
+ typeInto(getByRole(host,'textbox',{name:'目的港（手动填写）'}) as HTMLInputElement,'Alexandria');
+ await click(getByRole(host,'button',{name:'下一步'}));
+ for(const label of ['拟发范围确认','收货与贸易条款确认','收款条件核对'])await click(getByRole(host,'checkbox',{name:label}));
+ await click(getByRole(host,'button',{name:'提交后勤'}));
+ expect(store.run).toHaveBeenLastCalledWith(
+  {type:'fulfillment.shipments.save',payload:expect.objectContaining({shippingPlanId:'spl-1',consignee:'SWISS GARMENTS',portOfDischarge:'Alexandria'})},
+  {expectedRevision:0},
+ );
+});
+
+it('supports consigneePerShipment checkbox in terms and custom consignee in shipment editor, plus customer/factory filters and CI externalRef',async()=>{
+ const s=store.state!;
+ s.orders.push({id:'o2',code:'SO-2',type:'garment',customerId:'c2',customer:'Nordic',currency:'USD',amount:200} as any);
+ s.orderLines.push({id:'l2',orderId:'o2',name:'夹克',style:'JK-1',img:'',qty:15,unit:'件',price:10,made:15,qc:15});
+ s.productions.push(
+  {id:'p',code:'PR-1',orderId:'o',lineId:'l',order:'SO-1',name:'大衣',factory:'华泰成衣厂',qty:10,due:'2026-11-01',pct:100,img:'',col:'done'},
+  {id:'p2',code:'PR-2',orderId:'o2',lineId:'l2',order:'SO-2',name:'夹克',factory:'宏远成衣厂',qty:15,due:'2026-11-01',pct:100,img:'',col:'done'},
+ );
+ s.fulfillment.shipments.push(
+  shipment('s1',{customerId:'c',customer:'Cedar',lines:[{orderId:'o',lineId:'l',productionId:'p',quantity:10,factoryConfirmedAt:'2026-10-09'}]}),
+  shipment('s2',{customerId:'c2',customer:'Nordic',lines:[{orderId:'o2',lineId:'l2',productionId:'p2',quantity:15,factoryConfirmedAt:'2026-10-09'}]}),
+ );
+ render();
+ const table=()=>getByRole(host,'table',{name:'出运列表'});
+ expect(table().textContent).toContain('S1');expect(table().textContent).toContain('S2');
+ // 工厂筛选
+ await click(getByRole(host,'button',{name:/工厂/}));
+ await click(getByRole(document.body,'menuitemradio',{name:'宏远成衣厂'}));
+ expect(table().textContent).not.toContain('S1');expect(table().textContent).toContain('S2');
+ // 清除筛选后测试客户筛选
+ await click(getByRole(host,'button',{name:/工厂/}));
+ await click(getByRole(document.body,'menuitemradio',{name:'全部工厂'}));
+ await click(getByRole(host,'button',{name:/客户/}));
+ await click(getByRole(document.body,'menuitemradio',{name:'Cedar'}));
+ expect(table().textContent).toContain('S1');expect(table().textContent).not.toContain('S2');
+
+ // 核对合同收货条款支持勾选 consigneePerShipment
+ await click(getByRole(host,'button',{name:'核对合同收货条款'}));
+ act(()=>fireEvent.change(getByRole(host,'combobox',{name:'来源订单'}),{target:{value:'o'}}));
+ act(()=>fireEvent.change(getByRole(host,'combobox',{name:'分批条款'}),{target:{value:'allowed'}}));
+ typeInto(getByRole(host,'textbox',{name:'合同收货方'}) as HTMLInputElement,'Cedar HQ');
+ await click(getByRole(host,'checkbox',{name:'允许每票出运单独指定收货方（如指定成衣厂）'}));
+ typeInto(getByRole(host,'textbox',{name:'合同 / 信用证依据'}) as HTMLTextAreaElement,'主合同允许每票指定成衣厂');
+ await click(getByRole(host,'button',{name:'下一步'}));
+ await click(getByRole(host,'button',{name:'确认保存'}));
+ expect(store.run).toHaveBeenCalledWith({
+  type:'fulfillment.shipments.sourceTerms',
+  payload:expect.objectContaining({orderId:'o',consignee:'Cedar HQ',consigneePerShipment:true,partialAllowed:true}),
+ },{expectedRevision:0});
+
+ // 编辑草稿 CI 外部/自编发票号
+ s.fulfillment.documents.push(doc('ci-draft','s1','CI','draft'));
+ render('s1');
+ const detail=host.querySelector('[data-shipment-detail="s1"]') as HTMLElement;
+ await click(getByRole(detail,'button',{name:'外部号',exact:true}));
+ const extDialog=getByRole(document.body,'dialog',{name:/编辑外部\/自编发票号/});
+ typeInto(getByRole(extDialog,'textbox',{name:'外部/自编发票号'}) as HTMLInputElement,'PRLS2612005');
+ await click(getByRole(extDialog,'button',{name:'保存',exact:true}));
+ expect(store.run).toHaveBeenLastCalledWith({
+  type:'fulfillment.documents.save',
+  payload:expect.objectContaining({id:'ci-draft',type:'CI',externalRef:'PRLS2612005'}),
+ });
+});

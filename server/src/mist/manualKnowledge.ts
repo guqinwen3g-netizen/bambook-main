@@ -277,6 +277,42 @@ const BUILTIN_GUIDES: GuideEntry[] = [
       '2. 与「审批与放行」同源门禁：原地审批条与统一审批中心共用同一套审批资格、禁止自审、金额分档与签名留痕规则，不会绕过任何风控门禁。\n' +
       '3. 7 类合同/资金全手写签字要求不变：销售订单、采购/加工合同及合同变更、应付票据、供应商付款申请、供应商预付申请、出口退税核准、库存批次盘点差异共 7 类单据批准时均须本人手写签字留存，不能跳过签字直接放行。',
   },
+  {
+    id: 'builtin:shipping-plans',
+    title: '出运计划：待发余量池、跨多 PO 排期与一键转正式出运（SHP-*）',
+    module: '货运管理 / 出运计划',
+    source: '内置手册 · 出运计划与排期',
+    views: ['shipments', 'crm', 'production-board', 'orders/detail'],
+    keywords: '出运计划 发货计划 待发余量池 跨多PO 多PO 在产排期 FOB 目的港 暂空 按客户筛选 按工厂筛选 一键转正式出运 SHP 取消释放 shippingPlans shipping_plan fulfillment.shippingPlans.save fulfillment.shippingPlans.cancel',
+    content:
+      '1. 待发余量池与提前排期：进入「货运管理 → 出运计划」（也可从客户 360 或生产分支详情点击「出运计划 / 查看出运计划」直达），系统按客户与工厂维度汇总所有未出清订单条目的待发余量池。大货尚在生产阶段即可提前编排发货计划，支持跨同一客户的多个 PO 合并编排，且 FOB 贸易术语下目的港可暂空，支持按客户、工厂与业务域快速筛选。\n' +
+      '2. 一键转正式出运与取消自动释放：计划就绪后点击「转正式出运」即可一键生成正式出运单（SHP-*）并带入排期明细；若计划变更取消，占用的待发余量会自动释放回余量池，不锁死订单。\n' +
+      '3. 自动化与外部 MCP 接口：创建或更新出运计划对应命令 `fulfillment.shippingPlans.save`，取消计划对应命令 `fulfillment.shippingPlans.cancel`；外部 MCP 与小竹可通过只读对象 `shipping_plan` 查询当前出运计划与排期明细。',
+  },
+  {
+    id: 'builtin:multi-due-consignee-batch-drafts',
+    title: '订单条目多交期、下单日、多收货方、外部发票号与安全草稿批量确认',
+    module: '订单管理 / 多交期与批量草稿确认',
+    source: '内置手册 · 多交期与批量草稿',
+    views: ['orders', 'orders/detail', 'approvals', 'invoices', 'payment-vouchers', 'assistant'],
+    keywords: '条目交期 多交期 独立交期 orderDate 下单日期 下单日 line.due line.note 条目备注 面料溢短装 快选 多收货方 consigneePerShipment 每票单独指定收货方 外部发票号 externalRef CI 外部参考号 批量确认草稿 批量确认 安全草稿 提议',
+    content:
+      '1. 下单日、条目独立交期与面料溢短装快选：销售订单支持记录客户「下单日期（orderDate）」，并支持为每条订单明细独立设置「条目交期（due）」与「条目备注（note）」（生产进度分支详情会同步提示客户条目交期与备注，风险引擎按最早未出清条目交期判定临近与逾期）；面料订单提供常用溢短装比例快选。\n' +
+      '2. 每票单独指定收货方与外部发票号：订单合同条款支持勾选「允许每票单独指定收货方（consigneePerShipment）」，满足同一合同分票发往不同收货方的场景；商业发票（CI）支持记录自编/外部参考号（externalRef，如 PRLS2612005），在「发票管理」与「财务管理」应收列表及待核销候选列表均可直接按外部发票号检索与展示。\n' +
+      '3. 安全草稿提议一键批量确认：由小竹或外部 Agent 提交的多条安全草稿类提议（如批量建草稿、更新排期草案等），可在「审批与放行」或小竹待确认列表中勾选并一键批量确认执行；涉及合同签署、资金放行等高风险动作仍须逐条核对或手写签字。',
+  },
+  {
+    id: 'builtin:fabric-costing-engine',
+    title: '面料工艺核价、租户私密标准配置与小竹算价工具',
+    module: '定价与利润 / 面料工艺核价',
+    source: '内置手册 · 面料工艺核价',
+    views: ['pricing', 'quotations', 'assistant'],
+    keywords: '面料工艺核价 面料核价 工艺核价 核价标准 原料参考单价 用毛率 纱支 颜色数 起订米数 阶梯工费 克重阶梯 边字 特种纤维 混纺加价 后整理 复合 偏差比价 bambook_fabric_cost_calc',
+    content:
+      '1. 租户私密配置与权限隔离：常用原料参考单价表（含税 CNY/kg）与供应商面料核价标准表（按工厂/版本维护颜色×米数二维阶梯、特种纤维单独用毛率、纱支×主纤维占比基础工费矩阵、克重阶梯与超重复核、边字/系列、特种纤维混纺就高一档加价及固定/百分比/其它特殊后整理）全部独立保存在本公司私有空间中，跨租户完全隔离；仅具定价管理权限（pricing:admin）可维护标准，无定价读权限（pricing:read）的岗位不可读取。\n' +
+      '2. 核算公式与报价联动：在「定价与利润 → 面料工艺核价」按公式「含税出厂价 = (米克重/1000) × Σ(纤维占比 × 原料含税单价 × 对应原料用毛率) + 核定总工费（含百分比后整理）」确定性算价，并可填入供应商实报价做偏差比价；结果可保存核价快照并一键带入「退税外币定价试算」再回填报价单。报价内部详情仅向具备 pricing:read 的成员折叠展示核价依据，对外 PDF 报价单严格隔离绝不泄露任何内部核价明细。\n' +
+      '3. 小竹与外部 MCP 确定性算价：支持调用只读工具 bambook_fabric_cost_calc，在服务端读取当前公司私有标准表与原料价实时完成计算并返回拆解与复核标记。',
+  },
 ];
 
 let cachedEntries: GuideEntry[] | null = null;
@@ -368,7 +404,7 @@ function extractTerms(text: string): string[] {
   return [...terms];
 }
 
-const GUIDE_INTENT_RE = /(怎么|如何|在哪|哪里|去哪|按钮|灰色|禁用|为什么不能|无法点击|操作|步骤|流程|教程|手册|设置|配置|怎么弄|看不到|找不到|缺什么|门禁|报错|卡住|下一步怎么做|核对票种|退税|结汇|结账|码单|直采|委外|专票|发料|点收|追偿|索赔扣款|自动收件|接入邮箱|小组隐私|防撞单|订单变更|报价版本|内销|国内发票|DVI|拆配|确认邮件|银行信息|变更原因|单据抬头|船样|数量口径|原地签发|原地审批|手写审批条|一键建报关|按到期日|自动卸任|how to|how do i|where is|guide|tutorial|manual|button|disabled)/i;
+const GUIDE_INTENT_RE = /(怎么|如何|在哪|哪里|去哪|按钮|灰色|禁用|为什么不能|无法点击|操作|步骤|流程|教程|手册|设置|配置|怎么弄|看不到|找不到|缺什么|门禁|报错|卡住|下一步怎么做|核对票种|退税|结汇|结账|码单|直采|委外|专票|发料|点收|追偿|索赔扣款|自动收件|接入邮箱|小组隐私|防撞单|订单变更|报价版本|内销|国内发票|DVI|拆配|确认邮件|银行信息|变更原因|单据抬头|船样|数量口径|原地签发|原地审批|手写审批条|一键建报关|按到期日|自动卸任|出运计划|发货计划|条目交期|下单日期|多收货方|批量确认草稿|外部发票号|面料核价|工艺核价|核价标准|用毛率|原料单价|偏差比价|how to|how do i|where is|guide|tutorial|manual|button|disabled)/i;
 
 export function needsSoftwareGuide(message: string, currentView?: string): boolean {
   if (GUIDE_INTENT_RE.test(message)) return true;

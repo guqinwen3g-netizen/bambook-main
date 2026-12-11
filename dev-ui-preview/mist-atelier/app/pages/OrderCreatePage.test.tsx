@@ -199,3 +199,64 @@ it('allows linking synced real customer confirmation emails, filters out example
  await act(async()=>getByRole(host,'button',{name:'创建订单草稿'}).click());
  expect(store.state!.orders[0].governance?.contract.confirmationEmailIds).toEqual(['mail-customer-po']);
 });
+
+it('captures historical orderDate, per-line due/note and fabric tolerance quick chips', async () => {
+  const typeSelect = getByRole(host, 'combobox', { name: '订单类型' }) as HTMLSelectElement;
+  act(() => { typeSelect.value = 'fabric'; typeSelect.dispatchEvent(new Event('change', { bubbles: true })); });
+  input('季节 / 批次', 'AW26');
+  input('下单日期', '2026-07-15');
+  await next();
+
+  input('品名', '斜纹面料A'); input('款号 / 品号', 'FAB-A'); input('数量', '500'); input('单价 USD', '4.2');
+  input('条目交期', '2026-08-20');
+  input('条目备注 / 客户行号', 'PO Line 10 · 发越南');
+
+  await act(async () => getByRole(host, 'button', { name: '添加条目' }).click());
+  const byLabel = (label: string) => getAllByLabelText(host, new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\*?$`)) as HTMLInputElement[];
+  for (const [label, value] of [
+    ['品名', '平纹面料B'],
+    ['款号 / 品号', 'FAB-B'],
+    ['数量', '300'],
+    ['单价 USD', '3.5'],
+    ['条目交期', '2026-09-15'],
+    ['条目备注 / 客户行号', 'PO Line 20 · 发孟加拉'],
+  ]) {
+    const node = byLabel(label)[1];
+    act(() => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(node, value); node.dispatchEvent(new Event('input', { bubbles: true })); });
+  }
+
+  await next();
+  input('交期', '2026-09-30');
+  input('出运前累计收款（%）', '0');
+
+  // 外部面料订单提供溢短装快选芯片，点击一键填入且仍可手改
+  await act(async () => getByRole(host, 'button', { name: '±3%' }).click());
+  expect((getByLabelText(host, '溢装上限 %') as HTMLInputElement).value).toBe('3');
+  expect((getByLabelText(host, '短装下限 %') as HTMLInputElement).value).toBe('3');
+  await act(async () => getByRole(host, 'button', { name: '±5%' }).click());
+  expect((getByLabelText(host, '溢装上限 %') as HTMLInputElement).value).toBe('5');
+  expect((getByLabelText(host, '短装下限 %') as HTMLInputElement).value).toBe('5');
+  await act(async () => getByRole(host, 'button', { name: '不溢装 0%' }).click());
+  expect((getByLabelText(host, '溢装上限 %') as HTMLInputElement).value).toBe('0');
+  expect((getByLabelText(host, '短装下限 %') as HTMLInputElement).value).toBe('0');
+  input('溢装上限 %', '4');
+  expect((getByLabelText(host, '溢装上限 %') as HTMLInputElement).value).toBe('4');
+
+  await next();
+  await next();
+  expect(amount('下单日期')).toBe('2026-07-15');
+  expect(amount('交期')).toBe('2026-08-20 ~ 2026-09-15');
+  expect(host.textContent).toContain('PO Line 10 · 发越南');
+
+  await act(async () => getByRole(host, 'button', { name: '创建订单草稿' }).click());
+  expect(store.state!.orders[0].orderDate).toBe('2026-07-15');
+  expect(store.state!.orders[0].governance?.contract).toMatchObject({ overPercent: 4, shortPercent: 0 });
+  expect(store.state!.orderLines[0]).toMatchObject({ due: '2026-08-20', note: 'PO Line 10 · 发越南' });
+  expect(store.state!.orderLines[1]).toMatchObject({ due: '2026-09-15', note: 'PO Line 20 · 发孟加拉' });
+});
+
+it('hides fabric tolerance quick chips on garment orders', async () => {
+  await enterLine('10', '20');
+  await next();
+  expect(host.querySelector('[aria-label="面料溢短装快选"]')).toBeNull();
+});

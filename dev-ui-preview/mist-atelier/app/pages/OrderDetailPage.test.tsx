@@ -863,3 +863,60 @@ it('submits external order approval using only a synced confirmation email and d
  const snapshotDialog=getByRole(document.body,'dialog',{name:'主单审批提交快照'});
  expect(snapshotDialog.textContent).toContain('Order Confirmation PO-MAIL-1');
 });
+
+it('renders orderDate, multi-due summary, per-line due/note and supports editing line due and note', async () => {
+ const ctx = { ...context, authority: { supplier: {}, orderReviewerIds: { garment: ['leader'], fabric: ['leader'] } } };
+ store.run.mockImplementation(async (command: any) => {
+  const next = applyMistCommand(store.state!, command, ctx);
+  store.state = next.state;
+  store.workspace = { ...store.workspace, revision: store.workspace.revision + 1 };
+  return { requestId: 'line-due-edit', revision: store.workspace.revision, result: next.result };
+ });
+ const order = store.state!.orders[0];
+ order.orderDate = '2026-07-15';
+ store.state!.orderLines[0].due = '2026-09-20';
+ store.state!.orderLines[0].note = '客户行号 #1 · 先走海运';
+ store.state!.orderLines.push({
+  ...store.state!.orderLines[0],
+  id: 'line-second',
+  name: '第二批次外套',
+  style: 'ROUND-02',
+  due: '2026-11-15',
+  note: '客户行号 #2 · 补货',
+ });
+ render();
+
+ // 摘要事实栏展示下单日期与多交期汇总区间
+ expect(getByText(host, '下单日期', { selector: 'small' }).parentElement?.textContent).toContain('2026-07-15');
+ expect(getByText(host, '交期', { selector: 'small' }).parentElement?.textContent).toContain('2026-09-20 ~ 2026-11-15');
+
+ // 明细表展示条目独立交期与备注
+ const firstRow = getByRole(host, 'row', { name: /精确金额条目/ });
+ expect(firstRow.textContent).toContain('2026-09-20');
+ expect(firstRow.textContent).toContain('客户行号 #1 · 先走海运');
+
+ // 打开条目抽屉并编辑条目交期与备注
+ await act(async () => firstRow.click());
+ const drawer = getByRole(document.body, 'dialog', { name: '精确金额条目' });
+ expect(drawer.textContent).toContain('2026-09-20');
+ expect(drawer.textContent).toContain('客户行号 #1 · 先走海运');
+
+ await act(async () => getByRole(drawer, 'button', { name: '编辑条目' }).click());
+ const editor = getByRole(document.body, 'dialog', { name: '编辑订单条目' });
+ const dueInput = getByLabelText(editor, '条目交期') as HTMLInputElement;
+ const noteInput = getByLabelText(editor, '条目备注 / 客户行号') as HTMLInputElement;
+ expect(dueInput.value).toBe('2026-09-20');
+ expect(noteInput.value).toBe('客户行号 #1 · 先走海运');
+
+ act(() => {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(dueInput, '2026-10-01');
+  dueInput.dispatchEvent(new Event('input', { bubbles: true }));
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(noteInput, '客户行号 #1 · 改走空运');
+  noteInput.dispatchEvent(new Event('input', { bubbles: true }));
+ });
+ await act(async () => getByRole(editor, 'button', { name: '保存条目' }).click());
+ render();
+
+ expect(store.state!.orderLines[0]).toMatchObject({ due: '2026-10-01', note: '客户行号 #1 · 改走空运' });
+ expect(getByText(host, '交期', { selector: 'small' }).parentElement?.textContent).toContain('2026-10-01 ~ 2026-11-15');
+});

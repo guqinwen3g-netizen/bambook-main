@@ -15,6 +15,7 @@ const session=vi.hoisted(()=>({id:'buyer',denied:new Set<string>(),deniedViews:n
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store}));
 vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:session.id,displayName:'经办人'},sessionKey:'s',hasPermission:(p:string)=>!session.denied.has(p),canAccessView:(v:string)=>!session.deniedViews.has(v)}); return { useMistSession, useOptionalMistSession: useMistSession }; });
 import {ProcurementPage,factoryDueFor,isDomesticSupplier} from './ProcurementPage';
+import {BatchPurchaseEditor} from './BatchPurchaseEditor';
 import { SIGNED, signPads } from '../../runtime/signTestUtils';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
 let host:HTMLElement,root:Root;const go=vi.fn();
@@ -786,4 +787,36 @@ it('keeps attachment additions available on a rejected purchase that can be revi
 it('does not rewrite a purchase when a recovered file is already associated',async()=>{
  draftConcurrencyFixture();store.state!.fulfillment.purchases[0].fileIds=['same-upload'];store.uploadFile.mockResolvedValue({id:'same-upload',name:'same.txt',mimeType:'text/plain',size:3,storageKey:'workspace/same-upload',createdAt:''});
  render('draft-race');await startRecordUpload(new File(['new'],'same.txt',{type:'text/plain'}));expect(store.run).not.toHaveBeenCalled();expect(queryByRole(host,'button',{name:'重试关联已上传附件',exact:true})).toBeNull();
+});
+
+it('displays line due date and short note for same-PO same-style source lines in both single and batch purchase editors',async()=>{
+ const state=createMistState({id:()=>'id',now:'2026-12-01T00:00:00Z',actorId:'buyer',actorName:'经办人'},'empty');
+ state.customers.push({id:'c1',code:'C1',name:'Acme',tier:'A',country:'US',currency:'USD',creditLimit:10000,paymentTerms:'T/T 30',ownerId:'buyer',owner:'经办人',status:'active'} as any);
+ state.market.suppliers.push({id:'s1',code:'S1',name:'青禾制衣',kind:'garment',country:'CN',currency:'CNY',status:'active',paymentTerms:'月结30天'} as any);
+ state.orders.push({id:'o1',code:'144749',type:'garment',customerId:'c1',customer:'Acme',season:'SS27',lines:2,qty:400,amount:4000,currency:'USD',due:'2027-01-15',progress:0,state:'待排产',tone:'accent',owner:'经办人',ownerId:'buyer',checklist:[],handoffAt:null,createdAt:'2026-12-01T00:00:00Z',updatedAt:'2026-12-01T00:00:00Z'} as any);
+ (state.orderLines as any[]).push(
+  {id:'l1',orderId:'o1',name:'针织上衣',style:'RD7302/PCHR',img:'',qty:200,unit:'件',price:10,made:0,qc:0,fulfillmentMode:'full_package',due:'2027-01-15',note:'第一批美东仓'},
+  {id:'l2',orderId:'o1',name:'针织上衣',style:'RD7302/PCHR',img:'',qty:200,unit:'件',price:10,made:0,qc:0,fulfillmentMode:'full_package',due:'2027-02-20',note:'第二批美西仓加急发货安排备注超长测试截断效果检查多余字符'},
+ );
+ store.state=state;store.workspace={id:'ws',revision:3};
+ render();
+ await click(getAllByRole(host,'button',{name:'新建采购订单',exact:true})[0]);
+ const source=getByRole(host,'combobox',{name:'来源条目'}) as HTMLSelectElement;
+ const labels=[...source.options].map(o=>o.textContent||'');
+ expect(labels.find(t=>t.includes('2027-01-15'))).toContain('交期 2027-01-15 · 第一批美东仓');
+ expect(labels.find(t=>t.includes('2027-02-20'))).toContain('交期 2027-02-20 · 第二批美西仓加急发货安排备注超长测试截断效果检查…');
+
+ // 合并采购建单勾选列表同样透出交期与简短备注
+ act(()=>root.render(
+  <MistRoot>
+   <ToastProvider>
+    <BatchPurchaseEditor state={state} domain="garment" entry="purchase" day="2026-12-01" run={vi.fn(async()=>({result:{}}))} onCancel={vi.fn()} onCreated={vi.fn()} />
+   </ToastProvider>
+  </MistRoot>,
+ ));
+ const identities=[...host.querySelectorAll('[data-line-identity]')].map(el=>el.textContent||'');
+ expect(identities).toEqual([
+  '交期 2027-01-15 · 第一批美东仓',
+  '交期 2027-02-20 · 第二批美西仓加急发货安排备注超长测试截断效果检查…',
+ ]);
 });

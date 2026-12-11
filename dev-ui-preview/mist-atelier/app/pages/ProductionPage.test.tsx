@@ -353,3 +353,27 @@ it('hides quick sample registration without products:write and keeps inline QC d
  expect(within(dialog).queryByRole('button',{name:'记录客户确认',exact:true})).toBeNull();
  expect(within(dialog).queryByRole('button',{name:'业务确认继续',exact:true})).toBeNull();
 });
+
+it('displays line independent due and note in production drawer and navigates to shipping plans with shipments:read',async()=>{
+ const state=bridge.state!,branch=state.productions[0];
+ const line=state.orderLines.find(l=>l.id===branch.lineId)! as any;
+ line.due='2028-02-01';
+ line.note='需优先加急出首批，采用环保纸箱';
+ await mount({view:'production-board',productionId:branch.id});
+ const drawer=getByRole(document.body,'dialog',{name:'PROD-A',exact:true});
+ expect(drawer.textContent).toContain('客户条目交期');
+ expect(drawer.textContent).toContain('2028-02-01');
+ expect(drawer.textContent).toContain('条目备注');
+ expect(drawer.textContent).toContain('需优先加急出首批，采用环保纸箱');
+ await act(async()=>within(drawer).getByRole('button',{name:'查看出运计划',exact:true}).click());
+ expect(go).toHaveBeenCalledWith('shipments',undefined,{section:'plans',customerId:'customer-a'});
+
+ // 当条目交期等于表头交期且无备注时隐藏，且无 shipments:read 时隐藏出运计划入口
+ line.due=state.orders[0].due;
+ line.note='';
+ bridge.denied=new Set(['shipments:read']);
+ await act(async()=>root!.render(<React.StrictMode><MistRoot><ToastProvider><Nav.Provider value={{route:{view:'production-board',productionId:branch.id},go,theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><ProductionPage/></Nav.Provider></ToastProvider></MistRoot></React.StrictMode>));
+ expect(drawer.textContent).not.toContain('客户条目交期');
+ expect(drawer.textContent).not.toContain('条目备注');
+ expect(within(drawer).queryByRole('button',{name:'查看出运计划',exact:true})).toBeNull();
+});

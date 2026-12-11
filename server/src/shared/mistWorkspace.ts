@@ -50,7 +50,7 @@ import {assertOrderLineSource,type OrderLineSource} from './mistOrderSource';
 import {lineQuantityFromBreakdown,type OrderLineBreakdown} from './mistOrderBreakdown';
 import {isLineClosed} from './mistOrderClosure';
 import {quotationContract} from './mistTradeTerms';
-import {normalizeOrderLineNameEn,createOrderGovernance,assertOrderConfirmationEmails,applyOrderGovernanceCommand,orderGovernancePermission,getOrderGovernanceReviews,assertOrderApproved,assertOrderWritable,assertOrderNotTerminated,type OrderGovernanceFields,type OrderGovernanceCommand,type OrderGovernanceInput} from './mistOrderGovernance';
+import {normalizeOrderLineNameEn,normalizeOptionalOrderDate,normalizeOrderLineNote,createOrderGovernance,assertOrderConfirmationEmails,applyOrderGovernanceCommand,orderGovernancePermission,getOrderGovernanceReviews,assertOrderApproved,assertOrderWritable,assertOrderNotTerminated,type OrderGovernanceFields,type OrderGovernanceCommand,type OrderGovernanceInput} from './mistOrderGovernance';
 import {createOrderFundingState,applyOrderFundingCommand,orderFundingCommandPermission,assertOrderDepositCovered,assertOrderFundingIntegrity,assertOrderFundingAfterInvoiceRemoval,advanceBalances,type OrderFundingState,type OrderFundingCommand} from './mistOrderFunding';
 import {applyAgentProposalCommand,agentProposalCommandPermission,type AgentProposal,type AgentProposalCommand} from './mistAgentProposals';
 import type { AgentTaskCommand } from './mistAgentTasks';
@@ -88,6 +88,8 @@ import {
   mistInvoiceWriteoffMinor,
   MIST_LOGISTICS_DUTY,
   mistOrderOwnerIds,
+  effectiveOrderLineDue,
+  orderDueSummary,
   mistPaymentReverseBlock,
 } from './mistWorkspacePure';
 export {
@@ -111,6 +113,8 @@ export {
   mistInvoiceWriteoffMinor,
   MIST_LOGISTICS_DUTY,
   mistOrderOwnerIds,
+  effectiveOrderLineDue,
+  orderDueSummary,
   mistPaymentReverseBlock,
 } from './mistWorkspacePure';
 import {createPayablesState,applyPayablesCommand,payablesCommandPermission,getPayableReviews,type PayablesState,type PayablesCommand} from './mistPayables';
@@ -233,11 +237,13 @@ export type MistDev = {
 export type MistFabricCandidate = { id: string; supplierId: string; supplier: string; productId?: string; article: string; price: string; currency: string; moq: string; leadDays: string; note: string };
 export type MistFabric = { id: string; code: string; name: string; owner: string; ownerId: string; due: string; state: string; tone: MistTone; sub: string; request: string; answer: string; confirmed: boolean; fileIds: string[];
   candidates?: MistFabricCandidate[]; chosenCandidateId?: string; cancelled?: { reason: string; at: string; actor: string } };
-export type MistOrderLine = GarmentFulfillmentFields & { id: string; orderId: string; name: string; nameEn?: string; style: string; img: MistImage; qty: number; unit: string; price: number; made: number; qc: number; sampleGate?: OrderLineSampleGate };
+export type MistOrderLine = GarmentFulfillmentFields & { id: string; orderId: string; name: string; nameEn?: string; style: string; img: MistImage; qty: number; unit: string; price: number; made: number; qc: number; /** 条目独立客户交期（YYYY-MM-DD）；为空时继承表头 order.due。 */ due?: string; /** 条目备注 / 客户行号 / 参考去向（选填，最多 300 字）。 */ note?: string; sampleGate?: OrderLineSampleGate };
 export type MistChecklistItem = { id: string; label: string; done: boolean; note: string; actor?: string; at?: string };
 export type MistOrder = {
   /** 贸易范围：缺省一律视为出口（'export'）；'domestic' 为纯内销轻路径。 */
   tradeScope?: 'export' | 'domestic';
+  /** 客户 PO 下单日期（YYYY-MM-DD，选填）。 */
+  orderDate?: string;
   /** Supporting originals, separate from the approved commercial contract snapshot. */
   fileIds?: string[];
   replacementSource?:ClaimReplacementSource;
@@ -290,6 +296,8 @@ export function mistFxLocalMinor(amountMinor: number, rate: string): number {
   return Number(out);
 }
 export type MistInvoice = { id: string; code: string; orderId: string; order: string; customer: string; due: string; amount: number; open: number; currency: string;
+  /** 外部/自编商业发票号（选填，供多套单据/外销商业发票对照）。 */
+  externalRef?: string;
   receivableDueCondition?:ReceivableDueCondition;
   /** Response-only minimum source for invoice readers; never grants shipment or POD-file access. */
   receivableDueSource?:{sourceCurrent:boolean;shipmentId?:string;deliveryAt?:string};
@@ -411,7 +419,7 @@ export type MistState = {
   /** 电子公章与用印记录（见 mistSeals）。 */
   seals?:MistSeal[]; sealUses?:MistSealUse[];
 };
-export type MistOrderInput = { type: 'garment' | 'fabric'; tradeScope?: 'export' | 'domestic'; customerId: string; season: string; currency: string; due: string; ownerId: string; governance?:OrderGovernanceInput; lines: Array<Omit<MistOrderLine, 'id' | 'orderId' | 'made' | 'qc'> & OrderLineSource & {breakdown?:OrderLineBreakdown}> };
+export type MistOrderInput = { type: 'garment' | 'fabric'; tradeScope?: 'export' | 'domestic'; customerId: string; season: string; currency: string; due: string; orderDate?: string; ownerId: string; governance?:OrderGovernanceInput; lines: Array<Omit<MistOrderLine, 'id' | 'orderId' | 'made' | 'qc'> & OrderLineSource & {breakdown?:OrderLineBreakdown}> };
 export type MistCommand = GarmentMaterialCommand | GarmentTrimTaskCommand | DevelopmentTaskEndCommand | DevelopmentReferenceCommand
   | DevelopmentIncomingCommand | SealCommand | PeriodCloseCommand | Extract<DocumentGenerationCommand, { type: 'order.document.generate' | 'market.lookbook.document' }> | AgentTaskCommand | AgentProposalCommand | InternalFabricCommand | InternalDeliveryCommand | FulfillmentCommand | MarketCommand | PlatformCommand | EmailCommand | CrmCommand | OrderGovernanceCommand | OrderFundingCommand | PayablesCommand | ExportRebateCommand | DomesticTradeCommand | FxRateCommand | CustomerStatementCommand | LcCommand | RfqCommand | SampleRequestCommand | OrderSplitCommand | ReportScheduleCommand | HandoverCommand | TeamCommand | TeamScopeCommand | OrderCostCommand | OpeningCommand
   | { type: 'development.saveDraft'; payload: { draftId?: string; values: DevelopmentValues; fileIds: string[] } }
@@ -450,7 +458,7 @@ export type MistCommand = GarmentMaterialCommand | GarmentTrimTaskCommand | Deve
   | { type: 'fabric.update'; payload: { id: string; name: string; request: string; ownerId: string; due: string } }
   | { type: 'fabric.cancel'; payload: { id: string; reason: string } }
   | { type: 'order.create'; payload: MistOrderInput }
-  | { type: 'order.update'; payload: { orderId: string; due?: string; season?: string; ownerId?: string } }
+  | { type: 'order.update'; payload: { orderId: string; due?: string; orderDate?: string; season?: string; ownerId?: string } }
   | { type: 'order.checklist'; payload: { orderId: string; itemId: string; done: boolean } }
   | { type: 'order.handoff'; payload: { orderId: string; note?: string } }
   | { type: 'production.move'; payload: { id: string; col: MistProduction['col']; note?: string } }
@@ -975,10 +983,11 @@ export function createMistOrderRecords(state:MistState,p:MistOrderInput,context:
       governance.contract=normalizeInternalSupply(governance.contract,{type:p.type,ownerId:orderOwner.id},context);
       const id=context.id(),code=nextYearCode('SO-'+(p.type==='fabric'?'F':'G'),state.orders.map(o=>o.code),context.now,3),currency=text(p.currency,'币种',true,3).toUpperCase();
       if(!/^[A-Z]{3}$/.test(currency))throw new MistCommandError('VALIDATION','币种格式无效');
-      const order:MistOrder={id,code,type:p.type,...(p.tradeScope==='domestic'?{tradeScope:'domestic' as const}:{}),customerId:c?.id||'',customer:c?.name||governance.contract.receiver||'内部接收方待填写',governance,season:text(p.season,'季节'),lines:0,qty:0,amount:0,currency,due:date(p.due),progress:0,state:'订单草稿',tone:'neutral',owner:orderOwner.name,ownerId:orderOwner.id,img:p.type==='fabric'?'fabric':p.lines[0].img||'coat',checklist:MIST_ORDER_CHECKLIST.map((label,index)=>({id:id+'-check-'+index,label,done:false,note:''})),handoffAt:null,createdAt:context.now,updatedAt:context.now};
+      const orderDate=normalizeOptionalOrderDate(p.orderDate,'下单日期');
+      const order:MistOrder={id,code,type:p.type,...(p.tradeScope==='domestic'?{tradeScope:'domestic' as const}:{}),...(orderDate?{orderDate}:{}),customerId:c?.id||'',customer:c?.name||governance.contract.receiver||'内部接收方待填写',governance,season:text(p.season,'季节'),lines:0,qty:0,amount:0,currency,due:date(p.due),progress:0,state:'订单草稿',tone:'neutral',owner:orderOwner.name,ownerId:orderOwner.id,img:p.type==='fabric'?'fabric':p.lines[0].img||'coat',checklist:MIST_ORDER_CHECKLIST.map((label,index)=>({id:id+'-check-'+index,label,done:false,note:''})),handoffAt:null,createdAt:context.now,updatedAt:context.now};
       // BB-ORD-2：来源与条目同一命令写入，先全部校验再落库，任何一条不合规整单拒绝
       const scope={type:p.type,customerId:c?.id||'',internal:governance.contract.kind==='internal'};
-      const rows=(p.lines as MistOrderInput['lines']).map((row,index)=>{const name=text(row.name,'品名'),fromBreakdown=lineQuantityFromBreakdown(p.type,row,`条目「${name||index+1}」`),qty=fromBreakdown.qty??positive(row.qty,'数量'),price=positive(row.price,'单价',true);lineAmount(qty,price);const sampleGate=normalizeOrderLineSampleGate(p.type,row.sampleGate);return {...(p.type==='garment'?normalizeGarmentFulfillment(row,false):{}),...(fromBreakdown.breakdown?{breakdown:fromBreakdown.breakdown}:{}),...(sampleGate?{sampleGate}:{}),name,...(normalizeOrderLineNameEn(row.nameEn)?{nameEn:normalizeOrderLineNameEn(row.nameEn)}:{}),style:text(row.style,'款号'),img:p.type==='fabric'?'fabric':['coat','blazer','suit','clay'].includes(row.img)?row.img:'coat' as MistImage,qty,unit:text(row.unit,'单位',true,20),price,source:assertOrderLineSource(state,scope,row,name||String(index+1))};});
+      const rows=(p.lines as MistOrderInput['lines']).map((row,index)=>{const name=text(row.name,'品名'),fromBreakdown=lineQuantityFromBreakdown(p.type,row,`条目「${name||index+1}」`),qty=fromBreakdown.qty??positive(row.qty,'数量'),price=positive(row.price,'单价',true);lineAmount(qty,price);const sampleGate=normalizeOrderLineSampleGate(p.type,row.sampleGate),nameEn=normalizeOrderLineNameEn(row.nameEn),lineDue=normalizeOptionalOrderDate(row.due,'条目交期'),lineNote=normalizeOrderLineNote(row.note);return {...(p.type==='garment'?normalizeGarmentFulfillment(row,false):{}),...(fromBreakdown.breakdown?{breakdown:fromBreakdown.breakdown}:{}),...(sampleGate?{sampleGate}:{}),...(lineDue?{due:lineDue}:{}),...(lineNote?{note:lineNote}:{}),name,...(nameEn?{nameEn}:{}),style:text(row.style,'款号'),img:p.type==='fabric'?'fabric':['coat','blazer','suit','clay'].includes(row.img)?row.img:'coat' as MistImage,qty,unit:text(row.unit,'单位',true,20),price,source:assertOrderLineSource(state,scope,row,name||String(index+1))};});
       state.orders.unshift(order);
       for(const {source,...row} of rows)state.orderLines.push({id:context.id(),orderId:id,...row,made:0,qc:0,...source} as MistOrderLine);
       event(state,context,'order',id,'创建订单 '+code,{view:'orders/detail',id});return{id,orderId:id};
@@ -1458,8 +1467,8 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       const o=find(state.orders,p.orderId,'订单');assertOrderWritable(o);
       if((p as Record<string,unknown>).owner!==undefined)throw new MistCommandError('VALIDATION','负责人须按账号选择');
       if(o.governance?.status==='pending'||o.governance?.changeDraft?.status==='pending')throw new MistCommandError('PRECONDITION','审批中的订单内容已锁定');
-      if((p.due!==undefined&&p.due!==o.due||p.season!==undefined&&p.season!==o.season)&&(!o.governance||o.governance.status==='approved'))throw new MistCommandError('PRECONDITION','正式商业条款变更须保存变更草稿并重新审批');
-      if(p.due!==undefined)o.due=date(p.due);if(p.season!==undefined)o.season=text(p.season,'季节');let ownerText='';if(p.ownerId!==undefined&&p.ownerId!==o.ownerId){const next=resolveMember(context,p.ownerId,'订单负责人');ownerText=ownerChangeText('负责人',o.owner,next.name);o.owner=next.name;o.ownerId=next.id;}o.updatedAt=context.now;event(state,context,'order',o.id,ownerText?'更新订单 · '+ownerText:'更新订单',{view:'orders/detail',id:o.id},'general',notificationOwners(state,'order',o.id));result={orderId:o.id};break;
+      if((p.due!==undefined&&p.due!==o.due||p.season!==undefined&&p.season!==o.season||p.orderDate!==undefined&&(normalizeOptionalOrderDate(p.orderDate,'下单日期')||'')!==(o.orderDate||''))&&(!o.governance||o.governance.status==='approved'))throw new MistCommandError('PRECONDITION','正式商业条款变更须保存变更草稿并重新审批');
+      if(p.due!==undefined)o.due=date(p.due);if(p.orderDate!==undefined){const nextOrderDate=normalizeOptionalOrderDate(p.orderDate,'下单日期');if(nextOrderDate)o.orderDate=nextOrderDate;else delete o.orderDate;}if(p.season!==undefined)o.season=text(p.season,'季节');let ownerText='';if(p.ownerId!==undefined&&p.ownerId!==o.ownerId){const next=resolveMember(context,p.ownerId,'订单负责人');ownerText=ownerChangeText('负责人',o.owner,next.name);o.owner=next.name;o.ownerId=next.id;}o.updatedAt=context.now;event(state,context,'order',o.id,ownerText?'更新订单 · '+ownerText:'更新订单',{view:'orders/detail',id:o.id},'general',notificationOwners(state,'order',o.id));result={orderId:o.id};break;
     }
     case 'order.checklist': {
       const o=assertMistOrderApproved(state,p.orderId), item=find(o.checklist,p.itemId,'准备事项');item.done=!!p.done;item.actor=context.actorName;item.at=context.now;o.updatedAt=context.now;result={orderId:o.id};break;

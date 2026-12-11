@@ -1,0 +1,995 @@
+import React from 'react';
+import { ArrowRight, CalendarClock, Pencil, Plus, SearchX, Ship, X } from 'lucide-react';
+import {
+  Banner,
+  Button,
+  Card,
+  CardHeader,
+  Checkbox,
+  DataTable,
+  Dialog,
+  Dropdown,
+  EmptyState,
+  Field,
+  FormGrid,
+  Mono,
+  Pill,
+  SearchField,
+  Select,
+  TextArea,
+  TextInput,
+  TextLink,
+  Toolbar,
+  useToast,
+  type Column,
+} from '../../../../../components/mist';
+import { ui, uiText } from '../../../../../services/interfaceLanguage';
+import type { MistState } from '../../../../../server/src/shared/mistWorkspace';
+import {
+  readShippingPlans,
+  shippingPlanLineAvailableQty,
+  shippingPlanLineStats,
+  shippingPlanReadiness,
+  type FulfillmentShippingPlan,
+} from '../../../../../server/src/shared/mistShippingPlan';
+import { isDomesticOrder } from '../../../../../server/src/shared/mistDomesticTrade';
+import { isLineClosed } from '../../../../../server/src/shared/mistOrderClosure';
+import { useMistWorkspace } from '../../runtime/workspace';
+import { FailureNotice } from '../../runtime/FailureNotice';
+import { OptionInput } from '../OptionInput';
+import { DISCHARGE_AIRPORTS, DISCHARGE_PORTS } from '../../runtime/tradeOptions';
+import { emptyOption, today } from './fulfillmentKit';
+
+export type ShippingPlanConvertDraft = {
+  shippingPlanId: string;
+  lines: Array<{ orderId: string; lineId: string; productionId?: string; quantity: number }>;
+  plannedDate: string;
+  consignee: string;
+  portOfDischarge: string;
+  note: string;
+};
+
+type PlanStateFilter = 'planned' | 'converted' | 'cancelled' | 'all';
+type EditorLine = { key: string; orderId: string; lineId: string; productionId?: string; quantity: number | ''; note: string };
+
+const round4 = (n: number) => Math.round(n * 10000) / 10000;
+
+function factoriesForLine(state: MistState, lineId: string, productionId?: string): string[] {
+  const names = new Set<string>();
+  for (const prod of state.productions) {
+    if (prod.lineId === lineId && !prod.closed && (!productionId || prod.id === productionId) && prod.factory) {
+      names.add(prod.factory);
+    }
+  }
+  if (!productionId) {
+    for (const po of state.fulfillment.purchases) {
+      if (po.lineId === lineId && po.state !== 'cancelled' && po.supplier) {
+        names.add(po.supplier);
+      }
+    }
+  }
+  return [...names];
+}
+
+function factoriesForPlan(state: MistState, plan: FulfillmentShippingPlan): string[] {
+  const names = new Set<string>();
+  for (const line of plan.lines) {
+    for (const f of factoriesForLine(state, line.lineId, line.productionId)) names.add(f);
+  }
+  return [...names];
+}
+
+function orderPoNumber(order: MistState['orders'][number] | undefined): string {
+  const contract = order?.governance?.contract;
+  return contract?.kind === 'external' && contract.poNumber ? contract.poNumber : '';
+}
+
+function isApprovedOpenExternalOrder(order: MistState['orders'][number]): boolean {
+  if (order.governance?.contract?.kind === 'internal') return false;
+  if (order.governance?.status !== 'approved') return false;
+  if (['已取消', '已作废'].includes(order.state)) return false;
+  if ((order.governance as { cancellation?: { status?: string } } | undefined)?.cancellation?.status === 'approved') return false;
+  return true;
+}
+
+type PoolRow = {
+  lineId: string;
+  orderId: string;
+  orderCode: string;
+  poNumber: string;
+  customerId: string;
+  customer: string;
+  domestic: boolean;
+  style: string;
+  name: string;
+  unit: string;
+  due: string;
+  note: string;
+  factories: string[];
+  ordered: number;
+  limit: number;
+  available: number;
+  shipped: number;
+  planned: number;
+  remaining: number;
+  remainingOrdered: number;
+};
+
+const PLAN_STATE_LABEL: Record<FulfillmentShippingPlan['state'], string> = {
+  planned: '计划中',
+  converted: '已转出运',
+  cancelled: '已取消',
+};
+
+export function ShippingPlansPanel({
+  domain,
+  initialCustomerId,
+  business,
+  onConvertToShipment,
+  onOpenShipment,
+}: {
+  domain: 'garment' | 'fabric';
+  initialCustomerId?: string;
+  business: boolean;
+  onConvertToShipment: (draft: ShippingPlanConvertDraft) => void;
+  onOpenShipment: (shipmentId: string) => void;
+}) {
+  const { state, run, saving, pending } = useMistWorkspace();
+  const toast = useToast();
+  const [customerFilter, setCustomerFilter] = React.useState<string>(initialCustomerId || 'all');
+  const [factoryFilter, setFactoryFilter] = React.useState<string>('all');
+  const [stateFilter, setStateFilter] = React.useState<PlanStateFilter>('planned');
+  const [query, setQuery] = React.useState('');
+  const [selectedLineIds, setSelectedLineIds] = React.useState<string[]>([]);
+  const [selectionError, setSelectionError] = React.useState('');
+  const [editorState, setEditorState] = React.useState<{
+    plan?: FulfillmentShippingPlan;
+    presetLines?: EditorLine[];
+  } | null>(null);
+  const [cancelTarget, setCancelTarget] = React.useState<FulfillmentShippingPlan | null>(null);
+  const [cancelReason, setCancelReason] = React.useState('');
+  const [cancelBusy, setCancelBusy] = React.useState(false);
+  const [cancelError, setCancelError] = React.useState('');
+
+  React.useEffect(() => {
+    if (initialCustomerId) setCustomerFilter(initialCustomerId);
+  }, [initialCustomerId]);
+
+  React.useEffect(() => {
+    setSelectedLineIds([]);
+    setSelectionError('');
+  }, [domain]);
+
+  const locked = saving || !!pending;
+  const allPlans = React.useMemo(
+    () => readShippingPlans(state).filter(p => p.domain === domain),
+    [state, domain],
+  );
+
+  // 待发余量池：当前数据视野内、当前板块所有未排清的已批准外部订单条目
+  const allPoolRows = React.useMemo<PoolRow[]>(() => {
+    if (!state) return [];
+    const ordersById = new Map(state.orders.map(o => [o.id, o]));
+    const rows: PoolRow[] = [];
+    for (const line of state.orderLines) {
+      if (isLineClosed(line)) continue;
+      const order = ordersById.get(line.orderId);
+      if (!order || order.type !== domain || !isApprovedOpenExternalOrder(order)) continue;
+      const stats = shippingPlanLineStats(state, line.id);
+      if (stats.remainingOrdered <= 0) continue;
+      const extra = line as { due?: string; note?: string };
+      rows.push({
+        lineId: line.id,
+        orderId: order.id,
+        orderCode: order.code,
+        poNumber: orderPoNumber(order),
+        customerId: order.customerId,
+        customer: order.customer,
+        domestic: isDomesticOrder(order),
+        style: line.style,
+        name: line.name,
+        unit: line.unit || '',
+        due: extra.due || order.due || '',
+        note: extra.note || '',
+        factories: factoriesForLine(state, line.id),
+        ordered: stats.ordered,
+        limit: stats.limit,
+        available: shippingPlanLineAvailableQty(state, line.id),
+        shipped: stats.shipped,
+        planned: stats.planned,
+        remaining: stats.remaining,
+        remainingOrdered: stats.remainingOrdered,
+      });
+    }
+    return rows.sort((a, b) => (a.due || '9999-12-31').localeCompare(b.due || '9999-12-31') || a.orderCode.localeCompare(b.orderCode));
+  }, [state, domain]);
+
+  const customerOptions = React.useMemo(() => {
+    const map = new Map<string, string>();
+    for (const p of allPlans) map.set(p.customerId, p.customer);
+    for (const r of allPoolRows) map.set(r.customerId, r.customer);
+    if (initialCustomerId && !map.has(initialCustomerId)) {
+      const c = state?.customers.find(row => row.id === initialCustomerId);
+      if (c) map.set(c.id, c.name);
+    }
+    return [
+      { value: 'all', label: '全部客户' },
+      ...[...map.entries()].sort((a, b) => a[1].localeCompare(b[1])).map(([value, label]) => ({ value, label })),
+    ];
+  }, [allPlans, allPoolRows, initialCustomerId, state]);
+
+  const factoryOptions = React.useMemo(() => {
+    const names = new Set<string>();
+    if (state) {
+      for (const p of allPlans) for (const f of factoriesForPlan(state, p)) names.add(f);
+    }
+    for (const r of allPoolRows) for (const f of r.factories) names.add(f);
+    return [
+      { value: 'all', label: '全部工厂' },
+      ...[...names].sort().map(name => ({ value: name, label: name })),
+    ];
+  }, [allPlans, allPoolRows, state]);
+
+  const needle = query.trim().toLowerCase();
+
+  const filteredPlans = React.useMemo(() => {
+    if (!state) return [];
+    return allPlans
+      .filter(plan => {
+        if (stateFilter !== 'all' && plan.state !== stateFilter) return false;
+        if (customerFilter !== 'all' && plan.customerId !== customerFilter) return false;
+        const factories = factoriesForPlan(state, plan);
+        if (factoryFilter !== 'all' && !factories.includes(factoryFilter)) return false;
+        if (needle) {
+          const orderTexts = plan.lines.map(l => {
+            const o = state.orders.find(row => row.id === l.orderId);
+            const ol = state.orderLines.find(row => row.id === l.lineId);
+            return `${o?.code || ''} ${orderPoNumber(o)} ${ol?.style || ''} ${ol?.name || ''}`;
+          }).join(' ');
+          const haystack = `${plan.code} ${plan.customer} ${plan.consignee || ''} ${plan.portOfDischarge || ''} ${factories.join(' ')} ${orderTexts}`.toLowerCase();
+          if (!haystack.includes(needle)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => a.targetDate.localeCompare(b.targetDate) || a.code.localeCompare(b.code));
+  }, [allPlans, stateFilter, customerFilter, factoryFilter, needle, state]);
+
+  const filteredPool = React.useMemo(() => {
+    return allPoolRows.filter(row => {
+      if (customerFilter !== 'all' && row.customerId !== customerFilter) return false;
+      if (factoryFilter !== 'all' && !row.factories.includes(factoryFilter)) return false;
+      if (needle) {
+        const haystack = `${row.customer} ${row.orderCode} ${row.poNumber} ${row.style} ${row.name} ${row.factories.join(' ')} ${row.note}`.toLowerCase();
+        if (!haystack.includes(needle)) return false;
+      }
+      return true;
+    });
+  }, [allPoolRows, customerFilter, factoryFilter, needle]);
+
+  const togglePoolRow = (lineId: string, checked: boolean) => {
+    setSelectionError('');
+    setSelectedLineIds(prev => (checked ? [...new Set([...prev, lineId])] : prev.filter(id => id !== lineId)));
+  };
+
+  const openPlanFromSelection = () => {
+    const picked = allPoolRows.filter(row => selectedLineIds.includes(row.lineId));
+    if (!picked.length) return;
+    if (new Set(picked.map(r => r.customerId)).size > 1) {
+      setSelectionError('不同客户的订单不能合并到同一出运计划，请先按单一客户勾选');
+      return;
+    }
+    if (new Set(picked.map(r => r.domestic)).size > 1) {
+      setSelectionError('外贸出口与国内贸易订单不能合并到同一出运计划');
+      return;
+    }
+    setSelectionError('');
+    const presetLines: EditorLine[] = picked.map((row, idx) => {
+      const branches = state?.productions.filter(p => p.lineId === row.lineId && !p.closed) || [];
+      return {
+        key: `preset-${idx}-${row.lineId}`,
+        orderId: row.orderId,
+        lineId: row.lineId,
+        ...(branches.length === 1 ? { productionId: branches[0].id } : {}),
+        quantity: row.remainingOrdered,
+        note: '',
+      };
+    });
+    setEditorState({ presetLines });
+  };
+
+  const confirmCancelPlan = async () => {
+    if (!cancelTarget || cancelBusy) return;
+    setCancelBusy(true);
+    setCancelError('');
+    try {
+      await run({
+        type: 'fulfillment.shippingPlans.cancel',
+        payload: { id: cancelTarget.id, ...(cancelReason.trim() ? { reason: cancelReason.trim() } : {}) },
+      });
+      toast('出运计划已取消');
+      setCancelTarget(null);
+      setCancelReason('');
+    } catch (e) {
+      setCancelError(e instanceof Error ? e.message : '取消失败');
+    } finally {
+      setCancelBusy(false);
+    }
+  };
+
+  const planColumns: Column<FulfillmentShippingPlan>[] = [
+    {
+      key: 'code',
+      header: '计划号 / 客户',
+      width: 'minmax(160px,1.4fr)',
+      render: plan => (
+        <div className="mist-col" style={{ gap: 2 }}>
+          <Mono>{plan.code}</Mono>
+          <small className="mist-muted">{plan.customer}</small>
+        </div>
+      ),
+    },
+    {
+      key: 'consignee',
+      header: '拟发收货方',
+      width: 'minmax(130px,1.1fr)',
+      render: plan => <span>{plan.consignee || uiText('待定')}</span>,
+    },
+    {
+      key: 'targetDate',
+      header: '目标船期',
+      width: '112px',
+      render: plan => <Mono>{plan.targetDate}</Mono>,
+    },
+    {
+      key: 'port',
+      header: '目的港',
+      width: 'minmax(120px,1fr)',
+      hideOnMobile: true,
+      render: plan => (
+        <div className="mist-col" style={{ gap: 2 }}>
+          <span>{plan.portOfDischarge || uiText('FOB 待定')}</span>
+          {plan.mode && <small className="mist-muted">{uiText(plan.mode === 'air' ? '空运' : '海运')}</small>}
+        </div>
+      ),
+    },
+    {
+      key: 'factories',
+      header: '涉及工厂',
+      width: 'minmax(120px,1fr)',
+      hideOnMobile: true,
+      render: plan => {
+        const list = state ? factoriesForPlan(state, plan) : [];
+        return <span className="mist-muted">{list.length ? list.join('、') : '—'}</span>;
+      },
+    },
+    {
+      key: 'summary',
+      header: '明细与总量',
+      width: 'minmax(150px,1.3fr)',
+      render: plan => {
+        const orderIds = [...new Set(plan.lines.map(l => l.orderId))];
+        const unitTotals = new Map<string, number>();
+        for (const l of plan.lines) {
+          const unit = state?.orderLines.find(row => row.id === l.lineId)?.unit || '';
+          unitTotals.set(unit, round4((unitTotals.get(unit) || 0) + l.quantity));
+        }
+        const qtyText = [...unitTotals.entries()].map(([u, q]) => `${q} ${u}`.trim()).join(' + ');
+        const poCodes = orderIds.map(id => {
+          const o = state?.orders.find(row => row.id === id);
+          return orderPoNumber(o) || o?.code || '';
+        }).filter(Boolean);
+        return (
+          <div className="mist-col" style={{ gap: 2 }}>
+            <span>{ui`${orderIds.length} 单 · ${plan.lines.length} 行 · ${qtyText}`}</span>
+            {!!poCodes.length && <small className="mist-muted">{poCodes.slice(0, 3).join('、')}{poCodes.length > 3 ? '…' : ''}</small>}
+          </div>
+        );
+      },
+    },
+    {
+      key: 'readiness',
+      header: '状态与就绪度',
+      width: '132px',
+      render: plan => {
+        if (!state) return null;
+        if (plan.state !== 'planned') {
+          const shp = plan.shipmentId ? state.fulfillment.shipments.find(s => s.id === plan.shipmentId) : undefined;
+          return (
+            <div className="mist-col" style={{ gap: 4, alignItems: 'flex-start' }}>
+              <Pill tone={plan.state === 'converted' ? 'ok' : 'neutral'}>{uiText(PLAN_STATE_LABEL[plan.state])}</Pill>
+              {shp && <TextLink onClick={() => onOpenShipment(shp.id)}>{shp.code}</TextLink>}
+            </div>
+          );
+        }
+        const ready = shippingPlanReadiness(state, plan);
+        return (
+          <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}>
+            <Pill tone={ready.ready ? 'ok' : ready.readyLines > 0 ? 'accent' : 'warn'}>{uiText(ready.label)}</Pill>
+            <small className="mist-muted">{ui`${ready.readyLines}/${ready.totalLines} 行就绪`}</small>
+          </div>
+        );
+      },
+    },
+    {
+      key: 'actions',
+      header: '操作',
+      align: 'right',
+      width: '230px',
+      render: plan => (
+        <span className="mist-row" style={{ justifyContent: 'flex-end', gap: 6, flexWrap: 'wrap' }}>
+          {plan.state === 'planned' && business && (
+            <>
+              <Button size="sm" variant="quiet" icon={Pencil} disabled={locked} onClick={() => setEditorState({ plan })}>
+                {uiText('编辑')}
+              </Button>
+              <Button size="sm" variant="quiet" icon={X} disabled={locked} onClick={() => { setCancelTarget(plan); setCancelReason(''); setCancelError(''); }}>
+                {uiText('取消计划')}
+              </Button>
+              <Button
+                size="sm"
+                variant="primary"
+                icon={ArrowRight}
+                disabled={locked}
+                onClick={() =>
+                  onConvertToShipment({
+                    shippingPlanId: plan.id,
+                    lines: plan.lines.map(l => ({
+                      orderId: l.orderId,
+                      lineId: l.lineId,
+                      ...(l.productionId ? { productionId: l.productionId } : {}),
+                      quantity: l.quantity,
+                    })),
+                    plannedDate: plan.targetDate,
+                    consignee: plan.consignee || '',
+                    portOfDischarge: plan.portOfDischarge || '',
+                    note: plan.note || '',
+                  })
+                }
+              >
+                {uiText('转正式出运办理')}
+              </Button>
+            </>
+          )}
+          {plan.state === 'converted' && plan.shipmentId && (
+            <Button size="sm" variant="quiet" icon={Ship} onClick={() => onOpenShipment(plan.shipmentId!)}>
+              {uiText('查看出运单')}
+            </Button>
+          )}
+        </span>
+      ),
+    },
+  ];
+
+  const poolColumns: Column<PoolRow>[] = [
+    ...(business
+      ? [
+          {
+            key: 'select',
+            header: '',
+            width: '40px',
+            render: (row: PoolRow) => (
+              <Checkbox
+                label={<span className="mist-sr-only">{ui`勾选 ${row.orderCode} ${row.style}`}</span>}
+                checked={selectedLineIds.includes(row.lineId)}
+                onChange={checked => togglePoolRow(row.lineId, checked)}
+              />
+            ),
+          },
+        ]
+      : []),
+    {
+      key: 'order',
+      header: '客户 / PO / 订单',
+      width: 'minmax(160px,1.4fr)',
+      render: row => (
+        <div className="mist-col" style={{ gap: 2 }}>
+          <span>{row.customer}</span>
+          <small className="mist-muted">
+            {row.poNumber ? `${row.poNumber} · ` : ''}
+            <Mono>{row.orderCode}</Mono>
+          </small>
+        </div>
+      ),
+    },
+    {
+      key: 'item',
+      header: '款号与品名',
+      width: 'minmax(150px,1.4fr)',
+      render: row => (
+        <div className="mist-col" style={{ gap: 2 }}>
+          <span>{row.style} · {row.name}</span>
+          {row.note && <small className="mist-muted">{row.note}</small>}
+        </div>
+      ),
+    },
+    {
+      key: 'factory',
+      header: '工厂',
+      width: 'minmax(110px,1fr)',
+      hideOnMobile: true,
+      render: row => <span className="mist-muted">{row.factories.length ? row.factories.join('、') : '—'}</span>,
+    },
+    {
+      key: 'ordered',
+      header: '订单量',
+      align: 'right',
+      width: '92px',
+      render: row => `${row.ordered} ${row.unit}`,
+    },
+    {
+      key: 'available',
+      header: '已完工 / 可用',
+      align: 'right',
+      width: '104px',
+      hideOnMobile: true,
+      render: row => `${row.available} ${row.unit}`,
+    },
+    {
+      key: 'shipped',
+      header: '已排正式出运',
+      align: 'right',
+      width: '104px',
+      hideOnMobile: true,
+      render: row => `${row.shipped} ${row.unit}`,
+    },
+    {
+      key: 'planned',
+      header: '已编计划',
+      align: 'right',
+      width: '92px',
+      render: row => `${row.planned} ${row.unit}`,
+    },
+    {
+      key: 'remaining',
+      header: '剩余未排',
+      align: 'right',
+      width: '96px',
+      render: row => <Mono>{row.remainingOrdered} {row.unit}</Mono>,
+    },
+    {
+      key: 'due',
+      header: '条目交期',
+      width: '108px',
+      render: row => <Mono>{row.due || '—'}</Mono>,
+    },
+  ];
+
+  const resetFilters = () => {
+    setCustomerFilter('all');
+    setFactoryFilter('all');
+    setStateFilter('all');
+    setQuery('');
+  };
+
+  if (!state) return null;
+
+  return (
+    <div className="mist-col" style={{ gap: 16 }}>
+      <Toolbar>
+        <SearchField value={query} onChange={setQuery} placeholder={uiText('搜索计划号、客户、收货方、PO、款号或工厂')} />
+        <Dropdown<string> label={uiText('客户')} value={customerFilter} onChange={setCustomerFilter} options={customerOptions} />
+        <Dropdown<string> label={uiText('工厂')} value={factoryFilter} onChange={setFactoryFilter} options={factoryOptions} />
+        <Dropdown<PlanStateFilter>
+          label={uiText('状态')}
+          value={stateFilter}
+          onChange={setStateFilter}
+          options={[
+            { value: 'planned', label: '计划中' },
+            { value: 'converted', label: '已转出运' },
+            { value: 'cancelled', label: '已取消' },
+            { value: 'all', label: '全部' },
+          ]}
+        />
+        {business && (
+          <Button variant="primary" icon={Plus} disabled={locked} onClick={() => setEditorState({})}>
+            {uiText('新建出运计划')}
+          </Button>
+        )}
+      </Toolbar>
+
+      <Card>
+        <CardHeader title={ui`已编排出运计划（${filteredPlans.length}）`} />
+        <DataTable
+          ariaLabel={uiText('出运计划列表')}
+          rows={filteredPlans}
+          rowKey={p => p.id}
+          columns={planColumns}
+          density="comfy"
+          empty={
+            allPlans.length ? (
+              <EmptyState
+                icon={SearchX}
+                title={uiText('没有符合条件的出运计划')}
+                action={<Button onClick={resetFilters}>{uiText('清除筛选')}</Button>}
+              />
+            ) : (
+              <EmptyState
+                icon={CalendarClock}
+                title={uiText(`还没有${domain === 'fabric' ? '面料' : '成衣'}出运计划`)}
+                action={business ? <Button icon={Plus} onClick={() => setEditorState({})}>{uiText('新建出运计划')}</Button> : undefined}
+              />
+            )
+          }
+        />
+      </Card>
+
+      <Card>
+        <CardHeader
+          title={ui`待发余量池（${filteredPool.length}）`}
+          tools={
+            business && selectedLineIds.length > 0 ? (
+              <div className="mist-row" style={{ gap: 8 }}>
+                <span className="mist-muted">{ui`已选 ${selectedLineIds.length} 项`}</span>
+                <Button size="sm" variant="quiet" onClick={() => { setSelectedLineIds([]); setSelectionError(''); }}>
+                  {uiText('清空勾选')}
+                </Button>
+                <Button size="sm" variant="primary" icon={Plus} disabled={locked} onClick={openPlanFromSelection}>
+                  {uiText('编入出运计划')}
+                </Button>
+              </div>
+            ) : undefined
+          }
+        />
+        {selectionError && (
+          <div style={{ padding: '0 16px 12px' }}>
+            <Banner tone="warn" title={uiText(selectionError)} />
+          </div>
+        )}
+        <DataTable
+          ariaLabel={uiText('待发余量池')}
+          rows={filteredPool}
+          rowKey={r => r.lineId}
+          columns={poolColumns}
+          density="comfy"
+          empty={
+            <EmptyState
+              icon={SearchX}
+              title={uiText('当前无未排清的已批准订单条目')}
+            />
+          }
+        />
+      </Card>
+
+      {editorState && (
+        <ShippingPlanEditorDialog
+          state={state}
+          domain={domain}
+          plan={editorState.plan}
+          presetLines={editorState.presetLines}
+          defaultCustomerId={customerFilter !== 'all' ? customerFilter : undefined}
+          onClose={() => setEditorState(null)}
+          onSaved={() => {
+            setSelectedLineIds([]);
+            setEditorState(null);
+            toast(editorState.plan ? '出运计划已更新' : '出运计划已创建');
+          }}
+        />
+      )}
+
+      <Dialog
+        open={!!cancelTarget}
+        title={cancelTarget ? ui`取消出运计划 ${cancelTarget.code}` : uiText('取消出运计划')}
+        onClose={() => { if (!cancelBusy) setCancelTarget(null); }}
+        footer={
+          <>
+            <Button disabled={cancelBusy} onClick={() => setCancelTarget(null)}>{uiText('返回')}</Button>
+            <Button variant="danger" loading={cancelBusy} disabled={cancelBusy} onClick={() => void confirmCancelPlan()}>
+              {uiText('确认取消')}
+            </Button>
+          </>
+        }
+      >
+        {cancelError && <FailureNotice title="取消失败" detail={cancelError} />}
+        <Field label={uiText('取消原因')}>
+          <TextArea
+            aria-label={uiText('取消原因')}
+            value={cancelReason}
+            onChange={e => setCancelReason(e.target.value)}
+          />
+        </Field>
+      </Dialog>
+    </div>
+  );
+}
+
+function ShippingPlanEditorDialog({
+  state,
+  domain,
+  plan,
+  presetLines,
+  defaultCustomerId,
+  onClose,
+  onSaved,
+}: {
+  state: MistState;
+  domain: 'garment' | 'fabric';
+  plan?: FulfillmentShippingPlan;
+  presetLines?: EditorLine[];
+  defaultCustomerId?: string;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const { run, saving, pending } = useMistWorkspace();
+  const [targetDate, setTargetDate] = React.useState(plan?.targetDate || today());
+  const [consignee, setConsignee] = React.useState(plan?.consignee || '');
+  const [portOfDischarge, setPortOfDischarge] = React.useState(plan?.portOfDischarge || '');
+  const [mode, setMode] = React.useState<'sea' | 'air' | ''>(plan?.mode || '');
+  const [note, setNote] = React.useState(plan?.note || '');
+  const [lines, setLines] = React.useState<EditorLine[]>(() => {
+    if (plan) {
+      return plan.lines.map((l, i) => ({
+        key: `edit-${i}-${l.lineId}`,
+        orderId: l.orderId,
+        lineId: l.lineId,
+        ...(l.productionId ? { productionId: l.productionId } : {}),
+        quantity: l.quantity,
+        note: l.note || '',
+      }));
+    }
+    if (presetLines?.length) return presetLines;
+    return [{ key: 'new-0', orderId: '', lineId: '', quantity: '', note: '' }];
+  });
+  const [busy, setBusy] = React.useState(false);
+  const [failure, setFailure] = React.useState('');
+
+  const eligibleCandidates = React.useMemo(() => {
+    const ordersById = new Map(state.orders.map(o => [o.id, o]));
+    const items: Array<{
+      value: string;
+      orderId: string;
+      lineId: string;
+      productionId?: string;
+      customerId: string;
+      domestic: boolean;
+      remaining: number;
+      unit: string;
+      label: string;
+    }> = [];
+    for (const line of state.orderLines) {
+      if (isLineClosed(line)) continue;
+      const order = ordersById.get(line.orderId);
+      if (!order || order.type !== domain || !isApprovedOpenExternalOrder(order)) continue;
+      const stats = shippingPlanLineStats(state, line.id, plan?.id);
+      if (stats.remaining <= 0 && !plan?.lines.some(pl => pl.lineId === line.id)) continue;
+      const po = orderPoNumber(order);
+      const extra = line as { due?: string; note?: string };
+      const suffix = [
+        extra.due ? ui`交期 ${extra.due}` : '',
+        extra.note ? extra.note.trim().slice(0, 20) : '',
+        ui`可排 ${stats.remaining} ${line.unit}`,
+      ].filter(Boolean).join(' · ');
+      const branches = state.productions.filter(p => p.lineId === line.id && !p.closed);
+      if (branches.length > 0) {
+        for (const branch of branches) {
+          items.push({
+            value: `prod:${order.id}:${line.id}:${branch.id}`,
+            orderId: order.id,
+            lineId: line.id,
+            productionId: branch.id,
+            customerId: order.customerId,
+            domestic: isDomesticOrder(order),
+            remaining: stats.remaining,
+            unit: line.unit || '',
+            label: [order.customer, po || order.code, `${line.style} · ${line.name}`, branch.factory, suffix].filter(Boolean).join(' · '),
+          });
+        }
+      }
+      items.push({
+        value: `line:${order.id}:${line.id}`,
+        orderId: order.id,
+        lineId: line.id,
+        customerId: order.customerId,
+        domestic: isDomesticOrder(order),
+        remaining: stats.remaining,
+        unit: line.unit || '',
+        label: [order.customer, po || order.code, `${line.style} · ${line.name}`, suffix].filter(Boolean).join(' · '),
+      });
+    }
+    return items;
+  }, [state, domain, plan]);
+
+  const anchorOrder = React.useMemo(() => {
+    const firstOrderId = lines.find(l => l.orderId)?.orderId;
+    return firstOrderId ? state.orders.find(o => o.id === firstOrderId) : undefined;
+  }, [lines, state.orders]);
+
+  const optionsForRow = (row: EditorLine) => {
+    const currentValue = row.lineId
+      ? row.productionId
+        ? `prod:${row.orderId}:${row.lineId}:${row.productionId}`
+        : `line:${row.orderId}:${row.lineId}`
+      : '';
+    return [
+      emptyOption,
+      ...eligibleCandidates
+        .filter(item => {
+          if (item.value === currentValue) return true;
+          if (anchorOrder) {
+            return item.customerId === anchorOrder.customerId && item.domestic === isDomesticOrder(anchorOrder);
+          }
+          if (defaultCustomerId && !plan) return item.customerId === defaultCustomerId;
+          return true;
+        })
+        .map(item => ({ value: item.value, label: item.label })),
+    ];
+  };
+
+  const selectCandidate = (index: number, value: string) => {
+    const item = eligibleCandidates.find(c => c.value === value);
+    setLines(all =>
+      all.map((row, i) =>
+        i === index
+          ? item
+            ? {
+                ...row,
+                orderId: item.orderId,
+                lineId: item.lineId,
+                productionId: item.productionId,
+                quantity: row.quantity || item.remaining,
+              }
+            : { ...row, orderId: '', lineId: '', productionId: undefined, quantity: '' }
+          : row,
+      ),
+    );
+  };
+
+  const updateRow = (index: number, patch: Partial<EditorLine>) => {
+    setLines(all => all.map((row, i) => (i === index ? { ...row, ...patch } : row)));
+  };
+
+  const submit = async () => {
+    if (busy || saving || !!pending) return;
+    setFailure('');
+    if (!targetDate.trim()) {
+      setFailure('请填写目标船期');
+      return;
+    }
+    const cleaned = lines
+      .filter(l => l.orderId && l.lineId)
+      .map(l => ({
+        orderId: l.orderId,
+        lineId: l.lineId,
+        ...(l.productionId ? { productionId: l.productionId } : {}),
+        quantity: Number(l.quantity),
+        ...(l.note.trim() ? { note: l.note.trim() } : {}),
+      }));
+    if (!cleaned.length) {
+      setFailure('请至少选择一条订单条目');
+      return;
+    }
+    if (cleaned.some(l => !Number.isFinite(l.quantity) || l.quantity <= 0)) {
+      setFailure('每条明细的计划数量须大于 0');
+      return;
+    }
+    setBusy(true);
+    try {
+      await run({
+        type: 'fulfillment.shippingPlans.save',
+        payload: {
+          ...(plan ? { id: plan.id } : {}),
+          targetDate: targetDate.trim(),
+          ...(consignee.trim() ? { consignee: consignee.trim() } : {}),
+          ...(portOfDischarge.trim() ? { portOfDischarge: portOfDischarge.trim() } : {}),
+          ...(mode ? { mode } : {}),
+          lines: cleaned,
+          ...(note.trim() ? { note: note.trim() } : {}),
+        },
+      });
+      onSaved();
+    } catch (e) {
+      setFailure(e instanceof Error ? e.message : '出运计划未保存');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog
+      open={true}
+      title={uiText(plan ? `编辑出运计划 ${plan.code}` : '新建出运计划')}
+      width={780}
+      onClose={() => { if (!busy) onClose(); }}
+      footer={
+        <>
+          <Button disabled={busy} onClick={onClose}>{uiText('取消')}</Button>
+          <Button variant="primary" loading={busy} disabled={busy || saving || !!pending} onClick={() => void submit()}>
+            {uiText(plan ? '保存修改' : '保存计划')}
+          </Button>
+        </>
+      }
+    >
+      <div className="mist-col" style={{ gap: 14 }}>
+        {failure && <FailureNotice title="出运计划未保存" detail={failure} />}
+        <FormGrid>
+          <Field label={uiText('目标船期')} required>
+            <TextInput aria-label={uiText('目标船期')} type="date" value={targetDate} onChange={e => setTargetDate(e.target.value)} />
+          </Field>
+          <Field label={uiText('拟发收货方 / 指定成衣厂')}>
+            <TextInput aria-label={uiText('拟发收货方 / 指定成衣厂')} value={consignee} onChange={e => setConsignee(e.target.value)} />
+          </Field>
+          <Field label={uiText('拟发目的港')}>
+            <OptionInput
+              ariaLabel="拟发目的港"
+              options={mode === 'air' ? DISCHARGE_AIRPORTS : DISCHARGE_PORTS}
+              value={portOfDischarge}
+              onChange={setPortOfDischarge}
+            />
+          </Field>
+          <Field label={uiText('运输方式')}>
+            <Select
+              aria-label={uiText('运输方式')}
+              value={mode}
+              options={[
+                { value: '', label: '待定' },
+                { value: 'sea', label: '海运' },
+                { value: 'air', label: '空运' },
+              ]}
+              onChange={e => setMode(e.target.value as 'sea' | 'air' | '')}
+            />
+          </Field>
+        </FormGrid>
+
+        <div className="mist-col" style={{ gap: 10 }}>
+          {lines.map((row, idx) => {
+            const selectedValue = row.lineId
+              ? row.productionId
+                ? `prod:${row.orderId}:${row.lineId}:${row.productionId}`
+                : `line:${row.orderId}:${row.lineId}`
+              : '';
+            return (
+              <div key={row.key} className="mist-col" style={{ gap: 6 }}>
+                <FormGrid>
+                  <Field label={ui`计划条目 ${idx + 1}`} required>
+                    <Select
+                      aria-label={ui`计划条目 ${idx + 1}`}
+                      value={selectedValue}
+                      options={optionsForRow(row)}
+                      onChange={e => selectCandidate(idx, e.target.value)}
+                    />
+                  </Field>
+                  <Field label={uiText('计划数量')} required>
+                    <TextInput
+                      aria-label={ui`计划数量 ${idx + 1}`}
+                      type="number"
+                      min={0.0001}
+                      step="0.0001"
+                      value={row.quantity}
+                      onChange={e => updateRow(idx, { quantity: e.target.value === '' ? '' : Number(e.target.value) })}
+                    />
+                  </Field>
+                  <Field label={uiText('条目备注')}>
+                    <TextInput
+                      aria-label={ui`条目备注 ${idx + 1}`}
+                      value={row.note}
+                      onChange={e => updateRow(idx, { note: e.target.value })}
+                    />
+                  </Field>
+                </FormGrid>
+                {lines.length > 1 && (
+                  <div>
+                    <Button size="sm" variant="quiet" onClick={() => setLines(all => all.filter((_, i) => i !== idx))}>
+                      {uiText('移除条目')}
+                    </Button>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+          <div>
+            <Button
+              size="sm"
+              icon={Plus}
+              onClick={() => setLines(all => [...all, { key: `add-${Date.now()}-${all.length}`, orderId: '', lineId: '', quantity: '', note: '' }])}
+            >
+              {uiText('增加条目')}
+            </Button>
+          </div>
+        </div>
+
+        <Field label={uiText('计划备注')}>
+          <TextArea aria-label={uiText('计划备注')} value={note} onChange={e => setNote(e.target.value)} />
+        </Field>
+      </div>
+    </Dialog>
+  );
+}

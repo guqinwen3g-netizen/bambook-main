@@ -436,3 +436,164 @@ export function AgentProposalDialog({ proposal, state, incomingAccess, reference
     </div>
   </Dialog>;
 }
+
+/** 允许批量确认的纯草稿 / 基础建档类命令白名单（无资金、无合同生效、无手写签字、无删除/冲回、无银行变更）。 */
+export const BATCH_CONFIRMABLE_DRAFT_COMMANDS: ReadonlySet<string> = new Set([
+  'order.create',
+  'fulfillment.procurement.save',
+  'fulfillment.procurement.saveBatch',
+  'market.supplier.save',
+  'fulfillment.shippingPlans.save',
+  'market.quotation.save',
+  'development.saveDraft',
+]);
+
+function draftSaveSourceMissing(command: AgentProposal['command'], state?: MistState | null): boolean {
+  if (command.type !== 'development.saveDraft' || !state) return false;
+  return !!(
+    (command.payload.draftId && !state.drafts.some(d => d.id === command.payload.draftId))
+    || (Array.isArray(command.payload.fileIds) && command.payload.fileIds.some(id => !state.files.some(f => f.id === id)))
+  );
+}
+
+/** 判定提议是否属于本人可批量确认的安全草稿提议；任何高风险、需签字、来源缺失或非白名单提议一律禁止批量勾选。 */
+export function isBatchConfirmableDraftProposal(
+  proposal: AgentProposal,
+  currentUserId?: string,
+  state?: MistState | null,
+): boolean {
+  if (proposal.state !== 'pending') return false;
+  if (currentUserId && proposal.ownerId && proposal.ownerId !== currentUserId) return false;
+  if (proposal.unavailable || proposal.taskBlocked) return false;
+  if (!BATCH_CONFIRMABLE_DRAFT_COMMANDS.has(proposal.command.type)) return false;
+  if (agentProposalRisk(proposal, state) === 'high') return false;
+  if (commandRequiresSignature(proposal.command)) return false;
+  if (state) {
+    if (draftSaveSourceMissing(proposal.command, state)) return false;
+    if (quotationSourceMissing(proposal.command, state)) return false;
+    if (orderSourceMissing(proposal.command, state)) return false;
+  }
+  return true;
+}
+
+export type BatchProposalConfirmResult =
+  | { ok: true; confirmed: number; confirmedIds: string[] }
+  | { ok: false; confirmed: number; confirmedIds: string[]; failedIndex: number; failedProposal: AgentProposal; reason: string; message: string };
+
+/** 按顺序逐条执行 agent.proposal.confirm；每次请求使用实时最新 revision，中途任一条失败立即中止并汇报。 */
+export async function executeBatchProposalConfirm(
+  proposals: readonly AgentProposal[],
+  run: (command: MistCommand, options?: { expectedRevision?: number }) => Promise<unknown>,
+  getRevision?: () => number | undefined,
+): Promise<BatchProposalConfirmResult> {
+  const confirmedIds: string[] = [];
+  let liveRevision = getRevision?.();
+  for (let index = 0; index < proposals.length; index++) {
+    const proposal = proposals[index];
+    const refRevision = getRevision?.();
+    if (typeof refRevision === 'number' && Number.isSafeInteger(refRevision) && (liveRevision === undefined || refRevision > liveRevision)) {
+      liveRevision = refRevision;
+    }
+    try {
+      const receipt = await run(
+        { type: 'agent.proposal.confirm', payload: { id: proposal.id } },
+        liveRevision !== undefined ? { expectedRevision: liveRevision } : undefined,
+      );
+      confirmedIds.push(proposal.id);
+      const nextRev = (receipt as { revision?: unknown } | undefined)?.revision;
+      if (typeof nextRev === 'number' && Number.isSafeInteger(nextRev)) {
+        liveRevision = nextRev;
+      } else {
+        const afterRev = getRevision?.();
+        if (typeof afterRev === 'number' && Number.isSafeInteger(afterRev) && (liveRevision === undefined || afterRev > liveRevision)) {
+          liveRevision = afterRev;
+        } else {
+          liveRevision = undefined;
+        }
+      }
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      const confirmed = confirmedIds.length;
+      const failedIndex = index + 1;
+      const message = ui`已确认 ${confirmed} 条，第 ${failedIndex} 条失败：${reason}`;
+      return { ok: false, confirmed, confirmedIds, failedIndex, failedProposal: proposal, reason, message };
+    }
+  }
+  return { ok: true, confirmed: confirmedIds.length, confirmedIds };
+}
+
+/** 批量确认草稿提议的汇总核对弹窗：列出待确认提议摘要，按序逐条确认，遇错立即停止并汇报。 */
+export function BatchProposalConfirmDialog({
+  open,
+  proposals,
+  busy = false,
+  onClose,
+  run,
+  getRevision,
+  onDone,
+  onPartialFailure,
+}: {
+  open: boolean;
+  proposals: AgentProposal[];
+  busy?: boolean;
+  onClose: () => void;
+  run: (command: MistCommand, options?: { expectedRevision?: number }) => Promise<unknown>;
+  getRevision?: () => number | undefined;
+  onDone: (message: string, confirmedIds: string[]) => void;
+  onPartialFailure?: (confirmedIds: string[], message: string) => void;
+}) {
+  const [running, setRunning] = React.useState(false);
+  const [failure, setFailure] = React.useState('');
+  const alive = React.useRef(true);
+  React.useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  React.useEffect(() => { if (!open) setFailure(''); }, [open]);
+  if (!open) return null;
+  const confirmAll = async () => {
+    if (running || busy || !proposals.length) return;
+    setRunning(true);
+    setFailure('');
+    try {
+      const result = await executeBatchProposalConfirm(proposals, run, getRevision);
+      if (!alive.current) return;
+      if (result.ok) {
+        onDone(ui`已批量确认 ${result.confirmed} 条草稿提议`, result.confirmedIds);
+        onClose();
+      } else {
+        setFailure(result.message);
+        onPartialFailure?.(result.confirmedIds, result.message);
+      }
+    } finally {
+      if (alive.current) setRunning(false);
+    }
+  };
+  return (
+    <Dialog
+      open={open}
+      onClose={() => { if (!running) onClose(); }}
+      width={560}
+      title={uiText('批量确认草稿提议')}
+      footer={
+        <>
+          <Button disabled={running} onClick={onClose}>{uiText('取消')}</Button>
+          <Button variant="primary" loading={running} disabled={running || busy || !proposals.length} onClick={() => void confirmAll()}>
+            {uiText('确认执行')}
+          </Button>
+        </>
+      }
+    >
+      <div className="mist-col" data-batch-proposal-dialog>
+        {failure && <Banner tone="bad" title={uiText('批量确认已中止')}>{failure}</Banner>}
+        <div className="mist-col" style={{ gap: 8 }} data-batch-proposal-items>
+          {proposals.map((proposal, index) => (
+            <div key={proposal.id} className="mist-col" style={{ gap: 2 }}>
+              <span className="mist-cell-strong">{index + 1}. {proposal.summary[0] ?? proposal.command.type}</span>
+              {proposal.summary.slice(1, 3).map((line, lineIndex) => (
+                <span key={lineIndex} className="mist-sub">{line}</span>
+              ))}
+            </div>
+          ))}
+        </div>
+      </div>
+    </Dialog>
+  );
+}

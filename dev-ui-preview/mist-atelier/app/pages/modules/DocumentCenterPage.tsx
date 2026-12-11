@@ -90,7 +90,7 @@ export function DocumentCenterPage() {
   const inDomain = hasContext ? docs : docs.filter(d => domainOf(d) === domain);
   const needle = query.trim().toLowerCase();
   const orderCode = (id: string) => state?.orders.find(o => o.id === id)?.code || '';
-  const searched = inDomain.filter(d => (typeFilter === 'all' || d.type === typeFilter) && (!needle || `${d.number} ${d.title} ${d.type} ${shipmentOf(d)?.code || ''} ${shipmentOf(d)?.customer || ''} ${orderCode(d.orderId)} ${d.externalIssue?.issuer || ''}`.toLowerCase().includes(needle)));
+  const searched = inDomain.filter(d => (typeFilter === 'all' || d.type === typeFilter) && (!needle || `${d.number} ${d.externalRef || ''} ${d.title} ${d.type} ${shipmentOf(d)?.code || ''} ${shipmentOf(d)?.customer || ''} ${orderCode(d.orderId)} ${d.externalIssue?.issuer || ''}`.toLowerCase().includes(needle)));
   const statusOf = (d: FulfillmentDocument): Exclude<StatusFilter, 'active'> => d.status;
   const count = (value: StatusFilter) => value === 'active' ? searched.filter(d => d.status !== 'void').length : searched.filter(d => statusOf(d) === value).length;
   const order: Record<FulfillmentDocument['status'], number> = { draft: 0, issued: 1, void: 2 };
@@ -185,13 +185,19 @@ export function DocumentCenterPage() {
       fields: [
         ...(fixed ? [] : [field('shipmentId', '准确出运', 'select', true, [emptyOption, ...shipments.map(row => ({ value: row.id, label: `${row.code} · ${row.customer}` }))]), field('type', '单据类型', 'select', true, (DOCUMENT_TYPES as readonly DocType[]).map(value => ({ value, label: TYPE_LABEL[value] })))]),
         ...(fixed ? [] : [{ ...field('orderId', '对应订单', 'select', true), optionsOf: values => orderOptionsForShipment(String(values.shipmentId || s?.id || '')), when: {key:'type',values:[...PER_ORDER_TYPES]} }]),
-        field('number', '实际单据编号'), field('title', '标题'),
+        field('number', '实际单据编号'),
+        ...(!fixed || src?.type === 'CI' ? [{ ...field('externalRef', '外部/自编发票号', 'text', false), placeholder: '如 PRLS2612005（选填）', ...(!fixed ? { when: { key: 'type', values: ['CI'] } } : {}) }] : []),
+        field('title', '标题'),
         ...(!fixed || src?.type === 'CI' ? ciDueFields : []),
         field('content', '单据正文', 'textarea'),
       ],
-      initialValues: { shipmentId: src?.shipmentId || (hasContext ? route.section || '' : ''), type: src?.type || 'PL', orderId: src?.orderId || '', number: d?.number || '', title: src?.title || '', dueDate: conditionalDueOrderIds.includes(src?.orderId||'')?'':src?.dueDate||'',conditionalDueTerms:contractDueTerms(src?.orderId||''), content: src?.content || '' },
+      initialValues: { shipmentId: src?.shipmentId || (hasContext ? route.section || '' : ''), type: src?.type || 'PL', orderId: src?.orderId || '', number: d?.number || '', externalRef: src?.externalRef || '', title: src?.title || '', dueDate: conditionalDueOrderIds.includes(src?.orderId||'')?'':src?.dueDate||'',conditionalDueTerms:contractDueTerms(src?.orderId||''), content: src?.content || '' },
       derive:dueOrderChange,
-      submit: v => run({ type: 'fulfillment.documents.save', payload: { ...(d ? { id: d.id } : {}), ...(base ? { baseDocumentId: base.id } : {}), shipmentId: src?.shipmentId || text(v, 'shipmentId'), orderId: src ? src.orderId : text(v, 'orderId'), type: (src?.type || text(v, 'type')) as DocType, number: text(v, 'number'), title: text(v, 'title'), dueDate: conditionalDueOrderIds.includes(src?src.orderId:text(v,'orderId'))?'':text(v, 'dueDate'), content: text(v, 'content'), fileIds: d?.fileIds || [] } }) };
+      submit: v => {
+        const docType = (src?.type || text(v, 'type')) as DocType;
+        const extRef = docType === 'CI' ? text(v, 'externalRef').trim() : undefined;
+        return run({ type: 'fulfillment.documents.save', payload: { ...(d ? { id: d.id } : {}), ...(base ? { baseDocumentId: base.id } : {}), shipmentId: src?.shipmentId || text(v, 'shipmentId'), orderId: src ? src.orderId : text(v, 'orderId'), type: docType, number: text(v, 'number'), ...(docType === 'CI' ? { externalRef: extRef } : {}), title: text(v, 'title'), dueDate: conditionalDueOrderIds.includes(src?src.orderId:text(v,'orderId'))?'':text(v, 'dueDate'), content: text(v, 'content'), fileIds: d?.fileIds || [] } });
+      } };
   };
   const generateSpec = (s?: FulfillmentShipment, presetType?: OwnDocumentType, presetOrder?: string): ModuleEditorSpec => {
     const target = s || contextShipment, orderOptions = (target ? [...new Set(target.lines.map(line => line.orderId))] : []).map(id => ({ value: id, label: orderCode(id) || '订单不可用' }));
@@ -202,9 +208,10 @@ export function DocumentCenterPage() {
         field('type', '单据类型', 'select', true, (OWN_DOCUMENT_TYPES as readonly OwnDocumentType[]).map(value => ({ value, label: TYPE_LABEL[value] }))),
         { ...field('orderId', '对应订单', 'select', true), optionsOf: values => orderOptionsForShipment(String(target?.id || values.shipmentId || '')), when: { key: 'type', values: [...PER_ORDER_TYPES] } },
         ...ciDueFields,
+        { ...field('externalRef', '外部/自编发票号', 'text', false), placeholder: '如 PRLS2612005（选填）', when: { key: 'type', values: ['CI'] } },
       ],
       initialValues: (() => { const orderId = presetOrder || (orderOptions.length === 1 ? orderOptions[0].value : ''), contract = state?.orders.find(o => o.id === orderId)?.governance?.contract;
-        return { shipmentId: target?.id || '', type: presetType || 'CI', orderId, dueDate: conditionalDueOrderIds.includes(orderId)?'':firstCi?.dueDate || suggestedReceivableDue(contract?.paymentNote, target?.transport?.etd || target?.plannedDate),conditionalDueTerms:contractDueTerms(orderId) }; })(),
+        return { shipmentId: target?.id || '', type: presetType || 'CI', orderId, dueDate: conditionalDueOrderIds.includes(orderId)?'':firstCi?.dueDate || suggestedReceivableDue(contract?.paymentNote, target?.transport?.etd || target?.plannedDate),conditionalDueTerms:contractDueTerms(orderId), externalRef: firstCi?.externalRef || '' }; })(),
       derive:dueOrderChange,
       submit: async v => {
         const shipmentId = target?.id || text(v, 'shipmentId'), type = text(v, 'type') as OwnDocumentType, orderId = PER_ORDER_TYPES.includes(type) ? text(v, 'orderId') : undefined;
@@ -212,6 +219,27 @@ export function DocumentCenterPage() {
         if (blocked) throw new Error(blocked);
         const receipt = await run({ type: 'fulfillment.documents.generate', payload: { shipmentId, type, ...(orderId ? { orderId } : {}), ...(type === 'CI' && !conditionalDueOrderIds.includes(orderId||'') && text(v, 'dueDate') ? { dueDate: text(v, 'dueDate') } : {}) } });
         const id = String(receipt?.result?.id || ''), fileId = receipt?.result?.fileId;
+        const extRef = type === 'CI' ? text(v, 'externalRef').trim() : '';
+        if (extRef && id) {
+          const generatedDoc = liveCdIssue.current.state?.fulfillment.documents.find(row => row.id === id);
+          if (generatedDoc) {
+            await run({
+              type: 'fulfillment.documents.save',
+              payload: {
+                id: generatedDoc.id,
+                shipmentId: generatedDoc.shipmentId,
+                orderId: generatedDoc.orderId,
+                type: 'CI',
+                number: generatedDoc.number,
+                externalRef: extRef,
+                title: generatedDoc.title,
+                dueDate: generatedDoc.dueDate,
+                content: generatedDoc.content,
+                fileIds: generatedDoc.fileIds,
+              },
+            });
+          }
+        }
         if (id) { setPicked(id); setDrawer(true); }
         if (typeof fileId === 'string') void downloadFile({ id: fileId, name: `${TYPE_LABEL[type]}-${target?.code || ''}.pdf`, mimeType: 'application/pdf', size: 0, storageKey: '', createdAt: '' }).catch(() => undefined);
       } };
@@ -254,7 +282,7 @@ export function DocumentCenterPage() {
   const voidSpec = (d: FulfillmentDocument): ModuleEditorSpec => ({ title: `作废 ${d.number} · V${d.version}`, submitLabel: '确认作废', description: d.status === 'draft' ? '作废后该草稿不再显示在有效单据中；原记录保留为历史。' : d.invoiceId ? '作废 CI 会同时作废其财务应收，出运回到单证处理中；已对客发送的需重新发送。' : ['CI','PL','BL','CO','OTHER'].includes(d.type)?'作废后出运回到单证处理中；原版本保留为历史。':undefined, fields: [field('reason', '作废原因', 'textarea')], initialValues: { reason: '' }, submit: v => run({ type: 'fulfillment.documents.void', payload: { id: d.id, reason: text(v, 'reason') } }) });
 
   const columns: Column<FulfillmentDocument>[] = [
-    { key: 'number', header: '单据', width: 'minmax(170px,1.6fr)', render: d => <div className="mist-col" style={{ gap: 2 }}><Mono>{d.number}</Mono><small className="mist-muted">{d.title}</small></div> },
+    { key: 'number', header: '单据', width: 'minmax(170px,1.6fr)', render: d => <div className="mist-col" style={{ gap: 2 }}><Mono>{d.number}</Mono><small className="mist-muted">{d.externalRef ? `${d.externalRef} · ${d.title}` : d.title}</small></div> },
     { key: 'type', header: '类型 · 版本', width: 'minmax(120px,1fr)', render: d => { const n = (f?.documents || []).filter(o => family(o) === family(d)).length; return <div className="mist-col" style={{ gap: 2 }}><span>{documentTypeLabel(d.type)} · V{d.version}</span><small className="mist-muted">{uiText(OWN(d.type) ? '我方出具' : '外部机构')}{uiText(n > 1 ? ` · 共 ${n} 版` : '')}</small></div>; } },
     { key: 'shipment', header: '出运 / 订单', width: 'minmax(150px,1.3fr)', hideOnMobile: true, render: d => <div className="mist-col" style={{ gap: 2 }}><Mono>{shipmentOf(d)?.code || '出运不可用'}</Mono><small className="mist-muted">{shipmentOf(d)?.customer}{uiText(d.orderId ? ` · ${orderCode(d.orderId)}` : '')}</small></div> },
     { key: 'date', header: '签发 / 创建', width: '116px', hideOnMobile: true, render: d => <div className="mist-col" style={{ gap: 2 }}><span>{uiText(d.issuedAt ? shortWhen(d.issuedAt) : '未签发')}</span><small className="mist-muted">{d.actor} · {shortWhen(d.createdAt)}</small></div> },
@@ -268,7 +296,7 @@ export function DocumentCenterPage() {
     ? <DocumentDetail doc={selected} state={state} can={can} canInvoices={canInvoices} locked={locked} onPick={pick} onPrint={file=>void printOriginal(file)}
         onEdit={() => setDialog(docSpec(selected))} onVersion={() => setDialog(docSpec(undefined, selected))} onArchive={() => setDialog(archiveSpec(selected))} onVoid={() => setDialog(voidSpec(selected))}
         onIssue={() => setDialog(issueSpec(selected))} onBl={() => setDialog(blSpec(selected))} onRegenerate={() => setDialog(generateSpec(f?.shipments.find(row => row.id === selected.shipmentId), selected.type as OwnDocumentType, selected.orderId || undefined))}
-        onAttach={added => attachFiles(root=>root.fulfillment.documents.find(row=>row.id===selected.id),(current,fileIds)=>{if(current.status!=='draft')throw new Error('单据已不在草稿状态，请重新打开后核对附件');return {type:'fulfillment.documents.save',payload:{id:current.id,shipmentId:current.shipmentId,orderId:current.orderId,type:current.type,number:current.number,title:current.title,dueDate:current.dueDate,content:current.content,fileIds}};},added)}
+        onAttach={added => attachFiles(root=>root.fulfillment.documents.find(row=>row.id===selected.id),(current,fileIds)=>{if(current.status!=='draft')throw new Error('单据已不在草稿状态，请重新打开后核对附件');return {type:'fulfillment.documents.save',payload:{id:current.id,shipmentId:current.shipmentId,orderId:current.orderId,type:current.type,number:current.number,...(current.externalRef?{externalRef:current.externalRef}:{}),title:current.title,dueDate:current.dueDate,content:current.content,fileIds}};},added)}
         onShipment={() => go('shipments', selected.shipmentId)} onInvoice={id => go('invoices', id)} />
     : <EmptyState icon={FileText} title={uiText("单据详情")} description={uiText(loading ? '正在读取单据' : '从列表选择一份单据，查看版本、正式文件与签发记录')} compact />;
   const profile = state?.settings.companyProfile;
@@ -279,7 +307,7 @@ export function DocumentCenterPage() {
         {contextShipment && <Button onClick={() => go('shipments', contextShipment.id)}>{uiText("返回出运")}</Button>}
         {hasContext && <Button onClick={() => go('document-center')}>{uiText("查看全部单据")}</Button>}
         {!!issuedForBundle.length && <Button icon={Archive} onClick={downloadBundle}>{uiText("打包本票正式单据")}</Button>}
-        {tab === 'documents' && <Button icon={Download} disabled={!rows.length} onClick={() => exportRecords('单据目录', ['编号', '标题', '类型', '版本', '出运', '订单', '状态', '签发时间'], rows.map(d => [d.number, d.title, d.type, d.version, shipmentOf(d)?.code || '', orderCode(d.orderId), documentStatus(d).label, d.issuedAt || '']))}>{uiText("导出")}</Button>}
+        {tab === 'documents' && <Button icon={Download} disabled={!rows.length} onClick={() => exportRecords('单据目录', ['编号', '外部发票号', '标题', '类型', '版本', '出运', '订单', '状态', '签发时间'], rows.map(d => [d.number, d.externalRef || '', d.title, d.type, d.version, shipmentOf(d)?.code || '', orderCode(d.orderId), documentStatus(d).label, d.issuedAt || '']))}>{uiText("导出")}</Button>}
         {tab === 'documents' && createButton}
       </>} />
     {error && error !== presentedError && <FailureNotice title={state ? "单据操作未完成" : "单据未读取"} detail={error} retry={() => void refresh()} />}
@@ -303,7 +331,7 @@ export function DocumentCenterPage() {
         { value: 'void', label: '已作废', count: count('void'), color: 'var(--mist-ink-3)' },
       ]} />
       <Toolbar>
-        <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索单据编号、标题、出运号、客户、订单或签发机构")} />
+        <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索单据编号、外部发票号、标题、出运号、客户、订单或签发机构")} />
         {!hasContext && <Segmented<Domain> ariaLabel={uiText("业务板块")} value={domain} onChange={changeDomain} options={[{ value: 'garment', label: `成衣业务 · ${docs.filter(d => domainOf(d) === 'garment' && d.status !== 'void').length}` }, { value: 'fabric', label: `面料业务 · ${docs.filter(d => domainOf(d) === 'fabric' && d.status !== 'void').length}` }]} />}
         <Dropdown<TypeFilter> label={uiText("类型")} value={typeFilter} onChange={setTypeFilter} options={[{ value: 'all', label: '全部类型' }, ...(DOCUMENT_TYPES as readonly DocType[]).map(value => ({ value, label: TYPE_LABEL[value] }))]} />
       </Toolbar>
@@ -348,6 +376,7 @@ function DocumentDetail({ doc: d, state, can, canInvoices, locked, onPick, onEdi
       { label: '客户', value: s?.customer || '—' },
       { label: '运输', value: s ? `${MODE_LABEL[s.mode]} · ${s.portOfLoading} → ${s.portOfDischarge}` : '—' },
       { label: '对应订单', value: order?.code || (d.orderId ? '订单不可用' : '整票出运') },
+      ...(d.type === 'CI' || d.externalRef ? [{ label: '外部/自编发票号', value: d.externalRef || '未填写' }] : []),
       ...(d.type === 'CI'&&!order?.replacementSource ? [{ label: d.receivableDueCondition?'合同账期':'CI 合同应收日', value: d.receivableDueCondition?.terms || d.dueDate || '未填写' }] : []),
       { label: '标题', value: d.title },
       { label: '创建', value: `${d.actor} · ${shortWhen(d.createdAt)}` },

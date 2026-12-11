@@ -50,6 +50,9 @@ export type RiskSignal = { key: string; type: RiskType; level: RiskRecord['level
 export const RISK_TYPES: RiskType[] = ['credit', 'compliance', 'quality', 'delivery', 'other'];
 export const RISK_SOURCE_KINDS: RiskSourceKind[] = ['order', 'invoice', 'customer', 'supplier', 'production', 'relation'];
 export const CERT_NEAR_DAYS = 30;
+export const ORDER_DUE_NEAR_DAYS = 7;
+const ORDER_DONE_OR_CLOSED_STATES = new Set(['履约完成', '已完成', '已出运', '已取消', '已作废']);
+const r4 = (v: number) => Math.round(v * 10000) / 10000;
 const DAY = 86400000;
 const days = (from: string, to: string) => Math.round((Date.parse(to.slice(0, 10) + 'T00:00:00Z') - Date.parse(from.slice(0, 10) + 'T00:00:00Z')) / DAY);
 /** 旧记录只有 orderId / Acknowledged / Resolved：按订单来源、其他类型读取，不改写历史。已不在现行类型表里的旧类型同样按其他显示。 */
@@ -226,6 +229,83 @@ export function riskSignals(state: MistState | null, day: string): RiskSignal[] 
     if (!order) continue;
     const problem = claim.problem.length > 200 ? claim.problem.slice(0, 200) + '…' : claim.problem, since = riskBusinessDay(claim.createdAt);
     out.push({ key: 'claim-unhandled:' + claim.id, type: 'other', level: 'warning', title: `${claim.code} 客诉已登记但尚无处置`, basis: `${since} 登记：${problem}。尚未形成任何处置方案。`, source: { kind: 'order', id: order.id, label: order.code + ' · ' + order.customer }, orderId: order.id, since });
+  }
+  // 多交期订单条目交期预警：对未履约完成、未取消/作废的订单，检查所有未结案且尚未全部离港出清的条目。
+  // 仅当存在独立设定交期（line.due）的未出清条目时启用，按最早未出清有效交期判定临近/逾期，避免“表头交期未到但早交期明细已逾期”漏报；
+  // 既有订单无 line.due 时 100% 保留原有行为。
+  {
+    const departedByLine = new Map<string, number>();
+    for (const shipment of state.fulfillment?.shipments || []) {
+      if (shipment.state !== 'departed') continue;
+      for (const sl of shipment.lines || []) {
+        departedByLine.set(sl.lineId, r4((departedByLine.get(sl.lineId) || 0) + sl.quantity));
+      }
+    }
+    const linesByOrder = new Map<string, MistState['orderLines']>();
+    for (const line of state.orderLines || []) {
+      const bucket = linesByOrder.get(line.orderId) || [];
+      bucket.push(line);
+      linesByOrder.set(line.orderId, bucket);
+    }
+    for (const order of state.orders || []) {
+      if (ORDER_DONE_OR_CLOSED_STATES.has(order.state)) continue;
+      const govStatus = order.governance?.status;
+      if (govStatus === 'cancelled' || govStatus === 'void') continue;
+      const orderLines = linesByOrder.get(order.id) || [];
+      if (!orderLines.length) continue;
+      const openLines: Array<{ line: MistState['orderLines'][number]; ownDue: string; effectiveDue: string; remaining: number }> = [];
+      let hasOwnDue = false;
+      for (const line of orderLines) {
+        const closed = (line as { closure?: { status?: string } }).closure?.status === 'closed';
+        if (closed) continue;
+        const departed = departedByLine.get(line.id) || 0;
+        const remaining = r4(line.qty - departed);
+        if (!(remaining > 0)) continue;
+        const rawDue = (line as { due?: unknown }).due;
+        const ownDue = typeof rawDue === 'string' && isCalendarDay(rawDue.trim()) ? rawDue.trim() : '';
+        if (ownDue) hasOwnDue = true;
+        const effectiveDue = ownDue || (isCalendarDay(order.due) ? order.due : '');
+        if (!effectiveDue) continue;
+        openLines.push({ line, ownDue, effectiveDue, remaining });
+      }
+      if (!hasOwnDue || !openLines.length) continue;
+      let earliestDue = openLines[0].effectiveDue;
+      for (const item of openLines) {
+        if (item.effectiveDue < earliestDue) earliestDue = item.effectiveDue;
+      }
+      const left = days(day, earliestDue);
+      if (left > ORDER_DUE_NEAR_DAYS) continue;
+      const earliestItems = openLines.filter(item => item.effectiveDue === earliestDue);
+      const formatItem = ({ line, remaining }: typeof earliestItems[number]) =>
+        `${line.style ? `${line.style} · ` : ''}${line.name}（未离港 ${remaining}/${line.qty} ${line.unit}）`;
+      const listed = earliestItems.slice(0, 3).map(formatItem).join('、') + (earliestItems.length > 3 ? ` 等 ${earliestItems.length} 条` : '');
+      const headerDiff = order.due && earliestDue !== order.due ? `（表头交期 ${order.due}）` : '';
+      const source = { kind: 'order' as const, id: order.id, label: `${order.code} · ${order.customer}` };
+      if (left < 0) {
+        const late = -left;
+        out.push({
+          key: 'order-line-due-overdue:' + order.id,
+          type: 'delivery',
+          level: late > 7 ? 'critical' : 'warning',
+          title: `${order.code} 订单条目交期逾期 ${late} 天`,
+          basis: `条目 ${listed} 有效交期 ${earliestDue}${headerDiff}，已逾期 ${late} 天且尚未全部离港出清。`,
+          source,
+          orderId: order.id,
+          since: earliestDue,
+        });
+      } else {
+        out.push({
+          key: 'order-line-due-near:' + order.id,
+          type: 'delivery',
+          level: 'warning',
+          title: left === 0 ? `${order.code} 订单条目今日到期` : `${order.code} 订单条目距交期 ${left} 天`,
+          basis: `条目 ${listed} 有效交期 ${earliestDue}${headerDiff}，${left === 0 ? '今日到期' : `距交期 ${left} 天`}且尚未全部离港出清。`,
+          source,
+          orderId: order.id,
+          since: day,
+        });
+      }
+    }
   }
   out.push(...letterOfCreditSignals(state, day));
   const rank = { critical: 0, warning: 1, info: 2 };

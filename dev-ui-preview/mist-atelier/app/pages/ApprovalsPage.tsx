@@ -4,8 +4,9 @@ import { uiText, ui } from '../../../../services/interfaceLanguage';
  *  只展示服务端派生的提交快照；批准、退回都写回原业务命令（采购、报价偏差、订单、付款申请、索赔方案、风险处置），不另设审批引擎。 */
 import React from 'react';
 import { ArrowUpRight, ArrowUpCircle, Check, CornerUpLeft, Paperclip, RefreshCw } from 'lucide-react';
-import { Banner, Button, Card, DataTable, EmptyState, Facts, Field, KeyValue, MistPage, ObjectCell, PageHeader, Pill, SearchField, Segmented, SignaturePad, Tabs, TextArea, Toolbar, type Column, type SignatureValue, type Tone } from '../../../../components/mist';
+import { Banner, Button, Card, CardHeader, Checkbox, DataTable, EmptyState, Facts, Field, KeyValue, MistPage, ObjectCell, PageHeader, Pill, SearchField, Segmented, SignaturePad, Tabs, TextArea, Toolbar, useToast, type Column, type SignatureValue, type Tone } from '../../../../components/mist';
 import { getMistReviewTasks, type MistState } from '../../../../server/src/shared/mistWorkspace';
+import { agentProposalRisk, AGENT_RISK_LABEL } from '../../../../server/src/shared/mistAgentProposals';
 import type { MistReviewTask } from '../../../../server/src/shared/mistReview';
 import { resolveReviewDecisionSignature, type MistSignatureReviewBinding } from '../../../../server/src/shared/mistSignatures';
 import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform';
@@ -14,6 +15,7 @@ import { useNav } from '../nav';
 import { useMistSession } from '../runtime/auth';
 import { useMistWorkspace } from '../runtime/workspace';
 import { reviewSignatureImage, useMistReviews, type MistReview } from '../runtime/reviews';
+import { AgentProposalDialog, BatchProposalConfirmDialog, isBatchConfirmableDraftProposal } from './AgentProposalDialog';
 import { ActionBar, DetailBlock, DetailBody, ListDetail } from './modules/pageKit';
 import { FailureNotice } from '../runtime/FailureNotice';
 
@@ -59,13 +61,44 @@ export function openApprovalOrigin(go: ReturnType<typeof useNav>['go'], selected
 }
 
 export function ApprovalsPage() {
-  const reviews = useMistReviews(), workspace = useMistWorkspace(), session = useMistSession(), { route, go } = useNav();
+  const reviews = useMistReviews(), workspace = useMistWorkspace(), session = useMistSession(), { route, go } = useNav(), toast = useToast();
   const me = session.user?.id ?? '', state = workspace.state, current = workspace.workspace;
+  const revisionRef = React.useRef<number | undefined>(current?.revision);
+  revisionRef.current = current?.revision;
   const tab: ApprovalTab = (['mine', 'standby', 'sent', 'done', 'others'] as const).find(t => t === route.section) ?? 'mine';
   const [kind, setKind] = React.useState<'all' | Kind>('all'), [query, setQuery] = React.useState('');
+  const [proposalId, setProposalId] = React.useState(''), [selectedProposalIds, setSelectedProposalIds] = React.useState<string[]>([]), [batchOpen, setBatchOpen] = React.useState(false);
   // The shell remounts this page when a review link changes; keep the compact detail reachable.
   const [drawer, setDrawer] = React.useState(() => !!route.id);
   const [note, setNote] = React.useState(''), [local, setLocal] = React.useState(''), [signature, setSignature] = React.useState<SignatureValue | null>(null), [signKey, setSignKey] = React.useState(0);
+  const pendingProposals = React.useMemo(
+    () => (state?.agentProposals ?? []).filter(p => p.state === 'pending' && (!me || !p.ownerId || p.ownerId === me)),
+    [state?.agentProposals, me],
+  );
+  const batchEligibleProposals = React.useMemo(
+    () => pendingProposals.filter(p => isBatchConfirmableDraftProposal(p, me, state)),
+    [pendingProposals, me, state],
+  );
+  const batchEligibleIds = React.useMemo(() => new Set(batchEligibleProposals.map(p => p.id)), [batchEligibleProposals]);
+  const batchEnabled = batchEligibleProposals.length >= 2 && typeof workspace.run === 'function';
+  React.useEffect(() => {
+    setSelectedProposalIds(prev => {
+      const next = prev.filter(id => batchEligibleIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [batchEligibleIds]);
+  const selectedProposalSet = React.useMemo(() => new Set(selectedProposalIds), [selectedProposalIds]);
+  const selectedBatchProposals = React.useMemo(
+    () => batchEligibleProposals.filter(p => selectedProposalSet.has(p.id)),
+    [batchEligibleProposals, selectedProposalSet],
+  );
+  const allBatchSelected = batchEligibleProposals.length > 0 && selectedBatchProposals.length === batchEligibleProposals.length;
+  const toggleProposal = (id: string, checked: boolean) => {
+    setSelectedProposalIds(prev => checked ? (prev.includes(id) ? prev : [...prev, id]) : prev.filter(item => item !== id));
+  };
+  const toggleAllProposals = (checked: boolean) => {
+    setSelectedProposalIds(checked ? batchEligibleProposals.map(p => p.id) : []);
+  };
   /** 服务端只返回我是所有者或审批人的空间；我在本公司提交、但不是审批人的事项从本公司状态补齐（只读）。 */
   const all = React.useMemo<Row[]>(() => {
     const server: Row[] = reviews.rows;
@@ -169,6 +202,87 @@ export function ApprovalsPage() {
     <PageHeader eyebrow={uiText("我的事务 · 审批与放行")} title={uiText("审批与放行")} actions={<Button icon={RefreshCw} disabled={reviews.busy} onClick={() => void reviews.refresh()}>{uiText("刷新")}</Button>} />
     {reviews.error && <FailureNotice title="审批未完成" detail={reviews.error} retry={reviews.clearError} retryLabel="知道了" />}
     {reviews.intent&&!reviews.busy && <Banner tone="warn" title={uiText("有审批结果待核对")} actions={<Button size="sm" loading={reviews.busy} onClick={() => void reviews.recover()}>{uiText("核对原请求")}</Button>}>{uiText("审批结果未确认，请核对。")}</Banner>}
+    {pendingProposals.length > 0 && (
+      <Card data-approvals-agent-proposals>
+        <CardHeader
+          title={uiText('待我确认的 Agent 提议')}
+          leading={<Pill tone="ai">{pendingProposals.length}</Pill>}
+          tools={batchEnabled ? (
+            <div className="mist-row" style={{ gap: 8, alignItems: 'center' }}>
+              <Checkbox checked={allBatchSelected} onChange={toggleAllProposals} label={uiText('全选草稿')} />
+              <Button
+                size="sm"
+                disabled={!selectedBatchProposals.length || !!workspace.saving || !!workspace.pending}
+                onClick={() => setBatchOpen(true)}
+              >
+                {ui`批量确认所选草稿 (${selectedBatchProposals.length})`}
+              </Button>
+            </div>
+          ) : undefined}
+        />
+        <div className="mist-col" style={{ gap: 6, padding: '0 16px 16px' }}>
+          {pendingProposals.map(proposal => {
+            const risk = agentProposalRisk(proposal, state);
+            const eligible = batchEligibleIds.has(proposal.id);
+            const riskTone: Tone = risk === 'high' ? 'bad' : risk === 'medium' ? 'warn' : 'neutral';
+            return (
+              <div key={proposal.id} className="mist-row" style={{ gap: 8, alignItems: 'center' }} data-proposal-row={proposal.id}>
+                {batchEnabled && (
+                  <Checkbox
+                    checked={eligible && selectedProposalSet.has(proposal.id)}
+                    disabled={!eligible}
+                    onChange={checked => eligible && toggleProposal(proposal.id, checked)}
+                    label={<span className="mist-sr-only">{eligible ? ui`选择 ${proposal.summary[0] ?? proposal.command.type}` : ui`不可批量确认 ${proposal.summary[0] ?? proposal.command.type}`}</span>}
+                  />
+                )}
+                <Button
+                  variant="quiet"
+                  style={{ flex: 1, justifyContent: 'space-between' }}
+                  onClick={() => setProposalId(proposal.id)}
+                >
+                  <span>{proposal.summary[0] ?? proposal.command.type}</span>
+                  <Pill tone={riskTone}>{uiText(AGENT_RISK_LABEL[risk])}</Pill>
+                </Button>
+              </div>
+            );
+          })}
+        </div>
+      </Card>
+    )}
+    <AgentProposalDialog
+      incomingAccess={current?.developmentIncomingAccess}
+      referenceAccess={current?.developmentReferenceAccess}
+      taskClosePlans={current?.developmentTaskClosePlans}
+      commercialSampleLoanSources={current?.commercialSampleLoanSources}
+      canConfirmShippingBasis={session.hasPermission('products:write')}
+      state={state}
+      scopeKey={`${current?.id ?? ''}:${me}`}
+      onRejection={workspace.dismissError}
+      proposal={pendingProposals.find(p => p.id === proposalId)}
+      onClose={() => setProposalId('')}
+      run={(command, options) => workspace.run(command, options)}
+      onDone={message => toast(uiText(message))}
+    />
+    {typeof workspace.run === 'function' && (
+      <BatchProposalConfirmDialog
+        open={batchOpen}
+        proposals={selectedBatchProposals}
+        busy={!!workspace.saving || !!workspace.pending}
+        onClose={() => setBatchOpen(false)}
+        run={(command, options) => workspace.run(command, options)}
+        getRevision={() => revisionRef.current}
+        onDone={(message, confirmedIds) => {
+          const doneSet = new Set(confirmedIds);
+          setSelectedProposalIds(prev => prev.filter(id => !doneSet.has(id)));
+          toast(message);
+        }}
+        onPartialFailure={confirmedIds => {
+          if (!confirmedIds.length) return;
+          const doneSet = new Set(confirmedIds);
+          setSelectedProposalIds(prev => prev.filter(id => !doneSet.has(id)));
+        }}
+      />
+    )}
     <Tabs<ApprovalTab> value={tab} onChange={next => { setDrawer(false); go('approvals', undefined, { section: next }); }} options={[
       { value: 'mine', label: '待我审批', count: ready ? counts.mine : undefined },
       ...((ready && counts.standby) || tab === 'standby' ? [{ value: 'standby' as const, label: '下级待审', count: ready ? counts.standby : undefined }] : []),

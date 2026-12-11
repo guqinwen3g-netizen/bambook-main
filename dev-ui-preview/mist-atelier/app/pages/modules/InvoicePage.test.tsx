@@ -285,3 +285,23 @@ it('hides LinkedEmailsBlock on historical draft invoices while rendering it on r
   render();
   expect(host.textContent).toContain('关联邮件 · 0');
 });
+
+it('displays externalRef in invoice ledger and detail and matches it via search', () => {
+  (store.value.state.invoices[0] as any).externalRef = 'PRLS2612005';
+  render();
+  const table = getByRole(host, 'table', { name: '应收票据台账' });
+  expect(table.textContent).toContain('PRLS2612005');
+  const search = host.querySelector('input[placeholder*="外部发票号"]') as HTMLInputElement;
+  expect(search).toBeTruthy();
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'prls2612005');
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(table.textContent).toContain('CI-A');
+  expect(table.textContent).not.toContain('CI-B');
+
+  route.id = 'a';
+  render();
+  expect(host.textContent).toContain('外部发票号');
+  expect(host.textContent).toContain('PRLS2612005');
+});

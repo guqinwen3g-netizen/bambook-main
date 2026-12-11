@@ -134,4 +134,42 @@ describe('manualKnowledge software operation retrieval', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('covers Track N guides: shipping plans, multi-due/orderDate/consigneePerShipment/externalRef/batch drafts, and intent keywords', () => {
+    for (const q of [
+      '出运计划',
+      '发货计划',
+      '条目交期',
+      '下单日期',
+      '多收货方',
+      '批量确认草稿',
+      '外部发票号',
+    ]) {
+      expect(needsSoftwareGuide(q)).toBe(true);
+    }
+
+    const plans = searchManualGuides('货运管理出运计划怎么跨同客户多PO排期并一键转正式出运？对应命令和MCP对象是什么？', { currentView: 'shipments' });
+    expect(plans[0]?.id).toBe('builtin:shipping-plans');
+    expect(plans[0]?.content).toContain('待发余量池');
+    expect(plans[0]?.content).toContain('SHP-*');
+    expect(plans[0]?.content).toContain('fulfillment.shippingPlans.save');
+    expect(plans[0]?.content).toContain('fulfillment.shippingPlans.cancel');
+    expect(plans[0]?.content).toContain('shipping_plan');
+
+    const multi = searchManualGuides('订单怎么设下单日期和条目独立交期？多收货方、外部发票号和批量确认草稿怎么用？', { currentView: 'orders/detail' });
+    expect(multi[0]?.id).toBe('builtin:multi-due-consignee-batch-drafts');
+    expect(multi[0]?.content).toContain('orderDate');
+    expect(multi[0]?.content).toContain('consigneePerShipment');
+    expect(multi[0]?.content).toContain('externalRef');
+    expect(multi[0]?.content).toContain('一键批量确认');
+
+    for (const q of ['面料核价', '工艺核价', '核价标准', '用毛率', '原料单价', '偏差比价']) {
+      expect(needsSoftwareGuide(q)).toBe(true);
+    }
+    const costing = searchManualGuides('面料工艺核价标准和原料单价在哪配置？小竹算价工具叫什么？', { currentView: 'pricing' });
+    expect(costing[0]?.id).toBe('builtin:fabric-costing-engine');
+    expect(costing[0]?.content).toContain('bambook_fabric_cost_calc');
+    expect(costing[0]?.content).toContain('pricing:admin');
+    expect(costing[0]?.content).toContain('绝不泄露');
+  });
 });

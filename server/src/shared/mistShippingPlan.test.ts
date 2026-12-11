@@ -1,0 +1,616 @@
+import { describe, expect, it } from 'vitest';
+import { applyMistCommand, createMistState, type MistCommand, type MistContext, type MistState } from './mistWorkspace';
+import { fulfillmentCommandPermission } from './mistFulfillment';
+import { shippingPlanLineStats, shippingPlanReadiness } from './mistShippingPlan';
+import { applyDataScope, scopedTargetViolation } from './mistDataScopeCore';
+import { projectState } from '../mist/access';
+import type { TokenPayload } from '../auth/service';
+
+function makeFixture() {
+  let seq = 1;
+  const baseCtx = (actorId = 'rep-1', actorName = '业务甲'): MistContext => ({
+    id: () => `id-${seq++}`,
+    now: '2026-12-11T09:00:00Z',
+    actorId,
+    actorName,
+    can: () => true,
+    members: [
+      { id: 'rep-1', name: '业务甲', active: true, groups: ['fabric', 'garment'] },
+      { id: 'rep-2', name: '业务乙', active: true, groups: ['fabric', 'garment'] },
+      { id: 'reviewer', name: '主管', active: true, groups: ['fabric', 'garment'] },
+    ],
+    authority: {
+      orderReviewerIds: { garment: ['reviewer'], fabric: ['reviewer'] },
+    },
+  });
+
+  let state = createMistState(baseCtx(), 'empty');
+  state.customers.push(
+    { id: 'c1', code: 'CUS-1', name: 'Perlis Brand', country: 'US', city: '', industry: '', ownerId: 'rep-1', owner: '业务甲', grade: '', currency: 'USD', terms: '', incoterm: '', categories: '', creditLimit: 0, since: '' },
+    { id: 'c2', code: 'CUS-2', name: 'Nordic Wear', country: 'SE', city: '', industry: '', ownerId: 'rep-2', owner: '业务乙', grade: '', currency: 'USD', terms: '', incoterm: '', categories: '', creditLimit: 0, since: '' },
+  );
+  state.files.push({
+    id: 'contract-file',
+    name: 'contract.pdf',
+    mimeType: 'application/pdf',
+    size: 100,
+    storageKey: 'k/contract',
+    createdAt: '2026-12-01T00:00:00Z',
+  });
+
+  const run = (command: MistCommand, actorId = 'rep-1', actorName = '业务甲') => {
+    const out = applyMistCommand(state, command, baseCtx(actorId, actorName));
+    state = out.state;
+    return out.result;
+  };
+
+  const createApprovedOrder = (opts: {
+    type: 'fabric' | 'garment';
+    customerId: string;
+    ownerId: string;
+    ownerName: string;
+    currency?: string;
+    poNumber: string;
+    tradeScope?: 'export' | 'domestic';
+    overPercent?: number;
+    handoff?: boolean;
+    line: { style: string; name: string; qty: number; unit: string; price: number };
+  }) => {
+    const created = run(
+      {
+        type: 'order.create',
+        payload: {
+          type: opts.type,
+          customerId: opts.customerId,
+          season: 'SS27',
+          currency: opts.currency || 'USD',
+          due: '2027-02-01',
+          ownerId: opts.ownerId,
+          ...(opts.tradeScope ? { tradeScope: opts.tradeScope } : {}),
+          lines: [
+            {
+              ...(opts.type === 'garment' ? { fulfillmentMode: 'trims_cmt' as const, cmtIncludedItems: [] } : {}),
+              style: opts.line.style,
+              name: opts.line.name,
+              img: '',
+              qty: opts.line.qty,
+              unit: opts.line.unit,
+              price: opts.line.price,
+            },
+          ],
+        },
+      },
+      opts.ownerId,
+      opts.ownerName,
+    );
+    const orderId = created.orderId!;
+    run(
+      {
+        type: 'order.governance.saveDraft',
+        payload: {
+          orderId,
+          input: {
+            kind: 'external',
+            poNumber: opts.poNumber,
+            confirmationFileIds: ['contract-file'],
+            internalPurpose: '',
+            receiver: '',
+            quantityBasis: 'total',
+            quantityBasisNote: '按条目总量核验',
+            paymentMethod: 'TT',
+            depositPercent: 0,
+            preShipmentPercent: 0,
+            paymentNote: 'TT 30 天',
+            incoterm: opts.tradeScope === 'domestic' ? '' : 'FOB',
+            deliveryPlace: '上海',
+            ...(opts.tradeScope ? { tradeScope: opts.tradeScope } : {}),
+            ...(opts.overPercent !== undefined ? { overPercent: opts.overPercent } : {}),
+          },
+        },
+      },
+      opts.ownerId,
+      opts.ownerName,
+    );
+    run({ type: 'order.governance.submit', payload: { orderId } }, opts.ownerId, opts.ownerName);
+    run({ type: 'order.governance.decide', payload: { id: orderId, decision: 'approved', note: '批准主单' } }, 'reviewer', '主管');
+    const order = state.orders.find(o => o.id === orderId)!;
+    if (opts.handoff) order.handoffAt = '2026-12-02T00:00:00Z';
+    const line = state.orderLines.find(l => l.orderId === orderId)!;
+    return { orderId, lineId: line.id };
+  };
+
+  const o1 = createApprovedOrder({
+    type: 'fabric',
+    customerId: 'c1',
+    ownerId: 'rep-1',
+    ownerName: '业务甲',
+    poNumber: 'PO-101',
+    overPercent: 5,
+    handoff: true,
+    line: { style: 'FAB-A', name: '全棉斜纹', qty: 1000, unit: '米', price: 10 },
+  });
+  const o2 = createApprovedOrder({
+    type: 'fabric',
+    customerId: 'c1',
+    ownerId: 'rep-1',
+    ownerName: '业务甲',
+    poNumber: 'PO-102',
+    handoff: false, // 刻意未交接、未设 shippingTerms，验证生产中订单也可建出运计划
+    line: { style: 'FAB-B', name: '弹力府绸', qty: 800, unit: '米', price: 10 },
+  });
+  const o3 = createApprovedOrder({
+    type: 'garment',
+    customerId: 'c1',
+    ownerId: 'rep-1',
+    ownerName: '业务甲',
+    poNumber: 'PO-201',
+    line: { style: 'COAT-1', name: '羊毛大衣', qty: 200, unit: '件', price: 25 },
+  });
+  const oOther = createApprovedOrder({
+    type: 'fabric',
+    customerId: 'c2',
+    ownerId: 'rep-2',
+    ownerName: '业务乙',
+    poNumber: 'PO-999',
+    line: { style: 'FAB-X', name: '北欧麻', qty: 300, unit: '米', price: 10 },
+  });
+  const oDom = createApprovedOrder({
+    type: 'fabric',
+    customerId: 'c1',
+    ownerId: 'rep-1',
+    ownerName: '业务甲',
+    currency: 'CNY',
+    poNumber: 'PO-DOM',
+    tradeScope: 'domestic',
+    line: { style: 'FAB-D', name: '内销棉', qty: 500, unit: '米', price: 10 },
+  });
+  const draftCreated = run({
+    type: 'order.create',
+    payload: {
+      type: 'fabric',
+      customerId: 'c1',
+      season: 'SS27',
+      currency: 'USD',
+      due: '2027-02-01',
+      ownerId: 'rep-1',
+      lines: [{ style: 'FAB-DR', name: '未批准布', img: '', qty: 100, unit: '米', price: 10 }],
+    },
+  });
+  const oDraft = { orderId: draftCreated.orderId!, lineId: state.orderLines.find(l => l.orderId === draftCreated.orderId!)!.id };
+
+  // 建立两条生产分支（p1 已完工 1000 米，p2 生产中未完工）
+  state.productions.push(
+    { id: 'p1', code: 'PR-1', orderId: o1.orderId, lineId: o1.lineId, order: state.orders.find(o => o.id === o1.orderId)!.code, name: '全棉斜纹', factory: '华泰染厂', qty: 1000, due: '2026-12-20', pct: 100, img: '', col: 'done' },
+    { id: 'p2', code: 'PR-2', orderId: o2.orderId, lineId: o2.lineId, order: state.orders.find(o => o.id === o2.orderId)!.code, name: '弹力府绸', factory: '宏远织造', qty: 800, due: '2026-12-25', pct: 40, img: '', col: 'make' },
+  );
+  state.fulfillment.productionFacts.push({
+    productionId: 'p1',
+    sizes: [],
+    revision: 1,
+    completion: {
+      id: 'comp-1',
+      quantity: 1000,
+      sizeQuantities: [],
+      date: '2026-12-10',
+      at: '2026-12-10T10:00:00Z',
+      actor: '跟单',
+      evidence: '完工单',
+      fileIds: [],
+    },
+  });
+
+  return {
+    get state() { return state; },
+    set state(next: MistState) { state = next; },
+    run,
+    baseCtx,
+    o1,
+    o2,
+    o3,
+    oOther,
+    oDom,
+    oDraft,
+  };
+}
+
+describe('出运计划（Shipping Plans）', () => {
+  it('权限声明为 orders:write，且允许跨同客户多张生产中/未核对条款的订单建计划（FOB 目的港可留空）', () => {
+    expect(
+      fulfillmentCommandPermission({
+        type: 'fulfillment.shippingPlans.save',
+        payload: { targetDate: '2027-01-15', lines: [] },
+      }),
+    ).toBe('orders:write');
+    expect(
+      fulfillmentCommandPermission({
+        type: 'fulfillment.shippingPlans.cancel',
+        payload: { id: 'x' },
+      }),
+    ).toBe('orders:write');
+
+    const f = makeFixture();
+    const res = f.run({
+      type: 'fulfillment.shippingPlans.save',
+      payload: {
+        targetDate: '2027-01-15',
+        consignee: 'PT. DAESE',
+        mode: 'sea',
+        lines: [
+          { orderId: f.o1.orderId, lineId: f.o1.lineId, productionId: 'p1', quantity: 600 },
+          { orderId: f.o2.orderId, lineId: f.o2.lineId, quantity: 400, note: '首批先行' },
+        ],
+        note: 'FOB 目的港待客确认',
+      },
+    });
+
+    const plan = f.state.fulfillment.shippingPlans!.find(p => p.id === res.id)!;
+    expect(plan).toBeTruthy();
+    expect(plan.code).toBe('SPL-2612-001');
+    expect(plan.customerId).toBe('c1');
+    expect(plan.domain).toBe('fabric');
+    expect(plan.portOfDischarge).toBeUndefined();
+    expect(plan.consignee).toBe('PT. DAESE');
+    expect(plan.state).toBe('planned');
+    expect(plan.lines).toHaveLength(2);
+
+    // 备货就绪度：p1 已完工 1000 >= 600，l2 未完工 -> 部分就绪
+    expect(shippingPlanReadiness(f.state, plan)).toEqual({
+      ready: false,
+      readyLines: 1,
+      totalLines: 2,
+      label: '部分就绪',
+    });
+
+    // 剩余可排量（l1 含 5% 溢装上限 1050，已排 600 -> 剩余 450；l2 无溢装 800，已排 400 -> 剩余 400）
+    expect(shippingPlanLineStats(f.state, f.o1.lineId)).toMatchObject({ ordered: 1000, limit: 1050, planned: 600, remaining: 450 });
+    expect(shippingPlanLineStats(f.state, f.o2.lineId)).toMatchObject({ ordered: 800, limit: 800, planned: 400, remaining: 400 });
+
+    // 修改既有计划不重复计算自身已占量（允许用到 1050 溢装上限）
+    f.run({
+      type: 'fulfillment.shippingPlans.save',
+      payload: {
+        id: plan.id,
+        targetDate: '2027-01-20',
+        consignee: 'SWISS GARMENTS',
+        portOfDischarge: 'Jakarta',
+        mode: 'sea',
+        lines: [{ orderId: f.o1.orderId, lineId: f.o1.lineId, productionId: 'p1', quantity: 1050 }],
+      },
+    });
+    const updated = f.state.fulfillment.shippingPlans!.find(p => p.id === plan.id)!;
+    expect(updated.targetDate).toBe('2027-01-20');
+    expect(updated.consignee).toBe('SWISS GARMENTS');
+    expect(updated.portOfDischarge).toBe('Jakarta');
+    expect(shippingPlanReadiness(f.state, updated).ready).toBe(false);
+  });
+
+  it('校验拦截：未批准、跨客户、跨板块、内外销混装、超剩余可排量', () => {
+    const f = makeFixture();
+    expect(() =>
+      f.run({
+        type: 'fulfillment.shippingPlans.save',
+        payload: { targetDate: '2027-01-15', lines: [{ orderId: f.oDraft.orderId, lineId: f.oDraft.lineId, quantity: 10 }] },
+      }),
+    ).toThrow(/审批|批准/);
+
+    expect(() =>
+      f.run({
+        type: 'fulfillment.shippingPlans.save',
+        payload: {
+          targetDate: '2027-01-15',
+          lines: [
+            { orderId: f.o1.orderId, lineId: f.o1.lineId, quantity: 100 },
+            { orderId: f.oOther.orderId, lineId: f.oOther.lineId, quantity: 100 },
+          ],
+        },
+      }),
+    ).toThrow(/不同客户|业务板块/);
+
+    expect(() =>
+      f.run({
+        type: 'fulfillment.shippingPlans.save',
+        payload: {
+          targetDate: '2027-01-15',
+          lines: [
+            { orderId: f.o1.orderId, lineId: f.o1.lineId, quantity: 100 },
+            { orderId: f.o3.orderId, lineId: f.o3.lineId, quantity: 10 },
+          ],
+        },
+      }),
+    ).toThrow(/不同客户|业务板块/);
+
+    expect(() =>
+      f.run({
+        type: 'fulfillment.shippingPlans.save',
+        payload: {
+          targetDate: '2027-01-15',
+          lines: [
+            { orderId: f.o1.orderId, lineId: f.o1.lineId, quantity: 100 },
+            { orderId: f.oDom.orderId, lineId: f.oDom.lineId, quantity: 100 },
+          ],
+        },
+      }),
+    ).toThrow(/内销|外贸/);
+
+    // 先建计划占 600
+    f.run({
+      type: 'fulfillment.shippingPlans.save',
+      payload: { targetDate: '2027-01-15', lines: [{ orderId: f.o2.orderId, lineId: f.o2.lineId, quantity: 600 }] },
+    });
+    // 再建计划超剩余 200 -> 失败
+    expect(() =>
+      f.run({
+        type: 'fulfillment.shippingPlans.save',
+        payload: { targetDate: '2027-01-20', lines: [{ orderId: f.o2.orderId, lineId: f.o2.lineId, quantity: 201 }] },
+      }),
+    ).toThrow(/超过剩余可排量/);
+  });
+
+  it('与正式出运单 SHP-* 双向联动：转出运标记 converted，取消 SHP 自动释放回 planned', () => {
+    const f = makeFixture();
+    f.run({
+      type: 'fulfillment.shipments.sourceTerms',
+      payload: {
+        orderId: f.o1.orderId,
+        consignee: 'Perlis HQ',
+        consigneePerShipment: true,
+        partialAllowed: true,
+        mode: 'sea',
+        confirmedAt: '2026-12-10',
+        evidence: '主合同',
+      },
+    });
+    const planRes = f.run({
+      type: 'fulfillment.shippingPlans.save',
+      payload: {
+        targetDate: '2027-01-15',
+        consignee: 'PT. DAESE',
+        mode: 'sea',
+        lines: [{ orderId: f.o1.orderId, lineId: f.o1.lineId, productionId: 'p1', quantity: 500 }],
+      },
+    });
+    const planId = planRes.id!;
+
+    const shpRes = f.run({
+      type: 'fulfillment.shipments.save',
+      payload: {
+        shippingPlanId: planId,
+        consignee: 'PT. DAESE',
+        mode: 'sea',
+        portOfLoading: '上海',
+        portOfDischarge: 'Jakarta',
+        incoterm: 'FOB',
+        plannedDate: '2027-01-15',
+        booking: '',
+        lines: [{ orderId: f.o1.orderId, lineId: f.o1.lineId, productionId: 'p1', quantity: 500, factoryConfirmedAt: '2026-12-10' }],
+        note: '',
+        fileIds: [],
+      },
+    });
+    expect(f.state.fulfillment.shippingPlans!.find(p => p.id === planId)).toMatchObject({
+      state: 'converted',
+      shipmentId: shpRes.id,
+    });
+
+    // 已转出运的计划不允许直接取消
+    expect(() => f.run({ type: 'fulfillment.shippingPlans.cancel', payload: { id: planId } })).toThrow(/先取消对应出运单/);
+
+    // 取消 SHP-* 后自动释放回 planned
+    f.run({ type: 'fulfillment.shipments.cancel', payload: { id: shpRes.id!, reason: '改船期重排' } });
+    const released = f.state.fulfillment.shippingPlans!.find(p => p.id === planId)!;
+    expect(released.state).toBe('planned');
+    expect(released.shipmentId).toBeUndefined();
+
+    // 此时可正常取消计划
+    f.run({ type: 'fulfillment.shippingPlans.cancel', payload: { id: planId, reason: '客户取消该批计划' } });
+    expect(f.state.fulfillment.shippingPlans!.find(p => p.id === planId)?.state).toBe('cancelled');
+  });
+});
+
+describe('每票独立收货方（consigneePerShipment）与 CI 外部参考号（externalRef）', () => {
+  it('启用 consigneePerShipment 后允许每票指定不同收货方及跨订单合票，未启用时保持强校验', () => {
+    const f = makeFixture();
+    f.state.fulfillment.productionFacts.push({
+      productionId: 'p2',
+      sizes: [],
+      revision: 1,
+      completion: {
+        id: 'comp-2',
+        quantity: 800,
+        sizeQuantities: [],
+        date: '2026-12-10',
+        at: '2026-12-10T10:00:00Z',
+        actor: '跟单',
+        evidence: '完工单',
+        fileIds: [],
+      },
+    });
+    f.state.orders.find(o => o.id === f.o2.orderId)!.handoffAt = '2026-12-01T00:00:00Z';
+
+    // o1 不启用 consigneePerShipment，强校验拦截不同收货方
+    f.run({
+      type: 'fulfillment.shipments.sourceTerms',
+      payload: {
+        orderId: f.o1.orderId,
+        consignee: 'Perlis HQ',
+        partialAllowed: true,
+        mode: 'sea',
+        confirmedAt: '2026-12-10',
+        evidence: '合同 1',
+      },
+    });
+    expect(() =>
+      f.run({
+        type: 'fulfillment.shipments.save',
+        payload: {
+          consignee: 'PT. DAESE',
+          mode: 'sea',
+          portOfLoading: '上海',
+          portOfDischarge: 'Jakarta',
+          incoterm: 'FOB',
+          plannedDate: '2027-01-15',
+          booking: '',
+          lines: [{ orderId: f.o1.orderId, lineId: f.o1.lineId, productionId: 'p1', quantity: 200, factoryConfirmedAt: '2026-12-10' }],
+          note: '',
+          fileIds: [],
+        },
+      }),
+    ).toThrow(/收货方或运输方式与来源合同不符/);
+
+    // 启用 o1 与 o2 的 consigneePerShipment 后可按票指定不同收货方并跨订单合票
+    f.run({
+      type: 'fulfillment.shipments.sourceTerms',
+      payload: {
+        orderId: f.o1.orderId,
+        consignee: 'Perlis HQ',
+        consigneePerShipment: true,
+        partialAllowed: true,
+        mode: 'sea',
+        confirmedAt: '2026-12-10',
+        evidence: '合同 1（每票指定成衣厂）',
+      },
+    });
+    f.run({
+      type: 'fulfillment.shipments.sourceTerms',
+      payload: {
+        orderId: f.o2.orderId,
+        consignee: 'Perlis HQ',
+        consigneePerShipment: true,
+        partialAllowed: true,
+        mode: 'sea',
+        confirmedAt: '2026-12-10',
+        evidence: '合同 2（每票指定成衣厂）',
+      },
+    });
+
+    const shp1 = f.run({
+      type: 'fulfillment.shipments.save',
+      payload: {
+        consignee: 'PT. DAESE',
+        mode: 'sea',
+        portOfLoading: '上海',
+        portOfDischarge: 'Jakarta',
+        incoterm: 'FOB',
+        plannedDate: '2027-01-15',
+        booking: '',
+        lines: [
+          { orderId: f.o1.orderId, lineId: f.o1.lineId, productionId: 'p1', quantity: 200, factoryConfirmedAt: '2026-12-10' },
+          { orderId: f.o2.orderId, lineId: f.o2.lineId, productionId: 'p2', quantity: 300, factoryConfirmedAt: '2026-12-10' },
+        ],
+        note: '',
+        fileIds: [],
+      },
+    });
+    const shp2 = f.run({
+      type: 'fulfillment.shipments.save',
+      payload: {
+        consignee: 'SWISS GARMENTS',
+        mode: 'sea',
+        portOfLoading: '上海',
+        portOfDischarge: 'Alexandria',
+        incoterm: 'FOB',
+        plannedDate: '2027-01-25',
+        booking: '',
+        lines: [{ orderId: f.o1.orderId, lineId: f.o1.lineId, productionId: 'p1', quantity: 300, factoryConfirmedAt: '2026-12-10' }],
+        note: '',
+        fileIds: [],
+      },
+    });
+    expect(f.state.fulfillment.shipments.find(s => s.id === shp1.id)?.consignee).toBe('PT. DAESE');
+    expect(f.state.fulfillment.shipments.find(s => s.id === shp2.id)?.consignee).toBe('SWISS GARMENTS');
+
+    // CI 外部参考号保存并随签发同步到 MistInvoice
+    f.state.files.push({
+      id: 'f-ci',
+      name: 'CI.pdf',
+      mimeType: 'application/pdf',
+      size: 100,
+      storageKey: 'k/ci',
+      createdAt: '2026-12-11T09:00:00Z',
+    });
+    const docRes = f.run({
+      type: 'fulfillment.documents.save',
+      payload: {
+        shipmentId: shp1.id!,
+        orderId: f.o1.orderId,
+        type: 'CI',
+        number: 'CI-2612-001',
+        externalRef: 'PRLS2612005',
+        title: '商业发票',
+        dueDate: '2027-02-15',
+        content: 'Commercial Invoice',
+        fileIds: ['f-ci'],
+      },
+    });
+    const doc = f.state.fulfillment.documents.find(d => d.id === docRes.id)!;
+    expect(doc.externalRef).toBe('PRLS2612005');
+
+    // 超过 80 字拒绝
+    expect(() =>
+      f.run({
+        type: 'fulfillment.documents.save',
+        payload: {
+          id: doc.id,
+          shipmentId: shp1.id!,
+          orderId: f.o1.orderId,
+          type: 'CI',
+          number: 'CI-2612-001',
+          externalRef: 'A'.repeat(81),
+          title: '商业发票',
+          dueDate: '2027-02-15',
+          content: 'Commercial Invoice',
+          fileIds: ['f-ci'],
+        },
+      }),
+    ).toThrow(/80/);
+
+    // 签发 CI 时 externalRef 同步写入 MistInvoice
+    const issueRes = f.run({ type: 'fulfillment.documents.issue', payload: { id: doc.id } });
+    const inv = f.state.invoices.find(i => i.id === issueRes.invoiceId) as MistState['invoices'][number] & { externalRef?: string };
+    expect(inv).toBeTruthy();
+    expect(inv.externalRef).toBe('PRLS2612005');
+  });
+});
+
+describe('出运计划行级数据范围与模块读投影', () => {
+  it('按组员/主管/无 shipments:read 权限严格过滤 shippingPlans 与事件', () => {
+    const f = makeFixture();
+    const p1 = f.run(
+      {
+        type: 'fulfillment.shippingPlans.save',
+        payload: { targetDate: '2027-01-15', lines: [{ orderId: f.o1.orderId, lineId: f.o1.lineId, quantity: 200 }] },
+      },
+      'rep-1',
+      '业务甲',
+    );
+    const p2 = f.run(
+      {
+        type: 'fulfillment.shippingPlans.save',
+        payload: { targetDate: '2027-01-16', lines: [{ orderId: f.oOther.orderId, lineId: f.oOther.lineId, quantity: 100 }] },
+      },
+      'rep-2',
+      '业务乙',
+    );
+
+    // rep-1 仅见自己订单的计划，且直接修改 rep-2 计划会被 scopedTargetViolation 拦截
+    const rep1View = applyDataScope(f.state, { userIds: ['rep-1'], teamIds: [] }, 'rep-1');
+    expect(rep1View.fulfillment.shippingPlans?.map(p => p.id)).toEqual([p1.id]);
+    expect(rep1View.events.some(e => e.entityId === p2.id)).toBe(false);
+    expect(
+      scopedTargetViolation(f.state, { userIds: ['rep-1'], teamIds: [] }, {
+        type: 'fulfillment.shippingPlans.cancel',
+        payload: { id: p2.id },
+      }),
+    ).toEqual({ path: 'fulfillment.shippingPlans', id: p2.id });
+
+    // 主管（包含 rep-1 和 rep-2）可见两者
+    const mgrView = applyDataScope(f.state, { userIds: ['mgr', 'rep-1', 'rep-2'], teamIds: [] }, 'mgr');
+    expect(mgrView.fulfillment.shippingPlans?.map(p => p.id)).toEqual([p1.id, p2.id]);
+
+    // 缺少 shipments:read 权限时，shippingPlans 与其事件被隐藏
+    const noShipActor = { userId: 'rep-1', roles: [], permissions: ['orders:read'], authorizationLoaded: true, departmentIds: [] } as TokenPayload;
+    const projected = projectState(f.state, noShipActor, () => createMistState(f.baseCtx(), 'empty')).state;
+    expect(projected.fulfillment.shippingPlans).toEqual([]);
+    expect(projected.events.some(e => e.entityType === 'shippingPlan')).toBe(false);
+  });
+});

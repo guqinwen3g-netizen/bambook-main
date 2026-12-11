@@ -39,7 +39,7 @@ describe('MCP 接口：与页面同一套命令、权限与业务规则', () => 
     const init = await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } });
     expect(init.result).toMatchObject({ protocolVersion: '2025-06-18', serverInfo: { name: 'bambook-mist' }, capabilities: { tools: {} } });
     expect(init.result.instructions).toContain('不可信资料');expect(init.result.instructions).toContain('truncated');
-    expect((await rpc('tools/list')).result.tools.map((t: any) => t.name)).toEqual(['bambook_workspaces', 'bambook_query', 'bambook_get', 'bambook_get_orders', 'bambook_related', 'bambook_commands', 'bambook_manual', 'bambook_audit', 'bambook_file_text', 'bambook_mail_receiving', 'bambook_task', 'bambook_preview', 'bambook_execute']);
+    expect((await rpc('tools/list')).result.tools.map((t: any) => t.name)).toEqual(['bambook_workspaces', 'bambook_query', 'bambook_get', 'bambook_get_orders', 'bambook_related', 'bambook_commands', 'bambook_manual', 'bambook_fabric_cost_calc', 'bambook_audit', 'bambook_file_text', 'bambook_mail_receiving', 'bambook_task', 'bambook_preview', 'bambook_execute']);
     await request(app).post('/api/mist/mcp').set(HEADER, token).send({ jsonrpc: '2.0', method: 'notifications/initialized' }).expect(202);
     expect((await rpc('resources/list')).error.code).toBe(-32601);
     await request(app).post('/api/mist/mcp').send({ jsonrpc: '2.0', id: 1, method: 'ping' }).expect(401);
@@ -583,12 +583,12 @@ it('identifies stale order lines after a real preview conflict without upgrading
   expect(preview.mock.calls[1][2].expectedRevision).toBe(63);
 });
 
-describe('MCP 全部 13 个工具严格参数白名单校验、错误归类与 bmc1_ 绑定', () => {
-  it('enforces additionalProperties: false on all 13 tool schemas and rejects misspelled arguments with allowed key hints', async () => {
+describe('MCP 全部 14 个工具严格参数白名单校验、错误归类与 bmc1_ 绑定', () => {
+  it('enforces additionalProperties: false on all 14 tool schemas and rejects misspelled arguments with allowed key hints', async () => {
     const app = createMistServer(undefined, { local: createMistLocalRuntime({ directory }) });
     const { rpc, workspace, tool } = await as(app, 'local-operator', 'operate');
     const tools = (await rpc('tools/list')).result.tools as Array<{ name: string; inputSchema: { additionalProperties?: boolean } }>;
-    expect(tools).toHaveLength(13);
+    expect(tools).toHaveLength(14);
     for (const entry of tools) {
       expect(entry.inputSchema.additionalProperties, `${entry.name} missing additionalProperties:false`).toBe(false);
     }
@@ -649,5 +649,169 @@ describe('MCP 全部 13 个工具严格参数白名单校验、错误归类与 b
     const manual = await request(app).post('/api/mist/mcp').set('Authorization', `Bearer ${controlToken}`).set('Mcp-Session-Id', sessionId).send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'bambook_manual', arguments: { query: '退税 专票' } } }).expect(200);
     expect(manual.body.result.isError).toBeUndefined();
     expect(manual.body.result.structuredContent.guides.length).toBeGreaterThan(0);
+  });
+});
+
+describe('bambook_fabric_cost_calc 确定性算价与租户/权限隔离', () => {
+  const syntheticStandard = {
+    id: 'std-synth-1',
+    supplierName: '合成测试染织厂 A',
+    version: 1,
+    active: true,
+    effectiveFrom: '2026-10-01',
+    orderTiers: [
+      {
+        id: 'tier-1',
+        label: '≤2色 · 标准单',
+        colorCondition: { maxColors: 2 },
+        minMeters: 500,
+        processingAdjustment: 0,
+        normalYieldFactor: 1.15,
+        specialFiberYieldFactors: { fiber_s: 1.25 },
+      },
+    ],
+    baseFeeMatrix: {
+      primaryFiberThreshold: 60,
+      primaryFiberKeys: ['fiber_a'],
+      yarnCountTiers: [
+        { yarnCount: 10, highTierFee: 20, blendTierFee: 15 },
+        { yarnCount: 20, highTierFee: 30, blendTierFee: 25 },
+      ],
+    },
+    weightRules: {
+      baseMinGsm: 400,
+      baseMaxGsm: 500,
+      heavyTiers: [{ minGsm: 501, maxGsm: 900, feeDelta: 10 }],
+      manualReviewAboveGsm: 800,
+    },
+    selvedgeTextFee: 2,
+    seriesAddons: [{ id: 'ser-1', name: '合成系列 Alpha', feePerMeter: 5 }],
+    specialBlendAddons: [
+      {
+        id: 'blend-1',
+        name: '主纤维A+特种纤维S',
+        primaryFiberKey: 'fiber_a',
+        secondaryFiberKey: 'fiber_s',
+        tiers: [{ ratioPercent: 10, feeDelta: 5 }, { ratioPercent: 20, feeDelta: 10 }],
+      },
+    ],
+    finishAddons: [
+      { id: 'fin-1', name: '固定整理 I', kind: 'fixed' as const, feePerMeter: 4 },
+      { id: 'fin-2', name: '复合百分比整理', kind: 'percent' as const, percent: 10, requiresBackingMaterialPrice: true },
+    ],
+    updatedAt: '2026-10-01T00:00:00Z',
+    updatedBy: '系统测试',
+  };
+  const syntheticMaterials = [
+    { id: 'mat-a', name: '主纤维 A', fiberKey: 'fiber_a', pricePerKg: 100, currency: 'CNY' as const, updatedAt: '2026-10-01T00:00:00Z', updatedBy: '系统测试' },
+    { id: 'mat-s', name: '特种纤维 S', fiberKey: 'fiber_s', isSpecialFiber: true, pricePerKg: 500, currency: 'CNY' as const, updatedAt: '2026-10-01T00:00:00Z', updatedBy: '系统测试' },
+  ];
+
+  it('guides maintenance when company has no configured standards, then computes deterministic breakdown & supplier deviation', async () => {
+    const local = createMistLocalRuntime({ directory });
+    const app = createMistServer(undefined, { local });
+    const { workspace, tool } = await as(app, 'local-operator', 'read');
+
+    const emptyRes = await tool('bambook_fabric_cost_calc', {
+      workspaceId: workspace.id,
+      meterWeightGsm: 500,
+      yarnCount: 20,
+      colorCount: 1,
+      orderMeters: 1000,
+      compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100 }],
+    });
+    expect(emptyRes.isError).toBe(true);
+    expect(emptyRes.content[0].text).toContain('核价标准配置');
+
+    // 写入本公司私密原料参考价与核价标准（纯合成数据）
+    const state = structuredClone(workspace.state);
+    state.platform.fabricCostMaterials = syntheticMaterials;
+    state.platform.fabricCostStandards = [syntheticStandard];
+    await local.database.$transaction(db => db.mistWorkspace.update({ where: { id: workspace.id }, data: { state } }));
+
+    // 500g/m, 20支, 1色, 1000米, 80% fiber_a (100, 1.15) + 20% fiber_s (500, 1.25)
+    // raw_a = 0.5 * 0.8 * 100 * 1.15 = 46, raw_s = 0.5 * 0.2 * 500 * 1.25 = 62.5 -> raw = 108.5
+    // processing = base 30 + blend(20%->10) + selvedge 2 + fin-1(4) = 46 -> baseExFactory = 154.5
+    // supplierQuoteCny = 169.95 -> +10%
+    const calc = await tool('bambook_fabric_cost_calc', {
+      workspaceId: workspace.id,
+      meterWeightGsm: 500,
+      yarnCount: 20,
+      colorCount: 1,
+      orderMeters: 1000,
+      compositions: [
+        { fiberKey: 'fiber_a', ratioPercent: 80 },
+        { fiberKey: 'fiber_s', ratioPercent: 20 },
+      ],
+      hasSelvedgeText: true,
+      finishAddonIds: ['fin-1'],
+      supplierQuoteCny: 169.95,
+    });
+    expect(calc.isError).toBeUndefined();
+    expect(calc.structuredContent.standard).toMatchObject({ id: 'std-synth-1', supplierName: '合成测试染织厂 A', version: 1 });
+    expect(calc.structuredContent.result).toMatchObject({
+      rawMaterialCostCny: 108.5,
+      baseProcessingFee: 30,
+      specialBlendFee: 10,
+      selvedgeFee: 2,
+      fixedFinishTotal: 4,
+      totalProcessingFeeCny: 46,
+      finalExFactoryPriceCny: 154.5,
+      needsManualReview: false,
+      quoteComparison: {
+        supplierQuoteCny: 169.95,
+        finalPriceCny: 154.5,
+        deviationAmount: 15.45,
+        deviationPercent: 10,
+        status: 'higher',
+        label: '偏高 +10.00%',
+      },
+    });
+
+    const bound = taskMcpTools().find(t => t.name === 'bambook_fabric_cost_calc')!;
+    expect(bound.annotations).toEqual({ readOnlyHint: true });
+    expect(bound.inputSchema.required).not.toContain('workspaceId');
+  });
+
+  it('strictly rejects callers without pricing:read with 403 and leaks no private standards', async () => {
+    const repo = {
+      getForAgent: vi.fn().mockResolvedValue({
+        workspace: {
+          id: 'ws-private',
+          name: '私有租户',
+          revision: 3,
+          state: { platform: { fabricCostStandards: [syntheticStandard], fabricCostMaterials: syntheticMaterials } },
+        },
+        actor: { userId: 'u-no-pricing', permissions: ['orders:read'] },
+      }),
+    } as unknown as McpRepository;
+    const caller = { userId: 'u-no-pricing', permissions: ['orders:read'] } as any;
+    const describeErr = (error: unknown) => (error instanceof MistApiError ? `${error.status} ${error.message}` : '未知错误');
+    const res = await handleMcpMessage(
+      repo,
+      caller,
+      {
+        jsonrpc: '2.0',
+        id: 7,
+        method: 'tools/call',
+        params: {
+          name: 'bambook_fabric_cost_calc',
+          arguments: {
+            workspaceId: 'ws-private',
+            meterWeightGsm: 500,
+            yarnCount: 20,
+            colorCount: 1,
+            orderMeters: 1000,
+            compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100 }],
+          },
+        },
+      },
+      describeErr,
+    ) as any;
+    expect(res.result.isError).toBe(true);
+    expect(res.result.structuredContent).toBeUndefined();
+    expect(res.result.content[0].text).toContain('403');
+    expect(res.result.content[0].text).toContain('无权');
+    expect(res.result.content[0].text).not.toContain('合成测试染织厂 A');
   });
 });
