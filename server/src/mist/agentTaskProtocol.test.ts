@@ -100,7 +100,7 @@ it('issues a task-only connection, binds and rotates standard MCP sessions witho
  const session=init.headers['mcp-session-id'];expect(session).toMatch(/^bms1_/);expect(init.body.result.instructions).toContain('不可信资料');expect(JSON.stringify(init.body)).not.toMatch(/bma1_|bmt1_|bmc1_/);
  const call=async(name:string,args:any={},status=200)=>request(f.app).post('/api/mist/mcp').set(TASK_CONTROL_HEADER,issued.token).set('Mcp-Session-Id',session).send({jsonrpc:'2.0',id:randomUUID(),method:name==='tools/list'?name:'tools/call',params:name==='tools/list'?{}:{name,arguments:args}}).expect(status);
  const tools=(await call('tools/list')).body.result.tools;
- expect(tools).toHaveLength(12);
+ expect(tools).toHaveLength(13);
  expect(tools.some((t:any)=>t.name==='bambook_workspaces')).toBe(false);
  expect(tools.every((t:any)=>!t.inputSchema.properties.workspaceId)).toBe(true);
  expect(tools.find((t:any)=>t.name==='bambook_get_orders')?.inputSchema.required).toEqual(['ids']);
@@ -116,7 +116,7 @@ it('works with an actual standard MCP client over HTTP through waiting and resum
  const client=new Client({name:'standard-task-client',version:'1'},{versionNegotiation:{mode:'auto'}});clients.push(client);
  await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${address.port}/api/mist/mcp`),{requestInit:{headers:{[TASK_CONTROL_HEADER]:issued.token}}}));
  const tools=(await client.listTools()).tools;
- expect(tools).toHaveLength(12);
+ expect(tools).toHaveLength(13);
  expect(tools.find(tool=>tool.name==='bambook_get_orders')?.inputSchema.required).toEqual(['ids']);
  const status=await client.callTool({name:'bambook_task',arguments:{action:'status'}});expect((status.structuredContent as any).item.state).toBe('queued');expect(JSON.stringify(status)).not.toMatch(/bma1_|bmt1_|bmc1_/);
  const q=await client.callTool({name:'bambook_query',arguments:{type:'email',q:'PO 确认'}}),id=(q.structuredContent as any).results[0].id;
