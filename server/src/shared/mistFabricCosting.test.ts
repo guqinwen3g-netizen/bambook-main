@@ -452,4 +452,57 @@ describe('mistFabricCosting 确定性面料工艺核价引擎', () => {
     const v2 = makeSyntheticStandard({ id: 'std-synth-a-v2', version: 2 });
     expect(selectActiveFabricCostStandard([std, v2], { supplierId: 'sup-synth-a' }).id).toBe('std-synth-a-v2');
   });
+
+  it('rounds up with manual review on heavy-weight tier gap and rejects sub-cent final price before quote division', () => {
+    const gapStd = makeSyntheticStandard({
+      weightRules: {
+        baseMinGsm: 300,
+        baseMaxGsm: 400,
+        heavyTiers: [
+          { minGsm: 401, maxGsm: 450, feeDelta: 2 },
+          { minGsm: 500, maxGsm: 600, feeDelta: 5 },
+        ],
+      },
+    });
+    const gapRes = calculateFabricCost(gapStd, SYNTHETIC_MATERIALS, {
+      meterWeightGsm: 470,
+      yarnCount: 10,
+      colorCount: 1,
+      orderMeters: 1000,
+      compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100 }],
+    });
+    expect(gapRes.weightAdjustment).toBe(5);
+    expect(gapRes.needsManualReview).toBe(true);
+    expect(gapRes.reviewReasons.some(r => r.includes('档位空隙'))).toBe(true);
+
+    // 极小正出厂价四舍五入为 0.00 时不应触发除零异常，而是明确提示
+    const tinyStd = makeSyntheticStandard({
+      weightRules: { baseMinGsm: 1, baseMaxGsm: 500 },
+      baseFeeMatrix: {
+        primaryFiberThreshold: 60,
+        primaryFiberKeys: ['fiber_a'],
+        yarnCountTiers: [{ yarnCount: 10, highTierFee: 0, blendTierFee: 0 }],
+      },
+      orderTiers: [
+        {
+          id: 'tier-tiny',
+          label: '≤2色 · 常规',
+          colorCondition: { maxColors: 2 },
+          minMeters: 1,
+          processingAdjustment: 0,
+          normalYieldFactor: 1,
+        },
+      ],
+    });
+    expect(() =>
+      calculateFabricCost(tinyStd, SYNTHETIC_MATERIALS, {
+        meterWeightGsm: 1,
+        yarnCount: 10,
+        colorCount: 1,
+        orderMeters: 1000,
+        compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100, overridePricePerKg: 1 }],
+        supplierQuoteCny: 10,
+      }),
+    ).toThrow(/四舍五入后不大于零/);
+  });
 });

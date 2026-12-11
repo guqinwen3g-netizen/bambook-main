@@ -222,7 +222,7 @@ case'platform.fabricCost.material.save':{
  try{norm=normalizeFabricCostMaterialInput(command.payload);}catch(err){if(err instanceof FabricCostError)fail(err.message,err.code);throw err;}
  const existing=norm.id?item(mats,norm.id,'原料参考单价'):undefined;
  const row:FabricCostMaterial={...norm,id:existing?.id??c.id(),updatedAt:c.now,updatedBy:c.actorName};
- if(existing)Object.assign(existing,row);else mats.unshift(row);
+ if(existing){const idx=mats.indexOf(existing);mats[idx]=row;}else mats.unshift(row);
  emit(root,c,'pricing',row.id,`${existing?'更新':'新增'}原料参考单价 ${row.name}（${row.fiberKey}）：${row.pricePerKg} CNY/kg`);
  return{id:row.id};
 }
@@ -243,7 +243,7 @@ case'platform.fabricCost.standard.save':{
  const nextVersion=existing?existing.version:(sameGroup.reduce((m,s)=>Math.max(m,s.version),0)+1);
  const {id:_dropId,version:_dropVer,...rest}=norm;
  const row:FabricCostStandard={...rest,id:existing?.id??c.id(),version:nextVersion,updatedAt:c.now,updatedBy:c.actorName};
- if(existing)Object.assign(existing,row);else standards.unshift(row);
+ if(existing){const idx=standards.indexOf(existing);standards[idx]=row;}else standards.unshift(row);
  emit(root,c,'pricing',row.id,`${existing?'更新':'新增'}面料核价标准 ${row.supplierName} V${row.version}`);
  return{id:row.id,version:row.version};
 }

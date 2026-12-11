@@ -215,11 +215,43 @@ export function releaseShippingPlansForShipment(
 ): FulfillmentShippingPlan[] {
   const released: FulfillmentShippingPlan[] = [];
   for (const plan of readShippingPlans(root)) {
-    if (plan.state === 'converted' && plan.shipmentId === shipmentId) {
+    if (plan.state !== 'converted' || plan.shipmentId !== shipmentId) continue;
+    const requestedByLine = new Map<string, number>();
+    let canRestore = plan.lines.length > 0;
+    for (const row of plan.lines) {
+      const order = root.orders.find(o => o.id === row.orderId);
+      const line = root.orderLines.find(l => l.id === row.lineId && l.orderId === row.orderId);
+      if (!order || !line) {
+        canRestore = false;
+        break;
+      }
+      try {
+        assertMistOrderOpen(root, order.id);
+        assertOrderLineOpen(line);
+      } catch {
+        canRestore = false;
+        break;
+      }
+      requestedByLine.set(row.lineId, r4((requestedByLine.get(row.lineId) ?? 0) + row.quantity));
+    }
+    if (canRestore) {
+      for (const [lineId, need] of requestedByLine) {
+        const stats = shippingPlanLineStats(root, lineId, plan.id);
+        if (need > stats.remaining + 1e-6) {
+          canRestore = false;
+          break;
+        }
+      }
+    }
+    delete plan.shipmentId;
+    plan.updatedAt = ctx.now;
+    if (canRestore) {
       plan.state = 'planned';
-      delete plan.shipmentId;
-      plan.updatedAt = ctx.now;
       released.push(plan);
+    } else {
+      plan.state = 'cancelled';
+      const suffix = '关联出运已取消（来源已关闭或剩余可排量不足，未恢复为有效计划）';
+      plan.note = plan.note ? `${plan.note}；${suffix}` : suffix;
     }
   }
   return released;
