@@ -6,8 +6,13 @@
  *   B. createLlmCompleter 失败转移（主 500 → 备用成功 / 全链失败语义化 / AbortError 不转移）
  *   C. 同 provider 内流式失败降级非流式
  */
+import os from 'node:os';
+import path from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { resolveLlmProviderChain, createLlmCompleter, testLlmProvider, resetLlmProviderCircuitBreakers, LLM_CIRCUIT_COOLDOWN_MS } from '../llmProviders';
+
+// 隔离本机开发目录 server/private/ai-subscriptions，避免本地平台模型配置污染纯单测断言
+process.env.BAMBOOK_AI_SUBSCRIPTION_DIR = path.join(os.tmpdir(), 'bambook-llm-providers-test-empty');
 
 const ENV_KEYS = [
   'ARK_API_KEY', 'VOLCENGINE_API_KEY', 'TENCENT_API_KEY', 'ZHIPU_API_KEY',
