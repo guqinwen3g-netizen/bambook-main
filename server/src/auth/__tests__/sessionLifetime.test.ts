@@ -4,10 +4,16 @@ import cookieParser from 'cookie-parser';
 import request from 'supertest';
 import jwt from 'jsonwebtoken';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+let dbFailure: Error | null = null;
+let grantFailure: Error | null = null;
 vi.mock('../tokenHelpers', async orig => ({
   ...(await orig<typeof import('../tokenHelpers')>()),
-  loadUserWithRoles: async (_p: unknown, id: string) => (id === user?.id ? structuredClone(user) : null),
+  loadUserWithRoles: async (_p: unknown, id: string) => {
+    if (dbFailure) throw dbFailure;
+    return id === user?.id ? structuredClone(user) : null;
+  },
   buildLoadedAuthTokenPayload: async (_p: unknown, u: any) => {
+    if (grantFailure) throw grantFailure;
     if (u.status !== 'active') throw new Error('AUTHORIZATION_ACCOUNT_INACTIVE');
     return { userId: u.id, displayName: 'U', roles: ['viewer'], roleIds: [], permissions: [], departmentIds: [], authorizationLoaded: true, ...(typeof u.metadata?.credentialVersion === 'string' ? { credentialVersion: u.metadata.credentialVersion } : {}) };
   },
@@ -26,8 +32,16 @@ function app() {
       createMany: async ({data}:any) => {if(revocationFailure)throw new Error('store unavailable');let count=0;for(const row of data)if(!revoked.has(row.id)){revoked.set(row.id,structuredClone(row));count++;}return{count};},
     },
     userAccount: {
-      findFirst: async () => structuredClone(user), findUnique: async ({ where }: any) => (where.id === user.id ? structuredClone(user) : null),
-      update: async ({ data }: any) => { Object.assign(user, structuredClone(data)); return structuredClone(user); },
+      findFirst: async () => structuredClone(user),
+      findUnique: async ({ where }: any) => {
+        if (dbFailure) throw dbFailure;
+        return where.id === user.id ? structuredClone(user) : null;
+      },
+      update: async ({ data }: any) => {
+        if (dbFailure) throw dbFailure;
+        Object.assign(user, structuredClone(data));
+        return structuredClone(user);
+      },
     },
     companyMember: { findMany: async () => [], count: async () => 0, findFirst: async () => null },
     auditLog: { create: async () => ({}) },
@@ -41,7 +55,7 @@ const claims = (token: string) => jwt.decode(token) as any;
 const login = (remember?: boolean) => request(app()).post('/auth/login').send({ email: 'staff@example.test', password: 'Current-pass-1', ...(remember === undefined ? {} : { remember }) });
 const bearer = (token: string) => ({ Authorization: `Bearer ${token}` });
 beforeEach(async () => {
-  revoked=new Map();revocationFailure=false;
+  revoked=new Map();revocationFailure=false;dbFailure=null;grantFailure=null;
   user = { id: 'u1', email: 'staff@example.test', displayName: 'U', status: 'active', deletedAt: null, platformRole: null, roles: [], primaryDepartment: null, passwordHash: await auth.hashPassword('Current-pass-1'), metadata: { credentialVersion: 'v1' } };
 });
 
@@ -188,5 +202,104 @@ describe('会话失效', () => {
     expect((await request(app()).get('/auth/me').set(bearer(token))).status).toBe(401);
     const res = await request(app()).post('/auth/refresh').set(bearer(token));
     expect(res.status).toBe(401); expect(res.body.token).toBeUndefined();
+  });
+});
+
+describe('瞬态异常保护与 Cookie 保持', () => {
+  it('登录传 rememberMe: true 与纯 Cookie 经 /auth/refresh 均保持 30 天 Max-Age 与安全属性', async () => {
+    const res = await request(app()).post('/auth/login').send({ email: 'staff@example.test', password: 'Current-pass-1', rememberMe: true });
+    expect(res.status).toBe(200);
+    const loginCookie = cookieOf(res);
+    expect(loginCookie).toMatch(/Max-Age=2592000/);
+    expect(loginCookie).toMatch(/Path=\//);
+    expect(loginCookie).toMatch(/HttpOnly/);
+    expect(loginCookie).toMatch(/SameSite=Lax/);
+    expect(claims(res.body.token).remember).toBe(true);
+
+    const refreshed = await request(app()).post('/auth/refresh').set('Cookie', loginCookie.split(';')[0]);
+    expect(refreshed.status).toBe(200);
+    const refreshedCookie = cookieOf(refreshed);
+    expect(refreshedCookie).toMatch(/Max-Age=2592000/);
+    expect(refreshedCookie).toMatch(/Path=\//);
+    expect(refreshedCookie).toMatch(/HttpOnly/);
+    expect(refreshedCookie).toMatch(/SameSite=Lax/);
+    expect(claims(refreshed.body.token).remember).toBe(true);
+  });
+
+  it('GET /auth/me 遇数据库瞬态异常返回 503，绝不清除 bambook_token Cookie', async () => {
+    const loggedIn = await login(true);
+    const cookieHeader = cookieOf(loggedIn).split(';')[0];
+
+    dbFailure = new Error('Can\'t reach database server');
+    const meDbFail = await request(app()).get('/auth/me').set('Cookie', cookieHeader);
+    expect(meDbFail.status).toBe(503);
+    expect(meDbFail.body).toMatchObject({ ok: false, error: 'SERVICE_UNAVAILABLE' });
+    expect(meDbFail.headers['set-cookie']).toBeUndefined();
+
+    dbFailure = null;
+    grantFailure = new Error('Connection pool timeout');
+    const meGrantFail = await request(app()).get('/auth/me').set('Cookie', cookieHeader);
+    expect(meGrantFail.status).toBe(503);
+    expect(meGrantFail.body).toMatchObject({ ok: false, error: 'SERVICE_UNAVAILABLE' });
+    expect(meGrantFail.headers['set-cookie']).toBeUndefined();
+
+    // 数据库恢复后原 Cookie 依然可直接认证
+    grantFailure = null;
+    const recovered = await request(app()).get('/auth/me').set('Cookie', cookieHeader);
+    expect(recovered.status).toBe(200);
+    expect(recovered.body.user.id).toBe('u1');
+  });
+
+  it('POST /auth/refresh 遇数据库瞬态异常返回 503，绝不清除 bambook_token Cookie', async () => {
+    const loggedIn = await login(true);
+    const cookieHeader = cookieOf(loggedIn).split(';')[0];
+
+    dbFailure = new Error('PrismaClientInitializationError: connection refused');
+    const refreshDbFail = await request(app()).post('/auth/refresh').set('Cookie', cookieHeader);
+    expect(refreshDbFail.status).toBe(503);
+    expect(refreshDbFail.body).toMatchObject({ ok: false, error: 'SERVICE_UNAVAILABLE' });
+    expect(refreshDbFail.headers['set-cookie']).toBeUndefined();
+
+    dbFailure = null;
+    grantFailure = new Error('Query timed out');
+    const refreshGrantFail = await request(app()).post('/auth/refresh').set('Cookie', cookieHeader);
+    expect(refreshGrantFail.status).toBe(503);
+    expect(refreshGrantFail.body).toMatchObject({ ok: false, error: 'SERVICE_UNAVAILABLE' });
+    expect(refreshGrantFail.headers['set-cookie']).toBeUndefined();
+
+    // 数据库恢复后原 Cookie 依然可正常续签且保留 30 天 Max-Age
+    grantFailure = null;
+    const recovered = await request(app()).post('/auth/refresh').set('Cookie', cookieHeader);
+    expect(recovered.status).toBe(200);
+    expect(cookieOf(recovered)).toMatch(/Max-Age=2592000/);
+  });
+
+  it('PATCH /auth/me 遇数据库瞬态异常返回 503，绝不清除 bambook_token Cookie', async () => {
+    const loggedIn = await login(true);
+    const cookieHeader = cookieOf(loggedIn).split(';')[0];
+
+    dbFailure = new Error('database busy');
+    const res = await request(app()).patch('/auth/me').set('Cookie', cookieHeader).send({ displayName: 'New Name' });
+    expect(res.status).toBe(503);
+    expect(res.body).toMatchObject({ ok: false, error: 'SERVICE_UNAVAILABLE' });
+    expect(res.headers['set-cookie']).toBeUndefined();
+  });
+
+  it('无效或过期的 Token 调 /auth/me 与 /auth/refresh 仍确切返回 401 并清除 Cookie', async () => {
+    const expired = auth.signToken({
+      userId: 'u1', roles: [], permissions: [], departmentIds: [], credentialVersion: 'v1',
+      remember: true, sessionId: 's-exp', authTime: Math.floor(Date.now() / 1000) - 7200,
+      iat: Math.floor(Date.now() / 1000) - 7200,
+    } as any, { expiresInSec: 60 });
+
+    for (const token of ['not-a-jwt', expired]) {
+      const me = await request(app()).get('/auth/me').set('Cookie', `bambook_token=${token}`);
+      expect(me.status).toBe(401);
+      expect(cookieOf(me)).toMatch(/Expires=Thu, 01 Jan 1970/);
+
+      const ref = await request(app()).post('/auth/refresh').set('Cookie', `bambook_token=${token}`);
+      expect(ref.status).toBe(401);
+      expect(cookieOf(ref)).toMatch(/Expires=Thu, 01 Jan 1970/);
+    }
   });
 });
