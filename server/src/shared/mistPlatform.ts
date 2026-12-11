@@ -13,6 +13,7 @@ import { applyRiskCommand, getRiskReviews, riskCommandPermission, type RiskComma
 import { appendClaimCreditSourceVersion, assertCreditSourceVersions, canonicalCreditDocument, assertCreditIssuePayload,assertCreditDocumentIssue, type MistCreditPrintVersion, type MistCreditDocumentIssue } from './mistCreditDocuments';
 import { applyClaimCoordinationCommand, claimCoordinationPermission, assertClaimRecoveriesSettled, withdrawClaimRecoveries, CLAIM_COORDINATION_COMMANDS, type ClaimCoordination, type ClaimCoordinationCommand } from './mistClaimCoordination';
 import { applicablePricingParams, freezePricingParams, markupBelowStandard, normalizePricingPercent, PRICING_PARAM_FAMILY_LABEL, PRICING_PARAM_MAX, type FrozenPricingParams, type PricingParamVersion } from './mistPricingParams';
+import { calculateFabricCost, FabricCostError, normalizeFabricCostMaterialInput, normalizeFabricCostStandardInput, type FabricCostCalcInput, type FabricCostMaterial, type FabricCostMaterialInput, type FabricCostSnapshot, type FabricCostStandard, type FabricCostStandardInput } from './mistFabricCosting';
 import { createClaimReturnReceipt, assertClaimGoodsFullyReturned, assertClaimGoodsInventorySettled } from './mistClaimInventory';
 /** A selected, issued CI branch. This is frozen before review and never rebuilt from a later price. */
 export type PlatformClaimGoodsSource={schemaVersion:1;claimId:string;dispositionId:string;invoiceId:string;documentId:string;orderId:string;lineId:string;shipmentId:string;productionId:string;customerId:string;currency:string;name:string;style:string;unit:string;quantity:number;unitPrice:number;sourceQuantity:number;sourceAmount:number;orderApprovedVersion:number};
@@ -28,7 +29,9 @@ export type PlatformPricing={id:string;orderId:string;quotationId?:string;lineId
  /** 保存当天按订单类型适用的标准参数版本（冻结）；未设置标准参数时没有。 */
  params?:FrozenPricingParams;
  /** 成本加成率低于标准时必填的偏离理由。 */
- deviationReason?:string};
+ deviationReason?:string;
+ /** 可选：由面料工艺核价带入时关联的核价快照编号。 */
+ fabricCostSnapshotId?:string};
 export type PlatformRisk=RiskRecord;
 export type PlatformEmployee={id:string;name:string;department:string;position:string;contact:string;startDate:string;note:string;active:boolean;history:Array<{at:string;actor:string;note:string}>};
 export type PlatformClaimDisposition={id:string;kind:'Allowance'|'ReturnRefund'|'Replace'|'Repair';amount:number;quantity:number;unit:string;returnDisposition:'Scrap'|'Replace'|'Repair'|'';basis:string;fileIds:string[];state:'Draft'|'pending'|'approved'|'rejected'|'Executed'|'Cancelled';requesterId?:string;reviewerId?:string;submittedAt?:string;decisionNote?:string;reviewDecision?:'approved'|'rejected';decidedById?:string;decidedBy?:string;decidedAt?:string;cancelledAt?:string;cancelReason?:string;snapshot?:string;reviewFileIds?:string[];sourceLineId?:string;sourceProductionId?:string;goodsSource?:PlatformClaimGoodsSource;creditNoteId?:string;goodsId?:string;replacementOrderId?:string;replacementShipments?:Array<{shipmentId:string;code:string;quantity:number;departedAt:string}>;supersedesId?:string;supersededById?:string};
@@ -38,7 +41,13 @@ export type PlatformCreditApplication={id:string;creditId:string;invoiceId?:stri
 export type PlatformClaimGoods={id:string;claimId:string;dispositionId:string;orderId:string;quantity:number;unit:string;destination:'Scrap'|'Replace'|'Repair';source?:PlatformClaimGoodsSource;returnReceiptId?:string;receivedQuantity?:number;repairs?:ClaimRepairJob[];repairDispatches?:ClaimRepairDispatch[];state:'AwaitingReturn'|'PartiallyReceived'|'Received'|'Scrapped'|'Repairing'|'Ready'|'Dispatched'|'HandedBack';events:Array<{at:string;actor:string;action:string;basis:string;fileIds:string[]}>};
 export type PlatformState={invoiceDrafts:PlatformInvoiceDraft[];boms:PlatformBom[];pricing:PlatformPricing[];risks:PlatformRisk[];employees:PlatformEmployee[];claims:PlatformClaim[];credits:PlatformCredit[];creditApplications:PlatformCreditApplication[];claimGoods:PlatformClaimGoods[];assistantDrafts:Array<{id:string;title:string;content:string;orderId:string;createdAt:string;ownerId?:string}>;
  /** 定价标准参数版本，只追加不改写。 */
- pricingParams:PricingParamVersion[]};
+ pricingParams:PricingParamVersion[];
+ /** 本公司私密：常用原料参考单价表。 */
+ fabricCostMaterials?:FabricCostMaterial[];
+ /** 本公司私密：供应商面料核价标准表（按供应商/版本号维护）。 */
+ fabricCostStandards?:FabricCostStandard[];
+ /** 本公司私密：面料工艺核价快照留档。 */
+ fabricCostSnapshots?:FabricCostSnapshot[]};
 export type PlatformClaimDispositionInput={sourceLineId?:string;sourceProductionId?:string;kind:PlatformClaimDisposition['kind'];amount:number;quantity:number;unit:string;returnDisposition:PlatformClaimDisposition['returnDisposition'];basis:string;fileIds:string[]};
 export type PlatformCommand=
  |ClaimReplacementOrderCommand
@@ -46,9 +55,14 @@ export type PlatformCommand=
  |{type:'platform.invoice.issue';payload:{id:string}}
  |{type:'platform.bom.save';payload:{id?:string;orderId?:string;lineId?:string;productId?:string;devId?:string;versionId?:string;unit?:string;description:string;currency:string;lines:PlatformBomLine[];labor:number;overhead:number}}
  |{type:'platform.bom.transition';payload:{id:string;state:'Confirmed'|'Archived'}}
- |{type:'platform.pricing.save';payload:{orderId?:string;quotationId?:string;lineId?:string;currency?:string;purchaseCostCny:number;refundRate:number;exchangeRate:number;profitMargin:number;commissionRate:number;basis:string;deviationReason?:string}}
+ |{type:'platform.pricing.save';payload:{orderId?:string;quotationId?:string;lineId?:string;currency?:string;purchaseCostCny:number;refundRate:number;exchangeRate:number;profitMargin:number;commissionRate:number;basis:string;deviationReason?:string;fabricCostSnapshotId?:string}}
  |{type:'platform.pricing.apply';payload:{id:string;note:string}}
  |{type:'platform.pricingParams.set';payload:{family:'garment'|'fabric';profitMargin:number|string;commissionRate:number|string;effectiveFrom:string;reason:string}}
+ |{type:'platform.fabricCost.material.save';payload:FabricCostMaterialInput}
+ |{type:'platform.fabricCost.material.delete';payload:{id:string}}
+ |{type:'platform.fabricCost.standard.save';payload:FabricCostStandardInput}
+ |{type:'platform.fabricCost.standard.status';payload:{id:string;active:boolean}}
+ |{type:'platform.fabricCost.snapshot.save';payload:{standardId:string;fabricName?:string;input:FabricCostCalcInput;note?:string}}
  |RiskCommand
  |{type:'platform.employee.save';payload:{id?:string;name:string;department:string;position:string;contact:string;startDate:string;note:string;active:boolean}}
  |{type:'platform.claim.create';payload:{orderId:string;invoiceId:string;problem:string;fileIds:string[]}}
@@ -68,7 +82,7 @@ export type PlatformCommand=
 type Root=MistState&{platform?:PlatformState};
 /** Portable business-date projection for this shared browser/server domain. */
 export function platformBusinessDate(instant:string|Date){return mistBusinessDate(instant);}
-export function createPlatformState(_context:MistContext,_rootState:MistState):PlatformState{return {invoiceDrafts:[],boms:[],pricing:[],risks:[],employees:[],claims:[],credits:[],creditApplications:[],claimGoods:[],assistantDrafts:[],pricingParams:[]};}
+export function createPlatformState(_context:MistContext,_rootState:MistState):PlatformState{return {invoiceDrafts:[],boms:[],pricing:[],risks:[],employees:[],claims:[],credits:[],creditApplications:[],claimGoods:[],assistantDrafts:[],pricingParams:[],fabricCostMaterials:[],fabricCostStandards:[],fabricCostSnapshots:[]};}
 function fail(message:string,code='VALIDATION'):never{throw new MistCommandError(code,message);}
 function text(v:unknown,label:string,required=true,max=4000){if(typeof v!=='string'||v.length>max||(required&&!v.trim()))fail(label+'未填写或格式无效');return (v as string).trim();}
 function day(v:unknown){const s=text(v,'日期');if(!/^\d{4}-\d{2}-\d{2}$/.test(s)||!Number.isFinite(Date.parse(s+'T00:00:00Z'))||!isCalendarDay(s))fail('日期无效');return s;}
@@ -94,7 +108,7 @@ function claimDecisionReturn(root:Root,claim:PlatformClaim,row:PlatformClaimDisp
 export function calculatePlatformBom(lines:PlatformBomLine[],labor:number,overhead:number){if(!Array.isArray(lines)||!lines.length||lines.length>200)fail('请填写1至200条物料');let total=BigInt("0");for(const line of lines){if(!line||typeof line!=='object'||Array.isArray(line))fail('物料格式无效');text(line.description,'物料');text(line.unit,'单位');const q=dec(line.quantity,'用量',true),w=dec(line.wastagePercent,'损耗'),cost=dec(line.unitCost,'单价');if(w>BigInt("1000000"))fail('损耗率不得超过100%');const effective=rounded(q*(BigInt("1000000")+w),BigInt("1000000"));total+=rounded(effective*cost,BigInt("10000"));}return amount4(total+dec(labor,'人工成本')+dec(overhead,'费用'));}
 /** Track B established basis: net cost × (1 + markup + commission); four-decimal half-up steps. */
 export function calculatePlatformPricing(p:{purchaseCostCny:number;refundRate:number;exchangeRate:number;profitMargin:number;commissionRate:number;vatRate?:number}){const cost=dec(p.purchaseCostCny,'采购成本',true),refund=dec(p.refundRate,'退税率'),vat=dec(p.vatRate??13,'增值税率'),fx=dec(p.exchangeRate,'汇率',true),margin=dec(p.profitMargin,'利润加成率'),commission=dec(p.commissionRate,'佣金率');if(refund>BigInt("160000")||vat>BigInt("160000")||commission>BigInt("1000000"))fail('退税率与增值税率须在0–16%，佣金率须在0–100%');const vatBase=BigInt("1000000")+vat,net=rounded(cost*(vatBase-refund)*BigInt("10000"),vatBase*fx),profit=rounded(net*margin,BigInt("1000000")),fee=rounded(net*commission,BigInt("1000000"));return{netUsdCost:amount4(net),profitAmount:amount4(profit),commissionAmount:amount4(fee),finalUnitPrice:amount4(net+profit+fee)};}
-export function platformCommandPermission(command:PlatformCommand):string|null{if(command.type.startsWith('platform.invoice.'))return'invoices:write';if(command.type.startsWith('platform.bom.'))return command.type==='platform.bom.transition'?'bom:admin':'bom:write';if(command.type==='platform.pricingParams.set')return'pricing:admin';if(command.type.startsWith('platform.pricing.'))return'pricing:write';if(command.type.startsWith('platform.risk.'))return riskCommandPermission(command as RiskCommand);if(command.type.startsWith('platform.employee.'))return'hr:write';if((CLAIM_COORDINATION_COMMANDS as readonly string[]).includes(command.type))return claimCoordinationPermission(command.type as ClaimCoordinationCommand['type']);if(command.type==='platform.claim.decide')return'aftersales:approve';if(command.type.startsWith('platform.claim.')||command.type==='platform.credit.issue')return'aftersales:write';if(command.type.startsWith('platform.credit.'))return'invoices:reconcile';if(command.type==='platform.assistant.saveDraft')return'ai:chat';return fail('未知平台操作');}
+export function platformCommandPermission(command:PlatformCommand):string|null{if(command.type.startsWith('platform.invoice.'))return'invoices:write';if(command.type.startsWith('platform.bom.'))return command.type==='platform.bom.transition'?'bom:admin':'bom:write';if(command.type==='platform.pricingParams.set')return'pricing:admin';if(command.type==='platform.fabricCost.snapshot.save')return'pricing:write';if(command.type.startsWith('platform.fabricCost.'))return'pricing:admin';if(command.type.startsWith('platform.pricing.'))return'pricing:write';if(command.type.startsWith('platform.risk.'))return riskCommandPermission(command as RiskCommand);if(command.type.startsWith('platform.employee.'))return'hr:write';if((CLAIM_COORDINATION_COMMANDS as readonly string[]).includes(command.type))return claimCoordinationPermission(command.type as ClaimCoordinationCommand['type']);if(command.type==='platform.claim.decide')return'aftersales:approve';if(command.type.startsWith('platform.claim.')||command.type==='platform.credit.issue')return'aftersales:write';if(command.type.startsWith('platform.credit.'))return'invoices:reconcile';if(command.type==='platform.assistant.saveDraft')return'ai:chat';return fail('未知平台操作');}
 export function platformCreditAppliedMinor(root:Root,invoiceId:string,asOfDay?:string){return root.platform?.creditApplications.filter(a=>a.invoiceId===invoiceId&&(!asOfDay||platformBusinessDate(a.at)<=asOfDay)).reduce((s,a)=>s+mistMoneyMinor(a.amount),0)??0;}
 export function platformCreditEffectiveAmount(note:PlatformCredit){
  if(note.schemaVersion===1){if(note.currentAmount===undefined)fail('共案贷项缺少当前金额，请核对正式来源');const versions=note.sourceVersions??[];assertCreditSourceVersions(versions);const first=versions[0],latest=versions[versions.length-1];if(note.currentVersionId!==latest.id||note.sourceInvoiceId!==latest.invoiceId||note.customerId!==latest.customerId||note.currency!==latest.currency||mistMoneyMinor(note.currentAmount)!==mistMoneyMinor(latest.amount)||mistMoneyMinor(note.amount)!==mistMoneyMinor(first.amount)||mistMoneyMinor(note.originalAmount??note.amount)!==mistMoneyMinor(first.amount))fail('共案贷项账户金额与冻结版本链不一致');return money(note.currentAmount);}return money(note.amount);
@@ -180,8 +194,10 @@ case'platform.pricing.save':{const v=command.payload;
  const currency=(v.currency?text(v.currency,'报价币种',true,3):quote?.currency||'USD').toUpperCase();if(!/^[A-Z]{3}$/.test(currency)||currency==='CNY')fail('试算币种须为外币三位代码');
  if(quote&&currency!==quote.currency)fail(`报价币种为 ${quote.currency}，试算须按同一币种`);
  const calc=calculatePlatformPricing(v),current=applicablePricingParams(p.pricingParams,family,platformBusinessDate(c.now)),params=current?freezePricingParams(current):undefined,deviation=text(v.deviationReason??'','偏离理由',false,1000);
+ const fabricCostSnapshotId=v.fabricCostSnapshotId?text(v.fabricCostSnapshotId,'面料核价快照编号',true,120):undefined;
+ if(fabricCostSnapshotId&&!(p.fabricCostSnapshots??[]).some(s=>s.id===fabricCostSnapshotId))fail('关联的面料核价快照不存在','NOT_FOUND');
  if(markupBelowStandard(v.profitMargin,params)&&!deviation)fail(`成本加成率 ${v.profitMargin}% 低于${PRICING_PARAM_FAMILY_LABEL[family]}标准 ${params!.profitMargin}%（V${params!.version}），请填写偏离理由`);
- const row:PlatformPricing={orderId:order?.id||'',...(quote?{quotationId:quote.id,lineId:qline!.id}:{}),...(currency!=='USD'?{currency}:{}),purchaseCostCny:v.purchaseCostCny,refundRate:v.refundRate,exchangeRate:v.exchangeRate,profitMargin:v.profitMargin,commissionRate:v.commissionRate,id:c.id(),basis:text(v.basis,'汇率及退税依据'),...calc,createdAt:c.now,...(params?{params}:{}),...(markupBelowStandard(v.profitMargin,params)?{deviationReason:deviation}:{})};
+ const row:PlatformPricing={orderId:order?.id||'',...(quote?{quotationId:quote.id,lineId:qline!.id}:{}),...(currency!=='USD'?{currency}:{}),purchaseCostCny:v.purchaseCostCny,refundRate:v.refundRate,exchangeRate:v.exchangeRate,profitMargin:v.profitMargin,commissionRate:v.commissionRate,id:c.id(),basis:text(v.basis,'汇率及退税依据'),...calc,createdAt:c.now,...(params?{params}:{}),...(markupBelowStandard(v.profitMargin,params)?{deviationReason:deviation}:{}),...(fabricCostSnapshotId?{fabricCostSnapshotId}:{})};
  p.pricing.unshift(row);
  const sourceCode=order?.code||`${quote!.code} · ${qline!.style||qline!.name}`;
  if(row.deviationReason)emit(root,c,'pricing',row.id,`定价试算 ${sourceCode} 成本加成 ${v.profitMargin}% 低于标准 ${params!.profitMargin}%（V${params!.version}）；理由：${row.deviationReason}`);
@@ -200,6 +216,62 @@ case'platform.pricing.apply':{
  emit(root,c,'quotation',q.id,`按定价试算写入 ${line.style||line.name} 单价 ${price} ${q.currency}：${text(command.payload.note,'写入说明',true,500)}`);
  return{id:q.id};}
 case'platform.pricingParams.set':{const v=command.payload,family=enumValue(v.family,['garment','fabric'] as const,'板块'),profitMargin=normalizePricingPercent(v.profitMargin,PRICING_PARAM_MAX.profitMargin),commissionRate=normalizePricingPercent(v.commissionRate,PRICING_PARAM_MAX.commissionRate);if(profitMargin===null)fail(`标准成本加成率须为 0–${PRICING_PARAM_MAX.profitMargin} 之间的数字，最多两位小数`);if(commissionRate===null)fail(`标准佣金率须为 0–${PRICING_PARAM_MAX.commissionRate} 之间的数字，最多两位小数`);const effectiveFrom=day(v.effectiveFrom);if(effectiveFrom<platformBusinessDate(c.now))fail('生效日不能早于今天；参数不追溯已保存的定价记录');const reason=text(v.reason,'调整原因',true,1000);const version=p.pricingParams.filter(r=>r.family===family).length+1;const row:PricingParamVersion={id:c.id(),family,version,profitMargin,commissionRate,effectiveFrom,reason,createdAt:c.now,createdBy:c.actorName,createdById:c.actorId||''};p.pricingParams.push(row);emit(root,c,'pricing',row.id,`设置${PRICING_PARAM_FAMILY_LABEL[family]}定价标准参数 V${version}：成本加成 ${profitMargin}%、佣金 ${commissionRate}%，${effectiveFrom} 起生效；原因：${reason}`);return{id:row.id};}
+case'platform.fabricCost.material.save':{
+ const mats=p.fabricCostMaterials??(p.fabricCostMaterials=[]);
+ let norm:ReturnType<typeof normalizeFabricCostMaterialInput>;
+ try{norm=normalizeFabricCostMaterialInput(command.payload);}catch(err){if(err instanceof FabricCostError)fail(err.message,err.code);throw err;}
+ const existing=norm.id?item(mats,norm.id,'原料参考单价'):undefined;
+ const row:FabricCostMaterial={...norm,id:existing?.id??c.id(),updatedAt:c.now,updatedBy:c.actorName};
+ if(existing)Object.assign(existing,row);else mats.unshift(row);
+ emit(root,c,'pricing',row.id,`${existing?'更新':'新增'}原料参考单价 ${row.name}（${row.fiberKey}）：${row.pricePerKg} CNY/kg`);
+ return{id:row.id};
+}
+case'platform.fabricCost.material.delete':{
+ const mats=p.fabricCostMaterials??(p.fabricCostMaterials=[]);
+ const row=item(mats,text(command.payload.id,'原料编号',true,120),'原料参考单价');
+ p.fabricCostMaterials=mats.filter(m=>m.id!==row.id);
+ emit(root,c,'pricing',row.id,`删除原料参考单价 ${row.name}（${row.fiberKey}）`);
+ return{id:row.id};
+}
+case'platform.fabricCost.standard.save':{
+ const standards=p.fabricCostStandards??(p.fabricCostStandards=[]);
+ let norm:ReturnType<typeof normalizeFabricCostStandardInput>;
+ try{norm=normalizeFabricCostStandardInput(command.payload);}catch(err){if(err instanceof FabricCostError)fail(err.message,err.code);throw err;}
+ if(norm.supplierId&&!root.market.suppliers.some(s=>s.id===norm.supplierId))fail('关联的供应商不存在','NOT_FOUND');
+ const existing=norm.id?item(standards,norm.id,'面料核价标准'):undefined;
+ const sameGroup=standards.filter(s=>norm.supplierId?s.supplierId===norm.supplierId:s.supplierName===norm.supplierName);
+ const nextVersion=existing?existing.version:(sameGroup.reduce((m,s)=>Math.max(m,s.version),0)+1);
+ const {id:_dropId,version:_dropVer,...rest}=norm;
+ const row:FabricCostStandard={...rest,id:existing?.id??c.id(),version:nextVersion,updatedAt:c.now,updatedBy:c.actorName};
+ if(existing)Object.assign(existing,row);else standards.unshift(row);
+ emit(root,c,'pricing',row.id,`${existing?'更新':'新增'}面料核价标准 ${row.supplierName} V${row.version}`);
+ return{id:row.id,version:row.version};
+}
+case'platform.fabricCost.standard.status':{
+ const standards=p.fabricCostStandards??(p.fabricCostStandards=[]);
+ const row=item(standards,text(command.payload.id,'核价标准编号',true,120),'面料核价标准');
+ if(typeof command.payload.active!=='boolean')fail('启用状态无效');
+ row.active=command.payload.active;row.updatedAt=c.now;row.updatedBy=c.actorName;
+ emit(root,c,'pricing',row.id,`${row.active?'启用':'停用'}面料核价标准 ${row.supplierName} V${row.version}`);
+ return{id:row.id,active:row.active};
+}
+case'platform.fabricCost.snapshot.save':{
+ const standards=p.fabricCostStandards??(p.fabricCostStandards=[]);
+ const mats=p.fabricCostMaterials??(p.fabricCostMaterials=[]);
+ const snapshots=p.fabricCostSnapshots??(p.fabricCostSnapshots=[]);
+ const v=command.payload;
+ const std=item(standards,text(v.standardId,'核价标准编号',true,120),'面料核价标准');
+ if(!std.active)fail(`核价标准「${std.supplierName} V${std.version}」已停用，无法用于新建核价快照`,'PRECONDITION');
+ let result:ReturnType<typeof calculateFabricCost>;
+ try{result=calculateFabricCost(std,mats,v.input);}catch(err){if(err instanceof FabricCostError)fail(err.message,err.code);throw err;}
+ const fabricName=v.fabricName!==undefined?text(v.fabricName,'面料品名或布号',false,120):'';
+ const note=v.note!==undefined?text(v.note,'核价备注',false,1000):'';
+ const id=c.id(),code='FC-'+platformBusinessDate(c.now).slice(0,4)+'-'+id;
+ const snap:FabricCostSnapshot={id,code,standardId:std.id,standardName:std.supplierName,standardVersion:std.version,...(std.supplierId?{supplierId:std.supplierId}:{}),...(fabricName?{fabricName}:{}),input:structuredClone(v.input),result,createdAt:c.now,createdBy:c.actorName,createdById:c.actorId||'',...(note?{note}:{})};
+ snapshots.unshift(snap);
+ emit(root,c,'pricing',snap.id,`保存面料工艺核价 ${code}${fabricName?' · '+fabricName:''}：含税出厂价 ${result.finalExFactoryPriceCny.toFixed(2)} CNY/米（标准 ${std.supplierName} V${std.version}）`);
+ return{id:snap.id,code:snap.code,finalExFactoryPriceCny:result.finalExFactoryPriceCny};
+}
 case'platform.claim.notify':case'platform.claim.verify':case'platform.claim.recovery.open':case'platform.claim.recovery.agree':case'platform.claim.recovery.method':case'platform.claim.recovery.settle':case'platform.claim.recovery.receipt.allocate':case'platform.claim.recovery.settlement.reverse':case'platform.claim.recovery.withdraw':case'platform.claim.recovery.waive':return applyClaimCoordinationCommand(root,p.claims,command,c);
 case'platform.risk.save':case'platform.risk.transition':case'platform.risk.plan':case'platform.risk.escalate':case'platform.risk.withdraw':case'platform.risk.decide':return applyRiskCommand(root,p.risks,command,c);
 case'platform.employee.save':{const v=command.payload,old=v.id?item(p.employees,v.id,'业务人员档案'):undefined;if(typeof v.active!=='boolean')fail('在职标记无效');const row:PlatformEmployee={id:old?.id??c.id(),name:text(v.name,'姓名'),department:text(v.department,'部门'),position:text(v.position,'岗位'),contact:text(v.contact,'业务联系方式',false),startDate:day(v.startDate),note:text(v.note,'变更说明'),active:v.active,history:[...(old?.history??[]),{at:c.now,actor:c.actorName,note:v.note}]};if(old)Object.assign(old,row);else p.employees.push(row);return{id:row.id};}
