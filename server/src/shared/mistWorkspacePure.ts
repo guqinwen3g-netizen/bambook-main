@@ -129,6 +129,20 @@ export function mistOrderOwnerIds(root: Pick<MistState, 'orders'>, orderId: stri
   return owner ? [owner] : [];
 }
 
+/** 条目有效客户交期：优先条目独立交期 line.due，为空时回退订单表头交期 order.due。 */
+export function effectiveOrderLineDue(order: { due: string }, line?: { due?: string }): string {
+  const lineDue = typeof line?.due === 'string' ? line.due.trim() : '';
+  return lineDue || order.due;
+}
+
+/** 订单交期汇总：所有条目有效交期唯一则返回该日期；有多个不同交期则返回 `${earliest} ~ ${latest}`。 */
+export function orderDueSummary(order: { due: string }, lines: ReadonlyArray<{ due?: string }>): string {
+  if (!lines.length) return order.due;
+  const dates = [...new Set(lines.map(line => effectiveOrderLineDue(order, line)).filter(Boolean))].sort();
+  if (!dates.length) return order.due;
+  return dates.length === 1 ? dates[0] : `${dates[0]} ~ ${dates[dates.length - 1]}`;
+}
+
 /** 付款凭证能否在付款凭证页冲回：返回不能冲回的原因，可冲回时返回 null。供应商付款生成的凭证走应付冲回。 */
 export function mistPaymentReverseBlock(state: Pick<MistState, 'payments' | 'payables'>, v: MistPayment): string | null {
   if ((state.payables?.payments || []).some(x => x.paymentId === v.id) || (state.payables?.prepaymentMoves || []).some(x => x.paymentId === v.id)) {
