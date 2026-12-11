@@ -613,4 +613,53 @@ describe('出运计划行级数据范围与模块读投影', () => {
     expect(projected.fulfillment.shippingPlans).toEqual([]);
     expect(projected.events.some(e => e.entityType === 'shippingPlan')).toBe(false);
   });
+
+  it('取消已关联出运单时若剩余可排量已被新计划占用，原计划不再超额复活为 planned', () => {
+    const f = makeFixture();
+    f.run({
+      type: 'fulfillment.shipments.sourceTerms',
+      payload: {
+        orderId: f.o1.orderId,
+        consignee: 'Perlis HQ',
+        consigneePerShipment: true,
+        partialAllowed: true,
+        mode: 'sea',
+        confirmedAt: '2026-12-10',
+        evidence: '主合同',
+      },
+    });
+    // o1 上限 1050（含 5% 溢装）；先建计划 P1（700）
+    const p1 = f.run({
+      type: 'fulfillment.shippingPlans.save',
+      payload: { targetDate: '2027-01-15', consignee: 'PT. DAESE', mode: 'sea', lines: [{ orderId: f.o1.orderId, lineId: f.o1.lineId, productionId: 'p1', quantity: 700 }] },
+    });
+    // 转为正式出运单 S1 时实发改为 300（P1 -> converted）
+    const s1 = f.run({
+      type: 'fulfillment.shipments.save',
+      payload: {
+        shippingPlanId: p1.id,
+        consignee: 'PT. DAESE',
+        mode: 'sea',
+        portOfLoading: '上海',
+        portOfDischarge: 'Jakarta',
+        incoterm: 'FOB',
+        plannedDate: '2027-01-15',
+        booking: '',
+        lines: [{ orderId: f.o1.orderId, lineId: f.o1.lineId, productionId: 'p1', quantity: 300, factoryConfirmedAt: '2026-12-10' }],
+        note: '',
+        fileIds: [],
+      },
+    });
+    // 剩余可排量 750，新建计划 P2（700）
+    f.run({
+      type: 'fulfillment.shippingPlans.save',
+      payload: { targetDate: '2027-01-20', lines: [{ orderId: f.o1.orderId, lineId: f.o1.lineId, productionId: 'p1', quantity: 700 }] },
+    });
+    // 取消 S1：若 P1(700) 强行恢复则 700 + 700 = 1400 > 1050，故 P1 应置为 cancelled 而非 planned
+    f.run({ type: 'fulfillment.shipments.cancel', payload: { id: s1.id, reason: '客户改期' } });
+    const p1After = f.state.fulfillment.shippingPlans!.find(p => p.id === p1.id)!;
+    expect(p1After.state).toBe('cancelled');
+    expect(p1After.shipmentId).toBeUndefined();
+    expect(shippingPlanLineStats(f.state, f.o1.lineId).planned).toBe(700);
+  });
 });

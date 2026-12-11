@@ -830,8 +830,12 @@ export function calculateFabricCost(
     if (heavyTier) {
       weightAdjustment4 = parseDec4(heavyTier.feeDelta, '重克重加价', { allowNegative: false, allowZero: true });
     } else if (sortedHeavy.length) {
-      const top = sortedHeavy[sortedHeavy.length - 1];
-      if (meterWeight4 > parseDec4(top.minGsm, '重克重最高档下限', { allowZero: false })) {
+      const nextUp = sortedHeavy.find(t => parseDec4(t.minGsm, '重克重下限', { allowZero: false }) > meterWeight4);
+      if (nextUp) {
+        weightAdjustment4 = parseDec4(nextUp.feeDelta, '重克重加价', { allowNegative: false, allowZero: true });
+        reviewReasons.push(`米克重 ${fromDec4(meterWeight4)} g/m 处于重克重档位空隙，暂就高按 ${nextUp.minGsm} g/m 档加价核算，请人工核对`);
+      } else {
+        const top = sortedHeavy[sortedHeavy.length - 1];
         weightAdjustment4 = parseDec4(top.feeDelta, '重克重最高档加价', { allowNegative: false, allowZero: true });
         notices.push(`米克重 ${fromDec4(meterWeight4)} g/m 超过重克重最高配置档位，已按最高档加价核算`);
       }
@@ -961,6 +965,9 @@ export function calculateFabricCost(
   }
   const finalExFactoryPriceCny = round2FromDec4(finalExact4);
   const final2As4 = BigInt(Math.round(finalExFactoryPriceCny * 100)) * BigInt(100);
+  if (final2As4 <= BigInt(0)) {
+    fail('核算后的含税出厂价四舍五入后不大于零，请检查单价或减费配置');
+  }
 
   // 12. 供应商实报价偏差比价（选填）
   let quoteComparison: FabricCostQuoteComparison | undefined;

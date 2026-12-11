@@ -357,6 +357,15 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
           });
           if ([401, 403, 404].includes(res.status)) return;
           if (!res.ok || !res.body?.getReader || !res.headers?.get?.('content-type')?.includes('text/event-stream')) continue;
+          // 重连成功后服务端会先补发当前完整缓冲快照；清空本地旧缓冲避免整段正文重复拼接
+          if (attempt > 0) {
+            setStreamedResults(old => {
+              if (!(taskId in old)) return old;
+              const next = { ...old };
+              delete next[taskId];
+              return next;
+            });
+          }
           const reader = res.body.getReader();
           const decoder = new TextDecoder();
           let buf = '';

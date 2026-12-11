@@ -213,11 +213,11 @@ export function proposalFieldChanges(command: AgentProposal['command'], full = f
         text = uiText(value ? '是' : '否');
       } else if (typeof value === 'string') {
       if (key === 'tradeScope') {
-        text = ({ domestic: '国内贸易（内销）', export: '外贸出口' } as Record<string, string>)[text] || text;
+        text = uiText(({ domestic: '国内贸易（内销）', export: '外贸出口' } as Record<string, string>)[text] || text);
       } else if (key === 'shippingQuantityBasisKind') {
-        text = ({ independent: '另做/额外样品，不扣大货', included: '大货内随货出运' } as Record<string, string>)[text] || text;
+        text = uiText(({ independent: '另做/额外样品，不扣大货', included: '大货内随货出运' } as Record<string, string>)[text] || text);
       } else if (key === 'type' && (text === 'garment' || text === 'fabric')) {
-        text = ({ garment: '成衣', fabric: '面料' } as Record<string, string>)[text];
+        text = uiText(({ garment: '成衣', fabric: '面料' } as Record<string, string>)[text]);
       } else if (key === 'mode' && (text === 'sea' || text === 'air')) {
         text = uiText(({ sea: '海运', air: '空运' } as Record<string, string>)[text]);
       } else if (key === 'paymentMethod') {
@@ -246,6 +246,10 @@ export function proposalFieldChanges(command: AgentProposal['command'], full = f
         } else if (command.type.startsWith('fulfillment.shipments.') && path === 'id') {
           field = '出运批次';
           text = state.fulfillment.shipments.find(s => s.id === value)?.code || '出运已不可见';
+        } else if (command.type.startsWith('fulfillment.shippingPlans.') && path === 'id') {
+          field = '出运计划';
+          const plans = (state.fulfillment as typeof state.fulfillment & { shippingPlans?: Array<{ id: string; code: string }> }).shippingPlans;
+          text = plans?.find(p => p.id === value)?.code || '出运计划已不可见';
         } else if (command.type.startsWith('fulfillment.procurement.') && path === 'id') {
           field = '采购合同';
           text = state.fulfillment.purchases.find(p => p.id === value)?.code || '采购合同已不可见';
