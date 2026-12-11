@@ -2051,6 +2051,34 @@
    "note": "2026-12-11 对齐主线 810e9ece（mistDomesticTrade.ts / ShipmentsPage.tsx）：支持 tradeScope='domestic' 建单及报价转单完整继承规格与内外贸属性；国内发运走发货签收流程，免填国际贸易术语及起运/目的港，豁免出口报关/退税/CI/PL，严禁内外销混装同票出运"
   },
   {
+   "id": "shipping-plan",
+   "stage": "装箱与出运",
+   "task": "出运计划前置排期、跨多 PO 编排与一键转正式出运（SHP-*）",
+   "roles": [
+    "业务员",
+    "后勤/单证"
+   ],
+   "modes": [
+    "fabric",
+    "garment"
+   ],
+   "views": [
+    "shipments",
+    "crm"
+   ],
+   "commands": [
+    "fulfillment.shippingPlans.save",
+    "fulfillment.shippingPlans.cancel"
+   ],
+   "impl": "source",
+   "lessons": [],
+   "pages": [
+    "60-装箱出运报关与信用证.md",
+    "30-客户关系智库与供应商管理.md"
+   ],
+   "note": "2026-12-11 对齐主线 874e2061（ShippingPlansPanel.tsx / mistShippingPlan.ts）：待发余量池支持跨同客户多 PO 编排、FOB 目的港暂空、按客户/工厂/状态筛选、一键转 SHP-* 及取消自动释放；同步支持客户 360 直达计数、每票独立收货方（consigneePerShipment）与商业发票外部参考号（externalRef）"
+  },
+  {
    "id": "lc-present",
    "stage": "交单与收汇",
    "task": "信用证登记、改证与交单",
@@ -2249,7 +2277,40 @@
    ],
    "impl": "walked",
    "lessons": [],
+   "pages": [
+    "71-定价试算与市场参考.md"
+   ],
    "note": "2026-11-04 本机老板走查：订单核算与经营汇总（修复无已批准采购的订单按全额毛利计入）"
+  },
+  {
+   "id": "fabric-costing-engine",
+   "stage": "成本利润",
+   "task": "面料工艺核价：租户私密原料价与供应商核价标准算价及报价联动",
+   "roles": [
+    "业务员",
+    "财务",
+    "主管"
+   ],
+   "modes": [
+    "fabric"
+   ],
+   "views": [
+    "pricing",
+    "quotations"
+   ],
+   "commands": [
+    "platform.fabricCost.material.save",
+    "platform.fabricCost.material.delete",
+    "platform.fabricCost.standard.save",
+    "platform.fabricCost.standard.status",
+    "platform.fabricCost.snapshot.save"
+   ],
+   "impl": "source",
+   "lessons": [],
+   "pages": [
+    "71-定价试算与市场参考.md"
+   ],
+   "note": "2026-12-11 对齐主线 874e2061（FabricCostingPanel.tsx / mistFabricCosting.ts）：支持租户私密原料单价与供应商核价标准维护、克重/纱支/颜色×米数/特种纤维/边字/后整理确定性算价、供应商实报价对比、一键带入退税外币定价试算、pricing:read 权限隔离与对外 PDF 零泄露，及 MCP 只读工具 bambook_fabric_cost_calc"
   },
   {
    "id": "claims",
@@ -2372,7 +2433,8 @@
     "all"
    ],
    "views": [
-    "cockpit"
+    "cockpit",
+    "approvals"
    ],
    "commands": [
     "agent.proposal.create",
@@ -2381,7 +2443,10 @@
    ],
    "impl": "walked",
    "lessons": [],
-   "note": "实施 Agent 已用官方 MCP 客户端走通“采购结算 → 财务提议 → 本人确认 → 读取结果”一条链；其他客户端与业务未验收；2026-11-05 公司模式（PostgreSQL 独立库）走查：MCP 提议进入「接着完成」，确认窗口列出中文字段（期限、标题），确认后任务写入、提议记为已确认；提议说明与字段名原先显示内部命令名和字段键，已改为中文；2026-11-11 本地模拟租户实际模型与界面：报价提议显示业务字段、客户/来源版本/附件名称；1440/390 同状态对照。本人修改草稿后旧提议 409，保留本人修改；窄屏稍后、重新打开和拒绝可操作，拒绝后模型读回并停止，没有重复提议。；2026-11-11 本地模拟实际模型：任务暂停补答、重启及明确恢复后，仅按最新报价提出一项修改；本人拒绝后完整读回，原报价保留且未重复提议，任务显示已停止并有对应本人提醒。未把实际运行故障改写为人审停止。"
+   "pages": [
+    "20-我的工作审批与日程.md"
+   ],
+   "note": "2026-12-11 对齐主线 874e2061：新增「待我确认」7 类安全草稿一键批量确认（单轮连续入队至多 10 条，高风险仍立即暂停）、可区分草稿卡片摘要（PO/客户/供应商/金额）与参数中文化。历史走查：实施 Agent 已用官方 MCP 客户端走通采购结算提议确认链；2026-11-05 公司模式走查中文参数与确认落库；2026-11-11 本地模拟租户验证报价提议 409 防覆盖、拒绝读回与停止。"
   },
   {
    "id": "mcp-connect",
@@ -2399,7 +2464,7 @@
    "commands": [],
    "impl": "walked",
    "lessons": [],
-   "note": "2026-12-11 对齐主线 810e9ece：当前实装 13 个 MCP 工具（agentMcp.ts）、414 条业务命令（agentCommandCatalog.ts）、61 类读取对象（agentRead.ts）；委托令牌需本人签发。历史记录（2026-11-05 公司模式 PostgreSQL 独立库走查）：只读连接 MCP initialize/tools/list、查询客户与审计可用，预演与执行被拒；可办理连接预演 task.save 后执行记为提议，本人确认后写入。外部模型客户端持续兼容性另验"
+   "note": "2026-12-11 对齐主线 874e2061：当前实装 14 个 MCP 工具（agentMcp.ts，含 bambook_fabric_cost_calc）、421 条业务命令（agentCommandCatalog.ts）、62 类读取对象（agentRead.ts，含 shipping_plan）；支持单轮并行只读调用、7 类安全草稿单轮至多 10 条连续入队、SSE 15s 保活心跳与保持登录 30 天 Cookie 503 防误清。历史记录（2026-11-05 公司模式 PostgreSQL 独立库走查）：只读连接 MCP initialize/tools/list、查询客户与审计可用，预演与执行被拒；可办理连接预演 task.save 后执行记为提议，本人确认后写入。"
   },
   {
    "id": "agent-audit-query",

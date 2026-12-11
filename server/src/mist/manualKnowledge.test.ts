@@ -172,4 +172,15 @@ describe('manualKnowledge software operation retrieval', () => {
     expect(costing[0]?.content).toContain('pricing:admin');
     expect(costing[0]?.content).toContain('绝不泄露');
   });
+
+  it('covers Wave 6 updates: remember-me 30d 503 protection, 7 safe draft batch queue, SSE 15s keepalive', () => {
+    for (const q of ['保持登录', '安全草稿', '保活心跳']) {
+      expect(needsSoftwareGuide(q)).toBe(true);
+    }
+    const remember = searchManualGuides('勾选保持登录 30 天遇 503 会掉登录吗？小竹 SSE 保活心跳是多少秒？', { currentView: 'assistant' });
+    expect(remember[0]?.id).toBe('builtin:remember-me-and-xiaozhu-stream');
+    expect(remember[0]?.content).toContain('503');
+    expect(remember[0]?.content).toContain('15 秒');
+    expect(remember[0]?.content).toContain('至多 10 条');
+  });
 });
