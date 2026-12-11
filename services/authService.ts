@@ -52,8 +52,8 @@ const AUTH_TOKEN_KEY = 'bambook_auth_token';
 const AUTH_USER_CACHE_KEY = 'bambook_auth_user';
 const AUTH_SIGNED_OUT_KEY='bambook_auth_signed_out';
 const AUTH_COOKIE_RENEWED_AT_KEY = 'bambook_auth_cookie_renewed_at';
-/** /auth/me 遇 502/503/504 或网络瞬断时的短退避重试间隔（避免部署滚动重启瞬间踢回登录页）。 */
-const AUTH_ME_RETRY_DELAYS_MS = [500, 1000] as const;
+/** /auth/me 遇 502/503/504 或网络瞬断时的短退避重试间隔（累计 ~3.2s，覆盖部署滚动重启窗口，避免踢回登录页）。 */
+const AUTH_ME_RETRY_DELAYS_MS = [400, 1000, 1800] as const;
 const TRANSIENT_AUTH_STATUSES = new Set([502, 503, 504]);
 /** 纯 HttpOnly Cookie 会话滑动续签周期（6 小时，兼顾 12h 会话与 30d 保持登录）与失败冷却（5 分钟）。 */
 const COOKIE_RENEW_INTERVAL_MS = 6 * 3600 * 1000;
@@ -365,7 +365,9 @@ export async function checkAuth(): Promise<AuthState> {
         currentState = { ...currentState, isLoading: false, isAuthenticated: true };
       } else {
         currentState = { user: null, isLoading: false, isAuthenticated: false };
-        cacheAuthUser(null);
+        if (!TRANSIENT_AUTH_STATUSES.has(res.status)) {
+          cacheAuthUser(null);
+        }
         // 服务端确切判定 401 时同时清除过期 token，消除 bambook_auth_token 与 bambook_auth_user 的双份状态撕裂。
         if (res.status === 401) {
           lastVerifiedBase = null;
@@ -377,14 +379,12 @@ export async function checkAuth(): Promise<AuthState> {
       currentState = canRenderFromCachedUser
         ? { ...currentState, isLoading: false, isAuthenticated: true }
         : { user: null, isLoading: false, isAuthenticated: false };
-      if (!canRenderFromCachedUser) cacheAuthUser(null);
     }
   } catch {
     if (!isCurrent()) return currentState;
     currentState = canRenderFromCachedUser
       ? { ...currentState, isLoading: false, isAuthenticated: true }
       : { user: null, isLoading: false, isAuthenticated: false };
-    if (!canRenderFromCachedUser) cacheAuthUser(null);
   }
   notify();
   return currentState;

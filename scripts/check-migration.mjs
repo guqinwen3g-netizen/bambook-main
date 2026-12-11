@@ -8,9 +8,9 @@ import { execFileSync } from 'node:child_process';
 
 // ── 退役类黑名单（出处：SKILL.md 结构与动作总纲 1 / bds-assets.md「全局按钮三档制」）──
 const RETIRED = [
-  // 基线建仓 2026-10-10 实测（rg -o，components/*.tsx 排除测试；只减不增）
-  { cls: 'bds-btn-outline', baseline: 135 },
-  { cls: 'bds-btn-ghost', baseline: 428 },
+  // 2026-12-11 已全部清零，基线锁定为 0 防止回退
+  { cls: 'bds-btn-outline', baseline: 0 },
+  { cls: 'bds-btn-ghost', baseline: 0 },
 ];
 
 const RG_GLOBS = ['--glob', '*.tsx', '--glob', '!*.test.*', '--glob', '!**/__tests__/**', '--glob', '!**/node_modules/**'];
