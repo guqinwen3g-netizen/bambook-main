@@ -277,16 +277,26 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
       res.end();
       return;
     }
+    if(!res.writableEnded)res.write(': keepalive\n\n');
     const existing=platformTaskStream.snapshot(key);
     if(existing)send('delta',{chunk:existing});
-    const unsubscribe=platformTaskStream.subscribe(key,ev=>{
+    let closed=false;
+    let unsubscribe:(()=>void)|undefined;
+    const keepAlive=setInterval(()=>{if(!res.writableEnded)res.write(': keepalive\n\n');},15_000);
+    keepAlive.unref?.();
+    const cleanup=()=>{
+      if(closed)return;
+      closed=true;
+      clearInterval(keepAlive);
+      unsubscribe?.();
+    };
+    unsubscribe=platformTaskStream.subscribe(key,ev=>{
       if(ev.type==='delta')send('delta',{chunk:ev.chunk});
       else if(ev.type==='reset')send('reset',{});
-      else if(ev.type==='done'){send('done',{});unsubscribe();clearInterval(keepAlive);if(!res.writableEnded)res.end();}
+      else if(ev.type==='done'){send('done',{});cleanup();if(!res.writableEnded)res.end();}
     });
-    const keepAlive=setInterval(()=>{if(!res.writableEnded)res.write(': ping\n\n');},15_000);
-    keepAlive.unref?.();
-    res.once('close',()=>{unsubscribe();clearInterval(keepAlive);});
+    req.once('close',cleanup);
+    res.once('close',cleanup);
   }));
   router.get('/workspaces/:id/agent-tasks/:taskId/attachments/:fileId', run(async (req, res) => {
     res.setHeader('Cache-Control', 'private, no-store');

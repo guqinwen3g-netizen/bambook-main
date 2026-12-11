@@ -87,6 +87,11 @@ export function createFinishResultStreamer(onDelta: (chunk: string) => void, onD
   };
 
   const tryLocateResultStart = () => {
+    if (/"calls"\s*:\s*\[/.test(raw)) {
+      discarded = true;
+      onDiscard();
+      return false;
+    }
     // 确认模型正在输出 bambook_task 且尚未出现非 finish 的 action
     if (!/"name"\s*:\s*"bambook_task"/.test(raw)) return false;
     const actionMatch = /"action"\s*:\s*"([^"]*)"/.exec(raw);
@@ -154,9 +159,10 @@ export function createFinishResultStreamer(onDelta: (chunk: string) => void, onD
       }
       if (out) onDelta(out);
     },
-    verifyFinal(plan: { name: string; arguments: Record<string, unknown> }) {
+    verifyFinal(planOrBatch: { name: string; arguments: Record<string, unknown> } | ReadonlyArray<{ name: string; arguments: Record<string, unknown> }>) {
       if (discarded) return;
-      if (plan.name !== 'bambook_task' || plan.arguments.action !== 'finish') {
+      const single = Array.isArray(planOrBatch) ? (planOrBatch.length === 1 ? planOrBatch[0] : undefined) : planOrBatch;
+      if (!single || single.name !== 'bambook_task' || single.arguments.action !== 'finish') {
         discarded = true;
         onDiscard();
       }

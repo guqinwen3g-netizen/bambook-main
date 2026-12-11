@@ -33,6 +33,8 @@ export type LlmCompletionInput = {
   temperature?: number;
   signal: AbortSignal;
   jsonMode?: boolean;
+  /** Disable hidden chain-of-thought reasoning on supported Ark models (e.g. deepseek-v4.1-flash). */
+  disableThinking?: boolean;
   onDelta?: (chunk: string) => void;
   /** Recheck caller authority before sending the same input to another provider. */
   beforeFallback?: () => Promise<void>;
@@ -294,6 +296,7 @@ async function completeWithProvider(
     ...input.messages,
   ];
   const useJsonObject = Boolean(input.jsonMode && supportsNativeJsonMode(provider.baseUrl, model));
+  const disableThinking = Boolean(input.disableThinking && provider.baseUrl === ARK_AGENT_PLAN_URL && model === ARK_DEEPSEEK_FLASH);
 
   // 流式路径：有 onDelta 时走 stream:true；仅在尚未向 onDelta 输出任何字节时降级非流式。
   if (input.onDelta && !input.images?.length) {
@@ -303,6 +306,7 @@ async function completeWithProvider(
         baseUrl: provider.baseUrl, apiKey: provider.apiKey, model, messages,
         temperature,
         jsonObject: useJsonObject,
+        disableThinking,
         signal: input.signal,
         firstByteTimeoutMs: timeouts.streamFirstByteTimeoutMs ?? STREAM_FIRST_BYTE_TIMEOUT_MS,
         idleTimeoutMs: timeouts.streamIdleTimeoutMs ?? STREAM_IDLE_TIMEOUT_MS,
@@ -336,6 +340,9 @@ async function completeWithProvider(
   // Limit native JSON output to the verified Agent Plan adapters.
   if (useJsonObject) {
     body.response_format = { type: 'json_object' };
+  }
+  if (disableThinking) {
+    body.thinking = { type: 'disabled' };
   }
   const res = await aiFetch(`${provider.baseUrl}/chat/completions`, {
     method: 'POST',
@@ -375,6 +382,7 @@ async function streamChatCompletion(params: {
   messages: Array<{ role: string; content: string }>;
   temperature: number; signal: AbortSignal;
   jsonObject?: boolean;
+  disableThinking?: boolean;
   firstByteTimeoutMs: number;
   idleTimeoutMs: number;
   onDelta: (chunk: string) => void;
@@ -400,6 +408,9 @@ async function streamChatCompletion(params: {
   };
   if (params.jsonObject) {
     body.response_format = { type: 'json_object' };
+  }
+  if (params.disableThinking) {
+    body.thinking = { type: 'disabled' };
   }
   arm('first_byte');
   let res: Response;

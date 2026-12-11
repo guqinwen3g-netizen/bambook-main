@@ -678,7 +678,7 @@ it('rechecks authority before saving a late model decision and retains owner cle
  await f.worker.tick();await vi.waitFor(()=>expect(complete).toHaveBeenCalledTimes(1));ceiling.value=[];resolve(tool('bambook_execute',{command:{type:'email.flag',payload:{id:before.messages[0].id,flag:'starred',value:true}}}));await f.worker.settled();const masked=await f.current(task.id);expect(masked).toMatchObject({state:'access_changed',instructions:'',questions:[]});
  await f.human.post(f.base+'/agent-tasks/'+task.id+'/cancel').send({requestId:randomUUID(),version:masked.version}).expect(200);ceiling.value=null;expect((await f.human.get(f.base).expect(200)).body.workspace.state.email).toEqual(before);
 });
-it('loads the full workspace projection for planning but not for individual tool gates',async()=>{
+it('avoids full workspace preparedView projection during planning and tool gates',async()=>{
  let turn=0;
  const f=await fixture(async()=>++turn===1
   ?tool('bambook_task',{action:'checkpoint',summary:'已核对任务。'})
@@ -688,7 +688,7 @@ it('loads the full workspace projection for planning but not for individual tool
  const prepared=vi.spyOn(f.repository as any,'preparedView');
  await f.drain();
  expect(turn).toBe(2);
- expect(prepared).toHaveBeenCalledTimes(2);
+ expect(prepared).toHaveBeenCalledTimes(0);
  expect(await f.current(task.id)).toMatchObject({state:'succeeded',result:'核对结束。'});
 });
 it('rechecks live source access after persisting a tool plan and leaves the tool unexecuted on revocation',async()=>{
@@ -1043,3 +1043,193 @@ it.each(['unchanged', 'removed', 'replaced'] as const)(
     }
   },
 );
+
+it('passes disableThinking, stabilizes KV cache prefix with clock at end, and executes parallel read calls in one turn', async () => {
+  const seenInputs: LlmCompletionInput[] = [];
+  let turn = 0;
+  const complete = vi.fn(async (input: LlmCompletionInput) => {
+    seenInputs.push(input);
+    if (++turn === 1) {
+      return JSON.stringify({
+        progress: '并行查询客户、供应商和命令目录',
+        calls: [
+          { name: 'bambook_query', arguments: { type: 'customer', limit: 2 } },
+          { name: 'bambook_query', arguments: { type: 'supplier', limit: 2 } },
+          { name: 'bambook_commands', arguments: {} },
+        ],
+      });
+    }
+    return tool('bambook_task', { action: 'finish', outcome: 'succeeded', result: '已单轮并行核对客户、供应商和命令目录。' });
+  });
+  const f = await fixture(complete);
+  f.worker.start(3_600_000);
+  const task = await f.create('platform');
+  await f.drain();
+
+  expect(complete).toHaveBeenCalledTimes(2);
+  expect(seenInputs[0].disableThinking).toBe(true);
+  expect(seenInputs[1].disableThinking).toBe(true);
+  expect(seenInputs[0].systemPrompt).toBe(seenInputs[1].systemPrompt);
+  expect(seenInputs[0].systemPrompt).toContain('绝不能直接传给bambook_get');
+
+  const rawContent = seenInputs[1].messages[0].content as string;
+  const facts = JSON.parse(rawContent.slice(rawContent.indexOf('{"task":')));
+  const keys = Object.keys(facts);
+  expect(keys[0]).toBe('task');
+  expect(keys.at(-1)).toBe('clock');
+  expect(facts.history.recent.map((s: { name: string }) => s.name)).toEqual([
+    'bambook_query', 'bambook_query', 'bambook_commands',
+  ]);
+  expect(await f.current(task.id)).toMatchObject({
+    state: 'succeeded',
+    result: '已单轮并行核对客户、供应商和命令目录。',
+  });
+});
+
+it('queues multiple whitelisted safe draft proposals in one batch and resumes only after all are confirmed', async () => {
+  const baseValues = {
+    name: '批量大衣', customer: 'Cedar & Crown', style: '', season: '', category: '',
+    kind: 'new', fabric: '', color: '', target: '', sizeBase: '', goal: '',
+    factories: [], due: '', collaborators: [], sampleQuantity: 1,
+  };
+  let turn = 0;
+  const complete = vi.fn(async (input: LlmCompletionInput) => {
+    turn++;
+    if (turn === 1) {
+      return JSON.stringify({
+        progress: '连续创建 3 条研发草稿提议',
+        calls: [
+          { name: 'bambook_execute', arguments: { command: { type: 'development.saveDraft', payload: { values: { ...baseValues, name: '批量草稿A', style: 'ST-A' }, fileIds: [] } } } },
+          { name: 'bambook_execute', arguments: { command: { type: 'development.saveDraft', payload: { values: { ...baseValues, name: '批量草稿B', style: 'ST-B' }, fileIds: [] } } } },
+          { name: 'bambook_execute', arguments: { command: { type: 'development.saveDraft', payload: { values: { ...baseValues, name: '批量草稿C', style: 'ST-C' }, fileIds: [] } } } },
+        ],
+      });
+    }
+    if (turn === 2) {
+      const content = input.messages[0].content as string;
+      const facts = JSON.parse(content.slice(content.indexOf('{"task":')));
+      expect(facts.decisions).toHaveLength(3);
+      return tool('bambook_query', { type: 'development_draft', limit: 10 });
+    }
+    return tool('bambook_task', { action: 'finish', outcome: 'succeeded', result: '3 条研发草稿均已确认并回源核对。' });
+  });
+
+  const f = await fixture(complete);
+  const initialDraftCount = f.workspace.state.drafts.length;
+  f.worker.start(3_600_000);
+  const task = await f.create('platform');
+  await f.drain();
+
+  const waiting = await f.current(task.id);
+  expect(waiting.state).toBe('waiting_human');
+  expect(waiting.waitingProposalIds).toHaveLength(3);
+  expect(complete).toHaveBeenCalledTimes(1);
+
+  const wsBefore = (await f.human.get(f.base).expect(200)).body.workspace.state;
+  expect(wsBefore.drafts).toHaveLength(initialDraftCount);
+  const proposals = wsBefore.agentProposals.filter((p: any) => p.taskId === task.id && p.state === 'pending');
+  expect(proposals).toHaveLength(3);
+
+  // 逐条确认前 2 条时仍停在 waiting_human，不提前唤醒模型
+  await f.command('agent.proposal.confirm', { id: waiting.waitingProposalIds[0] });
+  await f.drain();
+  expect((await f.current(task.id)).state).toBe('waiting_human');
+  expect(complete).toHaveBeenCalledTimes(1);
+
+  await f.command('agent.proposal.confirm', { id: waiting.waitingProposalIds[1] });
+  await f.drain();
+  expect((await f.current(task.id)).state).toBe('waiting_human');
+  expect(complete).toHaveBeenCalledTimes(1);
+
+  // 确认第 3 条后唤醒任务，回源核对并完成
+  await f.command('agent.proposal.confirm', { id: waiting.waitingProposalIds[2] });
+  await f.drain();
+  expect(await f.current(task.id)).toMatchObject({ state: 'succeeded', result: '3 条研发草稿均已确认并回源核对。' });
+  expect(complete).toHaveBeenCalledTimes(3);
+  const wsAfter = (await f.human.get(f.base).expect(200)).body.workspace.state;
+  expect(wsAfter.drafts).toHaveLength(initialDraftCount + 3);
+});
+
+it('supports cross-turn batchMore safe draft queueing parked by bambook_task(wait)', async () => {
+  const baseValues = {
+    name: '跨轮草稿', customer: 'Cedar & Crown', style: '', season: '', category: '',
+    kind: 'new', fabric: '', color: '', target: '', sizeBase: '', goal: '',
+    factories: [], due: '', collaborators: [], sampleQuantity: 1,
+  };
+  let turn = 0;
+  const complete = vi.fn(async () => {
+    turn++;
+    if (turn === 1) {
+      return JSON.stringify({
+        name: 'bambook_execute',
+        arguments: { command: { type: 'development.saveDraft', payload: { values: { ...baseValues, name: '跨轮草稿1' }, fileIds: [] } } },
+        batchMore: true,
+      });
+    }
+    if (turn === 2) {
+      return JSON.stringify({
+        name: 'bambook_execute',
+        arguments: { command: { type: 'development.saveDraft', payload: { values: { ...baseValues, name: '跨轮草稿2' }, fileIds: [] } } },
+        batchMore: true,
+      });
+    }
+    return tool('bambook_task', { action: 'wait', delaySeconds: 60, summary: '2 条草稿已准备完毕，请统一确认。' });
+  });
+  const f = await fixture(complete);
+  f.worker.start(3_600_000);
+  const task = await f.create('platform');
+  await f.drain();
+
+  const waiting = await f.current(task.id);
+  expect(waiting.state).toBe('waiting_human');
+  expect(waiting.waitingProposalIds).toHaveLength(2);
+  expect(complete).toHaveBeenCalledTimes(3);
+});
+
+it('immediately pauses on awaiting_confirmation for non-whitelisted commands even inside a batch', async () => {
+  let customerId = '';
+  let turn = 0;
+  const complete = vi.fn(async () => {
+    turn++;
+    if (turn === 1) return tool('bambook_get', { type: 'customer', id: customerId });
+    return JSON.stringify({
+      calls: [
+        { name: 'bambook_execute', arguments: { command: { type: 'customer.update', payload: { id: customerId, patch: { terms: 'NET 45' } } } } },
+        { name: 'bambook_execute', arguments: { command: { type: 'development.saveDraft', payload: { values: { name: '不应入队', customer: 'Cedar & Crown', style: '', season: '', category: '', kind: 'new', fabric: '', color: '', target: '', sizeBase: '', goal: '', factories: [], due: '', collaborators: [], sampleQuantity: 1 }, fileIds: [] } } } },
+      ],
+    });
+  });
+  const f = await fixture(complete);
+  customerId = f.workspace.state.customers[0].id;
+  f.worker.start(3_600_000);
+  const task = await f.create('platform');
+  await f.drain();
+
+  const waiting = await f.current(task.id);
+  expect(waiting.state).toBe('waiting_human');
+  expect(waiting.waitingProposalIds).toHaveLength(1);
+  const proposals = (await f.human.get(f.base).expect(200)).body.workspace.state.agentProposals.filter((p: any) => p.taskId === task.id);
+  expect(proposals).toHaveLength(1);
+  expect(proposals[0].command.type).toBe('customer.update');
+});
+
+it('streams SSE with X-Accel-Buffering disabled, initial keepalive frame, and clean close on done', async () => {
+  let finishModel!: (text: string) => void;
+  const complete = vi.fn(() => new Promise<string>(resolve => { finishModel = resolve; }));
+  const f = await fixture(complete);
+  f.worker.start(3_600_000);
+  const task = await f.create('platform');
+  await f.worker.tick();
+  await vi.waitFor(() => expect(complete).toHaveBeenCalledTimes(1));
+
+  // 任务运行中建立 SSE 连接：应收到 X-Accel-Buffering: no 与首帧 : keepalive\n\n，任务完成后推送 event: done 并自动关闭
+  const streamPromise = f.human.get(f.base + '/agent-tasks/' + task.id + '/stream');
+  await new Promise(resolve => setTimeout(resolve, 30));
+  finishModel(tool('bambook_task', { action: 'finish', outcome: 'succeeded', result: 'SSE 验证通过。' }));
+  const res = await streamPromise.expect(200);
+  await f.worker.settled();
+  expect(res.headers['content-type']).toContain('text/event-stream');
+  expect(res.headers['x-accel-buffering']).toBe('no');
+  expect(res.text).toContain(': keepalive\n\n');
+  expect(res.text).toContain('event: done');
+});
