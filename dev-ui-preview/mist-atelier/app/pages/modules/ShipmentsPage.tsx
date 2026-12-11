@@ -38,6 +38,8 @@ import { ShipmentDepartureDialog } from './ShipmentDepartureDialog';
 import { ActionBar, DetailBlock, DetailBody, ListDetail, ListDetailPage, PreviewSummary, shortWhen,businessWhen,RecordDisclosure, useListDetailRoute, type ReasonedAction } from './pageKit';
 import { OptionInput } from '../OptionInput';
 import { DISCHARGE_AIRPORTS, DISCHARGE_PORTS, INCOTERMS, LOADING_AIRPORTS, LOADING_PORTS, splitIncoterm } from '../../runtime/tradeOptions';
+import { readShippingPlans } from '../../../../../server/src/shared/mistShippingPlan';
+import { ShippingPlansPanel, type ShippingPlanConvertDraft } from './ShippingPlansPanel';
 
 function shipmentRequestBasis(state:MistState|null,id:string|undefined,sources:readonly string[]){
   if(!state)return null;
@@ -55,7 +57,7 @@ function shipmentRequestBasis(state:MistState|null,id:string|undefined,sources:r
 const shippingContractBasis=(state:MistState|null,orderId:string)=>stableJson({order:state?.orders.find(row=>row.id===orderId),terms:state?.fulfillment.shippingTerms.find(row=>row.orderId===orderId)});
 
 type ShipmentEditorLine = {source:string; quantity:number|''; factoryConfirmedAt:string; dispatchSource:string};
-type ShipmentEditorDraft={step:number;lines:ShipmentEditorLine[];form:{portOfLoading:string;portOfDischarge:string;incoterm:string;plannedDate:string;booking:string;note:string}};
+type ShipmentEditorDraft={step:number;shippingPlanId?:string;lines:ShipmentEditorLine[];form:{consignee?:string;portOfLoading:string;portOfDischarge:string;incoterm:string;plannedDate:string;booking:string;note:string}};
 const handoffChecks = [
   { key: 'scope', label: '拟发范围确认' },
   { key: 'terms', label: '收货与贸易条款确认' },
@@ -134,7 +136,8 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
     const stepName=step===0?'来源与数量':step===1?'运输信息':'确认请求';
     const [lines, setLines] = React.useState<ShipmentEditorDraft['lines']>(initialDraft?.lines || (shipment ? editableShipmentLines(shipment) : [blankShipmentLine()]));
     const [handoff, setHandoff] = React.useState(emptyHandoff);
-    const [form, setForm] = React.useState<ShipmentEditorDraft['form']>(initialDraft?.form||{ portOfLoading: shipment?.portOfLoading || '', portOfDischarge: shipment?.portOfDischarge || '', incoterm: shipment?.incoterm || (hasOrderContext?sourceOrder?.governance?.contract.incoterm||'':'FOB'), plannedDate: shipment?.plannedDate || '', booking: shipment?.booking || '', note: shipment?.note || '' });
+    const [form, setForm] = React.useState<ShipmentEditorDraft['form']>(initialDraft?.form||{ consignee: shipment?.consignee || '', portOfLoading: shipment?.portOfLoading || '', portOfDischarge: shipment?.portOfDischarge || '', incoterm: shipment?.incoterm || (hasOrderContext?sourceOrder?.governance?.contract.incoterm||'':'FOB'), plannedDate: shipment?.plannedDate || '', booking: shipment?.booking || '', note: shipment?.note || '' });
+    const shippingPlanId = initialDraft?.shippingPlanId;
     let first: ReturnType<typeof parseSource> | undefined;
     try {
         if (state && lines[0].source)
@@ -151,6 +154,13 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
             if (source.kind === 'orderLine') return source;
         } catch { /* The selected source may have been closed or withdrawn during synchronization. */ }
     };
+    const selectedOrderIds = [...new Set(lines.map(line => resolveSource(line.source)?.orderId).filter(Boolean) as string[])];
+    const allowCustomConsignee = selectedOrderIds.length > 0
+        ? selectedOrderIds.every(orderId => !!termsFor(orderId)?.consigneePerShipment)
+        : !!terms?.consigneePerShipment;
+    const effectiveConsignee = allowCustomConsignee
+        ? (form.consignee?.trim() || terms?.consignee || '')
+        : (terms?.consignee || '');
     const lineScheduleInfo = (value: string) => {
         const source = resolveSource(value);
         if (!source || !state) return null;
@@ -253,7 +263,9 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
         const stockBasis = (options:typeof stockOptions) => stableJson(options.filter(option => stockIds.has(option.id)));
         if(checked.workspaceId!==baseline.current.workspaceId||shipmentRequestBasis(checked.state,shipment?.id,sources)!==shipmentRequestBasis(baseline.current.state,shipment?.id,sources)||stockBasis(checked.stockOptions)!==stockBasis(baseline.current.stockOptions))throw new Error('出运来源已更新，请重新打开后核对');
         if (explicit && !Object.values(handoff).every(Boolean)) throw new Error('请核对本票交接事项');
-        await run({ type: 'fulfillment.shipments.save', payload: { ...(shipment ? { id: shipment.id } : {}), ...form, packingDetailVersion:2, ...(state&&values.some(line=>packingFabricSpecification(state,line.lineId))?{packingColorVersion:1 as const}:{}), consignee: terms!.consignee, mode: terms!.mode, lines: values, fileIds: shipment?.fileIds || [], ...(explicit ? {handoff:{scope:true,terms:true,payment:true} as const} : {}) } },{expectedRevision:checked.revision});
+        const { consignee: _formConsignee, ...transportForm } = form;
+        if (!effectiveConsignee) throw new Error('请填写本票实际收货方');
+        await run({ type: 'fulfillment.shipments.save', payload: { ...(shipment ? { id: shipment.id } : {}), ...(shippingPlanId ? { shippingPlanId } : {}), ...transportForm, packingDetailVersion:2, ...(state&&values.some(line=>packingFabricSpecification(state,line.lineId))?{packingColorVersion:1 as const}:{}), consignee: effectiveConsignee, mode: terms!.mode, lines: values, fileIds: shipment?.fileIds || [], ...(explicit ? {handoff:{scope:true,terms:true,payment:true} as const} : {}) } },{expectedRevision:checked.revision});
         onClose();
     }
     catch (e) {
@@ -306,11 +318,21 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
             {overNotice && <Banner variant="status" tone="ok" title={uiText("已提交审批")}>{overNotice}</Banner>}
             {toleranceNotices}
             {missingTermsOrder
-              ? <Banner tone="warn" title={uiText("来源订单尚未核对合同收货条款")} actions={onCheckTerms ? <Button size="sm" icon={ScrollText} disabled={blocked} onClick={() => onCheckTerms(missingTermsOrder,{step,lines:lines.map(row => ({...row})),form:{...form}})}>{uiText("核对合同收货条款")}</Button> : undefined}/>
-              : terms ? <KeyValue items={[{ label:'合同收货方', value:terms.consignee }, { label:'运输方式', value:terms.mode === 'sea' ? '海运' : '空运' }, { label:'分批条款', value:terms.partialAllowed ? '允许分批' : terms.partialScope === 'order' ? '整个订单须一票发齐' : '同一条目须一票发齐' }, { label:'合同依据', value:terms.evidence }]}/>
+              ? <Banner tone="warn" title={uiText("来源订单尚未核对合同收货条款")} actions={onCheckTerms ? <Button size="sm" icon={ScrollText} disabled={blocked} onClick={() => onCheckTerms(missingTermsOrder,{step,...(shippingPlanId?{shippingPlanId}:{}),lines:lines.map(row => ({...row})),form:{...form}})}>{uiText("核对合同收货条款")}</Button> : undefined}/>
+              : terms ? <KeyValue items={[{ label:'合同收货方', value:terms.consigneePerShipment ? `${terms.consignee}（允许每票单独指定）` : terms.consignee }, { label:'运输方式', value:terms.mode === 'sea' ? '海运' : '空运' }, { label:'分批条款', value:terms.partialAllowed ? '允许分批' : terms.partialScope === 'order' ? '整个订单须一票发齐' : '同一条目须一票发齐' }, { label:'合同依据', value:terms.evidence }]}/>
                 : <Banner tone="neutral" title={uiText("选择已核对合同条款的来源")}/>}
           </FormSection> : step === 1 ? <FormSection title={uiText(isDomesticOrder(sourceAnchor) ? "国内发货与物流要求" : "运输与后勤要求")}>
             <FormGrid>
+              {allowCustomConsignee && (
+                <Field label={uiText('收货方（Consignee）')} required>
+                  <TextInput
+                    aria-label={uiText('收货方（Consignee）')}
+                    value={form.consignee ?? terms?.consignee ?? ''}
+                    placeholder={terms?.consignee || ''}
+                    onChange={event => setForm(current => ({ ...current, consignee: event.target.value }))}
+                  />
+                </Field>
+              )}
               {(['portOfLoading','portOfDischarge','incoterm','plannedDate','booking'] as const).filter(key => !isDomesticOrder(sourceAnchor) || key === 'plannedDate' || key === 'booking').map((key) => {
                 const domesticEditor = isDomesticOrder(sourceAnchor);
                 const labelMap: Record<typeof key, string> = { portOfLoading: '起运港', portOfDischarge: '目的港', incoterm: '贸易术语', plannedDate: domesticEditor ? '计划发货日' : '计划出运日', booking: domesticEditor ? '国内物流单号' : '订舱号' };
@@ -325,7 +347,7 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
             </FormGrid>
           </FormSection> : <>
             <FormSection title={uiText("核对本次请求")}>
-              <KeyValue items={[{ label:'收货方', value:terms?.consignee }, ...(isDomesticOrder(sourceAnchor) ? [{ label:'贸易类型', value:'国内贸易（内销）' }, ...(form.booking ? [{ label:'国内物流单号', value:form.booking }] : [])] : [{ label:'运输', value:`${form.portOfLoading} → ${form.portOfDischarge}` }, { label:'贸易术语', value:form.incoterm }]), { label:isDomesticOrder(sourceAnchor)?'计划发货日':'计划出运日', value:form.plannedDate || '未记录' }, { label:'后勤要求', value:form.note || '未记录' }]}/>
+              <KeyValue items={[{ label:'收货方', value:effectiveConsignee }, ...(isDomesticOrder(sourceAnchor) ? [{ label:'贸易类型', value:'国内贸易（内销）' }, ...(form.booking ? [{ label:'国内物流单号', value:form.booking }] : [])] : [{ label:'运输', value:`${form.portOfLoading} → ${form.portOfDischarge}` }, { label:'贸易术语', value:form.incoterm }]), { label:isDomesticOrder(sourceAnchor)?'计划发货日':'计划出运日', value:form.plannedDate || '未记录' }, { label:'后勤要求', value:form.note || '未记录' }]}/>
               {lines.map((line,index) => <p key={index}>
                 {sourceOptionsForShipment.find(option => option.value === line.source)?.label} · {line.quantity}
                 {explicit ? <> · {dispatchOptions(line).find(option => option.value === line.dispatchSource)?.label}</> : null}
@@ -344,6 +366,8 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
         return;
     } try {
         validate();
+        if (step === 1 && allowCustomConsignee && !effectiveConsignee.trim())
+            throw new Error('请填写本票实际收货方');
         if (step === 1 && !isDomesticOrder(sourceAnchor) && (!form.portOfLoading.trim() || !form.portOfDischarge.trim() || !form.incoterm.trim()))
             throw new Error('请填写起运港、目的港与贸易术语');
         setFailure('');
@@ -492,9 +516,17 @@ export function ShipmentsPage() {
   const [domesticInvoice, setDomesticInvoice] = React.useState<{ orderId: string; shipmentId: string } | null>(null);
   const visibleFailure = (failure && failure !== presentedError ? failure : '') || (error !== presentedError ? error : '');
   const full = useListDetailRoute();
-  const [domainChoice, setDomainChoice] = React.useState<Domain | null>(null), [stageFilter, setStageFilter] = React.useState<StageFilter>('all'), [flagFilter, setFlagFilter] = React.useState<FlagFilter>('all'), [query, setQuery] = React.useState('');
+  const [sectionTab, setSectionTab] = React.useState<'execution' | 'plans'>(route.section === 'plans' ? 'plans' : 'execution');
+  const [domainChoice, setDomainChoice] = React.useState<Domain | null>(null), [stageFilter, setStageFilter] = React.useState<StageFilter>('all'), [flagFilter, setFlagFilter] = React.useState<FlagFilter>('all'), [customerFilter, setCustomerFilter] = React.useState<string>(route.customerId || 'all'), [factoryFilter, setFactoryFilter] = React.useState<string>('all'), [query, setQuery] = React.useState('');
   const [picked, setPicked] = React.useState<string | null>(route.id || null), [drawer, setDrawer] = React.useState(!!route.id);
-  React.useEffect(() => { if (route.id) { setPicked(route.id); setDrawer(true); setDomainChoice(null); } }, [route.id]);
+  React.useEffect(() => { if (route.id) { setPicked(route.id); setDrawer(true); setDomainChoice(null); setSectionTab('execution'); } }, [route.id]);
+  React.useEffect(() => {
+    if (route.section === 'plans') setSectionTab('plans');
+    else if (route.section?.startsWith('order:')) setSectionTab('execution');
+  }, [route.section]);
+  React.useEffect(() => {
+    if (route.customerId && !route.section?.startsWith('order:')) setCustomerFilter(route.customerId);
+  }, [route.customerId, route.section]);
   const hasOrderContext = route.section?.startsWith('order:') === true, sourceOrderId = hasOrderContext ? route.section!.slice(6) : undefined;
   const incomingOrder = state?.orders.find(order => order.id === sourceOrderId);
   const sourceOrder = incomingOrder && (!route.customerId || incomingOrder.customerId === route.customerId) ? incomingOrder : undefined;
@@ -506,8 +538,41 @@ export function ShipmentsPage() {
   const routed = all.find(shipment => shipment.id === route.id);
   const domain: Domain = domainChoice || routed?.domain || (sourceOrder?.type as Domain | undefined) || preferredDomain({ userId: session.user?.id, workspaceId: workspace?.id, state }) || (scoped.some(s => s.domain === 'garment') || !scoped.some(s => s.domain === 'fabric') ? 'garment' : 'fabric');
   const domainRows = hasOrderContext ? scoped : scoped.filter(s => s.domain === domain);
+  const shipmentFactories = (s: FulfillmentShipment): string[] => {
+    if (!state) return [];
+    const names = new Set<string>();
+    for (const line of s.lines) {
+      if (line.productionId) {
+        const prod = state.productions.find(p => p.id === line.productionId);
+        if (prod?.factory) names.add(prod.factory);
+      } else {
+        for (const prod of state.productions) if (prod.lineId === line.lineId && !prod.closed && prod.factory) names.add(prod.factory);
+      }
+      for (const po of state.fulfillment.purchases) {
+        if (po.lineId === line.lineId && po.state !== 'cancelled' && po.supplier) names.add(po.supplier);
+      }
+    }
+    return [...names];
+  };
+  const customerOptions = React.useMemo(() => {
+    const map = new Map<string, string>();
+    for (const s of domainRows) if (s.customerId) map.set(s.customerId, s.customer);
+    if (customerFilter !== 'all' && !map.has(customerFilter)) {
+      const c = state?.customers.find(row => row.id === customerFilter);
+      if (c) map.set(c.id, c.name);
+    }
+    return [{ value: 'all', label: '全部客户' }, ...[...map.entries()].sort((a, b) => a[1].localeCompare(b[1])).map(([value, label]) => ({ value, label }))];
+  }, [domainRows, customerFilter, state]);
+  const factoryOptions = React.useMemo(() => {
+    const names = new Set<string>();
+    for (const s of domainRows) for (const f of shipmentFactories(s)) names.add(f);
+    return [{ value: 'all', label: '全部工厂' }, ...[...names].sort().map(name => ({ value: name, label: name }))];
+  }, [domainRows, state]);
+  const domainPlansCount = readShippingPlans(state).filter(p => p.domain === domain && p.state === 'planned').length;
   const needle = query.trim().toLowerCase();
-  const searched = !state ? [] : domainRows.filter(s => (!needle || `${s.code} ${s.customer} ${s.consignee} ${s.portOfLoading} ${s.portOfDischarge} ${s.booking} ${s.requestedBy} ${s.lines.map(line => fulfillmentSourceLabel(state, { kind: 'orderLine', orderId: line.orderId, lineId: line.lineId })).join(' ')}`.toLowerCase().includes(needle))
+  const searched = !state ? [] : domainRows.filter(s => (hasOrderContext || customerFilter === 'all' || s.customerId === customerFilter)
+    && (hasOrderContext || factoryFilter === 'all' || shipmentFactories(s).includes(factoryFilter))
+    && (!needle || `${s.code} ${s.customer} ${s.consignee} ${s.portOfLoading} ${s.portOfDischarge} ${s.booking} ${s.requestedBy} ${shipmentFactories(s).join(' ')} ${s.lines.map(line => fulfillmentSourceLabel(state, { kind: 'orderLine', orderId: line.orderId, lineId: line.lineId })).join(' ')}`.toLowerCase().includes(needle))
     && (flagFilter === 'all' || (flagFilter === 'mine' ? s.requesterId === me : shipmentFlags(state, s, day).some(flag => flag.key === flagFilter))));
   const order: Record<Stage, number> = { returned: 0, business: 1, intake: 2, logistics: 3, departure: 4, departed: 5, cancelled: 6 };
   const rows = !state ? [] : searched.filter(s => stageFilter === 'all' ? (s.hiddenCount ? s.state !== 'cancelled' : shipmentStage(state, s) !== 'cancelled') : !s.hiddenCount && shipmentStage(state, s) === stageFilter)
@@ -517,11 +582,49 @@ export function ShipmentsPage() {
   if (editor.spec) return editor.view;
 
   const pick = (s: FulfillmentShipment) => { setPicked(s.id); setDrawer(true); const { view, id: _id, ...target } = route; go(view, s.id, target, { keepScroll: true }); };
-  const changeDomain = (value: Domain) => { setDomainChoice(value); rememberPreferredDomain(value, { userId: session.user?.id, workspaceId: workspace?.id }); setStageFilter('all'); setPicked(null); };
+  const changeDomain = (value: Domain) => { setDomainChoice(value); rememberPreferredDomain(value, { userId: session.user?.id, workspaceId: workspace?.id }); setStageFilter('all'); setCustomerFilter('all'); setFactoryFilter('all'); setPicked(null); };
+  const convertPlanToShipment = (planDraft: ShippingPlanConvertDraft) => {
+    if (!state) return;
+    const firstOrder = state.orders.find(o => o.id === planDraft.lines[0]?.orderId);
+    const contract = firstOrder?.governance?.contract;
+    const parsedIncoterm = contract?.incoterm ? splitIncoterm(contract.incoterm) : { code: 'FOB', place: '' };
+    const place = parsedIncoterm.place || contract?.deliveryPlace || '';
+    const isDest = ['CFR', 'CIF', 'CPT', 'CIP', 'DAP', 'DPU', 'DDP'].includes(parsedIncoterm.code);
+    const editorLines: ShipmentEditorLine[] = planDraft.lines.map(line => {
+      const branches = state.productions.filter(p => p.lineId === line.lineId && !p.closed);
+      const prodId = line.productionId || (branches.length === 1 ? branches[0].id : undefined);
+      const source = prodId
+        ? `production:${prodId}`
+        : directFabricFinishedCapacity(state, line.lineId) > 0
+          ? `line:${line.lineId}`
+          : branches[0]
+            ? `production:${branches[0].id}`
+            : '';
+      const hasStockLots = (workspace?.shipmentStockOptions || []).some(st => st.lineId === line.lineId && st.productionId === prodId);
+      const dispatchSource = source.startsWith('production:') && !hasStockLots ? 'factory' : '';
+      return { source, quantity: line.quantity, factoryConfirmedAt: today(), dispatchSource };
+    });
+    setResumeDraft({
+      step: 0,
+      shippingPlanId: planDraft.shippingPlanId,
+      lines: editorLines.length ? editorLines : [blankShipmentLine()],
+      form: {
+        consignee: planDraft.consignee,
+        portOfLoading: !isDest && parsedIncoterm.code !== 'EXW' ? place : '',
+        portOfDischarge: planDraft.portOfDischarge || (isDest ? place : ''),
+        incoterm: parsedIncoterm.code || 'FOB',
+        plannedDate: planDraft.plannedDate,
+        booking: '',
+        note: planDraft.note,
+      },
+    });
+    setEditing('new');
+  };
   const toast = useToast();
   const act = async (work: () => Promise<unknown>, done?: string) => { setFailure(''); try { await work(); if (done) toast(done); } catch (e) { setFailure(e instanceof Error ? e.message : String(e)); } };
   const termsSpec = (orderId?:string): ModuleEditorSpec => ({
     title:'核对来源合同收货与分批条款',
+    sections:[{id:'terms',label:'合同收货与分批条款',fields:['orderId','consignee','consigneePerShipment','partialRule','mode','confirmedAt','evidence']}],
     fields:[
       field('orderId','来源订单','select',true,[emptyOption,...(state?.orders || [])
         .filter(order => hasOrderContext
@@ -529,6 +632,7 @@ export function ShipmentsPage() {
           : order.id === orderId || !['履约完成','已取消','已作废'].includes(order.state))
         .map(order => ({value:order.id,label:order.code}))]),
       field('consignee','合同收货方'),
+      field('consigneePerShipment','允许每票出运单独指定收货方（如指定成衣厂）','checkbox',false),
       field('partialRule','分批条款','select',true,[
         emptyOption,
         {value:'allowed',label:'允许分批'},
@@ -547,6 +651,7 @@ export function ShipmentsPage() {
       return {
         orderId:id,
         consignee:saved?.consignee || (contract?.kind === 'internal' ? contract.receiver || '' : order?.customer || ''),
+        consigneePerShipment:!!saved?.consigneePerShipment,
         partialRule:!saved ? '' : saved.partialAllowed ? 'allowed' : saved.partialScope || 'line',
         mode:saved?.mode || 'sea',
         confirmedAt:saved?.confirmedAt || today(),
@@ -560,7 +665,9 @@ export function ShipmentsPage() {
       if (checked.workspaceId !== workspace?.id || shippingContractBasis(checked.state,orderId) !== shippingContractBasis(state,orderId)) throw new Error('合同来源已更新，请重新打开后核对');
       const partialRule = text(values,'partialRule');
       return run({type:'fulfillment.shipments.sourceTerms',payload:{
-        orderId,consignee:text(values,'consignee'),partialAllowed:partialRule === 'allowed',
+        orderId,consignee:text(values,'consignee'),
+        ...(values.consigneePerShipment ? {consigneePerShipment:true} : {}),
+        partialAllowed:partialRule === 'allowed',
         ...(partialRule === 'line' || partialRule === 'order' ? {partialScope:partialRule} : {}),
         mode:text(values,'mode') as 'sea' | 'air',confirmedAt:text(values,'confirmedAt'),evidence:text(values,'evidence'),
       }},{expectedRevision:checked.revision});
@@ -632,6 +739,7 @@ export function ShipmentsPage() {
       void act(() => run({ type: 'fulfillment.documents.generate', payload: { shipmentId: s.id, type: 'CI', orderId: targetOrderId } }), '已生成 CI 草稿');
       return;
     }
+    const defaultExternalRefFor = (id: string) => state.fulfillment.documents.find(d => d.shipmentId === s.id && d.type === 'CI' && d.orderId === id && d.status !== 'void')?.externalRef || '';
     const orderOptions = orderIds.map(id => ({ value: id, label: state.orders.find(o => o.id === id)?.code || '订单不可用' }));
     setDialog({
       title: '生成 CI',
@@ -640,20 +748,66 @@ export function ShipmentsPage() {
         ...(orderIds.length > 1 && !presetOrderId ? [field('orderId', '对应订单', 'select', true, [emptyOption, ...orderOptions])] : []),
         { ...field('dueDate', '应收到期日', 'date'), when: { key: 'orderId', values: fixedIds } },
         { ...field('conditionalDueTerms', '合同账期', 'text', false), readonly: true, when: { key: 'orderId', values: conditionalIds } },
+        { ...field('externalRef', '外部/自编发票号', 'text', false), placeholder: '如 PRLS2612005（选填）' },
       ],
-      initialValues: { orderId: targetOrderId, dueDate: defaultDueFor(targetOrderId), conditionalDueTerms: contractDueTerms(targetOrderId) },
+      initialValues: { orderId: targetOrderId, dueDate: defaultDueFor(targetOrderId), conditionalDueTerms: contractDueTerms(targetOrderId), externalRef: defaultExternalRefFor(targetOrderId) },
       derive: (key, value) => {
         if (key !== 'orderId') return {};
         const nextOrder = String(value || '');
-        return { dueDate: defaultDueFor(nextOrder), conditionalDueTerms: contractDueTerms(nextOrder) };
+        return { dueDate: defaultDueFor(nextOrder), conditionalDueTerms: contractDueTerms(nextOrder), externalRef: defaultExternalRefFor(nextOrder) };
       },
       submit: async v => {
         const orderId = presetOrderId || (orderIds.length === 1 ? orderIds[0] : text(v, 'orderId'));
         const blocked = documentGenerationBlocker(state, s, 'CI', orderId);
         if (blocked) throw new Error(blocked);
         const dueDate = fixedIds.includes(orderId) ? text(v, 'dueDate') : '';
-        await run({ type: 'fulfillment.documents.generate', payload: { shipmentId: s.id, type: 'CI', orderId, ...(dueDate ? { dueDate } : {}) } });
+        const externalRef = text(v, 'externalRef').trim();
+        const receipt = await run({ type: 'fulfillment.documents.generate', payload: { shipmentId: s.id, type: 'CI', orderId, ...(dueDate ? { dueDate } : {}) } });
+        if (externalRef) {
+          const docId = String(receipt?.result?.id || '');
+          const currentDoc = (liveSource.current.state?.fulfillment.documents || state.fulfillment.documents).find(d => (docId ? d.id === docId : d.shipmentId === s.id && d.type === 'CI' && d.orderId === orderId && d.status === 'draft'));
+          if (currentDoc) {
+            await run({
+              type: 'fulfillment.documents.save',
+              payload: {
+                id: currentDoc.id,
+                shipmentId: currentDoc.shipmentId,
+                orderId: currentDoc.orderId,
+                type: 'CI',
+                number: currentDoc.number,
+                externalRef,
+                title: currentDoc.title,
+                dueDate: currentDoc.dueDate,
+                content: currentDoc.content,
+                fileIds: currentDoc.fileIds,
+              },
+            });
+          }
+        }
       },
+    });
+  };
+  const openEditCiExternalRef = (d: FulfillmentDocument) => {
+    setDialog({
+      title: `编辑外部/自编发票号 · ${d.number}`,
+      submitLabel: '保存',
+      fields: [{ ...field('externalRef', '外部/自编发票号', 'text', false), placeholder: '如 PRLS2612005' }],
+      initialValues: { externalRef: d.externalRef || '' },
+      submit: v => run({
+        type: 'fulfillment.documents.save',
+        payload: {
+          id: d.id,
+          shipmentId: d.shipmentId,
+          orderId: d.orderId,
+          type: d.type,
+          number: d.number,
+          externalRef: text(v, 'externalRef').trim(),
+          title: d.title,
+          dueDate: d.dueDate,
+          content: d.content,
+          fileIds: d.fileIds,
+        },
+      }),
     });
   };
   const openIssueDocument = (d: FulfillmentDocument) => {
@@ -760,7 +914,7 @@ export function ShipmentsPage() {
   ];
   const canCreate = business ? <Button variant="primary" icon={Plus} disabled={!state || hasOrderContext && !sourceOrder} onClick={() => setEditing('new')}>{uiText("新建出运")}</Button> : undefined;
   const empty = domainRows.length
-    ? <EmptyState icon={SearchX} title={uiText("没有符合条件的出运")} description={uiText("换个关键词或清除筛选。")} action={<Button onClick={() => { setQuery(''); setStageFilter('all'); setFlagFilter('all'); }}>{uiText("清除筛选")}</Button>} />
+    ? <EmptyState icon={SearchX} title={uiText("没有符合条件的出运")} description={uiText("换个关键词或清除筛选。")} action={<Button onClick={() => { setQuery(''); setStageFilter('all'); setFlagFilter('all'); setCustomerFilter('all'); setFactoryFilter('all'); }}>{uiText("清除筛选")}</Button>} />
     : <EmptyState icon={Ship} title={uiText(invalidSource ? '来源不匹配' : sourceOrder ? '本订单还没有出运' : `还没有${domain === 'fabric' ? '面料' : '成衣'}出运`)} description={invalidSource ? uiText('请返回来源订单重新进入。') : undefined} action={canCreate && !invalidSource ? <Button icon={Plus} onClick={() => setEditing('new')}>{uiText("新建出运")}</Button> : undefined} />;
   const detail = selected && state
     ? <ShipmentDetail shipment={selected} releaseGate={workspace?.shipmentReleaseGates?.[selected.id]} state={state} day={day} me={me} business={business} logistics={logistics} canDocs={canDocs} canSampleWrite={canSampleWrite} canInvoiceWrite={canInvoiceWrite} inventory={session.hasPermission('inventory:read')} warehouse={session.hasPermission('inventory:write')} stockOptions={workspace?.shipmentStockOptions || []} locked={locked} canReviewOrders={session.hasPermission('orders:approve:cancel')}
@@ -797,6 +951,7 @@ export function ShipmentsPage() {
         onArrive={() => setDialog(arriveSpec(selected))} onReverseArrive={() => setDialog(reverseArriveSpec(selected))} onDeliver={() => setDialog(deliverSpec(selected))} onReverseDeliver={() => setDialog(reverseDeliverSpec(selected))}
         onSent={() => setDialog(sentSpec(selected))} onDepart={() => setDeparture(selected)} onCancel={() => setDialog(cancelSpec(selected))}
         onGenerateDoc={(type, orderId) => openGenerateDocument(selected, type, orderId)}
+        onEditDocExternalRef={doc => openEditCiExternalRef(doc)}
         onPreviewDoc={doc => previewDocument(doc)}
         onIssueDoc={doc => openIssueDocument(doc)}
         onCreateCustomsDraft={() => createCustomsDraft(selected)}
@@ -825,7 +980,39 @@ export function ShipmentsPage() {
       </>} />
     {!business && !logistics && <div className="mist-section"><Banner variant="status" tone="neutral" title={uiText("只读查看")}>{uiText("你的账号没有出运业务或后勤权限，可以查看出运与轨迹。")}</Banner></div>}
     {visibleFailure && <FailureNotice title="出运操作未完成" detail={visibleFailure} retry={error ? () => void refresh() : undefined} />}
-    {!state ? <Card><EmptyState icon={Ship} title={uiText(loading?'正在读取出运资料':'出运资料未读取')} /></Card> : <>{!hasOrderContext && <Tabs<Domain> value={domain} onChange={changeDomain} options={[{ value: 'garment', label: '成衣业务', count: scoped.filter(s => s.domain === 'garment').length }, { value: 'fabric', label: '面料业务', count: scoped.filter(s => s.domain === 'fabric').length }]} />}
+    {!state ? <Card><EmptyState icon={Ship} title={uiText(loading?'正在读取出运资料':'出运资料未读取')} /></Card> : <>
+    {!hasOrderContext && (
+      <div className="mist-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
+        <Tabs<Domain> value={domain} onChange={changeDomain} options={[{ value: 'garment', label: '成衣业务', count: scoped.filter(s => s.domain === 'garment').length }, { value: 'fabric', label: '面料业务', count: scoped.filter(s => s.domain === 'fabric').length }]} />
+        <Tabs<'execution' | 'plans'>
+          value={sectionTab}
+          onChange={next => {
+            setSectionTab(next);
+            setDrawer(false);
+            if (next === 'plans') go('shipments', undefined, { section: 'plans', ...(customerFilter !== 'all' ? { customerId: customerFilter } : {}) }, { keepScroll: true });
+            else go('shipments', undefined, customerFilter !== 'all' ? { customerId: customerFilter } : {}, { keepScroll: true });
+          }}
+          options={[
+            { value: 'plans', label: '出运计划', count: domainPlansCount },
+            { value: 'execution', label: '出运执行', count: domainRows.filter(s => s.state !== 'cancelled').length },
+          ]}
+        />
+      </div>
+    )}
+    {!hasOrderContext && sectionTab === 'plans' ? (
+      <ShippingPlansPanel
+        domain={domain}
+        initialCustomerId={customerFilter !== 'all' ? customerFilter : route.customerId}
+        business={business}
+        onConvertToShipment={convertPlanToShipment}
+        onOpenShipment={shipmentId => {
+          setSectionTab('execution');
+          const target = all.find(s => s.id === shipmentId);
+          if (target) pick(target);
+          else go('shipments', shipmentId);
+        }}
+      />
+    ) : <>
     <Pipeline<StageFilter> value={stageFilter} onChange={setStageFilter} items={[
       { value: 'all', label: '进行中与已出运', count: stageCount('all'), color: 'var(--mist-ink-2)' },
       { value: 'intake', label: '待物流接手', count: stageCount('intake'), color: 'var(--mist-warn)' },
@@ -837,12 +1024,14 @@ export function ShipmentsPage() {
       ...(cancelledCount ? [{ value: 'cancelled' as const, label: '已取消', count: cancelledCount, color: 'var(--mist-ink-3)' }] : []),
     ]} />
     <Toolbar>
-      <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索出运号、客户、收货方、港口、订舱号或来源订单")} />
+      <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索出运号、客户、收货方、港口、订舱号、工厂或来源订单")} />
+      {!hasOrderContext && <Dropdown<string> label={uiText("客户")} value={customerFilter} onChange={setCustomerFilter} options={customerOptions} />}
+      {!hasOrderContext && <Dropdown<string> label={uiText("工厂")} value={factoryFilter} onChange={setFactoryFilter} options={factoryOptions} />}
       <Dropdown<FlagFilter> label={uiText("筛选")} value={flagFilter} onChange={setFlagFilter} options={[{ value: 'all', label: '全部' }, { value: 'mine', label: '我发起的' }, { value: 'overdue', label: '计划出运日已过' }, { value: 'packing', label: '装箱与计划不符' }]} />
     </Toolbar>
     <ListDetail freezeLayout={!!dialog || !!departure} drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.code} · ${selected.customer}` : '出运详情'} drawerSub={selected ? `${MODE_LABEL[selected.mode]} · ${selected.portOfLoading} → ${selected.portOfDischarge}` : undefined}
       list={<Card><DataTable ariaLabel={uiText("出运列表")} loading={loading} rows={rows} rowKey={s => s.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} /></Card>}
-      detail={detail} summary={summary} /></>}
+      detail={detail} summary={summary} /></>}</>}
     <ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />
     {departure && <ShipmentDepartureDialog key={departure.id} shipment={departure} onClose={() => setDeparture(null)} />}
     {state && domesticInvoice && <DomesticInvoiceDialog open={true} busy={locked} onClose={() => setDomesticInvoice(null)} state={state} initialOrderId={domesticInvoice.orderId} initialShipmentId={domesticInvoice.shipmentId} onSubmit={async command => { await run(command); toast('国内含税发票已开具，待财务确认应收'); setDomesticInvoice(null); }} />}
@@ -850,9 +1039,9 @@ export function ShipmentsPage() {
   </MistPage>;
 }
 
-function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, logistics, canDocs, canSampleWrite, canInvoiceWrite = false, inventory, warehouse, stockOptions, locked, canReviewOrders = false, onEdit, onPack, onTransport, onAccept, onReturn, onFactoryHandover, onReverseFactoryHandover, onWarehouseIssue, onReverseWarehouseIssue, onReady, onSent, onDepart, onCancel, onGenerateDoc, onPreviewDoc, onIssueDoc, onCreateCustomsDraft, onSampleBasis, onDomesticInvoice, onCustoms, onDocuments, onSamples, onArrive, onReverseArrive, onDeliver, onReverseDeliver }: {
+function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, logistics, canDocs, canSampleWrite, canInvoiceWrite = false, inventory, warehouse, stockOptions, locked, canReviewOrders = false, onEdit, onPack, onTransport, onAccept, onReturn, onFactoryHandover, onReverseFactoryHandover, onWarehouseIssue, onReverseWarehouseIssue, onReady, onSent, onDepart, onCancel, onGenerateDoc, onEditDocExternalRef, onPreviewDoc, onIssueDoc, onCreateCustomsDraft, onSampleBasis, onDomesticInvoice, onCustoms, onDocuments, onSamples, onArrive, onReverseArrive, onDeliver, onReverseDeliver }: {
   shipment: FulfillmentShipment; releaseGate?:MistShipmentReleaseGate; state: MistState; day: string; me: string; business: boolean; logistics: boolean; canDocs: boolean; canSampleWrite: boolean; canInvoiceWrite?: boolean; inventory: boolean; warehouse:boolean; stockOptions:Array<{id:string;name:string;location:string}>; locked: boolean; canReviewOrders?: boolean;
-  onEdit: () => void; onPack: () => void; onTransport: () => void; onReady: () => void; onSent: () => void; onDepart: () => void; onCancel: () => void; onGenerateDoc: (type: 'CI' | 'PL', orderId?: string) => void; onPreviewDoc: (doc: FulfillmentDocument) => void; onIssueDoc: (doc: FulfillmentDocument) => void; onCreateCustomsDraft: () => void; onSampleBasis: (sample: FulfillmentSample) => void; onDomesticInvoice?: (orderId: string) => void; onCustoms: (id?: string) => void; onDocuments: () => void; onSamples: () => void; onArrive: () => void; onReverseArrive: () => void; onDeliver: () => void; onReverseDeliver: () => void;
+  onEdit: () => void; onPack: () => void; onTransport: () => void; onReady: () => void; onSent: () => void; onDepart: () => void; onCancel: () => void; onGenerateDoc: (type: 'CI' | 'PL', orderId?: string) => void; onEditDocExternalRef?: (doc: FulfillmentDocument) => void; onPreviewDoc: (doc: FulfillmentDocument) => void; onIssueDoc: (doc: FulfillmentDocument) => void; onCreateCustomsDraft: () => void; onSampleBasis: (sample: FulfillmentSample) => void; onDomesticInvoice?: (orderId: string) => void; onCustoms: (id?: string) => void; onDocuments: () => void; onSamples: () => void; onArrive: () => void; onReverseArrive: () => void; onDeliver: () => void; onReverseDeliver: () => void;
   onAccept:() => void; onReturn:() => void; onFactoryHandover:() => void; onReverseFactoryHandover:() => void; onWarehouseIssue:(stockId:string) => void; onReverseWarehouseIssue:(stockId:string) => void;
 }) {
   const { go } = useNav();
@@ -1090,7 +1279,7 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
       })()}
       {documents.length ? <DataTable ariaLabel={ui`${s.code} 单据`} rows={documents} rowKey={row => row.id} columns={[
         { key: 'type', header: '类型', render: row => documentTypeLabel(row.type) },
-        { key: 'number', header: '编号 · 版本', render: row => `${row.number || '未编号'} · v${row.version}` },
+        { key: 'number', header: '编号 · 版本', render: row => <div className="mist-col" style={{ gap: 2 }}><span>{row.number || '未编号'} · v{row.version}</span>{row.externalRef && <small className="mist-muted">{ui`外部号 ${row.externalRef}`}</small>}</div> },
         { key: 'status', header: '状态', render: row => <Pill tone={row.status === 'issued' ? 'ok' : row.status === 'void' ? 'neutral' : 'warn'}>{uiText(row.status === 'issued' ? '已签发' : row.status === 'void' ? '已作废' : '草稿')}</Pill> },
         { key: 'actions', header: '操作', align: 'right', render: row => {
           const isCiPl = row.type === 'CI' || row.type === 'PL';
@@ -1100,6 +1289,7 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
           const staleGenerated = canIssueRow && !closed && !!generatedDocumentIssueProblem(state, row);
           const regenBlocker = staleGenerated ? documentGenerationBlocker(state, s, row.type as 'CI' | 'PL', row.orderId || undefined) : null;
           return <span className="mist-row" style={{ justifyContent: 'flex-end', gap: 4 }}>
+            {canDocs && row.status === 'draft' && row.type === 'CI' && onEditDocExternalRef && <Button size="sm" variant="quiet" icon={Pencil} disabled={locked} onClick={() => onEditDocExternalRef(row)}>{uiText("外部号")}</Button>}
             {canPreview && <Button size="sm" variant="quiet" icon={Eye} disabled={locked} onClick={() => onPreviewDoc(row)}>{uiText("预览")}</Button>}
             {staleGenerated && <Button size="sm" variant="quiet" icon={FilePlus2} disabled={locked || !!regenBlocker} title={regenBlocker ? uiText(regenBlocker) : undefined} onClick={() => onGenerateDoc(row.type as 'CI' | 'PL', row.orderId || undefined)}>{uiText("重新生成")}</Button>}
             {canIssueRow && <Button size="sm" variant="quiet" icon={Stamp} disabled={locked || !!issueProblem} title={issueProblem ? uiText(issueProblem) : undefined} onClick={() => onIssueDoc(row)}>{uiText("签发")}</Button>}

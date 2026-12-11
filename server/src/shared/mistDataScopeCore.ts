@@ -24,7 +24,7 @@ export const SCOPED_COLLECTIONS = [
   'crm.opportunities', 'crm.followUps', 'devs', 'drafts', 'versions', 'rounds', 'market.quotations', 'orders', 'orderLines',
   'productions', 'invoices', 'allocations', 'receipts', 'internalFabricAllocations', 'internalDeliveries',
   'fulfillment.purchases', 'fulfillment.receipts', 'fulfillment.stock', 'fulfillment.stockMovements', 'fulfillment.stockCounts', 'fulfillment.stockTransfers', 'fulfillment.returnReceipts', 'fulfillment.receivedRecords', 'fulfillment.documents', 'fulfillment.qcTasks', 'fulfillment.qcReports', 'fulfillment.samples', 'fulfillment.sampleMovements',
-  'fulfillment.packing', 'fulfillment.shipments', 'fulfillment.customs', 'fulfillment.shippingTerms', 'fulfillment.productionFacts',
+  'fulfillment.packing', 'fulfillment.shipments', 'fulfillment.customs', 'fulfillment.shippingTerms', 'fulfillment.shippingPlans', 'fulfillment.productionFacts',
   'platform.pricing', 'platform.risks', 'platform.claims', 'platform.claimGoods', 'platform.credits', 'platform.creditApplications', 'platform.boms', 'platform.invoiceDrafts', 'platform.assistantDrafts',
   'orderFunding.assignments', 'rfqs', 'sampleRequests', 'letterOfCredits', 'customerStatements',
   'payments', 'financeReversals', 'bankAccounts', 'fxRecords', 'fxRevaluations', 'exportRebate.claims', 'orderCosts.expenses',
@@ -118,6 +118,7 @@ export function scopedVisibility(state: MistState, scope: MistDataScope, include
   for (const row of f.samples ?? []) { const s = row.source; if (s?.kind === 'version' && devs.has(s.devId) || s?.kind==='developmentIncoming'&&collaboratingDevs.has(s.devId) || s?.kind === 'orderLine' && collaboratingOrders.has(s.orderId) || s?.kind === 'manual'&&(users.has(row.registeredById)||handledManualSamples.has(row.id))) add('fulfillment.samples', row.id); }
   for (const row of f.shipments ?? []) if (row.lines?.some((line: any) => collaboratingOrders.has(line.orderId))) add('fulfillment.shipments', row.id);
   for (const row of f.shippingTerms ?? []) if (collaboratingOrders.has(row.orderId)) add('fulfillment.shippingTerms', row.orderId);
+  for (const row of f.shippingPlans ?? []) if (row.lines?.length && row.lines.every((line: any) => collaboratingOrders.has(line.orderId))) add('fulfillment.shippingPlans', row.id);
   for (const row of f.productionFacts ?? []) if (has('productions', row.productionId)) add('fulfillment.productionFacts', row.productionId);
   for (const row of p.creditApplications ?? []) if (has('platform.credits', row.creditId)) add('platform.creditApplications', row.id);
   for (const row of f.sampleMovements ?? []) if (has('fulfillment.samples', row.sampleId)) add('fulfillment.sampleMovements', row.id);
@@ -194,7 +195,7 @@ const VIEW_COLLECTION: Record<string, ScopedCollection> = {
 };
 const ENTITY_COLLECTION: Record<string, ScopedCollection> = {
   order: 'orders', development: 'devs', dev: 'devs', quotation: 'market.quotations', opportunity: 'crm.opportunities', procurement: 'fulfillment.purchases', purchase: 'fulfillment.purchases', rfq: 'rfqs',
-  production: 'productions', qc: 'fulfillment.qcTasks', shipment: 'fulfillment.shipments', customs: 'fulfillment.customs', claim: 'platform.claims', credit: 'platform.credits', invoice: 'invoices', risk: 'platform.risks', pricing: 'platform.pricing', bom: 'platform.boms',
+  production: 'productions', qc: 'fulfillment.qcTasks', shipment: 'fulfillment.shipments', shippingPlan: 'fulfillment.shippingPlans', customs: 'fulfillment.customs', claim: 'platform.claims', credit: 'platform.credits', invoice: 'invoices', risk: 'platform.risks', pricing: 'platform.pricing', bom: 'platform.boms',
 };
 
 /** 收集投影后状态中所有可读审批主对象及 8 类子记录/复合键审批 entityId，避免行级范围与模块读投影误杀审批提级事件。 */
@@ -531,6 +532,7 @@ export function scopedTargetViolation(state: MistState, scope: MistDataScope, co
   else if (['finance.receivable.confirm','finance.receivable.due','finance.receivable.reject','finance.receivable.bankCharge','finance.receivable.bankCharge.reverse'].includes(type)) { path='invoices'; id=payload.invoiceId; }
   else if (type === 'platform.credit.issue') { path='platform.credits'; id=payload.creditId; }
   else if (type === 'fulfillment.procurement.document') { path='fulfillment.purchases'; id=payload.id; }
+  else if ((type === 'fulfillment.shippingPlans.save' && payload.id) || type === 'fulfillment.shippingPlans.cancel') { path='fulfillment.shippingPlans'; id=payload.id; }
   if (!path || typeof id !== 'string' || !id) return null;
   return scopedVisibility(state, scope, false).get(path)?.has(id) ? null : {path,id};
 }
