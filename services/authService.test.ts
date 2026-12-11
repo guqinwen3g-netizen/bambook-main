@@ -447,4 +447,247 @@ describe('authService checkAuth', () => {
     expect(canAccessView(View.Assistant)).toBe(false);
     expect(canAccessView(View.Products)).toBe(true);
   });
+
+  it('retries transient 503/502/504 responses on /auth/me with backoff and recovers cookie session', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchSpy = vi.fn()
+        .mockResolvedValueOnce({ ok: false, status: 503, text: async () => JSON.stringify({ error: 'SERVICE_UNAVAILABLE' }) })
+        .mockResolvedValueOnce({ ok: false, status: 502, text: async () => '<html>Bad Gateway</html>' })
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({
+            user: {
+              id: 'u-recovered',
+              displayName: 'Recovered User',
+              email: 'recovered@example.com',
+              roles: ['viewer'],
+              permissions: ['orders:read'],
+              departmentIds: ['company'],
+              department: null,
+            },
+          }),
+        });
+      vi.stubGlobal('fetch', fetchSpy);
+
+      const { checkAuth, getAuthState } = await import('./authService');
+      const pending = checkAuth();
+
+      // 首次请求立即发出
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+      // 500ms 后发起第一次重试
+      await vi.advanceTimersByTimeAsync(500);
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+      // 再过 1000ms 发起第二次重试并恢复会话
+      await vi.advanceTimersByTimeAsync(1000);
+      const state = await pending;
+      expect(fetchSpy).toHaveBeenCalledTimes(3);
+      expect(state).toMatchObject({
+        isLoading: false,
+        isAuthenticated: true,
+        user: { id: 'u-recovered', displayName: 'Recovered User' },
+      });
+      expect(getAuthState().isAuthenticated).toBe(true);
+      expect(JSON.parse(localStorage.getItem('bambook_auth_user') || '{}').id).toBe('u-recovered');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('retries network blips on cookie-only /auth/me without falling back to credentials: omit', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchSpy = vi.fn()
+        .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({
+            user: {
+              id: 'u-cookie-retry',
+              displayName: 'Cookie Retry',
+              email: 'cookie-retry@example.com',
+              roles: ['viewer'],
+              permissions: ['orders:read'],
+              departmentIds: ['company'],
+              department: null,
+            },
+          }),
+        });
+      vi.stubGlobal('fetch', fetchSpy);
+
+      const { checkAuth } = await import('./authService');
+      const pending = checkAuth();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(500);
+      const state = await pending;
+
+      expect(state.isAuthenticated).toBe(true);
+      expect(state.user?.id).toBe('u-cookie-retry');
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+      expect(fetchSpy.mock.calls.every(([, init]: any) => init.credentials === 'include')).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears both bambook_auth_token and bambook_auth_user on definitive 401 without retrying', async () => {
+    localStorage.setItem('bambook_auth_token', 'stale-local-token');
+    sessionStorage.setItem('bambook_auth_token', 'stale-session-token');
+    localStorage.setItem('bambook_auth_user', JSON.stringify({
+      id: 'u-stale',
+      displayName: 'Stale User',
+      email: 'stale@example.com',
+      roles: ['viewer'],
+      permissions: ['orders:read'],
+      departmentIds: ['company'],
+      department: null,
+    }));
+    const fetchSpy = vi.fn(async () => ({
+      ok: false,
+      status: 401,
+      text: async () => JSON.stringify({ error: 'UNAUTHORIZED' }),
+    }));
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const { checkAuth, getAuthState } = await import('./authService');
+    const state = await checkAuth();
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(state).toEqual({ user: null, isLoading: false, isAuthenticated: false });
+    expect(getAuthState().isAuthenticated).toBe(false);
+    expect(localStorage.getItem('bambook_auth_token')).toBeNull();
+    expect(sessionStorage.getItem('bambook_auth_token')).toBeNull();
+    expect(localStorage.getItem('bambook_auth_user')).toBeNull();
+  });
+
+  it('renews cookie-only sessions via /auth/refresh with throttling and deduplication', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-11T00:00:00Z'));
+      let refreshCalls = 0;
+      const fetchSpy = vi.fn(async (url: string, init: RequestInit = {}) => {
+        if (url.endsWith('/auth/me')) {
+          return {
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify({
+              user: {
+                id: 'u-cookie',
+                displayName: 'Cookie User',
+                email: 'cookie@example.com',
+                roles: ['viewer'],
+                permissions: ['orders:read'],
+                departmentIds: ['company'],
+                department: null,
+              },
+            }),
+          };
+        }
+        if (url.endsWith('/auth/refresh')) {
+          refreshCalls += 1;
+          expect(init.credentials).toBe('include');
+          expect(new Headers(init.headers).has('Authorization')).toBe(false);
+          return {
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify({ ok: true, logoutTicket: 'ticket-renewed' }),
+          };
+        }
+        throw new Error(`Unexpected URL: ${url}`);
+      });
+      vi.stubGlobal('fetch', fetchSpy);
+
+      const { checkAuth, renewSessionIfDue, getAuthState } = await import('./authService');
+      await checkAuth();
+      expect(getAuthState().isAuthenticated).toBe(true);
+      expect(localStorage.getItem('bambook_auth_token')).toBeNull();
+
+      // 并发调用只发一次 /auth/refresh
+      const [first, second] = await Promise.all([renewSessionIfDue(), renewSessionIfDue()]);
+      expect(first).toBe(true);
+      expect(second).toBe(true);
+      expect(refreshCalls).toBe(1);
+
+      // 周期内（未满 6 小时）节流不重复触发
+      await vi.advanceTimersByTimeAsync(2 * 3600 * 1000);
+      expect(await renewSessionIfDue()).toBe(false);
+      expect(refreshCalls).toBe(1);
+
+      // 超过 6 小时后再次滑动续签
+      await vi.advanceTimersByTimeAsync(4 * 3600 * 1000 + 1000);
+      expect(await renewSessionIfDue()).toBe(true);
+      expect(refreshCalls).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps cookie-only session intact on transient 503 refresh failure with cooldown, and clears on 401', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-11T00:00:00Z'));
+      let meStatus = 200;
+      let refreshStatus = 503;
+      let refreshCalls = 0;
+      const fetchSpy = vi.fn(async (url: string) => {
+        if (url.endsWith('/auth/me')) {
+          if (meStatus === 200) {
+            return {
+              ok: true,
+              status: 200,
+              text: async () => JSON.stringify({
+                user: {
+                  id: 'u-cookie',
+                  displayName: 'Cookie User',
+                  email: 'cookie@example.com',
+                  roles: ['viewer'],
+                  permissions: ['orders:read'],
+                  departmentIds: ['company'],
+                  department: null,
+                },
+              }),
+            };
+          }
+          return { ok: false, status: 401, text: async () => JSON.stringify({ error: 'UNAUTHORIZED' }) };
+        }
+        if (url.endsWith('/auth/refresh')) {
+          refreshCalls += 1;
+          return { ok: false, status: refreshStatus, text: async () => JSON.stringify({ error: refreshStatus === 401 ? 'SESSION_REVOKED' : 'SERVICE_UNAVAILABLE' }) };
+        }
+        throw new Error(`Unexpected URL: ${url}`);
+      });
+      vi.stubGlobal('fetch', fetchSpy);
+
+      const { checkAuth, renewSessionIfDue, getAuthState } = await import('./authService');
+      await checkAuth();
+      expect(getAuthState().isAuthenticated).toBe(true);
+
+      // 503 失败不踢出登录态，并进入冷却
+      expect(await renewSessionIfDue()).toBe(false);
+      expect(refreshCalls).toBe(1);
+      expect(getAuthState().isAuthenticated).toBe(true);
+
+      // 冷却期内（< 5 分钟）不重复发请求
+      await vi.advanceTimersByTimeAsync(60 * 1000);
+      expect(await renewSessionIfDue()).toBe(false);
+      expect(refreshCalls).toBe(1);
+
+      // 冷却过后服务端确切返回 401 → 触发 checkAuth 清理状态与缓存
+      await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
+      refreshStatus = 401;
+      meStatus = 401;
+      expect(await renewSessionIfDue()).toBe(false);
+      expect(refreshCalls).toBe(2);
+      expect(getAuthState().isAuthenticated).toBe(false);
+      expect(localStorage.getItem('bambook_auth_user')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

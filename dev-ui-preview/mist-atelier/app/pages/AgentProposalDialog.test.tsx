@@ -420,6 +420,86 @@ it('renders domestic invoice, quotation convert, company bank update, and order/
     });
     for (const s of ['外贸出口', '船样数量口径', '另做/额外样品，不扣大货', '船样数量依据', '独立船样来源']) expect(t4).toContain(s);
     for (const raw of ['o-dom-uuid', 'shippingQuantityBasisKind', 'shippingQuantityBasisEvidence', 'shippingQuantityBasisSource']) expect(t4).not.toContain(raw);
+
+    // 5. 提议详情参数全部转为中文标签，并对重复 summary 去重
+    const t5 = renderProposal('p-proc-cn', {
+      type: 'fulfillment.procurement.save',
+      payload: {
+        supplier: '华鹿纺织',
+        description: '144750 RD7302/PBLK',
+        quantity: 5000,
+        unit: '米',
+        price: 18,
+        currency: 'CNY',
+        due: '2026-10-20',
+        destination: '指定仓库',
+        note: '先发 2000 米',
+      },
+    });
+    for (const cn of ['供应商', '品名说明', '数量', '单位', '单价', '币种', '交期', '交付地点', '备注']) {
+      expect(t5).toContain(cn);
+    }
+    for (const raw of ['description', 'supplier', 'destination', 'unit', 'due', 'note', 'currency', 'quantity', 'price']) {
+      expect(t5).not.toContain(`${raw} ·`);
+    }
+
+    const t6 = renderProposal('p-plan-cn', {
+      type: 'fulfillment.shippingPlans.save',
+      payload: {
+        targetDate: '2026-11-10',
+        consignee: 'PT. DAESE',
+        portOfDischarge: 'Jakarta',
+        mode: 'sea',
+        note: '整柜直发',
+      },
+    });
+    for (const cn of ['目标出运日', '收货人', '目的港', '运输方式', '海运']) {
+      expect(t6).toContain(cn);
+    }
+    for (const raw of ['targetDate', 'consignee', 'portOfDischarge', 'mode']) {
+      expect(t6).not.toContain(`${raw} ·`);
+    }
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
+});
+
+it('deduplicates summary lines in AgentProposalDialog and BatchProposalConfirmDialog', async () => {
+  const { BatchProposalConfirmDialog } = await import('./AgentProposalDialog');
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  const state = createMistState({ id: () => 'id', now: '2026-12-11T00:00:00Z', actorName: 'Tester' }, 'empty');
+  state.market.suppliers.push({ id: 'sup-hl', code: 'SUP-1', name: '华鹿', type: '织造', country: 'CN', address: '', capabilities: '', capacity: 0, capacityUnit: '', leadDays: 15, status: 'active', blockReason: '', contacts: [], createdAt: '', updatedAt: '', fileIds: [], note: '' });
+  const dupTitle = '创建合并采购草稿 CG-F-26-009（共 3 项）';
+  const batchProposal = {
+    id: 'p-batch',
+    ownerId: 'u',
+    owner: '林舒',
+    summary: [dupTitle, dupTitle, dupTitle],
+    state: 'pending' as const,
+    createdAt: '2026-12-11T00:00:00Z',
+    command: {
+      type: 'fulfillment.procurement.saveBatch',
+      payload: {
+        supplierId: 'sup-hl',
+        currency: 'CNY',
+        items: [{ quantity: 1000, price: 10 }, { quantity: 2000, price: 10 }, { quantity: 500, price: 10 }],
+      },
+    },
+  };
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    act(() => root.render(<MistRoot><AgentProposalDialog proposal={batchProposal as any} state={state} run={vi.fn()} onClose={() => {}} onDone={() => {}} /></MistRoot>));
+    const singleMatches = (document.body.textContent || '').match(new RegExp(dupTitle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g')) || [];
+    expect(singleMatches.length).toBe(1);
+
+    act(() => root.render(<MistRoot><BatchProposalConfirmDialog open proposals={[batchProposal as any]} state={state} busy={false} onClose={() => {}} run={vi.fn()} onDone={() => {}} /></MistRoot>));
+    const batchText = document.body.textContent || '';
+    expect(batchText).toContain('1. 创建合并采购草稿 CG-F-26-009 · 华鹿 · 共 3 项 · 35,000 CNY');
+    const batchMatches = batchText.match(/创建合并采购草稿/g) || [];
+    expect(batchMatches.length).toBe(1);
   } finally {
     act(() => root.unmount());
     host.remove();

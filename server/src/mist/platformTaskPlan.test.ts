@@ -1,5 +1,5 @@
 import{expect,it}from'vitest';
-import{compactPlatformTaskSteps,newPlatformTaskStep,parsePlatformTaskPlan,platformTaskHistory,resolvePlatformFileContinuation,shortPdfTailPlan}from'./platformTaskPlan';
+import{compactPlatformTaskSteps,isBatchableSafeDraftPlan,isParallelReadBatch,newPlatformTaskStep,parsePlatformTaskBatch,parsePlatformTaskPlan,PLATFORM_TASK_BATCH_LIMIT,PLATFORM_TASK_DRAFT_BATCH_LIMIT,platformTaskHistory,resolvePlatformFileContinuation,shortPdfTailPlan}from'./platformTaskPlan';
 import{platformReasoning}from'../ai/platformModel';
 
 it('accepts only a bound business tool decision, without thoughts, owner impersonation or model request IDs',()=>{
@@ -108,4 +108,65 @@ it('identifies the full quotation amount and the exact converted line amounts in
   expect(recent[2]).not.toHaveProperty('quotationAmountScope');
   expect(recent[3]).not.toHaveProperty('quotationAmountScope');
   expect(complete.result.object.data).toEqual(object.data);
+});
+
+it('parses single-turn batch calls with read/draft limits, progress sanitization, and parallel read detection', () => {
+  expect(parsePlatformTaskBatch('{"name":"bambook_query","arguments":{"type":"customer"}}')).toEqual({
+    plans: [{ name: 'bambook_query', arguments: { type: 'customer' } }],
+  });
+
+  const readBatch = parsePlatformTaskBatch(JSON.stringify({
+    progress: '并行查客户、供应商和布料成本',
+    calls: [
+      { name: 'bambook_query', arguments: { type: 'customer' } },
+      { name: 'bambook_query', arguments: { type: 'supplier' } },
+      { name: 'bambook_fabric_cost_calc', arguments: { gsm: 200, widthCm: 150, unitPrice: 30 } },
+    ],
+  }));
+  expect(readBatch.plans).toHaveLength(3);
+  expect(readBatch.plans[0].progress).toBe('并行查客户、供应商和布料成本');
+  expect(readBatch.plans[1].progress).toBeUndefined();
+  expect(isParallelReadBatch(readBatch.plans)).toBe(true);
+  expect(isParallelReadBatch([readBatch.plans[0]])).toBe(false);
+
+  expect(() => parsePlatformTaskBatch(JSON.stringify({ calls: [] }))).toThrow('MODEL_PLAN_INVALID');
+  expect(() => parsePlatformTaskBatch(JSON.stringify({
+    calls: [
+      { name: 'bambook_query', arguments: { type: 'customer' } },
+      { name: 'bambook_task', arguments: { action: 'finish', outcome: 'succeeded', result: 'done' } },
+    ],
+  }))).toThrow('MODEL_PLAN_INVALID');
+  expect(() => parsePlatformTaskBatch(JSON.stringify({
+    calls: Array.from({ length: PLATFORM_TASK_BATCH_LIMIT + 1 }, () => ({ name: 'bambook_query', arguments: { type: 'customer' } })),
+  }))).toThrow('MODEL_PLAN_INVALID');
+
+  const safeDraftCall = (i: number) => ({
+    name: 'bambook_execute',
+    arguments: { command: { type: 'development.saveDraft', payload: { values: { name: '草稿' + i }, fileIds: [] } } },
+  });
+  const tenDrafts = parsePlatformTaskBatch(JSON.stringify({
+    calls: Array.from({ length: PLATFORM_TASK_DRAFT_BATCH_LIMIT }, (_, i) => safeDraftCall(i)),
+  }));
+  expect(tenDrafts.plans).toHaveLength(PLATFORM_TASK_DRAFT_BATCH_LIMIT);
+  expect(tenDrafts.plans.every(isBatchableSafeDraftPlan)).toBe(true);
+  expect(() => parsePlatformTaskBatch(JSON.stringify({
+    calls: Array.from({ length: PLATFORM_TASK_DRAFT_BATCH_LIMIT + 1 }, (_, i) => safeDraftCall(i)),
+  }))).toThrow('MODEL_PLAN_INVALID');
+
+  const withBatchMore = parsePlatformTaskBatch(JSON.stringify({ ...safeDraftCall(1), batchMore: true }));
+  expect(withBatchMore.batchMore).toBe(true);
+  const previewDraft = parsePlatformTaskBatch(JSON.stringify({
+    name: 'bambook_preview',
+    arguments: { command: { type: 'development.saveDraft', payload: { values: { name: '预演' }, fileIds: [] } } },
+    batchMore: true,
+  }));
+  expect(isBatchableSafeDraftPlan(previewDraft.plans[0])).toBe(false);
+  expect(previewDraft.batchMore).toBeUndefined();
+  const unsafeWithBatchMore = parsePlatformTaskBatch(JSON.stringify({
+    name: 'bambook_execute',
+    arguments: { command: { type: 'customer.update', payload: { id: 'c1', patch: { terms: 'T/T' } } } },
+    batchMore: true,
+  }));
+  expect(isBatchableSafeDraftPlan(unsafeWithBatchMore.plans[0])).toBe(false);
+  expect(unsafeWithBatchMore.batchMore).toBeUndefined();
 });

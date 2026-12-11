@@ -19,7 +19,7 @@ import { pickRequestToken } from './middleware';
 import { invalidateAccountStatusCache } from './accountStatusGuard';
 import { isTokenRevoked,revokeAllSessions } from './sessionRevocation';
 import {createCurrentSessionGuard,currentSessionKey,currentLogoutTarget,issueLogoutTicket,targetFromLogoutTicket,revokeLogoutTarget} from './currentSessionRevocation';
-import { newSession, sessionOf, writeSession, type SessionClaims } from './sessionLifetime';
+import { newSession, sessionOf, writeSession, SessionExpiredError, type SessionClaims } from './sessionLifetime';
 import { asyncHandler } from '../lib/asyncHandler';
 
 type AuthRouterOptions = {
@@ -209,7 +209,8 @@ export function createAuthRouter(options: AuthRouterOptions) {
     const entryCompany = requestedCompanyId
       ? activeCompanies.find((m) => m.companyId === requestedCompanyId)!.company
       : activeCompanies[0]?.company ?? null;
-    return issueSession(req, res, user, newSession(req.body?.remember === true), entryCompany ? { id: entryCompany.id, name: entryCompany.name, slug: entryCompany.slug } : null);
+    const remember = req.body?.remember === true || (req.body?.remember === undefined && req.body?.rememberMe === true);
+    return issueSession(req, res, user, newSession(remember), entryCompany ? { id: entryCompany.id, name: entryCompany.name, slug: entryCompany.slug } : null);
   }));
 
   async function issueSession(req: Request, res: Response, user: any, session: SessionClaims, company: { id: string; name: string; slug: string } | null = null) {
@@ -408,8 +409,18 @@ export function createAuthRouter(options: AuthRouterOptions) {
     if (!token) {
       return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Not logged in.' });
     }
+    let payload: ReturnType<typeof auth.verifyToken>;
     try {
-      const payload = auth.verifyToken(token);
+      payload = auth.verifyToken(token);
+    } catch {
+      res.clearCookie(COOKIE_NAME, { path: '/' });
+      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' });
+    }
+    if (!payload || typeof payload.userId !== 'string' || !payload.userId || (payload as any).kind === 'customer') {
+      res.clearCookie(COOKIE_NAME, { path: '/' });
+      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' });
+    }
+    try {
       const user = await options.prisma.userAccount.findUnique({
         where: { id: payload.userId },
         include: { roles: { include: { department: true, role: { include: { permissions: { include: { permission: true } } } } } }, primaryDepartment: true },
@@ -443,9 +454,17 @@ export function createAuthRouter(options: AuthRouterOptions) {
         logoutTicket:issueLogoutTicket(auth,payload,token),
         ...(company ? { company } : {}),
       });
-    } catch {
-      res.clearCookie(COOKIE_NAME, { path: '/' });
-      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' });
+    } catch (error) {
+      if (error instanceof CompanyAccessError) {
+        if (error.status === 401) res.clearCookie(COOKIE_NAME, { path: '/' });
+        return res.status(error.status).json({ ok: false, error: error.code, message: error.message });
+      }
+      if (error instanceof Error && error.message === 'AUTHORIZATION_ACCOUNT_INACTIVE') {
+        res.clearCookie(COOKIE_NAME, { path: '/' });
+        return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Account disabled.' });
+      }
+      logger.warn('[auth] /me transient failure', { userId: payload.userId, error: error instanceof Error ? error.message : String(error) });
+      return res.status(503).json({ ok: false, error: 'SERVICE_UNAVAILABLE', message: '暂时无法核验登录状态，请稍后重试。' });
     }
   }));
 
@@ -556,8 +575,19 @@ export function createAuthRouter(options: AuthRouterOptions) {
       return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Not logged in.' });
     }
 
+    let payload: ReturnType<typeof auth.verifyToken>;
     try {
-      const payload = auth.verifyToken(token);
+      payload = auth.verifyToken(token);
+    } catch {
+      res.clearCookie(COOKIE_NAME, { path: '/' });
+      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' });
+    }
+    if (!payload || typeof payload.userId !== 'string' || !payload.userId || (payload as any).kind === 'customer') {
+      res.clearCookie(COOKIE_NAME, { path: '/' });
+      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' });
+    }
+
+    try {
       const data: any = {};
       const { avatarUrl, displayName } = req.body || {};
       if (displayName !== undefined) {
@@ -588,9 +618,17 @@ export function createAuthRouter(options: AuthRouterOptions) {
         data: { id: `alog_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, actorId: user.id, action: 'update_profile', targetType: 'UserAccount', targetId: user.id, ip: req.ip },
       }).catch(() => undefined);
       return res.json({ ok: true, user: serializeAuthUser(user, roles, permissions, departmentIds, { companyId: tokenPayload.companyId, newRoleIds, authorizationLoaded: tokenPayload.authorizationLoaded, permissionCeiling: payload.permissionCeiling }) });
-    } catch {
-      res.clearCookie(COOKIE_NAME, { path: '/' });
-      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' });
+    } catch (error) {
+      if (error instanceof CompanyAccessError) {
+        if (error.status === 401) res.clearCookie(COOKIE_NAME, { path: '/' });
+        return res.status(error.status).json({ ok: false, error: error.code, message: error.message });
+      }
+      if (error instanceof Error && error.message === 'AUTHORIZATION_ACCOUNT_INACTIVE') {
+        res.clearCookie(COOKIE_NAME, { path: '/' });
+        return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Account disabled.' });
+      }
+      logger.warn('[auth] PATCH /me transient failure', { userId: payload.userId, error: error instanceof Error ? error.message : String(error) });
+      return res.status(503).json({ ok: false, error: 'SERVICE_UNAVAILABLE', message: '暂时无法更新资料，请稍后重试。' });
     }
   }));
 
@@ -599,8 +637,18 @@ export function createAuthRouter(options: AuthRouterOptions) {
     if (!token) {
       return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'No token to refresh.' });
     }
+    let prior: ReturnType<typeof auth.verifyToken>;
     try {
-      const prior = auth.verifyToken(token);
+      prior = auth.verifyToken(token);
+    } catch {
+      res.clearCookie(COOKIE_NAME, { path: '/' });
+      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' });
+    }
+    if (!prior || typeof prior.userId !== 'string' || !prior.userId || (prior as any).kind === 'customer') {
+      res.clearCookie(COOKIE_NAME, { path: '/' });
+      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' });
+    }
+    try {
       const user = await loadUserWithRoles(options.prisma, prior.userId);
       if (!user || user.status !== 'active' || user.deletedAt != null) {
         res.clearCookie(COOKIE_NAME, { path: '/' });
@@ -615,12 +663,24 @@ export function createAuthRouter(options: AuthRouterOptions) {
       // the old JWT, even if every current role permission has been revoked.
       const current = await buildLoadedAuthTokenPayload(options.prisma, user, prior.companyId ?? null, prior.platformCompany);
       if (prior.permissionCeiling !== undefined) current.permissionCeiling = [...prior.permissionCeiling];
-      const refreshed = writeSession(res, auth, current, sessionOf(prior,token));
+      const refreshed = writeSession(res, auth, current, sessionOf(prior, token));
       const payload = auth.verifyToken(refreshed);
-      return res.json({ ok: true, user: payload,...issuedSession(refreshed) });
-    } catch {
-      res.clearCookie(COOKIE_NAME, { path: '/' });
-      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' });
+      return res.json({ ok: true, user: payload, ...issuedSession(refreshed) });
+    } catch (error) {
+      if (error instanceof SessionExpiredError) {
+        res.clearCookie(COOKIE_NAME, { path: '/' });
+        return res.status(401).json({ ok: false, error: 'SESSION_EXPIRED', message: '登录已超过 90 天，请重新登录。' });
+      }
+      if (error instanceof CompanyAccessError) {
+        if (error.status === 401) res.clearCookie(COOKIE_NAME, { path: '/' });
+        return res.status(error.status).json({ ok: false, error: error.code, message: error.message });
+      }
+      if (error instanceof Error && error.message === 'AUTHORIZATION_ACCOUNT_INACTIVE') {
+        res.clearCookie(COOKIE_NAME, { path: '/' });
+        return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Account disabled.' });
+      }
+      logger.warn('[auth] /refresh transient failure', { userId: prior.userId, error: error instanceof Error ? error.message : String(error) });
+      return res.status(503).json({ ok: false, error: 'SERVICE_UNAVAILABLE', message: '暂时无法续期登录状态，请稍后重试。' });
     }
   }));
 

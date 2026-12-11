@@ -51,6 +51,13 @@ const listeners = new Set<AuthListener>();
 const AUTH_TOKEN_KEY = 'bambook_auth_token';
 const AUTH_USER_CACHE_KEY = 'bambook_auth_user';
 const AUTH_SIGNED_OUT_KEY='bambook_auth_signed_out';
+const AUTH_COOKIE_RENEWED_AT_KEY = 'bambook_auth_cookie_renewed_at';
+/** /auth/me 遇 502/503/504 或网络瞬断时的短退避重试间隔（避免部署滚动重启瞬间踢回登录页）。 */
+const AUTH_ME_RETRY_DELAYS_MS = [500, 1000] as const;
+const TRANSIENT_AUTH_STATUSES = new Set([502, 503, 504]);
+/** 纯 HttpOnly Cookie 会话滑动续签周期（6 小时，兼顾 12h 会话与 30d 保持登录）与失败冷却（5 分钟）。 */
+const COOKIE_RENEW_INTERVAL_MS = 6 * 3600 * 1000;
+const COOKIE_RENEW_RETRY_COOLDOWN_MS = 5 * 60 * 1000;
 type LogoutMarker='pending'|'confirmed';
 function logoutMarkers():Record<string,LogoutMarker>{try{const value=JSON.parse(localStorage.getItem(AUTH_SIGNED_OUT_KEY)||'{}');return value&&typeof value==='object'&&!Array.isArray(value)?value:{};}catch{return{};}}
 function markSignedOut(base:string,state?:LogoutMarker):void{try{const values=logoutMarkers();if(state)values[base]=state;else delete values[base];localStorage.setItem(AUTH_SIGNED_OUT_KEY,JSON.stringify(values));}catch{/* Local state is still cleared when storage is unavailable. */}}
@@ -122,6 +129,77 @@ let currentState: AuthState = readCachedAuthState();
 // separate refresh sequence makes concurrent checks resolve latest-first.
 let authMutationEpoch = 0;
 let authRefreshSequence = 0;
+let lastVerifiedBase: string | null = null;
+let lastCookieRenewAt = 0;
+let lastCookieRenewAttemptAt = 0;
+let lastCookieRenewBase: string | null = null;
+const retryWaiters = new Set<() => void>();
+
+function wakeRetryWaiters(): void {
+  for (const wake of Array.from(retryWaiters)) wake();
+}
+
+function waitRetryDelay(ms: number): Promise<void> {
+  return new Promise(resolve => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      retryWaiters.delete(done);
+      window.clearTimeout(timer);
+      resolve();
+    };
+    const timer = window.setTimeout(done, ms);
+    retryWaiters.add(done);
+  });
+}
+
+function clearStoredAuthToken(): void {
+  try { localStorage.removeItem(AUTH_TOKEN_KEY); } catch { /* storage restrictions */ }
+  try { sessionStorage.removeItem(AUTH_TOKEN_KEY); } catch { /* storage restrictions */ }
+}
+
+function readCookieRenewedAt(base: string): number {
+  let stored = 0;
+  try {
+    const raw = JSON.parse(localStorage.getItem(AUTH_COOKIE_RENEWED_AT_KEY) || '{}');
+    if (raw && typeof raw === 'object' && !Array.isArray(raw) && typeof raw[base] === 'number' && Number.isFinite(raw[base])) {
+      stored = raw[base];
+    }
+  } catch { /* storage restrictions */ }
+  return Math.max(stored, lastCookieRenewBase === base ? lastCookieRenewAt : 0);
+}
+
+function recordCookieRenewedAt(base: string, at: number): void {
+  lastCookieRenewBase = base;
+  lastCookieRenewAt = at;
+  lastCookieRenewAttemptAt = at;
+  try {
+    const raw = JSON.parse(localStorage.getItem(AUTH_COOKIE_RENEWED_AT_KEY) || '{}');
+    const values = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    values[base] = at;
+    localStorage.setItem(AUTH_COOKIE_RENEWED_AT_KEY, JSON.stringify(values));
+  } catch { /* storage restrictions */ }
+}
+
+function clearCookieRenewState(base?: string): void {
+  if (!base || lastCookieRenewBase === base) {
+    lastCookieRenewAt = 0;
+    lastCookieRenewAttemptAt = 0;
+    lastCookieRenewBase = null;
+  }
+  try {
+    if (!base) {
+      localStorage.removeItem(AUTH_COOKIE_RENEWED_AT_KEY);
+      return;
+    }
+    const raw = JSON.parse(localStorage.getItem(AUTH_COOKIE_RENEWED_AT_KEY) || '{}');
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      delete raw[base];
+      localStorage.setItem(AUTH_COOKIE_RENEWED_AT_KEY, JSON.stringify(raw));
+    }
+  } catch { /* storage restrictions */ }
+}
 
 function notify() {
   listeners.forEach(fn => fn({ ...currentState }));
@@ -235,6 +313,7 @@ function authHeaders(extra: Record<string, string> = {}): Record<string, string>
 export async function checkAuth(): Promise<AuthState> {
   const epoch = authMutationEpoch;
   const refresh = ++authRefreshSequence;
+  wakeRetryWaiters();
   const base = getAuthApiBase();
   const storedToken = getStoredAuthToken();
   const signedOut=logoutMarkers()[base];
@@ -244,30 +323,61 @@ export async function checkAuth(): Promise<AuthState> {
   const isCurrent = () => epoch === authMutationEpoch && refresh === authRefreshSequence
     && storedToken === getStoredAuthToken() && base === getAuthApiBase();
   const canRenderFromCachedUser = currentState.isAuthenticated && Boolean(currentState.user);
+  const endpointChanged = Boolean(lastVerifiedBase && lastVerifiedBase !== base);
+  const maxRetries = endpointChanged ? 0 : AUTH_ME_RETRY_DELAYS_MS.length;
   // Only the unresolved initial session blocks rendering. Rechecking a settled
   // guest session on window focus must not unmount the welcome/login screen.
   if (!canRenderFromCachedUser && currentState.isLoading) {
     currentState = { ...currentState, isLoading: true };
     notify();
   }
-  try {
-    const res = await fetchAuth('/auth/me', {
-      method: 'GET',
-      headers: storedToken ? { Authorization: `Bearer ${storedToken}` } : {},
-      credentials: 'include',
-    }, { fallbackToOmitCredentials: true });
+  let res: Response | null = null;
+  let networkError = false;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      res = await fetchAuth('/auth/me', {
+        method: 'GET',
+        headers: storedToken ? { Authorization: `Bearer ${storedToken}` } : {},
+        credentials: 'include',
+      }, { fallbackToOmitCredentials: Boolean(storedToken) });
+      networkError = false;
+    } catch {
+      res = null;
+      networkError = true;
+    }
     if (!isCurrent()) return currentState;
-    if (res.ok) {
+    const transient = networkError || (res !== null && TRANSIENT_AUTH_STATUSES.has(res.status));
+    if (!transient || attempt >= maxRetries) break;
+    await waitRetryDelay(AUTH_ME_RETRY_DELAYS_MS[attempt]);
+    if (!isCurrent()) return currentState;
+  }
+
+  try {
+    if (res && res.ok) {
       const data = await readJsonResponse(res);
       if (!isCurrent()) return currentState;
+      lastVerifiedBase = base;
       currentState = { user: normalizeAuthUser(data.user && data.company && !data.user.company ? { ...data.user, company: data.company } : data.user), isLoading: false, isAuthenticated: true };
       if(currentState.user)storeLogoutCapability(base,data.logoutTicket,currentState.user.id);
       cacheAuthUser(currentState.user);
-    } else if (canRenderFromCachedUser && keepCachedAuthOnRefreshFailure(res.status)) {
-      currentState = { ...currentState, isLoading: false, isAuthenticated: true };
+    } else if (res && !networkError) {
+      if (canRenderFromCachedUser && keepCachedAuthOnRefreshFailure(res.status)) {
+        currentState = { ...currentState, isLoading: false, isAuthenticated: true };
+      } else {
+        currentState = { user: null, isLoading: false, isAuthenticated: false };
+        cacheAuthUser(null);
+        // 服务端确切判定 401 时同时清除过期 token，消除 bambook_auth_token 与 bambook_auth_user 的双份状态撕裂。
+        if (res.status === 401) {
+          lastVerifiedBase = null;
+          clearStoredAuthToken();
+          clearCookieRenewState(base);
+        }
+      }
     } else {
-      currentState = { user: null, isLoading: false, isAuthenticated: false };
-      cacheAuthUser(null);
+      currentState = canRenderFromCachedUser
+        ? { ...currentState, isLoading: false, isAuthenticated: true }
+        : { user: null, isLoading: false, isAuthenticated: false };
+      if (!canRenderFromCachedUser) cacheAuthUser(null);
     }
   } catch {
     if (!isCurrent()) return currentState;
@@ -373,6 +483,7 @@ function storeAuthToken(token: string, remember: boolean): void {
 
 export async function login(identifier: string, password: string, companyId?: string, entry: 'company' | 'platform' = 'company', remember = true): Promise<AuthUser> {
   const epoch = ++authMutationEpoch;
+  wakeRetryWaiters();
   const base = getAuthApiBase();
   const initialToken = getStoredAuthToken();
   const isCurrent = () => epoch === authMutationEpoch && base === getAuthApiBase() && initialToken === getStoredAuthToken();
@@ -410,6 +521,8 @@ export async function login(identifier: string, password: string, companyId?: st
   if (data.token) storeAuthToken(data.token, remember);
   const user = normalizeAuthUser(data.user);
   if(user)storeLogoutCapability(base,data.logoutTicket,user.id);
+  lastVerifiedBase = base;
+  recordCookieRenewedAt(base, Date.now());
   currentState = { user, isLoading: false, isAuthenticated: true };
   cacheAuthUser(user);
   notify();
@@ -428,9 +541,11 @@ export async function devLoginAs(token: string, user: AuthUser): Promise<AuthUse
 /** 换用服务端刚签发的会话（开发面板切换账号、平台切换管理公司）。 */
 export async function adoptIssuedSession(token: string, user: AuthUser,logoutTicket?:string): Promise<AuthUser> {
   authMutationEpoch += 1;
-  markSignedOut(getAuthApiBase());
-  clearActiveLogoutCapability(getAuthApiBase());
-  storeLogoutCapability(getAuthApiBase(),logoutTicket,user.id);
+  wakeRetryWaiters();
+  const base = getAuthApiBase();
+  markSignedOut(base);
+  clearActiveLogoutCapability(base);
+  storeLogoutCapability(base,logoutTicket,user.id);
   if (token) {
     localStorage.setItem(AUTH_TOKEN_KEY, token);
     sessionStorage.setItem(AUTH_TOKEN_KEY, token);
@@ -439,6 +554,8 @@ export async function adoptIssuedSession(token: string, user: AuthUser,logoutTic
   if (!normalized) {
     throw new Error('缺少有效用户，无法进入');
   }
+  lastVerifiedBase = base;
+  recordCookieRenewedAt(base, Date.now());
   currentState = { user: normalized, isLoading: false, isAuthenticated: true };
   cacheAuthUser(normalized);
   notify();
@@ -471,9 +588,12 @@ type LogoutRequest={base:string;headers:Record<string,string>;capability?:Logout
 const unconfirmedLogouts=new Map<string,LogoutRequest>();
 function forgetLocalSession(pending=false):void{
   authMutationEpoch += 1;
-  markSignedOut(getAuthApiBase(),pending?'pending':'confirmed');
-  try{localStorage.removeItem(AUTH_TOKEN_KEY);}catch{/* Browser storage may be restricted. */}
-  try{sessionStorage.removeItem(AUTH_TOKEN_KEY);}catch{/* The in-memory identity must still be cleared. */}
+  wakeRetryWaiters();
+  const base = getAuthApiBase();
+  lastVerifiedBase = null;
+  markSignedOut(base,pending?'pending':'confirmed');
+  clearStoredAuthToken();
+  clearCookieRenewState(base);
   cacheAuthUser(null);
   currentState = { user: null, isLoading: false, isAuthenticated: false };
   notify();
@@ -525,6 +645,7 @@ export async function changePassword(currentPassword: string, newPassword: strin
   // 服务器改密后让其他设备的旧会话失效，并为当前设备换发新令牌：沿用原来的存放位置（“保持登录”与否不变）。
   if (typeof data.token === 'string' && data.token) {
     authMutationEpoch += 1;
+    wakeRetryWaiters();
     storeAuthToken(data.token, tokenIsRemembered());
     if(currentState.user)storeLogoutCapability(getAuthApiBase(),data.logoutTicket,currentState.user.id);
   }
@@ -543,6 +664,7 @@ export async function changeEmail(currentPassword: string, newEmail: string, cod
   }
   if (typeof data.token === 'string' && data.token) {
     authMutationEpoch += 1;
+    wakeRetryWaiters();
     storeAuthToken(data.token, tokenIsRemembered());
     if (currentState.user) storeLogoutCapability(getAuthApiBase(), data.logoutTicket, currentState.user.id);
   }
@@ -552,7 +674,7 @@ export async function changeEmail(currentPassword: string, newEmail: string, cod
 function tokenIsRemembered(): boolean {
   try { return !!localStorage.getItem(AUTH_TOKEN_KEY); } catch { return false; }
 }
-function tokenClaims(token: string): { iat?: number; exp?: number } | null {
+function tokenClaims(token: string): { iat?: number; exp?: number; remember?: boolean } | null {
   try {
     const part = token.split('.')[1]; if (!part) return null;
     const value = JSON.parse(atob(part.replace(/-/g, '+').replace(/_/g, '/')));
@@ -561,23 +683,61 @@ function tokenClaims(token: string): { iat?: number; exp?: number } | null {
 }
 let renewal: Promise<boolean> | null = null;
 /**
- * 使用中滑动续期：令牌已用过约一天（或会话令牌用过一半）时向服务端换发，最多每次请求一个。
- * 服务端重新核验账号状态与凭据代次，续期不能复活已停用 / 改密 / 重置后的旧令牌；被拒时按会话失效处理。
+ * 使用中滑动续期：
+ * - 本地持有 JWT 时：令牌已用过约一天（或会话令牌用过一半）时向服务端换发；
+ * - 纯 HttpOnly Cookie 会话（无本地 token）时：按周期（默认 6 小时，失败冷却 5 分钟）调用 /auth/refresh 续签 Cookie；
+ * 最多同时执行一个请求。服务端重新核验账号状态与凭据代次，被拒（401）时按会话失效处理并清理本地状态。
  * 换发只替换同一会话的令牌，不改变当前账号与权限，因此页面状态保持不变。
  */
 export function renewSessionIfDue(): Promise<boolean> {
   if (renewal) return renewal;
-  const token = getStoredAuthToken(), claims = token ? tokenClaims(token) : null;
-  if (!currentState.isAuthenticated || !claims || typeof claims.iat !== 'number' || typeof claims.exp !== 'number') return Promise.resolve(false);
-  const now = Date.now() / 1000, lifetime = claims.exp - claims.iat;
-  if (now - claims.iat < Math.min(24 * 3600, lifetime / 2)) return Promise.resolve(false);
-  const epoch = authMutationEpoch, base = getAuthApiBase(), remember = tokenIsRemembered();
+  if (!currentState.isAuthenticated) return Promise.resolve(false);
+  const token = getStoredAuthToken();
+  const epoch = authMutationEpoch, base = getAuthApiBase();
+  if (token) {
+    const claims = tokenClaims(token);
+    if (!claims || typeof claims.iat !== 'number' || typeof claims.exp !== 'number') return Promise.resolve(false);
+    const now = Date.now() / 1000, lifetime = claims.exp - claims.iat;
+    if (now - claims.iat < Math.min(24 * 3600, lifetime / 2)) return Promise.resolve(false);
+    const remember = tokenIsRemembered();
+    renewal = (async () => {
+      try {
+        const res = await fetchAuth('/auth/refresh', { method: 'POST', headers: { Authorization: `Bearer ${token}` }, credentials: 'include' }, { fallbackToOmitCredentials: true });
+        if (epoch !== authMutationEpoch || base !== getAuthApiBase() || token !== getStoredAuthToken()) return false;
+        const data = await readJsonResponse(res).catch(() => ({}));
+        if (res.ok && typeof data.token === 'string' && data.token) {
+          storeAuthToken(data.token, remember);
+          recordCookieRenewedAt(base, Date.now());
+          if (currentState.user) storeLogoutCapability(base, data.logoutTicket, currentState.user.id);
+          return true;
+        }
+        if (res.status === 401) await checkAuth();
+        return false;
+      } catch { return false; }
+      finally { renewal = null; }
+    })();
+    return renewal;
+  }
+
+  // 纯 HttpOnly Cookie 会话：无本地 token 时仍须定期滑动续签，且带节流冷却防止 focus 并发风暴。
+  const nowMs = Date.now();
+  const lastRenewed = readCookieRenewedAt(base);
+  if (lastRenewed > 0 && nowMs - lastRenewed < COOKIE_RENEW_INTERVAL_MS) return Promise.resolve(false);
+  if (lastCookieRenewBase === base && lastCookieRenewAttemptAt > 0 && nowMs - lastCookieRenewAttemptAt < COOKIE_RENEW_RETRY_COOLDOWN_MS) {
+    return Promise.resolve(false);
+  }
+  lastCookieRenewBase = base;
+  lastCookieRenewAttemptAt = nowMs;
   renewal = (async () => {
     try {
-      const res = await fetchAuth('/auth/refresh', { method: 'POST', headers: { Authorization: `Bearer ${token}` }, credentials: 'include' }, { fallbackToOmitCredentials: true });
-      if (epoch !== authMutationEpoch || base !== getAuthApiBase() || token !== getStoredAuthToken()) return false;
+      const res = await fetchAuth('/auth/refresh', { method: 'POST', credentials: 'include' }, { fallbackToOmitCredentials: false });
+      if (epoch !== authMutationEpoch || base !== getAuthApiBase() || getStoredAuthToken() !== '') return false;
       const data = await readJsonResponse(res).catch(() => ({}));
-      if (res.ok && typeof data.token === 'string' && data.token) { storeAuthToken(data.token, remember);if(currentState.user)storeLogoutCapability(base,data.logoutTicket,currentState.user.id); return true; }
+      if (res.ok) {
+        recordCookieRenewedAt(base, Date.now());
+        if (currentState.user) storeLogoutCapability(base, data.logoutTicket, currentState.user.id);
+        return true;
+      }
       if (res.status === 401) await checkAuth();
       return false;
     } catch { return false; }
@@ -589,6 +749,7 @@ export function renewSessionIfDue(): Promise<boolean> {
 /** 退出所有设备：服务器使此前签发的全部令牌失效（含当前会话），随后需重新登录。 */
 export async function logoutAllSessions(): Promise<void> {
   const epoch=++authMutationEpoch,token=getStoredAuthToken(),base=getAuthApiBase(),userId=currentState.user?.id;
+  wakeRetryWaiters();
   const res = await fetchAuth('/auth/logout-all', {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),

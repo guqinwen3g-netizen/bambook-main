@@ -9,6 +9,7 @@ import { mistApiRequest, useMistWorkspace, type MistWorkspaceContext } from '../
 import { useOptionalMistSession } from '../../runtime/auth';
 import type { XiaozhuConversation } from '../../runtime/xiaozhuCowork';
 import { BatchProposalConfirmDialog, isBatchConfirmableDraftProposal } from '../AgentProposalDialog';
+import { formatProposalDisplay } from '../../runtime/agentProposalDisplay';
 
 export type AutomationRule = { id: string; name: string; trigger: 'new_mail' | 'new_receipt' | 'due_soon' | 'daily'; time: string; instructions: string; enabled: boolean; version: number; runs: Array<{ at: string; taskId: string; detail: string }>; halted?: { message: string } };
 export const TRIGGER_LABEL: Record<AutomationRule['trigger'], string> = { new_mail: '收到新邮件', new_receipt: '收到新到账', due_soon: '订单交期临近', daily: '每天定时' };
@@ -166,9 +167,10 @@ export function XiaozhuProposalList({
         {proposals.map(p => {
           const risk = agentProposalRisk(p, state);
           const canBatch = eligibleIds.has(p.id);
+          const display = formatProposalDisplay(p, state);
           const itemButton = (
             <button type="button" key={!batchEnabled ? p.id : undefined} className="mist-xz-item" style={batchEnabled ? { flex: 1 } : undefined} onClick={() => onOpen(p.id)}>
-              <span className="mist-xz-item-t">{p.summary[0] ?? p.command.type}</span>
+              <span className="mist-xz-item-t">{display.title}</span>
               <Pill tone={RISK_TONE[risk]}>{uiText(AGENT_RISK_LABEL[risk])}</Pill>
             </button>
           );
@@ -179,7 +181,7 @@ export function XiaozhuProposalList({
                 checked={canBatch && selectedSet.has(p.id)}
                 disabled={!canBatch}
                 onChange={checked => canBatch && toggleOne(p.id, checked)}
-                label={<span className="mist-sr-only">{canBatch ? ui`选择 ${p.summary[0] ?? p.command.type}` : ui`不可批量确认 ${p.summary[0] ?? p.command.type}`}</span>}
+                label={<span className="mist-sr-only">{canBatch ? ui`选择 ${display.title}` : ui`不可批量确认 ${display.title}`}</span>}
               />
               {itemButton}
             </div>
@@ -190,6 +192,7 @@ export function XiaozhuProposalList({
         <BatchProposalConfirmDialog
           open={batchOpen}
           proposals={selectedProposals}
+          state={state}
           busy={!!workspace?.saving || !!workspace?.pending}
           onClose={() => setBatchOpen(false)}
           run={run}

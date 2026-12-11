@@ -920,3 +920,28 @@ it('renders orderDate, multi-due summary, per-line due/note and supports editing
  expect(store.state!.orderLines[0]).toMatchObject({ due: '2026-10-01', note: '客户行号 #1 · 改走空运' });
  expect(getByText(host, '交期', { selector: 'small' }).parentElement?.textContent).toContain('2026-10-01 ~ 2026-11-15');
 });
+
+it('applies whitespace-nowrap to KPI money, currency, orderDate and due date values to prevent mid-token line breaks', () => {
+  const state = store.state!;
+  state.orders[0].orderDate = '2026-07-15';
+  state.orders[0].due = '2026-09-14';
+  render();
+
+  const amountBig = getByText(host, '订单金额', { selector: 'small' }).parentElement!.querySelector('.mist-sumbar-big')!;
+  const amountSpan = amountBig.querySelector('.whitespace-nowrap') as HTMLElement | null;
+  expect(amountSpan).not.toBeNull();
+  expect(amountSpan!.style.whiteSpace).toBe('nowrap');
+  expect(amountSpan!.textContent).toContain('USD');
+
+  const orderDateBig = getByText(host, '下单日期', { selector: 'small' }).parentElement!.querySelector('.mist-sumbar-big')!;
+  const orderDateSpan = orderDateBig.querySelector('.whitespace-nowrap') as HTMLElement | null;
+  expect(orderDateSpan).not.toBeNull();
+  expect(orderDateSpan!.style.whiteSpace).toBe('nowrap');
+  expect(orderDateSpan!.textContent).toBe('2026-07-15');
+
+  const dueBig = getByText(host, '交期', { selector: 'small' }).parentElement!.querySelector('.mist-sumbar-big')!;
+  const dueSpan = dueBig.querySelector('.whitespace-nowrap') as HTMLElement | null;
+  expect(dueSpan).not.toBeNull();
+  expect(dueSpan!.style.whiteSpace).toBe('nowrap');
+  expect(dueSpan!.textContent).toBe('2026-09-14');
+});

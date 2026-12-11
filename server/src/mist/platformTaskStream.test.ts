@@ -32,4 +32,28 @@ describe('createFinishResultStreamer', () => {
     streamer.push('{"name":"bambook_task","arguments":{"result":"草稿","action":"question"}}');
     expect(discarded).toBe(true);
   });
+
+  it('discards immediately on batch calls payload and supports plan array in verifyFinal', () => {
+    const chunks: string[] = [];
+    let discarded = false;
+    const streamer = createFinishResultStreamer(
+      chunk => chunks.push(chunk),
+      () => { discarded = true; },
+    );
+
+    streamer.push('{"calls":[{"name":"bambook_query","arguments":{"type":"customer"}},{"name":"bambook_query","arguments":{"type":"supplier"}}]}');
+    expect(discarded).toBe(true);
+    expect(chunks).toEqual([]);
+
+    const finishChunks: string[] = [];
+    let finishDiscarded = false;
+    const okStreamer = createFinishResultStreamer(
+      chunk => finishChunks.push(chunk),
+      () => { finishDiscarded = true; },
+    );
+    okStreamer.push('{"name":"bambook_task","arguments":{"action":"finish","outcome":"succeeded","result":"完成"}}');
+    okStreamer.verifyFinal([{ name: 'bambook_task', arguments: { action: 'finish', outcome: 'succeeded' } }]);
+    expect(finishDiscarded).toBe(false);
+    expect(finishChunks.join('')).toBe('完成');
+  });
 });

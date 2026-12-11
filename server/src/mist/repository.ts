@@ -43,7 +43,7 @@ import { exportRebateExtraPermissions } from '../shared/mistExportRebate';
 import { MIST_LOCAL_PROFILES, mistLocalPublicUser } from './local';
 import { applyCompanyRoster, canMaintainCompany, companyDataScope, companyTeamIds, companyLibrary, companyRoster, companyRow, companySlug, companyTeams, localMode, singleLibrary } from './companyLibrary';
 import { isAgentActor, type AgentActor } from './agentDelegation';
-import { TASK_HASH, TASK_PREFIX, assertHumanTaskProposal, assertTaskControl, assertTaskLease, assertTaskAuthority, assertTaskViewAuthority, acknowledgePlatformStep, advanceTaskSources, answerTaskQuestion, askTaskQuestion, changeTask, checkpointTask, claimTask, deferPlatformJob, duePlatformTasks, createTask, finishTask, finishTaskSession, heartbeatTask, issueTaskControl, listTasks, parseTaskHistoryIds, readTaskRecord, reserveTaskStep, resolveTaskControl, resolveTaskCredential, releasePlatformTask, savePlatformPlan, saveTaskSources, settleTaskProposal, taskFromCreationReceipt, taskHistory, taskRecord, taskView, waitTaskForProposal, type MakeTaskCredential, type MakeTaskControl, type TaskConversationHistory, type TaskRecord, type PlatformTaskJob, type PlatformTaskReleaseIssue } from './agentTasks';
+import { TASK_HASH, TASK_PREFIX, assertHumanTaskProposal, assertTaskControl, assertTaskLease, assertTaskAuthority, assertTaskViewAuthority, acknowledgePlatformStep, acknowledgePlatformStepBatch, advanceTaskSources, answerTaskQuestion, askTaskQuestion, changeTask, checkpointTask, claimTask, deferPlatformJob, duePlatformTasks, createTask, finishTask, finishTaskSession, heartbeatTask, issueTaskControl, listTasks, parkTaskForPendingProposals, parseTaskHistoryIds, readTaskRecord, reserveTaskStep, resolveTaskControl, resolveTaskCredential, releasePlatformTask, savePlatformPlan, savePlatformPlanBatch, saveTaskSources, settleTaskProposal, taskFromCreationReceipt, taskHistory, taskRecord, taskView, waitTaskForProposal, type MakeTaskCredential, type MakeTaskControl, type TaskConversationHistory, type TaskRecord, type PlatformTaskJob, type PlatformTaskReleaseIssue } from './agentTasks';
 import { collectTaskSources, knownCommandSourcesVisible, taskScopeHash, taskSourcesVisible } from './agentTaskVisibility';
 import { taskIntentRefsVisible, validateTaskIntentRefs } from './agentTaskIntentRefs';
 import {taskNotice,taskNoticeCandidates} from './agentTaskAttention';
@@ -52,7 +52,7 @@ import type {AgentTaskActivity,PersonalTaskAccess} from '../shared/mistAgentTask
 import {markTaskNoticeRead,waitTaskUntil,platformTaskUsage,agentDailyUsage,assertDailyRoom} from './agentTasks';
 import {assertTaskBusinessRead,checkTaskCondition,type PlatformTaskScanCursor} from './agentTasks';
 import {prepareTaskCondition,taskConditionChanged} from './agentTaskConditions';
-import type {PlatformTaskContext,PlatformTaskPlan} from './platformTaskPlan';
+import {BATCHABLE_SAFE_DRAFT_COMMANDS,PLATFORM_TASK_DRAFT_BATCH_LIMIT,type PlatformTaskContext,type PlatformTaskPlan} from './platformTaskPlan';
 import {assertConnection,listConnections,getConnection,createConnection,changeConnection,type MakeAgentLease} from './agentConnections';
 import {ensurePersonalIdentity,personalIdentityId,assertPersonalVoiceAvailable,assertServiceLease,listIdentities,createIdentity,configureIdentity,issueServiceKey,revokeServiceKey,resolveServiceCredential,identityRecord,identityHistory,serviceActorFromIdentity,serviceCanManage,type MakeServiceCredential} from './agentIdentities';
 import { assertReceivingLease, receivingRecord, receivingView, setReceiving, claimReceiving, finishReceiving, blockReceiving, invalidateReceiving, dueReceiving, RECEIVE_LEASE_MS, RECEIVE_INTERVAL_MS, type MailSyncActor, type MailSyncLease, type ReceivingJob, receiveSource } from './mail/receiverRegistry';
@@ -357,13 +357,18 @@ export class MistRepository {
   }
   async platformTaskContext(prior:AgentActor):Promise<PlatformTaskContext>{
     if(prior.agentExecutor!=='platform'||!prior.agentTaskLease)fail('FORBIDDEN','请使用平台任务执行器',403);
-    return this.transact(async db=>{const{actor,row}=await this.own(db,prior,prior.agentTaskLease!.workspaceId,'ai:chat'),c=(await taskRecord(db,row.id,prior.agentTaskLease!.taskId)).value;const visible=(await this.preparedView(db,row,actor)).state;
+    return this.transact(async db=>{const{actor,row}=await this.own(db,prior,prior.agentTaskLease!.workspaceId,'ai:chat'),c=(await taskRecord(db,row.id,prior.agentTaskLease!.taskId)).value;
       const task=taskView(c,actor,Date.now());
       if(c.conversationHistory){
         const history=await Promise.all(c.conversationHistory.taskIds.map(async id=>(await taskRecord(db,row.id,id)).value));
         task.instructions=composeTaskInstructions(history,task.instructions);
       }
-      return{task,locale:c.locale??'zh-CN',businessAt:this.context(actor,row.state).now,hasTaskHistory:!!c.conversationHistory?.taskIds.length,requiresRead:platformTaskRequiresRead(c),...(c.platform?.requiresReadBeforeWrite?{requiresReadBeforeWrite:true}:{}),steps:structuredClone(c.platform?.steps??[]),decisions:(visible.agentProposals??[]).filter(p=>p.taskId===c.id&&p.ownerId===actor.userId).map(p=>({id:p.id,state:p.state,...(p.note?{note:p.note}:{}),...(p.produced?{produced:{fileId:p.produced.fileId,fileName:p.produced.fileName}}:{})}))};});
+      const proposalAccess=TASK_PROPOSAL_ACCESS.get(row);
+      const decisions=(row.state.agentProposals??[]).filter(p=>p.taskId===c.id&&p.ownerId===actor.userId).map(p=>{
+        const readable=this.proposalReadable(row,actor,p.command)&&proposalAccess?.get(p.id)?.visible===true;
+        return{id:p.id,state:p.state,...(readable&&p.note?{note:p.note}:{}),...(readable&&p.produced?{produced:{fileId:p.produced.fileId,fileName:p.produced.fileName}}:{})};
+      });
+      return{task,locale:c.locale??'zh-CN',businessAt:this.context(actor,row.state).now,hasTaskHistory:!!c.conversationHistory?.taskIds.length,requiresRead:platformTaskRequiresRead(c),...(c.platform?.requiresReadBeforeWrite?{requiresReadBeforeWrite:true}:{}),steps:structuredClone(c.platform?.steps??[]),decisions};});
   }
   async platformTaskReadRequirements(prior:AgentActor){
     const lease=prior.agentTaskLease;
@@ -385,7 +390,10 @@ export class MistRepository {
     return this.connectionTransaction(async db=>{const{actor}=await this.own(db,prior,prior.agentTaskLease!.workspaceId,'ai:chat'),c=(await taskRecord(db,prior.agentTaskLease!.workspaceId,prior.agentTaskLease!.taskId)).value;return heartbeatTask(db,actor,prior.agentTaskLease!,c.lease!.sequence+1,Date.now());});
   }
   async savePlatformTaskPlan(prior:AgentActor,plan:PlatformTaskPlan){return this.connectionTransaction(async db=>{const{actor}=await this.own(db,prior,prior.agentTaskLease!.workspaceId,'ai:chat');return savePlatformPlan(db,{...prior,...actor},prior.agentTaskLease!,plan,Date.now());});}
+  async savePlatformTaskPlanBatch(prior:AgentActor,plans:PlatformTaskPlan[]){return this.connectionTransaction(async db=>{const{actor}=await this.own(db,prior,prior.agentTaskLease!.workspaceId,'ai:chat');return savePlatformPlanBatch(db,{...prior,...actor},prior.agentTaskLease!,plans,Date.now());});}
   async acknowledgePlatformTaskStep(prior:AgentActor,id:string,result:unknown){return this.connectionTransaction(async db=>{const{actor}=await this.own(db,prior,prior.agentTaskLease!.workspaceId,'ai:chat');return acknowledgePlatformStep(db,{...prior,...actor},prior.agentTaskLease!,id,result,Date.now());});}
+  async acknowledgePlatformTaskStepBatch(prior:AgentActor,entries:Array<{id:string;result:unknown}>){return this.connectionTransaction(async db=>{const{actor}=await this.own(db,prior,prior.agentTaskLease!.workspaceId,'ai:chat');return acknowledgePlatformStepBatch(db,{...prior,...actor},prior.agentTaskLease!,entries,Date.now());});}
+  async parkPlatformTaskForProposals(prior:AgentActor,requestId:string,summary?:unknown){return this.connectionTransaction(async db=>{const{actor}=await this.own(db,prior,prior.agentTaskLease!.workspaceId,'ai:chat');return parkTaskForPendingProposals(db,{...prior,...actor},prior.agentTaskLease!,requestId,summary,Date.now());});}
   /** 执行器每次调用模型前核对今日用量；超出时返回 false，由执行器暂停任务。 */
   async platformTaskDailyRoom(prior:AgentActor):Promise<boolean>{if(prior.agentExecutor!=='platform'||!prior.agentTaskLease)fail('FORBIDDEN','请使用平台任务执行器',403);return this.connectionTransaction(async db=>{const{actor}=await this.own(db,prior,prior.agentTaskLease!.workspaceId);try{assertDailyRoom(await agentDailyUsage(db,prior.agentTaskLease!.workspaceId,actor.userId,Date.now()),false);return true;}catch(e:any){if(e?.code==='AGENT_DAILY_LIMIT')return false;throw e;}});}
   async releasePlatformTask(prior:AgentActor,issue?:PlatformTaskReleaseIssue){return this.connectionTransaction(async db=>{const{actor}=await this.own(db,prior,prior.agentTaskLease!.workspaceId);return releasePlatformTask(db,{...prior,...actor},prior.agentTaskLease!,issue,Date.now());});}
@@ -1764,7 +1772,10 @@ export class MistRepository {
           markAgentProposalConfirmed(applied.state, confirmProposalId, command, actor.userId, context.now, applied.result);
           const decided=applied.state.agentProposals?.find(p=>p.id===confirmProposalId);if(decided)decided.risk=executedProposalRisk;
         }
-        if(isAgentActor(prior)&&prior.agentTaskLease&&command.type==='agent.proposal.create')await waitTaskForProposal(db,actor,prior.agentTaskLease,String(applied.result.id),input.requestId,Date.now());
+        if(isAgentActor(prior)&&prior.agentTaskLease&&command.type==='agent.proposal.create'){
+          const proposedType=String((command.payload as {command?:{type?:unknown}}|undefined)?.command?.type??'');
+          await waitTaskForProposal(db,actor,prior.agentTaskLease,String(applied.result.id),input.requestId,Date.now(),{keepRunning:prior.agentExecutor==='platform'&&prior.agentTaskLease.draftBatchContinue===true,commandType:proposedType});
+        }
         const rejectedTaskProposal=command.type==='agent.proposal.reject'?row.state.agentProposals?.find(p=>p.id===command.payload.id):undefined;
         if(humanTaskProposal?.taskId)platformTaskQueued=await settleTaskProposal(db,actor,workspaceId,humanTaskProposal.taskId,humanTaskProposal.id,input.requestId,'confirmed',Date.now());
         if(rejectedTaskProposal?.taskId)try{platformTaskQueued=await settleTaskProposal(db,actor,workspaceId,rejectedTaskProposal.taskId,rejectedTaskProposal.id,input.requestId,'rejected',Date.now());}catch(e){if(!(e instanceof MistApiError)||e.code!=='NOT_FOUND')throw e;}
@@ -1826,7 +1837,13 @@ export class MistRepository {
         await this.authorizeCompoundCommand(db, prior, input.command);
         for(const scope of customerPermissions)await this.authorize(db,prior,scope);
         if(isAgentActor(prior)&&prior.agentTaskLease){
-          if(command.type==='agent.proposal.create'){const c=(await taskRecord(db,workspaceId,prior.agentTaskLease.taskId)).value;await assertTaskAuthority(db,actor,c,Date.now());if(!c.automationId&&(c.state!=='waiting_human'||!c.waitingProposalIds.includes(String(applied.result.id))))fail('AGENT_TASK_LEASE_INVALID','任务已停止',401);}
+          if(command.type==='agent.proposal.create'){
+            const c=(await taskRecord(db,workspaceId,prior.agentTaskLease.taskId)).value;
+            await assertTaskAuthority(db,actor,c,Date.now());
+            const proposedType=String((command.payload as {command?:{type?:unknown}}|undefined)?.command?.type??'');
+            const continuingDraftBatch=prior.agentExecutor==='platform'&&prior.agentTaskLease.draftBatchContinue===true&&BATCHABLE_SAFE_DRAFT_COMMANDS.has(proposedType)&&c.state==='running'&&c.waitingProposalIds.length<PLATFORM_TASK_DRAFT_BATCH_LIMIT;
+            if(!c.automationId&&((!continuingDraftBatch&&c.state!=='waiting_human')||!c.waitingProposalIds.includes(String(applied.result.id))))fail('AGENT_TASK_LEASE_INVALID','任务已停止',401);
+          }
           else await assertTaskLease(db,await this.taskValidationActor(db,prior,actor),prior.agentTaskLease,Date.now());
         }
         await this.prepareTaskProposalAccess(db,saved,actor);

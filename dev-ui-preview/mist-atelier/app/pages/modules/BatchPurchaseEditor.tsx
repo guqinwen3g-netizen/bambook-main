@@ -281,11 +281,20 @@ export function BatchPurchaseEditor({
         <div className="mist-col" style={{ gap: 2 }}>
           <Mono>{row.orderCode}</Mono>
           <small className="mist-muted">{row.style || row.name}</small>
-          {(row.lineDue || row.lineNote) && (
-            <small className="mist-muted" data-line-identity>
-              {[row.lineDue ? ui`交期 ${row.lineDue}` : '', row.lineNote ? (row.lineNote.length > 24 ? row.lineNote.slice(0, 24) + '…' : row.lineNote) : ''].filter(Boolean).join(' · ')}
-            </small>
-          )}
+          {(row.lineDue || row.lineNote) && (() => {
+            const cleanNote = row.lineNote.trim().replace(/^[\s·]+|[\s·]+$/g, '');
+            const identity = [row.lineDue ? ui`交期 ${row.lineDue}` : '', cleanNote].filter(Boolean).join(' · ');
+            return identity ? (
+              <small
+                className="mist-muted"
+                data-line-identity
+                title={identity}
+                style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}
+              >
+                {identity}
+              </small>
+            ) : null;
+          })()}
           {!isMaterialMode && row.purchasedQty > 0 && (
             <small className={row.remainingQty <= 0 ? 'mist-tone-warn' : 'mist-muted'}>
               {row.remainingQty <= 0 ? `已采满 ${row.purchasedQty}/${row.orderQty} ${row.unit}` : `已采 ${row.purchasedQty} · 剩 ${row.remainingQty} ${row.unit}`}
@@ -429,7 +438,7 @@ export function BatchPurchaseEditor({
               <Field label={uiText('主要交付地点')} required>
                 <PresetTextInput
                   ariaLabel="主要交付地点"
-                  presets={[...new Set([...(state.fulfillment.warehouses || []).filter(w => w.active).map(w => w.name), '直送加工厂', '工厂交货'])].map(v => ({ value: v, label: v }))}
+                  presets={[...new Set([...(state.fulfillment.warehouses || []).filter(w => w.active).map(w => w.name), '指定仓库', '直送加工厂', '工厂交货'])].map(v => ({ value: v, label: v }))}
                   value={destination}
                   onChange={setDestination}
                   placeholder="仓库或指定交货地点"
