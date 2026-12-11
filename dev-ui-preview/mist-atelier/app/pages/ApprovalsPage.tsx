@@ -254,7 +254,7 @@ export function ApprovalsPage() {
       referenceAccess={current?.developmentReferenceAccess}
       taskClosePlans={current?.developmentTaskClosePlans}
       commercialSampleLoanSources={current?.commercialSampleLoanSources}
-      canConfirmShippingBasis={session.hasPermission('products:write')}
+      canConfirmShippingBasis={Boolean(session.hasPermission?.('products:write'))}
       state={state}
       scopeKey={`${current?.id ?? ''}:${me}`}
       onRejection={workspace.dismissError}
