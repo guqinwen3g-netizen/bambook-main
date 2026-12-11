@@ -5,7 +5,7 @@ import {normalizeGarmentFulfillment,normalizeInternalSupply,assertInternalFabric
 /** Formal order approval and proposed commercial changes, independent of the Mist view layer. */
 import{stableJson}from'./stableJson';
 import{parseOrderMainApprovalSource,type OrderMainApprovalSource}from'./mistOrderApprovalSource';
-import {MistCommandError,mistOrderOwnerIds,lineAmount,mistMoneyMinor,isActiveMistInvoice,type MistContext,type MistState,type MistOrder,type MistOrderLine,type MistCommandResult} from './mistWorkspace';
+import {MistCommandError,mistOrderOwnerIds,lineAmount,mistMoneyMinor,isActiveMistInvoice,orderDueSummary,type MistContext,type MistState,type MistOrder,type MistOrderLine,type MistCommandResult} from './mistWorkspace';
 import {reviewDecision,type MistReviewTask} from './mistReview';
 import {ownerChangeText,resolveMember} from './mistAccounts';
 import {assertOrderLineSource,normalizeOrderLineSource} from './mistOrderSource';
@@ -41,16 +41,16 @@ export function missingOrderSubmissionFields(contract: OrderGovernanceInput, rep
  if(contract.kind==='external'&&!replacement&&(contract.paymentMethod||'TT')==='TT'&&contract.preShipmentPercent==null)missing.push('出运前累计收款比例');
  return missing;
 }
-export type OrderGovernanceLine=Pick<MistOrderLine,'id'|'name'|'nameEn'|'style'|'img'|'qty'|'unit'|'price'|'fulfillmentMode'|'cmtIncludedItems'> & {sourceProductId?:string;sourceDevId?:string;sourceVersionId?:string;breakdown?:OrderLineBreakdown;sampleGate?:OrderLineSampleGate};
-export type OrderGovernanceSnapshot={orderId:string;code:string;type:MistOrder['type'];customerId:string;customer:string;season:string;currency:string;due:string;contract:OrderGovernanceInput;lines:OrderGovernanceLine[]};
+export type OrderGovernanceLine=Pick<MistOrderLine,'id'|'name'|'nameEn'|'style'|'img'|'qty'|'unit'|'price'|'due'|'note'|'fulfillmentMode'|'cmtIncludedItems'> & {sourceProductId?:string;sourceDevId?:string;sourceVersionId?:string;breakdown?:OrderLineBreakdown;sampleGate?:OrderLineSampleGate};
+export type OrderGovernanceSnapshot={orderId:string;code:string;type:MistOrder['type'];customerId:string;customer:string;season:string;currency:string;due:string;orderDate?:string;contract:OrderGovernanceInput;lines:OrderGovernanceLine[]};
 export type OrderGovernanceRound={id:string;kind:'initial'|'change';status:'pending'|'approved'|'rejected';requesterId:string;reviewerIds:string[];approvalSource?:OrderMainApprovalSource;submittedAt:string;snapshot:OrderGovernanceSnapshot;reason:string;decidedBy?:string;decidedName?:string;decidedAt?:string;note?:string};
-export type OrderGovernanceProposal={contract:OrderGovernanceInput;orderPatch:{season:string;currency:string;due:string};lines:OrderGovernanceLine[];reason:string;status:'draft'|'pending'|'rejected'};
+export type OrderGovernanceProposal={contract:OrderGovernanceInput;orderPatch:{season:string;currency:string;due:string;orderDate?:string};lines:OrderGovernanceLine[];reason:string;status:'draft'|'pending'|'rejected'};
 /** BB-ORD-7：整单取消申请与终止记录（作废 / 已取消）。 */
 export type OrderCancellation={id:string;status:'pending'|'approved'|'rejected';reason:string;requesterId:string;requesterName:string;requestedAt:string;reviewerIds:string[];decidedBy?:string;decidedName?:string;decidedAt?:string;note?:string};
 export type OrderTermination={kind:'void'|'cancelled';reason:string;at:string;byId:string;byName:string};
 export type OrderGovernanceFields={contract:OrderGovernanceInput;status:'draft'|'pending'|'approved'|'rejected'|'void'|'cancelled';cancellation?:OrderCancellation;termination?:OrderTermination;rounds:OrderGovernanceRound[];effectiveVersion:number;approvedAt?:string;approvedBy?:string;approvedSnapshot?:OrderGovernanceSnapshot;changeDraft?:OrderGovernanceProposal};
 export type OrderGovernanceCommand=
- |{type:'order.governance.saveDraft';payload:{orderId:string;input:OrderGovernanceInput;orderPatch?:Partial<Pick<MistOrder,'season'|'currency'|'due'|'ownerId'>>;lines?:OrderGovernanceLine[];reason?:string}}
+ |{type:'order.governance.saveDraft';payload:{orderId:string;input:OrderGovernanceInput;orderPatch?:Partial<Pick<MistOrder,'season'|'currency'|'due'|'orderDate'|'ownerId'>>;lines?:OrderGovernanceLine[];reason?:string}}
  |{type:'order.governance.submit';payload:{orderId:string}}
  |{type:'order.governance.decide';payload:{id:string;decision:'approved'|'rejected';note:string}}
  |{type:'order.governance.discardChange';payload:{orderId:string}}
@@ -102,10 +102,25 @@ export function normalizeOrderLineNameEn(value:unknown):string|undefined{
  if(typeof value!=='string'||value.trim().length>200)fail('英文品名格式无效（最多200字）');
  return (value as string).trim()||undefined;
 }
-function snapshotLine(line:MistOrderLine):OrderGovernanceLine{const r=line as MistOrderLine&OrderGovernanceLine;return{id:r.id,name:r.name,...(r.nameEn?{nameEn:r.nameEn}:{}),style:r.style,img:r.img,qty:r.qty,unit:r.unit,price:r.price,...(r.fulfillmentMode!==undefined?{fulfillmentMode:r.fulfillmentMode}:{}),...(r.cmtIncludedItems!==undefined?{cmtIncludedItems:[...r.cmtIncludedItems]}:{}),...(r.sourceProductId?{sourceProductId:r.sourceProductId}:{}),...(r.sourceDevId?{sourceDevId:r.sourceDevId}:{}),...(r.sourceVersionId?{sourceVersionId:r.sourceVersionId}:{}),...(r.breakdown?{breakdown:structuredClone(r.breakdown)}:{}),...(r.sampleGate?{sampleGate:structuredClone(r.sampleGate)}:{})};}
+export function normalizeOptionalOrderDate(value:unknown,label:string):string|undefined{
+ if(value===undefined)return undefined;
+ if(typeof value!=='string')fail(label+'格式无效');
+ const s=value.trim();
+ if(!s)return undefined;
+ if(!/^\d{4}-\d{2}-\d{2}$/.test(s)||!Number.isFinite(Date.parse(s+'T00:00:00Z'))||!isCalendarDay(s))fail(label+'格式无效');
+ return s;
+}
+export function normalizeOrderLineNote(value:unknown):string|undefined{
+ if(value===undefined)return undefined;
+ if(typeof value!=='string')fail('条目备注格式无效');
+ const s=value.trim();
+ if(s.length>300)fail('条目备注最多 300 字');
+ return s||undefined;
+}
+function snapshotLine(line:MistOrderLine):OrderGovernanceLine{const r=line as MistOrderLine&OrderGovernanceLine;return{id:r.id,name:r.name,...(r.nameEn?{nameEn:r.nameEn}:{}),style:r.style,img:r.img,qty:r.qty,unit:r.unit,price:r.price,...(r.due?{due:r.due}:{}),...(r.note?{note:r.note}:{}),...(r.fulfillmentMode!==undefined?{fulfillmentMode:r.fulfillmentMode}:{}),...(r.cmtIncludedItems!==undefined?{cmtIncludedItems:[...r.cmtIncludedItems]}:{}),...(r.sourceProductId?{sourceProductId:r.sourceProductId}:{}),...(r.sourceDevId?{sourceDevId:r.sourceDevId}:{}),...(r.sourceVersionId?{sourceVersionId:r.sourceVersionId}:{}),...(r.breakdown?{breakdown:structuredClone(r.breakdown)}:{}),...(r.sampleGate?{sampleGate:structuredClone(r.sampleGate)}:{})};}
 function validateLines(root:MistState,order:GovernedOrder,lines:OrderGovernanceLine[]){
  if(!Array.isArray(lines)||!lines.length||lines.length>200)fail('至少需要一个订单条目');const seen=new Set<string>();
- return lines.map(input=>{const id=text(input.id,'条目ID',true,200);const {breakdown:_raw,...plain}=input,fromBreakdown=lineQuantityFromBreakdown(order.type,input,`条目「${typeof input.name==='string'?input.name:id}」`),line:OrderGovernanceLine=fromBreakdown.breakdown?{...plain,qty:fromBreakdown.qty!,breakdown:fromBreakdown.breakdown}:plain;if(seen.has(id))fail('条目ID重复');seen.add(id);const existing=root.orderLines.find(l=>l.id===id);if(existing&&existing.orderId!==order.id)fail('条目不属于当前订单');if(!Number.isFinite(line.qty)||line.qty<=0)fail('条目数量须为正数');if(!Number.isFinite(line.price)||line.price<0)fail('条目单价无效');lineAmount(line.qty,line.price);const sampleGate=normalizeOrderLineSampleGate(order.type,line.sampleGate);return{id,name:text(line.name,'品名',true),...(normalizeOrderLineNameEn(line.nameEn)?{nameEn:normalizeOrderLineNameEn(line.nameEn)}:{}),style:text(line.style,'款号',true),unit:text(line.unit,'单位',true,40),img:line.img,qty:line.qty,price:line.price,...(order.type==='garment'?normalizeGarmentFulfillment(line,false):{}),...(line.sourceProductId?{sourceProductId:line.sourceProductId}:{}),...(line.sourceDevId?{sourceDevId:line.sourceDevId}:{}),...(line.sourceVersionId?{sourceVersionId:line.sourceVersionId}:{}),...(line.breakdown?{breakdown:line.breakdown}:{}),...(sampleGate?{sampleGate}:{})};});
+ return lines.map(input=>{const id=text(input.id,'条目ID',true,200);const {breakdown:_raw,...plain}=input,fromBreakdown=lineQuantityFromBreakdown(order.type,input,`条目「${typeof input.name==='string'?input.name:id}」`),line:OrderGovernanceLine=fromBreakdown.breakdown?{...plain,qty:fromBreakdown.qty!,breakdown:fromBreakdown.breakdown}:plain;if(seen.has(id))fail('条目ID重复');seen.add(id);const existing=root.orderLines.find(l=>l.id===id);if(existing&&existing.orderId!==order.id)fail('条目不属于当前订单');if(!Number.isFinite(line.qty)||line.qty<=0)fail('条目数量须为正数');if(!Number.isFinite(line.price)||line.price<0)fail('条目单价无效');lineAmount(line.qty,line.price);const nameEn=normalizeOrderLineNameEn(line.nameEn),lineDue=normalizeOptionalOrderDate(line.due,'条目交期'),lineNote=normalizeOrderLineNote(line.note),sampleGate=normalizeOrderLineSampleGate(order.type,line.sampleGate);return{id,name:text(line.name,'品名',true),...(nameEn?{nameEn}:{}),style:text(line.style,'款号',true),unit:text(line.unit,'单位',true,40),img:line.img,qty:line.qty,price:line.price,...(lineDue?{due:lineDue}:{}),...(lineNote?{note:lineNote}:{}),...(order.type==='garment'?normalizeGarmentFulfillment(line,false):{}),...(line.sourceProductId?{sourceProductId:line.sourceProductId}:{}),...(line.sourceDevId?{sourceDevId:line.sourceDevId}:{}),...(line.sourceVersionId?{sourceVersionId:line.sourceVersionId}:{}),...(line.breakdown?{breakdown:line.breakdown}:{}),...(sampleGate?{sampleGate}:{})};});
 }
 /** A draft saved before closure is not permission to change the now-locked quantity when submitted or approved. */
 function assertClosureQuantities(root:MistState,orderId:string,lines:OrderGovernanceLine[]){
@@ -118,7 +133,7 @@ function checkLineSources(root:MistState,order:GovernedOrder,lines:OrderGovernan
   if(!existing||key(existing)!==key(source))assertOrderLineSource(root,{type:order.type,customerId:order.customerId,internal},source,line.name);
   return {...rest,...source};});
 }
-function snapshot(root:MistState,order:GovernedOrder,proposal?:OrderGovernanceProposal):OrderGovernanceSnapshot{return{orderId:order.id,code:order.code,type:order.type,customerId:order.customerId,customer:order.customer,season:proposal?.orderPatch.season??order.season,currency:proposal?.orderPatch.currency??order.currency,due:proposal?.orderPatch.due??order.due,contract:structuredClone(proposal?.contract||governance(order).contract),lines:structuredClone(proposal?.lines||root.orderLines.filter(l=>l.orderId===order.id).map(snapshotLine))};}
+function snapshot(root:MistState,order:GovernedOrder,proposal?:OrderGovernanceProposal):OrderGovernanceSnapshot{const orderDate=proposal?proposal.orderPatch.orderDate:order.orderDate;return{orderId:order.id,code:order.code,type:order.type,customerId:order.customerId,customer:order.customer,season:proposal?.orderPatch.season??order.season,currency:proposal?.orderPatch.currency??order.currency,due:proposal?.orderPatch.due??order.due,...(orderDate?{orderDate}:{}),contract:structuredClone(proposal?.contract||governance(order).contract),lines:structuredClone(proposal?.lines||root.orderLines.filter(l=>l.orderId===order.id).map(snapshotLine))};}
 /** The customer id is contractual identity; its display name remains frozen only for historical presentation. */
 function sameCommercialSnapshot(a:OrderGovernanceSnapshot,b:OrderGovernanceSnapshot){return stableJson({...a,customer:undefined})===stableJson({...b,customer:undefined});}
 function assertOrderPurposeChangeAllowed(root:MistState,order:GovernedOrder,contract:OrderGovernanceInput){
@@ -131,6 +146,8 @@ function validateSubmission(root:MistState,s:OrderGovernanceSnapshot,context:Mis
  if(s.type==='garment')s.lines.forEach(line=>normalizeGarmentFulfillment(line));
  const order=getOrder(root,s.orderId);assertReplacementOrder(root,order,s);assertOrderPurposeChangeAllowed(root,order,s.contract);normalizeInternalSupply(s.contract,order,context,false);assertInternalFabricOrderChange(root,order,s.lines,s.contract);
  idsExist(root,s.contract);if(!s.lines.length)fail('至少需要一个条目');date(s.due);currency(s.currency);
+ if(s.orderDate!==undefined)normalizeOptionalOrderDate(s.orderDate,'下单日期');
+ s.lines.forEach(line=>{if(line.due!==undefined)normalizeOptionalOrderDate(line.due,'条目交期');if(line.note!==undefined)normalizeOrderLineNote(line.note);});
  if(s.contract.kind==='external'&&(!s.customerId||!root.customers.some(c=>c.id===s.customerId)))fail('请选择实际客户');
  // 外部 T/T 订单的出运放行依赖出运前比例（0 有效），须在审批前确定，不能拖到出运时才被拦下。
  const missing=missingOrderSubmissionFields(s.contract,!!order.replacementSource,order.tradeScope);
@@ -139,14 +156,16 @@ function validateSubmission(root:MistState,s:OrderGovernanceSnapshot,context:Mis
 }
 function reviewers(context:MistContext,type:MistOrder['type']){const authority=context.authority as (MistContext['authority']&{orderReviewerIds?:Record<'garment'|'fabric',string[]>})|undefined;return [...new Set((authority?.orderReviewerIds?.[type]||[]).filter(id=>typeof id==='string'&&id.trim()))];}
 function applySnapshot(root:MistState,order:GovernedOrder,s:OrderGovernanceSnapshot){
- const prior=root.orderLines.filter(l=>l.orderId===order.id);root.orderLines=root.orderLines.filter(l=>l.orderId!==order.id).concat(s.lines.map(l=>{const next={...prior.find(p=>p.id===l.id),...l,orderId:order.id,made:prior.find(p=>p.id===l.id)?.made||0,qc:prior.find(p=>p.id===l.id)?.qc||0} as MistOrderLine&OrderGovernanceLine;if(!l.nameEn)delete next.nameEn;if(!l.breakdown)delete next.breakdown;if(!l.sampleGate)delete next.sampleGate;if(l.fulfillmentMode===undefined)delete next.fulfillmentMode;if(l.cmtIncludedItems===undefined)delete next.cmtIncludedItems;return next;}));
- order.season=s.season;order.currency=s.currency;order.due=s.due;order.lines=s.lines.length;order.qty=s.lines.reduce((sum,l)=>sum+l.qty,0);order.amount=s.lines.reduce((sum,l)=>sum+mistMoneyMinor(lineAmount(l.qty,l.price)),0)/100;
+ const prior=root.orderLines.filter(l=>l.orderId===order.id);root.orderLines=root.orderLines.filter(l=>l.orderId!==order.id).concat(s.lines.map(l=>{const next={...prior.find(p=>p.id===l.id),...l,orderId:order.id,made:prior.find(p=>p.id===l.id)?.made||0,qc:prior.find(p=>p.id===l.id)?.qc||0} as MistOrderLine&OrderGovernanceLine;if(!l.nameEn)delete next.nameEn;if(!l.due)delete next.due;if(!l.note)delete next.note;if(!l.breakdown)delete next.breakdown;if(!l.sampleGate)delete next.sampleGate;if(l.fulfillmentMode===undefined)delete next.fulfillmentMode;if(l.cmtIncludedItems===undefined)delete next.cmtIncludedItems;return next;}));
+ order.season=s.season;order.currency=s.currency;order.due=s.due;if(s.orderDate)order.orderDate=s.orderDate;else delete order.orderDate;order.lines=s.lines.length;order.qty=s.lines.reduce((sum,l)=>sum+l.qty,0);order.amount=s.lines.reduce((sum,l)=>sum+mistMoneyMinor(lineAmount(l.qty,l.price)),0)/100;
 }
 function event(root:MistState,c:MistContext,order:GovernedOrder,message:string){root.events.unshift({id:c.id(),entityType:'order',entityId:order.id,actor:c.actorName,at:c.now,text:message,fileIds:[]});}
 export function assertOrderApproved(root:MistState,orderId:string){const order=getOrder(root,orderId);assertOrderNotTerminated(order);if(order.governance?.status!=='approved'||!order.governance.approvedSnapshot)fail('订单主单尚未批准，不能进入采购或履约','PRECONDITION');if(!sameCommercialSnapshot(snapshot(root,order),order.governance.approvedSnapshot))fail('订单生效内容与批准快照不一致，不能进入履约','PRECONDITION');return order;}
 function reviewLine(snapshot:OrderGovernanceSnapshot,line:OrderGovernanceLine):string{
  const parts=[snapshot.contract.kind==='internal'&&!line.price?`${line.qty} ${line.unit} · 未定价`:`${line.qty} ${line.unit} × ${line.price} ${snapshot.currency}`];
  if(line.nameEn)parts.push('英文品名 '+line.nameEn);
+ if(line.due)parts.push('交期 '+line.due);
+ if(line.note)parts.push('备注 '+line.note);
  if(line.breakdown)parts.push(breakdownSummary(line.breakdown,line.unit));
  if(snapshot.type==='garment'){
   parts.push(line.fulfillmentMode?GARMENT_FULFILLMENT_LABELS[line.fulfillmentMode]:'履约模式未记录');
@@ -186,7 +205,8 @@ export function getOrderGovernanceReviews(root:MistState):MistReviewTask[]{
     ...(confirmationEmails.length?confirmationEmails.map((id,i)=>({label:confirmationEmails.length>1?`确认邮件 ${i+1}`:'确认邮件',value:confirmationEmailSummary(root,id)})):[]),
     ...(!replacement?[{label:internal?'内部预算':'合同金额',value:reviewAmount(snapshot)}]:[]),
     ...(internal?[{label:'交接约定',value:contract.paymentNote}]:replacement?[{label:'客户收款',value:'无需收款'}]:[{label:'付款',value:(contract.paymentMethod==='OTHER'?'其他':contract.paymentMethod)+' · '+contract.paymentNote},...(contract.paymentMethod==='TT'?[{label:'出运前累计收款',value:contract.preShipmentPercent==null?'待核对':contract.preShipmentPercent+'%'}]:[])]),
-    {label:'交期',value:snapshot.due},{label:internal?'交付方式 / 地点':'贸易条件',value:internal?[contract.incoterm,contract.deliveryPlace].filter(Boolean).join(' / '):contract.incoterm+' '+contract.deliveryPlace},{label:'溢短装',value:replacement?'按批准数量':toleranceText(contract)},...(snapshot.type==='garment'?[{label:'数量口径',value:contract.quantityBasis==='size'?'按尺码':contract.quantityBasis==='total'?'按总量':'待核对'},{label:'数量依据',value:contract.quantityBasisNote||'待核对'}]:[]),
+    ...(snapshot.orderDate?[{label:'下单日期',value:snapshot.orderDate}]:[]),
+    {label:'交期',value:orderDueSummary(snapshot,snapshot.lines)},{label:internal?'交付方式 / 地点':'贸易条件',value:internal?[contract.incoterm,contract.deliveryPlace].filter(Boolean).join(' / '):contract.incoterm+' '+contract.deliveryPlace},{label:'溢短装',value:replacement?'按批准数量':toleranceText(contract)},...(snapshot.type==='garment'?[{label:'数量口径',value:contract.quantityBasis==='size'?'按尺码':contract.quantityBasis==='total'?'按总量':'待核对'},{label:'数量依据',value:contract.quantityBasisNote||'待核对'}]:[]),
     ...(round.reason?[{label:'变更原因',value:round.reason}]:[]),...(round.kind==='change'&&round.status==='pending'?orderChangeImpactDetails(orderChangeImpact(root,order,snapshot.lines)):[]),
     ...snapshot.lines.map(line=>({label:line.style+' · '+line.name,value:reviewLine(snapshot,line)})),
    ]};
@@ -207,7 +227,8 @@ export function applyOrderGovernanceCommand(root:MistState,command:OrderGovernan
  const id=command.type==='order.governance.decide'?command.payload.id:command.payload.orderId,order=getOrder(root,id);if(!order.governance&&command.type==='order.governance.saveDraft')order.governance=createOrderGovernance(context);const g=governance(order);orderGovernancePermission(command);assertOrderWritable(order);
  if(command.type==='order.governance.saveDraft'){
   if(g.status==='pending'||g.changeDraft?.status==='pending')fail('审批中订单内容已锁定');const p=command.payload,contract=normalizeInternalSupply(normalize(p.input),{type:order.type,ownerId:p.orderPatch?.ownerId??order.ownerId},context);assertOrderPurposeChangeAllowed(root,order,contract);const existingEmailIds=new Set([...(g.contract.confirmationEmailIds||[]),...(g.changeDraft?.contract.confirmationEmailIds||[])]);idsExist(root,contract,context,existingEmailIds);
-  const orderPatch={season:p.orderPatch?.season===undefined?order.season:text(p.orderPatch.season,'季节'),currency:p.orderPatch?.currency===undefined?order.currency:currency(p.orderPatch.currency),due:p.orderPatch?.due===undefined?order.due:date(p.orderPatch.due)};
+  const nextOrderDate=p.orderPatch&&'orderDate' in p.orderPatch?normalizeOptionalOrderDate(p.orderPatch.orderDate,'下单日期'):order.orderDate;
+  const orderPatch={season:p.orderPatch?.season===undefined?order.season:text(p.orderPatch.season,'季节'),currency:p.orderPatch?.currency===undefined?order.currency:currency(p.orderPatch.currency),due:p.orderPatch?.due===undefined?order.due:date(p.orderPatch.due),...(nextOrderDate?{orderDate:nextOrderDate}:{})};
   const lines=checkLineSources(root,order,validateLines(root,order,p.lines||root.orderLines.filter(l=>l.orderId===id).map(snapshotLine)),contract.kind==='internal');
   assertReplacementOrder(root,order,{contract,lines,currency:orderPatch.currency});
   assertInternalFabricOrderChange(root,order,lines,contract);
@@ -217,7 +238,7 @@ export function applyOrderGovernanceCommand(root:MistState,command:OrderGovernan
    assertOrderChangeAllowed(root,order,lines,orderPatch.currency);
    assertClosureQuantities(root,id,lines);
    g.changeDraft={contract,orderPatch,lines,reason,status:'draft'};event(root,context,order,'保存订单变更草稿，原批准内容继续生效');
-  }else{g.contract=contract;g.status='draft';applySnapshot(root,order,{...snapshot(root,order),...orderPatch,contract,lines});order.state='订单草稿';order.tone='neutral';event(root,context,order,'保存订单合同草稿');}
+  }else{g.contract=contract;g.status='draft';const base=snapshot(root,order);delete base.orderDate;applySnapshot(root,order,{...base,...orderPatch,contract,lines});order.state='订单草稿';order.tone='neutral';event(root,context,order,'保存订单合同草稿');}
   if((p.orderPatch as Record<string,unknown>|undefined)?.owner!==undefined)fail('负责人须按账号选择');
   if(p.orderPatch?.ownerId!==undefined&&p.orderPatch.ownerId!==order.ownerId){const next=resolveMember(context,p.orderPatch.ownerId,'订单负责人');event(root,context,order,ownerChangeText('负责人',order.owner,next.name));order.owner=next.name;order.ownerId=next.id;notifyMist(root,context,{title:order.code+' 负责人已变更',detail:context.actorName,target:{view:'orders/detail',id:order.id}},[next.id]);}order.updatedAt=context.now;return{id,orderId:id};
  }
