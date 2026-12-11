@@ -717,14 +717,18 @@ function ShippingPlanEditorDialog({
   const [note, setNote] = React.useState(plan?.note || '');
   const [lines, setLines] = React.useState<EditorLine[]>(() => {
     if (plan) {
-      return plan.lines.map((l, i) => ({
-        key: `edit-${i}-${l.lineId}`,
-        orderId: l.orderId,
-        lineId: l.lineId,
-        ...(l.productionId ? { productionId: l.productionId } : {}),
-        quantity: l.quantity,
-        note: l.note || '',
-      }));
+      return plan.lines.map((l, i) => {
+        const activeBranches = state.productions.filter(p => p.lineId === l.lineId && !p.closed);
+        const normalizedProductionId = l.productionId || (activeBranches.length === 1 ? activeBranches[0].id : undefined);
+        return {
+          key: `edit-${i}-${l.lineId}`,
+          orderId: l.orderId,
+          lineId: l.lineId,
+          ...(normalizedProductionId ? { productionId: normalizedProductionId } : {}),
+          quantity: l.quantity,
+          note: l.note || '',
+        };
+      });
     }
     if (presetLines?.length) return presetLines;
     return [{ key: 'new-0', orderId: '', lineId: '', quantity: '', note: '' }];
@@ -745,6 +749,12 @@ function ShippingPlanEditorDialog({
       unit: string;
       label: string;
     }> = [];
+    const seenValues = new Set<string>();
+    const pushUnique = (item: (typeof items)[number]) => {
+      if (seenValues.has(item.value)) return;
+      seenValues.add(item.value);
+      items.push(item);
+    };
     for (const line of state.orderLines) {
       if (isLineClosed(line)) continue;
       const order = ordersById.get(line.orderId);
@@ -753,15 +763,16 @@ function ShippingPlanEditorDialog({
       if (stats.remaining <= 0 && !plan?.lines.some(pl => pl.lineId === line.id)) continue;
       const po = orderPoNumber(order);
       const extra = line as { due?: string; note?: string };
+      const cleanNote = typeof extra.note === 'string' ? extra.note.trim().replace(/^[\s·]+|[\s·]+$/g, '') : '';
       const suffix = [
         extra.due ? ui`交期 ${extra.due}` : '',
-        extra.note ? extra.note.trim().slice(0, 20) : '',
+        cleanNote ? cleanNote.slice(0, 20) : '',
         ui`可排 ${stats.remaining} ${line.unit}`,
       ].filter(Boolean).join(' · ');
       const branches = state.productions.filter(p => p.lineId === line.id && !p.closed);
       if (branches.length > 0) {
         for (const branch of branches) {
-          items.push({
+          pushUnique({
             value: `prod:${order.id}:${line.id}:${branch.id}`,
             orderId: order.id,
             lineId: line.id,
@@ -773,17 +784,18 @@ function ShippingPlanEditorDialog({
             label: [order.customer, po || order.code, `${line.style} · ${line.name}`, branch.factory, suffix].filter(Boolean).join(' · '),
           });
         }
+      } else {
+        pushUnique({
+          value: `line:${order.id}:${line.id}`,
+          orderId: order.id,
+          lineId: line.id,
+          customerId: order.customerId,
+          domestic: isDomesticOrder(order),
+          remaining: stats.remaining,
+          unit: line.unit || '',
+          label: [order.customer, po || order.code, `${line.style} · ${line.name}`, suffix].filter(Boolean).join(' · '),
+        });
       }
-      items.push({
-        value: `line:${order.id}:${line.id}`,
-        orderId: order.id,
-        lineId: line.id,
-        customerId: order.customerId,
-        domestic: isDomesticOrder(order),
-        remaining: stats.remaining,
-        unit: line.unit || '',
-        label: [order.customer, po || order.code, `${line.style} · ${line.name}`, suffix].filter(Boolean).join(' · '),
-      });
     }
     return items;
   }, [state, domain, plan]);
@@ -799,19 +811,30 @@ function ShippingPlanEditorDialog({
         ? `prod:${row.orderId}:${row.lineId}:${row.productionId}`
         : `line:${row.orderId}:${row.lineId}`
       : '';
-    return [
-      emptyOption,
-      ...eligibleCandidates
-        .filter(item => {
-          if (item.value === currentValue) return true;
-          if (anchorOrder) {
-            return item.customerId === anchorOrder.customerId && item.domestic === isDomesticOrder(anchorOrder);
-          }
-          if (defaultCustomerId && !plan) return item.customerId === defaultCustomerId;
-          return true;
-        })
-        .map(item => ({ value: item.value, label: item.label })),
-    ];
+    const filtered = eligibleCandidates.filter(item => {
+      if (item.value === currentValue) return true;
+      if (anchorOrder) {
+        return item.customerId === anchorOrder.customerId && item.domestic === isDomesticOrder(anchorOrder);
+      }
+      if (defaultCustomerId && !plan) return item.customerId === defaultCustomerId;
+      return true;
+    });
+    const opts = [emptyOption, ...filtered.map(item => ({ value: item.value, label: item.label }))];
+    // 兼容历史计划：同一订单条目存在多个活跃生产分支且原计划行未绑定 productionId 时，保留当前值以便回显，但不向其它行重复扩散
+    if (currentValue && !filtered.some(item => item.value === currentValue)) {
+      const order = state.orders.find(o => o.id === row.orderId);
+      const line = state.orderLines.find(l => l.id === row.lineId);
+      if (order && line) {
+        const stats = shippingPlanLineStats(state, line.id, plan?.id);
+        const po = orderPoNumber(order);
+        const branch = row.productionId ? state.productions.find(p => p.id === row.productionId) : undefined;
+        opts.push({
+          value: currentValue,
+          label: [order.customer, po || order.code, `${line.style} · ${line.name}`, branch?.factory || '', ui`可排 ${stats.remaining} ${line.unit}`].filter(Boolean).join(' · '),
+        });
+      }
+    }
+    return opts;
   };
 
   const selectCandidate = (index: number, value: string) => {

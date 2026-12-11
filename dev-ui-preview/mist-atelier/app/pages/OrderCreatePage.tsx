@@ -6,6 +6,15 @@ import { businessNow, businessToday } from '../runtime/businessClock';
 import { orderDueSummary } from '../../../../server/src/shared/mistWorkspacePure';
 /** 客户档案的默认贸易术语带入新订单；档案里写了地点（如 FOB 上海）且订单未填地点时一并带入。 */
 const customerIncoterm = (raw: string, place: string) => { const parts = splitIncoterm(raw); return { incoterm: parts.code || raw.trim(), ...(parts.code && parts.place.trim() && !place.trim() ? { deliveryPlace: parts.place.trim() } : {}) }; };
+/** 将客户档案默认贸易与付款条款带入外部订单合同（仅填充当前留空项，不覆盖用户已填内容）。 */
+function applyCustomerContractDefaults(value: OrderGovernanceInput, selected: { terms?: string; incoterm?: string } | undefined): OrderGovernanceInput {
+  if (!selected || value.kind !== 'external') return value;
+  return {
+    ...value,
+    ...(!value.paymentNote.trim() && selected.terms ? paymentTermPatch(selected.terms) : {}),
+    ...(!value.incoterm.trim() && selected.incoterm ? customerIncoterm(selected.incoterm, value.deliveryPlace) : {}),
+  };
+}
 import { interfaceLocale } from '../../../../services/interfaceLanguage';
 import { uiText, ui } from '../../../../services/interfaceLanguage';
 /** T9 订单创建：保留 Mist 分步表单与吸附操作栏。 */
@@ -65,7 +74,21 @@ export function OrderCreatePage() {
   const customer = state?.customers.find(item => item.id === form.customerId);
   const customerFrozen=contract.kind==='external'&&!!state&&!!relationHoldReason(state,{customerId:form.customerId});
   const amounts = orderAmounts(lines);
-  React.useEffect(()=>{locked.current=false;setWorking(false);setFailure('');setDone({});setStep('basic');setForm({type:initialType,tradeScope:'export',customerId:route.customerId??source?.customerId??'',season:'',currency:'USD',due:'',orderDate:businessToday(),ownerId:viewerOwner});setLines([source?{...source.line,key:crypto.randomUUID()}:newLine(initialType)]);setContract(createOrderGovernance({id:()=>'',now:'',actorName:''}).contract);},[scope,source?.label]);
+  const quickSeasons = React.useMemo(() => {
+    const year = businessNow().getFullYear();
+    return [0, 1].flatMap(offset => {
+      const yy = String((year + offset) % 100).padStart(2, '0');
+      return [`S${yy}`, `F${yy}`];
+    });
+  }, []);
+  React.useEffect(()=>{
+    locked.current=false;setWorking(false);setFailure('');setDone({});setStep('basic');
+    const initialCustomerId=route.customerId??source?.customerId??'';
+    const initialCustomer=state?.customers.find(item=>item.id===initialCustomerId);
+    setForm({type:initialType,tradeScope:'export',customerId:initialCustomerId,season:'',currency:initialCustomer?.currency||'USD',due:'',orderDate:businessToday(),ownerId:viewerOwner});
+    setLines([source?{...source.line,key:crypto.randomUUID()}:newLine(initialType)]);
+    setContract(applyCustomerContractDefaults(createOrderGovernance({id:()=>'',now:'',actorName:''}).contract,initialCustomer));
+  },[scope,source?.label,route.customerId]);
   React.useEffect(() => { if (state && !form.ownerId && viewerOwner) setForm(previous => ({ ...previous, ownerId: viewerOwner })); }, [viewerOwner, !!state]);
   const validation = (section: string) => {
     if(customerFrozen)return '客户往来已冻结';
@@ -81,7 +104,14 @@ export function OrderCreatePage() {
     return '';
   };
   const totalLabel = amounts.total === null ? '—' : fmt(amounts.total, 2);
-  const next = () => { const message = validation(step); if (message) { setFailure(message); return; } setFailure(''); setDone(previous => ({ ...previous, [step]: true })); setStep(STEPS[index + 1].id); };
+  const enterStep = (nextStep: string) => {
+    if (nextStep === 'plan' && !form.due.trim()) {
+      const earliestLineDue = lines.map(line => (line.due ?? '').trim()).filter(Boolean).sort()[0];
+      if (earliestLineDue) setForm(previous => (previous.due.trim() ? previous : { ...previous, due: earliestLineDue }));
+    }
+    setStep(nextStep);
+  };
+  const next = () => { const message = validation(step); if (message) { setFailure(message); return; } setFailure(''); setDone(previous => ({ ...previous, [step]: true })); enterStep(STEPS[index + 1].id); };
   const submit = async () => {
     if (busy||locked.current) return;
     const message = ['basic', 'items', 'plan'].map(validation).find(Boolean);
@@ -105,14 +135,14 @@ export function OrderCreatePage() {
     {sourceMissing&&<Banner variant="notice" tone="warn" title={uiText("来源记录不可用")}>{uiText("指定的开发版本或数字档案不在本公司，已按手工新建处理。")}</Banner>}
     {customerFrozen&&<Banner variant="notice" tone="bad" title={uiText("客户往来已冻结")}/>}
     {pending&&!saving&&<Banner variant="notice" tone="warn" title={uiText("上一次操作结果待核对")} actions={<Button disabled={working||saving} onClick={()=>void resolve()}>{uiText("核对原操作结果")}</Button>}>{uiText("保留当前填写内容，先核对原请求。")}</Banner>}
-    <div ref={stepRef} className="mist-wizard" role="group" aria-label={uiText(STEPS.find(item=>item.id===step)?.label||STEPS[0].label)} tabIndex={-1}><VerticalSteps current={step} onSelect={id => { if (done[id] || id === step) { setStep(id); setFailure(''); } }} steps={STEPS.map(item => ({ ...item, done: done[item.id] }))} />
+    <div ref={stepRef} className="mist-wizard" role="group" aria-label={uiText(STEPS.find(item=>item.id===step)?.label||STEPS[0].label)} tabIndex={-1}><VerticalSteps current={step} onSelect={id => { if (done[id] || id === step) { enterStep(id); setFailure(''); } }} steps={STEPS.map(item => ({ ...item, done: done[item.id] }))} />
       <Card>
         <fieldset disabled={busy} style={{border:0,padding:0,margin:0,minWidth:0}}>
         {step === 'basic' && <FormSection title={uiText("基本信息")}><FormGrid><Field label={uiText("订单用途")}><Select value={contract.kind} onChange={event=>setContract(value=>{const {internalSupply:_old,...rest}=value;const kind=event.target.value as OrderGovernanceInput['kind'];if(kind==='internal')setForm(f=>({...f,tradeScope:'export'}));return {...rest,kind,...(kind==='internal'?{paymentMethod:'OTHER' as const,depositPercent:0,preShipmentPercent:0,paymentNote:'',incoterm:'内部交接',deliveryPlace:''}:value.kind==='internal'?{paymentMethod:'TT' as const,depositPercent:null,preShipmentPercent:null,paymentNote:'',incoterm:'',deliveryPlace:''}:{})};})} options={[{value:'external',label:'外部客户订单'},{value:'internal',label:'内部用途订单'}]}/></Field>
           {contract.kind==='external'&&<Field label={uiText("贸易类型")}><Select aria-label={uiText("贸易类型")} value={form.tradeScope} onChange={event=>{const next=event.target.value as 'export'|'domestic';setForm(value=>({...value,tradeScope:next,currency:next==='domestic'?'CNY':(customer?.currency||value.currency)}));if(next==='domestic')setContract(value=>({...value,incoterm:''}));}} options={[{value:'export',label:'外贸出口'},{value:'domestic',label:'国内贸易（内销）'}]}/></Field>}
           <Field label={uiText("订单类型")}><Select value={form.type} onChange={event => { const type = event.target.value as 'garment' | 'fabric'; setForm(value => ({ ...value, type })); if(type!=='fabric')setContract(value=>{const {internalSupply:_old,...rest}=value;return rest;}); setLines(items => items.map(item => {const {fulfillmentMode:_mode,cmtIncludedItems:_items,breakdown:_bd,seed:_seed,...plain}=item;const base=type==='fabric'?plain:{...item,breakdown:undefined,seed:undefined};return !item.name.trim()&&!item.style.trim()&&item.qty===1&&item.price===0?{...base,unit:type==='garment'?'件':'米',img:type==='garment'?'coat' as const:'clay' as const}:base;})); }} options={[{ value: 'garment', label: '成衣订单' }, { value: 'fabric', label: '面料订单' }]} /></Field>
-          <Field label={uiText("客户")} required={contract.kind==='external'}><Select value={form.customerId} placeholder={uiText("选择客户")} onChange={event => { const selected = state?.customers.find(item => item.id === event.target.value); setForm(value => ({ ...value, customerId: event.target.value, currency: selected?.currency ?? value.currency })); if (selected) setContract(value => value.kind !== 'external' ? value : { ...value, ...(!value.paymentNote.trim() && selected.terms ? paymentTermPatch(selected.terms) : {}), ...(!value.incoterm.trim() && selected.incoterm ? customerIncoterm(selected.incoterm, value.deliveryPlace) : {}) }); }} options={activeCustomers(state, form.customerId).map(item => ({ value: item.id, label: item.name }))} />{state&&contract.kind==='external'&&!activeCustomers(state, form.customerId).length&&<Banner tone="warn" title={uiText('还没有可下单的客户')}>{session?.hasPermission('relations:write') ? <Button size="sm" onClick={() => go('crm')}>{uiText('去建立客户')}</Button> : uiText('请业务负责人先建立客户档案')}</Banner>}</Field>
-          <Field label={uiText("季节 / 批次")} required><OptionInput ariaLabel="季节 / 批次" options={seasonOptions(businessNow().getFullYear(), state?.market?.seasons)} value={form.season} onChange={season => setForm(value => ({ ...value, season }))} /></Field>
+          <Field label={uiText("客户")} required={contract.kind==='external'}><Select value={form.customerId} placeholder={uiText("选择客户")} onChange={event => { const selected = state?.customers.find(item => item.id === event.target.value); setForm(value => ({ ...value, customerId: event.target.value, currency: selected?.currency ?? value.currency })); if (selected) setContract(value => applyCustomerContractDefaults(value, selected)); }} options={activeCustomers(state, form.customerId).map(item => ({ value: item.id, label: item.name }))} />{state&&contract.kind==='external'&&!activeCustomers(state, form.customerId).length&&<Banner tone="warn" title={uiText('还没有可下单的客户')}>{session?.hasPermission('relations:write') ? <Button size="sm" onClick={() => go('crm')}>{uiText('去建立客户')}</Button> : uiText('请业务负责人先建立客户档案')}</Banner>}</Field>
+          <Field label={uiText("季节 / 批次")} required><OptionInput ariaLabel="季节 / 批次" customPlaceholder="如 S27 / F27 / SS27" options={seasonOptions(businessNow().getFullYear(), state?.market?.seasons)} value={form.season} onChange={season => setForm(value => ({ ...value, season }))} /><div className="mist-row" style={{flexWrap:'wrap',gap:6,marginTop:6}} role="group" aria-label={uiText("常用季节快选")}>{quickSeasons.map(code => <Button key={code} size="sm" variant={form.season === code ? 'secondary' : 'quiet'} onClick={() => setForm(value => ({ ...value, season: code }))}>{code}</Button>)}</div></Field>
           <Field label={uiText("币种")} required><Select aria-label={uiText("币种")} value={form.currency} onChange={event => setForm(value => ({ ...value, currency: event.target.value }))} options={withCurrent(withCurrent(CURRENCIES, customer?.currency), form.currency)} /></Field>
           {contract.kind==='external'?<Field label={uiText("PO / 合同号")}><TextInput value={contract.poNumber} onChange={event=>setContract(value=>({...value,poNumber:event.target.value}))}/></Field>:<InternalSupplyFields type={form.type} value={contract} members={members} onChange={setContract}/>}
           <Field label={uiText("下单日期")}><TextInput aria-label={uiText("下单日期")} type="date" value={form.orderDate} onChange={event=>setForm(value=>({...value,orderDate:event.target.value}))}/></Field>

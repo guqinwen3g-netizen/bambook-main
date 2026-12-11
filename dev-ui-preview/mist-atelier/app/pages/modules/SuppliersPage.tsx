@@ -76,7 +76,7 @@ export type SupplierWorkbenchProps = {
   history: (id: string) => React.ReactNode;
 };
 
-const supplierProfileSource=(s:MarketSupplier)=>stableJson({id:s.id,code:s.code,name:s.name,type:s.type,country:s.country,address:s.address,capabilities:s.capabilities,capacity:s.capacity,capacityUnit:s.capacityUnit,leadDays:s.leadDays,note:s.note,handlerIds:Object.fromEntries(MIST_BUSINESS_GROUPS.map(g=>[g,s.handlers?.[g]?.id||'']))});
+const supplierProfileSource=(s:MarketSupplier)=>stableJson({id:s.id,code:s.code,name:s.name,type:s.type,country:s.country,defaultCurrency:s.defaultCurrency||'',address:s.address,capabilities:s.capabilities,capacity:s.capacity,capacityUnit:s.capacityUnit,leadDays:s.leadDays,note:s.note,handlerIds:Object.fromEntries(MIST_BUSINESS_GROUPS.map(g=>[g,s.handlers?.[g]?.id||'']))});
 const supplierContactSource=(c:MarketSupplier['contacts'][number])=>stableJson({id:c.id,name:c.name,role:c.role||'',email:c.email||'',phone:c.phone||'',primary:!!c.primary});
 const supplierIdentitySource=(s:MarketSupplier)=>stableJson({id:s.id,code:s.code,name:s.name});
 const supplierPrimarySource=(s:MarketSupplier)=>stableJson(s.contacts.filter(c=>c.primary).map(c=>c.id).sort());
@@ -115,12 +115,13 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
     const source=s?supplierProfileSource(s):'',workspaceId=workspace?.id,actorId=session.user?.id;
     return {
     title: s ? `编辑供应商 ${s.name}` : '新增供应商', submitLabel: '保存',
-    initialValues: { ...(s ? { code: s.code, name: s.name, type: s.type, country: s.country, address: s.address, capabilities: s.capabilities, capacity: s.capacity, capacityUnit: s.capacityUnit, leadDays: s.leadDays, note: s.note, serviceAddress: s.address, serviceCapabilities: s.capabilities } : { name: '', type: '', country: '', address: '', capabilities: '', capacity: '', capacityUnit: '', leadDays: '', note: '', serviceAddress: '', serviceCapabilities: '' }), ...Object.fromEntries(MIST_BUSINESS_GROUPS.map(g => ['handler:' + g, s?.handlers?.[g]?.id || ''])) },
-    sections: [{ id: 'id', label: '身份', fields: ['code', 'name', 'type', 'country', 'address', 'serviceAddress'] }, { id: 'cap', label: '业务信息', fields: ['serviceCapabilities', 'capabilities', 'capacity', 'capacityUnit', 'leadDays', 'note'] }, { id: 'handlers', label: '经手人', fields: MIST_BUSINESS_GROUPS.map(g => 'handler:' + g) }],
+    initialValues: { ...(s ? { code: s.code, name: s.name, type: s.type, country: s.country, defaultCurrency: s.defaultCurrency || '', address: s.address, capabilities: s.capabilities, capacity: s.capacity, capacityUnit: s.capacityUnit, leadDays: s.leadDays, note: s.note, serviceAddress: s.address, serviceCapabilities: s.capabilities } : { name: '', type: '', country: '', defaultCurrency: '', address: '', capabilities: '', capacity: '', capacityUnit: '', leadDays: '', note: '', serviceAddress: '', serviceCapabilities: '' }), ...Object.fromEntries(MIST_BUSINESS_GROUPS.map(g => ['handler:' + g, s?.handlers?.[g]?.id || ''])) },
+    sections: [{ id: 'id', label: '身份', fields: ['code', 'name', 'type', 'country', 'address', 'serviceAddress'] }, { id: 'cap', label: '业务信息', fields: ['defaultCurrency', 'serviceCapabilities', 'capabilities', 'capacity', 'capacityUnit', 'leadDays', 'note'] }, { id: 'handlers', label: '经手人', fields: MIST_BUSINESS_GROUPS.map(g => 'handler:' + g) }],
     fields: [
       ...(s ? [{ key: 'code', label: '供应商编码', readonly: true }] : []), { key: 'name', label: '名称', required: true },
       { key: 'type', label: '供应商类型', type: 'select', required: true, options: typeOptions(s?.type) },
       { key: 'country', label: '国家地区', type: 'choice', options: COUNTRIES },
+      { key: 'defaultCurrency', label: '默认结算币种', type: 'select', options: [{ value: '', label: '未指定' }, ...CURRENCIES] },
       { key: 'serviceAddress', label: '经营地址', when: {key:'type',values:['服务商']} },
       { key: 'serviceCapabilities', label: '服务内容', type: 'textarea', when: {key:'type',values:['服务商']} },
       { key: 'address', label: '实际生产地址', when: productionWhen(s) },
@@ -135,7 +136,7 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
       if(!checked.state||checked.loading||typeof revision!=='number'||!Number.isSafeInteger(revision)||revision<0)throw new Error('供应商资料不可用，请重新读取后核对');
       if(s&&(!current||supplierProfileSource(current)!==source))throw new Error('供应商档案已更新，请重新打开后核对');
       // The revision and attachment list belong to the same snapshot whose editable fields were checked.
-      const service=isServiceSupplier({type:String(v.type??'')});const r=await checked.run({type:'market.supplier.save',payload:{id:s?.id,input:{...(s?{code:s.code}:{}),name:String(v.name??''),type:String(v.type??''),country:String(v.country??''),address:String((service?v.serviceAddress:v.address)??''),capabilities:String((service?v.serviceCapabilities:v.capabilities)??''),capacity:service?0:Number(v.capacity||0),capacityUnit:service?'':String(v.capacityUnit??''),leadDays:service?0:Number(v.leadDays||0),note:String(v.note??''),fileIds:current?.fileIds||[],handlerIds:Object.fromEntries(MIST_BUSINESS_GROUPS.map(g=>[g,String(v['handler:'+g]??'')]))}}},{expectedRevision:revision});
+      const service=isServiceSupplier({type:String(v.type??'')});const r=await checked.run({type:'market.supplier.save',payload:{id:s?.id,input:{...(s?{code:s.code}:{}),name:String(v.name??''),type:String(v.type??''),country:String(v.country??''),defaultCurrency:String(v.defaultCurrency??''),address:String((service?v.serviceAddress:v.address)??''),capabilities:String((service?v.serviceCapabilities:v.capabilities)??''),capacity:service?0:Number(v.capacity||0),capacityUnit:service?'':String(v.capacityUnit??''),leadDays:service?0:Number(v.leadDays||0),note:String(v.note??''),fileIds:current?.fileIds||[],handlerIds:Object.fromEntries(MIST_BUSINESS_GROUPS.map(g=>[g,String(v['handler:'+g]??'')]))}}},{expectedRevision:revision});
       const id=String((r.result as{id?:string}).id||'');if(!s&&id&&routeScope.isCurrent()&&live.current.work.workspace?.id===workspaceId&&live.current.session.user?.id===actorId){setPicked(id);go('suppliers',id);}
     },
   };};
@@ -331,6 +332,7 @@ function SupplierDetail({ s, state, day, can, canAdmin, canContacts, canProcure,
     ]} />
     <Facts items={[
       { label: service?'经营地址':'生产地址', value: `${s.country} ${s.address}`.trim() || '未填' },
+      { label: '默认结算币种', value: s.defaultCurrency || '未指定' },
       ...(!service? [{ label: '月产能', value: <span className="mist-num">{s.capacity} {s.capacityUnit}</span> },
       { label: '通常交付周期', value: `${s.leadDays} 天` },
       { label: '准交率', value: perf.completed.length ? `${rate(perf.onTime, perf.completed.length)}（${perf.onTime}/${perf.completed.length} 单）` : '暂无完成单' },

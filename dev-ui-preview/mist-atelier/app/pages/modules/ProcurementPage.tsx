@@ -174,25 +174,19 @@ export function ProcurementPage() {
   const supplierOptions = (currentId?: string) => (state?.market.suppliers || [])
     .filter(s => s.id === currentId || !productionSupplierUnavailableReason(s, day))
     .map(s => { const reason = productionSupplierUnavailableReason(s, day); return { value: s.id, label: reason ? `${s.name} · 原供应商（${reason}）` : s.name }; });
-  const destinationPresets = [...new Set([...(state?.fulfillment.warehouses || []).filter(w => w.active).map(w => w.name), '直送加工厂', '工厂交货'])].map(v => ({ value: v, label: v }));
-  const orderLineIdentitySuffix = (line: MistOrderLine | undefined): string => {
+  const destinationPresets = [...new Set([...(state?.fulfillment.warehouses || []).filter(w => w.active).map(w => w.name), '指定仓库', '直送加工厂', '工厂交货'])].map(v => ({ value: v, label: v }));
+  const defaultPurchaseDescription = (line: MistOrderLine | undefined): string => {
     if (!line) return '';
-    const extra = line as { due?: string; note?: string };
-    const due = typeof extra.due === 'string' ? extra.due.trim() : '';
-    const rawNote = typeof extra.note === 'string' ? extra.note.trim() : '';
-    const note = rawNote.length > 24 ? rawNote.slice(0, 24) + '…' : rawNote;
-    return [due ? ui`交期 ${due}` : '', note].filter(Boolean).join(' · ');
+    const style = (line.style || '').trim();
+    const name = (line.name || '').trim();
+    if (!style) return name;
+    if (!name) return style;
+    return name.includes(style) ? name : `${style} ${name}`;
   };
   const purchaseSpec = (p?: FulfillmentPurchase): ModuleEditorSpec => {
     const baseline=p?stableJson(p):undefined;
     const purchaseSourceOptions = sourceOptions(state, false)
-      .filter(option => !option.value || state?.orderLines.some(line => option.value === `line:${line.id}` && state.orders.some(order => order.id === line.orderId && order.type === domain && !sourceOrderBlocker(order))))
-      .map(option => {
-        if (!option.value.startsWith('line:')) return option;
-        const line = state?.orderLines.find(l => `line:${l.id}` === option.value);
-        const suffix = orderLineIdentitySuffix(line);
-        return suffix ? { ...option, label: `${option.label} · ${suffix}` } : option;
-      });
+      .filter(option => !option.value || state?.orderLines.some(line => option.value === `line:${line.id}` && state.orders.some(order => order.id === line.orderId && order.type === domain && !sourceOrderBlocker(order))));
     const sourceLineDue = typeof (sourceLine as { due?: string } | undefined)?.due === 'string' ? (sourceLine as { due?: string }).due!.trim() : '';
     return {
     title: p ? `编辑 ${p.code}` : `新建${domain === 'fabric' ? '面料' : '成衣'}${ENTRY_LABEL[entry]}`, submitLabel: p ? '保存草稿' : '保存为草稿',
@@ -202,13 +196,21 @@ export function ProcurementPage() {
       { id: 'delivery', label: '交付约定', fields: ['due', 'terms', 'deliverToSupplierId', 'destination', 'iqcRequired', 'note'] },
     ],
     fields: [{ ...field('source', '来源条目', 'select', true, purchaseSourceOptions), hint: sourceHint || `当前为${domain === 'fabric' ? '面料' : '成衣'}业务；如需选择${domain === 'fabric' ? '成衣' : '面料'}订单，请先在列表顶部切换业务板块` }, field('kind', '采购内容', 'select', true, [emptyOption, ...purchaseChoices(domain)]), field('supplierId', '供应商', 'select', true, [emptyOption, ...supplierOptions(p?.supplierId)]), field('description', '采购品名'), field('quantity', '承诺数量', 'number'), choiceField('unit', '计量单位', UNITS), ...(domain === 'fabric' ? [{ ...field('kgPerMetre', '每米重量（公斤/米）', 'number'), when: [{ key: 'kind', values: ['material:greige'] }, { key: 'unit', values: ['公斤', '千克', 'kg', 'KG', 'kgs'] }] }, { ...field('lossPercent', '约定加工损耗（%）', 'number', false), when: { key: 'kind', values: ['processing'] } }, { ...field('intermediate', '前道加工（成品交下一道加工厂）', 'checkbox', false), when: { key: 'kind', values: ['processing'] } }] : []), field('price', '含税 / 约定单价', 'number'), choiceField('currency', '币种', CURRENCIES, true, true), field('due', '交期', 'date'), choiceField('terms', '付款条件', SUPPLIER_PAYMENT_TERMS), ...(domain === 'fabric' ? [{ ...field('deliverToSupplierId', '收货加工厂', 'select', false, [{ value: '', label: '不指定' }, ...supplierOptions(p?.stageTerms?.deliverToSupplierId)]), when: [{ key: 'kind', values: ['material:greige', 'processing'] }] }] : []), field('destination', '主要交付地点', 'preset', true, destinationPresets), { ...field('iqcRequired', '入库前来料检验', 'checkbox', false), when: { key: 'kind', values: purchaseChoices(domain).filter(o => o.value.startsWith('material:')).map(o => o.value) } }, field('note', '规格与交付要求', 'textarea', false)],
-    initialValues: { source: p ? 'line:' + p.lineId : sourceLine ? 'line:' + sourceLine.id : '', kind: p ? (p.kind === 'material' ? p.materialKind ? `material:${p.materialKind}` : '' : p.kind) : entry === 'processing' ? 'processing' : sourceLine?.fulfillmentMode === 'full_package' && domain === 'garment' ? 'finished' : '', supplierId: p?.supplierId || '', description: p?.description || '', quantity: p?.quantity || sourceLine?.qty || 1, unit: p?.unit || sourceLine?.unit || '', kgPerMetre: p?.stageTerms?.kgPerMetre ?? '', lossPercent: p?.stageTerms?.lossPercent ?? '', intermediate: !!p?.stageTerms?.intermediate, deliverToSupplierId: p?.stageTerms?.deliverToSupplierId || '', iqcRequired: !!p?.iqcRequired, price: p?.price || 0, currency: p?.currency || 'CNY', due: p?.due || factoryDueFor(sourceLineDue || sourceOrder?.due, today()), terms: p?.terms || '', destination: p?.destination || '', note: p?.note || '' },
+    initialValues: { source: p ? 'line:' + p.lineId : sourceLine ? 'line:' + sourceLine.id : '', kind: p ? (p.kind === 'material' ? p.materialKind ? `material:${p.materialKind}` : '' : p.kind) : entry === 'processing' ? 'processing' : sourceLine?.fulfillmentMode === 'full_package' && domain === 'garment' ? 'finished' : '', supplierId: p?.supplierId || '', description: p?.description || defaultPurchaseDescription(sourceLine), quantity: p?.quantity || sourceLine?.qty || 1, unit: p?.unit || sourceLine?.unit || '', kgPerMetre: p?.stageTerms?.kgPerMetre ?? '', lossPercent: p?.stageTerms?.lossPercent ?? '', intermediate: !!p?.stageTerms?.intermediate, deliverToSupplierId: p?.stageTerms?.deliverToSupplierId || '', iqcRequired: !!p?.iqcRequired, price: p?.price || 0, currency: p?.currency || 'CNY', due: p?.due || factoryDueFor(sourceLineDue || sourceOrder?.due, today()), terms: p?.terms || '', destination: p?.destination || '', note: p?.note || '' },
     // 直接调用服务端同一校验（assertGarmentProcurement）：纯 CMT 不另购物料、CMT 已含项不重复、全包成品与物料 / 加工 / 内部供料不混用。
-    derive: (key, value) => {
+    derive: (key, value, values) => {
       if (p || key !== 'source') return {};
       const line = state?.orderLines.find(l => 'line:' + l.id === String(value || '')), order = state?.orders.find(o => o.id === line?.orderId);
+      if (!line) return {};
       const lineDue = typeof (line as { due?: string } | undefined)?.due === 'string' ? (line as { due?: string }).due!.trim() : '';
-      return line ? { quantity: line.qty, unit: line.unit, due: factoryDueFor(lineDue || order?.due, today()) } : {};
+      const currentDesc = String(values.description ?? '').trim();
+      const isAutoDesc = !currentDesc || (state?.orderLines || []).some(item => defaultPurchaseDescription(item) === currentDesc);
+      return {
+        quantity: line.qty,
+        unit: line.unit,
+        due: factoryDueFor(lineDue || order?.due, today()),
+        ...(isAutoDesc ? { description: defaultPurchaseDescription(line) } : {}),
+      };
     },
     issue: values => {
       if (state && values.supplierId && relationHoldReason(state, { supplierId: String(values.supplierId) })) return '供应商往来已冻结';
