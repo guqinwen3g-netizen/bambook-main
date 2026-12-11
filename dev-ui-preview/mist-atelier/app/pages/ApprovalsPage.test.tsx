@@ -297,4 +297,39 @@ describe('Batch draft proposal confirmation (ApprovalsPage & XiaozhuProposalList
     expect(host.textContent).toContain('待我确认的 Agent 提议');
     expect(queryByRole(host, 'checkbox', { name: '全选草稿' })).toBeNull();
   });
+
+  it('distinguishes same-summary order and procurement drafts in list and batch confirmation dialog', async () => {
+    bridge.workspace.state.customers = [{ id: 'c-nordic', name: 'Nordic' }];
+    bridge.workspace.state.market = { suppliers: [{ id: 's-hl', name: '华鹿' }] };
+    bridge.workspace.state.agentProposals = [
+      {
+        ...makeProposal('o1', 'order.create', '创建订单 SO-F-26-008'),
+        command: { type: 'order.create', payload: { customerId: 'c-nordic', currency: 'USD', governance: { poNumber: '4500160585' }, lines: [{ qty: 1000, price: 44.5 }] } },
+      },
+      {
+        ...makeProposal('o2', 'order.create', '创建订单 SO-F-26-008'),
+        command: { type: 'order.create', payload: { customerId: 'c-nordic', currency: 'USD', governance: { poNumber: '4500160586' }, lines: [{ qty: 500, price: 20 }] } },
+      },
+      {
+        ...makeProposal('b1', 'fulfillment.procurement.saveBatch', '创建合并采购草稿 CG-F-26-001（共 2 项）'),
+        summary: ['创建合并采购草稿 CG-F-26-001（共 2 项）', '创建合并采购草稿 CG-F-26-001（共 2 项）'],
+        command: { type: 'fulfillment.procurement.saveBatch', payload: { supplierId: 's-hl', currency: 'CNY', items: [{ quantity: 1000, price: 10 }, { quantity: 1000, price: 10 }] } },
+      },
+    ];
+    mount({ view: 'approvals', section: 'mine' });
+    const pageText = host.textContent || '';
+    expect(pageText).toContain('PO#4500160585');
+    expect(pageText).toContain('44,500 USD（1 项）');
+    expect(pageText).toContain('PO#4500160586');
+    expect(pageText).toContain('10,000 USD（1 项）');
+    expect(pageText).toContain('创建合并采购草稿 CG-F-26-001 · 华鹿 · 共 2 项 · 20,000 CNY');
+
+    await act(async () => getByRole(host, 'checkbox', { name: '全选草稿' }).click());
+    await act(async () => getByRole(host, 'button', { name: '批量确认所选草稿 (3)' }).click());
+    const dialogText = getByRole(document.body, 'dialog', { name: '批量确认草稿提议' }).textContent || '';
+    expect(dialogText).toContain('1. 创建订单草稿 · Nordic · PO#4500160585 · 44,500 USD（1 项）');
+    expect(dialogText).toContain('2. 创建订单草稿 · Nordic · PO#4500160586 · 10,000 USD（1 项）');
+    expect(dialogText).toContain('3. 创建合并采购草稿 CG-F-26-001 · 华鹿 · 共 2 项 · 20,000 CNY');
+    expect((dialogText.match(/创建合并采购草稿/g) || []).length).toBe(1);
+  });
 });

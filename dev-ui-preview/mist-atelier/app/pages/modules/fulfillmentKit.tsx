@@ -46,10 +46,14 @@ export function useEditor() { const [spec, set] = useRouteDraft<ModuleEditorSpec
 function orderLineDistinguishers(line: MistState['orderLines'][number] | undefined): string[] {
   if (!line) return [];
   const extra = line as { due?: string; note?: string };
-  const note = typeof extra.note === 'string' ? extra.note.trim() : '';
+  const due = typeof extra.due === 'string' ? extra.due.trim() : '';
+  const note = typeof extra.note === 'string' ? extra.note.trim().replace(/^[\s·]+|[\s·]+$/g, '') : '';
+  const shortNote = note
+    ? (note.length > 24 ? `${note.slice(0, 24).replace(/[\s·]+$/g, '')}…` : note)
+    : '';
   return [
-    extra.due ? ui`交期 ${extra.due}` : '',
-    note ? (note.length > 24 ? `${note.slice(0, 24)}…` : note) : '',
+    due ? ui`交期 ${due}` : '',
+    shortNote,
   ].filter(Boolean);
 }
 export function productionOptionLabel(s: MistState, p: MistState['productions'][number]): string {

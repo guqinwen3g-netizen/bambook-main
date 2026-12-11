@@ -7,7 +7,7 @@ import { MARKET_PAGES } from './MarketPages';
 import { supplierFlags, supplierPerformance } from './SuppliersPage';
 import { fireEvent, getByRole, queryByRole } from '@testing-library/dom';
 import { Nav } from '../../nav';
-import { createMistState, type MistContext, type MistState } from '../../../../../server/src/shared/mistWorkspace';
+import { applyMistCommand, createMistState, type MistContext, type MistState } from '../../../../../server/src/shared/mistWorkspace';
 
 const bridge = vi.hoisted(() => ({ current: null as any, denied:new Set<string>() }));
 vi.mock('../../runtime/workspace', () => ({ useMistWorkspace: () => bridge.current }));
@@ -236,4 +236,40 @@ it('withholds original actions when its file metadata is hidden or missing',asyn
 it('shows a short unavailable notice after the server refuses the original and keeps retry on the same file',async()=>{
  const{supplier,file}=certificateSource();bridge.current.downloadFile.mockRejectedValueOnce(new Error('FILE_NOT_FOUND'));await mount(supplier.id,'full');const row=getByRole(document.body,'list',{name:supplier.name+' 认证'}).querySelector('[role="listitem"]')as HTMLElement;
  await act(async()=>getByRole(row,'button',{name:'下载',exact:true}).click());expect(row.textContent).toContain('附件暂不可用');expect(row.textContent).not.toContain('FILE_NOT_FOUND');await act(async()=>getByRole(row,'button',{name:'下载',exact:true}).click());expect(bridge.current.downloadFile).toHaveBeenNthCalledWith(2,file);expect(row.textContent).not.toContain('附件暂不可用');expect(bridge.current.run).not.toHaveBeenCalled();
+});
+
+it('supports 工厂 supplier type and optional defaultCurrency save & display', async () => {
+  await mount();
+  await click('新增供应商');
+  const typeSelect = getByRole(document.body, 'combobox', { name: '供应商类型' }) as HTMLSelectElement;
+  expect([...typeSelect.options].map(o => o.value)).toContain('工厂');
+  await act(async () => fireEvent.change(getByRole(document.body, 'textbox', { name: '名称', exact: true }), { target: { value: '南通华新工厂' } }));
+  await act(async () => fireEvent.change(typeSelect, { target: { value: '工厂' } }));
+  const currencySelect = getByRole(document.body, 'combobox', { name: '默认结算币种' }) as HTMLSelectElement;
+  expect([...currencySelect.options].map(o => o.value)).toEqual(expect.arrayContaining(['', 'CNY', 'USD', 'EUR']));
+  await act(async () => fireEvent.change(currencySelect, { target: { value: 'USD' } }));
+  await click('保存');
+  expect(bridge.current.run).toHaveBeenCalledWith(
+    expect.objectContaining({
+      type: 'market.supplier.save',
+      payload: expect.objectContaining({
+        input: expect.objectContaining({ name: '南通华新工厂', type: '工厂', defaultCurrency: 'USD' }),
+      }),
+    }),
+    { expectedRevision: 7 },
+  );
+  // 验证共享命令落库并在详情展示默认结算币种
+  const saved = applyMistCommand(
+    state,
+    { type: 'market.supplier.save', payload: { input: { name: '南通华新工厂', type: '工厂', defaultCurrency: 'USD' } } },
+    { id: () => 'sup-factory-1', now: '2026-12-11T00:00:00Z', actorName: '经办人', actorId: 'sales' },
+  );
+  state = saved.state;
+  bridge.current = { ...bridge.current, state };
+  const created = state.market.suppliers.find(s => s.name === '南通华新工厂')!;
+  expect(created.type).toBe('工厂');
+  expect(created.defaultCurrency).toBe('USD');
+  await mount(created.id, 'full');
+  expect(host.querySelector('[data-supplier-detail]')!.textContent).toContain('默认结算币种');
+  expect(host.querySelector('[data-supplier-detail]')!.textContent).toContain('USD');
 });

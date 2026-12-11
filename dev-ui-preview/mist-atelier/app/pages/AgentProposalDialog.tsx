@@ -21,6 +21,7 @@ import { reviewEmailAnalysis } from '../../../../server/src/shared/mistEmailRevi
 import { emailLinkTarget } from '../../../../server/src/shared/mistEmail';
 import { orderAmounts } from './orderAmounts';
 import { paymentMethodLabel } from '../runtime/tradeOptions';
+import { dedupeProposalSummary, formatProposalDisplay } from '../runtime/agentProposalDisplay';
 
 export function mailProposalDetails(proposal: AgentProposal, state?: MistState | null) {
   const { type, payload: p } = proposal.command;
@@ -44,12 +45,12 @@ export function mailProposalDetails(proposal: AgentProposal, state?: MistState |
  * 确认时列出将要执行的内容：按提议命令的 payload 逐项展开（嵌套对象按路径，数组逐项）。
  * 中风险超长值截断；高风险不截断——本人输入密码确认的必须是完整内容。超出显示上限时返回 omitted，调用方须禁用确认。
  */
-const FIELD_LABEL: Record<string, string> = { acceptanceDate:'客户验收日',acceptanceBasis:'验收依据', grade:'客户等级', creditLimit:'信用额度', title: '标题', due: '期限', name: '名称', note: '备注', notes: '备注', amount: '金额', currency: '币种', date: '日期', start: '开始', end: '结束', status: '状态', reason: '原因', assigneeId: '负责人', ownerId: '负责人', customerId: '客户', supplierId: '供应商', orderId: '订单', lineId: '订单条目', lineIds: '报价条目', purchaseId: '采购合同', productionId: '生产分支', shipmentId: '出运批次', stockId: '库存批次', warehouseId: '仓库', sampleId: '样品', reviewId: '审批事项', recoveryId: '索赔追偿', deductionId: '索赔扣款', chargeId: '银行扣费', writeoffId: '坏账核销', evidence: '依据', reference: '参考号', disposition: '处置方式', returnNo: '退货单号', month: '月份', quantity: '数量', qty: '数量', price: '单价', unitPrice: '单价', terms: '条款', email: '邮箱', phone: '电话', address: '地址', subject: '主题', body: '正文', to: '收件人', cc: '抄送', code: '编号', kind: '类型', type: '类型', decision: '决定', allocations: '分配', lines: '明细', items: '明细', billId: '应付单', invoiceId: '发票', paymentId: '付款', receiptId: '到账', id: '对象', target: '关联对象', view: '页面', tags: '标签', remark: '备注', vatRate: '增值税率（%）', issuedAt: '开票日期', vatInvoiceNo: '税务发票号', fileIds: '附件', bankChangeReason: '银行信息变更原因', tradeScope: '贸易范围', poNumber: 'PO / 合同号', season: '季节 / 批次', confirmationFileIds: '客户依据', confirmationEmailIds: '客户确认邮件', shippingQuantityBasisKind: '船样数量口径', shippingQuantityBasisEvidence: '船样数量依据', shippingQuantityBasisSource: '独立船样来源', companyProfile: '公司资料', workspaceName: '公司显示名称', legalName: '公司全称', englishName: '英文全称', englishAddress: '英文地址', registeredAddress: '注册地址', registeredEnglishAddress: '注册英文地址', taxId: '税号', customsCode: '海关编码', defaultCurrency: '默认币种', bankName: '开户行', bankAddress: '开户行地址', bankAccount: '银行账号', swift: 'SWIFT / BIC' };
-/** 字段路径转成业务名称；包装层 patch / payload 不显示，未登记的字段保留原名，避免误译。 */
+const FIELD_LABEL: Record<string, string> = { acceptanceDate:'客户验收日',acceptanceBasis:'验收依据', grade:'客户等级', creditLimit:'信用额度', title: '标题', due: '交期', orderDate: '下单日期', name: '名称', nameEn: '英文品名', style: '款号 / 品号', description: '品名说明', supplier: '供应商', destination: '交付地点', deliveryPlace: '交付地点', incoterm: '贸易术语', paymentMethod: '付款方式', paymentNote: '付款条款', depositPercent: '定金比例（%）', preShipmentPercent: '出运前累计收款（%）', overPercent: '溢装上限（%）', shortPercent: '短装下限（%）', targetDate: '目标出运日', consignee: '收货人', portOfDischarge: '目的港', mode: '运输方式', unit: '单位', materialKind: '物料类别', iqcRequired: '入库前来料检验', stageTerms: '分段工序条款', kgPerMetre: '每米重量（公斤/米）', lossPercent: '约定加工损耗（%）', intermediate: '前道加工', deliverToSupplierId: '收货加工厂', country: '国家地区', capabilities: '工艺与生产能力', capacity: '月产能', capacityUnit: '产能单位', leadDays: '通常交付周期（天）', handlerIds: '业务经手人', defaultCurrency: '默认结算币种', requestId: '付款申请', city: '城市', note: '备注', notes: '备注', amount: '金额', currency: '币种', date: '日期', start: '开始', end: '结束', status: '状态', reason: '原因', assigneeId: '负责人', ownerId: '负责人', customerId: '客户', supplierId: '供应商', orderId: '订单', lineId: '订单条目', lineIds: '报价条目', purchaseId: '采购合同', productionId: '生产分支', shipmentId: '出运批次', stockId: '库存批次', warehouseId: '仓库', sampleId: '样品', reviewId: '审批事项', recoveryId: '索赔追偿', deductionId: '索赔扣款', chargeId: '银行扣费', writeoffId: '坏账核销', evidence: '依据', reference: '参考号', disposition: '处置方式', returnNo: '退货单号', month: '月份', quantity: '数量', qty: '数量', price: '单价', unitPrice: '单价', terms: '条款', email: '邮箱', phone: '电话', address: '地址', subject: '主题', body: '正文', to: '收件人', cc: '抄送', code: '编号', kind: '类型', type: '类型', decision: '决定', allocations: '分配', lines: '明细', items: '明细', billId: '应付单', invoiceId: '发票', paymentId: '付款', receiptId: '到账', id: '对象', target: '关联对象', view: '页面', tags: '标签', remark: '备注', vatRate: '增值税率（%）', issuedAt: '开票日期', vatInvoiceNo: '税务发票号', fileIds: '附件', bankChangeReason: '银行信息变更原因', tradeScope: '贸易范围', poNumber: 'PO / 合同号', season: '季节 / 批次', confirmationFileIds: '客户依据', confirmationEmailIds: '客户确认邮件', shippingQuantityBasisKind: '船样数量口径', shippingQuantityBasisEvidence: '船样数量依据', shippingQuantityBasisSource: '独立船样来源', companyProfile: '公司资料', workspaceName: '公司显示名称', legalName: '公司全称', englishName: '英文全称', englishAddress: '英文地址', registeredAddress: '注册地址', registeredEnglishAddress: '注册英文地址', taxId: '税号', customsCode: '海关编码', bankName: '开户行', bankAddress: '开户行地址', bankAccount: '银行账号', swift: 'SWIFT / BIC' };
+/** 字段路径转成业务名称；包装层 patch / payload / input 不显示，未登记的字段保留原名，避免误译。 */
 export function proposalFieldLabel(path: string): string {
-  if (!path) return '内容';
-  const parts = path.split('.').filter(part => part !== 'patch' && part !== 'payload');
-  return parts.length ? parts.map(part => /^\d+$/.test(part) ? '第' + part + '项' : FIELD_LABEL[part] ?? part).join(' · ') : '内容';
+  if (!path) return uiText('内容');
+  const parts = path.split('.').filter(part => part !== 'patch' && part !== 'payload' && part !== 'input');
+  return parts.length ? parts.map(part => /^\d+$/.test(part) ? ui`第${part}项` : uiText(FIELD_LABEL[part] ?? part)).join(' · ') : uiText('内容');
 }
 
 const DEVELOPMENT_LABEL:Record<string,string>={draftId:'开发草稿',name:'开发对象',customer:'客户',style:'客户款号',season:'季节',category:'品类',kind:'开发类型',domain:'业务类型',fabric:'面料',color:'颜色',target:'目标价',sizeBase:'基码',goal:'开发要求',factories:'工厂',due:'目标日期',collaborators:'协作人',sampleQuantity:'样品数量',fileIds:'附件',initiator:'发起方',requestType:'客户要求类型',requestNote:'要求说明',charged:'收费',sampleForm:'样品形态',sampleUnit:'样品单位',targetCurrency:'目标价币种',targetUnit:'计价单位'};
@@ -71,7 +72,7 @@ function quotationSourceMissing(command:AgentProposal['command'],state?:MistStat
     ||Array.isArray(input.fileIds)&&input.fileIds.some(id=>missing(id,state.files))
     ||Array.isArray(input.lines)&&input.lines.some(line=>line&&typeof line==='object'&&(missing(line.productId,state.market.products)||missing(line.sourceDevId,state.devs)||missing(line.sourceVersionId,state.versions)));
 }
-const ORDER_LABEL:Record<string,string>={type:'订单类型',tradeScope:'贸易范围',season:'季节 / 批次',due:'交期',name:'品名',nameEn:'英文品名',style:'款号 / 品号',unit:'单位',governance:'合同',poNumber:'PO / 合同号',confirmationFileIds:'客户依据',confirmationEmailIds:'客户确认邮件',internalPurpose:'内部用途',receiver:'接收团队 / 负责人',paymentMethod:'付款方式',depositPercent:'定金比例（%）',preShipmentPercent:'出运前累计收款（%）',paymentNote:'付款条款',incoterm:'贸易术语',deliveryPlace:'交付地点',overPercent:'溢装上限（%）',shortPercent:'短装下限（%）',quantityBasis:'数量口径',quantityBasisNote:'数量依据',breakdown:'规格明细',composition:'成分',width:'门幅（cm）',weight:'克重（g/m²）',rows:'颜色明细',color:'颜色 / 色号',sizes:'尺码',quantities:'各码数量',sourceProductId:'来源产品',sourceDevId:'来源开发案',sourceVersionId:'来源版本',sourceQuotationId:'来源报价',sourceQuotationLineId:'来源报价条目',internalSupply:'内部供料',receiverId:'接收负责人',markupPercent:'内部加价（%）'};
+const ORDER_LABEL:Record<string,string>={type:'订单类型',tradeScope:'贸易范围',season:'季节 / 批次',orderDate:'下单日期',due:'交期',name:'品名',nameEn:'英文品名',style:'款号 / 品号',unit:'单位',governance:'合同',poNumber:'PO / 合同号',confirmationFileIds:'客户依据',confirmationEmailIds:'客户确认邮件',internalPurpose:'内部用途',receiver:'接收团队 / 负责人',paymentMethod:'付款方式',depositPercent:'定金比例（%）',preShipmentPercent:'出运前累计收款（%）',paymentNote:'付款条款',incoterm:'贸易术语',deliveryPlace:'交付地点',overPercent:'溢装上限（%）',shortPercent:'短装下限（%）',quantityBasis:'数量口径',quantityBasisNote:'数量依据',breakdown:'规格明细',composition:'成分',width:'门幅（cm）',weight:'克重（g/m²）',rows:'颜色明细',color:'颜色 / 色号',sizes:'尺码',quantities:'各码数量',sourceProductId:'来源产品',sourceDevId:'来源开发案',sourceVersionId:'来源版本',sourceQuotationId:'来源报价',sourceQuotationLineId:'来源报价条目',internalSupply:'内部供料',receiverId:'接收负责人',markupPercent:'内部加价（%）'};
 function orderSourceMissing(command:AgentProposal['command'],state?:MistState|null){
   const contractDraft=command.type==='order.governance.saveDraft';
   if(command.type!=='order.create'&&!contractDraft)return false;
@@ -143,7 +144,7 @@ export function proposalFieldChanges(command: AgentProposal['command'], full = f
     if(customerUpdate&&path==='id')text=customer?customer.name+' · '+customer.code:'客户已不可见';
     if(orderCreate||orderContract){
       const key=path.split('.').at(-1);
-      field=path.split('.').filter(p=>!orderContract||!['input','orderPatch'].includes(p)).map(p=>/^\d+$/.test(p)?'第'+p+'项':ORDER_LABEL[p]||FIELD_LABEL[p]||p).join(' · ');
+      field=path.split('.').filter(p=>!orderContract||!['input','orderPatch'].includes(p)).map(p=>/^\d+$/.test(p)?ui`第${p}项`:uiText(ORDER_LABEL[p]||FIELD_LABEL[p]||p)).join(' · ');
       if(path==='orderId')text=currentOrder?.code||'订单已不可见';
       else if(path==='customerId')text=state?.customers.find(c=>c.id===value)?.name||'客户已不可见';
       else if(/^lines\.\d+\.id$/.test(path)){
@@ -206,14 +207,25 @@ export function proposalFieldChanges(command: AgentProposal['command'], full = f
       else if(text==='[]')text='未指定';
       if(!text)text='未填写';
     }
-    if (!orderCreate && !orderContract && !development && !quotation && !rfqCommand && typeof value === 'string') {
+    if (!orderCreate && !orderContract && !development && !quotation && !rfqCommand) {
       const key = path.split('.').at(-1) ?? '';
+      if (typeof value === 'boolean') {
+        text = uiText(value ? '是' : '否');
+      } else if (typeof value === 'string') {
       if (key === 'tradeScope') {
         text = ({ domestic: '国内贸易（内销）', export: '外贸出口' } as Record<string, string>)[text] || text;
       } else if (key === 'shippingQuantityBasisKind') {
         text = ({ independent: '另做/额外样品，不扣大货', included: '大货内随货出运' } as Record<string, string>)[text] || text;
       } else if (key === 'type' && (text === 'garment' || text === 'fabric')) {
         text = ({ garment: '成衣', fabric: '面料' } as Record<string, string>)[text];
+      } else if (key === 'mode' && (text === 'sea' || text === 'air')) {
+        text = uiText(({ sea: '海运', air: '空运' } as Record<string, string>)[text]);
+      } else if (key === 'paymentMethod') {
+        text = paymentMethodLabel(text);
+      } else if (command.type.startsWith('fulfillment.procurement.') && key === 'kind') {
+        text = uiText(({ processing: '加工服务', finished: '成品', material: '材料' } as Record<string, string>)[text] || text);
+      } else if (key === 'materialKind') {
+        text = uiText(({ fabric: '面料', trims: '辅料', greige: '坯布', yarn: '纱线', packaging: '包材' } as Record<string, string>)[text] || text);
       } else if (/^(?:.*\.)?confirmationEmailIds\.\d+$/.test(path)) {
         const msg = state?.email?.messages?.find(m => m.id === value);
         text = msg ? (msg.subject || '（无主题）') : '已关联确认邮件（不可查看）';
@@ -246,7 +258,7 @@ export function proposalFieldChanges(command: AgentProposal['command'], full = f
           text = state.files.find(f => f.id === value)?.name || '附件已不可见';
         } else if (key === 'customerId') {
           text = state.customers.find(c => c.id === value)?.name || text;
-        } else if (key === 'supplierId') {
+        } else if (key === 'supplierId' || key === 'deliverToSupplierId') {
           text = state.market.suppliers.find(s => s.id === value)?.name || text;
         } else if (key === 'orderId') {
           text = state.orders.find(o => o.id === value)?.code || text;
@@ -281,6 +293,7 @@ export function proposalFieldChanges(command: AgentProposal['command'], full = f
             : undefined;
           if (resolved) text = resolved;
         }
+      }
       }
     }
     rows.push({ field, path, value: !full && text.length > 200 ? text.slice(0, 200) + '…' : text });
@@ -410,7 +423,7 @@ export function AgentProposalDialog({ proposal, state, incomingAccess, reference
       {(sourceReview?.reason||sourceChanged)&&<Banner tone="warn" title={uiText(sourceReview?.reason||'办理资料已变化，请重新提出提议')}/>}
       {reopening?.reason&&<Banner tone="warn" title={uiText(reopening.reason)} />}
       {proposal.taskBlocked && <Banner tone="warn" title={uiText(proposal.taskBlocked)} />}
-      <div className="mist-col" data-agent-proposal-summary>{(incoming?[incoming.title]:sourceReview?[sourceReview.title]:reopening?['恢复开发案']:proposal.summary).map((line, i) => <span key={i}>{incoming||sourceReview||reopening?uiText(line):line}</span>)}</div>
+      <div className="mist-col" data-agent-proposal-summary>{(incoming?[incoming.title]:sourceReview?[sourceReview.title]:reopening?['恢复开发案']:dedupeProposalSummary(proposal.summary)).map((line, i) => <span key={i}>{incoming||sourceReview||reopening?uiText(line):line}</span>)}</div>
       <KeyValue items={[{ label: uiText('提出'), value: `${proposal.agentIdentity?.name || 'Agent'} · ${businessDate(proposal.createdAt)}` }, { label: uiText('执行身份'), value: proposal.owner }]} />
       <div className="mist-row" data-agent-proposal-risk={risk}><Pill tone={risk === 'high' ? 'bad' : risk === 'medium' ? 'warn' : 'neutral'}>{uiText(AGENT_RISK_LABEL[risk])}</Pill></div>
       {account && <div className="mist-col" data-agent-proposal-account><span className="mist-cell-strong">{uiText('收款账户')}</span>
@@ -526,6 +539,7 @@ export async function executeBatchProposalConfirm(
 export function BatchProposalConfirmDialog({
   open,
   proposals,
+  state,
   busy = false,
   onClose,
   run,
@@ -535,6 +549,7 @@ export function BatchProposalConfirmDialog({
 }: {
   open: boolean;
   proposals: AgentProposal[];
+  state?: MistState | null;
   busy?: boolean;
   onClose: () => void;
   run: (command: MistCommand, options?: { expectedRevision?: number }) => Promise<unknown>;
@@ -584,14 +599,17 @@ export function BatchProposalConfirmDialog({
       <div className="mist-col" data-batch-proposal-dialog>
         {failure && <Banner tone="bad" title={uiText('批量确认已中止')}>{failure}</Banner>}
         <div className="mist-col" style={{ gap: 8 }} data-batch-proposal-items>
-          {proposals.map((proposal, index) => (
-            <div key={proposal.id} className="mist-col" style={{ gap: 2 }}>
-              <span className="mist-cell-strong">{index + 1}. {proposal.summary[0] ?? proposal.command.type}</span>
-              {proposal.summary.slice(1, 3).map((line, lineIndex) => (
-                <span key={lineIndex} className="mist-sub">{line}</span>
-              ))}
-            </div>
-          ))}
+          {proposals.map((proposal, index) => {
+            const display = formatProposalDisplay(proposal, state);
+            return (
+              <div key={proposal.id} className="mist-col" style={{ gap: 2 }}>
+                <span className="mist-cell-strong">{index + 1}. {display.title}</span>
+                {display.subtitleLines.map((line, lineIndex) => (
+                  <span key={lineIndex} className="mist-sub">{line}</span>
+                ))}
+              </div>
+            );
+          })}
         </div>
       </div>
     </Dialog>

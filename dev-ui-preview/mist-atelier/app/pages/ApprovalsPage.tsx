@@ -16,6 +16,7 @@ import { useMistSession } from '../runtime/auth';
 import { useMistWorkspace } from '../runtime/workspace';
 import { reviewSignatureImage, useMistReviews, type MistReview } from '../runtime/reviews';
 import { AgentProposalDialog, BatchProposalConfirmDialog, isBatchConfirmableDraftProposal } from './AgentProposalDialog';
+import { formatProposalDisplay } from '../runtime/agentProposalDisplay';
 import { ActionBar, DetailBlock, DetailBody, ListDetail } from './modules/pageKit';
 import { FailureNotice } from '../runtime/FailureNotice';
 
@@ -225,6 +226,7 @@ export function ApprovalsPage() {
             const risk = agentProposalRisk(proposal, state);
             const eligible = batchEligibleIds.has(proposal.id);
             const riskTone: Tone = risk === 'high' ? 'bad' : risk === 'medium' ? 'warn' : 'neutral';
+            const display = formatProposalDisplay(proposal, state);
             return (
               <div key={proposal.id} className="mist-row" style={{ gap: 8, alignItems: 'center' }} data-proposal-row={proposal.id}>
                 {batchEnabled && (
@@ -232,7 +234,7 @@ export function ApprovalsPage() {
                     checked={eligible && selectedProposalSet.has(proposal.id)}
                     disabled={!eligible}
                     onChange={checked => eligible && toggleProposal(proposal.id, checked)}
-                    label={<span className="mist-sr-only">{eligible ? ui`选择 ${proposal.summary[0] ?? proposal.command.type}` : ui`不可批量确认 ${proposal.summary[0] ?? proposal.command.type}`}</span>}
+                    label={<span className="mist-sr-only">{eligible ? ui`选择 ${display.title}` : ui`不可批量确认 ${display.title}`}</span>}
                   />
                 )}
                 <Button
@@ -240,7 +242,7 @@ export function ApprovalsPage() {
                   style={{ flex: 1, justifyContent: 'space-between' }}
                   onClick={() => setProposalId(proposal.id)}
                 >
-                  <span>{proposal.summary[0] ?? proposal.command.type}</span>
+                  <span>{display.title}</span>
                   <Pill tone={riskTone}>{uiText(AGENT_RISK_LABEL[risk])}</Pill>
                 </Button>
               </div>
@@ -267,6 +269,7 @@ export function ApprovalsPage() {
       <BatchProposalConfirmDialog
         open={batchOpen}
         proposals={selectedBatchProposals}
+        state={state}
         busy={!!workspace.saving || !!workspace.pending}
         onClose={() => setBatchOpen(false)}
         run={(command, options) => workspace.run(command, options)}

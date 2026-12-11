@@ -874,3 +874,53 @@ it('supports consigneePerShipment checkbox in terms and custom consignee in ship
   payload:expect.objectContaining({id:'ci-draft',type:'CI',externalRef:'PRLS2612005'}),
  });
 });
+
+it('deduplicates source line options in ShippingPlanEditorDialog when editing SPL-* with an active production branch', async () => {
+  const s = store.state!;
+  s.orders[0].governance = { status: 'approved', contract: { poNumber: 'PO-SPL-DUP' }, rounds: [] } as any;
+  s.productions.push({
+    id: 'prod-1',
+    code: 'PR-101',
+    orderId: 'o',
+    lineId: 'l',
+    order: 'SO-1',
+    name: '大衣',
+    factory: '华泰成衣厂',
+    qty: 10,
+    due: '2026-11-01',
+    pct: 100,
+    img: '',
+    col: 'done',
+  });
+  (s.fulfillment as any).shippingPlans = [
+    {
+      id: 'spl-edit-1',
+      code: 'SPL-G-26-001',
+      domain: 'garment',
+      customerId: 'c',
+      customer: 'Cedar',
+      targetDate: '2026-11-20',
+      consignee: 'PT. DAESE',
+      portOfDischarge: 'Jakarta',
+      mode: 'sea',
+      note: '',
+      state: 'planned',
+      lines: [{ orderId: 'o', lineId: 'l', quantity: 6 }],
+      createdAt: '2026-11-01T00:00:00Z',
+      updatedAt: '2026-11-01T00:00:00Z',
+    },
+  ];
+  render();
+  await click(getByRole(host, 'tab', { name: /出运计划\s*1/ }));
+  const planTable = getByRole(host, 'table', { name: '出运计划列表' });
+  await click(getByRole(planTable, 'button', { name: '编辑', exact: true }));
+  const dialog = getByRole(document.body, 'dialog', { name: /编辑出运计划/ });
+  const select = getByRole(dialog, 'combobox', { name: '计划条目 1' }) as HTMLSelectElement;
+  const lineOptions = [...select.options].filter(opt => opt.value.includes(':l'));
+  // 同一 orderLineId 只保留一条带工厂名与可排余量的唯一选项，不重复生成无工厂名的 line: 选项
+  expect(lineOptions.length).toBe(1);
+  expect(lineOptions[0].value).toBe('prod:o:l:prod-1');
+  expect(lineOptions[0].textContent).toContain('华泰成衣厂');
+  expect(lineOptions[0].textContent).toContain('可排 10 件');
+  expect(select.value).toBe('prod:o:l:prod-1');
+});

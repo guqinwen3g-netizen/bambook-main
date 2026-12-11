@@ -260,3 +260,73 @@ it('hides fabric tolerance quick chips on garment orders', async () => {
   await next();
   expect(host.querySelector('[aria-label="面料溢短装快选"]')).toBeNull();
 });
+
+it('prefills customer default trade and payment terms when initialized with route.customerId', async () => {
+  store.state!.customers.push({
+    id: 'customer-preset',
+    code: 'C-PRE',
+    name: '预选客户',
+    country: 'Germany',
+    city: 'Hamburg',
+    industry: 'Apparel',
+    owner: '业务员甲',
+    grade: 'A',
+    currency: 'EUR',
+    terms: 'T/T 30% 定金，70% 见提单副本',
+    incoterm: 'FOB Shanghai',
+    categories: 'Garment',
+    creditLimit: 50000,
+    since: '2026-01-01',
+  });
+  act(() =>
+    root.render(
+      <MistRoot>
+        <ToastProvider>
+          <Nav.Provider value={{ route: { view: 'orders/new', customerId: 'customer-preset' }, go, openAI: vi.fn(), theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn() }}>
+            <OrderCreatePage />
+          </Nav.Provider>
+        </ToastProvider>
+      </MistRoot>,
+    ),
+  );
+  expect((getByLabelText(host, /^币种/) as HTMLSelectElement).value).toBe('EUR');
+  input('季节 / 批次', 'AW28');
+  await next();
+  input('品名', '精确金额条目');
+  input('款号 / 品号', 'ROUND-01');
+  input('数量', '10');
+  input('单价 EUR', '20');
+  await next();
+  expect((getByLabelText(host, /^贸易术语/) as HTMLSelectElement).value).toBe('FOB');
+  expect((getByLabelText(host, '指定地点 / 港口（手动填写）') as HTMLInputElement).value).toBe('Shanghai');
+  expect((getByLabelText(host, /^付款方式/) as HTMLSelectElement).value).toBe('TT');
+  expect((getByLabelText(host, /^定金比例/) as HTMLInputElement).value).toBe('30');
+  expect((getByLabelText(host, /^付款条款/) as HTMLSelectElement).value).toBe('T/T 30% 定金，70% 见提单副本');
+});
+
+it('provides season quick chips and auto-derives earliest line due date on step 3', async () => {
+  // 季节快捷芯片点击填入，并展示清晰占位提示
+  const seasonGroup = host.querySelector('[aria-label="常用季节快选"]');
+  expect(seasonGroup).not.toBeNull();
+  const chip = seasonGroup!.querySelector('button') as HTMLButtonElement;
+  await act(async () => chip.click());
+  const seasonCustomInput = getByLabelText(host, '季节 / 批次（手动填写）') as HTMLInputElement;
+  expect(seasonCustomInput.value).toBe(chip.textContent);
+  expect(seasonCustomInput.placeholder).toContain('S27');
+
+  // 第 2 步两条明细填不同交期，进入第 3 步自动带入最早交期作为表头交期默认值
+  await next();
+  input('品名', '针织面料A');
+  input('款号 / 品号', 'K-01');
+  input('数量', '100');
+  input('单价 USD', '5');
+  input('条目交期', '2026-10-20');
+  await act(async () => getByRole(host, 'button', { name: '添加条目' }).click());
+  const byLabel = (label: string) => getAllByLabelText(host, new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\*?$`)) as HTMLInputElement[];
+  for (const [label, value] of [['品名', '针织面料B'], ['款号 / 品号', 'K-02'], ['数量', '200'], ['单价 USD', '6'], ['条目交期', '2026-09-12']]) {
+    const node = byLabel(label)[1];
+    act(() => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(node, value); node.dispatchEvent(new Event('input', { bubbles: true })); });
+  }
+  await next();
+  expect((getByLabelText(host, /^交期\s*\*?$/) as HTMLInputElement).value).toBe('2026-09-12');
+});

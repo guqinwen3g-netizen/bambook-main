@@ -4,7 +4,7 @@ import {fabricStagedFixture} from '../../../../../server/src/mist/__tests__/fabr
 import React,{act} from 'react';
 import {createRoot,type Root} from 'react-dom/client';
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
-import {getAllByRole,getByRole,queryByRole} from '@testing-library/dom';
+import {fireEvent,getAllByRole,getByRole,queryByRole} from '@testing-library/dom';
 import {MistRoot,ToastProvider} from '../../../../../components/mist';
 import {createMistState,type MistState} from '../../../../../server/src/shared/mistWorkspace';
 import type {FulfillmentPurchase} from '../../../../../server/src/shared/mistFulfillment';
@@ -795,18 +795,46 @@ it('displays line due date and short note for same-PO same-style source lines in
  state.market.suppliers.push({id:'s1',code:'S1',name:'青禾制衣',kind:'garment',country:'CN',currency:'CNY',status:'active',paymentTerms:'月结30天'} as any);
  state.orders.push({id:'o1',code:'144749',type:'garment',customerId:'c1',customer:'Acme',season:'SS27',lines:2,qty:400,amount:4000,currency:'USD',due:'2027-01-15',progress:0,state:'待排产',tone:'accent',owner:'经办人',ownerId:'buyer',checklist:[],handoffAt:null,createdAt:'2026-12-01T00:00:00Z',updatedAt:'2026-12-01T00:00:00Z'} as any);
  (state.orderLines as any[]).push(
-  {id:'l1',orderId:'o1',name:'针织上衣',style:'RD7302/PCHR',img:'',qty:200,unit:'件',price:10,made:0,qc:0,fulfillmentMode:'full_package',due:'2027-01-15',note:'第一批美东仓'},
-  {id:'l2',orderId:'o1',name:'针织上衣',style:'RD7302/PCHR',img:'',qty:200,unit:'件',price:10,made:0,qc:0,fulfillmentMode:'full_package',due:'2027-02-20',note:'第二批美西仓加急发货安排备注超长测试截断效果检查多余字符'},
+  {id:'l1',orderId:'o1',name:'针织上衣',style:'RD7302/PCHR',img:'',qty:200,unit:'件',price:10,made:0,qc:0,fulfillmentMode:'full_package',cmtIncludedItems:[],due:'2027-01-15',note:'第一批美东仓'},
+  {id:'l2',orderId:'o1',name:'针织上衣',style:'RD7302/PCHR',img:'',qty:200,unit:'件',price:10,made:0,qc:0,fulfillmentMode:'full_package',cmtIncludedItems:[],due:'2027-02-20',note:'第二批美西仓加急发货安排备注超长测试截断效果检查多余字符'},
+  {id:'l3',orderId:'o1',name:'纯棉卫衣',style:'RD7305/BLK',img:'',qty:150,unit:'件',price:12,made:0,qc:0,fulfillmentMode:'full_package',cmtIncludedItems:[],due:'2027-03-10',note:''},
  );
  store.state=state;store.workspace={id:'ws',revision:3};
  render();
  await click(getAllByRole(host,'button',{name:'新建采购订单',exact:true})[0]);
  const source=getByRole(host,'combobox',{name:'来源条目'}) as HTMLSelectElement;
  const labels=[...source.options].map(o=>o.textContent||'');
- expect(labels.find(t=>t.includes('2027-01-15'))).toContain('交期 2027-01-15 · 第一批美东仓');
- expect(labels.find(t=>t.includes('2027-02-20'))).toContain('交期 2027-02-20 · 第二批美西仓加急发货安排备注超长测试截断效果检查…');
+ const l1Label=labels.find(t=>t.includes('2027-01-15'))||'';
+ const l2Label=labels.find(t=>t.includes('2027-02-20'))||'';
+ const l3Label=labels.find(t=>t.includes('2027-03-10'))||'';
+ expect(l1Label).toContain('交期 2027-01-15 · 第一批美东仓');
+ expect(l1Label.match(/交期 2027-01-15/g)?.length).toBe(1);
+ expect(l1Label.trim().endsWith('·')).toBe(false);
+ expect(l2Label).toContain('交期 2027-02-20 · 第二批美西仓加急发货安排备注超长测试截断效果检查…');
+ expect(l2Label.match(/交期 2027-02-20/g)?.length).toBe(1);
+ expect(l3Label.match(/交期 2027-03-10/g)?.length).toBe(1);
+ expect(l3Label.trim().endsWith('·')).toBe(false);
 
- // 合并采购建单勾选列表同样透出交期与简短备注
+ // 选择来源条目后自动带出采购品名；手工改写后切换来源不再覆盖
+ const pickSelect=(name:string,value:string)=>{const el=getByRole(host,'combobox',{name}) as HTMLSelectElement;act(()=>{el.value=value;el.dispatchEvent(new Event('change',{bubbles:true}));});};
+ pickSelect('来源条目','line:l1');
+ const descInput=getByRole(host,'textbox',{name:'采购品名'}) as HTMLInputElement;
+ expect(descInput.value).toBe('RD7302/PCHR 针织上衣');
+ pickSelect('来源条目','line:l3');
+ expect(descInput.value).toBe('RD7305/BLK 纯棉卫衣');
+ typeInto(descInput,'自定义采购品名');
+ pickSelect('来源条目','line:l1');
+ expect(descInput.value).toBe('自定义采购品名');
+
+ // 单笔采购「主要交付地点」包含「指定仓库」快捷芯片
+ pickSelect('采购内容','finished');
+ pickSelect('供应商','s1');
+ await click(getByRole(host,'button',{name:'下一步'}));
+ typeInto(getByRole(host,'spinbutton',{name:'含税 / 约定单价'}) as HTMLInputElement,'50');
+ await click(getByRole(host,'button',{name:'下一步'}));
+ expect(getByRole(host,'button',{name:'指定仓库',exact:true})).toBeTruthy();
+
+ // 合并采购建单勾选列表完整展示备注（不硬截断）+ title 悬停全显 + 包含「指定仓库」芯片
  act(()=>root.render(
   <MistRoot>
    <ToastProvider>
@@ -814,9 +842,13 @@ it('displays line due date and short note for same-PO same-style source lines in
    </ToastProvider>
   </MistRoot>,
  ));
- const identities=[...host.querySelectorAll('[data-line-identity]')].map(el=>el.textContent||'');
+ const identityNodes=[...host.querySelectorAll('[data-line-identity]')] as HTMLElement[];
+ const identities=identityNodes.map(el=>el.textContent||'');
  expect(identities).toEqual([
   '交期 2027-01-15 · 第一批美东仓',
-  '交期 2027-02-20 · 第二批美西仓加急发货安排备注超长测试截断效果检查…',
+  '交期 2027-02-20 · 第二批美西仓加急发货安排备注超长测试截断效果检查多余字符',
+  '交期 2027-03-10',
  ]);
+ expect(identityNodes[1].getAttribute('title')).toBe('交期 2027-02-20 · 第二批美西仓加急发货安排备注超长测试截断效果检查多余字符');
+ expect(getByRole(host,'button',{name:'指定仓库',exact:true})).toBeTruthy();
 });
