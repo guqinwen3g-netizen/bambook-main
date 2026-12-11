@@ -2842,4 +2842,17 @@ export const reviewedEnglish: Record<string, string> = {
   "打开出运单": "Open shipment",
   "还没有可登记的订单、客户或供应商": "No orders, customers, or suppliers available to register",
   "没有负责人绑定为你账号的订单或客户": "No orders or customers assigned to your account",
+  // Live multi-dim English UI polish (2026-12-11)
+  "开户清单 · 还剩 {0} 项": "Setup checklist · {0} remaining",
+  "工作事项": "Work item",
+  "邮件跟进": "Email follow-up",
+  "开发事项": "Development item",
+  "主管督办": "Supervisor follow-up",
+  "问问这些事的来龙去脉…": "Ask about the context behind these items…",
+  "退税率 %（0–16）": "Rebate rate % (0–16)",
+  "成本加成率 %": "Cost markup rate %",
+  "佣金率 %": "Commission rate %",
+  "选择来源": "Select source",
+  "问小竹，或交代一件事": "Ask Xiaozhu or assign a task",
+  "当前账号无模型助手权限": "No AI assistant permission on this account",
 };

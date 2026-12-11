@@ -361,8 +361,8 @@ function AppInner({ theme, locale, toggleTheme }: WorkspaceProps) {
     finally{if(available()&&aiRun.current===token){aiRun.current=null;aiController.current=null;setAiBusy(false);}}
   };
   const conversation=useAssistantConversation(aiScope);
-  // 抽屉是小竹的快捷形态；进入完整版时把这段对话接到小竹页。
-  const expandAI=()=>{const history=aiHistory.current;if(history.length)conversation.setMessages(old=>[...old,...history]);aiHistory.current=[];setMsgs([]);setAI(false);go('assistant');};
+  // 抽屉是小竹的快捷形态；进入完整版时把这段对话接到小竹页并切到新会话，避免被上次历史任务覆盖。
+  const expandAI=()=>{const history=aiHistory.current;if(history.length)conversation.setMessages(old=>[...old,...history]);aiHistory.current=[];setMsgs([]);setAI(false);go('assistant',undefined,history.length?{section:'drawer'}:undefined);};
   const openAI = (prompt?: string) => {if(!canAI)return;setAI(true);setPalette(false);if(prompt)void send(prompt);};
   useHotkey('k', () => { if (session.status === 'authenticated') setPalette(value => !value); }, { meta: true });
   useHotkey('j', () => { if (session.status === 'authenticated') openAI(); }, { meta: true });

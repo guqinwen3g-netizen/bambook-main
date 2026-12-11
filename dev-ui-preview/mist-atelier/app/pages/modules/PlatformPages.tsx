@@ -188,6 +188,7 @@ const XIAOZHU_PROMPTS=['哪些订单交期临近，需要优先跟进？','总�
 export function AssistantPage(){
   const nav=useNav(),tasksOpen=nav.route.section==='tasks'||nav.route.section==='agent';
   const rulesRoute=nav.route.section==='automations';
+  const drawerExpand=nav.route.section==='drawer';
   const originTaskId=nav.route.section==='task-origin'?nav.route.id:undefined;
   const w=usePlatform(),[kind,setKind]=React.useState('orders'),[query,setQuery]=React.useState(''),[editor,setEditor]=useRouteDraft<ModuleEditorSpec|null>(null);
   const scope=w.session.sessionKey+':'+(w.workspace?.id??'');
@@ -211,6 +212,7 @@ export function AssistantPage(){
   const readConv=()=>{
     const fresh=newConversationId();
     try {
+      if(drawerExpand){sessionStorage.setItem(convKey,fresh);localStorage.setItem(convKey,fresh);return fresh;}
       const own=sessionStorage.getItem(convKey);
       if(own)return own;
       const remembered=localStorage.getItem(convKey)??fresh;
@@ -234,6 +236,13 @@ export function AssistantPage(){
     setStatusChoices(undefined);
     if(originTaskId&&!fromTaskOrigin)nav.go('assistant');
   };
+  const drawerExpandRef=React.useRef({openConversation,go:nav.go});
+  drawerExpandRef.current={openConversation,go:nav.go};
+  React.useEffect(()=>{
+    if(!drawerExpand)return;
+    drawerExpandRef.current.openConversation(newConversationId());
+    drawerExpandRef.current.go('assistant');
+  },[drawerExpand]);
   const attachmentScope=scope+':'+conversationId;
   const [taskPreview,setTaskPreview]=React.useState<{scope:string;taskId:string;fileId:string;pdfPage?:number}>();
   React.useEffect(()=>{setTaskPreview(undefined);},[attachmentScope]);
@@ -421,6 +430,7 @@ export function AssistantPage(){
         atBottomRef.current=true;
         const sent=await cowork.send(text,visibleTasks,target,selectedTaskIntentRefs(selected),files,refs);
         if(sent&&live.current===scope){
+          if(messages.length)setMessages([]);
           voice.followTask(sent);
           clearDraft(conversationId,liveConversation.current);
           if(sent.conversationId&&sent.conversationId!==conversationId&&liveConversation.current===conversationId)openConversation(sent.conversationId);

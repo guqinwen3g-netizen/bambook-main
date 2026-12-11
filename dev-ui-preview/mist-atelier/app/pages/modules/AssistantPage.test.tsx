@@ -813,3 +813,41 @@ it('preserves carried-over drawer messages instead of showing the empty welcome 
   expect(host.textContent).toContain('目前有 1 张订单将在 3 天内到期。');
   expect(host.querySelector('.mist-xz-empty')).toBeNull();
 });
+
+it('switches away from a remembered historical task thread when expanded from the quick drawer', async () => {
+  const oldConv = 'c_old_historical_thread';
+  sessionStorage.setItem('mist.xiaozhu.conversation:session-a:workspace', oldConv);
+  sessionStorage.setItem('mist.assistant.conversation:session-a:workspace', JSON.stringify({
+    question: '',
+    selected: [],
+    messages: [
+      { role: 'user', content: '抽屉刚问的 SO-G-26-002 状态' },
+      { role: 'assistant', content: 'SO-G-26-002 已开具国内发票 DVI-26-001。' },
+    ],
+  }));
+  const oldTask = {
+    id: 'task-old-1', identityId: 'personal', executor: 'platform', conversationId: oldConv,
+    name: '历史旧对话', instructions: '历史旧对话', result: '这是之前的历史旧线程内容', state: 'succeeded',
+    canControl: false, waitingProposalIds: [],
+    createdAt: '2026-12-01T06:00:00Z', updatedAt: '2026-12-01T06:01:00Z',
+  };
+  mock.api.mockImplementation(async (url: string) => {
+    if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: true };
+    return { items: url.endsWith('/agent-tasks') ? [oldTask] : [], nextCursor: null };
+  });
+  mock.fetch.mockResolvedValue(response({ configured: true, models: ['test-model'] }));
+  await act(async () => {
+    root = createRoot(host);
+    root.render(
+      <Nav.Provider value={{ route: { view: 'assistant', section: 'drawer' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+        <AssistantConversationProvider scope={mock.sessionKey + ':' + (mock.workspace.workspace?.id ?? '')}>
+          <AssistantPage />
+        </AssistantConversationProvider>
+      </Nav.Provider>
+    );
+  });
+  expect(host.textContent).toContain('抽屉刚问的 SO-G-26-002 状态');
+  expect(host.textContent).toContain('SO-G-26-002 已开具国内发票 DVI-26-001。');
+  expect(host.textContent).not.toContain('这是之前的历史旧线程内容');
+  expect(go).toHaveBeenCalledWith('assistant');
+});
