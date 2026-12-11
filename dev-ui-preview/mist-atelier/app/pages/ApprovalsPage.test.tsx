@@ -2,11 +2,13 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getByLabelText, getByRole } from '@testing-library/dom';
+import { getByLabelText, getByRole, queryByRole } from '@testing-library/dom';
 import { MistRoot, ToastProvider } from '../../../../components/mist';
 import { createMistState } from '../../../../server/src/shared/mistWorkspace';
 import { Nav, type Route } from '../nav';
 import { ApprovalsPage, openApprovalOrigin } from './ApprovalsPage';
+import { XiaozhuProposalList } from './modules/XiaozhuNav';
+import { BATCH_CONFIRMABLE_DRAFT_COMMANDS, isBatchConfirmableDraftProposal } from './AgentProposalDialog';
 import { reviewedEnglish } from '../../../../services/locales/en-US-reviewed';
 
 const bridge = vi.hoisted(() => ({
@@ -24,13 +26,20 @@ const bridge = vi.hoisted(() => ({
     decide: vi.fn(async () => true),
     escalate: vi.fn(async () => true),
   },
-  workspace: { workspace: { id: 'ws-1', name: '测试公司', revision: 1, ownerId: 'owner' }, state: null as any },
+  workspace: {
+    workspace: { id: 'ws-1', name: '测试公司', revision: 1, ownerId: 'owner' },
+    state: null as any,
+    saving: false,
+    pending: null as any,
+    run: vi.fn(async () => ({ revision: 2, result: {} })),
+    dismissError: vi.fn(),
+  },
   session: { user: { id: 'approver-1', displayName: '主管' }, hasPermission: () => true, canAccessView: () => true },
 }));
 
 vi.mock('../runtime/reviews', () => ({ useMistReviews: () => bridge.reviews, reviewSignatureImage: vi.fn(async () => null) }));
-vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => bridge.workspace }));
-vi.mock('../runtime/auth', () => ({ useMistSession: () => bridge.session }));
+vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => bridge.workspace, mistApiRequest: vi.fn() }));
+vi.mock('../runtime/auth', () => ({ useMistSession: () => bridge.session, useOptionalMistSession: () => bridge.session }));
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 let host: HTMLDivElement, root: Root;
@@ -80,6 +89,11 @@ function typeNote(value: string) {
 
 beforeEach(() => {
   go.mockReset();
+  bridge.workspace.workspace = { id: 'ws-1', name: '测试公司', revision: 1, ownerId: 'owner' };
+  bridge.workspace.saving = false;
+  bridge.workspace.pending = null;
+  bridge.workspace.run.mockReset().mockResolvedValue({ revision: 2, result: {} });
+  bridge.workspace.dismissError.mockReset();
   bridge.workspace.state = createMistState({ id: () => 'x', now: '2026-11-10T02:00:00Z', actorName: '测试' }, 'empty');
   bridge.reviews.decide.mockReset().mockResolvedValue(true);
   bridge.reviews.escalate.mockReset().mockResolvedValue(true);
@@ -164,5 +178,123 @@ describe('ApprovalsPage continuous review & origin deep-link', () => {
     ]) {
       expect(reviewedEnglish[key], `missing translation for ${key}`).toBeTruthy();
     }
+  });
+});
+
+describe('Batch draft proposal confirmation (ApprovalsPage & XiaozhuProposalList)', () => {
+  const makeProposal = (id: string, type: string, summary: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    ownerId: 'approver-1',
+    owner: '主管',
+    command: { type, payload: {} },
+    summary: [summary],
+    createdAt: '2026-12-10T08:00:00Z',
+    state: 'pending' as const,
+    ...extra,
+  });
+
+  it('strictly restricts batch confirm whitelist to safe draft commands', () => {
+    expect([...BATCH_CONFIRMABLE_DRAFT_COMMANDS]).toEqual([
+      'order.create',
+      'fulfillment.procurement.save',
+      'fulfillment.procurement.saveBatch',
+      'market.supplier.save',
+      'fulfillment.shippingPlans.save',
+      'market.quotation.save',
+      'development.saveDraft',
+    ]);
+    expect(isBatchConfirmableDraftProposal(makeProposal('p1', 'fulfillment.procurement.save', '采购草稿'), 'approver-1')).toBe(true);
+    expect(isBatchConfirmableDraftProposal(makeProposal('p2', 'finance.payment.save', '登记付款'), 'approver-1')).toBe(false);
+    expect(isBatchConfirmableDraftProposal(makeProposal('p3', 'market.supplier.bank.save', '修改供应商银行'), 'approver-1')).toBe(false);
+    expect(isBatchConfirmableDraftProposal(makeProposal('p4', 'fulfillment.procurement.save', '他人提议', { ownerId: 'other-user' }), 'approver-1')).toBe(false);
+  });
+
+  it('allows selecting eligible draft proposals in ApprovalsPage, blocks high-risk items, and confirms sequentially with live revisions', async () => {
+    let rev = 10;
+    bridge.workspace.workspace.revision = rev;
+    bridge.workspace.state.agentProposals = [
+      makeProposal('p1', 'fulfillment.procurement.save', '保存采购草稿 PO-01'),
+      makeProposal('p2', 'fulfillment.shippingPlans.save', '保存出运计划 SP-01'),
+      makeProposal('p3', 'finance.payment.save', '登记付款 5000 USD'),
+      makeProposal('p4', 'market.supplier.save', '他人新建供应商', { ownerId: 'someone-else' }),
+    ];
+    const revisionsSeen: Array<number | undefined> = [];
+    bridge.workspace.run.mockImplementation(async (_cmd: any, opts?: { expectedRevision?: number }) => {
+      revisionsSeen.push(opts?.expectedRevision);
+      rev += 1;
+      bridge.workspace.workspace.revision = rev;
+      return { revision: rev, result: {} };
+    });
+
+    mount({ view: 'approvals', section: 'mine' });
+    expect(host.textContent).toContain('待我确认的 Agent 提议');
+    expect(host.textContent).not.toContain('他人新建供应商');
+
+    // 高风险提议不可勾选
+    const highRiskBox = getByRole(host, 'checkbox', { name: '不可批量确认 登记付款 5000 USD' }) as HTMLInputElement;
+    expect(highRiskBox.disabled).toBe(true);
+
+    // 全选草稿只勾选 2 条合规草稿
+    await act(async () => getByRole(host, 'checkbox', { name: '全选草稿' }).click());
+    const batchBtn = getByRole(host, 'button', { name: '批量确认所选草稿 (2)' });
+    await act(async () => batchBtn.click());
+
+    // 弹出汇总核对确认弹窗
+    expect(document.body.textContent).toContain('批量确认草稿提议');
+    expect(document.body.textContent).toContain('1. 保存采购草稿 PO-01');
+    expect(document.body.textContent).toContain('2. 保存出运计划 SP-01');
+
+    await act(async () => getByRole(document.body, 'button', { name: '确认执行' }).click());
+    expect(bridge.workspace.run).toHaveBeenCalledTimes(2);
+    expect(bridge.workspace.run).toHaveBeenNthCalledWith(1, { type: 'agent.proposal.confirm', payload: { id: 'p1' } }, { expectedRevision: 10 });
+    expect(bridge.workspace.run).toHaveBeenNthCalledWith(2, { type: 'agent.proposal.confirm', payload: { id: 'p2' } }, { expectedRevision: 11 });
+    expect(revisionsSeen).toEqual([10, 11]);
+    expect(document.body.textContent).toContain('已批量确认 2 条草稿提议');
+  });
+
+  it('stops immediately on partial failure and reports exact progress in XiaozhuProposalList', async () => {
+    let rev = 5;
+    const run = vi.fn(async (cmd: any) => {
+      if (cmd.payload.id === 'p2') throw new Error('供应商状态已变更');
+      rev += 1;
+      return { revision: rev, result: {} };
+    });
+    const proposals = [
+      makeProposal('p1', 'market.supplier.save', '新建供应商 A'),
+      makeProposal('p2', 'market.supplier.save', '新建供应商 B'),
+      makeProposal('p3', 'development.saveDraft', '保存开发草稿 C'),
+      makeProposal('p4', 'market.supplier.bank.save', '修改收款账号'),
+    ];
+    act(() =>
+      root.render(
+        <MistRoot>
+          <ToastProvider>
+            <XiaozhuProposalList proposals={proposals as any} onOpen={vi.fn()} run={run} currentUserId="approver-1" getRevision={() => rev} />
+          </ToastProvider>
+        </MistRoot>,
+      ),
+    );
+
+    const bankBox = getByRole(host, 'checkbox', { name: '不可批量确认 修改收款账号' }) as HTMLInputElement;
+    expect(bankBox.disabled).toBe(true);
+
+    await act(async () => getByRole(host, 'checkbox', { name: '全选草稿' }).click());
+    await act(async () => getByRole(host, 'button', { name: '批量确认所选草稿 (3)' }).click());
+    await act(async () => getByRole(document.body, 'button', { name: '确认执行' }).click());
+
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(run).toHaveBeenNthCalledWith(1, { type: 'agent.proposal.confirm', payload: { id: 'p1' } }, { expectedRevision: 5 });
+    expect(run).toHaveBeenNthCalledWith(2, { type: 'agent.proposal.confirm', payload: { id: 'p2' } }, { expectedRevision: 6 });
+    expect(document.body.textContent).toContain('已确认 1 条，第 2 条失败：供应商状态已变更');
+  });
+
+  it('does not show batch bar when fewer than 2 whitelisted drafts exist', () => {
+    bridge.workspace.state.agentProposals = [
+      makeProposal('p1', 'fulfillment.procurement.save', '唯一采购草稿'),
+      makeProposal('p2', 'finance.payment.save', '高风险付款'),
+    ];
+    mount({ view: 'approvals', section: 'mine' });
+    expect(host.textContent).toContain('待我确认的 Agent 提议');
+    expect(queryByRole(host, 'checkbox', { name: '全选草稿' })).toBeNull();
   });
 });

@@ -1,11 +1,14 @@
 /** 小竹页左栏：新对话、待我确认 / 任务 / 自动规则 / 草稿入口，以及按日期分组的历史对话。版式与智能邮箱左栏一致。 */
 import React from 'react';
 import { FileText, ListChecks, MoreHorizontal, PenLine, Search, ShieldCheck, SquarePen, Trash2, Zap } from 'lucide-react';
-import { ActionMenu, Button, Icon, Pill, type Tone } from '../../../../../components/mist';
+import { ActionMenu, Button, Checkbox, Icon, Pill, useToast, type Tone } from '../../../../../components/mist';
 import { agentProposalRisk, AGENT_RISK_LABEL, type AgentProposal } from '../../../../../server/src/shared/mistAgentProposals';
-import { uiText } from '../../../../../services/interfaceLanguage';
-import { mistApiRequest } from '../../runtime/workspace';
+import type { MistCommand, MistState } from '../../../../../server/src/shared/mistWorkspace';
+import { ui, uiText } from '../../../../../services/interfaceLanguage';
+import { mistApiRequest, useMistWorkspace, type MistWorkspaceContext } from '../../runtime/workspace';
+import { useOptionalMistSession } from '../../runtime/auth';
 import type { XiaozhuConversation } from '../../runtime/xiaozhuCowork';
+import { BatchProposalConfirmDialog, isBatchConfirmableDraftProposal } from '../AgentProposalDialog';
 
 export type AutomationRule = { id: string; name: string; trigger: 'new_mail' | 'new_receipt' | 'due_soon' | 'daily'; time: string; instructions: string; enabled: boolean; version: number; runs: Array<{ at: string; taskId: string; detail: string }>; halted?: { message: string } };
 export const TRIGGER_LABEL: Record<AutomationRule['trigger'], string> = { new_mail: '收到新邮件', new_receipt: '收到新到账', due_soon: '订单交期临近', daily: '每天定时' };
@@ -79,8 +82,131 @@ export function XiaozhuNav({ conversations, activeId, onSelect, onNew, confirmCo
   </nav>;
 }
 
+function useOptionalMistWorkspace(): MistWorkspaceContext | null {
+  try {
+    return useMistWorkspace();
+  } catch {
+    return null;
+  }
+}
+
 /** 「待我确认」抽屉：小竹（含自动规则）留下的待确认事项。 */
-export function XiaozhuProposalList({ proposals, onOpen }: { proposals: AgentProposal[]; onOpen: (id: string) => void }) {
+export function XiaozhuProposalList({
+  proposals,
+  onOpen,
+  run: runProp,
+  state: stateProp,
+  currentUserId: userIdProp,
+  getRevision: getRevisionProp,
+  onBatchDone,
+}: {
+  proposals: AgentProposal[];
+  onOpen: (id: string) => void;
+  run?: (command: MistCommand, options?: { expectedRevision?: number }) => Promise<unknown>;
+  state?: MistState | null;
+  currentUserId?: string;
+  getRevision?: () => number | undefined;
+  onBatchDone?: (message: string) => void;
+}) {
+  const workspace = useOptionalMistWorkspace();
+  const session = useOptionalMistSession();
+  const toast = useToast();
+  const revisionRef = React.useRef<number | undefined>(workspace?.workspace?.revision);
+  revisionRef.current = workspace?.workspace?.revision;
+  const run = runProp ?? workspace?.run;
+  const state = stateProp !== undefined ? stateProp : workspace?.state ?? null;
+  const currentUserId = userIdProp ?? session?.user?.id;
+  const getRevision = getRevisionProp ?? (() => revisionRef.current);
+
+  const eligible = React.useMemo(
+    () => proposals.filter(p => isBatchConfirmableDraftProposal(p, currentUserId, state)),
+    [proposals, currentUserId, state],
+  );
+  const eligibleIds = React.useMemo(() => new Set(eligible.map(p => p.id)), [eligible]);
+  const batchEnabled = eligible.length >= 2 && typeof run === 'function';
+  const [selectedIds, setSelectedIds] = React.useState<string[]>([]);
+  const [batchOpen, setBatchOpen] = React.useState(false);
+
+  React.useEffect(() => {
+    setSelectedIds(prev => {
+      const next = prev.filter(id => eligibleIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [eligibleIds]);
+
+  const selectedSet = React.useMemo(() => new Set(selectedIds), [selectedIds]);
+  const selectedProposals = React.useMemo(
+    () => eligible.filter(p => selectedSet.has(p.id)),
+    [eligible, selectedSet],
+  );
+  const allSelected = eligible.length > 0 && selectedProposals.length === eligible.length;
+  const toggleOne = (id: string, checked: boolean) => {
+    setSelectedIds(prev => checked ? (prev.includes(id) ? prev : [...prev, id]) : prev.filter(item => item !== id));
+  };
+  const toggleAll = (checked: boolean) => {
+    setSelectedIds(checked ? eligible.map(p => p.id) : []);
+  };
+
   if (!proposals.length) return <p className="mist-xz-quiet">{uiText('没有待确认事项')}</p>;
-  return <div className="mist-xz-list">{proposals.map(p => { const risk = agentProposalRisk(p); return <button type="button" key={p.id} className="mist-xz-item" onClick={() => onOpen(p.id)}><span className="mist-xz-item-t">{p.summary[0] ?? p.command.type}</span><Pill tone={RISK_TONE[risk]}>{uiText(AGENT_RISK_LABEL[risk])}</Pill></button>; })}</div>;
+  return (
+    <div className="mist-col" style={{ gap: 10 }}>
+      {batchEnabled && (
+        <div className="mist-row" style={{ gap: 8, alignItems: 'center', justifyContent: 'space-between' }} data-xiaozhu-batch-bar>
+          <Checkbox checked={allSelected} onChange={toggleAll} label={uiText('全选草稿')} />
+          <Button
+            size="sm"
+            disabled={!selectedProposals.length || !!workspace?.saving || !!workspace?.pending}
+            onClick={() => setBatchOpen(true)}
+          >
+            {ui`批量确认所选草稿 (${selectedProposals.length})`}
+          </Button>
+        </div>
+      )}
+      <div className="mist-xz-list">
+        {proposals.map(p => {
+          const risk = agentProposalRisk(p, state);
+          const canBatch = eligibleIds.has(p.id);
+          const itemButton = (
+            <button type="button" key={!batchEnabled ? p.id : undefined} className="mist-xz-item" style={batchEnabled ? { flex: 1 } : undefined} onClick={() => onOpen(p.id)}>
+              <span className="mist-xz-item-t">{p.summary[0] ?? p.command.type}</span>
+              <Pill tone={RISK_TONE[risk]}>{uiText(AGENT_RISK_LABEL[risk])}</Pill>
+            </button>
+          );
+          if (!batchEnabled) return itemButton;
+          return (
+            <div key={p.id} className="mist-row" style={{ gap: 8, alignItems: 'center' }} data-xiaozhu-proposal-row={p.id}>
+              <Checkbox
+                checked={canBatch && selectedSet.has(p.id)}
+                disabled={!canBatch}
+                onChange={checked => canBatch && toggleOne(p.id, checked)}
+                label={<span className="mist-sr-only">{canBatch ? ui`选择 ${p.summary[0] ?? p.command.type}` : ui`不可批量确认 ${p.summary[0] ?? p.command.type}`}</span>}
+              />
+              {itemButton}
+            </div>
+          );
+        })}
+      </div>
+      {typeof run === 'function' && (
+        <BatchProposalConfirmDialog
+          open={batchOpen}
+          proposals={selectedProposals}
+          busy={!!workspace?.saving || !!workspace?.pending}
+          onClose={() => setBatchOpen(false)}
+          run={run}
+          getRevision={getRevision}
+          onDone={(message, confirmedIds) => {
+            const doneSet = new Set(confirmedIds);
+            setSelectedIds(prev => prev.filter(id => !doneSet.has(id)));
+            toast(message);
+            onBatchDone?.(message);
+          }}
+          onPartialFailure={confirmedIds => {
+            if (!confirmedIds.length) return;
+            const doneSet = new Set(confirmedIds);
+            setSelectedIds(prev => prev.filter(id => !doneSet.has(id)));
+          }}
+        />
+      )}
+    </div>
+  );
 }

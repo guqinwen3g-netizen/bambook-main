@@ -46,6 +46,8 @@ type LineDraft = {
   lineId: string;
   style: string;
   name: string;
+  lineDue: string;
+  lineNote: string;
   orderQty: number;
   purchasedQty: number;
   remainingQty: number;
@@ -122,6 +124,9 @@ export function BatchPurchaseEditor({
       .filter(line => eligibleOrderMap.has(line.orderId))
       .map(line => {
         const order = eligibleOrderMap.get(line.orderId)!;
+        const extra = line as { due?: string; note?: string };
+        const lineDue = typeof extra.due === 'string' ? extra.due.trim() : '';
+        const lineNote = typeof extra.note === 'string' ? extra.note.trim() : '';
         const purchasedQty = purchasedByLine.get(line.id) ?? 0;
         const remainingQty = Math.max(0, Math.round((line.qty - purchasedQty) * 10000) / 10000);
         const precheck = initialLineId ? line.id === initialLineId : initialOrderId ? line.orderId === initialOrderId && remainingQty > 0 : false;
@@ -133,6 +138,8 @@ export function BatchPurchaseEditor({
           lineId: line.id,
           style: line.style || '',
           name: line.name,
+          lineDue,
+          lineNote,
           orderQty: line.qty,
           purchasedQty,
           remainingQty,
@@ -260,7 +267,7 @@ export function BatchPurchaseEditor({
       width: '36px',
       render: row => (
         <Checkbox
-          aria-label={`选择 ${row.orderCode} ${row.name}`}
+          aria-label={row.lineDue ? `选择 ${row.orderCode} ${row.name} ${ui`交期 ${row.lineDue}`}` : `选择 ${row.orderCode} ${row.name}`}
           checked={row.checked}
           onChange={checked => updateRow(row.lineId, { checked })}
         />
@@ -274,6 +281,11 @@ export function BatchPurchaseEditor({
         <div className="mist-col" style={{ gap: 2 }}>
           <Mono>{row.orderCode}</Mono>
           <small className="mist-muted">{row.style || row.name}</small>
+          {(row.lineDue || row.lineNote) && (
+            <small className="mist-muted" data-line-identity>
+              {[row.lineDue ? ui`交期 ${row.lineDue}` : '', row.lineNote ? (row.lineNote.length > 24 ? row.lineNote.slice(0, 24) + '…' : row.lineNote) : ''].filter(Boolean).join(' · ')}
+            </small>
+          )}
           {!isMaterialMode && row.purchasedQty > 0 && (
             <small className={row.remainingQty <= 0 ? 'mist-tone-warn' : 'mist-muted'}>
               {row.remainingQty <= 0 ? `已采满 ${row.purchasedQty}/${row.orderQty} ${row.unit}` : `已采 ${row.purchasedQty} · 剩 ${row.remainingQty} ${row.unit}`}
