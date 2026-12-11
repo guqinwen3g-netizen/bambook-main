@@ -50,7 +50,42 @@
    "commands": [],
    "impl": "walked",
    "lessons": [],
-   "note": "2026-11-05 本机走查：主管退回低于成本的报价，业务员收到退回修改"
+   "pages": [
+    "20-我的工作审批与日程.md"
+   ],
+   "note": "2026-11-05 本机走查：主管退回低于成本的报价，业务员收到退回修改；2026-12-11 对齐主线 810e9ece：除集中审批页外，6 处单据详情页顶部同步支持原地手写审批条"
+  },
+  {
+   "id": "inline-handwritten-approval",
+   "stage": "日常与协作",
+   "task": "在 6 处单据详情页顶部通过原地手写审批条签批",
+   "roles": [
+    "主管",
+    "财务"
+   ],
+   "modes": [
+    "all"
+   ],
+   "views": [
+    "orders/detail",
+    "procurement",
+    "payment-vouchers",
+    "inventory"
+   ],
+   "commands": [
+    "order.governance.decide",
+    "fulfillment.procurement.amend.decide",
+    "payable.request.decide",
+    "fulfillment.stock.count.decide"
+   ],
+   "impl": "source",
+   "lessons": [],
+   "pages": [
+    "20-我的工作审批与日程.md",
+    "47-库存批次调拨盘点与预留.md",
+    "70-采购结算票据与付款.md"
+   ],
+   "note": "2026-12-11 对齐主线 810e9ece（InlineReviewBar.tsx）：订单、采购合同变更、应付票据、付款申请、预付申请、库存批次盘点共 6 处详情页顶部提供原地手写审批条，与「审批与放行」共用同一套审批资格、禁止自审、金额分档与 7 类合同/资金全手写签字门禁"
   },
   {
    "id": "notifications",
@@ -790,7 +825,11 @@
    "lessons": [
     "tutorial-order-submit"
    ],
-   "note": "2026-11-11 隔离PostgreSQL真实公司账号：上传模拟采购确认原件，明确200件颜色尺码、全包履约、T/T30%定金与出运前30%累计收款、溢短装及收货贸易条款后提交主单；独立主管路由正确。缺部门业务属性时写权限按预期收窄，经公司管理员正常接口配置后才可办理。"
+   "pages": [
+    "50-报价版本与订单变更.md",
+    "49-邮件与业务往来.md"
+   ],
+   "note": "2026-11-11 隔离PostgreSQL真实公司账号：上传模拟采购确认原件，明确200件颜色尺码、全包履约、T/T30%定金与出运前30%累计收款、溢短装及收货贸易条款后提交主单；独立主管路由正确。缺部门业务属性时写权限按预期收窄，经公司管理员正常接口配置后才可办理。；2026-12-11 对齐主线 810e9ece：客户确认依据支持「上传客户 PO 原件」或「关联已同步的真实客户确认邮件（confirmationEmailIds）」二选一，被引用邮件禁止彻底删除，无权查看该邮箱的审批人自动脱敏"
   },
   {
    "id": "order-approve",
@@ -1982,6 +2021,36 @@
    "note": "2026-11-04 走查 SHP-2026-00002（独立数据副本）：取消请求先列出阻断（订舱号、已签发 CI / PL）→ 后勤作废 CI（应收随之作废）、PL 并清空订舱 → 业务发起人取消；订单回到待出运。取消由业务发起人、订单负责人或主管办理"
   },
   {
+   "id": "domestic-trade-order-shipment",
+   "stage": "装箱与出运",
+   "task": "纯内销建单与国内发货签收轻路径",
+   "roles": [
+    "业务员",
+    "后勤/单证"
+   ],
+   "modes": [
+    "fabric",
+    "garment"
+   ],
+   "views": [
+    "orders/new",
+    "orders/detail",
+    "shipments"
+   ],
+   "commands": [
+    "order.create",
+    "fulfillment.shipments.save",
+    "fulfillment.shipments.deliver"
+   ],
+   "impl": "source",
+   "lessons": [],
+   "pages": [
+    "50-报价版本与订单变更.md",
+    "60-装箱出运报关与信用证.md"
+   ],
+   "note": "2026-12-11 对齐主线 810e9ece（mistDomesticTrade.ts / ShipmentsPage.tsx）：支持 tradeScope='domestic' 建单及报价转单完整继承规格与内外贸属性；国内发运走发货签收流程，免填国际贸易术语及起运/目的港，豁免出口报关/退税/CI/PL，严禁内外销混装同票出运"
+  },
+  {
    "id": "lc-present",
    "stage": "交单与收汇",
    "task": "信用证登记、改证与交单",
@@ -2078,7 +2147,7 @@
   {
    "id": "rebate",
    "stage": "交单与收汇",
-   "task": "出口退税申报与到账",
+   "task": "出口退税申报、一票多单拆配与到账",
    "roles": [
     "财务"
    ],
@@ -2087,16 +2156,52 @@
     "garment"
    ],
    "views": [
-    "pricing"
+    "customs",
+    "payment-vouchers"
    ],
    "commands": [
     "rebate.claim.file",
     "rebate.claim.approve",
-    "rebate.claim.receive"
+    "rebate.claim.receive",
+    "rebate.claim.withdraw",
+    "rebate.rate.save"
    ],
    "impl": "walked",
    "lessons": [],
-   "note": "2026-11-04 本机财务走查：申报→核准（差异原因）→导入退税到账→勾稽到账结清"
+   "pages": [
+    "72-财务核销结账与报表.md"
+   ],
+   "note": "2026-11-04 本机财务走查：申报→核准（差异原因）→导入退税到账→勾稽到账结清；2026-12-11 对齐主线 810e9ece（mistExportRebate.ts）：支持一票增值税专票按出运数量比例（最大余数法）跨多张报关单拆配、首批未出运完自动保留余量防吸干、表头 HS 跨单防串账与撤回释放额度"
+  },
+  {
+   "id": "domestic-vat-invoice",
+   "stage": "交单与收汇",
+   "task": "纯内销开具国内含税发票（DVI-*）与双边不含税核算",
+   "roles": [
+    "财务",
+    "业务员"
+   ],
+   "modes": [
+    "fabric",
+    "garment"
+   ],
+   "views": [
+    "invoices",
+    "payment-vouchers",
+    "shipments",
+    "reports"
+   ],
+   "commands": [
+    "finance.domesticInvoice.issue",
+    "finance.receivable.confirm"
+   ],
+   "impl": "source",
+   "lessons": [],
+   "pages": [
+    "72-财务核销结账与报表.md",
+    "60-装箱出运报关与信用证.md"
+   ],
+   "note": "2026-12-11 对齐主线 810e9ece（DomesticInvoiceDialog.tsx / mistDomesticTrade.ts / mistVoucherExport.ts / mistOrderCost.ts）：为人民币纯内销订单开具国内含税发票（DVI-*），凭证与红冲同步拆借 6001 主营业务收入与 2221.01.02 销项税额；订单实际核算采用双边不含税口径（专票按比例扣进项税、普票含税），出口退税列标「内销不适用」"
   },
   {
    "id": "receivable-reverse",
@@ -2294,7 +2399,7 @@
    "commands": [],
    "impl": "walked",
    "lessons": [],
-   "note": "合入后 8 个工具（新增 bambook_audit）、308 条命令、24 类读取对象；委托令牌需本人签发；2026-11-05 公司模式（PostgreSQL 独立库）走查：只读连接 MCP initialize/tools/list 10 个工具、查询客户与审计可用，预演与执行被拒；可办理连接预演 task.save 后执行记为提议，本人确认后写入。真实模型客户端未测"
+   "note": "2026-12-11 对齐主线 810e9ece：当前实装 13 个 MCP 工具（agentMcp.ts）、414 条业务命令（agentCommandCatalog.ts）、61 类读取对象（agentRead.ts）；委托令牌需本人签发。历史记录（2026-11-05 公司模式 PostgreSQL 独立库走查）：只读连接 MCP initialize/tools/list、查询客户与审计可用，预演与执行被拒；可办理连接预演 task.save 后执行记为提议，本人确认后写入。外部模型客户端持续兼容性另验"
   },
   {
    "id": "agent-audit-query",
@@ -2330,7 +2435,7 @@
    "commands": [],
    "impl": "walked",
    "lessons": [],
-   "note": "#577/#578 已合入 main，发布前复验发现签发问题已回退，修复后尚待发布；发布前不得写成员工可用；2026-11-04 本机业务员走查：新建只读连接、续签、撤销（fin54）；2026-11-05 公司模式（PostgreSQL 独立库）走查：新建只读连接、续签后旧凭据立即 401、撤销后新凭据 401，列表状态变为已撤销"
+   "note": "2026-12-11 对齐主线 810e9ece：#577/#578 修复并已随生产主线发布，员工可在「我的账号 → Agent 连接」自助新建、续签与撤销连接。历史走查：2026-11-04 本机业务员新建只读连接、续签、撤销（fin54）；2026-11-05 公司模式（PostgreSQL 独立库）新建只读连接、续签后旧凭据立即 401、撤销后新凭据 401，列表状态变为已撤销"
   },
   {
    "id": "agent-long-running",
