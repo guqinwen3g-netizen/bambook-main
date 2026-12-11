@@ -287,3 +287,21 @@ it('retains purchase/rfq, visible task, and visible approval events for non-supe
   expect(JSON.stringify(view.events)).not.toContain('应付机密待办');
   expect(JSON.stringify(view.events)).not.toContain('机密大额付款提级');
 });
+
+it('strips tenant-private fabric costing materials, standards and snapshots when pricing:read is absent', () => {
+  const state = createMistState(context, 'empty');
+  state.platform = {
+    ...(state.platform as any),
+    fabricCostMaterials: [{ id: 'mat-1', name: '合成纤维 A', fiberKey: 'fiber_a', pricePerKg: 120, currency: 'CNY', updatedAt: context.now, updatedBy: '管理员' }],
+    fabricCostStandards: [{ id: 'std-1', supplierName: '合成测试染织厂 A', version: 1, active: true, effectiveFrom: '2026-12-01' }],
+    fabricCostSnapshots: [{ id: 'snap-1', code: 'FC-2612-001', standardName: '合成测试染织厂 A', finalExFactoryPriceCny: 68 }],
+  } as any;
+  const hidden = projectState(state, actor(['orders:read', 'qc:read'], 'qc-user'), empty).state;
+  expect(hidden.platform?.fabricCostMaterials).toEqual([]);
+  expect(hidden.platform?.fabricCostStandards).toEqual([]);
+  expect(hidden.platform?.fabricCostSnapshots).toEqual([]);
+  const allowed = projectState(state, actor(['pricing:read'], 'sales-user'), empty).state;
+  expect(allowed.platform?.fabricCostMaterials).toHaveLength(1);
+  expect(allowed.platform?.fabricCostStandards).toHaveLength(1);
+  expect(allowed.platform?.fabricCostSnapshots).toHaveLength(1);
+});

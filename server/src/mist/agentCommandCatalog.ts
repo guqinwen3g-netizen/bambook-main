@@ -866,9 +866,9 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
  },
  {
   "type": "fulfillment.documents.save",
-  "payload": "{ id?: string; baseDocumentId?: string; shipmentId: string; orderId: string; type: FulfillmentDocument['type']; number: string; title: string; dueDate: string; content: string; fileIds: string[]; }",
+  "payload": "{ id?: string; baseDocumentId?: string; shipmentId: string; orderId: string; type: FulfillmentDocument['type']; number: string; externalRef?: string; title: string; dueDate: string; content: string; fileIds: string[]; }",
   "types": {
-   "FulfillmentDocument": "{ receivableDueCondition?:ReceivableDueCondition; replacementDeclaredAmount?:number; id: string; familyId?: string; shipmentId: string; orderId: string; type: ShipmentDocumentType; number: string; version: number; generated?: GeneratedDocRecord[]; bl?: BillOfLadingDetails; title: string; dueDate: string; content: string; fileIds: string[]; status: 'draft' | 'issued' | 'void'; createdAt: string; issuedAt?: string; actor: string; invoiceId?: string; externalIssue?: { issuer: string; at: string; evidence: string; recordedBy: string }; financeRejection?: { reason: string; at: string; actor: string; invoiceId: string }; }",
+   "FulfillmentDocument": "{ receivableDueCondition?:ReceivableDueCondition; replacementDeclaredAmount?:number; id: string; familyId?: string; shipmentId: string; orderId: string; type: ShipmentDocumentType; number: string; externalRef?: string; version: number; generated?: GeneratedDocRecord[]; bl?: BillOfLadingDetails; title: string; dueDate: string; content: string; fileIds: string[]; status: 'draft' | 'issued' | 'void'; createdAt: string; issuedAt?: string; actor: string; invoiceId?: string; externalIssue?: { issuer: string; at: string; evidence: string; recordedBy: string }; financeRejection?: { reason: string; at: string; actor: string; invoiceId: string }; }",
    "ReceivableDueCondition": "DeliveryAcceptanceTerms|{kind:'letterOfCredit';terms:string}",
    "ShipmentDocumentType": "typeof DOCUMENT_TYPES[number]",
    "GeneratedDocRecord": "{ id: string; kind: string; number: string; fileId: string; fileName: string; sha256: string; bytes: number; templateVersion: number; snapshotFingerprint: string; snapshot: GeneratedDocSnapshot; generatedAt: string; generatedBy: string; sealUseId?: string }",
@@ -1301,8 +1301,8 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
   "type": "fulfillment.shipments.save",
   "payload": "ShipmentInput",
   "types": {
-   "ShipmentInput": "{packingDetailVersion?:2;packingColorVersion?:1;handoff?:{scope:true;terms:true;payment:true}} & Pick<FulfillmentShipment, 'consignee' | 'mode' | 'portOfLoading' | 'portOfDischarge' | 'incoterm' | 'plannedDate' | 'booking' | 'lines' | 'note' | 'fileIds'>",
-   "FulfillmentShipment": "{ handoff?: ShipmentHandoff; accepted?: ShipmentAcceptance; returned?: ShipmentReturn; returnHistory?: ShipmentReturn[]; factoryHandover?: ShipmentFactoryHandover; factoryHandoverHistory?: Array<ShipmentFactoryHandover & { reversed: { at: string; actor: string; actorId?: string; evidence: string } }>; warehouseIssues?: ShipmentWarehouseIssue[]; hiddenCount?: number; packingDetailVersion?: 2; packingColorVersion?: 1; packingDetailEvidence?: {at:string;actor:string;evidence:string;documentIds:string[]}; id: string; code: string; customerId: string; customer: string; domain: 'garment' | 'fabric'; tradeScope?: 'export' | 'domestic'; consignee: string; mode: 'sea' | 'air'; portOfLoading: string; portOfDischarge: string; incoterm: string; plannedDate: string; booking: string; lines: ShipmentLine[]; note: string; fileIds: string[]; state: 'preparing' | 'ready' | 'departed' | 'cancelled'; requestedBy: string; requesterId: string; createdAt: string; documentsSentAt?: string; documentDispatches?: Array<{ id: string; at: string; actor: string; documentIds: string[]; channel?: string; recipient?: string; evidence?: string }>; departedAt?: string; departureEvidence?: string; cancelReason?: string; transport?: ShipmentTransport; bookingChanges?: Array<{ from: string; to: string; reason: string; fee?: { amount: number; currency: string }; at: string; actor: string }>; arrival?: { at: string; evidence: string; actor: string }; reversedArrivals?: Array<{ at: string; evidence: string; actor: s"
+   "ShipmentInput": "{packingDetailVersion?:2;packingColorVersion?:1;handoff?:{scope:true;terms:true;payment:true};shippingPlanId?:string} & Pick<FulfillmentShipment, 'consignee' | 'mode' | 'portOfLoading' | 'portOfDischarge' | 'incoterm' | 'plannedDate' | 'booking' | 'lines' | 'note' | 'fileIds'>",
+   "FulfillmentShipment": "{ handoff?: ShipmentHandoff; accepted?: ShipmentAcceptance; returned?: ShipmentReturn; returnHistory?: ShipmentReturn[]; factoryHandover?: ShipmentFactoryHandover; factoryHandoverHistory?: Array<ShipmentFactoryHandover & { reversed: { at: string; actor: string; actorId?: string; evidence: string } }>; warehouseIssues?: ShipmentWarehouseIssue[]; hiddenCount?: number; packingDetailVersion?: 2; packingColorVersion?: 1; packingDetailEvidence?: {at:string;actor:string;evidence:string;documentIds:string[]}; shippingPlanId?: string; id: string; code: string; customerId: string; customer: string; domain: 'garment' | 'fabric'; tradeScope?: 'export' | 'domestic'; consignee: string; mode: 'sea' | 'air'; portOfLoading: string; portOfDischarge: string; incoterm: string; plannedDate: string; booking: string; lines: ShipmentLine[]; note: string; fileIds: string[]; state: 'preparing' | 'ready' | 'departed' | 'cancelled'; requestedBy: string; requesterId: string; createdAt: string; documentsSentAt?: string; documentDispatches?: Array<{ id: string; at: string; actor: string; documentIds: string[]; channel?: string; recipient?: string; evidence?: string }>; departedAt?: string; departureEvidence?: string; cancelReason?: string; transport?: ShipmentTransport; bookingChanges?: Array<{ from: string; to: string; reason: string; fee?: { amount: number; currency: string }; at: string; actor: string }>; arrival?: { at: string; evidence: string; actor: string }; reversedArrivals?: Array<{ at: string; e"
   },
   "source": "server/src/shared/mistFulfillment.ts"
  },
@@ -1315,7 +1315,7 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
   "type": "fulfillment.shipments.sourceTerms",
   "payload": "FulfillmentShippingTerms",
   "types": {
-   "FulfillmentShippingTerms": "{ orderId: string; consignee: string; partialAllowed: boolean; partialScope?: 'line' | 'order'; mode: 'sea' | 'air'; confirmedAt: string; evidence: string; }"
+   "FulfillmentShippingTerms": "{ orderId: string; consignee: string; consigneePerShipment?: boolean; partialAllowed: boolean; partialScope?: 'line' | 'order'; mode: 'sea' | 'air'; confirmedAt: string; evidence: string; }"
   },
   "source": "server/src/shared/mistFulfillment.ts"
  },
@@ -1336,6 +1336,19 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
   "type": "fulfillment.shipments.warehouseIssue.reverse",
   "payload": "{ id: string; stockId: string; evidence: string }",
   "source": "server/src/shared/mistFulfillment.ts"
+ },
+ {
+  "type": "fulfillment.shippingPlans.cancel",
+  "payload": "{ id: string; reason?: string; }",
+  "source": "server/src/shared/mistShippingPlan.ts"
+ },
+ {
+  "type": "fulfillment.shippingPlans.save",
+  "payload": "{ id?: string; targetDate: string; consignee?: string; portOfDischarge?: string; mode?: 'sea' | 'air'; lines: ShippingPlanLine[]; note?: string; }",
+  "types": {
+   "ShippingPlanLine": "{ orderId: string; lineId: string; productionId?: string; quantity: number; note?: string; }"
+  },
+  "source": "server/src/shared/mistShippingPlan.ts"
  },
  {
   "type": "fulfillment.stock.count",
@@ -1944,9 +1957,9 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
   "type": "order.create",
   "payload": "MistOrderInput",
   "types": {
-   "MistOrderInput": "{ type: 'garment' | 'fabric'; tradeScope?: 'export' | 'domestic'; customerId: string; season: string; currency: string; due: string; ownerId: string; governance?:OrderGovernanceInput; lines: Array<Omit<MistOrderLine, 'id' | 'orderId' | 'made' | 'qc'> & OrderLineSource & {breakdown?:OrderLineBreakdown}> }",
+   "MistOrderInput": "{ type: 'garment' | 'fabric'; tradeScope?: 'export' | 'domestic'; customerId: string; season: string; currency: string; due: string; orderDate?: string; ownerId: string; governance?:OrderGovernanceInput; lines: Array<Omit<MistOrderLine, 'id' | 'orderId' | 'made' | 'qc'> & OrderLineSource & {breakdown?:OrderLineBreakdown}> }",
    "OrderGovernanceInput": "{ internalSupply?:InternalSupply; kind:'external'|'internal';poNumber:string;confirmationFileIds:string[];confirmationEmailIds?:string[];internalPurpose:string;receiver:string; paymentMethod:'TT'|'LC'|'OA'|'OTHER';depositPercent:number|null;paymentNote:string;incoterm:string;deliveryPlace:string; overPercent?:number|null;shortPercent?:number|null; quantityBasis?:'total'|'size';quantityBasisNote?:string; preShipmentPercent?:number|null; }",
-   "MistOrderLine": "GarmentFulfillmentFields & { id: string; orderId: string; name: string; nameEn?: string; style: string; img: MistImage; qty: number; unit: string; price: number; made: number; qc: number; sampleGate?: OrderLineSampleGate }",
+   "MistOrderLine": "GarmentFulfillmentFields & { id: string; orderId: string; name: string; nameEn?: string; style: string; img: MistImage; qty: number; unit: string; price: number; made: number; qc: number; due?: string; note?: string; sampleGate?: OrderLineSampleGate }",
    "OrderLineSource": "{sourceDevId?:string;sourceVersionId?:string;sourceProductId?:string}",
    "OrderLineBreakdown": "GarmentBreakdown|FabricBreakdown"
   },
@@ -2004,18 +2017,18 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
  },
  {
   "type": "order.governance.saveDraft",
-  "payload": "{orderId:string;input:OrderGovernanceInput;orderPatch?:Partial<Pick<MistOrder,'season'|'currency'|'due'|'ownerId'>>;lines?:OrderGovernanceLine[];reason?:string}",
+  "payload": "{orderId:string;input:OrderGovernanceInput;orderPatch?:Partial<Pick<MistOrder,'season'|'currency'|'due'|'orderDate'|'ownerId'>>;lines?:OrderGovernanceLine[];reason?:string}",
   "types": {
    "OrderGovernanceInput": "{ internalSupply?:InternalSupply; kind:'external'|'internal';poNumber:string;confirmationFileIds:string[];confirmationEmailIds?:string[];internalPurpose:string;receiver:string; paymentMethod:'TT'|'LC'|'OA'|'OTHER';depositPercent:number|null;paymentNote:string;incoterm:string;deliveryPlace:string; overPercent?:number|null;shortPercent?:number|null; quantityBasis?:'total'|'size';quantityBasisNote?:string; preShipmentPercent?:number|null; }",
    "InternalSupply": "{ group: 'garment'; receiverId: string; markupPercent?: number }",
-   "MistOrder": "{ tradeScope?: 'export' | 'domestic'; fileIds?: string[]; replacementSource?:ClaimReplacementSource; governance?:OrderGovernanceFields; id: string; code: string; type: 'garment' | 'fabric'; customerId: string; customer: string; season: string; lines: number; qty: number; amount: number; currency: string; due: string; progress: number; state: string; tone: MistTone; owner: string; img: MistImage; ownerId: string; checklist: MistChecklistItem[]; handoffAt: string | null; createdAt: string; updatedAt: string; }",
+   "MistOrder": "{ tradeScope?: 'export' | 'domestic'; orderDate?: string; fileIds?: string[]; replacementSource?:ClaimReplacementSource; governance?:OrderGovernanceFields; id: string; code: string; type: 'garment' | 'fabric'; customerId: string; customer: string; season: string; lines: number; qty: number; amount: number; currency: string; due: string; progress: number; state: string; tone: MistTone; owner: string; img: MistImage; ownerId: string; checklist: MistChecklistItem[]; handoffAt: string | null; createdAt: string; updatedAt: string; }",
    "ClaimReplacementSource": "{schemaVersion:1;claimId:string;dispositionId:string;goodsId:string;sourceOrderId:string;sourceLineId:string;createdAt:string;createdById:string}",
    "OrderGovernanceFields": "{contract:OrderGovernanceInput;status:'draft'|'pending'|'approved'|'rejected'|'void'|'cancelled';cancellation?:OrderCancellation;termination?:OrderTermination;rounds:OrderGovernanceRound[];effectiveVersion:number;approvedAt?:string;approvedBy?:string;approvedSnapshot?:OrderGovernanceSnapshot;changeDraft?:OrderGovernanceProposal}",
    "MistTone": "'neutral' | 'accent' | 'ok' | 'warn' | 'bad' | 'ai'",
    "MistImage": "'coat' | 'blazer' | 'suit' | 'clay' | 'fabric'",
    "MistChecklistItem": "{ id: string; label: string; done: boolean; note: string; actor?: string; at?: string }",
-   "OrderGovernanceLine": "Pick<MistOrderLine,'id'|'name'|'nameEn'|'style'|'img'|'qty'|'unit'|'price'|'fulfillmentMode'|'cmtIncludedItems'> & {sourceProductId?:string;sourceDevId?:string;sourceVersionId?:string;breakdown?:OrderLineBreakdown;sampleGate?:OrderLineSampleGate}",
-   "MistOrderLine": "GarmentFulfillmentFields & { id: string; orderId: string; name: string; nameEn?: string; style: string; img: MistImage; qty: number; unit: string; price: number; made: number; qc: number; sampleGate?: OrderLineSampleGate }",
+   "OrderGovernanceLine": "Pick<MistOrderLine,'id'|'name'|'nameEn'|'style'|'img'|'qty'|'unit'|'price'|'due'|'note'|'fulfillmentMode'|'cmtIncludedItems'> & {sourceProductId?:string;sourceDevId?:string;sourceVersionId?:string;breakdown?:OrderLineBreakdown;sampleGate?:OrderLineSampleGate}",
+   "MistOrderLine": "GarmentFulfillmentFields & { id: string; orderId: string; name: string; nameEn?: string; style: string; img: MistImage; qty: number; unit: string; price: number; made: number; qc: number; due?: string; note?: string; sampleGate?: OrderLineSampleGate }",
    "OrderLineBreakdown": "GarmentBreakdown|FabricBreakdown",
    "OrderLineSampleGate": "{ pioneerRequired?: boolean; headSampleRequired?: boolean; ppRequired?: boolean; note?: string; }"
   },
@@ -2073,7 +2086,7 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
  },
  {
   "type": "order.update",
-  "payload": "{ orderId: string; due?: string; season?: string; ownerId?: string }",
+  "payload": "{ orderId: string; due?: string; orderDate?: string; season?: string; ownerId?: string }",
   "source": "server/src/shared/mistWorkspace.ts"
  },
  {
@@ -2391,13 +2404,50 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
   "source": "server/src/shared/mistPlatform.ts"
  },
  {
+  "type": "platform.fabricCost.material.delete",
+  "payload": "{id:string}",
+  "source": "server/src/shared/mistPlatform.ts"
+ },
+ {
+  "type": "platform.fabricCost.material.save",
+  "payload": "FabricCostMaterialInput",
+  "types": {
+   "FabricCostMaterialInput": "{ id?: string; name: string; spec?: string; fiberKey: string; isSpecialFiber?: boolean; pricePerKg: number; note?: string; }"
+  },
+  "source": "server/src/shared/mistPlatform.ts"
+ },
+ {
+  "type": "platform.fabricCost.snapshot.save",
+  "payload": "{standardId:string;fabricName?:string;input:FabricCostCalcInput;note?:string}",
+  "types": {
+   "FabricCostCalcInput": "{ meterWeightGsm: number; yarnCount: number; colorCount: number; orderMeters: number; compositions: FabricCostFiberInput[]; hasSelvedgeText?: boolean; seriesAddonId?: string; finishAddonIds?: string[]; backingMaterialPrice?: number; finishAddonBackingPrices?: Record<string, number>; customSpecialAddons?: FabricCostCustomSpecialAddon[]; supplierQuoteCny?: number; }",
+   "FabricCostFiberInput": "{ materialId?: string; fiberKey: string; label?: string; ratioPercent: number; overridePricePerKg?: number; isSpecialFiber?: boolean; }",
+   "FabricCostCustomSpecialAddon": "{ name: string; feePerMeter: number; }"
+  },
+  "source": "server/src/shared/mistPlatform.ts"
+ },
+ {
+  "type": "platform.fabricCost.standard.save",
+  "payload": "FabricCostStandardInput",
+  "types": {
+   "FabricCostStandardInput": "Omit<FabricCostStandard, 'id' | 'version' | 'updatedAt' | 'updatedBy'> & { id?: string; version?: number; }",
+   "FabricCostStandard": "{ id: string; supplierId?: string; supplierName: string; version: number; active: boolean; effectiveFrom: string; note?: string; orderTiers: FabricCostOrderTier[]; baseFeeMatrix: FabricCostBaseFeeMatrix; weightRules: FabricCostWeightRules; selvedgeTextFee?: number; seriesAddons: FabricCostSeriesAddon[]; specialBlendAddons: FabricCostSpecialBlendRule[]; finishAddons: FabricCostFinishAddon[]; updatedAt: string; updatedBy: string; }"
+  },
+  "source": "server/src/shared/mistPlatform.ts"
+ },
+ {
+  "type": "platform.fabricCost.standard.status",
+  "payload": "{id:string;active:boolean}",
+  "source": "server/src/shared/mistPlatform.ts"
+ },
+ {
   "type": "platform.pricing.apply",
   "payload": "{id:string;note:string}",
   "source": "server/src/shared/mistPlatform.ts"
  },
  {
   "type": "platform.pricing.save",
-  "payload": "{orderId?:string;quotationId?:string;lineId?:string;currency?:string;purchaseCostCny:number;refundRate:number;exchangeRate:number;profitMargin:number;commissionRate:number;basis:string;deviationReason?:string}",
+  "payload": "{orderId?:string;quotationId?:string;lineId?:string;currency?:string;purchaseCostCny:number;refundRate:number;exchangeRate:number;profitMargin:number;commissionRate:number;basis:string;deviationReason?:string;fabricCostSnapshotId?:string}",
   "source": "server/src/shared/mistPlatform.ts"
  },
  {

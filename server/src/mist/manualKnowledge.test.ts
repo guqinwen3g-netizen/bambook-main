@@ -162,5 +162,14 @@ describe('manualKnowledge software operation retrieval', () => {
     expect(multi[0]?.content).toContain('consigneePerShipment');
     expect(multi[0]?.content).toContain('externalRef');
     expect(multi[0]?.content).toContain('一键批量确认');
+
+    for (const q of ['面料核价', '工艺核价', '核价标准', '用毛率', '原料单价', '偏差比价']) {
+      expect(needsSoftwareGuide(q)).toBe(true);
+    }
+    const costing = searchManualGuides('面料工艺核价标准和原料单价在哪配置？小竹算价工具叫什么？', { currentView: 'pricing' });
+    expect(costing[0]?.id).toBe('builtin:fabric-costing-engine');
+    expect(costing[0]?.content).toContain('bambook_fabric_cost_calc');
+    expect(costing[0]?.content).toContain('pricing:admin');
+    expect(costing[0]?.content).toContain('绝不泄露');
   });
 });
