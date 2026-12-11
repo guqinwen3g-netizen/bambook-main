@@ -1,6 +1,6 @@
 # Bambook 员工手册
 
-业务规则与员工文字SOP由软件实施Agent维护，当前入口：[平台AI业务问答](sop/platform-ai.md)、[邮箱接入与自动收件](sop/mail-receiving.md)、[长期Agent任务](sop/agent-tasks.md)。HTML教学的设计制作单独接续，文字源不代替引导课验收。
+业务规则与员工文字SOP由软件实施Agent维护，当前入口：[平台AI业务问答](sop/platform-ai.md)、[邮箱接入与自动收件](sop/mail-receiving.md)、[长期Agent任务](sop/agent-tasks.md)、[审批签字与电子印章](sop/signatures-and-seals.md)。HTML教学的设计制作单独接续，文字源不代替引导课验收。
 
 这里存放面向员工的业务操作说明。按任务解释适用场景、办理岗位、准备材料、页面入口、操作步骤、保存结果、交接和常见问题；术语和按钮以当前真实界面为准。不要把模拟企业数据、内部接口说明或走查日志放进员工正文。
 
@@ -15,6 +15,7 @@
 - [Agent连接与提议确认 SOP](sop/agent-connections.md)：本人连接、续签撤销、敏感提议、失去来源权限及失败恢复。
 - [长期Agent任务 SOP](sop/agent-tasks.md)：安排与连接、人工确认、暂停恢复、停止和异常交接。
 - [小竹业务问答 SOP](sop/platform-ai.md)：当前可引用的记录、提问、人工核对与失败恢复。
+- [审批签字与电子印章 SOP](sop/signatures-and-seals.md)：7 类合同与资金类审批手写签字（含 6 处单据详情页顶部原地审批条）与对外单据电子印章登记、签发用印。
 
 ## 交付与教学标准
 

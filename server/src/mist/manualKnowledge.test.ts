@@ -70,13 +70,52 @@ describe('manualKnowledge software operation retrieval', () => {
     expect(confirmMail[0]?.id).toBe('builtin:order-confirmation-email');
     expect(confirmMail[0]?.content).toContain('email.purge');
 
-    const bankAudit = searchManualGuides('修改公司资料里的收款银行信息为什么必须填银行信息变更原因？审计里怎么看？', { currentView: 'company-settings' });
+    const bankAudit = searchManualGuides('修改公司资料与单据抬头里的收款银行信息为什么必须填银行信息变更原因？审计里怎么看？', { currentView: 'company-settings' });
     expect(bankAudit[0]?.id).toBe('builtin:company-bank-audit');
+    expect(bankAudit[0]?.content).toContain('公司资料与单据抬头');
+    expect(bankAudit[0]?.content).toContain('只读预览');
     expect(bankAudit[0]?.content).toContain('银行信息变更原因');
 
-    const shippingSample = searchManualGuides('船样数量口径另做和大货内随货出运有什么区别？怎么在出运页原地签发 CI/PL？', { currentView: 'shipments' });
+    const shippingSample = searchManualGuides('船样数量口径默认选什么？怎么在出运页原地修改、原地签发 CI/PL 和一键建报关草稿？', { currentView: 'shipments' });
     expect(shippingSample[0]?.id).toBe('builtin:shipping-sample-basis-and-inline-docs');
-    expect(shippingSample[0]?.content).toContain('原地');
+    expect(shippingSample[0]?.content).toContain('默认选中');
+    expect(shippingSample[0]?.content).toContain('原地修改数量口径');
+    expect(shippingSample[0]?.content).toContain('一键建报关草稿');
+  });
+
+  it('covers Wave 4 updates: inline handwritten approval bar, production inline sample/QC, shipment inline docs consistency, domestic shipping, and new intent keywords', () => {
+    for (const q of [
+      '哪些页面支持原地审批？',
+      '手写审批条在哪？',
+      '一键建报关草稿怎么用？',
+      '多张核销按到期日顺次填满',
+      '部门主管调岗会自动卸任吗？',
+    ]) {
+      expect(needsSoftwareGuide(q)).toBe(true);
+    }
+
+    const inlineApproval = searchManualGuides('哪 6 处单据详情页支持顶部原地手写审批条？7 类合同资金手写签字要求变了吗？', { currentView: 'approvals' });
+    expect(inlineApproval[0]?.id).toBe('builtin:inline-handwritten-approval');
+    expect(inlineApproval[0]?.content).toContain('销售订单');
+    expect(inlineApproval[0]?.content).toContain('库存批次盘点');
+    expect(inlineApproval[0]?.content).toContain('7 类');
+
+    const production = searchManualGuides('生产进度分支详情页能不能原地登记产前样和查看最新 QC 报告并确认？', { currentView: 'production-board' });
+    expect(production[0]?.id).toBe('builtin:garment-production-qc');
+    expect(production[0]?.content).toContain('原地快捷登记产前样');
+    expect(production[0]?.content).toContain('原地查看最新 QC 报告');
+
+    const shipmentFlow = searchManualGuides('按批次货运出运装箱后怎么原地签发 CI/PL 并一键建报关草稿后离港？', { currentView: 'shipments' });
+    expect(shipmentFlow.some(h => h.id === 'builtin:shipment-docs-departure')).toBe(true);
+    const dep = shipmentFlow.find(h => h.id === 'builtin:shipment-docs-departure')!;
+    expect(dep.content).toContain('在出运详情原地生成、预览并加盖电子公章签发 CI/PL');
+    expect(dep.content).toContain('一键建报关草稿');
+
+    const domestic = searchManualGuides('纯内销国内发运走什么流程？要填国际贸易术语和起运港吗？', { currentView: 'shipments' });
+    expect(domestic[0]?.id).toBe('builtin:domestic-trade-vat-invoice');
+    expect(domestic[0]?.content).toContain('国内发货签收流程');
+    expect(domestic[0]?.content).toContain('免填国际贸易术语及起运/目的港');
+    expect(domestic[0]?.content).toContain('禁止内外销混装同票出运');
   });
 
   it('ignores an empty wiki/ directory without pages or sop subdirectories when locating real wiki docs (P2)', () => {
