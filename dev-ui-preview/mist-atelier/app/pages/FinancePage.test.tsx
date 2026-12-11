@@ -480,3 +480,49 @@ it('W8: supports search, payer preference/filter, row full-fill, and due-date au
   await act(async () => getByRole(dlg, 'button', { name: '全额' }).click());
   expect((getByLabelText(dlg, 'INV-A2 核销金额') as HTMLInputElement).value).toBe('100.00');
 });
+
+it('displays and filters invoices by externalRef in both reconciliation candidates and invoice ledger', async () => {
+  const st = store.value.state;
+  (st.invoices[0] as any).externalRef = 'PRLS2612005';
+  st.invoices.push({
+    ...st.invoices[0],
+    id: 'inv-second',
+    code: 'INV-EUR-2',
+    order: 'ORDER-2',
+    externalRef: 'EXT-999',
+  } as any);
+  render();
+
+  // 收款核销候选发票展示外部发票号并支持按外部发票号检索
+  const choices = getByRole(host, 'radiogroup', { name: '选择待核销发票' });
+  expect(choices.textContent).toContain('PRLS2612005');
+  expect(choices.textContent).toContain('EXT-999');
+  const candidateSearch = host.querySelector('input[placeholder*="外部发票号"]') as HTMLInputElement;
+  expect(candidateSearch).toBeTruthy();
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(candidateSearch, 'PRLS2612005');
+    candidateSearch.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(choices.textContent).toContain('INV-EUR');
+  expect(choices.textContent).not.toContain('INV-EUR-2');
+
+  // 切换到发票台账 Tab，展示外部发票号并支持按外部发票号过滤与预览弹窗展示
+  await act(async () => getByRole(host, 'tab', { name: /^发票/ }).click());
+  const invTable = getByRole(host, 'table', { name: '发票' });
+  expect(invTable.textContent).toContain('PRLS2612005');
+  expect(invTable.textContent).toContain('EXT-999');
+  const invSearch = host.querySelector('input[placeholder*="外部发票号"]') as HTMLInputElement;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(invSearch, 'prls2612005');
+    invSearch.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(invTable.textContent).toContain('INV-EUR');
+  expect(invTable.textContent).not.toContain('INV-EUR-2');
+
+  // 点击行打开预览弹窗应展示外部发票号
+  const row = [...invTable.querySelectorAll<HTMLElement>('[role="row"][tabindex]')].find(r => r.textContent?.includes('INV-EUR'))!;
+  await act(async () => row.click());
+  const preview = getByRole(document.body, 'dialog', { name: 'INV-EUR' });
+  expect(preview.textContent).toContain('外部发票号');
+  expect(preview.textContent).toContain('PRLS2612005');
+});

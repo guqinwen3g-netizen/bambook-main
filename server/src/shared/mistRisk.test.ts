@@ -390,3 +390,124 @@ describe('来源负责人按稳定账号判断，不按显示姓名', () => {
     expect(riskSignals(state, '2026-10-14').some(x => x.key === `lc-unregistered-received:${lcOrder.id}`)).toBe(false);
   });
 });
+
+describe('多交期订单条目交期预警（line.due）', () => {
+  const day = '2026-10-14';
+
+  function multiDueState() {
+    const { state } = demo();
+    const order = {
+      ...state.orders[0],
+      id: 'ord-multi-due',
+      code: 'SO-MULTI-001',
+      customer: '多交期客户',
+      due: '2026-12-20',
+      state: '生产中',
+      governance: { status: 'approved' as const, contract: { kind: 'external' as const } },
+    } as MistState['orders'][number];
+    state.orders.push(order);
+    const line1 = {
+      id: 'line-early',
+      orderId: order.id,
+      name: '首批羊毛大衣',
+      style: 'ST-01',
+      img: 'coat' as const,
+      qty: 100,
+      unit: '件',
+      price: 50,
+      made: 0,
+      qc: 0,
+      due: '2026-10-10',
+    };
+    const line2 = {
+      id: 'line-late',
+      orderId: order.id,
+      name: '二批针织开衫',
+      style: 'ST-02',
+      img: 'coat' as const,
+      qty: 200,
+      unit: '件',
+      price: 30,
+      made: 0,
+      qc: 0,
+      due: '2026-10-18',
+    };
+    state.orderLines.push(line1 as any, line2 as any);
+    return { state, order, line1, line2 };
+  }
+
+  it('表头交期未到但早交期未出清条目已逾期时触发预警，逾期超 7 天升级为严重', () => {
+    const { state, order, line1 } = multiDueState();
+    const sig = riskSignals(state, day).find(s => s.key === `order-line-due-overdue:${order.id}`)!;
+    expect(sig).toMatchObject({
+      type: 'delivery',
+      level: 'warning',
+      orderId: order.id,
+      source: { kind: 'order', id: order.id, label: 'SO-MULTI-001 · 多交期客户' },
+      since: '2026-10-10',
+    });
+    expect(sig.title).toContain('逾期 4 天');
+    expect(sig.basis).toContain('ST-01');
+    expect(sig.basis).toContain('2026-10-10');
+    expect(sig.basis).toContain('表头交期 2026-12-20');
+    expect(sig.basis).toContain('未离港 100/100 件');
+
+    // 逾期超过 7 天升级为 critical
+    (line1 as any).due = '2026-10-01';
+    const crit = riskSignals(state, day).find(s => s.key === `order-line-due-overdue:${order.id}`)!;
+    expect(crit.level).toBe('critical');
+    expect(crit.title).toContain('逾期 13 天');
+  });
+
+  it('早交期条目全量离港或已结案后顺延取下一未出清条目的临近交期；全部出清或无独立交期不再报警', () => {
+    const { state, order, line1, line2 } = multiDueState();
+    // 仅部分离港 40 件：仍按最早未出清条目报逾期，显示剩余 60/100
+    state.fulfillment!.shipments.push({
+      id: 'shp-part',
+      code: 'SHP-PART',
+      state: 'departed',
+      lines: [{ orderId: order.id, lineId: line1.id, quantity: 40 }],
+    } as any);
+    const partialSig = riskSignals(state, day).find(s => s.key === `order-line-due-overdue:${order.id}`)!;
+    expect(partialSig.basis).toContain('未离港 60/100 件');
+
+    // 再离港 60 件使第 1 条出清 -> 转为检查第 2 条（2026-10-18，距交期 4 天）
+    state.fulfillment!.shipments.push({
+      id: 'shp-rest',
+      code: 'SHP-REST',
+      state: 'departed',
+      lines: [{ orderId: order.id, lineId: line1.id, quantity: 60 }],
+    } as any);
+    expect(riskSignals(state, day).find(s => s.key === `order-line-due-overdue:${order.id}`)).toBeUndefined();
+    const nearSig = riskSignals(state, day).find(s => s.key === `order-line-due-near:${order.id}`)!;
+    expect(nearSig).toMatchObject({ type: 'delivery', level: 'warning', orderId: order.id, since: day });
+    expect(nearSig.title).toContain('距交期 4 天');
+    expect(nearSig.basis).toContain('ST-02');
+    expect(nearSig.basis).toContain('2026-10-18');
+
+    // 第 2 条结案后不再产生预警
+    (line2 as any).closure = { status: 'closed' };
+    expect(riskSignals(state, day).some(s => s.orderId === order.id && s.key.startsWith('order-line-due-'))).toBe(false);
+  });
+
+  it('已取消/作废/履约完成订单及无独立 line.due 的既有订单不触发多交期条目预警', () => {
+    const { state, order } = multiDueState();
+    order.state = '已取消';
+    expect(riskSignals(state, day).some(s => s.orderId === order.id && s.key.startsWith('order-line-due-'))).toBe(false);
+
+    order.state = '履约完成';
+    expect(riskSignals(state, day).some(s => s.orderId === order.id && s.key.startsWith('order-line-due-'))).toBe(false);
+
+    // 既有订单无 line.due 即使表头交期在过去，保持原有行为不额外触发 order-line-due-*
+    const legacy = {
+      ...state.orders[0],
+      id: 'ord-legacy',
+      code: 'SO-LEGACY',
+      due: '2026-09-01',
+      state: '生产中',
+    } as MistState['orders'][number];
+    state.orders.push(legacy);
+    state.orderLines.push({ id: 'line-legacy', orderId: legacy.id, name: '旧条目', style: 'OLD', img: 'coat', qty: 10, unit: '件', price: 10, made: 0, qc: 0 });
+    expect(riskSignals(state, day).some(s => s.orderId === legacy.id && s.key.startsWith('order-line-due-'))).toBe(false);
+  });
+});
