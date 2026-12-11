@@ -4,26 +4,93 @@ import type { MarketQuotation } from '../shared/mistMarket';
 import type{ResponseLocale}from'./responseLanguage';
 
 export type PlatformTaskPlan={name:string;arguments:Record<string,unknown>;progress?:string};
+export type PlatformTaskPlanBatch={plans:PlatformTaskPlan[];batchMore?:boolean};
 export type PlatformTaskStep={id:string;plan:PlatformTaskPlan;result?:unknown;at:string;completedAt?:string;compacted?:boolean};
 export type PlatformTaskProgress={steps:PlatformTaskStep[];nextRunAt:number;requiresRead?:boolean;requiresReadBeforeWrite?:boolean;checkpointBeforeIssue?:string;retryAt?:number;failures?:number;issue?:'model_unavailable'|'model_response_invalid'};
 export const PLATFORM_TASK_TURN_LIMIT=60;
 export const PLATFORM_TASK_RESULT_LIMIT=160_000;
+export const PLATFORM_TASK_BATCH_LIMIT=6;
+export const PLATFORM_TASK_DRAFT_BATCH_LIMIT=10;
+export const PLATFORM_TASK_PARALLEL_READ_TOOLS:ReadonlySet<string>=new Set([
+  'bambook_query',
+  'bambook_get',
+  'bambook_get_orders',
+  'bambook_related',
+  'bambook_commands',
+  'bambook_manual',
+  'bambook_fabric_cost_calc',
+]);
+/** 仅此 7 类安全纯草稿命令允许在单轮任务内连续入队多条待确认提议；其余任何确认类命令必须立刻暂停等待本人决定。 */
+export const BATCHABLE_SAFE_DRAFT_COMMANDS:ReadonlySet<string>=new Set([
+  'order.create',
+  'fulfillment.procurement.save',
+  'fulfillment.procurement.saveBatch',
+  'market.supplier.save',
+  'fulfillment.shippingPlans.save',
+  'market.quotation.save',
+  'development.saveDraft',
+]);
 export type PlatformTaskContext={task:AgentTaskView;locale:ResponseLocale;businessAt?:string;hasTaskHistory?:boolean;requiresRead:boolean;requiresReadBeforeWrite?:boolean;steps:PlatformTaskStep[];decisions:Array<{id:string;state:string;note?:string;produced?:{fileId:string;fileName:string}}>};
-const names=new Set(['bambook_task','bambook_query','bambook_get','bambook_get_orders','bambook_related','bambook_commands','bambook_manual','bambook_preview','bambook_execute','bambook_audit','bambook_mail_receiving','bambook_file_text']);
+const names=new Set(['bambook_task','bambook_query','bambook_get','bambook_get_orders','bambook_related','bambook_commands','bambook_manual','bambook_fabric_cost_calc','bambook_preview','bambook_execute','bambook_audit','bambook_mail_receiving','bambook_file_text']);
+
+export function isBatchableSafeDraftPlan(plan:PlatformTaskPlan):boolean{
+  if(plan.name!=='bambook_execute')return false;
+  const command=plan.arguments.command as {type?:unknown}|undefined;
+  return typeof command?.type==='string'&&BATCHABLE_SAFE_DRAFT_COMMANDS.has(command.type);
+}
+
+export function isParallelReadBatch(plans:readonly PlatformTaskPlan[]):boolean{
+  return plans.length>1&&plans.every(plan=>PLATFORM_TASK_PARALLEL_READ_TOOLS.has(plan.name));
+}
+
+function sanitizeProgress(raw:unknown):string{
+  return typeof raw==='string'&&!/\b(?:bma1|bmc1|bmt1)_[A-Za-z0-9_-]+|\b(?:Bearer\s+|sk-)[A-Za-z0-9_-]{8,}/i.test(raw)
+    ? raw.replace(/[\u0000-\u001f\u007f\s]+/gu,' ').trim().slice(0,240) : '';
+}
+
+function parseSinglePlanObject(value:any,allowBatchMore:boolean):PlatformTaskPlan{
+  const allowedKeys=allowBatchMore?['name','arguments','progress','batchMore']:['name','arguments','progress'];
+  if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(k=>!allowedKeys.includes(k))||!names.has(value.name)||!value.arguments||typeof value.arguments!=='object'||Array.isArray(value.arguments))throw Error('MODEL_PLAN_INVALID');
+  if('workspaceId'in value.arguments||'taskId'in value.arguments)throw Error('MODEL_PLAN_SCOPE');
+  if(value.name==='bambook_task'&&!['status','checkpoint','question','wait','finish'].includes(value.arguments.action))throw Error('MODEL_PLAN_INVALID');
+  if(allowBatchMore&&value.batchMore!==undefined&&typeof value.batchMore!=='boolean')throw Error('MODEL_PLAN_INVALID');
+  // Idempotency belongs to the persisted server turn, not to text proposed by a model.
+  const args={...value.arguments};if(value.name==='bambook_execute'||value.name==='bambook_task'&&args.action!=='status')delete args.requestId;
+  const progress=sanitizeProgress(value.progress);
+  return{name:value.name,arguments:args,...(progress?{progress}:{})};
+}
+
+/** Parse either a single tool call object or a bounded batch {"calls":[...],"progress":"..."}. */
+export function parsePlatformTaskBatch(text:string):PlatformTaskPlanBatch{
+  if(typeof text!=='string'||text.length>60_000)throw Error('MODEL_PLAN_INVALID');
+  const raw=text.trim().replace(/^```(?:json)?\s*/,'').replace(/\s*```$/,'');let value:any;
+  try{value=JSON.parse(raw);}catch{throw Error('MODEL_PLAN_INVALID');}
+  if(!value||typeof value!=='object'||Array.isArray(value))throw Error('MODEL_PLAN_INVALID');
+  if('calls'in value){
+    if(Object.keys(value).some(k=>!['calls','progress','batchMore'].includes(k))||!Array.isArray(value.calls)||value.calls.length===0)throw Error('MODEL_PLAN_INVALID');
+    if(value.batchMore!==undefined&&typeof value.batchMore!=='boolean')throw Error('MODEL_PLAN_INVALID');
+    const plans:PlatformTaskPlan[]=value.calls.map((entry:unknown)=>parseSinglePlanObject(entry,false));
+    const allSafeDraftOps=plans.every(p=>(p.name==='bambook_execute'||p.name==='bambook_preview')&&typeof (p.arguments.command as {type?:unknown}|undefined)?.type==='string'&&BATCHABLE_SAFE_DRAFT_COMMANDS.has(String((p.arguments.command as {type?:unknown}).type)));
+    const maxCalls=allSafeDraftOps?PLATFORM_TASK_DRAFT_BATCH_LIMIT:PLATFORM_TASK_BATCH_LIMIT;
+    if(plans.length>maxCalls)throw Error('MODEL_PLAN_INVALID');
+    if(plans.length>1&&plans.some(p=>p.name==='bambook_task'&&['finish','question'].includes(String(p.arguments.action))))throw Error('MODEL_PLAN_INVALID');
+    const progress=sanitizeProgress(value.progress);
+    if(progress&&!plans[0].progress)plans[0]={...plans[0],progress};
+    const batchMore=value.batchMore===true&&plans.some(isBatchableSafeDraftPlan);
+    return{plans,...(batchMore?{batchMore:true}:{})};
+  }
+  if(text.length>30_000)throw Error('MODEL_PLAN_INVALID');
+  const plan=parseSinglePlanObject(value,true);
+  const batchMore=value.batchMore===true&&isBatchableSafeDraftPlan(plan);
+  return{plans:[plan],...(batchMore?{batchMore:true}:{})};
+}
 
 /** Persist an observable tool decision, never private reasoning or provider credentials. */
 export function parsePlatformTaskPlan(text:string):PlatformTaskPlan{
   if(typeof text!=='string'||text.length>30_000)throw Error('MODEL_PLAN_INVALID');
   const raw=text.trim().replace(/^```(?:json)?\s*/,'').replace(/\s*```$/,'');let value:any;
   try{value=JSON.parse(raw);}catch{throw Error('MODEL_PLAN_INVALID');}
-  if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(k=>!['name','arguments','progress'].includes(k))||!names.has(value.name)||!value.arguments||typeof value.arguments!=='object'||Array.isArray(value.arguments))throw Error('MODEL_PLAN_INVALID');
-  if('workspaceId'in value.arguments||'taskId'in value.arguments)throw Error('MODEL_PLAN_SCOPE');
-  if(value.name==='bambook_task'&&!['status','checkpoint','question','wait','finish'].includes(value.arguments.action))throw Error('MODEL_PLAN_INVALID');
-  // Idempotency belongs to the persisted server turn, not to text proposed by a model.
-  const args={...value.arguments};if(value.name==='bambook_execute'||value.name==='bambook_task'&&args.action!=='status')delete args.requestId;
-  const progress=typeof value.progress==='string'&&!/\b(?:bma1|bmc1|bmt1)_[A-Za-z0-9_-]+|\b(?:Bearer\s+|sk-)[A-Za-z0-9_-]{8,}/i.test(value.progress)
-    ? value.progress.replace(/[\u0000-\u001f\u007f\s]+/gu,' ').trim().slice(0,240) : '';
-  return{name:value.name,arguments:args,...(progress?{progress}:{})};
+  return parseSinglePlanObject(value,false);
 }
 export function newPlatformTaskStep(plan:PlatformTaskPlan,now:number):PlatformTaskStep{
   const id='platform_'+randomUUID();return{id,plan:{...plan,arguments:{...plan.arguments,...(plan.name==='bambook_execute'||plan.name==='bambook_task'&&plan.arguments.action!=='status'?{requestId:id}:{})}},at:new Date(now).toISOString()};
@@ -97,7 +164,7 @@ export function platformTaskHistory(steps:PlatformTaskStep[]){
   const readResults = new Map<string,string>();
   for(const step of [...steps].reverse()){
     if(step.result===undefined)continue;
-    const read = ['bambook_get','bambook_get_orders','bambook_query','bambook_related','bambook_file_text','bambook_commands','bambook_manual'].includes(step.plan.name);
+    const read = ['bambook_get','bambook_get_orders','bambook_query','bambook_related','bambook_file_text','bambook_commands','bambook_manual','bambook_fabric_cost_calc'].includes(step.plan.name);
     const key=read&&!step.compacted
       ? createHash('sha256').update(JSON.stringify([step.plan.name,step.plan.arguments,step.result])).digest('hex')
       : undefined;

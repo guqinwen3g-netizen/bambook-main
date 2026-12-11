@@ -2,7 +2,7 @@ import { beforeEach, expect, it } from 'vitest';
 import { createHash, randomUUID } from 'node:crypto';
 import { MemoryMistDatabase } from './__tests__/support';
 import { createIdentity, identityRecord, identityView, issueServiceKey, revokeServiceKey } from './agentIdentities';
-import { answerTaskQuestion, askTaskQuestion, assertTaskLease, changeTask, checkTaskCondition, checkpointTask, claimTask, createTask, finishTask, heartbeatTask, issueTaskControl, reserveTaskStep, saveTaskSources, settleTaskProposal, taskRecord, taskView, waitTaskForProposal, waitTaskUntil, type AgentTaskLease } from './agentTasks';
+import { answerTaskQuestion, askTaskQuestion, assertTaskLease, changeTask, checkTaskCondition, checkpointTask, claimTask, createTask, finishTask, heartbeatTask, issueTaskControl, parkTaskForPendingProposals, releasePlatformTask, reserveTaskStep, saveTaskSources, settleTaskProposal, taskRecord, taskView, waitTaskForProposal, waitTaskUntil, type AgentTaskLease } from './agentTasks';
 import type { AgentActor } from './agentDelegation';
 import type { TokenPayload } from '../auth/service';
 import {personalTaskActivity, platformTaskUsage} from './agentTasks';
@@ -305,4 +305,64 @@ it('keeps owner cleanup available without AI but never gives another user the sa
  const identity=(await tx(d=>identityRecord(d,workspaceId,identityId))).value;expect(identityView(identity,limited,now)).toMatchObject({canManage:false,canIssue:false,canRevoke:true});expect(identityView(identity,other,now).canRevoke).toBe(false);
  await expect(tx(d=>revokeServiceKey(d,other,workspaceId,identityId,{requestId:'other-revoke'},now))).rejects.toMatchObject({status:403});
  await tx(d=>revokeServiceKey(d,limited,workspaceId,identityId,{requestId:'owner-revoke'},now));expect(identityView((await tx(d=>identityRecord(d,workspaceId,identityId))).value,limited,now).canRevoke).toBe(false);
+});
+
+it('batches whitelisted safe draft proposals while keeping non-whitelisted commands fenced and parking safely on release', async () => {
+  const platformTask = await tx(d => createTask(d, actor, workspaceId, {
+    requestId: randomUUID(), identityId, executor: 'platform', name: '批量草稿', instructions: '连续提交草稿并等待统一确认。',
+  }, now));
+  const c0 = (await tx(d => taskRecord(d, workspaceId, platformTask.id))).value;
+  const platformActor = {
+    ...service, agentExecutor: 'platform' as const, agentServiceLease: c0.authority,
+  };
+  const claimPlatform = async () => {
+    const claimed = await tx(d => claimTask(d, platformActor, workspaceId, platformTask.id, { requestId: randomUUID(), workerId: 'platform-worker' }, make, now, []));
+    const cur = (await tx(d => taskRecord(d, workspaceId, platformTask.id))).value;
+    return { taskId: platformTask.id, workspaceId, runId: cur.lease!.id, grantHash: digest(claimed.token!), serviceLease: cur.authority } as AgentTaskLease;
+  };
+
+  const readPlatform = async () => (await tx(d => taskRecord(d, workspaceId, platformTask.id))).value;
+
+  // 7 类白名单安全草稿在 keepRunning=true 时保持运行并累计 waitingProposalIds
+  let lease = await claimPlatform();
+  await tx(d => waitTaskForProposal(d, platformActor, lease, 'draft-p1', 'req-p1', now, { keepRunning: true, commandType: 'development.saveDraft' }));
+  expect(await readPlatform()).toMatchObject({ state: 'running', waitingProposalIds: ['draft-p1'] });
+  await tx(d => waitTaskForProposal(d, platformActor, lease, 'draft-p2', 'req-p2', now, { keepRunning: true, commandType: 'market.supplier.save' }));
+  expect(await readPlatform()).toMatchObject({ state: 'running', waitingProposalIds: ['draft-p1', 'draft-p2'] });
+
+  // 统一收口到 waiting_human，包含全部已入队提议并释放租约
+  const parked = await tx(d => parkTaskForPendingProposals(d, platformActor, lease, 'req-park', '已准备 2 条草稿等待确认。', now));
+  expect(parked.state).toBe('waiting_human');
+  expect(parked.waitingProposalIds).toEqual(['draft-p1', 'draft-p2']);
+  await expect(tx(d => assertTaskLease(d, platformActor, lease, now))).rejects.toMatchObject({ code: 'AGENT_TASK_LEASE_INVALID' });
+
+  // 逐条结算：第 1 条确认后仍停在 waiting_human，第 2 条确认后回到 queued
+  await tx(d => settleTaskProposal(d, actor, workspaceId, platformTask.id, 'draft-p1', 'confirm-p1', 'confirmed', now));
+  expect(await readPlatform()).toMatchObject({ state: 'waiting_human', waitingProposalIds: ['draft-p2'] });
+  await tx(d => settleTaskProposal(d, actor, workspaceId, platformTask.id, 'draft-p2', 'confirm-p2', 'confirmed', now));
+  expect(await readPlatform()).toMatchObject({ state: 'queued', waitingProposalIds: [] });
+
+  // 非白名单命令即使传 keepRunning=true 也必须立即暂停退出
+  lease = await claimPlatform();
+  await tx(d => waitTaskForProposal(d, platformActor, lease, 'unsafe-p1', 'req-unsafe', now, { keepRunning: true, commandType: 'customer.update' }));
+  expect(await readPlatform()).toMatchObject({ state: 'waiting_human', waitingProposalIds: ['unsafe-p1'] });
+  await tx(d => settleTaskProposal(d, actor, workspaceId, platformTask.id, 'unsafe-p1', 'confirm-unsafe', 'confirmed', now));
+
+  // 释放租约时若已有待确认提议，安全切入 waiting_human 而非回退 queued
+  lease = await claimPlatform();
+  await tx(d => waitTaskForProposal(d, platformActor, lease, 'draft-p3', 'req-p3', now, { keepRunning: true, commandType: 'order.create' }));
+  await tx(d => releasePlatformTask(d, platformActor, lease, undefined, now));
+  expect(await readPlatform()).toMatchObject({ state: 'waiting_human', waitingProposalIds: ['draft-p3'] });
+  await tx(d => settleTaskProposal(d, actor, workspaceId, platformTask.id, 'draft-p3', 'confirm-p3', 'confirmed', now));
+
+  // 达到 10 条批量上限时自动转 waiting_human 并释放租约
+  lease = await claimPlatform();
+  for (let i = 1; i <= 9; i++) {
+    await tx(d => waitTaskForProposal(d, platformActor, lease, 'cap-' + i, 'req-cap-' + i, now, { keepRunning: true, commandType: 'development.saveDraft' }));
+    expect((await readPlatform()).state).toBe('running');
+  }
+  await tx(d => waitTaskForProposal(d, platformActor, lease, 'cap-10', 'req-cap-10', now, { keepRunning: true, commandType: 'development.saveDraft' }));
+  const atCap = await readPlatform();
+  expect(atCap.state).toBe('waiting_human');
+  expect(atCap.waitingProposalIds).toHaveLength(10);
 });

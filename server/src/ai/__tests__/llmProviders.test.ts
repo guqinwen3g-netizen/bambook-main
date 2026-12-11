@@ -444,3 +444,64 @@ describe('D. 流式超时降级、jsonMode 透传与熔断保护', () => {
     }
   });
 });
+
+describe('Ark DeepSeek v4.1 Flash disableThinking', () => {
+  const PLAN_URL = 'https://ark.cn-beijing.volces.com/api/plan/v3';
+  const FLASH_MODEL = 'deepseek-v4.1-flash';
+
+  it('sends thinking disabled for Ark Agent Plan deepseek-v4.1-flash in both non-stream and stream calls when disableThinking is true', async () => {
+    process.env.ARK_API_KEY = 'test-key';
+    process.env.BAMBOOK_MODEL_BASE_URL = PLAN_URL;
+    process.env.BAMBOOK_MODEL_NAME = FLASH_MODEL;
+    const sseBody = [
+      'data: {"choices":[{"delta":{"content":"OK"}}]}',
+      'data: [DONE]',
+    ].join('\n');
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(okCompletion('OK'))
+      .mockResolvedValueOnce(new Response(sseBody, { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const complete = createLlmCompleter();
+    await expect(complete({ ...BASE_INPUT, disableThinking: true })).resolves.toBe('OK');
+    await expect(complete({ ...BASE_INPUT, disableThinking: true, onDelta: vi.fn() })).resolves.toBe('OK');
+
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({
+      model: FLASH_MODEL,
+      stream: false,
+      thinking: { type: 'disabled' },
+    });
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toMatchObject({
+      model: FLASH_MODEL,
+      stream: true,
+      thinking: { type: 'disabled' },
+    });
+  });
+
+  it('omits thinking parameter when disableThinking is unset or false, or for other models/endpoints', async () => {
+    process.env.ARK_API_KEY = 'test-key';
+    process.env.BAMBOOK_MODEL_BASE_URL = PLAN_URL;
+    process.env.BAMBOOK_MODEL_NAME = FLASH_MODEL;
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(okCompletion('default'))
+      .mockResolvedValueOnce(okCompletion('explicit-false'))
+      .mockResolvedValueOnce(okCompletion('other-model'))
+      .mockResolvedValueOnce(okCompletion('other-url'));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const complete = createLlmCompleter();
+    await complete(BASE_INPUT);
+    await complete({ ...BASE_INPUT, disableThinking: false });
+
+    process.env.BAMBOOK_MODEL_NAME = 'kimi-k3.1-pro';
+    await createLlmCompleter()({ ...BASE_INPUT, disableThinking: true });
+
+    process.env.BAMBOOK_MODEL_BASE_URL = 'https://ark.cn-beijing.volces.com/api/v3';
+    process.env.BAMBOOK_MODEL_NAME = FLASH_MODEL;
+    await createLlmCompleter()({ ...BASE_INPUT, disableThinking: true });
+
+    for (const [, init] of fetchMock.mock.calls) {
+      expect(JSON.parse(init.body)).not.toHaveProperty('thinking');
+    }
+  });
+});

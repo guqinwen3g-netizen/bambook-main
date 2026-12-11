@@ -338,62 +338,73 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
     const controller = new AbortController();
     const taskId = foregroundId;
     const url = base + '/agent-tasks/' + encodeURIComponent(taskId) + '/stream';
+    const sleep = (ms: number) => new Promise<void>(resolve => {
+      if (controller.signal.aborted) { resolve(); return; }
+      const timer = window.setTimeout(() => { controller.signal.removeEventListener('abort', onAbort); resolve(); }, ms);
+      const onAbort = () => { window.clearTimeout(timer); resolve(); };
+      controller.signal.addEventListener('abort', onAbort, { once: true });
+    });
     void (async () => {
-      try {
-        const res = await fetch(url, {
-          signal: controller.signal,
-          headers: { ...apiService.getAuthHeaders(), Accept: 'text/event-stream' },
-          credentials: 'include',
-        });
-        if (!res.ok || !res.body?.getReader || !res.headers?.get?.('content-type')?.includes('text/event-stream')) return;
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let buf = '';
-        const processBlock = (block: string) => {
-          let eventName = 'message';
-          const dataLines: string[] = [];
-          for (const rawLine of block.split('\n')) {
-            const line = rawLine.replace(/\r$/, '');
-            if (line.startsWith('event:')) eventName = line.slice(6).trim();
-            else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+      let streamDone = false;
+      for (let attempt = 0; attempt < 4 && !streamDone && !controller.signal.aborted && live.current === scope; attempt++) {
+        if (attempt > 0) await sleep(Math.min(4000, 1000 * attempt));
+        if (controller.signal.aborted || live.current !== scope) return;
+        try {
+          const res = await fetch(url, {
+            signal: controller.signal,
+            headers: { ...apiService.getAuthHeaders(), Accept: 'text/event-stream' },
+            credentials: 'include',
+          });
+          if ([401, 403, 404].includes(res.status)) return;
+          if (!res.ok || !res.body?.getReader || !res.headers?.get?.('content-type')?.includes('text/event-stream')) continue;
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let buf = '';
+          const processBlock = (block: string) => {
+            let eventName = 'message';
+            const dataLines: string[] = [];
+            for (const rawLine of block.split('\n')) {
+              const line = rawLine.replace(/\r$/, '');
+              if (line.startsWith('event:')) eventName = line.slice(6).trim();
+              else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+            }
+            if (!dataLines.length) return;
+            let parsed: any;
+            try { parsed = JSON.parse(dataLines.join('\n')); } catch { return; }
+            if (controller.signal.aborted || live.current !== scope) return;
+            if (eventName === 'delta' && typeof parsed?.chunk === 'string' && parsed.chunk) {
+              setStreamedResults(old => ({ ...old, [taskId]: (old[taskId] ?? '') + parsed.chunk }));
+            } else if (eventName === 'reset') {
+              setStreamedResults(old => { const next = { ...old }; delete next[taskId]; return next; });
+            } else if (eventName === 'done') {
+              streamDone = true;
+              setStreamedResults(old => { const next = { ...old }; delete next[taskId]; return next; });
+              void readCoworkTask(base, taskId, controller.signal)
+                .then(next => {
+                  if (!controller.signal.aborted && live.current === scope) {
+                    setTasks(old => old.map(t => mergeTaskUpdate(t, next)));
+                    window.dispatchEvent(new Event('bambook:agent-task-update'));
+                  }
+                })
+                .catch(() => {});
+            }
+          };
+          while (!streamDone) {
+            const { done, value } = await reader.read();
+            if (value) buf += decoder.decode(value, { stream: !done }).replace(/\r\n/g, '\n');
+            let idx = buf.indexOf('\n\n');
+            while (idx >= 0) {
+              processBlock(buf.slice(0, idx));
+              buf = buf.slice(idx + 2);
+              idx = buf.indexOf('\n\n');
+            }
+            if (done) {
+              if (buf.trim()) processBlock(buf);
+              break;
+            }
           }
-          if (!dataLines.length) return;
-          let parsed: any;
-          try { parsed = JSON.parse(dataLines.join('\n')); } catch { return; }
-          if (controller.signal.aborted || live.current !== scope) return;
-          if (eventName === 'delta' && typeof parsed?.chunk === 'string' && parsed.chunk) {
-            setStreamedResults(old => ({ ...old, [taskId]: (old[taskId] ?? '') + parsed.chunk }));
-          } else if (eventName === 'reset') {
-            setStreamedResults(old => { const next = { ...old }; delete next[taskId]; return next; });
-          } else if (eventName === 'done') {
-            streamDone = true;
-            setStreamedResults(old => { const next = { ...old }; delete next[taskId]; return next; });
-            void readCoworkTask(base, taskId, controller.signal)
-              .then(next => {
-                if (!controller.signal.aborted && live.current === scope) {
-                  setTasks(old => old.map(t => mergeTaskUpdate(t, next)));
-                  window.dispatchEvent(new Event('bambook:agent-task-update'));
-                }
-              })
-              .catch(() => {});
-          }
-        };
-        let streamDone = false;
-        while (!streamDone) {
-          const { done, value } = await reader.read();
-          if (value) buf += decoder.decode(value, { stream: !done }).replace(/\r\n/g, '\n');
-          let idx = buf.indexOf('\n\n');
-          while (idx >= 0) {
-            processBlock(buf.slice(0, idx));
-            buf = buf.slice(idx + 2);
-            idx = buf.indexOf('\n\n');
-          }
-          if (done) {
-            if (buf.trim()) processBlock(buf);
-            break;
-          }
-        }
-      } catch { /* 流连接中断时仍由下方轮询兜底 */ }
+        } catch { /* 流连接中断时静默退避重连，同时由下方轮询兜底 */ }
+      }
     })();
     return () => {
       controller.abort();

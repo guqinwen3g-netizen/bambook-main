@@ -11,7 +11,7 @@ import { isAgentActor, type AgentActor } from './agentDelegation';
 import { identityRecord, personalIdentityId, assertServiceLease, serviceActorFromIdentity, type AgentServiceLease } from './agentIdentities';
 import { fail, MistApiError } from './errors';
 import { taskScopeHash, type TaskSourceRef } from './agentTaskVisibility';
-import {compactPlatformTaskSteps,newPlatformTaskStep,PLATFORM_TASK_TURN_LIMIT,type PlatformTaskPlan,type PlatformTaskProgress} from './platformTaskPlan';
+import {BATCHABLE_SAFE_DRAFT_COMMANDS,compactPlatformTaskSteps,newPlatformTaskStep,PLATFORM_TASK_DRAFT_BATCH_LIMIT,PLATFORM_TASK_PARALLEL_READ_TOOLS,PLATFORM_TASK_TURN_LIMIT,type PlatformTaskPlan,type PlatformTaskProgress} from './platformTaskPlan';
 import{responseLocale,type ResponseLocale}from'./responseLanguage';
 import {CONDITION_CHECK_MS,taskConditionInput,type TaskCondition,type TaskConditionTarget} from './agentTaskConditions';
 
@@ -65,7 +65,7 @@ function absoluteWaitTime(value: unknown): number {
   if (month < 1 || month > 12 || day < 1 || day > days[month - 1] || Number(hourText) > 23 || Number(minuteText) > 59 || Number(secondText) > 59 || Number(offsetHour ?? 0) > 23 || Number(offsetMinute ?? 0) > 59) fail('INVALID_INPUT', '等待时间的日期或时区无效', 400);
   return Date.parse(value as string);
 }
-export type AgentTaskLease = { workspaceId: string; taskId: string; runId: string; grantHash: string; serviceLease: AgentServiceLease };
+export type AgentTaskLease = { workspaceId: string; taskId: string; runId: string; grantHash: string; serviceLease: AgentServiceLease; draftBatchContinue?: boolean };
 export type AgentTaskControlLease = { workspaceId:string; taskId:string; hash:string };
 export type MakeTaskCredential = (workspaceId: string, taskId: string, runId: string, nonce: string) => string;
 export type MakeTaskControl = (workspaceId:string,taskId:string,generation:string)=>string;
@@ -285,7 +285,7 @@ export async function assertTaskLease(db: any, actor: TokenPayload, lease: Agent
 }
 function platformEffect(c:TaskRecord,requestId:string,result:unknown){
   const pending=c.platform?.steps.at(-1);if(!pending||pending.result!==undefined||![pending.id,'mcp-'+pending.id].includes(requestId))return;
-  c.platform={...c.platform!,steps:compactPlatformTaskSteps(c.platform!.steps.map(s=>s.id===pending.id?{...s,result,completedAt:c.updatedAt}:s)),nextRunAt:0,issue:undefined,retryAt:undefined,failures:0};
+  c.platform={...c.platform!,steps:compactPlatformTaskSteps(c.platform!.steps.map(s=>s.id===pending.id?{...s,result,completedAt:c.updatedAt}:s)),nextRunAt:c.state==='running'&&c.lease?c.lease.expiresAt:0,issue:undefined,retryAt:undefined,failures:0};
 }
 export type PlatformTaskScanCursor={createdAt:string;id:string};
 export type PlatformTaskJob={workspaceId:string;taskId:string;ownerId:string;version:number;exhausted?:boolean;waitingCondition?:boolean;scanCursor?:PlatformTaskScanCursor};
@@ -306,6 +306,19 @@ export async function savePlatformPlan(db:any,actor:AgentActor,lease:AgentTaskLe
   if(c.platform.checkpointBeforeIssue!==undefined)n.checkpoint=c.platform.checkpointBeforeIssue;
   await save(db,row,c,n);return step;
 }
+export async function savePlatformPlanBatch(db:any,actor:AgentActor,lease:AgentTaskLease,plans:PlatformTaskPlan[],now:number){
+  await lockTaskRecord(db,lease.workspaceId,lease.taskId);const{row,value:c}=await assertTaskLease(db,actor,lease,now);
+  if(c.executor!=='platform'||actor.agentExecutor!=='platform'||!c.platform)fail('FORBIDDEN','请使用平台任务执行器',403);
+  let firstPending=c.platform.steps.length;
+  while(firstPending>0&&c.platform.steps[firstPending-1].result===undefined)firstPending--;
+  if(firstPending<c.platform.steps.length)return c.platform.steps.slice(firstPending);
+  if(!plans.length||!plans.every(p=>PLATFORM_TASK_PARALLEL_READ_TOOLS.has(p.name)))fail('INVALID_INPUT','批量只读计划无效',400);
+  if(c.platform.steps.length+plans.length>PLATFORM_TASK_TURN_LIMIT)fail('AGENT_TASK_BUDGET','任务已达到模型轮次上限',409);
+  const created=plans.map(plan=>newPlatformTaskStep(plan,now));
+  const n={...next(c,now,'model_plan','plan-batch-'+created[0].id,plans),platform:{...c.platform,steps:[...c.platform.steps,...created],issue:undefined,retryAt:undefined,failures:0,checkpointBeforeIssue:undefined}};
+  if(c.platform.checkpointBeforeIssue!==undefined)n.checkpoint=c.platform.checkpointBeforeIssue;
+  await save(db,row,c,n);return created;
+}
 export async function acknowledgePlatformStep(db:any,actor:AgentActor,lease:AgentTaskLease,stepId:string,result:unknown,now:number){
   await lockTaskRecord(db,lease.workspaceId,lease.taskId);const{row,value:c}=await assertTaskLease(db,actor,lease,now);
   if(c.executor!=='platform'||actor.agentExecutor!=='platform'||!c.platform)fail('FORBIDDEN','请使用平台任务执行器',403);
@@ -317,11 +330,33 @@ export async function acknowledgePlatformStep(db:any,actor:AgentActor,lease:Agen
   }
   await save(db,row,c,n);
 }
+export async function acknowledgePlatformStepBatch(db:any,actor:AgentActor,lease:AgentTaskLease,entries:Array<{id:string;result:unknown}>,now:number){
+  if(!entries.length)return;
+  await lockTaskRecord(db,lease.workspaceId,lease.taskId);const{row,value:c}=await assertTaskLease(db,actor,lease,now);
+  if(c.executor!=='platform'||actor.agentExecutor!=='platform'||!c.platform)fail('FORBIDDEN','请使用平台任务执行器',403);
+  const tail=c.platform.steps.slice(-entries.length);
+  if(tail.length!==entries.length||tail.some((step,index)=>step.id!==entries[index].id))fail('AGENT_TASK_CHANGED','执行步骤已变化',409);
+  if(tail.every(step=>step.result!==undefined))return;
+  const byId=new Map(entries.map(entry=>[entry.id,entry.result]));
+  const completedAt=new Date(now).toISOString();
+  const n={...next(c,now,'model_step','ack-batch-'+entries[0].id,entries),platform:{...c.platform,steps:compactPlatformTaskSteps(c.platform.steps.map(s=>byId.has(s.id)&&s.result===undefined?{...s,result:byId.get(s.id),completedAt}:s)),failures:0,issue:undefined,retryAt:undefined,checkpointBeforeIssue:undefined}};
+  if(c.platform.checkpointBeforeIssue!==undefined)n.checkpoint=c.platform.checkpointBeforeIssue;
+  const clearedRead=tail.some((step,index)=>{
+    const data=entries[index].result as any;
+    return ['bambook_get','bambook_query','bambook_related','bambook_audit','bambook_mail_receiving','bambook_file_text'].includes(step.plan.name)&&!data?.error&&!data?.truncated&&!data?.object?.truncated&&!c.requiredRead;
+  });
+  if(clearedRead){n.platform.requiresRead=false;n.platform.requiresReadBeforeWrite=undefined;}
+  await save(db,row,c,n);
+}
 /** Release only this completed local runner; human stop/pause or a revoked grant always wins. */
 export type PlatformTaskReleaseIssue = 'model_unavailable' | 'model_timeout' | 'model_response_invalid' | 'daily_limit';
 export async function releasePlatformTask(db:any,actor:AgentActor,lease:AgentTaskLease,issue:PlatformTaskReleaseIssue|undefined,now:number){
   await lockTaskRecord(db,lease.workspaceId,lease.taskId);const{row,value:c}=await assertTaskLease(db,actor,lease,now);
   if(c.executor!=='platform'||actor.agentExecutor!=='platform'||!c.platform)fail('FORBIDDEN','请使用平台任务执行器',403);
+  if(!c.automationId&&c.waitingProposalIds.length>0){
+    const requestId=randomUUID(),n={...next(c,now,'waiting_human',requestId,[c.waitingProposalIds]),state:'waiting_human' as const,runtimeUsedMs:usedRuntime(c,now),lease:undefined,checkpoint:`已提交 ${c.waitingProposalIds.length} 条待确认草稿，请本人确认。`,platform:{...c.platform,nextRunAt:0,retryAt:undefined,issue:undefined,failures:0,checkpointBeforeIssue:undefined}};
+    await save(db,row,c,n);await event(db,n,actor,'waiting_human',requestId,now);return;
+  }
   if(issue==='daily_limit'){
     // 用量上限不是模型故障：立即暂停、不计失败次数；本人次日恢复后从原步骤继续。
     const requestId=randomUUID(),n={...next(c,now,'model_paused',requestId,['daily_limit']),state:'paused' as const,controlVersion:c.controlVersion+1,runtimeUsedMs:usedRuntime(c,now),lease:undefined,checkpoint:'今日小竹用量已达上限，任务已暂停；额度恢复后可在任务到期前继续。',platform:{...c.platform,nextRunAt:now+1000,retryAt:undefined,checkpointBeforeIssue:c.platform.checkpointBeforeIssue??c.checkpoint}};
@@ -459,13 +494,40 @@ export async function answerTaskQuestion(db:any,actor:TokenPayload,workspaceId:s
   }
   await save(db,row,c,n);await event(db,n,actor,'answered',requestId,now);return taskView(n,actor,now);
 }
-/** In the SAME transaction as proposal creation: a model cannot continue after requesting approval. */
-export async function waitTaskForProposal(db: any, actor: TokenPayload, lease: AgentTaskLease, proposalId: string, requestId: string, now: number) {
-  const { row, value: c } = await assertTaskLease(db, actor, lease, now), n = next(c, now, 'waiting_human', requestId, [proposalId]);
-  n.state = 'waiting_human'; n.runtimeUsedMs = usedRuntime(c, now); n.lease = undefined; n.waitingProposalIds = [proposalId];
+/** In the SAME transaction as proposal creation: non-whitelist commands stop immediately; allowlisted safe drafts may enqueue up to PLATFORM_TASK_DRAFT_BATCH_LIMIT within one platform run. */
+export async function waitTaskForProposal(db: any, actor: TokenPayload, lease: AgentTaskLease, proposalId: string, requestId: string, now: number, options?: { keepRunning?: boolean; commandType?: string }) {
+  const { row, value: c } = await assertTaskLease(db, actor, lease, now);
+  const proposalIds = c.waitingProposalIds.includes(proposalId) ? [...c.waitingProposalIds] : [...c.waitingProposalIds, proposalId];
+  const keepRunning = options?.keepRunning === true
+    && c.executor === 'platform'
+    && !c.automationId
+    && typeof options.commandType === 'string'
+    && BATCHABLE_SAFE_DRAFT_COMMANDS.has(options.commandType)
+    && proposalIds.length < PLATFORM_TASK_DRAFT_BATCH_LIMIT;
+  if (keepRunning) {
+    const n = next(c, now, 'proposal_queued', requestId, [proposalId]);
+    n.state = 'running'; n.waitingProposalIds = proposalIds;
+    platformEffect(n, requestId, { status: 'awaiting_confirmation', proposalId });
+    await save(db, row, c, n);
+    return;
+  }
+  const n = next(c, now, 'waiting_human', requestId, [proposalId]);
+  n.state = 'waiting_human'; n.runtimeUsedMs = usedRuntime(c, now); n.lease = undefined; n.waitingProposalIds = proposalIds;
   if(c.automationId){n.state='succeeded';n.waitingProposalIds=[];n.result='已留下待确认事项，请到“接着完成”处理。';}
   platformEffect(n,requestId,{status:'awaiting_confirmation',proposalId});
   await save(db, row, c, n); await event(db, n, actor, 'waiting_human', requestId, now);
+}
+/** Park a platform task that already enqueued safe draft proposals into waiting_human so the owner can confirm the whole batch. */
+export async function parkTaskForPendingProposals(db: any, actor: TokenPayload, lease: AgentTaskLease, requestId: string, summary: unknown, now: number) {
+  await lockTaskRecord(db, lease.workspaceId, lease.taskId);
+  const { row, value: c } = await assertTaskLease(db, actor, lease, now);
+  if (c.executor !== 'platform' || !c.waitingProposalIds.length) fail('AGENT_TASK_NOT_READY', '当前没有待确认提议', 409);
+  const note = typeof summary === 'string' && summary.trim() ? summary.trim().slice(0, 2000) : `已提交 ${c.waitingProposalIds.length} 条待确认草稿，请本人确认。`;
+  const n = next(c, now, 'waiting_human', requestId, [c.waitingProposalIds, note]);
+  n.state = 'waiting_human'; n.runtimeUsedMs = usedRuntime(c, now); n.lease = undefined; n.checkpoint = note;
+  platformEffect(n, requestId, { status: 'waiting_human', waitingProposalIds: [...c.waitingProposalIds] });
+  await save(db, row, c, n); await event(db, n, actor, 'waiting_human', requestId, now);
+  return taskView(n, actor, now);
 }
 /** Human confirmation/rejection is independent of the old executor lease and never revives it. */
 export async function settleTaskProposal(db: any, actor: TokenPayload, workspaceId: string, taskId: string, proposalId: string, requestId: string, outcome: 'confirmed' | 'rejected', now: number) {
