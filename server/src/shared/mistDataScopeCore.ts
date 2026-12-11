@@ -442,6 +442,12 @@ export function applyDataScope(state: MistState, scope: MistDataScope, actorId: 
     if (event.entityType === 'orderFunding') return hasAny(event.entityId, ['orderFunding.assignments']);
     // 2026-12-09 A3 用户定案：受限业务员动态流严格收敛，过滤公共退税率版本登记与非本线供应商/关系档案事件。
     if (event.entityType === 'rebate') return hasAny(event.entityId, ['exportRebate.claims']);
+    if (event.entityType === 'pricing') {
+      return hasAny(event.entityId, ['platform.pricing'])
+        || (state.platform?.fabricCostSnapshots ?? []).some(
+          snap => snap.id === event.entityId && Boolean(snap.createdById) && scope.userIds.includes(snap.createdById!),
+        );
+    }
     if (event.entityType === 'supplier' || event.entityType === 'relation' || event.entityType === 'market.relation' || event.entityType === 'attachment') return false;
     const path = ENTITY_COLLECTION[event.entityType];
     if (path) return visible.get(path)!.has(event.entityId);
