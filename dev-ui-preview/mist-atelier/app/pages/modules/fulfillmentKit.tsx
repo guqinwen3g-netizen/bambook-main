@@ -43,16 +43,26 @@ export function parseRolls(raw: string): StockRoll[] | undefined {
 /** A delivery target select holds a production branch id, or `contract:<id>` for an intermediate fabric processing contract. */
 export const deliveryTargetPayload = (value: string): { targetProductionId: string } | { targetPurchaseId: string } => value.startsWith('contract:') ? { targetPurchaseId: value.slice('contract:'.length) } : { targetProductionId: value };
 export function useEditor() { const [spec, set] = useRouteDraft<ModuleEditorSpec | null>(null); return { open: set, view: spec ? (spec.fields.length > 3 ? <ModuleEditorPage spec={spec} onClose={() => set(null)}/> : <ModuleEditorDialog spec={spec} onClose={() => set(null)}/>) : null, spec }; }
+function orderLineDistinguishers(line: MistState['orderLines'][number] | undefined): string[] {
+  if (!line) return [];
+  const extra = line as { due?: string; note?: string };
+  const note = typeof extra.note === 'string' ? extra.note.trim() : '';
+  return [
+    extra.due ? ui`交期 ${extra.due}` : '',
+    note ? (note.length > 24 ? `${note.slice(0, 24)}…` : note) : '',
+  ].filter(Boolean);
+}
 export function productionOptionLabel(s: MistState, p: MistState['productions'][number]): string {
   const objectTitle = fulfillmentSourceObjectTitle(s, { kind: 'orderLine', orderId: p.orderId, lineId: p.lineId, productionId: p.id });
   const branchCode = fulfillmentBranchCode(s, p.id);
-  return [objectTitle, branchCode, p.factory].filter(Boolean).join(' · ');
+  const line = s.orderLines.find(row => row.id === p.lineId);
+  return [objectTitle, branchCode, p.factory, ...orderLineDistinguishers(line)].filter(Boolean).join(' · ');
 }
 export function sourceOptions(s: MistState | null, versions = true) {
   return [
     emptyOption,
     ...(versions ? s?.versions.filter(v => v.returnedAt).map(v => ({ value: 'version:' + v.id, label: `${s.devs.find(d => d.id === v.devId)?.code} · ${v.label} · ${v.factory}` })) || [] : []),
-    ...(s?.orderLines.map(l => ({ value: 'line:' + l.id, label: `${s.orders.find(o => o.id === l.orderId)?.code} · ${l.style} · ${l.name}` })) || []),
+    ...(s?.orderLines.map(l => ({ value: 'line:' + l.id, label: [s.orders.find(o => o.id === l.orderId)?.code, l.style, l.name, ...orderLineDistinguishers(l)].filter(Boolean).join(' · ') })) || []),
     ...(s?.productions.filter(p => !p.closed).map(p => ({ value: 'production:' + p.id, label: productionOptionLabel(s, p) })) || []),
   ];
 }
