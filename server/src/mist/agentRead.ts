@@ -63,6 +63,7 @@ export const AGENT_OBJECT_TYPES: ObjectType[] = [
   { type: 'shipment', label: '出运', scope: 'shipments:read', path: ['fulfillment', 'shipments'], view: 'shipments' },
   { type: 'packing', label: '装箱单', scope: 'shipments:read', path: ['fulfillment', 'packing'], view: 'shipments', linkId: r => r.shipmentId },
   { type: 'shipping_terms', label: '出运条款', scope: 'shipments:read', path: ['fulfillment', 'shippingTerms'], view: 'shipments', linkId: r => r.orderId || r.id, flatten: state => ((state as any).fulfillment?.shippingTerms ?? []).filter((t: any) => t && (typeof t.id === 'string' || typeof t.orderId === 'string')).map((t: any) => ({ ...t, id: typeof t.id === 'string' ? t.id : t.orderId })) },
+  { type: 'shipping_plan', label: '出运计划', scope: 'shipments:read', path: ['fulfillment', 'shippingPlans'], view: 'shipments', section: 'plans' },
   { type: 'customs', label: '报关单', scope: 'customs:read', path: ['fulfillment', 'customs'], view: 'customs' },
   // 出运单据（CI/PL/BL 等）：与报关与单证分区同一读权限；只给元数据与文件编号，不给文件字节，生成快照不入模型。
   { type: 'shipment_document', label: '出运单据', scope: 'customs:read', path: ['fulfillment', 'documents'], view: 'shipments', linkId: r => r.shipmentId },
@@ -102,6 +103,10 @@ function deny(code: string, message: string, status = 400): never { throw new Mi
 
 function rows(state: MistState, type: ObjectType): any[] {
   if (type.flatten) return type.flatten(state).filter(r => r && typeof r === 'object' && typeof r.id === 'string').map(row => mailReadRecord(type.type, row));
+  if (type.type === 'shipping_plan') {
+    const list = (state.fulfillment as { shippingPlans?: unknown[] } | undefined)?.shippingPlans ?? [];
+    return Array.isArray(list) ? list.filter((r): r is Record<string, unknown> => !!r && typeof r === 'object' && typeof (r as { id?: unknown }).id === 'string').map(row => mailReadRecord(type.type, row)) : [];
+  }
   let value: any = state;
   for (const key of type.path) value = value?.[key];
   return Array.isArray(value) ? value.filter(r => r && typeof r === 'object' && typeof r.id === 'string').map(row=>mailReadRecord(type.type,row)) : [];
@@ -112,6 +117,7 @@ const DOCUMENT_CONTENT_LIMIT = 2_000;
 function documentReadRecord(row:any){
   const content=typeof row.content==='string'?row.content:'';
   return{id:row.id,shipmentId:row.shipmentId,orderId:row.orderId,type:row.type,number:row.number,version:row.version,title:row.title,status:row.status,dueDate:row.dueDate,createdAt:row.createdAt,issuedAt:row.issuedAt,invoiceId:row.invoiceId,fileIds:row.fileIds,
+    ...(typeof row.externalRef==='string'&&row.externalRef.trim()?{externalRef:row.externalRef}:{}),
     generated:Array.isArray(row.generated)?row.generated.map((g:any)=>({id:g.id,kind:g.kind,number:g.number,fileId:g.fileId,fileName:g.fileName,sha256:g.sha256,bytes:g.bytes,generatedAt:g.generatedAt,sealed:!!g.sealUseId})):[],
     ...(row.externalIssue?{externalIssue:{issuer:row.externalIssue.issuer,at:row.externalIssue.at}}:{}),
     ...(row.financeRejection?{financeRejection:{reason:row.financeRejection.reason,at:row.financeRejection.at}}:{}),
@@ -119,7 +125,7 @@ function documentReadRecord(row:any){
 }
 /** Generated quotation / order files: file facts only; the stored snapshot holds prices, parties and terms and stays out of the model context. */
 function generatedFileReadRecord(row:any){
-  return{id:row.id,...(row.quotationId?{quotationId:row.quotationId}:{}),...(row.orderId?{orderId:row.orderId}:{}),code:row.code,kind:row.kind??row.orderKind,number:row.number,revision:row.revision,version:row.version,draft:row.draft,fileId:row.fileId,fileName:row.fileName,sha256:row.sha256,bytes:row.bytes,templateVersion:row.templateVersion,generatedAt:row.generatedAt,generatedBy:row.generatedBy,sealed:!!row.sealUseId};
+  return{id:row.id,...(row.quotationId?{quotationId:row.quotationId}:{}),...(row.orderId?{orderId:row.orderId}:{}),code:row.code,kind:row.kind??row.orderKind,number:row.number,...(typeof row.externalRef==='string'&&row.externalRef.trim()?{externalRef:row.externalRef}:{}),revision:row.revision,version:row.version,draft:row.draft,fileId:row.fileId,fileName:row.fileName,sha256:row.sha256,bytes:row.bytes,templateVersion:row.templateVersion,generatedAt:row.generatedAt,generatedBy:row.generatedBy,sealed:!!row.sealUseId};
 }
 /** Bank account numbers are masked to the last four digits; everything else about the account (name, balance basis, closure) stays readable. */
 function bankAccountReadRecord(row:any){
@@ -159,6 +165,10 @@ function labelOf(row: any, typeName?: string): string {
   if (typeName === 'stock_movement') {
     const qty = typeof row.quantity === 'number' ? String(row.quantity) + (typeof row.unit === 'string' ? row.unit : '') : '';
     const text = [typeof row.kind === 'string' ? row.kind : '', qty].filter(Boolean).join(' ');
+    if (text) return text.slice(0, 120);
+  }
+  if (typeName === 'shipping_plan') {
+    const text = [row.customer, row.consignee, row.targetDate || row.etd || row.plannedDate || row.shipDate].filter(v => typeof v === 'string' && v.trim()).join(' · ');
     if (text) return text.slice(0, 120);
   }
   return row.id;
@@ -238,7 +248,45 @@ function summary(row: any, type?: ObjectType, state?: MistState) {
   // Draft values stay nested in detail reads so task source fingerprints still match storage.
   if(type?.type==='development_draft')return Object.fromEntries(Object.entries({id:row.id,name:row.values?.name,customer:row.values?.customer,style:row.values?.style,domain:row.values?.domain,updatedAt:row.updatedAt}).filter(([,v])=>v!==undefined).map(([k,v])=>[k,compact(v,0)]));
   const base = Object.fromEntries(Object.entries(row).filter(([k, v]) => k !== 'img' && (v === null || ['string', 'number', 'boolean'].includes(typeof v))).slice(0, 14).map(([k, v]) => [k, compact(v, 0)]));
-  if (!state || !type) return base;
+  if (!type) return base;
+  if (type.type === 'order') {
+    const orderDate = typeof row.orderDate === 'string' && row.orderDate.trim() ? compact(row.orderDate, 0) : undefined;
+    return orderDate !== undefined ? { ...base, orderDate } : base;
+  }
+  if (type.type === 'order_line') {
+    const extra: Record<string, unknown> = {};
+    if (typeof row.due === 'string' && row.due.trim()) extra.due = compact(row.due, 0);
+    if (typeof row.note === 'string' && row.note.trim()) extra.note = compact(row.note, 0);
+    return Object.keys(extra).length ? { ...base, ...extra } : base;
+  }
+  if (type.type === 'invoice' || type.type === 'shipment_document' || type.type === 'order_document' || type.type === 'quotation_document') {
+    const externalRef = typeof row.externalRef === 'string' && row.externalRef.trim() ? compact(row.externalRef, 0) : undefined;
+    return externalRef !== undefined ? { ...base, externalRef } : base;
+  }
+  if (type.type === 'shipping_plan') {
+    const extra: Record<string, unknown> = {};
+    for (const key of ['code', 'customerId', 'customer', 'consignee', 'receiver', 'destination', 'targetDate', 'plannedDate', 'etd', 'shipDate', 'due', 'status', 'state', 'shipmentId', 'orderId', 'note'] as const) {
+      if (typeof row[key] === 'string' && row[key].trim() || typeof row[key] === 'number' || typeof row[key] === 'boolean') extra[key] = compact(row[key], 0);
+    }
+    if (!extra.customer && state && typeof row.customerId === 'string') {
+      const customerName = (state.customers || []).find(c => c.id === row.customerId)?.name;
+      if (customerName) extra.customer = compact(customerName, 0);
+    }
+    if (state) {
+      const linkedOrderIds = new Set<string>();
+      if (typeof row.orderId === 'string' && row.orderId) linkedOrderIds.add(row.orderId);
+      if (Array.isArray(row.orderIds)) for (const id of row.orderIds) if (typeof id === 'string' && id) linkedOrderIds.add(id);
+      for (const list of [row.lines, row.items]) {
+        if (Array.isArray(list)) for (const item of list) if (item && typeof item === 'object' && typeof item.orderId === 'string' && item.orderId) linkedOrderIds.add(item.orderId);
+      }
+      if (linkedOrderIds.size) {
+        const orderCodes = [...linkedOrderIds].map(id => (state.orders || []).find(o => o.id === id)?.code).filter((v): v is string => !!v);
+        if (orderCodes.length) extra.orderCodes = orderCodes.slice(0, 10).join(', ');
+      }
+    }
+    return { ...base, ...extra };
+  }
+  if (!state) return base;
   if (type.type === 'payable_bill') {
     const b = (financialReadBalance(state, 'payable_bill', row) as any).balance;
     if (b) return { ...base, paid: b.paid, deducted: b.deducted, ...(b.prepaymentCredit ? { prepaymentCredit: b.prepaymentCredit } : {}), ...(b.advanceCredit ? { advanceCredit: b.advanceCredit } : {}), open: b.open, balanceStatus: b.status };
@@ -288,6 +336,7 @@ const TYPE_QUERY_ALIASES: Record<string, readonly string[]> = {
   quotation: ['报价', '报价单', 'quotation', 'quotations'],
   sample: ['样品', '样衣', '先锋样', '产前样', 'sample', 'samples'],
   shipment: ['出运', '发运', '订舱', 'shipment', 'shipments'],
+  shipping_plan: ['出运计划', '船期计划', '发运计划', '排船', 'shipping_plan', 'shipping_plans'],
   packing: ['装箱', '装箱单', 'packing'],
   customs: ['报关', '报关单', 'customs'],
   qc_task: ['质检', '验货', 'qc', 'inspection'],
@@ -368,7 +417,7 @@ export function agentQuery(state: MistState, actor: TokenPayload, input: { type?
 function find(state: MistState, actor: TokenPayload, typeName: unknown, id: unknown) {
   const type = typeOf(typeName, actor);
   if (typeof id !== 'string' || !id || id.length > 200) deny('INVALID_INPUT', '对象编号无效');
-  const row = rows(state, type).find(r => r.id === id || r.code === id || r.sku === id);
+  const row = rows(state, type).find(r => r.id === id || r.code === id || r.sku === id || (typeof r.externalRef === 'string' && r.externalRef === id));
   if (!row) deny('NOT_FOUND', `${type.label}不存在或当前账号不可见`, 404);
   return { type, row };
 }
@@ -418,7 +467,7 @@ export function agentGet(state: MistState, actor: TokenPayload, typeName: unknow
     if(type.type==='email_send'){Object.assign(data,{recipientCounts:row.recipientCounts,attemptCount:row.attemptCount,latestAttempt:compact(row.latestAttempt,3)});data.recipients=compact(row.recipients,3);}
     text = JSON.stringify(data);
   }
-  if (text.length > dataLimit) { data = summary(row);if(type.type==='email_send')Object.assign(data,{recipientCounts:row.recipientCounts,attemptCount:row.attemptCount,latestAttempt:compact(row.latestAttempt,3)}); }
+  if (text.length > dataLimit) { data = summary(row, type, state);if(type.type==='email_send')Object.assign(data,{recipientCounts:row.recipientCounts,attemptCount:row.attemptCount,latestAttempt:compact(row.latestAttempt,3)}); }
   if(JSON.stringify(data).length>dataLimit)data=JSON.stringify({id:row.id}).length<=dataLimit?{id:row.id}:{};
   return { ...ref(type, row), ...metadata, data, truncated:true,readHint:'超出单次读取范围；当前结果不完整，请读取关联明细或交本人核对。',...files };
 }

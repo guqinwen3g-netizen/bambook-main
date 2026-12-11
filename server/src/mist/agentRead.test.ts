@@ -1,0 +1,200 @@
+import { describe, expect, it } from 'vitest';
+import { createMistState } from '../shared/mistWorkspace';
+import type { TokenPayload } from '../auth/service';
+import { agentCatalog, agentGet, agentQuery, agentRelated } from './agentRead';
+
+function actorWith(permissions: string[]): TokenPayload {
+  return {
+    userId: 'user-1',
+    displayName: '测试员',
+    roleIds: [],
+    roles: [],
+    permissions,
+    authorizationLoaded: true,
+  } as TokenPayload;
+}
+
+describe('agentRead Track M extensions', () => {
+  it('exposes orderDate on order and due/note on order_line in summary and detail', () => {
+    const state = createMistState({ id: () => 'id-1', now: '2026-12-01T00:00:00Z', actorId: 'user-1', actorName: '测试员' }, 'empty');
+    (state.orders as any[]).push({
+      id: 'ord-1',
+      code: '144749',
+      type: 'garment',
+      customerId: 'cus-1',
+      customer: 'Acme Apparel',
+      season: 'SS27',
+      lines: 2,
+      qty: 300,
+      amount: 3000,
+      currency: 'USD',
+      due: '2027-01-15',
+      progress: 0,
+      state: '待排产',
+      tone: 'accent',
+      owner: '测试员',
+      ownerId: 'user-1',
+      tradeScope: 'export',
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
+      orderDate: '2026-11-28',
+    });
+    (state.orderLines as any[]).push({
+      id: 'line-1',
+      orderId: 'ord-1',
+      name: 'RD7302/PCHR 针织衫',
+      style: 'RD7302/PCHR',
+      qty: 150,
+      unit: '件',
+      price: 10,
+      made: 0,
+      qc: 0,
+      fulfillmentMode: 'full_package',
+      color: 'Navy',
+      sizeRange: 'S-XL',
+      composition: '100% Cotton',
+      weight: '220gsm',
+      width: '180cm',
+      supplierRef: 'SUP-A',
+      extraTag1: 'v1',
+      extraTag2: 'v2',
+      due: '2027-01-15',
+      note: '第一批先发东岸仓',
+    });
+
+    const actor = actorWith(['orders:read']);
+    const queriedOrders = agentQuery(state, actor, { type: 'order', q: '2026-11-28' });
+    expect(queriedOrders.results).toHaveLength(1);
+    expect(queriedOrders.results[0].summary).toMatchObject({ code: '144749', orderDate: '2026-11-28' });
+    expect(agentGet(state, actor, 'order', 'ord-1').data).toMatchObject({ orderDate: '2026-11-28' });
+
+    const queriedLines = agentQuery(state, actor, { type: 'order_line', q: '东岸仓' });
+    expect(queriedLines.results).toHaveLength(1);
+    expect(queriedLines.results[0].summary).toMatchObject({ due: '2027-01-15', note: '第一批先发东岸仓' });
+    expect(agentGet(state, actor, 'order_line', 'line-1').data).toMatchObject({ due: '2027-01-15', note: '第一批先发东岸仓' });
+  });
+
+  it('exposes and searches externalRef on invoice and shipment_document', () => {
+    const state = createMistState({ id: () => 'id-2', now: '2026-12-01T00:00:00Z', actorId: 'user-1', actorName: '测试员' }, 'empty');
+    (state.invoices as any[]).push({
+      id: 'inv-1',
+      code: 'INV-2026-0001',
+      orderId: 'ord-1',
+      order: '144749',
+      customer: 'Acme Apparel',
+      due: '2027-02-01',
+      amount: 12000,
+      open: 12000,
+      currency: 'USD',
+      issuedAt: '2026-12-01',
+      issuedById: 'user-1',
+      financeStatus: 'confirmed',
+      sourceDocumentId: 'doc-1',
+      customerId: 'cus-1',
+      extraField1: 'a',
+      extraField2: 'b',
+      externalRef: 'CUSTOM-CI-8899',
+    });
+    (state.fulfillment.documents as any[]).push({
+      id: 'doc-1',
+      shipmentId: 'sh-1',
+      orderId: 'ord-1',
+      type: 'CI',
+      number: 'CI-2026-0001',
+      version: 1,
+      title: '商业发票 CI-2026-0001',
+      dueDate: '2027-02-01',
+      content: 'Commercial invoice content',
+      fileIds: [],
+      status: 'issued',
+      createdAt: '2026-12-01T00:00:00Z',
+      issuedAt: '2026-12-01T00:00:00Z',
+      actor: '测试员',
+      invoiceId: 'inv-1',
+      externalRef: 'EXT-DOC-7766',
+    });
+
+    const actor = actorWith(['invoices:read', 'customs:read']);
+    const invQuery = agentQuery(state, actor, { type: 'invoice', q: 'CUSTOM-CI-8899' });
+    expect(invQuery.results).toHaveLength(1);
+    expect(invQuery.results[0].summary).toMatchObject({ code: 'INV-2026-0001', externalRef: 'CUSTOM-CI-8899' });
+    expect(agentGet(state, actor, 'invoice', 'CUSTOM-CI-8899').id).toBe('inv-1');
+
+    const docQuery = agentQuery(state, actor, { type: 'shipment_document', q: 'EXT-DOC-7766' });
+    expect(docQuery.results).toHaveLength(1);
+    expect(docQuery.results[0].summary).toMatchObject({ number: 'CI-2026-0001', externalRef: 'EXT-DOC-7766' });
+    expect(agentGet(state, actor, 'shipment_document', 'doc-1').data).toMatchObject({ externalRef: 'EXT-DOC-7766' });
+  });
+
+  it('supports shipping_plan query, detail, order relations, link routing, and defensive empty read', () => {
+    const state = createMistState({ id: () => 'id-3', now: '2026-12-01T00:00:00Z', actorId: 'user-1', actorName: '测试员' }, 'empty');
+    const actor = actorWith(['shipments:read', 'orders:read', 'relations:read']);
+
+    expect(agentCatalog(actor).map(t => t.type)).toContain('shipping_plan');
+    // 防御性读取：shippingPlans 不存在时返回空列表不抛错
+    expect(agentQuery(state, actor, { type: 'shipping_plan' }).results).toEqual([]);
+
+    (state.customers as any[]).push({ id: 'cus-1', code: 'C01', name: 'Nordic Retail' });
+    (state.orders as any[]).push({
+      id: 'ord-1',
+      code: 'SO-2026-0100',
+      type: 'garment',
+      customerId: 'cus-1',
+      customer: 'Nordic Retail',
+      season: 'SS27',
+      lines: 1,
+      qty: 500,
+      amount: 5000,
+      currency: 'USD',
+      due: '2027-01-20',
+      progress: 0,
+      state: '待出运',
+      tone: 'accent',
+      owner: '测试员',
+      ownerId: 'user-1',
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
+    });
+    (state.fulfillment as any).shippingPlans = [
+      {
+        id: 'sp-1',
+        code: 'SP-2026-001',
+        customerId: 'cus-1',
+        targetDate: '2027-01-12',
+        consignee: 'Hamburg DC',
+        status: 'planned',
+        orderIds: ['ord-1'],
+        lines: [{ orderId: 'ord-1', lineId: 'line-1', qty: 500 }],
+      },
+    ];
+
+    for (const q of ['Nordic', '2027-01-12', 'Hamburg', 'planned', 'SO-2026-0100']) {
+      const hit = agentQuery(state, actor, { type: 'shipping_plan', q });
+      expect(hit.results, `query should match "${q}"`).toHaveLength(1);
+      expect(hit.results[0].id).toBe('sp-1');
+    }
+
+    const detail = agentGet(state, actor, 'shipping_plan', 'sp-1');
+    expect(detail.link).toBe('bambook://open?view=shipments&id=sp-1&section=plans');
+    expect(detail.data).toMatchObject({ id: 'sp-1', consignee: 'Hamburg DC', targetDate: '2027-01-12' });
+
+    const relFromPlan = agentRelated(state, actor, 'shipping_plan', 'sp-1');
+    expect(relFromPlan.related).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: 'order', id: 'ord-1', relation: 'references' }),
+        expect.objectContaining({ type: 'customer', id: 'cus-1', relation: 'references' }),
+      ]),
+    );
+
+    const relFromOrder = agentRelated(state, actor, 'order', 'ord-1');
+    expect(relFromOrder.related).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: 'shipping_plan', id: 'sp-1', relation: 'referenced_by' }),
+      ]),
+    );
+
+    const noShipPerm = actorWith(['orders:read']);
+    expect(agentCatalog(noShipPerm).map(t => t.type)).not.toContain('shipping_plan');
+    expect(() => agentQuery(state, noShipPerm, { type: 'shipping_plan' })).toThrow();
+  });
+});
