@@ -6,11 +6,11 @@ import {getByRole,queryByRole} from '@testing-library/dom';
 import {CustomerPage} from './CustomerPage';
 import {Nav,type Route} from '../nav';
 import {createMistState} from '../../../../server/src/shared/mistWorkspace';
-const bridge=vi.hoisted(()=>({current:null as any,canCreate:true,canAdmin:true,canCredit:true,localMode:true}));
+const bridge=vi.hoisted(()=>({current:null as any,canCreate:true,canAdmin:true,canCredit:true,canShipments:true,localMode:true}));
 vi.mock('../runtime/workspace',()=>({useMistWorkspace:()=>bridge.current}));
-vi.mock('../runtime/auth', () => { const useMistSession = ()=>({user:{id:'local',displayName:'本地操作员'},localMode:bridge.localMode,hasPermission:(scope:string)=>scope==='relations:admin'?bridge.canAdmin:scope==='risk:admin'?bridge.canCredit:scope.endsWith(':read')||bridge.canCreate,canAccessView:()=>true}); return { useMistSession, useOptionalMistSession: useMistSession }; });
+vi.mock('../runtime/auth', () => { const useMistSession = ()=>({user:{id:'local',displayName:'本地操作员'},localMode:bridge.localMode,hasPermission:(scope:string)=>scope==='relations:admin'?bridge.canAdmin:scope==='risk:admin'?bridge.canCredit:scope==='shipments:read'?bridge.canShipments:scope.endsWith(':read')||bridge.canCreate,canAccessView:()=>true}); return { useMistSession, useOptionalMistSession: useMistSession }; });
 let host:HTMLDivElement,root:Root|undefined;const go=vi.fn(),openAI=vi.fn();
-beforeEach(()=>{(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;go.mockReset();openAI.mockReset();bridge.canCreate=true;bridge.canAdmin=true;bridge.canCredit=true;bridge.localMode=true;const state=createMistState({id:()=>crypto.randomUUID(),now:'2026-10-13T08:00:00Z',actorName:'本地操作员'},'empty');bridge.current={state,workspace:{id:'w',ownerId:'local',revision:0,state},loading:false,saving:false,pending:null,pendingCreate:null,error:'',run:vi.fn(async()=>({requestId:'saved',revision:1,result:{id:'created-customer',customerId:'created-customer'}})),refresh:vi.fn(),downloadFile:vi.fn()};});
+beforeEach(()=>{(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;go.mockReset();openAI.mockReset();bridge.canCreate=true;bridge.canAdmin=true;bridge.canCredit=true;bridge.canShipments=true;bridge.localMode=true;const state=createMistState({id:()=>crypto.randomUUID(),now:'2026-10-13T08:00:00Z',actorName:'本地操作员'},'empty');bridge.current={state,workspace:{id:'w',ownerId:'local',revision:0,state},loading:false,saving:false,pending:null,pendingCreate:null,error:'',run:vi.fn(async()=>({requestId:'saved',revision:1,result:{id:'created-customer',customerId:'created-customer'}})),refresh:vi.fn(),downloadFile:vi.fn()};});
 afterEach(async()=>{if(root)await act(async()=>root!.unmount());root=undefined;host?.remove();});
 async function mount(id?:string,sourcePosition?:Route['sourcePosition'],section?:string){host=document.createElement('div');document.body.append(host);root=createRoot(host);await act(async()=>root!.render(<Nav.Provider value={{route:{view:'crm',id,sourcePosition,section},go,theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI}}><CustomerPage/></Nav.Provider>));}
 async function click(label:string){await act(async()=>getByRole(host,'button',{name:label}).click());}
@@ -182,4 +182,25 @@ it('lands on the customer list home even when the company only has one customer 
   expect(host.querySelector('.mist-detail')).not.toBeNull();
   await click('客户列表');
   expect(go).toHaveBeenCalledWith('crm');
+});
+
+it('shows customer planned shipping plans badge and navigates to shipments plans with shipments:read, and hides it without permission',async()=>{
+  bridge.current.state.customers=[customer('a')];
+  (bridge.current.state.fulfillment as any).shippingPlans=[
+    {id:'sp-1',customerId:'a',state:'planned',domain:'garment',lines:[{orderId:'o1',lineId:'l1'}]},
+    {id:'sp-2',customerId:'a',state:'planned',domain:'fabric',lines:[{orderId:'o2',lineId:'l2'}]},
+    {id:'sp-3',customerId:'a',state:'cancelled',domain:'garment',lines:[{orderId:'o3',lineId:'l3'}]},
+    {id:'sp-4',customerId:'other',state:'planned',domain:'garment',lines:[{orderId:'o4',lineId:'l4'}]},
+  ];
+  await mount('a');
+  expect(host.textContent).toContain('2 项');
+  const btn=getByRole(host,'button',{name:/出运计划/});
+  expect(btn.textContent).toContain('2');
+  await act(async()=>btn.click());
+  expect(go).toHaveBeenCalledWith('shipments',undefined,{section:'plans',customerId:'a'});
+
+  bridge.canShipments=false;
+  await rerenderCustomer('a');
+  expect(queryByRole(host,'button',{name:/出运计划/})).toBeNull();
+  expect(host.textContent).not.toContain('2 项');
 });
