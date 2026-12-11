@@ -1,0 +1,2197 @@
+import React from 'react';
+import { ArrowRight, Calculator, ChevronDown, ChevronUp, CopyPlus, Plus, Power, Save, Trash2 } from 'lucide-react';
+import { ui, uiText } from '../../../../../services/interfaceLanguage';
+import { businessNow } from '../../runtime/businessClock';
+import {
+  Banner,
+  Button,
+  Card,
+  CardHeader,
+  Checkbox,
+  DataTable,
+  Dialog,
+  EmptyState,
+  Facts,
+  Field,
+  FormGrid,
+  KeyValue,
+  Mono,
+  Pill,
+  Select,
+  TextArea,
+  TextInput,
+  useToast,
+  type Column,
+  type Tone,
+} from '../../../../../components/mist';
+import {
+  calculateFabricCost,
+  type FabricCostCalcInput,
+  type FabricCostCalcResult,
+  type FabricCostFinishAddon,
+  type FabricCostMaterial,
+  type FabricCostOrderTier,
+  type FabricCostSeriesAddon,
+  type FabricCostSnapshot,
+  type FabricCostSpecialBlendRule,
+  type FabricCostStandard,
+  type FabricCostStandardInput,
+  type FabricCostYarnCountTier,
+} from '../../../../../server/src/shared/mistFabricCosting';
+import { platformBusinessDate } from '../../../../../server/src/shared/mistPlatform';
+import { useMistWorkspace } from '../../runtime/workspace';
+import { useMistSession } from '../../runtime/auth';
+import { FailureNotice } from '../../runtime/FailureNotice';
+import { businessWhen } from './pageKit';
+
+const fmt2 = (n: number) => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const fmt4 = (n: number) => n.toLocaleString('en-US', { minimumFractionDigits: 4, maximumFractionDigits: 4 });
+const signed = (n: number, digits = 2) => `${n > 0 ? '+' : ''}${n.toFixed(digits)}`;
+
+function numOrUndef(raw: string): number | undefined {
+  const s = raw.trim();
+  if (!s) return undefined;
+  const n = Number(s);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+function comparisonTone(status: 'higher' | 'lower' | 'aligned'): Tone {
+  return status === 'higher' ? 'warn' : status === 'lower' ? 'accent' : 'ok';
+}
+
+export function buildFabricCostPricingBasis(
+  standard: Pick<FabricCostStandard, 'supplierName' | 'version'>,
+  input: FabricCostCalcInput,
+  result: FabricCostCalcResult,
+  snapshotCode?: string,
+  fabricName?: string,
+): string {
+  const compText = result.rawMaterialLines.map(l => `${l.label} ${l.ratioPercent}%`).join(' / ');
+  const parts = [
+    snapshotCode ? `面料核价 ${snapshotCode}` : '面料工艺核价',
+    fabricName ? fabricName : '',
+    `标准 ${standard.supplierName} V${standard.version}`,
+    `${input.meterWeightGsm} g/m · ${input.yarnCount} 支 · ${input.colorCount} 色 · ${input.orderMeters} 米`,
+    compText,
+    `含税出厂价 ${result.finalExFactoryPriceCny.toFixed(2)} CNY/米（原料 ${result.rawMaterialCostCny.toFixed(2)} + 工费 ${result.totalProcessingFeeCny.toFixed(2)}${result.percentFinishTotal ? ` + 比例加项 ${result.percentFinishTotal.toFixed(2)}` : ''}）`,
+  ].filter(Boolean);
+  return parts.join(' · ');
+}
+
+/** 内部面料核价拆解只读卡（用于定价记录详情与报价单内部详情，绝不输出至对外报价单 PDF）。 */
+export function FabricCostSnapshotDetailCard({
+  snapshot,
+  collapsible = false,
+  defaultExpanded = false,
+}: {
+  snapshot: FabricCostSnapshot;
+  collapsible?: boolean;
+  defaultExpanded?: boolean;
+}) {
+  const [expanded, setExpanded] = React.useState(!collapsible || defaultExpanded);
+  const { result, input } = snapshot;
+
+  const content = (
+    <div className="mist-card-body mist-col" data-fabric-cost-snapshot-detail={snapshot.id}>
+      <Facts
+        cols={3}
+        items={[
+          { label: uiText('核价编号'), value: <Mono>{snapshot.code}</Mono> },
+          { label: uiText('核价标准'), value: ui`${snapshot.standardName} V${snapshot.standardVersion}` },
+          { label: uiText('建议含税出厂价'), value: <span className="mist-num">{fmt2(result.finalExFactoryPriceCny)} CNY/米</span> },
+          { label: uiText('规格参数'), value: ui`${input.meterWeightGsm} g/m · ${input.yarnCount} 支 · ${input.colorCount} 色 · ${input.orderMeters} 米` },
+          { label: uiText('原料含税成本'), value: <span className="mist-num">{fmt4(result.rawMaterialCostCny)} CNY/米</span> },
+          { label: uiText('核定总工费'), value: <span className="mist-num">{fmt4(result.totalProcessingFeeCny)} CNY/米</span> },
+        ]}
+      />
+      {result.needsManualReview && (
+        <Banner tone="warn" title={uiText('需人工复核')}>
+          {result.reviewReasons.map((reason, idx) => (
+            <div key={idx}>{reason}</div>
+          ))}
+        </Banner>
+      )}
+      {result.quoteComparison && (
+        <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}>
+          <span className="mist-muted">{uiText('供应商实报价比价')}</span>
+          <span className="mist-num">{fmt2(result.quoteComparison.supplierQuoteCny)} CNY/米</span>
+          <Pill tone={comparisonTone(result.quoteComparison.status)}>{result.quoteComparison.label}</Pill>
+          <span className="mist-num mist-muted">{signed(result.quoteComparison.deviationAmount)} CNY/米</span>
+        </div>
+      )}
+      <DataTable
+        ariaLabel={uiText('原料含税成本拆解')}
+        rows={result.rawMaterialLines.map((line, idx) => ({ ...line, _rowKey: `${line.fiberKey}-${idx}` }))}
+        rowKey={r => r._rowKey}
+        density="compact"
+        columns={[
+          { key: 'label', header: uiText('原料 / 纤维'), render: r => `${r.label} (${r.fiberKey})` },
+          { key: 'ratio', header: uiText('占比'), align: 'right', render: r => <span className="mist-num">{r.ratioPercent}%</span> },
+          { key: 'price', header: uiText('含税单价'), align: 'right', render: r => <span className="mist-num">{fmt2(r.pricePerKg)} CNY/kg</span> },
+          { key: 'yield', header: uiText('用毛率'), align: 'right', render: r => <span className="mist-num">{r.yieldFactor}</span> },
+          { key: 'cost', header: uiText('成本/米'), align: 'right', render: r => <span className="mist-num">{fmt4(r.costPerMeterCny)}</span> },
+        ]}
+      />
+      <KeyValue
+        items={[
+          {
+            label: uiText('基础工费'),
+            value: ui`${fmt4(result.baseProcessingFee)} CNY/米（${result.baseFeeTierKind === 'high' ? '主纤维高档' : '混纺档'} · ${result.matchedYarnTier.matchedYarnCount} 支）`,
+          },
+          { label: uiText('颜色/米数阶梯调整'), value: ui`${signed(result.orderTierAdjustment, 4)} CNY/米（${result.matchedOrderTier.label}）` },
+          { label: uiText('克重阶梯调整'), value: ui`${signed(result.weightAdjustment, 4)} CNY/米` },
+          ...(result.selvedgeFee ? [{ label: uiText('边字加价'), value: ui`${signed(result.selvedgeFee, 4)} CNY/米` }] : []),
+          ...(result.seriesFee ? [{ label: uiText('系列加价'), value: ui`${signed(result.seriesFee, 4)} CNY/米（${result.matchedSeriesAddon?.name || ''}）` }] : []),
+          ...(result.specialBlendFee ? [{ label: uiText('特种纤维混纺加价'), value: ui`${signed(result.specialBlendFee, 4)} CNY/米` }] : []),
+          ...(result.fixedFinishTotal ? [{ label: uiText('固定后整理合计'), value: ui`${signed(result.fixedFinishTotal, 4)} CNY/米（${result.fixedFinishFees.map(f => f.name).join('、')}）` }] : []),
+          ...(result.customSpecialTotal ? [{ label: uiText('其它特殊加工合计'), value: ui`${signed(result.customSpecialTotal, 4)} CNY/米（${result.customSpecialFees.map(c => c.name).join('、')}）` }] : []),
+          ...(result.percentFinishTotal
+            ? [{ label: uiText('百分比后整理加项'), value: ui`${signed(result.percentFinishTotal, 4)} CNY/米（${result.percentFinishFees.map(f => `${f.name} ${f.percent}%`).join('、')}）` }]
+            : []),
+        ]}
+      />
+      {snapshot.note && <span className="mist-note">{snapshot.note}</span>}
+    </div>
+  );
+
+  if (!collapsible) {
+    return (
+      <Card>
+        <CardHeader
+          title={uiText('内部面料核价依据')}
+          tools={<Pill tone={result.needsManualReview ? 'warn' : 'ok'}>{uiText(result.needsManualReview ? '需人工复核' : '已核定')}</Pill>}
+        />
+        {content}
+      </Card>
+    );
+  }
+
+  return (
+    <Card>
+      <CardHeader
+        title={ui`内部面料核价依据 · ${snapshot.code}`}
+        tools={
+          <div className="mist-row" style={{ gap: 8 }}>
+            <span className="mist-num">{fmt2(result.finalExFactoryPriceCny)} CNY/米</span>
+            {result.needsManualReview && <Pill tone="warn">{uiText('需复核')}</Pill>}
+            <Button
+              size="sm"
+              variant="quiet"
+              icon={expanded ? ChevronUp : ChevronDown}
+              onClick={() => setExpanded(v => !v)}
+            >
+              {uiText(expanded ? '收起拆解' : '展开核价拆解')}
+            </Button>
+          </div>
+        }
+      />
+      {expanded && content}
+    </Card>
+  );
+}
+
+type CompositionDraft = {
+  key: string;
+  materialId: string;
+  fiberKey: string;
+  label: string;
+  ratioPercent: string;
+  overridePricePerKg: string;
+  isSpecialFiber: boolean;
+};
+
+type CustomAddonDraft = {
+  key: string;
+  name: string;
+  feePerMeter: string;
+};
+
+/** 页签一：面料工艺核价计算台 */
+export function FabricCostCalculatorPanel({
+  onApplyToPricing,
+  onGoStandards,
+}: {
+  onApplyToPricing: (payload: { purchaseCostCny: number; basis: string; fabricCostSnapshotId?: string }) => void;
+  onGoStandards?: () => void;
+}) {
+  const w = useMistWorkspace();
+  const session = useMistSession();
+  const toast = useToast();
+  const standards = w.state?.platform.fabricCostStandards ?? [];
+  const activeStandards = standards.filter(s => s.active);
+  const materials = w.state?.platform.fabricCostMaterials ?? [];
+  const snapshots = w.state?.platform.fabricCostSnapshots ?? [];
+
+  const canWrite = session.hasPermission('pricing:write');
+  const canAdmin = session.hasPermission('pricing:admin');
+  const disabled = w.loading || w.saving || !!w.pending;
+
+  const [standardId, setStandardId] = React.useState(() => activeStandards[0]?.id || '');
+  React.useEffect(() => {
+    if (!activeStandards.some(s => s.id === standardId)) {
+      setStandardId(activeStandards[0]?.id || '');
+    }
+  }, [activeStandards.map(s => s.id).join(',')]);
+
+  const selectedStandard = activeStandards.find(s => s.id === standardId);
+
+  const [fabricName, setFabricName] = React.useState('');
+  const [meterWeightGsm, setMeterWeightGsm] = React.useState('');
+  const [yarnCount, setYarnCount] = React.useState('');
+  const [colorCount, setColorCount] = React.useState('1');
+  const [orderMeters, setOrderMeters] = React.useState('');
+  const [supplierQuoteCny, setSupplierQuoteCny] = React.useState('');
+  const [hasSelvedgeText, setHasSelvedgeText] = React.useState(false);
+  const [seriesAddonId, setSeriesAddonId] = React.useState('');
+  const [finishAddonIds, setFinishAddonIds] = React.useState<string[]>([]);
+  const [backingMaterialPrice, setBackingMaterialPrice] = React.useState('');
+  const [note, setNote] = React.useState('');
+  const [compositions, setCompositions] = React.useState<CompositionDraft[]>([
+    { key: 'c-1', materialId: '', fiberKey: '', label: '', ratioPercent: '100', overridePricePerKg: '', isSpecialFiber: false },
+  ]);
+  const [customAddons, setCustomAddons] = React.useState<CustomAddonDraft[]>([]);
+  const [busy, setBusy] = React.useState(false);
+  const [error, setError] = React.useState('');
+  const [savedSnapshot, setSavedSnapshot] = React.useState<{ id: string; code: string } | null>(null);
+  const [viewingSnapshotId, setViewingSnapshotId] = React.useState<string>('');
+
+  const dirtyReset = () => {
+    setSavedSnapshot(null);
+    setError('');
+  };
+
+  const toggleFinish = (id: string, checked: boolean) => {
+    dirtyReset();
+    setFinishAddonIds(prev => (checked ? [...new Set([...prev, id])] : prev.filter(x => x !== id)));
+  };
+
+  const updateComp = (key: string, patch: Partial<CompositionDraft>) => {
+    dirtyReset();
+    setCompositions(prev => prev.map(row => (row.key === key ? { ...row, ...patch } : row)));
+  };
+
+  const selectCompMaterial = (key: string, matId: string) => {
+    const mat = materials.find(m => m.id === matId);
+    if (!mat) {
+      updateComp(key, { materialId: '' });
+      return;
+    }
+    updateComp(key, {
+      materialId: mat.id,
+      fiberKey: mat.fiberKey,
+      label: mat.name,
+      isSpecialFiber: !!mat.isSpecialFiber,
+    });
+  };
+
+  const addComp = () => {
+    dirtyReset();
+    setCompositions(prev => [
+      ...prev,
+      { key: `c-${Date.now()}-${prev.length}`, materialId: '', fiberKey: '', label: '', ratioPercent: '', overridePricePerKg: '', isSpecialFiber: false },
+    ]);
+  };
+
+  const removeComp = (key: string) => {
+    dirtyReset();
+    setCompositions(prev => (prev.length > 1 ? prev.filter(r => r.key !== key) : prev));
+  };
+
+  const addCustomAddon = () => {
+    dirtyReset();
+    setCustomAddons(prev => [...prev, { key: `ca-${Date.now()}-${prev.length}`, name: '', feePerMeter: '' }]);
+  };
+
+  const updateCustomAddon = (key: string, patch: Partial<CustomAddonDraft>) => {
+    dirtyReset();
+    setCustomAddons(prev => prev.map(r => (r.key === key ? { ...r, ...patch } : r)));
+  };
+
+  const removeCustomAddon = (key: string) => {
+    dirtyReset();
+    setCustomAddons(prev => prev.filter(r => r.key !== key));
+  };
+
+  const totalRatio = compositions.reduce((sum, c) => sum + (Number(c.ratioPercent) || 0), 0);
+
+  const builtInput = React.useMemo<{ input?: FabricCostCalcInput; problem?: string }>(() => {
+    if (!selectedStandard) return { problem: '请先选择启用的面料核价标准' };
+    const gsm = numOrUndef(meterWeightGsm);
+    const yc = numOrUndef(yarnCount);
+    const cc = numOrUndef(colorCount);
+    const meters = numOrUndef(orderMeters);
+    if (!gsm || !yc || !cc || !meters) return { problem: '请填写米克重、纱支、颜色数与起订米数' };
+    const compList = compositions.map(c => ({
+      ...(c.materialId ? { materialId: c.materialId } : {}),
+      fiberKey: c.fiberKey.trim(),
+      ...(c.label.trim() ? { label: c.label.trim() } : {}),
+      ratioPercent: Number(c.ratioPercent),
+      ...(c.overridePricePerKg.trim() ? { overridePricePerKg: Number(c.overridePricePerKg) } : {}),
+      ...(c.isSpecialFiber ? { isSpecialFiber: true } : {}),
+    }));
+    if (compList.some(c => !c.fiberKey || !Number.isFinite(c.ratioPercent) || c.ratioPercent <= 0)) {
+      return { problem: '请完善每项纤维归类键与占比' };
+    }
+    const nonEmptyCustom = customAddons
+      .filter(a => a.name.trim() || a.feePerMeter.trim())
+      .map(a => ({ name: a.name.trim(), feePerMeter: Number(a.feePerMeter) }));
+    if (nonEmptyCustom.some(a => !a.name || !Number.isFinite(a.feePerMeter))) {
+      return { problem: '请完善其它特殊加工的名称与金额' };
+    }
+    const quote = numOrUndef(supplierQuoteCny);
+    if (supplierQuoteCny.trim() && quote === undefined) {
+      return { problem: '供应商实报价须为有效数字' };
+    }
+    const backing = numOrUndef(backingMaterialPrice);
+    if (backingMaterialPrice.trim() && backing === undefined) {
+      return { problem: '复合材料价须为有效数字' };
+    }
+    return {
+      input: {
+        meterWeightGsm: gsm,
+        yarnCount: yc,
+        colorCount: cc,
+        orderMeters: meters,
+        compositions: compList,
+        ...(hasSelvedgeText ? { hasSelvedgeText: true } : {}),
+        ...(seriesAddonId ? { seriesAddonId } : {}),
+        ...(finishAddonIds.length ? { finishAddonIds } : {}),
+        ...(backing !== undefined ? { backingMaterialPrice: backing } : {}),
+        ...(nonEmptyCustom.length ? { customSpecialAddons: nonEmptyCustom } : {}),
+        ...(quote !== undefined ? { supplierQuoteCny: quote } : {}),
+      },
+    };
+  }, [
+    selectedStandard,
+    meterWeightGsm,
+    yarnCount,
+    colorCount,
+    orderMeters,
+    compositions,
+    hasSelvedgeText,
+    seriesAddonId,
+    finishAddonIds,
+    backingMaterialPrice,
+    customAddons,
+    supplierQuoteCny,
+  ]);
+
+  const preview = React.useMemo<{ result: FabricCostCalcResult | null; problem: string }>(() => {
+    if (!selectedStandard) return { result: null, problem: builtInput.problem || '' };
+    if (builtInput.problem || !builtInput.input) return { result: null, problem: builtInput.problem || '' };
+    try {
+      return { result: calculateFabricCost(selectedStandard, materials, builtInput.input), problem: '' };
+    } catch (e) {
+      return { result: null, problem: e instanceof Error ? e.message : '参数无效' };
+    }
+  }, [selectedStandard, materials, builtInput]);
+
+  const needsBackingInput = !!selectedStandard?.finishAddons.some(
+    f => f.kind === 'percent' && finishAddonIds.includes(f.id),
+  );
+
+  const saveSnapshot = async (): Promise<{ id: string; code: string } | null> => {
+    if (!selectedStandard || !builtInput.input || !preview.result || !canWrite || disabled || busy) return null;
+    setBusy(true);
+    setError('');
+    try {
+      const receipt = await w.run({
+        type: 'platform.fabricCost.snapshot.save',
+        payload: {
+          standardId: selectedStandard.id,
+          ...(fabricName.trim() ? { fabricName: fabricName.trim() } : {}),
+          input: builtInput.input,
+          ...(note.trim() ? { note: note.trim() } : {}),
+        },
+      });
+      const id = String((receipt.result as { id?: unknown }).id || '');
+      const code = String((receipt.result as { code?: unknown }).code || '');
+      if (!id) throw new Error('回执未包含核价快照编号');
+      const saved = { id, code };
+      setSavedSnapshot(saved);
+      toast(`面料核价快照 ${code || id} 已保存`);
+      return saved;
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '核价快照保存失败');
+      return null;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const applyToPricing = async () => {
+    if (!selectedStandard || !builtInput.input || !preview.result) return;
+    let snap = savedSnapshot;
+    if (!snap && canWrite) {
+      snap = await saveSnapshot();
+      if (!snap) return;
+    }
+    const basis = buildFabricCostPricingBasis(selectedStandard, builtInput.input, preview.result, snap?.code, fabricName.trim());
+    onApplyToPricing({
+      purchaseCostCny: preview.result.finalExFactoryPriceCny,
+      basis,
+      ...(snap ? { fabricCostSnapshotId: snap.id } : {}),
+    });
+  };
+
+  const loadSnapshotToForm = (snap: FabricCostSnapshot) => {
+    if (activeStandards.some(s => s.id === snap.standardId)) setStandardId(snap.standardId);
+    setFabricName(snap.fabricName || '');
+    setMeterWeightGsm(String(snap.input.meterWeightGsm));
+    setYarnCount(String(snap.input.yarnCount));
+    setColorCount(String(snap.input.colorCount));
+    setOrderMeters(String(snap.input.orderMeters));
+    setHasSelvedgeText(!!snap.input.hasSelvedgeText);
+    setSeriesAddonId(snap.input.seriesAddonId || '');
+    setFinishAddonIds([...(snap.input.finishAddonIds || [])]);
+    setBackingMaterialPrice(snap.input.backingMaterialPrice !== undefined ? String(snap.input.backingMaterialPrice) : '');
+    setSupplierQuoteCny(snap.input.supplierQuoteCny !== undefined ? String(snap.input.supplierQuoteCny) : '');
+    setNote(snap.note || '');
+    setCompositions(
+      snap.input.compositions.map((c, idx) => ({
+        key: `snap-${idx}`,
+        materialId: c.materialId || '',
+        fiberKey: c.fiberKey,
+        label: c.label || '',
+        ratioPercent: String(c.ratioPercent),
+        overridePricePerKg: c.overridePricePerKg !== undefined ? String(c.overridePricePerKg) : '',
+        isSpecialFiber: !!c.isSpecialFiber,
+      })),
+    );
+    setCustomAddons(
+      (snap.input.customSpecialAddons || []).map((a, idx) => ({
+        key: `snap-ca-${idx}`,
+        name: a.name,
+        feePerMeter: String(a.feePerMeter),
+      })),
+    );
+    setSavedSnapshot({ id: snap.id, code: snap.code });
+    setViewingSnapshotId(snap.id);
+  };
+
+  const viewingSnapshot = snapshots.find(s => s.id === viewingSnapshotId);
+
+  if (!activeStandards.length) {
+    return (
+      <Card>
+        <EmptyState
+          icon={Calculator}
+          title={uiText('尚未配置启用的面料核价标准')}
+          action={
+            onGoStandards ? (
+              <Button variant="primary" onClick={onGoStandards}>
+                {uiText(canAdmin ? '前往配置核价标准' : '查看核价标准配置')}
+              </Button>
+            ) : undefined
+          }
+        />
+      </Card>
+    );
+  }
+
+  const snapshotCols: Column<FabricCostSnapshot>[] = [
+    { key: 'code', header: uiText('核价编号'), render: s => <Mono>{s.code}</Mono> },
+    { key: 'fabric', header: uiText('品名 / 规格'), render: s => s.fabricName || `${s.input.meterWeightGsm} g/m · ${s.input.yarnCount} 支` },
+    { key: 'std', header: uiText('核价标准'), hideOnMobile: true, render: s => `${s.standardName} V${s.standardVersion}` },
+    { key: 'price', header: uiText('含税出厂价'), align: 'right', render: s => <span className="mist-num">{fmt2(s.result.finalExFactoryPriceCny)} CNY/米</span> },
+    {
+      key: 'review',
+      header: uiText('复核'),
+      render: s => (
+        <Pill tone={s.result.needsManualReview ? 'warn' : 'ok'}>
+          {uiText(s.result.needsManualReview ? '需人工复核' : '已核定')}
+        </Pill>
+      ),
+    },
+    { key: 'by', header: uiText('经办 / 时间'), hideOnMobile: true, render: s => `${s.createdBy} · ${businessWhen(s.createdAt)}` },
+    {
+      key: 'act',
+      header: uiText('操作'),
+      align: 'right',
+      render: s => (
+        <div className="mist-row" style={{ gap: 6, justifyContent: 'flex-end' }}>
+          <Button size="sm" variant="quiet" onClick={() => setViewingSnapshotId(prev => (prev === s.id ? '' : s.id))}>
+            {uiText(viewingSnapshotId === s.id ? '收起' : '拆解')}
+          </Button>
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={!canWrite}
+            onClick={() => {
+              loadSnapshotToForm(s);
+              onApplyToPricing({
+                purchaseCostCny: s.result.finalExFactoryPriceCny,
+                basis: buildFabricCostPricingBasis(
+                  { supplierName: s.standardName, version: s.standardVersion },
+                  s.input,
+                  s.result,
+                  s.code,
+                  s.fabricName,
+                ),
+                fabricCostSnapshotId: s.id,
+              });
+            }}
+          >
+            {uiText('带入试算')}
+          </Button>
+        </div>
+      ),
+    },
+  ];
+
+  return (
+    <div className="mist-col" data-fabric-cost-calculator>
+      {error && <FailureNotice title={uiText('核价操作失败')} detail={error} />}
+      <section className="mist-grid">
+        <Card className="mist-col-8">
+          <CardHeader title={uiText('面料工艺核价')} />
+          <div className="mist-card-body mist-col">
+            <FormGrid>
+              <Field label={uiText('核价标准')} required>
+                <Select
+                  aria-label={uiText('核价标准')}
+                  value={standardId}
+                  disabled={disabled}
+                  options={activeStandards.map(s => ({
+                    value: s.id,
+                    label: `${s.supplierName} V${s.version}（${s.effectiveFrom}）`,
+                  }))}
+                  onChange={e => {
+                    dirtyReset();
+                    setStandardId(e.target.value);
+                    setSeriesAddonId('');
+                    setFinishAddonIds([]);
+                  }}
+                />
+              </Field>
+              <Field label={uiText('面料品名 / 布号')}>
+                <TextInput
+                  aria-label={uiText('面料品名 / 布号')}
+                  value={fabricName}
+                  disabled={disabled}
+                  placeholder={uiText('选填，用于快照留档识别')}
+                  onChange={e => {
+                    dirtyReset();
+                    setFabricName(e.target.value);
+                  }}
+                />
+              </Field>
+              <Field label={uiText('米克重（g/m）')} required>
+                <TextInput
+                  aria-label={uiText('米克重（g/m）')}
+                  type="number"
+                  step="0.01"
+                  value={meterWeightGsm}
+                  disabled={disabled}
+                  placeholder={uiText('例如 450')}
+                  onChange={e => {
+                    dirtyReset();
+                    setMeterWeightGsm(e.target.value);
+                  }}
+                />
+              </Field>
+              <Field label={uiText('纱支')} required>
+                <TextInput
+                  aria-label={uiText('纱支')}
+                  type="number"
+                  step="0.1"
+                  value={yarnCount}
+                  disabled={disabled}
+                  placeholder={uiText('例如 20')}
+                  onChange={e => {
+                    dirtyReset();
+                    setYarnCount(e.target.value);
+                  }}
+                />
+              </Field>
+              <Field label={uiText('颜色数')} required>
+                <TextInput
+                  aria-label={uiText('颜色数')}
+                  type="number"
+                  step="1"
+                  value={colorCount}
+                  disabled={disabled}
+                  onChange={e => {
+                    dirtyReset();
+                    setColorCount(e.target.value);
+                  }}
+                />
+              </Field>
+              <Field label={uiText('起订米数（米）')} required>
+                <TextInput
+                  aria-label={uiText('起订米数（米）')}
+                  type="number"
+                  step="1"
+                  value={orderMeters}
+                  disabled={disabled}
+                  placeholder={uiText('例如 1000')}
+                  onChange={e => {
+                    dirtyReset();
+                    setOrderMeters(e.target.value);
+                  }}
+                />
+              </Field>
+              <Field label={uiText('供应商实报价（CNY/米）')}>
+                <TextInput
+                  aria-label={uiText('供应商实报价（CNY/米）')}
+                  type="number"
+                  step="0.01"
+                  value={supplierQuoteCny}
+                  disabled={disabled}
+                  placeholder={uiText('选填，用于偏差比价')}
+                  onChange={e => {
+                    dirtyReset();
+                    setSupplierQuoteCny(e.target.value);
+                  }}
+                />
+              </Field>
+            </FormGrid>
+
+            <div className="mist-col" style={{ gap: 8 }}>
+              <div className="mist-row" style={{ gap: 8 }}>
+                <span>{uiText('纤维成分构成')}</span>
+                <Pill tone={Math.abs(totalRatio - 100) <= 0.01 ? 'ok' : 'warn'}>
+                  {ui`合计 ${totalRatio.toFixed(2)}%`}
+                </Pill>
+                <span className="mist-spacer" />
+                <Button size="sm" icon={Plus} disabled={disabled} onClick={addComp}>
+                  {uiText('添加成分')}
+                </Button>
+              </div>
+              {compositions.map((comp, idx) => {
+                const matchedMat = comp.materialId
+                  ? materials.find(m => m.id === comp.materialId)
+                  : materials.find(m => m.fiberKey === comp.fiberKey.trim().toLowerCase());
+                return (
+                  <div key={comp.key} className="mist-row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }} data-composition-row={idx}>
+                    {materials.length > 0 && (
+                      <div style={{ flex: '1 1 160px' }}>
+                        <Field label={idx === 0 ? uiText('常用原料') : undefined}>
+                          <Select
+                            aria-label={ui`成分 ${idx + 1} 常用原料`}
+                            value={comp.materialId}
+                            disabled={disabled}
+                            options={[
+                              { value: '', label: uiText('手动填写') },
+                              ...materials.map(m => ({
+                                value: m.id,
+                                label: `${m.name}（${m.fiberKey} · ${m.pricePerKg}）`,
+                              })),
+                            ]}
+                            onChange={e => selectCompMaterial(comp.key, e.target.value)}
+                          />
+                        </Field>
+                      </div>
+                    )}
+                    <div style={{ flex: '1 1 110px' }}>
+                      <Field label={idx === 0 ? uiText('纤维键') : undefined} required>
+                        <TextInput
+                          aria-label={ui`成分 ${idx + 1} 纤维键`}
+                          value={comp.fiberKey}
+                          disabled={disabled}
+                          placeholder={uiText('如 fiber_a')}
+                          onChange={e => updateComp(comp.key, { fiberKey: e.target.value })}
+                        />
+                      </Field>
+                    </div>
+                    <div style={{ flex: '0 1 96px' }}>
+                      <Field label={idx === 0 ? uiText('占比 %') : undefined} required>
+                        <TextInput
+                          aria-label={ui`成分 ${idx + 1} 占比`}
+                          type="number"
+                          step="0.01"
+                          value={comp.ratioPercent}
+                          disabled={disabled}
+                          onChange={e => updateComp(comp.key, { ratioPercent: e.target.value })}
+                        />
+                      </Field>
+                    </div>
+                    <div style={{ flex: '1 1 130px' }}>
+                      <Field label={idx === 0 ? uiText('单价 CNY/kg') : undefined}>
+                        <TextInput
+                          aria-label={ui`成分 ${idx + 1} 覆盖单价`}
+                          type="number"
+                          step="0.01"
+                          value={comp.overridePricePerKg}
+                          disabled={disabled}
+                          placeholder={matchedMat ? ui`参考 ${matchedMat.pricePerKg}` : uiText('必填单价')}
+                          onChange={e => updateComp(comp.key, { overridePricePerKg: e.target.value })}
+                        />
+                      </Field>
+                    </div>
+                    {compositions.length > 1 && (
+                      <Button
+                        size="sm"
+                        variant="quiet"
+                        icon={Trash2}
+                        aria-label={ui`删除成分 ${idx + 1}`}
+                        disabled={disabled}
+                        onClick={() => removeComp(comp.key)}
+                      >
+                        {uiText('移除')}
+                      </Button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {selectedStandard && (
+              <FormGrid>
+                {(selectedStandard.selvedgeTextFee ?? 0) > 0 && (
+                  <Field label={uiText('边字加工')} group>
+                    <Checkbox
+                      checked={hasSelvedgeText}
+                      disabled={disabled}
+                      label={ui`包含边字（+${selectedStandard.selvedgeTextFee} 元/米）`}
+                      onChange={v => {
+                        dirtyReset();
+                        setHasSelvedgeText(v);
+                      }}
+                    />
+                  </Field>
+                )}
+                {selectedStandard.seriesAddons.length > 0 && (
+                  <Field label={uiText('特定系列加价')}>
+                    <Select
+                      aria-label={uiText('特定系列加价')}
+                      value={seriesAddonId}
+                      disabled={disabled}
+                      options={[
+                        { value: '', label: uiText('无') },
+                        ...selectedStandard.seriesAddons.map(s => ({
+                          value: s.id,
+                          label: `${s.name}（${signed(s.feePerMeter)} 元/米）`,
+                        })),
+                      ]}
+                      onChange={e => {
+                        dirtyReset();
+                        setSeriesAddonId(e.target.value);
+                      }}
+                    />
+                  </Field>
+                )}
+                {selectedStandard.finishAddons.length > 0 && (
+                  <Field label={uiText('特殊品种 / 后整理')} group full>
+                    <div className="mist-row" style={{ gap: 12, flexWrap: 'wrap' }}>
+                      {selectedStandard.finishAddons.map(f => (
+                        <Checkbox
+                          key={f.id}
+                          checked={finishAddonIds.includes(f.id)}
+                          disabled={disabled}
+                          label={
+                            f.kind === 'fixed'
+                              ? ui`${f.name}（${signed(f.feePerMeter ?? 0)} 元/米）`
+                              : ui`${f.name}（+${f.percent}%）`
+                          }
+                          onChange={checked => toggleFinish(f.id, checked)}
+                        />
+                      ))}
+                    </div>
+                  </Field>
+                )}
+                {needsBackingInput && (
+                  <Field label={uiText('复合材料价（CNY/米）')}>
+                    <TextInput
+                      aria-label={uiText('复合材料价（CNY/米）')}
+                      type="number"
+                      step="0.01"
+                      value={backingMaterialPrice}
+                      disabled={disabled}
+                      placeholder={uiText('无复合底材填 0')}
+                      onChange={e => {
+                        dirtyReset();
+                        setBackingMaterialPrice(e.target.value);
+                      }}
+                    />
+                  </Field>
+                )}
+              </FormGrid>
+            )}
+
+            <div className="mist-col" style={{ gap: 8 }}>
+              <div className="mist-row" style={{ gap: 8 }}>
+                <span>{uiText('其它特殊加工')}</span>
+                <span className="mist-spacer" />
+                <Button size="sm" icon={Plus} disabled={disabled} onClick={addCustomAddon}>
+                  {uiText('添加特殊加工')}
+                </Button>
+              </div>
+              {customAddons.map((addon, idx) => (
+                <div key={addon.key} className="mist-row" style={{ gap: 8, alignItems: 'flex-end' }}>
+                  <div style={{ flex: '2 1 180px' }}>
+                    <Field label={idx === 0 ? uiText('加工名称') : undefined}>
+                      <TextInput
+                        aria-label={ui`特殊加工 ${idx + 1} 名称`}
+                        value={addon.name}
+                        disabled={disabled}
+                        onChange={e => updateCustomAddon(addon.key, { name: e.target.value })}
+                      />
+                    </Field>
+                  </div>
+                  <div style={{ flex: '1 1 120px' }}>
+                    <Field label={idx === 0 ? uiText('金额 CNY/米') : undefined}>
+                      <TextInput
+                        aria-label={ui`特殊加工 ${idx + 1} 金额`}
+                        type="number"
+                        step="0.01"
+                        value={addon.feePerMeter}
+                        disabled={disabled}
+                        onChange={e => updateCustomAddon(addon.key, { feePerMeter: e.target.value })}
+                      />
+                    </Field>
+                  </div>
+                  <Button size="sm" variant="quiet" icon={Trash2} disabled={disabled} onClick={() => removeCustomAddon(addon.key)}>
+                    {uiText('移除')}
+                  </Button>
+                </div>
+              ))}
+            </div>
+
+            <Field label={uiText('核价备注')} full>
+              <TextArea
+                aria-label={uiText('核价备注')}
+                value={note}
+                disabled={disabled}
+                onChange={e => {
+                  dirtyReset();
+                  setNote(e.target.value);
+                }}
+              />
+            </Field>
+
+            <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}>
+              <Button
+                icon={Save}
+                loading={busy}
+                disabled={disabled || !canWrite || !preview.result}
+                onClick={() => void saveSnapshot()}
+              >
+                {uiText(savedSnapshot ? `已保存 ${savedSnapshot.code}` : '保存核价快照')}
+              </Button>
+              <span className="mist-spacer" />
+              <Button
+                variant="primary"
+                icon={ArrowRight}
+                loading={busy}
+                disabled={disabled || !canWrite || !preview.result}
+                onClick={() => void applyToPricing()}
+              >
+                {uiText('带入退税外币定价试算')}
+              </Button>
+            </div>
+          </div>
+        </Card>
+
+        <Card className="mist-col-4">
+          <CardHeader title={uiText('核价拆解')} />
+          <KeyValue
+            items={[
+              {
+                label: uiText('建议含税出厂价'),
+                value: preview.result ? `${fmt2(preview.result.finalExFactoryPriceCny)} CNY/米` : uiText('等待完整输入'),
+              },
+              {
+                label: uiText('精确含税出厂价'),
+                value: preview.result ? `${fmt4(preview.result.finalExFactoryPriceCnyExact)} CNY/米` : '—',
+              },
+              {
+                label: uiText('原料含税成本'),
+                value: preview.result ? `${fmt4(preview.result.rawMaterialCostCny)} CNY/米` : '—',
+              },
+              {
+                label: uiText('核定总工费'),
+                value: preview.result ? `${fmt4(preview.result.totalProcessingFeeCny)} CNY/米` : '—',
+              },
+              ...(preview.result?.percentFinishTotal
+                ? [{ label: uiText('百分比后整理'), value: `${fmt4(preview.result.percentFinishTotal)} CNY/米` }]
+                : []),
+            ]}
+          />
+          <div className="mist-card-body mist-col" data-fabric-cost-result>
+            {preview.problem && <Banner tone="warn" title={uiText('参数待补全')}>{preview.problem}</Banner>}
+            {preview.result?.needsManualReview && (
+              <Banner tone="warn" title={uiText('需人工复核')}>
+                {preview.result.reviewReasons.map((r, i) => (
+                  <div key={i}>{r}</div>
+                ))}
+              </Banner>
+            )}
+            {preview.result && preview.result.notices.length > 0 && (
+              <Banner title={uiText('核算提示')}>
+                {preview.result.notices.map((n, i) => (
+                  <div key={i}>{n}</div>
+                ))}
+              </Banner>
+            )}
+            {preview.result?.quoteComparison && (
+              <div className="mist-col" style={{ gap: 4 }} data-supplier-quote-comparison>
+                <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                  <span>{uiText('供应商比价')}</span>
+                  <Pill tone={comparisonTone(preview.result.quoteComparison.status)}>
+                    {preview.result.quoteComparison.label}
+                  </Pill>
+                </div>
+                <span className="mist-note mist-num">
+                  {ui`实报 ${fmt2(preview.result.quoteComparison.supplierQuoteCny)} vs 核定 ${fmt2(preview.result.quoteComparison.finalPriceCny)}（差额 ${signed(preview.result.quoteComparison.deviationAmount)} CNY/米）`}
+                </span>
+              </div>
+            )}
+            {preview.result && (
+              <KeyValue
+                items={[
+                  {
+                    label: uiText('基础工费'),
+                    value: ui`${fmt4(preview.result.baseProcessingFee)}（${preview.result.baseFeeTierKind === 'high' ? '高档' : '混纺档'} · ${preview.result.matchedYarnTier.matchedYarnCount} 支）`,
+                  },
+                  {
+                    label: uiText('阶梯调整'),
+                    value: ui`${signed(preview.result.orderTierAdjustment, 4)}（${preview.result.matchedOrderTier.label}）`,
+                  },
+                  { label: uiText('克重调整'), value: signed(preview.result.weightAdjustment, 4) },
+                  ...(preview.result.selvedgeFee ? [{ label: uiText('边字'), value: signed(preview.result.selvedgeFee, 4) }] : []),
+                  ...(preview.result.seriesFee ? [{ label: uiText('系列'), value: signed(preview.result.seriesFee, 4) }] : []),
+                  ...(preview.result.specialBlendFee ? [{ label: uiText('特种混纺'), value: signed(preview.result.specialBlendFee, 4) }] : []),
+                  ...(preview.result.fixedFinishTotal ? [{ label: uiText('固定后整理'), value: signed(preview.result.fixedFinishTotal, 4) }] : []),
+                  ...(preview.result.customSpecialTotal ? [{ label: uiText('其它特殊加工'), value: signed(preview.result.customSpecialTotal, 4) }] : []),
+                ]}
+              />
+            )}
+          </div>
+        </Card>
+      </section>
+
+      {viewingSnapshot && <FabricCostSnapshotDetailCard snapshot={viewingSnapshot} />}
+
+      <Card>
+        <CardHeader title={uiText('核价快照留档')} />
+        <DataTable
+          ariaLabel={uiText('面料核价快照')}
+          rows={snapshots}
+          rowKey={s => s.id}
+          columns={snapshotCols}
+          empty={<EmptyState title={uiText('还没有面料核价快照')} compact />}
+        />
+      </Card>
+    </div>
+  );
+}
+
+// ============================================================
+// 页签二：核价标准与原料参考价配置（pricing:admin 门禁）
+// ============================================================
+
+type OrderTierRowDraft = {
+  id: string;
+  label: string;
+  minColors: string;
+  maxColors: string;
+  minMeters: string;
+  maxMeters: string;
+  processingAdjustment: string;
+  normalYieldFactor: string;
+  specialDefaultYieldFactor: string;
+  specialYieldMap: string; // 格式：fiber_s:1.25,fiber_x:1.20
+};
+
+type YarnTierRowDraft = { yarnCount: string; highTierFee: string; blendTierFee: string };
+type HeavyTierRowDraft = { minGsm: string; maxGsm: string; feeDelta: string };
+type SeriesRowDraft = { id: string; name: string; feePerMeter: string };
+type SpecialBlendRowDraft = { id: string; name: string; primaryFiberKey: string; secondaryFiberKey: string; tiersText: string };
+type FinishRowDraft = { id: string; name: string; kind: 'fixed' | 'percent'; value: string; requiresBackingMaterialPrice: boolean };
+
+type StandardEditorDraft = {
+  id?: string;
+  supplierId: string;
+  supplierName: string;
+  active: boolean;
+  effectiveFrom: string;
+  note: string;
+  selvedgeTextFee: string;
+  primaryFiberThreshold: string;
+  primaryFiberKeys: string;
+  orderTiers: OrderTierRowDraft[];
+  yarnCountTiers: YarnTierRowDraft[];
+  baseMinGsm: string;
+  baseMaxGsm: string;
+  lightStepGsm: string;
+  lightDeltaPerStep: string;
+  lightMaxDiscount: string;
+  heavyTiers: HeavyTierRowDraft[];
+  manualReviewAboveGsm: string;
+  seriesAddons: SeriesRowDraft[];
+  specialBlendAddons: SpecialBlendRowDraft[];
+  finishAddons: FinishRowDraft[];
+};
+
+function blankStandardDraft(today: string): StandardEditorDraft {
+  return {
+    supplierId: '',
+    supplierName: '',
+    active: true,
+    effectiveFrom: today,
+    note: '',
+    selvedgeTextFee: '0',
+    primaryFiberThreshold: '60',
+    primaryFiberKeys: '',
+    orderTiers: [
+      {
+        id: 'tier-1',
+        label: '',
+        minColors: '',
+        maxColors: '2',
+        minMeters: '500',
+        maxMeters: '',
+        processingAdjustment: '0',
+        normalYieldFactor: '1.15',
+        specialDefaultYieldFactor: '',
+        specialYieldMap: '',
+      },
+    ],
+    yarnCountTiers: [{ yarnCount: '', highTierFee: '', blendTierFee: '' }],
+    baseMinGsm: '400',
+    baseMaxGsm: '500',
+    lightStepGsm: '',
+    lightDeltaPerStep: '',
+    lightMaxDiscount: '',
+    heavyTiers: [],
+    manualReviewAboveGsm: '',
+    seriesAddons: [],
+    specialBlendAddons: [],
+    finishAddons: [],
+  };
+}
+
+function standardToDraft(std: FabricCostStandard, asNewVersion: boolean): StandardEditorDraft {
+  return {
+    ...(asNewVersion ? {} : { id: std.id }),
+    supplierId: std.supplierId || '',
+    supplierName: std.supplierName,
+    active: std.active,
+    effectiveFrom: std.effectiveFrom,
+    note: std.note || '',
+    selvedgeTextFee: String(std.selvedgeTextFee ?? 0),
+    primaryFiberThreshold: String(std.baseFeeMatrix.primaryFiberThreshold),
+    primaryFiberKeys: std.baseFeeMatrix.primaryFiberKeys.join(', '),
+    orderTiers: std.orderTiers.map(t => ({
+      id: t.id,
+      label: t.label,
+      minColors: t.colorCondition.minColors !== undefined ? String(t.colorCondition.minColors) : '',
+      maxColors: t.colorCondition.maxColors !== undefined ? String(t.colorCondition.maxColors) : '',
+      minMeters: String(t.minMeters),
+      maxMeters: t.maxMeters != null ? String(t.maxMeters) : '',
+      processingAdjustment: String(t.processingAdjustment),
+      normalYieldFactor: String(t.normalYieldFactor),
+      specialDefaultYieldFactor: t.specialDefaultYieldFactor !== undefined ? String(t.specialDefaultYieldFactor) : '',
+      specialYieldMap: t.specialFiberYieldFactors
+        ? Object.entries(t.specialFiberYieldFactors)
+            .map(([k, v]) => `${k}:${v}`)
+            .join(', ')
+        : '',
+    })),
+    yarnCountTiers: std.baseFeeMatrix.yarnCountTiers.map(y => ({
+      yarnCount: String(y.yarnCount),
+      highTierFee: String(y.highTierFee),
+      blendTierFee: String(y.blendTierFee),
+    })),
+    baseMinGsm: String(std.weightRules.baseMinGsm),
+    baseMaxGsm: String(std.weightRules.baseMaxGsm),
+    lightStepGsm: std.weightRules.lightWeightStep ? String(std.weightRules.lightWeightStep.stepGsm) : '',
+    lightDeltaPerStep: std.weightRules.lightWeightStep ? String(std.weightRules.lightWeightStep.deltaPerStep) : '',
+    lightMaxDiscount: std.weightRules.lightWeightStep?.maxDiscount !== undefined ? String(std.weightRules.lightWeightStep.maxDiscount) : '',
+    heavyTiers: std.weightRules.heavyTiers.map(h => ({
+      minGsm: String(h.minGsm),
+      maxGsm: h.maxGsm != null ? String(h.maxGsm) : '',
+      feeDelta: String(h.feeDelta),
+    })),
+    manualReviewAboveGsm: std.weightRules.manualReviewAboveGsm !== undefined ? String(std.weightRules.manualReviewAboveGsm) : '',
+    seriesAddons: std.seriesAddons.map(s => ({ id: s.id, name: s.name, feePerMeter: String(s.feePerMeter) })),
+    specialBlendAddons: std.specialBlendAddons.map(b => ({
+      id: b.id,
+      name: b.name,
+      primaryFiberKey: b.primaryFiberKey,
+      secondaryFiberKey: b.secondaryFiberKey,
+      tiersText: b.tiers.map(t => `${t.ratioPercent}:${t.feeDelta}`).join(', '),
+    })),
+    finishAddons: std.finishAddons.map(f => ({
+      id: f.id,
+      name: f.name,
+      kind: f.kind,
+      value: String(f.kind === 'fixed' ? (f.feePerMeter ?? 0) : (f.percent ?? 0)),
+      requiresBackingMaterialPrice: !!f.requiresBackingMaterialPrice,
+    })),
+  };
+}
+
+function parseKeyValMap(raw: string): Record<string, number> | undefined {
+  const entries = raw
+    .split(/[,，\n]/)
+    .map(s => s.trim())
+    .filter(Boolean);
+  if (!entries.length) return undefined;
+  const out: Record<string, number> = {};
+  for (const part of entries) {
+    const [k, v] = part.split(/[:：]/).map(s => s.trim());
+    if (!k || !v || !Number.isFinite(Number(v))) throw new Error(`特种用毛率格式错误：${part}，请使用 纤维键:用毛率`);
+    out[k] = Number(v);
+  }
+  return out;
+}
+
+function parseBlendTiers(raw: string): Array<{ ratioPercent: number; feeDelta: number }> {
+  const entries = raw
+    .split(/[,，\n]/)
+    .map(s => s.trim())
+    .filter(Boolean);
+  if (!entries.length) throw new Error('特种混纺比例档位不能为空，请按 比例:加价 格式填写');
+  return entries.map(part => {
+    const [r, f] = part.split(/[:：]/).map(s => s.trim());
+    if (!r || !f || !Number.isFinite(Number(r)) || !Number.isFinite(Number(f))) {
+      throw new Error(`特种混纺比例档位格式错误：${part}`);
+    }
+    return { ratioPercent: Number(r), feeDelta: Number(f) };
+  });
+}
+
+function draftToStandardPayload(d: StandardEditorDraft): FabricCostStandardInput {
+  const primaryFiberKeys = d.primaryFiberKeys
+    .split(/[,，\s]+/)
+    .map(s => s.trim())
+    .filter(Boolean);
+  const orderTiers: FabricCostOrderTier[] = d.orderTiers.map((t, idx) => {
+    const specialMap = parseKeyValMap(t.specialYieldMap);
+    return {
+      id: t.id.trim() || `tier-${idx + 1}`,
+      label: t.label.trim(),
+      colorCondition: {
+        ...(t.minColors.trim() ? { minColors: Number(t.minColors) } : {}),
+        ...(t.maxColors.trim() ? { maxColors: Number(t.maxColors) } : {}),
+      },
+      minMeters: Number(t.minMeters),
+      ...(t.maxMeters.trim() ? { maxMeters: Number(t.maxMeters) } : {}),
+      processingAdjustment: Number(t.processingAdjustment || '0'),
+      normalYieldFactor: Number(t.normalYieldFactor),
+      ...(t.specialDefaultYieldFactor.trim() ? { specialDefaultYieldFactor: Number(t.specialDefaultYieldFactor) } : {}),
+      ...(specialMap ? { specialFiberYieldFactors: specialMap } : {}),
+    };
+  });
+  const yarnCountTiers: FabricCostYarnCountTier[] = d.yarnCountTiers.map(y => ({
+    yarnCount: Number(y.yarnCount),
+    highTierFee: Number(y.highTierFee),
+    blendTierFee: Number(y.blendTierFee),
+  }));
+  const lightWeightStep =
+    d.lightStepGsm.trim() && d.lightDeltaPerStep.trim()
+      ? {
+          stepGsm: Number(d.lightStepGsm),
+          deltaPerStep: Number(d.lightDeltaPerStep),
+          ...(d.lightMaxDiscount.trim() ? { maxDiscount: Number(d.lightMaxDiscount) } : {}),
+        }
+      : undefined;
+  const heavyTiers = d.heavyTiers.map(h => ({
+    minGsm: Number(h.minGsm),
+    ...(h.maxGsm.trim() ? { maxGsm: Number(h.maxGsm) } : {}),
+    feeDelta: Number(h.feeDelta),
+  }));
+  const seriesAddons: FabricCostSeriesAddon[] = d.seriesAddons.map((s, idx) => ({
+    id: s.id.trim() || `series-${idx + 1}`,
+    name: s.name.trim(),
+    feePerMeter: Number(s.feePerMeter),
+  }));
+  const specialBlendAddons: FabricCostSpecialBlendRule[] = d.specialBlendAddons.map((b, idx) => ({
+    id: b.id.trim() || `blend-${idx + 1}`,
+    name: b.name.trim(),
+    primaryFiberKey: b.primaryFiberKey.trim(),
+    secondaryFiberKey: b.secondaryFiberKey.trim(),
+    tiers: parseBlendTiers(b.tiersText),
+  }));
+  const finishAddons: FabricCostFinishAddon[] = d.finishAddons.map((f, idx) =>
+    f.kind === 'fixed'
+      ? { id: f.id.trim() || `finish-${idx + 1}`, name: f.name.trim(), kind: 'fixed', feePerMeter: Number(f.value) }
+      : {
+          id: f.id.trim() || `finish-${idx + 1}`,
+          name: f.name.trim(),
+          kind: 'percent',
+          percent: Number(f.value),
+          ...(f.requiresBackingMaterialPrice ? { requiresBackingMaterialPrice: true } : {}),
+        },
+  );
+  return {
+    ...(d.id ? { id: d.id } : {}),
+    ...(d.supplierId ? { supplierId: d.supplierId } : {}),
+    supplierName: d.supplierName.trim(),
+    active: d.active,
+    effectiveFrom: d.effectiveFrom,
+    ...(d.note.trim() ? { note: d.note.trim() } : {}),
+    orderTiers,
+    baseFeeMatrix: {
+      primaryFiberThreshold: Number(d.primaryFiberThreshold),
+      primaryFiberKeys,
+      yarnCountTiers,
+    },
+    weightRules: {
+      baseMinGsm: Number(d.baseMinGsm),
+      baseMaxGsm: Number(d.baseMaxGsm),
+      ...(lightWeightStep ? { lightWeightStep } : {}),
+      heavyTiers,
+      ...(d.manualReviewAboveGsm.trim() ? { manualReviewAboveGsm: Number(d.manualReviewAboveGsm) } : {}),
+    },
+    selvedgeTextFee: Number(d.selvedgeTextFee || '0'),
+    seriesAddons,
+    specialBlendAddons,
+    finishAddons,
+  };
+}
+
+export function FabricCostStandardsPanel() {
+  const w = useMistWorkspace();
+  const session = useMistSession();
+  const toast = useToast();
+  const today = platformBusinessDate(businessNow());
+  const canAdmin = session.hasPermission('pricing:admin');
+  const disabled = w.loading || w.saving || !!w.pending;
+
+  const materials = w.state?.platform.fabricCostMaterials ?? [];
+  const standards = w.state?.platform.fabricCostStandards ?? [];
+  const suppliers = w.state?.market.suppliers ?? [];
+
+  const [error, setError] = React.useState('');
+  const [busy, setBusy] = React.useState(false);
+
+  // 原料单价弹窗状态
+  const [matOpen, setMatOpen] = React.useState(false);
+  const [matDraft, setMatDraft] = React.useState({
+    id: '',
+    name: '',
+    spec: '',
+    fiberKey: '',
+    isSpecialFiber: false,
+    pricePerKg: '',
+    note: '',
+  });
+
+  // 核价标准弹窗状态
+  const [stdOpen, setStdOpen] = React.useState(false);
+  const [stdDraft, setStdDraft] = React.useState<StandardEditorDraft>(() => blankStandardDraft(today));
+
+  const openNewMaterial = () => {
+    setError('');
+    setMatDraft({ id: '', name: '', spec: '', fiberKey: '', isSpecialFiber: false, pricePerKg: '', note: '' });
+    setMatOpen(true);
+  };
+
+  const openEditMaterial = (m: FabricCostMaterial) => {
+    setError('');
+    setMatDraft({
+      id: m.id,
+      name: m.name,
+      spec: m.spec || '',
+      fiberKey: m.fiberKey,
+      isSpecialFiber: !!m.isSpecialFiber,
+      pricePerKg: String(m.pricePerKg),
+      note: m.note || '',
+    });
+    setMatOpen(true);
+  };
+
+  const saveMaterial = async () => {
+    if (!canAdmin || disabled || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      await w.run({
+        type: 'platform.fabricCost.material.save',
+        payload: {
+          ...(matDraft.id ? { id: matDraft.id } : {}),
+          name: matDraft.name.trim(),
+          ...(matDraft.spec.trim() ? { spec: matDraft.spec.trim() } : {}),
+          fiberKey: matDraft.fiberKey.trim(),
+          isSpecialFiber: matDraft.isSpecialFiber,
+          pricePerKg: Number(matDraft.pricePerKg),
+          ...(matDraft.note.trim() ? { note: matDraft.note.trim() } : {}),
+        },
+      });
+      toast('原料参考单价已保存');
+      setMatOpen(false);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '原料参考单价保存失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const deleteMaterial = async (id: string) => {
+    if (!canAdmin || disabled || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      await w.run({ type: 'platform.fabricCost.material.delete', payload: { id } });
+      toast('已删除原料参考单价');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '删除失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openNewStandard = () => {
+    setError('');
+    setStdDraft(blankStandardDraft(today));
+    setStdOpen(true);
+  };
+
+  const openEditStandard = (std: FabricCostStandard, asNewVersion: boolean) => {
+    setError('');
+    setStdDraft(standardToDraft(std, asNewVersion));
+    setStdOpen(true);
+  };
+
+  const saveStandard = async () => {
+    if (!canAdmin || disabled || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const payload = draftToStandardPayload(stdDraft);
+      await w.run({ type: 'platform.fabricCost.standard.save', payload });
+      toast(stdDraft.id ? '核价标准已更新' : '新版本核价标准已保存');
+      setStdOpen(false);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '核价标准保存失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggleStandardStatus = async (std: FabricCostStandard) => {
+    if (!canAdmin || disabled || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      await w.run({ type: 'platform.fabricCost.standard.status', payload: { id: std.id, active: !std.active } });
+      toast(std.active ? '核价标准已停用' : '核价标准已启用');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '状态切换失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const matCols: Column<FabricCostMaterial>[] = [
+    { key: 'name', header: uiText('原料名称'), render: m => m.name },
+    { key: 'spec', header: uiText('规格'), hideOnMobile: true, render: m => m.spec || '—' },
+    { key: 'key', header: uiText('纤维键'), render: m => <Mono>{m.fiberKey}</Mono> },
+    { key: 'special', header: uiText('用毛分类'), render: m => <Pill tone={m.isSpecialFiber ? 'accent' : 'neutral'}>{uiText(m.isSpecialFiber ? '特种纤维' : '常规纤维')}</Pill> },
+    { key: 'price', header: uiText('含税单价'), align: 'right', render: m => <span className="mist-num">{fmt2(m.pricePerKg)} CNY/kg</span> },
+    { key: 'by', header: uiText('更新'), hideOnMobile: true, render: m => `${m.updatedBy} · ${businessWhen(m.updatedAt)}` },
+    {
+      key: 'act',
+      header: uiText('操作'),
+      align: 'right',
+      render: m => (
+        <div className="mist-row" style={{ gap: 6, justifyContent: 'flex-end' }}>
+          <Button size="sm" variant="quiet" disabled={!canAdmin || disabled} onClick={() => openEditMaterial(m)}>
+            {uiText('编辑')}
+          </Button>
+          <Button size="sm" variant="quiet" disabled={!canAdmin || disabled} onClick={() => void deleteMaterial(m.id)}>
+            {uiText('删除')}
+          </Button>
+        </div>
+      ),
+    },
+  ];
+
+  const stdCols: Column<FabricCostStandard>[] = [
+    { key: 'name', header: uiText('核价标准名称'), render: s => s.supplierName },
+    { key: 'ver', header: uiText('版本'), width: '64px', render: s => <Mono>V{s.version}</Mono> },
+    { key: 'eff', header: uiText('生效日期'), width: '110px', render: s => s.effectiveFrom },
+    { key: 'active', header: uiText('状态'), width: '80px', render: s => <Pill tone={s.active ? 'ok' : 'neutral'}>{uiText(s.active ? '启用' : '停用')}</Pill> },
+    {
+      key: 'rules',
+      header: uiText('规则规模'),
+      hideOnMobile: true,
+      render: s => ui`${s.orderTiers.length} 阶梯 · ${s.baseFeeMatrix.yarnCountTiers.length} 纱支 · ${s.finishAddons.length} 后整理`,
+    },
+    { key: 'by', header: uiText('更新'), hideOnMobile: true, render: s => `${s.updatedBy} · ${businessWhen(s.updatedAt)}` },
+    {
+      key: 'act',
+      header: uiText('操作'),
+      align: 'right',
+      render: s => (
+        <div className="mist-row" style={{ gap: 6, justifyContent: 'flex-end' }}>
+          <Button size="sm" variant="quiet" disabled={!canAdmin || disabled} onClick={() => openEditStandard(s, false)}>
+            {uiText('编辑')}
+          </Button>
+          <Button size="sm" variant="quiet" icon={CopyPlus} disabled={!canAdmin || disabled} onClick={() => openEditStandard(s, true)}>
+            {uiText('复制新版')}
+          </Button>
+          <Button size="sm" variant="quiet" icon={Power} disabled={!canAdmin || disabled} onClick={() => void toggleStandardStatus(s)}>
+            {uiText(s.active ? '停用' : '启用')}
+          </Button>
+        </div>
+      ),
+    },
+  ];
+
+  return (
+    <div className="mist-col" data-fabric-cost-standards>
+      {!canAdmin && (
+        <Banner variant="status" tone="warn" title={uiText('只读')}>
+          {uiText('仅拥有定价管理权限的账号可维护本公司私密原料参考单价与面料核价标准。')}
+        </Banner>
+      )}
+      {error && !matOpen && !stdOpen && <FailureNotice title={uiText('保存失败')} detail={error} />}
+
+      <Card>
+        <CardHeader
+          title={uiText('常用原料参考单价表')}
+          tools={
+            <Button size="sm" icon={Plus} disabled={!canAdmin || disabled} onClick={openNewMaterial}>
+              {uiText('新增原料单价')}
+            </Button>
+          }
+        />
+        <DataTable
+          ariaLabel={uiText('常用原料参考单价表')}
+          rows={materials}
+          rowKey={m => m.id}
+          columns={matCols}
+          empty={<EmptyState title={uiText('尚未维护原料参考单价')} compact />}
+        />
+      </Card>
+
+      <Card>
+        <CardHeader
+          title={uiText('供应商面料核价标准表')}
+          tools={
+            <Button size="sm" variant="primary" icon={Plus} disabled={!canAdmin || disabled} onClick={openNewStandard}>
+              {uiText('新建核价标准')}
+            </Button>
+          }
+        />
+        <DataTable
+          ariaLabel={uiText('供应商面料核价标准表')}
+          rows={standards}
+          rowKey={s => s.id}
+          columns={stdCols}
+          empty={<EmptyState title={uiText('尚未配置供应商面料核价标准')} compact />}
+        />
+      </Card>
+
+      <Dialog
+        open={matOpen}
+        title={uiText(matDraft.id ? '编辑原料参考单价' : '新增原料参考单价')}
+        onClose={() => !busy && setMatOpen(false)}
+        width={560}
+        footer={
+          <>
+            <Button disabled={busy} onClick={() => setMatOpen(false)}>
+              {uiText('取消')}
+            </Button>
+            <Button variant="primary" loading={busy} disabled={!canAdmin || busy} onClick={() => void saveMaterial()}>
+              {uiText('保存原料单价')}
+            </Button>
+          </>
+        }
+      >
+        <div className="mist-col">
+          {error && <FailureNotice title={uiText('未能保存')} detail={error} />}
+          <FormGrid>
+            <Field label={uiText('原料名称')} required>
+              <TextInput
+                aria-label={uiText('原料名称')}
+                value={matDraft.name}
+                onChange={e => setMatDraft(d => ({ ...d, name: e.target.value }))}
+              />
+            </Field>
+            <Field label={uiText('纤维归类键')} required>
+              <TextInput
+                aria-label={uiText('纤维归类键')}
+                value={matDraft.fiberKey}
+                placeholder={uiText('如 wool / polyester')}
+                onChange={e => setMatDraft(d => ({ ...d, fiberKey: e.target.value }))}
+              />
+            </Field>
+            <Field label={uiText('规格 / 支数 / 等级')}>
+              <TextInput
+                aria-label={uiText('规格 / 支数 / 等级')}
+                value={matDraft.spec}
+                onChange={e => setMatDraft(d => ({ ...d, spec: e.target.value }))}
+              />
+            </Field>
+            <Field label={uiText('含税单价（CNY/kg）')} required>
+              <TextInput
+                aria-label={uiText('含税单价（CNY/kg）')}
+                type="number"
+                step="0.01"
+                value={matDraft.pricePerKg}
+                onChange={e => setMatDraft(d => ({ ...d, pricePerKg: e.target.value }))}
+              />
+            </Field>
+            <Field label={uiText('用毛分类')} group full>
+              <Checkbox
+                checked={matDraft.isSpecialFiber}
+                label={uiText('按特种纤维用毛率核算')}
+                onChange={checked => setMatDraft(d => ({ ...d, isSpecialFiber: checked }))}
+              />
+            </Field>
+            <Field label={uiText('备注')} full>
+              <TextArea
+                aria-label={uiText('原料备注')}
+                value={matDraft.note}
+                onChange={e => setMatDraft(d => ({ ...d, note: e.target.value }))}
+              />
+            </Field>
+          </FormGrid>
+        </div>
+      </Dialog>
+
+      <Dialog
+        open={stdOpen}
+        title={uiText(stdDraft.id ? '编辑面料核价标准' : '新建面料核价标准')}
+        onClose={() => !busy && setStdOpen(false)}
+        width={920}
+        footer={
+          <>
+            <Button disabled={busy} onClick={() => setStdOpen(false)}>
+              {uiText('取消')}
+            </Button>
+            <Button variant="primary" loading={busy} disabled={!canAdmin || busy} onClick={() => void saveStandard()}>
+              {uiText('保存核价标准')}
+            </Button>
+          </>
+        }
+      >
+        <div className="mist-col" style={{ gap: 16 }}>
+          {error && <FailureNotice title={uiText('未能保存')} detail={error} />}
+
+          <FormGrid>
+            <Field label={uiText('标准名称 / 工厂名')} required>
+              <TextInput
+                aria-label={uiText('标准名称 / 工厂名')}
+                value={stdDraft.supplierName}
+                onChange={e => setStdDraft(d => ({ ...d, supplierName: e.target.value }))}
+              />
+            </Field>
+            <Field label={uiText('关联供应商')}>
+              <Select
+                aria-label={uiText('关联供应商')}
+                value={stdDraft.supplierId}
+                options={[
+                  { value: '', label: uiText('不关联') },
+                  ...suppliers.map(s => ({ value: s.id, label: s.name })),
+                ]}
+                onChange={e => setStdDraft(d => ({ ...d, supplierId: e.target.value }))}
+              />
+            </Field>
+            <Field label={uiText('生效日期')} required>
+              <TextInput
+                aria-label={uiText('生效日期')}
+                type="date"
+                value={stdDraft.effectiveFrom}
+                onChange={e => setStdDraft(d => ({ ...d, effectiveFrom: e.target.value }))}
+              />
+            </Field>
+            <Field label={uiText('边字加价（CNY/米）')}>
+              <TextInput
+                aria-label={uiText('边字加价（CNY/米）')}
+                type="number"
+                step="0.01"
+                value={stdDraft.selvedgeTextFee}
+                onChange={e => setStdDraft(d => ({ ...d, selvedgeTextFee: e.target.value }))}
+              />
+            </Field>
+            <Field label={uiText('主纤维占比分档阈值（%）')} required>
+              <TextInput
+                aria-label={uiText('主纤维占比分档阈值（%）')}
+                type="number"
+                step="0.1"
+                value={stdDraft.primaryFiberThreshold}
+                onChange={e => setStdDraft(d => ({ ...d, primaryFiberThreshold: e.target.value }))}
+              />
+            </Field>
+            <Field label={uiText('主纤维归类键（逗号分隔）')} required>
+              <TextInput
+                aria-label={uiText('主纤维归类键（逗号分隔）')}
+                value={stdDraft.primaryFiberKeys}
+                placeholder={uiText('如 wool, cashmere')}
+                onChange={e => setStdDraft(d => ({ ...d, primaryFiberKeys: e.target.value }))}
+              />
+            </Field>
+          </FormGrid>
+
+          <div className="mist-col" style={{ gap: 8 }}>
+            <div className="mist-row">
+              <span>{uiText('颜色数 × 起订米数阶梯')}</span>
+              <span className="mist-spacer" />
+              <Button
+                size="sm"
+                icon={Plus}
+                onClick={() =>
+                  setStdDraft(d => ({
+                    ...d,
+                    orderTiers: [
+                      ...d.orderTiers,
+                      {
+                        id: `tier-${d.orderTiers.length + 1}`,
+                        label: '',
+                        minColors: '',
+                        maxColors: '',
+                        minMeters: '0',
+                        maxMeters: '',
+                        processingAdjustment: '0',
+                        normalYieldFactor: '1.15',
+                        specialDefaultYieldFactor: '',
+                        specialYieldMap: '',
+                      },
+                    ],
+                  }))
+                }
+              >
+                {uiText('新增阶梯')}
+              </Button>
+            </div>
+            {stdDraft.orderTiers.map((t, idx) => (
+              <FormGrid key={idx}>
+                <Field label={uiText('阶梯名称')} required>
+                  <TextInput
+                    aria-label={ui`阶梯 ${idx + 1} 名称`}
+                    value={t.label}
+                    onChange={e =>
+                      setStdDraft(d => ({
+                        ...d,
+                        orderTiers: d.orderTiers.map((row, i) => (i === idx ? { ...row, label: e.target.value } : row)),
+                      }))
+                    }
+                  />
+                </Field>
+                <Field label={uiText('最少颜色 / 最多颜色')}>
+                  <div className="mist-row" style={{ gap: 6 }}>
+                    <TextInput
+                      aria-label={ui`阶梯 ${idx + 1} 最少颜色`}
+                      type="number"
+                      placeholder={uiText('最少')}
+                      value={t.minColors}
+                      onChange={e =>
+                        setStdDraft(d => ({
+                          ...d,
+                          orderTiers: d.orderTiers.map((row, i) => (i === idx ? { ...row, minColors: e.target.value } : row)),
+                        }))
+                      }
+                    />
+                    <TextInput
+                      aria-label={ui`阶梯 ${idx + 1} 最多颜色`}
+                      type="number"
+                      placeholder={uiText('最多')}
+                      value={t.maxColors}
+                      onChange={e =>
+                        setStdDraft(d => ({
+                          ...d,
+                          orderTiers: d.orderTiers.map((row, i) => (i === idx ? { ...row, maxColors: e.target.value } : row)),
+                        }))
+                      }
+                    />
+                  </div>
+                </Field>
+                <Field label={uiText('最小米数 / 最大米数')}>
+                  <div className="mist-row" style={{ gap: 6 }}>
+                    <TextInput
+                      aria-label={ui`阶梯 ${idx + 1} 最小米数`}
+                      type="number"
+                      value={t.minMeters}
+                      onChange={e =>
+                        setStdDraft(d => ({
+                          ...d,
+                          orderTiers: d.orderTiers.map((row, i) => (i === idx ? { ...row, minMeters: e.target.value } : row)),
+                        }))
+                      }
+                    />
+                    <TextInput
+                      aria-label={ui`阶梯 ${idx + 1} 最大米数`}
+                      type="number"
+                      placeholder={uiText('无上限留空')}
+                      value={t.maxMeters}
+                      onChange={e =>
+                        setStdDraft(d => ({
+                          ...d,
+                          orderTiers: d.orderTiers.map((row, i) => (i === idx ? { ...row, maxMeters: e.target.value } : row)),
+                        }))
+                      }
+                    />
+                  </div>
+                </Field>
+                <Field label={uiText('工费调整 / 常规用毛率')}>
+                  <div className="mist-row" style={{ gap: 6 }}>
+                    <TextInput
+                      aria-label={ui`阶梯 ${idx + 1} 工费调整`}
+                      type="number"
+                      step="0.01"
+                      value={t.processingAdjustment}
+                      onChange={e =>
+                        setStdDraft(d => ({
+                          ...d,
+                          orderTiers: d.orderTiers.map((row, i) => (i === idx ? { ...row, processingAdjustment: e.target.value } : row)),
+                        }))
+                      }
+                    />
+                    <TextInput
+                      aria-label={ui`阶梯 ${idx + 1} 常规用毛率`}
+                      type="number"
+                      step="0.01"
+                      value={t.normalYieldFactor}
+                      onChange={e =>
+                        setStdDraft(d => ({
+                          ...d,
+                          orderTiers: d.orderTiers.map((row, i) => (i === idx ? { ...row, normalYieldFactor: e.target.value } : row)),
+                        }))
+                      }
+                    />
+                  </div>
+                </Field>
+                <Field label={uiText('特种纤维用毛率（键:值）')} full>
+                  <div className="mist-row" style={{ gap: 6 }}>
+                    <TextInput
+                      aria-label={ui`阶梯 ${idx + 1} 特种纤维用毛率`}
+                      placeholder={uiText('如 fiber_s:1.25')}
+                      value={t.specialYieldMap}
+                      onChange={e =>
+                        setStdDraft(d => ({
+                          ...d,
+                          orderTiers: d.orderTiers.map((row, i) => (i === idx ? { ...row, specialYieldMap: e.target.value } : row)),
+                        }))
+                      }
+                    />
+                    {stdDraft.orderTiers.length > 1 && (
+                      <Button
+                        size="sm"
+                        variant="quiet"
+                        onClick={() => setStdDraft(d => ({ ...d, orderTiers: d.orderTiers.filter((_, i) => i !== idx) }))}
+                      >
+                        {uiText('移除')}
+                      </Button>
+                    )}
+                  </div>
+                </Field>
+              </FormGrid>
+            ))}
+          </div>
+
+          <div className="mist-col" style={{ gap: 8 }}>
+            <div className="mist-row">
+              <span>{uiText('纱支基础工费矩阵')}</span>
+              <span className="mist-spacer" />
+              <Button
+                size="sm"
+                icon={Plus}
+                onClick={() =>
+                  setStdDraft(d => ({
+                    ...d,
+                    yarnCountTiers: [...d.yarnCountTiers, { yarnCount: '', highTierFee: '', blendTierFee: '' }],
+                  }))
+                }
+              >
+                {uiText('新增纱支档')}
+              </Button>
+            </div>
+            {stdDraft.yarnCountTiers.map((y, idx) => (
+              <div key={idx} className="mist-row" style={{ gap: 8, alignItems: 'flex-end' }}>
+                <div style={{ flex: 1 }}>
+                  <Field label={idx === 0 ? uiText('纱支') : undefined} required>
+                    <TextInput
+                      aria-label={ui`纱支档 ${idx + 1} 纱支`}
+                      type="number"
+                      step="0.1"
+                      value={y.yarnCount}
+                      onChange={e =>
+                        setStdDraft(d => ({
+                          ...d,
+                          yarnCountTiers: d.yarnCountTiers.map((row, i) => (i === idx ? { ...row, yarnCount: e.target.value } : row)),
+                        }))
+                      }
+                    />
+                  </Field>
+                </div>
+                <div style={{ flex: 1 }}>
+                  <Field label={idx === 0 ? uiText('高档工费') : undefined} required>
+                    <TextInput
+                      aria-label={ui`纱支档 ${idx + 1} 高档工费`}
+                      type="number"
+                      step="0.01"
+                      value={y.highTierFee}
+                      onChange={e =>
+                        setStdDraft(d => ({
+                          ...d,
+                          yarnCountTiers: d.yarnCountTiers.map((row, i) => (i === idx ? { ...row, highTierFee: e.target.value } : row)),
+                        }))
+                      }
+                    />
+                  </Field>
+                </div>
+                <div style={{ flex: 1 }}>
+                  <Field label={idx === 0 ? uiText('混纺档工费') : undefined} required>
+                    <TextInput
+                      aria-label={ui`纱支档 ${idx + 1} 混纺档工费`}
+                      type="number"
+                      step="0.01"
+                      value={y.blendTierFee}
+                      onChange={e =>
+                        setStdDraft(d => ({
+                          ...d,
+                          yarnCountTiers: d.yarnCountTiers.map((row, i) => (i === idx ? { ...row, blendTierFee: e.target.value } : row)),
+                        }))
+                      }
+                    />
+                  </Field>
+                </div>
+                {stdDraft.yarnCountTiers.length > 1 && (
+                  <Button
+                    size="sm"
+                    variant="quiet"
+                    onClick={() => setStdDraft(d => ({ ...d, yarnCountTiers: d.yarnCountTiers.filter((_, i) => i !== idx) }))}
+                  >
+                    {uiText('移除')}
+                  </Button>
+                )}
+              </div>
+            ))}
+          </div>
+
+          <FormGrid>
+            <Field label={uiText('基准最小米克重（g/m）')} required>
+              <TextInput
+                aria-label={uiText('基准最小米克重（g/m）')}
+                type="number"
+                value={stdDraft.baseMinGsm}
+                onChange={e => setStdDraft(d => ({ ...d, baseMinGsm: e.target.value }))}
+              />
+            </Field>
+            <Field label={uiText('基准最大米克重（g/m）')} required>
+              <TextInput
+                aria-label={uiText('基准最大米克重（g/m）')}
+                type="number"
+                value={stdDraft.baseMaxGsm}
+                onChange={e => setStdDraft(d => ({ ...d, baseMaxGsm: e.target.value }))}
+              />
+            </Field>
+            <Field label={uiText('轻克重步长（g/m）')}>
+              <TextInput
+                aria-label={uiText('轻克重步长（g/m）')}
+                type="number"
+                value={stdDraft.lightStepGsm}
+                onChange={e => setStdDraft(d => ({ ...d, lightStepGsm: e.target.value }))}
+              />
+            </Field>
+            <Field label={uiText('轻克重每档减费（负数）')}>
+              <TextInput
+                aria-label={uiText('轻克重每档减费（负数）')}
+                type="number"
+                step="0.01"
+                value={stdDraft.lightDeltaPerStep}
+                onChange={e => setStdDraft(d => ({ ...d, lightDeltaPerStep: e.target.value }))}
+              />
+            </Field>
+            <Field label={uiText('轻克重最大减费上限')}>
+              <TextInput
+                aria-label={uiText('轻克重最大减费上限')}
+                type="number"
+                step="0.01"
+                value={stdDraft.lightMaxDiscount}
+                onChange={e => setStdDraft(d => ({ ...d, lightMaxDiscount: e.target.value }))}
+              />
+            </Field>
+            <Field label={uiText('超重人工复核阈值（g/m）')}>
+              <TextInput
+                aria-label={uiText('超重人工复核阈值（g/m）')}
+                type="number"
+                value={stdDraft.manualReviewAboveGsm}
+                onChange={e => setStdDraft(d => ({ ...d, manualReviewAboveGsm: e.target.value }))}
+              />
+            </Field>
+          </FormGrid>
+
+          <div className="mist-col" style={{ gap: 8 }}>
+            <div className="mist-row">
+              <span>{uiText('重克重加价阶梯')}</span>
+              <span className="mist-spacer" />
+              <Button
+                size="sm"
+                icon={Plus}
+                onClick={() => setStdDraft(d => ({ ...d, heavyTiers: [...d.heavyTiers, { minGsm: '', maxGsm: '', feeDelta: '' }] }))}
+              >
+                {uiText('新增重克重档')}
+              </Button>
+            </div>
+            {stdDraft.heavyTiers.map((h, idx) => (
+              <div key={idx} className="mist-row" style={{ gap: 8, alignItems: 'flex-end' }}>
+                <div style={{ flex: 1 }}>
+                  <Field label={idx === 0 ? uiText('下限 g/m') : undefined}>
+                    <TextInput
+                      type="number"
+                      value={h.minGsm}
+                      onChange={e =>
+                        setStdDraft(d => ({
+                          ...d,
+                          heavyTiers: d.heavyTiers.map((row, i) => (i === idx ? { ...row, minGsm: e.target.value } : row)),
+                        }))
+                      }
+                    />
+                  </Field>
+                </div>
+                <div style={{ flex: 1 }}>
+                  <Field label={idx === 0 ? uiText('上限 g/m') : undefined}>
+                    <TextInput
+                      type="number"
+                      placeholder={uiText('无上限留空')}
+                      value={h.maxGsm}
+                      onChange={e =>
+                        setStdDraft(d => ({
+                          ...d,
+                          heavyTiers: d.heavyTiers.map((row, i) => (i === idx ? { ...row, maxGsm: e.target.value } : row)),
+                        }))
+                      }
+                    />
+                  </Field>
+                </div>
+                <div style={{ flex: 1 }}>
+                  <Field label={idx === 0 ? uiText('加价 CNY/米') : undefined}>
+                    <TextInput
+                      type="number"
+                      step="0.01"
+                      value={h.feeDelta}
+                      onChange={e =>
+                        setStdDraft(d => ({
+                          ...d,
+                          heavyTiers: d.heavyTiers.map((row, i) => (i === idx ? { ...row, feeDelta: e.target.value } : row)),
+                        }))
+                      }
+                    />
+                  </Field>
+                </div>
+                <Button size="sm" variant="quiet" onClick={() => setStdDraft(d => ({ ...d, heavyTiers: d.heavyTiers.filter((_, i) => i !== idx) }))}>
+                  {uiText('移除')}
+                </Button>
+              </div>
+            ))}
+          </div>
+
+          <div className="mist-col" style={{ gap: 8 }}>
+            <div className="mist-row">
+              <span>{uiText('特定系列加价')}</span>
+              <span className="mist-spacer" />
+              <Button
+                size="sm"
+                icon={Plus}
+                onClick={() =>
+                  setStdDraft(d => ({
+                    ...d,
+                    seriesAddons: [...d.seriesAddons, { id: `series-${d.seriesAddons.length + 1}`, name: '', feePerMeter: '' }],
+                  }))
+                }
+              >
+                {uiText('新增系列')}
+              </Button>
+            </div>
+            {stdDraft.seriesAddons.map((s, idx) => (
+              <div key={idx} className="mist-row" style={{ gap: 8, alignItems: 'flex-end' }}>
+                <div style={{ flex: 2 }}>
+                  <Field label={idx === 0 ? uiText('系列名称') : undefined}>
+                    <TextInput
+                      value={s.name}
+                      onChange={e =>
+                        setStdDraft(d => ({
+                          ...d,
+                          seriesAddons: d.seriesAddons.map((row, i) => (i === idx ? { ...row, name: e.target.value } : row)),
+                        }))
+                      }
+                    />
+                  </Field>
+                </div>
+                <div style={{ flex: 1 }}>
+                  <Field label={idx === 0 ? uiText('加价 CNY/米') : undefined}>
+                    <TextInput
+                      type="number"
+                      step="0.01"
+                      value={s.feePerMeter}
+                      onChange={e =>
+                        setStdDraft(d => ({
+                          ...d,
+                          seriesAddons: d.seriesAddons.map((row, i) => (i === idx ? { ...row, feePerMeter: e.target.value } : row)),
+                        }))
+                      }
+                    />
+                  </Field>
+                </div>
+                <Button size="sm" variant="quiet" onClick={() => setStdDraft(d => ({ ...d, seriesAddons: d.seriesAddons.filter((_, i) => i !== idx) }))}>
+                  {uiText('移除')}
+                </Button>
+              </div>
+            ))}
+          </div>
+
+          <div className="mist-col" style={{ gap: 8 }}>
+            <div className="mist-row">
+              <span>{uiText('特种纤维混纺加价')}</span>
+              <span className="mist-spacer" />
+              <Button
+                size="sm"
+                icon={Plus}
+                onClick={() =>
+                  setStdDraft(d => ({
+                    ...d,
+                    specialBlendAddons: [
+                      ...d.specialBlendAddons,
+                      { id: `blend-${d.specialBlendAddons.length + 1}`, name: '', primaryFiberKey: '', secondaryFiberKey: '', tiersText: '' },
+                    ],
+                  }))
+                }
+              >
+                {uiText('新增混纺规则')}
+              </Button>
+            </div>
+            {stdDraft.specialBlendAddons.map((b, idx) => (
+              <div key={idx} className="mist-row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+                <div style={{ flex: '1 1 140px' }}>
+                  <Field label={idx === 0 ? uiText('规则名称') : undefined}>
+                    <TextInput
+                      value={b.name}
+                      onChange={e =>
+                        setStdDraft(d => ({
+                          ...d,
+                          specialBlendAddons: d.specialBlendAddons.map((row, i) => (i === idx ? { ...row, name: e.target.value } : row)),
+                        }))
+                      }
+                    />
+                  </Field>
+                </div>
+                <div style={{ flex: '1 1 100px' }}>
+                  <Field label={idx === 0 ? uiText('主纤维键') : undefined}>
+                    <TextInput
+                      value={b.primaryFiberKey}
+                      onChange={e =>
+                        setStdDraft(d => ({
+                          ...d,
+                          specialBlendAddons: d.specialBlendAddons.map((row, i) => (i === idx ? { ...row, primaryFiberKey: e.target.value } : row)),
+                        }))
+                      }
+                    />
+                  </Field>
+                </div>
+                <div style={{ flex: '1 1 100px' }}>
+                  <Field label={idx === 0 ? uiText('次纤维键') : undefined}>
+                    <TextInput
+                      value={b.secondaryFiberKey}
+                      onChange={e =>
+                        setStdDraft(d => ({
+                          ...d,
+                          specialBlendAddons: d.specialBlendAddons.map((row, i) => (i === idx ? { ...row, secondaryFiberKey: e.target.value } : row)),
+                        }))
+                      }
+                    />
+                  </Field>
+                </div>
+                <div style={{ flex: '2 1 180px' }}>
+                  <Field label={idx === 0 ? uiText('比例档位（比例:加价）') : undefined}>
+                    <TextInput
+                      placeholder={uiText('如 10:5, 20:10')}
+                      value={b.tiersText}
+                      onChange={e =>
+                        setStdDraft(d => ({
+                          ...d,
+                          specialBlendAddons: d.specialBlendAddons.map((row, i) => (i === idx ? { ...row, tiersText: e.target.value } : row)),
+                        }))
+                      }
+                    />
+                  </Field>
+                </div>
+                <Button size="sm" variant="quiet" onClick={() => setStdDraft(d => ({ ...d, specialBlendAddons: d.specialBlendAddons.filter((_, i) => i !== idx) }))}>
+                  {uiText('移除')}
+                </Button>
+              </div>
+            ))}
+          </div>
+
+          <div className="mist-col" style={{ gap: 8 }}>
+            <div className="mist-row">
+              <span>{uiText('特殊品种 / 后整理附加费')}</span>
+              <span className="mist-spacer" />
+              <Button
+                size="sm"
+                icon={Plus}
+                onClick={() =>
+                  setStdDraft(d => ({
+                    ...d,
+                    finishAddons: [
+                      ...d.finishAddons,
+                      { id: `finish-${d.finishAddons.length + 1}`, name: '', kind: 'fixed', value: '', requiresBackingMaterialPrice: false },
+                    ],
+                  }))
+                }
+              >
+                {uiText('新增后整理')}
+              </Button>
+            </div>
+            {stdDraft.finishAddons.map((f, idx) => (
+              <div key={idx} className="mist-row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+                <div style={{ flex: '2 1 150px' }}>
+                  <Field label={idx === 0 ? uiText('名称') : undefined}>
+                    <TextInput
+                      value={f.name}
+                      onChange={e =>
+                        setStdDraft(d => ({
+                          ...d,
+                          finishAddons: d.finishAddons.map((row, i) => (i === idx ? { ...row, name: e.target.value } : row)),
+                        }))
+                      }
+                    />
+                  </Field>
+                </div>
+                <div style={{ flex: '1 1 110px' }}>
+                  <Field label={idx === 0 ? uiText('计费方式') : undefined}>
+                    <Select
+                      value={f.kind}
+                      options={[
+                        { value: 'fixed', label: uiText('固定元/米') },
+                        { value: 'percent', label: uiText('百分比 %') },
+                      ]}
+                      onChange={e =>
+                        setStdDraft(d => ({
+                          ...d,
+                          finishAddons: d.finishAddons.map((row, i) => (i === idx ? { ...row, kind: e.target.value as 'fixed' | 'percent' } : row)),
+                        }))
+                      }
+                    />
+                  </Field>
+                </div>
+                <div style={{ flex: '1 1 100px' }}>
+                  <Field label={idx === 0 ? uiText('数值') : undefined}>
+                    <TextInput
+                      type="number"
+                      step="0.01"
+                      value={f.value}
+                      onChange={e =>
+                        setStdDraft(d => ({
+                          ...d,
+                          finishAddons: d.finishAddons.map((row, i) => (i === idx ? { ...row, value: e.target.value } : row)),
+                        }))
+                      }
+                    />
+                  </Field>
+                </div>
+                <Button size="sm" variant="quiet" onClick={() => setStdDraft(d => ({ ...d, finishAddons: d.finishAddons.filter((_, i) => i !== idx) }))}>
+                  {uiText('移除')}
+                </Button>
+              </div>
+            ))}
+          </div>
+
+          <Field label={uiText('标准备注')} full>
+            <TextArea
+              aria-label={uiText('标准备注')}
+              value={stdDraft.note}
+              onChange={e => setStdDraft(d => ({ ...d, note: e.target.value }))}
+            />
+          </Field>
+        </div>
+      </Dialog>
+    </div>
+  );
+}

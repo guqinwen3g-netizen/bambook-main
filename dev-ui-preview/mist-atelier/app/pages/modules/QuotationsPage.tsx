@@ -28,6 +28,7 @@ import { LinkedEmailsBlock } from './LinkedEmailsBlock';
 import { OptionInput } from '../OptionInput';
 import { ConfirmationEmailPicker } from '../ConfirmationEmailPicker';
 import { seasonOptions, splitIncoterm } from '../../runtime/tradeOptions';
+import { FabricCostSnapshotDetailCard } from './FabricCostingPanel';
 
 /** 报价金额是十进制字符串；只在显示时加千分位，导出与计算仍用原值。 */
 const quoteMoney = (value: string) => { const n = Number(value); return value && Number.isFinite(n) ? n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : value; };
@@ -489,6 +490,29 @@ function QuotationDetail({ q, state, canMaintainCompany, all, day, me, can, canO
       </div>; })}</div>
     </DetailBlock>
     {!!q.costingSnapshots?.length&&<DetailBlock title={uiText("核算历史")}><span>{q.costingSnapshots.length} {uiText("份")}</span><Button onClick={()=>onOpen('quotations',q.id,{section:'cost-history'})}>{uiText("查看全部核算历史")}</Button></DetailBlock>}
+    {session.hasPermission('pricing:read') && (() => {
+      const pricingRows = state.platform?.pricing || [];
+      const fabricSnapshots = state.platform?.fabricCostSnapshots || [];
+      const linkedItems = q.lines.flatMap(l => {
+        const trial = (l.pricingTrialId ? pricingRows.find(r => r.id === l.pricingTrialId) : undefined)
+          || pricingRows.find(r => r.quotationId === q.id && r.lineId === l.id && !!r.fabricCostSnapshotId);
+        const snap = trial?.fabricCostSnapshotId ? fabricSnapshots.find(s => s.id === trial.fabricCostSnapshotId) : undefined;
+        return snap ? [{ line: l, snapshot: snap }] : [];
+      });
+      if (!linkedItems.length) return null;
+      return (
+        <DetailBlock title={uiText('内部面料核价依据')}>
+          <div className="mist-col" style={{ gap: 8 }} data-quotation-fabric-cost-basis>
+            {linkedItems.map(({ line, snapshot }) => (
+              <div key={`${line.id}:${snapshot.id}`} className="mist-col" style={{ gap: 4 }}>
+                <small className="mist-muted">{line.name}{line.style ? ` · ${line.style}` : ''}</small>
+                <FabricCostSnapshotDetailCard snapshot={snapshot} collapsible />
+              </div>
+            ))}
+          </div>
+        </DetailBlock>
+      );
+    })()}
     {versions.length > 1 && <DetailBlock title={uiText("版本")}>
       <div className="mist-col" style={{ gap: 6 }} data-quotation-versions>{versions.map(v => <Button key={v.id} variant={v.id === q.id ? 'secondary' : 'quiet'} aria-current={v.id === q.id || undefined} onClick={() => onOpen('quotations', v.id)}>
         <span className="mist-row" data-wrap style={{ gap: 8, rowGap: 4, width: '100%' }}><Pill tone={v.id === q.id ? 'accent' : 'neutral'}>{version(v)}</Pill><span className="mist-num">{v.currency} {quoteMoney(v.total)}</span><span className="mist-muted">{uiText("至 ")}{v.validUntil.slice(5)}</span><span className="mist-spacer" /><span>{quotationStageLabel(v)}</span></span>
