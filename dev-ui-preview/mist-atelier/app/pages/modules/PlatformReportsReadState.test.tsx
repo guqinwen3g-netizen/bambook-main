@@ -8,14 +8,14 @@ import {createMistState} from '../../../../../server/src/shared/mistWorkspace';
 import {Nav} from '../../nav';
 import {PlatformReportsPage} from './PlatformReports';
 
-const seam=vi.hoisted(()=>({state:null as any,loading:false,error:'',refresh:vi.fn(),exportCsv:vi.fn(),go:vi.fn()}));
+const seam=vi.hoisted(()=>({state:null as any,loading:false,error:'',refresh:vi.fn(),exportCsv:vi.fn(),go:vi.fn(),deniedViews:new Set<string>()}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>({...seam,workspace:{id:'read-state'}})}));
-vi.mock('../../runtime/auth',()=>{const useMistSession=()=>({sessionKey:'finance-session',user:{id:'finance'},hasPermission:()=>true});return{useMistSession,useOptionalMistSession:useMistSession};});
+vi.mock('../../runtime/auth',()=>{const useMistSession=()=>({sessionKey:'finance-session',user:{id:'finance'},hasPermission:()=>true,canAccessView:(v:string)=>!seam.deniedViews.has(v)});return{useMistSession,useOptionalMistSession:useMistSession};});
 vi.mock('./ModuleWorkbench',async()=>({...await vi.importActual<typeof import('./ModuleWorkbench')>('./ModuleWorkbench'),downloadModuleCsv:seam.exportCsv}));
 vi.mock('./ReportSchedules',()=>({ReportSchedules:()=>null}));
 let host:HTMLDivElement,root:Root;
 const render=(section:string)=>act(()=>root.render(<MistRoot><Nav.Provider value={{route:{view:'reports',section},go:seam.go,theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><PlatformReportsPage/></Nav.Provider></MistRoot>));
-beforeEach(()=>{(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;seam.state=null;seam.loading=false;seam.error='读取失败';seam.exportCsv.mockReset();seam.go.mockReset();host=document.createElement('div');document.body.append(host);root=createRoot(host);});
+beforeEach(()=>{(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;seam.state=null;seam.loading=false;seam.error='读取失败';seam.deniedViews=new Set();seam.exportCsv.mockReset();seam.go.mockReset();host=document.createElement('div');document.body.append(host);root=createRoot(host);});
 afterEach(()=>{act(()=>root.unmount());host.remove();});
 
 it.each(['sales','margin','aging','cash','orders','actual'])('does not turn a failed %s report into an empty-business conclusion or an export',section=>{
@@ -61,4 +61,13 @@ it('links aging customers to CRM 360, labels domestic margin rebate as 内销不
  expect(marginTable.textContent).toContain('内销不适用');
  expect(marginTable.textContent).toContain('含税估算');
  expect(marginTable.textContent).not.toContain('未申报');
+});
+it('hides aging shortcut buttons when the session cannot access invoices or payment vouchers',()=>{
+ seam.error='';seam.state=createMistState({id:()=>'',now:'2026-11-18T04:00:00Z',actorName:'财务'},'empty');
+ seam.deniedViews=new Set(['invoices']);render('aging');
+ expect(host.textContent).not.toContain('查看发票');
+ expect(host.textContent).toContain('查看到账与核销');
+ seam.deniedViews=new Set(['invoices','payment-vouchers']);render('aging');
+ expect(host.textContent).not.toContain('查看发票');
+ expect(host.textContent).not.toContain('查看到账与核销');
 });

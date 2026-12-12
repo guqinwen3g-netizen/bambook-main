@@ -21,6 +21,7 @@ import { monthlyFinanceSummary } from '../../../../../server/src/shared/mistFina
 import { mistInvoiceCustomerId, mistInvoiceCustomerName } from '../../../../../server/src/shared/mistOpeningBalance';
 import { isDomesticOrder } from '../../../../../server/src/shared/mistDomesticTrade';
 import { FailureNotice } from '../../runtime/FailureNotice';
+import { View } from '../../../../../types';
 
 const money = (n: number) => new Intl.NumberFormat(interfaceLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n);
 const minor = (n: number) => mistMoneyMinor(n);
@@ -312,7 +313,7 @@ export function PlatformReportsPage() {
       <Toolbar right={<span className="mist-note">{uiText("截至 ")}{asOf}</span>}>{currencyFilter}</Toolbar>
       <StatGrid>{AGING_BUCKETS.map(b => <StatCard key={b.key} icon={Clock} label={uiText(b.label)} value={totals(aging, r => r[b.key])} />)}</StatGrid>
       <section className="mist-section"><Card><DataTable ariaLabel={uiText("应收账龄")} rows={aging} rowKey={r => r.id} loading={workspace.loading} columns={agingColumns} empty={<EmptyState title={uiText("没有未收应收")} description={uiText("有效发票均已收清。")} />} /></Card></section>
-      <div className="mist-row"><Button onClick={() => openSource('invoices')}>{uiText("查看发票")}</Button><Button onClick={() => openSource('payment-vouchers')}>{uiText("查看到账与核销")}</Button></div>
+      {(session.canAccessView(View.Invoices) || session.canAccessView(View.PaymentVouchers)) && <div className="mist-row">{session.canAccessView(View.Invoices) && <Button onClick={() => openSource('invoices')}>{uiText("查看发票")}</Button>}{session.canAccessView(View.PaymentVouchers) && <Button onClick={() => openSource('payment-vouchers')}>{uiText("查看到账与核销")}</Button>}</div>}
     </> : <>
       <Toolbar right={<span className="mist-note">{uiText("截至 ")}{asOf}{uiText(" · 只含尚未履行完毕的订单")}</span>}><Field label={uiText("交期状态")}><Select aria-label={uiText("交期状态")} value={progressFilter} onChange={e => setProgressFilter(e.target.value)} options={[{ value: '', label: '全部' }, ...Object.entries(PROGRESS_STATUS).map(([value, s]) => ({ value, label: s.label }))]} /></Field></Toolbar>
       <StatGrid>{(Object.keys(PROGRESS_STATUS) as Array<keyof typeof PROGRESS_STATUS>).map(k => <StatCard key={k} icon={Package} label={uiText(PROGRESS_STATUS[k].label)} value={progress.filter(r => r.status === k).length} onClick={() => setProgressFilter(k)} />)}</StatGrid>

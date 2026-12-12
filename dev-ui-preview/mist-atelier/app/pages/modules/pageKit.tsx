@@ -89,7 +89,7 @@ export function ListDetailPage({ backLabel, onBack, children, before, after }: {
   return <MistPage><BackLink onClick={onBack}>{uiText("返回")}{backLabel}</BackLink>{before}<Card className="mist-section" data-list-detail-page="">{uiText(children)}</Card>{after}</MistPage>;
 }
 
-export type ReasonedAction = { label: string; icon?: LucideIcon; onClick: () => void; primary?: boolean; reason?: string | false; hidden?: boolean; hoverOnly?: boolean; guideKey?: string; guideLabel?: string };
+export type ReasonedAction = { label: string; icon?: LucideIcon; onClick: () => void; primary?: boolean; danger?: boolean; reason?: string | false; hidden?: boolean; hoverOnly?: boolean; guideKey?: string; guideLabel?: string };
 /** Every unavailable action stays visible with the concrete reason; hoverOnly keeps the reason in the tooltip instead of a second line. */
 export function ActionBar({ actions, busy }: { actions: ReasonedAction[]; busy?: boolean }) {
   const visible = actions.filter(action => !action.hidden);
@@ -98,7 +98,7 @@ export function ActionBar({ actions, busy }: { actions: ReasonedAction[]; busy?:
   return <div className="mist-col">
     <div className="mist-row mist-module-actions">
       {visible.map(action => (
-        <Button key={action.label} icon={action.icon} variant={action.primary ? 'primary' : undefined} disabled={busy || !!action.reason} title={uiText(action.reason || undefined)} data-ai-guide={action.guideKey} data-ai-guide-label={action.guideKey ? uiText(action.guideLabel || action.label) : undefined} onClick={action.onClick}>{uiText(action.label)}</Button>
+        <Button key={action.label} icon={action.icon} variant={action.primary ? 'primary' : action.danger ? 'danger' : undefined} disabled={busy || !!action.reason} title={uiText(action.reason || undefined)} data-ai-guide={action.guideKey} data-ai-guide-label={action.guideKey ? uiText(action.guideLabel || action.label) : undefined} onClick={action.onClick}>{uiText(action.label)}</Button>
       ))}
     </div>
     {blocked.length > 0 && <div className="mist-col" data-action-reasons>{blocked.map(action => <span key={action.label} className="mist-note">{uiText(action.label)}：{action.reason}</span>)}</div>}

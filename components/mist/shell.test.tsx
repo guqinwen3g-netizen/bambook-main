@@ -98,3 +98,73 @@ it('closes a department-only menu with Escape even when it has no focusable item
     expect(document.activeElement).toBe(trigger);
   } finally { act(()=>root.unmount());host.remove(); }
 });
+
+it('exposes data-ai-guide on business nav items only and reveals collapsed sections or mobile drawer on mist:ai-guide-reveal', () => {
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  const mm = window.matchMedia;
+  window.matchMedia = ((q: string) => ({ matches: q.includes('760px'), media: q, addEventListener() {}, removeEventListener() {} })) as any;
+  const host = document.createElement('div'); document.body.append(host);
+  const root = createRoot(host);
+  try {
+    act(() => root.render(
+      <MistAppShell
+        sidebar={
+          <MistSidebarPresentation
+            sections={[
+              {
+                id: 'overview',
+                label: '我的事务',
+                items: [
+                  { id: 'cockpit', label: '我的工作', icon: LayoutGrid },
+                  { id: 'assistant', label: '问小竹', icon: LayoutGrid },
+                  { id: 'manual', label: '使用手册', icon: LayoutGrid },
+                ],
+              },
+              {
+                id: 'fulfillment',
+                label: '订单履约',
+                defaultClosed: true,
+                items: [
+                  { id: 'customs', label: '外贸报关', icon: LayoutGrid },
+                ],
+              },
+            ]}
+            activeId="cockpit"
+            onNavigate={() => {}}
+            collapsed={false}
+            onToggleCollapsed={() => {}}
+            account={{ name: '顾言' }}
+          />
+        }
+        topbar={() => <MistTopbar crumbs={[{ label: '我的工作' }]} />}
+      >
+        <p>内容</p>
+      </MistAppShell>,
+    ));
+
+    // 业务菜单透传 nav.<id>；assistant 与 manual 严禁挂载任何引导锚点
+    const cockpitNav = host.querySelector<HTMLElement>('[data-ai-guide="nav.cockpit"]');
+    const customsNav = host.querySelector<HTMLElement>('[data-ai-guide="nav.customs"]');
+    expect(cockpitNav?.dataset.aiGuideLabel).toBe('我的工作');
+    expect(customsNav?.dataset.aiGuideLabel).toBe('外贸报关');
+    expect(host.querySelector('[data-ai-guide="nav.assistant"]')).toBeNull();
+    expect(host.querySelector('[data-ai-guide="nav.manual"]')).toBeNull();
+
+    const groups = host.querySelectorAll<HTMLElement>('.mist-nav-group');
+    const fulfillmentGroup = groups[1];
+    const side = host.querySelector<HTMLElement>('.mist-side')!;
+    expect(fulfillmentGroup.dataset.closed).toBe('true');
+    expect(side.dataset.menuOpen).toBeUndefined();
+
+    // 派发 mist:ai-guide-reveal 后，自动展开折叠分组并同步打开移动端抽屉
+    act(() => {
+      window.dispatchEvent(new CustomEvent('mist:ai-guide-reveal', { detail: { target: 'nav.customs' } }));
+    });
+    expect(fulfillmentGroup.dataset.closed).toBeUndefined();
+    expect(side.dataset.menuOpen).toBe('true');
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+    window.matchMedia = mm;
+  }
+});

@@ -168,7 +168,7 @@ function isDisallowedPageTargetKey(key: string): boolean {
   if (!normalized || ALLOWED_BUSINESS_PAGE_TARGET_KEYS.has(normalized)) return false;
   return DISALLOWED_PAGE_TARGET_RE.test(normalized);
 }
-const MAX_PAGE_TARGETS = 40;
+const MAX_PAGE_TARGETS = 64;
 const MAX_GUIDE_STEPS = 6;
 const GUIDE_FENCE_KEYWORD = 'bambook-guide';
 const GUIDE_FENCE_START_RE = /```[ \t]{0,16}bambook-guide/i;
@@ -713,7 +713,8 @@ const PAGE_GUIDE_PROMPT = `当资料中包含 currentPageContext（当前所在�
 1. 严禁编造不在 currentPageTargets 白名单中的 target；
 2. 严禁引导用户去点击「使用手册」「帮助」或「问小竹/AI 助手」等元入口，100% 聚焦真实业务操作控件；
 3. 尊重控件的 active: true（不要重复引导用户去点当前已激活的页签，优先高亮业务主动作）；
-4. 若目标处于 disabled: true，请在 tip 中简洁说明其前置条件或 disabledReason；纯数据统计类问答不涉及界面操作时无需附加该代码块。`;
+4. 若目标处于 disabled: true，请在 tip 中简洁说明其前置条件或 disabledReason；纯数据统计类问答不涉及界面操作时无需附加该代码块；
+5. 跨模块导航规则：当用户目标业务不在当前页面，且 currentPageTargets 包含对应模块的侧栏导航锚点（nav.<view>，如 nav.orders、nav.quotations、nav.customs 等）时，先将该 nav.<view> 作为第 1 步引导用户点击切页；用户点击进入目标页后，前端会自动续接目标页内的具体业务控件引导（严禁引导 nav.assistant 或 nav.manual）。`;
 
 // Provider text is used only for classification and is never returned or logged.
 function unavailableModelReason(error: unknown): 'subscription-expired' | 'model-unavailable' | null {

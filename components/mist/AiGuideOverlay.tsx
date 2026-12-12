@@ -47,12 +47,15 @@ export type AiGuideOverlayProps = {
   waitTimeoutMs?: number;
 };
 
+export const AI_GUIDE_REVEAL_EVENT = 'mist:ai-guide-reveal';
 const SPOTLIGHT_PAD = 6;
 const CARD_GAP = 14;
 const VIEWPORT_MARGIN = 12;
 const DEFAULT_CARD_SIZE = { width: 320, height: 168 };
 const CAPSULE_SAFE_WIDTH = 172;
 const CAPSULE_SAFE_HEIGHT = 84;
+const NAV_REVEAL_MID_MS = 220;
+const NAV_REVEAL_SETTLE_MS = 480;
 const DISALLOWED_GUIDE_KEY_RE = /(?:^|\.)(?:manual|empty-manual|ask|assistant|help)(?:$|\.)/i;
 const ALLOWED_BUSINESS_GUIDE_KEYS = new Set(['order-source.manual']);
 const MODAL_RELAY_MAX_STEPS = 6;
@@ -398,6 +401,7 @@ export function AiGuideOverlay({
   const closedForStepsRef = React.useRef<readonly AiGuideStep[] | null>(null);
   const advanceTimerRef = React.useRef<number | null>(null);
   const scrolledKeyRef = React.useRef<string>('');
+  const revealedKeyRef = React.useRef<string>('');
 
   const [modalRelay, setModalRelay] = React.useState<ModalRelayState | null>(null);
   const [suspendedByModal, setSuspendedByModal] = React.useState(false);
@@ -536,6 +540,7 @@ export function AiGuideOverlay({
     }
 
     if (!step || suspendedByModal) {
+      revealedKeyRef.current = '';
       setSpotlight(null);
       setCardPos(null);
       return;
@@ -543,13 +548,16 @@ export function AiGuideOverlay({
 
     const baseRoot: HTMLElement | Document = portalTarget ?? document.querySelector<HTMLElement>('.mist-root') ?? document;
     const searchRoot: HTMLElement | Document = modalRelay ? modalRelay.modal : baseRoot;
+    const isNavTarget = !modalRelay && step.target.startsWith('nav.');
     let disposed = false;
     let rafId = 0;
     let waitTimer: number | null = null;
+    const revealTimers: number[] = [];
     let currentEl: HTMLElement | null = null;
     let resizeObserver: ResizeObserver | null = null;
     let mutationObserver: MutationObserver | null = null;
     let detachInteract: (() => void) | null = null;
+    let detachTransition: (() => void) | null = null;
 
     const clearAdvanceTimer = () => {
       if (advanceTimerRef.current !== null) {
@@ -693,10 +701,44 @@ export function AiGuideOverlay({
       measure();
     };
 
+    const remeasureAfterReveal = () => {
+      if (disposed) return;
+      if (!currentEl) {
+        const appeared = findVisibleGuideElement(step.target, searchRoot);
+        if (appeared) bindElement(appeared);
+        return;
+      }
+      const rect = currentEl.getBoundingClientRect();
+      const vh = window.innerHeight || 800;
+      const vw = window.innerWidth || 1280;
+      const outOfView = rect.top < 48 || rect.bottom > vh - 48 || rect.left < 24 || rect.right > vw - 24;
+      if (outOfView && typeof currentEl.scrollIntoView === 'function') {
+        currentEl.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+      }
+      scheduleMeasure();
+    };
+
+    const revealSignature = `${modalRelay ? 'modal' : 'page'}:${effectiveIndex}:${step.target}`;
+    if (isNavTarget && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      if (revealedKeyRef.current !== revealSignature) {
+        revealedKeyRef.current = revealSignature;
+        window.dispatchEvent(new CustomEvent(AI_GUIDE_REVEAL_EVENT, { detail: { target: step.target } }));
+      }
+      revealTimers.push(window.setTimeout(remeasureAfterReveal, NAV_REVEAL_MID_MS));
+      revealTimers.push(window.setTimeout(remeasureAfterReveal, NAV_REVEAL_SETTLE_MS));
+      const side = (baseRoot instanceof HTMLElement ? baseRoot : document).querySelector<HTMLElement>('.mist-side');
+      if (side) {
+        const onTransitionEnd = () => scheduleMeasure();
+        side.addEventListener('transitionend', onTransitionEnd, true);
+        detachTransition = () => side.removeEventListener('transitionend', onTransitionEnd, true);
+      }
+    }
+
     const initialEl = findVisibleGuideElement(step.target, searchRoot);
     if (initialEl) {
       bindElement(initialEl);
-    } else if ((awaitingNextTargetRef.current || awaitingTarget || keepAliveOnMissing || step.inModal) && waitTimeoutMs > 0) {
+      if (isNavTarget) scheduleMeasure();
+    } else if ((awaitingNextTargetRef.current || awaitingTarget || keepAliveOnMissing || step.inModal || isNavTarget) && waitTimeoutMs > 0) {
       setSpotlight(null);
       waitTimer = window.setTimeout(() => {
         waitTimer = null;
@@ -727,7 +769,7 @@ export function AiGuideOverlay({
           childList: true,
           subtree: true,
           attributes: true,
-          attributeFilter: ['style', 'class', 'hidden', 'aria-hidden', 'data-ai-guide'],
+          attributeFilter: ['style', 'class', 'hidden', 'aria-hidden', 'data-ai-guide', 'data-closed', 'data-menu-open'],
         });
       }
     }
@@ -736,8 +778,10 @@ export function AiGuideOverlay({
       disposed = true;
       if (rafId && typeof window.cancelAnimationFrame === 'function') window.cancelAnimationFrame(rafId);
       if (waitTimer !== null) window.clearTimeout(waitTimer);
+      for (const timerId of revealTimers) window.clearTimeout(timerId);
       clearAdvanceTimer();
       detachInteract?.();
+      detachTransition?.();
       resizeObserver?.disconnect();
       mutationObserver?.disconnect();
       window.removeEventListener('resize', onViewportChange);

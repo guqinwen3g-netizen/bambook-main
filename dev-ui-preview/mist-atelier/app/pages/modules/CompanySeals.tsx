@@ -94,7 +94,7 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
   ];
   return <>
     <FormSection title={uiText('印章')}>
-      {canManage && <div className="mist-row" style={{ justifyContent: 'flex-end' }}><Button icon={Plus} disabled={busy} onClick={() => { setFailure(''); setDraft({ name: '', kind: 'company', fileId: '', userIds: [] }); }}>{uiText('登记印章')}</Button></div>}
+      {canManage && <div className="mist-row" style={{ justifyContent: 'flex-end' }}><Button icon={Plus} disabled={busy} data-ai-guide="admin.seals-register" data-ai-guide-label={uiText('登记印章')} onClick={() => { setFailure(''); setDraft({ name: '', kind: 'company', fileId: '', userIds: [] }); }}>{uiText('登记印章')}</Button></div>}
       <DataTable ariaLabel={uiText('印章')} rows={[...seals].sort((a, b) => (a.status === b.status ? 0 : a.status === 'active' ? -1 : 1))} rowKey={s => s.id} columns={columns}
         empty={<EmptyState title={uiText(canManage ? '还没有登记印章' : '公司还没有登记印章')} />} />
     </FormSection>

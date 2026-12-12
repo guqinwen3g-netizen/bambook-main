@@ -2,7 +2,7 @@
 import React,{act} from 'react';
 import {createRoot,type Root} from 'react-dom/client';
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
-import {getByRole,queryByRole} from '@testing-library/dom';
+import {getAllByRole,getByRole,queryByRole} from '@testing-library/dom';
 import {MistRoot,ToastProvider} from '../../../../../components/mist';
 import {createMistState,type MistState} from '../../../../../server/src/shared/mistWorkspace';
 import type {FulfillmentShipment,FulfillmentDocument,FulfillmentCustoms} from '../../../../../server/src/shared/mistFulfillment';
@@ -297,7 +297,7 @@ it('lists missing classifications instead of guessing, and creates a style class
   expect((getByRole(detail,'button',{name:'生成申报商品项'}) as HTMLButtonElement).disabled).toBe(true);
   await click(getByRole(detail,'button',{name:'维护商品归类'}));
   expect(getByRole(host,'tab',{name:/商品归类/}).getAttribute('aria-selected')).toBe('true');
-  await click(getByRole(host,'button',{name:'新建归类'}));
+  await click(getAllByRole(host,'button',{name:'新建归类'})[0]);
   const dialog=getByRole(document.body,'dialog');
   for(const [name,value] of [['商品编号（10 位）','6202.9300.00'],['申报品名','女式化纤制大衣'],['适用款号','COAT-1'],['成分含量','100%涤纶']]) typeInto(getByRole(dialog,'textbox',{name}) as HTMLInputElement,value);
   for(const [name,value] of [['织造方法','机织'],['种类','大衣'],['类别','女式']]) choose(getByRole(dialog,'combobox',{name}) as HTMLSelectElement,value);
@@ -308,7 +308,7 @@ it('lists missing classifications instead of guessing, and creates a style class
 it('lets logistics explicitly scope a fabric classification to its recorded colours',async()=>{
  const st=store.state!,f=st.fulfillment;st.orders[0].type='fabric';Object.assign(st.orderLines[0],{unit:'米',breakdown:{kind:'fabric',composition:'棉',width:150,weight:141,rows:[{color:'本白',quantity:5},{color:'藏蓝',quantity:5}]}});
  f.shipments.push(shipment('s',{domain:'fabric',packingColorVersion:1}));f.packing.push({...pack('s',10),fabricColor:'本白'});f.customs.push(customs('s','draft'));
- render('cus-s');const detail=host.querySelector('[data-customs-detail="cus-s"]') as HTMLElement;await click(getByRole(detail,'button',{name:'维护商品归类'}));await click(getByRole(host,'button',{name:'新建归类'}));
+ render('cus-s');const detail=host.querySelector('[data-customs-detail="cus-s"]') as HTMLElement;await click(getByRole(detail,'button',{name:'维护商品归类'}));await click(getAllByRole(host,'button',{name:'新建归类'})[0]);
  const form=getByRole(document.body,'dialog');
  for(const [name,value] of [['商品编号（10 位）','5513110000'],['申报品名','漂白面料'],['适用款号','COAT-1'],['适用颜色','本白'],['成分含量','100%棉'],['规格（幅宽、克重）','150cm / 141g']])typeInto(getByRole(form,'textbox',{name}) as HTMLInputElement,value);
  for(const [name,value] of [['织造方法','机织'],['染整方法','漂白']])choose(getByRole(form,'combobox',{name}) as HTMLSelectElement,value);
@@ -345,7 +345,7 @@ it('adjusts a generated declaration item by hand with a reason and shows the adj
 
 it('opens classification maintenance inside an exact shipment context and returns to that same declaration',async()=>{
  const f=store.state!.fulfillment;f.shipments.push(shipment('scoped'));f.packing.push(pack('scoped',10));f.customs.push(customs('scoped','draft'));render('cus-scoped','scoped');
- const detail=host.querySelector('[data-customs-detail="cus-scoped"]') as HTMLElement;await click(getByRole(detail,'button',{name:'维护商品归类'}));expect(getByRole(host,'button',{name:'新建归类'})).toBeTruthy();expect(getByRole(host,'button',{name:'返回出运'})).toBeTruthy();expect(host.querySelector('[data-customs-detail]')).toBeNull();
+ const detail=host.querySelector('[data-customs-detail="cus-scoped"]') as HTMLElement;await click(getByRole(detail,'button',{name:'维护商品归类'}));expect(getAllByRole(host,'button',{name:'新建归类'}).length).toBeGreaterThanOrEqual(1);expect(getByRole(host,'button',{name:'返回出运'})).toBeTruthy();expect(host.querySelector('[data-customs-detail]')).toBeNull();
  await click(getByRole(host,'button',{name:'返回本票报关'}));expect(host.querySelector('[data-customs-detail="cus-scoped"]')).toBeTruthy();expect(go).not.toHaveBeenCalled();expect(store.run).not.toHaveBeenCalled();
 });
 
@@ -514,4 +514,39 @@ it('keeps 18-digit declaration numbers unwrapped and hides secondary columns on 
   // Mobile 2-column grid keeps only primary code + status visible; shipment / hs / date carry data-hide-sm
   const mobileVisible = cells.filter(cell => !cell.hasAttribute('data-hide-sm'));
   expect(mobileVisible).toHaveLength(2);
+});
+
+it('exposes Wave 11 AI guide anchors, danger actions, and eliminates dual primary on LC tab', async () => {
+  const st = store.state!, f = st.fulfillment;
+  st.orders[0].governance = { status: 'approved', contract: { paymentMethod: 'LC' } } as any;
+  f.shipments.push(shipment('w11', { state: 'ready' }));
+  f.customs.push(customs('w11', 'cleared'));
+  st.letterOfCredits = [{
+    id: 'lc-w11', code: 'LC-W11', lcNo: 'LC-NO-W11', customerId: 'c', customer: 'Cedar', orderIds: ['o'],
+    issuingBank: 'Bank', advisingBank: '', confirmed: false, availableBy: 'sight', usanceDays: 0,
+    currency: 'USD', amount: 1000, tolerancePct: 0, issueDate: '2026-09-01', latestShipmentDate: '2099-01-31',
+    expiryDate: '2099-02-21', expiryPlace: '上海', presentationDays: 21, partialShipment: true, transhipment: false,
+    documentsRequired: 'CI', note: '', fileIds: [], amendments: [], presentations: [], createdAt: '2026-09-02T01:00:00Z', actor: '单证',
+  }];
+  render('cus-w11');
+  expect(host.querySelector('[data-ai-guide="customs.create"]')).toBeTruthy();
+  expect(host.querySelector('[data-ai-guide="customs.tab.rebate"]')).toBeTruthy();
+  expect(host.querySelector('[data-ai-guide="customs.tab.lc"]')).toBeTruthy();
+  expect(host.querySelector('[data-ai-guide="customs.rebate-file"]')).toBeTruthy();
+  expect(getByRole(host, 'button', { name: '登记退关' }).getAttribute('data-variant')).toBe('danger');
+  // Switch to draft to verify customs.items-generate anchor
+  f.customs.push(customs('w11-draft', 'draft'));
+  f.shipments.push(shipment('w11-draft', { state: 'preparing' }));
+  render('cus-w11-draft');
+  expect(host.querySelector('[data-ai-guide="customs.items-generate"]')).toBeTruthy();
+  // Switch to LC tab: before pick, 登记信用证 is primary; after pick, 登记信用证 drops primary and 注销信用证 is danger
+  await click(getByRole(host, 'tab', { name: /信用证/ }));
+  const lcCreateBtn = host.querySelector<HTMLButtonElement>('[data-ai-guide="customs.lc-create"]')!;
+  expect(lcCreateBtn).toBeTruthy();
+  expect(lcCreateBtn.getAttribute('data-variant')).toBe('primary');
+  const lcTable = getByRole(host, 'table', { name: '信用证台账' });
+  await click(getByRole(lcTable, 'row', { name: /LC-NO-W11/ }));
+  expect(lcCreateBtn.getAttribute('data-variant')).toBeNull();
+  expect(getByRole(host, 'button', { name: '登记交单' }).getAttribute('data-variant')).toBe('primary');
+  expect(getByRole(host, 'button', { name: '注销信用证' }).getAttribute('data-variant')).toBe('danger');
 });

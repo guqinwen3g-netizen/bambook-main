@@ -72,10 +72,10 @@ export function CustomerList({ state, actions, currentUserId, onOpen }: { state:
       : <EmptyState title={uiText('没有符合条件的客户')} action={filtered && <Button variant="quiet" onClick={clearFilters}>{uiText('清除筛选')}</Button>} />;
   return <MistPage>
     <PageHeader title={uiText('客户管理')} actions={<>{actions}<Button icon={Download} onClick={() => downloadModuleCsv('客户清单.csv', ['编码', '客户', '国家', '城市', '行业', '等级', '客户经理', '币种', '付款条款', '在手订单', '最近下单', '状态'], rows.map(c => [c.code, c.name, c.country, c.city, c.industry, c.grade, c.owner, c.currency, c.terms, c.openOrders, c.lastOrder, c.archived ? '已停用' : '合作中']))}>{uiText('导出')}</Button></>} />
-    <Tabs<'customers' | 'opportunities'> value={view} onChange={setView} options={[{ value: 'customers', label: '客户' }, { value: 'opportunities', label: '商机总览', count: (state.crm?.opportunities || []).filter(o => !['won', 'lost'].includes(o.stage)).length || undefined }]} />
+    <Tabs<'customers' | 'opportunities'> value={view} onChange={setView} options={[{ value: 'customers', label: '客户' }, { value: 'opportunities', label: '商机总览', count: (state.crm?.opportunities || []).filter(o => !['won', 'lost'].includes(o.stage)).length || undefined, guideKey: 'crm.tab.opportunities', guideLabel: uiText('商机总览') }]} />
     {view === 'opportunities' ? <OpportunityBoard state={state} onOpen={onOpen} /> : <>
     <Toolbar>
-      <SearchField value={query} onChange={setQuery} placeholder={uiText('搜索客户、编码、城市、行业或品类')} />
+      <span data-ai-guide="crm.search" data-ai-guide-label={uiText('搜索客户')} style={{ display: 'inline-flex', minWidth: 0, maxWidth: '100%' }}><SearchField value={query} onChange={setQuery} placeholder={uiText('搜索客户、编码、城市、行业或品类')} /></span>
       <Dropdown label={uiText('国家')} value={country} onChange={setCountry} options={opts(all.map(c => c.country))} />
       <Dropdown label={uiText('等级')} value={grade} onChange={setGrade} options={opts(all.map(c => c.grade))} />
       <Dropdown label={uiText('客户经理')} value={owner} onChange={setOwner} options={ownerOptions} />

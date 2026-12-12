@@ -78,9 +78,14 @@ it('creates a follow-up and keeps example attachments undownloadable',async()=>{
 });
 
 it('is read-only without email write permission',()=>{
+  const s=store.state as any;
+  if(s?.email?.messages?.[0]&&s.orders?.[0]){s.email.messages[0].body=`请核对 ${s.orders[0].code}`;}
   session.denied=new Set(['emails:write']);render('mail-ex-1');
   expect(host.textContent).toContain('只读查看');
   expect(button('写邮件')).toBeUndefined();
+  expect(button('同步')).toBeUndefined();
+  expect(button('回复')).toBeUndefined();
+  expect(host.querySelector('[data-doc-suggestions]')).toBeNull();
   expect(button('确认关联')).toBeUndefined();
   expect(button('归档')).toBeUndefined();
 });
@@ -437,4 +442,15 @@ it('recognizes INV-* and DVI-* invoice codes in documentLinkSuggestions while sk
   const msg={...s.email.messages[0],subject:'付款确认 INV-2026-099 与 INV-2026-VOID',body:'请查收内销发票 DVI-2026-088 对应款项',links:[]};
   const sugs=documentLinkSuggestions(s,msg);
   expect(sugs.filter(x=>x.kind==='invoice').map(x=>x.code)).toEqual(['INV-2026-099','DVI-2026-088']);
+});
+
+it('exposes Wave 11 AI guide anchors, single primary action, and danger delete buttons',()=>{
+  render('mail-ex-1');
+  expect(host.querySelector('[data-ai-guide="emails.compose"]')).toBeTruthy();
+  expect(host.querySelector('[data-ai-guide="emails.sync"]')).toBeTruthy();
+  expect(host.querySelector('[data-ai-guide="emails.accounts"]')).toBeTruthy();
+  expect(host.querySelector('[data-ai-guide="emails.search"]')).toBeTruthy();
+  expect(button('写邮件')?.getAttribute('data-variant')).toBe('primary');
+  expect(button('回复')?.getAttribute('data-variant')).toBeNull();
+  expect(button('删除')?.getAttribute('data-variant')).toBe('danger');
 });

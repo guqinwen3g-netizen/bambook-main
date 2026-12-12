@@ -202,6 +202,8 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 .mist-page { max-width: var(--mist-page-max); margin: 0 auto; }
 .mist-page > :is(.mist-grid, .mist-card) + :is(.mist-grid, .mist-card) { margin-block-start: var(--mist-gap); }
 .mist-page :where(.mist-banner) + :where(.mist-stats, .mist-grid, .mist-card, .mist-section, .mist-toolbar, .mist-banner) { margin-top: var(--mist-gap); }
+.mist-page > :where(.mist-banner, .mist-card) + :where(.mist-tabs, .mist-pipeline, .mist-wizard, .mist-domains),
+.mist-page :where(:not(.mist-grid, .mist-col, .mist-row, .mist-card)) > :where(.mist-banner, .mist-card) + :where(.mist-tabs, .mist-pipeline, .mist-wizard, .mist-domains) { margin-top: var(--mist-gap); }
 .mist-page[data-width="narrow"] { max-width: 880px; }
 .mist-page[data-width="wide"] { max-width: 1480px; }
 @keyframes mist-enter { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }

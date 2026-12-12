@@ -198,7 +198,7 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
     const handover = open.length ? `在手业务 ${open.length} 单（${open.map(p => p.code).join('、')}）不受影响，将继续执行；如需转给其他供应商，打开该采购单使用“转给其他供应商”（仅限已批准、尚未收货的合同；已有收货的按实收结算后，剩余数量另行询价建单）。` : '当前没有在手业务。';
     return next === 'active'
       ? { title: `恢复与 ${s.name} 的合作`, submitLabel: '恢复合作', initialValues: { reason: '' }, fields: [{ key: 'reason', label: '恢复原因', type: 'textarea', required: true, hint: '例如整改复核通过' }], submit: v => run({ type: 'market.supplier.status', payload: { id: s.id, status: 'active', reason: String(v.reason ?? '') } }) }
-      : { title: `${next === 'paused' ? '暂停' : '停用'}供应商 ${s.name}`, submitLabel: next === 'paused' ? '暂停合作' : '停用', description: `生效后不能再为该供应商新建采购单或建档引用。${handover}`,
+      : { title: `${next === 'paused' ? '暂停' : '停用'}供应商 ${s.name}`, submitLabel: next === 'paused' ? '暂停合作' : '停用', submitVariant: next === 'blocked' ? 'danger' : undefined, description: `生效后不能再为该供应商新建采购单或建档引用。${handover}`,
           initialValues: { reason: '', effectiveDate: day }, fields: [{ key: 'reason', label: next === 'paused' ? '暂停原因' : '停用原因', type: 'textarea', required: true }, { key: 'effectiveDate', label: '生效日', type: 'date', required: true, hint: '不能早于今天' }],
           submit: v => run({ type: 'market.supplier.status', payload: { id: s.id, status: next, reason: String(v.reason ?? ''), effectiveDate: String(v.effectiveDate ?? '') } }) };
   };
@@ -254,7 +254,7 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
       actions={<>
         {can && <BaseDataImportButton kind="supplier" disabled={unavailable} />}
         <Button icon={Download} disabled={unavailable} onClick={() => downloadModuleCsv('供应商.csv', ['编码', '名称', '类型', '地址', '工艺与能力', '月产能', '产能单位', '交付周期天', '评级', '认证', '在手单', '准交', '状态'], rows.map(s => { const p = perf.get(s.id); return [s.code, s.name, s.type, s.address, s.capabilities, s.capacity, s.capacityUnit, s.leadDays, supplierGrade(s)?.grade || '', (s.certificates || []).map(c => `${c.name}(${c.validUntil})`).join('；'), p?.open.length || 0, p?.completed.length ? `${p.onTime}/${p.completed.length}` : '', STATUS_LABEL[statusNow(s)]]; }))}>{uiText("导出")}</Button>
-        {can && <Button variant="primary" icon={Plus} disabled={locked} onClick={() => setDialog(profileSpec())}>{uiText("新增供应商")}</Button>}
+        {can && <Button variant="primary" icon={Plus} disabled={locked} data-ai-guide="suppliers.create" data-ai-guide-label={uiText("新增供应商")} onClick={() => setDialog(profileSpec())}>{uiText("新增供应商")}</Button>}
       </>} />
     {!can && <div className="mist-section"><Banner variant="status" tone="neutral" title={uiText("只读查看")}>{uiText("你的账号没有供应商写权限，可以查看档案、认证与交付表现。")}</Banner></div>}
     {error && <FailureNotice title={"供应商数据未加载"} detail={error} retry={() => void refresh()} />}
@@ -265,7 +265,7 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
       { value: 'blocked', label: '已停用', count: statusCount('blocked'), color: 'var(--mist-bad)' },
     ]} />}
     <Toolbar>
-      <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索名称、编码、工艺、地址或联系人")} />
+      <span data-ai-guide="suppliers.search" data-ai-guide-label={uiText("搜索供应商")} style={{ display: 'inline-flex', minWidth: 0, maxWidth: '100%' }}><SearchField value={query} onChange={setQuery} placeholder={uiText("搜索名称、编码、工艺、地址或联系人")} /></span>
       <Dropdown label={uiText("评级")} value={gradeFilter} onChange={setGradeFilter} options={[{ value: 'all', label: '全部' }, ...SUPPLIER_GRADES.map(g => ({ value: g, label: g })), { value: 'none', label: '未评级' }]} />
       <Dropdown label={uiText("国家地区")} value={countryFilter} onChange={setCountryFilter} options={[{ value: 'all', label: '全部' }, ...[...new Set(all.map(x => x.country).filter(Boolean))].sort().map(c => ({ value: c, label: c }))]} />
       <Dropdown label={uiText("类型")} value={typeFilter} onChange={setTypeFilter} options={[{ value: 'all', label: '全部' }, ...[...SUPPLIER_TYPES, ...legacyTypes].map(t => ({ value: t, label: `${t} · ${all.filter(s => s.type === t).length}` }))]} />
@@ -323,11 +323,11 @@ function SupplierDetail({ s, state, day, can, canAdmin, canContacts, canProcure,
     {banner && <Banner tone={banner.tone} title={uiText(banner.title)}>{banner.text}</Banner>}
     <ActionBar busy={locked} actions={[
       { label: '编辑档案', icon: Pencil, onClick: onEdit, reason: writeReason },
-      { label: '评级', icon: Award, onClick: onRate, reason: adminReason },
+      { label: '评级', icon: Award, onClick: onRate, reason: adminReason, guideKey: 'suppliers.rate', guideLabel: '评级' },
       { label: '登记认证', icon: FileBadge, onClick: () => onCert(), reason: writeReason },
-      { label: '询价比价', icon: Scale, onClick: onRfq, hidden: service, reason: !canProcure ? '需要采购写权限' : now !== 'active' ? '供应商当前不可合作，不能邀请报价' : false },
+      { label: '询价比价', icon: Scale, onClick: onRfq, hidden: service, reason: !canProcure ? '需要采购写权限' : now !== 'active' ? '供应商当前不可合作，不能邀请报价' : false, guideKey: 'suppliers.rfq', guideLabel: '询价比价' },
       { label: '暂停合作', icon: Pause, onClick: () => onStatus('paused'), reason: adminReason, hidden: s.status !== 'active' },
-      { label: '停用', icon: Ban, onClick: () => onStatus('blocked'), reason: adminReason, hidden: s.status === 'blocked' },
+      { label: '停用', icon: Ban, danger: true, onClick: () => onStatus('blocked'), reason: adminReason, hidden: s.status === 'blocked' },
       { label: now === 'active' ? '取消计划' : '恢复合作', icon: Play, onClick: () => onStatus('active'), primary: true, reason: adminReason, hidden: s.status === 'active' },
     ]} />
     <Facts items={[
@@ -345,14 +345,14 @@ function SupplierDetail({ s, state, day, can, canAdmin, canContacts, canProcure,
       {(s.bankAccounts || []).some(a => a.state === 'active') ? <div className="mist-col" style={{ gap: 0 }} role="list" aria-label={ui`${s.name} 收款账户`} data-supplier-bank>{(s.bankAccounts || []).filter(a => a.state === 'active').map(a => <div key={a.id} role="listitem" className="mist-col mist-quote-line" style={{ gap: 4, padding: '10px 0' }}>
         <div className="mist-row" style={{ gap: 8 }}><strong>{a.accountName}</strong><span className="mist-spacer" /><Pill tone="neutral">{a.currency}</Pill>{Date.parse(day) - Date.parse(businessDay(a.addedAt)) < PAYEE_RECENT_DAYS * 86400000 && <Pill tone="warn">{uiText('近期变更')}</Pill>}</div>
         <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><small className="mist-muted">{a.bankName} · <Mono>{a.accountNo}</Mono>{a.swift ? <> · SWIFT <Mono>{a.swift}</Mono></> : null}{uiText(' · ')}{a.addedBy} {businessDay(a.addedAt)}</small><span className="mist-spacer" />
-          {canBank && <><Button variant="quiet" disabled={locked} onClick={() => onBank(a.currency)}>{uiText('变更')}</Button><Button variant="quiet" disabled={locked} onClick={() => onBankDisable(a)}>{uiText('停用')}</Button></>}</div>
+          {canBank && <><Button variant="quiet" disabled={locked} onClick={() => onBank(a.currency)}>{uiText('变更')}</Button><Button variant="danger" disabled={locked} onClick={() => onBankDisable(a)}>{uiText('停用')}</Button></>}</div>
       </div>)}</div> : <span className="mist-muted">{uiText("未登记收款账户")}</span>}
     </DetailBlock>
     <DetailBlock title={ui`认证 · ${certs.length}`} aside={can ? <Button variant="quiet" icon={Plus} disabled={locked} onClick={() => onCert()}>{uiText("登记")}</Button> : undefined}>
       {certs.length ? <div className="mist-col" style={{ gap: 0 }} role="list" aria-label={ui`${s.name} 认证`} data-supplier-certs>{[...certs].sort((a, b) => a.validUntil.localeCompare(b.validUntil)).map(c => { const st = certificateState(c, day); return <div key={c.id} role="listitem" className="mist-col mist-quote-line" style={{ gap: 4, padding: '10px 0' }}>
         <div className="mist-row" style={{ gap: 8 }}><strong>{c.name}</strong><span className="mist-spacer" /><Pill tone={st.tone}>{uiText(st.label)}</Pill></div>
         <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><small className="mist-muted">{[c.number && <Mono key="n">{c.number}</Mono>, c.issuer].filter(Boolean).reduce<React.ReactNode[]>((acc, x, i) => i ? [...acc, ' · ', x] : [x], [])}{!c.number && !c.issuer && '未填证书编号'}{uiText(" · 至 ")}{c.validUntil}</small><span className="mist-spacer" />
-          {can && <><Button variant="quiet" disabled={locked} onClick={() => onCert(c)}>{uiText("更新")}</Button><Button variant="quiet" disabled={locked} onClick={() => onDeleteCert(c)}>{uiText("删除")}</Button></>}</div>
+          {can && <><Button variant="quiet" disabled={locked} onClick={() => onCert(c)}>{uiText("更新")}</Button><Button variant="danger" disabled={locked} onClick={() => onDeleteCert(c)}>{uiText("删除")}</Button></>}</div>
         <SupplierCertificateFiles ids={c.fileIds||[]} files={state.files}/>
       </div>; })}</div> : <span className="mist-muted">{uiText("未登记认证")}</span>}
     </DetailBlock>
@@ -379,7 +379,7 @@ function SupplierDetail({ s, state, day, can, canAdmin, canContacts, canProcure,
         {!!rfqs.length && <DetailBlock title={uiText('询价历史')}>{rfqs.map(r => <div key={r.id} className="mist-row"><TextLink onClick={() => onOpen('procurement', r.id)}>{r.code}</TextLink><span className="mist-note">{r.description}</span><span className="mist-spacer" /><Pill tone={r.award?.supplierId === s.id ? 'ok' : 'neutral'}>{uiText(r.award?.supplierId === s.id ? '中标' : RFQ_STATE_LABEL[r.state])}</Pill></div>)}</DetailBlock>}</>; })()}
     <DetailBlock title={ui`联系人 · ${s.contacts.length}`} aside={canContacts ? <Button variant="quiet" icon={UserPlus} disabled={locked} onClick={() => onContact()}>{uiText("添加")}</Button> : undefined}>
       {s.contacts.length ? <div className="mist-col" style={{ gap: 0 }}>{s.contacts.map(c => <div key={c.id} className="mist-row mist-quote-line" style={{ gap: 8, padding: '8px 0' }}>
-        <span style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>{c.name}{uiText(c.role ? ' · ' + c.role : '')}<small className="mist-cell-sub">{[c.phone, c.email].filter(Boolean).join(' · ') || '未填联系方式'}</small></span>{c.primary && <Pill>{uiText("主联系人")}</Pill>}{canContacts && <Button variant="quiet" disabled={locked} onClick={() => onContact(c)}>{uiText("编辑")}</Button>}{canContacts && <Button variant="quiet" disabled={locked} onClick={() => onContactDelete(c)}>{uiText("删除")}</Button>}
+        <span style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>{c.name}{uiText(c.role ? ' · ' + c.role : '')}<small className="mist-cell-sub">{[c.phone, c.email].filter(Boolean).join(' · ') || '未填联系方式'}</small></span>{c.primary && <Pill>{uiText("主联系人")}</Pill>}{canContacts && <Button variant="quiet" disabled={locked} onClick={() => onContact(c)}>{uiText("编辑")}</Button>}{canContacts && <Button variant="danger" disabled={locked} onClick={() => onContactDelete(c)}>{uiText("删除")}</Button>}
       </div>)}</div> : <span className="mist-muted">{uiText("未登记联系人。")}</span>}
     </DetailBlock>
     <SupplierMail s={s} state={state} />

@@ -310,7 +310,7 @@ describe('In-place AI spotlight guide protocol', () => {
 
   it('rejects invalid or oversized pageTargets and pageContext payloads, filters meta targets, and injects active + statusSummary into facts', async () => {
     const f = fixture();
-    const oversized = Array.from({ length: 41 }, (_, i) => ({ key: `k.${i}`, label: `项 ${i}` }));
+    const oversized = Array.from({ length: 65 }, (_, i) => ({ key: `k.${i}`, label: `项 ${i}` }));
     for (const badBody of [
       { message: '引导', pageTargets: oversized },
       { message: '引导', pageTargets: [{ key: 'invalid key!', label: '按钮' }] },
@@ -326,16 +326,24 @@ describe('In-place AI spotlight guide protocol', () => {
     }
     expect(f.complete).not.toHaveBeenCalled();
 
+    // 允许 64 个 pageTargets，且过滤 nav.assistant / nav.manual，保留合法 nav.customs
+    const sixtyFourTargets = [
+      { key: 'orders.tab.fabric', label: '面料订单', kind: 'tab', active: true },
+      { key: 'orders.create', label: '新建订单', kind: 'button' },
+      { key: 'nav.customs', label: '外贸报关', kind: 'button' },
+      { key: 'nav.assistant', label: '问小竹', kind: 'button' },
+      { key: 'nav.manual', label: '使用手册', kind: 'button' },
+      { key: 'home.manual', label: '使用手册', kind: 'link' },
+      { key: 'home.ask', label: '问小竹', kind: 'button' },
+      ...Array.from({ length: 57 }, (_, i) => ({ key: `extra.item-${i}`, label: `项 ${i}`, kind: 'button' })),
+    ];
+    expect(sixtyFourTargets).toHaveLength(64);
+
     await runMistAssistant({
       ...f,
       body: {
-        message: '这张单下一步做什么',
-        pageTargets: [
-          { key: 'orders.tab.fabric', label: '面料订单', kind: 'tab', active: true },
-          { key: 'orders.create', label: '新建订单', kind: 'button' },
-          { key: 'home.manual', label: '使用手册', kind: 'link' },
-          { key: 'home.ask', label: '问小竹', kind: 'button' },
-        ],
+        message: '这张单下一步怎么去报关',
+        pageTargets: sixtyFourTargets,
         pageContext: {
           view: 'orders/detail',
           pageLabel: '订单详情',
@@ -348,6 +356,8 @@ describe('In-place AI spotlight guide protocol', () => {
     const sent = f.complete.mock.calls[0][0];
     expect(sent.systemPrompt).toContain('currentPageContext');
     expect(sent.systemPrompt).toContain('严禁引导用户去点击「使用手册」');
+    expect(sent.systemPrompt).toContain('跨模块导航规则');
+    expect(sent.systemPrompt).toContain('nav.<view>');
     const facts = JSON.parse(sent.messages[0].content.split('\n').slice(1).join('\n'));
     expect(facts.currentPage).toBe('订单详情');
     expect(facts.currentPageContext).toEqual({
@@ -357,9 +367,11 @@ describe('In-place AI spotlight guide protocol', () => {
       roleLabel: '跟单业务员',
       statusSummary: '草稿待补 PO 提审',
     });
-    expect(facts.currentPageTargets).toEqual([
+    expect(facts.currentPageTargets.slice(0, 3)).toEqual([
       { key: 'orders.tab.fabric', label: '面料订单', kind: 'tab', active: true },
       { key: 'orders.create', label: '新建订单', kind: 'button' },
+      { key: 'nav.customs', label: '外贸报关', kind: 'button' },
     ]);
+    expect(facts.currentPageTargets.some((t: { key: string }) => ['nav.assistant', 'nav.manual', 'home.manual', 'home.ask'].includes(t.key))).toBe(false);
   });
 });

@@ -39,7 +39,7 @@ it('makes the original pending request recovery reachable without another restor
  await open();fill('继续开发');store.current.pending={kind:'command',requestId:'pending',command:{type:'development.reopen',payload:{devId:'dev'}}};store.current.recover=vi.fn(async()=>({result:{devId:'dev'},revision:8}));render();const dialog=getByRole(document.body,'dialog',{name:'恢复开发案',exact:true});await act(async()=>getByRole(dialog,'button',{name:'核对原操作结果',exact:true}).click());expect(store.current.recover).toHaveBeenCalledTimes(1);expect(store.current.run).not.toHaveBeenCalled();expect(go).not.toHaveBeenCalled();
 });
 it('does not grant restoration from a display status or to a read-only role',async()=>{
- store.write=false;render();await act(async()=>getByRole(host,'button',{name:'更多',exact:true}).click());expect(queryByRole(document.body,'button',{name:'恢复开发案',exact:true})).toBeNull();expect(store.current.run).not.toHaveBeenCalled();
+ store.write=false;render();expect(queryByRole(host,'button',{name:'更多',exact:true})).toBeNull();expect(queryByRole(document.body,'button',{name:'恢复开发案',exact:true})).toBeNull();expect(store.current.run).not.toHaveBeenCalled();
 });
 it('does not treat archived text without an explicit close record as reopen authority',async()=>{
  delete store.current.state.devs[0].closure;render();await act(async()=>getByRole(host,'button',{name:'更多',exact:true}).click());expect(queryByRole(document.body,'button',{name:'恢复开发案',exact:true})).toBeNull();

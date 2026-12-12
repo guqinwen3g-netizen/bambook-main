@@ -107,6 +107,23 @@ export function MistSidebarPresentation({ sections, activeId, onNavigate, collap
     window.addEventListener('keydown', h);
     return () => window.removeEventListener('keydown', h);
   }, [open]);
+  // 跨模块 AI 引导高亮 nav.<id> 前自动展开所属折叠分组，移动端同步打开侧栏抽屉。
+  React.useEffect(() => {
+    const onReveal = (event: Event) => {
+      const target = (event as CustomEvent<{ target?: unknown }>).detail?.target;
+      if (typeof target !== 'string' || !target.startsWith('nav.')) return;
+      const navId = target.slice(4);
+      if (!navId || navId === 'assistant' || navId === 'manual') return;
+      const owner = sections.find(section => section.items.some(item => item.id === navId));
+      if (!owner) return;
+      setClosed(current => (current[owner.id] ? { ...current, [owner.id]: false } : current));
+      if (typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 760px)').matches) {
+        menu?.setOpen(true);
+      }
+    };
+    window.addEventListener('mist:ai-guide-reveal', onReveal);
+    return () => window.removeEventListener('mist:ai-guide-reveal', onReveal);
+  }, [sections, menu]);
   return (
     <aside className="mist-side" id="mist-side" data-menu-open={open || undefined}>
       <div className="mist-brand" {...(collapsed ? { role: 'button', tabIndex: 0, 'aria-label': '展开导航', onClick: onToggleCollapsed, onKeyDown: (e: React.KeyboardEvent) => { if (e.key === 'Enter') onToggleCollapsed(); } } : {})}>
@@ -124,11 +141,23 @@ export function MistSidebarPresentation({ sections, activeId, onNavigate, collap
           <div key={s.id} className="mist-nav-group" data-closed={closed[s.id] || undefined}>
             <button type="button" className="mist-nav-head" aria-expanded={!closed[s.id]} onClick={() => setClosed(c => ({ ...c, [s.id]: !c[s.id] }))}>{uiText(s.label)}<Icon icon={ChevronDown} size="xs" /></button>
             <div className="mist-nav-items"><div>
-              {s.items.map(it => (
-                <button key={it.id} type="button" className="mist-nav-item" aria-current={it.id === activeId ? 'page' : undefined} title={uiText(it.label)} onClick={() => { close(); onNavigate(it.id); }}>
-                  <Icon icon={it.icon} /><span>{uiText(it.label)}</span>{it.count ? <span className="mist-nav-count">{it.count}</span> : null}
-                </button>
-              ))}
+              {s.items.map(it => {
+                const guideAllowed = it.id !== 'assistant' && it.id !== 'manual';
+                return (
+                  <button
+                    key={it.id}
+                    type="button"
+                    className="mist-nav-item"
+                    aria-current={it.id === activeId ? 'page' : undefined}
+                    title={uiText(it.label)}
+                    data-ai-guide={guideAllowed ? `nav.${it.id}` : undefined}
+                    data-ai-guide-label={guideAllowed ? uiText(it.label) : undefined}
+                    onClick={() => { close(); onNavigate(it.id); }}
+                  >
+                    <Icon icon={it.icon} /><span>{uiText(it.label)}</span>{it.count ? <span className="mist-nav-count">{it.count}</span> : null}
+                  </button>
+                );
+              })}
             </div></div>
           </div>
         ))}

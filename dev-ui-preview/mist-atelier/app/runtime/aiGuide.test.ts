@@ -8,6 +8,7 @@ import {
   MAX_GUIDE_TARGETS,
   buildLocalPageGuideSteps,
   isDisallowedGuideTarget,
+  normalizeGuideView,
   scanVisibleGuideTargets,
   useAiGuide,
   type GuideTargetDescriptor,
@@ -155,11 +156,12 @@ describe('scanVisibleGuideTargets', () => {
     ]);
   });
 
-  it('caps scanned targets at MAX_GUIDE_TARGETS (40)', () => {
+  it('caps scanned targets at MAX_GUIDE_TARGETS (64)', () => {
     const root = document.createElement('div');
     root.className = 'mist-root';
     document.body.append(root);
-    for (let i = 0; i < 55; i++) {
+    expect(MAX_GUIDE_TARGETS).toBe(64);
+    for (let i = 0; i < 75; i++) {
       const btn = document.createElement('button');
       btn.dataset.aiGuide = `item.btn-${i}`;
       btn.textContent = `按钮 ${i}`;
@@ -168,6 +170,71 @@ describe('scanVisibleGuideTargets', () => {
     }
     const targets = scanVisibleGuideTargets(root);
     expect(targets).toHaveLength(MAX_GUIDE_TARGETS);
+  });
+
+  it('prioritizes modal and .mist-canvas business anchors ahead of .mist-side nav.* even though sidebar precedes canvas in DOM', () => {
+    const root = document.createElement('div');
+    root.className = 'mist-root';
+    document.body.append(root);
+
+    // 侧栏在 DOM 中排在 .mist-canvas 之前
+    const side = document.createElement('aside');
+    side.className = 'mist-side';
+    const navOrders = document.createElement('button');
+    navOrders.dataset.aiGuide = 'nav.orders';
+    navOrders.setAttribute('aria-current', 'page');
+    navOrders.textContent = '订单管理';
+    setBox(navOrders, 180, 38);
+
+    const closedGroup = document.createElement('div');
+    closedGroup.className = 'mist-nav-group';
+    closedGroup.dataset.closed = 'true';
+    const navCustoms = document.createElement('button');
+    navCustoms.dataset.aiGuide = 'nav.customs';
+    navCustoms.textContent = '外贸报关';
+    setBox(navCustoms, 180, 38);
+    closedGroup.append(navCustoms);
+
+    const navAssistant = document.createElement('button');
+    navAssistant.dataset.aiGuide = 'nav.assistant';
+    navAssistant.textContent = '问小竹';
+    setBox(navAssistant, 180, 38);
+
+    const navManual = document.createElement('button');
+    navManual.dataset.aiGuide = 'nav.manual';
+    navManual.textContent = '使用手册';
+    setBox(navManual, 180, 38);
+
+    side.append(navOrders, closedGroup, navAssistant, navManual);
+
+    const canvas = document.createElement('main');
+    canvas.className = 'mist-canvas';
+    const pageCreate = document.createElement('button');
+    pageCreate.dataset.aiGuide = 'orders.create';
+    pageCreate.textContent = '新建订单';
+    setBox(pageCreate, 120, 38);
+    canvas.append(pageCreate);
+
+    const modal = document.createElement('div');
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    const modalBtn = document.createElement('button');
+    modalBtn.dataset.aiGuide = 'order-source.manual';
+    modalBtn.textContent = '手工新建订单';
+    setBox(modalBtn, 160, 44);
+    modal.append(modalBtn);
+
+    root.append(side, canvas, modal);
+
+    const targets = scanVisibleGuideTargets(root);
+    expect(targets.map(t => t.key)).toEqual([
+      'order-source.manual',
+      'orders.create',
+      'nav.orders',
+      'nav.customs',
+    ]);
+    expect(targets.find(t => t.key === 'nav.orders')?.active).toBe(true);
+    expect(targets.some(t => t.key === 'nav.assistant' || t.key === 'nav.manual')).toBe(false);
   });
 });
 
@@ -260,10 +327,44 @@ describe('buildLocalPageGuideSteps', () => {
     const steps = buildLocalPageGuideSteps('custom-view', [
       { key: 'custom.manual', label: '帮助手册', kind: 'link' },
       { key: 'custom.ask', label: '问小竹', kind: 'button' },
+      { key: 'nav.orders', label: '订单管理', kind: 'button' },
+      { key: 'nav.customs', label: '外贸报关', kind: 'button' },
       { key: 'custom.export', label: '导出报表', kind: 'button' },
       { key: 'custom.filter', label: '按月筛选', kind: 'input' },
     ]);
     expect(steps.map(s => s.target)).toEqual(['custom.export', 'custom.filter']);
+  });
+
+  it('covers all 8 new module presets and view normalizations while strictly excluding nav.* from local page guides', () => {
+    expect(normalizeGuideView('suppliers')).toBe('suppliers');
+    expect(normalizeGuideView('inventory')).toBe('inventory');
+    expect(normalizeGuideView('samples')).toBe('samples');
+    expect(normalizeGuideView('emails')).toBe('emails');
+    expect(normalizeGuideView('settings')).toBe('company-settings');
+    expect(normalizeGuideView('company-settings')).toBe('company-settings');
+    expect(normalizeGuideView('hr')).toBe('hr');
+    expect(normalizeGuideView('bom')).toBe('bom');
+    expect(normalizeGuideView('reports')).toBe('reports');
+
+    const cases: Array<[string, string[], string[]]> = [
+      ['approvals', ['nav.orders', 'approvals.tab.mine', 'approvals.tab.standby', 'approvals.agent-batch', 'approvals.signature', 'approvals.approve'], ['approvals.agent-batch', 'approvals.signature', 'approvals.approve', 'approvals.tab.mine', 'approvals.tab.standby']],
+      ['quotations', ['nav.orders', 'quotations.search', 'quotations.create', 'quotations.submit-approval', 'quotations.convert', 'quotation-editor.next'], ['quotation-editor.next', 'quotations.create', 'quotations.submit-approval', 'quotations.convert', 'quotations.search']],
+      ['crm', ['nav.orders', 'crm.tab.opportunities', 'crm.search', 'crm.create', 'crm.detail.new-quote'], ['crm.create', 'crm.detail.new-quote', 'crm.search', 'crm.tab.opportunities']],
+      ['suppliers', ['nav.orders', 'suppliers.search', 'suppliers.rate', 'suppliers.rfq', 'suppliers.create'], ['suppliers.create', 'suppliers.rfq', 'suppliers.rate', 'suppliers.search']],
+      ['customs', ['nav.orders', 'customs.tab.lc', 'customs.tab.rebate', 'customs.create', 'customs.items-generate', 'customs.rebate-file', 'customs.lc-create'], ['customs.create', 'customs.items-generate', 'customs.rebate-file', 'customs.lc-create', 'customs.tab.rebate', 'customs.tab.lc']],
+      ['inventory', ['nav.orders', 'inventory.search', 'inventory.count', 'inventory.transfer', 'inventory.issue', 'inventory.receive-other'], ['inventory.receive-other', 'inventory.issue', 'inventory.transfer', 'inventory.count', 'inventory.search']],
+      ['samples', ['nav.orders', 'samples.tab.requests', 'samples.search', 'samples.sync', 'samples.create'], ['samples.create', 'samples.sync', 'samples.search', 'samples.tab.requests']],
+      ['emails', ['nav.orders', 'emails.search', 'emails.accounts', 'emails.sync', 'emails.compose'], ['emails.compose', 'emails.sync', 'emails.accounts', 'emails.search']],
+      ['company-settings', ['nav.orders', 'admin.section.seals', 'admin.seals-register', 'admin.create-account'], ['admin.create-account', 'admin.seals-register', 'admin.section.seals']],
+      ['hr', ['nav.orders', 'hr.tab.people', 'hr.create-team', 'hr.create-dept'], ['hr.create-dept', 'hr.create-team', 'hr.tab.people']],
+    ];
+
+    for (const [view, keys, expected] of cases) {
+      const steps = buildLocalPageGuideSteps(view, sampleTargets(keys));
+      expect(steps.map(s => s.target)).toEqual(expected);
+      expect(steps.every(s => !s.target.startsWith('nav.'))).toBe(true);
+      expect(steps.every(s => s.title.length <= 14 && s.tip.length <= 36)).toBe(true);
+    }
   });
 });
 
@@ -444,5 +545,84 @@ describe('AiGuideProvider cross-page continuity and scope isolation', () => {
     expect(api!.activeGuide?.activeIndex).toBe(1);
     expect(container.querySelector<HTMLElement>('.mist-guide-spotlight')?.dataset.aiGuideSpotlight).toBe('order-create.customer');
     expect(container.querySelector('.mist-guide-banner')?.textContent).toContain('已进入「新建订单」· 继续引导');
+  });
+
+  it('continues smoothly into target module business steps after clicking a sidebar nav.* step', async () => {
+    vi.useFakeTimers();
+    let api: ReturnType<typeof useAiGuide> | null = null;
+
+    function Harness() {
+      const [view, setView] = React.useState('cockpit');
+      const [lazyReady, setLazyReady] = React.useState(false);
+      const navRef = React.useRef<HTMLButtonElement>(null);
+      const customsRef = React.useRef<HTMLButtonElement>(null);
+
+      function Inner() {
+        api = useAiGuide();
+        React.useLayoutEffect(() => {
+          if (navRef.current) setBox(navRef.current, 180, 38, 12, 160);
+          if (customsRef.current) setBox(customsRef.current, 140, 38, 260, 120);
+        }, [view, lazyReady]);
+        return React.createElement(
+          'div',
+          { className: 'mist-app' },
+          React.createElement(
+            'aside',
+            { className: 'mist-side' },
+            React.createElement(
+              'button',
+              {
+                ref: navRef,
+                type: 'button',
+                'data-ai-guide': 'nav.customs',
+                'data-ai-guide-label': '外贸报关',
+                onClick: () => {
+                  setView('customs');
+                  window.setTimeout(() => setLazyReady(true), 300);
+                },
+              },
+              '外贸报关',
+            ),
+          ),
+          React.createElement(
+            'main',
+            { className: 'mist-canvas' },
+            view === 'customs' && lazyReady
+              ? React.createElement(
+                  'button',
+                  { ref: customsRef, type: 'button', 'data-ai-guide': 'customs.create', 'data-ai-guide-label': '新建报关草稿' },
+                  '新建报关草稿',
+                )
+              : React.createElement('div', null, view === 'customs' ? '加载中…' : '我的工作'),
+          ),
+        );
+      }
+
+      return React.createElement(
+        MistRoot,
+        null,
+        React.createElement(AiGuideProvider, { scopeKey: 'ws-1:u-1', currentView: view }, React.createElement(Inner)),
+      );
+    }
+
+    const container = render(React.createElement(Harness));
+
+    act(() => {
+      api!.startGuide([{ target: 'nav.customs', title: '前往外贸报关', tip: '点击左侧菜单进入报关页。' }]);
+    });
+    expect(container.querySelector<HTMLElement>('.mist-guide-spotlight')?.dataset.aiGuideSpotlight).toBe('nav.customs');
+
+    // 点击侧栏 nav.customs 切页，期间经过 220ms 仍不误关，300ms 目标页挂载后自动续接 customs.create
+    const navBtn = container.querySelector<HTMLButtonElement>('[data-ai-guide="nav.customs"]')!;
+    act(() => navBtn.click());
+    act(() => {
+      vi.advanceTimersByTime(320);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(api!.activeGuide?.steps[0].target).toBe('customs.create');
+    expect(container.querySelector<HTMLElement>('.mist-guide-spotlight')?.dataset.aiGuideSpotlight).toBe('customs.create');
+    expect(container.querySelector('.mist-guide-banner')?.textContent).toContain('已进入「外贸报关」· 继续引导');
   });
 });

@@ -554,4 +554,21 @@ describe('管理后台 · 审批资格', () => {
     expect((document.querySelector('button[aria-label="调整面料采购合同审批人"]') as HTMLButtonElement).disabled).toBe(true);
     expect((document.querySelector('button[aria-label="调整面料订单审批人"]') as HTMLButtonElement).disabled).toBe(false);
   });
+  it('exposes HR AI guide anchors and danger confirmation for retiring departments', async () => {
+    bridge.perms = ['hr:read', 'hr:write'];
+    bridge.routes['GET /api/hr/personnel'] = () => ({ ok: true, departments: [{ id: 'root', name: '公司', parentId: null }, { id: 'd1', name: '面料业务部', parentId: 'root', businessAttributes: ['fabric_business'] }], personnel: [], jobs: [], positionNames: {} });
+    bridge.routes['GET /api/hr/teams'] = () => ({ ok: true, teams: [] });
+    bridge.routes['GET /api/hr/employees'] = () => ({ ok: true, employees: [] });
+    await render(HrOrganizationPage, 'hr');
+    expect(document.querySelector('[data-ai-guide="hr.tab.people"]')).toBeTruthy();
+    expect(document.querySelector('[data-ai-guide="hr.create-dept"]')).toBeTruthy();
+    const row = [...document.querySelectorAll<HTMLElement>('[role="row"]')].find(el => el.textContent?.includes('面料业务部'))!;
+    await act(async () => row.click());
+    expect(document.querySelector('[data-ai-guide="hr.create-team"]')).toBeTruthy();
+    const retireBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === '裁撤部门')!;
+    expect(retireBtn.getAttribute('data-variant')).toBe('danger');
+    await act(async () => retireBtn.click());
+    const confirmBtn = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(b => b.textContent?.trim() === '确认')!;
+    expect(confirmBtn.getAttribute('data-variant')).toBe('danger');
+  });
 });

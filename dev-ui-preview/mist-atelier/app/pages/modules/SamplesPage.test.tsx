@@ -480,3 +480,26 @@ it('shows branch actual sizes as quick chips with default qty 1 and validates st
  await act(async()=>getByRole(host,'button',{name:'登记样品',exact:true}).click());
  expect(store.run).toHaveBeenCalledWith({type:'fulfillment.samples.create',payload:expect.objectContaining({quantity:2,role:'shipping',shipmentId:'sz-ship',sizeQuantities:[{size:'S',quantity:1},{size:'M',quantity:1}]})});
 });
+it('exposes Wave 11 samples AI guide anchors, danger actions, and wraps multi-sample buttons in mist-row',async()=>{
+ const st=store.state!;
+ st.fulfillment.samples.push(
+  {id:'s-w11-a',code:'SP-W11-1',name:'测试面料样',category:'面料',form:'手掌样',unit:'份',quantity:2,available:2,size:'',color:'米白',location:'A架',note:'',fileIds:[],createdAt:'2026-10-10T00:00:00Z',source:{kind:'version',devId:'d',versionId:'v'}},
+  {id:'s-w11-b',code:'SP-W11-2',name:'测试面料样',category:'面料',form:'色卡',unit:'份',quantity:1,available:1,size:'',color:'藏青',location:'A架',note:'',fileIds:[],createdAt:'2026-10-10T00:00:00Z',source:{kind:'version',devId:'d',versionId:'v'}},
+ );
+ render('s-w11-a');
+ expect(host.querySelector('[data-ai-guide="samples.create"]')).toBeTruthy();
+ expect(host.querySelector('[data-ai-guide="samples.sync"]')).toBeTruthy();
+ expect(host.querySelector('[data-ai-guide="samples.search"]')).toBeTruthy();
+ expect(host.querySelector('[data-ai-guide="samples.tab.requests"]')).toBeTruthy();
+ const formGroup=host.querySelector('[data-sample-form="s-w11-a"]') as HTMLElement;
+ expect(getByRole(formGroup,'button',{name:'报废',exact:true}).getAttribute('data-variant')).toBe('danger');
+ const deleteBtn=getByRole(formGroup,'button',{name:'删除',exact:true});
+ expect(deleteBtn.getAttribute('data-variant')).toBe('danger');
+ const qcBtn=getByRole(formGroup,'button',{name:'查看 / 发起本样品QC',exact:true});
+ const editBtn=getByRole(formGroup,'button',{name:'编辑资料',exact:true});
+ expect(qcBtn.closest('.mist-row')).toBeTruthy();
+ expect(editBtn.closest('.mist-row')).toBe(qcBtn.closest('.mist-row'));
+ await act(async()=>deleteBtn.click());
+ const dialog=getByRole(document.body,'dialog');
+ expect(getByRole(dialog,'button',{name:'确认删除',exact:true}).getAttribute('data-variant')).toBe('danger');
+});

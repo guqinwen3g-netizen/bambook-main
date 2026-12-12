@@ -1,12 +1,13 @@
 import React from 'react';
 import {
   AiGuideOverlay,
+  findTopmostModal,
   isGuideElementVisible,
   type AiGuideStep,
 } from '../../../../components/mist/AiGuideOverlay';
 import { ui, uiText } from '../../../../services/interfaceLanguage';
 
-export const MAX_GUIDE_TARGETS = 40;
+export const MAX_GUIDE_TARGETS = 64;
 export const MAX_GUIDE_STEPS = 6;
 export const GUIDE_TARGET_KEY_RE = /^[a-z0-9][a-z0-9._-]{0,79}$/i;
 export const DISALLOWED_GUIDE_TARGET_RE = /(?:^|\.)(?:manual|empty-manual|ask|assistant|help)(?:$|\.)/i;
@@ -77,6 +78,7 @@ function readActiveState(el: HTMLElement): boolean {
   return (
     el.getAttribute('aria-selected') === 'true'
     || el.getAttribute('aria-pressed') === 'true'
+    || el.getAttribute('aria-current') === 'page'
     || el.getAttribute('data-active') === 'true'
   );
 }
@@ -97,45 +99,93 @@ function readDisabledState(el: HTMLElement): { disabled?: boolean; disabledReaso
   return reason ? { disabled: true, disabledReason: reason } : { disabled: true };
 }
 
+function isSidebarNavTargetEligible(node: HTMLElement, root: HTMLElement | Document): boolean {
+  const candidate: HTMLElement | null = node;
+  if (isGuideElementVisible(candidate, root)) return true;
+  if (!node.isConnected || node.closest('[hidden], [inert]')) return false;
+  const side = node.closest<HTMLElement>('.mist-side');
+  if (!side || side.hasAttribute('data-menu-open') || side.closest('[hidden], [inert]')) return false;
+  if (window.getComputedStyle(side).display !== 'none') return false;
+  for (let cur: HTMLElement | null = node; cur && cur !== side; cur = cur.parentElement) {
+    const style = window.getComputedStyle(cur);
+    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+  }
+  return true;
+}
+
 /**
  * 扫描当前可见的 [data-ai-guide] 业务控件元素（默认在 .mist-root 内）。
- * 仅返回宽高 > 0、未隐藏且非元入口（排除 *.manual / *.ask 等）的真实 DOM，天然继承页面权限裁剪，上限 40 项。
+ * 优先扫描顶层 Modal 与主画布 .mist-canvas 页面业务锚点，最后追加 .mist-side 内有权限的 nav.*（含折叠分组），
+ * 严禁包含 *.manual / *.ask / *.assistant 等元入口，上限 64 项。
  */
 export function scanVisibleGuideTargets(root?: ParentNode | null): GuideTargetDescriptor[] {
   if (typeof document === 'undefined') return [];
   const scope: ParentNode = root ?? document.querySelector('.mist-root') ?? document;
   const rootEl = scope instanceof HTMLElement ? scope : null;
-  const nodes = scope.querySelectorAll<HTMLElement>('[data-ai-guide]');
+  const visibilityRoot: HTMLElement | Document = rootEl ?? document;
   const seen = new Set<string>();
   const results: GuideTargetDescriptor[] = [];
 
-  for (const node of nodes) {
-    if (results.length >= MAX_GUIDE_TARGETS) break;
-    const key = (node.dataset.aiGuide ?? '').trim();
-    if (!key || seen.has(key) || !GUIDE_TARGET_KEY_RE.test(key) || isDisallowedGuideTarget(key)) continue;
-    if (!isGuideElementVisible(node, rootEl ?? document)) continue;
+  const collect = (
+    nodes: Iterable<HTMLElement>,
+    opts: { allowCollapsedMobileSide?: boolean; skipInsideSide?: boolean; navOnly?: boolean } = {},
+  ) => {
+    for (const node of nodes) {
+      if (results.length >= MAX_GUIDE_TARGETS) break;
+      if (opts.skipInsideSide && node.closest('.mist-side')) continue;
+      const key = (node.dataset.aiGuide ?? '').trim();
+      if (!key || seen.has(key) || !GUIDE_TARGET_KEY_RE.test(key) || isDisallowedGuideTarget(key)) continue;
+      if (opts.navOnly && !key.startsWith('nav.')) continue;
+      const visible = opts.allowCollapsedMobileSide
+        ? isSidebarNavTargetEligible(node, visibilityRoot)
+        : isGuideElementVisible(node, visibilityRoot);
+      if (!visible) continue;
 
-    seen.add(key);
-    const label = collapseText(
-      node.dataset.aiGuideLabel
-        || node.getAttribute('aria-label')
-        || node.textContent
-        || node.getAttribute('title')
-        || key,
-      48,
-    ) || key;
-    const kind = inferTargetKind(node);
-    const active = readActiveState(node);
-    const disabledMeta = readDisabledState(node);
+      seen.add(key);
+      const label = collapseText(
+        node.dataset.aiGuideLabel
+          || node.getAttribute('aria-label')
+          || node.textContent
+          || node.getAttribute('title')
+          || key,
+        48,
+      ) || key;
+      const kind = inferTargetKind(node);
+      const active = readActiveState(node);
+      const disabledMeta = readDisabledState(node);
 
-    results.push({
-      key,
-      label,
-      kind,
-      ...(active ? { active: true } : {}),
-      ...disabledMeta,
+      results.push({
+        key,
+        label,
+        kind,
+        ...(active ? { active: true } : {}),
+        ...disabledMeta,
+      });
+    }
+  };
+
+  // 1. 优先扫描顶层阻塞式模态弹窗内业务控件
+  const topModal = findTopmostModal(visibilityRoot);
+  if (topModal) {
+    collect(topModal.querySelectorAll<HTMLElement>('[data-ai-guide]'), { skipInsideSide: true });
+  }
+
+  // 2. 扫描主画布 .mist-canvas 业务控件，再补充其余非侧栏区域控件（兼容无外壳的单测与浮层）
+  const canvas = scope.querySelector<HTMLElement>('.mist-canvas');
+  if (canvas) {
+    collect(canvas.querySelectorAll<HTMLElement>('[data-ai-guide]'), { skipInsideSide: true });
+  }
+  collect(scope.querySelectorAll<HTMLElement>('[data-ai-guide]'), { skipInsideSide: true });
+
+  // 3. 最后追加侧边栏 .mist-side 内有权限的 nav.* 跨模块导航锚点（含折叠分组，仍严格拦截元入口）
+  const side = scope.querySelector<HTMLElement>('.mist-side');
+  if (side) {
+    collect(side.querySelectorAll<HTMLElement>('[data-ai-guide]'), {
+      allowCollapsedMobileSide: true,
+      navOnly: true,
     });
   }
+
   return results;
 }
 
@@ -224,6 +274,69 @@ const PAGE_GUIDE_PRESETS: Readonly<Record<string, readonly LocalGuidePreset[]>> 
     { keys: ['finance.register-payment'], title: '登记供应商付款', tip: '付款申请双签通过后登记实付并生成凭证。' },
     { keys: ['finance.voucher-export'], title: '导出会计凭证', tip: '按期间汇总并导出标准凭证用于财务归档。' },
   ],
+  approvals: [
+    { keys: ['approvals.agent-batch'], title: '批量确认提议草稿', tip: '勾选多个低风险草稿提议后，点此一键批量确认生效。' },
+    { keys: ['approvals.signature'], title: '填写审批手写签字', tip: '合同或资金放行前需在此手写签字留痕。' },
+    { keys: ['approvals.approve'], title: '批准并放行单据', tip: '核对单据金额与依据无误后点此通过放行。' },
+    { keys: ['approvals.tab.mine'], title: '查看待我审批', tip: '集中处理需要当前账号签批的业务单据。', isTab: true },
+    { keys: ['approvals.tab.standby'], title: '查看下级待审', tip: '关注下级岗位待处理的审批事项与进度。', isTab: true },
+  ],
+  quotations: [
+    { keys: ['quotation-editor.next'], title: '推进报价单下一步', tip: '确认客户与报价明细后点此进入下一环节并保存。' },
+    { keys: ['quotations.create'], title: '新建对外报价单', tip: '录入客户、产品规格与单价，快速生成对外报价。' },
+    { keys: ['quotations.submit-approval'], title: '提交报价审批', tip: '确认利润与条款后提审，通过后方可对外发送。' },
+    { keys: ['quotations.convert'], title: '报价一键转订单', tip: '客户确认接受报价后，点此直接生成销售订单草稿。' },
+    { keys: ['quotations.search'], title: '检索报价记录', tip: '按报价单号、客户或品名快速筛选历史报价。' },
+  ],
+  crm: [
+    { keys: ['crm.create'], title: '新建客户档案', tip: '录入客户基础资料、币种与默认结算条款。' },
+    { keys: ['crm.detail.new-quote'], title: '为客户新建报价', tip: '直接带入当前客户资料，发起新的对外报价单。' },
+    { keys: ['crm.search'], title: '搜索客户与商机', tip: '输入客户名、联系人或国家快速定位档案。' },
+    { keys: ['crm.tab.opportunities'], title: '切换商机跟进', tip: '查看各阶段客户商机、预计金额与下次跟进日。', isTab: true },
+  ],
+  suppliers: [
+    { keys: ['suppliers.create'], title: '新建供应商档案', tip: '登记工厂或供应商资质、币种与收款账户信息。' },
+    { keys: ['suppliers.rfq'], title: '发起供应商询价', tip: '向当前供应商发出询价单，记录并对比多方报价。' },
+    { keys: ['suppliers.rate'], title: '登记供应商评估', tip: '按交期、品质与配合度记录评估分，辅助择优下单。' },
+    { keys: ['suppliers.search'], title: '检索供应商名录', tip: '按名称、类别或主营工艺快速查找合作供应商。' },
+  ],
+  customs: [
+    { keys: ['customs.create'], title: '新建报关草稿', tip: '关联待出运批次建立报关单，准备归类与申报。' },
+    { keys: ['customs.items-generate'], title: '生成报关商品项', tip: '按出运明细自动汇总归并报关项与申报要素。' },
+    { keys: ['customs.rebate-file'], title: '登记出口退税申报', tip: '匹配进项专票与报关单后登记退税申报记录。' },
+    { keys: ['customs.lc-create'], title: '登记信用证信息', tip: '录入开证行、信用证号与交单期限，跟踪单证履约。' },
+    { keys: ['customs.tab.rebate'], title: '切换出口退税', tip: '管理退税率版本、退税申报与退税到账勾稽。', isTab: true },
+    { keys: ['customs.tab.lc'], title: '切换信用证管理', tip: '集中跟进外贸信用证开立、交单与收汇状态。', isTab: true },
+  ],
+  inventory: [
+    { keys: ['inventory.receive-other'], title: '登记其他入库', tip: '手工录入期初、退料或调剂入库批次及数量。' },
+    { keys: ['inventory.issue'], title: '登记库存出库', tip: '从当前批次扣减领料、发料或发货出库数量。' },
+    { keys: ['inventory.transfer'], title: '办理库位调拨', tip: '将当前库存批次在仓库或库位间安全调拨转移。' },
+    { keys: ['inventory.count'], title: '发起库存盘点', tip: '核对实物与账面结存差异并留痕调整库存。' },
+    { keys: ['inventory.search'], title: '检索库存批次', tip: '按物料编码、批号或仓库快速查找结存明细。' },
+  ],
+  samples: [
+    { keys: ['samples.create'], title: '新建样品档案', tip: '登记样衣或色卡编号、规格与当前存放位置。' },
+    { keys: ['samples.sync'], title: '同步最新样品记录', tip: '从开发打样进度同步最新产出的样品条目。' },
+    { keys: ['samples.search'], title: '检索样品与寄送', tip: '按样号、款号或客户快速定位样品与借出状态。' },
+    { keys: ['samples.tab.requests'], title: '查看样品申请', tip: '处理客户寄样与内部借样申请并跟踪物流签收。', isTab: true },
+  ],
+  emails: [
+    { keys: ['emails.compose'], title: '撰写新邮件', tip: '起草对外邮件并可一键关联订单、报价或附件。' },
+    { keys: ['emails.sync'], title: '同步最新邮件', tip: '立即拉取已绑定邮箱的新来信与已发送记录。' },
+    { keys: ['emails.accounts'], title: '管理邮箱账号', tip: '绑定、停用或检查公司业务邮箱的收发配置。' },
+    { keys: ['emails.search'], title: '搜索往来邮件', tip: '按发件人、主题或订单号快速检索业务往来邮件。' },
+  ],
+  'company-settings': [
+    { keys: ['admin.create-account'], title: '新建员工账号', tip: '创建公司成员账号并分配对应岗位与数据范围。' },
+    { keys: ['admin.seals-register'], title: '登记公司电子章', tip: '上传并启用公司公章或单证章用于发票箱单签发。' },
+    { keys: ['admin.section.seals'], title: '进入印章管理', tip: '切换到公司印章板块查看与维护已登记电子章。', isTab: true },
+  ],
+  hr: [
+    { keys: ['hr.create-dept'], title: '新建公司部门', tip: '建立业务、采购或品控等组织部门架构。' },
+    { keys: ['hr.create-team'], title: '新建业务小组', tip: '在部门下组建协作小组并配置数据协作边界。' },
+    { keys: ['hr.tab.people'], title: '切换人员花名册', tip: '查看并维护员工所属部门、小组及岗位归属。', isTab: true },
+  ],
 };
 
 const MODAL_GUIDE_PRESETS: readonly LocalGuidePreset[] = [
@@ -250,6 +363,14 @@ const GUIDE_VIEW_LABELS: Readonly<Record<string, string>> = {
   development: '开发与寻样',
   customs: '外贸报关',
   crm: '客户与商机',
+  suppliers: '供应商管理',
+  inventory: '库存管理',
+  samples: '样品管理',
+  emails: '智能邮箱',
+  'company-settings': '公司管理',
+  hr: '人事管理',
+  bom: 'BOM 与成本',
+  reports: '数据报表',
 };
 
 export function normalizeGuideView(view: string): string {
@@ -264,6 +385,18 @@ export function normalizeGuideView(view: string): string {
   if (cleaned === 'shipments' || cleaned === 'shipping-plans') return 'shipments';
   if (cleaned === 'pricing' || cleaned === 'fabric-costing') return 'pricing';
   if (cleaned === 'finance' || cleaned === 'payment-vouchers') return 'payment-vouchers';
+  if (cleaned === 'approvals' || cleaned.startsWith('approvals/')) return 'approvals';
+  if (cleaned === 'quotations' || cleaned === 'quotation' || cleaned.startsWith('quotations/')) return 'quotations';
+  if (cleaned === 'crm' || cleaned === 'customers' || cleaned.startsWith('crm/')) return 'crm';
+  if (cleaned === 'suppliers' || cleaned === 'supplier' || cleaned.startsWith('suppliers/')) return 'suppliers';
+  if (cleaned === 'customs' || cleaned === 'rebate' || cleaned === 'lc' || cleaned.startsWith('customs/')) return 'customs';
+  if (cleaned === 'inventory' || cleaned === 'warehouse' || cleaned.startsWith('inventory/')) return 'inventory';
+  if (cleaned === 'samples' || cleaned === 'sample' || cleaned.startsWith('samples/')) return 'samples';
+  if (cleaned === 'emails' || cleaned === 'email' || cleaned === 'mail' || cleaned.startsWith('emails/')) return 'emails';
+  if (cleaned === 'company-settings' || cleaned === 'workspace-settings' || cleaned === 'settings' || cleaned === 'admin-panel') return 'company-settings';
+  if (cleaned === 'hr' || cleaned === 'organization' || cleaned.startsWith('hr/')) return 'hr';
+  if (cleaned === 'bom' || cleaned === 'cost' || cleaned === 'costing' || cleaned.startsWith('bom/')) return 'bom';
+  if (cleaned === 'reports' || cleaned === 'report' || cleaned.startsWith('reports/')) return 'reports';
   if (cleaned === 'assistant' || cleaned.startsWith('assistant/')) return 'assistant';
   return cleaned;
 }
@@ -292,7 +425,9 @@ export function buildLocalPageGuideSteps(
   view: string,
   targets: readonly GuideTargetDescriptor[],
 ): AiGuideStep[] {
-  const businessTargets = targets.filter(t => t && GUIDE_TARGET_KEY_RE.test(t.key) && !isDisallowedGuideTarget(t.key));
+  const businessTargets = targets.filter(
+    t => t && GUIDE_TARGET_KEY_RE.test(t.key) && !isDisallowedGuideTarget(t.key) && !t.key.startsWith('nav.'),
+  );
   if (!businessTargets.length) return [];
 
   const byKey = new Map<string, GuideTargetDescriptor>();
@@ -522,6 +657,7 @@ export function AiGuideProvider({
       prev
         ? {
             ...prev,
+            steps: [...prev.steps],
             contextBanner: initialBanner,
             awaitingViewMount: true,
           }
