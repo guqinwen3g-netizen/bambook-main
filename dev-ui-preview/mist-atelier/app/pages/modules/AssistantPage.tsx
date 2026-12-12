@@ -10,7 +10,7 @@ import { useAssistantConversation } from '../../runtime/assistantConversation';
 import { isValidAssistantResult } from '../../runtime/assistantResponse';
 import { submissionDraftKey, submissionFingerprint } from '../../runtime/xiaozhuSubmissions';
 import { ActionMenu, Banner, Button, Dialog, Drawer, EmptyState, FilePreview, IconButton, MistPage, Pill, Select, TextInput, Toolbar, useToast } from '../../../../../components/mist';
-import { apiService } from '../../../../../services/apiService';
+import { getAuthHeaders } from '../../../../../services/authHeaders';
 import type { useMistWorkspace } from '../../runtime/workspace';
 import { useNav } from '../../nav';
 import { ModuleEditorDialog, type ModuleEditorSpec } from './ModuleWorkbench';
@@ -220,7 +220,7 @@ export function AssistantPage() {
     try { await w.downloadTaskAttachment(task.id, file); }
     catch (problem) { if (live.current === scope) toast(problem instanceof Error ? problem.message : uiText('附件读取失败'), 'bad'); }
   };
-  const request = async (path: string, init: RequestInit = {}) => { const result = await fetch(path, { ...init, headers: { ...apiService.getAuthHeaders(), ...(init.headers as Record<string, string> ?? {}) }, credentials: 'include' }); const body = await result.json().catch(() => null); if (!result.ok) throw new Error(body?.error?.message ?? body?.message ?? '助手请求未完成'); if (!body) throw new Error('助手没有返回可核对的结果'); return body; };
+  const request = async (path: string, init: RequestInit = {}) => { const result = await fetch(path, { ...init, headers: { ...getAuthHeaders(), ...(init.headers as Record<string, string> ?? {}) }, credentials: 'include' }); const body = await result.json().catch(() => null); if (!result.ok) throw new Error(body?.error?.message ?? body?.message ?? '助手请求未完成'); if (!body) throw new Error('助手没有返回可核对的结果'); return body; };
   const check = React.useCallback(async () => { if (!w.workspace?.id) return; const epoch = ++generation.current, bound = scope; setChecking(true); setError(''); try { const result = await request('/api/mist/workspaces/' + encodeURIComponent(w.workspace.id) + '/assistant/status'); const status = result.status ?? result; if (typeof status.configured !== 'boolean') throw new Error('模型配置状态响应无效'); if (live.current === bound && generation.current === epoch) setConfiguration(status); } catch (e) { if (live.current === bound && generation.current === epoch) setError(e instanceof Error ? e.message : '无法读取模型配置'); } finally { if (live.current === bound && generation.current === epoch) setChecking(false); } }, [w.workspace?.id, scope]);
   React.useEffect(() => { active.current?.abort(); active.current = null; sendLock.current = false; generation.current++; setConfiguration(null); setError(''); setBusy(false); setPicker(false); setInterruptedReplies({}); void check(); return () => { active.current?.abort(); generation.current++; }; }, [scope, check]);
   React.useEffect(() => { if (messages.length || busy) end.current?.scrollIntoView?.({ block: 'end', behavior: 'smooth' }); }, [messages.length, busy]);
@@ -312,7 +312,7 @@ export function AssistantPage() {
     let assistantMsgIndex = -1;
     const expectedAssistantIdx = Math.min(messages.length + 2, 40) - 1;
     try {
-      const res = await fetch('/api/mist/workspaces/' + encodeURIComponent(w.workspace.id) + '/assistant', { method: 'POST', signal: controller.signal, headers: { ...apiService.getAuthHeaders(), 'Content-Type': 'application/json', 'Accept': 'text/event-stream, application/json', 'X-Bambook-Locale': interfaceLocale() }, credentials: 'include', body: JSON.stringify({ message: content, history: messages.slice(-8).map(m => ({ role: m.role, content: m.content.slice(0, 2000) })), sourceIds: sent }) });
+      const res = await fetch('/api/mist/workspaces/' + encodeURIComponent(w.workspace.id) + '/assistant', { method: 'POST', signal: controller.signal, headers: { ...getAuthHeaders(), 'Content-Type': 'application/json', 'Accept': 'text/event-stream, application/json', 'X-Bambook-Locale': interfaceLocale() }, credentials: 'include', body: JSON.stringify({ message: content, history: messages.slice(-8).map(m => ({ role: m.role, content: m.content.slice(0, 2000) })), sourceIds: sent }) });
       const contentType = res.headers?.get?.('content-type') || '';
       if (res.ok && contentType.includes('text/event-stream') && res.body?.getReader) {
         streamed = true;

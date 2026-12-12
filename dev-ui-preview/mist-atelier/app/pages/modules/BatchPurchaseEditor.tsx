@@ -25,7 +25,8 @@ import {
   useToast,
   type Column,
 } from '../../../../../components/mist';
-import { MistCommandError, lineAmount, type MistCommand, type MistState } from '../../../../../server/src/shared/mistWorkspace';
+import type { MistCommand, MistState } from '../../../../../server/src/shared/mistWorkspace';
+import { MistCommandError, lineAmount } from '../../../../../server/src/shared/mistWorkspacePure';
 import { assertGarmentProcurement, garmentFinishedPurchaseProblem } from '../../../../../server/src/shared/mistInternalFabric';
 import { isDomesticSupplier, procurementCurrencyProblem } from '../../../../../server/src/shared/mistProcurementCurrency';
 import { productionSupplierUnavailableReason } from '../../../../../server/src/shared/mistSupplierStatus';

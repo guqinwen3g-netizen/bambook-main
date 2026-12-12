@@ -8,7 +8,8 @@ import {Banner, Button, Card, CardHeader, DataTable, EmptyState, Facts, Field, F
 import {calculatePlatformPricing, platformBusinessDate, type PlatformPricing} from '../../../../../server/src/shared/mistPlatform';
 import {applicablePricingParams, commissionDiffers, markupBelowStandard, pricingParamsText} from '../../../../../server/src/shared/mistPricingParams';
 import {FX_DEVIATION_THRESHOLD, fxPeriodRateFor} from '../../../../../server/src/shared/mistFxRates';
-import {lineAmount, type MistState} from '../../../../../server/src/shared/mistWorkspace';
+import type { MistState } from '../../../../../server/src/shared/mistWorkspace';
+import { lineAmount } from '../../../../../server/src/shared/mistWorkspacePure';
 import type {MarketQuotation, MarketQuoteLine} from '../../../../../server/src/shared/mistMarket';
 import {useMistWorkspace} from '../../runtime/workspace';
 import {useMistSession} from '../../runtime/auth';

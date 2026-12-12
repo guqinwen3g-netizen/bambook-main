@@ -17,7 +17,7 @@ import { devStagePendingHandovers } from '../../../../server/src/shared/mistDeve
 /** T4: the original three-column Mist detail; every action targets an exact saved version. */
 import React from 'react';
 import {developmentCharged,developmentDomain,developmentInitiator,developmentInitiatorLabel,validFabricSample} from '../../../../server/src/shared/mistDevelopmentDomain';
-import { apiService } from '../../../../services/apiService';
+import { getAuthHeaders } from '../../../../services/authHeaders';
 import { Archive, ArrowRight, Building2, CircleCheck, ClipboardList, Clock, Download, Ellipsis, FileCheck, FileText, History, Layers, Shirt, PackageCheck, Paperclip, Pencil, Plus, ShieldCheck, Trash2, Users, X } from 'lucide-react';
 import { Avatar, BackLink, Banner, Button, Card, CardFooter, CardHeader, Checkbox, ChoiceCards, Dialog, EmptyState, Field, FormGrid, IconButton, IdentityHeader, KeyValue, MeasurementTable, MistPage, Mono, ObjectStage, Pill, RelatedList, Select, Stepper, SummaryNumbers, TextArea, TextInput, TextLink, Thumb, Timeline, UploadZone, useToast, type StepState } from '../../../../components/mist';
 import type { MistConfirmation, MistDev, MistQc, MistRound, MistState, MistVersion } from '../../../../server/src/shared/mistWorkspace';
@@ -216,7 +216,7 @@ export function DevDetailPage(){
   const printNotice=(fileId:string)=>{
     const file=noticeFile(fileId);if(!file){toast('通知单文件不可用或无权读取');return;}
     const win=window.open('','_blank');
-    void (async()=>{const response=await fetch(fileUrl(file),{headers:apiService.getAuthHeaders(),credentials:'include'});if(!response.ok){win?.close();throw new Error('通知单文件读取失败');}
+    void (async()=>{const response=await fetch(fileUrl(file),{headers:getAuthHeaders(),credentials:'include'});if(!response.ok){win?.close();throw new Error('通知单文件读取失败');}
       const url=URL.createObjectURL(new Blob([await response.arrayBuffer()],{type:'application/pdf'}));if(win)win.location.href=url;else window.open(url,'_blank');window.setTimeout(()=>URL.revokeObjectURL(url),60000);})().catch(cause=>toast(cause instanceof Error?cause.message:'通知单打印失败'));
   };
   const uploadRoundFiles=async(files:File[])=>{

@@ -13,14 +13,24 @@ import {
 } from '../../../../server/src/shared/mistFabricCosting';
 import { downloadGeneratedBlob } from './exportRequests';
 import {
+  decodeCsvBytes,
+  isSpreadsheetSummaryLabel,
   normalizeHeaderKey,
   normalizeLookupText,
   parseSpreadsheetMatrix,
   parseSpreadsheetNumber,
+  parseSpreadsheetWorkbook,
   readBrowserSpreadsheetFile,
+  type SpreadsheetWorkbookResult,
 } from './orderExcelImport';
 
-export { parseSpreadsheetMatrix, readBrowserSpreadsheetFile };
+export {
+  decodeCsvBytes,
+  parseSpreadsheetMatrix,
+  parseSpreadsheetWorkbook,
+  readBrowserSpreadsheetFile,
+  type SpreadsheetWorkbookResult,
+};
 
 export const MATERIAL_IMPORT_MAX_ROWS = 500;
 
@@ -44,6 +54,8 @@ const MATERIAL_COLUMN_ALIASES: Record<MaterialColumnKey, readonly string[]> = {
   note: ['备注', '说明', 'note', 'remarks'],
 };
 
+const MATERIAL_REQUIRED_COLUMN_KEYS: readonly MaterialColumnKey[] = ['name', 'fiberKey', 'pricePerKg'];
+
 export type ParsedFabricMaterialRow = {
   rowNumber: number;
   name: string;
@@ -63,6 +75,7 @@ export type FabricMaterialImportParseResult = {
   rows: ParsedFabricMaterialRow[];
   validRows: ParsedFabricMaterialRow[];
   invalidRows: ParsedFabricMaterialRow[];
+  skippedSummaryRows: number;
   fatalError: string;
 };
 
@@ -133,15 +146,75 @@ function findExistingMaterial(
   );
 }
 
+/** 按原料参考价导入必需表头命中程度为工作表打分（用于多 Sheet 工作簿自动探测）。 */
+export function scoreFabricMaterialSheet(matrix: unknown[][]): number {
+  const headerIndex = matrix.findIndex(r => r.some(cell => cellText(cell) !== ''));
+  if (headerIndex < 0) return 0;
+  const headerRow = matrix[headerIndex];
+  const aliasIndex = new Map<string, MaterialColumnKey>();
+  for (const [key, aliases] of Object.entries(MATERIAL_COLUMN_ALIASES) as Array<[MaterialColumnKey, readonly string[]]>) {
+    for (const alias of aliases) {
+      aliasIndex.set(normalizeHeaderKey(alias), key);
+    }
+  }
+  const seen = new Set<MaterialColumnKey>();
+  let duplicatePenalty = 0;
+  for (const cell of headerRow) {
+    const h = normalizeHeaderKey(cell);
+    if (!h) continue;
+    const key = aliasIndex.get(h);
+    if (!key) continue;
+    if (seen.has(key)) {
+      duplicatePenalty += 40;
+      continue;
+    }
+    seen.add(key);
+  }
+  let reqHits = 0;
+  for (const k of MATERIAL_REQUIRED_COLUMN_KEYS) {
+    if (seen.has(k)) reqHits++;
+  }
+  if (reqHits === 0) return 0;
+  const optHits = seen.size - reqHits;
+  const hasData = matrix.slice(headerIndex + 1).some(r => r.some(cell => cellText(cell) !== ''));
+  const score =
+    reqHits * 100 +
+    (reqHits === MATERIAL_REQUIRED_COLUMN_KEYS.length ? 500 : 0) +
+    optHits * 10 +
+    (hasData ? 50 : 0) -
+    duplicatePenalty;
+  return Math.max(1, score);
+}
+
+function isFabricMaterialSummaryRow(cells: unknown[], map: Partial<Record<MaterialColumnKey, number>>): boolean {
+  let firstIdx = -1;
+  let firstText = '';
+  for (let i = 0; i < cells.length; i++) {
+    const t = cellText(cells[i]);
+    if (t) {
+      firstIdx = i;
+      firstText = t;
+      break;
+    }
+  }
+  if (firstIdx < 0 || !isSpreadsheetSummaryLabel(firstText)) return false;
+  const hasRealDetail = (key: MaterialColumnKey) => {
+    const idx = map[key];
+    return idx !== undefined && idx !== firstIdx && cellText(cells[idx]) !== '';
+  };
+  return !hasRealDetail('name') && !hasRealDetail('fiberKey') && !hasRealDetail('spec');
+}
+
 /** 确定性解析并校验原料参考价导入表格。 */
 export function parseFabricMaterialImportRows(
   matrix: unknown[][],
   existingMaterials: readonly FabricCostMaterial[],
 ): FabricMaterialImportParseResult {
-  const empty = (fatalError: string): FabricMaterialImportParseResult => ({
+  const empty = (fatalError: string, skippedSummaryRows = 0): FabricMaterialImportParseResult => ({
     rows: [],
     validRows: [],
     invalidRows: [],
+    skippedSummaryRows,
     fatalError,
   });
 
@@ -154,15 +227,19 @@ export function parseFabricMaterialImportRows(
 
   const dataSlice = matrix.slice(headerIndex + 1);
   const entries: Array<{ rowNumber: number; cells: unknown[] }> = [];
+  let skippedSummaryRows = 0;
   for (let i = 0; i < dataSlice.length; i++) {
     const cells = dataSlice[i] ?? [];
-    if (cells.some(cell => cellText(cell) !== '')) {
-      entries.push({ rowNumber: headerIndex + i + 2, cells });
+    if (!cells.some(cell => cellText(cell) !== '')) continue;
+    if (isFabricMaterialSummaryRow(cells, map)) {
+      skippedSummaryRows++;
+      continue;
     }
+    entries.push({ rowNumber: headerIndex + i + 2, cells });
   }
-  if (!entries.length) return empty(uiText('表格中没有数据行，请至少填写一条原料参考价'));
+  if (!entries.length) return empty(uiText('表格中没有数据行，请至少填写一条原料参考价'), skippedSummaryRows);
   if (entries.length > MATERIAL_IMPORT_MAX_ROWS) {
-    return empty(ui`单次最多导入 ${MATERIAL_IMPORT_MAX_ROWS} 条原料参考价（当前 ${entries.length} 条）`);
+    return empty(ui`单次最多导入 ${MATERIAL_IMPORT_MAX_ROWS} 条原料参考价（当前 ${entries.length} 条）`, skippedSummaryRows);
   }
 
   const getCell = (cells: unknown[], key: MaterialColumnKey): unknown => {
@@ -261,6 +338,7 @@ export function parseFabricMaterialImportRows(
     rows,
     validRows: rows.filter(r => r.valid),
     invalidRows: rows.filter(r => !r.valid),
+    skippedSummaryRows,
     fatalError: '',
   };
 }

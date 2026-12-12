@@ -9,7 +9,7 @@ import { platformBusinessDate } from '../../../../../server/src/shared/mistPlatf
 import { customerHasStatementItems, customerStatementBlocker, readCustomerStatements } from '../../../../../server/src/shared/mistCustomerStatement';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
-import { apiService } from '../../../../../services/apiService';
+import { getAuthHeaders } from '../../../../../services/authHeaders';
 import { PreviewButton } from '../../runtime/files';
 
 /** 截至今天可出对账单的客户（有未结应收或同名待核销到账）。 */
@@ -43,7 +43,7 @@ export function CustomerStatementCard({ customerId }: { customerId?: string }) {
   const open = (fileId: string) => {
     const f = fileOf(fileId); if (!f) { toast('对账单文件不可用或无权读取'); return; }
     const win = window.open('', '_blank');
-    void (async () => { const response = await fetch(w.fileUrl(f), { headers: apiService.getAuthHeaders(), credentials: 'include' }); if (!response.ok) { win?.close(); throw new Error('对账单文件读取失败'); }
+    void (async () => { const response = await fetch(w.fileUrl(f), { headers: getAuthHeaders(), credentials: 'include' }); if (!response.ok) { win?.close(); throw new Error('对账单文件读取失败'); }
       const url = URL.createObjectURL(new Blob([await response.arrayBuffer()], { type: 'application/pdf' })); if (win) win.location.href = url; else window.open(url, '_blank'); window.setTimeout(() => URL.revokeObjectURL(url), 60000); })().catch(cause => toast(cause instanceof Error ? cause.message : '对账单打开失败'));
   };
   return <Card id="mist-customer-statements">

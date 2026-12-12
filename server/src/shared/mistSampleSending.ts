@@ -1,4 +1,5 @@
-import {MistCommandError,type MistState} from './mistWorkspace';
+import type { MistState } from './mistWorkspace';
+import { MistCommandError } from './mistWorkspacePure';
 import type {FulfillmentSample} from './mistFulfillment';
 export type SampleSendPurpose='confirmation'|'testing'|'rework'|'other';
 export const SAMPLE_SEND_PURPOSES:Record<SampleSendPurpose,string>={confirmation:'客户确认',testing:'外部测试',rework:'工厂整改',other:'其他用途'};

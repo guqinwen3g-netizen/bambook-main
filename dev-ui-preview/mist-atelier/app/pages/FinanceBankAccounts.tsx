@@ -7,7 +7,8 @@ import { Banner, Button, Card, CardHeader, DataTable, Dialog, EmptyState, Field,
 import { FX_DEVIATION_THRESHOLD, FX_REVAL_KIND_LABEL, fxPrevMonth, fxRateDeviations, fxRevaluationPreview, readFxPeriodRates, readFxRevaluations, type FxPeriodRate, type FxRevalLine, type FxRevaluation } from '../../../../server/src/shared/mistFxRates';
 import { ModuleEditorDialog, type ModuleEditorSpec } from './modules/ModuleWorkbench';
 import { MIST_FINANCE_SCOPES } from '../../../../server/src/shared/mistFinancePermissions';
-import { mistCommandPermission, mistFxLockUsage, mistFxRate, mistReceiptSettledMinor, type MistBankAccount, type MistCommand, type MistFxRecord, type MistPayment, type MistReceipt, type MistState } from '../../../../server/src/shared/mistWorkspace';
+import type { MistBankAccount, MistCommand, MistFxRecord, MistPayment, MistReceipt, MistState } from '../../../../server/src/shared/mistWorkspace';
+import { mistFinanceCommandPermission, mistFxLockUsage, mistFxRate, mistReceiptSettledMinor } from '../../../../server/src/shared/mistWorkspacePure';
 import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform';
 import { latestClosedMonth } from '../../../../server/src/shared/mistPeriodClose';
 import { useMistWorkspace } from '../runtime/workspace';
@@ -26,7 +27,7 @@ export function useBankAccountCommand() {
   // Unknown acknowledgements keep mutations locked, but the user must be able to close the dialog and reach page recovery.
   const inFlight = working || loading || saving, busy = inFlight || !!pending, canWrite = session.hasPermission(MIST_FINANCE_SCOPES.voucher), canLock = session.hasPermission('fx:lock');
   const execute = async (command: MistCommand, done: () => void) => {
-    const permission = mistCommandPermission(command);
+    const permission = mistFinanceCommandPermission(command);
     if (permission && !session.hasPermission(permission as any)) { setFailure('没有办理此项财务动作的权限。'); return; }
     if (busy) return; setWorking(true); setFailure('');
     try { await run(command); done(); } catch (problem) { setFailure(problem instanceof Error ? problem.message : '操作失败，请重试'); } finally { setWorking(false); }

@@ -1,5 +1,6 @@
 /** 生产分支开产门禁：与服务端放行规则逐项对应，只读核对，最终以服务端为准。 */
-import { assertMistOrderApproved, type MistProduction, type MistState } from '../../../../server/src/shared/mistWorkspace';
+import { assertOrderApproved } from '../../../../server/src/shared/mistOrderGovernance';
+import type { MistProduction, MistState } from '../../../../server/src/shared/mistWorkspace';
 import { orderDepositBlocker } from '../../../../server/src/shared/mistOrderFunding';
 import { productionSampleRequirements, type ProductionSampleRequirement } from '../../../../server/src/shared/mistProductionSamples';
 import { uiText } from '../../../../services/interfaceLanguage';
@@ -19,7 +20,7 @@ const message = (check: () => void) => { try { check(); return ''; } catch (prob
 export function productionReleaseGate(state: MistState, branch: MistProduction, context: InternalFabricContext = { actorName: '' }, scopedMaterialBlocker?: string, scopedSamples?: ScopedSampleGate[]): GateItem[] {
   const f = state.fulfillment, order = state.orders.find(row => row.id === branch.orderId), fabric = order?.type === 'fabric';
   const fact = f?.productionFacts?.find(row => row.productionId === branch.id);
-  const approval = message(() => assertMistOrderApproved(state, branch.orderId));
+  const approval = message(() => assertOrderApproved(state, branch.orderId));
   const deposit = approval ? '主单批准后核对' : orderDepositBlocker(state, branch.orderId);
   const items: GateItem[] = [
     { key: 'approval', label: '主单', ok: !approval, detail: approval || '已批准', target: { view: 'orders/detail', id: branch.orderId } },

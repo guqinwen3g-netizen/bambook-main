@@ -8,7 +8,7 @@ import React from 'react';
 import { ArrowRight, Download, Landmark, Link2, Sparkles, Upload } from 'lucide-react';
 import { Banner, Button, Card, CardFooter, CardHeader, DataTable, Dialog, Drawer, EmptyState, Facts, Field, FormGrid, KeyValue, MistPage, Mono, PageHeader, Pill, SearchField, Segmented, Select, SummaryBar, Tabs, TextInput, Tile, useToast, type Column } from '../../../../components/mist';
 import type { MistCommand, MistInvoice, MistReceipt, MistAllocation } from '../../../../server/src/shared/mistWorkspace';
-import { isOverdueMistInvoice, isActiveMistInvoice, isRecognizedMistInvoice, isPendingFinanceMistInvoice, mistCommandPermission, mistPaymentReverseBlock, mistReceiptSettledMinor } from '../../../../server/src/shared/mistWorkspace';
+import { isOverdueMistInvoice, isActiveMistInvoice, isRecognizedMistInvoice, isPendingFinanceMistInvoice, mistFinanceCommandPermission, mistPaymentReverseBlock, mistReceiptSettledMinor } from '../../../../server/src/shared/mistWorkspacePure';
 import { fmt } from '../data';
 import { useNav } from '../nav';
 import { XiaozhuLink } from './modules/XiaozhuLink';
@@ -193,7 +193,7 @@ export function FinancePage() {
   const pendingReceipts = receipts.filter(item => item.remaining > 0);
   const suggestions = pendingReceipts.filter(item => (!sourceInvoiceId||item.suggest===sourceInvoiceId)&&item.state === 'suggested' && (item.confidence ?? 0) >= 80 && customerInvoices.some(invoice => isRecognizedMistInvoice(invoice) && invoice.id === item.suggest && invoice.currency === item.currency && invoice.open > 0&&!!state&&mistPayerMatchesInvoice(state,invoice,item.payer)&&orderFundingReconciliationLimit(state,item.id,invoice.id)>=Math.min(item.remaining,invoice.open)));
   const execute = async (command: MistCommand|OrderFundingCommand, success: (result:Record<string,unknown>) => void) => {
-    const permission=mistCommandPermission(command);if(permission&&!session.hasPermission(permission as any)){setFailure('没有办理此项财务动作的权限。');return;}
+    const permission=mistFinanceCommandPermission(command);if(permission&&!session.hasPermission(permission as any)){setFailure('没有办理此项财务动作的权限。');return;}
     if (busy||operation.current) return; const bound=scope;operation.current=true;setWorking(true);setFailure('');
     try { const receipt=await run(command);if(alive.current&&activeScope.current===bound&&routeScope.isCurrent())success(receipt.result); } catch (problem) { if(alive.current&&activeScope.current===bound&&routeScope.isCurrent())setFailure(problem instanceof Error ? problem.message : '操作失败，请重试'); } finally { if(alive.current&&activeScope.current===bound){operation.current=false;setWorking(false);} }
   };

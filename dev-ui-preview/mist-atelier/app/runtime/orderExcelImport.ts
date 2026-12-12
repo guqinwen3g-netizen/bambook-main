@@ -104,7 +104,14 @@ const ORDER_COLUMN_ALIASES: Record<OrderColumnKey, readonly string[]> = {
 };
 
 const PRICE_CURRENCY_HEADER_RE = /^(?:unit|fob|cif|exw|sale|selling)?price(usd|eur|gbp|cny|rmb|jpy|hkd|cad|aud)$/;
-const LEADING_CURRENCY_PREFIX_RE = /^(?:US\$|USD|EUR|GBP|CNY|RMB|HKD|JPY|CAD|AUD|[$€£¥￥])\s*/i;
+const LEADING_CURRENCY_TOKEN_RE = /^(US\$|HK\$|USD|CNY|RMB|EUR|GBP|HKD|JPY|CAD|AUD|[$¥￥€£元])\s*/i;
+const TRAILING_CURRENCY_TOKEN_RE = /\s*(US\$|HK\$|USD|CNY|RMB|EUR|GBP|HKD|JPY|CAD|AUD|[$¥￥€£元])$/i;
+const DATE_WITH_OPT_TIME_RE =
+  /^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?(?:[T ]+(\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?)?$/i;
+const SUMMARY_LABEL_RE =
+  /^(?:合\s*计|小\s*计|总\s*计|总\s*金\s*额|总\s*数\s*量|汇\s*总|合\s*计\s*金\s*额|小\s*计\s*金\s*额|总\s*计\s*金\s*额|total|grand\s+total|sub\s*-?\s*total|sum|summary)(?:\s*(?:amount|qty|quantity|pcs|units?|金额|数量))?(?:\s*\([^)]{1,20}\))?\s*:?$/i;
+
+const ORDER_REQUIRED_COLUMN_KEYS: readonly OrderColumnKey[] = ['customer', 'name', 'style', 'qty', 'price'];
 
 let xlsxModulePromise: Promise<typeof import('xlsx')> | null = null;
 async function loadXlsx() {
@@ -182,7 +189,25 @@ export type OrderImportParseResult = {
   groups: ParsedOrderGroup[];
   validGroups: ParsedOrderGroup[];
   invalidGroups: ParsedOrderGroup[];
+  skippedSummaryRows: number;
   fatalError: string;
+};
+
+export type SpreadsheetWorkbookResult = {
+  sheetNames: string[];
+  activeSheet: string;
+  matrix: unknown[][];
+  sheets: Record<string, unknown[][]>;
+  selectSheet: (sheetName: string) => unknown[][];
+};
+
+export type ParseSpreadsheetWorkbookOptions = {
+  /** 可选的工作表表头匹配评分函数（分值越高越优先选中，默认按订单必需表头评分）。 */
+  scoreSheet?: (matrix: unknown[][], sheetName: string) => number;
+  /** 显式指定优先激活的工作表名（存在时覆盖自动评分）。 */
+  sheetName?: string;
+  /** 是否将 Excel 日期单元格转为 JS Date（默认 false，保留数字序列号）。 */
+  cellDates?: boolean;
 };
 
 export type OrderImportContext = {
@@ -269,6 +294,159 @@ export function parseCsvText(text: string): string[][] {
   return rows;
 }
 
+/** 解码 CSV 字节：优先严格 UTF-8（去 BOM），遇到非法 UTF-8 字节流自动回退 GB18030 → GBK → 非严格 UTF-8 兜底。 */
+export function decodeCsvBytes(bytes: Uint8Array): string {
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes).replace(/^\uFEFF/, '');
+  } catch {
+    try {
+      return new TextDecoder('gb18030').decode(bytes).replace(/^\uFEFF/, '');
+    } catch {
+      try {
+        return new TextDecoder('gbk').decode(bytes).replace(/^\uFEFF/, '');
+      } catch {
+        return new TextDecoder('utf-8').decode(bytes).replace(/^\uFEFF/, '');
+      }
+    }
+  }
+}
+
+/** 识别典型合计/小计行首标签（不误判包含 Total 字样的真实品名，如 "Total Cotton Twill"）。 */
+export function isSpreadsheetSummaryLabel(raw: string): boolean {
+  const normalized = raw
+    .replace(/^\uFEFF/, '')
+    .replace(/[\u00A0\u202F\u3000]/g, ' ')
+    .replace(/\uFF1A/g, ':')
+    .replace(/\uFF08/g, '(')
+    .replace(/\uFF09/g, ')')
+    .replace(/\uFF0D/g, '-')
+    .replace(/[\uFF21-\uFF3A\uFF41-\uFF5A]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+    .trim();
+  if (!normalized) return false;
+  return SUMMARY_LABEL_RE.test(normalized);
+}
+
+/** 按订单导入必需表头命中程度为工作表打分（用于多 Sheet 工作簿自动探测最佳数据表）。 */
+export function scoreOrderImportSheet(matrix: unknown[][]): number {
+  const headerIndex = matrix.findIndex(r => r.some(cell => cellText(cell) !== ''));
+  if (headerIndex < 0) return 0;
+  const headerRow = matrix[headerIndex];
+  const aliasIndex = new Map<string, OrderColumnKey>();
+  for (const [key, aliases] of Object.entries(ORDER_COLUMN_ALIASES) as Array<[OrderColumnKey, readonly string[]]>) {
+    for (const alias of aliases) {
+      aliasIndex.set(normalizeHeaderKey(alias), key);
+    }
+  }
+  const seen = new Set<OrderColumnKey>();
+  let duplicatePenalty = 0;
+  for (const cell of headerRow) {
+    const h = normalizeHeaderKey(cell);
+    if (!h) continue;
+    let key = aliasIndex.get(h);
+    if (!key && PRICE_CURRENCY_HEADER_RE.test(h)) key = 'price';
+    if (!key) continue;
+    if (seen.has(key)) {
+      duplicatePenalty += 40;
+      continue;
+    }
+    seen.add(key);
+  }
+  let reqHits = 0;
+  for (const k of ORDER_REQUIRED_COLUMN_KEYS) {
+    if (seen.has(k)) reqHits++;
+  }
+  if (reqHits === 0) return 0;
+  const optHits = seen.size - reqHits;
+  const hasData = matrix.slice(headerIndex + 1).some(r => r.some(cell => cellText(cell) !== ''));
+  const score =
+    reqHits * 100 +
+    (reqHits === ORDER_REQUIRED_COLUMN_KEYS.length ? 500 : 0) +
+    optHits * 10 +
+    (hasData ? 50 : 0) -
+    duplicatePenalty;
+  return Math.max(1, score);
+}
+
+function makeSingleSheetWorkbookResult(matrix: unknown[][], sheetName = 'CSV'): SpreadsheetWorkbookResult {
+  const sheets: Record<string, unknown[][]> = Object.create(null);
+  sheets[sheetName] = matrix;
+  return {
+    sheetNames: [sheetName],
+    activeSheet: sheetName,
+    matrix,
+    sheets,
+    selectSheet: (name: string) => {
+      if (!Object.prototype.hasOwnProperty.call(sheets, name)) {
+        throw new Error(ui`未找到工作表「${name}」`);
+      }
+      return sheets[name];
+    },
+  };
+}
+
+/** 读取 `.xlsx` / `.xls` / `.csv` 全部工作表，按必需表头评分自动选择最佳工作表并支持按需切表。 */
+export async function parseSpreadsheetWorkbook(
+  input: ArrayBuffer | Uint8Array | string,
+  fileName = '',
+  options: ParseSpreadsheetWorkbookOptions = {},
+): Promise<SpreadsheetWorkbookResult> {
+  if (typeof input === 'string') {
+    return makeSingleSheetWorkbookResult(parseCsvText(input), 'CSV');
+  }
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  if (!bytes.byteLength) {
+    throw new Error(uiText('上传的文件为空'));
+  }
+  const lower = fileName.trim().toLowerCase();
+  if (lower.endsWith('.csv')) {
+    return makeSingleSheetWorkbookResult(parseCsvText(decodeCsvBytes(bytes)), 'CSV');
+  }
+  const XLSX = await loadXlsx();
+  let workbook: import('xlsx').WorkBook;
+  try {
+    workbook = XLSX.read(bytes, { type: 'array', cellDates: !!options.cellDates, raw: true });
+  } catch {
+    throw new Error(uiText('无法解析表格文件，请确认文件为有效的 .xlsx、.xls 或 .csv 格式'));
+  }
+  const sheetNames = workbook.SheetNames ?? [];
+  if (!sheetNames.length) {
+    throw new Error(uiText('表格中未找到工作表'));
+  }
+  const sheets: Record<string, unknown[][]> = Object.create(null);
+  for (const name of sheetNames) {
+    const sheet = workbook.Sheets[name];
+    sheets[name] = sheet
+      ? XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, raw: true, defval: '' })
+      : [];
+  }
+  const scorer = options.scoreSheet ?? scoreOrderImportSheet;
+  let activeSheet = sheetNames[0];
+  if (options.sheetName && Object.prototype.hasOwnProperty.call(sheets, options.sheetName)) {
+    activeSheet = options.sheetName;
+  } else if (sheetNames.length > 1) {
+    let bestScore = -Infinity;
+    for (const name of sheetNames) {
+      const score = scorer(sheets[name], name);
+      if (score > bestScore) {
+        bestScore = score;
+        activeSheet = name;
+      }
+    }
+  }
+  return {
+    sheetNames: [...sheetNames],
+    activeSheet,
+    matrix: sheets[activeSheet],
+    sheets,
+    selectSheet: (name: string) => {
+      if (!Object.prototype.hasOwnProperty.call(sheets, name)) {
+        throw new Error(ui`未找到工作表「${name}」`);
+      }
+      return sheets[name];
+    },
+  };
+}
+
 /** 读取 `.xlsx` / `.xls` / `.csv` 为二维原始单元格矩阵（CSV 零依赖解析，Excel 按需动态加载 `xlsx`）。 */
 export async function parseSpreadsheetMatrix(input: ArrayBuffer | Uint8Array | string, fileName = ''): Promise<unknown[][]> {
   if (typeof input === 'string') {
@@ -280,8 +458,7 @@ export async function parseSpreadsheetMatrix(input: ArrayBuffer | Uint8Array | s
   }
   const lower = fileName.trim().toLowerCase();
   if (lower.endsWith('.csv')) {
-    const decoded = new TextDecoder('utf-8').decode(bytes);
-    return parseCsvText(decoded);
+    return parseCsvText(decodeCsvBytes(bytes));
   }
   const XLSX = await loadXlsx();
   let workbook: import('xlsx').WorkBook;
@@ -298,28 +475,34 @@ export async function parseSpreadsheetMatrix(input: ArrayBuffer | Uint8Array | s
   return XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, raw: true, defval: '' });
 }
 
-/** 在浏览器 / jsdom 环境中读取 File 为 ArrayBuffer 或 CSV 文本。 */
-export async function readBrowserSpreadsheetFile(file: File): Promise<ArrayBuffer | string> {
-  const isCsv = file.name.trim().toLowerCase().endsWith('.csv') || file.type === 'text/csv';
-  if (isCsv) {
-    if (typeof file.text === 'function') return file.text();
-    return new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result ?? ''));
-      reader.onerror = () => reject(new Error(uiText('文件读取失败')));
-      reader.readAsText(file, 'utf-8');
-    });
-  }
+function readFileAsArrayBuffer(file: File): Promise<ArrayBuffer> {
   if (typeof file.arrayBuffer === 'function') return file.arrayBuffer();
   return new Promise<ArrayBuffer>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
-      if (reader.result instanceof ArrayBuffer) resolve(reader.result);
-      else reject(new Error(uiText('文件读取失败')));
+      const res = reader.result;
+      if (res instanceof ArrayBuffer || Object.prototype.toString.call(res) === '[object ArrayBuffer]') {
+        resolve(res as ArrayBuffer);
+      } else {
+        reject(new Error(uiText('文件读取失败')));
+      }
     };
     reader.onerror = () => reject(new Error(uiText('文件读取失败')));
     reader.readAsArrayBuffer(file);
   });
+}
+
+/** 在浏览器 / jsdom 环境中读取 File：CSV 统一按 ArrayBuffer 读取并走 decodeCsvBytes，Excel 返回 ArrayBuffer。 */
+export async function readBrowserSpreadsheetFile(file: File): Promise<ArrayBuffer | string> {
+  const isCsv = file.name.trim().toLowerCase().endsWith('.csv') || file.type === 'text/csv';
+  if (isCsv) {
+    if (typeof file.arrayBuffer === 'function' || typeof FileReader !== 'undefined') {
+      const buffer = await readFileAsArrayBuffer(file);
+      return decodeCsvBytes(new Uint8Array(buffer));
+    }
+    if (typeof file.text === 'function') return file.text();
+  }
+  return readFileAsArrayBuffer(file);
 }
 
 function cellText(raw: unknown): string {
@@ -342,7 +525,23 @@ function excelSerialToIsoDate(serial: number): string {
   return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 }
 
-/** 确定性解析日期单元格（支持 Excel 序列号、YYYY-MM-DD、YYYY/MM/DD、YYYY.MM.DD、YYYY年M月D日）。 */
+/** 将全角数字、字母、常见数值/日期分隔符与全角空白归一为半角。 */
+function normalizeSpreadsheetFullWidth(raw: string): string {
+  return raw
+    .replace(/^\uFEFF/, '')
+    .replace(/[\u00A0\u202F\u3000]/g, ' ')
+    .replace(/[\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+    .replace(/\uFF0C/g, ',')
+    .replace(/\uFF0E/g, '.')
+    .replace(/\uFF0B/g, '+')
+    .replace(/[\uFF0D\u2212]/g, '-')
+    .replace(/\uFF0F/g, '/')
+    .replace(/\uFF1A/g, ':')
+    .replace(/\uFF04/g, '$')
+    .replace(/\uFFE1/g, '£');
+}
+
+/** 确定性解析日期单元格（支持 Excel 序列号、全角字符归一、ERP 时间戳尾缀、YYYY-MM-DD/YYYY/MM/DD/YYYY.MM.DD/YYYY年M月D日）。 */
 export function parseSpreadsheetDate(raw: unknown, label: string): { value: string; error?: string } {
   if (raw === null || raw === undefined || raw === '') return { value: '' };
   const field = uiText(label);
@@ -359,20 +558,33 @@ export function parseSpreadsheetDate(raw: unknown, label: string): { value: stri
     const iso = `${raw.getFullYear()}-${String(raw.getMonth() + 1).padStart(2, '0')}-${String(raw.getDate()).padStart(2, '0')}`;
     return isCalendarDay(iso) ? { value: iso } : { value: iso, error: ui`${field}不是有效的日历日期` };
   }
-  const text = cellText(raw).replace(/^'/, '');
-  if (!text) return { value: '' };
-  const match = /^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?$/.exec(text);
+  const rawStr = typeof raw === 'string' ? raw : String(raw);
+  const displayText = cellText(raw).replace(/^'/, '');
+  if (!displayText) return { value: '' };
+  if (/[\t\r\n]/.test(rawStr)) {
+    return { value: displayText, error: ui`${field}格式无效（请使用 YYYY-MM-DD）` };
+  }
+  const normalized = normalizeSpreadsheetFullWidth(rawStr).trim().replace(/^'/, '').trim();
+  const match = DATE_WITH_OPT_TIME_RE.exec(normalized);
   if (!match) {
-    return { value: text, error: ui`${field}格式无效（请使用 YYYY-MM-DD）` };
+    return { value: displayText, error: ui`${field}格式无效（请使用 YYYY-MM-DD）` };
+  }
+  if (match[4] !== undefined) {
+    const hour = Number(match[4]);
+    const minute = Number(match[5]);
+    const second = match[6] !== undefined ? Number(match[6]) : 0;
+    if (hour > 23 || minute > 59 || second > 59) {
+      return { value: displayText, error: ui`${field}格式无效（请使用 YYYY-MM-DD）` };
+    }
   }
   const iso = `${match[1]}-${match[2].padStart(2, '0')}-${match[3].padStart(2, '0')}`;
   if (!isCalendarDay(iso)) {
-    return { value: text, error: ui`${field}「${text}」不是有效的日历日期` };
+    return { value: displayText, error: ui`${field}「${displayText}」不是有效的日历日期` };
   }
   return { value: iso };
 }
 
-/** 确定性解析数字单元格（支持千分位逗号与 Excel 浮点精度归一）。 */
+/** 确定性解析数字单元格（支持全角归一、千分位逗号、单侧货币标识剥离与 Excel 浮点精度归一，拒绝双货币与多格文本）。 */
 export function parseSpreadsheetNumber(raw: unknown, label: string): { value: number | null; error?: string } {
   if (raw === null || raw === undefined || raw === '') return { value: null };
   const field = uiText(label);
@@ -380,16 +592,52 @@ export function parseSpreadsheetNumber(raw: unknown, label: string): { value: nu
     if (!Number.isFinite(raw)) return { value: null, error: ui`${field}须为有效数字` };
     return { value: Number(raw.toPrecision(12)) };
   }
+  const rawStr = typeof raw === 'string' ? raw : String(raw);
   const text = cellText(raw).replace(/^'/, '');
   if (!text) return { value: null };
-  const normalized = text.replace(/,/g, '');
-  if (text.includes(',') && !/^[+-]?\d{1,3}(?:,\d{3})*(?:\.\d+)?$/.test(text)) {
-    return { value: null, error: ui`${field}「${text}」数字格式无效` };
-  }
-  if (!/^[+-]?\d+(?:\.\d+)?$/.test(normalized)) {
+  if (/[\t\r\n]/.test(rawStr)) {
     return { value: null, error: ui`${field}「${text}」须为有效数字` };
   }
-  const num = Number(normalized);
+
+  let work = normalizeSpreadsheetFullWidth(rawStr).trim().replace(/^'/, '').trim();
+  if (!work) return { value: null };
+
+  let sign = '';
+  const preSign = /^([+-])\s*/.exec(work);
+  if (preSign) {
+    sign = preSign[1];
+    work = work.slice(preSign[0].length);
+  }
+
+  const leadMatch = LEADING_CURRENCY_TOKEN_RE.exec(work);
+  const trailMatch = TRAILING_CURRENCY_TOKEN_RE.exec(work);
+  if (leadMatch && trailMatch) {
+    if (leadMatch[0].length >= work.length) {
+      return { value: null, error: ui`${field}「${text}」须为有效数字` };
+    }
+    return { value: null, error: ui`${field}「${text}」包含冲突货币标识` };
+  }
+  if (leadMatch) {
+    work = work.slice(leadMatch[0].length);
+    if (!sign) {
+      const postSign = /^([+-])\s*/.exec(work);
+      if (postSign) {
+        sign = postSign[1];
+        work = work.slice(postSign[0].length);
+      }
+    }
+  } else if (trailMatch) {
+    work = work.slice(0, work.length - trailMatch[0].length);
+  }
+
+  if (work.includes(',') && !/^\d{1,3}(?:,\d{3})*(?:\.\d+)?$/.test(work)) {
+    return { value: null, error: ui`${field}「${text}」数字格式无效` };
+  }
+  const compact = work.replace(/,/g, '');
+  if (!/^\d+(?:\.\d+)?$/.test(compact)) {
+    return { value: null, error: ui`${field}「${text}」须为有效数字` };
+  }
+  const num = Number(`${sign}${compact}`);
   if (!Number.isFinite(num)) return { value: null, error: ui`${field}须为有效数字` };
   return { value: num };
 }
@@ -563,13 +811,33 @@ function mapColumns(headerRow: unknown[]): {
   return { map, priceHeaderCurrency };
 }
 
+function isOrderSummaryRow(cells: unknown[], map: Partial<Record<OrderColumnKey, number>>): boolean {
+  let firstIdx = -1;
+  let firstText = '';
+  for (let i = 0; i < cells.length; i++) {
+    const t = cellText(cells[i]);
+    if (t) {
+      firstIdx = i;
+      firstText = t;
+      break;
+    }
+  }
+  if (firstIdx < 0 || !isSpreadsheetSummaryLabel(firstText)) return false;
+  const hasRealDetail = (key: OrderColumnKey) => {
+    const idx = map[key];
+    return idx !== undefined && idx !== firstIdx && cellText(cells[idx]) !== '';
+  };
+  return !hasRealDetail('name') && !hasRealDetail('nameEn') && !hasRealDetail('style') && !hasRealDetail('customer');
+}
+
 /** 解析并校验订单批量导入表格（确定性分组聚合为草稿订单载荷）。 */
 export function parseOrderImportRows(matrix: unknown[][], ctx: OrderImportContext): OrderImportParseResult {
-  const empty = (fatalError: string): OrderImportParseResult => ({
+  const empty = (fatalError: string, skippedSummaryRows = 0): OrderImportParseResult => ({
     rows: [],
     groups: [],
     validGroups: [],
     invalidGroups: [],
+    skippedSummaryRows,
     fatalError,
   });
 
@@ -584,15 +852,19 @@ export function parseOrderImportRows(matrix: unknown[][], ctx: OrderImportContex
 
   const dataSlice = matrix.slice(headerIndex + 1);
   const nonEmptyEntries: Array<{ rowNumber: number; cells: unknown[] }> = [];
+  let skippedSummaryRows = 0;
   for (let i = 0; i < dataSlice.length; i++) {
     const cells = dataSlice[i] ?? [];
-    if (cells.some(cell => cellText(cell) !== '')) {
-      nonEmptyEntries.push({ rowNumber: headerIndex + i + 2, cells });
+    if (!cells.some(cell => cellText(cell) !== '')) continue;
+    if (isOrderSummaryRow(cells, map)) {
+      skippedSummaryRows++;
+      continue;
     }
+    nonEmptyEntries.push({ rowNumber: headerIndex + i + 2, cells });
   }
-  if (!nonEmptyEntries.length) return empty(uiText('表格中没有数据行，请至少填写一条订单明细'));
+  if (!nonEmptyEntries.length) return empty(uiText('表格中没有数据行，请至少填写一条订单明细'), skippedSummaryRows);
   if (nonEmptyEntries.length > ORDER_IMPORT_MAX_ROWS) {
-    return empty(ui`单次最多导入 ${ORDER_IMPORT_MAX_ROWS} 行明细（当前 ${nonEmptyEntries.length} 行），请拆分文件后分批导入`);
+    return empty(ui`单次最多导入 ${ORDER_IMPORT_MAX_ROWS} 行明细（当前 ${nonEmptyEntries.length} 行），请拆分文件后分批导入`, skippedSummaryRows);
   }
 
   const getCell = (cells: unknown[], key: OrderColumnKey): unknown => {
@@ -664,11 +936,7 @@ export function parseOrderImportRows(matrix: unknown[][], ctx: OrderImportContex
     if (unit.length > 20) errors.push(uiText('单位最多 20 字'));
 
     const priceCellRaw = getCell(cells, 'price');
-    const cleanedPriceCell =
-      typeof priceCellRaw === 'string'
-        ? cellText(priceCellRaw).replace(/^'/, '').replace(LEADING_CURRENCY_PREFIX_RE, '')
-        : priceCellRaw;
-    const priceRes = parseSpreadsheetNumber(cleanedPriceCell, '单价');
+    const priceRes = parseSpreadsheetNumber(priceCellRaw, '单价');
     if (priceRes.error) {
       errors.push(priceRes.error);
     } else if (priceRes.value === null) {
@@ -992,6 +1260,7 @@ export function parseOrderImportRows(matrix: unknown[][], ctx: OrderImportContex
     groups,
     validGroups: groups.filter(g => g.valid),
     invalidGroups: groups.filter(g => !g.valid),
+    skippedSummaryRows,
     fatalError: '',
   };
 }

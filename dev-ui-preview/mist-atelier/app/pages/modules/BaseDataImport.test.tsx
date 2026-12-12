@@ -1,5 +1,20 @@
-import { describe, expect, it, vi } from 'vitest';
-import { decodeCsvBytes, parseImportTable, readImportFile } from './BaseDataImport';
+// @vitest-environment jsdom
+import React, { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { getByLabelText, getByRole } from '@testing-library/dom';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as XLSX from 'xlsx';
+import { MistRoot, ToastProvider } from '../../../../../components/mist';
+
+const workspaceMock = vi.hoisted(() => ({
+  pending: null as any,
+  run: vi.fn(),
+}));
+vi.mock('../../runtime/workspace', () => ({ useMistWorkspace: () => workspaceMock }));
+
+import { BaseDataImportButton, decodeCsvBytes, parseImportTable, readImportFile } from './BaseDataImport';
+
+(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
 describe('基础资料导入解析', () => {
   it('按表头对应字段，忽略未知列，跳过空行并保留原行号，日期转 YYYY-MM-DD', () => {
@@ -57,4 +72,83 @@ describe('基础资料导入解析', () => {
       spy.mockRestore();
     }
   });
+
+  it('多 Sheet 工作簿自动探测最佳工作表，并在抽屉内支持手动切换工作表重解析', async () => {
+    const wb = XLSX.utils.book_new();
+    const cover = XLSX.utils.aoa_to_sheet([['基础资料导入封面'], ['说明', '请查看第二张工作表']]);
+    const sheet1 = XLSX.utils.aoa_to_sheet([
+      ['客户名称*', '结算币种*'],
+      ['示例客户甲', 'USD'],
+    ]);
+    const sheet2 = XLSX.utils.aoa_to_sheet([
+      ['客户名称*', '结算币种*'],
+      ['示例客户乙', 'EUR'],
+      ['示例客户丙', 'CNY'],
+    ]);
+    XLSX.utils.book_append_sheet(wb, cover, '封面说明');
+    XLSX.utils.book_append_sheet(wb, sheet1, '客户清单A');
+    XLSX.utils.book_append_sheet(wb, sheet2, '客户清单B');
+    const bytes = new Uint8Array(XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer);
+    const file = new File([bytes as unknown as BlobPart], 'customers-multi.xlsx', {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+    (file as any).arrayBuffer = async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+
+    // 1. 纯函数 readImportFile 自动定位最佳工作表
+    const direct = await readImportFile('customer', file);
+    expect(direct.sheetNames).toEqual(['封面说明', '客户清单A', '客户清单B']);
+    expect(direct.activeSheet).toBe('客户清单A');
+    expect(direct.missing).toEqual([]);
+    expect(direct.rows).toEqual([{ name: '示例客户甲', currency: 'USD', __row: '2' }]);
+
+    // 2. 抽屉 UI 自动定位并支持切换工作表立即重解析
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root: Root = createRoot(host);
+    try {
+      act(() => {
+        root.render(
+          <MistRoot>
+            <ToastProvider>
+              <BaseDataImportButton kind="customer" />
+            </ToastProvider>
+          </MistRoot>,
+        );
+      });
+      await act(async () => {
+        getByRole(host, 'button', { name: '批量导入' }).click();
+      });
+      const drawer = getByRole(document.body, 'dialog');
+      const input = drawer.querySelector('input[type="file"]') as HTMLInputElement;
+      Object.defineProperty(input, 'files', { configurable: true, value: [file] });
+      await act(async () => {
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      for (let i = 0; i < 6; i++) {
+        await act(async () => {
+          await new Promise(r => setTimeout(r, 0));
+        });
+      }
+
+      expect(drawer.textContent).toContain('示例客户甲');
+      const select = getByLabelText(drawer, '切换工作表') as HTMLSelectElement;
+      expect(select.value).toBe('客户清单A');
+
+      await act(async () => {
+        select.value = '客户清单B';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      expect(drawer.textContent).toContain('示例客户乙');
+      expect(drawer.textContent).toContain('示例客户丙');
+      expect(drawer.textContent).toContain('导入 2 行');
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+    }
+  });
+});
+
+afterEach(() => {
+  workspaceMock.run.mockReset();
+  vi.restoreAllMocks();
 });

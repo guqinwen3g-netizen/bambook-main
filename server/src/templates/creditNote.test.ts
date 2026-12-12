@@ -9,3 +9,18 @@ it('marks draft output nonformal and preserves the signed V1 amount after a late
 it('uses the configured English address in the international credit document',()=>{const s=snapshot();s.issuer.address='中文地址';s.issuer.englishAddress='Configured English street address';const html=renderCreditNoteHtml(s);expect(html).toContain('Configured English street address');expect(html).not.toContain('中文地址');});
 
 it('keeps internal approval and recovery basis out of the customer-facing credit document',()=>{const s=snapshot();s.sourceLines[0].basis='INTERNAL ONLY: company absorbs the loss; no factory deduction';const html=renderCreditNoteHtml(s);expect(html).not.toContain('INTERNAL ONLY');expect(html).not.toContain('no factory deduction');expect(html).toContain('15.00 USD');expect(html).toContain('Original invoice:');});
+
+it('enforces tabular-nums on quantity/amount columns, break-inside on say-total, and safe @page numbers',()=>{
+  const s=snapshot();
+  const html=renderCreditNoteHtml(s);
+  expect(html).toContain('.doc-table td:last-child{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}');
+  expect(html).toContain('.doc-table td:nth-child(3){white-space:nowrap;font-variant-numeric:tabular-nums}');
+  expect(html).toMatch(/\.say-total\{[^}]*break-inside:avoid;page-break-inside:avoid/);
+  expect(html).toContain('@page{size:A4;@bottom-right{content:"CLM-2026-0002 · " counter(page) " / " counter(pages);');
+
+  const unsafe=snapshot();
+  unsafe.code='CN-1"}\n</style><script>';
+  const unsafeHtml=renderCreditNoteHtml(unsafe);
+  expect(unsafeHtml).not.toContain('</style><script>');
+  expect(unsafeHtml).toContain('\\22 ');
+});

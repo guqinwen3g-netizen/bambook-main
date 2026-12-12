@@ -4,7 +4,7 @@ import { uiText, ui } from '../../../../services/interfaceLanguage';
  *  拒收不计结算；争议 / 未确认扣款单列，不自动抵减。抵扣建议按结算数量比例，最后一次结算扫尾；调整须写原因。 */
 import React from 'react';
 import { Banner, Button, Checkbox, Facts, Field, Mono, ObjectCell, Pill, Select, SignaturePad, TextArea, TextInput, type Column, type SignatureValue, type Tone } from '../../../../components/mist';
-import { type MistState } from '../../../../server/src/shared/mistWorkspace';
+import type { MistState } from '../../../../server/src/shared/mistWorkspace';
 import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform';
 import { receiptReturnedQuantity } from '../../../../server/src/shared/mistFulfillment';
 import { fabricStageBalance } from '../../../../server/src/shared/mistFabricStage';

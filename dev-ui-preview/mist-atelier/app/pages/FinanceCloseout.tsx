@@ -5,7 +5,7 @@ import {businessNow} from '../runtime/businessClock';
  *  都是财务对已登记事实的处理；错误由冲回更正，原记录保留。 */
 import React from 'react';
 import { Banner, Button, Facts, Field, FormGrid, Mono, Pill, Select, TextArea, TextInput } from '../../../../components/mist';
-import { type MistState } from '../../../../server/src/shared/mistWorkspace';
+import type { MistState } from '../../../../server/src/shared/mistWorkspace';
 import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform';
 import { billRequestedUnpaidMinor, deductibleRecoveries, invoiceableSettlements, prepaymentTransferTargets, purchasePrepaymentReadback, type PayableBillView, type PayablesCommand, type PrepaymentMove, type SupplierDeduction } from '../../../../server/src/shared/mistPayables';
 import { DetailBlock } from './modules/pageKit';

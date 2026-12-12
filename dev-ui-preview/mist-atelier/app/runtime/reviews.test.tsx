@@ -11,7 +11,7 @@ import {Nav,type Route} from '../nav';
 const bridge=vi.hoisted(()=>({session:{sessionKey:'session-a',status:'authenticated',user:{id:'actor-a'},canAccessView:(_:string)=>true} as any,workspaceId:'workspace-a',status:'pending',version:0,listeners:new Set<()=>void>(),refresh:vi.fn(),extra:null as any}));
 vi.mock('./auth',()=>({useMistSession:()=>bridge.session}));
 vi.mock('./workspace',async()=>{const React=await import('react');const {createMistState}=await import('../../../../server/src/shared/mistWorkspace');const base=createMistState({actorName:'测试',actorId:'actor-a',now:'2026-10-13T00:00:00.000Z',id:()=>crypto.randomUUID()},'empty');return{useMistWorkspace:()=>{React.useSyncExternalStore(listener=>{bridge.listeners.add(listener);return()=>{bridge.listeners.delete(listener);};},()=>bridge.version);return{workspace:{id:bridge.workspaceId,name:'本公司',revision:(bridge as any).revision??1,ownerId:'owner-x'},state:{...base,...(bridge.extra||{}),orderStatus:bridge.status},refresh:bridge.refresh};}};});
-vi.mock('../../../../services/apiService',()=>({apiService:{getAuthHeaders:()=>({'Content-Type':'application/json','X-Test-Actor':bridge.session.user.id})}}));
+vi.mock('../../../../services/authHeaders',()=>({getAuthHeaders:()=>({'Content-Type':'application/json','X-Test-Actor':bridge.session.user.id})}));
 import {useMistWorkspace} from './workspace';
 import {MistReviewButton,MistReviewProvider,useMistReviews} from './reviews';
 import {ApprovalsPage,approvalRows,projectedReviewEvidence} from '../pages/ApprovalsPage';

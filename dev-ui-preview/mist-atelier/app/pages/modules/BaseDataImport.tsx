@@ -2,26 +2,53 @@ import { uiText, ui } from '../../../../../services/interfaceLanguage';
 /** 基础资料批量导入：下载模板 → 选择 Excel/CSV → 预览 → 整批导入（任何一行不通过则不导入）。 */
 import React from 'react';
 import { FileSpreadsheet, Upload } from 'lucide-react';
-import { Banner, Button, Drawer } from '../../../../../components/mist';
+import { Banner, Button, Drawer, Select } from '../../../../../components/mist';
 import { MIST_IMPORT_FIELDS, MIST_IMPORT_KIND_LABEL, MIST_IMPORT_MAX_ROWS, mistImportHeaderKey, type MistImportKind } from '../../../../../server/src/shared/mistImport';
+import { decodeCsvBytes, parseSpreadsheetWorkbook, readBrowserSpreadsheetFile } from '../../runtime/orderExcelImport';
 import { useMistWorkspace } from '../../runtime/workspace';
 
-type Parsed = { rows: Array<Record<string, string>>; ignored: string[]; missing: string[]; file: string };
+export { decodeCsvBytes };
+
+type Parsed = {
+  rows: Array<Record<string, string>>;
+  ignored: string[];
+  missing: string[];
+  file: string;
+  sheetNames?: string[];
+  activeSheet?: string;
+  sheets?: Record<string, unknown[][]>;
+};
 const cell = (value: unknown): string => {
   if (value instanceof Date) { const d = new Date(value.getTime() - value.getTimezoneOffset() * 60000); return d.toISOString().slice(0, 10); }
   return value == null ? '' : String(value).trim();
 };
 
-/** 把表格（首个工作表，首行为表头）解析为导入行；空行跳过并保留原行号。 */
+/** 按基础资料必填列命中程度为工作表打分（用于多 Sheet 工作簿自动探测）。 */
+function scoreBaseDataSheet(kind: MistImportKind, table: unknown[][]): number {
+  const headerIndex = table.findIndex(r => r.some(v => cell(v) !== ''));
+  if (headerIndex < 0) return 0;
+  const header = table[headerIndex] ?? [];
+  const keys = new Set(header.map(h => mistImportHeaderKey(kind, cell(h))).filter((k): k is string => Boolean(k)));
+  if (!keys.size) return 0;
+  const requiredFields = MIST_IMPORT_FIELDS[kind].filter(f => f.required);
+  const reqHits = requiredFields.filter(f => keys.has(f.key)).length;
+  const optHits = keys.size - reqHits;
+  const hasData = table.slice(headerIndex + 1).some(r => r.some(v => cell(v) !== ''));
+  return reqHits * 100 + (requiredFields.length > 0 && reqHits === requiredFields.length ? 500 : 0) + optHits * 10 + (hasData ? 50 : 0);
+}
+
+/** 把表格（自动跳过前导空行，首个非空行为表头）解析为导入行；空行跳过并保留原行号。 */
 export function parseImportTable(kind: MistImportKind, table: unknown[][], file = ''): Parsed {
-  const [header = [], ...body] = table;
+  const headerIndex = table.findIndex(r => r.some(v => cell(v) !== ''));
+  const header = headerIndex >= 0 ? table[headerIndex] ?? [] : [];
+  const body = headerIndex >= 0 ? table.slice(headerIndex + 1) : [];
   const keys = header.map(h => mistImportHeaderKey(kind, cell(h)));
   const ignored = header.map(cell).filter((h, i) => h && !keys[i]);
   const missing = MIST_IMPORT_FIELDS[kind].filter(f => f.required && !keys.includes(f.key)).map(f => f.label);
   const rows = body.flatMap((line, index) => {
     const row: Record<string, string> = {};
     keys.forEach((key, i) => { if (key) row[key] = cell(line?.[i]); });
-    return Object.values(row).some(Boolean) ? [{ ...row, __row: String(index + 2) }] : [];
+    return Object.values(row).some(Boolean) ? [{ ...row, __row: String(headerIndex + index + 2) }] : [];
   });
   return { rows, ignored, missing, file };
 }
@@ -35,30 +62,19 @@ async function downloadTemplate(kind: MistImportKind) {
   XLSX.writeFile(book, `${MIST_IMPORT_KIND_LABEL[kind]}导入模板.xlsx`);
 }
 
-/** 解码 CSV 字节：优先严格 UTF-8（兼容带/不带 BOM），非法 UTF-8 字节序列自动回退 GB18030/GBK（兼容中文 Excel 导出的 CSV）。 */
-export function decodeCsvBytes(bytes: Uint8Array): string {
-  try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(bytes).replace(/^\uFEFF/, '');
-  } catch {
-    try {
-      return new TextDecoder('gb18030').decode(bytes).replace(/^\uFEFF/, '');
-    } catch {
-      try {
-        return new TextDecoder('gbk').decode(bytes).replace(/^\uFEFF/, '');
-      } catch {
-        return new TextDecoder('utf-8').decode(bytes).replace(/^\uFEFF/, '');
-      }
-    }
-  }
-}
-
 export async function readImportFile(kind: MistImportKind, file: File): Promise<Parsed> {
-  const XLSX = await import('xlsx');
-  const data = new Uint8Array(await file.arrayBuffer());
-  const book = /\.csv$/i.test(file.name) ? XLSX.read(decodeCsvBytes(data), { type: 'string', cellDates: true }) : XLSX.read(data, { type: 'array', cellDates: true });
-  const sheet = book.Sheets[book.SheetNames[0]];
-  if (!sheet) throw new Error('文件里没有工作表');
-  return parseImportTable(kind, XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, raw: true, defval: '' }), file.name);
+  const content = await readBrowserSpreadsheetFile(file);
+  const wb = await parseSpreadsheetWorkbook(content, file.name, {
+    cellDates: true,
+    scoreSheet: matrix => scoreBaseDataSheet(kind, matrix),
+  });
+  const parsed = parseImportTable(kind, wb.matrix, file.name);
+  return {
+    ...parsed,
+    sheetNames: wb.sheetNames,
+    activeSheet: wb.activeSheet,
+    sheets: wb.sheets,
+  };
 }
 
 export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批量导入' }: { kind: MistImportKind; disabled?: boolean; label?: string }) {
@@ -86,7 +102,34 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
       footer={<><Button onClick={close} disabled={busy}>{uiText("关闭")}</Button><Button variant="primary" disabled={!!blocked} onClick={() => void submit()}>{uiText(parsed?.rows.length ? `导入 ${parsed.rows.length} 行` : '导入')}</Button></>}>
       <ol className="mist-import-steps" style={{ display: 'grid', gap: 12, margin: 0, paddingLeft: 18 }}>
         <li>{uiText("下载模板，按“填写说明”逐行填写（带 * 的列必填）。也可直接用已有表格，只要表头与模板列名一致。")}<div style={{ marginTop: 6 }}><Button icon={FileSpreadsheet} onClick={() => void downloadTemplate(kind)}>{uiText("下载")}{uiText(label)}{uiText("模板")}</Button></div></li>
-        <li>{uiText("选择填好的 Excel（.xlsx）或 CSV（UTF-8）文件，读取第一个工作表。")}<div style={{ marginTop: 6 }}><Button icon={Upload} disabled={busy} onClick={() => input.current?.click()}>{uiText("选择文件")}</Button>{parsed && <span style={{ marginLeft: 8 }}>{parsed.file} · {parsed.rows.length}{uiText(" 行")}</span>}</div>
+        <li>{uiText("选择填好的 Excel（.xlsx / .xls）或 CSV 文件。")}<div style={{ marginTop: 6 }}><Button icon={Upload} disabled={busy} onClick={() => input.current?.click()}>{uiText("选择文件")}</Button>{parsed && <span style={{ marginLeft: 8 }}>{parsed.file} · {parsed.rows.length}{uiText(" 行")}</span>}</div>
+          {parsed && parsed.sheetNames && parsed.sheetNames.length >= 2 && (
+            <div className="mist-row" style={{ gap: 8, marginTop: 8, alignItems: 'center' }} data-base-import-sheet-picker>
+              <span className="mist-cell-sub">{uiText('工作表')}</span>
+              <div style={{ minWidth: 160 }}>
+                <Select
+                  aria-label={uiText('切换工作表')}
+                  value={parsed.activeSheet ?? parsed.sheetNames[0]}
+                  disabled={busy}
+                  options={parsed.sheetNames.map(name => ({ value: name, label: name }))}
+                  onChange={e => {
+                    const nextSheet = e.target.value;
+                    const matrix = parsed.sheets?.[nextSheet];
+                    if (!matrix) return;
+                    setError('');
+                    setDone('');
+                    const nextParsed = parseImportTable(kind, matrix, parsed.file);
+                    setParsed({
+                      ...nextParsed,
+                      sheetNames: parsed.sheetNames,
+                      activeSheet: nextSheet,
+                      sheets: parsed.sheets,
+                    });
+                  }}
+                />
+              </div>
+            </div>
+          )}
           <input ref={input} hidden type="file" accept=".xlsx,.xls,.csv" aria-label={ui`${label}导入文件`} onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; void choose(file); }} /></li>
         <li>{uiText("核对预览后导入。编码重复、必填缺失、负责人或供应商对不上时整批不导入，并逐行列出原因，改好后重新选择文件即可。")}</li>
       </ol>

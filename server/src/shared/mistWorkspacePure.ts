@@ -3,6 +3,7 @@
  * and server domain engines. Must NOT import command engines, demo seeds, or mutable state builders.
  */
 import { isCalendarDay, mistBusinessDate, shiftCalendarDay } from './mistBusinessClock';
+import { MIST_FINANCE_SCOPES } from './mistFinancePermissions';
 import type { TradeScope } from './mistDomesticTrade';
 import type { FulfillmentQcTask, FulfillmentReceipt, FulfillmentReceiptReturn } from './mistFulfillment';
 import type { QcDisposition } from './mistQcDisposition';
@@ -153,6 +154,115 @@ export function mistPaymentReverseBlock(state: Pick<MistState, 'payments' | 'pay
   if (v.reversalOf || !(v.amount > 0) || (!v.origin && v.ref.startsWith('冲回'))) return '反向冲回凭证不能再次冲回';
   if (state.payments.some(x => x.reversalOf === v.id)) return v.code + ' 已冲回';
   return null;
+}
+
+const FX_RATE_COMMAND_TYPES = new Set([
+  'fxrate.period.save',
+  'fxrate.period.void',
+  'fxrate.reval.post',
+  'fxrate.reval.void',
+]);
+const REBATE_WRITE_COMMAND_TYPES = new Set([
+  'rebate.rate.save',
+  'rebate.rate.void',
+  'rebate.claim.file',
+  'rebate.claim.withdraw',
+]);
+
+/**
+ * 纯财务/应付/资金/汇率/期初/退税/内销开票/结账/信用证命令权限映射。
+ * 与服务端 mistCommandPermission 100% 同源且不引入任何服务端命令执行器；
+ * 非财务类命令返回 undefined，供服务端 mistCommandPermission 继续分派。
+ */
+export function mistFinanceCommandPermission(command: { type: string; payload?: unknown }): string | null | undefined {
+  const { type } = command;
+  if (type.startsWith('funding.')) {
+    if (type === 'funding.assign' || type === 'funding.release') return MIST_FINANCE_SCOPES.reconcile;
+    throw new MistCommandError('VALIDATION', '未知资金归属操作');
+  }
+  if (type.startsWith('payable.')) {
+    if (type === 'payable.disposal.review' || type === 'payable.disposal.reverse') return MIST_FINANCE_SCOPES.reconcile;
+    if (
+      type === 'payable.bill.classify'
+      || type === 'payable.bill.register'
+      || type === 'payable.bill.void'
+      || type === 'payable.bill.link'
+      || type === 'payable.plan.register'
+      || type === 'payable.plan.cancel'
+      || type === 'payable.payment.plan'
+    ) return MIST_FINANCE_SCOPES.invoice;
+    if (
+      type === 'payable.deduction.register'
+      || type === 'payable.deduction.reverse'
+      || type === 'payable.prepayment.transfer'
+      || type === 'payable.prepayment.reverse'
+      || type === 'payable.allocation.reverse'
+      || type === 'payable.payment.allocate'
+    ) return MIST_FINANCE_SCOPES.reconcile;
+    if (
+      type === 'payable.prepayment.refund'
+      || type === 'payable.payment.backfill'
+      || type === 'payable.payment.reverse'
+      || type === 'payable.payment.register'
+    ) return MIST_FINANCE_SCOPES.voucher;
+    if (type === 'payable.request.submit' || type === 'payable.request.cancel') return 'finance:payment_request:create';
+    if (type === 'payable.request.decide') return 'finance:payment_request:approve';
+    if (type === 'payable.purchase.cancel' || type === 'payable.settlement.submit' || type === 'payable.settlement.cancel') return 'procurement:write';
+    if (type === 'payable.settlement.confirm' || type === 'payable.settlement.return' || type === 'payable.settlement.reverse') return MIST_FINANCE_SCOPES.reconcile;
+    throw new MistCommandError('VALIDATION', '未知应付操作');
+  }
+  if (type.startsWith('rebate.')) {
+    if (type === 'rebate.claim.receive' || type === 'rebate.claim.reverseReceipt') return MIST_FINANCE_SCOPES.reconcile;
+    if (type === 'rebate.claim.approve') return 'tax:approve';
+    if (REBATE_WRITE_COMMAND_TYPES.has(type)) return 'tax:write';
+    throw new MistCommandError('VALIDATION', '未知退税操作');
+  }
+  if (type.startsWith('finance.domesticInvoice.')) {
+    if (type === 'finance.domesticInvoice.issue') return MIST_FINANCE_SCOPES.invoice;
+    throw new MistCommandError('VALIDATION', '未知内销开票操作');
+  }
+  if (type.startsWith('fxrate.')) {
+    if (FX_RATE_COMMAND_TYPES.has(type)) return MIST_FINANCE_SCOPES.voucher;
+    throw new MistCommandError('VALIDATION', '未知汇率操作');
+  }
+  if (type.startsWith('opening.')) {
+    if (type === 'opening.receivable.import' || type === 'opening.receivable.void' || type === 'opening.payable.import') return 'invoices:write';
+    throw new MistCommandError('VALIDATION', '未知期初操作');
+  }
+  if (type === 'finance.statement.generate') return 'invoices:write';
+  if (type === 'finance.period.close') return 'vouchers:write';
+  if (type === 'finance.period.reopen') return 'invoices:approve:writeoff';
+  if (type.startsWith('lc.')) return type === 'lc.receipt.link' ? 'invoices:reconcile' : 'customs:write';
+  if (type === 'finance.receivable.confirm' || type === 'finance.receivable.reject' || type === 'finance.receivable.due') return MIST_FINANCE_SCOPES.invoice;
+  if (
+    type === 'finance.importReceipts'
+    || type === 'finance.payment.save'
+    || type === 'finance.payment.reverse'
+    || type === 'finance.account.save'
+    || type === 'finance.account.assign'
+    || type === 'finance.account.close'
+    || type === 'finance.account.reopen'
+    || type.startsWith('finance.fx.')
+  ) {
+    return type === 'finance.fx.lock' ? 'fx:lock' : MIST_FINANCE_SCOPES.voucher;
+  }
+  if (type === 'finance.advance.apply') return MIST_FINANCE_SCOPES.reconcile;
+  if (type === 'finance.receivable.writeoff') {
+    const kind = (command.payload as { kind?: unknown } | undefined)?.kind;
+    return kind === 'badDebt' || kind === 'correction' ? 'invoices:approve:writeoff' : MIST_FINANCE_SCOPES.reconcile;
+  }
+  if (type === 'finance.receivable.writeoff.reverse') return 'invoices:approve:writeoff';
+  if (
+    type === 'finance.reconcile'
+    || type === 'finance.acceptSuggestions'
+    || type === 'finance.allocation.reverse'
+    || type === 'finance.receivable.bankCharge'
+    || type === 'finance.receivable.bankCharge.reverse'
+  ) {
+    return MIST_FINANCE_SCOPES.reconcile;
+  }
+  if (type.startsWith('finance.')) throw new MistCommandError('VALIDATION', '未知财务操作');
+  return undefined;
 }
 
 const sum4 = (values: number[]) => Math.round(values.reduce((a, b) => a + Math.round(b * 10000), 0)) / 10000;

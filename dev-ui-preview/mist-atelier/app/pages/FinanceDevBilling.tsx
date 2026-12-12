@@ -1,7 +1,8 @@
 import React from 'react';
 import { uiText } from '../../../../services/interfaceLanguage';
 import { Button, Card, CardHeader, Mono, TextLink } from '../../../../components/mist';
-import { isPendingFinanceMistInvoice, type MistCommand, type MistState } from '../../../../server/src/shared/mistWorkspace';
+import type { MistCommand, MistState } from '../../../../server/src/shared/mistWorkspace';
+import { isPendingFinanceMistInvoice } from '../../../../server/src/shared/mistWorkspacePure';
 import { useNav } from '../nav';
 type Props = { state: MistState; canInvoice: boolean; busy: boolean; execute: (command: MistCommand, success: (result: Record<string, unknown>) => void) => Promise<void> | void };
 export const pendingDevelopmentBilling = (state: MistState) => state.invoices.filter(invoice => invoice.devId && isPendingFinanceMistInvoice(invoice));

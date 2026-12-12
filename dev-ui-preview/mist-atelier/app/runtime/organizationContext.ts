@@ -1,5 +1,5 @@
 import React from 'react';
-import { apiService } from '../../../../services/apiService';
+import { getAuthHeaders } from '../../../../services/authHeaders';
 import { useMistSession } from './auth';
 
 export type TeamPerson = { id: string; name: string; avatarUrl?: string };
@@ -32,7 +32,7 @@ function startFetch(scope: string, entry: ScopeEntry) {
   const controller = new AbortController();
   const inflight = { controller, refs: 0 };
   entry.inflight = inflight;
-  void fetch('/api/hr/teams/mine', { headers: apiService.getAuthHeaders(), credentials: 'include', cache: 'no-store', signal: controller.signal })
+  void fetch('/api/hr/teams/mine', { headers: getAuthHeaders(), credentials: 'include', cache: 'no-store', signal: controller.signal })
     .then(async response => {
       if (!response.ok) throw Error('小组归属读取失败');
       const data = await response.json();

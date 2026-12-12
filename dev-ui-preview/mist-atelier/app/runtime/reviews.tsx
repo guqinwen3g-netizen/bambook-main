@@ -3,7 +3,7 @@ import { uiText, ui } from '../../../../services/interfaceLanguage';
  *  顶栏按钮和“审批与放行”页面共用同一份队列与恢复记录，避免两处各自轮询、各自决定。 */
 import React from 'react';
 import { ClipboardCheck } from 'lucide-react';
-import { apiService } from '../../../../services/apiService';
+import { getAuthHeaders } from '../../../../services/authHeaders';
 import type { MistReviewEscalation, MistReviewQueueRole, MistReviewTask } from '../../../../server/src/shared/mistReview';
 import { IconButton, useToast } from '../../../../components/mist';
 import { useMistSession } from './auth';
@@ -18,7 +18,7 @@ function reviewFilePath(row: MistReview, fileId: string): string {
 /** 读取这次决定归档的签字（SVG，按图片显示，不作为 HTML 解析）。 */
 export async function reviewSignatureImage(row: MistReview, signal?: AbortSignal): Promise<string | null> {
   if (!row.signatureFileId) return null;
-  const response = await fetch(reviewFilePath(row, row.signatureFileId), { headers: apiService.getAuthHeaders(), credentials: 'include', signal });
+  const response = await fetch(reviewFilePath(row, row.signatureFileId), { headers: getAuthHeaders(), credentials: 'include', signal });
   if (!response.ok) return null;
   const bytes = await response.arrayBuffer();
   return URL.createObjectURL(new Blob([bytes], { type: 'image/svg+xml' }));
@@ -36,7 +36,7 @@ export type MistReviewQueue = {
 };
 
 async function call(path: string, body?: unknown) {
-  const response = await fetch('/api/mist/reviews' + path, { method: body ? 'POST' : 'GET', headers: apiService.getAuthHeaders(), credentials: 'include', ...(body ? { body: JSON.stringify(body) } : {}) });
+  const response = await fetch('/api/mist/reviews' + path, { method: body ? 'POST' : 'GET', headers: getAuthHeaders(), credentials: 'include', ...(body ? { body: JSON.stringify(body) } : {}) });
   const data = await response.json().catch(() => null); if (!response.ok) throw Object.assign(new Error(data?.error?.message || '审批记录读取失败'), { status: response.status }); return data;
 }
 
@@ -183,7 +183,7 @@ export function MistReviewProvider({ children }: { children: React.ReactNode }) 
     try {
       if (identity !== ref.current) return;
       if (row.local && (currentWorkspace.current.workspace?.id !== row.workspaceId || !row.files?.some(item => item.id === file.id) || !currentWorkspace.current.state?.files.some(item => item.id === file.id))) throw new Error('审批附件读取失败');
-      const response = await fetch(reviewFilePath(row, file.id), { headers: apiService.getAuthHeaders(), credentials: 'include' });
+      const response = await fetch(reviewFilePath(row, file.id), { headers: getAuthHeaders(), credentials: 'include' });
       if (!response.ok) throw new Error('审批附件读取失败'); const bytes = await response.blob(); if (identity !== ref.current) return;
       const url = URL.createObjectURL(bytes), link = document.createElement('a'); link.href = url; link.download = file.name; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (e) { if (identity === ref.current) setError(e instanceof Error ? e.message : '附件读取失败'); }

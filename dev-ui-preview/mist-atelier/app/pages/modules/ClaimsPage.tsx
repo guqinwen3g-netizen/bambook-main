@@ -3,7 +3,7 @@ import { uiText } from '../../../../../services/interfaceLanguage';
 import { View } from '../../../../../types';
 import { Banner, Button, Card, CardHeader, KeyValue, Mono, Pill, UploadZone, useToast } from '../../../../../components/mist';
 import { canEditPlatformClaimDraft, getPlatformClaimSourceOptions, platformCreditEffectiveAmount, platformCreditRemaining, type PlatformClaim, type PlatformClaimDisposition, type PlatformCommand } from '../../../../../server/src/shared/mistPlatform';
-import { isActiveMistInvoice } from '../../../../../server/src/shared/mistWorkspace';
+import { isActiveMistInvoice } from '../../../../../server/src/shared/mistWorkspacePure';
 import { payableBills, billRequestedUnpaidMinor } from '../../../../../server/src/shared/mistPayables';
 import { canVerifyClaim, claimLedger } from '../../../../../server/src/shared/mistClaimCoordination';
 import { ClaimReplacementWork } from './ClaimReplacementWork';

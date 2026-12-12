@@ -12,7 +12,7 @@ import { readPendingSubmissions, savePendingSubmissions, submissionDraftKey, sub
 import { normalizeAgentTaskIntentRefs, TASK_ACCESS_BATCH_LIMIT, type AgentTaskIntentRef } from '../../../../server/src/shared/mistAgentTasks';
 import { interfaceLocale } from '../../../../services/interfaceLanguage';
 import { mistApiRequest } from './workspace';
-import { apiService } from '../../../../services/apiService';
+import { getAuthHeaders } from '../../../../services/authHeaders';
 import { splitTaskRequest as splitRequest, TASK_HISTORY_TURNS, TASK_INSTRUCTION_LIMIT } from '../../../../server/src/shared/mistTaskHistoryText';
 export { splitRequest, TASK_INSTRUCTION_LIMIT };
 
@@ -353,7 +353,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
         try {
           const res = await fetch(url, {
             signal: controller.signal,
-            headers: { ...apiService.getAuthHeaders(), Accept: 'text/event-stream' },
+            headers: { ...getAuthHeaders(), Accept: 'text/event-stream' },
             credentials: 'include',
           });
           if ([401, 403, 404].includes(res.status)) return;

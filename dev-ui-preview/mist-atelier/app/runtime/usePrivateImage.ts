@@ -1,5 +1,5 @@
 import React from 'react';
-import { apiService } from '../../../../services/apiService';
+import { getAuthHeaders } from '../../../../services/authHeaders';
 import { useMistSession } from './auth';
 
 type Entry = { promise: Promise<string>; controller: AbortController; url?: string; users: number; bytes: number; usedAt: number; pending?: boolean };
@@ -31,7 +31,7 @@ function acquire(scope: string, path: string, background = false) {
     const controller = new AbortController();
     entry = { controller, users: 0, bytes: 0, usedAt: Date.now(), promise: Promise.resolve('') };
     const created = entry;
-    entry.promise = fetch(path, { headers: apiService.getAuthHeaders(), credentials: 'include', signal: controller.signal, ...(background ? { priority: 'low' as const } : {}) })
+    entry.promise = fetch(path, { headers: getAuthHeaders(), credentials: 'include', signal: controller.signal, ...(background ? { priority: 'low' as const } : {}) })
       .then(async response => { if (!response.ok) throw new Error('图片读取失败');created.pending=response.headers?.get?.('X-Bambook-Cutout')==='pending';return response.blob(); })
       .then(blob => {
         if (controller.signal.aborted) throw new Error('图片读取已取消');

@@ -11,7 +11,7 @@ import {
   FormSection,
 } from "../../../../../components/mist";
 import { XiaozhuLink } from "./XiaozhuLink";
-import { apiService } from "../../../../../services/apiService";
+import { getAuthHeaders } from "../../../../../services/authHeaders";
 import {
   calculateQuoteCosting,
   type QuoteCostInput,
@@ -352,7 +352,7 @@ async function request(url: string, init: RequestInit) {
     ...init,
     credentials: "include",
     headers: {
-      ...apiService.getAuthHeaders(),
+      ...getAuthHeaders(),
       ...((init.headers as Record<string, string>) || {}),
     },
   });
