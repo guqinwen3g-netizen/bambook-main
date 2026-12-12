@@ -8,7 +8,7 @@ import { MistCommandError } from './mistWorkspacePure';
 import type { MistContext, MistState } from './mistWorkspace';
 import type { MailRemoteRef, MailStateObservation, MailStateField } from './mistMailState';
 import { reviewEmailAnalysis, type EmailAnalysis, type EmailExtractionReview, type EmailReviewInput } from './mistEmailReview';
-import { mistBusinessDate, shiftCalendarDay } from './mistBusinessClock';
+import { isCalendarDay, mistBusinessDate, shiftCalendarDay } from './mistBusinessClock';
 
 export type EmailAddress = { name: string; address: string };
 export type EmailFolder = 'inbox' | 'drafts' | 'outbox' | 'sent' | 'archive' | 'trash';
@@ -440,7 +440,7 @@ export function applyEmailCommand(root: MistState, command: EmailCommand, contex
     }
     case 'email.followUp': {
       const row = message(root, String(p.id), context), note = text(p.note, '说明', false, 500), due = text(p.due, '截止日', true, 10);
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(due)) fail('截止日格式无效');
+      if (!isCalendarDay(due)) fail('截止日格式无效');
       // The follow-up goes to a real member who can see this mailbox; free-text names are not assignees.
       const ownerId = typeof command.payload.ownerId === 'string' && command.payload.ownerId ? command.payload.ownerId : context.actorId;
       const member = (root.members || []).find(m => m.userId === ownerId), owner = ownerId === context.actorId ? context.actorName : member?.name || '';

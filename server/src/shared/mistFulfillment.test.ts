@@ -869,4 +869,49 @@ describe('Wave 1 supply chain & QC hardening',()=>{
   f.root=applyMistCommand(f.root,{type:'fulfillment.procurement.submit',payload:{id}},{...multiCtx,now:'2026-10-13T12:00:00Z'}).state;
   expect(f.root.reviewEscalations?.[reviewId]).toBeUndefined();
  });
+
+ it('Wave 29 Track 2 (P1-3): blocks customs amend on filed/approved/received rebate claims, dispatches finance review task on draft claims, and allows withdrawn claims',()=>{
+  const f=setup();terms(f);const id=shipment(f);
+  const logistics={...f.ctx,can:(scope:string)=>scope==='customs:clear'};
+  f.root.files.push({id:'cus-att',name:'att.pdf',mimeType:'application/pdf',size:10,storageKey:'ws/att',createdAt:f.ctx.now});
+  f.root.fulfillment.customs.push({id:'cus-reb',shipmentId:id,code:'DEC-2610-001',status:'cleared',declarationNo:'220120260001',broker:'报关行',hsCode:'6203310000',origin:'中国',tradeMode:'FOB',declaredAt:'2026-10-12',clearedAt:'2026-10-12',evidence:'海关放行',fileIds:[],note:''} as never);
+  const makeClaim=(claimId:string,code:string,state:string,receipts:any[]=[])=>({
+   id:claimId,code,customsId:'cus-reb',customsCode:'DEC-2610-001',declarationNo:'220120260001',shipmentId:id,shipmentCode:'SHP-1',
+   orderIds:[f.orderId],hsCode:'6203310000',exportDate:'2026-10-12',rateId:'r1',rate:'13',lines:[],taxable:10000,expected:1300,
+   filedAt:'2026-10-13',batchRef:'B-1',fileIds:[],note:'',state,receipts,createdAt:f.ctx.now,actor:'财务',
+  });
+
+  // 1) 已申报（filed）退税单阻断改单，不污染状态
+  f.root.exportRebate={rates:[],claims:[makeClaim('rb-filed','RB-2026-0001','filed') as any]};
+  const beforeFiled=structuredClone(f.root);
+  expect(()=>f.run({type:'fulfillment.customs.amend',payload:{id:'cus-reb',kind:'amend',reason:'更正毛重',fileIds:[]}},logistics)).toThrow(/撤回退税申报后再办理改单/);
+  expect(f.root).toEqual(beforeFiled);
+  // 补充附件（attach）不受退税互锁误拦
+  f.run({type:'fulfillment.customs.amend',payload:{id:'cus-reb',kind:'attach',reason:'补放行单扫描件',fileIds:['cus-att']}},logistics);
+
+  // 2) 已核准（approved）退税单同样阻断改单
+  f.root.exportRebate={rates:[],claims:[makeClaim('rb-approved','RB-2026-0002','approved') as any]};
+  expect(()=>f.run({type:'fulfillment.customs.amend',payload:{id:'cus-reb',kind:'amend',reason:'更正品名',fileIds:[]}},logistics)).toThrow(/撤回退税申报后再办理改单/);
+
+  // 3) 已收退税（received）退税单阻断改单，提示财务先冲回到账并撤回
+  f.root.exportRebate={rates:[],claims:[makeClaim('rb-rec','RB-2026-0003','received',[{id:'rc-1',receiptId:'r-1',receiptCode:'BR-1',amount:1300,date:'2026-10-13',at:f.ctx.now,actor:'财务'}]) as any]};
+  const beforeRec=structuredClone(f.root);
+  expect(()=>f.run({type:'fulfillment.customs.amend',payload:{id:'cus-reb',kind:'amend',reason:'更正箱数',fileIds:[]}},logistics)).toThrow(/冲回到账并撤回退税申报后再办理改单/);
+  expect(f.root).toEqual(beforeRec);
+
+  // 4) 草稿（draft）退税单允许改单，并自动派发财务复核待办（tax:write），重复改单不重复建待办
+  f.root.exportRebate={rates:[],claims:[makeClaim('rb-draft','RB-2026-0004','draft') as any]};
+  f.run({type:'fulfillment.customs.amend',payload:{id:'cus-reb',kind:'amend',reason:'草稿期海关回执更正净重',fileIds:[]}},logistics);
+  const reviewTasks=f.root.tasks.filter(t=>t.kind==='customs-amend-rebate:cus-reb:rb-draft');
+  expect(reviewTasks).toHaveLength(1);
+  expect(reviewTasks[0]).toMatchObject({done:false,permission:'tax:write',target:{view:'customs',id:'cus-reb',section:'rebate'}});
+  expect(reviewTasks[0].title).toContain('RB-2026-0004');
+  f.run({type:'fulfillment.customs.amend',payload:{id:'cus-reb',kind:'amend',reason:'再次更正',fileIds:[]}},logistics);
+  expect(f.root.tasks.filter(t=>t.kind==='customs-amend-rebate:cus-reb:rb-draft')).toHaveLength(1);
+
+  // 5) 已撤回（withdrawn）退税单不误拦，也不再新增退税复核待办
+  f.root.exportRebate={rates:[],claims:[makeClaim('rb-withdrawn','RB-2026-0005','withdrawn') as any]};
+  f.run({type:'fulfillment.customs.amend',payload:{id:'cus-reb',kind:'amend',reason:'退税已撤回后办理改单',fileIds:[]}},logistics);
+  expect(f.root.tasks.some(t=>t.kind==='customs-amend-rebate:cus-reb:rb-withdrawn')).toBe(false);
+ });
 });

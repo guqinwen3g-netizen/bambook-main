@@ -9,6 +9,8 @@ import { applyMistCommand, createMistState, type MistContext, type MistState } f
 import { buildQuotationDocumentSnapshot } from '../../../../../server/src/shared/mistQuotationDocument';
 import { renderQuotationDocumentHtml } from '../../../../../server/src/templates/quotationDocument';
 import { Nav } from '../../nav';
+import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../../services/interfaceLanguage';
+import { FabricCostSnapshotDetailCard } from './FabricCostingPanel';
 
 const store = vi.hoisted(() => ({
   value: null as any,
@@ -543,5 +545,67 @@ describe('面料工艺核价 · 定价联动 · 报价只读依据与 PDF 零泄
     const confirmScrim = getByRole(document.body, 'dialog', { name: '离开此页面？' });
     await act(async () => getByRole(confirmScrim, 'button', { name: '放弃更改离开' }).click());
     expect(queryByRole(document.body, 'dialog', { name: '新建面料核价标准' })).toBeNull();
+  });
+
+  it('W29: translates base processing fee tier label (主纤维高档 / 混纺档) inside FabricCostSnapshotDetailCard in en-US', async () => {
+    try {
+      await act(async () => {
+        setInterfaceLanguage('en-US');
+        await ensureEnglishCatalogue();
+      });
+      const makeSnapshot = (tier: 'high' | 'blend') => ({
+        id: `snap-${tier}`,
+        code: `FC-${tier}`,
+        standardId: 'std-1',
+        standardName: 'Mill A',
+        standardVersion: 1,
+        createdAt: '2026-10-14T00:00:00Z',
+        createdBy: 'Tester',
+        input: { meterWeightGsm: 400, yarnCount: 40, colorCount: 1, orderMeters: 1000, compositions: [{ fiberKey: 'wool', ratioPercent: 100 }] },
+        result: {
+          rawMaterialLines: [],
+          rawMaterialCostCny: 50,
+          baseProcessingFee: 20,
+          baseFeeTierKind: tier,
+          matchedYarnTier: { maxYarnCount: 40, matchedYarnCount: 40, highTierFee: 20, blendTierFee: 18 },
+          orderTierAdjustment: 0,
+          matchedOrderTier: { label: '1000m+', minMeters: 1000, deltaCny: 0 },
+          weightAdjustment: 0,
+          selvedgeFee: 0,
+          seriesFee: 0,
+          specialBlendFee: 0,
+          fixedFinishFees: [],
+          fixedFinishTotal: 0,
+          customSpecialFees: [],
+          customSpecialTotal: 0,
+          percentFinishFees: [],
+          percentFinishTotal: 0,
+          totalProcessingFeeCny: 20,
+          finalExFactoryPriceCny: 70,
+          needsManualReview: false,
+          reviewReasons: [],
+        },
+      }) as any;
+
+      await act(async () => {
+        root.render(
+          <MistRoot>
+            <ToastProvider>
+              <FabricCostSnapshotDetailCard snapshot={makeSnapshot('high')} />
+              <FabricCostSnapshotDetailCard snapshot={makeSnapshot('blend')} />
+            </ToastProvider>
+          </MistRoot>,
+        );
+      });
+      const highText = host.querySelector('[data-fabric-cost-snapshot-detail="snap-high"]')?.textContent || '';
+      const blendText = host.querySelector('[data-fabric-cost-snapshot-detail="snap-blend"]')?.textContent || '';
+      expect(highText).toContain('20.0000 CNY/m (Primary-fiber tier · 40s)');
+      expect(highText).not.toContain('主纤维高档');
+      expect(blendText).toContain('20.0000 CNY/m (Blend tier · 40s)');
+      expect(blendText).not.toContain('混纺档');
+    } finally {
+      act(() => { setInterfaceLanguage('zh-CN'); });
+      localStorage.removeItem('bambook.device.locale');
+    }
   });
 });

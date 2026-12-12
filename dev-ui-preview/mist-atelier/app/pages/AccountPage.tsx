@@ -1,7 +1,7 @@
 import React from 'react';
 import { History, Link2, LogOut, Palette, Shield, User } from 'lucide-react';
 import { Button, Card, FormSection, KeyValue, MistPage, PageHeader, SettingRow, VerticalSteps, useToast } from '../../../../components/mist';
-import { uiText } from '../../../../services/interfaceLanguage';
+import { interfaceLocale, uiText } from '../../../../services/interfaceLanguage';
 import { useMistSession } from '../runtime/auth';
 import { useMistWorkspace } from '../runtime/workspace';
 import { useOrganizationContext } from '../runtime/organizationContext';
@@ -37,7 +37,7 @@ export function AccountPage() {
             { label: '姓名', value: user.displayName || '—' }, { label: '工作邮箱', value: user.email || '—' },
             ...(user.platformRole === 'platform_admin' ? [] : [
             { label: '公司', value: state?.settings.companyProfile?.legalName || user.company?.name || '—' }, { label: '部门', value: (user.department || (user.company?.name ? '公司顶层' : '—')) + (user.isDepartmentHead ? '（部门主管）' : '') },
-            { label: '小组', value: organization.loading ? '正在读取' : organization.error ? '读取失败' : organization.teams.map(team => team.name).join('、') || '未加入小组' },
+            { label: '小组', value: organization.loading ? uiText('正在读取') : organization.error ? uiText('读取失败') : organization.teams.map(team => team.name).join(interfaceLocale() === 'en-US' ? ', ' : '、') || uiText('未加入小组') },
             ]),
           ]} />
           {organization.error && <Button onClick={organization.retry}>{uiText('重新读取')}</Button>}

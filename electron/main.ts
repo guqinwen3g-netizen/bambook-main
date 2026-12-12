@@ -19,39 +19,26 @@ import os from 'node:os';
 import path from 'node:path';
 import { OpenBitFunRuntime } from '../scripts/openbitfun-runtime.mjs';
 import { resolveBambookIconPath } from './brandAssets';
-import { desktopAppOrigin, isTrustedOrigin, trustedOrigins } from './appOrigin';
+import { desktopAppOrigin, trustedOrigins } from './appOrigin';
 import {
+    createMainFrameExternalOpener,
+    handleMainWindowFrameNavigate,
     isTrustedAgentPetUrl,
+    isTrustedAppUrl,
     resolveWindowBackgroundColor,
     shouldRegisterDevGlobalShortcut,
     validateLoopbackHealthTarget,
 } from './mainSecurity';
+import {
+    bindWebContentsSttCleanup,
+    LOCAL_STT_DEFAULT_SAMPLE_RATE,
+    LocalSttSessionManager,
+    type LocalSttRecognizerConfig,
+    type SherpaOnlineRecognizer,
+} from './localSttGuard';
 
 let openbitfunRuntime: OpenBitFunRuntime | null = null;
 
-
-type SherpaOnlineRecognizer = {
-    createStream: () => SherpaOnlineStream;
-    isReady: (stream: SherpaOnlineStream) => boolean;
-    decode: (stream: SherpaOnlineStream) => void;
-    isEndpoint: (stream: SherpaOnlineStream) => boolean;
-    reset: (stream: SherpaOnlineStream) => void;
-    getResult: (stream: SherpaOnlineStream) => { text?: string; is_final?: boolean; is_eof?: boolean };
-    free: () => void;
-};
-
-type SherpaOnlineStream = {
-    acceptWaveform: (sampleRate: number, samples: Float32Array) => void;
-    inputFinished: () => void;
-    free: () => void;
-};
-
-type LocalSttSession = {
-    recognizer: SherpaOnlineRecognizer;
-    stream: SherpaOnlineStream;
-    createdAt: number;
-    lastText: string;
-};
 
 type SherpaOnnxModule = {
     createOnlineRecognizer: (config: Record<string, unknown>) => SherpaOnlineRecognizer;
@@ -59,7 +46,6 @@ type SherpaOnnxModule = {
 };
 
 const LOCAL_STT_MODEL_RELATIVE_DIR = path.join('models', 'stt', 'paraformer-zh-en-int8');
-const localSttSessions = new Map<string, LocalSttSession>();
 let sherpaOnnxModule: SherpaOnnxModule | null = null;
 
 function loadSherpaOnnx(): SherpaOnnxModule {
@@ -103,23 +89,19 @@ function getLocalSttModelStatus() {
     };
 }
 
-function createLocalSttRecognizer(): SherpaOnlineRecognizer {
-    const status = getLocalSttModelStatus();
-    if (!status.exists) {
-        throw new Error(`本地 STT 模型不完整：${status.modelDir}`);
-    }
+function createLocalSttRecognizer(config: LocalSttRecognizerConfig): SherpaOnlineRecognizer {
     const sherpa = loadSherpaOnnx();
     return sherpa.createOnlineRecognizer({
         featConfig: {
-            sampleRate: 16000,
+            sampleRate: config.sampleRate,
             featureDim: 80,
         },
         modelConfig: {
             paraformer: {
-                encoder: status.files.encoder,
-                decoder: status.files.decoder,
+                encoder: config.encoder,
+                decoder: config.decoder,
             },
-            tokens: status.files.tokens,
+            tokens: config.tokens,
             numThreads: Math.max(1, Math.min(4, os.cpus().length || 1)),
             provider: 'cpu',
             debug: 0,
@@ -134,39 +116,9 @@ function createLocalSttRecognizer(): SherpaOnlineRecognizer {
     });
 }
 
-function getLocalSttSession(sessionId: string): LocalSttSession {
-    const session = localSttSessions.get(sessionId);
-    if (!session) throw new Error('本地 STT 会话不存在或已结束');
-    return session;
-}
-
-function cleanupLocalSttSession(sessionId: string) {
-    const session = localSttSessions.get(sessionId);
-    if (!session) return;
-    localSttSessions.delete(sessionId);
-    try {
-        session.stream.free();
-    } catch {}
-    try {
-        session.recognizer.free();
-    } catch {}
-}
-
-function decodeLocalStt(session: LocalSttSession) {
-    while (session.recognizer.isReady(session.stream)) {
-        session.recognizer.decode(session.stream);
-    }
-    const result = session.recognizer.getResult(session.stream);
-    const text = String(result?.text || '').trim();
-    if (text) session.lastText = text;
-    const isEndpoint = session.recognizer.isEndpoint(session.stream);
-    return {
-        ok: true,
-        text: session.lastText,
-        isEndpoint,
-        isFinal: Boolean(result?.is_final || result?.is_eof),
-    };
-}
+const localSttManager = new LocalSttSessionManager({
+    createRecognizer: createLocalSttRecognizer,
+});
 
 
 
@@ -582,7 +534,7 @@ const TRUSTED_ORIGINS = trustedOrigins(APP_ORIGIN, process.env.ELECTRON_RENDERER
 const AGENT_PET_RENDERER_HTML_PATH = path.resolve(__dirname, '../renderer/index.html');
 function trustedMainFrame(event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent): boolean {
     return !!mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents && event.senderFrame === mainWindow.webContents.mainFrame
-        && isTrustedOrigin(event.senderFrame.url, TRUSTED_ORIGINS);
+        && isTrustedAppUrl(event.senderFrame.url, TRUSTED_ORIGINS);
 }
 function requireTrustedMainFrame(event: Electron.IpcMainInvokeEvent): void {
     if (!trustedMainFrame(event)) throw new Error('Untrusted caller');
@@ -896,18 +848,26 @@ function createWindow(): void {
     const openOutside = (url: string) => {
         try { const parsed = new URL(url); if (parsed.protocol === 'https:' || parsed.protocol === 'http:') shell.openExternal(url); } catch { /* ignore */ }
     };
+    const openMainFrameOutside = createMainFrameExternalOpener(openOutside);
     // A link or script navigating away: stay on the current page and open the target in the system browser.
     mainWindow.webContents.on('will-navigate', (event, url) => {
-        if (isTrustedOrigin(url, TRUSTED_ORIGINS)) return;
+        if (isTrustedAppUrl(url, TRUSTED_ORIGINS)) return;
         event.preventDefault();
-        openOutside(url);
+        openMainFrameOutside(url);
+    });
+    // Block untrusted subframe (and frame) navigations so embedded iframes cannot load arbitrary origins.
+    mainWindow.webContents.on('will-frame-navigate', (details) => {
+        handleMainWindowFrameNavigate(details, TRUSTED_ORIGINS, openMainFrameOutside);
     });
     // The company site redirecting elsewhere (e.g. a captive portal): never follow it, show the retry page instead.
     mainWindow.webContents.on('will-redirect', (event, url, _isInPlace, isMainFrame) => {
-        if (isTrustedOrigin(url, TRUSTED_ORIGINS)) return;
+        if (isTrustedAppUrl(url, TRUSTED_ORIGINS)) return;
         event.preventDefault();
         if (isMainFrame) showLoadError('网络被重定向到其他站点');
     });
+    // Reclaim any local STT native streams immediately on reload/cross-document navigation,
+    // renderer crash, webContents destruction, or window close.
+    bindWebContentsSttCleanup(mainWindow.webContents, mainWindow, localSttManager);
     mainWindow.on('closed', () => {
         mainWindow = null;
         if (agentPetWindow && !agentPetWindow.isDestroyed()) {
@@ -965,7 +925,7 @@ ipcMain.handle('stt:local-status', (event) => {
         platform: process.platform,
         arch: process.arch,
         sherpaVersion: sherpaOnnxModule?.version,
-        activeSessions: localSttSessions.size,
+        activeSessions: localSttManager.getActiveSessionCount(),
         model: {
             exists: model.exists,
             dir: model.modelDir,
@@ -999,61 +959,58 @@ ipcMain.handle('stt:local-prepare', async (event) => {
 ipcMain.handle('stt:local-start', async (event) => {
     requireTrustedMainFrame(event);
     try {
-        const recognizer = createLocalSttRecognizer();
-        const stream = recognizer.createStream();
-        const sessionId = `stt-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-        localSttSessions.set(sessionId, {
-            recognizer,
-            stream,
-            createdAt: Date.now(),
-            lastText: '',
+        const model = getLocalSttModelStatus();
+        if (!model.exists) {
+            return { ok: false, error: `本地 STT 模型不完整：${model.modelDir}` };
+        }
+        const result = localSttManager.startSession(event.sender.id, {
+            modelDir: model.modelDir,
+            encoder: model.files.encoder,
+            decoder: model.files.decoder,
+            tokens: model.files.tokens,
+            sampleRate: LOCAL_STT_DEFAULT_SAMPLE_RATE,
         });
-        return { ok: true, sessionId, sampleRate: 16000 };
+        if (!result.ok) {
+            process.stderr.write(`[stt:local-start] error: ${result.error}\n`);
+        }
+        return result;
     } catch (err: any) {
         process.stderr.write(`[stt:local-start] error: ${err?.message}\n`);
         return { ok: false, error: err?.message || '本地 STT 启动失败' };
     }
 });
 
-ipcMain.handle('stt:local-push-pcm', async (event, payload: { sessionId?: string; pcm?: ArrayBuffer; sampleRate?: number }) => {
+ipcMain.handle('stt:local-push-pcm', async (event, payload: unknown) => {
     requireTrustedMainFrame(event);
     try {
-        const sessionId = String(payload?.sessionId || '');
-        if (!sessionId) throw new Error('缺少 STT sessionId');
-        const session = getLocalSttSession(sessionId);
-        const samples = new Float32Array(payload.pcm || new ArrayBuffer(0));
-        if (samples.length === 0) {
-            return { ok: true, text: session.lastText, isEndpoint: false, isFinal: false };
+        const result = localSttManager.pushPcm(event.sender.id, payload);
+        if (!result.ok) {
+            process.stderr.write(`[stt:local-push-pcm] error: ${result.error}\n`);
         }
-        session.stream.acceptWaveform(Number(payload.sampleRate || 16000), samples);
-        return decodeLocalStt(session);
+        return result;
     } catch (err: any) {
         process.stderr.write(`[stt:local-push-pcm] error: ${err?.message}\n`);
         return { ok: false, error: err?.message || '本地 STT 识别失败' };
     }
 });
 
-ipcMain.handle('stt:local-finish', async (event, sessionId: string) => {
+ipcMain.handle('stt:local-finish', async (event, sessionId: unknown) => {
     requireTrustedMainFrame(event);
     try {
-        const id = String(sessionId || '');
-        if (!id) throw new Error('缺少 STT sessionId');
-        const session = getLocalSttSession(id);
-        session.stream.inputFinished();
-        const decoded = decodeLocalStt(session);
-        const text = decoded.text || session.lastText;
-        cleanupLocalSttSession(id);
-        return { ok: true, text, isFinal: true };
+        const result = localSttManager.finishSession(event.sender.id, sessionId);
+        if (!result.ok) {
+            process.stderr.write(`[stt:local-finish] error: ${result.error}\n`);
+        }
+        return result;
     } catch (err: any) {
         process.stderr.write(`[stt:local-finish] error: ${err?.message}\n`);
         return { ok: false, error: err?.message || '本地 STT 收尾失败' };
     }
 });
 
-ipcMain.handle('stt:local-stop', async (event, sessionId: string) => {
+ipcMain.handle('stt:local-stop', async (event, sessionId: unknown) => {
     requireTrustedMainFrame(event);
-    cleanupLocalSttSession(String(sessionId || ''));
-    return { ok: true };
+    return localSttManager.stopSession(event.sender.id, sessionId);
 });
 
 // ── 刷新窗口的 IPC 通道 + 全局快捷键 ──
@@ -1146,7 +1103,7 @@ app.on('before-quit', () => {
         globalShortcut.unregisterAll();
         devGlobalShortcutRegistered = false;
     }
-    Array.from(localSttSessions.keys()).forEach(cleanupLocalSttSession);
+    localSttManager.dispose();
     openbitfunRuntime?.stop();
     stopEmbeddedServer();
 });

@@ -1,8 +1,10 @@
 import React from 'react';
 import { Button, Card, CardHeader, Facts, Pill, TextLink } from '../../../../components/mist';
 import { trimNoticeCurrent, trimTaskChangeBlocker, type GarmentTrimTask, type TrimNotice } from '../../../../server/src/shared/mistGarmentTrimTasks';
+import { supplierBusinessDay, supplierStatusOn } from '../../../../server/src/shared/mistSupplierStatus';
 import type { MistDev } from '../../../../server/src/shared/mistWorkspace';
 import { uiText } from '../../../../services/interfaceLanguage';
+import { businessNow } from '../runtime/businessClock';
 import { useOptionalMistSession } from '../runtime/auth';
 import { FailureNotice } from '../runtime/FailureNotice';
 import { FileName } from '../runtime/files';
@@ -17,7 +19,9 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
   const [editor, setEditor] = React.useState<ModuleEditorSpec | null>(null);
   const [packaging, setPackaging] = React.useState(''), [failure, setFailure] = React.useState('');
   const lock = React.useRef(false);
-  const suppliers = (w.state?.market?.suppliers ?? []).filter(row => row.status === 'active');
+  const today = supplierBusinessDay(businessNow());
+  const allSuppliers = w.state?.market?.suppliers ?? [];
+  const suppliers = allSuppliers.filter(row => supplierStatusOn(row, today) === 'active');
   const tasks = dev.trimTasks ?? [], canWrite = session?.hasPermission('products:write') && !trimTaskChangeBlocker(dev);
   const canEditRequest = canWrite && session?.hasPermission('suppliers:read');
   const getFile = (id: string) => w.state?.files.find(file => file.id === id);
@@ -27,11 +31,12 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
   });
   const request = (task?: GarmentTrimTask) => {
     const revision = w.workspace?.revision;
+    const requestSuppliers = allSuppliers.filter(row => supplierStatusOn(row, today) === 'active' || (!!task?.supplierId && row.id === task.supplierId));
     setEditor({
       title: task ? '修改辅料任务' : '安排辅料任务', submitLabel: '保存任务',
       fields: [
         { key: 'requirements', label: '开发要求', type: 'textarea', required: true },
-        { key: 'supplierId', label: '供应商', type: 'select', required: true, options: suppliers.map(row => ({ value: row.id, label: row.name })) },
+        { key: 'supplierId', label: '供应商', type: 'select', required: true, options: requestSuppliers.map(row => ({ value: row.id, label: row.name })) },
         { key: 'contact', label: '联系人' },
         { key: 'quantity', label: '数量', required: true },
         { key: 'unit', label: '单位', required: true },
@@ -44,7 +49,7 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
       },
       derive: (key, value) => {
         if (key !== 'supplierId') return {};
-        const supplier = suppliers.find(row => row.id === value);
+        const supplier = requestSuppliers.find(row => row.id === value);
         const contact = supplier?.contacts?.find(row => row.primary) ?? supplier?.contacts?.[0];
         return { contact: contact?.name ?? '' };
       },

@@ -2,7 +2,7 @@ import { LoadingRows } from '../../PageLoading';
 import { MailReviewPanel } from './MailReviewPanel';
 import { MailStateStatus } from './MailStateStatus';
 import {useMailReceiving,MailReceivingControl,MailReceivingNotice} from './MailReceiving';
-import { uiText, ui } from '../../../../../services/interfaceLanguage';
+import { uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 /** 智能邮箱：三栏收件箱（邮箱与文件夹 / 邮件列表 / 阅读区）。真实邮箱经 IMAP 增量同步、SMTP 发送；发送结果分为已接受 / 失败 / 不确定，不确定时不自动重发。示例邮箱只用合成数据。 */
 import React from 'react';
 import { AlertTriangle, Archive, ArchiveRestore, CalendarPlus, Download, Forward, Inbox, KeyRound, Link2, Mail, MailOpen, Paperclip, PenLine, Plus, Reply, ReplyAll, RotateCcw, SearchCheck, SearchX, Send, Settings2, Sparkles, Star, Trash2, Unlink, Upload, X } from 'lucide-react';
@@ -140,6 +140,7 @@ export function mailMatches(state: MistState, m: EmailMessage, scope: MailScope)
 const MAIL_COMPACT_QUERY = '(max-width: 900px)';
 
 export function EmailsPage() {
+  const locale = useInterfaceLanguage();
   const { state, run, error, refresh, recover, loading, saving, pending, mail: mailAction, closeMailReview, downloadFile } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), toast = useToast();
   const can = session.hasPermission('emails:write'), canAdmin = session.hasPermission('emails:admin'), locked = saving || !!pending;
   const me = session.user?.id != null ? String(session.user.id) : '';
@@ -323,14 +324,17 @@ export function EmailsPage() {
     for (const a of syncable) {
       try {
         const result = await mail({ kind: 'sync', accountId: a.id });
-        if (result.sync?.error || result.sync?.failedFolders?.length) problems.push(`${a.displayName}：${result.sync.error || `${result.sync.failedFolders!.join('、')}未能同步`}`);
+        if (result.sync?.error || result.sync?.failedFolders?.length) {
+          const failedFoldersText = (result.sync.failedFolders || []).map(folder => uiText(folder)).join(locale === 'en-US' ? ', ' : '、');
+          problems.push(result.sync.error ? ui`${a.displayName}：${uiText(result.sync.error)}` : ui`${a.displayName}：${failedFoldersText}未能同步`);
+        }
         else succeeded++;
         remaining += Number(result.sync?.remaining || 0);
       } catch (problem) {
-        problems.push(`${a.displayName}：${problemText(problem, '同步失败')}`);
+        problems.push(ui`${a.displayName}：${uiText(problemText(problem, '同步失败'))}`);
       }
     }
-    if (problems.length) setNotice({ tone: succeeded ? 'warn' : 'bad', title: succeeded ? '部分邮箱未完成同步' : '邮箱同步失败', text: problems.join('；') });
+    if (problems.length) setNotice({ tone: succeeded ? 'warn' : 'bad', title: succeeded ? '部分邮箱未完成同步' : '邮箱同步失败', text: problems.join(locale === 'en-US' ? '; ' : '；') });
     else toast(remaining ? `已同步一批，还有约 ${remaining} 封待同步，可再次同步` : '同步完成');
   };
   const downloadAttachment = async (fileId: string) => { const file = state?.files.find(row => row.id === fileId); if (!file) { setFailure('附件文件不可用，请重新同步'); return; } setFailure(''); try { await downloadFile(file); } catch (problem) { setFailure(problemText(problem, '附件下载失败，请重试')); } };
@@ -467,7 +471,7 @@ export function EmailsPage() {
             <Button size="sm" variant="danger" disabled={!activeChosen.length || locked} onClick={() => { if (activeChosen.length) setPurging(true); }}>{uiText('彻底删除')}</Button>
           </>}
         </div>}
-        {failedAccounts.length > 0 && <div className="mist-mail-inline-warn" role="status"><AlertTriangle size={14} /><span><b>{uiText(scopeFailed ? `${scopeLabel}同步失败` : '部分文件夹同步失败')}</b> · {failedAccounts.map(a => `${a.displayName}：${a.failedFolders.join('、')}未能同步，显示的是上次同步结果`).join('；')}。</span></div>}
+        {failedAccounts.length > 0 && <div className="mist-mail-inline-warn" role="status"><AlertTriangle size={14} /><span><b>{scopeFailed ? ui`${uiText(scopeLabel)}同步失败` : uiText('部分文件夹同步失败')}</b> · {failedAccounts.map(a => ui`${a.displayName}：${a.failedFolders.map(folder => uiText(folder)).join(locale === 'en-US' ? ', ' : '、')}未能同步，显示的是上次同步结果`).join(locale === 'en-US' ? '; ' : '；')}{locale === 'en-US' ? '.' : '。'}</span></div>}
         {list}
       </section>
       {!compact && <section className="mist-mail-reader" aria-label={uiText("阅读邮件")}>{detail}</section>}

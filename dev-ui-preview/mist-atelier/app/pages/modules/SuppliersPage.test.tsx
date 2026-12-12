@@ -300,3 +300,37 @@ it('marks supplier disable/delete actions as danger and exposes all 4 supplier A
   const contactDelete = [...host.querySelectorAll('button')].filter(b => b.textContent?.trim() === '删除').at(-1);
   expect(contactDelete?.getAttribute('data-variant')).toBe('danger');
 });
+
+it('W29: reopens detail drawer on compact viewport when route.id changes after closing', async () => {
+  const originalMatchMedia = window.matchMedia;
+  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+    matches: query === '(max-width: 1180px)',
+    media: query,
+    onchange: null,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  })) as typeof window.matchMedia;
+  try {
+    const s1 = state.market.suppliers[0];
+    const s2 = state.market.suppliers[1];
+    await mount(s1.id);
+    expect(getByRole(document.body, 'dialog').textContent).toContain(s1.name);
+    await act(async () => getByRole(getByRole(document.body, 'dialog'), 'button', { name: '关闭' }).click());
+    expect(queryByRole(document.body, 'dialog')).toBeNull();
+
+    const Page = MARKET_PAGES.suppliers;
+    await act(async () => {
+      root!.render(
+        <Nav.Provider value={{ route: { view: 'suppliers', id: s2.id }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+          <Page />
+        </Nav.Provider>,
+      );
+    });
+    expect(getByRole(document.body, 'dialog').textContent).toContain(s2.name);
+  } finally {
+    window.matchMedia = originalMatchMedia;
+  }
+});

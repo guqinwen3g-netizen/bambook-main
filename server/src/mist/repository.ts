@@ -267,6 +267,7 @@ const ROW_FILE_PRIVACY = new WeakMap<object, FilePrivacyContext>();
 const ORIGINAL_WRITE_STATE = new WeakMap<object, MistState>();
 const OWN_TEAMS = new WeakMap<object, string[]>();
 const TASK_PROPOSAL_ACCESS = new WeakMap<object,Map<string,{visible:boolean;blocked?:string}>>();
+const AGENT_READ_SNAPSHOT = new WeakMap<object,{workspaceId:string;userId:string;revision:number}>();
 const scopeOf=(row:MistWorkspaceRow)=>ROW_SCOPE.get(row);
 const platformTaskRequiresRead=(task:TaskRecord)=>task.platform?.requiresRead===true||!!task.requiredRead;
 const candidateIds=(row:MistWorkspaceRow)=>companyRow(row)?memberIds(row.state):[row.ownerId,...memberIds(row.state)];
@@ -355,33 +356,44 @@ export class MistRepository {
       });
       return{task,locale:c.locale??'zh-CN',businessAt:this.context(actor,row.state).now,hasTaskHistory:!!c.conversationHistory?.taskIds.length,requiresRead:platformTaskRequiresRead(c),...(c.platform?.requiresReadBeforeWrite?{requiresReadBeforeWrite:true}:{}),steps:structuredClone(c.platform?.steps??[]),decisions};});
   }
-  async platformTaskReadRequirements(prior:AgentActor){
+  async platformTaskReadRequirements(prior:AgentActor,options?:{lightweight?:boolean}){
     const lease=prior.agentTaskLease;
     if(prior.agentExecutor!=='platform'||!lease)fail('FORBIDDEN','请使用平台任务执行器',403);
     return this.transact(async db=>{
-      // own rechecks the live lease and source permissions at tool dispatch.
-      const {row}=await this.own(db,prior,lease.workspaceId,'ai:chat');
-      const {value}=await taskRecord(db,row.id,lease.taskId);
+      // own rechecks the live lease and source permissions at tool dispatch; parallel read batches fetch a fresh own snapshot via getForAgent right after.
+      if(options?.lightweight)await this.taskAccess(db,prior,lease.workspaceId,'ai:chat');
+      else await this.own(db,prior,lease.workspaceId,'ai:chat');
+      const {value}=await taskRecord(db,lease.workspaceId,lease.taskId);
       const beforeFinish=platformTaskRequiresRead(value);
       return {beforeFinish,beforeWrite:beforeFinish||value.platform?.requiresReadBeforeWrite===true};
     });
   }
   async assertPlatformTaskActive(prior: AgentActor) {
     if (prior.agentExecutor !== 'platform' || !prior.agentTaskLease) fail('FORBIDDEN', '请使用平台任务执行器', 403);
-    await this.transact(db => this.own(db, prior, prior.agentTaskLease!.workspaceId, 'ai:chat'));
+    const lease = prior.agentTaskLease;
+    await this.transact(async db => {
+      const actor = await this.taskAccess(db, prior, lease.workspaceId, 'ai:chat');
+      if (actor.companyId) {
+        const c = (await taskRecord(db, lease.workspaceId, lease.taskId)).value;
+        if (c.conversationHistory?.authorityTaskIds.length) {
+          await this.own(db, prior, lease.workspaceId, 'ai:chat', false, false, false, false, true);
+        }
+      }
+    });
   }
   async pulsePlatformTask(prior:AgentActor){
     if(prior.agentExecutor!=='platform'||!prior.agentTaskLease)fail('FORBIDDEN','请使用平台任务执行器',403);
-    return this.connectionTransaction(async db=>{const{actor}=await this.own(db,prior,prior.agentTaskLease!.workspaceId,'ai:chat'),c=(await taskRecord(db,prior.agentTaskLease!.workspaceId,prior.agentTaskLease!.taskId)).value;return heartbeatTask(db,actor,prior.agentTaskLease!,c.lease!.sequence+1,Date.now());});
+    const lease=prior.agentTaskLease;
+    return this.connectionTransaction(async db=>{const actor=await this.taskAccess(db,prior,lease.workspaceId,'ai:chat'),c=(await taskRecord(db,lease.workspaceId,lease.taskId)).value;return heartbeatTask(db,actor,lease,c.lease!.sequence+1,Date.now());});
   }
-  async savePlatformTaskPlan(prior:AgentActor,plan:PlatformTaskPlan){return this.connectionTransaction(async db=>{const{actor}=await this.own(db,prior,prior.agentTaskLease!.workspaceId,'ai:chat');return savePlatformPlan(db,{...prior,...actor},prior.agentTaskLease!,plan,Date.now());});}
-  async savePlatformTaskPlanBatch(prior:AgentActor,plans:PlatformTaskPlan[]){return this.connectionTransaction(async db=>{const{actor}=await this.own(db,prior,prior.agentTaskLease!.workspaceId,'ai:chat');return savePlatformPlanBatch(db,{...prior,...actor},prior.agentTaskLease!,plans,Date.now());});}
-  async acknowledgePlatformTaskStep(prior:AgentActor,id:string,result:unknown){return this.connectionTransaction(async db=>{const{actor}=await this.own(db,prior,prior.agentTaskLease!.workspaceId,'ai:chat');return acknowledgePlatformStep(db,{...prior,...actor},prior.agentTaskLease!,id,result,Date.now());});}
-  async acknowledgePlatformTaskStepBatch(prior:AgentActor,entries:Array<{id:string;result:unknown}>){return this.connectionTransaction(async db=>{const{actor}=await this.own(db,prior,prior.agentTaskLease!.workspaceId,'ai:chat');return acknowledgePlatformStepBatch(db,{...prior,...actor},prior.agentTaskLease!,entries,Date.now());});}
-  async parkPlatformTaskForProposals(prior:AgentActor,requestId:string,summary?:unknown){return this.connectionTransaction(async db=>{const{actor}=await this.own(db,prior,prior.agentTaskLease!.workspaceId,'ai:chat');return parkTaskForPendingProposals(db,{...prior,...actor},prior.agentTaskLease!,requestId,summary,Date.now());});}
+  async savePlatformTaskPlan(prior:AgentActor,plan:PlatformTaskPlan){if(prior.agentExecutor!=='platform'||!prior.agentTaskLease)fail('FORBIDDEN','请使用平台任务执行器',403);const lease=prior.agentTaskLease;return this.connectionTransaction(async db=>{const actor=await this.taskAccess(db,prior,lease.workspaceId,'ai:chat');return savePlatformPlan(db,{...prior,...actor},lease,plan,Date.now());});}
+  async savePlatformTaskPlanBatch(prior:AgentActor,plans:PlatformTaskPlan[]){if(prior.agentExecutor!=='platform'||!prior.agentTaskLease)fail('FORBIDDEN','请使用平台任务执行器',403);const lease=prior.agentTaskLease;return this.connectionTransaction(async db=>{const actor=await this.taskAccess(db,prior,lease.workspaceId,'ai:chat');return savePlatformPlanBatch(db,{...prior,...actor},lease,plans,Date.now());});}
+  async acknowledgePlatformTaskStep(prior:AgentActor,id:string,result:unknown){if(prior.agentExecutor!=='platform'||!prior.agentTaskLease)fail('FORBIDDEN','请使用平台任务执行器',403);const lease=prior.agentTaskLease;return this.connectionTransaction(async db=>{const actor=await this.taskAccess(db,prior,lease.workspaceId,'ai:chat');return acknowledgePlatformStep(db,{...prior,...actor},lease,id,result,Date.now());});}
+  async acknowledgePlatformTaskStepBatch(prior:AgentActor,entries:Array<{id:string;result:unknown}>){if(prior.agentExecutor!=='platform'||!prior.agentTaskLease)fail('FORBIDDEN','请使用平台任务执行器',403);const lease=prior.agentTaskLease;return this.connectionTransaction(async db=>{const actor=await this.taskAccess(db,prior,lease.workspaceId,'ai:chat');return acknowledgePlatformStepBatch(db,{...prior,...actor},lease,entries,Date.now());});}
+  async parkPlatformTaskForProposals(prior:AgentActor,requestId:string,summary?:unknown){if(prior.agentExecutor!=='platform'||!prior.agentTaskLease)fail('FORBIDDEN','请使用平台任务执行器',403);const lease=prior.agentTaskLease;return this.connectionTransaction(async db=>{const actor=await this.taskAccess(db,prior,lease.workspaceId,'ai:chat');return parkTaskForPendingProposals(db,{...prior,...actor},lease,requestId,summary,Date.now());});}
   /** 执行器每次调用模型前核对今日用量；超出时返回 false，由执行器暂停任务。 */
-  async platformTaskDailyRoom(prior:AgentActor):Promise<boolean>{if(prior.agentExecutor!=='platform'||!prior.agentTaskLease)fail('FORBIDDEN','请使用平台任务执行器',403);return this.connectionTransaction(async db=>{const{actor}=await this.own(db,prior,prior.agentTaskLease!.workspaceId);try{assertDailyRoom(await agentDailyUsage(db,prior.agentTaskLease!.workspaceId,actor.userId,Date.now()),false);return true;}catch(e:any){if(e?.code==='AGENT_DAILY_LIMIT')return false;throw e;}});}
-  async releasePlatformTask(prior:AgentActor,issue?:PlatformTaskReleaseIssue){return this.connectionTransaction(async db=>{const{actor}=await this.own(db,prior,prior.agentTaskLease!.workspaceId);return releasePlatformTask(db,{...prior,...actor},prior.agentTaskLease!,issue,Date.now());});}
+  async platformTaskDailyRoom(prior:AgentActor):Promise<boolean>{if(prior.agentExecutor!=='platform'||!prior.agentTaskLease)fail('FORBIDDEN','请使用平台任务执行器',403);const lease=prior.agentTaskLease;return this.connectionTransaction(async db=>{const actor=await this.taskAccess(db,prior,lease.workspaceId);try{assertDailyRoom(await agentDailyUsage(db,lease.workspaceId,actor.userId,Date.now()),false);return true;}catch(e:any){if(e?.code==='AGENT_DAILY_LIMIT')return false;throw e;}});}
+  async releasePlatformTask(prior:AgentActor,issue?:PlatformTaskReleaseIssue){if(prior.agentExecutor!=='platform'||!prior.agentTaskLease)fail('FORBIDDEN','请使用平台任务执行器',403);const lease=prior.agentTaskLease;return this.connectionTransaction(async db=>{const actor=await this.taskAccess(db,prior,lease.workspaceId);return releasePlatformTask(db,{...prior,...actor},lease,issue,Date.now());});}
   private mailStateWake?: () => void;
   setMailStateWake(wake: () => void) { this.mailStateWake = wake; }
   constructor(private readonly prisma: any, private readonly contract: MistContract, private readonly files: MistPrivateFiles, private readonly authorize: FreshAuthority = freshMistAuthority, private readonly now = DEFAULT_NOW, private readonly creditArchiveBuilder: (snapshot: MistCreditPrintSnapshot, options?: {draft?: boolean}) => Promise<PreparedCreditIssueArchive> = buildIssueArchive, private readonly quotationPdfRenderer?: (html: string) => Promise<PdfRenderResult>, private readonly verifyPassword: MistPasswordVerifier = verifyAccountPassword, private reauthLimiter?: LoginRateLimiter) {}
@@ -457,7 +469,74 @@ export class MistRepository {
   private accessView(row: MistWorkspaceRow, actor: TokenPayload, scope = scopeOf(row), state = row.state) {
     return projectState(state, actor, this.emptyState(actor), fileOwner(row), scope, this.filePrivacy(row, state), row.id);
   }
-  private visibleCommandSources(row:MistWorkspaceRow,actor:TokenPayload,visible:MistState,command:unknown){return knownCommandSourcesVisible(row.state,visible,developmentReferenceWithdrawalException(row.state,visible,actor,scopeOf(row),command))(command);}
+  private stripAuthorizedProposalSources(row: MistWorkspaceRow, actor: TokenPayload, visible: MistState, command: unknown): unknown {
+    const c = command as { type?: unknown; payload?: unknown } | null | undefined;
+    if (!c || typeof c !== 'object' || typeof c.type !== 'string' || !c.payload || typeof c.payload !== 'object' || Array.isArray(c.payload)) return command;
+    const payload = c.payload as Record<string, unknown>;
+    if (['market.quotation.save', 'order.create', 'order.governance.saveDraft'].includes(c.type)) {
+      const visibleProducts = visible.market?.products ?? [];
+      if (!visibleProducts.length) return command;
+      const strip = (value: unknown): unknown => {
+        if (Array.isArray(value)) return value.map(strip);
+        if (!value || typeof value !== 'object') return value;
+        const record = value as Record<string, unknown>;
+        const productId = record.productId ?? record.sourceProductId;
+        const product = typeof productId === 'string' ? visibleProducts.find(item => item.id === productId) : undefined;
+        const out: Record<string, unknown> = {};
+        for (const [key, item] of Object.entries(record)) {
+          if (product && ((key === 'sourceDevId' && item === product.sourceDevId) || (key === 'sourceVersionId' && item === product.sourceVersionId))) {
+            continue;
+          }
+          out[key] = strip(item);
+        }
+        return out;
+      };
+      return { ...c, payload: strip(payload) };
+    }
+    const scope = scopeOf(row);
+    if (!scope) return command;
+    if (c.type === 'fulfillment.materials.issue' && typeof payload.id === 'string' && typeof payload.targetProductionId === 'string') {
+      if (scopedMaterialIssueTargets(row.state, scope)[payload.id]?.some(option => option.value === payload.targetProductionId)) {
+        const { targetProductionId: _target, ...rest } = payload;
+        return { ...c, payload: rest };
+      }
+    }
+    if ((c.type === 'fulfillment.materials.deliver' || (c.type === 'fulfillment.procurement.receive' && payload.destination === 'supplier')) && typeof payload.id === 'string' && typeof payload.targetProductionId === 'string') {
+      if (hasScope(actor, 'procurement:read') && hasScope(actor, 'procurement:write') && scopedMaterialDeliveryTargets(row.state, scope)[payload.id]?.some(option => option.value === payload.targetProductionId)) {
+        const { targetProductionId: _target, ...rest } = payload;
+        return { ...c, payload: rest };
+      }
+    }
+    if (c.type === 'order.fabric.allocate' && typeof payload.lineId === 'string' && typeof payload.orderId === 'string' && typeof payload.fabricOrderId === 'string' && typeof payload.fabricLineId === 'string') {
+      if (hasScope(actor, 'orders:read') && hasScope(actor, 'orders:write')) {
+        const fabricAccess = scopedFabricAccess(row.state, scope, actor.userId, actor.displayName || actor.userId);
+        const hit = fabricAccess[payload.lineId]?.candidates.find(cand => cand.fabricOrderId === payload.fabricOrderId && cand.fabricLineId === payload.fabricLineId && row.state.orderLines.some(l => l.id === payload.lineId && l.orderId === payload.orderId));
+        if (hit) {
+          const { fabricOrderId: _fo, fabricLineId: _fl, ...rest } = payload;
+          return { ...c, payload: rest };
+        }
+      }
+    }
+    if (c.type === 'fulfillment.materials.confirm' && typeof payload.id === 'string' && typeof payload.kind === 'string') {
+      if (hasScope(actor, 'orders:read') && hasScope(actor, 'orders:write')) {
+        const fabricAccess = scopedFabricAccess(row.state, scope, actor.userId, actor.displayName || actor.userId);
+        const hit = Object.values(fabricAccess).flatMap(a => a.deliveries).find(d => d.id === payload.id && d.kind === payload.kind);
+        if (hit) {
+          const { id: _id, ...rest } = payload;
+          return { ...c, payload: rest };
+        }
+      }
+    }
+    if (c.type === 'order.governance.decide' && typeof payload.id === 'string') {
+      const assigned = this.reviews(row.state).find(t => t.kind === 'order' && t.id.startsWith('order:') && t.status === 'pending' && t.entityId === payload.id && t.reviewerIds.includes(actor.userId) && hasScope(actor, t.requiredPermission as any));
+      if (assigned) {
+        const { id: _id, ...rest } = payload;
+        return { ...c, payload: rest };
+      }
+    }
+    return command;
+  }
+  private visibleCommandSources(row:MistWorkspaceRow,actor:TokenPayload,visible:MistState,command:unknown){return knownCommandSourcesVisible(row.state,visible,developmentReferenceWithdrawalException(row.state,visible,actor,scopeOf(row),command))(this.stripAuthorizedProposalSources(row,actor,visible,command));}
   private async issuedCreditBytes(workspaceId: string, file: MistStoredFile, version: Parameters<typeof assertIssuedCreditArchive>[0]) {
     try { return assertIssuedCreditArchive(version, await this.files.read(workspaceId, file)); }
     catch (error) {
@@ -554,12 +633,49 @@ export class MistRepository {
     const visible=this.accessView(row, bounded, scopeOf(row)).state;
     return checkTaskCondition(db,bounded,c.workspaceId,c.id,now,condition=>taskConditionChanged(condition,visible,bounded));
   }
+  private relationCustomerIds(state: MistState, command?: { type?: string; payload?: any }): string[] {
+    const type = command?.type, payload = command?.payload;
+    if (!type || !payload || typeof payload !== 'object' || Array.isArray(payload)) return [];
+    const relations = state.market?.relations ?? [];
+    const ids = new Set<string>();
+    const add = (value: unknown) => { if (typeof value === 'string' && value.trim()) ids.add(value.trim()); };
+    const addFromRelation = (relationId: unknown) => {
+      if (typeof relationId !== 'string' || !relationId) return;
+      const rel = relations.find(r => r.id === relationId);
+      if (rel?.customerId) add(rel.customerId);
+    };
+    if (type === 'market.relation.save') {
+      addFromRelation(payload.id);
+      if (payload.input && typeof payload.input === 'object') add(payload.input.customerId);
+    } else if (['market.relation.status', 'market.relation.unlinkSupplier', 'market.relation.screening', 'market.relation.hold'].includes(type)) {
+      addFromRelation(payload.id);
+    } else if (type === 'market.relation.linkSupplier') {
+      addFromRelation(payload.id);
+      if (typeof payload.supplierId === 'string' && payload.supplierId) {
+        const other = relations.find(r => r.supplierId === payload.supplierId);
+        if (other?.customerId) add(other.customerId);
+      }
+    } else if (type === 'market.relation.linkCustomer') {
+      addFromRelation(payload.id);
+      add(payload.customerId);
+    } else if (type === 'market.attachment.set' && payload.kind === 'relation') {
+      addFromRelation(payload.id);
+    }
+    return [...ids];
+  }
   private proposalReadable(row:MistWorkspaceRow,actor:TokenPayload,command:{type:string;payload:Record<string,unknown>}){
     // This owner/admin-only command has no module read scope. Reuse its real maintenance gate.
     if(command.type==='member.groups.set')return companyRow(row)?canMaintainCompany(actor):isOwner(row,actor);
+    const scope=scopeOf(row);
     if(['market.customer.update','customer.update'].includes(command.type)){
-      const customer=row.state.customers.find(c=>c.id===command.payload.id),scope=scopeOf(row);
+      const customer=row.state.customers.find(c=>c.id===command.payload.id);
       if(!customer||companyRow(row)&&scope&&!scope.userIds.includes(customer.ownerId))return false;
+    }
+    if(companyRow(row)&&scope&&!hasScope(actor,'relations:admin')){
+      for(const customerId of this.relationCustomerIds(row.state,command)){
+        const customer=row.state.customers.find(c=>c.id===customerId);
+        if(!customer||!scope.userIds.includes(customer.ownerId))return false;
+      }
     }
     return readableCommand(command,actor,this.contract.mistCommandPermission);
   }
@@ -775,8 +891,9 @@ export class MistRepository {
   /** Heartbeat/control traffic reads company metadata, never the shared business JSON. */
   private async taskAccess(db:any,prior:TokenPayload,workspaceId:string,permission?:string){
     if(isAgentActor(prior)&&prior.agentWorkspaceId!==workspaceId)fail('NOT_FOUND','公司不存在或无权访问',404);
+    if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(workspaceId))fail('INVALID_INPUT','公司编号无效',400);
     const actor=await this.authorize(db,prior,permission);
-    const row=await db.mistWorkspace.findUnique({where:{id:workspaceId},select:{id:true,companyId:true,ownerId:true}});
+    const row=await db.mistWorkspace.findFirst({where:{id:workspaceId},select:{id:true,companyId:true,ownerId:true}});
     if(!row||(row.companyId??null)!==(actor.companyId??null))fail('NOT_FOUND','公司不存在或无权访问',404);
     if(!row.companyId)return (await this.own(db,prior,workspaceId,permission)).actor;
     if(isAgentActor(prior)&&prior.agentServiceLease)await assertServiceLease(db,actor,prior.agentServiceLease,Date.now());
@@ -1315,9 +1432,40 @@ export class MistRepository {
     if(!prior.agentTaskLease)return;
     return this.connectionTransaction(async db=>{const actor=await this.taskAccess(db,prior,prior.agentTaskLease!.workspaceId);return reserveTaskStep(db,actor,prior.agentTaskLease!,requestId,createHash('sha256').update(canonical(input)).digest('hex'),Date.now());});
   }
-  async recordAgentTaskRead(prior:TokenPayload,workspaceId:string,data:unknown){
-    if(!isAgentActor(prior)||!prior.agentTaskLease)return;
-    return this.connectionTransaction(async db=>{const{actor,row}=await this.own(db,prior,workspaceId),c=(await taskRecord(db,workspaceId,prior.agentTaskLease!.taskId)).value;const visible=this.accessView(row, actor, scopeOf(row)).state,object=(data as any)?.object;const full=object?.data&&object.truncated===false?{type:object.type,id:object.id}:undefined;await saveTaskSources(db,actor,prior.agentTaskLease!,collectTaskSources(data,visible,c.sources),Date.now(),full);});
+  async recordAgentTaskRead(prior:TokenPayload,workspaceId:string,data:unknown,snapshot?:{state:MistState}){
+    return this.recordAgentTaskReadsBatch(prior,workspaceId,[data],snapshot);
+  }
+  /** 批量登记单轮只读步骤的回源证据：单事务落库全部 readSources；传入由本仓储 getForAgent 签发的同账号快照时跳过重复整库 JSONB 读取与投影。 */
+  async recordAgentTaskReadsBatch(prior:TokenPayload,workspaceId:string,payloads:unknown[],snapshot?:{state:MistState}){
+    if(!isAgentActor(prior)||!prior.agentTaskLease||!payloads.length)return;
+    const lease=prior.agentTaskLease;
+    return this.connectionTransaction(async db=>{
+      const meta=snapshot?AGENT_READ_SNAPSHOT.get(snapshot):undefined;
+      let actor:TokenPayload;
+      let visible:MistState;
+      if(snapshot&&meta&&meta.workspaceId===workspaceId&&meta.userId===prior.userId){
+        actor=await this.taskAccess(db,prior,workspaceId);
+        visible=snapshot.state;
+      }else{
+        const owned=await this.own(db,prior,workspaceId);
+        actor=owned.actor;
+        visible=this.accessView(owned.row,actor,scopeOf(owned.row)).state;
+      }
+      const c=(await taskRecord(db,workspaceId,lease.taskId)).value;
+      let sources=c.sources;
+      let full:{type:string;id:string}|undefined;
+      for(const data of payloads){
+        sources=collectTaskSources(data,visible,sources);
+        const object=(data as any)?.object;
+        if(object?.data&&object.truncated===false){
+          const candidate={type:object.type,id:object.id};
+          if(!full||(c.requiredRead?.type===candidate.type&&c.requiredRead?.id===candidate.id)){
+            full=candidate;
+          }
+        }
+      }
+      await saveTaskSources(db,actor,lease,sources,Date.now(),full);
+    });
   }
   async agentTaskExpectedRevision(prior:TokenPayload,workspaceId:string,command:{type:string;payload:Record<string,unknown>}){
     if(!isAgentActor(prior)||!prior.agentTaskLease)return undefined;
@@ -1328,7 +1476,7 @@ export class MistRepository {
   async agentTaskHistory(prior:TokenPayload,workspaceId:string,taskId:string,cursor:unknown){if(isAgentActor(prior))fail('FORBIDDEN','任务记录只供本人查看',403);return this.transact(async db=>{const actor=await this.taskAccess(db,prior,workspaceId);return taskHistory(db,actor,workspaceId,taskId,cursor);});}
   async agentIdentityHistory(prior:TokenPayload,workspaceId:string,id:string,cursor?:unknown){return this.transact(async db=>{const{row,actor}=await this.own(db,prior,workspaceId);return identityHistory(db,this.identityManager(actor,row),workspaceId,id,cursor);});}
   /** 工作助手读取：与 get 相同的进入与投影规则，同时返回重新加载后的执行者供逐类型复核。 */
-  async getForAgent(prior:TokenPayload,id:string){return this.transact(async db=>{const {row,actor}=await this.own(db,prior,id);return {workspace:await this.preparedView(db,row,actor),actor};});}
+  async getForAgent(prior:TokenPayload,id:string){return this.transact(async db=>{const {row,actor}=await this.own(db,prior,id);const workspace=await this.preparedView(db,row,actor);AGENT_READ_SNAPSHOT.set(workspace,{workspaceId:row.id,userId:actor.userId,revision:workspace.revision});return {workspace,actor};});}
   async getForAssistant(prior:TokenPayload,id:string){return this.transact(async db=>{const {row,actor}=await this.own(db,prior,id,'ai:chat');return {workspace:await this.preparedView(db,row,actor),actor};});}
 
   async create(prior: TokenPayload, input: { name: string; slug?: string; seed?: 'demo' | 'empty' }, defaultOnly = false) {
@@ -1532,7 +1680,7 @@ export class MistRepository {
   private async executeInternal(prior: TokenPayload, workspaceId: string, input: Omit<MistCommandRequest, 'command'> & { command?: any; claimId?: string }, hashPayload: any, upload?: MistFileInput, dryRun = false, confirmProposalId = '', reauthGrant?: ReauthGrant, signatureSvg?: string) {
     if(isAgentActor(prior)&&prior.agentTaskLease&&!prior.agentTaskOperation)fail('FORBIDDEN','任务业务请求缺少操作编号',403);
     if (signatureSvg && (dryRun || !input.command || !mistCommandRequiresSignature(input.command))) fail('INVALID_INPUT', '该操作不需要签字', 422);
-    if (input.command && requestsSeal(input.command) && isAgentActor(prior)) fail('FORBIDDEN', 'Agent 不能使用印章', 403);
+    if (input.command && (requestsSeal(input.command) || (input.command.type === 'agent.proposal.create' && input.command.payload?.command && (SEAL_COMMANDS.includes(input.command.payload.command.type) || requestsSeal(input.command.payload.command)))) && isAgentActor(prior)) fail('FORBIDDEN', 'Agent 不能使用印章', 403);
     if (isAgentActor(prior)) identifier(prior.agentSessionId, 'Agent会话编号');
     requestIdentifier(input.requestId); revision(input.expectedRevision);
     const hash = createHash('sha256').update(canonical({ actorId: prior.userId, expectedRevision: input.expectedRevision, ...hashPayload })).digest('hex');
@@ -1604,61 +1752,98 @@ export class MistRepository {
         }
         // 版本落后时只在能证明安全时把本命令重新应用到最新状态；否则照旧明确拒绝。
         const concurrent = row.revision === input.expectedRevision ? undefined : await this.concurrentChanges(db, workspaceId, row.revision, input.expectedRevision, upload ? 'files.add' : input.command?.type);
-        const customerCommand = input.command?.type === 'agent.proposal.create' ? input.command.payload?.command : input.command;
+        const isProposalCreate = input.command?.type === 'agent.proposal.create';
+        const effectiveCommand = isProposalCreate ? input.command.payload?.command : input.command;
         // Resolve the actual target before field authority, so a guessed private amount cannot become an existence oracle.
-        if (companyRow(row) && ['market.customer.update','customer.update'].includes(customerCommand?.type)) {
-          const customer = row.state.customers.find(item => item.id === customerCommand.payload?.id);
+        if (companyRow(row) && ['market.customer.update','customer.update'].includes(effectiveCommand?.type)) {
+          const customer = row.state.customers.find(item => item.id === effectiveCommand.payload?.id);
           if (!customer || earlyScope && !earlyScope.userIds.includes(customer.ownerId)) fail('NOT_FOUND', '客户不在当前可维护范围内', 404);
-          const ownerId = customerCommand.payload?.patch?.ownerId;
+          const ownerId = effectiveCommand.payload?.patch?.ownerId;
           if (ownerId !== undefined && ownerId !== customer!.ownerId && !hasScope(actor, 'relations:admin')) fail('FORBIDDEN', '客户负责人变更需要客户管理权限', 403);
         }
-        const customerPermissions=customerCommand?assertCustomerCommandFieldAuthority({can:scope=>hasScope(actor,scope as any)},row.state,customerCommand):[];
-        if (earlyScope && ['market.contact.save','market.contact.delete','contact.save','contact.delete'].includes(input.command?.type)) {
-          const payload=input.command.payload, customerId=input.command.type==='contact.save'?payload?.customerId:input.command.type==='contact.delete'?row.state.contacts.find(item=>item.id===payload?.id)?.customerId:payload?.kind==='customer'?payload.parentId:payload?.kind==='relation'?row.state.market.relations.find(item=>item.id===payload.parentId)?.customerId:undefined;
+        if (earlyScope && !hasScope(actor, 'relations:admin')) {
+          if (effectiveCommand?.type === 'market.customer.create') {
+            const rawOwnerId = effectiveCommand.payload?.input?.ownerId;
+            if (typeof rawOwnerId === 'string' && rawOwnerId.trim() && !earlyScope.userIds.includes(rawOwnerId.trim())) {
+              fail('FORBIDDEN', '只能将本人或可管理范围内的成员设为客户负责人', 403);
+            }
+          }
+          if (effectiveCommand?.type === 'market.import' && effectiveCommand.payload?.kind === 'customer' && Array.isArray(effectiveCommand.payload?.rows)) {
+            const members = await this.memberDirectory(db, row, actor);
+            for (const rawRow of effectiveCommand.payload.rows) {
+              if (!rawRow || typeof rawRow !== 'object' || Array.isArray(rawRow)) continue;
+              const entry = rawRow as Record<string, unknown>;
+              const ownerVal = typeof entry.owner === 'string' ? entry.owner.trim() : entry.owner == null ? '' : String(entry.owner).trim();
+              if (ownerVal) {
+                const byId = members.find(m => m.id === ownerVal);
+                const matched = byId ? [byId] : members.filter(m => m.name === ownerVal);
+                if (matched.length === 0 || matched.some(m => !earlyScope.userIds.includes(m.id))) {
+                  fail('FORBIDDEN', '只能将本人或可管理范围内的成员设为客户负责人', 403);
+                }
+              }
+              const codeVal = typeof entry.code === 'string' ? entry.code.trim() : entry.code == null ? '' : String(entry.code).trim();
+              if (codeVal) {
+                const existing = row.state.customers.find(item => item.code.toLowerCase() === codeVal.toLowerCase());
+                if (existing && !earlyScope.userIds.includes(existing.ownerId)) {
+                  fail('NOT_FOUND', '客户不在当前可维护范围内', 404);
+                }
+              }
+            }
+          }
+          for (const customerId of this.relationCustomerIds(row.state, effectiveCommand)) {
+            const customer = row.state.customers.find(item => item.id === customerId);
+            if (!customer || !earlyScope.userIds.includes(customer.ownerId)) {
+              fail('NOT_FOUND', '客户不在当前可维护范围内', 404);
+            }
+          }
+        }
+        const customerPermissions=effectiveCommand?assertCustomerCommandFieldAuthority({can:scope=>hasScope(actor,scope as any)},row.state,effectiveCommand):[];
+        if (earlyScope && ['market.contact.save','market.contact.delete','contact.save','contact.delete'].includes(effectiveCommand?.type)) {
+          const payload=effectiveCommand.payload, customerId=effectiveCommand.type==='contact.save'?payload?.customerId:effectiveCommand.type==='contact.delete'?row.state.contacts.find(item=>item.id===payload?.id)?.customerId:payload?.kind==='customer'?payload.parentId:payload?.kind==='relation'?row.state.market.relations.find(item=>item.id===payload.parentId)?.customerId:undefined;
           const customer = row.state.customers.find(item => item.id === customerId);
           if (customer && !earlyScope.userIds.includes(customer.ownerId)) fail('NOT_FOUND', '客户不在当前可维护范围内', 404);
         }
-        if (earlyScope && input.command?.type === 'market.lead.convertToCrm') {
-          const payload = input.command.payload;
+        if (earlyScope && effectiveCommand?.type === 'market.lead.convertToCrm') {
+          const payload = effectiveCommand.payload;
           const lead = row.state.market.leads.find(item => item.id === payload?.id);
           if (lead?.ownerId && !earlyScope.userIds.includes(lead.ownerId)) fail('NOT_FOUND', '线索不在当前可维护范围内', 404);
           const customerId = payload?.customerId || lead?.customerId;
           const customer = customerId ? row.state.customers.find(item => item.id === customerId) : undefined;
           if (customer && !earlyScope.userIds.includes(customer.ownerId)) fail('NOT_FOUND', '客户不在当前可维护范围内', 404);
         }
-        if (earlyScope && input.command?.type === 'handover.customer') {
-          const customer = row.state.customers.find(item => item.id === input.command.payload?.customerId);
+        if (earlyScope && effectiveCommand?.type === 'handover.customer') {
+          const customer = row.state.customers.find(item => item.id === effectiveCommand.payload?.customerId);
           if (customer && !earlyScope.userIds.includes(customer.ownerId)) fail('NOT_FOUND', '客户不在当前可交接范围内', 404);
         }
         if (input.command) {
-          const mailCommand = input.command;
-          const mailLinks = mailCommand.type === 'email.link' || mailCommand.type === 'email.submitExtraction' || mailCommand.type === 'email.bulk' && mailCommand.payload.action === 'link' ? [mailCommand.payload.link]
-            : mailCommand.type === 'email.draft.save' || mailCommand.type === 'email.server.send.begin' && mailCommand.payload.mode === 'new' ? mailCommand.payload.input?.links : undefined;
+          const mailCommand = effectiveCommand;
+          const mailLinks = mailCommand?.type === 'email.link' || mailCommand?.type === 'email.submitExtraction' || mailCommand?.type === 'email.bulk' && mailCommand.payload?.action === 'link' ? [mailCommand.payload?.link]
+            : mailCommand?.type === 'email.draft.save' || mailCommand?.type === 'email.server.send.begin' && mailCommand.payload?.mode === 'new' ? mailCommand.payload?.input?.links : undefined;
           if (Array.isArray(mailLinks) && mailLinks.length) {
             // Existence in company state is not enough: the target module and row
             // must both be readable. Stale links may still be explicitly unlinked.
             const visible = readView().state;
             for (const link of mailLinks) if (link && emailLinkTarget(row.state, link) && !emailLinkTarget(visible, link)) fail('NOT_FOUND', '关联对象不存在或当前账号无权查看', 404);
           }
-          if (input.command.type === 'email.followUp') {
-            const ownerId = typeof input.command.payload.ownerId === 'string' && input.command.payload.ownerId ? input.command.payload.ownerId : actor.userId;
+          if (effectiveCommand?.type === 'email.followUp') {
+            const ownerId = typeof effectiveCommand.payload?.ownerId === 'string' && effectiveCommand.payload.ownerId ? effectiveCommand.payload.ownerId : actor.userId;
             if (!candidateIds(row).includes(ownerId)) fail('PRECONDITION', '请选择本公司在职成员作为负责人', 422);
             // Mailbox sharing alone does not grant the current role permission to handle mail.
             const recipient = await this.reviewSubject(db, actor, ownerId, '跟进负责人');
             if (!hasScope(recipient, 'emails:read') || !hasScope(recipient, 'emails:write')) fail('PRECONDITION', '负责人缺少邮件办理权限，请先核对岗位', 422);
           }
-          if (input.command.type === 'email.submitExtraction') {
+          if (effectiveCommand?.type === 'email.submitExtraction') {
             const visible = readView().state;
-            const ownerId = emailBusinessOwner(visible, input.command.payload.link);
+            const ownerId = emailBusinessOwner(visible, effectiveCommand.payload?.link);
             if (!ownerId || !candidateIds(row).includes(ownerId)) fail('PRECONDITION', '请先核对业务负责人及其公司成员资格', 422);
             const recipient = await this.reviewSubject(db, actor, ownerId!, '业务负责人');
             if (!hasScope(recipient, 'emails:read') || !hasScope(recipient, 'emails:write')) fail('PRECONDITION', '业务负责人缺少邮件办理权限，请先核对岗位', 422);
           }
-          if(input.command.type.startsWith('order.internal.')&&!hasScope(actor,'orders:read'))fail('FORBIDDEN','内部交付需要订单查看和办理权限',403);
-          if(input.command.type==='order.internal.send'){
+          if(effectiveCommand?.type?.startsWith('order.internal.')&&!hasScope(actor,'orders:read'))fail('FORBIDDEN','内部交付需要订单查看和办理权限',403);
+          if(effectiveCommand?.type==='order.internal.send'){
             const required=['orders:read','production:read','procurement:read'] as const;
-            if(required.some(permission=>!hasScope(actor,permission))||input.command.payload.source?.kind==='stockIssue'&&!hasScope(actor,'inventory:read'))fail('FORBIDDEN','内部交付需要读取准确订单、生产及交付来源',403);
-            const receiverId=input.command.payload.receiverId;
+            if(required.some(permission=>!hasScope(actor,permission))||effectiveCommand.payload?.source?.kind==='stockIssue'&&!hasScope(actor,'inventory:read'))fail('FORBIDDEN','内部交付需要读取准确订单、生产及交付来源',403);
+            const receiverId=effectiveCommand.payload?.receiverId;
             if(typeof receiverId!=='string'||!receiverId.trim())fail('VALIDATION','请选择本次接收账号',422);
             const listedReceiver=memberIds(row.state).includes(receiverId)||!companyRow(row)&&receiverId===row.ownerId;
             if(!listedReceiver)fail('VALIDATION','本次接收账号须为本公司在用成员',422);
@@ -1676,23 +1861,36 @@ export class MistRepository {
           };
           check(input.command.payload);
         }
-        if (earlyScope && scopedTargetViolation(row.state, earlyScope, input.command, input.claimId, actor.userId)) fail('NOT_FOUND', '记录不存在或不在当前账号的业务范围内', 404);
-        if((input.command?.type==='agent.proposal.create'?input.command.payload?.command:input.command)?.type?.startsWith('development.reference.')&&developmentReferenceTargetViolation(row.state,readView().state,earlyScope,(input.command.type==='agent.proposal.create'?input.command.payload.command:input.command) as DevelopmentReferenceCommand))fail('NOT_FOUND','参考实物不存在或不在当前账号的业务范围内',404);
-        const scopeManagement = input.command?.type?.startsWith('teamScope.') || REVIEW_KIND_BY_COMMAND.has(input.command?.type);
-        const crossIssue=input.command?.type==='fulfillment.materials.issue'?input.command.payload:undefined;
+        if (earlyScope && scopedTargetViolation(row.state, earlyScope, effectiveCommand, input.claimId, actor.userId)) fail('NOT_FOUND', '记录不存在或不在当前账号的业务范围内', 404);
+        if (earlyScope && effectiveCommand?.type === 'order.document.generate') {
+          const orderId = effectiveCommand.payload?.orderId;
+          if (typeof orderId === 'string' && orderId && !scopedVisibility(row.state, earlyScope, false).get('orders')!.has(orderId)) fail('NOT_FOUND', '记录不存在或不在当前账号的业务范围内', 404);
+        }
+        if (earlyScope && effectiveCommand?.type === 'fulfillment.documents.generate') {
+          const shipmentId = effectiveCommand.payload?.shipmentId;
+          if (typeof shipmentId === 'string' && shipmentId) {
+            const writable = scopedVisibility(row.state, earlyScope, false);
+            const shipment = row.state.fulfillment?.shipments?.find(item => item.id === shipmentId);
+            const partialShipment = !!shipment?.lines?.some(line => !line.orderId || !writable.get('orders')!.has(line.orderId));
+            if (!shipment || !writable.get('fulfillment.shipments')!.has(shipmentId) || partialShipment) fail('NOT_FOUND', '记录不存在或不在当前账号的业务范围内', 404);
+          }
+        }
+        if(effectiveCommand?.type?.startsWith('development.reference.')&&developmentReferenceTargetViolation(row.state,readView().state,earlyScope,effectiveCommand as DevelopmentReferenceCommand))fail('NOT_FOUND','参考实物不存在或不在当前账号的业务范围内',404);
+        const scopeManagement = effectiveCommand?.type?.startsWith('teamScope.') || REVIEW_KIND_BY_COMMAND.has(effectiveCommand?.type);
+        const crossIssue=effectiveCommand?.type==='fulfillment.materials.issue'?effectiveCommand.payload:undefined;
         const crossTarget=earlyScope&&crossIssue&&scopedMaterialIssueTargets(row.state,earlyScope)[crossIssue.id]?.some(option=>option.value===crossIssue.targetProductionId)?crossIssue.targetProductionId:undefined;
-        const directHandoff=input.command?.type==='fulfillment.materials.deliver'||input.command?.type==='fulfillment.procurement.receive'&&input.command.payload.destination==='supplier'?input.command.payload:undefined;
+        const directHandoff=effectiveCommand?.type==='fulfillment.materials.deliver'||effectiveCommand?.type==='fulfillment.procurement.receive'&&effectiveCommand.payload?.destination==='supplier'?effectiveCommand.payload:undefined;
         const crossDirectTarget=earlyScope&&directHandoff&&hasScope(actor,'procurement:read')&&hasScope(actor,'procurement:write')&&scopedMaterialDeliveryTargets(row.state,earlyScope)[directHandoff.id]?.some(option=>option.value===directHandoff.targetProductionId)?directHandoff.targetProductionId:undefined;
         const fabricAccess=earlyScope&&hasScope(actor,'orders:read')&&hasScope(actor,'orders:write')?scopedFabricAccess(row.state,earlyScope,actor.userId,actor.displayName||actor.userId):undefined;
-        const allocating=input.command?.type==='order.fabric.allocate'?input.command.payload:undefined;
+        const allocating=effectiveCommand?.type==='order.fabric.allocate'?effectiveCommand.payload:undefined;
         const fabricCandidate=allocating&&fabricAccess?.[allocating.lineId]?.candidates.find(c=>c.fabricOrderId===allocating.fabricOrderId&&c.fabricLineId===allocating.fabricLineId&&row.state.orderLines.some(l=>l.id===allocating.lineId&&l.orderId===allocating.orderId));
-        const confirming=input.command?.type==='fulfillment.materials.confirm'?input.command.payload:undefined;
+        const confirming=effectiveCommand?.type==='fulfillment.materials.confirm'?effectiveCommand.payload:undefined;
         const incoming=confirming?Object.values(fabricAccess||{}).flatMap(a=>a.deliveries).find(d=>d.id===confirming.id&&d.kind===confirming.kind):undefined;
-        const assignedMainReview=input.command?.type==='order.governance.decide'?this.reviews(row.state).find(t=>t.kind==='order'&&t.id.startsWith('order:')&&t.status==='pending'&&t.entityId===input.command.payload.id&&t.reviewerIds.includes(actor.userId)&&hasScope(actor,t.requiredPermission as any)):undefined;
+        const assignedMainReview=effectiveCommand?.type==='order.governance.decide'?this.reviews(row.state).find(t=>t.kind==='order'&&t.id.startsWith('order:')&&t.status==='pending'&&t.entityId===effectiveCommand.payload?.id&&t.reviewerIds.includes(actor.userId)&&hasScope(actor,t.requiredPermission as any)):undefined;
         const crossRefs=new Set([...(crossTarget?[crossTarget]:[]),...(crossDirectTarget?[crossDirectTarget]:[]),...(fabricCandidate?[fabricCandidate.fabricOrderId,fabricCandidate.fabricLineId]:[]),...(incoming?[incoming.id]:[])]);
-        if (earlyScope && !scopeManagement && scopedReferenceViolation(row.state, earlyScope, input.command?.payload, ['market.quotation.save','order.create','order.governance.saveDraft'].includes(input.command?.type),crossRefs)) fail('NOT_FOUND', '来源记录不存在或不在当前账号的业务范围内', 404);
-        const sampleCommand=input.command;
-        if((sampleCommand?.type==='fulfillment.samples.create'||sampleCommand?.type==='fulfillment.samples.edit')&&sampleCommand.payload.manualLinks){
+        if (earlyScope && !scopeManagement && scopedReferenceViolation(row.state, earlyScope, input.command?.payload, ['market.quotation.save','order.create','order.governance.saveDraft'].includes(effectiveCommand?.type),crossRefs)) fail('NOT_FOUND', '来源记录不存在或不在当前账号的业务范围内', 404);
+        const sampleCommand=effectiveCommand;
+        if((sampleCommand?.type==='fulfillment.samples.create'||sampleCommand?.type==='fulfillment.samples.edit')&&sampleCommand.payload?.manualLinks){
           const visible=readView().state;
           const previous=sampleCommand.type==='fulfillment.samples.edit'?row.state.fulfillment.samples.find(s=>s.id===sampleCommand.payload.id)?.manualLinks:undefined;
           const links=sampleCommand.payload.manualLinks;
@@ -1708,24 +1906,24 @@ export class MistRepository {
         }
         if(upload&&input.claimId!==undefined)activeUploadClaim(row.state,input.claimId);
         const context = this.context(actor, input.command?.type?.startsWith('email.') ? undefined : row.state);
-        if(input.command?.type==='fulfillment.documents.issue'){
-          if(earlyScope&&!readView().state.fulfillment.documents.some(d=>d.id===input.command.payload?.id))fail('NOT_FOUND','单据不存在或不在当前账号的业务范围内',404);
-          const document=row.state.fulfillment.documents.find(item=>item.id===input.command.payload.id);
+        if(effectiveCommand?.type==='fulfillment.documents.issue'){
+          if(earlyScope&&!readView().state.fulfillment.documents.some(d=>d.id===effectiveCommand.payload?.id))fail('NOT_FOUND','单据不存在或不在当前账号的业务范围内',404);
+          const document=row.state.fulfillment.documents.find(item=>item.id===effectiveCommand.payload?.id);
           if(document?.status==='draft'){const problem=generatedDocumentIssueProblem(row.state,document);if(problem)fail('PRECONDITION',problem,422);}
         }
         if (input.command?.type === 'team.weekly.archive') context.teamReportInput = { state: readView().state, workspaceId: row.id, companyId: actor.companyId ?? null, permissions: teamReportReadPermissions(actor) };
         // 经 Agent（委托令牌）的写入在业务事件经办人后标注，账号与权限判断不受影响。
         if (isAgentActor(prior)) Object.assign(context, { actorName: `${context.actorName}（经 Agent）`, viaAgent: true, agentSessionId: prior.agentSessionId,...(prior.agentIdentity?{agentIdentity:prior.agentIdentity}:{}),...(prior.agentTaskLease?{agentTaskId:prior.agentTaskLease.taskId,agentTaskSourceRevision:prior.agentTaskSourceRevision}:{}) });
-        if (MEMBER_PERSONAL_COMMANDS.includes(input.command?.type)) {
+        if (MEMBER_PERSONAL_COMMANDS.includes(effectiveCommand?.type)) {
           const visible = readView().state;
-          const { type, payload } = input.command;
+          const { type, payload } = effectiveCommand;
           // calendar.delete / task.save（改已有事项）同样只能作用于本账号可见的日程与事项。
-          const collection = type === 'notification.read' ? visible.notifications : type === 'task.complete' || (type === 'task.save' && payload.id) ? visible.tasks : (type === 'calendar.save' && payload.id) || type === 'calendar.delete' ? visible.calendar : undefined;
-          if (collection && !collection.some(item => item.id === payload.id)) fail('NOT_FOUND', '记录不存在或当前账号无权访问', 404);
+          const collection = type === 'notification.read' ? visible.notifications : type === 'task.complete' || (type === 'task.save' && payload?.id) ? visible.tasks : (type === 'calendar.save' && payload?.id) || type === 'calendar.delete' ? visible.calendar : undefined;
+          if (collection && !collection.some(item => item.id === payload?.id)) fail('NOT_FOUND', '记录不存在或当前账号无权访问', 404);
           // 可见不等于可办理：修改已有待办须是指派人、公共待办池的岗位办理人，或有调度他人待办的主管权限（见 canHandleTask）。
-          if ((type === 'task.complete' || (type === 'task.save' && payload.id)) && !canHandleTask(actor, visible.tasks.find(item => item.id === payload.id)!)) fail('FORBIDDEN', '只能办理指派给本人的事项', 403);
-          if ((type === 'calendar.save' || type === 'task.save') && payload.target && !canReadTarget(actor, payload.target)) fail('FORBIDDEN', '无权关联该业务来源', 403);
-          if (type === 'notification.readAll') context.visibleNotificationIds = visible.notifications.map(item => item.id);
+          if ((type === 'task.complete' || (type === 'task.save' && payload?.id)) && !canHandleTask(actor, visible.tasks.find(item => item.id === payload?.id)!)) fail('FORBIDDEN', '只能办理指派给本人的事项', 403);
+          if ((type === 'calendar.save' || type === 'task.save') && payload?.target && !canReadTarget(actor, payload.target)) fail('FORBIDDEN', '无权关联该业务来源', 403);
+          if (!isProposalCreate && type === 'notification.readAll') context.visibleNotificationIds = visible.notifications.map(item => item.id);
         }
         if(input.command) {
           const kind=REVIEW_KIND_BY_COMMAND.get(input.command.type),payload=input.command.payload as {id?:unknown;escalationId?:unknown;assigneeId?:unknown}|undefined;
@@ -1793,9 +1991,11 @@ export class MistRepository {
           stored = await this.files.write(workspaceId, file, context.now);
           context.trimTaskNotice = { snapshot, file: stored };
         }
-        if (input.command?.type === 'finance.statement.generate') {
-          const statementScope = scopeOf(row), customerId = String(input.command.payload?.customerId ?? '');
+        if (effectiveCommand?.type === 'finance.statement.generate') {
+          const statementScope = scopeOf(row), customerId = String(effectiveCommand.payload?.customerId ?? '');
           if (statementScope && !canGenerateScopedStatement(row.state, statementScope, customerId)) fail('FORBIDDEN', '对账单包含当前范围外的业务，请由财务生成', 403);
+        }
+        if (input.command?.type === 'finance.statement.generate') {
           const snapshot = prepareCustomerStatementSnapshot(row.state, input.command.payload || {}, context);
           const prepared = await buildCustomerStatement(snapshot, { renderPdf: this.quotationPdfRenderer });
           stored = await this.files.write(workspaceId, prepared.file, context.now);
@@ -1881,9 +2081,9 @@ export class MistRepository {
         const changeKeys = mistChangeKeys(row.state, applied.state);
         if(humanTaskProposal?.sourceRevision!==undefined&&humanTaskProposal.sourceRevision<row.revision){const changed=await this.concurrentChanges(db,workspaceId,row.revision,humanTaskProposal.sourceRevision,undefined,true),system=new Set(['k:agentProposals','k:events','k:tasks','k:notifications','k:calendar','k:reviewerIds']),readKeys=[...(command.type.startsWith('development.incoming.')?developmentIncomingReadKeys(row.state,command as DevelopmentIncomingCommand):[]),...(command.type.startsWith('development.reference.')?developmentReferenceReadKeys(row.state,command as DevelopmentReferenceCommand):[]),...developmentTaskLifecycleReadKeys(row.state,command),...materialReadKeys(row.state,command),...trimTaskReadKeys(row.state,command)];if(!changeKeys||[...changeKeys.filter(key=>!system.has(key[0])),...readKeys].some(key=>changed.some(other=>overlapping(key,other))))fail('REVISION_CONFLICT','提议来源已更新，请重新读取后再提出',409);}
         // 行级范围写侧：受限岗位不能改看不到的业务，也不能在看不到的业务下新建。
-        const incomingSource=incoming&&row.state.fulfillment.purchases.find(p=>p.id===incoming.purchaseId);
-        const internalIncoming=['order.internal.receive','order.internal.reverseCheck'].includes(input.command?.type)?row.state.internalDeliveries?.find(d=>d.id===input.command.payload.id&&d.receiverId===actor.userId):undefined;
-        const scope = scopeOf(row), violation = scope ? scopedWriteViolation(row.state, applied.state, scope, incoming&&incomingSource?{...(incoming.kind==='issue'?{issueId:incoming.id}:{receiptId:incoming.id,purchaseId:incoming.purchaseId,actorId:actor.userId}),sourceOrderId:incomingSource.orderId}:undefined,internalIncoming?{deliveryId:internalIncoming.id,sourceOrderId:internalIncoming.orderId}:undefined,assignedMainReview?{orderId:assignedMainReview.entityId}:undefined) : null;
+        const incomingSource=!isProposalCreate&&incoming&&row.state.fulfillment.purchases.find(p=>p.id===incoming.purchaseId);
+        const internalIncoming=!isProposalCreate&&['order.internal.receive','order.internal.reverseCheck'].includes(input.command?.type)?row.state.internalDeliveries?.find(d=>d.id===input.command.payload.id&&d.receiverId===actor.userId):undefined;
+        const scope = scopeOf(row), violation = scope ? scopedWriteViolation(row.state, applied.state, scope, !isProposalCreate&&incoming&&incomingSource?{...(incoming.kind==='issue'?{issueId:incoming.id}:{receiptId:incoming.id,purchaseId:incoming.purchaseId,actorId:actor.userId}),sourceOrderId:incomingSource.orderId}:undefined,internalIncoming?{deliveryId:internalIncoming.id,sourceOrderId:internalIncoming.orderId}:undefined,!isProposalCreate&&assignedMainReview?{orderId:assignedMainReview.entityId}:undefined) : null;
         if (violation) fail('NOT_FOUND', '记录不存在或不在当前账号的业务范围内', 404);
         if (concurrent) {
           if (!changeKeys) fail('REVISION_CONFLICT', '公司已被他人更新，本次修改范围过大无法自动合并，请刷新后重试', 409);

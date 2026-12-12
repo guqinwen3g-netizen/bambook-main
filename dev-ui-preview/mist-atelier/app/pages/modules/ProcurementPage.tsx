@@ -119,7 +119,7 @@ export function ProcurementPage() {
   const routedRfq=state?readRfqs(state).find(r=>r.id===route.id):undefined;
   React.useEffect(()=>{if(route.section?.startsWith('rfq')||routedRfq)setRfqTab(true);},[route.id,route.section,!!routedRfq]);
   const presetSupplierId = route.section?.startsWith('rfq:') ? route.section.slice(4) : undefined;
-  React.useEffect(() => { if (route.id) { setPicked(route.id); setDomainChoice(null); setEntryChoice(null); } }, [route.id]);
+  React.useEffect(() => { if (route.id) { setPicked(route.id); setDrawer(true); setDomainChoice(null); setEntryChoice(null); } }, [route.id]);
   const day = supplierBusinessDay(businessNow());
   const procIndex = React.useMemo(() => {
     const orderById = new Map<string, MistState['orders'][number]>();

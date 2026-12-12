@@ -315,6 +315,16 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
       || (allowedTypes.has(event.entityType) && !deniedTypes.has(event.entityType)),
     );
   }
+  // 季节复盘快照聚合全公司订单数与原币营收；无全公司经营报表管理与订单查看权（或处于受限行级数据范围）时脱敏订单数与营收金额，绝不污染原状态。
+  const canReadCompanySeasonReview = !scope && hasScope(actor, 'reports:admin' as PermissionScope) && hasScope(actor, 'orders:read' as PermissionScope);
+  if (!canReadCompanySeasonReview && next.market?.seasons?.some(season => season.review)) {
+    next.market = {
+      ...next.market,
+      seasons: next.market.seasons.map(season => season.review
+        ? { ...season, review: { ...season.review, orderCount: 0, amounts: [] } }
+        : season),
+    };
+  }
   sanitizeDevelopmentReferenceState(next);
   // 在分区隐藏之后执行：交接清单只按本账号最终可见的对象过滤。
   if (scope && !canManageMemberHandover(actor, ownerId)) projectMemberHandovers(next, actor);

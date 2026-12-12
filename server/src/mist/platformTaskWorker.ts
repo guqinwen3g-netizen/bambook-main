@@ -135,6 +135,35 @@ function formatMcpReply(step:PlatformTaskStep,reply:any,beforeWrite:boolean){
   return{ok:true,data,raw:data};
 }
 
+const STATELESS_READ_TOOLS = new Set(['bambook_commands', 'bambook_manual']);
+
+function createSharedReadSnapshotRepo(repository: MistRepository, actor: AgentActor, workspaceId: string) {
+  let snapshot: Awaited<ReturnType<MistRepository['getForAgent']>> | undefined;
+  let pending: Promise<Awaited<ReturnType<MistRepository['getForAgent']>>> | undefined;
+  const load = () => {
+    if (!pending) {
+      pending = repository.getForAgent(actor, workspaceId).then(result => {
+        snapshot = result;
+        return result;
+      });
+    }
+    return pending;
+  };
+  const mcpRepository = new Proxy(repository as unknown as McpRepository, {
+    get(target, prop, receiver) {
+      if (prop === 'getForAgent') {
+        return async (callActor: AgentActor, id: string) => {
+          if (id !== workspaceId) return target.getForAgent(callActor, id);
+          return load();
+        };
+      }
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  return { mcpRepository, getSnapshot: () => snapshot };
+}
+
 /** The same typed tools, permissions, source provenance and human gates as standard MCP. */
 export async function invokePlatformTaskTool(repository:MistRepository,actor:AgentActor,step:PlatformTaskStep,options?:InvokeToolOptions){
   const lease=actor.agentTaskLease!,{beforeFinish,beforeWrite}=await repository.platformTaskReadRequirements(actor);
@@ -162,35 +191,48 @@ export async function invokePlatformTaskTool(repository:MistRepository,actor:Age
     callActor.agentTaskOperation=operation;
     actor.agentTaskOperation=operation;
   }
-  const reply:any=await handleMcpMessage(repository as unknown as McpRepository,callActor,{jsonrpc:'2.0',id:step.id,method:'tools/call',params:{name:step.plan.name,arguments:args}},(e:any)=>e instanceof MistApiError||e?.status>=400&&e?.status<500?String(e.message):'操作未完成，请核对原结果');
+  const isReadTool=!['bambook_execute','bambook_task','bambook_preview'].includes(step.plan.name)&&!STATELESS_READ_TOOLS.has(step.plan.name);
+  const snapshotReader=isReadTool?createSharedReadSnapshotRepo(repository,callActor,lease.workspaceId):null;
+  const reply:any=await handleMcpMessage(snapshotReader?snapshotReader.mcpRepository:repository as unknown as McpRepository,callActor,{jsonrpc:'2.0',id:step.id,method:'tools/call',params:{name:step.plan.name,arguments:args}},(e:any)=>e instanceof MistApiError||e?.status>=400&&e?.status<500?String(e.message):'操作未完成，请核对原结果');
   const formatted=formatMcpReply(step,reply,beforeWrite);
   if(!('ok'in formatted))return formatted;
-  if(!['bambook_execute','bambook_task'].includes(step.plan.name))await repository.recordAgentTaskRead(callActor,lease.workspaceId,formatted.raw??formatted.data);
+  if(!['bambook_execute','bambook_task'].includes(step.plan.name)&&!STATELESS_READ_TOOLS.has(step.plan.name)){
+    await repository.recordAgentTaskRead(callActor,lease.workspaceId,formatted.raw??formatted.data,snapshotReader?.getSnapshot()?.workspace);
+  }
   return formatted.data;
 }
 
 async function invokeParallelReadSteps(repository:MistRepository,actor:AgentActor,steps:PlatformTaskStep[]):Promise<Array<{id:string;result:unknown}>>{
-  const lease=actor.agentTaskLease!,{beforeWrite}=await repository.platformTaskReadRequirements(actor);
+  const lease=actor.agentTaskLease!,{beforeWrite}=await repository.platformTaskReadRequirements(actor,{lightweight:true});
   const prepared:Array<{step:PlatformTaskStep;args:Record<string,unknown>;callActor:AgentActor}>=[];
   for(const step of steps){
-    const args={...step.plan.arguments,...(!['bambook_commands','bambook_manual'].includes(step.plan.name)?{workspaceId:lease.workspaceId}:{})};
+    const args={...step.plan.arguments,...(!STATELESS_READ_TOOLS.has(step.plan.name)?{workspaceId:lease.workspaceId}:{})};
     const operation=step.id+'_'+lease.runId.slice(0,8);
     const callActor:AgentActor={...actor,agentTaskLease:{...lease,draftBatchContinue:false},agentTaskOperation:operation};
     await repository.reserveAgentTaskRequest(callActor,operation,{method:'platform-mcp',name:step.plan.name,arguments:args});
     prepared.push({step,args,callActor});
   }
+  const snapshotReader=createSharedReadSnapshotRepo(repository,actor,lease.workspaceId);
   const replies=await Promise.all(prepared.map(async({step,args,callActor})=>{
-    const reply:any=await handleMcpMessage(repository as unknown as McpRepository,callActor,{jsonrpc:'2.0',id:step.id,method:'tools/call',params:{name:step.plan.name,arguments:args}},(e:any)=>e instanceof MistApiError||e?.status>=400&&e?.status<500?String(e.message):'操作未完成，请核对原结果');
+    const reply:any=await handleMcpMessage(snapshotReader.mcpRepository,callActor,{jsonrpc:'2.0',id:step.id,method:'tools/call',params:{name:step.plan.name,arguments:args}},(e:any)=>e instanceof MistApiError||e?.status>=400&&e?.status<500?String(e.message):'操作未完成，请核对原结果');
     return{step,callActor,formatted:formatMcpReply(step,reply,beforeWrite)};
   }));
   const results:Array<{id:string;result:unknown}>=[];
-  for(const {step,callActor,formatted} of replies){
+  const readPayloads:unknown[]=[];
+  for(const {step,formatted} of replies){
     if(!('ok'in formatted)){
       results.push({id:step.id,result:formatted});
       continue;
     }
-    await repository.recordAgentTaskRead(callActor,lease.workspaceId,formatted.raw??formatted.data);
+    if(!STATELESS_READ_TOOLS.has(step.plan.name))readPayloads.push(formatted.raw??formatted.data);
     results.push({id:step.id,result:formatted.data});
+  }
+  if(readPayloads.length){
+    if(typeof repository.recordAgentTaskReadsBatch==='function'){
+      await repository.recordAgentTaskReadsBatch(actor,lease.workspaceId,readPayloads,snapshotReader.getSnapshot()?.workspace);
+    }else{
+      for(const payload of readPayloads)await repository.recordAgentTaskRead(actor,lease.workspaceId,payload);
+    }
   }
   return results;
 }

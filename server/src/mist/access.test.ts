@@ -417,4 +417,86 @@ describe('Wave 27 Track 1: reviewEscalations 与 market.marginFloors 读投影�
     expect(visibleAudit.changes.length).toBeGreaterThan(0);
     expect(JSON.stringify(visibleAudit.changes)).toContain('18.5');
   });
+
+  it('redacts company-wide season.review amounts and orderCount for scoped or non-admin readers without mutating source state', () => {
+    const state = empty();
+    state.market.seasons = [
+      {
+        id: 'season-aw26',
+        code: 'AW26',
+        name: '2026 秋冬',
+        startDate: '2026-01-01',
+        endDate: '2026-12-31',
+        status: 'Closed',
+        milestones: [],
+        createdAt: context.now,
+        updatedAt: context.now,
+        fileIds: [],
+        note: '季末复盘摘要',
+        review: {
+          at: context.now,
+          orderCount: 18,
+          developmentCount: 7,
+          productCount: 11,
+          amounts: [
+            { currency: 'USD', amount: '987654.32' },
+            { currency: 'EUR', amount: '123456.78' },
+          ],
+        },
+      },
+      {
+        id: 'season-ss27',
+        code: 'SS27',
+        name: '2027 春夏',
+        startDate: '2027-01-01',
+        endDate: '2027-06-30',
+        status: 'Planning',
+        milestones: [],
+        createdAt: context.now,
+        updatedAt: context.now,
+        fileIds: [],
+        note: '',
+      },
+    ];
+    const original = structuredClone(state);
+
+    // 1) 仅有 seasons:read（无 orders:read 与 reports:admin）
+    const seasonsOnly = projectState(state, actor(['seasons:read'], 'viewer-seasons'), empty, 'owner').state;
+    expect(seasonsOnly.market.seasons[0].review).toEqual({
+      at: context.now,
+      orderCount: 0,
+      developmentCount: 7,
+      productCount: 11,
+      amounts: [],
+    });
+    expect(seasonsOnly.market.seasons[1].review).toBeUndefined();
+    expect(JSON.stringify(seasonsOnly.market.seasons)).not.toContain('987654.32');
+    expect(JSON.stringify(seasonsOnly.market.seasons)).not.toContain('123456.78');
+
+    // 2) 有 seasons:read + orders:read 但无 reports:admin（全公司未受限）
+    const noReportsAdmin = projectState(state, actor(['seasons:read', 'orders:read'], 'viewer-orders'), empty, 'owner').state;
+    expect(noReportsAdmin.market.seasons[0].review).toMatchObject({ orderCount: 0, amounts: [], developmentCount: 7, productCount: 11 });
+
+    // 3) 有 seasons:read + reports:admin 但无 orders:read
+    const noOrdersRead = projectState(state, actor(['seasons:read', 'reports:admin'], 'viewer-report'), empty, 'owner').state;
+    expect(noOrdersRead.market.seasons[0].review).toMatchObject({ orderCount: 0, amounts: [] });
+
+    // 4) 有 seasons:read + orders:read + reports:admin 但处于受限团队 dataScope（如销售主管）
+    const scopedManager = projectState(
+      state,
+      actor(['seasons:read', 'orders:read', 'reports:admin'], 'manager-1'),
+      empty,
+      'owner',
+      { userIds: ['manager-1', 'sales-1'], teamIds: [] },
+    ).state;
+    expect(scopedManager.market.seasons[0].review).toMatchObject({ orderCount: 0, amounts: [], developmentCount: 7, productCount: 11 });
+    expect(JSON.stringify(scopedManager.market.seasons)).not.toContain('987654.32');
+
+    // 5) 全公司无 scope 且同时持有 seasons:read + orders:read + reports:admin：完整保留原币营收与订单数
+    const companyExec = projectState(state, actor(['seasons:read', 'orders:read', 'reports:admin'], 'exec'), empty, 'owner').state;
+    expect(companyExec.market.seasons[0].review).toEqual(original.market.seasons[0].review);
+
+    // 6) 原状态绝不被任何投影污染
+    expect(state).toEqual(original);
+  });
 });

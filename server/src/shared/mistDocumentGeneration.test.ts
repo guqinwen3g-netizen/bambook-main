@@ -630,4 +630,42 @@ describe('Wave 23 Track 2: atomic CI externalRef during generation', () => {
 
     expect(f.state).toEqual(before);
   });
+
+  it('Wave 29 Track 2 (P1-3): derives CD totals directly from saved customs.items so body rows and footer totals match 100%', () => {
+    const { f, shipmentId, id } = customsReady();
+    const customs = f.state.fulfillment.customs.find(c => c.id === id)!;
+    // 模拟已保存商品项包含两行多币种/调整后明细，同时保留 generated 基准使 customsItemsStale === false
+    const baseItem = structuredClone(customs.items![0]);
+    customs.items = [
+      {
+        ...baseItem,
+        no: 1,
+        quantity: 12,
+        unitPrice: 15,
+        amount: 180,
+        currency: 'USD',
+        generated: {
+          declaredName: baseItem.declaredName,
+          elements: baseItem.elements,
+          legalQty: baseItem.legalQty,
+          secondQty: baseItem.secondQty,
+          quantity: baseItem.quantity,
+          unitPrice: baseItem.unitPrice,
+          amount: baseItem.amount,
+          currency: baseItem.currency,
+        } as any,
+        adjusted: { fields: ['quantity', 'unitPrice', 'amount'], reason: '报关行复核汇总', at: f.context.now, actor: '单证' } as any,
+      },
+    ];
+    const snapshot = prepareGeneratedSnapshot(
+      f.state,
+      { type: 'fulfillment.documents.generate', payload: { shipmentId, type: 'CD' } },
+      f.context,
+    );
+    expect(snapshot.table!.rows).toHaveLength(1);
+    expect(snapshot.table!.rows[0]).toMatchObject({ price: '15.00', amount: '180.00 USD' });
+    // 表尾 totals 必须与 saved items 的 180.00 USD / 12 件 严格守恒（不再是实时 draft 的 100.00 USD）
+    expect(snapshot.table!.totals).toEqual({ qty: '12 件', amount: '180.00 USD' });
+    expect(snapshot.paragraphs).toEqual([]);
+  });
 });

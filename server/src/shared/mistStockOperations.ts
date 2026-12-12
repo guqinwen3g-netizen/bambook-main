@@ -5,6 +5,7 @@
  */
 import { MistCommandError } from './mistWorkspacePure';
 import { assertMistOrderOpen } from './mistOrderGovernance';
+import { assertOrderLineOpen } from './mistOrderClosure';
 import type { MistContext, MistState, MistCommandResult } from './mistWorkspace';
 import { reviewDecision, type MistReviewTask } from './mistReview';
 import { addAtPosition, consumeReservations, freeQuantity, fulfillmentPositions, removeAtPosition, reservationOpen, stockIssueRemaining, OTHER_RECEIPT_REASONS, type FulfillmentShipment, type FulfillmentStock, type OtherReceiptReason, type ShipmentLine, type StockRoll } from './mistFulfillment';
@@ -82,7 +83,10 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
       if (Object.prototype.hasOwnProperty.call(p, 'shipmentId')) fail('出运预留须从原出运请求办理');
       if(['sampleLoan','sampleLoanAllocations'].some(key=>Object.prototype.hasOwnProperty.call(p,key)))fail('商业借样占用须从原样品借出办理');
       const stock = stockOf(root, p.stockId); ordinary(stock); const unresolved=unresolvedCommercialLoanSource(root,stock);if(unresolved)fail(unresolved);
-      const line = root.orderLines.find(l => l.id === p.lineId && l.orderId === p.orderId); if (!line) return fail('请选择准确的订单条目');
+      const order = root.orders.find(o => o.id === p.orderId), line = root.orderLines.find(l => l.id === p.lineId && l.orderId === p.orderId);
+      if (!order || !line) return fail('请选择准确的订单条目');
+      assertMistOrderOpen(root, order.id);
+      assertOrderLineOpen(line);
       const quantity = qty(p.quantity, '预留数量');
       if (quantity > freeQuantity(stock)) fail(`可预留数量不足（可用 ${freeQuantity(stock)} ${stock.unit}）`);
       const id = ctx.id();

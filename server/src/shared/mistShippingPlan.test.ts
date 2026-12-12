@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { applyMistCommand, createMistState, type MistCommand, type MistContext, type MistState } from './mistWorkspace';
 import { fulfillmentCommandPermission } from './mistFulfillment';
-import { shippingPlanLineStats, shippingPlanReadiness } from './mistShippingPlan';
+import { shippingPlanLineAvailableQty, shippingPlanLineStats, shippingPlanReadiness } from './mistShippingPlan';
 import { applyDataScope, scopedTargetViolation } from './mistDataScopeCore';
 import { projectState } from '../mist/access';
 import type { TokenPayload } from '../auth/service';
@@ -661,5 +661,128 @@ describe('出运计划行级数据范围与模块读投影', () => {
     expect(p1After.state).toBe('cancelled');
     expect(p1After.shipmentId).toBeUndefined();
     expect(shippingPlanLineStats(f.state, f.o1.lineId).planned).toBe(700);
+  });
+
+  it('Wave 29 Track 2 (P1-4): 出运计划可用量排除客诉退货、质检冻结、借样与他单锁定，并精准匹配 productionId', () => {
+    const f = makeFixture();
+    // o2 生产分支 p2 未完工，且挂一条采购合同 po-p2；另设同条目第二生产分支 p2b（po-p2b）
+    const p2 = f.state.productions.find(p => p.id === 'p2')!;
+    p2.sourcePurchaseId = 'po-p2';
+    f.state.productions.push({
+      id: 'p2b',
+      code: 'PR-2B',
+      orderId: f.o2.orderId,
+      lineId: f.o2.lineId,
+      sourcePurchaseId: 'po-p2b',
+      order: p2.order,
+      name: p2.name,
+      factory: '第二厂',
+      qty: 400,
+      due: '2026-12-28',
+      pct: 50,
+      img: '',
+      col: 'make',
+    });
+
+    const planRes = f.run({
+      type: 'fulfillment.shippingPlans.save',
+      payload: {
+        targetDate: '2027-01-20',
+        lines: [{ orderId: f.o2.orderId, lineId: f.o2.lineId, productionId: 'p2', quantity: 300 }],
+      },
+    });
+    const plan = f.state.fulfillment.shippingPlans!.find(p => p.id === planRes.id)!;
+
+    // 1) 仅有客诉退货隔离库存（claimReturn）时，不得计入可用现货
+    f.state.fulfillment.stock.push({
+      id: 'st-claim',
+      sourceKind: 'claimReturn',
+      orderId: f.o2.orderId,
+      lineId: f.o2.lineId,
+      name: '弹力府绸',
+      unit: '米',
+      quantity: 500,
+      available: 500,
+      location: 'Q-01',
+      owner: '我方货权',
+      createdAt: '2026-12-10T00:00:00Z',
+    });
+    expect(shippingPlanLineAvailableQty(f.state, f.o2.lineId, 'p2')).toBe(0);
+    expect(shippingPlanReadiness(f.state, plan)).toMatchObject({ ready: false, readyLines: 0 });
+
+    // 2) 另一生产分支 p2b 的现货（500 米）不得把指定 p2 的计划误判就绪
+    f.state.fulfillment.stock.push({
+      id: 'st-p2b',
+      purchaseId: 'po-p2b',
+      orderId: f.o2.orderId,
+      lineId: f.o2.lineId,
+      name: '弹力府绸',
+      unit: '米',
+      quantity: 500,
+      available: 500,
+      location: 'A-02',
+      owner: '公司',
+      createdAt: '2026-12-10T00:00:00Z',
+    });
+    expect(shippingPlanLineAvailableQty(f.state, f.o2.lineId, 'p2')).toBe(0);
+    expect(shippingPlanLineAvailableQty(f.state, f.o2.lineId, 'p2b')).toBe(500);
+
+    // 3) p2 批次现货 400 米，扣除他单/出运锁定 200 米、借样占用 80 米、质检冻结 50 米 -> 仅剩 70 米，仍不足 300
+    f.state.fulfillment.stock.push({
+      id: 'st-p2',
+      purchaseId: 'po-p2',
+      orderId: f.o2.orderId,
+      lineId: f.o2.lineId,
+      name: '弹力府绸',
+      unit: '米',
+      quantity: 400,
+      available: 270, // 400 - 80(商业借样已扣) - 50(质检冻结已扣)
+      locked: 50,
+      location: 'A-01',
+      owner: '公司',
+      createdAt: '2026-12-10T00:00:00Z',
+      reservations: [
+        { id: 'res-shp', shipmentId: 'shp-other', orderId: f.o2.orderId, lineId: f.o2.lineId, purpose: '他票出运锁定', quantity: 200, at: '2026-12-10T00:00:00Z', actor: '后勤' },
+        { id: 'res-loan', orderId: f.o2.orderId, lineId: f.o2.lineId, purpose: '商业内样借出', quantity: 80, at: '2026-12-10T00:00:00Z', actor: '业务', sampleLoan: { sampleId: 'sp1', loanId: 'ln1', unit: '米', sourceLocation: 'A-01', returned: 0, owned: true } },
+      ],
+    });
+    expect(shippingPlanLineAvailableQty(f.state, f.o2.lineId, 'p2')).toBe(70);
+    expect(shippingPlanReadiness(f.state, plan).ready).toBe(false);
+
+    // 4) 叠加无批次通用同款现货 250 米 -> p2 可用量 = 70 + 250 = 320 >= 300 -> 就绪
+    f.state.fulfillment.stock.push({
+      id: 'st-generic',
+      sourceKind: 'other',
+      orderId: f.o2.orderId,
+      lineId: f.o2.lineId,
+      name: '弹力府绸',
+      unit: '米',
+      quantity: 250,
+      available: 250,
+      location: 'B-01',
+      owner: '公司',
+      createdAt: '2026-12-10T00:00:00Z',
+    });
+    expect(shippingPlanLineAvailableQty(f.state, f.o2.lineId, 'p2')).toBe(320);
+    expect(shippingPlanReadiness(f.state, plan)).toEqual({ ready: true, readyLines: 1, totalLines: 1, label: '已完工就绪' });
+
+    // 5) 合成数据中 locked 未同步扣减 available 时（quantity=100, available=100, locked=60）也按真实未冻结量 40 计
+    f.state.fulfillment.stock = [
+      {
+        id: 'st-locked-synth',
+        purchaseId: 'po-p2',
+        orderId: f.o2.orderId,
+        lineId: f.o2.lineId,
+        name: '弹力府绸',
+        unit: '米',
+        quantity: 100,
+        available: 100,
+        locked: 60,
+        location: 'A-01',
+        owner: '公司',
+        createdAt: '2026-12-10T00:00:00Z',
+      },
+    ];
+    expect(shippingPlanLineAvailableQty(f.state, f.o2.lineId, 'p2')).toBe(40);
   });
 });

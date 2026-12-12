@@ -3,6 +3,7 @@
  * 每一行按对应的单条保存命令执行（同样的校验、编码查重、负责人按账号核对）；
  * 整批要么全部导入，要么一行都不导入，并逐行列出不通过的原因。
  */
+import { isCalendarDay } from './mistBusinessClock';
 import { isServiceSupplier } from './mistSupplierStatus';
 import type { MistMemberDirectoryEntry } from './mistAccounts';
 
@@ -109,7 +110,7 @@ function num(value: string, label: string, integer = false): number {
 export function mistImportDate(value: string, label: string): string {
   if (!value) return '';
   const v = value.replace(/[./]/g, '-').replace(/-(\d)(?=-|$)/g, '-0$1');
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) throw new Error(`${label}须为 YYYY-MM-DD`);
+  if (!isCalendarDay(v)) throw new Error(`${label}须为 YYYY-MM-DD`);
   return v;
 }
 function owner(ctx: Ctx, value: string): string {

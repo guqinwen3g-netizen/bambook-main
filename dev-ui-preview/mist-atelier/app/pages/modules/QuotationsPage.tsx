@@ -94,7 +94,7 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
   const [picked, setPicked] = React.useState<string | null>(route.id || null), [drawer, setDrawer] = React.useState(!!route.id);
   const [dialog, setDialog] = useRouteDraft<ModuleEditorSpec | null>(null), [convertTarget, setConvertTarget] = useRouteDraft<MarketQuotation | null>(null), [failure, setFailure] = useRouteDraft('');
   const full = useListDetailRoute();
-  React.useEffect(() => { if (route.id) { setPicked(route.id); setDomainChoice(null); } }, [route.id]);
+  React.useEffect(() => { if (route.id) { setPicked(route.id); setDrawer(true); setDomainChoice(null); } }, [route.id]);
   const day = marketBusinessDate(businessNow());
   const all = state?.market.quotations || [];
   const quoteIndex = React.useMemo(() => {

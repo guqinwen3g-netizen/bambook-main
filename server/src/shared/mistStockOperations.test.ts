@@ -286,4 +286,39 @@ describe('Wave 1 hardening: reservations, cross-warehouse transfer, onHand and c
     f.root.orders[0].governance = { status: 'cancelled' } as any;
     expect(() => f.run({ type: 'fulfillment.stock.receiveOther', payload: { orderId: 'o', lineId: 'l', reason: 'leftover', source: '退料', name: '余料', unit: '米', quantity: 5, location: 'C-1', evidence: '单据' } })).toThrow('已取消');
   });
+
+  it('Wave 29 Track 2 (P1-4): blocks stock.reserve for cancelled, void, pending-cancel orders and closed or pending-closure order lines', () => {
+    const f = fixture();
+    const reserve = (orderId = 'o2', lineId = 'l2') => f.run({
+      type: 'fulfillment.stock.reserve',
+      payload: { stockId: 's', orderId, lineId, quantity: 10, purpose: '锁库测试' },
+    });
+
+    // 1) 已取消订单禁锁库
+    f.root.orders[1].governance = { status: 'cancelled' } as any;
+    const beforeCancel = structuredClone(f.root);
+    expect(() => reserve()).toThrow('已取消');
+    expect(f.root).toEqual(beforeCancel);
+
+    // 2) 已作废订单禁锁库
+    f.root.orders[1].governance = { status: 'void' } as any;
+    expect(() => reserve()).toThrow('已作废');
+
+    // 3) 取消审批中订单禁锁库
+    f.root.orders[1].governance = { status: 'approved', cancellation: { status: 'pending' } } as any;
+    expect(() => reserve()).toThrow('取消审批中');
+
+    // 4) 行已结案 / 行结案审批中禁锁库
+    f.root.orders[1].governance = { status: 'approved' } as any;
+    (f.root.orderLines[1] as any).closure = { status: 'closed', quantity: 0, ordered: 100 };
+    expect(() => reserve()).toThrow('已结案');
+    (f.root.orderLines[1] as any).closure = { status: 'pending', quantity: 0, ordered: 100 };
+    expect(() => reserve()).toThrow('结案审批中');
+
+    // 5) 恢复正常开启订单行后允许预留
+    delete (f.root.orderLines[1] as any).closure;
+    const res = reserve();
+    expect(res.id).toBeTruthy();
+    expect(freeQuantity(f.stock())).toBe(90);
+  });
 });

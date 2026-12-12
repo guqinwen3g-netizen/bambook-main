@@ -13,6 +13,7 @@ import {
   runQuoteCostAdvisor,
   QUOTE_COST_ADVISOR_SYSTEM,
 } from "./quoteCostAdvisor";
+import { runMistAssistant } from "./assistant";
 import { parseQuoteCostAdvice } from "../shared/mistQuoteCostAdvisor";
 function fixture() {
   let n = 0;
@@ -407,3 +408,40 @@ describe("quote cost AI advisory boundary", () => {
 it('applies English to advisory text while keeping structured schema and company data intact',async()=>{const f=fixture(),before=JSON.stringify(f.workspace);await runQuoteCostAdvisor({...f,body:{...f.body,locale:'en-US'}},f.deps);const prompt=f.complete.mock.calls[0][0].systemPrompt;expect(prompt).toContain('Default response language: English');expect(prompt).toContain('keep JSON keys, enum values, IDs and numeric formats unchanged');expect(JSON.stringify(f.workspace)).toBe(before);await expect(runQuoteCostAdvisor({...f,body:{...f.body,locale:'invalid'}},f.deps)).rejects.toMatchObject({code:'INVALID_INPUT'});});
 
 it('reinforces the advisory language after the evidence without changing its JSON material',async()=>{const f=fixture();await runQuoteCostAdvisor({...f,body:{...f.body,locale:'en-US'}},f.deps);const messages=f.complete.mock.calls[0][0].messages;expect(()=>JSON.parse(messages[0].content)).not.toThrow();expect(messages.at(-1)?.content).toContain('Interface language: English (en-US)');expect(messages.at(-1)?.content).toContain('Keep its keys and numeric formats unchanged');});
+
+it('skips full-workspace 16-table scanning and runs concurrently with an active interactive chat by the same user', async () => {
+  const f = fixture();
+  let scannedUnrelated = false;
+  const trappedState = new Proxy(f.workspace.state, {
+    get(target, prop, receiver) {
+      if (['orders', 'invoices', 'devs', 'productions', 'payables', 'receipts'].includes(String(prop))) {
+        scannedUnrelated = true;
+      }
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+
+  let releaseChat!: () => void;
+  let markChatStarted!: () => void;
+  const chatInFlight = new Promise<void>(r => { markChatStarted = r; });
+  const chatComplete = vi.fn(() => {
+    markChatStarted();
+    return new Promise<string>(resolve => { releaseChat = () => resolve('聊天回答'); });
+  });
+  const chatPromise = runMistAssistant(
+    { workspace: f.workspace, actor: f.actor, body: { message: '你好' } },
+    { ...f.deps, complete: chatComplete },
+  );
+  await chatInFlight;
+
+  const result = await runQuoteCostAdvisor(
+    { ...f, workspace: { ...f.workspace, state: trappedState } },
+    f.deps,
+  );
+  expect(result.mode).toBe('read_only');
+  expect(scannedUnrelated).toBe(false);
+  expect(f.complete.mock.calls[0][0].jsonMode).toBe(true);
+
+  releaseChat();
+  expect((await chatPromise).text).toBe('聊天回答');
+});

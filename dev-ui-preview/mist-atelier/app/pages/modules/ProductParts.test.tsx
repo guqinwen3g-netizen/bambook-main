@@ -4,6 +4,8 @@ import {createRoot,type Root} from 'react-dom/client';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {MARKET_PAGES} from './MarketPages';
 import {Nav} from '../../nav';
+import {bindBusinessClock} from '../../runtime/businessClock';
+import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../../services/interfaceLanguage';
 import {createMistState,type MistContext} from '../../../../../server/src/shared/mistWorkspace';
 import {createMarketState,applyMarketCommand} from '../../../../../server/src/shared/mistMarket';
 const bridge=vi.hoisted(()=>({current:null as any}));
@@ -71,4 +73,39 @@ it('cuts out only the primary product image, lets supplementary images be promot
   expect(bridge.current.uploadFile).toHaveBeenCalledTimes(2);
   expect(bridge.current.run).toHaveBeenCalledWith(expect.objectContaining({type:'market.attachment.set',payload:{kind:'product',id:p.id,fileIds:['photo-a','photo-b','spec','new-a','new-b']}}));
  }finally{vi.unstubAllGlobals();URL.createObjectURL=originalCreate;URL.revokeObjectURL=originalRevoke;}
+});
+
+it('W29: allows future-scheduled paused suppliers in ProductSources and renders leadDays in en-US without raw Chinese', async () => {
+  try {
+    bindBusinessClock({ mode: 'fixed', at: '2026-10-14T04:00:00.000Z', timezone: 'Asia/Shanghai' });
+    const st = bridge.current.state;
+    st.market.suppliers.push(
+      { id: 'sup-active', code: 'S-1', name: 'Active Mill', type: '面料工厂', capabilities: '织造', country: 'CN', address: '', capacity: 0, capacityUnit: '', leadDays: 14, status: 'active', contacts: [], certificates: [], ratings: [], fileIds: [], note: '', createdAt: '2026-10-10T00:00:00Z', updatedAt: '2026-10-10T00:00:00Z' },
+      { id: 'sup-future-paused', code: 'S-2', name: 'Future Paused Mill', type: '面料工厂', capabilities: '织造', country: 'CN', address: '', capacity: 0, capacityUnit: '', leadDays: 10, status: 'paused', statusFrom: '2026-10-20', contacts: [], certificates: [], ratings: [], fileIds: [], note: '', createdAt: '2026-10-10T00:00:00Z', updatedAt: '2026-10-10T00:00:00Z' },
+      { id: 'sup-blocked-now', code: 'S-3', name: 'Blocked Mill', type: '面料工厂', capabilities: '织造', country: 'CN', address: '', capacity: 0, capacityUnit: '', leadDays: 10, status: 'blocked', statusFrom: '2026-10-14', contacts: [], certificates: [], ratings: [], fileIds: [], note: '', createdAt: '2026-10-10T00:00:00Z', updatedAt: '2026-10-10T00:00:00Z' },
+    );
+    const p = product('FAB-01');
+    p.sources = [{ supplierId: 'sup-active', supplierCode: 'M-1', price: '18.5', currency: 'EUR', moq: '300', leadDays: 14 }];
+
+    await mount('products', p.id, undefined, 'full');
+    const sourceSec = host.querySelector('[aria-label="供应来源"]') as HTMLElement;
+    await act(async () => [...sourceSec.querySelectorAll('button')].find(b => b.textContent?.trim() === '添加')!.click());
+    const select = document.body.querySelector('[role="dialog"] select') as HTMLSelectElement;
+    const optionValues = [...select.options].map(o => o.value);
+    expect(optionValues).toContain('sup-future-paused');
+    expect(optionValues).not.toContain('sup-blocked-now');
+    await click('取消');
+
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    const termsText = host.querySelector('[aria-label="Supply Sources"]')?.textContent || host.textContent || '';
+    expect(termsText).toContain('14 days');
+    expect(termsText).not.toContain('14 天');
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+    bindBusinessClock(undefined);
+  }
 });

@@ -1314,3 +1314,18 @@ describe('lineAmountMinor BigInt 真源统一（采购/验收/结算零 1 分漂
     expect(st.amount).toBe(7.04);
   });
 });
+
+describe('Wave 29 Track 2 (P1-2): 应付模块公历日期严格校验', () => {
+  it('拒绝 2026-02-31 / 2026-09-31 / 2026-99-99 / 2026-10-00，放行闰日 2024-02-29', () => {
+    const { state, po1 } = demo();
+    const invalidDays = ['2026-02-31', '2026-09-31', '2026-99-99', '2026-10-00'];
+    for (const bad of invalidDays) {
+      expect(err(() => run(state, bill(po1.supplierId, [{ purchaseId: po1.id, amount: 100 }], { invoiceNo: `BAD-I-${bad}`, invoiceDate: bad })))).toContain('格式无效');
+      expect(err(() => run(state, bill(po1.supplierId, [{ purchaseId: po1.id, amount: 100 }], { invoiceNo: `BAD-D-${bad}`, due: bad })))).toContain('格式无效');
+      expect(err(() => run(state, { type: 'payable.plan.register', payload: { purchaseId: po1.id, amount: 100, trigger: '节点', basis: '合同', due: bad } }))).toContain('格式无效');
+    }
+    // 闰日 2024-02-29 合法放行
+    const ok = run(state, bill(po1.supplierId, [{ purchaseId: po1.id, amount: 100 }], { invoiceNo: 'LEAP-OK', invoiceDate: '2024-02-29', due: '2024-03-31' }));
+    expect(ok.state.payables!.bills.find(b => b.id === ok.result.id)?.invoiceDate).toBe('2024-02-29');
+  });
+});

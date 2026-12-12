@@ -2,7 +2,8 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getByRole } from '@testing-library/dom';
+import { getByRole, queryByRole } from '@testing-library/dom';
+import { PageNavigationGuardContext, usePageNavigationController } from '../../../../components/mist/pageNavigation';
 import { applyMistCommand, createMistState, type MistCommand } from '../../../../server/src/shared/mistWorkspace';
 import { CalendarPage, calendarFormError, calendarWeek } from './CalendarPage';
 import { Nav, type Route } from '../nav';
@@ -171,4 +172,71 @@ it('marks today and aligns day numbers with mist-num in month view',async()=>{
   expect(todayBtn!.getAttribute('aria-current')).toBe('date');
   expect(todayBtn!.querySelector('b')?.classList.contains('mist-num')).toBe(true);
   expect(todayBtn!.querySelector('b')?.textContent).toBe(String(Number(today().slice(8))));
+});
+
+it('W29: prevents double-submit with sync ref lock and guards dirty calendar editor with useUnsavedGuard', async () => {
+  let attemptNav: ((fn: () => void) => void) | undefined;
+  function GuardedView() {
+    const controller = usePageNavigationController();
+    attemptNav = controller.attempt;
+    return (
+      <PageNavigationGuardContext.Provider value={controller.register}>
+        {view()}
+      </PageNavigationGuardContext.Provider>
+    );
+  }
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => root!.render(<GuardedView />));
+
+  // 1. 干净态取消直接关闭，零误弹
+  await click('新建日程');
+  expect(document.querySelector('[data-calendar-editor]')).not.toBeNull();
+  await click('取消');
+  expect(document.querySelector('[data-calendar-editor]')).toBeNull();
+  expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+
+  // 2. 改后还原回空值同样零误弹
+  await click('新建日程');
+  await fill('日程名称', '临时草稿');
+  await fill('日程名称', '');
+  await click('取消');
+  expect(document.querySelector('[data-calendar-editor]')).toBeNull();
+  expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+
+  // 3. 脏态拦截取消、站内导航、beforeunload；失败 restore 后仍拦截
+  await click('新建日程');
+  await fill('日程名称', '供应商核价会议');
+  const unloadEvt = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(unloadEvt);
+  expect(unloadEvt.defaultPrevented).toBe(true);
+
+  const navDone = vi.fn();
+  await act(async () => attemptNav?.(navDone));
+  expect(navDone).not.toHaveBeenCalled();
+  await act(async () => getByRole(getByRole(document.body, 'dialog', { name: '离开此页面？' }), 'button', { name: '继续编辑' }).click());
+
+  bridge.current.run.mockRejectedValueOnce(new Error('暂时无法保存日程'));
+  await click('保存日程');
+  expect(document.body.textContent).toContain('暂时无法保存日程');
+  await click('取消');
+  await act(async () => getByRole(getByRole(document.body, 'dialog', { name: '离开此页面？' }), 'button', { name: '继续编辑' }).click());
+  expect(document.querySelector('[data-calendar-editor]')).not.toBeNull();
+
+  // 4. 同 tick 双击保存仅触发一次 run（sync ref 防重锁），成功后自动 release 关闭
+  let finishSave!: (res: any) => void;
+  bridge.current.run.mockImplementationOnce(() => new Promise(resolve => { finishSave = resolve; }));
+  const formEl = document.querySelector<HTMLFormElement>('[data-calendar-editor] form')!;
+  await act(async () => {
+    formEl.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    formEl.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  });
+  expect(bridge.current.run).toHaveBeenCalledTimes(2); // 1 failed + 1 in-flight (not 2 in-flight!)
+  await act(async () => {
+    finishSave({ requestId: 'req-ok', revision: 1, result: { id: 'cal-new' } });
+    await new Promise(r => setTimeout(r, 0));
+  });
+  expect(document.querySelector('[data-calendar-editor]')).toBeNull();
+  expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
 });

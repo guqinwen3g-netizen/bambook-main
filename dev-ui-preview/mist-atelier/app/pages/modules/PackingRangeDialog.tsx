@@ -3,9 +3,11 @@ import { Banner, Button, Checkbox, Dialog, Field, FormGrid, Select, TextInput } 
 import type { FulfillmentStock } from '../../../../../server/src/shared/mistFulfillment';
 import type { GarmentBreakdown } from '../../../../../server/src/shared/mistOrderBreakdown';
 import type { PackingSku } from '../../../../../server/src/shared/mistPackingBreakdown';
+import { stableJson } from '../../../../../server/src/shared/stableJson';
 import { uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { CARTON_DIM_PRESETS } from '../../runtime/tradeOptions';
 import { FabricRollsInput } from './FabricRollsInput';
+import { useUnsavedGuard } from './useUnsavedGuard';
 
 export type PackingRow = { lineId: string; productionId?: string; carton: string; quantity: number; netWeight: number; grossWeight: number; volume: number; note: string; assortment?: PackingSku[]; fabricColor?: string };
 type Source = { value: string; label: string; lineId: string; productionId?: string; plannedQuantity?: number; garmentSpec?: GarmentBreakdown; fabricColors?: string[] };
@@ -106,16 +108,57 @@ export function parseRollPacking(raw: string, source: Pick<Source, 'lineId' | 'p
 }
 export const rollsText = (stock: FulfillmentStock) => (stock.rolls || []).map(r => [r.roll, r.quantity, ...(r.weightKg ? [r.weightKg, r.weightKg] : [])].join(' ')).join('\n');
 
+const packingDraftSnapshot = (state: {
+  source: string;
+  replace: boolean;
+  range: { from: string; to: string; quantity: string; netWeight: string; grossWeight: string; volume: string };
+  rolls: string;
+  dims: { l: string; w: string; h: string };
+  fabricColor: string;
+  useAssortment: boolean;
+  assortGrid: Record<string, number>;
+  includeTailCarton: boolean;
+}) => stableJson({
+  ...state,
+  assortGrid: Object.entries(state.assortGrid).filter(([, v]) => v > 0).sort(([a], [b]) => a.localeCompare(b)),
+});
+
 export function PackingRangeDialog({ fabric, sources, lots, unit, onClose, onApply }: { fabric: boolean; sources: Source[]; lots: Array<{ stock: FulfillmentStock; lineId: string; label: string }>; unit: (lineId: string) => string; onClose: () => void; onApply: (rows: PackingRow[], replace: boolean) => void }) {
   useInterfaceLanguage();
-  const [source, setSource] = React.useState(sources[0]?.value || ''), [replace, setReplace] = React.useState(true), [error, setError] = React.useState('');
-  const [range, setRange] = React.useState({ from: '1', to: '', quantity: '', netWeight: '', grossWeight: '', volume: '' }), [rolls, setRolls] = React.useState('');
-  const [dims, setDims] = React.useState({ l: '', w: '', h: '' });
-  const [fabricColor, setFabricColor] = React.useState('');
+  const initialSource = sources[0]?.value || '';
+  const initialPicked = sources.find(s => s.value === initialSource);
+  const initialFabricColor = initialPicked?.fabricColors?.length === 1 ? initialPicked.fabricColors[0] : '';
+  const initialRange = { from: '1', to: '', quantity: '', netWeight: '', grossWeight: '', volume: '' };
+  const initialDims = { l: '', w: '', h: '' };
+  const [source, setSource] = React.useState(initialSource), [replace, setReplace] = React.useState(true), [error, setError] = React.useState('');
+  const [range, setRange] = React.useState(initialRange), [rolls, setRolls] = React.useState('');
+  const [dims, setDims] = React.useState(initialDims);
+  const [fabricColor, setFabricColor] = React.useState(initialFabricColor);
   const [useAssortment, setUseAssortment] = React.useState(false);
   const [assortGrid, setAssortGrid] = React.useState<Record<string, number>>({});
   const [includeTailCarton, setIncludeTailCarton] = React.useState(false);
   const picked = sources.find(s => s.value === source), lotOptions = lots.filter(l => l.lineId === picked?.lineId && l.stock.rolls?.length);
+
+  const initialSnapshotRef = React.useRef(
+    packingDraftSnapshot({
+      source: initialSource,
+      replace: true,
+      range: initialRange,
+      rolls: '',
+      dims: initialDims,
+      fabricColor: initialFabricColor,
+      useAssortment: false,
+      assortGrid: {},
+      includeTailCarton: false,
+    }),
+  );
+  const currentSnapshot = React.useMemo(
+    () => packingDraftSnapshot({ source, replace, range, rolls, dims, fabricColor, useAssortment, assortGrid, includeTailCarton }),
+    [source, replace, range, rolls, dims, fabricColor, useAssortment, assortGrid, includeTailCarton],
+  );
+  const dirty = currentSnapshot !== initialSnapshotRef.current;
+  const unsaved = useUnsavedGuard({ dirty });
+  const requestClose = () => unsaved.guard(onClose);
 
   React.useEffect(() => {
     setAssortGrid({});
@@ -156,25 +199,32 @@ export function PackingRangeDialog({ fabric, sources, lots, unit, onClose, onApp
           ...(useAssortment && assortmentList.length ? { assortment: assortmentList } : {}),
           ...(tailActive && suggested ? { tailQuantity: suggested.remainder } : {}),
         }, target);
-      onApply(rows, replace);
+      unsaved.release();
+      try {
+        onApply(rows, replace);
+      } catch (applyErr) {
+        unsaved.restore();
+        throw applyErr;
+      }
     } catch (e) { setError(e instanceof Error ? e.message : '请核对录入'); }
   };
   const rangePreview = !fabric ? previewCartonRange(range.from, range.to) : { count: 0 };
   const count = rangePreview.count;
   const previewError = rangePreview.error || (tailActive && count + 1 > 2000 ? '一次最多 2000 箱' : undefined);
   const set = (key: keyof typeof range) => (e: React.ChangeEvent<HTMLInputElement>) => setRange(v => ({ ...v, [key]: e.target.value }));
-  return <Dialog open title={uiText(fabric ? '按码单装箱' : '按箱号段装箱')} width={720} onClose={onClose}
-    footer={<>{!fabric && previewError ? <span className="mist-note mist-tone-bad">{uiText(previewError)}</span> : !fabric && count > 0 && Number(range.quantity) > 0 && <span className="mist-note">{tailActive && suggested ? ui`${count} 箱 + 1 尾箱 · 合计 ${r4(count * Number(range.quantity) + suggested.remainder)} ${picked ? uiText(unit(picked.lineId)) : ''}` : ui`${count} 箱 · 合计 ${r4(count * Number(range.quantity))} ${picked ? uiText(unit(picked.lineId)) : ''}`}</span>}<span className="mist-spacer" /><Button onClick={onClose}>{uiText('取消')}</Button><Button variant="primary" onClick={apply}>{uiText('生成装箱行')}</Button></>}>
+  return <>
+    <Dialog open title={uiText(fabric ? '按码单装箱' : '按箱号段装箱')} width={720} onClose={requestClose}
+      footer={<>{!fabric && previewError ? <span className="mist-note mist-tone-bad">{uiText(previewError)}</span> : !fabric && count > 0 && Number(range.quantity) > 0 && <span className="mist-note">{tailActive && suggested ? ui`${count} 箱 + 1 尾箱 · 合计 ${r4(count * Number(range.quantity) + suggested.remainder)} ${picked ? uiText(unit(picked.lineId)) : ''}` : ui`${count} 箱 · 合计 ${r4(count * Number(range.quantity))} ${picked ? uiText(unit(picked.lineId)) : ''}`}</span>}<span className="mist-spacer" /><Button onClick={requestClose}>{uiText('取消')}</Button><Button variant="primary" onClick={apply}>{uiText('生成装箱行')}</Button></>}>
     {error && <Banner tone="bad" title={uiText('未能生成')}>{uiText(error)}</Banner>}
     <FormGrid>
       <Field label={uiText('条目')} required full><Select aria-label={uiText('条目')} value={source} options={sources} onChange={e => setSource(e.target.value)} /></Field>
       {fabric ? <>
         {!!picked?.fabricColors?.length && (
           <Field label={uiText('本批统一颜色（可选）')} full>
-            <Select aria-label={uiText('本批统一颜色')} value={fabricColor} options={[{ value: '', label: '生成后逐件指定' }, ...picked.fabricColors.map(c => ({ value: c, label: c }))]} onChange={e => setFabricColor(e.target.value)} />
+            <Select aria-label={uiText('本批统一颜色')} value={fabricColor} options={[{ value: '', label: uiText('生成后逐件指定') }, ...picked.fabricColors.map(c => ({ value: c, label: c }))]} onChange={e => setFabricColor(e.target.value)} />
           </Field>
         )}
-        {lotOptions.length > 0 && <Field label={uiText('从库存码单带入')} full><Select aria-label={uiText('从库存码单带入')} value="" options={[{ value: '', label: '请选择' }, ...lotOptions.map(l => ({ value: l.stock.id, label: l.label }))]} onChange={e => { const lot = lotOptions.find(l => l.stock.id === e.target.value); if (lot) setRolls(rollsText(lot.stock)); }} /></Field>}
+        {lotOptions.length > 0 && <Field label={uiText('从库存码单带入')} full><Select aria-label={uiText('从库存码单带入')} value="" options={[{ value: '', label: uiText('请选择') }, ...lotOptions.map(l => ({ value: l.stock.id, label: l.label }))]} onChange={e => { const lot = lotOptions.find(l => l.stock.id === e.target.value); if (lot) setRolls(rollsText(lot.stock)); }} /></Field>}
         <Field label={uiText('码单（逐卷明细）')} required full><FabricRollsInput ariaLabel="码单" variant="packing" value={rolls} onChange={setRolls} /></Field>
       </> : <>
         <Field label={uiText('开始箱号')} required><TextInput aria-label={uiText('开始箱号')} value={range.from} onChange={set('from')} /></Field>
@@ -281,5 +331,7 @@ export function PackingRangeDialog({ fabric, sources, lots, unit, onClose, onApp
       </>}
     </FormGrid>
     <div style={{ marginTop: 12 }}><Checkbox label={uiText('替换当前装箱行')} checked={replace} onChange={setReplace} /></div>
-  </Dialog>;
+  </Dialog>
+  {unsaved.dialog}
+  </>;
 }

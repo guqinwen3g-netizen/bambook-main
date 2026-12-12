@@ -524,7 +524,7 @@ export function InventoryPage() {
     </div></Card></div>}
     {!sourceMode && <div className="mist-domains" role="tablist" aria-label={uiText("库存业务板块")} {...domainTabs.listProps}>
       {(['fabric', 'garment'] as const).map(value => { const m = metrics(value); return <CardButton key={value} role="tab" aria-selected={domain === value} className="mist-domain" {...domainTabs.tabProps(value)} onClick={() => changeDomain(value)}>
-        <span className="mist-domain-h"><Tile icon={value === 'fabric' ? Layers : Shirt} tone={domain === value ? 'accent' : undefined} /><b>{DOMAIN_LABEL[value]}</b><span className="mist-spacer" /><span className="mist-note">{m.count}{uiText(" 个批次 · 按单位分开")}</span></span>
+        <span className="mist-domain-h"><Tile icon={value === 'fabric' ? Layers : Shirt} tone={domain === value ? 'accent' : undefined} /><b>{uiText(DOMAIN_LABEL[value])}</b><span className="mist-spacer" /><span className="mist-note">{m.count}{uiText(" 个批次 · 按单位分开")}</span></span>
         <span className="mist-domain-nums">
           <span><small>{uiText("可用")}</small><UnitLines totals={m.available} /></span>
           <span><small>{uiText("隔离待处置")}</small><UnitLines totals={m.isolated} tone={m.isolated.length ? 'warn' : undefined} /></span>

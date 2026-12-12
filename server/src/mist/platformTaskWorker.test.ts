@@ -1566,3 +1566,50 @@ it('handles real 48MP smartphone JPEG task attachments end-to-end and never misc
   expect(recovered.state).toBe('queued');
   expect(recovered.executionIssue).toBeUndefined();
 });
+
+it('shares a single getForAgent snapshot across a parallel read batch and persists all readSources in one batch call', async () => {
+  let turn = 0;
+  let orderA = '';
+  let orderB = '';
+  let customerA = '';
+  const complete = vi.fn(async () => {
+    turn++;
+    if (turn === 1) {
+      return JSON.stringify({
+        calls: [
+          { name: 'bambook_query', arguments: { type: 'order', limit: 3 } },
+          { name: 'bambook_get', arguments: { type: 'order', id: orderA } },
+          { name: 'bambook_get', arguments: { type: 'order', id: orderB } },
+          { name: 'bambook_get', arguments: { type: 'customer', id: customerA } },
+          { name: 'bambook_related', arguments: { type: 'order', id: orderA } },
+          { name: 'bambook_commands', arguments: { prefix: 'order.' } },
+        ],
+      });
+    }
+    return tool('bambook_task', { action: 'finish', outcome: 'succeeded', result: '已基于单次共享快照完成 6 条并行读取并汇总核对。' });
+  });
+  const f = await fixture(complete, { mode: 'read' });
+  orderA = f.workspace.state.orders[0].id;
+  orderB = f.workspace.state.orders[1].id;
+  customerA = f.workspace.state.customers[0].id;
+
+  const getForAgentSpy = vi.spyOn(f.repository, 'getForAgent');
+  const batchReadSpy = vi.spyOn(f.repository, 'recordAgentTaskReadsBatch');
+  const singleReadSpy = vi.spyOn(f.repository, 'recordAgentTaskRead');
+
+  f.worker.start(3_600_000);
+  const task = await f.create('platform');
+  await f.drain();
+
+  expect(complete).toHaveBeenCalledTimes(2);
+  expect(await f.current(task.id)).toMatchObject({ state: 'succeeded', result: '已基于单次共享快照完成 6 条并行读取并汇总核对。' });
+  // 5 workspace-reading calls + 1 stateless command catalog call in one parallel batch -> strictly 1 getForAgent snapshot & 1 batched source write!
+  expect(getForAgentSpy).toHaveBeenCalledTimes(1);
+  expect(batchReadSpy).toHaveBeenCalledTimes(1);
+  expect(singleReadSpy).not.toHaveBeenCalled();
+
+  const persisted = (await taskRecord(f.local.database, f.workspace.id, task.id)).value;
+  expect(persisted.sources.some(s => s.path === 'orders' && s.id === orderA && !!s.fullReadHash)).toBe(true);
+  expect(persisted.sources.some(s => s.path === 'orders' && s.id === orderB && !!s.fullReadHash)).toBe(true);
+  expect(persisted.sources.some(s => s.path === 'customers' && s.id === customerA && !!s.fullReadHash)).toBe(true);
+});

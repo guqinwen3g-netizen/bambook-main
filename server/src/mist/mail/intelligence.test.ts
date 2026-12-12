@@ -8,7 +8,8 @@ import { parseEmailAnalysis } from '../../shared/mistEmailReview';
 import { MistRepository, type MistContract } from '../repository';
 import { MistPrivateFiles } from '../files';
 import { createMistLocalRuntime } from '../local';
-import { analyzeEmail, emailAnalysisHash } from './intelligence';
+import { analyzeEmail, emailAnalysisHash, MAIL_ANALYSIS_SYSTEM } from './intelligence';
+import { runMistAssistant } from '../assistant';
 import { agentCommandSensitivity } from '../agentMcp';
 import { agentGet } from '../agentRead';
 
@@ -123,4 +124,54 @@ it('checks the recipient current mail permissions before creating a handoff task
   vi.spyOn(f.repo as any, 'reviewSubject').mockResolvedValue({ ...f.actor, permissions: ['orders:read'], authorizationLoaded: true });
   await expect(f.run('email.submitExtraction', { id: m.id, link: m.links[0] })).rejects.toMatchObject({ code: 'PRECONDITION', message: expect.stringContaining('缺少邮件办理权限') });
   expect((await f.repo.get(f.actor, f.ws.id)).state.tasks.length).toBe(count);
+});
+
+it('uses direct scoped completion with jsonMode=true, clean MAIL_ANALYSIS_SYSTEM without chat SYSTEM, zero full-workspace scan, and does not contend with active chat slot', async () => {
+  const f = await fixture();
+
+  // Reject invalid locale cleanly
+  await expect(analyzeEmail(f.repo, f.actor, f.ws.id, f.m.id, { consent: true, locale: 'fr' }, undefined, f.deps))
+    .rejects.toMatchObject({ code: 'INVALID_INPUT', status: 400 });
+
+  // Trap unrelated collections to prove zero 16-table scan during mail analysis
+  const origGetForAssistant = f.repo.getForAssistant.bind(f.repo);
+  let scannedUnrelated = false;
+  vi.spyOn(f.repo, 'getForAssistant').mockImplementationOnce(async (actor, wid) => {
+    const ctx = await origGetForAssistant(actor, wid);
+    const trappedState = new Proxy(ctx.workspace.state, {
+      get(target, prop, receiver) {
+        if (['orders', 'invoices', 'devs', 'productions', 'payables'].includes(String(prop))) {
+          scannedUnrelated = true;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    return { ...ctx, workspace: { ...ctx.workspace, state: trappedState } };
+  });
+
+  // Occupy the same user's interactive XiaoZhu chat 1-concurrency slot while running analyzeEmail concurrently
+  let releaseChat!: () => void;
+  let markChatStarted!: () => void;
+  const chatInFlightSignal = new Promise<void>(r => { markChatStarted = r; });
+  const chatComplete = vi.fn(() => {
+    markChatStarted();
+    return new Promise<string>(resolve => { releaseChat = () => resolve('聊天回答完成'); });
+  });
+  const chatPromise = runMistAssistant(
+    { workspace: f.ws, actor: f.actor, body: { message: '查看当前概览' } },
+    { ...f.deps, complete: chatComplete },
+  );
+  await chatInFlightSignal;
+
+  // Mail analysis by the SAME user succeeds concurrently without 429 MIST_ASSISTANT_BUSY
+  await f.analyze();
+  expect(scannedUnrelated).toBe(false);
+  const sent = f.complete.mock.calls[0][0];
+  expect(sent.jsonMode).toBe(true);
+  expect(sent.systemPrompt.startsWith(MAIL_ANALYSIS_SYSTEM)).toBe(true);
+  expect(sent.systemPrompt).not.toContain('你是 Bambook 的业务助手');
+  expect(sent.systemPrompt).not.toContain('用要点分条呈现');
+
+  releaseChat();
+  expect((await chatPromise).text).toBe('聊天回答完成');
 });

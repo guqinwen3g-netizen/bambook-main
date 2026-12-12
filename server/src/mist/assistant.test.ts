@@ -8,6 +8,7 @@ import {
   extractGuideSteps,
   getMistAssistantStatus,
   runMistAssistant,
+  runMistScopedCompletion,
   type MistAssistantDependencies,
 } from './assistant';
 import { createMistRouter } from './route';
@@ -642,5 +643,56 @@ describe('Wave 16: sources() hot-path optimization and SSE keep-alive heartbeat'
       resetLlmProviderCircuitBreakers();
       vi.useRealTimers();
     }
+  });
+});
+
+describe('runMistScopedCompletion direct lane', () => {
+  it('isolates scoped completions from the interactive chat slot while enforcing per-user concurrency and access gates', async () => {
+    const f = fixture();
+    const releases: Array<() => void> = [];
+    const blockingComplete = vi.fn(() => new Promise<string>(resolve => {
+      releases.push(() => resolve('{"ok":true}'));
+    }));
+    const deps = { ...f.deps, complete: blockingComplete };
+
+    // 1 interactive chat + 2 scoped completions by the SAME user can all be in-flight simultaneously
+    const chat = runMistAssistant({ workspace: f.workspace, actor: f.actor, body: { message: '互动问答' } }, deps);
+    await vi.waitFor(() => expect(blockingComplete).toHaveBeenCalledTimes(1));
+
+    const scoped1 = runMistScopedCompletion(
+      { workspace: f.workspace, actor: f.actor, systemPrompt: 'SYS', messages: [{ role: 'user', content: 'A' }], jsonMode: true },
+      deps,
+    );
+    const scoped2 = runMistScopedCompletion(
+      { workspace: f.workspace, actor: f.actor, systemPrompt: 'SYS', messages: [{ role: 'user', content: 'B' }], jsonMode: true },
+      deps,
+    );
+    await vi.waitFor(() => expect(blockingComplete).toHaveBeenCalledTimes(3));
+    expect(blockingComplete.mock.calls[1][0].jsonMode).toBe(true);
+
+    // 3rd concurrent scoped completion for the SAME user hits the scoped per-user cap (429)
+    await expect(
+      runMistScopedCompletion(
+        { workspace: f.workspace, actor: f.actor, systemPrompt: 'SYS', messages: [{ role: 'user', content: 'C' }] },
+        deps,
+      ),
+    ).rejects.toMatchObject({ code: 'MIST_ASSISTANT_BUSY', status: 429 });
+
+    for (const done of releases) done();
+    const [chatRes, s1Res, s2Res] = await Promise.all([chat, scoped1, scoped2]);
+    expect(chatRes.text).toBe('{"ok":true}');
+    expect(s1Res).toMatchObject({ text: '{"ok":true}', mode: 'read_only', revision: 7, modelConfigured: true, truncated: false });
+    expect(s2Res.text).toBe('{"ok":true}');
+
+    // Access / permission / config gates still enforced
+    await expect(
+      runMistScopedCompletion({ workspace: f.workspace, actor: { ...f.actor, userId: 'other' }, systemPrompt: 'SYS', messages: [{ role: 'user', content: 'x' }] }, f.deps),
+    ).rejects.toMatchObject({ status: 403 });
+    await expect(
+      runMistScopedCompletion({ workspace: f.workspace, actor: { ...f.actor, permissions: ['orders:read'] }, systemPrompt: 'SYS', messages: [{ role: 'user', content: 'x' }] }, f.deps),
+    ).rejects.toMatchObject({ status: 403 });
+    await expect(
+      runMistScopedCompletion({ workspace: f.workspace, actor: f.actor, systemPrompt: 'SYS', messages: [{ role: 'user', content: 'x' }] }, { ...f.deps, providers: () => [] }),
+    ).rejects.toMatchObject({ code: 'MIST_ASSISTANT_NOT_CONFIGURED', status: 503 });
   });
 });

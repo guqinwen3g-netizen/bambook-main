@@ -4,7 +4,9 @@ import {uiText} from '../../../../../services/interfaceLanguage';
 import type {FulfillmentSample} from '../../../../../server/src/shared/mistFulfillment';
 import type {MistState} from '../../../../../server/src/shared/mistWorkspace';
 import {manualSampleProductId,type ManualSampleLinkEdit,type ManualSampleLinks} from '../../../../../server/src/shared/mistManualSample';
+import {supplierBusinessDay,supplierStatusOn} from '../../../../../server/src/shared/mistSupplierStatus';
 import {activeCustomers} from '../../runtime/activeCustomers';
+import {businessNow} from '../../runtime/businessClock';
 import {useNav} from '../../nav';
 import {useMistSession} from '../../runtime/auth';
 import type {ModuleField,ModuleValues} from './ModuleWorkbench';
@@ -14,7 +16,7 @@ const productKey=(category:string)=>(categories.find(([label])=>label===category
 const blank={value:'',label:'未关联'};
 const normalized=(name:string)=>name.trim().normalize('NFKC').replace(/\s+/g,' ').toLocaleLowerCase();
 
-export function manualLinkFields(state:MistState|null,canCustomer:boolean,canSupplier:boolean,sample?:FulfillmentSample):ModuleField[]{
+export function manualLinkFields(state:MistState|null,canCustomer:boolean,canSupplier:boolean,sample?:FulfillmentSample,day:string=supplierBusinessDay(businessNow())):ModuleField[]{
   const links=sample?.manualLinks,when=sample?[]:[{key:'source',values:['manual']}],fields:ModuleField[]=[];
   if(!sample){
     const archives=state?.fulfillment.samples.filter(s=>s.category==='面料'&&s.source.kind==='manual'&&!s.manualLinks?.archiveId)??[];
@@ -29,7 +31,7 @@ export function manualLinkFields(state:MistState|null,canCustomer:boolean,canSup
       options:[blank,...products.map(p=>({value:p.id,label:p.sku+' · '+p.name}))]});
   }
   if(canCustomer)fields.push({key:'customerId',label:'关联客户',type:'select',when,options:[blank,...activeCustomers(state,links?.customerId).map(c=>({value:c.id,label:c.name}))]});
-  if(canSupplier)fields.push({key:'supplierId',label:'关联供应商',type:'select',when,options:[blank,...(state?.market?.suppliers??[]).filter(s=>s.status==='active'||s.id===links?.supplierId).map(s=>({value:s.id,label:s.name}))]});
+  if(canSupplier)fields.push({key:'supplierId',label:'关联供应商',type:'select',when,options:[blank,...(state?.market?.suppliers??[]).filter(s=>supplierStatusOn(s,day)==='active'||s.id===links?.supplierId).map(s=>({value:s.id,label:s.name}))]});
   return fields;
 }
 

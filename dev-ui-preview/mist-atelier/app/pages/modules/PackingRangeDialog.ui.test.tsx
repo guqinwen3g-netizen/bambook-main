@@ -2,8 +2,9 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { getByLabelText, getByRole } from '@testing-library/dom';
+import { getByLabelText, getByRole, queryByRole } from '@testing-library/dom';
 import { MistRoot, ToastProvider } from '../../../../../components/mist';
+import { PageNavigationGuardContext, usePageNavigationController } from '../../../../../components/mist/pageNavigation';
 import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { PackingRangeDialog, type PackingRow } from './PackingRangeDialog';
 
@@ -182,6 +183,133 @@ it('W28: renders auto-calculated carton preset without mixed Chinese remainder i
     const chipExact = dlg.querySelector<HTMLButtonElement>('.mist-preset-chip')!;
     expect(chipExact.textContent).toContain('Auto-calculated to 40');
     expect(chipExact.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
+});
+
+it('W29: guards PackingRangeDialog with useUnsavedGuard (clean single-color fabric, revert assortment, dirty block, failure restore, success release) and translates fabric selects in en-US', async () => {
+  let attemptNav: ((fn: () => void) => void) | undefined;
+  function GuardHost({ children }: { children: React.ReactNode }) {
+    const controller = usePageNavigationController();
+    attemptNav = controller.attempt;
+    return (
+      <PageNavigationGuardContext.Provider value={controller.register}>
+        <MistRoot>
+          <ToastProvider>{children}</ToastProvider>
+        </MistRoot>
+      </PageNavigationGuardContext.Provider>
+    );
+  }
+
+  // 1. 单色面料挂载自动选色仍属于干净态，点取消零误弹
+  const onCloseSingle = vi.fn();
+  await act(async () => root.render(
+    <GuardHost>
+      <PackingRangeDialog
+        fabric
+        sources={[{ value: 'fab-1', label: 'Wool Twill', lineId: 'fab-1', fabricColors: ['Navy'] }]}
+        lots={[]}
+        unit={() => '米'}
+        onClose={onCloseSingle}
+        onApply={vi.fn()}
+      />
+    </GuardHost>,
+  ));
+  await act(async () => getByRole(document.body, 'button', { name: '取消' }).click());
+  expect(onCloseSingle).toHaveBeenCalledTimes(1);
+  expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+
+  // 2. 成衣弹窗：分色分码填后再清空复原零误弹；脏态拦截取消/Escape/切页；onApply 抛错 restore 后仍拦截；成功 release
+  const onCloseGarment = vi.fn();
+  const onApplyGarment = vi.fn();
+  await act(async () => root.render(
+    <GuardHost>
+      <PackingRangeDialog
+        key="garment-guard"
+        fabric={false}
+        sources={[{
+          value: 'line-1',
+          label: 'Coat',
+          lineId: 'line-1',
+          plannedQuantity: 100,
+          garmentSpec: { sizes: ['M'], rows: [{ color: 'Black', quantities: { M: 100 } }] } as any,
+        }]}
+        lots={[]}
+        unit={() => '件'}
+        onClose={onCloseGarment}
+        onApply={onApplyGarment}
+      />
+    </GuardHost>,
+  ));
+  let dlg = getByRole(document.body, 'dialog', { name: '按箱号段装箱' });
+  await act(async () => getByLabelText(dlg, '为生成的每一箱自动填入相同配比').click());
+  setValue(getByLabelText(dlg, '每箱 Black · M') as HTMLInputElement, '10');
+  setValue(getByLabelText(dlg, '每箱 Black · M') as HTMLInputElement, '');
+  await act(async () => getByLabelText(dlg, '为生成的每一箱自动填入相同配比').click());
+  await act(async () => getByRole(dlg, 'button', { name: '取消' }).click());
+  expect(onCloseGarment).toHaveBeenCalledTimes(1);
+  expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+
+  // 脏态拦截
+  onCloseGarment.mockClear();
+  setValue(getByLabelText(dlg, '结束箱号') as HTMLInputElement, '2');
+  setValue(getByLabelText(dlg, '每箱数量') as HTMLInputElement, '10');
+  setValue(getByLabelText(dlg, '每箱净重') as HTMLInputElement, '5');
+  setValue(getByLabelText(dlg, '每箱毛重') as HTMLInputElement, '6');
+
+  const navDone = vi.fn();
+  await act(async () => attemptNav?.(navDone));
+  expect(navDone).not.toHaveBeenCalled();
+  await act(async () => getByRole(getByRole(document.body, 'dialog', { name: '离开此页面？' }), 'button', { name: '继续编辑' }).click());
+
+  await act(async () => getByRole(dlg, 'button', { name: '取消' }).click());
+  expect(onCloseGarment).not.toHaveBeenCalled();
+  await act(async () => getByRole(getByRole(document.body, 'dialog', { name: '离开此页面？' }), 'button', { name: '继续编辑' }).click());
+
+  // onApply 失败 restore() 后 Escape 仍触发守卫
+  onApplyGarment.mockImplementationOnce(() => { throw new Error('写入装箱失败'); });
+  await act(async () => getByRole(dlg, 'button', { name: '生成装箱行' }).click());
+  expect(dlg.textContent).toContain('写入装箱失败');
+  await act(async () => {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  });
+  await act(async () => getByRole(getByRole(document.body, 'dialog', { name: '离开此页面？' }), 'button', { name: '继续编辑' }).click());
+
+  // 提交成功 release()
+  await act(async () => getByRole(dlg, 'button', { name: '生成装箱行' }).click());
+  expect(onApplyGarment).toHaveBeenCalledTimes(2);
+  await act(async () => getByRole(dlg, 'button', { name: '取消' }).click());
+  expect(onCloseGarment).toHaveBeenCalledTimes(1);
+
+  // 3. P1-6c: en-US 下「生成后逐件指定」与「请选择」零中文混杂
+  try {
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    await act(async () => root.render(
+      <GuardHost>
+        <PackingRangeDialog
+          key="fabric-en"
+          fabric
+          sources={[{ value: 'fab-en', label: 'Wool Twill', lineId: 'fab-en', fabricColors: ['Navy', 'Charcoal'] }]}
+          lots={[{ lineId: 'fab-en', label: 'LOT-01', stock: { id: 'stk-1', rolls: [{ roll: 'R1', quantity: 50, weightKg: 15 }] } as any }]}
+          unit={() => '米'}
+          onClose={vi.fn()}
+          onApply={vi.fn()}
+        />
+      </GuardHost>,
+    ));
+    dlg = getByRole(document.body, 'dialog');
+    const selects = [...dlg.querySelectorAll<HTMLSelectElement>('select')];
+    // selects: [0]=条目, [1]=本批统一颜色, [2]=从库存码单带入
+    expect(selects).toHaveLength(3);
+    expect(selects[1].options[0].textContent).toBe('Assign individually after generating');
+    expect(selects[2].options[0].textContent).toBe('Please select');
+    expect(dlg.textContent).not.toContain('生成后逐件指定');
+    expect(dlg.textContent).not.toContain('请选择');
   } finally {
     act(() => { setInterfaceLanguage('zh-CN'); });
     localStorage.removeItem('bambook.device.locale');

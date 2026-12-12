@@ -5,7 +5,7 @@
  */
 import { MistCommandError, isCreditApplicationActive, mistInvoiceBankChargeMinor, mistInvoiceWriteoffMinor, mistMoneyMinor } from './mistWorkspacePure';
 import type { MistContext, MistInvoice, MistState } from './mistWorkspace';
-import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
+import { isCalendarDay, mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 import { mistImportDate, mistImportEach, text, type MistImportRow } from './mistImport';
 import { createPayablesState, nextPayableCode, type SupplierBill } from './mistPayables';
 
@@ -78,6 +78,8 @@ export function applyOpeningCommand(state: MistState, command: OpeningCommand, c
       const same = state.invoices.find(i => i.code.toLowerCase() === reference.toLowerCase());
       if (same) throw new Error(same.voidedAt ? `发票号 ${reference} 已存在（作废的登记保留原号留痕，重登请加后缀，如 ${reference}-R）` : `发票号 ${reference} 已存在`);
       const issuedAt = mistImportDate(text(row, 'issuedAt'), '开票日期'), due = mistImportDate(text(row, 'due'), '到期日');
+      if (!isCalendarDay(issuedAt)) throw new Error('开票日期须为 YYYY-MM-DD');
+      if (!isCalendarDay(due)) throw new Error('到期日须为 YYYY-MM-DD');
       if (issuedAt > today) throw new Error('开票日期不能晚于今天（期初只登记已开出的发票）');
       if (due < issuedAt) throw new Error('到期日不能早于开票日期');
       const currency = text(row, 'currency').toUpperCase();
@@ -125,6 +127,8 @@ export function applyOpeningCommand(state: MistState, command: OpeningCommand, c
       if (invoiceNo.length > 80) throw new Error('供应商发票号过长');
       if (bills.some(b => b.state === 'open' && b.supplierId === supplier.id && b.invoiceNo.trim().toLowerCase() === invoiceNo.toLowerCase())) throw new Error(`该供应商的发票号 ${invoiceNo} 已登记过`);
       const invoiceDate = mistImportDate(text(row, 'invoiceDate'), '发票日期'), due = mistImportDate(text(row, 'due'), '到期日');
+      if (!isCalendarDay(invoiceDate)) throw new Error('发票日期须为 YYYY-MM-DD');
+      if (!isCalendarDay(due)) throw new Error('到期日须为 YYYY-MM-DD');
       if (invoiceDate > today) throw new Error('发票日期不能晚于今天（期初只登记已收到的发票）');
       if (due < invoiceDate) throw new Error('到期日不能早于发票日期');
       const currency = text(row, 'currency').toUpperCase();

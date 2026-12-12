@@ -14,7 +14,7 @@
  * - 撤回：未到账的申报可撤回（写原因），发票与报关单释放，可重新申报。
  * 不代替电子税务局申报，只登记已发生的事实与金额勾稽。
  */
-import { nextSerialCode, nextYearCode } from './mistBusinessClock';
+import { isCalendarDay, nextSerialCode, nextYearCode } from './mistBusinessClock';
 import { MIST_FINANCE_SCOPES } from './mistFinancePermissions';
 import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 import type { FulfillmentCustoms, FulfillmentShipment } from './mistFulfillment';
@@ -77,7 +77,7 @@ const text = (value: unknown, label: string, required = true, max = 2000) => {
   if (typeof value !== 'string' || value.length > max) fail(label + '格式无效');
   const v = value.trim(); if (required && !v) fail(label + '未填写'); return v;
 };
-const day = (value: unknown, label: string) => { const v = text(value, label); if (!/^\d{4}-\d{2}-\d{2}$/.test(v) || Number.isNaN(Date.parse(v + 'T00:00:00Z'))) fail(label + '格式无效'); return v; };
+const day = (value: unknown, label: string) => { const v = text(value, label); if (!isCalendarDay(v)) fail(label + '格式无效'); return v; };
 const minor = (value: unknown, label: string) => {
   if (typeof value !== 'number' || !Number.isFinite(value)) fail(label + '必须是数字');
   let m = 0; try { m = mistMoneyMinor(value); } catch { fail(label + '最多两位小数'); }
@@ -137,6 +137,23 @@ export function isZeroRebateCustoms(root: Pick<Root, 'exportRebate'>, customs: P
 }
 export const liveRebateClaims = (root: Pick<Root, 'exportRebate'>) => readRebate(root).claims.filter(c => c.state !== 'withdrawn');
 export const rebateClaimForCustoms = (root: Pick<Root, 'exportRebate'>, customsId: string) => liveRebateClaims(root).find(c => c.customsId === customsId);
+/** 报关改单/退关前核查该报关单或同票出运单关联的有效出口退税申报单（排除已撤回）；已申报/核准/收款须阻断，草稿允许并触发财务复核待办。 */
+export function customsAmendRebateImpact(
+  root: Pick<Root, 'exportRebate'>,
+  customsId: string,
+  shipmentId?: string,
+): { blocking: RebateClaim[]; drafts: RebateClaim[] } {
+  const blocking: RebateClaim[] = [];
+  const drafts: RebateClaim[] = [];
+  for (const claim of readRebate(root).claims) {
+    if (claim.customsId !== customsId && (!shipmentId || claim.shipmentId !== shipmentId)) continue;
+    const status = (claim as { state?: string; status?: string }).state ?? (claim as { status?: string }).status;
+    if (status === 'withdrawn') continue;
+    if (status === 'draft') drafts.push(claim);
+    else blocking.push(claim);
+  }
+  return { blocking, drafts };
+}
 export const rebateBillTaxableMinor = (bill: Pick<SupplierBill, 'amount' | 'taxAmount'>) => mistMoneyMinor(bill.amount) - mistMoneyMinor(bill.taxAmount);
 const shipmentOrderIds = (root: Pick<MistState, 'fulfillment'>, shipmentId: string) => [...new Set((root.fulfillment?.shipments.find(s => s.id === shipmentId)?.lines || []).map(l => l.orderId))];
 

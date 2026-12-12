@@ -15,6 +15,7 @@ import { connectionEnglish } from '../../services/locales/en-US-connections';
 import { mailReceivingEnglish } from '../../services/locales/en-US-mail-receiving';
 import { sampleCustodyEnglish } from '../../services/locales/en-US-sample-custody';
 import { reviewedEnglish } from '../../services/locales/en-US-reviewed';
+import { RISK_STATE_LABEL, RISK_ACTION_LABEL } from '../../server/src/shared/mistRisk';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root, host: HTMLDivElement;
@@ -1132,11 +1133,62 @@ describe('Wave 27 i18n zero-mix closure', () => {
           ui`${'USD'}：登记 ${'7.3000'} ${'2026-12'}（${uiText('中国人民银行中间价')}），中行现汇买入价 ${'7.1200'}（${'2026-12-31'} 发布），登记值${uiText('偏高')} ${'2.53'}%`,
           'USD: recorded 7.3000 2026-12 (PBOC central parity), BOC spot buying 7.1200 (published 2026-12-31), recorded rate higher by 2.53%',
         ],
+        // Wave 29 Track 5 (R2/R3) & Track 3 runtime checks
+        [uiText('粒'), 'pcs'],
+        [uiText('双'), 'prs'],
+        [uiText('打'), 'dz'],
+        [uiText('卷'), 'rolls'],
+        [uiText('匹'), 'bolts'],
+        [uiText('对'), 'prs'],
+        [uiText('正在读取'), 'Loading'],
+        [uiText('已接手'), 'Acknowledged'],
+        [uiText('新发现'), 'New'],
+        [uiText('已升级'), 'Escalated'],
+        [uiText('先制定处置方案'), 'Draft a mitigation plan first'],
+        [uiText('审批申请尚未答复'), 'Approval request still pending'],
+        [uiText('未制定方案'), 'No plan set'],
+        [uiText('豁免'), 'Waiver'],
+        [uiText('其他受控授权'), 'Other controlled authorization'],
+        [ui`${uiText('信用')}预警`, 'Credit alert'],
+        [ui`${2} 家`, '2 factories'],
+        [ui`${'Shared Inbox'}：${'Inbox, Sent'}未能同步`, 'Shared Inbox: Inbox, Sent failed to sync'],
+        [ui`${'Shared Inbox'}：${'Inbox, Sent'}未能同步，显示的是上次同步结果`, 'Shared Inbox: Inbox, Sent failed to sync, showing the result from last sync'],
+        [ui`${'Shared Inbox'}：${'Connection timed out'}`, 'Shared Inbox: Connection timed out'],
+        [ui`${uiText('收件箱')}同步失败`, 'Inbox sync failed'],
+        [uiText('作废此条'), 'Void'],
+        [uiText('作废'), 'Cancelled'],
+        [uiText('主纤维高档'), 'Primary-fiber tier'],
+        [uiText('混纺档'), 'Blend tier'],
+        [uiText('高档'), 'Higher tier'],
+        [ui`${14} 天`, '14 days'],
+        [uiText('生成后逐件指定'), 'Assign individually after generating'],
+        [uiText('未关联季节'), 'No Season Associated'],
+        [uiText('试用期'), 'Probation'],
+        [uiText('解除劳动关系'), 'Termination'],
+        [uiText('入职 / 返聘'), 'Onboarding / Rehire'],
+        [ui`已办理${uiText('调岗')}，部门已调整并退出原小组`, 'Transfer recorded; department updated and removed from previous teams'],
+        [ui`已办理${uiText('转正')}`, 'Confirmation recorded'],
+        // Wave 29 Track 2 runtime checks
+        [uiText('生成季节复盘需要报表管理与订单查看权限'), 'Generating a season review requires report management and order read permissions'],
+        [uiText('该报关单已有已收退税的出口退税申报，请先由财务冲回到账并撤回退税申报后再办理改单'), 'This customs declaration has an export tax rebate with received funds. Finance must reverse the receipt and withdraw the rebate claim before amending'],
+        [uiText('该报关单已有已申报的出口退税单，请先由财务撤回退税申报后再办理改单'), 'This customs declaration has a filed export tax rebate claim. Finance must withdraw the rebate claim before amending'],
+        [uiText('该报关单存在未撤回的出口退税申报，请先由财务撤回或冲正后再办理退关'), 'This customs declaration has an active export tax rebate claim. Finance must withdraw or reverse it before cancelling customs clearance'],
+        [uiText('开票日期须为 YYYY-MM-DD'), 'Invoice date must be in YYYY-MM-DD format'],
+        [uiText('报关单 CD-2612-001 已改单，请财务复核出口退税草稿 REB-2612-001'), 'Customs declaration CD-2612-001 was amended; Finance should review draft export tax rebate REB-2612-001'],
+        // Wave 29 Track 1 runtime checks
+        [uiText('只能将本人或可管理范围内的成员设为客户负责人'), 'Only yourself or members within your scope can be assigned as customer owner'],
+        [uiText('当前已有进行中的 AI 整理或审阅请求，请稍后重试'), 'An AI summary or review request is already in progress. Please try again shortly'],
       ];
       for (const [actual, expected] of templateSamples) {
         expect(actual).toBe(expected);
         expect(HAS_ZH.test(actual), actual).toBe(false);
         expect(HAS_FULLWIDTH.test(actual), actual).toBe(false);
+      }
+      for (const label of [...Object.values(RISK_STATE_LABEL), ...Object.values(RISK_ACTION_LABEL)]) {
+        const translated = uiText(label);
+        expect(translated, label).not.toBe(label);
+        expect(HAS_ZH.test(translated), `${label} -> ${translated}`).toBe(false);
+        expect(HAS_FULLWIDTH.test(translated), `${label} -> ${translated}`).toBe(false);
       }
 
       writeDevice('locale', 'zh-CN');

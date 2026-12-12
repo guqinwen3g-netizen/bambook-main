@@ -92,7 +92,7 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
   const [picked, setPicked] = React.useState<string | null>(route.id || null), [drawer, setDrawer] = React.useState(!!route.id);
   const [dialog, setDialog] = useRouteDraft<ModuleEditorSpec | null>(null);
   const full = useListDetailRoute();
-  React.useEffect(() => { if (route.id) setPicked(route.id); }, [route.id]);
+  React.useEffect(() => { if (route.id) { setPicked(route.id); setDrawer(true); } }, [route.id]);
   const day = marketBusinessDate(businessNow());
   const all = state?.market.suppliers || [];
   const statusNow = (s: MarketSupplier) => supplierStatusOn(s, day);
