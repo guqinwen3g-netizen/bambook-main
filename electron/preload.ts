@@ -43,11 +43,6 @@ contextBridge.exposeInMainWorld('bambookWindow', {
     },
 });
 
-contextBridge.exposeInMainWorld('bambookInvoice', {
-    savePdf: (html: string, filename: string) =>
-        ipcRenderer.invoke('invoice:save-pdf', { html, filename }) as Promise<{ path: string }>,
-});
-
 // D2 主动提醒引擎 — 桌面原生推送桥。渲染进程在窗口不可见且收到
 // warning/critical 预警时调用 showNative；点击 OS 通知后主进程回发
 // notification:open-link，渲染端订阅后执行路由跳转。
@@ -250,10 +245,6 @@ export type BambookWindowBridge = {
     close: () => Promise<void>;
     isFullScreen: () => Promise<boolean>;
     onFullScreenChange: (cb: (fs: boolean) => void) => () => void;
-};
-
-export type BambookInvoiceBridge = {
-    savePdf: (html: string, filename: string) => Promise<{ path: string }>;
 };
 
 export type BambookNotificationBridge = {

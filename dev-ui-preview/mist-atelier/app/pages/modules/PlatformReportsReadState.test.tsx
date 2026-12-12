@@ -7,6 +7,7 @@ import {MistRoot} from '../../../../../components/mist';
 import {createMistState} from '../../../../../server/src/shared/mistWorkspace';
 import {Nav} from '../../nav';
 import {PlatformReportsPage} from './PlatformReports';
+import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../../services/interfaceLanguage';
 
 const seam=vi.hoisted(()=>({state:null as any,loading:false,error:'',refresh:vi.fn(),exportCsv:vi.fn(),go:vi.fn(),deniedViews:new Set<string>()}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>({...seam,workspace:{id:'read-state'}})}));
@@ -79,4 +80,34 @@ it('clears progress filter from empty state button and restores orders table',as
  await act(async()=>getByRole(host,'button',{name:'清除筛选'}).click());
  expect(select.value).toBe('');
  expect(host.textContent).toContain('SO-PRODUCTION-COMPLETE');
+});
+
+it('W25: refreshes memoized report views cleanly when switching interface language between zh-CN and en-US', async () => {
+  seam.error = '';
+  seam.state = createMistState({ id: () => '', now: '2026-11-18T04:00:00Z', actorName: '财务' }, 'empty');
+  seam.state.orders = [{ id: 'ord-lang', code: 'SO-LANG-1', customerId: 'c-lang', customer: 'Nordic Buyer', type: 'garment', qty: 10, amount: 1000, currency: 'USD', createdAt: '2026-11-18T04:00:00Z', due: '2026-12-12', progress: 50, state: '生产中', tone: 'neutral', governance: { status: 'approved' } }];
+  seam.state.fulfillment.purchases = [{ id: 'po-lang', code: 'PO-LANG', orderId: 'ord-lang', state: 'approved', quantity: 10, price: 50, currency: 'CNY' }];
+  try {
+    setInterfaceLanguage('zh-CN');
+    render('margin');
+    expect(host.textContent).toContain('报表中心');
+    expect(host.textContent).toContain('含异币种采购');
+    expect(host.textContent).toContain('CNY 500.00');
+
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    expect(host.textContent).not.toContain('报表中心');
+    expect(host.textContent).toContain('CNY 500.00');
+
+    await act(async () => {
+      setInterfaceLanguage('zh-CN');
+    });
+    expect(host.textContent).toContain('报表中心');
+    expect(host.textContent).toContain('含异币种采购');
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
 });

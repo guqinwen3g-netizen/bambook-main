@@ -16,6 +16,7 @@ vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store}));
 vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:'biz',displayName:'经办人'},sessionKey:'s',hasPermission:(p:string)=>!session.denied.has(p),canAccessView:()=>true}); return { useMistSession, useOptionalMistSession: useMistSession }; });
 vi.mock('../../../../../services/apiService',()=>({apiService:{}}));
 import {InventoryPage} from './InventoryPage';
+import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../../services/interfaceLanguage';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
 let host:HTMLElement,root:Root;const go=vi.fn();
 function render(id?:string){act(()=>root.render(<MistRoot><ToastProvider><Nav.Provider value={{route:{view:'inventory',id},go,theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><InventoryPage/></Nav.Provider></ToastProvider></MistRoot>));}
@@ -359,11 +360,13 @@ it('exposes Wave 11 inventory AI guide anchors, single primary action, and dange
  expect(host.querySelector<HTMLButtonElement>('[data-ai-guide="inventory.issue"]')?.getAttribute('data-variant')).toBe('primary');
  expect(host.querySelector('[data-ai-guide="inventory.transfer"]')).toBeTruthy();
  expect(host.querySelector('[data-ai-guide="inventory.count"]')).toBeTruthy();
- // Return scrap uses danger variant instead of primary
- store.state!.platform.claims.push({id:'cl-scrap',code:'CL-SCRAP',state:'Open',dispositions:[{id:'disp-s',kind:'Scrap'}]} as any);
- store.state!.platform.claimGoods.push({id:'cg-scrap',claimId:'cl-scrap',dispositionId:'disp-s',destination:'Scrap'} as any);
- store.state!.fulfillment.stock.push(stock('w11-scrap',{sourceKind:'claimReturn',purchaseId:undefined,receiptId:undefined,available:0,onHand:3,locked:3,goodsId:'cg-scrap',claimId:'cl-scrap',returnReceiptId:'rt-s'}));
- store.state!.fulfillment.receivedRecords.push({id:'rr-s',stockId:'w11-scrap',goodsId:'cg-scrap',receivedAt:'2026-11-17',fileIds:[],quantity:3,unit:'个',source:{shipmentId:'sh'}} as any);
+ // Return scrap uses danger variant instead of primary (immutable state snapshot)
+ const next=structuredClone(store.state!);
+ next.platform.claims.push({id:'cl-scrap',code:'CL-SCRAP',state:'Open',dispositions:[{id:'disp-s',kind:'Scrap'}]} as any);
+ next.platform.claimGoods.push({id:'cg-scrap',claimId:'cl-scrap',dispositionId:'disp-s',destination:'Scrap'} as any);
+ next.fulfillment.stock.push(stock('w11-scrap',{sourceKind:'claimReturn',purchaseId:undefined,receiptId:undefined,available:0,onHand:3,locked:3,goodsId:'cg-scrap',claimId:'cl-scrap',returnReceiptId:'rt-s'}));
+ next.fulfillment.receivedRecords.push({id:'rr-s',stockId:'w11-scrap',goodsId:'cg-scrap',receivedAt:'2026-11-17',fileIds:[],quantity:3,unit:'个',source:{shipmentId:'sh'}} as any);
+ store.state=next;
  render('w11-scrap');
  expect(getByRole(host,'button',{name:'登记本批报废',exact:true}).getAttribute('data-variant')).toBe('danger');
 });
@@ -411,4 +414,44 @@ it('dynamically excludes the selected source position warehouse so split B-wareh
       note: '分批调回原仓汇总发货',
     },
   });
+});
+
+it('W25: pre-indexes qcTasks/movements/transfers for search, metrics and pipeline counts and refreshes on language switch', async () => {
+  const s = store.state!;
+  s.fulfillment.stock.push(
+    stock('iqc-lot', { name: '待检纽扣', available: 0, locked: 50 }),
+    stock('avail-lot', { name: '现货拉链', available: 80, quantity: 100 }),
+  );
+  s.fulfillment.qcTasks.push({ id: 'qc-1', kind: 'incoming', incoming: { stockId: 'iqc-lot' } } as any);
+  s.fulfillment.stockMovements.push(
+    movement('iss-1', 'avail-lot', 'issue', 20),
+    movement('ret-1', 'avail-lot', 'return', 5, { issueId: 'iss-1' }),
+  );
+  s.fulfillment.stockTransfers = [{ id: 'trf-1', code: 'TRF-1', stockId: 'avail-lot', fromLocation: 'A-1', toWarehouseId: 'wh', toLocation: 'B-1', quantity: 12, carrier: '顺丰', note: '调拨', state: 'inTransit', sentAt: '2026-10-12T00:00:00Z', sentBy: '仓管' }];
+  try {
+    setInterfaceLanguage('zh-CN');
+    render();
+    expect(host.textContent).toContain('库存与仓储');
+    expect(host.textContent).toContain('待检');
+    expect(host.textContent).toContain('已出库 15 个');
+    expect(host.textContent).toContain('在途 12 个');
+    const search = getByRole(host, 'textbox', { name: /搜索名称/ }) as HTMLInputElement;
+    typeInto(search, '现货拉链');
+    expect(getByRole(host, 'table', { name: '库存批次列表' }).textContent).toContain('现货拉链');
+    expect(getByRole(host, 'table', { name: '库存批次列表' }).textContent).not.toContain('待检纽扣');
+
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    expect(host.textContent).not.toContain('库存与仓储');
+
+    await act(async () => {
+      setInterfaceLanguage('zh-CN');
+    });
+    expect(host.textContent).toContain('库存与仓储');
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
 });

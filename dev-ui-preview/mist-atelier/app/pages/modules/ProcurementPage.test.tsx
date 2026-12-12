@@ -15,6 +15,7 @@ const session=vi.hoisted(()=>({id:'buyer',denied:new Set<string>(),deniedViews:n
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store}));
 vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:session.id,displayName:'经办人'},sessionKey:'s',hasPermission:(p:string)=>!session.denied.has(p),canAccessView:(v:string)=>!session.deniedViews.has(v)}); return { useMistSession, useOptionalMistSession: useMistSession }; });
 import {ProcurementPage,factoryDueFor,isDomesticSupplier} from './ProcurementPage';
+import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../../services/interfaceLanguage';
 import {BatchPurchaseEditor} from './BatchPurchaseEditor';
 import { SIGNED, signPads } from '../../runtime/signTestUtils';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
@@ -866,7 +867,13 @@ it('links approved procurement directly to its production branch and post-delive
  expect(go).toHaveBeenCalledWith('production-board', undefined, { productionId: 'br-1', orderLineId: 'l' });
 
  // When fully delivered, jumps directly to shipping plans with customerId + orderLineId + productionId
- s.fulfillment.purchases[0].received = 100;
+ store.state = {
+   ...s,
+   fulfillment: {
+     ...s.fulfillment,
+     purchases: s.fulfillment.purchases.map((p, idx) => (idx === 0 ? { ...p, received: 100 } : p)),
+   },
+ };
  render('po-proc');
  await click(getAllByRole(host, 'button', { name: '排入出运计划' })[0]);
  expect(go).toHaveBeenCalledWith('shipments', undefined, { section: 'plans', customerId: 'cust-1', orderLineId: 'l', productionId: 'br-1' });
@@ -891,4 +898,40 @@ it('hides shipping action button for read-only QC viewers on completed domestic 
  expect(host.textContent).toContain('只读查看');
  expect(queryByRole(host, 'button', { name: '去安排发货' })).toBeNull();
  expect(queryByRole(host, 'button', { name: '排入出运计划' })).toBeNull();
+});
+
+it('W25: pre-indexes order/line labels and group counts for search and refreshes copy on language switch', async () => {
+  const s = createMistState({ id: () => crypto.randomUUID(), now: '2026-10-13T10:00:00Z', actorName: '经办人' }, 'empty');
+  s.orders.push({ id: 'o-idx', code: 'SO-IDX-88', type: 'garment', customerId: 'cust-1', customer: 'Cedar', currency: 'USD', amount: 100, governance: { status: 'approved', contract: { kind: 'external' } } } as any);
+  s.orderLines.push({ id: 'l-idx', orderId: 'o-idx', name: '双排扣大衣', style: 'ST-88', img: 'coat', qty: 100, unit: '件', price: 10, made: 0, qc: 0 });
+  s.fulfillment.purchases.push(
+    purchase('po-grp-1', { ...approved(), orderId: 'o-idx', lineId: 'l-idx', groupId: 'grp-1', groupCode: 'CG-GRP-1', description: '大衣主料', due: '2026-10-01' }),
+    purchase('po-grp-2', { ...approved(), orderId: 'o-idx', lineId: 'l-idx', groupId: 'grp-1', groupCode: 'CG-GRP-1', description: '大衣里布', received: 120, quantity: 100 }),
+  );
+  store.state = s;
+  try {
+    setInterfaceLanguage('zh-CN');
+    render(undefined, 'list');
+    expect(host.textContent).toContain('采购管理');
+    expect(host.textContent).toContain('SO-IDX-88 · ST-88');
+    expect(host.textContent).toContain('合单 CG-GRP-1 · 2 项');
+    expect(host.textContent).toContain('超收 20 个');
+    const search = getByRole(host, 'textbox', { name: /搜索单据号/ }) as HTMLInputElement;
+    typeInto(search, 'SO-IDX-88');
+    expect(getByRole(host, 'table', { name: '采购订单列表' }).textContent).toContain('大衣主料');
+
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    expect(host.textContent).not.toContain('采购管理');
+
+    await act(async () => {
+      setInterfaceLanguage('zh-CN');
+    });
+    expect(host.textContent).toContain('采购管理');
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
 });

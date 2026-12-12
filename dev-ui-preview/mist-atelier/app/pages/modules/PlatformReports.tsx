@@ -1,6 +1,5 @@
 import {isCalendarDay} from '../../../../../server/src/shared/mistBusinessClock';
-import { interfaceLocale } from '../../../../../services/interfaceLanguage';
-import { uiText, ui } from '../../../../../services/interfaceLanguage';
+import { interfaceLocale, isEnglishCatalogueLoaded, uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import {businessNow} from '../../runtime/businessClock';
 /** 报表中心：客户销售额、订单毛利、应收账龄、订单进度与逾期。销售额与账龄按币种分别统计、不折算；订单毛利可按所选口径（实际结汇 / 月末暂估 / 报价预计）折算人民币，并列不含 / 含出口退税。 */
 import React from 'react';
@@ -8,7 +7,7 @@ import { Clock, Download, Package, Printer, Receipt, RefreshCw, TrendingUp } fro
 import { Banner, Button, Card, CardHeader, DataTable, EmptyState, Field, MistPage, PageHeader, Pill, Select, StatCard, StatGrid, Tabs, TextInput, Toolbar, type Column } from '../../../../../components/mist';
 import { platformBusinessDate } from '../../../../../server/src/shared/mistPlatform';
 import type { MistState } from '../../../../../server/src/shared/mistWorkspace';
-import { isActiveMistInvoice, isRecognizedMistInvoice, mistMoneyMinor } from '../../../../../server/src/shared/mistWorkspacePure';
+import { isActiveMistInvoice, isRecognizedMistInvoice, lineAmountMinor, mistMoneyMinor } from '../../../../../server/src/shared/mistWorkspacePure';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
 import { rememberMistSource, useNav } from '../../nav';
@@ -40,7 +39,38 @@ export function salesBasisDay(state: MistState, o: MistState['orders'][number], 
   return state.invoices.filter(i => i.orderId === o.id && isRecognizedMistInvoice(i) && i.issuedAt).map(i => businessDay(i.issuedAt!)).sort()[0] || '';
 }
 export function buildCustomerSales(state: MistState, from = '', to = '', currency = '', basis: SalesBasis = 'order'): CustomerSalesRow[] {
-  const orders = state.orders.filter(o => o.governance?.contract?.kind !== 'internal' && (!o.governance || o.governance.status === 'approved')).filter(o => { const d = salesBasisDay(state, o, basis); return !!d && (!from || d >= from) && (!to || d <= to) && (!currency || o.currency === currency); });
+  const invoicesByOrderId = new Map<string, MistState['invoices']>();
+  for (const i of state.invoices) {
+    if (!isRecognizedMistInvoice(i) || !i.orderId) continue;
+    const list = invoicesByOrderId.get(i.orderId);
+    if (list) list.push(i);
+    else invoicesByOrderId.set(i.orderId, [i]);
+  }
+  const firstDepartureByOrderId = basis === 'shipment' ? new Map<string, string>() : undefined;
+  if (firstDepartureByOrderId) {
+    for (const s of state.fulfillment?.shipments || []) {
+      if (!s.departedAt || s.state === 'cancelled') continue;
+      const d = businessDay(s.departedAt);
+      for (const l of s.lines) {
+        const prev = firstDepartureByOrderId.get(l.orderId);
+        if (!prev || d < prev) firstDepartureByOrderId.set(l.orderId, d);
+      }
+    }
+  }
+  const basisDayOf = (o: MistState['orders'][number]): string => {
+    if (basis === 'order') return businessDay(o.createdAt);
+    if (basis === 'shipment') return firstDepartureByOrderId?.get(o.id) || '';
+    let first = '';
+    for (const i of invoicesByOrderId.get(o.id) || []) {
+      if (!i.issuedAt) continue;
+      const d = businessDay(i.issuedAt);
+      if (!first || d < first) first = d;
+    }
+    return first;
+  };
+  const orders = state.orders
+    .filter(o => o.governance?.contract?.kind !== 'internal' && (!o.governance || o.governance.status === 'approved'))
+    .filter(o => { const d = basisDayOf(o); return !!d && (!from || d >= from) && (!to || d <= to) && (!currency || o.currency === currency); });
   const allocByInvoice = new Map<string, number>();
   for (const a of state.allocations || []) {
     const key = a.invoiceId + '|' + a.currency;
@@ -50,7 +80,7 @@ export function buildCustomerSales(state: MistState, from = '', to = '', currenc
   for (const o of orders) {
     const key = (o.customerId || o.customer) + '|' + o.currency, row = map.get(key) ?? { customerId: o.customerId, customer: o.customer, currency: o.currency, orders: 0, amount: 0, invoiced: 0, received: 0, adjusted: 0, open: 0 };
     row.orders++; row.amount += minor(o.amount);
-    for (const i of state.invoices) if (i.orderId === o.id && isRecognizedMistInvoice(i) && i.currency === o.currency) {
+    for (const i of invoicesByOrderId.get(o.id) || []) if (i.currency === o.currency) {
       const invAmount = minor(i.amount), invOpen = minor(i.open), cash = allocByInvoice.get(i.id + '|' + i.currency) ?? 0;
       row.invoiced += invAmount;
       row.received += cash;
@@ -73,14 +103,35 @@ export type OrderMarginRow = { id: string; code: string; customer: string; curre
  * 未计出口退税、运费、报关、佣金、索赔扣款等，属于毛利以外的调整项。
  */
 export function buildOrderMargin(state: MistState, from = '', to = '', currency = ''): OrderMarginRow[] {
-  const purchases = state.fulfillment?.purchases ?? [], bills = (state.payables?.bills ?? []).filter(b => b.state !== 'void');
+  const purchases = state.fulfillment?.purchases ?? [], bills = state.payables?.bills ?? [];
+  const purchasesByOrderId = new Map<string, typeof purchases>();
+  for (const p of purchases) {
+    if (p.cancellation) continue;
+    const list = purchasesByOrderId.get(p.orderId);
+    if (list) list.push(p);
+    else purchasesByOrderId.set(p.orderId, [p]);
+  }
+  const billedByPurchaseId = new Map<string, Map<string, number>>();
+  for (const b of bills) {
+    if (b.state === 'void') continue;
+    for (const l of b.lines) {
+      if (!l.purchaseId) continue;
+      let byCurrency = billedByPurchaseId.get(l.purchaseId);
+      if (!byCurrency) { byCurrency = new Map(); billedByPurchaseId.set(l.purchaseId, byCurrency); }
+      byCurrency.set(b.currency, (byCurrency.get(b.currency) ?? 0) + minor(l.amount));
+    }
+  }
   return state.orders.filter(o => o.governance?.contract?.kind !== 'internal').filter(o => (!o.governance || o.governance.status === 'approved') && (!currency || o.currency === currency)).filter(o => { const d = businessDay(o.createdAt); return (!from || d >= from) && (!to || d <= to); }).map(o => {
-    const mine = purchases.filter(p => p.orderId === o.id && !p.cancellation), approved = mine.filter(p => p.state === 'approved');
+    const mine = purchasesByOrderId.get(o.id) ?? [], approved = mine.filter(p => p.state === 'approved');
     let cost = 0, billed = 0; const foreign = new Map<string, number>();
     for (const p of approved) {
-      const value = Math.max(0, Math.round(p.quantity * p.price * 100));
-      if (p.currency === o.currency) cost += value; else foreign.set(p.currency, (foreign.get(p.currency) ?? 0) + value);
-      for (const b of bills) if (b.currency === o.currency && p.currency === o.currency) for (const l of b.lines) if (l.purchaseId === p.id) billed += minor(l.amount);
+      const value = p.quantity > 0 && p.price > 0 ? lineAmountMinor(p.quantity, p.price) : 0;
+      if (p.currency === o.currency) {
+        cost += value;
+        billed += billedByPurchaseId.get(p.id)?.get(o.currency) ?? 0;
+      } else {
+        foreign.set(p.currency, (foreign.get(p.currency) ?? 0) + value);
+      }
     }
     const revenue = minor(o.amount), status: OrderMarginRow['status'] = foreign.size ? 'foreign' : approved.length ? 'ok' : 'nocost';
     const margin = status === 'ok' ? revenue - cost : null;
@@ -96,8 +147,15 @@ export type OrderMarginCnyRow = { id: string; code: string; customer: string; cu
  */
 export function buildOrderMarginCny(state: MistState, basis: FxBasis, month: string, asOf: string, from = '', to = '', currency = ''): OrderMarginCnyRow[] {
   const purchases = state.fulfillment?.purchases ?? [];
+  const purchasesByOrderId = new Map<string, typeof purchases>();
+  for (const p of purchases) {
+    if (p.cancellation) continue;
+    const list = purchasesByOrderId.get(p.orderId);
+    if (list) list.push(p);
+    else purchasesByOrderId.set(p.orderId, [p]);
+  }
   return state.orders.filter(o => o.governance?.contract?.kind !== 'internal').filter(o => (!o.governance || o.governance.status === 'approved') && (!currency || o.currency === currency)).filter(o => { const d = businessDay(o.createdAt); return (!from || d >= from) && (!to || d <= to); }).map(o => {
-    const mine = purchases.filter(p => p.orderId === o.id && !p.cancellation), approved = mine.filter(p => p.state === 'approved');
+    const mine = purchasesByOrderId.get(o.id) ?? [], approved = mine.filter(p => p.state === 'approved');
     const rates = new Map<string, FxResolved | undefined>(), rateOf = (c: string) => { if (!rates.has(c)) rates.set(c, fxRateFor(state, c, basis, { month, asOf, orderId: o.id })); return rates.get(c); };
     // 实际结汇口径：订单收入按结汇分配到账逐笔取实际汇率，其余按月末暂估（fxOrderActual）。
     const actual = basis === 'actual' && o.currency !== 'CNY' ? fxOrderActual(state, o, month, asOf) : undefined;
@@ -105,7 +163,13 @@ export function buildOrderMarginCny(state: MistState, basis: FxBasis, month: str
     const fx = rateOf(o.currency); let cost = 0;
     // 外币采购没有对应结汇：实际口径下按月末汇率暂估（与订单收入的实际汇率分开取）。
     const costRate = (c: string) => basis === 'actual' && c === o.currency && c !== 'CNY' ? (rates.has(c + '（采购）') ? rates.get(c + '（采购）') : (rates.set(c + '（采购）', fxRateFor(state, c, basis, { month, asOf })), rates.get(c + '（采购）'))) : rateOf(c);
-    for (const p of approved) { const r = costRate(p.currency); if (r) cost += Math.round(Math.max(0, Math.round(p.quantity * p.price * 100)) * r.rate); }
+    for (const p of approved) {
+      const r = costRate(p.currency);
+      if (r) {
+        const value = p.quantity > 0 && p.price > 0 ? lineAmountMinor(p.quantity, p.price) : 0;
+        cost += Math.round(value * r.rate);
+      }
+    }
     const missing = [...rates.entries()].filter(([, r]) => !r).map(([c]) => c), revenue = minor(o.amount);
     const status: OrderMarginCnyRow['status'] = missing.length ? 'norate' : approved.length ? 'ok' : 'nocost';
     const revenueCny = actual ? actual.cnyMinor : fx ? Math.round(revenue * fx.rate) : null, rebateBase = orderRebate(state, o.id), rebateUsed = orderRebateEffective(state, o.id), rebate = { ...rebateBase, used: rebateUsed }, rebateMinor = minor(rebateUsed);
@@ -141,9 +205,10 @@ export type OrderProgressRow = { id: string; code: string; customer: string; due
 /** 未完成订单（进度 < 100%）：已过交期为逾期，7 天内到期为临近。 */
 /** 已履行完毕（或已交付内部接收方）的订单状态；不再计入在途与交期逾期。 */
 export const ORDER_FINISHED_STATES = ['已出运', '履约完成', '已完成', '已取消', '已作废', '待收尾款', '内部交付完成', '已交接'];
+const ORDER_FINISHED_STATE_SET = new Set(ORDER_FINISHED_STATES);
 export function buildOrderProgress(state: MistState, asOf: string): OrderProgressRow[] {
   // 交期逾期看订单是否履行完毕，不看生产进度：生产 100% 但尚未出运的订单过了交期同样逾期。口径与首页“履行中订单”一致。
-  return state.orders.filter(o => o.governance?.status === 'approved' && !ORDER_FINISHED_STATES.includes(o.state)).map(o => {
+  return state.orders.filter(o => o.governance?.status === 'approved' && !ORDER_FINISHED_STATE_SET.has(o.state)).map(o => {
     const late = o.due ? days(o.due, asOf) : 0;
     const status: OrderProgressRow['status'] = !o.due ? 'nodue' : late > 0 ? 'overdue' : late >= -7 ? 'soon' : 'ontrack';
     return { id: o.id, code: o.code, customer: o.customer, due: o.due, progress: o.progress, state: o.state, tone: o.tone, status, lateDays: Math.max(0, late) };
@@ -153,6 +218,8 @@ export const PROGRESS_STATUS = { overdue: { label: '已逾期', tone: 'bad' }, s
 
 type ReportTab = 'sales' | 'margin' | 'actual' | 'aging' | 'orders' | 'cash';
 export function PlatformReportsPage() {
+  const locale = useInterfaceLanguage();
+  const englishReady = isEnglishCatalogueLoaded();
   const workspace = useMistWorkspace(), session = useMistSession(), { route, go } = useNav(), state = workspace.state;
   // 毛利涉及采购成本，只给报表管理者（业务主管、财务、老板）看；本机演示公司为单人使用。
   const canSeeMargin = session.hasPermission('reports:admin');
@@ -162,10 +229,25 @@ export function PlatformReportsPage() {
   const saved = route.sourcePosition?.view === 'reports' && route.sourcePosition.scope === scope ? route.sourcePosition : undefined;
   const [from, setFrom] = React.useState(saved?.from ?? ''), [to, setTo] = React.useState(saved?.to ?? ''), [currency, setCurrency] = React.useState(saved?.currency ?? ''), [progressFilter, setProgressFilter] = React.useState(saved?.progress ?? '');
   // 默认口径：有实际结汇用实际结汇，否则有月末汇率用月末暂估，都没有则原币。
-  const [viewChoice, setView] = React.useState<MarginView | null>(saved?.fxView ?? null), view: MarginView = viewChoice ?? ((state?.fxRecords || []).some(r => r.kind === 'settlement' && !r.reversed) ? 'actual' : (state?.fxPeriodRates || []).some(r => !r.voided) ? 'period' : 'none'), [fxMonth, setFxMonth] = React.useState(saved?.fxMonth ?? asOf.slice(0, 7));
+  const [viewChoice, setView] = React.useState<MarginView | null>(saved?.fxView ?? null), [fxMonth, setFxMonth] = React.useState(saved?.fxMonth ?? asOf.slice(0, 7));
+  const defaultView: MarginView = React.useMemo(
+    () => ((state?.fxRecords || []).some(r => r.kind === 'settlement' && !r.reversed) ? 'actual' : (state?.fxPeriodRates || []).some(r => !r.voided) ? 'period' : 'none'),
+    [state],
+  );
+  const view: MarginView = viewChoice ?? defaultView;
   const invalid = !!from && !!to && from > to;
-  const cashRows = state && !invalid && tab === 'cash' ? monthlyFinanceSummary(state, from, to) : [];
-  const currencies = [...new Set([...(state?.orders ?? []).map(o => o.currency), ...(state?.invoices ?? []).map(i => i.currency), ...cashRows.map(r => r.currency), currency])].filter(Boolean).sort();
+  const cashRows = React.useMemo(
+    () => (state && !invalid && tab === 'cash' ? monthlyFinanceSummary(state, from, to) : []),
+    [state, invalid, tab, from, to],
+  );
+  const baseCurrencies = React.useMemo(
+    () => [...new Set([...(state?.orders ?? []).map(o => o.currency), ...(state?.invoices ?? []).map(i => i.currency)])],
+    [state],
+  );
+  const currencies = React.useMemo(
+    () => [...new Set([...baseCurrencies, ...cashRows.map(r => r.currency), currency])].filter(Boolean).sort(),
+    [baseCurrencies, cashRows, currency],
+  );
   const [salesBasis, setSalesBasis] = React.useState<SalesBasis>(saved?.basis ?? 'order');
   const previousScope = React.useRef(scope);
   React.useEffect(() => {
@@ -178,20 +260,73 @@ export function PlatformReportsPage() {
     rememberMistSource(route,{view:'reports',scope,from,to,currency,basis:salesBasis,progress:progressFilter,fxView:viewChoice,fxMonth});
     go(...args);
   };
-  const sales = state && !invalid ? buildCustomerSales(state, from, to, currency, salesBasis) : [];
-  const cash = cashRows.filter(r => !currency || r.currency === currency);
-  const margin = state && !invalid && tab === 'margin' && view === 'none' ? buildOrderMargin(state, from, to, currency) : [];
-  const cny = state && !invalid && tab === 'margin' && view !== 'none' ? buildOrderMarginCny(state, view, fxMonth, asOf, from, to, currency) : [];
-  const unallocated = state && tab === 'margin' && view === 'actual' ? fxUnallocatedSettlements(state, asOf) : [];
-  const cnyOk = cny.filter(r => r.status === 'ok'), sum = (pick: (r: OrderMarginCnyRow) => number | null) => cnyOk.reduce((t, r) => t + minor(pick(r) ?? 0), 0) / 100;
-  const cnyTotals = { revenue: sum(r => r.revenueCny), ex: sum(r => r.marginEx), rebate: sum(r => r.rebate.used ?? r.rebate.approved), inc: sum(r => r.marginIn), estimated: cnyOk.filter(r => r.estimated).length };
+  const sales = React.useMemo(
+    () => (state && !invalid && tab === 'sales' ? buildCustomerSales(state, from, to, currency, salesBasis) : []),
+    [state, invalid, tab, from, to, currency, salesBasis],
+  );
+  const cash = React.useMemo(
+    () => cashRows.filter(r => !currency || r.currency === currency),
+    [cashRows, currency],
+  );
+  const margin = React.useMemo(
+    () => (state && !invalid && tab === 'margin' && view === 'none' ? buildOrderMargin(state, from, to, currency) : []),
+    [state, invalid, tab, view, from, to, currency, locale, englishReady],
+  );
+  const cny = React.useMemo(
+    () => (state && !invalid && tab === 'margin' && view !== 'none' ? buildOrderMarginCny(state, view, fxMonth, asOf, from, to, currency) : []),
+    [state, invalid, tab, view, fxMonth, asOf, from, to, currency, locale, englishReady],
+  );
+  const unallocated = React.useMemo(
+    () => (state && tab === 'margin' && view === 'actual' ? fxUnallocatedSettlements(state, asOf) : []),
+    [state, tab, view, asOf],
+  );
+  const { cnyOk, cnyTotals } = React.useMemo(() => {
+    const ok = cny.filter(r => r.status === 'ok');
+    const sum = (pick: (r: OrderMarginCnyRow) => number | null) => ok.reduce((t, r) => t + minor(pick(r) ?? 0), 0) / 100;
+    return {
+      cnyOk: ok,
+      cnyTotals: { revenue: sum(r => r.revenueCny), ex: sum(r => r.marginEx), rebate: sum(r => r.rebate.used ?? r.rebate.approved), inc: sum(r => r.marginIn), estimated: ok.filter(r => r.estimated).length },
+    };
+  }, [cny]);
   // 退税金额不可读（无 tax:read 或无 sensitive:tax_base）时，退税与含退税毛利都不显示，避免从毛利差额反推退税。
-  const rebateClaimsReceived = (state?.exportRebate?.claims || []).filter(c => (c.receipts || []).some(x => !x.reversed)).length;
+  const rebateClaimsReceived = React.useMemo(
+    () => (state?.exportRebate?.claims || []).filter(c => (c.receipts || []).some(x => !x.reversed)).length,
+    [state],
+  );
   const rebateView = state ? rebateAccess(state, workspace.workspace?.access?.hidden) : 'full', rebateShown = rebateView === 'full', rebateHidden = rebateView === 'full' ? '' : REBATE_ACCESS_TEXT[rebateView];
-  const marginTotals = [...new Set(margin.map(r => r.currency))].map(c => { const rows = margin.filter(r => r.currency === c && r.status === 'ok'), rev = rows.reduce((t, r) => t + minor(r.revenue), 0), m = rows.reduce((t, r) => t + minor(r.margin ?? 0), 0); return { currency: c, revenue: rev / 100, margin: m / 100, rate: rev ? m / rev : null, orders: rows.length }; });
-  const aging = state ? buildReceivableAging(state, asOf).filter(r => !currency || r.currency === currency) : [];
-  const progress = state ? buildOrderProgress(state, asOf) : [];
-  const shownProgress = progress.filter(r => !progressFilter || r.status === progressFilter);
+  const marginTotals = React.useMemo(
+    () => [...new Set(margin.map(r => r.currency))].map(c => { const rows = margin.filter(r => r.currency === c && r.status === 'ok'), rev = rows.reduce((t, r) => t + minor(r.revenue), 0), m = rows.reduce((t, r) => t + minor(r.margin ?? 0), 0); return { currency: c, revenue: rev / 100, margin: m / 100, rate: rev ? m / rev : null, orders: rows.length }; }),
+    [margin],
+  );
+  const agingAll = React.useMemo(
+    () => (state && tab === 'aging' ? buildReceivableAging(state, asOf) : []),
+    [state, tab, asOf],
+  );
+  const aging = React.useMemo(
+    () => agingAll.filter(r => !currency || r.currency === currency),
+    [agingAll, currency],
+  );
+  const overdueOrderCount = React.useMemo(() => {
+    if (!state) return 0;
+    let count = 0;
+    for (const o of state.orders) {
+      if (o.governance?.status === 'approved' && !ORDER_FINISHED_STATE_SET.has(o.state) && o.due && days(o.due, asOf) > 0) count++;
+    }
+    return count;
+  }, [state, asOf]);
+  const progress = React.useMemo(
+    () => (state && tab === 'orders' ? buildOrderProgress(state, asOf) : []),
+    [state, tab, asOf],
+  );
+  const progressCounts = React.useMemo(() => {
+    const counts: Record<OrderProgressRow['status'], number> = { overdue: 0, soon: 0, ontrack: 0, nodue: 0 };
+    for (const r of progress) counts[r.status]++;
+    return counts;
+  }, [progress]);
+  const shownProgress = React.useMemo(
+    () => progress.filter(r => !progressFilter || r.status === progressFilter),
+    [progress, progressFilter],
+  );
   // 多币种合计每个币种一行，避免大字号下金额从中间折断。
   const totals = (rows: Array<{ currency: string }>, pick: (r: any) => number): React.ReactNode => {
     const lines = [...new Set(rows.map(r => r.currency))].map(c => `${c} ${money(rows.filter(r => r.currency === c).reduce((s, r) => s + minor(pick(r)), 0) / 100)}`);
@@ -265,7 +400,7 @@ export function PlatformReportsPage() {
     <PageHeader title={uiText("报表中心")} actions={<><Button icon={Printer} onClick={() => window.print()}>{uiText("打印")}</Button>{tab !== 'actual' && <><Button icon={Download} disabled={cannotExport} onClick={() => exportCurrent('csv')}>{uiText("导出 CSV")}</Button><Button icon={Download} disabled={cannotExport} onClick={() => exportCurrent('xlsx')}>{uiText("导出 Excel")}</Button></>}</>} />
     {workspace.error && <FailureNotice title={"读取失败"} detail={workspace.error} />}
     {state && <ReportSchedules state={state} canAdmin={canSeeMargin} asOf={asOf} />}
-    <Tabs<ReportTab> value={tab} onChange={next => go('reports', undefined, { section: next })} options={[{ value: 'sales', label: '客户销售额' }, ...(canSeeMargin ? [{ value: 'margin' as const, label: '订单毛利' }, { value: 'actual' as const, label: '订单核算' }] : []), { value: 'aging', label: '应收账龄' }, ...(canSeeMargin ? [{ value: 'cash' as const, label: '资金月报' }] : []), { value: 'orders', label: '订单进度与逾期', count: progress.filter(r => r.status === 'overdue').length || undefined }]} />
+    <Tabs<ReportTab> value={tab} onChange={next => go('reports', undefined, { section: next })} options={[{ value: 'sales', label: '客户销售额' }, ...(canSeeMargin ? [{ value: 'margin' as const, label: '订单毛利' }, { value: 'actual' as const, label: '订单核算' }] : []), { value: 'aging', label: '应收账龄' }, ...(canSeeMargin ? [{ value: 'cash' as const, label: '资金月报' }] : []), { value: 'orders', label: '订单进度与逾期', count: overdueOrderCount || undefined }]} />
     <section className="mist-section" data-report-results>{tab === 'sales' ? <>
       <Toolbar><Field label={uiText("统计日期")}><Select aria-label={uiText("统计日期")} value={salesBasis} onChange={e => setSalesBasis(e.target.value as SalesBasis)} options={(Object.keys(SALES_BASIS_LABEL) as SalesBasis[]).map(k => ({ value: k, label: SALES_BASIS_LABEL[k] }))} /></Field><Field label={uiText("起日")}><TextInput type="date" value={from} onChange={e => setFrom(e.target.value)} /></Field><Field label={uiText("止日")}><TextInput type="date" value={to} onChange={e => setTo(e.target.value)} /></Field>{currencyFilter}</Toolbar>
       {invalid && <Banner tone="bad" title={uiText("起始日期不能晚于结束日期")} />}
@@ -317,7 +452,7 @@ export function PlatformReportsPage() {
       {(session.canAccessView(View.Invoices) || session.canAccessView(View.PaymentVouchers)) && <div className="mist-row">{session.canAccessView(View.Invoices) && <Button onClick={() => openSource('invoices')}>{uiText("查看发票")}</Button>}{session.canAccessView(View.PaymentVouchers) && <Button onClick={() => openSource('payment-vouchers')}>{uiText("查看到账与核销")}</Button>}</div>}
     </> : <>
       <Toolbar right={<span className="mist-note">{uiText("截至 ")}{asOf}{uiText(" · 只含尚未履行完毕的订单")}</span>}><Field label={uiText("交期状态")}><Select aria-label={uiText("交期状态")} value={progressFilter} onChange={e => setProgressFilter(e.target.value)} options={[{ value: '', label: '全部' }, ...Object.entries(PROGRESS_STATUS).map(([value, s]) => ({ value, label: s.label }))]} /></Field></Toolbar>
-      <StatGrid>{(Object.keys(PROGRESS_STATUS) as Array<keyof typeof PROGRESS_STATUS>).map(k => <StatCard key={k} icon={Package} label={uiText(PROGRESS_STATUS[k].label)} value={progress.filter(r => r.status === k).length} onClick={() => setProgressFilter(k)} />)}</StatGrid>
+      <StatGrid>{(Object.keys(PROGRESS_STATUS) as Array<keyof typeof PROGRESS_STATUS>).map(k => <StatCard key={k} icon={Package} label={uiText(PROGRESS_STATUS[k].label)} value={progressCounts[k]} onClick={() => setProgressFilter(k)} />)}</StatGrid>
       <section className="mist-section"><Card><DataTable ariaLabel={uiText("订单进度")} rows={shownProgress} rowKey={r => r.id} loading={workspace.loading} columns={progressColumns} empty={<EmptyState title={uiText("没有符合条件的未完成订单")} action={progressFilter ? <Button onClick={() => setProgressFilter('')}>{uiText("清除筛选")}</Button> : undefined} />} /></Card></section>
     </>}</section>
   </MistPage>;

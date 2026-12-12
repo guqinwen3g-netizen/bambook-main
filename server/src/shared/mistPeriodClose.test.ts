@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { applyMistCommand, createMistState, mistCommandPermission, type MistCommand, type MistContext, type MistState } from './mistWorkspace';
 import { monthLocked } from './mistPeriodClose';
-import type { SupplierBill } from './mistPayables';
+import { billRecognizedDate, payablesFxPositions, type SupplierBill } from './mistPayables';
 import type { VoucherLine } from './mistVoucherExport';
 
 const ctx = { id: (() => { let n = 0; return () => `pc-${++n}`; })(), now: '2026-11-05T02:00:00Z', actorId: 'fin', actorName: '林舒' } as MistContext;
@@ -377,5 +377,111 @@ describe('monthly voucher export', () => {
     f.run({ type: 'finance.period.close', payload: { month: '2026-10', note: '十月结账' } });
     expect(() => f.run({ type: 'platform.claim.recovery.settlement.reverse', payload: { id: 'rec-fac', settlementId: 's-fac', reason: '改已结账月工厂赔款' } })).toThrow('2026-10 已结账');
     expect(() => f.run({ type: 'payable.bill.void', payload: { id: 'bill-nodate', reason: '尝试作废缺票日已结账月票据' } })).toThrow('2026-10 已结账');
+  });
+
+  it('暂挂供应商票据跨月结账三账合一：11月登记暂挂→11月结账→12月关联入账12月不死锁，落入已结月仍严格拦截', async () => {
+    const { monthlyVouchers } = await import('./mistVoucherExport');
+    let seq = 0;
+    const at = (now: string, actorId = 'fin', actorName = '林舒'): MistContext => ({
+      id: () => `hb-${++seq}`, now, actorId, actorName,
+    });
+    let state = createMistState(at('2026-11-10T02:00:00Z'), 'demo');
+    state.payables!.bills = [];
+    const po = state.fulfillment.purchases[0]!;
+    po.currency = 'USD';
+    po.price = 10;
+    po.quantity = 100;
+    state.fulfillment.receipts = state.fulfillment.receipts.filter(r => r.purchaseId !== po.id);
+    state.fulfillment.receipts.push({
+      id: 'rc-hb-1', purchaseId: po.id, date: '2026-11-28', quantity: 100, rejected: 0,
+      destination: 'warehouse', location: '上海仓', evidence: '到货签收', fileIds: [], at: '2026-11-28T02:00:00Z', actor: '仓管',
+    });
+
+    const exec = (cmd: MistCommand, now: string, actorId = 'fin', actorName = '林舒') => {
+      const out = applyMistCommand(state, cmd, at(now, actorId, actorName));
+      state = out.state;
+      return out.result as { id: string };
+    };
+
+    // 1) 11 月登记两张暂挂票据（一张后续 12 月关联，一张 12 月作废）与一张普通已入账票据
+    const heldId = exec({
+      type: 'payable.bill.register',
+      payload: {
+        supplierId: po.supplierId, invoiceNo: 'USD-HELD-11', invoiceDate: '2026-11-10', currency: 'USD',
+        amount: 600, taxAmount: 0, lines: [{ purchaseId: po.id, amount: 600, awaitingSettlement: true }],
+        due: '2026-12-10', dueBasis: '月结',
+      },
+    }, '2026-11-10T02:00:00Z').id;
+    const voidableHeldId = exec({
+      type: 'payable.bill.register',
+      payload: {
+        supplierId: po.supplierId, invoiceNo: 'USD-HELD-VOID', invoiceDate: '2026-11-11', currency: 'USD',
+        amount: 100, taxAmount: 0, lines: [{ purchaseId: po.id, amount: 100, awaitingSettlement: true }],
+        due: '2026-12-11', dueBasis: '月结',
+      },
+    }, '2026-11-11T02:00:00Z').id;
+    const normalId = exec({
+      type: 'payable.bill.register',
+      payload: {
+        supplierId: po.supplierId, invoiceNo: 'USD-NORM-11', invoiceDate: '2026-11-15', currency: 'USD',
+        amount: 300, taxAmount: 0, lines: [{ purchaseId: po.id, amount: 300 }],
+        due: '2026-12-15', dueBasis: '月结',
+      },
+    }, '2026-11-15T02:00:00Z').id;
+
+    // 11 月未关联前：暂挂票在凭证与调汇中均为 0，仅普通票入 11 月账
+    const heldBillBefore = state.payables!.bills.find(b => b.id === heldId)!;
+    const normalBill = state.payables!.bills.find(b => b.id === normalId)!;
+    expect(billRecognizedDate(heldBillBefore)).toBe('');
+    expect(monthlyVouchers(state, '2026-11').some(l => l.source === heldBillBefore.code)).toBe(false);
+    expect(monthlyVouchers(state, '2026-11').some(l => l.source === normalBill.code)).toBe(true);
+    expect(payablesFxPositions(state, '2026-11-30').some(p => p.refId === heldId)).toBe(false);
+    expect(payablesFxPositions(state, '2026-11-30').find(p => p.refId === normalId)?.amount).toBe(-300);
+
+    // 2) 12 月初结账 2026-11
+    exec({ type: 'finance.period.close', payload: { month: '2026-11', note: '十一月结账' } }, '2026-12-01T02:00:00Z');
+    // 11 月已入账普通票据作废仍被严格拦截
+    expect(() => exec({ type: 'payable.bill.void', payload: { id: normalId, reason: '尝试改已结月普通票' } }, '2026-12-02T02:00:00Z')).toThrow('2026-11 已结账');
+    // 11 月从未关联入账的暂挂票据作废不死锁
+    exec({ type: 'payable.bill.void', payload: { id: voidableHeldId, reason: '发票开错作废未入账暂挂票' } }, '2026-12-02T02:00:00Z');
+    expect(state.payables!.bills.find(b => b.id === voidableHeldId)!.state).toBe('void');
+
+    // 3) 12 月 5 日提交并确认结算
+    const stId = exec({
+      type: 'payable.settlement.submit',
+      payload: { purchaseId: po.id, receiptIds: ['rc-hb-1'], final: false },
+    }, '2026-12-05T01:00:00Z', 'sales', '顾言').id;
+    exec({
+      type: 'payable.settlement.confirm',
+      payload: { id: stId, prepaymentApplied: 0, note: '核对无误' },
+    }, '2026-12-05T02:00:00Z', 'fin', '林舒');
+
+    // 若关联完成日期落入已结月 2026-11，仍严格拦截
+    expect(() => exec({
+      type: 'payable.bill.link',
+      payload: { id: heldId, links: [{ purchaseId: po.id, settlementId: stId }] },
+    }, '2026-11-28T02:00:00Z')).toThrow('2026-11 已结账');
+
+    // 4) 12 月 5 日执行 payable.bill.link 顺利成功并落入 12 月入账
+    exec({
+      type: 'payable.bill.link',
+      payload: { id: heldId, links: [{ purchaseId: po.id, settlementId: stId }] },
+    }, '2026-12-05T03:00:00Z');
+    const heldBillAfter = state.payables!.bills.find(b => b.id === heldId)!;
+    expect(billRecognizedDate(heldBillAfter)).toBe('2026-12-05');
+
+    // 5) 三账一致性核对：11 月历史凭证/调汇仍不受污染，12 月凭证与调汇准确入账
+    expect(monthlyVouchers(state, '2026-11').some(l => l.source === heldBillAfter.code)).toBe(false);
+    const decBillRows = monthlyVouchers(state, '2026-12').filter(l => l.source === heldBillAfter.code);
+    expect(decBillRows.map(l => [l.date, l.account, l.currency, l.amount])).toEqual([
+      ['2026-12-05', '1403', 'USD', 600],
+      ['2026-12-05', '2202', 'USD', 600],
+    ]);
+    expect(payablesFxPositions(state, '2026-11-30').some(p => p.refId === heldId)).toBe(false);
+    expect(payablesFxPositions(state, '2026-12-31').find(p => p.refId === heldId)?.amount).toBe(-600);
+
+    // 6) 结账 2026-12 后，该票据被 12 月结账锁严格锁定不可作废
+    exec({ type: 'finance.period.close', payload: { month: '2026-12', note: '十二月结账' } }, '2027-01-02T02:00:00Z');
+    expect(() => exec({ type: 'payable.bill.void', payload: { id: heldId, reason: '尝试作废已结 12 月票据' } }, '2027-01-03T02:00:00Z')).toThrow('2026-12 已结账');
   });
 });

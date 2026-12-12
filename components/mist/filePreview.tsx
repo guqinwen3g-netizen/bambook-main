@@ -82,14 +82,16 @@ export function FilePreview({ files, index, onIndex, onClose, load, onDownload, 
   const [readAttempt, retryRead] = React.useReducer((attempt: number) => attempt + 1, 0);
   const [zoom, setZoom] = React.useState<Zoom>('fit'), [rotate, setRotate] = React.useState(0), [fitScale, setFitScale] = React.useState(1), [pages, setPages] = React.useState(0);
   const info = file ? previewKind(file) : { kind: 'unsupported' as PreviewKind };
+  const svgTooLarge = Boolean(file && isSvgCandidate(file.name, file.mimeType) && typeof file.size === 'number' && file.size > MAX_SVG_BYTES);
   React.useEffect(() => {
     if (!file) return; let live = true;
     setBlob(null); setError(''); setDownloadError(''); setZoom('fit'); setRotate(0); setFitScale(1); setPages(0);
     if (info.kind === 'unsupported') return;
+    if (svgTooLarge) { setError('SVG 文件超过 2 MB，请下载原件查看'); return; }
     let p = cache.current.get(file.id); if (!p) { p = load(file); cache.current.set(file.id, p); p.catch(() => cache.current.delete(file.id)); }
     p.then(b => { if (live) setBlob(b); }, e => { if (live) setError(e instanceof Error ? e.message : '附件读取失败'); });
     return () => { live = false; };
-  }, [file?.id, readAttempt]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [file?.id, readAttempt, svgTooLarge]); // eslint-disable-line react-hooks/exhaustive-deps
   const many = files.length > 1;
   const go = React.useCallback((d: 1 | -1) => { if (files.length > 1) onIndex((index + d + files.length) % files.length); }, [files.length, index, onIndex]);
   const zoomable = info.kind === 'image' || info.kind === 'pdf';
@@ -116,7 +118,7 @@ export function FilePreview({ files, index, onIndex, onClose, load, onDownload, 
         <Tile icon={KIND_ICON[info.kind]} size="sm" />
         <div className="mist-viewer-title"><div id={`${id}-title`} className="mist-h2" title={uiText(file.name)}>{file.name}</div><span className="mist-muted">{uiText(sub)}</span></div>
         <div className="mist-viewer-tools">
-          {zoomable && blob && <div className="mist-viewer-group" role="group" aria-label={uiText("缩放")}>
+          {zoomable && blob && !error && <div className="mist-viewer-group" role="group" aria-label={uiText("缩放")}>
             <IconButton icon={Minus} label={uiText("缩小")} size="sm" onClick={() => setZoom(z => stepZoom(z, -1, fitScale))} />
             <button type="button" className="mist-viewer-zoom" onClick={() => setZoom(z => z === 'fit' ? 1 : 'fit')} title={uiText(zoom === 'fit' ? '切换到 100%' : '适应窗口')}>{uiText(zoom === 'fit' ? '适应' : pct(currentScale))}</button>
             <IconButton icon={Plus} label={uiText("放大")} size="sm" onClick={() => setZoom(z => stepZoom(z, 1, fitScale))} />
@@ -134,12 +136,12 @@ export function FilePreview({ files, index, onIndex, onClose, load, onDownload, 
       {downloadError && <div className="mist-viewer-note"><Banner tone="bad" title={uiText("下载失败")}>{downloadError}</Banner></div>}
       <div className="mist-viewer-stage" data-kind={info.kind}>
         {info.kind === 'unsupported' ? <Unsupported reason={info.reason} onDownload={onDownload ? download : undefined} />
-          : error ? <div className="mist-viewer-center"><EmptyState icon={FileQuestion} title={uiText("预览未能打开")} description={uiText(error)} action={(!blob || onDownload) && <div className="mist-row">
-            {!blob && <Button onClick={retry}>{uiText('重试')}</Button>}
+          : error ? <div className="mist-viewer-center"><EmptyState icon={FileQuestion} title={uiText("预览未能打开")} description={uiText(error)} action={((!blob && !svgTooLarge) || onDownload) && <div className="mist-row">
+            {!blob && !svgTooLarge && <Button onClick={retry}>{uiText('重试')}</Button>}
             {onDownload && <Button icon={Download} onClick={() => void download()}>{uiText("下载原件")}</Button>}
           </div>} /></div>
           : !blob ? <Loading />
-          : <Renderer key={file.id} kind={info.kind} blob={blob} name={file.name} zoom={zoom} rotate={rotate} onFitScale={setFitScale} onPages={setPages} onFail={setError} initialPdfPage={initialPdfPage} />}
+          : <Renderer key={file.id} kind={info.kind} blob={blob} name={file.name} mimeType={file.mimeType} zoom={zoom} rotate={rotate} onFitScale={setFitScale} onPages={setPages} onFail={setError} initialPdfPage={initialPdfPage} />}
       </div>
     </div></Portal>;
 }
@@ -149,7 +151,7 @@ function Unsupported({ reason, onDownload }: { reason?: string; onDownload?: () 
   return <div className="mist-viewer-center"><EmptyState icon={FileQuestion} title={uiText("此格式暂不支持在线预览")} description={uiText(reason)} action={onDownload ? <Button icon={Download} onClick={onDownload}>{uiText("下载原件")}</Button> : undefined} /></div>;
 }
 
-type RendererProps = { kind: PreviewKind; blob: Blob; name: string; zoom: Zoom; rotate: number; onFitScale: (v: number) => void; onPages: (n: number) => void; onFail: (msg: string) => void; initialPdfPage?: number };
+type RendererProps = { kind: PreviewKind; blob: Blob; name: string; mimeType?: string; zoom: Zoom; rotate: number; onFitScale: (v: number) => void; onPages: (n: number) => void; onFail: (msg: string) => void; initialPdfPage?: number };
 function Renderer(p: RendererProps) {
   switch (p.kind) {
     case 'image': return <ImageView {...p} />;
@@ -178,8 +180,43 @@ function useObjectUrl(blob: Blob | null) {
   return entry && entry.blob === blob ? entry.url : '';
 }
 
-function ImageView({ blob, name, zoom, rotate, onFitScale, onFail }: RendererProps) {
-  const url = useObjectUrl(blob), box = React.useRef<HTMLDivElement>(null);
+function ImageView({ blob, name, mimeType, zoom, rotate, onFitScale, onFail }: RendererProps) {
+  const isSvg = isSvgImage(name, mimeType, blob);
+  // 严禁为 SVG 创建 image/svg+xml 同源 blob: URL（防止右键新标签页顶层打开落入主站同源触发存储型 XSS）
+  const objectUrl = useObjectUrl(isSvg ? null : blob);
+  const [svgEntry, setSvgEntry] = React.useState<{ blob: Blob; url: string } | null>(null);
+  const onFailRef = React.useRef(onFail);
+  onFailRef.current = onFail;
+  React.useEffect(() => {
+    if (!isSvg) {
+      setSvgEntry(null);
+      return;
+    }
+    let live = true;
+    setSvgEntry(null);
+    (async () => {
+      try {
+        if (blob.size > MAX_SVG_BYTES) {
+          if (live) onFailRef.current('SVG 文件超过 2 MB，请下载原件查看');
+          return;
+        }
+        const raw = await readBlobText(blob);
+        if (!live) return;
+        const sanitized = sanitizeSvgToDataUrl(raw);
+        if (!live) return;
+        if (!sanitized.ok) {
+          onFailRef.current(sanitized.reason);
+          return;
+        }
+        setSvgEntry({ blob, url: sanitized.dataUrl });
+      } catch {
+        if (live) onFailRef.current('SVG 文件无法解析，请下载原件查看');
+      }
+    })();
+    return () => { live = false; };
+  }, [blob, isSvg]);
+  const url = isSvg ? (svgEntry && svgEntry.blob === blob ? svgEntry.url : '') : objectUrl;
+  const box = React.useRef<HTMLDivElement>(null);
   const [natural, setNatural] = React.useState<{ w: number; h: number } | null>(null);
   const turned = rotate % 180 !== 0;
   const fit = React.useMemo(() => {
@@ -314,6 +351,108 @@ function PdfPage({ doc, n, scale, base, root, onLayout }: { doc: PdfDoc; n: numb
 }
 
 const HTML_NS = 'http://www.w3.org/1999/xhtml';
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const XLINK_NS = 'http://www.w3.org/1999/xlink';
+const XML_NS = 'http://www.w3.org/XML/1998/namespace';
+const XMLNS_NS = 'http://www.w3.org/2000/xmlns/';
+const MAX_SVG_BYTES = 2 * 1024 * 1024;
+const MAX_SVG_DEPTH = 64;
+const MAX_SVG_NODES = 20_000;
+const SVG_FORBIDDEN_DECL_RE = /<!\s*(?:doctype|entity|element|attlist|notation)\b/i;
+const SAFE_LOCAL_FRAGMENT_RE = /^#[A-Za-z_][A-Za-z0-9_.:-]*$/;
+const NON_WS_CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+const DANGEROUS_NON_URL_CSS_RE = /(?:(?<![a-z0-9_-])(?:(?:-[a-z0-9]+-)?image-set|expression)\s*\(|(?:java|vb|live)script\s*:)/i;
+const SVG_LOCAL_HREF_TAGS = new Set(['linearGradient', 'radialGradient', 'pattern', 'textPath']);
+const SVG_ALLOWED_TAGS = new Map<string, string>(
+  [
+    'svg', 'g', 'defs', 'symbol', 'switch', 'title', 'desc',
+    'path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon',
+    'text', 'tspan', 'textPath',
+    'linearGradient', 'radialGradient', 'stop', 'pattern', 'clipPath', 'mask', 'marker',
+    'image', 'style',
+    'filter', 'feBlend', 'feColorMatrix', 'feComponentTransfer', 'feComposite',
+    'feConvolveMatrix', 'feDiffuseLighting', 'feDisplacementMap', 'feDistantLight',
+    'feDropShadow', 'feFlood', 'feFuncA', 'feFuncB', 'feFuncG', 'feFuncR',
+    'feGaussianBlur', 'feMerge', 'feMergeNode', 'feMorphology', 'feOffset',
+    'fePointLight', 'feSpecularLighting', 'feSpotLight', 'feTile', 'feTurbulence',
+  ].map(name => [name.toLowerCase(), name]),
+);
+const SVG_ALLOWED_ATTRS = new Map<string, string>(
+  [
+    'id', 'class', 'lang', 'role',
+    'version', 'baseProfile', 'viewBox', 'preserveAspectRatio',
+    'x', 'y', 'dx', 'dy', 'width', 'height', 'x1', 'y1', 'x2', 'y2', 'cx', 'cy', 'r', 'rx', 'ry',
+    'fx', 'fy', 'fr', 'd', 'points', 'pathLength', 'rotate',
+    'transform', 'transform-origin', 'gradientUnits', 'gradientTransform', 'spreadMethod',
+    'patternUnits', 'patternContentUnits', 'patternTransform',
+    'clipPathUnits', 'maskUnits', 'maskContentUnits', 'mask-type',
+    'filterUnits', 'primitiveUnits',
+    'markerWidth', 'markerHeight', 'markerUnits', 'refX', 'refY', 'orient',
+    'fill', 'fill-opacity', 'fill-rule',
+    'stroke', 'stroke-width', 'stroke-opacity', 'stroke-linecap', 'stroke-linejoin',
+    'stroke-miterlimit', 'stroke-dasharray', 'stroke-dashoffset',
+    'opacity', 'color', 'stop-color', 'stop-opacity', 'offset',
+    'clip-path', 'clip-rule', 'mask', 'filter',
+    'marker', 'marker-start', 'marker-mid', 'marker-end',
+    'font-family', 'font-size', 'font-style', 'font-weight', 'font-variant', 'font-stretch',
+    'letter-spacing', 'word-spacing', 'text-anchor', 'text-decoration',
+    'dominant-baseline', 'alignment-baseline', 'baseline-shift', 'writing-mode',
+    'direction', 'unicode-bidi', 'textLength', 'lengthAdjust', 'startOffset', 'spacing', 'method', 'side',
+    'display', 'visibility', 'overflow', 'paint-order',
+    'shape-rendering', 'text-rendering', 'image-rendering', 'color-rendering',
+    'color-interpolation', 'color-interpolation-filters',
+    'mix-blend-mode', 'isolation', 'vector-effect',
+    'flood-color', 'flood-opacity', 'lighting-color',
+    'in', 'in2', 'result', 'mode', 'type', 'values', 'stdDeviation', 'edgeMode',
+    'operator', 'k1', 'k2', 'k3', 'k4', 'order', 'kernelMatrix', 'divisor', 'bias',
+    'targetX', 'targetY', 'preserveAlpha', 'surfaceScale', 'diffuseConstant',
+    'specularConstant', 'specularExponent', 'scale', 'xChannelSelector', 'yChannelSelector',
+    'azimuth', 'elevation', 'z', 'pointsAtX', 'pointsAtY', 'pointsAtZ', 'limitingConeAngle',
+    'radius', 'baseFrequency', 'numOctaves', 'seed', 'stitchTiles',
+    'slope', 'intercept', 'amplitude', 'exponent', 'tableValues',
+    'aria-label', 'aria-labelledby', 'aria-describedby', 'aria-hidden',
+  ].map(name => [name.toLowerCase(), name]),
+);
+
+function normalizeMime(mime?: string): string {
+  return (mime || '').split(';')[0].trim().toLowerCase();
+}
+
+function isSvgCandidate(name: string, mimeType?: string): boolean {
+  return extOf(name) === 'svg' || normalizeMime(mimeType) === 'image/svg+xml';
+}
+
+function isSvgImage(name: string, mimeType?: string, blob?: Blob | null): boolean {
+  return isSvgCandidate(name, mimeType) || normalizeMime(blob?.type) === 'image/svg+xml';
+}
+
+function isSafeLocalFragment(raw: string): boolean {
+  const trimmed = raw.trim();
+  return !CONTROL_CHAR_RE.test(trimmed) && SAFE_LOCAL_FRAGMENT_RE.test(trimmed);
+}
+
+async function readBlobText(blob: Blob): Promise<string> {
+  if (typeof blob.text === 'function') return blob.text();
+  if (typeof blob.arrayBuffer === 'function') {
+    return new TextDecoder('utf-8').decode(await blob.arrayBuffer());
+  }
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ''));
+    reader.onerror = () => reject(new Error('SVG 读取失败'));
+    reader.readAsText(blob, 'utf-8');
+  });
+}
+
+function utf8ToBase64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  const chunks: string[] = [];
+  const CHUNK = 0x8000;
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    chunks.push(String.fromCharCode(...bytes.subarray(i, i + CHUNK)));
+  }
+  return btoa(chunks.join(''));
+}
 const DOCX_BLOCKED_TAGS = new Set([
   'script', 'iframe', 'frame', 'frameset', 'object', 'embed', 'applet',
   'form', 'meta', 'base', 'link', 'foreignobject',
@@ -485,18 +624,20 @@ function unwrapCssString(raw: string): string | null {
   return s;
 }
 
-function hasUnsafeCssUrl(decodedCss: string): boolean {
+function hasUnsafeCssUrl(decodedCss: string, allowLocalFragmentUrl = false): boolean {
   let unsafe = false;
   stripBalancedCssCall(decodedCss, /(?<![a-z0-9_-])url\s*\(/gi, (inner, closed) => {
     const candidate = closed ? unwrapCssString(inner) : null;
-    if (!candidate || !isSafeCssDataUrl(candidate)) unsafe = true;
+    const ok = Boolean(candidate && (isSafeCssDataUrl(candidate) || (allowLocalFragmentUrl && isSafeLocalFragment(candidate))));
+    if (!ok) unsafe = true;
     return '';
   });
   return unsafe;
 }
 
-function sanitizeCssText(raw: string): string {
+function sanitizeCssText(raw: string, options?: { allowLocalFragmentUrl?: boolean }): string {
   if (!raw) return '';
+  const allowLocalFragmentUrl = options?.allowLocalFragmentUrl === true;
   let css = stripCssComments(preprocessCss(raw));
   let hasMalformedCall = false;
   for (let pass = 0; pass < 4; pass++) {
@@ -513,7 +654,9 @@ function sanitizeCssText(raw: string): string {
     css = stripBalancedCssCall(css, /(?<![a-z0-9_-])url\s*\(/gi, (inner, closed) => {
       if (!closed) { hasMalformedCall = true; return 'none'; }
       const candidate = unwrapCssString(inner);
-      return candidate && isSafeCssDataUrl(candidate) ? `url("${candidate}")` : 'none';
+      if (!candidate) return 'none';
+      if (allowLocalFragmentUrl && isSafeLocalFragment(candidate)) return `url(${candidate})`;
+      return isSafeCssDataUrl(candidate) ? `url("${candidate}")` : 'none';
     });
     css = css.replace(/(?<![a-z0-9_-])(?:behavior|-moz-binding)\s*:[^;{}]*;?/gi, ' ');
     css = css.replace(/(?:java|vb|live)script\s*:/gi, ' ');
@@ -528,11 +671,221 @@ function sanitizeCssText(raw: string): string {
     /(?:java|vb|live)script\s*:/i.test(inspected) ||
     /(?<![a-z0-9_-])(?:behavior|-moz-binding)\s*:/i.test(inspected) ||
     /<\/style/i.test(inspected) ||
-    hasUnsafeCssUrl(inspected)
+    hasUnsafeCssUrl(inspected, allowLocalFragmentUrl)
   ) {
     return '';
   }
   return css.trim();
+}
+
+function isSafeSvgPresentationAttrValue(raw: string): boolean {
+  if (NON_WS_CONTROL_CHAR_RE.test(raw)) return false;
+  const pre = preprocessCss(raw);
+  if (pre.includes('\\') || pre.includes('/*')) return false;
+  const decoded = decodeCssEscapes(pre);
+  if (DANGEROUS_NON_URL_CSS_RE.test(decoded)) return false;
+  let unsafe = false;
+  stripBalancedCssCall(decoded, /(?<![a-z0-9_-])url\s*\(/gi, (inner, closed) => {
+    const candidate = closed ? unwrapCssString(inner) : null;
+    if (!candidate || !isSafeLocalFragment(candidate)) unsafe = true;
+    return '';
+  });
+  return !unsafe;
+}
+
+function sanitizeSvgToDataUrl(rawInput: string): { ok: true; dataUrl: string } | { ok: false; reason: string } {
+  const raw = rawInput.replace(/^\uFEFF/, '');
+  if (!raw.trim()) return { ok: false, reason: 'SVG 文件内容为空，请下载原件查看' };
+  if (new TextEncoder().encode(raw).byteLength > MAX_SVG_BYTES) {
+    return { ok: false, reason: 'SVG 文件超过 2 MB，请下载原件查看' };
+  }
+  if (raw.includes('\u0000') || SVG_FORBIDDEN_DECL_RE.test(raw)) {
+    return { ok: false, reason: 'SVG 文件包含不受支持的 XML 声明，请下载原件查看' };
+  }
+
+  const parsed = new DOMParser().parseFromString(raw, 'image/svg+xml');
+  if (
+    parsed.getElementsByTagName('parsererror').length > 0 ||
+    parsed.getElementsByTagNameNS('*', 'parsererror').length > 0
+  ) {
+    return { ok: false, reason: 'SVG 文件无法解析，文件可能已损坏' };
+  }
+
+  const getElLocalName = Object.getOwnPropertyDescriptor(Element.prototype, 'localName')?.get;
+  const getElNamespaceUri = Object.getOwnPropertyDescriptor(Element.prototype, 'namespaceURI')?.get;
+  const getElAttributes = Object.getOwnPropertyDescriptor(Element.prototype, 'attributes')?.get;
+  const getNodeChildNodes = Object.getOwnPropertyDescriptor(Node.prototype, 'childNodes')?.get;
+  const getNodeType = Object.getOwnPropertyDescriptor(Node.prototype, 'nodeType')?.get;
+  const getNodeValue = Object.getOwnPropertyDescriptor(Node.prototype, 'nodeValue')?.get;
+  const getAttrName = Object.getOwnPropertyDescriptor(Attr.prototype, 'name')?.get;
+  const getAttrLocalName = Object.getOwnPropertyDescriptor(Attr.prototype, 'localName')?.get;
+  const getAttrNamespaceUri = Object.getOwnPropertyDescriptor(Attr.prototype, 'namespaceURI')?.get;
+  const getAttrValue = Object.getOwnPropertyDescriptor(Attr.prototype, 'value')?.get;
+  const nativeSetAttribute = Element.prototype.setAttribute;
+  const nativeSetAttributeNS = Element.prototype.setAttributeNS;
+  const nativeAppendChild = Node.prototype.appendChild;
+
+  const srcRoot = parsed.documentElement;
+  if (!srcRoot) return { ok: false, reason: 'SVG 文件无法解析，文件可能已损坏' };
+  const rootLocalName = String(getElLocalName?.call(srcRoot) ?? srcRoot.localName ?? '');
+  const rootNs = (getElNamespaceUri?.call(srcRoot) ?? srcRoot.namespaceURI) as string | null;
+  if (rootLocalName !== 'svg' || (rootNs !== SVG_NS && rootNs !== null)) {
+    return { ok: false, reason: 'SVG 文件根节点无效，请下载原件查看' };
+  }
+
+  const cleanDoc = document.implementation.createDocument(SVG_NS, 'svg', null);
+  const cleanRoot = cleanDoc.documentElement;
+  let nodeCount = 1;
+  let exceededLimit = false;
+
+  const copySafeAttributes = (srcEl: Element, dstEl: Element, canonicalTag: string) => {
+    const attrs = Array.from((getElAttributes?.call(srcEl) ?? srcEl.attributes) as NamedNodeMap);
+    for (const attr of attrs) {
+      const attrName = String(getAttrName?.call(attr) ?? attr.name ?? '');
+      const attrLocal = String(getAttrLocalName?.call(attr) ?? attr.localName ?? attrName);
+      const attrNs = (getAttrNamespaceUri?.call(attr) ?? attr.namespaceURI) as string | null;
+      const attrVal = String(getAttrValue?.call(attr) ?? attr.value ?? '');
+      const lowerName = attrName.toLowerCase();
+      const localLower = attrLocal.toLowerCase();
+
+      if (
+        attrNs === XMLNS_NS ||
+        lowerName === 'xmlns' ||
+        lowerName.startsWith('xmlns:') ||
+        lowerName.startsWith('on') ||
+        localLower.startsWith('on')
+      ) {
+        continue;
+      }
+
+      if (attrNs === XML_NS && (localLower === 'space' || localLower === 'lang')) {
+        if (!NON_WS_CONTROL_CHAR_RE.test(attrVal) && !hasDangerousCssFuncOrScheme(attrVal)) {
+          nativeSetAttributeNS.call(dstEl, XML_NS, `xml:${localLower}`, attrVal);
+        }
+        continue;
+      }
+
+      if (localLower === 'href' && (attrNs === null || attrNs === XLINK_NS)) {
+        const trimmed = attrVal.trim();
+        if (canonicalTag === 'image' && isSafeRasterDataUrl(trimmed)) {
+          nativeSetAttribute.call(dstEl, 'href', trimmed);
+        } else if (SVG_LOCAL_HREF_TAGS.has(canonicalTag) && isSafeLocalFragment(trimmed)) {
+          nativeSetAttribute.call(dstEl, 'href', trimmed);
+        }
+        continue;
+      }
+
+      if (attrNs !== null) continue;
+
+      if (canonicalTag === 'style' && localLower === 'type') continue;
+
+      if (localLower === 'style') {
+        const safeCss = sanitizeCssText(attrVal, { allowLocalFragmentUrl: true });
+        if (safeCss) nativeSetAttribute.call(dstEl, 'style', safeCss);
+        continue;
+      }
+
+      const canonicalAttr = SVG_ALLOWED_ATTRS.get(localLower);
+      if (!canonicalAttr) continue;
+
+      if (SVG_PRESENTATION_URL_ATTRS.has(localLower)) {
+        if (isSafeSvgPresentationAttrValue(attrVal)) {
+          nativeSetAttribute.call(dstEl, canonicalAttr, attrVal);
+        }
+        continue;
+      }
+
+      if (!NON_WS_CONTROL_CHAR_RE.test(attrVal) && !hasDangerousCssFuncOrScheme(attrVal)) {
+        nativeSetAttribute.call(dstEl, canonicalAttr, attrVal);
+      }
+    }
+  };
+
+  const readDirectText = (el: Element): string => {
+    let out = '';
+    const kids = Array.from((getNodeChildNodes?.call(el) ?? el.childNodes) as NodeListOf<ChildNode>);
+    for (const kid of kids) {
+      const t = Number(getNodeType?.call(kid) ?? kid.nodeType);
+      if (t === Node.TEXT_NODE || t === Node.CDATA_SECTION_NODE) {
+        out += String(getNodeValue?.call(kid) ?? kid.nodeValue ?? '');
+      }
+    }
+    return out;
+  };
+
+  const walk = (srcParent: Node, dstParent: Node, depth: number) => {
+    if (exceededLimit) return;
+    if (depth > MAX_SVG_DEPTH) {
+      exceededLimit = true;
+      return;
+    }
+    const children = Array.from((getNodeChildNodes?.call(srcParent) ?? srcParent.childNodes) as NodeListOf<ChildNode>);
+    for (const child of children) {
+      if (exceededLimit) return;
+      const nodeType = Number(getNodeType?.call(child) ?? child.nodeType);
+      if (nodeType === Node.TEXT_NODE || nodeType === Node.CDATA_SECTION_NODE) {
+        const textVal = String(getNodeValue?.call(child) ?? child.nodeValue ?? '');
+        if (textVal) nativeAppendChild.call(dstParent, cleanDoc.createTextNode(textVal));
+        continue;
+      }
+      if (nodeType !== Node.ELEMENT_NODE) continue;
+
+      const el = child as Element;
+      const elNs = (getElNamespaceUri?.call(el) ?? el.namespaceURI) as string | null;
+      if (elNs !== SVG_NS && elNs !== null) continue;
+
+      const elLocal = String(getElLocalName?.call(el) ?? el.localName ?? '');
+      const canonicalTag = SVG_ALLOWED_TAGS.get(elLocal.toLowerCase());
+      if (!canonicalTag) continue;
+
+      nodeCount += 1;
+      if (nodeCount > MAX_SVG_NODES) {
+        exceededLimit = true;
+        return;
+      }
+
+      if (canonicalTag === 'style') {
+        const rawCss = readDirectText(el);
+        const safeCss = sanitizeCssText(rawCss, { allowLocalFragmentUrl: true });
+        if (!safeCss) continue;
+        const cleanStyle = cleanDoc.createElementNS(SVG_NS, 'style');
+        copySafeAttributes(el, cleanStyle, 'style');
+        cleanStyle.textContent = safeCss;
+        nativeAppendChild.call(dstParent, cleanStyle);
+        continue;
+      }
+
+      const cleanEl = cleanDoc.createElementNS(SVG_NS, canonicalTag);
+      copySafeAttributes(el, cleanEl, canonicalTag);
+      if (canonicalTag === 'title' || canonicalTag === 'desc') {
+        const plainText = readDirectText(el);
+        if (plainText) nativeAppendChild.call(cleanEl, cleanDoc.createTextNode(plainText));
+      } else {
+        walk(el, cleanEl, depth + 1);
+      }
+      nativeAppendChild.call(dstParent, cleanEl);
+    }
+  };
+
+  copySafeAttributes(srcRoot, cleanRoot, 'svg');
+  nativeSetAttributeNS.call(cleanRoot, XMLNS_NS, 'xmlns', SVG_NS);
+  walk(srcRoot, cleanRoot, 1);
+
+  if (exceededLimit) {
+    return { ok: false, reason: 'SVG 文件结构过于复杂，请下载原件查看' };
+  }
+
+  let serialized = new XMLSerializer().serializeToString(cleanRoot);
+  if (!serialized.startsWith('<svg')) {
+    return { ok: false, reason: 'SVG 文件无法安全渲染，请下载原件查看' };
+  }
+  if (!/\bxmlns=["']http:\/\/www\.w3\.org\/2000\/svg["']/.test(serialized.slice(0, serialized.indexOf('>') + 1))) {
+    serialized = serialized.replace(/^<svg\b/, `<svg xmlns="${SVG_NS}"`);
+  }
+  if (SVG_FORBIDDEN_DECL_RE.test(serialized)) {
+    return { ok: false, reason: 'SVG 文件无法安全渲染，请下载原件查看' };
+  }
+  return { ok: true, dataUrl: `data:image/svg+xml;base64,${utf8ToBase64(serialized)}` };
 }
 
 function sanitizeDocxTree(root: HTMLElement) {

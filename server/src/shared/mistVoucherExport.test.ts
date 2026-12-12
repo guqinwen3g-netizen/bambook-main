@@ -265,3 +265,54 @@ describe('monthlyVouchers BigInt FX precision & O(1) invoice lookup (Wave 14 Tra
     expect(netReceivable).toBe(0);
   });
 });
+
+describe('暂挂供应商票据（billHeld）月度凭证归属三账合一', () => {
+  it('未完成结算关联的暂挂票据跳过不虚列 2202 负债；次月完成关联后按关联完成日准确入账当月，且不影响正常票据', () => {
+    const state = createMistState(ctx, 'empty');
+    state.fulfillment.purchases.push({
+      id: 'po-mat', code: 'PO-MAT-1', kind: 'material', supplierId: 'sup-1', supplier: '华盛面料',
+      currency: 'CNY', quantity: 100, price: 113, state: 'approved',
+    } as any);
+    // 1) 11 月登记的暂挂票据（未关联结算）
+    state.payables!.bills.push({
+      id: 'bill-held', code: 'AP-HELD-1', supplierId: 'sup-1', supplier: '华盛面料', invoiceNo: 'VAT-H-1',
+      invoiceDate: '2026-11-12', currency: 'CNY', amount: 11300, taxAmount: 1300, taxRate: '13%',
+      lines: [{ purchaseId: 'po-mat', purchaseCode: 'PO-MAT-1', kind: 'material', amount: 11300, awaitingSettlement: true }],
+      terms: [], due: '2026-12-12', dueBasis: '月结', fileIds: [], note: '', state: 'open',
+      registeredAt: '2026-11-12T04:00:00.000Z', registeredBy: '林舒',
+    });
+    // 2) 11 月登记的正常非暂挂票据
+    state.payables!.bills.push({
+      id: 'bill-normal', code: 'AP-NORM-1', supplierId: 'sup-1', supplier: '华盛面料', invoiceNo: 'VAT-N-1',
+      invoiceDate: '2026-11-15', currency: 'CNY', amount: 5650, taxAmount: 650, taxRate: '13%',
+      lines: [{ purchaseId: 'po-mat', purchaseCode: 'PO-MAT-1', kind: 'material', amount: 5650 }],
+      terms: [], due: '2026-12-15', dueBasis: '月结', fileIds: [], note: '', state: 'open',
+      registeredAt: '2026-11-15T04:00:00.000Z', registeredBy: '林舒',
+    });
+
+    // 关联前：11 月仅计提正常票据，暂挂票据绝不虚列 2202
+    const novBefore = monthlyVouchers(state, '2026-11');
+    expect(novBefore.some(l => l.source === 'AP-HELD-1')).toBe(false);
+    expect(novBefore.filter(l => l.source === 'AP-NORM-1').map(l => [l.date, l.account, l.debit, l.credit])).toEqual([
+      ['2026-11-15', ACCOUNTS.rawMaterial[0], 5000, null],
+      ['2026-11-15', ACCOUNTS.inputVat[0], 650, null],
+      ['2026-11-15', ACCOUNTS.payable[0], null, 5650],
+    ]);
+
+    // 12 月 5 日完成结算关联
+    const heldLine = state.payables!.bills[0].lines[0];
+    heldLine.settlementId = 'st-12';
+    heldLine.settlementCode = 'ST-2612-001';
+    heldLine.linkedAt = '2026-12-05T03:00:00.000Z';
+    heldLine.linkedBy = '林舒';
+
+    // 关联后：11 月仍不含该票据，12 月按 2026-12-05 准确入账且借贷平衡
+    expect(monthlyVouchers(state, '2026-11').some(l => l.source === 'AP-HELD-1')).toBe(false);
+    const decRows = monthlyVouchers(state, '2026-12').filter(l => l.source === 'AP-HELD-1');
+    expect(decRows.map(l => [l.date, l.account, l.debit, l.credit])).toEqual([
+      ['2026-12-05', ACCOUNTS.rawMaterial[0], 10000, null],
+      ['2026-12-05', ACCOUNTS.inputVat[0], 1300, null],
+      ['2026-12-05', ACCOUNTS.payable[0], null, 11300],
+    ]);
+  });
+});

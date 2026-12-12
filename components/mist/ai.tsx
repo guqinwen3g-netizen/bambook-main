@@ -12,7 +12,6 @@ export type ChatMessage =
   | { role: 'user'; text: string }
   | {
       role: 'assistant';
-      html?: string;
       content?: React.ReactNode;
       copyText?: string;
       sources?: string[];
@@ -69,9 +68,6 @@ export type AssistantDrawerProps = {
 function extractCopyText(message: Extract<ChatMessage, { role: 'assistant' }>): string {
   if (typeof message.copyText === 'string') return message.copyText.trim();
   if (typeof message.content === 'string') return message.content.trim();
-  if (typeof message.html === 'string') {
-    return message.html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-  }
   return '';
 }
 
@@ -479,7 +475,7 @@ export function AssistantDrawer({
                   const hasFooter = Boolean(m.actions || (m.guideSteps?.length && onStartGuide) || copyableText);
                   return (
                     <div key={i} className="mist-msg" data-role="assistant">
-                      {m.html ? <div className="mist-msg-bubble" dangerouslySetInnerHTML={{ __html: m.html }} /> : <div className="mist-msg-bubble">{m.content}</div>}
+                      <div className="mist-msg-bubble">{m.content}</div>
                       {m.sources && <div className="mist-msg-src">{m.sources.map(s => <span key={s}><Icon icon={Link2} size="xs" />{s}</span>)}</div>}
                       {hasFooter && (
                         <div className="mist-msg-acts">

@@ -3,14 +3,14 @@ import {MistPresentedErrorContext} from '../../runtime/errorPresentation';
 import {latestClaimRepair,pendingRepairDispatch,unrecordedRepairDispatch,warehouseIdOfStockPosition} from '../../../../../server/src/shared/mistClaimInventory';
 import { materialDeliveryRequired, materialDeliveryRows, materialDeliveryTargets } from '../../../../../server/src/shared/mistInternalFabric';
 import { stockName } from '../businessNames';
-import { uiText, ui } from '../../../../../services/interfaceLanguage';
+import { uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 /** 库存与仓储：面料 / 成衣业务组各自的实物台账；按单位分开汇总，详情为“事实 → 可做的动作 → 流水”。 */
 import React from 'react';
 import { stableJson } from '../../../../../server/src/shared/stableJson';
 import { ArrowRightLeft, Bookmark, Boxes, ClipboardCheck, Download, Layers, PackageMinus, PackagePlus, Plus, SearchX, Shirt, Trash2, Truck, Undo2, Warehouse } from 'lucide-react';
 import { Banner, Button, Card, CardButton, useTabNavigation, DataTable, Dropdown, EmptyState, Facts, KeyValue, MistPage, Mono, PageHeader, Pill, Pipeline, SearchField, Select, TextLink, Tile, Timeline, Toolbar, type Column, type Tone } from '../../../../../components/mist';
 import type { MistCommand, MistState } from '../../../../../server/src/shared/mistWorkspace';
-import type { FulfillmentStock } from '../../../../../server/src/shared/mistFulfillment';
+import type { FulfillmentPurchase, FulfillmentStock } from '../../../../../server/src/shared/mistFulfillment';
 import { freeQuantity, fulfillmentPositions, fulfillmentSourceLabel, OTHER_RECEIPT_REASONS, reservationOpen, stockIssueRemaining, stockReservedQuantity } from '../../../../../server/src/shared/mistFulfillment';
 import { stockAgeDays, stockInTransit, stockUnitCost } from '../../../../../server/src/shared/mistStockOperations';
 import {isSampleLoanHold,stockSampleLoanQuantity,stockLoanAdjustedValuationQuantity} from '../../../../../server/src/shared/mistStockSampleLoan';
@@ -68,6 +68,22 @@ export function stockState(root: MistState, stock: FulfillmentStock): Exclude<St
 const STATE_LABEL: Record<Exclude<StateFilter, 'all'>, string> = { available: '可用', inspecting: '待来料检验', isolated: '隔离待处置', lent:'借样在外', cleared: '已出清' };
 const STATE_PILL: Record<Exclude<StateFilter, 'all'>, string> = { available: '可用', inspecting: '待检', isolated: '隔离中', lent:'借样在外', cleared: '已出清' };
 const STATE_TONE: Record<Exclude<StateFilter, 'all'>, Tone> = { available: 'ok', inspecting: 'accent', isolated: 'warn', lent:'warn', cleared: 'neutral' };
+const STATE_PRIORITY: Record<Exclude<StateFilter, 'all'>, number> = { isolated: 0, inspecting: 1, available: 2, lent: 3, cleared: 4 };
+type StockDerived = {
+  domain: Domain | undefined;
+  state: Exclude<StateFilter, 'all'>;
+  sourceKind: Exclude<SourceFilter, 'all'>;
+  outstanding: number;
+  inTransit: number;
+  receiptDay: string;
+  ageDays: number;
+  displayName: string;
+  purchase: FulfillmentPurchase | undefined;
+  returnCode: string | undefined;
+  warehouseName: string;
+  positions: ReturnType<typeof fulfillmentPositions>;
+  searchText: string;
+};
 const domainOf = (root: MistState, stock: FulfillmentStock): Domain | undefined => root.orders.find(order => order.id === stock.orderId)?.type as Domain | undefined || root.fulfillment.purchases.find(purchase => purchase.id === stock.purchaseId)?.domain;
 /** Per-unit totals; different units are never added together. */
 function byUnit(rows: FulfillmentStock[], value: (stock: FulfillmentStock) => number) {
@@ -81,10 +97,149 @@ function UnitLines({ totals, tone }: { totals: Array<[string, number]>; tone?: T
 }
 
 export function InventoryPage() {
+  useInterfaceLanguage();
   const presentedError=React.useContext(MistPresentedErrorContext);
   const { state, workspace, run, error, refresh, loading, saving, pending } = useMistWorkspace(), session = useMistSession(), editor = useEditor(), nav = useNav(), { route, go } = nav;
   const liveSource=React.useRef({state,revision:workspace?.revision});liveSource.current={state,revision:workspace?.revision};
-  const f=state?.fulfillment,receipt=f?.returnReceipts?.find(row=>row.id===route.id);
+  const todayDay = businessDate(businessNow());
+  const f = state?.fulfillment;
+  const inventoryIndex = React.useMemo(() => {
+    const orderById = new Map<string, MistState['orders'][number]>();
+    const orderLineByOrderAndId = new Map<string, MistState['orderLines'][number]>();
+    const productBySku = new Map<string, MistState['market']['products'][number]>();
+    const purchaseById = new Map<string, FulfillmentPurchase>();
+    const returnReceiptById = new Map<string, MistState['fulfillment']['returnReceipts'][number]>();
+    const warehouseById = new Map<string, ClaimInventoryWarehouse>();
+    const receivedAtByStockId = new Map<string, string>();
+    const receiptDateById = new Map<string, string>();
+    const awaitingIqcStockIds = new Set<string>();
+    const outstandingByStockId = new Map<string, number>();
+    const inTransitByStockId = new Map<string, number>();
+    const receiptUsedByTransferKey = new Map<string, number>();
+    const stockDerivedById = new Map<string, StockDerived>();
+    const activeWarehouses: Array<{ value: string; label: string }> = [];
+    const fabricLineIds: string[] = [];
+    let lineOptions: Array<{ value: string; label: string }> = [emptyOption];
+    if (!state) {
+      return {
+        orderById, purchaseById, returnReceiptById, warehouseById, receiptUsedByTransferKey,
+        stockDerivedById, activeWarehouses, fabricLineIds, lineOptions,
+      };
+    }
+    for (const o of state.orders) {
+      if (!orderById.has(o.id)) orderById.set(o.id, o);
+    }
+    const rawLines: Array<{ value: string; label: string }> = [];
+    const labelCounts = new Map<string, number>();
+    for (const line of state.orderLines) {
+      const key = `${line.orderId}\0${line.id}`;
+      if (!orderLineByOrderAndId.has(key)) orderLineByOrderAndId.set(key, line);
+      const order = orderById.get(line.orderId);
+      if (order?.type === 'fabric') fabricLineIds.push(line.id);
+      const label = `${order?.code || ''} · ${line.style || ''} · ${line.name}`;
+      rawLines.push({ value: line.id, label });
+      labelCounts.set(label, (labelCounts.get(label) || 0) + 1);
+    }
+    const seenLabels = new Map<string, number>();
+    lineOptions = [emptyOption, ...rawLines.map(r => {
+      if ((labelCounts.get(r.label) || 0) <= 1) return r;
+      const idx = (seenLabels.get(r.label) || 0) + 1;
+      seenLabels.set(r.label, idx);
+      return { value: r.value, label: `${r.label} (#${idx})` };
+    })];
+    for (const product of state.market.products) {
+      if (!productBySku.has(product.sku)) productBySku.set(product.sku, product);
+    }
+    const ff = state.fulfillment;
+    for (const p of ff.purchases) {
+      if (!purchaseById.has(p.id)) purchaseById.set(p.id, p);
+    }
+    for (const rt of ff.returnReceipts || []) {
+      if (!returnReceiptById.has(rt.id)) returnReceiptById.set(rt.id, rt);
+    }
+    for (const w of ff.warehouses || []) {
+      if (!warehouseById.has(w.id)) warehouseById.set(w.id, w);
+      if (w.active) activeWarehouses.push({ value: w.id, label: `${w.code} · ${w.name}` });
+    }
+    for (const rec of ff.receivedRecords || []) {
+      if (!receivedAtByStockId.has(rec.stockId)) receivedAtByStockId.set(rec.stockId, rec.receivedAt);
+    }
+    for (const r of ff.receipts || []) {
+      if (!receiptDateById.has(r.id)) receiptDateById.set(r.id, r.date);
+      if (!r.reversed && r.factoryTransferId) {
+        const tKey = `${r.purchaseId}\0${r.factoryTransferId}`;
+        receiptUsedByTransferKey.set(tKey, round((receiptUsedByTransferKey.get(tKey) || 0) + r.quantity + r.rejected));
+      }
+    }
+    for (const task of ff.qcTasks || []) {
+      if (task.kind === 'incoming' && task.incoming?.stockId && !task.incoming.releasedAt) {
+        awaitingIqcStockIds.add(task.incoming.stockId);
+      }
+    }
+    const returnedTicksByIssueId = new Map<string, number>();
+    for (const m of ff.stockMovements || []) {
+      if (m.kind === 'return' && m.issueId) {
+        returnedTicksByIssueId.set(m.issueId, (returnedTicksByIssueId.get(m.issueId) || 0) + Math.round(m.quantity * 10000));
+      }
+    }
+    for (const m of ff.stockMovements || []) {
+      if (m.kind === 'issue') {
+        const retTicks = returnedTicksByIssueId.get(m.id) || 0;
+        const remaining = (Math.round(m.quantity * 10000) - retTicks) / 10000;
+        outstandingByStockId.set(m.stockId, (outstandingByStockId.get(m.stockId) || 0) + remaining);
+      }
+    }
+    for (const [stockId, total] of outstandingByStockId) {
+      outstandingByStockId.set(stockId, round(total));
+    }
+    const inTransitTicksByStockId = new Map<string, number>();
+    for (const t of ff.stockTransfers || []) {
+      if (t.state === 'inTransit') {
+        inTransitTicksByStockId.set(t.stockId, (inTransitTicksByStockId.get(t.stockId) || 0) + Math.round(t.quantity * 10000));
+      }
+    }
+    for (const [stockId, ticks] of inTransitTicksByStockId) {
+      inTransitByStockId.set(stockId, Math.round(ticks) / 10000);
+    }
+    const itemNameOf = (orderId: string, lineId: string): string | undefined => {
+      const line = orderLineByOrderAndId.get(`${orderId}\0${lineId}`);
+      if (!line) return undefined;
+      return productBySku.get(line.style)?.name || line.name;
+    };
+    const nowRef = `${todayDay}T12:00:00+08:00`;
+    for (const stock of ff.stock || []) {
+      const purchase = stock.purchaseId ? purchaseById.get(stock.purchaseId) : undefined;
+      const stockDomain = (orderById.get(stock.orderId)?.type as Domain | undefined) || purchase?.domain;
+      const st: Exclude<StateFilter, 'all'> = (stock.locked || 0) > 0
+        ? (awaitingIqcStockIds.has(stock.id) ? 'inspecting' : 'isolated')
+        : stock.available > 0 ? 'available' : stockSampleLoanQuantity(stock) > 0 ? 'lent' : 'cleared';
+      const sourceKind = sourceKindOf(stock);
+      const outstanding = outstandingByStockId.get(stock.id) || 0;
+      const inTransit = inTransitByStockId.get(stock.id) || 0;
+      const received = stock.sourceKind === 'claimReturn'
+        ? receivedAtByStockId.get(stock.id)
+        : (stock.receiptId ? receiptDateById.get(stock.receiptId) : undefined);
+      const instant = received && Number.isFinite(Date.parse(received)) ? received : stock.createdAt;
+      const receiptDay = Number.isFinite(Date.parse(instant)) ? businessDate(instant) : '';
+      const ageDays = stockAgeDays({ createdAt: receiptDay }, nowRef);
+      const displayName = purchase?.kind === 'processing' && !purchase.stageTerms?.intermediate
+        ? itemNameOf(purchase.orderId, purchase.lineId) || stock.name
+        : (purchase ? (purchase.kind === 'finished' ? itemNameOf(purchase.orderId, purchase.lineId) || purchase.description : purchase.description) : undefined) || stock.name;
+      const retCode = stock.returnReceiptId ? returnReceiptById.get(stock.returnReceiptId)?.code : undefined;
+      const whName = stock.warehouseId ? (warehouseById.get(stock.warehouseId)?.name || '仓库不可用') : '';
+      const positions = fulfillmentPositions(stock);
+      const searchText = `${stock.name} ${stock.batchNumber || ''} ${stock.dyeLot || ''} ${stock.otherReceipt?.source || ''} ${stock.location} ${stock.owner} ${positions.map(position => position.location).join(' ')} ${purchase?.code || ''} ${purchase?.supplier || ''} ${retCode || ''} ${whName}`.toLowerCase();
+      stockDerivedById.set(stock.id, {
+        domain: stockDomain, state: st, sourceKind, outstanding, inTransit, receiptDay, ageDays,
+        displayName, purchase, returnCode: retCode, warehouseName: whName, positions, searchText,
+      });
+    }
+    return {
+      orderById, purchaseById, returnReceiptById, warehouseById, receiptUsedByTransferKey,
+      stockDerivedById, activeWarehouses, fabricLineIds, lineOptions,
+    };
+  }, [state, todayDay]);
+  const receipt=route.id?inventoryIndex.returnReceiptById.get(route.id):undefined;
   const explicitClaim=route.section?.startsWith('claim:')===true,hasClaim=explicitClaim||!!receipt,claimId=explicitClaim?route.section!.slice(6):receipt?.claimId;
   const claim=state?.platform.claims.find(row=>row.id===claimId),incomingStock=f?.stock.find(row=>row.id===route.id);
   const invalidSource = hasClaim && !!state && (!claim || !!route.id && !receipt && !incomingStock || !!receipt && receipt.claimId !== claim?.id || !!incomingStock && incomingStock.claimId !== claim?.id);
@@ -96,21 +251,82 @@ export function InventoryPage() {
   const [dialog, setDialog] = useRouteDraft<ModuleEditorSpec | null>(null);
   const claimGoods = (state?.platform.claimGoods || []).filter(goods => goods.source && goods.returnReceiptId && (!hasClaim || goods.claimId === claim?.id) && (!receipt || goods.returnReceiptId === receipt.id));
   const sourceGoods = claimGoods.find(goods => goods.id === selectedGoods), terminal = !!claim && ['Closed', 'Cancelled'].includes(claim.state);
-  const scoped = invalidSource ? [] : (f?.stock || []).filter(stock => { if (hasClaim) return !!claim && stock.claimId === claim.id && (!receipt || stock.returnReceiptId === receipt.id); if(!route.section)return true;return stock.purchaseId === route.section; });
+  const scoped = React.useMemo(
+    () => (invalidSource ? [] : (f?.stock || []).filter(stock => { if (hasClaim) return !!claim && stock.claimId === claim.id && (!receipt || stock.returnReceiptId === receipt.id); if(!route.section)return true;return stock.purchaseId === route.section; })),
+    [invalidSource, f?.stock, hasClaim, claim, receipt, route.section],
+  );
   const sourceMode = !!route.section||!!receipt;
-  const routedDomain = state && incomingStock ? domainOf(state, incomingStock) : undefined;
-  const domain: Domain = domainChoice || routedDomain || preferredDomain({ userId: session.user?.id, workspaceId: workspace?.id, state }) || (!state || scoped.some(stock => domainOf(state, stock) === 'garment') || !scoped.some(stock => domainOf(state, stock) === 'fabric') ? 'garment' : 'fabric');
+  const domainMetrics = React.useMemo(() => {
+    const empty = { count: 0, available: [] as Array<[string, number]>, isolated: [] as Array<[string, number]>, out: [] as Array<[string, number]> };
+    if (!state) return { fabric: empty, garment: empty } as Record<Domain, typeof empty>;
+    const lists: Record<Domain, FulfillmentStock[]> = { fabric: [], garment: [] };
+    for (const stock of scoped) {
+      const d = inventoryIndex.stockDerivedById.get(stock.id)?.domain;
+      if (d === 'fabric' || d === 'garment') lists[d].push(stock);
+    }
+    const build = (list: FulfillmentStock[]) => ({
+      count: list.length,
+      available: byUnit(list, stock => stock.available),
+      isolated: byUnit(list, stock => stock.locked || 0),
+      out: byUnit(list, stock => inventoryIndex.stockDerivedById.get(stock.id)?.outstanding ?? 0),
+    });
+    return { fabric: build(lists.fabric), garment: build(lists.garment) } as Record<Domain, typeof empty>;
+  }, [state, scoped, inventoryIndex]);
+  const routedDomain = state && incomingStock ? (inventoryIndex.stockDerivedById.get(incomingStock.id)?.domain ?? domainOf(state, incomingStock)) : undefined;
+  const domain: Domain = domainChoice || routedDomain || preferredDomain({ userId: session.user?.id, workspaceId: workspace?.id, state }) || (!state || domainMetrics.garment.count > 0 || domainMetrics.fabric.count === 0 ? 'garment' : 'fabric');
   const domainTabs = useTabNavigation(['fabric', 'garment'] as const, domain);
-  const domainRows = sourceMode || !state ? scoped : scoped.filter(stock => { const value = domainOf(state, stock); return !value || value === domain; });
+  const domainRows = React.useMemo(
+    () => (sourceMode || !state ? scoped : scoped.filter(stock => { const value = inventoryIndex.stockDerivedById.get(stock.id)?.domain; return !value || value === domain; })),
+    [sourceMode, state, scoped, domain, inventoryIndex],
+  );
   const needle = query.trim().toLowerCase();
-  const purchaseOf = (stock: FulfillmentStock) => f?.purchases.find(purchase => purchase.id === stock.purchaseId);
-  const returnCode = (stock: FulfillmentStock) => f?.returnReceipts.find(rt => rt.id === stock.returnReceiptId)?.code;
-  const warehouseName = (id?: string) => id ? f?.warehouses.find(row => row.id === id)?.name || '仓库不可用' : '';
-  const searched = domainRows.filter(stock => (!warehouseFilter || stock.warehouseId === warehouseFilter) && (sourceFilter === 'all' || sourceFilter === sourceKindOf(stock))
-    && (!needle || `${stock.name} ${stock.batchNumber || ''} ${stock.dyeLot || ''} ${stock.otherReceipt?.source || ''} ${stock.location} ${stock.owner} ${fulfillmentPositions(stock).map(position => position.location).join(' ')} ${purchaseOf(stock)?.code || ''} ${purchaseOf(stock)?.supplier || ''} ${returnCode(stock) || ''} ${warehouseName(stock.warehouseId)}`.toLowerCase().includes(needle)));
-  const priority: Record<Exclude<StateFilter, 'all'>, number> = { isolated: 0, inspecting: 1, available: 2, lent:3, cleared: 4 };
-  const rows = !state ? [] : searched.filter(stock => stateFilter === 'all' || stockState(state, stock) === stateFilter)
-    .sort((a, b) => priority[stockState(state, a)] - priority[stockState(state, b)] || b.createdAt.localeCompare(a.createdAt));
+  const purchaseOf = (stock: FulfillmentStock) => stock.purchaseId ? inventoryIndex.purchaseById.get(stock.purchaseId) : undefined;
+  const returnCode = (stock: FulfillmentStock) => stock.returnReceiptId ? inventoryIndex.returnReceiptById.get(stock.returnReceiptId)?.code : undefined;
+  const warehouseName = (id?: string) => id ? (inventoryIndex.warehouseById.get(id)?.name || '仓库不可用') : '';
+  const searched = React.useMemo(
+    () => domainRows.filter(stock => {
+      if (warehouseFilter && stock.warehouseId !== warehouseFilter) return false;
+      const derived = inventoryIndex.stockDerivedById.get(stock.id);
+      if (sourceFilter !== 'all' && sourceFilter !== (derived?.sourceKind ?? sourceKindOf(stock))) return false;
+      if (needle && !(derived?.searchText || '').includes(needle)) return false;
+      return true;
+    }),
+    [domainRows, warehouseFilter, sourceFilter, needle, inventoryIndex],
+  );
+  const stateCounts = React.useMemo(() => {
+    const counts: Record<StateFilter, number> = { all: state ? searched.length : 0, available: 0, inspecting: 0, isolated: 0, lent: 0, cleared: 0 };
+    if (!state) return counts;
+    for (const stock of searched) {
+      const st = inventoryIndex.stockDerivedById.get(stock.id)?.state ?? stockState(state, stock);
+      counts[st]++;
+    }
+    return counts;
+  }, [state, searched, inventoryIndex]);
+  const rows = React.useMemo(
+    () => (!state ? [] : searched
+      .filter(stock => stateFilter === 'all' || (inventoryIndex.stockDerivedById.get(stock.id)?.state ?? stockState(state, stock)) === stateFilter)
+      .sort((a, b) => {
+        const sa = inventoryIndex.stockDerivedById.get(a.id)?.state ?? stockState(state, a);
+        const sb = inventoryIndex.stockDerivedById.get(b.id)?.state ?? stockState(state, b);
+        return STATE_PRIORITY[sa] - STATE_PRIORITY[sb] || b.createdAt.localeCompare(a.createdAt);
+      })),
+    [state, searched, stateFilter, inventoryIndex],
+  );
+  const inTransitTransfers = React.useMemo(() => {
+    if (!state || hasClaim) return [];
+    const result: Array<{ purchase: FulfillmentPurchase; transfer: NonNullable<FulfillmentPurchase['warehouseTransfers']>[number]; remaining: number }> = [];
+    for (const p of state.fulfillment.purchases || []) {
+      if (!sourceMode && p.domain !== domain) continue;
+      if (route.section && p.id !== route.section) continue;
+      for (const t of p.warehouseTransfers || []) {
+        if (warehouseFilter && t.warehouseId !== warehouseFilter) continue;
+        const used = inventoryIndex.receiptUsedByTransferKey.get(`${p.id}\0${t.id}`) || 0;
+        const remaining = round(t.quantity - used);
+        if (remaining > 0) result.push({ purchase: p, transfer: t, remaining });
+      }
+    }
+    return result;
+  }, [state, hasClaim, sourceMode, domain, route.section, warehouseFilter, inventoryIndex]);
   const selected = rows.find(stock => stock.id === picked) || (picked ? scoped.find(stock => stock.id === picked) : undefined);
   const locked = !state || saving || !!pending;
   const canCost = session.hasPermission('procurement:read');
@@ -170,20 +386,7 @@ export function InventoryPage() {
       },
     };
   };
-  const lineOptions = (() => {
-    const raw = (state?.orderLines || []).map(line => ({ value: line.id, label: `${state!.orders.find(o => o.id === line.orderId)?.code || ''} · ${line.style || ''} · ${line.name}` }));
-    const counts = new Map<string, number>();
-    for (const r of raw) counts.set(r.label, (counts.get(r.label) || 0) + 1);
-    const seen = new Map<string, number>();
-    return [emptyOption, ...raw.map(r => {
-      if ((counts.get(r.label) || 0) <= 1) return r;
-      const idx = (seen.get(r.label) || 0) + 1;
-      seen.set(r.label, idx);
-      return { value: r.value, label: `${r.label} (#${idx})` };
-    })];
-  })();
-  const fabricLineIds = (state?.orderLines || []).filter(line => state?.orders.find(o => o.id === line.orderId)?.type === 'fabric').map(line => line.id);
-  const activeWarehouses = (f?.warehouses || []).filter(w => w.active).map(w => ({ value: w.id, label: `${w.code} · ${w.name}` }));
+  const { lineOptions, fabricLineIds, activeWarehouses } = inventoryIndex;
   const otherReceiptSpec = (): ModuleEditorSpec => ({
     title: '其他入库', submitLabel: '登记入库',
     sections: [{ id: 'source', label: '来源', fields: ['reason', 'lineId', 'source', 'evidence'] }, { id: 'goods', label: '货物', fields: ['name', 'unit', 'quantity', 'warehouseId', 'location', 'dyeLot', 'shade', 'rolls'] }, { id: 'cost', label: '成本', fields: ['unitCost', 'currency'] }],
@@ -272,15 +475,15 @@ export function InventoryPage() {
 
   const pick = (stock: FulfillmentStock) => { setPicked(stock.id); setDrawer(true); };
   const changeDomain = (value: Domain) => { setDomainChoice(value); rememberPreferredDomain(value, { userId: session.user?.id, workspaceId: workspace?.id }); setStateFilter('all'); setPicked(null); };
-  const stateCount = (value: StateFilter) => !state ? 0 : value === 'all' ? searched.length : searched.filter(stock => stockState(state, stock) === value).length;
-  const metrics = (value: Domain) => { const list = !state ? [] : scoped.filter(stock => domainOf(state, stock) === value); return { count: list.length, available: byUnit(list, stock => stock.available), isolated: byUnit(list, stock => stock.locked || 0), out: byUnit(list, stock => state ? stockOutstanding(state, stock) : 0) }; };
+  const stateCount = (value: StateFilter) => stateCounts[value];
+  const metrics = (value: Domain) => domainMetrics[value];
   const columns: Column<FulfillmentStock>[] = [
-    { key: 'name', header: '物料 / 产品 · 来源批次', width: 'minmax(170px,1.6fr)', render: stock => <div className="mist-col" style={{ gap: 2 }}><span>{state ? stockName(state, stock) : stock.name}</span><small className="mist-muted">{uiText(isReturn(stock) ? `${returnCode(stock) || '退货单不可用'} · ${stock.batchNumber}` : stock.sourceKind === 'other' ? `${OTHER_RECEIPT_REASONS[stock.otherReceipt!.reason]} · ${stock.otherReceipt!.source}` : `${purchaseOf(stock)?.code || '来源采购不可用'}${stock.batchNumber ? ` · ${stock.batchNumber}` : ''}`)}{stock.dyeLot ? uiText(` · 缸号 ${stock.dyeLot}`) : ''}</small></div> },
+    { key: 'name', header: '物料 / 产品 · 来源批次', width: 'minmax(170px,1.6fr)', render: stock => { const d = inventoryIndex.stockDerivedById.get(stock.id); return <div className="mist-col" style={{ gap: 2 }}><span>{d ? d.displayName : state ? stockName(state, stock) : stock.name}</span><small className="mist-muted">{uiText(isReturn(stock) ? `${d?.returnCode || '退货单不可用'} · ${stock.batchNumber}` : stock.sourceKind === 'other' ? `${OTHER_RECEIPT_REASONS[stock.otherReceipt!.reason]} · ${stock.otherReceipt!.source}` : `${d?.purchase?.code || '来源采购不可用'}${stock.batchNumber ? ` · ${stock.batchNumber}` : ''}`)}{stock.dyeLot ? uiText(` · 缸号 ${stock.dyeLot}`) : ''}</small></div>; } },
     { key: 'source', header: '订单条目', width: 'minmax(120px,1fr)', hideOnMobile: true, render: stock => <SourceLink source={{ kind: 'orderLine', orderId: stock.orderId, lineId: stock.lineId }} /> },
-    { key: 'location', header: '位置 / 货权', width: 'minmax(120px,1fr)', hideOnMobile: true, render: stock => { const positions = fulfillmentPositions(stock); return <div className="mist-col" style={{ gap: 2 }}><span>{uiText(stock.warehouseId ? `${warehouseName(stock.warehouseId)} · ` : '')}{uiText(positions.length > 1 ? `${positions.length} 个位置` : stock.location || '位置未记录')}</span><small className="mist-muted">{stock.owner}</small></div>; } },
-    { key: 'quantity', header: '数量', width: '188px', align: 'right', render: stock => { const out = state ? stockOutstanding(state, stock) : 0, res = stockReservedQuantity(stock), free = freeQuantity(stock); return <div className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><span className="mist-num" style={{ whiteSpace: 'nowrap' }}>{uiText(isReturn(stock) ? `可用 ${stock.available} / 现存 ${stock.onHand} / 隔离 ${stock.locked} ${stock.unit}` : res > 0 ? `可分配 ${free} / 在库 ${stock.available} ${stock.unit}` : `可用 ${stock.available} / 累计入库 ${stock.quantity} ${stock.unit}`)}</span>{out > 0 && <small className="mist-muted">{uiText("已出库 ")}{out} {uiText(stock.unit)}</small>}{res > 0 && <small className="mist-muted">{uiText("已预留 ")}{res} {uiText(stock.unit)}</small>}{state && stockInTransit(state, stock.id) > 0 && <small className="mist-muted">{uiText("在途 ")}{stockInTransit(state, stock.id)} {uiText(stock.unit)}</small>}</div>; } },
-    { key: 'age', header: '库龄', width: '72px', align: 'right', hideOnMobile: true, render: stock => { const days = inventoryAgeDays(state!, stock, businessNow().toISOString()); return stock.available > 0 ? <span className="mist-num">{days}{uiText(" 天")}</span> : <span className="mist-muted">—</span>; } },
-    { key: 'state', header: '状态', width: '80px', render: stock => state ? stockState(state, stock) === 'available' && inventoryAgeDays(state!, stock, businessNow().toISOString()) > SLOW_DAYS ? <Pill tone="warn">{uiText('呆滞')}</Pill> : <Pill tone={STATE_TONE[stockState(state, stock)]}>{STATE_PILL[stockState(state, stock)]}</Pill> : null },
+    { key: 'location', header: '位置 / 货权', width: 'minmax(120px,1fr)', hideOnMobile: true, render: stock => { const d = inventoryIndex.stockDerivedById.get(stock.id), positions = d?.positions ?? fulfillmentPositions(stock); return <div className="mist-col" style={{ gap: 2 }}><span>{uiText(stock.warehouseId ? `${d?.warehouseName || warehouseName(stock.warehouseId)} · ` : '')}{uiText(positions.length > 1 ? `${positions.length} 个位置` : stock.location || '位置未记录')}</span><small className="mist-muted">{stock.owner}</small></div>; } },
+    { key: 'quantity', header: '数量', width: '188px', align: 'right', render: stock => { const d = inventoryIndex.stockDerivedById.get(stock.id), out = d ? d.outstanding : state ? stockOutstanding(state, stock) : 0, inTransit = d ? d.inTransit : state ? stockInTransit(state, stock.id) : 0, res = stockReservedQuantity(stock), free = freeQuantity(stock); return <div className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><span className="mist-num" style={{ whiteSpace: 'nowrap' }}>{uiText(isReturn(stock) ? `可用 ${stock.available} / 现存 ${stock.onHand} / 隔离 ${stock.locked} ${stock.unit}` : res > 0 ? `可分配 ${free} / 在库 ${stock.available} ${stock.unit}` : `可用 ${stock.available} / 累计入库 ${stock.quantity} ${stock.unit}`)}</span>{out > 0 && <small className="mist-muted">{uiText("已出库 ")}{out} {uiText(stock.unit)}</small>}{res > 0 && <small className="mist-muted">{uiText("已预留 ")}{res} {uiText(stock.unit)}</small>}{inTransit > 0 && <small className="mist-muted">{uiText("在途 ")}{inTransit} {uiText(stock.unit)}</small>}</div>; } },
+    { key: 'age', header: '库龄', width: '72px', align: 'right', hideOnMobile: true, render: stock => { const days = inventoryIndex.stockDerivedById.get(stock.id)?.ageDays ?? inventoryAgeDays(state!, stock, businessNow().toISOString()); return stock.available > 0 ? <span className="mist-num">{days}{uiText(" 天")}</span> : <span className="mist-muted">—</span>; } },
+    { key: 'state', header: '状态', width: '80px', render: stock => { if (!state) return null; const d = inventoryIndex.stockDerivedById.get(stock.id), st = d?.state ?? stockState(state, stock), ageDays = d?.ageDays ?? inventoryAgeDays(state, stock, businessNow().toISOString()); return st === 'available' && ageDays > SLOW_DAYS ? <Pill tone="warn">{uiText('呆滞')}</Pill> : <Pill tone={STATE_TONE[st]}>{STATE_PILL[st]}</Pill>; } },
   ];
   const exportRows = () => { const now = businessNow().toISOString(); exportRecords('库存来源台账', ['名称', '来源', '批号', '缸号', '订单条目', '累计入库', '在库数量', '隔离', '可用', '已预留', '借样在外', '在途', '已出库（净）', '单位', '入库日期', '库龄（天）', ...(canCost ? ['单位成本', '库存金额', '币种'] : []), '仓库', '位置', '货权'], rows.map(stock => { const cost = canCost ? stockUnitCost(state!, stock) : undefined; return [stock.name, isReturn(stock) ? returnCode(stock) : stock.sourceKind === 'other' ? stock.otherReceipt?.source : purchaseOf(stock)?.code || stock.receiptId, stock.batchNumber || '', stock.dyeLot || '', fulfillmentSourceLabel(state!, { kind: 'orderLine', orderId: stock.orderId, lineId: stock.lineId }), stock.quantity, stock.onHand ?? stock.available, stock.locked ?? '', stock.available, stockReservedQuantity(stock), stockSampleLoanQuantity(stock), stockInTransit(state!, stock.id), stockOutstanding(state!, stock), stock.unit, stockReceiptDay(state!,stock), inventoryAgeDays(state!, stock, now), ...(canCost ? [cost?.unitCost ?? '', cost ? round(cost.unitCost * stockLoanAdjustedValuationQuantity(stock)) : '', cost?.currency ?? ''] : []), warehouseName(stock.warehouseId), stock.location, stock.owner]; })); };
   const filtersOn = !!needle || stateFilter !== 'all' || sourceFilter !== 'all' || !!warehouseFilter;
@@ -342,18 +545,7 @@ export function InventoryPage() {
       <Select aria-label={uiText("仓库筛选")} value={warehouseFilter} onChange={event => setWarehouseFilter(event.target.value)} options={[{ value: '', label: '全部仓库' }, ...(f?.warehouses || []).map(row => ({ value: row.id, label: row.code + ' · ' + row.name + (row.active ? '' : '（停用）') }))]} />
       <Dropdown<SourceFilter> label={uiText("来源")} value={sourceFilter} onChange={setSourceFilter} options={[{ value: 'all', label: '全部' }, { value: 'purchase', label: '采购交付入库' }, { value: 'other', label: '其他入库' }, { value: 'claimReturn', label: '退货入库' }]} />
     </Toolbar>
-    {!hasClaim && (() => {
-      const inTransitTransfers = (f?.purchases || []).flatMap(p => {
-        if (!sourceMode && p.domain !== domain) return [];
-        if (route.section && p.id !== route.section) return [];
-        return (p.warehouseTransfers || []).flatMap(t => {
-          if (warehouseFilter && t.warehouseId !== warehouseFilter) return [];
-          const used = (f?.receipts || []).filter(r => r.purchaseId === p.id && !r.reversed && r.factoryTransferId === t.id).reduce((n, r) => round(n + r.quantity + r.rejected), 0);
-          const remaining = round(t.quantity - used);
-          return remaining > 0 ? [{ purchase: p, transfer: t, remaining }] : [];
-        });
-      });
-      if (!inTransitTransfers.length) return null;
+    {!hasClaim && inTransitTransfers.length > 0 && (() => {
       const canReceivePurchase = session.hasPermission('procurement:write');
       return <div className="mist-section"><Card><div className="mist-card-body mist-col">
         <span className="mist-eyebrow">{ui`工厂发仓待入库 · ${inTransitTransfers.length} 笔`}</span>

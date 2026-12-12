@@ -12,6 +12,7 @@ import type { MistContext, MistState } from './mistWorkspace';
 import { mistBusinessDate } from './mistBusinessClock';
 import { stableJson } from './stableJson';
 import { allocationFacts, allocationDate } from './mistAllocationFacts';
+import { billRecognizedDate } from './mistPayables';
 import type { OrderCostState } from './mistOrderCost';
 
 export type PeriodClose = { month: string; closedAt: string; closedBy: string; note: string; reopened?: { at: string; actor: string; reason: string } };
@@ -53,7 +54,10 @@ function datedFacts(root: Root): Dated[] {
     for (const w of i.writeoffs || []) put('writeoff:' + w.id, instantMonth(w.reversed?.at || w.at), w);
   }
   const pay = root.payables;
-  for (const b of pay?.bills || []) put('bill:' + b.id, month(b.invoiceDate) || instantMonth(b.registeredAt), b);
+  for (const b of pay?.bills || []) {
+    const recognized = billRecognizedDate(b);
+    if (recognized) put('bill:' + b.id, month(recognized), b);
+  }
   for (const p of pay?.payments || []) put('supplierPayment:' + p.id, month(p.date), p);
   const supplierPaymentDate = new Map((pay?.payments || []).map(p => [p.id, p.date]));
   const supplierAllocationDate = new Map((pay?.allocations || []).map(a => [a.id, supplierPaymentDate.get(a.supplierPaymentId)]));

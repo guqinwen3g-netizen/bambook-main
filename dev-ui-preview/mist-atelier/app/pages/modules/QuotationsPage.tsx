@@ -1,4 +1,4 @@
-import { uiText, ui } from '../../../../../services/interfaceLanguage';
+import { uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import {businessNow} from '../../runtime/businessClock';
 /** 报价管理：成衣 / 面料两个板块分开；阶段流水线 + 报价单详情（版本链、审批、发送与客户反馈、转订单）。所有对外事实都登记真实依据。 */
 import React from 'react';
@@ -58,17 +58,20 @@ export function quotationStage(q: MarketQuotation): QuoteStage {
   if (q.status === 'Rejected' || q.status === 'Expired' || q.status === 'Voided') return 'closed';
   return q.approval?.status === 'pending' ? 'pending' : 'draft';
 }
+const STAGE_ORDER: Record<QuoteStage, number> = { pending: 0, draft: 1, sent: 2, accepted: 3, converted: 4, closed: 5 };
 const daysBetween = (from: string, to: string) => Math.round((Date.parse(to + 'T00:00:00Z') - Date.parse(from + 'T00:00:00Z')) / 86400000);
-export function quotationFlags(all: MarketQuotation[], q: MarketQuotation, day: string) {
+function quotationFlagsWithNext(q: MarketQuotation, day: string, next: MarketQuotation | undefined) {
   const stage = quotationStage(q), flags: Array<{ key: Exclude<FlagFilter, 'all'> | 'returned'; label: string; tone: Tone }> = [];
   const open = stage === 'draft' || stage === 'pending' || stage === 'sent';
   if (open && q.validUntil < day) flags.push({ key: 'overdue', label: '已过有效期', tone: 'bad' });
   else if (open && daysBetween(day, q.validUntil) <= NEAR_DAYS) flags.push({ key: 'expiring', label: `${daysBetween(day, q.validUntil)} 天后到期`, tone: 'warn' });
   if ((stage === 'draft' || stage === 'pending') && quotationNeedsApproval(q) && q.approval?.status !== 'approved') flags.push({ key: 'belowCost', label: '低于成本或成本待核', tone: 'warn' });
   if (q.approval?.status === 'rejected' && stage === 'draft') flags.push({ key: 'returned', label: '审批退回', tone: 'bad' });
-  const next = all.find(x => x.previousId === q.id && x.status !== 'Voided');
   if (next) flags.push({ key: 'superseded', label: `已有新版本 ${next.code}`, tone: 'neutral' });
   return flags;
+}
+export function quotationFlags(all: MarketQuotation[], q: MarketQuotation, day: string) {
+  return quotationFlagsWithNext(q, day, all.find(x => x.previousId === q.id && x.status !== 'Voided'));
 }
 const margin = (price: string, cost: string) => { const p = Number(price), c = Number(cost); return cost && p > 0 && c > 0 && Number.isFinite(c) ? Math.round((p - c) / p * 1000) / 10 : null; };
 const version = (q: MarketQuotation) => 'V' + (q.revision || 1);
@@ -84,6 +87,7 @@ export type QuotationWorkbenchProps = {
 };
 
 export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, history }: QuotationWorkbenchProps) {
+  useInterfaceLanguage();
   const { state, run, error, refresh, loading, saving, pending, uploadFile, downloadFile, fileUrl, workspace: activeWorkspace } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), toast = useToast();
   const members = workspaceMembers(activeWorkspace, state, session.user);
   const [domainChoice, setDomainChoice] = React.useState<QuoteDomain | null>(null), [stageFilter, setStageFilter] = React.useState<StageFilter>('all'), [flagFilter, setFlagFilter] = React.useState<FlagFilter>('all'), [query, setQuery] = React.useState('');
@@ -93,20 +97,77 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
   React.useEffect(() => { if (route.id) { setPicked(route.id); setDomainChoice(null); } }, [route.id]);
   const day = marketBusinessDate(businessNow());
   const all = state?.market.quotations || [];
-  const customerName = (id: string) => state?.customers.find(c => c.id === id)?.name || '未知客户';
-  const routed = all.find(q => q.id === route.id);
-  const domainOf = (q: MarketQuotation) => quotationDomain(state, q);
-  const domain: QuoteDomain = domainChoice || (routed ? domainOf(routed) : undefined) || preferredDomain({ userId: session.user?.id, workspaceId: activeWorkspace?.id, state }) || (all.some(q => domainOf(q) === 'garment') || !all.some(q => domainOf(q) === 'fabric') ? 'garment' : 'fabric');
+  const quoteIndex = React.useMemo(() => {
+    const quotations = state?.market.quotations || [];
+    const customerNameById = new Map<string, string>();
+    for (const c of state?.customers || []) {
+      if (!customerNameById.has(c.id)) customerNameById.set(c.id, c.name);
+    }
+    const productById = new Map<string, MistState['market']['products'][number]>();
+    for (const p of state?.market.products || []) {
+      if (!productById.has(p.id)) productById.set(p.id, p);
+    }
+    const devDomainById = new Map<string, QuoteDomain>();
+    for (const d of state?.devs || []) {
+      if (!devDomainById.has(d.id)) devDomainById.set(d.id, developmentDomain(d.values));
+    }
+    const nextVersionById = new Map<string, MarketQuotation>();
+    for (const q of quotations) {
+      if (q.previousId && q.status !== 'Voided' && !nextVersionById.has(q.previousId)) {
+        nextVersionById.set(q.previousId, q);
+      }
+    }
+    const domainById = new Map<string, QuoteDomain>();
+    const stageById = new Map<string, QuoteStage>();
+    const flagsById = new Map<string, ReturnType<typeof quotationFlags>>();
+    const searchTextById = new Map<string, string>();
+    const quotationById = new Map<string, MarketQuotation>();
+    let garmentCount = 0;
+    let fabricCount = 0;
+    for (const q of quotations) {
+      if (!quotationById.has(q.id)) quotationById.set(q.id, q);
+      let d: QuoteDomain = 'garment';
+      for (const line of q.lines) {
+        const product = productById.get(line.productId);
+        if (product?.category === 'fabric') { d = 'fabric'; break; }
+        if (!product && line.sourceDevId && devDomainById.get(line.sourceDevId) === 'fabric') { d = 'fabric'; break; }
+      }
+      domainById.set(q.id, d);
+      if (d === 'fabric') fabricCount++; else garmentCount++;
+      stageById.set(q.id, quotationStage(q));
+      flagsById.set(q.id, quotationFlagsWithNext(q, day, nextVersionById.get(q.id)));
+      const cname = customerNameById.get(q.customerId) || '未知客户';
+      searchTextById.set(q.id, `${q.code} ${cname} ${q.season} ${q.deliveryTerms} ${q.lines.map(l => l.name + ' ' + l.style).join(' ')}`.toLowerCase());
+    }
+    return { customerNameById, nextVersionById, domainById, stageById, flagsById, searchTextById, quotationById, garmentCount, fabricCount };
+  }, [state, day]);
+  const customerName = (id: string) => quoteIndex.customerNameById.get(id) || '未知客户';
+  const routed = route.id ? quoteIndex.quotationById.get(route.id) : undefined;
+  const domainOf = (q: MarketQuotation) => quoteIndex.domainById.get(q.id) ?? quotationDomain(state, q);
+  const domain: QuoteDomain = domainChoice || (routed ? domainOf(routed) : undefined) || preferredDomain({ userId: session.user?.id, workspaceId: activeWorkspace?.id, state }) || (quoteIndex.garmentCount > 0 || quoteIndex.fabricCount === 0 ? 'garment' : 'fabric');
   // mar23：从客户页进入时只看该客户的报价，可清除。
   const [customerOnly, setCustomerOnly] = React.useState(route.customerId || '');
   React.useEffect(() => { setCustomerOnly(route.customerId || ''); }, [route.customerId]);
-  const domainRows = all.filter(q => domainOf(q) === domain && (!customerOnly || q.customerId === customerOnly));
+  const domainRows = React.useMemo(
+    () => all.filter(q => (quoteIndex.domainById.get(q.id) ?? quotationDomain(state, q)) === domain && (!customerOnly || q.customerId === customerOnly)),
+    [all, state, quoteIndex, domain, customerOnly],
+  );
   const needle = query.trim().toLowerCase();
-  const searched = domainRows.filter(q => (!needle || `${q.code} ${customerName(q.customerId)} ${q.season} ${q.deliveryTerms} ${q.lines.map(l => l.name + ' ' + l.style).join(' ')}`.toLowerCase().includes(needle)) && (flagFilter === 'all' || quotationFlags(all, q, day).some(f => f.key === flagFilter)));
-  const stageCount = (s: StageFilter) => searched.filter(q => s === 'all' || quotationStage(q) === s).length;
-  const order: QuoteStage[] = ['pending', 'draft', 'sent', 'accepted', 'converted', 'closed'];
-  const rows = searched.filter(q => stageFilter === 'all' || quotationStage(q) === stageFilter)
-    .sort((a, b) => order.indexOf(quotationStage(a)) - order.indexOf(quotationStage(b)) || a.validUntil.localeCompare(b.validUntil) || a.code.localeCompare(b.code));
+  const searched = React.useMemo(
+    () => domainRows.filter(q => (!needle || (quoteIndex.searchTextById.get(q.id) || '').includes(needle)) && (flagFilter === 'all' || (quoteIndex.flagsById.get(q.id) || []).some(f => f.key === flagFilter))),
+    [domainRows, needle, flagFilter, quoteIndex],
+  );
+  const stageCounts = React.useMemo(() => {
+    const counts: Record<StageFilter, number> = { all: searched.length, draft: 0, pending: 0, sent: 0, accepted: 0, converted: 0, closed: 0 };
+    for (const q of searched) counts[quoteIndex.stageById.get(q.id) ?? quotationStage(q)]++;
+    return counts;
+  }, [searched, quoteIndex]);
+  const stageCount = (s: StageFilter) => stageCounts[s];
+  const rows = React.useMemo(
+    () => searched.filter(q => stageFilter === 'all' || (quoteIndex.stageById.get(q.id) ?? quotationStage(q)) === stageFilter)
+      .sort((a, b) => STAGE_ORDER[quoteIndex.stageById.get(a.id) ?? quotationStage(a)] - STAGE_ORDER[quoteIndex.stageById.get(b.id) ?? quotationStage(b)] || a.validUntil.localeCompare(b.validUntil) || a.code.localeCompare(b.code)),
+    [searched, stageFilter, quoteIndex],
+  );
   const selected = rows.find(q => q.id === picked) || (picked ? domainRows.find(q => q.id === picked) : undefined);
   const can = session.hasPermission('quotations:write'), canOrder = session.hasPermission('orders:write'), canApprove = session.hasPermission('quotations:approve'), me = session.user?.id || '';
   const locked = saving || !!pending;
@@ -158,11 +219,16 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
     const file = docFile(fileId); if (!file) { setFailure('报价单文件不可用或无权读取'); return; }
     const win = window.open('', '_blank');
     void act(async () => {
-      const response = await fetch(fileUrl(file), { headers: getAuthHeaders(), credentials: 'include' });
-      if (!response.ok) { win?.close(); throw new Error('报价单文件读取失败'); }
-      const url = URL.createObjectURL(new Blob([await response.arrayBuffer()], { type: 'application/pdf' }));
-      if (win) win.location.href = url; else window.open(url, '_blank');
-      window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+      try {
+        const response = await fetch(fileUrl(file), { headers: getAuthHeaders(), credentials: 'include' });
+        if (!response.ok) throw new Error('报价单文件读取失败');
+        const url = URL.createObjectURL(new Blob([await response.arrayBuffer()], { type: 'application/pdf' }));
+        if (win) win.location.href = url; else window.open(url, '_blank');
+        window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+      } catch (cause) {
+        win?.close();
+        throw cause;
+      }
     });
   };
   const exportQuote = (q: MarketQuotation) => downloadModuleCsv(`${q.code}.csv`, ['产品', '款号 / 编码', '规格', '数量', '单位', '单价', '金额', '币种'], q.lines.map(l => [l.name, l.style, l.specification, l.qty, l.unit, l.price, l.amount, q.currency]));
@@ -170,8 +236,8 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
     { key: 'code', header: '报价 / 客户', width: 'minmax(150px,1.1fr)', render: q => <ObjectCell name={<><Mono>{q.code.replace(/-V\d+$/, '')}</Mono> <Pill tone={q.revision ? 'accent' : 'neutral'}>{version(q)}</Pill></>} meta={customerName(q.customerId)} /> },
     { key: 'lines', header: '条目', width: 'minmax(110px,1fr)', hideOnMobile: true, render: q => <span className="mist-col" style={{ gap: 2 }}><span>{q.lines[0]?.name || '—'}</span><small className="mist-muted">{uiText(q.lines.length > 1 ? `等 ${q.lines.length} 项` : q.lines[0] ? `${q.lines[0].qty} ${q.lines[0].unit}` : '')}</small></span> },
     { key: 'total', header: '金额 / 术语', width: '118px', align: 'right', render: q => <span className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><span className="mist-num" style={{ whiteSpace: 'nowrap' }}>{q.currency} {quoteMoney(q.total)}</span><small className="mist-muted">{q.deliveryTerms}</small></span> },
-    { key: 'valid', header: '有效期', width: '96px', render: q => { const f = quotationFlags(all, q, day).find(x => x.key === 'overdue' || x.key === 'expiring'); return <span className="mist-col" style={{ gap: 2 }}><span className="mist-num">{q.validUntil}</span>{f && <small className={f.tone === 'bad' ? 'mist-tone-bad' : 'mist-tone-warn'}>{uiText(f.label)}</small>}</span>; } },
-    { key: 'stage', header: '状态', width: '112px', render: q => { const s = quotationStage(q), superseded = all.some(x => x.previousId === q.id && x.status !== 'Voided'); return <span className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={s === 'draft' && q.approval?.status === 'approved' ? 'accent' : STAGE_TONE[s]}>{quotationStageLabel(q)}</Pill>{superseded && <small className="mist-muted">{uiText("已出新版本")}</small>}</span>; } },
+    { key: 'valid', header: '有效期', width: '96px', render: q => { const f = (quoteIndex.flagsById.get(q.id) || []).find(x => x.key === 'overdue' || x.key === 'expiring'); return <span className="mist-col" style={{ gap: 2 }}><span className="mist-num">{q.validUntil}</span>{f && <small className={f.tone === 'bad' ? 'mist-tone-bad' : 'mist-tone-warn'}>{uiText(f.label)}</small>}</span>; } },
+    { key: 'stage', header: '状态', width: '112px', render: q => { const s = quoteIndex.stageById.get(q.id) ?? quotationStage(q), superseded = quoteIndex.nextVersionById.has(q.id); return <span className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={s === 'draft' && q.approval?.status === 'approved' ? 'accent' : STAGE_TONE[s]}>{quotationStageLabel(q)}</Pill>{superseded && <small className="mist-muted">{uiText("已出新版本")}</small>}</span>; } },
   ];
   const empty = domainRows.length
     ? <EmptyState icon={SearchX} title={uiText("没有符合条件的报价")} description={uiText("换个关键词或清除筛选。")} action={<Button onClick={() => { setQuery(''); setStageFilter('all'); setFlagFilter('all'); }}>{uiText("清除筛选")}</Button>} />
@@ -183,7 +249,7 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
         onExport={() => exportQuote(selected)} onOpen={(view, id, extra) => go(view, id, extra)} attachments={attachments(selected, !can || selected.status !== 'Draft' || selected.approval?.status === 'pending')} history={history(selected.id)} />
     : <EmptyState icon={FileText} title={uiText("报价单详情")} description={uiText("从左侧列表选择一份报价，查看条目、版本、审批与客户反馈。")} compact />;
   const summary = selected ? (() => {
-    const stage = quotationStage(selected), flags = quotationFlags(all, selected, day);
+    const stage = quoteIndex.stageById.get(selected.id) ?? quotationStage(selected), flags = quoteIndex.flagsById.get(selected.id) ?? quotationFlags(all, selected, day);
     return <PreviewSummary openLabel="打开报价单" onOpen={() => full.open(selected.id)} data={{ code: <>{selected.code} · {version(selected)}</>, status: <Pill tone={STAGE_TONE[stage]}>{quotationStageLabel(selected)}</Pill>, title: customerName(selected.customerId),
       description: selected.season ? `季节 ${selected.season}` : undefined,
       facts: [{ label: '金额', value: <span className="mist-num">{selected.currency} {quoteMoney(selected.total)}</span> }, { label: '条目', value: `${selected.lines.length} 行` }, { label: '贸易术语', value: selected.deliveryTerms || '未填' }, { label: '付款条件', value: selected.paymentTerms || '未填' }, { label: '有效期至', value: selected.validUntil || '未填' }],
@@ -199,7 +265,7 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
       </>} />
     {!can && <div className="mist-section"><Banner variant="status" tone="neutral" title={uiText("只读查看")}>{uiText("你的账号没有报价写权限，可以查看报价单、版本与审批记录。")}</Banner></div>}
     {(error || failure) && <FailureNotice title="报价操作未完成" detail={failure || error} retry={error ? () => void refresh() : undefined} />}
-    <Tabs<QuoteDomain> value={domain} onChange={changeDomain} options={[{ value: 'garment', label: '成衣业务', count: all.filter(q => domainOf(q) === 'garment').length }, { value: 'fabric', label: '面料业务', count: all.filter(q => domainOf(q) === 'fabric').length }]} />
+    <Tabs<QuoteDomain> value={domain} onChange={changeDomain} options={[{ value: 'garment', label: '成衣业务', count: quoteIndex.garmentCount }, { value: 'fabric', label: '面料业务', count: quoteIndex.fabricCount }]} />
     <Pipeline<StageFilter> value={stageFilter} onChange={setStageFilter} items={[
       { value: 'all', label: '全部', count: stageCount('all'), color: 'var(--mist-ink-2)' },
       { value: 'draft', label: '草稿', count: stageCount('draft'), color: 'var(--mist-ink-3)' },

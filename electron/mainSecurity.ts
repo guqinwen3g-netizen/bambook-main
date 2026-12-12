@@ -108,11 +108,3 @@ export function isTrustedAgentPetUrl(
     }
     return isAllowedFilePathUrl(pageUrl, options.rendererHtmlPath);
 }
-
-/**
- * Allowed URL predicate for the hidden invoice PDF print window:
- * only the exact temporary HTML file generated for that print job.
- */
-export function isAllowedPrintWindowUrl(pageUrl: string, tempHtmlPath: string): boolean {
-    return isAllowedFilePathUrl(pageUrl, tempHtmlPath);
-}

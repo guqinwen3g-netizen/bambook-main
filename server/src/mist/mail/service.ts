@@ -29,6 +29,8 @@ export const MAIL_BIND_TIMEOUT_MS = 30_000;
 export const MAIL_VERIFY_TIMEOUT_MS = 45_000;
 export const MAIL_APPEND_SENT_TIMEOUT_MS = 20_000;
 const BODY_LIMIT = 100_000;
+/** 入站 HTML 正文解析与纯文本剥离的安全字符上限，避免数十 MiB 载荷阻塞主线程。 */
+export const MAIL_HTML_MAX_CHARS = 512 * 1024;
 const MAIL_PORTS = new Set([143, 465, 587, 993]);
 const list = (value: string | undefined) => (value || '').split(',').map(item => item.trim().toLowerCase()).filter(Boolean);
 
@@ -45,27 +47,311 @@ export function sanitizeMailAttachmentName(raw: string | undefined, maxLen = 180
   return candidate;
 }
 
-const NAMED_ENTITIES: Record<string, string> = {
-  nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", copy: '©', reg: '®', trade: '™', mdash: '—', ndash: '–', hellip: '…', bull: '•',
-};
-/** HTML 回退纯文本：剥离 style/script 与注释，按块级标签换行并解码常见字符实体。 */
+const NAMED_ENTITIES = new Map<string, string>([
+  ['nbsp', ' '], ['amp', '&'], ['lt', '<'], ['gt', '>'], ['quot', '"'], ['apos', "'"],
+  ['copy', '©'], ['reg', '®'], ['trade', '™'], ['mdash', '—'], ['ndash', '–'], ['hellip', '…'], ['bull', '•'],
+]);
+const BLOCK_CLOSE_TAGS = new Set([
+  'p', 'div', 'tr', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'section', 'article', 'table',
+]);
+const isAsciiSpace = (code: number) => code === 32 || code === 9 || code === 10 || code === 13 || code === 12;
+const isAsciiLetter = (code: number) => (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+const isAsciiAlphaNum = (code: number) => isAsciiLetter(code) || (code >= 48 && code <= 57);
+const hexDigitValue = (code: number) => (code >= 48 && code <= 57 ? code - 48 : code >= 65 && code <= 70 ? code - 55 : code >= 97 && code <= 102 ? code - 87 : -1);
+function equalsAsciiLower(str: string, offset: number, lowerExpected: string): boolean {
+  const n = lowerExpected.length;
+  if (offset + n > str.length) return false;
+  for (let k = 0; k < n; k++) {
+    let c = str.charCodeAt(offset + k);
+    if (c >= 65 && c <= 90) c += 32;
+    if (c !== lowerExpected.charCodeAt(k)) return false;
+  }
+  return true;
+}
+function findTagEnd(input: string, from: number): number {
+  const len = input.length;
+  let quote = 0, afterEq = false;
+  for (let p = from; p < len; p++) {
+    const c = input.charCodeAt(p);
+    if (quote !== 0) {
+      if (c === quote) quote = 0;
+      continue;
+    }
+    if (c === 62 /* '>' */) return p;
+    if (c === 61 /* '=' */) { afterEq = true; continue; }
+    if (isAsciiSpace(c)) continue;
+    if (afterEq && (c === 34 /* '"' */ || c === 39 /* "'" */)) {
+      quote = c;
+      afterEq = false;
+      continue;
+    }
+    afterEq = false;
+  }
+  return -1;
+}
+function findRawTextCloseEnd(input: string, from: number, tag: 'style' | 'script'): number {
+  const len = input.length, tagLen = tag.length;
+  let pos = from;
+  while (pos < len) {
+    const idx = input.indexOf('</', pos);
+    if (idx === -1) return -1;
+    const nameEnd = idx + 2 + tagLen;
+    if (nameEnd < len && equalsAsciiLower(input, idx + 2, tag)) {
+      const next = input.charCodeAt(nameEnd);
+      if (next === 62 /* '>' */) return nameEnd + 1;
+      if (isAsciiSpace(next) || next === 47 /* '/' */) {
+        const closeGt = input.indexOf('>', nameEnd + 1);
+        return closeGt === -1 ? -1 : closeGt + 1;
+      }
+    }
+    pos = idx + 2;
+  }
+  return -1;
+}
+function decodeNumericCodePoint(code: number, fallback: string): string {
+  if (!Number.isFinite(code) || code < 0 || code > 0x10ffff) return fallback;
+  if (code < 0x20 && code !== 0x09 && code !== 0x0a) return ' ';
+  try { return String.fromCodePoint(code); } catch { return fallback; }
+}
+function normalizePlainText(text: string): string {
+  const lines = text.split('\n');
+  const out: string[] = [];
+  let emptyRun = 0;
+  for (let idx = 0; idx < lines.length; idx++) {
+    const line = lines[idx];
+    let start = 0, end = line.length;
+    while (start < end) {
+      const c = line.charCodeAt(start);
+      if (c === 32 || c === 9 || c === 13) start++;
+      else break;
+    }
+    while (end > start) {
+      const c = line.charCodeAt(end - 1);
+      if (c === 32 || c === 9 || c === 13) end--;
+      else break;
+    }
+    if (start === end) {
+      emptyRun++;
+      if (emptyRun <= 1) out.push('');
+      continue;
+    }
+    emptyRun = 0;
+    let segStart = start, p = start;
+    let collapsed: string[] | null = null;
+    while (p < end) {
+      const c = line.charCodeAt(p);
+      if (c === 32 || c === 9) {
+        let q = p + 1;
+        while (q < end) {
+          const cq = line.charCodeAt(q);
+          if (cq === 32 || cq === 9) q++;
+          else break;
+        }
+        if (q - p >= 2) {
+          if (!collapsed) collapsed = [];
+          if (p > segStart) collapsed.push(line.slice(segStart, p));
+          collapsed.push(' ');
+          segStart = q;
+        }
+        p = q;
+      } else {
+        p++;
+      }
+    }
+    if (!collapsed) {
+      out.push(start === 0 && end === line.length ? line : line.slice(start, end));
+    } else {
+      if (segStart < end) collapsed.push(line.slice(segStart, end));
+      out.push(collapsed.join(''));
+    }
+  }
+  return out.join('\n').trim();
+}
+/** HTML 回退纯文本：按安全上限截断并以单趟 O(N) 线性扫描剥离注释、style/script 与标签，按块级标签换行并解码常见字符实体。 */
 export function htmlToPlainText(html: string): string {
-  const stripped = String(html || '')
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/(?:p|div|tr|li|h[1-6]|blockquote|section|article|table)>/gi, '\n')
-    .replace(/<[^>]+>/g, ' ');
-  const decoded = stripped.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (all, entity: string) => {
-    const lower = entity.toLowerCase();
-    if (lower in NAMED_ENTITIES) return NAMED_ENTITIES[lower];
-    const code = lower.startsWith('#x') ? parseInt(lower.slice(2), 16) : lower.startsWith('#') ? parseInt(lower.slice(1), 10) : NaN;
-    if (!Number.isFinite(code) || code < 0 || code > 0x10ffff) return all;
-    if (code < 0x20 && code !== 0x09 && code !== 0x0a) return ' ';
-    try { return String.fromCodePoint(code); } catch { return all; }
-  });
-  return decoded.replace(/[ \t\r]+\n/g, '\n').replace(/\n[ \t\r]+/g, '\n').replace(/[ \t]{2,}/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+  const raw = String(html || '');
+  if (!raw) return '';
+  let limit = raw.length > MAIL_HTML_MAX_CHARS ? MAIL_HTML_MAX_CHARS : raw.length;
+  if (limit < raw.length && limit > 0) {
+    const last = raw.charCodeAt(limit - 1);
+    if (last >= 0xd800 && last <= 0xdbff) limit--;
+  }
+  const input = limit === raw.length ? raw : raw.slice(0, limit);
+  const len = input.length;
+  const chunks: string[] = [];
+  let textStart = 0, i = 0;
+  const flushText = (end: number) => {
+    if (end > textStart) chunks.push(input.slice(textStart, end));
+  };
+  const pushSpace = () => {
+    if (!chunks.length) return;
+    const last = chunks[chunks.length - 1];
+    if (last !== ' ' && last !== '\n') chunks.push(' ');
+  };
+  const pushNewline = () => {
+    const n = chunks.length;
+    if (n >= 2 && chunks[n - 1] === '\n' && chunks[n - 2] === '\n') return;
+    chunks.push('\n');
+  };
+
+  while (i < len) {
+    const ch = input.charCodeAt(i);
+    if (ch === 60 /* '<' */) {
+      if (i + 1 >= len) { i++; continue; }
+      const next = input.charCodeAt(i + 1);
+
+      // HTML 注释 <!-- ... -->；未闭合时直接安全截断至末尾（0 回溯）
+      if (next === 33 /* '!' */ && i + 3 < len && input.charCodeAt(i + 2) === 45 /* '-' */ && input.charCodeAt(i + 3) === 45 /* '-' */) {
+        flushText(i);
+        const end = input.indexOf('-->', i + 4);
+        if (end === -1) { textStart = len; break; }
+        i = end + 3;
+        textStart = i;
+        continue;
+      }
+
+      // 非标签起始的裸 '<'（例如 "a < 10" 或 "<<<"），保留字面量并线性前进
+      const isOpenLetter = isAsciiLetter(next);
+      if (!isOpenLetter && next !== 47 /* '/' */ && next !== 33 /* '!' */ && next !== 63 /* '?' */) {
+        i++;
+        continue;
+      }
+
+      flushText(i);
+
+      // 闭合标签 </...>
+      if (next === 47 /* '/' */) {
+        const gt = input.indexOf('>', i + 2);
+        if (gt === -1) { textStart = len; break; }
+        let nameEnd = i + 2;
+        while (nameEnd < gt && isAsciiAlphaNum(input.charCodeAt(nameEnd))) nameEnd++;
+        let onlySpaceAfter = true;
+        for (let k = nameEnd; k < gt; k++) {
+          if (!isAsciiSpace(input.charCodeAt(k))) { onlySpaceAfter = false; break; }
+        }
+        const tagLen = nameEnd - (i + 2);
+        if (onlySpaceAfter && tagLen >= 1 && tagLen <= 10 && BLOCK_CLOSE_TAGS.has(input.slice(i + 2, nameEnd).toLowerCase())) {
+          pushNewline();
+        } else {
+          pushSpace();
+        }
+        i = gt + 1;
+        textStart = i;
+        continue;
+      }
+
+      // 声明与处理指令 <!...> / <?...>
+      if (next === 33 /* '!' */ || next === 63 /* '?' */) {
+        const gt = input.indexOf('>', i + 2);
+        if (gt === -1) { textStart = len; break; }
+        pushSpace();
+        i = gt + 1;
+        textStart = i;
+        continue;
+      }
+
+      // 开始标签 <tag ...>
+      let nameEnd = i + 2;
+      while (nameEnd < len && isAsciiAlphaNum(input.charCodeAt(nameEnd))) nameEnd++;
+      const tagLen = nameEnd - (i + 1);
+      const boundary = nameEnd < len ? input.charCodeAt(nameEnd) : -1;
+      const validBoundary = boundary === -1 || boundary === 62 /* '>' */ || boundary === 47 /* '/' */ || isAsciiSpace(boundary);
+
+      // <style ...>...</style> 与 <script ...>...</script>（未闭合直接安全截断至末尾，0 回溯）
+      if (validBoundary && ((tagLen === 5 && equalsAsciiLower(input, i + 1, 'style')) || (tagLen === 6 && equalsAsciiLower(input, i + 1, 'script')))) {
+        const gt = boundary === 62 ? nameEnd : boundary === -1 ? -1 : findTagEnd(input, nameEnd);
+        if (gt === -1) { textStart = len; break; }
+        if (input.charCodeAt(gt - 1) === 47 /* '/' */) {
+          pushSpace();
+          i = gt + 1;
+          textStart = i;
+          continue;
+        }
+        const closeEnd = findRawTextCloseEnd(input, gt + 1, tagLen === 5 ? 'style' : 'script');
+        if (closeEnd === -1) { textStart = len; break; }
+        pushSpace();
+        i = closeEnd;
+        textStart = i;
+        continue;
+      }
+
+      const gt = boundary === 62 ? nameEnd : boundary === -1 ? -1 : findTagEnd(input, nameEnd);
+      if (gt === -1) { textStart = len; break; }
+      if (validBoundary && tagLen === 2 && equalsAsciiLower(input, i + 1, 'br')) {
+        pushNewline();
+      } else {
+        pushSpace();
+      }
+      i = gt + 1;
+      textStart = i;
+      continue;
+    }
+
+    if (ch === 38 /* '&' */) {
+      if (i + 2 < len && input.charCodeAt(i + 1) === 35 /* '#' */) {
+        const c2 = input.charCodeAt(i + 2);
+        if (c2 === 120 /* 'x' */ || c2 === 88 /* 'X' */) {
+          let j = i + 3, code = 0;
+          while (j < len) {
+            const d = hexDigitValue(input.charCodeAt(j));
+            if (d < 0) break;
+            if (code <= 0x10ffff) code = code * 16 + d;
+            j++;
+          }
+          if (j > i + 3 && j < len && input.charCodeAt(j) === 59 /* ';' */) {
+            flushText(i);
+            chunks.push(decodeNumericCodePoint(code, input.slice(i, j + 1)));
+            i = j + 1;
+            textStart = i;
+            continue;
+          }
+          i = j;
+          continue;
+        }
+        let j = i + 2, code = 0;
+        while (j < len) {
+          const d = input.charCodeAt(j) - 48;
+          if (d < 0 || d > 9) break;
+          if (code <= 0x10ffff) code = code * 10 + d;
+          j++;
+        }
+        if (j > i + 2 && j < len && input.charCodeAt(j) === 59 /* ';' */) {
+          flushText(i);
+          chunks.push(decodeNumericCodePoint(code, input.slice(i, j + 1)));
+          i = j + 1;
+          textStart = i;
+          continue;
+        }
+        i = j;
+        continue;
+      }
+
+      let j = i + 1;
+      while (j < len && isAsciiLetter(input.charCodeAt(j))) j++;
+      if (j > i + 1 && j < len && input.charCodeAt(j) === 59 /* ';' */) {
+        const entityLen = j - (i + 1);
+        if (entityLen <= 6) {
+          const named = NAMED_ENTITIES.get(input.slice(i + 1, j).toLowerCase());
+          if (named !== undefined) {
+            flushText(i);
+            chunks.push(named);
+            i = j + 1;
+            textStart = i;
+            continue;
+          }
+        }
+        i = j + 1;
+        continue;
+      }
+      i = j > i + 1 ? j : i + 1;
+      continue;
+    }
+
+    i++;
+  }
+
+  flushText(len);
+  return normalizePlainText(chunks.join(''));
 }
 
 /** 供 repository.ts 在 email.purge 事务提交后回收磁盘物理文件：只返回已从状态移除且在 after 中零引用的邮件附件 ID。 */
@@ -450,7 +736,15 @@ export class MistMailService {
       };
     }
     let mail: ParsedMail | undefined;
-    try { mail = await simpleParser(row.raw, { skipHtmlToText: false, skipTextLinks: true }); } catch { mail = undefined; }
+    try {
+      mail = await simpleParser(row.raw, {
+        skipHtmlToText: true,
+        skipTextToHtml: true,
+        skipTextLinks: true,
+        skipImageLinks: true,
+        maxHtmlLengthToParse: MAIL_HTML_MAX_CHARS,
+      });
+    } catch { mail = undefined; }
     const base = { remote: { folder: target.remote, uid: row.uid, uidValidity }, folder: target.folder, read: row.seen, starred: !!row.starred, hash: rawMailHash(row.raw) };
     if (!mail) return { ...base, messageId: '', inReplyTo: '', references: [], from: { name: '', address: '' }, to: [], cc: [], subject: '（邮件无法解析）', body: '这封邮件的内容无法解析，请在原邮箱中查看。', at: this.now().toISOString(), attachments: [] };
     const attachments: EmailSyncedMessage['attachments'] = [];
@@ -489,7 +783,8 @@ export class MistMailService {
       });
     }
     const references = Array.isArray(mail.references) ? mail.references : mail.references ? [mail.references] : [];
-    const body = (mail.text?.trim() ? mail.text.replace(/\u00a0/g, ' ') : typeof mail.html === 'string' ? htmlToPlainText(mail.html) : '').slice(0, BODY_LIMIT);
+    const rawText = typeof mail.text === 'string' ? mail.text : '';
+    const body = (rawText.trim() ? rawText.slice(0, BODY_LIMIT).replace(/\u00a0/g, ' ') : typeof mail.html === 'string' ? htmlToPlainText(mail.html) : '').slice(0, BODY_LIMIT);
     return { ...base, messageId: mail.messageId || '', inReplyTo: mail.inReplyTo || '', references, from: addresses(mail.from)[0] || { name: '', address: '' }, to: addresses(mail.to), cc: addresses(mail.cc), subject: mail.subject || '（无主题）', body, at: (mail.date || this.now()).toISOString(), attachments };
   }
 

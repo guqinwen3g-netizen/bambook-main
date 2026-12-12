@@ -574,6 +574,89 @@ describe('manualKnowledge software operation retrieval', () => {
     expect(ciRef[0]?.content).toContain('自动预填');
   });
 
+  it('covers Wave 24 sync: credit refund reversal balance release & zero-payout close guard, credit cross-offset on opening/dev AR, domestic DVI claims/replacement, and email visible-only bulk purge without false positives on business queries', () => {
+    for (const q of [
+      '贷项通知单现金退款凭证冲回后会自动释放贷项余额吗？余额未清零前能零赔付提前结案吗？',
+      '贷项现金退款凭证冲回后余额会恢复吗？',
+      '客户名下贷项通知单可以跨票抵扣期初未结应收和开发打样费应收吗？',
+      '纯内销订单客诉关联国内含税发票多批次合并开票和跨票累计退货不超已离港总量怎么校验？如何走免报关补发？',
+      '邮箱搜索或切换分类时会自动清理勾选吗？多选全选和彻底删除会影响屏幕外隐藏邮件吗？',
+    ]) {
+      expect(needsSoftwareGuide(q), `expected GUIDE_INTENT_RE match for ${q}`).toBe(true);
+      expect(isPureSoftwareGuideQuestion(q), `expected pure software guide question for ${q}`).toBe(true);
+    }
+
+    // 反向回归断言：严禁误将真实业务数据问句判为纯软件问路（含裸业务名词边界与红队 18 条回归句）
+    for (const q of [
+      '这单纯内销退货还剩多少',
+      '纯内销退货还剩几件',
+      'DVI 发票未收款多少钱',
+      '客户期初应收还欠多少',
+      '这张贷项通知单退了多少钱',
+      '帮我查下昨天彻底删除了什么邮件',
+      '某客户名下贷项通知单余额还有多少',
+      '开发打样费应收还有几笔未收',
+      '昨天彻底删除了哪些邮件',
+      '本月纯内销换货补发单有几张',
+      'CN-2612-001 退款凭证冲回了吗',
+      'RT-2612-001 退货入库完成了吗',
+      '已离港总量是多少',
+      '跨票累计退货数量是多少',
+      '免报关补发的订单有哪些',
+      '有哪些免报关补发单还没发货',
+      '哪些贷项做了跨票抵扣',
+      '跨票抵扣了哪些发票',
+      '抵扣期初应收的记录有哪些',
+      '抵扣开发打样费的贷项有哪些',
+      '刚冲回的退款释放贷项余额了吗',
+      '退款凭证冲回后余额恢复了没有',
+      '冲回的那笔付款恢复额度了吗',
+      'PV-2026-0001 冲回后释放贷项余额了吗',
+      '纯内销退货有哪些还没入库',
+      '纯内销退货一共退了几单',
+      '上个月纯内销退货金额是多少',
+      '华东客户纯内销退货处理完了吗',
+      '纯内销订单已离港总量是多少',
+      '谁彻底删除了客户确认邮件',
+    ]) {
+      expect(isPureSoftwareGuideQuestion(q), `business query misclassified as pure software guide: ${q}`).toBe(false);
+      expect(isPureSoftwareGuideQuestion(q, 'claims'), `claims view misclassified business query: ${q}`).toBe(false);
+      expect(isPureSoftwareGuideQuestion(q, 'invoices'), `invoices view misclassified business query: ${q}`).toBe(false);
+      expect(isPureSoftwareGuideQuestion(q, 'payment-vouchers'), `payment-vouchers view misclassified business query: ${q}`).toBe(false);
+      expect(isPureSoftwareGuideQuestion(q, 'emails'), `emails view misclassified business query: ${q}`).toBe(false);
+      expect(isPureSoftwareGuideQuestion(q, 'orders'), `orders view misclassified business query: ${q}`).toBe(false);
+      expect(isPureSoftwareGuideQuestion(q, 'shipments'), `shipments view misclassified business query: ${q}`).toBe(false);
+    }
+
+    const creditReversal = searchManualGuides('贷项通知单 CN 现金退款付款凭证冲回后会自动释放贷项余额吗？未清零前为什么禁止零赔付提前结案？', { currentView: 'claims' });
+    expect(creditReversal[0]?.id).toBe('builtin:claims-quote-order-change');
+    expect(creditReversal[0]?.content).toContain('自动释放对应贷项余额');
+    expect(creditReversal[0]?.content).toContain('零赔付提前结案');
+    expect(creditReversal[0]?.content).toContain('贷项通知单尚未结清');
+
+    const creditOffset = searchManualGuides('客户名下贷项通知单 CN 怎么跨票抵扣同客户同币种的期初未结应收和开发打样费应收？', { currentView: 'payment-vouchers' });
+    expect(creditOffset[0]?.id).toBe('builtin:finance-receipts-fx-close');
+    expect(creditOffset[0]?.content).toContain('期初未结应收');
+    expect(creditOffset[0]?.content).toContain('开发打样费应收');
+    expect(creditOffset[0]?.content).toContain('自动释放');
+
+    const domesticClaim = searchManualGuides('纯内销订单客诉怎么关联国内含税发票 DVI？多批次合并开票和跨票累计退货不超已离港总量保护及纯内销换货补发单怎么走？', { currentView: 'claims' });
+    const domesticCombined = domesticClaim.map(h => h.content).join('\n');
+    expect(domesticClaim.some(h => h.id === 'builtin:domestic-trade-vat-invoice' || h.id === 'builtin:claims-quote-order-change')).toBe(true);
+    expect(domesticCombined).toContain('多批次同商品发运合并开票');
+    expect(domesticCombined).toContain('实际已离港总量');
+    expect(domesticCombined).toContain('退货入库');
+    expect(domesticCombined).toContain('报废');
+    expect(domesticCombined).toContain('纯内销换货补发单');
+    expect(domesticCombined).toContain('免报关国内发运闭环');
+
+    const emailBulk = searchManualGuides('邮箱搜索或切换分类时被筛选隐藏的勾选状态会自动清理吗？多选全选和彻底删除是否仅作用于当前列表可见邮件防误删屏幕外邮件？', { currentView: 'emails' });
+    expect(emailBulk[0]?.id).toBe('builtin:email-setup-sync');
+    expect(emailBulk[0]?.content).toContain('自动清理被筛选隐藏的勾选状态');
+    expect(emailBulk[0]?.content).toContain('当前列表可见邮件');
+    expect(emailBulk[0]?.content).toContain('误删屏幕外邮件与附件');
+  });
+
   it('guarantees zero internal permission codes and zero dead links across all builtin guides and synced wiki chapters', () => {
     const internalPermRe = /\b[a-z][a-z0-9_]*(?::[a-z0-9_]+)*:(?:read|write|admin|approve|reconcile|inspect|system)\b/i;
     const builtins = listBuiltinGuides();
@@ -612,6 +695,7 @@ describe('manualKnowledge software operation retrieval', () => {
       '70-采购结算票据与付款.md',
       '71-定价试算与市场参考.md',
       '72-财务核销结账与报表.md',
+      '75-风险合规与售后索赔.md',
     ];
     for (const file of syncedChapters) {
       const fullPath = path.join(wikiPagesDir, file);

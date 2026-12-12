@@ -122,3 +122,46 @@ it('flags domestic orders on buildOrderMargin and buildOrderMarginCny for N/A re
  expect(buildOrderMargin(s)[0].domestic).toBe(true);
  expect(buildOrderMarginCny(s,'period','2026-10','2026-10-20')[0].domestic).toBe(true);
 });
+
+it('W25: uses exact minor-unit lineAmountMinor for 4-decimal quantities like 33.335 * 3 in buildOrderMargin and buildOrderMarginCny', () => {
+  // IEEE 754 float: Math.round(33.335 * 3 * 100) === 10000 (loses 1 cent); exact BigInt lineAmountMinor(33.335, 3) === 10001.
+  const s = {
+    orders: [
+      order('cny-exact', { currency: 'CNY', amount: 200 }),
+      order('usd-exact', { currency: 'USD', amount: 200 }),
+    ],
+    invoices: [],
+    fulfillment: {
+      purchases: [
+        { id: 'p-cny', code: 'PO-CNY', orderId: 'cny-exact', state: 'approved', quantity: 33.335, price: 3, currency: 'CNY' },
+        { id: 'p-usd', code: 'PO-USD', orderId: 'usd-exact', state: 'approved', quantity: 33.335, price: 3, currency: 'USD' },
+      ],
+    },
+    payables: {
+      bills: [
+        { state: 'open', currency: 'CNY', lines: [{ purchaseId: 'p-cny', amount: 50.01 }, { purchaseId: 'p-cny', amount: 50 }] },
+        { state: 'void', currency: 'CNY', lines: [{ purchaseId: 'p-cny', amount: 999 }] },
+        { state: 'open', currency: 'EUR', lines: [{ purchaseId: 'p-cny', amount: 888 }] },
+      ],
+    },
+    fxPeriodRates: [{ id: 'fx-usd', currency: 'USD', month: '2026-10', rate: '7.00' }],
+  } as any;
+
+  const origRows = buildOrderMargin(s);
+  const cnyOrig = origRows.find(r => r.id === 'cny-exact')!;
+  const usdOrig = origRows.find(r => r.id === 'usd-exact')!;
+  expect(cnyOrig.cost).toBe(100.01);
+  expect(cnyOrig.margin).toBe(99.99);
+  expect(cnyOrig.billed).toBe(100.01);
+  expect(usdOrig.cost).toBe(100.01);
+  expect(usdOrig.margin).toBe(99.99);
+
+  const cnyRows = buildOrderMarginCny(s, 'period', '2026-10', '2026-10-20');
+  const cnyManaged = cnyRows.find(r => r.id === 'cny-exact')!;
+  const usdManaged = cnyRows.find(r => r.id === 'usd-exact')!;
+  expect(cnyManaged.costCny).toBe(100.01);
+  expect(cnyManaged.marginEx).toBe(99.99);
+  // 10001 minor * 7.00 = 70007 minor = 700.07 CNY (float Math.round(33.335 * 3 * 100) * 7 would give 700.00!)
+  expect(usdManaged.costCny).toBe(700.07);
+  expect(usdManaged.marginEx).toBe(699.93);
+});

@@ -5,7 +5,7 @@
  * Accounting staff review and post them; nothing here is a posted ledger. Foreign amounts are converted at the month's
  * registered period rate when there is one, otherwise the CNY columns are left for the bookkeeper.
  */
-import { WRITEOFF_LABEL, mistMoneyMinor } from './mistWorkspacePure';
+import { WRITEOFF_LABEL, isCreditApplicationActive, mistMoneyMinor } from './mistWorkspacePure';
 import type { MistInvoice, MistState } from './mistWorkspace';
 import { domesticInvoiceTaxSplit } from './mistDomesticTrade';
 import { FX_REVAL_KIND_LABEL, fxCnyMinor, fxPrevMonth, readFxPeriodRates, readFxRevaluations, type FxRevalLine, type FxRevalLineKind } from './mistFxRates';
@@ -14,6 +14,7 @@ import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 import { allocationFacts, allocationDate } from './mistAllocationFacts';
 import { rebateReceiptUsedMinor } from './mistExportRebate';
 import { claimRecoveryReceiptUsedMinor } from './mistClaimRecoveryReceipts';
+import { billRecognizedDate } from './mistPayables';
 
 export const ACCOUNTS = {
   bank: ['1002', '银行存款'], receivable: ['1122', '应收账款'], advance: ['2203', '预收账款'], payable: ['2202', '应付账款'],
@@ -170,7 +171,7 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
     pair(date, summary, currency, amount, ACCOUNTS.revenue, ACCOUNTS.receivable, source);
   };
   for (const a of root.platform?.creditApplications || []) {
-    if (!a.invoiceId) continue;
+    if (!a.invoiceId || !isCreditApplicationActive(root, a)) continue;
     const date = platformBusinessDate(a.at);
     if (!inMonth(date)) continue;
     const credit = creditsById.get(a.creditId), invoice = invoicesById.get(a.invoiceId);
@@ -226,8 +227,8 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
   const purchasesById = new Map((root.fulfillment?.purchases || []).map(p => [p.id, p]));
   for (const b of root.payables?.bills || []) {
     if (b.state === 'void' || b.taxMasked || b.opening) continue;
-    const date = b.invoiceDate || platformBusinessDate(b.registeredAt);
-    if (!inMonth(date)) continue;
+    const date = billRecognizedDate(b);
+    if (!date || !inMonth(date)) continue;
     const totalMinor = mistMoneyMinor(b.amount);
     if (!totalMinor) continue;
     const firstPurchase = b.lines?.map(l => purchasesById.get(l.purchaseId)).find(Boolean);
