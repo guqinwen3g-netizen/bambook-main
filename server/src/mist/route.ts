@@ -450,7 +450,15 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   const taskUpload=multer({storage:multer.memoryStorage(),limits:{files:TASK_ATTACHMENT_COUNT,fileSize:TASK_ATTACHMENT_BYTES+1,fields:1,fieldSize:24_000,parts:TASK_ATTACHMENT_COUNT+2}}).array('attachments',TASK_ATTACHMENT_COUNT);
   router.post('/workspaces/:id/personal-agent/tasks',(req:Request,res:Response,next:NextFunction)=>{
     if(!req.is('multipart/form-data'))return next();
-    void repository.authorizePersonalTaskUpload(actor(req),req.params.id).then(()=>taskUpload(req,res,error=>{
+    const current=actor(req);
+    if(!current?.userId){publicError(res,new MistApiError('UNAUTHORIZED','请先登录',401));return;}
+    try{
+      checkFileUploadRateLimit(current.userId);
+    }catch(error){
+      publicError(res,error);
+      return;
+    }
+    void repository.authorizePersonalTaskUpload(current,req.params.id).then(()=>taskUpload(req,res,error=>{
       if(error){publicError(res,new MistApiError('INVALID_UPLOAD','最多 6 个附件，单个不超过 8 MiB',400));return;}
       next();
     })).catch(error=>publicError(res,error));
@@ -792,8 +800,10 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   router.post('/workspaces/:id/members',run(async(req,res)=>{const body=exactBody(req.body,['requestId','expectedRevision','action','account']);res.json(await repository.changeMember(actor(req),req.params.id,body as any));}));
   router.get('/workspaces/:id/assistant/status',run(async(req,res)=>{await repository.getForAssistant(actor(req),req.params.id);res.json(getMistAssistantStatus(options.assistantDeps));}));
   router.post('/workspaces/:id/assistant',run(async(req,res)=>{
-    const context=await repository.getForAssistant(actor(req),req.params.id);
-    checkAssistantRateLimit(context.actor.userId);
+    const current=actor(req);
+    if(!current?.userId)fail('UNAUTHORIZED','请先登录',401);
+    checkAssistantRateLimit(current.userId);
+    const context=await repository.getForAssistant(current,req.params.id);
     const controller=new AbortController();
     res.once('close',()=>{if(!res.writableEnded)controller.abort();});
     const body=withResponseLocale(req.body,req.get('X-Bambook-Locale'));
@@ -841,7 +851,16 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
       untrack();
     }
   }));
-  router.post('/workspaces/:id/quotation-cost-advisor',run(async(req,res)=>{const context=await repository.getForAssistant(actor(req),req.params.id);checkQuoteAdvisorRateLimit(context.actor.userId);const controller=new AbortController();res.once('close',()=>{if(!res.writableEnded)controller.abort();});res.setHeader('Cache-Control','private, no-store');res.json(await runQuoteCostAdvisor({...context,body:withResponseLocale(req.body,req.get('X-Bambook-Locale')),signal:controller.signal}));}));
+  router.post('/workspaces/:id/quotation-cost-advisor',run(async(req,res)=>{
+    const current=actor(req);
+    if(!current?.userId)fail('UNAUTHORIZED','请先登录',401);
+    checkQuoteAdvisorRateLimit(current.userId);
+    const context=await repository.getForAssistant(current,req.params.id);
+    const controller=new AbortController();
+    res.once('close',()=>{if(!res.writableEnded)controller.abort();});
+    res.setHeader('Cache-Control','private, no-store');
+    res.json(await runQuoteCostAdvisor({...context,body:withResponseLocale(req.body,req.get('X-Bambook-Locale')),signal:controller.signal}));
+  }));
   router.get('/workspaces/:id/team-scopes', run(async (req, res) => { res.json(await repository.teamScopes(actor(req), req.params.id)); }));
   router.get('/workspaces/:id/internal-receivers', run(async (req, res) => { res.setHeader('Cache-Control', 'private, no-store'); res.json(await repository.internalReceivers(actor(req), req.params.id)); }));
   router.post('/workspaces/:id/team-scopes/preview', run(async (req, res) => { res.json(await repository.previewTeamScope(actor(req), req.params.id, exactBody(req.body, ['teamId', 'conditions', 'picks', 'exclusions', 'note']))); }));

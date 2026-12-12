@@ -149,8 +149,25 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
     if (customer > 0) pair(r.date, `到账待核销 ${r.code} ${r.payer}`, r.currency, customer / 100, ACCOUNTS.bank, ACCOUNTS.advance, r.code);
   }
   const creditsById = new Map((root.platform?.credits || []).map(c => [c.id, c]));
-  /** 国内含税发票红冲/贷项抵扣冲减：与开票分录严格对称，拆分借 6001 主营业务收入 + 借 2221.01.02 销项税额 / 贷 1122 应收账款。 */
-  const reverseRevenue = (date: string, summary: string, currency: string, amount: number, source: string, invoice?: MistInvoice) => {
+  const claimsById = new Map((root.platform?.claims || []).map(c => [c.id, c]));
+  const creditSourceInvoice = (creditId: string | undefined): MistInvoice | undefined => {
+    if (!creditId) return undefined;
+    const credit = creditsById.get(creditId);
+    if (!credit) return undefined;
+    const invoiceId = credit.sourceInvoiceId || claimsById.get(credit.claimId)?.invoiceId;
+    return invoiceId ? invoicesById.get(invoiceId) : undefined;
+  };
+  /** 国内含税发票收入冲减与反向恢复：与开票分录严格对称，拆分 6001 主营业务收入与 2221.01.02 销项税额，严守借贷平衡。 */
+  const splitVatRevenue = (
+    date: string,
+    summary: string,
+    currency: string,
+    amount: number,
+    counterAccount: readonly [string, string],
+    source: string,
+    invoice: MistInvoice | undefined,
+    direction: 'debitRevenue' | 'creditRevenue' = 'debitRevenue',
+  ) => {
     const grossMinor = mistMoneyMinor(amount);
     if (invoice?.invoiceKind === 'domestic_vat' && (invoice.vatRate ?? 0) > 0 && grossMinor > 0) {
       const split = domesticInvoiceTaxSplit(grossMinor, invoice.vatRate!);
@@ -160,15 +177,27 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
         const totalCnyMinor = fxText ? fxCnyMinor(grossMinor, fxText) : null;
         const taxCnyMinor = fxText ? fxCnyMinor(split.taxMinor, fxText) : null;
         const netCnyMinor = totalCnyMinor !== null && taxCnyMinor !== null ? totalCnyMinor - taxCnyMinor : null;
-        if (split.netMinor > 0) {
-          out.push({ date, no, summary, account: ACCOUNTS.revenue[0], accountName: ACCOUNTS.revenue[1], currency, amount: r2(split.netMinor / 100), rate: fx, debit: netCnyMinor !== null ? r2(netCnyMinor / 100) : null, credit: null, source });
+        if (direction === 'debitRevenue') {
+          if (split.netMinor > 0) {
+            out.push({ date, no, summary, account: ACCOUNTS.revenue[0], accountName: ACCOUNTS.revenue[1], currency, amount: r2(split.netMinor / 100), rate: fx, debit: netCnyMinor !== null ? r2(netCnyMinor / 100) : null, credit: null, source });
+          }
+          out.push({ date, no, summary: `${summary} 销项税冲减`, account: ACCOUNTS.outputVat[0], accountName: ACCOUNTS.outputVat[1], currency, amount: r2(split.taxMinor / 100), rate: fx, debit: taxCnyMinor !== null ? r2(taxCnyMinor / 100) : null, credit: null, source });
+          out.push({ date, no, summary, account: counterAccount[0], accountName: counterAccount[1], currency, amount: r2(grossMinor / 100), rate: fx, debit: null, credit: totalCnyMinor !== null ? r2(totalCnyMinor / 100) : null, source });
+        } else {
+          out.push({ date, no, summary, account: counterAccount[0], accountName: counterAccount[1], currency, amount: r2(grossMinor / 100), rate: fx, debit: totalCnyMinor !== null ? r2(totalCnyMinor / 100) : null, credit: null, source });
+          if (split.netMinor > 0) {
+            out.push({ date, no, summary, account: ACCOUNTS.revenue[0], accountName: ACCOUNTS.revenue[1], currency, amount: r2(split.netMinor / 100), rate: fx, debit: null, credit: netCnyMinor !== null ? r2(netCnyMinor / 100) : null, source });
+          }
+          out.push({ date, no, summary: `${summary} 销项税恢复`, account: ACCOUNTS.outputVat[0], accountName: ACCOUNTS.outputVat[1], currency, amount: r2(split.taxMinor / 100), rate: fx, debit: null, credit: taxCnyMinor !== null ? r2(taxCnyMinor / 100) : null, source });
         }
-        out.push({ date, no, summary: `${summary} 销项税冲减`, account: ACCOUNTS.outputVat[0], accountName: ACCOUNTS.outputVat[1], currency, amount: r2(split.taxMinor / 100), rate: fx, debit: taxCnyMinor !== null ? r2(taxCnyMinor / 100) : null, credit: null, source });
-        out.push({ date, no, summary, account: ACCOUNTS.receivable[0], accountName: ACCOUNTS.receivable[1], currency, amount: r2(grossMinor / 100), rate: fx, debit: null, credit: totalCnyMinor !== null ? r2(totalCnyMinor / 100) : null, source });
         return;
       }
     }
-    pair(date, summary, currency, amount, ACCOUNTS.revenue, ACCOUNTS.receivable, source);
+    if (direction === 'debitRevenue') {
+      pair(date, summary, currency, amount, ACCOUNTS.revenue, counterAccount, source);
+    } else {
+      pair(date, summary, currency, amount, counterAccount, ACCOUNTS.revenue, source);
+    }
   };
   for (const a of root.platform?.creditApplications || []) {
     if (!a.invoiceId || !isCreditApplicationActive(root, a)) continue;
@@ -177,13 +206,30 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
     const credit = creditsById.get(a.creditId), invoice = invoicesById.get(a.invoiceId);
     const currency = invoice?.currency || credit?.currency;
     if (!currency || !(a.amount > 0)) continue;
-    reverseRevenue(date, `贷项抵扣 ${credit?.code || a.creditId} → ${invoice?.code || a.invoiceId}`, currency, a.amount, credit?.code || a.id, invoice);
+    splitVatRevenue(date, `贷项抵扣 ${credit?.code || a.creditId} → ${invoice?.code || a.invoiceId}`, currency, a.amount, ACCOUNTS.receivable, credit?.code || a.id, invoice, 'debitRevenue');
   }
   for (const i of root.invoices || []) {
-    for (const c of i.bankCharges || []) if (!c.reversed && inMonth(mistBusinessDate(c.at))) pair(mistBusinessDate(c.at), `银行扣费 ${i.code}`, c.currency, c.amount, ACCOUNTS.fee, ACCOUNTS.receivable, i.code);
-    for (const w of i.writeoffs || []) if (!w.reversed && inMonth(mistBusinessDate(w.at))) {
-      if (w.kind === 'correction') reverseRevenue(mistBusinessDate(w.at), `${WRITEOFF_LABEL[w.kind]} ${i.code}`, w.currency, w.amount, i.code, i);
-      else pair(mistBusinessDate(w.at), `${WRITEOFF_LABEL[w.kind]} ${i.code}`, w.currency, w.amount, w.kind === 'badDebt' ? ACCOUNTS.badDebt : ACCOUNTS.fee, ACCOUNTS.receivable, i.code);
+    for (const c of i.bankCharges || []) {
+      const atDate = mistBusinessDate(c.at);
+      if (inMonth(atDate)) pair(atDate, `银行扣费 ${i.code}`, c.currency, c.amount, ACCOUNTS.fee, ACCOUNTS.receivable, i.code);
+      if (c.reversed) {
+        const revDate = mistBusinessDate(c.reversed.at);
+        if (inMonth(revDate)) pair(revDate, `冲回银行扣费 ${i.code}`, c.currency, c.amount, ACCOUNTS.receivable, ACCOUNTS.fee, i.code);
+      }
+    }
+    for (const w of i.writeoffs || []) {
+      const atDate = mistBusinessDate(w.at);
+      if (inMonth(atDate)) {
+        if (w.kind === 'correction') splitVatRevenue(atDate, `${WRITEOFF_LABEL[w.kind]} ${i.code}`, w.currency, w.amount, ACCOUNTS.receivable, i.code, i, 'debitRevenue');
+        else pair(atDate, `${WRITEOFF_LABEL[w.kind]} ${i.code}`, w.currency, w.amount, w.kind === 'badDebt' ? ACCOUNTS.badDebt : ACCOUNTS.fee, ACCOUNTS.receivable, i.code);
+      }
+      if (w.reversed) {
+        const revDate = mistBusinessDate(w.reversed.at);
+        if (inMonth(revDate)) {
+          if (w.kind === 'correction') splitVatRevenue(revDate, `冲回${WRITEOFF_LABEL[w.kind]} ${i.code}`, w.currency, w.amount, ACCOUNTS.receivable, i.code, i, 'creditRevenue');
+          else pair(revDate, `冲回${WRITEOFF_LABEL[w.kind]} ${i.code}`, w.currency, w.amount, ACCOUNTS.receivable, w.kind === 'badDebt' ? ACCOUNTS.badDebt : ACCOUNTS.fee, i.code);
+        }
+      }
     }
   }
   // 合同预付款是为取得货物的预付（非货币性项目），记预付账款而不是应付账款；退回与冲回预付同理反向。
@@ -199,22 +245,34 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
     return ids;
   })();
   const creditRefundVouchers = (() => {
-    const baseIds = new Set((root.platform?.creditApplications || []).map(a => a.paymentId).filter((id): id is string => !!id));
-    if (!baseIds.size) return baseIds;
-    const ids = new Set(baseIds);
-    const codes = new Set((root.payments || []).filter(v => baseIds.has(v.id)).map(v => v.code));
-    for (const v of root.payments || []) {
-      if (v.reversalOf && baseIds.has(v.reversalOf)) { ids.add(v.id); continue; }
-      const hit = /^冲回 (\S+)/.exec(v.ref || '');
-      if (hit && codes.has(hit[1])) ids.add(v.id);
+    const baseInvoices = new Map<string, MistInvoice | undefined>();
+    for (const a of root.platform?.creditApplications || []) {
+      if (a.paymentId) baseInvoices.set(a.paymentId, creditSourceInvoice(a.creditId));
     }
-    return ids;
+    if (!baseInvoices.size) return baseInvoices;
+    const byPaymentId = new Map(baseInvoices);
+    const invoiceByCode = new Map<string, MistInvoice | undefined>();
+    for (const v of root.payments || []) {
+      if (baseInvoices.has(v.id)) invoiceByCode.set(v.code, baseInvoices.get(v.id));
+    }
+    for (const v of root.payments || []) {
+      if (baseInvoices.has(v.id)) continue;
+      if (v.reversalOf && baseInvoices.has(v.reversalOf)) { byPaymentId.set(v.id, baseInvoices.get(v.reversalOf)); continue; }
+      const hit = /^冲回 (\S+)/.exec(v.ref || '');
+      if (hit && invoiceByCode.has(hit[1])) byPaymentId.set(v.id, invoiceByCode.get(hit[1]));
+    }
+    return byPaymentId;
   })();
   for (const p of root.payments || []) if (inMonth(p.date)) {
     const isCreditRefund = creditRefundVouchers.has(p.id);
-    const account = isCreditRefund ? ACCOUNTS.revenue : prepaidVouchers.has(p.id) ? ACCOUNTS.prepayment : ACCOUNTS.payable;
     const label = isCreditRefund ? '贷项退款' : '付款';
-    pair(p.date, `${label} ${p.payee}${p.ref ? ' ' + p.ref : ''}`, p.currency, Math.abs(p.amount), p.amount >= 0 ? account : ACCOUNTS.bank, p.amount >= 0 ? ACCOUNTS.bank : account, p.code);
+    const summary = `${label} ${p.payee}${p.ref ? ' ' + p.ref : ''}`;
+    if (isCreditRefund) {
+      splitVatRevenue(p.date, summary, p.currency, Math.abs(p.amount), ACCOUNTS.bank, p.code, creditRefundVouchers.get(p.id), p.amount >= 0 ? 'debitRevenue' : 'creditRevenue');
+    } else {
+      const account = prepaidVouchers.has(p.id) ? ACCOUNTS.prepayment : ACCOUNTS.payable;
+      pair(p.date, summary, p.currency, Math.abs(p.amount), p.amount >= 0 ? account : ACCOUNTS.bank, p.amount >= 0 ? ACCOUNTS.bank : account, p.code);
+    }
   }
   // 结算确认时把预付抵扣转为应付：预付不再是资产，应付减少对应金额。
   for (const st of root.payables?.settlements || []) {

@@ -1,12 +1,12 @@
 import { LoadingRows } from '../../PageLoading';
 import { useNav } from '../../nav';
 import { permissionLabel } from '../../runtime/permissionLabels';
-import { interfaceLocale } from '../../../../../services/interfaceLanguage';
-import { uiText, ui } from '../../../../../services/interfaceLanguage';
+import { interfaceLocale, uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 /** 管理后台 · 账号：公司成员身份只在这里新建或经注册审批产生（2026-10-08 决定）；岗位即权限角色，每人一个岗位，岗位权限仅老板可调整（2026-10-16 起），审计只读。 */
 import React from 'react';
 import { Download, KeyRound, Pencil, Plus, ShieldCheck, Trash2, UserPlus } from 'lucide-react';
 import { Banner, Button, Card, CardHeader, Checkbox, DataTable, Dialog, Drawer, EmptyState, Field, FormGrid, KeyValue, Mono, Pill, Select, TextArea, TextInput, Toolbar, useToast, type Column } from '../../../../../components/mist';
+import { stableJson } from '../../../../../server/src/shared/stableJson';
 import { useMistSession } from '../../runtime/auth';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { ACCOUNT_STATUS, departmentOptions, organizationApi, type AccountInvitation, type AdminAccount, type AdminRole, type AuditLogRow, type OrgDepartment, type OrgTeam } from '../../runtime/organization';
@@ -14,6 +14,7 @@ import { passwordOk } from '../../runtime/passwordRule';
 import { JOB_TEMPLATES } from '../../runtime/jobPermissions';
 import { JobPermissionEditor, jobSummary } from './JobPermissionEditor';
 import { FailureNotice } from '../../runtime/FailureNotice';
+import { useUnsavedGuard } from './useUnsavedGuard';
 
 const SUPER_ADMIN = new Set(['role-super-admin', '老板', '超级管理员', 'SuperAdmin', 'super-admin']);
 const isSuperAdmin = (role: AdminRole) => SUPER_ADMIN.has(role.id.split('@')[0]) || SUPER_ADMIN.has(role.name);
@@ -97,33 +98,68 @@ function JobSelect({ roles, value, onChange, owner, disabled }: { roles: AdminRo
 
 type Form = { mode: 'create' | 'approve' | 'edit'; account?: AdminAccount; displayName: string; email: string; deliveryMode: 'password' | 'invite'; password: string; departmentId: string; isDepartmentHead: boolean; roles: string[]; teamIds: string[]; originalTeamIds: string[]; grant: boolean };
 function blank(): Form { return { mode: 'create', displayName: '', email: '', deliveryMode: 'password', password: '', departmentId: '', isDepartmentHead: false, roles: [], teamIds: [], originalTeamIds: [], grant: true }; }
+function formSnapshot(f: Form): string {
+  return stableJson({
+    mode: f.mode,
+    accountId: f.account?.id ?? null,
+    displayName: f.displayName,
+    email: f.email,
+    deliveryMode: f.deliveryMode,
+    password: f.password,
+    departmentId: f.departmentId,
+    isDepartmentHead: f.isDepartmentHead,
+    roles: [...f.roles].sort(),
+    teamIds: [...f.teamIds].sort(),
+    grant: f.grant,
+  });
+}
 
 export function AdminAccounts() {
+  useInterfaceLanguage();
   const session = useMistSession(), workspace = useMistWorkspace(), toast = useToast(), { route, go } = useNav();
   const { data, loading, error, load } = useDirectory();
   const owner = session.hasRole('owner'), canAdminAccounts = session.hasPermission('users:admin'), hrRead = session.hasPermission('hr:read') || session.hasPermission('hr:write'), hrWrite = session.hasPermission('hr:write');
   const [query, setQuery] = React.useState(''), [status, setStatus] = React.useState('');
   const [selected, setSelected] = React.useState<string | null>(null), [form, setForm] = React.useState<Form | null>(null);
+  const [initialFormSnapshot, setInitialFormSnapshot] = React.useState<string | null>(null);
+  const [busy, setBusy] = React.useState(false), [formError, setFormError] = React.useState('');
+  const [confirmInitialManager, setConfirmInitialManager] = React.useState(false);
+  const submitLock = React.useRef(false);
+  const currentFormSnapshot = React.useMemo(() => (form ? formSnapshot(form) : null), [form]);
+  const dirty = Boolean(form && initialFormSnapshot !== null && currentFormSnapshot !== initialFormSnapshot);
+  const unsaved = useUnsavedGuard({ dirty });
+  const openForm = React.useCallback((next: Form) => {
+    setFormError('');
+    setForm(next);
+    setInitialFormSnapshot(formSnapshot(next));
+    unsaved.restore();
+  }, [unsaved.restore]);
+  const closeFormImmediate = React.useCallback(() => {
+    setForm(null);
+    setInitialFormSnapshot(null);
+    setFormError('');
+    setConfirmInitialManager(false);
+  }, []);
+  const requestCloseForm = React.useCallback(() => {
+    if (!busy && !submitLock.current) unsaved.guard(closeFormImmediate);
+  }, [busy, unsaved.guard, closeFormImmediate]);
   const autoCreate = route.section === 'accounts-new' || route.id === 'new';
   const autoOpened = React.useRef(false);
   React.useEffect(() => { setSelected(route.id && route.id !== 'new' ? route.id : null); }, [route.id]);
   React.useEffect(() => {
     if (autoCreate && canAdminAccounts && data && !autoOpened.current) {
       autoOpened.current = true;
-      setFormError('');
-      setForm(blank());
+      openForm(blank());
     } else if (!autoCreate) {
       autoOpened.current = false;
     }
-  }, [autoCreate, canAdminAccounts, !!data]);
-  const [busy, setBusy] = React.useState(false), [formError, setFormError] = React.useState('');
+  }, [autoCreate, canAdminAccounts, !!data, openForm]);
   const [confirm, setConfirm] = React.useState<{ kind: 'disable' | 'enable' | 'reset' | 'reject'; account: AdminAccount } | null>(null), [reason, setReason] = React.useState('');
   const [decisionError, setDecisionError] = React.useState('');
   React.useEffect(() => { setDecisionError(''); }, [confirm?.kind, confirm?.account.id]);
   const [temporary, setTemporary] = React.useState<{ name: string; password: string } | null>(null);
   const [invited, setInvited] = React.useState<{ name: string; email: string; invitation: AccountInvitation } | null>(null);
-  const [confirmInitialManager, setConfirmInitialManager] = React.useState(false);
-  React.useEffect(() => { setForm(null); setConfirmInitialManager(false); }, [session.sessionKey]);
+  React.useEffect(() => { setForm(null); setInitialFormSnapshot(null); setConfirmInitialManager(false); }, [session.sessionKey]);
   const companyMode = !!session.user?.companyId;
   const envelope = workspace.workspace, canGrant = !companyMode && envelope?.access?.canManageMembers === true && !!workspace.changeMember;
   const memberIds = new Set((workspace.state?.members ?? []).map(m => m.userId));
@@ -138,7 +174,7 @@ export function AdminAccounts() {
     catch (e) { toast(`账号已生效，但授权进入「${envelope?.name}」未完成：${message(e, '请稍后在账号详情重试')}`, 'bad'); return false; }
   };
   const submit = async (initialManagerConfirmed = false) => {
-    if (!form || busy) return;
+    if (!form || busy || submitLock.current) return;
     const f = form;
     const selectedRole = data?.roles.find(r => r.id === f.roles[0]);
     const deptOptional = departmentOptionalForRole(selectedRole);
@@ -151,7 +187,9 @@ export function AdminAccounts() {
     const initialAppointment = (f.mode === 'create' || f.mode === 'edit') && !owner && data?.canAppointInitialGeneralManager === true &&
       data.roles.some(role => f.roles.includes(role.id) && isSuperAdmin(role));
     if (initialAppointment && !initialManagerConfirmed) { setConfirmInitialManager(true); return; }
+    submitLock.current = true;
     setBusy(true); setFormError('');
+    unsaved.release();
     try {
       let userId = f.account?.id ?? '', invitation: AccountInvitation | undefined;
       const departmentId = f.departmentId || null;
@@ -228,10 +266,10 @@ export function AdminAccounts() {
       }
       if (invitation) setInvited({ name: f.displayName.trim(), email: f.email.trim(), invitation });
       else toast(f.mode === 'create' ? `${granted ? `账号已创建并授权进入「${envelope?.name}」` : '账号已创建'}；对方首次登录须先修改初始密码` : f.mode === 'approve' ? (granted ? `已通过审批并授权进入「${envelope?.name}」` : '已通过注册审批') : '账号已更新');
-      setConfirmInitialManager(false); setForm(null); setSelected(userId); await load();
+      setConfirmInitialManager(false); setForm(null); setInitialFormSnapshot(null); setSelected(userId); await load();
       if (f.mode === 'edit' && userId === session.user?.id) await session.refresh?.();
-    } catch (e) { setConfirmInitialManager(false); setFormError(message(e, '保存未完成')); }
-    finally { setBusy(false); }
+    } catch (e) { unsaved.restore(); setConfirmInitialManager(false); setFormError(message(e, '保存未完成')); }
+    finally { submitLock.current = false; setBusy(false); }
   };
   const decide = async () => {
     if (!confirm || busy) return;
@@ -270,7 +308,7 @@ export function AdminAccounts() {
   return <>
     {error && <FailureNotice title={"账号读取失败"} detail={error} retry={() => void load()} />}
     {pending.length > 0 && <Banner tone="warn" title={ui`${pending.length} 个注册申请待审批`}>{uiText("审批时确定任职部门与岗位；通过后对方才能登录。")}</Banner>}
-    <Toolbar right={canAdminAccounts ? <Button variant="primary" icon={UserPlus} disabled={!data} data-ai-guide="admin.create-account" data-ai-guide-label={uiText("新建账号")} onClick={() => { setFormError(''); setForm(blank()); }}>{uiText("新建账号")}</Button> : undefined}>
+    <Toolbar right={canAdminAccounts ? <Button variant="primary" icon={UserPlus} disabled={!data} data-ai-guide="admin.create-account" data-ai-guide-label={uiText("新建账号")} onClick={() => openForm(blank())}>{uiText("新建账号")}</Button> : undefined}>
       <Field label={uiText("搜索")}><TextInput aria-label={uiText("搜索账号")} placeholder={uiText("姓名、邮箱或部门")} value={query} onChange={e => setQuery(e.target.value)} /></Field>
       <Field label={uiText("状态")}><Select aria-label={uiText("账号状态")} value={status} onChange={e => setStatus(e.target.value)} options={[{ value: '', label: '全部状态' }, ...Object.entries(ACCOUNT_STATUS).map(([value, s]) => ({ value, label: s.label }))]} /></Field>
     </Toolbar>
@@ -278,16 +316,16 @@ export function AdminAccounts() {
       empty={<EmptyState title={uiText(data?.users.length ? '没有符合条件的账号' : '还没有公司账号')} action={(query||status)&&<Button variant="quiet" onClick={()=>{setQuery('');setStatus('');}}>{uiText('清除筛选')}</Button>} />} /></Card>
     <Drawer open={!!current && !form} onClose={() => setSelected(null)} title={uiText(current?.displayName ?? '')} sub={uiText(current?.email)}
       footer={current && <>
-        {current.status === 'pending' && <><Button variant="primary" onClick={() => { setFormError(''); setForm({ ...blank(), mode: 'approve', account: current, displayName: current.displayName, email: current.email, departmentId: current.departmentId ?? '', roles: current.roleIds }); }}>{uiText("审批通过")}</Button><Button onClick={() => setConfirm({ kind: 'reject', account: current })}>{uiText("拒绝")}</Button></>}
-        {current.status === 'active' && <><Button onClick={() => { setFormError(''); const existingTeams = userTeamIds(current.id); const dept = data?.departments.find(d => d.id === current.departmentId); setForm({ ...blank(), mode: 'edit', account: current, displayName: current.displayName, email: current.email, departmentId: current.departmentId ?? '', isDepartmentHead: !!dept && dept.headId === current.id, roles: current.roleIds, teamIds: existingTeams, originalTeamIds: existingTeams }); }}>{uiText("修改资料与岗位")}</Button><Button icon={KeyRound} onClick={() => setConfirm({ kind: 'reset', account: current })}>{uiText("重置密码")}</Button><Button variant="danger" disabled={self} onClick={() => setConfirm({ kind: 'disable', account: current })}>{uiText(self ? '不能停用自己' : '停用账号')}</Button></>}
+        {current.status === 'pending' && <><Button variant="primary" onClick={() => openForm({ ...blank(), mode: 'approve', account: current, displayName: current.displayName, email: current.email, departmentId: current.departmentId ?? '', roles: current.roleIds })}>{uiText("审批通过")}</Button><Button onClick={() => setConfirm({ kind: 'reject', account: current })}>{uiText("拒绝")}</Button></>}
+        {current.status === 'active' && <><Button onClick={() => { const existingTeams = userTeamIds(current.id); const dept = data?.departments.find(d => d.id === current.departmentId); openForm({ ...blank(), mode: 'edit', account: current, displayName: current.displayName, email: current.email, departmentId: current.departmentId ?? '', isDepartmentHead: !!dept && dept.headId === current.id, roles: current.roleIds, teamIds: existingTeams, originalTeamIds: existingTeams }); }}>{uiText("修改资料与岗位")}</Button><Button icon={KeyRound} onClick={() => setConfirm({ kind: 'reset', account: current })}>{uiText("重置密码")}</Button><Button variant="danger" disabled={self} onClick={() => setConfirm({ kind: 'disable', account: current })}>{uiText(self ? '不能停用自己' : '停用账号')}</Button></>}
         {current.status === 'disabled' && <Button onClick={() => setConfirm({ kind: 'enable', account: current })}>{uiText("重新启用")}</Button>}
         {hrRead && current.status !== 'pending' && <Button onClick={() => go('hr', current.id, { section: 'people' })}>{uiText("员工档案")}</Button>}
       </>}>
       {current && <>
         <KeyValue items={[
-          { label: '状态', value: ACCOUNT_STATUS[current.status]?.label ?? current.status },
+          { label: '状态', value: uiText(ACCOUNT_STATUS[current.status]?.label ?? current.status) },
           { label: '组织归属', value: departmentDisplay(current) },
-          { label: '岗位', value: current.roleIds.map(roleName).join('、') || '未设岗位' },
+          { label: '岗位', value: current.roleIds.map(roleName).join('、') || uiText('未设岗位') },
           { label: '生效数据视野', value: uiText(dataScopePreview({ role: data?.roles.find(r => r.id === current.roleIds[0]), userId: current.id, departmentName: current.department, departments: data?.departments ?? [], teamNames: (data?.teams ?? []).filter(t => t.status === 'active' && t.members.some(m => m.userId === current.id && !m.leftAt)).map(t => t.name) })) },
           { label: '创建时间', value: when(current.createdAt) },
           { label: '最近登录', value: when(current.lastLoginAt) },
@@ -297,10 +335,10 @@ export function AdminAccounts() {
           : <Banner tone="warn" title={ui`尚未授权进入「${envelope.name}」`} actions={canGrant ? <Button size="sm" disabled={busy} onClick={async () => { setBusy(true); if (await grant(current.id, current.displayName)) toast('已授权进入本公司'); setBusy(false); }}>{uiText("授权进入")}</Button> : undefined}>{uiText(canGrant ? '授权只让对方进入这家公司，不增加任何业务权限。' : '请公司所有者在“公司管理 · 数据访问”中授权。')}</Banner>}</div>}
       </>}
     </Drawer>
-    <Drawer open={!!form && !confirmInitialManager} onClose={() => !busy && setForm(null)} title={uiText(form?.mode === 'create' ? '新建账号' : form?.mode === 'approve' ? '审批注册申请' : '修改资料与岗位')} sub={uiText(form?.account?.email)}
-      footer={<div className="mist-row"><Button variant="primary" loading={busy} onClick={() => void submit()}>{uiText(form?.mode === 'create' ? '创建账号' : form?.mode === 'approve' ? '通过审批' : '保存')}</Button><Button disabled={busy} onClick={() => setForm(null)}>{uiText("取消")}</Button></div>}>
+    <Drawer open={!!form && !confirmInitialManager} onClose={requestCloseForm} title={uiText(form?.mode === 'create' ? '新建账号' : form?.mode === 'approve' ? '审批注册申请' : '修改资料与岗位')} sub={uiText(form?.account?.email)}
+      footer={<div className="mist-row"><Button variant="primary" loading={busy} onClick={() => void submit()}>{uiText(form?.mode === 'create' ? '创建账号' : form?.mode === 'approve' ? '通过审批' : '保存')}</Button><Button disabled={busy} onClick={requestCloseForm}>{uiText("取消")}</Button></div>}>
       {form && data && <>
-        {formError && <Banner tone="bad" title={uiText("未保存")}>{formError}</Banner>}
+        {formError && <Banner tone="bad" title={uiText("未保存")}>{uiText(formError)}</Banner>}
         <FormGrid>
           <Field label={uiText("姓名")} required><TextInput aria-label={uiText("姓名")} value={form.displayName} disabled={busy || form.mode === 'approve' || form.account?.identityEditable === false} onChange={e => setForm({ ...form, displayName: e.target.value })} /></Field>
           <Field label={uiText("登录邮箱")} required><TextInput aria-label={uiText("登录邮箱")} type="email" value={form.email} disabled={busy || form.mode === 'approve' || form.account?.identityEditable === false} onChange={e => setForm({ ...form, email: e.target.value })} /></Field>
@@ -318,7 +356,7 @@ export function AdminAccounts() {
             return <>
               <Field label={uiText("岗位")} required><JobSelect roles={data.roles} value={form.roles} owner={owner || ((form.mode === 'create' || form.mode === 'edit') && data.canAppointInitialGeneralManager)} disabled={busy} onChange={roles => setForm({ ...form, roles })} /></Field>
               <Field label={uiText("任职部门")} required={!optionalDept} hint={uiText(departmentHintForRole(formRole))}>{deptOptions.length ? <Select aria-label={uiText("任职部门")} value={form.departmentId} disabled={busy} placeholder={optionalDept ? undefined : uiText("选择部门")} onChange={e => { const nextDeptId = e.target.value; const nextDept = data.departments.find(d => d.id === nextDeptId); setForm({ ...form, departmentId: nextDeptId, isDepartmentHead: !!nextDept && !!form.account?.id && nextDept.headId === form.account.id }); }} options={deptOptions} />
-                : <Banner tone="warn" title={uiText('还没有可任职的部门')}>{session.hasPermission('hr:write') ? <Button size="sm" onClick={() => go('hr', undefined, { section: 'org' })}>{uiText('去建立部门')}</Button> : uiText('请人事先建立部门')}</Banner>}</Field>
+                : <Banner tone="warn" title={uiText('还没有可任职的部门')}>{session.hasPermission('hr:write') ? <Button size="sm" onClick={() => unsaved.guard(() => go('hr', undefined, { section: 'org' }))}>{uiText('去建立部门')}</Button> : uiText('请人事先建立部门')}</Banner>}</Field>
               {canAssignDeptHead && <Field label={uiText("部门主管")} full hint={currentDeptHeadName ? ui`当前主管为「${currentDeptHeadName}」，勾选后将替换为本账号` : undefined}><Checkbox checked={form.isDepartmentHead} disabled={busy} label={ui`设为「${formDeptName}」部门主管（保留上方岗位，自动叠加本部门全视野与主管审批权限）`} onChange={isDepartmentHead => setForm({ ...form, isDepartmentHead })} /></Field>}
               {formRole && <Field label={uiText("生效数据视野")} full><div className="mist-note" style={{ paddingTop: 6 }}>{uiText(dataScopePreview({ role: formRole, userId: form.account?.id, departmentName: formDeptName, departments: data.departments, teamNames: formTeamNames, isDepartmentHead: canAssignDeptHead ? form.isDepartmentHead : undefined }))}</div></Field>}
             </>;
@@ -346,6 +384,7 @@ export function AdminAccounts() {
     <Dialog open={!!temporary} onClose={() => setTemporary(null)} title={uiText("临时密码")} description={ui`请转交 ${temporary?.name ?? ''}；对方用它登录后会被要求先设置新密码。关闭后不再显示。`} footer={<Button variant="primary" onClick={() => setTemporary(null)}>{uiText("已转交")}</Button>}>
       <Mono>{temporary?.password}</Mono>
     </Dialog>
+    {unsaved.dialog}
   </>;
 }
 
@@ -354,14 +393,25 @@ const scopeLabel = permissionLabel;
 /** 权限勾选：按模块分组，可按模块、名称或代码筛选。 */
 type RoleDraft = { mode: 'create' | 'rename'; role?: AdminRole; name: string; description: string; template: string; permissions: string[] };
 const TEMPLATE_PREFIX = 'template:';
+function roleDraftSnapshot(d: RoleDraft): string {
+  return stableJson({
+    mode: d.mode,
+    roleId: d.role?.id ?? null,
+    name: d.name,
+    description: d.description,
+    template: d.template,
+    permissions: [...d.permissions].sort(),
+  });
+}
 
 /** 岗位与权限：老板按公司实际岗位新建 / 改名 / 删除自定义岗位，并按模块调整非总经理岗位的权限（服务器同样只许老板办理、并记审计）。 */
 export function AdminRoles() {
+  useInterfaceLanguage();
   const session = useMistSession(), toast = useToast(), owner = session.hasRole('owner');
   const { data, loading, error, load } = useDirectory();
   const [catalog, setCatalog] = React.useState<Array<{ scope: string; description: string | null }> | null>(null), [catalogError, setCatalogError] = React.useState('');
   const [editing, setEditing] = React.useState<{ role: AdminRole; next: string[] } | null>(null);
-  const [draft, setDraft] = React.useState<RoleDraft | null>(null), [removing, setRemoving] = React.useState<AdminRole | null>(null);
+  const [draft, setDraft] = React.useState<RoleDraft | null>(null), [initialDraftSnapshot, setInitialDraftSnapshot] = React.useState<string | null>(null), [removing, setRemoving] = React.useState<AdminRole | null>(null);
   const [confirming, setConfirming] = React.useState(false), [busy, setBusy] = React.useState(false), [saveError, setSaveError] = React.useState('');
   const counts = (roleId: string) => (data?.users ?? []).filter(u => u.status === 'active' && u.roleIds.includes(roleId)).length;
   const holders = (roleId: string) => (data?.users ?? []).filter(u => (u.status === 'active' || u.status === 'pending') && u.roleIds.includes(roleId));
@@ -370,11 +420,24 @@ export function AdminRoles() {
     try { setCatalogError(''); setCatalog((await organizationApi.listPermissions()).permissions ?? []); }
     catch (e) { setCatalogError(message(e, '权限目录读取失败')); }
   };
-  const openEditor = async (role: AdminRole) => { setSaveError(''); setEditing({ role, next: [...role.permissions] }); await loadCatalog(); };
-  const openCreate = async () => { setSaveError(''); setDraft({ mode: 'create', name: '', description: '', template: '', permissions: [] }); await loadCatalog(); };
-  const openRename = (role: AdminRole) => { setSaveError(''); setDraft({ mode: 'rename', role, name: role.name, description: role.description ?? '', template: '', permissions: [] }); };
   const added = editing ? editing.next.filter(p => !editing.role.permissions.includes(p)) : [];
   const removed = editing ? editing.role.permissions.filter(p => !editing.next.includes(p)) : [];
+  const editingDirty = Boolean(editing && owner && !isSuperAdmin(editing.role) && (added.length > 0 || removed.length > 0));
+  const editUnsaved = useUnsavedGuard({ dirty: editingDirty });
+  const currentDraftSnapshot = React.useMemo(() => (draft ? roleDraftSnapshot(draft) : null), [draft]);
+  const draftDirty = Boolean(draft && initialDraftSnapshot !== null && currentDraftSnapshot !== initialDraftSnapshot);
+  const draftUnsaved = useUnsavedGuard({ dirty: draftDirty });
+  const openEditor = async (role: AdminRole) => { setSaveError(''); setEditing({ role, next: [...role.permissions] }); editUnsaved.restore(); await loadCatalog(); };
+  const openCreate = async () => {
+    const next: RoleDraft = { mode: 'create', name: '', description: '', template: '', permissions: [] };
+    setSaveError(''); setDraft(next); setInitialDraftSnapshot(roleDraftSnapshot(next)); draftUnsaved.restore(); await loadCatalog();
+  };
+  const openRename = (role: AdminRole) => {
+    const next: RoleDraft = { mode: 'rename', role, name: role.name, description: role.description ?? '', template: '', permissions: [] };
+    setSaveError(''); setDraft(next); setInitialDraftSnapshot(roleDraftSnapshot(next)); draftUnsaved.restore();
+  };
+  const requestCloseEditing = () => { if (!busy) editUnsaved.guard(() => { setConfirming(false); setEditing(null); setSaveError(''); }); };
+  const requestCloseDraft = () => { if (!busy) draftUnsaved.guard(() => { setDraft(null); setInitialDraftSnapshot(null); setSaveError(''); }); };
   const describe = (scope: string) => scopeLabel(scope, catalog?.find(c => c.scope === scope)?.description);
   const templates = (data?.roles ?? []).filter(r => !isSuperAdmin(r));
   const scopes = React.useMemo(() => (catalog ?? []).map(c => c.scope).filter(sc => sc !== '*'), [catalog]);
@@ -385,10 +448,11 @@ export function AdminRoles() {
   const save = async () => {
     if (!editing || busy) return;
     setBusy(true); setSaveError('');
+    editUnsaved.release();
     try {
       await organizationApi.updateRolePermissions(editing.role.id, { addPermissions: added, removePermissions: removed });
       toast(`已调整「${editing.role.name}」的权限`); setConfirming(false); setEditing(null); await load();
-    } catch (e) { setSaveError(message(e, '权限未保存')); setConfirming(false); }
+    } catch (e) { editUnsaved.restore(); setSaveError(message(e, '权限未保存')); setConfirming(false); }
     finally { setBusy(false); }
   };
   const saveDraft = async () => {
@@ -397,11 +461,12 @@ export function AdminRoles() {
     if (!name) return setSaveError('请填写岗位名称');
     if (draft.mode === 'create' && !draft.permissions.length) return setSaveError('请至少选择一项权限');
     setBusy(true); setSaveError('');
+    draftUnsaved.release();
     try {
       if (draft.mode === 'create') { await organizationApi.createRole({ name, description: draft.description.trim(), permissions: draft.permissions }); toast(`已新建岗位「${name}」，可在“账号”中分配给成员`); }
       else if (draft.role) { await organizationApi.updateRole(draft.role.id, { name, description: draft.description.trim() }); toast(`已保存岗位「${name}」`); }
-      setDraft(null); await load();
-    } catch (e) { setSaveError(message(e, '岗位未保存')); }
+      setDraft(null); setInitialDraftSnapshot(null); await load();
+    } catch (e) { draftUnsaved.restore(); setSaveError(message(e, '岗位未保存')); }
     finally { setBusy(false); }
   };
   const remove = async () => {
@@ -427,8 +492,8 @@ export function AdminRoles() {
       </div> }] : [{ key: 'view', header: '', width: '120px', render: (r: AdminRole) => <Button size="sm" onClick={() => void openEditor(r)}>{uiText("查看权限")}</Button> }]),
     ]} empty={<EmptyState title={uiText("没有岗位")} />} /></Card>
 
-    <Drawer open={!!editing} onClose={() => !busy && setEditing(null)} title={editing ? ui`${editing.role.name} · 权限` : ''} size="lg" sub={uiText(editing ? `${counts(editing.role.id)} 人在岗` : undefined)}
-      footer={<div className="mist-row">{owner && editing && !isSuperAdmin(editing.role) && <Button variant="primary" disabled={!catalog || (!added.length && !removed.length)} onClick={() => setConfirming(true)}>{uiText("保存（新增 ")}{added.length}{uiText(" · 移除 ")}{removed.length}）</Button>}<Button disabled={busy} onClick={() => setEditing(null)}>{uiText("取消")}</Button></div>}>
+    <Drawer open={!!editing} onClose={requestCloseEditing} title={editing ? ui`${editing.role.name} · 权限` : ''} size="lg" sub={uiText(editing ? `${counts(editing.role.id)} 人在岗` : undefined)}
+      footer={<div className="mist-row">{owner && editing && !isSuperAdmin(editing.role) && <Button variant="primary" disabled={!catalog || (!added.length && !removed.length)} onClick={() => setConfirming(true)}>{uiText("保存（新增 ")}{added.length}{uiText(" · 移除 ")}{removed.length}）</Button>}<Button disabled={busy} onClick={requestCloseEditing}>{uiText("取消")}</Button></div>}>
       {editing && <>
         {saveError && <Banner tone="bad" title={uiText("未保存")}>{saveError}</Banner>}
         {isSuperAdmin(editing.role) ? <Pill plain>{uiText("全部权限")}</Pill> : catalogError ? <Banner tone="bad" title={uiText("权限目录读取失败")}>{catalogError}</Banner> : !catalog ? <LoadingRows label="读取权限目录…" /> :
@@ -442,8 +507,8 @@ export function AdminRoles() {
       {removed.length > 0 && <><b>{uiText("移除")}</b><ul>{removed.map(sc => <li key={sc}>{describe(sc)}</li>)}</ul></>}
     </Dialog>
 
-    <Drawer open={!!draft} size={draft?.mode === 'create' ? 'lg' : undefined} onClose={() => !busy && setDraft(null)} title={uiText(draft?.mode === 'create' ? '新建岗位' : draft?.role ? `编辑「${draft.role.name}」` : '')}
-      footer={<div className="mist-row"><Button variant="primary" loading={busy} onClick={() => void saveDraft()}>{uiText(draft?.mode === 'create' ? `创建岗位（${draft.permissions.length} 项权限）` : '保存')}</Button><Button disabled={busy} onClick={() => setDraft(null)}>{uiText("取消")}</Button></div>}>
+    <Drawer open={!!draft} size={draft?.mode === 'create' ? 'lg' : undefined} onClose={requestCloseDraft} title={uiText(draft?.mode === 'create' ? '新建岗位' : draft?.role ? `编辑「${draft.role.name}」` : '')}
+      footer={<div className="mist-row"><Button variant="primary" loading={busy} onClick={() => void saveDraft()}>{uiText(draft?.mode === 'create' ? `创建岗位（${draft.permissions.length} 项权限）` : '保存')}</Button><Button disabled={busy} onClick={requestCloseDraft}>{uiText("取消")}</Button></div>}>
       {draft && <>
         {saveError && <Banner tone="bad" title={uiText("未保存")}>{saveError}</Banner>}
         <FormGrid cols={1}>
@@ -459,8 +524,10 @@ export function AdminRoles() {
       description={uiText(removingHolders.length ? `还有 ${removingHolders.length} 人在此岗位，请先为他们调岗后再删除。` : '删除后不可恢复；该岗位的权限组合一并移除，记入审计。')}
       footer={<div className="mist-row"><Button variant="danger" loading={busy} disabled={removingHolders.length > 0} onClick={() => void remove()}>{uiText("删除岗位")}</Button><Button disabled={busy} onClick={() => setRemoving(null)}>{uiText("取消")}</Button></div>}>
       {saveError && <Banner tone="bad" title={uiText("未删除")}>{saveError}</Banner>}
-      {removingHolders.length > 0 && <ul>{removingHolders.slice(0, 8).map(u => <li key={u.id}>{u.displayName}（{ACCOUNT_STATUS[u.status]?.label ?? u.status}）</li>)}</ul>}
+      {removingHolders.length > 0 && <ul>{removingHolders.slice(0, 8).map(u => <li key={u.id}>{u.displayName}（{uiText(ACCOUNT_STATUS[u.status]?.label ?? u.status)}）</li>)}</ul>}
     </Dialog>
+    {editUnsaved.dialog}
+    {draftUnsaved.dialog}
   </>;
 }
 

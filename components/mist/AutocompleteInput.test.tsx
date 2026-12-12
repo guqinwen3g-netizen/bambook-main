@@ -1,0 +1,210 @@
+// @vitest-environment jsdom
+import React, { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, expect, it, vi } from 'vitest';
+import { AutocompleteInput } from './AutocompleteInput';
+import { MistRoot } from './shell';
+
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const cleanups: Array<() => void> = [];
+function render(node: React.ReactNode) {
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  act(() => root.render(node));
+  cleanups.push(() => {
+    act(() => root.unmount());
+    host.remove();
+  });
+  return host;
+}
+
+afterEach(() => {
+  cleanups.splice(0).reverse().forEach(clean => clean());
+  document.body.replaceChildren();
+  vi.restoreAllMocks();
+});
+
+it('prevents default on menu mousedown so dragging the scrollbar does not blur or close the dropdown', () => {
+  const host = render(
+    <MistRoot>
+      <AutocompleteInput aria-label="面料" list="fabrics-scroll" />
+      <datalist id="fabrics-scroll">
+        <option value="cotton-100">纯棉平纹</option>
+        <option value="linen-200">亚麻斜纹</option>
+        <option value="wool-300">精纺羊毛</option>
+      </datalist>
+    </MistRoot>,
+  );
+
+  const input = host.querySelector<HTMLInputElement>('input')!;
+  act(() => input.focus());
+
+  const menu = host.querySelector<HTMLDivElement>('.mist-autocomplete-menu[role="listbox"]')!;
+  expect(menu).not.toBeNull();
+  expect(document.activeElement).toBe(input);
+
+  // 直接在菜单外层触发 mousedown（模拟拖拽滚动条），必须 preventDefault 且菜单保持展开
+  const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+  act(() => {
+    menu.dispatchEvent(down);
+  });
+  expect(down.defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(input);
+  expect(host.querySelector('.mist-autocomplete-menu[role="listbox"]')).not.toBeNull();
+
+  // 点击外部仍应正常关闭菜单
+  act(() => {
+    document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+  });
+  expect(host.querySelector('.mist-autocomplete-menu[role="listbox"]')).toBeNull();
+});
+
+it('ignores IME composition keydown events (isComposing, keyCode 229, Process) so Enter does not commit a suggestion', () => {
+  const onChange = vi.fn();
+  const onKeyDown = vi.fn();
+
+  function Example() {
+    const [value, setValue] = React.useState('');
+    return (
+      <MistRoot>
+        <AutocompleteInput
+          aria-label="客户"
+          list="ime-customers"
+          value={value}
+          onChange={e => {
+            onChange(e.target.value);
+            setValue(e.target.value);
+          }}
+          onKeyDown={onKeyDown}
+        />
+        <datalist id="ime-customers">
+          <option value="上海丝绸厂">上海丝绸厂</option>
+          <option value="杭州纺织厂">杭州纺织厂</option>
+        </datalist>
+      </MistRoot>
+    );
+  }
+
+  const host = render(<Example />);
+  const input = host.querySelector<HTMLInputElement>('input')!;
+  act(() => input.focus());
+
+  // 键盘高亮第一项
+  act(() => {
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+  });
+  expect(host.querySelector('[role="option"][aria-selected="true"]')?.textContent).toBe('上海丝绸厂');
+  onKeyDown.mockClear();
+
+  // 1) isComposing: true 时按 Enter 不误选、不 preventDefault
+  const composingEnter = new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true });
+  act(() => {
+    input.dispatchEvent(composingEnter);
+  });
+  expect(composingEnter.defaultPrevented).toBe(false);
+  expect(onChange).not.toHaveBeenCalled();
+  expect(onKeyDown).not.toHaveBeenCalled();
+  expect(input.value).toBe('');
+  expect(host.querySelector('[role="listbox"]')).not.toBeNull();
+
+  // 2) keyCode: 229 时按 Enter 不误选
+  const keyCode229Enter = new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true, cancelable: true });
+  act(() => {
+    input.dispatchEvent(keyCode229Enter);
+  });
+  expect(keyCode229Enter.defaultPrevented).toBe(false);
+  expect(onChange).not.toHaveBeenCalled();
+  expect(input.value).toBe('');
+  expect(host.querySelector('[role="listbox"]')).not.toBeNull();
+
+  // 3) key: 'Process' 不误选
+  const processKey = new KeyboardEvent('keydown', { key: 'Process', bubbles: true, cancelable: true });
+  act(() => {
+    input.dispatchEvent(processKey);
+  });
+  expect(processKey.defaultPrevented).toBe(false);
+  expect(onChange).not.toHaveBeenCalled();
+  expect(host.querySelector('[role="listbox"]')).not.toBeNull();
+
+  // 4) 结束组合态后正常按 Enter 才提交选中值
+  const realEnter = new KeyboardEvent('keydown', { key: 'Enter', isComposing: false, bubbles: true, cancelable: true });
+  act(() => {
+    input.dispatchEvent(realEnter);
+  });
+  expect(realEnter.defaultPrevented).toBe(true);
+  expect(onChange).toHaveBeenCalledExactlyOnceWith('上海丝绸厂');
+  expect(input.value).toBe('上海丝绸厂');
+  expect(host.querySelector('[role="listbox"]')).toBeNull();
+});
+
+it('scrolls the active option into view with block nearest during ArrowDown and ArrowUp navigation', () => {
+  const scrollIntoView = vi.fn();
+  const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+  HTMLElement.prototype.scrollIntoView = scrollIntoView;
+
+  try {
+    const items = Array.from({ length: 20 }, (_, i) => `SKU-${String(i + 1).padStart(2, '0')}`);
+    const host = render(
+      <MistRoot>
+        <AutocompleteInput aria-label="款号" list="many-skus" />
+        <datalist id="many-skus">
+          {items.map(item => (
+            <option key={item} value={item} />
+          ))}
+        </datalist>
+      </MistRoot>,
+    );
+
+    const input = host.querySelector<HTMLInputElement>('input')!;
+    act(() => input.focus());
+    const options = Array.from(host.querySelectorAll<HTMLButtonElement>('[role="option"]'));
+    expect(options).toHaveLength(20);
+    expect(scrollIntoView).not.toHaveBeenCalled();
+
+    // ArrowDown -> index 0
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+    });
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
+    expect(scrollIntoView.mock.instances[0]).toBe(options[0]);
+    expect(scrollIntoView).toHaveBeenLastCalledWith({ block: 'nearest' });
+
+    // ArrowDown -> index 1
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+    });
+    expect(scrollIntoView).toHaveBeenCalledTimes(2);
+    expect(scrollIntoView.mock.instances[1]).toBe(options[1]);
+    expect(scrollIntoView).toHaveBeenLastCalledWith({ block: 'nearest' });
+
+    // ArrowUp -> index 0
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }));
+    });
+    expect(scrollIntoView).toHaveBeenCalledTimes(3);
+    expect(scrollIntoView.mock.instances[2]).toBe(options[0]);
+    expect(scrollIntoView).toHaveBeenLastCalledWith({ block: 'nearest' });
+
+    // 聚焦重新打开后直接按 ArrowUp 跳至最后一项（超出 360px 视口底部）并滚动可见
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(host.querySelector('[role="listbox"]')).toBeNull();
+    act(() => {
+      input.blur();
+      input.focus();
+    });
+    scrollIntoView.mockClear();
+    const reopenedOptions = Array.from(host.querySelectorAll<HTMLButtonElement>('[role="option"]'));
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }));
+    });
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
+    expect(scrollIntoView.mock.instances[0]).toBe(reopenedOptions[19]);
+    expect(scrollIntoView).toHaveBeenLastCalledWith({ block: 'nearest' });
+  } finally {
+    HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+  }
+});

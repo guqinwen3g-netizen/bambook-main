@@ -208,7 +208,7 @@ it('keeps continuations on the same visible quotation and order snapshot', () =>
 
 it('derives accurate payable_bill balance (paid/deducted/open) without mutating data fingerprint and resolves allocation business codes', () => {
   const s = state();
-  const reader = { ...actor, permissions: ['invoices:read', 'aftersales:read', 'qc:read', 'inventory:read', 'shipments:read', 'customs:read', 'crm:read', 'orders:read'] } as TokenPayload;
+  const reader = { ...actor, permissions: ['invoices:read', 'vouchers:read', 'aftersales:read', 'qc:read', 'inventory:read', 'shipments:read', 'customs:read', 'crm:read', 'orders:read'] } as TokenPayload;
   const bill = {
     id: 'b-1', code: 'AP-2612-001', supplierId: 'sup-1', supplier: '杭州锦盛', invoiceType: 'vat-special',
     invoiceNo: 'INV-001', invoiceDate: '2026-12-10', currency: 'CNY', amount: 152000, taxAmount: 17486.73, taxRate: '13%',

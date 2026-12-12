@@ -53,9 +53,15 @@ function datedFacts(root: Root): Dated[] {
   for (const f of root.fxRecords || []) put('fx:' + f.id, month(f.date), f);
   for (const i of root.invoices || []) {
     // Only the fields that drive the 确认应收 voucher and revaluation; open is derived from allocations tracked above.
-    if (i.issuedAt) out.push({ key: 'invoice:' + i.id, month: month(i.issuedAt), message: '不能确认、驳回或作废该月应收', fingerprint: stableJson({ code: i.code, customer: i.customer, amount: i.amount, currency: i.currency, issuedAt: i.issuedAt, financeStatus: i.financeStatus, voidedAt: i.voidedAt }) });
-    for (const c of i.bankCharges || []) put('charge:' + c.id, instantMonth(c.reversed?.at || c.at), c);
-    for (const w of i.writeoffs || []) put('writeoff:' + w.id, instantMonth(w.reversed?.at || w.at), w);
+    if (i.issuedAt) out.push({ key: 'invoice:' + i.id, month: month(i.issuedAt), message: '不能确认、驳回或作废该月应收', fingerprint: stableJson({ code: i.code, customer: i.customer, amount: i.amount, currency: i.currency, issuedAt: i.issuedAt, financeStatus: i.financeStatus, voidedAt: i.voidedAt, invoiceKind: i.invoiceKind, vatRate: i.vatRate, taxAmount: i.taxAmount }) });
+    for (const c of i.bankCharges || []) {
+      put('charge:' + c.id, instantMonth(c.at), { ...c, reversed: undefined });
+      if (c.reversed) put('chargeReversal:' + c.id, instantMonth(c.reversed.at), c.reversed);
+    }
+    for (const w of i.writeoffs || []) {
+      put('writeoff:' + w.id, instantMonth(w.at), { ...w, reversed: undefined });
+      if (w.reversed) put('writeoffReversal:' + w.id, instantMonth(w.reversed.at), w.reversed);
+    }
   }
   const pay = root.payables;
   for (const b of pay?.bills || []) {

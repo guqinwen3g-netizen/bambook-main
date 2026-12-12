@@ -101,7 +101,7 @@ it('indexes quotations, productions, internalDeliveries, samples, payables, rece
   const f = fixture();
   const fullActor = {
     ...f.actor,
-    permissions: ['ai:chat', 'orders:read', 'invoices:read', 'risk:read', 'quotations:read', 'production:read', 'products:read', 'shipments:read', 'aftersales:read', 'emails:read'],
+    permissions: ['ai:chat', 'orders:read', 'invoices:read', 'vouchers:read', 'risk:read', 'quotations:read', 'production:read', 'products:read', 'shipments:read', 'aftersales:read', 'emails:read'],
   } as unknown as TokenPayload;
   (f.workspace.state.orders[0] as any).governance = {
     status: 'approved',
@@ -423,7 +423,7 @@ describe('Wave 16: sources() hot-path optimization and SSE keep-alive heartbeat'
     const f = fixture();
     const fullActor = {
       ...f.actor,
-      permissions: ['ai:chat', 'orders:read', 'invoices:read', 'relations:read', 'shipments:read', 'procurement:read'],
+      permissions: ['ai:chat', 'orders:read', 'invoices:read', 'vouchers:read', 'relations:read', 'shipments:read', 'procurement:read'],
     } as unknown as TokenPayload;
 
     f.workspace.state.customers.push({ id: 'customer', name: '测试客户', code: 'C-1', country: 'GB', city: '', industry: '', owner: '测试人', ownerId: '', grade: 'A', currency: 'USD', terms: '', incoterm: '', categories: '', creditLimit: 0, since: '' } as never);
@@ -503,7 +503,7 @@ describe('Wave 16: sources() hot-path optimization and SSE keep-alive heartbeat'
           repository: {
             getForAssistant: vi.fn(async () => ({ workspace: f.workspace, actor: f.actor })),
           } as any,
-          authenticate: ((req: any, _res: any, next: any) => { req.user = f.actor; next(); }) as any,
+          authenticate: ((req: any, _res: any, next: any) => { req.actor = f.actor; next(); }) as any,
           assistantDeps: {
             providers: f.deps.providers,
             subscription: () => null,
@@ -517,7 +517,7 @@ describe('Wave 16: sources() hot-path optimization and SSE keep-alive heartbeat'
         const req = Object.assign(new EventEmitter(), {
           params: { id: 'workspace' },
           body: { message: '流式测试' },
-          user: f.actor,
+          actor: f.actor,
           get: (name: string) => name.toLowerCase() === 'accept' ? 'text/event-stream' : undefined,
         });
         const writes: string[] = [];
@@ -694,5 +694,58 @@ describe('runMistScopedCompletion direct lane', () => {
     await expect(
       runMistScopedCompletion({ workspace: f.workspace, actor: f.actor, systemPrompt: 'SYS', messages: [{ role: 'user', content: 'x' }] }, { ...f.deps, providers: () => [] }),
     ).rejects.toMatchObject({ code: 'MIST_ASSISTANT_NOT_CONFIGURED', status: 503 });
+  });
+
+  it('requires both invoices:read and vouchers:read for payableBills, paymentRequests, and receipts in both auto-grounding and explicit sourceIds (P1-4)', async () => {
+    const f = fixture();
+    f.workspace.state.payables.bills.push({
+      id: 'ap-secret', code: 'AP-SEC-01', supplierId: 'sup-1', supplier: '机密供应商', invoiceNo: 'INV-SEC',
+      invoiceDate: '2026-12-01', currency: 'CNY', amount: 8888, taxAmount: 0, lines: [], due: '2026-12-30', dueBasis: '合同', state: 'open',
+    } as any);
+    f.workspace.state.payables.requests.push({
+      id: 'pr-secret', code: 'PR-SEC-01', supplier: '机密供应商', purpose: 'bill', currency: 'CNY',
+      amount: 8888, state: 'pending', submittedAt: '2026-12-02',
+    } as any);
+    f.workspace.state.receipts.push({
+      id: 'rc-secret', code: 'BR-SEC-01', date: '2026-12-02', payer: '测试客户', amount: 5000, remaining: 5000,
+      currency: 'USD', ref: 'TT-SEC', state: 'unmatched',
+    });
+
+    // 仅持有 invoices:read（缺 vouchers:read）
+    const invOnlyActor = { ...f.actor, permissions: ['ai:chat', 'invoices:read'] } as unknown as TokenPayload;
+    for (const sourceId of ['payableBills:ap-secret', 'paymentRequests:pr-secret', 'receipts:rc-secret']) {
+      await expect(
+        runMistAssistant({ workspace: f.workspace, actor: invOnlyActor, body: { message: '查看来源', sourceIds: [sourceId] } }, f.deps),
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    }
+    // 但发票本身仅需 invoices:read，仍可正常使用
+    const invRes = await runMistAssistant(
+      { workspace: f.workspace, actor: invOnlyActor, body: { message: '查看发票', sourceIds: ['invoices:invoice'] } },
+      f.deps,
+    );
+    expect(invRes.sources.map(s => s.id)).toEqual(['invoices:invoice']);
+
+    // 自动匹配路径也不得把应付/付款申请/收款暴露给缺少 vouchers:read 的角色
+    f.complete.mockClear();
+    const autoInvOnly = await runMistAssistant(
+      { workspace: f.workspace, actor: invOnlyActor, body: { message: '查 CI-TEST、AP-SEC-01、PR-SEC-01 和 BR-SEC-01' } },
+      f.deps,
+    );
+    expect(autoInvOnly.sources.map(s => s.id)).toEqual(['invoices:invoice']);
+    const factsPayloadInvOnly = f.complete.mock.calls[0][0].messages[0].content;
+    expect(factsPayloadInvOnly).not.toContain('AP-SEC-01');
+    expect(factsPayloadInvOnly).not.toContain('PR-SEC-01');
+    expect(factsPayloadInvOnly).not.toContain('BR-SEC-01');
+    expect(factsPayloadInvOnly).not.toContain('机密供应商');
+
+    // 同时持有 invoices:read + vouchers:read 的合法财务角色全部可读
+    const dualFinActor = { ...f.actor, permissions: ['ai:chat', 'invoices:read', 'vouchers:read'] } as unknown as TokenPayload;
+    const autoDual = await runMistAssistant(
+      { workspace: f.workspace, actor: dualFinActor, body: { message: '查 CI-TEST、AP-SEC-01、PR-SEC-01 和 BR-SEC-01' } },
+      f.deps,
+    );
+    expect(autoDual.sources.map(s => s.id)).toEqual(
+      expect.arrayContaining(['invoices:invoice', 'payableBills:ap-secret', 'paymentRequests:pr-secret', 'receipts:rc-secret']),
+    );
   });
 });

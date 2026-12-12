@@ -1199,4 +1199,154 @@ describe('Wave 27 i18n zero-mix closure', () => {
       writeDevice('locale', 'zh-CN');
     }
   });
+
+  it('Wave 30 EN zero-mix closure: M1-M4 preview polish, inventory detail, fx blockers, and cross-track keys', () => {
+    const HAS_ZH = /[\u4e00-\u9fff]/;
+    const HAS_FULLWIDTH = /[，。；：！？（）【】「」『』《》、“”‘’]/;
+    const slots = (s: string) => [...new Set(s.match(/\{\d+\}/g) ?? [])].sort();
+
+    const wave30Keys = [
+      // Track 5 M1-M4
+      '打开预警详情',
+      '打开风险详情',
+      '打开季节详情',
+      '打开趋势详情',
+      '打开展会与线索',
+      '打开交易详情',
+      '打开画册',
+      '打开完整详情',
+      '打开采购订单',
+      '打开委外加工单',
+      '打开QC任务',
+      '打开报价单',
+      '打开组织档案',
+      '打开出运详情',
+      '新建采购订单',
+      '新建委外加工单',
+      '盘点',
+      '本订单条目还没有已发出并经供应商确认的加工合同',
+      '没有可退回的出库',
+      '入库日期 / 库龄',
+      '库存金额',
+      '隔离货值',
+      '退供 / 报废',
+      '缸号 / 色号',
+      '待检',
+      '隔离中',
+      '待来料检验 {0} {1}',
+      '隔离待处置 {0} {1}',
+      '在库 {0} {1} · 可分配 {2} {3}',
+      '借样在外 {0} {1}',
+      '在库 {0} {1}（已预留 {2} · 可分配 {3}）',
+      '{0} {1} 可用',
+      '缺少汇率：{0}',
+      '{0} {1} 月末汇率',
+      '{0} {1} 月末汇率（本月记账汇率）',
+      '{0} 尚未到月末，月末调汇须在月末最后一天或之后登记',
+      '{0} 已登记期末调汇；如需重算请先作废原记录',
+      '已登记 {0} 期末调汇，不能回头登记更早月份；请先倒序作废后续月份',
+      '期末调汇须按月连续登记：上一期为 {0}，本次应登记 {1}',
+      '{0} 没有外币余额或结汇，无需调汇',
+      '{0} 单',
+      '{0} 张图',
+      '规格未登记',
+      '不提醒',
+      '不重复',
+      '提前 15 分钟',
+      '提前 1 小时',
+      '提前 1 天',
+      // Track 4 (#640)
+      '稍后在公司后台建部门后设置',
+      '总经理',
+      '后勤',
+      '已启用',
+      '请填写部门名称',
+      '没有找到公司根部门，无法新建',
+      '请填写小组名称并选择所属部门',
+      // Track 2 (#643)
+      '无法解析 AI 接口域名',
+      '该岗位已停用，请选择总经理、财务、QC、后勤或留空稍后设置。',
+      '业务员需归属具体业务部门，请先留空并在公司后台建部门后设置。',
+      // Track 1 (#645)
+      '该到账已关联信用证 {0} 第 {1} 次交单，不能归属给其他客户',
+      '该到账已关联信用证 {0} 第 {1} 次交单，归属非本信用证订单金额不得侵占信用证承付额度',
+      '该到账已关联信用证 {0} 第 {1} 次交单，不能核销其他客户应收',
+      '该到账已关联信用证 {0} 第 {1} 次交单，核销非本信用证应收金额不得侵占信用证承付额度',
+    ];
+
+    for (const key of wave30Keys) {
+      expect(Object.prototype.hasOwnProperty.call(reviewedEnglish, key), `missing in reviewedEnglish: ${key}`).toBe(true);
+      expect(Object.prototype.hasOwnProperty.call(english, key), `conflicts with en-US.json: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(auditEnglish, key), `conflicts with auditEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(connectionEnglish, key), `conflicts with connectionEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(mailReceivingEnglish, key), `conflicts with mailReceivingEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(sampleCustodyEnglish, key), `conflicts with sampleCustodyEnglish: ${key}`).toBe(false);
+      const val = reviewedEnglish[key];
+      expect(HAS_ZH.test(val), `Chinese in EN value for ${key}: ${val}`).toBe(false);
+      expect(HAS_FULLWIDTH.test(val), `Fullwidth punctuation in EN value for ${key}: ${val}`).toBe(false);
+      expect(slots(val), `Placeholder mismatch for ${key}`).toEqual(slots(key));
+    }
+
+    try {
+      writeDevice('locale', 'en-US');
+      const samples: Array<[string, string]> = [
+        [uiText('打开预警详情'), 'Open alert details'],
+        [uiText('打开风险详情'), 'Open risk details'],
+        [uiText('打开季节详情'), 'Open season details'],
+        [uiText('打开趋势详情'), 'Open trend details'],
+        [uiText('打开展会与线索'), 'Open trade show & leads'],
+        [ui`返回${uiText('季节性与趋势')}`, 'Back to Seasons & trends'],
+        [ui`返回${uiText('采购管理')}`, 'Back to Purchasing'],
+        [ui`新建${uiText('采购订单')}`, 'Create New Purchase order'],
+        [ui`新建${uiText('委外加工单')}`, 'Create New Outsourcing order'],
+        [uiText('已完成'), 'Completed'],
+        [ui`可用 ${6600} ${uiText('粒')}`, 'Available 6600 pcs'],
+        [ui`待来料检验 ${120} ${uiText('米')}`, 'Pending incoming QC 120 m'],
+        [ui`隔离待处置 ${80} ${uiText('件')}`, 'Quarantined 80 pcs'],
+        [ui`在库 ${100} ${uiText('粒')} · 可分配 ${60} ${uiText('粒')}`, 'On hand 100 pcs · Allocatable 60 pcs'],
+        [ui`在库 ${100} ${uiText('粒')}（已预留 ${40} · 可分配 ${60}）`, 'On hand 100 pcs (Reserved 40 · Allocatable 60)'],
+        [uiText('盘点'), 'Stock count'],
+        [uiText('本订单条目还没有已发出并经供应商确认的加工合同'), 'No issued and supplier-confirmed processing contract exists for this order line yet'],
+        [uiText('没有可退回的出库'), 'No returnable stock issues'],
+        [uiText('入库日期 / 库龄'), 'Receipt date / Age'],
+        [uiText('库存金额'), 'Inventory value'],
+        [uiText('缸号 / 色号'), 'Dye lot / Shade'],
+        [uiText('无'), 'None'],
+        [ui`缺少汇率：${uiText('2026-11 EUR 月末汇率')}`, 'Missing FX rate: 2026-11 EUR month-end rate'],
+        [ui`缺少汇率：${[uiText('2026-10 EUR 月末汇率（本月记账汇率）'), uiText('2026-11 EUR 月末汇率')].join(', ')}`, 'Missing FX rate: 2026-10 EUR month-end rate (book rate), 2026-11 EUR month-end rate'],
+        [uiText('2026-11 没有外币余额或结汇，无需调汇'), 'No foreign-currency balances or FX settlements in 2026-11; revaluation not needed'],
+        [ui`${1} 单`, '1 order(s)'],
+        [ui`${7} 个`, '7'],
+        [ui`${3} 张图`, '3 photos'],
+        [uiText('不提醒'), 'No reminder'],
+        [uiText('不重复'), 'Does not repeat'],
+        [uiText('提前 15 分钟'), '15 minutes before'],
+        [uiText('提前 1 小时'), '1 hour before'],
+        [uiText('提前 1 天'), '1 day before'],
+        [uiText('未入组'), 'Not Grouped'],
+        [uiText('已启用'), 'Active'],
+        [uiText('稍后在公司后台建部门后设置'), 'Set later after creating departments in Company Admin'],
+        [uiText('无法解析 AI 接口域名'), 'Unable to resolve the AI endpoint hostname'],
+        [uiText('该岗位已停用，请选择总经理、财务、QC、后勤或留空稍后设置。'), 'This role is retired. Choose General Manager, Finance, QC, Logistics, or leave blank to set later.'],
+        [uiText('业务员需归属具体业务部门，请先留空并在公司后台建部门后设置。'), 'Sales representatives must belong to a business department. Leave blank and assign after creating departments in Company Admin.'],
+        [uiText('该到账已关联信用证 LC-2612-001 第 1 次交单，不能归属给其他客户'), 'This receipt is already linked to L/C LC-2612-001 Presentation 1 and cannot be assigned to another customer'],
+        [uiText('该到账已关联信用证 LC-2612-001 第 1 次交单，归属非本信用证订单金额不得侵占信用证承付额度'), 'This receipt is already linked to L/C LC-2612-001 Presentation 1; amounts assigned to non-L/C orders cannot encroach on the L/C honoured amount'],
+        [uiText('该到账已关联信用证 LC-2612-001 第 2 次交单，不能核销其他客户应收'), "This receipt is already linked to L/C LC-2612-001 Presentation 2 and cannot be reconciled against another customer's receivables"],
+        [uiText('该到账已关联信用证 LC-2612-001 第 2 次交单，核销非本信用证应收金额不得侵占信用证承付额度'), 'This receipt is already linked to L/C LC-2612-001 Presentation 2; amounts reconciled against non-L/C receivables cannot encroach on the L/C honoured amount'],
+      ];
+      for (const [actual, expected] of samples) {
+        expect(actual).toBe(expected);
+        expect(HAS_ZH.test(actual), actual).toBe(false);
+        expect(HAS_FULLWIDTH.test(actual), actual).toBe(false);
+      }
+
+      writeDevice('locale', 'zh-CN');
+      expect(ui`返回${uiText('季节性与趋势')}`).toBe('返回季节性与趋势');
+      expect(ui`新建${uiText('采购订单')}`).toBe('新建采购订单');
+      expect(ui`可用 ${6600} ${uiText('粒')}`).toBe('可用 6600 粒');
+      expect(uiText('提前 1 天')).toBe('提前 1 天');
+    } finally {
+      writeDevice('locale', 'zh-CN');
+    }
+  });
 });

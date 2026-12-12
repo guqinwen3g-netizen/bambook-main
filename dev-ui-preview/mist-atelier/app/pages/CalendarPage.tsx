@@ -1,7 +1,6 @@
 import { addCalendarMonths, calendarSourceId, calendarVisibleTo, calendarWithDerived, isDerivedCalendarEvent } from '../runtime/derivedCalendar';
 import { workspaceMembers } from '../runtime/members';
-import { interfaceLocale } from '../../../../services/interfaceLanguage';
-import { uiText, ui } from '../../../../services/interfaceLanguage';
+import { interfaceLocale, uiText, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import { businessDate, businessNow } from '../runtime/businessClock';
 import React from 'react';
 import { ArrowUpRight, CalendarDays, ChevronLeft, ChevronRight, Plus, RefreshCw } from 'lucide-react';
@@ -56,6 +55,7 @@ const calendarDraftSnapshot=(
   personal:boolean,
 )=>stableJson({form,extra:{...extra,participantIds:[...extra.participantIds].sort()},personal});
 export function CalendarPage() {
+  useInterfaceLanguage();
   const {go,route}=useNav();const {state,workspace,loading,error,run,refresh,pending,recover,saving,dismissError}=useMistWorkspace();const session=useMistSession();const toast=useToast();
   const scopeKey=`${session.sessionKey}:${workspace?.id||''}`;
   const [selected,setSelected]=React.useState(()=>dayKey(businessNow()));
@@ -182,8 +182,8 @@ export function CalendarPage() {
         <Field label={uiText("时间")} required><TextInput aria-label={uiText("时间")} type="time" value={form.time} onChange={event=>setForm(previous=>({...previous,time:event.target.value}))} /></Field>
         <Field label={uiText("关联业务")} full><Select aria-label={uiText("关联业务")} value={form.targetKey} onChange={event=>setForm(previous=>({...previous,targetKey:event.target.value}))} options={[{value:'',label:'不关联业务'},...(form.targetKey==='original'?[{value:'original',label:'保留原业务关联'}]:[]),...targets.map(({value,label})=>({value,label}))]} /></Field>
         <Field label={uiText("安排说明")} full><TextArea aria-label={uiText("安排说明")} value={form.note} onChange={event=>setForm(previous=>({...previous,note:event.target.value}))} /></Field>
-        <Field label={uiText("提醒")}><Select aria-label={uiText("提醒")} value={extra.remind} onChange={event=>setExtra(x=>({...x,remind:event.target.value}))} options={[{value:'',label:'不提醒'},{value:'15',label:'提前 15 分钟'},{value:'60',label:'提前 1 小时'},{value:'1440',label:'提前 1 天'}]} /></Field>
-        <Field label={uiText("重复")}><Select aria-label={uiText("重复")} value={extra.repeat} onChange={event=>setExtra(x=>({...x,repeat:event.target.value as ''|'week'|'month'}))} options={[{value:'',label:'不重复'},{value:'week',label:'每周'},{value:'month',label:'每月'}]} /></Field>
+        <Field label={uiText("提醒")}><Select aria-label={uiText("提醒")} value={extra.remind} onChange={event=>setExtra(x=>({...x,remind:event.target.value}))} options={[{value:'',label:uiText('不提醒')},{value:'15',label:uiText('提前 15 分钟')},{value:'60',label:uiText('提前 1 小时')},{value:'1440',label:uiText('提前 1 天')}]} /></Field>
+        <Field label={uiText("重复")}><Select aria-label={uiText("重复")} value={extra.repeat} onChange={event=>setExtra(x=>({...x,repeat:event.target.value as ''|'week'|'month'}))} options={[{value:'',label:uiText('不重复')},{value:'week',label:uiText('每周')},{value:'month',label:uiText('每月')}]} /></Field>
         {extra.repeat&&<Field label={uiText("重复至")} required><TextInput aria-label={uiText("重复至")} type="date" value={extra.until} onChange={event=>setExtra(x=>({...x,until:event.target.value}))} /></Field>}
         {!!members.length&&<div className="mist-field" data-full role="group" aria-labelledby="mist-calendar-participants" title={canManageParticipants?undefined:uiText('仅创建人可改参与人')}>
           <span className="mist-field-label" id="mist-calendar-participants">{uiText("参与人")}</span>

@@ -137,12 +137,20 @@ describe('期初未结应收', () => {
       reverse = { type: 'finance.receivable.writeoff.reverse', payload: { invoiceId, writeoffId, reason: '冲回原尾差' } };
     }
     const voidCommand = { type: 'opening.receivable.void', payload: { invoiceId, reason: '移除重复期初登记' } };
+    f.run({ type: 'fxrate.period.save', payload: { month: '2026-10', currency: 'USD', rate: '7.10', source: '月末牌价' } });
     const voucherLines = () => monthlyVouchers(f.state, '2026-10').filter(v => v.source === 'CI-2026-0815');
     expect(voucherLines()).toHaveLength(2);
     expect(() => f.run(voidCommand)).toThrow('须先冲回' + kind);
     expect(f.state.invoices[0].open).toBe(11);
     f.run(reverse);
-    expect(voucherLines()).toHaveLength(0);
+    // P1-1 不可变账实：原分录保留，同时生成对称「冲回」反向分录，各科目借贷净额严格归零
+    const afterReverse = voucherLines();
+    expect(afterReverse).toHaveLength(4);
+    expect(afterReverse.filter(v => v.summary.startsWith('冲回'))).toHaveLength(2);
+    for (const account of new Set(afterReverse.map(v => v.account))) {
+      const netMinor = afterReverse.filter(v => v.account === account).reduce((sum, v) => sum + Math.round((v.debit || 0) * 100) - Math.round((v.credit || 0) * 100), 0);
+      expect(netMinor).toBe(0);
+    }
     f.run(voidCommand);
     expect(f.state.invoices[0]).toMatchObject({ voidReason: '移除重复期初登记', open: 0 });
   });

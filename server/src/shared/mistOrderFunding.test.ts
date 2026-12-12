@@ -245,3 +245,66 @@ describe('W24: linear orderFunding indexing equivalence and performance',()=>{
   expect(elapsedMs).toBeLessThan(50);
  });
 });
+
+describe('Wave 30 P1-2: L/C 信用证承付专款与资金归属双向互锁',()=>{
+ it('blocks cross-customer assignment and non-LC order diversion encroaching on honoured L/C amount while allowing own-LC order & surplus headroom',()=>{
+  const f=setup();
+  const s=f.state;
+  s.customers.push({...s.customers[0],id:'c2',name:'其他客户',code:'C2'});
+  s.orders.push({id:'o-c2',code:'O-C2',customerId:'c2',currency:'USD',amount:100,governance:{contract:{paymentMethod:'TT',depositPercent:30}}} as any);
+  s.orders[0].governance!.contract.paymentMethod='LC';
+  s.receipts=[
+   {id:'r-lc-exact',code:'R-LC-1',payer:'Nordea Bank',currency:'USD',amount:30,remaining:30,state:'unmatched',date:'2026-10-13',ref:'LC-EXACT'},
+   {id:'r-lc-surplus',code:'R-LC-2',payer:'客户',currency:'USD',amount:50,remaining:50,state:'unmatched',date:'2026-10-13',ref:'LC-SURPLUS'},
+  ];
+  s.invoices=[
+   {id:'inv-lc',code:'INV-LC',orderId:'o',order:'O',customer:'客户',due:'2026-12-01',amount:100,open:100,currency:'USD'},
+   {id:'inv-other',code:'INV-OTHER',orderId:'other',order:'OTHER',customer:'客户',due:'2026-12-01',amount:100,open:100,currency:'USD'},
+   {id:'inv-c2',code:'INV-C2',orderId:'o-c2',order:'O-C2',customer:'其他客户',due:'2026-12-01',amount:100,open:100,currency:'USD'},
+  ];
+  s.letterOfCredits=[
+   {
+    id:'lc-1',code:'LC-2026-0001',lcNo:'LC-LOCK-1',customerId:'c',customer:'客户',orderIds:['o'],
+    issuingBank:'Nordea Bank',advisingBank:'',confirmed:false,availableBy:'sight',usanceDays:0,
+    currency:'USD',amount:100,tolerancePct:0,issueDate:'2026-09-20',latestShipmentDate:'2026-10-25',expiryDate:'2026-11-15',
+    expiryPlace:'中国',presentationDays:21,partialShipment:true,transhipment:false,documentsRequired:'',note:'',fileIds:[],
+    amendments:[],createdAt:'2026-09-20T00:00:00Z',actor:'单证',
+    presentations:[
+     {id:'p-1',no:1,shipmentId:'s1',shipmentCode:'S1',shipmentDate:'2026-10-10',presentedAt:'2026-10-11',deadline:'2026-11-01',amount:30,documents:'CI',autoDiscrepancies:[],discrepancies:'',result:'honoured',honouredAmount:30,receiptIds:['r-lc-exact'],history:[],createdAt:'2026-10-11T00:00:00Z',actor:'单证'},
+     {id:'p-2',no:2,shipmentId:'s2',shipmentCode:'S2',shipmentDate:'2026-10-10',presentedAt:'2026-10-11',deadline:'2026-11-01',amount:30,documents:'CI',autoDiscrepancies:[],discrepancies:'',result:'honoured',honouredAmount:30,receiptIds:['r-lc-surplus'],history:[],createdAt:'2026-10-11T00:00:00Z',actor:'单证'},
+    ],
+   } as any,
+  ];
+
+  // 1) 满额绑定收汇 r-lc-exact (30/30)：拒绝跨客户归属（含客户余额与具体订单）与同客户非本证 T/T 订单归属
+  expect(()=>applyOrderFundingCommand(s,{type:'funding.assign',payload:{receiptId:'r-lc-exact',customerId:'c2',orderId:null,amount:10,note:'跨客'}},f.context)).toThrow('不能归属给其他客户');
+  expect(()=>applyOrderFundingCommand(s,{type:'funding.assign',payload:{receiptId:'r-lc-exact',customerId:'c2',orderId:'o-c2',amount:10,note:'跨客订单'}},f.context)).toThrow('不能归属给其他客户');
+  expect(()=>applyOrderFundingCommand(s,{type:'funding.assign',payload:{receiptId:'r-lc-exact',customerId:'c',orderId:'other',amount:0.01,note:'挪用至TT单'}},f.context)).toThrow('不得侵占信用证承付额度');
+  expect(orderDepositCoverage(s,'other').status).toBe('insufficient');
+
+  // 允许归属至本信用证订单 o
+  applyOrderFundingCommand(s,{type:'funding.assign',payload:{receiptId:'r-lc-exact',customerId:'c',orderId:'o',amount:30,note:'本证收汇归属'}},f.context);
+  expect(orderFundingCoveredAmount(s,'o')).toBe(30);
+
+  // 2) 含 20 USD 盈余的 r-lc-surplus (50 到账 / 30 承付)：仅允许在 20 盈余内归属非本证订单，超 1 分即拒绝
+  expect(()=>applyOrderFundingCommand(s,{type:'funding.assign',payload:{receiptId:'r-lc-surplus',customerId:'c',orderId:'other',amount:20.01,note:'超盈余归属'}},f.context)).toThrow('不得侵占信用证承付额度');
+  applyOrderFundingCommand(s,{type:'funding.assign',payload:{receiptId:'r-lc-surplus',customerId:'c',orderId:'other',amount:20,note:'盈余归属TT单'}},f.context);
+  expect(orderFundingCoveredAmount(s,'other')).toBe(20);
+
+  // 3) orderFundingReconciliationLimit 与 createOrderFundingIndex 严格一致并遵守 L/C 互锁
+  const idx=createOrderFundingIndex(s);
+  expect(orderFundingReconciliationLimit(s,'r-lc-exact','inv-lc')).toBe(30);
+  expect(orderFundingReconciliationLimit(s,'r-lc-exact','inv-other')).toBe(0);
+  expect(orderFundingReconciliationLimit(s,'r-lc-exact','inv-c2')).toBe(0);
+  expect(orderFundingReconciliationLimit(s,'r-lc-surplus','inv-lc')).toBe(30);
+  expect(orderFundingReconciliationLimit(s,'r-lc-surplus','inv-other')).toBe(20);
+  expect(orderFundingReconciliationLimit(s,'r-lc-surplus','inv-c2')).toBe(0);
+  for(const rid of ['r-lc-exact','r-lc-surplus']){
+   expect(customerReceiptUnappliedMinor(s,rid,'c2',true)).toBe(0);
+   expect(customerReceiptUnappliedMinor(s,rid,'c2',true,idx)).toBe(0);
+   for(const iid of ['inv-lc','inv-other','inv-c2']){
+    expect(orderFundingReconciliationLimit(s,rid,iid,idx)).toBe(orderFundingReconciliationLimit(s,rid,iid));
+   }
+  }
+ });
+});

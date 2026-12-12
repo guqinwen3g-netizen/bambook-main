@@ -757,4 +757,109 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it('enforces assistant and quote-advisor rate limits BEFORE repository.getForAssistant so 429 performs zero DB/JSONB reads (P1-5)', async () => {
+    const repo = new MistRepository(new MemoryMistDatabase(), mistContract as MistContract, new MistPrivateFiles(root), auth.authorize);
+    auth.users.get('owner')!.permissions.push('ai:chat', 'quotations:read');
+    const getForAssistantSpy = vi.spyOn(repo, 'getForAssistant');
+
+    const limitedApp = express();
+    limitedApp.use(express.json());
+    limitedApp.use('/api/mist', createMistRouter({
+      repository: repo,
+      rateLimits: { assistantMaxPerMin: 1, quoteAdvisorMaxPerMin: 1 },
+      assistantDeps: {
+        providers: () => [{ id: 'mock', baseUrl: 'https://mock.invalid/v1', apiKey: 'test', model: 'mock' }],
+        subscription: () => null,
+        complete: async () => 'ok',
+      },
+      authenticate: (req, res, next) => {
+        const id = req.headers['x-test-user'];
+        if (typeof id !== 'string') { res.status(401).json({ error: 'UNAUTHORIZED' }); return; }
+        (req as any).actor = testActor(id);
+        next();
+      },
+    }));
+    const ws = (await request(limitedApp).get('/api/mist/workspaces/default').set('x-test-user', 'owner').expect(200)).body.workspace;
+    getForAssistantSpy.mockClear();
+
+    // 1) /assistant: 第 1 次调一次 getForAssistant，第 2 次 429 零调用 getForAssistant
+    await request(limitedApp).post(`/api/mist/workspaces/${ws.id}/assistant`).set('x-test-user', 'owner').send({ message: 'hi' }).expect(200);
+    expect(getForAssistantSpy).toHaveBeenCalledTimes(1);
+    const assistant429 = await request(limitedApp).post(`/api/mist/workspaces/${ws.id}/assistant`).set('x-test-user', 'owner').send({ message: 'flood' });
+    expect(assistant429.status).toBe(429);
+    expect(assistant429.body.error.code).toBe('MIST_ASSISTANT_RATE_LIMITED');
+    expect(Number(assistant429.headers['retry-after'])).toBeGreaterThan(0);
+    expect(getForAssistantSpy).toHaveBeenCalledTimes(1);
+
+    // 2) /quotation-cost-advisor: 第 1 次调一次 getForAssistant（400 body 校验），第 2 次 429 零调用 getForAssistant
+    await request(limitedApp).post(`/api/mist/workspaces/${ws.id}/quotation-cost-advisor`).set('x-test-user', 'owner').send({}).expect(400);
+    expect(getForAssistantSpy).toHaveBeenCalledTimes(2);
+    const advisor429 = await request(limitedApp).post(`/api/mist/workspaces/${ws.id}/quotation-cost-advisor`).set('x-test-user', 'owner').send({});
+    expect(advisor429.status).toBe(429);
+    expect(advisor429.body.error.code).toBe('MIST_QUOTE_ADVISOR_RATE_LIMITED');
+    expect(Number(advisor429.headers['retry-after'])).toBeGreaterThan(0);
+    expect(getForAssistantSpy).toHaveBeenCalledTimes(2);
+
+    // 3) 401 依然优先于 429 且不消耗限流配额
+    await request(limitedApp).post(`/api/mist/workspaces/${ws.id}/assistant`).send({ message: 'unauth' }).expect(401);
+    await request(limitedApp).post(`/api/mist/workspaces/${ws.id}/quotation-cost-advisor`).send({}).expect(401);
+  });
+
+  it('rate-limits multipart uploads on /personal-agent/tasks before authorizePersonalTaskUpload and multer buffering while leaving JSON text tasks unaffected (P1-5)', async () => {
+    const repo = new MistRepository(new MemoryMistDatabase(), testContract, new MistPrivateFiles(root), auth.authorize);
+    const authUploadSpy = vi.spyOn(repo, 'authorizePersonalTaskUpload').mockResolvedValue(undefined as any);
+    const assignTaskSpy = vi.spyOn(repo, 'assignPersonalAgentTask').mockResolvedValue({ id: 'task-1', state: 'queued' } as any);
+
+    const limitedApp = express();
+    limitedApp.use(express.json());
+    limitedApp.use('/api/mist', createMistRouter({
+      repository: repo,
+      rateLimits: { fileUploadMaxPerMin: 2 },
+      authenticate: (req, res, next) => {
+        const id = req.headers['x-test-user'];
+        if (typeof id !== 'string') { res.status(401).json({ error: 'UNAUTHORIZED' }); return; }
+        (req as any).actor = testActor(id);
+        next();
+      },
+    }));
+
+    const taskPayload = JSON.stringify({ requestId: 'req-1', name: '核对附件', instructions: '读取附件内容' });
+
+    // 前 2 次 multipart 上传放行
+    await request(limitedApp)
+      .post('/api/mist/workspaces/ws-1/personal-agent/tasks')
+      .set('x-test-user', 'owner')
+      .field('task', taskPayload)
+      .attach('attachments', Buffer.from('hello'), 'a.txt')
+      .expect(201);
+    await request(limitedApp)
+      .post('/api/mist/workspaces/ws-1/personal-agent/tasks')
+      .set('x-test-user', 'owner')
+      .field('task', taskPayload)
+      .attach('attachments', Buffer.from('world'), 'b.txt')
+      .expect(201);
+    expect(authUploadSpy).toHaveBeenCalledTimes(2);
+    expect(assignTaskSpy).toHaveBeenCalledTimes(2);
+
+    // 第 3 次 multipart 上传在 authorizePersonalTaskUpload 与 multer 内存接收前即被 429 拦截
+    const upload429 = await request(limitedApp)
+      .post('/api/mist/workspaces/ws-1/personal-agent/tasks')
+      .set('x-test-user', 'owner')
+      .field('task', taskPayload)
+      .attach('attachments', Buffer.from('blocked'), 'c.txt');
+    expect(upload429.status).toBe(429);
+    expect(upload429.body.error.code).toBe('MIST_FILE_UPLOAD_RATE_LIMITED');
+    expect(Number(upload429.headers['retry-after'])).toBeGreaterThan(0);
+    expect(authUploadSpy).toHaveBeenCalledTimes(2);
+    expect(assignTaskSpy).toHaveBeenCalledTimes(2);
+
+    // 纯文本 JSON 任务不受文件上传限流影响，仍可正常提交
+    await request(limitedApp)
+      .post('/api/mist/workspaces/ws-1/personal-agent/tasks')
+      .set('x-test-user', 'owner')
+      .send({ requestId: 'req-json-1', name: '纯文本任务', instructions: '帮我查一下订单' })
+      .expect(201);
+    expect(assignTaskSpy).toHaveBeenCalledTimes(3);
+  });
 });

@@ -2,11 +2,13 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { getByRole, queryByRole } from '@testing-library/dom';
 import { MistRoot, ToastProvider } from '../../../../../components/mist';
-import { AdminAccounts, AdminAuditLog } from './AdminAccounts';
+import { PageNavigationGuardContext, usePageNavigationController } from '../../../../../components/mist/pageNavigation';
+import { AdminAccounts, AdminAuditLog, AdminRoles } from './AdminAccounts';
 
 const api = vi.hoisted(() => ({
-  listAccounts: vi.fn(), listRoles: vi.fn(), teams: vi.fn(), createAccount: vi.fn(), saveAccountAssignment: vi.fn(), updateDepartment: vi.fn(), auditLogs: vi.fn(), exportAuditLogs: vi.fn(),
+  listAccounts: vi.fn(), listRoles: vi.fn(), listPermissions: vi.fn(), teams: vi.fn(), createAccount: vi.fn(), saveAccountAssignment: vi.fn(), updateDepartment: vi.fn(), createRole: vi.fn(), updateRolePermissions: vi.fn(), auditLogs: vi.fn(), exportAuditLogs: vi.fn(),
 }));
 vi.mock('../../runtime/organization', async orig => ({ ...(await orig<typeof import('../../runtime/organization')>()), organizationApi: api }));
 vi.mock('../../runtime/workspace', () => ({ useMistWorkspace: () => ({ workspace: null, state: null }) }));
@@ -28,10 +30,13 @@ function choose(label: string, value: string) {
 beforeEach(async () => {
   api.listAccounts.mockResolvedValue({ users: [], departments: [{ id: 'company', name: '公司', parentId: null }, { id: 'd1', name: '业务部', parentId: 'company' }] });
   api.listRoles.mockResolvedValue({ roles: [{ id: 'role-sales@c1', name: '业务员', permissions: [], isSystem: true }] });
+  api.listPermissions.mockResolvedValue({ permissions: [{ id: 'p1', scope: 'orders:read', description: null }] });
   api.teams.mockResolvedValue({ teams: [] });
   api.createAccount.mockReset();
   api.saveAccountAssignment.mockReset().mockResolvedValue({});
   api.updateDepartment.mockReset().mockResolvedValue({});
+  api.createRole.mockReset().mockResolvedValue({ role: { id: 'role-custom', name: '跟单', description: '', isSystem: false, permissions: ['orders:read'] } });
+  api.updateRolePermissions.mockReset().mockResolvedValue({ ok: true });
   api.auditLogs.mockReset();
   api.exportAuditLogs.mockReset();
   nav.route = { view: 'admin-panel' };
@@ -268,4 +273,121 @@ it('W27: blocks blank displayName or email when editing an identity-editable acc
     departmentId: 'd1',
     roles: ['role-sales@c1'],
   }));
+});
+
+it('W30 P2-3b: guards AdminAccounts create/edit drawer with useUnsavedGuard (clean, revert, dirty cancel/Esc/scrim/nav/beforeunload, failure restore, success release)', async () => {
+  act(() => root.unmount());
+  let attemptNav: ((fn: () => void) => void) | undefined;
+  function Guarded({ children }: { children: React.ReactNode }) {
+    const controller = usePageNavigationController();
+    attemptNav = controller.attempt;
+    return <PageNavigationGuardContext.Provider value={controller.register}><MistRoot><ToastProvider>{children}</ToastProvider></MistRoot></PageNavigationGuardContext.Provider>;
+  }
+  api.listAccounts.mockResolvedValue({
+    users: [{ id: 'u1', displayName: '林晓', email: 'lin@example.test', status: 'active', departmentId: 'd1', department: '业务部', roleIds: ['role-sales@c1'], identityEditable: true }],
+    departments: [{ id: 'company', name: '公司', parentId: null }, { id: 'd1', name: '业务部', parentId: 'company' }],
+  });
+  api.teams.mockResolvedValue({
+    teams: [
+      { id: 't1', name: '一组', departmentId: 'd1', department: '业务部', status: 'active', memberCount: 1, members: [{ id: 'm1', userId: 'u1', role: 'member', leftAt: null }] },
+      { id: 't2', name: '二组', departmentId: 'd1', department: '业务部', status: 'active', memberCount: 0, members: [] },
+    ],
+  });
+  root = createRoot(host);
+  await act(async () => root.render(<Guarded><AdminAccounts /></Guarded>));
+
+  // 1. 新建账号干净态直接关闭：零误弹
+  await act(async () => button('新建账号').click());
+  expect(getByRole(document.body, 'dialog', { name: '新建账号' })).toBeTruthy();
+  await act(async () => button('取消').click());
+  expect(queryByRole(document.body, 'dialog', { name: '新建账号' })).toBeNull();
+  expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+
+  // 2. 编辑账号改后还原（含勾选/反选小组复选框）：零误弹
+  const row = [...host.querySelectorAll<HTMLElement>('[role="row"]')].find(el => el.textContent?.includes('林晓'))!;
+  await act(async () => row.click());
+  await act(async () => button('修改资料与岗位').click());
+  type(field('姓名'), '林晓临时');
+  type(field('姓名'), '林晓');
+  const team2Box = [...document.querySelectorAll('label.mist-check')].find(l => l.textContent?.includes('二组'))!.querySelector('input')!;
+  await act(async () => team2Box.click());
+  await act(async () => team2Box.click());
+  await act(async () => button('取消').click());
+  expect(queryByRole(document.body, 'dialog', { name: '修改资料与岗位' })).toBeNull();
+  expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+
+  // 3. 脏态拦截取消、Esc、遮罩、站内导航与 beforeunload
+  await act(async () => button('修改资料与岗位').click());
+  type(field('姓名'), '林晓已改');
+
+  const unloadEvt = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(unloadEvt);
+  expect(unloadEvt.defaultPrevented).toBe(true);
+
+  await act(async () => button('取消').click());
+  const cancelGuard = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+  await act(async () => getByRole(cancelGuard, 'button', { name: '继续编辑' }).click());
+  expect(getByRole(document.body, 'dialog', { name: '修改资料与岗位' })).toBeTruthy();
+
+  await act(async () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+  const escGuard = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+  await act(async () => getByRole(escGuard, 'button', { name: '继续编辑' }).click());
+
+  const scrim = document.querySelector('.mist-scrim') as HTMLElement;
+  await act(async () => scrim.click());
+  const scrimGuard = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+  await act(async () => getByRole(scrimGuard, 'button', { name: '继续编辑' }).click());
+
+  const navDone = vi.fn();
+  await act(async () => attemptNav?.(navDone));
+  expect(navDone).not.toHaveBeenCalled();
+  const navGuard = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+  await act(async () => getByRole(navGuard, 'button', { name: '继续编辑' }).click());
+
+  // 4. 保存失败 restore() 后仍受守卫保护
+  api.saveAccountAssignment.mockRejectedValueOnce(new Error('账号写入超时'));
+  await act(async () => button('保存').click());
+  expect(document.body.textContent).toContain('账号写入超时');
+  await act(async () => button('取消').click());
+  const failGuard = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+  await act(async () => getByRole(failGuard, 'button', { name: '继续编辑' }).click());
+
+  // 5. 保存成功 release() 正常关闭零误弹
+  api.saveAccountAssignment.mockResolvedValueOnce({});
+  await act(async () => button('保存').click());
+  expect(queryByRole(document.body, 'dialog', { name: '修改资料与岗位' })).toBeNull();
+  expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+});
+
+it('W30 P2-3b: guards AdminRoles create-role drawer across clean exit, dirty block, failure restore, and success release', async () => {
+  act(() => root.unmount());
+  root = createRoot(host);
+  await act(async () => root.render(<MistRoot><ToastProvider><AdminRoles /></ToastProvider></MistRoot>));
+
+  // 干净态直接关闭
+  await act(async () => button('新建岗位').click());
+  await act(async () => button('取消').click());
+  expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+
+  // 脏态拦截取消，保存失败 restore 后继续拦截，成功后 release 关闭
+  await act(async () => button('新建岗位').click());
+  type(field('岗位名称'), '单证专员');
+  choose('参照岗位', 'role-sales@c1');
+  const readBtn = [...(document.querySelector('[role="group"][aria-label="订单权限"]')?.querySelectorAll('button') ?? [])].find(b => b.textContent?.trim() === '查看') as HTMLButtonElement;
+  await act(async () => readBtn.click());
+  await act(async () => button('取消').click());
+  const guard = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+  await act(async () => getByRole(guard, 'button', { name: '继续编辑' }).click());
+
+  api.createRole.mockRejectedValueOnce(new Error('岗位名称重复'));
+  await act(async () => [...document.querySelectorAll('button')].find(b => b.textContent?.startsWith('创建岗位'))!.click());
+  expect(document.body.textContent).toContain('岗位名称重复');
+  await act(async () => button('取消').click());
+  const afterFail = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+  await act(async () => getByRole(afterFail, 'button', { name: '继续编辑' }).click());
+
+  api.createRole.mockResolvedValueOnce({ role: { id: 'role-c2', name: '单证专员', description: '', isSystem: false, permissions: ['orders:read'] } });
+  await act(async () => [...document.querySelectorAll('button')].find(b => b.textContent?.startsWith('创建岗位'))!.click());
+  expect(queryByRole(document.body, 'dialog', { name: '新建岗位' })).toBeNull();
+  expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
 });

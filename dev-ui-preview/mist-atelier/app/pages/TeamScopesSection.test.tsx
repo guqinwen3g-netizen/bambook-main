@@ -2,8 +2,10 @@
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { getByRole, queryByRole } from '@testing-library/dom';
 import { createMistState } from '../../../../server/src/shared/mistWorkspace';
 import { MistRoot } from '../../../../components/mist';
+import { PageNavigationGuardContext, usePageNavigationController } from '../../../../components/mist/pageNavigation';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 const api = vi.hoisted(() => ({ request: vi.fn(), run: vi.fn(), state: null as any, revision: 3 }));
@@ -164,4 +166,118 @@ it('retains the post-save sync baseline across a transient refresh failure so re
   await act(async () => root.render(paint()));
   expect(host.textContent).toContain('规则已更新，请核对后重试');
   expect(([...host.querySelectorAll('button')].find(b => b.textContent === '保存范围') as HTMLButtonElement).disabled).toBe(true);
+});
+
+it('W30 P2-3b: guards TeamScopesSection with useUnsavedGuard across clean switch, revert-to-clean, dirty switch/return/nav/beforeunload, failure restore, and success release', async () => {
+  let n = 0;
+  api.state = createMistState({ id: () => `guard-${++n}`, now: '2026-10-13T00:00:00Z', actorName: 'boss' } as any, 'demo');
+  const teams = [
+    { id: 't1', name: '面料一组', scope: { conditions: [{ id: 'c1', line: 'fabric', season: 'SS26' }], picks: [], exclusions: [], history: [] }, counts },
+    { id: 't2', name: '成衣二组', scope: { conditions: [{ id: 'c2', line: 'garment', season: 'AW26' }], picks: [], exclusions: [], history: [] }, counts },
+  ];
+  api.request.mockImplementation(async (path: string) => path.endsWith('/team-scopes')
+    ? { teams }
+    : { preview: { counts, readonlyCounts: {}, items: [], warnings: [] } });
+  const back = vi.fn();
+  let attemptNav: ((fn: () => void) => void) | undefined;
+  function GuardedHost({ children }: { children: React.ReactNode }) {
+    const controller = usePageNavigationController();
+    attemptNav = controller.attempt;
+    return <PageNavigationGuardContext.Provider value={controller.register}><MistRoot>{children}</MistRoot></PageNavigationGuardContext.Provider>;
+  }
+  const host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  const setInput = async (el: HTMLInputElement, value: string) => {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(el, value);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+  const teamButtons = () => [...host.querySelectorAll('button')].filter(b => b.textContent?.trim() === '调整范围') as HTMLButtonElement[];
+
+  try {
+    await act(async () => root.render(<GuardedHost><TeamScopesSection canEdit onReturnToTeam={back} /></GuardedHost>));
+
+    // 1. 干净态切换小组与返回小组：零误弹
+    await act(async () => teamButtons()[0].click());
+    expect(host.textContent).toContain('面料一组 · 范围条件');
+    await act(async () => teamButtons()[1].click());
+    expect(host.textContent).toContain('成衣二组 · 范围条件');
+    expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+    await act(async () => ([...host.querySelectorAll('button')].find(b => b.textContent?.trim() === '返回小组') as HTMLButtonElement).click());
+    expect(back).toHaveBeenCalledWith('t2');
+    expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+
+    // 2. 改动后再还原回原值（含增删条件、修改并还原说明）：零误弹
+    await act(async () => teamButtons()[0].click());
+    expect(host.textContent).toContain('面料一组 · 范围条件');
+    await act(async () => ([...host.querySelectorAll('button')].find(b => b.textContent?.trim() === '添加条件') as HTMLButtonElement).click());
+    const deleteBtns = [...host.querySelectorAll('button')].filter(b => b.textContent?.trim() === '删除条件') as HTMLButtonElement[];
+    await act(async () => deleteBtns[deleteBtns.length - 1].click());
+    const noteInput = host.querySelector('input[aria-label="调整说明"]') as HTMLInputElement;
+    await setInput(noteInput, '临时备注');
+    await setInput(noteInput, '');
+    await act(async () => teamButtons()[1].click());
+    expect(host.textContent).toContain('成衣二组 · 范围条件');
+    expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+
+    // 3. 脏态拦截：切换左侧小组、返回小组、站内导航、beforeunload
+    await act(async () => teamButtons()[0].click());
+    const seasonInput = host.querySelector('input[aria-label="条件 1 季节"]') as HTMLInputElement;
+    await setInput(seasonInput, 'SS27');
+    const note = host.querySelector('input[aria-label="调整说明"]') as HTMLInputElement;
+    await setInput(note, '切换季节至 SS27');
+
+    const unloadEvt = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(unloadEvt);
+    expect(unloadEvt.defaultPrevented).toBe(true);
+
+    // 切到成衣二组被拦，点继续编辑留在面料一组并保留草稿
+    await act(async () => teamButtons()[1].click());
+    const switchDialog = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+    await act(async () => getByRole(switchDialog, 'button', { name: '继续编辑' }).click());
+    expect(host.textContent).toContain('面料一组 · 范围条件');
+    expect((host.querySelector('input[aria-label="条件 1 季节"]') as HTMLInputElement).value).toBe('SS27');
+
+    // 返回小组被拦
+    back.mockClear();
+    await act(async () => ([...host.querySelectorAll('button')].find(b => b.textContent?.trim() === '返回小组') as HTMLButtonElement).click());
+    expect(back).not.toHaveBeenCalled();
+    const backDialog = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+    await act(async () => getByRole(backDialog, 'button', { name: '继续编辑' }).click());
+
+    // 站内导航被拦
+    const navDone = vi.fn();
+    await act(async () => attemptNav?.(navDone));
+    expect(navDone).not.toHaveBeenCalled();
+    const navDialog = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+    await act(async () => getByRole(navDialog, 'button', { name: '继续编辑' }).click());
+
+    // 4. 保存失败 restore() 后仍继续受守卫保护
+    api.run.mockRejectedValueOnce(new Error('网络波动未保存'));
+    await act(async () => ([...host.querySelectorAll('button')].find(b => b.textContent?.trim() === '保存范围') as HTMLButtonElement).click());
+    expect(host.textContent).toContain('网络波动未保存');
+    await act(async () => teamButtons()[1].click());
+    const failDialog = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+    await act(async () => getByRole(failDialog, 'button', { name: '继续编辑' }).click());
+    expect(host.textContent).toContain('面料一组 · 范围条件');
+
+    // 5. 保存成功 release() 且同步最新基线，紧随切换小组零误弹
+    api.run.mockResolvedValueOnce({});
+    await act(async () => ([...host.querySelectorAll('button')].find(b => b.textContent?.trim() === '保存范围') as HTMLButtonElement).click());
+    await act(async () => teamButtons()[1].click());
+    expect(host.textContent).toContain('成衣二组 · 范围条件');
+    expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+
+    // 6. 切换后再次修改并确认“放弃更改离开”可正常切走
+    await setInput(host.querySelector('input[aria-label="调整说明"]') as HTMLInputElement, '二组草稿');
+    await act(async () => teamButtons()[0].click());
+    const discardDialog = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+    await act(async () => getByRole(discardDialog, 'button', { name: '放弃更改离开' }).click());
+    expect(host.textContent).toContain('面料一组 · 范围条件');
+    expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+  } finally {
+    host.remove();
+  }
 });

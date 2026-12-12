@@ -246,4 +246,81 @@ describe('信用证不符点处理与承付到账',()=>{
     expect(lcReceiptLinkedTo(f.state, 'r-lc-shared')).toMatchObject({ lc: { id: lc1 }, presentation: { id: p1 } });
     expect(() => f.run({ type: 'lc.receipt.link', payload: { id: lc2, presentationId: p3, receiptId: 'r-lc-shared' } } as MistCommand)).toThrow(/已关联信用证 LC-DUP-1/);
   });
+
+  it('Wave 30 P1-2: enforces bidirectional L/C receipt lock on finance.reconcile and skips conflicting L/C suggestions in finance.acceptSuggestions', () => {
+    const f = fixture();
+    const lcId = f.run(save({ lcNo: 'LC-BIDIR-1', amount: '50000' })).id;
+    const { presentationId } = f.run(present(lcId, f.shipmentId, { amount: '30000' }));
+    f.run({ type: 'lc.presentation.result', payload: { id: lcId, presentationId, result: 'honoured', date: '2026-10-18', honouredAmount: '30000' } } as MistCommand);
+
+    const lcOrder = f.state.orders.find(o => o.id === 'SO-G-2026-017')!;
+    const otherCust = f.state.customers.find(c => c.id !== lcOrder.customerId)!;
+    // 准备同客户非本证 T/T 订单、他客户订单，以及对应三张已确认应收发票和一张同客户非订单期初应收
+    f.state.orders.push(
+      { ...structuredClone(lcOrder), id: 'SO-NON-LC', code: 'SO-NON-LC', amount: 40000, governance: { status: 'approved', contract: { kind: 'external', paymentMethod: 'TT', depositPercent: 30 } } } as any,
+      { ...structuredClone(lcOrder), id: 'SO-OTHER-CUST', code: 'SO-OTHER-CUST', customerId: otherCust.id, customer: otherCust.name, amount: 40000, governance: { status: 'approved', contract: { kind: 'external', paymentMethod: 'TT', depositPercent: 30 } } } as any,
+    );
+    f.state.invoices.push(
+      { id: 'inv-lc-own', code: 'CI-LC-OWN', orderId: lcOrder.id, order: lcOrder.code, customerId: lcOrder.customerId, customer: lcOrder.customer, due: '2026-11-20', issuedAt: '2026-10-15', amount: 30000, open: 30000, currency: 'USD', financeStatus: 'confirmed' },
+      { id: 'inv-non-lc', code: 'CI-NON-LC', orderId: 'SO-NON-LC', order: 'SO-NON-LC', customerId: lcOrder.customerId, customer: lcOrder.customer, due: '2026-11-20', issuedAt: '2026-10-15', amount: 20000, open: 20000, currency: 'USD', financeStatus: 'confirmed' },
+      { id: 'inv-non-order', code: 'OPEN-OWN', orderId: '', order: '', customerId: lcOrder.customerId, customer: lcOrder.customer, due: '2026-11-20', issuedAt: '2026-10-15', amount: 5000, open: 5000, currency: 'USD', financeStatus: 'confirmed', opening: { originalAmount: 5000, note: '期初', registeredAt: '2026-10-01T00:00:00Z', registeredBy: '财务' } },
+      { id: 'inv-other-cust', code: 'CI-OTHER-CUST', orderId: 'SO-OTHER-CUST', order: 'SO-OTHER-CUST', customerId: otherCust.id, customer: otherCust.name, due: '2026-11-20', issuedAt: '2026-10-15', amount: 20000, open: 20000, currency: 'USD', financeStatus: 'confirmed' },
+    );
+    f.state.receipts.push(
+      { id: 'r-lc-bound', code: 'BR-LC-BOUND', date: '2026-10-18', payer: lcOrder.customer, amount: 30000, remaining: 30000, currency: 'USD', ref: 'LC-BOUND', state: 'suggested', suggest: 'inv-non-lc', confidence: 95 },
+      { id: 'r-normal-ok', code: 'BR-NORMAL-OK', date: '2026-10-18', payer: otherCust.name, amount: 1000, remaining: 1000, currency: 'USD', ref: 'NORM-OK', state: 'suggested', suggest: 'inv-other-cust', confidence: 95 },
+    );
+    f.run({ type: 'lc.receipt.link', payload: { id: lcId, presentationId, receiptId: 'r-lc-bound' } } as MistCommand);
+
+    // 1) 禁止凭 payerBasis 跨客户核销他人发票
+    const snap1 = structuredClone(f.state);
+    expect(() => f.run({ type: 'finance.reconcile', payload: { receiptId: 'r-lc-bound', invoiceId: 'inv-other-cust', amount: 1000, payerBasis: '代付说明' } } as MistCommand)).toThrow(/已关联信用证 LC-BIDIR-1.*不能核销其他客户应收/);
+    expect(f.state).toEqual(snap1);
+
+    // 2) 禁止核销同客户非本证订单发票及非订单期初应收侵占承付额度
+    expect(() => f.run({ type: 'finance.reconcile', payload: { receiptId: 'r-lc-bound', invoiceId: 'inv-non-lc', amount: 100 } } as MistCommand)).toThrow(/不得侵占信用证承付额度/);
+    expect(() => f.run({ type: 'finance.reconcile', payload: { receiptId: 'r-lc-bound', invoiceId: 'inv-non-order', amount: 100 } } as MistCommand)).toThrow(/不得侵占信用证承付额度/);
+    // 多票核销中混入非本证侵占行须整笔原子回滚
+    expect(() => f.run({ type: 'finance.reconcile', payload: { receiptId: 'r-lc-bound', lines: [{ invoiceId: 'inv-lc-own', amount: 29000 }, { invoiceId: 'inv-non-lc', amount: 1000 }] } } as MistCommand)).toThrow(/不得侵占信用证承付额度/);
+    expect(f.state).toEqual(snap1);
+
+    // 3) acceptSuggestions 遇到 L/C 冲突建议自动跳过不抛错中断，同批次正常流水照常核销
+    const batch = f.run({ type: 'finance.acceptSuggestions', payload: { receiptIds: ['r-lc-bound', 'r-normal-ok'] } } as MistCommand) as unknown as { applied: number };
+    expect(batch.applied).toBe(1);
+    expect(f.state.allocations.some(a => a.receiptId === 'r-lc-bound')).toBe(false);
+    expect(f.state.allocations.some(a => a.receiptId === 'r-normal-ok' && a.invoiceId === 'inv-other-cust')).toBe(true);
+
+    // 4) 跨客户建议（即便 payer 碰巧匹配他客）在 acceptSuggestions 中亦须静默跳过不核销
+    f.state.receipts.push({
+      id: 'r-lc-cross-sug', code: 'BR-LC-CROSS', date: '2026-10-18', payer: otherCust.name,
+      amount: 10000, remaining: 10000, currency: 'USD', ref: 'LC-CROSS', state: 'suggested', suggest: 'inv-other-cust', confidence: 95,
+    });
+    const shp2 = structuredClone(f.state.fulfillment.shipments.find(s => s.id === f.shipmentId)!);
+    shp2.id = 'shp-bidir-2'; shp2.code = 'SHP-BIDIR-2';
+    f.state.fulfillment.shipments.push(shp2);
+    const p2 = f.run(present(lcId, shp2.id, { amount: '10000' })).presentationId!;
+    f.run({ type: 'lc.presentation.result', payload: { id: lcId, presentationId: p2, result: 'honoured', date: '2026-10-18', honouredAmount: '10000' } } as MistCommand);
+    f.state.letterOfCredits!.find(l => l.id === lcId)!.presentations.find(p => p.id === p2)!.receiptIds = ['r-lc-cross-sug'];
+    const crossSug = f.run({ type: 'finance.acceptSuggestions', payload: { receiptIds: ['r-lc-cross-sug'] } } as MistCommand) as unknown as { applied: number };
+    expect(crossSug.applied).toBe(0);
+    expect(f.state.allocations.some(a => a.receiptId === 'r-lc-cross-sug')).toBe(false);
+
+    // 5) 建议指向本证发票时，acceptSuggestions 与手动 finance.reconcile 均正常放行
+    f.state.receipts.find(r => r.id === 'r-lc-bound')!.suggest = 'inv-lc-own';
+    const lcAccept = f.run({ type: 'finance.acceptSuggestions', payload: { receiptIds: ['r-lc-bound'] } } as MistCommand) as unknown as { applied: number };
+    expect(lcAccept.applied).toBe(1);
+    expect(f.state.invoices.find(i => i.id === 'inv-lc-own')!.open).toBe(0);
+    expect(f.state.receipts.find(r => r.id === 'r-lc-bound')!.remaining).toBe(0);
+
+    // 6) 超承付额的大额收汇（25,000 到账绑定 10,000 承付，15,000 盈余）：允许在 15,000 盈余内核销同客非本证发票，超 1 分拦截
+    f.state.receipts.push({
+      id: 'r-lc-surplus-rec', code: 'BR-LC-SURP', date: '2026-10-18', payer: lcOrder.customer,
+      amount: 25000, remaining: 25000, currency: 'USD', ref: 'LC-SURP', state: 'unmatched',
+    });
+    f.state.letterOfCredits!.find(l => l.id === lcId)!.presentations.find(p => p.id === p2)!.receiptIds = ['r-lc-surplus-rec'];
+    expect(() => f.run({ type: 'finance.reconcile', payload: { receiptId: 'r-lc-surplus-rec', invoiceId: 'inv-non-lc', amount: 15000.01 } } as MistCommand)).toThrow(/不得侵占信用证承付额度/);
+    f.run({ type: 'finance.reconcile', payload: { receiptId: 'r-lc-surplus-rec', invoiceId: 'inv-non-lc', amount: 15000 } } as MistCommand);
+    expect(f.state.invoices.find(i => i.id === 'inv-non-lc')!.open).toBe(5000);
+    expect(f.state.receipts.find(r => r.id === 'r-lc-surplus-rec')!.remaining).toBe(10000);
+  });
 });

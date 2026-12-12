@@ -3,7 +3,7 @@ import {MistPresentedErrorContext} from '../../runtime/errorPresentation';
 import {latestClaimRepair,pendingRepairDispatch,unrecordedRepairDispatch,warehouseIdOfStockPosition} from '../../../../../server/src/shared/mistClaimInventory';
 import { materialDeliveryRequired, materialDeliveryRows, materialDeliveryTargets } from '../../../../../server/src/shared/mistInternalFabric';
 import { stockName } from '../businessNames';
-import { uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
+import { interfaceLocale, uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 /** 库存与仓储：面料 / 成衣业务组各自的实物台账；按单位分开汇总，详情为“事实 → 可做的动作 → 流水”。 */
 import React from 'react';
 import { stableJson } from '../../../../../server/src/shared/stableJson';
@@ -541,7 +541,7 @@ export function InventoryPage() {
       { value: 'cleared', label: '已出清', count: stateCount('cleared'), color: 'var(--mist-ink-3)' },
     ]} />
     <Toolbar>
-      <span data-ai-guide="inventory.search" data-ai-guide-label={uiText("搜索库存")} style={{ display: 'inline-flex', minWidth: 0, maxWidth: '100%' }}><SearchField value={query} onChange={setQuery} placeholder={uiText("搜索名称、批号、位置、采购单或退货单")} /></span>
+      <span data-ai-guide="inventory.search" data-ai-guide-label={uiText("搜索库存")} style={{ display: 'inline-flex', minWidth: 'min(320px, 100%)', maxWidth: '100%' }}><SearchField value={query} onChange={setQuery} style={{ width: '100%' }} placeholder={uiText("搜索名称、批号、位置、采购单或退货单")} /></span>
       <Select aria-label={uiText("仓库筛选")} value={warehouseFilter} onChange={event => setWarehouseFilter(event.target.value)} options={[{ value: '', label: '全部仓库' }, ...(f?.warehouses || []).map(row => ({ value: row.id, label: row.code + ' · ' + row.name + (row.active ? '' : '（停用）') }))]} />
       <Dropdown<SourceFilter> label={uiText("来源")} value={sourceFilter} onChange={setSourceFilter} options={[{ value: 'all', label: '全部' }, { value: 'purchase', label: '采购交付入库' }, { value: 'other', label: '其他入库' }, { value: 'claimReturn', label: '退货入库' }]} />
     </Toolbar>
@@ -568,7 +568,7 @@ export function InventoryPage() {
         ]} />
       </div></Card></div>;
     })()}
-    <ListDetail freezeLayout={!!dialog} drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected && state ? stockName(state, selected) : '库存详情'} drawerSub={selected ? `${selected.available} ${selected.unit} 可用` : undefined}
+    <ListDetail freezeLayout={!!dialog} drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected && state ? stockName(state, selected) : '库存详情'} drawerSub={selected ? ui`${selected.available} ${uiText(selected.unit)} 可用` : undefined}
       list={<Card><DataTable ariaLabel={uiText("库存批次列表")} loading={loading} rows={rows} rowKey={stock => stock.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} /></Card>}
       detail={detail} />
     </>}
@@ -603,18 +603,18 @@ function StockDetail({ stock, issueBlocker, state, can, locked, canClaims, canQc
   const claimOpen = !!sourceClaim && !['Closed', 'Cancelled'].includes(sourceClaim.state);
   const next: { tone: Tone; title: string; text: string } = returned
     ? isRepair ? {tone:record?.releasedRepairId?'ok':repair?.qc?.result==='fail'?'bad':'warn',title:record?.releasedRepairId?'已交还':!repair?'待维修':!repair.qc?'待复检':repair.qc.result==='pass'?'待交还':'复检不合格',text:''} : record && !record.disposal ? { tone: 'warn', title: '退回隔离库存', text: '待按批准去向处置' } : { tone: 'ok', title: '已按批准去向处置', text: record?.disposal ? `${record.disposal.actor} · ${shortWhen(record.disposal.at)} · ${record.disposal.basis}` : '本批没有待处置数量。' }
-    : current === 'inspecting' ? { tone: 'accent', title: `待来料检验 ${stock.locked} ${stock.unit}`, text: '' }
-    : current === 'isolated' ? { tone: 'warn', title: `隔离待处置 ${stock.locked} ${stock.unit}`, text: '' }
-    : current === 'available' ? { tone: 'accent', title: reserved > 0 ? `在库 ${stock.available} ${stock.unit} · 可分配 ${free} ${stock.unit}` : `可用 ${stock.available} ${stock.unit}`, text: '' }
-    : current === 'lent' ? { tone: 'warn', title: `借样在外 ${stockSampleLoanQuantity(stock)} ${stock.unit}`, text: '' }
-    : out > 0 && !disposedQuantity ? { tone: 'neutral', title: `已全部出库 · ${out} ${stock.unit}`, text: '' }
+    : current === 'inspecting' ? { tone: 'accent', title: ui`待来料检验 ${stock.locked} ${uiText(stock.unit)}`, text: '' }
+    : current === 'isolated' ? { tone: 'warn', title: ui`隔离待处置 ${stock.locked} ${uiText(stock.unit)}`, text: '' }
+    : current === 'available' ? { tone: 'accent', title: reserved > 0 ? ui`在库 ${stock.available} ${uiText(stock.unit)} · 可分配 ${free} ${uiText(stock.unit)}` : ui`可用 ${stock.available} ${uiText(stock.unit)}`, text: '' }
+    : current === 'lent' ? { tone: 'warn', title: ui`借样在外 ${stockSampleLoanQuantity(stock)} ${uiText(stock.unit)}`, text: '' }
+    : out > 0 && !disposedQuantity ? { tone: 'neutral', title: ui`已全部出库 · ${out} ${uiText(stock.unit)}`, text: '' }
     : { tone: 'neutral', title: '已出清', text: '' };
   const returnedReason = '退回隔离库存须按批准去向处置，不能通用领出或移位';
   return <DetailBody data-stock-detail={stock.id} heading={<div>
       <span className="mist-mono mist-muted">{uiText(returned ? returnCode(state, stock) || '退货单不可用' : other ? stock.otherReceipt!.source : purchase?.code || '来源采购不可用')}{uiText(stock.batchNumber ? ` · ${stock.batchNumber}` : '')}</span>
       <div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{stockName(state, stock)}</div>
     </div>}>
-    <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={STATE_TONE[current]}>{STATE_LABEL[current]}</Pill><Pill>{uiText(returned ? '退货入库' : other ? OTHER_RECEIPT_REASONS[stock.otherReceipt!.reason] : '采购交付入库')}</Pill>{current === 'available' && age > SLOW_DAYS && <Pill tone="warn">{uiText(`呆滞 ${age} 天`)}</Pill>}{counting && <Pill tone="warn">{uiText('盘点待审批')}</Pill>}{domain && <Pill>{uiText(domain === 'fabric' ? '面料业务' : '成衣业务')}</Pill>}{out > 0 && <Pill>{uiText("已出库 ")}{out} {uiText(stock.unit)}</Pill>}</div>
+    <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={STATE_TONE[current]}>{STATE_LABEL[current]}</Pill><Pill>{uiText(returned ? '退货入库' : other ? OTHER_RECEIPT_REASONS[stock.otherReceipt!.reason] : '采购交付入库')}</Pill>{current === 'available' && age > SLOW_DAYS && <Pill tone="warn">{ui`呆滞 ${age} 天`}</Pill>}{counting && <Pill tone="warn">{uiText('盘点待审批')}</Pill>}{domain && <Pill>{uiText(domain === 'fabric' ? '面料业务' : '成衣业务')}</Pill>}{out > 0 && <Pill>{uiText("已出库 ")}{out} {uiText(stock.unit)}</Pill>}</div>
     {counting && <InlineReviewBar entityIds={pendingCounts.map(c => c.id)} kinds={['stockCount']} compact />}
     {(!isRepair||!repair&&!dispatch&&!unrecorded)&&<Banner variant="status" tone={next.tone} title={uiText(next.title)}>{next.text}</Banner>}
     <ActionBar busy={locked} actions={[
@@ -632,22 +632,22 @@ function StockDetail({ stock, issueBlocker, state, can, locked, canClaims, canQc
     ]} />
     {isRepair&&goods&&record&&<ClaimRepairWork goods={goods} state={state} receivedEventId={record.id} busy={locked}/>}
     {returned
-      ? <KeyValue items={[{ label: '来源订单', value: <SourceLink source={{ kind: 'orderLine', orderId: stock.orderId, lineId: stock.lineId }} /> }, { label: '入库日期 / 库龄', value: `${stockReceiptDay(state,stock)} · ${age} 天` }, { label: '正式退货单', value: returnCode(state, stock) || '不可用' }, { label: '来源案件', value: sourceClaim?.code || '不可用' }, { label: '来源CI', value: state.invoices.find(invoice => invoice.id === stock.invoiceId)?.code || '来源发票不可用' }, { label: '来源出运', value: f.shipments.find(shipment => shipment.id === record?.source.shipmentId)?.code || '来源出运不可用' }, { label: '批号', value: stock.batchNumber }, { label: '累计入库', value: `${stock.quantity} ${stock.unit}` }, { label: '在库数量', value: `${stock.onHand} ${stock.unit}` }, { label: '隔离数量', value: `${stock.locked} ${stock.unit}` }, { label: '可用数量', value: `${stock.available} ${stock.unit}` }, { label: '仓库', value: warehouse ? `${warehouse.code} · ${warehouse.name}` : '仓库不可用' }, { label: '位置', value: stock.location }, { label: '货权', value: stock.owner }, { label: '货权确认日期', value: stock.ownershipDate }, { label: '货权依据', value: stock.ownershipEvidence }, { label: '计量单位', value: stock.unit }]} />
+      ? <KeyValue items={[{ label: '来源订单', value: <SourceLink source={{ kind: 'orderLine', orderId: stock.orderId, lineId: stock.lineId }} /> }, { label: '入库日期 / 库龄', value: `${stockReceiptDay(state,stock)} · ${ui`${age} 天`}` }, { label: '正式退货单', value: returnCode(state, stock) || uiText('不可用') }, { label: '来源案件', value: sourceClaim?.code || uiText('不可用') }, { label: '来源CI', value: state.invoices.find(invoice => invoice.id === stock.invoiceId)?.code || uiText('来源发票不可用') }, { label: '来源出运', value: f.shipments.find(shipment => shipment.id === record?.source.shipmentId)?.code || uiText('来源出运不可用') }, { label: '批号', value: stock.batchNumber }, { label: '累计入库', value: `${stock.quantity} ${uiText(stock.unit)}` }, { label: '在库数量', value: `${stock.onHand} ${uiText(stock.unit)}` }, { label: '隔离数量', value: `${stock.locked} ${uiText(stock.unit)}` }, { label: '可用数量', value: `${stock.available} ${uiText(stock.unit)}` }, { label: '仓库', value: warehouse ? `${warehouse.code} · ${warehouse.name}` : uiText('仓库不可用') }, { label: '位置', value: stock.location }, { label: '货权', value: stock.owner }, { label: '货权确认日期', value: stock.ownershipDate }, { label: '货权依据', value: stock.ownershipEvidence }, { label: '计量单位', value: uiText(stock.unit) }]} />
       : <Facts items={[
         { label: '来源订单条目', value: <SourceLink source={{ kind: 'orderLine', orderId: stock.orderId, lineId: stock.lineId }} /> },
-        other ? { label: '来源', value: stock.otherReceipt!.source } : { label: '来源采购', value: purchase ? <TextLink onClick={() => onPurchase(purchase.id)}>{purchase.code} · {purchase.supplier}</TextLink> : '来源采购不可用' },
-        { label: '入库日期 / 库龄', value: `${stockReceiptDay(state,stock)} · ${age} 天` },
+        other ? { label: '来源', value: stock.otherReceipt!.source } : { label: '来源采购', value: purchase ? <TextLink onClick={() => onPurchase(purchase.id)}>{purchase.code} · {purchase.supplier}</TextLink> : uiText('来源采购不可用') },
+        { label: '入库日期 / 库龄', value: `${stockReceiptDay(state,stock)} · ${ui`${age} 天`}` },
         ...(stock.dyeLot || stock.shade ? [{ label: '缸号 / 色号', value: [stock.dyeLot, stock.shade].filter(Boolean).join(' · ') }] : []),
-        { label: '累计入库', value: `${stock.quantity} ${stock.unit}` },
-        { label: '当前可用', value: reserved > 0 ? `在库 ${stock.available} ${stock.unit}（已预留 ${reserved} · 可分配 ${free}）` : `${stock.available} ${stock.unit}` },
-        ...(stockSampleLoanQuantity(stock)>0?[{label:'借样在外',value:`${stockSampleLoanQuantity(stock)} ${stock.unit}`}]:[]),
-        ...(transfers.length ? [{ label: '调拨在途', value: `${stockInTransit(state, stock.id)} ${stock.unit}` }] : []),
-        ...(cost ? [{ label: '库存金额', value: `${round(cost.unitCost * stockLoanAdjustedValuationQuantity(stock))} ${cost.currency}（${cost.unitCost} / ${stock.unit}）` }] : []),
+        { label: '累计入库', value: `${stock.quantity} ${uiText(stock.unit)}` },
+        { label: '当前可用', value: reserved > 0 ? ui`在库 ${stock.available} ${uiText(stock.unit)}（已预留 ${reserved} · 可分配 ${free}）` : `${stock.available} ${uiText(stock.unit)}` },
+        ...(stockSampleLoanQuantity(stock)>0?[{label:'借样在外',value:`${stockSampleLoanQuantity(stock)} ${uiText(stock.unit)}`}]:[]),
+        ...(transfers.length ? [{ label: '调拨在途', value: `${stockInTransit(state, stock.id)} ${uiText(stock.unit)}` }] : []),
+        ...(cost ? [{ label: '库存金额', value: interfaceLocale() === 'en-US' ? `${round(cost.unitCost * stockLoanAdjustedValuationQuantity(stock))} ${cost.currency} (${cost.unitCost} / ${uiText(stock.unit)})` : `${round(cost.unitCost * stockLoanAdjustedValuationQuantity(stock))} ${cost.currency}（${cost.unitCost} / ${stock.unit}）` }] : []),
         ...(cost && (stock.locked || 0) > 0 ? [{ label: '隔离货值', value: `${round(cost.unitCost * stock.locked!)} ${cost.currency}` }] : []),
-        ...((stock.locked || 0) > 0 ? [{ label: '隔离待处置', value: `${stock.locked} ${stock.unit}` }] : []),
-        ...(disposedQuantity > 0 ? [{ label: '退供 / 报废', value: `${disposedQuantity} ${stock.unit}` }] : []),
-        { label: '已出库（净）', value: out > 0 ? `${out} ${stock.unit}` : '无' },
-        { label: '仓库 / 位置', value: `${warehouse ? `${warehouse.name} · ` : ''}${stock.location || '位置未记录'}` },
+        ...((stock.locked || 0) > 0 ? [{ label: '隔离待处置', value: `${stock.locked} ${uiText(stock.unit)}` }] : []),
+        ...(disposedQuantity > 0 ? [{ label: '退供 / 报废', value: `${disposedQuantity} ${uiText(stock.unit)}` }] : []),
+        { label: '已出库（净）', value: out > 0 ? `${out} ${uiText(stock.unit)}` : uiText('无') },
+        { label: '仓库 / 位置', value: `${warehouse ? `${warehouse.name} · ` : ''}${stock.location || uiText('位置未记录')}` },
         { label: '货权', value: stock.owner },
       ]} />}
     {receipt?.evidence && !returned && <p className="mist-sub">{uiText("入库依据：")}{receipt.evidence}</p>}
@@ -657,7 +657,7 @@ function StockDetail({ stock, issueBlocker, state, can, locked, canClaims, canQc
       <DataTable ariaLabel={uiText('调拨在途')} rows={transfers} rowKey={t => t.id} columns={[
         { key: 'code', header: '调拨单', render: t => <Mono>{t.code}</Mono> },
         { key: 'to', header: '调入', render: t => `${f.warehouses.find(w => w.id === t.toWarehouseId)?.name || ''} · ${t.toLocation}` },
-        { key: 'qty', header: '数量', align: 'right', render: t => `${t.quantity} ${stock.unit}` },
+        { key: 'qty', header: '数量', align: 'right', render: t => `${t.quantity} ${uiText(stock.unit)}` },
         { key: 'act', header: '', align: 'right', render: t => can ? <Button size="sm" disabled={locked} onClick={() => onTransferReceive(t.id)}>{uiText('到仓')}</Button> : '—' },
       ]} />
     </DetailBlock>}
@@ -665,20 +665,20 @@ function StockDetail({ stock, issueBlocker, state, can, locked, canClaims, canQc
       <DataTable ariaLabel={uiText('预留')} rows={reservations} rowKey={r => r.id} columns={[
         { key: 'line', header: '订单条目', render: r => <SourceLink source={{ kind: 'orderLine', orderId: r.orderId, lineId: r.lineId }} /> },
         { key: 'purpose', header: '用途', hideOnMobile: true, render: r => r.purpose },
-        { key: 'qty', header: '占用', align: 'right', render: r => `${reservationOpen(r)} ${stock.unit}` },
+        { key: 'qty', header: '占用', align: 'right', render: r => `${reservationOpen(r)} ${uiText(stock.unit)}` },
         { key: 'act', header: '', align: 'right', render: r => isSampleLoanHold(r)?<span className="mist-muted">{uiText('按原借出归还')}</span>:r.shipmentId?<span className="mist-muted">{uiText('随原出运释放')}</span>:canReserve ? <Button size="sm" disabled={locked} onClick={() => onReleaseReservation(r.id)}>{uiText('释放')}</Button> : '—' },
       ]} />
     </DetailBlock>}
     {!!stock.rolls?.length && <DetailBlock title={uiText(`码单 · ${stock.rolls.length} 卷`)}>
       <DataTable ariaLabel={uiText('码单')} rows={stock.rolls} rowKey={r => r.roll} columns={[
         { key: 'roll', header: '卷号', render: r => <Mono>{r.roll}</Mono> },
-        { key: 'qty', header: '数量', align: 'right', render: r => `${r.quantity} ${stock.unit}` },
+        { key: 'qty', header: '数量', align: 'right', render: r => `${r.quantity} ${uiText(stock.unit)}` },
         { key: 'kg', header: '公斤', align: 'right', render: r => r.weightKg ?? '—' },
       ]} />
     </DetailBlock>}
     {movements.some(m=>m.quarantinedQuantity) && <DetailBlock title={uiText('退料复检')}>
       {movements.filter(m=>m.quarantinedQuantity).map(m=>{const task=state.fulfillment.qcTasks.find(t=>t.id===m.quarantineTaskId), report=task&&state.fulfillment.qcReports.find(r=>r.id===task.reportIds.at(-1));return <div className="mist-col" key={m.id}>
-        <div className="mist-row"><span>{m.quarantinedQuantity} {stock.unit} · {m.location}</span><Pill tone={m.quarantineDisposition?'ok':report?.result==='reject'?'bad':'warn'}>{m.quarantineDisposition?({release:'已恢复可用',supplierReturn:'已退供应商',scrap:'已报废'} as const)[m.quarantineDisposition.decision]:report?.result==='pass'?'复检通过':report?.result==='reject'?'复检未通过':report?.result==='conditional'?'复检有保留':m.quarantineTaskId?'待复检':'待送检'}</Pill></div>
+        <div className="mist-row"><span>{m.quarantinedQuantity} {uiText(stock.unit)} · {m.location}</span><Pill tone={m.quarantineDisposition?'ok':report?.result==='reject'?'bad':'warn'}>{m.quarantineDisposition?({release:'已恢复可用',supplierReturn:'已退供应商',scrap:'已报废'} as const)[m.quarantineDisposition.decision]:report?.result==='pass'?'复检通过':report?.result==='reject'?'复检未通过':report?.result==='conditional'?'复检有保留':m.quarantineTaskId?'待复检':'待送检'}</Pill></div>
         <div className="mist-row">{can&&!m.quarantineTaskId&&!m.quarantineDisposition&&<Button disabled={locked} onClick={()=>onInspect(m.id)}>{uiText('送复检')}</Button>}{m.quarantineTaskId&&canQc&&<Button variant="quiet" onClick={()=>onQc(m.quarantineTaskId!)}>{uiText('查看复检')}</Button>}{can&&!m.quarantineDisposition&&report?.result==='pass'&&<Button disabled={locked} onClick={()=>onRelease(m.id)}>{uiText('恢复可用')}</Button>}{can&&!m.quarantineDisposition&&report?.result==='reject'&&<><Button disabled={locked} onClick={()=>onDispose(m.id,'supplierReturn')}>{uiText('退供应商')}</Button><Button variant="danger" disabled={locked} onClick={()=>onDispose(m.id,'scrap')}>{uiText('报废')}</Button></>}</div>
         {m.quarantineDisposition&&<div>{m.quarantineDisposition.evidence}{m.quarantineDisposition.decision!=='release'&&canFinance&&(m.quarantineDisposition.financeReviews?.some(r=>!r.reversed)?' · 财务已核对':' · 采购结算待核对')}</div>}
         {m.quarantineDisposition&&m.quarantineDisposition.decision!=='release'&&(()=>{const d=m.quarantineDisposition!,decided=d.recoveryDecision||d.noRecoveryDecision,reviewed=d.financeReviews?.some(r=>!r.reversed);return <div className="mist-row">{decided?<><span>{d.recoveryDecision?`${uiText('追偿')} ${d.recoveryDecision.amount} ${d.recoveryDecision.currency} · ${d.recoveryDecision.actor} · ${d.recoveryDecision.reason}`:`${uiText('不追偿')} · ${d.noRecoveryDecision!.actor} · ${d.noRecoveryDecision!.evidence}`}</span>{canDecideRecovery&&canFinance&&!reviewed&&<Button disabled={locked} size="sm" onClick={()=>onRevokeRecovery(m.id,!!d.recoveryDecision)}>{uiText('撤回决定')}</Button>}</>:canDecideRecovery&&<Button disabled={locked} size="sm" onClick={()=>onDecideRecovery(m.id)}>{uiText('追偿决定')}</Button>}</div>;})()}
@@ -689,7 +689,7 @@ function StockDetail({ stock, issueBlocker, state, can, locked, canClaims, canQc
         { key: 'who', header: '接收方', render: movement => movement.person },
         { key: 'where', header: '交接地点', hideOnMobile: true, render: movement => movement.location },
         { key: 'when', header: '出库日', hideOnMobile: true, render: movement => shortWhen(movement.at) },
-        { key: 'left', header: '出库净量', align: 'right', render: movement => `${stockIssueRemaining(state, movement.id)} ${stock.unit}` },
+        { key: 'left', header: '出库净量', align: 'right', render: movement => `${stockIssueRemaining(state, movement.id)} ${uiText(stock.unit)}` },
         { key: 'shipment', header: '出运', render: movement => { const ship=f.shipments.find(s=>s.id===movement.shipmentLink?.shipmentId); const branch=state.productions.find(p=>p.sourcePurchaseId===stock.purchaseId&&p.orderId===stock.orderId&&p.lineId===stock.lineId); const canLink=!!branch&&f.shipments.some(s=>s.state!=='cancelled'&&(!movement.shipmentCorrectionHold||s.state==='departed')&&s.lines.some(l=>l.orderId===stock.orderId&&l.lineId===stock.lineId&&l.productionId===branch.id)); return movement.shipmentLink ? <span>{ship?.code||'已关联出运'}{can&&ship&&ship.state==='departed'&&<Button size="sm" disabled={locked} onClick={()=>onCorrectShipment(movement.id)}>{uiText('更正')}</Button>}{can&&ship&&ship.state!=='departed'&&ship.state!=='cancelled'&&<Button size="sm" disabled={locked} onClick={()=>onUnlinkShipment(movement.id)}>{uiText('解除')}</Button>}</span> : !movement.materialDelivery&&!returned&&can&&canLink ? <span>{movement.shipmentCorrectionHold&&uiText('待核对 · ')}<Button size="sm" disabled={locked} onClick={()=>onLinkShipment(movement.id)}>{uiText('关联出运')}</Button></span> : movement.shipmentCorrectionHold?'待核对':'—'; } },
       ]} />
     </DetailBlock>}

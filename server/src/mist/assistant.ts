@@ -437,7 +437,9 @@ function buildSummary(state: MistWorkspaceEnvelope['state'], actor: TokenPayload
 function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requested: string[], message = '', currentView?: string) {
   const state = workspace.state;
   const summary = buildSummary(state, actor);
-  type Fact = { source: MistAssistantSource; scope: string; matchKeys: string[]; orderCodes: string[]; autoSkip?: boolean; data: Record<string, unknown> };
+  type Fact = { source: MistAssistantSource; scope: string | readonly string[]; matchKeys: string[]; orderCodes: string[]; autoSkip?: boolean; data: Record<string, unknown> };
+  const hasFactScope = (scope: Fact['scope']) =>
+    Array.isArray(scope) ? scope.every(item => hasScope(actor, item as any)) : hasScope(actor, scope as any);
 
   // 纯软件操作指南/新手问路问题（未显式指定 sourceIds）直接短路，跳过全库 16 类实体扫描与序列化。
   if (!requested.length && isPureSoftwareGuideQuestion(message, currentView)) {
@@ -736,7 +738,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
     }
     return {
       source: { id: 'payableBills:' + b.id, label: b.code, view: 'payment-vouchers', entityId: b.id },
-      scope: 'invoices:read',
+      scope: ['invoices:read', 'vouchers:read'],
       matchKeys: [b.code, b.invoiceNo, b.supplier, ...ocs].filter(Boolean) as string[],
       orderCodes: ocs,
       data: {
@@ -749,7 +751,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
 
   const buildPaymentRequestFact = (r: NonNullable<NonNullable<MistWorkspaceEnvelope['state']['payables']>['requests']>[number]): Fact => ({
     source: { id: 'paymentRequests:' + r.id, label: r.code, view: 'payment-vouchers', entityId: r.id },
-    scope: 'invoices:read',
+    scope: ['invoices:read', 'vouchers:read'],
     matchKeys: [r.code, r.supplier].filter(Boolean) as string[],
     orderCodes: [],
     data: {
@@ -762,7 +764,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
     const ocs = receiptOrderCodesOf(r.id);
     return {
       source: { id: 'receipts:' + r.id, label: r.code, view: 'payment-vouchers', entityId: r.id },
-      scope: 'invoices:read',
+      scope: ['invoices:read', 'vouchers:read'],
       matchKeys: [r.code, r.payer, r.ref, ...ocs].filter(Boolean) as string[],
       orderCodes: ocs,
       data: {
@@ -882,7 +884,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
     const selected = requested.map(id => {
       const fact = lookupFactById(id);
       if (!fact) deny('SOURCE_NOT_FOUND', '选择的业务来源已不存在，请刷新后重选', 404);
-      if (!hasScope(actor, fact.scope as any)) deny('FORBIDDEN', '当前账号无权将所选来源用于助手', 403);
+      if (!hasFactScope(fact.scope)) deny('FORBIDDEN', '当前账号无权将所选来源用于助手', 403);
       return fact;
     });
     return { selected, summary };
@@ -898,13 +900,15 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
   }
   if (hasScope(actor, 'invoices:read')) {
     for (const r of state.invoices) allowed.push(buildInvoiceFact(r));
-    for (const b of state.payables?.bills ?? []) {
-      if (b.state !== 'void') allowed.push(buildPayableBillFact(b));
+    if (hasScope(actor, 'vouchers:read')) {
+      for (const b of state.payables?.bills ?? []) {
+        if (b.state !== 'void') allowed.push(buildPayableBillFact(b));
+      }
+      for (const r of state.payables?.requests ?? []) {
+        if (r.state !== 'cancelled' && r.state !== 'rejected') allowed.push(buildPaymentRequestFact(r));
+      }
+      for (const r of state.receipts ?? []) allowed.push(buildReceiptFact(r));
     }
-    for (const r of state.payables?.requests ?? []) {
-      if (r.state !== 'cancelled' && r.state !== 'rejected') allowed.push(buildPaymentRequestFact(r));
-    }
-    for (const r of state.receipts ?? []) allowed.push(buildReceiptFact(r));
   }
   if (hasScope(actor, 'risk:read')) {
     for (const r of state.platform?.risks ?? []) allowed.push(buildRiskFact(r));

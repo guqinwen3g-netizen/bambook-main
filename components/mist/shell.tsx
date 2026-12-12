@@ -43,7 +43,20 @@ export function useHotkey(key: string, handler: (e: KeyboardEvent) => void, opts
 
 /* ───────────── Mobile navigation ───────────── */
 /** 手机端（≤760px）侧栏改为全屏导航抽屉：由 MistAppShell 持有开关，顶栏菜单按钮打开，侧栏内跳转后关闭。 */
-const MobileNavCtx = React.createContext<{ open: boolean; setOpen: (open: boolean) => void } | null>(null);
+const MobileNavCtx = React.createContext<{ open: boolean; setOpen: (open: boolean, trigger?: HTMLElement | null) => void; triggerRef: React.RefObject<HTMLElement | null> } | null>(null);
+
+const sidebarFocusableSelector = 'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]';
+function sidebarFocusables(container: HTMLElement): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>(sidebarFocusableSelector)).filter(el => {
+    if (el.tabIndex < 0 || el.closest('[hidden], [inert]') || el.classList.contains('mist-side-toggle')) return false;
+    if (el.closest('.mist-nav-group[data-closed] .mist-nav-items')) return false;
+    for (let parent: HTMLElement | null = el; parent && parent !== container.parentElement; parent = parent.parentElement) {
+      const style = window.getComputedStyle(parent);
+      if (style.display === 'none' || style.visibility === 'hidden') return false;
+    }
+    return true;
+  }).sort((a, b) => a === b ? 0 : a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
+}
 
 /* ───────────── Sidebar ───────────── */
 export type NavItem = { id: string; label: string; icon: LucideIcon; count?: number };
@@ -98,16 +111,95 @@ export function MistSidebarPresentation({ sections, activeId, onNavigate, onPref
       const index = items.indexOf(organizationButton.current!); items[index + (event.shiftKey ? -1 : 1)]?.focus();
     }
   }}>{workspace.disclosure}</div> : null;
+  const asideRef = React.useRef<HTMLElement>(null);
+  const prevTriggerRef = React.useRef<HTMLElement | null>(null);
   const close = () => menu?.setOpen(false);
+  const closeRef = React.useRef(close);
+  closeRef.current = close;
+  const menuRef = React.useRef(menu);
+  menuRef.current = menu;
   React.useEffect(() => { close(); }, [activeId]);
-  // 手机导航抽屉：任何一次跳转后都收起；Esc 关闭。
+  // 手机导航抽屉：任何一次跳转后都收起；打开时锁定焦点于侧栏内，Esc 或关闭后归还触发按钮。
   const within = <A extends unknown[]>(fn?: (...args: A) => void) => fn && ((...args: A) => { close(); fn(...args); });
-  React.useEffect(() => {
-    if (!open) return;
-    const h = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };
-    window.addEventListener('keydown', h);
-    return () => window.removeEventListener('keydown', h);
+  React.useLayoutEffect(() => {
+    const aside = asideRef.current;
+    const hasTopModal = () => !!document.querySelector('[role="dialog"][aria-modal="true"]');
+    const restorePrev = (prev: HTMLElement | null) => {
+      if (!prev?.isConnected || hasTopModal()) return;
+      const current = document.activeElement;
+      if (!current || current === document.body || aside?.contains(current)) {
+        prev.focus();
+        queueMicrotask(() => {
+          if (document.activeElement === document.body && prev.isConnected && !hasTopModal()) prev.focus();
+        });
+      }
+    };
+    if (!open) {
+      const prev = prevTriggerRef.current;
+      prevTriggerRef.current = null;
+      restorePrev(prev);
+      return;
+    }
+    if (!aside) return;
+    const recordedTrigger = menuRef.current?.triggerRef.current ?? null;
+    if (menuRef.current) menuRef.current.triggerRef.current = null;
+    const activeBefore = document.activeElement as HTMLElement | null;
+    const fallbackTrigger = aside.closest('.mist-app')?.querySelector<HTMLElement>('.mist-top-menu') ?? null;
+    prevTriggerRef.current = (recordedTrigger?.isConnected ? recordedTrigger : null)
+      ?? (activeBefore && activeBefore !== document.body && !aside.contains(activeBefore) ? activeBefore : fallbackTrigger);
+    const focusFirst = () => {
+      const first = sidebarFocusables(aside)[0];
+      (first ?? aside).focus();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      if (organizationPanel.current?.contains(e.target as Node) || hasTopModal()) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeRef.current();
+        return;
+      }
+      if (e.key !== 'Tab') return;
+      const items = sidebarFocusables(aside);
+      const first = items[0];
+      const last = items.at(-1);
+      if (!first) {
+        e.preventDefault();
+        aside.focus();
+        return;
+      }
+      const current = document.activeElement as HTMLElement | null;
+      if (e.shiftKey) {
+        if (current === first || current === aside || !aside.contains(current)) {
+          e.preventDefault();
+          last?.focus();
+        }
+      } else if (current === last || !aside.contains(current)) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    const onFocusIn = (e: FocusEvent) => {
+      const target = e.target as Node | null;
+      if (!target || aside.contains(target) || organizationPanel.current?.contains(target) || hasTopModal()) return;
+      focusFirst();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    document.addEventListener('focusin', onFocusIn);
+    focusFirst();
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('focusin', onFocusIn);
+    };
   }, [open]);
+  React.useLayoutEffect(() => () => {
+    const prev = prevTriggerRef.current;
+    prevTriggerRef.current = null;
+    if (prev?.isConnected && !document.querySelector('[role="dialog"][aria-modal="true"]')) {
+      const current = document.activeElement;
+      if (!current || current === document.body) prev.focus();
+    }
+  }, []);
   // 跨模块 AI 引导高亮 nav.<id> 前自动展开所属折叠分组，移动端同步打开侧栏抽屉。
   React.useEffect(() => {
     const onReveal = (event: Event) => {
@@ -126,8 +218,8 @@ export function MistSidebarPresentation({ sections, activeId, onNavigate, onPref
     return () => window.removeEventListener('mist:ai-guide-reveal', onReveal);
   }, [sections, menu]);
   return (
-    <aside className="mist-side" id="mist-side" data-menu-open={open || undefined}>
-      <div className="mist-brand" {...(collapsed ? { role: 'button', tabIndex: 0, 'aria-label': uiText('展开导航'), onClick: onToggleCollapsed, onKeyDown: (e: React.KeyboardEvent) => { if (e.key === 'Enter') onToggleCollapsed(); } } : {})}>
+    <aside ref={asideRef} className="mist-side" id="mist-side" tabIndex={open ? -1 : undefined} data-menu-open={open || undefined}>
+      <div className="mist-brand" {...(collapsed && !open ? { role: 'button', tabIndex: 0, 'aria-label': uiText('展开导航'), onClick: onToggleCollapsed, onKeyDown: (e: React.KeyboardEvent) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onToggleCollapsed(); } } } : {})}>
         <MistMark /><MistWordmark />
         <button type="button" className="mist-side-toggle" aria-label={uiText("收起导航")} onClick={onToggleCollapsed}><Icon icon={PanelLeft} size="sm" /></button>
         <button type="button" className="mist-side-close" aria-label={uiText("关闭菜单")} onClick={close}><Icon icon={X} size="sm" /></button>
@@ -193,7 +285,7 @@ export function MistTopbar({ crumbs, scrolled, sync, theme, onToggleTheme, onSea
   const resolvedBackLabel = onBack ? localizedBackLabel(backLabel) : undefined;
   return (
     <header className="mist-topbar" data-scrolled={scrolled || undefined} data-has-back={onBack ? true : undefined}>
-      {menu && <button type="button" className="mist-top-menu" aria-label={uiText("打开菜单")} title={uiText("菜单")} aria-controls="mist-side" aria-expanded={menu.open} onClick={() => menu.setOpen(true)}><Icon icon={Menu} /></button>}
+      {menu && <button type="button" className="mist-top-menu" aria-label={uiText("打开菜单")} title={uiText("菜单")} aria-controls="mist-side" aria-expanded={menu.open} onClick={e => menu.setOpen(true, e.currentTarget)}><Icon icon={Menu} /></button>}
       {onBack && <button type="button" className="mist-top-back" aria-label={resolvedBackLabel} title={resolvedBackLabel} onClick={onBack}><Icon icon={ArrowLeft} /></button>}
       <div className="mist-crumbs">
         {crumbs.map((c, i) => {
@@ -241,7 +333,12 @@ export function MistAppShell({ sidebar, topbar, collapsed, children, scrollKey, 
   const [scrolled, setScrolled] = React.useState(false);
   React.useEffect(() => { ref.current?.scrollTo?.({ top: 0 }); if (typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 760px)').matches) window.scrollTo?.({ top: 0 }); setScrolled(false); }, [scrollKey]);
   const [menuOpen, setMenuOpen] = React.useState(false);
-  const menu = React.useMemo(() => ({ open: menuOpen, setOpen: setMenuOpen }), [menuOpen]);
+  const menuTriggerRef = React.useRef<HTMLElement | null>(null);
+  const setMenu = React.useCallback((next: boolean, trigger?: HTMLElement | null) => {
+    if (next && trigger !== undefined) menuTriggerRef.current = trigger;
+    setMenuOpen(next);
+  }, []);
+  const menu = React.useMemo(() => ({ open: menuOpen, setOpen: setMenu, triggerRef: menuTriggerRef }), [menuOpen, setMenu]);
   React.useEffect(() => { setMenuOpen(false); }, [scrollKey]);
   // 手机端由文档本身滚动（.mist-scroll 不再是滚动容器），顶栏分隔线按窗口滚动判断。
   React.useEffect(() => {

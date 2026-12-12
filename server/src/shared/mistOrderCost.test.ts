@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { applyMistCommand, createMistState, mistCommandPermission, type MistCommand, type MistContext, type MistState } from './mistWorkspace';
 import { activeExpenses, orderActualCost, orderRevenueSplit, shipmentOrderBases, splitMinor } from './mistOrderCost';
+import { financialClaimCostBasis, orderClaimCostLines } from './mistClaimCost';
 import {frozenCreditDocumentFixture,appendFrozenCreditDocumentV2,CREDIT_DOCUMENT_IDS} from '../mist/__tests__/creditDocumentsFixture';
 
 function fixture() {
@@ -458,5 +459,70 @@ describe('订单实际成本与费用分摊', () => {
     f.run('market.relation.hold', { id: rel.id, frozen: false, reason: '争议已处理' });
     const bill = f.run('cost.expense.payable', { id, supplierId: supplier.id, due: '2028-02-29' });
     expect(f.state.payables.bills.find((b: any) => b.id === bill.id)).toMatchObject({ supplierId: supplier.id, due: '2028-02-29', expenseId: id });
+  });
+
+  it('Wave 30 P0-2: 国内含税增值税发票售后贷项自动剥离销项税，全额退货订单净收入严格归 0 而非 -13，且外贸/0% 税率不受影响', () => {
+    const ctx = { id: () => 'w30-cost', now: '2026-10-24T00:00:00Z', actorName: '财务', actorId: 'fin' } as unknown as MistContext;
+    const state = createMistState(ctx, 'empty') as MistState & Record<string, any>;
+    state.orders.push(
+      { id: 'dom-ret', code: 'SO-DOM-RET', customer: '华东品牌', currency: 'CNY', amount: 113, tradeScope: 'domestic' } as any,
+      { id: 'dom-zero', code: 'SO-DOM-ZERO', customer: '华东品牌', currency: 'CNY', amount: 100, tradeScope: 'domestic' } as any,
+      { id: 'exp-ret', code: 'SO-EXP-RET', customer: 'Nordic', currency: 'USD', amount: 100 } as any,
+    );
+    state.invoices.push(
+      {
+        id: 'dvi-ret', code: 'DVI-RET-1', orderId: 'dom-ret', order: 'SO-DOM-RET', customer: '华东品牌',
+        due: '2026-11-30', issuedAt: '2026-10-10', amount: 113, open: 0, currency: 'CNY',
+        financeStatus: 'confirmed', invoiceKind: 'domestic_vat', vatRate: 13, taxAmount: 13,
+      } as any,
+      {
+        id: 'dvi-zero', code: 'DVI-ZERO-1', orderId: 'dom-zero', order: 'SO-DOM-ZERO', customer: '华东品牌',
+        due: '2026-11-30', issuedAt: '2026-10-10', amount: 100, open: 0, currency: 'CNY',
+        financeStatus: 'confirmed', invoiceKind: 'domestic_vat', vatRate: 0, taxAmount: 0,
+      } as any,
+      {
+        id: 'ci-exp', code: 'CI-EXP-1', orderId: 'exp-ret', order: 'SO-EXP-RET', customer: 'Nordic',
+        due: '2026-11-30', issuedAt: '2026-10-10', amount: 100, open: 0, currency: 'USD',
+        financeStatus: 'confirmed',
+      } as any,
+    );
+    state.fulfillment.purchases.push(
+      { id: 'po-dom-ret', code: 'PO-DOM-RET', orderId: 'dom-ret', supplier: '工厂', state: 'approved', quantity: 1, price: 80, currency: 'CNY', kind: 'finished', domain: 'garment' } as any,
+      { id: 'po-dom-zero', code: 'PO-DOM-ZERO', orderId: 'dom-zero', supplier: '工厂', state: 'approved', quantity: 1, price: 80, currency: 'CNY', kind: 'finished', domain: 'garment' } as any,
+      { id: 'po-exp-ret', code: 'PO-EXP-RET', orderId: 'exp-ret', supplier: '工厂', state: 'approved', quantity: 1, price: 500, currency: 'CNY', kind: 'finished', domain: 'garment' } as any,
+    );
+    state.fxPeriodRates = [{ id: 'fx1', currency: 'USD', month: '2026-10', rate: '7.000000' }];
+    state.platform.claims.push(
+      { id: 'cl-dom-ret', code: 'CLM-DOM-1', orderId: 'dom-ret', invoiceId: 'dvi-ret', problem: '全额退货', state: 'Closed', fileIds: [], createdAt: ctx.now, dispositions: [] } as any,
+      { id: 'cl-dom-zero', code: 'CLM-DOM-0', orderId: 'dom-zero', invoiceId: 'dvi-zero', problem: '零税退货', state: 'Closed', fileIds: [], createdAt: ctx.now, dispositions: [] } as any,
+      { id: 'cl-exp-ret', code: 'CLM-EXP-1', orderId: 'exp-ret', invoiceId: 'ci-exp', problem: '出口折让', state: 'Closed', fileIds: [], createdAt: ctx.now, dispositions: [] } as any,
+    );
+    state.platform.credits.push(
+      // 不设 sourceInvoiceId，验证通过 claim.invoiceId 溯源同样剥税：113 -> 100
+      { id: 'cn-dom-ret', code: 'CN-DOM-1', claimId: 'cl-dom-ret', customerId: 'c-dom', currency: 'CNY', amount: 113, createdAt: ctx.now } as any,
+      { id: 'cn-dom-zero', code: 'CN-DOM-0', claimId: 'cl-dom-zero', sourceInvoiceId: 'dvi-zero', customerId: 'c-dom', currency: 'CNY', amount: 100, createdAt: ctx.now } as any,
+      { id: 'cn-exp-ret', code: 'CN-EXP-1', claimId: 'cl-exp-ret', sourceInvoiceId: 'ci-exp', customerId: 'c-exp', currency: 'USD', amount: 20, createdAt: ctx.now } as any,
+    );
+
+    // 1) orderClaimCostLines 与 financialClaimCostBasis 均按不含税 100.00 输出
+    expect(orderClaimCostLines(state, 'dom-ret')).toEqual([
+      { kind: 'credit', key: 'claim-credit:cn-dom-ret', label: 'CN-DOM-1 客户贷项', currency: 'CNY', amount: 100 },
+    ]);
+    const basis = financialClaimCostBasis(state, new Set(['dom-ret', 'dom-zero', 'exp-ret']));
+    expect(basis.find(b => b.orderId === 'dom-ret')?.credits).toEqual([{ currency: 'CNY', amount: 100 }]);
+    expect(basis.find(b => b.orderId === 'dom-zero')?.credits).toEqual([{ currency: 'CNY', amount: 100 }]);
+    expect(basis.find(b => b.orderId === 'exp-ret')?.credits).toEqual([{ currency: 'USD', amount: 20 }]);
+
+    // 2) 全额退货后，直算与基于 financialClaimCostBasis 两种路径订单净收入均严格归 0（不再出现 -13）
+    const direct = orderActualCost(state, 'dom-ret', 'period', '2026-10', '2026-10-24');
+    const viaBasis = orderActualCost(state, 'dom-ret', 'period', '2026-10', '2026-10-24', undefined, basis);
+    expect(direct.revenueCny).toBe(0);
+    expect(viaBasis.revenueCny).toBe(0);
+    expect(direct.marginEx).toBe(-80);
+    expect(viaBasis.marginEx).toBe(-80);
+
+    // 3) 0% 税率内销与外贸出口订单贷项不受误伤
+    expect(orderActualCost(state, 'dom-zero', 'period', '2026-10', '2026-10-24').revenueCny).toBe(0);
+    expect(orderActualCost(state, 'exp-ret', 'period', '2026-10', '2026-10-24').revenueCny).toBe(560);
   });
 });

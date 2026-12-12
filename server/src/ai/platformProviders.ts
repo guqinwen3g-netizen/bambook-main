@@ -31,7 +31,7 @@ function text(value: unknown, label: string, max: number): string {
   return v;
 }
 
-function isPrivateOrSpecialIpv4(ip: string): boolean {
+export function isPrivateOrSpecialIpv4(ip: string): boolean {
   const parts = ip.split('.');
   if (parts.length !== 4) return true;
   const octets = parts.map((p) => Number(p));
@@ -84,7 +84,7 @@ function parseIpv6Groups(raw: string): number[] | null {
   return groups;
 }
 
-function isPrivateOrSpecialIpv6(ip: string): boolean {
+export function isPrivateOrSpecialIpv6(ip: string): boolean {
   const g = parseIpv6Groups(ip);
   if (!g) return true;
   // ::/128 (unspecified) & ::1/128 (loopback)
@@ -111,6 +111,22 @@ function isPrivateOrSpecialIpv6(ip: string): boolean {
   return false;
 }
 
+/** 判断任意 IP 字面量（IPv4/IPv6，含 zone id / 内嵌 IPv4 写法）是否为内网、回环、链路本地或保留地址；非法 IP 按 fail-closed 拦截。 */
+export function isPrivateOrSpecialIp(ip: string): boolean {
+  const clean = ip.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!clean) return true;
+  const zoneIdx = clean.indexOf('%');
+  if (zoneIdx >= 0) {
+    const withoutZone = clean.slice(0, zoneIdx);
+    if (net.isIP(withoutZone) === 6) return isPrivateOrSpecialIpv6(withoutZone);
+    return true;
+  }
+  const ipKind = net.isIP(clean);
+  if (ipKind === 4) return isPrivateOrSpecialIpv4(clean);
+  if (ipKind === 6) return isPrivateOrSpecialIpv6(clean);
+  return true;
+}
+
 /**
  * 生产 SSRF 防护：判断目标主机名是否为内网 IP、回环地址、云元数据地址或内部域名。
  */
@@ -135,7 +151,13 @@ export function isForbiddenProductionHost(hostname: string): boolean {
     || clean.endsWith('.internal')
     || clean.endsWith('.localdomain')
     || clean.endsWith('.home.arpa')
+    || clean.endsWith('.svc')
     || clean === 'metadata.goog'
+    || clean.endsWith('.metadata.goog')
+    || clean === 'metadata.tencentyun.com'
+    || clean.endsWith('.tencentyun.com')
+    || clean === 'metadata.azure.com'
+    || clean === 'metadata.nic.google'
     || !clean.includes('.')
   ) {
     return true;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { applyMistCommand, createMistState, mistCommandPermission, type MistCommand, type MistContext, type MistState } from './mistWorkspace';
-import { monthLocked } from './mistPeriodClose';
+import { assertClosedPeriodsUntouched, monthLocked } from './mistPeriodClose';
 import { billRecognizedDate, payablesFxPositions, type SupplierBill } from './mistPayables';
 import type { VoucherLine } from './mistVoucherExport';
 
@@ -644,5 +644,68 @@ describe('monthly voucher export', () => {
       payload: { id: sepId, name: '美元收款主户（改名）', bankName: '中国银行上海分行', accountNo: '88001-NEW', currency: 'USD', openingDate: '2026-09-01', openingBalance: 123.45 },
     });
     expect(f.state.bankAccounts!.find(a => a.id === sepId)?.openingBalance).toBe(123.45);
+  });
+
+  it('Wave 30 P1-1: 银行扣费与核销原记录锁在原月、冲回锁在冲回月；允许已结 9 月在开放 10 月冲回，且不让原记录脱离 9 月月结锁，并锁定发票税率/税额', async () => {
+    const { monthlyVouchers } = await import('./mistVoucherExport');
+    let seq = 0;
+    const at = (now: string): MistContext => ({ id: () => `p11-${++seq}`, now, actorId: 'fin', actorName: '林舒' });
+    let state = createMistState(at('2026-09-20T04:00:00Z'), 'empty');
+    state.customers.push({ id: 'c1', name: '华东品牌', code: 'C1' } as any);
+    state.orders.push({ id: 'o1', code: 'SO-DOM-1', customerId: 'c1', customer: '华东品牌', currency: 'CNY', amount: 11300, tradeScope: 'domestic' } as any);
+    state.invoices.push({
+      id: 'dvi-sep', code: 'DVI-SEP-1', orderId: 'o1', order: 'SO-DOM-1', customerId: 'c1', customer: '华东品牌',
+      due: '2026-10-30', issuedAt: '2026-09-10', amount: 11300, open: 11300, currency: 'CNY',
+      financeStatus: 'confirmed', invoiceKind: 'domestic_vat', vatRate: 13, taxAmount: 1300,
+    } as any);
+    const exec = (cmd: MistCommand, now: string) => {
+      const out = applyMistCommand(state, cmd, at(now));
+      state = out.state;
+      return out.result as { id: string };
+    };
+    exec({ type: 'finance.importReceipts', payload: { receipts: [{ date: '2026-09-15', payer: '华东品牌', amount: 8000, currency: 'CNY', ref: 'SEP-PAY' }] } }, '2026-09-15T04:00:00Z');
+    const receiptId = state.receipts[0]!.id;
+    exec({ type: 'finance.reconcile', payload: { receiptId, invoiceId: 'dvi-sep', amount: 8000 } }, '2026-09-15T04:00:00Z');
+    const chargeId = exec({ type: 'finance.receivable.bankCharge', payload: { invoiceId: 'dvi-sep', receiptId, amount: 40, reason: '转账手续费' } }, '2026-09-20T04:00:00Z').id;
+    const writeoffId = exec({ type: 'finance.receivable.writeoff', payload: { invoiceId: 'dvi-sep', kind: 'correction', amount: 2260, reason: '部分红冲' } }, '2026-09-22T04:00:00Z').id;
+
+    // 1) 结账 2026-09
+    exec({ type: 'finance.period.close', payload: { month: '2026-09', note: '九月结账' } }, '2026-10-05T04:00:00Z');
+
+    // 2) 禁止以 9 月日期在已结账期内冲回
+    expect(() => exec({ type: 'finance.receivable.bankCharge.reverse', payload: { invoiceId: 'dvi-sep', chargeId, reason: '倒签冲回' } }, '2026-09-28T04:00:00Z')).toThrow('2026-09 已结账');
+    expect(() => exec({ type: 'finance.receivable.writeoff.reverse', payload: { invoiceId: 'dvi-sep', writeoffId, reason: '倒签冲回' } }, '2026-09-28T04:00:00Z')).toThrow('2026-09 已结账');
+
+    // 3) 开放 10 月合法冲回 9 月银行扣费与红冲更正：放行且不抹除 9 月凭证，10 月产出对称反向分录
+    exec({ type: 'finance.receivable.bankCharge.reverse', payload: { invoiceId: 'dvi-sep', chargeId, reason: '十月退回手续费' } }, '2026-10-08T04:00:00Z');
+    exec({ type: 'finance.receivable.writeoff.reverse', payload: { invoiceId: 'dvi-sep', writeoffId, reason: '十月撤销红冲' } }, '2026-10-09T04:00:00Z');
+
+    const sepRows = monthlyVouchers(state, '2026-09');
+    const octRows = monthlyVouchers(state, '2026-10');
+    expect(sepRows.some(l => l.summary === '银行扣费 DVI-SEP-1' && l.debit === 40)).toBe(true);
+    expect(sepRows.some(l => l.summary === '红冲更正 DVI-SEP-1' && l.account === '6001' && l.debit === 2000)).toBe(true);
+    expect(sepRows.some(l => l.summary === '红冲更正 DVI-SEP-1 销项税冲减' && l.account === '2221.01.02' && l.debit === 260)).toBe(true);
+    expect(octRows.some(l => l.summary === '冲回银行扣费 DVI-SEP-1' && l.account === '1122' && l.debit === 40)).toBe(true);
+    expect(octRows.some(l => l.summary === '冲回红冲更正 DVI-SEP-1' && l.account === '6001' && l.credit === 2000)).toBe(true);
+    expect(octRows.some(l => l.summary === '冲回红冲更正 DVI-SEP-1 销项税恢复' && l.account === '2221.01.02' && l.credit === 260)).toBe(true);
+
+    // 4) 即使已在 10 月冲回，9 月原始扣费与核销事实依然被 9 月月结锁严密锁定，篡改原始金额/日期即拦截
+    const tamperedCharge = structuredClone(state);
+    tamperedCharge.invoices[0]!.bankCharges![0]!.amount = 99;
+    expect(() => assertClosedPeriodsUntouched(state, tamperedCharge)).toThrow('2026-09 已结账');
+    const tamperedWriteoff = structuredClone(state);
+    tamperedWriteoff.invoices[0]!.writeoffs![0]!.amount = 1130;
+    expect(() => assertClosedPeriodsUntouched(state, tamperedWriteoff)).toThrow('2026-09 已结账');
+
+    // 5) 已结账月发票的 invoiceKind / vatRate / taxAmount 同样受 L56 指纹锁定保护
+    for (const mutate of [
+      (s: MistState) => { (s.invoices[0] as any).invoiceKind = 'export_ci'; },
+      (s: MistState) => { (s.invoices[0] as any).vatRate = 9; },
+      (s: MistState) => { (s.invoices[0] as any).taxAmount = 900; },
+    ]) {
+      const next = structuredClone(state);
+      mutate(next);
+      expect(() => assertClosedPeriodsUntouched(state, next)).toThrow('2026-09 已结账');
+    }
   });
 });

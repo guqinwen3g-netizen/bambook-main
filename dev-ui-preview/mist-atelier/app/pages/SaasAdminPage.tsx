@@ -1,5 +1,4 @@
-import { interfaceLocale } from '../../../../services/interfaceLanguage';
-import { uiText, ui } from '../../../../services/interfaceLanguage';
+import { interfaceLocale, uiText, ui, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import React from 'react';
 import { Building2, Plus, RefreshCw, ShieldCheck, Users } from 'lucide-react';
 import { Banner, Button, Card, CardHeader, DataTable, Dialog, Drawer, EmptyState, Field, FormGrid, KeyValue, MistPage, Mono, PageHeader, Pill, Select, StatCard, StatGrid, TextInput, Toolbar, useToast } from '../../../../components/mist';
@@ -11,7 +10,7 @@ const statuses=[{value:'active',label:'运行中'},{value:'suspended',label:'已
 const statusLabel=(value:string)=>statuses.find(s=>s.value===value)?.label??value;
 const message=(e:unknown)=>e instanceof Error?e.message:'操作未完成，请重试。';
 const blank:CompanyDraft={name:'',slug:'',ownerName:'',ownerEmail:'',ownerRoleCode:'',deliveryMode:'invite',initialPassword:''};
-const businessJobs=[{value:'',label:'稍后设置'},{value:'role-sales',label:'业务员'},{value:'role-sales-manager',label:'销售主管'},{value:'role-finance',label:'财务'},{value:'role-qc',label:'QC'},{value:'role-logistics',label:'后勤'},{value:'role-admin',label:'领导'},{value:'role-super-admin',label:'总经理'}];
+const businessJobs=[{value:'',label:'稍后在公司后台建部门后设置'},{value:'role-super-admin',label:'总经理'},{value:'role-finance',label:'财务'},{value:'role-qc',label:'QC'},{value:'role-logistics',label:'后勤'}];
 /** 注册待审批的账号与成员都是 pending，不能算作停用。 */
 export function memberState(m:{accountStatus?:string;memberStatus?:string}):{label:string;tone:'ok'|'warn'|'neutral'|'bad'}{
   if(m.accountStatus==='rejected')return {label:'已拒绝',tone:'bad'};
@@ -20,6 +19,7 @@ export function memberState(m:{accountStatus?:string;memberStatus?:string}):{lab
   return m.memberStatus==='active'?{label:'在公司',tone:'ok'}:m.memberStatus==='left'?{label:'已退出',tone:'neutral'}:{label:'已暂停',tone:'neutral'};
 }
 export function SaasAdminPage(){
+ useInterfaceLanguage();
  const nav=useNav();
  const session=useMistSession(),allowed=session.user?.platformRole==='platform_admin',toast=useToast();
  const [companies,setCompanies]=React.useState<PlatformCompany[]>([]),[loading,setLoading]=React.useState(true),[error,setError]=React.useState('');

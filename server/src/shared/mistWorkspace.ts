@@ -53,7 +53,7 @@ import {normalizeOrderLineNameEn,normalizeOptionalOrderDate,normalizeOrderLineNo
 import {createMistOrderRecords} from './mistOrderCreation';
 export {assertMistOrderApproved,assertMistOrderOpen} from './mistOrderGovernance';
 export {createMistOrderRecords} from './mistOrderCreation';
-import {createOrderFundingState,applyOrderFundingCommand,assertOrderDepositCovered,assertOrderFundingIntegrity,assertOrderFundingAfterInvoiceRemoval,advanceBalances,type OrderFundingState,type OrderFundingCommand} from './mistOrderFunding';
+import {createOrderFundingState,applyOrderFundingCommand,assertOrderDepositCovered,assertOrderFundingIntegrity,assertOrderFundingAfterInvoiceRemoval,advanceBalances,lcReceiptReconciliationProblem,type OrderFundingState,type OrderFundingCommand} from './mistOrderFunding';
 import {applyAgentProposalCommand,agentProposalCommandPermission,type AgentProposal,type AgentProposalCommand} from './mistAgentProposals';
 import type { AgentTaskCommand } from './mistAgentTasks';
 import {applyCustomerStatementCommand,type CustomerStatementCommand,type CustomerStatementRecord} from './mistCustomerStatement';
@@ -1565,6 +1565,11 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
         if(!i)throw new MistCommandError('VALIDATION','请选择发票');
         if(!isActiveMistInvoice(i))throw new MistCommandError('PRECONDITION','已作废发票不能核销');
         if(isPendingFinanceMistInvoice(i))throw new MistCommandError('PRECONDITION','应收待财务确认，确认前不能登记收款核销');
+        const lcCustomerProblem=lcReceiptReconciliationProblem(state,r.id,i);
+        if(lcCustomerProblem){
+          if(command.type==='finance.acceptSuggestions')continue;
+          throw new MistCommandError('PRECONDITION',lcCustomerProblem);
+        }
         // Cross-currency: the agreed conversion turns receipt money into invoice money; the receipt is reduced by its own currency.
         const cross=i.currency!==r.currency;
         let rate:string|undefined,rateBasis='';
@@ -1591,6 +1596,11 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
         const amount=pair.amount===undefined?major(autoMinor):positive(pair.amount,'核销金额');
         const cents=mistMoneyMinor(amount),receiptCents=toReceipt(cents);
         if(cents<=0||cents>openMinor||receiptCents<=0||receiptCents>remainMinor)throw new MistCommandError('VALIDATION',`${i.code} 核销金额超出可分配余额`);
+        const lcQuotaProblem=lcReceiptReconciliationProblem(state,r.id,i,receiptCents);
+        if(lcQuotaProblem){
+          if(command.type==='finance.acceptSuggestions')continue;
+          throw new MistCommandError('PRECONDITION',lcQuotaProblem);
+        }
         state.allocations.push({id:context.id(),receiptId:r.id,invoiceId:i.id,amount,currency:i.currency,createdAt:context.now,actor:context.actorName,...(payerBasis?{payerBasis}:{}),...(cross?{receiptAmount:major(receiptCents),receiptCurrency:r.currency,rate,rateBasis}:{})});applied++;recalculate(state);
         event(state,context,'invoice',i.id,'核销 '+r.code+' → '+i.code+(cross?`（${major(receiptCents)} ${r.currency} @${rate} = ${amount} ${i.currency}）`:''),{view:'payment-vouchers',id:i.id},'general',notificationOwners(state,'invoice',i.id));
       }
@@ -1639,6 +1649,8 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       if(!invoices.length)throw new MistCommandError('PRECONDITION','该订单没有已确认的同币种未收发票');
       for(const i of invoices){
         if(left<=0)break;const take=Math.min(left,mistMoneyMinor(i.open));
+        const lcProblem=lcReceiptReconciliationProblem(state,receipt.id,i,take);
+        if(lcProblem)throw new MistCommandError('PRECONDITION',lcProblem);
         state.allocations.push({id:context.id(),receiptId:receipt.id,invoiceId:i.id,amount:major(take),currency:i.currency,createdAt:context.now,actor:context.actorName});
         left-=take;applied++;recalculate(state);
         event(state,context,'invoice',i.id,`预收冲抵 ${receipt.code} → ${i.code}（${major(take)} ${i.currency}）`,{view:'payment-vouchers',id:i.id},'general',notificationOwners(state,'invoice',i.id));
