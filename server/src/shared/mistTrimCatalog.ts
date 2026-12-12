@@ -1,6 +1,7 @@
 import {TRIMMING_CATEGORIES,validateTrimmingCategoryParameters,type TrimmingCategory,type TrimmingCategoryParameters} from '../_shared/trimmingFields';
 import {isCalendarDay} from './mistBusinessClock';
-import {MistCommandError,type MistContext,type MistState} from './mistWorkspace';
+import { MistCommandError } from './mistWorkspacePure';
+import type { MistContext, MistState } from './mistWorkspace';
 import type {MarketProduct,ProductSource} from './mistMarket';
 
 export type TrimCatalogProfile={category:TrimmingCategory;manufacturerRelationId?:string;parameters:TrimmingCategoryParameters};

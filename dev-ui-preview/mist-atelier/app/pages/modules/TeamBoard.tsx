@@ -1,4 +1,4 @@
-import { uiText, ui } from '../../../../../services/interfaceLanguage';
+import { interfaceLocale, uiText, ui } from '../../../../../services/interfaceLanguage';
 import {businessNow} from '../../runtime/businessClock';
 /** 全景看板 · 团队：业务主管看下属名下在手的事，并对具体订单 / 客户 / 开发案 / 发票督办。 */
 import React from 'react';
@@ -52,15 +52,15 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
   const nudgeOpen = (r: TeamRow, target: MistTarget) => r.nudges.some(x => x.target?.view === target.view && x.target?.id === target.id);
   const nudgeButton = (r: TeamRow, n: Nudge) => nudgeable(r) ? (nudgeOpen(r, n.target) ? <span className="mist-muted">{uiText("督办中")}</span> : <Button size="sm" icon={BellRing} disabled={busy} aria-label={ui`督办 ${n.label}`} onClick={() => nudge(r, n)}>{uiText("督办")}</Button>) : null;
   const goTo = (t: MistTarget) => { const { view, id, ...extra } = t; go(view, id, extra); };
-  const lines = members.find(m => m.id === viewer.id)?.groups ?? [], scopeNote = viewer.owner || !lines.length ? '全部成员' : `全部成员（你管理${lines.map(g => MIST_BUSINESS_GROUP_LABEL[g]).join('、')}业务线）`;
+  const lines = members.find(m => m.id === viewer.id)?.groups ?? [], scopeNote = viewer.owner || !lines.length ? uiText('全部成员') : ui`全部成员（你管理${lines.map(g => uiText(MIST_BUSINESS_GROUP_LABEL[g])).join(interfaceLocale() === 'en-US' ? ', ' : '、')}业务线）`;
   const columns: Column<TeamRow>[] = [
-    { key: 'name', header: '成员', width: 'minmax(132px,1.2fr)', render: r => <div className="mist-col" style={{ gap: 2 }}><b>{r.name}{uiText(r.self ? '（本人）' : '')}</b><small className="mist-muted">{uiText(r.former ? '已不在本公司' : r.groups.length ? '管理 ' + r.groups.map(g => MIST_BUSINESS_GROUP_LABEL[g]).join(' · ') : '')}</small></div> },
-    { key: 'attention', header: '状态', width: 'minmax(148px,1.5fr)', render: r => <div className="mist-col" style={{ gap: 2 }}><Pill tone={ATTENTION[r.attention].tone}>{uiText(ATTENTION[r.attention].label)}</Pill>{r.reasons[0] && <small className="mist-muted">{r.reasons[0]}{uiText(r.reasons.length > 1 ? ` 等 ${r.reasons.length} 项` : '')}</small>}</div> },
+    { key: 'name', header: '成员', width: 'minmax(132px,1.2fr)', render: r => <div className="mist-col" style={{ gap: 2 }}><b>{r.name}{uiText(r.self ? '（本人）' : '')}</b><small className="mist-muted">{r.former ? uiText('已不在本公司') : r.groups.length ? ui`管理 ${r.groups.map(g => uiText(MIST_BUSINESS_GROUP_LABEL[g])).join(' · ')}` : ''}</small></div> },
+    { key: 'attention', header: '状态', width: 'minmax(148px,1.5fr)', render: r => <div className="mist-col" style={{ gap: 2 }}><Pill tone={ATTENTION[r.attention].tone}>{uiText(ATTENTION[r.attention].label)}</Pill>{r.reasons[0] && <small className="mist-muted">{uiText(r.reasons[0])}{r.reasons.length > 1 ? ui` 等 ${r.reasons.length} 项` : ''}</small>}</div> },
     { key: 'customers', header: '客户', width: '60px', align: 'right', render: r => r.customers },
-    { key: 'orders', header: '在手订单', width: 'minmax(112px,1fr)', render: r => <div className="mist-col" style={{ gap: 2 }}><span>{r.orders.length}{uiText(" 单")}</span><small className="mist-muted">{[r.orders.filter(o => o.status === 'overdue').length && `逾期 ${r.orders.filter(o => o.status === 'overdue').length}`, r.orders.filter(o => o.status === 'soon').length && `临近 ${r.orders.filter(o => o.status === 'soon').length}`].filter(Boolean).join(' · ') || sums(r.openAmount) || '—'}</small></div> },
+    { key: 'orders', header: '在手订单', width: 'minmax(112px,1fr)', render: r => <div className="mist-col" style={{ gap: 2 }}><span>{r.orders.length}{uiText(" 单")}</span><small className="mist-muted">{[r.orders.filter(o => o.status === 'overdue').length && ui`逾期 ${r.orders.filter(o => o.status === 'overdue').length}`, r.orders.filter(o => o.status === 'soon').length && ui`临近 ${r.orders.filter(o => o.status === 'soon').length}`].filter(Boolean).join(' · ') || sums(r.openAmount) || '—'}</small></div> },
     { key: 'dev', header: '开发 / 寻样', width: '92px', align: 'right', render: r => `${r.devs.length} / ${r.fabrics.length}` },
     { key: 'opp', header: '商机', width: '60px', align: 'right', render: r => r.opportunities.length },
-    { key: 'tasks', header: '待办', width: '92px', render: r => <span>{r.tasks.length}{r.tasks.some(t => t.overdue) ? <b>{uiText("（逾期 ")}{r.tasks.filter(t => t.overdue).length}）</b> : null}</span> },
+    { key: 'tasks', header: '待办', width: '92px', render: r => <span>{r.tasks.length}{r.tasks.some(t => t.overdue) ? <b>{ui`（逾期 ${r.tasks.filter(t => t.overdue).length}）`}</b> : null}</span> },
     { key: 'ar', header: '逾期应收', width: 'minmax(112px,1fr)', align: 'right', render: r => r.overdueReceivable.length ? sums(r.overdueReceivable) : '—' },
     { key: 'nudges', header: '督办中', width: '68px', align: 'right', render: r => r.nudges.length || '—' },
   ];
@@ -82,10 +82,10 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
       <DataTable ariaLabel={uiText("团队在手")} rows={rows} rowKey={r => r.id} selectedKey={open || undefined} onRowClick={r => setOpen(r.id)} columns={columns} minWidth={1040}
         empty={<EmptyState icon={Users} title={uiText("范围内没有成员")} description={uiText("所有者可在 设置 · 公司 授权成员并设置业务组。")} compact />} />
     </Card></section>
-    <Drawer open={!!row} onClose={() => setOpen(null)} size="lg" title={uiText(row ? `${row.name}${row.self ? '（本人）' : ''}` : '成员')} sub={uiText(row ? `${ATTENTION[row.attention].label} · 客户 ${row.customers} · 在手订单 ${row.orders.length}` : undefined)}>
+    <Drawer open={!!row} onClose={() => setOpen(null)} size="lg" title={row ? `${row.name}${row.self ? uiText('（本人）') : ''}` : uiText('成员')} sub={row ? ui`${uiText(ATTENTION[row.attention].label)} · 客户 ${row.customers} · 在手订单 ${row.orders.length}` : undefined}>
       {row && <div className="mist-col" data-team-member={row.id}>
         {row.former && <Banner tone="bad" icon={AlertTriangle} title={uiText("该账号已不在本公司")} actions={viewer.owner ? <Button size="sm" onClick={() => go('settings', undefined, { section: 'workspace' })}>{uiText("去办理成员交接")}</Button> : undefined}>{uiText("名下客户、订单与待办没有人跟进。")}{uiText(viewer.owner ? '' : '请公司所有者在 设置 · 公司 办理成员交接。')}</Banner>}
-        {row.reasons.length > 0 && !row.former && <Banner tone={row.attention === 'bad' ? 'bad' : 'warn'} title={uiText("需要关注")}>{row.reasons.join('；')}</Banner>}
+        {row.reasons.length > 0 && !row.former && <Banner tone={row.attention === 'bad' ? 'bad' : 'warn'} title={uiText("需要关注")}>{row.reasons.map(uiText).join(interfaceLocale() === 'en-US' ? '; ' : '；')}</Banner>}
         {!can && !row.former && !row.self && <span className="mist-note">{uiText("督办需要客户管理主管权限。")}</span>}
         <DetailBlock title={ui`在手订单 · ${row.orders.length}`} aside={row.openAmount.length ? <span className="mist-muted">{sums(row.openAmount)}</span> : undefined}>
           {row.orders.length ? <DataTable ariaLabel={ui`${row.name} 在手订单`} rows={row.orders} rowKey={o => o.id} onRowClick={o => go('orders/detail', o.id)} columns={[
@@ -151,12 +151,12 @@ export function TeamWeekly({ state, members, viewer, group, today, initialWeek, 
   const columns: Column<TeamWeekRow>[] = [
     { key: 'name', header: '成员', width: 'minmax(110px,1.1fr)', render: r => <b>{r.name}{uiText(r.former ? '（已不在本公司）' : '')}</b> },
     { key: 'orders', header: '新接订单', width: 'minmax(108px,1fr)', render: r => <div className="mist-col" style={{ gap: 2 }}><span>{r.newOrders}{uiText(" 单")}</span>{r.newOrderAmount.length > 0 && <small className="mist-muted">{sums(r.newOrderAmount)}</small>}</div> },
-    { key: 'ship', header: '出运', width: '88px', align: 'right', render: r => r.shipments ? `${r.shipments} 票 · ${formatTeamShipmentQuantities(r.shippedQuantities, uiText)}` : '—' },
+    { key: 'ship', header: '出运', width: '88px', align: 'right', render: r => r.shipments ? ui`${r.shipments} 票 · ${formatTeamShipmentQuantities(r.shippedQuantities, uiText)}` : '—' },
     { key: 'collected', header: '回款', width: 'minmax(96px,1fr)', align: 'right', render: r => moneyCell(r.collected) },
     { key: 'follow', header: '跟进 / 新开发', width: '92px', align: 'right', render: r => `${r.followUps} / ${r.newDevs}` },
     { key: 'opp', header: '赢单 / 流失', width: '84px', align: 'right', render: r => `${r.won} / ${r.lost}` },
     { key: 'tasks', header: '完成待办', width: '72px', align: 'right', render: r => r.tasksDone },
-    { key: 'nudge', header: '督办 收到/完成', width: '108px', align: 'right', render: r => <span>{r.nudgesIn} / {r.nudgesDone}{r.nudgesOpenLate ? <b>{uiText("（逾期 ")}{r.nudgesOpenLate}）</b> : null}</span> },
+    { key: 'nudge', header: '督办 收到/完成', width: '108px', align: 'right', render: r => <span>{r.nudgesIn} / {r.nudgesDone}{r.nudgesOpenLate ? <b>{ui`（逾期 ${r.nudgesOpenLate}）`}</b> : null}</span> },
     { key: 'late', header: '当前过交期', width: '84px', align: 'right', render: r => r.lateOrders || '—' },
     { key: 'ar', header: '当前逾期应收', width: 'minmax(104px,1fr)', align: 'right', render: r => moneyCell(r.overdueReceivable) },
   ];
@@ -168,7 +168,7 @@ export function TeamWeekly({ state, members, viewer, group, today, initialWeek, 
         {week === current && <Pill tone="accent">{uiText("本周 · 统计到 ")}{today}</Pill>}
         <Button size="sm" icon={ChevronRight} aria-label={uiText("下一周")} disabled={week >= current} onClick={() => setWeek(addBusinessDays(week, 7))} />
         {archived && <>
-          <Pill tone="ok">{ui`已存档 · ${archived.scope}`}</Pill>
+          <Pill tone="ok">{ui`已存档 · ${uiText(archived.scope)}`}</Pill>
           <small className="mist-muted">{uiText("由 ")}{archived.generatedBy}{uiText(" 于 ")}{businessWhen(archived.generatedAt)}</small>
         </>}
       </span>
@@ -188,7 +188,7 @@ export function TeamWeekly({ state, members, viewer, group, today, initialWeek, 
       <StatCard icon={BellRing} label={uiText("督办 完成 / 发出")} value={`${t.nudgesDone} / ${t.nudgesIn}`} unit={uiText("条")} foot={`逾期未完成 ${t.nudgesOpenLate} 条`} />
     </StatGrid>
     <section className="mist-section"><Card>
-      <CardHeader title={uiText("成员本周")} sub={ui`新单按建单日、出运按离港日、回款按到账日（已核销到该成员订单的发票）；${archived ? '“当前”两列是存档时的状态。' : '“当前”两列是此刻的状态，不是当周历史值。'}`} />
+      <CardHeader title={uiText("成员本周")} sub={ui`新单按建单日、出运按离港日、回款按到账日（已核销到该成员订单的发票）；${uiText(archived ? '“当前”两列是存档时的状态。' : '“当前”两列是此刻的状态，不是当周历史值。')}`} />
       <DataTable ariaLabel={uiText("团队周报")} rows={report.rows} rowKey={r => r.id} columns={columns} minWidth={1104} empty={<EmptyState icon={Users} title={uiText("范围内没有成员")} compact />} />
     </Card></section>
   </div>;

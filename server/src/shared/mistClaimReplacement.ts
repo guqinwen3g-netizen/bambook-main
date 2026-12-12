@@ -1,6 +1,8 @@
 import {notifyMist,notificationOwners} from './mistNotifications';
 /** Approved claims are the only producer of free replacement order sources. */
-import {createMistOrderRecords,MistCommandError,type MistState,type MistContext,type MistOrder,type MistOrderInput} from './mistWorkspace';
+import {createMistOrderRecords} from './mistOrderCreation';
+import {MistCommandError} from './mistWorkspacePure';
+import type {MistState,MistContext,MistOrder,MistOrderInput} from './mistWorkspace';
 import {frozenDisposition,type PlatformClaimDisposition} from './mistPlatform';
 import type {OrderGovernanceInput,OrderGovernanceLine} from './mistOrderGovernance';
 

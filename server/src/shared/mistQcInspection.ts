@@ -6,7 +6,7 @@
  *   plus the lab results that decide acceptance (shade, shrinkage, colourfastness).
  * The reported conclusion must agree with the sampling outcome; a reject outcome cannot be filed as a pass.
  */
-import { MistCommandError } from './mistWorkspace';
+import { MistCommandError } from './mistWorkspacePure';
 
 const fail = (message: string): never => { throw new MistCommandError('VALIDATION', message, 422); };
 /** Development fabric facts retain measured values and original units, without a garment tolerance model. */

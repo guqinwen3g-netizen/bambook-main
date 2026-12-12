@@ -101,7 +101,7 @@ export function ActionBar({ actions, busy }: { actions: ReasonedAction[]; busy?:
         <Button key={action.label} icon={action.icon} variant={action.primary ? 'primary' : action.danger ? 'danger' : undefined} disabled={busy || !!action.reason} title={uiText(action.reason || undefined)} data-ai-guide={action.guideKey} data-ai-guide-label={action.guideKey ? uiText(action.guideLabel || action.label) : undefined} onClick={action.onClick}>{uiText(action.label)}</Button>
       ))}
     </div>
-    {blocked.length > 0 && <div className="mist-col" data-action-reasons>{blocked.map(action => <span key={action.label} className="mist-note">{uiText(action.label)}：{action.reason}</span>)}</div>}
+    {blocked.length > 0 && <div className="mist-col" data-action-reasons>{blocked.map(action => <span key={action.label} className="mist-note">{uiText(action.label)}{interfaceLocale() === 'en-US' ? ': ' : '：'}{uiText(action.reason)}</span>)}</div>}
   </div>;
 }
 

@@ -426,10 +426,78 @@ describe('manualKnowledge software operation retrieval', () => {
     expect(xiaozhu[0]?.content).toContain('重试此问题');
   });
 
+  it('covers Wave 17–20 sync: number paste/wheel guard, GB18030/multi-sheet/summary-row Excel import, post-departure customs amend & rebate CSV, workbench unsaved guards & BigInt minor precision, and 8 multipage PDF print layouts', () => {
+    for (const q of [
+      'GB18030',
+      'GBK',
+      '多工作表',
+      'Sheet',
+      '合计行',
+      '小计行',
+      '数字粘贴',
+      '鼠标滚轮',
+      '离港改单',
+      '退税台账',
+      '退税底单',
+      '多页PDF',
+      '表头重复',
+      '页码',
+      '断词换行',
+      '跨币种核销',
+      '出口抬头',
+      '应付弹窗',
+    ]) {
+      expect(needsSoftwareGuide(q), `expected GUIDE_INTENT_RE match for ${q}`).toBe(true);
+    }
+
+    const numGuard = searchManualGuides('全站 145+ 处数字框粘贴货币符号千分位全角数字自动清洗和屏蔽鼠标滚轮误改怎么用？哪些长表单有未保存离开确认？', { currentView: 'home' });
+    expect(numGuard[0]?.id).toBe('builtin:daily-efficiency-and-guards');
+    expect(numGuard[0]?.content).toContain('145+ 处数字框');
+    expect(numGuard[0]?.content).toContain('千分位逗号');
+    expect(numGuard[0]?.content).toContain('屏蔽鼠标滚轮');
+    expect(numGuard[0]?.content).toContain('QC 检验台');
+    expect(numGuard[0]?.content).toContain('出口抬头');
+    expect(numGuard[0]?.content).toContain('应付票据');
+
+    const excelUp = searchManualGuides('Windows 中文 Excel 另存的 GB18030 GBK CSV 批量导入会乱码吗？多 Sheet 工作簿怎么切换工作表？末尾合计小计 Total 行会自动跳过吗？', { currentView: 'orders' });
+    expect(excelUp[0]?.id).toBe('builtin:excel-deterministic-batch-import');
+    expect(excelUp[0]?.content).toContain('GB18030/GBK CSV');
+    expect(excelUp[0]?.content).toContain('多 Sheet');
+    expect(excelUp[0]?.content).toContain('工作表');
+    expect(excelUp[0]?.content).toContain('合计/小计/Total');
+    expect(excelUp[0]?.content).toContain('有效品名行');
+
+    const customsUp = searchManualGuides('出运已离港后报关单还能登记改单和补充附件传退税底单吗？退税页签导出的退税台账 CSV 有哪些列？', { currentView: 'customs' });
+    expect(customsUp[0]?.id).toBe('builtin:customs-export-rebate');
+    expect(customsUp[0]?.content).toContain('登记改单');
+    expect(customsUp[0]?.content).toContain('补充附件');
+    expect(customsUp[0]?.content).toContain('仅禁止「登记退关」');
+    expect(customsUp[0]?.content).toContain('已取消');
+    expect(customsUp[0]?.content).toContain('退税台账.csv');
+
+    const qcGuard = searchManualGuides('QC 检验台填写 AQL 抽样和验布报告中途误点返回有未保存离开确认防丢吗？', { currentView: 'qc-workbench' });
+    expect(qcGuard[0]?.id).toBe('builtin:garment-production-qc');
+    expect(qcGuard[0]?.content).toContain('未保存离开确认框');
+
+    const payablesUp = searchManualGuides('登记应付票据和付款申请弹窗未保存防丢怎么用？采购链和跨币种核销如何做到整数分位精算无 1 分尾差？', { currentView: 'payment-vouchers' });
+    expect(payablesUp[0]?.id).toBe('builtin:batch-procurement-and-payables-ux');
+    expect(payablesUp[0]?.content).toContain('登记应付票据');
+    expect(payablesUp[0]?.content).toContain('整数分位精确计算');
+    expect(payablesUp[0]?.content).toContain('1 分尾差');
+
+    const pdfPrint = searchManualGuides('8 套外贸多页 PDF 打印单据（PI、商业发票、装箱单、采购合同、报价单、贷项通知单、客户对账单、开发与辅料任务单）支持多页表头重复、防跨页腰斩、超长英文品名断词换行和页脚第 X / Y 页码吗？', { currentView: 'document-center' });
+    expect(pdfPrint[0]?.id).toBe('builtin:pdf-multipage-print-layout');
+    expect(pdfPrint[0]?.content).toContain('8 套');
+    expect(pdfPrint[0]?.content).toContain('多页表头自动重复');
+    expect(pdfPrint[0]?.content).toContain('防跨页腰斩');
+    expect(pdfPrint[0]?.content).toContain('超长英文品名');
+    expect(pdfPrint[0]?.content).toContain('第 X / Y 页');
+  });
+
   it('guarantees zero internal permission codes and zero dead links across all builtin guides and synced wiki chapters', () => {
     const internalPermRe = /\b[a-z][a-z0-9_]*(?::[a-z0-9_]+)*:(?:read|write|admin|approve|reconcile|inspect|system)\b/i;
     const builtins = listBuiltinGuides();
-    expect(builtins.length).toBeGreaterThanOrEqual(20);
+    expect(builtins.length).toBeGreaterThanOrEqual(21);
 
     const repoRoot = path.resolve(__dirname, '../../..');
     const wikiPagesDir = path.join(repoRoot, 'wiki/pages');
@@ -454,9 +522,14 @@ describe('manualKnowledge software operation retrieval', () => {
       '00-阅读指引.md',
       '10-公司初始化组织与多小组权限.md',
       '20-我的工作审批与日程.md',
+      '30-客户关系智库与供应商管理.md',
+      '42-QC抽样来料检验与巡检.md',
+      '48-单据生成与发送.md',
       '49-邮件与业务往来.md',
+      '50-报价版本与订单变更.md',
       '60-装箱出运报关与信用证.md',
       '70-采购结算票据与付款.md',
+      '71-定价试算与市场参考.md',
       '72-财务核销结账与报表.md',
     ];
     for (const file of syncedChapters) {

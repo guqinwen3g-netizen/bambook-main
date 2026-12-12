@@ -2,7 +2,8 @@
  * 比例是合同商业条款（溢装上限 % / 短装下限 %，0–10），批准后修改走变更审批；未填按 0，显示"未约定，按足量"。
  * 结案数量 = 已离港数量；须无未离港的有效出运；在允许范围内业务员直接结案，超出范围生成审批（审批人=订单审批人配置，申请人不能自批）。
  * 财务应收不在此自动变更。 */
-import {MistCommandError,isActiveMistInvoice,lineAmount,mistMoneyMinor,type MistOrder,type MistOrderLine,type MistState} from './mistWorkspace';
+import { MistCommandError, isActiveMistInvoice, lineAmount, mistMoneyMinor } from './mistWorkspacePure';
+import type { MistOrder, MistOrderLine, MistState } from './mistWorkspace';
 import type {OrderLineBreakdown} from './mistOrderBreakdown';
 
 export type OrderTolerance={overPercent?:number|null;shortPercent?:number|null};

@@ -1,7 +1,8 @@
 import {type MarketProduct,type ProductSource} from './mistMarket';
 import {developmentDomain} from './mistDevelopmentDomain';
 import {developmentFactoryWorkBlocker} from './mistDevelopmentTaskLifecycle';
-import {MistCommandError,type MistContext,type MistState,type MistVersion,type MistDev} from './mistWorkspace';
+import { MistCommandError } from './mistWorkspacePure';
+import type { MistContext, MistState, MistVersion, MistDev } from './mistWorkspace';
 import type {TrimCatalogProfile,TrimQuoteTerms} from './mistTrimCatalog';
 
 export type MaterialProvider='company'|'factory';

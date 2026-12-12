@@ -250,7 +250,7 @@ export function ExporterProfilePanel() {
                 value:
                   session.user?.roleLabels?.map(r => r.name).join('、') || session.user?.roles.join('、') || '—',
               },
-              { label: '配置编辑', value: canWrite ? '具备编辑条件；保存时服务器复核' : '只读' },
+              { label: '配置编辑', value: uiText(canWrite ? '具备编辑条件；保存时服务器复核' : '只读') },
             ]}
           />
         </Card>

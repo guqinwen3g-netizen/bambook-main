@@ -4,10 +4,11 @@
  * 寄出用途为客户确认以外时须写明用途）→ 收费的申请在寄出后由业务员开具样品费发票，进入应收待财务确认。
  * 样品费发票没有订单，回链客户与申请单（invoice.sampleRequestId），核销走开发费同一条“无订单应收”通道。
  */
-import { MistCommandError, type MistContext, type MistInvoice, type MistState } from './mistWorkspace';
+import { MistCommandError } from './mistWorkspacePure';
+import type { MistContext, MistInvoice, MistState } from './mistWorkspace';
 import { isCalendarDay, nextYearCode } from './mistBusinessClock';
-import { applyFulfillmentCommand } from './mistFulfillment';
-import { platformBusinessDate } from './mistPlatform';
+import { applyFulfillmentSampleMove } from './mistFulfillment';
+import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 import { sampleUnitAllowsDecimal } from './mistDevelopmentDomain';
 
 export type MistSampleRequestFee = { amount: number; currency: string; invoiceId?: string; invoiceCode?: string };
@@ -76,7 +77,7 @@ export function applySampleRequestCommand(root: Root, command: SampleRequestComm
       if (sample.unit !== r.unit) fail(`所选样品按${sample.unit}计，申请按${r.unit}计，请选择同单位的样品`);
       const quantity = positive(p.quantity, '寄出数量');
       const before = root.fulfillment.sampleMovements.length;
-      applyFulfillmentCommand(root, { type: 'fulfillment.samples.move', payload: { id: sample.id, kind: 'send', sendPurpose: 'other', quantity, person: r.recipient, location: '', destination: r.address, carrier: text(p.carrier, '快递公司', false, 120), trackingNo: text(p.trackingNo, '运单号', false, 120), note: `索样 ${r.code} · ${r.customer}`, ...(typeof p.sourceLocation === 'string' && p.sourceLocation ? { sourceLocation: p.sourceLocation } : {}) } }, c);
+      applyFulfillmentSampleMove(root, { id: sample.id, kind: 'send', sendPurpose: 'other', quantity, person: r.recipient, location: '', destination: r.address, carrier: text(p.carrier, '快递公司', false, 120), trackingNo: text(p.trackingNo, '运单号', false, 120), note: `索样 ${r.code} · ${r.customer}`, ...(typeof p.sourceLocation === 'string' && p.sourceLocation ? { sourceLocation: p.sourceLocation } : {}) }, c);
       const movement = root.fulfillment.sampleMovements.slice(before).find(m => m.sampleId === sample.id && m.kind === 'send') || fail('寄出未登记');
       r.shipments.push({ sampleId: sample.id, sampleCode: sample.code, movementId: movement.id, quantity, unit: sample.unit, carrier: movement.carrier || '', trackingNo: movement.trackingNo || '', at: c.now, actor: c.actorName });
       if (p.complete === true || sampleRequestSent(r) >= r.quantity) r.state = 'sent';

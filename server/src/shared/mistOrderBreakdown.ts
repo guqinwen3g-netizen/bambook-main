@@ -1,6 +1,7 @@
 /** BB-ORD-3：订单条目规格明细。成衣按颜色 × 尺码填数量，面料填颜色/色号、门幅、克重、成分并按颜色分行填数量。
  * 条目数量 = 明细合计，由服务端计算并校验，不信前端合计。旧条目没有明细时按"未分色分码"兼容。 */
-import {MistCommandError,type MistOrder} from './mistWorkspace';
+import { MistCommandError } from './mistWorkspacePure';
+import type { MistOrder } from './mistWorkspace';
 
 export type GarmentBreakdown={kind:'garment';sizes:string[];rows:Array<{color:string;quantities:number[]}>};
 export type FabricBreakdown={kind:'fabric';composition:string;width:number|null;weight:number|null;rows:Array<{color:string;quantity:number}>};

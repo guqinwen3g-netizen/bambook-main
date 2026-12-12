@@ -15,7 +15,8 @@ import {recoveryOtherFulfilledMinor,type ClaimRecoverySettlement} from './mistCl
  * - 工厂追偿：协商中 → 已同意（金额与方式）→ 已落实（实际扣款 / 收款凭据）；放弃追偿须负责人（aftersales:approve）且不能自批。
  * - 客户处理完、工厂补偿落实或经批准放弃，案件才能关闭。
  */
-import { MistCommandError, mistMoneyMinor, type MistContext, type MistState } from './mistWorkspace';
+import { MistCommandError, mistMoneyMinor } from './mistWorkspacePure';
+import type { MistContext, MistState } from './mistWorkspace';
 import { recoveryDeductedMinor } from './mistPayables';
 
 export type ClaimGoodsLocation = 'factory' | 'transit' | 'customer' | 'sold' | 'unknown';

@@ -1,13 +1,16 @@
 import {shipmentReceivableDueCondition} from './mistTradeTerms';
 import {notifyMist} from './mistNotifications';
-import { marketLineAmount, marketSum } from './mistMarket';
+import { marketLineAmount, marketSum, platformCreditAppliedMinor } from './mistWorkspacePure';
+export { platformCreditAppliedMinor } from './mistWorkspacePure';
 import {createClaimReplacementOrder,assertClaimReplacementShipped,type ClaimReplacementOrderCommand} from './mistClaimReplacement';
 import {mistBusinessDate,isCalendarDay} from './mistBusinessClock';
 import type {ClaimRepairJob,ClaimRepairDispatch} from './mistClaimInventory';
 import {claimReviewDisplay} from './mistClaimReview';
 import {orderInvoiceCapProblem} from './mistOrderClosure';
 /** Business records for Mist platform modules. No legacy or fabricated identities. */
-import { MistCommandError,mistOrderOwnerIds, mistMoneyMinor, lineAmount, assertMistOrderApproved, isActiveMistInvoice, isRecognizedMistInvoice, mistInvoiceBankChargeMinor, mistInvoiceWriteoffMinor, assertAccountUsable, type MistContext, type MistState, type MistCommandResult } from './mistWorkspace';
+import { MistCommandError, mistOrderOwnerIds, mistMoneyMinor, lineAmount, isActiveMistInvoice, isRecognizedMistInvoice, mistInvoiceBankChargeMinor, mistInvoiceWriteoffMinor, assertAccountUsable } from './mistWorkspacePure';
+import { assertMistOrderApproved } from './mistOrderGovernance';
+import type { MistContext, MistState, MistCommandResult } from './mistWorkspace';
 import { reviewDecision, type MistReviewTask } from './mistReview';
 import { applyRiskCommand, getRiskReviews, riskCommandPermission, type RiskCommand, type RiskRecord } from './mistRisk';
 import { appendClaimCreditSourceVersion, assertCreditSourceVersions, canonicalCreditDocument, assertCreditIssuePayload,assertCreditDocumentIssue, type MistCreditPrintVersion, type MistCreditDocumentIssue } from './mistCreditDocuments';
@@ -131,7 +134,6 @@ export function calculatePlatformBom(lines:PlatformBomLine[],labor:number,overhe
 /** Track B established basis: net cost × (1 + markup + commission); four-decimal half-up steps. */
 export function calculatePlatformPricing(p:{purchaseCostCny:number;refundRate:number;exchangeRate:number;profitMargin:number;commissionRate:number;vatRate?:number}){const cost=dec(p.purchaseCostCny,'采购成本',true),refund=dec(p.refundRate,'退税率'),vat=dec(p.vatRate??13,'增值税率'),fx=dec(p.exchangeRate,'汇率',true),margin=dec(p.profitMargin,'利润加成率'),commission=dec(p.commissionRate,'佣金率');if(refund>BigInt("160000")||vat>BigInt("160000")||commission>BigInt("1000000"))fail('退税率与增值税率须在0–16%，佣金率须在0–100%');const vatBase=BigInt("1000000")+vat,net=rounded(cost*(vatBase-refund)*BigInt("10000"),vatBase*fx),profit=rounded(net*margin,BigInt("1000000")),fee=rounded(net*commission,BigInt("1000000"));return{netUsdCost:amount4(net),profitAmount:amount4(profit),commissionAmount:amount4(fee),finalUnitPrice:amount4(net+profit+fee)};}
 export function platformCommandPermission(command:PlatformCommand):string|null{if(command.type.startsWith('platform.invoice.'))return'invoices:write';if(command.type.startsWith('platform.bom.'))return command.type==='platform.bom.transition'?'bom:admin':'bom:write';if(command.type==='platform.pricingParams.set')return'pricing:admin';if(command.type==='platform.fabricCost.snapshot.save')return'pricing:write';if(command.type.startsWith('platform.fabricCost.'))return'pricing:admin';if(command.type.startsWith('platform.pricing.'))return'pricing:write';if(command.type.startsWith('platform.risk.'))return riskCommandPermission(command as RiskCommand);if(command.type.startsWith('platform.employee.'))return'hr:write';if((CLAIM_COORDINATION_COMMANDS as readonly string[]).includes(command.type))return claimCoordinationPermission(command.type as ClaimCoordinationCommand['type']);if(command.type==='platform.claim.decide')return'aftersales:approve';if(command.type.startsWith('platform.claim.')||command.type==='platform.credit.issue')return'aftersales:write';if(command.type.startsWith('platform.credit.'))return'invoices:reconcile';if(command.type==='platform.assistant.saveDraft')return'ai:chat';return fail('未知平台操作');}
-export function platformCreditAppliedMinor(root:Root,invoiceId:string,asOfDay?:string){return root.platform?.creditApplications.filter(a=>a.invoiceId===invoiceId&&(!asOfDay||platformBusinessDate(a.at)<=asOfDay)).reduce((s,a)=>s+mistMoneyMinor(a.amount),0)??0;}
 export function platformCreditEffectiveAmount(note:PlatformCredit){
  if(note.schemaVersion===1){if(note.currentAmount===undefined)fail('共案贷项缺少当前金额，请核对正式来源');const versions=note.sourceVersions??[];assertCreditSourceVersions(versions);const first=versions[0],latest=versions[versions.length-1];if(note.currentVersionId!==latest.id||note.sourceInvoiceId!==latest.invoiceId||note.customerId!==latest.customerId||note.currency!==latest.currency||mistMoneyMinor(note.currentAmount)!==mistMoneyMinor(latest.amount)||mistMoneyMinor(note.amount)!==mistMoneyMinor(first.amount)||mistMoneyMinor(note.originalAmount??note.amount)!==mistMoneyMinor(first.amount))fail('共案贷项账户金额与冻结版本链不一致');return money(note.currentAmount);}return money(note.amount);
 }

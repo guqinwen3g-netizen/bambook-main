@@ -5,7 +5,8 @@
  * 合并：同一客户、同一类型、同一币种的两张订单，把来源订单的条目并入目标订单，来源订单作废并注明去向。
  * 已批准的订单拆分或合并后回到草稿，按新内容重新提交主单审批。审批中、已作废、已取消、补发、内部用途订单不办理。
  */
-import { MistCommandError, MIST_ORDER_CHECKLIST, type MistContext, type MistOrder, type MistOrderLine, type MistState } from './mistWorkspace';
+import { MistCommandError, MIST_ORDER_CHECKLIST } from './mistWorkspacePure';
+import type { MistContext, MistOrder, MistOrderLine, MistState } from './mistWorkspace';
 import { isCalendarDay, nextYearCode } from './mistBusinessClock';
 import type { OrderGovernanceFields } from './mistOrderGovernance';
 import type { MistOrderFlow } from './mistOrderFlow';

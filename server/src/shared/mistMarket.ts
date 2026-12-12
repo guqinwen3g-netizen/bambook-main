@@ -17,7 +17,9 @@ import {quoteLineConversionStatus,quotationConversionStarted,quotationPendingLin
 import {normalizeQuoteSpecs,quoteMoqStatus,quoteSpecSummary,type QuoteLineSpecs} from './mistQuotationSpecs';
 import {buildQuotationDocumentSnapshot,quotationDocumentBlocker,quotationFormalDocumentBlocker,quoteDocumentFingerprint,quoteDocumentVersionLabel,type QuoteDocumentArtifact,type QuoteDocumentRecord,type QuoteDocumentSnapshot} from './mistQuotationDocument';
 /** Market-side business records owned by the current Mist workspace. No fixture records are created. */
-import { MistCommandError, type MistState, type MistContext, type MistCommandResult, type MistCustomer, mistMoneyMinor, MIST_ORDER_CHECKLIST, mistPlaceholderImage, type MistImage } from './mistWorkspace';
+import { marketLineAmount, marketSum, MistCommandError, mistMoneyMinor, MIST_ORDER_CHECKLIST, mistPlaceholderImage } from './mistWorkspacePure';
+export { marketLineAmount, marketSum } from './mistWorkspacePure';
+import type { MistState, MistContext, MistCommandResult, MistCustomer, MistImage } from './mistWorkspace';
 import { reviewDecision, type MistReviewTask } from './mistReview';
 import { pricingParamsText } from './mistPricingParams';
 import { supplierBusinessDay, supplierUnavailableReason, productionSupplierUnavailableReason, isServiceSupplier } from './mistSupplierStatus';
@@ -255,8 +257,6 @@ const currency=(v:unknown)=>{const s=str(v,'币种').toUpperCase();return /^[A-Z
 const decimal=(v:unknown,label:string,precision=2,positive=false)=>{if(typeof v!=='string'||!new RegExp('^\\d{1,10}(\\.\\d{1,'+precision+'})?$').test(v))return fail(label+'须为最多'+precision+'位小数的非负数字');const [a,b='']=v.split('.');const minor=BigInt(a)*BigInt(10)**BigInt(precision)+BigInt(b.padEnd(precision,'0'));if(positive&&minor<=BigInt(0))return fail(label+'必须大于0');return {minor,text:a.replace(/^0+(?=\d)/,'')+(b?'.'+b:'')};};
 const display=(n:bigint,precision=2)=>`${n/BigInt(10)**BigInt(precision)}.${String(n%BigInt(10)**BigInt(precision)).padStart(precision,'0')}`;
 export function marketBusinessDate(instant:string|Date){const parts=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date(instant));const get=(key:string)=>parts.find(p=>p.type===key)!.value;return get('year')+'-'+get('month')+'-'+get('day');}
-export function marketLineAmount(qty:string,price:string):string {return display((decimal(qty,'数量',4,true).minor*decimal(price,'单价').minor+BigInt(5000))/BigInt(10000));}
-export function marketSum(amounts:string[]):string {return display(amounts.reduce((sum,a)=>sum+decimal(a,'金额').minor,BigInt(0)));}
 const count=(value:unknown,label:string)=>typeof value==='number'&&Number.isFinite(value)&&value>=0&&value<=1e9?value:fail(label+'须为非负数');
 function attachmentIds(root:MistState,value:unknown){const ids=arr(value||[],'附件');ids.forEach(id=>find(root.files,id,'附件'));return ids;}
 function base(root:MistState,context:MistContext,input:{fileIds?:string[];note?:string},old?:RecordBase):RecordBase{return {id:old?.id||context.id(),createdAt:old?.createdAt||context.now,updatedAt:context.now,fileIds:attachmentIds(root,input.fileIds),note:str(input.note||'','备注',false)};}

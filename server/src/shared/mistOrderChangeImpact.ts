@@ -3,7 +3,8 @@
  * 现有完工/出运事实只记录到"条目 / 尺码"，没有按颜色记录，所以颜色维度无法单独设下限（如实说明，不臆造）。
  * 低于生产分配总量只提示"需同步调整生产分配"，不阻止；不自动改采购或生产数据。 */
 import{stableJson}from'./stableJson';
-import {MistCommandError,MIST_LOGISTICS_DUTY,mistOrderOwnerIds,type MistContext,type MistOrder,type MistState,type MistTask} from './mistWorkspace';
+import { MistCommandError, MIST_LOGISTICS_DUTY, mistOrderOwnerIds } from './mistWorkspacePure';
+import type { MistContext, MistOrder, MistState, MistTask } from './mistWorkspace';
 import {breakdownSizeTotals,type OrderLineBreakdown} from './mistOrderBreakdown';
 
 type ChangeLine={id:string;name:string;style:string;qty:number;unit:string;breakdown?:OrderLineBreakdown};

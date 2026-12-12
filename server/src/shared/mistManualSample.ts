@@ -1,4 +1,5 @@
-import {MistCommandError,type MistContext,type MistState} from './mistWorkspace';
+import { MistCommandError } from './mistWorkspacePure';
+import type { MistContext, MistState } from './mistWorkspace';
 import type {FulfillmentSample} from './mistFulfillment';
 
 /** A free-text origin is retained on the physical record. These links are explicit selections. */

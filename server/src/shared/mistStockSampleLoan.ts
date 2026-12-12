@@ -1,4 +1,4 @@
-import {MistCommandError} from './mistWorkspace';
+import { MistCommandError } from './mistWorkspacePure';
 import type {FulfillmentStock,StockReservation} from './mistFulfillment';
 
 /** A server-created custody obligation; never an ordinary caller-supplied reservation purpose. */

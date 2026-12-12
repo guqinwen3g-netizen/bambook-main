@@ -8,7 +8,8 @@
  *   印章图片文件不能被其他业务记录引用（仓储层拒绝），保存印章时也不能借用已被其他记录引用的文件。
  * - 渲染与写文件在仓储层（server/src/mist/repository.ts）完成：印章图片以 data URI 进入渲染输入，图片字节不写入状态。
  */
-import { MistCommandError, type MistContext, type MistState } from './mistWorkspace';
+import { MistCommandError } from './mistWorkspacePure';
+import type { MistContext, MistState } from './mistWorkspace';
 import type { GeneratedDocArtifact, GeneratedDocRecord, GeneratedDocSnapshot } from './mistGeneratedDocument';
 import type { FulfillmentDocument } from './mistFulfillment';
 import { generatedDocFingerprint } from './mistGeneratedDocument';

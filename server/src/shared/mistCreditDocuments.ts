@@ -1,5 +1,6 @@
 /** Frozen credit-note sources and issued document facts; browser-safe and DB-free. */
-import {MistCommandError,mistMoneyMinor,isActiveMistInvoice,type MistCompanyProfile,type MistContext,type MistState,type MistFile} from './mistWorkspace';
+import { MistCommandError, mistMoneyMinor, isActiveMistInvoice } from './mistWorkspacePure';
+import type { MistCompanyProfile, MistContext, MistState, MistFile } from './mistWorkspace';
 import { isCalendarDay } from './mistBusinessClock';
 
 export type MistBusinessNumberNeed={kind:'newCase'|'newCommonCN'|'newGoods'|'refundPV';prefix:'CLM'|'RT'|'PV'};

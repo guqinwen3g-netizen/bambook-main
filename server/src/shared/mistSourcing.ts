@@ -11,7 +11,9 @@ import {assertGarmentProcurement,type MistMaterialKind} from './mistInternalFabr
  * 原合同按“未执行即取消”办理（有票据、结算或在途付款申请须先处理；已付预付由原供应商退回），其生产分支随之关闭；
  * 同时按新供应商的单价、币种、交期生成采购草稿，重新走审批、线下发出与供应商确认。两张单互相留痕。
  */
-import { MistCommandError, assertMistOrderOpen, type MistContext, type MistState } from './mistWorkspace';
+import { MistCommandError } from './mistWorkspacePure';
+import { assertMistOrderOpen } from './mistOrderGovernance';
+import type { MistContext, MistState } from './mistWorkspace';
 import { applyFulfillmentCommand, type FulfillmentPurchase } from './mistFulfillment';
 import { applyPayablesCommand, purchasePrepaymentAvailableMinor } from './mistPayables';
 import { supplierBusinessDay, productionSupplierUnavailableReason } from './mistSupplierStatus';

@@ -1,9 +1,10 @@
-import {MistCommandError,type MistCommandResult,type MistContext,type MistDev,type MistState} from './mistWorkspace';
-import {applyFulfillmentCommand,sampleLoanRemaining,type FulfillmentSample,type FulfillmentSampleSource,type FulfillmentSizeQuantity,type IncomingDelivery,type SampleMovement} from './mistFulfillment';
+import { MistCommandError } from './mistWorkspacePure';
+import type { MistCommandResult, MistContext, MistDev, MistState } from './mistWorkspace';
+import {applyFulfillmentSampleMove,sampleLoanRemaining,type FulfillmentSample,type FulfillmentSampleSource,type FulfillmentSizeQuantity,type IncomingDelivery,type SampleMovement} from './mistFulfillment';
 import {developmentFactoryWorkBlocker} from './mistDevelopmentTaskLifecycle';
 import {creditDocumentFingerprint} from './mistCreditDocuments';
 import {productionSupplierUnavailableReason} from './mistSupplierStatus';
-import {platformBusinessDate} from './mistPlatform';
+import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 import {isCalendarDay} from './mistBusinessClock';
 import {notifyMist,notificationOwners} from './mistNotifications';
 import {normalizeDevelopmentDelivery,normalizeDevelopmentPostage,type IncomingPostage} from './mistDevelopmentIncoming';
@@ -61,7 +62,7 @@ export function applyDevelopmentReferenceCommand(state:MistState,command:Develop
    exact(item,['referenceId','quantity','sourceLocation']);const ref=refOf(dev!,item.referenceId);if(ref.withdrawn)fail('参考关系已撤回');const sample=sampleOf(state,ref.sampleId),snapshot=ref.snapshots.at(-1)!;
    if(snapshot.sourceHash!==developmentReferenceSourceHash(sample))fail('参考实物资料已变化，请重新核对引用','REVISION_CONFLICT',409);
    // The original source and its shipping/incoming custody blockers remain authoritative.
-   const result=applyFulfillmentCommand(state,{type:'fulfillment.samples.move',payload:{id:sample.id,kind:'lend',quantity:qty(item.quantity),person:delivery.recipient,location:delivery.address,sourceLocation:item.sourceLocation,...(p.expectedReturn?{expectedReturn:p.expectedReturn}:{}),note:text(p.note||'','寄送说明',false)}},ctx,{externalBorrower:true,loanStartedOn:occurredAt});
+   const result=applyFulfillmentSampleMove(state,{id:sample.id,kind:'lend',quantity:qty(item.quantity),person:delivery.recipient,location:delivery.address,sourceLocation:item.sourceLocation,...(p.expectedReturn?{expectedReturn:p.expectedReturn}:{}),note:text(p.note||'','寄送说明',false)},ctx,{externalBorrower:true,loanStartedOn:occurredAt});
    const move=state.fulfillment.sampleMovements.find(m=>m.id===result.id)!;move.carrier=delivery.carrier;move.trackingNo=delivery.trackingNo;move.destination=delivery.address;move.referenceTransfer={devId:dev!.id,taskVersionId:version!.id,referenceId:ref.id,snapshotId:snapshot.id,dispatchId,supplierId:supplier!.id,supplierName:supplier!.name,direction:'out',occurredAt,delivery};movementIds.push(move.id);
   }
   const first=state.fulfillment.sampleMovements.find(m=>m.id===movementIds[0])!;first.referenceTransfer!.postage=postage;
@@ -74,7 +75,7 @@ export function applyDevelopmentReferenceCommand(state:MistState,command:Develop
   if(!loan||!out||out.direction!=='out'||out.devId!==dev!.id||out.dispatchId!==pReturn.dispatchId)fail('归还须引用本案同票准确原借出');if(occurredAt<out!.occurredAt)fail('归还日不得早于实际借出日');
   const ref=refOf(dev!,out!.referenceId);if(ref.sampleId!==loan!.sampleId)fail('原借出实物与参考关系不一致');sampleOf(state,loan!.sampleId);
   // Returns depend on the original loan and remaining quantity, not an obsolete comparison snapshot.
-  const result=applyFulfillmentCommand(state,{type:'fulfillment.samples.move',payload:{id:loan!.sampleId,kind:'return',loanId:loan!.id,quantity:qty(item.quantity),person:ctx.actorName,location:text(item.location,'归还位置',false,200),note:text(pReturn.note||'','归还说明',false)}},ctx);
+  const result=applyFulfillmentSampleMove(state,{id:loan!.sampleId,kind:'return',loanId:loan!.id,quantity:qty(item.quantity),person:ctx.actorName,location:text(item.location,'归还位置',false,200),note:text(pReturn.note||'','归还说明',false)},ctx);
   const move=state.fulfillment.sampleMovements.find(m=>m.id===result.id)!;move.carrier=delivery.carrier;move.trackingNo=delivery.trackingNo;move.destination=delivery.address;move.referenceTransfer={...out!,direction:'return',occurredAt,delivery,returnBatchId};delete move.referenceTransfer.postage;delete move.referenceTransfer.expenseId;movementIds.push(move.id);
  }
  dev!.updatedAt=ctx.now;event(state,ctx,dev!,'参考实物归还');return{devId:dev!.id,id:returnBatchId,returnBatchId,movementIds};

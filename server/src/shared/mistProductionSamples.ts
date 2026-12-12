@@ -1,5 +1,5 @@
 import {garmentMaterialFingerprint} from './mistInternalFabric';
-import {MistCommandError} from './mistWorkspace';
+import { MistCommandError } from './mistWorkspacePure';
 /** Exact physical sample evidence for a production branch. */
 import type { MistProduction, MistState } from './mistWorkspace';
 import type { FulfillmentSampleRole } from './mistFulfillment';

@@ -1,4 +1,4 @@
-import {MistCommandError} from './mistWorkspace';
+import { MistCommandError } from './mistWorkspacePure';
 import type {FulfillmentSizeQuantity} from './mistFulfillment';
 /** The shipment sample is one factory/batch submission with explicitly counted physical garments. */
 export function parseShippingSampleSizes(value:string):FulfillmentSizeQuantity[]{

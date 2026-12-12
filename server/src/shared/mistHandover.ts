@@ -6,7 +6,8 @@
  * - 交接记录（原负责人、新负责人、原因、清单）留在客户档案，关系智库与客户页均可追溯。
  * 报价没有单独的负责人字段，跟随客户负责人；未勾选的订单保留原负责人。
  */
-import { MistCommandError, type MistContext, type MistCustomer, type MistState } from './mistWorkspace';
+import { MistCommandError } from './mistWorkspacePure';
+import type { MistContext, MistCustomer, MistState } from './mistWorkspace';
 import { MIST_BUSINESS_GROUPS, MIST_BUSINESS_GROUP_LABEL, accountOwnedObjects, resolveMember, type MistOwnedObject } from './mistAccounts';
 import { reassignInternalDeliveryReceiver } from './mistInternalDelivery';
 import { mistBusinessDate } from './mistBusinessClock';

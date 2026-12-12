@@ -1,4 +1,5 @@
-import {MistCommandError,mistMoneyMinor,type MistState} from './mistWorkspace';
+import { MistCommandError, mistMoneyMinor } from './mistWorkspacePure';
+import type { MistState } from './mistWorkspace';
 import {platformCreditEffectiveAmount} from './mistPlatform';
 
 export type ClaimCostLine={kind:'credit'|'recovery';key:string;label:string;currency:string;amount:number};

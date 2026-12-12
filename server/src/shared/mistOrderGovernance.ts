@@ -5,7 +5,8 @@ import {normalizeGarmentFulfillment,normalizeInternalSupply,assertInternalFabric
 /** Formal order approval and proposed commercial changes, independent of the Mist view layer. */
 import{stableJson}from'./stableJson';
 import{parseOrderMainApprovalSource,type OrderMainApprovalSource}from'./mistOrderApprovalSource';
-import {MistCommandError,mistOrderOwnerIds,lineAmount,mistMoneyMinor,isActiveMistInvoice,orderDueSummary,type MistContext,type MistState,type MistOrder,type MistOrderLine,type MistCommandResult} from './mistWorkspace';
+import {MistCommandError,mistOrderOwnerIds,lineAmount,mistMoneyMinor,isActiveMistInvoice,orderDueSummary} from './mistWorkspacePure';
+import type {MistContext,MistState,MistOrder,MistOrderLine,MistCommandResult} from './mistWorkspace';
 import {reviewDecision,type MistReviewTask} from './mistReview';
 import {ownerChangeText,resolveMember} from './mistAccounts';
 import {assertOrderLineSource,normalizeOrderLineSource} from './mistOrderSource';
@@ -343,6 +344,14 @@ export const ORDER_TERMINAL_STATES=['已作废','已取消'];
 export function assertOrderWritable(order:MistOrder){const g=(order as GovernedOrder).governance;if(g?.status==='void')fail('订单已作废，只读','PRECONDITION');if(g?.status==='cancelled')fail('订单已取消，只读','PRECONDITION');if(g?.cancellation?.status==='pending')fail('订单取消审批中，内容已锁定','PRECONDITION');}
 /** 履约侧（采购 / 生产 / 出运）入口：已取消或作废订单不能再进入；取消审批中暂停。 */
 export function assertOrderNotTerminated(order:GovernedOrder){const g=order.governance;if(g?.status==='cancelled')fail(`订单 ${order.code} 已取消，不能再进行采购、生产或出运`,'PRECONDITION');if(g?.status==='void')fail(`订单 ${order.code} 已作废，不能进入采购或履约`,'PRECONDITION');if(g?.cancellation?.status==='pending')fail(`订单 ${order.code} 取消审批中，暂停新的采购、生产或出运`,'PRECONDITION');}
+/** Existing unverified records remain readable, but cannot authorize new fulfillment. */
+export function assertMistOrderApproved(state:MistState,orderId:string):MistOrder {
+  return assertOrderApproved(state,orderId);
+}
+/** BB-ORD-7：已取消 / 作废 / 取消审批中订单不能新建采购或生产安排（草稿也不行）。 */
+export function assertMistOrderOpen(state:MistState,orderId:string):void {
+  const order=state.orders.find(o=>o.id===orderId);if(order)assertOrderNotTerminated(order as never);
+}
 export function isOrderTerminated(order:MistOrder){const st=(order as GovernedOrder).governance?.status;return st==='void'||st==='cancelled';}
 /** 不能整单取消的事实：已有离港出运、已开票（未作废）、已放行报关、未注销信用证、未释放预收定金或未解除的内部面料分配。 */
 export function orderCancelBlockers(root:MistState,order:Pick<MistOrder,'id'>){

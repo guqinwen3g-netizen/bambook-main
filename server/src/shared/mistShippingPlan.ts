@@ -1,14 +1,9 @@
 import { isCalendarDay, nextMonthCode } from './mistBusinessClock';
 import { shipmentTradeScopeConflict } from './mistDomesticTrade';
 import { assertOrderLineOpen, lineShipLimit } from './mistOrderClosure';
-import {
-  MistCommandError,
-  assertMistOrderApproved,
-  assertMistOrderOpen,
-  type MistContext,
-  type MistCommandResult,
-  type MistState,
-} from './mistWorkspace';
+import { MistCommandError } from './mistWorkspacePure';
+import { assertMistOrderApproved, assertMistOrderOpen } from './mistOrderGovernance';
+import type { MistContext, MistCommandResult, MistState } from './mistWorkspace';
 
 export type ShippingPlanLine = {
   orderId: string;

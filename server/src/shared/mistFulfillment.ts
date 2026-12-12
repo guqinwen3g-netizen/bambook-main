@@ -19,7 +19,8 @@ import { applyQcDispositionCommand, qcConcessionReleases, type QcDisposition, ty
 import { applyProductionIntake, productionIntake, type ProductionIntakeCommand, type ProductionIntakeRound, type ProductionObservation } from './mistProductionIntake';
 import {garmentMaterialFingerprint,assertGarmentMaterial,assertGarmentProcurement,garmentFinishedPurchaseProblem,garmentDeliveryQuantityProblem,normalizeInternalSupply,materialDeliveryRequired,isFabricStageMaterial,isFabricIntermediateProcessing,isFabricStageSource,prepareMaterialDelivery,confirmMaterialDelivery,assertMaterialSender,assertMaterialReturnReversal,materialIssueReturnTotals,type MaterialDeliveryLink,type MistMaterialKind,type InternalFabricContext} from './mistInternalFabric';
 import {sampleSendPurpose,sampleSendBlocker,SAMPLE_SEND_PURPOSES,type SampleSendPurpose} from './mistSampleSending';
-import {assertOrderFundingAfterInvoiceRemoval,assertOrderShipmentPaymentCovered} from './mistOrderFunding';
+import {assertOrderDepositCovered,assertOrderFundingAfterInvoiceRemoval,assertOrderShipmentPaymentCovered} from './mistOrderFunding';
+import {assertMistOrderApproved,assertMistOrderOpen} from './mistOrderGovernance';
 import { preparePurchaseDocumentSnapshot, purchaseDocumentFingerprint, type PurchaseDocumentArtifact, type PurchaseDocumentRecord } from './mistPurchaseDocument';
 /** Actual fulfillment records in the persisted Mist workspace. No fixture import. */
 import { DEVELOPMENT_BILLING_LOCK } from './mistDevelopmentBilling';
@@ -27,8 +28,12 @@ import { normalizeShippingSampleSizes } from './mistShippingSample';
 import { productionQuantityBasis } from './mistProductionQuantity';
 import { productionSampleRequirements, type ProductionSampleEvidence } from './mistProductionSamples';
 import {developmentDomain,sampleUnitAllowsDecimal} from './mistDevelopmentDomain';
-import { MistCommandError, lineAmount, lineAmountMinor, mistMoneyMinor, mistOrderOwnerIds, assertMistOrderApproved, assertMistOrderDeposit, assertMistOrderOpen, isActiveMistInvoice, isRecognizedMistInvoice } from './mistWorkspace';
-import { platformBusinessDate } from './mistPlatform';
+import { MistCommandError, lineAmount, lineAmountMinor, mistMoneyMinor, mistOrderOwnerIds, isActiveMistInvoice, isRecognizedMistInvoice } from './mistWorkspacePure';
+const assertMistOrderDeposit = (state: MistState, orderId: string): void => {
+  assertMistOrderApproved(state, orderId);
+  assertOrderDepositCovered(state, orderId);
+};
+import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 import { resolveMember } from './mistAccounts';
 import type { MistState, MistContext, MistCommandResult, MistQc, MistTarget, MistProduction } from './mistWorkspace';
 import { reviewDecision, type MistReviewTask } from './mistReview';
@@ -1895,6 +1900,77 @@ export function recordDevelopmentQcOnTasks(root: MistState, devId: string, versi
         t.state = qc.result === 'reject' ? 'blocked' : 'reported';
     }
 }
+export function applyFulfillmentSampleMove(
+    root: MistState,
+    p: Extract<FulfillmentCommand, { type: 'fulfillment.samples.move' }>['payload'],
+    ctx: MistContext,
+    options?: { externalBorrower?: boolean; loanStartedOn?: string; developmentIncomingCustody?: boolean },
+): MistCommandResult {
+    const f = root.fulfillment || (root.fulfillment = createFulfillmentState(ctx, root));
+    f.shippingTerms ||= [];
+    f.shippingPlans ||= [];
+    f.productionFacts ||= [];
+    const s = get(f.samples, p.id, '样品');
+    if (['sampleLoan', 'commercialLoan', 'commercialReturn', 'commercialHolds', 'reservationIds'].some(key => Object.prototype.hasOwnProperty.call(p, key))) fail('商业借样占用由系统按原实物建立');
+    if (p.kind !== 'lend' && (p as any).commercialSources !== undefined) fail('归还或移位不得改选原商业借出来源');
+    const custodyBlocker = shippingSampleMovementBlocker(root as MistState, s, p.kind); if (custodyBlocker) fail(custodyBlocker, 'PRECONDITION');
+    if (p.kind === 'scrap' && f.qcTasks.some(t => t.sampleId === s.id && ['pending', 'working'].includes(t.state)))
+        fail('该样品尚有未完成的 QC 任务，请先取消 QC 任务后再报废', 'PRECONDITION');
+    // Only the dedicated case command can establish exact factory custody and parcel cost.
+    if (s.source.kind === 'developmentIncoming' && !['move', 'scrap'].includes(p.kind) && !options?.developmentIncomingCustody) fail('开发来样请从开发案办理寄厂与原样退回', 'PRECONDITION');
+    let quantity = p.kind === 'move' ? 0 : qty(p.quantity);
+    if (s.sizeQuantities && p.kind !== 'move' && quantity !== s.quantity) fail('按尺码登记的成组样品须整组流转');
+    if (!sampleUnitAllowsDecimal(s.unit) && !Number.isInteger(quantity)) fail(`按${s.unit}计的样品须按整数流转`);
+    let loan: SampleMovement | undefined;
+    if (!['lend', 'return', 'send', 'move', 'scrap', 'returnFactory'].includes(p.kind))
+        fail('样品流转类型无效');
+    if (p.kind === 'return') {
+        loan = get(f.sampleMovements, p.loanId as string, '原借出');
+        if (loan.sampleId !== s.id || loan.kind !== 'lend')
+            fail('归还须引用本件原借出');
+        const returned = sum(f.sampleMovements.filter(m => m.kind === 'return' && m.loanId === loan!.id).map(m => m.quantity));
+        if (quantity > sum([loan.quantity, -returned]))
+            fail('归还量超过未还量');
+    }
+    else if (quantity > s.available) fail('可用样品不足');
+    if (options?.externalBorrower && p.borrowerId) fail('外部收件不绑定公司借用账号');
+    const borrower = p.kind === 'lend' && p.borrowerId ? resolveMember(ctx, p.borrowerId, '借用人') : undefined;
+    const person = borrower?.name || text(p.person, p.kind === 'returnFactory' ? '退回工厂' : '借用人/收件人', p.kind === 'lend' || p.kind === 'send' || p.kind === 'returnFactory'), location = text(p.location, '位置', false), note = text(p.note, p.kind === 'scrap' || p.kind === 'returnFactory' ? '原因' : '备注', p.kind === 'scrap' || p.kind === 'returnFactory'), expectedReturn = p.expectedReturn ? day(p.expectedReturn, '预计归还日') : undefined;
+    if (expectedReturn && expectedReturn < (options?.loanStartedOn || platformBusinessDate(ctx.now)))
+        fail('预计归还日不能早于借出日');
+    const sendPurpose = p.kind === 'send' ? sampleSendPurpose(p.sendPurpose, s) : undefined;
+    if (sendPurpose) { const blocker = sampleSendBlocker(root, s, sendPurpose, note, p.sendPurpose !== undefined); if (blocker) fail(blocker, 'PRECONDITION'); }
+    const id = ctx.id();
+    const commercialLoan = p.kind === 'lend' ? openCommercialSampleLoan(root as MistState, s, id, quantity, p.commercialSources, sourcePosition(s, p.sourceLocation).location, ctx) : undefined;
+    if (p.kind === 'return' && loan) returnCommercialSampleLoan(root as MistState, s, loan, quantity, location, id, ctx);
+    let sourceLocation: string | undefined;
+    if (p.kind === 'return') addAtPosition(s, quantity, location);
+    else {
+        const position = sourcePosition(s, p.sourceLocation);
+        if (p.kind === 'move') quantity = position.available;
+        sourceLocation = removeAtPosition(s, quantity, position.location);
+        if (p.kind === 'move') addAtPosition(s, quantity, location);
+    }
+    const shipping = p.kind === 'send' ? { ...(p.trackingNo?.trim() ? { trackingNo: text(p.trackingNo, '运单号', false) } : {}), ...(p.carrier?.trim() ? { carrier: text(p.carrier, '快递公司', false) } : {}), ...(p.destination?.trim() ? { destination: text(p.destination, '寄送去向', false) } : {}) } : {};
+    let fee: SampleMovement['fee'];
+    if (p.kind === 'send' && p.fee && p.fee.amount !== undefined && p.fee.amount !== null && p.fee.amount !== 0) {
+        const amount = positiveMoney(p.fee.amount, '寄样费'), currency = text(p.fee.currency, '寄样费币种').toUpperCase();
+        if (!/^[A-Z]{3}$/.test(currency)) fail('寄样费币种须为三位英文字母');
+        fee = { amount, currency };
+    }
+    const borrowers = options?.externalBorrower ? [] : borrower ? [borrower] : (ctx.members || (ctx.actorId ? [{ id: ctx.actorId, name: ctx.actorName, active: true }] : [])).filter(member => member.active && member.name === person);
+    f.sampleMovements.push({ id, sampleId: s.id, kind: p.kind, quantity, person, location, note, at: ctx.now, actor: ctx.actorName, ...shipping, ...(p.kind === 'lend' ? { borrowerId: borrowers.length === 1 ? borrowers[0].id : '' } : {}), ...(fee ? { fee } : {}), ...(sourceLocation === undefined ? {} : { sourceLocation }), ...(loan ? { loanId: loan.id } : {}), ...(expectedReturn ? { expectedReturn } : {}), ...(sendPurpose ? { sendPurpose } : {}), ...(commercialLoan ? { commercialLoan } : {}) });
+    // ord17：订单样品的寄样费记入该订单费用台账，客户样品等无订单来源的只记在流水上。
+    if (fee && s.source.kind === 'orderLine') {
+        const order = get(root.orders, s.source.orderId, '订单'), costs = ((root as MistState & { orderCosts?: { expenses: unknown[] } }).orderCosts ||= { expenses: [] }) as { expenses: Array<Record<string, unknown>> };
+        const expenseId = ctx.id(), n = costs.expenses.filter(e => String(e.code || '').startsWith('EX-' + ctx.now.slice(0, 4))).length + 1;
+        costs.expenses.push({ id: expenseId, code: `EX-${ctx.now.slice(0, 4)}-${String(n).padStart(4, '0')}`, category: 'courier', vendor: shipping.carrier || '', ref: shipping.trackingNo || '', date: platformBusinessDate(ctx.now), currency: fee.currency, amount: fee.amount, note: `寄样 ${s.code}`, scope: 'orders', basis: 'manual', shares: [{ orderId: order.id, orderCode: order.code, basisValue: fee.amount, amount: fee.amount }], createdAt: ctx.now, createdBy: ctx.actorName, createdById: ctx.actorId || '' });
+        f.sampleMovements.at(-1)!.fee = { ...fee, expenseId };
+    }
+    audit(root, ctx, 'sample', s.id, `样品${({ lend: '借出', return: '归还', send: '寄出', move: '移位', scrap: '报废', returnFactory: '退还工厂' } as Record<string, string>)[p.kind]}${sendPurpose ? ' · ' + SAMPLE_SEND_PURPOSES[sendPurpose] : ''}`);
+    return { id };
+}
+
 export function applyFulfillmentCommand(root: MistState, command: FulfillmentCommand, ctx: MistContext, options?:{externalBorrower?:boolean;loanStartedOn?:string;developmentIncomingCustody?:boolean}): MistCommandResult {
     const f = root.fulfillment || (root.fulfillment = createFulfillmentState(ctx, root));
     f.shippingTerms ||= [];
@@ -2019,65 +2095,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             return { id: s.id, deleted: true };
         }
         case 'fulfillment.samples.move': {
-            const s = get(f.samples, p.id, '样品');
-            if(['sampleLoan','commercialLoan','commercialReturn','commercialHolds','reservationIds'].some(key=>Object.prototype.hasOwnProperty.call(p,key)))fail('商业借样占用由系统按原实物建立');
-            if(p.kind!=='lend'&&p.commercialSources!==undefined)fail('归还或移位不得改选原商业借出来源');
-            const custodyBlocker=shippingSampleMovementBlocker(root as MistState,s,p.kind);if(custodyBlocker)fail(custodyBlocker,'PRECONDITION');
-            if (p.kind === 'scrap' && f.qcTasks.some(t => t.sampleId === s.id && ['pending', 'working'].includes(t.state)))
-                fail('该样品尚有未完成的 QC 任务，请先取消 QC 任务后再报废', 'PRECONDITION');
-            // Only the dedicated case command can establish exact factory custody and parcel cost.
-            if(s.source.kind==='developmentIncoming'&&!['move','scrap'].includes(p.kind)&&!options?.developmentIncomingCustody)fail('开发来样请从开发案办理寄厂与原样退回','PRECONDITION');
-            let quantity = p.kind === 'move' ? 0 : qty(p.quantity);
-            if(s.sizeQuantities&&p.kind!=='move'&&quantity!==s.quantity)fail('按尺码登记的成组样品须整组流转');
-            if (!sampleUnitAllowsDecimal(s.unit) && !Number.isInteger(quantity)) fail(`按${s.unit}计的样品须按整数流转`);
-            let loan: SampleMovement | undefined;
-            if (!['lend', 'return', 'send', 'move', 'scrap', 'returnFactory'].includes(p.kind))
-                fail('样品流转类型无效');
-            if (p.kind === 'return') {
-                loan = get(f.sampleMovements, p.loanId, '原借出');
-                if (loan.sampleId !== s.id || loan.kind !== 'lend')
-                    fail('归还须引用本件原借出');
-                const returned = sum(f.sampleMovements.filter(m => m.kind === 'return' && m.loanId === loan!.id).map(m => m.quantity));
-                if (quantity > sum([loan.quantity, -returned]))
-                    fail('归还量超过未还量');
-            }
-            else if (quantity > s.available) fail('可用样品不足');
-            if(options?.externalBorrower&&p.borrowerId)fail('外部收件不绑定公司借用账号');
-            const borrower = p.kind === 'lend' && p.borrowerId ? resolveMember(ctx, p.borrowerId, '借用人') : undefined;
-            const person = borrower?.name || text(p.person, p.kind === 'returnFactory' ? '退回工厂' : '借用人/收件人', p.kind === 'lend' || p.kind === 'send' || p.kind === 'returnFactory'), location = text(p.location, '位置', false), note = text(p.note, p.kind === 'scrap' || p.kind === 'returnFactory' ? '原因' : '备注', p.kind === 'scrap' || p.kind === 'returnFactory'), expectedReturn = p.expectedReturn ? day(p.expectedReturn, '预计归还日') : undefined;
-            if (expectedReturn && expectedReturn < (options?.loanStartedOn||platformBusinessDate(ctx.now)))
-                fail('预计归还日不能早于借出日');
-            const sendPurpose=p.kind==='send'?sampleSendPurpose(p.sendPurpose,s):undefined;
-            if(sendPurpose){const blocker=sampleSendBlocker(root,s,sendPurpose,note,p.sendPurpose!==undefined);if(blocker)fail(blocker,'PRECONDITION');}
-            const id=ctx.id();
-            const commercialLoan=p.kind==='lend'?openCommercialSampleLoan(root as MistState,s,id,quantity,p.commercialSources,sourcePosition(s,p.sourceLocation).location,ctx):undefined;
-            if(p.kind==='return'&&loan)returnCommercialSampleLoan(root as MistState,s,loan,quantity,location,id,ctx);
-            let sourceLocation: string | undefined;
-            if (p.kind === 'return') addAtPosition(s, quantity, location);
-            else {
-                const position = sourcePosition(s, p.sourceLocation);
-                if (p.kind === 'move') quantity = position.available;
-                sourceLocation = removeAtPosition(s, quantity, position.location);
-                if (p.kind === 'move') addAtPosition(s, quantity, location);
-            }
-            const shipping = p.kind === 'send' ? { ...(p.trackingNo?.trim() ? { trackingNo: text(p.trackingNo, '运单号', false) } : {}), ...(p.carrier?.trim() ? { carrier: text(p.carrier, '快递公司', false) } : {}), ...(p.destination?.trim() ? { destination: text(p.destination, '寄送去向', false) } : {}) } : {};
-            let fee: SampleMovement['fee'];
-            if (p.kind === 'send' && p.fee && p.fee.amount !== undefined && p.fee.amount !== null && p.fee.amount !== 0) {
-                const amount = positiveMoney(p.fee.amount, '寄样费'), currency = text(p.fee.currency, '寄样费币种').toUpperCase();
-                if (!/^[A-Z]{3}$/.test(currency)) fail('寄样费币种须为三位英文字母');
-                fee = { amount, currency };
-            }
-            const borrowers = options?.externalBorrower?[]:borrower ? [borrower] : (ctx.members || (ctx.actorId ? [{ id: ctx.actorId, name: ctx.actorName, active: true }] : [])).filter(member => member.active && member.name === person);
-            f.sampleMovements.push({ id, sampleId: s.id, kind: p.kind, quantity, person, location, note, at: ctx.now, actor: ctx.actorName, ...shipping, ...(p.kind === 'lend' ? { borrowerId: borrowers.length === 1 ? borrowers[0].id : '' } : {}), ...(fee ? { fee } : {}), ...(sourceLocation === undefined ? {} : { sourceLocation }), ...(loan ? { loanId: loan.id } : {}), ...(expectedReturn ? { expectedReturn } : {}),...(sendPurpose?{sendPurpose}:{}),...(commercialLoan?{commercialLoan}:{}) });
-            // ord17：订单样品的寄样费记入该订单费用台账，客户样品等无订单来源的只记在流水上。
-            if (fee && s.source.kind === 'orderLine') {
-                const order = get(root.orders, s.source.orderId, '订单'), costs = ((root as MistState & { orderCosts?: { expenses: unknown[] } }).orderCosts ||= { expenses: [] }) as { expenses: Array<Record<string, unknown>> };
-                const expenseId = ctx.id(), n = costs.expenses.filter(e => String(e.code || '').startsWith('EX-' + ctx.now.slice(0, 4))).length + 1;
-                costs.expenses.push({ id: expenseId, code: `EX-${ctx.now.slice(0, 4)}-${String(n).padStart(4, '0')}`, category: 'courier', vendor: shipping.carrier || '', ref: shipping.trackingNo || '', date: platformBusinessDate(ctx.now), currency: fee.currency, amount: fee.amount, note: `寄样 ${s.code}`, scope: 'orders', basis: 'manual', shares: [{ orderId: order.id, orderCode: order.code, basisValue: fee.amount, amount: fee.amount }], createdAt: ctx.now, createdBy: ctx.actorName, createdById: ctx.actorId || '' });
-                f.sampleMovements.at(-1)!.fee = { ...fee, expenseId };
-            }
-            audit(root, ctx, 'sample', s.id, `样品${({ lend: '借出', return: '归还', send: '寄出', move: '移位', scrap: '报废', returnFactory: '退还工厂' } as Record<string, string>)[p.kind]}${sendPurpose?' · '+SAMPLE_SEND_PURPOSES[sendPurpose]:''}`);
-            return { id };
+            return applyFulfillmentSampleMove(root, p, ctx, options);
         }
         case 'fulfillment.qc.request': {
             let sample = p.sampleId ? get(f.samples, p.sampleId, '准确实物样品') : undefined;

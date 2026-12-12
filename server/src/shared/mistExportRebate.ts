@@ -15,12 +15,12 @@
  * 不代替电子税务局申报，只登记已发生的事实与金额勾稽。
  */
 import { nextSerialCode, nextYearCode } from './mistBusinessClock';
-import { isDomesticShipment } from './mistDomesticTrade';
 import { MIST_FINANCE_SCOPES } from './mistFinancePermissions';
-import { platformBusinessDate } from './mistPlatform';
+import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 import type { FulfillmentCustoms, FulfillmentShipment } from './mistFulfillment';
 import type { SupplierBill } from './mistPayables';
-import { MistCommandError, mistMoneyMinor, type MistContext, type MistState } from './mistWorkspace';
+import { MistCommandError, mistMoneyMinor, isDomesticShipmentPure as isDomesticShipment } from './mistWorkspacePure';
+import type { MistContext, MistState } from './mistWorkspace';
 
 export type RebateRate = { id: string; code: string; hsCode: string; rate: string; effectiveFrom: string; basis: string; createdAt: string; actor: string; voided?: { at: string; actor: string; reason: string } };
 /** 按商品项计算时，专票每一行（对应一份采购合同）落到的报关商品项与适用退税率。 */
