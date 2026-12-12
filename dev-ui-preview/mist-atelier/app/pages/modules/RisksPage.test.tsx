@@ -249,3 +249,93 @@ describe('风险审批与操作记录的日期口径', () => {
     expect(row('交期风险测试')).toBeTruthy();
   });
 });
+
+describe('Wave 28 风险深链冷启动水合与筛选同步', () => {
+  async function renderRoute(route: { view: string; id?: string; section?: string; detail?: string }) {
+    const Page = PLATFORM_PAGES.risks;
+    await act(async () =>
+      root!.render(
+        <Nav.Provider value={{ route, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+          <Page />
+        </Nav.Provider>,
+      ),
+    );
+  }
+
+  it('冷启动深链（view=risks&id=<openRiskId>）在 state 加载后自动切至风险台账并选中目标风险', async () => {
+    const target = orderRisk({ id: 'risk-cold-open', title: '冷启动进行中风险', state: 'InProgress' });
+    const loadedState = state;
+    bridge.current = { ...bridge.current, state: null, loading: true };
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+
+    await renderRoute({ view: 'risks', id: target.id });
+    expect(host.textContent).toContain('正在读取风险数据');
+
+    bridge.current = { ...bridge.current, state: loadedState, loading: false };
+    await renderRoute({ view: 'risks', id: target.id });
+
+    const ledgerTab = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(t => t.textContent?.includes('风险台账'));
+    expect(ledgerTab?.getAttribute('aria-selected')).toBe('true');
+    expect(row(target.title)).toBeTruthy();
+    expect(host.querySelector('aside.mist-preview')?.textContent).toContain(target.title);
+  });
+
+  it('冷启动深链指向已关闭（Resolved）风险时自动切台账并切 ledgerFilter=all，且不覆盖后续手动切页签/筛选', async () => {
+    const target = orderRisk({ id: 'risk-cold-resolved', title: '冷启动已关闭风险', state: 'Resolved', resolution: '客户已确认关闭', closedAt: '2026-10-13T05:00:00.000Z', closedBy: '周敏' });
+    const loadedState = state;
+    bridge.current = { ...bridge.current, state: null, loading: true };
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+
+    await renderRoute({ view: 'risks', id: target.id });
+    bridge.current = { ...bridge.current, state: loadedState, loading: false };
+    await renderRoute({ view: 'risks', id: target.id });
+
+    const ledgerTab = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(t => t.textContent?.includes('风险台账'));
+    expect(ledgerTab?.getAttribute('aria-selected')).toBe('true');
+    expect(row(target.title)).toBeTruthy();
+    expect(host.querySelector('aside.mist-preview')?.textContent).toContain(target.title);
+
+    // 手动切回「未关闭」筛选后，state 刷新不得强制改回「全部」
+    const openFilterBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.startsWith('未关闭 '));
+    await click(openFilterBtn);
+    expect(row(target.title)).toBeUndefined();
+    bridge.current = { ...bridge.current, state: structuredClone(loadedState) };
+    await renderRoute({ view: 'risks', id: target.id });
+    expect(row(target.title)).toBeUndefined();
+
+    // 手动切到「预警」页签后，state 刷新不得强制跳回「风险台账」
+    const signalsTab = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(t => t.textContent?.includes('预警'));
+    await click(signalsTab);
+    expect(signalsTab?.getAttribute('aria-selected')).toBe('true');
+    bridge.current = { ...bridge.current, state: structuredClone(loadedState) };
+    await renderRoute({ view: 'risks', id: target.id });
+    expect(signalsTab?.getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('显式 section=signals 时不被冷启动水合强制切走，且路由切到另一条已关闭风险时自动切为全部筛选', async () => {
+    const openTarget = orderRisk({ id: 'risk-route-open', title: '未关闭目标', state: 'InProgress' });
+    const resolvedTarget = orderRisk({ id: 'risk-route-resolved', title: '跨路由已关闭目标', state: 'Resolved', resolution: '核销完成', closedAt: '2026-10-13T05:00:00.000Z', closedBy: '周敏' });
+    const loadedState = state;
+    bridge.current = { ...bridge.current, state: null, loading: true };
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+
+    await renderRoute({ view: 'risks', id: openTarget.id, section: 'signals' });
+    bridge.current = { ...bridge.current, state: loadedState, loading: false };
+    await renderRoute({ view: 'risks', id: openTarget.id, section: 'signals' });
+    const signalsTab = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(t => t.textContent?.includes('预警'));
+    expect(signalsTab?.getAttribute('aria-selected')).toBe('true');
+
+    // 从未关闭风险深链切换到已关闭风险深链
+    await renderRoute({ view: 'risks', id: openTarget.id });
+    expect(row(openTarget.title)).toBeTruthy();
+    await renderRoute({ view: 'risks', id: resolvedTarget.id });
+    expect(row(resolvedTarget.title)).toBeTruthy();
+    expect(host.querySelector('aside.mist-preview')?.textContent).toContain(resolvedTarget.title);
+  });
+});

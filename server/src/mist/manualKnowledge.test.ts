@@ -898,11 +898,20 @@ describe('manualKnowledge software operation retrieval', () => {
       // Verify all front-matter sources point to existing files in the repository
       const fmMatch = text.match(/^---\r?\n([\s\S]*?)\r?\n---/);
       expect(fmMatch, `missing front-matter in wiki/pages/${file}`).toBeTruthy();
-      if (['30-客户关系智库与供应商管理.md', '48-单据生成与发送.md'].includes(file)) {
+      if (['48-单据生成与发送.md'].includes(file)) {
         expect(fmMatch?.[1], `expected verifiedCommit 64036d9d in wiki/pages/${file}`).toContain('verifiedCommit: 64036d9d');
       }
-      if (['70-采购结算票据与付款.md', '72-财务核销结账与报表.md', '75-风险合规与售后索赔.md'].includes(file)) {
-        expect(fmMatch?.[1], `expected verifiedCommit cdaaca72 in wiki/pages/${file}`).toContain('verifiedCommit: cdaaca72');
+      if ([
+        '20-我的工作审批与日程.md',
+        '30-客户关系智库与供应商管理.md',
+        '42-QC抽样来料检验与巡检.md',
+        '50-报价版本与订单变更.md',
+        '60-装箱出运报关与信用证.md',
+        '70-采购结算票据与付款.md',
+        '72-财务核销结账与报表.md',
+        '75-风险合规与售后索赔.md',
+      ].includes(file)) {
+        expect(fmMatch?.[1], `expected verifiedCommit c86a1058 in wiki/pages/${file}`).toContain('verifiedCommit: c86a1058');
       }
       const sourceLines = [...(fmMatch?.[1].matchAll(/^\s+-\s+(.+)$/gm) ?? [])].map(x => x[1].trim());
       for (const src of sourceLines) {
@@ -922,6 +931,99 @@ describe('manualKnowledge software operation retrieval', () => {
           const relTarget = target.split('#')[0];
           expect(fs.existsSync(path.resolve(wikiSopDir, relTarget)), `dead link ${target} in wiki/sop/${file}`).toBe(true);
         }
+      }
+    }
+  });
+
+  it('covers Wave 28 sync: shipping plan order lifecycle, closed claim refund guard, approval escalation isolation, relation archive blockers, and 25+ anti-blinding business queries across 8 views', () => {
+    const repoRoot = path.resolve(__dirname, '../../..');
+    const wiki50 = fs.readFileSync(path.join(repoRoot, 'wiki/pages/50-报价版本与订单变更.md'), 'utf8');
+    expect(wiki50).not.toContain('不自动改动下游记录');
+    expect(wiki50).toContain('活跃出运计划');
+    const agentSop = fs.readFileSync(path.join(repoRoot, 'wiki/sop/agent-tasks.md'), 'utf8');
+    expect(agentSop).toContain('48MP / 64MP');
+    expect(agentSop).toContain('1 亿像素');
+
+    const plans = searchManualGuides('订单改单取消拆分合并和条目结案时对活跃出运计划有什么限制和待办？', { currentView: 'shipments' });
+    expect(plans.some(h => h.id === 'builtin:shipping-plans')).toBe(true);
+    const planHit = plans.find(h => h.id === 'builtin:shipping-plans')!;
+    expect(planHit.content).toContain('活跃出运计划');
+    expect(planHit.content).toContain('自动取消');
+    expect(planHit.content).toContain('拆分或合并');
+
+    const claims = searchManualGuides('已关闭的售后索赔客诉贷项现金退款付款凭证为什么不能冲回？订单改单取消怎么联动出运计划？', { currentView: 'claims' });
+    expect(claims[0]?.id).toBe('builtin:claims-quote-order-change');
+    expect(claims[0]?.content).toContain('客诉案件已关闭');
+    expect(claims[0]?.content).toContain('禁止被冲回');
+    expect(claims[0]?.content).not.toContain('不自动改下游单据');
+
+    const approvals = searchManualGuides('多级审批中间级通过进入下一级后提级状态怎么处理？退回重提新轮审批为什么隔离旧提级横幅？', { currentView: 'approvals' });
+    expect(approvals.some(h => h.id === 'builtin:approvals-workflow')).toBe(true);
+    const approvalHit = approvals.find(h => h.id === 'builtin:approvals-workflow')!;
+    expect(approvalHit.content).toContain('自动清理');
+    expect(approvalHit.content).toContain('24 小时超时自动提级');
+
+    const archive = searchManualGuides('关系智库客户或供应商归档停用为什么被拦截？已寄出收费索样未开票和暂挂应付票据会拦吗？', { currentView: 'crm' });
+    expect(archive.some(h => h.id === 'builtin:relations-and-archive')).toBe(true);
+    const archiveHit = archive.find(h => h.id === 'builtin:relations-and-archive')!;
+    expect(archiveHit.content).toContain('样品费发票');
+    expect(archiveHit.content).toContain('暂挂待关联结算');
+
+    const qc = searchManualGuides('QC 报告只填了缺陷没填抽检件数为什么被拦截？测量点填负数报错怎么处理？', { currentView: 'qc-workbench' });
+    expect(qc.some(h => h.id === 'builtin:garment-production-qc')).toBe(true);
+    const qcHit = qc.find(h => h.id === 'builtin:garment-production-qc')!;
+    expect(qcHit.content).toContain('静默丢弃');
+    expect(qcHit.content).toContain('非负有限数值');
+
+    const fin = searchManualGuides('人民币购汇保存后在锁汇与结汇记录显示什么状态？银行期初已结账锁定和费用台账日历日怎么校验？', { currentView: 'payment-vouchers' });
+    expect(fin.some(h => h.id === 'builtin:finance-receipts-fx-close')).toBe(true);
+    const finHit = fin.find(h => h.id === 'builtin:finance-receipts-fx-close')!;
+    expect(finHit.content).toContain('已入账');
+    expect(finHit.content).toContain('真实日历日');
+
+    const antiBlindingQueries = [
+      '帮我查一下目前有哪些活跃出运计划关联了 SO-2612-001',
+      '这笔订单取消后有几份拼单出运计划还没调整',
+      '上个月已关闭客诉的现金退款凭证一共付了多少钱',
+      'CLM-2612-008 的退款凭证是不是已经冲回了',
+      '帮我列出这家客户还没开票的收费索样有哪些',
+      'SR-2612-005 寄出后开过样品费发票了没有',
+      '查一下本周有哪些待我审批的订单变更已经超 24 小时提级',
+      '帮我看下刚才那笔订单重提审批现在轮到谁批',
+      '目前有哪些供应商因为还有暂挂应付票据还没归档',
+      '这家客户还有几张非订单开发打样费发票没收清',
+      '帮我统计本月人民币购汇一共买了多少美元',
+      '查一下美元账户 0009 现在的期末余额是多少',
+      '帮我列出本月所有已入账的锁汇与结汇记录',
+      '订单 SO-2612-003 的费用台账转了多少应付票据',
+      '今天有几条 QC 检验报告还没提交',
+      '这家供应商目前是停用还是冻结状态',
+      '把 SO-2612-002 拆分成两张订单草稿',
+      '帮我把这笔费用转为应付票据',
+      '查一下哪些订单条目还挂在出运计划里没转出运',
+      '昨天退回的采购合同重新提交审批了吗',
+      '目前全公司还有多少未结汇余额',
+      '查一下本周有几张供应商对账单还没核对',
+      '这家客户的期初应收发票还欠多少钱',
+      '帮我看看这批来料检验的致命缺陷记录有几件',
+      '列出本月所有被冻结的客户名单',
+      '帮我查一下已寄出待开票的收费索样总金额是多少',
+      '目前处于活跃出运计划里的订单条目有哪些，能不能按实际结案',
+      '看看纯内销订单合法溢装实发后还能开多少国内含税增值税发票',
+      '活跃出运计划有哪些已经临近船期',
+      '已寄出未开票的收费索样有哪些',
+      '看看剩余多少未结汇余额',
+      '客户目前最多能抵多少贷项通知单余额',
+    ];
+    const views = [
+      'home', 'orders', 'orders/detail', 'shipments', 'approvals', 'crm', 'suppliers',
+      'claims', 'invoices', 'payment-vouchers', 'qc-workbench', 'reports', 'assistant',
+    ] as const;
+    expect(antiBlindingQueries.length).toBeGreaterThanOrEqual(25);
+    for (const q of antiBlindingQueries) {
+      expect(isPureSoftwareGuideQuestion(q), `no-view misclassified business query: ${q}`).toBe(false);
+      for (const view of views) {
+        expect(isPureSoftwareGuideQuestion(q, view), `${view} view misclassified business query: ${q}`).toBe(false);
       }
     }
   });

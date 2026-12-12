@@ -1,0 +1,99 @@
+/**
+ * 纯无依赖的 Mist 状态写入变更键与版本标记常量真源。
+ * 供 `server/src/mist/repository.ts` 与 `server/src/platform/companySettings.ts` 共用，
+ * 避免前端 `import type` 公司设置类型时把整个后端仓库依赖树拉入前端 `tsconfig.mist.json`。
+ */
+
+/** 服务端内部回执前缀：数字版本标记与私有 Agent 审计；客户端不得使用。 */
+export const REVISION_MARKER_PREFIX = 'mist-revision:';
+export const REVISION_MARKER_HASH = 'mist-revision-change-keys:v1';
+
+const MAX_CHANGE_KEYS = 2000;
+
+/** 部分集合使用自然业务键而非 id；periodCloses 故意保持整表串行安全护栏（避免跨月并发结账/反结账破坏连续月份不变量）。 */
+const COLLECTION_NATURAL_KEY: Record<string, string> = {
+  'k:teamScopes': 'teamId',
+  'k:fulfillment/k:productionFacts': 'productionId',
+  'k:fulfillment/k:shippingTerms': 'orderId',
+  'k:memberGroups': 'userId',
+  'k:members': 'userId',
+};
+
+export function plainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype;
+}
+
+/** 零分配短路 JSON 深度等价对比：与 canonical(a) === canonical(b) 语义等价（键序无关、忽略 undefined 属性、-0 === +0）。 */
+export function deepEqualJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (!deepEqualJson(a[i], b[i])) return false;
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  if (!plainRecord(a) || !plainRecord(b)) return false;
+  let countA = 0;
+  for (const key in a) {
+    if (!Object.prototype.hasOwnProperty.call(a, key)) continue;
+    const valA = a[key];
+    if (valA === undefined) continue;
+    countA++;
+    if (!Object.prototype.hasOwnProperty.call(b, key)) return false;
+    const valB = b[key];
+    if (valB === undefined || !deepEqualJson(valA, valB)) return false;
+  }
+  let countB = 0;
+  for (const key in b) {
+    if (!Object.prototype.hasOwnProperty.call(b, key)) continue;
+    if (b[key] !== undefined) countB++;
+  }
+  return countA === countB;
+}
+
+function keyedById(list: unknown[], path: string[]): Map<string, unknown> | null {
+  const keyField = COLLECTION_NATURAL_KEY[path.join('/')] ?? 'id';
+  const map = new Map<string, unknown>();
+  for (const item of list) {
+    if (!plainRecord(item)) return null;
+    const key = item[keyField];
+    if (typeof key !== 'string' || !key || map.has(key)) return null;
+    map.set(key, item);
+  }
+  return map;
+}
+
+/**
+ * 本次命令实际写入的位置：对象逐字段下钻，带唯一 id（或自然业务键）的记录数组按记录（整条记录为最小单位）比较，
+ * 未初始化可选集合按 [] 对齐 diff 以避免首写整表冲突；其余数组或值整体比较。返回 null 表示写入范围过大，无法作为安全合并依据。
+ */
+export function mistChangeKeys(before: unknown, after: unknown): string[][] | null {
+  const out = new Map<string, string[]>();
+  const add = (path: string[]) => { out.set(JSON.stringify(path), path); };
+  const walk = (a: unknown, b: unknown, path: string[]) => {
+    if (out.size > MAX_CHANGE_KEYS || Object.is(a, b)) return;
+    const leftArr = a === undefined && Array.isArray(b) ? [] : a;
+    const rightArr = b === undefined && Array.isArray(a) ? [] : b;
+    if (Array.isArray(leftArr) && Array.isArray(rightArr)) {
+      const left = keyedById(leftArr, path), right = keyedById(rightArr, path);
+      if (left && right) {
+        for (const id of new Set([...left.keys(), ...right.keys()])) {
+          if (out.size > MAX_CHANGE_KEYS) return;
+          const x = left.get(id), y = right.get(id);
+          if (x === undefined || y === undefined) add([...path, 'i:' + id]);
+          else if (path.length === 2 && path[0] === 'k:email' && path[1] === 'k:messages') walk(x, y, [...path, 'i:' + id]);
+          else if (!deepEqualJson(x, y)) add([...path, 'i:' + id]);
+        }
+        return;
+      }
+    } else if (plainRecord(a) && plainRecord(b)) {
+      for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) walk(a[key], b[key], [...path, 'k:' + key]);
+      return;
+    }
+    if (a === undefined || b === undefined || !deepEqualJson(a, b)) add(path);
+  };
+  walk(before, after, []);
+  out.delete(JSON.stringify(['k:reviewerIds'])); // 由最新状态重新派生，不代表业务写入。
+  return out.size > MAX_CHANGE_KEYS ? null : [...out.values()];
+}

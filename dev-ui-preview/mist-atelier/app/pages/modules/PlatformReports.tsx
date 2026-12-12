@@ -378,7 +378,7 @@ export function PlatformReportsPage() {
     { key: 'due', header: '交期', width: '110px', render: r => r.due || '—', sortValue: r => r.due },
     { key: 'progress', header: '生产进度', width: '80px', align: 'right', render: r => r.progress + '%', sortValue: r => r.progress },
     { key: 'status', header: '交期状态', width: '120px', render: r => <Pill tone={PROGRESS_STATUS[r.status].tone}>{uiText(PROGRESS_STATUS[r.status].label)}{uiText(r.status === 'overdue' ? ` ${r.lateDays} 天` : '')}</Pill> },
-    { key: 'state', header: '当前环节', render: r => r.state },
+    { key: 'state', header: '当前环节', render: r => uiText(r.state) },
   ];
   const cannotExport = !state || (invalid && (tab === 'sales' || tab === 'margin' || tab === 'cash'));
   const exportCurrent = (format: 'csv' | 'xlsx' = 'csv') => {
@@ -424,7 +424,7 @@ export function PlatformReportsPage() {
           <StatCard icon={TrendingUp} label={uiText("毛利 · 含退税")} value={rebateShown ? `${money(cnyTotals.inc)}（${percent(cnyTotals.revenue ? cnyTotals.inc / cnyTotals.revenue : null)}）` : uiText(rebateHidden)} />
         </StatGrid>
         {cnyTotals.estimated > 0 && <Banner tone="warn" title={ui`${cnyTotals.estimated} 单${uiText(view === 'actual' ? '含暂估部分' : '按暂估 / 预计汇率折算')}`}>{uiText(view === 'actual' ? '已收未结汇（外币留存）与未收部分按所选月份的月末汇率暂估；结汇并分配到对应到账后转为实际汇率。' : view === 'period' ? '月末暂估汇率仅用于管理报表，结汇后以实际结汇口径为准。' : '报价预计汇率取订单来源报价版本上的报价汇率，仅反映报价时的预期。')}</Banner>}
-        {view === 'actual' && unallocated.length > 0 && <Banner tone="accent" title={ui`有结汇未对应到账：${unallocated.map(u => `${u.currency} ${money(u.amount)}（${u.count} 笔）`).join('、')}`}>{uiText("未对应到账的结汇不计入任何订单。请在“账户与余额 → 锁汇 / 结汇”为该结汇补登对应到账。")}</Banner>}
+        {view === 'actual' && unallocated.length > 0 && <Banner tone="accent" title={ui`有结汇未对应到账：${unallocated.map(u => ui`${u.currency} ${money(u.amount)}（${u.count} 笔）`).join(locale === 'en-US' ? ', ' : '、')}`}>{uiText("未对应到账的结汇不计入任何订单。请在“账户与余额 → 锁汇 / 结汇”为该结汇补登对应到账。")}</Banner>}
         <section className="mist-section"><Card><DataTable ariaLabel={uiText("订单毛利（人民币）")} rows={cny} rowKey={r => r.id} loading={workspace.loading} columns={cnyColumns} minWidth={1020} empty={<EmptyState title={uiText("当前范围没有已生效订单")} description={uiText("草稿、待审批或被退回的订单不计入毛利。")} action={from || to || currency ? <Button onClick={() => { setFrom(''); setTo(''); setCurrency(''); }}>{uiText("清除筛选")}</Button> : undefined} />} /></Card></section>
         <p className="mist-note">{uiText(FX_BASIS_LABEL[view])} · {uiText("合同采购额口径（实际结算扣款后采购额及费用见“订单核算”）；少收结清退税按实收计入含退税毛利。")}</p>
       </>}

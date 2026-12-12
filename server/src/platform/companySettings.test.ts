@@ -1,6 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import * as mistContract from '../shared/mistWorkspace';
 import { createMistState } from '../shared/mistWorkspace';
 import { createPlatformCompanySettings } from './companySettings';
+import { MistRepository, mistChangeKeys, REVISION_MARKER_HASH } from '../mist/repository';
+import { MistPrivateFiles } from '../mist/files';
+import { MemoryMistDatabase, testAuthority } from '../mist/__tests__/support';
+import { SYSTEM_ROLE_IDS, getDefaultScopeListForRole } from '../_shared/rolePermissionMatrix';
 import type { TokenPayload } from '../auth/service';
 
 const prior: TokenPayload = { userId: 'platform', roles: [], permissions: [], departmentIds: [], platformOnly: true };
@@ -23,7 +32,7 @@ function fixture() {
     auditLog: { create: vi.fn(async () => ({})) },
   };
   db.$transaction = async (work: any) => { const old = structuredClone(row), saved = new Map(receipts); try { return await work(db); } catch (e) { row = old; receipts.clear(); for (const [key, value] of saved) receipts.set(key, value); throw e; } };
-  return { db, user, get row() { return row; }, clear: () => { row = null; }, service: createPlatformCompanySettings(db) };
+  return { db, user, receipts, get row() { return row; }, clear: () => { row = null; }, service: createPlatformCompanySettings(db) };
 }
 const input = { requestId: 'settings-request-001', expectedRevision: 3, patch: { workspaceName: '雾织贸易' } };
 
@@ -83,5 +92,124 @@ describe('platform company settings', () => {
     expect(where.OR[0]).toEqual({userId:{in:[]}});
     expect(where.OR[1].user.roles.some.role.companyId).toBe('c1');
     expect(f.db.mistWorkspace.create).not.toHaveBeenCalled();
+  });
+
+  it('writes a mist-revision:<next> change-keys receipt in the same transaction and rolls it back on failure', async () => {
+    const f = fixture(), beforeState = structuredClone(f.row.state);
+    const saved = await f.service.update(prior, 'c1', input);
+    expect(saved.snapshot.revision).toBe(4);
+    const marker = f.receipts.get('mist-revision:4');
+    expect(marker).toMatchObject({
+      workspaceId: 'workspace',
+      requestId: 'mist-revision:4',
+      actorId: 'platform',
+      inputHash: REVISION_MARKER_HASH,
+      expectedRevision: 3,
+      result: {
+        revision: 4,
+        keys: expect.arrayContaining([['k:settings', 'k:workspaceName']]),
+      },
+    });
+    expect(marker.result.keys).toEqual(mistChangeKeys(beforeState, f.row.state));
+
+    // 审计失败回滚时，版本变更键回执一并回滚
+    f.db.auditLog.create.mockRejectedValueOnce(new Error('audit unavailable'));
+    await expect(f.service.update(prior, 'c1', { requestId: 'settings-request-002', expectedRevision: 4, patch: { workspaceName: '回滚名称' } })).rejects.toThrow('audit unavailable');
+    expect(f.receipts.has('mist-revision:5')).toBe(false);
+  });
+
+  it('allows pending AI proposals created before a platform settings update to rebase cleanly while still rejecting conflicting settings writes', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'platform-settings-rebase-'));
+    try {
+      const companyId = '11111111-1111-4111-8111-111111111111';
+      const workspaceId = randomUUID();
+      const db = new MemoryMistDatabase();
+      const auth = testAuthority();
+      const ownerPerms = [...getDefaultScopeListForRole(SYSTEM_ROLE_IDS.SUPER_ADMIN), 'ai:chat', 'ai:write:low', 'ai:write:medium', 'ai:write:high'];
+      auth.users.set('owner', { active: true, permissions: ownerPerms });
+      db.companies.push({ id: companyId, name: '雾织' });
+      db.companyMembers.push({ companyId, userId: 'owner', status: 'active' });
+      const ctx = { id: randomUUID, now: '2026-10-26T00:00:00Z', actorId: 'owner', actorName: '负责人', can: () => true };
+      const initialState = createMistState(ctx, 'empty');
+      initialState.customers.push({ id: 'cust-1', name: '客户甲', ownerId: 'owner', status: 'active' } as any);
+      initialState.agentProposals = [{
+        id: 'prop-1',
+        ownerId: 'owner',
+        owner: '负责人',
+        command: { type: 'contact.save', payload: { customerId: 'cust-1', name: '林联系人', role: '采购', email: 'lin@client.test', phone: '' } },
+        summary: ['新增客户联系人 林联系人'],
+        createdAt: '2026-10-26T00:00:00Z',
+        sourceRevision: 3,
+        state: 'pending',
+      }];
+      db.workspaces.set(workspaceId, {
+        id: workspaceId,
+        companyId,
+        ownerId: 'owner',
+        slug: `company@${companyId}`,
+        name: initialState.settings.workspaceName,
+        revision: 3,
+        state: initialState,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+
+      const platformUser = { id: 'platform', displayName: '平台人员', status: 'active', platformRole: 'platform_admin', deletedAt: null, roles: [], metadata: {} };
+      const settingsDb: any = {
+        $transaction: (work: any) => db.$transaction(tx => work({
+          ...tx,
+          userAccount: { ...tx.userAccount, findFirst: vi.fn(async () => platformUser) },
+          company: { findFirst: vi.fn(async ({ where }: any) => where.id === companyId ? { id: companyId, name: '雾织', status: 'active' } : null) },
+          companyMember: { ...tx.companyMember, findFirst: vi.fn(async () => ({ userId: 'owner' })) },
+          auditLog: { create: vi.fn(async () => ({})) },
+        })),
+      };
+
+      // 1. 平台后台更新公司设置（revision 3 -> 4），同步写入 mist-revision:4 变更键回执
+      const settingsService = createPlatformCompanySettings(settingsDb);
+      const updated = await settingsService.update(prior, companyId, {
+        requestId: 'platform-settings-rebase-001',
+        expectedRevision: 3,
+        patch: { workspaceName: '雾织国际' },
+      });
+      expect(updated.snapshot.revision).toBe(4);
+      expect(db.receipts.get(`${workspaceId}:mist-revision:4`)).toMatchObject({
+        inputHash: REVISION_MARKER_HASH,
+        result: { revision: 4, keys: expect.arrayContaining([['k:settings', 'k:workspaceName']]) },
+      });
+
+      // 2. 公司负责人在不知道平台更新的情况下，基于旧版本确认先前待确认的小竹 AI 提议（sourceRevision: 3）→ 自动 rebase 成功！
+      const repo = new MistRepository(db, mistContract, new MistPrivateFiles(dir), auth.authorize);
+      const ownerActor: TokenPayload = {
+        userId: 'owner',
+        companyId,
+        displayName: '负责人',
+        roles: ['owner'],
+        roleIds: [`${SYSTEM_ROLE_IDS.SUPER_ADMIN}@${companyId}`],
+        permissions: ownerPerms,
+        departmentIds: [],
+        authorizationLoaded: true,
+      };
+      const confirmed = await repo.execute(ownerActor, workspaceId, {
+        requestId: 'confirm-ai-proposal-after-platform-settings',
+        expectedRevision: 3,
+        command: { type: 'agent.proposal.confirm', payload: { id: 'prop-1' } },
+      });
+      expect(confirmed.receipt.revision).toBe(5);
+      const currentRow = db.workspaces.get(workspaceId);
+      expect(currentRow.state.settings.workspaceName).toBe('雾织国际');
+      expect(currentRow.state.agentProposals.find((p: any) => p.id === 'prop-1')?.state).toBe('confirmed');
+      expect(currentRow.state.contacts.some((c: any) => c.name === '林联系人')).toBe(true);
+
+      // 3. 冲突写（基于 revision 3 同样修改 settings.workspaceName）仍准确报 409 REVISION_CONFLICT，不覆盖平台修改
+      await expect(repo.execute(ownerActor, workspaceId, {
+        requestId: 'conflicting-stale-settings-update',
+        expectedRevision: 3,
+        command: { type: 'settings.update', payload: { workspaceName: '旧页面覆盖名' } },
+      })).rejects.toMatchObject({ code: 'REVISION_CONFLICT', status: 409 });
+      expect(db.workspaces.get(workspaceId).state.settings.workspaceName).toBe('雾织国际');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -127,13 +127,13 @@ export function MistSidebarPresentation({ sections, activeId, onNavigate, onPref
   }, [sections, menu]);
   return (
     <aside className="mist-side" id="mist-side" data-menu-open={open || undefined}>
-      <div className="mist-brand" {...(collapsed ? { role: 'button', tabIndex: 0, 'aria-label': '展开导航', onClick: onToggleCollapsed, onKeyDown: (e: React.KeyboardEvent) => { if (e.key === 'Enter') onToggleCollapsed(); } } : {})}>
+      <div className="mist-brand" {...(collapsed ? { role: 'button', tabIndex: 0, 'aria-label': uiText('展开导航'), onClick: onToggleCollapsed, onKeyDown: (e: React.KeyboardEvent) => { if (e.key === 'Enter') onToggleCollapsed(); } } : {})}>
         <MistMark /><MistWordmark />
         <button type="button" className="mist-side-toggle" aria-label={uiText("收起导航")} onClick={onToggleCollapsed}><Icon icon={PanelLeft} size="sm" /></button>
         <button type="button" className="mist-side-close" aria-label={uiText("关闭菜单")} onClick={close}><Icon icon={X} size="sm" /></button>
       </div>
       {workspace && <>
-        <button ref={organizationButton} type="button" className="mist-ws" aria-label={[workspace.name, workspace.caption].filter(Boolean).join(" · ")} title={workspace.name} aria-expanded={workspace.disclosure ? !!workspace.expanded : undefined} aria-controls={workspace.disclosure ? 'mist-organization' : undefined} aria-haspopup={workspace.disclosure ? 'menu' : undefined} onKeyDown={event => { if (event.key === 'Escape' && workspace.expanded) { event.preventDefault(); dismissOrganization(); } else if (workspace.disclosure && ['ArrowDown', 'ArrowUp'].includes(event.key)) { event.preventDefault(); if (!workspace.expanded) workspace.onClick?.(); } }} onClick={workspace.disclosure ? workspace.onClick : within(workspace.onClick)}>{workspace.lead ?? <span className="mist-ws-sym">{workspace.symbol}</span>}<div><b>{workspace.name}</b>{workspace.caption && <small>{uiText(workspace.caption)}</small>}</div><Icon icon={ChevronDown} size="sm" /></button>
+        <button ref={organizationButton} type="button" className="mist-ws" aria-label={[workspace.name, workspace.caption ? uiText(workspace.caption) : ''].filter(Boolean).join(" · ")} title={workspace.name} aria-expanded={workspace.disclosure ? !!workspace.expanded : undefined} aria-controls={workspace.disclosure ? 'mist-organization' : undefined} aria-haspopup={workspace.disclosure ? 'menu' : undefined} onKeyDown={event => { if (event.key === 'Escape' && workspace.expanded) { event.preventDefault(); dismissOrganization(); } else if (workspace.disclosure && ['ArrowDown', 'ArrowUp'].includes(event.key)) { event.preventDefault(); if (!workspace.expanded) workspace.onClick?.(); } }} onClick={workspace.disclosure ? workspace.onClick : within(workspace.onClick)}>{workspace.lead ?? <span className="mist-ws-sym">{workspace.symbol}</span>}<div><b>{workspace.name}</b>{workspace.caption && <small>{uiText(workspace.caption)}</small>}</div><Icon icon={ChevronDown} size="sm" /></button>
         {organizationPopup && (portalTarget ? createPortal(organizationPopup, portalTarget) : organizationPopup)}
       </>}
       {onSearch && <button type="button" className="mist-side-search" onClick={within(onSearch)} title={uiText("搜索或跳转")}><Icon icon={Search} size="sm" /><span>{uiText("搜索或跳转")}</span><Kbd>⌘K</Kbd></button>}
@@ -176,6 +176,13 @@ export function MistSidebarPresentation({ sections, activeId, onNavigate, onPref
 
 /* ───────────── Topbar ───────────── */
 export type Crumb = { label: React.ReactNode; onClick?: () => void; mono?: boolean; hideOnMobile?: boolean };
+function localizedBackLabel(label: string): string {
+  if (label.startsWith('返回') && label.length > 2) {
+    const target = label.slice(2).trim();
+    if (target) return ui`返回${uiText(target)}`;
+  }
+  return uiText(label);
+}
 export function MistTopbar({ crumbs, scrolled, sync, theme, onToggleTheme, onSearch, notifications, onAsk, extra, onBack, backLabel = '返回' }: {
   crumbs: Crumb[]; scrolled?: boolean; sync?: { state?: 'ok' | 'syncing' | 'offline'; text: string; /** 有外壳提示被收起时，点同步状态重新展开 */ onClick?: () => void; expanded?: boolean };
   theme?: ThemeMode; onToggleTheme?: () => void; onSearch?: () => void; notifications?: { unread: boolean; onClick: () => void }; onAsk?: () => void; extra?: React.ReactNode;
@@ -183,10 +190,11 @@ export function MistTopbar({ crumbs, scrolled, sync, theme, onToggleTheme, onSea
   onBack?: () => void; backLabel?: string;
 }) {
   const menu = React.useContext(MobileNavCtx);
+  const resolvedBackLabel = onBack ? localizedBackLabel(backLabel) : undefined;
   return (
     <header className="mist-topbar" data-scrolled={scrolled || undefined} data-has-back={onBack ? true : undefined}>
       {menu && <button type="button" className="mist-top-menu" aria-label={uiText("打开菜单")} title={uiText("菜单")} aria-controls="mist-side" aria-expanded={menu.open} onClick={() => menu.setOpen(true)}><Icon icon={Menu} /></button>}
-      {onBack && <button type="button" className="mist-top-back" aria-label={uiText(backLabel)} title={uiText(backLabel)} onClick={onBack}><Icon icon={ArrowLeft} /></button>}
+      {onBack && <button type="button" className="mist-top-back" aria-label={resolvedBackLabel} title={resolvedBackLabel} onClick={onBack}><Icon icon={ArrowLeft} /></button>}
       <div className="mist-crumbs">
         {crumbs.map((c, i) => {
           const last = i === crumbs.length - 1;

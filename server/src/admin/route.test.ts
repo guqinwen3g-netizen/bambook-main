@@ -868,3 +868,80 @@ describe('F2 后台安全加固：erase-personal-data、权限目录写禁令、
     expect((await request(app).get('/admin/audit-logs/export').set('Authorization', `Bearer ${exportToken('u-b')}`)).status).toBe(200);
   });
 });
+
+describe('Wave 28 Track 1: PATCH /admin/users/:id 邮箱大小写查重、P2002→409 兜底与验证码清理', () => {
+  it('rejects case-insensitive duplicate email with 409 DUPLICATE without updating account', async () => {
+    const prisma: any = {
+      userAccount: {
+        findFirst: vi.fn().mockResolvedValue({ id: 'other-user' }),
+        findUnique: vi.fn().mockResolvedValue({ status: 'active', metadata: {}, email: 'old@example.test' }),
+        update: vi.fn(),
+      },
+      auditLog: { create: vi.fn() },
+    };
+
+    const res = await request(makeApp(prisma))
+      .patch('/admin/users/user-1')
+      .set('Authorization', `Bearer ${adminToken()}`)
+      .send({ email: 'Taken@Example.Test' });
+
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ ok: false, error: 'DUPLICATE', field: 'email' });
+    expect(prisma.userAccount.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: { email: { equals: 'taken@example.test', mode: 'insensitive' }, id: { not: 'user-1' } },
+    }));
+    expect(prisma.userAccount.update).not.toHaveBeenCalled();
+  });
+
+  it('maps Prisma P2002 on PATCH /users/:id to 409 DUPLICATE via withRouteErrorGuard', async () => {
+    const prisma: any = {
+      userAccount: {
+        findFirst: vi.fn().mockResolvedValue(null),
+        findUnique: vi.fn().mockResolvedValue({ status: 'active', metadata: {}, email: 'old@example.test' }),
+        update: vi.fn().mockRejectedValue(Object.assign(new Error('Unique constraint failed'), { code: 'P2002', meta: { target: ['email'] } })),
+      },
+      auditLog: { create: vi.fn() },
+    };
+
+    const res = await request(makeApp(prisma))
+      .patch('/admin/users/user-1')
+      .set('Authorization', `Bearer ${adminToken()}`)
+      .send({ email: 'race@example.test' });
+
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ ok: false, error: 'DUPLICATE', field: 'email' });
+  });
+
+  it('normalizes email to lowercase and cleans up access:* verification codes on valid email update', async () => {
+    const prisma: any = {
+      userAccount: {
+        findFirst: vi.fn().mockResolvedValue(null),
+        findUnique: vi.fn().mockResolvedValue({ status: 'active', metadata: {}, email: 'Old@Example.Test' }),
+        update: vi.fn().mockResolvedValue({}),
+      },
+      userVerificationCode: {
+        deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      auditLog: { create: vi.fn().mockResolvedValue({}) },
+    };
+
+    const res = await request(makeApp(prisma))
+      .patch('/admin/users/user-1')
+      .set('Authorization', `Bearer ${adminToken()}`)
+      .send({ email: '  New@Example.Test  ' });
+
+    expect(res.status).toBe(200);
+    expect(prisma.userAccount.update).toHaveBeenCalledWith({
+      where: { id: 'user-1' },
+      data: { email: 'new@example.test' },
+    });
+    expect(prisma.userVerificationCode.deleteMany).toHaveBeenCalledWith({
+      where: {
+        OR: [
+          { id: { in: ['access:invite:user-1', 'access:recovery:user-1'] } },
+          { email: 'old@example.test', purpose: { in: ['account-access-invite', 'account-access-recovery'] } },
+        ],
+      },
+    });
+  });
+});

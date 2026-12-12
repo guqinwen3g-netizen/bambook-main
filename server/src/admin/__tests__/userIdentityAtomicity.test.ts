@@ -14,7 +14,8 @@ function companyFixture() {
  const tx={
   $queryRaw:vi.fn().mockResolvedValue([]),
   companyMember:{findMany:vi.fn().mockResolvedValue([{companyId}]),findUnique:vi.fn().mockResolvedValue({status:'active'}),count:vi.fn().mockResolvedValue(1)},
-  userAccount:{findUnique:vi.fn().mockResolvedValue({id:'owner',status:'active',displayName:'Owner',email:'owner@example.invalid'}),update:vi.fn()},
+  userAccount:{findUnique:vi.fn().mockResolvedValue({id:'owner',status:'active',displayName:'Owner',email:'owner@example.invalid'}),findFirst:vi.fn().mockResolvedValue(null),update:vi.fn()},
+  userVerificationCode:{deleteMany:vi.fn().mockResolvedValue({count:0})},
   userRole:{findMany:vi.fn().mockResolvedValue([{roleId:ownerRole,departmentId:'department'}]),deleteMany:vi.fn(),create:vi.fn()},
   role:{findMany:vi.fn().mockResolvedValue([{id:salesRole,name:'业务员'}])},
   department:{findFirst:vi.fn().mockResolvedValue({id:'department'})},
@@ -51,6 +52,44 @@ describe('company account assignment and security through REST',()=>{
   const f=companyFixture();f.tx.companyMember.findMany.mockResolvedValue([{companyId:'22222222-2222-4222-8222-222222222222'}]);
   const response=await request(f.app).post('/admin/users/foreign/'+action).set('Authorization',f.authorization).send({password:'Synthetic-only-123'});
   expect(response.status).toBe(404);expect(f.prisma.$transaction).not.toHaveBeenCalled();f.unchanged();
+ });
+ it('rejects case-insensitive duplicate email with 409 DUPLICATE and maps concurrent P2002 to 409',async()=>{
+  const f=companyFixture();
+  f.tx.userAccount.findUnique.mockResolvedValue({id:'employee',status:'active',displayName:'Employee',email:'old@example.invalid'});
+  f.tx.userRole.findMany.mockResolvedValue([{roleId:f.salesRole,departmentId:'department'}]);
+  f.tx.userAccount.findFirst.mockResolvedValueOnce({id:'other-user'});
+
+  const dup=await request(f.app).patch('/admin/users/employee').set('Authorization',f.authorization).send({email:'TAKEN@Example.Invalid'});
+  expect(dup.status).toBe(409);
+  expect(dup.body.error).toBe('DUPLICATE');
+  expect(f.tx.userAccount.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+   where:{email:{equals:'taken@example.invalid',mode:'insensitive'},id:{not:'employee'}},
+  }));
+  f.unchanged();
+
+  f.tx.userAccount.findFirst.mockResolvedValueOnce(null);
+  f.tx.userAccount.update.mockRejectedValueOnce(Object.assign(new Error('Unique constraint failed'),{code:'P2002',meta:{target:['email']}}));
+  const race=await request(f.app).patch('/admin/users/employee/roles').set('Authorization',f.authorization).send({roles:[f.salesRole],departmentId:'department',email:'race@example.invalid'});
+  expect(race.status).toBe(409);
+  expect(race.body.error).toBe('DUPLICATE');
+ });
+ it('cleans up old access:* verification codes when company admin changes an employee email',async()=>{
+  const f=companyFixture();
+  f.tx.userAccount.findUnique.mockResolvedValue({id:'employee',status:'active',displayName:'Employee',email:'Old@Example.Invalid'});
+  f.tx.userRole.findMany.mockResolvedValue([{roleId:f.salesRole,departmentId:'department'}]);
+  f.tx.userAccount.findFirst.mockResolvedValueOnce(null);
+
+  const res=await request(f.app).patch('/admin/users/employee').set('Authorization',f.authorization).send({email:'New@Example.Invalid'});
+  expect(res.status).toBe(200);
+  expect(f.tx.userAccount.update).toHaveBeenCalledWith({where:{id:'employee'},data:{displayName:'Employee',email:'new@example.invalid'}});
+  expect(f.tx.userVerificationCode.deleteMany).toHaveBeenCalledWith({
+   where:{
+    OR:[
+     {id:{in:['access:invite:employee','access:recovery:employee']}},
+     {email:'old@example.invalid',purpose:{in:['account-access-invite','account-access-recovery']}},
+    ],
+   },
+  });
  });
 });
 

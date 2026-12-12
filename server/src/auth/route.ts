@@ -688,12 +688,28 @@ export function createAuthRouter(options: AuthRouterOptions) {
   router.post('/logout-all', asyncHandler(async (req: Request, res: Response) => {
     const token = pickRequestToken(req);
     if (!token) return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Not logged in.' });
-    let userId: string;
-    try { userId = auth.verifyToken(token).userId; } catch { return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' }); }
-    if (!userId) return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Not logged in.' });
+    let payload: ReturnType<typeof auth.verifyToken>;
     try {
-      const user = await options.prisma.userAccount.findUnique({ where: { id: userId }, select: { metadata: true } });
-      if (!user) return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: 'User not found.' });
+      payload = auth.verifyToken(token);
+    } catch {
+      res.clearCookie(COOKIE_NAME, { path: '/' });
+      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' });
+    }
+    if (!payload || typeof payload.userId !== 'string' || !payload.userId || (payload as any).kind === 'customer') {
+      res.clearCookie(COOKIE_NAME, { path: '/' });
+      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' });
+    }
+    const userId = payload.userId;
+    try {
+      const user = await options.prisma.userAccount.findUnique({ where: { id: userId }, select: { status: true, deletedAt: true, metadata: true } });
+      if (!user || user.status !== 'active' || user.deletedAt != null) {
+        res.clearCookie(COOKIE_NAME, { path: '/' });
+        return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Account disabled.' });
+      }
+      if (isTokenRevoked(user.metadata, tokenIssuedAtSec(payload as any), payload.credentialVersion)) {
+        res.clearCookie(COOKIE_NAME, { path: '/' });
+        return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' });
+      }
       const metadata = (user.metadata && typeof user.metadata === 'object' && !Array.isArray(user.metadata)) ? user.metadata as Record<string, unknown> : {};
       const at = new Date().toISOString();
       await options.prisma.userAccount.update({ where: { id: userId }, data: { metadata: revokeAllSessions(metadata,new Date(at)) as any } });
@@ -764,12 +780,19 @@ export function createAuthRouter(options: AuthRouterOptions) {
         data,
         include: { roles: { include: { department: true, role: { include: { permissions: { include: { permission: true } } } } } }, primaryDepartment: true },
       });
-      const tokenPayload = await buildLoadedAuthTokenPayload(options.prisma, user);
+      const tokenPayload = await buildLoadedAuthTokenPayload(options.prisma, user, payload.companyId ?? null, payload.platformCompany);
       const { roles, permissions, departmentIds, roleIds: newRoleIds } = tokenPayload;
+      const shownUser = tokenPayload.platformCompany ? await platformCompanyUser(options.prisma, user, tokenPayload.platformCompany, tokenPayload.platformCompany.companyId) : user;
       await options.prisma.auditLog.create({
         data: { id: `alog_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, actorId: user.id, action: 'update_profile', targetType: 'UserAccount', targetId: user.id, ip: req.ip },
       }).catch(() => undefined);
-      return res.json({ ok: true, user: serializeAuthUser(user, roles, permissions, departmentIds, { companyId: tokenPayload.companyId, newRoleIds, authorizationLoaded: tokenPayload.authorizationLoaded, permissionCeiling: payload.permissionCeiling }) });
+      return res.json({
+        ok: true,
+        user: {
+          ...serializeAuthUser(shownUser, roles, permissions, departmentIds, { companyId: tokenPayload.companyId, newRoleIds, authorizationLoaded: tokenPayload.authorizationLoaded, permissionCeiling: payload.permissionCeiling }),
+          ...(tokenPayload.platformCompany ? { platformCompany: tokenPayload.platformCompany } : {}),
+        },
+      });
     } catch (error) {
       if (error instanceof CompanyAccessError) {
         if (error.status === 401) res.clearCookie(COOKIE_NAME, { path: '/' });
@@ -980,6 +1003,17 @@ export function createAuthRouter(options: AuthRouterOptions) {
         return res.status(400).json({ ok: false, error: verifyResult.error, message: verifyResult.message });
       }
       await options.prisma.userAccount.update({ where: { id: payload.userId }, data: { email: normalizedEmail } });
+      if (typeof (options.prisma as any).userVerificationCode?.deleteMany === 'function') {
+        const oldEmail = user.email?.trim().toLowerCase();
+        await (options.prisma as any).userVerificationCode.deleteMany({
+          where: {
+            OR: [
+              { id: { in: [`access:invite:${payload.userId}`, `access:recovery:${payload.userId}`] } },
+              ...(oldEmail ? [{ email: oldEmail, purpose: { in: ['account-access-invite', 'account-access-recovery'] } }] : []),
+            ],
+          },
+        }).catch(() => undefined);
+      }
       invalidateAccountStatusCache(payload.userId);
       let refreshedToken: string | undefined;
       try {
@@ -993,7 +1027,10 @@ export function createAuthRouter(options: AuthRouterOptions) {
         logger.error('[auth] change-email token reissue failed', { userId: payload.userId, error: (err as Error).message });
       }
       return res.json({ ok: true, email: normalizedEmail, ...(refreshedToken ? issuedSession(refreshedToken) : {}) });
-    } catch (err) {
+    } catch (err: any) {
+      if (err?.code === 'P2002') {
+        return res.status(409).json({ ok: false, error: 'DUPLICATE', message: '该邮箱已被其他账号使用，请换一个邮箱。' });
+      }
       logger.error('[auth] change-email failed', { userId: payload.userId, error: (err as Error).message });
       return res.status(500).json({ ok: false, error: 'INTERNAL_ERROR', message: '邮箱未换绑，请稍后重试。' });
     }

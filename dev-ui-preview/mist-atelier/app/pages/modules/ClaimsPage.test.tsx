@@ -312,20 +312,39 @@ describe('ClaimsPage credit apply & refund alignment', () => {
     expect(queryByRole(document.body, 'dialog')).toBeNull();
   });
 
-  it('refreshes labels and claimCreateSpec cleanly across zh-CN <-> en-US language switches', async () => {
-    setInterfaceLanguage('zh-CN');
-    await mount();
-    expect(host.textContent).toContain('售后索赔');
-
-    await act(async () => {
-      setInterfaceLanguage('en-US');
-      await ensureEnglishCatalogue();
-    });
-    expect(host.textContent).not.toContain('售后索赔');
-
-    await act(async () => {
+  it('refreshes labels and claimCreateSpec cleanly across zh-CN <-> en-US language switches without double-wrapping title', async () => {
+    try {
       setInterfaceLanguage('zh-CN');
-    });
-    expect(host.textContent).toContain('售后索赔');
+      await mount();
+      expect(host.textContent).toContain('售后索赔');
+
+      await act(async () => {
+        setInterfaceLanguage('en-US');
+        await ensureEnglishCatalogue();
+      });
+      expect(host.textContent).not.toContain('售后索赔');
+      expect(host.textContent).not.toContain('Claims记录');
+      expect(host.textContent).not.toContain('搜索Claims');
+      const search = host.querySelector<HTMLInputElement>('.mist-search input');
+      expect(search).toBeTruthy();
+      expect(search!.placeholder).not.toContain('搜索Claims');
+      expect(search!.placeholder).not.toMatch(/[\u4e00-\u9fff]/);
+      expect(host.textContent).not.toContain(' 条');
+
+      // Empty state in EN must not produce mixed Chinese/English like "No Claims记录 yet"
+      bridge.current.state.platform.claims = [];
+      await act(async () => publish());
+      expect(host.textContent).not.toContain('Claims记录');
+      expect(host.textContent).not.toContain('售后索赔记录');
+      expect(host.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+
+      await act(async () => {
+        setInterfaceLanguage('zh-CN');
+      });
+      expect(host.textContent).toContain('售后索赔');
+    } finally {
+      act(() => { setInterfaceLanguage('zh-CN'); });
+      localStorage.removeItem('bambook.device.locale');
+    }
   });
 });

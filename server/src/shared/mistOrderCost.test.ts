@@ -417,4 +417,46 @@ describe('订单实际成本与费用分摊', () => {
     expect(afterLink.purchases.find(p => p.key === 'pur:po-held')).toMatchObject({ amount: 8000 });
     expect(afterLink).toMatchObject({ revenueCny: 10000, purchaseCny: 8000, marginEx: 2000, estimated: false });
   });
+
+  it('Wave 28: cost.expense.* 强制真实日历日校验（杜绝非法日期与绕过月结锁），且 cost.expense.payable 拦截停用/暂停/冻结供应商', () => {
+    const f = fixture();
+    const base = { category: 'freight', vendor: '某货代', ref: 'FW-DATE', currency: 'USD', amount: 200, scope: 'orders', orderIds: [f.o17.id], basis: 'equal' };
+
+    // 1) cost.expense.register 拒绝空日期及非真实日历日（含已结账场景下的 2025-99-99 绕过尝试）
+    f.state.periodCloses = [{ month: '2025-12', closedAt: '2026-01-05T00:00:00Z', closedBy: '财务李', note: '年底结账' }];
+    expect(() => f.run('cost.expense.register', { ...base, date: '' })).toThrow('请填写费用日期');
+    for (const badDate of ['2026-99-99', '2026-02-31', '2026-02-29', '2025-99-99', '2026-00-10', '2026-04-31']) {
+      expect(() => f.run('cost.expense.register', { ...base, date: badDate })).toThrow('费用日期格式无效');
+    }
+    expect(activeExpenses(f.state)).toHaveLength(0);
+
+    // 合法日历日可正常登记
+    const { id } = f.run('cost.expense.register', { ...base, date: '2026-10-15' });
+
+    // 2) cost.expense.payable 拒绝空到期日及非真实日历日
+    const supplier = f.state.market.suppliers[0];
+    expect(() => f.run('cost.expense.payable', { id, supplierId: supplier.id, due: '' })).toThrow('请填写付款到期日');
+    for (const badDue of ['2026-99-99', '2026-02-31', '2026-02-29', '2026-13-01']) {
+      expect(() => f.run('cost.expense.payable', { id, supplierId: supplier.id, due: badDue })).toThrow('付款到期日格式无效');
+    }
+
+    // 3) 停用（blocked）或已生效暂停合作（paused）供应商拦截转应付
+    f.run('market.supplier.status', { id: supplier.id, status: 'blocked', reason: '资质失效停用' });
+    expect(() => f.run('cost.expense.payable', { id, supplierId: supplier.id, due: '2026-11-15' })).toThrow(/已停用.*资质失效停用/);
+
+    f.run('market.supplier.status', { id: supplier.id, status: 'paused', reason: '对账异常暂停' });
+    expect(() => f.run('cost.expense.payable', { id, supplierId: supplier.id, due: '2026-11-15' })).toThrow(/已暂停合作.*对账异常暂停/);
+
+    f.run('market.supplier.status', { id: supplier.id, status: 'active', reason: '恢复合作' });
+
+    // 4) 往来冻结（relationHoldReason）供应商拦截转应付，解冻后放行
+    const rel = f.state.market.relations.find((r: any) => r.supplierId === supplier.id)!;
+    expect(rel).toBeTruthy();
+    f.run('market.relation.hold', { id: rel.id, frozen: true, reason: '存在未结争议' });
+    expect(() => f.run('cost.expense.payable', { id, supplierId: supplier.id, due: '2026-11-15' })).toThrow(/往来已冻结.*存在未结争议/);
+
+    f.run('market.relation.hold', { id: rel.id, frozen: false, reason: '争议已处理' });
+    const bill = f.run('cost.expense.payable', { id, supplierId: supplier.id, due: '2028-02-29' });
+    expect(f.state.payables.bills.find((b: any) => b.id === bill.id)).toMatchObject({ supplierId: supplier.id, due: '2028-02-29', expenseId: id });
+  });
 });

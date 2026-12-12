@@ -13,7 +13,7 @@ export async function saveCompanyAccountAssignment(prisma: PrismaClient, input: 
   if (input.departmentId !== undefined && input.departmentId !== null && (typeof input.departmentId !== 'string' || !input.departmentId.trim())) throw new CompanyAccountError('请选择有效部门。', 400, 'INVALID_DEPARTMENT');
   const suppliedName = input.displayName !== undefined, suppliedEmail = input.email !== undefined;
   if (suppliedName && (typeof input.displayName !== 'string' || !input.displayName.trim())) throw new CompanyAccountError('请填写姓名。', 400, 'VALIDATION_FAILED');
-  if (suppliedEmail && (typeof input.email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.email.trim()))) throw new CompanyAccountError('请填写有效邮箱。', 400, 'VALIDATION_FAILED');
+  if (suppliedEmail && (typeof input.email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.email.trim()) || input.email.trim().length > 254)) throw new CompanyAccountError('请填写有效邮箱。', 400, 'VALIDATION_FAILED');
   await prisma.$transaction(async tx => {
     const platformActor = input.actorIsPlatform ? await tx.userAccount.findUnique({ where: { id: input.actorId }, select: { platformRole: true, status: true, deletedAt: true } }) : null;
     if (input.actorIsPlatform && (!platformActor || platformActor.platformRole !== 'platform_admin' || platformActor.status !== 'active' || platformActor.deletedAt != null)) throw new CompanyAccountError('平台管理权限已失效。', 403, 'FORBIDDEN');
@@ -47,10 +47,34 @@ export async function saveCompanyAccountAssignment(prisma: PrismaClient, input: 
     const displayName = suppliedName ? (input.displayName as string).trim() : target.displayName;
     const normalizedEmail = suppliedEmail ? (input.email as string).trim().toLowerCase() : target.email;
     const email = normalizedEmail === target.email?.toLowerCase() ? target.email : normalizedEmail;
-    if (displayName !== target.displayName || email !== target.email) {
+    const emailChanged = email !== target.email;
+    if (displayName !== target.displayName || emailChanged) {
       const companies = await tx.companyMember.count({ where: { userId: input.userId, status: { in: ['active', 'pending', 'suspended'] } } });
       if (companies > 1 && !platformActor) throw new CompanyAccountError('跨公司账号资料由本人或平台管理员维护。', 403, 'PLATFORM_ACCOUNT_REQUIRED');
-      await tx.userAccount.update({ where: { id: input.userId }, data: { displayName, email } });
+      if (emailChanged && email && typeof (tx.userAccount as any)?.findFirst === 'function') {
+        const duplicate = await tx.userAccount.findFirst({
+          where: { email: { equals: email, mode: 'insensitive' }, id: { not: input.userId } },
+          select: { id: true },
+        });
+        if (duplicate) throw new CompanyAccountError('该邮箱已被其他账号使用，请换一个邮箱。', 409, 'DUPLICATE');
+      }
+      try {
+        await tx.userAccount.update({ where: { id: input.userId }, data: { displayName, email } });
+      } catch (err: any) {
+        if (err?.code === 'P2002') throw new CompanyAccountError('该邮箱已被其他账号使用，请换一个邮箱。', 409, 'DUPLICATE');
+        throw err;
+      }
+      if (emailChanged && typeof (tx as any)?.userVerificationCode?.deleteMany === 'function') {
+        const oldEmail = target.email?.trim().toLowerCase();
+        await tx.userVerificationCode.deleteMany({
+          where: {
+            OR: [
+              { id: { in: [`access:invite:${input.userId}`, `access:recovery:${input.userId}`] } },
+              ...(oldEmail ? [{ email: oldEmail, purpose: { in: ['account-access-invite', 'account-access-recovery'] } }] : []),
+            ],
+          },
+        });
+      }
     }
     await tx.userRole.deleteMany({ where: { userId: input.userId, role: { companyId: input.companyId } } });
     for (const role of roles) await tx.userRole.create({ data: { id: randomUUID(), userId: input.userId, roleId: role.id, departmentId } });

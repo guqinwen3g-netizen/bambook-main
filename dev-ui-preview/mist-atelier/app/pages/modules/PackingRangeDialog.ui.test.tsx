@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getByLabelText, getByRole } from '@testing-library/dom';
 import { MistRoot, ToastProvider } from '../../../../../components/mist';
+import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { PackingRangeDialog, type PackingRow } from './PackingRangeDialog';
 
 let host: HTMLDivElement;
@@ -147,4 +148,42 @@ it('W13: reports max-2000-carton error in footer when 2000 full cartons plus 1 t
   setValue(getByLabelText(dlg, '每箱数量') as HTMLInputElement, '10'); // 2000 满箱余 1
   await act(async () => getByLabelText(dlg, /同时生成尾箱/).click());
   expect(dlg.textContent).toContain('一次最多 2000 箱');
+});
+
+it('W28: renders auto-calculated carton preset without mixed Chinese remainder in en-US', async () => {
+  try {
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    act(() => root.render(
+      <MistRoot>
+        <ToastProvider>
+          <PackingRangeDialog
+            fabric={false}
+            sources={[{ value: 'line-en', label: 'Style-EN', lineId: 'line-en', plannedQuantity: 1000 }]}
+            lots={[]}
+            unit={() => '件'}
+            onClose={vi.fn()}
+            onApply={vi.fn()}
+          />
+        </ToastProvider>
+      </MistRoot>,
+    ));
+    const dlg = getByRole(document.body, 'dialog');
+    const qtyInput = dlg.querySelector<HTMLInputElement>('input[type="number"]')!;
+    setValue(qtyInput, '24'); // 41 cartons, remainder 16
+    const chipWithRem = dlg.querySelector<HTMLButtonElement>('.mist-preset-chip')!;
+    expect(chipWithRem.textContent).toContain('Auto-calculated to 41');
+    expect(chipWithRem.textContent).not.toContain('，余');
+    expect(chipWithRem.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+
+    setValue(qtyInput, '25'); // 40 cartons, remainder 0
+    const chipExact = dlg.querySelector<HTMLButtonElement>('.mist-preset-chip')!;
+    expect(chipExact.textContent).toContain('Auto-calculated to 40');
+    expect(chipExact.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
 });

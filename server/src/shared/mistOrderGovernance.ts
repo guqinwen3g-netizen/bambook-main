@@ -268,6 +268,7 @@ export function applyOrderGovernanceCommand(root:MistState,command:OrderGovernan
 const CLOSE_MARK='#close:';
 export const closureReviewEntity=(orderId:string,lineId:string)=>orderId+CLOSE_MARK+lineId;
 function closableLine(root:MistState,order:GovernedOrder,lineId:string){const line=root.orderLines.find(l=>l.id===lineId&&l.orderId===order.id) as ClosableLine|undefined;return line||fail('条目不存在','NOT_FOUND');}
+function activeLineShippingPlans(root:MistState,lineId:string){return (root.fulfillment?.shippingPlans||[]).filter(plan=>plan.state==='planned'&&Array.isArray(plan.lines)&&plan.lines.some(l=>l.lineId===lineId));}
 function closeLine(root:MistState,p:{orderId:string;lineId:string;reason:string},context:MistContext):MistCommandResult{
  const order=getOrder(root,p.orderId),g=governance(order),line=closableLine(root,order,p.lineId);assertOrderWritable(order);
  if(g.status!=='approved')fail('订单主单尚未批准，不能结案','PRECONDITION');if(g.changeDraft?.status==='pending')fail('订单有待审批的变更，请先处理变更审批','PRECONDITION');
@@ -275,6 +276,8 @@ function closeLine(root:MistState,p:{orderId:string;lineId:string;reason:string}
  const reason=text(p.reason,'结案原因',true,500),facts=lineShipmentFacts(root,line.id);
  if(order.replacementSource&&Math.round(facts.departed*10000)!==Math.round(line.qty*10000))fail('补发货物尚未发齐，不能结案','PRECONDITION');
  if(facts.open.length)fail(`该条目还有未离港的有效出运（${facts.open.map(s=>s.code).join('、')}），须先离港或取消后再结案`,'PRECONDITION');
+ const activePlans=activeLineShippingPlans(root,line.id);
+ if(activePlans.length)fail(`该条目还有活跃出运计划（${activePlans.map(s=>s.code).join('、')}），请先从对应出运计划移出或取消后再按实际结案`,'PRECONDITION');
  const range=toleranceRange(line.qty,g.contract),within=facts.departed>=range.min&&facts.departed<=range.max;
  const breakdown=(line as ClosableLine&{breakdown?:OrderLineBreakdown}).breakdown;
  const closure:OrderLineClosure={id:context.id(),status:within?'closed':'pending',quantity:facts.departed,ordered:line.qty,min:range.min,max:range.max,reason,requesterId:context.actorId||'',requesterName:context.actorName,requestedAt:context.now,reviewerIds:[],source:{orderId:order.id,lineId:line.id,orderCode:order.code,poNumber:g.contract.poNumber,style:line.style,name:line.name,unit:line.unit,...(breakdown?{breakdown:structuredClone(breakdown)}:{}),tolerance:{overPercent:g.contract.overPercent??null,shortPercent:g.contract.shortPercent??null}}};
@@ -291,7 +294,7 @@ function decideClosure(root:MistState,p:{id:string;decision:'approved'|'rejected
  if(!context.actorId||context.actorId===c!.requesterId)fail('申请人不能审批自己的结案申请','FORBIDDEN');
  if(!c!.reviewerIds.includes(context.actorId)||!reviewers(context,order.type).includes(context.actorId))fail('当前账号不在本次及当前有效审批名单','FORBIDDEN');
  if(!['approved','rejected'].includes(p.decision))fail('审批决定无效');const note=text(p.note,'审批意见',true);
- const facts=lineShipmentFacts(root,line.id);if(order.replacementSource&&p.decision==='approved'&&Math.round(facts.departed*10000)!==Math.round(line.qty*10000))fail('补发货物尚未发齐，不能结案','PRECONDITION');if(p.decision==='approved'&&(facts.open.length||facts.departed!==c!.quantity))fail('条目出运事实已变化，请退回后重新申请结案','CONFLICT');
+ const facts=lineShipmentFacts(root,line.id);if(order.replacementSource&&p.decision==='approved'&&Math.round(facts.departed*10000)!==Math.round(line.qty*10000))fail('补发货物尚未发齐，不能结案','PRECONDITION');const activePlans=activeLineShippingPlans(root,line.id);if(p.decision==='approved'&&activePlans.length)fail(`该条目还有活跃出运计划（${activePlans.map(s=>s.code).join('、')}），请先从对应出运计划移出或取消后再按实际结案`,'PRECONDITION');if(p.decision==='approved'&&(facts.open.length||facts.departed!==c!.quantity))fail('条目出运事实已变化，请退回后重新申请结案','CONFLICT');
  c!.status=p.decision==='approved'?'closed':'rejected';c!.decidedBy=context.actorId;c!.decidedName=context.actorName;c!.decidedAt=context.now;c!.note=note;
  event(root,context,order,`条目结案审批${p.decision==='approved'?'通过':'退回'}：${line.style}，${note}`);notifyMist(root,context,{title:`${order.code} · ${line.style} 结案审批${p.decision==='approved'?'通过':'退回'}`,detail:note,target:{view:'orders/detail',id:order.id}},[c!.requesterId]);order.updatedAt=context.now;
  return{id:order.id,orderId:order.id,lineId:line.id,closure:c!.status};

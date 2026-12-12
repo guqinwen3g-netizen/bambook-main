@@ -135,7 +135,7 @@ export function ProductPage() {
   const rows = statusRows.filter(p => (filter === 'all' || p.category === filter) && (supplierFilter === 'all' || p.supplierId === supplierFilter) && (seasonFilter === 'all' || p.season === seasonFilter));
   if (editor) return <MarketActionEditor spec={editor} onClose={() => setEditor(null)} />;
   return <ModuleWorkbench
-    title={uiText("数字档案")}
+    title="数字档案"
     eyebrow={uiText("订单履约 · 产品")}
     rows={rows}
     allRows={w.market.products}

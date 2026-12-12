@@ -1,6 +1,6 @@
 /**
  * ord30 / ord23 订单拆分与合并（2026-11-04）。
- * 只在订单尚无后续业务时办理：没有采购、生产、样品、QC、出运、单证、发票、资金归属、信用证、费用、索赔等记录。
+ * 只在订单尚无后续业务时办理：没有采购、生产、样品、索样申请、QC、出运、出运计划、单证、发票、资金归属、信用证、费用、索赔等记录。
  * 拆分：把选中的条目（整条或其中一部分数量）移到新的草稿订单，可另定交期；带分色分码的条目只能整条移出。
  * 合并：同一客户、同一类型、同一币种的两张订单，把来源订单的条目并入目标订单，来源订单作废并注明去向。
  * 已批准的订单拆分或合并后回到草稿，按新内容重新提交主单审批。审批中、已作废、已取消、补发、内部用途订单不办理。
@@ -30,8 +30,10 @@ export function orderDownstreamFacts(root: Root, orderId: string): string[] {
   has('询价', root.rfqs, r => r.orderId === orderId);
   has('生产', root.productions, r => r.orderId === orderId);
   has('样品', f.samples, r => r.source?.kind === 'orderLine' && r.source.orderId === orderId);
+  has('索样申请', root.sampleRequests, r => r.state !== 'cancelled' && r.orderId === orderId);
   has('QC', f.qcTasks, r => r.source?.kind === 'orderLine' && r.source.orderId === orderId);
   has('出运', f.shipments, r => (r.lines || []).some((l: any) => l.orderId === orderId));
+  has('出运计划', f.shippingPlans, r => r.state !== 'cancelled' && (r.lines || []).some((l: any) => l.orderId === orderId || (!!l.lineId && lineIds.has(l.lineId))));
   has('出运条款', f.shippingTerms, r => r.orderId === orderId);
   has('单证', f.documents, r => r.orderId === orderId);
   has('发票', root.invoices, r => r.orderId === orderId);

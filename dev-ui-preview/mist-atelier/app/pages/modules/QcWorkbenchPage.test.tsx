@@ -4,6 +4,7 @@ import {createRoot,type Root} from 'react-dom/client';
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import {getByRole,getAllByRole,getByLabelText,queryByRole,within} from '@testing-library/dom';
 import {MistRoot,ToastProvider} from '../../../../../components/mist';
+import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../../services/interfaceLanguage';
 import {PageNavigationGuardContext,usePageNavigationController} from '../../../../../components/mist/pageNavigation';
 import {createMistState,type MistState} from '../../../../../server/src/shared/mistWorkspace';
 import type {FulfillmentQcTask} from '../../../../../server/src/shared/mistFulfillment';
@@ -704,4 +705,42 @@ it('W27: rejects negative or empty/non-finite measurement values and submits val
    measurements:[{point:'胸围',standard:100,actual:100.5,tolerance:1}],
   }),
  }),{expectedRevision:0});
+});
+
+it('W28: translates group header subtitle and collapse/expand aria-label in en-US', async () => {
+  store.state!.orders.push({ id: 'o-en', code: 'SO-EN-1', customer: 'Nordic Buyer', type: 'garment' } as any);
+  store.state!.orderLines.push({ id: 'l-en', orderId: 'o-en', style: 'ST-01', name: 'Coat', unit: '件' } as any);
+  store.state!.fulfillment.qcTasks.push(
+    task('qc-open', { source: { kind: 'orderLine', orderId: 'o-en', lineId: 'l-en' }, factory: 'Alpha Mill', location: 'Line 1', contact: 'Alex', due: '2026-10-20', requestedBy: 'Sam', state: 'pending' }),
+    task('qc-done', { source: { kind: 'orderLine', orderId: 'o-en', lineId: 'l-en' }, factory: 'Beta Mill', location: 'Line 2', contact: '', due: '2026-10-18', requestedBy: 'Sam', state: 'reported' }),
+  );
+  try {
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    render();
+    const groups = [...host.querySelectorAll<HTMLElement>('[data-qc-group]')];
+    expect(groups).toHaveLength(2);
+    const openSub = groups[0].querySelector('.mist-card-sub')!.textContent || '';
+    expect(openSub).toContain('1 tasks pending');
+    expect(openSub).toContain('Earliest');
+    expect(openSub).toContain('Contact Alex');
+    expect(openSub).not.toMatch(/[\u4e00-\u9fff]/);
+
+    const doneSub = groups[1].querySelector('.mist-card-sub')!.textContent || '';
+    expect(doneSub).toContain('Returned');
+    expect(doneSub).toContain('On-site contact not recorded');
+    expect(doneSub).not.toMatch(/[\u4e00-\u9fff]/);
+
+    const toggleBtn = groups[0].querySelector<HTMLButtonElement>('.mist-card-tools button')!;
+    expect(toggleBtn.getAttribute('aria-label')).toBe('Collapse Alpha Mill · Line 1');
+    expect(toggleBtn.getAttribute('aria-label')).not.toMatch(/[\u4e00-\u9fff]/);
+    await click(toggleBtn);
+    expect(toggleBtn.getAttribute('aria-label')).toBe('Expand Alpha Mill · Line 1');
+    expect(toggleBtn.getAttribute('aria-label')).not.toMatch(/[\u4e00-\u9fff]/);
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
 });

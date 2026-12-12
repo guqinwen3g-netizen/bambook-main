@@ -1,6 +1,6 @@
 import { businessInputInstant } from '../../runtime/businessClock';
 import { MistPresentedErrorContext } from '../../runtime/errorPresentation';
-import { uiText, ui } from '../../../../../services/interfaceLanguage';
+import { uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 /** QC 工作台：先选面料 / 成衣专业板块，再分样品评审 / 生产检验；任务按工厂与检查地点分组，详情承接报告、门禁与业务恢复。 */
 import React from 'react';
 import { CalendarClock, ChevronDown, ChevronRight, ClipboardCheck, Columns3, Layers, List, Plus, RefreshCw, Repeat2, SearchX, Shirt, UserRoundCheck } from 'lucide-react';
@@ -111,6 +111,7 @@ function taskSubject(state: MistState, task: FulfillmentQcTask) {
 }
 
 export function QcWorkbenchPage() {
+  const locale = useInterfaceLanguage();
   const presentedError=React.useContext(MistPresentedErrorContext);
   const { state, run, error, refresh, loading, saving, pending, workspace } = useMistWorkspace(), session = useMistSession(), { route, go } = useNav(), editor = useEditor(), toast = useToast();
   const liveSource=React.useRef({state,workspaceId:workspace?.id,revision:workspace?.revision??0});
@@ -264,10 +265,10 @@ export function QcWorkbenchPage() {
       ]} itemKey={t => t.id} onOpen={pick} renderCard={t => <><Mono>{t.code}</Mono><div>{uiText(state ? fulfillmentSourceObjectTitle(state, t.source) : t.code)}</div><div>{uiText(state ? `${fulfillmentSourceLabel(state, t.source)} · ${t.factory}` : `${t.factory} · ${t.location}`)}</div><div className="mist-kb-card-foot"><Pill tone={QC_STATE_TONE[t.state]}>{QC_STATE_LABEL[t.state]}</Pill><span className="mist-spacer" />{t.due}</div></>} /> : <Card>{empty}</Card>)
     : <div className="mist-col" data-qc-groups>
         {!groups.length && <Card>{empty}</Card>}
-        {groups.map(group => { const open = !collapsed.includes(group.key); return <Card key={group.key} data-qc-group={group.key}>
-          <CardHeader title={uiText(`${group.factory} · ${group.location}`)} sub={uiText([group.open ? `${group.open} 条待办` : '已回传', group.earliest ? `最早 ${shortWhen(group.earliest)}` : '', group.contacts.length ? `联系人 ${group.contacts.join('、')}` : '现场联系人未记录'].filter(Boolean).join(' · '))}
+        {groups.map(group => { const open = !collapsed.includes(group.key); const groupTitle = `${uiText(group.factory)} · ${uiText(group.location)}`; return <Card key={group.key} data-qc-group={group.key}>
+          <CardHeader title={groupTitle} sub={[group.open ? ui`${group.open} 条待办` : uiText('已回传'), group.earliest ? ui`最早 ${shortWhen(group.earliest)}` : '', group.contacts.length ? ui`联系人 ${group.contacts.join(locale === 'en-US' ? ', ' : '、')}` : uiText('现场联系人未记录')].filter(Boolean).join(' · ')}
             leading={<Tile icon={domain === 'fabric' ? Layers : Shirt} tone={group.open ? 'accent' : undefined} />}
-            tools={<Button size="sm" variant="quiet" icon={open ? ChevronDown : ChevronRight} aria-expanded={open} aria-label={uiText(`${open ? '收起' : '展开'} ${group.factory} · ${group.location}`)} onClick={() => toggleGroup(group.key)}>{group.tasks.length}{uiText(" 条")}</Button>} />
+            tools={<Button size="sm" variant="quiet" icon={open ? ChevronDown : ChevronRight} aria-expanded={open} aria-label={open ? ui`收起 ${groupTitle}` : ui`展开 ${groupTitle}`} onClick={() => toggleGroup(group.key)}>{group.tasks.length}{uiText(" 条")}</Button>} />
           {open && <div className="mist-tasks">{group.tasks.map(task => <button key={task.id} type="button" className="mist-task" data-workbench-item aria-pressed={task.id === current?.id} onClick={() => pick(task)}>
             <span className="mist-task-when" data-urgent={isOverdue(task, day) || undefined}>{uiText(task.due ? shortWhen(task.due) : '未排期')}</span>
             <div style={{ minWidth: 0 }}>
@@ -275,7 +276,7 @@ export function QcWorkbenchPage() {
               <div className="mist-task-d">{uiText(state ? [fulfillmentSourceLabel(state, task.source), task.kind === 'sample' ? taskSubject(state, task) : ''].filter(Boolean).join(' · ') : '')}{uiText(" · 发起 ")}{task.requestedBy}{uiText(isOverdue(task, day) ? ' · 已过预计检查日' : '')}</div>
             </div>
             <Pill tone={QC_STATE_TONE[task.state]}>{QC_STATE_LABEL[task.state]}</Pill>
-            <span className="mist-note">{task.assignee || '未认领'}</span>
+            <span className="mist-note">{task.assignee || uiText('未认领')}</span>
             <span className="mist-go"><Icon icon={ChevronRight} size="sm" /></span>
           </button>)}</div>}
         </Card>; })}
@@ -320,7 +321,7 @@ export function QcWorkbenchPage() {
     {(failure || error&&error!==presentedError) && <FailureNotice title="QC操作未完成" detail={failure || error} retry={error ? () => void refresh() : undefined} />}
     {!state ? <Card><EmptyState icon={ClipboardCheck} title={uiText(loading?'正在读取QC资料':'QC资料未读取')} /></Card> : <><div className="mist-domains" role="tablist" aria-label={uiText("QC 专业板块")} {...domainTabs.listProps}>
       {(['fabric', 'garment'] as const).map(value => { const m = metrics[value]; return <CardButton key={value} role="tab" aria-selected={domain === value} className="mist-domain" {...domainTabs.tabProps(value)} onClick={() => changeDomain(value)}>
-        <span className="mist-domain-h"><Tile icon={value === 'fabric' ? Layers : Shirt} tone={domain === value ? 'accent' : undefined} /><b>{DOMAIN_LABEL[value]}</b><span className="mist-spacer" /><span className="mist-note">{uiText(canQc(value) ? '可操作' : '只读')}{uiText(" · 共 ")}{m.total}{uiText(" 条")}</span></span>
+        <span className="mist-domain-h"><Tile icon={value === 'fabric' ? Layers : Shirt} tone={domain === value ? 'accent' : undefined} /><b>{uiText(DOMAIN_LABEL[value])}</b><span className="mist-spacer" /><span className="mist-note">{uiText(canQc(value) ? '可操作' : '只读')}{uiText(" · 共 ")}{m.total}{uiText(" 条")}</span></span>
         <span className="mist-domain-nums">
           <span><small>{uiText("待处理样品")}</small><b>{m.samples}</b></span>
           <span><small>{uiText("未结生产检验")}</small><b>{m.branches}</b></span>
