@@ -70,6 +70,7 @@ import {applyDomesticTradeCommand,domesticTradeCommandPermission,type DomesticTr
 import {
   MistCommandError,
   mistMoneyMinor,
+  lineAmountMinor,
   lineAmount,
   mistFxRate,
   mistFxLockUsage,
@@ -95,6 +96,7 @@ import {
 export {
   MistCommandError,
   mistMoneyMinor,
+  lineAmountMinor,
   lineAmount,
   mistFxRate,
   mistFxLockUsage,
@@ -287,11 +289,15 @@ export type MistFxRecord = { id: string; code: string; kind: 'lock' | 'settlemen
   /** 结汇对应的到账流水与分配原币金额（登记时选择，合计不超过卖出金额；未分配部分在报表单列）。冲回结汇即释放。 */
   receipts?: Array<{ receiptId: string; amount: number }>;
   createdAt: string; actor: string; actorId?: string; reversed?: { at: string; actor: string; reason: string } };
+const FX_RATE_SCALE = BigInt(1000000);
+function parseFxRateScaled(rate: string): bigint {
+  const [w, f = ''] = rate.split('.');
+  return BigInt(w) * FX_RATE_SCALE + BigInt(f.padEnd(6, '0'));
+}
 /** 按 6 位小数的汇率字符串换算本币（分），四舍五入；只用于锁汇合同金额，不用于估算余额。 */
 export function mistFxLocalMinor(amountMinor: number, rate: string): number {
   if (!/^\d{1,6}(\.\d{1,6})?$/.test(rate) || !(Number(rate) > 0)) throw new MistCommandError('VALIDATION', '汇率须为正数，最多 6 位小数');
-  const [w, f = ''] = rate.split('.'), scaled = BigInt(w) * BigInt(1000000) + BigInt(f.padEnd(6, '0'));
-  const out = (BigInt(amountMinor) * scaled + BigInt(500000)) / BigInt(1000000);
+  const out = (BigInt(amountMinor) * parseFxRateScaled(rate) + BigInt(500000)) / FX_RATE_SCALE;
   if (out > BigInt(Number.MAX_SAFE_INTEGER)) throw new MistCommandError('VALIDATION', '金额超出支持范围');
   return Number(out);
 }
@@ -1592,11 +1598,20 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
         if(command.type==='finance.acceptSuggestions'&&!samePayer)continue;
         if(!samePayer&&(typeof pair.payerBasis!=='string'||!pair.payerBasis.trim()))throw new MistCommandError('VALIDATION',`到账付款方「${r.payer}」与发票客户「${i.customer||'客户'}」不一致，请填写付款方关系依据（如代付说明、母子公司关系）`);
         const payerBasis=samePayer?(pair.payerBasis?text(pair.payerBasis,'付款方关系依据',true,2000):''):text(pair.payerBasis,'付款方关系依据',true,2000);
-        // Receipt side in receipt currency: invoice amount ÷ rate, rounded to cents.
-        const toReceipt=(invoiceMinor:number)=>cross?Math.round(invoiceMinor/Number(rate)):invoiceMinor,toInvoice=(receiptMinor:number)=>cross?Math.floor(receiptMinor*Number(rate)):receiptMinor;
-        const amount=pair.amount===undefined?major(Math.min(toInvoice(mistMoneyMinor(r.remaining)),mistMoneyMinor(i.open))):positive(pair.amount,'核销金额');
+        // Receipt side in receipt currency: invoice amount ÷ rate, rounded to cents (exact BigInt scaling).
+        const rateScaled = cross ? parseFxRateScaled(rate!) : FX_RATE_SCALE;
+        const toReceipt = (invoiceMinor: number): number => {
+          if (!cross) return invoiceMinor;
+          const out = (BigInt(invoiceMinor) * FX_RATE_SCALE * BigInt(2) + rateScaled) / (rateScaled * BigInt(2));
+          if (out > BigInt(Number.MAX_SAFE_INTEGER)) throw new MistCommandError('VALIDATION', '金额超出支持范围');
+          return Number(out);
+        };
+        const toInvoiceBig = (receiptMinor: number): bigint => cross ? (BigInt(receiptMinor) * rateScaled) / FX_RATE_SCALE : BigInt(receiptMinor);
+        const openMinor = mistMoneyMinor(i.open), remainMinor = mistMoneyMinor(r.remaining);
+        const autoMinor = (() => { const maxInv = toInvoiceBig(remainMinor), openBig = BigInt(openMinor); return Number(maxInv < openBig ? maxInv : openBig); })();
+        const amount=pair.amount===undefined?major(autoMinor):positive(pair.amount,'核销金额');
         const cents=mistMoneyMinor(amount),receiptCents=toReceipt(cents);
-        if(cents<=0||cents>mistMoneyMinor(i.open)||receiptCents<=0||receiptCents>mistMoneyMinor(r.remaining))throw new MistCommandError('VALIDATION',`${i.code} 核销金额超出可分配余额`);
+        if(cents<=0||cents>openMinor||receiptCents<=0||receiptCents>remainMinor)throw new MistCommandError('VALIDATION',`${i.code} 核销金额超出可分配余额`);
         state.allocations.push({id:context.id(),receiptId:r.id,invoiceId:i.id,amount,currency:i.currency,createdAt:context.now,actor:context.actorName,...(payerBasis?{payerBasis}:{}),...(cross?{receiptAmount:major(receiptCents),receiptCurrency:r.currency,rate,rateBasis}:{})});applied++;recalculate(state);
         event(state,context,'invoice',i.id,'核销 '+r.code+' → '+i.code+(cross?`（${major(receiptCents)} ${r.currency} @${rate} = ${amount} ${i.currency}）`:''),{view:'payment-vouchers',id:i.id},'general',notificationOwners(state,'invoice',i.id));
       }

@@ -4,6 +4,7 @@ import {createRoot,type Root} from 'react-dom/client';
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import {getByRole,getAllByRole,getByLabelText,queryByRole,within} from '@testing-library/dom';
 import {MistRoot,ToastProvider} from '../../../../../components/mist';
+import {PageNavigationGuardContext,usePageNavigationController} from '../../../../../components/mist/pageNavigation';
 import {createMistState,type MistState} from '../../../../../server/src/shared/mistWorkspace';
 import type {FulfillmentQcTask} from '../../../../../server/src/shared/mistFulfillment';
 import {Nav} from '../../nav';
@@ -477,4 +478,117 @@ it('renders layered object title and concise order/PO source codes without dupli
  expect(list.textContent).toContain('SO-F-2026-0001 · PO-2026-00006-01');
  expect(list.textContent).not.toContain('FUL-PO-2026-00006-01');
  expect(list.textContent).not.toContain('#1');
+});
+
+it('QcReportEditor: allows clean exit and reverted draft without prompting, while blocking dirty edits across back, cancel, in-app navigation and beforeunload',async()=>{
+ store.state!.orders.push({id:'ord-g',code:'SO-G-1',type:'garment'} as any);
+ store.state!.orderLines.push({id:'line-g',orderId:'ord-g',name:'T恤',style:'ST-1',qty:500,unit:'件',price:10} as any);
+ store.state!.productions.push({id:'prod-g',orderId:'ord-g',lineId:'line-g',code:'PR-1',factory:'华美制衣',qty:500} as any);
+ store.state!.fulfillment.productionFacts.push({productionId:'prod-g',sizes:[{size:'M',quantity:200},{size:'L',quantity:300}]} as any);
+ store.state!.fulfillment.qcTasks.push(
+  task('qc-g-guard',{code:'QC-G-1',domain:'garment',kind:'production',state:'working',assignee:'QC甲',assigneeId:'qc-a',source:{kind:'orderLine',orderId:'ord-g',lineId:'line-g',productionId:'prod-g'}}),
+  task('qc-f-guard',{code:'QC-F-1',domain:'fabric',kind:'production',state:'working',assignee:'QC甲',assigneeId:'qc-a',source:{kind:'orderLine',orderId:'ord-f',lineId:'line-f',productionId:'prod-f'}}),
+ );
+ store.state!.orders.push({id:'ord-f',code:'SO-F-1',type:'fabric'} as any);
+ store.state!.orderLines.push({id:'line-f',orderId:'ord-f',name:'棉斜纹',style:'FB-1',qty:100,unit:'米',price:20} as any);
+ store.state!.productions.push({id:'prod-f',orderId:'ord-f',lineId:'line-f',code:'PR-F',factory:'华鹿',qty:100} as any);
+
+ let navAttempt:((fn:()=>void)=>void)|undefined;
+ function Guarded({id}:{id:string}){
+  const nav=usePageNavigationController();
+  navAttempt=nav.attempt;
+  return <MistRoot><ToastProvider><PageNavigationGuardContext.Provider value={nav.register}><Nav.Provider value={{route:{view:'qc-workbench',id,detail:'full'},go,theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><QcWorkbenchPage/></Nav.Provider></PageNavigationGuardContext.Provider></ToastProvider></MistRoot>;
+ }
+ act(()=>root.render(<Guarded id="qc-g-guard"/>));
+ await click(getByRole(host,'button',{name:'提交 / 追加复验报告'}));
+
+ // Clean state: beforeunload, in-app navigation and back link do not prompt
+ const cleanUnload=new Event('beforeunload',{cancelable:true});
+ window.dispatchEvent(cleanUnload);
+ expect(cleanUnload.defaultPrevented).toBe(false);
+ const cleanNav=vi.fn();
+ await act(async()=>navAttempt!(cleanNav));
+ expect(cleanNav).toHaveBeenCalledTimes(1);
+ await click(getByRole(host,'button',{name:/返回QC工作台/}));
+ expect(queryByRole(document.body,'dialog',{name:'离开此页面？'})).toBeNull();
+ expect(host.textContent).toContain('提交 / 追加复验报告');
+
+ // Reopen, edit and revert back to initial values -> clean again, no false prompt
+ await click(getByRole(host,'button',{name:'提交 / 追加复验报告'}));
+ typeInto(getByRole(host,'textbox',{name:'报告编号'}) as HTMLInputElement,'TMP-01');
+ await click(getByRole(host,'button',{name:'增加测量点'}));
+ typeInto(getByRole(host,'textbox',{name:'测量点 1'}) as HTMLInputElement,'胸围');
+ const dirtyUnload=new Event('beforeunload',{cancelable:true});
+ window.dispatchEvent(dirtyUnload);
+ expect(dirtyUnload.defaultPrevented).toBe(true);
+ typeInto(getByRole(host,'textbox',{name:'报告编号'}) as HTMLInputElement,'');
+ await click(getByRole(host,'button',{name:'移除本点'}));
+ const revertedUnload=new Event('beforeunload',{cancelable:true});
+ window.dispatchEvent(revertedUnload);
+ expect(revertedUnload.defaultPrevented).toBe(false);
+ await click(getByRole(host,'button',{name:'取消',exact:true}));
+ expect(queryByRole(document.body,'dialog',{name:'离开此页面？'})).toBeNull();
+
+ // Fabric 4-point roll edit triggers guard on back, in-app nav, cancel and beforeunload
+ act(()=>root.render(<Guarded id="qc-f-guard"/>));
+ await click(getByRole(host,'button',{name:'提交 / 追加复验报告'}));
+ typeInto(getByRole(host,'textbox',{name:'卷号 1'}) as HTMLInputElement,'ROLL-01');
+ const fabricUnload=new Event('beforeunload',{cancelable:true});
+ window.dispatchEvent(fabricUnload);
+ expect(fabricUnload.defaultPrevented).toBe(true);
+
+ await click(getByRole(host,'button',{name:/返回QC工作台/}));
+ let guardDlg=getByRole(document.body,'dialog',{name:'离开此页面？'});
+ await click(getByRole(guardDlg,'button',{name:'继续编辑'}));
+ expect((getByRole(host,'textbox',{name:'卷号 1'}) as HTMLInputElement).value).toBe('ROLL-01');
+
+ const blockedNav=vi.fn();
+ await act(async()=>navAttempt!(blockedNav));
+ expect(blockedNav).not.toHaveBeenCalled();
+ guardDlg=getByRole(document.body,'dialog',{name:'离开此页面？'});
+ await click(getByRole(guardDlg,'button',{name:'继续编辑'}));
+
+ await click(getByRole(host,'button',{name:'取消',exact:true}));
+ guardDlg=getByRole(document.body,'dialog',{name:'离开此页面？'});
+ await click(getByRole(guardDlg,'button',{name:'放弃更改离开'}));
+ expect(queryByRole(document.body,'dialog',{name:'离开此页面？'})).toBeNull();
+ expect(host.textContent).toContain('提交 / 追加复验报告');
+});
+
+it('QcReportEditor: restores unsaved guard on submit failure and releases it before closing on success',async()=>{
+ fabricDevelopmentTask();
+ let navAttempt:((fn:()=>void)=>void)|undefined;
+ function Guarded(){
+  const nav=usePageNavigationController();
+  navAttempt=nav.attempt;
+  return <MistRoot><ToastProvider><PageNavigationGuardContext.Provider value={nav.register}><Nav.Provider value={{route:{view:'qc-workbench',id:'fabric-dev-qc',detail:'full'},go,theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><QcWorkbenchPage/></Nav.Provider></PageNavigationGuardContext.Provider></ToastProvider></MistRoot>;
+ }
+ act(()=>root.render(<Guarded/>));
+ await click(getByRole(host,'button',{name:'提交 / 追加复验报告'}));
+ choose(getByRole(host,'combobox',{name:'本次结论'}) as HTMLSelectElement,'pass');
+ typeInto(getByRole(host,'textbox',{name:'报告编号'}) as HTMLInputElement,'RPT-GUARD-1');
+ typeInto(getByRole(host,'textbox',{name:'专业意见与影响范围'}) as HTMLTextAreaElement,'验布通过');
+
+ // Submit fails -> restore() keeps guard active
+ store.run.mockRejectedValueOnce(new Error('服务繁忙，请重试'));
+ await click(getByRole(host,'button',{name:'提交报告'}));
+ await click(getByRole(getByRole(document.body,'dialog',{name:'确认提交QC报告'}),'button',{name:'确认提交'}));
+ expect(host.textContent).toContain('服务繁忙，请重试');
+ const failedUnload=new Event('beforeunload',{cancelable:true});
+ window.dispatchEvent(failedUnload);
+ expect(failedUnload.defaultPrevented).toBe(true);
+ const failedNav=vi.fn();
+ await act(async()=>navAttempt!(failedNav));
+ expect(failedNav).not.toHaveBeenCalled();
+ await click(getByRole(getByRole(document.body,'dialog',{name:'离开此页面？'}),'button',{name:'继续编辑'}));
+
+ // Submit succeeds -> release() allows immediate close without prompting
+ store.run.mockResolvedValueOnce({result:{id:'rpt-1'}});
+ await click(getByRole(host,'button',{name:'提交报告'}));
+ await click(getByRole(getByRole(document.body,'dialog',{name:'确认提交QC报告'}),'button',{name:'确认提交'}));
+ expect(queryByRole(document.body,'dialog',{name:'离开此页面？'})).toBeNull();
+ expect(host.textContent).toContain('提交 / 追加复验报告');
+ const afterUnload=new Event('beforeunload',{cancelable:true});
+ window.dispatchEvent(afterUnload);
+ expect(afterUnload.defaultPrevented).toBe(false);
 });

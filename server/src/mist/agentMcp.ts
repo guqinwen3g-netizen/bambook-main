@@ -443,18 +443,21 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
       const explicit=typeof args.expectedRevision==='number'?args.expectedRevision:workspace.revision;
       const expected=observed===undefined?explicit:Math.min(observed.revision,explicit);
       if(isAgentActor(actor)&&actor.agentTaskLease)actor.agentTaskSourceRevision=expected;
+      const rethrowRevisionConflict = (phase: '预演' | '执行', error: unknown): never => {
+        if (error instanceof MistApiError && error.code === 'REVISION_CONFLICT') {
+          if (observed?.staleOrderLineIds.length) {
+            const lines = observed.staleOrderLineIds.map(id => ({ type: 'order_line', id }));
+            throw new ToolInputError(`${phase}未通过。${error.message}。草稿同时含有旧版订单行，请分别用 bambook_get 读取这些订单行和订单，再按读回的当前字段重建草稿。只重读订单不会刷新订单行版本。订单行：${JSON.stringify(lines)}`);
+          }
+          throw new ToolInputError(`${phase}遇到版本冲突：${error.message}（当前最新 revision=${workspace.revision}）；请先用 bambook_get 重新读取目标对象获取最新字段与版本号后再${phase}`);
+        }
+        throw error;
+      };
       const previewCommand = async () => {
         try {
           return await repository.preview(actor, workspaceId, { requestId: `mcp-preview-${randomUUID()}`, expectedRevision: expected, command });
         } catch (error) {
-          if (error instanceof MistApiError && error.code === 'REVISION_CONFLICT') {
-            if (observed?.staleOrderLineIds.length) {
-              const lines = observed.staleOrderLineIds.map(id => ({ type: 'order_line', id }));
-              throw new ToolInputError(`预演未通过。${error.message}。草稿同时含有旧版订单行，请分别用 bambook_get 读取这些订单行和订单，再按读回的当前字段重建草稿。只重读订单不会刷新订单行版本。订单行：${JSON.stringify(lines)}`);
-            }
-            throw new ToolInputError(`预演遇到版本冲突：${error.message}（当前最新 revision=${workspace.revision}）；请先用 bambook_get 重新读取目标对象获取最新字段与版本号后再预演`);
-          }
-          throw error;
+          return rethrowRevisionConflict('预演', error);
         }
       };
       if (name === 'bambook_preview' && FILE_PRODUCING_COMMANDS.has(command.type)) return { via, previewUnsupported: true, summary: fileCommandSummary(workspace.state, command), message: '生成正式文件的操作不能预演；核对资料后直接用 bambook_execute 提交，本人确认后才生成。' };
@@ -462,6 +465,13 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
       const operationId = args.requestId;
       if (typeof operationId !== 'string' || !operationId.trim() || operationId !== operationId.trim() || operationId.length > 116) throw new ToolInputError('执行需要 1–116 字的 requestId；同一操作重试请沿用原编号');
       const requestId = `mcp-${operationId}`;
+      const executeCommand = async (execCommand: { type: string; payload: Record<string, unknown> }, execExpected: number) => {
+        try {
+          return await repository.execute(actor, workspaceId, { requestId, expectedRevision: execExpected, command: execCommand });
+        } catch (error) {
+          return rethrowRevisionConflict('执行', error);
+        }
+      };
       // 重试同一请求编号时沿用原版本号：相同命令按原回执重放，不同命令仍被拒绝。
       const prior = await repository.receipt(actor, workspaceId, requestId).catch(() => null);
       if (via === 'confirm') {
@@ -474,12 +484,12 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
         const original = prior ? workspace.state.agentProposals?.find(item => item.id === prior.result?.id && item.ownerId === actor.userId) : undefined;
         if (prior && !original) throw new ToolInputError('请求编号已用于另一项操作，不能重复使用');
         const summary = original ? original.summary : producesFile ? fileCommandSummary(workspace.state, command) : preview?.events?.length ? preview.events.slice(0, 10) : [proposalFallbackSummary(command)];
-        const { receipt, replayed } = await repository.execute(actor, workspaceId, { requestId, expectedRevision: prior ? prior.expectedRevision : expected, command: { type: 'agent.proposal.create', payload: { command, summary } } });
+        const { receipt, replayed } = await executeCommand({ type: 'agent.proposal.create', payload: { command, summary } }, prior ? prior.expectedRevision : expected);
         const status = original?.state === 'confirmed' ? 'confirmed' : original?.state === 'rejected' ? 'rejected' : 'awaiting_confirmation';
         const message = status === 'confirmed' ? '此提议已由本人确认执行，本次只回放原回执。' : status === 'rejected' ? '此提议已被本人拒绝，本次没有执行。' : '已提交给用户确认：用户在「接着完成」里确认后才会执行。';
         return { status, message, summary, receipt, replayed: !!replayed };
       }
-      const { receipt, replayed } = await repository.execute(actor, workspaceId, { requestId, expectedRevision: prior ? prior.expectedRevision : expected, command });
+      const { receipt, replayed } = await executeCommand(command, prior ? prior.expectedRevision : expected);
       return { receipt, replayed: !!replayed };
     }
     default: throw new ToolInputError(`未知工具 ${name}`);

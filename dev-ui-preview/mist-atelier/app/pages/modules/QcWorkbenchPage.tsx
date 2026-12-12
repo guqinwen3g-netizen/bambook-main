@@ -19,6 +19,7 @@ import { memberSelectOptions, workspaceMembers } from '../../runtime/members';
 import { ModuleEditorDialog, type ModuleEditorSpec } from './ModuleWorkbench';
 import { emptyOption, Events, field, localNow, parseSource, RecordFiles, SourceLink, sourceOptions, text, today, useEditor } from './fulfillmentKit';
 import { useRouteDraft } from './useRouteDraft';
+import { useUnsavedGuard } from './useUnsavedGuard';
 import { ActionBar, DetailBlock, DetailBody, ListDetail, ListDetailPage, PreviewSummary, RecordDisclosure, shortWhen, useListDetailRoute } from './pageKit';
 import { ProductionSampleNotes } from '../ProductionSampleNotes';
 import { QcDispositionPanel } from './QcDispositionPanel';
@@ -141,7 +142,7 @@ export function QcWorkbenchPage() {
   const canPatrol = session.hasPermission('qc:inspect') && canQc(domain);
   const locked = !state || busy || saving || !!pending;
   const reportTask = all.find(t => t.id === reportTaskId);
-  if (reportTask) return <QcReportEditor task={reportTask} onClose={() => setReportTaskId('')} />;
+  if (reportTask) return <QcReportEditor key={reportTask.id} task={reportTask} onClose={() => setReportTaskId('')} />;
   if (editor.spec) return editor.view;
 
   const pick = (task: FulfillmentQcTask) => { setSelected(task.id); setDrawer(true); go('qc-workbench', task.id, { section: task.kind }, { keepScroll: true }); };
@@ -474,7 +475,7 @@ function qcReportSource(state:MistState|null,taskId:string){
 /** Full-page report form with a side guide; submission is confirmed because the conclusion is appended permanently to the source. */
 export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onClose: () => void }) {
   const { state, workspace, run, uploadFile, pending, saving } = useMistWorkspace();
-  const [source]=React.useState(()=>({workspaceId:workspace?.id,basis:qcReportSource(state,task.id)}));
+  const [source, setSource]=React.useState(()=>({workspaceId:workspace?.id,basis:qcReportSource(state,task.id)}));
   const liveSource=React.useRef({state,workspaceId:workspace?.id,revision:workspace?.revision});liveSource.current={state,workspaceId:workspace?.id,revision:workspace?.revision};
   const checkedSource=()=>{
     const checked=liveSource.current;
@@ -482,11 +483,37 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
     if(!source.basis||source.workspaceId!==checked.workspaceId||source.basis!==qcReportSource(checked.state,task.id))throw new Error('实物或QC任务已更新，请重新打开后核对');
     return checked;
   };
+  const initialLotQty = (t: FulfillmentQcTask) => {
+    const qty = t.source.kind === 'orderLine' ? state?.productions.find(job => job.id === (t.source as { productionId?: string }).productionId)?.qty : undefined;
+    return t.incoming?.quantity || qty || 0;
+  };
+  const initialSizeChecks = (t: FulfillmentQcTask): SizeCheck[] => {
+    const currentFact = state?.fulfillment.productionFacts?.find(item => t.source.kind === 'orderLine' && item.productionId === t.source.productionId);
+    const currentShippingSet = state?.fulfillment.samples.find(sample => sample.id === t.sampleId)?.sizeQuantities;
+    return (currentShippingSet || (currentFact?.completion?.sizeQuantities.length ? currentFact.completion.sizeQuantities : currentFact?.sizes || [])).map(size => ({ size: size.size, inspected: 0, result: '', evidence: '' }));
+  };
+  const reportDraftSnapshot = (draft: {
+    location: string;
+    result: MistQc['result'] | '';
+    report: string;
+    opinion: string;
+    at: string;
+    aql: AqlDraft;
+    fabricCheck: FabricDraft;
+    garmentChecks: GarmentChecksDraft;
+    sizeChecks: SizeCheck[];
+    measurements: Measurement[];
+    fabricMeasurements: FabricFactDraft[];
+    ids: string[];
+  }) =>
+    stableJson({
+      ...draft,
+      fabricMeasurements: draft.fabricMeasurements.map(({ property, actual, unit }) => ({ property, actual, unit })),
+    });
   const [location, setLocation] = React.useState(task.location);
-  const [result, setResult] = React.useState<MistQc['result'] | ''>(''), [report, setReport] = React.useState(''), [opinion, setOpinion] = React.useState(''), [at, setAt] = React.useState(localNow());
+  const [result, setResult] = React.useState<MistQc['result'] | ''>(''), [report, setReport] = React.useState(''), [opinion, setOpinion] = React.useState(''), [at, setAt] = React.useState(() => localNow());
   const sampling = task.kind === 'production' || task.kind === 'patrol' || task.kind === 'incoming';
-  const productionQty = task.source.kind === 'orderLine' ? state?.productions.find(job => job.id === (task.source as { productionId?: string }).productionId)?.qty : undefined;
-  const [aql, setAql] = React.useState<AqlDraft>(() => emptyAql(task.incoming?.quantity || productionQty || 0)), [fabricCheck, setFabricCheck] = React.useState<FabricDraft>(emptyFabric), [garmentChecks, setGarmentChecks] = React.useState<GarmentChecksDraft>(emptyGarmentChecks);
+  const [aql, setAql] = React.useState<AqlDraft>(() => emptyAql(initialLotQty(task))), [fabricCheck, setFabricCheck] = React.useState<FabricDraft>(emptyFabric), [garmentChecks, setGarmentChecks] = React.useState<GarmentChecksDraft>(emptyGarmentChecks);
   const useFabric = sampling && qcTaskUsesFabricTool(state, task), useAql = sampling && !useFabric;
   const useGarmentChecks = task.domain === 'garment' && (task.kind === 'production' || task.kind === 'patrol');
   const fabricQc = task.domain === 'fabric';
@@ -496,7 +523,56 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
   const sampleConcerns = task.kind === 'production' ? fact?.release?.sampleChecks?.filter(sample => sample.result === 'conditional') || [] : [];
   const shippingSet=state?.fulfillment.samples.find(sample=>sample.id===task.sampleId)?.sizeQuantities;
   const garmentProduction = (task.kind === 'production'||!!shippingSet?.length) && task.domain === 'garment';
-  const [sizeChecks, setSizeChecks] = React.useState<SizeCheck[]>((shippingSet||(fact?.completion?.sizeQuantities.length ? fact.completion.sizeQuantities : fact?.sizes || [])).map(size => ({ size: size.size, inspected: 0, result: '', evidence: '' })));
+  const [sizeChecks, setSizeChecks] = React.useState<SizeCheck[]>(() => initialSizeChecks(task));
+  const currentSnapshot = React.useMemo(
+    () => reportDraftSnapshot({ location, result, report, opinion, at, aql, fabricCheck, garmentChecks, sizeChecks, measurements, fabricMeasurements, ids }),
+    [location, result, report, opinion, at, aql, fabricCheck, garmentChecks, sizeChecks, measurements, fabricMeasurements, ids],
+  );
+  const [baseline, setBaseline] = React.useState<{ taskId: string; snapshot: string }>(() => ({ taskId: task.id, snapshot: currentSnapshot }));
+  const dirty = baseline.taskId === task.id && currentSnapshot !== baseline.snapshot;
+  const unsaved = useUnsavedGuard({ dirty });
+  React.useLayoutEffect(() => {
+    if (baseline.taskId === task.id) return;
+    const nextLocation = task.location;
+    const nextAt = localNow();
+    const nextAql = emptyAql(initialLotQty(task));
+    const nextFabricCheck = emptyFabric();
+    const nextGarmentChecks = emptyGarmentChecks();
+    const nextSizeChecks = initialSizeChecks(task);
+    setLocation(nextLocation);
+    setResult('');
+    setReport('');
+    setOpinion('');
+    setAt(nextAt);
+    setAql(nextAql);
+    setFabricCheck(nextFabricCheck);
+    setGarmentChecks(nextGarmentChecks);
+    setSizeChecks(nextSizeChecks);
+    setMeasurements([]);
+    setFabricMeasurements([]);
+    setIds([]);
+    setFailure('');
+    setConfirming(false);
+    setSource({ workspaceId: workspace?.id, basis: qcReportSource(state, task.id) });
+    setBaseline({
+      taskId: task.id,
+      snapshot: reportDraftSnapshot({
+        location: nextLocation,
+        result: '',
+        report: '',
+        opinion: '',
+        at: nextAt,
+        aql: nextAql,
+        fabricCheck: nextFabricCheck,
+        garmentChecks: nextGarmentChecks,
+        sizeChecks: nextSizeChecks,
+        measurements: [],
+        fabricMeasurements: [],
+        ids: [],
+      }),
+    });
+    unsaved.restore();
+  }, [task.id]);
   // Garment production QC checks real sizes; without the branch's size plan there is nothing to inspect against.
   const missingSizes = garmentProduction && !sizeChecks.length, productionId = task.source.kind === 'orderLine' ? (task.source as { productionId?: string }).productionId : undefined, { go } = useNav();
   const blocked = busy || saving || !!pending;
@@ -527,21 +603,22 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
   const save = async () => {
     if (!result) return;
     setBusy(true); setFailure('');
+    unsaved.release();
     try {
       const checked=checkedSource(),problem=validate();if(problem)throw new Error(problem);
       const aqlInput = useAql ? aqlFromDraft(aql) : null, fabricInput = useFabric ? fabricFromDraft(fabricCheck) : null, garmentChecksInput = useGarmentChecks ? garmentChecksFromDraft(garmentChecks) : null;
       await run({ type: 'fulfillment.qc.report', payload: { id: task.id, domain: task.domain, result, report, opinion, location, reviewedAt: businessInputInstant(at), measurements: fabricQc ? [] : measurements, ...(fabricQc ? {fabricMeasurements:fabricQcFacts(fabricMeasurements)} : {}), fileIds: ids, sizeChecks: sizeChecks.filter(check => check.result).map(check => ({ ...check, result: check.result as 'pass' | 'reject' })), ...(aqlInput ? { aql: aqlInput } : {}), ...(fabricInput ? { fabricInspection: fabricInput } : {}), ...(garmentChecksInput ? { garmentChecks: garmentChecksInput } : {}) } },{expectedRevision:checked.revision});
       onClose();
-    } catch (e) { setFailure(e instanceof Error ? e.message : '报告未保存'); setConfirming(false); }
+    } catch (e) { unsaved.restore(); setFailure(e instanceof Error ? e.message : '报告未保存'); setConfirming(false); }
     finally { setBusy(false); }
   };
   const updateSize = (index: number, patch: Partial<SizeCheck>) => setSizeChecks(rows => rows.map((row, i) => i === index ? { ...row, ...patch } : row));
   const consequence = result === 'reject' ? (task.kind === 'production' ? '不通过将阻断生产，需复验。' : task.kind === 'quarantine' ? '退料继续隔离。' : '样品未通过，待复验。') : result === 'conditional' ? '有保留项待确认。' : '';
   return <MistPage>
-    <BackLink onClick={onClose}>{uiText("返回QC工作台")}</BackLink>
+    <BackLink onClick={() => unsaved.guard(onClose)}>{uiText("返回QC工作台")}</BackLink>
     <PageHeader description={uiText(`${task.code} · ${state ? fulfillmentSourceLabel(state, task.source) : ''}`)} eyebrow={uiText(`${DOMAIN_LABEL[task.domain]} · ${KIND_LABEL[task.kind]}`)} title={uiText("提交专业QC报告")} />
     {failure && <FailureNotice title={"报告未保存"} detail={failure} />}
-    {missingSizes && <div className="mist-section"><Banner variant="notice" tone="warn" title={uiText("生产尺码未登记")} actions={productionId ? <Button onClick={() => go('production-board', productionId)}>{uiText("查看生产单")}</Button> : undefined}>{uiText("由业务员在生产进度登记尺码与数量后再提交报告。")}</Banner></div>}
+    {missingSizes && <div className="mist-section"><Banner variant="notice" tone="warn" title={uiText("生产尺码未登记")} actions={productionId ? <Button onClick={() => unsaved.guard(() => go('production-board', productionId))}>{uiText("查看生产单")}</Button> : undefined}>{uiText("由业务员在生产进度登记尺码与数量后再提交报告。")}</Banner></div>}
     {sampleConcerns.length > 0 && <div className="mist-section"><ProductionSampleNotes checks={sampleConcerns} /></div>}
     <div className="mist-detail" data-layout="main-rail">
       <div>
@@ -588,7 +665,7 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
             <UploadZone hint={uiText("上传现场照片或完整报告")} onFiles={files => { if (blocked) return; setBusy(true); void (async () => { try { for (const file of files) { const added = await uploadFile(file); setIds(old => [...old, added.id]); } } catch (e) { setFailure(String(e)); } finally { setBusy(false); } })(); }} />
             <RecordFiles ids={ids} />
           </CardBody>
-          <FormFooter><span className="mist-spacer" /><Button onClick={onClose}>{uiText("取消")}</Button><Button variant="primary" disabled={blocked || missingSizes} onClick={review}>{uiText("提交报告")}</Button></FormFooter>
+          <FormFooter><span className="mist-spacer" /><Button onClick={() => unsaved.guard(onClose)}>{uiText("取消")}</Button><Button variant="primary" disabled={blocked || missingSizes} onClick={review}>{uiText("提交报告")}</Button></FormFooter>
         </Card>
       </div>
       <div>
@@ -609,5 +686,6 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
         <span className="mist-note">{uiText("提交后报告不可改写")}</span>
       </div>
     </Dialog>
+    {unsaved.dialog}
   </MistPage>;
 }

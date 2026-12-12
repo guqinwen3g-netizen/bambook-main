@@ -198,4 +198,70 @@ describe('explicit fabric development form',()=>{
  it('offers only actual fabric factories and preserves same-domain historical references',()=>{
   const state={market:{suppliers:[{id:'f1',name:'织造厂',type:'面料',capabilities:'织造',status:'active'},{id:'g1',name:'成衣厂',type:'成衣',capabilities:'缝制',status:'active'},{id:'f2',name:'面料历史厂',type:'面料',capabilities:'织造',status:'blocked'},{id:'g2',name:'成衣历史厂',type:'成衣',capabilities:'缝制',status:'blocked'}]},devs:[{id:'f',values:{domain:'fabric',category:'斜纹'}},{id:'g',values:{category:'大衣'}}],versions:[{devId:'f',factoryId:'f2'},{devId:'g',factoryId:'g2'}],drafts:[]} as unknown as MistState;expect(developmentFactoryOptions(state,[],'fabric').map(f=>f.name)).toEqual(['织造厂','面料历史厂']);
  });
+
+ it('blocks submitting a draft containing a blocked factory ID and jumps back to the plan step', async () => {
+  bridge.current.state.market.suppliers.push({
+   id: 'blocked-factory-id',
+   name: '已停用成衣厂',
+   type: '成衣加工',
+   capabilities: '样衣缝制',
+   status: 'blocked',
+  });
+  bridge.current.state.drafts = [{
+   id: 'draft-blocked-fac',
+   values: { ...savedValues(), customer: 'customer-a', factories: ['blocked-factory-id'] },
+   fileIds: [],
+   updatedAt: '2026-10-13T00:00:00Z',
+  }];
+  await mount('draft-blocked-fac');
+  await act(async () => [...host.querySelectorAll('button')].find(b => b.textContent?.endsWith('确认提交'))!.click());
+  await click('创建开发案');
+  expect(bridge.current.run).not.toHaveBeenCalled();
+  expect(host.textContent).toContain('已停用工厂不能用于本次开发，请选择其他工厂');
+  expect(getByRole(host, 'group', { name: '工厂与计划' })).toBeTruthy();
+
+  // 取消勾选停用工厂并改选有效工厂后允许提交
+  const checkboxes = [...host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+  const blockedBox = checkboxes.find(box => box.checked)!;
+  const activeBox = checkboxes.find(box => !box.checked)!;
+  await act(async () => blockedBox.click());
+  await act(async () => activeBox.click());
+  await act(async () => [...host.querySelectorAll('button')].find(b => b.textContent?.endsWith('确认提交'))!.click());
+  await click('创建开发案');
+  expect(bridge.current.run).toHaveBeenCalledWith(expect.objectContaining({
+   type: 'development.submit',
+   payload: expect.objectContaining({ values: expect.objectContaining({ factories: ['actual-factory'] }) }),
+  }));
+ });
+
+ it('blocks submitting a staged fabric draft whose stage chain references a blocked factory ID', async () => {
+  bridge.current.state.market.suppliers.push(
+   { id: 'weaver-blocked', name: '停用织造厂', type: '面料工厂', capabilities: '织造', status: 'blocked' },
+   { id: 'dyer-active', name: '有效染整厂', type: '面料工厂', capabilities: '染整', status: 'active' },
+  );
+  bridge.current.state.drafts = [{
+   id: 'draft-staged-blocked',
+   values: {
+    ...savedValues(),
+    domain: 'fabric',
+    customer: 'customer-a',
+    style: '',
+    category: '斜纹',
+    sampleForm: '米样',
+    sampleUnit: '米',
+    sampleQuantity: 2,
+    fabricRequirements: { composition: '待工厂分析', weightValue: '', weightUnit: '', widthValue: '', widthUnit: '', yarn: '待工厂分析', weave: '平纹', usage: '', handle: '', finish: '', performance: '' },
+    factories: ['weaver-blocked', 'dyer-active'],
+    stages: [{ factoryId: 'weaver-blocked', process: '织造' }, { factoryId: 'dyer-active', process: '染整' }],
+   },
+   fileIds: [],
+   updatedAt: '2026-10-13T00:00:00Z',
+  }];
+  await mount('draft-staged-blocked', undefined, 'fabric');
+  await act(async () => [...host.querySelectorAll('button')].find(b => b.textContent?.endsWith('确认提交'))!.click());
+  await click('创建开发案');
+  expect(bridge.current.run).not.toHaveBeenCalled();
+  expect(host.textContent).toContain('已停用工厂不能用于本次开发，请选择其他工厂');
+  expect(getByRole(host, 'group', { name: '工厂与计划' })).toBeTruthy();
+ });
 });

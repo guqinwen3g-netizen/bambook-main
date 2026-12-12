@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { beforeEach, afterEach, it, expect, vi } from 'vitest';
 import { getAllByRole, getByRole, getByLabelText, getByText, queryByRole, queryAllByRole } from '@testing-library/dom';
 import { MistRoot, ToastProvider } from '../../../../components/mist';
+import { PageNavigationGuardContext, usePageNavigationController } from '../../../../components/mist/pageNavigation';
 import { createMistState, applyMistCommand } from '../../../../server/src/shared/mistWorkspace';
 import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform';
 import { MIST_FINANCE_SCOPES } from '../../../../server/src/shared/mistFinancePermissions';
@@ -175,6 +176,7 @@ it.each([false,true])('preserves a bill editor across responsive detail changes 
     expect(editor.contains(document.activeElement)).toBe(true);
     expect((getByLabelText(editor,'供应商发票号') as HTMLInputElement).value).toBe('VAT-RESPONSIVE-01');
     await click('取消',editor);
+    await click('放弃更改离开',getByRole(document.body,'dialog',{name:'离开此页面？'}));
     expect(queryByRole(document.body,'dialog',{name:'登记供应商票据'})).toBeNull();
     expect(queryAllByRole(document.body,'dialog')).toHaveLength(initialCompact?0:1);
     if(!initialCompact)expect(getByRole(document.body,'dialog',{name:'ST-ALLOWANCE'})).toBeTruthy();
@@ -793,6 +795,7 @@ it('W13: filters all 6 payable sub-views with SearchField, syncs USD currency & 
   await click('AP-USD-1 全额', reqDlg);
   expect((getByLabelText(reqDlg, 'AP-USD-1 申请金额') as HTMLInputElement).value).toBe('400');
   await click('取消', reqDlg);
+  await click('放弃更改离开', getByRole(document.body, 'dialog', { name: '离开此页面？' }));
 
   // 3. 分配付款：500 USD 未分配，给 400 USD 的 AP-USD-2 点「全额」填 400，再给 600 USD 的 AP-USD-1 点「全额」只填剩余 100；
   // 即使在另一行异常输入负数，也绝不反推拉高本行「全额」上限超过 payable(500)
@@ -818,6 +821,7 @@ it('W13: filters all 6 payable sub-views with SearchField, syncs USD currency & 
   await click('AP-USD-1 全额', allocDlg);
   expect((getByLabelText(allocDlg, 'AP-USD-1 分配金额') as HTMLInputElement).value).toBe('100');
   await click('取消', allocDlg);
+  await click('放弃更改离开', getByRole(document.body, 'dialog', { name: '离开此页面？' }));
 
   // 4. 登记供应商票据：选供应商后勾选合同（产生 links），切换供应商时 lines 与 links 一并清空
   s.payables.settlements.push({ id: 'st-cny-conf', code: 'ST-CNY-1', purchaseId: po.id, purchaseCode: po.code, supplierId: po.supplierId, supplier: po.supplier, currency: po.currency, price: po.price, unit: po.unit, quantity: 10, rejected: 0, amount: 1000, receiptIds: [], disputes: [], final: false, state: 'confirmed', submittedAt: ctx.now, submittedBy: '经办人', submitterId: 'buyer', note: '', confirmation: { actor: '财务', at: ctx.now, prepaymentApplied: 0, suggestedPrepayment: 0, note: '确认' } });
@@ -830,6 +834,7 @@ it('W13: filters all 6 payable sub-views with SearchField, syncs USD currency & 
   select('供应商', po.supplierId, billDlg);
   expect(billDlg.querySelector<HTMLInputElement>(`[data-bill-source="${po.id}"] input[type="checkbox"]`)!.checked).toBe(false);
   await click('取消', billDlg);
+  await click('放弃更改离开', getByRole(document.body, 'dialog', { name: '离开此页面？' }));
 
   // 5. 提交结算：多条可结算实收支持「全选可结算」/「取消全选」，争议行支持行末「删除」
   const poMulti = { ...po, id: 'po-multi', code: 'PO-MULTI', supplierId: po.supplierId, supplier: po.supplier, quantity: 200, price: 10, received: 120 };
@@ -861,4 +866,222 @@ it('W13: filters all 6 payable sub-views with SearchField, syncs USD currency & 
   await click('删除争议 1', settleDlg);
   expect((getByLabelText(settleDlg, '争议说明 1') as HTMLInputElement).value).toBe('保留行');
   expect(settleDlg.querySelector('[aria-label="争议说明 2"]')).toBeNull();
+});
+
+it('W18: billDraft guards dirty edits across cancel, scrim, Esc, in-app nav and beforeunload; allows clean/reverted close; restores on fail and releases on submit', async () => {
+  let navAttempt: ((fn: () => void) => void) | undefined;
+  function GuardedPayables() {
+    const nav = usePageNavigationController();
+    navAttempt = nav.attempt;
+    return (
+      <MistRoot>
+        <ToastProvider>
+          <PageNavigationGuardContext.Provider value={nav.register}>
+            <Nav.Provider value={{ route, go, theme: 'light', toggleTheme: vi.fn(), openAI: vi.fn(), openPalette: vi.fn() } as any}>
+              <FinancePayables />
+            </Nav.Provider>
+          </PageNavigationGuardContext.Provider>
+        </ToastProvider>
+      </MistRoot>
+    );
+  }
+  const renderGuarded = () => act(() => root.render(<GuardedPayables />));
+  let nextError: string | null = null;
+  store.value.run = vi.fn(async (command: any) => {
+    if (nextError) {
+      const msg = nextError;
+      nextError = null;
+      throw new Error(msg);
+    }
+    const r = applyMistCommand(store.value.state, command, ctx);
+    store.value.state = r.state;
+    renderGuarded();
+    return { requestId: 'req', revision: 1, result: r.result };
+  });
+  renderGuarded();
+
+  // Open from source contract with prefilled supplier, contract line, tax rate, due date & basis -> clean state exits immediately
+  await click(/待登记来源/);
+  await click('登记票据', getByRole(host, 'table', { name: '待登记来源合同' }));
+  let billDlg = getByRole(document.body, 'dialog', { name: '登记供应商票据' });
+  const cleanUnload = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(cleanUnload);
+  expect(cleanUnload.defaultPrevented).toBe(false);
+  await click('取消', billDlg);
+  expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+  expect(queryByRole(document.body, 'dialog', { name: '登记供应商票据' })).toBeNull();
+
+  // Reopen, edit invoiceNo and revert -> clean again
+  await click('登记票据', getByRole(host, 'table', { name: '待登记来源合同' }));
+  billDlg = getByRole(document.body, 'dialog', { name: '登记供应商票据' });
+  input('供应商发票号', 'INV-GUARD-01');
+  const dirtyUnload = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(dirtyUnload);
+  expect(dirtyUnload.defaultPrevented).toBe(true);
+  input('供应商发票号', '');
+  const revertedUnload = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(revertedUnload);
+  expect(revertedUnload.defaultPrevented).toBe(false);
+
+  // Dirty again -> intercept scrim, Esc, in-app nav, and cancel
+  input('供应商发票号', 'INV-GUARD-02');
+  const scrim = document.body.querySelector('.mist-scrim') as HTMLElement;
+  await act(async () => scrim.click());
+  let guardDlg = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+  await click('继续编辑', guardDlg);
+  expect((getByLabelText(billDlg, '供应商发票号') as HTMLInputElement).value).toBe('INV-GUARD-02');
+
+  await act(async () => {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  });
+  guardDlg = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+  await click('继续编辑', guardDlg);
+
+  const blockedNav = vi.fn();
+  await act(async () => navAttempt!(blockedNav));
+  expect(blockedNav).not.toHaveBeenCalled();
+  guardDlg = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+  await click('继续编辑', guardDlg);
+
+  // Submit fails -> restore() keeps guard active
+  nextError = '发票号重复，登记失败';
+  await click('登记应付', billDlg);
+  expect(billDlg.textContent).toContain('发票号重复，登记失败');
+  const failUnload = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(failUnload);
+  expect(failUnload.defaultPrevented).toBe(true);
+  await click('取消', billDlg);
+  guardDlg = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+  await click('继续编辑', guardDlg);
+
+  // Submit succeeds -> release() closes dialog and navigates without prompting
+  await click('登记应付', billDlg);
+  expect(queryByRole(document.body, 'dialog', { name: '登记供应商票据' })).toBeNull();
+  expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+  const okUnload = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(okUnload);
+  expect(okUnload.defaultPrevented).toBe(false);
+});
+
+it('W18: payDraft guards dirty edits across cancel, scrim, Esc, in-app nav and beforeunload; allows clean/reverted close; restores on fail and releases on submit', async () => {
+  // Prepare a registered payable bill and supplier bank account for payment request
+  const s = store.value.state;
+  const sup = s.market.suppliers.find((x: any) => x.id === po.supplierId)!;
+  sup.bankAccounts = [{ id: 'ba-1', state: 'active', currency: po.currency, accountName: sup.name, bankName: '测试银行', accountNo: '62220001', addedAt: '2026-01-01T00:00:00Z' }];
+  const reg = applyMistCommand(s, {
+    type: 'payable.bill.register',
+    payload: {
+      supplierId: po.supplierId,
+      invoiceNo: 'INV-PAY-1',
+      invoiceDate: day,
+      currency: po.currency,
+      amount: 1000,
+      taxAmount: 115.04,
+      taxRate: '13%',
+      lines: [{ purchaseId: po.id, amount: 1000 }],
+      due: day,
+      dueBasis: '测试条款',
+      note: '',
+      fileIds: [],
+    },
+  }, ctx);
+  store.value.state = reg.state;
+
+  let navAttempt: ((fn: () => void) => void) | undefined;
+  function GuardedPayables() {
+    const nav = usePageNavigationController();
+    navAttempt = nav.attempt;
+    return (
+      <MistRoot>
+        <ToastProvider>
+          <PageNavigationGuardContext.Provider value={nav.register}>
+            <Nav.Provider value={{ route, go, theme: 'light', toggleTheme: vi.fn(), openAI: vi.fn(), openPalette: vi.fn() } as any}>
+              <FinancePayables />
+            </Nav.Provider>
+          </PageNavigationGuardContext.Provider>
+        </ToastProvider>
+      </MistRoot>
+    );
+  }
+  const renderGuarded = () => act(() => root.render(<GuardedPayables />));
+  let nextError: string | null = null;
+  store.value.run = vi.fn(async (command: any) => {
+    if (nextError) {
+      const msg = nextError;
+      nextError = null;
+      throw new Error(msg);
+    }
+    const r = applyMistCommand(store.value.state, command, ctx);
+    store.value.state = r.state;
+    renderGuarded();
+    return { requestId: 'req', revision: 1, result: r.result };
+  });
+  route = { view: 'payment-vouchers', section: 'payables', id: String(reg.result.id) };
+  renderGuarded();
+
+  // Open payment request from bill detail with prefilled supplier, currency & available amount -> clean exit without prompt
+  await click('申请付款');
+  let payDlg = getByRole(document.body, 'dialog', { name: '申请票据付款' });
+  const cleanUnload = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(cleanUnload);
+  expect(cleanUnload.defaultPrevented).toBe(false);
+  await act(async () => {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  });
+  expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+  expect(queryByRole(document.body, 'dialog', { name: '申请票据付款' })).toBeNull();
+
+  // Reopen, fill payment basis -> dirty -> revert -> clean again
+  await click('申请付款');
+  payDlg = getByRole(document.body, 'dialog', { name: '申请票据付款' });
+  const setNote = (val: string) => act(() => {
+    const area = getByLabelText(payDlg, '付款依据') as HTMLTextAreaElement;
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(area, val);
+    area.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  setNote('按到期日申请货款');
+  const dirtyUnload = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(dirtyUnload);
+  expect(dirtyUnload.defaultPrevented).toBe(true);
+  setNote('');
+  const revertedUnload = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(revertedUnload);
+  expect(revertedUnload.defaultPrevented).toBe(false);
+
+  // Dirty again -> intercept scrim, Esc, in-app nav, cancel
+  setNote('核对发票后申请付款');
+  await act(async () => (document.body.querySelector('.mist-scrim') as HTMLElement).click());
+  let guardDlg = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+  await click('继续编辑', guardDlg);
+
+  await act(async () => {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  });
+  guardDlg = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+  await click('继续编辑', guardDlg);
+
+  const blockedNav = vi.fn();
+  await act(async () => navAttempt!(blockedNav));
+  expect(blockedNav).not.toHaveBeenCalled();
+  guardDlg = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+  await click('继续编辑', guardDlg);
+
+  // Submit fails -> restore() keeps guard active
+  nextError = '付款申请提交失败';
+  await click('提交审批', payDlg);
+  expect(payDlg.textContent).toContain('付款申请提交失败');
+  const failUnload = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(failUnload);
+  expect(failUnload.defaultPrevented).toBe(true);
+  await click('取消', payDlg);
+  guardDlg = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+  await click('继续编辑', guardDlg);
+
+  // Submit succeeds -> release() closes dialog without prompting
+  await click('提交审批', payDlg);
+  expect(queryByRole(document.body, 'dialog', { name: '申请票据付款' })).toBeNull();
+  expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+  const okUnload = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(okUnload);
+  expect(okUnload.defaultPrevented).toBe(false);
 });

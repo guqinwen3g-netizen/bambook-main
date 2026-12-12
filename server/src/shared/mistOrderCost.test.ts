@@ -360,4 +360,24 @@ describe('订单实际成本与费用分摊', () => {
     expect(unbilled).toMatchObject({ domestic: true, revenueCny: 10000, purchaseCny: 9040, estimated: true });
     expect(unbilled.purchases[0]?.note).toContain('含税暂估');
   });
+
+  it('uses BigInt lineAmountMinor in shipmentOrderBases and unbilled purchase cost estimates (1.005 × 1 / 1.005 × 7)', () => {
+    const f = fixture();
+    const o17 = f.o17;
+    const l17 = f.state.orderLines.find((l: any) => l.orderId === o17.id)!;
+    l17.price = 7;
+    f.shipment.lines = [{ lineId: l17.id, orderId: o17.id, quantity: 1.005, factoryConfirmedAt: '2026-10-10T00:00:00Z' }];
+    const bases = shipmentOrderBases(f.state, f.shipment.id);
+    expect(bases.rows.find(r => r.orderId === o17.id)?.value).toBe(704);
+
+    f.state.payables!.bills = [];
+    f.state.fulfillment.purchases = [
+      { id: 'po-p1', code: 'PO-P1', orderId: o17.id, lineId: l17.id, kind: 'material', state: 'approved', quantity: 1.005, price: 1, currency: 'CNY', supplier: '甲', supplierId: 's1' } as any,
+      { id: 'po-p7', code: 'PO-P7', orderId: o17.id, lineId: l17.id, kind: 'material', state: 'approved', quantity: 1.005, price: 7, currency: 'CNY', supplier: '乙', supplierId: 's2' } as any,
+    ];
+    const cost = orderActualCost(f.state, o17.id, 'period', '2026-10', '2026-10-18');
+    expect(cost.purchases.find(p => p.key === 'est:po-p1')?.amount).toBe(1.01);
+    expect(cost.purchases.find(p => p.key === 'est:po-p7')?.amount).toBe(7.04);
+    expect(cost.purchaseCny).toBe(8.05);
+  });
 });

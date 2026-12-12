@@ -663,4 +663,43 @@ describe('Wave 1 supply chain & QC hardening',()=>{
   expect(shAfter.state).toBe('departed');
   expect(shAfter.documentsSentAt).toBe(f.ctx.now);
  });
+
+ it('blocks customs.amend on cancelled shipments, tightens changeFee and sample fee validation, and uses BigInt lineAmountMinor in purchase amendments',()=>{
+  const f=setup();terms(f);const id=shipment(f);
+  const logistics={...f.ctx,can:(scope:string)=>scope==='customs:clear'};
+  // 1. updateTransport changeFee: reject invalid currency and >2 decimal or negative amounts
+  f.run({type:'fulfillment.shipments.updateTransport',payload:{id,booking:'BK-1',plannedDate:'2026-10-30',note:'首次订舱'}});
+  expect(()=>f.run({type:'fulfillment.shipments.updateTransport',payload:{id,booking:'BK-2',plannedDate:'2026-11-01',note:'改船',changeFee:{amount:150,currency:'US'}}})).toThrow('三位英文字母');
+  expect(()=>f.run({type:'fulfillment.shipments.updateTransport',payload:{id,booking:'BK-2',plannedDate:'2026-11-01',note:'改船',changeFee:{amount:150,currency:'RMB1'}}})).toThrow('三位英文字母');
+  expect(()=>f.run({type:'fulfillment.shipments.updateTransport',payload:{id,booking:'BK-2',plannedDate:'2026-11-01',note:'改船',changeFee:{amount:12.3456,currency:'USD'}}})).toThrow('两位小数');
+  expect(()=>f.run({type:'fulfillment.shipments.updateTransport',payload:{id,booking:'BK-2',plannedDate:'2026-11-01',note:'改船',changeFee:{amount:-10,currency:'USD'}}})).toThrow('正数');
+  f.run({type:'fulfillment.shipments.updateTransport',payload:{id,booking:'BK-2',plannedDate:'2026-11-01',note:'甩柜改船',changeFee:{amount:12.35,currency:'eur'}}});
+  expect(f.root.fulfillment.shipments.find(s=>s.id===id)!.bookingChanges).toEqual([expect.objectContaining({from:'BK-1',to:'BK-2',fee:{amount:12.35,currency:'EUR'}})]);
+
+  // 2. customs.amend blocked for cancelled shipments across amend / attach / withdraw
+  f.root.files.push({id:'cus-att',name:'att.pdf',mimeType:'application/pdf',size:10,storageKey:'ws/att',createdAt:f.ctx.now});
+  f.root.fulfillment.customs.push({id:'cus-cancel',shipmentId:id,code:'CUS-C',status:'cleared',declarationNo:'D-C',broker:'B',hsCode:'6203',origin:'CN',tradeMode:'FOB',declaredAt:'2026-10-12',clearedAt:'2026-10-12',evidence:'放行',fileIds:[],note:''} as never);
+  f.root.fulfillment.shipments.find(s=>s.id===id)!.state='cancelled';
+  const beforeCancel=structuredClone(f.root);
+  for(const kind of ['amend','attach','withdraw'] as const){
+   expect(()=>f.run({type:'fulfillment.customs.amend',payload:{id:'cus-cancel',kind,reason:'已取消出运尝试操作',fileIds:['cus-att']}},logistics)).toThrow('已取消出运');
+  }
+  expect(f.root).toEqual(beforeCancel);
+
+  // 3. sample send fee rejects >2 decimal amounts without silent rounding
+  const sampleId=f.run({type:'fulfillment.samples.create',payload:{name:'寄样校验样',category:'成衣',form:'参考样',quantity:1,unit:'件',location:'A',size:'M',color:'蓝',source:{kind:'manual',description:'测试'},fileIds:[],note:''}}).id!;
+  expect(()=>f.run({type:'fulfillment.samples.move',payload:{id:sampleId,kind:'send',quantity:1,person:'客户',location:'',note:'',fee:{amount:12.3456,currency:'CNY'}} as never})).toThrow('两位小数');
+  expect(()=>f.run({type:'fulfillment.samples.move',payload:{id:sampleId,kind:'send',quantity:1,person:'客户',location:'',note:'',fee:{amount:-5,currency:'CNY'}} as never})).toThrow('正数');
+  f.run({type:'fulfillment.samples.move',payload:{id:sampleId,kind:'send',quantity:1,person:'客户',location:'',note:'',fee:{amount:25.5,currency:'usd'}} as never});
+  expect(f.root.fulfillment.sampleMovements.find(m=>m.sampleId===sampleId&&m.kind==='send')!.fee).toEqual({amount:25.5,currency:'USD'});
+
+  // 4. purchaseAmendmentProblem aligns with BigInt lineAmountMinor (1.005 * 7 = 7.04, not float 7.03)
+  const poId=purchase(f,'material');approve(f,poId);
+  const po=f.root.fulfillment.purchases.find(p=>p.id===poId)!;
+  po.unit='米';po.quantity=2;po.price=7;
+  f.root.payables={bills:[{id:'b-prec',code:'AP-1',supplierId:po.supplierId,supplier:po.supplier,invoiceNo:'INV-P',invoiceDate:'2026-10-12',currency:po.currency,amount:7.05,taxAmount:0,taxRate:'0%',lines:[{purchaseId:po.id,purchaseCode:po.code,kind:'material',amount:7.05}],terms:[],due:'2026-11-12',dueBasis:'',fileIds:[],note:'',state:'open',registeredAt:f.ctx.now,registeredBy:'林'}],payments:[],allocations:[],plans:[],requests:[],reversals:[],settlements:[],deductions:[],prepaymentMoves:[]};
+  expect(()=>f.run({type:'fulfillment.procurement.amend',payload:{id:po.id,quantity:1.005,price:7,due:po.due,reason:'核减至 1.005 米',evidence:'供应商确认函',fileIds:[]}})).toThrow('低于已登记的供应商票据');
+  f.root.payables.bills[0].amount=7.04;f.root.payables.bills[0].lines[0].amount=7.04;
+  expect(()=>f.run({type:'fulfillment.procurement.amend',payload:{id:po.id,quantity:1.005,price:7,due:po.due,reason:'核减至 1.005 米',evidence:'供应商确认函',fileIds:[]}})).not.toThrow();
+ });
 });

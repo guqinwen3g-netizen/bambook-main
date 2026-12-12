@@ -34,15 +34,17 @@ export function mistMoneyMinor(value: number | string): number {
   return cents;
 }
 
-export const lineAmount = (qty: number, price: number) => {
+export const lineAmountMinor = (qty: number, price: number): number => {
   const q = String(qty);
   if (!/^\d{1,9}(\.\d{1,4})?$/.test(q)) throw new MistCommandError('VALIDATION', '数量最多支持四位小数');
   const [whole, fraction = ''] = q.split('.');
   const units = BigInt(whole) * BigInt(10000) + BigInt(fraction.padEnd(4, '0'));
   const cents = (units * BigInt(mistMoneyMinor(price)) + BigInt(5000)) / BigInt(10000);
   if (cents > BigInt(Number.MAX_SAFE_INTEGER)) throw new MistCommandError('VALIDATION', '条目金额超出支持范围');
-  return Number(cents) / 100;
+  return Number(cents);
 };
+
+export const lineAmount = (qty: number, price: number) => lineAmountMinor(qty, price) / 100;
 
 /** 实际成交汇率：本币 ÷ 原币，6 位小数（由两笔实际金额得出）。 */
 export function mistFxRate(amount: number, localAmount: number): string {

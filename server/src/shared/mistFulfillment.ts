@@ -27,7 +27,7 @@ import { normalizeShippingSampleSizes } from './mistShippingSample';
 import { productionQuantityBasis } from './mistProductionQuantity';
 import { productionSampleRequirements, type ProductionSampleEvidence } from './mistProductionSamples';
 import {developmentDomain,sampleUnitAllowsDecimal} from './mistDevelopmentDomain';
-import { MistCommandError, lineAmount, mistMoneyMinor, mistOrderOwnerIds, assertMistOrderApproved, assertMistOrderDeposit, assertMistOrderOpen, isActiveMistInvoice, isRecognizedMistInvoice } from './mistWorkspace';
+import { MistCommandError, lineAmount, lineAmountMinor, mistMoneyMinor, mistOrderOwnerIds, assertMistOrderApproved, assertMistOrderDeposit, assertMistOrderOpen, isActiveMistInvoice, isRecognizedMistInvoice } from './mistWorkspace';
 import { platformBusinessDate } from './mistPlatform';
 import { resolveMember } from './mistAccounts';
 import type { MistState, MistContext, MistCommandResult, MistQc, MistTarget, MistProduction } from './mistWorkspace';
@@ -1063,6 +1063,10 @@ export function fulfillmentCommandPermission(command: FulfillmentCommand): strin
 const fail = (message: string, code = 'VALIDATION'): never => { throw new MistCommandError(code, message); };
 const text = (v: unknown, label: string, required = true, max = 8000): string => typeof v === 'string' && v.length > max ? fail(`${label}不能超过 ${max} 字`) : typeof v === 'string' && (!required || v.trim()) ? v.trim() : fail(`${label}未填写或格式无效`);
 const qty = (v: unknown, label = '数量', zero = false): number => typeof v === 'number' && Number.isFinite(v) && v >= (zero ? 0 : 0.0001) && v <= 1e9 && Math.abs(v * 10000 - Math.round(v * 10000)) < 0.00001 ? v : fail(`${label}须为${zero ? '非负' : '正'}数，最多四位小数`);
+const positiveMoney = (v: unknown, label: string): number => {
+    if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) return fail(`${label}须为最多两位小数的正数`);
+    return mistMoneyMinor(v) / 100;
+};
 const sum = (values: number[]) => Math.round(values.reduce((a, b) => a + Math.round(b * 10000), 0)) / 10000;
 const get = <T extends {
     id: string;
@@ -1338,7 +1342,7 @@ function purchaseAmendmentProblem(root: MistState, p: FulfillmentPurchase, to: F
     if (to.quantity < p.received) return `变更后数量不能少于已收 ${p.received} ${p.unit}`;
     if (to.quantity < settled) return `变更后数量不能少于已结算 ${settled} ${p.unit}`;
     if (to.price !== p.price && (settled > 0 || settling || billed > 0)) return '已有结算或供应商票据，单价不能再变更；差价在结算中处理';
-    const amount = Math.round(to.quantity * to.price * 100);
+    const amount = lineAmountMinor(to.quantity, to.price);
     if (amount < billed) return '变更后合同金额低于已登记的供应商票据';
     if (amount < planned) return '变更后合同金额低于付款计划合计，请先调整付款计划';
     if (to.quantity !== p.quantity) {
@@ -2058,10 +2062,10 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             }
             const shipping = p.kind === 'send' ? { ...(p.trackingNo?.trim() ? { trackingNo: text(p.trackingNo, '运单号', false) } : {}), ...(p.carrier?.trim() ? { carrier: text(p.carrier, '快递公司', false) } : {}), ...(p.destination?.trim() ? { destination: text(p.destination, '寄送去向', false) } : {}) } : {};
             let fee: SampleMovement['fee'];
-            if (p.kind === 'send' && p.fee && p.fee.amount) {
-                const amount = qty(p.fee.amount, '寄样费'), currency = text(p.fee.currency, '寄样费币种').toUpperCase();
+            if (p.kind === 'send' && p.fee && p.fee.amount !== undefined && p.fee.amount !== null && p.fee.amount !== 0) {
+                const amount = positiveMoney(p.fee.amount, '寄样费'), currency = text(p.fee.currency, '寄样费币种').toUpperCase();
                 if (!/^[A-Z]{3}$/.test(currency)) fail('寄样费币种须为三位英文字母');
-                fee = { amount: Math.round(amount * 100) / 100, currency };
+                fee = { amount, currency };
             }
             const borrowers = options?.externalBorrower?[]:borrower ? [borrower] : (ctx.members || (ctx.actorId ? [{ id: ctx.actorId, name: ctx.actorName, active: true }] : [])).filter(member => member.active && member.name === person);
             f.sampleMovements.push({ id, sampleId: s.id, kind: p.kind, quantity, person, location, note, at: ctx.now, actor: ctx.actorName, ...shipping, ...(p.kind === 'lend' ? { borrowerId: borrowers.length === 1 ? borrowers[0].id : '' } : {}), ...(fee ? { fee } : {}), ...(sourceLocation === undefined ? {} : { sourceLocation }), ...(loan ? { loanId: loan.id } : {}), ...(expectedReturn ? { expectedReturn } : {}),...(sendPurpose?{sendPurpose}:{}),...(commercialLoan?{commercialLoan}:{}) });
@@ -3437,7 +3441,12 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             if (p.transport !== undefined) shipment.transport = normalizeTransport(root, p.transport);
             // sup42：已有订舱号被改写时留一条变更记录，可带改船费用。
             if (previous && previous !== booking) {
-                const fee = p.changeFee && p.changeFee.amount ? { amount: Math.round(qty(p.changeFee.amount, '改船费用') * 100) / 100, currency: text(p.changeFee.currency, '改船费用币种').toUpperCase() } : undefined;
+                let fee: { amount: number; currency: string } | undefined;
+                if (p.changeFee && p.changeFee.amount !== undefined && p.changeFee.amount !== null && p.changeFee.amount !== 0) {
+                    const amount = positiveMoney(p.changeFee.amount, '改船费用'), currency = text(p.changeFee.currency, '改船费用币种').toUpperCase();
+                    if (!/^[A-Z]{3}$/.test(currency)) fail('改船费用币种须为三位英文字母');
+                    fee = { amount, currency };
+                }
                 (shipment.bookingChanges ||= []).push({ from: previous, to: booking, reason: note, ...(fee ? { fee } : {}), at: ctx.now, actor: ctx.actorName });
             }
             shipment.booking = booking; shipment.plannedDate = plannedDate; shipment.note = note;
@@ -3630,6 +3639,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             if (c.status !== 'cleared') fail('未放行的报关单请直接修改');
             if (!['amend', 'withdraw', 'attach'].includes(p.kind)) fail('请选择改单、退关或补充附件');
             const shipment = get(f.shipments, c.shipmentId, '出运');
+            if (shipment.state === 'cancelled') fail('已取消出运不能办理报关改单、退关或补充附件', 'PRECONDITION');
             if (p.kind === 'withdraw' && shipment.state === 'departed') fail('已离港出运不能退关');
             const fileIds = files(root, p.fileIds);
             if (p.kind === 'attach' && !fileIds.length) fail('请上传补充附件');

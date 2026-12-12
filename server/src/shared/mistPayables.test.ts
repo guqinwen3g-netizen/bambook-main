@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { applyMistCommand, createMistState, mistBankAccountBalances, mistCommandPermission, type MistContext, type MistState } from './mistWorkspace';
-import { shortClosureBlocker, supplierSettlements, invoiceableSettlements, payablesCommandPermission, payableBills, payableSources, supplierPayableSummary, supplierPayments, purchasePayableReadback, prepaymentPlans, paymentRequests, purchasePrepaymentReadback, getPayableReviews, payablesCommandPermissions, supplierDeductions, deductibleRecoveries, prepaymentMoves, prepaymentTransferTargets } from './mistPayables';
+import { applyMistCommand, createMistState, lineAmount, lineAmountMinor, mistBankAccountBalances, mistCommandPermission, type MistContext, type MistState } from './mistWorkspace';
+import { shortClosureBlocker, supplierSettlements, invoiceableSettlements, payablesCommandPermission, payableBills, payableSources, supplierPayableSummary, supplierPayments, purchasePayableReadback, prepaymentPlans, paymentRequests, purchasePrepaymentReadback, getPayableReviews, payablesCommandPermissions, supplierDeductions, deductibleRecoveries, prepaymentMoves, prepaymentTransferTargets, purchaseContractMinor, purchaseAcceptedMinor } from './mistPayables';
 import { getMistReviewTasks } from './mistWorkspace';
 import { payablesAging, paymentOutlook, supplierStatement } from './mistPayableViews';
 import { settlementAdvanceRoomMinor, payablesFxPositions } from './mistPayables';
@@ -1175,5 +1175,35 @@ describe('payablesFxPositions 历史月末快照口径', () => {
     const oct = payablesFxPositions(s, '2026-10-31');
     expect(oct.find(x => x.kind === 'payable' && x.refId === 'b-oct')?.amount).toBe(-100);
     expect(oct.some(x => x.kind === 'supplierUnapplied')).toBe(false);
+  });
+});
+
+describe('lineAmountMinor BigInt 真源统一（采购/验收/结算零 1 分漂移）', () => {
+  it('1.005 × 1 与 1.005 × 7 在 lineAmountMinor / 合同 / 验收 / 结算中严格一致，分次收货 0.1+0.2 无浮点漂移', () => {
+    expect(lineAmountMinor(1.005, 1)).toBe(101);
+    expect(lineAmount(1.005, 1)).toBe(1.01);
+    expect(lineAmountMinor(1.005, 7)).toBe(704);
+    expect(lineAmount(1.005, 7)).toBe(7.04);
+    expect(purchaseContractMinor({ quantity: 1.005, price: 1 })).toBe(101);
+    expect(purchaseContractMinor({ quantity: 1.005, price: 7 })).toBe(704);
+
+    const { state, po1 } = demo();
+    po1.quantity = 1.005;
+    po1.price = 7;
+    po1.received = 1.005;
+    state.fulfillment.receipts = state.fulfillment.receipts.filter(r => r.purchaseId !== po1.id);
+    state.fulfillment.receipts.push(
+      { id: 'rc-frac-1', purchaseId: po1.id, date: '2026-10-10', quantity: 0.1, rejected: 0, destination: 'warehouse', location: '上海仓', evidence: '第1批', fileIds: [], at: '2026-10-10T02:00:00Z', actor: '仓管' },
+      { id: 'rc-frac-2', purchaseId: po1.id, date: '2026-10-11', quantity: 0.2, rejected: 0, destination: 'warehouse', location: '上海仓', evidence: '第2批', fileIds: [], at: '2026-10-11T02:00:00Z', actor: '仓管' },
+      { id: 'rc-frac-3', purchaseId: po1.id, date: '2026-10-12', quantity: 0.705, rejected: 0, destination: 'warehouse', location: '上海仓', evidence: '第3批', fileIds: [], at: '2026-10-12T02:00:00Z', actor: '仓管' },
+    );
+    expect(purchaseAcceptedMinor(state, po1)).toBe(704);
+    const submitted = run(state, {
+      type: 'payable.settlement.submit',
+      payload: { purchaseId: po1.id, receiptIds: ['rc-frac-1', 'rc-frac-2', 'rc-frac-3'], final: true },
+    });
+    const st = submitted.state.payables!.settlements!.find(x => x.id === submitted.result.id)!;
+    expect(st.quantity).toBe(1.005);
+    expect(st.amount).toBe(7.04);
   });
 });
