@@ -1,4 +1,5 @@
-import {MistCommandError,type MistContext,type MistCustomer,type MistState} from './mistWorkspace';
+import { MistCommandError } from './mistWorkspacePure';
+import type { MistContext, MistCustomer, MistState } from './mistWorkspace';
 export const CUSTOMER_GRADE_SCOPE='relations:admin';
 export const CUSTOMER_CREDIT_SCOPE='risk:admin';
 type Fields=Pick<MistCustomer,'grade'|'creditLimit'|'currency'>;

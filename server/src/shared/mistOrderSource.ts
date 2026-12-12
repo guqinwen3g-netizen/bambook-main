@@ -1,5 +1,6 @@
 /** BB-ORD-2：订单条目来源（开发版本 / 产品档案）的服务端校验。只读开发与产品数据，不修改开发、报价模块。 */
-import {MistCommandError,type MistState,type MistOrder} from './mistWorkspace';
+import { MistCommandError } from './mistWorkspacePure';
+import type { MistState, MistOrder } from './mistWorkspace';
 import {developmentDomain} from './mistDevelopmentDomain';
 
 export type OrderLineSource={sourceDevId?:string;sourceVersionId?:string;sourceProductId?:string};

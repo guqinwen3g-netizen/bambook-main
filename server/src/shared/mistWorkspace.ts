@@ -49,7 +49,10 @@ import {assertOrderLineSource,type OrderLineSource} from './mistOrderSource';
 import {lineQuantityFromBreakdown,type OrderLineBreakdown} from './mistOrderBreakdown';
 import {isLineClosed} from './mistOrderClosure';
 import {quotationContract} from './mistTradeTerms';
-import {normalizeOrderLineNameEn,normalizeOptionalOrderDate,normalizeOrderLineNote,createOrderGovernance,assertOrderConfirmationEmails,applyOrderGovernanceCommand,orderGovernancePermission,assertOrderApproved,assertOrderWritable,assertOrderNotTerminated,type OrderGovernanceFields,type OrderGovernanceCommand,type OrderGovernanceInput} from './mistOrderGovernance';
+import {normalizeOrderLineNameEn,normalizeOptionalOrderDate,normalizeOrderLineNote,createOrderGovernance,assertOrderConfirmationEmails,applyOrderGovernanceCommand,orderGovernancePermission,assertOrderApproved,assertOrderWritable,assertOrderNotTerminated,assertMistOrderApproved,assertMistOrderOpen,type OrderGovernanceFields,type OrderGovernanceCommand,type OrderGovernanceInput} from './mistOrderGovernance';
+import {createMistOrderRecords} from './mistOrderCreation';
+export {assertMistOrderApproved,assertMistOrderOpen} from './mistOrderGovernance';
+export {createMistOrderRecords} from './mistOrderCreation';
 import {createOrderFundingState,applyOrderFundingCommand,assertOrderDepositCovered,assertOrderFundingIntegrity,assertOrderFundingAfterInvoiceRemoval,advanceBalances,type OrderFundingState,type OrderFundingCommand} from './mistOrderFunding';
 import {applyAgentProposalCommand,agentProposalCommandPermission,type AgentProposal,type AgentProposalCommand} from './mistAgentProposals';
 import type { AgentTaskCommand } from './mistAgentTasks';
@@ -92,6 +95,8 @@ import {
   orderDueSummary,
   mistPaymentReverseBlock,
   mistFinanceCommandPermission,
+  mistPlaceholderImage,
+  MIST_ORDER_CHECKLIST,
 } from './mistWorkspacePure';
 export {
   MistCommandError,
@@ -119,6 +124,8 @@ export {
   orderDueSummary,
   mistPaymentReverseBlock,
   mistFinanceCommandPermission,
+  mistPlaceholderImage,
+  MIST_ORDER_CHECKLIST,
 } from './mistWorkspacePure';
 import {createPayablesState,applyPayablesCommand,type PayablesState,type PayablesCommand} from './mistPayables';
 
@@ -126,9 +133,6 @@ import {createPayablesState,applyPayablesCommand,type PayablesState,type Payable
 export type MistTone = 'neutral' | 'accent' | 'ok' | 'warn' | 'bad' | 'ai';
 /** Placeholder picture keys; 'fabric' has no garment picture and renders as a fabric icon. */
 export type MistImage = 'coat' | 'blazer' | 'suit' | 'clay' | 'fabric';
-export const mistPlaceholderImage = (type: 'garment' | 'fabric' | string): MistImage => type === 'fabric' ? 'fabric' : 'coat';
-/** Default order readiness checklist shared by manual orders and quotation conversions (ord28). */
-export const MIST_ORDER_CHECKLIST = ['拟发范围确认', '收货与贸易条款确认', '收款条件核对'] as const;
 export type MistBusinessNumberPrefix = 'CLM' | 'RT' | 'PV';
 export type MistContext = {
   id: () => string; now: string; actorName: string; actorId?: string; auditNow?: string;
@@ -510,14 +514,6 @@ export type MistCommand = GarmentMaterialCommand | GarmentTrimTaskCommand | Deve
   | { type: 'task.save'; payload: { id?: string; title: string; due: string; assigneeId?: string; note?: string; target?: MistTarget } }
   | { type: 'files.add'; payload: { file: MistFile } };
 
-/** Existing unverified records remain readable, but cannot authorize new fulfillment. */
-export function assertMistOrderApproved(state:MistState,orderId:string):MistOrder {
-  return assertOrderApproved(state,orderId);
-}
-/** BB-ORD-7：已取消 / 作废 / 取消审批中订单不能新建采购或生产安排（草稿也不行）。 */
-export function assertMistOrderOpen(state:MistState,orderId:string):void {
-  const order=state.orders.find(o=>o.id===orderId);if(order)assertOrderNotTerminated(order as never);
-}
 export function assertMistOrderDeposit(state:MistState,orderId:string):void {
   assertMistOrderApproved(state,orderId);assertOrderDepositCovered(state,orderId);
 }
@@ -963,27 +959,6 @@ function closeTakenOverHandoffs(state: MistState){
     const orderId=task.target.id;
     if(f.shipments.some(s=>s.state!=='cancelled'&&s.lines.some(l=>l.orderId===orderId)&&(s.state==='ready'||s.state==='departed'||!!s.booking||f.packing.some(r=>r.shipmentId===s.id)||f.documents.some(d=>d.shipmentId===s.id&&d.status!=='void')||f.customs.some(c=>c.shipmentId===s.id))))task.done=true;
   }
-}
-
-/** Shared record creation; approved source producers must apply their own authorization separately. */
-export function createMistOrderRecords(state:MistState,p:MistOrderInput,context:MistContext):MistCommandResult{
-      const governance=createOrderGovernance(context,p.governance);
-      assertOrderConfirmationEmails(state,governance.contract,context,new Set());
-      const c=governance.contract.kind==='internal'?null:find(state.customers,p.customerId,'客户');if(c){const held=relationHoldReason(state,{customerId:c.id});if(held)throw new MistCommandError('PRECONDITION',held);}if(!['garment','fabric'].includes(p.type)||!Array.isArray(p.lines)||!p.lines.length||p.lines.length>200)throw new MistCommandError('VALIDATION','订单类型或条目无效');
-      if(p.tradeScope!==undefined&&p.tradeScope!=='export'&&p.tradeScope!=='domestic')throw new MistCommandError('VALIDATION','贸易类型无效');
-      if(p.tradeScope==='domestic'&&governance.contract.kind==='internal')throw new MistCommandError('VALIDATION','内部用途订单不能标记为国内贸易');
-      const orderOwner=resolveMember(context,p.ownerId,'订单负责人');
-      governance.contract=normalizeInternalSupply(governance.contract,{type:p.type,ownerId:orderOwner.id},context);
-      const id=context.id(),code=nextYearCode('SO-'+(p.type==='fabric'?'F':'G'),state.orders.map(o=>o.code),context.now,3),currency=text(p.currency,'币种',true,3).toUpperCase();
-      if(!/^[A-Z]{3}$/.test(currency))throw new MistCommandError('VALIDATION','币种格式无效');
-      const orderDate=normalizeOptionalOrderDate(p.orderDate,'下单日期');
-      const order:MistOrder={id,code,type:p.type,...(p.tradeScope==='domestic'?{tradeScope:'domestic' as const}:{}),...(orderDate?{orderDate}:{}),customerId:c?.id||'',customer:c?.name||governance.contract.receiver||'内部接收方待填写',governance,season:text(p.season,'季节'),lines:0,qty:0,amount:0,currency,due:date(p.due),progress:0,state:'订单草稿',tone:'neutral',owner:orderOwner.name,ownerId:orderOwner.id,img:p.type==='fabric'?'fabric':p.lines[0].img||'coat',checklist:MIST_ORDER_CHECKLIST.map((label,index)=>({id:id+'-check-'+index,label,done:false,note:''})),handoffAt:null,createdAt:context.now,updatedAt:context.now};
-      // BB-ORD-2：来源与条目同一命令写入，先全部校验再落库，任何一条不合规整单拒绝
-      const scope={type:p.type,customerId:c?.id||'',internal:governance.contract.kind==='internal'};
-      const rows=(p.lines as MistOrderInput['lines']).map((row,index)=>{const name=text(row.name,'品名'),fromBreakdown=lineQuantityFromBreakdown(p.type,row,`条目「${name||index+1}」`),qty=fromBreakdown.qty??positive(row.qty,'数量'),price=positive(row.price,'单价',true);lineAmount(qty,price);const sampleGate=normalizeOrderLineSampleGate(p.type,row.sampleGate),nameEn=normalizeOrderLineNameEn(row.nameEn),lineDue=normalizeOptionalOrderDate(row.due,'条目交期'),lineNote=normalizeOrderLineNote(row.note);return {...(p.type==='garment'?normalizeGarmentFulfillment(row,false):{}),...(fromBreakdown.breakdown?{breakdown:fromBreakdown.breakdown}:{}),...(sampleGate?{sampleGate}:{}),...(lineDue?{due:lineDue}:{}),...(lineNote?{note:lineNote}:{}),name,...(nameEn?{nameEn}:{}),style:text(row.style,'款号'),img:p.type==='fabric'?'fabric':['coat','blazer','suit','clay'].includes(row.img)?row.img:'coat' as MistImage,qty,unit:text(row.unit,'单位',true,20),price,source:assertOrderLineSource(state,scope,row,name||String(index+1))};});
-      state.orders.unshift(order);
-      for(const {source,...row} of rows)state.orderLines.push({id:context.id(),orderId:id,...row,made:0,qc:0,...source} as MistOrderLine);
-      event(state,context,'order',id,'创建订单 '+code,{view:'orders/detail',id});return{id,orderId:id};
 }
 
 export function applyMistCommand(original: MistState, command: MistCommand, context: MistContext): {state:MistState;result:MistCommandResult} {

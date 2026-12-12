@@ -5,11 +5,12 @@
  * Accounting staff review and post them; nothing here is a posted ledger. Foreign amounts are converted at the month's
  * registered period rate when there is one, otherwise the CNY columns are left for the bookkeeper.
  */
-import { WRITEOFF_LABEL, mistMoneyMinor, type MistInvoice, type MistState } from './mistWorkspace';
+import { WRITEOFF_LABEL, mistMoneyMinor } from './mistWorkspacePure';
+import type { MistInvoice, MistState } from './mistWorkspace';
 import { domesticInvoiceTaxSplit } from './mistDomesticTrade';
 import { FX_REVAL_KIND_LABEL, fxCnyMinor, fxPrevMonth, readFxPeriodRates, readFxRevaluations, type FxRevalLine, type FxRevalLineKind } from './mistFxRates';
 import { mistBusinessDate } from './mistBusinessClock';
-import { platformBusinessDate } from './mistPlatform';
+import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 import { allocationFacts, allocationDate } from './mistAllocationFacts';
 import { rebateReceiptUsedMinor } from './mistExportRebate';
 import { claimRecoveryReceiptUsedMinor } from './mistClaimRecoveryReceipts';

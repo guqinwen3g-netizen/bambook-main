@@ -2,7 +2,8 @@ import { isCalendarDay } from './mistBusinessClock';
 import { developmentDomain } from './mistDevelopmentDomain';
 import { applyMarketCommand } from './mistMarket';
 import { stableJson } from './stableJson';
-import { MistCommandError, type MistContext, type MistDev, type MistFile, type MistState } from './mistWorkspace';
+import { MistCommandError } from './mistWorkspacePure';
+import type { MistContext, MistDev, MistFile, MistState } from './mistWorkspace';
 
 type TrimRequest = { requirements: string; supplierId: string; contact: string; quantity: string; unit: string; dueDate: string; fileIds: string[] };
 type TrimResult = { name: string; specification: string; color: string; fileIds: string[] };

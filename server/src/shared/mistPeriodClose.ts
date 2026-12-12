@@ -7,7 +7,8 @@
  * do not each need their own guard and nothing new slips past. Reopening needs the approval permission and a reason; the
  * close and every reopen stay on record.
  */
-import { MistCommandError, type MistContext, type MistState } from './mistWorkspace';
+import { MistCommandError } from './mistWorkspacePure';
+import type { MistContext, MistState } from './mistWorkspace';
 import { mistBusinessDate } from './mistBusinessClock';
 import { stableJson } from './stableJson';
 import { allocationFacts, allocationDate } from './mistAllocationFacts';

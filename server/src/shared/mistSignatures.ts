@@ -8,7 +8,8 @@
  * - 仓储层（server/src/mist/repository.ts）负责要求 / 拒绝签字、写入私有文件并在命令成功后登记 decisionSignatures；
  *   Agent 永远不能签字。读投影（server/src/mist/access.ts）只把签字记录给签字人本人和能看到所签业务记录的人。
  */
-import { MistCommandError, type MistState } from './mistWorkspace';
+import { MistCommandError } from './mistWorkspacePure';
+import type { MistState } from './mistWorkspace';
 import type { ClosableLine } from './mistOrderClosure';
 import type { MistReviewTask } from './mistReview';
 import { stableJson } from './stableJson';

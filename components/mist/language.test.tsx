@@ -1,9 +1,13 @@
 // @vitest-environment jsdom
+import fs from 'node:fs';
+import path from 'node:path';
+import ts from 'typescript';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LanguageSetting } from './LanguageSetting';
 import { readDevice, writeDevice } from '../../dev-ui-preview/mist-atelier/app/runtime/devicePreferences';
+import { ActionBar } from '../../dev-ui-preview/mist-atelier/app/pages/modules/pageKit';
 import { interfaceLocale, localizedPageTitle, ui, uiText, useInterfaceLanguage } from '../../services/interfaceLanguage';
 import english from '../../services/locales/en-US.json';
 import { reviewedEnglish } from '../../services/locales/en-US-reviewed';
@@ -162,4 +166,149 @@ it('covers live-audit and recent module additions in English without Chinese rem
   } finally {
     writeDevice('locale', 'zh-CN');
   }
+});
+
+describe('Wave 21 i18n zero-mix closure', () => {
+  it('has zero duplicate direct property keys in en-US-reviewed.ts (TS AST check)', () => {
+    const file = path.resolve(process.cwd(), 'services/locales/en-US-reviewed.ts');
+    const source = fs.readFileSync(file, 'utf8');
+    const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+    const seen = new Map<string, number>();
+    const duplicates: Array<{ key: string; firstLine: number; duplicateLine: number }> = [];
+    const visit = (node: ts.Node) => {
+      if (ts.isObjectLiteralExpression(node)) {
+        for (const prop of node.properties) {
+          if (ts.isPropertyAssignment(prop)) {
+            const key =
+              ts.isStringLiteral(prop.name) || ts.isNoSubstitutionTemplateLiteral(prop.name)
+                ? prop.name.text
+                : ts.isIdentifier(prop.name)
+                  ? prop.name.text
+                  : prop.name.getText(sf);
+            const line = sf.getLineAndCharacterOfPosition(prop.getStart(sf)).line + 1;
+            const firstLine = seen.get(key);
+            if (firstLine !== undefined) duplicates.push({ key, firstLine, duplicateLine: line });
+            else seen.set(key, line);
+          }
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+    expect(duplicates).toEqual([]);
+    expect(seen.size).toBeGreaterThan(4000);
+  });
+
+  it('translates Wave 17-20 static copy and interpolation templates with zero Chinese remnants in en-US', () => {
+    const HAS_ZH = /[\u4e00-\u9fff]/;
+    try {
+      writeDevice('locale', 'en-US');
+      const staticSamples: Array<[string, string]> = [
+        ['本周暂无出运', 'No shipments this week'],
+        ['按离港日统计', 'By departure date'],
+        ['全部成员', 'All members'],
+        ['切换工作表', 'Switch sheet'],
+        ['工作表切换失败', 'Failed to switch sheet'],
+        ['选择填好的 Excel（.xlsx / .xls）或 CSV 文件。', 'Select the completed Excel (.xlsx / .xls) or CSV file.'],
+        ['登记改单', 'Record amendment'],
+        ['登记退关', 'Record withdrawal'],
+        ['补充附件', 'Add attachments'],
+        ['改单', 'Amendment'],
+        ['退关', 'Withdrawal'],
+        ['退税台账.csv', 'export-rebate-ledger.csv'],
+        ['报关台账', 'customs-ledger'],
+        ['放行状态', 'Release status'],
+        ['收汇状态', 'Collection status'],
+        ['退税状态', 'Rebate status'],
+        ['应退金额', 'Rebate amount'],
+        ['资料齐备', 'Docs ready'],
+        ['HS编码', 'HS code'],
+        ['成交方式', 'Incoterm'],
+        ['已申报', 'Declared'],
+        ['已申报 · 待审核', 'Filed · Pending review'],
+        ['已核准 · 待到账', 'Approved · Pending receipt'],
+        ['已到账结清', 'Received & settled'],
+        ['具备编辑条件；保存时服务器复核', 'Editable; verified by server on save'],
+        ['服务器配置已保存', 'Server configuration saved'],
+        ['没有办理此项财务动作的权限。', 'No permission for this finance action.'],
+        ['付款申请已提交，等待主管审批', 'Payment request submitted for approval'],
+        ['国家 / 城市', 'Country / City'],
+        ['最近下单', 'Last order'],
+        ['合同资料已保存', 'Contract details saved'],
+        ['需确认先锋样（放行大货）', 'Pilot sample approval required (releases bulk)'],
+        ['主单批准后核对', 'Verify after order approval'],
+        ['对账单文件读取失败', 'Failed to load statement file'],
+        ['助手没有返回可核对的结果', 'Assistant returned no verifiable result'],
+        ['出运已离港或已取消，报关记录不能再修改', 'Shipment departed or cancelled; customs record is locked'],
+        ['还没有面料报关记录', 'No fabric customs records yet'],
+        ['还没有成衣报关记录', 'No garment customs records yet'],
+        ['“当前”两列是存档时的状态。', '"Current" columns reflect the archived snapshot.'],
+        ['“当前”两列是此刻的状态，不是当周历史值。', '"Current" columns reflect live status, not historical weekly totals.'],
+        ['发出督办', 'Send nudge'],
+        ['全部成员（管理业务线：成衣）', 'All members (manages Garment)'],
+      ];
+      for (const [zh, expected] of staticSamples) {
+        const translated = uiText(zh);
+        expect(translated, zh).toBe(expected);
+        expect(HAS_ZH.test(translated), `${zh} -> ${translated}`).toBe(false);
+      }
+
+      const templateSamples: Array<[string, string]> = [
+        [ui`工作表：${'Sheet1'}`, 'Sheet: Sheet1'],
+        [ui`已自动跳过 ${3} 行合计/小计行`, 'Auto-skipped 3 total/subtotal rows'],
+        [ui`未找到工作表「${'Summary'}」`, 'Sheet "Summary" not found'],
+        [ui`${'Unit price'}「${'$100¥'}」包含冲突货币标识`, 'Unit price "$100¥" contains conflicting currency symbols'],
+        [ui`已配 ${2} 张`, '2 matched'],
+        [ui`可配 ${4} 张`, '4 available'],
+        [ui`预计 ${'13,000.00'} CNY`, 'Est. 13,000.00 CNY'],
+        [ui`${2} 票 · ${'100 pcs'}`, '2 shipments · 100 pcs'],
+        [ui`全部成员（你管理${'Garment'}业务线）`, 'All members (you manage Garment)'],
+        [ui`管理 ${'Garment · Fabric'}`, 'Manages Garment · Fabric'],
+        [ui` 等 ${3} 项`, ' (3 total)'],
+        [ui`（逾期 ${2}）`, ' (overdue 2)'],
+        [ui`${uiText('需关注')} · 客户 ${3} · 在手订单 ${2}`, `${uiText('需关注')} · 3 customers · 2 open orders`],
+        [`Alice${uiText('（本人）')}`, `Alice${uiText('（本人）')}`],
+        [`ACME Corp · ${uiText('海运')} → Hamburg`, `ACME Corp · ${uiText('海运')} → Hamburg`],
+        [ui`已存档 · ${uiText('全部成员')}`, 'Archived · All members'],
+        [uiText('服务器版本 5'), 'Server version 5'],
+        [uiText('2 个订单已过交期'), '2 overdue orders'],
+        [uiText('1 张发票逾期超过 30 天'), '1 invoices >30 days overdue'],
+        [uiText('2 个订单 7 天内到期'), '2 orders due within 7 days'],
+        [uiText('2 个客户超过 60 天未跟进'), '2 customers idle >60 days'],
+      ];
+      for (const [actual, expected] of templateSamples) {
+        expect(actual).toBe(expected);
+        expect(HAS_ZH.test(actual), actual).toBe(false);
+      }
+    } finally {
+      writeDevice('locale', 'zh-CN');
+    }
+  });
+
+  it('translates ActionBar disabled reasons alongside tooltips in en-US while keeping zh-CN intact', () => {
+    const reason = '出运已离港或已取消，报关记录不能再修改';
+    const renderBar = () => {
+      host = document.createElement('div');
+      document.body.append(host);
+      root = createRoot(host);
+      act(() => root.render(<ActionBar actions={[{ label: '登记海关放行', onClick: () => {}, reason }]} />));
+    };
+    try {
+      writeDevice('locale', 'en-US');
+      renderBar();
+      const btn = host.querySelector('button')!;
+      const note = host.querySelector('[data-action-reasons]')!;
+      expect(btn.getAttribute('title')).toBe('Shipment departed or cancelled; customs record is locked');
+      expect(note.textContent).toBe(`${uiText('登记海关放行')}: Shipment departed or cancelled; customs record is locked`);
+      expect(/[\u4e00-\u9fff]/.test(note.textContent || '')).toBe(false);
+
+      act(() => root.unmount());
+      host.remove();
+      writeDevice('locale', 'zh-CN');
+      renderBar();
+      expect(host.querySelector('[data-action-reasons]')?.textContent).toBe(`登记海关放行：${reason}`);
+    } finally {
+      writeDevice('locale', 'zh-CN');
+    }
+  });
 });

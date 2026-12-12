@@ -1,10 +1,11 @@
 import {developmentFactoryWorkBlocker} from './mistDevelopmentTaskLifecycle';
-import {MistCommandError,type MistState,type MistContext,type MistCommandResult} from './mistWorkspace';
-import {applyFulfillmentCommand,registerDevelopmentIncomingSample,type IncomingDelivery} from './mistFulfillment';
+import { MistCommandError } from './mistWorkspacePure';
+import type { MistState, MistContext, MistCommandResult } from './mistWorkspace';
+import {applyFulfillmentSampleMove,registerDevelopmentIncomingSample,type IncomingDelivery} from './mistFulfillment';
 import {developmentDomain,developmentInitiator,validFabricSample} from './mistDevelopmentDomain';
 import {productionSupplierUnavailableReason} from './mistSupplierStatus';
 import {isCalendarDay} from './mistBusinessClock';
-import {platformBusinessDate} from './mistPlatform';
+import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 import {notifyMist,notificationOwners} from './mistNotifications';
 
 export type IncomingPostage={amount:number;currency:string;zeroReason:string};
@@ -62,7 +63,7 @@ export function applyDevelopmentIncomingCommand(state:MistState,command:Developm
   const dispatchId=ctx.id(),movementIds:string[]=[];
   for(const item of items(p.items,item=>JSON.stringify([item.sampleId,item.sourceLocation]))){
    const sample=developmentIncomingSamples(state,dev.id).find(sample=>sample.id===item.sampleId);if(!sample)return fail('寄送必须选择本案准确来样');if(!sample.incoming)return fail('来样收样资料无法核对');if(sample.incoming.receivedAt>day)return fail('寄送日不得早于实际收样日');
-   const q=quantity(item.quantity);const result=applyFulfillmentCommand(state,{type:'fulfillment.samples.move',payload:{id:sample.id,kind:p.returnExpected?'lend':'send',quantity:q,person:ship.recipient,location:ship.address,sourceLocation:item.sourceLocation,note:`来样寄厂 · ${version.label}${p.note?' · '+text(p.note,'寄送说明',false):''}`,...(expectedReturn?{expectedReturn}:{}),...(!p.returnExpected?{sendPurpose:'other'}:{})}},ctx,{externalBorrower:true,loanStartedOn:day,developmentIncomingCustody:true});
+   const q=quantity(item.quantity);const result=applyFulfillmentSampleMove(state,{id:sample.id,kind:p.returnExpected?'lend':'send',quantity:q,person:ship.recipient,location:ship.address,sourceLocation:item.sourceLocation,note:`来样寄厂 · ${version.label}${p.note?' · '+text(p.note,'寄送说明',false):''}`,...(expectedReturn?{expectedReturn}:{}),...(!p.returnExpected?{sendPurpose:'other'}:{})},ctx,{externalBorrower:true,loanStartedOn:day,developmentIncomingCustody:true});
    const movement=state.fulfillment.sampleMovements.find(move=>move.id===result.id)!;movement.carrier=ship.carrier;movement.trackingNo=ship.trackingNo;movement.destination=ship.address;
    movement.incomingTransfer={dispatchId,devId:dev.id,taskVersionId:version.id,supplierId:supplier.id,supplierName:supplier.name,returnExpected:p.returnExpected,direction:'out',occurredAt:day,delivery:ship};movementIds.push(movement.id);
   }
@@ -74,7 +75,7 @@ export function applyDevelopmentIncomingCommand(state:MistState,command:Developm
  for(const item of items(pReturn.items,item=>JSON.stringify([item.loanId,item.location]))){
   const loan=state.fulfillment.sampleMovements.find(move=>move.id===item.loanId&&move.kind==='lend'),out=loan?.incomingTransfer;if(!loan||!out||out.direction!=='out'||out.devId!==dev.id||out.dispatchId!==pReturn.dispatchId)return fail('退回须引用本案同票原借出流水');if(day<out.occurredAt)return fail('退回日不得早于寄送日');
   const sample=developmentIncomingSamples(state,dev.id).find(sample=>sample.id===loan.sampleId);if(!sample)return fail('原借出来样不存在');
-  const result=applyFulfillmentCommand(state,{type:'fulfillment.samples.move',payload:{id:sample.id,kind:'return',loanId:loan.id,quantity:quantity(item.quantity),person:ctx.actorName,location:text(item.location,'归还位置',false,200),note:text(pReturn.note||'','退回说明',false)}},ctx,{developmentIncomingCustody:true});
+  const result=applyFulfillmentSampleMove(state,{id:sample.id,kind:'return',loanId:loan.id,quantity:quantity(item.quantity),person:ctx.actorName,location:text(item.location,'归还位置',false,200),note:text(pReturn.note||'','退回说明',false)},ctx,{developmentIncomingCustody:true});
   const move=state.fulfillment.sampleMovements.find(move=>move.id===result.id)!;move.carrier=ship.carrier;move.trackingNo=ship.trackingNo;move.destination=ship.address;move.incomingTransfer={dispatchId:out.dispatchId,devId:dev.id,taskVersionId:out.taskVersionId,supplierId:out.supplierId,supplierName:out.supplierName,returnExpected:true,direction:'return',occurredAt:day,delivery:ship,returnBatchId};movementIds.push(move.id);
  }
  dev.updatedAt=ctx.now;event(state,ctx,dev.id,'原样退回 '+ship.recipient,'incoming-dispatch:'+pReturn.dispatchId);return{devId:dev.id,id:returnBatchId,returnBatchId,movementIds};

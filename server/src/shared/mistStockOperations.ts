@@ -3,7 +3,9 @@
  * All quantities stay on the existing lot fields: `available` (by position), `locked` (held), `onHand` when tracked.
  * Every change writes one stock movement; nothing is edited in place without a record.
  */
-import { MistCommandError, assertMistOrderOpen, type MistContext, type MistState, type MistCommandResult } from './mistWorkspace';
+import { MistCommandError } from './mistWorkspacePure';
+import { assertMistOrderOpen } from './mistOrderGovernance';
+import type { MistContext, MistState, MistCommandResult } from './mistWorkspace';
 import { reviewDecision, type MistReviewTask } from './mistReview';
 import { addAtPosition, consumeReservations, freeQuantity, fulfillmentPositions, removeAtPosition, reservationOpen, stockIssueRemaining, OTHER_RECEIPT_REASONS, type FulfillmentShipment, type FulfillmentStock, type OtherReceiptReason, type ShipmentLine, type StockRoll } from './mistFulfillment';
 import {isSampleLoanHold,ordinarySampleLoanReserved,stockSampleLoanQuantity} from './mistStockSampleLoan';

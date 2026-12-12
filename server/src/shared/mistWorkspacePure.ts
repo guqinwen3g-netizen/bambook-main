@@ -12,12 +12,18 @@ import type {
   MistAllocation,
   MistBankAccount,
   MistBankAccountBalance,
+  MistImage,
   MistInvoice,
   MistInvoiceWriteoff,
   MistOrder,
   MistPayment,
   MistState,
 } from './mistWorkspace';
+
+/** Placeholder picture keys; 'fabric' has no garment picture and renders as a fabric icon. */
+export const mistPlaceholderImage = (type: 'garment' | 'fabric' | string): MistImage => (type === 'fabric' ? 'fabric' : 'coat');
+/** Default order readiness checklist shared by manual orders and quotation conversions (ord28). */
+export const MIST_ORDER_CHECKLIST = ['拟发范围确认', '收货与贸易条款确认', '收款条件核对'] as const;
 
 export class MistCommandError extends Error {
   constructor(public code: string, message: string, public status = 422) {
@@ -46,6 +52,32 @@ export const lineAmountMinor = (qty: number, price: number): number => {
 };
 
 export const lineAmount = (qty: number, price: number) => lineAmountMinor(qty, price) / 100;
+
+const parseMarketDecimal = (v: unknown, label: string, precision = 2, positive = false) => {
+  if (typeof v !== 'string' || !new RegExp('^\\d{1,10}(\\.\\d{1,' + precision + '})?$').test(v)) {
+    throw new MistCommandError('VALIDATION', label + '须为最多' + precision + '位小数的非负数字');
+  }
+  const [a, b = ''] = v.split('.');
+  const minor = BigInt(a) * BigInt(10) ** BigInt(precision) + BigInt(b.padEnd(precision, '0'));
+  if (positive && minor <= BigInt(0)) throw new MistCommandError('VALIDATION', label + '必须大于0');
+  return { minor, text: a.replace(/^0+(?=\d)/, '') + (b ? '.' + b : '') };
+};
+const formatMarketDecimal = (n: bigint, precision = 2) =>
+  `${n / BigInt(10) ** BigInt(precision)}.${String(n % BigInt(10) ** BigInt(precision)).padStart(precision, '0')}`;
+
+export function marketLineAmount(qty: string, price: string): string {
+  return formatMarketDecimal((parseMarketDecimal(qty, '数量', 4, true).minor * parseMarketDecimal(price, '单价').minor + BigInt(5000)) / BigInt(10000));
+}
+
+export function marketSum(amounts: string[]): string {
+  return formatMarketDecimal(amounts.reduce((sum, a) => sum + parseMarketDecimal(a, '金额').minor, BigInt(0)));
+}
+
+export function platformCreditAppliedMinor(root: Pick<MistState, 'platform'>, invoiceId: string, asOfDay?: string): number {
+  return root.platform?.creditApplications
+    .filter(a => a.invoiceId === invoiceId && (!asOfDay || mistBusinessDate(a.at) <= asOfDay))
+    .reduce((s, a) => s + mistMoneyMinor(a.amount), 0) ?? 0;
+}
 
 /** 实际成交汇率：本币 ÷ 原币，6 位小数（由两笔实际金额得出）。 */
 export function mistFxRate(amount: number, localAmount: number): string {

@@ -11,7 +11,8 @@ import {convertLength} from '../lib/unitConversion';
  *   重新生成时，某项的某个字段若自动生成值没变，保留手工调整；自动值变了（归类、出运或装箱改了）则以新值为准、需要再调。
  * - 本系统只准备申报资料、交给报关行或在单一窗口录入，不代替海关申报；已放行的报关记录不再改动。
  */
-import { MistCommandError, lineAmount, mistMoneyMinor, type MistContext, type MistState } from './mistWorkspace';
+import { MistCommandError, lineAmount, mistMoneyMinor } from './mistWorkspacePure';
+import type { MistContext, MistState } from './mistWorkspace';
 import type { FulfillmentCustoms, FulfillmentShipment } from './mistFulfillment';
 import { stableJson } from './stableJson';
 

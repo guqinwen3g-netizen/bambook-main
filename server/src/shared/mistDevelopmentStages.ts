@@ -4,7 +4,8 @@
  * A staged round therefore creates one version for the whole chain instead of one parallel candidate per factory.
  * Rounds without `stages` keep the existing parallel comparison behaviour.
  */
-import { MistCommandError, type MistState, type MistVersion } from './mistWorkspace';
+import { MistCommandError } from './mistWorkspacePure';
+import type { MistState, MistVersion } from './mistWorkspace';
 
 export const DEV_STAGE_PROCESSES = ['织造', '染整', '印花', '后整理', '涂层'] as const;
 export type DevStageProcess = typeof DEV_STAGE_PROCESSES[number];

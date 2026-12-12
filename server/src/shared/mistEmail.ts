@@ -4,7 +4,8 @@
  * - 账号凭据只存在服务端凭据目录，不进入公司状态、前端或日志。
  * - 示例邮箱（example）始终标注示例，不能发信，也不冒充真实收件。
  */
-import { MistCommandError, type MistContext, type MistState } from './mistWorkspace';
+import { MistCommandError } from './mistWorkspacePure';
+import type { MistContext, MistState } from './mistWorkspace';
 import type { MailRemoteRef, MailStateObservation, MailStateField } from './mistMailState';
 import { reviewEmailAnalysis, type EmailAnalysis, type EmailExtractionReview, type EmailReviewInput } from './mistEmailReview';
 import { mistBusinessDate, shiftCalendarDay } from './mistBusinessClock';

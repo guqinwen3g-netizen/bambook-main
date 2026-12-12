@@ -5,7 +5,8 @@ import {customerCommandChangesCredit} from './mistCustomerFieldAuthority';
  * 提议只给本人看（读投影按 ownerId 过滤）；确认时由仓储把 agent.proposal.confirm 换成原命令执行，
  * 并在同一事务里用 markAgentProposalConfirmed 核对命令未变、提议仍待确认后记为已确认。
  */
-import { MistCommandError, type MistContext, type MistState } from './mistWorkspace';
+import { MistCommandError } from './mistWorkspacePure';
+import type { MistContext, MistState } from './mistWorkspace';
 
 export type AgentProposalCommandBody = { type: string; payload: Record<string, unknown> };
 export type AgentProposal = {
