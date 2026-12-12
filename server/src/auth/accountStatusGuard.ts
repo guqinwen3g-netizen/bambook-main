@@ -94,8 +94,16 @@ export function createAccountStatusGuard(prisma: PrismaClient) {
       }
       if (typeof gate.credentialVersion==='string' && gate.credentialVersion!==actor.credentialVersion) {res.clearCookie('bambook_token');return res.status(401).json({error:'SESSION_REVOKED',message:'密码已更新，请重新登录。'});}
       if (gate.revokedBeforeSec > 0) {
-        const token = pickRequestToken(req), iat = token ? (jwt.decode(token) as any)?.iat : undefined;
-        if (typeof iat === 'number' && iat < gate.revokedBeforeSec) {
+        const token = pickRequestToken(req);
+        const decoded = token ? (jwt.decode(token) as Record<string, unknown> | null) : null;
+        const credentialIssuedAt = decoded?.credentialIssuedAt ?? actor.credentialIssuedAt;
+        const iat = decoded?.iat ?? (actor as any).iat;
+        const issuedAt = typeof credentialIssuedAt === 'number' && Number.isFinite(credentialIssuedAt)
+          ? credentialIssuedAt
+          : typeof iat === 'number' && Number.isFinite(iat)
+            ? iat
+            : undefined;
+        if (typeof issuedAt === 'number' && issuedAt < gate.revokedBeforeSec) {
           res.clearCookie('bambook_token');
           return res.status(401).json({ error: 'SESSION_REVOKED', message: '登录已在所有设备退出，请重新登录。' });
         }

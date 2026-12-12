@@ -6,29 +6,76 @@
  * - Payables aging: open bill balances by days past due.
  */
 import type { MistState } from './mistWorkspace';
+import { mistMoneyMinor } from './mistWorkspacePure';
 import { shiftCalendarDay } from './mistBusinessClock';
 import { billOpenMinor, prepaymentPlans, purchaseContractMinor, type PayablesState } from './mistPayables';
 
 type Root = MistState & { payables?: PayablesState };
 const pay = (root: Root): PayablesState => root.payables || ({ bills: [], payments: [], allocations: [], plans: [], requests: [], reversals: [], settlements: [], deductions: [] } as unknown as PayablesState);
 const days = (from: string, to: string) => Math.round((Date.parse(to + 'T00:00:00Z') - Date.parse(from + 'T00:00:00Z')) / 86400000);
-const r2 = (n: number) => Math.round(n * 100) / 100;
+
+/** 精确十进制转整数分（支持正负数与 3+ 位小数半入，消除 1.005 / 35.855 / 0.1+0.2 二进制浮点尾差）。 */
+function toMinor(value: number): number {
+  if (!Number.isFinite(value) || value === 0) return 0;
+  const sign = value < 0 ? -1 : 1;
+  const source = String(Math.abs(value));
+  if (/^\d{1,12}(\.\d{1,2})?$/.test(source)) {
+    const cents = mistMoneyMinor(source);
+    return cents === 0 ? 0 : sign * cents;
+  }
+  const [mantissa, expPart] = source.toLowerCase().split('e');
+  const exp = (expPart ? Number(expPart) : 0) + 2;
+  const dot = mantissa.indexOf('.');
+  const digits = (dot === -1 ? mantissa : mantissa.slice(0, dot) + mantissa.slice(dot + 1)).replace(/^0+/, '') || '0';
+  const fracLen = dot === -1 ? 0 : mantissa.length - dot - 1;
+  const shift = exp - fracLen;
+  let intStr: string;
+  let fracStr: string;
+  if (shift >= 0) {
+    intStr = digits === '0' ? '0' : digits + '0'.repeat(shift);
+    fracStr = '';
+  } else {
+    const cut = digits.length + shift;
+    if (cut > 0) {
+      intStr = digits.slice(0, cut);
+      fracStr = digits.slice(cut);
+    } else {
+      intStr = '0';
+      fracStr = '0'.repeat(-cut) + digits;
+    }
+  }
+  let cents = Number(intStr);
+  if (fracStr.length > 0 && fracStr[0] >= '5') cents += 1;
+  return cents === 0 ? 0 : sign * cents;
+}
+const fromMinor = (minor: number) => (minor === 0 ? 0 : minor / 100);
 
 export type SupplierStatementLine = { date: string; kind: 'bill' | 'payment' | 'deduction'; ref: string; currency: string; debit: number; credit: number; balance: number };
 export function supplierStatement(root: Root, supplierId: string, from: string, to: string) {
   const p = pay(root), reversed = new Set((p.reversals || []).filter(r => r.kind === 'payment').map(r => r.targetId));
-  const raw: Array<Omit<SupplierStatementLine, 'balance'>> = [
-    ...p.bills.filter(b => b.supplierId === supplierId && b.state !== 'void').map(b => ({ date: b.invoiceDate, kind: 'bill' as const, ref: `${b.code} · 发票 ${b.invoiceNo}`, currency: b.currency, debit: 0, credit: b.amount })),
-    ...p.payments.filter(x => x.supplierId === supplierId && !reversed.has(x.id)).map(x => ({ date: x.date, kind: 'payment' as const, ref: `${x.code}${x.reference ? ' · ' + x.reference : ''}`, currency: x.currency, debit: x.amount, credit: 0 })),
-    ...(p.deductions || []).filter(d => d.supplierId === supplierId && !d.reversed).map(d => ({ date: d.at.slice(0, 10), kind: 'deduction' as const, ref: `${d.code}${d.reference ? ' · ' + d.reference : ''}`, currency: d.currency, debit: d.amount, credit: 0 })),
+  const raw: Array<{ date: string; kind: 'bill' | 'payment' | 'deduction'; ref: string; currency: string; debitMinor: number; creditMinor: number }> = [
+    ...p.bills.filter(b => b.supplierId === supplierId && b.state !== 'void').map(b => ({ date: b.invoiceDate, kind: 'bill' as const, ref: `${b.code} · 发票 ${b.invoiceNo}`, currency: b.currency, debitMinor: 0, creditMinor: toMinor(b.amount) })),
+    ...p.payments.filter(x => x.supplierId === supplierId && !reversed.has(x.id)).map(x => ({ date: x.date, kind: 'payment' as const, ref: `${x.code}${x.reference ? ' · ' + x.reference : ''}`, currency: x.currency, debitMinor: toMinor(x.amount), creditMinor: 0 })),
+    ...(p.deductions || []).filter(d => d.supplierId === supplierId && !d.reversed).map(d => ({ date: d.at.slice(0, 10), kind: 'deduction' as const, ref: `${d.code}${d.reference ? ' · ' + d.reference : ''}`, currency: d.currency, debitMinor: toMinor(d.amount), creditMinor: 0 })),
   ].sort((a, b) => a.date.localeCompare(b.date) || a.kind.localeCompare(b.kind));
   const currencies = [...new Set(raw.map(l => l.currency))].sort();
   return currencies.map(currency => {
     const rows = raw.filter(l => l.currency === currency);
-    const opening = r2(rows.filter(l => l.date < from).reduce((n, l) => n + l.credit - l.debit, 0));
-    let balance = opening;
-    const lines = rows.filter(l => l.date >= from && l.date <= to).map(l => { balance = r2(balance + l.credit - l.debit); return { ...l, balance }; });
-    return { currency, opening, lines, closing: balance };
+    const openingMinor = rows.filter(l => l.date < from).reduce((n, l) => n + l.creditMinor - l.debitMinor, 0);
+    let balanceMinor = openingMinor;
+    const lines: SupplierStatementLine[] = rows.filter(l => l.date >= from && l.date <= to).map(l => {
+      balanceMinor += l.creditMinor - l.debitMinor;
+      return {
+        date: l.date,
+        kind: l.kind,
+        ref: l.ref,
+        currency: l.currency,
+        debit: fromMinor(l.debitMinor),
+        credit: fromMinor(l.creditMinor),
+        balance: fromMinor(balanceMinor),
+      };
+    });
+    return { currency, opening: fromMinor(openingMinor), lines, closing: fromMinor(balanceMinor) };
   });
 }
 
@@ -36,24 +83,60 @@ export type OutlookWeek = { start: string; items: Array<{ kind: 'bill' | 'plan';
 export function paymentOutlook(root: Root, today: string, weeks = 8): OutlookWeek[] {
   const p = pay(root), weekStart = (d: string) => shiftCalendarDay(d, -((new Date(d + 'T00:00:00Z').getUTCDay() + 6) % 7));
   const first = weekStart(today), last = shiftCalendarDay(first, weeks * 7);
-  const purchaseFullyPaid = (purchaseId: string) => {
-    const po = (root.fulfillment?.purchases || []).find(x => x.id === purchaseId);
-    if (!po) return false;
+
+  // 单次扫描票据与结算，预建 Map<purchaseId, boolean> 缓存 purchaseFullyPaid，消除 O(N²) 重复扫描。
+  const billOpenById = new Map<string, number>();
+  const hasBillByPurchase = new Set<string>();
+  const hasOpenBillByPurchase = new Set<string>();
+  const invoicedMinorByPurchase = new Map<string, number>();
+  for (const b of p.bills) {
+    if (b.state === 'void') continue;
+    const openMinor = billOpenMinor(root, b);
+    billOpenById.set(b.id, openMinor);
+    for (const l of b.lines) {
+      hasBillByPurchase.add(l.purchaseId);
+      if (openMinor > 0) hasOpenBillByPurchase.add(l.purchaseId);
+      invoicedMinorByPurchase.set(l.purchaseId, (invoicedMinorByPurchase.get(l.purchaseId) || 0) + toMinor(l.amount));
+    }
+  }
+  const finalClosedByPurchase = new Set<string>();
+  const settledMinorByPurchase = new Map<string, number>();
+  for (const st of p.settlements || []) {
+    if (st.state !== 'confirmed') continue;
+    if (st.final) finalClosedByPurchase.add(st.purchaseId);
+    const netMinor = toMinor(st.amount) - toMinor(st.confirmation?.deductionAmount || 0) - toMinor(st.confirmation?.prepaymentApplied || 0);
+    settledMinorByPurchase.set(st.purchaseId, (settledMinorByPurchase.get(st.purchaseId) || 0) + netMinor);
+  }
+  const purchaseFullyPaidMap = new Map<string, boolean>();
+  for (const po of root.fulfillment?.purchases || []) {
     const contractMinor = purchaseContractMinor(po);
-    if (contractMinor <= 0) return false;
-    const relatedBills = p.bills.filter(b => b.state !== 'void' && b.lines.some(l => l.purchaseId === purchaseId));
-    if (!relatedBills.length || relatedBills.some(b => billOpenMinor(root, b) > 0)) return false;
-    const invoicedMinor = relatedBills.reduce((sum, b) => sum + b.lines.filter(l => l.purchaseId === purchaseId).reduce((n, l) => n + Math.round(l.amount * 100), 0), 0);
-    if (invoicedMinor >= contractMinor) return true;
-    const finalClosed = (p.settlements || []).some(st => st.purchaseId === purchaseId && st.state === 'confirmed' && st.final);
-    if (!finalClosed) return false;
-    const settledMinor = (p.settlements || []).filter(st => st.purchaseId === purchaseId && st.state === 'confirmed').reduce((sum, st) => sum + Math.round((st.amount - (st.confirmation?.deductionAmount || 0) - (st.confirmation?.prepaymentApplied || 0)) * 100), 0);
-    return settledMinor > 0 && invoicedMinor >= settledMinor;
-  };
-  const items = [
-    ...p.bills.filter(b => b.state === 'open' && billOpenMinor(root, b) > 0 && b.due && b.due < last).map(b => ({ kind: 'bill' as const, ref: `${b.code} · ${b.invoiceNo}`, supplier: b.supplier, currency: b.currency, amount: billOpenMinor(root, b) / 100, due: b.due, overdue: b.due < today })),
-    ...prepaymentPlans(root).filter(v => v.state === 'active' && v.due && v.due < last && r2(v.amount - v.paid) > 0 && !purchaseFullyPaid(v.purchaseId)).map(v => ({ kind: 'plan' as const, ref: `${v.code} · ${v.purchaseCode}`, supplier: v.supplier, currency: v.currency, amount: r2(v.amount - v.paid), due: v.due, overdue: v.due < today })),
-  ];
+    let fullyPaid = false;
+    if (contractMinor > 0 && hasBillByPurchase.has(po.id) && !hasOpenBillByPurchase.has(po.id)) {
+      const invoicedMinor = invoicedMinorByPurchase.get(po.id) || 0;
+      if (invoicedMinor >= contractMinor) {
+        fullyPaid = true;
+      } else if (finalClosedByPurchase.has(po.id)) {
+        const settledMinor = settledMinorByPurchase.get(po.id) || 0;
+        fullyPaid = settledMinor > 0 && invoicedMinor >= settledMinor;
+      }
+    }
+    purchaseFullyPaidMap.set(po.id, fullyPaid);
+  }
+
+  const items: OutlookWeek['items'] = [];
+  for (const b of p.bills) {
+    if (b.state !== 'open' || !b.due || b.due >= last) continue;
+    const openMinor = billOpenById.get(b.id) ?? 0;
+    if (openMinor <= 0) continue;
+    items.push({ kind: 'bill', ref: `${b.code} · ${b.invoiceNo}`, supplier: b.supplier, currency: b.currency, amount: fromMinor(openMinor), due: b.due, overdue: b.due < today });
+  }
+  for (const v of prepaymentPlans(root)) {
+    if (v.state !== 'active' || !v.due || v.due >= last) continue;
+    const planOpenMinor = toMinor(v.amount) - toMinor(v.paid);
+    if (planOpenMinor <= 0 || purchaseFullyPaidMap.get(v.purchaseId) === true) continue;
+    items.push({ kind: 'plan', ref: `${v.code} · ${v.purchaseCode}`, supplier: v.supplier, currency: v.currency, amount: fromMinor(planOpenMinor), due: v.due, overdue: v.due < today });
+  }
+
   const out: OutlookWeek[] = Array.from({ length: weeks }, (_, i) => ({ start: shiftCalendarDay(first, i * 7), items: [] }));
   for (const item of items) { const w = item.due < first ? out[0] : out.find((x, i) => item.due >= x.start && (i === out.length - 1 || item.due < out[i + 1].start)); w?.items.push(item); }
   return out;
@@ -61,12 +144,23 @@ export function paymentOutlook(root: Root, today: string, weeks = 8): OutlookWee
 
 export const AGING_BUCKETS = [['current', '未到期'], ['1-30', '逾期 1–30 天'], ['31-60', '逾期 31–60 天'], ['61-90', '逾期 61–90 天'], ['90+', '逾期 90 天以上']] as const;
 export function payablesAging(root: Root, today: string) {
-  const map = new Map<string, { supplier: string; currency: string; buckets: Record<string, number>; total: number }>();
+  const map = new Map<string, { supplier: string; currency: string; bucketsMinor: Record<string, number>; totalMinor: number }>();
   for (const b of pay(root).bills) {
-    const open = billOpenMinor(root, b) / 100; if (b.state !== 'open' || open <= 0) continue;
+    const openMinor = billOpenMinor(root, b);
+    if (b.state !== 'open' || openMinor <= 0) continue;
     const late = b.due ? days(b.due, today) : 0, bucket = late <= 0 ? 'current' : late <= 30 ? '1-30' : late <= 60 ? '31-60' : late <= 90 ? '61-90' : '90+';
-    const key = b.supplierId + '|' + b.currency, row = map.get(key) || { supplier: b.supplier, currency: b.currency, buckets: Object.fromEntries(AGING_BUCKETS.map(([k]) => [k, 0])), total: 0 };
-    row.buckets[bucket] = r2(row.buckets[bucket] + open); row.total = r2(row.total + open); map.set(key, row);
+    const key = b.supplierId + '|' + b.currency;
+    const row = map.get(key) || { supplier: b.supplier, currency: b.currency, bucketsMinor: Object.fromEntries(AGING_BUCKETS.map(([k]) => [k, 0])), totalMinor: 0 };
+    row.bucketsMinor[bucket] += openMinor;
+    row.totalMinor += openMinor;
+    map.set(key, row);
   }
-  return [...map.values()].sort((a, b) => a.currency.localeCompare(b.currency) || b.total - a.total);
+  return [...map.values()]
+    .sort((a, b) => a.currency.localeCompare(b.currency) || b.totalMinor - a.totalMinor)
+    .map(({ supplier, currency, bucketsMinor, totalMinor }) => ({
+      supplier,
+      currency,
+      buckets: Object.fromEntries(AGING_BUCKETS.map(([k]) => [k, fromMinor(bucketsMinor[k])])),
+      total: fromMinor(totalMinor),
+    }));
 }

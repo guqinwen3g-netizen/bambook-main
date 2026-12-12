@@ -31,4 +31,46 @@ describe('monthly finance summary', () => {
       { month: '2026-10', currency: 'USD', cashIn: 10000, cashOut: 0, net: 10000, fxTransferOut: 4000, rebate: 0, fx: 0, expense: 0 },
     ]);
   });
+
+  it('accumulates in integer minor units without 1-cent drift on 1.005, 35.855, and 0.1+0.2', () => {
+    const s = {
+      receipts: [
+        { date: '2026-10-01', currency: 'USD', amount: 1.005 },
+        { date: '2026-10-02', currency: 'USD', amount: 35.855 },
+        { date: '2026-10-03', currency: 'USD', amount: 0.1 },
+        { date: '2026-10-04', currency: 'USD', amount: 0.2 },
+      ],
+      payments: [
+        { date: '2026-10-05', currency: 'USD', amount: 1.005 },
+        { date: '2026-10-06', currency: 'USD', amount: -1.005 },
+        { date: '2026-10-07', currency: 'USD', amount: 0.1 },
+        { date: '2026-10-08', currency: 'USD', amount: 0.2 },
+      ],
+      exportRebate: {
+        rates: [],
+        claims: [{
+          receipts: [
+            { date: '2026-10-08', amount: 1.005 },
+            { date: '2026-10-09', amount: 35.855 },
+          ],
+        }],
+      },
+      fxRevaluations: [
+        { monthEnd: '2026-10-31', total: -35.855 },
+        { monthEnd: '2026-10-31', total: 35.855 },
+      ],
+      orderCosts: {
+        expenses: [
+          { date: '2026-10-10', currency: 'USD', amount: 0.1 },
+          { date: '2026-10-11', currency: 'USD', amount: 0.2 },
+          { date: '2026-10-12', currency: 'USD', amount: 1.005 },
+        ],
+      },
+    } as never;
+    const rows = monthlyFinanceSummary(s, '2026-10-01', '2026-10-31');
+    expect(rows).toEqual([
+      { month: '2026-10', currency: 'CNY', cashIn: 0, cashOut: 0, net: 0, rebate: 36.87, fx: 0, expense: 0 },
+      { month: '2026-10', currency: 'USD', cashIn: 37.17, cashOut: 0.3, net: 36.87, rebate: 0, fx: 0, expense: 1.31 },
+    ]);
+  });
 });

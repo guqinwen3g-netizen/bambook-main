@@ -245,3 +245,85 @@ it('tags ActionMenu portal with its dialog owner so keyboard focus stays in the 
   expect(host.querySelector('[role="menu"]')).toBeNull();
   expect(document.activeElement).toBe(trigger);
 });
+
+it('supports multi-word search, relevance ranking, IME guard, Home/End, scrollIntoView, and combobox ARIA', () => {
+  const ran: string[] = [];
+  const items = [
+    { id: 'kw', group: '订单', label: 'SO-900', hint: 'Cedar', keywords: 'po-888 wool', run: () => ran.push('kw') },
+    { id: 'hint', group: '订单', label: 'SO-901', hint: 'PO-888', keywords: 'wool', run: () => ran.push('hint') },
+    { id: 'contains', group: '订单', label: '客户 PO-888 订单', keywords: 'wool', run: () => ran.push('contains') },
+    { id: 'prefix', group: '订单', label: 'PO-888-A', keywords: 'wool', run: () => ran.push('prefix') },
+    { id: 'exact', group: '订单', label: 'PO-888', keywords: 'wool', run: () => ran.push('exact') },
+    { id: 'search-all', group: '搜索', label: '打开搜索结果页查看全部', keywords: 'po-888', run: () => ran.push('search-all') },
+  ];
+  const onClose = vi.fn();
+  const host = render(<MistRoot><CommandPalette open onClose={onClose} items={items} /></MistRoot>);
+  const input = host.querySelector<HTMLInputElement>('input')!;
+  const listbox = host.querySelector<HTMLElement>('[role="listbox"]')!;
+  expect(input.getAttribute('role')).toBe('combobox');
+  expect(input.getAttribute('aria-expanded')).toBe('true');
+  expect(input.getAttribute('aria-controls')).toBe(listbox.id);
+
+  // Relevance ranking: exact > prefix > label contains > hint > keywords > search-all
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'PO-888');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const rankedOptions = Array.from(host.querySelectorAll<HTMLButtonElement>('[role="option"]'));
+  expect(rankedOptions.map(el => el.textContent)).toEqual([
+    'PO-888',
+    'PO-888-A',
+    '客户 PO-888 订单',
+    'SO-901PO-888',
+    'SO-900Cedar',
+    '打开搜索结果页查看全部',
+  ]);
+  expect(rankedOptions[0].getAttribute('aria-selected')).toBe('true');
+  expect(input.getAttribute('aria-activedescendant')).toBe(rankedOptions[0].id);
+
+  // Multi-word AND search across label/hint/keywords
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'cedar wool po-888');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const multiOptions = Array.from(host.querySelectorAll<HTMLButtonElement>('[role="option"]'));
+  expect(multiOptions).toHaveLength(1);
+  expect(multiOptions[0].textContent).toContain('SO-900');
+
+  // Reset to full list to test Home/End, scrollIntoView, and IME guard
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'PO-888');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const allOpts = Array.from(host.querySelectorAll<HTMLButtonElement>('[role="option"]'));
+  const scrollSpy = vi.fn();
+  allOpts.forEach(opt => { (opt as HTMLElement & { scrollIntoView?: typeof scrollSpy }).scrollIntoView = scrollSpy; });
+
+  key(input, 'End');
+  expect(allOpts.at(-1)!.getAttribute('aria-selected')).toBe('true');
+  expect(input.getAttribute('aria-activedescendant')).toBe(allOpts.at(-1)!.id);
+  expect(scrollSpy).toHaveBeenCalledWith({ block: 'nearest' });
+
+  key(input, 'Home');
+  expect(allOpts[0].getAttribute('aria-selected')).toBe('true');
+  expect(input.getAttribute('aria-activedescendant')).toBe(allOpts[0].id);
+
+  // IME composing Enter (isComposing=true and keyCode=229) must not execute or close
+  const imeEvent1 = new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true });
+  act(() => { input.dispatchEvent(imeEvent1); });
+  expect(ran).toEqual([]);
+  expect(onClose).not.toHaveBeenCalled();
+
+  const imeEvent2 = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+  Object.defineProperty(imeEvent2, 'keyCode', { value: 229 });
+  act(() => { input.dispatchEvent(imeEvent2); });
+  expect(ran).toEqual([]);
+  expect(onClose).not.toHaveBeenCalled();
+
+  // Real Enter prevents default and executes the active item
+  const enterEvent = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+  act(() => { input.dispatchEvent(enterEvent); });
+  expect(enterEvent.defaultPrevented).toBe(true);
+  expect(onClose).toHaveBeenCalledTimes(1);
+  expect(ran).toEqual(['exact']);
+});

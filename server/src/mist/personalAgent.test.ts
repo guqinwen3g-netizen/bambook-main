@@ -66,7 +66,7 @@ it('downloads the exact task original only for its owner, and checks integrity w
    const downloaded = await owner.client.get(owner.base + pathFor(taskId)).expect(200)
      .expect('Cache-Control', 'private, no-store').expect('X-Content-Type-Options', 'nosniff')
      .expect('Content-Type', 'application/octet-stream')
-     .expect('Content-Disposition', "attachment; filename*=UTF-8''" + encodeURIComponent(name));
+     .expect('Content-Disposition', 'attachment; filename="download.txt"; filename*=UTF-8\'\'' + encodeURIComponent(name));
    expect(downloaded.body).toEqual(bytes);
  }
  await another.client.get(another.base + pathFor(original.id)).expect(404);

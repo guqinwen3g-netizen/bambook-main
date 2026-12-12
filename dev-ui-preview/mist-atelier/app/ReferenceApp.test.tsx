@@ -123,7 +123,7 @@ async function openSearch() {
   act(() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true, cancelable: true })));
   await waitFor(() => expect(queryByRole(host!, 'dialog', { name: '搜索' })).not.toBeNull());
 }
-function searchInput() { return getByRole(getByRole(host!, 'dialog', { name: '搜索' }), 'textbox') as HTMLInputElement; }
+function searchInput() { return getByRole(getByRole(host!, 'dialog', { name: '搜索' }), 'combobox') as HTMLInputElement; }
 beforeEach(async () => {
   homeLoad.pending = undefined; homeLoad.attempted = false;
   pageBackProbe.enabled=false;pageBackProbe.guardTopbar=false;pageBackProbe.requested=undefined;
@@ -332,7 +332,7 @@ describe('one Mist entry with real authentication and workspace state', () => {
     ctx.workspace!.access = { role: 'member', canManageMembers: false, hidden: [] };
     await mount(); await waitFor(() => expect(probes.home).toHaveBeenCalled()); await openSearch();
     input(searchInput(), '切换深浅色');
-    await click(getByRole(getByRole(host!, 'dialog', { name: '搜索' }), 'button', { name: /切换深浅色/ }));
+    await click(getByRole(getByRole(host!, 'dialog', { name: '搜索' }), 'option', { name: /切换深浅色/ }));
     expect(host!.querySelector('.mist-root')?.getAttribute('data-theme')).toBe('dark');
     expect(ctx.run).not.toHaveBeenCalled(); expect(ctx.state!.settings.theme).toBe('light');
   });
@@ -366,11 +366,11 @@ describe('one Mist entry with real authentication and workspace state', () => {
 
   it('searches live workspace development, orders and customers without reading legacy development endpoints', async () => {
     await signIn(); await mount(); await waitFor(() => expect(probes.home).toHaveBeenCalled()); await openSearch();
-    input(searchInput(), 'STYLE-staff-a'); await click(getByRole(getByRole(host!, 'dialog', { name: '搜索' }), 'button', { name: /开发-staff-a/ }));
+    input(searchInput(), 'STYLE-staff-a'); await click(getByRole(getByRole(host!, 'dialog', { name: '搜索' }), 'option', { name: /开发-staff-a/ }));
     expect(currentRoute()).toMatchObject({ view: 'development/detail', id: 'dev-staff-a', versionId: 'version-staff-a' });
-    await openSearch(); input(searchInput(), 'SO-staff-a'); await click(getByRole(getByRole(host!, 'dialog', { name: '搜索' }), 'button', { name: /SO-staff-a/ }));
+    await openSearch(); input(searchInput(), 'SO-staff-a'); await click(getByRole(getByRole(host!, 'dialog', { name: '搜索' }), 'option', { name: /SO-staff-a/ }));
     expect(currentRoute()).toMatchObject({ view: 'orders/detail', id: 'order-staff-a' });
-    await openSearch(); input(searchInput(), 'C-staff-a'); await click(getByRole(getByRole(host!, 'dialog', { name: '搜索' }), 'button', { name: /客户-staff-a/ }));
+    await openSearch(); input(searchInput(), 'C-staff-a'); await click(getByRole(getByRole(host!, 'dialog', { name: '搜索' }), 'option', { name: /^客户-staff-a/ }));
     expect(currentRoute()).toMatchObject({ view: 'crm', id: 'customer-staff-a', customerId: 'customer-staff-a' });
     expect(requests.every(request => (request.path.includes('/auth/') || request.path === '/api/mist/reviews' || request.path === '/api/mist/session' || (request.path === '/api/hr/teams/mine' && request.method === 'GET')))).toBe(true);
   });
@@ -379,8 +379,8 @@ describe('one Mist entry with real authentication and workspace state', () => {
     await signIn('limited', ['orders:read']); await mount(); await waitFor(() => expect(probes.home).toHaveBeenCalled());
     await openSearch(); const palette = getByRole(host!, 'dialog', { name: '搜索' });
     expect(palette.textContent).toContain('SO-limited');
-    expect(queryByRole(palette, 'button', { name: /开发-limited/ })).toBeNull();
-    expect(queryByRole(palette, 'button', { name: /^客户-limited/ })).toBeNull();
+    expect(queryByRole(palette, 'option', { name: /开发-limited/ })).toBeNull();
+    expect(queryByRole(palette, 'option', { name: /^客户-limited/ })).toBeNull();
   });
 
   it('does not disclose inaccessible development records through the workspace assistant', async () => {
@@ -509,7 +509,7 @@ describe('one Mist entry with real authentication and workspace state', () => {
     await signIn('no-mail'); await mount(); await waitFor(() => expect(probes.home).toHaveBeenCalled());
     expect(navLabels()).not.toContain('智能邮箱');
     await openSearch(); input(searchInput(), '智能邮箱');
-    expect(queryByRole(getByRole(host!, 'dialog', { name: '搜索' }), 'button', { name: /智能邮箱/ })).toBeNull();
+    expect(queryByRole(getByRole(host!, 'dialog', { name: '搜索' }), 'option', { name: /智能邮箱/ })).toBeNull();
     act(() => root!.unmount()); host!.remove(); root = undefined; host = undefined;
     history.replaceState(null, '', '/?intro=0&theme=light&view=emails'); await mount();
     await waitFor(() => expect(host!.textContent).toContain('没有查看权限'));
@@ -525,7 +525,7 @@ describe('one Mist entry with real authentication and workspace state', () => {
   it('opens approvals outside the menu from global search and restores it from a direct link', async () => {
     await signIn(); await mount(); await waitFor(() => expect(probes.home).toHaveBeenCalled());
     await openSearch(); input(searchInput(), '审批与放行');
-    await click(getByRole(getByRole(host!, 'dialog', { name: '搜索' }), 'button', { name: /审批与放行/ }));
+    await click(getByRole(getByRole(host!, 'dialog', { name: '搜索' }), 'option', { name: /审批与放行/ }));
     expect(new URLSearchParams(location.search).get('view')).toBe('approvals');
     await waitFor(() => expect(host!.textContent).toContain('没有待你审批的事项'));
     act(() => root!.unmount()); host!.remove(); root = undefined; host = undefined;
@@ -534,13 +534,13 @@ describe('one Mist entry with real authentication and workspace state', () => {
   });
   it('splits ⌘K development creation into three entries and lands the palette and sidebar on the exact tab', async () => {
     const qs = () => Object.fromEntries(new URLSearchParams(location.search));
-    const palette = async (text: string, name: RegExp) => { await openSearch(); input(searchInput(), text); await click(getByRole(getByRole(host!, 'dialog', { name: '搜索' }), 'button', { name })); };
+    const palette = async (text: string, name: RegExp) => { await openSearch(); input(searchInput(), text); await click(getByRole(getByRole(host!, 'dialog', { name: '搜索' }), 'option', { name })); };
     await signIn('staff-a',['products:read','products:write','orders:read','crm:read']); await mount(); await waitFor(() => expect(probes.home).toHaveBeenCalled());
     await openSearch(); input(searchInput(), '新建');
     const labels = [...getByRole(host!, 'dialog', { name: '搜索' }).querySelectorAll('button')].map(button => button.textContent || '');
     expect(labels.some(label => label.startsWith('新建成衣开发案'))).toBe(true); expect(labels.some(label => label.startsWith('新建面料开发案'))).toBe(true); expect(labels.some(label => label.startsWith('新建面料寻样'))).toBe(true);
     expect(labels.some(label => label.startsWith('新建开发案'))).toBe(false);
-    input(searchInput(), '新建成衣开发案'); await click(getByRole(getByRole(host!, 'dialog', { name: '搜索' }), 'button', { name: /^新建成衣开发案/ })); expect(qs()).toMatchObject({ view: 'development/new', section: 'garment' }); expect(qs().id).toBeUndefined();
+    input(searchInput(), '新建成衣开发案'); await click(getByRole(getByRole(host!, 'dialog', { name: '搜索' }), 'option', { name: /^新建成衣开发案/ })); expect(qs()).toMatchObject({ view: 'development/new', section: 'garment' }); expect(qs().id).toBeUndefined();
     await palette('新建面料开发案', /^新建面料开发案/); expect(qs()).toMatchObject({ view: 'development/new', section: 'fabric' });
     await palette('新建面料寻样', /^新建面料寻样/); expect(qs()).toMatchObject({ view: 'development', id: 'new', section: 'sourcing' });
     await palette('面料开发', /^面料开发.*开发与寻样/); expect(qs()).toMatchObject({ view: 'development', section: 'fabric' }); expect(qs().id).toBeUndefined();
@@ -555,7 +555,7 @@ describe('one Mist entry with real authentication and workspace state', () => {
   it('opens the notification center outside the menu from global search and restores it from a direct link', async () => {
     await signIn(); await mount(); await waitFor(() => expect(probes.home).toHaveBeenCalled());
     await openSearch(); input(searchInput(), '通知中心');
-    await click(getByRole(getByRole(host!, 'dialog', { name: '搜索' }), 'button', { name: /通知中心/ }));
+    await click(getByRole(getByRole(host!, 'dialog', { name: '搜索' }), 'option', { name: /通知中心/ }));
     expect(new URLSearchParams(location.search).get('view')).toBe('notifications');
     await waitFor(() => expect(host!.querySelector('h1')?.textContent).toContain('通知中心'));
     act(() => root!.unmount()); host!.remove(); root = undefined; host = undefined;

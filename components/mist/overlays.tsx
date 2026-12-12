@@ -112,9 +112,35 @@ export function Drawer({ open, onClose, title, sub, leading, tone, size, childre
 
 /* ───────────── Command Palette ───────────── */
 export type CommandItem = { id: string; group: string; label: string; hint?: string; hintMono?: boolean; icon?: LucideIcon; image?: string; keywords?: string; run: () => void };
-/** ⌘K 命令面板：搜索跳转 + 操作。↑↓ 选择，↵ 执行，Esc 关闭。 */
+
+function scoreCommandItem(item: CommandItem, query: string, tokens: readonly string[]): number | null {
+  const rawLabel = (item.label || '').toLowerCase();
+  const locLabel = (uiText(item.label) || '').toLowerCase();
+  const rawHint = (item.hint ?? '').toLowerCase();
+  const locHint = (uiText(item.hint ?? '') || '').toLowerCase();
+  const keywords = (item.keywords ?? '').toLowerCase();
+  const group = `${item.group || ''} ${uiText(item.group || '')}`.toLowerCase();
+  const labels = rawLabel === locLabel ? [rawLabel] : [rawLabel, locLabel];
+  const hints = rawHint === locHint ? [rawHint] : [rawHint, locHint];
+  const haystack = `${labels.join(' ')} ${hints.join(' ')} ${keywords} ${group}`;
+  if (!tokens.every(t => haystack.includes(t))) return null;
+  if (item.id === 'search-all') return 10;
+  if (labels.some(l => l === query)) return 100;
+  if (labels.some(l => l.startsWith(query))) return 80;
+  if (labels.some(l => l.includes(query))) return 60;
+  if (labels.some(l => tokens.every(t => l.includes(t)))) return 50;
+  if (hints.some(h => h === query)) return 45;
+  if (hints.some(h => h.startsWith(query))) return 42;
+  if (hints.some(h => h.includes(query))) return 40;
+  if (hints.some(h => tokens.every(t => h.includes(t)))) return 35;
+  if (tokens.some(t => labels.some(l => l.includes(t)))) return 30;
+  return 20;
+}
+
+/** ⌘K 命令面板：搜索跳转 + 操作。↑↓ / Home / End 选择，↵ 执行，Esc 关闭。 */
 export function CommandPalette({ open, onClose, items, query, onQueryChange, placeholder = '搜索开发案、订单、客户，或输入命令…' }: { open: boolean; onClose: () => void; items: CommandItem[]; query?: string; onQueryChange?: (query: string) => void; placeholder?: string }) {
   const ref = React.useRef<HTMLDivElement>(null);
+  const activeItemRef = React.useRef<HTMLButtonElement>(null);
   const id = React.useId();
   const [internalQuery, setInternalQuery] = React.useState('');
   const queryChanged = React.useRef(onQueryChange); queryChanged.current = onQueryChange;
@@ -123,24 +149,55 @@ export function CommandPalette({ open, onClose, items, query, onQueryChange, pla
   const [active, setActive] = React.useState(0);
   useModalFocus(open, onClose, ref);
   React.useEffect(() => { if (open) { setQ(''); setActive(0); } }, [open]);
-  const filtered = React.useMemo(() => { const s = q.trim().toLowerCase(); return items.filter(x => !s || `${x.label} ${uiText(x.label)} ${x.hint ?? ''} ${uiText(x.hint ?? '')} ${x.keywords ?? ''}`.toLowerCase().includes(s)); }, [q, items]);
+  const filtered = React.useMemo(() => {
+    const s = q.trim().toLowerCase();
+    if (!s) return items;
+    const tokens = s.split(/\s+/).filter(Boolean);
+    const ranked: Array<{ item: CommandItem; score: number; index: number }> = [];
+    items.forEach((item, index) => {
+      const score = scoreCommandItem(item, s, tokens);
+      if (score !== null) ranked.push({ item, score, index });
+    });
+    ranked.sort((a, b) => b.score - a.score || a.index - b.index);
+    return ranked.map(entry => entry.item);
+  }, [q, items]);
   const hasQuery = q.trim().length > 0;
   const directFiltered = React.useMemo(() => hasQuery ? filtered.filter(x => x.id !== 'search-all') : filtered, [hasQuery, filtered]);
   const noDirectMatch = hasQuery && directFiltered.length === 0;
-  const groups = [...new Set(filtered.map(x => x.group))];
-  const flat = groups.flatMap(g => filtered.filter(x => x.group === g).slice(0, 6));
+  const groups = React.useMemo(() => [...new Set(filtered.map(x => x.group))], [filtered]);
+  const flat = React.useMemo(() => groups.flatMap(g => filtered.filter(x => x.group === g).slice(0, 6)), [groups, filtered]);
+  const safeActive = flat.length ? Math.min(Math.max(active, 0), flat.length - 1) : -1;
+  React.useEffect(() => {
+    if (flat.length && active >= flat.length) setActive(flat.length - 1);
+    else if (!flat.length && active !== 0) setActive(0);
+  }, [flat.length, active]);
+  const activeId = safeActive >= 0 ? flat[safeActive]?.id : undefined;
+  React.useEffect(() => {
+    if (!open || safeActive < 0) return;
+    activeItemRef.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [open, safeActive, activeId]);
   if (!open) return null;
+  const listboxId = `${id}-listbox`;
+  const activeOptionId = safeActive >= 0 ? `${id}-opt-${safeActive}` : undefined;
   const exec = (it?: CommandItem) => { if (!it) return; onClose(); it.run(); };
   return <Portal><div className="mist-scrim" onClick={onClose} />
     <div ref={ref} id={id} tabIndex={-1} className="mist-palette" role="dialog" aria-modal="true" aria-label={uiText("搜索")}>
       <div className="mist-palette-q"><Icon icon={Search} /><input autoFocus value={q} placeholder={uiText(placeholder)} aria-label={uiText(placeholder)}
+        role="combobox" aria-autocomplete="list" aria-expanded={open} aria-controls={listboxId} aria-activedescendant={activeOptionId}
         onChange={e => { setQ(e.target.value); setActive(0); }}
-        onKeyDown={e => { if (e.key === 'ArrowDown') { e.preventDefault(); setActive(a => Math.min(flat.length - 1, a + 1)); } else if (e.key === 'ArrowUp') { e.preventDefault(); setActive(a => Math.max(0, a - 1)); } else if (e.key === 'Enter') exec(flat[active]); }} /><Kbd>ESC</Kbd></div>
-      <div className="mist-palette-list">
+        onKeyDown={e => {
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+          if (e.key === 'ArrowDown') { e.preventDefault(); if (flat.length) setActive(a => Math.min(flat.length - 1, a + 1)); }
+          else if (e.key === 'ArrowUp') { e.preventDefault(); if (flat.length) setActive(a => Math.max(0, a - 1)); }
+          else if (e.key === 'Home') { if (flat.length) { e.preventDefault(); setActive(0); } }
+          else if (e.key === 'End') { if (flat.length) { e.preventDefault(); setActive(flat.length - 1); } }
+          else if (e.key === 'Enter') { e.preventDefault(); exec(safeActive >= 0 ? flat[safeActive] : undefined); }
+        }} /><Kbd>ESC</Kbd></div>
+      <div className="mist-palette-list" id={listboxId} role="listbox" aria-label={uiText("搜索结果")}>
         {noDirectMatch && <EmptyState icon={Search} title={uiText("未找到匹配结果")} compact />}
-        {flat.length ? groups.map(g => <div key={g} className="mist-palette-grp"><small>{uiText(g)}</small>
-          {filtered.filter(x => x.group === g).slice(0, 6).map(it => { const idx = flat.indexOf(it); return (
-            <button key={it.id} type="button" className="mist-palette-it" data-active={idx === active || undefined} onMouseEnter={() => setActive(idx)} onClick={() => exec(it)}>
+        {flat.length ? groups.map((g, gi) => <div key={g} className="mist-palette-grp" role="group" aria-labelledby={`${id}-grp-${gi}`}><small id={`${id}-grp-${gi}`}>{uiText(g)}</small>
+          {filtered.filter(x => x.group === g).slice(0, 6).map(it => { const idx = flat.indexOf(it); const isActive = idx === safeActive; return (
+            <button key={it.id} id={`${id}-opt-${idx}`} ref={isActive ? activeItemRef : undefined} type="button" role="option" aria-selected={isActive} className="mist-palette-it" data-active={isActive || undefined} onMouseEnter={() => setActive(idx)} onClick={() => exec(it)}>
               <span className="mist-tile">{it.image ? <img src={it.image} alt="" /> : it.icon && <Icon icon={it.icon} size="sm" />}</span>{uiText(it.label)}{it.hint && <small className={it.hintMono ? 'mist-mono' : undefined}>{uiText(it.hint)}</small>}
             </button>); })}
         </div>) : !noDirectMatch && <EmptyState icon={Search} title={uiText("未找到匹配结果")} compact />}
