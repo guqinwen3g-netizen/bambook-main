@@ -9,6 +9,7 @@ import {
   MistRoot,
   Segmented,
   Tabs,
+  VerticalSteps,
   computeGuideCardPosition,
   type AiGuideStep,
 } from './index';
@@ -562,11 +563,88 @@ describe('Floating AI Copilot (AssistantDrawer) & Tabs/Segmented guideKey pass-t
             { value: 'week', label: '本周' },
           ]}
         />
+        <VerticalSteps
+          mode="page"
+          current="accounts"
+          onSelect={() => {}}
+          steps={[
+            { id: 'accounts', label: '成员账号' },
+            { id: 'seals', label: '公司印章', guideKey: 'admin.section.seals', guideLabel: '印章管理' },
+          ]}
+        />
       </MistRoot>,
     );
     const tab = host.querySelector<HTMLElement>('[data-ai-guide="procurement.tab.purchase"]');
     expect(tab?.getAttribute('role')).toBe('tab');
     expect(tab?.dataset.aiGuideLabel).toBe('采购订单页签');
     expect(host.querySelector('[data-ai-guide="home.range"]')).not.toBeNull();
+    const sealStep = host.querySelector<HTMLElement>('[data-ai-guide="admin.section.seals"]');
+    expect(sealStep?.dataset.aiGuideLabel).toBe('印章管理');
+  });
+
+  it('dispatches mist:ai-guide-reveal before highlighting nav.* and remeasures rect after expansion', () => {
+    vi.useFakeTimers();
+    const revealedTargets: string[] = [];
+    const onReveal = (event: Event) => {
+      const target = (event as CustomEvent<{ target?: string }>).detail?.target;
+      if (target) revealedTargets.push(target);
+    };
+    window.addEventListener('mist:ai-guide-reveal', onReveal);
+
+    let expanded = false;
+    function NavRevealDemo() {
+      const btnRef = React.useRef<HTMLButtonElement>(null);
+      React.useLayoutEffect(() => {
+        if (!btnRef.current) return;
+        btnRef.current.getBoundingClientRect = () => ({
+          x: 16,
+          y: expanded ? 280 : 120,
+          left: 16,
+          top: expanded ? 280 : 120,
+          width: 180,
+          height: 38,
+          right: 196,
+          bottom: (expanded ? 280 : 120) + 38,
+          toJSON: () => ({}),
+        });
+      }, []);
+      return (
+        <MistRoot>
+          <aside className="mist-side">
+            <button ref={btnRef} type="button" className="mist-nav-item" data-ai-guide="nav.customs" data-ai-guide-label="外贸报关">
+              外贸报关
+            </button>
+          </aside>
+          <AiGuideOverlay
+            steps={[{ target: 'nav.customs', title: '前往外贸报关', tip: '点击左侧菜单进入报关与退税模块。' }]}
+            activeIndex={0}
+            onStepChange={() => {}}
+            onClose={() => {}}
+          />
+        </MistRoot>
+      );
+    }
+
+    try {
+      const host = render(<NavRevealDemo />);
+      act(() => {
+        vi.advanceTimersByTime(20);
+      });
+      expect(revealedTargets).toEqual(['nav.customs']);
+      const spotlightBefore = host.querySelector<HTMLElement>('.mist-guide-spotlight')!;
+      expect(spotlightBefore).not.toBeNull();
+      expect(spotlightBefore.style.top).toBe('114px');
+
+      // 模拟折叠分组展开动画完成后 rect 下移至 280px，重测后光晕应自动贴合 274px (280 - 6)
+      expanded = true;
+      act(() => {
+        vi.advanceTimersByTime(240);
+        vi.advanceTimersByTime(30);
+      });
+      const spotlightAfter = host.querySelector<HTMLElement>('.mist-guide-spotlight')!;
+      expect(spotlightAfter.style.top).toBe('274px');
+    } finally {
+      window.removeEventListener('mist:ai-guide-reveal', onReveal);
+    }
   });
 });

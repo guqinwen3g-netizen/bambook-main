@@ -204,3 +204,28 @@ it('shows customer planned shipping plans badge and navigates to shipments plans
   expect(queryByRole(host,'button',{name:/出运计划/})).toBeNull();
   expect(host.textContent).not.toContain('2 项');
 });
+
+it('hides empty-state create-order button without orders:write, trims list-level actions in detail header, removes stale mail tooltip, and exposes CRM guide anchors',async()=>{
+  bridge.current.state.customers=[customer('a')];
+  bridge.current.state.contacts=[{id:'c-mail',customerId:'a',name:'采购',role:'采购',email:'buyer@example.com',phone:'123',tone:'neutral'}];
+  // 列表页挂载 crm.create / crm.search / crm.tab.opportunities
+  await mount();
+  expect(host.querySelector('[data-ai-guide="crm.create"]')).not.toBeNull();
+  expect(host.querySelector('[data-ai-guide="crm.search"]')).not.toBeNull();
+  expect(host.querySelector('[data-ai-guide="crm.tab.opportunities"]')).not.toBeNull();
+
+  // 详情页去掉列表级「批量导入」「新建客户」，挂载 crm.detail.new-quote，且不再含过时本机邮件 tooltip
+  await rerenderCustomer('a');
+  expect(queryByRole(host,'button',{name:'批量导入'})).toBeNull();
+  expect(queryByRole(host,'button',{name:'新建客户'})).toBeNull();
+  expect(host.querySelector('[data-ai-guide="crm.detail.new-quote"]')).not.toBeNull();
+  const mailBtn=getByRole(host,'button',{name:'写邮件'}) as HTMLButtonElement;
+  expect(mailBtn.title).not.toContain('使用本机邮件应用撰写');
+
+  // 只读权限下，订单 Tab 空态不再暴露「新建订单」
+  bridge.canCreate=false;
+  await rerenderCustomer('a');
+  await act(async()=>getByRole(host,'tab',{name:/^订单/}).click());
+  expect(host.textContent).toContain('还没有订单');
+  expect(queryByRole(host,'button',{name:'新建订单'})).toBeNull();
+});

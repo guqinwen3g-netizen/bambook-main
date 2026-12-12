@@ -90,7 +90,7 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
     initialValues: { result: p.result === 'pending' ? 'complying' : 'honoured', date: day, discrepancies: p.discrepancies, honouredAmount: '', note: '' },
     submit: v => run({ type: 'lc.presentation.result', payload: { id: lc.id, presentationId: p.id, result: text(v, 'result') as Exclude<LcPresentationResult, 'pending'>, date: text(v, 'date'), discrepancies: text(v, 'discrepancies'), honouredAmount: num(v, 'honouredAmount'), note: text(v, 'note') } }) });
   const cancelSpec = (lc: MistLetterOfCredit): ModuleEditorSpec => ({
-    title: '注销信用证', submitLabel: '注销', description: `${lc.lcNo} · 注销后不能再修改或交单；已承付记录保留。`,
+    title: '注销信用证', submitLabel: '注销', submitVariant: 'danger', description: `${lc.lcNo} · 注销后不能再修改或交单；已承付记录保留。`,
     fields: [field('date', '注销日', 'date'), field('reason', '注销原因', 'textarea')], initialValues: { date: day, reason: '' },
     submit: v => run({ type: 'lc.cancel', payload: { id: lc.id, date: text(v, 'date'), reason: text(v, 'reason') } }) });
 
@@ -112,7 +112,7 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
     {missing.length > 0 && <div className="mist-section"><Banner variant="status" tone="warn" title={ui`未登记来证 · ${missing.length}`}>{missing.map(o => o.code).join('、')}</Banner></div>}
     <ListDetail drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.lcNo} · ${selected.customer}` : '信用证详情'} drawerSub={selected ? LC_STATUS_LABEL[lcStatus(selected, day)] : undefined}
       list={<Card>
-        <CardHeader title={ui`信用证台账 · ${all.length}`} tools={can ? <Button variant="primary" icon={Plus} disabled={locked || !lcOrders.length} title={uiText(lcOrders.length ? undefined : '没有合同约定以信用证付款的订单')} onClick={() => open(createSpec())}>{uiText("登记信用证")}</Button> : undefined} />
+        <CardHeader title={ui`信用证台账 · ${all.length}`} tools={can ? <Button variant={selected ? undefined : 'primary'} icon={Plus} disabled={locked || !lcOrders.length} title={uiText(lcOrders.length ? undefined : '没有合同约定以信用证付款的订单')} data-ai-guide="customs.lc-create" data-ai-guide-label={uiText("登记信用证")} onClick={() => open(createSpec())}>{uiText("登记信用证")}</Button> : undefined} />
         <DataTable ariaLabel={uiText("信用证台账")} loading={loading} rows={rows} rowKey={lc => lc.id} selectedKey={selected?.id} density="comfy" onRowClick={lc => { setPicked(lc.id); setDrawer(true); }} columns={columns}
           empty={needle && all.length ? <EmptyState icon={SearchX} title={uiText("没有符合条件的信用证")} description={uiText("换个关键词试试。")} /> : <EmptyState icon={Landmark} title={ui`还没有登记${domain === 'fabric' ? '面料' : '成衣'}信用证`} />} />
       </Card>}
@@ -149,7 +149,7 @@ function LcDetail({ lc, state, day, can, canLinkReceipt, locked, run, presentabl
     {can && <ActionBar busy={locked} actions={[
       { label: '登记交单', icon: Send, onClick: onPresent, primary: true, reason: cancelled ? '信用证已注销' : available <= 0 ? '可用余额为零' : !presentable ? '须实际出运且含本证下可交单货物' : false },
       { label: '登记修改书', icon: FilePen, onClick: onAmend, reason: cancelled ? '信用证已注销' : false },
-      { label: '注销信用证', icon: Ban, onClick: onCancel, reason: cancelled ? '信用证已注销' : openPresentations ? '还有未承付或未拒付的交单' : false, hidden: cancelled },
+      { label: '注销信用证', icon: Ban, danger: true, onClick: onCancel, reason: cancelled ? '信用证已注销' : openPresentations ? '还有未承付或未拒付的交单' : false, hidden: cancelled },
     ] as ReasonedAction[]} />}
     <Facts items={[
       { label: '客户', value: lc.customer },

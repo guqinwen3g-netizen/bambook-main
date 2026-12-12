@@ -178,3 +178,21 @@ it('auto-opens the create account drawer when routed with id=new or section=acco
   expect(document.body.textContent).toContain('创建账号');
   expect(field('登录邮箱')).toBeTruthy();
 });
+
+it('exposes admin.create-account anchor and danger disable button/confirmation', async () => {
+  act(() => root.unmount());
+  api.listAccounts.mockResolvedValue({
+    users: [{ id: 'staff-w11', displayName: '张主管', email: 'head@example.test', status: 'active', departmentId: 'd1', department: '面料部', roleIds: ['role-sales@c1'] }],
+    departments: [{ id: 'root', name: '模拟公司', parentId: null }, { id: 'd1', name: '面料部', parentId: 'root' }],
+  });
+  root = createRoot(host);
+  await act(async () => root.render(<MistRoot><ToastProvider><AdminAccounts /></ToastProvider></MistRoot>));
+  expect(host.querySelector('[data-ai-guide="admin.create-account"]')).toBeTruthy();
+  const row = [...host.querySelectorAll<HTMLElement>('[role="row"]')].find(el => el.textContent?.includes('张主管'))!;
+  await act(async () => row.click());
+  const disableBtn = button('停用账号');
+  expect(disableBtn.getAttribute('data-variant')).toBe('danger');
+  await act(async () => disableBtn.click());
+  const confirmBtn = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(b => b.textContent?.trim() === '确认')!;
+  expect(confirmBtn.getAttribute('data-variant')).toBe('danger');
+});

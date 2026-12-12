@@ -357,7 +357,7 @@ export function EmailsPage() {
   const navItem = (key: string, active: boolean, onClick: () => void, icon: React.ReactNode, label: React.ReactNode, badge?: number, title?: string) =>
     <button key={key} type="button" className="mist-mail-navitem" data-active={active || undefined} onClick={onClick} title={uiText(title)}>{icon}<span className="mist-mail-navlabel">{uiText(label)}</span>{badge ? <b>{badge}</b> : null}</button>;
   const nav = <nav className="mist-mail-nav" aria-label={uiText("邮箱与文件夹")} data-mist-scroll="x">
-    {can && <div className="mist-mail-compose"><Button variant="primary" icon={PenLine} disabled={!activeAccounts.length || locked} title={uiText(activeAccounts.length ? undefined : '尚未接入任何可用邮箱')} onClick={() => setCompose({ input: blankInput(defaultAccount) })}>{uiText("写邮件")}</Button></div>}
+    {can && <div className="mist-mail-compose"><Button variant="primary" icon={PenLine} disabled={!activeAccounts.length || locked} title={uiText(activeAccounts.length ? undefined : '尚未接入任何可用邮箱')} data-ai-guide="emails.compose" data-ai-guide-label={uiText("写邮件")} onClick={() => setCompose({ input: blankInput(defaultAccount) })}>{uiText("写邮件")}</Button></div>}
     <div className="mist-mail-navgroup">
       {FOLDERS.map(f => navItem(f.value, scope.kind === 'folder' && scope.value === f.value, () => changeScope({ kind: 'folder', value: f.value }), <f.icon size={15} />, f.label, f.value === 'inbox' ? messages.filter(m => m.folder === 'inbox' && !m.read).length : count({ kind: 'folder', value: f.value })))}
     </div>
@@ -371,7 +371,7 @@ export function EmailsPage() {
       {accounts.map(a => { const c = connectionLabel(a); return navItem(a.id, accountId === a.id, () => changeAccount(a.id), <span className="mist-mail-dot" data-tone={c.tone} />,
         <span className="mist-col" style={{ gap: 0, minWidth: 0 }}><span className="mist-mail-ellipsis">{a.displayName}</span><small className="mist-muted mist-mail-ellipsis">{uiText(c.label)}</small></span>, undefined, a.address); })}
     </div>
-    <div className="mist-mail-navfoot"><Button size="sm" variant="quiet" icon={Settings2} onClick={toAccounts}>{uiText("邮箱账号")}</Button></div>
+    <div className="mist-mail-navfoot"><Button size="sm" variant="quiet" icon={Settings2} data-ai-guide="emails.accounts" data-ai-guide-label={uiText("邮箱账号")} onClick={toAccounts}>{uiText("邮箱账号")}</Button></div>
   </nav>;
 
   const editDraft = (d: EmailDraft) => { const { id, createdAt: _c, updatedAt: _u, updatedBy: _b, ...input } = d; setCompose({ id, input }); };
@@ -407,10 +407,10 @@ export function EmailsPage() {
         <div className="mist-mail-listhead">
           <h2 className="mist-mail-listtitle">{uiText(scopeLabel)}</h2><small className="mist-muted">{rows.length}{uiText(" 封")}</small><span className="mist-spacer" />
           {can && !isDrafts && !isOutbox && <Button size="sm" variant="quiet" onClick={() => { setSelecting(on => !on); setChosen([]); }}>{uiText(selecting ? '完成' : '多选')}</Button>}
-          <Button size="sm" variant="quiet" icon={RotateCcw} disabled={!can || locked || !syncable.length} title={uiText(!syncable.length ? '没有已绑定凭据的真实邮箱可同步' : '立即同步已连接的邮箱')} onClick={() => void syncNow()}>{uiText("同步")}</Button>
+          {can && <Button size="sm" variant="quiet" icon={RotateCcw} disabled={locked || !syncable.length} title={uiText(!syncable.length ? '没有已绑定凭据的真实邮箱可同步' : '立即同步已连接的邮箱')} data-ai-guide="emails.sync" data-ai-guide-label={uiText("同步")} onClick={() => void syncNow()}>{uiText("同步")}</Button>}
         </div>
         <div className="mist-mail-search">
-          <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索主题、发件人、正文、附件名或抽取资料")} />
+          <span data-ai-guide="emails.search" data-ai-guide-label={uiText("搜索邮件")} style={{ display: 'inline-flex', flex: 1, minWidth: 0, maxWidth: '100%' }}><SearchField value={query} onChange={setQuery} placeholder={uiText("搜索主题、发件人、正文、附件名或抽取资料")} /></span>
           {!isDrafts && !isOutbox && <Dropdown<string> label={uiText("分类")} value={category} onChange={setCategory} options={[{ value: 'all', label: '全部' }, ...categories.map(value => ({ value, label: value })), { value: 'none', label: '未分类' }]} />}
         </div>
         {selecting && <div className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }} data-mail-bulk>
@@ -462,26 +462,26 @@ function MessageDetail({ message: m, state, can, locked, exec, onOpen, onRespond
 
   const tasks = m.followUpTaskIds.map(id => state.tasks.find(task => task.id === id)).filter((task): task is MistState['tasks'][number] => !!task);
   const actions: ReasonedAction[] = [
-    { label: '回复', icon: Reply, onClick: () => onRespond('reply'), primary: true, reason: noWrite, hidden: m.folder === 'trash' },
+    { label: '回复', icon: Reply, onClick: () => onRespond('reply'), reason: noWrite, hidden: m.folder === 'trash' },
     { label: '全部回复', icon: ReplyAll, onClick: () => onRespond('all'), reason: noWrite, hidden: m.folder === 'trash' || m.folder === 'sent' },
     { label: '转发', icon: Forward, onClick: () => onRespond('forward'), reason: noWrite, hidden: m.folder === 'trash' },
     { label: '归档', icon: Archive, onClick: () => void exec({ type: 'email.move', payload: { id: m.id, folder: 'archive' } }, '已归档'), reason: noWrite, hidden: m.folder !== 'inbox' && m.folder !== 'sent' },
     { label: '移回收件箱', icon: ArchiveRestore, onClick: () => void exec({ type: 'email.move', payload: { id: m.id, folder: 'inbox' } }, '已移回收件箱'), reason: noWrite, hidden: m.folder !== 'archive' },
-    { label: '删除', icon: Trash2, onClick: () => void exec({ type: 'email.move', payload: { id: m.id, folder: 'trash' } }, '已移到已删除'), reason: noWrite, hidden: m.folder === 'trash' },
-    { label: '恢复', icon: RotateCcw, onClick: () => void exec({ type: 'email.move', payload: { id: m.id, folder: 'restore' } }, '邮件已恢复'), primary: true, reason: noWrite, hidden: m.folder !== 'trash' },
+    { label: '删除', icon: Trash2, danger: true, onClick: () => void exec({ type: 'email.move', payload: { id: m.id, folder: 'trash' } }, '已移到已删除'), reason: noWrite, hidden: m.folder === 'trash' },
+    { label: '恢复', icon: RotateCcw, onClick: () => void exec({ type: 'email.move', payload: { id: m.id, folder: 'restore' } }, '邮件已恢复'), reason: noWrite, hidden: m.folder !== 'trash' },
   ];
   const link = async (value: EmailLink, done: string) => { if (await exec({ type: 'email.link', payload: { id: m.id, link: value } }, done)) setTarget(''); };
 
   const sender = m.from.name || m.from.address;
   return <DetailBody data-email-detail={m.id}>
-    <div className="mist-mail-tools">
-      <ActionBar busy={locked} actions={can ? actions : actions.slice(0, 1)} />
-      {can && <div className="mist-row mist-mail-flags" aria-label={uiText("邮件标记")}>
+    {can && <div className="mist-mail-tools">
+      <ActionBar busy={locked} actions={actions} />
+      <div className="mist-row mist-mail-flags" aria-label={uiText("邮件标记")}>
         <Button size="sm" variant="quiet" icon={MailOpen} disabled={locked} aria-label={uiText(m.read ? '标为未读' : '标为已读')} title={uiText(m.read ? '标为未读' : '标为已读')} onClick={() => void exec({ type: 'email.flag', payload: { id: m.id, flag: 'read', value: !m.read } })} />
         <Button size="sm" variant="quiet" icon={Star} disabled={locked} aria-pressed={m.starred} aria-label={uiText(m.starred ? '取消星标' : '星标')} title={uiText(m.starred ? '取消星标' : '星标')} onClick={() => void exec({ type: 'email.flag', payload: { id: m.id, flag: 'starred', value: !m.starred } })} />
         <Button size="sm" variant="quiet" icon={AlertTriangle} disabled={locked} aria-pressed={m.important} aria-label={uiText(m.important ? '取消重要' : '标为重要')} title={uiText(m.important ? '取消重要（仅本系统）' : '标为重要（仅本系统）')} onClick={() => void exec({ type: 'email.flag', payload: { id: m.id, flag: 'important', value: !m.important } })} />
-      </div>}
-    </div>
+      </div>
+    </div>}
     <MailStateStatus message={m} locked={locked} retry={acceptRemote => exec({type:'email.state.retry',payload:{id:m.id,acceptRemote}})} />
     <header className="mist-mail-read-head">
       <h2 className="mist-mail-read-subject">{m.subject || uiText('（无主题）')}</h2>
@@ -518,8 +518,8 @@ function MessageDetail({ message: m, state, can, locked, exec, onOpen, onRespond
     <div className="mist-mail-assist-title"><Sparkles size={14} />{uiText("业务关联与智能整理")}</div>
     <DetailBlock title={uiText("业务关联")}>
       {suggestion && <Banner tone="accent" icon={Link2} title={ui`建议关联${uiText(EMAIL_LINK_LABEL[suggestion.kind])}`} actions={can ? <Button size="sm" disabled={locked} onClick={() => void link({ kind: suggestion.kind, id: suggestion.id }, ui`已关联${uiText(EMAIL_LINK_LABEL[suggestion.kind])} ${suggestion.name}`)}>{uiText("确认关联")}</Button> : undefined}>{uiText(`${suggestion.role} `)}{suggestion.address}{uiText(" 是 ")}{suggestion.name}{uiText(" 的联系人 ")}{suggestion.contact.name}</Banner>}
-      {docSuggestions.length > 0 && <div className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }} data-doc-suggestions>{docSuggestions.map(s => (
-        <Button key={`${s.kind}:${s.id}`} size="sm" variant="quiet" icon={Link2} disabled={!can || locked} onClick={() => void link({ kind: s.kind, id: s.id }, ui`已关联${uiText(EMAIL_LINK_LABEL[s.kind])} ${s.code}`)}>{ui`关联 ${uiText(EMAIL_LINK_LABEL[s.kind])} ${s.code}`}</Button>
+      {can && docSuggestions.length > 0 && <div className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }} data-doc-suggestions>{docSuggestions.map(s => (
+        <Button key={`${s.kind}:${s.id}`} size="sm" variant="quiet" icon={Link2} disabled={locked} onClick={() => void link({ kind: s.kind, id: s.id }, ui`已关联${uiText(EMAIL_LINK_LABEL[s.kind])} ${s.code}`)}>{ui`关联 ${uiText(EMAIL_LINK_LABEL[s.kind])} ${s.code}`}</Button>
       ))}</div>}
       {m.links.length ? <div className="mist-col" style={{ gap: 6 }}>{m.links.map(row => {
         const t = emailLinkTarget(state, row), submitted = m.submissions.some(s => linkKey(s.link) === linkKey(row));
@@ -549,11 +549,11 @@ function Addresses({ rows }: { rows: Array<{ name: string; address: string }> })
 function DraftDetail({ draft: d, state, can, locked, onEdit, onDelete, onSend }: { draft: EmailDraft; state: MistState; can: boolean; locked: boolean; onEdit: () => void; onDelete: () => void; onSend: () => void }) {
   const account = state.email.accounts.find(a => a.id === d.accountId), noWrite = can ? false : '需要邮件编辑权限', blocked = sendBlocked(account);
   return <DetailBody data-email-draft={d.id} heading={<div><span className="mist-mono mist-muted">{uiText("草稿 · ")}{account?.displayName || uiText('邮箱不可用')}</span><div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{d.subject || uiText('（无主题）')}</div></div>}>
-    <ActionBar busy={locked} actions={[
-      { label: '继续编辑', icon: PenLine, onClick: onEdit, primary: true, reason: noWrite },
+    {can && <ActionBar busy={locked} actions={[
+      { label: '继续编辑', icon: PenLine, onClick: onEdit, reason: noWrite },
       { label: '发送', icon: Send, onClick: onSend, reason: noWrite || blocked || (!d.to.trim() && !d.cc.trim() && !d.bcc.trim() ? '请先填写收件人' : false) },
-      { label: '删除草稿', icon: Trash2, onClick: onDelete, reason: noWrite },
-    ]} />
+      { label: '删除草稿', icon: Trash2, danger: true, onClick: onDelete, reason: noWrite },
+    ]} />}
     <Facts items={[{ label: '发件身份', value: d.from }, { label: '收件人', value: d.to || uiText('未填写') }, ...(d.cc ? [{ label: '抄送', value: d.cc }] : []), ...(d.bcc ? [{ label: '密送', value: d.bcc }] : []), { label: '模板', value: d.template || uiText('未使用') }, { label: '最后保存', value: `${d.updatedBy} · ${when(d.updatedAt)}` }]} />
     <div className="mist-mail-body">{d.body || uiText('正文为空')}</div>
     {(d.links.length > 0 || d.fileIds.length > 0) && <DetailBlock title={uiText("关联与附件")}>

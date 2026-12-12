@@ -632,7 +632,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
   };
   const handleGuideCurrentPage = () => {
     const targets = scanVisibleGuideTargets();
-    const pageTargets = targets.filter(target => !target.key.startsWith('topbar.'));
+    const pageTargets = targets.filter(target => !target.key.startsWith('topbar.') && !target.key.startsWith('nav.'));
     const localSteps = pageTargets.length ? buildLocalPageGuideSteps(route.view, pageTargets) : [];
     if (localSteps.length > 0 && aiGuide.startGuide(localSteps)) {
       setAiMinimized(true);

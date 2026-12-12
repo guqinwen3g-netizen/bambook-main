@@ -167,7 +167,7 @@ export function CustomsPage() {
   ];
 
   const eligible = eligibleShipments();
-  const createButton = can ? <Button variant="primary" icon={Plus} disabled={invalidContext || !eligible.length} title={uiText(eligible.length ? undefined : '没有尚无报关记录的进行中出运')} onClick={() => setDialog(createSpec())}>{uiText("建立报关记录")}</Button> : undefined;
+  const createButton = can ? <Button variant="primary" icon={Plus} disabled={invalidContext || !eligible.length} title={uiText(eligible.length ? undefined : '没有尚无报关记录的进行中出运')} data-ai-guide="customs.create" data-ai-guide-label={uiText("建立报关记录")} onClick={() => setDialog(createSpec())}>{uiText("建立报关记录")}</Button> : undefined;
   const filtered = tab === 'rebate' ? !!needle && inDomain.some(c => c.status !== 'draft') : inDomain.length > 0;
   const empty = filtered
     ? <EmptyState icon={SearchX} title={uiText("没有符合条件的报关记录")} description={uiText("换个关键词或清除筛选。")} action={<Button onClick={() => { setQuery(''); setStatusFilter('all'); setFlagFilter('all'); }}>{uiText("清除筛选")}</Button>} />
@@ -194,7 +194,7 @@ export function CustomsPage() {
         {tab === 'declarations' && createButton}
       </>} />
     {error && <FailureNotice title={state ? "报关操作未完成" : "报关数据未读取"} detail={error} retry={() => void refresh()} />}
-    {!hasContext && <Tabs<Tab> value={tab} onChange={changeTab} options={[{ value: 'declarations', label: '报关', count: inDomain.length }, { value: 'lc', label: '信用证', count: lcAll.filter(o => o.type === domain).length }, { value: 'rebate', label: '退税', count: inDomain.filter(c => c.status !== 'draft').length }, { value: 'hs', label: '商品归类', count: hsAll.filter(c => c.family === domain).length }]} />}
+    {!hasContext && <Tabs<Tab> value={tab} onChange={changeTab} options={[{ value: 'declarations', label: '报关', count: inDomain.length }, { value: 'lc', label: '信用证', count: lcAll.filter(o => o.type === domain).length, guideKey: 'customs.tab.lc', guideLabel: uiText('信用证') }, { value: 'rebate', label: '退税', count: inDomain.filter(c => c.status !== 'draft').length, guideKey: 'customs.tab.rebate', guideLabel: uiText('退税') }, { value: 'hs', label: '商品归类', count: hsAll.filter(c => c.family === domain).length }]} />}
     {tab === 'declarations' && <>
       {pendingShipments.length > 0 && <div className="mist-section"><Card>
         <CardHeader title={ui`待建报关 · ${pendingShipments.length}`} />
@@ -262,7 +262,7 @@ function CustomsDetail({ record: c, state, onAmend, can, canClear, canInvoices, 
     {c.status === 'cleared' && can && !closed && <ActionBar busy={locked} actions={[
       { label: '补充附件', onClick: () => onAmend('attach') },
       { label: '登记改单', onClick: () => onAmend('amend'), hidden: !canClear },
-      { label: '登记退关', onClick: () => onAmend('withdraw'), hidden: !canClear || s?.state === 'departed' },
+      { label: '登记退关', onClick: () => onAmend('withdraw'), danger: true, hidden: !canClear || s?.state === 'departed' },
     ] as ReasonedAction[]} />}
     {!!c.amendments?.length && <DetailBlock title={uiText('改单与补充')}>{c.amendments.map((a, i) => <div key={i} className="mist-note">{platformBusinessDate(a.at)} · {({ amend: '改单', withdraw: '退关', attach: '补充附件' })[a.kind]} · {a.reason} · {a.actor}</div>)}</DetailBlock>}
     <Facts items={[

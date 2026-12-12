@@ -17,7 +17,7 @@ import { useMistWorkspace } from '../runtime/workspace';
 import { reviewSignatureImage, useMistReviews, type MistReview } from '../runtime/reviews';
 import { AgentProposalDialog, BatchProposalConfirmDialog, isBatchConfirmableDraftProposal } from './AgentProposalDialog';
 import { formatProposalDisplay } from '../runtime/agentProposalDisplay';
-import { ActionBar, DetailBlock, DetailBody, ListDetail } from './modules/pageKit';
+import { ActionBar, DetailBlock, DetailBody, ListDetail, useCompactLayout } from './modules/pageKit';
 import { FailureNotice } from '../runtime/FailureNotice';
 
 export type ApprovalTab = 'mine' | 'standby' | 'sent' | 'done' | 'others';
@@ -110,6 +110,7 @@ export function ApprovalsPage() {
       .map(t => ({ ...t, ...projectedReviewEvidence(t, state, tasks, current.signatureReviewBindings), workspaceId: current.id, workspaceName: current.name, revision: current.revision, canDecide: false, local: true }));
     return [...server, ...mine].sort((a, b) => (b.submittedAt || '').localeCompare(a.submittedAt || ''));
   }, [reviews.rows, state, current?.id, current?.revision, current?.name, current?.signatureReviewBindings, me, interfaceLocale()]);
+  const compact = useCompactLayout();
   const ready = reviews.loaded && !reviews.readError;
   const counts = { mine: approvalRows(all, 'mine', me).length, standby: approvalRows(all, 'standby', me).length, sent: approvalRows(all, 'sent', me).length, done: approvalRows(all, 'done', me).length, others: approvalRows(all, 'others', me).length };
   const inTab = approvalRows(all, tab, me);
@@ -189,19 +190,20 @@ export function ApprovalsPage() {
     {selected.status !== 'pending' && selected.decision && <DetailBlock title={uiText(selected.status === 'approved' ? '批准' : '退回')}><KeyValue items={[{ label: '经办人', value: selected.decision.actor }, { label: '时间', value: when(selected.decision.at) }, ...(selected.decision.note ? [{ label: '意见', value: selected.decision.note }] : []), ...(signatureUrl ? [{ label: '签字', value: <img className="mist-signature-archive" src={signatureUrl} alt={uiText('批准签字')} data-approval-signature /> }] : [])]} /></DetailBlock>}
     {(!!selected.files?.length || unavailableEvidence > 0) && <DetailBlock title={uiText("随附依据")}>{unavailableEvidence > 0 && <Pill tone="neutral">{ui`${unavailableEvidence}份附件不可读`}</Pill>}{selected.files?.map(f => <div className="mist-row" key={f.id}><Button size="sm" icon={Paperclip} onClick={() => void reviews.download(selected, f)}>{f.name}</Button></div>)}</DetailBlock>}
     {selected.status === 'pending' && !decideReason && <Field label={uiText("审批意见")} required><TextArea aria-label={uiText("审批意见")} rows={3} maxLength={4000} value={note} disabled={reviews.busy} onChange={e => setNote(e.target.value)} /></Field>}
-    {selected.status === 'pending' && !decideReason && selected.signatureRequired && <Field label={uiText("批准签字")} required><SignaturePad key={signKey} ariaLabel="批准签字" disabled={reviews.busy} onChange={setSignature} /></Field>}
+    {selected.status === 'pending' && !decideReason && selected.signatureRequired && <Field label={uiText("批准签字")} required><div data-ai-guide="approvals.signature" data-ai-guide-label={uiText("批准签字")}><SignaturePad key={signKey} ariaLabel="批准签字" disabled={reviews.busy} onChange={setSignature} /></div></Field>}
     {local && <Banner variant="notice" tone="bad" title={uiText("还不能保存决定")}>{local}</Banner>}
-    {!local && reviews.error && <div data-approval-error><Banner variant="notice" tone="bad" title={uiText("审批未完成")}>{reviews.error}</Banner></div>}
+    {!local && reviews.error && <div data-approval-error><Banner variant="notice" tone="bad" title={uiText("审批未完成")} actions={<Button size="sm" variant="quiet" onClick={reviews.clearError}>{uiText("知道了")}</Button>}>{reviews.error}</Banner></div>}
     <ActionBar busy={reviews.busy} actions={[
-      { label: '批准', icon: Check, primary: true, onClick: () => void decide('approved'), reason: decideReason, hidden: selected.status !== 'pending'||!selected.canDecide },
-      { label: '退回', icon: CornerUpLeft, onClick: () => void decide('rejected'), reason: decideReason, hidden: selected.status !== 'pending'||!selected.canDecide },
+      { label: '批准', icon: Check, primary: true, onClick: () => void decide('approved'), reason: decideReason, hidden: selected.status !== 'pending'||!selected.canDecide, guideKey: 'approvals.approve', guideLabel: '批准' },
+      { label: '退回', icon: CornerUpLeft, danger: true, onClick: () => void decide('rejected'), reason: decideReason, hidden: selected.status !== 'pending'||!selected.canDecide },
       { label: '提级上报', icon: ArrowUpCircle, onClick: () => void escalate(), hidden: selected.status !== 'pending' || !selected.canEscalate },
       { label: '打开原业务', icon: ArrowUpRight, onClick: () => openApprovalOrigin(go, selected), reason: openReason },
     ]} />
   </DetailBody> : <EmptyState title={uiText("选择一项审批")} />;
+  const errorShownInDetail = !!selected && !local && (!compact || drawer);
   return <MistPage>
     <PageHeader eyebrow={uiText("我的事务 · 审批与放行")} title={uiText("审批与放行")} actions={<Button icon={RefreshCw} disabled={reviews.busy} onClick={() => void reviews.refresh()}>{uiText("刷新")}</Button>} />
-    {reviews.error && <FailureNotice title="审批未完成" detail={reviews.error} retry={reviews.clearError} retryLabel="知道了" />}
+    {reviews.error && !errorShownInDetail && <FailureNotice title="审批未完成" detail={reviews.error} retry={reviews.clearError} retryLabel="知道了" />}
     {reviews.intent&&!reviews.busy && <Banner tone="warn" title={uiText("有审批结果待核对")} actions={<Button size="sm" loading={reviews.busy} onClick={() => void reviews.recover()}>{uiText("核对原请求")}</Button>}>{uiText("审批结果未确认，请核对。")}</Banner>}
     {pendingProposals.length > 0 && (
       <Card data-approvals-agent-proposals>
@@ -209,10 +211,13 @@ export function ApprovalsPage() {
           title={uiText('待我确认的 Agent 提议')}
           leading={<Pill tone="ai">{pendingProposals.length}</Pill>}
           tools={batchEnabled ? (
-            <div className="mist-row" style={{ gap: 8, alignItems: 'center' }}>
+            <div className="mist-row" style={{ gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
               <Checkbox checked={allBatchSelected} onChange={toggleAllProposals} label={uiText('全选草稿')} />
               <Button
                 size="sm"
+                variant="primary"
+                data-ai-guide="approvals.agent-batch"
+                data-ai-guide-label={uiText('批量确认所选草稿')}
                 disabled={!selectedBatchProposals.length || !!workspace.saving || !!workspace.pending}
                 onClick={() => setBatchOpen(true)}
               >
@@ -287,8 +292,8 @@ export function ApprovalsPage() {
       />
     )}
     <Tabs<ApprovalTab> value={tab} onChange={next => { setDrawer(false); go('approvals', undefined, { section: next }); }} options={[
-      { value: 'mine', label: '待我审批', count: ready ? counts.mine : undefined },
-      ...((ready && counts.standby) || tab === 'standby' ? [{ value: 'standby' as const, label: '下级待审', count: ready ? counts.standby : undefined }] : []),
+      { value: 'mine', label: '待我审批', count: ready ? counts.mine : undefined, guideKey: 'approvals.tab.mine', guideLabel: uiText('待我审批') },
+      ...((ready && counts.standby) || tab === 'standby' ? [{ value: 'standby' as const, label: '下级待审', count: ready ? counts.standby : undefined, guideKey: 'approvals.tab.standby', guideLabel: uiText('下级待审') }] : []),
       { value: 'sent', label: '我发起的', count: ready ? counts.sent : undefined },
       { value: 'done', label: '已处理', count: ready ? counts.done : undefined },
       ...((ready && counts.others) || tab === 'others' ? [{ value: 'others' as const, label: '公司内其他待审', count: ready ? counts.others : undefined }] : []),
@@ -301,7 +306,7 @@ export function ApprovalsPage() {
         </Toolbar>
         <ListDetail drawerOpen={drawer && !!selected} drawerTitle={selected ? localizedPageTitle(selected.title) : '审批详情'} onDrawerClose={() => setDrawer(false)} detail={detail}
           list={<Card><DataTable ariaLabel={uiText("审批事项")} rows={shown} columns={columns} loading={!ready} rowKey={rowKey} selectedKey={selected ? rowKey(selected) : undefined} onRowClick={open}
-            empty={<EmptyState title={uiText(inTab.length ? '没有符合条件的审批' : tab === 'mine' ? '没有待你审批的事项' : tab === 'sent' ? '你还没有发起审批' : tab === 'done' ? '暂无已处理的审批' : '没有其他待审事项')} action={inTab.length ? <Button onClick={() => { setQuery(''); setKind('all'); }}>{uiText("清除筛选")}</Button> : undefined} />} /></Card>} />
+            empty={<EmptyState title={uiText(inTab.length ? '没有符合条件的审批' : tab === 'mine' ? '没有待你审批的事项' : tab === 'standby' ? '没有下级待审事项' : tab === 'sent' ? '你还没有发起审批' : tab === 'done' ? '暂无已处理的审批' : '没有其他待审事项')} action={inTab.length ? <Button onClick={() => { setQuery(''); setKind('all'); }}>{uiText("清除筛选")}</Button> : undefined} />} /></Card>} />
       </>}
   </MistPage>;
 }

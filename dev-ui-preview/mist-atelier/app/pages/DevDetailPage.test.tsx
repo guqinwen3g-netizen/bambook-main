@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DevDetailPage, confirmationFormError, developmentStepStates, localConfirmationTime } from './DevDetailPage';
 import { applyMistCommand, createMistState, type MistDev, type MistVersion } from '../../../../server/src/shared/mistWorkspace';
 import { Nav } from '../nav';
-import { getByRole } from '@testing-library/dom';
+import { getByRole, queryByRole } from '@testing-library/dom';
 
 const bridge=vi.hoisted(()=>({current:null as any}));
 const billingAccess=vi.hoisted(()=>({write:true,qcWrite:true}));
@@ -372,6 +372,27 @@ it('blocks customer-confirmation shipping for NOK but permits an explicit factor
  bridge.current.state.fulfillment={samples:[sample],sampleMovements:[],qcTasks:[],qcReports:[]};await mount();await click('寄样');await fill('寄出数量（件）','1');await fill('收件方','客户');
  expect((getByRole(document.body,'button',{name:'确认寄出'}) as HTMLButtonElement).disabled).toBe(true);expect(document.body.textContent).toContain('不能寄客户确认样');
  const purpose=getByRole(document.body,'combobox',{name:'寄送用途'}) as HTMLSelectElement;await act(async()=>{purpose.value='rework';purpose.dispatchEvent(new Event('change',{bubbles:true}));});
- expect((getByRole(document.body,'button',{name:'确认寄出'}) as HTMLButtonElement).disabled).toBe(true);await fill('收件方','原工厂');await fill('用途说明','首样仅作对比，重新打样');await click('确认寄出');
- expect(bridge.current.run).toHaveBeenCalledWith({type:'development.sample.dispatch',payload:expect.objectContaining({sampleId:'s-nok',purpose:'rework',recipient:'原工厂',note:'首样仅作对比，重新打样'})});expect(bridge.current.state.versions[0].qc.result).toBe('reject');
+  expect((getByRole(document.body,'button',{name:'确认寄出'}) as HTMLButtonElement).disabled).toBe(true);await fill('收件方','原工厂');await fill('用途说明','首样仅作对比，重新打样');await click('确认寄出');
+  expect(bridge.current.run).toHaveBeenCalledWith({type:'development.sample.dispatch',payload:expect.objectContaining({sampleId:'s-nok',purpose:'rework',recipient:'原工厂',note:'首样仅作对比，重新打样'})});expect(bridge.current.state.versions[0].qc.result).toBe('reject');
+});
+
+it('hides all development write controls for read-only accounts while keeping QC permission intact, and marks abandon confirm as danger',async()=>{
+  bridge.current.state.versions[0]={...version('va','R1-A','QC'),qc:{...version('va','R1-A','QC').qc!,result:'reject'}};
+  billingAccess.write=false;billingAccess.qcWrite=true;
+  await mount('va');
+  const findBtn=(label:string)=>[...document.querySelectorAll('button')].find(b=>b.textContent?.trim()===label||b.getAttribute('aria-label')===label);
+  for(const label of ['整改复检','重新打样','放弃本版','登记返样','存为草稿','保存确认','转为产品档案','成果留档','更多','开新一轮']){
+    expect(findBtn(label),label).toBeUndefined();
+  }
+  expect(queryByRole(host,'button',{name:/开新一轮/})).toBeNull();
+  // QC 检验权限保持不变（有 qcWrite 时更新/录入报告按钮仍存在）
+  expect(findBtn('更新报告')).toBeTruthy();
+
+  // 有 products:write 时，放弃本版确认弹窗的确认按钮为 danger
+  await act(async()=>root!.unmount());root=undefined;host.remove();
+  billingAccess.write=true;
+  await mount('va');
+  await click('放弃本版');
+  const confirmAbandon=[...document.querySelectorAll('button')].find(b=>b.textContent?.trim()==='确认放弃本版');
+  expect(confirmAbandon?.getAttribute('data-variant')).toBe('danger');
 });

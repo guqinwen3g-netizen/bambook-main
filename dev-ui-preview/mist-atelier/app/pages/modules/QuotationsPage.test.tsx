@@ -121,3 +121,33 @@ it('labels an approved draft as ready to send instead of a plain draft', () => {
   expect(quotationStageLabel({ ...base, approval: { status: 'approved' } })).toBe('已批准待发送');
   expect(quotationStageLabel({ ...base, approval: { status: 'rejected' } })).toBe('草稿');
 });
+
+it('keeps single primary action on sent quotations, marks void draft as danger, and exposes AI guide anchors', async () => {
+  await mount();
+  expect(host.querySelector('[data-ai-guide="quotations.create"]')).not.toBeNull();
+  expect(host.querySelector('[data-ai-guide="quotations.search"]')).not.toBeNull();
+  await act(async () => root!.unmount()); root = undefined; host.remove();
+
+  // stage === 'sent'：仅「客户接受」为 primary，「用邮箱发送」不得同屏 primary
+  const sent = code('QT-26-005');
+  await mount(sent.id);
+  expect(button('客户接受')?.getAttribute('data-variant')).toBe('primary');
+  expect(button('用邮箱发送')?.getAttribute('data-variant')).toBeNull();
+  await act(async () => root!.unmount()); root = undefined; host.remove();
+
+  // stage === 'draft'：「作废草稿」为 danger 且提交审批挂锚点；打开作废弹窗确认按钮为 danger
+  const draft = { ...code('QT-26-005'), id: 'qt-draft-w11', code: 'QT-26-W11', status: 'Draft' as const, approval: null };
+  state.market.quotations.push(draft);
+  await mount(draft.id);
+  expect(button('作废草稿')?.getAttribute('data-variant')).toBe('danger');
+  expect(host.querySelector('[data-ai-guide="quotations.submit-approval"]')).not.toBeNull();
+  await click('作废草稿');
+  expect(button('确认作废')?.getAttribute('data-variant')).toBe('danger');
+  await act(async () => root!.unmount()); root = undefined; host.remove();
+
+  // stage === 'accepted'：转订单挂锚点 quotations.convert
+  const accepted = { ...code('QT-26-005'), id: 'qt-acc-w11', code: 'QT-26-ACC', status: 'Accepted' as const };
+  state.market.quotations.push(accepted);
+  await mount(accepted.id);
+  expect(host.querySelector('[data-ai-guide="quotations.convert"]')).not.toBeNull();
+});

@@ -138,3 +138,7 @@ it('closes the archived-file preview and removes its entry while company data is
   store.loading=false;await render(false);expect(getByRole(host,'button',{name:'CI-2026-1110',exact:true})).toBeTruthy();expect(document.querySelector('[data-file-preview]')).toBeNull();expect(store.run).not.toHaveBeenCalled();
  }finally{restore();}
 });
+it('exposes admin.seals-register anchor when canManage is true',async()=>{
+ await render(true);
+ expect(host.querySelector('[data-ai-guide="admin.seals-register"]')).toBeTruthy();
+});

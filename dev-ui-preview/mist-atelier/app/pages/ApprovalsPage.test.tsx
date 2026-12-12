@@ -332,4 +332,41 @@ describe('Batch draft proposal confirmation (ApprovalsPage & XiaozhuProposalList
     expect(dialogText).toContain('3. 创建合并采购草稿 CG-F-26-001 · 华鹿 · 共 2 项 · 20,000 CNY');
     expect((dialogText.match(/创建合并采购草稿/g) || []).length).toBe(1);
   });
+
+  it('uses standby empty copy, deduplicates approval failure notices, marks danger/primary actions, and exposes all 5 AI guide anchors', () => {
+    bridge.reviews.rows = [];
+    mount({ view: 'approvals', section: 'standby' });
+    expect(host.textContent).toContain('没有下级待审事项');
+    expect(host.textContent).not.toContain('没有其他待审事项');
+    expect(host.querySelector('[data-ai-guide="approvals.tab.mine"]')).not.toBeNull();
+    expect(host.querySelector('[data-ai-guide="approvals.tab.standby"]')).not.toBeNull();
+
+    // 未选中审批时页顶显示 FailureNotice
+    bridge.reviews.error = '审批冲突';
+    mount({ view: 'approvals', section: 'mine' });
+    expect(host.querySelectorAll('[data-approval-error]').length).toBe(0);
+    expect((host.textContent || '').split('审批冲突').length - 1).toBe(1);
+
+    // 选中待审批且需签字项时：仅详情内报错（去重），退回为 danger，挂载 signature/approve/agent-batch 锚点
+    bridge.workspace.state.agentProposals = [
+      makeProposal('p1', 'fulfillment.procurement.save', '采购草稿 A'),
+      makeProposal('p2', 'fulfillment.shippingPlans.save', '出运计划 B'),
+    ];
+    bridge.reviews.rows = [pendingRow('r-sig', 'PO-1 付款审批', { signatureRequired: true })];
+    mount({ view: 'approvals', id: 'ws-1|r-sig', section: 'mine' });
+    expect(host.querySelectorAll('[data-approval-error]').length).toBe(1);
+    expect((host.textContent || '').split('审批冲突').length - 1).toBe(1);
+
+    const batchBtn = host.querySelector<HTMLButtonElement>('[data-ai-guide="approvals.agent-batch"]');
+    expect(batchBtn).not.toBeNull();
+    expect(batchBtn?.getAttribute('data-variant')).toBe('primary');
+    expect((batchBtn?.parentElement as HTMLElement | null)?.style.flexWrap).toBe('wrap');
+
+    expect(host.querySelector('[data-ai-guide="approvals.signature"]')).not.toBeNull();
+    const approveBtn = host.querySelector<HTMLButtonElement>('[data-ai-guide="approvals.approve"]');
+    expect(approveBtn?.getAttribute('data-variant')).toBe('primary');
+    const rejectBtn = getByRole(host, 'button', { name: '退回' });
+    expect(rejectBtn.getAttribute('data-variant')).toBe('danger');
+    bridge.reviews.error = '';
+  });
 });

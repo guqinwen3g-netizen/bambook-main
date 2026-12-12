@@ -134,7 +134,9 @@ it('puts accounts, 岗位 and company settings in one page, leaves HR to its own
  try{
   seam.session={...seam.session,hasPermission:(p:string)=>['users:admin','hr:read'].includes(p)} as any;seam.nav={route:{view:'admin-panel',section:'roles'},go:vi.fn()};render();
   expect([...host.querySelectorAll('.mist-vsteps button')].map(item=>item.textContent)).toEqual(['账号','岗位与权限','审批资格','公司资料与单据抬头','印章','数据访问','通知','设置记录','审计日志']);
+  expect(host.querySelector('[data-ai-guide="admin.section.seals"]')).toBeTruthy();
   expect(host.textContent).toContain('只读');
+  expect(host.querySelector('.mist-section .mist-pill')?.textContent).toBe('只读');
   expect(host.textContent).not.toContain('平台设置');expect(seam.nav.go).not.toHaveBeenCalled();
   // Consolidates legacy ExporterProfilePanel into CompanyProfileSection without duplicating exporter profile forms
   await click(button('公司资料与单据抬头'));

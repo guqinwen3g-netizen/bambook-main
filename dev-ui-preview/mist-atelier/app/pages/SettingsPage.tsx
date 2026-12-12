@@ -102,7 +102,7 @@ export function SettingsPage() {
     manager && { id: 'jobs', label: '岗位与权限', icon: Briefcase },
     manager && { id: 'approvals', label: '审批资格', icon: Stamp },
     settingsAccess && { id: 'profile', label: '公司资料与单据抬头', icon: Landmark },
-    settingsAccess && !platformCompany && { id: 'seals', label: '印章', icon: Stamp },
+    settingsAccess && !platformCompany && { id: 'seals', label: '印章', icon: Stamp, guideKey: 'admin.section.seals', guideLabel: uiText('印章') },
     settingsAccess && !platformCompany && { id: 'access', label: '数据访问', icon: ShieldCheck },
     settingsAccess && !platformCompany && !local && session.hasPermission('hr:write') && { id: 'teams', label: '小组范围', icon: UsersRound },
     (session.hasPermission('users:write')||local&&access?.role==='owner')&&{id:'agents',label:'Agent服务',icon:Bot},
@@ -110,7 +110,7 @@ export function SettingsPage() {
     settingsAccess && !member && { id: 'activity', label: '设置记录', icon: History },
     manager && { id: 'audit', label: '审计日志', icon: ScrollText },
     local && { id: 'local', label: '本机设置', icon: Laptop },
-  ].filter(Boolean)) as Array<{ id: CompanySection; label: string; icon: typeof Users }>;
+  ].filter(Boolean)) as Array<{ id: CompanySection; label: string; icon: typeof Users; guideKey?: string; guideLabel?: string }>;
   const requested = companySection(nav?.route?.view ?? '', nav?.route?.section, nav?.route?.id);
   const [chosen, setChosen] = React.useState<CompanySection | undefined>(requested);
   const sec: CompanySection | undefined = steps.find(step => step.id === chosen)?.id ?? steps[0]?.id;

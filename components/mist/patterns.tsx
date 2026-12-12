@@ -97,7 +97,7 @@ export function Stepper({ steps, onSelect, ariaLabel = '阶段' }: { steps: Arra
 }
 
 /** 竖向步骤（创建向导、设置分区导航）。 */
-export function VerticalSteps({ steps, current, onSelect, mode = 'step' }: { steps: Array<{ id: string; label: string; done?: boolean; icon?: LucideIcon }>; current: string; onSelect: (id: string) => void; mode?: 'step' | 'page' }) {
+export function VerticalSteps({ steps, current, onSelect, mode = 'step' }: { steps: Array<{ id: string; label: string; done?: boolean; icon?: LucideIcon; guideKey?: string; guideLabel?: string }>; current: string; onSelect: (id: string) => void; mode?: 'step' | 'page' }) {
   const selected=React.useRef<HTMLButtonElement>(null);
   React.useEffect(()=>{
     const reveal=()=>{const button=selected.current,rail=button?.parentElement;if(!button||!rail||rail.scrollWidth<=rail.clientWidth)return;const item=button.getBoundingClientRect(),box=rail.getBoundingClientRect();rail.scrollLeft=Math.max(0,Math.min(rail.scrollWidth-rail.clientWidth,rail.scrollLeft+item.left-box.left-(rail.clientWidth-item.width)/2));};
@@ -106,7 +106,7 @@ export function VerticalSteps({ steps, current, onSelect, mode = 'step' }: { ste
   return (
     <Card as="nav" className="mist-vsteps" data-mist-scroll="x">
       {steps.map((s, i) => (
-        <button ref={s.id===current?selected:undefined} key={s.id} type="button" aria-current={s.id === current ? mode : undefined} data-state={s.done ? 'done' : undefined} onClick={() => onSelect(s.id)}>
+        <button ref={s.id===current?selected:undefined} key={s.id} type="button" aria-current={s.id === current ? mode : undefined} data-state={s.done ? 'done' : undefined} data-ai-guide={s.guideKey} data-ai-guide-label={s.guideKey ? uiText(s.guideLabel || s.label) : undefined} onClick={() => onSelect(s.id)}>
           {mode === 'step' ? <span className="mist-step-k">{s.done && s.id !== current ? <Icon icon={Check} size="xs" /> : i + 1}</span> : s.icon && <Icon icon={s.icon} size="sm" />}
           {uiText(s.label)}
         </button>

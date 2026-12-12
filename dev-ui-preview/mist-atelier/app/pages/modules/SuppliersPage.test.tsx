@@ -273,3 +273,30 @@ it('supports 工厂 supplier type and optional defaultCurrency save & display', 
   expect(host.querySelector('[data-supplier-detail]')!.textContent).toContain('默认结算币种');
   expect(host.querySelector('[data-supplier-detail]')!.textContent).toContain('USD');
 });
+
+it('marks supplier disable/delete actions as danger and exposes all 4 supplier AI guide anchors', async () => {
+  await mount();
+  expect(host.querySelector('[data-ai-guide="suppliers.create"]')).not.toBeNull();
+  expect(host.querySelector('[data-ai-guide="suppliers.search"]')).not.toBeNull();
+  await act(async () => root!.unmount()); root = undefined; host.remove();
+
+  const supplier = state.market.suppliers.find(s => s.bankAccounts?.some(a => a.state === 'active') && s.certificates?.length && s.contacts.length)!;
+  await mount(supplier.id, 'full');
+  expect(host.querySelector('[data-ai-guide="suppliers.rfq"]')).not.toBeNull();
+  expect(host.querySelector('[data-ai-guide="suppliers.rate"]')).not.toBeNull();
+
+  // ActionBar「停用」标 danger，且弹窗确认按钮为 danger
+  const actionBar = host.querySelector('.mist-module-actions') as HTMLElement;
+  const disableBtn = getByRole(actionBar, 'button', { name: '停用', exact: true });
+  expect(disableBtn.getAttribute('data-variant')).toBe('danger');
+  await act(async () => disableBtn.click());
+  const dialog = getByRole(document.body, 'dialog');
+  expect(getByRole(dialog, 'button', { name: '停用', exact: true }).getAttribute('data-variant')).toBe('danger');
+  await act(async () => getByRole(dialog, 'button', { name: '取消', exact: true }).click());
+
+  // 收款账户停用 / 认证删除 / 联系人删除行内按钮标 danger
+  expect(getByRole(host.querySelector('[data-supplier-bank]') as HTMLElement, 'button', { name: '停用', exact: true }).getAttribute('data-variant')).toBe('danger');
+  expect(getByRole(host.querySelector('[data-supplier-certs]') as HTMLElement, 'button', { name: '删除', exact: true }).getAttribute('data-variant')).toBe('danger');
+  const contactDelete = [...host.querySelectorAll('button')].filter(b => b.textContent?.trim() === '删除').at(-1);
+  expect(contactDelete?.getAttribute('data-variant')).toBe('danger');
+});

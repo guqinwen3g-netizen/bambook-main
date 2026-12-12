@@ -347,3 +347,23 @@ it('returns focus to the equivalent stock action after a mobile editor closes on
  const previous=window.matchMedia,listeners=new Set<()=>void>(),media={matches:true,addEventListener:(_type:string,fn:()=>void)=>listeners.add(fn),removeEventListener:(_type:string,fn:()=>void)=>listeners.delete(fn)};Object.defineProperty(window,'matchMedia',{configurable:true,writable:true,value:()=>media});
  try{store.state!.fulfillment.stock.push(stock('focus-count'));render('focus-count');const opener=getByRole(document.body,'button',{name:'盘点',exact:true});act(()=>opener.focus());await click(opener);const d=getByRole(document.body,'dialog',{name:'库存盘点',exact:true});act(()=>{media.matches=false;listeners.forEach(fn=>fn());});await click(getByRole(d,'button',{name:'取消',exact:true}));await act(async()=>{await new Promise(resolve=>setTimeout(resolve,0));});expect(document.activeElement).toBe(getByRole(host,'button',{name:'盘点',exact:true}));expect(store.run).not.toHaveBeenCalled();}finally{Object.defineProperty(window,'matchMedia',{configurable:true,writable:true,value:previous});}
 });
+it('exposes Wave 11 inventory AI guide anchors, single primary action, and danger scrap actions',()=>{
+ store.state!.fulfillment.stock.push(stock('w11-lot'));
+ render();
+ const otherBtn=host.querySelector<HTMLButtonElement>('[data-ai-guide="inventory.receive-other"]')!;
+ expect(otherBtn).toBeTruthy();
+ expect(otherBtn.getAttribute('data-variant')).toBe('primary');
+ expect(host.querySelector('[data-ai-guide="inventory.search"]')).toBeTruthy();
+ render('w11-lot');
+ expect(host.querySelector<HTMLButtonElement>('[data-ai-guide="inventory.receive-other"]')?.getAttribute('data-variant')).toBeNull();
+ expect(host.querySelector<HTMLButtonElement>('[data-ai-guide="inventory.issue"]')?.getAttribute('data-variant')).toBe('primary');
+ expect(host.querySelector('[data-ai-guide="inventory.transfer"]')).toBeTruthy();
+ expect(host.querySelector('[data-ai-guide="inventory.count"]')).toBeTruthy();
+ // Return scrap uses danger variant instead of primary
+ store.state!.platform.claims.push({id:'cl-scrap',code:'CL-SCRAP',state:'Open',dispositions:[{id:'disp-s',kind:'Scrap'}]} as any);
+ store.state!.platform.claimGoods.push({id:'cg-scrap',claimId:'cl-scrap',dispositionId:'disp-s',destination:'Scrap'} as any);
+ store.state!.fulfillment.stock.push(stock('w11-scrap',{sourceKind:'claimReturn',purchaseId:undefined,receiptId:undefined,available:0,onHand:3,locked:3,goodsId:'cg-scrap',claimId:'cl-scrap',returnReceiptId:'rt-s'}));
+ store.state!.fulfillment.receivedRecords.push({id:'rr-s',stockId:'w11-scrap',goodsId:'cg-scrap',receivedAt:'2026-11-17',fileIds:[],quantity:3,unit:'个',source:{shipmentId:'sh'}} as any);
+ render('w11-scrap');
+ expect(getByRole(host,'button',{name:'登记本批报废',exact:true}).getAttribute('data-variant')).toBe('danger');
+});

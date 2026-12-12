@@ -101,21 +101,21 @@ function blank(): Form { return { mode: 'create', displayName: '', email: '', de
 export function AdminAccounts() {
   const session = useMistSession(), workspace = useMistWorkspace(), toast = useToast(), { route, go } = useNav();
   const { data, loading, error, load } = useDirectory();
-  const owner = session.hasRole('owner'), hrRead = session.hasPermission('hr:read') || session.hasPermission('hr:write'), hrWrite = session.hasPermission('hr:write');
+  const owner = session.hasRole('owner'), canAdminAccounts = session.hasPermission('users:admin'), hrRead = session.hasPermission('hr:read') || session.hasPermission('hr:write'), hrWrite = session.hasPermission('hr:write');
   const [query, setQuery] = React.useState(''), [status, setStatus] = React.useState('');
   const [selected, setSelected] = React.useState<string | null>(null), [form, setForm] = React.useState<Form | null>(null);
   const autoCreate = route.section === 'accounts-new' || route.id === 'new';
   const autoOpened = React.useRef(false);
   React.useEffect(() => { setSelected(route.id && route.id !== 'new' ? route.id : null); }, [route.id]);
   React.useEffect(() => {
-    if (autoCreate && data && !autoOpened.current) {
+    if (autoCreate && canAdminAccounts && data && !autoOpened.current) {
       autoOpened.current = true;
       setFormError('');
       setForm(blank());
     } else if (!autoCreate) {
       autoOpened.current = false;
     }
-  }, [autoCreate, !!data]);
+  }, [autoCreate, canAdminAccounts, !!data]);
   const [busy, setBusy] = React.useState(false), [formError, setFormError] = React.useState('');
   const [confirm, setConfirm] = React.useState<{ kind: 'disable' | 'enable' | 'reset' | 'reject'; account: AdminAccount } | null>(null), [reason, setReason] = React.useState('');
   const [decisionError, setDecisionError] = React.useState('');
@@ -269,7 +269,7 @@ export function AdminAccounts() {
   return <>
     {error && <FailureNotice title={"账号读取失败"} detail={error} retry={() => void load()} />}
     {pending.length > 0 && <Banner tone="warn" title={ui`${pending.length} 个注册申请待审批`}>{uiText("审批时确定任职部门与岗位；通过后对方才能登录。")}</Banner>}
-    <Toolbar right={<Button variant="primary" icon={UserPlus} disabled={!data} onClick={() => { setFormError(''); setForm(blank()); }}>{uiText("新建账号")}</Button>}>
+    <Toolbar right={canAdminAccounts ? <Button variant="primary" icon={UserPlus} disabled={!data} data-ai-guide="admin.create-account" data-ai-guide-label={uiText("新建账号")} onClick={() => { setFormError(''); setForm(blank()); }}>{uiText("新建账号")}</Button> : undefined}>
       <Field label={uiText("搜索")}><TextInput aria-label={uiText("搜索账号")} placeholder={uiText("姓名、邮箱或部门")} value={query} onChange={e => setQuery(e.target.value)} /></Field>
       <Field label={uiText("状态")}><Select aria-label={uiText("账号状态")} value={status} onChange={e => setStatus(e.target.value)} options={[{ value: '', label: '全部状态' }, ...Object.entries(ACCOUNT_STATUS).map(([value, s]) => ({ value, label: s.label }))]} /></Field>
     </Toolbar>
@@ -278,7 +278,7 @@ export function AdminAccounts() {
     <Drawer open={!!current && !form} onClose={() => setSelected(null)} title={uiText(current?.displayName ?? '')} sub={uiText(current?.email)}
       footer={current && <>
         {current.status === 'pending' && <><Button variant="primary" onClick={() => { setFormError(''); setForm({ ...blank(), mode: 'approve', account: current, displayName: current.displayName, email: current.email, departmentId: current.departmentId ?? '', roles: current.roleIds }); }}>{uiText("审批通过")}</Button><Button onClick={() => setConfirm({ kind: 'reject', account: current })}>{uiText("拒绝")}</Button></>}
-        {current.status === 'active' && <><Button onClick={() => { setFormError(''); const existingTeams = userTeamIds(current.id); const dept = data?.departments.find(d => d.id === current.departmentId); setForm({ ...blank(), mode: 'edit', account: current, displayName: current.displayName, email: current.email, departmentId: current.departmentId ?? '', isDepartmentHead: !!dept && dept.headId === current.id, roles: current.roleIds, teamIds: existingTeams, originalTeamIds: existingTeams }); }}>{uiText("修改资料与岗位")}</Button><Button icon={KeyRound} onClick={() => setConfirm({ kind: 'reset', account: current })}>{uiText("重置密码")}</Button><Button disabled={self} onClick={() => setConfirm({ kind: 'disable', account: current })}>{uiText(self ? '不能停用自己' : '停用账号')}</Button></>}
+        {current.status === 'active' && <><Button onClick={() => { setFormError(''); const existingTeams = userTeamIds(current.id); const dept = data?.departments.find(d => d.id === current.departmentId); setForm({ ...blank(), mode: 'edit', account: current, displayName: current.displayName, email: current.email, departmentId: current.departmentId ?? '', isDepartmentHead: !!dept && dept.headId === current.id, roles: current.roleIds, teamIds: existingTeams, originalTeamIds: existingTeams }); }}>{uiText("修改资料与岗位")}</Button><Button icon={KeyRound} onClick={() => setConfirm({ kind: 'reset', account: current })}>{uiText("重置密码")}</Button><Button variant="danger" disabled={self} onClick={() => setConfirm({ kind: 'disable', account: current })}>{uiText(self ? '不能停用自己' : '停用账号')}</Button></>}
         {current.status === 'disabled' && <Button onClick={() => setConfirm({ kind: 'enable', account: current })}>{uiText("重新启用")}</Button>}
         {hrRead && current.status !== 'pending' && <Button onClick={() => go('hr', current.id, { section: 'people' })}>{uiText("员工档案")}</Button>}
       </>}>
@@ -335,7 +335,7 @@ export function AdminAccounts() {
     <Dialog open={!!confirm} onClose={() => !busy && setConfirm(null)} tone={confirm?.kind === 'disable' || confirm?.kind === 'reject' ? 'bad' : 'warn'}
       title={uiText(confirm ? { disable: '停用账号', enable: '重新启用账号', reset: '重置密码', reject: '拒绝注册申请' }[confirm.kind] : '')}
       description={uiText(confirm ? { disable: `${confirm.account.displayName} 将无法登录，已登录的会话随即失效；历史单据与小组记录保留。`, enable: `${confirm.account.displayName} 可以再次登录，岗位与部门保持不变。`, reset: `将为 ${confirm.account.displayName} 生成临时密码，只显示一次，请当面或经内部渠道转交，并提醒对方登录后在“设置 · 安全”中修改。`, reject: `${confirm.account.displayName} 的申请将被拒绝，请写明原因。` }[confirm.kind] : undefined)}
-      footer={<div className="mist-row"><Button variant="primary" loading={busy} disabled={confirm?.kind === 'reject' && !reason.trim()} onClick={() => void decide()}>{uiText("确认")}</Button><Button disabled={busy} onClick={() => setConfirm(null)}>{uiText("取消")}</Button></div>}>
+      footer={<div className="mist-row"><Button variant={confirm?.kind === 'disable' || confirm?.kind === 'reject' ? 'danger' : 'primary'} loading={busy} disabled={confirm?.kind === 'reject' && !reason.trim()} onClick={() => void decide()}>{uiText("确认")}</Button><Button disabled={busy} onClick={() => setConfirm(null)}>{uiText("取消")}</Button></div>}>
       {decisionError && <Banner tone="bad" title={uiText("操作未完成")}>{uiText(decisionError)}</Banner>}
       {confirm?.kind === 'reject' && <Field label={uiText("拒绝原因")} required><TextArea value={reason} onChange={e => setReason(e.target.value)} /></Field>}
     </Dialog>
@@ -414,7 +414,7 @@ export function AdminRoles() {
   const visibleRoles = (data?.roles ?? []).filter(r => !isRetiredSystemRole(r) || holders(r.id).length > 0);
   return <>
     {error && <FailureNotice title={"岗位读取失败"} detail={error} retry={() => void load()} />}
-    {!owner && <Pill plain>{uiText("只读")}</Pill>}
+    {!owner && <div className="mist-section"><Pill plain>{uiText("只读")}</Pill></div>}
     {owner && <Toolbar right={<Button variant="primary" icon={Plus} onClick={() => void openCreate()}>{uiText("新建岗位")}</Button>}><span className="mist-note">{uiText("共 ")}{visibleRoles.length}{uiText(" 个岗位 · 自定义 ")}{visibleRoles.filter(r => !r.isSystem).length}{uiText(" 个")}</span></Toolbar>}
     <Card><DataTable ariaLabel={uiText("岗位")} rows={visibleRoles} rowKey={r => r.id} loading={loading && !data} onRowClick={r => void openEditor(r)} columns={[
       { key: 'name', header: '岗位', width: 'minmax(160px,1fr)', render: r => <><b>{r.name}</b> <Pill plain>{uiText(isRetiredSystemRole(r) ? '历史' : r.isSystem ? '系统' : '自定义')}</Pill></> },

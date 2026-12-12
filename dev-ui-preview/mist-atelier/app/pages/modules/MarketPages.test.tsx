@@ -283,4 +283,17 @@ describe('quotation editor source concurrency',()=>{
   await click('下一步');await click('下一步');await click('保存报价草稿');
   expect(bridge.current.run).toHaveBeenCalledWith(expect.objectContaining({type:'market.quotation.save',payload:expect.objectContaining({id:'concurrent',input:expect.objectContaining({note:'本次修改'})})}),{expectedRevision:8});
  });
+ it('wraps product detail navigation buttons inside .mist-row and exposes quotation-editor.next anchor',async()=>{
+  const product=bridge.current.state.market.products[0];
+  product.supplierId='sup-1';product.sourceDevId='dev-1';product.sourceVersionId='ver-1';
+  await mount('products',product.id,undefined,'full');
+  const openSup=[...host.querySelectorAll('button')].find(b=>b.textContent?.trim()==='打开供应商');
+  const openVer=[...host.querySelectorAll('button')].find(b=>b.textContent?.trim()==='打开准确开发版本');
+  expect(openSup?.parentElement?.classList.contains('mist-row')).toBe(true);
+  expect(openVer?.parentElement).toBe(openSup?.parentElement);
+  await act(async()=>root!.unmount());root=undefined;host.remove();
+  await mount('quotations');
+  await click('新建报价');
+  expect(host.querySelector('[data-ai-guide="quotation-editor.next"]')).not.toBeNull();
+ });
 });
