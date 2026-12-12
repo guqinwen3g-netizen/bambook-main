@@ -263,7 +263,7 @@ export function applyDomesticTradeCommand(root: MistState, command: DomesticTrad
     }))];
   }
 
-  const capProblem = orderInvoiceCapProblem(root, order, { amount: grossMinor / 100 });
+  const capProblem = orderInvoiceCapProblem(root, order, { amount: grossMinor / 100, allowShippedOverTolerance: true });
   if (capProblem) fail(capProblem === 'total' ? '开票金额超过订单尚未开票金额' : capProblem, 'PRECONDITION');
 
   const id = c.id();

@@ -1,6 +1,6 @@
 import { LoadingRows } from '../PageLoading';
 import { FabricCandidates, type FabricCandidateDraft } from './FabricCandidates';
-import { uiText, ui } from '../../../../services/interfaceLanguage';
+import { isEnglishCatalogueLoaded, uiText, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import { buildSafeCsv, downloadGeneratedBlob, requestGeneratedExport, sanitizeExportFilename } from '../runtime/exportRequests';
 import {businessNow,businessToday} from '../runtime/businessClock';
 /** T2: original list/preview and board compositions, using the shared Mist workspace. */
@@ -8,7 +8,7 @@ import React from 'react';
 import {developmentDomain,developmentInitiator,developmentInitiatorLabel} from '../../../../server/src/shared/mistDevelopmentDomain';
 import { ArrowRight, ChevronRight, Columns3, Download, Layers, List, Plus, SearchX } from 'lucide-react';
 import { Avatar, Banner, Button, Card, DataTable, Dialog, Dropdown, EmptyState, Facts, Field, FormGrid, Icon, Kanban, MistPage, Mono, ObjectCell, ObjectStage, PageHeader, Pagination, Pill, Pipeline, SearchField, Segmented, StageProgress, Tabs, TextArea, Select, TextInput, TextLink, Thumb, Toolbar, UploadZone, useToast, type Column } from '../../../../components/mist';
-import type { MistDev, MistFabric, MistState } from '../../../../server/src/shared/mistWorkspace';
+import type { MistDev, MistFabric, MistFile, MistState } from '../../../../server/src/shared/mistWorkspace';
 import { IMG, STAGES, STAGE_COLORS } from '../data';
 import { useMistWorkspace } from '../runtime/workspace';
 import { useOptionalMistSession } from '../runtime/auth';
@@ -17,10 +17,11 @@ import { defaultMemberId, memberSelectOptions, workspaceMembers } from '../runti
 import { useNav } from '../nav';
 import { useCompactLayout } from './modules/pageKit';
 import { DEVELOPMENT_LIST_TABS, SOURCING_CREATE_ID, developmentCreateTarget, developmentListTab, developmentListTarget, type DevelopmentListTab } from '../developmentEntry';
-import { firstWorkspaceImage, useWorkspaceImage } from '../runtime/useWorkspaceImage';
+import { useWorkspaceImage } from '../runtime/useWorkspaceImage';
 import { FileName } from '../runtime/files';
 import { businessWhen } from './modules/pageKit';
 import { FailureNotice } from '../runtime/FailureNotice';
+import { useUnsavedGuard } from './modules/useUnsavedGuard';
 
 type CsvDev = Pick<MistDev,'id'|'name'|'style'|'customer'|'owner'|'due'|'stage'|'state'|'ver'|'factory'> & {code?:string};
 export function developmentCsv(rows:CsvDev[]):string {
@@ -36,8 +37,7 @@ export function developmentCsvFilename(label='开发案',date=businessToday()):s
 }
 function downloadDevelopmentCsv(rows:CsvDev[],label='开发案'){const filename=developmentCsvFilename(label), data=developmentCsv(rows);requestGeneratedExport({filename,rowCount:rows.length,run:()=>downloadGeneratedBlob(new Blob([data],{type:'text/csv;charset=utf-8'}),filename,{attach:true,revokeAfter:0})});}
 const shortDate=(value:string)=>/^\d{4}-\d{2}-\d{2}$/.test(value)?value.slice(5).replace('-','/'):value||'未定';
-function developmentImageFile(state:MistState|null|undefined,dev:MistDev|undefined){if(!state||!dev)return undefined;const version=(state.versions??[]).find(item=>item.id===dev.currentVersionId),files=state.files??[];return firstWorkspaceImage(files,version?.fileIds)||firstWorkspaceImage(files,dev.fileIds);}
-function DevelopmentThumb({state,dev,size}:{state:MistState|null|undefined;dev:MistDev;size?:'sm'}){const file=developmentImageFile(state,dev),image=useWorkspaceImage(file,'cutout-thumb');return <Thumb {...(image.src?{src:image.src}:developmentDomain(dev.values)==='fabric'?{icon:Layers}:{src:IMG[dev.img]})} size={size}/>;}
+function DevelopmentThumb({file,dev,size}:{file:MistFile|undefined;dev:MistDev;size?:'sm'}){const image=useWorkspaceImage(file,'cutout-thumb');return <Thumb {...(image.src?{src:image.src}:developmentDomain(dev.values)==='fabric'?{icon:Layers}:{src:IMG[dev.img]})} size={size}/>;}
 export function developmentDueDays(value:string,now=businessNow()):number|null {
   const match=/^(\d{4})-(\d{2})-(\d{2})$/.exec(value);if(!match)return null;
   const [year,month,day]=match.slice(1).map(Number),date=new Date(Date.UTC(year,month-1,day));
@@ -59,22 +59,94 @@ export function DevListPage(){
   return <DevListTabPage key={tab} tab={tab} />;
 }
 type StageFilter=number|'draft';
+type FabricFormState={name:string;request:string;ownerId:string;ownerName:string;due:string;answer:string;note:string;fileIds:string[];candidates:FabricCandidateDraft[];chosen:string;cancelReason:string};
+const EMPTY_DEVS:MistDev[]=[];
+const EMPTY_FABRICS:MistFabric[]=[];
+const EMPTY_DRAFTS:MistState['drafts']=[];
+const EMPTY_FABRIC_FORM:FabricFormState={name:'',request:'',ownerId:'',ownerName:'',due:'',answer:'',note:'',fileIds:[],candidates:[],chosen:'',cancelReason:''};
+const fabricFormSnapshot=(form:FabricFormState)=>JSON.stringify({
+  name:form.name,
+  request:form.request,
+  ownerId:form.ownerId,
+  due:form.due,
+  answer:form.answer,
+  note:form.note,
+  fileIds:form.fileIds,
+  candidates:form.candidates.map(c=>({
+    supplierId:c.supplierId||'',
+    article:c.article||'',
+    productId:c.productId||'',
+    price:c.price||'',
+    currency:c.currency||'',
+    moq:c.moq||'',
+    leadDays:c.leadDays||'',
+    note:c.note||'',
+  })),
+  chosen:form.chosen,
+  cancelReason:form.cancelReason,
+});
+
 function DevListTabPage({tab}:{tab:DevelopmentListTab}){
+  const locale=useInterfaceLanguage();
+  const englishReady=isEnglishCatalogueLoaded();
   const {go,route}=useNav();const {state,loading,error,run,uploadFile,downloadFile,pending,recover,saving,workspace}=useMistWorkspace();const toast=useToast();const session = useOptionalMistSession();const canWrite=!!session?.hasPermission('products:write');const members=workspaceMembers(workspace,state,session?.user);
   const [q,setQ]=React.useState(''),[stage,setStage]=React.useState<StageFilter>(-1),[owner,setOwner]=React.useState('all'),[customer,setCustomer]=React.useState(route.customerId||'all'),[initiator,setInitiator]=React.useState('all'),[category,setCategory]=React.useState('all'),[mode,setMode]=React.useState<'list'|'board'>('list'),[selected,setSelected]=React.useState<string|null>(null),[page,setPage]=React.useState(1),[busy,setBusy]=React.useState(false),[failure,setFailure]=React.useState('');
   const domain=tab==='sourcing'?null:tab,tabConfig=DEVELOPMENT_LIST_TABS.find(item=>item.value===tab)!;
-  const [fabricOpen,setFabricOpen]=React.useState(false),[fabricId,setFabricId]=React.useState<string|null>(null),[fabricForm,setFabricForm]=React.useState({name:'',request:'',ownerId:'',ownerName:'',due:'',answer:'',note:'',fileIds:[] as string[],candidates:[] as FabricCandidateDraft[],chosen:'',cancelReason:''});
+  const [fabricOpen,setFabricOpen]=React.useState(false),[fabricId,setFabricId]=React.useState<string|null>(null),[fabricForm,setFabricForm]=React.useState<FabricFormState>(EMPTY_FABRIC_FORM),[fabricInitialSnapshot,setFabricInitialSnapshot]=React.useState<string|null>(null);
   const live=React.useRef(true),busyRef=React.useRef(false);React.useEffect(()=>{live.current=true;return()=>{live.current=false;};},[]);
-  const devs=state?.devs||[],fabrics=state?.fabrics||[],drafts=state?.drafts||[];
-  const tabCounts=developmentTabCounts(devs,drafts,fabrics);
-  const domainDevs=devs.filter(dev=>developmentDomain(dev.values)===domain),domainDrafts=drafts.filter(draft=>developmentDomain(draft.values)===domain);
-  const categories=[...new Set([...domainDevs.map(dev=>dev.values.category),...domainDrafts.map(draft=>draft.values.category)].filter(Boolean))];
+  const devs=state?.devs??EMPTY_DEVS,fabrics=state?.fabrics??EMPTY_FABRICS,drafts=state?.drafts??EMPTY_DRAFTS;
+  const tabCounts=React.useMemo(()=>developmentTabCounts(devs,drafts,fabrics),[devs,devs.length,drafts,drafts.length,fabrics,fabrics.length]);
+  const {fileById,imageFileByDevId}=React.useMemo(()=>{
+    const files=new Map<string,MistFile>();
+    for(const f of state?.files??[])if(!files.has(f.id))files.set(f.id,f);
+    const versionById=new Map<string,MistState['versions'][number]>();
+    for(const v of state?.versions??[])if(!versionById.has(v.id))versionById.set(v.id,v);
+    const firstImage=(ids?:string[])=>{
+      if(!ids?.length)return undefined;
+      for(const id of ids){const f=files.get(id);if(f?.mimeType?.startsWith('image/'))return f;}
+      return undefined;
+    };
+    const byDev=new Map<string,MistFile|undefined>();
+    for(const dev of devs){
+      const version=dev.currentVersionId?versionById.get(dev.currentVersionId):undefined;
+      byDev.set(dev.id,firstImage(version?.fileIds)||firstImage(dev.fileIds));
+    }
+    return{fileById:files,imageFileByDevId:byDev};
+  },[devs,devs.length,state?.versions,state?.versions?.length,state?.files,state?.files?.length]);
+  const {domainDevs,domainDrafts,categories}=React.useMemo(()=>{
+    const dDevs=domain?devs.filter(dev=>developmentDomain(dev.values)===domain):EMPTY_DEVS;
+    const dDrafts=domain?drafts.filter(draft=>developmentDomain(draft.values)===domain):EMPTY_DRAFTS;
+    const cats=[...new Set([...dDevs.map(dev=>dev.values.category),...dDrafts.map(draft=>draft.values.category)].filter(Boolean))];
+    return{domainDevs:dDevs,domainDrafts:dDrafts,categories:cats};
+  },[devs,devs.length,drafts,drafts.length,domain]);
   const needle=q.trim().toLowerCase(),drafting=stage==='draft';
   // 同一套筛选口径：阶段计数、草稿计数与列表都基于同一组负责人 / 客户 / 发起方 / 品类 / 搜索条件。
-  const scoped=domainDevs.filter(dev=>(owner==='all'||dev.ownerId===owner)&&(customer==='all'||dev.customer===customer)&&(initiator==='all'||developmentInitiator(dev.values)===initiator)&&(category==='all'||dev.values.category===category)&&(!needle||`${dev.name}${dev.code}${dev.style}`.toLowerCase().includes(needle)));
-  const filtered=scoped.filter(dev=>typeof stage!=='number'||stage<0||dev.stage===stage);
-  const draftRows=domainDrafts.filter(draft=>(customer==='all'||draft.values.customer===customer)&&(initiator==='all'||developmentInitiator(draft.values)===initiator)&&(category==='all'||draft.values.category===category)&&(!needle||`${draft.values.name}${draft.values.style}${draft.values.customer}`.toLowerCase().includes(needle)));
-  const fabricRows=fabrics.filter(fabric=>(owner==='all'||fabric.ownerId===owner)&&(!needle||`${fabric.name}${fabric.code}${fabric.request}${fabric.answer}`.toLowerCase().includes(needle)));
+  const scoped=React.useMemo(
+    ()=>domainDevs.filter(dev=>(owner==='all'||dev.ownerId===owner)&&(customer==='all'||dev.customer===customer)&&(initiator==='all'||developmentInitiator(dev.values)===initiator)&&(category==='all'||dev.values.category===category)&&(!needle||`${dev.name}${dev.code}${dev.style}`.toLowerCase().includes(needle))),
+    [domainDevs,owner,customer,initiator,category,needle],
+  );
+  const stageCounts=React.useMemo(()=>{
+    const counts=STAGES.map(()=>0);
+    for(const dev of scoped)if(dev.stage>=0&&dev.stage<counts.length)counts[dev.stage]++;
+    return counts;
+  },[scoped]);
+  const filtered=React.useMemo(
+    ()=>scoped.filter(dev=>typeof stage!=='number'||stage<0||dev.stage===stage),
+    [scoped,stage],
+  );
+  const filteredByStage=React.useMemo(()=>{
+    const buckets:MistDev[][]=STAGES.map(()=>[]);
+    for(const dev of filtered)if(dev.stage>=0&&dev.stage<buckets.length)buckets[dev.stage].push(dev);
+    return buckets;
+  },[filtered]);
+  const draftRows=React.useMemo(
+    ()=>domainDrafts.filter(draft=>(customer==='all'||draft.values.customer===customer)&&(initiator==='all'||developmentInitiator(draft.values)===initiator)&&(category==='all'||draft.values.category===category)&&(!needle||`${draft.values.name}${draft.values.style}${draft.values.customer}`.toLowerCase().includes(needle))),
+    [domainDrafts,customer,initiator,category,needle],
+  );
+  const fabricRows=React.useMemo(
+    ()=>fabrics.filter(fabric=>(owner==='all'||fabric.ownerId===owner)&&(!needle||`${fabric.name}${fabric.code}${fabric.request}${fabric.answer}`.toLowerCase().includes(needle))),
+    [fabrics,fabrics.length,owner,needle],
+  );
   const pages=Math.max(1,Math.ceil(filtered.length/10)),currentPage=Math.min(page,pages),rows=filtered.slice((currentPage-1)*10,currentPage*10),sel=rows.find(dev=>dev.id===selected)||rows[0];
   React.useEffect(()=>setPage(1),[q,stage,owner,customer,initiator,category]);
   const switchTab=(next:DevelopmentListTab)=>{if(next===tab)return;const target=developmentListTarget(next);go(target.view,target.id,target.target);};
@@ -82,48 +154,58 @@ function DevListTabPage({tab}:{tab:DevelopmentListTab}){
   const chooseStage=(value:StageFilter)=>{setStage(value);setSelected(null);if(value==='draft'){setOwner('all');setMode('list');}};
   const clearFilters=()=>{setStage(-1);setQ('');setOwner('all');setCustomer('all');setInitiator('all');setCategory('all');};
   const clearDraftFilters=()=>{setQ('');setOwner('all');setCustomer('all');setInitiator('all');setCategory('all');};
-  const mediaFile=developmentImageFile(state,sel),image=useWorkspaceImage(mediaFile,'cutout-display'),picture=image.src,pictureError=image.failed;
+  const mediaFile=sel?imageFileByDevId.get(sel.id):undefined,image=useWorkspaceImage(mediaFile,'cutout-display'),picture=image.src,pictureError=image.failed;
   const open=(dev:MistDev)=>go('development/detail',dev.id,{versionId:dev.currentVersionId||undefined});
   // ≤1180px 不显示预览栏：点按一行直接打开开发案（触屏没有双击）。
   const compact=useCompactLayout();
-  const owners=[...new Map((tab==='sourcing'?fabrics:domainDevs).filter(item=>item.ownerId).map(item=>[item.ownerId,item.owner] as const)).entries()];
+  const {owners,ownerNameCounts}=React.useMemo(()=>{
+    const map=new Map<string,string>();
+    for(const item of (tab==='sourcing'?fabrics:domainDevs))if(item.ownerId)map.set(item.ownerId,item.owner);
+    const list=[...map.entries()];
+    const nameCounts=new Map<string,number>();
+    for(const [,name] of list)nameCounts.set(name,(nameCounts.get(name)||0)+1);
+    return{owners:list,ownerNameCounts:nameCounts};
+  },[tab,fabrics,domainDevs]);
+  const selectedFabric=fabrics.find(fabric=>fabric.id===fabricId);
+  const sourcingEnded=!!(selectedFabric?.confirmed||selectedFabric?.cancelled);
+  const sourcingEditable=canWrite&&!sourcingEnded;
+  const fabricDirty=Boolean(fabricOpen&&sourcingEditable&&fabricInitialSnapshot!==null&&fabricFormSnapshot(fabricForm)!==fabricInitialSnapshot);
+  const fabricUnsaved=useUnsavedGuard({dirty:fabricDirty});
+  const sourcingCreate=tab==='sourcing'&&route.id===SOURCING_CREATE_ID,sourcingOpened=React.useRef(false);
+  /** 从「新建面料寻样」进入时，关闭表单回到寻样列表，避免刷新后重复打开。 */
+  const closeFabricImmediate=()=>{setFabricOpen(false);setFabricInitialSnapshot(null);if(sourcingCreate){const target=developmentListTarget('sourcing');go(target.view,target.id,target.target);}};
+  const requestCloseFabric=()=>{if(!busy)fabricUnsaved.guard(closeFabricImmediate);};
   const move=async(id:string,column:string)=>{if(!canWrite||busyRef.current)return;busyRef.current=true;setBusy(true);setFailure('');try{await run({type:'development.move',payload:{devId:id,stage:Number(column)}});if(live.current)toast(`已更新开发阶段：${STAGES[Number(column)]}`);}catch(cause){if(live.current)setFailure(cause instanceof Error?cause.message:'阶段未变更');}finally{busyRef.current=false;if(live.current)setBusy(false);}};
-  const showFabric=(fabric?:MistFabric)=>{if(!fabric&&!canWrite)return;setFabricId(fabric?.id||null);setFabricForm({name:fabric?.name||'',request:fabric?.request||'',ownerId:fabric?.ownerId||defaultMemberId(members,session?.user?.id),ownerName:fabric?.owner||'',due:fabric?.due||'',answer:fabric?.answer||'',note:'',fileIds:fabric?.fileIds||[],candidates:(fabric?.candidates||[]).map(({id:_id,supplier:_s,...c})=>c),chosen:fabric?.chosenCandidateId||fabric?.candidates?.[0]?.id||'',cancelReason:''});setFailure('');setFabricOpen(true);};
-  const saveFabric=async(action:'create'|'answer'|'approve'|'return'|'update'|'cancel')=>{if(!canWrite||busyRef.current)return;busyRef.current=true;setBusy(true);setFailure('');try{
+  const showFabric=(fabric?:MistFabric)=>{if(!fabric&&!canWrite)return;const nextForm:FabricFormState={name:fabric?.name||'',request:fabric?.request||'',ownerId:fabric?.ownerId||defaultMemberId(members,session?.user?.id),ownerName:fabric?.owner||'',due:fabric?.due||'',answer:fabric?.answer||'',note:'',fileIds:fabric?.fileIds||[],candidates:(fabric?.candidates||[]).map(({id:_id,supplier:_s,...c})=>c),chosen:fabric?.chosenCandidateId||fabric?.candidates?.[0]?.id||'',cancelReason:''};setFabricId(fabric?.id||null);setFabricForm(nextForm);setFabricInitialSnapshot(fabricFormSnapshot(nextForm));fabricUnsaved.restore();setFailure('');setFabricOpen(true);};
+  const saveFabric=async(action:'create'|'answer'|'approve'|'return'|'update'|'cancel')=>{if(!canWrite||busyRef.current)return;busyRef.current=true;setBusy(true);setFailure('');const wasDirty=fabricDirty;fabricUnsaved.release();try{
     if(action==='create')await run({type:'fabric.create',payload:{name:fabricForm.name,request:fabricForm.request,ownerId:fabricForm.ownerId,due:fabricForm.due}});
     else if(action==='answer'&&fabricId)await run({type:'fabric.answer',payload:{id:fabricId,answer:fabricForm.answer,fileIds:fabricForm.fileIds,candidates:fabricForm.candidates.filter(c=>c.supplierId&&c.article.trim())}});
     else if(action==='update'&&fabricId)await run({type:'fabric.update',payload:{id:fabricId,name:fabricForm.name,request:fabricForm.request,ownerId:fabricForm.ownerId,due:fabricForm.due}});
     else if(action==='cancel'&&fabricId)await run({type:'fabric.cancel',payload:{id:fabricId,reason:fabricForm.cancelReason}});
     else if(fabricId)await run({type:'fabric.confirm',payload:{id:fabricId,approved:action==='approve',note:fabricForm.note,...(action==='approve'&&fabricForm.chosen?{candidateId:fabricForm.chosen}:{})}});
-    if(live.current){closeFabric();toast(action==='create'?'寻样任务已创建':action==='answer'?'寻样答复已保存':action==='approve'?'寻样结果已确认':action==='update'?'寻样需求已修改':action==='cancel'?'寻样已取消':'已提交补充要求');}
-  }catch(cause){if(live.current)setFailure(cause instanceof Error?cause.message:'寻样操作失败');}finally{busyRef.current=false;if(live.current)setBusy(false);}};
-  const sourcingCreate=tab==='sourcing'&&route.id===SOURCING_CREATE_ID,sourcingOpened=React.useRef(false);
+    if(live.current){closeFabricImmediate();if(!wasDirty)fabricUnsaved.restore();toast(action==='create'?'寻样任务已创建':action==='answer'?'寻样答复已保存':action==='approve'?'寻样结果已确认':action==='update'?'寻样需求已修改':action==='cancel'?'寻样已取消':'已提交补充要求');}
+  }catch(cause){fabricUnsaved.restore();if(live.current)setFailure(cause instanceof Error?cause.message:'寻样操作失败');}finally{busyRef.current=false;if(live.current)setBusy(false);}};
   React.useEffect(()=>{if(canWrite&&sourcingCreate&&state&&!sourcingOpened.current){sourcingOpened.current=true;showFabric();}},[sourcingCreate,state,canWrite]);
-  /** 从「新建面料寻样」进入时，关闭表单回到寻样列表，避免刷新后重复打开。 */
-  const closeFabric=()=>{setFabricOpen(false);if(sourcingCreate){const target=developmentListTarget('sourcing');go(target.view,target.id,target.target);}};
-  const selectedFabric=fabrics.find(fabric=>fabric.id===fabricId);
-  const sourcingEnded=!!(selectedFabric?.confirmed||selectedFabric?.cancelled);
-  const sourcingEditable=canWrite&&!sourcingEnded;
   const uploadAnswer=async(files:File[])=>{if(busyRef.current)return;busyRef.current=true;setBusy(true);setFailure('');try{for(const file of files){const saved=await uploadFile(file);if(live.current)setFabricForm(form=>({...form,fileIds:[...new Set([...form.fileIds,saved.id])]}));}}catch(cause){if(live.current)setFailure(cause instanceof Error?cause.message:'上传失败');}finally{busyRef.current=false;if(live.current)setBusy(false);}};
-  const recoverWrite=async()=>{if(!pending||busyRef.current)return;const original=pending;busyRef.current=true;setBusy(true);try{const receipt=await recover();if(!receipt||!live.current)return;if(original.kind==='upload'){const id=receipt.result.fileId||receipt.result.id;if(id)setFabricForm(form=>({...form,fileIds:[...new Set([...form.fileIds,id])]}));}else closeFabric();setFailure('');toast('原操作结果已核对');}catch(cause){if(live.current)setFailure(String(cause));}finally{busyRef.current=false;if(live.current)setBusy(false);}};
+  const recoverWrite=async()=>{if(!pending||busyRef.current)return;const original=pending;busyRef.current=true;setBusy(true);try{const receipt=await recover();if(!receipt||!live.current)return;if(original.kind==='upload'){const id=receipt.result.fileId||receipt.result.id;if(id)setFabricForm(form=>({...form,fileIds:[...new Set([...form.fileIds,id])]}));}else{const wasDirty=fabricDirty;fabricUnsaved.release();closeFabricImmediate();if(!wasDirty)fabricUnsaved.restore();}setFailure('');toast('原操作结果已核对');}catch(cause){if(live.current)setFailure(String(cause));}finally{busyRef.current=false;if(live.current)setBusy(false);}};
   const recovery=pending?<Button loading={busy||saving} onClick={()=>void recoverWrite()}>{uiText("核对原操作结果")}</Button>:null;
-  const columns:Column<MistDev>[]=[
-    {key:'obj',header:'开发对象',width:'minmax(200px,2.2fr)',render:dev=><ObjectCell thumb={<DevelopmentThumb state={state} dev={dev}/>} name={dev.name} meta={<><Mono>{dev.style}</Mono> · {dev.code} · {developmentInitiatorLabel(dev.values)}</>} />,sortValue:dev=>dev.name},
+  const columns:Column<MistDev>[]=React.useMemo(()=>[
+    {key:'obj',header:'开发对象',width:'minmax(200px,2.2fr)',render:dev=><ObjectCell thumb={<DevelopmentThumb file={imageFileByDevId.get(dev.id)} dev={dev}/>} name={dev.name} meta={<><Mono>{dev.style}</Mono> · {dev.code} · {developmentInitiatorLabel(dev.values)}</>} />,sortValue:dev=>dev.name},
     {key:'owner',header:'负责人',width:'44px',hideOnMobile:true,render:dev=><Avatar name={dev.owner} identityKey={dev.ownerId} size="sm" />},
     {key:'stage',header:'阶段',width:'112px',hideOnMobile:true,render:dev=><><StageProgress total={5} current={dev.stage} label={uiText(STAGES[dev.stage])} /><span className="mist-cell-sub" style={{marginTop:7}}>{STAGES[dev.stage]} · {dev.ver}</span></>,sortValue:dev=>dev.stage},
     {key:'due',header:'目标日期',width:'76px',hideOnMobile:true,render:dev=>{const done=dev.stage>=STAGES.length-1;return <div className={!done&&late(dev.due)?'mist-cell-late':undefined}><b className="mist-cell-strong">{shortDate(dev.due)}</b>{!done&&<span className="mist-cell-sub">{developmentDueText(dev.due)}</span>}</div>;},sortValue:dev=>dev.due},
     {key:'state',header:'当前状态',width:'118px',render:dev=><Pill tone={dev.tone}>{dev.state}</Pill>},
     {key:'go',header:'',width:'16px',hideOnMobile:true,render:()=> <span className="mist-go"><Icon icon={ChevronRight} size="sm" /></span>},
-  ];
+  ],[imageFileByDevId,locale,englishReady]);
   return <MistPage width={mode==='board'?'wide':undefined}>
     <PageHeader eyebrow={uiText("订单履约 · 开发")} title={uiText("开发与寻样")} actions={canWrite?<Button variant="primary" icon={Plus} disabled={!state||loading} onClick={create}>{tabConfig.create}</Button>:undefined} />
     <Tabs value={tab} onChange={value=>{if(value==='garment'||value==='fabric')rememberPreferredDomain(value,{userId:session?.user?.id,workspaceId:workspace?.id});switchTab(value);}} options={DEVELOPMENT_LIST_TABS.map(item=>({value:item.value,label:item.label,count:state?tabCounts[item.value]:undefined}))} />
     {(failure||error)&&<FailureNotice title={"操作未完成"} detail={failure||error} />}
     {pending&&!saving&&<div className="mist-section"><Banner tone="warn" title={uiText("原操作结果尚待核对")} actions={recovery}>{uiText("已保留原请求，请先核对后再继续操作。")}</Banner></div>}
-    {state&&domain&&mode!=='board'&&<Pipeline<StageFilter> value={stage} onChange={chooseStage} items={[{value:-1,label:'全部',count:scoped.length,color:'var(--mist-ink-2)'},...STAGES.map((label,index)=>({value:index,label,count:scoped.filter(dev=>dev.stage===index).length,color:STAGE_COLORS[index]})),{value:'draft',label:'草稿',count:draftRows.length,color:'var(--mist-ink-3)'}]} />}
+    {state&&domain&&mode!=='board'&&<Pipeline<StageFilter> value={stage} onChange={chooseStage} items={[{value:-1,label:'全部',count:scoped.length,color:'var(--mist-ink-2)'},...STAGES.map((label,index)=>({value:index,label,count:stageCounts[index],color:STAGE_COLORS[index]})),{value:'draft',label:'草稿',count:draftRows.length,color:'var(--mist-ink-3)'}]} />}
     <Toolbar right={domain&&!drafting?<Segmented ariaLabel={uiText("视图")} value={mode} onChange={value=>setMode(value as 'list'|'board')} options={[{value:'list',icon:List,ariaLabel:'列表视图'},{value:'board',icon:Columns3,ariaLabel:'看板视图'}]} />:undefined}>
       <SearchField value={q} onChange={setQ} placeholder={uiText(tab==='sourcing'?'面料需求、编号或答复':drafting?'草稿名称、客户款号或客户':'名称、客户款式或编号')} />
-      {!drafting&&<Dropdown label={uiText("负责人")} value={owner} onChange={setOwner} options={[{value:'all',label:'全部'},...owners.map(([id,name])=>({value:id,label:owners.filter(([,other])=>other===name).length>1?`${name} · ${id}`:name}))]} />}
+      {!drafting&&<Dropdown label={uiText("负责人")} value={owner} onChange={setOwner} options={[{value:'all',label:'全部'},...owners.map(([id,name])=>({value:id,label:(ownerNameCounts.get(name)||0)>1?`${name} · ${id}`:name}))]} />}
       {domain&&<Dropdown label={uiText("客户")} value={customer} onChange={setCustomer} options={[{value:'all',label:'全部客户'},...(state?.customers.map(item=>({value:item.name,label:item.name}))||[])]} />}
       {domain&&<Dropdown label={uiText("发起方")} value={initiator} onChange={setInitiator} options={[{value:'all',label:'全部'},{value:'customer',label:'客户要求'},{value:'internal',label:'内部需求'}]} />}
       {domain&&<Dropdown label={uiText(domain==='fabric'?'面料分类':'品类')} value={category} onChange={setCategory} options={[{value:'all',label:'全部'},...categories.map(name=>({value:name,label:name}))]} />}
@@ -133,7 +215,7 @@ function DevListTabPage({tab}:{tab:DevelopmentListTab}){
       {key:'o',header:'负责人',width:'60px',hideOnMobile:true,render:fabric=><Avatar name={fabric.owner} identityKey={fabric.ownerId} size="sm" />},
       {key:'d',header:'目标日期',width:'80px',hideOnMobile:true,render:fabric=><b className="mist-cell-strong">{shortDate(fabric.due)}</b>},
       {key:'s',header:'状态',width:'120px',render:fabric=><Pill tone={fabric.tone}>{fabric.state}</Pill>},
-    ]} empty={<EmptyState icon={SearchX} title={uiText(fabrics.length?'没有符合条件的寻样任务':'暂无面料寻样')} description={uiText(fabrics.length?'试试清除筛选或换个关键词':'在现有面料档案和供应商范围内发起寻样。')} action={fabrics.length?<TextLink onClick={clearFilters}>{uiText("清除筛选")}</TextLink>:undefined} />} footer={<span>{fabricRows.length}{uiText(" 个寻样任务 · ")}{state?.settings.workspaceName||''}</span>} /></Card>:mode==='board'?<Kanban columns={STAGES.map((label,index)=>({id:String(index),title:label,color:STAGE_COLORS[index],items:filtered.filter(dev=>dev.stage===index)}))} itemKey={dev=>dev.id} onMove={!canWrite||busy?undefined:(id,column)=>void move(id,column)} onOpen={open} renderCard={dev=><><div className="mist-row"><DevelopmentThumb state={state} dev={dev} size="sm"/><div style={{minWidth:0}}><b>{dev.name}</b><div className="mist-obj-meta"><Mono>{dev.code}</Mono></div></div></div><div className="mist-kb-card-foot"><Pill tone={dev.tone}>{dev.state}</Pill><span className="mist-spacer" /><Avatar name={dev.owner} identityKey={dev.ownerId} size="xs" />{shortDate(dev.due)}</div></>} />:<>
+    ]} empty={<EmptyState icon={SearchX} title={uiText(fabrics.length?'没有符合条件的寻样任务':'暂无面料寻样')} description={uiText(fabrics.length?'试试清除筛选或换个关键词':'在现有面料档案和供应商范围内发起寻样。')} action={fabrics.length?<TextLink onClick={clearFilters}>{uiText("清除筛选")}</TextLink>:undefined} />} footer={<span>{fabricRows.length}{uiText(" 个寻样任务 · ")}{state?.settings.workspaceName||''}</span>} /></Card>:mode==='board'?<Kanban columns={STAGES.map((label,index)=>({id:String(index),title:label,color:STAGE_COLORS[index],items:filteredByStage[index]}))} itemKey={dev=>dev.id} onMove={!canWrite||busy?undefined:(id,column)=>void move(id,column)} onOpen={open} renderCard={dev=><><div className="mist-row"><DevelopmentThumb file={imageFileByDevId.get(dev.id)} dev={dev} size="sm"/><div style={{minWidth:0}}><b>{dev.name}</b><div className="mist-obj-meta"><Mono>{dev.code}</Mono></div></div></div><div className="mist-kb-card-foot"><Pill tone={dev.tone}>{dev.state}</Pill><span className="mist-spacer" /><Avatar name={dev.owner} identityKey={dev.ownerId} size="xs" />{shortDate(dev.due)}</div></>} />:<>
       {drafting?<Card><DataTable ariaLabel={uiText(tabConfig.label+'草稿')} loading={loading} rows={draftRows} rowKey={draft=>draft.id} onRowClick={draft=>go('development/new',draft.id,{section:developmentDomain(draft.values)})} columns={[
         {key:'name',header:'开发草稿',width:'minmax(200px,2fr)',render:draft=><ObjectCell thumb={<Thumb icon={Layers} />} name={draft.values.name||'未命名草稿'} meta={draft.values.style||(domain==='fabric'?'面料开发草稿':'待补客户款号')} />},
         {key:'customer',header:'客户',render:draft=>draft.values.customer||'待选择'},
@@ -144,7 +226,7 @@ function DevListTabPage({tab}:{tab:DevelopmentListTab}){
       </div>
       </>}
     </>}
-    <Dialog open={fabricOpen} onClose={()=>{if(!busy)closeFabric();}} title={uiText(fabricId?'面料寻样详情':'新建面料寻样')} description={uiText(selectedFabric?.code)} footer={<>{recovery}<Button variant="quiet" disabled={busy} onClick={closeFabric}>{uiText("关闭")}</Button>{canWrite&&(fabricId?<>{!sourcingEnded&&<><Button variant="quiet" disabled={busy||!fabricForm.cancelReason.trim()} onClick={()=>void saveFabric('cancel')}>{uiText("取消寻样")}</Button><Button variant="quiet" disabled={busy} onClick={()=>void saveFabric('update')}>{uiText("保存需求修改")}</Button><Button variant="quiet" loading={busy} disabled={!fabricForm.answer.trim()&&!fabricForm.candidates.some(c=>c.supplierId&&c.article.trim())} onClick={()=>void saveFabric('answer')}>{uiText("保存寻样答复")}</Button><Button variant="quiet" disabled={busy||!fabricForm.note.trim()} onClick={()=>void saveFabric('return')}>{uiText("补充要求")}</Button><Button variant="primary" loading={busy} disabled={!selectedFabric?.answer&&!selectedFabric?.candidates?.length} onClick={()=>void saveFabric('approve')}>{uiText("确认结果")}</Button></>}</>:<Button variant="primary" loading={busy} disabled={!fabricForm.name.trim()||!fabricForm.request.trim()||!fabricForm.ownerId} onClick={()=>void saveFabric('create')}>{uiText("创建寻样任务")}</Button>)}</>}>
+    <Dialog open={fabricOpen} onClose={requestCloseFabric} title={uiText(fabricId?'面料寻样详情':'新建面料寻样')} description={uiText(selectedFabric?.code)} footer={<>{recovery}<Button variant="quiet" disabled={busy} onClick={requestCloseFabric}>{uiText("关闭")}</Button>{canWrite&&(fabricId?<>{!sourcingEnded&&<><Button variant="quiet" disabled={busy||!fabricForm.cancelReason.trim()} onClick={()=>void saveFabric('cancel')}>{uiText("取消寻样")}</Button><Button variant="quiet" disabled={busy} onClick={()=>void saveFabric('update')}>{uiText("保存需求修改")}</Button><Button variant="quiet" loading={busy} disabled={!fabricForm.answer.trim()&&!fabricForm.candidates.some(c=>c.supplierId&&c.article.trim())} onClick={()=>void saveFabric('answer')}>{uiText("保存寻样答复")}</Button><Button variant="quiet" disabled={busy||!fabricForm.note.trim()} onClick={()=>void saveFabric('return')}>{uiText("补充要求")}</Button><Button variant="primary" loading={busy} disabled={!selectedFabric?.answer&&!selectedFabric?.candidates?.length} onClick={()=>void saveFabric('approve')}>{uiText("确认结果")}</Button></>}</>:<Button variant="primary" loading={busy} disabled={!fabricForm.name.trim()||!fabricForm.request.trim()||!fabricForm.ownerId} onClick={()=>void saveFabric('create')}>{uiText("创建寻样任务")}</Button>)}</>}>
       {failure&&<Banner tone="bad" title={uiText("寻样操作未完成")}>{failure}</Banner>}
       <FormGrid>
         <Field label={uiText("面料需求")} required><TextInput readOnly={!sourcingEditable} value={fabricForm.name} onChange={event=>setFabricForm(form=>({...form,name:event.target.value}))} /></Field>
@@ -158,7 +240,8 @@ function DevListTabPage({tab}:{tab:DevelopmentListTab}){
       {fabricId&&sourcingEditable&&<Field label={uiText("取消原因")}><TextInput aria-label={uiText("取消原因")} value={fabricForm.cancelReason} onChange={event=>setFabricForm(form=>({...form,cancelReason:event.target.value}))} /></Field>}
       {selectedFabric?.cancelled&&<Banner tone="neutral" title={uiText("已取消")}>{selectedFabric.cancelled.reason}</Banner>}
       {fabricId&&sourcingEditable&&<UploadZone hint={uiText("上传候选面料资料")} onFiles={files=>void uploadAnswer(files)} />}
-      {fabricForm.fileIds.map(id=>{const file=state?.files.find(item=>item.id===id);return file?<div className="mist-row mist-section" key={id}><FileName file={file} files={fabricForm.fileIds.map(x=>state?.files.find(item=>item.id===x))}/><TextLink onClick={()=>void downloadFile(file).catch(cause=>setFailure(String(cause)))}>{uiText("下载")}</TextLink>{sourcingEditable&&<TextLink onClick={()=>setFabricForm(form=>({...form,fileIds:form.fileIds.filter(item=>item!==id)}))}>{uiText("移除")}</TextLink>}</div>:null;})}
+      {fabricForm.fileIds.map(id=>{const file=fileById.get(id);return file?<div className="mist-row mist-section" key={id}><FileName file={file} files={fabricForm.fileIds.map(x=>fileById.get(x))}/><TextLink onClick={()=>void downloadFile(file).catch(cause=>setFailure(String(cause)))}>{uiText("下载")}</TextLink>{sourcingEditable&&<TextLink onClick={()=>setFabricForm(form=>({...form,fileIds:form.fileIds.filter(item=>item!==id)}))}>{uiText("移除")}</TextLink>}</div>:null;})}
     </Dialog>
+    {fabricUnsaved.dialog}
   </MistPage>;
 }

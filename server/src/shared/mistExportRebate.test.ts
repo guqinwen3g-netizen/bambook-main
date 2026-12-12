@@ -465,3 +465,36 @@ it('拒绝使用已关联信用证承付的银行流水勾稽出口退税到账'
   expect(() => f.run({ type: 'rebate.claim.receive', payload: { id: claimId, receiptId: 'r-tax', amount: 6500 } })).toThrow(/已关联信用证 LCCNY001/);
   expect(f.state).toEqual(before);
 });
+
+it('暂挂未入账专票（billHeld）被退税候选排除，强行申报抛 PRECONDITION，关联已确认结算入账后恢复可报', () => {
+  const f = setup();
+  f.run({ type: 'rebate.rate.save', payload: { hsCode: '6203.31', rate: '13', effectiveFrom: '2020-03-20', basis: '公告' } });
+  const heldBill = f.state.payables!.bills.find(b => b.id === 'b1')!;
+  heldBill.lines[0].awaitingSettlement = true;
+  delete heldBill.lines[0].settlementId;
+
+  // 1) 候选专票列表必须排除暂挂票 b1，只保留已入账专票 b2
+  expect(rebateCandidateBills(f.state, f.customs).map(b => b.id)).toEqual(['b2']);
+
+  // 2) 强行使用暂挂专票申报退税：抛出 PRECONDITION 且文案精准提示关联入账前不能申报，状态无污染
+  const before = structuredClone(f.state);
+  let thrown: unknown;
+  try {
+    f.run({ type: 'rebate.claim.file', payload: { customsId: f.customs.id, billIds: ['b1'], filedAt: '2026-10-16', batchRef: 'SB-HELD-BLOCK' } });
+  } catch (e) {
+    thrown = e;
+  }
+  expect(thrown).toMatchObject({
+    code: 'PRECONDITION',
+    message: expect.stringContaining('还在等待关联已确认结算，关联入账前不能申报出口退税'),
+  });
+  expect(f.state).toEqual(before);
+
+  // 3) 完成结算关联解除暂挂后，b1 回归候选并可正常申报出口退税
+  heldBill.lines[0].settlementId = 'st-confirmed-1';
+  heldBill.lines[0].settlementCode = 'ST-2610-001';
+  heldBill.lines[0].linkedAt = '2026-10-15T02:00:00Z';
+  expect(rebateCandidateBills(f.state, f.customs).map(b => b.id)).toEqual(['b1', 'b2']);
+  const claimId = f.run({ type: 'rebate.claim.file', payload: { customsId: f.customs.id, billIds: ['b1'], filedAt: '2026-10-16', batchRef: 'SB-HELD-OK' } }).id;
+  expect(readRebate(f.state).claims.find(c => c.id === claimId)).toMatchObject({ taxable: 100000, expected: 13000 });
+});

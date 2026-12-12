@@ -60,7 +60,7 @@ function datedFacts(root: Root): Dated[] {
   }
   for (const p of pay?.payments || []) put('supplierPayment:' + p.id, month(p.date), p);
   const supplierPaymentDate = new Map((pay?.payments || []).map(p => [p.id, p.date]));
-  const supplierAllocationDate = new Map((pay?.allocations || []).map(a => [a.id, supplierPaymentDate.get(a.supplierPaymentId)]));
+  const supplierAllocationDate = new Map((pay?.allocations || []).map(a => [a.id, a.at ? mistBusinessDate(a.at) : supplierPaymentDate.get(a.supplierPaymentId)]));
   for (const a of pay?.allocations || []) put('supplierAllocation:' + a.id, month(supplierAllocationDate.get(a.id)), a);
   // Reversals are separate records, not mutations of the original payment/allocation.
   // Their effect belongs to the original month even when registered after its close.

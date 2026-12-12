@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
+import { createConnection } from 'node:net';
 import { once } from 'node:events';
 import WebSocket, { WebSocketServer } from 'ws';
 import { MistVoiceService, type VoiceBinding } from './service';
@@ -294,4 +295,190 @@ it('summarizes long public results without cutting identifiers, money or unfinis
   expect(spoken).toContain('完整内容已保存在原事项');
   expect(voiceConclusion('x'.repeat(2000), '请查看原件')).toBe('请查看原件');
   expect(voiceConclusion('单据 FOB#123 金额 USD 23.50。')).toContain('FOB#123');
+});
+
+function rawUpgrade(pathAndQuery: string, headers: Record<string, string>): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const socket = createConnection({ host: '127.0.0.1', port }, () => {
+      const lines = [
+        `GET ${pathAndQuery} HTTP/1.1`,
+        `Host: 127.0.0.1:${port}`,
+        ...Object.entries(headers).map(([key, value]) => `${key}: ${value}`),
+        '',
+        '',
+      ];
+      socket.write(lines.join('\r\n'));
+    });
+    let response = '';
+    socket.on('data', chunk => { response += chunk.toString('utf8'); });
+    socket.on('end', () => resolve(response));
+    socket.on('close', () => resolve(response));
+    socket.on('error', reject);
+  });
+}
+
+it('releases ownership immediately when ws handleUpgrade aborts malformed handshakes and prevents 429 VOICE_BUSY DoS', async () => {
+  const origin = 'http://127.0.0.1';
+  const b = binding();
+
+  // 1) Missing Sec-WebSocket-Key aborts synchronously inside ws.handleUpgrade
+  const t1 = await service.issue(b, origin);
+  const resMissingKey = await rawUpgrade(`/api/mist/voice/stream?id=${t1.id}`, {
+    Upgrade: 'websocket',
+    Connection: 'Upgrade',
+    Origin: origin,
+    'Sec-WebSocket-Version': '13',
+    'Sec-WebSocket-Protocol': `bambook-voice-v1, bambook-ticket.${t1.ticket}`,
+  });
+  expect(resMissingKey).toMatch(/^HTTP\/1\.1 400 /);
+  await wait(() => (service as any).owners.size === 0);
+
+  // 2) Invalid Sec-WebSocket-Version aborts synchronously
+  const t2 = await service.issue(b, origin);
+  const resBadVer = await rawUpgrade(`/api/mist/voice/stream?id=${t2.id}`, {
+    Upgrade: 'websocket',
+    Connection: 'Upgrade',
+    Origin: origin,
+    'Sec-WebSocket-Key': Buffer.alloc(16, 7).toString('base64'),
+    'Sec-WebSocket-Version': '99',
+    'Sec-WebSocket-Protocol': `bambook-voice-v1, bambook-ticket.${t2.ticket}`,
+  });
+  expect(resBadVer).toMatch(/^HTTP\/1\.1 400 /);
+  await wait(() => (service as any).owners.size === 0);
+
+  // 3) Duplicate Sec-WebSocket-Protocol fails subprotocol.parse inside ws.handleUpgrade
+  const t3 = await service.issue(b, origin);
+  const resDupProto = await rawUpgrade(`/api/mist/voice/stream?id=${t3.id}`, {
+    Upgrade: 'websocket',
+    Connection: 'Upgrade',
+    Origin: origin,
+    'Sec-WebSocket-Key': Buffer.alloc(16, 8).toString('base64'),
+    'Sec-WebSocket-Version': '13',
+    'Sec-WebSocket-Protocol': `bambook-voice-v1, bambook-voice-v1, bambook-ticket.${t3.ticket}`,
+  });
+  expect(resDupProto).toMatch(/^HTTP\/1\.1 400 /);
+  await wait(() => (service as any).owners.size === 0);
+
+  // Same user can immediately re-issue and connect normally
+  const { socket } = await connect(await service.issue(b, origin));
+  socket.close();
+  await once(socket, 'close');
+  await wait(() => (service as any).owners.size === 0);
+
+  // 4) 120 consecutive malformed handshakes across distinct owners must never leak or trigger 429 VOICE_BUSY
+  for (let i = 0; i < 120; i++) {
+    const attacker = { ...binding(), owner: `company:attacker-${i}` };
+    const ticket = await service.issue(attacker, origin);
+    const res = await rawUpgrade(`/api/mist/voice/stream?id=${ticket.id}`, {
+      Upgrade: 'websocket',
+      Connection: 'Upgrade',
+      Origin: origin,
+      'Sec-WebSocket-Version': '13',
+      'Sec-WebSocket-Protocol': `bambook-voice-v1, bambook-ticket.${ticket.ticket}`,
+    });
+    expect(res).toMatch(/^HTTP\/1\.1 400 /);
+  }
+  await wait(() => (service as any).owners.size === 0);
+  await expect(service.issue({ ...binding(), owner: 'company:legit-user' }, origin)).resolves.toHaveProperty('ticket');
+});
+
+it('releases ownership if start throws synchronously during config lookup or provider setup', async () => {
+  let failConfig = false;
+  let brokenProvider = false;
+  const localService = new MistVoiceService({
+    config: () => {
+      if (failConfig) throw new Error('config-load-failed');
+      return config;
+    },
+    connect: () => {
+      if (brokenProvider) {
+        return {
+          readyState: WebSocket.OPEN,
+          on: () => { throw new Error('provider-on-failed'); },
+          close: vi.fn(),
+          terminate: vi.fn(),
+        } as unknown as WebSocket;
+      }
+      return new WebSocket(`ws://127.0.0.1:${(upstream.address() as any).port}`);
+    },
+    now: () => now,
+    pollMs: 20,
+  });
+  const localServer = createServer();
+  const localDetach = localService.attach(localServer);
+  localServer.listen(0, '127.0.0.1');
+  await once(localServer, 'listening');
+  const localPort = (localServer.address() as any).port;
+  try {
+    const origin = 'http://127.0.0.1';
+    const b = binding();
+
+    // Case A: config() throws synchronously inside start()
+    const t1 = await localService.issue(b, origin);
+    failConfig = true;
+    const ws1 = new WebSocket(`ws://127.0.0.1:${localPort}/api/mist/voice/stream?id=${t1.id}`, ['bambook-voice-v1', 'bambook-ticket.' + t1.ticket], { origin });
+    peers.push(ws1);
+    await once(ws1, 'close');
+    failConfig = false;
+    await wait(() => (localService as any).owners.size === 0);
+    expect((localService as any).calls.size).toBe(0);
+
+    // Case B: provider.on() throws synchronously inside start() after timers/calls registered
+    const t2 = await localService.issue(b, origin);
+    brokenProvider = true;
+    const ws2 = new WebSocket(`ws://127.0.0.1:${localPort}/api/mist/voice/stream?id=${t2.id}`, ['bambook-voice-v1', 'bambook-ticket.' + t2.ticket], { origin });
+    peers.push(ws2);
+    await once(ws2, 'close');
+    brokenProvider = false;
+    await wait(() => (localService as any).owners.size === 0);
+    expect((localService as any).calls.size).toBe(0);
+    await expect(localService.issue(b, origin)).resolves.toHaveProperty('ticket');
+  } finally {
+    localDetach();
+    await new Promise<void>(resolve => localServer.close(() => resolve()));
+  }
+});
+
+it.each(['resolve', 'reject'] as const)('stopCalls clears owners and stale in-flight handshake (%s) never releases a newer active call', async outcome => {
+  const origin = 'http://127.0.0.1';
+  const activeBinding = { ...binding(), owner: 'company:active-user' };
+  const unusedBinding = { ...binding(), owner: 'company:unused-user' };
+  const inflightBinding = { ...binding(), owner: 'company:inflight-user' };
+
+  await connect(await service.issue(activeBinding, origin));
+  await service.issue(unusedBinding, origin);
+  const staleTicket = await service.issue(inflightBinding, origin);
+
+  const staleAuth = Promise.withResolvers<void>();
+  vi.mocked(inflightBinding.authorize).mockImplementationOnce(() => staleAuth.promise);
+  const staleUpgrade = rawUpgrade(`/api/mist/voice/stream?id=${staleTicket.id}`, {
+    Upgrade: 'websocket',
+    Connection: 'Upgrade',
+    Origin: origin,
+    'Sec-WebSocket-Key': Buffer.alloc(16, 9).toString('base64'),
+    'Sec-WebSocket-Version': '13',
+    'Sec-WebSocket-Protocol': `bambook-voice-v1, bambook-ticket.${staleTicket.ticket}`,
+  });
+  await wait(() => vi.mocked(inflightBinding.authorize).mock.calls.length === 2);
+  expect((service as any).owners.size).toBe(3);
+
+  service.stopCalls();
+  expect((service as any).owners.size).toBe(0);
+  expect((service as any).tickets.size).toBe(0);
+  expect((service as any).calls.size).toBe(0);
+
+  // Immediately start a brand new active call for the same owner before stale authorize settles
+  const freshTicket = await service.issue(inflightBinding, origin);
+  const { socket: freshSocket } = await connect(freshTicket);
+  expect((service as any).owners.size).toBe(1);
+
+  if (outcome === 'resolve') staleAuth.resolve();
+  else staleAuth.reject(new Error('stale-auth-revoked'));
+  const staleResponse = await staleUpgrade;
+  expect(staleResponse).toMatch(/^HTTP\/1\.1 403 /);
+
+  // Newer call must remain active and still own the lock
+  expect(freshSocket.readyState).toBe(WebSocket.OPEN);
+  expect((service as any).owners.size).toBe(1);
+  await expect(service.issue(inflightBinding, origin)).rejects.toMatchObject({ code: 'VOICE_ALREADY_ACTIVE' });
 });

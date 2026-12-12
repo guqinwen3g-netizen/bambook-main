@@ -4,6 +4,7 @@ import {createRoot,type Root} from 'react-dom/client';
 import {beforeEach,afterEach,it,expect,vi} from 'vitest';
 import {getByRole,getAllByRole,getByLabelText} from '@testing-library/dom';
 import {MistRoot,ToastProvider} from '../../../../../components/mist';
+import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../../services/interfaceLanguage';
 import {createMistState,applyMistCommand} from '../../../../../server/src/shared/mistWorkspace';
 import {calculatePlatformPricing} from '../../../../../server/src/shared/mistPlatform';
 import {Nav} from '../../nav';
@@ -110,4 +111,49 @@ it('shows standard parameter and month-end FX quick-fill bar when pricing a quot
  expect(bar!.textContent).toContain('成衣标准参数 V1');
  await click(`填入 ${today().slice(0,7)} 月末汇率 7.1500`);
  expect((getByLabelText(host,/^汇率 CNY \/ USD/) as HTMLInputElement).value).toBe('7.1500');
+});
+it('defers pricingOrderEvidence calculation until the orders tab is active, avoiding O(O*(PO+PR)) on calculator keystrokes',async()=>{
+ const state=store.value.state;
+ const realPurchases=[{id:'po-lazy',orderId:'order',quantity:5,price:40,currency:'CNY',state:'approved'}];
+ let purchaseReads=0;
+ Object.defineProperty(state.fulfillment,'purchases',{
+  configurable:true,
+  get(){purchaseReads++;return realPurchases;},
+ });
+ render();
+ expect(purchaseReads).toBe(0);
+ field('采购成本 CNY','100');
+ field('退税率 %（0–16）','13');
+ field('汇率 CNY / USD','7.2');
+ field('成本加成率 %','20');
+ expect(purchaseReads).toBe(0);
+
+ await act(async()=>getByRole(host,'tab',{name:'订单成本来源',exact:true}).click());
+ expect(purchaseReads).toBeGreaterThan(0);
+ expect(getByRole(host,'table',{name:'订单成本来源'}).textContent).toContain('200.00 CNY');
+});
+it('refreshes memoized pricing columns and headers cleanly on zh-CN <-> en-US language switch',async()=>{
+ store.value.state.platform.pricing=[snapshot()];
+ route={view:'pricing',section:'snapshots'};
+ try{
+  setInterfaceLanguage('zh-CN');
+  render();
+  expect(host.textContent).toContain('定价与利润');
+  expect(host.textContent).toContain('建议单价');
+
+  await act(async()=>{
+   setInterfaceLanguage('en-US');
+   await ensureEnglishCatalogue();
+  });
+  expect(host.textContent).not.toContain('定价与利润');
+
+  await act(async()=>{
+   setInterfaceLanguage('zh-CN');
+  });
+  expect(host.textContent).toContain('定价与利润');
+  expect(host.textContent).toContain('建议单价');
+ }finally{
+  act(()=>{setInterfaceLanguage('zh-CN');});
+  localStorage.removeItem('bambook.device.locale');
+ }
 });

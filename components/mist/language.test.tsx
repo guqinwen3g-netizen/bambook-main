@@ -471,3 +471,168 @@ describe('Wave 24 full-site i18n zero-mix closure', () => {
     }
   });
 });
+
+describe('Wave 26 i18n zero-mix closure', () => {
+  it('ensures all Wave 26 additions have zero fullwidth punctuation, zero Chinese chars, and zero cross-file conflicts with en-US.json', () => {
+    const HAS_ZH = /[\u4e00-\u9fff]/;
+    const HAS_FULLWIDTH = /[\u3000-\u303f\uff00-\uffef“”‘’]/;
+    const file = path.resolve(process.cwd(), 'services/locales/en-US-reviewed.ts');
+    const source = fs.readFileSync(file, 'utf8');
+    const marker = '// Wave 26 i18n closure';
+    const markerIdx = source.indexOf(marker);
+    expect(markerIdx).toBeGreaterThan(-1);
+    const wave26Slice = source.slice(markerIdx);
+    const sf = ts.createSourceFile('wave26-slice.ts', `const x = {\n${wave26Slice}`, ts.ScriptTarget.Latest, true);
+    const wave26Keys: string[] = [];
+    const visit = (node: ts.Node) => {
+      if (ts.isPropertyAssignment(node) && ts.isStringLiteral(node.name) && ts.isStringLiteral(node.initializer)) {
+        wave26Keys.push(node.name.text);
+        expect(HAS_ZH.test(node.initializer.text), node.name.text).toBe(false);
+        expect(HAS_FULLWIDTH.test(node.initializer.text), `${node.name.text} => ${node.initializer.text}`).toBe(false);
+        expect(Object.prototype.hasOwnProperty.call(english, node.name.text), `conflict with en-US.json: ${node.name.text}`).toBe(false);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+    expect(wave26Keys.length).toBeGreaterThanOrEqual(28);
+  });
+
+  it('scans every static Chinese literal in components/mist/filePreview.tsx and verifies zero Chinese remnants in en-US', () => {
+    const HAS_ZH = /[\u4e00-\u9fff]/;
+    const file = path.resolve(process.cwd(), 'components/mist/filePreview.tsx');
+    const source = fs.readFileSync(file, 'utf8');
+    const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+    const staticLiterals: string[] = [];
+    const visit = (node: ts.Node) => {
+      if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+        if (HAS_ZH.test(node.text)) staticLiterals.push(node.text);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+    expect(staticLiterals.length).toBeGreaterThan(20);
+    try {
+      writeDevice('locale', 'en-US');
+      for (const lit of new Set(staticLiterals)) {
+        const translated = uiText(lit);
+        expect(HAS_ZH.test(translated), `filePreview.tsx untranslated literal: ${lit} -> ${translated}`).toBe(false);
+      }
+      for (const sub of [
+        '图片 · 1.2 MB',
+        'PDF · 1.2 MB · 共 5 页',
+        'PDF · 共 5 页',
+        'Word 文档 · 25 KB',
+        '表格 · 12 KB',
+        '文本 · 3 KB',
+        '视频 · 5.2 MB',
+        '音频 · 1.8 MB',
+        '文件 · 200 KB',
+      ]) {
+        const translated = uiText(sub);
+        expect(HAS_ZH.test(translated), `filePreview.tsx sub untranslated: ${sub} -> ${translated}`).toBe(false);
+      }
+    } finally {
+      writeDevice('locale', 'zh-CN');
+    }
+  });
+
+  it('translates all Wave 25 procurement amendment, completion/delete, held-bill, period-close, and SVG preview messages with zero Chinese remnants in en-US', () => {
+    const HAS_ZH = /[\u4e00-\u9fff]/;
+    try {
+      writeDevice('locale', 'en-US');
+      const staticSamples: Array<[string, string]> = [
+        // filePreview.tsx SVG security preview rejections & size limits
+        ['SVG 文件超过 2 MB，请下载原件查看', 'SVG file exceeds 2 MB. Download the original to view'],
+        ['SVG 文件无法解析，请下载原件查看', 'Failed to parse SVG file. Download the original to view'],
+        ['SVG 文件内容为空，请下载原件查看', 'SVG file is empty. Download the original to view'],
+        ['SVG 文件包含不受支持的 XML 声明，请下载原件查看', 'SVG file contains unsupported XML declarations. Download the original to view'],
+        ['SVG 文件无法解析，文件可能已损坏', 'Failed to parse SVG file; it may be corrupted'],
+        ['SVG 文件根节点无效，请下载原件查看', 'SVG file has an invalid root element. Download the original to view'],
+        ['SVG 文件结构过于复杂，请下载原件查看', 'SVG file structure is too complex. Download the original to view'],
+        ['SVG 文件无法安全渲染，请下载原件查看', 'SVG file cannot be safely rendered. Download the original to view'],
+        ['SVG 读取失败', 'Failed to read SVG file'],
+        // mistFulfillment.ts procurement amendment / completion reversal / purchase delete
+        ['仅已批准的合同可以变更', 'Only approved contracts can be amended'],
+        ['合同已完成最终结算，不能再变更；如需更正请先由财务冲回最终结算', 'Contract has a final settlement and cannot be amended; finance must reverse the final settlement first'],
+        ['已有结算或供应商票据，单价不能再变更；差价在结算中处理', 'Unit price cannot be changed after settlements or supplier bills exist; handle price differences in settlement'],
+        ['变更后合同金额低于已确认结算合计', 'Amended contract amount is below confirmed settlements total'],
+        ['变更后合同金额低于已确认及待复核结算合计', 'Amended contract amount is below confirmed and pending settlements total'],
+        ['变更后合同金额低于已登记的供应商票据', 'Amended contract amount is below registered supplier bills'],
+        ['变更后合同金额低于付款计划合计，请先调整付款计划', 'Amended contract amount is below payment plans total; adjust payment plans first'],
+        ['变更后合同金额低于该合同净持有预付款（含转入及审批中预付）', 'Amended contract amount is below net held prepayments (including transferred-in and pending prepayments)'],
+        ['来源采购单已有发往仓库记录，不能撤回最终完工', 'Source purchase order has warehouse transfer records; cannot reverse final completion'],
+        ['来源采购单已有待复核或已确认的最终结算，请先撤回或冲回结算', 'Source purchase order has a pending or confirmed final settlement; withdraw or reverse the settlement first'],
+        ['仅已取消的采购单可以删除', 'Only cancelled purchase orders can be deleted'],
+        ['该采购单存在收货历史记录，不能删除', 'Purchase order has receipt history and cannot be deleted'],
+        ['该采购单已关联库存批次，不能删除', 'Purchase order is linked to inventory batches and cannot be deleted'],
+        ['该采购单已关联供应商票据，不能删除', 'Purchase order is linked to supplier bills and cannot be deleted'],
+        ['该采购单已关联应付结算单，不能删除', 'Purchase order is linked to payable settlements and cannot be deleted'],
+        ['该采购单已关联付款计划，不能删除', 'Purchase order is linked to payment plans and cannot be deleted'],
+        ['该采购单已关联付款申请，不能删除', 'Purchase order is linked to payment requests and cannot be deleted'],
+        ['该采购单已关联预付退款或转抵记录，不能删除', 'Purchase order is linked to prepayment refund or transfer records and cannot be deleted'],
+        ['该采购单已转给其他供应商，需保留原单溯源', 'Purchase order was transferred to another supplier and must be kept for traceability'],
+        ['该采购单关联的生产分支已有出运记录，不能删除', 'Production branch for this purchase order has shipment records and cannot be deleted'],
+        ['该采购单关联的生产分支已有完工记录，不能删除', 'Production branch for this purchase order has completion records and cannot be deleted'],
+        // mistPayables.ts held-bill & payable.bill.link validation
+        ['暂挂标记无效', 'Invalid hold flag'],
+        ['应付票据不存在', 'Supplier bill not found'],
+        ['该票据已作废', 'This bill is void'],
+        ['请选择要关联的结算', 'Select a settlement to link'],
+        ['同一张合同重复出现', 'Duplicate contract in selection'],
+        ['该合同行不在待关联状态', 'This contract line is not awaiting linkage'],
+        ['关联结算不存在', 'Target settlement not found'],
+        // mistPeriodClose.ts period close / reopen
+        ['没有已结账月份', 'No closed months'],
+        ['只能结已过去的月份', 'Only past months can be closed'],
+        ['请填写结账说明（核对结果）', 'Enter closing notes (reconciliation summary)'],
+        ['请填写反结账原因', 'Enter a reason for reopening the period'],
+        // Wave 25 UI & opening balance additions
+        ['我负责的', 'Assigned to me'],
+        ['仓库不可用', 'Warehouse unavailable'],
+        ['库龄', 'Stock age'],
+        ['未知客户', 'Unknown customer'],
+        ['已有贷项抵扣，不能作废', 'Credit notes are applied; cannot void'],
+      ];
+      for (const [zh, expected] of staticSamples) {
+        const translated = uiText(zh);
+        expect(translated, zh).toBe(expected);
+        expect(HAS_ZH.test(translated), `${zh} -> ${translated}`).toBe(false);
+      }
+
+      const templateSamples: Array<[string, string]> = [
+        [uiText('变更后数量不能少于已结算 120 pcs'), 'Amended quantity cannot be less than settled 120 pcs'],
+        [uiText('变更后数量不能少于已确认及待复核结算合计 150 pcs'), 'Amended quantity cannot be less than confirmed and pending settlements (150 pcs)'],
+        [uiText('变更后数量不能少于已收 80 m'), 'Amended quantity cannot be less than received 80 m'],
+        [uiText('生产分支已被出运单 SHP-2612-001 引用，请先取消或移出对应出运'), 'Production branch is referenced by shipment SHP-2612-001; cancel or remove it from the shipment first'],
+        [uiText('AP-2612-001 还在等待关联已确认结算，暂不能分配付款'), 'AP-2612-001 is awaiting linkage to a confirmed settlement and cannot be allocated payments yet'],
+        [uiText('AP-2612-001 还在等待关联已确认结算，暂不能申请付款'), 'AP-2612-001 is awaiting linkage to a confirmed settlement and cannot be submitted for payment yet'],
+        [uiText('AP-2612-001 还在等待关联已确认结算，暂不能扣款'), 'AP-2612-001 is awaiting linkage to a confirmed settlement and cannot be deducted yet'],
+        [uiText('INV-2612-001 还在等待关联已确认结算，关联入账前不能申报出口退税'), 'INV-2612-001 is awaiting linkage to a confirmed settlement and cannot be filed for export tax rebate until recognized'],
+        [uiText('AP-2612-001 没有待关联结算的合同行'), 'AP-2612-001 has no contract lines awaiting settlement linkage'],
+        [uiText('ST-2612-001 不属于 CG-F2612-001'), 'ST-2612-001 does not belong to CG-F2612-001'],
+        [uiText('ST-2612-001 尚未经财务确认，不能关联票据'), 'ST-2612-001 has not been confirmed by finance and cannot be linked to a bill'],
+        [
+          uiText('ST-2612-001 未开票金额 5,000.00 CNY，不足以关联 CG-F2612-001 的 6,000.00；如票额跨多笔结算，请取消登记后按结算分行重新登记'),
+          'ST-2612-001 unbilled amount 5,000.00 CNY is insufficient to link 6,000.00 for CG-F2612-001; if the bill spans multiple settlements, void and re-register split by settlement',
+        ],
+        [uiText('2026-10 已结账，不能确认、驳回或作废该月应收，请先反结账'), '2026-10 is closed; receivables in this month cannot be confirmed, rejected, or voided. Reopen the period first'],
+        [uiText('2026-10 已结账，不能补登、修改或冲回该月财务记录；如确需更正，请先反结账'), '2026-10 is closed; financial records in this month cannot be added, modified, or reversed. Reopen the period first if a correction is needed'],
+        [uiText('2026-10 已结账'), '2026-10 is already closed'],
+        [uiText('2026-11 已结账，2026-10 随之锁定'), '2026-11 is closed, so 2026-10 is also locked'],
+        [uiText('请按月顺序结账，下一期为 2026-12'), 'Close months sequentially; the next period is 2026-12'],
+        [uiText('只能从最近结账月 2026-11 开始反结账'), 'Only the most recently closed month (2026-11) can be reopened'],
+        [ui`PDF · ${'1.2 MB'} · 共 ${5} 页`, 'PDF · 1.2 MB · 5 pages'],
+      ];
+      for (const [actual, expected] of templateSamples) {
+        expect(actual).toBe(expected);
+        expect(HAS_ZH.test(actual), actual).toBe(false);
+      }
+
+      writeDevice('locale', 'zh-CN');
+      expect(uiText('SVG 文件超过 2 MB，请下载原件查看')).toBe('SVG 文件超过 2 MB，请下载原件查看');
+      expect(uiText('只能从最近结账月 2026-11 开始反结账')).toBe('只能从最近结账月 2026-11 开始反结账');
+    } finally {
+      writeDevice('locale', 'zh-CN');
+    }
+  });
+});

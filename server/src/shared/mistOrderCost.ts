@@ -20,7 +20,7 @@ import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 import {orderClaimCostLines,type OrderClaimCostBasis} from './mistClaimCost';
 import { fxOrderActual, fxRateFor, type FxBasis, type FxResolved } from './mistFxRates';
 import { orderRebate, orderRebateEffective } from './mistExportRebate';
-import { createPayablesState, nextPayableCode, settlementDeductionMinor, settlementNetMinor, type SupplierBill } from './mistPayables';
+import { billHeld, createPayablesState, nextPayableCode, settlementDeductionMinor, settlementNetMinor, type SupplierBill } from './mistPayables';
 import { internalFabricCostShare,type InternalFabricCostBasis } from './mistInternalFabric';
 
 export const EXPENSE_CATEGORIES = { freight: '海运/空运费', trucking: '拖车/内陆运输', customs: '报关/港杂', inspection: '商检/验货', courier: '快递/寄样', insurance: '保险', commission: '佣金', bank: '银行手续费', claim: '客户索赔赔付', sample: '样品/打样', cancelLoss: '订单取消损失', other: '其他' } as const;
@@ -233,8 +233,8 @@ export function orderActualCost(root: MistState, orderId: string, basis: FxBasis
     includedCredits=sameCredits.map((credit,index)=>{const part=parts?(parts[index]?-parts[index]:0):null;return {key:credit.key,label:credit.label,currency:credit.currency,amount:-credit.amount,cny:part===null?null:major(part),...(delta!==null?{fx:{rate:Math.abs(delta)/creditMinor,label:'原收入折减',estimated:!!gross?.estimatedMinor}}:{}),estimated:!!gross?.estimatedMinor};});
   }
   for(const recovery of claimLines.filter(row=>row.kind==='recovery'))revenue.push(line(recovery.key,recovery.label,recovery.currency,mistMoneyMinor(recovery.amount)));
-  // 采购：已到票金额 − 索赔扣款；未到票按合同暂估
-  const bills = (root.payables?.bills || []).filter(b => b.state !== 'void'), deductions = (root.payables?.deductions || []).filter(d => !d.reversed);
+  // 采购：已入账（非暂挂）到票金额 − 索赔扣款；未到票或暂挂未入账按合同暂估
+  const bills = (root.payables?.bills || []).filter(b => b.state !== 'void' && !billHeld(b)), deductions = (root.payables?.deductions || []).filter(d => !d.reversed);
   const purchases: OrderCostLine[] = [];
   const markupOwn = internal ? o.governance?.contract.internalSupply?.markupPercent : undefined;
   let internalRevenueMinor = 0, internalProfitMinor = 0;

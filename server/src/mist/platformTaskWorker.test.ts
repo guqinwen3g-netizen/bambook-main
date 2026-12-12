@@ -1039,7 +1039,9 @@ it.each(['unchanged', 'removed', 'replaced'] as const)(
       expect(await f.current(item.id)).toMatchObject({ state: 'succeeded' });
     } else {
       expect(complete).toHaveBeenCalledTimes(1);
-      expect(await f.current(item.id)).toMatchObject({ state: 'queued', executionIssue: { code: 'model_unavailable' } });
+      const current = await f.current(item.id);
+      expect(current).toMatchObject({ state: 'failed', result: expect.stringContaining('原文件') });
+      expect(current.executionIssue).toBeUndefined();
     }
   },
 );
@@ -1507,4 +1509,60 @@ it('fails over cleanly when primary emits "{" then disconnects mid-stream inside
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
   }
+});
+
+it.each([
+  { label: 'pixel limit error', error: new Error('Input image exceeds pixel limit'), expectedSnippet: '像素超过处理上限' },
+  { label: 'corrupt image error', error: new Error('Input buffer contains unsupported image format'), expectedSnippet: '无法解析' },
+])('fails task explicitly without model_unavailable retry loop when platformTaskImages throws $label', async ({ error, expectedSnippet }) => {
+  const complete = vi.fn(async () => tool('bambook_task', { action: 'finish', outcome: 'succeeded', result: '不应执行到模型' }));
+  const f = await fixture(complete);
+  f.worker.start(3_600_000);
+  const validPng = await sharp({ create: { width: 16, height: 12, channels: 3, background: '#5cb388' } }).png().toBuffer();
+  const { item } = (await f.human.post(f.base + '/personal-agent/tasks')
+    .field('task', JSON.stringify({ requestId: randomUUID(), name: '解析图片', instructions: '查看随附图片内容。' }))
+    .attach('attachments', validPng, 'photo.png').expect(201)).body;
+
+  const imagesSpy = vi.spyOn(f.repository, 'platformTaskImages').mockRejectedValue(error);
+  await f.drain();
+
+  expect(complete).not.toHaveBeenCalled();
+  expect(imagesSpy).toHaveBeenCalledTimes(1);
+  const failed = await f.current(item.id);
+  expect(failed.state).toBe('failed');
+  expect(failed.result).toContain(expectedSnippet);
+  expect(failed.executionIssue).toBeUndefined();
+
+  // Subsequent ticks must never retry the failed task
+  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 600_000);
+  await f.drain();
+  expect(imagesSpy).toHaveBeenCalledTimes(1);
+  expect(complete).not.toHaveBeenCalled();
+});
+
+it('handles real 48MP smartphone JPEG task attachments end-to-end and never misclassifies transient image-stage errors as model_unavailable', async () => {
+  const complete = vi.fn(async (input: LlmCompletionInput) => {
+    expect(input.images).toEqual([{ name: 'iphone48mp.jpg', url: expect.stringMatching(/^data:image\/jpeg;base64,/) }]);
+    return tool('bambook_task', { action: 'finish', outcome: 'succeeded', result: '已成功解析 48MP 实拍图。' });
+  });
+  const f = await fixture(complete);
+  f.worker.start(3_600_000);
+  const photo48mp = await sharp({ create: { width: 8064, height: 6048, channels: 3, background: '#7c8b99' } }).jpeg({ quality: 20 }).toBuffer();
+  const { item } = (await f.human.post(f.base + '/personal-agent/tasks')
+    .field('task', JSON.stringify({ requestId: randomUUID(), name: '核对 48MP 实拍图', instructions: '识别面料实拍图。' }))
+    .attach('attachments', photo48mp, 'iphone48mp.jpg').expect(201)).body;
+
+  await f.drain();
+  expect(complete).toHaveBeenCalledTimes(1);
+  expect(await f.current(item.id)).toMatchObject({ state: 'succeeded', result: '已成功解析 48MP 实拍图。' });
+
+  // Non-image transient error before model phase must NOT be attributed to model_unavailable
+  const { item: second } = (await f.human.post(f.base + '/personal-agent/tasks')
+    .field('task', JSON.stringify({ requestId: randomUUID(), name: '瞬态异常测试', instructions: '识别图片。' }))
+    .attach('attachments', await sharp({ create: { width: 16, height: 12, channels: 3, background: '#5cb388' } }).png().toBuffer(), 'tiny.png').expect(201)).body;
+  vi.spyOn(f.repository, 'platformTaskImages').mockRejectedValueOnce(new Error('ECONNRESET'));
+  await f.drain();
+  const recovered = await f.current(second.id);
+  expect(recovered.state).toBe('queued');
+  expect(recovered.executionIssue).toBeUndefined();
 });

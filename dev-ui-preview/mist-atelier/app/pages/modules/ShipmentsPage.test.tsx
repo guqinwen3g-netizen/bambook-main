@@ -16,6 +16,7 @@ vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:sess
 import {MistPresentedErrorContext} from '../../runtime/errorPresentation';
 import {PageNavigationGuardContext,usePageNavigationController} from '../../../../../components/mist/pageNavigation';
 import {ShipmentsPage,shipmentStage} from './ShipmentsPage';
+import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../../services/interfaceLanguage';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
 let host:HTMLElement,root:Root;let presentedError:string|undefined;const go=vi.fn();
 function render(id?:string,detail:'full'|'list'='full'){act(()=>root.render(<MistRoot><ToastProvider><Nav.Provider value={{route:{view:'shipments',id,...(id&&detail==='full'?{detail:'full' as const}:{})},go,theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><MistPresentedErrorContext.Provider value={presentedError}><ShipmentsPage/></MistPresentedErrorContext.Provider></Nav.Provider></ToastProvider></MistRoot>));}
@@ -68,10 +69,11 @@ it('removes only the held branch from new shipment sources and blocks an already
  const select=getByRole(host,'combobox',{name:'来源条目 1'}) as HTMLSelectElement;
  act(()=>{select.value='production:first';select.dispatchEvent(new Event('change',{bubbles:true}));});
  state.fulfillment.productionFacts.push({productionId:'first',sizes:[],revision:1,hold:{actor:'业务员',at:'2026-10-13T10:00:00Z',category:'other',reason:'核对版本'}});
+ store.state={...state};
  render();
  expect([...select.options].map(option=>option.value)).toEqual(['','production:second']);
  await click(getByRole(host,'button',{name:'下一步'}));expect(host.textContent).toContain('生产分支已暂停');expect(store.run).not.toHaveBeenCalled();
- delete state.fulfillment.productionFacts[0].hold;render();expect([...select.options].map(option=>option.value)).toContain('production:first');
+ delete state.fulfillment.productionFacts[0].hold;store.state={...state};render();expect([...select.options].map(option=>option.value)).toContain('production:first');
 });
 
 it.each([true,false])('distinguishes unread shipment data from an empty company (loading %s)',loading=>{
@@ -360,7 +362,7 @@ it('BB-ORD-6 warns before saving a shipment above the over-ship cap and offers a
   expect(store.run).toHaveBeenCalledWith({type:'order.governance.requestOverShip',payload:{orderId:'o',lineId:'l',quantity:1050,reason:'客户要求多发补损'}});
   expect(host.textContent).toContain('已发起超量出运申请');
   await click(getByRole(host,'button',{name:'下一步'}));expect(host.textContent).toContain('请先发起超量出运申请并等待批准');
-  s.fulfillment.shipments[0].lines[0].quantity=900;typeInto(qty,'20');
+  s.fulfillment.shipments[0].lines[0].quantity=900;store.state={...s};render();typeInto(qty,'20');
   expect(host.querySelector('[data-over-ship]')).toBeNull();expect(host.querySelector('[data-short-ship="l"]')!.textContent).toContain('低于短装下限 970');expect(host.textContent).toContain('本条目预计短装');
 });
 
@@ -518,7 +520,7 @@ it('registers missing contract terms from the new shipment form, prefilled from 
   typeInto(host.querySelector('input[type="number"]') as HTMLInputElement,'10');
   await click(getByRole(host,'button',{name:'下一步'}));
   expect([...host.querySelectorAll('select')].map(x=>x.getAttribute('aria-label')+'='+x.value).join(';')).toContain('贸易术语=CIF');
-  s.orders.push({...s.orders[0],id:'o2',code:'SO-2',governance:{...(s.orders[0] as any).governance,contract:{...(s.orders[0] as any).governance.contract,incoterm:'FOB 上海'}}} as any);s.orderLines.push({...s.orderLines[0],id:'l2',orderId:'o2'});s.productions.push({...s.productions[0],id:'p2',code:'PR-2',orderId:'o2',lineId:'l2'});s.fulfillment.shippingTerms.push({...s.fulfillment.shippingTerms[0],orderId:'o2'});render();await click(getByRole(host,'button',{name:'上一步'}));const nextSource=getByRole(host,'combobox',{name:'来源条目 1'}) as HTMLSelectElement;act(()=>{nextSource.value='production:p2';nextSource.dispatchEvent(new Event('change',{bubbles:true}));});await click(getByRole(host,'button',{name:'下一步'}));expect((getByRole(host,'combobox',{name:'贸易术语'}) as HTMLSelectElement).value).toBe('FOB');
+  s.orders.push({...s.orders[0],id:'o2',code:'SO-2',governance:{...(s.orders[0] as any).governance,contract:{...(s.orders[0] as any).governance.contract,incoterm:'FOB 上海'}}} as any);s.orderLines.push({...s.orderLines[0],id:'l2',orderId:'o2'});s.productions.push({...s.productions[0],id:'p2',code:'PR-2',orderId:'o2',lineId:'l2'});s.fulfillment.shippingTerms.push({...s.fulfillment.shippingTerms[0],orderId:'o2'});store.state={...s};render();await click(getByRole(host,'button',{name:'上一步'}));const nextSource=getByRole(host,'combobox',{name:'来源条目 1'}) as HTMLSelectElement;act(()=>{nextSource.value='production:p2';nextSource.dispatchEvent(new Event('change',{bubbles:true}));});await click(getByRole(host,'button',{name:'下一步'}));expect((getByRole(host,'combobox',{name:'贸易术语'}) as HTMLSelectElement).value).toBe('FOB');
 });
 it('retains all source rows and entered quantities when contract checking is cancelled',async()=>{
  const s=store.state!;(s.orders[0] as any).governance={status:'approved',contract:{kind:'external',poNumber:'PO-77',incoterm:'FOB 上海'}};s.productions.push({id:'p',code:'PR-1',orderId:'o',lineId:'l',order:'SO-1',name:'大衣',factory:'工厂',qty:10,due:'2026-11-01',pct:100,img:'coat',col:'done'});
@@ -1211,4 +1213,50 @@ it('sends externalRef atomically in fulfillment.documents.generate on shipment d
   await click(getByRole(host, 'button', { name: '重新生成', exact: true }));
   dialog = getByRole(document.body, 'dialog', { name: '生成 CI' });
   expect((getByRole(dialog, 'textbox', { name: '外部/自编发票号' }) as HTMLInputElement).value).toBe('');
+});
+
+it('W26: pre-indexes stage counts, flag-priority sort, and refreshes ShipmentsPage & ShipmentEditor copy on language switch without stale cache', async () => {
+  const s = store.state!, f = s.fulfillment;
+  (s.orderLines[0] as any).due = '2027-02-15';
+  s.productions.push({ id: 'p', code: 'PR-1', orderId: 'o', lineId: 'l', order: 'SO-1', name: '大衣', factory: '华泰成衣厂', qty: 10, due: '2027-02-10', pct: 100, img: '', col: 'done' });
+  f.shipments.push(
+    shipment('s-normal', { code: 'SHP-NORM', plannedDate: '2099-05-01', booking: 'BK-N' }),
+    shipment('s-overdue', { code: 'SHP-OVER', plannedDate: '2020-01-01' }),
+    shipment('s-cancelled', { code: 'SHP-CANC', state: 'cancelled', plannedDate: '2020-01-01' }),
+  );
+  try {
+    setInterfaceLanguage('zh-CN');
+    render();
+    expect(host.textContent).toContain('货运管理');
+    expect(host.textContent).toContain('待物流接手');
+    // Flagged overdue shipment sorts ahead of non-flagged logistics shipment; cancelled excluded from 'all' count
+    const table = getByRole(host, 'table', { name: '出运列表' });
+    const bodyRows = getAllByRole(table, 'row').slice(1);
+    expect(bodyRows).toHaveLength(2);
+    expect(bodyRows[0].textContent).toContain('SHP-OVER');
+    expect(bodyRows[1].textContent).toContain('SHP-NORM');
+    expect(host.textContent).toContain('计划出运日已过');
+
+    // Switch language zh-CN -> en-US dynamically on list view
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    expect(host.textContent).toContain('Shipments');
+    expect(host.textContent).toContain('Awaiting logistics');
+    expect(host.textContent).not.toContain('货运管理');
+
+    // Open ShipmentEditor and verify memoized sourceOptionsForShipment updates across language switches (Due <-> 交期)
+    await click(getAllByRole(host, 'button', { name: 'Create New Shipment' })[0]);
+    const srcSelect = getByRole(host, 'combobox', { name: 'Source Entry 1' }) as HTMLSelectElement;
+    expect([...srcSelect.options].find(opt => opt.value === 'production:p')?.textContent).toContain('Due 2027-02-15');
+
+    await act(async () => {
+      setInterfaceLanguage('zh-CN');
+    });
+    expect([...srcSelect.options].find(opt => opt.value === 'production:p')?.textContent).toContain('交期 2027-02-15');
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
 });

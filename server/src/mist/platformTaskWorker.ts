@@ -50,6 +50,24 @@ function looksLikeMalformedJsonPlan(text: string): boolean {
   return trimmed.startsWith('{') || trimmed.includes('```');
 }
 
+function platformTaskImageFailureMessage(error: unknown): string | null {
+  if (error instanceof MistApiError) {
+    if (error.code === 'INVALID_IMAGE_PIXELS' || error.code === 'INVALID_IMAGE') return error.message;
+    if (error.code === 'FILE_NOT_FOUND' || error.code === 'INVALID_FILE_PATH') {
+      return '随附图片原文件不存在或无法核验，请确认原附件完整后重新安排。';
+    }
+    return null;
+  }
+  const message = String((error as any)?.message ?? '');
+  if (/pixel limit/i.test(message)) {
+    return '随附图片像素超过处理上限，请压缩或缩小分辨率后重新安排。';
+  }
+  if (/unsupported image|corrupt|invalid image|vips|jpeg|png|webp|gif|avif|heif|premature end|truncated|decode|image/i.test(message)) {
+    return '随附图片无法解析，请压缩或更换图片后重新安排。';
+  }
+  return null;
+}
+
 const STATIC_TASK_TOOLS_JSON = JSON.stringify(
   taskMcpTools().map(({ annotations: _annotations, ...tool }) => tool),
 );
@@ -289,10 +307,24 @@ export class MistPlatformTaskWorker{
               pendingSteps=[await this.repository.savePlatformTaskPlan(actor,attachmentPlan)];
             }else{
               if(!await this.repository.platformTaskDailyRoom(actor)){issue='daily_limit';return;}
-              phase='model';
               const now=Date.now();
               const businessAt=context.businessAt===undefined?now:Date.parse(context.businessAt);
-              const images=context.task.attachments?.some(file=>isTaskImage(file.name))?await this.repository.platformTaskImages(actor,job.workspaceId,renderedImages):undefined;
+              let images:Array<{name:string;url:string}>|undefined;
+              if(context.task.attachments?.some(file=>isTaskImage(file.name))){
+                try{
+                  images=await this.repository.platformTaskImages(actor,job.workspaceId,renderedImages);
+                }catch(imageErr:any){
+                  if(abort.signal.aborted)return;
+                  const failureMessage=platformTaskImageFailureMessage(imageErr);
+                  if(failureMessage){
+                    if(waitingProposalCount>0){await this.repository.parkPlatformTaskForProposals(actor,'platform-image-'+job.taskId);platformTaskStream.complete(streamKey);return;}
+                    await this.repository.agentTaskRuntime(actor,job.workspaceId,'finish',{requestId:'platform-image-'+job.taskId,outcome:'failed',result:failureMessage});
+                    return;
+                  }
+                  throw imageErr;
+                }
+              }
+              phase='model';
               const imageSources=images?.map(image=>image.name);
               const attachmentHandles=platformTaskAttachmentHandles(context.task.attachments);
               const attachmentRules=attachmentHandles.size ? '\n本任务附件用 task.attachments 中的简短 id（如 attachment_1）原样填入 bambook_file_text.fileId；续读传 cursor="next"。' : '';

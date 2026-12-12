@@ -5,8 +5,7 @@ import {PackingRangeDialog} from './PackingRangeDialog';
 import {MistPresentedErrorContext} from '../../runtime/errorPresentation';
 import {orderShipmentPaymentBlocker} from '../../../../../server/src/shared/mistOrderFunding';
 import {productionSampleRequirements} from '../../../../../server/src/shared/mistProductionSamples';
-import { interfaceLocale } from '../../../../../services/interfaceLanguage';
-import { uiText, ui } from '../../../../../services/interfaceLanguage';
+import { isEnglishCatalogueLoaded, uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 /** 货运管理：业务发起出运 → 后勤核实装箱、订舱与单证 → 资料回业务对客发送 → 实际离港；按面料 / 成衣业务组分开。 */
 import React from 'react';
 import { Anchor, ArrowRight, Boxes, CalendarClock, CheckCircle2, Download, Eye, FilePlus2, FileText, Pencil, Plane, Plus, ScrollText, SearchX, Send, Ship, Stamp, Undo2, Wallet, X } from 'lucide-react';
@@ -15,7 +14,7 @@ import { useToast, FormFooter, BackLink, Banner, Button, Card, CardHeader, Check
 import type { MistFile, MistState, MistShipmentReleaseGate } from '../../../../../server/src/shared/mistWorkspace';
 import type { FulfillmentDocument, FulfillmentSample, FulfillmentShipment, ShipmentLine } from '../../../../../server/src/shared/mistFulfillment';
 import {stableJson} from '../../../../../server/src/shared/stableJson';
-import { directFabricFinishedCapacity, fulfillmentDocumentFamily, fulfillmentSourceLabel, shipmentArrivalReversalBlocker, shipmentCancelBlockers, shipmentDeliveryReversalBlocker, shipmentHandoverBlocker, shipmentSourceFactoryAvailable, stockIssueRemaining } from '../../../../../server/src/shared/mistFulfillment';
+import { directFabricFinishedCapacity, fulfillmentDocumentFamily, shipmentArrivalReversalBlocker, shipmentCancelBlockers, shipmentDeliveryReversalBlocker, shipmentHandoverBlocker, shipmentSourceFactoryAvailable, stockIssueRemaining } from '../../../../../server/src/shared/mistFulfillment';
 import { documentGenerationBlocker, generatedDocumentIssueProblem } from '../../../../../server/src/shared/mistDocumentGeneration';
 import { POST_DEPARTURE_TYPES, isOwnDocumentType } from '../../../../../server/src/shared/mistDocumentTypes';
 import { suggestedReceivableDue, shipmentReceivableDueCondition } from '../../../../../server/src/shared/mistTradeTerms';
@@ -105,34 +104,155 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
     initialDraft?:ShipmentEditorDraft;
     onCheckTerms?: (orderId: string, draft:ShipmentEditorDraft) => void;
 }) {
+    const locale = useInterfaceLanguage();
+    const englishReady = isEnglishCatalogueLoaded();
     const { state, workspace, run, saving, pending } = useMistWorkspace(), {route}=useNav();
     const stockOptions = workspace?.shipmentStockOptions || [];
     const baseline=React.useRef({state,workspaceId:workspace?.id,stockOptions});
     const liveSource=React.useRef({state,workspaceId:workspace?.id,revision:workspace?.revision,stockOptions});liveSource.current={state,workspaceId:workspace?.id,revision:workspace?.revision,stockOptions};
+    const editorIndex = React.useMemo(() => {
+        const orderById = new Map<string, MistState['orders'][number]>();
+        const orderLineById = new Map<string, MistState['orderLines'][number]>();
+        const productionById = new Map<string, MistState['productions'][number]>();
+        const activeProductionsByLineId = new Map<string, MistState['productions'][number][]>();
+        const termsByOrderId = new Map<string, MistState['fulfillment']['shippingTerms'][number]>();
+        const heldSources = new Set<string>();
+        const parsedSourceByValue = new Map<string, { kind: 'orderLine'; orderId: string; lineId: string; productionId?: string }>();
+        const directLineAllocatedByLineId = new Map<string, number>();
+        const scheduledByLineId = new Map<string, number>();
+        const departedByLineId = new Map<string, number>();
+        const scheduledByLineProd = new Map<string, number>();
+        const departedByLineProd = new Map<string, number>();
+        const lineScheduleInfoById = new Map<string, { ordered: number; scheduled: number; departed: number; remaining: number; unit: string }>();
+        const sourceOptionLabelByValue = new Map<string, string>();
+        const factoryAvailableCache = new Map<string, number | null>();
+        if (!state) {
+            return {
+                orderById, orderLineById, productionById, activeProductionsByLineId, termsByOrderId,
+                heldSources, parsedSourceByValue, scheduledByLineId, lineScheduleInfoById,
+                sourceOptionsForShipment: [emptyOption], sourceOptionLabelByValue, factoryAvailableCache,
+            };
+        }
+        for (const o of state.orders) {
+            if (!orderById.has(o.id)) orderById.set(o.id, o);
+        }
+        for (const l of state.orderLines) {
+            if (!orderLineById.has(l.id)) orderLineById.set(l.id, l);
+            const key = 'line:' + l.id;
+            if (!parsedSourceByValue.has(key)) parsedSourceByValue.set(key, { kind: 'orderLine', orderId: l.orderId, lineId: l.id });
+        }
+        for (const p of state.productions) {
+            if (!productionById.has(p.id)) productionById.set(p.id, p);
+            const key = 'production:' + p.id;
+            if (!parsedSourceByValue.has(key)) parsedSourceByValue.set(key, { kind: 'orderLine', orderId: p.orderId, lineId: p.lineId, productionId: p.id });
+            if (!p.closed) {
+                const list = activeProductionsByLineId.get(p.lineId);
+                if (list) list.push(p);
+                else activeProductionsByLineId.set(p.lineId, [p]);
+            }
+        }
+        for (const term of state.fulfillment.shippingTerms) {
+            if (!termsByOrderId.has(term.orderId)) termsByOrderId.set(term.orderId, term);
+        }
+        if (!shipment) {
+            for (const fact of state.fulfillment.productionFacts || []) {
+                if (fact.hold) heldSources.add('production:' + fact.productionId);
+            }
+        }
+        for (const s of state.fulfillment.shipments) {
+            if (s.id === shipment?.id || s.state === 'cancelled') continue;
+            const isDeparted = s.state === 'departed';
+            for (const l of s.lines) {
+                scheduledByLineId.set(l.lineId, (scheduledByLineId.get(l.lineId) || 0) + l.quantity);
+                if (isDeparted) departedByLineId.set(l.lineId, (departedByLineId.get(l.lineId) || 0) + l.quantity);
+                if (l.productionId) {
+                    const lpKey = `${l.lineId}\0${l.productionId}`;
+                    scheduledByLineProd.set(lpKey, (scheduledByLineProd.get(lpKey) || 0) + l.quantity);
+                    if (isDeparted) departedByLineProd.set(lpKey, (departedByLineProd.get(lpKey) || 0) + l.quantity);
+                } else {
+                    directLineAllocatedByLineId.set(l.lineId, (directLineAllocatedByLineId.get(l.lineId) || 0) + l.quantity);
+                }
+            }
+        }
+        for (const l of state.orderLines) {
+            const scheduled = round(scheduledByLineId.get(l.id) || 0);
+            const departed = round(departedByLineId.get(l.id) || 0);
+            const ordered = l.qty;
+            lineScheduleInfoById.set('line:' + l.id, {
+                ordered,
+                scheduled,
+                departed,
+                remaining: Math.max(0, round(ordered - scheduled)),
+                unit: l.unit || '',
+            });
+        }
+        for (const p of state.productions) {
+            const orderLine = orderLineById.get(p.lineId);
+            if (!orderLine) continue;
+            const lpKey = `${p.lineId}\0${p.id}`;
+            const scheduled = round(scheduledByLineProd.get(lpKey) || 0);
+            const departed = round(departedByLineProd.get(lpKey) || 0);
+            const ordered = p.qty ?? orderLine.qty;
+            lineScheduleInfoById.set('production:' + p.id, {
+                ordered,
+                scheduled,
+                departed,
+                remaining: Math.max(0, round(ordered - scheduled)),
+                unit: orderLine.unit || '',
+            });
+        }
+        const sourceOptionsForShipment = sourceOptions(state, false).filter(option => {
+            if (!option.value) return true;
+            if (option.value.startsWith('production:')) {
+                if (heldSources.has(option.value)) return false;
+                return true;
+            }
+            if (option.value.startsWith('line:')) {
+                const lineId = option.value.slice(5);
+                const cap = directFabricFinishedCapacity(state, lineId);
+                if (cap <= 0) return false;
+                const allocated = directLineAllocatedByLineId.get(lineId) || 0;
+                if (cap - allocated <= 0) return false;
+                return true;
+            }
+            return false;
+        });
+        for (const option of sourceOptionsForShipment) {
+            if (option.value && !sourceOptionLabelByValue.has(option.value)) {
+                sourceOptionLabelByValue.set(option.value, option.label);
+            }
+        }
+        return {
+            orderById, orderLineById, productionById, activeProductionsByLineId, termsByOrderId,
+            heldSources, parsedSourceByValue, scheduledByLineId, lineScheduleInfoById,
+            sourceOptionsForShipment, sourceOptionLabelByValue, factoryAvailableCache,
+        };
+    }, [state, shipment?.id, locale, englishReady]);
+    const stockIndex = React.useMemo(() => {
+        const lotsByLineProd = new Map<string, typeof stockOptions>();
+        for (const stock of stockOptions) {
+            const key = `${stock.lineId}\0${stock.productionId ?? '\u0001'}`;
+            const list = lotsByLineProd.get(key);
+            if (list) list.push(stock);
+            else lotsByLineProd.set(key, [stock]);
+        }
+        const allocatedByStockId = new Map<string, number>();
+        for (const row of shipment?.lines || []) {
+            for (const allocation of row.sources || []) {
+                if (allocation.kind === 'warehouse') {
+                    allocatedByStockId.set(allocation.stockId, (allocatedByStockId.get(allocation.stockId) || 0) + allocation.quantity);
+                }
+            }
+        }
+        return { lotsByLineProd, allocatedByStockId };
+    }, [stockOptions, shipment]);
     const hasOrderContext=route.section?.startsWith('order:')===true, sourceOrderId=hasOrderContext?route.section!.slice(6):undefined;
-    const incomingOrder=state?.orders.find(order=>order.id===sourceOrderId);
+    const incomingOrder=sourceOrderId?editorIndex.orderById.get(sourceOrderId):undefined;
     const sourceOrder=incomingOrder&&(!route.customerId||incomingOrder.customerId===route.customerId)?incomingOrder:undefined;
     const invalidSource=hasOrderContext&&!!state&&!sourceOrder;
     const explicit = !shipment || !!shipment.handoff;
-    const heldSources = new Set(shipment ? [] : state?.fulfillment.productionFacts?.filter(fact => fact.hold).map(fact => 'production:' + fact.productionId));
-    const sourceOptionsForShipment = sourceOptions(state, false).filter(option => {
-        if (!option.value) return true;
-        if (option.value.startsWith('production:')) {
-            if (heldSources.has(option.value)) return false;
-            return true;
-        }
-        if (option.value.startsWith('line:') && state) {
-            const lineId = option.value.slice(5);
-            const cap = directFabricFinishedCapacity(state, lineId);
-            if (cap <= 0) return false;
-            const allocated = state.fulfillment.shipments
-                .filter(row => row.id !== shipment?.id && row.state !== 'cancelled')
-                .reduce((sum, row) => sum + row.lines.filter(item => item.lineId === lineId && !item.productionId).reduce((n, item) => n + item.quantity, 0), 0);
-            if (cap - allocated <= 0) return false;
-            return true;
-        }
-        return false;
-    });
+    const heldSources = editorIndex.heldSources;
+    const sourceOptionsForShipment = editorIndex.sourceOptionsForShipment;
     const [step, setStep] = React.useState(initialDraft?.step??0), [failure, setFailure] = useRouteDraft(''), [busy, setBusy] = React.useState(false);
     const stepRef=useEditorStepFocus(step);
     const stepName=step===0?'来源与数量':step===1?'运输信息':'确认请求';
@@ -142,42 +262,31 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
         if (!state) return [blankShipmentLine()];
         const matchOrder = (val: string) => {
             if (!sourceOrder) return true;
-            try {
-                const parsed = parseSource(state, val);
-                return parsed.kind === 'orderLine' && parsed.orderId === sourceOrder.id;
-            } catch {
-                return false;
-            }
+            const parsed = editorIndex.parsedSourceByValue.get(val);
+            return !!parsed && parsed.orderId === sourceOrder.id;
         };
         let presetSource = '';
         if (route.productionId) {
             const candidate = 'production:' + route.productionId;
-            if (sourceOptionsForShipment.some(option => option.value === candidate) && matchOrder(candidate)) presetSource = candidate;
+            if (editorIndex.sourceOptionLabelByValue.has(candidate) && matchOrder(candidate)) presetSource = candidate;
         }
         if (!presetSource && route.orderLineId) {
             const lineCandidate = 'line:' + route.orderLineId;
-            if (sourceOptionsForShipment.some(option => option.value === lineCandidate) && matchOrder(lineCandidate)) {
+            if (editorIndex.sourceOptionLabelByValue.has(lineCandidate) && matchOrder(lineCandidate)) {
                 presetSource = lineCandidate;
             } else {
-                const matchingBranches = state.productions.filter(row => row.lineId === route.orderLineId && !row.closed && sourceOptionsForShipment.some(option => option.value === 'production:' + row.id) && matchOrder('production:' + row.id));
+                const matchingBranches = (editorIndex.activeProductionsByLineId.get(route.orderLineId) || []).filter(row => editorIndex.sourceOptionLabelByValue.has('production:' + row.id) && matchOrder('production:' + row.id));
                 if (matchingBranches.length === 1) presetSource = 'production:' + matchingBranches[0].id;
             }
         }
         if (!presetSource) return [blankShipmentLine()];
-        try {
-            const src = parseSource(state, presetSource);
-            if (src.kind !== 'orderLine') return [blankShipmentLine()];
-            const orderLine = state.orderLines.find(row => row.id === src.lineId);
-            const activeShipments = state.fulfillment.shipments.filter(s => s.state !== 'cancelled');
-            const scheduled = round(activeShipments.flatMap(s => s.lines.filter(l => l.lineId === src.lineId && (!src.productionId || l.productionId === src.productionId)).map(l => l.quantity)).reduce((a, b) => a + b, 0));
-            const target = src.productionId ? (state.productions.find(row => row.id === src.productionId)?.qty ?? orderLine?.qty ?? 0) : (orderLine?.qty ?? 0);
-            const remaining = Math.max(0, round(target - scheduled));
-            const hasStockLots = stockOptions.some(stock => stock.lineId === src.lineId && stock.productionId === src.productionId);
-            const dispatchSource = src.productionId && !hasStockLots ? 'factory' : '';
-            return [{ source: presetSource, quantity: remaining > 0 ? remaining : '', factoryConfirmedAt: today(), dispatchSource }];
-        } catch {
-            return [blankShipmentLine()];
-        }
+        const src = editorIndex.parsedSourceByValue.get(presetSource);
+        if (!src) return [blankShipmentLine()];
+        const info = editorIndex.lineScheduleInfoById.get(presetSource);
+        const remaining = info?.remaining ?? 0;
+        const hasStockLots = (stockIndex.lotsByLineProd.get(`${src.lineId}\0${src.productionId ?? '\u0001'}`)?.length || 0) > 0;
+        const dispatchSource = src.productionId && !hasStockLots ? 'factory' : '';
+        return [{ source: presetSource, quantity: remaining > 0 ? remaining : '', factoryConfirmedAt: today(), dispatchSource }];
     });
     const [handoff, setHandoff] = React.useState(emptyHandoff);
     const [form, setForm] = React.useState<ShipmentEditorDraft['form']>(initialDraft?.form||{ consignee: shipment?.consignee || '', portOfLoading: shipment?.portOfLoading || '', portOfDischarge: shipment?.portOfDischarge || '', incoterm: shipment?.incoterm || (hasOrderContext?sourceOrder?.governance?.contract.incoterm||'':'FOB'), plannedDate: shipment?.plannedDate || '', booking: shipment?.booking || '', note: shipment?.note || '' });
@@ -187,22 +296,11 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
     if (initialSnapshotRef.current === null) initialSnapshotRef.current = currentSnapshot;
     const unsaved = useUnsavedGuard({ dirty: currentSnapshot !== initialSnapshotRef.current });
     const shippingPlanId = initialDraft?.shippingPlanId;
-    let first: ReturnType<typeof parseSource> | undefined;
-    try {
-        if (state && lines[0].source)
-            first = parseSource(state, lines[0].source);
-    }
-    catch { }
-    const termsFor = (orderId:string) => state?.fulfillment.shippingTerms.find(term => term.orderId === orderId);
-    const terms = termsFor(first?.kind === 'orderLine' ? first.orderId : sourceOrder?.id || '');
-    const sourceAnchor = sourceOrder || (first?.kind === 'orderLine' ? state?.orders.find(order => order.id === first.orderId) : undefined);
-    const resolveSource = (value:string) => {
-        if (!state || !value) return;
-        try {
-            const source = parseSource(state,value);
-            if (source.kind === 'orderLine') return source;
-        } catch { /* The selected source may have been closed or withdrawn during synchronization. */ }
-    };
+    const first = lines[0]?.source ? editorIndex.parsedSourceByValue.get(lines[0].source) : undefined;
+    const termsFor = (orderId:string) => editorIndex.termsByOrderId.get(orderId);
+    const terms = termsFor(first?.orderId || sourceOrder?.id || '');
+    const sourceAnchor = sourceOrder || (first ? editorIndex.orderById.get(first.orderId) : undefined);
+    const resolveSource = (value:string) => value ? editorIndex.parsedSourceByValue.get(value) : undefined;
     const selectedOrderIds = [...new Set(lines.map(line => resolveSource(line.source)?.orderId).filter(Boolean) as string[])];
     const allowCustomConsignee = selectedOrderIds.length > 0
         ? selectedOrderIds.every(orderId => !!termsFor(orderId)?.consigneePerShipment)
@@ -210,25 +308,14 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
     const effectiveConsignee = allowCustomConsignee
         ? (form.consignee?.trim() || terms?.consignee || '')
         : (terms?.consignee || '');
-    const lineScheduleInfo = (value: string) => {
-        const source = resolveSource(value);
-        if (!source || !state) return null;
-        const orderLine = state.orderLines.find(row => row.id === source.lineId);
-        if (!orderLine) return null;
-        const activeShipments = state.fulfillment.shipments.filter(s => s.id !== shipment?.id && s.state !== 'cancelled');
-        const scheduled = round(activeShipments.flatMap(s => s.lines.filter(l => l.lineId === source.lineId && (!source.productionId || l.productionId === source.productionId)).map(l => l.quantity)).reduce((a, b) => a + b, 0));
-        const departed = round(activeShipments.filter(s => s.state === 'departed').flatMap(s => s.lines.filter(l => l.lineId === source.lineId && (!source.productionId || l.productionId === source.productionId)).map(l => l.quantity)).reduce((a, b) => a + b, 0));
-        const target = source.productionId ? (state.productions.find(row => row.id === source.productionId)?.qty ?? orderLine.qty) : orderLine.qty;
-        const remaining = Math.max(0, round(target - scheduled));
-        return { ordered: target, scheduled, departed, remaining, unit: orderLine.unit || '' };
-    };
+    const lineScheduleInfo = (value: string) => value ? (editorIndex.lineScheduleInfoById.get(value) ?? null) : null;
     const lineOptions = (index:number) => sourceOptionsForShipment.filter(option => {
         if (!option.value || option.value === lines[index].source) return true;
-        const info = lineScheduleInfo(option.value);
+        const info = editorIndex.lineScheduleInfoById.get(option.value);
         if (info && info.remaining <= 0 && info.departed >= info.ordered) return false;
         if (!sourceAnchor || index === 0 && !sourceOrder) return true;
-        const source = resolveSource(option.value);
-        const order = state?.orders.find(row => row.id === source?.orderId);
+        const source = editorIndex.parsedSourceByValue.get(option.value);
+        const order = source ? editorIndex.orderById.get(source.orderId) : undefined;
         return !shipment && sourceOrder && index === 0
             ? order?.id === sourceOrder.id
             : order?.customerId === sourceAnchor.customerId && order.type === sourceAnchor.type && isDomesticOrder(order) === isDomesticOrder(sourceAnchor);
@@ -236,15 +323,23 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
     const dispatchOptions = (line:ShipmentEditorLine) => {
         const source = resolveSource(line.source);
         if (!source) return [emptyOption];
-        const lots = stockOptions.filter(stock => stock.lineId === source.lineId && stock.productionId === source.productionId);
-        const unit = state?.orderLines.find(row => row.id === source.lineId)?.unit || '';
-        const factoryAvailable = source.productionId && state ? shipmentSourceFactoryAvailable(state, source.lineId, source.productionId, shipment?.id) : null;
+        const lpKey = `${source.lineId}\0${source.productionId ?? '\u0001'}`;
+        const lots = stockIndex.lotsByLineProd.get(lpKey) || [];
+        const unit = editorIndex.orderLineById.get(source.lineId)?.unit || '';
+        let factoryAvailable: number | null = null;
+        if (source.productionId && state) {
+            if (editorIndex.factoryAvailableCache.has(lpKey)) {
+                factoryAvailable = editorIndex.factoryAvailableCache.get(lpKey) ?? null;
+            } else {
+                factoryAvailable = shipmentSourceFactoryAvailable(state, source.lineId, source.productionId, shipment?.id);
+                editorIndex.factoryAvailableCache.set(lpKey, factoryAvailable);
+            }
+        }
         return [
             emptyOption,
             ...(source.productionId ? [{ value:'factory', label: factoryAvailable === null ? uiText('工厂直发（待登记最终完工）') : ui`工厂直发 · 可交 ${factoryAvailable} ${unit}` }] : []),
             ...lots.map(stock => {
-                const alreadyAllocated = shipment?.lines.flatMap(row => row.sources || []).reduce((quantity, allocation) =>
-                    allocation.kind === 'warehouse' && allocation.stockId === stock.id ? quantity + allocation.quantity : quantity, 0) || 0;
+                const alreadyAllocated = stockIndex.allocatedByStockId.get(stock.id) || 0;
                 const available = round(stock.available + alreadyAllocated);
                 return {value:stock.id,label:ui`仓库发货 · ${stock.name} · ${stock.location} · 可用 ${available} ${unit}`};
             }),
@@ -256,7 +351,7 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
         const source = resolveSource(line.source);
         return source ? [source.orderId] : [];
     }))].flatMap(orderId => {
-        const order = state?.orders.find(row => row.id === orderId);
+        const order = editorIndex.orderById.get(orderId);
         const contract = order?.governance?.contract;
         return order && contract ? [{
             label:ui`${order.code} · 收款条件`,
@@ -265,9 +360,9 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
     });
     const blocked = !state || busy || saving || !!pending || invalidSource;
     // 从货运列表新建时，按所选来源订单的合同贸易术语与交货地点预填，避免默认 FOB 与合同不符。
-    const contractOrderId = !shipment && !hasOrderContext && first?.kind === 'orderLine' ? first.orderId : '';
+    const contractOrderId = !shipment && !hasOrderContext && first ? first.orderId : '';
     const derivedContract=React.useRef<string|null>(initialDraft?contractOrderId:null);
-    React.useEffect(() => { if(derivedContract.current===contractOrderId)return;derivedContract.current=contractOrderId;const contract = state?.orders.find(o => o.id === contractOrderId)?.governance?.contract; if (!contract?.incoterm) return;
+    React.useEffect(() => { if(derivedContract.current===contractOrderId)return;derivedContract.current=contractOrderId;const contract = editorIndex.orderById.get(contractOrderId)?.governance?.contract; if (!contract?.incoterm) return;
         const { code, place } = splitIncoterm(contract.incoterm), at = place || contract.deliveryPlace || '', destination = ['CFR', 'CIF', 'CPT', 'CIP', 'DAP', 'DPU', 'DDP'].includes(code);
         setForm(f => {
           const next = { ...f, incoterm: code || f.incoterm, ...(at && !destination && code !== 'EXW' && !f.portOfLoading ? { portOfLoading: at } : {}), ...(at && destination && !f.portOfDischarge ? { portOfDischarge: at } : {}) };
@@ -277,8 +372,23 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
           return next;
         }); }, [contractOrderId]); // eslint-disable-line react-hooks/exhaustive-deps
     // BB-ORD-6：按条目累计（本票 + 其他未取消出运）预判溢短装；超出须经理审批，短装仅提示。
-    const toleranceChecks = React.useMemo(() => { if (!state) return []; const totals = new Map<string, number>(); for (const row of lines) { try { const src = parseSource(state, row.source); if (src.kind === 'orderLine' && typeof row.quantity === 'number' && row.quantity > 0) totals.set(src.lineId, (totals.get(src.lineId) || 0) + row.quantity); } catch { } }
-        return [...totals].flatMap(([lineId, quantity]) => { const line = state.orderLines.find(l => l.id === lineId), order = state.orders.find(o => o.id === line?.orderId); if (!line || !order) return []; const reserved = state.fulfillment.shipments.filter(s => s.id !== shipment?.id && s.state !== 'cancelled').flatMap(s => s.lines.filter(l => l.lineId === lineId).map(l => l.quantity)).reduce((a, b) => a + b, 0); return [{ line, order, reserved, check: shipmentToleranceCheck(line, order.governance?.contract, reserved + quantity), pending: pendingOverShip(line) }]; }); }, [state, lines, shipment?.id, interfaceLocale()]);
+    const toleranceChecks = React.useMemo(() => {
+        if (!state) return [];
+        const totals = new Map<string, number>();
+        for (const row of lines) {
+            const src = editorIndex.parsedSourceByValue.get(row.source);
+            if (src && typeof row.quantity === 'number' && row.quantity > 0) {
+                totals.set(src.lineId, (totals.get(src.lineId) || 0) + row.quantity);
+            }
+        }
+        return [...totals].flatMap(([lineId, quantity]) => {
+            const line = editorIndex.orderLineById.get(lineId);
+            const order = line ? editorIndex.orderById.get(line.orderId) : undefined;
+            if (!line || !order) return [];
+            const reserved = editorIndex.scheduledByLineId.get(lineId) || 0;
+            return [{ line, order, reserved, check: shipmentToleranceCheck(line, order.governance?.contract, reserved + quantity), pending: pendingOverShip(line) }];
+        });
+    }, [state, lines, editorIndex, locale, englishReady]);
     const requestOverShip = async (item: typeof toleranceChecks[number]) => { if (blocked) return; setFailure(''); setOverNotice(''); setBusy(true); try {
         await run({ type: 'order.governance.requestOverShip', payload: { orderId: item.order.id, lineId: item.line.id, quantity: item.check.cumulative, reason: (overReason[item.line.id] || '').trim() } });
         setOverNotice(`已发起超量出运申请：${item.line.style} 累计 ${item.check.cumulative} ${item.line.unit}，等待订单审批人在审批中心决定。`);
@@ -405,7 +515,7 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
             <FormSection title={uiText("核对本次请求")}>
               <KeyValue items={[{ label:'收货方', value:effectiveConsignee }, ...(isDomesticOrder(sourceAnchor) ? [{ label:'贸易类型', value:'国内贸易（内销）' }, ...(form.booking ? [{ label:'国内物流单号', value:form.booking }] : [])] : [{ label:'运输', value:`${form.portOfLoading} → ${form.portOfDischarge}` }, { label:'贸易术语', value:form.incoterm }]), { label:isDomesticOrder(sourceAnchor)?'计划发货日':'计划出运日', value:form.plannedDate || '未记录' }, { label:'后勤要求', value:form.note || '未记录' }]}/>
               {lines.map((line,index) => <p key={index}>
-                {sourceOptionsForShipment.find(option => option.value === line.source)?.label} · {line.quantity}
+                {editorIndex.sourceOptionLabelByValue.get(line.source)} · {line.quantity}
                 {explicit ? <> · {dispatchOptions(line).find(option => option.value === line.dispatchSource)?.label}</> : null}
                 {(!explicit || line.dispatchSource === 'factory') && <>{uiText(" · 工厂确认 ")}{line.factoryConfirmedAt}</>}
               </p>)}
@@ -567,9 +677,30 @@ function shipmentDocIssueBlocker(root: MistState, d: FulfillmentDocument): strin
   return '';
 }
 
+const STAGE_ORDER: Record<Stage, number> = { returned: 0, business: 1, intake: 2, logistics: 3, departure: 4, departed: 5, cancelled: 6 };
+type ShipmentDerived = {
+  stage: Stage;
+  domestic: boolean;
+  hasPacking: boolean;
+  packingBlocker: string;
+  packingMatched: boolean;
+  flags: Array<{ key: 'overdue' | 'packing'; label: string }>;
+  hasOverdue: boolean;
+  hasPackingFlag: boolean;
+  hasAnyFlag: boolean;
+  factories: string[];
+  factorySet: Set<string>;
+  orderIds: string[];
+  orderCodes: string[];
+  customs: MistState['fulfillment']['customs'];
+  searchText: string;
+};
+
 export function ShipmentsPage() {
+  useInterfaceLanguage();
+  isEnglishCatalogueLoaded();
   const presentedError = React.useContext(MistPresentedErrorContext);
-  const { state, workspace, run, error, refresh, loading, saving, pending } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), editor = useEditor();
+  const { state, workspace, run, error, refresh, loading, saving, pending } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), editor = useEditor(), toast = useToast();
   const filePreview = useFilePreview();
   const liveSource=React.useRef({state,workspaceId:workspace?.id,revision:workspace?.revision,loading,error});liveSource.current={state,workspaceId:workspace?.id,revision:workspace?.revision,loading,error};
   const [resumeDraft,setResumeDraft]=useRouteDraft<ShipmentEditorDraft|null>(null), [editing, setEditing] = useRouteDraft<FulfillmentShipment | 'new' | null>(null), [packing, setPacking] = useRouteDraft<FulfillmentShipment | null>(null);
@@ -589,59 +720,275 @@ export function ShipmentsPage() {
   React.useEffect(() => {
     if (route.customerId && !route.section?.startsWith('order:')) setCustomerFilter(route.customerId);
   }, [route.customerId, route.section]);
+  const day = today(), locked = saving || !!pending;
+  const shipmentIndex = React.useMemo(() => {
+    const orderById = new Map<string, MistState['orders'][number]>();
+    const orderLineById = new Map<string, MistState['orderLines'][number]>();
+    const customerById = new Map<string, MistState['customers'][number]>();
+    const productionById = new Map<string, MistState['productions'][number]>();
+    const activeProductionsByLineId = new Map<string, MistState['productions'][number][]>();
+    const activePurchasesByLineId = new Map<string, MistState['fulfillment']['purchases'][number][]>();
+    const shipmentById = new Map<string, FulfillmentShipment>();
+    const shipmentDerivedById = new Map<string, ShipmentDerived>();
+    const domainPlansCount: Record<Domain, number> = { garment: 0, fabric: 0 };
+    if (!state) {
+      return {
+        all: [] as FulfillmentShipment[],
+        orderById, orderLineById, customerById, productionById,
+        activeProductionsByLineId, shipmentById, shipmentDerivedById, domainPlansCount,
+      };
+    }
+    for (const o of state.orders) {
+      if (!orderById.has(o.id)) orderById.set(o.id, o);
+    }
+    for (const l of state.orderLines) {
+      if (!orderLineById.has(l.id)) orderLineById.set(l.id, l);
+    }
+    for (const c of state.customers) {
+      if (!customerById.has(c.id)) customerById.set(c.id, c);
+    }
+    for (const p of state.productions) {
+      if (!productionById.has(p.id)) productionById.set(p.id, p);
+      if (!p.closed) {
+        const list = activeProductionsByLineId.get(p.lineId);
+        if (list) list.push(p);
+        else activeProductionsByLineId.set(p.lineId, [p]);
+      }
+    }
+    for (const po of state.fulfillment.purchases) {
+      if (po.state === 'cancelled') continue;
+      const list = activePurchasesByLineId.get(po.lineId);
+      if (list) list.push(po);
+      else activePurchasesByLineId.set(po.lineId, [po]);
+    }
+    const packingShipmentIds = new Set<string>();
+    const packingQtyByShipmentLineProd = new Map<string, number>();
+    for (const row of state.fulfillment.packing) {
+      packingShipmentIds.add(row.shipmentId);
+      const key = `${row.shipmentId}\0${row.lineId}\0${row.productionId ?? '\u0001'}`;
+      packingQtyByShipmentLineProd.set(key, (packingQtyByShipmentLineProd.get(key) || 0) + row.quantity);
+    }
+    const nonVoidDocShipmentIds = new Set<string>();
+    for (const doc of state.fulfillment.documents) {
+      if (doc.status !== 'void') nonVoidDocShipmentIds.add(doc.shipmentId);
+    }
+    const customsByShipmentId = new Map<string, MistState['fulfillment']['customs']>();
+    const nonDraftCustomsShipmentIds = new Set<string>();
+    for (const c of state.fulfillment.customs) {
+      const list = customsByShipmentId.get(c.shipmentId);
+      if (list) list.push(c);
+      else customsByShipmentId.set(c.shipmentId, [c]);
+      if (c.status !== 'draft') nonDraftCustomsShipmentIds.add(c.shipmentId);
+    }
+    for (const plan of readShippingPlans(state)) {
+      if (plan.state !== 'cancelled') domainPlansCount[plan.domain] += 1;
+    }
+    const all = state.fulfillment.shipments;
+    for (const s of all) {
+      if (!shipmentById.has(s.id)) shipmentById.set(s.id, s);
+      const domestic = s.tradeScope === 'domestic'
+        ? true
+        : s.tradeScope === 'export'
+          ? false
+          : s.lines.some(line => isDomesticOrder(orderById.get(line.orderId)));
+      const hasPacking = packingShipmentIds.has(s.id);
+      const customs = customsByShipmentId.get(s.id) ?? [];
+      let stage: Stage;
+      if (s.state === 'cancelled') stage = 'cancelled';
+      else if (s.state === 'departed') stage = 'departed';
+      else if (s.state === 'ready') stage = s.documentsSentAt || domestic ? 'departure' : 'business';
+      else if (s.handoff) stage = s.returned ? 'returned' : s.accepted ? 'logistics' : 'intake';
+      else {
+        const touched = !!s.booking || hasPacking || nonVoidDocShipmentIds.has(s.id) || customs.length > 0;
+        stage = touched ? 'logistics' : 'intake';
+      }
+      let hasGarmentBreakdown = false;
+      let hasMultiColorFabric = false;
+      const factorySet = new Set<string>();
+      const orderIdSet = new Set<string>();
+      const sourceLabels: string[] = [];
+      let linesMatched = s.lines.length > 0;
+      for (const line of s.lines) {
+        orderIdSet.add(line.orderId);
+        const order = orderById.get(line.orderId);
+        const orderLine = orderLineById.get(line.lineId);
+        const bd = (orderLine as (typeof orderLine & { breakdown?: { kind?: string; rows?: unknown[] } }) | undefined)?.breakdown;
+        if (bd?.kind === 'garment') hasGarmentBreakdown = true;
+        if (bd?.kind === 'fabric' && Array.isArray(bd.rows) && bd.rows.length > 1) hasMultiColorFabric = true;
+        if (linesMatched) {
+          const packedQty = round(packingQtyByShipmentLineProd.get(`${s.id}\0${line.lineId}\0${line.productionId ?? '\u0001'}`) || 0);
+          if (packedQty !== line.quantity) linesMatched = false;
+        }
+        if (line.productionId) {
+          const prod = productionById.get(line.productionId);
+          if (prod?.factory) factorySet.add(prod.factory);
+        } else {
+          const prods = activeProductionsByLineId.get(line.lineId);
+          if (prods) for (const prod of prods) if (prod.factory) factorySet.add(prod.factory);
+        }
+        const pos = activePurchasesByLineId.get(line.lineId);
+        if (pos) for (const po of pos) if (po.supplier) factorySet.add(po.supplier);
+        const orderCode = order?.code || line.orderId;
+        const lineStyle = orderLine?.style || line.lineId;
+        sourceLabels.push([orderCode, lineStyle].filter(Boolean).join(' · '));
+      }
+      const needsFabricColorCheck = s.domain === 'fabric' && s.state !== 'departed' && !nonDraftCustomsShipmentIds.has(s.id) && hasMultiColorFabric;
+      let packingBlocker = '';
+      if (needsFabricColorCheck && s.packingColorVersion !== 1 && hasPacking) {
+        packingBlocker = '请先核对每件面料的颜色';
+      } else if (hasGarmentBreakdown || needsFabricColorCheck || s.packingDetailVersion === 2 || s.packingColorVersion === 1) {
+        packingBlocker = packingBreakdownBlocker(state, {
+          ...s,
+          ...(hasGarmentBreakdown ? { packingDetailVersion: 2 as const } : {}),
+          ...(needsFabricColorCheck ? { packingColorVersion: 1 as const } : {}),
+        });
+      }
+      const isPackingMatched = !packingBlocker && linesMatched;
+      const flags: Array<{ key: 'overdue' | 'packing'; label: string }> = [];
+      let hasOverdue = false;
+      let hasPackingFlag = false;
+      if (!s.hiddenCount && stage !== 'departed' && stage !== 'cancelled') {
+        if (s.plannedDate && s.plannedDate < day) {
+          flags.push({ key: 'overdue', label: '计划出运日已过' });
+          hasOverdue = true;
+        }
+        if (hasPacking && !isPackingMatched) {
+          flags.push({ key: 'packing', label: packingBlocker ? '装箱明细待核对' : '装箱与计划不符' });
+          hasPackingFlag = true;
+        }
+      }
+      const factories = [...factorySet];
+      const orderIds = [...orderIdSet];
+      const orderCodes = orderIds.map(id => orderById.get(id)?.code || '订单不可用');
+      const searchText = `${s.code} ${s.customer} ${s.consignee} ${s.portOfLoading} ${s.portOfDischarge} ${s.booking} ${s.requestedBy} ${factories.join(' ')} ${sourceLabels.join(' ')}`.toLowerCase();
+      shipmentDerivedById.set(s.id, {
+        stage,
+        domestic,
+        hasPacking,
+        packingBlocker,
+        packingMatched: isPackingMatched,
+        flags,
+        hasOverdue,
+        hasPackingFlag,
+        hasAnyFlag: flags.length > 0,
+        factories,
+        factorySet,
+        orderIds,
+        orderCodes,
+        customs,
+        searchText,
+      });
+    }
+    return {
+      all,
+      orderById, orderLineById, customerById, productionById,
+      activeProductionsByLineId, shipmentById, shipmentDerivedById, domainPlansCount,
+    };
+  }, [state, day]);
   const hasOrderContext = route.section?.startsWith('order:') === true, sourceOrderId = hasOrderContext ? route.section!.slice(6) : undefined;
-  const incomingOrder = state?.orders.find(order => order.id === sourceOrderId);
+  const incomingOrder = sourceOrderId ? shipmentIndex.orderById.get(sourceOrderId) : undefined;
   const sourceOrder = incomingOrder && (!route.customerId || incomingOrder.customerId === route.customerId) ? incomingOrder : undefined;
   const invalidSource = hasOrderContext && !!state && !sourceOrder;
   const business = session.hasPermission('orders:write'), logistics = session.hasPermission('shipments:write'), canDocs = session.hasPermission('customs:write'), canSampleWrite = session.hasPermission('products:write'), canInvoiceWrite = session.hasPermission('invoices:write'), me = session.user?.id || '';
   const canOpenView = (view: AppView) => session.canAccessView ? session.canAccessView(view) : true;
   const canReadDocuments = canOpenView(AppView.DocumentCenter), canReadCustoms = canOpenView(AppView.Customs), canReadSamples = canOpenView(AppView.Samples), canReadFinance = canOpenView(AppView.PaymentVouchers), canReadOrders = canOpenView(AppView.Orders);
-  const day = today(), locked = saving || !!pending;
-  const all = state?.fulfillment.shipments || [];
-  const scoped = all.filter(shipment => !hasOrderContext || !!sourceOrder && shipment.customerId === sourceOrder.customerId && shipment.lines.some(line => line.orderId === sourceOrder.id));
-  const routed = all.find(shipment => shipment.id === route.id);
-  const domain: Domain = domainChoice || routed?.domain || (sourceOrder?.type as Domain | undefined) || preferredDomain({ userId: session.user?.id, workspaceId: workspace?.id, state }) || (scoped.some(s => s.domain === 'garment') || !scoped.some(s => s.domain === 'fabric') ? 'garment' : 'fabric');
-  const domainRows = hasOrderContext ? scoped : scoped.filter(s => s.domain === domain);
-  const shipmentFactories = (s: FulfillmentShipment): string[] => {
-    if (!state) return [];
-    const names = new Set<string>();
-    for (const line of s.lines) {
-      if (line.productionId) {
-        const prod = state.productions.find(p => p.id === line.productionId);
-        if (prod?.factory) names.add(prod.factory);
-      } else {
-        for (const prod of state.productions) if (prod.lineId === line.lineId && !prod.closed && prod.factory) names.add(prod.factory);
+  const scopedData = React.useMemo(() => {
+    const scoped: FulfillmentShipment[] = [];
+    const scopedById = new Map<string, FulfillmentShipment>();
+    const domainCounts: Record<Domain, number> = { garment: 0, fabric: 0 };
+    for (const shipment of shipmentIndex.all) {
+      if (hasOrderContext && (!sourceOrder || shipment.customerId !== sourceOrder.customerId || !shipment.lines.some(line => line.orderId === sourceOrder.id))) {
+        continue;
       }
-      for (const po of state.fulfillment.purchases) {
-        if (po.lineId === line.lineId && po.state !== 'cancelled' && po.supplier) names.add(po.supplier);
-      }
+      scoped.push(shipment);
+      if (!scopedById.has(shipment.id)) scopedById.set(shipment.id, shipment);
+      domainCounts[shipment.domain] += 1;
     }
-    return [...names];
-  };
+    return { scoped, scopedById, domainCounts };
+  }, [shipmentIndex.all, hasOrderContext, sourceOrder]);
+  const routed = route.id ? shipmentIndex.shipmentById.get(route.id) : undefined;
+  const domain: Domain = domainChoice || routed?.domain || (sourceOrder?.type as Domain | undefined) || preferredDomain({ userId: session.user?.id, workspaceId: workspace?.id, state }) || (scopedData.domainCounts.garment > 0 || scopedData.domainCounts.fabric === 0 ? 'garment' : 'fabric');
+  const domainData = React.useMemo(() => {
+    const domainRows = hasOrderContext ? scopedData.scoped : scopedData.scoped.filter(s => s.domain === domain);
+    let activeExecutionCount = 0;
+    for (const s of domainRows) if (s.state !== 'cancelled') activeExecutionCount += 1;
+    return { domainRows, activeExecutionCount };
+  }, [scopedData.scoped, hasOrderContext, domain]);
+  const domainRows = domainData.domainRows;
   const customerOptions = React.useMemo(() => {
     const map = new Map<string, string>();
     for (const s of domainRows) if (s.customerId) map.set(s.customerId, s.customer);
     if (customerFilter !== 'all' && !map.has(customerFilter)) {
-      const c = state?.customers.find(row => row.id === customerFilter);
+      const c = shipmentIndex.customerById.get(customerFilter);
       if (c) map.set(c.id, c.name);
     }
     return [{ value: 'all', label: '全部客户' }, ...[...map.entries()].sort((a, b) => a[1].localeCompare(b[1])).map(([value, label]) => ({ value, label }))];
-  }, [domainRows, customerFilter, state]);
+  }, [domainRows, customerFilter, shipmentIndex.customerById]);
   const factoryOptions = React.useMemo(() => {
     const names = new Set<string>();
-    for (const s of domainRows) for (const f of shipmentFactories(s)) names.add(f);
+    for (const s of domainRows) {
+      const derived = shipmentIndex.shipmentDerivedById.get(s.id);
+      if (derived) for (const f of derived.factories) names.add(f);
+    }
     return [{ value: 'all', label: '全部工厂' }, ...[...names].sort().map(name => ({ value: name, label: name }))];
-  }, [domainRows, state]);
-  const domainPlansCount = readShippingPlans(state).filter(p => p.domain === domain && p.state !== 'cancelled').length;
+  }, [domainRows, shipmentIndex.shipmentDerivedById]);
+  const domainPlansCount = shipmentIndex.domainPlansCount[domain];
   const needle = query.trim().toLowerCase();
-  const searched = !state ? [] : domainRows.filter(s => (hasOrderContext || customerFilter === 'all' || s.customerId === customerFilter)
-    && (hasOrderContext || factoryFilter === 'all' || shipmentFactories(s).includes(factoryFilter))
-    && (!needle || `${s.code} ${s.customer} ${s.consignee} ${s.portOfLoading} ${s.portOfDischarge} ${s.booking} ${s.requestedBy} ${shipmentFactories(s).join(' ')} ${s.lines.map(line => fulfillmentSourceLabel(state, { kind: 'orderLine', orderId: line.orderId, lineId: line.lineId })).join(' ')}`.toLowerCase().includes(needle))
-    && (flagFilter === 'all' || (flagFilter === 'mine' ? s.requesterId === me : shipmentFlags(state, s, day).some(flag => flag.key === flagFilter))));
-  const order: Record<Stage, number> = { returned: 0, business: 1, intake: 2, logistics: 3, departure: 4, departed: 5, cancelled: 6 };
-  const rows = !state ? [] : searched.filter(s => stageFilter === 'all' ? (s.hiddenCount ? s.state !== 'cancelled' : shipmentStage(state, s) !== 'cancelled') : !s.hiddenCount && shipmentStage(state, s) === stageFilter)
-    .sort((a, b) => Number(shipmentFlags(state, b, day).length > 0) - Number(shipmentFlags(state, a, day).length > 0) || order[shipmentStage(state, a)] - order[shipmentStage(state, b)] || (a.plannedDate || '9').localeCompare(b.plannedDate || '9'));
-  const selected = rows.find(s => s.id === picked) || (picked ? scoped.find(s => s.id === picked) : undefined);
+  const searched = React.useMemo(() => {
+    if (!state) return [] as FulfillmentShipment[];
+    return domainRows.filter(s => {
+      if (!hasOrderContext && customerFilter !== 'all' && s.customerId !== customerFilter) return false;
+      const derived = shipmentIndex.shipmentDerivedById.get(s.id);
+      if (!derived) return false;
+      if (!hasOrderContext && factoryFilter !== 'all' && !derived.factorySet.has(factoryFilter)) return false;
+      if (needle && !derived.searchText.includes(needle)) return false;
+      if (flagFilter !== 'all') {
+        if (flagFilter === 'mine') {
+          if (s.requesterId !== me) return false;
+        } else if (flagFilter === 'overdue') {
+          if (!derived.hasOverdue) return false;
+        } else if (!derived.hasPackingFlag) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }, [state, domainRows, hasOrderContext, customerFilter, factoryFilter, needle, flagFilter, me, shipmentIndex.shipmentDerivedById]);
+  const stageCounts = React.useMemo(() => {
+    const counts: Record<StageFilter, number> = {
+      all: 0, intake: 0, returned: 0, logistics: 0, business: 0, departure: 0, departed: 0, cancelled: 0,
+    };
+    for (const s of searched) {
+      const derived = shipmentIndex.shipmentDerivedById.get(s.id);
+      if (!derived) continue;
+      if (s.hiddenCount) {
+        if (s.state !== 'cancelled') counts.all += 1;
+      } else {
+        counts[derived.stage] += 1;
+        if (derived.stage !== 'cancelled') counts.all += 1;
+      }
+    }
+    return counts;
+  }, [searched, shipmentIndex.shipmentDerivedById]);
+  const rows = React.useMemo(() => {
+    if (!state) return [] as FulfillmentShipment[];
+    return searched
+      .filter(s => {
+        const derived = shipmentIndex.shipmentDerivedById.get(s.id);
+        if (!derived) return false;
+        return stageFilter === 'all'
+          ? (s.hiddenCount ? s.state !== 'cancelled' : derived.stage !== 'cancelled')
+          : !s.hiddenCount && derived.stage === stageFilter;
+      })
+      .sort((a, b) => {
+        const da = shipmentIndex.shipmentDerivedById.get(a.id);
+        const db = shipmentIndex.shipmentDerivedById.get(b.id);
+        return Number(Boolean(db?.hasAnyFlag)) - Number(Boolean(da?.hasAnyFlag))
+          || STAGE_ORDER[da?.stage ?? 'intake'] - STAGE_ORDER[db?.stage ?? 'intake']
+          || (a.plannedDate || '9').localeCompare(b.plannedDate || '9');
+      });
+  }, [state, searched, stageFilter, shipmentIndex.shipmentDerivedById]);
+  const selected = picked ? scopedData.scopedById.get(picked) : undefined;
   // 新建出运时就地补登合同收货条款，登记后回到同一来源继续。
   if (editor.spec) return editor.view;
 
@@ -649,13 +996,13 @@ export function ShipmentsPage() {
   const changeDomain = (value: Domain) => { setDomainChoice(value); rememberPreferredDomain(value, { userId: session.user?.id, workspaceId: workspace?.id }); setStageFilter('all'); setCustomerFilter('all'); setFactoryFilter('all'); setPicked(null); };
   const convertPlanToShipment = (planDraft: ShippingPlanConvertDraft) => {
     if (!state) return;
-    const firstOrder = state.orders.find(o => o.id === planDraft.lines[0]?.orderId);
+    const firstOrder = planDraft.lines[0]?.orderId ? shipmentIndex.orderById.get(planDraft.lines[0].orderId) : undefined;
     const contract = firstOrder?.governance?.contract;
     const parsedIncoterm = contract?.incoterm ? splitIncoterm(contract.incoterm) : { code: 'FOB', place: '' };
     const place = parsedIncoterm.place || contract?.deliveryPlace || '';
     const isDest = ['CFR', 'CIF', 'CPT', 'CIP', 'DAP', 'DPU', 'DDP'].includes(parsedIncoterm.code);
     const editorLines: ShipmentEditorLine[] = planDraft.lines.map(line => {
-      const branches = state.productions.filter(p => p.lineId === line.lineId && !p.closed);
+      const branches = shipmentIndex.activeProductionsByLineId.get(line.lineId) || [];
       const prodId = line.productionId || (branches.length === 1 ? branches[0].id : undefined);
       const source = prodId
         ? `production:${prodId}`
@@ -684,7 +1031,6 @@ export function ShipmentsPage() {
     });
     setEditing('new');
   };
-  const toast = useToast();
   const act = async (work: () => Promise<unknown>, done?: string) => { setFailure(''); try { await work(); if (done) toast(done); } catch (e) { setFailure(e instanceof Error ? e.message : String(e)); } };
   const termsSpec = (orderId?:string): ModuleEditorSpec => ({
     title:'核对来源合同收货与分批条款',
@@ -970,24 +1316,28 @@ export function ShipmentsPage() {
       },
     });
   };
-  const stageCount = (value: StageFilter) => !state ? 0 : value === 'all' ? searched.filter(s => s.hiddenCount ? s.state !== 'cancelled' : shipmentStage(state, s) !== 'cancelled').length : searched.filter(s => !s.hiddenCount && shipmentStage(state, s) === value).length;
-  const cancelledCount = stageCount('cancelled');
+  const cancelledCount = stageCounts.cancelled;
   const columns: Column<FulfillmentShipment>[] = [
     { key: 'code', header: '出运', width: 'minmax(170px,1.6fr)', render: s => <div className="mist-col" style={{ gap: 2 }}><Mono>{s.code}</Mono><small className="mist-muted">{s.customer}</small></div> },
     { key: 'mode', header: '运输', width: 'minmax(140px,1.2fr)', hideOnMobile: true, render: s => {
-      const dom = !!state && isDomesticShipment(state, s);
+      const dom = shipmentIndex.shipmentDerivedById.get(s.id)?.domestic ?? false;
       if (dom) {
         const carrier = [s.transport?.forwarder, s.transport?.vessel].filter(Boolean).join(' · ');
         return <div className="mist-col" style={{ gap: 2 }}><span>{carrier ? `${uiText('国内物流')} · ${carrier}` : uiText('国内物流')}</span><small className="mist-muted">{s.booking ? ui`物流单号 ${s.booking}` : uiText('待登记单号')}</small></div>;
       }
       return <div className="mist-col" style={{ gap: 2 }}><span>{uiText(MODE_LABEL[s.mode])} · {s.portOfLoading} → {s.portOfDischarge}</span><small className="mist-muted">{s.incoterm} · {uiText(s.booking ? `订舱 ${s.booking}` : '未订舱')}</small></div>;
     } },
-    { key: 'source', header: '来源', width: 'minmax(110px,1fr)', hideOnMobile: true, render: s => { const orders = [...new Set(s.lines.map(line => line.orderId))]; return <div className="mist-col" style={{ gap: 2 }}><span>{orders.length}{uiText(" 个订单 · ")}{s.lines.length}{uiText(" 条目")}</span><small className="mist-muted">{orders.map(id => state?.orders.find(o => o.id === id)?.code || '订单不可用').join('、')}</small></div>; } },
+    { key: 'source', header: '来源', width: 'minmax(110px,1fr)', hideOnMobile: true, render: s => { const derived = shipmentIndex.shipmentDerivedById.get(s.id); return <div className="mist-col" style={{ gap: 2 }}><span>{derived?.orderIds.length ?? 0}{uiText(" 个订单 · ")}{s.lines.length}{uiText(" 条目")}</span><small className="mist-muted">{derived?.orderCodes.join('、') || ''}</small></div>; } },
     { key: 'date', header: '计划 / 实际出运', width: '118px', hideOnMobile: true, render: s => {
-      const dom = !!state && isDomesticShipment(state, s);
-      return <div className="mist-col" style={{ gap: 2 }}><span className={state && shipmentFlags(state, s, day).some(flag => flag.key === 'overdue') ? 'mist-tone-bad' : undefined}>{s.departedAt ? `${dom ? '' : 'ATD '}${shortWhen(s.departedAt)}` : uiText(s.plannedDate || '未定')}</span><small className="mist-muted">{s.requestedBy}</small></div>;
+      const derived = shipmentIndex.shipmentDerivedById.get(s.id);
+      const dom = derived?.domestic ?? false;
+      return <div className="mist-col" style={{ gap: 2 }}><span className={derived?.hasOverdue ? 'mist-tone-bad' : undefined}>{s.departedAt ? `${dom ? '' : 'ATD '}${shortWhen(s.departedAt)}` : uiText(s.plannedDate || '未定')}</span><small className="mist-muted">{s.requestedBy}</small></div>;
     } },
-    { key: 'stage', header: '阶段', width: '112px', render: s => state ? <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={s.hiddenCount ? 'neutral' : STAGE_TONE[shipmentStage(state, s)]}>{s.hiddenCount ? uiText('部分可见') : uiText(shipmentStageLabel(s, shipmentStage(state, s), isDomesticShipment(state, s)))}</Pill>{shipmentFlags(state, s, day).map(flag => <small key={flag.key} className="mist-tone-bad">{uiText(flag.label)}</small>)}</div> : null },
+    { key: 'stage', header: '阶段', width: '112px', render: s => {
+      const derived = shipmentIndex.shipmentDerivedById.get(s.id);
+      if (!derived) return null;
+      return <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={s.hiddenCount ? 'neutral' : STAGE_TONE[derived.stage]}>{s.hiddenCount ? uiText('部分可见') : uiText(shipmentStageLabel(s, derived.stage, derived.domestic))}</Pill>{derived.flags.map(flag => <small key={flag.key} className="mist-tone-bad">{uiText(flag.label)}</small>)}</div>;
+    } },
   ];
   const canCreate = business ? <Button variant="primary" icon={Plus} disabled={!state || hasOrderContext && !sourceOrder} data-ai-guide="shipments.create" data-ai-guide-label={uiText("新建出运")} onClick={() => setEditing('new')}>{uiText("新建出运")}</Button> : undefined;
   const empty = domainRows.length
@@ -1038,8 +1388,9 @@ export function ShipmentsPage() {
         onFinance={canReadFinance ? (orderId, customerId) => go('payment-vouchers', undefined, { section: 'funding:' + orderId, customerId }) : undefined} />
     : <EmptyState icon={Ship} title={uiText("出运详情")} description={uiText(loading ? '正在读取出运' : '从列表选择一票出运，查看来源范围、装箱、单证与离港轨迹')} compact />;
 
-  const summary = selected && state ? (() => {
-    const dom = isDomesticShipment(state, selected), stage = shipmentStage(state, selected), flags = shipmentFlags(state, selected, day), orders = new Set(selected.lines.map(line => line.orderId)).size;
+  const selectedDerived = selected ? shipmentIndex.shipmentDerivedById.get(selected.id) : undefined;
+  const summary = selected && state && selectedDerived ? (() => {
+    const dom = selectedDerived.domestic, stage = selectedDerived.stage, flags = selectedDerived.flags, orders = selectedDerived.orderIds.length;
     const carrier = [selected.transport?.forwarder, selected.transport?.vessel].filter(Boolean).join(' · ');
     return <PreviewSummary openLabel="打开出运详情" onOpen={() => full.open(selected.id)} data={{ code: selected.code, status: <Pill tone={selected.hiddenCount ? 'neutral' : STAGE_TONE[stage]}>{selected.hiddenCount ? uiText('部分可见') : uiText(shipmentStageLabel(selected, stage, dom))}</Pill>, title: selected.customer,
       description: dom ? (carrier ? `${uiText('国内物流')} · ${carrier}` : uiText('国内物流')) : `${uiText(MODE_LABEL[selected.mode])} · ${selected.portOfLoading} → ${selected.portOfDischarge}`,
@@ -1062,7 +1413,7 @@ export function ShipmentsPage() {
         {sourceOrder && <Button onClick={() => go('orders/detail', sourceOrder.id, { customerId: sourceOrder.customerId, section: sourceOrder.type })}>{uiText("返回来源订单")}</Button>}
         {sourceOrder && !isDomesticOrder(sourceOrder) && <Button icon={CalendarClock} onClick={() => go('shipments', undefined, { section: 'plans', customerId: sourceOrder.customerId, ...(route.orderLineId ? { orderLineId: route.orderLineId } : {}), ...(route.productionId ? { productionId: route.productionId } : {}) })}>{uiText("查看出运计划")}</Button>}
         {hasOrderContext && <Button onClick={() => go('shipments')}>{uiText("查看全部出运")}</Button>}
-        <Button icon={Download} disabled={!rows.length} onClick={() => exportRecords('出运台账', ['编号', '客户', '收货方', '运输', '起运港', '目的港', '计划日', '阶段', '实际离港'], rows.map(s => { const dom = isDomesticShipment(state!, s); return [s.code, s.customer, s.consignee, dom ? '国内物流' : MODE_LABEL[s.mode], dom ? '' : s.portOfLoading, s.portOfDischarge, s.plannedDate, s.hiddenCount ? '部分可见' : shipmentStageLabel(s, shipmentStage(state!, s), dom), s.departedAt || '']; }))}>{uiText("导出")}</Button>
+        <Button icon={Download} disabled={!rows.length} onClick={() => exportRecords('出运台账', ['编号', '客户', '收货方', '运输', '起运港', '目的港', '计划日', '阶段', '实际离港'], rows.map(s => { const derived = shipmentIndex.shipmentDerivedById.get(s.id); const dom = derived?.domestic ?? false; const stg = derived?.stage ?? shipmentStage(state!, s); return [s.code, s.customer, s.consignee, dom ? '国内物流' : MODE_LABEL[s.mode], dom ? '' : s.portOfLoading, s.portOfDischarge, s.plannedDate, s.hiddenCount ? '部分可见' : shipmentStageLabel(s, stg, dom), s.departedAt || '']; }))}>{uiText("导出")}</Button>
         {business && <Button icon={ScrollText} disabled={!state || hasOrderContext && !sourceOrder} onClick={() => editor.open(termsSpec())}>{uiText("核对合同收货条款")}</Button>}
         {canCreate}
       </>} />
@@ -1071,7 +1422,7 @@ export function ShipmentsPage() {
     {!state ? <Card><EmptyState icon={Ship} title={uiText(loading?'正在读取出运资料':'出运资料未读取')} /></Card> : <>
     {!hasOrderContext && (
       <div className="mist-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
-        <Tabs<Domain> value={domain} onChange={changeDomain} options={[{ value: 'garment', label: '成衣业务', count: scoped.filter(s => s.domain === 'garment').length }, { value: 'fabric', label: '面料业务', count: scoped.filter(s => s.domain === 'fabric').length }]} />
+        <Tabs<Domain> value={domain} onChange={changeDomain} options={[{ value: 'garment', label: '成衣业务', count: scopedData.domainCounts.garment }, { value: 'fabric', label: '面料业务', count: scopedData.domainCounts.fabric }]} />
         <Tabs<'execution' | 'plans'>
           value={sectionTab}
           onChange={next => {
@@ -1082,7 +1433,7 @@ export function ShipmentsPage() {
           }}
           options={[
             { value: 'plans', label: '出运计划', count: domainPlansCount, guideKey: 'shipments.tab.plans', guideLabel: uiText('出运计划') },
-            { value: 'execution', label: '出运执行', count: domainRows.filter(s => s.state !== 'cancelled').length, guideKey: 'shipments.tab.list', guideLabel: uiText('出运执行') },
+            { value: 'execution', label: '出运执行', count: domainData.activeExecutionCount, guideKey: 'shipments.tab.list', guideLabel: uiText('出运执行') },
           ]}
         />
       </div>
@@ -1097,7 +1448,7 @@ export function ShipmentsPage() {
         onConvertToShipment={convertPlanToShipment}
         onOpenShipment={shipmentId => {
           setSectionTab('execution');
-          const target = all.find(s => s.id === shipmentId);
+          const target = shipmentIndex.shipmentById.get(shipmentId);
           if (target) pick(target);
           else go('shipments', shipmentId);
         }}
@@ -1107,13 +1458,13 @@ export function ShipmentsPage() {
     <div data-shipments-pipeline>
       <style>{`[data-shipments-pipeline] .mist-pipeline button small { text-wrap: balance; }`}</style>
       <Pipeline<StageFilter> value={stageFilter} onChange={setStageFilter} items={[
-        { value: 'all', label: '进行中与已出运', count: stageCount('all'), color: 'var(--mist-ink-2)' },
-        { value: 'intake', label: '待物流接手', count: stageCount('intake'), color: 'var(--mist-warn)' },
-        ...(stageCount('returned') ? [{ value: 'returned' as const, label: '已退回业务', count: stageCount('returned'), color: 'var(--mist-bad)' }] : []),
-        { value: 'logistics', label: '物流处理中', count: stageCount('logistics'), color: 'var(--mist-accent)' },
-        { value: 'business', label: '资料已回业务', count: stageCount('business'), color: 'var(--mist-warn)' },
-        { value: 'departure', label: '待离港', count: stageCount('departure'), color: 'var(--mist-accent)' },
-        { value: 'departed', label: '已出运', count: stageCount('departed'), color: 'var(--mist-ok)' },
+        { value: 'all', label: '进行中与已出运', count: stageCounts.all, color: 'var(--mist-ink-2)' },
+        { value: 'intake', label: '待物流接手', count: stageCounts.intake, color: 'var(--mist-warn)' },
+        ...(stageCounts.returned ? [{ value: 'returned' as const, label: '已退回业务', count: stageCounts.returned, color: 'var(--mist-bad)' }] : []),
+        { value: 'logistics', label: '物流处理中', count: stageCounts.logistics, color: 'var(--mist-accent)' },
+        { value: 'business', label: '资料已回业务', count: stageCounts.business, color: 'var(--mist-warn)' },
+        { value: 'departure', label: '待离港', count: stageCounts.departure, color: 'var(--mist-accent)' },
+        { value: 'departed', label: '已出运', count: stageCounts.departed, color: 'var(--mist-ok)' },
         ...(cancelledCount ? [{ value: 'cancelled' as const, label: '已取消', count: cancelledCount, color: 'var(--mist-ink-3)' }] : []),
       ]} />
     </div>
@@ -1123,7 +1474,7 @@ export function ShipmentsPage() {
       {!hasOrderContext && <Dropdown<string> label={uiText("工厂")} value={factoryFilter} onChange={setFactoryFilter} options={factoryOptions} />}
       <Dropdown<FlagFilter> label={uiText("筛选")} value={flagFilter} onChange={setFlagFilter} options={[{ value: 'all', label: '全部' }, { value: 'mine', label: '我发起的' }, { value: 'overdue', label: '计划出运日已过' }, { value: 'packing', label: '装箱与计划不符' }]} />
     </Toolbar>
-    <ListDetail freezeLayout={!!dialog || !!departure} drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.code} · ${selected.customer}` : '出运详情'} drawerSub={selected ? (state && isDomesticShipment(state, selected) ? [uiText('国内物流'), selected.transport?.forwarder, selected.transport?.vessel].filter(Boolean).join(' · ') : `${uiText(MODE_LABEL[selected.mode])} · ${selected.portOfLoading} → ${selected.portOfDischarge}`) : undefined}
+    <ListDetail freezeLayout={!!dialog || !!departure} drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.code} · ${selected.customer}` : '出运详情'} drawerSub={selected ? (selectedDerived?.domestic ? [uiText('国内物流'), selected.transport?.forwarder, selected.transport?.vessel].filter(Boolean).join(' · ') : `${uiText(MODE_LABEL[selected.mode])} · ${selected.portOfLoading} → ${selected.portOfDischarge}`) : undefined}
       list={<Card><DataTable ariaLabel={uiText("出运列表")} loading={loading} rows={rows} rowKey={s => s.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} /></Card>}
       detail={detail} summary={summary} /></>}</>}
     <ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />

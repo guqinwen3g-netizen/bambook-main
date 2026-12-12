@@ -484,4 +484,100 @@ describe('monthly voucher export', () => {
     exec({ type: 'finance.period.close', payload: { month: '2026-12', note: '十二月结账' } }, '2027-01-02T02:00:00Z');
     expect(() => exec({ type: 'payable.bill.void', payload: { id: heldId, reason: '尝试作废已结 12 月票据' } }, '2027-01-03T02:00:00Z')).toThrow('2026-12 已结账');
   });
+
+  it('已结账月份的未分配供应商付款允许在后续开放月分配到新票据，且冲回旧月分配仍被严格拦截', () => {
+    let seq = 0;
+    const at = (now: string, actorId = 'fin', actorName = '林舒'): MistContext => ({
+      id: () => `sp-${++seq}`, now, actorId, actorName,
+    });
+    let state = createMistState(at('2026-10-14T02:00:00Z'), 'demo');
+    state.payables!.bills = [];
+    state.payables!.payments = [];
+    state.payables!.allocations = [];
+    state.payables!.reversals = [];
+    const po = state.fulfillment.purchases[0]!;
+    po.currency = 'USD';
+    po.price = 10;
+    po.quantity = 200;
+    state.fulfillment.receipts = state.fulfillment.receipts.filter(r => r.purchaseId !== po.id);
+    state.fulfillment.receipts.push({
+      id: 'rc-sp-1', purchaseId: po.id, date: '2026-10-10', quantity: 200, rejected: 0,
+      destination: 'warehouse', location: '上海仓', evidence: '到货签收', fileIds: [], at: '2026-10-10T02:00:00Z', actor: '仓管',
+    });
+
+    const exec = (cmd: MistCommand, now: string, actorId = 'fin', actorName = '林舒') => {
+      const out = applyMistCommand(state, cmd, at(now, actorId, actorName));
+      state = out.state;
+      return out.result as { id: string };
+    };
+
+    // 1) 10 月登记票据 bill-oct (600 USD)，并登记一笔 1000 USD 供应商付款（其中 600 分配给 bill-oct，400 留未分配）
+    const billOctId = exec({
+      type: 'payable.bill.register',
+      payload: {
+        supplierId: po.supplierId, invoiceNo: 'OCT-BILL-1', invoiceDate: '2026-10-10', currency: 'USD',
+        amount: 600, taxAmount: 0, lines: [{ purchaseId: po.id, amount: 600 }], due: '2026-11-10', dueBasis: '月结',
+      },
+    }, '2026-10-10T02:00:00Z').id;
+
+    state.payables!.payments.push({
+      id: 'spay-oct-1', code: 'SPY-2610-001', supplierId: po.supplierId, supplier: po.supplier,
+      currency: 'USD', amount: 1000, date: '2026-10-14', reference: 'BANK-OCT-1',
+      note: '', fileIds: [], actor: '林舒', createdAt: '2026-10-14T02:00:00Z', paymentId: 'pv-oct-1',
+    } as any);
+    exec({
+      type: 'payable.payment.allocate',
+      payload: { supplierPaymentId: 'spay-oct-1', allocations: [{ billId: billOctId, amount: 600 }] },
+    }, '2026-10-14T03:00:00Z');
+    const octAllocId = state.payables!.allocations[0]!.id;
+    expect(payablesFxPositions(state, '2026-10-31').find(x => x.refId === 'spay-oct-1')?.amount).toBe(400);
+
+    // 2) 11 月初结账 2026-10
+    exec({ type: 'finance.period.close', payload: { month: '2026-10', note: '十月结账' } }, '2026-11-05T02:00:00Z');
+
+    // 3) 11 月冲回 10 月旧分配与 10 月旧付款均须按原月严格拦截
+    const snapClosed = structuredClone(state);
+    expect(() => exec({
+      type: 'payable.allocation.reverse',
+      payload: { allocationId: octAllocId, reason: '尝试冲回十月分配' },
+    }, '2026-11-06T02:00:00Z')).toThrow('2026-10 已结账');
+    expect(() => exec({
+      type: 'payable.payment.reverse',
+      payload: { supplierPaymentId: 'spay-oct-1', reason: '尝试冲回十月付款' },
+    }, '2026-11-06T02:00:00Z')).toThrow('2026-10 已结账');
+    expect(state).toEqual(snapClosed);
+
+    // 4) 11 月登记新票据 bill-nov (400 USD)，将 10 月未分配余款 400 分配到 bill-nov，顺利放行！
+    const billNovId = exec({
+      type: 'payable.bill.register',
+      payload: {
+        supplierId: po.supplierId, invoiceNo: 'NOV-BILL-1', invoiceDate: '2026-11-08', currency: 'USD',
+        amount: 400, taxAmount: 0, lines: [{ purchaseId: po.id, amount: 400 }], due: '2026-12-08', dueBasis: '月结',
+      },
+    }, '2026-11-08T02:00:00Z').id;
+
+    exec({
+      type: 'payable.payment.allocate',
+      payload: { supplierPaymentId: 'spay-oct-1', allocations: [{ billId: billNovId, amount: 400 }] },
+    }, '2026-11-10T02:00:00Z');
+    const novAlloc = state.payables!.allocations.find(a => a.billId === billNovId)!;
+    expect(novAlloc).toMatchObject({ supplierPaymentId: 'spay-oct-1', billId: billNovId, amount: 400 });
+
+    // 历史 10 月末外币重估头寸保持 400 不被 11 月分配污染；11 月末已抵清为 0
+    expect(payablesFxPositions(state, '2026-10-31').find(x => x.refId === 'spay-oct-1')?.amount).toBe(400);
+    expect(payablesFxPositions(state, '2026-11-30').some(x => x.refId === 'spay-oct-1' || x.refId === billNovId)).toBe(false);
+
+    // 5) 11 月开放期间，可正常冲回 11 月刚做的分配并重新分配；结账 2026-11 后再冲回则被拦截
+    exec({ type: 'payable.allocation.reverse', payload: { allocationId: novAlloc.id, reason: '核销调整' } }, '2026-11-11T02:00:00Z');
+    exec({
+      type: 'payable.payment.allocate',
+      payload: { supplierPaymentId: 'spay-oct-1', allocations: [{ billId: billNovId, amount: 400 }] },
+    }, '2026-11-12T02:00:00Z');
+    const novAlloc2Id = state.payables!.allocations.at(-1)!.id;
+    exec({ type: 'finance.period.close', payload: { month: '2026-11', note: '十一月结账' } }, '2026-12-02T02:00:00Z');
+    expect(() => exec({
+      type: 'payable.allocation.reverse',
+      payload: { allocationId: novAlloc2Id, reason: '尝试冲回已结十一月分配' },
+    }, '2026-12-03T02:00:00Z')).toThrow('2026-11 已结账');
+  });
 });

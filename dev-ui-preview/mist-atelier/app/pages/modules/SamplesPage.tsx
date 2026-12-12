@@ -3,7 +3,7 @@ import {isCalendarDay} from '../../../../../server/src/shared/mistBusinessClock'
 import { sampleUnitAllowsDecimal } from '../../../../../server/src/shared/mistDevelopmentDomain';
 import {MistPresentedErrorContext} from '../../runtime/errorPresentation';
 import {SAMPLE_SEND_PURPOSES,sampleSendPurpose} from '../../../../../server/src/shared/mistSampleSending';
-import { uiText, ui } from '../../../../../services/interfaceLanguage';
+import { isEnglishCatalogueLoaded, uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 /** 样品仓库：面料按档案汇总形态余额，成衣按每件实物；详情卡承接借出、寄出、归还、移位与送检。 */
 import { breakdownSizeTotals, type OrderLineBreakdown } from '../../../../../server/src/shared/mistOrderBreakdown';
 import { parseShippingSampleSizes } from '../../../../../server/src/shared/mistShippingSample';
@@ -13,7 +13,7 @@ import React from 'react';
 import { ArrowLeftRight, Download, Layers, Package, Pencil, Plus, RefreshCw, SearchX, Send, Shirt, Undo2 } from 'lucide-react';
 import { Banner, Button, Card, DataTable, Dropdown, EmptyState, Facts, Icon, MistPage, Mono, ObjectCell, PageHeader, Pagination, Pill, Pipeline, SearchField, Tabs, TextLink, Thumb, Timeline, Toolbar, type Column } from '../../../../../components/mist';
 import type { FulfillmentSample, SampleMovement } from '../../../../../server/src/shared/mistFulfillment';
-import { fulfillmentBranchCode, fulfillmentSourceLabel, fulfillmentSourceObjectTitle, fulfillmentPositions, fulfillmentSampleRoleLabel, sampleDeleteBlocker, sampleLoanRemaining } from '../../../../../server/src/shared/mistFulfillment';
+import { fulfillmentPositions, fulfillmentSampleRoleLabel, sampleDeleteBlocker } from '../../../../../server/src/shared/mistFulfillment';
 import { developmentDomain } from '../../../../../server/src/shared/mistDevelopmentDomain';
 import type { MistOrderLine, MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { useMistWorkspace } from '../../runtime/workspace';
@@ -27,7 +27,7 @@ import { useRouteDraft } from './useRouteDraft';
 import { ActionBar, DetailBlock, DetailBody, ListDetail, shortWhen } from './pageKit';
 import { COMMON_COLORS, FABRIC_SAMPLE_FORMS, GARMENT_SAMPLE_FORMS, GARMENT_SINGLE_SIZES, SAMPLE_FORMS } from '../../runtime/tradeOptions';
 import { SampleRequests } from './SampleRequests';
-import { manualLinkFields,newManualLinks,changedManualLinks,manualLinkInitial,manualSearchTerms,ManualSampleLinksView,manualSampleReview } from './SampleManualLinks';
+import { manualLinkFields,newManualLinks,changedManualLinks,manualLinkInitial,ManualSampleLinksView,manualSampleReview } from './SampleManualLinks';
 import { readSampleRequests } from '../../../../../server/src/shared/mistSampleRequests';
 import { businessWhen } from './pageKit';
 import { FailureNotice } from '../../runtime/FailureNotice';
@@ -72,22 +72,155 @@ function incomingMovementDay(sample:FulfillmentSample,movement:SampleMovement):s
   return isCalendarDay(day)?day:undefined;
 }
 
-function sampleFacts(state: MistState, sample: FulfillmentSample, day: string) {
-  const movements = state.fulfillment.sampleMovements.filter(movement => movement.sampleId === sample.id);
-  const openLoans = movements.filter(movement => movement.kind === 'lend' && sampleLoanRemaining(state, movement.id) > 0);
-  const lent = openLoans.reduce((total, loan) => total + sampleLoanRemaining(state, loan.id), 0);
-  const overdue = openLoans.filter(loan => loan.expectedReturn && loan.expectedReturn < day);
-  const sent = movements.some(movement => movement.kind === 'send');
-  const last = movements.slice().sort((a, b) => a.at.localeCompare(b.at)).pop();
-  return { movements, openLoans, lent: Math.round(lent * 10000) / 10000, overdue, sent, last };
+type SampleFacts = {
+  movements: SampleMovement[];
+  openLoans: SampleMovement[];
+  lent: number;
+  overdue: SampleMovement[];
+  sent: boolean;
+  last: SampleMovement | undefined;
+};
+type RowStatus = { key: StatusFilter; label: string; tone: 'ok' | 'warn' | 'bad' | 'neutral' };
+type SampleIndex = {
+  sampleById: Map<string, FulfillmentSample>;
+  devById: Map<string, MistState['devs'][number]>;
+  versionById: Map<string, MistState['versions'][number]>;
+  orderById: Map<string, MistState['orders'][number]>;
+  orderLineById: Map<string, MistOrderLine>;
+  productionById: Map<string, MistState['productions'][number]>;
+  purchaseById: Map<string, MistState['fulfillment']['purchases'][number]>;
+  productById: Map<string, NonNullable<MistState['market']>['products'][number]>;
+  customerById: Map<string, MistState['customers'][number]>;
+  supplierById: Map<string, NonNullable<MistState['market']>['suppliers'][number]>;
+  shipmentById: Map<string, MistState['fulfillment']['shipments'][number]>;
+  movementsBySampleId: Map<string, SampleMovement[]>;
+  loanReturnedById: Map<string, number>;
+  qcTasksBySampleId: Map<string, MistState['fulfillment']['qcTasks']>;
+  loanRemaining: (loan: SampleMovement) => number;
+  branchCodeOf: (productionId?: string) => string;
+  sourceObjectTitleOf: (s: FulfillmentSample['source']) => string;
+  sourceLabelOf: (s: FulfillmentSample['source']) => string;
+  manualTermsOf: (sample: FulfillmentSample) => Array<string | undefined>;
+};
+const EMPTY_MOVEMENTS: SampleMovement[] = [];
+const EMPTY_QC_TASKS: MistState['fulfillment']['qcTasks'] = [];
+const EMPTY_FACTS: SampleFacts = { movements: EMPTY_MOVEMENTS, openLoans: EMPTY_MOVEMENTS, lent: 0, overdue: EMPTY_MOVEMENTS, sent: false, last: undefined };
+const DEFAULT_ROW_STATUS: RowStatus = { key: 'all', label: '', tone: 'neutral' };
+
+function buildSampleIndex(state: MistState | null | undefined): SampleIndex {
+  const sampleById = new Map<string, FulfillmentSample>();
+  const devById = new Map<string, MistState['devs'][number]>();
+  const versionById = new Map<string, MistState['versions'][number]>();
+  const orderById = new Map<string, MistState['orders'][number]>();
+  const orderLineById = new Map<string, MistOrderLine>();
+  const productionById = new Map<string, MistState['productions'][number]>();
+  const purchaseById = new Map<string, MistState['fulfillment']['purchases'][number]>();
+  const productById = new Map<string, NonNullable<MistState['market']>['products'][number]>();
+  const customerById = new Map<string, MistState['customers'][number]>();
+  const supplierById = new Map<string, NonNullable<MistState['market']>['suppliers'][number]>();
+  const shipmentById = new Map<string, MistState['fulfillment']['shipments'][number]>();
+  const movementsBySampleId = new Map<string, SampleMovement[]>();
+  const loanReturnedUnitsById = new Map<string, number>();
+  const loanReturnedById = new Map<string, number>();
+  const qcTasksBySampleId = new Map<string, MistState['fulfillment']['qcTasks']>();
+
+  if (state) {
+    for (const s of state.fulfillment.samples) if (!sampleById.has(s.id)) sampleById.set(s.id, s);
+    for (const d of state.devs) if (!devById.has(d.id)) devById.set(d.id, d);
+    for (const v of state.versions) if (!versionById.has(v.id)) versionById.set(v.id, v);
+    for (const o of state.orders) if (!orderById.has(o.id)) orderById.set(o.id, o);
+    for (const l of state.orderLines) if (!orderLineById.has(l.id)) orderLineById.set(l.id, l);
+    for (const p of state.productions) if (!productionById.has(p.id)) productionById.set(p.id, p);
+    for (const po of state.fulfillment.purchases) if (!purchaseById.has(po.id)) purchaseById.set(po.id, po);
+    for (const pr of state.market?.products ?? []) if (!productById.has(pr.id)) productById.set(pr.id, pr);
+    for (const c of state.customers) if (!customerById.has(c.id)) customerById.set(c.id, c);
+    for (const sup of state.market?.suppliers ?? []) if (!supplierById.has(sup.id)) supplierById.set(sup.id, sup);
+    for (const sh of state.fulfillment.shipments) if (!shipmentById.has(sh.id)) shipmentById.set(sh.id, sh);
+    for (const m of state.fulfillment.sampleMovements) {
+      const list = movementsBySampleId.get(m.sampleId);
+      if (list) list.push(m);
+      else movementsBySampleId.set(m.sampleId, [m]);
+      if (m.kind === 'return' && m.loanId) {
+        loanReturnedUnitsById.set(m.loanId, (loanReturnedUnitsById.get(m.loanId) ?? 0) + Math.round(m.quantity * 10000));
+      }
+    }
+    for (const [loanId, units] of loanReturnedUnitsById) {
+      loanReturnedById.set(loanId, Math.round(units) / 10000);
+    }
+    for (const t of state.fulfillment.qcTasks) {
+      if (!t.sampleId) continue;
+      const list = qcTasksBySampleId.get(t.sampleId);
+      if (list) list.push(t);
+      else qcTasksBySampleId.set(t.sampleId, [t]);
+    }
+  }
+
+  const loanRemaining = (loan: SampleMovement) => {
+    if (loan.kind !== 'lend') return 0;
+    const returnedUnits = loanReturnedUnitsById.get(loan.id) ?? 0;
+    return Math.round(Math.round(loan.quantity * 10000) - returnedUnits) / 10000;
+  };
+  const branchCodeOf = (productionId?: string): string => {
+    if (!productionId) return '';
+    const prod = productionById.get(productionId);
+    if (!prod) return '';
+    const po = prod.sourcePurchaseId ? purchaseById.get(prod.sourcePurchaseId) : undefined;
+    return po?.code || prod.code;
+  };
+  const sourceObjectTitleOf = (s: FulfillmentSample['source']): string => {
+    if (s.kind === 'developmentIncoming') {
+      const dev = devById.get(s.devId);
+      return `开发来样 · ${dev?.name || dev?.code || '开发案不可见'}`;
+    }
+    if (s.kind === 'manual') return s.description;
+    if (s.kind === 'version') {
+      const dev = devById.get(s.devId);
+      const ver = versionById.get(s.versionId);
+      return [dev?.name || dev?.code || s.devId, ver?.label || s.versionId].filter(Boolean).join(' · ');
+    }
+    const line = orderLineById.get(s.lineId);
+    return line ? [line.style, line.name && line.name !== line.style ? line.name : ''].filter(Boolean).join(' · ') || s.lineId : s.lineId;
+  };
+  const sourceLabelOf = (s: FulfillmentSample['source']): string => {
+    if (s.kind === 'developmentIncoming') return `开发来样 · ${devById.get(s.devId)?.code || '开发案不可见'}`;
+    if (s.kind === 'manual') return s.description;
+    if (s.kind === 'version') return `${devById.get(s.devId)?.code || s.devId} · ${versionById.get(s.versionId)?.label || s.versionId}`;
+    const orderCode = orderById.get(s.orderId)?.code || s.orderId;
+    const branchCode = branchCodeOf(s.productionId);
+    if (branchCode) return `${orderCode} · ${branchCode}`;
+    const lineStyle = orderLineById.get(s.lineId)?.style || s.lineId;
+    return [orderCode, lineStyle].filter(Boolean).join(' · ');
+  };
+  const manualTermsOf = (sample: FulfillmentSample): Array<string | undefined> => {
+    if (!sample.manualLinks) return [];
+    const links = sample.manualLinks;
+    const productId = links.archiveId ? sampleById.get(links.archiveId)?.manualLinks?.productId : links.productId;
+    const product = productId ? productById.get(productId) : undefined;
+    const customer = links.customerId ? customerById.get(links.customerId) : undefined;
+    const supplier = links.supplierId ? supplierById.get(links.supplierId) : undefined;
+    return [product?.sku, product?.name, product?.supplierCode, customer?.name, supplier?.name];
+  };
+
+  return {
+    sampleById, devById, versionById, orderById, orderLineById, productionById, purchaseById,
+    productById, customerById, supplierById, shipmentById, movementsBySampleId, loanReturnedById,
+    qcTasksBySampleId, loanRemaining, branchCodeOf, sourceObjectTitleOf, sourceLabelOf, manualTermsOf,
+  };
 }
 
-function rowStatus(state: MistState, row: LedgerRow, day: string): { key: StatusFilter; label: string; tone: 'ok' | 'warn' | 'bad' | 'neutral' } {
-  const facts = row.samples.map(sample => sampleFacts(state, sample, day));
-  if (facts.some(fact => fact.overdue.length)) return { key: 'overdue', label: '逾期未还', tone: 'bad' };
-  if (facts.some(fact => fact.openLoans.length)) return { key: 'lent', label: row.shelf === 'fabric' ? '部分借出' : '借出中', tone: 'warn' };
+function rowStatusFromFacts(row: LedgerRow, factsBySampleId: Map<string, SampleFacts>): RowStatus {
+  let hasOverdue = false, hasOpenLoan = false, hasSent = false;
+  for (const sample of row.samples) {
+    const fact = factsBySampleId.get(sample.id);
+    if (!fact) continue;
+    if (fact.overdue.length) hasOverdue = true;
+    if (fact.openLoans.length) hasOpenLoan = true;
+    if (fact.sent) hasSent = true;
+  }
+  if (hasOverdue) return { key: 'overdue', label: '逾期未还', tone: 'bad' };
+  if (hasOpenLoan) return { key: 'lent', label: row.shelf === 'fabric' ? '部分借出' : '借出中', tone: 'warn' };
   if (row.samples.some(sample => sample.available > 0)) return { key: 'available', label: row.shelf === 'fabric' ? '可用' : '在库', tone: 'ok' };
-  return { key: 'empty', label: facts.some(fact => fact.sent) ? '已寄出' : '无可用', tone: 'neutral' };
+  return { key: 'empty', label: hasSent ? '已寄出' : '无可用', tone: 'neutral' };
 }
 
 const locationSummary = (row: LedgerRow) => {
@@ -96,6 +229,9 @@ const locationSummary = (row: LedgerRow) => {
 };
 
 export function SamplesPage() {
+  const locale = useInterfaceLanguage();
+  const englishReady = isEnglishCatalogueLoaded();
+  void locale; void englishReady;
   const presentedError = React.useContext(MistPresentedErrorContext);
   const { state, loading, error, run, saving, pending, workspace } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), editor = useEditor();
   const attachFiles=useRecordAttachment();
@@ -108,54 +244,152 @@ export function SamplesPage() {
   React.useEffect(() => { setPicked(route.id || null); setDrawer(!!route.id); }, [route.id]);
   const day = today(), can = session.hasPermission('products:write'), locked = saving || !!pending || loading || !state;
 
+  const sampleIndex = React.useMemo(() => buildSampleIndex(state), [
+    state,
+    state?.fulfillment.samples, state?.fulfillment.samples.length,
+    state?.fulfillment.sampleMovements, state?.fulfillment.sampleMovements.length,
+    state?.fulfillment.qcTasks, state?.fulfillment.qcTasks.length,
+    state?.fulfillment.shipments, state?.fulfillment.shipments.length,
+    state?.fulfillment.purchases, state?.fulfillment.purchases.length,
+    state?.devs, state?.devs.length,
+    state?.versions, state?.versions.length,
+    state?.orders, state?.orders.length,
+    state?.orderLines, state?.orderLines.length,
+    state?.productions, state?.productions.length,
+    state?.customers, state?.customers.length,
+    state?.market?.products, state?.market?.products.length,
+    state?.market?.suppliers, state?.market?.suppliers.length,
+  ]);
+  const factsBySampleId = React.useMemo(() => {
+    const out = new Map<string, SampleFacts>();
+    if (!state) return out;
+    for (const sample of state.fulfillment.samples) {
+      const movements = sampleIndex.movementsBySampleId.get(sample.id) ?? EMPTY_MOVEMENTS;
+      const openLoans: SampleMovement[] = [];
+      let lentUnits = 0;
+      const overdue: SampleMovement[] = [];
+      let sent = false;
+      let last: SampleMovement | undefined;
+      for (const m of movements) {
+        if (m.kind === 'send') sent = true;
+        if (!last || m.at.localeCompare(last.at) >= 0) last = m;
+        if (m.kind === 'lend') {
+          const rem = sampleIndex.loanRemaining(m);
+          if (rem > 0) {
+            openLoans.push(m);
+            lentUnits += Math.round(rem * 10000);
+            if (m.expectedReturn && m.expectedReturn < day) overdue.push(m);
+          }
+        }
+      }
+      out.set(sample.id, { movements, openLoans, lent: Math.round(lentUnits) / 10000, overdue, sent, last });
+    }
+    return out;
+  }, [state, sampleIndex, day]);
+
   // Shipment context: only this shipment's shipping samples, bound to its exact production branch.
   const hasShipmentContext = route.section?.startsWith('shipment:') === true, shipmentId = hasShipmentContext ? route.section!.slice(9) : undefined;
-  const incomingShipment = state?.fulfillment.shipments.find(shipment => shipment.id === shipmentId);
+  const incomingShipment = shipmentId ? sampleIndex.shipmentById.get(shipmentId) : undefined;
   const sourceShipment = incomingShipment && incomingShipment.state !== 'cancelled' && (!route.customerId || incomingShipment.customerId === route.customerId) ? incomingShipment : undefined;
-  const shipmentProductions = (state?.productions || []).filter(branch => sourceShipment?.lines.some(line => line.productionId === branch.id && line.orderId === branch.orderId && line.lineId === branch.lineId));
+  const shipmentProductions = React.useMemo(
+    () => (state?.productions || []).filter(branch => sourceShipment?.lines.some(line => line.productionId === branch.id && line.orderId === branch.orderId && line.lineId === branch.lineId)),
+    [state?.productions, sourceShipment],
+  );
   const uniqueProduction = shipmentProductions.length === 1 ? shipmentProductions[0] : undefined;
   const sourceProduction = route.productionId ? shipmentProductions.find(branch => branch.id === route.productionId) : uniqueProduction;
-  const contextProduction = hasShipmentContext ? sourceProduction : state?.productions.find(branch => branch.id === route.productionId);
+  const contextProduction = hasShipmentContext ? sourceProduction : (route.productionId ? sampleIndex.productionById.get(route.productionId) : undefined);
   const hasProductionContext = !!route.productionId && !hasShipmentContext;
   const hasOrderLineContext = !!route.orderLineId && !hasShipmentContext && !hasProductionContext;
-  const contextOrderLine = hasOrderLineContext ? state?.orderLines.find(line => line.id === route.orderLineId) : undefined;
-  const contextOrder = contextOrderLine ? state?.orders.find(order => order.id === contextOrderLine.orderId) : undefined;
-  const orderLineProductions = contextOrderLine ? (state?.productions || []).filter(branch => branch.lineId === contextOrderLine.id && branch.orderId === contextOrderLine.orderId && !branch.closed) : [];
+  const contextOrderLine = hasOrderLineContext && route.orderLineId ? sampleIndex.orderLineById.get(route.orderLineId) : undefined;
+  const contextOrder = contextOrderLine ? sampleIndex.orderById.get(contextOrderLine.orderId) : undefined;
+  const orderLineProductions = React.useMemo(
+    () => contextOrderLine ? (state?.productions || []).filter(branch => branch.lineId === contextOrderLine.id && branch.orderId === contextOrderLine.orderId && !branch.closed) : [],
+    [state?.productions, contextOrderLine],
+  );
   const requestsTab = route.section === 'requests' && !hasShipmentContext && !hasProductionContext && !hasOrderLineContext;
-  const openRequests = state ? readSampleRequests(state).filter(r => r.state === 'open').length : 0;
+  const openRequests = React.useMemo(() => state ? readSampleRequests(state).filter(r => r.state === 'open').length : 0, [state]);
   const invalidProduction = hasProductionContext && !!state && !contextProduction;
   const canCreate = can && !invalidProduction && !(hasProductionContext && contextProduction?.closed) && !(hasShipmentContext&&shipmentHasDeparted(sourceShipment));
-  const contextLine = contextOrderLine || state?.orderLines.find(line => line.id === contextProduction?.lineId && line.orderId === contextProduction.orderId);
-  const contextDomain = sourceShipment?.domain || contextOrder?.type || state?.orders.find(order => order.id === contextProduction?.orderId)?.type;
+  const contextLine = contextOrderLine || (contextProduction ? state?.orderLines.find(line => line.id === contextProduction.lineId && line.orderId === contextProduction.orderId) : undefined);
+  const contextDomain = sourceShipment?.domain || contextOrder?.type || (contextProduction ? sampleIndex.orderById.get(contextProduction.orderId)?.type : undefined);
   const contextShelf: Shelf | undefined = contextDomain === 'fabric' || contextDomain === 'garment' ? contextDomain : undefined;
   const invalidShipment = hasShipmentContext && !!state && (!sourceShipment || !shipmentProductions.length);
   const sourceHint = invalidProduction ? '生产单已不可用' : hasProductionContext && contextProduction?.closed ? '生产单已关闭' : invalidShipment ? '本票出运或生产来源已不可用' : hasShipmentContext && route.productionId && !sourceProduction ? '请选择本票生产来源' : hasShipmentContext && shipmentProductions.length > 1 ? '请选择本次船样的生产来源' : undefined;
-  const inShipment = (sample: FulfillmentSample) => !hasShipmentContext || !!sourceShipment && sample.role === 'shipping' && sample.shipmentId === sourceShipment.id && sample.source.kind === 'orderLine'
-    && shipmentProductions.some(branch => sample.source.kind === 'orderLine' && branch.id === sample.source.productionId && branch.orderId === sample.source.orderId && branch.lineId === sample.source.lineId);
 
   // Filter physical samples before grouping or selecting a row; a stale selected ID cannot escape the branch.
-  const inProduction = (sample: FulfillmentSample) => !hasProductionContext || !!contextProduction && sample.source.kind === 'orderLine'
-    && sample.source.productionId === contextProduction.id && sample.source.orderId === contextProduction.orderId && sample.source.lineId === contextProduction.lineId;
-  const inOrderLine = (sample: FulfillmentSample) => !hasOrderLineContext || !!contextOrderLine && sample.source.kind === 'orderLine'
-    && sample.source.lineId === contextOrderLine.id && sample.source.orderId === contextOrderLine.orderId;
-  const allRows = ledgerRows((state?.fulfillment.samples || []).filter(sample => inShipment(sample) && inProduction(sample) && inOrderLine(sample)));
-  const routedRow = allRows.find(row => row.samples.some(sample => sample.id === picked) || row.id === picked);
-  const counts: Record<Shelf, number> = { fabric: 0, garment: 0, other: 0 }; for (const row of allRows) counts[row.shelf]++;
+  const allRows = React.useMemo(() => {
+    const inShipment = (sample: FulfillmentSample) => !hasShipmentContext || !!sourceShipment && sample.role === 'shipping' && sample.shipmentId === sourceShipment.id && sample.source.kind === 'orderLine'
+      && shipmentProductions.some(branch => sample.source.kind === 'orderLine' && branch.id === sample.source.productionId && branch.orderId === sample.source.orderId && branch.lineId === sample.source.lineId);
+    const inProduction = (sample: FulfillmentSample) => !hasProductionContext || !!contextProduction && sample.source.kind === 'orderLine'
+      && sample.source.productionId === contextProduction.id && sample.source.orderId === contextProduction.orderId && sample.source.lineId === contextProduction.lineId;
+    const inOrderLine = (sample: FulfillmentSample) => !hasOrderLineContext || !!contextOrderLine && sample.source.kind === 'orderLine'
+      && sample.source.lineId === contextOrderLine.id && sample.source.orderId === contextOrderLine.orderId;
+    return ledgerRows((state?.fulfillment.samples || []).filter(sample => inShipment(sample) && inProduction(sample) && inOrderLine(sample)));
+  }, [state?.fulfillment.samples, state?.fulfillment.samples.length, hasShipmentContext, sourceShipment, shipmentProductions, hasProductionContext, contextProduction, hasOrderLineContext, contextOrderLine]);
+
+  const routedRow = React.useMemo(
+    () => picked ? allRows.find(row => row.samples.some(sample => sample.id === picked) || row.id === picked) : undefined,
+    [allRows, picked],
+  );
+  const counts = React.useMemo(() => {
+    const next: Record<Shelf, number> = { fabric: 0, garment: 0, other: 0 };
+    for (const row of allRows) next[row.shelf]++;
+    return next;
+  }, [allRows]);
   const [shelfChoice, setShelf] = React.useState<Shelf | null>(null);
   React.useEffect(() => { setShelf(null); }, [route.productionId, route.section]);
   const shelf: Shelf = shelfChoice || routedRow?.shelf || contextShelf || preferredDomain({ userId: session.user?.id, workspaceId: workspace?.id, state }) || (counts.fabric || !counts.garment ? (counts.fabric || counts.other === 0 ? 'fabric' : 'other') : 'garment');
-  const shelfRows = allRows.filter(row => row.shelf === shelf);
-  const forms = [...new Set(shelfRows.flatMap(row => row.samples.map(sample => sample.form)))];
-  const statusOf = (row: LedgerRow) => state ? rowStatus(state, row, day) : { key: 'all' as StatusFilter, label: '', tone: 'neutral' as const };
-  const searchText = (row: LedgerRow) => [row.name, ...row.samples.flatMap(sample => [sample.code, sample.form, sample.size, sample.color, sample.location, sample.note, ...(state?[fulfillmentSourceObjectTitle(state,sample.source),fulfillmentSourceLabel(state,sample.source),...manualSearchTerms(state,sample)]:[]), ...fulfillmentPositions(sample).map(position => position.location)]), state ? fulfillmentSourceLabel(state, row.primary.source) : ''].join(' ').toLocaleLowerCase();
-  const filtered = shelfRows.filter(row => (form === 'all' || row.samples.some(sample => sample.form === form))
-    && (origin === 'all' || row.primary.source.kind === origin)
-    && (statusFilter === 'all' || statusOf(row).key === statusFilter || (statusFilter === 'lent' && statusOf(row).key === 'overdue'))
-    && (!query || searchText(row).includes(query.toLocaleLowerCase())));
+  const shelfRows = React.useMemo(() => allRows.filter(row => row.shelf === shelf), [allRows, shelf]);
+  const forms = React.useMemo(() => [...new Set(shelfRows.flatMap(row => row.samples.map(sample => sample.form)))], [shelfRows]);
+  const rowStatusById = React.useMemo(() => {
+    const out = new Map<string, RowStatus>();
+    if (!state) return out;
+    for (const row of allRows) out.set(row.id, rowStatusFromFacts(row, factsBySampleId));
+    return out;
+  }, [state, allRows, factsBySampleId]);
+  const statusOf = (row: LedgerRow) => rowStatusById.get(row.id) ?? DEFAULT_ROW_STATUS;
+  const searchTextByRowId = React.useMemo(() => {
+    const out = new Map<string, string>();
+    for (const row of shelfRows) {
+      out.set(row.id, [
+        row.name,
+        ...row.samples.flatMap(sample => [
+          sample.code, sample.form, sample.size, sample.color, sample.location, sample.note,
+          ...(state ? [sampleIndex.sourceObjectTitleOf(sample.source), sampleIndex.sourceLabelOf(sample.source), ...sampleIndex.manualTermsOf(sample)] : []),
+          ...fulfillmentPositions(sample).map(position => position.location),
+        ]),
+        state ? sampleIndex.sourceLabelOf(row.primary.source) : '',
+      ].join(' ').toLocaleLowerCase());
+    }
+    return out;
+  }, [shelfRows, state, sampleIndex]);
+  const statusCountMap = React.useMemo(() => {
+    const out: Record<StatusFilter, number> = { all: shelfRows.length, available: 0, lent: 0, overdue: 0, empty: 0 };
+    for (const row of shelfRows) {
+      const k = (rowStatusById.get(row.id) ?? DEFAULT_ROW_STATUS).key;
+      if (k === 'available') out.available++;
+      else if (k === 'lent') out.lent++;
+      else if (k === 'overdue') { out.overdue++; out.lent++; }
+      else if (k === 'empty') out.empty++;
+    }
+    return out;
+  }, [shelfRows, rowStatusById]);
+  const filtered = React.useMemo(() => {
+    const lowerQuery = query.toLocaleLowerCase();
+    return shelfRows.filter(row =>
+      (form === 'all' || row.samples.some(sample => sample.form === form))
+      && (origin === 'all' || row.primary.source.kind === origin)
+      && (statusFilter === 'all' || (rowStatusById.get(row.id) ?? DEFAULT_ROW_STATUS).key === statusFilter || (statusFilter === 'lent' && (rowStatusById.get(row.id) ?? DEFAULT_ROW_STATUS).key === 'overdue'))
+      && (!lowerQuery || (searchTextByRowId.get(row.id) ?? '').includes(lowerQuery)),
+    );
+  }, [shelfRows, form, origin, statusFilter, rowStatusById, query, searchTextByRowId]);
   const size = 10, pages = Math.max(1, Math.ceil(filtered.length / size)), currentPage = Math.min(page, pages), visible = filtered.slice((currentPage - 1) * size, currentPage * size);
   const selected = routedRow && routedRow.shelf === shelf ? routedRow : visible[0];
   React.useEffect(() => setPage(1), [query, form, origin, statusFilter, shelf]);
-  const overdueLoans = state ? allRows.flatMap(row => row.samples.flatMap(sample => sampleFacts(state, sample, day).overdue.map(loan => ({ loan, sample })))) : [];
+  const overdueLoans = React.useMemo(
+    () => state ? allRows.flatMap(row => row.samples.flatMap(sample => (factsBySampleId.get(sample.id) ?? EMPTY_FACTS).overdue.map(loan => ({ loan, sample })))) : [],
+    [state, allRows, factsBySampleId],
+  );
 
   const synchronize = async () => { if (syncing || locked) return; setSyncing(true); setSyncError(''); try { await run({ type: 'fulfillment.samples.sync', payload: {} }); } catch (problem) { setSyncError(problem instanceof Error ? problem.message : '来源实物同步失败'); } finally { setSyncing(false); } };
   const pick = (row: LedgerRow) => { setPicked(row.primary.id); setDrawer(true); const { view, id: _id, detail: _detail, ...target } = route; go(view, row.primary.id, target, { keepScroll: true }); };
@@ -366,14 +600,14 @@ export function SamplesPage() {
     const sources=workspace?.commercialSampleLoanSources?.[sample.id];
     if(commercial&&sources?.status!=='available'){setBasisError(sources?sources.reason:'商业借样来源未读取，请刷新后重试');return;}
     const options=commercial&&sources?.status==='available'&&sources.kind==='warehouse'?sources.options:[];
-    const loans = state.fulfillment.sampleMovements.filter(item => item.sampleId === sample.id && item.kind === 'lend' && sampleLoanRemaining(state, item.id) > 0);
+    const loans = (factsBySampleId.get(sample.id) ?? EMPTY_FACTS).openLoans;
     const originalReturn=(loan:SampleMovement|undefined)=>loan?.commercialReturn||(loan?.commercialLoan?{location:loan.commercialLoan.sampleLocation,quantity:loan.commercialLoan.quantity,unit:loan.commercialLoan.unit}:undefined);
     const returnFacts=loans.length===1?originalReturn(loans[0]):undefined;
-    const singleReturn=returnFacts?{...returnFacts,quantity:sampleLoanRemaining(state,loans[0].id)}:undefined;
+    const singleReturn=returnFacts?{...returnFacts,quantity:sampleIndex.loanRemaining(loans[0])}:undefined;
     const positions = fulfillmentPositions(sample);
     setDialog({ title: ({ lend: '登记借出', return: sample.sizeQuantities?'登记整组归还':'登记分次归还', send: '登记永久寄出', move: '登记移位', scrap: '登记报废', returnFactory: '登记退还工厂' })[kind] + ` · ${sample.form}`,
       fields: [...options.map((option,index)=>({...field('commercial'+index,`商业来源 · ${option.label}（最多${option.maxQuantity}${option.unit}）`,'number'),min:0,max:option.maxQuantity})),...(kind==='send'?[field('sendPurpose','寄送用途','select',true,Object.entries(SAMPLE_SEND_PURPOSES).map(([value,label])=>({value,label})))]:[]),...(kind !== 'return' && positions.length > 1 ? [field('sourceLocation', '本次出库位置', 'select', true, [{ value: '__choose__', label: '请选择位置' }, ...positions.map(position => ({ value: position.location, label: `${position.location || '位置未记录'} · ${position.available}${sample.unit}` }))])] : []),
-        ...(kind === 'return' ? [field('loanId', '原借出', 'select', true, [emptyOption, ...loans.map(loan => ({ value: loan.id, label: `${loan.person} · 未还 ${sampleLoanRemaining(state, loan.id)}${sample.unit} · ${incomingMovementDay(sample,loan)||platformBusinessDate(loan.at)}` }))])] : []),
+        ...(kind === 'return' ? [field('loanId', '原借出', 'select', true, [emptyOption, ...loans.map(loan => ({ value: loan.id, label: `${loan.person} · 未还 ${sampleIndex.loanRemaining(loan)}${sample.unit} · ${incomingMovementDay(sample,loan)||platformBusinessDate(loan.at)}` }))])] : []),
         ...(kind !== 'move' ? [{...field('quantity', `本次数量（${sample.unit}）`, 'number'),readonly:!!sample.sizeQuantities}] : []),
         ...(kind === 'lend' ? [field('borrowerId', '借用人', 'select', true, [emptyOption, ...memberSelectOptions(members)])] : kind !== 'scrap' ? [field('person', kind === 'send' ? '收件人 / 公司' : kind === 'returnFactory' ? '退回工厂' : '经手人', 'text', kind === 'send' || kind === 'returnFactory')] : []),
         ...(kind === 'send' ? [field('destination', '寄送去向', 'text', false), field('carrier', '快递公司', 'text', false), field('trackingNo', '运单号', 'text', false), { ...field('feeAmount', '寄样费', 'number', false), min: 0 }, field('feeCurrency', '寄样费币种', 'select', false, ['CNY', 'USD', 'EUR'].map(c => ({ value: c, label: c })))] : kind === 'move' ? [field('location','新位置','text',false)] : kind==='return' ? [
@@ -423,11 +657,11 @@ export function SamplesPage() {
   const balanceLines = (row: LedgerRow) => row.samples.map(sample => <span key={sample.id} className="mist-cell-sub">{[sample.form,sample.color].filter(Boolean).join(' · ')} · <b className="mist-num">{sample.available}</b> {uiText(sample.unit)}{uiText(" 可用")}</span>);
   const renderSourceCell = (source: FulfillmentSample['source']) => {
     if (!state) return null;
-    const branchCode = source.kind === 'orderLine' ? fulfillmentBranchCode(state, source.productionId) : '';
-    const orderCode = source.kind === 'orderLine' ? state.orders.find(o => o.id === source.orderId)?.code || source.orderId : '';
+    const branchCode = source.kind === 'orderLine' ? sampleIndex.branchCodeOf(source.productionId) : '';
+    const orderCode = source.kind === 'orderLine' ? sampleIndex.orderById.get(source.orderId)?.code || source.orderId : '';
     return branchCode
       ? <div className="mist-col" style={{ gap: 2 }}><span className="mist-cell-sub">{orderCode}</span><span className="mist-cell-sub"><Mono>{branchCode}</Mono></span></div>
-      : <span className="mist-cell-sub">{fulfillmentSourceLabel(state, source)}</span>;
+      : <span className="mist-cell-sub">{sampleIndex.sourceLabelOf(source)}</span>;
   };
   const fabricColumns: Column<LedgerRow>[] = [
     { key: 'archive', header: '面料档案', width: 'minmax(190px,1.6fr)', render: row => <ObjectCell thumb={<Thumb icon={Layers} />} name={row.name} meta={<><Mono>{row.primary.code}</Mono>{uiText(row.samples.length > 1 ? ` · ${row.samples.length}份样品` : '')}</>} />, sortValue: row => row.name },
@@ -443,9 +677,9 @@ export function SamplesPage() {
     { key: 'location', header: '位置', width: '110px', hideOnMobile: true, render: row => row.primary.available > 0 ? locationSummary(row) : '—' },
     { key: 'status', header: '状态', width: '96px', render: row => { const status = statusOf(row); return <Pill tone={status.tone}>{uiText(status.label)}</Pill>; } },
   ];
-  const statusCounts = (key: StatusFilter) => shelfRows.filter(row => key === 'all' || statusOf(row).key === key || (key === 'lent' && statusOf(row).key === 'overdue')).length;
+  const statusCounts = (key: StatusFilter) => statusCountMap[key];
 
-  const detail = selected && state ? <SampleDetail row={selected} state={state} day={day} can={can} locked={locked} commercialSources={workspace?.commercialSampleLoanSources}
+  const detail = selected && state ? <SampleDetail row={selected} state={state} sampleIndex={sampleIndex} factsBySampleId={factsBySampleId} rowStatusById={rowStatusById} can={can} locked={locked} commercialSources={workspace?.commercialSampleLoanSources}
     onMove={movement} onBasis={confirmQuantityBasis} onEdit={sample => editor.open(editSpec(sample))} onDelete={removeSample} onQc={openSampleQc}
     onAttach={(sample,added) => attachFiles(root=>root.fulfillment.samples.find(row=>row.id===sample.id),(current,fileIds)=>({type:'fulfillment.samples.edit',payload:{id:current.id,location:current.location,note:current.note,fileIds}}),added)} />
     : <EmptyState icon={shelf === 'garment' ? Shirt : Layers} title={uiText("样品详情")} description={uiText(loading ? '正在读取样品' : '从列表选择一条样品记录')} compact />;
@@ -458,7 +692,7 @@ export function SamplesPage() {
         {hasOrderLineContext && contextOrder && contextOrderLine && <Button onClick={() => go('orders/detail', contextOrder.id, { section: contextOrder.type, orderLineId: contextOrderLine.id })}>{uiText("返回来源订单")}</Button>}
         {(hasShipmentContext || hasProductionContext || hasOrderLineContext) && <Button onClick={() => go('samples')}>{uiText("查看全部样品")}</Button>}
         {can && !hasShipmentContext && !hasProductionContext && !hasOrderLineContext && <Button icon={RefreshCw} loading={syncing} disabled={syncing || locked} data-ai-guide="samples.sync" data-ai-guide-label={uiText("同步已返样版本")} onClick={() => void synchronize()}>{uiText("同步已返样版本")}</Button>}
-        <Button icon={Download} disabled={!filtered.length} onClick={() => exportRecords('样品仓库', ['编号', '名称', '来源', '形态', '总量', '可用', '单位', '位置'], filtered.flatMap(row => row.samples).map(sample => [sample.code, sample.name, state ? fulfillmentSourceLabel(state, sample.source) : '', sample.form, sample.quantity, sample.available, sample.unit, fulfillmentPositions(sample).map(position => `${position.location || '位置未记录'} ${position.available}${sample.unit}`).join('；')]))}>{uiText("导出")}</Button>
+        <Button icon={Download} disabled={!filtered.length} onClick={() => exportRecords('样品仓库', ['编号', '名称', '来源', '形态', '总量', '可用', '单位', '位置'], filtered.flatMap(row => row.samples).map(sample => [sample.code, sample.name, state ? sampleIndex.sourceLabelOf(sample.source) : '', sample.form, sample.quantity, sample.available, sample.unit, fulfillmentPositions(sample).map(position => `${position.location || '位置未记录'} ${position.available}${sample.unit}`).join('；')]))}>{uiText("导出")}</Button>
         {canCreate && !invalidShipment && <Button variant="primary" icon={Plus} disabled={locked} data-ai-guide="samples.create" data-ai-guide-label={uiText("新建样品")} onClick={() => editor.open(createSpec)}>{uiText("新建样品")}</Button>}
       </>} />
     {syncError && <FailureNotice title={"来源实物同步失败"} detail={syncError} />}
@@ -492,27 +726,30 @@ export function SamplesPage() {
   </MistPage>;
 }
 
-function SampleDetail({ row, state, day, can, locked, commercialSources, onMove, onBasis, onEdit, onDelete, onQc, onAttach }: {
-  row: LedgerRow; state: MistState; day: string; can: boolean; locked: boolean;
+function SampleDetail({ row, state, sampleIndex, factsBySampleId, rowStatusById, can, locked, commercialSources, onMove, onBasis, onEdit, onDelete, onQc, onAttach }: {
+  row: LedgerRow; state: MistState; sampleIndex: SampleIndex; factsBySampleId: Map<string, SampleFacts>; rowStatusById: Map<string, RowStatus>; can: boolean; locked: boolean;
   commercialSources?:Record<string,CommercialSampleLoanSources>;
   onMove: (sample: FulfillmentSample, kind: MoveKind) => void; onBasis:(sample:FulfillmentSample)=>void; onEdit: (sample: FulfillmentSample) => void; onDelete: (sample: FulfillmentSample) => void; onQc: (sample: FulfillmentSample) => void; onAttach: (sample: FulfillmentSample, ids: string[]) => Promise<unknown>;
 }) {
   const { go } = useNav(), session = useMistSession();
-  const primary = row.primary, status = rowStatus(state, row, day);
-  const shipment = state.fulfillment.shipments.find(item => item.id === primary.shipmentId);
+  const primary = row.primary, status = rowStatusById.get(row.id) ?? rowStatusFromFacts(row, factsBySampleId);
+  const shipment = primary.shipmentId ? sampleIndex.shipmentById.get(primary.shipmentId) : undefined;
   const sourceProductionId = primary.source.kind === 'orderLine' ? primary.source.productionId : undefined;
-  const prod = sourceProductionId ? state.productions.find(item => item.id === sourceProductionId) : undefined;
-  const po = prod?.sourcePurchaseId ? state.fulfillment.purchases.find(item => item.id === prod.sourcePurchaseId) : undefined;
-  const events = row.samples.flatMap(sample => state.fulfillment.sampleMovements.filter(movement => movement.sampleId === sample.id).map(movement => ({ movement, sample })))
-    .sort((a, b) => (incomingMovementDay(b.sample,b.movement)||b.movement.at).localeCompare(incomingMovementDay(a.sample,a.movement)||a.movement.at)||b.movement.at.localeCompare(a.movement.at));
+  const prod = sourceProductionId ? sampleIndex.productionById.get(sourceProductionId) : undefined;
+  const po = prod?.sourcePurchaseId ? sampleIndex.purchaseById.get(prod.sourcePurchaseId) : undefined;
+  const events = React.useMemo(
+    () => row.samples.flatMap(sample => (factsBySampleId.get(sample.id) ?? EMPTY_FACTS).movements.map(movement => ({ movement, sample })))
+      .sort((a, b) => (incomingMovementDay(b.sample,b.movement)||b.movement.at).localeCompare(incomingMovementDay(a.sample,a.movement)||a.movement.at)||b.movement.at.localeCompare(a.movement.at)),
+    [row.samples, factsBySampleId],
+  );
   const why = (sample: FulfillmentSample, kind: MoveKind): string | false => {
     if (!can) return '没有样品写权限';
     const custody=shippingSampleMovementBlocker(state,sample,kind);if(custody)return custody;
     if(sample.source.kind==='developmentIncoming'&&kind!=='move'&&kind!=='scrap')return '请从开发案办理寄厂与原样退回';
     if(kind==='lend'&&sample.shippingQuantityBasis?.kind==='included'){const caps=commercialSources?.[sample.id];if(caps?.status!=='available')return caps?caps.reason:'商业借样来源未读取，请刷新后重试';}
-    const facts = sampleFacts(state, sample, day);
+    const facts = factsBySampleId.get(sample.id) ?? EMPTY_FACTS;
     if (kind === 'return') return facts.openLoans.length ? false : '没有未归还的借出';
-    if (kind === 'scrap' && state.fulfillment.qcTasks.some(t => t.sampleId === sample.id && ['pending', 'working'].includes(t.state)))
+    if (kind === 'scrap' && (sampleIndex.qcTasksBySampleId.get(sample.id) ?? EMPTY_QC_TASKS).some(t => ['pending', 'working'].includes(t.state)))
       return '该样品尚有未完成的 QC 任务，请先取消 QC 任务后再报废';
     return sample.available > 0 ? false : '当前没有可用数量';
   };
@@ -532,7 +769,7 @@ function SampleDetail({ row, state, day, can, locked, commercialSources, onMove,
     ]} />
     <DevelopmentReferenceBacklinks state={state} sampleIds={row.samples.map(sample=>sample.id)}/>
     <DetailBlock title={uiText(row.shelf === 'fabric' ? '形态与余额' : '数量与位置')}>
-      {row.samples.map(sample => { const facts = sampleFacts(state, sample, day); return <div key={sample.id} className="mist-col" data-sample-form={sample.id} role="group" aria-label={sample.code}>
+      {row.samples.map(sample => { const facts = factsBySampleId.get(sample.id) ?? EMPTY_FACTS; const sampleQcTasks = sampleIndex.qcTasksBySampleId.get(sample.id) ?? EMPTY_QC_TASKS; return <div key={sample.id} className="mist-col" data-sample-form={sample.id} role="group" aria-label={sample.code}>
         {row.samples.length>1&&<div className="mist-row"><span className="mist-mono">{sample.code}</span><span className="mist-spacer"/><small className="mist-muted">{shortWhen(sample.createdAt)}</small></div>}
         <div className="mist-row"><b>{[sample.form,sample.color,sample.size].filter(Boolean).join(' · ')}</b><span className="mist-spacer" /><span className="mist-num">{sample.available} / {sample.quantity} {uiText(sample.unit)}</span></div>
         <span className="mist-note">{uiText("可用 ")}{sample.available} {uiText(sample.unit)}{uiText(" · 借出未还 ")}{facts.lent} {uiText(sample.unit)} · {uiText(sample.available > 0 ? (fulfillmentPositions(sample).length > 1 ? '多个位置' : sample.location || '位置未记录') : '无在库位置')}</span>
@@ -545,7 +782,7 @@ function SampleDetail({ row, state, day, can, locked, commercialSources, onMove,
         </div>}
         {can && (() => {
           const scrapReason = why(sample, 'scrap');
-          const scrapBlockedByQc = sample.available > 0 && state.fulfillment.qcTasks.some(t => t.sampleId === sample.id && ['pending', 'working'].includes(t.state));
+          const scrapBlockedByQc = sample.available > 0 && sampleQcTasks.some(t => ['pending', 'working'].includes(t.state));
           return <ActionBar busy={locked} actions={[
             { label: '借出', icon: ArrowLeftRight, onClick: () => onMove(sample, 'lend'), reason: why(sample,'lend'), hidden: !can||sample.available<=0||sample.source.kind==='developmentIncoming'||!!shippingSampleMovementBlocker(state,sample,'lend') },
             { label: '寄出', icon: Send, onClick: () => onMove(sample, 'send'), hidden: !!why(sample, 'send') },
@@ -557,7 +794,7 @@ function SampleDetail({ row, state, day, can, locked, commercialSources, onMove,
           ]} />;
         })()}
         {(() => {
-          const showQc = (sample.source.kind === 'version'||sample.source.kind==='orderLine') && (state.fulfillment.qcTasks.some(task=>task.sampleId===sample.id) || session.hasPermission(sample.source.kind==='version'?'products:write':'orders:write'));
+          const showQc = (sample.source.kind === 'version'||sample.source.kind==='orderLine') && (sampleQcTasks.length > 0 || session.hasPermission(sample.source.kind==='version'?'products:write':'orders:write'));
           const showEdit = row.samples.length>1&&can;
           return (showQc || showEdit) ? <div className="mist-row" style={{ flexWrap: 'wrap' }}>
             {showQc && <Button onClick={() => onQc(sample)}>{uiText("查看 / 发起本样品QC")}</Button>}
@@ -575,7 +812,7 @@ function SampleDetail({ row, state, day, can, locked, commercialSources, onMove,
       {row.samples.map(sample=><div key={sample.id} className="mist-col" data-sample-files={sample.id} role="group" aria-label={sample.code+' · '+uiText('附件')}>{row.samples.length>1&&<span className="mist-mono">{sample.code}</span>}<RecordFiles ids={sample.fileIds} onAttach={can?ids=>onAttach(sample,ids):undefined}/></div>)}
     </DetailBlock>
     <DetailBlock title={uiText("流转记录")}>
-      {events.length ? <Timeline events={events.map(({ movement, sample }) => { const line = `${movement.shipmentLink?uiText(movement.shipmentLink.retrospective?'补记随货':'随货出运')+' · '+movement.shipmentLink.shipmentCode:MOVE_LABEL[movement.kind]}${row.samples.length > 1 ? ' · ' + sample.form : ''}${movement.quantity ? ` ${movement.quantity}${sample.unit}` : ''}${movement.sendPurpose&&!movement.shipmentLink?' · '+uiText(SAMPLE_SEND_PURPOSES[movement.sendPurpose]):''}${movement.shipmentLink?' · ATD '+businessWhen(movement.shipmentLink.departureAt):''}${movement.person ? ' · ' + movement.person : ''}${movement.location ? ' · ' + movement.location : ''}${movement.destination ? ' · ' + movement.destination : ''}${movement.carrier || movement.trackingNo ? ` · ${[movement.carrier, movement.trackingNo].filter(Boolean).join(' ')}` : ''}${movement.fee ? ` · 寄样费 ${movement.fee.amount} ${movement.fee.currency}` : ''}${movement.expectedReturn ? ` · 预计 ${movement.expectedReturn} 归还` : ''}${movement.note ? ' · ' + movement.note : ''}${incomingMovementDay(sample,movement)?' · '+uiText('登记')+' '+businessWhen(movement.at):''}`, link = movement.development; return ({ who: movement.actor, when: incomingMovementDay(sample,movement)||businessWhen(movement.at), text: link ? <>{line} <TextLink onClick={() => go('development/detail', link.devId, { versionId: link.versionId })}>{uiText("查看开发案 ")}{state.devs.find(dev => dev.id === link.devId)?.code || ''}</TextLink></> : line }); })} />
+      {events.length ? <Timeline events={events.map(({ movement, sample }) => { const line = `${movement.shipmentLink?uiText(movement.shipmentLink.retrospective?'补记随货':'随货出运')+' · '+movement.shipmentLink.shipmentCode:MOVE_LABEL[movement.kind]}${row.samples.length > 1 ? ' · ' + sample.form : ''}${movement.quantity ? ` ${movement.quantity}${sample.unit}` : ''}${movement.sendPurpose&&!movement.shipmentLink?' · '+uiText(SAMPLE_SEND_PURPOSES[movement.sendPurpose]):''}${movement.shipmentLink?' · ATD '+businessWhen(movement.shipmentLink.departureAt):''}${movement.person ? ' · ' + movement.person : ''}${movement.location ? ' · ' + movement.location : ''}${movement.destination ? ' · ' + movement.destination : ''}${movement.carrier || movement.trackingNo ? ` · ${[movement.carrier, movement.trackingNo].filter(Boolean).join(' ')}` : ''}${movement.fee ? ` · 寄样费 ${movement.fee.amount} ${movement.fee.currency}` : ''}${movement.expectedReturn ? ` · 预计 ${movement.expectedReturn} 归还` : ''}${movement.note ? ' · ' + movement.note : ''}${incomingMovementDay(sample,movement)?' · '+uiText('登记')+' '+businessWhen(movement.at):''}`, link = movement.development; return ({ who: movement.actor, when: incomingMovementDay(sample,movement)||businessWhen(movement.at), text: link ? <>{line} <TextLink onClick={() => go('development/detail', link.devId, { versionId: link.versionId })}>{uiText("查看开发案 ")}{sampleIndex.devById.get(link.devId)?.code || ''}</TextLink></> : line }); })} />
         : <span className="mist-note">{uiText("还没有流转记录")}</span>}
     </DetailBlock>
   </DetailBody>;

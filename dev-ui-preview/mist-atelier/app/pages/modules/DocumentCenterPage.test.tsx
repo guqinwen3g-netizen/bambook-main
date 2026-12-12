@@ -4,6 +4,7 @@ import {createRoot,type Root} from 'react-dom/client';
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import {fireEvent,getAllByRole,getByRole,queryByRole,getByLabelText,queryByLabelText} from '@testing-library/dom';
 import {MistRoot,ToastProvider} from '../../../../../components/mist';
+import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../../services/interfaceLanguage';
 import {createMistState,type MistState} from '../../../../../server/src/shared/mistWorkspace';
 import type {FulfillmentShipment,FulfillmentDocument} from '../../../../../server/src/shared/mistFulfillment';
 import {Nav} from '../../nav';
@@ -417,4 +418,47 @@ it('prefills externalRef from the latest issued or voided CI when reopening with
  await click(getByRole(detail, 'button', { name: '生成文件', exact: true }));
  dialog = getByRole(document.body, 'dialog', { name: '生成单据' });
  expect((getByRole(dialog, 'textbox', { name: '外部/自编发票号' }) as HTMLInputElement).value).toBe('');
+});
+
+it('uses pre-indexed familyCountByKey, shipmentById and orderCodeById and refreshes memoized columns on zh-CN <-> en-US language switch', async () => {
+ const st = store.state!;
+ st.fulfillment.documents.push(
+  doc('ci-f1', 'CI', { version: 1, status: 'void', number: 'CI-F1' }),
+  doc('ci-f2', 'CI', { version: 2, status: 'issued', number: 'CI-F2', issuedAt: '2026-10-12T08:00:00Z' }),
+  doc('bl-f1', 'BL', { version: 1, status: 'draft', number: 'BL-F1', orderId: '' }),
+ );
+ try {
+  setInterfaceLanguage('zh-CN');
+  render();
+  const table = getByRole(host, 'table', { name: '单据列表' });
+  expect(table.textContent).toContain('CI-F2');
+  expect(table.textContent).toContain('共 2 版');
+  expect(table.textContent).toContain('SO-1');
+  expect(table.textContent).toContain('我方出具');
+  expect(table.textContent).toContain('外部机构');
+
+  // Search by order code via orderCodeById pre-index
+  const search = host.querySelector<HTMLInputElement>('input[aria-label="搜索单据编号、外部发票号、标题、出运号、客户、订单或签发机构"]')!;
+  typeInto(search, 'SO-1');
+  expect(getByRole(host, 'table', { name: '单据列表' }).textContent).toContain('CI-F2');
+  expect(getByRole(host, 'table', { name: '单据列表' }).textContent).not.toContain('BL-F1');
+  typeInto(search, '');
+
+  // Switch locale to en-US and back to zh-CN -> memoized columns must not stay stale
+  await act(async () => {
+   setInterfaceLanguage('en-US');
+   await ensureEnglishCatalogue();
+  });
+  expect(host.textContent).not.toContain('单据中心');
+  expect(getByRole(host, 'table').textContent).not.toContain('我方出具');
+
+  await act(async () => {
+   setInterfaceLanguage('zh-CN');
+  });
+  expect(host.textContent).toContain('单据中心');
+  expect(getByRole(host, 'table', { name: '单据列表' }).textContent).toContain('我方出具');
+ } finally {
+  act(() => { setInterfaceLanguage('zh-CN'); });
+  localStorage.removeItem('bambook.device.locale');
+ }
 });

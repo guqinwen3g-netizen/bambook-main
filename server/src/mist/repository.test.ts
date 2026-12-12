@@ -3,7 +3,7 @@ import { mkdtemp, readdir, rm, symlink, mkdir, writeFile } from 'node:fs/promise
 import { promises as fsPromises } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import sharp from 'sharp';
 import { MistPrivateFiles, MIST_FILE_MAX_BYTES } from './files';
 import { MistLocalDatabase } from './local';
@@ -581,6 +581,59 @@ describe('Wave 23 Track 1: getAgentTask 轻量读取与权限等价性 + 种子�
     } finally {
       openSpy.mockRestore();
       vi.unstubAllEnvs();
+    }
+  });
+
+  it('accepts 48MP smartphone images in personal agent tasks while rejecting >100MP bombs and surfacing structured image decode errors', async () => {
+    const localDb = new MistLocalDatabase(path.join(root, 'local-db'));
+    const files = new MistPrivateFiles(path.join(root, 'files'));
+    const fullContract = { createMistState, applyMistCommand, mistCommandPermission };
+    const fullRepo = new MistRepository(localDb as any, fullContract, files, auth.authorize, () => new Date('2026-12-12T04:00:00Z'));
+    const owner = testActor('owner');
+    auth.users.get('owner')!.permissions = ['ai:chat', 'orders:read'];
+    fullRepo.setPlatformTaskRuntime(() => true, async actor => ({ ...owner, ...actor, roles: owner.roles }));
+    const ws = await fullRepo.create(owner, { name: '大图容错测试', seed: 'empty' });
+    const makeServiceCred = (wid: string, iid: string, kid: string) => `bma1_${wid}_${iid}_${kid}_${'a'.repeat(43)}`;
+    const makeTaskCred = (wid: string, tid: string, rid: string, nonce: string) => `bmt1_${wid}_${tid}_${rid}_${createHash('sha256').update(nonce).digest('base64url')}`;
+
+    const photo48mp = await sharp({ create: { width: 8064, height: 6048, channels: 3, background: '#8899aa' } }).jpeg({ quality: 20 }).toBuffer();
+    const task = await fullRepo.assignPersonalAgentTask(
+      owner,
+      ws.id,
+      { requestId: randomUUID(), name: '48MP 核对', instructions: '识别 48MP 实拍图' },
+      makeServiceCred,
+      undefined,
+      [{ bytes: photo48mp, name: 'phone48mp.jpg', mimeType: 'image/jpeg' }],
+    );
+    expect(task.attachments).toHaveLength(1);
+
+    const bomb101mp = await sharp({ create: { width: 10050, height: 10050, channels: 3, background: '#8899aa' } }).jpeg({ quality: 20 }).toBuffer();
+    await expect(fullRepo.assignPersonalAgentTask(
+      owner,
+      ws.id,
+      { requestId: randomUUID(), name: '超限图拦截', instructions: '测试超限图' },
+      makeServiceCred,
+      undefined,
+      [{ bytes: bomb101mp, name: 'bomb.jpg', mimeType: 'image/jpeg' }],
+    )).rejects.toMatchObject({ code: 'INVALID_UPLOAD', status: 400 });
+
+    const [job] = await fullRepo.duePlatformTasks(Date.now(), 5);
+    const leaseActor = await fullRepo.claimPlatformTask(job, 'worker-48mp', makeTaskCred);
+    expect(leaseActor).not.toBeNull();
+    const rendered = new Map();
+    const images = await fullRepo.platformTaskImages(leaseActor!, ws.id, rendered);
+    expect(images).toEqual([{ name: 'phone48mp.jpg', url: expect.stringMatching(/^data:image\/jpeg;base64,/) }]);
+
+    // If sharp fails with pixel limit or corrupt decode during platformTaskImages, repository surfaces structured MistApiError
+    rendered.clear();
+    const toBufferSpy = vi.spyOn(sharp.prototype, 'toBuffer')
+      .mockRejectedValueOnce(new Error('Input image exceeds pixel limit'))
+      .mockRejectedValueOnce(new Error('VipsJpeg: Premature end of JPEG file'));
+    try {
+      await expect(fullRepo.platformTaskImages(leaseActor!, ws.id, rendered)).rejects.toMatchObject({ code: 'INVALID_IMAGE_PIXELS', status: 422 });
+      await expect(fullRepo.platformTaskImages(leaseActor!, ws.id, rendered)).rejects.toMatchObject({ code: 'INVALID_IMAGE', status: 422 });
+    } finally {
+      toBufferSpy.mockRestore();
     }
   });
 });

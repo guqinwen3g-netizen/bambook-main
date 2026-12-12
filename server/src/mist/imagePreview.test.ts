@@ -1,6 +1,6 @@
 import {expect,it} from 'vitest';
 import sharp from 'sharp';
-import {imagePreview} from './imagePreview';
+import {IMAGE_INPUT_PIXEL_LIMIT,imagePreview} from './imagePreview';
 import {applyAlphaMatte} from './backgroundRemoval';
 it('reduces large source images without changing their original bytes',async()=>{
  const original=await sharp({create:{width:2400,height:1600,channels:3,background:'#9ca5af'}}).png().toBuffer(),copy=Buffer.from(original);
@@ -20,4 +20,16 @@ it('applies a continuous alpha matte without cutting a jagged binary edge',async
 it('falls back to the opaque preview when no private model is configured',async()=>{
  const original=await sharp({create:{width:120,height:120,channels:3,background:'#345678'}}).png().toBuffer(),result=await imagePreview(original,'image/png','cutout-thumb');
  expect((await sharp(result).metadata()).hasAlpha).toBe(false);
+});
+it('supports 48MP smartphone originals up to the 100M pixel limit while still blocking >100M pixel bombs',async()=>{
+ expect(IMAGE_INPUT_PIXEL_LIMIT).toBe(100_000_000);
+ const photo48mp=await sharp({create:{width:8064,height:6048,channels:3,background:'#8899aa'}}).jpeg({quality:20}).toBuffer();
+ for(const [mode,max] of [['thumb',160],['display',960]] as const){
+  const preview=await imagePreview(photo48mp,'image/jpeg',mode);
+  const meta=await sharp(preview).metadata();
+  expect(meta.format).toBe('webp');
+  expect(meta.width).toBeLessThanOrEqual(max);
+ }
+ const bomb101mp=await sharp({create:{width:10050,height:10050,channels:3,background:'#8899aa'}}).jpeg({quality:20}).toBuffer();
+ await expect(imagePreview(bomb101mp,'image/jpeg','thumb')).rejects.toMatchObject({code:'INVALID_IMAGE'});
 });

@@ -7,8 +7,8 @@
  */
 import type { MistState } from './mistWorkspace';
 import { mistMoneyMinor } from './mistWorkspacePure';
-import { shiftCalendarDay } from './mistBusinessClock';
-import { billOpenMinor, prepaymentPlans, purchaseContractMinor, type PayablesState } from './mistPayables';
+import { mistBusinessDate, shiftCalendarDay } from './mistBusinessClock';
+import { billHeld, billOpenMinor, billRecognizedDate, prepaymentPlans, purchaseContractMinor, type PayablesState } from './mistPayables';
 
 type Root = MistState & { payables?: PayablesState };
 const pay = (root: Root): PayablesState => root.payables || ({ bills: [], payments: [], allocations: [], plans: [], requests: [], reversals: [], settlements: [], deductions: [] } as unknown as PayablesState);
@@ -50,13 +50,25 @@ function toMinor(value: number): number {
 }
 const fromMinor = (minor: number) => (minor === 0 ? 0 : minor / 100);
 
+const businessDay = (value: string | undefined): string => {
+  if (!value) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  return Number.isFinite(Date.parse(value)) ? mistBusinessDate(value) : '';
+};
+
 export type SupplierStatementLine = { date: string; kind: 'bill' | 'payment' | 'deduction'; ref: string; currency: string; debit: number; credit: number; balance: number };
 export function supplierStatement(root: Root, supplierId: string, from: string, to: string) {
   const p = pay(root), reversed = new Set((p.reversals || []).filter(r => r.kind === 'payment').map(r => r.targetId));
   const raw: Array<{ date: string; kind: 'bill' | 'payment' | 'deduction'; ref: string; currency: string; debitMinor: number; creditMinor: number }> = [
-    ...p.bills.filter(b => b.supplierId === supplierId && b.state !== 'void').map(b => ({ date: b.invoiceDate, kind: 'bill' as const, ref: `${b.code} · 发票 ${b.invoiceNo}`, currency: b.currency, debitMinor: 0, creditMinor: toMinor(b.amount) })),
+    ...p.bills.filter(b => b.supplierId === supplierId && b.state !== 'void' && !billHeld(b)).flatMap(b => {
+      const date = billRecognizedDate(b);
+      return date ? [{ date, kind: 'bill' as const, ref: `${b.code} · 发票 ${b.invoiceNo}`, currency: b.currency, debitMinor: 0, creditMinor: toMinor(b.amount) }] : [];
+    }),
     ...p.payments.filter(x => x.supplierId === supplierId && !reversed.has(x.id)).map(x => ({ date: x.date, kind: 'payment' as const, ref: `${x.code}${x.reference ? ' · ' + x.reference : ''}`, currency: x.currency, debitMinor: toMinor(x.amount), creditMinor: 0 })),
-    ...(p.deductions || []).filter(d => d.supplierId === supplierId && !d.reversed).map(d => ({ date: d.at.slice(0, 10), kind: 'deduction' as const, ref: `${d.code}${d.reference ? ' · ' + d.reference : ''}`, currency: d.currency, debitMinor: toMinor(d.amount), creditMinor: 0 })),
+    ...(p.deductions || []).filter(d => d.supplierId === supplierId && !d.reversed).flatMap(d => {
+      const date = businessDay(d.at);
+      return date ? [{ date, kind: 'deduction' as const, ref: `${d.code}${d.reference ? ' · ' + d.reference : ''}`, currency: d.currency, debitMinor: toMinor(d.amount), creditMinor: 0 }] : [];
+    }),
   ].sort((a, b) => a.date.localeCompare(b.date) || a.kind.localeCompare(b.kind));
   const currencies = [...new Set(raw.map(l => l.currency))].sort();
   return currencies.map(currency => {
@@ -90,7 +102,7 @@ export function paymentOutlook(root: Root, today: string, weeks = 8): OutlookWee
   const hasOpenBillByPurchase = new Set<string>();
   const invoicedMinorByPurchase = new Map<string, number>();
   for (const b of p.bills) {
-    if (b.state === 'void') continue;
+    if (b.state === 'void' || billHeld(b)) continue;
     const openMinor = billOpenMinor(root, b);
     billOpenById.set(b.id, openMinor);
     for (const l of b.lines) {
@@ -125,7 +137,7 @@ export function paymentOutlook(root: Root, today: string, weeks = 8): OutlookWee
 
   const items: OutlookWeek['items'] = [];
   for (const b of p.bills) {
-    if (b.state !== 'open' || !b.due || b.due >= last) continue;
+    if (b.state !== 'open' || billHeld(b) || !b.due || b.due >= last) continue;
     const openMinor = billOpenById.get(b.id) ?? 0;
     if (openMinor <= 0) continue;
     items.push({ kind: 'bill', ref: `${b.code} · ${b.invoiceNo}`, supplier: b.supplier, currency: b.currency, amount: fromMinor(openMinor), due: b.due, overdue: b.due < today });
@@ -146,8 +158,9 @@ export const AGING_BUCKETS = [['current', '未到期'], ['1-30', '逾期 1–30 
 export function payablesAging(root: Root, today: string) {
   const map = new Map<string, { supplier: string; currency: string; bucketsMinor: Record<string, number>; totalMinor: number }>();
   for (const b of pay(root).bills) {
+    if (b.state !== 'open' || billHeld(b)) continue;
     const openMinor = billOpenMinor(root, b);
-    if (b.state !== 'open' || openMinor <= 0) continue;
+    if (openMinor <= 0) continue;
     const late = b.due ? days(b.due, today) : 0, bucket = late <= 0 ? 'current' : late <= 30 ? '1-30' : late <= 60 ? '31-60' : late <= 90 ? '61-90' : '90+';
     const key = b.supplierId + '|' + b.currency;
     const row = map.get(key) || { supplier: b.supplier, currency: b.currency, bucketsMinor: Object.fromEntries(AGING_BUCKETS.map(([k]) => [k, 0])), totalMinor: 0 };

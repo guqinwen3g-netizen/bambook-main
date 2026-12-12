@@ -74,7 +74,7 @@ import { buildLoadedAuthTokenPayload, loadUserWithRoles } from '../auth/tokenHel
 import { createLoginRateLimiter, type LoginRateLimiter } from '../auth/loginRateLimiter';
 import { primaryImageIds } from '../shared/mistPrimaryImage';
 import { MistPrivateFiles, MistFileIntegrityError, validateFileInput, type MistFileInput, type MistStoredFile } from './files';
-import type { ImagePreviewMode } from './imagePreview';
+import { IMAGE_INPUT_PIXEL_LIMIT, type ImagePreviewMode } from './imagePreview';
 import {developmentIncomingReadKeys,type DevelopmentIncomingCommand} from '../shared/mistDevelopmentIncoming';
 import { prepareMistBusinessNumbers } from './businessNumbers';
 import { buildIssueArchive, bindIssueArchive, prepareCreditDocumentSnapshot, assertCreditIssuePayload, assertIssuedCreditArchive, type PreparedCreditIssueArchive } from './creditPrint';
@@ -840,7 +840,7 @@ export class MistRepository {
     if(files.length)await this.authorizePersonalTaskUpload(prior,workspaceId);
     for(let i=0;i<files.length;i++){
       if(!isTaskImage(metadata[i].name))continue;
-      const image=await sharp(files[i].bytes,{limitInputPixels:40_000_000}).metadata().catch(()=>null);
+      const image=await sharp(files[i].bytes,{limitInputPixels:IMAGE_INPUT_PIXEL_LIMIT}).metadata().catch(()=>null);
       if(!image?.format||!['jpeg','png','webp','gif'].includes(image.format))fail('INVALID_UPLOAD','图片无法读取或尺寸过大',400);
     }
     const identity=await this.ensurePersonalAgent(prior,workspaceId,make);
@@ -2436,9 +2436,17 @@ export class MistRepository {
       if (cached && cached.sha256 === file.sha256) return { name: file.name, url: cached.url };
       rendered.delete(file.id);
 
-      const image = await sharp(bytes, { limitInputPixels: 40_000_000 })
-        .rotate().resize({ width: 1600, height: 1600, fit: 'inside', withoutEnlargement: true })
-        .jpeg({ quality: 82 }).toBuffer();
+      let image: Buffer;
+      try {
+        image = await sharp(bytes, { limitInputPixels: IMAGE_INPUT_PIXEL_LIMIT })
+          .rotate().resize({ width: 1600, height: 1600, fit: 'inside', withoutEnlargement: true })
+          .jpeg({ quality: 82 }).toBuffer();
+      } catch (error: any) {
+        if (/pixel limit/i.test(String(error?.message ?? ''))) {
+          fail('INVALID_IMAGE_PIXELS', '随附图片像素超过处理上限，请压缩或缩小分辨率后重新安排。', 422);
+        }
+        fail('INVALID_IMAGE', '随附图片无法解析，请压缩或更换图片后重新安排。', 422);
+      }
       const url = 'data:image/jpeg;base64,' + image.toString('base64');
       if (file.sha256 && rendered.size < TASK_ATTACHMENT_COUNT && url.length <= MAX_CACHED_TASK_IMAGE_URL_LENGTH) {
         rendered.set(file.id, { sha256: file.sha256, url });

@@ -1,5 +1,5 @@
 import { LoadingRows } from '../../PageLoading';
-import { uiText, ui } from '../../../../../services/interfaceLanguage';
+import { isEnglishCatalogueLoaded, uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import {businessNow} from '../../runtime/businessClock';
 /** Existing Track B command, immutable calculation records, and evidence-only order costs. */
 import React from 'react';
@@ -56,8 +56,25 @@ export function validatePlatformPricingDraft(input:Record<string,string>){
   try{calculatePlatformPricing({purchaseCostCny:Number(input.purchaseCostCny),refundRate:Number(input.refundRate),exchangeRate:Number(input.exchangeRate),profitMargin:Number(input.profitMargin),commissionRate:Number(input.commissionRate)});return '';}catch(e){return e instanceof Error?e.message:'定价参数无效';}
 }
 export function pricingOrderEvidence(state:MistState|null){
-  return (state?.orders||[]).map(order=>{const contracts=(state?.fulfillment.purchases||[]).filter(p=>p.orderId===order.id&&p.state==='approved');return{...order,contracts,commitments:financeCurrencyTotals(contracts.map(p=>({currency:p.currency,amount:lineAmount(p.quantity,p.price)}))),calculations:(state?.platform.pricing||[]).filter(p=>p.orderId===order.id)};});
+  const orders=state?.orders||[];
+  if(!orders.length)return [];
+  const approvedByOrder=new Map<string,MistState['fulfillment']['purchases']>();
+  for(const p of state?.fulfillment.purchases||[]){
+    if(p.state!=='approved')continue;
+    const list=approvedByOrder.get(p.orderId);
+    if(list)list.push(p);else approvedByOrder.set(p.orderId,[p]);
+  }
+  const pricingByOrder=new Map<string,PlatformPricing[]>();
+  for(const r of state?.platform.pricing||[]){
+    const list=pricingByOrder.get(r.orderId);
+    if(list)list.push(r);else pricingByOrder.set(r.orderId,[r]);
+  }
+  return orders.map(order=>{
+    const contracts=approvedByOrder.get(order.id)||[];
+    return{...order,contracts,commitments:financeCurrencyTotals(contracts.map(p=>({currency:p.currency,amount:lineAmount(p.quantity,p.price)}))),calculations:pricingByOrder.get(order.id)||[]};
+  });
 }
+const EMPTY_EVIDENCE:ReturnType<typeof pricingOrderEvidence>=[];
 const draftOf=(r:PlatformPricing)=>({purchaseCostCny:String(r.purchaseCostCny),refundRate:String(r.refundRate),exchangeRate:String(r.exchangeRate),profitMargin:String(r.profitMargin),commissionRate:String(r.commissionRate),basis:r.basis,orderId:r.orderId,deviationReason:'',source:r.quotationId?`q:${r.quotationId}:${r.lineId}`:r.orderId?`o:${r.orderId}`:'',currency:r.currency||'USD',fabricCostSnapshotId:r.fabricCostSnapshotId||''});
 type Tab='calculator'|'fabric-cost'|'fabric-standards'|'snapshots'|'orders'|'params'|'floors';
 const tabOf=(section?:string):Tab=>section==='fabric-cost'||section==='fabric-standards'||section==='snapshots'||section==='orders'||section==='params'||section==='floors'?section:'calculator';
@@ -82,17 +99,40 @@ function MarketReferenceCard(){
   {m.missing.length>0&&<span className="mist-note">{uiText('未取到：')}{m.missing.join('、')}</span>}
  </div></Card>;
 }
+const EMPTY_ORDERS:MistState['orders']=[];
+const EMPTY_PRICING:PlatformPricing[]=[];
 export function PricingPage(){
+ const locale=useInterfaceLanguage();
+ const englishReady=isEnglishCatalogueLoaded();
  const w=useMistWorkspace(),session=useMistSession(),{route,go}=useNav(),scope=useRouteScope(),toast=useToast();
  const [tab,setTab]=React.useState<Tab>(route.id?'snapshots':tabOf(route.section)),[input,setInput]=useRouteDraft(blank),[error,setError]=useRouteDraft(''),[busy,setBusy]=useRouteDraft(false),[query,setQuery]=React.useState(''),[orderFilter,setOrderFilter]=React.useState('all'),[selected,setSelected]=React.useState(route.id||''),[orderQuery,setOrderQuery]=React.useState(''),[evidenceOrder,setEvidenceOrder]=React.useState('all');
  const workspaceKey=`${session.user?.id||''}:${w.workspace?.id||''}`,activeKey=React.useRef(workspaceKey),lock=React.useRef<symbol|null>(null);activeKey.current=workspaceKey;
  React.useEffect(()=>{lock.current=null;setInput(blank());setBusy(false);setError('');setQuery('');setOrderFilter('all');setOrderQuery('');setEvidenceOrder('all');setSelected(route.id||'');},[workspaceKey]);
  React.useEffect(()=>{setTab(route.id?'snapshots':tabOf(route.section));setSelected(route.id||'');},[route.id,route.section]);
- const orders=w.state?.orders||[],rows=w.state?.platform.pricing||[],origins=new Map(rows.map(r=>[r.id,pricingOrigin(w.state,r)]));
+ const orders=w.state?.orders??EMPTY_ORDERS,rows=w.state?.platform.pricing??EMPTY_PRICING;
+ const {orderById,origins}=React.useMemo(()=>{
+  const ordMap=new Map<string,MistState['orders'][number]>();
+  for(const o of w.state?.orders||[])if(!ordMap.has(o.id))ordMap.set(o.id,o);
+  const quoteMap=new Map<string,MarketQuotation>();
+  for(const q of w.state?.market?.quotations||[])if(!quoteMap.has(q.id))quoteMap.set(q.id,q);
+  const customerMap=new Map<string,MistState['customers'][number]>();
+  for(const c of w.state?.customers||[])if(!customerMap.has(c.id))customerMap.set(c.id,c);
+  const originMap=new Map<string,ReturnType<typeof pricingOrigin>>();
+  for(const r of w.state?.platform.pricing||[]){
+   if(r.quotationId){
+    const q=quoteMap.get(r.quotationId),index=q?.lines.findIndex(x=>x.id===r.lineId)??-1;
+    originMap.set(r.id,q&&index>=0?{kind:'quote' as const,id:q.id,choice:`q:${q.id}:${r.lineId}`,label:quoteLineLabel(q,q.lines[index],index),customerId:q.customerId,customer:customerMap.get(q.customerId)?.name||''}:undefined);
+   }else{
+    const ord=ordMap.get(r.orderId);
+    originMap.set(r.id,ord?{kind:'order' as const,id:ord.id,choice:'o:'+ord.id,label:ord.code,customerId:ord.customerId,customer:ord.customer}:undefined);
+   }
+  }
+  return{orderById:ordMap,origins:originMap};
+ },[w.state,w.state?.orders,w.state?.orders.length,w.state?.platform.pricing,w.state?.platform.pricing.length,w.state?.market?.quotations,w.state?.market?.quotations.length,w.state?.customers,w.state?.customers.length]);
  const needle=query.trim().toLowerCase();
- const shown=rows.filter(r=>{const source=origins.get(r.id);return (orderFilter==='all'||r.orderId===orderFilter)&&(!route.customerId||source?.customerId===route.customerId)&&
-  (!needle||`${r.id} ${source?.label||''} ${source?.customer||''} ${r.basis} ${r.createdAt}`.toLowerCase().includes(needle));});
- const current=rows.find(r=>r.id===selected),currentOrigin=current?origins.get(current.id):undefined,order=orders.find(o=>o.id===input.orderId);
+ const shown=React.useMemo(()=>rows.filter(r=>{const source=origins.get(r.id);return (orderFilter==='all'||r.orderId===orderFilter)&&(!route.customerId||source?.customerId===route.customerId)&&
+  (!needle||`${r.id} ${source?.label||''} ${source?.customer||''} ${r.basis} ${r.createdAt}`.toLowerCase().includes(needle));}),[rows,origins,orderFilter,route.customerId,needle]);
+ const current=rows.find(r=>r.id===selected),currentOrigin=current?origins.get(current.id):undefined,order=input.orderId?orderById.get(input.orderId):undefined;
  const currentCurrency=current?.currency||'USD';
  const market=useMarketQuotes(),bocFx=market?.fx.find(q=>q.currency===input.currency);
  // 市场参考只作对照：试算汇率偏离中行现汇买入价超过阈值时提示，由业务员决定是否改用参考价或写明依据。
@@ -102,14 +142,15 @@ export function PricingPage(){
   const deviation=(typed-bocFx.settlementBuy)/bocFx.settlementBuy;
   return Math.abs(deviation)>FX_DEVIATION_THRESHOLD?{typed,reference:bocFx.settlementBuy,publishedAt:bocFx.publishedAt,deviation}:null;
  },[input.exchangeRate,bocFx]);
- const quotes=(w.state?.market.quotations||[]).filter(q=>q.status==='Draft'&&q.approval?.status!=='pending'&&!q.convertedOrderId&&q.currency!=='CNY');
+ const quotes=React.useMemo(()=>(w.state?.market.quotations||[]).filter(q=>q.status==='Draft'&&q.approval?.status!=='pending'&&!q.convertedOrderId&&q.currency!=='CNY'),[w.state?.market.quotations,w.state?.market.quotations.length]);
  const quoteSource=input.source.startsWith('q:')?(()=>{const [,qid,lid]=input.source.split(':'),q=quotes.find(x=>x.id===qid),line=q?.lines.find(l=>l.id===lid);return q&&line?{q,line}:undefined;})():undefined;
- const sourceOptions=[{value:'',label:'选择来源'},...orders.map(o=>({value:'o:'+o.id,label:`订单 ${o.code} · ${o.customer}`})),...quotes.flatMap(q=>q.lines.map((l,index)=>({value:`q:${q.id}:${l.id}`,label:`报价 ${quoteLineLabel(q,l,index)} · ${q.currency}`})))];
+ const sourceOptions=React.useMemo(()=>[{value:'',label:'选择来源'},...orders.map(o=>({value:'o:'+o.id,label:`订单 ${o.code} · ${o.customer}`})),...quotes.flatMap(q=>q.lines.map((l,index)=>({value:`q:${q.id}:${l.id}`,label:`报价 ${quoteLineLabel(q,l,index)} · ${q.currency}`})))],[orders,orders.length,quotes]);
+ const sourceOptionValues=React.useMemo(()=>new Set(sourceOptions.map(o=>o.value).filter(Boolean)),[sourceOptions]);
  const family=order?.type||(quoteSource?.line.family==='fabric'?'fabric':quoteSource?'garment':undefined);
  const disabled=busy||w.loading||w.saving||!!w.pending,canWrite=session.hasPermission('pricing:write'),canSeeCost=session.hasPermission('reports:admin');
  const today=platformBusinessDate(businessNow()),paramRows=w.state?.platform.pricingParams||[],standard=family?applicablePricingParams(paramRows,family,today):undefined,monthFx=w.state?fxPeriodRateFor(w.state,input.currency,today.slice(0,7)):undefined;
  const below=!!standard&&/^\d+(?:\.\d{1,4})?$/.test(input.profitMargin.trim())&&markupBelowStandard(Number(input.profitMargin),standard);
- const chooseSource=(value:string)=>{const orderId=value.startsWith('o:')?value.slice(2):'',next=orders.find(o=>o.id===orderId),q=value.startsWith('q:')?quotes.find(x=>x.id===value.split(':')[1]):undefined,line=q?.lines.find(l=>l.id===value.split(':')[2]),fam=next?.type||(line?(line.family==='fabric'?'fabric':'garment'):undefined),std=fam?applicablePricingParams(paramRows,fam,today):undefined,currency=q?.currency||(next&&next.currency!=='CNY'?next.currency:input.currency);setInput({...input,source:value,orderId,currency,exchangeRate:currency===input.currency?input.exchangeRate:'',...(!input.profitMargin.trim()&&std?{profitMargin:String(std.profitMargin),commissionRate:String(std.commissionRate)}:{}),...(line&&!input.purchaseCostCny.trim()&&Number(line.cost)>0&&q?.currency==='CNY'?{purchaseCostCny:line.cost}:{})});};
+ const chooseSource=(value:string)=>{const orderId=value.startsWith('o:')?value.slice(2):'',next=orderId?orderById.get(orderId):undefined,q=value.startsWith('q:')?quotes.find(x=>x.id===value.split(':')[1]):undefined,line=q?.lines.find(l=>l.id===value.split(':')[2]),fam=next?.type||(line?(line.family==='fabric'?'fabric':'garment'):undefined),std=fam?applicablePricingParams(paramRows,fam,today):undefined,currency=q?.currency||(next&&next.currency!=='CNY'?next.currency:input.currency);setInput({...input,source:value,orderId,currency,exchangeRate:currency===input.currency?input.exchangeRate:'',...(!input.profitMargin.trim()&&std?{profitMargin:String(std.profitMargin),commissionRate:String(std.commissionRate)}:{}),...(line&&!input.purchaseCostCny.trim()&&Number(line.cost)>0&&q?.currency==='CNY'?{purchaseCostCny:line.cost}:{})});};
  let result:ReturnType<typeof calculatePlatformPricing>|null=null,previewProblem='';
  const numericKeys=Object.keys(labels) as Array<keyof typeof labels>;
  if(numericKeys.every(k=>input[k].trim())){const numericProblem=validatePlatformPricingDraft({...input,orderId:input.orderId||'preview',basis:input.basis||'preview'});if(numericProblem)previewProblem=numericProblem;else try{result=calculatePlatformPricing({purchaseCostCny:Number(input.purchaseCostCny),refundRate:Number(input.refundRate),exchangeRate:Number(input.exchangeRate),profitMargin:Number(input.profitMargin),commissionRate:Number(input.commissionRate)});}catch(e){previewProblem=e instanceof Error?e.message:'参数无效';}}
@@ -123,8 +164,14 @@ export function PricingPage(){
  const recover=async()=>{if(busy||w.loading||w.saving||lock.current)return;const token=Symbol('recover'),bound=workspaceKey;lock.current=token;setBusy(true);setError('');try{const recovered=await w.recover();if(!recovered)throw new Error('原请求仍待核对，请保留输入');if(scope.isCurrent()&&activeKey.current===bound)toast('原请求结果已核对');}catch(e){if(scope.isCurrent()&&activeKey.current===bound)setError(e instanceof Error?e.message:'原请求仍待核对');}finally{if(lock.current===token){lock.current=null;if(scope.isCurrent()&&activeKey.current===bound)setBusy(false);}}};
  const exportScope=tab==='snapshots'?(current?[current]:shown):rows;
  const exportRows=()=>downloadModuleCsv('定价参数快照.csv',['记录ID','来源订单 / 报价条目','记录时间','采购成本CNY','退税%','试算币种','汇率（CNY / 试算币种）','成本加成%','佣金%','净成本','加成金额','佣金金额','建议单价','依据','标准参数版本','标准加成%','标准佣金%','偏离理由'],exportScope.map(r=>[r.id,origins.get(r.id)?.label||'来源不可见',r.createdAt,r.purchaseCostCny,r.refundRate,r.currency||'USD',r.exchangeRate,r.profitMargin,r.commissionRate,r.netUsdCost,r.profitAmount,r.commissionAmount,r.finalUnitPrice,r.basis,r.params?'V'+r.params.version:'',r.params?.profitMargin??'',r.params?.commissionRate??'',r.deviationReason||'']));
- const evidence=pricingOrderEvidence(w.state).filter(o=>(!route.customerId||o.customerId===route.customerId)&&(evidenceOrder==='all'||o.id===evidenceOrder)&&(!orderQuery.trim()||`${o.code} ${o.customer}`.toLowerCase().includes(orderQuery.trim().toLowerCase())));
- const canCopy=(r:PlatformPricing)=>sourceOptions.some(option=>!!option.value&&option.value===origins.get(r.id)?.choice);
+ const ordersPurchases=tab==='orders'?w.state?.fulfillment.purchases:undefined;
+ const allEvidence=React.useMemo(()=>tab==='orders'?pricingOrderEvidence(w.state):EMPTY_EVIDENCE,[tab,w.state,orders,orders.length,ordersPurchases,ordersPurchases?.length,rows,rows.length]);
+ const evidence=React.useMemo(()=>{
+  if(tab!=='orders')return EMPTY_EVIDENCE;
+  const orderNeedle=orderQuery.trim().toLowerCase();
+  return allEvidence.filter(o=>(!route.customerId||o.customerId===route.customerId)&&(evidenceOrder==='all'||o.id===evidenceOrder)&&(!orderNeedle||`${o.code} ${o.customer}`.toLowerCase().includes(orderNeedle)));
+ },[tab,allEvidence,route.customerId,evidenceOrder,orderQuery]);
+ const canCopy=(r:PlatformPricing)=>{const choice=origins.get(r.id)?.choice;return !!choice&&sourceOptionValues.has(choice);};
  // Navigation changes draft ownership. Apply a requested copy or fabric-cost handoff only after the new route has mounted.
  const copyRef=React.useRef<{record:PlatformPricing;key:string}|null>(null);
  const fabricApplyRef=React.useRef<{purchaseCostCny:number;basis:string;fabricCostSnapshotId?:string;key:string}|null>(null);
@@ -143,7 +190,7 @@ export function PricingPage(){
  const fabricSnapshots=w.state?.platform.fabricCostSnapshots||[];
  const linkedFabricSnapshot=input.fabricCostSnapshotId?fabricSnapshots.find(s=>s.id===input.fabricCostSnapshotId):undefined;
  const currentFabricSnapshot=current?.fabricCostSnapshotId?fabricSnapshots.find(s=>s.id===current.fabricCostSnapshotId):undefined;
- const cols:Column<PlatformPricing>[]=[{key:'order',header:'来源 / 客户',render:r=>{const source=origins.get(r.id);return <ObjectCell name={<Mono>{source?.label||'来源不可见'}</Mono>} meta={source?.customer}/>;}},{key:'price',header:'建议单价',align:'right',render:r=>money(r.finalUnitPrice,r.currency||'USD')},{key:'standard',header:'标准参数',hideOnMobile:true,render:r=>r.params?`V${r.params.version}${r.deviationReason?' · 低于标准':''}`:'未设置'},{key:'basis',header:'参数依据',hideOnMobile:true,render:r=>r.basis},{key:'date',header:'记录日期',render:r=>r.createdAt.slice(0,10)}];
+ const cols:Column<PlatformPricing>[]=React.useMemo(()=>[{key:'order',header:'来源 / 客户',render:r=>{const source=origins.get(r.id);return <ObjectCell name={<Mono>{source?.label||'来源不可见'}</Mono>} meta={source?.customer}/>;}},{key:'price',header:'建议单价',align:'right',render:r=>money(r.finalUnitPrice,r.currency||'USD')},{key:'standard',header:'标准参数',hideOnMobile:true,render:r=>r.params?`V${r.params.version}${r.deviationReason?' · 低于标准':''}`:'未设置'},{key:'basis',header:'参数依据',hideOnMobile:true,render:r=>r.basis},{key:'date',header:'记录日期',render:r=>r.createdAt.slice(0,10)}],[origins,locale,englishReady]);
  return <MistPage><PageHeader eyebrow={uiText("财务与成本 · 定价")} title={uiText("定价与利润")} actions={<Button icon={Download} disabled={!w.state||!exportScope.length} onClick={exportRows}>{uiText("导出记录")}</Button>}/>
   {w.error&&<FailureNotice title={"读取失败"} detail={w.error} retry={()=>void w.refresh()} />}
   {w.pending&&!w.saving&&<Banner tone="warn" title={uiText("上次提交结果待核对")} actions={<Button disabled={busy||w.loading} onClick={()=>void recover()}>{uiText("核对原请求")}</Button>}>{uiText("保留输入并核对原请求，不重新创建记录。")}</Banner>}

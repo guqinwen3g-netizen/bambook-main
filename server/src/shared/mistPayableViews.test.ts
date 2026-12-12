@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { applyMistCommand, createMistState, type MistContext, type MistState } from './mistWorkspace';
 import { payablesAging, paymentOutlook, supplierStatement } from './mistPayableViews';
+import { supplierPayableSummary } from './mistPayables';
 
 let n = 0;
 const ctx = (): MistContext => ({ id: () => `pv-${++n}`, now: '2026-10-14T02:00:00.000Z', actorName: '财务-林', actorId: '财务-林' }) as MistContext;
@@ -142,5 +143,85 @@ describe('payables views', () => {
     expect(outlookItems).toEqual([
       expect.objectContaining({ kind: 'plan', ref: 'PL-O1 · PO-O', amount: 0.1 }),
     ]);
+  });
+
+  it('excludes held bills from statement/outlook/aging (aligned with supplierPayableSummary) and uses billRecognizedDate + Shanghai business day for deductions', () => {
+    const state = {
+      fulfillment: {
+        purchases: [
+          { id: 'po-1', code: 'PO-1', supplierId: 'sup-1', supplier: '华盛毛纺', currency: 'CNY', quantity: 100, price: 100 },
+        ],
+      },
+      payables: {
+        bills: [
+          // 1) 暂挂未入账票据：无论到期日是否逾期，三视图全部排除
+          {
+            id: 'b-held', code: 'AP-HELD', supplierId: 'sup-1', supplier: '华盛毛纺', invoiceNo: 'INV-HELD',
+            invoiceDate: '2026-09-10', registeredAt: '2026-09-10T02:00:00Z', due: '2026-09-20',
+            currency: 'CNY', amount: 10000, state: 'open',
+            lines: [{ purchaseId: 'po-1', amount: 10000, awaitingSettlement: true }],
+          },
+          // 2) 空 invoiceDate 已入账票据：回退到 registeredAt 上海业务日（2026-10-10T16:30:00Z -> 2026-10-11），不因 '' < from 坠入期初
+          {
+            id: 'b-nodate', code: 'AP-ND', supplierId: 'sup-1', supplier: '华盛毛纺', invoiceNo: 'INV-ND',
+            invoiceDate: '', registeredAt: '2026-10-10T16:30:00Z', due: '2026-10-20',
+            currency: 'CNY', amount: 3000, state: 'open',
+            lines: [{ purchaseId: 'po-1', amount: 3000 }],
+          },
+          // 3) 9 月发票、10 月 5 日才完成结算关联入账：入账日为 2026-10-05，归入 10 月当期而非 9 月期初
+          {
+            id: 'b-linked', code: 'AP-LINK', supplierId: 'sup-1', supplier: '华盛毛纺', invoiceNo: 'INV-LINK',
+            invoiceDate: '2026-09-25', registeredAt: '2026-09-25T02:00:00Z', due: '2026-10-10',
+            currency: 'CNY', amount: 2000, state: 'open',
+            lines: [{ purchaseId: 'po-1', amount: 2000, awaitingSettlement: true, settlementId: 'st-1', linkedAt: '2026-10-05T02:00:00Z' }],
+          },
+        ],
+        payments: [],
+        allocations: [],
+        plans: [
+          // 活跃付款计划：不得因暂挂票据（10000 = 合同全额）被误判为合同已全额开票付清而隐藏
+          { id: 'pl-1', code: 'PL-1', purchaseId: 'po-1', purchaseCode: 'PO-1', supplierId: 'sup-1', supplier: '华盛毛纺', currency: 'CNY', amount: 1500, due: '2026-10-18', state: 'active', stage: 'final' },
+        ],
+        requests: [],
+        reversals: [],
+        settlements: [],
+        deductions: [
+          // 4) UTC 9 月 30 日夜间 16:30Z = 上海 10 月 1 日 00:30，应归入 10 月当期而非 9 月期初
+          { id: 'd-cross', code: 'DD-CROSS', supplierId: 'sup-1', billId: 'b-linked', currency: 'CNY', amount: 400, at: '2026-09-30T16:30:00Z', reference: 'NIGHT-1' },
+          // 5) UTC 10 月 12 日夜间 16:30Z = 上海 10 月 13 日 00:30
+          { id: 'd-mid', code: 'DD-MID', supplierId: 'sup-1', billId: 'b-nodate', currency: 'CNY', amount: 100, at: '2026-10-12T16:30:00Z', reference: 'NIGHT-2' },
+        ],
+      },
+    } as unknown as MistState;
+
+    const today = '2026-10-14';
+    const [summary] = supplierPayableSummary(state, today);
+    expect(summary).toMatchObject({ billed: 5000, held: 10000, open: 4500 });
+
+    // 对账单：暂挂票完全排除；期初为 0（空 invoiceDate 票、跨月关联票、UTC 夜间扣款均未误坠期初）；期末余额与 summary.open 严格一致
+    const [stmt] = supplierStatement(state, 'sup-1', '2026-10-01', '2026-10-31');
+    expect(stmt.opening).toBe(0);
+    expect(stmt.closing).toBe(4500);
+    expect(stmt.lines.map(l => ({ date: l.date, kind: l.kind, debit: l.debit, credit: l.credit, balance: l.balance }))).toEqual([
+      { date: '2026-10-01', kind: 'deduction', debit: 400, credit: 0, balance: -400 },
+      { date: '2026-10-05', kind: 'bill', debit: 0, credit: 2000, balance: 1600 },
+      { date: '2026-10-11', kind: 'bill', debit: 0, credit: 3000, balance: 4600 },
+      { date: '2026-10-13', kind: 'deduction', debit: 100, credit: 0, balance: 4500 },
+    ]);
+
+    // 付款展望：排除暂挂票，仅含 b-linked (2000-400=1600 逾期)、b-nodate (3000-100=2900 未到期) 与有效付款计划 1500
+    const outlookItems = paymentOutlook(state, today, 4).flatMap(w => w.items);
+    expect(outlookItems.some(i => i.ref.includes('AP-HELD'))).toBe(false);
+    expect(outlookItems).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: 'bill', ref: 'AP-LINK · INV-LINK', amount: 1600, overdue: true }),
+      expect.objectContaining({ kind: 'bill', ref: 'AP-ND · INV-ND', amount: 2900, overdue: false }),
+      expect.objectContaining({ kind: 'plan', ref: 'PL-1 · PO-1', amount: 1500, overdue: false }),
+    ]));
+    expect(outlookItems).toHaveLength(3);
+
+    // 应付账龄：排除暂挂票，总额与 supplierPayableSummary.open (4500) 100% 同口径
+    const [aging] = payablesAging(state, today);
+    expect(aging.buckets).toMatchObject({ current: 2900, '1-30': 1600 });
+    expect(aging.total).toBe(summary.open);
   });
 });
