@@ -289,4 +289,16 @@ describe('unified customer and supplier creation inside RelationsPage', () => {
     await click('保存');
     expect(bridge.current.run).toHaveBeenCalledWith(expect.objectContaining({ type: 'market.supplier.save', payload: { input: expect.objectContaining({ name: '新面料工厂' }) } }), { expectedRevision: 7 });
   });
+
+  it('shows read-only hint for viewers on full detail and truncates long alias lists with native title', async () => {
+    bridge.write = false; bridge.admin = false;
+    const relation = named('Cedar');
+    const longAliases = ['Alpha Textile Group International', 'Beta Garment Holdings', 'Gamma Apparel Sourcing Co., Ltd.', 'Delta Knitwear Europe'];
+    relation.aliases = longAliases;
+    await mount(relation.id, 'full');
+    expect(host.textContent).toContain('只读查看');
+    const clamped = host.querySelector<HTMLElement>('.mist-facts .mist-clamp-2');
+    expect(clamped).not.toBeNull();
+    expect(clamped!.getAttribute('title')).toBe(longAliases.join('、'));
+  });
 });

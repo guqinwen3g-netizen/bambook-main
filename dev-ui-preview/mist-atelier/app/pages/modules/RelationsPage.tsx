@@ -267,17 +267,18 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
     ? <EmptyState icon={SearchX} title={uiText("没有符合条件的组织")} action={<Button onClick={() => { setQuery(''); setIdentity('all'); setFlagFilter('all'); setStatusFilter('active'); }}>{uiText("清除筛选")}</Button>} />
     : <EmptyState icon={Users} title={uiText("还没有关系档案")} action={canCreateAny ? <Button icon={Plus} onClick={() => setDialog(profileSpec())}>{uiText("建立关系档案")}</Button> : undefined} />;
   const detail = selected && state
-    ? <RelationDetail r={selected} state={state} can={can} canAdmin={canAdmin} customerMasked={isCustomerMasked(selected)} onHandover={() => { const spec = handoverSpec(selected); if (spec) setDialog(spec); }} locked={locked} business={business.get(selected.id)!} identityPills={identityPills(selected)} linkableCount={linkable.length}
+    ? <RelationDetail r={selected} state={state} can={can} canAdmin={canAdmin} showDetailReadOnly={canCreateAny} customerMasked={isCustomerMasked(selected)} onHandover={() => { const spec = handoverSpec(selected); if (spec) setDialog(spec); }} locked={locked} business={business.get(selected.id)!} identityPills={identityPills(selected)} linkableCount={linkable.length}
         onEdit={() => setDialog(profileSpec(selected))} onHold={f => setDialog(holdSpec(selected, f))} onLink={() => setDialog(linkSpec(selected))} onLinkCustomer={() => setDialog(linkCustomerSpec(selected))} onUnlink={() => setDialog(unlinkSpec(selected))} linkableCustomerCount={linkableCustomers.length}
         onContact={(kind, parentId, owner, c) => setDialog(contactSpec(kind, parentId, owner, c))} onScreen={() => setDialog({ title: `登记合规筛查 · ${selected.name}`, submitLabel: '登记', fields: [{ key: 'kind', label: '筛查类型', type: 'select', required: true, options: [{ value: 'sanctions', label: '制裁名单' }, { value: 'export_control', label: '出口管制' }, { value: 'annual', label: '年度合规检查' }, { value: 'other', label: '其他' }] }, { key: 'result', label: '结论', type: 'select', required: true, options: [{ value: 'clear', label: '未命中' }, { value: 'review', label: '待人工复核' }, { value: 'hit', label: '命中' }] }, { key: 'screenedOn', label: '筛查日期', type: 'date', required: true }, { key: 'nextReview', label: '下次复查日', type: 'date', required: true }, { key: 'basis', label: '依据（名单来源与查询结果）', type: 'textarea', required: true }, { key: 'files', label: '查询截图 / 报告', type: 'files' }], initialValues: { kind: 'sanctions', result: 'clear', screenedOn: '', nextReview: '', basis: '', files: '' }, submit: v => run({ type: 'market.relation.screening', payload: { id: selected.id, kind: String(v.kind) as 'sanctions', result: String(v.result) as 'clear', screenedOn: String(v.screenedOn || ''), nextReview: String(v.nextReview || ''), basis: String(v.basis || ''), fileIds: moduleFileIds(v.files) } }) })} onArchive={() => setDialog({ title: `${selected.status === 'active' ? '归档' : '恢复'} ${selected.name}`, submitLabel: selected.status === 'active' ? '归档' : '恢复', submitVariant: selected.status === 'active' ? 'danger' : 'primary', fields: [], initialValues: {}, submit: () => run({ type: 'market.relation.status', payload: { id: selected.id, status: selected.status === 'active' ? 'archived' : 'active' } }) })}
         onOpen={(view, id, extra) => go(view, id, extra)} attachments={attachments(selected, !can)} history={history(selected.id)} />
     : <EmptyState icon={Building2} title={uiText("组织档案")} compact />;
   const summary = selected ? (() => {
     const b = business.get(selected.id), contacts = relationContacts(state, selected), main = contacts.find(c => c.primary);
+    const summaryDesc = [selected.aliases.length ? uiText('别名 ') + selected.aliases.join('、') : '', selected.country].filter(Boolean).join(' · ');
     return <PreviewSummary openLabel="打开组织档案" onOpen={() => full.open(selected.id)} data={{
       code: [customer(selected)?.code, supplier(selected)?.code].filter(Boolean).join(' · ') || undefined,
       status: selected.hold ? <Pill tone="bad">{uiText("已冻结")}</Pill> : selected.status === 'archived' ? <Pill>{uiText("已归档")}</Pill> : <Pill tone="ok">{uiText("正常")}</Pill>,
-      title: selected.name, description: [selected.aliases.length ? '别名 ' + selected.aliases.join('、') : '', selected.country].filter(Boolean).join(' · ') || undefined,
+      title: selected.name, description: summaryDesc ? <span className="mist-clamp-2" title={summaryDesc}>{summaryDesc}</span> : undefined,
       facts: [
         { label: '身份', value: <span className="mist-row" style={{ gap: 4, flexWrap: 'wrap' }}>{identityPills(selected)}</span> },
         { label: '主联系人', value: main ? main.name + (main.role ? ' · ' + main.role : '') : contacts.length ? '未指定' : isCustomerMasked(selected) ? '仅负责人及同组可见' : '未登记' },
@@ -287,14 +288,15 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
       extra: selected.hold ? <Banner tone="bad" title={uiText("往来已冻结")}>{selected.hold.reason || '报价、订单、采购处不能新增业务。'}</Banner> : undefined,
     }} />;
   })() : null;
-  if (full.active && selected && state) return <><ListDetailPage backLabel="关系智库" onBack={full.back}>{detail}</ListDetailPage><ModuleEditorDialog spec={allowedDialog} onClose={() => setDialog(null)} /></>;
+  const readOnlyBanner = !canCreateAny ? <div className="mist-section"><Banner variant="status" tone="neutral" title={uiText("只读查看")}>{uiText("你的账号没有关系档案写权限，可以查看组织、联系人与在手业务。")}</Banner></div> : null;
+  if (full.active && selected && state) return <><ListDetailPage backLabel="关系智库" onBack={full.back} before={readOnlyBanner}>{detail}</ListDetailPage><ModuleEditorDialog spec={allowedDialog} onClose={() => setDialog(null)} /></>;
   return <><MistPage>
     <PageHeader eyebrow={uiText("客户与市场 · 组织关系")} title={uiText("关系智库")}
       actions={<>
         <Button icon={Download} disabled={unavailable} onClick={() => downloadModuleCsv('关系智库.csv', ['组织', '身份', '别名', '地区', '地址', '联系人', '在手业务', '状态', '冻结原因'], rows.map(r => [r.name, relationIdentities(r).map(i => ({ customer: '客户', supplier: '供应商', agent: '代理', partner: '合作伙伴', other: '其他' })[i]).join(' + '), r.aliases.join('、'), r.country, r.address, relationContacts(state, r).map(c => c.name).join('、'), business.get(r.id)?.total || 0, r.hold ? '已冻结' : r.status === 'archived' ? '已归档' : '正常', r.hold?.reason || '']))}>{uiText("导出")}</Button>
         {canCreateAny && <Button variant="primary" icon={Plus} disabled={locked} onClick={() => setDialog(profileSpec())}>{uiText("建立关系档案")}</Button>}
       </>} />
-    {!canCreateAny && <div className="mist-section"><Banner variant="status" tone="neutral" title={uiText("只读查看")}>{uiText("你的账号没有关系档案写权限，可以查看组织、联系人与在手业务。")}</Banner></div>}
+    {readOnlyBanner}
     {error && <FailureNotice title={"关系数据未加载"} detail={error} retry={() => void refresh()} />}
     {state && <Pipeline<Identity> value={identity} onChange={setIdentity} items={[
       { value: 'all', label: '全部', count: count('all'), color: 'var(--mist-ink-2)' },
@@ -321,8 +323,8 @@ function ContactRows({ contacts, edit, emptyText = '未登记联系人。' }: { 
   </div>)}</div> : <span className="mist-muted">{uiText(emptyText)}</span>;
 }
 
-function RelationDetail({ r, state, can, canAdmin, customerMasked, onHandover, locked, business, identityPills, linkableCount, linkableCustomerCount, onEdit, onHold, onLink, onLinkCustomer, onUnlink, onContact, onScreen, onArchive, onOpen, attachments, history }: {
-  r: MarketRelation; state: MistState; can: boolean; canAdmin: boolean; customerMasked?: boolean; onHandover: () => void; locked: boolean; business: ReturnType<typeof relationBusiness>; identityPills: React.ReactNode; linkableCount: number; linkableCustomerCount: number; onLinkCustomer: () => void; onUnlink: () => void;
+function RelationDetail({ r, state, can, canAdmin, showDetailReadOnly, customerMasked, onHandover, locked, business, identityPills, linkableCount, linkableCustomerCount, onEdit, onHold, onLink, onLinkCustomer, onUnlink, onContact, onScreen, onArchive, onOpen, attachments, history }: {
+  r: MarketRelation; state: MistState; can: boolean; canAdmin: boolean; showDetailReadOnly?: boolean; customerMasked?: boolean; onHandover: () => void; locked: boolean; business: ReturnType<typeof relationBusiness>; identityPills: React.ReactNode; linkableCount: number; linkableCustomerCount: number; onLinkCustomer: () => void; onUnlink: () => void;
   onEdit: () => void; onHold: (frozen: boolean) => void; onLink: () => void; onContact: (kind: 'relation' | 'supplier', parentId: string, owner: string, c?: MarketRelation['contacts'][number]) => void;
   onScreen: () => void; onArchive: () => void; onOpen: (view: string, id?: string, extra?: Record<string, string | undefined>) => void; attachments: React.ReactNode; history: React.ReactNode;
 }) {
@@ -331,8 +333,10 @@ function RelationDetail({ r, state, can, canAdmin, customerMasked, onHandover, l
   const canEditRelation = can && (!customerMasked || canAdmin);
   const writeReason = !canEditRelation ? '没有该组织档案写权限' : false;
   const archiveReason = writeReason || (r.status === 'active' && business.total ? `还有在手业务 ${business.total} 项，完成或交接后再归档` : false);
+  const aliasText = r.aliases.join('、');
   return <DetailBody data-relation-detail={r.id} heading={<div><span className="mist-muted">{[customer?.code, supplier?.code].filter(Boolean).join(' · ') || CATEGORY_LABEL[r.category]}</span><div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{r.name}</div></div>}>
     <div className="mist-row" style={{ flexWrap: 'wrap' }}>{identityPills}{r.hold && <Pill tone="bad">{uiText("已冻结")}</Pill>}{r.status === 'archived' && <Pill>{uiText("已归档")}</Pill>}</div>
+    {!canEditRelation && showDetailReadOnly && <Banner variant="status" tone="neutral" title={uiText("只读查看")}>{uiText("没有该组织档案写权限，档案与往来业务仍可阅读。")}</Banner>}
     {r.hold && <Banner tone="bad" title={uiText("往来已冻结")}>{r.hold.reason}<span className="mist-row" style={{gap:16,marginTop:4,flexWrap:'wrap'}}><span>{r.hold.actor}</span><time>{shortWhen(r.hold.at)}</time></span></Banner>}
     <ActionBar busy={locked} actions={[
       { label: '编辑档案', icon: Pencil, onClick: onEdit, hidden: !canEditRelation },
@@ -349,7 +353,7 @@ function RelationDetail({ r, state, can, canAdmin, customerMasked, onHandover, l
     ]} />
     <Facts items={[
       { label: '地区', value: [r.country, r.address].filter(Boolean).join(' · ') || '未填' },
-      { label: '别名', value: r.aliases.join('、') || '—' },
+      { label: '别名', value: aliasText ? <span className="mist-clamp-2" title={aliasText}>{aliasText}</span> : '—' },
       ...(customer ? [{ label: '客户负责人', value: customer.owner || '未指定' }, { label: '信用额度', value: customer.creditLimit ? <span className="mist-num">{customer.currency} {customer.creditLimit.toLocaleString('en-US')}</span> : '未设定' },
         { label: '未收发票', value: business.receivable.length ? <span className="mist-num">{business.receivable.map(([c, v]) => `${c} ${v.toLocaleString('en-US', { minimumFractionDigits: 2 })}`).join(' · ')}</span> : '无' }, { label: '结算条件', value: [customer.terms, customer.incoterm].filter(Boolean).join(' · ') || '未填' }] : []),
       ...(supplier ? [{ label: '供应商类型', value: supplier.type }, { label: '交付周期', value: `${supplier.leadDays} 天` }] : []),

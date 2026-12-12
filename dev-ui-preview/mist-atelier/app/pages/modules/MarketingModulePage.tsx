@@ -1,0 +1,291 @@
+import React from 'react';
+import { Download, FileText, Send } from 'lucide-react';
+import { LeadPool } from './LeadPool';
+import { uiText } from '../../../../../services/interfaceLanguage';
+import { businessNow } from '../../runtime/businessClock';
+import { useRouteDraft } from './useRouteDraft';
+import { BackLink, Banner, KeyValue, MistPage, Mono, ObjectCell, PageHeader, Skeleton, Tabs } from '../../../../../components/mist';
+import { setComposeIntent } from '../../runtime/composeIntent';
+import { lookbookSnapshot, marketBusinessDate, type MarketCampaign, type MarketLead, type MarketLookbook, type MarketProduct } from '../../../../../server/src/shared/mistMarket';
+import { CampaignWorkbench, leadOverdue } from './MarketingPage';
+import { ActionBar, businessWhen, DetailBlock } from './pageKit';
+import { ModuleEditorDialog, ModuleWorkbench, type ModuleEditorSpec } from './ModuleWorkbench';
+import { CAMPAIGN_TYPES, CURRENCIES } from '../../runtime/tradeOptions';
+import { FailureNotice } from '../../runtime/FailureNotice';
+import {
+  MarketActionEditor,
+  MarketAttachments,
+  MarketDetailCard,
+  MarketHistory,
+  MarketProductLinks,
+  marketCsv,
+  marketField,
+  marketFormValues,
+  marketLabels,
+  marketOpts,
+  marketStatus,
+  marketText,
+  preferredMarketCurrency,
+  useMarket,
+  useMarketOperation,
+} from './marketShared';
+
+function leadInput(w: ReturnType<typeof useMarket>, source: 'campaign' | 'show', parentId: string, r?: MarketLead): ModuleEditorSpec {
+  return {
+    title: r ? '编辑线索' : '录入线索',
+    initialValues: r ? marketFormValues(r) : { name: '', company: '', email: '', phone: '', demand: '', customerId: '', followUpDate: '', estimatedValue: '0', currency: preferredMarketCurrency(w.state, (source === 'show' ? w.market.shows : w.market.campaigns).find(parent => parent.id === parentId)?.currency), note: '' },
+    fields: [
+      marketField('name', '联系人', { required: true }),
+      marketField('company', '公司', { required: true }),
+      marketField('email', '邮箱'),
+      marketField('phone', '电话'),
+      marketField('demand', '采购需求', { type: 'textarea', required: true }),
+      marketField('customerId', '关联现有客户', { type: 'select', options: [{ value: '', label: '尚未关联' }, ...(w.state?.customers || []).map(c => ({ value: c.id, label: c.name }))] }),
+      marketField('followUpDate', '下次跟进日期', { type: 'date' }),
+      marketField('estimatedValue', '预计金额', { required: true }),
+      marketField('currency', '币种', { required: true, type: 'choice', options: CURRENCIES, strict: true }),
+      marketField('note', '跟进说明', { type: 'textarea' }),
+    ],
+    submit: v => w.command({
+      type: source === 'show' ? 'market.showLead.save' : 'market.lead.save',
+      payload: {
+        id: r?.id,
+        input: {
+          name: marketText(v, 'name'), company: marketText(v, 'company'), email: marketText(v, 'email'), phone: marketText(v, 'phone'),
+          demand: marketText(v, 'demand'), customerId: marketText(v, 'customerId'), followUpDate: marketText(v, 'followUpDate'),
+          estimatedValue: marketText(v, 'estimatedValue'), actualValue: r?.actualValue || '0', currency: marketText(v, 'currency'),
+          note: marketText(v, 'note'), source, parentId, fileIds: r?.fileIds || [],
+        },
+      },
+    }),
+  };
+}
+
+function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; parentId: string; onBack: () => void }) {
+  const w = useMarket(), [editor, setEditor] = useRouteDraft<ModuleEditorSpec | null>(null), [dialog, setDialog] = useRouteDraft<ModuleEditorSpec | null>(null);
+  const can = w.session.hasPermission(source === 'show' ? 'seasons:write' : 'marketing:write'), canCrm = w.session.hasPermission('relations:write');
+  const day = marketBusinessDate(businessNow()), rows = w.market.leads.filter(l => l.source === source && l.parentId === parentId).sort((a, b) => Number(leadOverdue(b, day)) - Number(leadOverdue(a, day)) || a.followUpDate.localeCompare(b.followUpDate));
+  const parent = source === 'campaign' ? w.market.campaigns.find(x => x.id === parentId) : w.market.shows.find(x => x.id === parentId);
+  const convert = (r: MarketLead): ModuleEditorSpec => {
+    const same = w.state?.customers.find(c => c.name.trim().toLowerCase() === r.company.trim().toLowerCase());
+    return {
+      title: '转入 CRM · ' + r.company,
+      submitLabel: '转入 CRM',
+      description: same ? '默认关联同名客户，不重复建档。' : '选择新建客户时按线索公司与联系人建立档案；不代表成交或收到货款。',
+      initialValues: { customerId: r.customerId || same?.id || '', withOpportunity: false, title: parent?.name ? `${r.company} · ${parent.name}` : r.company, domain: '', amount: r.estimatedValue, currency: r.currency, expectedDate: '' },
+      fields: [
+        marketField('customerId', '客户', { type: 'select', options: [...(same ? [] : [{ value: '', label: '新建客户：' + r.company }]), ...(w.state?.customers || []).map(c => ({ value: c.id, label: c.name }))] }),
+        marketField('withOpportunity', '同时建立商机', { type: 'checkbox' }),
+        marketField('title', '商机名称'),
+        marketField('domain', '业务板块', { type: 'select', options: [{ value: '', label: '请选择业务板块' }, { value: 'garment', label: '成衣' }, { value: 'fabric', label: '面料' }] }),
+        marketField('amount', '预计金额'),
+        marketField('currency', '币种', { type: 'choice', options: CURRENCIES, strict: true }),
+        marketField('expectedDate', '预计成交日', { type: 'date' }),
+      ],
+      submit: async v => {
+        if (v.withOpportunity && (!marketText(v, 'title').trim() || !['garment', 'fabric'].includes(marketText(v, 'domain')) || !marketText(v, 'expectedDate'))) throw new Error('请填写商机名称、业务板块与预计成交日');
+        return w.command({
+          type: 'market.lead.convertToCrm',
+          payload: {
+            id: r.id,
+            customerId: marketText(v, 'customerId') || undefined,
+            opportunity: v.withOpportunity ? { title: marketText(v, 'title'), domain: marketText(v, 'domain') as 'garment' | 'fabric', amount: marketText(v, 'amount'), currency: marketText(v, 'currency'), expectedDate: marketText(v, 'expectedDate') } : null,
+          },
+        });
+      },
+    };
+  };
+  const progress = (r: MarketLead): ModuleEditorSpec => {
+    const today = marketBusinessDate(businessNow()), week = new Date(Date.parse(today + 'T00:00:00Z') + 7 * 86400000).toISOString().slice(0, 10);
+    return {
+      title: '记录线索进展',
+      initialValues: { status: r.status, note: '', followUpDate: r.followUpDate && r.followUpDate >= today ? r.followUpDate : week },
+      fields: [
+        marketField('status', '状态', { type: 'select', options: marketOpts(source === 'show' ? ['New', 'Following', 'Lost'] : ['New', 'Contacted', 'Qualified', 'Lost']) }),
+        marketField('note', '实际进展依据', { required: true, type: 'textarea' }),
+        marketField('followUpDate', '下次跟进', { type: 'date' }),
+      ],
+      submit: v => {
+        const status = marketText(v, 'status') as MarketLead['status'];
+        return w.command({ type: source === 'show' ? 'market.showLead.transition' : 'market.lead.transition', payload: { id: r.id, status, note: marketText(v, 'note'), ...(status === 'Lost' ? {} : { followUpDate: marketText(v, 'followUpDate') }) } });
+      },
+    };
+  };
+  if (editor) return <MarketActionEditor spec={editor} onClose={() => setEditor(null)} />;
+  return <><BackLink onClick={onBack}>{uiText("返回")}{uiText(source === 'campaign' ? '营销活动' : '展会')}</BackLink>
+    {!parent && <Banner tone="warn" title={uiText("来源活动不存在")}>{uiText("请返回列表选择有效活动，不可在未知来源下新建线索。")}</Banner>}
+    {!can && <Banner variant="status" tone="neutral" title={uiText("只读查看")}>{uiText("没有此来源的线索写权限。")}</Banner>}
+    <ModuleWorkbench
+      title={uiText((parent?.name || '来源未找到') + ' · 线索')}
+      rows={rows}
+      create={can && parent ? leadInput(w, source, parentId) : undefined}
+      edit={can ? r => r.status !== 'Converted' ? leadInput(w, source, parentId, r) : undefined : undefined}
+      columns={[
+        { key: 'name', header: '联系人', width: 'minmax(180px,1fr)', render: r => <ObjectCell name={r.name} meta={r.company} /> },
+        { key: 'demand', header: '需求', width: 'minmax(150px,1fr)', render: r => r.demand },
+        { key: 'follow', header: '下次跟进', width: '120px', sortValue: r => r.followUpDate, render: r => <span className={leadOverdue(r, day) ? 'mist-tone-bad' : ''}>{r.followUpDate || '未计划'}{leadOverdue(r, day) && ' · 逾期'}</span> },
+        { key: 'status', header: '状态', width: '100px', render: r => marketStatus(r.status) },
+      ]}
+      exportRows={filtered => marketCsv('线索', ['联系人', '公司', '邮箱', '电话', '需求', '状态', '预计金额', '实际金额', '币种'], filtered.map(r => [r.name, r.company, r.email, r.phone, r.demand, marketLabels[r.status], r.estimatedValue, r.actualValue, r.currency]))}
+      detailSurface="sections"
+      detail={r => <>
+        <MarketDetailCard>
+          <KeyValue items={[
+            { label: '公司', value: r.company },
+            { label: '来源活动', value: parent?.name || '来源未找到' },
+            { label: '邮箱 / 电话', value: [r.email, r.phone].filter(Boolean).join(' / ') || '未填写' },
+            { label: '需求', value: r.demand },
+            { label: '预计金额', value: r.currency + ' ' + r.estimatedValue },
+            { label: '录入说明', value: r.note || '未填写' },
+            ...(r.followUps?.length ? [{ label: '跟进记录', value: <div className="mist-col" style={{ gap: 2 }} data-lead-followups>{r.followUps.map((f, i) => <span key={i}>{f.actor} · {businessWhen(f.at)} · {uiText(marketLabels[f.status as MarketLead['status']] || f.status)}{f.note ? ' · ' + f.note : ''}</span>)}</div> }] : []),
+          ]} />
+          <ActionBar busy={w.saving || !!w.pending} actions={[
+            { label: '记录进展', onClick: () => setDialog(progress(r)), reason: !can ? '没有线索写权限' : r.status === 'Converted' ? '已转 CRM，请从客户主线跟进' : false },
+            { label: '转入 CRM', onClick: () => setDialog(convert(r)), reason: !canCrm ? '需要客户关系写权限' : r.status === 'Converted' ? '已转 CRM，无需重复转入' : r.status === 'Lost' ? '请先恢复联系，再转入 CRM' : false },
+            ...(r.customerId ? [{ label: '客户业务 · 商机', onClick: () => w.go('crm', r.customerId, { customerId: r.customerId, section: 'opportunities' }) }, { label: '从客户发起开发', onClick: () => w.go('development/new', undefined, { customerId: r.customerId }), reason: !w.session.hasPermission('products:write') ? '需要开发写权限' : false as const }] : [{ label: '从客户发起开发', onClick: () => {}, reason: '请先转入 CRM，确定客户后再发起开发' }]),
+          ]} />
+        </MarketDetailCard>
+        <MarketAttachments kind={source === 'show' ? 'showLead' : 'lead'} row={r} locked={!can || r.status === 'Converted'} />
+        <MarketHistory id={r.id} />
+      </>}
+    />
+    <ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} /></>;
+}
+
+function LookbookActions({ row, can }: { row: MarketLookbook; can: boolean }) {
+  const w = useMarket(), op = useMarketOperation(), docs = row.documents || [], latest = docs.at(-1);
+  const current = row.status !== 'Draft' ? docs.find(doc => doc.id === row.currentDocumentId) : undefined;
+  const currentFile = current && w.state?.files.find(f => f.id === current.fileId), file = currentFile || (latest && w.state?.files.find(f => f.id === latest.fileId));
+  const customer = w.state?.customers.find(c => c.id === row.customerId), contact = w.state?.contacts.find(c => c.customerId === row.customerId && c.email);
+  const prepared = row.status === 'Prepared';
+  return <>{op.error && <FailureNotice title={'操作未完成'} detail={op.error} />}<ActionBar busy={op.busy || w.saving || !!w.pending} actions={[
+    { label: latest ? '重新生成 PDF' : '生成画册 PDF', icon: FileText, primary: !currentFile, onClick: () => void op.execute(async () => { const r = await w.run({ type: 'market.lookbook.document', payload: { id: row.id } }); if (typeof r.result.fileId === 'string') await w.downloadFile({ id: r.result.fileId, name: `${row.name}.pdf`, mimeType: 'application/pdf', size: 0, storageKey: '', createdAt: '' }); }), reason: !can ? '需要营销写权限' : !prepared ? '请先准备画册' : false },
+    { label: currentFile ? '下载 PDF' : '下载历史 PDF', icon: Download, onClick: () => { if (file) void op.execute(() => w.downloadFile(file)); }, hidden: !file },
+    { label: '用邮箱发送', icon: Send, primary: !!currentFile, onClick: () => { if (!current || !currentFile) return; setComposeIntent({ to: contact?.email || '', subject: `${row.name}${customer ? ' · ' + customer.name : ''}`, fileIds: [current.fileId], links: customer ? [{ kind: 'customer', id: customer.id }] : [] }); w.go('emails'); }, reason: row.status === 'Draft' ? '请先准备画册' : !currentFile ? '请先生成本版画册 PDF' : !w.session.hasPermission('emails:write') ? '需要邮件权限' : false },
+  ]} /></>;
+}
+
+export function MarketingPage() {
+  const w = useMarket(), tab = w.route.section === 'lookbooks' ? 'lookbooks' : w.route.section === 'leads' ? 'leads' : 'campaigns', leadParent = w.route.section?.startsWith('campaign-leads:') ? w.route.section.slice('campaign-leads:'.length) : null;
+  const [editor, setEditor] = useRouteDraft<ModuleEditorSpec | null>(null);
+  const can = w.session.hasPermission('marketing:write');
+  const productOptions = [{ value: '', label: '未选择' }, ...w.market.products.filter(p => p.status === 'active').map(p => ({ value: p.id, label: p.sku + ' ' + p.name }))];
+  const campaignInput = (r?: MarketCampaign): ModuleEditorSpec => ({
+    title: r ? '编辑营销活动' : '创建营销活动',
+    sections: [
+      { id: 'purpose', label: '活动目标与来源', fields: ['name', 'type', 'seasonId', 'showId', 'target', 'owner'] },
+      { id: 'budget', label: '期间与预算', fields: ['startDate', 'endDate', 'budget', 'actualCost', 'currency'] },
+      { id: 'products', label: '产品与说明', fields: ['productId', 'note'] },
+    ],
+    initialValues: r ? { ...marketFormValues(r), productId: r.productIds[0] || '' } : { name: '', type: '产品画册', seasonId: '', showId: '', startDate: '', endDate: '', target: '', budget: '0', actualCost: '0', currency: preferredMarketCurrency(w.state), owner: w.state?.settings.profileName || '', productId: '', note: '' },
+    fields: [
+      marketField('name', '活动名称', { required: true }),
+      marketField('type', '活动类型', { required: true, type: 'choice', options: CAMPAIGN_TYPES }),
+      marketField('seasonId', '关联季节', { type: 'select', options: [{ value: '', label: '未关联' }, ...w.market.seasons.map(s => ({ value: s.id, label: s.code + ' ' + s.name }))] }),
+      marketField('showId', '关联展会', { type: 'select', options: [{ value: '', label: '未关联' }, ...w.market.shows.map(s => ({ value: s.id, label: s.name }))] }),
+      marketField('startDate', '开始日期', { type: 'date', required: true }),
+      marketField('endDate', '结束日期', { type: 'date', required: true }),
+      marketField('target', '目标客户群', { required: true }),
+      marketField('budget', '预算金额', { required: true }),
+      marketField('actualCost', '实际费用', { required: true }),
+      marketField('currency', '币种', { required: true, type: 'choice', options: CURRENCIES, strict: true }),
+      marketField('owner', '负责人', { required: true }),
+      marketField('productId', '主推产品', { type: 'select', options: productOptions }),
+      marketField('note', '活动说明', { type: 'textarea' }),
+    ],
+    submit: v => w.command({
+      type: 'market.campaign.save',
+      payload: {
+        id: r?.id,
+        input: {
+          name: marketText(v, 'name'), type: marketText(v, 'type'), seasonId: marketText(v, 'seasonId'), showId: marketText(v, 'showId'),
+          startDate: marketText(v, 'startDate'), endDate: marketText(v, 'endDate'), target: marketText(v, 'target'),
+          budget: marketText(v, 'budget'), actualCost: marketText(v, 'actualCost'), currency: marketText(v, 'currency'),
+          owner: marketText(v, 'owner'), productIds: [...(marketText(v, 'productId') ? [marketText(v, 'productId')] : []), ...(r?.productIds.slice(1) || [])],
+          note: marketText(v, 'note'), fileIds: r?.fileIds || [],
+        },
+      },
+    }),
+  });
+  const lookbookInput = (r?: MarketLookbook): ModuleEditorSpec => ({
+    title: r ? '编辑画册' : '创建画册',
+    initialValues: r ? { ...marketFormValues(r), productId: r.productIds[0] || '' } : { name: '', customerId: '', productId: '', note: '' },
+    fields: [
+      marketField('name', '画册名称', { required: true }),
+      marketField('customerId', '目标客户', { type: 'select', options: [{ value: '', label: '通用资料' }, ...(w.state?.customers || []).map(c => ({ value: c.id, label: c.name }))] }),
+      marketField('productId', '产品', { type: 'select', options: productOptions, required: true }),
+      marketField('note', '介绍与说明', { type: 'textarea' }),
+    ],
+    submit: v => w.command({
+      type: 'market.lookbook.save',
+      payload: {
+        id: r?.id,
+        input: {
+          name: marketText(v, 'name'), customerId: marketText(v, 'customerId'),
+          productIds: [...(marketText(v, 'productId') ? [marketText(v, 'productId')] : []), ...(r?.productIds.slice(1) || [])],
+          note: marketText(v, 'note'), fileIds: r?.fileIds || [],
+        },
+      },
+    }),
+  });
+  if (editor) return <MarketActionEditor spec={editor} onClose={() => setEditor(null)} />;
+  if (leadParent && w.state) return <LeadList key={leadParent} source="campaign" parentId={leadParent} onBack={() => w.go('marketing', leadParent, { section: 'campaigns' })} />;
+  const tabs = <Tabs<'campaigns' | 'lookbooks' | 'leads'> value={tab} onChange={value => w.go('marketing', undefined, { section: value })} options={[{ value: 'campaigns', label: '营销活动', count: w.state ? w.market.campaigns.length : undefined }, { value: 'leads', label: '全部线索', count: w.state ? w.market.leads.filter(l => l.status !== 'Converted' && l.status !== 'Lost').length || undefined : undefined }, { value: 'lookbooks', label: '产品画册', count: w.state ? w.market.lookbooks.length : undefined }]} />;
+  if (!w.state) return <MistPage>
+    <PageHeader eyebrow={uiText('客户与市场 · 营销')} title={uiText('营销推广')} />
+    {tabs}
+    {w.error && <FailureNotice title="数据未加载" detail={w.error} retry={() => void w.refresh()} />}
+    {w.loading && <div className="mist-col" style={{ gap: 12, padding: '16px 0', maxWidth: 680 }} role="status" aria-busy="true" aria-label={uiText('正在加载…')}><Skeleton height={18} width="36%" /><Skeleton height={12} /><Skeleton height={12} width="72%" /></div>}
+  </MistPage>;
+  if (tab === 'leads') return <MistPage><PageHeader eyebrow={uiText('客户与市场 · 线索')} title={uiText('营销推广')} />{tabs}<LeadPool state={w.state} today={marketBusinessDate(businessNow())} onOpen={l => l.source === 'campaign' ? w.go('marketing', undefined, { section: 'campaign-leads:' + l.parentId }) : w.go('seasons', l.parentId, { section: 'shows' })} /></MistPage>;
+  if (tab === 'lookbooks') return <ModuleWorkbench
+    title={uiText("营销推广")}
+    eyebrow={uiText("客户与市场 · 产品画册")}
+    tabs={tabs}
+    rows={w.market.lookbooks}
+    preview
+    create={can ? lookbookInput() : undefined}
+    edit={can ? r => r.status === 'Draft' ? lookbookInput(r) : undefined : undefined}
+    columns={[
+      { key: 'name', header: '画册', width: 'minmax(170px,1fr)', sortValue: r => r.name, render: r => <ObjectCell name={r.name} meta={r.productIds.length + ' 个产品'} /> },
+      { key: 'customer', header: '目标客户', width: '140px', render: r => w.state?.customers.find(c => c.id === r.customerId)?.name || '通用资料' },
+      { key: 'status', header: '状态', width: '120px', render: r => marketStatus(r.status) },
+    ]}
+    rowActions={[
+      ...(can ? [
+        { label: '准备资料', disabled: (r: MarketLookbook) => r.status !== 'Draft', run: (r: MarketLookbook) => w.command({ type: 'market.lookbook.status', payload: { id: r.id, status: 'Prepared' } }) },
+        { label: '退回草稿', disabled: (r: MarketLookbook) => r.status !== 'Prepared', run: (r: MarketLookbook) => w.command({ type: 'market.lookbook.status', payload: { id: r.id, status: 'Draft' } }) },
+        { label: '归档', confirmTitle: (r: MarketLookbook) => `归档画册 ${r.name}，归档后不能再修改`, disabled: (r: MarketLookbook) => r.status === 'Archived', run: (r: MarketLookbook) => w.command({ type: 'market.lookbook.status', payload: { id: r.id, status: 'Archived' } }) },
+      ] : []),
+      { label: '导出资料 CSV', disabled: r => r.status === 'Draft' || !r.snapshots.length, run: r => marketCsv(r.name, ['产品编码', '客户款号', '产品名称', '成分', '颜色', '规格'], r.snapshots.map(p => [p.sku, p.customerCode || '', p.name, p.composition || '', p.color || '', p.specification])) },
+    ]}
+    summary={r => ({
+      title: r.name,
+      status: marketStatus(r.status),
+      description: r.note || undefined,
+      facts: [
+        { label: '目标客户', value: w.state?.customers.find(c => c.id === r.customerId)?.name || '通用资料' },
+        { label: '产品', value: (r.status === 'Draft' ? r.productIds.length : r.snapshots.length) + ' 个' },
+        { label: '准备时间', value: r.preparedAt ? businessWhen(r.preparedAt) : '尚未准备' },
+        { label: '附件', value: r.fileIds.length + ' 个' },
+      ],
+    })}
+    openLabel="打开画册"
+    detailSurface="sections"
+    detail={r => <>
+      <MarketDetailCard preview>
+        <KeyValue items={[{ label: '状态', value: marketStatus(r.status) }, { label: '介绍与说明', value: r.note || '—' }, { label: '准备时间', value: r.preparedAt ? businessWhen(r.preparedAt) : '尚未准备' }]} />
+        <MarketProductLinks kind="lookbook" row={r} canWrite={can && r.status === 'Draft'} />
+        <DetailBlock title={uiText(r.status === 'Draft' ? '资料预览 · 未冻结' : '资料预览 · 已冻结快照')}>
+          {(r.status === 'Draft' ? r.productIds.map(id => w.market.products.find(p => p.id === id)).filter((p): p is MarketProduct => !!p).map(p => lookbookSnapshot(p, r.customerId)) : r.snapshots).map(p => (
+            <div key={p.id} className="mist-col"><Mono>{[p.sku, p.customerCode].filter(Boolean).join(' · ')}</Mono><b>{p.name}</b><span className="mist-note">{[p.composition, p.color, p.specification].filter(Boolean).join(' · ') || '规格未填写'}</span></div>
+          ))}
+          {!(r.status === 'Draft' ? r.productIds : r.snapshots).length && <span className="mist-note">{uiText("尚未选择产品。")}</span>}
+        </DetailBlock>
+        <LookbookActions row={r} can={can} />
+      </MarketDetailCard>
+      <MarketAttachments kind="lookbook" row={r} locked={!can || r.status !== 'Draft'} />
+    </>}
+  />;
+  return <CampaignWorkbench tabs={tabs} input={campaignInput} onEdit={setEditor} products={(r, can) => <MarketProductLinks kind="campaign" row={r} canWrite={can} />} attachments={(r, locked) => <MarketAttachments kind="campaign" row={r} locked={locked} />} history={id => <MarketHistory id={id} />} />;
+}

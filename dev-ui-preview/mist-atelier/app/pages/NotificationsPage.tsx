@@ -65,7 +65,7 @@ export function NotificationsPage() {
   const columns: Column<MistNotification>[] = [
     { key: 'title', header: '通知', width: 'minmax(240px,3fr)', render: n => <ObjectCell name={n.readAt ? n.title : <strong>{n.title}</strong>} meta={n.detail} /> },
     { key: 'kind', header: '类型', width: '104px', hideOnMobile: true, render: n => <Pill tone={TONE[category(n)]}>{NOTIFICATION_CATEGORY_LABEL[category(n)]}</Pill> },
-    { key: 'at', header: '时间', width: '120px', hideOnMobile: true, render: n => <span className="mist-num">{when(n.at)}</span> },
+    { key: 'at', header: '时间', width: '120px', hideOnMobile: true, render: n => { const t = when(n.at); return <time className="mist-num" dateTime={n.at} title={t}>{t}</time>; } },
     { key: 'state', header: '状态', width: '88px', render: n => <Pill tone={n.readAt ? 'neutral' : 'warn'}>{uiText(n.readAt ? '已读' : '未读')}</Pill> },
     { key: 'open', header: '', width: '96px', render: n => <Button size="sm" variant="quiet" iconRight={ArrowUpRight} disabled={!canOpen(n)||(busy&&!opensOriginalAgentTask(n))} title={uiText(canOpen(n) ? undefined : '当前账号没有该对象的查看权限')} onClick={event => { event.stopPropagation(); open(n); }}>{uiText(canOpen(n) ? '打开' : '无权限')}</Button> },
   ];

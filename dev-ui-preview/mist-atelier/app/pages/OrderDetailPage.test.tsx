@@ -10,8 +10,8 @@ import { Nav } from '../nav';
 import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../services/interfaceLanguage';
 const store = vi.hoisted(() => ({ state: null as MistState | null, workspace:{id:'workspace',revision:1}, loading: false, error: '', run: vi.fn(), dismissError: vi.fn(), refresh: vi.fn(), uploadFile: vi.fn(), downloadFile: vi.fn() }));
 vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => store }));
-const permissions=vi.hoisted(()=>({ordersWrite:true,shippingRead:true}));
-vi.mock('../runtime/auth',()=>{const session=()=>({user:{id:'sales',displayName:'业务员甲'},sessionKey:'detail-session',hasPermission:(p:string)=>p==='orders:write'?permissions.ordersWrite:p==='shipments:read'?permissions.shippingRead:true,canAccessView:(view:string)=>view==='shipments'?permissions.shippingRead:true});return{useOptionalMistSession:session,useMistSession:session};});
+const permissions=vi.hoisted(()=>({ordersWrite:true,shippingRead:true,quotationsRead:true,pricingRead:true}));
+vi.mock('../runtime/auth',()=>{const session=()=>({user:{id:'sales',displayName:'业务员甲'},sessionKey:'detail-session',hasPermission:(p:string)=>p==='orders:write'?permissions.ordersWrite:p==='shipments:read'?permissions.shippingRead:p==='quotations:read'?permissions.quotationsRead:p==='pricing:read'?permissions.pricingRead:true,canAccessView:(view:string)=>view==='shipments'?permissions.shippingRead:view==='quotations'?permissions.quotationsRead:view==='pricing'?permissions.pricingRead:true});return{useOptionalMistSession:session,useMistSession:session};});
 import {MistPresentedErrorContext} from '../runtime/errorPresentation';
 import { OrderDetailPage } from './OrderDetailPage';
 
@@ -24,7 +24,7 @@ function render() {
 }
 beforeEach(() => {
   store.workspace={id:'workspace',revision:1};
-  sequence = 0;presentedError=undefined;store.error='';permissions.ordersWrite=true;permissions.shippingRead=true;go.mockClear();store.run.mockReset();store.dismissError.mockReset();store.uploadFile.mockReset();store.downloadFile.mockReset();
+  sequence = 0;presentedError=undefined;store.error='';permissions.ordersWrite=true;permissions.shippingRead=true;permissions.quotationsRead=true;permissions.pricingRead=true;go.mockClear();store.run.mockReset();store.dismissError.mockReset();store.uploadFile.mockReset();store.downloadFile.mockReset();
   const empty = createMistState(context, 'empty');
   empty.customers.push({ id: 'customer-a', code: 'C-A', name: '客户甲', country: '', city: '', industry: '', owner: '业务员甲', grade: 'A', currency: 'USD', terms: '', incoterm: '', categories: '', creditLimit: 0, since: '2026-01-01' });
   const result = applyMistCommand(empty, { type: 'order.create', payload: { type: 'garment', customerId: 'customer-a', season: 'AW28', currency: 'USD', due: '2026-10-30', ownerId:'sales', lines: [{ name: '精确金额条目', style: 'ROUND-01', img: 'coat', fulfillmentMode:'cmt', cmtIncludedItems:[], qty: 1.005, unit: '件', price: 1 }] } }, context);
@@ -1031,4 +1031,244 @@ it('shows direct-purchase receipt progress instead of pending production/final Q
   expect(text).toContain('已收货 100% · 已出运 0%');
   expect(text).not.toContain('待安排');
   expect(text).not.toContain('尾期 QC');
+});
+
+it('traces source quotation, costing snapshots, pricing trial, and lazy fabric cost snapshot with strict permission isolation', async () => {
+  const state = store.state!;
+  const line = state.orderLines[0] as any;
+  line.sourceQuotationId = 'qt-trace-1';
+  line.sourceQuotationLineId = 'ql-trace-1';
+
+  state.market.quotations = [
+    {
+      id: 'qt-trace-1',
+      code: 'QT-2026-088',
+      revision: 2,
+      customerId: 'customer-a',
+      currency: 'USD',
+      season: 'AW28',
+      validUntil: '2026-12-31',
+      deliveryTerms: 'FOB 上海',
+      paymentTerms: 'T/T 30%',
+      fxRate: '7.15',
+      status: 'Accepted',
+      total: '12800.00',
+      deliveryEvidence: '',
+      responseEvidence: '',
+      approval: null,
+      convertedOrderId: orderId,
+      createdAt: context.now,
+      updatedAt: context.now,
+      lines: [
+        {
+          id: 'ql-trace-1',
+          productId: '',
+          sourceDevId: '',
+          sourceVersionId: '',
+          name: '精纺羊毛斜纹',
+          style: 'ROUND-01',
+          specification: '320g/m',
+          qty: '1000',
+          unit: '米',
+          price: '12.80',
+          cost: '9.60',
+          amount: '12800.00',
+          pricingTrialId: 'pr-trace-1',
+        },
+      ],
+      costingSnapshots: [
+        {
+          id: 'cs-trace-1',
+          quotationId: 'qt-trace-1',
+          lineId: 'ql-trace-1',
+          modelVersion: 'quote-cost-v3',
+          createdAt: '2026-10-12T03:00:00Z',
+          actorId: 'sales',
+          actor: '业务员甲',
+          appliedPrice: true,
+          supplier: { id: 'sup-1', name: '示例面料厂', code: 'SUP-01' },
+          files: [],
+          input: {
+            mode: 'breakdown',
+            currency: 'USD',
+            unit: '米',
+            sourceSpecification: '320g/m',
+            supplierId: 'sup-1',
+            supplierPrice: '9.60',
+            sourceDate: '2026-10-12',
+            sourceValidUntil: '2026-11-12',
+            sourceTerms: '含税出厂',
+            basis: '合成原料与织造工费拆解',
+            fileIds: [],
+            components: [],
+            method: 'margin',
+            targetPercent: '25',
+            strategyBasis: '常规毛利目标',
+            proposedPrice: '12.80',
+          },
+          result: {
+            cost: '9.60',
+            approvalCost: '9.60',
+            suggestedPrice: '12.80',
+            suggestedQuotePrice: '12.80',
+            proposedPrice: '12.80',
+            unitDifference: '0.00',
+            marginPercent: '25.00',
+            components: [],
+          },
+          target: {
+            customerId: 'customer-a',
+            quoteCode: 'QT-2026-088',
+            currency: 'USD',
+            deliveryTerms: 'FOB 上海',
+            paymentTerms: 'T/T 30%',
+            validUntil: '2026-12-31',
+            line: { id: 'ql-trace-1', unit: '米' } as any,
+          },
+        },
+      ],
+    } as any,
+  ];
+
+  state.platform.pricing = [
+    {
+      id: 'pr-trace-1',
+      orderId: '',
+      quotationId: 'qt-trace-1',
+      lineId: 'ql-trace-1',
+      currency: 'USD',
+      purchaseCostCny: 68.5,
+      refundRate: 13,
+      exchangeRate: 7.15,
+      profitMargin: 20,
+      commissionRate: 2,
+      basis: '面料工艺核价带入试算',
+      netUsdCost: 8.6,
+      profitAmount: 1.72,
+      commissionAmount: 0.21,
+      finalUnitPrice: 12.8,
+      createdAt: '2026-10-12T04:00:00Z',
+      fabricCostSnapshotId: 'fc-snap-1',
+    },
+  ];
+
+  state.platform.fabricCostSnapshots = [
+    {
+      id: 'fc-snap-1',
+      code: 'FC-2026-009',
+      standardId: 'std-1',
+      standardName: '示例核价标准',
+      standardVersion: 3,
+      createdAt: '2026-10-12T03:30:00Z',
+      createdBy: '定价员',
+      createdById: 'u-pr',
+      input: {
+        standardId: 'std-1',
+        meterWeightGsm: 320,
+        yarnCount: 60,
+        colorCount: 2,
+        orderMeters: 1000,
+        compositions: [],
+        hasSelvedgeText: false,
+        finishAddonIds: [],
+        customAddons: [],
+      },
+      result: {
+        finalExFactoryPriceCny: 68.5,
+        rawMaterialCostCny: 42.1,
+        totalProcessingFeeCny: 26.4,
+        baseProcessingFee: 24.0,
+        baseFeeTierKind: 'high',
+        matchedYarnTier: { minYarnCount: 50, maxYarnCount: 80, matchedYarnCount: 60, highTierFee: 24, blendTierFee: 20 } as any,
+        orderTierAdjustment: 1.2,
+        matchedOrderTier: { label: '500-2000米', minMeters: 500, maxMeters: 2000, adjustment: 1.2 } as any,
+        weightAdjustment: 1.2,
+        selvedgeFee: 0,
+        seriesFee: 0,
+        specialBlendFee: 0,
+        fixedFinishTotal: 0,
+        fixedFinishFees: [],
+        customSpecialTotal: 0,
+        customSpecialFees: [],
+        percentFinishTotal: 0,
+        percentFinishFees: [],
+        needsManualReview: false,
+        reviewReasons: [],
+        rawMaterialLines: [
+          { fiberKey: 'fiber_a', label: '合成纤维A', ratioPercent: 100, pricePerKg: 105, yieldFactor: 1.25, costPerMeterCny: 42.1 },
+        ],
+      },
+    } as any,
+  ];
+
+  // 1) 无任何只读权限时：完全不渲染，0 泄露
+  permissions.quotationsRead = false;
+  permissions.pricingRead = false;
+  render();
+  expect(host.querySelector('[data-order-quotation-cost-trace]')).toBeNull();
+  expect(host.textContent).not.toContain('QT-2026-088');
+  expect(host.textContent).not.toContain('FC-2026-009');
+  expect(host.textContent).not.toContain('面料工艺核价带入试算');
+
+  // 2) 仅有 quotations:read（无 pricing:read）：只展示来源报价与报价核算快照，严禁泄露定价与面料核价快照
+  permissions.quotationsRead = true;
+  permissions.pricingRead = false;
+  render();
+  const cardQuoteOnly = host.querySelector('[data-order-quotation-cost-trace]') as HTMLElement;
+  expect(cardQuoteOnly).toBeTruthy();
+  await act(async () => {
+    within(cardQuoteOnly).getByRole('button', { name: '展开核价追溯' }).click();
+  });
+  expect(cardQuoteOnly.textContent).toContain('QT-2026-088');
+  expect(cardQuoteOnly.textContent).toContain('合成原料与织造工费拆解');
+  expect(cardQuoteOnly.textContent).not.toContain('面料工艺核价带入试算');
+  expect(cardQuoteOnly.textContent).not.toContain('FC-2026-009');
+
+  // 3) 仅有 pricing:read（无 quotations:read）：只展示退税定价与面料核价拆解，严禁泄露来源报价与跳回按钮
+  permissions.quotationsRead = false;
+  permissions.pricingRead = true;
+  render();
+  const cardPricingOnly = host.querySelector('[data-order-quotation-cost-trace]') as HTMLElement;
+  expect(cardPricingOnly).toBeTruthy();
+  expect(cardPricingOnly.textContent).not.toContain('QT-2026-088');
+  expect(within(cardPricingOnly).queryByRole('button', { name: '查看来源报价' })).toBeNull();
+  expect(cardPricingOnly.textContent).toContain('面料工艺核价带入试算');
+  // 等待懒加载 FabricCostSnapshotDetailCard 渲染完成
+  await vi.waitFor(async () => {
+    await act(async () => { await new Promise(r => setTimeout(r, 20)); });
+    expect(cardPricingOnly.textContent).toContain('FC-2026-009');
+  }, { timeout: 5000 });
+
+  // 4) 同时拥有 quotations:read 与 pricing:read：全链可见并支持跳回来源报价单与定价快照
+  permissions.quotationsRead = true;
+  permissions.pricingRead = true;
+  render();
+  const cardFull = host.querySelector('[data-order-quotation-cost-trace]') as HTMLElement;
+  expect(cardFull.textContent).toContain('QT-2026-088');
+  expect(cardFull.textContent).toContain('FC-2026-009');
+  await act(async () => {
+    within(cardFull).getByRole('button', { name: '查看来源报价' }).click();
+  });
+  expect(go).toHaveBeenCalledWith('quotations', 'qt-trace-1');
+  await act(async () => {
+    within(cardFull).getByRole('button', { name: '查看定价快照' }).click();
+  });
+  expect(go).toHaveBeenCalledWith('pricing', 'pr-trace-1', { section: 'snapshots' });
+});
+
+it('auto-opens contract submission dialog when navigated with section=contract-submit on a draft order', () => {
+  act(() => root.render(
+    <MistRoot>
+      <ToastProvider>
+        <Nav.Provider value={{ route: { view: 'orders/detail', id: orderId, section: 'contract-submit' }, go, openAI: vi.fn(), theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn() }}>
+          <MistPresentedErrorContext.Provider value={presentedError}>
+            <OrderDetailPage />
+          </MistPresentedErrorContext.Provider>
+        </Nav.Provider>
+      </ToastProvider>
+    </MistRoot>,
+  ));
+  const dialog = getByRole(document.body, 'dialog', { name: '合同与审批资料' });
+  expect(dialog).toBeTruthy();
+  expect(within(dialog).getByRole('button', { name: '保存并提交主单审批' })).toBeTruthy();
 });

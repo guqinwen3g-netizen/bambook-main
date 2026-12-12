@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import React,{act} from 'react';import {createRoot,type Root} from 'react-dom/client';import {afterEach,beforeEach,expect,it,vi} from 'vitest';
-import {getAllByRole,getByLabelText,getByRole} from '@testing-library/dom';
+import {getAllByRole,getByLabelText,getByRole,within} from '@testing-library/dom';
 import {MistRoot,ToastProvider} from '../../../../../components/mist';
+import {AssistantConversationProvider,useAssistantConversation} from '../../runtime/assistantConversation';
 const seam=vi.hoisted(()=>({api:vi.fn(),go:vi.fn()}));
 vi.mock('../../runtime/workspace',()=>({mistApiRequest:(...a:any[])=>seam.api(...a)}));
 vi.mock('../../nav',()=>({useNav:()=>({go:seam.go})}));
@@ -136,4 +137,59 @@ it('edits an existing rule and submits PUT with expectedVersion', async () => {
     expectedVersion: 3,
   });
   expect(document.body.textContent).toContain('每日风险汇总');
+});
+
+it('renders 4 trade automation presets in empty state and prefills the form on click', async () => {
+  await paint();
+  const presets = document.body.querySelector('[data-automation-presets]') as HTMLElement;
+  expect(presets).toBeTruthy();
+  for (const title of ['新邮件整理', '到账核对', '交期临近提醒', '每日工作汇总']) {
+    expect(presets.textContent).toContain(title);
+  }
+  const duePreset = presets.querySelector('[data-automation-preset="due_soon"]') as HTMLElement;
+  await act(async () => within(duePreset).getByRole('button', { name: '一键预填' }).click());
+  expect((getByLabelText(document.body, '触发条件') as HTMLSelectElement).value).toBe('due_soon');
+  expect((getByLabelText(document.body, '规则名称') as HTMLInputElement).value).toBe('交期临近提醒');
+  expect((getByLabelText(document.body, '规则要做什么') as HTMLTextAreaElement).value).toContain('交期临近');
+});
+
+it('scrolls form into view when editing a rule, shows empty-run hint, and supports try-run into Xiaozhu conversation', async () => {
+  const scrollSpy = vi.fn();
+  const originalScroll = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = scrollSpy;
+  const onClose = vi.fn();
+  let latestQuestion = '';
+  function Probe() {
+    latestQuestion = useAssistantConversation('ws').question;
+    return null;
+  }
+  try {
+    rules = [rule({ id: 'r-try', name: '交期临近提醒', trigger: 'due_soon', time: '09:00', instructions: '检查交期临近的订单风险', runs: [] })];
+    await act(async () => root.render(
+      <MistRoot>
+        <ToastProvider>
+          <AssistantConversationProvider scope="ws">
+            <Probe />
+            <XiaozhuAutomations open onClose={onClose} workspaceId="ws" />
+          </AssistantConversationProvider>
+        </ToastProvider>
+      </MistRoot>,
+    ));
+    await flush();
+
+    // 无触发历史时显示轻量提示
+    expect(document.body.textContent).toContain('暂无触发记录');
+
+    // 点击编辑自动 scrollIntoView 到表单区
+    await act(async () => button('编辑 交期临近提醒').click());
+    expect(scrollSpy).toHaveBeenCalled();
+
+    // 点击「立即试跑」带入规则指令到小竹对话并关闭抽屉跳转 assistant
+    await act(async () => button('立即试跑').click());
+    expect(latestQuestion).toBe('检查交期临近的订单风险');
+    expect(onClose).toHaveBeenCalled();
+    expect(seam.go).toHaveBeenCalledWith('assistant');
+  } finally {
+    Element.prototype.scrollIntoView = originalScroll;
+  }
 });

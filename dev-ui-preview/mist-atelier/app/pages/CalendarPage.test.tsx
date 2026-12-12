@@ -164,3 +164,11 @@ it('does not move a new company calendar when an old company recovery finishes l
   let finish!:(result:any)=>void;bridge.current.pending={kind:'command',command:{type:'calendar.save',payload:{title:'旧公司月度安排',date:'2026-12-31',time:'09:30',note:''}}};bridge.current.recover.mockImplementation(()=>new Promise(resolve=>{finish=resolve;}));
   await mount('2026-11-18');await click('核对原操作结果');bridge.current.workspace={id:'workspace-b',revision:0};bridge.current.state={...bridge.current.state,calendar:[]};bridge.current.pending=null;await act(async()=>root!.render(view('2027-02-15')));await act(async()=>finish({requestId:'old',revision:1,result:{id:'old'}}));expect(host.querySelector('.mist-week [aria-pressed="true"] b')?.textContent).toBe('15');expect(bridge.current.run).not.toHaveBeenCalled();
 });
+it('marks today and aligns day numbers with mist-num in month view',async()=>{
+  await mount();await click('月');
+  const todayBtn=host.querySelector<HTMLButtonElement>('.mist-week button[data-today="true"]');
+  expect(todayBtn).not.toBeNull();
+  expect(todayBtn!.getAttribute('aria-current')).toBe('date');
+  expect(todayBtn!.querySelector('b')?.classList.contains('mist-num')).toBe(true);
+  expect(todayBtn!.querySelector('b')?.textContent).toBe(String(Number(today().slice(8))));
+});

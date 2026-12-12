@@ -131,7 +131,7 @@ export function RisksPage() {
     { key: 'title', header: '风险', width: 'minmax(220px,1.6fr)', render: r => { const src = riskSource(state, r); return <ObjectCell name={r.title} meta={src ? `${SOURCE_LABEL[src.kind]} · ${src.label}` : '来源未记录'} />; } },
     { key: 'type', header: '类型', width: '64px', render: r => <Pill>{RISK_TYPE_LABEL[riskType(r)]}</Pill> },
     { key: 'owner', header: '负责人', width: '84px', hideOnMobile: true, render: r => r.owner },
-    { key: 'state', header: '状态', width: 'minmax(96px,0.7fr)', render: r => { const late = r.state !== 'Resolved' && r.planDue && r.planDue < day, lv = riskEffectiveLevel(state, r, day); return <span className="mist-col" style={{ gap: 2 }}><span><Pill tone={STATE_TONE[r.state]}>{uiText(r.disposition === 'waived' ? '已豁免' : RISK_STATE_LABEL[r.state])}</Pill> <Pill tone={LEVEL[lv].tone}>{uiText(LEVEL[lv].label)}</Pill></span>{late && <small className="mist-tone-warn">{uiText("方案逾期 · ")}{r.planDue}</small>}</span>; } },
+    { key: 'state', header: '状态', width: 'minmax(96px,0.7fr)', render: r => { const late = r.state !== 'Resolved' && r.planDue && r.planDue < day, lv = riskEffectiveLevel(state, r, day); return <span className="mist-col" style={{ gap: 4 }}><span className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}><Pill tone={STATE_TONE[r.state]}>{uiText(r.disposition === 'waived' ? '已豁免' : RISK_STATE_LABEL[r.state])}</Pill><Pill tone={LEVEL[lv].tone}>{uiText(LEVEL[lv].label)}</Pill></span>{late && <small className="mist-tone-warn">{uiText("方案逾期 · ")}<span className="mist-num">{r.planDue}</span></small>}</span>; } },
   ];
 
   const selSignal = tab === 'signals' ? signals.find(s => s.key === picked) : undefined, selRisk = tab === 'ledger' ? risks.find(r => r.id === picked) : undefined;
@@ -156,7 +156,7 @@ export function RisksPage() {
         facts: [
           { label: '等级', value: LEVEL[lv].label }, { label: '类型', value: RISK_TYPE_LABEL[riskType(selRisk)] }, { label: '负责人', value: selRisk.owner || '未指定' },
           { label: '来源', value: src ? `${SOURCE_LABEL[src.kind]} · ${src.label}` : '来源未记录' },
-          { label: '计划完成', value: selRisk.planDue ? (late ? <span style={{ color: 'var(--mist-bad)' }}>{selRisk.planDue}{uiText(" · 已逾期")}</span> : selRisk.planDue) : '未制定方案' },
+          { label: '计划完成', value: selRisk.planDue ? (late ? <span className="mist-tone-bad"><span className="mist-num">{selRisk.planDue}</span>{uiText(" · 已逾期")}</span> : <span className="mist-num">{selRisk.planDue}</span>) : '未制定方案' },
           ...(e ? [{ label: '审批中', value: RISK_ACTION_LABEL[e.action || 'authorize'] }] : []),
         ] }} />; })()
     : null;
@@ -192,7 +192,7 @@ function SignalDetail({ s, risk, registerReason, locked, onRegister, onOpenRisk,
   return <DetailBody data-signal-detail={s.key} heading={<div><span className="mist-muted">{RISK_TYPE_LABEL[s.type]}{uiText("预警 · ")}{SOURCE_LABEL[s.source.kind]}</span><div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{s.title}</div></div>}>
     <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={LEVEL[s.level].tone}>{uiText(LEVEL[s.level].label)}</Pill><Pill>{RISK_TYPE_LABEL[s.type]}</Pill>{risk ? <Pill tone={STATE_TONE[risk.state]}>{uiText("已登记 · ")}{RISK_STATE_LABEL[risk.state]}</Pill> : <Pill tone="warn">{uiText("未登记")}</Pill>}</div>
     <DetailBlock title={uiText("依据")}><p className="mist-sub">{s.basis}</p></DetailBlock>
-    <Facts items={[{ label: '来源', value: `${SOURCE_LABEL[s.source.kind]} · ${s.source.label}` }, { label: '起始', value: s.since }]} />
+    <Facts items={[{ label: '来源', value: `${SOURCE_LABEL[s.source.kind]} · ${s.source.label}` }, { label: '起始', value: <span className="mist-num">{s.since}</span> }]} />
     <ActionBar busy={locked} actions={[
       { label: '打开原记录', icon: ArrowUpRight, onClick: onSource, primary: !!risk },
       risk ? { label: `查看风险（${risk.owner}）`, icon: FileText, onClick: () => onOpenRisk(risk.id) } : { label: '登记风险', icon: Plus, onClick: onRegister, primary: true, hidden: !!registerReason },

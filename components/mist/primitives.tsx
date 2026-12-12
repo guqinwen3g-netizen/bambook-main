@@ -284,7 +284,17 @@ export function Thumb({ src, icon, size, alt = '' }: { src?: string; icon?: Luci
   return <span className="mist-thumb" data-size={size && size !== 'md' ? size : undefined}>{src ? <img src={src} alt={uiText(alt)} /> : icon ? <Icon icon={icon} /> : null}</span>;
 }
 export function ObjectCell({ thumb, name, meta }: { thumb?: React.ReactNode; name: React.ReactNode; meta?: React.ReactNode }) {
-  return <div className="mist-obj">{thumb}<div><div className="mist-obj-name">{name}</div>{meta && <div className="mist-obj-meta">{meta}</div>}</div></div>;
+  const nameTitle = plainText(name).trim() || undefined;
+  const metaTitle = meta != null ? plainText(meta).trim() || undefined : undefined;
+  return (
+    <div className="mist-obj">
+      {thumb}
+      <div>
+        <div className="mist-obj-name" title={nameTitle}>{name}</div>
+        {meta && <div className="mist-obj-meta" title={metaTitle}>{meta}</div>}
+      </div>
+    </div>
+  );
 }
 export const Mono = ({ children }: { children: React.ReactNode }) => <span className="mist-mono">{uiText(children)}</span>;
 

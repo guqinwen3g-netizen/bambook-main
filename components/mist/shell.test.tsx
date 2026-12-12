@@ -168,3 +168,46 @@ it('exposes data-ai-guide on business nav items only and reveals collapsed secti
     window.matchMedia = mm;
   }
 });
+
+it('invokes onPrefetch when hovering or focusing sidebar nav items', () => {
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const prefetch = vi.fn();
+  try {
+    act(() => root.render(
+      <MistSidebarPresentation
+        sections={[
+          {
+            id: 'fulfillment',
+            label: '订单履约',
+            items: [
+              { id: 'orders', label: '订单管理', icon: LayoutGrid },
+              { id: 'quotations', label: '报价管理', icon: LayoutGrid },
+            ],
+          },
+        ]}
+        activeId="orders"
+        onNavigate={() => {}}
+        onPrefetch={prefetch}
+        collapsed={false}
+        onToggleCollapsed={() => {}}
+        account={{ name: '顾言' }}
+      />,
+    ));
+    const items = host.querySelectorAll<HTMLButtonElement>('.mist-nav-item');
+    expect(items).toHaveLength(2);
+    act(() => {
+      items[0].dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    });
+    expect(prefetch).toHaveBeenCalledWith('orders');
+    act(() => {
+      items[1].focus();
+    });
+    expect(prefetch).toHaveBeenCalledWith('quotations');
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
+});

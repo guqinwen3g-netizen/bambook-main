@@ -164,4 +164,75 @@ describe('Mist server production hardening: trust proxy, CORS & security headers
     expect(internal.body.error.code).toBe('INTERNAL_ERROR');
     expect(JSON.stringify(internal.body)).not.toContain('PG_INTERNAL_SECRET_PASSWORD_LEAK');
   });
+
+  it('gzip-compresses JSON >= 1KB and skips small payloads, SSE, binary downloads, HEAD/204/304, and pre-encoded bodies', async () => {
+    const app = createMistServer(makeDb(), { build: 'gzip-build' });
+    const largePayload = { items: Array.from({ length: 80 }, (_, i) => ({ id: `order-${i}`, customer: 'Example Textile Trading Co.', note: 'Standard woven wool fabric' })) };
+
+    app.get('/__test_gzip_large', (_req, res) => { res.json(largePayload); });
+    app.get('/__test_gzip_small', (_req, res) => { res.json({ ok: true }); });
+    app.get('/__test_gzip_sse', (_req, res) => {
+      res.status(200);
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.write('event: delta\ndata: ' + JSON.stringify({ chunk: 'x'.repeat(2048) }) + '\n\n');
+      res.end();
+    });
+    app.get('/__test_gzip_bin', (_req, res) => {
+      res.type('application/octet-stream').send(Buffer.alloc(4096, 65));
+    });
+    app.get('/__test_gzip_204', (_req, res) => { res.status(204).end(); });
+    app.get('/__test_gzip_preencoded', (_req, res) => {
+      res.setHeader('Content-Encoding', 'identity');
+      res.json(largePayload);
+    });
+
+    // 1. >= 1KB JSON with Accept-Encoding: gzip → compressed
+    const compressed = await request(app).get('/__test_gzip_large').set('Accept-Encoding', 'gzip, deflate');
+    expect(compressed.status).toBe(200);
+    expect(compressed.headers['content-encoding']).toBe('gzip');
+    expect(String(compressed.headers['vary'] ?? '').toLowerCase()).toContain('accept-encoding');
+    expect(compressed.body).toEqual(largePayload);
+    expect(Number(compressed.headers['content-length'])).toBeLessThan(Buffer.byteLength(JSON.stringify(largePayload)));
+
+    // 2. < 1KB JSON → uncompressed
+    const small = await request(app).get('/__test_gzip_small').set('Accept-Encoding', 'gzip');
+    expect(small.status).toBe(200);
+    expect(small.headers['content-encoding']).toBeUndefined();
+    expect(small.body).toEqual({ ok: true });
+
+    // 3. Accept-Encoding: gzip;q=0 → uncompressed, still advertises Vary: Accept-Encoding
+    const rejected = await request(app).get('/__test_gzip_large').set('Accept-Encoding', 'gzip;q=0, identity');
+    expect(rejected.status).toBe(200);
+    expect(rejected.headers['content-encoding']).toBeUndefined();
+    expect(String(rejected.headers['vary'] ?? '').toLowerCase()).toContain('accept-encoding');
+    expect(rejected.body).toEqual(largePayload);
+
+    // 4. SSE stream → never gzip-encoded
+    const sse = await request(app).get('/__test_gzip_sse').set('Accept-Encoding', 'gzip');
+    expect(sse.status).toBe(200);
+    expect(sse.headers['content-encoding']).toBeUndefined();
+    expect(sse.headers['content-type']).toContain('text/event-stream');
+    expect(sse.text).toContain('event: delta');
+
+    // 5. Binary download → never gzip-encoded
+    const bin = await request(app).get('/__test_gzip_bin').set('Accept-Encoding', 'gzip');
+    expect(bin.status).toBe(200);
+    expect(bin.headers['content-encoding']).toBeUndefined();
+    expect(Buffer.isBuffer(bin.body)).toBe(true);
+    expect(bin.body.byteLength).toBe(4096);
+
+    // 6. HEAD & 204 & pre-encoded → skipped
+    const headRes = await request(app).head('/__test_gzip_large').set('Accept-Encoding', 'gzip');
+    expect(headRes.status).toBe(200);
+    expect(headRes.headers['content-encoding']).toBeUndefined();
+
+    const noContent = await request(app).get('/__test_gzip_204').set('Accept-Encoding', 'gzip');
+    expect(noContent.status).toBe(204);
+    expect(noContent.headers['content-encoding']).toBeUndefined();
+
+    const pre = await request(app).get('/__test_gzip_preencoded').set('Accept-Encoding', 'gzip');
+    expect(pre.status).toBe(200);
+    expect(pre.headers['content-encoding']).toBe('identity');
+  });
 });

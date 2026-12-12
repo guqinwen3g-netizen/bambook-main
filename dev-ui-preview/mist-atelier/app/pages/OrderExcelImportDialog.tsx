@@ -1,5 +1,5 @@
 import React from 'react';
-import { Download, ExternalLink, RotateCcw, Upload } from 'lucide-react';
+import { ArrowRight, Download, ExternalLink, RotateCcw, Upload } from 'lucide-react';
 import { ui, uiText, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import { View } from '../../../../types';
 import {
@@ -111,7 +111,7 @@ export function OrderExcelImportDialog({
     setProgress(null);
     try {
       const content = await readBrowserSpreadsheetFile(file);
-      const matrix = parseSpreadsheetMatrix(content, file.name);
+      const matrix = await parseSpreadsheetMatrix(content, file.name);
       const next = parseOrderImportRows(matrix, {
         state: workspace.state,
         members,
@@ -323,6 +323,26 @@ export function OrderExcelImportDialog({
               {uiText(warn)}
             </span>
           ))}
+          {g.duplicatePoOrders.length > 0 && (
+            <div className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }} data-duplicate-po-links>
+              {g.duplicatePoOrders.map(existing => (
+                <Button
+                  key={existing.id}
+                  size="sm"
+                  variant="quiet"
+                  iconRight={ExternalLink}
+                  onClick={() => {
+                    onClose();
+                    go('orders/detail', existing.id, { section: existing.type });
+                  }}
+                >
+                  {['draft', 'rejected'].includes(existing.status)
+                    ? ui`打开已有草稿 ${existing.code}`
+                    : ui`查看已有订单 ${existing.code}`}
+                </Button>
+              ))}
+            </div>
+          )}
           {g.hasMissingCustomer && canCreateCustomer && (
             <Button
               size="sm"
@@ -469,21 +489,33 @@ export function OrderExcelImportDialog({
     {
       key: 'act',
       header: '',
-      width: '96px',
+      width: '220px',
       align: 'right',
       render: r =>
         r.orderId ? (
-          <Button
-            size="sm"
-            variant="quiet"
-            iconRight={ExternalLink}
-            onClick={() => {
-              onClose();
-              go('orders/detail', r.orderId, { section: r.type });
-            }}
-          >
-            {uiText('查看订单')}
-          </Button>
+          <div className="mist-row" style={{ gap: 6, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+            <Button
+              size="sm"
+              variant="quiet"
+              iconRight={ExternalLink}
+              onClick={() => {
+                onClose();
+                go('orders/detail', r.orderId, { section: r.type });
+              }}
+            >
+              {uiText('查看订单')}
+            </Button>
+            <Button
+              size="sm"
+              iconRight={ArrowRight}
+              onClick={() => {
+                onClose();
+                go('orders/detail', r.orderId, { section: 'contract-submit' });
+              }}
+            >
+              {uiText('补齐 PO 附件与提审')}
+            </Button>
+          </div>
         ) : null,
     },
   ];
@@ -509,7 +541,11 @@ export function OrderExcelImportDialog({
         disabled={importing}
         data-ai-guide="order-import.template"
         data-ai-guide-label={uiText('下载标准模板')}
-        onClick={() => downloadOrderImportTemplate({ defaultType })}
+        onClick={() =>
+          void downloadOrderImportTemplate({ defaultType }).catch(err =>
+            toast(err instanceof Error ? uiText(err.message) : uiText('模板下载失败'), 'bad'),
+          )
+        }
       >
         {uiText('下载标准模板')}
       </Button>
@@ -689,7 +725,11 @@ export function OrderExcelImportDialog({
                     : ui`全部导入完成（${okResultsCount} 单草稿）`
                   : ui`导入完成：成功 ${okResultsCount} 单，失败 ${failResultsCount} 单`
               }
-            />
+            >
+              {okResultsCount > 0
+                ? uiText('草稿订单尚未生效，请补齐客户 PO 附件与合同条款后提交主单审批。')
+                : undefined}
+            </Banner>
             <div style={{ maxHeight: 360, overflow: 'auto' }}>
               <DataTable
                 ariaLabel={uiText('批量导入结果')}

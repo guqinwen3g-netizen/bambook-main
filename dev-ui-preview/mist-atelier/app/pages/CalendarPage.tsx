@@ -39,11 +39,11 @@ export function calendarFormError(form: {title:string;date:string;time:string;re
 }
 
 /** mar60：月视图。点日期切到当天列表。 */
-function MonthGrid({ selected, counts, onPick }: { selected: string; counts: Map<string, number>; onPick: (day: string) => void }) {
+function MonthGrid({ selected, today, counts, onPick }: { selected: string; today: string; counts: Map<string, number>; onPick: (day: string) => void }) {
   const first = new Date(selected.slice(0, 8) + '01T00:00:00Z'), lead = (first.getUTCDay() + 6) % 7, total = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate();
   const keys = Array.from({ length: total }, (_, i) => selected.slice(0, 8) + String(i + 1).padStart(2, '0')), weeks: string[][] = [];
   const cells = [...Array(lead).fill(''), ...keys]; for (let i = 0; i < cells.length; i += 7) weeks.push(cells.slice(i, i + 7));
-  return <div aria-label={uiText('月视图')}>{weeks.map((w, n) => <div key={n} className="mist-week">{w.map((d, i) => d ? <button key={d} type="button" aria-pressed={d === selected} onClick={() => onPick(d)}><span>{uiText(['一', '二', '三', '四', '五', '六', '日'][i])}</span><b>{Number(d.slice(8))}</b><span className="mist-week-dots">{Array.from({ length: Math.min(counts.get(d) || 0, 3) }, (_, k) => <i key={k} />)}</span></button> : <span key={'e' + i} />)}</div>)}</div>;
+  return <div aria-label={uiText('月视图')}>{weeks.map((w, n) => <div key={n} className="mist-week">{w.map((d, i) => d ? <button key={d} type="button" aria-pressed={d === selected} aria-current={d === today ? 'date' : undefined} data-today={d === today || undefined} onClick={() => onPick(d)}><span>{uiText(['一', '二', '三', '四', '五', '六', '日'][i])}</span><b className="mist-num">{Number(d.slice(8))}</b><span className="mist-week-dots">{Array.from({ length: Math.min(counts.get(d) || 0, 3) }, (_, k) => <i key={k} />)}</span></button> : <span key={'e' + i} />)}</div>)}</div>;
 }
 /** 只发送有值或需要清除的参与人、提醒、重复字段。 */
 function calendarExtras(x:{participantIds:string[];remind:string;repeat:''|'week'|'month';until:string},old?:MistCalendarEvent){
@@ -147,8 +147,8 @@ export function CalendarPage() {
     {!pending&&activeEditing===undefined&&(visibleFailure||error)&&<FailureNotice title={"日程操作未完成"} detail={visibleFailure||error} retry={()=>void retry()} retryLabel="重试读取" />}
     {pending&&!saving&&<div className="mist-section"><Banner tone="warn" title={uiText("原操作结果尚待核对")} actions={recovery}>{uiText("核对原请求后再继续保存。")}</Banner></div>}
     <Card>
-      <CardHeader title={uiText(parseDay(selected).toLocaleDateString(interfaceLocale(),{timeZone:'UTC',year:'numeric',month:'long',day:'numeric',weekday:'long'}))} tools={<span className="mist-muted">{events.length}{uiText(" 项安排")}</span>} />
-      {mode==='week'?<WeekStrip days={week} value={selected} onChange={setSelected} />:<MonthGrid selected={selected} counts={allEvents.reduce((m,e)=>m.set(e.date,(m.get(e.date)||0)+1),new Map<string,number>())} onPick={setSelected} />}
+      <CardHeader title={uiText(parseDay(selected).toLocaleDateString(interfaceLocale(),{timeZone:'UTC',year:'numeric',month:'long',day:'numeric',weekday:'long'}))} tools={<span className="mist-muted"><span className="mist-num">{events.length}</span>{uiText(" 项安排")}</span>} />
+      {mode==='week'?<WeekStrip days={week} value={selected} onChange={setSelected} />:<MonthGrid selected={selected} today={dayKey(businessNow())} counts={allEvents.reduce((m,e)=>m.set(e.date,(m.get(e.date)||0)+1),new Map<string,number>())} onPick={setSelected} />}
       {loading?<div className="mist-card-body"><Skeleton height={56} /><Skeleton height={56} /></div>:events.length?<Agenda events={events.map(event=>({time:event.time,title:isDerivedCalendarEvent(event)?<TextLink onClick={()=>event.target&&link(event.target)}>{event.title}</TextLink>:<TextLink disabled={activeEditing!==undefined||saving||!!pending} onClick={()=>open(event)}>{event.title}</TextLink>,meta:<><span>{event.note}</span>{event.target&&<TextLink iconRight={ArrowUpRight} onClick={()=>link(event.target!)}>{uiText("打开关联业务")}</TextLink>}</>}))} />:<EmptyState icon={CalendarDays} title={uiText("当天暂无日程")} action={<Button disabled={!state||loading||saving||!!pending||activeEditing!==undefined} onClick={()=>open()}>{uiText("添加日程")}</Button>} />}
     </Card>
     {activeEditing!==undefined&&<Card as="section" id="mist-calendar-editor" className="mist-section" aria-label={uiText(editing?'编辑日程':'新建日程')} data-calendar-editor>

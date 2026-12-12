@@ -25,9 +25,19 @@ type Props = {
 
 /** One compact row per notice: unread dot, title, "who · when". The whole row opens the record and marks it read. */
 function NoticeRow({ n, today, onOpen, busy }: { n: MistNotification; today: string; onOpen: () => void; busy?: boolean }) {
+  const titleText = uiText(n.title);
+  const whenText = noticeWhen(n.at, today);
+  const metaText = [n.detail, whenText].filter(Boolean).join(' · ');
   return <button type="button" className="mist-notice-row" data-unread={!n.readAt || undefined} disabled={busy} onClick={onOpen}>
     <span className="mist-notice-dot" aria-hidden="true" />
-    <span className="mist-notice-main"><span className="mist-notice-title">{uiText(n.title)}</span><span className="mist-notice-meta">{[n.detail, noticeWhen(n.at, today)].filter(Boolean).join(' · ')}</span></span>
+    <span className="mist-notice-main">
+      <span className="mist-notice-title" title={titleText}>{titleText}</span>
+      <span className="mist-notice-meta" title={metaText || undefined}>
+        {n.detail && <span>{n.detail}</span>}
+        {n.detail && whenText && ' · '}
+        {whenText && <time className="mist-num" dateTime={n.at}>{whenText}</time>}
+      </span>
+    </span>
     <span className="mist-go"><Icon icon={ArrowRight} size="sm" /></span>
   </button>;
 }
@@ -46,11 +56,14 @@ export function NotificationCenter({ open, onClose, items, digest, digestEnabled
       <Segmented<Filter> ariaLabel={uiText('通知范围')} value={filter} onChange={setFilter} options={[{ value: 'unread', label: unread ? ui`未读 ${unread}` : uiText('未读') }, { value: 'all', label: uiText('全部') }]} />
       {digestEnabled && digest.length > 0 && <section className="mist-notice-group" aria-label={uiText('今日待办')}>
         <h3 className="mist-notice-group-h">{uiText('今日待办')}</h3>
-        {digest.map(item => <button key={item.id} type="button" className="mist-notice-row" onClick={() => onOpenDigest(item.target)}>
-          <span className="mist-notice-dot" data-kind="todo" aria-hidden="true" />
-          <span className="mist-notice-main"><span className="mist-notice-title">{uiText(item.label)}</span><span className="mist-notice-meta">{uiText(item.detail)}</span></span>
-          <span className="mist-go"><Icon icon={ArrowRight} size="sm" /></span>
-        </button>)}
+        {digest.map(item => {
+          const itemTitle = uiText(item.label), itemDetail = uiText(item.detail);
+          return <button key={item.id} type="button" className="mist-notice-row" onClick={() => onOpenDigest(item.target)}>
+            <span className="mist-notice-dot" data-kind="todo" aria-hidden="true" />
+            <span className="mist-notice-main"><span className="mist-notice-title" title={itemTitle}>{itemTitle}</span><span className="mist-notice-meta" title={itemDetail || undefined}>{itemDetail}</span></span>
+            <span className="mist-go"><Icon icon={ArrowRight} size="sm" /></span>
+          </button>;
+        })}
       </section>}
       {groups.length ? groups.map(g => <section key={g.id} className="mist-notice-group" aria-label={uiText(g.label)}>
         <h3 className="mist-notice-group-h">{uiText(g.label)}</h3>
@@ -64,10 +77,18 @@ export function NotificationCenter({ open, onClose, items, digest, digestEnabled
 export function NotificationToast({ items, onOpen, onOpenAll, onDismiss }: { items: MistNotification[]; onOpen: (n: MistNotification) => void; onOpenAll: () => void; onDismiss: () => void }) {
   if (!items.length) return null;
   const single = items.length === 1 ? items[0] : null;
+  const toastTitle = single ? uiText(single.title) : ui`${items.length} 条新通知`;
+  const toastWhen = single ? noticeWhen(single.at) : '';
+  const toastMeta = single ? [single.detail, toastWhen].filter(Boolean).join(' · ') : uiText(items.slice(0, 2).map(n => n.title).join('；'));
   return <div className="mist-notice-toast" role="status" aria-live="polite">
     <button type="button" className="mist-notice-row" data-unread onClick={() => single ? onOpen(single) : onOpenAll()}>
       <span className="mist-notice-dot" aria-hidden="true" />
-      <span className="mist-notice-main"><span className="mist-notice-title">{single ? uiText(single.title) : ui`${items.length} 条新通知`}</span><span className="mist-notice-meta">{single ? [single.detail, noticeWhen(single.at)].filter(Boolean).join(' · ') : uiText(items.slice(0, 2).map(n => n.title).join('；'))}</span></span>
+      <span className="mist-notice-main">
+        <span className="mist-notice-title" title={toastTitle}>{toastTitle}</span>
+        <span className="mist-notice-meta" title={toastMeta || undefined}>
+          {single ? <>{single.detail && <span>{single.detail}</span>}{single.detail && toastWhen && ' · '}{toastWhen && <time className="mist-num" dateTime={single.at}>{toastWhen}</time>}</> : toastMeta}
+        </span>
+      </span>
     </button>
     <button type="button" className="mist-icon-btn mist-notice-toast-x" data-size="sm" aria-label={uiText('关闭')} title={uiText('关闭')} onClick={onDismiss}><Icon icon={X} size="sm" /></button>
   </div>;

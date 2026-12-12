@@ -1,9 +1,9 @@
 /**
  * 确定性面料原料参考价 Excel / CSV 批量导入解析、校验与模板生成（纯函数，严格零泄露）。
  * - 模板示例仅使用合成占位名称（如「合成纤维A」），绝不含真实供应商、工厂或商业报价。
+ * - 按需动态加载 `xlsx` 依赖（仅导出 `.xlsx` 模板或解析 Excel 时加载）。
  * - 校验规则与服务端 `normalizeFabricCostMaterialInput` 保持一致。
  */
-import * as XLSX from 'xlsx';
 import { interfaceLocale, ui, uiText } from '../../../../services/interfaceLanguage';
 import {
   FabricCostError,
@@ -265,8 +265,9 @@ export function parseFabricMaterialImportRows(
   };
 }
 
-/** 生成标准原料参考价批量导入 `.xlsx` 模板（仅含合成占位示例，严格零泄露）。 */
-export function buildFabricMaterialTemplateWorkbook(): Uint8Array {
+/** 生成标准原料参考价批量导入 `.xlsx` 模板（按需动态加载 `xlsx`，仅含合成占位示例，严格零泄露）。 */
+export async function buildFabricMaterialTemplateWorkbook(): Promise<Uint8Array> {
+  const XLSX = await import('xlsx');
   const sampleRows: Array<Array<string | number>> = [
     [...MATERIAL_TEMPLATE_HEADERS],
     ['合成纤维A', '示例规格 60S', 'fiber_a', '否', 100, '示例常规纤维'],
@@ -302,9 +303,9 @@ export function buildFabricMaterialTemplateWorkbook(): Uint8Array {
 }
 
 /** 触发下载标准原料参考价批量导入模板 `.xlsx`。 */
-export function downloadFabricMaterialTemplate() {
-  const bytes = buildFabricMaterialTemplateWorkbook();
-  const blob = new Blob([bytes], {
+export async function downloadFabricMaterialTemplate() {
+  const bytes = await buildFabricMaterialTemplateWorkbook();
+  const blob = new Blob([bytes as unknown as BlobPart], {
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   });
   downloadGeneratedBlob(blob, '原料参考价批量导入模板.xlsx');

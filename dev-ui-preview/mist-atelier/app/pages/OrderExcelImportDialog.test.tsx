@@ -123,6 +123,18 @@ async function flush() {
   }
 }
 
+async function openImportDialog() {
+  await act(async () => {
+    getByRole(host, 'button', { name: '批量导入' }).click();
+  });
+  let dialog!: HTMLElement;
+  await vi.waitFor(async () => {
+    await flush();
+    dialog = getByRole(document.body, 'dialog', { name: '批量导入订单' });
+  }, { timeout: 5000 });
+  return dialog;
+}
+
 async function uploadToDialog(file: File) {
   const dialog = getByRole(document.body, 'dialog', { name: '批量导入订单' });
   const input = dialog.querySelector('input[type="file"]') as HTMLInputElement;
@@ -172,15 +184,12 @@ describe('OrderExcelImportDialog 与 OrderListPage 批量导入闭环', () => {
 
   it('previews .xlsx template with duplicate PO warning, runs sequential order.create, and continues when one order fails', async () => {
     renderList();
-    await act(async () => {
-      getByRole(host, 'button', { name: '批量导入' }).click();
-    });
-    const dialog = getByRole(document.body, 'dialog', { name: '批量导入订单' });
+    const dialog = await openImportDialog();
     expect(dialog).toBeTruthy();
 
     // 上传标准 .xlsx 模板（含 PO-DEMO-001 重复 PO 与 PO-DEMO-002 内销自动 CNY）
-    const bytes = buildOrderImportTemplateWorkbook({ defaultType: 'garment' });
-    const xlsxFile = new File([bytes], 'orders.xlsx', {
+    const bytes = await buildOrderImportTemplateWorkbook({ defaultType: 'garment' });
+    const xlsxFile = new File([bytes as unknown as BlobPart], 'orders.xlsx', {
       type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     });
     (xlsxFile as any).arrayBuffer = async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
@@ -191,6 +200,8 @@ describe('OrderExcelImportDialog 与 OrderListPage 批量导入闭环', () => {
     expect(dialog.textContent).toContain('PO-DEMO-001');
     expect(dialog.textContent).toContain('PO-DEMO-002');
     expect(dialog.textContent).toContain('CNY');
+    // 预览区对重复 PO 已有草稿提供直达跳转链接
+    expect(getByRole(dialog, 'button', { name: '打开已有草稿 SO-G-2026-001' })).toBeTruthy();
 
     // 第一笔失败，第二笔成功，验证单笔失败不阻断其余
     store.run
@@ -219,12 +230,45 @@ describe('OrderExcelImportDialog 与 OrderListPage 批量导入闭环', () => {
     expect(go).toHaveBeenCalledWith('orders/detail', 'ord-created-2', { section: 'garment' });
   });
 
+  it('offers direct jump to existing duplicate-PO draft in preview and PO-attachment/submission guide in results', async () => {
+    renderList();
+    const dialog = await openImportDialog();
+
+    const csv = [
+      'Buyer,PO#,Season,Style #,Description,Color,Qty,Unit Price (USD),ETD',
+      'C-A,PO-DEMO-001,AW26,ST-1,Sample Wool Coat,Black,120,$25.00,2026-12-20',
+    ].join('\n');
+    const csvFile = new File([csv], 'english-po.csv', { type: 'text/csv' });
+    (csvFile as any).text = async () => csv;
+    await uploadToDialog(csvFile);
+
+    // 预览区点击重复 PO 已有草稿直达按钮
+    const dupBtn = getByRole(dialog, 'button', { name: '打开已有草稿 SO-G-2026-001' });
+    await act(async () => {
+      dupBtn.click();
+    });
+    expect(go).toHaveBeenCalledWith('orders/detail', 'order-exist', { section: 'garment' });
+
+    // 重新打开导入并执行建单，验证结果区「补齐 PO 附件与提审」入口
+    go.mockReset();
+    const dialog2 = await openImportDialog();
+    await uploadToDialog(csvFile);
+    store.run.mockResolvedValueOnce({ requestId: 'req-en-1', revision: 2, result: { orderId: 'ord-en-1' } });
+    await act(async () => {
+      getByRole(dialog2, 'button', { name: '生成 1 单草稿订单' }).click();
+    });
+    await flush();
+
+    expect(dialog2.textContent).toContain('草稿订单尚未生效');
+    await act(async () => {
+      getByRole(dialog2, 'button', { name: '补齐 PO 附件与提审' }).click();
+    });
+    expect(go).toHaveBeenCalledWith('orders/detail', 'ord-en-1', { section: 'contract-submit' });
+  });
+
   it('skips invalid CSV orders while still allowing valid ones to import', async () => {
     renderList();
-    await act(async () => {
-      getByRole(host, 'button', { name: '批量导入' }).click();
-    });
-    const dialog = getByRole(document.body, 'dialog', { name: '批量导入订单' });
+    const dialog = await openImportDialog();
 
     const csv = [
       ORDER_TEMPLATE_HEADERS.join(','),
@@ -270,13 +314,10 @@ describe('OrderExcelImportDialog 与 OrderListPage 批量导入闭环', () => {
 
   it('pauses remaining batch orders if a command returns mistPendingCommand uncertainty', async () => {
     renderList();
-    await act(async () => {
-      getByRole(host, 'button', { name: '批量导入' }).click();
-    });
-    const dialog = getByRole(document.body, 'dialog', { name: '批量导入订单' });
+    const dialog = await openImportDialog();
 
-    const bytes = buildOrderImportTemplateWorkbook({ defaultType: 'garment' });
-    const xlsxFile = new File([bytes], 'orders.xlsx', {
+    const bytes = await buildOrderImportTemplateWorkbook({ defaultType: 'garment' });
+    const xlsxFile = new File([bytes as unknown as BlobPart], 'orders.xlsx', {
       type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     });
     (xlsxFile as any).arrayBuffer = async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
@@ -297,10 +338,7 @@ describe('OrderExcelImportDialog 与 OrderListPage 批量导入闭环', () => {
 
   it('renders order preview headers, deduplicates missing season/due errors, and offers CRM quick-jump only with crm + relations:write permission', async () => {
     renderList();
-    await act(async () => {
-      getByRole(host, 'button', { name: '批量导入' }).click();
-    });
-    const dialog = getByRole(document.body, 'dialog', { name: '批量导入订单' });
+    const dialog = await openImportDialog();
 
     const csv = [
       ORDER_TEMPLATE_HEADERS.join(','),
@@ -327,10 +365,7 @@ describe('OrderExcelImportDialog 与 OrderListPage 批量导入闭环', () => {
     // 无 crm 视图权限时隐藏快捷跳转按钮
     store.canAccessCrm = false;
     renderList();
-    await act(async () => {
-      getByRole(host, 'button', { name: '批量导入' }).click();
-    });
-    const dialog2 = getByRole(document.body, 'dialog', { name: '批量导入订单' });
+    const dialog2 = await openImportDialog();
     const csvFile2 = new File([csv], 'missing-cust-2.csv', { type: 'text/csv' });
     (csvFile2 as any).text = async () => csv;
     await uploadToDialog(csvFile2);

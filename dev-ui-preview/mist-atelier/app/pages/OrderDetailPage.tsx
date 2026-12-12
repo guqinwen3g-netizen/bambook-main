@@ -6,7 +6,7 @@ import {RecordDisclosure} from './modules/pageKit';
 import {OrderProductThumb} from './OrderProductThumb';
 /** T5 单据详情：沿用原 Mist 结构，全部内容属于当前订单。 */
 import React from 'react';
-import { ArrowRight, BadgeCheck, CalendarClock, Factory, FileText, Handshake, Package, Pencil, Ship, Wallet } from 'lucide-react';
+import { ArrowRight, BadgeCheck, CalendarClock, ChevronDown, ChevronUp, Factory, FileText, Handshake, Package, Pencil, Ship, Wallet } from 'lucide-react';
 import { BackLink, Banner, Button, Card, CardHeader, Checkbox, DataTable, Dialog, Donut, Drawer, EmptyState, Field, FlowSteps, FormGrid, KeyValue, Meter, MistPage, Mono, ObjectCell, PageHeader, Pill, Select, SummaryBar, TextArea, TextInput, Thumb, UploadZone, useToast } from '../../../../components/mist';
 import type { View } from '../../../../types';
 import type { MistOrder, MistOrderLine } from '../../../../server/src/shared/mistWorkspace';
@@ -56,6 +56,12 @@ import { RecordFiles, useRecordAttachment } from './modules/fulfillmentKit';
 import { readShippingPlans } from '../../../../server/src/shared/mistShippingPlan';
 import type { ClosableLine } from '../../../../server/src/shared/mistOrderClosure';
 import { stableJson } from '../../../../server/src/shared/stableJson';
+
+const LazyFabricCostSnapshotDetailCard = React.lazy(() =>
+  import('./modules/FabricCostingPanel').then(m => ({ default: m.FabricCostSnapshotDetailCard })),
+);
+
+type SourceQuotationLineRef = MistOrderLine & { sourceQuotationId?: string; sourceQuotationLineId?: string };
 
 function orderContractSource(order:MistOrder,lines:MistOrderLine[]){
  return stableJson({id:order.id,type:order.type,customerId:order.customerId,season:order.season,currency:order.currency,due:order.due,orderDate:order.orderDate,ownerId:order.ownerId,governance:order.governance,lines:lines.filter(line=>line.orderId===order.id).map(line=>({...editableLineSnapshot(line),closure:(line as ClosableLine).closure}))});
@@ -213,6 +219,8 @@ export function OrderDetailPage() {
   const canReadQc=canOpenView('qc-workbench' as View);
   const canReadSamples=canOpenView('samples' as View);
   const canReadFinance=canOpenView('payment-vouchers' as View);
+  const canReadQuotations=!!session?.hasPermission('quotations:read')&&canOpenView('quotations' as View);
+  const canReadPricing=!!session?.hasPermission('pricing:read')&&canOpenView('pricing' as View);
   const scope=`${workspace.workspace?.id||''}:${session?.sessionKey||''}:${session?.user?.id||''}:${route.id||''}`,activeScope=React.useRef(scope);activeScope.current=scope;
   const alive=React.useRef(true);React.useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
   const operation=React.useRef(false);
@@ -236,7 +244,8 @@ export function OrderDetailPage() {
   const [lineId, setLineId] = React.useState<string | null>(route.orderLineId ?? null);
   const [discardOpen, setDiscardOpen] = React.useState(false);
   const [lineEditorId,setLineEditorId]=React.useState<string|null>(null);
-  const [documentOpen, setDocumentOpen] = React.useState(false), [domesticInvoiceOpen, setDomesticInvoiceOpen] = React.useState(false), [editOpen, setEditOpen] = React.useState(false),[contractOpen,setContractOpen]=React.useState(false),[contractSubmit,setContractSubmit]=React.useState(false),[reviewRoundId,setReviewRoundId]=React.useState<string|null>(null);
+  const [documentOpen, setDocumentOpen] = React.useState(false), [domesticInvoiceOpen, setDomesticInvoiceOpen] = React.useState(false), [editOpen, setEditOpen] = React.useState(false),[contractOpen,setContractOpen]=React.useState(false),[contractSubmit,setContractSubmit]=React.useState(false),[reviewRoundId,setReviewRoundId]=React.useState<string|null>(null),[traceExpanded,setTraceExpanded]=React.useState(false);
+  const autoContractRef=React.useRef('');
   const selectedRound=governance?.rounds.find(round=>round.id===reviewRoundId);
   const [edit, setEdit] = React.useState({ season: '', due: '', orderDate: '', ownerId: '',reason:'' });
   const editSource=React.useRef('');
@@ -249,7 +258,15 @@ export function OrderDetailPage() {
   const busy=working||loading||saving||!!pending;
   React.useEffect(() => { setLineId(route.orderLineId ?? null); setFailure(''); }, [route.id, route.orderLineId]);
   React.useEffect(()=>{setLineEditorId(null);},[scope,lineId]);
-  React.useEffect(()=>{operation.current=false;setWorking(false);setDocumentOpen(false);setEditOpen(false);setContractOpen(false);setContractSubmit(false);setReviewRoundId(null);setFailure('');},[scope]);
+  React.useEffect(()=>{operation.current=false;setWorking(false);setDocumentOpen(false);setEditOpen(false);setContractOpen(false);setContractSubmit(false);setReviewRoundId(null);setTraceExpanded(false);setFailure('');},[scope]);
+  React.useEffect(()=>{
+    if(route.section!=='contract-submit'||!order||!canWriteOrders||approved||approvalPending||locked||governance?.changeDraft)return;
+    const key=`${scope}:contract-submit`;
+    if(autoContractRef.current===key)return;
+    autoContractRef.current=key;
+    setContractSubmit(true);
+    setContractOpen(true);
+  },[route.section,scope,order?.id,canWriteOrders,approved,approvalPending,locked,!!governance?.changeDraft]);
   const selectedLine = lines.find(line => line.id === lineId);
   const productions = (state?.productions ?? []).filter(item => item.orderId === order?.id && !item.closed);
   const invoices = (state?.invoices ?? []).filter(item => item.orderId === order?.id);
@@ -331,6 +348,59 @@ export function OrderDetailPage() {
   if (!state || !order) return <MistPage><BackLink onClick={() => go('orders')}>{uiText("订单管理")}</BackLink><Banner tone={error ? 'bad' : 'neutral'} title={uiText(loading ? '正在读取订单' : !state ? '订单资料未读取' : '没有找到此订单')} actions={<Button onClick={() => void refresh()}>{uiText("重新读取")}</Button>}>{error || undefined}</Banner></MistPage>;
   const lateDays = !locked && order.due && order.state !== '已出运' && (order.progress ?? 0) < 100 ? Math.round((Date.parse(businessToday() + 'T00:00:00Z') - Date.parse(order.due + 'T00:00:00Z')) / 86400000) : 0;
   const replacement=!!order.replacementSource;
+  const quotationTrace=(()=>{
+    if(!canReadQuotations&&!canReadPricing)return null;
+    const linkedLines=(lines as SourceQuotationLineRef[]).filter(line=>!!line.sourceQuotationId);
+    if(!linkedLines.length)return null;
+    const byQuote=new Map<string,SourceQuotationLineRef[]>();
+    for(const line of linkedLines){
+      const qid=line.sourceQuotationId!;
+      byQuote.set(qid,[...(byQuote.get(qid)??[]),line]);
+    }
+    const quotations=state.market?.quotations??[];
+    const pricingRows=state.platform?.pricing??[];
+    const fabricSnapshots=state.platform?.fabricCostSnapshots??[];
+    const entries=[...byQuote.entries()].map(([quotationId,orderLines])=>{
+      const quote=quotations.find(item=>item.id===quotationId);
+      const sourceLineIds=new Set(orderLines.map(line=>line.sourceQuotationLineId).filter((id):id is string=>!!id));
+      const quoteLines=quote?quote.lines.filter(item=>sourceLineIds.has(item.id)):[];
+      const costingSnapshots=canReadQuotations&&quote?.costingSnapshots?.length
+        ? quote.costingSnapshots.filter(snap=>sourceLineIds.has(snap.lineId))
+        : [];
+      const pricingMap=new Map<string,(typeof pricingRows)[number]>();
+      if(canReadPricing){
+        for(const qLine of quoteLines){
+          if(qLine.pricingTrialId){
+            const matched=pricingRows.find(row=>row.id===qLine.pricingTrialId);
+            if(matched)pricingMap.set(matched.id,matched);
+          }
+        }
+        for(const row of pricingRows){
+          if(row.quotationId===quotationId&&(!row.lineId||sourceLineIds.size===0||sourceLineIds.has(row.lineId))){
+            pricingMap.set(row.id,row);
+          }
+        }
+      }
+      const pricingTrials=[...pricingMap.values()];
+      const fabricMap=new Map<string,{snapshot:(typeof fabricSnapshots)[number];lineLabel:string}>();
+      if(canReadPricing){
+        for(const trial of pricingTrials){
+          if(!trial.fabricCostSnapshotId)continue;
+          const snap=fabricSnapshots.find(item=>item.id===trial.fabricCostSnapshotId);
+          if(!snap||fabricMap.has(snap.id))continue;
+          const matchedOrderLine=orderLines.find(line=>line.sourceQuotationLineId&&line.sourceQuotationLineId===trial.lineId)||orderLines[0];
+          fabricMap.set(snap.id,{snapshot:snap,lineLabel:matchedOrderLine?`${matchedOrderLine.style} · ${matchedOrderLine.name}`:''});
+        }
+      }
+      return {quotationId,quote,orderLines,quoteLines,costingSnapshots,pricingTrials,fabricItems:[...fabricMap.values()]};
+    });
+    const hasPricingContent=entries.some(entry=>entry.pricingTrials.length>0||entry.fabricItems.length>0);
+    if(!canReadQuotations&&!hasPricingContent)return null;
+    const totalCostingSnapshots=entries.reduce((sum,entry)=>sum+entry.costingSnapshots.length,0);
+    const totalPricingTrials=entries.reduce((sum,entry)=>sum+entry.pricingTrials.length,0);
+    const totalFabricSnapshots=entries.reduce((sum,entry)=>sum+entry.fabricItems.length,0);
+    return {entries,totalCostingSnapshots,totalPricingTrials,totalFabricSnapshots};
+  })();
   if(route.section==='internal-delivery-new')return <InternalDeliveryCreate key={scope} order={order} onClose={()=>go('orders/detail',order.id,{section:order.type})}/>;
   return <MistPage>
     <BackLink onClick={() => go('orders', undefined, { customerId: route.customerId,section:order.type })}>{uiText("订单管理")}</BackLink>
@@ -395,6 +465,76 @@ export function OrderDetailPage() {
       { label: '当前状态', value: <Pill tone={order.tone}>{uiText(order.state)}</Pill> }]} />
     <Card className="mist-section"><CardHeader title={uiText("合同与主单审批")} tools={<Pill tone={approved?'ok':approvalPending?'warn':'neutral'}>{uiText(approvalLabel)}</Pill>}/><KeyValue items={[{label:internal?'内部用途':'PO / 合同号',value:(internal?governance?.contract.internalPurpose:governance?.contract.poNumber)||uiText('待填写')},...(internal?[{label:'接收负责人',value:governance?.contract.receiver||uiText('待确认')},{label:'交接约定',value:governance?.contract.paymentNote||uiText('待填写')}]:replacement?[{label:'客户收款',value:uiText('无需收款')},{label:'补发约定',value:governance?.contract.paymentNote||uiText('待填写')}]:[{label:'付款方式',value:paymentMethodLabel(governance?.contract.paymentMethod)?uiText(paymentMethodLabel(governance?.contract.paymentMethod)!):uiText('待填写')},{label:'定金比例',value:governance?.contract.depositPercent==null?uiText('未配置'):governance.contract.depositPercent+'%'},...(governance?.contract.paymentMethod==='TT'?[{label:'出运前累计收款',value:governance.contract.preShipmentPercent==null?uiText('待核对'):governance.contract.preShipmentPercent+'%'}]:[]),{label:'合同付款条款',value:governance?.contract.paymentNote||uiText('待填写')}]),{label:internal?'交付方式 / 地点':isDomesticOrder(order)?'国内交付方式 / 地点':'贸易术语 / 地点',value:(governance?.contract.incoterm?uiText(governance.contract.incoterm):uiText('待填写'))+' / '+(governance?.contract.deliveryPlace?uiText(governance.contract.deliveryPlace):uiText('待填写'))},{label:'溢短装',value:order.replacementSource?uiText('按批准数量'):uiText(toleranceText(governance?.contract))},...(order.type==='garment'?[{label:'数量口径',value:uiText(governance?.contract.quantityBasis==='size'?'按尺码':governance?.contract.quantityBasis==='total'?'按总量':'待核对')},{label:'数量依据',value:governance?.contract.quantityBasisNote||uiText('待核对')}]:[]),...(governance?.contract.confirmationEmailIds?.length?[{label:'确认邮件',value:<ConfirmationEmailList state={state} ids={governance.contract.confirmationEmailIds} onOpenEmail={session?.hasPermission('emails:read')?id=>go('emails',id):undefined}/>}]:[])]}/>{governance?.changeDraft&&<><Banner tone="warn" title={uiText("存在尚未生效的变更")}>{governance.changeDraft.reason}{governance.changeDraft.status!=='pending'&&<Button onClick={()=>setDiscardOpen(true)}>{uiText("放弃变更草稿")}</Button>}</Banner>{governance.approvedSnapshot?(changeRows.length?<DataTable ariaLabel={uiText("订单变更前后差异")} rows={changeRows} rowKey={row=>row.id} columns={[{key:'label',header:'变更项',render:row=>row.label},{key:'before',header:'当前生效',render:row=>row.before},{key:'after',header:'拟议变更',render:row=>row.after}]}/>:<p className="mist-note">{uiText("没有改变当前生效条款。")}</p>):<p className="mist-note">{uiText("原批准快照不可用，暂不能列出变更差异。")}</p>}{state&&<OrderChangeImpactList state={state} order={order} lines={governance.changeDraft.lines} due={governance.changeDraft.orderPatch?.due} go={go}/>}</>}{governance?.rounds.map((round,index)=><div className="mist-card-body" key={round.id}><b>{round.kind==='change'?ui`第 ${index+1} 轮变更审批`:ui`第 ${index+1} 轮主单审批`}</b><p>{uiText(round.status==='pending'?'待审批':round.status==='approved'?'已批准':'已退回')} · {round.decidedName||round.decidedBy||uiText('尚未决定')} · {round.note||round.reason||new Date(round.submittedAt).toLocaleString(interfaceLocale(),{timeZone:'Asia/Shanghai',hour12:false})}</p><Button variant="quiet" size="sm" onClick={()=>setReviewRoundId(round.id)}>{uiText("查看提交快照")}</Button></div>)}</Card>
     <Card as="section" className="mist-section"><CardHeader title={uiText("订单资料")} /><RecordFiles key={scope} ids={order.fileIds||[]} onAttach={canWriteOrders?async ids=>{if(!alive.current||activeScope.current!==scope)throw new Error('订单已切换，请重新选择文件');return attachFiles(root=>root.orders.find(row=>row.id===order.id),(current,fileIds)=>({type:'order.files.add',payload:{orderId:current.id,fileIds}}),ids);}:undefined}/>{!order.fileIds?.length&&!canWriteOrders&&<EmptyState compact title={uiText("还没有订单资料")}/>}</Card>
+    {quotationTrace&&<Card as="section" className="mist-section" data-order-quotation-cost-trace>
+      <CardHeader
+        title={uiText("来源报价与核价依据")}
+        tools={<div className="mist-row" style={{gap:8,flexWrap:'wrap'}}>
+          {canReadQuotations&&quotationTrace.entries.map(entry=><Pill key={entry.quotationId} tone="accent"><Mono>{entry.quote?.code||entry.quotationId}</Mono></Pill>)}
+          {canReadQuotations&&quotationTrace.totalCostingSnapshots>0&&<Pill tone="neutral">{ui`专业核算 ${quotationTrace.totalCostingSnapshots} 份`}</Pill>}
+          {canReadPricing&&quotationTrace.totalPricingTrials>0&&<Pill tone="neutral">{ui`退税定价 ${quotationTrace.totalPricingTrials} 份`}</Pill>}
+          {canReadPricing&&quotationTrace.totalFabricSnapshots>0&&<Pill tone="neutral">{ui`面料核价 ${quotationTrace.totalFabricSnapshots} 份`}</Pill>}
+          <Button size="sm" variant="quiet" icon={traceExpanded?ChevronUp:ChevronDown} aria-expanded={traceExpanded} onClick={()=>setTraceExpanded(v=>!v)}>{uiText(traceExpanded?'收起追溯':'展开核价追溯')}</Button>
+        </div>}
+      />
+      {traceExpanded&&<div className="mist-card-body mist-col" style={{gap:12}}>
+        {quotationTrace.entries.map(entry=><div key={entry.quotationId} className="mist-col" style={{gap:10}} data-quotation-trace-entry={entry.quotationId}>
+          {canReadQuotations&&<div className="mist-col" style={{gap:6}}>
+            <div className="mist-row" style={{gap:8,flexWrap:'wrap'}}>
+              <b><Mono>{entry.quote?.code||entry.quotationId}</Mono></b>
+              {entry.quote&&<Pill tone="neutral">V{entry.quote.revision||1}</Pill>}
+              {entry.quote&&<span className="mist-num mist-muted">{entry.quote.currency} {entry.quote.total}</span>}
+              {entry.quote?.fxRate&&entry.quote.currency!=='CNY'&&<span className="mist-num mist-muted">{ui`报价汇率 ${entry.quote.fxRate}`}</span>}
+              <span className="mist-spacer"/>
+              <Button size="sm" variant="quiet" iconRight={ArrowRight} onClick={()=>go('quotations',entry.quotationId)}>{uiText('查看来源报价')}</Button>
+            </div>
+            <span className="mist-note">{ui`关联条目：${entry.orderLines.map(line=>`${line.style} · ${line.name}`).join('、')}`}</span>
+            {entry.costingSnapshots.map(snap=><div key={snap.id} className="mist-col" style={{gap:4,padding:'8px 10px',borderRadius:'var(--mist-r-md)',background:'var(--mist-surface-2)'}} data-quote-costing-snapshot={snap.id}>
+              <div className="mist-row" style={{gap:8,flexWrap:'wrap'}}>
+                <Mono>{snap.id}</Mono>
+                <Pill tone="neutral">{uiText(snap.input.mode==='supplier'?'供应商直报':'分项成本拆解')}</Pill>
+                <span className="mist-muted">{snap.actor} · {snap.createdAt.slice(0,10)}</span>
+              </div>
+              <KeyValue items={[
+                {label:'核定成本',value:<span className="mist-num">{snap.result.approvalCost} {snap.target.currency}/{snap.target.line.unit}</span>},
+                {label:'人工拟报价',value:<span className="mist-num">{snap.result.proposedPrice} {snap.target.currency}/{snap.target.line.unit}</span>},
+                ...(snap.result.marginPercent!==null?[{label:'预计毛利率',value:<span className="mist-num">{snap.result.marginPercent}%</span>}]:[]),
+                ...(snap.supplier?[{label:'参考供应商',value:snap.supplier.name}]:[]),
+                ...(snap.input.basis?[{label:'核算依据',value:snap.input.basis}]:[]),
+              ]}/>
+            </div>)}
+          </div>}
+          {canReadPricing&&entry.pricingTrials.length>0&&<div className="mist-col" style={{gap:6}} data-order-pricing-trials>
+            {entry.pricingTrials.map(trial=>{
+              const trialCurrency=trial.currency||'USD';
+              return <div key={trial.id} className="mist-col" style={{gap:4,padding:'8px 10px',borderRadius:'var(--mist-r-md)',background:'var(--mist-surface-2)'}} data-pricing-trial={trial.id}>
+                <div className="mist-row" style={{gap:8,flexWrap:'wrap'}}>
+                  <b>{uiText('退税定价快照')}</b>
+                  <Mono>{trial.id}</Mono>
+                  <span className="mist-spacer"/>
+                  <Button size="sm" variant="quiet" iconRight={ArrowRight} onClick={()=>go('pricing',trial.id,{section:'snapshots'})}>{uiText('查看定价快照')}</Button>
+                </div>
+                <KeyValue items={[
+                  {label:'采购成本',value:<span className="mist-num">{fmt(trial.purchaseCostCny,2)} CNY</span>},
+                  {label:'退税率 / 汇率',value:<span className="mist-num">{trial.refundRate}% · {trial.exchangeRate} CNY/{trialCurrency}</span>},
+                  {label:'加成 / 佣金',value:<span className="mist-num">{trial.profitMargin}% / {trial.commissionRate}%</span>},
+                  {label:'建议单价',value:<span className="mist-num">{fmt(trial.finalUnitPrice,2)} {trialCurrency}</span>},
+                  ...(trial.basis?[{label:'定价依据',value:trial.basis}]:[]),
+                ]}/>
+              </div>;
+            })}
+          </div>}
+          {canReadPricing&&entry.fabricItems.length>0&&<div className="mist-col" style={{gap:8}} data-order-fabric-cost-snapshots>
+            <React.Suspense fallback={<span className="mist-muted">{uiText('正在加载核价拆解…')}</span>}>
+              {entry.fabricItems.map(item=><div key={item.snapshot.id} className="mist-col" style={{gap:4}}>
+                {item.lineLabel&&<small className="mist-muted">{item.lineLabel}</small>}
+                <LazyFabricCostSnapshotDetailCard snapshot={item.snapshot} collapsible defaultExpanded/>
+              </div>)}
+            </React.Suspense>
+          </div>}
+        </div>)}
+        <span className="mist-note">{uiText('内部成本追溯仅限授权角色查看，绝不输出至对外客户单据。')}</span>
+      </div>}
+    </Card>}
     {!internal&&<Card as="section" className="mist-section"><CardHeader title={uiText("履约进度")} tools={<Pill tone={order.tone}>{uiText(order.state)}</Pill>} /><FlowSteps nodes={[
       { label: '主单审批', caption: approvalLabel, icon: Handshake, state: approved?'done':locked?'todo':'now' },
       { label: '采购', caption: fullPackageOrder?ui`已覆盖 ${coveredFullPackageLines}/${lines.length} 条目`:purchases.length?ui`${purchases.length} 张采购 · ${purchases.filter(p=>p.state==='approved').length} 已批`:locked?'未开始':'按条目计划', icon: Package, state: procurementDone ? 'done' : purchases.length?'now':'todo' },
@@ -465,7 +605,7 @@ export function OrderDetailPage() {
     {state&&<OrderHistory state={state} orderId={order.id} go={go}/>}
     {internal&&<InternalDeliveryPanel key={scope} order={order}/>}
     <Drawer open={!!selectedLine} onClose={() => {setLineId(null);go('orders/detail',order.id,{customerId:route.customerId,section:order.type});}} title={uiText(selectedLine?.name ?? '订单条目')} sub={uiText(selectedLine?.style)} size="lg">
-      {selectedLine && <div className="mist-col" data-module-detail>{state&&!internal&&<OrderLineFulfillment state={state} order={order} line={selectedLine} go={go} onCloseLine={canWriteOrders&&!locked?reason=>run({type:'order.governance.closeLine',payload:{orderId:order.id,lineId:selectedLine.id,reason}}):undefined}/>}<KeyValue items={[...(state?[{ label: '来源', value: <OrderLineSourceValue state={state} line={selectedLine} go={go}/> }]:[]),...(state&&lineQuotation(state,selectedLine,go)?[{ label: '来源报价', value: <OrderLineQuotationValue state={state} line={selectedLine} go={go}/> }]:[]), { label: '数量', value: `${formatOrderQuantity(selectedLine.qty)} ${selectedLine.unit}` }, { label: '单价', value: `${amountLabel(lineAmounts.get(selectedLine.id) == null ? null : selectedLine.price)} ${order.currency}` }, { label: '小计', value: `${amountLabel(lineAmounts.get(selectedLine.id))} ${order.currency}` }, { label: '条目交期', value: selectedLine.due ? selectedLine.due : ui`${order.due}（沿用订单交期）` }, ...(selectedLine.note ? [{ label: '条目备注', value: selectedLine.note }] : [])]} />
+      {selectedLine && <div className="mist-col" data-module-detail>{state&&!internal&&<OrderLineFulfillment state={state} order={order} line={selectedLine} go={go} onCloseLine={canWriteOrders&&!locked?reason=>run({type:'order.governance.closeLine',payload:{orderId:order.id,lineId:selectedLine.id,reason}}):undefined}/>}<KeyValue items={[...(state?[{ label: '来源', value: <OrderLineSourceValue state={state} line={selectedLine} go={go}/> }]:[]),...(state&&canReadQuotations&&lineQuotation(state,selectedLine,go)?[{ label: '来源报价', value: <OrderLineQuotationValue state={state} line={selectedLine} go={go}/> }]:[]), { label: '数量', value: `${formatOrderQuantity(selectedLine.qty)} ${selectedLine.unit}` }, { label: '单价', value: `${amountLabel(lineAmounts.get(selectedLine.id) == null ? null : selectedLine.price)} ${order.currency}` }, { label: '小计', value: `${amountLabel(lineAmounts.get(selectedLine.id))} ${order.currency}` }, { label: '条目交期', value: selectedLine.due ? selectedLine.due : ui`${order.due}（沿用订单交期）` }, ...(selectedLine.note ? [{ label: '条目备注', value: selectedLine.note }] : [])]} />
         <InternalFabricPanel key={`${scope}:${selectedLine.id}`} order={order} line={selectedLine} go={go}/>{canWriteOrders&&<Button icon={Pencil} disabled={busy||approvalPending} onClick={()=>setLineEditorId(selectedLine.id)}>{uiText("编辑条目")}</Button>}
         {canReadProcurement&&<><CardHeader title={uiText("采购")} /><Button block disabled={busy||locked} onClick={()=>go('procurement',undefined,{orderLineId:selectedLine.id,section:'order:'+order.id,customerId:order.customerId})}>{uiText("准备采购草稿")}</Button>
         {!approved&&!locked&&<Banner variant="notice" tone="warn" title={uiText("仅可准备采购草稿")}>{uiText("主单批准前不能提交采购承诺、发出合同或进入生产。")}</Banner>}
