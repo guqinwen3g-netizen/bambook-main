@@ -40,7 +40,7 @@ import {createPlatformState,applyPlatformCommand,platformCommandPermission,platf
 import type {MistCreditDocumentIssue} from './mistCreditDocuments';
 import {DEV_NOTICE_TEMPLATE_VERSION,developmentNoticeBlocker,developmentNoticeContent,developmentNoticeFingerprint,developmentNoticeNo,type DevNoticeArtifact,type DevNoticeRecord,type DevNoticeSnapshot} from './mistDevelopmentNotice';
 import {normalizeOrderLineSampleGate,type OrderLineSampleGate} from './mistOrderSampleGate';
-import type {MistReviewEscalation,MistReviewTask} from './mistReview';
+import {isActiveReviewEscalation,type MistReviewEscalation,type MistReviewTask} from './mistReview';
 import { getMistReviewTasks } from './mistReviewTasks';
 export { getMistReviewTasks } from './mistReviewTasks';
 import {DEVELOPMENT_BILLING_LOCK,billingTotals,developmentBillingSettled,developmentSamplesOf,makingFeeBlocker,unbilledDevelopmentCharges,type MistDevBilling} from './mistDevelopmentBilling';
@@ -963,6 +963,14 @@ function closeTakenOverHandoffs(state: MistState){
 
 export function applyMistCommand(original: MistState, command: MistCommand, context: MistContext): {state:MistState;result:MistCommandResult} {
   const result=applyMistCommandUnbound(original, command, context);
+  // 任意审批进入新一轮待审或切换首顺位审批人时，清理已失效的旧提级残留，避免 /api/mist/reviews 在新待审卡片挂载旧横幅（已审结事项保留历史）。
+  if(command.type!=='review.escalate'&&result.state.reviewEscalations&&Object.keys(result.state.reviewEscalations).length>0){
+    for(const task of getMistReviewTasks(result.state)){
+      if(task.status!=='pending')continue;
+      const esc=result.state.reviewEscalations[task.id];
+      if(esc&&!isActiveReviewEscalation(task,esc))delete result.state.reviewEscalations[task.id];
+    }
+  }
   // Closed months stay final whatever command ran (reopening is the only way back).
   if(command.type!=='finance.period.reopen')assertClosedPeriodsUntouched(original,result.state);
   syncClaimReplacementShipments(result.state,context);
@@ -985,7 +993,16 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
   if(command.type==='order.split'||command.type==='order.merge'){const result=applyOrderSplitCommand(state,command as OrderSplitCommand,context);recalculate(state);assertOrderFundingIntegrity(state);return {state,result};}
   if(command.type.startsWith('order.governance.')){const result=applyOrderGovernanceCommand(state,command as OrderGovernanceCommand,context);recalculate(state);assertOrderFundingIntegrity(state);return {state,result};}
   if(command.type.startsWith('funding.')){const result=applyOrderFundingCommand(state,command as OrderFundingCommand,context);recalculate(state);return {state,result};}
-  if(command.type.startsWith('payable.')){const result=applyPayablesCommand(state,command as PayablesCommand,context);recalculate(state);return {state,result};}
+  if(command.type.startsWith('payable.')){
+    const reqId=command.type==='payable.request.decide'&&typeof (command.payload as {id?:unknown}).id==='string'?(command.payload as {id:string}).id:'';
+    const prevApprovals=reqId?(state.payables?.requests?.find(r=>r.id===reqId)?.approvals?.length??0):0;
+    const result=applyPayablesCommand(state,command as PayablesCommand,context);
+    if(reqId){
+      const req=state.payables?.requests?.find(r=>r.id===reqId);
+      if(req&&req.state==='pending'&&(req.approvals?.length??0)>prevApprovals&&state.reviewEscalations)delete state.reviewEscalations['payment:'+req.id];
+    }
+    recalculate(state);return {state,result};
+  }
   if(command.type.startsWith('fxrate.')){const result=applyFxRateCommand(state,command as FxRateCommand,context);return {state,result};}
   if(command.type.startsWith('opening.')){const result=applyOpeningCommand(state,command as OpeningCommand,context);recalculate(state);return {state,result};}
   if(command.type.startsWith('agent.proposal.')){const result=applyAgentProposalCommand(state,command as AgentProposalCommand,context);return {state,result};}
@@ -1747,6 +1764,9 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
         if(records.some(row=>row.kind==='settlement'&&!row.reversed&&row.fromAccountId===from.id&&row.date===day&&row.ref===ref))throw new MistCommandError('PRECONDITION','该银行水单已登记结汇');
         if(from.openingDate>day||to.openingDate>day)throw new MistCommandError('PRECONDITION','结汇日期早于账户期初日期');
         for(const acc of [from,to])if(acc.closed)throw new MistCommandError('PRECONDITION','账户 '+acc.code+' 已于 '+acc.closed.date+' 销户，不能记入结汇');
+        const settleMonth=day.slice(0,7);
+        const blockedReval=(state.fxRevaluations||[]).filter(rv=>!rv.voided&&rv.month>=settleMonth).sort((a,b)=>b.month.localeCompare(a.month))[0];
+        if(blockedReval)throw new MistCommandError('PRECONDITION',`${settleMonth} 或后续月份已有未作废期末调汇 ${blockedReval.code}（${blockedReval.month}），请先作废对应期末调汇后再登记结汇`);
         const localAmount=positive(p.localAmount,'入账本币金额');mistMoneyMinor(localAmount);
         let lockId:string|undefined;
         if(p.lockId){const lock=find(records,text(p.lockId,'锁汇合同'),'锁汇合同');
@@ -1778,6 +1798,18 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       const r=find(state.fxRecords||[],text(p.id,'锁汇 / 结汇记录'),'锁汇 / 结汇记录'),reason=text(p.reason,'冲回原因',true,500);
       if(r.reversed)throw new MistCommandError('PRECONDITION',r.code+' 已冲回');
       if(r.kind==='lock'&&(state.fxRecords||[]).some(x=>x.lockId===r.id&&!x.reversed))throw new MistCommandError('PRECONDITION','该锁汇已有结汇交割，请先冲回相关结汇');
+      if(r.kind==='settlement'){
+        const settleMonth=r.date.slice(0,7);
+        const blockedReval=(state.fxRevaluations||[]).filter(rv=>!rv.voided&&rv.month>=settleMonth).sort((a,b)=>b.month.localeCompare(a.month))[0];
+        if(blockedReval)throw new MistCommandError('PRECONDITION',`${settleMonth} 或后续月份已有未作废期末调汇 ${blockedReval.code}（${blockedReval.month}），请先作废对应期末调汇后再冲回结汇`);
+        const accounts=state.bankAccounts||[];
+        const fromAccount=accounts.find(a=>a.id===r.fromAccountId),toAccount=accounts.find(a=>a.id===r.toAccountId);
+        for(const acc of [fromAccount,toAccount])if(acc?.closed)throw new MistCommandError('PRECONDITION',`账户 ${acc.code} 已销户，不能冲回结汇；如确需冲回请先恢复该账户`);
+        if(toAccount){
+          const toBalance=mistBankAccountBalances(state).accounts.find(x=>x.account.id===toAccount.id)?.balance??0;
+          if(Math.round(toBalance*100)<Math.round(r.localAmount*100))throw new MistCommandError('PRECONDITION',`入账账户 ${toAccount.code} 当前可用余额只有 ${toBalance.toFixed(2)} ${toAccount.currency}，不足以冲回 ${r.localAmount.toFixed(2)} ${r.localCurrency}；请先处理相关支出或调拨`);
+        }
+      }
       r.reversed={at:context.now,actor:context.actorName,reason};
       event(state,context,'finance',r.id,'冲回'+(r.kind==='lock'?'锁汇 ':'结汇 ')+r.code+'：'+reason+'；原记录保留');result={id:r.id};break;
     }
@@ -1869,8 +1901,8 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       const higherIds=task.reviewerIds.slice(1).filter(id=>id&&id!==context.actorId);
       if(!higherIds.length)throw new MistCommandError('PRECONDITION','当前没有更高层审批人可提级',422);
       state.reviewEscalations ??= {};
-      if(state.reviewEscalations[reviewId])throw new MistCommandError('CONFLICT','该审批已提级上报，请勿重复操作',409);
-      state.reviewEscalations[reviewId]={reviewId,escalatedBy:context.actorId,escalatedByName:context.actorName,escalatedAt:context.now,reason};
+      if(isActiveReviewEscalation(task,state.reviewEscalations[reviewId]))throw new MistCommandError('CONFLICT','该审批已提级上报，请勿重复操作',409);
+      state.reviewEscalations[reviewId]={reviewId,escalatedBy:context.actorId,escalatedByName:context.actorName,escalatedAt:context.now,reason,submittedAt:task.submittedAt};
       event(state,context,'approval',task.entityId,`审批提级上报：${task.title}（${reason}）`,{view:'approvals',id:reviewId},'general',higherIds);
       result={id:reviewId,targetReviewerIds:higherIds};break;
     }

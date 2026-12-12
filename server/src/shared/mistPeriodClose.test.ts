@@ -580,4 +580,69 @@ describe('monthly voucher export', () => {
       payload: { allocationId: novAlloc2Id, reason: '尝试冲回已结十一月分配' },
     }, '2026-12-03T02:00:00Z')).toThrow('2026-11 已结账');
   });
+
+  it('已结账月禁止新建或篡改银行账户期初，但允许开放月改名与销户/恢复', () => {
+    const f = setup();
+    const sepId = String(f.run({
+      type: 'finance.account.save',
+      payload: { name: '美元老户', bankName: '中行', accountNo: '88001', currency: 'USD', openingDate: '2026-09-01', openingBalance: 0 },
+    }).id);
+    const octId = String(f.run({
+      type: 'finance.account.save',
+      payload: { name: '欧元新户', bankName: '工行', accountNo: '88002', currency: 'EUR', openingDate: '2026-10-05', openingBalance: 500 },
+    }).id);
+
+    f.run({ type: 'finance.period.close', payload: { month: '2026-09', note: '九月结账' } });
+
+    // 1) 禁止在已结账月（或更早月份）新建银行账户
+    expect(() => f.run({
+      type: 'finance.account.save',
+      payload: { name: '倒签户', bankName: '招行', accountNo: '88003', currency: 'USD', openingDate: '2026-09-15', openingBalance: 100 },
+    })).toThrow('2026-09 已结账');
+    expect(() => f.run({
+      type: 'finance.account.save',
+      payload: { name: '更早倒签户', bankName: '招行', accountNo: '88004', currency: 'USD', openingDate: '2026-08-10', openingBalance: 50 },
+    })).toThrow('2026-08 已结账');
+
+    // 2) 禁止篡改已结账月银行账户的期初余额、币种或期初日期；亦禁止把开放月账户期初日期倒改回已结账月
+    expect(() => f.run({
+      type: 'finance.account.save',
+      payload: { id: sepId, name: '美元老户', bankName: '中行', accountNo: '88001', currency: 'USD', openingDate: '2026-09-01', openingBalance: 999 },
+    })).toThrow('2026-09 已结账');
+    expect(() => f.run({
+      type: 'finance.account.save',
+      payload: { id: sepId, name: '美元老户', bankName: '中行', accountNo: '88001', currency: 'EUR', openingDate: '2026-09-01', openingBalance: 0 },
+    })).toThrow('2026-09 已结账');
+    expect(() => f.run({
+      type: 'finance.account.save',
+      payload: { id: sepId, name: '美元老户', bankName: '中行', accountNo: '88001', currency: 'USD', openingDate: '2026-10-01', openingBalance: 0 },
+    })).toThrow('2026-09 已结账');
+    expect(() => f.run({
+      type: 'finance.account.save',
+      payload: { id: octId, name: '欧元新户', bankName: '工行', accountNo: '88002', currency: 'EUR', openingDate: '2026-09-20', openingBalance: 500 },
+    })).toThrow('2026-09 已结账');
+
+    // 3) 允许开放月新建账户、对历史账户改名/改开户行/改账号、以及在开放月销户与恢复
+    f.run({
+      type: 'finance.account.save',
+      payload: { name: '十月新户', bankName: '建行', accountNo: '88005', currency: 'CNY', openingDate: '2026-10-12', openingBalance: 2000 },
+    });
+    f.run({
+      type: 'finance.account.save',
+      payload: { id: sepId, name: '美元收款主户（改名）', bankName: '中国银行上海分行', accountNo: '88001-NEW', currency: 'USD', openingDate: '2026-09-01', openingBalance: 0 },
+    });
+    expect(f.state.bankAccounts!.find(a => a.id === sepId)?.name).toBe('美元收款主户（改名）');
+    f.run({ type: 'finance.account.close', payload: { id: sepId, date: '2026-10-20', reason: '账户合并销户' } });
+    expect(f.state.bankAccounts!.find(a => a.id === sepId)?.closed?.date).toBe('2026-10-20');
+    f.run({ type: 'finance.account.reopen', payload: { id: sepId, reason: '银行撤销销户' } });
+    expect(f.state.bankAccounts!.find(a => a.id === sepId)?.closed).toBeUndefined();
+
+    // 4) 反结账 2026-09 后恢复允许修正该月期初
+    f.run({ type: 'finance.period.reopen', payload: { month: '2026-09', reason: '核对期初余额更正' } });
+    f.run({
+      type: 'finance.account.save',
+      payload: { id: sepId, name: '美元收款主户（改名）', bankName: '中国银行上海分行', accountNo: '88001-NEW', currency: 'USD', openingDate: '2026-09-01', openingBalance: 123.45 },
+    });
+    expect(f.state.bankAccounts!.find(a => a.id === sepId)?.openingBalance).toBe(123.45);
+  });
 });

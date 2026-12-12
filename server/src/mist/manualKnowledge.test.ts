@@ -734,6 +734,111 @@ describe('manualKnowledge software operation retrieval', () => {
     expect(svgSafe[0]?.content).toContain('下载原件');
   });
 
+  it('covers Wave 27 sync: closed-month PAY open-month allocation, held-bill 3-view/cost/rebate alignment, domestic over-ship DVI, SR-* credit & refund bank account, 48MP/64MP image task handling, and 20x7 negative business intent guards', () => {
+    for (const q of [
+      '已结账历史月的未分配供应商付款怎么在后续开放月直接分配到票据？冲回分配仍锁定分配所在月吗？',
+      '暂挂票据为什么不计入供应商对账单、付款展望和应付账龄？为什么退税提示暂无可配专票？',
+      '纯内销订单在合同合法溢装范围内怎么按实际发运离港货值开具国内含税发票 DVI？',
+      '售后索赔贷项通知单能跨票抵扣客户索样样品费应收 SR 吗？登记退款怎么选公司付款银行账户？',
+      '小竹交办支持 48MP 64MP 1 亿像素高清实拍图吗？提示随附图片像素超过处理上限怎么处理？',
+    ]) {
+      expect(needsSoftwareGuide(q), q).toBe(true);
+      expect(isPureSoftwareGuideQuestion(q), q).toBe(true);
+    }
+
+    const negativeBusinessQueries = [
+      'PAY-2610-003 还有多少未分配金额',
+      '上个月已结账的供应商付款还有几笔没分配完',
+      '帮我查一下有哪些暂挂票据被排除在应付账龄外面',
+      '这笔暂挂专票现在关联完结算了吗',
+      '示例供应商目前供应商对账单期末余额是多少',
+      '下周付款展望里有哪些供应商票据快到期',
+      'SO-2612-009 这张纯内销单实际离港溢装了多少米',
+      'DVI-2612-004 已经按实发离港货值开票了吗',
+      'SR-2612-002 客户索样样品费应收还有多少没收',
+      'CN-2612-001 贷项通知单还能抵扣哪些样品费发票',
+      'CLM-2612-003 登记退款是从哪个公司银行账户扣的款',
+      '这家客户目前有几张样品费应收可以用贷项抵扣',
+      '本月退款从美元户扣了多少钱',
+      '刚才我发给小竹的那张 48MP 面料照片看清色号了吗',
+      '帮我看看这张 64MP 实拍图里的码单总米数是多少',
+      '查一下订单 SO-2612-008 的已到票采购成本现在是多少',
+      'RB-2612-001 退税申报缺哪张专票',
+      '这个月纯内销订单一共开了多少张国内含税发票',
+      '把刚才那笔供应商付款分配到 AP-2612-005',
+      '帮我把这张 48MP 图片里的 PO 号提取出来建个草稿',
+      '开放月直接分配给某织厂的付款成功了吗',
+      '按合法溢装开票的那单客户付款了吗',
+      '合法溢装范围内开票的纯内销订单利润率偏低',
+      '合法溢装实发开票的订单名单发给我',
+      '48MP实拍图处理完结果出来了吗',
+      '随附图片无法解析的那条任务是谁发起的',
+      '退税申报缺专票的报关单有哪些',
+    ];
+    const views = ['payment-vouchers', 'procurement', 'customs', 'claims', 'invoices', 'reports', 'assistant'] as const;
+    expect(negativeBusinessQueries.length).toBeGreaterThanOrEqual(15);
+    for (const q of negativeBusinessQueries) {
+      expect(isPureSoftwareGuideQuestion(q), `no-view misclassified business query: ${q}`).toBe(false);
+      for (const view of views) {
+        expect(isPureSoftwareGuideQuestion(q, view), `${view} view misclassified business query: ${q}`).toBe(false);
+      }
+    }
+
+    const heldAndOpenAlloc = searchManualGuides(
+      '已结账历史月的未分配供应商付款 PAY 怎么在后续开放月直接分配？暂挂票据进不进供应商对账单、付款展望、应付账龄和订单已到票成本？',
+      { currentView: 'payment-vouchers' },
+    );
+    expect(heldAndOpenAlloc[0]?.id).toBe('builtin:held-bill-cross-month-and-amendment-guards');
+    expect(heldAndOpenAlloc[0]?.content).toContain('供应商对账单、付款展望（付款计划总览）、应付账龄三视图及订单已到票采购成本');
+    expect(heldAndOpenAlloc[0]?.content).toContain('后续开放月份直接分配');
+    expect(heldAndOpenAlloc[0]?.content).toContain('冲回该笔分配时仍锁定分配发生所在月份');
+
+    const rebateHeld = searchManualGuides(
+      '为什么登记退税申报按钮灰色提示暂无可配专票？暂挂待关联结算的专票能配吗？',
+      { currentView: 'customs' },
+    );
+    expect(rebateHeld[0]?.id).toBe('builtin:customs-export-rebate');
+    expect(rebateHeld[0]?.content).toContain('暂挂待关联结算');
+    expect(rebateHeld[0]?.content).toContain('关联结算');
+
+    const domesticOver = searchManualGuides(
+      '纯内销订单在合同合法溢装或已批溢装范围内怎么按实际发运离港货值开具国内含税发票 DVI？',
+      { currentView: 'invoices' },
+    );
+    expect(domesticOver[0]?.id).toBe('builtin:domestic-trade-vat-invoice');
+    expect(domesticOver[0]?.content).toContain('合同合法溢装比例');
+    expect(domesticOver[0]?.content).toContain('实际发运离港货值');
+
+    const claimsSrRefund = searchManualGuides(
+      '售后索赔贷项通知单能跨票抵扣客户索样样品费应收 SR 吗？登记实际退款怎么选同币种在用公司付款银行账户扣减余额？',
+      { currentView: 'claims' },
+    );
+    expect(claimsSrRefund[0]?.id).toBe('builtin:claims-quote-order-change');
+    expect(claimsSrRefund[0]?.content).toContain('客户索样样品费应收 SR-*');
+    expect(claimsSrRefund[0]?.content).toContain('公司付款银行账户');
+    expect(claimsSrRefund[0]?.content).toContain('扣减对应公司银行账户余额');
+
+    const highResImage = searchManualGuides(
+      '小竹交办支持 48MP 64MP 1 亿像素高清实拍图吗？随附图片像素超过处理上限或无法解析怎么办？',
+      { currentView: 'assistant' },
+    );
+    expect(highResImage[0]?.id).toBe('builtin:remember-me-and-xiaozhu-stream');
+    expect(highResImage[0]?.content).toContain('48MP/64MP');
+    expect(highResImage[0]?.content).toContain('1 亿像素');
+    expect(highResImage[0]?.content).toContain('随附图片像素超过处理上限');
+    expect(highResImage[0]?.content).toContain('随附图片无法解析');
+
+    const fxBuy = searchManualGuides(
+      '财务怎么登记人民币购汇 CNY 买外币和外币互换？期末调汇怎么核算已实现汇兑损益？',
+      { currentView: 'payment-vouchers' },
+    );
+    expect(fxBuy.some(h => h.id === 'builtin:finance-receipts-fx-close')).toBe(true);
+    const fxGuide = fxBuy.find(h => h.id === 'builtin:finance-receipts-fx-close')!;
+    expect(fxGuide.content).toContain('人民币购汇');
+    expect(fxGuide.content).toContain('外币互换');
+    expect(fxGuide.content).toContain('人民币价值守恒');
+  });
+
   it('guarantees zero internal permission codes and zero dead links across all builtin guides and synced wiki chapters', () => {
     const internalPermRe = /\b[a-z][a-z0-9_]*(?::[a-z0-9_]+)*:(?:read|write|admin|approve|reconcile|inspect|system)\b/i;
     const builtins = listBuiltinGuides();
@@ -793,8 +898,11 @@ describe('manualKnowledge software operation retrieval', () => {
       // Verify all front-matter sources point to existing files in the repository
       const fmMatch = text.match(/^---\r?\n([\s\S]*?)\r?\n---/);
       expect(fmMatch, `missing front-matter in wiki/pages/${file}`).toBeTruthy();
-      if (['30-客户关系智库与供应商管理.md', '48-单据生成与发送.md', '70-采购结算票据与付款.md', '72-财务核销结账与报表.md'].includes(file)) {
+      if (['30-客户关系智库与供应商管理.md', '48-单据生成与发送.md'].includes(file)) {
         expect(fmMatch?.[1], `expected verifiedCommit 64036d9d in wiki/pages/${file}`).toContain('verifiedCommit: 64036d9d');
+      }
+      if (['70-采购结算票据与付款.md', '72-财务核销结账与报表.md', '75-风险合规与售后索赔.md'].includes(file)) {
+        expect(fmMatch?.[1], `expected verifiedCommit cdaaca72 in wiki/pages/${file}`).toContain('verifiedCommit: cdaaca72');
       }
       const sourceLines = [...(fmMatch?.[1].matchAll(/^\s+-\s+(.+)$/gm) ?? [])].map(x => x[1].trim());
       for (const src of sourceLines) {

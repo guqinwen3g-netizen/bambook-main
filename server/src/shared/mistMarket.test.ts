@@ -265,3 +265,70 @@ describe('market history and lookbook specifications',()=>{
   expect(marketCommandExtraPermissions({type:'market.lead.convertToCrm',payload:{id:'lead-1'}} as MarketCommand)).toEqual(['marketing:write']);
  });
 });
+
+describe('Wave 27 Track 1: 关系归档全链应收/索样/未结应付门禁',()=>{
+ it('blocks archiving a customer with opening/dev/sample unpaid or pending-finance invoices or open sampleRequests, and allows after cleared',async()=>{
+  const {relationBusiness}=await import('./mistRelationBusiness');
+  const {s,ctx}=setup();
+  run(s,{type:'market.contact.save',payload:{kind:'customer',parentId:'c',name:'采购',role:'',email:'',phone:'',primary:true}},ctx);
+  const rel=s.market.relations.find(r=>r.customerId==='c')!;
+
+  // 1) 期初未收应收（无 orderId）拦截归档
+  s.invoices.push({id:'inv-open-1',code:'OPEN-1',orderId:'',order:'期初',customerId:'c',customer:'客户',due:'2026-11-01',amount:320,open:320,currency:'USD',financeStatus:'confirmed',opening:{originalAmount:320,note:'期初',registeredAt:ctx.now,registeredBy:'财务'}} as never);
+  expect(relationBusiness(s,rel)).toMatchObject({receivable:[['USD',320]],total:1});
+  expect(()=>run(s,{type:'market.relation.status',payload:{id:rel.id,status:'archived'}},ctx)).toThrow(/未收\/待确认发票 1/);
+  s.invoices[0].open=0;
+
+  // 2) 开发费待财务确认发票（无 orderId，仅通过 devId 归属客户，open 为 0、financeStatus 为 pending）拦截归档
+  s.devs.push({id:'dev-ar-1',code:'DV-1',customerId:'c',customer:'客户'} as never);
+  s.invoices.push({id:'inv-dev-1',code:'DI-1',orderId:'',order:'DV-1',devId:'dev-ar-1',customer:'客户',due:'2026-11-10',amount:180,open:0,currency:'EUR',financeStatus:'pending'} as never);
+  expect(relationBusiness(s,rel)).toMatchObject({receivable:[['EUR',180]],total:1});
+  expect(()=>run(s,{type:'market.relation.status',payload:{id:rel.id,status:'archived'}},ctx)).toThrow(/未收\/待确认发票 1/);
+  s.invoices[1].financeStatus='rejected';s.invoices[1].voidedAt=ctx.now;
+
+  // 3) 索样费待确认发票（sampleRequestId）拦截归档
+  s.sampleRequests=[{id:'sr-1',code:'SR-1',customerId:'c',customer:'客户',description:'面料样',quantity:2,unit:'米',recipient:'客户',address:'地址',neededBy:'2026-10-20',note:'',state:'sent',requesterId:'sales',requester:'业务员',createdAt:ctx.now,shipments:[]}] as never;
+  s.invoices.push({id:'inv-sr-1',code:'SF-1',orderId:'',order:'SR-1',sampleRequestId:'sr-1',customerId:'c',customer:'客户',due:'2026-11-15',amount:45,open:0,currency:'USD',financeStatus:'pending'} as never);
+  expect(relationBusiness(s,rel)).toMatchObject({receivable:[['USD',45]],total:1});
+  expect(()=>run(s,{type:'market.relation.status',payload:{id:rel.id,status:'archived'}},ctx)).toThrow(/未收\/待确认发票 1/);
+  s.invoices[2].financeStatus='confirmed';s.invoices[2].open=0;
+
+  // 4) 未寄出/处理中的索样申请（state === 'open'）拦截归档
+  s.sampleRequests.push({id:'sr-open',code:'SR-2',customerId:'c',customer:'客户',description:'大货样',quantity:1,unit:'件',recipient:'客户',address:'地址',neededBy:'2026-10-25',note:'',state:'open',requesterId:'sales',requester:'业务员',createdAt:ctx.now,shipments:[]} as never);
+  expect(relationBusiness(s,rel).sampleRequests.map(x=>x.id)).toEqual(['sr-open']);
+  expect(()=>run(s,{type:'market.relation.status',payload:{id:rel.id,status:'archived'}},ctx)).toThrow(/待处理索样 1/);
+
+  // 5) 索样取消后全部在手业务清零，允许归档
+  s.sampleRequests[1].state='cancelled';
+  expect(relationBusiness(s,rel).total).toBe(0);
+  run(s,{type:'market.relation.status',payload:{id:rel.id,status:'archived'}},ctx);
+  expect(rel.status).toBe('archived');
+ });
+
+ it('blocks archiving a supplier with unpaid or held payable bills and allows after paid or voided',async()=>{
+  const {relationBusiness}=await import('./mistRelationBusiness');
+  const {s,ctx}=setup();
+  const supId=run(s,{type:'market.supplier.save',payload:{input:{name:'华纺染整',type:'面料工厂'}}},ctx).id!;
+  const rel=s.market.relations.find(r=>r.supplierId===supId)!;
+
+  // 1) 未结清应付票据（含期初应付，无采购单）拦截归档
+  s.payables.bills.push({id:'bill-open',code:'AP-1',supplierId:supId,supplier:'华纺染整',invoiceNo:'INV-S1',invoiceDate:'2026-10-01',currency:'CNY',amount:5000,taxAmount:0,taxRate:'',lines:[],terms:[],due:'2026-11-01',dueBasis:'月结',fileIds:[],note:'',state:'open',registeredAt:ctx.now,registeredBy:'财务',opening:{originalAmount:5000}} as never);
+  expect(relationBusiness(s,rel).payableBills.map(b=>b.id)).toEqual(['bill-open']);
+  expect(()=>run(s,{type:'market.relation.status',payload:{id:rel.id,status:'archived'}},ctx)).toThrow(/未结\/暂挂应付票据 1/);
+
+  // 2) 全额付款核销后，不再阻塞（即使 bill.state 仍为 'open'）
+  s.payables.allocations.push({id:'alloc-1',supplierPaymentId:'spay-1',billId:'bill-open',amount:5000,currency:'CNY',at:ctx.now,actor:'财务'} as never);
+  expect(relationBusiness(s,rel).payableBills).toEqual([]);
+
+  // 3) 暂挂待关联结算票据（awaitingSettlement: true）拦截归档
+  s.payables.bills.push({id:'bill-held',code:'AP-2',supplierId:supId,supplier:'华纺染整',invoiceNo:'INV-S2',invoiceDate:'2026-10-05',currency:'CNY',amount:1200,taxAmount:0,taxRate:'',lines:[{purchaseId:'po-x',purchaseCode:'PO-X',kind:'material',amount:1200,awaitingSettlement:true}],terms:[],due:'2026-11-05',dueBasis:'月结',fileIds:[],note:'',state:'open',registeredAt:ctx.now,registeredBy:'财务'} as never);
+  expect(relationBusiness(s,rel).payableBills.map(b=>b.id)).toEqual(['bill-held']);
+  expect(()=>run(s,{type:'market.relation.status',payload:{id:rel.id,status:'archived'}},ctx)).toThrow(/未结\/暂挂应付票据 1/);
+
+  // 4) 暂挂票据作废后允许归档
+  s.payables.bills[1].state='void';
+  expect(relationBusiness(s,rel).total).toBe(0);
+  run(s,{type:'market.relation.status',payload:{id:rel.id,status:'archived'}},ctx);
+  expect(rel.status).toBe('archived');
+ });
+});

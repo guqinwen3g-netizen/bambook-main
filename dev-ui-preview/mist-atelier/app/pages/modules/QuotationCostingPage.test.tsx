@@ -707,3 +707,81 @@ it("restores unsaved guard when costing save fails and releases it on subsequent
   await click("返回报价");
   expect(go).toHaveBeenCalledWith("quotations", q().id, { detail: "full" });
 });
+
+it("W27: hydrates target origin, draft fields and clean unsaved baseline after cold load (state=null -> loaded) so 3-step costing saves without deadlock", async () => {
+  const loadedState = bridge.w.state;
+  const targetQuote = loadedState.market.quotations.find((x: any) => x.id === route.id)!;
+  const targetLine = targetQuote.lines[0];
+
+  // 1) Cold start with state === null
+  bridge.w = { ...bridge.w, state: null, loading: true };
+  render();
+  expect(host.textContent).toContain("正在读取准确条目");
+  expect(host.querySelector(".mist-wizard")).toBeNull();
+
+  // 2) Workspace finishes loading (same workspace id, route unchanged)
+  bridge.w = { ...bridge.w, state: loadedState, loading: false };
+  render();
+
+  expect(host.querySelector(".mist-wizard")).not.toBeNull();
+  expect((getByLabelText(host, "成本币种") as HTMLInputElement).value).toBe(targetQuote.currency);
+  expect((getByLabelText(host, "成本计价单位") as HTMLInputElement).value).toBe(targetLine.unit);
+  // Freshly hydrated form must be clean (no false unsaved prompt)
+  const cleanUnload = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(cleanUnload);
+  expect(cleanUnload.defaultPrevented).toBe(false);
+
+  // 3) Fill all 3 steps and save -> succeeds without hitting origin !== quotationCostingTarget deadlock
+  await fill();
+  await click("下一步");
+  await click("保存核算");
+  expect(host.textContent).not.toContain("报价条目或商业条件已变化");
+  expect(bridge.w.run).toHaveBeenCalledWith(
+    expect.objectContaining({
+      type: "market.quotation.costing.save",
+      payload: expect.objectContaining({
+        quotationId: targetQuote.id,
+        lineId: targetLine.id,
+        expectedTarget: expect.stringContaining(targetLine.id),
+      }),
+    }),
+  );
+  expect(q().costingSnapshots?.length).toBeGreaterThan(0);
+  expect(host.querySelector(".mist-wizard")).toBeNull();
+});
+
+it("W27: preserves readonly snapshot view on cold load when snapshots exist and still blocks stale-target saves after hydration", async () => {
+  // First create a real snapshot so the line has an existing snapshot
+  render();
+  await fill();
+  await click("下一步");
+  await click("保存核算");
+  const stateWithSnapshot = bridge.w.state;
+  expect(stateWithSnapshot.market.quotations.find((x: any) => x.id === route.id)!.costingSnapshots.length).toBe(1);
+
+  // Remount cold with state=null -> loaded
+  act(() => root.unmount());
+  root = createRoot(host);
+  bridge.w = { ...bridge.w, state: null, loading: true };
+  render();
+  expect(host.textContent).toContain("正在读取准确条目");
+
+  bridge.w = { ...bridge.w, state: stateWithSnapshot, loading: false };
+  render();
+  // Must stay in readonly snapshot browsing mode (not stuck in blank edit mode)
+  expect(host.querySelector(".mist-wizard")).toBeNull();
+  expect(getByRole(host, "button", { name: "新建核算" })).toBeTruthy();
+
+  // Start new costing, then simulate remote target change -> stale-target guard must still fire
+  await click("新建核算");
+  await fill();
+  await click("下一步");
+  const mutated = structuredClone(bridge.w.state);
+  mutated.market.quotations.find((x: any) => x.id === route.id)!.lines[0].qty = "9999";
+  bridge.w = { ...bridge.w, state: mutated };
+  render();
+  const callsBefore = bridge.w.run.mock.calls.length;
+  await click("保存核算");
+  expect(host.textContent).toContain("报价条目或商业条件已变化，请重新载入后核算");
+  expect(bridge.w.run).toHaveBeenCalledTimes(callsBefore);
+});

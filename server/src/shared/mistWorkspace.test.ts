@@ -1,5 +1,6 @@
 import {describe,expect,it} from 'vitest';
-import {applyMistCommand,createMistState,MistCommandError,mistCommandPermission,mistMoneyMinor,mistBankAccountBalances,mistFxLockUsage,mistFxRate,type MistCommand,type MistContext} from './mistWorkspace';
+import {applyMistCommand,createMistState,getMistReviewTasks,MistCommandError,mistCommandPermission,mistMoneyMinor,mistBankAccountBalances,mistFxLockUsage,mistFxRate,type MistCommand,type MistContext} from './mistWorkspace';
+import {canEscalateReview,resolveReviewQueueRole} from './mistReview';
 const context=()=>{let id=0;return {now:'2026-10-13T08:00:00.000Z',actorName:'验证员',id:()=>`test-${++id}`} satisfies MistContext;};
 function approvedOrderFixture(amount=100){
  const ctx:MistContext={...context(),actorId:'business',members:[{id:'business',name:'业务',active:true,groups:['fabric','garment']}],authority:{supplier:{},orderReviewerIds:{garment:['reviewer'],fabric:['reviewer']}}};let state=createMistState(ctx,'empty');
@@ -262,4 +263,189 @@ it('unseals the returned CI draft immediately when finance rejects a pending rec
   expect(doc.status).toBe('draft');
   expect(doc.sealUseId).toBeUndefined();
   expect(doc.fileIds).toEqual(['file-base']);
+});
+
+it('multi-stage payment review escalation binds submittedAt and primary reviewer without cross-level contamination, keeping legacy records compatible', () => {
+  const base = context();
+  const members = [
+    { id: 'buyer', name: '采购员', active: true, groups: ['fabric', 'garment'] },
+    { id: 'manager', name: '张主管', active: true, groups: ['fabric', 'garment'] },
+    { id: 'director', name: '财务总监', active: true, groups: ['fabric', 'garment'] },
+    { id: 'gm', name: '顾总', active: true, groups: ['fabric', 'garment'] },
+  ];
+  const authority: MistContext['authority'] = {
+    supplier: {},
+    paymentTierReviewerIds: {
+      pay_lt5: ['manager', 'gm'],
+      pay_new_supplier: ['director', 'gm'],
+    },
+  };
+  const ctx: MistContext = { ...base, now: '2026-10-15T08:00:00Z', actorId: 'buyer', actorName: '采购员', members, authority };
+  let state = createMistState(ctx, 'empty');
+  const run = (command: MistCommand, override?: Partial<MistContext>) => {
+    const out = applyMistCommand(state, command, { ...ctx, ...override });
+    state = out.state;
+    return out.result;
+  };
+  state.market.suppliers.push({
+    id: 'sup-new', code: 'SUP-NEW', name: '新合作染厂', type: '工厂', country: 'CN', address: '苏州',
+    capabilities: '印染', capacity: 1000, capacityUnit: '米', leadDays: 10, status: 'active', blockReason: '',
+    contacts: [], fileIds: [], note: '', createdAt: ctx.now, updatedAt: ctx.now,
+    bankAccounts: [{ id: 'sba-1', state: 'active', currency: 'CNY', accountName: '新合作染厂', bankName: '工行苏州分行', accountNo: '62220001', addedAt: ctx.now }],
+  } as any);
+  state.payables!.bills.push({
+    id: 'bill-1', code: 'AP-2610-001', supplierId: 'sup-new', supplier: '新合作染厂', invoiceNo: 'INV-001',
+    invoiceDate: '2026-10-10', currency: 'CNY', amount: 10000, taxAmount: 0, taxRate: '0', lines: [], terms: [],
+    due: '2026-11-10', dueBasis: '月结', fileIds: [], note: '', state: 'open', registeredAt: ctx.now, registeredBy: '林舒',
+  } as any);
+
+  const reqId = run({
+    type: 'payable.request.submit',
+    payload: { purpose: 'bill', supplierId: 'sup-new', currency: 'CNY', lines: [{ billId: 'bill-1', amount: 10000 }], reason: '首笔货款', fileIds: [] },
+  }).id as string;
+  const reviewId = `payment:${reqId}`;
+  const t0 = Date.parse(ctx.now);
+
+  // 一级审批（pay_lt5 首顺位 manager）主动提级给 gm
+  const task1 = getMistReviewTasks(state).find(t => t.id === reviewId)!;
+  expect(task1.reviewerIds[0]).toBe('manager');
+  run({ type: 'review.escalate', payload: { reviewId, reason: '一级请顾总复核' } }, { actorId: 'manager', actorName: '张主管' });
+  const esc1 = state.reviewEscalations?.[reviewId];
+  expect(esc1).toMatchObject({ reviewId, escalatedBy: 'manager', submittedAt: task1.submittedAt });
+  expect(resolveReviewQueueRole(task1, 'gm', t0, esc1)).toBe('escalated');
+  expect(canEscalateReview(task1, 'manager', esc1)).toBe(false);
+  expect(() => run({ type: 'review.escalate', payload: { reviewId, reason: '重复提级' } }, { actorId: 'manager', actorName: '张主管' })).toThrow('已提级');
+
+  // 一级审批通过后进入二级审批（pay_new_supplier 首顺位变为 director），原 submittedAt 未变，且旧提级记录已清空
+  run({ type: 'payable.request.decide', payload: { id: reqId, decision: 'approved', note: '一级通过' } }, { actorId: 'manager', actorName: '张主管' });
+  expect(state.reviewEscalations?.[reviewId]).toBeUndefined();
+  const task2 = getMistReviewTasks(state).find(t => t.id === reviewId)!;
+  expect(task2.status).toBe('pending');
+  expect(task2.submittedAt).toBe(task1.submittedAt);
+  expect(task2.reviewerIds).toEqual(['director', 'gm']);
+
+  // 旧一级提级自动失效：无论读取实时 state 还是传入旧快照 esc1，gm 均退回 higher_standby，director 恢复 primary 且可独立提级二级
+  expect(resolveReviewQueueRole(task2, 'director', t0, esc1)).toBe('primary');
+  expect(resolveReviewQueueRole(task2, 'gm', t0, esc1)).toBe('higher_standby');
+  expect(canEscalateReview(task2, 'director', esc1)).toBe(true);
+  expect(resolveReviewQueueRole(task2, 'gm', t0, state.reviewEscalations?.[reviewId])).toBe('higher_standby');
+  expect(canEscalateReview(task2, 'director', state.reviewEscalations?.[reviewId])).toBe(true);
+
+  // director 主动提级二级并由 gm 终审批准；终审后保留二级提级历史记录
+  run({ type: 'review.escalate', payload: { reviewId, reason: '新供应商首付请顾总终批' } }, { actorId: 'director', actorName: '财务总监' });
+  const esc2 = state.reviewEscalations?.[reviewId];
+  expect(esc2).toMatchObject({ reviewId, escalatedBy: 'director', submittedAt: task2.submittedAt, reason: '新供应商首付请顾总终批' });
+  expect(resolveReviewQueueRole(task2, 'gm', t0, esc2)).toBe('escalated');
+  expect(canEscalateReview(task2, 'director', esc2)).toBe(false);
+  expect(() => run({ type: 'review.escalate', payload: { reviewId, reason: '二级重复提级' } }, { actorId: 'director', actorName: '财务总监' })).toThrow('已提级');
+  run({ type: 'payable.request.decide', payload: { id: reqId, decision: 'approved', note: '终审通过' } }, { actorId: 'gm', actorName: '顾总' });
+  expect(state.reviewEscalations?.[reviewId]).toMatchObject({ reviewId, escalatedBy: 'director', submittedAt: task2.submittedAt });
+
+  // 老记录向后兼容（无 submittedAt 字段）：匹配当前首顺位仍生效，切换层级后自动失效
+  const legacyEsc = { reviewId, escalatedBy: 'manager', escalatedByName: '张主管', escalatedAt: ctx.now, reason: '历史老记录' };
+  expect(resolveReviewQueueRole(task1, 'gm', t0, legacyEsc)).toBe('escalated');
+  expect(canEscalateReview(task1, 'manager', legacyEsc)).toBe(false);
+  expect(resolveReviewQueueRole(task2, 'gm', t0, legacyEsc)).toBe('higher_standby');
+  expect(canEscalateReview(task2, 'director', legacyEsc)).toBe(true);
+});
+
+it('clears stale escalation when multi-stage payment advances with the same primary reviewer and when non-procurement reviews resubmit', () => {
+  const base = context();
+  const members = [
+    { id: 'buyer', name: '采购员', active: true, groups: ['fabric', 'garment'] },
+    { id: 'manager', name: '张主管', active: true, groups: ['fabric', 'garment'] },
+    { id: 'director', name: '总监', active: true, groups: ['fabric', 'garment'] },
+    { id: 'gm', name: '顾总', active: true, groups: ['fabric', 'garment'] },
+  ];
+  const authority: MistContext['authority'] = {
+    supplier: {},
+    paymentTierReviewerIds: {
+      pay_lt5: ['manager', 'director'],
+      pay_new_supplier: ['manager', 'gm'],
+    },
+    businessReviewerId: 'manager',
+    businessReviewerIds: ['manager', 'gm'],
+  };
+  const ctx: MistContext = { ...base, now: '2026-10-15T08:00:00Z', actorId: 'buyer', actorName: '采购员', members, authority };
+  let state = createMistState(ctx, 'empty');
+  const run = (command: MistCommand, override?: Partial<MistContext>) => {
+    const out = applyMistCommand(state, command, { ...ctx, ...override });
+    state = out.state;
+    return out.result;
+  };
+  state.market.suppliers.push({
+    id: 'sup-same-primary', code: 'SUP-SP', name: '同首顺位新供应商', type: '工厂', country: 'CN', address: '苏州',
+    capabilities: '印染', capacity: 1000, capacityUnit: '米', leadDays: 10, status: 'active', blockReason: '',
+    contacts: [], fileIds: [], note: '', createdAt: ctx.now, updatedAt: ctx.now,
+    bankAccounts: [{ id: 'sba-sp', state: 'active', currency: 'CNY', accountName: '同首顺位新供应商', bankName: '工行', accountNo: '62220002', addedAt: ctx.now }],
+  } as any);
+  state.payables!.bills.push({
+    id: 'bill-sp', code: 'AP-2610-002', supplierId: 'sup-same-primary', supplier: '同首顺位新供应商', invoiceNo: 'INV-002',
+    invoiceDate: '2026-10-10', currency: 'CNY', amount: 12000, taxAmount: 0, taxRate: '0', lines: [], terms: [],
+    due: '2026-11-10', dueBasis: '月结', fileIds: [], note: '', state: 'open', registeredAt: ctx.now, registeredBy: '林舒',
+  } as any);
+
+  // 1) 同首顺位跨级：pay_lt5=['manager','director'] + pay_new_supplier=['manager','gm']
+  const reqId = run({
+    type: 'payable.request.submit',
+    payload: { purpose: 'bill', supplierId: 'sup-same-primary', currency: 'CNY', lines: [{ billId: 'bill-sp', amount: 12000 }], reason: '新供应商首付', fileIds: [] },
+  }).id as string;
+  const reviewId = `payment:${reqId}`;
+  const t0 = Date.parse(ctx.now);
+
+  // manager 在一级主动提级，由一级更高顺位 director 批准一级（manager 未签，不入 signerIds）
+  run({ type: 'review.escalate', payload: { reviewId, reason: '一级请总监把关' } }, { actorId: 'manager', actorName: '张主管' });
+  expect(state.reviewEscalations?.[reviewId]?.escalatedBy).toBe('manager');
+  run({ type: 'payable.request.decide', payload: { id: reqId, decision: 'approved', note: '一级通过' } }, { actorId: 'director', actorName: '总监' });
+
+  // 进入二级：首顺位仍为 manager、submittedAt 不变，但一级提级已被清空，绝不劫持二级直达 gm 或锁死 manager 提级
+  expect(state.reviewEscalations?.[reviewId]).toBeUndefined();
+  const stage2 = getMistReviewTasks(state).find(t => t.id === reviewId)!;
+  expect(stage2.status).toBe('pending');
+  expect(stage2.reviewerIds).toEqual(['manager', 'gm']);
+  expect(resolveReviewQueueRole(stage2, 'gm', t0, state.reviewEscalations?.[reviewId])).toBe('higher_standby');
+  expect(resolveReviewQueueRole(stage2, 'manager', t0, state.reviewEscalations?.[reviewId])).toBe('primary');
+  expect(canEscalateReview(stage2, 'manager', state.reviewEscalations?.[reviewId])).toBe(true);
+
+  // manager 可对二级正常重新提级给 gm
+  run({ type: 'review.escalate', payload: { reviewId, reason: '二级新供应商首付请顾总拍板' } }, { actorId: 'manager', actorName: '张主管' });
+  expect(state.reviewEscalations?.[reviewId]).toMatchObject({ reviewId, escalatedBy: 'manager', reason: '二级新供应商首付请顾总拍板' });
+  expect(resolveReviewQueueRole(stage2, 'gm', t0, state.reviewEscalations?.[reviewId])).toBe('escalated');
+
+  // 2) 待审事项上的失效旧提级残留由 applyMistCommand 自动清理（不污染 /api/mist/reviews 横幅），已审结事项的提级历史完整保留
+  state.customers.push({
+    id: 'cust-esc', name: 'Nordic Loom', code: 'C-ESC', country: 'Sweden', city: 'Stockholm',
+    industry: 'Apparel', owner: '采购员', ownerId: 'buyer', grade: 'A', currency: 'USD', terms: 'TT 30',
+    incoterm: 'FOB', categories: '面料', creditLimit: 100000, since: '2026-01-01',
+  });
+  state.market.products.push({
+    id: 'prod-esc', sku: 'LN-ESC', name: '亚麻布', category: 'fabric', status: 'active', sourceDevId: '', sourceVersionId: '',
+    unit: '米', cost: '5', refPrice: '8', currency: 'USD', supplierId: '', supplier: '',
+    spec: '150cm', note: '', fileIds: [], createdAt: ctx.now, updatedAt: ctx.now,
+  } as any);
+  const quoteId = run({
+    type: 'market.quotation.save',
+    payload: {
+      input: {
+        customerId: 'cust-esc', currency: 'USD', season: 'AW26', validUntil: '2026-12-01',
+        deliveryTerms: 'FOB', paymentTerms: 'TT 30',
+        lines: [{ productId: 'prod-esc', sourceDevId: '', sourceVersionId: '', name: '亚麻布', style: 'LN-ESC', specification: '', qty: '100', unit: '米', price: '4', cost: '5', amount: '400' }],
+      },
+    },
+  }).id as string;
+  const qReviewId1 = run({ type: 'market.quotation.submit', payload: { id: quoteId } }).reviewId as string;
+  run({ type: 'review.escalate', payload: { reviewId: qReviewId1, reason: 'V1 低于成本价请顾总看' } }, { actorId: 'manager', actorName: '张主管' });
+  expect(state.reviewEscalations?.[qReviewId1]?.submittedAt).toBe(ctx.now);
+  // 退回审结后 V1 提级历史保留，不误删
+  run({ type: 'market.quotation.decide', payload: { id: quoteId, decision: 'rejected', note: '请调价' } }, { actorId: 'gm', actorName: '顾总', now: '2026-10-15T08:30:00Z' });
+  expect(state.reviewEscalations?.[qReviewId1]).toBeTruthy();
+  // 重提 V2 并模拟待审项携带一条已失效的旧轮次/错首顺位提级残留 -> 经 applyMistCommand 后自动清除，同时仍保留已审结 V1 历史
+  const qReviewId2 = run({ type: 'market.quotation.submit', payload: { id: quoteId } }, { now: '2026-10-15T09:00:00Z' }).reviewId as string;
+  state.reviewEscalations = {
+    ...(state.reviewEscalations || {}),
+    [qReviewId2]: { reviewId: qReviewId2, escalatedBy: 'manager', escalatedByName: '张主管', escalatedAt: ctx.now, reason: '旧轮次残留', submittedAt: '2026-10-14T00:00:00Z' },
+  };
+  run({ type: 'settings.update', payload: { density: 'default' } });
+  expect(state.reviewEscalations?.[qReviewId2]).toBeUndefined();
+  expect(state.reviewEscalations?.[qReviewId1]).toBeTruthy();
 });

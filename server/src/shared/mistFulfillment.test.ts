@@ -2,6 +2,7 @@ import {shippingSampleSourceSnapshot} from './mistShipmentSampleCustody';
 import { fixture as professionalFixture } from '../mist/__tests__/professionalFulfillment';
 import { describe, expect, it } from 'vitest';
 import { applyMistCommand, createMistState, type MistContext, type MistState } from './mistWorkspace';
+import { canEscalateReview, resolveReviewQueueRole } from './mistReview';
 import { createFulfillmentState, applyFulfillmentCommand, fulfillmentBranchCode, fulfillmentSourceLabel, fulfillmentSourceObjectTitle, getFulfillmentReviews, fulfillmentPositions, assertProductionTransition, type FulfillmentCommand, type FulfillmentPurchase } from './mistFulfillment';
 import { openReturnCharges } from './mistReturnCharges';
 import { applyPlatformCommand } from './mistPlatform';
@@ -808,5 +809,64 @@ describe('Wave 1 supply chain & QC hardening',()=>{
    f.root.platform.creditApplications.push({id:'ca-ci-live',creditId:'cn-ci',invoiceId:invId2,amount:50,at:f.ctx.now,actor:'林舒'} as any);
    expect(()=>f.run({type:'fulfillment.documents.void',payload:{id:ciId2,reason:'尝试作废已有贷项抵扣 CI'}})).toThrow('已有收款、索赔或贷项事实');
   }
+ });
+
+ it('采购 V1 提级后撤回改价重提 V2：旧提级自动清理且 V2 回到直管上属待办并支持重新提级',()=>{
+  const f=setup();
+  const multiCtx:MistContext={
+   ...f.ctx,
+   members:[
+    {id:'business',name:'业务员',active:true,groups:['fabric','garment']},
+    {id:'reviewer',name:'张主管',active:true,groups:['fabric','garment']},
+    {id:'gm',name:'顾总',active:true,groups:['fabric','garment']},
+   ],
+   authority:{
+    supplier:{
+     'supplierCommitment.approvers.purchase.garment':{version:3,userIds:['reviewer','gm']},
+     'supplierCommitment.approvers.processing.garment':{version:4,userIds:['reviewer','gm']},
+    },
+   },
+  };
+  const id=purchase(f,'material');
+  const reviewId=`procurement:${id}`;
+  const t1='2026-10-13T10:00:00Z';
+  const t2='2026-10-13T11:00:00Z';
+
+  // V1 提交并由直管审批人 reviewer 提级上报给 gm
+  f.root=applyMistCommand(f.root,{type:'fulfillment.procurement.submit',payload:{id}},{...multiCtx,now:t1}).state;
+  f.root=applyMistCommand(f.root,{type:'review.escalate',payload:{reviewId,reason:'V1 单价偏高请顾总审批'}},{...multiCtx,now:t1,actorId:'reviewer',actorName:'张主管'}).state;
+  const escV1=f.root.reviewEscalations?.[reviewId];
+  expect(escV1).toMatchObject({reviewId,escalatedBy:'reviewer',submittedAt:t1});
+  const taskV1=getFulfillmentReviews(f.root).find(t=>t.id===reviewId)!;
+  expect(resolveReviewQueueRole(taskV1,'gm',Date.parse(t1),escV1)).toBe('escalated');
+  expect(canEscalateReview(taskV1,'reviewer',escV1)).toBe(false);
+
+  // 申请人撤回 V1 -> 旧提级记录自动清理
+  f.root=applyMistCommand(f.root,{type:'fulfillment.procurement.withdraw',payload:{id}},{...multiCtx,now:'2026-10-13T10:30:00Z'}).state;
+  expect(f.root.reviewEscalations?.[reviewId]).toBeUndefined();
+
+  // 修改单价后重提 V2 -> 回到直管上属 reviewer 主责、gm 退回 higher_standby 且可重新提级
+  const p=f.root.fulfillment.purchases.find(item=>item.id===id)!;
+  f.root=applyMistCommand(f.root,{type:'fulfillment.procurement.save',payload:{...p,price:1.8}},{...multiCtx,now:'2026-10-13T10:45:00Z'}).state;
+  f.root=applyMistCommand(f.root,{type:'fulfillment.procurement.submit',payload:{id}},{...multiCtx,now:t2}).state;
+  const taskV2=getFulfillmentReviews(f.root).find(t=>t.id===reviewId)!;
+  expect(taskV2.submittedAt).toBe(t2);
+  expect(resolveReviewQueueRole(taskV2,'reviewer',Date.parse(t2),f.root.reviewEscalations?.[reviewId])).toBe('primary');
+  expect(resolveReviewQueueRole(taskV2,'gm',Date.parse(t2),f.root.reviewEscalations?.[reviewId])).toBe('higher_standby');
+  expect(canEscalateReview(taskV2,'reviewer',f.root.reviewEscalations?.[reviewId])).toBe(true);
+
+  // 即使历史残留一条旧轮次 submittedAt=t1 的提级记录，V2 也不受串扰且允许 review.escalate 覆盖
+  expect(resolveReviewQueueRole(taskV2,'gm',Date.parse(t2),escV1)).toBe('higher_standby');
+  expect(canEscalateReview(taskV2,'reviewer',escV1)).toBe(true);
+  f.root.reviewEscalations={...(f.root.reviewEscalations||{}),[reviewId]:escV1!};
+  f.root=applyMistCommand(f.root,{type:'review.escalate',payload:{reviewId,reason:'V2 仍需顾总确认'}},{...multiCtx,now:t2,actorId:'reviewer',actorName:'张主管'}).state;
+  expect(f.root.reviewEscalations?.[reviewId]).toMatchObject({escalatedBy:'reviewer',submittedAt:t2,reason:'V2 仍需顾总确认'});
+
+  // 退回重提 V3 时，procurement.submit 亦自动清理上一轮提级记录
+  f.root=applyMistCommand(f.root,{type:'fulfillment.procurement.decide',payload:{id,decision:'rejected',note:'再议价'}},{...multiCtx,now:'2026-10-13T11:30:00Z',actorId:'gm',actorName:'顾总'}).state;
+  const p2=f.root.fulfillment.purchases.find(item=>item.id===id)!;
+  f.root=applyMistCommand(f.root,{type:'fulfillment.procurement.save',payload:{...p2,price:1.5}},{...multiCtx,now:'2026-10-13T11:40:00Z'}).state;
+  f.root=applyMistCommand(f.root,{type:'fulfillment.procurement.submit',payload:{id}},{...multiCtx,now:'2026-10-13T12:00:00Z'}).state;
+  expect(f.root.reviewEscalations?.[reviewId]).toBeUndefined();
  });
 });

@@ -415,16 +415,38 @@ function decideCancel(root:MistState,p:{id:string;decision:'approved'|'rejected'
  let created=0;
  if(p.decision==='approved'){
   g.status='cancelled';g.termination={kind:'cancelled',reason:c!.reason,at:context.now,byId:context.actorId,byName:context.actorName};delete g.changeDraft;order.state='已取消';order.tone='bad';
-  // ord33：批准取消时冻结尚未生效的采购草稿 / 退回单，关闭尚未开工（未登记进度与完工）的生产分支；已生效的采购与已开工生产仍由负责人逐条处理。
-  let voidedPurchases=0,closedBranches=0;
+  // ord33：批准取消时冻结尚未生效的采购草稿 / 退回单，关闭尚未开工（未登记进度与完工）的生产分支；
+  // 仅含本单条目的活跃出运计划自动取消，含其他订单的拼单计划保留并派发核对调整待办；已生效的采购与已开工生产仍由负责人逐条处理。
+  let voidedPurchases=0,closedBranches=0,cancelledPlans=0;
   for(const po of (root.fulfillment?.purchases||[]).filter(x=>x.orderId===order.id&&(x.state==='draft'||x.state==='rejected'))){po.state='cancelled';po.cancellation={at:context.now,actor:context.actorName,reason:`订单 ${order.code} 取消：${c!.reason}`,prepaid:0};voidedPurchases++;}
   for(const job of root.productions.filter(x=>x.orderId===order.id&&!x.closed&&!(x.pct>0)&&!(root.fulfillment?.productionFacts||[]).some(f=>f.productionId===x.id&&(f.completion?.quantity||0)>0))){job.closed={at:context.now,actor:context.actorName,reason:`订单 ${order.code} 取消：${c!.reason}`};job.risk='订单已取消，生产分支关闭';closedBranches++;}
-  if(voidedPurchases||closedBranches)event(root,context,order,`取消订单：作废采购草稿 ${voidedPurchases} 张、关闭未开工生产 ${closedBranches} 个`);
+  const orderLineIds=new Set(root.orderLines.filter(l=>l.orderId===order.id).map(l=>l.id));
+  const lineBelongsToOrder=(l:{orderId?:string;lineId?:string})=>l.orderId===order.id||(!!l.lineId&&orderLineIds.has(l.lineId));
+  const owners=mistOrderOwnerIds(root,order.id);
+  const consolidatedPlans:NonNullable<MistState['fulfillment']['shippingPlans']>[number][]=[];
+  for(const plan of (root.fulfillment?.shippingPlans||[]).filter(x=>x.state==='planned'&&Array.isArray(x.lines)&&x.lines.some(lineBelongsToOrder))){
+   if(plan.lines.every(lineBelongsToOrder)){
+    plan.state='cancelled';plan.updatedAt=context.now;cancelledPlans++;
+    root.events.unshift({id:context.id(),entityType:'shippingPlan',entityId:plan.id,actor:context.actorName,at:context.now,text:`订单 ${order.code} 取消，自动取消出运计划 ${plan.code}：${c!.reason}`,fileIds:[]});
+   }else{
+    consolidatedPlans.push(plan);
+   }
+  }
+  if(voidedPurchases||closedBranches||cancelledPlans){
+   const parts=[...(voidedPurchases||closedBranches?[`作废采购草稿 ${voidedPurchases} 张`,`关闭未开工生产 ${closedBranches} 个`]:[]),...(cancelledPlans?[`取消出运计划 ${cancelledPlans} 份`]:[])];
+   event(root,context,order,`取消订单：${parts.join('、')}`);
+  }
   const impact=orderChangeImpact(root,order,[]);
   for(const line of impact.lines){
-   for(const x of line.purchases.filter(p=>p.state!=='cancelled')){root.tasks.unshift({id:context.id(),title:`订单 ${order.code} 已取消，请处理采购 ${x.code}（${line.label}）`,due:order.due,done:false,kind:`order-cancelled:${order.id}:purchase:${x.id}`,target:{view:'procurement',id:x.id,orderLineId:line.lineId},assigneeIds:mistOrderOwnerIds(root,order.id)});created++;}
-   for(const x of line.productions.filter(p=>!root.productions.find(job=>job.id===p.id)?.closed)){root.tasks.unshift({id:context.id(),title:`订单 ${order.code} 已取消，请处理生产 ${x.code}（${line.label}）`,due:order.due,done:false,kind:`order-cancelled:${order.id}:production:${x.id}`,target:{view:'production-board',productionId:x.id,orderLineId:line.lineId},assigneeIds:mistOrderOwnerIds(root,order.id)});created++;}
-   for(const x of line.shipments.filter(s=>s.state!=='cancelled')){root.tasks.unshift({id:context.id(),title:`订单 ${order.code} 已取消，请处理出运 ${x.code}（${line.label}）`,due:order.due,done:false,kind:`order-cancelled:${order.id}:shipment:${x.id}`,target:{view:'shipments',id:x.id},assigneeIds:mistOrderOwnerIds(root,order.id)});created++;}
+   for(const x of line.purchases.filter(p=>p.state!=='cancelled')){root.tasks.unshift({id:context.id(),title:`订单 ${order.code} 已取消，请处理采购 ${x.code}（${line.label}）`,due:order.due,done:false,kind:`order-cancelled:${order.id}:purchase:${x.id}`,target:{view:'procurement',id:x.id,orderLineId:line.lineId},assigneeIds:owners});created++;}
+   for(const x of line.productions.filter(p=>!root.productions.find(job=>job.id===p.id)?.closed)){root.tasks.unshift({id:context.id(),title:`订单 ${order.code} 已取消，请处理生产 ${x.code}（${line.label}）`,due:order.due,done:false,kind:`order-cancelled:${order.id}:production:${x.id}`,target:{view:'production-board',productionId:x.id,orderLineId:line.lineId},assigneeIds:owners});created++;}
+   for(const x of line.shipments.filter(s=>s.state!=='cancelled')){root.tasks.unshift({id:context.id(),title:`订单 ${order.code} 已取消，请处理出运 ${x.code}（${line.label}）`,due:order.due,done:false,kind:`order-cancelled:${order.id}:shipment:${x.id}`,target:{view:'shipments',id:x.id},assigneeIds:owners});created++;}
+  }
+  for(const plan of consolidatedPlans){
+   const kind=`order-cancelled:${order.id}:shippingPlan:${plan.id}`,assignees=[...new Set([...owners,...(plan.ownerId?[plan.ownerId]:[])])];
+   root.tasks=root.tasks.filter(t=>!(t.kind===kind&&!t.done));
+   root.tasks.unshift({id:context.id(),title:`订单 ${order.code} 已取消，请核对调整拼单出运计划 ${plan.code}`,due:order.due,done:false,kind,target:{view:'shipments',id:plan.id,section:'plans'},assigneeIds:assignees});
+   created++;
   }
  }
  else if(order.state==='取消审批中'){order.state='已批准待履约';order.tone='ok';}

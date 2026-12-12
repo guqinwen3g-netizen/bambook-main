@@ -219,3 +219,53 @@ it('renders Chinese audit action and Company target labels in AdminAuditLog', as
   expect([...targetSelect.options].some(option => option.value === 'Company' && option.textContent === '公司')).toBe(true);
   expect(host.textContent).toContain('公司 c1');
 });
+
+it('W27: blocks blank displayName or email when editing an identity-editable account, and still allows saving read-only-identity accounts', async () => {
+  act(() => root.unmount());
+  api.listAccounts.mockResolvedValue({
+    users: [
+      { id: 'u-edit', displayName: '林晓', email: 'lin@example.test', status: 'active', departmentId: 'd1', department: '业务部', roleIds: ['role-sales@c1'], identityEditable: true },
+      { id: 'u-locked', displayName: '外联号', email: 'ext@example.test', status: 'active', departmentId: 'd1', department: '业务部', roleIds: ['role-sales@c1'], identityEditable: false },
+    ],
+    departments: [{ id: 'company', name: '公司', parentId: null }, { id: 'd1', name: '业务部', parentId: 'company' }],
+  });
+  root = createRoot(host);
+  await act(async () => root.render(<MistRoot><ToastProvider><AdminAccounts /></ToastProvider></MistRoot>));
+
+  // 1) 编辑可改身份账号：空白姓名拦截
+  const editRow = [...host.querySelectorAll<HTMLElement>('[role="row"]')].find(el => el.textContent?.includes('林晓'))!;
+  await act(async () => editRow.click());
+  await act(async () => button('修改资料与岗位').click());
+  type(field('姓名'), '   ');
+  await act(async () => button('保存').click());
+  expect(document.body.textContent).toContain('请填写姓名');
+  expect(api.saveAccountAssignment).not.toHaveBeenCalled();
+
+  // 2) 恢复姓名、清空登录邮箱拦截
+  type(field('姓名'), ' 林晓新 ');
+  type(field('登录邮箱'), '   ');
+  await act(async () => button('保存').click());
+  expect(document.body.textContent).toContain('请填写登录邮箱');
+  expect(api.saveAccountAssignment).not.toHaveBeenCalled();
+
+  // 3) 补齐合法邮箱后正常保存 trim 后的值
+  type(field('登录邮箱'), ' lin.new@example.test ');
+  await act(async () => button('保存').click());
+  expect(api.saveAccountAssignment).toHaveBeenCalledWith('u-edit', {
+    displayName: '林晓新',
+    email: 'lin.new@example.test',
+    departmentId: 'd1',
+    roles: ['role-sales@c1'],
+  });
+
+  // 4) 不可改身份账号（identityEditable: false）不误拦保存
+  api.saveAccountAssignment.mockClear();
+  const lockedRow = [...host.querySelectorAll<HTMLElement>('[role="row"]')].find(el => el.textContent?.includes('外联号'))!;
+  await act(async () => lockedRow.click());
+  await act(async () => button('修改资料与岗位').click());
+  await act(async () => button('保存').click());
+  expect(api.saveAccountAssignment).toHaveBeenCalledWith('u-locked', expect.objectContaining({
+    departmentId: 'd1',
+    roles: ['role-sales@c1'],
+  }));
+});

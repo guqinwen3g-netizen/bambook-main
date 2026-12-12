@@ -509,3 +509,78 @@ it('preserves all 8 sub-record/composite approval escalation events plus purchas
     'ev-pay-pm-m', 'ev-pay-po-m', 'ev-pay-st-m',
   ]);
 });
+
+it('scopes platform.fabricCostSnapshots by creator or visible pricing trial link and blocks cross-team reference/writes', async () => {
+  const { scopedReferenceViolation } = await import('./mistDataScope');
+  const state: any = {
+    customers: [{ id: 'c-a', ownerId: 'rep-a' }, { id: 'c-b', ownerId: 'rep-b' }],
+    crm: { opportunities: [], followUps: [] },
+    devs: [],
+    market: {
+      quotations: [
+        { id: 'q-a', customerId: 'c-a', code: 'QT-A' },
+        { id: 'q-b', customerId: 'c-b', code: 'QT-B' },
+      ],
+      suppliers: [],
+    },
+    orders: [{ id: 'o-a', customerId: 'c-a', ownerId: 'rep-a', type: 'fabric' }],
+    orderLines: [],
+    invoices: [],
+    allocations: [],
+    receipts: [],
+    fulfillment: {
+      shippingPlans: [
+        { id: 'sp-a', code: 'SPL-A', state: 'planned', lines: [{ orderId: 'o-a', lineId: 'l-a', quantity: 10 }] },
+        { id: 'sp-b', code: 'SPL-B', state: 'planned', lines: [{ orderId: 'o-b', lineId: 'l-b', quantity: 10 }] },
+      ],
+    },
+    platform: {
+      pricing: [
+        { id: 'pr-a', quotationId: 'q-a', fabricCostSnapshotId: 'snap-b-linked' },
+        { id: 'pr-b', quotationId: 'q-b', fabricCostSnapshotId: 'snap-b-private' },
+      ],
+      fabricCostSnapshots: [
+        { id: 'snap-a-own', code: 'FC-A1', createdById: 'rep-a', note: 'A组自建核价' },
+        { id: 'snap-b-linked', code: 'FC-B1', createdById: 'rep-b', note: '已挂入A组可见报价试算的核价' },
+        { id: 'snap-b-private', code: 'FC-B2', createdById: 'rep-b', note: 'B组私密供应商底价 38 CNY' },
+        { id: 'snap-legacy-unowned', code: 'FC-L1', createdById: '', note: '无创建人快照' },
+      ],
+    },
+    events: [
+      { id: 'ev-snap-a', entityType: 'pricing', entityId: 'snap-a-own', text: '保存面料工艺核价 FC-A1' },
+      { id: 'ev-snap-b-linked', entityType: 'pricing', entityId: 'snap-b-linked', text: '保存面料工艺核价 FC-B1' },
+      { id: 'ev-snap-b-priv', entityType: 'pricing', entityId: 'snap-b-private', text: '保存面料工艺核价 FC-B2 38 CNY' },
+    ],
+    tasks: [
+      { id: 't-sp-a', kind: 'order-change-due:o-a:shippingPlan:sp-a', assigneeIds: [], target: { view: 'shipments', section: 'plans', id: 'sp-a' }, title: 'A计划核对' },
+      { id: 't-sp-b', kind: 'order-change-due:o-b:shippingPlan:sp-b', assigneeIds: [], target: { view: 'shipments', section: 'plans', id: 'sp-b' }, title: 'B计划核对' },
+    ],
+    notifications: [],
+    calendar: [],
+  };
+  const scopeA = { actorId: 'rep-a', userIds: ['rep-a'], teamIds: [] };
+  const viewA: any = applyDataScope(state, scopeA, 'rep-a');
+
+  // 仅放行 A 组自建快照 + A 组可见定价试算关联快照，彻底隔离 B 组私密快照与无主快照
+  expect(viewA.platform.fabricCostSnapshots.map((s: any) => s.id)).toEqual(['snap-a-own', 'snap-b-linked']);
+  expect(JSON.stringify(viewA)).not.toContain('38 CNY');
+  expect(viewA.events.map((e: any) => e.id)).toEqual(['ev-snap-a', 'ev-snap-b-linked']);
+  // 出运计划待办按 fulfillment.shippingPlans 精确校验可见性
+  expect(viewA.tasks.map((t: any) => t.id)).toEqual(['t-sp-a']);
+
+  // 越权引用拦截：A 组试图在 platform.pricing.save 中引用 B 组私密快照 ID 时被拒
+  expect(scopedReferenceViolation(state, scopeA, { orderId: 'o-a', fabricCostSnapshotId: 'snap-b-private' })).toEqual({
+    path: 'platform.fabricCostSnapshots',
+    id: 'snap-b-private',
+  });
+  expect(scopedReferenceViolation(state, scopeA, { orderId: 'o-a', fabricCostSnapshotId: 'snap-a-own' })).toBeNull();
+  expect(scopedReferenceViolation(state, scopeA, { orderId: 'o-a', fabricCostSnapshotId: 'snap-b-linked' })).toBeNull();
+
+  // 写入校验：新建本人快照放行，伪造他人快照拒绝
+  const afterOwn = structuredClone(state);
+  afterOwn.platform.fabricCostSnapshots.push({ id: 'snap-a-new', code: 'FC-A2', createdById: 'rep-a' });
+  expect(scopedWriteViolation(state, afterOwn, scopeA)).toBeNull();
+  const afterForge = structuredClone(state);
+  afterForge.platform.fabricCostSnapshots.push({ id: 'snap-forged', code: 'FC-F', createdById: 'rep-b' });
+  expect(scopedWriteViolation(state, afterForge, scopeA)).toEqual({ path: 'platform.fabricCostSnapshots', id: 'snap-forged' });
+});

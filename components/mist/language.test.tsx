@@ -10,6 +10,10 @@ import { readDevice, writeDevice } from '../../dev-ui-preview/mist-atelier/app/r
 import { ActionBar } from '../../dev-ui-preview/mist-atelier/app/pages/modules/pageKit';
 import { interfaceLocale, localizedPageTitle, ui, uiText, useInterfaceLanguage } from '../../services/interfaceLanguage';
 import english from '../../services/locales/en-US.json';
+import { auditEnglish } from '../../services/locales/en-US-audit';
+import { connectionEnglish } from '../../services/locales/en-US-connections';
+import { mailReceivingEnglish } from '../../services/locales/en-US-mail-receiving';
+import { sampleCustodyEnglish } from '../../services/locales/en-US-sample-custody';
 import { reviewedEnglish } from '../../services/locales/en-US-reviewed';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -631,6 +635,166 @@ describe('Wave 26 i18n zero-mix closure', () => {
       writeDevice('locale', 'zh-CN');
       expect(uiText('SVG 文件超过 2 MB，请下载原件查看')).toBe('SVG 文件超过 2 MB，请下载原件查看');
       expect(uiText('只能从最近结账月 2026-11 开始反结账')).toBe('只能从最近结账月 2026-11 开始反结账');
+    } finally {
+      writeDevice('locale', 'zh-CN');
+    }
+  });
+});
+
+describe('Wave 27 i18n zero-mix closure', () => {
+  it('ensures all Wave 27 additions have zero Chinese/fullwidth punctuation, zero slot mismatch, and zero cross-file conflicts', () => {
+    const HAS_ZH = /[\u4e00-\u9fff]/;
+    const HAS_FULLWIDTH = /[\u3000-\u303f\uff00-\uffef“”‘’]/;
+    const slots = (text: string) => [...new Set(text.match(/\{\d+\}/g) ?? [])].sort();
+    const file = path.resolve(process.cwd(), 'services/locales/en-US-reviewed.ts');
+    const source = fs.readFileSync(file, 'utf8');
+    const marker = '// Wave 27 i18n closure';
+    const markerIdx = source.indexOf(marker);
+    expect(markerIdx).toBeGreaterThan(-1);
+    const wave27Slice = source.slice(markerIdx);
+    const sf = ts.createSourceFile('wave27-slice.ts', `const x = {\n${wave27Slice}`, ts.ScriptTarget.Latest, true);
+    const subFiles: Array<[string, Record<string, string>]> = [
+      ['en-US.json', english],
+      ['en-US-audit.ts', auditEnglish],
+      ['en-US-connections.ts', connectionEnglish],
+      ['en-US-mail-receiving.ts', mailReceivingEnglish],
+      ['en-US-sample-custody.ts', sampleCustodyEnglish],
+    ];
+    const wave27Keys: string[] = [];
+    const visit = (node: ts.Node) => {
+      if (ts.isPropertyAssignment(node) && ts.isStringLiteral(node.name) && ts.isStringLiteral(node.initializer)) {
+        const key = node.name.text;
+        const val = node.initializer.text;
+        wave27Keys.push(key);
+        expect(HAS_ZH.test(val), `ZH in translation: ${key} => ${val}`).toBe(false);
+        expect(HAS_FULLWIDTH.test(val), `fullwidth in translation: ${key} => ${val}`).toBe(false);
+        expect(slots(val), `slot mismatch: ${key}`).toEqual(slots(key));
+        for (const [subName, subMap] of subFiles) {
+          expect(Object.prototype.hasOwnProperty.call(subMap, key), `conflict with ${subName}: ${key}`).toBe(false);
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+    expect(wave27Keys.length).toBeGreaterThanOrEqual(68);
+  });
+
+  it('fixes the 3 greedy mixed-language patterns and translates all Wave 26 error/UI additions with zero Chinese remnants in en-US', () => {
+    const HAS_ZH = /[\u4e00-\u9fff]/;
+    try {
+      writeDevice('locale', 'en-US');
+      const staticSamples: Array<[string, string]> = [
+        // 3 greedy-pattern exact overrides (+ aging bucket siblings)
+        ['逾期 31–60 天', 'Overdue 31-60 days'],
+        ['逾期 61–90 天', 'Overdue 61-90 days'],
+        ['逾期 90 天以上', 'Overdue >90 days'],
+        ['确认签发', 'Confirm issue'],
+        // 48MP image / voice / order closure errors
+        ['随附图片原文件不存在或无法核验，请确认原附件完整后重新安排。', 'Attached image file is missing or cannot be verified. Confirm the original attachment is intact and try again.'],
+        ['随附图片像素超过处理上限，请压缩或缩小分辨率后重新安排。', 'Attached image exceeds the pixel limit. Compress or resize it and try again.'],
+        ['随附图片无法解析，请压缩或更换图片后重新安排。', 'Attached image cannot be parsed. Compress or replace the image and try again.'],
+        ['语音连接失败', 'Voice connection failed'],
+        ['语音暂不可用', 'Voice is temporarily unavailable'],
+        ['语音已断开，请重新连接；已交办任务继续执行', 'Voice disconnected. Reconnect to continue; assigned tasks remain running'],
+        ['开票条目不属于来源订单', 'Invoiced line does not belong to the source order'],
+        // ClaimsPage.tsx
+        ['同客户同币种发票', 'Same-customer, same-currency invoice'],
+        ['样品费', 'Sample fee'],
+        ['开发费用', 'Development Costs'],
+        ['抵扣金额', 'Applied amount'],
+        ['事实附件', 'Evidence attachment'],
+        ['事实附件未保存', 'Evidence attachment not saved'],
+        ['提交索赔处置审批', 'Submit claim disposition for approval'],
+        ['退货单', 'Return receipt'],
+        ['来源发票', 'Source invoice'],
+        ['撤销原因', 'Cancellation reason'],
+        [' · 原单价 ', ' · Unit price '],
+        [' · CI条目 ', ' · CI item '],
+        // DevListPage.tsx (8 sourcing toasts + stage/upload)
+        ['阶段未变更', 'Stage unchanged'],
+        ['寻样任务已创建', 'Sourcing task created'],
+        ['寻样答复已保存', 'Sourcing reply saved'],
+        ['寻样结果已确认', 'Sourcing result confirmed'],
+        ['寻样需求已修改', 'Sourcing request updated'],
+        ['寻样已取消', 'Sourcing cancelled'],
+        ['已提交补充要求', 'Follow-up request submitted'],
+        ['寻样操作失败', 'Sourcing action failed'],
+        ['原操作结果已核对', 'Previous action result verified'],
+        ['上传失败', 'Upload failed'],
+        // PricingPage.tsx
+        ['来源 / 客户', 'Source / Customer'],
+        [' · 低于标准', ' · Below standard'],
+        // SamplesPage.tsx
+        ['开发案不可见', 'Development unavailable'],
+        ['总量', 'Total qty'],
+        // ShipmentsPage.tsx
+        ['请先核对每件面料的颜色', 'Verify the colour of each fabric piece first'],
+        ['装箱明细待核对', 'Packing details to verify'],
+        ['出运台账', 'Shipment ledger'],
+        ['计划日', 'Planned date'],
+        // Wave 27 Track 1-3 pre-seeded short errors & notices
+        ['卖出账户与入账账户须为不同币种。', 'The source and destination accounts must use different currencies.'],
+        ['结汇已登记，两个账户余额已更新', 'FX conversion recorded; both account balances updated'],
+        ['保存失败，请重试', 'Save failed. Please try again'],
+        ['订单资料已保存', 'Order details saved'],
+        ['请填写姓名', 'Enter name'],
+        ['请填写登录邮箱', 'Enter login email'],
+        ['已填写 AQL 抽样或缺陷记录，请补全批量', 'AQL sampling or defect data entered; complete the lot size'],
+        ['已填写 AQL 抽样或缺陷记录，请补全实际抽检件数', 'AQL sampling or defect data entered; complete the inspected piece count'],
+        ['已填写 AQL 抽样或缺陷记录，请补全实际抽检数量', 'AQL sampling or defect data entered; complete the inspected quantity'],
+        ['已填写 AQL 抽样或缺陷记录，请补全批量和实际抽检件数', 'AQL sampling or defect data entered; complete both lot size and inspected piece count'],
+        ['已填写 AQL 抽样或缺陷记录，请补全批量和实际抽检数量', 'AQL sampling or defect data entered; complete both lot size and inspected quantity'],
+        ['该审批已提级上报，请勿重复操作', 'This approval has already been escalated; do not repeat'],
+      ];
+      for (const [zh, expected] of staticSamples) {
+        const translated = uiText(zh);
+        expect(translated, zh).toBe(expected);
+        expect(HAS_ZH.test(translated), `${zh} -> ${translated}`).toBe(false);
+      }
+
+      const templateSamples: Array<[string, string]> = [
+        [uiText('未结汇（按 2026-10 月末 7.1200 暂估）'), 'Unsettled (estimated at 2026-10 month-end rate 7.1200)'],
+        [uiText('未结汇（缺 2026-10 及以前的月末汇率）'), 'Unsettled (missing month-end rate for 2026-10 or earlier)'],
+        [uiText('AP-2612-001 · 发票 INV-2026-009'), 'AP-2612-001 · Invoice INV-2026-009'],
+        [uiText('ST-01 · Wool Twill · 原单价 12.50 USD · CI条目 100 m'), 'ST-01 · Wool Twill · Unit price 12.50 USD · CI item 100 m'],
+        [uiText('已更新开发阶段：Proto'), 'Development stage updated: Proto'],
+        [uiText('报价 Q-2612-001 · USD'), 'Quotation Q-2612-001 · USD'],
+        [uiText('V2 · 低于标准'), 'V2 · Below standard'],
+        [uiText('开发来样 · DEV-2612-003'), 'Incoming dev sample · DEV-2612-003'],
+        [uiText(' · 寄样费 50 USD'), ' · Sample fee 50 USD'],
+        [uiText(' · 预计 2026-12-31 归还'), ' · Expected return 2026-12-31'],
+        // Wave 27 Track 1-3 template errors
+        [uiText('测量点「Chest」的标准、实测与容差须为非负有限数值'), 'Measurement point "Chest" standard, actual, and tolerance must be non-negative finite numbers'],
+        [
+          uiText('2026-10 或后续月份已有未作废期末调汇 FXR-2610-01（2026-10），请先作废对应期末调汇后再登记结汇'),
+          'An active period-end FX revaluation FXR-2610-01 (2026-10) exists for 2026-10 or a later month; void it before recording FX conversion',
+        ],
+        [
+          uiText('2026-10 或后续月份已有未作废期末调汇 FXR-2610-01（2026-10），请先作废对应期末调汇后再冲回结汇'),
+          'An active period-end FX revaluation FXR-2610-01 (2026-10) exists for 2026-10 or a later month; void it before reversing FX conversion',
+        ],
+        [
+          uiText('账户 BA-001 已销户，不能冲回结汇；如确需冲回请先恢复该账户'),
+          'Account BA-001 is closed and cannot reverse FX conversion; restore the account first if needed',
+        ],
+        [
+          uiText('入账账户 BA-002 当前可用余额只有 500.00 USD，不足以冲回 1,000.00 USD；请先处理相关支出或调拨'),
+          'Destination account BA-002 has only 500.00 USD available, insufficient to reverse 1,000.00 USD; resolve related outflows or transfers first',
+        ],
+        [
+          uiText('还有在手业务 3 项（2 orders, 1 invoice），完成或交接后再归档'),
+          '3 active business item(s) remain (2 orders, 1 invoice); complete or hand them over before archiving',
+        ],
+      ];
+      for (const [actual, expected] of templateSamples) {
+        expect(actual).toBe(expected);
+        expect(HAS_ZH.test(actual), actual).toBe(false);
+      }
+
+      writeDevice('locale', 'zh-CN');
+      expect(uiText('逾期 90 天以上')).toBe('逾期 90 天以上');
+      expect(uiText('确认签发')).toBe('确认签发');
+      expect(uiText('未结汇（按 2026-10 月末 7.1200 暂估）')).toBe('未结汇（按 2026-10 月末 7.1200 暂估）');
     } finally {
       writeDevice('locale', 'zh-CN');
     }

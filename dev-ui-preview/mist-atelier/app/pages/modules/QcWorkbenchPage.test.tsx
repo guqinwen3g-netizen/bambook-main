@@ -592,3 +592,116 @@ it('QcReportEditor: restores unsaved guard on submit failure and releases it bef
  window.dispatchEvent(afterUnload);
  expect(afterUnload.defaultPrevented).toBe(false);
 });
+
+it('W27: blocks half-filled AQL drafts on production and patrol tasks instead of silently dropping AQL, while allowing untouched AQL or completed AQL',async()=>{
+ store.state!.orders.push({id:'ord-aql',code:'SO-G-AQL',type:'garment'} as any);
+ store.state!.orderLines.push({id:'line-aql',orderId:'ord-aql',name:'夹克',style:'JK-1',qty:500,unit:'件',price:30} as any);
+ store.state!.productions.push({id:'prod-aql',orderId:'ord-aql',lineId:'line-aql',code:'PR-AQL',factory:'华美制衣',qty:500} as any);
+ store.state!.fulfillment.productionFacts.push({productionId:'prod-aql',sizes:[{size:'M',quantity:500}]} as any);
+ store.state!.fulfillment.qcTasks.push(
+  task('qc-aql-prod',{code:'QC-AQL-P',domain:'garment',kind:'production',state:'working',assignee:'QC甲',assigneeId:'qc-a',source:{kind:'orderLine',orderId:'ord-aql',lineId:'line-aql',productionId:'prod-aql'}}),
+  task('qc-aql-patrol',{code:'QC-AQL-T',domain:'garment',kind:'patrol',state:'working',assignee:'QC甲',assigneeId:'qc-a',source:{kind:'orderLine',orderId:'ord-aql',lineId:'line-aql'}}),
+ );
+
+ // 1) 生产检验：填了缺陷数和缺陷说明但漏填「实际抽检件数」-> 明确拦截，不弹确认框也不提交
+ render('qc-aql-prod');
+ await click(getByRole(host,'button',{name:'提交 / 追加复验报告'}));
+ choose(getByRole(host,'combobox',{name:'本次结论'}) as HTMLSelectElement,'reject');
+ typeInto(getByRole(host,'textbox',{name:'报告编号'}) as HTMLInputElement,'RPT-AQL-1');
+ typeInto(getByRole(host,'textbox',{name:'专业意见与影响范围'}) as HTMLTextAreaElement,'发现严重缝制缺陷');
+ choose(getByRole(host,'combobox',{name:'尺码 M · 本次结论'}) as HTMLSelectElement,'reject');
+ typeInto(getByRole(host,'spinbutton',{name:'尺码 M · 实际检查件数'}) as HTMLInputElement,'50');
+ typeInto(getByRole(host,'textbox',{name:'尺码 M · 检查依据'}) as HTMLInputElement,'抽检50件');
+ typeInto(getByRole(host,'spinbutton',{name:'严重缺陷'}) as HTMLInputElement,'2');
+ typeInto(getByRole(host,'textbox',{name:'缺陷内容与部位'}) as HTMLTextAreaElement,'袖口开线');
+
+ await click(getByRole(host,'button',{name:'提交报告'}));
+ expect(host.textContent).toContain('实际抽检件数');
+ expect(queryByRole(document.body,'dialog',{name:'确认提交QC报告'})).toBeNull();
+ expect(store.run).not.toHaveBeenCalled();
+
+ // 补齐实际抽检件数后可正常进入确认并完整携带 aql 提交
+ typeInto(getByRole(host,'spinbutton',{name:'实际抽检件数'}) as HTMLInputElement,'50');
+ await click(getByRole(host,'button',{name:'提交报告'}));
+ await click(getByRole(getByRole(document.body,'dialog',{name:'确认提交QC报告'}),'button',{name:'确认提交'}));
+ expect(store.run).toHaveBeenCalledWith(expect.objectContaining({
+  type:'fulfillment.qc.report',
+  payload:expect.objectContaining({
+   id:'qc-aql-prod',
+   aql:expect.objectContaining({lotSize:500,inspected:50,major:2,defects:'袖口开线'}),
+  }),
+ }),{expectedRevision:0});
+
+ // 2) 巡检场景无初始批量：填了实际抽检件数但漏填批量 -> 明确拦截
+ store.run.mockReset().mockResolvedValue({result:{}});
+ act(()=>root.unmount());root=createRoot(host);
+ render('qc-aql-patrol');
+ await click(getByRole(host,'button',{name:'提交 / 追加复验报告'}));
+ choose(getByRole(host,'combobox',{name:'本次结论'}) as HTMLSelectElement,'reject');
+ typeInto(getByRole(host,'textbox',{name:'报告编号'}) as HTMLInputElement,'RPT-PATROL-1');
+ typeInto(getByRole(host,'textbox',{name:'专业意见与影响范围'}) as HTMLTextAreaElement,'中期巡检发现致命缺陷');
+ typeInto(getByRole(host,'spinbutton',{name:'实际抽检件数'}) as HTMLInputElement,'32');
+ typeInto(getByRole(host,'spinbutton',{name:'致命缺陷'}) as HTMLInputElement,'1');
+ typeInto(getByRole(host,'textbox',{name:'缺陷内容与部位'}) as HTMLTextAreaElement,'残留断针');
+
+ await click(getByRole(host,'button',{name:'提交报告'}));
+ expect(host.textContent).toContain('批量');
+ expect(queryByRole(document.body,'dialog',{name:'确认提交QC报告'})).toBeNull();
+ expect(store.run).not.toHaveBeenCalled();
+
+ // 3) 完全未填写 AQL 的成衣生产报告仍可正常提交（不携带 aql）
+ act(()=>root.unmount());root=createRoot(host);
+ render('qc-aql-prod');
+ await click(getByRole(host,'button',{name:'提交 / 追加复验报告'}));
+ choose(getByRole(host,'combobox',{name:'本次结论'}) as HTMLSelectElement,'pass');
+ typeInto(getByRole(host,'textbox',{name:'报告编号'}) as HTMLInputElement,'RPT-NO-AQL');
+ typeInto(getByRole(host,'textbox',{name:'专业意见与影响范围'}) as HTMLTextAreaElement,'全检通过');
+ choose(getByRole(host,'combobox',{name:'尺码 M · 本次结论'}) as HTMLSelectElement,'pass');
+ typeInto(getByRole(host,'spinbutton',{name:'尺码 M · 实际检查件数'}) as HTMLInputElement,'20');
+ typeInto(getByRole(host,'textbox',{name:'尺码 M · 检查依据'}) as HTMLInputElement,'逐件核对');
+ await click(getByRole(host,'button',{name:'提交报告'}));
+ await click(getByRole(getByRole(document.body,'dialog',{name:'确认提交QC报告'}),'button',{name:'确认提交'}));
+ expect(store.run).toHaveBeenCalledWith(expect.objectContaining({type:'fulfillment.qc.report',payload:expect.objectContaining({id:'qc-aql-prod'})}),{expectedRevision:0});
+ expect(store.run.mock.calls[0][0].payload.aql).toBeUndefined();
+});
+
+it('W27: rejects negative or empty/non-finite measurement values and submits valid non-negative numbers',async()=>{
+ store.state!.orders.push({id:'ord-m',code:'SO-G-M',type:'garment'} as any);
+ store.state!.orderLines.push({id:'line-m',orderId:'ord-m',name:'衬衫',style:'SH-1',qty:100,unit:'件',price:20} as any);
+ store.state!.fulfillment.qcTasks.push(task('qc-meas',{code:'QC-M-1',domain:'garment',kind:'sample',state:'working',assignee:'QC甲',assigneeId:'qc-a',source:{kind:'orderLine',orderId:'ord-m',lineId:'line-m'}}));
+ render('qc-meas');
+ await click(getByRole(host,'button',{name:'提交 / 追加复验报告'}));
+ choose(getByRole(host,'combobox',{name:'本次结论'}) as HTMLSelectElement,'pass');
+ typeInto(getByRole(host,'textbox',{name:'报告编号'}) as HTMLInputElement,'RPT-M-1');
+ typeInto(getByRole(host,'textbox',{name:'专业意见与影响范围'}) as HTMLTextAreaElement,'核对尺码尺寸');
+
+ await click(getByRole(host,'button',{name:'增加测量点'}));
+ typeInto(getByRole(host,'textbox',{name:'测量点 1'}) as HTMLInputElement,'胸围');
+ typeInto(getByRole(host,'spinbutton',{name:'标准 1'}) as HTMLInputElement,'100');
+ typeInto(getByRole(host,'spinbutton',{name:'实测 1'}) as HTMLInputElement,'-2.5');
+ typeInto(getByRole(host,'spinbutton',{name:'容差 1'}) as HTMLInputElement,'1');
+
+ await click(getByRole(host,'button',{name:'提交报告'}));
+ expect(host.textContent).toContain('非负有限数值');
+ expect(queryByRole(document.body,'dialog',{name:'确认提交QC报告'})).toBeNull();
+ expect(store.run).not.toHaveBeenCalled();
+
+ // 清空实测值也须拒绝，不能静默按 0 提交
+ typeInto(getByRole(host,'spinbutton',{name:'实测 1'}) as HTMLInputElement,'');
+ await click(getByRole(host,'button',{name:'提交报告'}));
+ expect(host.textContent).toContain('非负有限数值');
+ expect(queryByRole(document.body,'dialog',{name:'确认提交QC报告'})).toBeNull();
+ expect(store.run).not.toHaveBeenCalled();
+
+ // 填入合法非负实测值后顺利提交
+ typeInto(getByRole(host,'spinbutton',{name:'实测 1'}) as HTMLInputElement,'100.5');
+ await click(getByRole(host,'button',{name:'提交报告'}));
+ await click(getByRole(getByRole(document.body,'dialog',{name:'确认提交QC报告'}),'button',{name:'确认提交'}));
+ expect(store.run).toHaveBeenCalledWith(expect.objectContaining({
+  type:'fulfillment.qc.report',
+  payload:expect.objectContaining({
+   id:'qc-meas',
+   measurements:[{point:'胸围',standard:100,actual:100.5,tolerance:1}],
+  }),
+ }),{expectedRevision:0});
+});
