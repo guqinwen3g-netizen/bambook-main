@@ -13,7 +13,8 @@ import { Nav } from '../nav';
 const store = vi.hoisted(() => ({ state: null as MistState | null, canWrite:true, loading: false, error: '', workspace: { id: 'w', ownerId: 'test-user', revision: 0, state: null as MistState|null }, run: vi.fn(), refresh: vi.fn(), downloadFile: vi.fn(), uploadFile: vi.fn() }));
 vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => store }));
 vi.mock('../runtime/auth', () => { const useMistSession = () => ({ status:'authenticated', sessionKey:'order-test', user:{id:'test-user',displayName:'负责人'}, hasPermission:(scope:string)=>scope.endsWith(':read')||store.canWrite,canAccessView:()=>true }); return { useMistSession, useOptionalMistSession: useMistSession }; });
-import { OrderListPage } from './OrderListPage';
+import { OrderListPage, downloadMistCsv } from './OrderListPage';
+import { GENERATED_EXPORT_EVENT, type GeneratedExportRequest } from '../runtime/exportRequests';
 import { OrderDetailPage } from './OrderDetailPage';
 import { OrderCreatePage } from './OrderCreatePage';
 import { FinancePage, parseMistReceiptCsv } from './FinancePage';
@@ -269,3 +270,45 @@ it('parses quoted bank CSV values and rejects invalid amounts before creating a 
 it('opens a fabric list in its incoming family and retains that scope when opening an order',async()=>{store.state!.orders.push({...store.state!.orders[0],id:'fabric-order',code:'SO-FABRIC',type:'fabric'});render(<OrderListPage/>,{view:'orders',section:'fabric',customerId:'customer-a'});expect(getByRole(host,'tab',{name:/面料订单/}).getAttribute('aria-selected')).toBe('true');await click(getByRole(host,'row',{name:/SO-FABRIC/}));expect(go).toHaveBeenCalledWith('orders/detail','fabric-order',{customerId:'customer-a',section:'fabric'});});
 
 it('hides new-order actions for read-only accounts',()=>{store.canWrite=false;render(<OrderListPage/>);expect(queryByRole(host,'button',{name:'新建订单'})).toBeNull();expect(store.run).not.toHaveBeenCalled();});
+
+it('exports safe CSV via downloadMistCsv without mangling negative amounts and includes business date on order export', async () => {
+  URL.createObjectURL = vi.fn(() => 'blob:order-csv');
+  URL.revokeObjectURL = vi.fn();
+  let downloadName = '';
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+    downloadName = this.download;
+  });
+
+  const blob = downloadMistCsv(
+    '订单/台账:测试*.csv',
+    ['项目', '公式', '前导空白公式', '负金额', '千分位负金额', '数值'],
+    [['A', '\t=cmd|\'/c calc\'!A0', '  +1+1', '-120.50', '-1,234.56', -88.25]],
+    { direct: true },
+  );
+  expect(downloadName).toBe('订单_台账_测试_.csv');
+  const bytes = new Uint8Array(await new Promise<ArrayBuffer>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as ArrayBuffer);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsArrayBuffer(blob);
+  }));
+  expect(Array.from(bytes.slice(0, 3))).toEqual([0xef, 0xbb, 0xbf]);
+  const content = new TextDecoder('utf-8').decode(bytes);
+  expect(content).toBe(
+    `"项目","公式","前导空白公式","负金额","千分位负金额","数值"\r\n"A","'\t=cmd|'/c calc'!A0","'  +1+1","-120.50","-1,234.56","-88.25"`,
+  );
+
+  let detail: GeneratedExportRequest | undefined;
+  const listener = (event: Event) => {
+    event.preventDefault();
+    detail = (event as CustomEvent<GeneratedExportRequest>).detail;
+  };
+  document.addEventListener(GENERATED_EXPORT_EVENT, listener);
+  try {
+    render(<OrderListPage />);
+    await click(getByRole(host, 'button', { name: '导出' }));
+    expect(detail?.filename).toMatch(/^订单台账-\d{4}-\d{2}-\d{2}\.csv$/);
+  } finally {
+    document.removeEventListener(GENERATED_EXPORT_EVENT, listener);
+  }
+});

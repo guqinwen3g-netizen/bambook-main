@@ -1,6 +1,6 @@
 import { uiText, ui, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import { useTeamOriginLookup } from '../runtime/teamView';
-import {businessNow} from '../runtime/businessClock';
+import {businessNow,businessToday} from '../runtime/businessClock';
 import {OrderProductThumb} from './OrderProductThumb';
 /**
  * T3 宽表列表模板 —— 对应真实模块：订单管理（OrderManager）及所有纯记录列表。
@@ -23,7 +23,7 @@ const LazyOrderExcelImportDialog = React.lazy(() => import('./OrderExcelImportDi
 import { InternalDeliveryInbox } from './InternalDeliveryPanel';
 import { currentLineStage, orderLineFlags } from './orderLineTrack';
 import { useDevice } from '../runtime/devicePreferences';
-import { downloadGeneratedBlob, requestGeneratedExport } from '../runtime/exportRequests';
+import { buildSafeCsv, downloadGeneratedBlob, requestGeneratedExport, sanitizeExportFilename } from '../runtime/exportRequests';
 const approvalOf=(order:MistOrder)=>(order as MistOrder&{governance?:OrderGovernanceFields}).governance?.status;
 /** BB-ORD-7：已作废 / 已取消订单默认不在列表与统计中，可按主单审批筛选查看。 */
 /** Internal fabric supply without an agreed transfer price has no external amount. */
@@ -34,14 +34,10 @@ const approvalLabel=(order:MistOrder)=>({draft:'订单草稿',pending:'待主单
 
 /** Export the displayed records as a real UTF-8 spreadsheet-compatible file. */
 export function downloadMistCsv(filename: string, headings: string[], rows: Array<Array<string | number | null | undefined>>, options: { direct?: boolean } = {}) {
-  const cell = (value: string | number | null | undefined) => {
-    let text = value == null ? '' : String(value);
-    if (typeof value === 'string' && /^[=+@-]/.test(text)) text = `'${text}`;
-    return `"${text.replace(/"/g, '""')}"`;
-  };
-  const blob = new Blob(['\uFEFF', [headings, ...rows].map(row => row.map(cell).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' });
-  const run = () => downloadGeneratedBlob(blob, filename);
-  if (options.direct) run(); else requestGeneratedExport({ filename, rowCount: rows.length, run });
+  const safeName = sanitizeExportFilename(filename, 'export.csv');
+  const blob = new Blob([buildSafeCsv(headings, rows)], { type: 'text/csv;charset=utf-8' });
+  const run = () => downloadGeneratedBlob(blob, safeName);
+  if (options.direct) run(); else requestGeneratedExport({ filename: safeName, rowCount: rows.length, run });
   return blob;
 }
 
@@ -110,7 +106,7 @@ export function OrderListPage() {
   if(route.section==='internal-deliveries')return <InternalDeliveryInbox/>;
   return <MistPage>
     <PageHeader description={uiText(customerId ? state?.customers.find(customer => customer.id === customerId)?.name : undefined)} eyebrow={uiText("订单履约 · 订单")} title={uiText("订单管理")}
-      actions={<>{canWrite&&<Button icon={Upload} disabled={!state} onClick={() => setImportOpen(true)} data-ai-guide="orders.bulk-import" data-ai-guide-label={uiText("批量导入订单")}>{uiText("批量导入")}</Button>}<Button icon={Download} disabled={!state} data-ai-guide="orders.export" data-ai-guide-label={uiText("导出订单台账")} onClick={() => { downloadMistCsv('订单台账.csv', ['订单', '客户', '季节', '数量', '币种', '金额', '交期', '负责人', '主单审批', '状态'], rows.map(order => [order.code, order.customer, order.season, quantityLabel(order), order.currency, order.amount, dueText(order), order.owner, approvalLabel(order), order.state])); }}>{uiText("导出")}</Button>{canWrite&&<Button variant="primary" icon={Plus} onClick={() => setCreateOpen(true)} data-ai-guide="orders.create" data-ai-guide-label={uiText("新建订单")}>{uiText("新建订单")}</Button>}</>} />
+      actions={<>{canWrite&&<Button icon={Upload} disabled={!state} onClick={() => setImportOpen(true)} data-ai-guide="orders.bulk-import" data-ai-guide-label={uiText("批量导入订单")}>{uiText("批量导入")}</Button>}<Button icon={Download} disabled={!state} data-ai-guide="orders.export" data-ai-guide-label={uiText("导出订单台账")} onClick={() => { downloadMistCsv(`订单台账-${businessToday()}.csv`, ['订单', '客户', '季节', '数量', '币种', '金额', '交期', '负责人', '主单审批', '状态'], rows.map(order => [order.code, order.customer, order.season, quantityLabel(order), order.currency, order.amount, dueText(order), order.owner, approvalLabel(order), order.state])); }}>{uiText("导出")}</Button>{canWrite&&<Button variant="primary" icon={Plus} onClick={() => setCreateOpen(true)} data-ai-guide="orders.create" data-ai-guide-label={uiText("新建订单")}>{uiText("新建订单")}</Button>}</>} />
     <OrderSourceDialog open={createOpen} onClose={() => setCreateOpen(false)} type={tab} customerId={customerId} canWrite={canWrite} />
     {importOpen && <React.Suspense fallback={null}><LazyOrderExcelImportDialog open={importOpen} onClose={() => setImportOpen(false)} defaultType={tab} canWrite={canWrite} /></React.Suspense>}
     {incoming.length>0&&<Button onClick={()=>go('orders',undefined,{section:'internal-deliveries'})}>{uiText('内部接收')} · {incoming.filter(row=>!row.cancelled&&row.checks.filter(check=>!check.reversed).reduce((sum,check)=>sum+check.accepted+check.rejected,0)<row.quantity).length}</Button>}

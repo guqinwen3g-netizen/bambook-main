@@ -74,3 +74,11 @@ it('keeps an unavailable request from selecting the first unrelated record', () 
   expect(host.textContent).toContain('未找到指定索样单');
   expect(host.querySelector('[data-sample-request]')).toBeNull();
 });
+it('clears active filters from the empty state button and restores matching rows', async () => {
+  const search = host.querySelector('input[placeholder*="搜索单号"]') as HTMLInputElement;
+  act(() => fireEvent.change(search, { target: { value: 'NO-SUCH-SR' } }));
+  expect(host.textContent).toContain('没有符合条件的申请');
+  await act(async () => getByRole(host, 'button', { name: '清除筛选' }).click());
+  expect(search.value).toBe('');
+  expect(host.textContent).toContain('SR-1');
+});

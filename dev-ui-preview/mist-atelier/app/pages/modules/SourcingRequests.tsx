@@ -41,9 +41,9 @@ export function rfqLedgerExport(state: MistState, domain: FulfillmentPurchase['d
     })};
 }
 
-export function RfqLedger({ state, day, domain, needle, can, locked, loading, open, run, presetSupplierId, sourceLineId, blockedSource, onPurchase, onSupplier, selectedId }: {
+export function RfqLedger({ state, day, domain, needle, can, locked, loading, open, run, presetSupplierId, sourceLineId, blockedSource, onPurchase, onSupplier, selectedId, onClearFilter }: {
   state: MistState | undefined; day: string; domain: FulfillmentPurchase['domain']; needle: string; can: boolean; locked: boolean; loading: boolean; presetSupplierId?: string; sourceLineId?: string; blockedSource?: string; selectedId?:string;
-  open: (spec: ModuleEditorSpec) => void; run: (command: MistCommand) => Promise<unknown>; onPurchase: (id: string) => void; onSupplier: (id: string) => void;
+  open: (spec: ModuleEditorSpec) => void; run: (command: MistCommand) => Promise<unknown>; onPurchase: (id: string) => void; onSupplier: (id: string) => void; onClearFilter?: () => void;
 }) {
   const {route,go}=useNav();
   const [picked, setPicked] = React.useState<string | null>(selectedId||null), [drawer, setDrawer] = React.useState(!!selectedId);
@@ -115,7 +115,7 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
       list={<Card>
         <CardHeader title={ui`询价比价 · ${all.length}`} tools={can ? <Button variant="primary" icon={Plus} disabled={locked || !!blockedSource} title={uiText(blockedSource || undefined)} onClick={() => open(createSpec())}>{uiText("发起询价")}</Button> : undefined} />
         <DataTable ariaLabel={uiText("询价单列表")} loading={loading} rows={rows} rowKey={r => r.id} selectedKey={selected?.id} density="comfy" onRowClick={selectRfq} columns={columns}
-          empty={needle && all.length ? <EmptyState icon={SearchX} title={uiText("没有符合条件的询价单")} description={uiText("换个关键词试试。")} /> : <EmptyState icon={Scale} title={ui`还没有${domain === 'fabric' ? '面料' : '成衣'}询价`} />} />
+          empty={needle && all.length ? <EmptyState icon={SearchX} title={uiText("没有符合条件的询价单")} description={uiText("换个关键词试试。")} action={onClearFilter ? <Button onClick={onClearFilter}>{uiText("清除筛选")}</Button> : undefined} /> : <EmptyState icon={Scale} title={ui`还没有${domain === 'fabric' ? '面料' : '成衣'}询价`} />} />
       </Card>}
       detail={detail} />
   </>;

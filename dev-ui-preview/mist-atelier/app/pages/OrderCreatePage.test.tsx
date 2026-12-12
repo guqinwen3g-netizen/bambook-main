@@ -2,8 +2,9 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { getAllByLabelText, getByLabelText, getByRole, getByText } from '@testing-library/dom';
+import { getAllByLabelText, getByLabelText, getByRole, getByText, queryByRole } from '@testing-library/dom';
 import { MistRoot, ToastProvider } from '../../../../components/mist';
+import { PageNavigationGuardContext, usePageNavigationController } from '../../../../components/mist/pageNavigation';
 import { applyMistCommand, createMistState, type MistState } from '../../../../server/src/shared/mistWorkspace';
 import { Nav } from '../nav';
 const store = vi.hoisted(() => ({ state: null as MistState | null, loading: false, error: '', workspace:{id:'a',ownerId:'sales'} as {id:string;ownerId?:string}, run: vi.fn() }));
@@ -329,4 +330,57 @@ it('provides season quick chips and auto-derives earliest line due date on step 
   }
   await next();
   expect((getByLabelText(host, /^交期\s*\*?$/) as HTMLInputElement).value).toBe('2026-09-12');
+});
+
+it('guards unsaved order edits on exit and releases immediately on successful submit', async () => {
+  function GuardedOrderCreate() {
+    const nav = usePageNavigationController();
+    return (
+      <MistRoot>
+        <ToastProvider>
+          <PageNavigationGuardContext.Provider value={nav.register}>
+            <Nav.Provider value={{ route: { view: 'orders/new', customerId: 'customer-a' }, go: (...args) => nav.attempt(() => go(...args)), openAI: vi.fn(), theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn() }}>
+              <OrderCreatePage />
+            </Nav.Provider>
+          </PageNavigationGuardContext.Provider>
+        </ToastProvider>
+      </MistRoot>
+    );
+  }
+  act(() => root.render(<GuardedOrderCreate />));
+
+  // 1. 干净态点返回不弹窗直接跳走
+  await act(async () => getByRole(host, 'button', { name: '订单管理' }).click());
+  expect(queryByRole(document.body, 'dialog')).toBeNull();
+  expect(go).toHaveBeenCalledWith('orders', undefined, { customerId: 'customer-a', section: 'garment' });
+  go.mockClear();
+
+  // 2. 编辑表单后点返回被拦截 -> 继续编辑留在本页 -> 放弃更改离开才跳转
+  input('季节 / 批次', 'AW28');
+  await act(async () => getByRole(host, 'button', { name: '订单管理' }).click());
+  const dialog = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+  expect(go).not.toHaveBeenCalled();
+  await act(async () => getByRole(dialog, 'button', { name: '继续编辑' }).click());
+  expect(queryByRole(document.body, 'dialog')).toBeNull();
+  expect(go).not.toHaveBeenCalled();
+
+  await act(async () => getByRole(host, 'button', { name: '订单管理' }).click());
+  const dialog2 = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+  await act(async () => getByRole(dialog2, 'button', { name: '放弃更改离开' }).click());
+  expect(go).toHaveBeenCalledWith('orders', undefined, { customerId: 'customer-a', section: 'garment' });
+  go.mockClear();
+
+  // 3. 重新挂载并完整提交，提交成功后立即释放不误拦跳转
+  act(() => root.unmount());
+  root = createRoot(host);
+  act(() => root.render(<GuardedOrderCreate />));
+  await enterLine('10', '12');
+  await next();
+  input('交期', '2026-10-30');
+  input('出运前累计收款（%）', '0');
+  await next();
+  await next();
+  await act(async () => getByRole(host, 'button', { name: '创建订单草稿' }).click());
+  expect(queryByRole(document.body, 'dialog')).toBeNull();
+  expect(go).toHaveBeenCalledWith('orders/detail', store.state!.orders[0].id, { customerId: 'customer-a', section: 'garment' });
 });

@@ -236,4 +236,16 @@ describe('风险审批与操作记录的日期口径', () => {
     const preview = host.querySelector('aside.mist-preview')!;
     expect(preview.querySelector('.mist-tone-bad .mist-num')?.textContent).toBe('2026-10-01');
   });
+
+  it('筛选为空时展示一键清除筛选并恢复列表', async () => {
+    state.platform!.risks = [];
+    orderRisk({ id: 'risk-clear-1', title: '交期风险测试', state: 'Open' });
+    await mount(undefined, 'ledger', 'list');
+    await click(button('已关闭 0'));
+    expect(host.textContent).toContain('没有符合筛选的风险');
+    const clearBtn = button('清除筛选');
+    expect(clearBtn).toBeTruthy();
+    await click(clearBtn!);
+    expect(row('交期风险测试')).toBeTruthy();
+  });
 });

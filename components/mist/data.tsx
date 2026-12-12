@@ -43,6 +43,10 @@ export function rowEventFromControl(event: React.SyntheticEvent<HTMLElement>): b
   const control = target.closest?.(ROW_CONTROLS);
   return !!control && control !== row && row.contains(control);
 }
+function compareSortValues(x: string | number, y: string | number): number {
+  if (typeof x === 'number' && typeof y === 'number') return x > y ? 1 : x < y ? -1 : 0;
+  return String(x).localeCompare(String(y), 'zh-Hans-CN', { numeric: true, sensitivity: 'base' });
+}
 /**
  * 通用数据表（div grid 实现，行可整行点击）。
  * - 选中行 = 强调色浅底 + 左侧 3px 指示条（不是描边）。
@@ -52,6 +56,9 @@ export function DataTable<T>({ columns, rows, rowKey, selectedKey, onRowClick, o
   const inheritedDensity = React.useContext(MistDensityContext);
   const density = explicitDensity ?? inheritedDensity;
   const [sort, setSort] = React.useState<{ key: string; dir: 1 | -1 } | null>(null);
+  React.useEffect(() => {
+    if (sort && !columns.some(c => c.key === sort.key && c.sortValue)) setSort(null);
+  }, [columns, sort]);
   const cols = columns.map(c => fitTrack(c.width)).join(' ');
   const colFitSignature = columns.map(c => `${c.key}:${c.width || ''}:${c.hideOnMobile ? 1 : 0}`).join('|');
   const columnsRef = React.useRef(columns);
@@ -93,7 +100,7 @@ export function DataTable<T>({ columns, rows, rowKey, selectedKey, onRowClick, o
     if (!sort) return rows;
     const col = columns.find(c => c.key === sort.key);
     if (!col?.sortValue) return rows;
-    return [...rows].sort((a, b) => { const x = col.sortValue!(a), y = col.sortValue!(b); return (x > y ? 1 : x < y ? -1 : 0) * sort.dir; });
+    return [...rows].sort((a, b) => compareSortValues(col.sortValue!(a), col.sortValue!(b)) * sort.dir);
   }, [rows, sort, columns]);
   const style = { ['--mist-cols' as string]: cols } as React.CSSProperties;
   const body = (
@@ -116,7 +123,13 @@ export function DataTable<T>({ columns, rows, rowKey, selectedKey, onRowClick, o
             tabIndex={onRowClick ? 0 : undefined}
             onClick={onRowClick ? e => { if (!rowEventFromControl(e)) onRowClick(r); } : undefined}
             onDoubleClick={onRowDoubleClick ? e => { if (!rowEventFromControl(e)) onRowDoubleClick(r); } : undefined}
-            onKeyDown={onRowClick ? e => { if (e.key === 'Enter' && e.target === e.currentTarget) (onRowDoubleClick ?? onRowClick)(r); } : undefined}>
+            onKeyDown={onRowClick ? e => {
+              if (e.target !== e.currentTarget) return;
+              if (e.key === 'Enter' || e.key === ' ') {
+                if (e.key === ' ') e.preventDefault();
+                (onRowDoubleClick ?? onRowClick)(r);
+              }
+            } : undefined}>
             {columns.map((c, ci) => <div key={c.key} role="cell" className={c.align === 'right' ? 'mist-cell-r' : undefined} data-hide-sm={c.hideOnMobile || undefined} data-col={ci} data-label={typeof c.header === 'string' && c.header ? uiText(c.header) : undefined} style={{ minWidth: 0 }}>{uiText(c.render(r, i))}</div>)}
           </div>
         );

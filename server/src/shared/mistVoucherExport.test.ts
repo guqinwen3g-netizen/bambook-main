@@ -149,3 +149,119 @@ describe('monthlyVouchers credit refund reversal accounting (P1-4)', () => {
     expect(netCredit(ACCOUNTS.receivable[0])).toBe(-7910);
   });
 });
+
+describe('monthlyVouchers BigInt FX precision & O(1) invoice lookup (Wave 14 Track B)', () => {
+  it('converts foreign pair() amounts with exact BigInt fxCnyMinor (5.10*7.15=36.47, 45*7.245=326.03) and keeps every voucher balanced', () => {
+    const state = createMistState(ctx, 'empty');
+    state.fxPeriodRates = [
+      { id: 'fx-usd', code: 'FXM-2026-0001', month: '2026-10', currency: 'USD', rate: '7.15', source: '央行中间价', createdAt: ctx.now, actor: '林舒' },
+      { id: 'fx-eur', code: 'FXM-2026-0002', month: '2026-10', currency: 'EUR', rate: '7.245', source: '央行中间价', createdAt: ctx.now, actor: '林舒' },
+    ];
+    state.invoices.push(
+      {
+        id: 'inv-usd', code: 'INV-USD-1', orderId: 'o-usd', order: 'SO-USD', customerId: 'c1', customer: '海外客户A',
+        due: '2026-11-10', issuedAt: '2026-10-08', amount: 5.10, open: 0, currency: 'USD', financeStatus: 'confirmed',
+      } as any,
+      {
+        id: 'inv-eur', code: 'INV-EUR-1', orderId: 'o-eur', order: 'SO-EUR', customerId: 'c2', customer: '海外客户B',
+        due: '2026-11-10', issuedAt: '2026-10-09', amount: 45, open: 45, currency: 'EUR', financeStatus: 'confirmed',
+      } as any,
+      {
+        id: 'inv-gbp', code: 'INV-GBP-1', orderId: 'o-gbp', order: 'SO-GBP', customerId: 'c3', customer: '无汇率客户',
+        due: '2026-11-10', issuedAt: '2026-10-10', amount: 100, open: 100, currency: 'GBP', financeStatus: 'confirmed',
+      } as any,
+    );
+    state.receipts.push(
+      { id: 'rcpt-usd', code: 'RV-USD-1', date: '2026-10-11', payer: '海外客户A', amount: 5.10, currency: 'USD' } as any,
+      { id: 'rcpt-eur', code: 'RV-EUR-1', date: '2026-10-12', payer: '海外客户B', amount: 45, currency: 'EUR' } as any,
+    );
+    state.allocations.push(
+      { id: 'alloc-usd', receiptId: 'rcpt-usd', invoiceId: 'inv-usd', amount: 5.10, currency: 'USD', at: '2026-10-11T04:00:00Z' } as any,
+    );
+    state.financeReversals = [
+      {
+        id: 'rev-eur', kind: 'allocation', targetId: 'alloc-eur', at: '2026-10-13T04:00:00Z', actor: '林舒', reason: '核销冲回测试',
+        allocation: { id: 'alloc-eur', receiptId: 'rcpt-eur', invoiceId: 'inv-eur', amount: 45, currency: 'EUR', at: '2026-10-12T04:00:00Z' },
+      } as any,
+    ];
+
+    const rows = monthlyVouchers(state, '2026-10');
+
+    // 每张凭证借贷严格平衡
+    for (const no of new Set(rows.map(l => l.no))) {
+      const voucher = rows.filter(l => l.no === no);
+      const hasNull = voucher.some(l => l.debit === null && l.credit === null);
+      if (hasNull) {
+        expect(voucher.every(l => l.debit === null && l.credit === null)).toBe(true);
+        continue;
+      }
+      const dr = voucher.reduce((n, l) => n + Math.round((l.debit || 0) * 100), 0);
+      const cr = voucher.reduce((n, l) => n + Math.round((l.credit || 0) * 100), 0);
+      expect(dr).toBe(cr);
+    }
+
+    // 1) 5.10 USD * 7.15 => 精确 36.47（非 IEEE-754 浮点 36.46）
+    const usdInvoice = rows.filter(l => l.source === 'INV-USD-1');
+    expect(usdInvoice.map(l => [l.account, l.rate, l.debit, l.credit])).toEqual([
+      [ACCOUNTS.receivable[0], 7.15, 36.47, null],
+      [ACCOUNTS.revenue[0], 7.15, null, 36.47],
+    ]);
+
+    // 2) 45 EUR * 7.245 => 精确 326.03（非 IEEE-754 浮点 326.02）
+    const eurInvoice = rows.filter(l => l.source === 'INV-EUR-1');
+    expect(eurInvoice.map(l => [l.account, l.rate, l.debit, l.credit])).toEqual([
+      [ACCOUNTS.receivable[0], 7.245, 326.03, null],
+      [ACCOUNTS.revenue[0], 7.245, null, 326.03],
+    ]);
+
+    // 3) 核销与冲回核销经 invoicesById O(1) 映射正常产出且折算精确一致
+    const usdAlloc = rows.filter(l => l.source === 'RV-USD-1/INV-USD-1');
+    expect(usdAlloc.map(l => [l.account, l.debit, l.credit])).toEqual([
+      [ACCOUNTS.advance[0], 36.47, null],
+      [ACCOUNTS.receivable[0], null, 36.47],
+    ]);
+    const eurAlloc = rows.filter(l => l.source === 'RV-EUR-1/INV-EUR-1');
+    expect(eurAlloc.map(l => [l.account, l.debit, l.credit])).toEqual([
+      [ACCOUNTS.advance[0], 326.03, null],
+      [ACCOUNTS.receivable[0], null, 326.03],
+    ]);
+    const eurReversal = rows.filter(l => l.source === 'rev-eur');
+    expect(eurReversal.map(l => [l.account, l.debit, l.credit])).toEqual([
+      [ACCOUNTS.receivable[0], 326.03, null],
+      [ACCOUNTS.advance[0], null, 326.03],
+    ]);
+
+    // 4) 无当月汇率时 rate/debit/credit 均保持 null，不产出单边或不精确折算
+    const gbpInvoice = rows.filter(l => l.source === 'INV-GBP-1');
+    expect(gbpInvoice.map(l => [l.account, l.rate, l.debit, l.credit])).toEqual([
+      [ACCOUNTS.receivable[0], null, null, null],
+      [ACCOUNTS.revenue[0], null, null, null],
+    ]);
+  });
+
+  it('matches exchange() BigInt conversion identically without 1-cent rounding drift', () => {
+    const state = createMistState(ctx, 'empty');
+    state.fxPeriodRates = [
+      { id: 'fx-usd', code: 'FXM-2026-0001', month: '2026-10', currency: 'USD', rate: '7.15', source: '央行中间价', createdAt: ctx.now, actor: '林舒' },
+    ];
+    state.invoices.push({
+      id: 'inv-x', code: 'INV-X', orderId: 'o1', order: 'SO-1', customerId: 'c1', customer: '客户',
+      due: '2026-11-10', issuedAt: '2026-10-08', amount: 5.10, open: 0, currency: 'USD', financeStatus: 'confirmed',
+    } as any);
+    state.receipts.push({
+      id: 'rcpt-cny', code: 'RV-CNY', date: '2026-10-11', payer: '客户', amount: 36.47, currency: 'CNY',
+    } as any);
+    state.allocations.push({
+      id: 'alloc-x', receiptId: 'rcpt-cny', invoiceId: 'inv-x',
+      amount: 5.10, currency: 'USD', receiptAmount: 36.47, receiptCurrency: 'CNY', at: '2026-10-11T04:00:00Z',
+    } as any);
+
+    const rows = monthlyVouchers(state, '2026-10');
+    // 应收确认 (pair) 与跨币种核销 (exchange) 贷方均为 36.47，汇兑损益为 0，1122 净额严格归零
+    const allocRows = rows.filter(l => l.source === 'RV-CNY/INV-X');
+    expect(allocRows.some(l => l.account === ACCOUNTS.fx[0])).toBe(false);
+    const netReceivable = rows.filter(l => l.account === ACCOUNTS.receivable[0])
+      .reduce((sum, l) => sum + Math.round((l.debit || 0) * 100) - Math.round((l.credit || 0) * 100), 0);
+    expect(netReceivable).toBe(0);
+  });
+});

@@ -156,3 +156,59 @@ it('W13: derives supplier defaultCurrency & recent payment terms, filters lines 
   expect(host.textContent).toContain('4,590.00 USD');
   expect(queryByRole(host, 'alert')).toBeNull();
 });
+
+it('W14: guards unsaved batch purchase edits on cancel and skips guard after save', async () => {
+  const state = makeState();
+  const onCancel = vi.fn(), onCreated = vi.fn();
+  const run = vi.fn(async () => ({ result: { id: 'po-batch-1', groupCode: 'BPO-9' } }));
+
+  act(() => root.render(
+    <MistRoot>
+      <ToastProvider>
+        <BatchPurchaseEditor state={state} domain="garment" entry="purchase" day="2026-10-13" run={run} onCancel={onCancel} onCreated={onCreated} />
+      </ToastProvider>
+    </MistRoot>,
+  ));
+
+  // 干净态直接取消不弹窗
+  await act(async () => getByRole(host, 'button', { name: '采购管理' }).click());
+  expect(queryByRole(document.body, 'dialog')).toBeNull();
+  expect(onCancel).toHaveBeenCalledTimes(1);
+  onCancel.mockClear();
+
+  // 修改交付地点后取消弹出未保存确认框
+  setValue(getByLabelText(host, '主要交付地点') as HTMLInputElement, '上海仓库');
+  await act(async () => getByRole(host, 'button', { name: '采购管理' }).click());
+  const dialog = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+  expect(onCancel).not.toHaveBeenCalled();
+  await act(async () => getByRole(dialog, 'button', { name: '继续编辑' }).click());
+  expect(queryByRole(document.body, 'dialog')).toBeNull();
+
+  await act(async () => getByRole(host, 'button', { name: '采购管理' }).click());
+  await act(async () => getByRole(getByRole(document.body, 'dialog', { name: '离开此页面？' }), 'button', { name: '放弃更改离开' }).click());
+  expect(onCancel).toHaveBeenCalledTimes(1);
+  onCancel.mockClear();
+
+  // 重新挂载完成保存后不误弹确认框
+  act(() => root.unmount());
+  root = createRoot(host);
+  act(() => root.render(
+    <MistRoot>
+      <ToastProvider>
+        <BatchPurchaseEditor state={state} domain="garment" entry="purchase" day="2026-10-13" run={run} onCancel={onCancel} onCreated={onCreated} />
+      </ToastProvider>
+    </MistRoot>,
+  ));
+  setValue(getByLabelText(host, '采购内容') as HTMLSelectElement, 'finished');
+  setValue(getByLabelText(host, '供应商') as HTMLSelectElement, 'sup-overseas');
+  setValue(getByLabelText(host, '主要交付地点') as HTMLInputElement, '上海仓库');
+  const table = getByRole(host, 'table', { name: '来源订单条目' });
+  const checks = [...table.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+  await act(async () => checks[0].click());
+  await act(async () => checks[1].click());
+  setValue(getByLabelText(host, '批量填入统一单价') as HTMLInputElement, '20');
+  await act(async () => getByRole(host, 'button', { name: '批量填单价' }).click());
+  await act(async () => getByRole(host, 'button', { name: /保存合并草稿/ }).click());
+  expect(queryByRole(document.body, 'dialog')).toBeNull();
+  expect(onCreated).toHaveBeenCalledWith('po-batch-1', 'finished');
+});

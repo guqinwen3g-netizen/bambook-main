@@ -10,7 +10,17 @@ import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform
 import { AGING_BUCKETS, paymentOutlook, payablesAging, supplierStatement } from '../../../../server/src/shared/mistPayableViews';
 import { monthlyVouchers, VOUCHER_HEADERS, voucherRow } from '../../../../server/src/shared/mistVoucherExport';
 import { downloadModuleXlsx } from './modules/ModuleWorkbench';
+import { sanitizeExportFilename } from '../runtime/exportRequests';
 import { fmt } from '../data';
+
+export function supplierStatementFilename(supplierName: string | undefined, currency: string, from: string, to: string, businessDate: string): string {
+  const safeSupplier = sanitizeExportFilename(supplierName ?? '', '供应商');
+  const range = [from, to].filter(Boolean).join('_');
+  return sanitizeExportFilename(
+    `供应商对账单-${safeSupplier}-${currency}${range ? `-${range}` : ''}-${businessDate}.xlsx`,
+    `供应商对账单-${businessDate}.xlsx`,
+  );
+}
 
 type Tab = 'outlook' | 'aging' | 'statement' | 'vouchers';
 export function FinanceLedgers() {
@@ -46,7 +56,7 @@ export function FinanceLedgers() {
             { key: 'd', header: '日期', render: l => l.date }, { key: 'k', header: '类型', render: l => ({ bill: '票据', payment: '付款', deduction: '扣款' }[l.kind]) }, { key: 'r', header: '单据', render: l => l.ref },
             { key: 'cr', header: '应付增加', align: 'right', render: l => l.credit ? fmt(l.credit, 2) : '' }, { key: 'dr', header: '支付 / 扣减', align: 'right', render: l => l.debit ? fmt(l.debit, 2) : '' }, { key: 'b', header: '余额', align: 'right', render: l => fmt(l.balance, 2) },
           ]} />
-          <div className="mist-row"><span className="mist-note">{uiText(`${sec.currency} 期初 ${fmt(sec.opening, 2)} · 期末 ${fmt(sec.closing, 2)}`)}</span><span className="mist-spacer" /><Button size="sm" onClick={() => downloadModuleXlsx(`供应商对账单-${suppliers.find(([id]) => id === supplierId)?.[1]}-${sec.currency}-${from}_${to}.xlsx`, [{ name: '对账单', headers: ['日期', '类型', '单据', '应付增加', '支付/扣减', '余额'], rows: [['', '期初', '', '', '', sec.opening], ...sec.lines.map(l => [l.date, ({ bill: '票据', payment: '付款', deduction: '扣款' })[l.kind], l.ref, l.credit || '', l.debit || '', l.balance]), ['', '期末', '', '', '', sec.closing]] }])}>{uiText('导出 Excel')}</Button></div>
+          <div className="mist-row"><span className="mist-note">{uiText(`${sec.currency} 期初 ${fmt(sec.opening, 2)} · 期末 ${fmt(sec.closing, 2)}`)}</span><span className="mist-spacer" /><Button size="sm" onClick={() => downloadModuleXlsx(supplierStatementFilename(suppliers.find(([id]) => id === supplierId)?.[1], sec.currency, from, to, today), [{ name: '对账单', headers: ['日期', '类型', '单据', '应付增加', '支付/扣减', '余额'], rows: [['', '期初', '', '', '', sec.opening], ...sec.lines.map(l => [l.date, ({ bill: '票据', payment: '付款', deduction: '扣款' })[l.kind], l.ref, l.credit || '', l.debit || '', l.balance]), ['', '期末', '', '', '', sec.closing]] }])}>{uiText('导出 Excel')}</Button></div>
         </div>)}
         {supplierId && !statement.length && <EmptyState compact title={uiText('该期间没有往来')} />}
       </>}
@@ -60,7 +70,7 @@ export function FinanceLedgers() {
           <div className="mist-row" style={{ flexWrap: 'wrap', gap: 12 }}>
             <Field label={uiText('月份')}><TextInput aria-label={uiText('凭证月份')} type="month" value={month} onChange={e => setMonth(e.target.value)} /></Field>
             <span className="mist-spacer" />
-            <Button variant="primary" disabled={!lines.length} onClick={() => downloadModuleXlsx(`凭证-${month}.xlsx`, [{ name: '凭证', headers: VOUCHER_HEADERS, rows: lines.map(voucherRow) }])}>{uiText('导出凭证 Excel')}</Button>
+            <Button variant="primary" disabled={!lines.length} onClick={() => downloadModuleXlsx(sanitizeExportFilename(month ? `凭证-${month}-${today}.xlsx` : `凭证-${today}.xlsx`, `凭证-${today}.xlsx`), [{ name: '凭证', headers: VOUCHER_HEADERS, rows: lines.map(voucherRow) }])}>{uiText('导出凭证 Excel')}</Button>
           </div>
           {lines.length ? <>
             <div className="mist-row" style={{ flexWrap: 'wrap', gap: 8 }} data-voucher-summary>

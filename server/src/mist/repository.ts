@@ -141,6 +141,70 @@ function canonical(value: any, depth = 0): string {
   if (typeof value === 'object' && value && Object.getPrototypeOf(value) === Object.prototype) return `{${Object.keys(value).filter(key => value[key] !== undefined).sort().map(key => `${JSON.stringify(key)}:${canonical(value[key], depth + 1)}`).join(',')}}`;
   fail('INVALID_INPUT', '请求必须是有效JSON', 400);
 }
+/** 零字符串分配校验 JSON 合法性：禁止 NaN/Infinity/bigint/symbol/非纯对象/循环引用，且嵌套深度不超过 32。 */
+export function assertJsonSafe(value: unknown, depth = 0, seen?: Set<object>): void {
+  if (depth > 32) fail('INVALID_INPUT', '请求嵌套层级过深', 400);
+  if (value === null || typeof value === 'boolean' || typeof value === 'string') return;
+  if (typeof value === 'number') {
+    if (Number.isFinite(value)) return;
+    fail('INVALID_INPUT', '请求必须是有效JSON', 400);
+  }
+  if (Array.isArray(value)) {
+    const active = seen ?? new Set<object>();
+    if (active.has(value)) fail('INVALID_INPUT', '请求必须是有效JSON', 400);
+    active.add(value);
+    try {
+      for (let i = 0; i < value.length; i++) assertJsonSafe(value[i], depth + 1, active);
+    } finally {
+      active.delete(value);
+    }
+    return;
+  }
+  if (typeof value === 'object' && value !== null && Object.getPrototypeOf(value) === Object.prototype) {
+    const active = seen ?? new Set<object>();
+    if (active.has(value)) fail('INVALID_INPUT', '请求必须是有效JSON', 400);
+    active.add(value);
+    try {
+      const record = value as Record<string, unknown>;
+      for (const key of Object.keys(record)) {
+        const entry = record[key];
+        if (entry !== undefined) assertJsonSafe(entry, depth + 1, active);
+      }
+    } finally {
+      active.delete(value);
+    }
+    return;
+  }
+  fail('INVALID_INPUT', '请求必须是有效JSON', 400);
+}
+/** 零分配短路 JSON 深度等价对比：与 canonical(a) === canonical(b) 语义等价（键序无关、忽略 undefined 属性、-0 === +0）。 */
+export function deepEqualJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (!deepEqualJson(a[i], b[i])) return false;
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  if (!plainRecord(a) || !plainRecord(b)) return false;
+  let countA = 0;
+  for (const key in a) {
+    if (!Object.prototype.hasOwnProperty.call(a, key)) continue;
+    const valA = a[key];
+    if (valA === undefined) continue;
+    countA++;
+    if (!Object.prototype.hasOwnProperty.call(b, key)) return false;
+    const valB = b[key];
+    if (valB === undefined || !deepEqualJson(valA, valB)) return false;
+  }
+  let countB = 0;
+  for (const key in b) {
+    if (!Object.prototype.hasOwnProperty.call(b, key)) continue;
+    if (b[key] !== undefined) countB++;
+  }
+  return countA === countB;
+}
 function identifier(value: unknown, label: string, maxLength = 120): string {
   if (typeof value !== 'string' || !value.trim() || value !== value.trim() || value.length > maxLength) fail('INVALID_INPUT', `${label}无效`, 400);
   return value;
@@ -213,7 +277,7 @@ export function mistChangeKeys(before: unknown, after: unknown): string[][] | nu
           const x = left.get(id), y = right.get(id);
             if (x === undefined || y === undefined) add([...path, 'i:' + id]);
             else if (path.length === 2 && path[0] === 'k:email' && path[1] === 'k:messages') walk(x, y, [...path, 'i:' + id]);
-            else if (canonical(x) !== canonical(y)) add([...path, 'i:' + id]);
+            else if (!deepEqualJson(x, y)) add([...path, 'i:' + id]);
         }
         return;
       }
@@ -221,7 +285,7 @@ export function mistChangeKeys(before: unknown, after: unknown): string[][] | nu
       for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) walk(a[key], b[key], [...path, 'k:' + key]);
       return;
     }
-    if (a === undefined || b === undefined || canonical(a) !== canonical(b)) add(path);
+    if (a === undefined || b === undefined || !deepEqualJson(a, b)) add(path);
   };
   walk(before, after, []);
   out.delete(JSON.stringify(['k:reviewerIds'])); // 由最新状态重新派生，不代表业务写入。
@@ -509,7 +573,7 @@ export class MistRepository {
     return taskSourcesVisible(c.sources,c.scopeHash,projected,row.state,scope)
       &&taskIntentRefsVisible(c.intentRefs??[],actor,projected);
   }
-  private assertTaskSources(row:MistWorkspaceRow,actor:TokenPayload,c:TaskRecord){if(!this.taskSourcesAllowed(row,actor,c))fail('AGENT_TASK_SCOPE_CHANGED','任务可见范围已变化，请重新安排任务',403);}
+  private assertTaskSources(row:MistWorkspaceRow,actor:TokenPayload,c:TaskRecord,visible?:MistState){if(!this.taskSourcesAllowed(row,actor,c,visible))fail('AGENT_TASK_SCOPE_CHANGED','任务可见范围已变化，请重新安排任务',403);}
   private async taskViewSourcesAllowed(db: any, row: MistWorkspaceRow, actor: TokenPayload, task: TaskRecord, visible?: MistState) {
     if (!this.taskSourcesAllowed(row, actor, task, visible)) return false;
     try {
@@ -550,7 +614,7 @@ export class MistRepository {
   /** Every envelope path (default, list, write acknowledgement and direct get)
    * uses the same task/source authorization. A missing cache remains fail-closed. */
   private async preparedView(db:any,row:MistWorkspaceRow,actor:TokenPayload){
-    await this.prepareFileAccess(row);
+    if(!ROW_FILE_PRIVACY.has(row))await this.prepareFileAccess(row);
     if(!TASK_PROPOSAL_ACCESS.has(row))await this.prepareTaskProposalAccess(db,row,actor);
     const view = this.view(row,actor), visible = new Set((view.state.decisionSignatures || []).map(item => item.id)), readable = new Set(view.state.files.map(item => item.id));
     const signatureReviewBindings: MistSignatureReviewBinding[] = [];
@@ -1460,10 +1524,19 @@ export class MistRepository {
       try { const response = await this.writeTransact(workspaceId, async db => {
         const permission = await permissionFor(db);
         const { actor, row } = await this.own(db, prior, workspaceId, permission, true, false, false, isAgentActor(prior) || !!confirmProposalId || input.command?.type === 'agent.proposal.reject');
+        const earlyScope = scopeOf(row);
+        // 本事务写前只读投影懒缓存：仅在同一未变更 row.state 上复用，不与 preparedView/this.view() 共享；row.state 一旦变化立即失效重算。
+        let cachedReadView: { state: MistState; view: ReturnType<MistRepository['accessView']> } | undefined;
+        const readView = () => {
+          if (!cachedReadView || cachedReadView.state !== row.state) {
+            cachedReadView = { state: row.state, view: this.accessView(row, actor, earlyScope) };
+          }
+          return cachedReadView.view;
+        };
         if(input.command?.type==='email.account.save'){const existing=row.state.email?.accounts.find(a=>a.id===input.command.payload?.id);if(existing?.kind==='shared'&&emailAccountAccessible(existing,actor.userId))await this.authorize(db,prior,'emails:admin');}
         await this.authorizeCompoundCommand(db, prior, input.command);
         if (input.command?.type === 'email.server.analysis' || input.command?.type === 'email.extraction.review') {
-          const visible = this.accessView(row, actor, scopeOf(row)).state;
+          const visible = readView().state;
           const message = visible.email.messages.find(m => m.id === input.command!.payload.id);
           if (!message) fail('NOT_FOUND', '邮件不存在或当前账号不可见', 404);
           const expected = input.command.type === 'email.server.analysis' ? input.command.payload.analysis.sourceHash : message!.analysis?.sourceHash;
@@ -1499,17 +1572,17 @@ export class MistRepository {
           await this.authorizeAiWrite(db,prior,risk);
           if(high&&(!reauthGrant||reauthGrant.proposalId!==confirmProposalId||reauthGrant.command!==canonical(input.command)||(!!locked&&reauthGrant.command!==canonical(locked))))fail('REAUTH_REQUIRED','确认高风险 AI 提议须输入本人当前登录密码',403);
         }
-        if(humanTaskProposal&&!humanTaskProposal.taskId){const visible=this.accessView(row, actor, scopeOf(row)).state;if(!this.proposalReadable(row,actor,humanTaskProposal.command)||!this.visibleCommandSources(row,actor,visible,humanTaskProposal.command))fail('FORBIDDEN','提议来源已不可见，请拒绝后重新核对',403);}
+        if(humanTaskProposal&&!humanTaskProposal.taskId){const visible=readView().state;if(!this.proposalReadable(row,actor,humanTaskProposal.command)||!this.visibleCommandSources(row,actor,visible,humanTaskProposal.command))fail('FORBIDDEN','提议来源已不可见，请拒绝后重新核对',403);}
         if(humanTaskProposal?.taskId){
           const task=(await taskRecord(db,workspaceId,humanTaskProposal.taskId)).value;
-          this.assertTaskSources(row,actor,task);
-          if(task.attachmentOrigins?.length)await this.assertTaskAttachmentOrigins(db,row,actor,task);
-          await this.assertTaskHistorySources(db,row,actor,task);
+          const visible=readView().state;
+          this.assertTaskSources(row,actor,task,visible);
+          if(task.attachmentOrigins?.length)await this.assertTaskAttachmentOrigins(db,row,actor,task,visible);
+          await this.assertTaskHistorySources(db,row,actor,task,visible);
           await assertHumanTaskProposal(db,actor,workspaceId,humanTaskProposal.taskId,humanTaskProposal.id,Date.now());
         }
         // 版本落后时只在能证明安全时把本命令重新应用到最新状态；否则照旧明确拒绝。
         const concurrent = row.revision === input.expectedRevision ? undefined : await this.concurrentChanges(db, workspaceId, row.revision, input.expectedRevision, upload ? 'files.add' : input.command?.type);
-        const earlyScope = scopeOf(row);
         const customerCommand = input.command?.type === 'agent.proposal.create' ? input.command.payload?.command : input.command;
         // Resolve the actual target before field authority, so a guessed private amount cannot become an existence oracle.
         if (companyRow(row) && ['market.customer.update','customer.update'].includes(customerCommand?.type)) {
@@ -1543,7 +1616,7 @@ export class MistRepository {
           if (Array.isArray(mailLinks) && mailLinks.length) {
             // Existence in company state is not enough: the target module and row
             // must both be readable. Stale links may still be explicitly unlinked.
-            const visible = this.accessView(row, actor, earlyScope).state;
+            const visible = readView().state;
             for (const link of mailLinks) if (link && emailLinkTarget(row.state, link) && !emailLinkTarget(visible, link)) fail('NOT_FOUND', '关联对象不存在或当前账号无权查看', 404);
           }
           if (input.command.type === 'email.followUp') {
@@ -1554,7 +1627,7 @@ export class MistRepository {
             if (!hasScope(recipient, 'emails:read') || !hasScope(recipient, 'emails:write')) fail('PRECONDITION', '负责人缺少邮件办理权限，请先核对岗位', 422);
           }
           if (input.command.type === 'email.submitExtraction') {
-            const visible = this.accessView(row, actor, earlyScope).state;
+            const visible = readView().state;
             const ownerId = emailBusinessOwner(visible, input.command.payload.link);
             if (!ownerId || !candidateIds(row).includes(ownerId)) fail('PRECONDITION', '请先核对业务负责人及其公司成员资格', 422);
             const recipient = await this.reviewSubject(db, actor, ownerId!, '业务负责人');
@@ -1572,7 +1645,7 @@ export class MistRepository {
             if(!hasScope(receiver,'orders:read')||!hasScope(receiver,'orders:write'))fail('PRECONDITION','接收账号缺少订单办理权限，请换人或由管理员调整岗位',422);
           }
           const known = new Set(row.state.files.map(file => file.id));
-          const allowed = new Set(this.accessView(row, actor, earlyScope).state.files.map(file => file.id));
+          const allowed = new Set(readView().state.files.map(file => file.id));
           // 印章图片不能被任何其他业务记录引用（邮件附件、审批附件等），只有维护印章本身可以引用。
           const sealImages = input.command.type === 'seal.save' ? new Set<string>() : sealFileIds(row.state);
           const check = (value: unknown): void => {
@@ -1583,7 +1656,7 @@ export class MistRepository {
           check(input.command.payload);
         }
         if (earlyScope && scopedTargetViolation(row.state, earlyScope, input.command, input.claimId, actor.userId)) fail('NOT_FOUND', '记录不存在或不在当前账号的业务范围内', 404);
-        if((input.command?.type==='agent.proposal.create'?input.command.payload?.command:input.command)?.type?.startsWith('development.reference.')&&developmentReferenceTargetViolation(row.state,this.accessView(row,actor,earlyScope).state,earlyScope,(input.command.type==='agent.proposal.create'?input.command.payload.command:input.command) as DevelopmentReferenceCommand))fail('NOT_FOUND','参考实物不存在或不在当前账号的业务范围内',404);
+        if((input.command?.type==='agent.proposal.create'?input.command.payload?.command:input.command)?.type?.startsWith('development.reference.')&&developmentReferenceTargetViolation(row.state,readView().state,earlyScope,(input.command.type==='agent.proposal.create'?input.command.payload.command:input.command) as DevelopmentReferenceCommand))fail('NOT_FOUND','参考实物不存在或不在当前账号的业务范围内',404);
         const scopeManagement = input.command?.type?.startsWith('teamScope.') || REVIEW_KIND_BY_COMMAND.has(input.command?.type);
         const crossIssue=input.command?.type==='fulfillment.materials.issue'?input.command.payload:undefined;
         const crossTarget=earlyScope&&crossIssue&&scopedMaterialIssueTargets(row.state,earlyScope)[crossIssue.id]?.some(option=>option.value===crossIssue.targetProductionId)?crossIssue.targetProductionId:undefined;
@@ -1599,7 +1672,7 @@ export class MistRepository {
         if (earlyScope && !scopeManagement && scopedReferenceViolation(row.state, earlyScope, input.command?.payload, ['market.quotation.save','order.create','order.governance.saveDraft'].includes(input.command?.type),crossRefs)) fail('NOT_FOUND', '来源记录不存在或不在当前账号的业务范围内', 404);
         const sampleCommand=input.command;
         if((sampleCommand?.type==='fulfillment.samples.create'||sampleCommand?.type==='fulfillment.samples.edit')&&sampleCommand.payload.manualLinks){
-          const visible=this.accessView(row,actor,earlyScope).state;
+          const visible=readView().state;
           const previous=sampleCommand.type==='fulfillment.samples.edit'?row.state.fulfillment.samples.find(s=>s.id===sampleCommand.payload.id)?.manualLinks:undefined;
           const links=sampleCommand.payload.manualLinks;
           for(const [key,newId] of Object.entries(links)){
@@ -1615,15 +1688,15 @@ export class MistRepository {
         if(upload&&input.claimId!==undefined)activeUploadClaim(row.state,input.claimId);
         const context = this.context(actor, input.command?.type?.startsWith('email.') ? undefined : row.state);
         if(input.command?.type==='fulfillment.documents.issue'){
-          if(earlyScope&&!this.accessView(row,actor,earlyScope).state.fulfillment.documents.some(d=>d.id===input.command.payload?.id))fail('NOT_FOUND','单据不存在或不在当前账号的业务范围内',404);
+          if(earlyScope&&!readView().state.fulfillment.documents.some(d=>d.id===input.command.payload?.id))fail('NOT_FOUND','单据不存在或不在当前账号的业务范围内',404);
           const document=row.state.fulfillment.documents.find(item=>item.id===input.command.payload.id);
           if(document?.status==='draft'){const problem=generatedDocumentIssueProblem(row.state,document);if(problem)fail('PRECONDITION',problem,422);}
         }
-        if (input.command?.type === 'team.weekly.archive') context.teamReportInput = { state: this.accessView(row,actor,scopeOf(row)).state, workspaceId: row.id, companyId: actor.companyId ?? null, permissions: teamReportReadPermissions(actor) };
+        if (input.command?.type === 'team.weekly.archive') context.teamReportInput = { state: readView().state, workspaceId: row.id, companyId: actor.companyId ?? null, permissions: teamReportReadPermissions(actor) };
         // 经 Agent（委托令牌）的写入在业务事件经办人后标注，账号与权限判断不受影响。
         if (isAgentActor(prior)) Object.assign(context, { actorName: `${context.actorName}（经 Agent）`, viaAgent: true, agentSessionId: prior.agentSessionId,...(prior.agentIdentity?{agentIdentity:prior.agentIdentity}:{}),...(prior.agentTaskLease?{agentTaskId:prior.agentTaskLease.taskId,agentTaskSourceRevision:prior.agentTaskSourceRevision}:{}) });
         if (MEMBER_PERSONAL_COMMANDS.includes(input.command?.type)) {
-          const visible = this.accessView(row, actor, scopeOf(row)).state;
+          const visible = readView().state;
           const { type, payload } = input.command;
           // calendar.delete / task.save（改已有事项）同样只能作用于本账号可见的日程与事项。
           const collection = type === 'notification.read' ? visible.notifications : type === 'task.complete' || (type === 'task.save' && payload.id) ? visible.tasks : (type === 'calendar.save' && payload.id) || type === 'calendar.delete' ? visible.calendar : undefined;
@@ -1669,7 +1742,7 @@ export class MistRepository {
           const credit = row.state.platform.credits.find(note => note.id === payload.creditId);
           if (!payload.correctsPrintId && credit?.printVersions?.some(version => version.sourceVersionId === payload.versionId)) fail('CREDIT_ALREADY_ISSUED', '该来源版本已签发，请读取已归档的正式原件', 409);
           const printSnapshot = prepareCreditDocumentSnapshot(row.state, payload.creditId, payload.versionId, context,payload.correctsPrintId?{correctsPrintId:payload.correctsPrintId,reason:payload.reason!}:undefined);
-          if(payload.correctsPrintId){const prior=credit!.printVersions!.find(version=>version.id===payload.correctsPrintId)!,originalFile=row.state.files.find(file=>file.id===prior.fileId);if(!originalFile||originalFile.name!==prior.fileName||originalFile.mimeType!=='application/pdf'||originalFile.size!==prior.bytes)fail('CREDIT_DOCUMENT_INVALID','缺少准确归档原件，不能更正',422);if(!this.accessView(row,actor).state.files.some(file=>file.id===originalFile.id))fail('CREDIT_DOCUMENT_NOT_FOUND','该贷项没有可读取的已签发原件',404);await this.issuedCreditBytes(workspaceId,originalFile,prior);}
+          if(payload.correctsPrintId){const prior=credit!.printVersions!.find(version=>version.id===payload.correctsPrintId)!,originalFile=row.state.files.find(file=>file.id===prior.fileId);if(!originalFile||originalFile.name!==prior.fileName||originalFile.mimeType!=='application/pdf'||originalFile.size!==prior.bytes)fail('CREDIT_DOCUMENT_INVALID','缺少准确归档原件，不能更正',422);if(!readView().state.files.some(file=>file.id===originalFile.id))fail('CREDIT_DOCUMENT_NOT_FOUND','该贷项没有可读取的已签发原件',404);await this.issuedCreditBytes(workspaceId,originalFile,prior);}
           const prepared = await this.creditArchiveBuilder(printSnapshot);
           stored = await this.files.write(workspaceId, prepared.file, context.now);
           context.creditDocumentIssue = bindIssueArchive(prepared, stored, { id: context.id, workspaceId, requestId: input.requestId });
@@ -1783,7 +1856,7 @@ export class MistRepository {
         for(const event of applied.state.events??[])if(!previousEvents.has(event.id))event.at=context.auditNow ?? context.now;
         if(upload&&input.claimId!==undefined)applied.result={...applied.result,claimId:input.claimId};
         if(this.contract.getMistReviewTasks)(applied.state as any).reviewerIds=[...new Set(this.contract.getMistReviewTasks(applied.state).flatMap(t=>t.reviewerIds))];
-        canonical(applied.state); canonical(applied.result);
+        assertJsonSafe(applied.state); assertJsonSafe(applied.result);
         const changeKeys = mistChangeKeys(row.state, applied.state);
         if(humanTaskProposal?.sourceRevision!==undefined&&humanTaskProposal.sourceRevision<row.revision){const changed=await this.concurrentChanges(db,workspaceId,row.revision,humanTaskProposal.sourceRevision,undefined,true),system=new Set(['k:agentProposals','k:events','k:tasks','k:notifications','k:calendar','k:reviewerIds']),readKeys=[...(command.type.startsWith('development.incoming.')?developmentIncomingReadKeys(row.state,command as DevelopmentIncomingCommand):[]),...(command.type.startsWith('development.reference.')?developmentReferenceReadKeys(row.state,command as DevelopmentReferenceCommand):[]),...developmentTaskLifecycleReadKeys(row.state,command),...materialReadKeys(row.state,command),...trimTaskReadKeys(row.state,command)];if(!changeKeys||[...changeKeys.filter(key=>!system.has(key[0])),...readKeys].some(key=>changed.some(other=>overlapping(key,other))))fail('REVISION_CONFLICT','提议来源已更新，请重新读取后再提出',409);}
         // 行级范围写侧：受限岗位不能改看不到的业务，也不能在看不到的业务下新建。
@@ -2075,7 +2148,7 @@ export class MistRepository {
       const previousEvents=new Set((row.state.events??[]).map((event:{id:string})=>event.id));
       for(const event of applied.state.events??[])if(!previousEvents.has(event.id))event.at=context.auditNow ?? context.now;
       (applied.state as any).reviewerIds=[...new Set(this.reviews(applied.state).flatMap(t=>t.reviewerIds))];
-      canonical(applied.state);canonical(applied.result);
+      assertJsonSafe(applied.state);assertJsonSafe(applied.result);
       const changeKeys=mistChangeKeys(row.state,applied.state);
       if(concurrent&&(!changeKeys||changeKeys.some(key=>concurrent.some(other=>overlapping(key,other)))))fail('REVISION_CONFLICT','业务记录已有更新，请刷新审批并重新核对',409);
       const next=await db.mistWorkspace.update({where:{id:workspaceId},data:{state:applied.state,revision:row.revision+1}});

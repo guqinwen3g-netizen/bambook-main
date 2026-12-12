@@ -70,3 +70,99 @@ it('exposes standard aria-sort state on sortable column headers and avoids obser
     (globalThis as any).ResizeObserver = OriginalRO;
   }
 });
+
+it('activates clickable row on Space with preventDefault, without intercepting Space inside inner input/button/textarea', () => {
+  const open = vi.fn();
+  act(() =>
+    root.render(
+      <MistRoot>
+        <DataTable
+          ariaLabel="interactive"
+          rows={[{ id: 'r1' }]}
+          rowKey={r => r.id}
+          onRowClick={open}
+          columns={[
+            {
+              key: 'controls',
+              header: 'Controls',
+              render: () => (
+                <div>
+                  <input aria-label="name" />
+                  <textarea aria-label="memo" />
+                  <button type="button">Inline</button>
+                </div>
+              ),
+            },
+          ]}
+        />
+      </MistRoot>,
+    ),
+  );
+
+  const row = host.querySelector('[role="row"][data-clickable]') as HTMLElement;
+  for (const el of [
+    host.querySelector('input') as HTMLElement,
+    host.querySelector('textarea') as HTMLElement,
+    host.querySelector('button') as HTMLElement,
+  ]) {
+    const evt = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
+    act(() => { el.dispatchEvent(evt); });
+    expect(evt.defaultPrevented).toBe(false);
+    expect(open).not.toHaveBeenCalled();
+  }
+
+  const rowSpace = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
+  act(() => { row.dispatchEvent(rowSpace); });
+  expect(rowSpace.defaultPrevented).toBe(true);
+  expect(open).toHaveBeenCalledTimes(1);
+});
+
+it('sorts strings naturally with zh-Hans-CN numeric collation and clears stale sort when columns change', () => {
+  const rows = [
+    { id: '1', code: 'ORD-10', name: '森马' },
+    { id: '2', code: 'ORD-2', name: '安踏' },
+    { id: '3', code: 'ORD-1', name: '波司登' },
+  ];
+  const fullCols = [
+    { key: 'code', header: '编号', render: (r: typeof rows[number]) => r.code, sortValue: (r: typeof rows[number]) => r.code },
+    { key: 'name', header: '客户', render: (r: typeof rows[number]) => r.name, sortValue: (r: typeof rows[number]) => r.name },
+  ];
+  const reducedCols = [
+    { key: 'name', header: '客户', render: (r: typeof rows[number]) => r.name, sortValue: (r: typeof rows[number]) => r.name },
+  ];
+
+  function Harness({ compact }: { compact: boolean }) {
+    return (
+      <MistRoot>
+        <DataTable ariaLabel="natural-sort" rows={rows} rowKey={r => r.id} columns={compact ? reducedCols : fullCols} />
+      </MistRoot>
+    );
+  }
+
+  act(() => root.render(<Harness compact={false} />));
+  const codeHeader = host.querySelectorAll<HTMLElement>('[role="columnheader"]')[0];
+  act(() => codeHeader.click());
+  const firstColValues = () =>
+    Array.from(host.querySelectorAll<HTMLElement>('[role="row"]:not(.mist-thead)')).map(
+      row => row.querySelectorAll('[role="cell"]')[0]?.textContent,
+    );
+  expect(firstColValues()).toEqual(['ORD-1', 'ORD-2', 'ORD-10']);
+
+  // Natural zh-Hans-CN sorting on Chinese column
+  const nameHeader = host.querySelectorAll<HTMLElement>('[role="columnheader"]')[1];
+  act(() => nameHeader.click());
+  const expectedZh = ['安踏', '波司登', '森马'].sort((a, b) => a.localeCompare(b, 'zh-Hans-CN', { numeric: true, sensitivity: 'base' }));
+  const secondColValues = () =>
+    Array.from(host.querySelectorAll<HTMLElement>('[role="row"]:not(.mist-thead)')).map(
+      row => row.querySelectorAll('[role="cell"]')[1]?.textContent,
+    );
+  expect(secondColValues()).toEqual(expectedZh);
+
+  // Switch back to sorting by 'code', then remove 'code' column -> sort resets cleanly
+  act(() => codeHeader.click());
+  expect(codeHeader.getAttribute('aria-sort')).toBe('ascending');
+  act(() => root.render(<Harness compact={true} />));
+  const remainingHeader = host.querySelectorAll<HTMLElement>('[role="columnheader"]')[0];
+  expect(remainingHeader.getAttribute('aria-sort')).toBe('none');
+  expect(firstColValues()).toEqual(['森马', '安踏', '波司登']);
+});
