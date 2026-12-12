@@ -545,3 +545,79 @@ it('guards ComposePane against losing unsaved draft on close/cancel/navigation a
   expect(document.querySelector('.mist-mail-composer')).toBeNull();
   expect(document.querySelector('[role="dialog"]')).toBeNull();
 });
+
+it('W24: prunes hidden selected IDs on search and category filters so email.purge and bulk actions never affect hidden messages', async () => {
+  const s = realState() as any;
+  const baseMsg = s.email.messages[0];
+  s.email.messages = [
+    { ...baseMsg, id: 'mail-trash-keep', folder: 'trash', subject: '重要客户合同附件', body: '请永久保留原件', at: '2026-10-14T02:00:00Z', category: { label: '订单往来', source: 'rule', detail: '' } },
+    { ...baseMsg, id: 'mail-trash-drop', folder: 'trash', subject: '过期推广垃圾', body: '可以彻底清理', at: '2026-10-14T01:00:00Z', category: { label: '推广通知', source: 'rule', detail: '' } },
+    { ...baseMsg, id: 'mail-in-a', folder: 'inbox', subject: 'Alpha 询价', body: '面料报价', at: '2026-10-14T04:00:00Z', category: { label: '订单往来', source: 'rule', detail: '' } },
+    { ...baseMsg, id: 'mail-in-b', folder: 'inbox', subject: 'Beta 对账', body: '月度对账单', at: '2026-10-14T03:00:00Z', category: { label: '财务对账', source: 'rule', detail: '' } },
+  ];
+  store.state = s;
+  render();
+
+  const nav = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('.mist-mail-navitem')].find(b => b.querySelector('.mist-mail-navlabel')?.textContent?.startsWith(label))!;
+  const setSearch = (val: string) => {
+    const search = document.querySelector<HTMLInputElement>('input[placeholder^="搜索主题"]')!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, val);
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+  const bulkSelectAll = () => host.querySelector('[data-mail-bulk] input[type="checkbox"]') as HTMLInputElement;
+
+  // 1. Trash: select 2 -> search down to 1 -> count becomes 1, select-all stays accurate, purge sends ONLY the 1 visible ID
+  await click(nav('已删除'));
+  await click(button('多选')!);
+  await click(bulkSelectAll());
+  expect(host.querySelector('[data-mail-bulk]')?.textContent).toContain('已选 2');
+  expect(bulkSelectAll().checked).toBe(true);
+
+  setSearch('过期推广');
+  expect(host.querySelectorAll('[data-mail-row]').length).toBe(1);
+  expect(host.querySelector('[data-mail-bulk]')?.textContent).toContain('已选 1');
+  expect(bulkSelectAll().checked).toBe(true);
+
+  await click(button('彻底删除')!);
+  const purgeBtn = [...document.querySelectorAll('button')].find(b => b.textContent?.trim() === '彻底删除 1 封') as HTMLButtonElement;
+  expect(purgeBtn).toBeDefined();
+  await click(purgeBtn);
+  expect(store.run).toHaveBeenCalledWith({ type: 'email.purge', payload: { ids: ['mail-trash-drop'] } });
+  expect(store.run.mock.calls.at(-1)![0].payload.ids).not.toContain('mail-trash-keep');
+
+  // 2. Inbox: select 1 of 2 -> search hides selected item and shows the other unselected item -> count is 0, select-all is FALSE, clearing search does NOT resurrect hidden selection
+  store.run.mockClear();
+  setSearch('');
+  await click(nav('收件箱'));
+  await click(button('多选')!);
+  const rowACheck = host.querySelector('[data-mail-row="mail-in-a"] input[type="checkbox"]') as HTMLInputElement;
+  await click(rowACheck);
+  expect(host.querySelector('[data-mail-bulk]')?.textContent).toContain('已选 1');
+  expect(bulkSelectAll().checked).toBe(false);
+
+  setSearch('Beta');
+  expect(host.querySelectorAll('[data-mail-row]').length).toBe(1);
+  expect(host.querySelector('[data-mail-bulk]')?.textContent).toContain('已选 0');
+  expect(bulkSelectAll().checked).toBe(false);
+  expect(button('归档')!.disabled).toBe(true);
+  expect(button('删除')!.disabled).toBe(true);
+  expect(button('标为已读')!.disabled).toBe(true);
+
+  // Clearing search keeps mail-in-a pruned
+  setSearch('');
+  expect(host.querySelector('[data-mail-bulk]')?.textContent).toContain('已选 0');
+  expect((host.querySelector('[data-mail-row="mail-in-a"] input[type="checkbox"]') as HTMLInputElement).checked).toBe(false);
+
+  // 3. Select both inbox messages -> filter by category down to 1 -> bulk archive only sends the 1 visible ID
+  await click(bulkSelectAll());
+  expect(host.querySelector('[data-mail-bulk]')?.textContent).toContain('已选 2');
+  const categoryBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('分类'))!;
+  await click(categoryBtn);
+  const optionItem = [...document.querySelectorAll('[role="menuitemradio"]')].find(el => el.textContent?.trim() === '订单往来') as HTMLElement;
+  await click(optionItem);
+  expect(host.querySelector('[data-mail-bulk]')?.textContent).toContain('已选 1');
+  await click(button('归档')!);
+  expect(store.run).toHaveBeenCalledWith({ type: 'email.bulk', payload: { ids: ['mail-in-a'], action: 'archive' } });
+});

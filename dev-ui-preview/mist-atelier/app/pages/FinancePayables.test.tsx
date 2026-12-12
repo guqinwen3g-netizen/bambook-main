@@ -124,7 +124,7 @@ it('does not replace an unavailable work-item contract with another approved con
 });
 
 it('opens a routed settlement after workspace facts load and after navigating from another payable tab',async()=>{
- const state=store.value.state;state.payables.settlements=[{id:'handoff-settlement',code:'ST-HANDOFF',purchaseId:po.id,purchaseCode:po.code,supplierId:po.supplierId,supplier:po.supplier,currency:po.currency,unit:po.unit,price:po.price,receiptIds:[],quantity:1,rejected:0,amount:po.price,final:false,disputes:[],note:'原结算依据',fileIds:[],state:'pending',submitterId:'business',submittedBy:'业务员',submittedAt:ctx.now}];route.id='handoff-settlement';store.value.state=null;render();store.value.state=state;render();expect(getByRole(host,'table',{name:'供应商结算'})).toBeTruthy();expect(host.querySelector('[data-settlement="handoff-settlement"]')).toBeTruthy();await click(/^应付票据 ·/);expect(getByRole(host,'table',{name:'应付票据'})).toBeTruthy();state.payables.settlements.push({...state.payables.settlements[0],id:'another-settlement',code:'ST-ANOTHER'});route={...route,id:'another-settlement'};render();expect(getByRole(host,'table',{name:'供应商结算'})).toBeTruthy();expect(host.querySelector('[data-settlement="another-settlement"]')).toBeTruthy();
+ const state=store.value.state;state.payables.settlements=[{id:'handoff-settlement',code:'ST-HANDOFF',purchaseId:po.id,purchaseCode:po.code,supplierId:po.supplierId,supplier:po.supplier,currency:po.currency,unit:po.unit,price:po.price,receiptIds:[],quantity:1,rejected:0,amount:po.price,final:false,disputes:[],note:'原结算依据',fileIds:[],state:'pending',submitterId:'business',submittedBy:'业务员',submittedAt:ctx.now}];route.id='handoff-settlement';store.value.state=null;render();store.value.state=state;render();expect(getByRole(host,'table',{name:'供应商结算'})).toBeTruthy();expect(host.querySelector('[data-settlement="handoff-settlement"]')).toBeTruthy();await click(/^应付票据 ·/);expect(getByRole(host,'table',{name:'应付票据'})).toBeTruthy();state.payables.settlements.push({...state.payables.settlements[0],id:'another-settlement',code:'ST-ANOTHER'});store.value.state={...state};route={...route,id:'another-settlement'};render();expect(getByRole(host,'table',{name:'供应商结算'})).toBeTruthy();expect(host.querySelector('[data-settlement="another-settlement"]')).toBeTruthy();
 });
 
 it('财务首屏「待登记票据」卡的深链直接打开待登记来源视图，之后手动切页签不被路由覆盖', async () => {
@@ -168,7 +168,7 @@ it.each([false,true])('preserves a bill editor across responsive detail changes 
   vi.stubGlobal('matchMedia',vi.fn((query:string)=>query==='(max-width: 1180px)'?media:{matches:false,addEventListener:vi.fn(),removeEventListener:vi.fn()}));
   try{
     const id=disputedSettlement(),settlement=store.value.state.payables.settlements.find((row:any)=>row.id===id);
-    settlement.state='confirmed';settlement.confirmation={actorId:'finance',actor:'财务',at:ctx.now,prepaymentApplied:0,suggestedPrepayment:0,adjustReason:'',note:'已确认'};render();
+    settlement.state='confirmed';settlement.confirmation={actorId:'finance',actor:'财务',at:ctx.now,prepaymentApplied:0,suggestedPrepayment:0,adjustReason:'',note:'已确认'};store.value.state={...store.value.state};render();
     await click('按结算登记票据');const editor=getByRole(document.body,'dialog',{name:'登记供应商票据'});
     input('供应商发票号','VAT-RESPONSIVE-01');
     await act(async()=>{compact=!initialCompact;listeners.forEach(listener=>listener());});

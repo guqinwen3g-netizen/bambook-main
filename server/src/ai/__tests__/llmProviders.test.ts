@@ -9,7 +9,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { resolveLlmProviderChain, createLlmCompleter, testLlmProvider, resetLlmProviderCircuitBreakers, LLM_CIRCUIT_COOLDOWN_MS } from '../llmProviders';
+import { resolveLlmProviderChain, createLlmCompleter, testLlmProvider, resetLlmProviderCircuitBreakers, LLM_CIRCUIT_COOLDOWN_MS, LLM_INVALID_RESPONSE_REPLY } from '../llmProviders';
 
 // 隔离本机开发目录 server/private/ai-subscriptions，避免本地平台模型配置污染纯单测断言
 process.env.BAMBOOK_AI_SUBSCRIPTION_DIR = path.join(os.tmpdir(), 'bambook-llm-providers-test-empty');
@@ -550,6 +550,277 @@ describe('E. 流式快切与全链熔断半开自愈', () => {
       // All configured providers are now open, so the next call half-open probes the earliest one and recovers immediately
       await expect(complete(BASE_INPUT)).resolves.toBe('half-open-recovered');
       expect(fetchMock).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('F. 可撤回流 onAttemptReset 故障转移、防拼接污染与 assistant-chat 单次限时', () => {
+  function sseResponse(chunks: string[]): Response {
+    const body = [...chunks.map(c => `data: ${JSON.stringify({ choices: [{ delta: { content: c } }] })}`), 'data: [DONE]\n'].join('\n');
+    return new Response(body, { status: 200 });
+  }
+
+  it('calls onAttemptReset and fails over to healthy backup after primary emits "{" then drops mid-stream (error & idle timeout)', async () => {
+    vi.useFakeTimers();
+    try {
+      process.env.ARK_API_KEY = 'primary-secret-key';
+      process.env.BAMBOOK_LLM_BACKUP_URL = 'https://backup.example/v1';
+      process.env.BAMBOOK_LLM_BACKUP_KEY = 'backup-secret-key';
+      const encoder = new TextEncoder();
+
+      // Case 1: Mid-stream network disconnect after emitting "{"
+      const brokenStream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"{"}}]}\n'));
+        },
+        pull(controller) {
+          controller.error(Object.assign(new Error('socket hang up'), { cause: { code: 'ECONNRESET' } }));
+        },
+      });
+      const fetchMock = vi.fn()
+        .mockResolvedValueOnce(new Response(brokenStream, { status: 200 }))
+        .mockResolvedValueOnce(sseResponse(['{"ok":', '"from-backup"}']));
+      vi.stubGlobal('fetch', fetchMock);
+
+      let preview = '';
+      const onAttemptReset = vi.fn(() => { preview = ''; });
+      const reply1 = await createLlmCompleter({ platformProfile: 'agent-task' })({
+        ...BASE_INPUT,
+        onDelta: chunk => { preview += chunk; },
+        onAttemptReset,
+      });
+      expect(reply1).toBe('{"ok":"from-backup"}');
+      expect(preview).toBe('{"ok":"from-backup"}');
+      expect(onAttemptReset).toHaveBeenCalledTimes(1);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(String(fetchMock.mock.calls[1][0])).toBe('https://backup.example/v1/chat/completions');
+
+      // Case 2: Stream idle timeout after emitting "{"
+      const hangingAfterBrace = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"{"}}]}\n'));
+        },
+      });
+      const fetchMock2 = vi.fn()
+        .mockResolvedValueOnce(new Response(hangingAfterBrace, { status: 200 }))
+        .mockResolvedValueOnce(sseResponse(['{"ok":"after-idle"}']));
+      vi.stubGlobal('fetch', fetchMock2);
+
+      let preview2 = '';
+      const onAttemptReset2 = vi.fn(() => { preview2 = ''; });
+      const pending2 = createLlmCompleter({
+        platformProfile: 'agent-task',
+        streamFirstByteTimeoutMs: 5_000,
+        streamIdleTimeoutMs: 1_000,
+      })({
+        ...BASE_INPUT,
+        onDelta: chunk => { preview2 += chunk; },
+        onAttemptReset: onAttemptReset2,
+      });
+      await vi.advanceTimersByTimeAsync(1_050);
+      await expect(pending2).resolves.toBe('{"ok":"after-idle"}');
+      expect(preview2).toBe('{"ok":"after-idle"}');
+      expect(onAttemptReset2).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('calls onAttemptReset and fails over when primary emits "{" then hits agent-task per-attempt deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      process.env.ARK_API_KEY = 'primary-secret-key';
+      process.env.BAMBOOK_LLM_BACKUP_URL = 'https://backup.example/v1';
+      process.env.BAMBOOK_LLM_BACKUP_KEY = 'backup-secret-key';
+      const encoder = new TextEncoder();
+      const slowAfterBrace = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"{"}}]}\n'));
+        },
+      });
+      const fetchMock = vi.fn()
+        .mockResolvedValueOnce(new Response(slowAfterBrace, { status: 200 }))
+        .mockResolvedValueOnce(sseResponse(['{"name":"bambook_task","arguments":{"action":"finish","outcome":"succeeded","result":"备用接管"}}']));
+      vi.stubGlobal('fetch', fetchMock);
+
+      let preview = '';
+      const onAttemptReset = vi.fn(() => { preview = ''; });
+      const pending = createLlmCompleter({
+        platformProfile: 'agent-task',
+        streamFirstByteTimeoutMs: 60_000,
+        streamIdleTimeoutMs: 60_000,
+      })({
+        ...BASE_INPUT,
+        onDelta: chunk => { preview += chunk; },
+        onAttemptReset,
+      });
+
+      await vi.advanceTimersByTimeAsync(44_999);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(preview).toBe('{');
+      expect(onAttemptReset).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(pending).resolves.toContain('备用接管');
+      expect(onAttemptReset).toHaveBeenCalledTimes(1);
+      expect(preview).toBe('{"name":"bambook_task","arguments":{"action":"finish","outcome":"succeeded","result":"备用接管"}}');
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('rolls back and fails over on validateResponse failure when onAttemptReset is supplied, but blocks silent splicing when omitted', async () => {
+    process.env.ARK_API_KEY = 'primary-secret-key';
+    process.env.BAMBOOK_LLM_BACKUP_URL = 'https://backup.example/v1';
+    process.env.BAMBOOK_LLM_BACKUP_KEY = 'backup-secret-key';
+
+    const validateJson = (reply: string) => {
+      try { JSON.parse(reply); } catch { throw new Error('MODEL_PLAN_INVALID'); }
+    };
+
+    // 1) With onAttemptReset: truncated JSON fails validateResponse → reset + clean backup takeover
+    const fetchWithReset = vi.fn()
+      .mockResolvedValueOnce(sseResponse(['{"name":"bambook_task","arguments":{"action":"finish","result":"脏半截']))
+      .mockResolvedValueOnce(sseResponse(['{"name":"bambook_task","arguments":{"action":"finish","result":"干净完整"}}']));
+    vi.stubGlobal('fetch', fetchWithReset);
+
+    let buf = '';
+    const onAttemptReset = vi.fn(() => { buf = ''; });
+    const okReply = await createLlmCompleter({ platformProfile: 'agent-task', validateResponse: validateJson })({
+      ...BASE_INPUT,
+      onDelta: c => { buf += c; },
+      onAttemptReset,
+    });
+    expect(okReply).toBe('{"name":"bambook_task","arguments":{"action":"finish","result":"干净完整"}}');
+    expect(buf).toBe(okReply);
+    expect(onAttemptReset).toHaveBeenCalledTimes(1);
+    expect(fetchWithReset).toHaveBeenCalledTimes(2);
+
+    // 2) Without onAttemptReset: emittedDelta === true + validateResponse failure MUST NOT failover or splice backup output
+    const fetchWithoutReset = vi.fn()
+      .mockResolvedValueOnce(sseResponse(['已吐出的半截正文']))
+      .mockResolvedValueOnce(sseResponse(['绝不应被拼接的备用正文']));
+    vi.stubGlobal('fetch', fetchWithoutReset);
+
+    const emitted: string[] = [];
+    let caught: any;
+    try {
+      await createLlmCompleter({ platformProfile: 'assistant-chat', validateResponse: validateJson })({
+        ...BASE_INPUT,
+        onDelta: c => emitted.push(c),
+      });
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    expect(caught.message).toBe('MODEL_PLAN_INVALID');
+    expect(caught[LLM_INVALID_RESPONSE_REPLY]).toBe('已吐出的半截正文');
+    expect(emitted).toEqual(['已吐出的半截正文']);
+    expect(fetchWithoutReset).toHaveBeenCalledTimes(1);
+  });
+
+  it('enforces per-provider attempt deadline for assistant-chat before irreversible delta, and disarms it once delta starts flowing', async () => {
+    vi.useFakeTimers();
+    try {
+      process.env.ARK_API_KEY = 'primary-secret-key';
+      process.env.BAMBOOK_LLM_BACKUP_URL = 'https://backup.example/v1';
+      process.env.BAMBOOK_LLM_BACKUP_KEY = 'backup-secret-key';
+
+      const waitForAbort = (_url: string, init: RequestInit) => new Promise<Response>((_resolve, reject) => {
+        init.signal!.addEventListener('abort', () => reject(init.signal!.reason), { once: true });
+      });
+
+      // 1) Hanging primary (no irreversible delta emitted) switches to backup within 25s default cap
+      const fetchHang = vi.fn()
+        .mockImplementationOnce(waitForAbort)
+        .mockResolvedValueOnce(sseResponse(['备用通道秒级接管']));
+      vi.stubGlobal('fetch', fetchHang);
+
+      const deltas1: string[] = [];
+      const pending1 = createLlmCompleter({
+        platformProfile: 'assistant-chat',
+        streamFirstByteTimeoutMs: 30_000,
+      })({ ...BASE_INPUT, onDelta: c => deltas1.push(c) });
+
+      await vi.advanceTimersByTimeAsync(24_999);
+      expect(fetchHang).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(pending1).resolves.toBe('备用通道秒级接管');
+      expect(deltas1).toEqual(['备用通道秒级接管']);
+      expect(fetchHang).toHaveBeenCalledTimes(2);
+      expect(String(fetchHang.mock.calls[1][0])).toBe('https://backup.example/v1/chat/completions');
+
+      // 2) With explicit 45s deadlineAt, primary gets fair budget split (22.5s) leaving 22.5s for backup
+      resetLlmProviderCircuitBreakers();
+      const fetchBudget = vi.fn()
+        .mockImplementationOnce(waitForAbort)
+        .mockResolvedValueOnce(sseResponse(['预算分摊切备用成功']));
+      vi.stubGlobal('fetch', fetchBudget);
+
+      const pending2 = createLlmCompleter({ platformProfile: 'assistant-chat' })({
+        ...BASE_INPUT,
+        deadlineAt: Date.now() + 45_000,
+        onDelta: vi.fn(),
+      });
+      await vi.advanceTimersByTimeAsync(22_499);
+      expect(fetchBudget).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(pending2).resolves.toBe('预算分摊切备用成功');
+      expect(fetchBudget).toHaveBeenCalledTimes(2);
+
+      // 3) Once primary emits an irreversible delta, attempt deadline is disarmed so healthy 30s stream completes cleanly
+      resetLlmProviderCircuitBreakers();
+      const encoder = new TextEncoder();
+      const steadyLongStream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          setTimeout(() => {
+            controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"首段"}}]}\n'));
+          }, 1_000);
+          setTimeout(() => {
+            controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"中段"}}]}\n'));
+          }, 15_000);
+          setTimeout(() => {
+            controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"尾段"}}]}\ndata: [DONE]\n'));
+            controller.close();
+          }, 29_000);
+        },
+      });
+      const fetchSteady = vi.fn()
+        .mockResolvedValueOnce(new Response(steadyLongStream, { status: 200 }))
+        .mockResolvedValueOnce(sseResponse(['不应调用备用']));
+      vi.stubGlobal('fetch', fetchSteady);
+
+      const deltas3: string[] = [];
+      const pending3 = createLlmCompleter({ platformProfile: 'assistant-chat' })({
+        ...BASE_INPUT,
+        deadlineAt: Date.now() + 45_000,
+        onDelta: c => deltas3.push(c),
+      });
+      await vi.advanceTimersByTimeAsync(30_000);
+      await expect(pending3).resolves.toBe('首段中段尾段');
+      expect(deltas3).toEqual(['首段', '中段', '尾段']);
+      expect(fetchSteady).toHaveBeenCalledTimes(1);
+
+      // 4) With only 1 healthy provider (no backup configured), assistant-chat must NOT shorten the 45s total deadline
+      resetLlmProviderCircuitBreakers();
+      delete process.env.BAMBOOK_LLM_BACKUP_URL;
+      delete process.env.BAMBOOK_LLM_BACKUP_KEY;
+      const fetchSingle = vi.fn((_url: string, init?: RequestInit) => new Promise<Response>((resolve, reject) => {
+        const t = setTimeout(() => resolve(okCompletion('单通道35秒成功')), 35_000);
+        init?.signal?.addEventListener('abort', () => { clearTimeout(t); reject(init.signal!.reason); }, { once: true });
+      }));
+      vi.stubGlobal('fetch', fetchSingle);
+
+      const pending4 = createLlmCompleter({ platformProfile: 'assistant-chat' })({
+        ...BASE_INPUT,
+        deadlineAt: Date.now() + 45_000,
+      });
+      await vi.advanceTimersByTimeAsync(35_000);
+      await expect(pending4).resolves.toBe('单通道35秒成功');
+      expect(fetchSingle).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }

@@ -1,7 +1,7 @@
 import {describe,it,expect} from 'vitest';
 import {seedIssuedClaimSource,testClaimNumberConsumer} from './mistClaimTestFixtures';
 import {applyMistCommand,createMistState,type MistContext,type MistState} from './mistWorkspace';
-import {calculatePlatformBom,calculatePlatformPricing,platformBusinessDate,getPlatformReviews,platformCommandPermission,platformCreditRemaining,roundHalfUpToCentsText,type PlatformCommand} from './mistPlatform';
+import {calculatePlatformBom,calculatePlatformPricing,getExecutedClaimGoodsSource,getPlatformClaimSourceOptions,isCreditApplicationActive,platformBusinessDate,getPlatformReviews,platformCommandPermission,platformCreditAppliedMinor,platformCreditRemaining,roundHalfUpToCentsText,type PlatformCommand} from './mistPlatform';
 function fixture(){let i=0;const c:MistContext={id:()=>`platform-${++i}`,now:'2026-10-13T08:00:00.000Z',actorName:'业务员',actorId:'sales',members:[{id:'sales',name:'业务员',active:true,groups:['fabric','garment']}],consumeBusinessNumber:testClaimNumberConsumer('2026-10-13T08:00:00.000Z'),authority:{supplier:{},claimReviewerId:'leader',orderReviewerIds:{garment:['leader'],fabric:['leader']}}};let state=createMistState(c,'empty');state.customers.push({id:'customer',name:'真实客户',code:'C1',country:'CN',city:'',industry:'',owner:'业务员',ownerId:'sales',grade:'A',currency:'USD',terms:'',incoterm:'FOB',categories:'',creditLimit:1000,since:'2026-01-01'});state=applyMistCommand(state,{type:'order.create',payload:{type:'garment',customerId:'customer',season:'AW',currency:'USD',due:'2026-11-10',ownerId:'sales',lines:[{fulfillmentMode:'cmt',cmtIncludedItems:[],name:'成衣',style:'A',img:'coat',qty:10,unit:'件',price:10}]}},c).state;return{c,state,orderId:state.orders[0].id};}
 const run=(state:MistState,command:PlatformCommand,c:MistContext)=>applyMistCommand(state,command,c);
 function orderApprovalFixture(status:'draft'|'pending'|'approved'='approved'){
@@ -212,5 +212,244 @@ describe('Mist platform business evidence',()=>{
   expect(r.state.market.quotations[0].lines[1].price).toBe('35.86');
   expect(r.state.market.quotations[0].lines[1].amount).toBe('358.60');
   expect(r.state.market.quotations[0].total).toBe('459.60');
+ });
+
+ it('restores credit balance and blocks zero-payout claim closure after reversing a credit refund payment, allowing re-refund or invoice apply',()=>{
+  const f=approvedClaim('Allowance');
+  let r=run(f.state,{type:'platform.claim.execute',payload:{id:f.dispositionId,warehouseId:f.warehouseId}},f.c);
+  const credit=r.state.platform.credits[0];
+  expect(platformCreditRemaining(r.state,credit.id)).toBe(20);
+
+  // 全额现金退款后余额清零
+  r=run(r.state,{type:'platform.credit.refund',payload:{creditId:credit.id,amount:20,date:'2026-10-13',reference:'BANK-REFUND-1'}},f.c);
+  const firstPaymentId=r.result.id!;
+  const firstApp=r.state.platform.creditApplications[0];
+  expect(isCreditApplicationActive(r.state,firstApp)).toBe(true);
+  expect(platformCreditRemaining(r.state,credit.id)).toBe(0);
+
+  // 财务冲回该笔退款凭证：原退款释放，余额立刻恢复 20，严禁零赔付状态下误关案
+  const reversed=applyMistCommand(r.state,{type:'finance.payment.reverse',payload:{paymentId:firstPaymentId,reason:'银行退票，重新付款'}},f.c);
+  expect(isCreditApplicationActive(reversed.state,firstApp)).toBe(false);
+  expect(platformCreditRemaining(reversed.state,credit.id)).toBe(20);
+  expect(()=>run(reversed.state,{type:'platform.claim.close',payload:{id:f.claimId}},f.c)).toThrow(/贷项通知单尚未结清/);
+
+  // 仅凭 financeReversals（如受限视野未返回负额反向凭证）以及旧版无 reversalOf 的负额「冲回 <编号>」均识别为已释放；币种/金额不符的伪冲回不释放
+  const revOnlyState={payments:[r.state.payments[0]],financeReversals:reversed.state.financeReversals};
+  expect(isCreditApplicationActive(revOnlyState,firstApp)).toBe(false);
+  const legacyReversedState={payments:[r.state.payments[0],{id:'legacy-rev',code:'PAY-LEGACY',date:'2026-10-13',payee:'真实客户',amount:-20,currency:'USD',ref:`冲回 ${r.state.payments[0].code} · 银行退票`}]};
+  expect(isCreditApplicationActive(legacyReversedState,firstApp)).toBe(false);
+  const mismatchedLegacyState={payments:[r.state.payments[0],{id:'bad-rev',code:'PAY-BAD',date:'2026-10-13',payee:'真实客户',amount:-10,currency:'USD',ref:`冲回 ${r.state.payments[0].code} · 错额`}]};
+  expect(isCreditApplicationActive(mismatchedLegacyState,firstApp)).toBe(true);
+  expect(platformCreditAppliedMinor({platform:{...reversed.state.platform,creditApplications:[{...firstApp,invoiceId:f.invoiceId}]},payments:reversed.state.payments,financeReversals:reversed.state.financeReversals},f.invoiceId)).toBe(0);
+
+  // 余额恢复后可先重退 12，再把剩余 8 改抵应收，超额仍拦阻；全部结清后方可关案
+  r=run(reversed.state,{type:'platform.credit.refund',payload:{creditId:credit.id,amount:12,date:'2026-10-13',reference:'BANK-REFUND-2'}},f.c);
+  expect(platformCreditRemaining(r.state,credit.id)).toBe(8);
+  expect(()=>run(r.state,{type:'platform.credit.refund',payload:{creditId:credit.id,amount:8.01,date:'2026-10-13',reference:'OVER'}},f.c)).toThrow(/退款超过贷项余额/);
+  expect(()=>run(r.state,{type:'platform.claim.close',payload:{id:f.claimId}},f.c)).toThrow(/贷项通知单尚未结清/);
+
+  r=run(r.state,{type:'platform.credit.apply',payload:{creditId:credit.id,invoiceId:f.invoiceId,amount:8}},f.c);
+  expect(platformCreditRemaining(r.state,credit.id)).toBe(0);
+  expect(r.state.invoices.find(i=>i.id===f.invoiceId)!.open).toBe(92);
+  r=run(r.state,{type:'platform.claim.close',payload:{id:f.claimId}},f.c);
+  expect(r.state.platform.claims[0].state).toBe('Closed');
+ });
+
+ it('applies customer credit note to same-customer opening receivables and development-fee receivables while rejecting mismatches',()=>{
+  const f=invoiceFixture();
+  // 新增同客户期初应收（USD + EUR）及其他客户期初应收（USD）
+  f.state.customers.push({id:'other-cust',name:'其他客户',code:'C2',country:'CN',city:'',industry:'',owner:'业务员',ownerId:'sales',grade:'A',currency:'USD',terms:'',incoterm:'FOB',categories:'',creditLimit:1000,since:'2026-01-01'});
+  let state=applyMistCommand(f.state,{type:'opening.receivable.import',payload:{rows:[
+   {customer:'C1',reference:'OPEN-USD-01',issuedAt:'2026-09-01',due:'2026-11-01',currency:'USD',originalAmount:'40',amount:'30',note:'期初未结'},
+   {customer:'C1',reference:'OPEN-EUR-01',issuedAt:'2026-09-01',due:'2026-11-01',currency:'EUR',originalAmount:'30',amount:'30',note:'不同币种期初'},
+   {customer:'C2',reference:'OPEN-C2-USD',issuedAt:'2026-09-01',due:'2026-11-01',currency:'USD',originalAmount:'30',amount:'30',note:'他客期初'},
+  ]}},f.c).state;
+  const openUsdId=state.invoices.find(i=>i.code==='OPEN-USD-01')!.id;
+  const openEurId=state.invoices.find(i=>i.code==='OPEN-EUR-01')!.id;
+  const openOtherId=state.invoices.find(i=>i.code==='OPEN-C2-USD')!.id;
+
+  // 新增开发打样应收（先 pending，再财务确认）与旧版仅挂 devId 无 customerId 的开发费应收及无归属孤儿票
+  state.devs.push({id:'dev-1',code:'DEV-2026-001',customerId:'customer',customer:'真实客户',title:'开发打样',owner:'业务员',ownerId:'sales',due:'2026-11-01',stage:0,state:'开发计划',tone:'neutral',values:{},createdAt:f.c.now,updatedAt:f.c.now} as any);
+  state.invoices.push(
+   {id:'inv-dev-1',code:'DEV-INV-01',orderId:'',order:'DEV-2026-001',customer:'真实客户',customerId:'customer',devId:'dev-1',due:'2026-11-15',amount:25,open:0,currency:'USD',issuedAt:'2026-10-13',financeStatus:'pending'},
+   {id:'inv-dev-legacy',code:'DEV-INV-LEGACY',orderId:'',order:'DEV-2026-001',customer:'真实客户',devId:'dev-1',due:'2026-11-15',amount:15,open:15,currency:'USD',issuedAt:'2026-10-13',financeStatus:'confirmed'},
+   {id:'inv-orphan',code:'ORPHAN-01',orderId:'',order:'',customer:'无归属',due:'2026-11-15',amount:20,open:20,currency:'USD',issuedAt:'2026-10-13',financeStatus:'confirmed'},
+  );
+
+  // 建立 50 USD 折让贷项通知单
+  let r=run(state,{type:'platform.claim.create',payload:{orderId:f.orderId,invoiceId:f.invoiceId,problem:'折让抵扣非订单应收',fileIds:['written-po']}},f.c);
+  const claimId=r.result.id!;
+  r=run(r.state,{type:'platform.claim.disposition',payload:{claimId,kind:'Allowance',amount:50,quantity:0,unit:'',returnDisposition:'',basis:'客户确认折让50美元',fileIds:['written-po']}},f.c);
+  const dispId=r.result.id!;
+  r=run(r.state,{type:'platform.claim.submit',payload:{id:dispId}},f.c);
+  r=run(r.state,{type:'platform.claim.decide',payload:{id:dispId,decision:'approved',note:'同意折让'}},{...f.c,actorId:'leader'});
+  r=run(r.state,{type:'platform.claim.execute',payload:{id:dispId,warehouseId:f.warehouseId}},f.c);
+  const creditId=r.state.platform.credits[0].id;
+
+  // 跨客户、跨币种、无客户归属、待确认开发应收均严格拒抵
+  expect(()=>run(r.state,{type:'platform.credit.apply',payload:{creditId,invoiceId:openEurId,amount:10}},f.c)).toThrow(/同客户同币种/);
+  expect(()=>run(r.state,{type:'platform.credit.apply',payload:{creditId,invoiceId:openOtherId,amount:10}},f.c)).toThrow(/同客户同币种/);
+  expect(()=>run(r.state,{type:'platform.credit.apply',payload:{creditId,invoiceId:'inv-orphan',amount:10}},f.c)).toThrow(/同客户同币种/);
+  expect(()=>run(r.state,{type:'platform.credit.apply',payload:{creditId,invoiceId:'inv-dev-1',amount:10}},f.c)).toThrow(/确认前不能抵扣/);
+
+  // 1) 抵扣同客户同币种期初未结应收 20 USD（不再报来源订单 404）
+  r=run(r.state,{type:'platform.credit.apply',payload:{creditId,invoiceId:openUsdId,amount:20}},f.c);
+  expect(r.state.invoices.find(i=>i.id===openUsdId)!.open).toBe(10);
+  expect(platformCreditRemaining(r.state,creditId)).toBe(30);
+  expect(()=>applyMistCommand(r.state,{type:'opening.receivable.void',payload:{invoiceId:openUsdId,reason:'尝试作废已抵扣期初'}},f.c)).toThrow(/已有贷项抵扣/);
+
+  // 2) 财务确认开发费应收后抵扣 20 USD
+  state=applyMistCommand(r.state,{type:'finance.receivable.confirm',payload:{invoiceId:'inv-dev-1',note:'核对打样费'}},f.c).state;
+  r=run(state,{type:'platform.credit.apply',payload:{creditId,invoiceId:'inv-dev-1',amount:20}},f.c);
+  expect(r.state.invoices.find(i=>i.id==='inv-dev-1')!.open).toBe(5);
+  expect(platformCreditRemaining(r.state,creditId)).toBe(10);
+
+  // 3) 抵扣旧版仅挂 devId 的开发费应收剩余 10 USD，贷项结清可关案
+  r=run(r.state,{type:'platform.credit.apply',payload:{creditId,invoiceId:'inv-dev-legacy',amount:10}},f.c);
+  expect(r.state.invoices.find(i=>i.id==='inv-dev-legacy')!.open).toBe(5);
+  expect(platformCreditRemaining(r.state,creditId)).toBe(0);
+  r=run(r.state,{type:'platform.claim.close',payload:{id:claimId}},f.c);
+  expect(r.state.platform.claims[0].state).toBe('Closed');
+ });
+
+ it('resolves physical claim sources for domestic_vat invoices via departed domestic shipments and enforces domestic documentId & split-invoice caps',()=>{
+  const f=fixture();
+  f.state.customers.push({id:'cust-dom',name:'华东品牌服饰',code:'CN-DOM',country:'中国',city:'上海',industry:'女装',owner:'业务员',ownerId:'sales',grade:'A',currency:'CNY',terms:'月结30天',incoterm:'',categories:'成衣',creditLimit:500000,since:'2026-01-01'});
+  f.state.files.push({id:'dom-po',name:'dom-po.pdf',mimeType:'application/pdf',size:12,storageKey:'fixture/dom-po',createdAt:f.c.now});
+  let state=applyMistCommand(f.state,{type:'order.create',payload:{type:'garment',tradeScope:'domestic',customerId:'cust-dom',season:'26AW',currency:'CNY',due:'2026-11-30',ownerId:'sales',governance:{kind:'external',poNumber:'CN-PO-1',confirmationFileIds:['dom-po'],internalPurpose:'',receiver:'',paymentMethod:'OA',depositPercent:null,paymentNote:'月结30天',incoterm:'',deliveryPlace:'上海青浦仓'},lines:[{fulfillmentMode:'full_package',cmtIncludedItems:[],name:'双面呢大衣',style:'CN-COAT-1',img:'coat',qty:10,unit:'件',price:1130}]}},f.c).state;
+  const domOrderId=state.orders[0].id;
+  const domLineId=state.orderLines.find(l=>l.orderId===domOrderId)!.id;
+  state=applyMistCommand(state,{type:'order.governance.submit',payload:{orderId:domOrderId}},f.c).state;
+  state=applyMistCommand(state,{type:'order.governance.decide',payload:{id:domOrderId,decision:'approved',note:'批准内销订单'}},{...f.c,actorId:'leader',actorName:'审批主管'}).state;
+
+  // 建立生产分支与内销发运（未离港前不得产出客诉实物来源）
+  state.productions.push({id:'prod-dom-1',code:'PROD-DOM-1',orderId:domOrderId,lineId:domLineId,order:state.orders[0].code,name:'双面呢大衣',factory:'苏州工厂',qty:10,due:'2026-11-15',pct:100,img:'coat',col:'done'});
+  state.fulfillment.shipments.push({id:'shp-dom-1',code:'SHP-DOM-001',tradeScope:'domestic',customerId:'cust-dom',customer:'华东品牌服饰',domain:'garment',consignee:'上海青浦仓',mode:'sea',portOfLoading:'',portOfDischarge:'',incoterm:'',plannedDate:'2026-10-13',booking:'SF001',lines:[{orderId:domOrderId,lineId:domLineId,productionId:'prod-dom-1',quantity:10,factoryConfirmedAt:'2026-10-13'}],note:'内销直发',fileIds:[],state:'ready',requestedBy:'业务员',requesterId:'sales',createdAt:f.c.now});
+
+  // 开具两张国内含税发票：一张显式绑定 domesticShipmentId，一张不绑 shipmentId（走订单匹配已离港内销发运）
+  const dvi1Res=applyMistCommand(state,{type:'finance.domesticInvoice.issue',payload:{orderId:domOrderId,shipmentId:'shp-dom-1',amount:5650,vatRate:13,due:'2026-11-30',issuedAt:'2026-10-13'}},f.c);
+  state=applyMistCommand(dvi1Res.state,{type:'finance.receivable.confirm',payload:{invoiceId:dvi1Res.result.invoiceId as string,note:'确认内销票1'}},f.c).state;
+  const dvi2Res=applyMistCommand(state,{type:'finance.domesticInvoice.issue',payload:{orderId:domOrderId,amount:5650,vatRate:13,due:'2026-11-30',issuedAt:'2026-10-13'}},f.c);
+  state=applyMistCommand(dvi2Res.state,{type:'finance.receivable.confirm',payload:{invoiceId:dvi2Res.result.invoiceId as string,note:'确认内销票2'}},f.c).state;
+  const dvi1Id=dvi1Res.result.invoiceId as string,dvi2Id=dvi2Res.result.invoiceId as string;
+
+  const whRes=applyMistCommand(state,{type:'fulfillment.claimInventory.warehouse.save',payload:{code:'WH-DOM',name:'内销退货仓',address:'上海松江',active:true}},f.c);
+  state=whRes.state;
+  const whId=whRes.result.id!;
+
+  // 内销发运尚未离港时，getPlatformClaimSourceOptions 为空且提交实物处置被拒绝
+  const c1Res=run(state,{type:'platform.claim.create',payload:{orderId:domOrderId,invoiceId:dvi1Id,problem:'领口瑕疵退货',fileIds:['dom-po']}},f.c);
+  state=c1Res.state;
+  const claim1Id=c1Res.result.id!;
+  expect(getPlatformClaimSourceOptions(state,claim1Id)).toEqual([]);
+  let disp1Res=run(state,{type:'platform.claim.disposition',payload:{claimId:claim1Id,kind:'ReturnRefund',amount:2260,quantity:6,unit:'件',returnDisposition:'Scrap',basis:'退货6件',fileIds:['dom-po']}},f.c);
+  expect(()=>run(disp1Res.state,{type:'platform.claim.submit',payload:{id:disp1Res.result.id!}},f.c)).toThrow(/准确商品和出运分支/);
+
+  // 内销发运同日离港（验证同日审批+离港无时区/Date.parse截断问题），随后再批准一次改价变更，来源仍冻结离港时原单价 1130
+  const shp=disp1Res.state.fulfillment.shipments.find(s=>s.id==='shp-dom-1')!;
+  shp.state='departed';shp.departedAt='2026-10-13T09:00:00.000Z';
+  const laterOrder=disp1Res.state.orders.find(o=>o.id===domOrderId)!;
+  laterOrder.governance!.rounds.push({id:'later-round',kind:'change',status:'approved',requesterId:'sales',reviewerIds:['leader'],submittedAt:'2026-10-14T08:00:00.000Z',decidedAt:'2026-10-14T09:00:00.000Z',reason:'后续涨价',snapshot:{...structuredClone(laterOrder.governance!.approvedSnapshot!),lines:[{...laterOrder.governance!.approvedSnapshot!.lines[0],price:1500}]}});
+
+  const opts1=getPlatformClaimSourceOptions(disp1Res.state,claim1Id);
+  expect(opts1).toHaveLength(1);
+  expect(opts1[0]).toMatchObject({documentId:`domestic:${dvi1Id}`,invoiceId:dvi1Id,shipmentId:'shp-dom-1',productionId:'prod-dom-1',currency:'CNY',unitPrice:1130,sourceQuantity:10,orderApprovedVersion:1});
+
+  // 提交 -> 审批 -> 执行 -> 退货入库 -> 退款 -> 报废 -> 结案
+  let r=run(disp1Res.state,{type:'platform.claim.submit',payload:{id:disp1Res.result.id!}},f.c);
+  expect(r.state.platform.claims.find(c=>c.id===claim1Id)!.dispositions[0].goodsSource?.documentId).toBe(`domestic:${dvi1Id}`);
+  r=run(r.state,{type:'platform.claim.decide',payload:{id:disp1Res.result.id!,decision:'approved',note:'同意退货退款'}},{...f.c,actorId:'leader'});
+  r=run(r.state,{type:'platform.claim.execute',payload:{id:disp1Res.result.id!,warehouseId:whId}},f.c);
+  const goodsId=r.result.goodsId as string,creditId=r.result.creditId as string;
+  expect(getExecutedClaimGoodsSource(r.state,goodsId).source.documentId).toBe(`domestic:${dvi1Id}`);
+
+  // 篡改 documentId 必须被 getExecutedClaimGoodsSource 拦截
+  const tampered=structuredClone(r.state);
+  const tDisp=tampered.platform.claims.find(c=>c.id===claim1Id)!.dispositions[0];
+  tDisp.goodsSource!.documentId='forged-doc';
+  tDisp.snapshot=JSON.stringify({...JSON.parse(tDisp.snapshot!),goodsSource:tDisp.goodsSource});
+  tampered.platform.claimGoods.find(g=>g.id===goodsId)!.source!.documentId='forged-doc';
+  expect(()=>getExecutedClaimGoodsSource(tampered,goodsId)).toThrow(/内销实物处置来源标识与国内发票不一致/);
+
+  const rec=applyMistCommand(r.state,{type:'fulfillment.claimInventory.receive',payload:{goodsId,quantity:6,unit:'件',warehouseId:whId,location:'A1',batchNumber:'DOM-RT-1',ownership:'Owned',ownershipDate:'2026-10-13',ownershipEvidence:'客户退回签收单',receivedAt:'2026-10-13',basis:'点数签收',fileIds:['dom-po']}},f.c);
+  r=run(rec.state,{type:'platform.credit.refund',payload:{creditId,amount:2260,date:'2026-10-13',reference:'CNY-REFUND-1'}},f.c);
+  const scr=applyMistCommand(r.state,{type:'fulfillment.claimInventory.scrap',payload:{goodsId,receivedEventId:rec.result.receivedEventId as string,basis:'报废完成',fileIds:['dom-po']}},f.c);
+  r=run(scr.state,{type:'platform.claim.close',payload:{id:claim1Id}},f.c);
+  expect(r.state.platform.claims.find(c=>c.id===claim1Id)!.state).toBe('Closed');
+
+  // 第二张未显式绑 shipmentId 的拆票国内发票：仍能解析到已离港内销发运，但累计退回受同一发运批次 10 件上限约束（6+5>10 被拒，6+4=10 放行）
+  const c2Res=run(r.state,{type:'platform.claim.create',payload:{orderId:domOrderId,invoiceId:dvi2Id,problem:'第二批客诉',fileIds:['dom-po']}},f.c);
+  const claim2Id=c2Res.result.id!;
+  expect(getPlatformClaimSourceOptions(c2Res.state,claim2Id)).toHaveLength(1);
+  expect(getPlatformClaimSourceOptions(c2Res.state,claim2Id)[0].documentId).toBe(`domestic:${dvi2Id}`);
+  const overDisp=run(c2Res.state,{type:'platform.claim.disposition',payload:{claimId:claim2Id,kind:'ReturnRefund',amount:2000,quantity:5,unit:'件',returnDisposition:'Scrap',basis:'超量退货',fileIds:['dom-po']}},f.c);
+  expect(()=>run(overDisp.state,{type:'platform.claim.submit',payload:{id:overDisp.result.id!}},f.c)).toThrow(/累计退回处置数量超过/);
+  const okDisp=run(c2Res.state,{type:'platform.claim.disposition',payload:{claimId:claim2Id,kind:'ReturnRefund',amount:2000,quantity:4,unit:'件',returnDisposition:'Scrap',basis:'剩余4件退货',fileIds:['dom-po']}},f.c);
+  expect(()=>run(okDisp.state,{type:'platform.claim.submit',payload:{id:okDisp.result.id!}},f.c)).not.toThrow();
+
+  // 非内销订单即使 invoiceKind 为 domestic_vat 也不得绕过出口 CI 校验
+  const forgedExport=structuredClone(c2Res.state);
+  delete forgedExport.orders.find(o=>o.id===domOrderId)!.tradeScope;
+  expect(getPlatformClaimSourceOptions(forgedExport,claim2Id)).toEqual([]);
+ });
+
+ it('aggregates multi-shipment domestic_vat claim sources without duplicate-key 422 deadlock, rejects cross-price ambiguity, and enforces order-level departed return cap across invoices',()=>{
+  const f=fixture();
+  f.state.customers.push({id:'cust-multi',name:'华东多批客户',code:'CN-MULTI',country:'中国',city:'上海',industry:'女装',owner:'业务员',ownerId:'sales',grade:'A',currency:'CNY',terms:'月结30天',incoterm:'',categories:'成衣',creditLimit:500000,since:'2026-01-01'});
+  f.state.files.push({id:'multi-po',name:'multi-po.pdf',mimeType:'application/pdf',size:12,storageKey:'fixture/multi-po',createdAt:f.c.now});
+  let state=applyMistCommand(f.state,{type:'order.create',payload:{type:'garment',tradeScope:'domestic',customerId:'cust-multi',season:'26AW',currency:'CNY',due:'2026-11-30',ownerId:'sales',governance:{kind:'external',poNumber:'CN-MULTI-PO',confirmationFileIds:['multi-po'],internalPurpose:'',receiver:'',paymentMethod:'OA',depositPercent:null,paymentNote:'月结30天',incoterm:'',deliveryPlace:'上海青浦仓'},lines:[{fulfillmentMode:'full_package',cmtIncludedItems:[],name:'羊绒大衣',style:'CN-M-1',img:'coat',qty:100,unit:'件',price:100}]}},f.c).state;
+  const orderId=state.orders[0].id;
+  const lineId=state.orderLines.find(l=>l.orderId===orderId)!.id;
+  state=applyMistCommand(state,{type:'order.governance.submit',payload:{orderId}},f.c).state;
+  state=applyMistCommand(state,{type:'order.governance.decide',payload:{id:orderId,decision:'approved',note:'批准内销订单'}},{...f.c,actorId:'leader',actorName:'审批主管'}).state;
+
+  // 同一生产分支分 2 批已离港国内发运（S1=50 件, S2=50 件，整单实际已发运 100 件）
+  state.productions.push({id:'prod-multi-1',code:'PROD-M-1',orderId,lineId,order:state.orders[0].code,name:'羊绒大衣',factory:'苏州工厂',qty:100,due:'2026-11-15',pct:100,img:'coat',col:'done'});
+  state.fulfillment.shipments.push(
+   {id:'shp-m-1',code:'SHP-M-001',tradeScope:'domestic',customerId:'cust-multi',customer:'华东多批客户',domain:'garment',consignee:'青浦仓',mode:'sea',portOfLoading:'',portOfDischarge:'',incoterm:'',plannedDate:'2026-10-13',booking:'SF1',lines:[{orderId,lineId,productionId:'prod-multi-1',quantity:50,factoryConfirmedAt:'2026-10-13'}],note:'第一批',fileIds:[],state:'departed',departedAt:'2026-10-13T09:00:00.000Z',requestedBy:'业务员',requesterId:'sales',createdAt:f.c.now},
+   {id:'shp-m-2',code:'SHP-M-002',tradeScope:'domestic',customerId:'cust-multi',customer:'华东多批客户',domain:'garment',consignee:'青浦仓',mode:'sea',portOfLoading:'',portOfDischarge:'',incoterm:'',plannedDate:'2026-10-13',booking:'SF2',lines:[{orderId,lineId,productionId:'prod-multi-1',quantity:50,factoryConfirmedAt:'2026-10-13'}],note:'第二批',fileIds:[],state:'departed',departedAt:'2026-10-13T10:00:00.000Z',requestedBy:'业务员',requesterId:'sales',createdAt:f.c.now},
+  );
+
+  // INV-1 不传 shipmentId（两批合并开票 5000 元），INV-2 显式绑定 S2（分批开票 5000 元）
+  const inv1Res=applyMistCommand(state,{type:'finance.domesticInvoice.issue',payload:{orderId,amount:5000,vatRate:13,due:'2026-11-30',issuedAt:'2026-10-13'}},f.c);
+  state=applyMistCommand(inv1Res.state,{type:'finance.receivable.confirm',payload:{invoiceId:inv1Res.result.invoiceId as string,note:'确认合并票'}},f.c).state;
+  const inv2Res=applyMistCommand(state,{type:'finance.domesticInvoice.issue',payload:{orderId,shipmentId:'shp-m-2',amount:5000,vatRate:13,due:'2026-11-30',issuedAt:'2026-10-13'}},f.c);
+  state=applyMistCommand(inv2Res.state,{type:'finance.receivable.confirm',payload:{invoiceId:inv2Res.result.invoiceId as string,note:'确认分批票'}},f.c).state;
+  const inv1Id=inv1Res.result.invoiceId as string,inv2Id=inv2Res.result.invoiceId as string;
+
+  const whId=applyMistCommand(state,{type:'fulfillment.claimInventory.warehouse.save',payload:{code:'WH-M',name:'内销多批退货仓',address:'上海',active:true}},f.c);
+  state=whId.state;
+
+  // 1) INV-1 聚合 S1+S2 为唯一 1 条 (lineId, productionId) 来源（sourceQuantity=100, sourceAmount=10000），提交与执行不死锁
+  const c1=run(state,{type:'platform.claim.create',payload:{orderId,invoiceId:inv1Id,problem:'合并票客诉退80件',fileIds:['multi-po']}},f.c);
+  const claim1Id=c1.result.id!;
+  const mergedOpts=getPlatformClaimSourceOptions(c1.state,claim1Id);
+  expect(mergedOpts).toHaveLength(1);
+  expect(mergedOpts[0]).toMatchObject({documentId:`domestic:${inv1Id}`,lineId,productionId:'prod-multi-1',sourceQuantity:100,sourceAmount:10000,unitPrice:100});
+
+  // 若两批跨越不同改价版本（S1=100 元, S2=120 元）且未指定 domesticShipmentId，拒绝盲猜返回空
+  const priceConflictState=structuredClone(c1.state);
+  const conflictedOrder=priceConflictState.orders.find(o=>o.id===orderId)!;
+  conflictedOrder.governance!.rounds.push({id:'mid-change',kind:'change',status:'approved',requesterId:'sales',reviewerIds:['leader'],submittedAt:'2026-10-13T09:20:00.000Z',decidedAt:'2026-10-13T09:30:00.000Z',reason:'两批间调价',snapshot:{...structuredClone(conflictedOrder.governance!.approvedSnapshot!),lines:[{...conflictedOrder.governance!.approvedSnapshot!.lines[0],price:120}]}});
+  expect(getPlatformClaimSourceOptions(priceConflictState,claim1Id)).toEqual([]);
+
+  // INV-1 顺利提交、审批、执行 80 件退货
+  let r=run(c1.state,{type:'platform.claim.disposition',payload:{claimId:claim1Id,kind:'ReturnRefund',amount:4000,quantity:80,unit:'件',returnDisposition:'Scrap',basis:'合并票退80件',fileIds:['multi-po'],sourceLineId:lineId,sourceProductionId:'prod-multi-1'}},f.c);
+  const d1Id=r.result.id!;
+  r=run(r.state,{type:'platform.claim.submit',payload:{id:d1Id}},f.c);
+  r=run(r.state,{type:'platform.claim.decide',payload:{id:d1Id,decision:'approved',note:'同意退80件'}},{...f.c,actorId:'leader'});
+  r=run(r.state,{type:'platform.claim.execute',payload:{id:d1Id,warehouseId:whId.result.id!}},f.c);
+
+  // 2) INV-2 绑定 S2（sourceQuantity=50），再试退 21/50 件：整单累计 80+21=101 > 100 必拦；退剩余 20 件（80+20=100）放行
+  const c2=run(r.state,{type:'platform.claim.create',payload:{orderId,invoiceId:inv2Id,problem:'分批票客诉',fileIds:['multi-po']}},f.c);
+  const claim2Id=c2.result.id!;
+  expect(getPlatformClaimSourceOptions(c2.state,claim2Id)).toHaveLength(1);
+  expect(getPlatformClaimSourceOptions(c2.state,claim2Id)[0]).toMatchObject({documentId:`domestic:${inv2Id}`,shipmentId:'shp-m-2',sourceQuantity:50});
+
+  const overOrderCap=run(c2.state,{type:'platform.claim.disposition',payload:{claimId:claim2Id,kind:'ReturnRefund',amount:2100,quantity:21,unit:'件',returnDisposition:'Scrap',basis:'跨票超整单已发运量',fileIds:['multi-po'],sourceLineId:lineId,sourceProductionId:'prod-multi-1'}},f.c);
+  expect(()=>run(overOrderCap.state,{type:'platform.claim.submit',payload:{id:overOrderCap.result.id!}},f.c)).toThrow(/实际已离港总量/);
+
+  const exactOrderCap=run(c2.state,{type:'platform.claim.disposition',payload:{claimId:claim2Id,kind:'ReturnRefund',amount:2000,quantity:20,unit:'件',returnDisposition:'Scrap',basis:'剩余20件',fileIds:['multi-po'],sourceLineId:lineId,sourceProductionId:'prod-multi-1'}},f.c);
+  expect(()=>run(exactOrderCap.state,{type:'platform.claim.submit',payload:{id:exactOrderCap.result.id!}},f.c)).not.toThrow();
  });
 });

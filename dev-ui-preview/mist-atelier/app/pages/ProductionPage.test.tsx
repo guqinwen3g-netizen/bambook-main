@@ -7,6 +7,7 @@ import {MistRoot,ToastProvider} from '../../../../components/mist';
 import {applyMistCommand,createMistState,type MistContext,type MistCommand,type MistState} from '../../../../server/src/shared/mistWorkspace';
 import {Nav,type Route} from '../nav';
 import {ProductionPage,productionWindow,productionInWindow,parseProductionSizes} from './ProductionPage';
+import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../services/interfaceLanguage';
 
 const bridge=vi.hoisted(()=>({state:null as MistState|null,loading:false,error:'',run:vi.fn(),refresh:vi.fn(),denied:new Set<string>()}));
 vi.mock('../runtime/workspace',()=>({useMistWorkspace:()=>bridge}));
@@ -399,10 +400,42 @@ it('guides completed production directly to final QC and then to shipping plans 
  state.fulfillment.qcReports=[{id:'rep-pass',taskId:'qc-fin',scopeRevision:fact.revision,report:'R-1',result:'pass',sizeChecks:[{size:'M',inspected:2,result:'pass',evidence:'实检'}],reviewer:'许安',reviewedAt:'2026-10-12T05:00:00Z',opinion:'通过',fileIds:[]} as any];
  state.fulfillment.qcTasks[0].state='reported';
  state.fulfillment.qcTasks[0].reportIds=['rep-pass'];
+ bridge.state={...state};
  await act(async()=>root!.render(<React.StrictMode><MistRoot><ToastProvider><Nav.Provider value={{route:{view:'production-board',productionId:branch.id},go,theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><ProductionPage/></Nav.Provider></ToastProvider></MistRoot></React.StrictMode>));
  expect(drawer.textContent).toContain('已完工且 QC 放行 · 可排入出运');
  await act(async()=>within(drawer).getByRole('button',{name:'排入出运计划'}).click());
  expect(go).toHaveBeenCalledWith('shipments',undefined,{section:'plans',customerId:order.customerId,orderLineId:line.id,productionId:branch.id});
  await act(async()=>within(drawer).getByRole('button',{name:'发起正式出运'}).click());
  expect(go).toHaveBeenCalledWith('shipments',undefined,{section:'order:'+order.id,customerId:order.customerId,orderLineId:line.id,productionId:branch.id});
+});
+
+it('W24: refreshes memoized release gate labels immediately when switching interface language between zh-CN and en-US', async () => {
+ const state=bridge.state!,branch=state.productions[1];
+ state.fulfillment.productionFacts.find(row=>row.productionId===branch.id)!.release=undefined;
+ state.fulfillment.samples=state.fulfillment.samples.filter(s=>s.source.kind!=='orderLine'||s.source.productionId!==branch.id);
+ try{
+  setInterfaceLanguage('zh-CN');
+  await mount({view:'production-board',productionId:branch.id});
+  const gate=()=>document.querySelector('[data-release-gate]')!;
+  expect(gate().textContent).toContain('产前样');
+  expect(gate().textContent).toContain('未登记');
+
+  await act(async()=>{
+   setInterfaceLanguage('en-US');
+   await ensureEnglishCatalogue();
+  });
+  expect(gate().textContent).not.toContain('产前样');
+  expect(gate().textContent).toContain('Pre-production sample');
+  expect(gate().textContent).toContain('Not registered');
+
+  await act(async()=>{
+   setInterfaceLanguage('zh-CN');
+  });
+  expect(gate().textContent).toContain('产前样');
+  expect(gate().textContent).toContain('未登记');
+  expect(gate().textContent).not.toContain('Pre-production sample');
+ }finally{
+  act(()=>{setInterfaceLanguage('zh-CN');});
+  localStorage.removeItem('bambook.device.locale');
+ }
 });

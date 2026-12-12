@@ -1022,7 +1022,8 @@ export async function runMistAssistant(
   if (!hasScope(actor, 'ai:chat')) deny('FORBIDDEN', '当前账号无助手使用权限', 403);
   const body = parseBody(input.body);
   const context = sources(workspace, actor, body.sourceIds, body.message, body.currentView);
-  if (!getMistAssistantStatus(deps).configured) deny('MIST_ASSISTANT_NOT_CONFIGURED', '服务器尚未配置可用模型，请联系管理员配置模型后重试', 503);
+  const assistantStatus = getMistAssistantStatus(deps);
+  if (!assistantStatus.configured) deny('MIST_ASSISTANT_NOT_CONFIGURED', '服务器尚未配置可用模型，请联系管理员配置模型后重试', 503);
 
   const userKey = actor.userId;
   const inFlight = activeByUser.get(userKey) ?? 0;
@@ -1036,7 +1037,9 @@ export async function runMistAssistant(
   if (input.signal?.aborted) abort();
   input.signal?.addEventListener('abort', abort, { once: true });
   let timedOut = false;
-  const timer = setTimeout(() => { timedOut = true; controller.abort(); }, deps.timeoutMs ?? (getMistAssistantStatus(deps).subscription?.connected ? 180000 : 45000));
+  const totalTimeoutMs = deps.timeoutMs ?? (assistantStatus.subscription?.connected ? 180000 : 45000);
+  const deadlineAt = Date.now() + totalTimeoutMs;
+  const timer = setTimeout(() => { timedOut = true; controller.abort(); }, totalTimeoutMs);
   timer.unref?.();
   let releaseSlot: (() => void) | undefined;
   try {
@@ -1067,6 +1070,7 @@ export async function runMistAssistant(
       ],
       temperature: 0.2,
       signal: controller.signal,
+      deadlineAt,
       ...(input.onDelta ? { onDelta: deltaFilter ? deltaFilter.push : input.onDelta } : {}),
     });
     deltaFilter?.flush();

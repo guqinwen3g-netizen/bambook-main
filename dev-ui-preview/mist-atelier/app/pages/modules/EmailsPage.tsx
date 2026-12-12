@@ -177,6 +177,34 @@ export function EmailsPage() {
     if (category !== 'all' && (category === 'none' ? !!m.category.label : m.category.label !== category)) return false;
     return !needle || `${m.subject} ${m.from.name} ${m.from.address} ${addressText(m.to)} ${m.body} ${m.attachments.map(item => item.name).join(' ')} ${m.extracted.map(item => item.value).join(' ')}`.toLowerCase().includes(needle);
   }).sort((a, b) => stamp(b).localeCompare(stamp(a)));
+  const visibleMessages = rows.filter((row): row is Extract<Row, { kind: 'message' }> => row.kind === 'message');
+  const visibleMessageKey = JSON.stringify(visibleMessages.map(row => row.id));
+  const visibleMessageIds = React.useMemo(
+    () => new Set(visibleMessages.map(row => row.id)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [visibleMessageKey],
+  );
+  const activeChosen = React.useMemo(() => {
+    const seen = new Set<string>();
+    const next: string[] = [];
+    for (const id of chosen) {
+      if (visibleMessageIds.has(id) && !seen.has(id)) {
+        seen.add(id);
+        next.push(id);
+      }
+    }
+    return next;
+  }, [chosen, visibleMessageIds]);
+  const activeChosenSet = React.useMemo(() => new Set(activeChosen), [activeChosen]);
+  React.useEffect(() => {
+    setChosen(prev => {
+      const next = prev.filter(id => visibleMessageIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [visibleMessageIds, query, category, scope.kind, scope.value, accountId]);
+  React.useEffect(() => {
+    if (purging && !activeChosen.length) setPurging(false);
+  }, [purging, activeChosen.length]);
   React.useEffect(() => {
     if (!state) return;
     if (!route.id) { setPicked(null); setDrawer(false); pickedFromList.current = null; return; }
@@ -205,8 +233,8 @@ export function EmailsPage() {
     pickedFromList.current = row.id; setPicked(row.id); setDrawer(true); go('emails', row.id, undefined, { keepScroll: true });
     if (row.kind === 'message' && !row.message.read && can && !locked) void exec({ type: 'email.flag', payload: { id: row.id, flag: 'read', value: true } });
   };
-  const changeScope = (next: MailScope) => { setScope(next); setSelecting(false); setChosen([]); setPicked(null); setDrawer(false); setCategory('all'); if (route.id) go('emails', undefined, undefined, { keepScroll: true }); };
-  const changeAccount = (id: string) => { setAccountId(id); setSelecting(false); setChosen([]); setPicked(null); setDrawer(false); if (route.id) go('emails', undefined, undefined, { keepScroll: true }); };
+  const changeScope = (next: MailScope) => { setScope(next); setSelecting(false); setChosen([]); setPurging(false); setPicked(null); setDrawer(false); setCategory('all'); if (route.id) go('emails', undefined, undefined, { keepScroll: true }); };
+  const changeAccount = (id: string) => { setAccountId(id); setSelecting(false); setChosen([]); setPurging(false); setPicked(null); setDrawer(false); if (route.id) go('emails', undefined, undefined, { keepScroll: true }); };
   /** 调用收发服务：服务端错误原样提示；返回结果供调用方区分已发送 / 失败 / 不确定。 */
   const callMail = async (action: MistMailAction): Promise<MistMailResult | null> => { setFailure(''); try { return await mail(action); } catch (problem) { setFailure(problemText(problem, '操作未完成，请重试')); return null; } };
   const reportSend = (result: MistMailResult | null, again = false) => {
@@ -355,7 +383,7 @@ export function EmailsPage() {
   const list = <div ref={listRef} className="mist-mail-list" role={selecting ? 'list' : 'listbox'} aria-label={ui`${uiText(scopeLabel)}邮件`} onKeyDown={selecting ? undefined : moveSelection}>
     {loading && !rows.length ? <div className="mist-mail-list-empty"><LoadingRows label="正在读取邮箱…" rows={4} /></div>
       : rows.length ? rows.map(row => { const item = itemOf(row), active = selected?.id === row.id;
-        if (selecting && row.kind === 'message') return <div key={row.id} role="listitem" className="mist-mail-item" data-mail-row={row.id} data-active={chosen.includes(row.id) || undefined}><Checkbox checked={chosen.includes(row.id)} onChange={on => setChosen(list => on ? [...list, row.id] : list.filter(x => x !== row.id))} label={<span className="mist-mail-item-main"><span className="mist-mail-item-top"><span className="mist-mail-who">{item.who}</span><time className="mist-mail-time">{when(stamp(row))}</time></span><span className="mist-mail-item-subject"><span className="mist-mail-ellipsis">{item.subject}</span></span></span>} /></div>;
+        if (selecting && row.kind === 'message') return <div key={row.id} role="listitem" className="mist-mail-item" data-mail-row={row.id} data-active={activeChosenSet.has(row.id) || undefined}><Checkbox checked={activeChosenSet.has(row.id)} onChange={on => setChosen(list => on ? (list.includes(row.id) ? list : [...list, row.id]) : list.filter(x => x !== row.id))} label={<span className="mist-mail-item-main"><span className="mist-mail-item-top"><span className="mist-mail-who">{item.who}</span><time className="mist-mail-time">{when(stamp(row))}</time></span><span className="mist-mail-item-subject"><span className="mist-mail-ellipsis">{item.subject}</span></span></span>} /></div>;
         return <button key={row.id} type="button" role="option" aria-selected={active} tabIndex={active || (!selected && row === rows[0]) ? 0 : -1} className="mist-mail-item" data-mail-row={row.id} data-unread={item.unread || undefined} data-active={active || undefined} onClick={() => pick(row)}>
           <span className="mist-mail-avatar" aria-hidden="true">{initialOf(item.who.replace(/^致 /, ''))}</span>
           <span className="mist-mail-item-main">
@@ -419,7 +447,7 @@ export function EmailsPage() {
       <section className="mist-mail-listpane" aria-label={uiText("邮件列表")}>
         <div className="mist-mail-listhead">
           <h2 className="mist-mail-listtitle">{uiText(scopeLabel)}</h2><small className="mist-muted">{rows.length}{uiText(" 封")}</small><span className="mist-spacer" />
-          {can && !isDrafts && !isOutbox && <Button size="sm" variant="quiet" onClick={() => { setSelecting(on => !on); setChosen([]); }}>{uiText(selecting ? '完成' : '多选')}</Button>}
+          {can && !isDrafts && !isOutbox && <Button size="sm" variant="quiet" onClick={() => { setSelecting(on => !on); setChosen([]); setPurging(false); }}>{uiText(selecting ? '完成' : '多选')}</Button>}
           {can && <Button size="sm" variant="quiet" icon={RotateCcw} disabled={locked || !syncable.length} title={uiText(!syncable.length ? '没有已绑定凭据的真实邮箱可同步' : '立即同步已连接的邮箱')} data-ai-guide="emails.sync" data-ai-guide-label={uiText("同步")} onClick={() => void syncNow()}>{uiText("同步")}</Button>}
         </div>
         <div className="mist-mail-search">
@@ -427,16 +455,16 @@ export function EmailsPage() {
           {!isDrafts && !isOutbox && <Dropdown<string> label={uiText("分类")} value={category} onChange={setCategory} options={[{ value: 'all', label: '全部' }, ...categories.map(value => ({ value, label: value })), { value: 'none', label: '未分类' }]} />}
         </div>
         {selecting && <div className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }} data-mail-bulk>
-          <Checkbox checked={chosen.length > 0 && chosen.length === rows.filter(r => r.kind === 'message').length} onChange={on => setChosen(on ? rows.filter(r => r.kind === 'message').map(r => r.id) : [])} label={ui`已选 ${chosen.length}`} />
+          <Checkbox checked={visibleMessages.length > 0 && activeChosen.length === visibleMessages.length} onChange={on => setChosen(on ? visibleMessages.map(r => r.id) : [])} label={ui`已选 ${activeChosen.length}`} />
           <span className="mist-spacer" />
           {(scope.kind !== 'folder' || scope.value !== 'trash') ? <>
-            <Button size="sm" disabled={!chosen.length || locked} onClick={() => void exec({ type: 'email.bulk', payload: { ids: chosen, action: 'read' } }, '已标为已读').then(r => { if (r) setChosen([]); })}>{uiText('标为已读')}</Button>
-            <Button size="sm" disabled={!chosen.length || locked} onClick={() => void exec({ type: 'email.bulk', payload: { ids: chosen, action: 'unread' } }, '已标为未读').then(r => { if (r) setChosen([]); })}>{uiText('标为未读')}</Button>
-            <Button size="sm" disabled={!chosen.length || locked} onClick={() => void exec({ type: 'email.bulk', payload: { ids: chosen, action: 'archive' } }, '已归档').then(r => { if (r) setChosen([]); })}>{uiText('归档')}</Button>
-            <Button size="sm" disabled={!chosen.length || locked} onClick={() => void exec({ type: 'email.bulk', payload: { ids: chosen, action: 'trash' } }, '已移到已删除').then(r => { if (r) setChosen([]); })}>{uiText('删除')}</Button>
+            <Button size="sm" disabled={!activeChosen.length || locked} onClick={() => { if (!activeChosen.length) return; void exec({ type: 'email.bulk', payload: { ids: activeChosen, action: 'read' } }, '已标为已读').then(r => { if (r) setChosen([]); }); }}>{uiText('标为已读')}</Button>
+            <Button size="sm" disabled={!activeChosen.length || locked} onClick={() => { if (!activeChosen.length) return; void exec({ type: 'email.bulk', payload: { ids: activeChosen, action: 'unread' } }, '已标为未读').then(r => { if (r) setChosen([]); }); }}>{uiText('标为未读')}</Button>
+            <Button size="sm" disabled={!activeChosen.length || locked} onClick={() => { if (!activeChosen.length) return; void exec({ type: 'email.bulk', payload: { ids: activeChosen, action: 'archive' } }, '已归档').then(r => { if (r) setChosen([]); }); }}>{uiText('归档')}</Button>
+            <Button size="sm" disabled={!activeChosen.length || locked} onClick={() => { if (!activeChosen.length) return; void exec({ type: 'email.bulk', payload: { ids: activeChosen, action: 'trash' } }, '已移到已删除').then(r => { if (r) setChosen([]); }); }}>{uiText('删除')}</Button>
           </> : <>
-            <Button size="sm" disabled={!chosen.length || locked} onClick={() => void exec({ type: 'email.bulk', payload: { ids: chosen, action: 'restore' } }, '已恢复').then(r => { if (r) setChosen([]); })}>{uiText('恢复')}</Button>
-            <Button size="sm" variant="danger" disabled={!chosen.length || locked} onClick={() => setPurging(true)}>{uiText('彻底删除')}</Button>
+            <Button size="sm" disabled={!activeChosen.length || locked} onClick={() => { if (!activeChosen.length) return; void exec({ type: 'email.bulk', payload: { ids: activeChosen, action: 'restore' } }, '已恢复').then(r => { if (r) setChosen([]); }); }}>{uiText('恢复')}</Button>
+            <Button size="sm" variant="danger" disabled={!activeChosen.length || locked} onClick={() => { if (activeChosen.length) setPurging(true); }}>{uiText('彻底删除')}</Button>
           </>}
         </div>}
         {failedAccounts.length > 0 && <div className="mist-mail-inline-warn" role="status"><AlertTriangle size={14} /><span><b>{uiText(scopeFailed ? `${scopeLabel}同步失败` : '部分文件夹同步失败')}</b> · {failedAccounts.map(a => `${a.displayName}：${a.failedFolders.join('、')}未能同步，显示的是上次同步结果`).join('；')}。</span></div>}
@@ -452,7 +480,7 @@ export function EmailsPage() {
       <p className="mist-sub">{uiText("请先点“核对”在本邮箱的已发送中查找，或向收件人确认未收到。只会发给尚未被服务器接受的收件人（")}{emailSendRetryTargets(confirmResend).map(item => item.address).join('、')}{uiText("）；若对方其实已收到，会收到两封相同邮件。")}</p>
     </Dialog>}
     <Dialog open={!!draftDeleting} title={uiText('删除草稿')} onClose={() => setDraftDeleting(null)} footer={<><Button onClick={() => setDraftDeleting(null)}>{uiText('取消')}</Button><Button variant="danger" disabled={locked} onClick={() => void confirmDeleteDraft()}>{uiText('删除')}</Button></>}>{uiText('草稿删除后不能恢复。')}</Dialog>
-    <Dialog open={purging} title={uiText('彻底删除')} onClose={() => setPurging(false)} footer={<><Button onClick={() => setPurging(false)}>{uiText('取消')}</Button><Button variant="danger" disabled={locked} onClick={() => void exec({ type: 'email.purge', payload: { ids: chosen } }, '已彻底删除').then(r => { setPurging(false); if (r) setChosen([]); })}>{ui`彻底删除 ${chosen.length} 封`}</Button></>}>{uiText('删除后不能恢复。')}</Dialog>
+    <Dialog open={purging && activeChosen.length > 0} title={uiText('彻底删除')} onClose={() => setPurging(false)} footer={<><Button onClick={() => setPurging(false)}>{uiText('取消')}</Button><Button variant="danger" disabled={locked || !activeChosen.length} onClick={() => { if (!activeChosen.length) return; void exec({ type: 'email.purge', payload: { ids: activeChosen } }, '已彻底删除').then(r => { setPurging(false); if (r) setChosen([]); }); }}>{ui`彻底删除 ${activeChosen.length} 封`}</Button></>}>{uiText('删除后不能恢复。')}</Dialog>
     {pendingSend && state && <SendConfirmDialog pending={pendingSend} state={state} locked={locked} onCancel={() => setPendingSend(null)} onConfirm={() => void confirmSend()} />}
     {followUp && state && <FollowUpDialog message={followUp} me={me} members={(state.members || []).filter(m => { const a = state.email.accounts.find(x => x.id === followUp.accountId); return !a?.ownerId || a.ownerId === m.userId || (a.memberIds || []).includes(m.userId); }).map(m => ({ value: m.userId, label: m.name }))} locked={locked} onClose={() => setFollowUp(null)} onSubmit={createFollowUp} />}
   </div>;

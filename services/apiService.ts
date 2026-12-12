@@ -4441,15 +4441,6 @@ export const apiService = {
     return postData(`${getDynamicApiBaseUrl()}/shipping-notice/generate`, data);
   },
 
-  // 下载发货通知文件
-  getShippingNoticeDownloadUrl(filename: string): string {
-    const url = new URL(buildApiUrl('/shipping-notice/download'), window.location.origin);
-    url.searchParams.set('file', filename);
-    const apiKey = getApiKey();
-    if (apiKey) url.searchParams.set('apiKey', apiKey);
-    return url.toString();
-  },
-
   // ── Phase 5 B5 + Phase 3 C6: 外贸与报关 API ──
 
   // CustomsDeclaration（报关单）

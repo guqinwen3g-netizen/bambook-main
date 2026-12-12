@@ -1,6 +1,7 @@
 import {notifyMist,notificationOwners} from './mistNotifications';
 /** Approved claims are the only producer of free replacement order sources. */
 import {createMistOrderRecords} from './mistOrderCreation';
+import {orderTradeScope} from './mistDomesticTrade';
 import {MistCommandError} from './mistWorkspacePure';
 import type {MistState,MistContext,MistOrder,MistOrderInput} from './mistWorkspace';
 import {frozenDisposition,type PlatformClaimDisposition} from './mistPlatform';
@@ -12,6 +13,7 @@ export type ReplacementExportReview={schemaVersion:1;orderId:string;lineId:strin
 export type ReplacementExportCommand={type:'fulfillment.customs.reviewReplacement';payload:{id:string;orderId:string;unitPrice:number;originalDeclarationNo:string;returnReference:string;taxHandling:string;basis:string;fileIds:string[]}};
 function fail(message:string,code='PRECONDITION'):never{throw new MistCommandError(code,message,code==='FORBIDDEN'?403:422);}
 function required(value:unknown,label:string){if(typeof value!=='string'||!value.trim()||value.length>4000)fail('请填写'+label,'VALIDATION');return(value as string).trim();}
+function optional(value:unknown,label:string){if(value===undefined||value===null||value==='')return '';if(typeof value!=='string'||value.length>4000)fail('请填写'+label,'VALIDATION');return value.trim();}
 function replacementDisposition(root:MistState,id:string){
  const claim=root.platform?.claims.find(row=>row.dispositions.some(d=>d.id===id)),row=claim?.dispositions.find(d=>d.id===id);
  if(!claim||!row||row.kind!=='Replace'||row.state!=='Executed'||row.reviewDecision!=='approved'||!row.goodsSource||!row.goodsId||claim.state==='Cancelled')fail('补发须来自已执行的批准换货处置');
@@ -21,8 +23,8 @@ function replacementDisposition(root:MistState,id:string){
 }
 export function assertReplacementOrder(root:MistState,order:MistOrder,proposal?:{contract:OrderGovernanceInput;lines:OrderGovernanceLine[];currency:string}){
  if(!order.replacementSource)return undefined;
- const ref=order.replacementSource,{claim,row,source,goods}=replacementDisposition(root,ref.dispositionId),lines=proposal?.lines??root.orderLines.filter(line=>line.orderId===order.id),contract=proposal?.contract??order.governance?.contract;
- if(ref.schemaVersion!==1||ref.claimId!==claim.id||ref.goodsId!==goods.id||ref.sourceOrderId!==source.orderId||ref.sourceLineId!==source.lineId||order.customerId!==source.customerId||order.type!==root.orders.find(o=>o.id===source.orderId)?.type||(proposal?.currency??order.currency)!==source.currency||!contract||contract.kind!=='external'||contract.paymentMethod!=='OTHER'||contract.depositPercent!==0||contract.preShipmentPercent!==0||contract.overPercent!==0||contract.shortPercent!==0||lines.length!==1||lines[0].qty!==row.quantity||lines[0].unit!==source.unit||lines[0].price!==0||lines[0].style!==source.style||lines[0].name!==source.name)fail('补发订单与批准来源不一致');
+ const ref=order.replacementSource,{claim,row,source,goods}=replacementDisposition(root,ref.dispositionId),sourceOrder=root.orders.find(o=>o.id===source.orderId),lines=proposal?.lines??root.orderLines.filter(line=>line.orderId===order.id),contract=proposal?.contract??order.governance?.contract;
+ if(ref.schemaVersion!==1||ref.claimId!==claim.id||ref.goodsId!==goods.id||ref.sourceOrderId!==source.orderId||ref.sourceLineId!==source.lineId||!sourceOrder||order.customerId!==source.customerId||order.type!==sourceOrder.type||orderTradeScope(order)!==orderTradeScope(sourceOrder)||(proposal?.currency??order.currency)!==source.currency||!contract||contract.kind!=='external'||contract.paymentMethod!=='OTHER'||contract.depositPercent!==0||contract.preShipmentPercent!==0||contract.overPercent!==0||contract.shortPercent!==0||lines.length!==1||lines[0].qty!==row.quantity||lines[0].unit!==source.unit||lines[0].price!==0||lines[0].style!==source.style||lines[0].name!==source.name)fail('补发订单与批准来源不一致');
  return {claim,row,source,goods,line:lines[0]};
 }
 export function createClaimReplacementOrder(root:MistState,p:ClaimReplacementOrderCommand['payload'],context:MistContext){
@@ -30,11 +32,13 @@ export function createClaimReplacementOrder(root:MistState,p:ClaimReplacementOrd
  const {claim,row,source}=replacementDisposition(root,p.id);
  if(claim.state==='Closed')fail('案件已结案');
  if(root.orders.some(order=>order.replacementSource?.dispositionId===row.id))fail('该处置已生成补发订单','CONFLICT');
- const old=root.orders.find(order=>order.id===source.orderId)!,line=root.orderLines.find(line=>line.id===source.lineId)!;
+ const old=root.orders.find(order=>order.id===source.orderId),line=root.orderLines.find(line=>line.id===source.lineId);
+ if(!old||!line)fail('来源订单或条目不存在','NOT_FOUND');
  if(!Array.isArray(p.confirmationFileIds)||!p.confirmationFileIds.length||p.confirmationFileIds.some(id=>!root.files.some(file=>file.id===id)||![...claim.fileIds,...row.fileIds].includes(id)))fail('请选择案件中的补发确认附件');
- const governance:OrderGovernanceInput={kind:'external',poNumber:claim.code,confirmationFileIds:[...new Set(p.confirmationFileIds)],internalPurpose:'',receiver:'',paymentMethod:'OTHER',depositPercent:0,preShipmentPercent:0,paymentNote:'批准换货补发，无需客户付款',incoterm:required(p.incoterm,'贸易术语'),deliveryPlace:required(p.deliveryPlace,'指定地点'),overPercent:0,shortPercent:0};
+ const domestic=orderTradeScope(old)==='domestic';
+ const governance:OrderGovernanceInput={kind:'external',poNumber:claim.code,confirmationFileIds:[...new Set(p.confirmationFileIds)],internalPurpose:'',receiver:'',paymentMethod:'OTHER',depositPercent:0,preShipmentPercent:0,paymentNote:'批准换货补发，无需客户付款',incoterm:domestic?optional(p.incoterm,'贸易术语'):required(p.incoterm,'贸易术语'),deliveryPlace:required(p.deliveryPlace,domestic?'交货地点':'指定地点'),overPercent:0,shortPercent:0};
  const sourceIds=line as typeof line&{sourceProductId?:string;sourceDevId?:string;sourceVersionId?:string};
- const values:MistOrderInput={type:old.type,customerId:source.customerId,season:old.season,currency:source.currency,due:p.due,ownerId:context.actorId,governance,lines:[{name:source.name,style:source.style,img:line.img,qty:row.quantity,unit:source.unit,price:0,...(old.type==='garment'?{fulfillmentMode:'full_package',cmtIncludedItems:[]}:{}),...(sourceIds.sourceProductId?{sourceProductId:sourceIds.sourceProductId}:{}),...(sourceIds.sourceDevId?{sourceDevId:sourceIds.sourceDevId}:{}),...(sourceIds.sourceVersionId?{sourceVersionId:sourceIds.sourceVersionId}:{})}]};
+ const values:MistOrderInput={type:old.type,...(old.tradeScope?{tradeScope:old.tradeScope}:{}),customerId:source.customerId,season:old.season,currency:source.currency,due:p.due,ownerId:context.actorId,governance,lines:[{name:source.name,style:source.style,img:line.img,qty:row.quantity,unit:source.unit,price:0,...(old.type==='garment'?{fulfillmentMode:'full_package',cmtIncludedItems:[]}:{}),...(sourceIds.sourceProductId?{sourceProductId:sourceIds.sourceProductId}:{}),...(sourceIds.sourceDevId?{sourceDevId:sourceIds.sourceDevId}:{}),...(sourceIds.sourceVersionId?{sourceVersionId:sourceIds.sourceVersionId}:{})}]};
  const result=createMistOrderRecords(root,values,context),order=root.orders.find(o=>o.id===result.orderId)!;
  order.replacementSource={schemaVersion:1,claimId:claim.id,dispositionId:row.id,goodsId:row.goodsId!,sourceOrderId:source.orderId,sourceLineId:source.lineId,createdAt:context.now,createdById:context.actorId};
  row.replacementOrderId=order.id;row.replacementShipments=[];
@@ -53,6 +57,7 @@ export function recordReplacementExportReview(root:MistState,p:ReplacementExport
  const declaration=root.fulfillment.customs.find(row=>row.id===p.id),shipment=root.fulfillment.shipments.find(row=>row.id===declaration?.shipmentId),order=root.orders.find(row=>row.id===p.orderId);
  if(!declaration||!shipment||!order||!shipment.lines.some(line=>line.orderId===order.id)||declaration.status!=='draft'||['departed','cancelled'].includes(shipment.state))fail('当前出运不能修改补发出口核对');
  const scope=assertReplacementOrder(root,order);if(!scope)fail('该订单不是批准补发');
+ if(orderTradeScope(order)==='domestic')fail('纯内销补发订单无需出口补发报关核对','PRECONDITION');
  if(!Number.isFinite(p.unitPrice)||p.unitPrice<=0||Math.abs(Math.round(p.unitPrice*10000)-p.unitPrice*10000)>0.000001)fail('申报单价须为正数，最多四位小数','VALIDATION');
  if(!p.fileIds?.length||p.fileIds.some(id=>!root.files.some(file=>file.id===id)))fail('请选择出口核对附件');
  if(root.fulfillment.documents.some(d=>d.shipmentId===shipment.id&&d.orderId===order.id&&d.type==='CI'&&d.status==='issued'))fail('请先作废原补发CI，再修改申报货值');

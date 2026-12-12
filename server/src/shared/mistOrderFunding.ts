@@ -21,37 +21,240 @@ const active=(root:Root)=>(root.orderFunding?.assignments||[]).filter(row=>row.s
 export const createOrderFundingState=(_context?:MistContext,_root?:unknown):OrderFundingState=>({assignments:[]});
 export function orderFundingCommandPermission(command:OrderFundingCommand){if(command.type==='funding.assign'||command.type==='funding.release')return MIST_FINANCE_SCOPES.reconcile;return fail('未知资金归属操作');}
 
-/** Customer balances can fund that customer's invoices; order deposits cannot be spent on another order. */
-function receiptFundingUse(root:Root,receipt:Root['receipts'][number]){
-  const customers=new Map<string,CustomerFundingUse>();
-  const group=(id:string)=>{if(!customers.has(id))customers.set(id,{unassigned:0,nonOrderAllocated:0,orders:new Map()});return customers.get(id)!;};
-  const orderBucket=(customerId:string,orderId:string)=>{const customer=group(customerId);if(!customer.orders.has(orderId))customer.orders.set(orderId,{assigned:0,allocated:0});return customer.orders.get(orderId)!;};
-  for(const row of active(root).filter(row=>row.receiptId===receipt.id)){
-   if(row.currency!==receipt.currency||!root.customers.some(c=>c.id===row.customerId))fail('资金归属客户或币种与到账来源不一致');
-   const amount=cents(row.amount);if(row.orderId){const order=root.orders.find(o=>o.id===row.orderId);if(!order||order.customerId!==row.customerId||order.currency!==row.currency)fail('资金归属订单、客户或币种不一致');orderBucket(row.customerId,row.orderId).assigned+=amount;}else group(row.customerId).unassigned+=amount;
+export interface OrderFundingIndex {
+  readonly receiptById: ReadonlyMap<string, Root['receipts'][number]>;
+  readonly allReceiptIds: ReadonlySet<string>;
+  readonly customerIds: ReadonlySet<string>;
+  readonly orderById: ReadonlyMap<string, Root['orders'][number]>;
+  readonly invoiceById: ReadonlyMap<string, Root['invoices'][number]>;
+  readonly invoicesByOrder: ReadonlyMap<string, Root['invoices'][number][]>;
+  readonly devCustomerById: ReadonlyMap<string, string | undefined>;
+  readonly activeAssignmentsByReceipt: ReadonlyMap<string, OrderFundingAssignment[]>;
+  readonly activeAssignmentsByOrder: ReadonlyMap<string, OrderFundingAssignment[]>;
+  readonly allocationsByReceipt: ReadonlyMap<string, Root['allocations'][number][]>;
+  readonly allocationsByOrder: ReadonlyMap<string, Root['allocations'][number][]>;
+  readonly rebateReceiptsByReceipt: ReadonlyMap<string, Array<{ amount: number }>>;
+  readonly claimRecoveryByReceipt: ReadonlyMap<string, Array<{ amount: number }>>;
+  readonly receiptUseCache: Map<string, { customers: Map<string, CustomerFundingUse>; reserved: number }>;
+  readonly orderCoveredCache: Map<string, number>;
+  readonly orderCollectibleCache: Map<string, number>;
+}
+
+/** Build a read-only linear snapshot index for batch order-funding queries over an immutable MistState. */
+export function createOrderFundingIndex(root: Root): OrderFundingIndex {
+  const receiptById = new Map<string, Root['receipts'][number]>();
+  const allReceiptIds = new Set<string>();
+  for (const row of root.receipts) {
+    if (!receiptById.has(row.id)) receiptById.set(row.id, row);
+    allReceiptIds.add(row.id);
   }
-  let unattributed=0;
-  for(const allocation of root.allocations.filter(a=>a.receiptId===receipt.id)){
-   const invoice=root.invoices.find(i=>i.id===allocation.invoiceId);
-   const crossCurrency=allocation.receiptAmount!==undefined&&allocation.receiptCurrency===receipt.currency;
-   if(invoice&&((invoice as {devId?:string}).devId||(invoice as {sampleRequestId?:string}).sampleRequestId||(invoice as {opening?:unknown}).opening||crossCurrency)){
-    if(invoice.currency!==allocation.currency||!crossCurrency&&allocation.currency!==receipt.currency)fail('核销来源或币种不一致');
-    const customerId=mistInvoiceCustomerId(root,invoice),used=mistAllocationReceiptMinor(allocation);
-    if(customerId&&root.customers.some(c=>c.id===customerId))group(customerId).nonOrderAllocated+=used;
-    else unattributed+=used;
-    continue;
-   }
-   const order=root.orders.find(o=>o.id===invoice?.orderId);
-   if(!invoice||!order||invoice.currency!==receipt.currency||allocation.currency!==receipt.currency)fail('核销来源或币种不一致');
-   orderBucket(order.customerId,order.id).allocated+=mistMoneyMinor(allocation.amount);
+  for (const partial of root.partialReceipts ?? []) allReceiptIds.add(partial.id);
+
+  const customerIds = new Set<string>();
+  for (const customer of root.customers) customerIds.add(customer.id);
+
+  const orderById = new Map<string, Root['orders'][number]>();
+  for (const order of root.orders) if (!orderById.has(order.id)) orderById.set(order.id, order);
+
+  const invoiceById = new Map<string, Root['invoices'][number]>();
+  const invoicesByOrder = new Map<string, Root['invoices'][number][]>();
+  const invoiceOrderIds = new Map<string, string[]>();
+  for (const invoice of root.invoices) {
+    if (!invoiceById.has(invoice.id)) invoiceById.set(invoice.id, invoice);
+    if (invoice.orderId) {
+      const orderInvoices = invoicesByOrder.get(invoice.orderId);
+      if (orderInvoices) orderInvoices.push(invoice); else invoicesByOrder.set(invoice.orderId, [invoice]);
+      const orderIds = invoiceOrderIds.get(invoice.id);
+      if (orderIds) { if (!orderIds.includes(invoice.orderId)) orderIds.push(invoice.orderId); }
+      else invoiceOrderIds.set(invoice.id, [invoice.orderId]);
+    }
+  }
+
+  const devCustomerById = new Map<string, string | undefined>();
+  for (const dev of root.devs ?? []) if (!devCustomerById.has(dev.id)) devCustomerById.set(dev.id, dev.customerId);
+
+  const activeAssignmentsByReceipt = new Map<string, OrderFundingAssignment[]>();
+  const activeAssignmentsByOrder = new Map<string, OrderFundingAssignment[]>();
+  for (const row of root.orderFunding?.assignments || []) {
+    if (row.state !== 'active') continue;
+    const byReceipt = activeAssignmentsByReceipt.get(row.receiptId);
+    if (byReceipt) byReceipt.push(row); else activeAssignmentsByReceipt.set(row.receiptId, [row]);
+    if (row.orderId && allReceiptIds.has(row.receiptId)) {
+      const byOrder = activeAssignmentsByOrder.get(row.orderId);
+      if (byOrder) byOrder.push(row); else activeAssignmentsByOrder.set(row.orderId, [row]);
+    }
+  }
+
+  const allocationsByReceipt = new Map<string, Root['allocations'][number][]>();
+  const allocationsByOrder = new Map<string, Root['allocations'][number][]>();
+  for (const allocation of root.allocations) {
+    const byReceipt = allocationsByReceipt.get(allocation.receiptId);
+    if (byReceipt) byReceipt.push(allocation); else allocationsByReceipt.set(allocation.receiptId, [allocation]);
+    if (allReceiptIds.has(allocation.receiptId)) {
+      const orderIds = invoiceOrderIds.get(allocation.invoiceId);
+      if (orderIds) {
+        for (const orderId of orderIds) {
+          const byOrder = allocationsByOrder.get(orderId);
+          if (byOrder) byOrder.push(allocation); else allocationsByOrder.set(orderId, [allocation]);
+        }
+      }
+    }
+  }
+
+  const rebateReceiptsByReceipt = new Map<string, Array<{ amount: number }>>();
+  for (const claim of root.exportRebate?.claims || []) {
+    for (const row of claim.receipts || []) {
+      if (row.reversed) continue;
+      const list = rebateReceiptsByReceipt.get(row.receiptId);
+      if (list) list.push(row); else rebateReceiptsByReceipt.set(row.receiptId, [row]);
+    }
+  }
+
+  const claimRecoveryByReceipt = new Map<string, Array<{ amount: number }>>();
+  for (const claim of root.platform?.claims ?? []) {
+    for (const recovery of claim.coordination?.recoveries ?? []) {
+      for (const settlement of recovery.settlements ?? []) {
+        if (settlement.kind !== 'receipt' || settlement.reversed || !settlement.receiptId) continue;
+        const list = claimRecoveryByReceipt.get(settlement.receiptId);
+        if (list) list.push(settlement); else claimRecoveryByReceipt.set(settlement.receiptId, [settlement]);
+      }
+    }
+  }
+
+  return {
+    receiptById,
+    allReceiptIds,
+    customerIds,
+    orderById,
+    invoiceById,
+    invoicesByOrder,
+    devCustomerById,
+    activeAssignmentsByReceipt,
+    activeAssignmentsByOrder,
+    allocationsByReceipt,
+    allocationsByOrder,
+    rebateReceiptsByReceipt,
+    claimRecoveryByReceipt,
+    receiptUseCache: new Map(),
+    orderCoveredCache: new Map(),
+    orderCollectibleCache: new Map(),
+  };
+}
+
+function indexedInvoiceCustomerId(
+  index: OrderFundingIndex,
+  invoice: Pick<Root['invoices'][number], 'orderId'> & { devId?: string; customerId?: string },
+): string | undefined {
+  if (invoice.customerId) return invoice.customerId;
+  if (invoice.devId) return index.devCustomerById.get(invoice.devId) || undefined;
+  return index.orderById.get(invoice.orderId)?.customerId;
+}
+
+/** Customer balances can fund that customer's invoices; order deposits cannot be spent on another order. */
+function receiptFundingUse(root: Root, receipt: Root['receipts'][number], index?: OrderFundingIndex) {
+  if (index) {
+    const cached = index.receiptUseCache.get(receipt.id);
+    if (cached) return cached;
+  }
+  const customers = new Map<string, CustomerFundingUse>();
+  const group = (id: string) => { if (!customers.has(id)) customers.set(id, { unassigned: 0, nonOrderAllocated: 0, orders: new Map() }); return customers.get(id)!; };
+  const orderBucket = (customerId: string, orderId: string) => { const customer = group(customerId); if (!customer.orders.has(orderId)) customer.orders.set(orderId, { assigned: 0, allocated: 0 }); return customer.orders.get(orderId)!; };
+
+  const receiptAssignments = index ? (index.activeAssignmentsByReceipt.get(receipt.id) ?? []) : active(root).filter(row => row.receiptId === receipt.id);
+  const receiptAllocations = index ? (index.allocationsByReceipt.get(receipt.id) ?? []) : root.allocations.filter(a => a.receiptId === receipt.id);
+
+  let localCustomerIds: Set<string> | undefined;
+  let localOrderById: Map<string, Root['orders'][number]> | undefined;
+  let localInvoiceById: Map<string, Root['invoices'][number]> | undefined;
+  let localDevCustomerById: Map<string, string | undefined> | undefined;
+  const useLocalMaps = !index && receiptAssignments.length + receiptAllocations.length > 1;
+  const hasCustomer = (id: string) => {
+    if (index) return index.customerIds.has(id);
+    if (useLocalMaps) {
+      if (!localCustomerIds) localCustomerIds = new Set(root.customers.map(c => c.id));
+      return localCustomerIds.has(id);
+    }
+    return root.customers.some(c => c.id === id);
+  };
+  const findOrder = (id?: string) => {
+    if (id === undefined) return undefined;
+    if (index) return index.orderById.get(id);
+    if (useLocalMaps) {
+      if (!localOrderById) {
+        localOrderById = new Map();
+        for (const o of root.orders) if (!localOrderById.has(o.id)) localOrderById.set(o.id, o);
+      }
+      return localOrderById.get(id);
+    }
+    return root.orders.find(o => o.id === id);
+  };
+  const findInvoice = (id: string) => {
+    if (index) return index.invoiceById.get(id);
+    if (useLocalMaps) {
+      if (!localInvoiceById) {
+        localInvoiceById = new Map();
+        for (const inv of root.invoices) if (!localInvoiceById.has(inv.id)) localInvoiceById.set(inv.id, inv);
+      }
+      return localInvoiceById.get(id);
+    }
+    return root.invoices.find(i => i.id === id);
+  };
+
+  const resolveInvoiceCustomerId = (invoice: Pick<Root['invoices'][number], 'orderId'> & { devId?: string; customerId?: string }): string | undefined => {
+    if (index) return indexedInvoiceCustomerId(index, invoice);
+    if (!useLocalMaps) return mistInvoiceCustomerId(root, invoice);
+    if (invoice.customerId) return invoice.customerId;
+    if (invoice.devId) {
+      if (!localDevCustomerById) {
+        localDevCustomerById = new Map();
+        for (const dev of root.devs ?? []) if (!localDevCustomerById.has(dev.id)) localDevCustomerById.set(dev.id, dev.customerId);
+      }
+      return localDevCustomerById.get(invoice.devId) || undefined;
+    }
+    return findOrder(invoice.orderId)?.customerId;
+  };
+
+  for (const row of receiptAssignments) {
+    if (row.currency !== receipt.currency || !hasCustomer(row.customerId)) fail('资金归属客户或币种与到账来源不一致');
+    const amount = cents(row.amount);
+    if (row.orderId) {
+      const order = findOrder(row.orderId);
+      if (!order || order.customerId !== row.customerId || order.currency !== row.currency) fail('资金归属订单、客户或币种不一致');
+      orderBucket(row.customerId, row.orderId).assigned += amount;
+    } else group(row.customerId).unassigned += amount;
+  }
+  let unattributed = 0;
+  for (const allocation of receiptAllocations) {
+    const invoice = findInvoice(allocation.invoiceId);
+    const crossCurrency = allocation.receiptAmount !== undefined && allocation.receiptCurrency === receipt.currency;
+    if (invoice && ((invoice as { devId?: string }).devId || (invoice as { sampleRequestId?: string }).sampleRequestId || (invoice as { opening?: unknown }).opening || crossCurrency)) {
+      if (invoice.currency !== allocation.currency || !crossCurrency && allocation.currency !== receipt.currency) fail('核销来源或币种不一致');
+      const customerId = resolveInvoiceCustomerId(invoice);
+      const used = mistAllocationReceiptMinor(allocation);
+      if (customerId && hasCustomer(customerId)) group(customerId).nonOrderAllocated += used;
+      else unattributed += used;
+      continue;
+    }
+    const order = invoice ? findOrder(invoice.orderId) : undefined;
+    if (!invoice || !order || invoice.currency !== receipt.currency || allocation.currency !== receipt.currency) fail('核销来源或币种不一致');
+    orderBucket(order.customerId, order.id).allocated += mistMoneyMinor(allocation.amount);
   }
   // Non-order invoices can consume that customer's generic balance, while
   // specific order earmarks and other customers' balances remain reserved.
-  let reserved=unattributed+rebateReceiptUsedMinor(root,receipt.id)+claimRecoveryReceiptUsedMinor(root,receipt.id);for(const customer of customers.values()){
-   const {assigned,held}=customerFundingTotals(customer);
-   reserved+=Math.max(assigned,held);
+  const rebateUsed = index
+    ? (index.rebateReceiptsByReceipt.get(receipt.id) ?? []).reduce((sum, row) => sum + mistMoneyMinor(row.amount), 0)
+    : rebateReceiptUsedMinor(root, receipt.id);
+  const claimRecoveryUsed = index
+    ? (index.claimRecoveryByReceipt.get(receipt.id) ?? []).reduce((sum, row) => sum + mistMoneyMinor(row.amount), 0)
+    : claimRecoveryReceiptUsedMinor(root, receipt.id);
+  let reserved = unattributed + rebateUsed + claimRecoveryUsed;
+  for (const customer of customers.values()) {
+    const { assigned, held } = customerFundingTotals(customer);
+    reserved += Math.max(assigned, held);
   }
-  return {customers,reserved};
+  const result = { customers, reserved };
+  if (index) index.receiptUseCache.set(receipt.id, result);
+  return result;
 }
 type CustomerFundingUse={unassigned:number;nonOrderAllocated:number;orders:Map<string,{assigned:number;allocated:number}>};
 function customerFundingTotals(customer?:CustomerFundingUse){
@@ -59,9 +262,9 @@ function customerFundingTotals(customer?:CustomerFundingUse){
  return {assigned:(customer?.unassigned??0)+orders.reduce((n,o)=>n+o.assigned,0),held:nonOrder+orders.reduce((n,o)=>n+Math.max(o.assigned,o.allocated),0),allocated:nonOrder+orders.reduce((n,o)=>n+o.allocated,0)};
 }
 /** Unapplied ownership in receipt currency. Named-payer fallback may use only genuinely unreserved cash. */
-export function customerReceiptUnappliedMinor(root:Root,receiptId:string,customerId:string,includeUnassigned=false):number{
- const receipt=root.receipts.find(row=>row.id===receiptId);if(!receipt||receipt.remaining<=0)return 0;
- const {customers,reserved}=receiptFundingUse(root,receipt),amount=mistMoneyMinor(receipt.amount);
+export function customerReceiptUnappliedMinor(root:Root,receiptId:string,customerId:string,includeUnassigned=false,index?:OrderFundingIndex):number{
+ const receipt=index?index.receiptById.get(receiptId):root.receipts.find(row=>row.id===receiptId);if(!receipt||receipt.remaining<=0)return 0;
+ const {customers,reserved}=receiptFundingUse(root,receipt,index),amount=mistMoneyMinor(receipt.amount);
  if(reserved>amount)fail('到账资金归属与核销不一致，不能计算客户余额','PRECONDITION');
  const {assigned,held,allocated}=customerFundingTotals(customers.get(customerId));
  const owned=Math.max(assigned,held)-allocated,free=includeUnassigned?amount-reserved:0;
@@ -71,19 +274,31 @@ export function customerReceiptUnappliedMinor(root:Root,receiptId:string,custome
  * 订单可收款上限：合同金额；溢装 / 已批准超量出运按实际开出更高的销售发票时，以财务已确认的发票合计为准。
  * 待确认、已驳回或已作废的 CI 不抬高上限（与核销口径 isRecognizedMistInvoice 一致）。except 用于预判作废 / 驳回某张发票之后的上限。
  */
-function orderCollectibleMinor(root:Root,order:Root['orders'][number],except?:string){
- return Math.max(mistMoneyMinor(order.amount),root.invoices.filter(i=>i.orderId===order.id&&i.id!==except&&i.currency===order.currency&&isRecognizedMistInvoice(i)).reduce((n,i)=>n+mistMoneyMinor(i.amount),0));
+function orderCollectibleMinor(root:Root,order:Root['orders'][number],except?:string,index?:OrderFundingIndex){
+ if(index&&!except){
+  const cached=index.orderCollectibleCache.get(order.id);
+  if(cached!==undefined)return cached;
+ }
+ const sourceInvoices=index?(index.invoicesByOrder.get(order.id)??[]):root.invoices;
+ let invoiceSum=0;
+ for(const i of sourceInvoices){
+  if(i.orderId===order.id&&i.id!==except&&i.currency===order.currency&&isRecognizedMistInvoice(i))invoiceSum+=mistMoneyMinor(i.amount);
+ }
+ const cap=Math.max(mistMoneyMinor(order.amount),invoiceSum);
+ if(index&&!except)index.orderCollectibleCache.set(order.id,cap);
+ return cap;
 }
 const moneyText=(minor:number,currency:string)=>(minor/100).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})+' '+currency;
 export function assertOrderFundingIntegrity(root:Root){
+ const index=createOrderFundingIndex(root);
  for(const receipt of root.receipts){
-  const {reserved}=receiptFundingUse(root,receipt);
+  const {reserved}=receiptFundingUse(root,receipt,index);
   if(reserved>mistMoneyMinor(receipt.amount)){const money=(n:number)=>moneyText(n,receipt.currency);fail(`此到账金额 ${money(mistMoneyMinor(receipt.amount))}，归属与核销合计将达 ${money(reserved)}，超出到账金额，不能重复计入；请核对本次金额或该到账已有的归属`,'PRECONDITION');}
  }
 
- for(const row of active(root))if(!root.receipts.some(r=>r.id===row.receiptId))fail('归属的到账来源不存在');
+ for(const row of active(root))if(!index.receiptById.has(row.receiptId))fail('归属的到账来源不存在');
  // 报错指明订单：残留的超额状态会卡住所有资金命令，必须能定位到具体订单。
- for(const order of root.orders){const covered=mistMoneyMinor(orderFundingCoveredAmount(root,order.id)),contract=mistMoneyMinor(order.amount);if(covered<=contract)continue;const cap=orderCollectibleMinor(root,order);if(covered>cap)fail(`订单 ${order.code} 已归属与核销 ${moneyText(covered,order.currency)}，超过合同金额${cap>contract?'及已确认发票合计':''} ${moneyText(cap,order.currency)}，请先把超出的 ${moneyText(covered-cap,order.currency)} 改登为客户余额`,'PRECONDITION');}
+ for(const order of root.orders){const covered=mistMoneyMinor(orderFundingCoveredMinor(root,order.id,index)/100),contract=mistMoneyMinor(order.amount);if(covered<=contract)continue;const cap=orderCollectibleMinor(root,order,undefined,index);if(covered>cap)fail(`订单 ${order.code} 已归属与核销 ${moneyText(covered,order.currency)}，超过合同金额${cap>contract?'及已确认发票合计':''} ${moneyText(cap,order.currency)}，请先把超出的 ${moneyText(covered-cap,order.currency)} 改登为客户余额`,'PRECONDITION');}
 }
 /** 作废或驳回销售发票前调用：发票撤出后若本订单有效归属超过新的可收上限，须先释放或改登客户余额。 */
 export function assertOrderFundingAfterInvoiceRemoval(root:Root,invoiceId:string){
@@ -93,41 +308,94 @@ export function assertOrderFundingAfterInvoiceRemoval(root:Root,invoiceId:string
  if(covered>after)fail(`订单 ${order.code} 已归属与核销 ${moneyText(covered,order.currency)}，作废后可收上限 ${moneyText(after,order.currency)}，请先把超出的 ${moneyText(covered-after,order.currency)} 改登为客户余额`,'PRECONDITION');
 }
 /** Read-only headroom for the reconciliation picker. Earmarks and allocations overlap only within their existing customer/order buckets. */
-export function orderFundingReconciliationLimit(root:Root,receiptId:string,invoiceId:string):number{
- const receipt=root.receipts.find(r=>r.id===receiptId),invoice=root.invoices.find(i=>i.id===invoiceId);
+export function orderFundingReconciliationLimit(root:Root,receiptId:string,invoiceId:string,index?:OrderFundingIndex):number{
+ const receipt=index?index.receiptById.get(receiptId):root.receipts.find(r=>r.id===receiptId),invoice=index?index.invoiceById.get(invoiceId):root.invoices.find(i=>i.id===invoiceId);
  if(!receipt||!invoice||receipt.currency!==invoice.currency||receipt.remaining<=0||invoice.open<=0)return 0;
- const {customers,reserved}=receiptFundingUse(root,receipt);
+ const {customers,reserved}=receiptFundingUse(root,receipt,index);
  const free=mistMoneyMinor(receipt.amount)-reserved;
  let allowed=free;
  if((invoice as {devId?:string;opening?:unknown}).devId||(invoice as {sampleRequestId?:string}).sampleRequestId||(invoice as {opening?:unknown}).opening){
-  const customerId=mistInvoiceCustomerId(root,invoice),customer=customerId?customers.get(customerId):undefined;
+  const customerId=index?indexedInvoiceCustomerId(index,invoice):mistInvoiceCustomerId(root,invoice),customer=customerId?customers.get(customerId):undefined;
   const {assigned,held}=customerFundingTotals(customer);
   allowed+=Math.max(0,assigned-held);
  }else{
-  const order=root.orders.find(o=>o.id===invoice.orderId);if(!order)return 0;
+  const order=index?index.orderById.get(invoice.orderId):root.orders.find(o=>o.id===invoice.orderId);if(!order)return 0;
   const customer=customers.get(order.customerId),bucket=customer?.orders.get(order.id);
   const assignedRoom=Math.max(0,(bucket?.assigned??0)-(bucket?.allocated??0));
   const {assigned:customerAssigned,held:customerUsed}=customerFundingTotals(customer);
-  allowed=Math.min(free+Math.max(0,customerAssigned-customerUsed)+assignedRoom,orderCollectibleMinor(root,order)-mistMoneyMinor(orderFundingCoveredAmount(root,order.id))+assignedRoom);
+  allowed=Math.min(free+Math.max(0,customerAssigned-customerUsed)+assignedRoom,orderCollectibleMinor(root,order,undefined,index)-orderFundingCoveredMinor(root,order.id,index)+assignedRoom);
  }
  return Math.max(0,Math.min(mistMoneyMinor(receipt.remaining),mistMoneyMinor(invoice.open),allowed))/100;
 }
 /** Money already reserved for customers cannot be spent on a supplier or tax receipt. */
-export function orderFundingNonCustomerReceiptLimit(root:Root,receiptId:string){
- const receipt=root.receipts.find(row=>row.id===receiptId);if(!receipt)return 0;
- return Math.max(0,Math.min(mistMoneyMinor(receipt.remaining),mistMoneyMinor(receipt.amount)-receiptFundingUse(root,receipt).reserved))/100;
+export function orderFundingNonCustomerReceiptLimit(root:Root,receiptId:string,index?:OrderFundingIndex){
+ const receipt=index?index.receiptById.get(receiptId):root.receipts.find(row=>row.id===receiptId);if(!receipt)return 0;
+ return Math.max(0,Math.min(mistMoneyMinor(receipt.remaining),mistMoneyMinor(receipt.amount)-receiptFundingUse(root,receipt,index).reserved))/100;
 }
-export function orderFundingCoveredAmount(root:Root,orderId:string){
- let covered=0;for(const receipt of [...root.receipts,...(root.partialReceipts??[]).filter(partial=>!root.receipts.some(row=>row.id===partial.id))]){
-  const assigned=active(root).filter(row=>row.receiptId===receipt.id&&row.orderId===orderId).reduce((n,row)=>n+mistMoneyMinor(row.amount),0);
-  const allocated=root.allocations.filter(a=>a.receiptId===receipt.id&&root.invoices.some(i=>i.id===a.invoiceId&&i.orderId===orderId)).reduce((n,a)=>n+mistMoneyMinor(a.amount),0);
-  covered+=Math.max(assigned,allocated);
- }return covered/100;
+function orderFundingCoveredMinor(root:Root,orderId:string,index?:OrderFundingIndex):number{
+ if(index){
+  const cached=index.orderCoveredCache.get(orderId);
+  if(cached!==undefined)return cached;
+  const assignedRows=index.activeAssignmentsByOrder.get(orderId);
+  const allocatedRows=index.allocationsByOrder.get(orderId);
+  if(!assignedRows?.length&&!allocatedRows?.length){
+   index.orderCoveredCache.set(orderId,0);
+   return 0;
+  }
+  const assignedByReceipt=new Map<string,number>();
+  const allocatedByReceipt=new Map<string,number>();
+  const touchedReceipts=new Set<string>();
+  if(assignedRows){
+   for(const row of assignedRows){
+    touchedReceipts.add(row.receiptId);
+    assignedByReceipt.set(row.receiptId,(assignedByReceipt.get(row.receiptId)??0)+mistMoneyMinor(row.amount));
+   }
+  }
+  if(allocatedRows){
+   for(const allocation of allocatedRows){
+    touchedReceipts.add(allocation.receiptId);
+    allocatedByReceipt.set(allocation.receiptId,(allocatedByReceipt.get(allocation.receiptId)??0)+mistMoneyMinor(allocation.amount));
+   }
+  }
+  let covered=0;
+  for(const receiptId of touchedReceipts)covered+=Math.max(assignedByReceipt.get(receiptId)??0,allocatedByReceipt.get(receiptId)??0);
+  index.orderCoveredCache.set(orderId,covered);
+  return covered;
+ }
+ const receiptIds=new Set<string>();
+ for(const row of root.receipts)receiptIds.add(row.id);
+ for(const partial of root.partialReceipts??[])receiptIds.add(partial.id);
+ if(receiptIds.size===0)return 0;
+ const orderInvoiceIds=new Set<string>();
+ for(const invoice of root.invoices)if(invoice.orderId===orderId)orderInvoiceIds.add(invoice.id);
+ const assignedByReceipt=new Map<string,number>();
+ const allocatedByReceipt=new Map<string,number>();
+ const touchedReceipts=new Set<string>();
+ for(const row of root.orderFunding?.assignments||[]){
+  if(row.state==='active'&&row.orderId===orderId&&receiptIds.has(row.receiptId)){
+   touchedReceipts.add(row.receiptId);
+   assignedByReceipt.set(row.receiptId,(assignedByReceipt.get(row.receiptId)??0)+mistMoneyMinor(row.amount));
+  }
+ }
+ if(orderInvoiceIds.size>0){
+  for(const allocation of root.allocations){
+   if(orderInvoiceIds.has(allocation.invoiceId)&&receiptIds.has(allocation.receiptId)){
+    touchedReceipts.add(allocation.receiptId);
+    allocatedByReceipt.set(allocation.receiptId,(allocatedByReceipt.get(allocation.receiptId)??0)+mistMoneyMinor(allocation.amount));
+   }
+  }
+ }
+ let covered=0;
+ for(const receiptId of touchedReceipts)covered+=Math.max(assignedByReceipt.get(receiptId)??0,allocatedByReceipt.get(receiptId)??0);
+ return covered;
 }
-export function orderDepositCoverage(root:Root,orderId:string){
- const order=root.orders.find(o=>o.id===orderId);if(!order)return fail('来源订单不存在','NOT_FOUND');
+export function orderFundingCoveredAmount(root:Root,orderId:string,index?:OrderFundingIndex){
+ return orderFundingCoveredMinor(root,orderId,index)/100;
+}
+export function orderDepositCoverage(root:Root,orderId:string,index?:OrderFundingIndex){
+ const order=index?index.orderById.get(orderId):root.orders.find(o=>o.id===orderId);if(!order)return fail('来源订单不存在','NOT_FOUND');
  const contract=(order as typeof order&{governance?:{contract?:{paymentMethod?:string;depositPercent?:number|null}}}).governance?.contract;
- const received=orderFundingCoveredAmount(root,orderId),percent=contract?.depositPercent;
+ const received=orderFundingCoveredAmount(root,orderId,index),percent=contract?.depositPercent;
  if(!contract?.paymentMethod)return {status:'unconfigured' as const,required:null,received,percent:null};
  if(contract.paymentMethod!=='TT')return {status:'not_required' as const,required:0,received,percent:null};
  let rateMinor:number;try{if(typeof percent!=='number'||!Number.isFinite(percent)||percent<0||percent>100)throw new Error('rate');rateMinor=mistMoneyMinor(percent);}catch{return {status:'unconfigured' as const,required:null,received,percent:null};}
@@ -193,10 +461,48 @@ export function applyOrderFundingCommand(root:Root,command:OrderFundingCommand,c
  */
 export type AdvanceBalance = { assignmentId: string; receiptId: string; receiptCode: string; customerId: string; orderId: string | null; currency: string; earmarked: number; applied: number; remaining: number };
 export function advanceBalances(root: Root): AdvanceBalance[] {
- return active(root).map(row => {
-  const receipt = root.receipts.find(r => r.id === row.receiptId);
-  const applied = row.orderId ? root.allocations.filter(a => a.receiptId === row.receiptId && root.invoices.some(i => i.id === a.invoiceId && i.orderId === row.orderId)).reduce((n, a) => n + mistAllocationReceiptMinor(a), 0) : 0;
+ const rows = active(root);
+ if (!rows.length) return [];
+ const receiptCodeById = new Map<string, string>();
+ for (const receipt of root.receipts) if (!receiptCodeById.has(receipt.id)) receiptCodeById.set(receipt.id, receipt.code);
+ const neededPairs = new Set<string>();
+ for (const row of rows) if (row.orderId) neededPairs.add(`${row.receiptId}\0${row.orderId}`);
+ const appliedByPair = new Map<string, number>();
+ if (neededPairs.size > 0) {
+  const invoiceOrders = new Map<string, string[]>();
+  for (const invoice of root.invoices) {
+   if (!invoice.orderId) continue;
+   const list = invoiceOrders.get(invoice.id);
+   if (list) { if (!list.includes(invoice.orderId)) list.push(invoice.orderId); }
+   else invoiceOrders.set(invoice.id, [invoice.orderId]);
+  }
+  for (const allocation of root.allocations) {
+   const orderIds = invoiceOrders.get(allocation.invoiceId);
+   if (!orderIds) continue;
+   for (const orderId of orderIds) {
+    const key = `${allocation.receiptId}\0${orderId}`;
+    if (neededPairs.has(key)) appliedByPair.set(key, (appliedByPair.get(key) ?? 0) + mistAllocationReceiptMinor(allocation));
+   }
+  }
+ }
+ const result: AdvanceBalance[] = [];
+ for (const row of rows) {
+  const applied = row.orderId ? (appliedByPair.get(`${row.receiptId}\0${row.orderId}`) ?? 0) : 0;
   const earmarked = mistMoneyMinor(row.amount);
-  return { assignmentId: row.id, receiptId: row.receiptId, receiptCode: receipt?.code || '', customerId: row.customerId, orderId: row.orderId, currency: row.currency, earmarked: earmarked / 100, applied: Math.min(applied, earmarked) / 100, remaining: Math.max(0, earmarked - applied) / 100 };
- }).filter(b => b.remaining > 0);
+  const remaining = Math.max(0, earmarked - applied);
+  if (remaining > 0) {
+   result.push({
+    assignmentId: row.id,
+    receiptId: row.receiptId,
+    receiptCode: receiptCodeById.get(row.receiptId) || '',
+    customerId: row.customerId,
+    orderId: row.orderId,
+    currency: row.currency,
+    earmarked: earmarked / 100,
+    applied: Math.min(applied, earmarked) / 100,
+    remaining: remaining / 100,
+   });
+  }
+ }
+ return result;
 }

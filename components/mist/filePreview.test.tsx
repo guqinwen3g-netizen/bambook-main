@@ -4,8 +4,10 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as XLSX from 'xlsx';
 const pdfMock = vi.hoisted(() => ({ getDocument: vi.fn(), options: { workerSrc: '' } }));
+const docxMock = vi.hoisted(() => ({ renderAsync: vi.fn() }));
 vi.mock('pdfjs-dist', () => ({ getDocument: pdfMock.getDocument, GlobalWorkerOptions: pdfMock.options }));
 vi.mock('pdfjs-dist/build/pdf.worker.min.mjs?url', () => ({ default: '/assets/pdf.worker.mjs' }));
+vi.mock('docx-preview', () => ({ renderAsync: docxMock.renderAsync }));
 import { FilePreview, previewKind, formatFileSize, type PreviewFile } from './filePreview';
 
 let host: HTMLDivElement, root: Root;
@@ -179,4 +181,239 @@ it.each([['UnknownErrorException','预览加载失败，请刷新后重试'],['I
   await flush();expect(document.body.textContent).toContain(message);
   expect(pdfMock.options.workerSrc).toBe('/assets/pdf.worker.mjs?module=1');
   if(name==='UnknownErrorException')expect(document.body.textContent).not.toContain('文件可能已损坏');
+});
+
+describe('DocxView 同源 XSS 防护与离屏净化', () => {
+  const xssCall = `${'al'}ert(1)`;
+
+  beforeEach(() => {
+    docxMock.renderAsync.mockReset();
+  });
+
+  it('必传 renderAltChunks: false，离屏渲染并彻底剥离危险标签/属性/URL/CSS，保留安全链接与光栅图片', async () => {
+    const safePng = 'data:image/png;base64,iVBORw0KGgo=';
+    const safeJpeg = 'data:image/jpeg;base64,/9j/4AAQ';
+    const evilSvgData = 'data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9MS8+';
+    let containerWasDetached: boolean | null = null;
+
+    docxMock.renderAsync.mockImplementation(async (_blob: Blob, container: HTMLElement) => {
+      containerWasDetached = !container.isConnected;
+      container.innerHTML = [
+        `<style>@import url("https://evil.example/inject.css"); .docx p { margin: 0pt; } .e1 { width: expression(${xssCall}); background: url(javascript:${xssCall}); } .e2 { background: url("https://evil.example/track.png"); } .e3 { background: url("${evilSvgData}"); } .ok-bg { --bullet: url(${safePng}); }</style>`,
+        `<style>@\\69mport url("https://evil.example/escaped.css");</style>`,
+        `<style>.esc { background: \\75rl("https://evil.example/escaped.png"); }</style>`,
+        `<style>@namespace x "/\\/**/\\*"; @\\69mport "https://evil.example/pwn.css"; p { content: "*\\/**/\\/"; }</style>`,
+        `<style>p { content: "/*"; } @\\69mport "https://evil.example/pwn2.css"; p { content: "*/"; }</style>`,
+        `<style>.a\\" { color: black; } @\\69mport "https://evil.example/pwn3.css"; .b\\" { color: black; }</style>`,
+        `<style>a { background: url(http://evil.example/*); } @\\69mport "https://evil.example/pwn4.css"; /* */</style>`,
+        `<style>@im\\70\r\nort "https://evil.example/crlf.css";</style>`,
+        `<style>@im\\70\fort "https://evil.example/ff.css";</style>`,
+        `<style>.crlf { background: u\\72\r\nl("https://evil.example/crlf.png"); }</style>`,
+        `<iframe srcdoc="<script>${xssCall}</script>"></iframe>`,
+        `<script>${xssCall}</script>`,
+        `<frame src="https://evil.example/f"></frame>`,
+        `<frameset></frameset>`,
+        `<object data="javascript:${xssCall}"></object>`,
+        `<embed src="javascript:${xssCall}" />`,
+        `<applet code="Evil.class"></applet>`,
+        `<form action="https://evil.example/steal"><input name="localName" /><input name="remove" /><input name="attributes" /><button formaction="javascript:${xssCall}">submit</button></form>`,
+        `<meta http-equiv="refresh" content="0;url=javascript:${xssCall}" />`,
+        `<base href="https://evil.example/" />`,
+        `<link rel="stylesheet" href="https://evil.example/x.css" />`,
+        `<svg><script>${xssCall}</script><foreignObject><div>hidden-evil</div></foreignObject><a href="https://evil.example/svg" xlink:href="javascript:${xssCall}">svg-a</a><image href="https://evil.example/svg-track.png" xlink:href="${evilSvgData}" /><rect id="svg-evil-rect" width="100" height="50" fill="url(https://evil.example/track.svg#x)" filter="url(https://evil.example/f.svg#y)" stroke="\\75rl(https://evil.example/s.svg#z)" clip-path="image-set('https://evil.example/c.png' 1x)" mask="url(https://evil.example/m.svg#m)" cursor="url(https://evil.example/cur.png), auto" /><rect id="svg-safe-rect" width="20" height="20" fill="transparent" /></svg>`,
+        `<math xmlns="http://www.w3.org/1998/Math/MathML"><mrow href="javascript:${xssCall}">x</mrow></math>`,
+        `<div id="attr-host" srcdoc="<script>${xssCall}</script>" action="https://evil.example/a" formaction="javascript:${xssCall}" OnClick="${xssCall}" style="width:expression(${xssCall}); background:url(javascript:${xssCall}); color:black">正文内容</div>`,
+        `<a id="bad-js" href="javascript:${xssCall}" onclick="${xssCall}" target="_blank">坏链接</a>`,
+        `<a id="bad-vb" href="vbscript:msgbox(1)">VBS坏链接</a>`,
+        `<a id="bad-data-html" href="data:text/html,&lt;script&gt;${xssCall}&lt;/script&gt;">HTML数据链接</a>`,
+        `<a id="bad-tab-js" href="java&#x09;script:${xssCall}">制表符坏链接</a>`,
+        `<a id="bad-rel" href="/api/admin/delete">相对路径链接</a>`,
+        `<a id="ok-https" href="https://example.com/spec?v=1">安全链接</a>`,
+        `<a id="ok-mailto" href="mailto:qa@example.com">邮件链接</a>`,
+        `<a id="ok-anchor" href="#section-1" target="_blank" rel="opener">章节锚点</a>`,
+        `<img id="ok-png" src="${safePng}" onerror="${xssCall}" ONLOAD="${xssCall}" alt="工艺图" />`,
+        `<img id="ok-jpg" src="${safeJpeg}" alt="实拍图" />`,
+        `<img id="bad-svg" src="${evilSvgData}" onerror="${xssCall}" />`,
+        `<img id="bad-js-img" src="javascript:${xssCall}" />`,
+        `<img id="bad-track" src="https://evil.example/pixel.png" srcset="https://evil.example/pixel2.png 2x" />`,
+      ].join('');
+    });
+
+    const blob = new Blob(['PK\x03\x04'], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
+    mount([{ id: 'doc-1', name: '工艺说明.docx' }], async () => blob);
+    await flush();
+
+    expect(docxMock.renderAsync).toHaveBeenCalledTimes(1);
+    const [, passedContainer, , options] = docxMock.renderAsync.mock.calls[0];
+    expect(containerWasDetached).toBe(true);
+    expect(options).toEqual(expect.objectContaining({
+      renderAltChunks: false,
+      useBase64URL: true,
+      experimental: false,
+    }));
+
+    const docxHost = document.querySelector('.mist-viewer-docx > div:last-child')!;
+    expect(docxHost).not.toBe(passedContainer);
+
+    // 危险元素全部剥离
+    for (const selector of ['script', 'iframe', 'frame', 'frameset', 'object', 'embed', 'applet', 'form', 'meta', 'base', 'link', 'foreignObject', 'foreignobject']) {
+      expect(docxHost.querySelector(selector), `不应残留 ${selector}`).toBeNull();
+    }
+    expect(docxHost.textContent).not.toContain('hidden-evil');
+    expect(docxHost.textContent).toContain('正文内容');
+
+    // 所有节点不含 on*、srcdoc、action、formaction、xlink:href
+    for (const el of docxHost.querySelectorAll('*')) {
+      for (const attr of Array.from(el.attributes)) {
+        const lower = attr.name.toLowerCase();
+        expect(lower.startsWith('on'), `不应残留事件属性 ${attr.name}`).toBe(false);
+        expect(['srcdoc', 'action', 'formaction', 'xlink:href', 'srcset']).not.toContain(lower);
+      }
+    }
+
+    // SVG / MathML URL 属性与 SVG presentation 外链属性剥离
+    expect(docxHost.querySelector('svg a')?.getAttribute('href')).toBeNull();
+    expect(docxHost.querySelector('svg image')?.getAttribute('href')).toBeNull();
+    expect(docxHost.querySelector('mrow')?.getAttribute('href')).toBeNull();
+    const evilRect = docxHost.querySelector('#svg-evil-rect')!;
+    for (const attr of ['fill', 'filter', 'stroke', 'clip-path', 'mask', 'cursor']) {
+      expect(evilRect.getAttribute(attr), `SVG ${attr} 含外链 url/image-set 必须剥离`).toBeNull();
+    }
+    expect(evilRect.getAttribute('width')).toBe('100');
+    expect(docxHost.querySelector('#svg-safe-rect')?.getAttribute('fill')).toBe('transparent');
+
+    // 链接校验：恶意链接剥离，安全链接保留并强制安全打开属性
+    expect(docxHost.querySelector('#bad-js')?.getAttribute('href')).toBeNull();
+    expect(docxHost.querySelector('#bad-js')?.getAttribute('target')).toBeNull();
+    expect(docxHost.querySelector('#bad-vb')?.getAttribute('href')).toBeNull();
+    expect(docxHost.querySelector('#bad-data-html')?.getAttribute('href')).toBeNull();
+    expect(docxHost.querySelector('#bad-tab-js')?.getAttribute('href')).toBeNull();
+    expect(docxHost.querySelector('#bad-rel')?.getAttribute('href')).toBeNull();
+
+    const okHttps = docxHost.querySelector('#ok-https')!;
+    expect(okHttps.getAttribute('href')).toBe('https://example.com/spec?v=1');
+    expect(okHttps.getAttribute('target')).toBe('_blank');
+    expect(okHttps.getAttribute('rel')).toBe('noopener noreferrer');
+
+    const okMailto = docxHost.querySelector('#ok-mailto')!;
+    expect(okMailto.getAttribute('href')).toBe('mailto:qa@example.com');
+    expect(okMailto.getAttribute('target')).toBe('_blank');
+    expect(okMailto.getAttribute('rel')).toBe('noopener noreferrer');
+
+    const okAnchor = docxHost.querySelector('#ok-anchor')!;
+    expect(okAnchor.getAttribute('href')).toBe('#section-1');
+    expect(okAnchor.getAttribute('target')).toBeNull();
+
+    // 图片校验：仅放行安全光栅 base64，剥离 SVG/javascript/外链追踪像素
+    expect(docxHost.querySelector('#ok-png')?.getAttribute('src')).toBe(safePng);
+    expect(docxHost.querySelector('#ok-jpg')?.getAttribute('src')).toBe(safeJpeg);
+    expect(docxHost.querySelector('#bad-svg')?.getAttribute('src')).toBeNull();
+    expect(docxHost.querySelector('#bad-js-img')?.getAttribute('src')).toBeNull();
+    expect(docxHost.querySelector('#bad-track')?.getAttribute('src')).toBeNull();
+
+    // 样式净化：剥离 @import / expression / javascript: / 外链 / SVG data URL / CSS 转义绕过，保留合法规则与安全光栅 url
+    const styles = Array.from(docxHost.querySelectorAll('style'));
+    expect(styles).toHaveLength(1);
+    const css = styles[0].textContent || '';
+    expect(css).not.toMatch(/@import/i);
+    expect(css).not.toMatch(/expression\s*\(/i);
+    expect(css).not.toMatch(/javascript:/i);
+    expect(css).not.toContain('evil.example');
+    expect(css).not.toContain('image/svg+xml');
+    expect(css).toContain('.docx p { margin: 0pt; }');
+    expect(css).toContain(`url("${safePng}")`);
+
+    const inlineStyle = docxHost.querySelector('#attr-host')?.getAttribute('style') || '';
+    expect(inlineStyle).not.toMatch(/expression|javascript:/i);
+    expect(inlineStyle).toContain('color:black');
+  });
+
+  it('卸载后延迟完成的 renderAsync 不得将节点挂入已失效容器', async () => {
+    const pending = Promise.withResolvers<void>();
+    docxMock.renderAsync.mockImplementation(async (_blob: Blob, container: HTMLElement) => {
+      await pending.promise;
+      container.innerHTML = '<p>晚到内容</p>';
+    });
+    const blob = new Blob(['PK\x03\x04']);
+    mount([{ id: 'doc-cancel', name: '延迟文档.docx' }], async () => blob);
+    await flush();
+    act(() => root.unmount());
+    await act(async () => { pending.resolve(); });
+    await flush();
+    expect(document.body.textContent).not.toContain('晚到内容');
+  });
+});
+
+describe('useObjectUrl StrictMode 生命周期与零泄漏', () => {
+  function spyObjectUrls() {
+    let seq = 0;
+    const created: string[] = [];
+    const revoked = new Set<string>();
+    const createSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => {
+      const next = `blob:strict-${++seq}`;
+      created.push(next);
+      return next;
+    });
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation((u: string) => {
+      revoked.add(u);
+    });
+    return {
+      created,
+      revoked,
+      createSpy,
+      revokeSpy,
+      restore: () => { createSpy.mockRestore(); revokeSpy.mockRestore(); },
+    };
+  }
+
+  it.each([
+    { kind: 'image', file: { id: 'img-sm', name: '面料.png', mimeType: 'image/png' }, selector: 'img' },
+    { kind: 'video', file: { id: 'vid-sm', name: '验货.mp4', mimeType: 'video/mp4' }, selector: 'video' },
+    { kind: 'audio', file: { id: 'aud-sm', name: '备注.mp3', mimeType: 'audio/mpeg' }, selector: 'audio' },
+  ])('StrictMode 下 $kind 预览持有活的未吊销 blob URL，不渲染空 src，卸载零泄漏', async ({ file, selector }) => {
+    const tracker = spyObjectUrls();
+    const observedEmptySrc: string[] = [];
+    const observer = new MutationObserver(() => {
+      for (const node of document.body.querySelectorAll('img, video, audio')) {
+        const src = node.getAttribute('src');
+        if (src === null || src === '') observedEmptySrc.push(node.tagName);
+      }
+    });
+    observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['src'] });
+
+    try {
+      const blob = new Blob(['binary-payload'], { type: file.mimeType });
+      act(() => {
+        root.render(
+          <React.StrictMode>
+            <FilePreview files={[file]} index={0} onIndex={() => {}} onClose={() => {}} load={async () => blob} />
+          </React.StrictMode>
+        );
+      });
+      await flush();
+
+      const el = document.querySelector(selector);
+      expect(el).not.toBeNull();
+      const liveSrc = el!.getAttribute('src') || '';
+      expect(liveSrc).toMatch(/^blob:strict-\d+$/);
+      // 关键断言：最终 DOM 拿到的必须是活 URL（绝非 StrictMode 首次卸载已吊销的旧 URL）
+      expect(tracker.revoked.has(liveSrc)).toBe(false);
+      // StrictMode 双次挂卸载：先前创建的旧 URL 必须已精确吊销，仅留当前活 URL
+      expect(tracker.created.length).toBeGreaterThanOrEqual(2);
+      for (const oldUrl of tracker.created.filter(u => u !== liveSrc)) {
+        expect(tracker.revoked.has(oldUrl)).toBe(true);
+      }
+      expect(tracker.createSpy.mock.calls.length - tracker.revokeSpy.mock.calls.length).toBe(1);
+      // 加载过渡期渲染 Loading，绝不把空 src 传给 img/video/audio
+      expect(observedEmptySrc).toEqual([]);
+
+      // 卸载后所有创建的 blob URL 必须 1:1 全部吊销（零泄漏）
+      act(() => root.unmount());
+      expect(tracker.revokeSpy).toHaveBeenCalledTimes(tracker.createSpy.mock.calls.length);
+      expect(tracker.created.every(u => tracker.revoked.has(u))).toBe(true);
+    } finally {
+      observer.disconnect();
+      tracker.restore();
+    }
+  });
 });

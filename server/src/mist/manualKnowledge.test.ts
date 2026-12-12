@@ -536,6 +536,44 @@ describe('manualKnowledge software operation retrieval', () => {
     expect(stockGuard[0]?.content).toContain('变更该仓库的保管单位');
   });
 
+  it('covers Wave 23 sync: atomic CI externalRef prefill, SSE 45s idle reconnect & poll shedding, and duplicate displayName login safety without false positives on business queries', () => {
+    for (const q of [
+      '登录提示存在重名账号怎么处理？应该优先用邮箱登录吗？',
+      '小竹进度流 SSE 45 秒空闲断流会自动重连吗？健康时会暂停高频轮询吗？',
+      '生成或重开 CI 时外部发票号会原子写入并按版本自动预填吗？',
+    ]) {
+      expect(needsSoftwareGuide(q), `expected GUIDE_INTENT_RE match for ${q}`).toBe(true);
+    }
+
+    // 反向回归断言：严禁误将含邮箱/账号/发票/CI/登录等词的真实业务数据问句判为纯软件问路
+    for (const q of [
+      '查一下 Maison Lune 客户的联系邮箱是什么',
+      '帮我看看本月一共开了多少张 CI 发票',
+      '有哪些外贸发票还没收款',
+      '公司目前有多少活跃账号',
+      '帮我查一下张伟名下有哪些在手订单',
+      '列出所有关联了确认邮件的订单',
+      '最近收到的银行水单有几笔',
+    ]) {
+      expect(isPureSoftwareGuideQuestion(q), `business query misclassified as pure software guide: ${q}`).toBe(false);
+      expect(isPureSoftwareGuideQuestion(q, 'invoices'), `invoices view misclassified business query: ${q}`).toBe(false);
+      expect(isPureSoftwareGuideQuestion(q, 'company-settings'), `company-settings view misclassified business query: ${q}`).toBe(false);
+    }
+
+    const loginAndSse = searchManualGuides('存在重名账号为什么提示用邮箱登录？小竹 SSE 45 秒空闲断流自动重连和健康时暂停高频轮询怎么工作？', { currentView: 'assistant' });
+    expect(loginAndSse[0]?.id).toBe('builtin:remember-me-and-xiaozhu-stream');
+    expect(loginAndSse[0]?.content).toContain('45 秒');
+    expect(loginAndSse[0]?.content).toContain('暂停高频轮询');
+    expect(loginAndSse[0]?.content).toContain('存在重名账号，请使用邮箱登录');
+    expect(loginAndSse[0]?.content).toContain('优先使用完整工作邮箱登录');
+
+    const ciRef = searchManualGuides('生成或重开 CI 时外部发票号 externalRef 是怎么原子写入和按版本自动预填的？', { currentView: 'shipments' });
+    expect(ciRef[0]?.id).toBe('builtin:multi-due-consignee-batch-drafts');
+    expect(ciRef[0]?.content).toContain('原子写入');
+    expect(ciRef[0]?.content).toContain('版本号倒序');
+    expect(ciRef[0]?.content).toContain('自动预填');
+  });
+
   it('guarantees zero internal permission codes and zero dead links across all builtin guides and synced wiki chapters', () => {
     const internalPermRe = /\b[a-z][a-z0-9_]*(?::[a-z0-9_]+)*:(?:read|write|admin|approve|reconcile|inspect|system)\b/i;
     const builtins = listBuiltinGuides();
@@ -600,7 +638,7 @@ describe('manualKnowledge software operation retrieval', () => {
       }
     }
 
-    const syncedSops = ['platform-ai.md'];
+    const syncedSops = ['platform-ai.md', 'agent-tasks.md'];
     const wikiSopDir = path.join(repoRoot, 'wiki/sop');
     for (const file of syncedSops) {
       const fullPath = path.join(wikiSopDir, file);

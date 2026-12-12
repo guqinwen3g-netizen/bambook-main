@@ -39,6 +39,10 @@ export type LlmCompletionInput = {
   /** Disable hidden chain-of-thought reasoning on supported Ark models (e.g. deepseek-v4.1-flash). */
   disableThinking?: boolean;
   onDelta?: (chunk: string) => void;
+  /** Optional callback to atomically retract partial streamed preview before failing over to another provider. */
+  onAttemptReset?: () => void;
+  /** Optional absolute epoch ms deadline for the overall request, used to share remaining budget across healthy providers. */
+  deadlineAt?: number;
   /** Optional per-call response validator overriding completer-level validateResponse. */
   validateResponse?: (response: string) => void;
   /** Recheck caller authority before sending the same input to another provider. */
@@ -128,8 +132,10 @@ export type LlmCompleterOptions = {
   streamIdleTimeoutMs?: number;
 };
 
-// Reserve time for a second provider inside the Agent's overall model deadline.
+// Reserve time for a second provider inside the Agent's / Assistant's overall model deadline.
 const AGENT_PROVIDER_ATTEMPT_MS = 45_000;
+const ASSISTANT_PROVIDER_ATTEMPT_MS = 25_000;
+const ASSISTANT_SUBSCRIPTION_ATTEMPT_MS = 60_000;
 const KIMI_VISION_ATTEMPT_MS = 25_000;
 const STREAM_FIRST_BYTE_TIMEOUT_MS = 30_000;
 const STREAM_IDLE_TIMEOUT_MS = 20_000;
@@ -201,6 +207,41 @@ function supportsNativeJsonMode(baseUrl: string, model: string): boolean {
   return baseUrl === ARK_AGENT_PLAN_URL && [ARK_KIMI, ARK_DEEPSEEK_FLASH].includes(model);
 }
 
+type ProviderStep = { kind: 'subscription' } | { kind: 'api'; provider: LlmProviderConfig };
+
+function resolveProviderAttemptTimeoutMs(params: {
+  profile: PlatformAiProfile | undefined;
+  step: ProviderStep;
+  remaining: ReadonlyArray<ProviderStep>;
+  input: LlmCompletionInput;
+}): number | undefined {
+  const { profile, step, remaining, input } = params;
+  if (!remaining.length) return undefined;
+
+  if (profile === 'agent-task') {
+    const hasDeepseekBackup = remaining.some(next => next.kind === 'api'
+      && next.provider.baseUrl === ARK_AGENT_PLAN_URL && next.provider.model === ARK_DEEPSEEK_FLASH);
+    const kimiVision = !input.model && Boolean(input.images?.length) && step.kind === 'api'
+      && step.provider.baseUrl === ARK_AGENT_PLAN_URL && step.provider.model === ARK_KIMI && hasDeepseekBackup;
+    return kimiVision ? KIMI_VISION_ATTEMPT_MS : AGENT_PROVIDER_ATTEMPT_MS;
+  }
+
+  if (profile === 'assistant-chat') {
+    const defaultCap = step.kind === 'subscription'
+      ? ASSISTANT_SUBSCRIPTION_ATTEMPT_MS
+      : ASSISTANT_PROVIDER_ATTEMPT_MS;
+    if (typeof input.deadlineAt === 'number' && Number.isFinite(input.deadlineAt)) {
+      const remainingBudgetMs = input.deadlineAt - Date.now();
+      if (remainingBudgetMs <= 0) return 1;
+      const fairShareMs = Math.floor(remainingBudgetMs / (remaining.length + 1));
+      return Math.max(1, Math.min(defaultCap, fairShareMs));
+    }
+    return step.kind === 'subscription' ? undefined : defaultCap;
+  }
+
+  return undefined;
+}
+
 export function createLlmCompleter(options: LlmCompleterOptions = {}) {
   const streamFirstByteTimeoutMs = options.streamFirstByteTimeoutMs ?? STREAM_FIRST_BYTE_TIMEOUT_MS;
   const streamIdleTimeoutMs = options.streamIdleTimeoutMs ?? STREAM_IDLE_TIMEOUT_MS;
@@ -242,17 +283,22 @@ export function createLlmCompleter(options: LlmCompleterOptions = {}) {
       }
       attemptedProvider = true;
       const remaining = steps.slice(index + 1).filter(next => available(next) && !isCircuitOpen(circuitKeyOf(next)));
-      const deadline = profile === 'agent-task' && remaining.length ? new AbortController() : undefined;
-      const hasDeepseekBackup = remaining.some(next => next.kind === 'api'
-        && next.provider.baseUrl === ARK_AGENT_PLAN_URL && next.provider.model === ARK_DEEPSEEK_FLASH);
-      const kimiVision = !input.model && input.images?.length && step.kind === 'api'
-        && step.provider.baseUrl === ARK_AGENT_PLAN_URL && step.provider.model === ARK_KIMI && hasDeepseekBackup;
-      const timer = deadline ? setTimeout(() => deadline.abort(), kimiVision ? KIMI_VISION_ATTEMPT_MS : AGENT_PROVIDER_ATTEMPT_MS) : undefined;
+      const attemptTimeoutMs = resolveProviderAttemptTimeoutMs({ profile, step, remaining, input });
+      const deadline = attemptTimeoutMs !== undefined ? new AbortController() : undefined;
+      let timer = deadline ? setTimeout(() => deadline.abort(), attemptTimeoutMs) : undefined;
       timer?.unref?.();
       let emittedDelta = false;
       const trackedOnDelta = input.onDelta
         ? (chunk: string) => {
-            if (chunk.length > 0) emittedDelta = true;
+            if (input.signal.aborted || deadline?.signal.aborted) return;
+            if (chunk.length > 0) {
+              emittedDelta = true;
+              // Once irreversible output has been delivered to the caller, disarm the per-provider attempt deadline so healthy streams are not cut off mid-response.
+              if (!input.onAttemptReset && timer) {
+                clearTimeout(timer);
+                timer = undefined;
+              }
+            }
             input.onDelta!(chunk);
           }
         : undefined;
@@ -261,35 +307,43 @@ export function createLlmCompleter(options: LlmCompleterOptions = {}) {
         ...(trackedOnDelta ? { onDelta: trackedOnDelta } : {}),
         ...(deadline ? { signal: AbortSignal.any([input.signal, deadline.signal]) } : {}),
       };
+      let reply: string;
       try {
-        const reply = step.kind === 'api'
+        reply = step.kind === 'api'
           ? await completeWithProvider(step.provider, attempt, { streamFirstByteTimeoutMs, streamIdleTimeoutMs })
           : await subscriptions.complete(PLATFORM_SUBJECT, attempt, { reasoning: profile && platformReasoning(profile) });
         input.signal.throwIfAborted();
         recordCircuitSuccess(circuitKey);
-        try {
-          (input.validateResponse ?? options.validateResponse)?.(reply);
-        } catch (err) {
-          const failure = err instanceof Error ? err : new Error(String(err));
-          if (!(LLM_INVALID_RESPONSE_REPLY in failure)) {
-            Object.defineProperty(failure, LLM_INVALID_RESPONSE_REPLY, { value: reply, enumerable: false });
-          }
-          invalidResponse ??= failure;
-          continue;
-        }
-        return reply;
       } catch (err: any) {
         const timedOut = Boolean(deadline?.signal.aborted && !input.signal.aborted);
         if (!input.signal.aborted && isCircuitBreakerFailure(err, timedOut)) {
           recordCircuitFailure(circuitKey);
         }
-        // 已向调用方输出过流式字节时禁止静默回退下一个 provider，避免半截输出拼接污染。
-        if (input.signal.aborted || emittedDelta || (!deadline?.signal.aborted && err?.name === 'AbortError')) throw err;
+        // 父信号已中止、非单次限时触发的 AbortError，或未提供可撤回回调且已向调用方输出过流式字节时，禁止静默回退下一个 provider。
+        if (input.signal.aborted || (!deadline?.signal.aborted && err?.name === 'AbortError')) throw err;
+        if (emittedDelta && !input.onAttemptReset) throw err;
         const code = step.kind === 'subscription' && typeof err?.code === 'string' ? err.code + ': ' : '';
         failures.push({ providerId, error: deadline?.signal.aborted ? 'PROVIDER_ATTEMPT_TIMEOUT' : code + String(err?.message || err) });
+        if (emittedDelta && remaining.length > 0) input.onAttemptReset!();
+        continue;
       } finally {
         clearTimeout(timer);
+        timer = undefined;
       }
+      try {
+        (input.validateResponse ?? options.validateResponse)?.(reply);
+      } catch (err) {
+        const failure = err instanceof Error ? err : new Error(String(err));
+        if (!(LLM_INVALID_RESPONSE_REPLY in failure)) {
+          Object.defineProperty(failure, LLM_INVALID_RESPONSE_REPLY, { value: reply, enumerable: false });
+        }
+        // 未提供可撤回回调且已向调用方输出过流式字节时，禁止静默切换到备用 provider 拼接输出。
+        if (emittedDelta && !input.onAttemptReset) throw failure;
+        invalidResponse ??= failure;
+        if (emittedDelta && remaining.length > 0) input.onAttemptReset!();
+        continue;
+      }
+      return reply;
     }
     if (invalidResponse) throw invalidResponse;
     if (failures.length === 0) throw new Error('Model API key is not configured on Mac mini');

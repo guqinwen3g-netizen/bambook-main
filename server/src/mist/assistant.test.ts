@@ -592,4 +592,55 @@ describe('Wave 16: sources() hot-path optimization and SSE keep-alive heartbeat'
       vi.useRealTimers();
     }
   });
+
+  it('switches to healthy backup within single-provider attempt budget when assistant-chat primary hangs before emitting irreversible delta', async () => {
+    const { resetLlmProviderCircuitBreakers } = await import('../ai/llmProviders');
+    vi.useFakeTimers();
+    resetLlmProviderCircuitBreakers();
+    try {
+      const f = fixture();
+      vi.stubEnv('BAMBOOK_AI_SUBSCRIPTION_DIR', '/tmp/bambook-test-isolated-assistant-failover');
+      vi.stubEnv('ARK_API_KEY', 'primary-secret-never-leak');
+      vi.stubEnv('BAMBOOK_MODEL_BASE_URL', 'https://primary-slow.invalid/v1');
+      vi.stubEnv('BAMBOOK_MODEL_NAME', 'slow-primary');
+      vi.stubEnv('BAMBOOK_LLM_BACKUP_URL', 'https://backup-fast.invalid/v1');
+      vi.stubEnv('BAMBOOK_LLM_BACKUP_KEY', 'backup-secret-never-leak');
+      vi.stubEnv('BAMBOOK_LLM_BACKUP_MODEL', 'fast-backup');
+
+      const fetchMock = vi.fn((url: any, init?: RequestInit) => {
+        if (String(url).startsWith('https://primary-slow.invalid/v1')) {
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+          });
+        }
+        const sseBody = [
+          'data: {"choices":[{"delta":{"content":"来自健康备用通道的实时回答"}}]}',
+          'data: [DONE]\n',
+        ].join('\n');
+        return Promise.resolve(new Response(sseBody, { status: 200 }));
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const deltas: string[] = [];
+      const pending = runMistAssistant(
+        { workspace: f.workspace, actor: f.actor, body: { message: '查看当前公司概览' }, onDelta: c => deltas.push(c) },
+        { subscription: () => null },
+      );
+
+      // Primary hangs; within the 45s default total timeout, fair budget split (22.5s) aborts primary and switches to backup
+      await vi.advanceTimersByTimeAsync(22_499);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+
+      const result = await pending;
+      expect(result.text).toBe('来自健康备用通道的实时回答');
+      expect(deltas).toEqual(['来自健康备用通道的实时回答']);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(String(fetchMock.mock.calls[1][0])).toBe('https://backup-fast.invalid/v1/chat/completions');
+      expect(JSON.stringify(result)).not.toMatch(/primary-secret|backup-secret/);
+    } finally {
+      resetLlmProviderCircuitBreakers();
+      vi.useRealTimers();
+    }
+  });
 });

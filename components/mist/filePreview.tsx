@@ -161,10 +161,21 @@ function Renderer(p: RendererProps) {
     default: return null;
   }
 }
-function useObjectUrl(blob: Blob) {
-  const url = React.useMemo(() => URL.createObjectURL(blob), [blob]);
-  React.useEffect(() => () => URL.revokeObjectURL(url), [url]);
-  return url;
+function useObjectUrl(blob: Blob | null) {
+  const [entry, setEntry] = React.useState<{ blob: Blob; url: string } | null>(null);
+  React.useEffect(() => {
+    if (!blob) {
+      setEntry(null);
+      return;
+    }
+    const next = URL.createObjectURL(blob);
+    setEntry({ blob, url: next });
+    return () => {
+      URL.revokeObjectURL(next);
+      setEntry(prev => (prev && prev.url === next ? null : prev));
+    };
+  }, [blob]);
+  return entry && entry.blob === blob ? entry.url : '';
 }
 
 function ImageView({ blob, name, zoom, rotate, onFitScale, onFail }: RendererProps) {
@@ -177,6 +188,7 @@ function ImageView({ blob, name, zoom, rotate, onFitScale, onFail }: RendererPro
     return Math.min(1, (el.clientWidth - 32) / w, (el.clientHeight - 32) / h);
   }, [natural, turned]);
   React.useEffect(() => { onFitScale(fit); }, [fit, onFitScale]);
+  if (!url) return <Loading />;
   const scale = zoom === 'fit' ? fit : zoom;
   const w = natural ? natural.w * scale : undefined, h = natural ? natural.h * scale : undefined;
   const frameW = natural ? (turned ? h : w) : undefined, frameH = natural ? (turned ? w : h) : undefined;
@@ -301,22 +313,369 @@ function PdfPage({ doc, n, scale, base, root, onLayout }: { doc: PdfDoc; n: numb
   return <div ref={wrap} className="mist-viewer-page" style={{ width: size.w, height: size.h }} aria-label={ui`第 ${n} 页`}><canvas ref={canvas} style={{ width: size.w, height: size.h }} /></div>;
 }
 
+const HTML_NS = 'http://www.w3.org/1999/xhtml';
+const DOCX_BLOCKED_TAGS = new Set([
+  'script', 'iframe', 'frame', 'frameset', 'object', 'embed', 'applet',
+  'form', 'meta', 'base', 'link', 'foreignobject',
+  'noscript', 'template', 'portal', 'fencedframe', 'area',
+  'animate', 'animatemotion', 'animatetransform', 'set', 'mpath', 'handler', 'listener', 'use', 'feimage',
+  'annotation-xml', 'maction',
+  'audio', 'video', 'source', 'track',
+  'input', 'button', 'textarea', 'select', 'option', 'optgroup', 'fieldset', 'datalist', 'keygen',
+  'isindex', 'plaintext', 'xmp', 'noembed', 'noframes', 'marquee', 'bgsound', 'title',
+]);
+const DOCX_URL_ATTRS = new Set(['href', 'src', 'xlink:href', 'action', 'formaction']);
+const SVG_PRESENTATION_URL_ATTRS = new Set([
+  'fill', 'stroke', 'filter', 'clip-path', 'mask', 'cursor',
+  'marker', 'marker-start', 'marker-mid', 'marker-end',
+]);
+const DOCX_EXTRA_STRIP_ATTRS = new Set([
+  'srcdoc', 'srcset', 'poster', 'ping', 'background', 'dynsrc', 'lowsrc',
+  'codebase', 'data', 'cite', 'longdesc', 'usemap', 'manifest', 'archive', 'profile', 'xml:base', 'is',
+]);
+const SAFE_RASTER_DATA_URL_RE = /^data:image\/(?:png|jpe?g|gif|webp|bmp);base64,[A-Za-z0-9+/=]+$/i;
+const SAFE_FONT_DATA_URL_RE = /^data:(?:font\/(?:ttf|otf|woff2?|sfnt)|application\/(?:font-woff2?|x-font-ttf|x-font-truetype|vnd\.ms-fontobject|vnd\.openxmlformats-officedocument\.obfuscatedfont));base64,[A-Za-z0-9+/=]+$/i;
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const DANGEROUS_ATTR_CSS_RE = /(?:(?<![a-z0-9_-])(?:url|(?:-[a-z0-9]+-)?image-set|expression)\s*\(|(?:java|vb|live)script\s*:)/i;
+
+function isSafeRasterDataUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  return !CONTROL_CHAR_RE.test(trimmed) && SAFE_RASTER_DATA_URL_RE.test(trimmed);
+}
+
+function isSafeCssDataUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes('\\') || CONTROL_CHAR_RE.test(trimmed)) return false;
+  return SAFE_RASTER_DATA_URL_RE.test(trimmed) || SAFE_FONT_DATA_URL_RE.test(trimmed);
+}
+
+function classifySafeHref(raw: string): { kind: 'external' | 'anchor'; href: string } | null {
+  const trimmed = raw.trim();
+  if (!trimmed || CONTROL_CHAR_RE.test(trimmed)) return null;
+  if (trimmed.startsWith('#')) return { kind: 'anchor', href: trimmed };
+  try {
+    const parsed = new URL(trimmed);
+    if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && /^https?:\/\//i.test(trimmed)) {
+      return { kind: 'external', href: trimmed };
+    }
+    if (parsed.protocol === 'mailto:' && trimmed.length > 'mailto:'.length) {
+      return { kind: 'external', href: trimmed };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/** CSS Syntax Level 3 §3.3 input stream preprocessing: CRLF/CR/FF -> LF, NUL -> U+FFFD. */
+function preprocessCss(raw: string): string {
+  return raw.replace(/\r\n?/g, '\n').replace(/\f/g, '\n').replace(/\u0000/g, '\uFFFD');
+}
+
+/** Quote-aware CSS comment stripper (preserves strings and escapes; replaces comments with space to avoid token gluing). */
+function stripCssComments(css: string): string {
+  let out = '';
+  let i = 0;
+  let quote: string | null = null;
+  while (i < css.length) {
+    const ch = css[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < css.length) {
+        out += css.slice(i, i + 2);
+        i += 2;
+        continue;
+      }
+      if (ch === quote || ch === '\n') quote = null;
+      out += ch;
+      i++;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < css.length) {
+      out += css.slice(i, i + 2);
+      i += 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      out += ch;
+      i++;
+      continue;
+    }
+    if (ch === '/' && css[i + 1] === '*') {
+      const end = css.indexOf('*/', i + 2);
+      out += ' ';
+      if (end === -1) break;
+      i = end + 2;
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+/** Decode CSS backslash escapes without stripping comments (so string literals like "/*" can never hide rules). */
+function decodeCssEscapes(css: string): string {
+  return css
+    .replace(/\\(?:\n|([0-9a-fA-F]{1,6})[ \t\n]?|(.))/g, (_, hex?: string, ch?: string) => {
+      if (hex) {
+        const cp = Number.parseInt(hex, 16);
+        return cp === 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff) ? '\uFFFD' : String.fromCodePoint(cp);
+      }
+      return ch ?? '';
+    })
+    .replace(/[\u0000-\u0008\u000b\u000e-\u001f\u007f]/g, '');
+}
+
+function hasDangerousCssFuncOrScheme(raw: string): boolean {
+  const pre = preprocessCss(raw);
+  return (
+    DANGEROUS_ATTR_CSS_RE.test(decodeCssEscapes(pre)) ||
+    DANGEROUS_ATTR_CSS_RE.test(decodeCssEscapes(stripCssComments(pre)))
+  );
+}
+
+function stripBalancedCssCall(css: string, startRe: RegExp, onCall: (rawInner: string, closed: boolean) => string): string {
+  let out = '';
+  let i = 0;
+  while (i < css.length) {
+    startRe.lastIndex = i;
+    const m = startRe.exec(css);
+    if (!m) { out += css.slice(i); break; }
+    out += css.slice(i, m.index);
+    const innerStart = m.index + m[0].length;
+    let j = innerStart;
+    let depth = 1;
+    let quote: string | null = null;
+    while (j < css.length && depth > 0) {
+      const ch = css[j];
+      if (quote) {
+        if (ch === '\\' && j + 1 < css.length) { j += 2; continue; }
+        if (ch === quote || ch === '\n') quote = null;
+      } else if (ch === '\\' && j + 1 < css.length) {
+        j += 2;
+        continue;
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === '(') {
+        depth++;
+      } else if (ch === ')') {
+        depth--;
+      }
+      j++;
+    }
+    const closed = depth === 0;
+    const rawInner = css.slice(innerStart, closed ? j - 1 : j);
+    out += onCall(rawInner, closed);
+    i = j;
+  }
+  return out;
+}
+
+function unwrapCssString(raw: string): string | null {
+  const s = raw.trim();
+  if (!s) return null;
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    const q = s[0];
+    const inner = s.slice(1, -1);
+    if (inner.includes(q) || inner.includes('\\')) return null;
+    return inner.trim();
+  }
+  if (/["'()\s\\]/.test(s)) return null;
+  return s;
+}
+
+function hasUnsafeCssUrl(decodedCss: string): boolean {
+  let unsafe = false;
+  stripBalancedCssCall(decodedCss, /(?<![a-z0-9_-])url\s*\(/gi, (inner, closed) => {
+    const candidate = closed ? unwrapCssString(inner) : null;
+    if (!candidate || !isSafeCssDataUrl(candidate)) unsafe = true;
+    return '';
+  });
+  return unsafe;
+}
+
+function sanitizeCssText(raw: string): string {
+  if (!raw) return '';
+  let css = stripCssComments(preprocessCss(raw));
+  let hasMalformedCall = false;
+  for (let pass = 0; pass < 4; pass++) {
+    const prev = css;
+    css = css.replace(/@import\b(?:[^;"'{}]|"(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*')*;?/gi, ' ');
+    css = stripBalancedCssCall(css, /(?<![a-z0-9_-])expression\s*\(/gi, (_inner, closed) => {
+      if (!closed) hasMalformedCall = true;
+      return 'none';
+    });
+    css = stripBalancedCssCall(css, /(?<![a-z0-9_-])(?:-[a-z0-9]+-)?image-set\s*\(/gi, (_inner, closed) => {
+      if (!closed) hasMalformedCall = true;
+      return 'none';
+    });
+    css = stripBalancedCssCall(css, /(?<![a-z0-9_-])url\s*\(/gi, (inner, closed) => {
+      if (!closed) { hasMalformedCall = true; return 'none'; }
+      const candidate = unwrapCssString(inner);
+      return candidate && isSafeCssDataUrl(candidate) ? `url("${candidate}")` : 'none';
+    });
+    css = css.replace(/(?<![a-z0-9_-])(?:behavior|-moz-binding)\s*:[^;{}]*;?/gi, ' ');
+    css = css.replace(/(?:java|vb|live)script\s*:/gi, ' ');
+    if (css === prev) break;
+  }
+  if (hasMalformedCall || stripCssComments(css) !== css) return '';
+  const inspected = decodeCssEscapes(css);
+  if (
+    /@import\b/i.test(inspected) ||
+    /(?<![a-z0-9_-])expression\s*\(/i.test(inspected) ||
+    /(?<![a-z0-9_-])(?:-[a-z0-9]+-)?image-set\s*\(/i.test(inspected) ||
+    /(?:java|vb|live)script\s*:/i.test(inspected) ||
+    /(?<![a-z0-9_-])(?:behavior|-moz-binding)\s*:/i.test(inspected) ||
+    /<\/style/i.test(inspected) ||
+    hasUnsafeCssUrl(inspected)
+  ) {
+    return '';
+  }
+  return css.trim();
+}
+
+function sanitizeDocxTree(root: HTMLElement) {
+  const getElLocalName = Object.getOwnPropertyDescriptor(Element.prototype, 'localName')?.get;
+  const getElNodeName = Object.getOwnPropertyDescriptor(Node.prototype, 'nodeName')?.get;
+  const getElAttributes = Object.getOwnPropertyDescriptor(Element.prototype, 'attributes')?.get;
+  const getNodeChildNodes = Object.getOwnPropertyDescriptor(Node.prototype, 'childNodes')?.get;
+  const nativeRemoveChild = Node.prototype.removeChild;
+  const nativeRemoveAttributeNode = Element.prototype.removeAttributeNode;
+  const nativeSetAttribute = Element.prototype.setAttribute;
+  const nativeRemoveAttribute = Element.prototype.removeAttribute;
+
+  const walk = (parent: Node) => {
+    const children = Array.from((getNodeChildNodes?.call(parent) ?? parent.childNodes) as NodeListOf<ChildNode>);
+    for (const child of children) {
+      if (child.nodeType === Node.TEXT_NODE) continue;
+      if (child.nodeType !== Node.ELEMENT_NODE) {
+        nativeRemoveChild.call(parent, child);
+        continue;
+      }
+      const el = child as Element;
+      const rawTag = (getElLocalName?.call(el) ?? getElNodeName?.call(el) ?? el.tagName) as string;
+      const tag = String(rawTag).toLowerCase();
+      if (DOCX_BLOCKED_TAGS.has(tag)) {
+        nativeRemoveChild.call(parent, el);
+        continue;
+      }
+      const isHtml = el.namespaceURI === HTML_NS;
+      let hasSafeExternalLink = false;
+      let hasSafeAnchorLink = false;
+
+      const attrs = Array.from((getElAttributes?.call(el) ?? el.attributes) as NamedNodeMap);
+      for (const attr of attrs) {
+        const lowerName = attr.name.toLowerCase();
+        const localName = (attr.localName || attr.name).toLowerCase();
+
+        if (
+          lowerName.startsWith('on') ||
+          localName.startsWith('on') ||
+          DOCX_EXTRA_STRIP_ATTRS.has(lowerName) ||
+          DOCX_EXTRA_STRIP_ATTRS.has(localName)
+        ) {
+          nativeRemoveAttributeNode.call(el, attr);
+          continue;
+        }
+        if (tag === 'style' && lowerName === 'type') {
+          nativeRemoveAttributeNode.call(el, attr);
+          continue;
+        }
+        if (tag === 'img' && lowerName === 'name') {
+          nativeRemoveAttributeNode.call(el, attr);
+          continue;
+        }
+        if (lowerName === 'style') {
+          const safeCss = sanitizeCssText(attr.value);
+          if (!safeCss) nativeRemoveAttributeNode.call(el, attr);
+          else if (safeCss !== attr.value) nativeSetAttribute.call(el, 'style', safeCss);
+          continue;
+        }
+        if (DOCX_URL_ATTRS.has(lowerName) || DOCX_URL_ATTRS.has(localName)) {
+          if (isHtml && tag === 'a' && lowerName === 'href' && attr.namespaceURI === null) {
+            const safe = classifySafeHref(attr.value);
+            if (safe) {
+              if (safe.href !== attr.value) nativeSetAttribute.call(el, 'href', safe.href);
+              if (safe.kind === 'external') hasSafeExternalLink = true;
+              else hasSafeAnchorLink = true;
+            } else {
+              nativeRemoveAttributeNode.call(el, attr);
+            }
+          } else if (isHtml && tag === 'img' && lowerName === 'src' && attr.namespaceURI === null) {
+            const trimmed = attr.value.trim();
+            if (isSafeRasterDataUrl(trimmed)) {
+              if (trimmed !== attr.value) nativeSetAttribute.call(el, 'src', trimmed);
+            } else {
+              nativeRemoveAttributeNode.call(el, attr);
+            }
+          } else {
+            nativeRemoveAttributeNode.call(el, attr);
+          }
+          continue;
+        }
+        if (
+          (!isHtml || SVG_PRESENTATION_URL_ATTRS.has(lowerName) || SVG_PRESENTATION_URL_ATTRS.has(localName)) &&
+          hasDangerousCssFuncOrScheme(attr.value)
+        ) {
+          nativeRemoveAttributeNode.call(el, attr);
+        }
+      }
+
+      if (isHtml && tag === 'a') {
+        if (hasSafeExternalLink) {
+          nativeSetAttribute.call(el, 'target', '_blank');
+          nativeSetAttribute.call(el, 'rel', 'noopener noreferrer');
+        } else {
+          nativeRemoveAttribute.call(el, 'target');
+          nativeRemoveAttribute.call(el, 'rel');
+          if (!hasSafeAnchorLink) nativeRemoveAttribute.call(el, 'href');
+        }
+      }
+
+      if (tag === 'style') {
+        const safeCss = sanitizeCssText(el.textContent || '');
+        if (!safeCss) {
+          nativeRemoveChild.call(parent, el);
+          continue;
+        }
+        el.textContent = safeCss;
+        continue;
+      }
+
+      walk(el);
+    }
+  };
+  walk(root);
+}
+
 function DocxView({ blob, onFail }: RendererProps) {
   const host = React.useRef<HTMLDivElement>(null), [ready, setReady] = React.useState(false);
   React.useEffect(() => {
     let live = true; const el = host.current; if (!el) return;
+    setReady(false);
+    el.replaceChildren();
     (async () => {
       try {
         const { renderAsync } = await import('docx-preview'); if (!live) return;
-        el.innerHTML = '';
-        await renderAsync(blob, el, undefined, { className: 'docx', inWrapper: true, ignoreLastRenderedPageBreak: true, breakPages: true, experimental: false, useBase64URL: true });
+        const offscreen = document.createElement('div');
+        await renderAsync(blob, offscreen, undefined, {
+          className: 'docx',
+          inWrapper: true,
+          ignoreLastRenderedPageBreak: true,
+          breakPages: true,
+          experimental: false,
+          useBase64URL: true,
+          renderAltChunks: false,
+        });
         if (!live) return;
-        // 文档里的链接只允许 http(s)/mailto，并在新窗口打开，避免文档内容在本页执行脚本。
-        el.querySelectorAll('a[href]').forEach(a => { const href = a.getAttribute('href') || ''; if (/^(https?:|mailto:)/i.test(href)) { a.setAttribute('target', '_blank'); a.setAttribute('rel', 'noopener noreferrer'); } else if (!href.startsWith('#')) a.removeAttribute('href'); });
+        sanitizeDocxTree(offscreen);
+        if (!live) return;
+        el.replaceChildren(...Array.from(offscreen.childNodes));
         setReady(true);
       } catch { if (live) onFail('Word 文档无法解析，请下载后用 Word 打开'); }
     })();
-    return () => { live = false; };
+    return () => { live = false; el.replaceChildren(); };
   }, [blob]); // eslint-disable-line react-hooks/exhaustive-deps
   return <div className="mist-viewer-scroll mist-viewer-docx">{!ready && <Loading />}<div ref={host} /></div>;
 }
@@ -366,6 +725,7 @@ function TextView({ blob }: RendererProps) {
 }
 function MediaView({ blob, kind, name, onFail }: RendererProps) {
   const url = useObjectUrl(blob);
+  if (!url) return <Loading />;
   return <div className="mist-viewer-center">{kind === 'video'
     ? <video className="mist-viewer-video" src={url} controls playsInline onError={() => onFail('视频无法播放，可能是浏览器不支持的编码，请下载后查看')} aria-label={uiText(name)} />
     : <audio src={url} controls onError={() => onFail('音频无法播放，请下载后查看')} aria-label={uiText(name)} />}</div>;

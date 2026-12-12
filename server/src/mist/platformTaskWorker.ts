@@ -333,13 +333,14 @@ export class MistPlatformTaskWorker{
                   : context.steps.length === 0 ? '正在理解问题并规划步骤…' : '正在整理回复…',
               );
               const streamer=createFinishResultStreamer(chunk=>platformTaskStream.append(streamKey,chunk),()=>platformTaskStream.clear(streamKey));
+              const resetStreamAttempt=()=>{streamer.reset();platformTaskStream.reset(streamKey);};
               const systemPrompt=staticSystemPrefix(context.locale)+attachmentRules+imageRules+answerRule+manualFastPathRule;
               const userContent=responseUserMessage(redact(JSON.stringify(facts, (_key, value) => typeof value === 'string' ? attachmentHandles.get(value) ?? value : value)),context.locale);
               const validatePlan=(reply:string)=>{parsePlatformTaskBatch(reply,{allowPlainTextFinish});};
               let response:string|undefined;
               let plans:PlatformTaskPlan[];
               try{
-                response=await this.model({images,beforeFallback,onDelta:chunk=>streamer.push(chunk),validateResponse:validatePlan,disableThinking:true,systemPrompt,messages:[{role:'user',content:userContent}],temperature:0.1,jsonMode:true},abort.signal);
+                response=await this.model({images,beforeFallback,onDelta:chunk=>streamer.push(chunk),onAttemptReset:resetStreamAttempt,validateResponse:validatePlan,disableThinking:true,systemPrompt,messages:[{role:'user',content:userContent}],temperature:0.1,jsonMode:true},abort.signal);
                 if(abort.signal.aborted){streamer.discard();return;}
                 const parsed=parsePlatformTaskBatch(response,{allowPlainTextFinish});
                 plans=parsed.plans.map(plan=>resolvePlatformFileContinuation(plan,context.steps,attachmentHandles));
@@ -353,10 +354,11 @@ export class MistPlatformTaskWorker{
                   platformTaskStream.reset(streamKey);
                   platformTaskStream.setStatus(streamKey,'正在整理回复…');
                   const retryStreamer=createFinishResultStreamer(chunk=>platformTaskStream.append(streamKey,chunk),()=>platformTaskStream.clear(streamKey));
+                  const resetRetryStreamAttempt=()=>{retryStreamer.reset();platformTaskStream.reset(streamKey);};
                   let repaired:string;
                   try{
                     repaired=await this.model({
-                      images,beforeFallback,onDelta:chunk=>retryStreamer.push(chunk),validateResponse:validatePlan,disableThinking:true,systemPrompt,
+                      images,beforeFallback,onDelta:chunk=>retryStreamer.push(chunk),onAttemptReset:resetRetryStreamAttempt,validateResponse:validatePlan,disableThinking:true,systemPrompt,
                       messages:[
                         {role:'user',content:userContent},
                         {role:'user',content:'上一次输出未通过 JSON 工具计划校验。请严格只输出一条合法 JSON 对象（例如 {"name":"bambook_task","arguments":{"action":"finish","outcome":"succeeded","result":"..."}}），不要附加代码围栏之外的多余文字或私有推理。'},

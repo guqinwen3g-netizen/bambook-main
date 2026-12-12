@@ -7,7 +7,7 @@ import { MIST_FINANCE_SCOPES } from '../../../../server/src/shared/mistFinancePe
 import React from 'react';
 import { ArrowRight, Download, Landmark, Link2, Sparkles, Upload } from 'lucide-react';
 import { Banner, Button, Card, CardFooter, CardHeader, DataTable, Dialog, Drawer, EmptyState, Facts, Field, FormGrid, KeyValue, MistPage, Mono, PageHeader, Pill, SearchField, Segmented, Select, SummaryBar, Tabs, TextInput, Tile, useToast, type Column } from '../../../../components/mist';
-import type { MistCommand, MistInvoice, MistReceipt, MistAllocation } from '../../../../server/src/shared/mistWorkspace';
+import type { MistCommand, MistInvoice, MistReceipt, MistAllocation, MistOrder, MistState } from '../../../../server/src/shared/mistWorkspace';
 import { isOverdueMistInvoice, isActiveMistInvoice, isRecognizedMistInvoice, isPendingFinanceMistInvoice, mistFinanceCommandPermission, mistPaymentReverseBlock, mistReceiptSettledMinor } from '../../../../server/src/shared/mistWorkspacePure';
 import { fmt } from '../data';
 import { useNav } from '../nav';
@@ -18,7 +18,7 @@ import { useRouteDraft, useRouteScope } from './modules/useRouteDraft';
 import { FinanceAccounts, FinanceEntrances, FinancePayables, FinanceRecords, financeArea, factoryReceiptUses, type FinanceArea } from './FinanceWorkspace';
 import { FxDialog, newFxDraft, type FxDraft } from './FinanceBankAccounts';
 import type { OrderFundingAssignment,OrderFundingCommand } from '../../../../server/src/shared/mistOrderFunding';
-import { advanceBalances,orderDepositCoverage,orderFundingReconciliationLimit } from '../../../../server/src/shared/mistOrderFunding';
+import { advanceBalances, createOrderFundingIndex, orderDepositCoverage, orderFundingReconciliationLimit } from '../../../../server/src/shared/mistOrderFunding';
 import { FinanceMultiAllocate } from './FinanceMultiAllocate';
 import { mistInvoiceCustomerId, mistPayerMatchesInvoice } from '../../../../server/src/shared/mistOpeningBalance';
 import { downloadMistCsv, mistDate } from './OrderListPage';
@@ -71,6 +71,12 @@ async function fileText(file: File) {
   if (typeof file.text === 'function') return file.text();
   return new Promise<string>((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result ?? '')); reader.onerror = () => reject(new Error('文件读取失败')); reader.readAsText(file); });
 }
+const EMPTY_RECEIPTS: MistReceipt[] = [];
+const EMPTY_INVOICES: MistInvoice[] = [];
+const EMPTY_ALLOCATIONS: MistAllocation[] = [];
+const EMPTY_PAYMENTS: MistState['payments'] = [];
+const EMPTY_FUNDING: OrderFundingAssignment[] = [];
+
 export function FinancePage() {
   const density = useDevice('density');
   const { go,route } = useNav(), toast = useToast(), workspace=useMistWorkspace(),session=useMistSession(),routeScope=useRouteScope();
@@ -109,11 +115,92 @@ export function FinancePage() {
   usePageFailure('操作尚未完成', (failure||error)&&(failure||error)!==presentedError&&!fundingDialog&&!reversal&&!paymentOpen&&!domesticInvoiceOpen&&!importRows.length?failure||error:'', error?()=>void refresh():undefined);
   const [multiReceiptId,setMultiReceiptId]=React.useState<string | null>(null),[suggestConfirm,setSuggestConfirm]=React.useState(false);
   const [funding,setFunding]=useRouteDraft({customerId:'',orderId:'',amount:'',note:''});
-  const fundingRows=state?.orderFunding?.assignments??[],canFund=session.hasPermission(MIST_FINANCE_SCOPES.reconcile),canVoucher=session.hasPermission(MIST_FINANCE_SCOPES.voucher),canInvoice=session.hasPermission(MIST_FINANCE_SCOPES.invoice);
+  const fundingRows=state?.orderFunding?.assignments??EMPTY_FUNDING,canFund=session.hasPermission(MIST_FINANCE_SCOPES.reconcile),canVoucher=session.hasPermission(MIST_FINANCE_SCOPES.voucher),canInvoice=session.hasPermission(MIST_FINANCE_SCOPES.invoice);
   const domesticOrders=React.useMemo(()=>state?domesticInvoiceEligibleOrders(state):[],[state]);
+  const fundingIndex=React.useMemo(()=>state?createOrderFundingIndex(state):null,[state]);
+  const receipts = state?.receipts ?? EMPTY_RECEIPTS, invoices = state?.invoices ?? EMPTY_INVOICES, allocations = state?.allocations ?? EMPTY_ALLOCATIONS, payments = state?.payments ?? EMPTY_PAYMENTS;
+  const stateMaps=React.useMemo(()=>{
+    const orderById=new Map<string,MistOrder>();
+    for(const o of state?.orders??[])if(!orderById.has(o.id))orderById.set(o.id,o);
+    const invoiceById=new Map<string,MistInvoice>();
+    for(const i of invoices)if(!invoiceById.has(i.id))invoiceById.set(i.id,i);
+    const receiptById=new Map<string,MistReceipt>();
+    for(const r of receipts)if(!receiptById.has(r.id))receiptById.set(r.id,r);
+    const partialReceiptCodeById=new Map<string,string>();
+    for(const r of state?.partialReceipts??[])if(!partialReceiptCodeById.has(r.id))partialReceiptCodeById.set(r.id,r.code);
+    const customerById=new Map<string,MistState['customers'][number]>();
+    for(const c of state?.customers??[])if(!customerById.has(c.id))customerById.set(c.id,c);
+    const bankAccountById=new Map<string,NonNullable<MistState['bankAccounts']>[number]>();
+    for(const a of state?.bankAccounts??[])if(!bankAccountById.has(a.id))bankAccountById.set(a.id,a);
+    const fundingByReceipt=new Map<string,OrderFundingAssignment[]>();
+    const activeFundingReceiptIds=new Set<string>();
+    for(const row of fundingRows){
+      const list=fundingByReceipt.get(row.receiptId);
+      if(list)list.push(row);else fundingByReceipt.set(row.receiptId,[row]);
+      if(row.state==='active'&&row.amount>0)activeFundingReceiptIds.add(row.receiptId);
+    }
+    const allocationsByReceipt=new Map<string,MistAllocation[]>();
+    const positiveAllocReceiptIds=new Set<string>();
+    for(const a of allocations){
+      const list=allocationsByReceipt.get(a.receiptId);
+      if(list)list.push(a);else allocationsByReceipt.set(a.receiptId,[a]);
+      if(a.amount>0)positiveAllocReceiptIds.add(a.receiptId);
+    }
+    const reversalsByReceipt=new Map<string,NonNullable<MistState['financeReversals']>>();
+    for(const r of state?.financeReversals??[]){
+      if(r.kind!=='allocation'||!r.receiptId)continue;
+      const list=reversalsByReceipt.get(r.receiptId);
+      if(list)list.push(r);else reversalsByReceipt.set(r.receiptId,[r]);
+    }
+    const receiptDisplayById=new Map<string,ReturnType<typeof financeReceiptDisplay>>();
+    const pendingReceipts:MistReceipt[]=[];
+    let unclaimedCount=0;
+    for(const r of receipts){
+      if(r.remaining>0)pendingReceipts.push(r);
+      const allocated=r.remaining<r.amount||positiveAllocReceiptIds.has(r.id);
+      const attributed=activeFundingReceiptIds.has(r.id);
+      const display=r.remaining===0
+        ?{...STATE.matched,unclaimed:false}
+        :allocated
+          ?{tone:'warn' as const,label:'部分核销',unclaimed:false}
+          :attributed
+            ?{tone:'accent' as const,label:'已归属待核销',unclaimed:false}
+            :{...STATE[r.state],unclaimed:r.state==='unmatched'&&r.remaining>0};
+      receiptDisplayById.set(r.id,display);
+      if(display.unclaimed)unclaimedCount++;
+    }
+    const payablePaymentByPaymentId=new Map<string,NonNullable<MistState['payables']>['payments'][number]>();
+    for(const p of state?.payables?.payments??[])if(p.paymentId&&!payablePaymentByPaymentId.has(p.paymentId))payablePaymentByPaymentId.set(p.paymentId,p);
+    const paymentIds=new Set<string>();
+    const reversedPaymentIds=new Set<string>();
+    for(const p of payments){paymentIds.add(p.id);if(p.reversalOf)reversedPaymentIds.add(p.reversalOf);}
+    const advancesByReceipt=new Map<string,ReturnType<typeof advanceBalances>>();
+    if(state){
+      for(const b of advanceBalances(state)){
+        if(!b.orderId)continue;
+        const list=advancesByReceipt.get(b.receiptId);
+        if(list)list.push(b);else advancesByReceipt.set(b.receiptId,[b]);
+      }
+    }
+    const currencies=[...new Set([...receipts.map(row=>row.currency),...invoices.map(row=>row.currency)])];
+    const fxRecordIds=new Set((state?.fxRecords??[]).map(r=>r.id));
+    const payableIds=new Set<string>([
+      ...(state?.payables?.bills??[]).map(i=>i.id),
+      ...(state?.payables?.payments??[]).map(i=>i.id),
+      ...(state?.payables?.requests??[]).map(i=>i.id),
+      ...(state?.payables?.plans??[]).map(i=>i.id),
+      ...(state?.payables?.settlements??[]).map(i=>i.id),
+      ...(state?.fulfillment?.purchases??[]).map(i=>i.id),
+    ]);
+    return {
+      orderById,invoiceById,receiptById,partialReceiptCodeById,customerById,bankAccountById,
+      fundingByReceipt,allocationsByReceipt,reversalsByReceipt,receiptDisplayById,pendingReceipts,unclaimedCount,
+      payablePaymentByPaymentId,paymentIds,reversedPaymentIds,advancesByReceipt,currencies,fxRecordIds,payableIds,
+    };
+  },[state,receipts,invoices,allocations,payments,fundingRows]);
   const sourceOrderId=route.section?.startsWith('funding:')?route.section.slice('funding:'.length):undefined;
-  const sourceOrder=state?.orders.find(order=>order.id===sourceOrderId),deposit=sourceOrder&&state?orderDepositCoverage(state,sourceOrder.id):null;
-  const receipts = state?.receipts ?? [], invoices = state?.invoices ?? [], allocations = state?.allocations ?? [], payments = state?.payments ?? [];
+  const sourceOrder=sourceOrderId?stateMaps.orderById.get(sourceOrderId):undefined;
+  const deposit=React.useMemo(()=>sourceOrder&&state&&fundingIndex?orderDepositCoverage(state,sourceOrder.id,fundingIndex):null,[sourceOrder,state,fundingIndex]);
   const receiptsRef = React.useRef(receipts); receiptsRef.current = receipts;
   React.useEffect(() => {
     const pendingNew = pendingManualReceipt.current;
@@ -126,24 +213,29 @@ export function FinancePage() {
     setTab('recv');
     reconcileCardRef.current?.scrollIntoView?.({ block: 'nearest' });
   }, [receipts]);
-  const sourceInvoiceId=route.section?.startsWith('invoice:')?route.section.slice('invoice:'.length):undefined,sourceInvoice=invoices.find(item=>item.id===sourceInvoiceId);
-  const unclaimedCount=receipts.filter(item=>financeReceiptDisplay(item,fundingRows,allocations).unclaimed).length;
-  const today=financeDay(businessNow());
+  const sourceInvoiceId=route.section?.startsWith('invoice:')?route.section.slice('invoice:'.length):undefined,sourceInvoice=sourceInvoiceId?stateMaps.invoiceById.get(sourceInvoiceId):undefined;
+  const unclaimedCount=stateMaps.unclaimedCount;
+  const now=businessNow();
+  const today=financeDay(now),nowYear=now.getFullYear(),nowMonth=now.getMonth();
   const overdueScope=route.section?.startsWith('overdue'),orderType=overdueScope?route.section?.split(':')[1]:undefined;
   const hasInvoiceFilter=route.section==='open'||overdueScope||!!route.customerId;
-  const customerInvoices = state && route.customerId ? invoices.filter(i => mistInvoiceCustomerId(state,i) === route.customerId) : invoices;
-  const visibleInvoices=customerInvoices.filter(invoice=>{
-    const order=state?.orders.find(order=>order.id===invoice.orderId);
+  const { customerInvoices, customerInvoiceById } = React.useMemo(() => {
+    const list = state && route.customerId ? invoices.filter(i => mistInvoiceCustomerId(state, i) === route.customerId) : invoices;
+    const byId = list === invoices ? stateMaps.invoiceById : new Map(list.map(i => [i.id, i]));
+    return { customerInvoices: list, customerInvoiceById: byId };
+  }, [state, invoices, route.customerId, stateMaps.invoiceById]);
+  const visibleInvoices=React.useMemo(()=>customerInvoices.filter(invoice=>{
+    const order=stateMaps.orderById.get(invoice.orderId);
     return (!hasInvoiceFilter||isRecognizedMistInvoice(invoice)&&invoice.open>0)&&(!overdueScope||isOverdueMistInvoice(invoice,today))&&(!orderType||order?.type===orderType);
-  });
+  }),[customerInvoices,stateMaps.orderById,hasInvoiceFilter,overdueScope,today,orderType]);
   React.useEffect(()=>{operation.current=false;fileSequence.current++;routed.current='';pendingManualReceipt.current=null;setWorking(false);setFailure('');setImportRows([]);setPaymentOpen(false);setDomesticInvoiceOpen(false);setFxSettle(null);setMultiReceiptId(null);setInvoiceId(null);setSel('');setPick(undefined);setInvoiceQuery('');setCandidateQuery('');setReceiptQuery('');setReceiptScope('all');setPaymentQuery('');setPayment({date:financeDay(businessNow()),payee:'',amount:'',currency:'USD',ref:'',accountId:''});setImportAccount('');},[scope]);
-  React.useEffect(()=>{const key=scope+':'+(route.id||'')+':'+(route.section||'')+':'+(route.customerId||'');if(routed.current===key)return;if(route.id&&invoices.some(invoice=>invoice.id===route.id)){setInvoiceId(route.id);setTab('inv');routed.current=key;}else if(route.id&&receipts.some(receipt=>receipt.id===route.id)){setSel(route.id);setTab('recv');routed.current=key;}else if(sourceInvoiceId){setInvoiceId(null);setTab('recv');const target=invoices.find(item=>item.id===sourceInvoiceId),available=receipts.filter(item=>item.remaining>0&&item.currency===target?.currency);const linked=available.find(item=>fundingRows.some(row=>row.receiptId===item.id&&row.orderId===target?.orderId&&row.state==='active')),suggested=available.find(item=>item.suggest===sourceInvoiceId);setSel((linked||suggested)?.id||'');setPick(sourceInvoiceId);routed.current=key;}else if(sourceOrderId){setTab('recv');routed.current=key;}else if(hasInvoiceFilter){setTab('inv');routed.current=key;}},[route.id,route.section,route.customerId,scope,invoices,receipts,hasInvoiceFilter]);
-  const unknownTarget=!!state&&!!route.id&&!loading&&!(area==='accounts'&&(route.id==='vouchers'||(state.fxRecords??[]).some(r=>r.id===route.id)))&&!receipts.some(item=>item.id===route.id)&&!invoices.some(item=>item.id===route.id)&&!(area==='records'&&payments.some(item=>item.id===route.id))&&!(area==='payables'&&[...(state.payables?.bills??[]),...(state.payables?.payments??[]),...(state.payables?.requests??[]),...(state.payables?.plans??[]),...(state.payables?.settlements??[]),...(state.fulfillment?.purchases??[]),...(workspace.workspace?.financialDisposals??[]).map(item=>({id:item.returnId}))].some(item=>item.id===route.id));
-  const receipt = unknownTarget?undefined:receipts.find(item => item.id === sel) ?? (sourceInvoiceId?undefined:receipts.find(item=>item.remaining>0) ?? receipts[0]);
+  React.useEffect(()=>{const key=scope+':'+(route.id||'')+':'+(route.section||'')+':'+(route.customerId||'');if(routed.current===key)return;if(route.id&&stateMaps.invoiceById.has(route.id)){setInvoiceId(route.id);setTab('inv');routed.current=key;}else if(route.id&&stateMaps.receiptById.has(route.id)){setSel(route.id);setTab('recv');routed.current=key;}else if(sourceInvoiceId){setInvoiceId(null);setTab('recv');const target=stateMaps.invoiceById.get(sourceInvoiceId),available=stateMaps.pendingReceipts.filter(item=>item.currency===target?.currency);const linked=available.find(item=>(stateMaps.fundingByReceipt.get(item.id)??EMPTY_FUNDING).some(row=>row.orderId===target?.orderId&&row.state==='active')),suggested=available.find(item=>item.suggest===sourceInvoiceId);setSel((linked||suggested)?.id||'');setPick(sourceInvoiceId);routed.current=key;}else if(sourceOrderId){setTab('recv');routed.current=key;}else if(hasInvoiceFilter){setTab('inv');routed.current=key;}},[route.id,route.section,route.customerId,scope,stateMaps,sourceInvoiceId,sourceOrderId,hasInvoiceFilter]);
+  const unknownTarget=!!state&&!!route.id&&!loading&&!(area==='accounts'&&(route.id==='vouchers'||stateMaps.fxRecordIds.has(route.id)))&&!stateMaps.receiptById.has(route.id)&&!stateMaps.invoiceById.has(route.id)&&!(area==='records'&&stateMaps.paymentIds.has(route.id))&&!(area==='payables'&&(stateMaps.payableIds.has(route.id)||(workspace.workspace?.financialDisposals??[]).some(item=>item.returnId===route.id)));
+  const receipt = unknownTarget?undefined:stateMaps.receiptById.get(sel) ?? (sourceInvoiceId?undefined:stateMaps.pendingReceipts[0] ?? receipts[0]);
   const isForeignReceipt = !!receipt && receipt.currency !== 'CNY';
-  const receiptAccount = receipt ? (state?.bankAccounts ?? []).find(a => a.id === receipt.accountId) : undefined;
-  const receiptUnsettledMinor = receipt && state && isForeignReceipt ? Math.max(0, Math.round(receipt.amount * 100) - mistReceiptSettledMinor(state, receipt.id)) : 0;
-  const cnyTargetAccount = (state?.bankAccounts ?? []).find(a => !a.closed && a.currency === 'CNY' && a.id !== receiptAccount?.id) ?? (state?.bankAccounts ?? []).find(a => !a.closed && !!receipt && a.currency !== receipt.currency && a.id !== receiptAccount?.id);
+  const receiptAccount = receipt?.accountId ? stateMaps.bankAccountById.get(receipt.accountId) : undefined;
+  const receiptUnsettledMinor = React.useMemo(()=>receipt && state && isForeignReceipt ? Math.max(0, Math.round(receipt.amount * 100) - mistReceiptSettledMinor(state, receipt.id)) : 0,[receipt,state,isForeignReceipt]);
+  const cnyTargetAccount = React.useMemo(()=>(state?.bankAccounts ?? []).find(a => !a.closed && a.currency === 'CNY' && a.id !== receiptAccount?.id) ?? (state?.bankAccounts ?? []).find(a => !a.closed && !!receipt && a.currency !== receipt.currency && a.id !== receiptAccount?.id),[state?.bankAccounts,receiptAccount?.id,receipt]);
   const openReceiptDrawer = () => {
     setFailure('');
     setManualReceipt(value => {
@@ -160,20 +252,24 @@ export function FinancePage() {
     });
     setPaymentOpen(true);
   };
-  const multiReceipt = receipts.find(item => item.id === multiReceiptId);
-  const receiptDisplay=receipt?financeReceiptDisplay(receipt,fundingRows,allocations):null;
+  const multiReceipt = multiReceiptId ? stateMaps.receiptById.get(multiReceiptId) : undefined;
+  const receiptDisplay=receipt?(stateMaps.receiptDisplayById.get(receipt.id)??financeReceiptDisplay(receipt,fundingRows,allocations)):null;
   React.useEffect(() => { if (receipt) setPick(sourceInvoiceId||receipt.suggest); else setPick(undefined); setCandidateQuery(''); }, [receipt?.id, receipt?.suggest,sourceInvoiceId]);
   React.useEffect(()=>setPayerBasis(''),[receipt?.id,pick,scope]);
   const invoiceNeedle = invoiceQuery.trim().toLowerCase();
-  const filteredInvoices = invoiceNeedle ? visibleInvoices.filter(item => `${item.code} ${invoiceExternalRef(item)} ${item.customer} ${item.order} ${item.currency}`.toLowerCase().includes(invoiceNeedle)) : visibleInvoices;
+  const filteredInvoices = React.useMemo(()=>invoiceNeedle ? visibleInvoices.filter(item => `${item.code} ${invoiceExternalRef(item)} ${item.customer} ${item.order} ${item.currency}`.toLowerCase().includes(invoiceNeedle)) : visibleInvoices,[visibleInvoices,invoiceNeedle]);
   const receiptNeedle = receiptQuery.trim().toLowerCase();
-  const filteredReceipts = receipts.filter(item => (receiptScope === 'all' || item.remaining > 0) && (!receiptNeedle || `${item.code} ${item.date} ${item.payer} ${item.ref} ${item.currency}`.toLowerCase().includes(receiptNeedle)));
+  const filteredReceipts = React.useMemo(()=>receiptScope === 'all' && !receiptNeedle ? receipts : receipts.filter(item => (receiptScope === 'all' || item.remaining > 0) && (!receiptNeedle || `${item.code} ${item.date} ${item.payer} ${item.ref} ${item.currency}`.toLowerCase().includes(receiptNeedle))),[receipts,receiptScope,receiptNeedle]);
   const paymentNeedle = paymentQuery.trim().toLowerCase();
-  const filteredPayments = paymentNeedle ? payments.filter(item => `${item.code} ${item.date} ${item.payee} ${item.ref} ${item.currency}`.toLowerCase().includes(paymentNeedle)) : payments;
-  const candidates = receipt ? customerInvoices.filter(invoice => (!sourceInvoiceId||invoice.id===sourceInvoiceId)&&isRecognizedMistInvoice(invoice) && invoice.currency === receipt.currency && invoice.open > 0&&!!state&&orderFundingReconciliationLimit(state,receipt.id,invoice.id)>0).sort((a, b) => a.id === receipt.suggest ? -1 : b.id === receipt.suggest ? 1 : 0) : [];
+  const filteredPayments = React.useMemo(()=>paymentNeedle ? payments.filter(item => `${item.code} ${item.date} ${item.payee} ${item.ref} ${item.currency}`.toLowerCase().includes(paymentNeedle)) : payments,[payments,paymentNeedle]);
+  const candidates = React.useMemo(()=>{
+    if(!receipt||!state||!fundingIndex)return EMPTY_INVOICES;
+    return customerInvoices.filter(invoice => (!sourceInvoiceId||invoice.id===sourceInvoiceId)&&isRecognizedMistInvoice(invoice) && invoice.currency === receipt.currency && invoice.open > 0&&orderFundingReconciliationLimit(state,receipt.id,invoice.id,fundingIndex)>0).sort((a, b) => a.id === receipt.suggest ? -1 : b.id === receipt.suggest ? 1 : 0);
+  },[receipt,state,fundingIndex,customerInvoices,sourceInvoiceId]);
   const candidateNeedle = candidateQuery.trim().toLowerCase();
-  const shownCandidates = candidateNeedle ? candidates.filter(item => `${item.code} ${invoiceExternalRef(item)} ${item.customer} ${item.order}`.toLowerCase().includes(candidateNeedle)) : candidates;
-  const invoice = candidates.find(item => item.id === pick), previewInvoice = invoices.find(item => item.id === invoiceId);
+  const shownCandidates = React.useMemo(()=>candidateNeedle ? candidates.filter(item => `${item.code} ${invoiceExternalRef(item)} ${item.customer} ${item.order}`.toLowerCase().includes(candidateNeedle)) : candidates,[candidates,candidateNeedle]);
+  const invoice = React.useMemo(()=>pick ? candidates.find(item => item.id === pick) : undefined,[candidates,pick]);
+  const previewInvoice = invoiceId ? stateMaps.invoiceById.get(invoiceId) : undefined;
   let invoiceSourceButton: React.ReactNode;
   if (previewInvoice?.opening) {
     const customerId = previewInvoice.customerId;
@@ -186,12 +282,21 @@ export function FinancePage() {
   } else if (previewInvoice?.orderId) {
     invoiceSourceButton = <Button onClick={() => go('orders/detail', previewInvoice.orderId)}>{uiText('打开关联订单')}</Button>;
   }
-  const needsPayerBasis=!!receipt&&!!invoice&&!!state&&!mistPayerMatchesInvoice(state,invoice,receipt.payer);
-  const maximumAllocation=receipt&&invoice&&state?orderFundingReconciliationLimit(state,receipt.id,invoice.id):0;
+  const needsPayerBasis=React.useMemo(()=>!!receipt&&!!invoice&&!!state&&!mistPayerMatchesInvoice(state,invoice,receipt.payer),[receipt,invoice,state]);
+  const maximumAllocation=React.useMemo(()=>receipt&&invoice&&state&&fundingIndex?orderFundingReconciliationLimit(state,receipt.id,invoice.id,fundingIndex):0,[receipt,invoice,state,fundingIndex]);
   React.useEffect(()=>setAllocationInput(maximumAllocation>0?String(maximumAllocation):''),[receipt?.id,invoice?.id,scope]);
   const allocationAmount=financeAllocationAmount(allocationInput,maximumAllocation);
-  const pendingReceipts = receipts.filter(item => item.remaining > 0);
-  const suggestions = pendingReceipts.filter(item => (!sourceInvoiceId||item.suggest===sourceInvoiceId)&&item.state === 'suggested' && (item.confidence ?? 0) >= 80 && customerInvoices.some(invoice => isRecognizedMistInvoice(invoice) && invoice.id === item.suggest && invoice.currency === item.currency && invoice.open > 0&&!!state&&mistPayerMatchesInvoice(state,invoice,item.payer)&&orderFundingReconciliationLimit(state,item.id,invoice.id)>=Math.min(item.remaining,invoice.open)));
+  const pendingReceipts = stateMaps.pendingReceipts;
+  const suggestions = React.useMemo(()=>{
+    if(!state||!fundingIndex)return EMPTY_RECEIPTS;
+    return pendingReceipts.filter(item=>{
+      if(sourceInvoiceId&&item.suggest!==sourceInvoiceId)return false;
+      if(item.state!=='suggested'||(item.confidence??0)<80||!item.suggest)return false;
+      const target=customerInvoiceById.get(item.suggest);
+      return !!target&&isRecognizedMistInvoice(target)&&target.currency===item.currency&&target.open>0&&mistPayerMatchesInvoice(state,target,item.payer)&&orderFundingReconciliationLimit(state,item.id,target.id,fundingIndex)>=Math.min(item.remaining,target.open);
+    });
+  },[state,fundingIndex,pendingReceipts,customerInvoiceById,sourceInvoiceId]);
+  const receiptFactoryUses = React.useMemo(()=>state&&receipt?factoryReceiptUses(state,receipt.id):[],[state,receipt]);
   const execute = async (command: MistCommand|OrderFundingCommand, success: (result:Record<string,unknown>) => void) => {
     const permission=mistFinanceCommandPermission(command);if(permission&&!session.hasPermission(permission as any)){setFailure('没有办理此项财务动作的权限。');return;}
     if (busy||operation.current) return; const bound=scope;operation.current=true;setWorking(true);setFailure('');
@@ -203,7 +308,7 @@ export function FinancePage() {
     setFunding({customerId:assignment?.customerId||order?.customerId||state?.customers.find(c=>c.name.trim().toLocaleLowerCase()===source.payer.trim().toLocaleLowerCase())?.id||'',orderId:assignment?.orderId||order?.id||'',amount:String(assignment?.amount??Math.max(0,(Math.round(source.amount*100)-assigned)/100)),note:''});
     setFundingDialog({receiptId:source.id,id:assignment?.id,release});setFailure('');
   };
-  const fundingReceipt=receipts.find(r=>r.id===fundingDialog?.receiptId);
+  const fundingReceipt=fundingDialog?.receiptId?stateMaps.receiptById.get(fundingDialog.receiptId):undefined;
   const confirm = () => { if (!canFund||!receipt || !invoice || !isRecognizedMistInvoice(invoice) || receipt.remaining <= 0||allocationAmount===null||needsPayerBasis&&!payerBasis.trim()) return; const amount=allocationAmount;void execute({ type: 'finance.reconcile', payload: { receiptId: receipt.id, invoiceId: invoice.id,...(Math.round(amount*100)!==Math.round(Math.min(receipt.remaining,invoice.open)*100)?{amount}:{}),...(needsPayerBasis?{payerBasis:payerBasis.trim()}:{}) } }, () => { toast('核销记录已保存'); if(amount<receipt.remaining)return;if(sourceInvoiceId){setSel('');return;}const next = pendingReceipts.find(item => item.id !== receipt.id); if (next) setSel(next.id); }); };
   const openReversal=(kind:'allocation'|'payment',id:string,title:string)=>{setReversal({kind,id,title});setReversalReason('');setFailure('');};
   const submitReversal=()=>{if(!reversal)return;const reason=reversalReason.trim();if(!reason){setFailure('请填写冲回原因。');return;}
@@ -211,19 +316,21 @@ export function FinancePage() {
     void execute(command,()=>{setReversal(null);setReversalReason('');toast(reversal.kind==='allocation'?'核销已冲回':'付款凭证已冲回');});};
   const openArea=(next:FinanceArea,section:string=next)=>{setArea(next);setInvoiceId(null);if(next==='receivables')setTab('inv');go('payment-vouchers',undefined,{section});};
   const openReceipt=(id:string)=>{setArea('receivables');setTab('recv');setSel(id);go('payment-vouchers',id);};
-  const currencies=[...new Set([...receipts.map(row=>row.currency),...invoices.map(row=>row.currency)])];
+  const currencies=stateMaps.currencies;
   const displayCurrency=previewInvoice?.currency||receipt?.currency||(currencies.includes('USD')?'USD':currencies[0])||'USD';
-  const now=businessNow(),monthAllocations=allocations.filter(item=>{const date=mistDate(item.createdAt);return date&&date.getFullYear()===now.getFullYear()&&date.getMonth()===now.getMonth();});
+  const monthAllocations=React.useMemo(()=>allocations.filter(item=>{const date=mistDate(item.createdAt);return date&&date.getFullYear()===nowYear&&date.getMonth()===nowMonth;}),[allocations,nowYear,nowMonth]);
   // The overdue card follows the same scope as the list (e.g. only fabric orders when opened from the fabric order card).
-  const overdueInvoices=(hasInvoiceFilter?visibleInvoices:invoices).filter(item=>isOverdueMistInvoice(item,today));
-  const pendingAmount=cashTotal(pendingReceipts.filter(item=>item.currency===displayCurrency).map(item=>item.remaining));
-  const otherPending=currencies.filter(currency=>currency!==displayCurrency).map(currency=>`${fmt(cashTotal(pendingReceipts.filter(item=>item.currency===currency).map(item=>item.remaining)),2)} ${currency}`).join(' · ');
+  const overdueInvoices=React.useMemo(()=>(hasInvoiceFilter?visibleInvoices:invoices).filter(item=>isOverdueMistInvoice(item,today)),[hasInvoiceFilter,visibleInvoices,invoices,today]);
+  const { pendingAmount, otherPending } = React.useMemo(()=>({
+    pendingAmount: cashTotal(pendingReceipts.filter(item=>item.currency===displayCurrency).map(item=>item.remaining)),
+    otherPending: currencies.filter(currency=>currency!==displayCurrency).map(currency=>`${fmt(cashTotal(pendingReceipts.filter(item=>item.currency===currency).map(item=>item.remaining)),2)} ${currency}`).join(' · '),
+  }),[pendingReceipts,displayCurrency,currencies]);
   const resolvePending=async()=>{if(working||saving||loading||operation.current)return;const bound=scope,original=pending;operation.current=true;setWorking(true);setFailure('');try{const receipt=await recover();if(receipt&&alive.current&&activeScope.current===bound&&routeScope.isCurrent()){if(original?.command?.type==='finance.importReceipts')setImportRows([]);if(original?.command?.type==='finance.payment.save')setPaymentOpen(false);toast('原操作结果已核对');}}catch(error){if(alive.current&&activeScope.current===bound)setFailure(error instanceof Error?error.message:'原请求核对失败');}finally{if(alive.current&&activeScope.current===bound){operation.current=false;setWorking(false);}}};
   const columns: Column<MistReceipt>[] = [
     { key: 'd', header: '到账', width: '96px', render: item => <b className="mist-cell-strong">{item.date}</b> },
     { key: 'p', header: '付款方 / 附言', width: 'minmax(180px,2fr)', render: item => <><div className="mist-obj-name" style={{ fontSize: 13.5 }}>{item.payer}</div><span className="mist-cell-sub"><Mono>{item.ref}</Mono></span></> },
     { key: 'a', header: '金额', width: '120px', align: 'right', sortValue: item => item.amount, render: item => <><b className="mist-cell-strong mist-num">{fmt(item.amount, 2)}</b><span className="mist-cell-sub">{item.currency}{uiText(" · 余 ")}{fmt(item.remaining, 2)}</span></> },
-    { key: 's', header: '状态', width: '124px', render: item => {const display=financeReceiptDisplay(item,fundingRows,allocations);return <Pill tone={display.tone}>{uiText(display.label)}</Pill>;} },
+    { key: 's', header: '状态', width: '124px', render: item => {const display=stateMaps.receiptDisplayById.get(item.id)??financeReceiptDisplay(item,fundingRows,allocations);return <Pill tone={display.tone}>{uiText(display.label)}</Pill>;} },
   ];
   const downloadReceiptTemplate = () => {
     downloadMistCsv('银行流水导入模板.csv', ['日期', '付款方', '金额', '币种', '附言'], [[businessToday(), 'Nordic Wool Atelier AB', '5040.00', 'USD', 'TT-DEP-2026-001']]);
@@ -233,7 +340,7 @@ export function FinancePage() {
     const date = businessToday();
     if (tab === 'pay') downloadMistCsv(`付款凭证-${date}.csv`, ['凭证', '日期', '收款方', '金额', '币种', '附言'], payments.map(item => [item.code, item.date, item.payee, item.amount, item.currency, item.ref]));
     else if (tab === 'inv') downloadMistCsv(`发票台账-${date}.csv`, ['发票', '订单', '客户', '金额', '未收余额', '币种', '到期日', '状态'], visibleInvoices.map(item => [item.code, item.order, item.customer, item.amount, isPendingFinanceMistInvoice(item)?'待财务确认':item.open, item.currency, item.due, isPendingFinanceMistInvoice(item)?'待财务确认':isActiveMistInvoice(item)?'有效':'已作废']));
-    else downloadMistCsv(`核销明细-${date}.csv`, ['流水', '发票', '核销金额', '币种', '时间', '操作人'], allocations.map(item => [receipts.find(receipt => receipt.id === item.receiptId)?.code ?? state?.partialReceipts?.find(receipt => receipt.id === item.receiptId)?.code ?? item.receiptId, invoices.find(invoice => invoice.id === item.invoiceId)?.code ?? item.invoiceId, item.amount, item.currency, item.createdAt, item.actor]));
+    else downloadMistCsv(`核销明细-${date}.csv`, ['流水', '发票', '核销金额', '币种', '时间', '操作人'], allocations.map(item => [stateMaps.receiptById.get(item.receiptId)?.code ?? stateMaps.partialReceiptCodeById.get(item.receiptId) ?? item.receiptId, stateMaps.invoiceById.get(item.invoiceId)?.code ?? item.invoiceId, item.amount, item.currency, item.createdAt, item.actor]));
     toast('已导出当前台账');
   };
   if(!state)return <MistPage><PageHeader eyebrow={uiText('财务与成本 · 财务')} title={uiText('财务管理')} actions={<Button disabled={loading||working||saving} onClick={()=>void refresh()}>{uiText('刷新')}</Button>}/>{pending&&!saving&&<Banner variant="notice" tone="warn" title={uiText('上一次操作结果待核对')} actions={<Button disabled={working||saving||loading} onClick={()=>void resolvePending()}>{uiText('核对原操作结果')}</Button>}>{uiText('核对原请求后再继续操作。')}</Banner>}<EmptyState title={uiText(loading?'正在读取财务数据':'财务数据未读取')} compact/></MistPage>;
@@ -259,9 +366,9 @@ export function FinancePage() {
     {state&&<FinanceDevBilling state={state} canInvoice={session.hasPermission(MIST_FINANCE_SCOPES.invoice)} busy={busy} execute={execute} />}
     <Tabs<'recv' | 'pay' | 'inv'> value={tab} onChange={setTab} options={[{ value: 'recv', label: '收款核销', count: pendingReceipts.length }, { value: 'pay', label: '付款凭证', count: payments.length }, { value: 'inv', label: '发票', count: visibleInvoices.length }]} />
     {tab === 'pay' ? <Card><div className="mist-card-body" style={{ paddingBottom: 0 }}><SearchField value={paymentQuery} onChange={setPaymentQuery} placeholder={uiText('搜索凭证号、收款方、附言或币种')} /></div><DataTable density={density} ariaLabel={uiText("付款凭证")} loading={loading} rows={filteredPayments} rowKey={item => item.id} empty={payments.length ? <EmptyState compact title={uiText("没有匹配的付款凭证")} action={<Button onClick={() => setPaymentQuery('')}>{uiText("清空搜索")}</Button>} /> : <EmptyState icon={Landmark} title={uiText("还没有付款凭证")} action={canVoucher?<Button disabled={busy} onClick={openPaymentDrawer}>{uiText("登记付款")}</Button>:undefined} />} columns={[
-      { key: 'code', header: '凭证', render: item => <span className="mist-row" style={{ gap: 6 }}><Mono>{item.code}</Mono>{state?.payables?.payments?.some(p => p.paymentId === item.id) && <Pill tone="accent" plain>{uiText('供应商应付')}</Pill>}</span> }, { key: 'date', header: '日期', render: item => item.date }, { key: 'payee', header: '收款方', render: item => item.payee },
+      { key: 'code', header: '凭证', render: item => <span className="mist-row" style={{ gap: 6 }}><Mono>{item.code}</Mono>{stateMaps.payablePaymentByPaymentId.has(item.id) && <Pill tone="accent" plain>{uiText('供应商应付')}</Pill>}</span> }, { key: 'date', header: '日期', render: item => item.date }, { key: 'payee', header: '收款方', render: item => item.payee },
       { key: 'amount', header: '金额', align: 'right', render: item => <span className="mist-num">{fmt(item.amount, 2)} {item.currency}</span> }, { key: 'ref', header: '附言', render: item => item.ref },
-      { key: 'reverse', header: '冲回', width: '140px', render: item => {const blocked=state?mistPaymentReverseBlock(state,item):null;const sp=state?.payables?.payments?.find(p=>p.paymentId===item.id);if(item.reversalOf)return <Pill tone="neutral">{uiText("反向凭证")}</Pill>;if(payments.some(row=>row.reversalOf===item.id))return <Pill tone="warn">{uiText("已冲回")}</Pill>;return blocked?sp?<Button size="sm" variant="quiet" onClick={()=>{setArea('payables');go('payment-vouchers',sp.id,{section:'payables'});}}>{uiText('应付页冲回')}</Button>:<span className="mist-note">{uiText(item.amount>0?'应付页冲回':'—')}</span>:!canVoucher?null:<Button size="sm" disabled={busy} onClick={()=>openReversal('payment',item.id,`${item.code} · ${fmt(item.amount,2)} ${item.currency} · ${item.payee}`)}>{uiText("冲回")}</Button>;} },
+      { key: 'reverse', header: '冲回', width: '140px', render: item => {const blocked=state?mistPaymentReverseBlock(state,item):null;const sp=stateMaps.payablePaymentByPaymentId.get(item.id);if(item.reversalOf)return <Pill tone="neutral">{uiText("反向凭证")}</Pill>;if(stateMaps.reversedPaymentIds.has(item.id))return <Pill tone="warn">{uiText("已冲回")}</Pill>;return blocked?sp?<Button size="sm" variant="quiet" onClick={()=>{setArea('payables');go('payment-vouchers',sp.id,{section:'payables'});}}>{uiText('应付页冲回')}</Button>:<span className="mist-note">{uiText(item.amount>0?'应付页冲回':'—')}</span>:!canVoucher?null:<Button size="sm" disabled={busy} onClick={()=>openReversal('payment',item.id,`${item.code} · ${fmt(item.amount,2)} ${item.currency} · ${item.payee}`)}>{uiText("冲回")}</Button>;} },
     ]} /></Card> : tab === 'inv' ? <Card><div className="mist-card-body" style={{ paddingBottom: 0 }}><SearchField value={invoiceQuery} onChange={setInvoiceQuery} placeholder={uiText('搜索发票号、外部发票号、客户或订单')} /></div><DataTable density={density} ariaLabel={uiText("发票")} loading={loading} rows={filteredInvoices} rowKey={item => item.id} onRowClick={item => setInvoiceId(item.id)} columns={[
       { key: 'id', header: '发票', width: 'minmax(180px,2fr)', render: (item: MistInvoice) => <ObjectInvoice item={item} /> },
       { key: 'customer', header: '客户', width: '1fr', render: item => item.customer },
@@ -292,8 +399,8 @@ export function FinancePage() {
             }}>{uiText('结汇入人民币户')}</Button>
           </div>}
           <div className="mist-col"><div className="mist-row" style={{ flexWrap: 'wrap', gap: 8 }}><span className="mist-eyebrow">{uiText("订单定金与客户余额")}</span><span className="mist-spacer" />{canFund&&<Button size="sm" disabled={busy||!canFund} onClick={()=>openFunding(receipt)}>{uiText("关联订单定金 / 客户余额")}</Button>}</div>
-            {canFund&&state&&advanceBalances(state).filter(b=>b.receiptId===receipt.id&&b.orderId).map(b=><div className="mist-row mist-module-actions" key={'adv'+b.assignmentId}><span>{uiText(`预收余额 ${fmt(b.remaining,2)} ${b.currency} · ${state.orders.find(o=>o.id===b.orderId)?.code||''}`)}</span><Button size="sm" disabled={busy} onClick={()=>void execute({type:'finance.advance.apply',payload:{assignmentId:b.assignmentId}},result=>toast(`已冲抵 ${Number(result.applied??0)} 张发票`))}>{uiText('冲抵发票')}</Button></div>)}
-            {fundingRows.filter(row=>row.receiptId===receipt.id).map(row=><div className="mist-col" key={row.id}><b>{uiText(row.orderId?state?.orders.find(order=>order.id===row.orderId)?.code||'来源订单':state?.customers.find(customer=>customer.id===row.customerId)?.name+' · 客户款归属')}</b><span className="mist-note">{uiText("归属登记 ")}{fmt(row.amount,2)} {row.currency} · {uiText(row.state==='active'?'已登记归属':'已释放')} · {row.note}</span><div className="mist-row mist-module-actions">{row.orderId&&<Button size="sm" onClick={()=>go('orders/detail',row.orderId!)}>{uiText("打开订单")}</Button>}{row.state==='active'&&canFund&&<><Button size="sm" disabled={busy} onClick={()=>openFunding(receipt,row)}>{uiText("调整归属")}</Button><Button size="sm" disabled={busy} onClick={()=>openFunding(receipt,row,true)}>{uiText("释放归属")}</Button></>}</div></div>)}
+            {canFund&&state&&(stateMaps.advancesByReceipt.get(receipt.id)??[]).map(b=><div className="mist-row mist-module-actions" key={'adv'+b.assignmentId}><span>{uiText(`预收余额 ${fmt(b.remaining,2)} ${b.currency} · ${stateMaps.orderById.get(b.orderId!)?.code||''}`)}</span><Button size="sm" disabled={busy} onClick={()=>void execute({type:'finance.advance.apply',payload:{assignmentId:b.assignmentId}},result=>toast(`已冲抵 ${Number(result.applied??0)} 张发票`))}>{uiText('冲抵发票')}</Button></div>)}
+            {(stateMaps.fundingByReceipt.get(receipt.id)??EMPTY_FUNDING).map(row=><div className="mist-col" key={row.id}><b>{uiText(row.orderId?stateMaps.orderById.get(row.orderId)?.code||'来源订单':stateMaps.customerById.get(row.customerId)?.name+' · 客户款归属')}</b><span className="mist-note">{uiText("归属登记 ")}{fmt(row.amount,2)} {row.currency} · {uiText(row.state==='active'?'已登记归属':'已释放')} · {row.note}</span><div className="mist-row mist-module-actions">{row.orderId&&<Button size="sm" onClick={()=>go('orders/detail',row.orderId!)}>{uiText("打开订单")}</Button>}{row.state==='active'&&canFund&&<><Button size="sm" disabled={busy} onClick={()=>openFunding(receipt,row)}>{uiText("调整归属")}</Button><Button size="sm" disabled={busy} onClick={()=>openFunding(receipt,row,true)}>{uiText("释放归属")}</Button></>}</div></div>)}
           </div>
           <div className="mist-row"><span className="mist-eyebrow">{uiText("候选发票")}</span><span className="mist-spacer"/>{canFund&&receipt.remaining>0&&<Button size="sm" disabled={busy} onClick={()=>setMultiReceiptId(receipt.id)}>{uiText('多张 / 跨币种核销')}</Button>}</div>
           {candidates.length > 0 && <SearchField value={candidateQuery} onChange={setCandidateQuery} placeholder={uiText('搜索发票号、外部发票号、客户或订单')} />}
@@ -304,10 +411,10 @@ export function FinancePage() {
           {needsPayerBasis&&<Field label={uiText("付款方关系依据")} required><OptionInput ariaLabel="付款方关系依据" options={PAYER_RELATIONS} disabled={busy||!canFund} value={payerBasis} onChange={setPayerBasis}/></Field>}
           {invoice&&<Field label={uiText("本次核销金额")} required hint={ui`最多 ${fmt(maximumAllocation,2)} ${receipt.currency}`} error={allocationAmount===null?'金额须大于零、最多两位小数且不超过可分配余额':undefined}><TextInput aria-label={uiText("本次核销金额")} type="number" min="0.01" step="0.01" value={allocationInput} disabled={busy||!canFund} onChange={e=>setAllocationInput(e.target.value)}/></Field>}
           {invoice&&allocationAmount!==null&&<div className="mist-banner" data-tone="neutral"><Tile icon={Link2} size="sm"/><div><b>{uiText("本次分配 ")}{fmt(allocationAmount,2)} {receipt.currency}</b><p>{uiText("核销后流水未分配 ")}{fmt((Math.round(receipt.remaining*100)-Math.round(allocationAmount*100))/100,2)} {receipt.currency}{uiText(" · 发票未收 ")}{fmt((Math.round(invoice.open*100)-Math.round(allocationAmount*100))/100,2)} {invoice.currency}</p></div></div>}
-          <div className="mist-col"><span className="mist-eyebrow">{uiText("到账用途")}</span>{allocations.filter(a=>a.receiptId===receipt.id).map(a=><div className="mist-row mist-module-actions" key={a.id}><Mono>{invoices.find(i=>i.id===a.invoiceId)?.code||a.invoiceId}</Mono><span className="mist-num">{fmt(a.amount,2)} {a.currency}</span><Button size="sm" onClick={()=>setInvoiceId(a.invoiceId)}>{uiText("查看核销票据")}</Button>{canFund&&<Button size="sm" disabled={busy} onClick={()=>openReversal('allocation',a.id,`${receipt.code} → ${invoices.find(i=>i.id===a.invoiceId)?.code||a.invoiceId} · ${fmt(a.amount,2)} ${a.currency}`)}>{uiText("核销冲回")}</Button>}</div>)}
-            {state&&factoryReceiptUses(state,receipt.id).map(use=><div key={use.id} className="mist-row"><span>{uiText('工厂补偿')} · {use.claimCode} · {fmt(use.amount,2)} {use.currency}</span><Button size="sm" onClick={()=>go('claims',use.claimId)}>{uiText('查看索赔案件')}</Button></div>)}
-            {allocations.filter(a=>a.receiptId===receipt.id).length===0&&!(state&&factoryReceiptUses(state,receipt.id).length)&&receipt.remaining>0&&<span className="mist-note">{uiText(fundingRows.some(row=>row.receiptId===receipt.id&&row.state==='active')?"已登记资金归属；待发票确认后可点击上方「冲抵发票」或选择候选发票核销":"尚未分配用途；选择上方候选发票即可直接核销")}</span>}
-            {(state?.financeReversals??[]).filter(r=>r.kind==='allocation'&&r.receiptId===receipt.id).map(r=><div className="mist-col" key={r.id}><div className="mist-row mist-module-actions"><Pill tone="neutral">{uiText("已冲回")}</Pill><Mono>{invoices.find(i=>i.id===r.invoiceId)?.code||r.invoiceId}</Mono><span className="mist-num">{fmt(r.amount,2)} {r.currency}</span></div><span className="mist-note">{r.at} · {r.actor} · {r.reason}</span></div>)}
+          <div className="mist-col"><span className="mist-eyebrow">{uiText("到账用途")}</span>{(stateMaps.allocationsByReceipt.get(receipt.id)??EMPTY_ALLOCATIONS).map(a=><div className="mist-row mist-module-actions" key={a.id}><Mono>{stateMaps.invoiceById.get(a.invoiceId)?.code||a.invoiceId}</Mono><span className="mist-num">{fmt(a.amount,2)} {a.currency}</span><Button size="sm" onClick={()=>setInvoiceId(a.invoiceId)}>{uiText("查看核销票据")}</Button>{canFund&&<Button size="sm" disabled={busy} onClick={()=>openReversal('allocation',a.id,`${receipt.code} → ${stateMaps.invoiceById.get(a.invoiceId)?.code||a.invoiceId} · ${fmt(a.amount,2)} ${a.currency}`)}>{uiText("核销冲回")}</Button>}</div>)}
+            {receiptFactoryUses.map(use=><div key={use.id} className="mist-row"><span>{uiText('工厂补偿')} · {use.claimCode} · {fmt(use.amount,2)} {use.currency}</span><Button size="sm" onClick={()=>go('claims',use.claimId)}>{uiText('查看索赔案件')}</Button></div>)}
+            {(stateMaps.allocationsByReceipt.get(receipt.id)??EMPTY_ALLOCATIONS).length===0&&!receiptFactoryUses.length&&receipt.remaining>0&&<span className="mist-note">{uiText((stateMaps.fundingByReceipt.get(receipt.id)??EMPTY_FUNDING).some(row=>row.state==='active')?"已登记资金归属；待发票确认后可点击上方「冲抵发票」或选择候选发票核销":"尚未分配用途；选择上方候选发票即可直接核销")}</span>}
+            {(stateMaps.reversalsByReceipt.get(receipt.id)??[]).map(r=><div className="mist-col" key={r.id}><div className="mist-row mist-module-actions"><Pill tone="neutral">{uiText("已冲回")}</Pill><Mono>{(r.invoiceId?stateMaps.invoiceById.get(r.invoiceId)?.code:undefined)||r.invoiceId}</Mono><span className="mist-num">{fmt(r.amount,2)} {r.currency}</span></div><span className="mist-note">{r.at} · {r.actor} · {r.reason}</span></div>)}
             </div>
         </div><CardFooter><span className="mist-spacer" />{canFund&&<Button variant="primary" iconRight={ArrowRight} loading={busy} disabled={busy||!canFund||!invoice || receipt.remaining <= 0||allocationAmount===null||needsPayerBasis&&!payerBasis.trim()} title={uiText(receipt.remaining <= 0 ? '该笔流水已全额核销' : !invoice ? '请先在上方选择一张待核销发票' : allocationAmount === null ? '请填写有效的本次核销金额' : needsPayerBasis && !payerBasis.trim() ? '请先填写付款方关系依据' : undefined)} data-ai-guide="finance.reconcile-confirm" data-ai-guide-label={uiText(receipt.remaining <= 0 ? '已核销' : '确认核销')} onClick={confirm}>{uiText(receipt.remaining <= 0 ? '已核销' : '确认核销')}</Button>}</CardFooter></> : <EmptyState compact title={uiText("请选择一笔到账流水")} />}
       </Card></div>
@@ -319,13 +426,13 @@ export function FinancePage() {
       if(!funding.customerId||!Number.isFinite(Number(funding.amount))||Number(funding.amount)<=0)return setFailure('请选择归属客户并填写大于零的归属金额。');
       void execute({type:'funding.assign',payload:{id:fundingDialog.id,receiptId:fundingDialog.receiptId,customerId:funding.customerId,orderId:funding.orderId||null,amount:Number(funding.amount),note:funding.note}},()=>{setFundingDialog(null);toast('资金归属已保存，尚未核销发票');});
     }}>{uiText(fundingDialog?.release ? "确认释放" : "保存资金归属")}</Button></>}>
-      {failure&&<Banner tone="bad" title={uiText("资金归属尚未保存")}>{failure}</Banner>}
-      <FormGrid>{!fundingDialog?.release&&<><Field label={uiText("归属客户")} required><Select aria-label={uiText("归属客户")} value={funding.customerId} options={[{value:'',label:'请选择客户'},...(state?.customers??[]).map(c=>({value:c.id,label:c.name}))]} onChange={e=>setFunding({...funding,customerId:e.target.value,orderId:''})}/></Field><Field label={uiText("归属订单")}><Select aria-label={uiText("归属订单")} value={funding.orderId} options={[{value:'',label:'暂不归属订单 · 客户余额'},...(state?.orders??[]).filter(o=>o.customerId===funding.customerId&&o.currency===fundingReceipt?.currency).map(o=>({value:o.id,label:o.code}))]} onChange={e=>setFunding({...funding,orderId:e.target.value})}/></Field><Field label={uiText("归属金额")} required><TextInput aria-label={uiText("归属金额")} type="number" min="0.01" step="0.01" value={funding.amount} onChange={e=>setFunding({...funding,amount:e.target.value})}/></Field></>}<Field label={uiText("资金归属依据")} required full><TextInput aria-label={uiText("资金归属依据")} value={funding.note} onChange={e=>setFunding({...funding,note:e.target.value})}/></Field></FormGrid>
+      {fundingDialog&&<>{failure&&<Banner tone="bad" title={uiText("资金归属尚未保存")}>{failure}</Banner>}
+      <FormGrid>{!fundingDialog.release&&<><Field label={uiText("归属客户")} required><Select aria-label={uiText("归属客户")} value={funding.customerId} options={[{value:'',label:'请选择客户'},...(state?.customers??[]).map(c=>({value:c.id,label:c.name}))]} onChange={e=>setFunding({...funding,customerId:e.target.value,orderId:''})}/></Field><Field label={uiText("归属订单")}><Select aria-label={uiText("归属订单")} value={funding.orderId} options={[{value:'',label:'暂不归属订单 · 客户余额'},...(state?.orders??[]).filter(o=>o.customerId===funding.customerId&&o.currency===fundingReceipt?.currency).map(o=>({value:o.id,label:o.code}))]} onChange={e=>setFunding({...funding,orderId:e.target.value})}/></Field><Field label={uiText("归属金额")} required><TextInput aria-label={uiText("归属金额")} type="number" min="0.01" step="0.01" value={funding.amount} onChange={e=>setFunding({...funding,amount:e.target.value})}/></Field></>}<Field label={uiText("资金归属依据")} required full><TextInput aria-label={uiText("资金归属依据")} value={funding.note} onChange={e=>setFunding({...funding,note:e.target.value})}/></Field></FormGrid></>}
     </Dialog>
     {fxSettle && state && <FxDialog state={state} draft={fxSettle.draft} initialLinks={fxSettle.links} onClose={() => setFxSettle(null)} />}
     {multiReceipt&&<FinanceMultiAllocate key={multiReceipt.id} receipt={multiReceipt} invoices={customerInvoices} state={state} busy={busy} onClose={()=>setMultiReceiptId(null)} onSubmit={command=>void execute(command,result=>{setMultiReceiptId(null);toast(`已核销 ${Number(result.applied??0)} 张发票`);})}/>}
     <Dialog open={suggestConfirm} onClose={()=>{if(!busy)setSuggestConfirm(false);}} title={uiText('采纳匹配建议')} width={720} footer={<><Button disabled={busy} onClick={()=>setSuggestConfirm(false)}>{uiText('取消')}</Button><Button variant="primary" loading={busy} disabled={busy} onClick={()=>void execute({ type: 'finance.acceptSuggestions', payload: { receiptIds: suggestions.map(item => item.id) } }, result => {setSuggestConfirm(false);toast(`已采纳 ${Number(result.applied??0)} 条核销建议`);})}>{uiText(`核销 ${suggestions.length} 笔`)}</Button></>}>
-      <DataTable ariaLabel={uiText('匹配建议')} rows={suggestions} rowKey={r=>r.id} density="comfy" columns={[{key:'r',header:'到账',render:r=><div className="mist-col" style={{gap:2}}><Mono>{r.code}</Mono><small className="mist-muted">{r.payer} · {r.date}</small></div>},{key:'i',header:'发票',render:r=>{const i=invoices.find(x=>x.id===r.suggest);const extRef=i?invoiceExternalRef(i):'';return <div className="mist-col" style={{gap:2}}><Mono>{i?.code}</Mono><small className="mist-muted">{[i?.customer,extRef].filter(Boolean).join(' · ')}</small></div>;}},{key:'a',header:'核销金额',align:'right',render:r=>{const i=invoices.find(x=>x.id===r.suggest);return <span className="mist-num">{fmt(Math.min(r.remaining,i?.open??0),2)} {r.currency}</span>;}},{key:'c',header:'匹配度',align:'right',render:r=><span className="mist-num">{r.confidence}%</span>}]}/>
+      <DataTable ariaLabel={uiText('匹配建议')} rows={suggestions} rowKey={r=>r.id} density="comfy" columns={[{key:'r',header:'到账',render:r=><div className="mist-col" style={{gap:2}}><Mono>{r.code}</Mono><small className="mist-muted">{r.payer} · {r.date}</small></div>},{key:'i',header:'发票',render:r=>{const i=r.suggest?stateMaps.invoiceById.get(r.suggest):undefined;const extRef=i?invoiceExternalRef(i):'';return <div className="mist-col" style={{gap:2}}><Mono>{i?.code}</Mono><small className="mist-muted">{[i?.customer,extRef].filter(Boolean).join(' · ')}</small></div>;}},{key:'a',header:'核销金额',align:'right',render:r=>{const i=r.suggest?stateMaps.invoiceById.get(r.suggest):undefined;return <span className="mist-num">{fmt(Math.min(r.remaining,i?.open??0),2)} {r.currency}</span>;}},{key:'c',header:'匹配度',align:'right',render:r=><span className="mist-num">{r.confidence}%</span>}]}/>
     </Dialog>
     <Dialog open={!!reversal} onClose={()=>{if(!busy)setReversal(null);}} title={uiText(reversal?.kind==='allocation'?'核销冲回':'付款冲回')} description={uiText(reversal?.title)} footer={<><Button disabled={busy} onClick={()=>setReversal(null)}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={busy||!reversalReason.trim()||(reversal?.kind==='allocation'?!canFund:!canVoucher)} onClick={submitReversal}>{uiText("确认冲回")}</Button></>}>
       {failure&&<Banner tone="bad" title={uiText("尚未冲回")}>{failure}</Banner>}{reversal?.kind==='payment'&&<Banner title={uiText("仅冲回账务记录，不发起银行退款")} />}

@@ -95,7 +95,7 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
       return nextRows;
     } catch (failure) {
       if (!mountedRef.current || seq !== loadSeqRef.current) return null;
-      syncBaselineTeamRef.current = null;
+      // 保留本人已保存后的同步标记，避免紧随刷新瞬时断网恢复后误报他人修改冲突。
       setError(failure instanceof Error ? failure.message : '小组范围读取失败');
       setRows([]);
       return null;

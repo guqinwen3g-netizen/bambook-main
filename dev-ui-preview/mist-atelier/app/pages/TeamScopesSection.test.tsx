@@ -122,3 +122,46 @@ it('detects concurrent updates on refresh or before save and blocks silent overw
   expect(host.textContent).toContain('规则已更新，请核对后重试');
   expect(([...host.querySelectorAll('button')].find(b => b.textContent === '保存范围') as HTMLButtonElement).disabled).toBe(true);
 });
+
+it('retains the post-save sync baseline across a transient refresh failure so recovery does not report a false conflict', async () => {
+  let n = 0; api.state = createMistState({ id: () => `retry-baseline-${++n}`, now: '2026-10-13T00:00:00Z', actorName: 'boss' } as any, 'empty');
+  let serverScope: any = { conditions: [{ id: 'c1', line: 'fabric' }], picks: [], exclusions: [], updatedAt: '2026-10-13T01:00:00Z', updatedById: 'u1', updatedBy: '甲', history: [] };
+  let failNextLoad = false;
+  api.request.mockImplementation(async (path: string) => {
+    if (!path.endsWith('/team-scopes')) return { preview: { counts, readonlyCounts: {}, items: [], warnings: [] } };
+    if (failNextLoad) {
+      failNextLoad = false;
+      throw new Error('临时断网');
+    }
+    return { teams: [{ id: 't1', name: '面料一组', scope: serverScope, counts }] };
+  });
+  api.run.mockImplementation(async () => {
+    // 模拟本人保存成功，服务端写入新版本，但紧随其后的 refresh 发生瞬时断网
+    serverScope = { conditions: [{ id: 'c1', line: 'fabric' }], picks: [], exclusions: [], updatedAt: '2026-10-13T02:00:00Z', updatedById: 'u1', updatedBy: '甲', history: [{ at: '2026-10-13T02:00:00Z', actorName: '甲', summary: '保存范围' }] };
+    failNextLoad = true;
+    return {};
+  });
+  const host = document.createElement('div'); root = createRoot(host);
+  const paint = () => <MistRoot><TeamScopesSection canEdit /></MistRoot>;
+  await act(async () => root.render(paint()));
+  await act(async () => ([...host.querySelectorAll('button')].find(b => b.textContent === '调整范围') as HTMLButtonElement).click());
+
+  // 本人保存成功，但随后的刷新失败
+  await act(async () => ([...host.querySelectorAll('button')].find(b => b.textContent === '保存范围') as HTMLButtonElement).click());
+  expect(api.run).toHaveBeenCalledTimes(1);
+  expect(host.textContent).toContain('临时断网');
+  expect(host.textContent).not.toContain('规则已更新，请核对后重试');
+
+  // 网络恢复后重新读取：应将本人保存后的新版本同步为新基线，而非误报他人修改冲突
+  await act(async () => ([...host.querySelectorAll('button')].find(b => b.textContent === '重新读取') as HTMLButtonElement).click());
+  expect(host.textContent).not.toContain('临时断网');
+  expect(host.textContent).not.toContain('规则已更新，请核对后重试');
+  expect(([...host.querySelectorAll('button')].find(b => b.textContent === '保存范围') as HTMLButtonElement).disabled).toBe(false);
+
+  // 基线已更新为 02:00 后，后续他人再次并发修改仍能正确检测出真实冲突
+  serverScope = { conditions: [{ id: 'c2', line: 'garment' }], picks: [], exclusions: [], updatedAt: '2026-10-13T03:00:00Z', updatedById: 'u2', updatedBy: '乙', history: [] };
+  api.revision++;
+  await act(async () => root.render(paint()));
+  expect(host.textContent).toContain('规则已更新，请核对后重试');
+  expect(([...host.querySelectorAll('button')].find(b => b.textContent === '保存范围') as HTMLButtonElement).disabled).toBe(true);
+});
