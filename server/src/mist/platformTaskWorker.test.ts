@@ -1376,3 +1376,135 @@ it('triggers single automatic repair retry through the real createLlmCompleter +
     vi.unstubAllGlobals();
   }
 });
+
+it('atomically resets FinishResultStreamer and platformTaskStream on truncated JSON validation failure and fails over cleanly to backup without splicing', async () => {
+  const { createLlmCompleter, resetLlmProviderCircuitBreakers } = await import('../ai/llmProviders');
+  const { parsePlatformTaskBatch } = await import('./platformTaskPlan');
+  const { platformTaskStream } = await import('./platformTaskStream');
+  resetLlmProviderCircuitBreakers();
+  vi.stubEnv('BAMBOOK_AI_SUBSCRIPTION_DIR', '/tmp/bambook-test-isolated-worker-failover');
+  vi.stubEnv('ARK_API_KEY', 'mock-primary-key');
+  vi.stubEnv('BAMBOOK_MODEL_BASE_URL', 'https://primary.invalid/v1');
+  vi.stubEnv('BAMBOOK_MODEL_NAME', 'mock-primary-model');
+  vi.stubEnv('BAMBOOK_LLM_BACKUP_URL', 'https://backup.invalid/v1');
+  vi.stubEnv('BAMBOOK_LLM_BACKUP_KEY', 'mock-backup-key');
+  vi.stubEnv('BAMBOOK_LLM_BACKUP_MODEL', 'mock-backup-model');
+
+  const sse = (chunks: string[]) => new Response(
+    [...chunks.map(c => `data: ${JSON.stringify({ choices: [{ delta: { content: c } }] })}`), 'data: [DONE]\n'].join('\n'),
+    { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+  );
+  const mockFetch = vi.fn(async (url: any) => {
+    if (String(url).startsWith('https://primary.invalid/v1')) {
+      // Enters finish.result, emits dirty preview, then truncates JSON so validateResponse fails
+      return sse(['{"name":"bambook_task","arguments":{"action":"finish","outcome":"succeeded","result":"主模型脏前缀']);
+    }
+    return sse([
+      '{"name":"bambook_task","arguments":{"action":"finish","outcome":"succeeded","result":"',
+      '备用模型干净',
+      '完整输出。"}}',
+    ]);
+  });
+  vi.stubGlobal('fetch', mockFetch);
+
+  const events: Array<{ type: string; chunk?: string; label?: string }> = [];
+  let unsubscribe: (() => void) | undefined;
+  try {
+    const realComplete = createLlmCompleter({ platformProfile: 'agent-task', validateResponse: parsePlatformTaskBatch });
+    const f = await fixture(realComplete);
+    f.worker.start(3_600_000);
+    const task = await f.create('platform');
+    const streamKey = f.workspace.id + ':' + task.id;
+    unsubscribe = platformTaskStream.subscribe(streamKey, ev => events.push(ev as any));
+    await f.drain();
+
+    const done = await f.current(task.id);
+    expect(done.state).toBe('succeeded');
+    expect(done.result).toBe('备用模型干净完整输出。');
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(String(mockFetch.mock.calls[0][0])).toContain('https://primary.invalid/v1');
+    expect(String(mockFetch.mock.calls[1][0])).toContain('https://backup.invalid/v1');
+
+    // Verify client stream saw dirty preview, then atomic reset, then clean backup deltas without splicing
+    let rendered = '';
+    let resetAfterDirty = false;
+    let sawDirty = false;
+    for (const ev of events) {
+      if (ev.type === 'delta' && ev.chunk) {
+        if (ev.chunk.includes('主模型脏前缀')) sawDirty = true;
+        rendered += ev.chunk;
+      } else if (ev.type === 'reset') {
+        if (sawDirty) resetAfterDirty = true;
+        rendered = '';
+      }
+    }
+    expect(sawDirty).toBe(true);
+    expect(resetAfterDirty).toBe(true);
+    expect(rendered).toBe('备用模型干净完整输出。');
+  } finally {
+    unsubscribe?.();
+    resetLlmProviderCircuitBreakers();
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('fails over cleanly when primary emits "{" then disconnects mid-stream inside platformTaskWorker', async () => {
+  const { createLlmCompleter, resetLlmProviderCircuitBreakers } = await import('../ai/llmProviders');
+  const { parsePlatformTaskBatch } = await import('./platformTaskPlan');
+  const { platformTaskStream } = await import('./platformTaskStream');
+  resetLlmProviderCircuitBreakers();
+  vi.stubEnv('BAMBOOK_AI_SUBSCRIPTION_DIR', '/tmp/bambook-test-isolated-worker-brace-drop');
+  vi.stubEnv('ARK_API_KEY', 'mock-primary-key');
+  vi.stubEnv('BAMBOOK_MODEL_BASE_URL', 'https://primary.invalid/v1');
+  vi.stubEnv('BAMBOOK_MODEL_NAME', 'mock-primary-model');
+  vi.stubEnv('BAMBOOK_LLM_BACKUP_URL', 'https://backup.invalid/v1');
+  vi.stubEnv('BAMBOOK_LLM_BACKUP_KEY', 'mock-backup-key');
+
+  const encoder = new TextEncoder();
+  const mockFetch = vi.fn(async (url: any) => {
+    if (String(url).startsWith('https://primary.invalid/v1')) {
+      const broken = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"{"}}]}\n'));
+        },
+        pull(controller) {
+          controller.error(Object.assign(new Error('reset by peer'), { cause: { code: 'ECONNRESET' } }));
+        },
+      });
+      return new Response(broken, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+    }
+    const okBody = [
+      `data: ${JSON.stringify({ choices: [{ delta: { content: '{"name":"bambook_task","arguments":{"action":"finish","outcome":"succeeded","result":"首帧断流后备用接管成功。"}}' } }] })}`,
+      'data: [DONE]\n',
+    ].join('\n');
+    return new Response(okBody, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+  });
+  vi.stubGlobal('fetch', mockFetch);
+
+  const streamed: string[] = [];
+  let unsubscribe: (() => void) | undefined;
+  try {
+    const realComplete = createLlmCompleter({ platformProfile: 'agent-task', validateResponse: parsePlatformTaskBatch });
+    const f = await fixture(realComplete);
+    f.worker.start(3_600_000);
+    const task = await f.create('platform');
+    const streamKey = f.workspace.id + ':' + task.id;
+    unsubscribe = platformTaskStream.subscribe(streamKey, ev => {
+      if (ev.type === 'delta') streamed.push(ev.chunk);
+      else if (ev.type === 'reset') streamed.length = 0;
+    });
+    await f.drain();
+
+    const done = await f.current(task.id);
+    expect(done.state).toBe('succeeded');
+    expect(done.result).toBe('首帧断流后备用接管成功。');
+    expect(streamed.join('')).toBe('首帧断流后备用接管成功。');
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  } finally {
+    unsubscribe?.();
+    resetLlmProviderCircuitBreakers();
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  }
+});

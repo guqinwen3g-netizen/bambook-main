@@ -73,9 +73,44 @@ export function marketSum(amounts: string[]): string {
   return formatMarketDecimal(amounts.reduce((sum, a) => sum + parseMarketDecimal(a, '金额').minor, BigInt(0)));
 }
 
-export function platformCreditAppliedMinor(root: Pick<MistState, 'platform'>, invoiceId: string, asOfDay?: string): number {
+/**
+ * 判断一条贷项使用记录（抵扣应收或现金退款）是否仍有效占用贷项余额：
+ * - 抵扣应收记录（无 paymentId）目前不可冲回，始终有效；
+ * - 现金退款记录（含 paymentId）：若关联付款凭证已被财务冲回（存在 reversalOf === paymentId 的反向凭证、
+ *   financeReversals 中的 payment 冲回记录，或旧版无 reversalOf 的负额「冲回 <原凭证号>」凭证），
+ *   则视为已释放，不再扣减贷项余额。
+ */
+export function isCreditApplicationActive(
+  root: Partial<Pick<MistState, 'payments' | 'financeReversals'>>,
+  app: { paymentId?: string },
+): boolean {
+  if (!app.paymentId) return true;
+  const payments = root.payments ?? [];
+  if (payments.some(p => p.reversalOf === app.paymentId)) return false;
+  if ((root.financeReversals ?? []).some(r => r.kind === 'payment' && r.targetId === app.paymentId)) return false;
+  const orig = payments.find(p => p.id === app.paymentId);
+  if (orig?.code) {
+    const origMinor = typeof orig.amount === 'number' && Number.isFinite(orig.amount) && orig.amount > 0 ? Math.round(orig.amount * 100) : null;
+    if (payments.some(p => {
+      if (p.id === orig.id || !(p.amount < 0)) return false;
+      if (orig.currency && p.currency && p.currency !== orig.currency) return false;
+      const hit = /^冲回 (\S+)/.exec(p.ref || '');
+      if (!hit || hit[1] !== orig.code) return false;
+      return origMinor === null || Math.round(Math.abs(p.amount) * 100) === origMinor;
+    })) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function platformCreditAppliedMinor(
+  root: Pick<MistState, 'platform'> & Partial<Pick<MistState, 'payments' | 'financeReversals'>>,
+  invoiceId: string,
+  asOfDay?: string,
+): number {
   return root.platform?.creditApplications
-    .filter(a => a.invoiceId === invoiceId && (!asOfDay || mistBusinessDate(a.at) <= asOfDay))
+    .filter(a => a.invoiceId === invoiceId && isCreditApplicationActive(root, a) && (!asOfDay || mistBusinessDate(a.at) <= asOfDay))
     .reduce((s, a) => s + mistMoneyMinor(a.amount), 0) ?? 0;
 }
 

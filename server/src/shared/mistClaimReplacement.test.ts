@@ -3,6 +3,7 @@ import {describe,it,expect} from 'vitest';
 import {applyMistCommand,createMistState,type MistCommand,type MistContext} from './mistWorkspace';
 import {seedIssuedClaimSource,testClaimNumberConsumer} from './mistClaimTestFixtures';
 import {assertClaimReplacementShipped,assertReplacementOrder,replacementDeclaredUnitPrice} from './mistClaimReplacement';
+import {getPlatformClaimSourceOptions} from './mistPlatform';
 import {claimLedger} from './mistClaimCoordination';
 import {draftCustomsDeclaration} from './mistCustomsDeclaration';
 import {prepareGeneratedSnapshot} from './mistDocumentGeneration';
@@ -98,4 +99,105 @@ it('allows the replacement line to close after its full actual shipment',()=>{
 
 it('presents a source-bound replacement review in business terms without changing its frozen contract',()=>{
  const f=fixture(),id=f.create();f.run({type:'order.governance.submit',payload:{orderId:id}});const snapshot=structuredClone(f.state.orders.find(o=>o.id===id)!.governance!.rounds[0].snapshot),review=getOrderGovernanceReviews(f.state).find(r=>r.entityId===id)!,details=Object.fromEntries(review.details.map(d=>[d.label,d.value]));expect(details).toMatchObject({'订单用途':'换货补发','来源案件':f.state.platform.claims[0].code,'客户收款':'无需收款','溢短装':'按批准数量'});expect(details['付款']).toBeUndefined();expect(details['出运前累计收款']).toBeUndefined();expect(JSON.stringify(review.details)).not.toContain('OTHER');expect(review.fileIds).toEqual(['proof']);expect(f.state.orders.find(o=>o.id===id)!.governance!.rounds[0].snapshot).toEqual(snapshot);
+});
+
+it('completes end-to-end domestic claim replacement without incoterm or customs and enforces tradeScope consistency',()=>{
+ let id=0;
+ const c:MistContext={
+  id:()=>`dom-rep-${++id}`,
+  now:'2026-10-15T12:00:00Z',
+  actorId:'business',
+  actorName:'内销业务员',
+  can:()=>true,
+  members:[{id:'business',name:'内销业务员',active:true,groups:['fabric','garment']}],
+  consumeBusinessNumber:testClaimNumberConsumer('2026-10-15T12:00:00Z'),
+  authority:{supplier:{},claimReviewerId:'leader',orderReviewerIds:{garment:['leader'],fabric:['leader']}},
+ };
+ let state=createMistState(c,'empty');
+ const run=(command:MistCommand,context=c)=>{const r=applyMistCommand(state,command,context);state=r.state;return r.result;};
+
+ // 1) 建立纯内销客户与纯内销面料订单（无 incoterm）并审批生效
+ run({type:'market.customer.create',payload:{input:{name:'华东品牌服饰',country:'中国',city:'上海',industry:'女装',ownerId:'business',grade:'A',currency:'CNY',terms:'月结30天',incoterm:'',categories:'面料',creditLimit:0,since:'2026-10-01'}}});
+ run({type:'files.add',payload:{file:{id:'dom-proof',name:'内销补发确认.pdf',mimeType:'application/pdf',size:12,storageKey:'test/dom-proof',createdAt:c.now}}});
+ const originalOrderId=run({type:'order.create',payload:{
+  type:'fabric',tradeScope:'domestic',customerId:state.customers[0].id,season:'26AW',currency:'CNY',due:'2026-11-30',ownerId:'business',
+  governance:{kind:'external',poNumber:'CN-PO-100',confirmationFileIds:['dom-proof'],internalPurpose:'',receiver:'',paymentMethod:'OA',depositPercent:null,paymentNote:'验收后30天人民币转账',incoterm:'',deliveryPlace:'上海青浦仓'},
+  lines:[{name:'双面羊绒面料',style:'CN-FAB-1',img:'fabric',qty:100,unit:'米',price:113,sampleGate:{pilotRequired:false,headRequired:false,note:'内销翻单'}}],
+ }}).orderId!;
+ const approve=(orderId:string)=>{
+  run({type:'order.governance.submit',payload:{orderId}});
+  run({type:'order.governance.decide',payload:{id:orderId,decision:'approved',note:'批准内销订单'}},{...c,actorId:'leader',actorName:'审批主管'});
+ };
+ approve(originalOrderId);
+
+ // 2) 登记原内销生产分支与已离港内销发运，并开具国内含税发票（无出口 CI）
+ const origLineId=state.orderLines.find(l=>l.orderId===originalOrderId)!.id;
+ state.productions.push({id:'dom-prod-1',code:'PROD-CN-1',orderId:originalOrderId,lineId:origLineId,order:state.orders.find(o=>o.id===originalOrderId)!.code,name:'双面羊绒面料',factory:'苏州面料厂',qty:100,due:'2026-10-14',pct:100,img:'fabric',col:'done'});
+ state.fulfillment.shipments.push({id:'dom-shp-1',code:'SHP-CN-001',tradeScope:'domestic',customerId:state.customers[0].id,customer:'华东品牌服饰',domain:'fabric',consignee:'华东品牌青浦仓',mode:'sea',portOfLoading:'',portOfDischarge:'',incoterm:'',plannedDate:'2026-10-15',booking:'SF-ORIG',lines:[{orderId:originalOrderId,lineId:origLineId,productionId:'dom-prod-1',quantity:100,factoryConfirmedAt:'2026-10-15'}],note:'内销直发',fileIds:[],state:'departed',departedAt:'2026-10-15T12:00:00Z',requestedBy:'内销业务员',requesterId:'business',createdAt:c.now});
+ const invoiceId=run({type:'finance.domesticInvoice.issue',payload:{orderId:originalOrderId,shipmentId:'dom-shp-1',amount:11300,vatRate:13,due:'2026-11-30',issuedAt:'2026-10-15'}}).invoiceId as string;
+ run({type:'finance.receivable.confirm',payload:{invoiceId,note:'核对内销增值税票'}});
+
+ // 3) 建立客诉与换货补发处置，确认国内发票来源识别为 domestic:${invoiceId}
+ const warehouseId=run({type:'fulfillment.claimInventory.warehouse.save',payload:{code:'WH-CN',name:'上海内销仓',address:'上海松江',active:true}}).id!;
+ const claimId=run({type:'platform.claim.create',payload:{orderId:originalOrderId,invoiceId,problem:'10米色差需换货补发',fileIds:['dom-proof']}}).id!;
+ const options=getPlatformClaimSourceOptions(state,claimId);
+ expect(options).toHaveLength(1);
+ expect(options[0]).toMatchObject({documentId:`domestic:${invoiceId}`,shipmentId:'dom-shp-1',productionId:'dom-prod-1',currency:'CNY',unitPrice:113});
+
+ const dispositionId=run({type:'platform.claim.disposition',payload:{claimId,kind:'Replace',amount:0,quantity:10,unit:'米',returnDisposition:'Scrap',basis:'客户确认退回报废并免费补发10米',fileIds:['dom-proof']}}).id!;
+ run({type:'platform.claim.submit',payload:{id:dispositionId}});
+ run({type:'platform.claim.decide',payload:{id:dispositionId,decision:'approved',note:'同意内销换货补发'}},{...c,actorId:'leader',actorName:'审批主管'});
+ const execRes=run({type:'platform.claim.execute',payload:{id:dispositionId,warehouseId}});
+ const goodsId=execRes.goodsId as string;
+ expect(state.platform.claims[0].dispositions[0].goodsSource?.documentId).toBe(`domestic:${invoiceId}`);
+
+ // 退货入库并报废
+ const rec=run({type:'fulfillment.claimInventory.receive',payload:{goodsId,quantity:10,unit:'米',warehouseId,location:'隔离区',batchNumber:'CN-RET-1',ownership:'Owned',ownershipDate:'2026-10-15',ownershipEvidence:'退回签收单',receivedAt:'2026-10-15',basis:'点数入库',fileIds:['dom-proof']}});
+ run({type:'fulfillment.claimInventory.scrap',payload:{goodsId,receivedEventId:rec.receivedEventId as string,basis:'批准报废',fileIds:['dom-proof']}});
+
+ // 4) 创建纯内销补发订单：允许 incoterm: ''，自动继承 tradeScope: 'domestic'
+ const repOrderId=run({type:'platform.claim.replacement.createOrder',payload:{id:dispositionId,due:'2026-11-10',incoterm:'',deliveryPlace:'上海青浦仓',confirmationFileIds:['dom-proof']}}).orderId!;
+ const repOrder=state.orders.find(o=>o.id===repOrderId)!;
+ expect(repOrder).toMatchObject({tradeScope:'domestic',currency:'CNY',amount:0,qty:10,governance:{contract:{incoterm:'',deliveryPlace:'上海青浦仓',paymentMethod:'OTHER'}}});
+
+ // 校验 tradeScope 双向防篡改：内销补发单不可改为出口，出口补发单不可改为内销且仍强制贸易术语
+ const tamperedDomestic=structuredClone(state);
+ delete tamperedDomestic.orders.find(o=>o.id===repOrderId)!.tradeScope;
+ expect(()=>assertReplacementOrder(tamperedDomestic,tamperedDomestic.orders.find(o=>o.id===repOrderId)!)).toThrow(/补发订单与批准来源不一致/);
+ const expFixture=fixture();
+ expect(()=>expFixture.run({...expFixture.createCommand,payload:{...expFixture.createCommand.payload,incoterm:''}})).toThrow(/请填写贸易术语/);
+ const expRepId=expFixture.create();
+ const tamperedExport=structuredClone(expFixture.state);
+ tamperedExport.orders.find(o=>o.id===expRepId)!.tradeScope='domestic';
+ expect(()=>assertReplacementOrder(tamperedExport,tamperedExport.orders.find(o=>o.id===expRepId)!)).toThrow(/补发订单与批准来源不一致/);
+
+ // 5) 内销补发订单无需贸易术语即可提交并审批生效
+ approve(repOrderId);
+ const repLineId=state.orderLines.find(l=>l.orderId===repOrderId)!.id;
+
+ // 6) 准备内销补发库存与发货条款，走纯内销轻路径发运（免报关、免 CI/PL）
+ state.fulfillment.shippingTerms.push({orderId:repOrderId,consignee:'华东品牌青浦仓',partialAllowed:true,mode:'sea',confirmedAt:'2026-10-15',evidence:'内销补发直发'});
+ state.orders.find(o=>o.id===repOrderId)!.handoffAt='2026-10-15T08:00:00Z';
+ state.fulfillment.purchases.push({id:'po-dom-rep',code:'CG-F-2610-REP',orderId:repOrderId,lineId:repLineId,kind:'material',materialKind:'fabric',supplierId:'sup-cn',supplier:'苏州面料厂',description:'双面羊绒面料',quantity:10,unit:'米',price:80,currency:'CNY',due:'2026-10-15',terms:'月结',destination:'warehouse',note:'',fileIds:[],state:'approved',requesterId:'business',createdBy:'内销业务员',createdAt:c.now,reviewerIds:[],configVersions:{},received:10} as any);
+ state.fulfillment.receipts.push({id:'rec-dom-rep',purchaseId:'po-dom-rep',orderId:repOrderId,lineId:repLineId,quantity:10,unit:'米',destination:'warehouse',receivedAt:'2026-10-15',actor:'内销业务员',at:c.now,note:''} as any);
+ state.fulfillment.stock.push({id:'stk-dom-rep',orderId:repOrderId,lineId:repLineId,purchaseId:'po-dom-rep',receiptId:'rec-dom-rep',domain:'fabric',name:'双面羊绒面料',batchNumber:'LOT-REP-1',unit:'米',quantity:10,onHand:10,available:10,reserved:0,locked:0,location:'A01',warehouseId} as any);
+
+ const repShipmentId=run({type:'fulfillment.shipments.save',payload:{consignee:'华东品牌青浦仓',mode:'sea',portOfLoading:'',portOfDischarge:'',incoterm:'',plannedDate:'2026-10-16',booking:'SF-REP-01',note:'内销免费补发直发',fileIds:[],lines:[{orderId:repOrderId,lineId:repLineId,quantity:10,factoryConfirmedAt:'2026-10-15'}]}}).id!;
+ expect(state.fulfillment.shipments.find(s=>s.id===repShipmentId)?.tradeScope).toBe('domestic');
+ expect(()=>run({type:'fulfillment.customs.save',payload:{shipmentId:repShipmentId,status:'draft',declarationNo:'',broker:'',hsCode:'',origin:'',tradeMode:'',declaredAt:'',clearedAt:'',evidence:'',fileIds:[],note:''}})).toThrow(/纯内销发运无需报关/);
+
+ // 装箱 -> 准备完毕（免 CI/PL）-> 实际发货（免清关/免 CI/PL）-> 自动同步 syncClaimReplacementShipments
+ state.fulfillment.packing.push({id:'pkg-dom-rep',shipmentId:repShipmentId,lineId:repLineId,carton:'C01',quantity:10,netWeight:5,grossWeight:5.5,volume:0.1,assortment:[]});
+ run({type:'fulfillment.shipments.ready',payload:{id:repShipmentId}});
+ expect(()=>run({type:'platform.claim.close',payload:{id:claimId}})).toThrow(/补发货物尚未发齐/);
+ run({type:'fulfillment.shipments.depart',payload:{id:repShipmentId,at:'2026-10-15T10:00:00Z',evidence:'顺丰内销补发揽收',fileIds:[]}},{...c,actorId:'logistics',actorName:'后勤经手人'});
+
+ const syncedClaim=state.platform.claims.find(row=>row.id===claimId)!;
+ expect(syncedClaim.dispositions[0].replacementShipments).toEqual([{shipmentId:repShipmentId,code:state.fulfillment.shipments.find(s=>s.id===repShipmentId)!.code,quantity:10,departedAt:'2026-10-15T10:00:00.000Z'}]);
+ expect(state.notifications.some(n=>n.title==='补发已出运'&&n.target.id===claimId)).toBe(true);
+ expect(claimLedger(state,syncedClaim).customerGoodsOpen).toBe(false);
+
+ // 7) 结案成功
+ run({type:'platform.claim.close',payload:{id:claimId}});
+ expect(state.platform.claims.find(row=>row.id===claimId)!.state).toBe('Closed');
 });

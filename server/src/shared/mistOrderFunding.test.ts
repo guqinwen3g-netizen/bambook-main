@@ -1,7 +1,7 @@
 import {assertOrderShipmentPaymentCovered,orderShipmentPaymentCoverage} from './mistOrderFunding';
 import {describe,it,expect} from 'vitest';
 import {createMistState,applyMistCommand,type MistContext} from './mistWorkspace';
-import {applyOrderFundingCommand,assertOrderDepositCovered,assertOrderFundingIntegrity,customerReceiptUnappliedMinor,orderFundingNonCustomerReceiptLimit,orderDepositCoverage,orderFundingCoveredAmount,orderFundingCommandPermission,orderFundingReconciliationLimit} from './mistOrderFunding';
+import {advanceBalances,applyOrderFundingCommand,assertOrderDepositCovered,assertOrderFundingIntegrity,createOrderFundingIndex,customerReceiptUnappliedMinor,orderFundingNonCustomerReceiptLimit,orderDepositCoverage,orderFundingCoveredAmount,orderFundingCommandPermission,orderFundingReconciliationLimit} from './mistOrderFunding';
 function setup(){let n=0;const context:MistContext={id:()=>`fund-${++n}`,now:'2026-10-13T00:00:00Z',actorName:'财务',actorId:'finance'};const state=createMistState(context,'empty');state.customers=[{id:'c',name:'客户',code:'C',country:'',city:'',industry:'',owner:'',grade:'',currency:'USD',terms:'',incoterm:'',categories:'',creditLimit:0,since:''}];state.orders=[{id:'o',code:'O',customerId:'c',currency:'USD',amount:100,governance:{contract:{paymentMethod:'TT',depositPercent:30}}},{id:'other',code:'OTHER',customerId:'c',currency:'USD',amount:100,governance:{contract:{paymentMethod:'TT',depositPercent:30}}}] as any;state.receipts=[{id:'r',code:'R',payer:'客户',currency:'USD',amount:50,remaining:50,state:'unmatched',date:'2026-10-13',ref:'r'},{id:'r2',code:'R2',payer:'客户',currency:'USD',amount:20,remaining:20,state:'unmatched',date:'2026-10-13',ref:'r2'}];const assign=(amount:number,receiptId='r',orderId:string|null='o')=>applyOrderFundingCommand(state,{type:'funding.assign',payload:{receiptId,customerId:'c',orderId,amount,note:'实际到账归属依据'}},context);return{state,context,assign};}
 describe('order deposit funding',()=>{
  it('accepts multiple advance receipts without any CI and does not reconcile or consume either balance',()=>{const f=setup();f.assign(20);f.assign(10,'r2');expect(assertOrderDepositCovered(f.state,'o')).toMatchObject({required:30,received:30,status:'covered'});expect(f.state.receipts.map(r=>r.remaining)).toEqual([50,20]);expect(f.state.invoices).toEqual([]);expect(f.state.allocations).toEqual([]);});
@@ -133,5 +133,115 @@ describe('退税到账流水与计税依据',()=>{
  it('keeps the original over-receipt check for tax base holders',()=>{
   const f=withRebate();
   expect(()=>applyOrderFundingCommand(f.state,{type:'funding.assign',payload:{receiptId:'r',customerId:'c',orderId:'o',amount:30,note:'归属'}},{...f.context,can:(s:string)=>s==='sensitive:tax_base'})).toThrow('此到账金额 50.00 CNY');
+ });
+});
+
+describe('W24: linear orderFunding indexing equivalence and performance',()=>{
+ it('matches naive O(R*A*I) semantics byte-for-byte across partialReceipts, non-order invoices, rebates, recoveries and released rows',()=>{
+  const f=setup();
+  const s=f.state;
+  s.customers.push({...s.customers[0],id:'c2',name:'客户2',code:'C2'});
+  s.orders.push({id:'o3',code:'O3',customerId:'c2',currency:'USD',amount:200,governance:{contract:{paymentMethod:'TT',depositPercent:25}}} as any);
+  s.devs=[{id:'dev-1',customerId:'c'} as any];
+  s.receipts.push({id:'r3',code:'R3',payer:'客户2',currency:'USD',amount:120,remaining:90,state:'unmatched',date:'2026-10-13',ref:'r3'});
+  s.partialReceipts=[
+   {id:'r',code:'R',date:'2026-10-13',payer:'客户',currency:'USD',visibleAllocatedAmount:10,hiddenCount:1},
+   {id:'rp-only',code:'RP',date:'2026-10-13',payer:'客户',currency:'USD',visibleAllocatedAmount:15,hiddenCount:1},
+  ];
+  s.invoices=[
+   {id:'i-o1',code:'I-O1',orderId:'o',order:'O',customer:'客户',due:'2026-12-01',amount:100,open:70,currency:'USD'},
+   {id:'i-o2',code:'I-O2',orderId:'other',order:'OTHER',customer:'客户',due:'2026-12-01',amount:120,open:120,currency:'USD'},
+   {id:'i-o2-void',code:'I-O2V',orderId:'other',order:'OTHER',customer:'客户',due:'2026-12-01',amount:500,open:0,currency:'USD',voidedAt:'2026-10-14T00:00:00Z'},
+   {id:'i-o3',code:'I-O3',orderId:'o3',order:'O3',customer:'客户2',due:'2026-12-01',amount:200,open:170,currency:'USD'},
+   {id:'i-dev',code:'I-DEV',orderId:'',order:'',devId:'dev-1',customer:'客户',due:'2026-12-01',amount:40,open:35,currency:'USD'} as any,
+  ];
+  s.orderFunding={assignments:[
+   {id:'a1',receiptId:'r',customerId:'c',orderId:'o',amount:20,currency:'USD',note:'n',state:'active',createdAt:'',updatedAt:'',actor:'财务',history:[]},
+   {id:'a2',receiptId:'r',customerId:'c',orderId:null,amount:15,currency:'USD',note:'n',state:'active',createdAt:'',updatedAt:'',actor:'财务',history:[]},
+   {id:'a3',receiptId:'r',customerId:'c',orderId:'other',amount:10,currency:'USD',note:'n',state:'released',createdAt:'',updatedAt:'',actor:'财务',history:[]},
+   {id:'a4',receiptId:'rp-only',customerId:'c',orderId:'o',amount:12,currency:'USD',note:'n',state:'active',createdAt:'',updatedAt:'',actor:'财务',history:[]},
+   {id:'a5',receiptId:'r-orphan',customerId:'c',orderId:'o',amount:99,currency:'USD',note:'n',state:'active',createdAt:'',updatedAt:'',actor:'财务',history:[]},
+   {id:'a6',receiptId:'r3',customerId:'c2',orderId:'o3',amount:40,currency:'USD',note:'n',state:'active',createdAt:'',updatedAt:'',actor:'财务',history:[]},
+  ]};
+  s.allocations=[
+   {id:'al1',receiptId:'r',invoiceId:'i-o1',amount:10,currency:'USD',createdAt:'',actor:'财务'},
+   {id:'al2',receiptId:'r',invoiceId:'i-dev',amount:5,currency:'USD',createdAt:'',actor:'财务'},
+   {id:'al3',receiptId:'rp-only',invoiceId:'i-o1',amount:15,currency:'USD',createdAt:'',actor:'财务'},
+   {id:'al4',receiptId:'r-orphan',invoiceId:'i-o1',amount:50,currency:'USD',createdAt:'',actor:'财务'},
+   {id:'al5',receiptId:'r3',invoiceId:'i-o3',amount:30,currency:'USD',createdAt:'',actor:'财务'},
+  ];
+  s.receipts[0].remaining=35;
+  s.exportRebate={rates:[],claims:[{id:'rc1',receipts:[{id:'rr1',receiptId:'r2',amount:4},{id:'rr2',receiptId:'r2',amount:9,reversed:true}]}] as any};
+  s.platform={...s.platform,claims:[{id:'cl1',coordination:{recoveries:[{id:'rec1',settlements:[{id:'st1',kind:'receipt',receiptId:'r2',amount:3},{id:'st2',kind:'receipt',receiptId:'r2',amount:8,reversed:{at:'',by:'',byId:'',reason:'r'}}]}]}}]} as any;
+
+  const naiveCovered=(orderId:string)=>{
+   let covered=0;
+   const receipts=[...s.receipts,...(s.partialReceipts??[]).filter(p=>!s.receipts.some(r=>r.id===p.id))];
+   for(const receipt of receipts){
+    const assigned=(s.orderFunding?.assignments||[]).filter(row=>row.state==='active'&&row.receiptId===receipt.id&&row.orderId===orderId).reduce((n,row)=>n+Math.round(row.amount*100),0);
+    const allocated=s.allocations.filter(a=>a.receiptId===receipt.id&&s.invoices.some(i=>i.id===a.invoiceId&&i.orderId===orderId)).reduce((n,a)=>n+Math.round(a.amount*100),0);
+    covered+=Math.max(assigned,allocated);
+   }
+   return covered/100;
+  };
+
+  const index=createOrderFundingIndex(s);
+  for(const order of s.orders){
+   const expected=naiveCovered(order.id);
+   expect(orderFundingCoveredAmount(s,order.id)).toBe(expected);
+   expect(orderFundingCoveredAmount(s,order.id,index)).toBe(expected);
+   expect(orderDepositCoverage(s,order.id,index)).toEqual(orderDepositCoverage(s,order.id));
+  }
+  // r covers max(20, 10) = 20 on o, rp-only covers max(12, 15) = 15 on o, r-orphan ignored => 35
+  expect(orderFundingCoveredAmount(s,'o')).toBe(35);
+  for(const receipt of s.receipts){
+   expect(orderFundingNonCustomerReceiptLimit(s,receipt.id,index)).toBe(orderFundingNonCustomerReceiptLimit(s,receipt.id));
+   for(const customer of s.customers){
+    expect(customerReceiptUnappliedMinor(s,receipt.id,customer.id,false,index)).toBe(customerReceiptUnappliedMinor(s,receipt.id,customer.id,false));
+    expect(customerReceiptUnappliedMinor(s,receipt.id,customer.id,true,index)).toBe(customerReceiptUnappliedMinor(s,receipt.id,customer.id,true));
+   }
+   for(const invoice of s.invoices){
+    expect(orderFundingReconciliationLimit(s,receipt.id,invoice.id,index)).toBe(orderFundingReconciliationLimit(s,receipt.id,invoice.id));
+   }
+  }
+  expect(advanceBalances(s)).toEqual([
+   {assignmentId:'a1',receiptId:'r',receiptCode:'R',customerId:'c',orderId:'o',currency:'USD',earmarked:20,applied:10,remaining:10},
+   {assignmentId:'a2',receiptId:'r',receiptCode:'R',customerId:'c',orderId:null,currency:'USD',earmarked:15,applied:0,remaining:15},
+   {assignmentId:'a5',receiptId:'r-orphan',receiptCode:'',customerId:'c',orderId:'o',currency:'USD',earmarked:99,applied:50,remaining:49},
+   {assignmentId:'a6',receiptId:'r3',receiptCode:'R3',customerId:'c2',orderId:'o3',currency:'USD',earmarked:40,applied:30,remaining:10},
+  ]);
+ });
+
+ it('completes 500 invoices x 500 receipts funding coverage, integrity & reconciliation headroom well under 50ms',()=>{
+  const N=500;
+  const f=setup();
+  const s=f.state;
+  s.customers=Array.from({length:25},(_,i)=>({id:`c-${i}`,name:`Customer ${i}`,code:`C${i}`,country:'',city:'',industry:'',owner:'',grade:'',currency:'USD',terms:'',incoterm:'',categories:'',creditLimit:0,since:''}));
+  s.orders=Array.from({length:N},(_,i)=>({id:`o-${i}`,code:`SO-${i}`,customerId:`c-${i%25}`,currency:'USD',amount:1000,governance:{contract:{paymentMethod:'TT',depositPercent:30}}} as any));
+  s.invoices=Array.from({length:N},(_,i)=>({id:`inv-${i}`,code:`INV-${i}`,orderId:`o-${i}`,order:`SO-${i}`,customer:`Customer ${i%25}`,due:'2026-12-01',amount:1000,open:700,currency:'USD'}));
+  s.receipts=Array.from({length:N},(_,i)=>({id:`r-${i}`,code:`R-${i}`,payer:`Customer ${i%25}`,currency:'USD',amount:500,remaining:200,state:'suggested' as const,suggest:`inv-${i}`,confidence:95,date:'2026-10-13',ref:`ref-${i}`}));
+  s.orderFunding={assignments:Array.from({length:N},(_,i)=>({id:`asg-${i}`,receiptId:`r-${i}`,customerId:`c-${i%25}`,orderId:`o-${i}`,amount:250,currency:'USD',note:'deposit',state:'active' as const,createdAt:'',updatedAt:'',actor:'财务',history:[]}))};
+  s.allocations=Array.from({length:N},(_,i)=>({id:`alloc-${i}`,receiptId:`r-${i}`,invoiceId:`inv-${i}`,amount:300,currency:'USD',createdAt:'',actor:'财务'}));
+
+  const t0=performance.now();
+  const index=createOrderFundingIndex(s);
+  let coveredSum=0;
+  for(let i=0;i<N;i++)coveredSum+=orderFundingCoveredAmount(s,`o-${i}`,index);
+  // Single receipt candidate sweep across all 500 invoices + all 500 receipt suggestions + standalone covered + full integrity + advanceBalances
+  let candidateOk=0;
+  for(let i=0;i<N;i++)if(orderFundingReconciliationLimit(s,'r-0',`inv-${i}`,index)>0)candidateOk++;
+  let suggestOk=0;
+  for(let i=0;i<N;i++)if(orderFundingReconciliationLimit(s,`r-${i}`,`inv-${i}`,index)>=200)suggestOk++;
+  const standaloneCovered=orderFundingCoveredAmount(s,'o-250');
+  assertOrderFundingIntegrity(s);
+  const advances=advanceBalances(s);
+  const elapsedMs=performance.now()-t0;
+
+  expect(coveredSum).toBe(N*300);
+  expect(standaloneCovered).toBe(300);
+  expect(candidateOk).toBe(N);
+  expect(suggestOk).toBe(N);
+  expect(advances).toEqual([]);
+  expect(elapsedMs).toBeLessThan(50);
  });
 });

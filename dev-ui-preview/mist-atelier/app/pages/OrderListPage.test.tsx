@@ -164,6 +164,7 @@ it('renders English singular/plural counts, fabric stage labels, and line progre
   } as any);
   store.state!.orders.push({ ...store.state!.orders[0], id: 'order-f2', code: 'SO-F-2', lines: 2, state: '部分出运' });
   store.state!.invoices.push({ ...store.state!.invoices[0], id: 'inv-overdue-2', code: 'INV-OD-2' });
+  store.state = { ...store.state! };
   render(<OrderListPage />, { view: 'orders', section: 'fabric' });
   const pluralStatValues = Array.from(host.querySelectorAll('.mist-stat-v')).map(el => el.textContent);
   expect(pluralStatValues).toContain('2orders');

@@ -23,7 +23,7 @@ class PlatformTaskStreamHub {
   }
 
   reset(key: string) {
-    this.buffers.set(key, '');
+    this.buffers.delete(key);
     this.emit(key, { type: 'reset' });
   }
 
@@ -209,6 +209,16 @@ export function createFinishResultStreamer(onDelta: (chunk: string) => void, onD
         discarded = true;
         onDiscard();
       }
+    },
+    reset() {
+      raw = '';
+      scanPos = 0;
+      insideResult = false;
+      finishedResult = false;
+      discarded = false;
+      escapeMode = false;
+      unicodeBuf = null;
+      pendingHighSurrogate = '';
     },
     discard() {
       if (!discarded) {

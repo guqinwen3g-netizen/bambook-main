@@ -383,3 +383,91 @@ describe('Wave 22 i18n zero-mix closure', () => {
     }
   });
 });
+
+describe('Wave 24 full-site i18n zero-mix closure', () => {
+  it('contains zero Chinese characters in any reviewedEnglish translation value', () => {
+    const HAS_ZH = /[\u4e00-\u9fff]/;
+    const offending = Object.entries(reviewedEnglish).filter(([, value]) => HAS_ZH.test(value));
+    expect(offending).toEqual([]);
+  });
+
+  it('translates L/C receipt variants, warehouse transfer guards, and Wave 24 audited UI screens in en-US with zero Chinese remnants', () => {
+    const HAS_ZH = /[\u4e00-\u9fff]/;
+    try {
+      writeDevice('locale', 'en-US');
+      const staticSamples: Array<[string, string]> = [
+        ['该到账已用于出口退税，不能关联信用证承付', 'This receipt is already used for export tax rebate settlement and cannot be linked to L/C settlement'],
+        ['该到账已用于工厂补偿，不能关联信用证承付', 'This receipt is already used for factory compensation and cannot be linked to L/C settlement'],
+        ['该到账已用于出口退税/工厂补偿，不能关联信用证承付', 'This receipt is already used for export tax rebate or factory compensation and cannot be linked to L/C settlement'],
+        ['该到账不能关联信用证承付', 'This receipt cannot be linked to L/C settlement'],
+        ['仓库仍有实际库存或隔离数量，不能停用', 'This warehouse still holds on-hand or quarantined stock and cannot be disabled'],
+        ['调入仓库与原仓库相同，请用移位', 'Destination warehouse matches the source warehouse; use location move instead'],
+        ['仓库调拨', 'Warehouse transfer'],
+        ['调拨数量', 'Transfer quantity'],
+        ['正在进入工作区…', 'Opening workspace…'],
+        ['换绑登录邮箱', 'Change login email'],
+        ['输入 6 位验证码', 'Enter 6-digit code'],
+        ['短交结案：不含新收货，按已结算数量关闭合同。', 'Short-shipment close: closes contract at settled quantity without new receipts.'],
+        ['超耗量 / 金额', 'Excess loss qty / amount'],
+        ['1. 公共合同条件', '1. Shared contract terms'],
+        ['隐藏已采满', 'Hide fully purchased'],
+        ['开具国内含税发票', 'Issue domestic VAT invoice'],
+        ['含税总额（CNY）', 'Tax-inclusive total (CNY)'],
+        ['有待核对的审批请求，请先在审批与放行页核对', 'Pending approval request requires review in Approvals'],
+        ['审批意见（选填）', 'Approval notes (optional)'],
+        ['尚未任命首位总经理', 'First General Manager not appointed yet'],
+        ['调整范围', 'Edit scope'],
+        ['添加手选业务', 'Add hand-picked records'],
+        ['添加排除', 'Add exclusions'],
+        ['公差', 'Tolerance'],
+        // Previously hijacked by greedy patterns in en-US.json
+        ['确认换绑', 'Confirm email change'],
+        ['发送验证码', 'Send verification code'],
+        ['总量 / 单位', 'Total qty / Unit'],
+        ['确认退回', 'Confirm return'],
+        ['确认批准', 'Confirm approval'],
+        ['订单履约 · 合并采购', 'Order fulfillment · Batch purchasing'],
+        ['每卷数量', 'Qty per roll'],
+        ['每卷净重', 'Net weight per roll'],
+        ['有效门幅（cm）', 'Usable width (cm)'],
+        ['客户 PO 原件', 'Customer PO original'],
+        ['· 只含尚未履行完毕的订单', '· Open orders only'],
+        ['个尺码 · 合计', 'sizes · Total'],
+        ['清除面料规格', 'Clear fabric specs'],
+      ];
+      for (const [zh, expected] of staticSamples) {
+        const translated = uiText(zh);
+        expect(translated, zh).toBe(expected);
+        expect(HAS_ZH.test(translated), `${zh} -> ${translated}`).toBe(false);
+      }
+
+      const templateSamples: Array<[string, string]> = [
+        [uiText('第 2 次交单 · 关联到账'), 'Presentation 2 · Link receipt'],
+        [ui`第 ${2} 次交单 · 关联到账`, 'Presentation 2 · Link receipt'],
+        [ui`2. 勾选来源订单条目（已选 ${3} 项）`, '2. Select source order lines (3 selected)'],
+        [ui`保存合并草稿（${3} 项）`, 'Save batch draft (3)'],
+        [ui`可开额度 ${'10,000.00'} CNY`, 'Available to invoice 10,000.00 CNY'],
+        [ui`销项税额（${13}%）`, 'Output VAT (13%)'],
+        [ui`其他申报已用 ${'5,000.00'}`, 'Used by other filings 5,000.00'],
+        [ui`专票剩余 ${'2,000.00'}`, 'VAT invoice remaining 2,000.00'],
+        [ui`整票 ${'7,000.00'}`, 'Full invoice 7,000.00'],
+        [ui`已关联 ${2} 封确认邮件`, '2 confirmation email(s) linked'],
+        [uiText('已完成 3 项'), '3 completed'],
+        [uiText('条件 1 客户'), 'Rule 1 customer'],
+        [uiText('订单 2、报价 1、开发 0、商机 0'), 'Orders 2, Quotations 1, Developments 0, Opportunities 0'],
+        [uiText('只读带出：订单 2、报价 1、开发 0、商机 0'), 'Read-only included: Orders 2, Quotations 1, Developments 0, Opportunities 0'],
+        [uiText('只读带出：订单 2'), 'Read-only included: Orders 2'],
+      ];
+      for (const [actual, expected] of templateSamples) {
+        expect(actual).toBe(expected);
+        expect(HAS_ZH.test(actual), actual).toBe(false);
+      }
+
+      writeDevice('locale', 'zh-CN');
+      expect(uiText('仓库调拨')).toBe('仓库调拨');
+      expect(uiText('第 2 次交单 · 关联到账')).toBe('第 2 次交单 · 关联到账');
+    } finally {
+      writeDevice('locale', 'zh-CN');
+    }
+  });
+});

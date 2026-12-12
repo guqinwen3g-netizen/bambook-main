@@ -226,7 +226,7 @@ it('excludes fully reserved cash from another order and caps partial headroom wi
  const state=store.value.state;state.orders.push({...state.orders[0],id:'other',code:'OTHER'});state.orderLines.push({...state.orderLines[0],id:'line-other',orderId:'other'});state.invoices.push({...state.invoices[0],id:'other-invoice',code:'INV-OTHER',orderId:'other'});
  const row={id:'assigned',receiptId:'receipt',customerId:'customer',orderId:'o',amount:50,currency:'EUR',state:'active',note:'订单定金',history:[],createdAt:'',updatedAt:'',actor:'财务'};state.orderFunding={assignments:[row]};render();
  expect(getAllByRole(host,'radio')).toHaveLength(1);expect(host.textContent).not.toContain('INV-OTHER');
- row.amount=30;render();await act(async()=>getByRole(host,'radio',{name:/INV-OTHER/}).click());expect((getByLabelText(host,'本次核销金额') as HTMLInputElement).value).toBe('20');
+ row.amount=30;store.value.state={...state};render();await act(async()=>getByRole(host,'radio',{name:/INV-OTHER/}).click());expect((getByLabelText(host,'本次核销金额') as HTMLInputElement).value).toBe('20');
  await click('确认核销');expect(store.value.run).toHaveBeenCalledWith({type:'finance.reconcile',payload:{receiptId:'receipt',invoiceId:'other-invoice',amount:20}});expect(store.value.state.receipts[0].remaining).toBe(30);expect(store.value.state.orderFunding.assignments[0].amount).toBe(30);
 });
 it('does not bulk-accept a suggestion that exceeds the receipt funding headroom',()=>{

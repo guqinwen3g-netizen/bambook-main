@@ -11,7 +11,7 @@ import {orderLocked} from './OrderTermination';
 import { ChevronRight, ClipboardList, Download, Plus, SearchX, Ship, Upload, Wallet, AlertTriangle } from 'lucide-react';
 import { Avatar, Banner, Button, Card, DataTable, Dropdown, EmptyState, Icon, MistPage, Mono, ObjectCell, PageHeader, Pagination, Pill, SearchField, StatCard, StatGrid, Tabs, TextLink, Thumb, Toolbar, type Column } from '../../../../components/mist';
 import { fmt } from '../data';
-import type { MistOrder } from '../../../../server/src/shared/mistWorkspace';
+import type { MistOrder, MistOrderLine } from '../../../../server/src/shared/mistWorkspace';
 import { orderDueSummary } from '../../../../server/src/shared/mistWorkspacePure';
 import { useMistWorkspace } from '../runtime/workspace';
 import { useNav } from '../nav';
@@ -46,6 +46,9 @@ export function mistDate(value: string): Date | null {
   const date = new Date(normalized.includes('T') ? normalized : `${normalized}T12:00:00`);
   return Number.isFinite(date.getTime()) ? date : null;
 }
+const EMPTY_ORDERS: MistOrder[] = [];
+const EMPTY_ORDER_LINES: MistOrderLine[] = [];
+
 export function OrderListPage() {
   const locale = useInterfaceLanguage();
   const countUnit = (count: number, zh: string, enSingular: string, enPlural: string) =>
@@ -61,36 +64,97 @@ export function OrderListPage() {
   const [page, setPage] = React.useState(1);
   const [createOpen, setCreateOpen] = React.useState(false);
   const [importOpen, setImportOpen] = React.useState(false);
-  const allOrders = state?.orders ?? [];
+  const allOrders = state?.orders ?? EMPTY_ORDERS;
   React.useEffect(()=>{if(route.section==='fabric'||route.section==='garment'){setTab(route.section);setStatus('all');}},[route.section]);
   const customerId = route.customerId;
-  const family = allOrders.filter(order => order.type === tab && (!customerId || order.customerId === customerId));
-  const linesByOrder = (orderId: string) => (state?.orderLines ?? []).filter(line => line.orderId === orderId);
-  const dueText = (order: MistOrder) => orderDueSummary(order, linesByOrder(order.id));
-  const rows = family.filter(order => {
-    if (approvalFilter === 'all' ? isTerminatedOrder(order) : approvalOf(order) !== approvalFilter) return false;
-    if (status !== 'all' && order.state !== status) return false;
-    if (!q) return true;
-    const po = (order as MistOrder & { governance?: OrderGovernanceFields }).governance?.contract?.poNumber || '';
-    const notes = linesByOrder(order.id).map(line => line.note || '').join(' ');
-    return `${order.code} ${order.customer} ${order.season} ${po} ${notes}`.toLowerCase().includes(q.toLowerCase());
-  });
+  const orderIndex = React.useMemo(() => {
+    const linesByOrderId = new Map<string, MistOrderLine[]>();
+    for (const line of state?.orderLines ?? EMPTY_ORDER_LINES) {
+      const list = linesByOrderId.get(line.orderId);
+      if (list) list.push(line); else linesByOrderId.set(line.orderId, [line]);
+    }
+    const unitTotalsByOrderId = new Map<string, Array<[string, number]>>();
+    const lineNotesByOrderId = new Map<string, string>();
+    for (const [oid, lines] of linesByOrderId) {
+      const totals = new Map<string, number>();
+      const notes: string[] = [];
+      for (const line of lines) {
+        totals.set(line.unit, (totals.get(line.unit) || 0) + line.qty);
+        if (line.note) notes.push(line.note);
+      }
+      unitTotalsByOrderId.set(oid, [...totals]);
+      if (notes.length) lineNotesByOrderId.set(oid, notes.join(' '));
+    }
+    const dueSummaryByOrderId = new Map<string, string>();
+    for (const order of allOrders) {
+      dueSummaryByOrderId.set(order.id, orderDueSummary(order, linesByOrderId.get(order.id) ?? EMPTY_ORDER_LINES));
+    }
+    const customerNameById = new Map<string, string>();
+    for (const customer of state?.customers ?? []) customerNameById.set(customer.id, customer.name);
+    return { linesByOrderId, unitTotalsByOrderId, lineNotesByOrderId, dueSummaryByOrderId, customerNameById };
+  }, [state, allOrders]);
+  const dayStartMs = (() => { const d = businessNow(); d.setHours(0, 0, 0, 0); return d.getTime(); })();
+  const { garmentCount, fabricCount, family, active, amounts, shipped, partialShipped, unitTotals, overdue, statusOptions } = React.useMemo(() => {
+    let garmentCount = 0, fabricCount = 0;
+    const family: MistOrder[] = [];
+    for (const order of allOrders) {
+      if (customerId && order.customerId !== customerId) continue;
+      if (order.type === 'garment') garmentCount++;
+      else if (order.type === 'fabric') fabricCount++;
+      if (order.type === tab) family.push(order);
+    }
+    const familyIds = new Set<string>();
+    const active: MistOrder[] = [];
+    const shipped: MistOrder[] = [];
+    let partialShipped = 0;
+    const amountByCurrency = new Map<string, number>();
+    const unitTotals = new Map<string, number>();
+    const states = new Set<string>();
+    const DONE_STATES = new Set(['已出运', '履约完成', '已完成', '已取消', '已作废', '待收尾款', '内部交付完成', '已交接']);
+    const SHIPPED_STATES = new Set(['已出运', '履约完成', '待收尾款']);
+    for (const order of family) {
+      familyIds.add(order.id);
+      states.add(order.state);
+      if (SHIPPED_STATES.has(order.state)) shipped.push(order);
+      if (order.state === '部分出运') partialShipped++;
+      if (approvalOf(order) === 'approved' && !DONE_STATES.has(order.state)) {
+        active.push(order);
+        if (!internalUnpriced(order)) {
+          amountByCurrency.set(order.currency, (amountByCurrency.get(order.currency) ?? 0) + order.amount);
+        }
+        for (const [unit, qty] of orderIndex.unitTotalsByOrderId.get(order.id) ?? []) {
+          unitTotals.set(unit, (unitTotals.get(unit) ?? 0) + qty);
+        }
+      }
+    }
+    const amounts = [...amountByCurrency].map(([currency, amount]) => ({ currency, amount }));
+    const overdue = (state?.invoices ?? []).filter(invoice => familyIds.has(invoice.orderId) && invoice.open > 0 && (mistDate(invoice.due)?.getTime() ?? Infinity) < dayStartMs);
+    const statusOptions = [...states].map(value => ({ value, label: value }));
+    return { garmentCount, fabricCount, family, active, amounts, shipped, partialShipped, unitTotals, overdue, statusOptions };
+  }, [allOrders, tab, customerId, orderIndex.unitTotalsByOrderId, state?.invoices, dayStartMs]);
+  const dueText = (order: MistOrder) => orderIndex.dueSummaryByOrderId.get(order.id) ?? orderDueSummary(order, EMPTY_ORDER_LINES);
+  const rows = React.useMemo(() => {
+    const needle = q.toLowerCase();
+    return family.filter(order => {
+      if (approvalFilter === 'all' ? isTerminatedOrder(order) : approvalOf(order) !== approvalFilter) return false;
+      if (status !== 'all' && order.state !== status) return false;
+      if (!needle) return true;
+      const po = (order as MistOrder & { governance?: OrderGovernanceFields }).governance?.contract?.poNumber || '';
+      const notes = orderIndex.lineNotesByOrderId.get(order.id) || '';
+      return `${order.code} ${order.customer} ${order.season} ${po} ${notes}`.toLowerCase().includes(needle);
+    });
+  }, [family, approvalFilter, status, q, orderIndex.lineNotesByOrderId]);
   const filtersActive=!!q||status!=='all'||approvalFilter!=='all';
   const clearFilters=()=>{setQ('');setStatus('all');setApprovalFilter('all');};
   React.useEffect(() => setPage(1), [tab, q, status, customerId,approvalFilter]);
   const pages = Math.max(1, Math.ceil(rows.length / 20)), currentPage = Math.min(page, pages);
-  const active = family.filter(order => approvalOf(order)==='approved' && !['已出运', '履约完成', '已完成', '已取消', '已作废', '待收尾款', '内部交付完成', '已交接'].includes(order.state));
-  const priced = active.filter(order => !internalUnpriced(order));
-  const amounts = [...new Set(priced.map(order => order.currency))].map(currency => ({ currency, amount: priced.filter(order => order.currency === currency).reduce((sum, order) => sum + order.amount, 0) }));
-  const shipped = family.filter(order => ['已出运', '履约完成', '待收尾款'].includes(order.state));
-  const partialShipped = family.filter(order => order.state === '部分出运').length;
-  const unitTotals = new Map<string, number>();
-  for (const line of state?.orderLines ?? []) if (active.some(order => order.id === line.orderId)) unitTotals.set(line.unit, (unitTotals.get(line.unit) ?? 0) + line.qty);
-  const dayStart=businessNow();dayStart.setHours(0,0,0,0);
-  const overdue = (state?.invoices ?? []).filter(invoice => family.some(order => order.id === invoice.orderId) && invoice.open > 0 && (mistDate(invoice.due)?.getTime() ?? Infinity) < dayStart.getTime());
-  const quantityLabel=(order:MistOrder)=>{const totals=new Map<string,number>();for(const line of state?.orderLines||[])if(line.orderId===order.id)totals.set(line.unit,(totals.get(line.unit)||0)+line.qty);return [...totals].map(([unit,total])=>`${fmt(total)} ${uiText(unit)}`).join(' · ')||uiText('未记录数量');};
+  const quantityLabel=(order:MistOrder)=>{const totals=orderIndex.unitTotalsByOrderId.get(order.id);return totals?.length?totals.map(([unit,total])=>`${fmt(total)} ${uiText(unit)}`).join(' · '):uiText('未记录数量');};
   const teamsOf = useTeamOriginLookup();
-  const incoming=(state?.internalDeliveries||[]).filter(row=>row.receiverId===session.user?.id);
+  const { incoming, incomingPending } = React.useMemo(() => {
+    const list = (state?.internalDeliveries || []).filter(row => row.receiverId === session.user?.id);
+    const pending = list.filter(row => !row.cancelled && row.checks.filter(check => !check.reversed).reduce((sum, check) => sum + check.accepted + check.rejected, 0) < row.quantity).length;
+    return { incoming: list, incomingPending: pending };
+  }, [state?.internalDeliveries, session.user?.id]);
   const cols: Column<MistOrder>[] = [
     { key: 'id', header: '订单', width: 'minmax(220px,2fr)', sortValue: order => order.code, render: order => <ObjectCell thumb={<OrderProductThumb orderId={order.id} category={order.type}/>} name={<Mono>{order.code}</Mono>} meta={<>{`${order.customer} · ${order.season}`}{teamsOf('order', order.id).length ? <span className="mist-team-origin">{uiText(` · ${teamsOf('order', order.id).join('、')}`)}</span> : null}</>} /> },
     { key: 'qty', header: '数量', width: '90px', align: 'right', hideOnMobile: true, sortValue: order => order.qty, render: order => <><span className="mist-num">{quantityLabel(order)}</span><span className="mist-cell-sub">{order.lines} {countUnit(order.lines, '个条目', 'line item', 'line items')}</span></> },
@@ -105,19 +169,19 @@ export function OrderListPage() {
   if(!state)return <MistPage><PageHeader eyebrow={uiText('订单履约 · 订单')} title={uiText('订单管理')} actions={<>{canWrite&&<Button icon={Upload} disabled>{uiText('批量导入')}</Button>}<Button icon={Download} disabled>{uiText('导出')}</Button>{canWrite&&<Button variant="primary" icon={Plus} disabled>{uiText('新建订单')}</Button>}</>}/><Card><EmptyState title={uiText(loading?'正在读取订单资料':'订单资料未读取')}/></Card></MistPage>;
   if(route.section==='internal-deliveries')return <InternalDeliveryInbox/>;
   return <MistPage>
-    <PageHeader description={uiText(customerId ? state?.customers.find(customer => customer.id === customerId)?.name : undefined)} eyebrow={uiText("订单履约 · 订单")} title={uiText("订单管理")}
+    <PageHeader description={uiText(customerId ? orderIndex.customerNameById.get(customerId) : undefined)} eyebrow={uiText("订单履约 · 订单")} title={uiText("订单管理")}
       actions={<>{canWrite&&<Button icon={Upload} disabled={!state} onClick={() => setImportOpen(true)} data-ai-guide="orders.bulk-import" data-ai-guide-label={uiText("批量导入订单")}>{uiText("批量导入")}</Button>}<Button icon={Download} disabled={!state} data-ai-guide="orders.export" data-ai-guide-label={uiText("导出订单台账")} onClick={() => { downloadMistCsv(`订单台账-${businessToday()}.csv`, ['订单', '客户', '季节', '数量', '币种', '金额', '交期', '负责人', '主单审批', '状态'], rows.map(order => [order.code, order.customer, order.season, quantityLabel(order), order.currency, order.amount, dueText(order), order.owner, approvalLabel(order), order.state])); }}>{uiText("导出")}</Button>{canWrite&&<Button variant="primary" icon={Plus} onClick={() => setCreateOpen(true)} data-ai-guide="orders.create" data-ai-guide-label={uiText("新建订单")}>{uiText("新建订单")}</Button>}</>} />
     <OrderSourceDialog open={createOpen} onClose={() => setCreateOpen(false)} type={tab} customerId={customerId} canWrite={canWrite} />
     {importOpen && <React.Suspense fallback={null}><LazyOrderExcelImportDialog open={importOpen} onClose={() => setImportOpen(false)} defaultType={tab} canWrite={canWrite} /></React.Suspense>}
-    {incoming.length>0&&<Button onClick={()=>go('orders',undefined,{section:'internal-deliveries'})}>{uiText('内部接收')} · {incoming.filter(row=>!row.cancelled&&row.checks.filter(check=>!check.reversed).reduce((sum,check)=>sum+check.accepted+check.rejected,0)<row.quantity).length}</Button>}
+    {incoming.length>0&&<Button onClick={()=>go('orders',undefined,{section:'internal-deliveries'})}>{uiText('内部接收')} · {incomingPending}</Button>}
     <StatGrid>
       <StatCard icon={ClipboardList} label={uiText("在途订单")} value={active.length} unit={countUnit(active.length, '单', 'order', 'orders')} foot={[...unitTotals].map(([unit, quantity]) => `${fmt(quantity)} ${uiText(unit)}`).join(' · ') || '暂无在途条目'} />
       <StatCard icon={Ship} label={uiText("已出运")} value={shipped.length} unit={countUnit(shipped.length, '单', 'order', 'orders')} foot={[shipped.map(order => order.code).join(' · '), partialShipped === 1 ? uiText('另有 1 单部分出运') : partialShipped ? ui`另有 ${partialShipped} 单部分出运` : ''].filter(Boolean).join(' · ') || '暂无已出运订单'} />
       <StatCard icon={Wallet} label={uiText("在途金额")} value={fmt(amounts[0]?.amount ?? 0, 2)} unit={uiText(amounts[0]?.currency ?? '')} foot={amounts.length > 1 ? amounts.slice(1).map(item => `${fmt(item.amount, 2)} ${item.currency}`).join(' · ') : '按原币种统计'} />
       <StatCard icon={AlertTriangle} label={uiText("逾期收款")} value={overdue.length} unit={countUnit(overdue.length, '笔', 'item', 'items')} foot={overdue.length ? '需跟进' : '暂无逾期'} onClick={() => go('payment-vouchers',undefined,{section:`overdue:${tab}`,customerId})} />
     </StatGrid>
-    <Tabs<'garment' | 'fabric'> value={tab} onChange={value=>{setTab(value);rememberPreferredDomain(value,{userId:session.user?.id,workspaceId:workspace?.id});setStatus('all');}} options={[{ value: 'garment', label: '成衣订单', count: allOrders.filter(order => order.type === 'garment'&&(!customerId||order.customerId===customerId)).length, guideKey: 'orders.tab.garment', guideLabel: uiText('成衣订单') }, { value: 'fabric', label: '面料订单', count: allOrders.filter(order => order.type === 'fabric'&&(!customerId||order.customerId===customerId)).length, guideKey: 'orders.tab.fabric', guideLabel: uiText('面料订单') }]} />
-    <Toolbar><span data-ai-guide="orders.search" data-ai-guide-label={uiText("搜索订单")} style={{ display: 'inline-flex', minWidth: 0, maxWidth: '100%' }}><SearchField value={q} onChange={setQ} placeholder={uiText("订单号、客户或季节")} /></span><Dropdown label={uiText("主单审批")} value={approvalFilter} onChange={setApprovalFilter} options={[{value:'all',label:'全部有效'},{value:'draft',label:'草稿'},{value:'pending',label:'待审批'},{value:'approved',label:'已批准'},{value:'rejected',label:'已退回'},{value:'void',label:'已作废'},{value:'cancelled',label:'已取消'}]}/><span data-ai-guide="orders.status-filter" data-ai-guide-label={uiText("按状态筛选")} style={{ display: 'inline-flex' }}><Dropdown label={uiText("状态")} value={status} onChange={setStatus} options={[{ value: 'all', label: '全部' }, ...[...new Set(family.map(order => order.state))].map(value => ({ value, label: value }))]} /></span>{customerId && <TextLink onClick={() => go('orders')}>{uiText("清除客户筛选")}</TextLink>}</Toolbar>
+    <Tabs<'garment' | 'fabric'> value={tab} onChange={value=>{setTab(value);rememberPreferredDomain(value,{userId:session.user?.id,workspaceId:workspace?.id});setStatus('all');}} options={[{ value: 'garment', label: '成衣订单', count: garmentCount, guideKey: 'orders.tab.garment', guideLabel: uiText('成衣订单') }, { value: 'fabric', label: '面料订单', count: fabricCount, guideKey: 'orders.tab.fabric', guideLabel: uiText('面料订单') }]} />
+    <Toolbar><span data-ai-guide="orders.search" data-ai-guide-label={uiText("搜索订单")} style={{ display: 'inline-flex', minWidth: 0, maxWidth: '100%' }}><SearchField value={q} onChange={setQ} placeholder={uiText("订单号、客户或季节")} /></span><Dropdown label={uiText("主单审批")} value={approvalFilter} onChange={setApprovalFilter} options={[{value:'all',label:'全部有效'},{value:'draft',label:'草稿'},{value:'pending',label:'待审批'},{value:'approved',label:'已批准'},{value:'rejected',label:'已退回'},{value:'void',label:'已作废'},{value:'cancelled',label:'已取消'}]}/><span data-ai-guide="orders.status-filter" data-ai-guide-label={uiText("按状态筛选")} style={{ display: 'inline-flex' }}><Dropdown label={uiText("状态")} value={status} onChange={setStatus} options={[{ value: 'all', label: '全部' }, ...statusOptions]} /></span>{customerId && <TextLink onClick={() => go('orders')}>{uiText("清除客户筛选")}</TextLink>}</Toolbar>
     <Card><DataTable density={density} ariaLabel={uiText("订单")} columns={cols} rows={rows.slice((currentPage - 1) * 20, currentPage * 20)} rowKey={order => order.id} loading={loading} onRowClick={order => go('orders/detail', order.id,{customerId,section:tab})}
       empty={<EmptyState icon={SearchX} title={uiText(filtersActive ? '没有匹配的订单' : `还没有${tab === 'garment' ? '成衣' : '面料'}订单`)} action={filtersActive ? <TextLink onClick={clearFilters}>{uiText("清除筛选")}</TextLink> : canWrite ? <Button icon={Plus} onClick={() => setCreateOpen(true)}>{uiText("新建订单")}</Button> : undefined} />}
       footer={<><span>{rows.length} {countUnit(rows.length, '个订单', 'order', 'orders')}</span><Pagination page={currentPage} pages={pages} onChange={setPage} /></>} /></Card>
