@@ -1,6 +1,6 @@
 import {ClaimRepairWork,repairRecordSpec,repairHandbackSpec,repairDispatchSpec,repairReturnSpec} from './ClaimRepairWork';
 import {MistPresentedErrorContext} from '../../runtime/errorPresentation';
-import {latestClaimRepair,pendingRepairDispatch,unrecordedRepairDispatch} from '../../../../../server/src/shared/mistClaimInventory';
+import {latestClaimRepair,pendingRepairDispatch,unrecordedRepairDispatch,warehouseIdOfStockPosition} from '../../../../../server/src/shared/mistClaimInventory';
 import { materialDeliveryRequired, materialDeliveryRows, materialDeliveryTargets } from '../../../../../server/src/shared/mistInternalFabric';
 import { stockName } from '../businessNames';
 import { uiText, ui } from '../../../../../services/interfaceLanguage';
@@ -207,11 +207,47 @@ export function InventoryPage() {
     submit: v => { const line = state?.orderLines.find(row => row.id === text(v, 'lineId')); if (!line) throw new Error('请选择订单条目'); return run({ type: 'fulfillment.stock.reserve', payload: { stockId: stock.id, orderId: line.orderId, lineId: line.id, quantity: number(v, 'quantity'), purpose: text(v, 'purpose') } }); },
   });
   const releaseSpec = (stock: FulfillmentStock, reservationId: string): ModuleEditorSpec => ({ title: '释放预留', submitLabel: '确认释放', fields: [field('reason', '释放原因', 'textarea')], initialValues: { reason: '' }, submit: v => run({ type: 'fulfillment.stock.release', payload: { stockId: stock.id, reservationId, reason: text(v, 'reason') } }) });
+  const stockPositions = (stock: FulfillmentStock) => fulfillmentPositions(stock).filter(pos => pos.available > 0);
+  const transferTargetsFor = (stock: FulfillmentStock, sourceLocation?: string) => {
+    const warehouses = f?.warehouses || [];
+    const positions = stockPositions(stock);
+    const sourceWh = sourceLocation
+      ? warehouseIdOfStockPosition(warehouses, stock, sourceLocation)
+      : positions.length === 1
+        ? warehouseIdOfStockPosition(warehouses, stock, positions[0].location)
+        : (() => {
+            const whIds = new Set(positions.map(pos => warehouseIdOfStockPosition(warehouses, stock, pos.location)));
+            return whIds.size === 1 ? [...whIds][0] : undefined;
+          })();
+    return sourceWh ? activeWarehouses.filter(w => w.value !== sourceWh) : activeWarehouses;
+  };
+  const canTransferStock = (stock: FulfillmentStock) => {
+    const warehouses = f?.warehouses || [];
+    const positions = stockPositions(stock);
+    if (!positions.length) return activeWarehouses.some(w => w.value !== stock.warehouseId);
+    return positions.some(pos => {
+      const posWh = warehouseIdOfStockPosition(warehouses, stock, pos.location);
+      return activeWarehouses.some(w => w.value !== posWh);
+    });
+  };
   const transferSpec = (stock: FulfillmentStock): ModuleEditorSpec => {
-    const positions = fulfillmentPositions(stock).filter(pos => pos.available > 0), targets = activeWarehouses.filter(w => w.value !== stock.warehouseId);
+    const positions = stockPositions(stock);
+    const initialTargets = transferTargetsFor(stock);
     return { title: '仓库调拨', submitLabel: '登记调出',
-      fields: [...(positions.length > 1 ? [field('sourceLocation', '调出位置', 'select', true, [emptyOption, ...positions.map(pos => ({ value: pos.location, label: `${pos.location} · ${pos.available}${stock.unit}` }))])] : []), field('quantity', `数量（${stock.unit}）`, 'number'), field('toWarehouseId', '调入仓库', 'select', true, [emptyOption, ...targets]), field('toLocation', '调入库位'), field('carrier', '承运 / 经手'), field('note', '调拨依据', 'textarea')],
-      initialValues: { sourceLocation: '', quantity: positions.length > 1 ? 0 : freeQuantity(stock), toWarehouseId: targets.length === 1 ? targets[0].value : '', toLocation: '', carrier: '', note: '' },
+      fields: [
+        ...(positions.length > 1 ? [field('sourceLocation', '调出位置', 'select', true, [emptyOption, ...positions.map(pos => ({ value: pos.location, label: `${pos.location} · ${pos.available}${stock.unit}` }))])] : []),
+        field('quantity', `数量（${stock.unit}）`, 'number'),
+        { ...field('toWarehouseId', '调入仓库', 'select', true, [emptyOption, ...initialTargets]), optionsOf: v => [emptyOption, ...transferTargetsFor(stock, text(v, 'sourceLocation'))] },
+        field('toLocation', '调入库位'), field('carrier', '承运 / 经手'), field('note', '调拨依据', 'textarea'),
+      ],
+      initialValues: { sourceLocation: '', quantity: positions.length > 1 ? 0 : freeQuantity(stock), toWarehouseId: initialTargets.length === 1 ? initialTargets[0].value : '', toLocation: '', carrier: '', note: '' },
+      derive: (key, value, values) => {
+        if (key !== 'sourceLocation') return {};
+        const nextTargets = transferTargetsFor(stock, String(value || ''));
+        const currentTo = text(values, 'toWarehouseId');
+        if (currentTo && nextTargets.some(w => w.value === currentTo)) return {};
+        return { toWarehouseId: nextTargets.length === 1 ? nextTargets[0].value : '' };
+      },
       submit: v => run({ type: 'fulfillment.stock.transfer', payload: { stockId: stock.id, quantity: number(v, 'quantity'), ...(text(v, 'sourceLocation') ? { sourceLocation: text(v, 'sourceLocation') } : {}), toWarehouseId: text(v, 'toWarehouseId'), toLocation: text(v, 'toLocation'), carrier: text(v, 'carrier'), note: text(v, 'note') } }) };
   };
   const transferReceiveSpec = (id: string): ModuleEditorSpec => ({ title: '调拨到仓', submitLabel: '确认到仓', fields: [field('note', '点收依据', 'textarea')], initialValues: { note: '' }, submit: v => run({ type: 'fulfillment.stock.transfer.receive', payload: { id, note: text(v, 'note') } }) });
@@ -264,7 +300,7 @@ export function InventoryPage() {
         onUnlinkShipment={issueId => setDialog({title:'解除出运关联',submitLabel:'确认解除',fields:[field('reason','解除原因','textarea')],initialValues:{reason:''},submit:v=>run({type:'fulfillment.inventory.shipment.unlink',payload:{issueId,reason:text(v,'reason')}})})}
         onCorrectShipment={issueId => {const issue=f!.stockMovements.find(m=>m.id===issueId)!;const branch=state.productions.find(p=>p.sourcePurchaseId===selected.purchaseId&&p.orderId===selected.orderId&&p.lineId===selected.lineId);const options=f!.shipments.filter(s=>s.state==='departed'&&s.lines.some(l=>l.orderId===selected.orderId&&l.lineId===selected.lineId&&l.productionId===branch?.id)).map(s=>({value:s.id,label:s.code}));setDialog({title:'更正已离港关联',submitLabel:'确认更正',fields:[{...field('shipmentId','准确出运单','select',false,[{value:'',label:'暂未确认'},...options]),hint:'暂未确认时保留待核对，不能普通退库'},field('reason','更正原因','textarea'),field('evidence','核对依据','textarea')],initialValues:{shipmentId:issue.shipmentLink?.shipmentId||'',reason:'',evidence:''},submit:v=>run({type:'fulfillment.inventory.shipment.correct',payload:{issueId,shipmentId:text(v,'shipmentId'),reason:text(v,'reason'),evidence:text(v,'evidence')}})});}}
         onQc={id=>go('qc-workbench',id,{section:'quarantine'})} canQc={session.canAccessView(View.QcWorkbench)}
-        canReserve={session.hasPermission('orders:write')} canCost={canCost} canTransfer={activeWarehouses.some(w => w.value !== selected.warehouseId)}
+        canReserve={session.hasPermission('orders:write')} canCost={canCost} canTransfer={canTransferStock(selected)}
         onTransfer={() => setDialog(transferSpec(selected))} onTransferReceive={id => setDialog(transferReceiveSpec(id))} onCount={() => setDialog(countSpec(selected))} onReserve={() => setDialog(reserveSpec(selected))} onReleaseReservation={id => setDialog(releaseSpec(selected, id))}
         onPurchase={id => go('procurement', id)} onClaim={(id, section) => section ? go('claims', id, { section }) : go('claims', id)} canClaims={session.canAccessView(View.Claims)} />
     : <EmptyState icon={Boxes} title={uiText(loading ? '正在读取库存' : '未选择批次')} compact />;

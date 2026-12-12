@@ -143,3 +143,22 @@ it('derives the posting date and reference from the exact bank receipt and refus
  f.run({type:'platform.claim.recovery.receipt.allocate',payload:{id,receiptId,amount:50,date:'2099-01-01',reference:'伪造回单号'}},f.finance);expect(f.claim().coordination!.recoveries[0].settlements![0]).toMatchObject({date:receipt.date,reference:receipt.ref,receiptId,amount:50});
  const other=f.run({type:'platform.claim.recovery.open',payload:{claimId:f.claimId,supplierId:f.supplierId,currency:'USD',requested:50,basis:'另一项责任'}}).id;f.run({type:'platform.claim.recovery.agree',payload:{id:other,agreed:50,method:'payment',note:'确认'}});const before=JSON.stringify(f.state);expect(()=>f.run({type:'platform.claim.recovery.receipt.allocate',payload:{id:other,receiptId,amount:1}},f.finance)).toThrow('可对应余额不足');expect(JSON.stringify(f.state)).toBe(before);
 });
+
+it('rejects allocating a bank receipt already linked to a letter of credit presentation for factory recovery',()=>{
+ const f=fixture(),id=cashRecovery(f,50),receiptId=bankReceipt(f,50);
+ (f.state as any).letterOfCredits=[{
+  id:'lc-rec-1',code:'LC-2026-0088',lcNo:'LCUSD888',customerId:f.state.customers[0].id,customer:f.state.customers[0].name,
+  orderIds:[f.claim().orderId],issuingBank:'Nordea Bank',advisingBank:'',confirmed:false,availableBy:'sight',usanceDays:0,
+  currency:'USD',amount:500,tolerancePct:0,issueDate:'2026-09-20',latestShipmentDate:'2026-10-25',expiryDate:'2026-11-15',
+  expiryPlace:'中国',presentationDays:21,partialShipment:true,transhipment:false,documentsRequired:'',note:'',fileIds:[],
+  amendments:[],createdAt:'2026-09-20T00:00:00Z',actor:'单证',
+  presentations:[{
+   id:'p-rec-1',no:1,shipmentId:'shp-1',shipmentCode:'SHP-1',shipmentDate:'2026-10-10',presentedAt:'2026-10-11',deadline:'2026-11-01',
+   amount:50,documents:'提单',autoDiscrepancies:[],discrepancies:'',result:'honoured',honouredAmount:50,receiptIds:[receiptId],
+   history:[],createdAt:'2026-10-11T00:00:00Z',actor:'单证',
+  }],
+ }];
+ const before=JSON.stringify(f.state);
+ expect(()=>f.run({type:'platform.claim.recovery.receipt.allocate',payload:{id,receiptId,amount:50}},f.finance)).toThrow(/已关联信用证 LCUSD888/);
+ expect(JSON.stringify(f.state)).toBe(before);
+});

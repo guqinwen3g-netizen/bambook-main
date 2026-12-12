@@ -120,6 +120,63 @@ export type MistRouterRateLimits = {
   mailSyncMaxPerMin?: number;
   maxTrackedKeys?: number;
 };
+type ActiveSseStream = {
+  res: Response;
+  close: () => void;
+};
+
+const activeSseStreams = new Set<ActiveSseStream>();
+
+function trackActiveSseStream(
+  res: Response,
+  hooks: { onCleanup: () => void; onForceClose?: () => void },
+): () => void {
+  let settled = false;
+  const untrack = () => {
+    if (settled) return;
+    settled = true;
+    activeSseStreams.delete(entry);
+    res.off('close', untrack);
+    res.off('finish', untrack);
+    try { hooks.onCleanup(); } catch { /* 单个连接清理异常不影响其他流 */ }
+  };
+  const entry: ActiveSseStream = {
+    res,
+    close: () => {
+      if (settled) return;
+      settled = true;
+      activeSseStreams.delete(entry);
+      res.off('close', untrack);
+      res.off('finish', untrack);
+      try { hooks.onCleanup(); } catch { /* ignore */ }
+      try { hooks.onForceClose?.(); } catch { /* ignore */ }
+      try {
+        if (!res.writableEnded && !res.destroyed) res.end();
+      } catch { /* ignore socket close error */ }
+    },
+  };
+  activeSseStreams.add(entry);
+  res.once('close', untrack);
+  res.once('finish', untrack);
+  return untrack;
+}
+
+/**
+ * 优雅停机阶段调用：立即清理全部活跃 SSE 心跳/订阅、中止在途流式模型请求并结束 HTTP 响应，
+ * 防止活跃长连接阻塞 server.close() 拖满停机超时。
+ */
+export function closeActiveStreams(): number {
+  const entries = Array.from(activeSseStreams);
+  for (const entry of entries) {
+    entry.close();
+  }
+  return entries.length;
+}
+
+export function getActiveStreamCount(): number {
+  return activeSseStreams.size;
+}
+
 export function createMistRouter(options: { prisma?: any; voice?: MistVoiceService; voiceSettings?: PlatformVoiceStore; marketStore?: MarketStore; platformProviders?: PlatformProviderStore; filesRoot?: string; repository?: MistRepository; contract?: MistContract; authenticate?: RequestHandler; subscriptions?: CodexSubscriptionService; mail?: MistMailService; mailReceiver?: MistMailReceiver; mailTransport?: MailTransport; mailCredentialsRoot?: string; delegation?: AgentDelegation; delegationGuard?: (req: Request) => void; rateLimits?: MistRouterRateLimits; assistantDeps?: MistAssistantDependencies }) {
   const repository = options.repository ?? new MistRepository(options.prisma, options.contract ?? require('../shared/mistWorkspace') as MistContract, new MistPrivateFiles(options.filesRoot ?? path.resolve(__dirname, '../../private/mist-files')));
   const router = Router();
@@ -328,34 +385,42 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     res.setHeader('X-Accel-Buffering','no');
     res.flushHeaders?.();
     const key=req.params.id+':'+req.params.taskId;
-    const send=(event:string,data:unknown)=>{if(!res.writableEnded)res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);};
+    const send=(event:string,data:unknown)=>{if(!res.writableEnded&&!res.destroyed)res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);};
     if(!['queued','running'].includes(task.state)){
       send('done',{state:task.state});
       res.end();
       return;
     }
-    if(!res.writableEnded)res.write(': keepalive\n\n');
+    if(!res.writableEnded&&!res.destroyed)res.write(': keepalive\n\n');
     const existing=platformTaskStream.snapshot(key);
     if(existing)send('delta',{chunk:existing});
     else{const currentStatus=platformTaskStream.statusSnapshot(key);if(currentStatus)send('status',{label:currentStatus});}
     let closed=false;
     let unsubscribe:(()=>void)|undefined;
-    const keepAlive=setInterval(()=>{if(!res.writableEnded)res.write(': keepalive\n\n');},15_000);
+    let untrack:(()=>void)|undefined;
+    const keepAlive=setInterval(()=>{
+      if(res.writableEnded||res.destroyed){cleanup();return;}
+      try{res.write(': keepalive\n\n');}catch{cleanup();}
+    },15_000);
     keepAlive.unref?.();
     const cleanup=()=>{
       if(closed)return;
       closed=true;
       clearInterval(keepAlive);
       unsubscribe?.();
+      unsubscribe=undefined;
+      req.off('close',cleanup);
+      untrack?.();
     };
+    untrack=trackActiveSseStream(res,{onCleanup:cleanup});
     unsubscribe=platformTaskStream.subscribe(key,ev=>{
       if(ev.type==='delta')send('delta',{chunk:ev.chunk});
       else if(ev.type==='status')send('status',{label:ev.label});
       else if(ev.type==='reset')send('reset',{});
-      else if(ev.type==='done'){send('done',{});cleanup();if(!res.writableEnded)res.end();}
+      else if(ev.type==='done'){send('done',{});cleanup();if(!res.writableEnded&&!res.destroyed)res.end();}
+      else if(ev.type==='close'){cleanup();if(!res.writableEnded&&!res.destroyed)res.end();}
     });
     req.once('close',cleanup);
-    res.once('close',cleanup);
   }));
   router.get('/workspaces/:id/agent-tasks/:taskId/attachments/:fileId', run(async (req, res) => {
     res.setHeader('Cache-Control', 'private, no-store');
@@ -749,8 +814,16 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     },15_000);
     keepAlive.unref?.();
     const clearKeepAlive=()=>{clearInterval(keepAlive);};
-    req.on('close',clearKeepAlive);
-    res.once('close',clearKeepAlive);
+    const untrack=trackActiveSseStream(res,{
+      onCleanup:()=>{
+        clearKeepAlive();
+        req.off('close',clearKeepAlive);
+      },
+      onForceClose:()=>{
+        if(!controller.signal.aborted)controller.abort();
+      },
+    });
+    req.once('close',clearKeepAlive);
     try{
       const result=await runMistAssistant({
         ...context,body,signal:controller.signal,
@@ -765,9 +838,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
         res.end();
       }
     }finally{
-      clearKeepAlive();
-      req.off('close',clearKeepAlive);
-      res.off('close',clearKeepAlive);
+      untrack();
     }
   }));
   router.post('/workspaces/:id/quotation-cost-advisor',run(async(req,res)=>{const context=await repository.getForAssistant(actor(req),req.params.id);checkQuoteAdvisorRateLimit(context.actor.userId);const controller=new AbortController();res.once('close',()=>{if(!res.writableEnded)controller.abort();});res.setHeader('Cache-Control','private, no-store');res.json(await runQuoteCostAdvisor({...context,body:withResponseLocale(req.body,req.get('X-Bambook-Locale')),signal:controller.signal}));}));
@@ -865,5 +936,5 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     res.setHeader('Content-Disposition', attachmentDisposition(file.name));
     res.type('application/octet-stream').send(Buffer.from(bytes));
   }));
-  return router;
+  return Object.assign(router, { closeActiveStreams });
 }

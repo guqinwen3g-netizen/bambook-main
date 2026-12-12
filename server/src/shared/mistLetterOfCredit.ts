@@ -56,6 +56,40 @@ const addDays = (d: string, n: number) => shiftCalendarDay(d, n);
 const fmt = (n: number) => n.toFixed(2);
 
 export const readLetterOfCredits = (root: Pick<Root, 'letterOfCredits'>) => root.letterOfCredits || [];
+/**
+ * 查询某笔到账流水是否已关联至任一有效信用证交单（排除被拒付的交单；已注销信用证仅保留已承付记录）。
+ * 纯只读查询函数，不依赖 mistWorkspace 值导入。
+ */
+export function lcReceiptLinkedTo(
+  root: Pick<Root, 'letterOfCredits'>,
+  receiptId: string,
+): { lc: MistLetterOfCredit; presentation: MistLcPresentation } | undefined {
+  if (!receiptId) return undefined;
+  for (const lc of readLetterOfCredits(root)) {
+    for (const presentation of lc.presentations || []) {
+      if (presentation.result === 'refused') continue;
+      if (lc.cancelled && presentation.result !== 'honoured') continue;
+      if ((presentation.receiptIds || []).includes(receiptId)) {
+        return { lc, presentation };
+      }
+    }
+  }
+  return undefined;
+}
+/** 返回当前所有有效信用证交单已关联的到账流水 ID 集合。 */
+export function lcLinkedReceiptIds(root: Pick<Root, 'letterOfCredits'>): Set<string> {
+  const ids = new Set<string>();
+  for (const lc of readLetterOfCredits(root)) {
+    for (const presentation of lc.presentations || []) {
+      if (presentation.result === 'refused') continue;
+      if (lc.cancelled && presentation.result !== 'honoured') continue;
+      for (const rid of presentation.receiptIds || []) {
+        if (rid) ids.add(rid);
+      }
+    }
+  }
+  return ids;
+}
 const find = (root: Root, id: unknown) => readLetterOfCredits(root).find(l => l.id === id) || fail('信用证不存在', 'NOT_FOUND');
 /** 可支取上限 = 金额 ×（1 + 溢装%）。 */
 export const lcCeilingMinor = (lc: Pick<MistLetterOfCredit, 'amount' | 'tolerancePct'>) => Math.round(mistMoneyMinor(lc.amount) * (100 + lc.tolerancePct) / 100);
@@ -240,8 +274,15 @@ export function applyLcCommand(root: Root, command: LcCommand, c: MistContext): 
         fail(c.can?.('sensitive:tax_base') ? '该到账已用于出口退税，不能关联信用证承付' : '该到账不能关联信用证承付', 'PRECONDITION');
       }
       if (claimRecoveryReceiptUsedMinor(root, receipt.id) > 0) fail('该到账已用于工厂补偿，不能关联信用证承付', 'PRECONDITION');
-      if (receipt.currency !== lc.currency) fail('到账币种与信用证不同');
       if ((row.receiptIds || []).includes(receipt.id)) return { id: lc.id, presentationId: row.id };
+      const existingLink = lcReceiptLinkedTo(root, receipt.id);
+      if (existingLink) {
+        if (existingLink.lc.id === lc.id) {
+          fail(`该到账已关联本信用证第 ${existingLink.presentation.no} 次交单，不能重复关联`, 'CONFLICT');
+        }
+        fail(`该到账已关联信用证 ${existingLink.lc.lcNo} 第 ${existingLink.presentation.no} 次交单，不能重复关联`, 'CONFLICT');
+      }
+      if (receipt.currency !== lc.currency) fail('到账币种与信用证不同');
       const lcOrders = new Set(lc.orderIds);
       const allocs = (root.allocations || []).filter(a => a.receiptId === receipt.id);
       if (allocs.length) {

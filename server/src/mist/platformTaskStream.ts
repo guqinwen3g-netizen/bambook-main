@@ -1,6 +1,13 @@
 /** 平台任务实时输出流（内存中转，不落库）：用于在模型生成 finish.result 时向前端逐字推送。 */
 
-type Listener = (event: { type: 'delta'; chunk: string } | { type: 'status'; label: string } | { type: 'reset' } | { type: 'done' }) => void;
+export type PlatformTaskStreamEvent =
+  | { type: 'delta'; chunk: string }
+  | { type: 'status'; label: string }
+  | { type: 'reset' }
+  | { type: 'done' }
+  | { type: 'close' };
+
+type Listener = (event: PlatformTaskStreamEvent) => void;
 
 class PlatformTaskStreamHub {
   private buffers = new Map<string, string>();
@@ -65,9 +72,31 @@ class PlatformTaskStreamHub {
       if (!set!.size) this.listeners.delete(key);
     };
   }
+
+  /**
+   * 优雅停机阶段调用：清空订阅与内存缓冲，并向所有活跃订阅者发出 close 信号，
+   * 让 SSE 连接立即清理心跳定时器并调用 res.end()（不伪造 done 事件，便于客户端无缝重连）。
+   */
+  closeAll(): number {
+    const allSubs: Listener[] = [];
+    for (const subs of this.listeners.values()) {
+      for (const fn of subs) allSubs.push(fn);
+    }
+    this.listeners.clear();
+    this.buffers.clear();
+    this.statuses.clear();
+    for (const fn of allSubs) {
+      try { fn({ type: 'close' }); } catch { /* 单个连接关闭异常不影响其他订阅 */ }
+    }
+    return allSubs.length;
+  }
 }
 
 export const platformTaskStream = new PlatformTaskStreamHub();
+
+export function closeAll(): number {
+  return platformTaskStream.closeAll();
+}
 
 /**
  * 增量扫描平台任务工具计划 JSON（{"name":"bambook_task","arguments":{"action":"finish","result":"..."}}），

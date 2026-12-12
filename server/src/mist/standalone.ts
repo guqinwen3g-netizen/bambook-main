@@ -49,12 +49,49 @@ export function validateStandaloneStartup(
   return { port, host };
 }
 
+export type StandaloneStopWorkersDeps = {
+  closeActiveStreams: () => unknown;
+  closeTaskStreams: () => unknown;
+  closeIdleConnections?: () => void;
+  stopVoice: () => void;
+  stopMarketWorker: () => void;
+  stopMailReceiver: () => Promise<unknown> | unknown;
+  stopPlatformTaskWorker: () => Promise<unknown> | unknown;
+  stopAutomationWorker?: () => Promise<unknown> | unknown;
+  closePdfBrowser: () => Promise<unknown> | unknown;
+  disposeUnhandledRejection: () => void;
+};
+
+/**
+ * Mist 独立入口停机收尾编排：
+ * 先毫秒级排空全部活跃 SSE（`/assistant` 与任务事件流）及空闲 keep-alive 连接，
+ * 避免活跃 SSE 拖满 server.close() 15s 超时触发 exit(1)，再依次停止后台 worker 与 PDF 浏览器。
+ */
+export function createStandaloneStopWorkers(deps: StandaloneStopWorkersDeps): () => Promise<void> {
+  return async () => {
+    try { deps.closeActiveStreams(); } catch { /* ignore */ }
+    try { deps.closeTaskStreams(); } catch { /* ignore */ }
+    try { deps.closeIdleConnections?.(); } catch { /* ignore */ }
+    deps.stopVoice();
+    deps.stopMarketWorker();
+    await Promise.allSettled([
+      Promise.resolve().then(() => deps.stopMailReceiver()),
+      Promise.resolve().then(() => deps.stopPlatformTaskWorker()),
+      Promise.resolve().then(() => deps.stopAutomationWorker?.()),
+    ]);
+    await deps.closePdfBrowser();
+    deps.disposeUnhandledRejection();
+  };
+}
+
 async function main() {
   const disposeUnhandledRejection = registerUnhandledRejectionGuard();
   loadStandaloneEnv(SERVER_ROOT);
   const { port, host } = validateStandaloneStartup(process.env, SERVER_ROOT);
   const { mistLocalRequested, assertMistLocalMode } = await import('./local');
   const { createMistServer } = await import('./server');
+  const { closeActiveStreams } = await import('./route');
+  const { platformTaskStream } = await import('./platformTaskStream');
   let disconnect: () => Promise<unknown>;
   let app: ReturnType<typeof createMistServer>;
   if (mistLocalRequested()) {
@@ -84,17 +121,22 @@ async function main() {
   const stop = createGracefulShutdown({
     label: 'mist',
     server,
-    stopWorkers: async () => {
-      stopVoice();
-      app.locals.marketWorker.stop();
-      await Promise.allSettled([
-        app.locals.mailReceiver.stop(),
-        app.locals.platformTaskWorker.stop(),
-        app.locals.automationWorker?.stop(),
-      ]);
-      await closePdfBrowser();
-      disposeUnhandledRejection();
-    },
+    stopWorkers: createStandaloneStopWorkers({
+      closeActiveStreams,
+      closeTaskStreams: () => platformTaskStream.closeAll(),
+      closeIdleConnections: () => {
+        if (typeof server.closeIdleConnections === 'function') {
+          server.closeIdleConnections();
+        }
+      },
+      stopVoice,
+      stopMarketWorker: () => app.locals.marketWorker.stop(),
+      stopMailReceiver: () => app.locals.mailReceiver.stop(),
+      stopPlatformTaskWorker: () => app.locals.platformTaskWorker.stop(),
+      stopAutomationWorker: () => app.locals.automationWorker?.stop(),
+      closePdfBrowser,
+      disposeUnhandledRejection,
+    }),
     disconnect,
   });
   process.once('SIGINT', () => stop('SIGINT'));

@@ -47,20 +47,62 @@ const RENEW_CHECK_MS = 10 * 60 * 1000;
 
 /** 声明新探测协议：远端服务据此回答 200 {mode:'remote'}；未声明时服务端保持旧的 404（旧版页面会把 200 当本地会话）。 */
 const SESSION_PROBE_HEADER='X-Mist-Session-Probe';
+function readStoredToken(): string {
+  try { return localStorage.getItem(AUTH_TOKEN_KEY) || sessionStorage.getItem(AUTH_TOKEN_KEY) || ''; }
+  catch { return ''; }
+}
+function tokenClaimsOf(token: string | null | undefined): Record<string, unknown> | null {
+  if (typeof token !== 'string' || !token) return null;
+  try {
+    const part = token.split('.')[1];
+    if (!part) return null;
+    const base64 = part.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64.padEnd(base64.length + (4 - (base64.length % 4)) % 4, '=');
+    const claims = JSON.parse(atob(padded));
+    return claims && typeof claims === 'object' && !Array.isArray(claims) ? claims as Record<string, unknown> : null;
+  } catch { return null; }
+}
+/** 解析 JWT 的 sessionId 与 userId 为稳定会话标识（`session:<sid>:<uid>`）；解析失败返回空串。 */
+export function sessionIdentityOfToken(token: string | null | undefined): string {
+  const claims = tokenClaimsOf(token);
+  if (claims && typeof claims.sessionId === 'string' && claims.sessionId && typeof claims.userId === 'string' && claims.userId) {
+    return 'session:' + claims.sessionId + ':' + claims.userId;
+  }
+  return '';
+}
+function tokenScopeOf(claims: Record<string, unknown>): string {
+  const companyId = typeof claims.companyId === 'string' ? claims.companyId : '';
+  const platformOnly = claims.platformOnly === true;
+  const platformCompanyId = claims.platformCompany && typeof claims.platformCompany === 'object'
+    && typeof (claims.platformCompany as { companyId?: unknown }).companyId === 'string'
+    ? (claims.platformCompany as { companyId: string }).companyId
+    : '';
+  return JSON.stringify([companyId, platformOnly, platformCompanyId]);
+}
+function sameTokenCompanyContext(oldToken: string | null, newToken: string | null, user: AuthUser | null): boolean {
+  const oldClaims = tokenClaimsOf(oldToken);
+  const newClaims = tokenClaimsOf(newToken);
+  if (!oldClaims || !newClaims || !user) return false;
+  if (newClaims.userId !== user.id) return false;
+  if (tokenScopeOf(oldClaims) !== tokenScopeOf(newClaims)) return false;
+  if (typeof newClaims.companyId === 'string' && newClaims.companyId && user.companyId && newClaims.companyId !== user.companyId) return false;
+  const newPlatformCompanyId = newClaims.platformCompany && typeof newClaims.platformCompany === 'object'
+    && typeof (newClaims.platformCompany as { companyId?: unknown }).companyId === 'string'
+    ? (newClaims.platformCompany as { companyId: string }).companyId
+    : '';
+  if (newPlatformCompanyId && user.platformCompany?.companyId && newPlatformCompanyId !== user.platformCompany.companyId) return false;
+  return true;
+}
 /** 同一登录会话的标识（服务端 sessionId；旧令牌退回令牌本身）。续期换发令牌不算换了身份。 */
 function storedSession() {
-  let token = '';
-  try { token = localStorage.getItem(AUTH_TOKEN_KEY) || sessionStorage.getItem(AUTH_TOKEN_KEY) || ''; }
-  catch { return ''; }
-  try { const claims = JSON.parse(atob((token.split('.')[1] || '').replace(/-/g, '+').replace(/_/g, '/'))); if (typeof claims?.sessionId === 'string' && claims.sessionId) return 'session:' + claims.sessionId + ':' + claims.userId; }
-  catch { /* opaque or legacy token */ }
-  return token;
+  const token = readStoredToken();
+  return sessionIdentityOfToken(token) || token;
 }
 /** Used only inside this adapter. The public session key is a local revision. */
 function identityOf(state: AuthState) {
   const user = state.isAuthenticated ? state.user : null;
   return JSON.stringify([
-    getAuthApiBase(), storedSession(), state.isAuthenticated, user?.id, user?.platformRole,
+    getAuthApiBase(), storedSession(), state.isAuthenticated, user?.id, user?.companyId ?? null, user?.platformCompany?.companyId ?? null, user?.platformRole,
     [...(user?.roles ?? [])].sort(), [...(user?.roleIds ?? [])].sort(),
     [...(user?.permissions ?? [])].sort(), user?.permissionCeiling === undefined ? null : [...user.permissionCeiling].sort(),
     [...(user?.departmentIds ?? [])].sort(), user?.globalBusinessScope, [...(user?.businessAttributes ?? [])].sort(),
@@ -81,6 +123,7 @@ function ProductionMistSessionProvider({ children }: { children: React.ReactNode
   const verificationBaseline = React.useRef<AuthUser | null | undefined>(undefined);
   const mounted = React.useRef(false);
   const identity = React.useRef(identityOf(auth));
+  const activeSessionId = React.useRef(auth.isAuthenticated ? sessionIdentityOfToken(readStoredToken()) : '');
   const refreshSequence = React.useRef(0);
   const commandSequence = React.useRef(0);
   const publicStatus = React.useRef<MistSessionStatus>('loading');
@@ -94,6 +137,7 @@ function ProductionMistSessionProvider({ children }: { children: React.ReactNode
       verificationBaseline.current = undefined; setContextUnverified(false);
     }
     const nextIdentity = identityOf(next);
+    activeSessionId.current = next.isAuthenticated ? sessionIdentityOfToken(readStoredToken()) : '';
     if (identity.current !== nextIdentity) { identity.current = nextIdentity; setRevision(value => value + 1); }
     setAuth(next);
   }, []);
@@ -125,6 +169,22 @@ function ProductionMistSessionProvider({ children }: { children: React.ReactNode
     const onStorage = (event: StorageEvent) => {
       if (event.key !== null && !SESSION_STORAGE_KEYS.has(event.key)) return;
       if(event.key===AUTH_SIGNED_OUT_KEY){verificationBaseline.current=undefined;void revalidate(false);return;}
+      if (event.key === AUTH_TOKEN_KEY) {
+        const oldSession = sessionIdentityOfToken(event.oldValue);
+        const newSession = sessionIdentityOfToken(event.newValue);
+        const currentAuth = getAuthState();
+        if (
+          oldSession && newSession && oldSession === newSession
+          && activeSessionId.current === newSession
+          && publicStatus.current === 'authenticated'
+          && currentAuth.isAuthenticated && currentAuth.user
+          && verificationBaseline.current === undefined
+          && sameTokenCompanyContext(event.oldValue, event.newValue, currentAuth.user)
+          && identity.current === identityOf(currentAuth)
+        ) {
+          return;
+        }
+      }
       // Even A→B→A storage events retire the previous page's requests.
       setRevision(value => value + 1);
       commandSequence.current += 1; setSigningIn(false); setSigningOut(false);

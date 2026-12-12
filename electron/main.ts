@@ -11,8 +11,9 @@
 // The Express backend (server/) and IPC handlers will be wired in B5/B8.
 // This file deliberately stays minimal so the skeleton is auditable.
 
-import { app, BrowserWindow, ipcMain, Notification, screen, shell, type Rectangle } from 'electron';
+import { app, BrowserWindow, globalShortcut, ipcMain, nativeTheme, Notification, screen, shell, type Rectangle } from 'electron';
 import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import http from 'node:http';
@@ -21,6 +22,13 @@ import path from 'node:path';
 import { OpenBitFunRuntime } from '../scripts/openbitfun-runtime.mjs';
 import { resolveBambookIconPath } from './brandAssets';
 import { desktopAppOrigin, isTrustedOrigin, trustedOrigins } from './appOrigin';
+import {
+    isAllowedPrintWindowUrl,
+    isTrustedAgentPetUrl,
+    resolveWindowBackgroundColor,
+    shouldRegisterDevGlobalShortcut,
+    validateLoopbackHealthTarget,
+} from './mainSecurity';
 
 let openbitfunRuntime: OpenBitFunRuntime | null = null;
 
@@ -472,6 +480,19 @@ function createAgentPetWindow(version: '1', devUrl?: string): void {
         });
         restoreBambookAppPresence();
     });
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    win.webContents.on('will-navigate', (event, url) => {
+        if (isTrustedAgentPetUrl(url, { rendererHtmlPath: AGENT_PET_RENDERER_HTML_PATH, devUrl })) return;
+        event.preventDefault();
+    });
+    win.webContents.on('will-frame-navigate', (details) => {
+        if (isTrustedAgentPetUrl(details.url, { rendererHtmlPath: AGENT_PET_RENDERER_HTML_PATH, devUrl })) return;
+        details.preventDefault();
+    });
+    win.webContents.on('will-redirect', (event, url) => {
+        if (isTrustedAgentPetUrl(url, { rendererHtmlPath: AGENT_PET_RENDERER_HTML_PATH, devUrl })) return;
+        event.preventDefault();
+    });
     win.webContents.on('did-fail-load', (_event, code, desc, url) => {
         reportAgentPetRendererError(win, {
             message: `Agent 浮窗加载失败 (${code}): ${desc}`,
@@ -523,16 +544,32 @@ function stopEmbeddedServer() {
     }
 }
 
-// 检测后端是否可连（给前端 IPC 用）
-async function checkServerHealth(host: string, port: number): Promise<{ ok: boolean; ms?: number }> {
+// 检测后端是否可连（给前端 IPC 用，严格限制仅回环地址 + 合法端口防 SSRF）
+async function checkServerHealth(host: unknown, port: unknown): Promise<{ ok: boolean; ms?: number }> {
+    const target = validateLoopbackHealthTarget(host, port);
     return new Promise((resolve) => {
+        let settled = false;
+        const finish = (result: { ok: boolean; ms?: number }) => {
+            if (settled) return;
+            settled = true;
+            resolve(result);
+        };
         const start = Date.now();
-        const req = http.get(`http://${host}:${port}/api/health`, { timeout: 3000 }, (res) => {
-            resolve({ ok: res.statusCode === 200, ms: Date.now() - start });
-            res.resume();
-        });
-        req.on('error', () => resolve({ ok: false }));
-        req.on('timeout', () => { req.destroy(); resolve({ ok: false }); });
+        const req = http.get(
+            {
+                protocol: 'http:',
+                hostname: target.host,
+                port: target.port,
+                path: '/api/health',
+                timeout: 3000,
+            },
+            (res) => {
+                finish({ ok: res.statusCode === 200, ms: Date.now() - start });
+                res.resume();
+            },
+        );
+        req.on('error', () => finish({ ok: false }));
+        req.on('timeout', () => { req.destroy(); finish({ ok: false }); });
     });
 }
 
@@ -545,12 +582,30 @@ async function checkServerHealth(host: string, port: number): Promise<{ ok: bool
 // origin, e.g. after a redirect or a navigated link, must not reach privileged bridges.
 const APP_ORIGIN = desktopAppOrigin();
 const TRUSTED_ORIGINS = trustedOrigins(APP_ORIGIN, process.env.ELECTRON_RENDERER_URL);
+const AGENT_PET_RENDERER_HTML_PATH = path.resolve(__dirname, '../renderer/index.html');
 function trustedMainFrame(event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent): boolean {
-    return !!mainWindow && event.sender === mainWindow.webContents && event.senderFrame === mainWindow.webContents.mainFrame
+    return !!mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents && event.senderFrame === mainWindow.webContents.mainFrame
         && isTrustedOrigin(event.senderFrame.url, TRUSTED_ORIGINS);
 }
 function requireTrustedMainFrame(event: Electron.IpcMainInvokeEvent): void {
     if (!trustedMainFrame(event)) throw new Error('Untrusted caller');
+}
+function trustedAgentPetFrame(event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent): boolean {
+    return !!agentPetWindow
+        && !agentPetWindow.isDestroyed()
+        && event.sender === agentPetWindow.webContents
+        && event.senderFrame === agentPetWindow.webContents.mainFrame
+        && isTrustedAgentPetUrl(event.senderFrame.url, {
+            rendererHtmlPath: AGENT_PET_RENDERER_HTML_PATH,
+            devUrl: process.env.ELECTRON_RENDERER_URL,
+        });
+}
+function requireTrustedAgentPetFrame(event: Electron.IpcMainInvokeEvent): BrowserWindow {
+    if (!trustedAgentPetFrame(event) || !agentPetWindow) throw new Error('Untrusted caller');
+    return agentPetWindow;
+}
+function requireTrustedMainOrPetFrame(event: Electron.IpcMainInvokeEvent): void {
+    if (!trustedMainFrame(event) && !trustedAgentPetFrame(event)) throw new Error('Untrusted caller');
 }
 
 ipcMain.handle('window:set-traffic-lights', (event, visible: boolean) => {
@@ -572,16 +627,24 @@ ipcMain.handle('window:close', (event) => { requireTrustedMainFrame(event); retu
 // Fullscreen state — pulled by the renderer once on mount, then pushed
 // via `window:fullscreen-changed` whenever it flips.
 ipcMain.handle('window:is-fullscreen', (event) => { requireTrustedMainFrame(event); return Boolean(mainWindow?.isFullScreen()); });
-ipcMain.handle('agent-os:get-activity', () => agentActivitySnapshot);
-ipcMain.handle('agent-os:publish-activity', (_event, snapshot: Partial<AgentActivitySnapshot>) => {
+ipcMain.handle('agent-os:get-activity', (event) => {
+    requireTrustedMainOrPetFrame(event);
+    return agentActivitySnapshot;
+});
+ipcMain.handle('agent-os:publish-activity', (event, snapshot: Partial<AgentActivitySnapshot>) => {
+    requireTrustedMainFrame(event);
     return broadcastAgentActivity(snapshot);
 });
-ipcMain.handle('agent-os:open-pet-window', () => {
+ipcMain.handle('agent-os:open-pet-window', (event) => {
+    requireTrustedMainFrame(event);
     createAgentPetWindow('1', process.env.ELECTRON_RENDERER_URL);
-    
     return { ok: true };
 });
-ipcMain.handle('agent-os:focus-view', (_event, view: 'assistant' | 'system-settings') => {
+ipcMain.handle('agent-os:focus-view', (event, view: 'assistant' | 'system-settings') => {
+    requireTrustedMainOrPetFrame(event);
+    if (view !== 'assistant' && view !== 'system-settings') {
+        throw new Error('Invalid agent view');
+    }
     focusMainWindow();
     mainWindow?.webContents.send('agent-os:focus-view', view);
     return { ok: Boolean(mainWindow && !mainWindow.isDestroyed()) };
@@ -626,16 +689,17 @@ function moveAgentPetWindowBy(sourceWindow: BrowserWindow | null, delta: { dx?: 
 }
 
 ipcMain.handle('agent-os:move-pet-window-by', (event, delta: { dx?: number; dy?: number }) => {
-    return moveAgentPetWindowBy(BrowserWindow.fromWebContents(event.sender), delta);
+    const petWindow = requireTrustedAgentPetFrame(event);
+    return moveAgentPetWindowBy(petWindow, delta);
 });
 
 ipcMain.on('agent-os:move-pet-window-by', (event, delta: { dx?: number; dy?: number }) => {
-    moveAgentPetWindowBy(BrowserWindow.fromWebContents(event.sender), delta);
+    if (!trustedAgentPetFrame(event) || !agentPetWindow) return;
+    moveAgentPetWindowBy(agentPetWindow, delta);
 });
 
 ipcMain.handle('agent-os:set-pet-menu-open', (event, open: boolean) => {
-    const sourceWindow = BrowserWindow.fromWebContents(event.sender);
-    if (!sourceWindow || sourceWindow.isDestroyed()) return { ok: false };
+    const sourceWindow = requireTrustedAgentPetFrame(event);
 
     if (open) {
         return {
@@ -650,8 +714,7 @@ ipcMain.handle('agent-os:set-pet-menu-open', (event, open: boolean) => {
 });
 
 ipcMain.handle('agent-os:set-pet-mouse-passthrough', (event, passthrough: boolean) => {
-    const sourceWindow = BrowserWindow.fromWebContents(event.sender);
-    if (!sourceWindow || sourceWindow.isDestroyed()) return { ok: false };
+    const sourceWindow = requireTrustedAgentPetFrame(event);
     if (passthrough) {
         agentPetMousePinned.set(sourceWindow, false);
         sourceWindow.setIgnoreMouseEvents(true, { forward: true });
@@ -663,8 +726,7 @@ ipcMain.handle('agent-os:set-pet-mouse-passthrough', (event, passthrough: boolea
 });
 
 ipcMain.handle('agent-os:set-pet-mouse-capture', (event, capture: boolean) => {
-    const sourceWindow = BrowserWindow.fromWebContents(event.sender);
-    if (!sourceWindow || sourceWindow.isDestroyed()) return { ok: false };
+    const sourceWindow = requireTrustedAgentPetFrame(event);
     if (capture) {
         agentPetMousePinned.set(sourceWindow, true);
         sourceWindow.setIgnoreMouseEvents(false);
@@ -676,8 +738,7 @@ ipcMain.handle('agent-os:set-pet-mouse-capture', (event, capture: boolean) => {
 });
 
 ipcMain.handle('agent-os:set-pet-hit-regions', (event, regions: Rectangle[]) => {
-    const sourceWindow = BrowserWindow.fromWebContents(event.sender);
-    if (!sourceWindow || sourceWindow.isDestroyed()) return { ok: false };
+    const sourceWindow = requireTrustedAgentPetFrame(event);
     const bounds = sourceWindow.getBounds();
     const normalized = Array.isArray(regions)
         ? regions
@@ -704,15 +765,14 @@ ipcMain.handle('agent-os:set-pet-hit-regions', (event, regions: Rectangle[]) => 
     return { ok: true };
 });
 ipcMain.on('agent-os:pet-renderer-error', (event, payload: Partial<AgentPetRendererErrorPayload>) => {
-    const sourceWindow = BrowserWindow.fromWebContents(event.sender);
-    if (sourceWindow !== agentPetWindow) return;
-    reportAgentPetRendererError(sourceWindow, payload);
+    if (!trustedAgentPetFrame(event) || !agentPetWindow) return;
+    reportAgentPetRendererError(agentPetWindow, payload);
 });
 
 // ── 后端健康检查 & 自动启动 ─────────────────────────────────────
-ipcMain.handle('server:health', async (event, host: string, port: number) => {
+ipcMain.handle('server:health', async (event, host: unknown, port: unknown) => {
     requireTrustedMainFrame(event);
-    return checkServerHealth(host || 'localhost', port || 8081);
+    return checkServerHealth(host, port);
 });
 
 ipcMain.handle('server:start-embedded', (event) => {
@@ -741,11 +801,11 @@ ipcMain.handle('invoice:save-pdf', async (event, payload: { html: string; filena
 
     const filename = `${sanitizeFilename(String(payload?.filename || 'sample-invoice')).replace(/\.pdf$/i, '')}.pdf`;
     const outputPath = path.join(app.getPath('downloads'), filename);
-    const tempHtmlPath = path.join(os.tmpdir(), `bambook-invoice-${Date.now()}.html`);
+    const tempHtmlPath = path.join(os.tmpdir(), `bambook-invoice-${crypto.randomUUID()}.html`);
     let printWindow: BrowserWindow | null = null;
 
     try {
-        await fs.writeFile(tempHtmlPath, html, 'utf8');
+        await fs.writeFile(tempHtmlPath, html, { encoding: 'utf8', mode: 0o600 });
         printWindow = new BrowserWindow({
             show: false,
             webPreferences: {
@@ -753,6 +813,19 @@ ipcMain.handle('invoice:save-pdf', async (event, payload: { html: string; filena
                 nodeIntegration: false,
                 sandbox: true,
             },
+        });
+        printWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+        printWindow.webContents.on('will-navigate', (navEvent, url) => {
+            if (isAllowedPrintWindowUrl(url, tempHtmlPath)) return;
+            navEvent.preventDefault();
+        });
+        printWindow.webContents.on('will-frame-navigate', (details) => {
+            if (isAllowedPrintWindowUrl(details.url, tempHtmlPath)) return;
+            details.preventDefault();
+        });
+        printWindow.webContents.on('will-redirect', (navEvent, url) => {
+            if (isAllowedPrintWindowUrl(url, tempHtmlPath)) return;
+            navEvent.preventDefault();
         });
 
         await printWindow.loadFile(tempHtmlPath);
@@ -768,8 +841,10 @@ ipcMain.handle('invoice:save-pdf', async (event, payload: { html: string; filena
         await fs.writeFile(outputPath, pdf);
         return { path: outputPath };
     } finally {
-        printWindow?.destroy();
-        fs.rm(tempHtmlPath, { force: true }).catch(() => undefined);
+        if (printWindow && !printWindow.isDestroyed()) {
+            printWindow.destroy();
+        }
+        await fs.rm(tempHtmlPath, { force: true }).catch(() => undefined);
     }
 });
 
@@ -795,7 +870,7 @@ function createWindow(): void {
         minWidth: BAMBOOK_OS_WINDOW_MIN_WIDTH,
         minHeight: BAMBOOK_OS_WINDOW_MIN_HEIGHT,
         title: isUiLabElectron ? BAMBOOK_UI_LAB_TITLE : BAMBOOK_APP_TITLE,
-        backgroundColor: '#ffffff',
+        backgroundColor: resolveWindowBackgroundColor(nativeTheme.shouldUseDarkColors),
         show: false,
         ...(iconExists ? { icon: iconPath } : {}),
         skipTaskbar: false,
@@ -1085,16 +1160,27 @@ for (const operation of ['start', 'status'] as const) {
     });
 }
 
+let devGlobalShortcutRegistered = false;
+
+nativeTheme.on('updated', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.setBackgroundColor(resolveWindowBackgroundColor(nativeTheme.shouldUseDarkColors));
+    }
+});
+
 app.whenReady().then(() => {
-    // 注册全局快捷键 Cmd+Shift+R → 刷新所有窗口（开发调试用）
-    const { globalShortcut } = require('electron');
-    const registered = globalShortcut.register('CommandOrControl+Shift+R', () => {
-        BrowserWindow.getAllWindows().forEach((win) => {
-            if (!win.isDestroyed()) win.webContents.reload();
+    const devUrl = process.env.ELECTRON_RENDERER_URL;
+    if (shouldRegisterDevGlobalShortcut(devUrl, app.isPackaged)) {
+        // 仅开发模式注册全局快捷键 Cmd+Shift+R → 刷新所有窗口；生产打包态不劫持系统快捷键
+        const registered = globalShortcut.register('CommandOrControl+Shift+R', () => {
+            BrowserWindow.getAllWindows().forEach((win) => {
+                if (!win.isDestroyed()) win.webContents.reload();
+            });
         });
-    });
-    if (!registered) {
-        process.stderr.write('[globalShortcut] Cmd+Shift+R registration failed — may be taken by another app\n');
+        devGlobalShortcutRegistered = registered;
+        if (!registered) {
+            process.stderr.write('[globalShortcut] Cmd+Shift+R registration failed — may be taken by another app\n');
+        }
     }
     if (process.platform === 'darwin') {
         app.setActivationPolicy('regular');
@@ -1118,10 +1204,12 @@ app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit();
 });
 
-// 清理：退出时停掉内嵌后端 + 注销全局快捷键
+// 清理：退出时停掉内嵌后端 + 注销已注册的开发全局快捷键
 app.on('before-quit', () => {
-    const { globalShortcut } = require('electron');
-    globalShortcut.unregisterAll();
+    if (devGlobalShortcutRegistered) {
+        globalShortcut.unregisterAll();
+        devGlobalShortcutRegistered = false;
+    }
     Array.from(localSttSessions.keys()).forEach(cleanupLocalSttSession);
     openbitfunRuntime?.stop();
     stopEmbeddedServer();

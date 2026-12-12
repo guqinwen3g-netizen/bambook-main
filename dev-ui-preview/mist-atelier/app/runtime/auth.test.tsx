@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as auth from '../../../../services/authService';
 import { View } from '../../../../types';
-import { MistSessionProvider, useMistSession, type MistSession } from './auth';
+import { MistSessionProvider, sessionIdentityOfToken, useMistSession, type MistSession } from './auth';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 const user = (id: string): auth.AuthUser => ({ id, displayName: id, email: `${id}@example.com`, roles: ['sales'], roleIds: ['sales-role'], permissions: ['orders:read'], permissionCeiling: ['orders:read'], departmentIds: ['team-a'], department: 'Team A' });
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
@@ -228,5 +228,116 @@ describe('Mist session adapter with production auth service', () => {
     let first!: Promise<void>; act(() => { first = session.refresh(); }); await act(async () => session.refresh());
     await act(async () => old.resolve(json({ user: user('first') }))); await first;
     expect(session.user?.id).toBe('second'); expect(session.status).toBe('authenticated');
+  });
+  it('parses valid JWT session identities and returns empty string for malformed or incomplete tokens', () => {
+    const valid = jwtLike({ sessionId: 'sid-1', userId: 'uid-1', iat: 100 });
+    expect(sessionIdentityOfToken(valid)).toBe('session:sid-1:uid-1');
+    expect(sessionIdentityOfToken(jwtLike({ sessionId: 'sid-1' }))).toBe('');
+    expect(sessionIdentityOfToken(jwtLike({ userId: 'uid-1' }))).toBe('');
+    expect(sessionIdentityOfToken('opaque-token')).toBe('');
+    expect(sessionIdentityOfToken('a.!!!not-base64!!!.c')).toBe('');
+    expect(sessionIdentityOfToken('')).toBe('');
+    expect(sessionIdentityOfToken(null)).toBe('');
+    expect(sessionIdentityOfToken(undefined)).toBe('');
+  });
+  it('does not advance sessionKey, unverify context, or unmount drafts on same-session token renewal from another tab', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const oldToken = jwtLike({ userId: 'tab-sync', sessionId: 'sid-sync', companyId: 'co-1', iat: now - 86400, exp: now + 29 * 86400 });
+    const newToken = jwtLike({ userId: 'tab-sync', sessionId: 'sid-sync', companyId: 'co-1', iat: now, exp: now + 30 * 86400 });
+    const companyUser = { ...user('tab-sync'), companyId: 'co-1' };
+    override = url => url.pathname.endsWith('/auth/login') ? (actor = companyUser, Promise.resolve(json({ user: actor, token: oldToken }))) : null;
+    let draftMounts = 0;
+    function DraftEditor() {
+      const currentSession = useMistSession();
+      session = currentSession;
+      const [draft, setDraft] = React.useState('unsaved-draft');
+      React.useEffect(() => { draftMounts += 1; }, []);
+      return <div data-key={currentSession.sessionKey} data-draft={draft} onClick={() => setDraft('edited')} />;
+    }
+    host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+    await act(async () => root!.render(<MistSessionProvider><DraftEditor /></MistSessionProvider>));
+    await waitFor(() => expect(session.status).toBe('anonymous'));
+    await act(async () => session.login('tab-sync', 'password', { remember: true }));
+    await waitFor(() => expect(session.status).toBe('authenticated'));
+    const initialKey = session.sessionKey;
+    const countBefore = requests.length;
+    const mountsBefore = draftMounts;
+
+    // 模拟另一个标签页完成同会话静默续签并写入 localStorage
+    localStorage.setItem('bambook_auth_token', newToken);
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent('storage', {
+        key: 'bambook_auth_token',
+        oldValue: oldToken,
+        newValue: newToken,
+      }));
+    });
+    expect(session.status).toBe('authenticated');
+    expect(session.sessionKey).toBe(initialKey);
+    expect(session.user?.id).toBe('tab-sync');
+    expect(requests).toHaveLength(countBefore);
+    expect(draftMounts).toBe(mountsBefore);
+  });
+  it('still resets and revalidates when storage token changes sessionId, user, company, fails to parse, or logs out', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const makeToken = (claims: Record<string, unknown>) => jwtLike({ iat: now, exp: now + 3600, ...claims });
+    const baseToken = makeToken({ userId: 'u1', sessionId: 's1', companyId: 'co-1' });
+    const u1 = { ...user('u1'), companyId: 'co-1' };
+    override = url => url.pathname.endsWith('/auth/login') ? (actor = u1, Promise.resolve(json({ user: actor, token: baseToken }))) : null;
+    await mount();
+    await waitFor(() => expect(session.status).toBe('anonymous'));
+    await act(async () => session.login('u1', 'password', { remember: true }));
+    await waitFor(() => expect(session.status).toBe('authenticated'));
+
+    // 1. 不同 sessionId 必须重置并触发 /auth/me
+    const nextSidToken = makeToken({ userId: 'u1', sessionId: 's2', companyId: 'co-1' });
+    const key1 = session.sessionKey;
+    const req1 = requests.length;
+    localStorage.setItem('bambook_auth_token', nextSidToken);
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent('storage', { key: 'bambook_auth_token', oldValue: baseToken, newValue: nextSidToken }));
+    });
+    await waitFor(() => expect(session.status).toBe('authenticated'));
+    expect(session.sessionKey).not.toBe(key1);
+    expect(requests.slice(req1).map(r => r.path)).toEqual(['/api/auth/me']);
+
+    // 2. 跨公司切换（即使 sessionId 相同）必须重置并触发 /auth/me
+    const crossCompanyToken = makeToken({ userId: 'u1', sessionId: 's2', companyId: 'co-2' });
+    actor = { ...u1, companyId: 'co-2' };
+    const key2 = session.sessionKey;
+    const req2 = requests.length;
+    localStorage.setItem('bambook_auth_token', crossCompanyToken);
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent('storage', { key: 'bambook_auth_token', oldValue: nextSidToken, newValue: crossCompanyToken }));
+    });
+    await waitFor(() => expect(session.status).toBe('authenticated'));
+    expect(session.sessionKey).not.toBe(key2);
+    expect(session.user?.companyId).toBe('co-2');
+    expect(requests.slice(req2).map(r => r.path)).toEqual(['/api/auth/me']);
+
+    // 3. 解析失败（非 JWT）必须重置并触发 /auth/me
+    const key3 = session.sessionKey;
+    const req3 = requests.length;
+    localStorage.setItem('bambook_auth_token', 'opaque-invalid');
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent('storage', { key: 'bambook_auth_token', oldValue: crossCompanyToken, newValue: 'opaque-invalid' }));
+    });
+    await waitFor(() => expect(session.status).toBe('authenticated'));
+    expect(session.sessionKey).not.toBe(key3);
+    expect(requests.slice(req3).map(r => r.path)).toEqual(['/api/auth/me']);
+
+    // 4. 退出登录（newValue 为空）必须重置并进入 anonymous
+    actor = null;
+    const key4 = session.sessionKey;
+    const req4 = requests.length;
+    localStorage.removeItem('bambook_auth_token');
+    sessionStorage.removeItem('bambook_auth_token');
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent('storage', { key: 'bambook_auth_token', oldValue: 'opaque-invalid', newValue: null }));
+    });
+    await waitFor(() => expect(session.status).toBe('anonymous'));
+    expect(session.sessionKey).not.toBe(key4);
+    expect(session.user).toBeNull();
+    expect(requests.slice(req4).map(r => r.path)).toEqual(['/api/auth/me']);
   });
 });

@@ -1,6 +1,6 @@
 import {describe,it,expect} from 'vitest';
 import {applyMistCommand,createMistState,mistCommandPermission,type MistContext,type MistCommand,type MistState} from './mistWorkspace';
-import {lcAlerts,lcAvailableMinor,lcStatus,readLetterOfCredits,lcPresentationDeadline,lcAutoDiscrepancies} from './mistLetterOfCredit';
+import {lcAlerts,lcAvailableMinor,lcLinkedReceiptIds,lcReceiptLinkedTo,lcStatus,readLetterOfCredits,lcPresentationDeadline,lcAutoDiscrepancies} from './mistLetterOfCredit';
 
 function fixture(){
   let id=0;const ctx={id:()=>`lc-${++id}`,now:'2026-10-18T02:00:00Z',actorId:'docs',actorName:'单证 林'} as MistContext;
@@ -193,5 +193,57 @@ describe('信用证不符点处理与承付到账',()=>{
     expect(() => f.run({ type: 'lc.receipt.link', payload: { id: lc1, presentationId, receiptId: 'r-lc-rec' } } as MistCommand)).toThrow(/工厂补偿|不能关联/);
     f.run({ type: 'lc.receipt.link', payload: { id: lc1, presentationId, receiptId: 'r-lc-ok' } } as MistCommand);
     expect(() => f.run({ type: 'lc.receipt.link', payload: { id: lc1, presentationId, receiptId: 'r-lc-over' } } as MistCommand)).toThrow(/超过承付金额/);
+  });
+
+  it('rejects linking the same bank receipt across presentations or across letters of credit while keeping helpers pure', () => {
+    const f = fixture();
+    // 准备第二票已离港出运供第二次交单，以及另一张同客户信用证
+    const shp2 = structuredClone(f.state.fulfillment.shipments.find(s => s.id === f.shipmentId)!);
+    shp2.id = 'shp-lc-2';
+    shp2.code = 'SHP-LC-002';
+    f.state.fulfillment.shipments.push(shp2);
+
+    const shp3 = structuredClone(shp2);
+    shp3.id = 'shp-lc-3';
+    shp3.code = 'SHP-LC-003';
+    f.state.fulfillment.shipments.push(shp3);
+
+    const lc1 = f.run(save({ lcNo: 'LC-DUP-1', amount: '50000' })).id;
+    const lc2 = f.run(save({ lcNo: 'LC-DUP-2', amount: '50000' })).id;
+
+    const p1 = f.run(present(lc1, f.shipmentId, { amount: '15000' })).presentationId!;
+    const p2 = f.run(present(lc1, shp2.id, { amount: '15000' })).presentationId!;
+    const p3 = f.run(present(lc2, shp3.id, { amount: '15000' })).presentationId!;
+
+    for (const [id, presentationId] of [[lc1, p1], [lc1, p2], [lc2, p3]] as const) {
+      f.run({ type: 'lc.presentation.result', payload: { id, presentationId, result: 'honoured', date: '2026-10-18' } } as MistCommand);
+    }
+
+    f.state.receipts.push({
+      id: 'r-lc-shared', code: 'BR-LC-SHARED', date: '2026-10-18',
+      payer: 'Northwind Atelier', amount: 15000, remaining: 15000, currency: 'USD', ref: 'LC-SHARED', state: 'unmatched',
+    });
+
+    f.run({ type: 'lc.receipt.link', payload: { id: lc1, presentationId: p1, receiptId: 'r-lc-shared' } } as MistCommand);
+    expect(lcLinkedReceiptIds(f.state).has('r-lc-shared')).toBe(true);
+    expect(lcReceiptLinkedTo(f.state, 'r-lc-shared')).toMatchObject({ lc: { id: lc1, lcNo: 'LC-DUP-1' }, presentation: { id: p1, no: 1 } });
+
+    // 同一交单重复关联保持幂等
+    f.run({ type: 'lc.receipt.link', payload: { id: lc1, presentationId: p1, receiptId: 'r-lc-shared' } } as MistCommand);
+
+    // 跨本证其他交单关联同一流水必须拒绝
+    const beforeSameLc = structuredClone(f.state);
+    expect(() => f.run({ type: 'lc.receipt.link', payload: { id: lc1, presentationId: p2, receiptId: 'r-lc-shared' } } as MistCommand)).toThrow(/已关联本信用证第 1 次交单/);
+    expect(f.state).toEqual(beforeSameLc);
+
+    // 跨其他信用证关联同一流水必须拒绝
+    const beforeOtherLc = structuredClone(f.state);
+    expect(() => f.run({ type: 'lc.receipt.link', payload: { id: lc2, presentationId: p3, receiptId: 'r-lc-shared' } } as MistCommand)).toThrow(/已关联信用证 LC-DUP-1 第 1 次交单/);
+    expect(f.state).toEqual(beforeOtherLc);
+
+    // 注销 LC1 后，已承付记录保留，流水仍不可被 LC2 重复挂账
+    f.run({ type: 'lc.cancel', payload: { id: lc1, date: '2026-10-18', reason: '剩余额度作废' } } as MistCommand);
+    expect(lcReceiptLinkedTo(f.state, 'r-lc-shared')).toMatchObject({ lc: { id: lc1 }, presentation: { id: p1 } });
+    expect(() => f.run({ type: 'lc.receipt.link', payload: { id: lc2, presentationId: p3, receiptId: 'r-lc-shared' } } as MistCommand)).toThrow(/已关联信用证 LC-DUP-1/);
   });
 });

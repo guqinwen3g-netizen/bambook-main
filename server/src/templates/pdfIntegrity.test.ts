@@ -189,5 +189,6 @@ it('closePdfBrowser swallows launch and close errors without rejecting shutdown'
 it('wires closePdfBrowser into mist standalone graceful shutdown stopWorkers', () => {
   const standaloneSrc = fs.readFileSync(path.resolve(__dirname, '../mist/standalone.ts'), 'utf8');
   expect(standaloneSrc).toContain("import { closePdfBrowser } from '../templates/pdf'");
-  expect(standaloneSrc).toMatch(/stopWorkers:\s*async\s*\(\)\s*=>\s*\{[\s\S]*?await closePdfBrowser\(\);/);
+  expect(standaloneSrc).toMatch(/export function createStandaloneStopWorkers\([\s\S]*?await deps\.closePdfBrowser\(\);/);
+  expect(standaloneSrc).toMatch(/createGracefulShutdown\(\{[\s\S]*?stopWorkers:\s*createStandaloneStopWorkers\(\{[\s\S]*?\bclosePdfBrowser\b/);
 });

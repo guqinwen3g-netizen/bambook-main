@@ -6,11 +6,11 @@ import { webcrypto } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { MistCommand, MistFile, MistRunReceipt, MistState, MistWorkspaceEnvelope } from '../../../../server/src/shared/mistWorkspace';
 
-const auth = vi.hoisted(() => ({ session: { sessionKey: 'session-a', user: { id: 'actor-a' }, status: 'authenticated' } }));
+const auth = vi.hoisted(() => ({ session: { sessionKey: 'session-a', user: { id: 'actor-a' }, status: 'authenticated' } as any }));
 vi.mock('./auth', () => ({ useMistSession: () => auth.session }));
 vi.mock('../../../../services/apiService', () => ({ apiService: { getAuthHeaders: () => ({ 'Content-Type': 'application/json', 'X-Test-Actor': auth.session.user.id }) } }));
 vi.mock('../../../../services/authHeaders', () => ({ getAuthHeaders: () => ({ 'Content-Type': 'application/json', 'X-Test-Actor': auth.session.user.id }) }));
-import { MistWorkspaceProvider, shareStructure, useMistWorkspace, workspaceAccessibleBy, type MistWorkspaceContext } from './workspace';
+import { MIST_AUTH_RECHECK_COOLDOWN_MS, MistWorkspaceProvider, shareStructure, useMistWorkspace, workspaceAccessibleBy, type MistWorkspaceContext } from './workspace';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 const BASE = '/api/mist/workspaces';
@@ -1431,4 +1431,120 @@ it('does not refetch the full workspace envelope after archive, restore, or crea
   expect(api.workspace?.id).toBe('created-0');
   expect(calls.some(c => c.method === 'GET' && c.url === BASE + '/created-0')).toBe(false);
   expect(calls.some(c => c.method === 'GET' && c.url === BASE + '?summary=1')).toBe(true);
+});
+
+it('triggers deduplicated and throttled session.refresh() on HTTP 401 in load(), /revision sync, and perform(), while never triggering on 503/network failures', async () => {
+  const now = vi.spyOn(Date, 'now').mockReturnValue(2_000_000);
+  const ownVisibility = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+  Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+  const revisionCalls = () => calls.filter(c => c.url.endsWith('/revision')).length;
+  try {
+    let refreshWait = deferred<void>();
+    const refreshSpy = vi.fn(() => refreshWait.promise);
+    auth.session = { sessionKey: 'session-a', user: { id: 'actor-a' }, status: 'authenticated', refresh: refreshSpy };
+    await mount();
+
+    // 1. 502 / 503 / 网络故障在 load、/revision、perform 中绝不触发 session.refresh()
+    intercept = request => request.url.endsWith('/' + A) ? failure(502) : undefined;
+    await act(async () => { await api.refresh(); });
+    expect(refreshSpy).toHaveBeenCalledTimes(0);
+
+    now.mockReturnValue(2_006_000);
+    intercept = request => request.url.endsWith('/revision') ? Promise.reject(new TypeError('offline')) : undefined;
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      await new Promise(r => setTimeout(r, 0));
+    });
+    expect(revisionCalls()).toBe(1);
+    expect(refreshSpy).toHaveBeenCalledTimes(0);
+
+    now.mockReturnValue(2_012_000);
+    intercept = request => request.url.endsWith('/revision') ? failure(503) : undefined;
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      await new Promise(r => setTimeout(r, 0));
+    });
+    expect(revisionCalls()).toBe(2);
+    expect(refreshSpy).toHaveBeenCalledTimes(0);
+
+    // 2. /revision 后台同步遇 401 → 触发 1 次 session.refresh()
+    now.mockReturnValue(2_018_000);
+    intercept = request => request.url.endsWith('/revision') ? failure(401, 'UNAUTHORIZED') : undefined;
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      await new Promise(r => setTimeout(r, 0));
+    });
+    expect(revisionCalls()).toBe(3);
+    expect(refreshSpy).toHaveBeenCalledTimes(1);
+
+    // 单飞防重入：即便时钟跨过冷却期，前一次 refresh 尚未 settle 时再次遇 401 也不重入
+    now.mockReturnValue(2_018_000 + MIST_AUTH_RECHECK_COOLDOWN_MS + 1000);
+    intercept = request => request.url.endsWith('/commands') ? failure(401, 'UNAUTHORIZED') : undefined;
+    await act(async () => { await capture(api.run(command('飞行中再遇401'))); });
+    expect(refreshSpy).toHaveBeenCalledTimes(1);
+
+    // settle 后仍在冷却期内（lastAuthRecheckAt 记在 2_018_000）→ 不重复触发
+    now.mockReturnValue(2_018_000 + 2000);
+    await act(async () => { refreshWait.resolve(undefined); await Promise.resolve(); });
+    refreshWait = deferred<void>();
+    await act(async () => { await capture(api.run(command('冷却期内401'))); });
+    expect(refreshSpy).toHaveBeenCalledTimes(1);
+
+    // 3. 冷却期过后 perform() 遇 401 → 再次触发 session.refresh()
+    now.mockReturnValue(2_018_000 + MIST_AUTH_RECHECK_COOLDOWN_MS + 100);
+    await act(async () => { await capture(api.run(command('冷却期后401'))); });
+    expect(refreshSpy).toHaveBeenCalledTimes(2);
+    await act(async () => { refreshWait.resolve(undefined); await Promise.resolve(); });
+
+    // perform() 遇 503 绝不触发 session.refresh()
+    now.mockReturnValue(2_018_000 + 2 * MIST_AUTH_RECHECK_COOLDOWN_MS + 200);
+    intercept = request => request.url.endsWith('/commands') ? failure(503) : undefined;
+    await act(async () => { await capture(api.run(command('网关维护'))); });
+    expect(refreshSpy).toHaveBeenCalledTimes(2);
+    // 放弃未提交的 pending 以便后续 load 检验
+    intercept = undefined;
+    await act(async () => { await api.discardPending!(); });
+
+    // 4. 冷却期过后 load() 遇 401 → 再次触发 session.refresh()
+    refreshWait = deferred<void>();
+    now.mockReturnValue(2_018_000 + 3 * MIST_AUTH_RECHECK_COOLDOWN_MS + 300);
+    intercept = request => request.url.endsWith('/' + A) ? failure(401, 'UNAUTHORIZED') : undefined;
+    await act(async () => { await api.refresh(); });
+    expect(refreshSpy).toHaveBeenCalledTimes(3);
+    await act(async () => { refreshWait.resolve(undefined); await Promise.resolve(); });
+  } finally {
+    if (ownVisibility) Object.defineProperty(document, 'visibilityState', ownVisibility);
+    else delete (document as any).visibilityState;
+    now.mockRestore();
+  }
+});
+
+it('clears commandRecovery and stale rejection state when session identity or company changes', async () => {
+  await mount();
+  // 先在当前会话制造 commandRecovery
+  intercept = request => { if (request.url.endsWith('/commands')) { commit(request); throw new TypeError('connection dropped'); } };
+  await act(async () => { await capture(api.run(command('待恢复'))); });
+  intercept = undefined;
+  await act(async () => { await api.recover(); });
+  expect(api.commandRecovery).toMatchObject({ workspaceId: A, actorId: 'actor-a', revision: 1 });
+
+  // 再制造一次明确的 rejection 记录
+  intercept = request => request.url.endsWith('/commands') ? failure(422) : undefined;
+  await act(async () => { await capture(api.run(command('明确拒绝'))); });
+  expect(api.error).toBe('请求被拒绝');
+
+  // 切换身份/退出后以同一账号重新登录同一公司：旧 commandRecovery 必须彻底清空，不能幽灵复活
+  intercept = undefined;
+  auth.session = { sessionKey: 'session-a-relogin', user: { id: 'actor-a' }, status: 'authenticated' };
+  await render();
+  await waitFor(() => !api.loading && api.workspace?.id === A);
+  expect(api.commandRecovery).toBeNull();
+  expect(api.error).toBe('');
+
+  // 若新会话发生了一次非 rejection 的读取错误（恰巧文案相同），dismissRejection 不得被旧会话残留的 rejection 误清除
+  intercept = request => request.url.endsWith('/' + A) ? failure(500) : undefined;
+  await act(async () => { await api.refresh(); });
+  expect(api.error).toBe('请求被拒绝');
+  await act(async () => { api.dismissRejection?.(); });
+  expect(api.error).toBe('请求被拒绝');
 });

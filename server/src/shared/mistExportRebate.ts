@@ -21,6 +21,7 @@ import type { FulfillmentCustoms, FulfillmentShipment } from './mistFulfillment'
 import type { SupplierBill } from './mistPayables';
 import { MistCommandError, mistMoneyMinor, isDomesticShipmentPure as isDomesticShipment } from './mistWorkspacePure';
 import type { MistContext, MistState } from './mistWorkspace';
+import { lcReceiptLinkedTo } from './mistLetterOfCredit';
 
 export type RebateRate = { id: string; code: string; hsCode: string; rate: string; effectiveFrom: string; basis: string; createdAt: string; actor: string; voided?: { at: string; actor: string; reason: string } };
 /** 按商品项计算时，专票每一行（对应一份采购合同）落到的报关商品项与适用退税率。 */
@@ -723,6 +724,8 @@ export function applyExportRebateCommand(root: Root, command: ExportRebateComman
       const claim = claimOf(s, p.id);
       if (claim.state === 'withdrawn' || claim.state === 'received') fail(claim.state === 'withdrawn' ? '申报已撤回' : '该申报已到账结清', 'PRECONDITION');
       const receiptId = text(p.receiptId, '到账流水'), receipt = root.receipts.find(r => r.id === receiptId) || fail('到账流水不存在', 'NOT_FOUND');
+      const lcLink = lcReceiptLinkedTo(root, receipt.id);
+      if (lcLink) fail(`该到账流水已关联信用证 ${lcLink.lc.lcNo} 第 ${lcLink.presentation.no} 次交单，不能用于出口退税到账`, 'PRECONDITION');
       if (receipt.currency !== 'CNY') fail('退税款为人民币，请选择人民币到账流水');
       const receiptDate = receipt.date.slice(0, 10);
       if (claim.exportDate && receiptDate < claim.exportDate) fail(`退税到账日 ${receiptDate} 不能早于出口日期 ${claim.exportDate}`);
