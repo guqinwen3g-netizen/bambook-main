@@ -355,14 +355,14 @@ it('batches whitelisted safe draft proposals while keeping non-whitelisted comma
   expect(await readPlatform()).toMatchObject({ state: 'waiting_human', waitingProposalIds: ['draft-p3'] });
   await tx(d => settleTaskProposal(d, actor, workspaceId, platformTask.id, 'draft-p3', 'confirm-p3', 'confirmed', now));
 
-  // 达到 10 条批量上限时自动转 waiting_human 并释放租约
+  // 达到 25 条批量上限时自动转 waiting_human 并释放租约
   lease = await claimPlatform();
-  for (let i = 1; i <= 9; i++) {
+  for (let i = 1; i <= 24; i++) {
     await tx(d => waitTaskForProposal(d, platformActor, lease, 'cap-' + i, 'req-cap-' + i, now, { keepRunning: true, commandType: 'development.saveDraft' }));
     expect((await readPlatform()).state).toBe('running');
   }
-  await tx(d => waitTaskForProposal(d, platformActor, lease, 'cap-10', 'req-cap-10', now, { keepRunning: true, commandType: 'development.saveDraft' }));
+  await tx(d => waitTaskForProposal(d, platformActor, lease, 'cap-25', 'req-cap-25', now, { keepRunning: true, commandType: 'development.saveDraft' }));
   const atCap = await readPlatform();
   expect(atCap.state).toBe('waiting_human');
-  expect(atCap.waitingProposalIds).toHaveLength(10);
+  expect(atCap.waitingProposalIds).toHaveLength(25);
 });

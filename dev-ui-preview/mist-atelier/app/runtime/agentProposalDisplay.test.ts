@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createMistState } from '../../../../server/src/shared/mistWorkspace';
-import { dedupeProposalSummary, formatProposalDisplay } from './agentProposalDisplay';
+import { dedupeProposalSummary, formatProposalDisplay, proposalCategoryLabel, summarizeProposalGroups } from './agentProposalDisplay';
 
 describe('agentProposalDisplay', () => {
   const state = createMistState({ id: () => 'id', now: '2026-12-11T00:00:00Z', actorName: 'Tester' }, 'empty');
@@ -151,5 +151,40 @@ describe('agentProposalDisplay', () => {
       },
     }, state);
     expect(sup.title).toBe('保存供应商档案 · 新盛染厂 · 工厂 · CNY');
+
+    const quote = formatProposalDisplay({
+      summary: ['保存报价草稿'],
+      command: {
+        type: 'market.quotation.save',
+        payload: {
+          input: { customerId: 'cust-1', season: 'AW26', currency: 'USD', lines: [{ name: 'A' }, { name: 'B' }] },
+        },
+      },
+    }, state);
+    expect(quote.title).toBe('保存报价草稿 · Nordic Loom · AW26 · USD（2 项）');
+
+    const dev = formatProposalDisplay({
+      summary: ['保存开发草稿'],
+      command: {
+        type: 'development.saveDraft',
+        payload: {
+          values: { name: '双面羊绒大衣', style: 'ST-99', customer: 'Nordic Loom', season: 'AW26' },
+        },
+      },
+    }, state);
+    expect(dev.title).toBe('保存开发草稿 · 双面羊绒大衣 · ST-99 · Nordic Loom · AW26');
+
+    expect(proposalCategoryLabel('order.create')).toBe('订单草稿');
+    expect(proposalCategoryLabel('market.quotation.save')).toBe('报价草稿');
+    expect(summarizeProposalGroups([
+      { command: { type: 'order.create', payload: {} } },
+      { command: { type: 'order.create', payload: {} } },
+      { command: { type: 'fulfillment.procurement.save', payload: {} } },
+      { command: { type: 'development.saveDraft', payload: {} } },
+    ])).toEqual([
+      { type: 'order.create', label: '订单草稿', count: 2 },
+      { type: 'fulfillment.procurement.save', label: '采购草稿', count: 1 },
+      { type: 'development.saveDraft', label: '开发草稿', count: 1 },
+    ]);
   });
 });

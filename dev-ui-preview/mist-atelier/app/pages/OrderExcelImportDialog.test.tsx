@@ -1,0 +1,290 @@
+// @vitest-environment jsdom
+import React, { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getByRole, queryByRole } from '@testing-library/dom';
+import { MistRoot, ToastProvider } from '../../../../components/mist';
+import { createMistState, type MistState } from '../../../../server/src/shared/mistWorkspace';
+import { createOrderGovernance } from '../../../../server/src/shared/mistOrderGovernance';
+import { Nav } from '../nav';
+import { buildOrderImportTemplateWorkbook, ORDER_TEMPLATE_HEADERS } from '../runtime/orderExcelImport';
+
+const store = vi.hoisted(() => ({
+  state: null as MistState | null,
+  canWrite: true,
+  loading: false,
+  saving: false,
+  pending: null as any,
+  error: '',
+  workspace: { id: 'w-import', ownerId: 'u-1', revision: 0, state: null as MistState | null },
+  run: vi.fn(),
+  refresh: vi.fn(),
+  downloadFile: vi.fn(),
+  uploadFile: vi.fn(),
+}));
+vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => store }));
+vi.mock('../runtime/auth', () => {
+  const useMistSession = () => ({
+    status: 'authenticated',
+    sessionKey: 'order-import-test',
+    user: { id: 'u-1', displayName: '林晓' },
+    hasPermission: (scope: string) => scope.endsWith(':read') || store.canWrite,
+    canAccessView: () => true,
+  });
+  return { useMistSession, useOptionalMistSession: useMistSession };
+});
+
+import { OrderListPage } from './OrderListPage';
+
+(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+let host: HTMLDivElement;
+let root: Root;
+const go = vi.fn();
+
+function makeState(): MistState {
+  const ctx = { id: () => crypto.randomUUID(), actorName: '林晓', actorId: 'u-1', now: '2026-10-15T00:00:00Z' };
+  const state = createMistState(ctx, 'empty');
+  state.members = [
+    { userId: 'u-1', name: '林晓', role: 'owner', addedAt: ctx.now, addedBy: 'u-1' } as any,
+    { userId: 'u-2', name: '陈明', role: 'member', addedAt: ctx.now, addedBy: 'u-1' } as any,
+  ];
+  state.customers = [
+    {
+      id: 'cust-a',
+      code: 'C-A',
+      name: '示例客户A',
+      country: '美国',
+      city: '纽约',
+      industry: '服装',
+      owner: '林晓',
+      ownerId: 'u-1',
+      grade: 'A',
+      currency: 'USD',
+      terms: 'T/T',
+      incoterm: 'FOB 上海',
+      categories: '成衣',
+      creditLimit: 50000,
+      since: '2025-01-01',
+    },
+  ];
+  state.orders = [
+    {
+      id: 'order-exist',
+      code: 'SO-G-2026-001',
+      type: 'garment',
+      customerId: 'cust-a',
+      customer: '示例客户A',
+      season: 'AW26',
+      lines: 1,
+      qty: 10,
+      amount: 100,
+      currency: 'USD',
+      due: '2026-12-01',
+      progress: 0,
+      state: '订单草稿',
+      tone: 'neutral',
+      owner: '林晓',
+      ownerId: 'u-1',
+      img: 'coat',
+      checklist: [],
+      handoffAt: null,
+      createdAt: ctx.now,
+      updatedAt: ctx.now,
+      governance: createOrderGovernance(ctx, { kind: 'external', poNumber: 'PO-DEMO-001' }),
+    },
+  ];
+  return state;
+}
+
+function renderList() {
+  act(() => {
+    root.render(
+      <MistRoot>
+        <ToastProvider>
+          <Nav.Provider value={{ route: { view: 'orders' }, go, theme: 'light', toggleTheme: vi.fn(), openAI: vi.fn(), openPalette: vi.fn() }}>
+            <OrderListPage />
+          </Nav.Provider>
+        </ToastProvider>
+      </MistRoot>,
+    );
+  });
+}
+
+async function flush() {
+  for (let i = 0; i < 6; i++) {
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+  }
+}
+
+async function uploadToDialog(file: File) {
+  const dialog = getByRole(document.body, 'dialog', { name: '批量导入订单' });
+  const input = dialog.querySelector('input[type="file"]') as HTMLInputElement;
+  expect(input).toBeTruthy();
+  Object.defineProperty(input, 'files', { configurable: true, value: [file] });
+  await act(async () => {
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await flush();
+}
+
+beforeEach(() => {
+  store.canWrite = true;
+  store.state = makeState();
+  store.workspace = { id: 'w-import', ownerId: 'u-1', revision: 0, state: store.state };
+  store.loading = false;
+  store.saving = false;
+  store.pending = null;
+  store.error = '';
+  store.run.mockReset();
+  go.mockReset();
+  (URL as any).createObjectURL ??= () => 'blob:mock';
+  (URL as any).revokeObjectURL ??= () => {};
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  vi.restoreAllMocks();
+});
+
+describe('OrderExcelImportDialog 与 OrderListPage 批量导入闭环', () => {
+  it('enforces orders:write permission gate on the 批量导入 button', () => {
+    store.canWrite = false;
+    renderList();
+    expect(queryByRole(host, 'button', { name: '批量导入' })).toBeNull();
+
+    store.canWrite = true;
+    renderList();
+    expect(getByRole(host, 'button', { name: '批量导入' })).toBeTruthy();
+  });
+
+  it('previews .xlsx template with duplicate PO warning, runs sequential order.create, and continues when one order fails', async () => {
+    renderList();
+    await act(async () => {
+      getByRole(host, 'button', { name: '批量导入' }).click();
+    });
+    const dialog = getByRole(document.body, 'dialog', { name: '批量导入订单' });
+    expect(dialog).toBeTruthy();
+
+    // 上传标准 .xlsx 模板（含 PO-DEMO-001 重复 PO 与 PO-DEMO-002 内销自动 CNY）
+    const bytes = buildOrderImportTemplateWorkbook({ defaultType: 'garment' });
+    const xlsxFile = new File([bytes], 'orders.xlsx', {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+    (xlsxFile as any).arrayBuffer = async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    await uploadToDialog(xlsxFile);
+
+    expect(dialog.textContent).toContain('可导入 2 单');
+    expect(dialog.textContent).toContain('重复 PO 提醒 1 单');
+    expect(dialog.textContent).toContain('PO-DEMO-001');
+    expect(dialog.textContent).toContain('PO-DEMO-002');
+    expect(dialog.textContent).toContain('CNY');
+
+    // 第一笔失败，第二笔成功，验证单笔失败不阻断其余
+    store.run
+      .mockRejectedValueOnce(new Error('模拟第一单拒绝'))
+      .mockResolvedValueOnce({ requestId: 'req-2', revision: 1, result: { orderId: 'ord-created-2' } });
+
+    await act(async () => {
+      getByRole(dialog, 'button', { name: '生成 2 单草稿订单' }).click();
+    });
+    await flush();
+
+    expect(store.run).toHaveBeenCalledTimes(2);
+    expect(store.run.mock.calls[0][0].type).toBe('order.create');
+    expect(store.run.mock.calls[0][0].payload.lines).toHaveLength(2);
+    expect(store.run.mock.calls[1][0].type).toBe('order.create');
+    expect(store.run.mock.calls[1][0].payload.tradeScope).toBe('domestic');
+    expect(store.run.mock.calls[1][0].payload.currency).toBe('CNY');
+
+    expect(dialog.textContent).toContain('导入完成：成功 1 单，失败 1 单');
+    expect(dialog.textContent).toContain('模拟第一单拒绝');
+
+    // 点击「查看订单」跳转到新创建的订单详情
+    await act(async () => {
+      getByRole(dialog, 'button', { name: '查看订单' }).click();
+    });
+    expect(go).toHaveBeenCalledWith('orders/detail', 'ord-created-2', { section: 'garment' });
+  });
+
+  it('skips invalid CSV orders while still allowing valid ones to import', async () => {
+    renderList();
+    await act(async () => {
+      getByRole(host, 'button', { name: '批量导入' }).click();
+    });
+    const dialog = getByRole(document.body, 'dialog', { name: '批量导入订单' });
+
+    const csv = [
+      ORDER_TEMPLATE_HEADERS.join(','),
+      'C-A,PO-CSV-OK,面料,外贸出口,SS27,EUR,2026-10-16,2026-12-20,精纺面料,Worsted,F-01,200,米,45,,Line 1,陈明',
+      '不存在客户,PO-CSV-BAD,面料,外贸出口,SS27,EUR,,2026-12-20,异常面料,,F-02,-10,米,45,,,',
+    ].join('\n');
+    const csvFile = new File([csv], 'orders.csv', { type: 'text/csv' });
+    (csvFile as any).text = async () => csv;
+    await uploadToDialog(csvFile);
+
+    expect(dialog.textContent).toContain('可导入 1 单');
+    expect(dialog.textContent).toContain('待修正 1 单');
+    expect(dialog.textContent).toContain('未找到客户');
+
+    // 切换到逐行明细页签可查看逐行状态
+    await act(async () => {
+      getByRole(dialog, 'tab', { name: /逐行明细/ }).click();
+    });
+    expect(dialog.textContent).toContain('精纺面料');
+    expect(dialog.textContent).toContain('数量必须大于 0');
+
+    // 下载标准模板不报错
+    await act(async () => {
+      getByRole(dialog, 'button', { name: '下载标准模板' }).click();
+    });
+
+    store.run.mockResolvedValueOnce({ requestId: 'req-ok', revision: 1, result: { orderId: 'ord-csv-1' } });
+    await act(async () => {
+      getByRole(dialog, 'button', { name: '生成 1 单草稿订单' }).click();
+    });
+    await flush();
+
+    expect(store.run).toHaveBeenCalledTimes(1);
+    expect(store.run.mock.calls[0][0].payload).toMatchObject({
+      type: 'fabric',
+      customerId: 'cust-a',
+      ownerId: 'u-2',
+      currency: 'EUR',
+      season: 'SS27',
+    });
+    expect(dialog.textContent).toContain('全部导入完成（1 单草稿）');
+  });
+
+  it('pauses remaining batch orders if a command returns mistPendingCommand uncertainty', async () => {
+    renderList();
+    await act(async () => {
+      getByRole(host, 'button', { name: '批量导入' }).click();
+    });
+    const dialog = getByRole(document.body, 'dialog', { name: '批量导入订单' });
+
+    const bytes = buildOrderImportTemplateWorkbook({ defaultType: 'garment' });
+    const xlsxFile = new File([bytes], 'orders.xlsx', {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+    (xlsxFile as any).arrayBuffer = async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    await uploadToDialog(xlsxFile);
+
+    const uncertainErr = Object.assign(new Error('网络中断，结果待核对'), { mistPendingCommand: { requestId: 'req-u1' } });
+    store.run.mockRejectedValueOnce(uncertainErr);
+
+    await act(async () => {
+      getByRole(dialog, 'button', { name: '生成 2 单草稿订单' }).click();
+    });
+    await flush();
+
+    expect(store.run).toHaveBeenCalledTimes(1);
+    expect(dialog.textContent).toContain('已暂停');
+    expect(dialog.textContent).toContain('上一笔请求结果待核对，已暂停后续导入');
+  });
+});

@@ -1,0 +1,1022 @@
+/**
+ * 确定性订单 Excel / CSV 批量导入解析、校验、分组与模板生成（纯函数，零 AI 幻觉）。
+ * - 复用已有 `xlsx` 依赖；支持 `.xlsx` / `.xls` / `.csv`。
+ * - 按「PO/合同号 + 客户」自动聚合多行条目为草稿订单，并生成可直接提交 `order.create` 的载荷。
+ */
+import * as XLSX from 'xlsx';
+import { isCalendarDay } from '../../../../server/src/shared/mistBusinessClock';
+import { createOrderGovernance, type OrderGovernanceFields, type OrderGovernanceInput } from '../../../../server/src/shared/mistOrderGovernance';
+import { relationHoldReason } from '../../../../server/src/shared/mistRelationHold';
+import type { MistCustomer, MistOrder, MistOrderInput, MistState } from '../../../../server/src/shared/mistWorkspace';
+import { lineAmount, mistMoneyMinor } from '../../../../server/src/shared/mistWorkspacePure';
+import { activeCustomers } from './activeCustomers';
+import { downloadGeneratedBlob } from './exportRequests';
+import type { MistMemberOption } from './members';
+import { paymentTermPatch, splitIncoterm } from './tradeOptions';
+
+export const ORDER_IMPORT_MAX_ROWS = 1000;
+export const ORDER_IMPORT_MAX_LINES_PER_ORDER = 200;
+
+export const ORDER_TEMPLATE_HEADERS = [
+  '客户名/编号',
+  'PO号',
+  '业务板块',
+  '贸易类型',
+  '季节',
+  '币种',
+  '下单日期',
+  '表头交期',
+  '品名',
+  '英文品名',
+  '款号/品号',
+  '数量',
+  '单位',
+  '单价',
+  '条目交期',
+  '条目备注/客户行号',
+  '负责人姓名',
+] as const;
+
+type OrderColumnKey =
+  | 'customer'
+  | 'poNumber'
+  | 'domain'
+  | 'tradeScope'
+  | 'season'
+  | 'currency'
+  | 'orderDate'
+  | 'headerDue'
+  | 'name'
+  | 'nameEn'
+  | 'style'
+  | 'qty'
+  | 'unit'
+  | 'price'
+  | 'lineDue'
+  | 'note'
+  | 'owner';
+
+const ORDER_COLUMN_ALIASES: Record<OrderColumnKey, readonly string[]> = {
+  customer: ['客户名/编号', '客户', '客户名称', '客户名', '客户编号', '客户代码', 'customer', 'customername', 'customercode'],
+  poNumber: ['po号', 'po', 'po/合同号', '合同号', '客户po', '客户po号', 'ponumber', 'pono', 'contractno'],
+  domain: ['业务板块', '板块', '订单类型', '类型', 'domain', 'type', 'businessunit', 'ordertype'],
+  tradeScope: ['贸易类型', '贸易范围', '内外贸', 'tradescope', 'tradetype'],
+  season: ['季节', '季节/批次', '批次', 'season'],
+  currency: ['币种', '货币', 'currency'],
+  orderDate: ['下单日期', 'po日期', '客户下单日期', 'orderdate'],
+  headerDue: ['表头交期', '交期', '订单交期', '主单交期', 'due', 'duedate', 'headerdue', 'deliverydate'],
+  name: ['品名', '产品名称', '商品名称', '款式名称', 'name', 'itemname', 'productname'],
+  nameEn: ['英文品名', 'englishname', 'nameen', 'enname'],
+  style: ['款号/品号', '款号', '品号', '货号', '布号', 'style', 'sku', 'styleno', 'article'],
+  qty: ['数量', 'qty', 'quantity'],
+  unit: ['单位', '计量单位', 'unit'],
+  price: ['单价', '销售单价', '含税单价', 'price', 'unitprice'],
+  lineDue: ['条目交期', '行交期', '分交期', 'linedue', 'itemdue'],
+  note: ['条目备注/客户行号', '条目备注', '客户行号', '备注', 'linenote', 'note', 'remarks', 'lineno'],
+  owner: ['负责人姓名', '负责人', '业务员', '跟单', 'owner', 'ownername', 'sales'],
+};
+
+export type ParsedOrderRow = {
+  rowNumber: number;
+  customerRaw: string;
+  customerId: string;
+  customerName: string;
+  poNumber: string;
+  domain: 'garment' | 'fabric' | null;
+  domainExplicit: boolean;
+  tradeScope: 'export' | 'domestic' | null;
+  tradeScopeExplicit: boolean;
+  season: string;
+  currencyRaw: string;
+  orderDate: string;
+  headerDue: string;
+  name: string;
+  nameEn: string;
+  style: string;
+  qty: number | null;
+  unit: string;
+  price: number | null;
+  lineDue: string;
+  note: string;
+  ownerRaw: string;
+  ownerId: string;
+  ownerName: string;
+  groupKey: string;
+  errors: string[];
+  warnings: string[];
+};
+
+export type ParsedOrderGroup = {
+  groupKey: string;
+  rowNumbers: number[];
+  customerId: string;
+  customerName: string;
+  poNumber: string;
+  type: 'garment' | 'fabric';
+  tradeScope: 'export' | 'domestic';
+  season: string;
+  currency: string;
+  orderDate?: string;
+  due: string;
+  ownerId: string;
+  ownerName: string;
+  lineCount: number;
+  totalQtySummary: string;
+  totalAmount: number | null;
+  duplicatePoOrderCodes: string[];
+  errors: string[];
+  warnings: string[];
+  valid: boolean;
+  payload: MistOrderInput | null;
+};
+
+export type OrderImportParseResult = {
+  rows: ParsedOrderRow[];
+  groups: ParsedOrderGroup[];
+  validGroups: ParsedOrderGroup[];
+  invalidGroups: ParsedOrderGroup[];
+  fatalError: string;
+};
+
+export type OrderImportContext = {
+  state: Pick<MistState, 'customers' | 'orders' | 'market'>;
+  members: readonly MistMemberOption[];
+  defaultOwnerId: string;
+  defaultType?: 'garment' | 'fabric';
+};
+
+/** 去除空白与常见标点，用于表头匹配。 */
+export function normalizeHeaderKey(raw: unknown): string {
+  return String(raw ?? '')
+    .replace(/^\uFEFF/, '')
+    .replace(/[*＊]/g, '')
+    .replace(/[\s_\u3000()（）:：-]+/g, '')
+    .trim()
+    .toLowerCase();
+}
+
+/** 文本规范化，用于名称去空白与大小写无关匹配。 */
+export function normalizeLookupText(raw: string): string {
+  return raw.trim().toLowerCase().replace(/[\s\u3000]+/g, '');
+}
+
+/** 严格 RFC 4180 CSV 解析器，保留带引号字段与换行，正确处理中文 UTF-8。 */
+export function parseCsvText(text: string): string[][] {
+  const clean = text.replace(/^\uFEFF/, '');
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let value = '';
+  let quoted = false;
+  let closed = false;
+
+  const pushCell = () => {
+    row.push(value);
+    value = '';
+    closed = false;
+  };
+  const pushRow = () => {
+    pushCell();
+    rows.push(row);
+    row = [];
+  };
+
+  for (let i = 0; i < clean.length; i++) {
+    const ch = clean[i];
+    if (quoted) {
+      if (ch === '"') {
+        if (clean[i + 1] === '"') {
+          value += '"';
+          i++;
+        } else {
+          quoted = false;
+          closed = true;
+        }
+      } else {
+        value += ch;
+      }
+      continue;
+    }
+    if (closed && ch !== ',' && ch !== '\n' && ch !== '\r') {
+      if (/\s/.test(ch)) continue;
+      throw new Error('CSV 引号结束后存在无效字符，请检查文件内容');
+    }
+    if (ch === '"') {
+      if (value.trim()) throw new Error('CSV 单元格引号位置无效，请检查文件内容');
+      quoted = true;
+      value = '';
+    } else if (ch === ',') {
+      pushCell();
+    } else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && clean[i + 1] === '\n') i++;
+      pushRow();
+    } else {
+      value += ch;
+    }
+  }
+  if (quoted) throw new Error('CSV 引号未闭合，请检查文件内容');
+  if (row.length > 0 || value.length > 0) pushRow();
+  return rows;
+}
+
+/** 读取 `.xlsx` / `.xls` / `.csv` 为二维原始单元格矩阵。 */
+export function parseSpreadsheetMatrix(input: ArrayBuffer | Uint8Array | string, fileName = ''): unknown[][] {
+  if (typeof input === 'string') {
+    return parseCsvText(input);
+  }
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  if (!bytes.byteLength) {
+    throw new Error('上传的文件为空');
+  }
+  const lower = fileName.trim().toLowerCase();
+  if (lower.endsWith('.csv')) {
+    const decoded = new TextDecoder('utf-8').decode(bytes);
+    return parseCsvText(decoded);
+  }
+  let workbook: XLSX.WorkBook;
+  try {
+    workbook = XLSX.read(bytes, { type: 'array', cellDates: false, raw: true });
+  } catch {
+    throw new Error('无法解析表格文件，请确认文件为有效的 .xlsx、.xls 或 .csv 格式');
+  }
+  const firstSheetName = workbook.SheetNames[0];
+  if (!firstSheetName) {
+    throw new Error('表格中未找到工作表');
+  }
+  const sheet = workbook.Sheets[firstSheetName];
+  return XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, raw: true, defval: '' });
+}
+
+/** 在浏览器 / jsdom 环境中读取 File 为 ArrayBuffer 或 CSV 文本。 */
+export async function readBrowserSpreadsheetFile(file: File): Promise<ArrayBuffer | string> {
+  const isCsv = file.name.trim().toLowerCase().endsWith('.csv') || file.type === 'text/csv';
+  if (isCsv) {
+    if (typeof file.text === 'function') return file.text();
+    return new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result ?? ''));
+      reader.onerror = () => reject(new Error('文件读取失败'));
+      reader.readAsText(file, 'utf-8');
+    });
+  }
+  if (typeof file.arrayBuffer === 'function') return file.arrayBuffer();
+  return new Promise<ArrayBuffer>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (reader.result instanceof ArrayBuffer) resolve(reader.result);
+      else reject(new Error('文件读取失败'));
+    };
+    reader.onerror = () => reject(new Error('文件读取失败'));
+    reader.readAsArrayBuffer(file);
+  });
+}
+
+function cellText(raw: unknown): string {
+  if (raw === null || raw === undefined) return '';
+  if (typeof raw === 'string') return raw.replace(/^\uFEFF/, '').trim();
+  if (typeof raw === 'number') return Number.isFinite(raw) ? String(Number(raw.toPrecision(12))) : '';
+  if (typeof raw === 'boolean') return raw ? 'true' : 'false';
+  return String(raw).trim();
+}
+
+/** 确定性解析日期单元格（支持 Excel 序列号、YYYY-MM-DD、YYYY/MM/DD、YYYY.MM.DD、YYYY年M月D日）。 */
+export function parseSpreadsheetDate(raw: unknown, label: string): { value: string; error?: string } {
+  if (raw === null || raw === undefined || raw === '') return { value: '' };
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || raw < 1 || raw > 2958465) {
+      return { value: String(raw), error: `${label}日期数值无效` };
+    }
+    const parsed = XLSX.SSF.parse_date_code(raw);
+    if (!parsed || !parsed.y || !parsed.m || !parsed.d) {
+      return { value: String(raw), error: `${label}日期格式无效` };
+    }
+    const iso = `${String(parsed.y).padStart(4, '0')}-${String(parsed.m).padStart(2, '0')}-${String(parsed.d).padStart(2, '0')}`;
+    if (!isCalendarDay(iso)) return { value: iso, error: `${label}不是有效的日历日期` };
+    return { value: iso };
+  }
+  if (raw instanceof Date) {
+    if (!Number.isFinite(raw.getTime())) return { value: '', error: `${label}日期无效` };
+    const iso = `${raw.getFullYear()}-${String(raw.getMonth() + 1).padStart(2, '0')}-${String(raw.getDate()).padStart(2, '0')}`;
+    return isCalendarDay(iso) ? { value: iso } : { value: iso, error: `${label}不是有效的日历日期` };
+  }
+  const text = cellText(raw).replace(/^'/, '');
+  if (!text) return { value: '' };
+  const match = /^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?$/.exec(text);
+  if (!match) {
+    return { value: text, error: `${label}格式无效（请使用 YYYY-MM-DD）` };
+  }
+  const iso = `${match[1]}-${match[2].padStart(2, '0')}-${match[3].padStart(2, '0')}`;
+  if (!isCalendarDay(iso)) {
+    return { value: text, error: `${label}「${text}」不是有效的日历日期` };
+  }
+  return { value: iso };
+}
+
+/** 确定性解析数字单元格（支持千分位逗号与 Excel 浮点精度归一）。 */
+export function parseSpreadsheetNumber(raw: unknown, label: string): { value: number | null; error?: string } {
+  if (raw === null || raw === undefined || raw === '') return { value: null };
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) return { value: null, error: `${label}须为有效数字` };
+    return { value: Number(raw.toPrecision(12)) };
+  }
+  const text = cellText(raw).replace(/^'/, '');
+  if (!text) return { value: null };
+  const normalized = text.replace(/,/g, '');
+  if (text.includes(',') && !/^[+-]?\d{1,3}(?:,\d{3})*(?:\.\d+)?$/.test(text)) {
+    return { value: null, error: `${label}「${text}」数字格式无效` };
+  }
+  if (!/^[+-]?\d+(?:\.\d+)?$/.test(normalized)) {
+    return { value: null, error: `${label}「${text}」须为有效数字` };
+  }
+  const num = Number(normalized);
+  if (!Number.isFinite(num)) return { value: null, error: `${label}须为有效数字` };
+  return { value: num };
+}
+
+function parseDomain(raw: string): { value: 'garment' | 'fabric' | null; error?: string } {
+  const s = normalizeLookupText(raw);
+  if (!s) return { value: null };
+  if (['面料', '面料订单', 'fabric', 'fabrics'].includes(s)) return { value: 'fabric' };
+  if (['成衣', '成衣订单', '服装', '服装订单', 'garment', 'garments', 'apparel'].includes(s)) return { value: 'garment' };
+  return { value: null, error: `业务板块「${raw}」无效（请填 面料 或 成衣）` };
+}
+
+function parseTradeScope(raw: string): { value: 'export' | 'domestic' | null; error?: string } {
+  const s = normalizeLookupText(raw).replace(/[()（）]/g, '');
+  if (!s) return { value: null };
+  if (['外贸出口', '外贸', '出口', 'export'].includes(s)) return { value: 'export' };
+  if (['国内贸易', '国内贸易内销', '内销', '国内', 'domestic'].includes(s)) return { value: 'domestic' };
+  return { value: null, error: `贸易类型「${raw}」无效（请填 外贸出口 或 国内贸易）` };
+}
+
+function matchCustomer(
+  raw: string,
+  state: Pick<MistState, 'customers' | 'market'>,
+): { customer: MistCustomer | null; error?: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { customer: null, error: '缺少客户名/编号' };
+  const lower = trimmed.toLowerCase();
+  const norm = normalizeLookupText(trimmed);
+  const all = state.customers ?? [];
+  const activeSet = new Set(activeCustomers(state as MistState).map(c => c.id));
+
+  const pick = (candidates: MistCustomer[]) => {
+    if (candidates.length === 1) return candidates[0];
+    if (candidates.length > 1) {
+      const activeOnly = candidates.filter(c => activeSet.has(c.id));
+      if (activeOnly.length === 1) return activeOnly[0];
+      return 'AMBIGUOUS' as const;
+    }
+    return null;
+  };
+
+  const matched =
+    pick(all.filter(c => (c.code || '').trim().toLowerCase() === lower)) ??
+    pick(all.filter(c => (c.name || '').trim().toLowerCase() === lower)) ??
+    pick(all.filter(c => normalizeLookupText(c.code || '') === norm || normalizeLookupText(c.name || '') === norm));
+
+  if (matched === 'AMBIGUOUS') {
+    return { customer: null, error: `客户「${trimmed}」匹配到多个客户，请填写准确客户编号` };
+  }
+  if (!matched) {
+    return { customer: null, error: `未找到客户「${trimmed}」` };
+  }
+  if (!activeSet.has(matched.id)) {
+    return { customer: null, error: `客户「${matched.name}」已停用归档，不能新建订单` };
+  }
+  const hold = relationHoldReason(state as MistState, { customerId: matched.id });
+  if (hold) {
+    return { customer: null, error: hold };
+  }
+  return { customer: matched };
+}
+
+function matchOwner(
+  raw: string,
+  members: readonly MistMemberOption[],
+  defaultOwnerId: string,
+): { ownerId: string; ownerName: string; error?: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    const def = members.find(m => m.id === defaultOwnerId);
+    if (!def) return { ownerId: '', ownerName: '', error: '未指定负责人且当前登录人不在公司成员名册中' };
+    return { ownerId: def.id, ownerName: def.name };
+  }
+  const lower = trimmed.toLowerCase();
+  const norm = normalizeLookupText(trimmed);
+  const byId = members.filter(m => m.id.trim().toLowerCase() === lower);
+  if (byId.length === 1) return { ownerId: byId[0].id, ownerName: byId[0].name };
+
+  const byExact = members.filter(m => m.name.trim().toLowerCase() === lower);
+  if (byExact.length === 1) return { ownerId: byExact[0].id, ownerName: byExact[0].name };
+  if (byExact.length > 1) return { ownerId: '', ownerName: trimmed, error: `负责人「${trimmed}」存在重名，请填写账号 ID` };
+
+  const byNorm = members.filter(m => normalizeLookupText(m.name) === norm);
+  if (byNorm.length === 1) return { ownerId: byNorm[0].id, ownerName: byNorm[0].name };
+  if (byNorm.length > 1) return { ownerId: '', ownerName: trimmed, error: `负责人「${trimmed}」存在重名，请填写账号 ID` };
+
+  return { ownerId: '', ownerName: trimmed, error: `未找到负责人「${trimmed}」` };
+}
+
+function applyCustomerContractDefaults(
+  base: OrderGovernanceInput,
+  customer: Pick<MistCustomer, 'terms' | 'incoterm'> | null,
+  tradeScope: 'export' | 'domestic',
+): OrderGovernanceInput {
+  if (!customer) return base;
+  const parts = customer.incoterm ? splitIncoterm(customer.incoterm) : null;
+  return {
+    ...base,
+    ...(!base.paymentNote.trim() && customer.terms ? paymentTermPatch(customer.terms) : {}),
+    ...(tradeScope !== 'domestic' && !base.incoterm.trim() && parts
+      ? {
+          incoterm: parts.code || customer.incoterm.trim(),
+          ...(parts.code && parts.place.trim() && !base.deliveryPlace.trim() ? { deliveryPlace: parts.place.trim() } : {}),
+        }
+      : {}),
+  };
+}
+
+function activeOrderPoLookup(orders: readonly MistOrder[]) {
+  const byCustomerPo = new Map<string, string[]>();
+  const byAnyPo = new Map<string, string[]>();
+  for (const order of orders) {
+    const gov = (order as MistOrder & { governance?: OrderGovernanceFields }).governance;
+    if (['void', 'cancelled'].includes(gov?.status || '')) continue;
+    const po = (gov?.contract?.poNumber || '').trim().toLowerCase();
+    if (!po) continue;
+    const custKey = `${order.customerId}::${po}`;
+    byCustomerPo.set(custKey, [...(byCustomerPo.get(custKey) ?? []), order.code]);
+    byAnyPo.set(po, [...(byAnyPo.get(po) ?? []), order.code]);
+  }
+  return { byCustomerPo, byAnyPo };
+}
+
+function mapColumns(headerRow: unknown[]): { map: Partial<Record<OrderColumnKey, number>>; error?: string } {
+  const map: Partial<Record<OrderColumnKey, number>> = {};
+  const normalizedHeaders = headerRow.map(normalizeHeaderKey);
+  const aliasIndex = new Map<string, OrderColumnKey>();
+  for (const [key, aliases] of Object.entries(ORDER_COLUMN_ALIASES) as Array<[OrderColumnKey, readonly string[]]>) {
+    for (const alias of aliases) {
+      aliasIndex.set(normalizeHeaderKey(alias), key);
+    }
+  }
+  for (let i = 0; i < normalizedHeaders.length; i++) {
+    const h = normalizedHeaders[i];
+    if (!h) continue;
+    const key = aliasIndex.get(h);
+    if (!key) continue;
+    if (map[key] !== undefined) {
+      return { map, error: `表头包含重复列「${cellText(headerRow[i])}」` };
+    }
+    map[key] = i;
+  }
+  const missing: string[] = [];
+  if (map.customer === undefined) missing.push('客户名/编号');
+  if (map.name === undefined) missing.push('品名');
+  if (map.style === undefined) missing.push('款号/品号');
+  if (map.qty === undefined) missing.push('数量');
+  if (map.price === undefined) missing.push('单价');
+  if (missing.length) {
+    return { map, error: `缺少必需列：${missing.join('、')}。请先下载标准模板核对表头` };
+  }
+  return { map };
+}
+
+/** 解析并校验订单批量导入表格（确定性分组聚合为草稿订单载荷）。 */
+export function parseOrderImportRows(matrix: unknown[][], ctx: OrderImportContext): OrderImportParseResult {
+  const empty = (fatalError: string): OrderImportParseResult => ({
+    rows: [],
+    groups: [],
+    validGroups: [],
+    invalidGroups: [],
+    fatalError,
+  });
+
+  if (!matrix.length) return empty('表格为空，请先填写至少一条订单明细');
+
+  const headerIndex = matrix.findIndex(r => r.some(cell => cellText(cell) !== ''));
+  if (headerIndex < 0) return empty('表格为空，请先填写至少一条订单明细');
+
+  const headerRow = matrix[headerIndex];
+  const { map, error: headerError } = mapColumns(headerRow);
+  if (headerError) return empty(headerError);
+
+  const dataSlice = matrix.slice(headerIndex + 1);
+  const nonEmptyEntries: Array<{ rowNumber: number; cells: unknown[] }> = [];
+  for (let i = 0; i < dataSlice.length; i++) {
+    const cells = dataSlice[i] ?? [];
+    if (cells.some(cell => cellText(cell) !== '')) {
+      nonEmptyEntries.push({ rowNumber: headerIndex + i + 2, cells });
+    }
+  }
+  if (!nonEmptyEntries.length) return empty('表格中没有数据行，请至少填写一条订单明细');
+  if (nonEmptyEntries.length > ORDER_IMPORT_MAX_ROWS) {
+    return empty(`单次最多导入 ${ORDER_IMPORT_MAX_ROWS} 行明细（当前 ${nonEmptyEntries.length} 行），请拆分文件后分批导入`);
+  }
+
+  const getCell = (cells: unknown[], key: OrderColumnKey): unknown => {
+    const idx = map[key];
+    return idx === undefined ? '' : cells[idx];
+  };
+
+  const parsedRows: ParsedOrderRow[] = [];
+  const customerById = new Map<string, MistCustomer>();
+  for (const c of ctx.state.customers ?? []) customerById.set(c.id, c);
+
+  for (const { rowNumber, cells } of nonEmptyEntries) {
+    const errors: string[] = [];
+    const warnings: string[] = [];
+
+    const customerRaw = cellText(getCell(cells, 'customer'));
+    const customerRes = matchCustomer(customerRaw, ctx.state);
+    if (customerRes.error) errors.push(customerRes.error);
+
+    const poNumber = cellText(getCell(cells, 'poNumber'));
+    if (poNumber.length > 120) errors.push('PO号最多 120 字');
+
+    const domainRaw = cellText(getCell(cells, 'domain'));
+    const domainRes = parseDomain(domainRaw);
+    if (domainRes.error) errors.push(domainRes.error);
+
+    const tradeScopeRaw = cellText(getCell(cells, 'tradeScope'));
+    const tradeScopeRes = parseTradeScope(tradeScopeRaw);
+    if (tradeScopeRes.error) errors.push(tradeScopeRes.error);
+
+    const season = cellText(getCell(cells, 'season'));
+    if (season.length > 60) errors.push('季节最多 60 字');
+
+    const currencyRaw = cellText(getCell(cells, 'currency')).toUpperCase();
+
+    const orderDateRes = parseSpreadsheetDate(getCell(cells, 'orderDate'), '下单日期');
+    if (orderDateRes.error) errors.push(orderDateRes.error);
+
+    const headerDueRes = parseSpreadsheetDate(getCell(cells, 'headerDue'), '表头交期');
+    if (headerDueRes.error) errors.push(headerDueRes.error);
+
+    const name = cellText(getCell(cells, 'name'));
+    if (!name) errors.push('缺少品名');
+    else if (name.length > 200) errors.push('品名最多 200 字');
+
+    const nameEn = cellText(getCell(cells, 'nameEn'));
+    if (nameEn.length > 200) errors.push('英文品名最多 200 字');
+
+    const style = cellText(getCell(cells, 'style'));
+    if (!style) errors.push('缺少款号/品号');
+    else if (style.length > 120) errors.push('款号/品号最多 120 字');
+
+    const qtyRes = parseSpreadsheetNumber(getCell(cells, 'qty'), '数量');
+    if (qtyRes.error) {
+      errors.push(qtyRes.error);
+    } else if (qtyRes.value === null) {
+      errors.push('缺少数量');
+    } else if (qtyRes.value <= 0) {
+      errors.push('数量必须大于 0');
+    } else if (!/^\d{1,9}(\.\d{1,4})?$/.test(String(qtyRes.value))) {
+      errors.push('数量最多支持四位小数');
+    }
+
+    const unit = cellText(getCell(cells, 'unit'));
+    if (unit.length > 20) errors.push('单位最多 20 字');
+
+    const priceRes = parseSpreadsheetNumber(getCell(cells, 'price'), '单价');
+    if (priceRes.error) {
+      errors.push(priceRes.error);
+    } else if (priceRes.value === null) {
+      errors.push('缺少单价');
+    } else if (priceRes.value < 0) {
+      errors.push('单价不能为负数');
+    } else {
+      try {
+        mistMoneyMinor(priceRes.value);
+      } catch (e) {
+        errors.push(e instanceof Error ? e.message : '单价最多两位小数');
+      }
+    }
+
+    if (qtyRes.value !== null && qtyRes.value > 0 && priceRes.value !== null && priceRes.value >= 0 && errors.length === 0) {
+      try {
+        lineAmount(qtyRes.value, priceRes.value);
+      } catch (e) {
+        errors.push(e instanceof Error ? e.message : '条目金额超出支持范围');
+      }
+    }
+
+    const lineDueRes = parseSpreadsheetDate(getCell(cells, 'lineDue'), '条目交期');
+    if (lineDueRes.error) errors.push(lineDueRes.error);
+
+    const note = cellText(getCell(cells, 'note'));
+    if (note.length > 300) errors.push('条目备注/客户行号最多 300 字');
+
+    const ownerRaw = cellText(getCell(cells, 'owner'));
+    const ownerRes = ownerRaw
+      ? matchOwner(ownerRaw, ctx.members, ctx.defaultOwnerId)
+      : { ownerId: '', ownerName: '' };
+    if (ownerRes.error) errors.push(ownerRes.error);
+
+    const customerKey = customerRes.customer
+      ? `cid:${customerRes.customer.id}`
+      : `raw:${normalizeLookupText(customerRaw) || `row-${rowNumber}`}`;
+    const groupKey = poNumber
+      ? `${customerKey}::po::${poNumber.toLowerCase()}`
+      : `${customerKey}::row::${rowNumber}`;
+
+    parsedRows.push({
+      rowNumber,
+      customerRaw,
+      customerId: customerRes.customer?.id ?? '',
+      customerName: customerRes.customer?.name ?? (customerRaw || '未填客户'),
+      poNumber,
+      domain: domainRes.value,
+      domainExplicit: domainRes.value !== null,
+      tradeScope: tradeScopeRes.value,
+      tradeScopeExplicit: tradeScopeRes.value !== null,
+      season,
+      currencyRaw,
+      orderDate: orderDateRes.error ? '' : orderDateRes.value,
+      headerDue: headerDueRes.error ? '' : headerDueRes.value,
+      name,
+      nameEn,
+      style,
+      qty: qtyRes.value,
+      unit,
+      price: priceRes.value,
+      lineDue: lineDueRes.error ? '' : lineDueRes.value,
+      note,
+      ownerRaw,
+      ownerId: ownerRes.ownerId,
+      ownerName: ownerRes.ownerName,
+      groupKey,
+      errors,
+      warnings,
+    });
+  }
+
+  // 按 groupKey 顺序分组
+  const groupOrder: string[] = [];
+  const grouped = new Map<string, ParsedOrderRow[]>();
+  for (const row of parsedRows) {
+    if (!grouped.has(row.groupKey)) {
+      groupOrder.push(row.groupKey);
+      grouped.set(row.groupKey, []);
+    }
+    grouped.get(row.groupKey)!.push(row);
+  }
+
+  const poLookup = activeOrderPoLookup(ctx.state.orders ?? []);
+  const groups: ParsedOrderGroup[] = [];
+
+  for (const groupKey of groupOrder) {
+    const rows = grouped.get(groupKey)!;
+    const first = rows[0];
+    const groupErrors: string[] = [];
+    const groupWarnings: string[] = [];
+
+    if (rows.length > ORDER_IMPORT_MAX_LINES_PER_ORDER) {
+      groupErrors.push(`单笔订单最多 ${ORDER_IMPORT_MAX_LINES_PER_ORDER} 个条目（当前 ${rows.length} 个）`);
+    }
+
+    // 统一归并同 PO 组内的表头字段（首个非空值生效；后续显式填写不同值则报错）
+    const pickConsistent = <T extends string>(
+      label: string,
+      extractor: (r: ParsedOrderRow) => T | '',
+      format: (value: T) => string = v => v,
+    ): T | '' => {
+      let chosen: T | '' = '';
+      for (const r of rows) {
+        const val = extractor(r);
+        if (!val) continue;
+        if (!chosen) {
+          chosen = val;
+        } else if (chosen !== val) {
+          const msg = `第 ${r.rowNumber} 行${label}「${format(val)}」与同 PO 首行「${format(chosen)}」不一致`;
+          r.errors.push(msg);
+          groupErrors.push(msg);
+        }
+      }
+      return chosen;
+    };
+
+    const resolvedDomain =
+      (pickConsistent(
+        '业务板块',
+        r => (r.domainExplicit ? r.domain! : ''),
+        v => (v === 'fabric' ? '面料' : '成衣'),
+      ) as 'garment' | 'fabric' | '') ||
+      ctx.defaultType ||
+      'garment';
+    const resolvedTradeScope =
+      (pickConsistent(
+        '贸易类型',
+        r => (r.tradeScopeExplicit ? r.tradeScope! : ''),
+        v => (v === 'domestic' ? '国内贸易' : '外贸出口'),
+      ) as 'export' | 'domestic' | '') ||
+      'export';
+    const resolvedSeason = pickConsistent('季节', r => r.season);
+    if (!resolvedSeason) {
+      const msg = '缺少季节';
+      first.errors.push(msg);
+      groupErrors.push(msg);
+    }
+
+    const resolvedOrderDate = pickConsistent('下单日期', r => r.orderDate);
+    let resolvedDue = pickConsistent('表头交期', r => r.headerDue);
+    if (!resolvedDue) {
+      const earliestLineDue = rows
+        .map(r => r.lineDue)
+        .filter(Boolean)
+        .sort()[0];
+      if (earliestLineDue) {
+        resolvedDue = earliestLineDue;
+      } else {
+        const msg = '缺少表头交期（且未填条目交期）';
+        first.errors.push(msg);
+        groupErrors.push(msg);
+      }
+    }
+
+    const explicitOwnerId = pickConsistent(
+      '负责人',
+      r => r.ownerId,
+      id => ctx.members.find(m => m.id === id)?.name || id,
+    );
+    let resolvedOwnerId = explicitOwnerId;
+    let resolvedOwnerName = rows.find(r => r.ownerId === explicitOwnerId)?.ownerName || '';
+    if (!resolvedOwnerId) {
+      const def = matchOwner('', ctx.members, ctx.defaultOwnerId);
+      if (def.error) {
+        first.errors.push(def.error);
+        groupErrors.push(def.error);
+      } else {
+        resolvedOwnerId = def.ownerId;
+        resolvedOwnerName = def.ownerName;
+      }
+    }
+
+    const customer = first.customerId ? customerById.get(first.customerId) ?? null : null;
+
+    // 币种规则：内销自动 CNY；外贸取填写币种或客户默认币种或 USD
+    let resolvedCurrency = '';
+    if (resolvedTradeScope === 'domestic') {
+      resolvedCurrency = 'CNY';
+      const nonCny = rows.find(r => r.currencyRaw && r.currencyRaw !== 'CNY');
+      if (nonCny) {
+        const warn = `国内贸易币种已自动调整为 CNY（原值 ${nonCny.currencyRaw}）`;
+        nonCny.warnings.push(warn);
+        groupWarnings.push(warn);
+      }
+    } else {
+      const explicitCurrency = pickConsistent('币种', r => r.currencyRaw);
+      resolvedCurrency = explicitCurrency || (customer?.currency || 'USD').toUpperCase();
+      if (!/^[A-Z]{3}$/.test(resolvedCurrency)) {
+        const msg = `币种「${resolvedCurrency}」无效（须为三位代码如 USD / EUR / CNY）`;
+        first.errors.push(msg);
+        groupErrors.push(msg);
+      }
+    }
+
+    if (!first.poNumber) {
+      groupWarnings.push('未填 PO 号，已按单行建单；提交主单审批前需补填 PO/合同号');
+    }
+
+    // 重复 PO 提醒（不阻断建单，明确提示）
+    let duplicatePoOrderCodes: string[] = [];
+    if (first.poNumber) {
+      const poLower = first.poNumber.toLowerCase();
+      const sameCust = first.customerId ? poLookup.byCustomerPo.get(`${first.customerId}::${poLower}`) : undefined;
+      const anyCust = poLookup.byAnyPo.get(poLower);
+      if (sameCust?.length) {
+        duplicatePoOrderCodes = sameCust;
+        groupWarnings.push(`重复 PO 提醒：该客户已有相同 PO「${first.poNumber}」（${sameCust.join('、')}）`);
+      } else if (anyCust?.length) {
+        duplicatePoOrderCodes = anyCust;
+        groupWarnings.push(`重复 PO 提醒：系统已有相同 PO「${first.poNumber}」（${anyCust.join('、')}）`);
+      }
+    }
+
+    // 汇总行错误
+    for (const r of rows) {
+      for (const err of r.errors) {
+        const tagged = err.startsWith(`第 ${r.rowNumber} 行`) ? err : `第 ${r.rowNumber} 行：${err}`;
+        if (!groupErrors.includes(tagged)) groupErrors.push(tagged);
+      }
+    }
+
+    // 数量汇总 & 总金额（按服务端定点分逻辑）
+    const defaultUnit = resolvedDomain === 'fabric' ? '米' : '件';
+    const unitTotals = new Map<string, number>();
+    let totalCents = 0;
+    let amountValid = true;
+    for (const r of rows) {
+      const lineUnit = r.unit || defaultUnit;
+      if (r.qty !== null && r.qty > 0) {
+        unitTotals.set(lineUnit, Number(((unitTotals.get(lineUnit) ?? 0) + r.qty).toFixed(4)));
+      }
+      if (r.qty !== null && r.qty > 0 && r.price !== null && r.price >= 0) {
+        try {
+          const amt = lineAmount(r.qty, r.price);
+          totalCents += mistMoneyMinor(amt);
+        } catch {
+          amountValid = false;
+        }
+      } else {
+        amountValid = false;
+      }
+    }
+    if (amountValid && !Number.isSafeInteger(totalCents)) {
+      amountValid = false;
+      groupErrors.push('订单总金额超出支持范围');
+    }
+    const totalAmount = amountValid ? totalCents / 100 : null;
+    const totalQtySummary =
+      [...unitTotals].map(([u, q]) => `${q.toLocaleString('en-US', { maximumFractionDigits: 4 })} ${u}`).join(' · ') || '—';
+
+    const valid = groupErrors.length === 0 && !!customer && !!resolvedOwnerId && !!resolvedDue && !!resolvedSeason;
+    let payload: MistOrderInput | null = null;
+    if (valid && customer) {
+      const baseGovernance = createOrderGovernance(
+        { id: () => '', now: '', actorName: '' },
+        { kind: 'external', poNumber: first.poNumber },
+      ).contract;
+      const governance = applyCustomerContractDefaults(baseGovernance, customer, resolvedTradeScope);
+      payload = {
+        type: resolvedDomain,
+        ...(resolvedTradeScope === 'domestic' ? { tradeScope: 'domestic' as const } : {}),
+        customerId: customer.id,
+        season: resolvedSeason,
+        currency: resolvedCurrency,
+        due: resolvedDue,
+        ...(resolvedOrderDate ? { orderDate: resolvedOrderDate } : {}),
+        ownerId: resolvedOwnerId,
+        governance,
+        lines: rows.map(r => ({
+          name: r.name,
+          style: r.style,
+          img: resolvedDomain === 'fabric' ? ('fabric' as const) : ('coat' as const),
+          qty: r.qty!,
+          unit: r.unit || defaultUnit,
+          price: r.price!,
+          ...(resolvedTradeScope !== 'domestic' && r.nameEn ? { nameEn: r.nameEn } : {}),
+          ...(r.lineDue ? { due: r.lineDue } : {}),
+          ...(r.note ? { note: r.note } : {}),
+        })),
+      };
+    }
+
+    groups.push({
+      groupKey,
+      rowNumbers: rows.map(r => r.rowNumber),
+      customerId: first.customerId,
+      customerName: first.customerName,
+      poNumber: first.poNumber,
+      type: resolvedDomain,
+      tradeScope: resolvedTradeScope,
+      season: resolvedSeason,
+      currency: resolvedCurrency,
+      ...(resolvedOrderDate ? { orderDate: resolvedOrderDate } : {}),
+      due: resolvedDue,
+      ownerId: resolvedOwnerId,
+      ownerName: resolvedOwnerName,
+      lineCount: rows.length,
+      totalQtySummary,
+      totalAmount,
+      duplicatePoOrderCodes,
+      errors: groupErrors,
+      warnings: groupWarnings,
+      valid,
+      payload,
+    });
+  }
+
+  return {
+    rows: parsedRows,
+    groups,
+    validGroups: groups.filter(g => g.valid),
+    invalidGroups: groups.filter(g => !g.valid),
+    fatalError: '',
+  };
+}
+
+/** 生成标准订单批量导入 `.xlsx` 模板（仅含合成占位示例，零真实商业数据）。 */
+export function buildOrderImportTemplateWorkbook(options: { defaultType?: 'garment' | 'fabric' } = {}): Uint8Array {
+  const defaultDomainLabel = options.defaultType === 'fabric' ? '面料' : '成衣';
+  const defaultUnit = options.defaultType === 'fabric' ? '米' : '件';
+  const sampleRows: Array<Array<string | number>> = [
+    [...ORDER_TEMPLATE_HEADERS],
+    [
+      '示例客户A',
+      'PO-DEMO-001',
+      defaultDomainLabel,
+      '外贸出口',
+      'AW26',
+      'USD',
+      '2026-10-15',
+      '2026-12-20',
+      options.defaultType === 'fabric' ? '示例精纺面料 A' : '示例羊毛外套 A',
+      options.defaultType === 'fabric' ? 'Sample Worsted Fabric A' : 'Sample Wool Coat A',
+      'DEMO-001',
+      500,
+      defaultUnit,
+      18.5,
+      '2026-12-15',
+      'Line 1',
+      '',
+    ],
+    [
+      '示例客户A',
+      'PO-DEMO-001',
+      defaultDomainLabel,
+      '外贸出口',
+      'AW26',
+      'USD',
+      '2026-10-15',
+      '2026-12-20',
+      options.defaultType === 'fabric' ? '示例混纺面料 B' : '示例羊毛大衣 B',
+      options.defaultType === 'fabric' ? 'Sample Blend Fabric B' : 'Sample Wool Overcoat B',
+      'DEMO-002',
+      300,
+      defaultUnit,
+      22,
+      '2026-12-20',
+      'Line 2',
+      '',
+    ],
+    [
+      '示例客户A',
+      'PO-DEMO-002',
+      defaultDomainLabel,
+      '国内贸易',
+      'AW26',
+      '',
+      '2026-10-16',
+      '2026-12-25',
+      options.defaultType === 'fabric' ? '示例内销面料 C' : '示例内销外套 C',
+      '',
+      'DEMO-003',
+      200,
+      defaultUnit,
+      120,
+      '',
+      '内销自动按 CNY',
+      '',
+    ],
+  ];
+
+  const guideRows: Array<Array<string>> = [
+    ['列名', '是否必填', '填写说明'],
+    ['客户名/编号', '必填', '填写本公司已建档的有效客户名称或客户编号'],
+    ['PO号', '选填', '相同「客户 + PO号」的多行会自动合并为同一笔草稿订单；留空按单行建单'],
+    ['业务板块', '选填', '填写「成衣」或「面料」；留空默认取当前列表板块'],
+    ['贸易类型', '选填', '填写「外贸出口」或「国内贸易」；国内贸易自动使用 CNY'],
+    ['季节', '必填', '如 SS27 / AW26 / F27'],
+    ['币种', '选填', '三位币种代码如 USD / EUR / CNY；留空外贸取客户默认币种，内销自动 CNY'],
+    ['下单日期', '选填', 'YYYY-MM-DD 格式'],
+    ['表头交期', '必填', 'YYYY-MM-DD 格式；若留空则自动取同 PO 下最早的条目交期'],
+    ['品名', '必填', '产品中文名称'],
+    ['英文品名', '选填', '外贸出口可选填，最多 200 字；国内贸易自动忽略'],
+    ['款号/品号', '必填', '款式编号或面料布号'],
+    ['数量', '必填', '大于 0 的数字，最多 4 位小数'],
+    ['单位', '选填', '成衣默认「件」，面料默认「米」'],
+    ['单价', '必填', '大于等于 0 的数字，最多 2 位小数'],
+    ['条目交期', '选填', 'YYYY-MM-DD 格式；留空继承表头交期'],
+    ['条目备注/客户行号', '选填', '最多 300 字'],
+    ['负责人姓名', '选填', '留空默认取当前登录人；填写时须匹配公司成员名册'],
+  ];
+
+  const wb = XLSX.utils.book_new();
+  const dataSheet = XLSX.utils.aoa_to_sheet(sampleRows);
+  dataSheet['!cols'] = [
+    { wch: 16 },
+    { wch: 16 },
+    { wch: 10 },
+    { wch: 12 },
+    { wch: 10 },
+    { wch: 8 },
+    { wch: 12 },
+    { wch: 12 },
+    { wch: 20 },
+    { wch: 24 },
+    { wch: 14 },
+    { wch: 10 },
+    { wch: 8 },
+    { wch: 10 },
+    { wch: 12 },
+    { wch: 18 },
+    { wch: 12 },
+  ];
+  const guideSheet = XLSX.utils.aoa_to_sheet(guideRows);
+  guideSheet['!cols'] = [{ wch: 18 }, { wch: 10 }, { wch: 56 }];
+  XLSX.utils.book_append_sheet(wb, dataSheet, '订单明细');
+  XLSX.utils.book_append_sheet(wb, guideSheet, '填写说明');
+  const out = XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer;
+  return new Uint8Array(out);
+}
+
+/** 触发下载标准订单批量导入模板 `.xlsx`。 */
+export function downloadOrderImportTemplate(options: { defaultType?: 'garment' | 'fabric' } = {}) {
+  const bytes = buildOrderImportTemplateWorkbook(options);
+  const blob = new Blob([bytes], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  downloadGeneratedBlob(blob, '订单批量导入模板.xlsx');
+  return blob;
+}

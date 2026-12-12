@@ -1233,3 +1233,64 @@ it('streams SSE with X-Accel-Buffering disabled, initial keepalive frame, and cl
   expect(res.text).toContain(': keepalive\n\n');
   expect(res.text).toContain('event: done');
 });
+
+it('queues 15 whitelisted safe drafts in a single turn (above previous cap of 10) and preserves static KV-cache prefix order without noisy task fields', async () => {
+  const seenInputs: LlmCompletionInput[] = [];
+  const baseValues = {
+    name: '大批量草稿', customer: 'Cedar & Crown', style: '', season: '', category: '',
+    kind: 'new', fabric: '', color: '', target: '', sizeBase: '', goal: '',
+    factories: [], due: '', collaborators: [], sampleQuantity: 1,
+  };
+  let turn = 0;
+  const complete = vi.fn(async (input: LlmCompletionInput) => {
+    seenInputs.push(input);
+    turn++;
+    if (turn === 1) {
+      return tool('bambook_query', { type: 'customer', limit: 2 });
+    }
+    if (turn === 2) {
+      return JSON.stringify({
+        progress: '连续提交 15 条研发草稿待确认',
+        calls: Array.from({ length: 15 }, (_, i) => ({
+          name: 'bambook_execute',
+          arguments: {
+            command: {
+              type: 'development.saveDraft',
+              payload: { values: { ...baseValues, name: `大批量草稿-${i + 1}`, style: `BULK-${i + 1}` }, fileIds: [] },
+            },
+          },
+        })),
+      });
+    }
+    return tool('bambook_task', { action: 'finish', outcome: 'succeeded', result: '已完成。' });
+  });
+
+  const f = await fixture(complete);
+  f.worker.start(3_600_000);
+  const task = await f.create('platform');
+  await f.drain();
+
+  const waiting = await f.current(task.id);
+  expect(waiting.state).toBe('waiting_human');
+  expect(waiting.waitingProposalIds).toHaveLength(15);
+  expect(complete).toHaveBeenCalledTimes(2);
+
+  // Verify System Prompt prefix is byte-identical across turns and omits redundant MCP annotations
+  expect(seenInputs[0].systemPrompt).toBe(seenInputs[1].systemPrompt);
+  expect(seenInputs[0].systemPrompt).toContain('最多25条');
+  expect(seenInputs[0].systemPrompt).not.toContain('"annotations"');
+
+  // Verify facts key ordering & stripped volatile UI fields for maximum prefix KV cache hit rate
+  const parseFacts = (input: LlmCompletionInput) => {
+    const raw = input.messages[0].content as string;
+    return JSON.parse(raw.slice(raw.indexOf('{"task":')));
+  };
+  const f0 = parseFacts(seenInputs[0]);
+  const f1 = parseFacts(seenInputs[1]);
+  expect(Object.keys(f1).slice(0, 3)).toEqual(['task', 'history', 'taskState']);
+  expect(Object.keys(f1).slice(-2)).toEqual(['businessClock', 'clock']);
+  expect(f0.task).toEqual(f1.task);
+  for (const volatileKey of ['trail', 'updatedAt', 'stepsUsed', 'runtimeUsedMs', 'lastHeartbeatAt', 'version', 'executionStage']) {
+    expect(f1.task).not.toHaveProperty(volatileKey);
+  }
+});

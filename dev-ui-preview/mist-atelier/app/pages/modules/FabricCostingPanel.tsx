@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowRight, Calculator, ChevronDown, ChevronUp, CopyPlus, Plus, Power, Save, Trash2 } from 'lucide-react';
+import { ArrowRight, Calculator, ChevronDown, ChevronUp, CopyPlus, Download, Plus, Power, RotateCcw, Save, Trash2, Upload } from 'lucide-react';
 import { ui, uiText } from '../../../../../services/interfaceLanguage';
 import { businessNow } from '../../runtime/businessClock';
 import {
@@ -20,6 +20,7 @@ import {
   Select,
   TextArea,
   TextInput,
+  UploadZone,
   useToast,
   type Column,
   type Tone,
@@ -42,6 +43,14 @@ import { platformBusinessDate } from '../../../../../server/src/shared/mistPlatf
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
 import { FailureNotice } from '../../runtime/FailureNotice';
+import {
+  downloadFabricMaterialTemplate,
+  parseFabricMaterialImportRows,
+  parseSpreadsheetMatrix,
+  readBrowserSpreadsheetFile,
+  type FabricMaterialImportParseResult,
+  type ParsedFabricMaterialRow,
+} from '../../runtime/fabricMaterialExcelImport';
 import { businessWhen } from './pageKit';
 
 const fmt2 = (n: number) => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -1260,6 +1269,140 @@ export function FabricCostStandardsPanel() {
 
   // 原料单价弹窗状态
   const [matOpen, setMatOpen] = React.useState(false);
+  const [matImportOpen, setMatImportOpen] = React.useState(false);
+  const [matImportPickerKey, setMatImportPickerKey] = React.useState(0);
+  const [matImportFileName, setMatImportFileName] = React.useState('');
+  const [matImportReadError, setMatImportReadError] = React.useState('');
+  const [matImportParsed, setMatImportParsed] = React.useState<FabricMaterialImportParseResult | null>(null);
+  const [matImporting, setMatImporting] = React.useState(false);
+  const [matImportProgress, setMatImportProgress] = React.useState<{ current: number; total: number; label: string } | null>(null);
+  const [matImportResults, setMatImportResults] = React.useState<Array<{
+    rowNumber: number;
+    name: string;
+    fiberKey: string;
+    pricePerKg: number | null;
+    action: 'create' | 'update';
+    status: 'success' | 'failed' | 'skipped';
+    error?: string;
+  }> | null>(null);
+  const matImportAlive = React.useRef(true);
+  const matImportRunning = React.useRef(false);
+  React.useEffect(() => {
+    matImportAlive.current = true;
+    return () => {
+      matImportAlive.current = false;
+    };
+  }, []);
+
+  const resetMatImport = () => {
+    setMatImportFileName('');
+    setMatImportReadError('');
+    setMatImportParsed(null);
+    setMatImportProgress(null);
+    setMatImportResults(null);
+    setMatImportPickerKey(k => k + 1);
+  };
+
+  const openMatImport = () => {
+    setError('');
+    resetMatImport();
+    setMatImportOpen(true);
+  };
+
+  const handleMatImportFiles = async (files: File[]) => {
+    const file = files[0];
+    if (!file || matImporting) return;
+    setMatImportFileName(file.name);
+    setMatImportReadError('');
+    setMatImportResults(null);
+    setMatImportProgress(null);
+    try {
+      const content = await readBrowserSpreadsheetFile(file);
+      const matrix = parseSpreadsheetMatrix(content, file.name);
+      const next = parseFabricMaterialImportRows(matrix, materials);
+      if (!matImportAlive.current) return;
+      if (next.fatalError) {
+        setMatImportParsed(null);
+        setMatImportReadError(next.fatalError);
+      } else {
+        setMatImportParsed(next);
+      }
+    } catch (e) {
+      if (!matImportAlive.current) return;
+      setMatImportParsed(null);
+      setMatImportReadError(e instanceof Error ? e.message : '表格解析失败，请确认格式为 .xlsx / .xls / .csv');
+    } finally {
+      if (matImportAlive.current) setMatImportPickerKey(k => k + 1);
+    }
+  };
+
+  const runMatImport = async () => {
+    if (!canAdmin || disabled || matImporting || matImportRunning.current || !matImportParsed?.validRows.length) return;
+    const queue = matImportParsed.validRows;
+    matImportRunning.current = true;
+    setMatImporting(true);
+    setMatImportResults(null);
+    const out: NonNullable<typeof matImportResults> = [];
+    try {
+      for (let i = 0; i < queue.length; i++) {
+        const row = queue[i];
+        if (!matImportAlive.current) break;
+        setMatImportProgress({ current: i + 1, total: queue.length, label: `${row.name} (${row.fiberKey})` });
+        try {
+          await w.run({
+            type: 'platform.fabricCost.material.save',
+            payload: row.payload!,
+          });
+          out.push({
+            rowNumber: row.rowNumber,
+            name: row.name,
+            fiberKey: row.fiberKey,
+            pricePerKg: row.pricePerKg,
+            action: row.action,
+            status: 'success',
+          });
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : '原料保存失败';
+          out.push({
+            rowNumber: row.rowNumber,
+            name: row.name,
+            fiberKey: row.fiberKey,
+            pricePerKg: row.pricePerKg,
+            action: row.action,
+            status: 'failed',
+            error: msg,
+          });
+          if ((e as { mistPendingCommand?: unknown })?.mistPendingCommand) {
+            for (let j = i + 1; j < queue.length; j++) {
+              const rest = queue[j];
+              out.push({
+                rowNumber: rest.rowNumber,
+                name: rest.name,
+                fiberKey: rest.fiberKey,
+                pricePerKg: rest.pricePerKg,
+                action: rest.action,
+                status: 'skipped',
+                error: '上一笔请求结果待核对，已暂停后续导入',
+              });
+            }
+            break;
+          }
+        }
+      }
+      if (!matImportAlive.current) return;
+      setMatImportResults(out);
+      const okCount = out.filter(r => r.status === 'success').length;
+      const failCount = out.length - okCount;
+      if (okCount > 0 && failCount === 0) toast(ui`已导入 ${okCount} 条原料参考价`);
+      else if (okCount > 0) toast(ui`原料参考价导入完成：成功 ${okCount} 条，失败 ${failCount} 条`);
+    } finally {
+      matImportRunning.current = false;
+      if (matImportAlive.current) {
+        setMatImporting(false);
+        setMatImportProgress(null);
+      }
+    }
+  };
   const [matDraft, setMatDraft] = React.useState({
     id: '',
     name: '',
@@ -1445,9 +1588,14 @@ export function FabricCostStandardsPanel() {
         <CardHeader
           title={uiText('常用原料参考单价表')}
           tools={
-            <Button size="sm" icon={Plus} disabled={!canAdmin || disabled} onClick={openNewMaterial}>
-              {uiText('新增原料单价')}
-            </Button>
+            <div className="mist-row" style={{ gap: 8 }}>
+              <Button size="sm" icon={Upload} disabled={!canAdmin || disabled} onClick={openMatImport}>
+                {uiText('批量导入原料参考价')}
+              </Button>
+              <Button size="sm" icon={Plus} disabled={!canAdmin || disabled} onClick={openNewMaterial}>
+                {uiText('新增原料单价')}
+              </Button>
+            </div>
           }
         />
         <DataTable
@@ -1542,6 +1690,220 @@ export function FabricCostStandardsPanel() {
               />
             </Field>
           </FormGrid>
+        </div>
+      </Dialog>
+
+      <Dialog
+        open={matImportOpen}
+        title={uiText('批量导入原料参考价')}
+        onClose={() => !matImporting && setMatImportOpen(false)}
+        width={840}
+        footer={
+          matImportResults ? (
+            <>
+              <Button variant="quiet" icon={RotateCcw} onClick={resetMatImport}>
+                {uiText('继续导入')}
+              </Button>
+              <span className="mist-spacer" />
+              <Button variant="primary" onClick={() => setMatImportOpen(false)}>
+                {uiText('完成')}
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button
+                variant="quiet"
+                icon={Download}
+                disabled={matImporting}
+                onClick={() => downloadFabricMaterialTemplate()}
+              >
+                {uiText('下载标准模板')}
+              </Button>
+              <span className="mist-spacer" />
+              <Button disabled={matImporting} onClick={() => setMatImportOpen(false)}>
+                {uiText('取消')}
+              </Button>
+              <Button
+                variant="primary"
+                icon={Upload}
+                loading={matImporting}
+                disabled={!canAdmin || disabled || matImporting || !matImportParsed?.validRows.length}
+                onClick={() => void runMatImport()}
+              >
+                {matImportParsed && matImportParsed.validRows.length > 0
+                  ? ui`导入 ${matImportParsed.validRows.length} 条原料参考价`
+                  : uiText('开始导入')}
+              </Button>
+            </>
+          )
+        }
+      >
+        <div className="mist-col" style={{ gap: 12 }}>
+          {matImportReadError && <Banner tone="bad" title={uiText('表格无法解析')}>{matImportReadError}</Banner>}
+
+          {!matImportResults && !matImportParsed && (
+            <UploadZone
+              key={matImportPickerKey}
+              title={uiText('选择或拖入 .xlsx / .csv 原料参考价表')}
+              accept=".xlsx,.xls,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
+              multiple={false}
+              onFiles={files => void handleMatImportFiles(files)}
+            />
+          )}
+
+          {matImportProgress && (
+            <div className="mist-col" style={{ gap: 6 }} data-material-import-progress>
+              <div className="mist-row" style={{ gap: 8 }}>
+                <span>{ui`正在写入 ${matImportProgress.current} / ${matImportProgress.total}`}</span>
+                <span className="mist-muted">{matImportProgress.label}</span>
+              </div>
+              <div
+                role="progressbar"
+                aria-valuenow={matImportProgress.current}
+                aria-valuemin={0}
+                aria-valuemax={matImportProgress.total}
+                style={{
+                  width: '100%',
+                  height: 6,
+                  background: 'var(--mist-surface-2)',
+                  borderRadius: 'var(--mist-r-pill)',
+                  overflow: 'hidden',
+                }}
+              >
+                <div
+                  style={{
+                    width: `${Math.round((matImportProgress.current / Math.max(1, matImportProgress.total)) * 100)}%`,
+                    height: '100%',
+                    background: 'var(--mist-accent)',
+                    transition: 'width 160ms ease',
+                  }}
+                />
+              </div>
+            </div>
+          )}
+
+          {matImportParsed && !matImportResults && (
+            <>
+              <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                <Mono>{matImportFileName}</Mono>
+                <Pill tone="ok">{ui`可导入 ${matImportParsed.validRows.length} 条`}</Pill>
+                {matImportParsed.invalidRows.length > 0 && (
+                  <Pill tone="bad">{ui`待修正 ${matImportParsed.invalidRows.length} 条`}</Pill>
+                )}
+                <span className="mist-spacer" />
+                <Button size="sm" variant="quiet" icon={RotateCcw} disabled={matImporting} onClick={resetMatImport}>
+                  {uiText('重新选择文件')}
+                </Button>
+              </div>
+              {matImportParsed.invalidRows.length > 0 && matImportParsed.validRows.length > 0 && (
+                <Banner variant="notice" tone="warn" title={uiText('部分行含校验错误')}>
+                  {ui`导入时将自动跳过 ${matImportParsed.invalidRows.length} 条待修正记录。`}
+                </Banner>
+              )}
+              <div style={{ maxHeight: 340, overflow: 'auto' }}>
+                <DataTable<ParsedFabricMaterialRow>
+                  ariaLabel={uiText('待导入原料参考价预览')}
+                  density="compact"
+                  rows={matImportParsed.rows}
+                  rowKey={r => String(r.rowNumber)}
+                  empty={<EmptyState compact title={uiText('没有待导入记录')} />}
+                  columns={[
+                    { key: 'row', header: uiText('行号'), width: '56px', render: r => <Mono>{r.rowNumber}</Mono> },
+                    { key: 'name', header: uiText('原料名称'), render: r => r.name || '—' },
+                    { key: 'spec', header: uiText('规格'), hideOnMobile: true, render: r => r.spec || '—' },
+                    { key: 'key', header: uiText('纤维键'), render: r => <Mono>{r.fiberKey || '—'}</Mono> },
+                    {
+                      key: 'special',
+                      header: uiText('用毛分类'),
+                      render: r => (
+                        <Pill tone={r.isSpecialFiber ? 'accent' : 'neutral'}>
+                          {uiText(r.isSpecialFiber ? '特种纤维' : '常规纤维')}
+                        </Pill>
+                      ),
+                    },
+                    {
+                      key: 'price',
+                      header: uiText('含税单价'),
+                      align: 'right',
+                      render: r => (
+                        <span className="mist-num">
+                          {r.pricePerKg !== null ? `${fmt2(r.pricePerKg)} CNY/kg` : '—'}
+                        </span>
+                      ),
+                    },
+                    {
+                      key: 'action',
+                      header: uiText('方式'),
+                      width: '68px',
+                      render: r => (
+                        <Pill tone={r.action === 'update' ? 'warn' : 'neutral'}>
+                          {uiText(r.action === 'update' ? '更新' : '新增')}
+                        </Pill>
+                      ),
+                    },
+                    {
+                      key: 'status',
+                      header: uiText('校验结果'),
+                      render: r =>
+                        r.valid ? (
+                          <Pill tone="ok">{uiText('可导入')}</Pill>
+                        ) : (
+                          <span className="mist-cell-sub mist-tone-bad">{r.errors.join('；')}</span>
+                        ),
+                    },
+                  ]}
+                />
+              </div>
+            </>
+          )}
+
+          {matImportResults && (
+            <>
+              <Banner
+                variant="status"
+                tone={
+                  matImportResults.every(r => r.status === 'success')
+                    ? 'ok'
+                    : matImportResults.some(r => r.status === 'success')
+                      ? 'warn'
+                      : 'bad'
+                }
+                title={ui`导入完成：成功 ${matImportResults.filter(r => r.status === 'success').length} 条，失败 ${matImportResults.filter(r => r.status !== 'success').length} 条`}
+              />
+              <div style={{ maxHeight: 340, overflow: 'auto' }}>
+                <DataTable
+                  ariaLabel={uiText('原料参考价导入结果')}
+                  density="compact"
+                  rows={matImportResults}
+                  rowKey={r => String(r.rowNumber)}
+                  empty={<EmptyState compact title={uiText('无导入结果')} />}
+                  columns={[
+                    { key: 'row', header: uiText('行号'), width: '56px', render: r => <Mono>{r.rowNumber}</Mono> },
+                    { key: 'name', header: uiText('原料名称'), render: r => r.name },
+                    { key: 'key', header: uiText('纤维键'), render: r => <Mono>{r.fiberKey}</Mono> },
+                    {
+                      key: 'price',
+                      header: uiText('含税单价'),
+                      align: 'right',
+                      render: r => <span className="mist-num">{r.pricePerKg !== null ? `${fmt2(r.pricePerKg)} CNY/kg` : '—'}</span>,
+                    },
+                    {
+                      key: 'status',
+                      header: uiText('结果'),
+                      render: r => (
+                        <div className="mist-col" style={{ gap: 2 }}>
+                          <Pill tone={r.status === 'success' ? 'ok' : r.status === 'skipped' ? 'warn' : 'bad'}>
+                            {uiText(r.status === 'success' ? (r.action === 'update' ? '已更新' : '已新增') : r.status === 'skipped' ? '已暂停' : '失败')}
+                          </Pill>
+                          {r.error && <span className="mist-cell-sub mist-tone-bad">{r.error}</span>}
+                        </div>
+                      ),
+                    },
+                  ]}
+                />
+              </div>
+            </>
+          )}
         </div>
       </Dialog>
 

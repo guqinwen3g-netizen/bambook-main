@@ -505,3 +505,180 @@ it('deduplicates summary lines in AgentProposalDialog and BatchProposalConfirmDi
     host.remove();
   }
 });
+
+it('handles 22+ batch proposals smoothly with select-all, category counts, live progress, and failure highlighting/jump', async () => {
+  const { BatchProposalConfirmDialog } = await import('./AgentProposalDialog');
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  const state = createMistState({ id: () => 'id', now: '2026-12-11T00:00:00Z', actorName: 'Tester' }, 'empty');
+  state.customers.push({
+    id: 'cust-1', code: 'C-01', name: 'Nordic Loom', country: 'SE', city: 'Stockholm',
+    industry: 'Apparel', owner: '林舒', grade: 'A', currency: 'USD', terms: 'T/T 30%',
+    incoterm: 'FOB Shanghai', categories: 'Fabric', creditLimit: 50000, since: '2026-01-01',
+  });
+  const proposals = [
+    ...Array.from({ length: 18 }, (_, i) => ({
+      id: `p-order-${i + 1}`,
+      ownerId: 'u',
+      owner: '林舒',
+      summary: [`创建订单 PO-${i + 1}`],
+      state: 'pending' as const,
+      createdAt: '2026-12-11T00:00:00Z',
+      command: {
+        type: 'order.create',
+        payload: { customerId: 'cust-1', currency: 'USD', governance: { poNumber: `PO-${i + 1}` }, lines: [{ qty: 100, price: 10 }] },
+      },
+    })),
+    ...Array.from({ length: 4 }, (_, i) => ({
+      id: `p-dev-${i + 1}`,
+      ownerId: 'u',
+      owner: '林舒',
+      summary: [`保存开发草稿 D-${i + 1}`],
+      state: 'pending' as const,
+      createdAt: '2026-12-11T00:00:00Z',
+      command: {
+        type: 'development.saveDraft',
+        payload: { values: { name: `样衣-${i + 1}`, style: `ST-${i + 1}`, customer: 'Nordic Loom' }, fileIds: [] },
+      },
+    })),
+  ];
+
+  let rev = 10;
+  const run = vi.fn(async (cmd: any) => {
+    if (cmd.payload.id === 'p-order-3') throw new Error('PO-3 交期格式无效');
+    rev += 1;
+    return { revision: rev };
+  });
+  const onPartialFailure = vi.fn();
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    act(() => root.render(
+      <MistRoot>
+        <BatchProposalConfirmDialog
+          open
+          proposals={proposals as any}
+          state={state}
+          busy={false}
+          onClose={() => {}}
+          run={run}
+          getRevision={() => rev}
+          onDone={() => {}}
+          onPartialFailure={onPartialFailure}
+        />
+      </MistRoot>,
+    ));
+
+    // Category count pills & select-all checkbox rendered for 22 items
+    const countsText = document.body.querySelector('[data-batch-proposal-counts]')?.textContent || '';
+    expect(countsText).toContain('订单草稿 · 18');
+    expect(countsText).toContain('开发草稿 · 4');
+    expect(document.body.textContent).toContain('全选（22 / 22）');
+
+    // Scroll container bounded for >8 items
+    const itemsBox = document.body.querySelector('[data-batch-proposal-items]') as HTMLElement;
+    expect(itemsBox.style.overflowY).toBe('auto');
+
+    // Trigger batch confirm: fails on #3 after confirming #1 and #2
+    const confirmBtn = Array.from(document.body.querySelectorAll('button')).find(b => b.textContent?.includes('确认执行'))!;
+    await act(async () => {
+      confirmBtn.click();
+    });
+
+    expect(run).toHaveBeenCalledTimes(3);
+    expect(onPartialFailure).toHaveBeenCalledWith(['p-order-1', 'p-order-2'], expect.stringContaining('第 3 条失败'));
+    expect(document.body.textContent).toContain('批量确认已中止');
+    expect(document.body.textContent).toContain('定位失败项');
+    expect(document.body.querySelector('[data-batch-proposal-row="p-order-1"]')?.getAttribute('data-batch-proposal-status')).toBe('confirmed');
+    expect(document.body.querySelector('[data-batch-proposal-row="p-order-2"]')?.getAttribute('data-batch-proposal-status')).toBe('confirmed');
+    expect(document.body.querySelector('[data-batch-proposal-row="p-order-3"]')?.getAttribute('data-batch-proposal-status')).toBe('failed');
+    expect(document.body.querySelector('[data-batch-proposal-row="p-order-3"]')?.textContent).toContain('PO-3 交期格式无效');
+    expect(document.body.querySelector('[data-batch-proposal-progress]')?.textContent).toContain('已确认 2 / 22，第 3 条失败');
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
+});
+
+it('preserves failure banner, progress, confirmed rows, and retries only remaining items when parent shrinks proposals prop mid-run', async () => {
+  const { BatchProposalConfirmDialog } = await import('./AgentProposalDialog');
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  const state = createMistState({ id: () => 'id', now: '2026-12-11T00:00:00Z', actorName: 'Tester' }, 'empty');
+  const initialProposals = Array.from({ length: 5 }, (_, i) => ({
+    id: `p-live-${i + 1}`,
+    ownerId: 'u',
+    owner: '林舒',
+    summary: [`保存开发草稿 L-${i + 1}`],
+    state: 'pending' as const,
+    createdAt: '2026-12-11T00:00:00Z',
+    command: {
+      type: 'development.saveDraft',
+      payload: { values: { name: `实机款-${i + 1}`, style: `LIVE-${i + 1}` }, fileIds: [] },
+    },
+  }));
+
+  let failThirdOnce = true;
+  const executedIds: string[] = [];
+  const onDone = vi.fn();
+  const Host = () => {
+    const [open, setOpen] = React.useState(true);
+    const [pending, setPending] = React.useState(initialProposals);
+    const revRef = React.useRef(20);
+    const run = async (cmd: any) => {
+      const id = String(cmd.payload.id);
+      executedIds.push(id);
+      if (id === 'p-live-3' && failThirdOnce) {
+        failThirdOnce = false;
+        throw new Error('第 3 条校验未通过');
+      }
+      revRef.current += 1;
+      // 模拟真实 ApprovalsPage / XiaozhuNav：每确认一条即刻从父组件 proposals 列表移除
+      setPending(prev => prev.filter(item => item.id !== id));
+      return { revision: revRef.current };
+    };
+    return (
+      <MistRoot>
+        <BatchProposalConfirmDialog
+          open={open}
+          proposals={pending as any}
+          state={state}
+          busy={false}
+          onClose={() => setOpen(false)}
+          run={run}
+          getRevision={() => revRef.current}
+          onDone={onDone}
+          onPartialFailure={confirmedIds => {
+            const done = new Set(confirmedIds);
+            setPending(prev => prev.filter(item => !done.has(item.id)));
+          }}
+        />
+      </MistRoot>
+    );
+  };
+
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    act(() => root.render(<Host />));
+    const confirmBtn = () => Array.from(document.body.querySelectorAll('button')).find(b => b.textContent?.includes('确认执行'))!;
+    await act(async () => { confirmBtn().click(); });
+
+    // 父组件已收缩掉 p-live-1 与 p-live-2，但弹窗仍完整保留 Banner、进度条、已确认行与失败行定位
+    expect(document.body.textContent).toContain('批量确认已中止');
+    expect(document.body.textContent).toContain('定位失败项');
+    expect(document.body.querySelector('[data-batch-proposal-progress]')?.textContent).toContain('已确认 2 / 5，第 3 条失败');
+    expect(document.body.querySelector('[data-batch-proposal-row="p-live-1"]')?.getAttribute('data-batch-proposal-status')).toBe('confirmed');
+    expect(document.body.querySelector('[data-batch-proposal-row="p-live-2"]')?.getAttribute('data-batch-proposal-status')).toBe('confirmed');
+    expect(document.body.querySelector('[data-batch-proposal-row="p-live-3"]')?.getAttribute('data-batch-proposal-status')).toBe('failed');
+    expect(document.body.querySelector('[data-batch-proposal-row="p-live-3"]')?.textContent).toContain('第 3 条校验未通过');
+
+    // 再次点击确认执行：仅执行剩余 3 条（p-live-3/4/5），不重复执行前 2 条
+    await act(async () => { confirmBtn().click(); });
+    expect(executedIds).toEqual(['p-live-1', 'p-live-2', 'p-live-3', 'p-live-3', 'p-live-4', 'p-live-5']);
+    expect(onDone).toHaveBeenCalledWith('已批量确认 3 条草稿提议', ['p-live-3', 'p-live-4', 'p-live-5']);
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
+});

@@ -10,7 +10,8 @@ export type PlatformTaskProgress={steps:PlatformTaskStep[];nextRunAt:number;requ
 export const PLATFORM_TASK_TURN_LIMIT=60;
 export const PLATFORM_TASK_RESULT_LIMIT=160_000;
 export const PLATFORM_TASK_BATCH_LIMIT=6;
-export const PLATFORM_TASK_DRAFT_BATCH_LIMIT=10;
+export const PLATFORM_TASK_DRAFT_BATCH_LIMIT=25;
+export const PLATFORM_TASK_BATCH_TEXT_LIMIT=180_000;
 export const PLATFORM_TASK_PARALLEL_READ_TOOLS:ReadonlySet<string>=new Set([
   'bambook_query',
   'bambook_get',
@@ -62,7 +63,7 @@ function parseSinglePlanObject(value:any,allowBatchMore:boolean):PlatformTaskPla
 
 /** Parse either a single tool call object or a bounded batch {"calls":[...],"progress":"..."}. */
 export function parsePlatformTaskBatch(text:string):PlatformTaskPlanBatch{
-  if(typeof text!=='string'||text.length>60_000)throw Error('MODEL_PLAN_INVALID');
+  if(typeof text!=='string'||text.length>PLATFORM_TASK_BATCH_TEXT_LIMIT)throw Error('MODEL_PLAN_INVALID');
   const raw=text.trim().replace(/^```(?:json)?\s*/,'').replace(/\s*```$/,'');let value:any;
   try{value=JSON.parse(raw);}catch{throw Error('MODEL_PLAN_INVALID');}
   if(!value||typeof value!=='object'||Array.isArray(value))throw Error('MODEL_PLAN_INVALID');
@@ -158,30 +159,96 @@ function quotationAmountScope(result: unknown) {
   };
 }
 
+function compactDraftPayloadHint(commandType: string, payload: unknown): Record<string, unknown> {
+  const p = (payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : {}) as Record<string, unknown>;
+  const input = (p.input && typeof p.input === 'object' && !Array.isArray(p.input) ? p.input : undefined) as Record<string, unknown> | undefined;
+  const values = (p.values && typeof p.values === 'object' && !Array.isArray(p.values) ? p.values : undefined) as Record<string, unknown> | undefined;
+  const gov = (p.governance && typeof p.governance === 'object' && !Array.isArray(p.governance) ? p.governance : undefined) as Record<string, unknown> | undefined;
+  const out: Record<string, unknown> = { type: commandType };
+  const pick = (k: string, v: unknown) => { if (typeof v === 'string' && v.trim()) out[k] = v.trim().slice(0, 80); };
+  pick('customerId', p.customerId ?? input?.customerId);
+  pick('poNumber', gov?.poNumber ?? p.poNumber);
+  pick('supplierId', p.supplierId ?? input?.supplierId);
+  pick('supplier', p.supplier);
+  pick('name', p.name ?? input?.name ?? values?.name);
+  pick('style', values?.style ?? p.style);
+  pick('description', p.description);
+  pick('targetDate', p.targetDate);
+  pick('consignee', p.consignee);
+  pick('currency', p.currency ?? input?.currency ?? input?.defaultCurrency);
+  const lines = Array.isArray(p.lines) ? p.lines : Array.isArray(p.items) ? p.items : Array.isArray(input?.lines) ? input.lines : undefined;
+  if (lines) out.lineCount = lines.length;
+  return out;
+}
+
+function compactHistoryStepView(step: PlatformTaskStep, distanceFromLatest: number): { args: unknown; result: unknown } {
+  const fileRead = step.plan.name === 'bambook_file_text';
+  const window = fileRead ? step.result as { nextCursor?: unknown } | undefined : undefined;
+  let displayedResult: unknown = typeof window?.nextCursor === 'string' ? { ...window, nextCursor: 'next' } : step.result;
+  let args: unknown = fileRead && typeof step.plan.arguments.cursor === 'string' ? { ...step.plan.arguments, cursor: 'next' } : step.plan.arguments;
+
+  // Strip internal diff keys from preview responses to cut context bloat without losing business facts.
+  if (step.plan.name === 'bambook_preview' && displayedResult && typeof displayedResult === 'object' && !Array.isArray(displayedResult) && 'changes' in displayedResult) {
+    const { changes: _changes, ...rest } = displayedResult as Record<string, unknown>;
+    displayedResult = rest;
+  }
+
+  // In multi-draft batch runs, earlier already-queued safe drafts only need compact identifiers + proposalId.
+  if (distanceFromLatest >= 4 && isBatchableSafeDraftPlan(step.plan)) {
+    const r = displayedResult as { status?: unknown; proposalId?: unknown; receipt?: { result?: { id?: unknown } } } | undefined;
+    if (r?.status === 'awaiting_confirmation') {
+      const cmd = step.plan.arguments.command as { type: string; payload?: unknown };
+      const argLen = JSON.stringify(step.plan.arguments).length;
+      if (argLen > 320) {
+        args = { command: compactDraftPayloadHint(cmd.type, cmd.payload), compactedArgs: true };
+      }
+      const proposalId = r.proposalId ?? r.receipt?.result?.id;
+      displayedResult = { status: 'awaiting_confirmation', ...(proposalId ? { proposalId } : {}) };
+    }
+  }
+
+  // Older large command-catalog dumps (> 4KB) beyond 6 steps back are replaced with a compact hint.
+  if (distanceFromLatest >= 6 && step.plan.name === 'bambook_commands' && !step.compacted) {
+    const r = displayedResult as { commands?: unknown[] } | undefined;
+    if (Array.isArray(r?.commands) && JSON.stringify(displayedResult).length > 4000) {
+      const prefix = typeof step.plan.arguments.prefix === 'string' ? step.plan.arguments.prefix : '';
+      displayedResult = {
+        compacted: true,
+        prefix,
+        commandCount: r.commands.length,
+        readHint: '早期命令目录已折叠；如需核对字段请按具体前缀重新调用 bambook_commands。',
+      };
+    }
+  }
+
+  return { args, result: displayedResult };
+}
+
 /** Model context is explicit about omitted history; it cannot silently become full-read evidence. */
 export function platformTaskHistory(steps:PlatformTaskStep[]){
   let remaining=240_000;const recent:Array<{operationId:string;name:string;arguments:unknown;result:unknown;compacted?:boolean;quotationAmountScope?:ReturnType<typeof quotationAmountScope>}>=[];
   const readResults = new Map<string,string>();
+  const completedSteps = steps.filter(s => s.result !== undefined);
+  const completedTotal = completedSteps.length;
+  let seenCompleted = 0;
   for(const step of [...steps].reverse()){
     if(step.result===undefined)continue;
+    const distanceFromLatest = seenCompleted++;
     const read = ['bambook_get','bambook_get_orders','bambook_query','bambook_related','bambook_file_text','bambook_commands','bambook_manual','bambook_fabric_cost_calc'].includes(step.plan.name);
     const key=read&&!step.compacted
       ? createHash('sha256').update(JSON.stringify([step.plan.name,step.plan.arguments,step.result])).digest('hex')
       : undefined;
     const duplicateOf=key&&readResults.get(key);
-    const fileRead=step.plan.name==='bambook_file_text';
-    const window=fileRead?step.result as {nextCursor?:unknown}|undefined:undefined;
-    const displayedResult=typeof window?.nextCursor==='string'?{...window,nextCursor:'next'}:step.result;
-    const args=fileRead&&typeof step.plan.arguments.cursor==='string'?{...step.plan.arguments,cursor:'next'}:step.plan.arguments;
-    const result=duplicateOf?{duplicateOf,readHint:'此读取的参数和完整结果与所引用步骤相同，请查看该步骤回执。'}:displayedResult;
+    const compact = compactHistoryStepView(step, distanceFromLatest);
+    const result=duplicateOf?{duplicateOf,readHint:'此读取的参数和完整结果与所引用步骤相同，请查看该步骤回执。'}:compact.result;
     const amounts = !duplicateOf && !step.compacted && step.plan.name === 'bambook_get' && step.plan.arguments.type === 'quotation'
       ? quotationAmountScope(step.result) : undefined;
-    const item={operationId:step.id,name:step.plan.name,arguments:args,result,compacted:step.compacted,...(amounts ? { quotationAmountScope: amounts } : {})},size=JSON.stringify(item).length;
+    const item={operationId:step.id,name:step.plan.name,arguments:compact.args,result,compacted:step.compacted,...(amounts ? { quotationAmountScope: amounts } : {})},size=JSON.stringify(item).length;
     if(size>remaining)break;
     recent.unshift(item);remaining-=size;
     if(key&&!duplicateOf)readResults.set(key,step.id);
   }
-  return{recent,omitted:steps.filter(s=>s.result!==undefined).length-recent.length,operations:steps.map(s=>({operationId:s.id,name:s.plan.name,completed:s.result!==undefined}))};
+  return{recent,omitted:completedTotal-recent.length,operations:steps.map(s=>({operationId:s.id,name:s.plan.name,completed:s.result!==undefined}))};
 }
 /** Keep durable completed-operation references, while bounding the registry and future prompts. */
 export function compactPlatformTaskSteps(input:PlatformTaskStep[]):PlatformTaskStep[]{

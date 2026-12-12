@@ -366,7 +366,7 @@ it('displays line independent due and note in production drawer and navigates to
  expect(drawer.textContent).toContain('条目备注');
  expect(drawer.textContent).toContain('需优先加急出首批，采用环保纸箱');
  await act(async()=>within(drawer).getByRole('button',{name:'查看出运计划',exact:true}).click());
- expect(go).toHaveBeenCalledWith('shipments',undefined,{section:'plans',customerId:'customer-a'});
+ expect(go).toHaveBeenCalledWith('shipments',undefined,{section:'plans',customerId:'customer-a',orderLineId:line.id,productionId:branch.id});
 
  // 当条目交期等于表头交期且无备注时隐藏，且无 shipments:read 时隐藏出运计划入口
  line.due=state.orders[0].due;
@@ -376,4 +376,33 @@ it('displays line independent due and note in production drawer and navigates to
  expect(drawer.textContent).not.toContain('客户条目交期');
  expect(drawer.textContent).not.toContain('条目备注');
  expect(within(drawer).queryByRole('button',{name:'查看出运计划',exact:true})).toBeNull();
+});
+
+it('guides completed production directly to final QC and then to shipping plans / formal shipment with full context', async () => {
+ const state=bridge.state!,branch=state.productions[0],order=state.orders.find(o=>o.id===branch.orderId)!,line=state.orderLines.find(l=>l.id===branch.lineId)!;
+ branch.sourcePurchaseId='po-src-1';
+ const fact=state.fulfillment.productionFacts.find(row=>row.productionId===branch.id)!;
+ fact.release={at:'2026-10-05T00:00:00Z',actor:'经办人',note:'放行'};
+ fact.completion={id:'comp-1',quantity:branch.qty,sizeQuantities:[{size:'M',quantity:branch.qty}],date:'2026-10-12',evidence:'点数完工',actor:'经办人',at:'2026-10-12T00:00:00Z',fileIds:[]};
+ state.fulfillment.qcTasks=[{id:'qc-fin',code:'QC-FIN',kind:'production',state:'pending',source:{kind:'orderLine',orderId:order.id,lineId:line.id,productionId:branch.id},factory:branch.factory,location:branch.factory,reportIds:[],createdAt:'2026-10-12T01:00:00Z'} as any];
+ await mount({view:'production-board',productionId:branch.id});
+ const drawer=getByRole(document.body,'dialog',{name:branch.code,exact:true});
+ expect(drawer.textContent).toContain('已登记完工 · 待完成尾期 QC');
+ await act(async()=>within(drawer).getByRole('button',{name:'进入尾期 QC'}).click());
+ expect(go).toHaveBeenCalledWith('qc-workbench','qc-fin',{productionId:branch.id,orderLineId:line.id,section:'production'});
+
+ // Source purchase contract shortcut
+ await act(async()=>within(drawer).getByRole('button',{name:'来源采购合同'}).click());
+ expect(go).toHaveBeenCalledWith('procurement','po-src-1',{orderLineId:line.id,detail:'full'});
+
+ // Once final QC passes, offers both 排入出运计划 and 发起正式出运 with full context
+ state.fulfillment.qcReports=[{id:'rep-pass',taskId:'qc-fin',scopeRevision:fact.revision,report:'R-1',result:'pass',sizeChecks:[{size:'M',inspected:2,result:'pass',evidence:'实检'}],reviewer:'许安',reviewedAt:'2026-10-12T05:00:00Z',opinion:'通过',fileIds:[]} as any];
+ state.fulfillment.qcTasks[0].state='reported';
+ state.fulfillment.qcTasks[0].reportIds=['rep-pass'];
+ await act(async()=>root!.render(<React.StrictMode><MistRoot><ToastProvider><Nav.Provider value={{route:{view:'production-board',productionId:branch.id},go,theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><ProductionPage/></Nav.Provider></ToastProvider></MistRoot></React.StrictMode>));
+ expect(drawer.textContent).toContain('已完工且 QC 放行 · 可排入出运');
+ await act(async()=>within(drawer).getByRole('button',{name:'排入出运计划'}).click());
+ expect(go).toHaveBeenCalledWith('shipments',undefined,{section:'plans',customerId:order.customerId,orderLineId:line.id,productionId:branch.id});
+ await act(async()=>within(drawer).getByRole('button',{name:'发起正式出运'}).click());
+ expect(go).toHaveBeenCalledWith('shipments',undefined,{section:'order:'+order.id,customerId:order.customerId,orderLineId:line.id,productionId:branch.id});
 });

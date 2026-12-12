@@ -12,7 +12,7 @@ import {stableJson} from '../../../../server/src/shared/stableJson';
 import React from 'react';
 import { ui, uiText } from '../../../../services/interfaceLanguage';
 import { businessDate,businessNow } from '../runtime/businessClock';
-import { Banner, Button, Dialog, Field, KeyValue, PasswordInput, Pill, SignaturePad, TextArea, type SignatureValue } from '../../../../components/mist';
+import { Banner, Button, Checkbox, Dialog, Field, KeyValue, Meter, PasswordInput, Pill, SignaturePad, TextArea, type SignatureValue } from '../../../../components/mist';
 import { commandRequiresSignature } from '../runtime/signatureRules';
 import { agentProposalRisk, AGENT_RISK_LABEL, type AgentProposal } from '../../../../server/src/shared/mistAgentProposals';
 import type { MistCommand, MistState, MistWorkspaceEnvelope } from '../../../../server/src/shared/mistWorkspace';
@@ -21,7 +21,7 @@ import { reviewEmailAnalysis } from '../../../../server/src/shared/mistEmailRevi
 import { emailLinkTarget } from '../../../../server/src/shared/mistEmail';
 import { orderAmounts } from './orderAmounts';
 import { paymentMethodLabel } from '../runtime/tradeOptions';
-import { dedupeProposalSummary, formatProposalDisplay } from '../runtime/agentProposalDisplay';
+import { dedupeProposalSummary, formatProposalDisplay, proposalCategoryLabel, summarizeProposalGroups } from '../runtime/agentProposalDisplay';
 
 export function mailProposalDetails(proposal: AgentProposal, state?: MistState | null) {
   const { type, payload: p } = proposal.command;
@@ -493,6 +493,14 @@ export function isBatchConfirmableDraftProposal(
   return true;
 }
 
+export type BatchProposalConfirmProgress = {
+  completed: number;
+  total: number;
+  currentIndex: number;
+  currentProposal: AgentProposal;
+  confirmedIds: string[];
+};
+
 export type BatchProposalConfirmResult =
   | { ok: true; confirmed: number; confirmedIds: string[] }
   | { ok: false; confirmed: number; confirmedIds: string[]; failedIndex: number; failedProposal: AgentProposal; reason: string; message: string };
@@ -502,11 +510,13 @@ export async function executeBatchProposalConfirm(
   proposals: readonly AgentProposal[],
   run: (command: MistCommand, options?: { expectedRevision?: number }) => Promise<unknown>,
   getRevision?: () => number | undefined,
+  onProgress?: (progress: BatchProposalConfirmProgress) => void,
 ): Promise<BatchProposalConfirmResult> {
   const confirmedIds: string[] = [];
   let liveRevision = getRevision?.();
   for (let index = 0; index < proposals.length; index++) {
     const proposal = proposals[index];
+    onProgress?.({ completed: confirmedIds.length, total: proposals.length, currentIndex: index, currentProposal: proposal, confirmedIds: [...confirmedIds] });
     const refRevision = getRevision?.();
     if (typeof refRevision === 'number' && Number.isSafeInteger(refRevision) && (liveRevision === undefined || refRevision > liveRevision)) {
       liveRevision = refRevision;
@@ -517,6 +527,7 @@ export async function executeBatchProposalConfirm(
         liveRevision !== undefined ? { expectedRevision: liveRevision } : undefined,
       );
       confirmedIds.push(proposal.id);
+      onProgress?.({ completed: confirmedIds.length, total: proposals.length, currentIndex: index, currentProposal: proposal, confirmedIds: [...confirmedIds] });
       const nextRev = (receipt as { revision?: unknown } | undefined)?.revision;
       if (typeof nextRev === 'number' && Number.isSafeInteger(nextRev)) {
         liveRevision = nextRev;
@@ -539,7 +550,7 @@ export async function executeBatchProposalConfirm(
   return { ok: true, confirmed: confirmedIds.length, confirmedIds };
 }
 
-/** 批量确认草稿提议的汇总核对弹窗：列出待确认提议摘要，按序逐条确认，遇错立即停止并汇报。 */
+/** 批量确认草稿提议的汇总核对弹窗：支持大列表全选、按类型计数、实时进度、按序逐条确认与遇错精准定位。 */
 export function BatchProposalConfirmDialog({
   open,
   proposals,
@@ -563,21 +574,107 @@ export function BatchProposalConfirmDialog({
 }) {
   const [running, setRunning] = React.useState(false);
   const [failure, setFailure] = React.useState('');
+  const [sessionProposals, setSessionProposals] = React.useState<AgentProposal[]>(() => (open ? proposals : []));
+  const [selectedIds, setSelectedIds] = React.useState<string[]>(() => (open ? proposals.map(p => p.id) : []));
+  const [confirmedSet, setConfirmedSet] = React.useState<Set<string>>(() => new Set());
+  const [activeId, setActiveId] = React.useState<string>('');
+  const [progress, setProgress] = React.useState<{ completed: number; total: number } | null>(null);
+  const [failedState, setFailedState] = React.useState<{ id: string; reason: string; index: number } | null>(null);
+  const rowRefs = React.useRef<Map<string, HTMLDivElement>>(new Map());
+  const wasOpenRef = React.useRef(open);
   const alive = React.useRef(true);
+
   React.useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
-  React.useEffect(() => { if (!open) setFailure(''); }, [open]);
+  React.useEffect(() => {
+    const wasOpen = wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (!open) {
+      setSessionProposals([]);
+      setSelectedIds([]);
+      setConfirmedSet(new Set());
+      setActiveId('');
+      setProgress(null);
+      setFailedState(null);
+      setFailure('');
+      return;
+    }
+    // 仅在弹窗从关闭转为打开时初始化本轮快照；打开期间父组件因单条确认成功或 onPartialFailure 收缩 proposals 时，不得清空进度、已确认状态与失败定位。
+    if (!wasOpen) {
+      setSessionProposals(proposals);
+      setSelectedIds(proposals.map(p => p.id));
+      setConfirmedSet(new Set());
+      setActiveId('');
+      setProgress(null);
+      setFailedState(null);
+      setFailure('');
+    }
+  }, [open]);
+
+  React.useLayoutEffect(() => {
+    if (failedState?.id) {
+      rowRefs.current.get(failedState.id)?.scrollIntoView?.({ block: 'nearest' });
+    }
+  }, [failedState]);
+
   if (!open) return null;
+
+  const liveById = new Map(proposals.map(p => [p.id, p]));
+  const displayProposals = (sessionProposals.length ? sessionProposals : proposals).map(p => liveById.get(p.id) ?? p);
+  const selectedSet = new Set(selectedIds);
+  const actionableProposals = displayProposals.filter(p => !confirmedSet.has(p.id));
+  const selectedProposals = actionableProposals.filter(p => selectedSet.has(p.id));
+  const allSelected = actionableProposals.length > 0 && selectedProposals.length === actionableProposals.length;
+  const groups = summarizeProposalGroups(displayProposals);
+  const largeList = displayProposals.length > 8;
+
+  const toggleAll = (checked: boolean) => {
+    if (running) return;
+    setSelectedIds(checked ? actionableProposals.map(p => p.id) : []);
+  };
+  const toggleOne = (id: string, checked: boolean) => {
+    if (running || confirmedSet.has(id)) return;
+    setSelectedIds(prev => (checked ? (prev.includes(id) ? prev : [...prev, id]) : prev.filter(item => item !== id)));
+  };
+  const scrollToFailed = () => {
+    if (failedState?.id) {
+      rowRefs.current.get(failedState.id)?.scrollIntoView?.({ block: 'nearest' });
+    }
+  };
+
   const confirmAll = async () => {
-    if (running || busy || !proposals.length) return;
+    if (running || busy || !selectedProposals.length) return;
     setRunning(true);
     setFailure('');
+    setFailedState(null);
+    setProgress({ completed: 0, total: selectedProposals.length });
     try {
-      const result = await executeBatchProposalConfirm(proposals, run, getRevision);
+      const result = await executeBatchProposalConfirm(selectedProposals, run, getRevision, step => {
+        if (!alive.current) return;
+        setActiveId(step.currentProposal.id);
+        setProgress({ completed: step.completed, total: step.total });
+        if (step.confirmedIds.length) {
+          setConfirmedSet(prev => {
+            const next = new Set(prev);
+            for (const id of step.confirmedIds) next.add(id);
+            return next;
+          });
+        }
+      });
       if (!alive.current) return;
+      setActiveId('');
       if (result.ok) {
         onDone(ui`已批量确认 ${result.confirmed} 条草稿提议`, result.confirmedIds);
         onClose();
       } else {
+        const doneSet = new Set(result.confirmedIds);
+        setConfirmedSet(prev => {
+          const next = new Set(prev);
+          for (const id of result.confirmedIds) next.add(id);
+          return next;
+        });
+        setSelectedIds(prev => prev.filter(id => !doneSet.has(id)));
+        setProgress({ completed: result.confirmed, total: selectedProposals.length });
+        setFailedState({ id: result.failedProposal.id, reason: result.reason, index: result.failedIndex });
         setFailure(result.message);
         onPartialFailure?.(result.confirmedIds, result.message);
       }
@@ -585,32 +682,133 @@ export function BatchProposalConfirmDialog({
       if (alive.current) setRunning(false);
     }
   };
+
+  const meterPercent = progress && progress.total > 0 ? Math.round((progress.completed / progress.total) * 100) : 0;
+
   return (
     <Dialog
       open={open}
       onClose={() => { if (!running) onClose(); }}
-      width={560}
+      width={largeList ? 640 : 560}
       title={uiText('批量确认草稿提议')}
       footer={
         <>
           <Button disabled={running} onClick={onClose}>{uiText('取消')}</Button>
-          <Button variant="primary" loading={running} disabled={running || busy || !proposals.length} onClick={() => void confirmAll()}>
-            {uiText('确认执行')}
+          <Button variant="primary" loading={running} disabled={running || busy || !selectedProposals.length} onClick={() => void confirmAll()}>
+            {selectedProposals.length > 0 && selectedProposals.length !== displayProposals.length
+              ? ui`确认执行（${selectedProposals.length}）`
+              : uiText('确认执行')}
           </Button>
         </>
       }
     >
-      <div className="mist-col" data-batch-proposal-dialog>
-        {failure && <Banner tone="bad" title={uiText('批量确认已中止')}>{failure}</Banner>}
-        <div className="mist-col" style={{ gap: 8 }} data-batch-proposal-items>
-          {proposals.map((proposal, index) => {
-            const display = formatProposalDisplay(proposal, state);
-            return (
-              <div key={proposal.id} className="mist-col" style={{ gap: 2 }}>
-                <span className="mist-cell-strong">{index + 1}. {display.title}</span>
-                {display.subtitleLines.map((line, lineIndex) => (
-                  <span key={lineIndex} className="mist-sub">{line}</span>
+      <div className="mist-col" style={{ gap: 12 }} data-batch-proposal-dialog>
+        {failure && (
+          <Banner
+            tone="bad"
+            title={uiText('批量确认已中止')}
+            actions={failedState ? <Button size="sm" onClick={scrollToFailed}>{uiText('定位失败项')}</Button> : undefined}
+          >
+            {failure}
+          </Banner>
+        )}
+        {displayProposals.length > 1 && (
+          <div className="mist-col" style={{ gap: 8 }} data-batch-proposal-toolbar>
+            <div className="mist-row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <Checkbox
+                checked={allSelected}
+                disabled={running || actionableProposals.length === 0}
+                onChange={toggleAll}
+                label={ui`全选（${selectedProposals.length} / ${actionableProposals.length}）`}
+              />
+              <div className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }} data-batch-proposal-counts>
+                {groups.map(group => (
+                  <Pill key={group.type} tone="neutral">{group.label} · {group.count}</Pill>
                 ))}
+              </div>
+            </div>
+          </div>
+        )}
+        {progress && (
+          <div className="mist-col" style={{ gap: 4 }} data-batch-proposal-progress>
+            <Meter
+              segments={[
+                { value: meterPercent, tone: failedState ? 'warn' : 'ok' },
+                { value: Math.max(0, 100 - meterPercent), tone: 'neutral' },
+              ]}
+              caption={
+                running
+                  ? ui`正在确认 ${progress.completed} / ${progress.total}`
+                  : failedState
+                    ? ui`已确认 ${progress.completed} / ${progress.total}，第 ${failedState.index} 条失败`
+                    : ui`已确认 ${progress.completed} / ${progress.total}`
+              }
+            />
+          </div>
+        )}
+        <div
+          className="mist-col"
+          style={{
+            gap: 8,
+            ...(largeList ? { maxHeight: '52vh', overflowY: 'auto', paddingRight: 4 } : {}),
+          }}
+          data-batch-proposal-items
+        >
+          {displayProposals.map((proposal, index) => {
+            const display = formatProposalDisplay(proposal, state);
+            const isConfirmed = confirmedSet.has(proposal.id);
+            const isRunningRow = running && activeId === proposal.id;
+            const isFailed = failedState?.id === proposal.id;
+            const rowStatus = isConfirmed ? 'confirmed' : isFailed ? 'failed' : isRunningRow ? 'running' : 'pending';
+            return (
+              <div
+                key={proposal.id}
+                ref={el => {
+                  if (el) rowRefs.current.set(proposal.id, el);
+                  else rowRefs.current.delete(proposal.id);
+                }}
+                className="mist-row"
+                data-batch-proposal-row={proposal.id}
+                data-batch-proposal-status={rowStatus}
+                style={{
+                  gap: 10,
+                  alignItems: 'flex-start',
+                  padding: '8px 10px',
+                  borderRadius: 'var(--mist-r-md)',
+                  background: isFailed
+                    ? 'var(--mist-bad-tint)'
+                    : isConfirmed
+                      ? 'var(--mist-ok-tint)'
+                      : isRunningRow
+                        ? 'var(--mist-accent-tint)'
+                        : 'var(--mist-card-2)',
+                }}
+              >
+                {displayProposals.length > 1 && (
+                  <Checkbox
+                    checked={isConfirmed || selectedSet.has(proposal.id)}
+                    disabled={running || isConfirmed}
+                    onChange={checked => toggleOne(proposal.id, checked)}
+                    label={<span className="mist-sr-only">{ui`选择第 ${index + 1} 条`}</span>}
+                  />
+                )}
+                <div className="mist-col" style={{ gap: 2, flex: 1, minWidth: 0 }}>
+                  <div className="mist-row" style={{ gap: 6, alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
+                    <span className="mist-cell-strong">{index + 1}. {display.title}</span>
+                    <div className="mist-row" style={{ gap: 4, alignItems: 'center' }}>
+                      {displayProposals.length > 1 && <Pill tone="neutral" plain>{proposalCategoryLabel(proposal.command.type)}</Pill>}
+                      {isConfirmed && <Pill tone="ok">{uiText('已确认')}</Pill>}
+                      {isRunningRow && <Pill tone="accent">{uiText('执行中')}</Pill>}
+                      {isFailed && <Pill tone="bad">{uiText('失败')}</Pill>}
+                    </div>
+                  </div>
+                  {display.subtitleLines.map((line, lineIndex) => (
+                    <span key={lineIndex} className="mist-sub">{line}</span>
+                  ))}
+                  {isFailed && failedState?.reason && (
+                    <span className="mist-sub" style={{ color: 'var(--mist-bad-ink)' }}>{failedState.reason}</span>
+                  )}
+                </div>
               </div>
             );
           })}

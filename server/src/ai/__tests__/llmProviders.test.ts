@@ -510,3 +510,48 @@ describe('Ark DeepSeek v4.1 Flash disableThinking', () => {
     }
   });
 });
+
+describe('E. 流式快切与全链熔断半开自愈', () => {
+  it('fails over immediately to backup on stream 429/401/first-byte timeout without wasting a non-stream retry on the same provider', async () => {
+    process.env.ARK_API_KEY = 'primary-key';
+    process.env.BAMBOOK_LLM_BACKUP_URL = 'https://backup.example/v1';
+    process.env.BAMBOOK_LLM_BACKUP_KEY = 'backup-key';
+
+    const sseOk = () => new Response('data: {"choices":[{"delta":{"content":"fast-backup"}}]}\ndata: [DONE]\n', { status: 200 });
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response('rate limited', { status: 429 }))
+      .mockResolvedValueOnce(sseOk());
+    vi.stubGlobal('fetch', fetchMock);
+
+    const deltas: string[] = [];
+    const reply = await createLlmCompleter()({ ...BASE_INPUT, onDelta: c => deltas.push(c) });
+    expect(reply).toBe('fast-backup');
+    expect(deltas).toEqual(['fast-backup']);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(String(fetchMock.mock.calls[0][0])).toContain('ark.cn-beijing.volces.com');
+    expect(String(fetchMock.mock.calls[1][0])).toBe('https://backup.example/v1/chat/completions');
+  });
+
+  it('probes the earliest-expiring provider half-open when every provider circuit is open instead of hard-failing for 60s', async () => {
+    vi.useFakeTimers();
+    try {
+      process.env.ARK_API_KEY = 'only-primary';
+      const fetchMock = vi.fn()
+        .mockResolvedValueOnce(new Response('down', { status: 503 }))
+        .mockResolvedValueOnce(new Response('down', { status: 503 }))
+        .mockResolvedValueOnce(new Response('down', { status: 503 }))
+        .mockResolvedValueOnce(okCompletion('half-open-recovered'));
+      vi.stubGlobal('fetch', fetchMock);
+
+      const complete = createLlmCompleter();
+      for (let i = 0; i < 3; i++) {
+        await expect(complete(BASE_INPUT)).rejects.toThrow(/LLM_ALL_PROVIDERS_FAILED/);
+      }
+      // All configured providers are now open, so the next call half-open probes the earliest one and recovers immediately
+      await expect(complete(BASE_INPUT)).resolves.toBe('half-open-recovered');
+      expect(fetchMock).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

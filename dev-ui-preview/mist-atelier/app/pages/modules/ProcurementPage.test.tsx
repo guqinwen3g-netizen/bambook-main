@@ -852,3 +852,28 @@ it('displays line due date and short note for same-PO same-style source lines in
  expect(identityNodes[1].getAttribute('title')).toBe('交期 2027-02-20 · 第二批美西仓加急发货安排备注超长测试截断效果检查多余字符');
  expect(getByRole(host,'button',{name:'指定仓库',exact:true})).toBeTruthy();
 });
+
+it('links approved procurement directly to its production branch and post-delivery shipping plans while respecting view permissions', async () => {
+ const s = createMistState({ id: () => crypto.randomUUID(), now: '2026-10-13T10:00:00Z', actorName: '经办人' }, 'empty');
+ s.orders.push({ id: 'o', code: 'SO-1', type: 'garment', customerId: 'cust-1', customer: 'Cedar', currency: 'USD', amount: 100, governance: { status: 'approved', contract: { kind: 'external', poNumber: 'PO-1' } } } as any);
+ s.orderLines.push({ id: 'l', orderId: 'o', name: '风衣', style: 'CT-1', img: 'coat', qty: 100, unit: '件', price: 10, made: 0, qc: 0 });
+ s.fulfillment.purchases.push(purchase('po-proc', { ...approved(), kind: 'processing', offlineSend: { at: '2026-10-04T00:00:00Z', actor: '经办人', evidence: '微信' }, supplierConfirmation: { at: '2026-10-05T00:00:00Z', actor: '经办人', confirmedDue: '2026-10-25', evidence: '回签' } }));
+ s.productions.push({ id: 'br-1', code: 'PROD-1', orderId: 'o', lineId: 'l', sourcePurchaseId: 'po-proc', factory: '华泰厂', qty: 100, pct: 0, col: 'cut', closed: false, due: '2026-10-25' } as any);
+ store.state = s;
+
+ render('po-proc');
+ await click(getAllByRole(host, 'button', { name: '进入生产进度' })[0]);
+ expect(go).toHaveBeenCalledWith('production-board', undefined, { productionId: 'br-1', orderLineId: 'l' });
+
+ // When fully delivered, jumps directly to shipping plans with customerId + orderLineId + productionId
+ s.fulfillment.purchases[0].received = 100;
+ render('po-proc');
+ await click(getAllByRole(host, 'button', { name: '排入出运计划' })[0]);
+ expect(go).toHaveBeenCalledWith('shipments', undefined, { section: 'plans', customerId: 'cust-1', orderLineId: 'l', productionId: 'br-1' });
+
+ // Without production-board / shipments view access, both shortcuts disappear
+ session.deniedViews = new Set(['production-board', 'shipments']);
+ render('po-proc');
+ expect(queryByRole(host, 'button', { name: '进入生产进度' })).toBeNull();
+ expect(queryByRole(host, 'button', { name: '排入出运计划' })).toBeNull();
+});

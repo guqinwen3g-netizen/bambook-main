@@ -11,7 +11,7 @@ import { uiText, ui } from '../../../../services/interfaceLanguage';
 import {businessNow,businessToday} from '../runtime/businessClock';
 /** T1 工作台：保留 Mist 的问候、统计、焦点、简报、任务与日程构图。 */
 import React from 'react';
-import { ArrowRight, BadgeCheck, FileText, Layers, Plus, Ship, SlidersHorizontal, Sparkles, Wallet, ArrowUpRight } from 'lucide-react';
+import { ArrowRight, BadgeCheck, BookOpen, FileText, Layers, Plus, Ship, SlidersHorizontal, Sparkles, Wallet, ArrowUpRight } from 'lucide-react';
 import { AIBrief, Agenda, Button, Card, CardBody, CardHeader, Dialog, Dropdown, EmptyState, Field, FormGrid, HeroFocus, KeyValue, MistPage, PageHeader, Segmented, Select, Skeleton, StatCard, StatGrid, Switch, TaskList, TextLink, WeekStrip, useToast, type TaskItem } from '../../../../components/mist';
 import { MIST_LOGISTICS_DUTY, type MistTarget, type MistTask } from '../../../../server/src/shared/mistWorkspace';
 import { IMG, STAGES } from '../data';
@@ -130,7 +130,10 @@ export function HomePage() {
       else void run(open);
     } }));
   if (!brief.length) (state?.events.slice().sort((a, b) => b.at.localeCompare(a.at)).slice(0, 3) ?? []).forEach(event => brief.push({ strong: event.actor, text: mistActivityTitle(state,event.text,{view:({order:'orders/detail',production:'production-board',procurement:'procurement',qc:'qc-workbench'} as Record<string,string>)[event.entityType]||'cockpit',id:event.entityId}), onClick: canAI ? () => openAI(`说明这条工作记录：${event.text}`) : undefined }));
-  if (!brief.length) brief.push({ strong: '暂无工作动态', text: '', onClick: session.hasPermission('products:write') ? () => go('development/new') : undefined });
+  if (!brief.length) {
+    brief.push({ strong: uiText('使用手册与岗位上手'), text: '', onClick: () => go('manual') });
+    if (canAI) brief.push({ strong: uiText('问小竹寻路'), text: '', onClick: () => openAI('我是新入职员工，请按我当前的岗位权限，说明日常操作入口和第一步。') });
+  }
   const openTodo = (task?: MistTask) => {
     setTaskDialog(false);
     const original=task?liveWorkspace.current.state?.tasks.find(item=>item.id===task.id):undefined;
@@ -174,11 +177,11 @@ export function HomePage() {
         <HeroFocus className="mist-col-8" meta={focus ? dev ? [<span className="mist-mono">{dev.code}</span>,dev.customer] : [uiText('sourceLabel' in focus ? focus.sourceLabel : '工作事项')] : []} media={dev ? { src: focusImage.src||IMG[dev.img]||IMG.coat!, alt: dev.name } : undefined}
           title={loading ? '正在读取当前焦点' : focus ? dev ? <>{dev.name}<br />{uiText(version ? `${version.label} · ${dev.state}` : dev.state)}</> : focus.title : '当前没有待处理事项'} description={uiText(dev?.goal)}
           steps={dev ? STAGES.map((label, index) => ({ label, state: index < dev.stage ? 'done' : index === dev.stage ? 'now' : 'todo' })) : undefined}
-          actions={<><Button variant="white" disabled={busy || !focus} iconRight={ArrowRight} onClick={() => focus && openTarget(focus.target)}>{uiText("打开事项")}</Button>{version?.qc&&<Button variant="glass" disabled={busy} icon={FileText} onClick={() => setReportVersion(version.id)}>{uiText("QC 报告")}</Button>}</>} />
+          actions={focus ? <><Button variant="white" disabled={busy} iconRight={ArrowRight} onClick={() => openTarget(focus.target)}>{uiText("打开事项")}</Button>{version?.qc&&<Button variant="glass" disabled={busy} icon={FileText} onClick={() => setReportVersion(version.id)}>{uiText("QC 报告")}</Button>}</> : !loading ? <><Button variant="white" icon={BookOpen} onClick={() => go('manual')}>{uiText("按岗位上手")}</Button>{canAI && <Button variant="glass" icon={Sparkles} onClick={() => openAI('我是新入职员工，请按我当前的岗位权限，告诉我第一步应该做什么。')}>{uiText("问小竹")}</Button>}</> : <Button variant="white" disabled iconRight={ArrowRight}>{uiText("打开事项")}</Button>} />
         <AIBrief className="mist-col-4" icon={Sparkles} onAsk={canAI?() => openAI('请根据当前可见业务记录，整理下一步行动建议。'):undefined} items={canAI&&state?.settings.notifications.suggestions===false&&!unread.length?[{strong:'主动建议已关闭',text:'仍可手动打开小竹。',onClick:()=>openAI('请根据当前可见业务记录，整理下一步行动建议。')}]:brief} />
         <Card className="mist-col-8">
           <CardHeader title={uiText("接着完成")} tools={<><Dropdown<'due' | 'title'> label={uiText("排序")} value={sort} onChange={setSort} options={[{ value: 'due', label: '按期限' }, { value: 'title', label: '按名称' }]} />{reviews && <Button variant="quiet" size="sm" icon={BadgeCheck} onClick={() => go('approvals')}>{uiText(waitingReviews ? `待我审批 ${waitingReviews}` : '审批与放行')}</Button>}<Button variant="quiet" size="sm" icon={SlidersHorizontal} disabled={busy || !manageable.length} onClick={beginTask}>{uiText("管理任务")}</Button></>}><span className="mist-muted" style={{ fontSize: 13 }}>{taskRows.length}{uiText(" 项")}</span></CardHeader>
-          {loading ? <CardBody><Skeleton height={72} /><Skeleton height={72} /></CardBody> : taskRows.length ? <TaskList items={taskRows} onOpen={item => { const target = queue.find(entry => entry.id === item.id)?.target ?? tasks.find(task => task.id === item.id)?.target; if (target) openTarget(target); }} /> : <EmptyState compact title={uiText("这个时间范围没有待办")} />}
+          {loading ? <CardBody><Skeleton height={72} /><Skeleton height={72} /></CardBody> : taskRows.length ? <TaskList items={taskRows} onOpen={item => { const target = queue.find(entry => entry.id === item.id)?.target ?? tasks.find(task => task.id === item.id)?.target; if (target) openTarget(target); }} /> : <EmptyState compact title={uiText("这个时间范围没有待办")} action={<Button variant="quiet" icon={BookOpen} onClick={() => go('manual')}>{uiText("按岗位上手")}</Button>} />}
         </Card>
         <Card className="mist-col-4">
           <CardHeader title={uiText(day===today?'今日安排':`${day.slice(5)} 安排`)} tools={<TextLink iconRight={ArrowUpRight} onClick={() => go('calendar',undefined,{section:day})}>{uiText("日历")}</TextLink>} />
