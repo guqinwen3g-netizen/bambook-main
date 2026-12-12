@@ -3,7 +3,7 @@
  * 期初应收没有系统内订单，直接归属客户；与普通应收一样参与收款核销、催收、对账单、账龄、逾期风险与期末调汇。
  * 只登记未收余额（票面金额仅作参考）；未核销、未抵扣时可作废重登。
  */
-import { MistCommandError, mistInvoiceBankChargeMinor, mistInvoiceWriteoffMinor, mistMoneyMinor } from './mistWorkspacePure';
+import { MistCommandError, isCreditApplicationActive, mistInvoiceBankChargeMinor, mistInvoiceWriteoffMinor, mistMoneyMinor } from './mistWorkspacePure';
 import type { MistContext, MistInvoice, MistState } from './mistWorkspace';
 import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 import { mistImportDate, mistImportEach, text, type MistImportRow } from './mistImport';
@@ -35,12 +35,21 @@ export function mistInvoiceCustomerName(root: Pick<MistState, 'orders' | 'devs' 
 }
 /** 银行流水的付款方名常为大写、无标点的英文名：比较时忽略大小写、空白与标点，并统一 Limited/Company 等常见缩写。 */
 export const payerNameKey = (v: string) => v.normalize('NFKC').toLocaleLowerCase().replace(/\blimited\b/g, 'ltd').replace(/\bcompany\b/g, 'co').replace(/\bcorporation\b/g, 'corp').replace(/[\s.,，。、·'"’()（）&\-_/]+/g, '');
+/** 付款方是否与指定客户同名：客户当前档案名，或关系智库中该客户的名称与别名（如英文名）任一相同即视为同名。 */
+export function mistPayerMatchesCustomer(root: Pick<MistState, 'customers'> & { market?: { relations?: Array<{ customerId?: string; name: string; aliases?: string[] }> } }, customerId: string, payer: string): boolean {
+  const key = payerNameKey(payer || '');
+  if (!key || !customerId) return false;
+  const customerName = (root.customers || []).find(c => c.id === customerId)?.name || '';
+  const relationNames = (root.market?.relations || []).filter(r => r.customerId === customerId).flatMap(r => [r.name, ...(r.aliases || [])]);
+  return [customerName, ...relationNames].some(name => !!name && payerNameKey(name) === key);
+}
 /** 付款方是否与应收客户同名：开票时客户名、当前档案名，或关系智库中该客户的名称与别名（如英文名）任一相同即视为同名。 */
 export function mistPayerMatchesInvoice(root: Pick<MistState, 'orders' | 'devs' | 'customers'> & { market?: { relations?: Array<{ customerId?: string; name: string; aliases?: string[] }> } }, invoice: Pick<MistInvoice, 'orderId' | 'customer'> & { devId?: string; customerId?: string }, payer: string): boolean {
-  const key = payerNameKey(payer), customerId = mistInvoiceCustomerId(root, invoice);
+  const key = payerNameKey(payer || '');
   if (!key) return false;
-  const relationNames = customerId ? (root.market?.relations || []).filter(r => r.customerId === customerId).flatMap(r => [r.name, ...(r.aliases || [])]) : [];
-  return [invoice.customer, mistInvoiceCustomerName(root, invoice), ...relationNames].some(name => !!name && payerNameKey(name) === key);
+  if (invoice.customer && payerNameKey(invoice.customer) === key) return true;
+  const customerId = mistInvoiceCustomerId(root, invoice);
+  return !!customerId && mistPayerMatchesCustomer(root, customerId, payer);
 }
 export const isOpeningInvoice = (invoice: { opening?: unknown }) => !!invoice.opening;
 
@@ -97,7 +106,7 @@ export function applyOpeningCommand(state: MistState, command: OpeningCommand, c
     const reason = typeof command.payload.reason === 'string' ? command.payload.reason.trim() : '';
     if (!reason || reason.length > 500) return fail('请填写作废原因');
     if (state.allocations.some(a => a.invoiceId === invoice.id)) return fail('已有收款核销，须先冲回核销再作废', 'PRECONDITION');
-    if ((state.platform?.creditApplications || []).some(a => a.invoiceId === invoice.id)) return fail('已有贷项抵扣，不能作废', 'PRECONDITION');
+    if ((state.platform?.creditApplications || []).some(a => a.invoiceId === invoice.id && isCreditApplicationActive(state, a))) return fail('已有贷项抵扣，不能作废', 'PRECONDITION');
     const adjustmentBlock = openingAdjustmentVoidBlock(invoice);
     if (adjustmentBlock) return fail(adjustmentBlock, 'PRECONDITION');
     Object.assign(invoice, { voidedAt: context.now, voidReason: reason, voidedBy: context.actorName, ...(context.actorId ? { voidedById: context.actorId } : {}), open: 0 });

@@ -28,7 +28,8 @@ import { normalizeShippingSampleSizes } from './mistShippingSample';
 import { productionQuantityBasis } from './mistProductionQuantity';
 import { productionSampleRequirements, type ProductionSampleEvidence } from './mistProductionSamples';
 import {developmentDomain,sampleUnitAllowsDecimal} from './mistDevelopmentDomain';
-import { MistCommandError, lineAmount, lineAmountMinor, mistMoneyMinor, mistOrderOwnerIds, isActiveMistInvoice, isRecognizedMistInvoice } from './mistWorkspacePure';
+import { MistCommandError, isCreditApplicationActive, lineAmount, lineAmountMinor, mistMoneyMinor, mistOrderOwnerIds, isActiveMistInvoice, isRecognizedMistInvoice } from './mistWorkspacePure';
+import { purchasePrepaidMinor, purchasePrepaymentMovedOutMinor } from './mistPayables';
 const assertMistOrderDeposit = (state: MistState, orderId: string): void => {
   assertMistOrderApproved(state, orderId);
   assertOrderDepositCovered(state, orderId);
@@ -1341,15 +1342,29 @@ function purchaseAmendmentProblem(root: MistState, p: FulfillmentPurchase, to: F
     const finishedProblem = garmentFinishedPurchaseProblem(get(root.orders,p.orderId,'来源订单'),get(root.orderLines,p.lineId,'来源订单条目'),p.kind,p.unit,to.quantity);
     if (finishedProblem) return finishedProblem;
     const payables = root.payables, settlements = (payables?.settlements || []).filter(s => s.purchaseId === p.id);
-    const settled = sum(settlements.filter(s => s.state === 'confirmed').map(s => s.quantity)), settling = settlements.some(s => s.state === 'pending');
+    const confirmedSettlements = settlements.filter(s => s.state === 'confirmed');
+    const pendingSettlements = settlements.filter(s => s.state === 'pending');
+    if (confirmedSettlements.some(s => s.final)) return '合同已完成最终结算，不能再变更；如需更正请先由财务冲回最终结算';
+    const settled = sum(confirmedSettlements.map(s => s.quantity)), pendingQty = sum(pendingSettlements.map(s => s.quantity)), settling = pendingSettlements.length > 0;
+    const committedSettlementQty = sum([settled, pendingQty]);
+    const confirmedAmountMinor = confirmedSettlements.reduce((n, s) => n + mistMoneyMinor(s.amount), 0);
+    const pendingAmountMinor = pendingSettlements.reduce((n, s) => n + mistMoneyMinor(s.amount), 0);
+    const committedSettlementAmountMinor = confirmedAmountMinor + pendingAmountMinor;
     const billed = (payables?.bills || []).filter(b => b.state === 'open').flatMap(b => b.lines).filter(l => l.purchaseId === p.id).reduce((n, l) => n + mistMoneyMinor(l.amount), 0);
     const planned = (payables?.plans || []).filter(x => x.purchaseId === p.id && x.state === 'active').reduce((n, x) => n + mistMoneyMinor(x.amount), 0);
-    if (to.quantity < p.received) return `变更后数量不能少于已收 ${p.received} ${p.unit}`;
+    const planIds = new Set((payables?.plans || []).filter(x => x.purchaseId === p.id).map(x => x.id));
+    const pendingPrepayReqMinor = (payables?.requests || []).filter(r => r.purpose === 'prepayment' && (r.state === 'pending' || r.state === 'approved') && (r.purchaseId === p.id || (!!r.planId && planIds.has(r.planId)))).reduce((n, r) => n + mistMoneyMinor(r.amount), 0);
+    const netPrepaidMinor = Math.max(0, purchasePrepaidMinor(root, p.id) - purchasePrepaymentMovedOutMinor(root, p.id) + pendingPrepayReqMinor);
     if (to.quantity < settled) return `变更后数量不能少于已结算 ${settled} ${p.unit}`;
+    if (settling && to.quantity < committedSettlementQty) return `变更后数量不能少于已确认及待复核结算合计 ${committedSettlementQty} ${p.unit}`;
+    if (to.quantity < p.received) return `变更后数量不能少于已收 ${p.received} ${p.unit}`;
     if (to.price !== p.price && (settled > 0 || settling || billed > 0)) return '已有结算或供应商票据，单价不能再变更；差价在结算中处理';
     const amount = lineAmountMinor(to.quantity, to.price);
+    if (amount < confirmedAmountMinor) return '变更后合同金额低于已确认结算合计';
+    if (settling && amount < committedSettlementAmountMinor) return '变更后合同金额低于已确认及待复核结算合计';
     if (amount < billed) return '变更后合同金额低于已登记的供应商票据';
     if (amount < planned) return '变更后合同金额低于付款计划合计，请先调整付款计划';
+    if (amount < netPrepaidMinor) return '变更后合同金额低于该合同净持有预付款（含转入及审批中预付）';
     if (to.quantity !== p.quantity) {
         const branch = root.productions.find(job => job.sourcePurchaseId === p.id && !job.closed), fact = branch && fulfillmentProductionFact(root, branch.id);
         if (fact?.release || fact?.completion) return '生产已放行，数量不能再变更；追加数量请另下采购合同';
@@ -3783,7 +3798,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 const inv = get(root.invoices, d.invoiceId, '应收来源');
                 const claimIds = new Set((root.platform?.claims || []).filter(c => c.invoiceId === inv.id && c.state !== 'Cancelled').map(c => c.id));
                 const hasCredit = (root.platform?.credits || []).some(c => claimIds.has(c.claimId));
-                const hasCreditApplication = (root.platform?.creditApplications || []).some(a => a.invoiceId === inv.id);
+                const hasCreditApplication = (root.platform?.creditApplications || []).some(a => a.invoiceId === inv.id && isCreditApplicationActive(root, a));
                 if ((isRecognizedMistInvoice(inv) && inv.open !== inv.amount) || root.allocations.some(a => a.invoiceId === inv.id) || claimIds.size || hasCredit || hasCreditApplication)
                     fail('CI已有收款、索赔或贷项事实，请先走财务更正');
                 assertOrderFundingAfterInvoiceRemoval(root, inv.id);

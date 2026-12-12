@@ -417,3 +417,257 @@ describe('useObjectUrl StrictMode 生命周期与零泄漏', () => {
     }
   });
 });
+
+describe('SVG 离线净化安全预览（data:image/svg+xml;base64，严禁同源 blob:）', () => {
+  const xssCall = `${'al'}ert(1)`;
+  const safePng = 'data:image/png;base64,iVBORw0KGgo=';
+  const evilSvgData = 'data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9MS8+';
+
+  function decodeSvgDataUrl(src: string): string {
+    expect(src).toMatch(/^data:image\/svg\+xml;base64,[A-Za-z0-9+/=]+$/);
+    const b64 = src.slice('data:image/svg+xml;base64,'.length);
+    const bin = atob(b64);
+    const bytes = Uint8Array.from(bin, ch => ch.charCodeAt(0));
+    return new TextDecoder('utf-8').decode(bytes);
+  }
+
+  it('合法 .svg 经 application/octet-stream 返回时安全渲染为 data:image/svg+xml;base64 且不创建同源 blob: URL', async () => {
+    const createSpy = vi.spyOn(URL, 'createObjectURL');
+    try {
+      const rawSvg = [
+        '<svg viewBox="0 0 120 40" width="120" height="40">',
+        '<defs><linearGradient id="grad1"><stop offset="0%" stop-color="navy"/><stop offset="100%" stop-color="teal"/></linearGradient></defs>',
+        '<rect width="120" height="40" fill="url(#grad1)"/>',
+        '<text x="8" y="24">洗水唛 · 100% 棉</text>',
+        `<image x="0" y="0" width="10" height="10" href="${safePng}"/>`,
+        '</svg>',
+      ].join('');
+      const blob = new Blob([rawSvg], { type: 'application/octet-stream' });
+      const onDownload = vi.fn();
+      mount([{ id: 'svg-ok', name: '洗水唛.svg', mimeType: 'application/octet-stream', size: rawSvg.length }], async () => blob, { onDownload });
+      await flush();
+
+      expect(createSpy).not.toHaveBeenCalled();
+      const img = document.querySelector<HTMLImageElement>('[data-file-preview="svg-ok"] img');
+      expect(img).not.toBeNull();
+      expect(img!.getAttribute('alt')).toBe('洗水唛.svg');
+      const src = img!.getAttribute('src') || '';
+      expect(src.startsWith('blob:')).toBe(false);
+      const decoded = decodeSvgDataUrl(src);
+      expect(decoded).toContain('xmlns="http://www.w3.org/2000/svg"');
+      expect(decoded).toContain('viewBox="0 0 120 40"');
+      expect(decoded).toContain('fill="url(#grad1)"');
+      expect(decoded).toContain('洗水唛 · 100% 棉');
+      expect(decoded).toContain(`href="${safePng}"`);
+      expect(btn('放大')).toBeTruthy();
+      expect(btn('旋转')).toBeTruthy();
+    } finally {
+      createSpy.mockRestore();
+    }
+  });
+
+  it('无 .svg 扩展名但 MIME 或 Blob 为 image/svg+xml 时仍强制走离线净化，绝不创建 blob: URL', async () => {
+    const createSpy = vi.spyOn(URL, 'createObjectURL');
+    try {
+      const payload = `<svg xmlns="http://www.w3.org/2000/svg" onload="${xssCall}"><script>${xssCall}</script><rect width="20" height="20" fill="green"/></svg>`;
+      mount(
+        [{ id: 'svg-mime', name: 'disguised.png', mimeType: 'image/png' }],
+        async () => new Blob([payload], { type: 'image/svg+xml; charset=utf-8' }),
+      );
+      await flush();
+
+      expect(createSpy).not.toHaveBeenCalled();
+      const img = document.querySelector<HTMLImageElement>('[data-file-preview="svg-mime"] img');
+      expect(img).not.toBeNull();
+      const decoded = decodeSvgDataUrl(img!.getAttribute('src') || '');
+      expect(decoded).not.toContain('script');
+      expect(decoded).not.toContain('onload');
+      expect(decoded).toContain('fill="green"');
+    } finally {
+      createSpy.mockRestore();
+    }
+  });
+
+  it('彻底剥离脚本/外联/事件/foreignObject/use/feImage/a/SMIL/危险样式与处理指令，保留安全矢量内容', async () => {
+    const createSpy = vi.spyOn(URL, 'createObjectURL');
+    try {
+      const hostileSvg = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<?xml-stylesheet type="text/css" href="https://evil.example/pi.css"?>',
+        `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:html="http://www.w3.org/1999/xhtml" viewBox="0 0 100 100" onload="${xssCall}" ONCLICK="${xssCall}">`,
+        '<?xml-stylesheet type="text/css" href="https://evil.example/inner-pi.css"?>',
+        `<style>@import url("https://evil.example/a.css"); .bad { background: url(https://evil.example/bg.png); width: expression(${xssCall}); } .good { fill: url(#g1); stroke: navy; }</style>`,
+        `<style>@namespace x "/\\/**/\\*"; @\\69mport "https://evil.example/pwn.css";</style>`,
+        `<style>@im\\70\r\nort "https://evil.example/crlf.css";</style>`,
+        `<script>${xssCall}</script>`,
+        `<html:script>${xssCall}</html:script>`,
+        `<foreignObject><html:div>hidden-foreign</html:div></foreignObject>`,
+        '<use href="https://evil.example/sprite.svg#x"/>',
+        '<use xlink:href="#g1"/>',
+        '<feImage href="https://evil.example/fe.png"/>',
+        `<a href="javascript:${xssCall}"><text>evil-link</text></a>`,
+        '<iframe src="https://evil.example/f"/>',
+        `<object data="javascript:${xssCall}"/>`,
+        `<embed src="javascript:${xssCall}"/>`,
+        '<form action="https://evil.example/post"/>',
+        '<meta http-equiv="refresh" content="0;url=https://evil.example"/>',
+        '<base href="https://evil.example/"/>',
+        '<link rel="stylesheet" href="https://evil.example/l.css"/>',
+        `<animate attributeName="href" values="javascript:${xssCall}"/>`,
+        '<animateTransform attributeName="transform" type="rotate" from="0" to="360"/>',
+        '<animateMotion path="M0,0 L10,10"/>',
+        `<set attributeName="onmouseover" to="${xssCall}"/>`,
+        '<discard begin="0s"/>',
+        `<image id="bad-img-ext" href="https://evil.example/track.png" width="10" height="10"/>`,
+        `<image id="bad-img-svg" xlink:href="${evilSvgData}" width="10" height="10"/>`,
+        `<image id="ok-img-png" xlink:href="${safePng}" width="10" height="10"/>`,
+        `<rect id="evil-attrs" width="40" height="20" ONLOAD="${xssCall}" fill="url(https://evil.example/track.svg#x)" stroke="\\75rl(https://evil.example/s.svg#z)" filter="url(//evil.example/f#1)" clip-path="image-set('https://evil.example/c.png' 1x)" mask="url(https://evil.example/m#1)" cursor="url(https://evil.example/cur.png), auto" style="background:url(https://evil.example/inline.png); color:navy"/>`,
+        `<defs><linearGradient id="g1"><stop offset="0%" stop-color="blue"/></linearGradient></defs>`,
+        '<rect id="safe-rect" width="20" height="20" fill="url(#g1)"/>',
+        '</svg>',
+      ].join('');
+
+      mount([{ id: 'svg-hostile', name: 'logo.svg' }], async () => new Blob([hostileSvg], { type: 'application/octet-stream' }));
+      await flush();
+
+      expect(createSpy).not.toHaveBeenCalled();
+      const img = document.querySelector<HTMLImageElement>('[data-file-preview="svg-hostile"] img');
+      expect(img).not.toBeNull();
+      const decoded = decodeSvgDataUrl(img!.getAttribute('src') || '');
+
+      expect(decoded).not.toContain('evil.example');
+      expect(decoded).not.toContain('xml-stylesheet');
+      expect(decoded).not.toContain('hidden-foreign');
+      expect(decoded).not.toContain('evil-link');
+      expect(decoded).not.toContain('xlink:href');
+      expect(decoded).not.toMatch(/<script\b/i);
+
+      const reparsed = new DOMParser().parseFromString(decoded, 'image/svg+xml');
+      expect(reparsed.getElementsByTagName('parsererror').length).toBe(0);
+      expect(reparsed.documentElement.localName).toBe('svg');
+      expect(reparsed.documentElement.namespaceURI).toBe('http://www.w3.org/2000/svg');
+
+      for (const forbidden of [
+        'script', 'foreignObject', 'use', 'feImage', 'a', 'iframe', 'object', 'embed',
+        'form', 'meta', 'base', 'link', 'animate', 'animateTransform', 'animateMotion', 'set', 'discard',
+      ]) {
+        expect(reparsed.getElementsByTagNameNS('*', forbidden).length, `不应残留 ${forbidden}`).toBe(0);
+      }
+
+      for (const el of Array.from(reparsed.querySelectorAll('*'))) {
+        for (const attr of Array.from(el.attributes)) {
+          expect(attr.name.toLowerCase().startsWith('on'), `不应残留事件属性 ${attr.name}`).toBe(false);
+        }
+      }
+
+      const evilRect = reparsed.getElementById('evil-attrs')!;
+      expect(evilRect).not.toBeNull();
+      for (const attr of ['fill', 'stroke', 'filter', 'clip-path', 'mask', 'cursor']) {
+        expect(evilRect.getAttribute(attr), `SVG ${attr} 外链/危险值必须剥离`).toBeNull();
+      }
+      expect(evilRect.getAttribute('style')).toContain('color:navy');
+      expect(evilRect.getAttribute('style')).not.toContain('evil.example');
+
+      expect(reparsed.getElementById('bad-img-ext')?.getAttribute('href')).toBeNull();
+      expect(reparsed.getElementById('bad-img-svg')?.getAttribute('href')).toBeNull();
+      expect(reparsed.getElementById('ok-img-png')?.getAttribute('href')).toBe(safePng);
+      expect(reparsed.getElementById('safe-rect')?.getAttribute('fill')).toBe('url(#g1)');
+
+      const styles = Array.from(reparsed.getElementsByTagName('style'));
+      expect(styles).toHaveLength(1);
+      expect(styles[0].textContent).toContain('fill: url(#g1)');
+      expect(styles[0].textContent).not.toMatch(/@import|expression|evil\.example/i);
+    } finally {
+      createSpy.mockRestore();
+    }
+  });
+
+  it.each([
+    ['DOCTYPE 声明', '<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"><svg xmlns="http://www.w3.org/2000/svg"/>'],
+    ['ENTITY 实体膨胀', '<!doctype svg [<!ENTITY lol "lol"><!entity lol2 "&lol;&lol;">]><svg xmlns="http://www.w3.org/2000/svg"><text>&lol2;</text></svg>'],
+    ['损坏 XML', '<svg xmlns="http://www.w3.org/2000/svg"><rect></svg>'],
+    ['非 svg 根节点', '<html><body>not svg</body></html>'],
+    ['伪造 XHTML 命名空间 svg 根', '<svg xmlns="http://www.w3.org/1999/xhtml"><rect width="10" height="10"/></svg>'],
+  ])('拒绝 %s，给出清晰失败回退与下载入口，不创建 blob: URL', async (_label, payload) => {
+    const createSpy = vi.spyOn(URL, 'createObjectURL');
+    const onDownload = vi.fn();
+    try {
+      mount([{ id: 'svg-bad', name: 'bad.svg' }], async () => new Blob([payload], { type: 'application/octet-stream' }), { onDownload });
+      await flush();
+
+      expect(createSpy).not.toHaveBeenCalled();
+      expect(document.querySelector('[data-file-preview="svg-bad"] img')).toBeNull();
+      expect(document.body.textContent).toContain('预览未能打开');
+      await act(async () => btn('下载原件').click());
+      expect(onDownload).toHaveBeenCalledTimes(1);
+    } finally {
+      createSpy.mockRestore();
+    }
+  });
+
+  it('超过 2 MiB 的 SVG（元数据 size 或实际 Blob 大小）拒绝在线解析并提供下载提示', async () => {
+    const createSpy = vi.spyOn(URL, 'createObjectURL');
+    try {
+      const loadMeta = vi.fn(async () => new Blob(['<svg/>']));
+      const onDownload = vi.fn();
+      mount([{ id: 'svg-meta-big', name: 'huge.svg', size: 2 * 1024 * 1024 + 1 }], loadMeta, { onDownload });
+      await flush();
+
+      expect(loadMeta).not.toHaveBeenCalled();
+      expect(createSpy).not.toHaveBeenCalled();
+      expect(document.body.textContent).toContain('2 MB');
+      expect(document.querySelector('[data-file-preview="svg-meta-big"] img')).toBeNull();
+      await act(async () => btn('下载原件').click());
+      expect(onDownload).toHaveBeenCalledTimes(1);
+
+      act(() => root.unmount());
+      host.remove();
+      host = document.createElement('div');
+      document.body.append(host);
+      root = createRoot(host);
+
+      const bigBlob = new Blob([`<svg xmlns="http://www.w3.org/2000/svg"><text>${'a'.repeat(2 * 1024 * 1024 + 16)}</text></svg>`], { type: 'application/octet-stream' });
+      mount([{ id: 'svg-blob-big', name: 'huge-blob.svg' }], async () => bigBlob, { onDownload });
+      await flush();
+
+      expect(createSpy).not.toHaveBeenCalled();
+      expect(document.body.textContent).toContain('2 MB');
+      expect(document.querySelector('[data-file-preview="svg-blob-big"] img')).toBeNull();
+    } finally {
+      createSpy.mockRestore();
+    }
+  });
+
+  it('StrictMode 下 .svg 预览输出 data:image/svg+xml;base64，无空 src 且零 blob: URL', async () => {
+    const createSpy = vi.spyOn(URL, 'createObjectURL');
+    const observedEmptySrc: string[] = [];
+    const observer = new MutationObserver(() => {
+      for (const node of document.body.querySelectorAll('img')) {
+        const src = node.getAttribute('src');
+        if (src === null || src === '') observedEmptySrc.push(node.tagName);
+      }
+    });
+    observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['src'] });
+
+    try {
+      const blob = new Blob(['<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="blue"/></svg>'], { type: 'application/octet-stream' });
+      act(() => {
+        root.render(
+          <React.StrictMode>
+            <FilePreview files={[{ id: 'svg-sm', name: 'icon.svg' }]} index={0} onIndex={() => {}} onClose={() => {}} load={async () => blob} />
+          </React.StrictMode>,
+        );
+      });
+      await flush();
+
+      expect(createSpy).not.toHaveBeenCalled();
+      expect(observedEmptySrc).toEqual([]);
+      const img = document.querySelector<HTMLImageElement>('[data-file-preview="svg-sm"] img');
+      expect(img).not.toBeNull();
+      expect(img!.getAttribute('src')).toMatch(/^data:image\/svg\+xml;base64,/);
+    } finally {
+      observer.disconnect();
+      createSpy.mockRestore();
+    }
+  });
+});

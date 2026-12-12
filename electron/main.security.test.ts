@@ -4,7 +4,6 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
     isAllowedFilePathUrl,
-    isAllowedPrintWindowUrl,
     isTrustedAgentPetUrl,
     MIST_WINDOW_BG_DARK,
     MIST_WINDOW_BG_LIGHT,
@@ -100,30 +99,32 @@ describe('Electron main security & UX hardening', () => {
         }
     });
 
-    it('restricts printWindow navigation/redirect strictly to the generated temporary invoice HTML', () => {
-        const tempHtml = path.resolve('/tmp/bambook-invoice-123e4567-e89b-12d3-a456-426614174000.html');
-        const tempUrl = pathToFileURL(tempHtml).href;
+    it('restricts file:// URLs strictly to the exact expected local file path', () => {
+        const expectedPath = path.resolve('/tmp/bambook-local-page.html');
+        const expectedUrl = pathToFileURL(expectedPath).href;
 
-        expect(isAllowedPrintWindowUrl(tempUrl, tempHtml)).toBe(true);
-        expect(isAllowedFilePathUrl(`${tempUrl}#page=1`, tempHtml)).toBe(true);
+        expect(isAllowedFilePathUrl(expectedUrl, expectedPath)).toBe(true);
+        expect(isAllowedFilePathUrl(`${expectedUrl}#page=1`, expectedPath)).toBe(true);
 
         for (const bad of [
-            pathToFileURL(path.resolve('/tmp/bambook-invoice-other.html')).href,
+            pathToFileURL(path.resolve('/tmp/bambook-other.html')).href,
             'file:///etc/passwd',
-            'file:///tmp/bambook-invoice-123e4567-e89b-12d3-a456-426614174000.html/../../etc/passwd',
-            'file://evil-host/tmp/bambook-invoice-123e4567-e89b-12d3-a456-426614174000.html',
+            'file:///tmp/bambook-local-page.html/../../etc/passwd',
+            'file://evil-host/tmp/bambook-local-page.html',
             'https://evil.example/exfil',
             'http://127.0.0.1:8081/api/health',
             'data:text/html,<h1>spoof</h1>',
             'javascript:alert(1)',
             'about:blank',
         ]) {
-            expect(isAllowedPrintWindowUrl(bad, tempHtml), `print url=${bad}`).toBe(false);
+            expect(isAllowedFilePathUrl(bad, expectedPath), `file url=${bad}`).toBe(false);
         }
     });
 
-    it('hardens electron/main.ts IPC guards, window navigation locks, UUID temp files, and dev-only shortcut', () => {
+    it('hardens electron/main.ts IPC guards, window navigation locks, dev-only shortcut, and removes dead bambookInvoice bridge', () => {
         const mainSrc = fs.readFileSync(path.resolve(__dirname, 'main.ts'), 'utf8');
+        const preloadSrc = fs.readFileSync(path.resolve(__dirname, 'preload.ts'), 'utf8');
+        const securitySrc = fs.readFileSync(path.resolve(__dirname, 'mainSecurity.ts'), 'utf8');
 
         // 1. Every agent-os:* handler (handle or on) must validate trusted sender frame right at entry
         const agentOsHandlers = [...mainSrc.matchAll(/ipcMain\.(handle|on)\(\s*'(agent-os:[^']+)'[\s\S]*?\n\}\);/g)];
@@ -140,15 +141,20 @@ describe('Electron main security & UX hardening', () => {
         // 2. Global shortcut gated by dev-only helper
         expect(mainSrc).toContain("shouldRegisterDevGlobalShortcut(devUrl, app.isPackaged)");
 
-        // 3. agentPetWindow & printWindow navigation/subframe/window-open locks
+        // 3. agentPetWindow navigation/subframe/window-open locks
         expect(mainSrc).toContain('isTrustedAgentPetUrl');
-        expect(mainSrc).toContain('isAllowedPrintWindowUrl');
-        expect((mainSrc.match(/setWindowOpenHandler\(\(\) => \(\{ action: 'deny' \}\)\)/g) || []).length).toBeGreaterThanOrEqual(2);
-        expect((mainSrc.match(/will-frame-navigate/g) || []).length).toBeGreaterThanOrEqual(2);
+        expect((mainSrc.match(/setWindowOpenHandler\(\(\) => \(\{ action: 'deny' \}\)\)/g) || []).length).toBeGreaterThanOrEqual(1);
+        expect((mainSrc.match(/will-frame-navigate/g) || []).length).toBeGreaterThanOrEqual(1);
 
-        // 4. invoice:save-pdf uses crypto.randomUUID() instead of Date.now()
-        expect(mainSrc).toContain('bambook-invoice-${crypto.randomUUID()}.html');
-        expect(mainSrc).not.toContain('bambook-invoice-${Date.now()}.html');
+        // 4. Dead zero-caller bambookInvoice bridge & invoice:save-pdf IPC are completely removed
+        expect(preloadSrc).not.toContain('bambookInvoice');
+        expect(preloadSrc).not.toContain('BambookInvoiceBridge');
+        expect(preloadSrc).not.toContain('invoice:save-pdf');
+        expect(mainSrc).not.toContain('invoice:save-pdf');
+        expect(mainSrc).not.toContain('bambook-invoice-');
+        expect(mainSrc).not.toContain('isAllowedPrintWindowUrl');
+        expect(mainSrc).not.toContain('printToPDF');
+        expect(securitySrc).not.toContain('isAllowedPrintWindowUrl');
 
         // 5. server:health validates loopback target & avoids URL string interpolation
         expect(mainSrc).toContain('validateLoopbackHealthTarget(host, port)');

@@ -6,7 +6,7 @@ import path from 'node:path';
 import { createMistLocalRuntime } from '../local';
 import { createMistServer } from '../server';
 import { composeMail, classifySmtpError, describeMailError, type MailImapSession, type MailTransport } from './transport';
-import { htmlToPlainText, MAIL_OUTBOUND_MAX_ATTACHMENTS, orphanedEmailFileIds, orphanedEmailFiles, pickMailFolders, sanitizeMailAttachmentName } from './service';
+import { htmlToPlainText, MAIL_HTML_MAX_CHARS, MAIL_OUTBOUND_MAX_ATTACHMENTS, orphanedEmailFileIds, orphanedEmailFiles, pickMailFolders, sanitizeMailAttachmentName } from './service';
 /** Test mail hosts are fakes behind a stub transport; resolve them to a documentation-range public address. */
 const publicMailHost = async () => ['203.0.113.10'];
 
@@ -690,5 +690,192 @@ describe('智能邮箱真实收发（服务端）', () => {
     const res = await owner.put(W + ws.id + '/email/accounts/' + acc + '/credential').send({ password: SECRET }).expect(422);
     expect(res.body.error.code).toBe('MAIL_TIMEOUT');
     expect(closeSpy).toHaveBeenCalledWith(true);
+  });
+
+  it('htmlToPlainText 正常 HTML 清洗回归：注释/style/script/块级换行/中文与实体解码语义一致且阻断原型键泄露', () => {
+    const richHtml = [
+      '<!DOCTYPE html>',
+      '<html><head>',
+      '<!-- 单行注释 -->',
+      '<!-- 多行\n注释 <script>ignored</script> -->',
+      '<STYLE type="text/css">body { color: red; } .x > .y { display: none; }</STYLE >',
+      '<SCRIPT type="text/javascript">const x = 1 < 2 && 3 > 1; alert("xss");</SCRIPT>',
+      '<script src="https://cdn.example.com/tracker.js" />',
+      '</head><body>',
+      '<h2>报价单&nbsp;确认</h2>',
+      '<p>尊敬的客户：<br/>您好！单价 < 100 元，金额 &amp; 条款如下：</p>',
+      '<div><ul>',
+      '<li>型号&quot;A-1&quot; &mdash; &#x4e2d;&#25991;说明&#39;OK&#X27;</li>',
+      '<li>&lt;特殊标签&gt; &copy; 2026 &hellip;</li>',
+      '</ul></div>',
+      '<table><tr><td>总计</td><td>USD 1,200</td></tr></table>',
+      '<p>未知实体 &constructor; &toString; &__proto__; &#9999999999; &#x110000; 保留原文</p>',
+      '<p>控制字符&#0;与&#13;转为空格，多   空格\t\t折叠</p>',
+      '<br><br><br><br><p>落款</p>',
+      '</body></html>',
+    ].join('\n');
+
+    const plain = htmlToPlainText(richHtml);
+    expect(plain).not.toContain('单行注释');
+    expect(plain).not.toContain('多行');
+    expect(plain).not.toContain('display: none');
+    expect(plain).not.toContain('alert(');
+    expect(plain).not.toContain('function Object');
+    // 行尾 \n 与块级闭合标签换行合并为段落空行 \n\n，单行内 <br/> 为单换行 \n
+    expect(plain).toBe([
+      '报价单 确认',
+      '',
+      '尊敬的客户：',
+      '您好！单价 < 100 元，金额 & 条款如下：',
+      '',
+      '型号"A-1" — 中文说明\'OK\'',
+      '',
+      '<特殊标签> © 2026 …',
+      '',
+      '总计 USD 1,200',
+      '',
+      '未知实体 &constructor; &toString; &__proto__; &#9999999999; &#x110000; 保留原文',
+      '',
+      '控制字符 与 转为空格，多 空格 折叠',
+      '',
+      '落款',
+    ].join('\n'));
+
+    // 紧凑单行 HTML（无源码换行）：每个块级闭合标签 / <br> 精确产生单换行 \n
+    expect(htmlToPlainText('<div>第一行</div><p>第二行<br>第三行</p><ul><li>条目一</li><li>条目二</li></ul><table><tr><td>A</td><td>B</td></tr></table>')).toBe(
+      '第一行\n第二行\n第三行\n条目一\n条目二\nA B',
+    );
+
+    // 属性内含 '>' / '/>' 与嵌套标签边界：不误截断标签，也不被伪自闭合绕过 <script> 剥离
+    expect(htmlToPlainText('<a title="1 > 0 && a \'b\'" data-expr=\'x > y\'>点击查看</a>')).toBe('点击查看');
+    expect(htmlToPlainText('<script title="a/>">alert("bypass")</script><div><span>嵌套<b>正文</b></span></div>')).toBe('嵌套 正文');
+    expect(htmlToPlainText('<div data-x=raw"quote>畸形引号后正文保留</div>')).toBe('畸形引号后正文保留');
+
+    // 超大 HTML 安全截断至 MAIL_HTML_MAX_CHARS，且截断在未闭合标签处不泄露残缺标签
+    const overLimit = '<p>保留头部内容</p>' + 'a'.repeat(MAIL_HTML_MAX_CHARS - 20) + '<a href="https://example.com/truncated-tag';
+    const truncated = htmlToPlainText(overLimit);
+    expect(truncated.startsWith('保留头部内容\n')).toBe(true);
+    expect(truncated).not.toContain('truncated-tag');
+    expect(truncated.length).toBeLessThanOrEqual(MAIL_HTML_MAX_CHARS);
+  });
+
+  it('htmlToPlainText 免疫 O(N^2) ReDoS：所有对抗未闭合标签/注释/空白/实体载荷均在 50ms 内返回', () => {
+    // 预热 V8 JIT，避免冷启动抖动影响确定性耗时断言
+    expect(htmlToPlainText('<p>warmup</p>')).toBe('warmup');
+
+    const adversarialPayloads: Array<{ name: string; payload: string; expected: string }> = [
+      { name: 'unclosed <script a>', payload: '<script a>'.repeat(40000), expected: '' },
+      { name: 'unclosed <SCRIPT A>', payload: '<SCRIPT A>'.repeat(40000), expected: '' },
+      { name: 'unclosed <style>', payload: '<style>'.repeat(40000), expected: '' },
+      { name: 'unclosed <!-- comment with space', payload: '<!-- '.repeat(40000), expected: '' },
+      { name: 'unclosed <!-- comment tight', payload: '<!--'.repeat(40000), expected: '' },
+      { name: 'repeated <div>', payload: '<div>'.repeat(40000), expected: '' },
+      { name: 'deeply nested <div>', payload: '<div>'.repeat(20000) + '深层正文' + '</div>'.repeat(20000), expected: '深层正文' },
+      { name: 'quoted > in attr flood', payload: '<div title="a > b">'.repeat(20000), expected: '' },
+      { name: 'unclosed quote + > flood', payload: '<div title="' + '>'.repeat(100000), expected: '' },
+      { name: 'unclosed <div without >', payload: '<div '.repeat(40000), expected: '' },
+      { name: 'unclosed </div without >', payload: '</div '.repeat(40000), expected: '' },
+      { name: 'script with unclosed </script ', payload: '<script>' + '</script '.repeat(40000), expected: '' },
+      { name: 'script with decoy </x>', payload: '<script>' + '</x>'.repeat(40000), expected: '' },
+      { name: 'repeated <br>', payload: '<br>'.repeat(40000), expected: '' },
+      { name: 'whitespace backtracking flood', payload: ' '.repeat(100000), expected: '' },
+      { name: 'entity scan flood &a', payload: '&a'.repeat(40000), expected: '&a'.repeat(40000) },
+      { name: 'oversized hex entity', payload: '&#x' + 'f'.repeat(100000) + ';', expected: '&#x' + 'f'.repeat(100000) + ';' },
+      { name: 'bare < flood', payload: '<'.repeat(40000), expected: '<'.repeat(40000) },
+      { name: '2MiB prefix + unclosed script', payload: '<p>前置正文</p>' + '<script a>'.repeat(200000), expected: '前置正文' },
+    ];
+
+    for (const { name, payload, expected } of adversarialPayloads) {
+      const start = performance.now();
+      const result = htmlToPlainText(payload);
+      const elapsedMs = performance.now() - start;
+      expect(result, `payload=${name}`).toBe(expected);
+      expect(elapsedMs, `payload=${name} took ${elapsedMs.toFixed(2)}ms`).toBeLessThan(50);
+    }
+  });
+
+  it('入站同步禁用主线程 html-to-text 后：纯文本/多部分/附件完整保留，巨型恶意 HTML 邮件毫秒级解析不阻塞', async () => {
+    const t = await setup(), id = await t.account('sales@sylway.cloud'); await t.bind(id);
+
+    // 1) multipart/alternative（含 text/plain + text/html）+ 附件：保持优先 text/plain 且附件完好
+    const boundaryAlt = 'b-alt-25';
+    const rawMultipart = Buffer.from([
+      'From: Buyer <customer-demo@sylway.cloud>',
+      'To: sales@sylway.cloud',
+      'Subject: Multipart With Attachment',
+      'Message-ID: <multi-alt@sylway.cloud>',
+      'MIME-Version: 1.0',
+      `Content-Type: multipart/mixed; boundary="b-mix-25"`,
+      '',
+      '--b-mix-25',
+      `Content-Type: multipart/alternative; boundary="${boundaryAlt}"`,
+      '',
+      `--${boundaryAlt}`,
+      'Content-Type: text/plain; charset=utf-8',
+      '',
+      '纯文本正文\u00a0保留',
+      `--${boundaryAlt}`,
+      'Content-Type: text/html; charset=utf-8',
+      '',
+      '<p>HTML 版本不应覆盖纯文本</p>',
+      `--${boundaryAlt}--`,
+      '--b-mix-25',
+      'Content-Type: text/plain; name="quote.txt"',
+      'Content-Disposition: attachment; filename="quote.txt"',
+      '',
+      'QUOTE-CONTENT-001',
+      '--b-mix-25--',
+      '',
+    ].join('\r\n'));
+
+    // 2) 巨型纯 HTML + 内联 cid 图片附件 + ReDoS 载荷（约 2MiB HTML）：绝不触发 html-to-text 主线程阻塞，附件保留
+    const hugeAdversarialHtml = '<p>重要合同确认&nbsp;&amp;&nbsp;请查收附件</p><img src="cid:logo1@sylway.cloud"/>'
+      + '<style>body{color:#000}</style>'
+      + '<script a>'.repeat(120000)
+      + '<!-- '.repeat(120000);
+    const rawHugeHtmlWithCid = Buffer.from([
+      'From: Buyer <customer-demo@sylway.cloud>',
+      'To: sales@sylway.cloud',
+      'Subject: Huge Adversarial HTML Mail',
+      'Message-ID: <huge-html-dos@sylway.cloud>',
+      'MIME-Version: 1.0',
+      'Content-Type: multipart/related; boundary="b-rel-25"',
+      '',
+      '--b-rel-25',
+      'Content-Type: text/html; charset=utf-8',
+      '',
+      hugeAdversarialHtml,
+      '--b-rel-25',
+      'Content-Type: image/png; name="logo.png"',
+      'Content-ID: <logo1@sylway.cloud>',
+      'Content-Disposition: inline; filename="logo.png"',
+      'Content-Transfer-Encoding: base64',
+      '',
+      Buffer.from('fake-png-bytes').toString('base64'),
+      '--b-rel-25--',
+      '',
+    ].join('\r\n'));
+
+    fake.put('sales@sylway.cloud', 'INBOX', rawMultipart);
+    fake.put('sales@sylway.cloud', 'INBOX', rawHugeHtmlWithCid);
+
+    const start = performance.now();
+    const synced = await t.sync(id);
+    const elapsedMs = performance.now() - start;
+
+    expect(synced.body.sync).toMatchObject({ added: 2, failedFolders: [] });
+    // 含 2MiB 恶意 HTML 的整次端到端同步解析也应在极短时间内完成（绝不卡死主线程）
+    expect(elapsedMs).toBeLessThan(3000);
+
+    const msgs = synced.body.workspace.state.email.messages;
+    const altMsg = msgs.find((m: any) => m.subject === 'Multipart With Attachment');
+    expect(altMsg.body).toBe('纯文本正文 保留');
+    expect(altMsg.attachments).toHaveLength(1);
+    expect(altMsg.attachments[0]).toMatchObject({ name: 'quote.txt', fileId: expect.any(String) });
+
+    const dosMsg = msgs.find((m: any) => m.subject === 'Huge Adversarial HTML Mail');
+    expect(dosMsg.body).toBe('重要合同确认 & 请查收附件');
+    expect(dosMsg.attachments).toHaveLength(1);
+    expect(dosMsg.attachments[0]).toMatchObject({ name: 'logo.png', fileId: expect.any(String) });
   });
 });

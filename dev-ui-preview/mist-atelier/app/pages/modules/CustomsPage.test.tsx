@@ -13,6 +13,7 @@ const session=vi.hoisted(()=>({denied:new Set<string>()}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store}));
 vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:'ops',displayName:'后勤'},sessionKey:'s',hasPermission:(p:string)=>!session.denied.has(p),canAccessView:()=>true}); return { useMistSession, useOptionalMistSession: useMistSession }; });
 import {CustomsPage,customsFlags,rebateEvidence} from './CustomsPage';
+import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../../services/interfaceLanguage';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
 let host:HTMLElement,root:Root;const go=vi.fn();
 function render(id?:string,section?:string){act(()=>root.render(<MistRoot><ToastProvider><Nav.Provider value={{route:{view:'customs',id,section},go,theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><CustomsPage/></Nav.Provider></ToastProvider></MistRoot>));}
@@ -535,9 +536,15 @@ it('exposes Wave 11 AI guide anchors, danger actions, and eliminates dual primar
   expect(host.querySelector('[data-ai-guide="customs.tab.lc"]')).toBeTruthy();
   expect(host.querySelector('[data-ai-guide="customs.rebate-file"]')).toBeTruthy();
   expect(getByRole(host, 'button', { name: '登记退关' }).getAttribute('data-variant')).toBe('danger');
-  // Switch to draft to verify customs.items-generate anchor
-  f.customs.push(customs('w11-draft', 'draft'));
-  f.shipments.push(shipment('w11-draft', { state: 'preparing' }));
+  // Switch to draft to verify customs.items-generate anchor (immutable state snapshot)
+  store.state = {
+    ...st,
+    fulfillment: {
+      ...f,
+      customs: [...f.customs, customs('w11-draft', 'draft')],
+      shipments: [...f.shipments, shipment('w11-draft', { state: 'preparing' })],
+    },
+  };
   render('cus-w11-draft');
   expect(host.querySelector('[data-ai-guide="customs.items-generate"]')).toBeTruthy();
   // Switch to LC tab: before pick, 登记信用证 is primary; after pick, 登记信用证 drops primary and 注销信用证 is danger
@@ -671,8 +678,10 @@ it('exports rebate-specific safe CSV columns on the rebate tab with tax permissi
     expect(lines[1]).not.toContain('cl-exp');
     expect(lines[1]).not.toContain('cus-exp');
 
-    // 3) 脱敏态（taxMasked）不泄露金额
-    (st as any).exportRebate.claims[0].taxMasked = true;
+    // 3) 脱敏态（taxMasked）不泄露金额 (immutable state snapshot)
+    const maskedState = structuredClone(st);
+    (maskedState as any).exportRebate.claims[0].taxMasked = true;
+    store.state = maskedState;
     capturedRequest = null; capturedBlob = null;
     render();
     await click(getByRole(host, 'button', { name: '导出' }));
@@ -694,5 +703,46 @@ it('exports rebate-specific safe CSV columns on the rebate tab with tax permissi
     URL.createObjectURL = origCreateObjectURL;
     URL.revokeObjectURL = origRevokeObjectURL;
     clickSpy.mockRestore();
+  }
+});
+
+it('W25: renders pre-indexed customs flags and rebate evidence with O(1) lookup and refreshes copy on language switch', async () => {
+  const st = store.state!, f = st.fulfillment;
+  f.shipments.push(
+    shipment('s-ready', { code: 'SHP-RDY', state: 'departed', departedAt: '2026-10-13T02:00:00Z' } as any),
+    shipment('s-pend', { code: 'SHP-PND', state: 'ready', documentsSentAt: '2026-10-12T02:00:00Z' } as any),
+  );
+  f.customs.push(
+    customs('s-ready', 'cleared', { declarationNo: 'DEC-RDY', clearedAt: '2026-10-13', hsCode: '6202.1300' }),
+    customs('s-pend', 'submitted', { declarationNo: 'DEC-PND', declaredAt: '2026-10-12', hsCode: '6202.1300' }),
+  );
+  f.documents.push(ci('s-ready', 'inv-rdy'));
+  st.invoices.push({ id: 'inv-rdy', code: 'CI-rdy', orderId: 'o', order: 'SO-1', customer: 'Cedar', due: '2026-11-01', amount: 100, open: 0, currency: 'USD' });
+  try {
+    setInterfaceLanguage('zh-CN');
+    render();
+    expect(host.textContent).toContain('外贸与报关');
+    expect(host.textContent).toContain('离港等待放行');
+    await click(getByRole(host, 'tab', { name: /退税/ }));
+    const rebateTable = getByRole(host, 'table', { name: '退税资料核对' });
+    const rows = getAllByRole(rebateTable, 'row').slice(1);
+    expect(rows[0].textContent).toContain('DEC-PND');
+    expect(rows[0].textContent).toContain('0 / 3');
+    expect(rows[1].textContent).toContain('DEC-RDY');
+    expect(rows[1].textContent).toContain('2 / 3');
+
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    expect(host.textContent).not.toContain('外贸与报关');
+
+    await act(async () => {
+      setInterfaceLanguage('zh-CN');
+    });
+    expect(host.textContent).toContain('外贸与报关');
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
   }
 });

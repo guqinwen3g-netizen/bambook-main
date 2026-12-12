@@ -13,8 +13,6 @@
 
 import { app, BrowserWindow, globalShortcut, ipcMain, nativeTheme, Notification, screen, shell, type Rectangle } from 'electron';
 import { execFile } from 'node:child_process';
-import crypto from 'node:crypto';
-import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -23,7 +21,6 @@ import { OpenBitFunRuntime } from '../scripts/openbitfun-runtime.mjs';
 import { resolveBambookIconPath } from './brandAssets';
 import { desktopAppOrigin, isTrustedOrigin, trustedOrigins } from './appOrigin';
 import {
-    isAllowedPrintWindowUrl,
     isTrustedAgentPetUrl,
     resolveWindowBackgroundColor,
     shouldRegisterDevGlobalShortcut,
@@ -785,67 +782,6 @@ ipcMain.handle('server:stop-embedded', (event) => {
     requireTrustedMainFrame(event);
     stopEmbeddedServer();
     return { stopped: true };
-});
-
-const sanitizeFilename = (name: string) =>
-    name
-        .replace(/[<>:"/\\|?*\x00-\x1F]/g, '-')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 120) || 'sample-invoice';
-
-ipcMain.handle('invoice:save-pdf', async (event, payload: { html: string; filename: string }) => {
-    requireTrustedMainFrame(event);
-    const html = String(payload?.html || '');
-    if (!html) throw new Error('Missing invoice HTML');
-
-    const filename = `${sanitizeFilename(String(payload?.filename || 'sample-invoice')).replace(/\.pdf$/i, '')}.pdf`;
-    const outputPath = path.join(app.getPath('downloads'), filename);
-    const tempHtmlPath = path.join(os.tmpdir(), `bambook-invoice-${crypto.randomUUID()}.html`);
-    let printWindow: BrowserWindow | null = null;
-
-    try {
-        await fs.writeFile(tempHtmlPath, html, { encoding: 'utf8', mode: 0o600 });
-        printWindow = new BrowserWindow({
-            show: false,
-            webPreferences: {
-                contextIsolation: true,
-                nodeIntegration: false,
-                sandbox: true,
-            },
-        });
-        printWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-        printWindow.webContents.on('will-navigate', (navEvent, url) => {
-            if (isAllowedPrintWindowUrl(url, tempHtmlPath)) return;
-            navEvent.preventDefault();
-        });
-        printWindow.webContents.on('will-frame-navigate', (details) => {
-            if (isAllowedPrintWindowUrl(details.url, tempHtmlPath)) return;
-            details.preventDefault();
-        });
-        printWindow.webContents.on('will-redirect', (navEvent, url) => {
-            if (isAllowedPrintWindowUrl(url, tempHtmlPath)) return;
-            navEvent.preventDefault();
-        });
-
-        await printWindow.loadFile(tempHtmlPath);
-        const pdf = await printWindow.webContents.printToPDF({
-            printBackground: true,
-            landscape: true,
-            pageSize: 'A5',
-            margins: {
-                marginType: 'none',
-            },
-        });
-
-        await fs.writeFile(outputPath, pdf);
-        return { path: outputPath };
-    } finally {
-        if (printWindow && !printWindow.isDestroyed()) {
-            printWindow.destroy();
-        }
-        await fs.rm(tempHtmlPath, { force: true }).catch(() => undefined);
-    }
 });
 
 function createWindow(): void {

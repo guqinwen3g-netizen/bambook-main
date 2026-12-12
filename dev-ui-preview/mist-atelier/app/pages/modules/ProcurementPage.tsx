@@ -5,7 +5,7 @@ export {isDomesticSupplier} from '../../../../../server/src/shared/mistProcureme
 import { assertGarmentProcurement, garmentFinishedPurchaseProblem, garmentDeliveryQuantityProblem, deliveryContractId, hasMaterialAtFactory, materialDeliveryRequired, materialDeliveryTargets, materialDeliveryRows } from '../../../../../server/src/shared/mistInternalFabric';
 import { purchaseName } from '../businessNames';
 import { fabricStageBalance, fabricStageLinks, fabricStageTermsText, type FabricStageBalance } from '../../../../../server/src/shared/mistFabricStage';
-import { uiText, ui } from '../../../../../services/interfaceLanguage';
+import { uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import {businessNow} from '../../runtime/businessClock';
 /** 采购管理：面料 / 成衣业务组下分“采购订单”“委外加工单”两个入口；阶段流水线 + 单据详情轨迹，所有对外动作都登记真实依据。 */
 import React from 'react';
@@ -86,9 +86,22 @@ function deliveryOnHold(state: MistState | null, purchase: FulfillmentPurchase) 
   return !!branch && !!state.fulfillment.productionFacts?.find(fact => fact.productionId === branch.id)?.hold;
 }
 const round = (value: number) => Math.round(value * 10000) / 10000;
+type PurchaseDerived = {
+  stage: Stage;
+  flags: ReturnType<typeof purchaseFlags>;
+  hasFlags: boolean;
+  isOverdue: boolean;
+  varianceFlags: ReturnType<typeof purchaseFlags>;
+  lineLabel: string;
+  displayName: string;
+  groupCount: number;
+  searchText: string;
+};
 
 export function ProcurementPage() {
+  useInterfaceLanguage();
   const { state, workspace, run, error, refresh, loading, saving, pending, downloadFile } = useMistWorkspace(), session = useMistSession(), reviews = useOptionalMistReviews(), editor = useEditor(), { go, route } = useNav();
+  const toast = useToast();
   const attachFiles=useRecordAttachment();
   const liveSource=React.useRef({state,revision:workspace?.revision});liveSource.current={state,revision:workspace?.revision};
   const [domainChoice, setDomainChoice] = React.useState<Domain | null>(null), [entryChoice, setEntryChoice] = React.useState<Entry | null>(null);
@@ -108,26 +121,134 @@ export function ProcurementPage() {
   const presetSupplierId = route.section?.startsWith('rfq:') ? route.section.slice(4) : undefined;
   React.useEffect(() => { if (route.id) { setPicked(route.id); setDomainChoice(null); setEntryChoice(null); } }, [route.id]);
   const day = supplierBusinessDay(businessNow());
+  const procIndex = React.useMemo(() => {
+    const orderById = new Map<string, MistState['orders'][number]>();
+    const orderLineById = new Map<string, MistOrderLine>();
+    const orderLineByOrderAndId = new Map<string, MistOrderLine>();
+    const productBySku = new Map<string, MistState['market']['products'][number]>();
+    const groupCountByGroupId = new Map<string, number>();
+    const purchaseById = new Map<string, FulfillmentPurchase>();
+    const purchaseDerivedById = new Map<string, PurchaseDerived>();
+    let hasAvailableSupplier = false;
+    if (!state) {
+      return { orderById, orderLineById, purchaseById, purchaseDerivedById, hasAvailableSupplier };
+    }
+    for (const o of state.orders) {
+      if (!orderById.has(o.id)) orderById.set(o.id, o);
+    }
+    for (const line of state.orderLines) {
+      if (!orderLineById.has(line.id)) orderLineById.set(line.id, line);
+      const key = `${line.orderId}\0${line.id}`;
+      if (!orderLineByOrderAndId.has(key)) orderLineByOrderAndId.set(key, line);
+    }
+    for (const product of state.market.products) {
+      if (!productBySku.has(product.sku)) productBySku.set(product.sku, product);
+    }
+    hasAvailableSupplier = (state.market.suppliers || []).some(s => !productionSupplierUnavailableReason(s, day));
+    const purchases = state.fulfillment.purchases || [];
+    for (const p of purchases) {
+      if (!purchaseById.has(p.id)) purchaseById.set(p.id, p);
+      if (p.groupId && p.state !== 'cancelled') {
+        groupCountByGroupId.set(p.groupId, (groupCountByGroupId.get(p.groupId) || 0) + 1);
+      }
+    }
+    for (const p of purchases) {
+      const stage = purchaseStage(p);
+      const flags = purchaseFlags(p, day);
+      const orderCode = orderById.get(p.orderId)?.code || p.orderId;
+      const lineStyle = orderLineById.get(p.lineId)?.style || p.lineId;
+      const lineLabel = [orderCode, lineStyle].filter(Boolean).join(' · ');
+      let displayName = p.description;
+      if (p.kind === 'finished') {
+        const line = orderLineByOrderAndId.get(`${p.orderId}\0${p.lineId}`);
+        if (line) displayName = (productBySku.get(line.style)?.name || line.name) || p.description;
+      }
+      const groupCount = p.groupId ? (groupCountByGroupId.get(p.groupId) || 1) : 1;
+      const searchText = `${p.code} ${p.supplier} ${p.description} ${p.destination} ${p.terms} ${lineLabel}`.toLowerCase();
+      purchaseDerivedById.set(p.id, {
+        stage,
+        flags,
+        hasFlags: flags.length > 0,
+        isOverdue: flags.some(flag => flag.key === 'overdue'),
+        varianceFlags: flags.filter(flag => flag.key === 'variance'),
+        lineLabel,
+        displayName,
+        groupCount,
+        searchText,
+      });
+    }
+    return { orderById, orderLineById, purchaseById, purchaseDerivedById, hasAvailableSupplier };
+  }, [state, day]);
   const expectedOrderId = route.section?.startsWith('order:') ? route.section.slice(6) : undefined;
-  const incomingLine = state?.orderLines.find(line => line.id === route.orderLineId);
-  const incomingOrder = state?.orders.find(order => order.id === incomingLine?.orderId);
+  const incomingLine = route.orderLineId ? procIndex.orderLineById.get(route.orderLineId) : undefined;
+  const incomingOrder = incomingLine?.orderId ? procIndex.orderById.get(incomingLine.orderId) : undefined;
   const sourceLine = incomingLine && incomingOrder && (!expectedOrderId || incomingLine.orderId === expectedOrderId) && (!route.customerId || incomingOrder.customerId === route.customerId) ? incomingLine : undefined;
   const sourceOrder = sourceLine ? incomingOrder : undefined, invalidSource = !!state && !!route.orderLineId && !sourceLine;
   const blockedSource = sourceOrder ? sourceOrderBlocker(sourceOrder) : '';
   const sourceHint = invalidSource ? '指定来源不存在或不属于当前订单，请重新选择准确订单条目。' : undefined;
   const all = state?.fulfillment.purchases || [];
-  const inScope = all.filter(p => !route.orderLineId || (!!sourceLine && p.lineId === sourceLine.id && p.orderId === sourceLine.orderId));
-  const routed = all.find(p => p.id === route.id);
-  const domain: Domain = domainChoice || routedRfq?.domain || routed?.domain || sourceOrder?.type || preferredDomain({ userId: session.user?.id, workspaceId: workspace?.id, state }) || (inScope.some(p => p.domain === 'garment') || !inScope.some(p => p.domain === 'fabric') ? 'garment' : 'fabric');
-  const domainRows = inScope.filter(p => p.domain === domain);
-  const entry: Entry = entryChoice || (routed && routed.domain === domain ? entryOf(routed) : domainRows.some(p => entryOf(p) === 'purchase') || !domainRows.some(p => entryOf(p) === 'processing') ? 'purchase' : 'processing');
-  const entryRows = domainRows.filter(p => entryOf(p) === entry);
+  const inScope = React.useMemo(
+    () => all.filter(p => !route.orderLineId || (!!sourceLine && p.lineId === sourceLine.id && p.orderId === sourceLine.orderId)),
+    [all, route.orderLineId, sourceLine],
+  );
+  const inScopeDomainCounts = React.useMemo(() => {
+    let garment = 0, fabric = 0;
+    for (const p of inScope) {
+      if (p.domain === 'fabric') fabric++;
+      else if (p.domain === 'garment') garment++;
+    }
+    return { garment, fabric };
+  }, [inScope]);
+  const routed = route.id ? procIndex.purchaseById.get(route.id) : undefined;
+  const domain: Domain = domainChoice || routedRfq?.domain || routed?.domain || sourceOrder?.type || preferredDomain({ userId: session.user?.id, workspaceId: workspace?.id, state }) || (inScopeDomainCounts.garment > 0 || inScopeDomainCounts.fabric === 0 ? 'garment' : 'fabric');
+  const domainRows = React.useMemo(
+    () => inScope.filter(p => p.domain === domain),
+    [inScope, domain],
+  );
+  const domainEntryCounts = React.useMemo(() => {
+    let purchase = 0, processing = 0;
+    for (const p of domainRows) {
+      if (entryOf(p) === 'processing') processing++;
+      else purchase++;
+    }
+    return { purchase, processing };
+  }, [domainRows]);
+  const openRfqCount = React.useMemo(
+    () => (state ? readRfqs(state).filter(r => r.domain === domain && r.state === 'open' && (!route.orderLineId || r.lineId === route.orderLineId)).length : 0),
+    [state, domain, route.orderLineId],
+  );
+  const entry: Entry = entryChoice || (routed && routed.domain === domain ? entryOf(routed) : domainEntryCounts.purchase > 0 || domainEntryCounts.processing === 0 ? 'purchase' : 'processing');
+  const entryRows = React.useMemo(
+    () => domainRows.filter(p => entryOf(p) === entry),
+    [domainRows, entry],
+  );
   const needle = query.trim().toLowerCase();
-  const searched = entryRows.filter(p => (!needle || `${p.code} ${p.supplier} ${p.description} ${p.destination} ${p.terms} ${state ? fulfillmentSourceLabel(state, { kind: 'orderLine', orderId: p.orderId, lineId: p.lineId }) : ''}`.toLowerCase().includes(needle))
-    && (flagFilter === 'all' || purchaseFlags(p, day).some(flag => flag.key === flagFilter)));
-  const rows = searched.filter(p => stageFilter === 'all' || purchaseStage(p) === stageFilter)
-    .sort((a, b) => Number(purchaseFlags(b, day).length > 0) - Number(purchaseFlags(a, day).length > 0) || Number(purchaseStage(a) === 'done') - Number(purchaseStage(b) === 'done') || (a.due || '9').localeCompare(b.due || '9'));
-  const selected = rows.find(p => p.id === picked) || (picked ? all.find(p => p.id === picked && p.domain === domain && entryOf(p) === entry) : undefined);
+  const searched = React.useMemo(
+    () => entryRows.filter(p => {
+      const d = procIndex.purchaseDerivedById.get(p.id);
+      if (needle && !(d?.searchText || '').includes(needle)) return false;
+      if (flagFilter !== 'all' && !(d?.flags ?? purchaseFlags(p, day)).some(flag => flag.key === flagFilter)) return false;
+      return true;
+    }),
+    [entryRows, needle, flagFilter, procIndex, day],
+  );
+  const stageCounts = React.useMemo(() => {
+    const counts: Record<StageFilter, number> = { all: searched.length, draft: 0, pending: 0, supplier: 0, fulfilling: 0, done: 0, cancelled: 0 };
+    for (const p of searched) counts[procIndex.purchaseDerivedById.get(p.id)?.stage ?? purchaseStage(p)]++;
+    return counts;
+  }, [searched, procIndex]);
+  const rows = React.useMemo(
+    () => searched
+      .filter(p => stageFilter === 'all' || (procIndex.purchaseDerivedById.get(p.id)?.stage ?? purchaseStage(p)) === stageFilter)
+      .sort((a, b) => {
+        const da = procIndex.purchaseDerivedById.get(a.id), db = procIndex.purchaseDerivedById.get(b.id);
+        return Number(db ? db.hasFlags : purchaseFlags(b, day).length > 0) - Number(da ? da.hasFlags : purchaseFlags(a, day).length > 0)
+          || Number((da?.stage ?? purchaseStage(a)) === 'done') - Number((db?.stage ?? purchaseStage(b)) === 'done')
+          || (a.due || '9').localeCompare(b.due || '9');
+      }),
+    [searched, stageFilter, procIndex, day],
+  );
+  const selected = rows.find(p => p.id === picked) || (picked ? (() => { const candidate = procIndex.purchaseById.get(picked); return candidate && candidate.domain === domain && entryOf(candidate) === entry ? candidate : undefined; })() : undefined);
   const can = session.hasPermission('procurement:write'), canSettle = session.hasPermission(SETTLEMENT_SCOPES.submit as any), canApprove = session.hasPermission('procurement:approve'), me = session.user?.id || '';
   const canOpenView = (view: AppView) => session.canAccessView ? session.canAccessView(view) : true;
   const canProduction = canOpenView(AppView.ProductionBoard), canQc = canOpenView(AppView.QcWorkbench), canShipments = canOpenView(AppView.Shipments), canSuppliers = canOpenView(AppView.Suppliers);
@@ -147,7 +268,6 @@ export function ProcurementPage() {
   const changeDomain = (value: Domain) => { setDomainChoice(value); rememberPreferredDomain(value, { userId: session.user?.id, workspaceId: workspace?.id }); setEntryChoice(null); setStageFilter('all'); setPicked(null); };
   const changeEntry = (value: Entry) => { setEntryChoice(value); setStageFilter('all'); setPicked(null); };
   // sup16：直接动作成功后给出提示。
-  const toast = useToast();
   const act = async (work: () => Promise<unknown>, done?: string) => { setFailure(''); try { await work(); if (done) toast(done); } catch (e) { setFailure(e instanceof Error ? e.message : String(e)); } };
   const executeSettle = async (command: PayablesCommand, done: (result: Record<string, unknown>) => void) => {
     if (!canSettle) { setSettleFailure('需要采购经办权限'); return; }
@@ -387,14 +507,14 @@ export function ProcurementPage() {
   };
   const decideSpec = (p: FulfillmentPurchase, decision: 'approved' | 'rejected'): ProcurementEditorSpec => ({ approvalFor:p.id, title: decision === 'approved' ? '批准采购承诺' : '退回采购', submitLabel: decision === 'approved' ? '批准' : '退回修改', fields: [field('note', '审批意见', 'textarea'), ...(decision === 'approved' ? [signatureField()] : [])], initialValues: { note: '', signature: '' }, submit: async values => { const res = await run({ type: 'fulfillment.procurement.decide', payload: { id: p.id, decision, note: text(values, 'note') } }, { signature: moduleSignature(values.signature) }); void reviews?.refresh(); return res; } });
 
-  const stageCount = (value: StageFilter) => value === 'all' ? searched.length : searched.filter(p => purchaseStage(p) === value).length;
-  const lineLabel = (p: FulfillmentPurchase) => state ? fulfillmentSourceLabel(state, { kind: 'orderLine', orderId: p.orderId, lineId: p.lineId }) : '';
+  const stageCount = (value: StageFilter) => stageCounts[value];
+  const lineLabel = (p: FulfillmentPurchase) => procIndex.purchaseDerivedById.get(p.id)?.lineLabel ?? (state ? fulfillmentSourceLabel(state, { kind: 'orderLine', orderId: p.orderId, lineId: p.lineId }) : '');
   const columns: Column<FulfillmentPurchase>[] = [
-    { key: 'code', header: ENTRY_LABEL[entry], width: 'minmax(200px,2.2fr)', render: p => { const grp = state && p.groupId ? purchaseGroupMembers(state.fulfillment.purchases, p) : []; return <div className="mist-col" style={{ gap: 2 }}><span><Mono>{p.code}</Mono> · {state ? purchaseName(state, p) : p.description}{grp.length > 1 && <> <Pill tone="accent">{ui`合单 ${p.groupCode || p.code} · ${grp.length} 项`}</Pill></>}</span><small className="mist-muted">{uiText(purchaseContent(p))} · {lineLabel(p)}</small></div>; } },
+    { key: 'code', header: ENTRY_LABEL[entry], width: 'minmax(200px,2.2fr)', render: p => { const d = procIndex.purchaseDerivedById.get(p.id), grpLen = d ? d.groupCount : state && p.groupId ? purchaseGroupMembers(state.fulfillment.purchases, p).length : 0; return <div className="mist-col" style={{ gap: 2 }}><span><Mono>{p.code}</Mono> · {d ? d.displayName : state ? purchaseName(state, p) : p.description}{grpLen > 1 && <> <Pill tone="accent">{ui`合单 ${p.groupCode || p.code} · ${grpLen} 项`}</Pill></>}</span><small className="mist-muted">{uiText(purchaseContent(p))} · {d ? d.lineLabel : lineLabel(p)}</small></div>; } },
     { key: 'supplier', header: '供应商', width: 'minmax(120px,1fr)', hideOnMobile: true, render: p => <div className="mist-col" style={{ gap: 2 }}><span>{p.supplier}</span></div> },
-    { key: 'due', header: '要求 / 承诺交期', width: '128px', hideOnMobile: true, render: p => <div className="mist-col" style={{ gap: 2 }}><span className={purchaseFlags(p, day).some(flag => flag.key === 'overdue') ? 'mist-tone-bad' : undefined}>{p.due || '未填'}</span><small className="mist-muted">{uiText(p.supplierConfirmation ? `承诺 ${p.supplierConfirmation.confirmedDue}` : '供应商未确认')}</small></div> },
-    { key: 'received', header: entry === 'processing' ? '累计回交' : '累计交付', width: '136px', align: 'right', hideOnMobile: true, render: p => <div className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><span className="mist-num" style={{ whiteSpace: 'nowrap' }}>{p.received} / {p.quantity} {uiText(p.unit)}</span>{purchaseFlags(p, day).filter(flag => flag.key === 'variance').map(flag => <small key={flag.key} className="mist-tone-bad">{uiText(flag.label)}</small>)}</div> },
-    { key: 'state', header: '审批 / 阶段', width: '104px', render: p => <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={p.state === 'approved' ? STAGE_TONE[purchaseStage(p)] : p.state === 'rejected' ? 'bad' : p.state === 'pending' ? 'warn' : 'neutral'}>{status[p.state]}</Pill>{p.state === 'approved' && <small className="mist-muted">{STAGE_LABEL[purchaseStage(p)]}</small>}</div> },
+    { key: 'due', header: '要求 / 承诺交期', width: '128px', hideOnMobile: true, render: p => { const d = procIndex.purchaseDerivedById.get(p.id); return <div className="mist-col" style={{ gap: 2 }}><span className={(d ? d.isOverdue : purchaseFlags(p, day).some(flag => flag.key === 'overdue')) ? 'mist-tone-bad' : undefined}>{p.due || '未填'}</span><small className="mist-muted">{uiText(p.supplierConfirmation ? `承诺 ${p.supplierConfirmation.confirmedDue}` : '供应商未确认')}</small></div>; } },
+    { key: 'received', header: entry === 'processing' ? '累计回交' : '累计交付', width: '136px', align: 'right', hideOnMobile: true, render: p => { const d = procIndex.purchaseDerivedById.get(p.id), vFlags = d ? d.varianceFlags : purchaseFlags(p, day).filter(flag => flag.key === 'variance'); return <div className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><span className="mist-num" style={{ whiteSpace: 'nowrap' }}>{p.received} / {p.quantity} {uiText(p.unit)}</span>{vFlags.map(flag => <small key={flag.key} className="mist-tone-bad">{uiText(flag.label)}</small>)}</div>; } },
+    { key: 'state', header: '审批 / 阶段', width: '104px', render: p => { const st = procIndex.purchaseDerivedById.get(p.id)?.stage ?? purchaseStage(p); return <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={p.state === 'approved' ? STAGE_TONE[st] : p.state === 'rejected' ? 'bad' : p.state === 'pending' ? 'warn' : 'neutral'}>{status[p.state]}</Pill>{p.state === 'approved' && <small className="mist-muted">{STAGE_LABEL[st]}</small>}</div>; } },
   ];
   const batchButton = can ? <Button icon={Layers} disabled={locked || !!blockedSource} title={uiText(blockedSource || undefined)} data-ai-guide="procurement.batch-create" data-ai-guide-label={uiText('合并多条建单')} onClick={() => setBatchOpen(true)}>{uiText('合并多条建单')}</Button> : undefined;
   const createButton = can ? <Button variant="primary" icon={Plus} disabled={locked || !!blockedSource} title={uiText(blockedSource || undefined)} data-ai-guide="procurement.create" data-ai-guide-label={uiText(`新建${ENTRY_LABEL[entry]}`)} onClick={() => editor.open(purchaseSpec())}>{ui`新建${ENTRY_LABEL[entry]}`}</Button> : undefined;
@@ -455,10 +575,10 @@ export function ProcurementPage() {
     : <EmptyState icon={entry === 'processing' ? Workflow : ShoppingCart} title={uiText(loading ? '正在读取采购' : '未选择单据')} compact />;
 
   const canSeePrice = can || session.hasPermission('reports:admin');
-  const summary = selected && state ? (() => { const p = selected, stage = purchaseStage(p), flags = purchaseFlags(p, day).filter(flag => flag.key !== 'returned');
+  const summary = selected && state ? (() => { const p = selected, d = procIndex.purchaseDerivedById.get(p.id), stage = d?.stage ?? purchaseStage(p), flags = (d?.flags ?? purchaseFlags(p, day)).filter(flag => flag.key !== 'returned');
     return <PreviewSummary openLabel={`打开${ENTRY_LABEL[entryOf(p)]}`} onOpen={() => full.open(p.id)} data={{
       code: p.code, status: <Pill tone={p.state === 'rejected' ? 'bad' : p.state === 'cancelled' ? 'neutral' : STAGE_TONE[stage]}>{uiText(p.state === 'rejected' ? '已退回' : p.state === 'cancelled' ? '已取消' : STAGE_LABEL[stage])}</Pill>,
-      title: purchaseName(state, p), description: `${uiText(purchaseContent(p))} · ${lineLabel(p)}`,
+      title: d ? d.displayName : purchaseName(state, p), description: `${uiText(purchaseContent(p))} · ${d ? d.lineLabel : lineLabel(p)}`,
       facts: [
         { label: '供应商', value: p.supplier }, { label: '数量', value: `${p.quantity} ${p.unit}` },
         { label: '单价', value: canSeePrice ? `${p.price} ${p.currency}` : '已隐藏' }, { label: '要求交期', value: p.due || '未填' },
@@ -470,7 +590,7 @@ export function ProcurementPage() {
   const exportCount=rfqTab?rfqLedgerRows(state||undefined,domain,needle,route.orderLineId).length:rows.length;
   const exportRfq=()=>{if(!state)return;const data=rfqLedgerExport(state,domain,needle,day,route.orderLineId);exportRecords(data.name,data.headers,data.rows);};
   // 新公司还没有可合作的供应商时，采购单无从选择供应商：在列表页给出去处，而不是让人填到一半才发现。
-  const noSupplierBanner = can && state && !supplierOptions().length ? <div className="mist-section"><Banner variant="status" tone="warn" title={uiText('还没有可下采购单的供应商')} actions={session.hasPermission('suppliers:write') ? <Button onClick={() => go('suppliers')}>{uiText('去建立供应商')}</Button> : undefined}>{session.hasPermission('suppliers:write') ? undefined : uiText('请采购负责人先建立供应商档案')}</Banner></div> : null;
+  const noSupplierBanner = can && state && !procIndex.hasAvailableSupplier ? <div className="mist-section"><Banner variant="status" tone="warn" title={uiText('还没有可下采购单的供应商')} actions={session.hasPermission('suppliers:write') ? <Button onClick={() => go('suppliers')}>{uiText('去建立供应商')}</Button> : undefined}>{session.hasPermission('suppliers:write') ? undefined : uiText('请采购负责人先建立供应商档案')}</Banner></div> : null;
   if (full.active && selected && state) return <ListDetailPage backLabel="采购管理" onBack={full.back} before={readOnlyBanner} after={<><ModuleEditorDialog spec={canDialog ? dialog : null} onClose={() => setDialog(null)} />{settleDialog}</>}>{detail}</ListDetailPage>;
   return <MistPage width="wide">
     <PageHeader description={uiText(sourceHint || (sourceLine && sourceOrder ? `${sourceOrder.code} · ${sourceLine.style}` : undefined))} eyebrow={uiText("订单履约 · 采购与委外")} title={uiText("采购管理")}
@@ -484,11 +604,11 @@ export function ProcurementPage() {
     {readOnlyBanner}
     {noSupplierBanner}
     {!state ? <Card><EmptyState icon={ShoppingCart} title={uiText(loading ? '正在读取采购资料' : '采购资料未读取')} /></Card> : <>
-    <Tabs<Entry | 'rfq'> value={rfqTab ? 'rfq' : entry} onChange={value => { if (value === 'rfq') setRfqTab(true); else { setRfqTab(false); changeEntry(value); } }} options={[{ value: 'purchase', label: '采购订单', count: domainRows.filter(p => entryOf(p) === 'purchase').length, guideKey: 'procurement.tab.purchase', guideLabel: uiText('采购订单') }, { value: 'processing', label: '委外加工单', count: domainRows.filter(p => entryOf(p) === 'processing').length, guideKey: 'procurement.tab.processing', guideLabel: uiText('委外加工单') }, { value: 'rfq', label: '询价比价', count: state ? readRfqs(state).filter(r => r.domain === domain && r.state === 'open' && (!route.orderLineId || r.lineId === route.orderLineId)).length : 0, guideKey: 'procurement.tab.rfq', guideLabel: uiText('询价比价') }]} />
+    <Tabs<Entry | 'rfq'> value={rfqTab ? 'rfq' : entry} onChange={value => { if (value === 'rfq') setRfqTab(true); else { setRfqTab(false); changeEntry(value); } }} options={[{ value: 'purchase', label: '采购订单', count: domainEntryCounts.purchase, guideKey: 'procurement.tab.purchase', guideLabel: uiText('采购订单') }, { value: 'processing', label: '委外加工单', count: domainEntryCounts.processing, guideKey: 'procurement.tab.processing', guideLabel: uiText('委外加工单') }, { value: 'rfq', label: '询价比价', count: openRfqCount, guideKey: 'procurement.tab.rfq', guideLabel: uiText('询价比价') }]} />
     {rfqTab ? <>
       <Toolbar>
         <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索询价单号、内容、来源订单或供应商")} />
-        <Segmented<Domain> ariaLabel={uiText("业务板块")} value={domain} onChange={changeDomain} options={[{ value: 'garment', label: `成衣业务 · ${inScope.filter(p => p.domain === 'garment').length}` }, { value: 'fabric', label: `面料业务 · ${inScope.filter(p => p.domain === 'fabric').length}` }]} />
+        <Segmented<Domain> ariaLabel={uiText("业务板块")} value={domain} onChange={changeDomain} options={[{ value: 'garment', label: `成衣业务 · ${inScopeDomainCounts.garment}` }, { value: 'fabric', label: `面料业务 · ${inScopeDomainCounts.fabric}` }]} />
       </Toolbar>
       <RfqLedger key={JSON.stringify([workspace?.id,session.sessionKey,session.user?.id,domain,route.orderLineId])} selectedId={route.id} state={state || undefined} day={day} domain={domain} needle={needle} can={can} locked={locked} loading={loading} open={setDialog} run={run} presetSupplierId={presetSupplierId} sourceLineId={route.orderLineId} blockedSource={blockedSource || sourceHint}
         onPurchase={id => { setRfqTab(false); setPicked(id); setDrawer(true); setEntryChoice(null); go('procurement', id); }} onSupplier={id => go('suppliers', id)} onClearFilter={() => setQuery('')} />
@@ -504,7 +624,7 @@ export function ProcurementPage() {
     ]} />
     <Toolbar>
       <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索单据号、供应商、内容或来源订单")} />
-      <Segmented<Domain> ariaLabel={uiText("业务板块")} value={domain} onChange={changeDomain} options={[{ value: 'garment', label: `成衣业务 · ${inScope.filter(p => p.domain === 'garment').length}` }, { value: 'fabric', label: `面料业务 · ${inScope.filter(p => p.domain === 'fabric').length}` }]} />
+      <Segmented<Domain> ariaLabel={uiText("业务板块")} value={domain} onChange={changeDomain} options={[{ value: 'garment', label: `成衣业务 · ${inScopeDomainCounts.garment}` }, { value: 'fabric', label: `面料业务 · ${inScopeDomainCounts.fabric}` }]} />
       <Dropdown<FlagFilter> label={uiText("异常")} value={flagFilter} onChange={setFlagFilter} options={[{ value: 'all', label: '全部' }, { value: 'overdue', label: '已过要求交期' }, { value: 'variance', label: '数量差异' }, { value: 'returned', label: '审批退回' }]} />
     </Toolbar>
     <ListDetail drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.code} · ${selected.description}` : '单据详情'} drawerSub={selected?.supplier}

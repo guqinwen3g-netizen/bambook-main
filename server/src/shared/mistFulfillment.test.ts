@@ -702,4 +702,111 @@ describe('Wave 1 supply chain & QC hardening',()=>{
   f.root.payables.bills[0].amount=7.04;f.root.payables.bills[0].lines[0].amount=7.04;
   expect(()=>f.run({type:'fulfillment.procurement.amend',payload:{id:po.id,quantity:1.005,price:7,due:po.due,reason:'核减至 1.005 米',evidence:'供应商确认函',fileIds:[]}})).not.toThrow();
  });
+
+ it('blocks procurement amendment after final settlement, below net prepaid (including transfers & in-flight requests), or below confirmed+pending settlements, and guards CI void with active credit check',()=>{
+  const reviewer=(f:ReturnType<typeof setup>)=>({...f.ctx,actorId:'reviewer',actorName:'批准人'});
+  const amendCmd=(id:string,quantity:number,price:number,due:string)=>({type:'fulfillment.procurement.amend',payload:{id,quantity,price,due,reason:'合同变更',evidence:'供应商确认',fileIds:[]}} as const);
+
+  // 1) confirmed && final 最终结算阻断（提交与批准两道关，冲回最终结算后放行）
+  {
+   const f=setup();const id=purchase(f,'material');approve(f,id);
+   const po=f.root.fulfillment.purchases.find(p=>p.id===id)!;
+   po.quantity=10;po.price=100;
+   const pendingAmendId=f.run(amendCmd(id,12,100,po.due)).id!;
+   f.root.payables!.settlements!.push({
+    id:'st-final',code:'ST-F1',purchaseId:id,purchaseCode:po.code,supplierId:po.supplierId,supplier:po.supplier,
+    currency:po.currency,unit:po.unit,price:100,receiptIds:[],quantity:10,rejected:0,amount:1000,final:true,
+    disputes:[],note:'',fileIds:[],state:'confirmed',submitterId:'business',submittedBy:'顾言',submittedAt:f.ctx.now,
+    confirmation:{actorId:'fin',actor:'林舒',at:f.ctx.now,suggestedPrepayment:0,prepaymentApplied:0,adjustReason:'',note:''},
+   });
+   // 审批时重新核对：已有最终结算则拒绝批准
+   expect(()=>f.run({type:'fulfillment.procurement.amend.decide',payload:{id:pendingAmendId,decision:'approved',note:'同意'}},reviewer(f))).toThrow('最终结算');
+   f.run({type:'fulfillment.procurement.amend.withdraw',payload:{id:pendingAmendId}});
+   // 提交时直接拦截（即使只改交期）
+   expect(()=>f.run(amendCmd(id,10,100,'2026-11-15'))).toThrow('最终结算');
+   // 财务冲回最终结算后恢复可变更
+   f.root.payables!.settlements![0].state='reversed';
+   expect(()=>f.run(amendCmd(id,10,100,'2026-11-15'))).not.toThrow();
+  }
+
+  // 2) 净持有预付款倒挂阻断（转入预付无计划、转入冲回/转出扣减、审批中/已批待付预付申请、已付不重复计算）
+  {
+   const f=setup();const id=purchase(f,'material');approve(f,id);
+   const po=f.root.fulfillment.purchases.find(p=>p.id===id)!;
+   po.quantity=10;po.price=100; // 合同总额 1000
+   // 场景 A：无付款计划，仅由其他合同转入预付 600
+   f.root.payables!.prepaymentMoves!.push({
+    id:'pm-in',code:'PM-1',kind:'transfer',purchaseId:'po-old',purchaseCode:'PO-OLD',targetPurchaseId:id,targetPurchaseCode:po.code,
+    supplierId:po.supplierId,supplier:po.supplier,currency:po.currency,amount:600,date:'2026-10-12',reference:'',reason:'旧单转入',at:f.ctx.now,actor:'林舒',
+   });
+   expect(()=>f.run(amendCmd(id,5,100,po.due))).toThrow('净持有预付款'); // 500 < 600 阻断
+   // 场景 B：叠加一笔审批中预付申请 200 -> 净预付 800
+   f.root.payables!.requests!.push({
+    id:'pr-pending',code:'PR-1',purpose:'prepayment',supplierId:po.supplierId,supplier:po.supplier,currency:po.currency,amount:200,
+    purchaseId:id,purchaseCode:po.code,lines:[],reason:'追加预付',fileIds:[],requesterId:'business',requester:'顾言',submittedAt:f.ctx.now,
+    reviewerIds:['reviewer'],snapshot:[],state:'pending',paymentHistory:[],
+   });
+   expect(()=>f.run(amendCmd(id,7,100,po.due))).toThrow('净持有预付款'); // 700 < 800 阻断
+   // 场景 C：该预付申请变为已付（paid）+ 登记对应实付 200（不可双倍算成 1000）+ 本合同转出 100 -> 净预付 = 600 + 200 - 100 = 700
+   f.root.payables!.requests![0].state='paid';
+   f.root.payables!.payments.push({
+    id:'sp-pre-1',paymentId:'v-pre-1',code:'PAY-P1',supplierId:po.supplierId,supplier:po.supplier,date:'2026-10-13',
+    amount:200,currency:po.currency,reference:'PRE-1',fileIds:[],note:'',createdAt:f.ctx.now,actor:'林舒',purpose:'prepayment',purchaseId:id,requestId:'pr-pending',
+   });
+   f.root.payables!.prepaymentMoves!.push({
+    id:'pm-out',code:'PM-2',kind:'refund',purchaseId:id,purchaseCode:po.code,
+    supplierId:po.supplierId,supplier:po.supplier,currency:po.currency,amount:100,date:'2026-10-13',reference:'REF-1',reason:'部分退回',at:f.ctx.now,actor:'林舒',
+   });
+   expect(()=>f.run(amendCmd(id,6,100,po.due))).toThrow('净持有预付款'); // 600 < 700 阻断
+   expect(()=>f.run(amendCmd(id,7,100,po.due))).not.toThrow(); // 700 == 700 放行（验证无双倍计算）
+  }
+
+  // 3) pending 待复核结算：数量与金额均不得低于 已确认 + 待复核结算合计
+  {
+   const f=setup();const id=purchase(f,'material');approve(f,id);
+   const po=f.root.fulfillment.purchases.find(p=>p.id===id)!;
+   po.quantity=10;po.price=100;po.received=4;
+   f.root.payables!.settlements!.push(
+    {
+     id:'st-c',code:'ST-C1',purchaseId:id,purchaseCode:po.code,supplierId:po.supplierId,supplier:po.supplier,
+     currency:po.currency,unit:po.unit,price:100,receiptIds:[],quantity:4,rejected:0,amount:400,final:false,
+     disputes:[],note:'',fileIds:[],state:'confirmed',submitterId:'business',submittedBy:'顾言',submittedAt:f.ctx.now,
+     confirmation:{actorId:'fin',actor:'林舒',at:f.ctx.now,suggestedPrepayment:0,prepaymentApplied:0,adjustReason:'',note:''},
+    },
+    {
+     id:'st-p',code:'ST-P1',purchaseId:id,purchaseCode:po.code,supplierId:po.supplierId,supplier:po.supplier,
+     currency:po.currency,unit:po.unit,price:100,receiptIds:[],quantity:3,rejected:0,amount:350,final:false,
+     disputes:[],note:'',fileIds:[],state:'pending',submitterId:'business',submittedBy:'顾言',submittedAt:f.ctx.now,
+    },
+   );
+   // 数量 6 < 已确认(4) + 待复核(3) = 7（即使 p.received 仅 4）-> 阻断
+   expect(()=>f.run(amendCmd(id,6,100,po.due))).toThrow('待复核结算合计');
+   // 数量 7 满足数量，但金额 700 < 已确认(400) + 待复核(350) = 750 -> 阻断
+   expect(()=>f.run(amendCmd(id,7,100,po.due))).toThrow('待复核结算合计');
+   // 数量 8（金额 800 >= 750）-> 放行
+   expect(()=>f.run(amendCmd(id,8,100,po.due))).not.toThrow();
+  }
+
+  // 4) fulfillment.documents.void：仅活跃贷项抵扣阻断 CI 作废，已冲回退款的失效记录不阻断
+  {
+   const f=setup();terms(f);const shId=shipment(f);
+   const ciId=document(f,shId,'CI');
+   const issued=f.run({type:'fulfillment.documents.issue',payload:{id:ciId}});
+   const invId=issued.invoiceId!;
+   f.root.payments.push(
+    {id:'pay-ci-1',code:'PV-CI-1',date:'2026-10-13',payee:'客户',amount:50,currency:'USD',ref:'CN退款'},
+    {id:'pay-ci-rev',code:'PAY-CI-REV',date:'2026-10-13',payee:'客户',amount:-50,currency:'USD',ref:'冲回 PV-CI-1 · 退票',reversalOf:'pay-ci-1'},
+   );
+   f.root.platform.creditApplications.push({id:'ca-ci-rev',creditId:'cn-ci',invoiceId:invId,paymentId:'pay-ci-1',amount:50,at:f.ctx.now,actor:'林舒'} as any);
+   // 失效记录不阻断 CI 作废
+   f.run({type:'fulfillment.documents.void',payload:{id:ciId,reason:'仅存在已冲回贷项记录，允许作废'}});
+   expect(f.root.invoices.find(i=>i.id===invId)!.voidedAt).toBeTruthy();
+
+   // 有效贷项抵扣仍严格阻断 CI 作废
+   const ciId2=document(f,shId,'CI');
+   const invId2=f.run({type:'fulfillment.documents.issue',payload:{id:ciId2}}).invoiceId!;
+   f.root.platform.creditApplications.push({id:'ca-ci-live',creditId:'cn-ci',invoiceId:invId2,amount:50,at:f.ctx.now,actor:'林舒'} as any);
+   expect(()=>f.run({type:'fulfillment.documents.void',payload:{id:ciId2,reason:'尝试作废已有贷项抵扣 CI'}})).toThrow('已有收款、索赔或贷项事实');
+  }
+ });
 });

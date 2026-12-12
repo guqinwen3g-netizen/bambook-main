@@ -5,8 +5,8 @@
  * 不跨币种折算合计。服务端按冻结快照渲染 PDF 归档（SOA-YYYY-NNNN，按年连续），只追加不改写；不记录发送状态。
  * 收款账户只取对应币种未销户的公司银行账户，不把未确认币种的抬头账户当作多币种账户。
  */
-import { mistInvoiceCustomerId } from './mistOpeningBalance';
-import { MistCommandError, isRecognizedMistInvoice, mistInvoiceBankChargeMinor, mistInvoiceWriteoffMinor } from './mistWorkspacePure';
+import { mistInvoiceCustomerId, mistPayerMatchesCustomer } from './mistOpeningBalance';
+import { MistCommandError, isRecognizedMistInvoice, mistInvoiceBankChargeMinor, mistInvoiceWriteoffMinor, platformCreditAppliedMinor } from './mistWorkspacePure';
 import type { MistCompanyProfile, MistContext, MistState } from './mistWorkspace';
 import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 import { creditDocumentFingerprint } from './mistCreditDocuments';
@@ -39,7 +39,6 @@ type Root = MistState & { customerStatements?: CustomerStatementRecord[] };
 const fail = (message: string, code = 'PRECONDITION'): never => { throw new MistCommandError(code, message, code === 'NOT_FOUND' ? 404 : code === 'CONFLICT' ? 409 : 422); };
 const minor = (n: number) => Math.round(n * 100);
 const fmt = (cents: number) => (cents / 100).toFixed(2);
-const sameName = (a: string, b: string) => a.trim().toLocaleLowerCase() === b.trim().toLocaleLowerCase();
 const validDay = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v || '');
 
 export const readCustomerStatements = (root: Pick<Root, 'customerStatements'>) => root.customerStatements || [];
@@ -60,13 +59,12 @@ export function customerStatementContent(root: MistState, customerId: string, as
   const c = root.customers.find(row => row.id === customerId) || fail('客户不存在', 'NOT_FOUND');
   const issuer = root.settings.companyProfile;
   const invoices = openStatementInvoices(root, c.id, asOf);
-  const receipts = root.receipts.filter(r => minor(r.remaining) > 0 && r.date <= asOf).map(r => ({ ...r, statementAmount: customerReceiptUnappliedMinor(root, r.id, c.id, sameName(r.payer, c.name)) })).filter(r => r.statementAmount > 0);
+  const receipts = root.receipts.filter(r => minor(r.remaining) > 0 && r.date <= asOf).map(r => ({ ...r, statementAmount: customerReceiptUnappliedMinor(root, r.id, c.id, mistPayerMatchesCustomer(root, c.id, r.payer)) })).filter(r => r.statementAmount > 0);
   const currencies = [...new Set([...invoices.map(i => i.currency), ...receipts.map(r => r.currency)])].sort();
-  const credits = root.platform?.creditApplications || [];
   const sections = currencies.map((currency): StatementSection => {
     const lines = invoices.filter(i => i.currency === currency).sort((a, b) => (a.due || '9999').localeCompare(b.due || '9999') || a.code.localeCompare(b.code)).map((i): StatementLine => {
       const received = root.allocations.filter(a => a.invoiceId === i.id && a.currency === currency).reduce((n, a) => n + minor(a.amount), 0);
-      const credited = credits.filter(a => a.invoiceId === i.id).reduce((n, a) => n + minor(a.amount), 0), age = statementAge(i.due, asOf);
+      const credited = platformCreditAppliedMinor(root, i.id, asOf), age = statementAge(i.due, asOf);
       const reference = i.devId ? (root.devs.find(d => d.id === i.devId)?.code || '') : (i.order || root.orders.find(o => o.id === i.orderId)?.code || '');
       return { invoiceId: i.id, code: i.code, reference, issuedAt: i.issuedAt || '', due: i.due || '', amount: fmt(minor(i.amount)), received: fmt(received), credited: fmt(credited), bankCharges: fmt(mistInvoiceBankChargeMinor(i)), writtenOff: fmt(mistInvoiceWriteoffMinor(i)), open: fmt(minor(i.open)), daysOverdue: age.days, bucket: age.bucket };
     });

@@ -1,5 +1,5 @@
 import {ReplacementExportReviewBlock} from './ReplacementExportReviewBlock';
-import { uiText, ui } from '../../../../../services/interfaceLanguage';
+import { uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 /** 外贸与报关：后勤单证按出运登记外部申报与放行事实（本系统不代替海关 / 单一窗口申报）；退税由财务按退税率版本配单申报、登记核准与到账勾稽；信用证由单证员按来证登记条款、修改书、交单与银行审单结果。 */
 import React from 'react';
 import { Download, FileText, Pencil, Plus, Receipt, SearchX, Stamp } from 'lucide-react';
@@ -22,7 +22,7 @@ import { countPackingPackages } from '../../../../../server/src/shared/mistPacki
 import { generatedDocFingerprint } from '../../../../../server/src/shared/mistGeneratedDocument';
 import { REBATE_TONE, RebateClaimBlock, RebateDeadlinesCard, RebateRatesCard, rebateSummary } from './RebatePanel';
 import { REBATE_STATE_LABEL } from '../../../../../server/src/shared/mistExportRebate';
-import { isDomesticShipment } from '../../../../../server/src/shared/mistDomesticTrade';
+import { isDomesticOrder } from '../../../../../server/src/shared/mistDomesticTrade';
 import { LetterOfCreditLedger, lcOrderDomain } from './LetterOfCredits';
 import { readLetterOfCredits } from '../../../../../server/src/shared/mistLetterOfCredit';
 import { MODE_LABEL, packedFor, packingMatched, shipmentStage, STAGE_LABEL, STAGE_TONE } from './ShipmentsPage';
@@ -42,17 +42,47 @@ const CUSTOMS_TONE: Record<CustomsStatus, Tone> = { draft: 'warn', submitted: 'a
 const round = (value: number) => Math.round(value * 10000) / 10000;
 const isOpenShipment = (s: FulfillmentShipment) => s.state === 'preparing' || s.state === 'ready';
 
-/** Reminders derived only from the shipment, packing and departure facts already recorded for the declaration. */
-export function customsFlags(root: MistState, c: FulfillmentCustoms) {
-  const s = root.fulfillment.shipments.find(row => row.id === c.shipmentId), flags: Array<{ key: FlagKey; label: string }> = [];
+const STATUS_ORDER: Record<CustomsStatus, number> = { draft: 0, submitted: 1, cleared: 2 };
+
+function customsFlagsWithContext(root: MistState, c: FulfillmentCustoms, s: FulfillmentShipment | undefined, hasPacking: boolean) {
+  const flags: Array<{ key: FlagKey; label: string }> = [];
   if (!s || c.status === 'cleared') return flags;
   if (s.state === 'cancelled') return [{ key: 'cancelled', label: '出运已取消' }];
   if (s.state === 'ready' && s.documentsSentAt) flags.push({ key: 'awaiting', label: '离港等待放行' });
   if (isOpenShipment(s)) {
-    if (!root.fulfillment.packing.some(row => row.shipmentId === s.id)) flags.push({ key: 'unpacked', label: '尚未装箱' });
+    if (!hasPacking) flags.push({ key: 'unpacked', label: '尚未装箱' });
     else if (!packingMatched(root, s)) flags.push({ key: 'packing', label: '装箱与计划不符' });
   }
   return flags;
+}
+
+/** Reminders derived only from the shipment, packing and departure facts already recorded for the declaration. */
+export function customsFlags(root: MistState, c: FulfillmentCustoms) {
+  const s = root.fulfillment.shipments.find(row => row.id === c.shipmentId);
+  return customsFlagsWithContext(root, c, s, !!s && root.fulfillment.packing.some(row => row.shipmentId === s.id));
+}
+
+function rebateEvidenceIndexed(
+  root: MistState,
+  c: FulfillmentCustoms,
+  ciDocsByShipmentId: Map<string, MistState['fulfillment']['documents']>,
+  invoiceById: Map<string, MistInvoice>,
+  shipmentById: Map<string, FulfillmentShipment>,
+  orderById: Map<string, MistState['orders'][number]>,
+) {
+  const cis = ciDocsByShipmentId.get(c.shipmentId) ?? [];
+  const invoices: MistInvoice[] = [];
+  for (const d of cis) {
+    const invoice = d.invoiceId ? invoiceById.get(d.invoiceId) : undefined;
+    if (invoice && isRecognizedMistInvoice(invoice)) invoices.push(invoice);
+  }
+  const open = new Map<string, number>();
+  for (const invoice of invoices) if (invoice.open > 0) open.set(invoice.currency, round((open.get(invoice.currency) || 0) + invoice.open));
+  const released = c.status === 'cleared';
+  const replacement = !!c.replacementReviews?.length || shipmentById.get(c.shipmentId)?.lines.some(line => orderById.get(line.orderId)?.replacementSource) === true;
+  const collected = invoices.length > 0 && invoices.length === cis.length && open.size === 0;
+  const vat = rebateSummary(root, c);
+  return { replacement, released, cis, invoices, open: [...open].map(([currency, amount]) => ({ currency, amount })), collected, vat, ready: Number(released) + Number(collected) + Number(vat.vatReady) };
 }
 
 /** Export-rebate evidence: customs release, collection of this shipment's issued CI receivables, and VAT special invoices matched or available for matching. */
@@ -72,6 +102,7 @@ const openText = (open: Array<{ currency: string; amount: number }>) => open.map
 const customsActionBasis=(root:MistState,c:FulfillmentCustoms)=>{const shipment=root.fulfillment.shipments.find(s=>s.id===c.shipmentId);return generatedDocFingerprint({customs:c,shipment,declaration:shipment?draftCustomsDeclaration(root,shipment):null});};
 
 export function CustomsPage() {
+  useInterfaceLanguage();
   const attachFiles=useRecordAttachment();
   const { state, run, error, refresh, loading, saving, pending, workspace } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav();
   const can = session.hasPermission('customs:write'), canClear = session.hasPermission('customs:clear'), canInvoices = session.hasPermission('invoices:read');
@@ -97,37 +128,180 @@ export function CustomsPage() {
       return run(command,{...options,expectedRevision:checked.revision});
     };
   };
-  const shipmentOf = (c: FulfillmentCustoms) => f?.shipments.find(s => s.id === c.shipmentId);
-  const isExportShipment = (s?: FulfillmentShipment) => !s || !state || !isDomesticShipment(state, s);
+  const customsIndex = React.useMemo(() => {
+    const shipmentById = new Map<string, FulfillmentShipment>();
+    const orderById = new Map<string, MistState['orders'][number]>();
+    const invoiceById = new Map<string, MistInvoice>();
+    const ciDocsByShipmentId = new Map<string, MistState['fulfillment']['documents']>();
+    const packingShipmentIds = new Set<string>();
+    const customsShipmentIds = new Set<string>();
+    const exportShipmentIds = new Set<string>();
+    const customsFlagsById = new Map<string, ReturnType<typeof customsFlags>>();
+    const domainByCustomsId = new Map<string, Domain>();
+    const searchTextByCustomsId = new Map<string, string>();
+    const exportCustoms: FulfillmentCustoms[] = [];
+    const lcCounts: Record<Domain, number> = { garment: 0, fabric: 0 };
+    const hsCounts: Record<Domain, number> = { garment: 0, fabric: 0 };
+    if (!state) {
+      return {
+        shipmentById, orderById, invoiceById, ciDocsByShipmentId, packingShipmentIds, customsShipmentIds,
+        exportShipmentIds, customsFlagsById, domainByCustomsId, searchTextByCustomsId, exportCustoms, lcCounts, hsCounts,
+      };
+    }
+    for (const o of state.orders) {
+      if (!orderById.has(o.id)) orderById.set(o.id, o);
+    }
+    for (const inv of state.invoices) {
+      if (!invoiceById.has(inv.id)) invoiceById.set(inv.id, inv);
+    }
+    for (const s of state.fulfillment.shipments) {
+      if (!shipmentById.has(s.id)) shipmentById.set(s.id, s);
+      const domestic = s.tradeScope === 'domestic'
+        ? true
+        : s.tradeScope === 'export'
+          ? false
+          : (s.lines || []).some(line => isDomesticOrder(orderById.get(line.orderId)));
+      if (!domestic) exportShipmentIds.add(s.id);
+    }
+    for (const row of state.fulfillment.packing) packingShipmentIds.add(row.shipmentId);
+    for (const doc of state.fulfillment.documents) {
+      if (doc.type !== 'CI' || doc.status !== 'issued') continue;
+      const list = ciDocsByShipmentId.get(doc.shipmentId);
+      if (list) list.push(doc);
+      else ciDocsByShipmentId.set(doc.shipmentId, [doc]);
+    }
+    for (const c of state.fulfillment.customs) {
+      customsShipmentIds.add(c.shipmentId);
+      const s = shipmentById.get(c.shipmentId);
+      if (s && !exportShipmentIds.has(s.id)) continue;
+      exportCustoms.push(c);
+      domainByCustomsId.set(c.id, s?.domain || 'garment');
+      customsFlagsById.set(c.id, customsFlagsWithContext(state, c, s, !!s && packingShipmentIds.has(s.id)));
+      searchTextByCustomsId.set(
+        c.id,
+        `${c.code} ${c.declarationNo} ${c.broker} ${c.hsCode} ${c.tradeMode} ${s?.code || ''} ${s?.customer || ''} ${s?.portOfDischarge || ''}`.toLowerCase(),
+      );
+    }
+    for (const lc of readLetterOfCredits(state)) {
+      const t = lcOrderDomain(state, lc);
+      if (t === 'fabric') lcCounts.fabric++; else lcCounts.garment++;
+    }
+    for (const lc of state.partialLettersOfCredit ?? []) {
+      const order = state.orders.find(row => lc.orderIds.includes(row.id));
+      if (order) {
+        if (order.type === 'fabric') lcCounts.fabric++; else lcCounts.garment++;
+      }
+    }
+    for (const c of readCustomsClassifications(state)) {
+      if (c.voided) continue;
+      if (c.family === 'fabric') hsCounts.fabric++; else hsCounts.garment++;
+    }
+    return {
+      shipmentById, orderById, invoiceById, ciDocsByShipmentId, packingShipmentIds, customsShipmentIds,
+      exportShipmentIds, customsFlagsById, domainByCustomsId, searchTextByCustomsId, exportCustoms, lcCounts, hsCounts,
+    };
+  }, [state]);
+  const shipmentOf = (c: FulfillmentCustoms) => customsIndex.shipmentById.get(c.shipmentId);
+  const isExportShipment = (s?: FulfillmentShipment) => !s || !state || customsIndex.exportShipmentIds.has(s.id);
   const contextShipmentId = route.section && !routeTab ? route.section : undefined;
-  const contextShipment = contextShipmentId ? f?.shipments.find(s => s.id === contextShipmentId) : undefined;
+  const contextShipment = contextShipmentId ? customsIndex.shipmentById.get(contextShipmentId) : undefined;
   const hasContext = !!contextShipmentId, invalidContext = hasContext && !!state && !contextShipment;
-  const records = (f?.customs || []).filter(c => isExportShipment(shipmentOf(c)) && (!hasContext || c.shipmentId === contextShipmentId));
+  const records = React.useMemo(
+    () => (hasContext ? customsIndex.exportCustoms.filter(c => c.shipmentId === contextShipmentId) : customsIndex.exportCustoms),
+    [customsIndex, hasContext, contextShipmentId],
+  );
   const routed = records.find(c => c.id === route.id);
-  const lcAll = state ? [...readLetterOfCredits(state).map(lc => ({ type: lcOrderDomain(state, lc) })), ...(state.partialLettersOfCredit ?? []).flatMap(lc => { const order = state.orders.find(row => lc.orderIds.includes(row.id)); return order ? [{ type: order.type }] : []; })] : [];
-  const hsAll = state ? readCustomsClassifications(state).filter(c => !c.voided) : [];
-  const domainOf = (c: FulfillmentCustoms): Domain => shipmentOf(c)?.domain || 'garment';
-  const domain: Domain = domainChoice || (routed ? domainOf(routed) : undefined) || contextShipment?.domain || preferredDomain({ userId: session.user?.id, workspaceId: workspace?.id, state }) || (records.some(c => domainOf(c) === 'garment') || !records.some(c => domainOf(c) === 'fabric') ? 'garment' : 'fabric');
+  const domainOf = (c: FulfillmentCustoms): Domain => customsIndex.domainByCustomsId.get(c.id) ?? shipmentOf(c)?.domain ?? 'garment';
+  const recordDomainCounts = React.useMemo(() => {
+    const counts: Record<Domain, number> = { garment: 0, fabric: 0 };
+    for (const c of records) counts[customsIndex.domainByCustomsId.get(c.id) ?? 'garment']++;
+    return counts;
+  }, [records, customsIndex]);
+  const domain: Domain = domainChoice || (routed ? domainOf(routed) : undefined) || contextShipment?.domain || preferredDomain({ userId: session.user?.id, workspaceId: workspace?.id, state }) || (recordDomainCounts.garment > 0 || recordDomainCounts.fabric === 0 ? 'garment' : 'fabric');
   const tab: Tab = hasContext ? (tabChoice==='hs'?'hs':'declarations') : tabChoice === 'lc' || tabChoice === 'hs' || !routed ? tabChoice : routed.status === 'draft' ? 'declarations' : tabChoice;
   React.useEffect(()=>{if(tab==='lc'&&!can)setDialog(null);},[tab,can]);
-  const inDomain = hasContext ? records : records.filter(c => domainOf(c) === domain);
+  const inDomain = React.useMemo(
+    () => (hasContext ? records : records.filter(c => (customsIndex.domainByCustomsId.get(c.id) ?? 'garment') === domain)),
+    [hasContext, records, customsIndex, domain],
+  );
+  const inDomainRebateCount = React.useMemo(
+    () => inDomain.reduce((n, c) => n + (c.status !== 'draft' ? 1 : 0), 0),
+    [inDomain],
+  );
+  const rebateEvidenceById = React.useMemo(() => {
+    const map = new Map<string, ReturnType<typeof rebateEvidence>>();
+    if (!state || tab !== 'rebate') return map;
+    for (const c of customsIndex.exportCustoms) {
+      if (c.status === 'draft') continue;
+      map.set(
+        c.id,
+        rebateEvidenceIndexed(
+          state,
+          c,
+          customsIndex.ciDocsByShipmentId,
+          customsIndex.invoiceById,
+          customsIndex.shipmentById,
+          customsIndex.orderById,
+        ),
+      );
+    }
+    return map;
+  }, [state, tab, customsIndex]);
+  const evidenceOf = (c: FulfillmentCustoms) => rebateEvidenceById.get(c.id) ?? rebateEvidence(state!, c);
   const needle = query.trim().toLowerCase();
-  const matches = (c: FulfillmentCustoms) => { const s = shipmentOf(c); return !needle || `${c.code} ${c.declarationNo} ${c.broker} ${c.hsCode} ${c.tradeMode} ${s?.code || ''} ${s?.customer || ''} ${s?.portOfDischarge || ''}`.toLowerCase().includes(needle); };
-  const flagsOf = (c: FulfillmentCustoms) => state ? customsFlags(state, c) : [];
-  const searched = inDomain.filter(c => matches(c) && (flagFilter === 'all' || (flagFilter === 'attention' ? flagsOf(c).length > 0 : flagsOf(c).some(flag => flag.key === flagFilter || (flagFilter === 'packing' && flag.key === 'unpacked')))));
-  const statusOrder: Record<CustomsStatus, number> = { draft: 0, submitted: 1, cleared: 2 };
-  const declarationRows = searched.filter(c => statusFilter === 'all' || c.status === statusFilter)
-    .sort((a, b) => Number(flagsOf(b).some(x => x.key === 'awaiting')) - Number(flagsOf(a).some(x => x.key === 'awaiting')) || Number(flagsOf(b).length > 0) - Number(flagsOf(a).length > 0) || statusOrder[a.status] - statusOrder[b.status] || (shipmentOf(a)?.plannedDate || '9').localeCompare(shipmentOf(b)?.plannedDate || '9'));
-  const rebateRows = !state ? [] : inDomain.filter(c => c.status !== 'draft' && matches(c)).sort((a, b) => rebateEvidence(state, a).ready - rebateEvidence(state, b).ready || (b.clearedAt || b.declaredAt).localeCompare(a.clearedAt || a.declaredAt));
-  const shipmentsInDomain = (f?.shipments || []).filter(s => isExportShipment(s) && (hasContext ? s.id === route.section : s.domain === domain));
-  const pendingShipments = shipmentsInDomain.filter(s => isOpenShipment(s) && !f!.customs.some(c => c.shipmentId === s.id)).sort((a, b) => (a.plannedDate || '9').localeCompare(b.plannedDate || '9'));
+  const flagsOf = (c: FulfillmentCustoms) => customsIndex.customsFlagsById.get(c.id) ?? (state ? customsFlags(state, c) : []);
+  const searched = React.useMemo(
+    () => inDomain.filter(c => {
+      if (needle && !(customsIndex.searchTextByCustomsId.get(c.id) || '').includes(needle)) return false;
+      if (flagFilter === 'all') return true;
+      const flags = customsIndex.customsFlagsById.get(c.id) ?? [];
+      return flagFilter === 'attention' ? flags.length > 0 : flags.some(flag => flag.key === flagFilter || (flagFilter === 'packing' && flag.key === 'unpacked'));
+    }),
+    [inDomain, needle, flagFilter, customsIndex],
+  );
+  const statusCounts = React.useMemo(() => {
+    const counts: Record<StatusFilter, number> = { all: searched.length, draft: 0, submitted: 0, cleared: 0 };
+    for (const c of searched) counts[c.status]++;
+    return counts;
+  }, [searched]);
+  const declarationRows = React.useMemo(
+    () => searched
+      .filter(c => statusFilter === 'all' || c.status === statusFilter)
+      .sort((a, b) => {
+        const fa = customsIndex.customsFlagsById.get(a.id) ?? [];
+        const fb = customsIndex.customsFlagsById.get(b.id) ?? [];
+        return Number(fb.some(x => x.key === 'awaiting')) - Number(fa.some(x => x.key === 'awaiting'))
+          || Number(fb.length > 0) - Number(fa.length > 0)
+          || STATUS_ORDER[a.status] - STATUS_ORDER[b.status]
+          || (customsIndex.shipmentById.get(a.shipmentId)?.plannedDate || '9').localeCompare(customsIndex.shipmentById.get(b.shipmentId)?.plannedDate || '9');
+      }),
+    [searched, statusFilter, customsIndex],
+  );
+  const rebateRows = React.useMemo(
+    () => (!state || tab !== 'rebate'
+      ? []
+      : inDomain
+        .filter(c => c.status !== 'draft' && (!needle || (customsIndex.searchTextByCustomsId.get(c.id) || '').includes(needle)))
+        .sort((a, b) => (rebateEvidenceById.get(a.id)?.ready ?? 0) - (rebateEvidenceById.get(b.id)?.ready ?? 0) || (b.clearedAt || b.declaredAt).localeCompare(a.clearedAt || a.declaredAt))),
+    [state, tab, inDomain, needle, customsIndex, rebateEvidenceById],
+  );
+  const pendingShipments = React.useMemo(
+    () => (f?.shipments || [])
+      .filter(s => customsIndex.exportShipmentIds.has(s.id) && (hasContext ? s.id === route.section : s.domain === domain) && isOpenShipment(s) && !customsIndex.customsShipmentIds.has(s.id))
+      .sort((a, b) => (a.plannedDate || '9').localeCompare(b.plannedDate || '9')),
+    [f?.shipments, customsIndex, hasContext, route.section, domain],
+  );
+  const eligible = React.useMemo(
+    () => (f?.shipments || []).filter(s => customsIndex.exportShipmentIds.has(s.id) && isOpenShipment(s) && !customsIndex.customsShipmentIds.has(s.id) && (!hasContext || s.id === route.section)),
+    [f?.shipments, customsIndex, hasContext, route.section],
+  );
   const rows = tab === 'rebate' ? rebateRows : declarationRows;
   const selected = tab === 'lc' ? undefined : rows.find(c => c.id === picked) || (picked ? records.find(c => c.id === picked) : undefined);
 
   const pick = (c: FulfillmentCustoms) => { setPicked(c.id); setDrawer(true); const { view, id: _id, ...target } = route; go(view, c.id, target, { keepScroll: true }); };
   const changeDomain = (value: Domain) => { setDomainChoice(value); rememberPreferredDomain(value, { userId: session.user?.id, workspaceId: workspace?.id }); setStatusFilter('all'); setPicked(null); };
   const changeTab = (value: Tab) => { setTab(value); setPicked(null); setDrawer(false); };
-  const eligibleShipments = () => (f?.shipments || []).filter(s => isExportShipment(s) && isOpenShipment(s) && !f!.customs.some(c => c.shipmentId === s.id) && (!hasContext || s.id === route.section));
+  const eligibleShipments = () => eligible;
   const payload = (c: FulfillmentCustoms | undefined, patch: Partial<FulfillmentCustoms>) => ({ ...(c ? { id: c.id } : {}), shipmentId: c?.shipmentId || '', status: c?.status || 'draft', declarationNo: c?.declarationNo || '', broker: c?.broker || '', hsCode: c?.hsCode || '', origin: c?.origin || '', tradeMode: c?.tradeMode || '', declaredAt: c?.declaredAt || '', clearedAt: c?.clearedAt || '', evidence: c?.evidence || '', fileIds: c?.fileIds || [], note: c?.note || '', ...(c?.channel ? { channel: c.channel } : {}), ...patch });
   const prepFields = [field('broker', '报关行', 'text', false), field('hsCode', 'HS 编码', 'text', false), field('origin', '原产地', 'choice', false, COUNTRIES), field('tradeMode', '贸易方式 / 成交方式', 'choice', false, CUSTOMS_TRADE_MODES), field('note', '备注', 'textarea', false)];
   const createSpec = (shipmentId = ''): ModuleEditorSpec => ({ title: '建立报关记录', submitLabel: '建立记录',
@@ -150,7 +324,7 @@ export function CustomsPage() {
     initialValues: { clearedAt: day, evidence: c.evidence },
     submit: v => customsRunner(c)({ type: 'fulfillment.customs.save', payload: payload(c, { status: 'cleared', clearedAt: text(v, 'clearedAt'), evidence: text(v, 'evidence') }) }) });
 
-  const statusCount = (value: StatusFilter) => value === 'all' ? searched.length : searched.filter(c => c.status === value).length;
+  const statusCount = (value: StatusFilter) => statusCounts[value];
   const declarationColumns: Column<FulfillmentCustoms>[] = [
     { key: 'code', header: '报关记录', width: 'minmax(180px,1.5fr)', render: c => { const s = shipmentOf(c); return <div className="mist-col" style={{ gap: 2 }}><span className="mist-mono" style={{ whiteSpace: 'nowrap' }}>{c.declarationNo || c.code}</span><small className="mist-muted">{uiText(c.declarationNo ? c.code : '尚无报关单号')}{s ? ` · ${s.code}` : ''}</small></div>; } },
     { key: 'shipment', header: '出运', width: 'minmax(150px,1.3fr)', hideOnMobile: true, render: c => { const s = shipmentOf(c); return <div className="mist-col" style={{ gap: 2 }}><Mono>{s?.code || uiText('出运不可用')}</Mono><small className="mist-muted">{s ? `${s.customer} · ${uiText(MODE_LABEL[s.mode])} → ${s.portOfDischarge}` : ''}</small></div>; } },
@@ -161,15 +335,14 @@ export function CustomsPage() {
   const rebateColumns: Column<FulfillmentCustoms>[] = [
     { key: 'code', header: '报关单', width: 'minmax(180px,1.5fr)', render: c => <div className="mist-col" style={{ gap: 2 }}><span className="mist-mono" style={{ whiteSpace: 'nowrap' }}>{c.declarationNo}</span><small className="mist-muted">{shipmentOf(c)?.code} · {shipmentOf(c)?.customer}</small></div> },
     { key: 'release', header: '报关单放行', width: '120px', hideOnMobile: true, render: c => c.status === 'cleared' ? <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone="ok">{uiText("已放行")}</Pill><small className="mist-muted">{c.clearedAt}</small></div> : <Pill tone="warn">{uiText("待放行")}</Pill> },
-    { key: 'collect', header: '收汇', width: 'minmax(130px,1.1fr)', hideOnMobile: true, render: c => { const e = rebateEvidence(state!, c); return e.replacement?<Pill>{uiText("无需收款")}</Pill>:e.collected ? <Pill tone="ok">{uiText("已全部收汇")}</Pill> : !e.cis.length ? <span className="mist-muted">{uiText("未签发 CI")}</span> : e.open.length ? <span className="mist-tone-bad">{uiText("未收 ")}{openText(e.open)}</span> : <span className="mist-muted">{uiText("CI 应收不可用")}</span>; } },
-    { key: 'vat', header: '增值税专票', width: '110px', hideOnMobile: true, render: c => { const v = rebateEvidence(state!, c).vat; return v.claim ? `已配 ${v.claim.lines.length} 张` : v.candidates.length ? `可配 ${v.candidates.length} 张` : <span className="mist-muted">{uiText("未登记")}</span>; } },
-    { key: 'claim', header: '退税申报', width: 'minmax(130px,1.1fr)', render: c => { if (!canTaxRead) return <span className="mist-muted">{uiText('无权查看')}</span>; const v = rebateEvidence(state!, c).vat, hasRate = v.byItems ? (!!v.plan?.rates.length && !v.plan.blockers.some(b => b.includes('退税率'))) : !!v.rate; return v.claim ? <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={REBATE_TONE[v.claim.state]}>{REBATE_STATE_LABEL[v.claim.state]}</Pill><small className="mist-muted">{uiText("应退 ")}{v.claim.taxMasked ? uiText('已隐藏') : `${fmt(v.claim.expected, 2)} CNY`}</small></div> : hasRate && v.candidates.length && v.preview > 0 ? <div className="mist-col" style={{ gap: 2 }}><span className="mist-muted">{uiText("未申报")}</span><small className="mist-muted">{uiText("预计 ")}{fmt(v.preview, 2)} CNY</small></div> : <span className="mist-muted">{uiText(hasRate ? '未申报' : '缺退税率')}</span>; } },
-    { key: 'ready', header: '资料', width: '90px', align: 'right', hideOnMobile: true, render: c => `${rebateEvidence(state!, c).ready} / 3` },
+    { key: 'collect', header: '收汇', width: 'minmax(130px,1.1fr)', hideOnMobile: true, render: c => { const e = evidenceOf(c); return e.replacement?<Pill>{uiText("无需收款")}</Pill>:e.collected ? <Pill tone="ok">{uiText("已全部收汇")}</Pill> : !e.cis.length ? <span className="mist-muted">{uiText("未签发 CI")}</span> : e.open.length ? <span className="mist-tone-bad">{uiText("未收 ")}{openText(e.open)}</span> : <span className="mist-muted">{uiText("CI 应收不可用")}</span>; } },
+    { key: 'vat', header: '增值税专票', width: '110px', hideOnMobile: true, render: c => { const v = evidenceOf(c).vat; return v.claim ? `已配 ${v.claim.lines.length} 张` : v.candidates.length ? `可配 ${v.candidates.length} 张` : <span className="mist-muted">{uiText("未登记")}</span>; } },
+    { key: 'claim', header: '退税申报', width: 'minmax(130px,1.1fr)', render: c => { if (!canTaxRead) return <span className="mist-muted">{uiText('无权查看')}</span>; const v = evidenceOf(c).vat, hasRate = v.byItems ? (!!v.plan?.rates.length && !v.plan.blockers.some(b => b.includes('退税率'))) : !!v.rate; return v.claim ? <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={REBATE_TONE[v.claim.state]}>{REBATE_STATE_LABEL[v.claim.state]}</Pill><small className="mist-muted">{uiText("应退 ")}{v.claim.taxMasked ? uiText('已隐藏') : `${fmt(v.claim.expected, 2)} CNY`}</small></div> : hasRate && v.candidates.length && v.preview > 0 ? <div className="mist-col" style={{ gap: 2 }}><span className="mist-muted">{uiText("未申报")}</span><small className="mist-muted">{uiText("预计 ")}{fmt(v.preview, 2)} CNY</small></div> : <span className="mist-muted">{uiText(hasRate ? '未申报' : '缺退税率')}</span>; } },
+    { key: 'ready', header: '资料', width: '90px', align: 'right', hideOnMobile: true, render: c => `${evidenceOf(c).ready} / 3` },
   ];
 
-  const eligible = eligibleShipments();
   const createButton = can ? <Button variant="primary" icon={Plus} disabled={invalidContext || !eligible.length} title={uiText(eligible.length ? undefined : '没有尚无报关记录的进行中出运')} data-ai-guide="customs.create" data-ai-guide-label={uiText("建立报关记录")} onClick={() => setDialog(createSpec())}>{uiText("建立报关记录")}</Button> : undefined;
-  const filtered = tab === 'rebate' ? !!needle && inDomain.some(c => c.status !== 'draft') : inDomain.length > 0;
+  const filtered = tab === 'rebate' ? !!needle && inDomainRebateCount > 0 : inDomain.length > 0;
   const empty = filtered
     ? <EmptyState icon={SearchX} title={uiText("没有符合条件的报关记录")} description={uiText("换个关键词或清除筛选。")} action={<Button onClick={() => { setQuery(''); setStatusFilter('all'); setFlagFilter('all'); }}>{uiText("清除筛选")}</Button>} />
     : tab === 'rebate'
@@ -189,7 +362,7 @@ export function CustomsPage() {
       const taxBillsMasked = !!state.payables?.bills?.some(b => b.taxMasked);
       const dataRows = rows.map(c => {
         const s = shipmentOf(c);
-        const e = rebateEvidence(state, c);
+        const e = evidenceOf(c);
         const v = e.vat;
         const collectText = e.replacement
           ? uiText('无需收款')
@@ -253,14 +426,14 @@ export function CustomsPage() {
         {tab === 'declarations' && createButton}
       </>} />
     {error && <FailureNotice title={state ? "报关操作未完成" : "报关数据未读取"} detail={error} retry={() => void refresh()} />}
-    {!hasContext && <Tabs<Tab> value={tab} onChange={changeTab} options={[{ value: 'declarations', label: '报关', count: inDomain.length }, { value: 'lc', label: '信用证', count: lcAll.filter(o => o.type === domain).length, guideKey: 'customs.tab.lc', guideLabel: uiText('信用证') }, { value: 'rebate', label: '退税', count: inDomain.filter(c => c.status !== 'draft').length, guideKey: 'customs.tab.rebate', guideLabel: uiText('退税') }, { value: 'hs', label: '商品归类', count: hsAll.filter(c => c.family === domain).length }]} />}
+    {!hasContext && <Tabs<Tab> value={tab} onChange={changeTab} options={[{ value: 'declarations', label: '报关', count: inDomain.length }, { value: 'lc', label: '信用证', count: customsIndex.lcCounts[domain], guideKey: 'customs.tab.lc', guideLabel: uiText('信用证') }, { value: 'rebate', label: '退税', count: inDomainRebateCount, guideKey: 'customs.tab.rebate', guideLabel: uiText('退税') }, { value: 'hs', label: '商品归类', count: customsIndex.hsCounts[domain] }]} />}
     {tab === 'declarations' && <>
       {pendingShipments.length > 0 && <div className="mist-section"><Card>
         <CardHeader title={ui`待建报关 · ${pendingShipments.length}`} />
         <DataTable ariaLabel={uiText("待建报关的出运")} rows={pendingShown} rowKey={s => s.id} columns={[
           { key: 'code', header: '出运', width: 'minmax(150px,1.4fr)', render: s => <div className="mist-col" style={{ gap: 2 }}><Mono>{s.code}</Mono><small className="mist-muted">{s.customer} · {uiText(MODE_LABEL[s.mode])} → {s.portOfDischarge}</small></div> },
           { key: 'stage', header: '出运阶段', width: '120px', hideOnMobile: true, render: s => <Pill tone={STAGE_TONE[shipmentStage(state!, s)]}>{STAGE_LABEL[shipmentStage(state!, s)]}</Pill> },
-          { key: 'packing', header: '装箱', width: '120px', hideOnMobile: true, render: s => !f!.packing.some(row => row.shipmentId === s.id) ? <span className="mist-muted">{uiText("未装箱")}</span> : packingMatched(state!, s) ? uiText('与计划一致') : <span className="mist-tone-bad">{uiText("与计划不符")}</span> },
+          { key: 'packing', header: '装箱', width: '120px', hideOnMobile: true, render: s => !customsIndex.packingShipmentIds.has(s.id) ? <span className="mist-muted">{uiText("未装箱")}</span> : packingMatched(state!, s) ? uiText('与计划一致') : <span className="mist-tone-bad">{uiText("与计划不符")}</span> },
           { key: 'date', header: '计划出运', width: '110px', hideOnMobile: true, render: s => <span className={s.plannedDate && s.plannedDate < day ? 'mist-tone-bad' : undefined}>{s.plannedDate || uiText('未定')}</span> },
           ...(can ? [{ key: 'act', header: '', width: '132px', align: 'right' as const, render: (s: FulfillmentShipment) => <Button size="sm" icon={Plus} disabled={locked} onClick={() => setDialog(createSpec(s.id))} aria-label={ui`为 ${s.code} 建立报关记录`}>{uiText("建立记录")}</Button> }] : []),
         ]} />
@@ -275,7 +448,7 @@ export function CustomsPage() {
     </>}
     <Toolbar>
       <SearchField value={query} onChange={setQuery} placeholder={uiText(tab === 'lc' ? '搜索信用证号、客户或开证行' : '搜索报关单号、记录号、出运号、客户、HS 编码或报关行')} />
-      {!hasContext && <Segmented<Domain> ariaLabel={uiText("业务板块")} value={domain} onChange={changeDomain} options={[{ value: 'garment', label: `成衣业务 · ${tab === 'lc' ? lcAll.filter(o => o.type === 'garment').length : tab === 'hs' ? hsAll.filter(c => c.family === 'garment').length : records.filter(c => domainOf(c) === 'garment').length}` }, { value: 'fabric', label: `面料业务 · ${tab === 'lc' ? lcAll.filter(o => o.type === 'fabric').length : tab === 'hs' ? hsAll.filter(c => c.family === 'fabric').length : records.filter(c => domainOf(c) === 'fabric').length}` }]} />}
+      {!hasContext && <Segmented<Domain> ariaLabel={uiText("业务板块")} value={domain} onChange={changeDomain} options={[{ value: 'garment', label: `成衣业务 · ${tab === 'lc' ? customsIndex.lcCounts.garment : tab === 'hs' ? customsIndex.hsCounts.garment : recordDomainCounts.garment}` }, { value: 'fabric', label: `面料业务 · ${tab === 'lc' ? customsIndex.lcCounts.fabric : tab === 'hs' ? customsIndex.hsCounts.fabric : recordDomainCounts.fabric}` }]} />}
       {tab === 'declarations' && <Dropdown<FlagFilter> label={uiText("筛选")} value={flagFilter} onChange={setFlagFilter} options={[{ value: 'all', label: '全部' }, { value: 'attention', label: '需要关注' }, { value: 'awaiting', label: '离港等待放行' }, { value: 'packing', label: '装箱未完成或不符' }]} />}
     </Toolbar>
     {tab === 'rebate' && state && <div className="mist-section"><RebateDeadlinesCard state={state} today={today()} domain={hasContext ? undefined : domain} selectedId={selected?.id} onSelect={id => { const c = records.find(r => r.id === id); if (c) pick(c); }} /></div>}

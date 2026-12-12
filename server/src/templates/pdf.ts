@@ -177,6 +177,13 @@ export interface PdfRenderResult {
   format: string;
 }
 
+const PDF_ALLOWED_REQUEST_URL_RE = /^(?:data:|about:)/i;
+
+/** 仅允许离线 data:/about: 资源，拦截一切外链/内网地址以封堵 Headless Chrome SSRF。 */
+export function isAllowedPdfRequestUrl(url: string): boolean {
+  return PDF_ALLOWED_REQUEST_URL_RE.test(url);
+}
+
 export async function renderHtmlToPdf(
   html: string,
   options: PdfRenderOptions = {},
@@ -188,21 +195,32 @@ export async function renderHtmlToPdf(
   let page: any = null;
   try {
     browser = await getBrowser();
-    context = await browser.newContext();
+    context = await browser.newContext({ javaScriptEnabled: false, offline: true });
+    await context.route('**/*', (route: any) => {
+      const url = typeof route?.request === 'function' ? String(route.request().url() || '') : '';
+      const action = isAllowedPdfRequestUrl(url) ? route.continue() : route.abort('blockedbyclient');
+      return Promise.resolve(action).catch(() => {});
+    });
     page = await context.newPage();
     await withTimeout(
-      Promise.resolve(page.setContent(html, { waitUntil: 'networkidle', timeout: timeoutMs })),
+      Promise.resolve(page.setContent(html, { waitUntil: 'load', timeout: timeoutMs })),
       timeoutMs,
       'setContent',
     );
-    await page.addStyleTag({ content: documentFontStyles() });
+    const fontStyles = documentFontStyles();
     const loaded = await withTimeout(
-      Promise.resolve(page.evaluate(async () => {
+      Promise.resolve(page.evaluate(async (css: string) => {
+        // javaScriptEnabled: false 下 Playwright page.addStyleTag 会等待 DOM style.onload 导致永久挂起；
+        // 改为在 CDP page.evaluate 内直接挂载内联 @font-face <style> 并校验 CJK 字体加载完成。
+        const style = document.createElement('style');
+        style.setAttribute('data-bambook-document-fonts', '1');
+        style.textContent = css;
+        (document.head || document.documentElement).appendChild(style);
         const faces = await Promise.all([400, 700].map(weight =>
           document.fonts.load(`${weight} 12px "Bambook Document CJK"`, '长至禾辰')));
         await document.fonts.ready;
         return faces.every(group => group.length > 0 && group.every(face => face.status === 'loaded'));
-      })),
+      }, fontStyles)),
       timeoutMs,
       'fonts',
     );

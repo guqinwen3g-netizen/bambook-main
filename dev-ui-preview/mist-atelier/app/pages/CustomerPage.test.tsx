@@ -4,6 +4,8 @@ import {createRoot,type Root} from 'react-dom/client';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {getAllByRole,getByRole,queryByRole} from '@testing-library/dom';
 import {CustomerPage} from './CustomerPage';
+import {customerRows} from './CustomerList';
+import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../services/interfaceLanguage';
 import {PageNavigationGuardContext,usePageNavigationController} from '../../../../components/mist/pageNavigation';
 import {Nav,type Route} from '../nav';
 import {createMistState} from '../../../../server/src/shared/mistWorkspace';
@@ -303,5 +305,47 @@ describe('unsaved draft guard for customer profile and contact drawers',()=>{
     const confirm=getByRole(document.body,'dialog',{name:'离开此页面？'});
     await act(async()=>getByRole(confirm,'button',{name:'放弃更改离开'}).click());
     expect(queryByRole(document.body,'dialog',{name:'添加联系人'})).toBeNull();
+  });
+
+  it('W25: pre-indexes customerRows linearly and refreshes CustomerList on search and language switch', async () => {
+    const st = bridge.current.state;
+    st.customers = [customer('a'), customer('b')];
+    st.orders = [
+      { id: 'o1', code: 'SO-1', customerId: 'a', createdAt: '2026-10-05T04:00:00Z', state: '生产中' } as any,
+      { id: 'o2', code: 'SO-2', customerId: 'a', createdAt: '2026-10-12T04:00:00Z', state: '履约完成' } as any,
+      { id: 'o3', code: 'SO-3', customerId: 'b', createdAt: '2026-10-01T04:00:00Z', state: '生产中' } as any,
+    ];
+    st.market.relations = [{ id: 'rel-b', customerId: 'b', status: 'archived' } as any];
+    st.crm = {
+      opportunities: [{ id: 'opp-1', customerId: 'a', title: '秋冬大衣翻单', stage: 'quoting', amount: '50000', currency: 'USD', expectedDate: '2026-11-15', ownerId: 'local', owner: '本地操作员' } as any],
+    };
+    const rows = customerRows(st);
+    expect(rows.find(r => r.id === 'a')).toMatchObject({ lastOrder: '2026-10-12', openOrders: 1, archived: false });
+    expect(rows.find(r => r.id === 'b')).toMatchObject({ lastOrder: '2026-10-01', openOrders: 1, archived: true });
+
+    try {
+      setInterfaceLanguage('zh-CN');
+      await mount();
+      expect(host.textContent).toContain('客户管理');
+      expect(host.textContent).toContain('客户-a');
+      expect(host.textContent).not.toContain('客户-b');
+      await act(async () => getByRole(host, 'tab', { name: /商机总览/ }).click());
+      expect(host.textContent).toContain('秋冬大衣翻单');
+      expect(host.textContent).toContain('客户-a');
+
+      await act(async () => {
+        setInterfaceLanguage('en-US');
+        await ensureEnglishCatalogue();
+      });
+      expect(host.textContent).not.toContain('客户管理');
+
+      await act(async () => {
+        setInterfaceLanguage('zh-CN');
+      });
+      expect(host.textContent).toContain('客户管理');
+    } finally {
+      act(() => { setInterfaceLanguage('zh-CN'); });
+      localStorage.removeItem('bambook.device.locale');
+    }
   });
 });

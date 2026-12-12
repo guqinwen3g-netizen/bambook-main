@@ -2,10 +2,11 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { beforeEach, expect, it, vi } from 'vitest';
-const { page, context, launchMock, listeners } = vi.hoisted(() => ({
+const { page, context, launchMock, newContextMock, listeners } = vi.hoisted(() => ({
   page: { setContent: vi.fn(), addStyleTag: vi.fn(), evaluate: vi.fn(), pdf: vi.fn(), close: vi.fn(async () => {}) },
-  context: { close: vi.fn(async () => {}) },
+  context: { route: vi.fn(async () => {}), close: vi.fn(async () => {}) },
   launchMock: vi.fn(),
+  newContextMock: vi.fn(),
   listeners: new Map<string, Array<() => void>>(),
 }));
 vi.mock('playwright', () => ({
@@ -13,13 +14,16 @@ vi.mock('playwright', () => ({
     launch: (...args: any[]) => launchMock(...args),
   },
 }));
-import { closePdfBrowser, renderHtmlToPdf, resetPdfBrowserForTest } from './pdf';
+import { closePdfBrowser, isAllowedPdfRequestUrl, renderHtmlToPdf, resetPdfBrowserForTest } from './pdf';
 
 function createMockBrowser() {
   let connected = true;
   const localListeners = new Map<string, Array<() => void>>();
   return {
-    newContext: async () => ({ ...context, newPage: async () => page }),
+    newContext: async (...args: any[]) => {
+      newContextMock(...args);
+      return { ...context, newPage: async () => page };
+    },
     close: vi.fn(async () => { connected = false; }),
     isConnected: () => connected,
     on: vi.fn((event: string, cb: () => void) => {
@@ -56,8 +60,61 @@ it('returns full original byte integrity after bundled fonts are ready', async (
   expect(rendered.sha).toMatch(/^[a-f0-9]{64}$/);
   expect(rendered.sha).toBe(createHash('sha256').update(rendered.pdf).digest('hex'));
   expect(rendered.bytes).toBe(rendered.pdf.length);
-  expect(page.addStyleTag).toHaveBeenCalledOnce();
+  // 离线禁脚本沙箱：不调用在 javaScriptEnabled: false 下会挂起的 page.addStyleTag，改为经 page.evaluate 注入字体样式
+  expect(page.addStyleTag).not.toHaveBeenCalled();
+  expect(page.evaluate).toHaveBeenCalledOnce();
+  expect(page.evaluate.mock.calls[0][1]).toContain('Bambook Document CJK');
+  expect(page.evaluate.mock.calls[0][1]).toContain('data:font/woff2;base64,');
   expect(page.evaluate.mock.invocationCallOrder[0]).toBeLessThan(page.pdf.mock.invocationCallOrder[0]);
+});
+
+it('runs PDF rendering in an offline, script-disabled sandbox with waitUntil=load and blocks SSRF/external routes', async () => {
+  await renderHtmlToPdf('<p>sandbox check</p>', { timeoutMs: 12_000 });
+
+  expect(newContextMock).toHaveBeenCalledWith({ javaScriptEnabled: false, offline: true });
+  expect(page.setContent).toHaveBeenCalledWith('<p>sandbox check</p>', { waitUntil: 'load', timeout: 12_000 });
+  expect(context.route).toHaveBeenCalledWith('**/*', expect.any(Function));
+  expect(context.route.mock.invocationCallOrder[0]).toBeLessThan(page.setContent.mock.invocationCallOrder[0]);
+
+  const routeHandler = context.route.mock.calls[0][1] as (route: {
+    request: () => { url: () => string };
+    continue: () => Promise<void>;
+    abort: (code?: string) => Promise<void>;
+  }) => Promise<void>;
+
+  for (const allowedUrl of [
+    'about:blank',
+    'ABOUT:blank',
+    'data:image/png;base64,iVBORw0KGgo=',
+    'data:font/woff2;base64,d09GMgAB',
+    'DATA:text/css;base64,Ym9keXt9',
+  ]) {
+    expect(isAllowedPdfRequestUrl(allowedUrl), allowedUrl).toBe(true);
+    const cont = vi.fn(async () => {});
+    const abort = vi.fn(async () => {});
+    await routeHandler({ request: () => ({ url: () => allowedUrl }), continue: cont, abort });
+    expect(cont, `应放行 ${allowedUrl}`).toHaveBeenCalledOnce();
+    expect(abort, `不应拦截 ${allowedUrl}`).not.toHaveBeenCalled();
+  }
+
+  for (const blockedUrl of [
+    'http://169.254.169.254/latest/meta-data/',
+    'http://127.0.0.1:8081/api/health',
+    'http://localhost:8081/internal',
+    'http://[::1]:8081/',
+    'https://evil.example/track.png',
+    'file:///etc/passwd',
+    'ws://127.0.0.1:8081/socket',
+    'blob:https://bambook.sylway.cloud/1234',
+    ' https://evil.example/leading-space',
+  ]) {
+    expect(isAllowedPdfRequestUrl(blockedUrl), blockedUrl).toBe(false);
+    const cont = vi.fn(async () => {});
+    const abort = vi.fn(async () => {});
+    await routeHandler({ request: () => ({ url: () => blockedUrl }), continue: cont, abort });
+    expect(cont, `不应放行 ${blockedUrl}`).not.toHaveBeenCalled();
+    expect(abort, `必须拦截 ${blockedUrl}`).toHaveBeenCalledWith('blockedbyclient');
+  }
 });
 
 it('refuses to issue a PDF if the CJK faces fail to load and closes the context', async () => {

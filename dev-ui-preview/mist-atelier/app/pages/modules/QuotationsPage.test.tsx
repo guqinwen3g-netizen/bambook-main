@@ -6,6 +6,7 @@ import { MARKET_PAGES } from './MarketPages';
 import { quotationDomain, quotationFlags, quotationStage, quotationStageLabel } from './QuotationsPage';
 import { Nav } from '../../nav';
 import { createMistState, type MistContext, type MistState } from '../../../../../server/src/shared/mistWorkspace';
+import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 
 const bridge = vi.hoisted(() => ({ current: null as any, actorId: 'demo-sales', permissions: null as string[] | null }));
 vi.mock('../../runtime/workspace', () => ({ useMistWorkspace: () => bridge.current }));
@@ -150,4 +151,56 @@ it('keeps single primary action on sent quotations, marks void draft as danger, 
   state.market.quotations.push(accepted);
   await mount(accepted.id);
   expect(host.querySelector('[data-ai-guide="quotations.convert"]')).not.toBeNull();
+});
+
+it('W25: closes pre-opened blank print tab on both fetch network rejection and HTTP error', async () => {
+  const q = code('QT-26-005');
+  (q as any).documents = [{ id: 'doc-print', revision: 1, draft: false, fileId: 'file-print', fileName: 'QT-26-005.pdf', generatedAt: '2026-10-14T02:00:00Z', generatedBy: '顾言' }];
+  state.files.push({ id: 'file-print', name: 'QT-26-005.pdf', mimeType: 'application/pdf', size: 120, storageKey: 'private', createdAt: '2026-10-14T02:00:00Z' });
+  bridge.current = { ...bridge.current, state: { ...state }, fileUrl: () => '/api/files/file-print' };
+
+  const fakeWin1 = { close: vi.fn(), location: { href: '' } } as unknown as Window;
+  const fakeWin2 = { close: vi.fn(), location: { href: '' } } as unknown as Window;
+  const openSpy = vi.spyOn(window, 'open').mockReturnValueOnce(fakeWin1).mockReturnValueOnce(fakeWin2);
+  const fetchSpy = vi.spyOn(globalThis, 'fetch')
+    .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    .mockResolvedValueOnce(new Response(null, { status: 500 }));
+  try {
+    await mount(q.id);
+    await click('打印');
+    expect(fakeWin1.close).toHaveBeenCalledTimes(1);
+    expect(host.textContent).toContain('Failed to fetch');
+
+    await click('打印');
+    expect(fakeWin2.close).toHaveBeenCalledTimes(1);
+    expect(host.textContent).toContain('报价单文件读取失败');
+  } finally {
+    openSpy.mockRestore();
+    fetchSpy.mockRestore();
+  }
+});
+
+it('W25: keeps indexed quotation flags and list copy fresh when switching interface language', async () => {
+  try {
+    setInterfaceLanguage('zh-CN');
+    await mount();
+    expect(host.textContent).toContain('报价管理');
+    expect(host.textContent).toContain('已出新版本');
+
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    expect(host.textContent).not.toContain('报价管理');
+    expect(host.textContent).not.toContain('已出新版本');
+
+    await act(async () => {
+      setInterfaceLanguage('zh-CN');
+    });
+    expect(host.textContent).toContain('报价管理');
+    expect(host.textContent).toContain('已出新版本');
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
 });

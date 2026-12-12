@@ -309,6 +309,29 @@ const activeDeductions = (root: Root) => read(root).deductions.filter(d => !d.re
 export function billDeductedMinor(root: Root, billId: string) { return activeDeductions(root).filter(d => d.billId === billId).reduce((n, d) => n + mistMoneyMinor(d.amount), 0); }
 /** 票据是否仍有行暂挂待关联结算。 */
 export const billHeld = (bill: SupplierBill) => bill.state === 'open' && bill.lines.some(l => l.awaitingSettlement && !l.settlementId);
+const billBusinessDay = (value: string | undefined): string => {
+  if (!value) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? platformBusinessDate(value) : '';
+};
+/**
+ * 供应商票据确认入账日期（唯一真源，供月度凭证、期末调汇与月末结账锁共同使用）：
+ * - 任一行仍暂挂待关联结算时尚未形成可付应付，返回 ''（含尚未关联即作废的暂挂票）；
+ * - 普通票据与已完成全部结算关联的票据，取发票日期（缺省登记业务日）与各行结算关联业务日中的最晚者。
+ */
+export function billRecognizedDate(bill: Pick<SupplierBill, 'invoiceDate' | 'registeredAt' | 'lines'> & Partial<Pick<SupplierBill, 'state'>>): string {
+  const lines = bill.lines || [];
+  if (lines.some(l => l.awaitingSettlement && !l.settlementId)) return '';
+  const invDay = typeof bill.invoiceDate === 'string' && /^\d{4}-\d{2}-\d{2}/.test(bill.invoiceDate) ? bill.invoiceDate.slice(0, 10) : '';
+  let recognized = invDay || billBusinessDay(bill.registeredAt);
+  for (const line of lines) {
+    if (!line.linkedAt) continue;
+    const linkedDay = billBusinessDay(line.linkedAt);
+    if (linkedDay && (!recognized || linkedDay > recognized)) recognized = linkedDay;
+  }
+  return recognized;
+}
 /** 未付 = 票额 − 已分配付款 − 预付抵扣 − 按结算先付（不等票）− 索赔扣款。暂挂票据的未付另行显示，不是可付应付。 */
 export function billOpenMinor(root: Root, bill: SupplierBill) { return bill.state === 'void' ? 0 : Math.max(0, mistMoneyMinor(bill.amount) - billPaidMinor(root, bill.id) - billPrepaymentCreditMinor(root, bill) - billAdvanceCreditMinor(root, bill) - billDeductedMinor(root, bill.id)); }
 export const planStage = (plan: PrepaymentPlan): PaymentPlanStage => plan.stage || 'prepayment';
@@ -340,7 +363,7 @@ export function settlementCreditsMinor(root: Root, settlementId: string, asOf = 
   if (asOf && platformBusinessDate(st.confirmation?.at || st.submittedAt) > asOf) return out;
   const applied = mistMoneyMinor(st.confirmation?.prepaymentApplied || 0), total = settlementNetMinor(st);
   if (!applied || !total) return out;
-  const lines = s.bills.filter(b => b.state === 'open').sort((a, b) => a.registeredAt.localeCompare(b.registeredAt) || a.code.localeCompare(b.code)).flatMap(b => b.lines.filter(l => l.settlementId === settlementId).map(l => ({ billId: b.id, amount: mistMoneyMinor(l.amount) })));
+  const lines = s.bills.filter(b => b.state === 'open' && (!asOf || (!!billRecognizedDate(b) && billRecognizedDate(b) <= asOf))).sort((a, b) => a.registeredAt.localeCompare(b.registeredAt) || a.code.localeCompare(b.code)).flatMap(b => b.lines.filter(l => l.settlementId === settlementId).map(l => ({ billId: b.id, amount: mistMoneyMinor(l.amount) })));
   let cumulative = 0, credited = 0;
   for (const l of lines) { cumulative += l.amount; const credit = cumulative >= total ? applied - credited : Math.round(applied * l.amount / total); credited += credit; out.set(l.billId, (out.get(l.billId) || 0) + credit); }
   return out;
@@ -357,7 +380,7 @@ export function settlementAdvanceCreditsMinor(root: Root, settlementId: string, 
   const s = read(root), out = new Map<string, number>(); let pool = settlementAdvancePaidMinor(root, settlementId, asOf);
   if (!pool) return out;
   const prepay = settlementCreditsMinor(root, settlementId, asOf);
-  for (const b of s.bills.filter(b => b.state === 'open').sort((a, b) => a.registeredAt.localeCompare(b.registeredAt) || a.code.localeCompare(b.code))) for (const l of b.lines.filter(l => l.settlementId === settlementId)) {
+  for (const b of s.bills.filter(b => b.state === 'open' && (!asOf || (!!billRecognizedDate(b) && billRecognizedDate(b) <= asOf))).sort((a, b) => a.registeredAt.localeCompare(b.registeredAt) || a.code.localeCompare(b.code))) for (const l of b.lines.filter(l => l.settlementId === settlementId)) {
     const credit = Math.min(pool, Math.max(0, mistMoneyMinor(l.amount) - (prepay.get(b.id) || 0))); if (credit <= 0) continue;
     out.set(b.id, (out.get(b.id) || 0) + credit); pool -= credit;
   }
@@ -462,13 +485,13 @@ export function prepaymentHeldMinor(root: Root, payment: SupplierPayment) { retu
 
 /**
  * 期末调汇用的外币应付头寸（截至 asOf，原币）：应付为负数（负债），未分配到票据的供应商付款为正数（抵减应付）。
- * 截至规则：票据按发票日期（缺省登记日）；付款分配按付款日；预付抵扣按结算确认日；按结算先付按付款日；索赔扣款按登记日。
+ * 截至规则：票据按确认入账日（暂挂未完成关联不计入，完成关联取发票日与关联完成日较晚者）；付款分配按付款日；预付抵扣按结算确认日；按结算先付按付款日；索赔扣款按 asOf 时点有效判定。
  * 合同预付款与已付未收票的先付款属于为取得货物的预付（非货币性项目），不重估。
  */
 export function payablesFxPositions(root: Root, asOf: string): Array<{ kind: 'payable' | 'supplierUnapplied'; refId: string; ref: string; currency: string; amount: number }> {
   const s = read(root), out: Array<{ kind: 'payable' | 'supplierUnapplied'; refId: string; ref: string; currency: string; amount: number }> = [];
-  const paidOn = new Map(s.payments.map(p => [p.id, p.date])), day = (v: string) => (v || '').slice(0, 10);
-  const billDate = new Map(s.bills.map(b => [b.id, day(b.invoiceDate) || platformBusinessDate(b.registeredAt)]));
+  const paidOn = new Map(s.payments.map(p => [p.id, p.date]));
+  const billDate = new Map(s.bills.map(b => [b.id, billRecognizedDate(b)]));
   const paymentRevDay = new Map<string, string>(), allocRevDay = new Map<string, string>();
   for (const r of s.reversals) {
     const revDay = platformBusinessDate(r.at);
@@ -484,14 +507,22 @@ export function payablesFxPositions(root: Root, asOf: string): Array<{ kind: 'pa
     if (pDay > asOf) return false;
     if (a.at && platformBusinessDate(a.at) > asOf) return false;
     const bDay = billDate.get(a.billId) || '';
-    return !bDay || bDay <= asOf;
+    return !!bDay && bDay <= asOf;
   });
   for (const b of s.bills) {
-    if (b.state !== 'open' || (billDate.get(b.id) || '') > asOf) continue;
+    const recognized = billDate.get(b.id) || '';
+    if (b.state !== 'open' || !recognized || recognized > asOf) continue;
     const sids = [...new Set(b.lines.map(l => l.settlementId).filter(Boolean) as string[])];
     const paid = effectiveAllocations.filter(a => a.billId === b.id).reduce((n, a) => n + mistMoneyMinor(a.amount), 0);
     const credit = sids.reduce((n, id) => n + (settlementCreditsMinor(root, id, asOf).get(b.id) || 0) + (settlementAdvanceCreditsMinor(root, id, asOf).get(b.id) || 0), 0);
-    const deducted = activeDeductions(root).filter(d => d.billId === b.id && platformBusinessDate(d.at) <= asOf).reduce((n, d) => n + mistMoneyMinor(d.amount), 0);
+    const deducted = s.deductions.filter(d => {
+      if (d.billId !== b.id) return false;
+      const atDay = billBusinessDay(d.at);
+      if (!atDay || atDay > asOf) return false;
+      if (!d.reversed) return true;
+      const revDay = billBusinessDay(d.reversed.at);
+      return !!revDay && revDay > asOf;
+    }).reduce((n, d) => n + mistMoneyMinor(d.amount), 0);
     const open = Math.max(0, mistMoneyMinor(b.amount) - paid - credit - deducted);
     if (open) out.push({ kind: 'payable', refId: b.id, ref: `${b.code} · ${b.supplier}`, currency: (b.currency || '').toUpperCase(), amount: -open / 100 });
   }

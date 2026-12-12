@@ -3,7 +3,7 @@ import { applyMistCommand, createMistState, mistCommandPermission, type MistComm
 import { MIST_DEMO_ACCOUNTS } from './mistAccounts';
 import { customerStatementContent } from './mistCustomerStatement';
 import { teamRow } from './mistTeam';
-import { mistInvoiceCustomerId, mistInvoiceCustomerName, mistPayerMatchesInvoice } from './mistOpeningBalance';
+import { mistInvoiceCustomerId, mistInvoiceCustomerName, mistPayerMatchesCustomer, mistPayerMatchesInvoice } from './mistOpeningBalance';
 import { monthlyVouchers } from './mistVoucherExport';
 import { billOpenMinor } from './mistPayables';
 
@@ -40,6 +40,30 @@ describe('期初未结应收', () => {
     if (relation) relation.aliases = [...(relation.aliases || []), 'Nordic Kläder Aktiebolag']; else relations.push({ customerId, name: 'Nordic Wear AB', aliases: ['Nordic Kläder Aktiebolag'] });
     expect(mistPayerMatchesInvoice(f.state, invoice, 'NORDIC KLÄDER AKTIEBOLAG')).toBe(true);
     expect(mistPayerMatchesInvoice(f.state, invoice, 'Other Trading Ltd')).toBe(false);
+    expect(mistPayerMatchesCustomer(f.state, customerId, 'NORDIC KLÄDER AKTIEBOLAG')).toBe(true);
+    expect(mistPayerMatchesCustomer(f.state, customerId, 'Nordic Wear AB')).toBe(true);
+    expect(mistPayerMatchesCustomer(f.state, '', 'Nordic Wear AB')).toBe(false);
+    expect(mistPayerMatchesCustomer(f.state, customerId, '   ')).toBe(false);
+  });
+  it('期初应收作废仅被有效贷项抵扣拦截，已冲回失效的贷项记录不阻断作废', () => {
+    const f = fixture();
+    const { ids: [invoiceId] } = f.run({ type: 'opening.receivable.import', payload: { rows: [row({ originalAmount: '500', amount: '500' })] } });
+    f.state.payments.push(
+      { id: 'pay-ob-1', code: 'PV-OB-1', date: '2026-10-16', payee: 'Nordic Wear AB', amount: 100, currency: 'USD', ref: 'CN退款' },
+      { id: 'pay-ob-rev', code: 'PAY-OB-REV', date: '2026-10-17', payee: 'Nordic Wear AB', amount: -100, currency: 'USD', ref: '冲回 PV-OB-1 · 退票', reversalOf: 'pay-ob-1' },
+    );
+    f.state.platform.creditApplications.push(
+      { id: 'ca-ob-rev', creditId: 'cn-ob', invoiceId, paymentId: 'pay-ob-1', amount: 100, at: '2026-10-16T02:00:00Z', actor: '周敏' } as any,
+    );
+    // 已冲回退款的失效记录不阻断作废
+    f.run({ type: 'opening.receivable.void', payload: { invoiceId, reason: '仅有已冲回贷项记录，允许作废' } });
+    expect(f.state.invoices[0]).toMatchObject({ voidReason: '仅有已冲回贷项记录，允许作废', open: 0 });
+    // 有效贷项抵扣仍严格阻断作废
+    const { ids: [invoiceId2] } = f.run({ type: 'opening.receivable.import', payload: { rows: [row({ reference: 'CI-2026-0815-V2', originalAmount: '500', amount: '500' })] } });
+    f.state.platform.creditApplications.push(
+      { id: 'ca-ob-live', creditId: 'cn-ob', invoiceId: invoiceId2, amount: 100, at: '2026-10-17T02:00:00Z', actor: '周敏' } as any,
+    );
+    expect(() => f.run({ type: 'opening.receivable.void', payload: { invoiceId: invoiceId2, reason: '尝试作废已抵扣期初应收' } })).toThrow('已有贷项抵扣');
   });
   it('权限为开票权；市场导入不接受期初类型', () => {
     expect(mistCommandPermission({ type: 'opening.receivable.import', payload: { rows: [] } } as unknown as MistCommand)).toBe('invoices:write');

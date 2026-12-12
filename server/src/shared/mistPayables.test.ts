@@ -3,7 +3,7 @@ import { applyMistCommand, createMistState, lineAmount, lineAmountMinor, mistBan
 import { shortClosureBlocker, supplierSettlements, invoiceableSettlements, payablesCommandPermission, payableBills, payableSources, supplierPayableSummary, supplierPayments, purchasePayableReadback, prepaymentPlans, paymentRequests, purchasePrepaymentReadback, getPayableReviews, payablesCommandPermissions, supplierDeductions, deductibleRecoveries, prepaymentMoves, prepaymentTransferTargets, purchaseContractMinor, purchaseAcceptedMinor } from './mistPayables';
 import { getMistReviewTasks } from './mistWorkspace';
 import { payablesAging, paymentOutlook, supplierStatement } from './mistPayableViews';
-import { settlementAdvanceRoomMinor, payablesFxPositions } from './mistPayables';
+import { settlementAdvanceRoomMinor, payablesFxPositions, billRecognizedDate } from './mistPayables';
 import { orderActualCost } from './mistOrderCost';
 
 function ctx(actorName = '财务-林', now = '2026-10-14T02:00:00.000Z'): MistContext { let n = 0; return { id: () => `ap-${actorName}-${++n}`, now, actorName, actorId: actorName } as MistContext; }
@@ -1175,6 +1175,86 @@ describe('payablesFxPositions 历史月末快照口径', () => {
     const oct = payablesFxPositions(s, '2026-10-31');
     expect(oct.find(x => x.kind === 'payable' && x.refId === 'b-oct')?.amount).toBe(-100);
     expect(oct.some(x => x.kind === 'supplierUnapplied')).toBe(false);
+  });
+
+  it('billRecognizedDate 真源与 payablesFxPositions 暂挂票据/扣款时点化：暂挂不计入、次月关联不倒灌、次月冲回扣款不篡改上月调汇', () => {
+    const c = ctx('财务-林', '2026-12-10T02:00:00.000Z');
+    const s = createMistState(c, 'empty');
+    const baseBill = {
+      supplierId: 'sup-u', supplier: 'Overseas Mill', currency: 'USD', taxAmount: 0, taxRate: '0%',
+      terms: [], due: '2026-12-30', dueBasis: '', fileIds: [], note: '', state: 'open' as const,
+      registeredBy: '林',
+    };
+    const billHeldStill = {
+      ...baseBill, id: 'b-held', code: 'AP-HELD', invoiceNo: 'INV-H', invoiceDate: '2026-11-10', amount: 1000,
+      registeredAt: '2026-11-10T02:00:00Z',
+      lines: [
+        { purchaseId: 'po-1', purchaseCode: 'PO-1', kind: 'material' as const, amount: 600, awaitingSettlement: true, settlementId: 'st-1', settlementCode: 'ST-1', linkedAt: '2026-11-20T02:00:00Z', linkedBy: '林' },
+        { purchaseId: 'po-2', purchaseCode: 'PO-2', kind: 'material' as const, amount: 400, awaitingSettlement: true },
+      ],
+    };
+    const billLinkedNextMonth = {
+      ...baseBill, id: 'b-linked-dec', code: 'AP-DEC-LINK', invoiceNo: 'INV-DL', invoiceDate: '2026-11-12', amount: 800,
+      registeredAt: '2026-11-12T02:00:00Z',
+      lines: [{ purchaseId: 'po-1', purchaseCode: 'PO-1', kind: 'material' as const, amount: 800, awaitingSettlement: true, settlementId: 'st-1', settlementCode: 'ST-1', linkedAt: '2026-12-05T02:00:00Z', linkedBy: '林' }],
+    };
+    const billNormalWithDed = {
+      ...baseBill, id: 'b-ded', code: 'AP-DED', invoiceNo: 'INV-DED', invoiceDate: '2026-11-05', amount: 1000,
+      registeredAt: '2026-11-05T02:00:00Z',
+      lines: [{ purchaseId: 'po-3', purchaseCode: 'PO-3', kind: 'material' as const, amount: 1000 }],
+    };
+    const billNoInvDate = {
+      ...baseBill, id: 'b-nodate', code: 'AP-ND', invoiceNo: 'INV-ND', invoiceDate: '', amount: 200,
+      registeredAt: '2026-11-18T02:00:00Z', lines: [],
+    };
+    const billVoidHeld = { ...billHeldStill, id: 'b-void-held', state: 'void' as const };
+
+    // 1) billRecognizedDate 精确语义
+    expect(billRecognizedDate(billHeldStill)).toBe('');
+    expect(billRecognizedDate(billVoidHeld)).toBe('');
+    expect(billRecognizedDate(billLinkedNextMonth)).toBe('2026-12-05');
+    expect(billRecognizedDate(billNormalWithDed)).toBe('2026-11-05');
+    expect(billRecognizedDate(billNoInvDate)).toBe('2026-11-18');
+
+    // 2) payablesFxPositions 跨月暂挂与扣款时点化
+    s.payables = {
+      bills: [billHeldStill, billLinkedNextMonth, billNormalWithDed],
+      payments: [],
+      allocations: [],
+      plans: [],
+      requests: [],
+      reversals: [],
+      settlements: [],
+      prepaymentMoves: [],
+      deductions: [
+        // d1: 11月登记 200，12月冲回 -> 11月末仍应生效（扣减 200），12月末失效（恢复）
+        {
+          id: 'dd-1', code: 'DD-1', supplierId: 'sup-u', supplier: 'Overseas Mill', currency: 'USD', amount: 200,
+          claimId: 'cl-1', claimCode: 'CLM-1', recoveryId: 'rec-1', billId: 'b-ded', billCode: 'AP-DED',
+          reference: 'DN-1', note: '', at: '2026-11-15T02:00:00Z', actor: '林',
+          reversed: { at: '2026-12-05T02:00:00Z', actor: '林', reason: '次月冲回扣款' },
+        },
+        // d2: 11月登记 150，11月当月冲回 -> 11月末不扣减
+        {
+          id: 'dd-2', code: 'DD-2', supplierId: 'sup-u', supplier: 'Overseas Mill', currency: 'USD', amount: 150,
+          claimId: 'cl-1', claimCode: 'CLM-1', recoveryId: 'rec-1', billId: 'b-ded', billCode: 'AP-DED',
+          reference: 'DN-2', note: '', at: '2026-11-16T02:00:00Z', actor: '林',
+          reversed: { at: '2026-11-25T02:00:00Z', actor: '林', reason: '当月冲回扣款' },
+        },
+      ],
+    };
+
+    const nov = payablesFxPositions(s, '2026-11-30');
+    expect(nov.some(x => x.refId === 'b-held')).toBe(false);
+    expect(nov.some(x => x.refId === 'b-linked-dec')).toBe(false);
+    // 11 月末 b-ded = -(1000 - 200) = -800（dd-1 未冲回有效，dd-2 当月已冲回不扣）
+    expect(nov.find(x => x.refId === 'b-ded')?.amount).toBe(-800);
+
+    const dec = payablesFxPositions(s, '2026-12-31');
+    expect(dec.some(x => x.refId === 'b-held')).toBe(false);
+    expect(dec.find(x => x.refId === 'b-linked-dec')?.amount).toBe(-800);
+    // 12 月末 dd-1 已冲回，b-ded 恢复 -1000
+    expect(dec.find(x => x.refId === 'b-ded')?.amount).toBe(-1000);
   });
 });
 
