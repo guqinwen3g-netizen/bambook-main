@@ -290,4 +290,116 @@ it('keeps floating panel open across page navigation and popstate, auto-focuses 
   expect(queryByRole(afterBack, 'button', { name: '主单审批前需要核对哪些资料' })).toBeNull();
 });
 
+it('keeps composer draft on Enter while busy, stops SSE streaming while preserving partial text with retry and copy, and clears conversation when idle', async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+
+  const encoder = new TextEncoder();
+  let streamStage = 0;
+  let releaseSecondRead!: () => void;
+  bridge.fetch.mockImplementationOnce((_url: unknown, init?: RequestInit) => Promise.resolve({
+    ok: true,
+    headers: { get: (k: string) => k.toLowerCase() === 'content-type' ? 'text/event-stream; charset=utf-8' : null },
+    body: {
+      getReader: () => ({
+        cancel: vi.fn().mockResolvedValue(undefined),
+        read: () => {
+          if (streamStage === 0) {
+            streamStage = 1;
+            return Promise.resolve({ done: false, value: encoder.encode('event: delta\ndata: {"chunk":"已流式生成的半截正文内容"}\n\n') });
+          }
+          return new Promise((_resolve, reject) => {
+            releaseSecondRead = () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+            init?.signal?.addEventListener('abort', () => releaseSecondRead(), { once: true });
+          });
+        },
+      }),
+    },
+  })).mockResolvedValueOnce(response({ mode: 'read_only', text: '重试后的完整正文内容', revision: 2, sources: [] }));
+
+  await mount();
+  const drawer = await open();
+  // No user messages yet -> clear button hidden
+  expect(queryByRole(drawer, 'button', { name: uiText('清空对话') })).toBeNull();
+
+  // Start streaming request
+  const field = getByRole(drawer, 'textbox', { name: uiText('输入问题') }) as HTMLTextAreaElement;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, '分析订单风险');
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await click(getByRole(drawer, 'button', { name: uiText('发送') }));
+  await act(async () => { await import('./pages/modules/XiaozhuMarkdown'); });
+
+  // While busy: send button becomes stop, clear button stays hidden, Enter preserves draft without double-sending
+  expect(queryByRole(drawer, 'button', { name: uiText('停止生成') })).not.toBeNull();
+  expect(queryByRole(drawer, 'button', { name: uiText('清空对话') })).toBeNull();
+  expect(drawer.textContent).toContain('已流式生成的半截正文内容');
+
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, '下一条待发送草稿');
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  });
+  expect(field.value).toBe('下一条待发送草稿');
+  expect(bridge.fetch).toHaveBeenCalledTimes(1);
+
+  // Stop generation -> preserves partial text, shows status note + retry + copy button
+  await click(getByRole(drawer, 'button', { name: uiText('停止生成') }));
+  expect(drawer.textContent).toContain('已流式生成的半截正文内容');
+  expect(drawer.textContent).toContain(uiText('已停止生成'));
+  expect(queryByRole(drawer, 'button', { name: uiText('重试此问题') })).not.toBeNull();
+
+  // Copy partial text
+  const copyBtn = getByRole(drawer, 'button', { name: uiText('复制') });
+  await click(copyBtn);
+  expect(writeText).toHaveBeenCalledWith('已流式生成的半截正文内容');
+  expect(drawer.textContent).toContain(uiText('已复制'));
+
+  // Retry succeeds and clear conversation resets both UI messages and history
+  await click(getByRole(drawer, 'button', { name: uiText('重试此问题') }));
+  expect(bridge.fetch).toHaveBeenCalledTimes(2);
+  expect(drawer.textContent).toContain('重试后的完整正文内容');
+
+  const clearBtn = getByRole(drawer, 'button', { name: uiText('清空对话') });
+  await click(clearBtn);
+  expect(drawer.textContent).not.toContain('重试后的完整正文内容');
+  expect(queryByRole(drawer, 'button', { name: uiText('清空对话') })).toBeNull();
+
+  // Next question after clear carries empty history
+  bridge.fetch.mockResolvedValueOnce(response({ mode: 'read_only', text: '全新对话回复', revision: 2, sources: [] }));
+  await send('新问题');
+  expect(JSON.parse(bridge.fetch.mock.calls[2][1].body).history).toEqual([]);
+});
+
+it('preserves partial streamed text with disconnect notice and retry button when SSE drops mid-stream', async () => {
+  const encoder = new TextEncoder();
+  let step = 0;
+  bridge.fetch.mockResolvedValueOnce({
+    ok: true,
+    headers: { get: (k: string) => k.toLowerCase() === 'content-type' ? 'text/event-stream; charset=utf-8' : null },
+    body: {
+      getReader: () => ({
+        cancel: vi.fn().mockResolvedValue(undefined),
+        read: async () => {
+          if (step === 0) {
+            step = 1;
+            return { done: false, value: encoder.encode('event: delta\ndata: {"chunk":"断连前已到达的正文"}\n\n') };
+          }
+          throw new Error('network reset');
+        },
+      }),
+    },
+  }).mockResolvedValueOnce(response({ mode: 'read_only', text: '断连重连后的完整回复', revision: 2, sources: [] }));
+
+  await mount();
+  const drawer = await open();
+  await send('查看出运进度');
+  await act(async () => { await import('./pages/modules/XiaozhuMarkdown'); });
+  expect(drawer.textContent).toContain('断连前已到达的正文');
+  expect(drawer.textContent).toContain('network reset');
+  await click(getByRole(drawer, 'button', { name: uiText('重试此问题') }));
+  expect(drawer.textContent).toContain('断连重连后的完整回复');
+});
+
 function readLocalPreference(){return JSON.parse(localStorage.getItem('bambook.device.locale')!);}

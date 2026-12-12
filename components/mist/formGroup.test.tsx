@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import React,{act} from 'react';
 import {createRoot} from 'react-dom/client';
-import {expect,it} from 'vitest';
-import {Checkbox,ChoiceCards,Field,TextInput} from './form';
+import {expect,it,vi} from 'vitest';
+import {Checkbox,ChoiceCards,Field,SearchField,TextInput,UploadZone} from './form';
 import {getAllByRole,getByRole} from '@testing-library/dom';
 
 it('moves and selects radio cards with arrow keys and keeps a single Tab stop',async()=>{
@@ -30,6 +30,57 @@ it('keeps the ordinary implicit single-input label and required marker',async()=
 });
 it('keeps separate labelled groups distinct and retains the existing error and layout attributes',async()=>{
  (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;const host=document.createElement('div'),root=createRoot(host);document.body.append(host);
- try{await act(async()=>root.render(<><Field group label="面料" error="请选择" full><Checkbox checked={false} label="塔丝隆" onChange={()=>{}}/></Field><Field group label="成衣"><Checkbox checked={false} label="外套" onChange={()=>{}}/></Field></>));const groups=[...host.querySelectorAll('[role="group"]')];expect(new Set(groups.map(g=>g.getAttribute('aria-labelledby'))).size).toBe(2);expect(groups.map(g=>document.getElementById(g.getAttribute('aria-labelledby')!)?.textContent)).toEqual(['面料','成衣']);expect(groups[0].getAttribute('data-error')).toBe('true');expect(groups[0].className).toBe('mist-field');
+ try{await act(async()=>root.render(<><Field group label="面料" error="请选择" full><Checkbox checked={false} label="塔丝隆" onChange={()=>{}}/></Field><Field group label="成衣" hint="可选提示"><Checkbox checked={false} label="外套" onChange={()=>{}}/></Field></>));const groups=[...host.querySelectorAll('[role="group"]')];expect(new Set(groups.map(g=>g.getAttribute('aria-labelledby'))).size).toBe(2);expect(groups.map(g=>document.getElementById(g.getAttribute('aria-labelledby')!)?.textContent)).toEqual(['面料','成衣']);expect(groups[0].getAttribute('data-error')).toBe('true');expect(groups[0].className).toBe('mist-field');expect(groups[0].querySelector('.mist-field-hint')?.getAttribute('role')).toBe('alert');expect(groups[1].querySelector('.mist-field-hint')?.getAttribute('role')).toBeNull();
+ }finally{act(()=>root.unmount());host.remove();}
+});
+
+it('shows a clear button on non-empty enabled SearchField, clears and refocuses input, and hides when empty or disabled',async()=>{
+ (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;const host=document.createElement('div'),root=createRoot(host);document.body.append(host);
+ const changes:string[]=[];
+ function Example({initial='',disabled=false}:{initial?:string;disabled?:boolean}){
+  const[q,setQ]=React.useState(initial);
+  return <SearchField value={q} disabled={disabled} onChange={v=>{changes.push(v);setQ(v);}} placeholder="搜索订单"/>;
+ }
+ try{
+  await act(async()=>root.render(<Example/>));
+  expect(host.querySelector('label.mist-search')).not.toBeNull();
+  expect(host.querySelector('button[aria-label="清除搜索"]')).toBeNull();
+
+  await act(async()=>root.render(<Example key="filled" initial="SO-001"/>));
+  const input=host.querySelector<HTMLInputElement>('input')!;
+  const clearBtn=host.querySelector<HTMLButtonElement>('button[aria-label="清除搜索"]')!;
+  expect(clearBtn).not.toBeNull();
+  await act(async()=>{clearBtn.click();});
+  expect(changes).toEqual(['']);
+  expect(input.value).toBe('');
+  expect(document.activeElement).toBe(input);
+  expect(host.querySelector('button[aria-label="清除搜索"]')).toBeNull();
+
+  await act(async()=>root.render(<Example key="disabled" initial="SO-002" disabled/>));
+  expect(host.querySelector('button[aria-label="清除搜索"]')).toBeNull();
+ }finally{act(()=>root.unmount());host.remove();}
+});
+
+it('prevents page scroll on Space in UploadZone and resets input value after onChange so re-uploading the same filename fires again',async()=>{
+ (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;const host=document.createElement('div'),root=createRoot(host);document.body.append(host);
+ const received:string[][]=[];
+ try{
+  await act(async()=>root.render(<UploadZone onFiles={files=>received.push(files.map(f=>f.name))}/>));
+  const zone=host.querySelector<HTMLElement>('.mist-upload')!;
+  const input=host.querySelector<HTMLInputElement>('input[type="file"]')!;
+  const clickSpy=vi.spyOn(input,'click').mockImplementation(()=>{});
+
+  const spaceEvent=new KeyboardEvent('keydown',{key:' ',bubbles:true,cancelable:true});
+  await act(async()=>{zone.dispatchEvent(spaceEvent);});
+  expect(spaceEvent.defaultPrevented).toBe(true);
+  expect(clickSpy).toHaveBeenCalledTimes(1);
+
+  const file=new File(['v1'],'quote.pdf',{type:'application/pdf'});
+  Object.defineProperty(input,'files',{configurable:true,value:[file]});
+  let trackedValue='C:\\fakepath\\quote.pdf';
+  Object.defineProperty(input,'value',{configurable:true,get:()=>trackedValue,set:(v:string)=>{trackedValue=v;}});
+  await act(async()=>{input.dispatchEvent(new Event('change',{bubbles:true}));});
+  expect(received).toEqual([['quote.pdf']]);
+  expect(trackedValue).toBe('');
  }finally{act(()=>root.unmount());host.remove();}
 });

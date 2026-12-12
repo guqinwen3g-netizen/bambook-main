@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { withResponseLocale } from './responseLanguage';
 import {describe,it,expect,vi,afterEach} from 'vitest';
 import {createMistState,type MistWorkspaceEnvelope} from '../shared/mistWorkspace';
@@ -9,6 +10,7 @@ import {
   runMistAssistant,
   type MistAssistantDependencies,
 } from './assistant';
+import { createMistRouter } from './route';
 function fixture(){let i=0;const state=createMistState({id:()=>`assistant-test-${++i}`,now:'2026-10-13T00:00:00Z',actorName:'测试人'},'empty');state.orders.push({id:'order',code:'SO-TEST',type:'garment',customerId:'customer',customer:'测试客户',season:'AW',lines:1,qty:2,amount:20,currency:'USD',due:'2026-11-01',progress:0,state:'待生产',tone:'neutral',owner:'测试人',img:'coat',checklist:[],handoffAt:null,createdAt:'2026-10-13T00:00:00Z',updatedAt:'2026-10-13T00:00:00Z'});state.invoices.push({id:'invoice',code:'CI-TEST',orderId:'order',order:'SO-TEST',customer:'测试客户',due:'2026-11-01',amount:20,open:20,currency:'USD'});state.contacts.push({id:'private-contact',customerId:'customer',name:'不应发送的联系人',role:'采购',email:'private@example.test',phone:'secret-phone',tone:'neutral'});const workspace:MistWorkspaceEnvelope={id:'workspace',ownerId:'user',name:'测试公司',revision:7,state};const actor={userId:'user',roles:[],permissions:['ai:chat','orders:read','invoices:read','risk:read'],authorizationLoaded:true,departmentIds:[]} as unknown as TokenPayload;const complete=vi.fn(async(_input:any)=> '根据 SO-TEST，这里是可审阅建议。');const deps:MistAssistantDependencies={providers:()=>[{id:'primary',baseUrl:'https://model.invalid/v1',apiKey:'server-only-test-secret',model:'test-model'}],complete};return{workspace,actor,complete,deps};}
 afterEach(()=>{vi.unstubAllEnvs();vi.unstubAllGlobals();});
 it('includes the selected order quantity and unit from its visible lines',async()=>{
@@ -373,5 +375,221 @@ describe('In-place AI spotlight guide protocol', () => {
       { key: 'nav.customs', label: '外贸报关', kind: 'button' },
     ]);
     expect(facts.currentPageTargets.some((t: { key: string }) => ['nav.assistant', 'nav.manual', 'home.manual', 'home.ask'].includes(t.key))).toBe(false);
+  });
+});
+
+describe('Wave 16: sources() hot-path optimization and SSE keep-alive heartbeat', () => {
+  it('short-circuits pure software-guide questions without scanning unrelated collections while preserving permission-scoped summary', async () => {
+    const f = fixture();
+    const touched: string[] = [];
+    const trapProperty = (obj: Record<string, unknown>, key: string) => {
+      const value = obj[key];
+      Object.defineProperty(obj, key, {
+        configurable: true,
+        enumerable: true,
+        get() {
+          touched.push(key);
+          return value;
+        },
+      });
+    };
+    const state = f.workspace.state as unknown as Record<string, unknown>;
+    for (const key of ['customers', 'orderLines', 'fulfillment', 'payables', 'receipts', 'allocations', 'devs', 'email', 'internalDeliveries']) {
+      trapProperty(state, key);
+    }
+
+    const restrictedActor = {
+      ...f.actor,
+      permissions: ['ai:chat', 'orders:read'],
+    } as unknown as TokenPayload;
+
+    const result = await runMistAssistant({
+      workspace: f.workspace,
+      actor: restrictedActor,
+      body: { message: '新手第一步怎么在系统里批量导入订单？', currentView: 'orders' },
+    }, f.deps);
+
+    expect(result.sources).toEqual([]);
+    expect(touched).toEqual([]);
+    const facts = JSON.parse(f.complete.mock.calls[0][0].messages[0].content.split('\n').slice(1).join('\n'));
+    expect(facts.summary).toEqual({ orders: 1 });
+    expect(facts.summary).not.toHaveProperty('invoices');
+    expect(facts.sources).toEqual([]);
+    expect(facts.softwareGuide).toBeDefined();
+  });
+
+  it('fetches explicit sourceIds directly by prefix without mapping unrelated collections, enforces status filters and scopes, and resolves O(1) cross-entity links', async () => {
+    const f = fixture();
+    const fullActor = {
+      ...f.actor,
+      permissions: ['ai:chat', 'orders:read', 'invoices:read', 'relations:read', 'shipments:read', 'procurement:read'],
+    } as unknown as TokenPayload;
+
+    f.workspace.state.customers.push({ id: 'customer', name: '测试客户', code: 'C-1', country: 'GB', city: '', industry: '', owner: '测试人', ownerId: '', grade: 'A', currency: 'USD', terms: '', incoterm: '', categories: '', creditLimit: 0, since: '' } as never);
+    f.workspace.state.fulfillment.purchases.push(
+      { id: 'po-active', code: 'PO-26-001', orderId: 'order', supplier: '华东织厂', description: '精纺面料', quantity: 100, unit: '米', price: 30, currency: 'CNY', due: '2026-12-10', received: 0, state: 'ordered' } as never,
+      { id: 'po-cancelled', code: 'PO-26-002', orderId: 'order', supplier: '华东织厂', description: '取消单', quantity: 10, unit: '米', price: 30, currency: 'CNY', due: '2026-12-10', received: 0, state: 'cancelled' } as never,
+    );
+    f.workspace.state.fulfillment.shipments.push({
+      id: 'shp-1', code: 'SHP-26-100', customerId: 'customer', customer: '测试客户', domain: 'garment', consignee: 'Buyer',
+      mode: 'sea', portOfLoading: 'Shanghai', portOfDischarge: 'Hamburg', incoterm: 'FOB', plannedDate: '2026-12-20',
+      booking: 'BK-9', lines: [{ lineId: 'l-1', orderId: 'order', quantity: 10, factoryConfirmedAt: '' }], note: '', fileIds: [], state: 'preparing', requestedBy: '测试人', requesterId: 'user', createdAt: '',
+    } as never);
+    f.workspace.state.fulfillment.customs.push({ id: 'cus-1', shipmentId: 'shp-1', code: 'CG-26-100', status: 'Declared', declarationNo: 'DEC-100' } as never);
+    f.workspace.state.payables.bills.push(
+      { id: 'ap-1', code: 'AP-26-100', supplierId: 'sup-1', supplier: '华东织厂', invoiceNo: 'INV-100', invoiceDate: '2026-12-01', currency: 'CNY', amount: 3000, taxAmount: 0, lines: [{ purchaseId: 'po-active', amount: 3000 }], due: '2026-12-30', dueBasis: '合同', state: 'open' } as never,
+      { id: 'ap-void', code: 'AP-26-101', supplierId: 'sup-1', supplier: '华东织厂', invoiceNo: 'INV-101', invoiceDate: '2026-12-01', currency: 'CNY', amount: 1000, taxAmount: 0, lines: [], due: '2026-12-30', dueBasis: '合同', state: 'void' } as never,
+    );
+    f.workspace.state.receipts.push({ id: 'rc-1', code: 'BR-26-100', date: '2026-12-05', payer: '测试客户', amount: 20, remaining: 0, currency: 'USD', ref: 'TT-100', state: 'matched' });
+    f.workspace.state.allocations.push({ id: 'alloc-1', receiptId: 'rc-1', invoiceId: 'invoice', amount: 20 } as never);
+
+    // 1) Direct lookup for orders:order must not touch unrelated collections
+    const touched: string[] = [];
+    const state = f.workspace.state as unknown as Record<string, unknown>;
+    for (const key of ['customers', 'fulfillment', 'payables', 'receipts', 'allocations', 'devs', 'email']) {
+      const value = state[key];
+      Object.defineProperty(state, key, {
+        configurable: true,
+        enumerable: true,
+        get() {
+          touched.push(key);
+          return value;
+        },
+      });
+    }
+    const orderRes = await runMistAssistant({
+      workspace: f.workspace,
+      actor: fullActor,
+      body: { message: '核对这张订单', sourceIds: ['orders:order'] },
+    }, f.deps);
+    expect(orderRes.sources.map(s => s.id)).toEqual(['orders:order']);
+    expect(touched).toEqual([]);
+
+    // 2) Filtered-out statuses still reject with 404 SOURCE_NOT_FOUND
+    await expect(runMistAssistant({ workspace: f.workspace, actor: fullActor, body: { message: '查取消采购', sourceIds: ['purchases:po-cancelled'] } }, f.deps))
+      .rejects.toMatchObject({ code: 'SOURCE_NOT_FOUND', status: 404 });
+    await expect(runMistAssistant({ workspace: f.workspace, actor: fullActor, body: { message: '查作废应付', sourceIds: ['payableBills:ap-void'] } }, f.deps))
+      .rejects.toMatchObject({ code: 'SOURCE_NOT_FOUND', status: 404 });
+
+    // 3) Missing scope still rejects with 403 FORBIDDEN even on direct lookup
+    await expect(runMistAssistant({
+      workspace: f.workspace,
+      actor: { ...f.actor, permissions: ['ai:chat', 'orders:read'] } as unknown as TokenPayload,
+      body: { message: '查客户', sourceIds: ['customers:customer'] },
+    }, f.deps)).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    // 4) Cross-entity O(1) Maps accurately link customers->orders, shipments->customs, payableBills->purchases->orders, receipts->allocations->invoices->orders
+    await runMistAssistant({
+      workspace: f.workspace,
+      actor: fullActor,
+      body: { message: '核对关联单据', sourceIds: ['customers:customer', 'shipments:shp-1', 'payableBills:ap-1', 'receipts:rc-1'] },
+    }, f.deps);
+    const facts = JSON.parse(f.complete.mock.calls.at(-1)![0].messages[0].content.split('\n').slice(1).join('\n'));
+    expect(facts.sources).toEqual(expect.arrayContaining([
+      expect.objectContaining({ sourceId: 'customers:customer', orders: ['SO-TEST'] }),
+      expect.objectContaining({ sourceId: 'shipments:shp-1', customs: [{ code: 'CG-26-100', status: 'Declared', declarationNo: 'DEC-100' }] }),
+      expect.objectContaining({ sourceId: 'payableBills:ap-1', orders: ['SO-TEST'] }),
+      expect.objectContaining({ sourceId: 'receipts:rc-1', orders: ['SO-TEST'] }),
+    ]));
+  });
+
+  it('sends 15s SSE keep-alive : ping heartbeats and clears interval on completion, error, and client disconnect without leaks', async () => {
+    vi.useFakeTimers();
+    try {
+      const f = fixture();
+      const invokeAssistantSse = (complete: NonNullable<MistAssistantDependencies['complete']>) => {
+        const router = createMistRouter({
+          repository: {
+            getForAssistant: vi.fn(async () => ({ workspace: f.workspace, actor: f.actor })),
+          } as any,
+          authenticate: ((req: any, _res: any, next: any) => { req.user = f.actor; next(); }) as any,
+          assistantDeps: {
+            providers: f.deps.providers,
+            subscription: () => null,
+            complete,
+          },
+        });
+        const layer = (router as any).stack.find((l: any) => l.route?.path === '/workspaces/:id/assistant' && l.route?.methods?.post);
+        expect(layer).toBeTruthy();
+        const handler = layer.route.stack.at(-1).handle;
+
+        const req = Object.assign(new EventEmitter(), {
+          params: { id: 'workspace' },
+          body: { message: '流式测试' },
+          user: f.actor,
+          get: (name: string) => name.toLowerCase() === 'accept' ? 'text/event-stream' : undefined,
+        });
+        const writes: string[] = [];
+        const res = Object.assign(new EventEmitter(), {
+          writableEnded: false,
+          destroyed: false,
+          statusCode: 200,
+          headers: {} as Record<string, string>,
+          status(code: number) { this.statusCode = code; return this; },
+          setHeader(k: string, v: string) { this.headers[k.toLowerCase()] = v; },
+          flushHeaders: vi.fn(),
+          write(chunk: string) { writes.push(chunk); return true; },
+          end() { this.writableEnded = true; },
+          json: vi.fn(),
+        });
+        const done = new Promise<void>(resolve => {
+          handler(req, res, () => resolve());
+          // run() wraps async route; also settle once end/close completes
+          setImmediate(resolve);
+        });
+        return { req, res, writes, done };
+      };
+
+      // Case 1: Normal completion — emits : ping at 15s, then cleans up timer on completion
+      let resolveNormal!: (text: string) => void;
+      const normal = invokeAssistantSse(vi.fn(async (input: any) => {
+        input.onDelta?.('首段');
+        return new Promise<string>(resolve => { resolveNormal = resolve; });
+      }));
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(normal.res.flushHeaders).toHaveBeenCalledTimes(1);
+      expect(normal.writes).toContain(': ping\n\n');
+      const pingsBeforeDone = normal.writes.filter(w => w === ': ping\n\n').length;
+      resolveNormal('完整正文');
+      await vi.advanceTimersByTimeAsync(10);
+      expect(normal.res.writableEnded).toBe(true);
+      expect(normal.writes.some(w => w.startsWith('event: done'))).toBe(true);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(normal.writes.filter(w => w === ': ping\n\n').length).toBe(pingsBeforeDone);
+      expect(normal.req.listenerCount('close')).toBe(0);
+
+      // Case 2: Error path — emits event: error and cleans up timer
+      let rejectErr!: (err: Error) => void;
+      const errored = invokeAssistantSse(vi.fn(() => new Promise<string>((_res, rej) => { rejectErr = rej; })));
+      await vi.advanceTimersByTimeAsync(15_000);
+      const pingsBeforeErr = errored.writes.filter(w => w === ': ping\n\n').length;
+      expect(pingsBeforeErr).toBe(1);
+      rejectErr(new Error('upstream exploded'));
+      await vi.advanceTimersByTimeAsync(10);
+      expect(errored.res.writableEnded).toBe(true);
+      expect(errored.writes.some(w => w.startsWith('event: error'))).toBe(true);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(errored.writes.filter(w => w === ': ping\n\n').length).toBe(pingsBeforeErr);
+      expect(errored.req.listenerCount('close')).toBe(0);
+
+      // Case 3: Client early disconnect — clears interval immediately on req close and aborts upstream
+      let capturedSignal: AbortSignal | undefined;
+      const disconnected = invokeAssistantSse(vi.fn((input: any) => new Promise<string>((_res, rej) => {
+        capturedSignal = input.signal;
+        input.signal.addEventListener('abort', () => rej(new Error('aborted')));
+      })));
+      await vi.advanceTimersByTimeAsync(15_000);
+      const pingsBeforeClose = disconnected.writes.filter(w => w === ': ping\n\n').length;
+      expect(pingsBeforeClose).toBe(1);
+      disconnected.res.destroyed = true;
+      disconnected.req.emit('close');
+      disconnected.res.emit('close');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(capturedSignal?.aborted).toBe(true);
+      expect(disconnected.writes.filter(w => w === ': ping\n\n').length).toBe(pingsBeforeClose);
+      expect(disconnected.req.listenerCount('close')).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

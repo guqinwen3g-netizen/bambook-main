@@ -327,3 +327,82 @@ it('supports multi-word search, relevance ranking, IME guard, Home/End, scrollIn
   expect(onClose).toHaveBeenCalledTimes(1);
   expect(ran).toEqual(['exact']);
 });
+
+it('keeps persistent aria-live regions mounted, pauses toast countdown on hover/focus, and lets bad toasts close manually', () => {
+  vi.useFakeTimers();
+  try {
+    function Trigger() {
+      const toast = useToast();
+      return <>
+        <button onClick={() => toast('已保存')}>ok</button>
+        <button onClick={() => toast('操作未保存，请重试', 'bad')}>bad</button>
+        <button>外部按钮</button>
+      </>;
+    }
+    const host = render(<MistRoot><ToastProvider><Trigger /></ToastProvider></MistRoot>);
+    // Persistent aria-live containers exist before any toast appears, without matching status/alert roles
+    expect(host.querySelector('[aria-live="polite"]')).not.toBeNull();
+    expect(host.querySelector('[aria-live="assertive"]')).not.toBeNull();
+    expect(host.querySelector('[role="status"]')).toBeNull();
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+
+    const buttons = host.querySelectorAll<HTMLButtonElement>('button');
+    // 1. Hover pauses ok toast and resumes remaining duration on mouse leave
+    click(buttons[0]);
+    const okToast = host.querySelector<HTMLElement>('[role="status"]')!;
+    expect(okToast.closest('[aria-live="polite"]')).not.toBeNull();
+    expect(okToast.querySelector('[aria-label="关闭提示"]')).toBeNull();
+    act(() => vi.advanceTimersByTime(1000));
+    act(() => { okToast.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); });
+    expect(vi.getTimerCount()).toBe(0);
+    act(() => vi.advanceTimersByTime(5000));
+    expect(host.querySelector('[role="status"]')).not.toBeNull();
+    act(() => { okToast.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: buttons[2] })); });
+    expect(vi.getTimerCount()).toBe(1);
+    act(() => vi.advanceTimersByTime(1599));
+    expect(host.querySelector('[role="status"]')).not.toBeNull();
+    act(() => vi.advanceTimersByTime(1));
+    expect(host.querySelector('[role="status"]')).toBeNull();
+
+    // 2. Focus pauses bad toast, internal focus shift to close button keeps it paused, and blur resumes remaining time
+    click(buttons[1]);
+    const badToast = host.querySelector<HTMLElement>('[role="alert"]')!;
+    expect(badToast.closest('[aria-live="assertive"]')).not.toBeNull();
+    const closeBtn = badToast.querySelector<HTMLButtonElement>('button[aria-label="关闭提示"]')!;
+    expect(closeBtn).not.toBeNull();
+    act(() => vi.advanceTimersByTime(1500));
+    act(() => badToast.focus());
+    // Flush jsdom's 0ms selectionchange timer queued by focus(), verifying the toast timer itself is cleared
+    act(() => vi.advanceTimersByTime(0));
+    expect(vi.getTimerCount()).toBe(0);
+    // Moving focus inside toast to the close button must not resume countdown
+    act(() => closeBtn.focus());
+    act(() => vi.advanceTimersByTime(0));
+    expect(vi.getTimerCount()).toBe(0);
+    act(() => vi.advanceTimersByTime(6000));
+    expect(host.querySelector('[role="alert"]')).not.toBeNull();
+    // Blurring outside resumes remaining 3000ms
+    act(() => buttons[2].focus());
+    act(() => vi.advanceTimersByTime(0));
+    expect(vi.getTimerCount()).toBe(1);
+    act(() => vi.advanceTimersByTime(2999));
+    expect(host.querySelector('[role="alert"]')).not.toBeNull();
+    act(() => vi.advanceTimersByTime(1));
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+
+    // 3. Clicking close button dismisses bad toast immediately and clears timer without reviving on blur
+    click(buttons[1]);
+    const badToast2 = host.querySelector<HTMLElement>('[role="alert"]')!;
+    const closeBtn2 = badToast2.querySelector<HTMLButtonElement>('button[aria-label="关闭提示"]')!;
+    act(() => closeBtn2.focus());
+    click(closeBtn2);
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    act(() => vi.advanceTimersByTime(0));
+    expect(vi.getTimerCount()).toBe(0);
+    act(() => buttons[2].focus());
+    act(() => vi.advanceTimersByTime(0));
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});

@@ -365,7 +365,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
   router.post('/users', withRouteErrorGuard(async (req: Request, res: Response) => {
     const { roles, departmentId, appointInitialGeneralManager } = req.body || {};
     const displayName = typeof req.body?.displayName === 'string' ? req.body.displayName.trim() : '';
-    const email = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
     const deliveryMode = req.body?.deliveryMode ?? 'password';
     if (deliveryMode !== 'password' && deliveryMode !== 'invite') return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', field: 'deliveryMode', message: '请选择账号开通方式。' });
     if (!displayName) return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', field: 'displayName', message: '请填写姓名。' });
@@ -380,17 +380,19 @@ export function createAdminRouter(options: AdminRouterOptions) {
     if (!(await departmentExists(options.prisma, departmentId, companyId))) {
       return res.status(400).json({ ok: false, error: 'INVALID_DEPARTMENT', message: `部门不存在或已停用：${departmentId}` });
     }
-    const existing = await options.prisma.userAccount.findFirst({ where: { email } });
+    const existing =
+      (await options.prisma.userAccount.findFirst({ where: { email: { equals: email, mode: 'insensitive' } } })) ??
+      (await options.prisma.userAccount.findFirst({ where: { email } }));
     if (appointInitialGeneralManager === true && existing) return res.status(409).json({ ok: false, error: 'ACCOUNT_EXISTS', message: '请为首位总经理新建独立账号。' });
     if (existing?.platformRole) return res.status(403).json({ ok: false, error: 'PLATFORM_IDENTITY_ONLY', message: '平台人员不能作为公司账号使用。' });
     if (existing && existing.status !== 'disabled' && existing.deletedAt === null) {
       return res.status(409).json({ ok: false, error: 'DUPLICATE', field: 'email', message: existing.status === 'pending' ? '该邮箱已有待审批的注册申请，请在账号列表中审批。' : '该邮箱已被在用账号使用，请换一个邮箱。' });
     }
     const requestedRoles = [...new Set<string>(Array.isArray(roles) ? roles : (typeof roles === 'string' && roles ? [roles] : []))];
-    if (actorCompanyId(req) && requestedRoles.length > 1) return res.status(400).json({ ok: false, error: 'INVALID_ROLE', message: '每个账号只设一个岗位。' });
+    if (companyId && requestedRoles.length > 1) return res.status(400).json({ ok: false, error: 'INVALID_ROLE', message: '每个账号只设一个岗位。' });
     const resolvedRoles: Array<{ id: string }> = [];
     for (const roleNameOrId of requestedRoles) {
-        const role = actorCompanyId(req) ? await roleInCompany(req, roleNameOrId) : await resolveRoleByNameOrId(options.prisma, roleNameOrId);
+        const role = companyId ? await roleInCompany(req, roleNameOrId) : await resolveRoleByNameOrId(options.prisma, roleNameOrId);
         if (!role) {
           return res.status(400).json({ ok: false, error: 'INVALID_ROLE', message: `岗位不存在：${roleNameOrId}` });
         }
@@ -416,52 +418,119 @@ export function createAdminRouter(options: AdminRouterOptions) {
     delete reactivatedMetadata.deletedBy;
     delete reactivatedMetadata.deletionMode;
     delete reactivatedMetadata.personnelOnly;
-    const user = await options.prisma.$transaction(async tx => {
-      if (initialAppointment) {
-        await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${companyId}::uuid FOR UPDATE`;
-        const eligibility = await initialGeneralManagerEligibility(tx, companyId!, extractActorFromRequest(req)!.userId);
-        if (eligibility !== 'allowed') throw new RoleWriteRejectedError(eligibility === 'configured' ? '公司已配置过总经理，请由总经理或平台管理员办理。' : '只有本公司管理员可以指定首位总经理。', eligibility === 'configured' ? 409 : 403, eligibility === 'configured' ? 'GENERAL_MANAGER_CONFIGURED' : 'FORBIDDEN');
-        const company = await tx.company.findUniqueOrThrow({ where: { id: companyId! } });
-        if (company.seatLimit !== null && await tx.companyMember.count({ where: { companyId: companyId!, status: 'active', user: { status: 'active', deletedAt: null } } }) >= company.seatLimit) throw new RoleWriteRejectedError('公司席位已用完。', 409, 'SEAT_LIMIT_REACHED');
-      }
-      const created = existing
-      ? await tx.userAccount.update({
-        where: { id: existing.id },
-        data: {
-          displayName,
-          email,
-          passwordHash,
-          status: 'active',
-          primaryDeptId: departmentId || null,
-          deletedAt: null,
-          metadata: {
-            ...revokeAllSessions(reactivatedMetadata),
-            ...firstLogin,
-            reactivatedAt: new Date().toISOString(),
+    let user: any;
+    try {
+      user = await options.prisma.$transaction(async tx => {
+        let lockedCompany: any = null;
+        if (companyId) {
+          if (typeof (tx as any).$queryRaw === 'function') {
+            await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${companyId}::uuid FOR UPDATE`;
+          }
+          if (initialAppointment) {
+            const eligibility = await initialGeneralManagerEligibility(tx, companyId, extractActorFromRequest(req)!.userId);
+            if (eligibility !== 'allowed') throw new RoleWriteRejectedError(eligibility === 'configured' ? '公司已配置过总经理，请由总经理或平台管理员办理。' : '只有本公司管理员可以指定首位总经理。', eligibility === 'configured' ? 409 : 403, eligibility === 'configured' ? 'GENERAL_MANAGER_CONFIGURED' : 'FORBIDDEN');
+          }
+          if (existing) {
+            if (typeof (tx as any).$queryRaw === 'function') {
+              await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${existing.id} FOR UPDATE`;
+            }
+            const currentExisting = typeof tx.userAccount?.findUnique === 'function'
+              ? await tx.userAccount.findUnique({ where: { id: existing.id } })
+              : existing;
+            if (!currentExisting) {
+              throw new RoleWriteRejectedError('该邮箱对应的账号状态已变化，请重试。', 409, 'DUPLICATE');
+            }
+            if (currentExisting.platformRole) {
+              throw new RoleWriteRejectedError('平台人员不能作为公司账号使用。', 403, 'PLATFORM_IDENTITY_ONLY');
+            }
+            if (currentExisting.status !== 'disabled' && currentExisting.deletedAt === null) {
+              throw new RoleWriteRejectedError(
+                currentExisting.status === 'pending' ? '该邮箱已有待审批的注册申请，请在账号列表中审批。' : '该邮箱已被在用账号使用，请换一个邮箱。',
+                409,
+                'DUPLICATE',
+              );
+            }
+            // 严禁跨租户重激活劫持：仅当该账号唯一归属于本公司、且从未拥有其他公司成员关系或跨公司/全局角色时，才允许在本公司内重激活。
+            const memberships = await tx.companyMember.findMany({
+              where: { userId: currentExisting.id },
+              select: { companyId: true, status: true },
+            });
+            const existingRoles = await tx.userRole.findMany({
+              where: { userId: currentExisting.id },
+              include: { role: true },
+            });
+            const exclusivelyCurrentCompany =
+              memberships.length > 0 &&
+              memberships.every(m => m.companyId === companyId) &&
+              existingRoles.every(ur => ur.role && ur.role.companyId === companyId);
+            if (!exclusivelyCurrentCompany) {
+              throw new RoleWriteRejectedError('该邮箱已被其他账号使用，请换一个邮箱。', 409, 'CROSS_TENANT_ACCOUNT_CONFLICT');
+            }
+            if (!actorIsOwner(req) && existingRoles.some(ur => ur.role && isSuperAdminRole(ur.role))) {
+              throw new RoleWriteRejectedError('老板账号只能由老板本人维护。', 403, 'FORBIDDEN');
+            }
+          }
+          lockedCompany = typeof tx.company?.findUnique === 'function'
+            ? await tx.company.findUnique({ where: { id: companyId } })
+            : await tx.company.findUniqueOrThrow({ where: { id: companyId } });
+          if (!lockedCompany) {
+            throw new RoleWriteRejectedError('公司不存在。', 404, 'NOT_FOUND');
+          }
+          if (lockedCompany.seatLimit !== null && lockedCompany.seatLimit !== undefined) {
+            const activeSeats = await tx.companyMember.count({
+              where: { companyId, status: 'active', user: { status: 'active', deletedAt: null } },
+            });
+            if (activeSeats >= lockedCompany.seatLimit) {
+              throw new RoleWriteRejectedError('公司席位已用完。', 409, 'SEAT_LIMIT_REACHED');
+            }
+          }
+        }
+        const created = existing
+        ? await tx.userAccount.update({
+          where: { id: existing.id },
+          data: {
+            displayName,
+            email,
+            passwordHash,
+            status: 'active',
+            primaryDeptId: departmentId || null,
+            deletedAt: null,
+            metadata: {
+              ...revokeAllSessions(reactivatedMetadata),
+              ...firstLogin,
+              reactivatedAt: new Date().toISOString(),
+            },
           },
-        },
-      })
-      : await tx.userAccount.create({
-        data: { id: await generateUserAccountId(options.prisma, email, displayName), displayName, email, passwordHash, primaryDeptId: departmentId || null, metadata: firstLogin },
-      });
-      await tx.userRole.deleteMany({ where: { userId: created.id } });
-      for (const role of resolvedRoles) await tx.userRole.create({ data: { id: `ur_${created.id}_${role.id}`, userId: created.id, roleId: role.id, departmentId: departmentId || null } });
-      // 公司管理员新建的账号直接成为本公司成员。
-      if (companyId) {
-        await tx.companyMember.upsert({
-          where: { companyId_userId: { companyId, userId: created.id } },
-          update: { status: 'active' },
-          create: { id: crypto.randomUUID(), companyId, userId: created.id, status: 'active', joinedAt: new Date() },
+        })
+        : await tx.userAccount.create({
+          data: { id: await generateUserAccountId(options.prisma, email, displayName), displayName, email, passwordHash, primaryDeptId: departmentId || null, metadata: firstLogin },
         });
+        await tx.userRole.deleteMany({
+          where: companyId ? { userId: created.id, role: { companyId } } : { userId: created.id },
+        });
+        for (const role of resolvedRoles) await tx.userRole.create({ data: { id: `ur_${created.id}_${role.id}`, userId: created.id, roleId: role.id, departmentId: departmentId || null } });
+        // 公司管理员新建的账号直接成为本公司成员。
+        if (companyId) {
+          await tx.companyMember.upsert({
+            where: { companyId_userId: { companyId, userId: created.id } },
+            update: { status: 'active' },
+            create: { id: crypto.randomUUID(), companyId, userId: created.id, status: 'active', joinedAt: new Date() },
+          });
+        }
+        if (initialAppointment) {
+          const company = lockedCompany ?? await tx.company.findUniqueOrThrow({ where: { id: companyId! } });
+          const settings = company.settings && typeof company.settings === 'object' && !Array.isArray(company.settings) ? company.settings : {};
+          await tx.company.update({ where: { id: companyId! }, data: { settings: { ...settings, generalManagerAppointedAt: new Date().toISOString() } } });
+          await tx.auditLog.create({ data: { id: auditId(), actorId: extractActorFromRequest(req)!.userId, action: 'appoint_initial_general_manager', targetType: 'UserAccount', targetId: created.id, detail: { companyId, departmentId, roleIds: resolvedRoles.map(role => role.id) } } });
+        }
+        return created;
+      });
+    } catch (err: any) {
+      if (err?.code === 'P2002') {
+        return res.status(409).json({ ok: false, error: 'DUPLICATE', field: 'email', message: '该邮箱已被其他账号使用，请换一个邮箱。' });
       }
-      if (initialAppointment) {
-        const company = await tx.company.findUniqueOrThrow({ where: { id: companyId! } });
-        const settings = company.settings && typeof company.settings === 'object' && !Array.isArray(company.settings) ? company.settings : {};
-        await tx.company.update({ where: { id: companyId! }, data: { settings: { ...settings, generalManagerAppointedAt: new Date().toISOString() } } });
-        await tx.auditLog.create({ data: { id: auditId(), actorId: extractActorFromRequest(req)!.userId, action: 'appoint_initial_general_manager', targetType: 'UserAccount', targetId: created.id, detail: { companyId, departmentId, roleIds: resolvedRoles.map(role => role.id) } } });
-      }
-      return created;
-    });
+      throw err;
+    }
     const actor = (req as any).actor;
     if (!initialAppointment) await options.prisma.auditLog.create({
       data: { id: `alog_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, actorId: actor?.userId || 'system', action: existing ? 'reactivate_user' : 'create_user', targetType: 'UserAccount', targetId: user.id, ip: req.ip },
@@ -793,19 +862,26 @@ export function createAdminRouter(options: AdminRouterOptions) {
       }
       resolvedApproveRoles.push(role);
     }
+    const approvingCompanyId = actorCompanyId(req);
     await options.prisma.$transaction(async tx => {
-      await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR UPDATE`;
+      if (approvingCompanyId && typeof (tx as any).$queryRaw === 'function') {
+        await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${approvingCompanyId}::uuid FOR UPDATE`;
+      }
+      if (typeof (tx as any).$queryRaw === 'function') {
+        await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR UPDATE`;
+      }
       const current = await tx.userAccount.findUnique({ where: { id } });
       if (current?.status !== 'pending') throw Object.assign(new Error('该用户不在待审批状态。'), { status: 409, statusCode: 409, code: 'INVALID_STATUS' });
-      // 凭公司代码自助申请加入：同一事务内启用成员关系，并核对公司席位。
-      const approvingCompanyId = actorCompanyId(req);
+      // 凭公司代码自助申请加入：同一事务内锁定公司行、启用成员关系，并按有效在用账号口径核对公司席位。
       if (approvingCompanyId) {
         const member = await tx.companyMember.findUnique({ where: { companyId_userId: { companyId: approvingCompanyId, userId: id } } });
-        if (member?.status === 'pending') {
+        if (member?.status === 'pending' || member?.status === 'active') {
           const company = await tx.company.findUnique({ where: { id: approvingCompanyId }, select: { seatLimit: true } });
-          if (company?.seatLimit != null && await tx.companyMember.count({ where: { companyId: approvingCompanyId, status: 'active' } }) >= company.seatLimit)
+          if (company?.seatLimit != null && await tx.companyMember.count({ where: { companyId: approvingCompanyId, status: 'active', user: { status: 'active', deletedAt: null } } }) >= company.seatLimit)
             throw Object.assign(new Error('公司席位已满，请先停用不再使用的账号，或联系平台调整席位。'), { status: 409, statusCode: 409, code: 'SEAT_LIMIT_REACHED' });
-          await tx.companyMember.update({ where: { id: member.id }, data: { status: 'active', joinedAt: new Date(), invitedBy: (req as any).actor?.userId ?? null } });
+          if (member.status === 'pending') {
+            await tx.companyMember.update({ where: { id: member.id }, data: { status: 'active', joinedAt: new Date(), invitedBy: (req as any).actor?.userId ?? null } });
+          }
         }
       }
     await tx.userAccount.update({

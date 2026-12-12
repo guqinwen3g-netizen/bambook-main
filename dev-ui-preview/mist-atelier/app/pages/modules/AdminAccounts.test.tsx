@@ -196,3 +196,26 @@ it('exposes admin.create-account anchor and danger disable button/confirmation',
   const confirmBtn = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(b => b.textContent?.trim() === '确认')!;
   expect(confirmBtn.getAttribute('data-variant')).toBe('danger');
 });
+
+it('renders Chinese audit action and Company target labels in AdminAuditLog', async () => {
+  const rows = [
+    { id: 'a1', targetType: 'UserAccount', targetId: 'u1', action: 'enable_company_account', actorId: 'owner', createdAt: '2026-11-15T04:00:00Z' },
+    { id: 'a2', targetType: 'UserAccount', targetId: 'u2', action: 'disable_company_account', actorId: 'owner', createdAt: '2026-11-15T04:01:00Z' },
+    { id: 'a3', targetType: 'UserAccount', targetId: 'u3', action: 'update_account_assignment', actorId: 'owner', createdAt: '2026-11-15T04:02:00Z' },
+    { id: 'a4', targetType: 'UserAccount', targetId: 'u4', action: 'appoint_initial_general_manager', actorId: 'owner', createdAt: '2026-11-15T04:03:00Z' },
+    { id: 'a5', targetType: 'Company', targetId: 'c1', action: 'platform_company_enter', actorId: 'platform-1', createdAt: '2026-11-15T04:04:00Z' },
+    { id: 'a6', targetType: 'Company', targetId: 'c1', action: 'platform_company_exit', actorId: 'platform-1', createdAt: '2026-11-15T04:05:00Z' },
+    { id: 'a7', targetType: 'Company', targetId: 'c1', action: 'platform.company.settings.update', actorId: 'platform-1', createdAt: '2026-11-15T04:06:00Z' },
+  ];
+  api.auditLogs.mockResolvedValueOnce({ logs: rows, total: rows.length });
+  await showAuditLog();
+  for (const label of ['启用公司账号', '停用公司账号', '调整账号归属', '指定首位总经理', '进入公司后台', '退出公司后台', '调整公司设置']) {
+    expect(host.textContent).toContain(label);
+  }
+  for (const raw of ['enable_company_account', 'disable_company_account', 'update_account_assignment', 'appoint_initial_general_manager', 'platform_company_enter', 'platform_company_exit', 'platform.company.settings.update']) {
+    expect(host.textContent).not.toContain(raw);
+  }
+  const targetSelect = host.querySelector<HTMLSelectElement>('select[aria-label="审计对象"]')!;
+  expect([...targetSelect.options].some(option => option.value === 'Company' && option.textContent === '公司')).toBe(true);
+  expect(host.textContent).toContain('公司 c1');
+});

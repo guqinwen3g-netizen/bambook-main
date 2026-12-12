@@ -13,7 +13,7 @@ import { MistPrivateFiles, MIST_FILE_MAX_BYTES } from './files';
 import type { ImagePreviewMode } from './imagePreview';
 import { MistApiError, fail } from './errors';
 import { assertCurrentAccount } from './authority';
-import {getMistAssistantStatus,runMistAssistant} from './assistant';
+import {getMistAssistantStatus,runMistAssistant,type MistAssistantDependencies} from './assistant';
 import {platformTaskStream}from './platformTaskStream';
 import { analyzeEmail } from './mail/intelligence';
 import {runQuoteCostAdvisor} from './quoteCostAdvisor';
@@ -120,7 +120,7 @@ export type MistRouterRateLimits = {
   mailSyncMaxPerMin?: number;
   maxTrackedKeys?: number;
 };
-export function createMistRouter(options: { prisma?: any; voice?: MistVoiceService; voiceSettings?: PlatformVoiceStore; marketStore?: MarketStore; platformProviders?: PlatformProviderStore; filesRoot?: string; repository?: MistRepository; contract?: MistContract; authenticate?: RequestHandler; subscriptions?: CodexSubscriptionService; mail?: MistMailService; mailReceiver?: MistMailReceiver; mailTransport?: MailTransport; mailCredentialsRoot?: string; delegation?: AgentDelegation; delegationGuard?: (req: Request) => void; rateLimits?: MistRouterRateLimits }) {
+export function createMistRouter(options: { prisma?: any; voice?: MistVoiceService; voiceSettings?: PlatformVoiceStore; marketStore?: MarketStore; platformProviders?: PlatformProviderStore; filesRoot?: string; repository?: MistRepository; contract?: MistContract; authenticate?: RequestHandler; subscriptions?: CodexSubscriptionService; mail?: MistMailService; mailReceiver?: MistMailReceiver; mailTransport?: MailTransport; mailCredentialsRoot?: string; delegation?: AgentDelegation; delegationGuard?: (req: Request) => void; rateLimits?: MistRouterRateLimits; assistantDeps?: MistAssistantDependencies }) {
   const repository = options.repository ?? new MistRepository(options.prisma, options.contract ?? require('../shared/mistWorkspace') as MistContract, new MistPrivateFiles(options.filesRoot ?? path.resolve(__dirname, '../../private/mist-files')));
   const router = Router();
   const workspaceReads = new Map<string, { lane: Semaphore; pending: number }>();
@@ -725,7 +725,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   router.post('/workspaces/:id/archive',run(async(req,res)=>{const body=exactBody(req.body,['requestId','expectedRevision']);res.json(await repository.changeArchive(actor(req),req.params.id,body as any,'archive'));}));
   router.post('/workspaces/:id/restore',run(async(req,res)=>{const body=exactBody(req.body,['requestId','expectedRevision']);res.json(await repository.changeArchive(actor(req),req.params.id,body as any,'restore'));}));
   router.post('/workspaces/:id/members',run(async(req,res)=>{const body=exactBody(req.body,['requestId','expectedRevision','action','account']);res.json(await repository.changeMember(actor(req),req.params.id,body as any));}));
-  router.get('/workspaces/:id/assistant/status',run(async(req,res)=>{await repository.getForAssistant(actor(req),req.params.id);res.json(getMistAssistantStatus());}));
+  router.get('/workspaces/:id/assistant/status',run(async(req,res)=>{await repository.getForAssistant(actor(req),req.params.id);res.json(getMistAssistantStatus(options.assistantDeps));}));
   router.post('/workspaces/:id/assistant',run(async(req,res)=>{
     const context=await repository.getForAssistant(actor(req),req.params.id);
     checkAssistantRateLimit(context.actor.userId);
@@ -734,7 +734,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     const body=withResponseLocale(req.body,req.get('X-Bambook-Locale'));
     const wantsStream=typeof req.get('Accept')==='string'&&req.get('Accept')!.includes('text/event-stream');
     if(!wantsStream){
-      res.json(await runMistAssistant({...context,body,signal:controller.signal}));
+      res.json(await runMistAssistant({...context,body,signal:controller.signal},options.assistantDeps));
       return;
     }
     res.status(200);
@@ -743,19 +743,31 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     res.setHeader('Connection','keep-alive');
     res.setHeader('X-Accel-Buffering','no');
     res.flushHeaders?.();
+    const keepAlive=setInterval(()=>{
+      if(res.writableEnded||res.destroyed){clearInterval(keepAlive);return;}
+      try{res.write(': ping\n\n');}catch{clearInterval(keepAlive);}
+    },15_000);
+    keepAlive.unref?.();
+    const clearKeepAlive=()=>{clearInterval(keepAlive);};
+    req.on('close',clearKeepAlive);
+    res.once('close',clearKeepAlive);
     try{
       const result=await runMistAssistant({
         ...context,body,signal:controller.signal,
-        onDelta:chunk=>{if(!res.writableEnded&&chunk)res.write('event: delta\ndata: '+JSON.stringify({chunk})+'\n\n');},
-      });
-      if(!res.writableEnded){res.write('event: done\ndata: '+JSON.stringify(result)+'\n\n');res.end();}
+        onDelta:chunk=>{if(!res.writableEnded&&!res.destroyed&&chunk)res.write('event: delta\ndata: '+JSON.stringify({chunk})+'\n\n');},
+      },options.assistantDeps);
+      if(!res.writableEnded&&!res.destroyed){res.write('event: done\ndata: '+JSON.stringify(result)+'\n\n');res.end();}
     }catch(error){
-      if(!res.writableEnded){
+      if(!res.writableEnded&&!res.destroyed){
         const message=error instanceof MistApiError?error.message:'模型服务暂时不可用，请稍后重试；业务数据没有被修改';
         const code=error instanceof MistApiError?error.code:'MIST_ASSISTANT_FAILED';
         res.write('event: error\ndata: '+JSON.stringify({code,message})+'\n\n');
         res.end();
       }
+    }finally{
+      clearKeepAlive();
+      req.off('close',clearKeepAlive);
+      res.off('close',clearKeepAlive);
     }
   }));
   router.post('/workspaces/:id/quotation-cost-advisor',run(async(req,res)=>{const context=await repository.getForAssistant(actor(req),req.params.id);checkQuoteAdvisorRateLimit(context.actor.userId);const controller=new AbortController();res.once('close',()=>{if(!res.writableEnded)controller.abort();});res.setHeader('Cache-Control','private, no-store');res.json(await runQuoteCostAdvisor({...context,body:withResponseLocale(req.body,req.get('X-Bambook-Locale')),signal:controller.signal}));}));

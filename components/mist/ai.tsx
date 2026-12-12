@@ -1,7 +1,7 @@
 import { uiText, ui } from '../../services/interfaceLanguage';
 import React from 'react';
 import type { LucideIcon } from 'lucide-react';
-import { ArrowUpRight, Link2, Minus, Sparkles, X } from 'lucide-react';
+import { ArrowUpRight, Check, Copy, Link2, Minus, Sparkles, Square, Trash2, X } from 'lucide-react';
 import { Portal } from './overlays';
 import { AIBadge, Button, Icon, IconButton } from './primitives';
 import { useMistPortalTarget } from './shell';
@@ -14,6 +14,7 @@ export type ChatMessage =
       role: 'assistant';
       html?: string;
       content?: React.ReactNode;
+      copyText?: string;
       sources?: string[];
       actions?: React.ReactNode;
       guideSteps?: readonly AiGuideStep[];
@@ -55,7 +56,24 @@ export type AssistantDrawerProps = {
   onOpen?: () => void;
   /** 常驻悬浮胶囊快捷键提示（例如 ⌘J）。 */
   shortcutHint?: string;
+  /** 是否正在生成回复（切换发送按钮为停止生成，并阻止回车重复提交/清空草稿）。 */
+  busy?: boolean;
+  /** 生成中点击「停止生成」触发。 */
+  onStop?: () => void;
+  /** 点击标题栏「清空对话」触发（仅在存在用户消息且非生成中展示）。 */
+  onClear?: () => void;
+  /** 点击回复底部「复制」时触发。 */
+  onCopy?: (text: string) => void;
 };
+
+function extractCopyText(message: Extract<ChatMessage, { role: 'assistant' }>): string {
+  if (typeof message.copyText === 'string') return message.copyText.trim();
+  if (typeof message.content === 'string') return message.content.trim();
+  if (typeof message.html === 'string') {
+    return message.html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+  return '';
+}
 
 type FloatPosition = { left: number; top: number };
 
@@ -185,19 +203,54 @@ export function AssistantDrawer({
   floatingTrigger,
   onOpen,
   shortcutHint,
+  busy = false,
+  onStop,
+  onClear,
+  onCopy,
 }: AssistantDrawerProps) {
   const [draft, setDraft] = React.useState('');
   const [internalMinimized, setInternalMinimized] = React.useState(false);
   const [pos, setPos] = React.useState<FloatPosition | null>(null);
   const [dragging, setDragging] = React.useState(false);
+  const [copiedIndex, setCopiedIndex] = React.useState<number | null>(null);
 
   const id = React.useId();
   const panelRef = React.useRef<HTMLElement>(null);
   const listRef = React.useRef<HTMLDivElement>(null);
   const inputRef = React.useRef<HTMLTextAreaElement>(null);
+  const copyTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const dockHeight = useFormDockHeight();
   const onCloseRef = React.useRef(onClose);
   onCloseRef.current = onClose;
+
+  React.useEffect(() => () => {
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+  }, []);
+
+  React.useEffect(() => {
+    setCopiedIndex(null);
+  }, [messages.length]);
+
+  const markCopied = React.useCallback((index: number) => {
+    setCopiedIndex(index);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => {
+      setCopiedIndex(null);
+      copyTimerRef.current = null;
+    }, 1800);
+  }, []);
+
+  const handleCopy = React.useCallback((text: string, index: number) => {
+    if (!text) return;
+    if (onCopy) {
+      onCopy(text);
+      markCopied(index);
+      return;
+    }
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(text).then(() => markCopied(index), () => {});
+    }
+  }, [onCopy, markCopied]);
 
   const isMinimized = controlledMinimized ?? internalMinimized;
   const setMinimized = React.useCallback((next: boolean) => {
@@ -303,6 +356,7 @@ export function AssistantDrawer({
   };
 
   const send = (t: string) => {
+    if (busy) return;
     const v = t.trim();
     if (!v) return;
     onSend(v);
@@ -396,6 +450,9 @@ export function AssistantDrawer({
             {sub && <small id={`${id}-description`}>{uiText(sub)}</small>}
           </div>
           <div className="mist-ai-float-tools">
+            {onClear && !busy && messages.some(m => m.role === 'user') && (
+              <IconButton icon={Trash2} label={uiText('清空对话')} size="sm" onClick={onClear} />
+            )}
             <IconButton icon={Minus} label={uiText('收起为胶囊')} size="sm" onClick={() => setMinimized(true)} />
             <IconButton icon={X} label={uiText('关闭')} size="sm" onClick={onClose} />
           </div>
@@ -417,22 +474,36 @@ export function AssistantDrawer({
               ? <div key={i} className="mist-msg" data-role="user">{m.text}</div>
               : m.role === 'typing'
                 ? <div key={i} className="mist-msg" data-role="assistant"><div className="mist-msg-bubble mist-typing"><i /><i /><i /></div></div>
-                : (
-                  <div key={i} className="mist-msg" data-role="assistant">
-                    {m.html ? <div className="mist-msg-bubble" dangerouslySetInnerHTML={{ __html: m.html }} /> : <div className="mist-msg-bubble">{m.content}</div>}
-                    {m.sources && <div className="mist-msg-src">{m.sources.map(s => <span key={s}><Icon icon={Link2} size="xs" />{s}</span>)}</div>}
-                    {(m.actions || (m.guideSteps?.length && onStartGuide)) && (
-                      <div className="mist-msg-acts">
-                        {m.guideSteps?.length && onStartGuide && (
-                          <Button size="sm" variant="ai" icon={Sparkles} onClick={() => triggerMessageGuide(m.guideSteps!)}>
-                            {ui`开启原地光晕引导（${m.guideSteps.length} 步）`}
-                          </Button>
-                        )}
-                        {m.actions}
-                      </div>
-                    )}
-                  </div>
-                ))}
+                : (() => {
+                  const copyableText = extractCopyText(m);
+                  const hasFooter = Boolean(m.actions || (m.guideSteps?.length && onStartGuide) || copyableText);
+                  return (
+                    <div key={i} className="mist-msg" data-role="assistant">
+                      {m.html ? <div className="mist-msg-bubble" dangerouslySetInnerHTML={{ __html: m.html }} /> : <div className="mist-msg-bubble">{m.content}</div>}
+                      {m.sources && <div className="mist-msg-src">{m.sources.map(s => <span key={s}><Icon icon={Link2} size="xs" />{s}</span>)}</div>}
+                      {hasFooter && (
+                        <div className="mist-msg-acts">
+                          {m.guideSteps?.length && onStartGuide && (
+                            <Button size="sm" variant="ai" icon={Sparkles} onClick={() => triggerMessageGuide(m.guideSteps!)}>
+                              {ui`开启原地光晕引导（${m.guideSteps.length} 步）`}
+                            </Button>
+                          )}
+                          {m.actions}
+                          {copyableText && (
+                            <Button
+                              size="sm"
+                              variant="quiet"
+                              icon={copiedIndex === i ? Check : Copy}
+                              onClick={() => handleCopy(copyableText, i)}
+                            >
+                              {uiText(copiedIndex === i ? '已复制' : '复制')}
+                            </Button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })())}
           </div>
         </div>
 
@@ -478,13 +549,27 @@ export function AssistantDrawer({
             onKeyDown={e => {
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
+                if (busy) return;
                 send(draft);
               }
             }}
           />
-          <button type="button" className="mist-send" aria-label={uiText('发送')} onClick={() => send(draft)}>
-            <Icon icon={ArrowUpRight} size="sm" />
-          </button>
+          {busy ? (
+            <button
+              type="button"
+              className="mist-send"
+              data-kind="stop"
+              aria-label={uiText('停止生成')}
+              disabled={!onStop}
+              onClick={() => onStop?.()}
+            >
+              <Icon icon={Square} size="sm" />
+            </button>
+          ) : (
+            <button type="button" className="mist-send" aria-label={uiText('发送')} onClick={() => send(draft)}>
+              <Icon icon={ArrowUpRight} size="sm" />
+            </button>
+          )}
         </div>
       </aside>
     </Portal>

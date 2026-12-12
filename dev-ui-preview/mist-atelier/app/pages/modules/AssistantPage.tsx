@@ -49,6 +49,7 @@ export function AssistantPage() {
   const scope = w.session.sessionKey + ':' + (w.workspace?.id ?? '');
   const { question, setQuestion, selected, setSelected, messages, setMessages, files, setFiles, attachmentRefs, setAttachmentRefs, inactiveDrafts, switchDraft, clearDraft } = useAssistantConversation(scope);
   const [configuration, setConfiguration] = React.useState<{ configured: boolean; models?: string[]; subscription?: { provider: 'chatgpt'; connected: boolean } } | null>(null), [checking, setChecking] = React.useState(false), [busy, setBusy] = React.useState(false), [error, setError] = useRouteDraft('');
+  const [interruptedReplies, setInterruptedReplies] = React.useState<Record<number, { question: string; sourceIds: string[]; reason: 'stopped' | 'disconnected'; detail?: string }>>({});
   const [navOpen, setNavOpen] = React.useState(() => { try { return localStorage.getItem('mist.xiaozhu.nav') !== '0'; } catch { return true; } }), [navDrawer, setNavDrawer] = React.useState(false), [confirmOpen, setConfirmOpen] = React.useState(false), [atBottom, setAtBottom] = React.useState(true), atBottomRef = React.useRef(true), scrollRef = React.useRef<HTMLDivElement>(null);
   const [automations, setAutomations] = React.useState(false), [automationSeed, setAutomationSeed] = React.useState(''), [newRule] = React.useState(0), [proposalId, setProposalId] = React.useState(''), [picker, setPicker] = React.useState(false), [drafts, setDrafts] = React.useState(false);
   const rulesOpen = !tasksOpen && (rulesRoute || automations);
@@ -190,6 +191,7 @@ export function AssistantPage() {
   }, [originTaskId, w.workspace?.id, scope, canChat, cowork.loading, originAttempt]);
   const newConversation = () => {
     if (messages.length) setMessages([]);
+    setInterruptedReplies({});
     const unsubmitted = cowork.available
       ? [...inactiveDrafts.keys()].reverse().find(id => !conversations.some(conversation => conversation.id === id))
       : undefined;
@@ -220,7 +222,7 @@ export function AssistantPage() {
   };
   const request = async (path: string, init: RequestInit = {}) => { const result = await fetch(path, { ...init, headers: { ...apiService.getAuthHeaders(), ...(init.headers as Record<string, string> ?? {}) }, credentials: 'include' }); const body = await result.json().catch(() => null); if (!result.ok) throw new Error(body?.error?.message ?? body?.message ?? '助手请求未完成'); if (!body) throw new Error('助手没有返回可核对的结果'); return body; };
   const check = React.useCallback(async () => { if (!w.workspace?.id) return; const epoch = ++generation.current, bound = scope; setChecking(true); setError(''); try { const result = await request('/api/mist/workspaces/' + encodeURIComponent(w.workspace.id) + '/assistant/status'); const status = result.status ?? result; if (typeof status.configured !== 'boolean') throw new Error('模型配置状态响应无效'); if (live.current === bound && generation.current === epoch) setConfiguration(status); } catch (e) { if (live.current === bound && generation.current === epoch) setError(e instanceof Error ? e.message : '无法读取模型配置'); } finally { if (live.current === bound && generation.current === epoch) setChecking(false); } }, [w.workspace?.id, scope]);
-  React.useEffect(() => { active.current?.abort(); active.current = null; sendLock.current = false; generation.current++; setConfiguration(null); setError(''); setBusy(false); setPicker(false); void check(); return () => { active.current?.abort(); generation.current++; }; }, [scope, check]);
+  React.useEffect(() => { active.current?.abort(); active.current = null; sendLock.current = false; generation.current++; setConfiguration(null); setError(''); setBusy(false); setPicker(false); setInterruptedReplies({}); void check(); return () => { active.current?.abort(); generation.current++; }; }, [scope, check]);
   React.useEffect(() => { if (messages.length || busy) end.current?.scrollIntoView?.({ block: 'end', behavior: 'smooth' }); }, [messages.length, busy]);
   const SOURCE_SCOPE: Record<string, string> = { orders: 'orders:read', invoices: 'invoices:read', risks: 'risk:read', customers: 'relations:read', purchases: 'procurement:read', shipments: 'shipments:read', developments: 'products:read' };
   const canReadSource = w.session.hasPermission(SOURCE_SCOPE[kind] || 'risk:read');
@@ -265,16 +267,16 @@ export function AssistantPage() {
       if (active.current === controller) { active.current = null; sendLock.current = false; if (live.current === scope) setBusy(false); }
     }
   };
-  const send = async () => {
-    if (!ready || sendLock.current) return;
-    if (statusTask) { await checkCurrentTask(statusTask.id); return; }
+  const send = async (retry?: { content: string; sourceIds: string[] }) => {
+    if (!retry && (!ready || sendLock.current)) return;
+    if (!retry && statusTask) { await checkCurrentTask(statusTask.id); return; }
     setStatusCheck(undefined);
-    if (ambiguousStatus) {
+    if (!retry && ambiguousStatus) {
       setError('');
       setStatusChoices({ scope: attachmentScope, ids: unfinishedTasks.map(task => task.id) });
       return;
     }
-    if (cowork.available && canChat) {
+    if (!retry && cowork.available && canChat) {
       if (sendLock.current || busy || !question.trim()) return;
       sendLock.current = true;
       setBusy(true);
@@ -286,6 +288,7 @@ export function AssistantPage() {
         const sent = await cowork.send(text, visibleTasks, target, selectedTaskIntentRefs(selected), files, refs);
         if (sent && live.current === scope) {
           if (messages.length) setMessages([]);
+          setInterruptedReplies({});
           voice.followTask(sent);
           clearDraft(conversationId, liveConversation.current);
           if (sent.conversationId && sent.conversationId !== conversationId && liveConversation.current === conversationId) openConversation(sent.conversationId);
@@ -298,20 +301,32 @@ export function AssistantPage() {
       }
       return;
     }
-    if (sendLock.current || busy || !question.trim() || !w.workspace?.id || !configuration?.configured || !canChat) return;
-    const bound = scope, controller = new AbortController(); active.current = controller; const content = question.trim(), sent = ids; sendLock.current = true; setBusy(true); setError('');
+    const content = (retry ? retry.content : question).trim();
+    const sent = retry ? retry.sourceIds : ids;
+    if (sendLock.current || busy || !content || !w.workspace?.id || !configuration?.configured || !canChat) return;
+    const bound = scope, controller = new AbortController(); active.current = controller; sendLock.current = true; setBusy(true); setError('');
     const validAssistantResult = (result: unknown) => isValidAssistantResult(result, sent);
     let streamed = false;
+    let streamedText = '';
+    let invalidDonePayload = false;
+    let assistantMsgIndex = -1;
+    const expectedAssistantIdx = Math.min(messages.length + 2, 40) - 1;
     try {
       const res = await fetch('/api/mist/workspaces/' + encodeURIComponent(w.workspace.id) + '/assistant', { method: 'POST', signal: controller.signal, headers: { ...apiService.getAuthHeaders(), 'Content-Type': 'application/json', 'Accept': 'text/event-stream, application/json', 'X-Bambook-Locale': interfaceLocale() }, credentials: 'include', body: JSON.stringify({ message: content, history: messages.slice(-8).map(m => ({ role: m.role, content: m.content.slice(0, 2000) })), sourceIds: sent }) });
       const contentType = res.headers?.get?.('content-type') || '';
       if (res.ok && contentType.includes('text/event-stream') && res.body?.getReader) {
         streamed = true;
         if (live.current === bound) {
-          setMessages(previous => [...previous, { role: 'user', content }, { role: 'assistant', content: '' }]);
-          if (liveConversation.current === conversationId) setQuestion('');
+          setMessages(previous => {
+            const next = [...previous, { role: 'user' as const, content }, { role: 'assistant' as const, content: '' }];
+            assistantMsgIndex = Math.min(next.length, 40) - 1;
+            return next;
+          });
+          if (!retry && liveConversation.current === conversationId) setQuestion('');
         }
         const reader = res.body.getReader(), decoder = new TextDecoder();
+        const cancelReader = () => { void reader.cancel?.().catch(() => {}); };
+        controller.signal.addEventListener('abort', cancelReader, { once: true });
         let buf = '', donePayload: any = null, streamErr = '';
         const processBlock = (block: string) => {
           let eventName = 'message'; const dataLines: string[] = [];
@@ -323,24 +338,32 @@ export function AssistantPage() {
           if (!dataLines.length) return;
           let parsed: any; try { parsed = JSON.parse(dataLines.join('\n')); } catch { return; }
           if (eventName === 'delta' && typeof parsed?.chunk === 'string' && parsed.chunk && live.current === bound) {
+            streamedText += parsed.chunk;
+            const snapshot = streamedText;
             setMessages(previous => {
               if (!previous.length) return previous;
               const last = previous[previous.length - 1];
               if (last.role !== 'assistant') return previous;
-              return [...previous.slice(0, -1), { ...last, content: last.content + parsed.chunk }];
+              return [...previous.slice(0, -1), { ...last, content: snapshot }];
             });
           } else if (eventName === 'done') { donePayload = parsed; }
           else if (eventName === 'error') { streamErr = typeof parsed?.message === 'string' ? parsed.message : '模型调用失败'; }
         };
-        while (true) {
-          const { done, value } = await reader.read();
-          if (value) buf += decoder.decode(value, { stream: !done }).replace(/\r\n/g, '\n');
-          let idx = buf.indexOf('\n\n');
-          while (idx >= 0) { processBlock(buf.slice(0, idx)); buf = buf.slice(idx + 2); idx = buf.indexOf('\n\n'); }
-          if (done) { if (buf.trim()) processBlock(buf); break; }
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (value) buf += decoder.decode(value, { stream: !done }).replace(/\r\n/g, '\n');
+            let idx = buf.indexOf('\n\n');
+            while (idx >= 0) { processBlock(buf.slice(0, idx)); buf = buf.slice(idx + 2); idx = buf.indexOf('\n\n'); }
+            if (done) { if (buf.trim()) processBlock(buf); break; }
+          }
+        } finally {
+          controller.signal.removeEventListener('abort', cancelReader);
         }
+        if (controller.signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
         if (streamErr) throw new Error(streamErr);
-        if (!validAssistantResult(donePayload)) throw new Error('助手响应格式无效');
+        if (donePayload === null) throw new Error('连接中断，回复未完成');
+        if (!validAssistantResult(donePayload)) { invalidDonePayload = true; throw new Error('助手响应格式无效'); }
         if (live.current === bound) {
           setMessages(previous => {
             if (!previous.length) return previous;
@@ -351,12 +374,35 @@ export function AssistantPage() {
         const result = await res.json().catch(() => null);
         if (!res.ok) throw new Error(result?.error?.message ?? result?.message ?? '助手请求未完成');
         if (!validAssistantResult(result)) throw new Error('助手响应格式无效');
-        if (live.current === bound) { setMessages(previous => [...previous, { role: 'user', content }, { role: 'assistant', content: result.text, sources: result.sources, revision: result.revision, truncated: !!result.truncated }]); if (liveConversation.current === conversationId) setQuestion(''); }
+        if (live.current === bound) { setMessages(previous => [...previous, { role: 'user', content }, { role: 'assistant', content: result.text, sources: result.sources, revision: result.revision, truncated: !!result.truncated }]); if (!retry && liveConversation.current === conversationId) setQuestion(''); }
       }
     } catch (e) {
       if (live.current === bound) {
-        if (streamed) setMessages(previous => previous.length && previous[previous.length - 1].role === 'assistant' && !previous[previous.length - 1].content ? previous.slice(0, -2) : previous);
-        if (!(e instanceof Error && e.name === 'AbortError')) setError(e instanceof Error ? e.message : '模型调用失败');
+        const aborted = e instanceof Error && e.name === 'AbortError';
+        if (streamed && streamedText.trim() && !invalidDonePayload) {
+          const targetIdx = assistantMsgIndex >= 0 ? assistantMsgIndex : expectedAssistantIdx;
+          setMessages(previous => {
+            if (!previous.length) return previous;
+            const last = previous[previous.length - 1];
+            if (last.role !== 'assistant' || last.content === streamedText) return previous;
+            return [...previous.slice(0, -1), { ...last, content: streamedText }];
+          });
+          setInterruptedReplies(prev => ({
+            ...prev,
+            [targetIdx]: {
+              question: content,
+              sourceIds: sent,
+              reason: aborted ? 'stopped' : 'disconnected',
+              detail: aborted ? undefined : (e instanceof Error && e.message ? e.message : '回复未完成'),
+            },
+          }));
+        } else {
+          if (streamed) {
+            setMessages(previous => previous.length && previous[previous.length - 1].role === 'assistant' && (!previous[previous.length - 1].content || invalidDonePayload) ? previous.slice(0, -2) : previous);
+            if (!retry && !invalidDonePayload && liveConversation.current === conversationId) setQuestion(q => q || content);
+          }
+          if (!aborted) setError(e instanceof Error ? e.message : '模型调用失败');
+        }
       }
     } finally { if (active.current === controller) { active.current = null; sendLock.current = false; if (live.current === bound) setBusy(false); } }
   };
@@ -509,8 +555,12 @@ export function AssistantPage() {
           <div className="mist-xz-scroll" ref={scrollRef} onScroll={e => { const el = e.currentTarget, near = el.scrollHeight - el.scrollTop - el.clientHeight < 96; atBottomRef.current = near; setAtBottom(near); }}>
             <div className="mist-xz-col">
               {useTaskThread ? <XiaozhuThread tasks={visibleTasks} onVoiceTask={canStartTaskVoice ? (task, questionId) => void voice.start(task.id, questionId) : undefined} onPreviewAttachment={previewAttachment} onDownloadAttachment={downloadAttachment} controls={cowork.controls} composerStopTaskId={composerStopTask?.id} onReuseAttachment={cowork.available && !busy && !inCall ? reuseAttachment : undefined} index={index} proposals={w.state?.agentProposals ?? []} onOpenFile={fileId => { const file = w.state?.files.find(f => f.id === fileId); if (!file) { toast(uiText('文件已不可见'), 'bad'); return; } void w.downloadFile(file).catch((e: Error) => toast(e.message, 'bad')); }} onAnswer={(t, id, text) => void cowork.answer(t, id, text)} onCancel={t => void cowork.cancel(t)} onRetry={cowork.available ? retryTask : undefined} retryBlocked={retryBlocked} onCopy={text => { void navigator.clipboard?.writeText(text).then(() => toast(uiText('已复制')), () => toast(uiText('复制失败，请手动选择文字'), 'bad')); }} onDraft={text => draft(text)} onAutomate={text => { setAutomationSeed(text); setAutomations(true); }} onOpenRecord={(view, id, target) => { if (view) w.go(view, id, target); }} onProposal={setProposalId} onDecide={decide} proposalsBlocked={w.saving || !!w.pending || !!w.pendingCreate} pendingProposalId={pendingProposalId} onRecoverProposal={recoverProposal} />
-                : <div className="mist-xz-thread">{messages.map((m, i) => m.role === 'user' ? <div key={i} className="mist-xz-turn"><div className="mist-xz-user">{m.content}</div></div> : <div key={i} className="mist-xz-turn"><XiaozhuTurnShell><XiaozhuMarkdown text={m.content} index={index} onOpen={(view, id, target) => w.go(view, id, target)} />{m.truncated && <p className="mist-xz-note">{uiText("回复较长，已截断。可缩小问题范围继续询问。")}</p>}
-                  <div className="mist-xz-acts">{m.sources?.map(source => <Button key={source.id} size="sm" variant="quiet" iconRight={ArrowRight} onClick={() => w.go(source.view, source.entityId)}>{uiText(source.label)}</Button>)}{canChat && <Button size="sm" variant="quiet" icon={FileText} onClick={() => draft(m.content)}>{uiText("保存草稿")}</Button>}</div></XiaozhuTurnShell></div>)}
+                : <div className="mist-xz-thread">{messages.map((m, i) => {
+                    if (m.role === 'user') return <div key={i} className="mist-xz-turn"><div className="mist-xz-user">{m.content}</div></div>;
+                    const interrupted = interruptedReplies[i];
+                    return <div key={i} className="mist-xz-turn"><XiaozhuTurnShell><XiaozhuMarkdown text={m.content} index={index} onOpen={(view, id, target) => w.go(view, id, target)} />{m.truncated && <p className="mist-xz-note">{uiText("回复较长，已截断。可缩小问题范围继续询问。")}</p>}{interrupted && <p className="mist-xz-note" role="status">{interrupted.reason === 'stopped' ? uiText('已停止生成') : `${uiText('连接中断')}：${uiText(interrupted.detail || '回复未完成')}`}</p>}
+                    <div className="mist-xz-acts">{m.sources?.map(source => <Button key={source.id} size="sm" variant="quiet" iconRight={ArrowRight} onClick={() => w.go(source.view, source.entityId)}>{uiText(source.label)}</Button>)}{interrupted && <Button size="sm" variant="quiet" disabled={busy} onClick={() => void send({ content: interrupted.question, sourceIds: interrupted.sourceIds })}>{uiText('重试此问题')}</Button>}{canChat && <Button size="sm" variant="quiet" icon={FileText} onClick={() => draft(m.content)}>{uiText("保存草稿")}</Button>}</div></XiaozhuTurnShell></div>;
+                  })}
                   {busy && <div className="mist-xz-turn"><XiaozhuTurnShell><span className="mist-xz-shimmer" aria-label={uiText("小竹正在回复")}>{uiText('正在思考')}</span></XiaozhuTurnShell></div>}</div>}
               <div ref={end} />
             </div>

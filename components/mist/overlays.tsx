@@ -311,15 +311,117 @@ const ToastCtx = React.createContext<(text: string, tone?: 'ok' | 'bad') => void
 /** 在 MistRoot 内包一层即可，任何组件 useToast()('已保存') */
 export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [t, setT] = React.useState<ToastState>(null);
+  const seq = React.useRef(0);
   const timer = React.useRef<number | undefined>(undefined);
-  React.useEffect(() => () => { window.clearTimeout(timer.current); }, []);
-  React.useEffect(() => installUiSoundActivation(), []);
-  const show = React.useCallback((text: string, tone?: 'ok' | 'bad') => {
-    window.clearTimeout(timer.current); setT({ id: Date.now(), text, tone });
-    if (tone === 'bad') playFeedbackSound('failure');
-    timer.current = window.setTimeout(() => setT(null), tone === 'bad' ? 4500 : 2600);
+  const remaining = React.useRef(0);
+  const startedAt = React.useRef(0);
+  const hovered = React.useRef(false);
+  const focused = React.useRef(false);
+  const active = React.useRef(false);
+
+  const clearTimer = React.useCallback(() => {
+    if (timer.current !== undefined) {
+      window.clearTimeout(timer.current);
+      timer.current = undefined;
+    }
   }, []);
-  return <ToastCtx.Provider value={show}>{uiText(children)}{t && <Portal><div key={t.id} className="mist-toast" role={t.tone === 'bad' ? 'alert' : 'status'} data-tone={t.tone === 'bad' ? 'bad' : undefined}><Icon icon={t.tone === 'bad' ? AlertCircle : CircleCheck} size="sm" />{uiText(t.text)}</div></Portal>}</ToastCtx.Provider>;
+
+  const dismiss = React.useCallback(() => {
+    active.current = false;
+    clearTimer();
+    remaining.current = 0;
+    hovered.current = false;
+    focused.current = false;
+    setT(null);
+  }, [clearTimer]);
+
+  const startTimer = React.useCallback((ms: number) => {
+    clearTimer();
+    const delay = Math.max(0, ms);
+    remaining.current = delay;
+    startedAt.current = Date.now();
+    timer.current = window.setTimeout(() => {
+      timer.current = undefined;
+      active.current = false;
+      remaining.current = 0;
+      hovered.current = false;
+      focused.current = false;
+      setT(null);
+    }, delay);
+  }, [clearTimer]);
+
+  const pause = React.useCallback(() => {
+    if (timer.current === undefined) return;
+    const elapsed = Math.max(0, Date.now() - startedAt.current);
+    remaining.current = Math.max(0, remaining.current - elapsed);
+    clearTimer();
+  }, [clearTimer]);
+
+  const resume = React.useCallback(() => {
+    if (!active.current || hovered.current || focused.current || timer.current !== undefined) return;
+    if (remaining.current <= 0) {
+      dismiss();
+      return;
+    }
+    startTimer(remaining.current);
+  }, [dismiss, startTimer]);
+
+  React.useEffect(() => () => {
+    active.current = false;
+    clearTimer();
+  }, [clearTimer]);
+  React.useEffect(() => installUiSoundActivation(), []);
+
+  const show = React.useCallback((text: string, tone?: 'ok' | 'bad') => {
+    clearTimer();
+    hovered.current = false;
+    focused.current = false;
+    active.current = true;
+    setT({ id: ++seq.current, text, tone });
+    if (tone === 'bad') playFeedbackSound('failure');
+    startTimer(tone === 'bad' ? 4500 : 2600);
+  }, [clearTimer, startTimer]);
+
+  const toastNode = t && (
+    <div
+      key={t.id}
+      className="mist-toast"
+      role={t.tone === 'bad' ? 'alert' : 'status'}
+      data-tone={t.tone === 'bad' ? 'bad' : undefined}
+      tabIndex={0}
+      onMouseEnter={() => { hovered.current = true; pause(); }}
+      onMouseLeave={() => { hovered.current = false; resume(); }}
+      onFocus={() => { focused.current = true; pause(); }}
+      onBlur={e => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          focused.current = false;
+          resume();
+        }
+      }}
+    >
+      <Icon icon={t.tone === 'bad' ? AlertCircle : CircleCheck} size="sm" />
+      <span>{uiText(t.text)}</span>
+      {t.tone === 'bad' && (
+        <button type="button" className="mist-toast-close" aria-label={uiText('关闭提示')} onClick={dismiss}>
+          <Icon icon={X} size="xs" />
+        </button>
+      )}
+    </div>
+  );
+
+  return (
+    <ToastCtx.Provider value={show}>
+      {uiText(children)}
+      <Portal>
+        <div className="mist-toast-region" aria-live="polite" aria-atomic="true">
+          {t && t.tone !== 'bad' ? toastNode : null}
+        </div>
+        <div className="mist-toast-region" aria-live="assertive" aria-atomic="true">
+          {t && t.tone === 'bad' ? toastNode : null}
+        </div>
+      </Portal>
+    </ToastCtx.Provider>
+  );
 }
 export const useToast = () => React.useContext(ToastCtx);
 

@@ -6,7 +6,7 @@ import { Icon } from './primitives';
 import { useMistPortalTarget } from './shell';
 import { cx } from './types';
 
-type Props = React.InputHTMLAttributes<HTMLInputElement> & { type: 'date' | 'datetime-local' | 'month' | 'time'; icon?: LucideIcon; suffix?: React.ReactNode };
+type Props = React.InputHTMLAttributes<HTMLInputElement> & { type?: 'date' | 'datetime-local' | 'month' | 'time'; icon?: LucideIcon; suffix?: React.ReactNode };
 const isoDay = (date: Date) => `${String(date.getFullYear()).padStart(4, '0')}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 function monthFor(value: string) {
   const match = /^(\d{4})-(\d{2})/.exec(value);
@@ -18,7 +18,7 @@ function monthInRange(value: string, min?: string | number, max?: string | numbe
 function validTime(value: string) { const match = /^(\d{2}):(\d{2})$/.exec(value); return !!match && Number(match[1]) < 24 && Number(match[2]) < 60; }
 
 /** A themed calendar while the real input remains responsible for form validation. */
-export const DateInput = React.forwardRef<HTMLInputElement, Props>(function DateInput({ type, icon, suffix, className, disabled, readOnly, onPointerDown, onClick, onKeyDown, ...rest }, forwardedRef) {
+export const DateInput = React.forwardRef<HTMLInputElement, Props>(function DateInput({ type = 'date', icon, suffix, className, disabled, readOnly, onPointerDown, onClick, onKeyDown, ...rest }, forwardedRef) {
   const input = React.useRef<HTMLInputElement>(null), picker = React.useRef<HTMLDivElement>(null), portal = useMistPortalTarget();
   const id = React.useId(), pickerId = `${id}-calendar`, triggerId = rest.id ?? `${id}-input`;
   const [open, setOpen] = React.useState(false), [month, setMonth] = React.useState(() => monthFor(''));
@@ -67,6 +67,8 @@ export const DateInput = React.forwardRef<HTMLInputElement, Props>(function Date
   const months = Array.from({ length: 12 }, (_, index) => `${String(month.getFullYear()).padStart(4, '0')}-${String(index + 1).padStart(2, '0')}`);
   const activeMonth = months.includes(active) && monthInRange(active, rest.min, rest.max) ? active : months.find(value => monthInRange(value, rest.min, rest.max));
   const pickerLabel = type === 'time' ? '选择时间' : type === 'month' ? '选择月份' : '选择日期';
+  const today = isoDay(new Date());
+  const canPickToday = type === 'date' && inRange(today, rest.min, rest.max);
   const pickerKey = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); return; }
     const day = (event.target as HTMLElement).dataset.date;
@@ -116,7 +118,7 @@ export const DateInput = React.forwardRef<HTMLInputElement, Props>(function Date
       {(type === 'date' || type === 'datetime-local') && <div className="mist-date-grid" role="group" aria-label={uiText('日期')}>{weekdays.map(day => <span key={day} aria-hidden="true">{day}</span>)}{Array.from({ length: firstOffset }, (_, index) => <span key={`empty-${index}`} />)}{days.map(day => <button key={day} type="button" data-date={day} aria-label={day} aria-pressed={day === selected} tabIndex={day === activeInMonth ? 0 : -1} disabled={!inRange(day, rest.min, rest.max)} onFocus={() => setActive(day)} onClick={() => type === 'date' ? apply(day) : setSelected(day)}>{Number(day.slice(-2))}</button>)}</div>}
       {type === 'month' && <div className="mist-date-grid mist-month-grid" role="group" aria-label={uiText('月份')}>{months.map((value, index) => <button key={value} type="button" data-month={value} aria-label={value} aria-pressed={value === selected} tabIndex={value === activeMonth ? 0 : -1} disabled={!monthInRange(value, rest.min, rest.max)} onFocus={() => setActive(value)} onClick={() => apply(value)}>{new Intl.DateTimeFormat(interfaceLocale(), { month: 'short' }).format(new Date(month.getFullYear(), index, 1))}</button>)}</div>}
       {(type === 'datetime-local' || type === 'time') && <div className="mist-date-time"><span className="mist-input"><input data-time-entry aria-label={uiText('时间')} placeholder="HH:mm" inputMode="numeric" value={time} onChange={event => { const digits = event.target.value.replace(/\D/g, '').slice(0, 4); setTime(digits.length > 2 ? `${digits.slice(0, 2)}:${digits.slice(2)}` : digits); }} /></span><button type="button" className="mist-btn" data-date-apply disabled={!validCandidate} onClick={() => apply(candidate)}>{uiText('确定')}</button></div>}
-      {!!input.current?.value && <div className="mist-date-clear"><button type="button" className="mist-btn" data-variant="quiet" onClick={() => apply('')}>{uiText('清除')}</button></div>}
+      {(canPickToday || !!input.current?.value) && <div className="mist-date-clear">{canPickToday && <button type="button" className="mist-btn mist-date-today" data-variant="quiet" onClick={() => apply(today)}>{uiText('今天')}</button>}{!!input.current?.value && <button type="button" className="mist-btn" data-variant="quiet" onClick={() => apply('')}>{uiText('清除')}</button>}</div>}
     </div>, portal ?? document.body)}
   </span>;
 });
