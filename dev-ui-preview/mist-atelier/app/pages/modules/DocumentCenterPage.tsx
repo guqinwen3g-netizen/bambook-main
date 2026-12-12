@@ -4,7 +4,7 @@ import {fulfillmentDocumentFamily} from '../../../../../server/src/shared/mistFu
 import {BL_KIND_LABEL,DOCUMENT_TYPE_LABEL,DOCUMENT_TYPES,OWN_DOCUMENT_TYPES,PER_ORDER_TYPES,POST_DEPARTURE_TYPES,isOwnDocumentType,type BillOfLadingKind,type OwnDocumentType} from '../../../../../server/src/shared/mistDocumentTypes';
 import {documentGenerationBlocker,generatedDocumentIssueProblem,cdDocumentIssueBasis} from '../../../../../server/src/shared/mistDocumentGeneration';
 import {suggestedReceivableDue,shipmentReceivableDueCondition} from '../../../../../server/src/shared/mistTradeTerms';
-import { uiText, ui } from '../../../../../services/interfaceLanguage';
+import { isEnglishCatalogueLoaded, uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { View } from '../../../../../types';
 /** 单据中心：按准确出运与合同保留单据版本（新版本不覆盖旧版本）、正式文件与签发 / 归档记录；我方签发 CI / PL，外部机构单据只归档原件；CI 签发回到财务应收。 */
 import React from 'react';
@@ -68,6 +68,8 @@ function voidBlocker(root: MistState, d: FulfillmentDocument) {
 }
 
 export function DocumentCenterPage() {
+  const locale = useInterfaceLanguage();
+  const englishReady = isEnglishCatalogueLoaded();
   const attachFiles=useRecordAttachment();
   const presentedError = React.useContext(MistPresentedErrorContext);
   const { state, run, error, refresh, loading, saving, pending, downloadFile, readFile, workspace } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav();
@@ -81,24 +83,97 @@ export function DocumentCenterPage() {
   React.useEffect(() => { if (route.id) { setPicked(route.id); setDrawer(true); setDomainChoice(null); setTab('documents'); } }, [route.id]);
   const f = state?.fulfillment, locked = saving || !!pending;
   const liveCdIssue=React.useRef({state,workspaceId:workspace?.id,revision:workspace?.revision,loading,error});liveCdIssue.current={state,workspaceId:workspace?.id,revision:workspace?.revision,loading,error};
-  const shipmentOf = (d: FulfillmentDocument) => f?.shipments.find(s => s.id === d.shipmentId);
-  const contextShipment = route.section ? f?.shipments.find(s => s.id === route.section) : undefined;
+
+  const { familyCountByKey, shipmentById, orderById, orderCodeById, conditionalDueOrderIds, conditionalDueOrderIdSet, fixedDueOrderIds } = React.useMemo(() => {
+    const familyCount = new Map<string, number>();
+    for (const d of f?.documents || []) {
+      const k = family(d);
+      familyCount.set(k, (familyCount.get(k) || 0) + 1);
+    }
+    const shipMap = new Map<string, FulfillmentShipment>();
+    for (const s of f?.shipments || []) {
+      if (!shipMap.has(s.id)) shipMap.set(s.id, s);
+    }
+    const ordMap = new Map<string, MistState['orders'][number]>();
+    const ordCodeMap = new Map<string, string>();
+    const condIds: string[] = [];
+    const condSet = new Set<string>();
+    const fixedIds: string[] = [];
+    for (const o of state?.orders || []) {
+      if (!ordMap.has(o.id)) {
+        ordMap.set(o.id, o);
+        ordCodeMap.set(o.id, o.code);
+      }
+      if (!o.replacementSource) {
+        if (shipmentReceivableDueCondition(o.governance?.contract)) {
+          condIds.push(o.id);
+          condSet.add(o.id);
+        } else {
+          fixedIds.push(o.id);
+        }
+      }
+    }
+    return {
+      familyCountByKey: familyCount,
+      shipmentById: shipMap,
+      orderById: ordMap,
+      orderCodeById: ordCodeMap,
+      conditionalDueOrderIds: condIds,
+      conditionalDueOrderIdSet: condSet,
+      fixedDueOrderIds: fixedIds,
+    };
+  }, [f?.documents, f?.documents.length, f?.shipments, f?.shipments.length, state?.orders, state?.orders.length]);
+
+  const shipmentOf = (d: FulfillmentDocument) => shipmentById.get(d.shipmentId);
+  const contextShipment = route.section ? shipmentById.get(route.section) : undefined;
   const hasContext = !!route.section, invalidContext = hasContext && !!state && !contextShipment;
-  const docs = (f?.documents || []).filter(d => !hasContext || d.shipmentId === route.section);
-  const routed = docs.find(d => d.id === route.id);
-  const domainOf = (d: FulfillmentDocument): Domain => shipmentOf(d)?.domain || 'garment';
-  const domain: Domain = domainChoice || (routed ? domainOf(routed) : undefined) || contextShipment?.domain || preferredDomain({ userId: session.user?.id, workspaceId: workspace?.id, state }) || (docs.some(d => domainOf(d) === 'garment') || !docs.some(d => domainOf(d) === 'fabric') ? 'garment' : 'fabric');
-  const inDomain = hasContext ? docs : docs.filter(d => domainOf(d) === domain);
+  const docs = React.useMemo(
+    () => (f?.documents || []).filter(d => !hasContext || d.shipmentId === route.section),
+    [f?.documents, f?.documents.length, hasContext, route.section],
+  );
+  const routed = React.useMemo(() => route.id ? docs.find(d => d.id === route.id) : undefined, [docs, route.id]);
+  const domainOf = React.useCallback((d: FulfillmentDocument): Domain => shipmentById.get(d.shipmentId)?.domain || 'garment', [shipmentById]);
+  const domainCounts = React.useMemo(() => {
+    let active = 0, garment = 0, fabric = 0, hasGarment = false, hasFabric = false;
+    for (const d of docs) {
+      const dom = domainOf(d);
+      if (dom === 'garment') hasGarment = true; else hasFabric = true;
+      if (d.status !== 'void') {
+        active++;
+        if (dom === 'garment') garment++; else fabric++;
+      }
+    }
+    return { active, garment, fabric, hasGarment, hasFabric };
+  }, [docs, domainOf]);
+  const domain: Domain = domainChoice || (routed ? domainOf(routed) : undefined) || contextShipment?.domain || preferredDomain({ userId: session.user?.id, workspaceId: workspace?.id, state }) || (domainCounts.hasGarment || !domainCounts.hasFabric ? 'garment' : 'fabric');
+  const inDomain = React.useMemo(() => hasContext ? docs : docs.filter(d => domainOf(d) === domain), [hasContext, docs, domainOf, domain]);
   const needle = query.trim().toLowerCase();
-  const orderCode = (id: string) => state?.orders.find(o => o.id === id)?.code || '';
-  const searched = inDomain.filter(d => (typeFilter === 'all' || d.type === typeFilter) && (!needle || `${d.number} ${d.externalRef || ''} ${d.title} ${d.type} ${shipmentOf(d)?.code || ''} ${shipmentOf(d)?.customer || ''} ${orderCode(d.orderId)} ${d.externalIssue?.issuer || ''}`.toLowerCase().includes(needle)));
-  const statusOf = (d: FulfillmentDocument): Exclude<StatusFilter, 'active'> => d.status;
-  const count = (value: StatusFilter) => value === 'active' ? searched.filter(d => d.status !== 'void').length : searched.filter(d => statusOf(d) === value).length;
-  const order: Record<FulfillmentDocument['status'], number> = { draft: 0, issued: 1, void: 2 };
-  const rows = searched.filter(d => statusFilter === 'active' ? d.status !== 'void' : d.status === statusFilter)
-    .sort((a, b) => order[a.status] - order[b.status] || (shipmentOf(a)?.code || '').localeCompare(shipmentOf(b)?.code || '') || a.type.localeCompare(b.type) || b.version - a.version);
+  const orderCode = (id: string) => orderCodeById.get(id) || '';
+  const searched = React.useMemo(() => inDomain.filter(d => {
+    if (typeFilter !== 'all' && d.type !== typeFilter) return false;
+    if (!needle) return true;
+    const ship = shipmentById.get(d.shipmentId);
+    return `${d.number} ${d.externalRef || ''} ${d.title} ${d.type} ${ship?.code || ''} ${ship?.customer || ''} ${orderCodeById.get(d.orderId) || ''} ${d.externalIssue?.issuer || ''}`.toLowerCase().includes(needle);
+  }), [inDomain, typeFilter, needle, shipmentById, orderCodeById]);
+  const statusCounts = React.useMemo(() => {
+    const out: Record<StatusFilter, number> = { active: 0, draft: 0, issued: 0, void: 0 };
+    for (const d of searched) {
+      out[d.status]++;
+      if (d.status !== 'void') out.active++;
+    }
+    return out;
+  }, [searched]);
+  const count = (value: StatusFilter) => statusCounts[value];
+  const rows = React.useMemo(() => {
+    const order: Record<FulfillmentDocument['status'], number> = { draft: 0, issued: 1, void: 2 };
+    return searched.filter(d => statusFilter === 'active' ? d.status !== 'void' : d.status === statusFilter)
+      .sort((a, b) => order[a.status] - order[b.status] || (shipmentById.get(a.shipmentId)?.code || '').localeCompare(shipmentById.get(b.shipmentId)?.code || '') || a.type.localeCompare(b.type) || b.version - a.version);
+  }, [searched, statusFilter, shipmentById]);
   const selected = rows.find(d => d.id === picked) || (picked ? docs.find(d => d.id === picked) : undefined);
-  const issuedForBundle = state && contextShipment && !contextShipment.hiddenCount ? issuedShipmentDocuments(state, contextShipment.id) : [];
+  const issuedForBundle = React.useMemo(
+    () => state && contextShipment && !contextShipment.hiddenCount ? issuedShipmentDocuments(state, contextShipment.id) : [],
+    [state, contextShipment, contextShipment?.hiddenCount, f?.documents, f?.documents.length],
+  );
 
   function downloadBundle() {
     if (!state || !contextShipment || !issuedForBundle.length) return;
@@ -151,33 +226,34 @@ export function DocumentCenterPage() {
 
   const pick = (d: FulfillmentDocument) => { setPicked(d.id); setDrawer(true); const { view, id: _id, ...target } = route; go(view, d.id, target, { keepScroll: true }); };
   const changeDomain = (value: Domain) => { setDomainChoice(value); rememberPreferredDomain(value, { userId: session.user?.id, workspaceId: workspace?.id }); setStatusFilter('active'); setPicked(null); };
-  const shipments = (f?.shipments || []).filter(s => s.state !== 'cancelled' && (!hasContext || s.id === route.section));
-  const conditionalDueOrderIds=(state?.orders||[]).filter(order=>!order.replacementSource&&shipmentReceivableDueCondition(order.governance?.contract)).map(order=>order.id);
-  const fixedDueOrderIds=(state?.orders||[]).filter(order=>!order.replacementSource&&!conditionalDueOrderIds.includes(order.id)).map(order=>order.id);
-  const contractDueTerms=(orderId:string)=>shipmentReceivableDueCondition(state?.orders.find(order=>order.id===orderId)?.governance?.contract)?.terms||'';
+  const shipments = React.useMemo(
+    () => (f?.shipments || []).filter(s => s.state !== 'cancelled' && (!hasContext || s.id === route.section)),
+    [f?.shipments, hasContext, route.section],
+  );
+  const contractDueTerms=(orderId:string)=>shipmentReceivableDueCondition(orderById.get(orderId)?.governance?.contract)?.terms||'';
   const ciDueFields:ModuleField[]=[{...field('dueDate','应收到期日','date'),when:[{key:'type',values:['CI']},{key:'orderId',values:fixedDueOrderIds}]},{...field('conditionalDueTerms','合同账期','text',false),readonly:true,when:[{key:'type',values:['CI']},{key:'orderId',values:conditionalDueOrderIds}]}];
   const orderOptionsForShipment=(shipmentId:string)=>{
-    const ship=f?.shipments.find(row=>row.id===shipmentId);
+    const ship=shipmentById.get(shipmentId);
     const ids=ship?[...new Set(ship.lines.map(line=>line.orderId))]:[];
     return [emptyOption,...(ids.length?ids.map(id=>({value:id,label:orderCode(id)||'订单不可用'})):(state?.orders||[]).map(o=>({value:o.id,label:o.code})))];
   };
   const dueOrderChange=(key:string,value:unknown,values:Record<string,unknown>)=>{
     if(key==='shipmentId'){
       const shipId=String(value||'');
-      const ship=f?.shipments.find(row=>row.id===shipId);
+      const ship=shipmentById.get(shipId);
       const ids=ship?[...new Set(ship.lines.map(line=>line.orderId))]:[];
       const currentOrder=String(values.orderId||'');
       const nextOrder=ids.length===1?ids[0]:ids.includes(currentOrder)?currentOrder:'';
-      const contract=state?.orders.find(o=>o.id===nextOrder)?.governance?.contract;
+      const contract=orderById.get(nextOrder)?.governance?.contract;
       const firstCi=(f?.documents||[]).find(d=>d.shipmentId===shipId&&d.type==='CI');
-      const nextDue=conditionalDueOrderIds.includes(nextOrder)?'':firstCi?.dueDate||suggestedReceivableDue(contract?.paymentNote,ship?.transport?.etd||ship?.plannedDate);
+      const nextDue=conditionalDueOrderIdSet.has(nextOrder)?'':firstCi?.dueDate||suggestedReceivableDue(contract?.paymentNote,ship?.transport?.etd||ship?.plannedDate);
       return {orderId:nextOrder,conditionalDueTerms:contractDueTerms(nextOrder),dueDate:nextDue};
     }
     const orderId=key==='orderId'?String(value):String(values.orderId||'');
-    const ship=f?.shipments.find(row=>row.id===String(values.shipmentId||''));
-    const contract=state?.orders.find(o=>o.id===orderId)?.governance?.contract;
+    const ship=shipmentById.get(String(values.shipmentId||''));
+    const contract=orderById.get(orderId)?.governance?.contract;
     const autoDue=key==='orderId'&&!String(values.dueDate||'')?suggestedReceivableDue(contract?.paymentNote,ship?.transport?.etd||ship?.plannedDate):undefined;
-    return {conditionalDueTerms:contractDueTerms(orderId),...(conditionalDueOrderIds.includes(orderId)?{dueDate:''}:autoDue?{dueDate:autoDue}:{})};
+    return {conditionalDueTerms:contractDueTerms(orderId),...(conditionalDueOrderIdSet.has(orderId)?{dueDate:''}:autoDue?{dueDate:autoDue}:{})};
   };
   const docSpec = (d?: FulfillmentDocument, base?: FulfillmentDocument): ModuleEditorSpec => {
     const src = d || base, fixed = !!src;
@@ -295,13 +371,13 @@ export function DocumentCenterPage() {
   const archiveSpec = (d: FulfillmentDocument): ModuleEditorSpec => ({ title: '归档外部机构原件', submitLabel: '归档原件', description: `${TYPE_LABEL[d.type]} ${d.number} · 以外部机构签发的原件为准。`, fields: [field('issuer', '外部签发机构', 'choice', true, DOCUMENT_ISSUERS), field('at', '实际签发时间', 'datetime-local'), field('evidence', '原件来源依据', 'textarea')], initialValues: { issuer: '', at: localNow(), evidence: '' }, submit: v => run({ type: 'fulfillment.documents.archiveExternal', payload: { id: d.id, issuer: text(v, 'issuer'), at: businessInputInstant(text(v, 'at')), evidence: text(v, 'evidence') } }) });
   const voidSpec = (d: FulfillmentDocument): ModuleEditorSpec => ({ title: `作废 ${d.number} · V${d.version}`, submitLabel: '确认作废', description: d.status === 'draft' ? '作废后该草稿不再显示在有效单据中；原记录保留为历史。' : d.invoiceId ? '作废 CI 会同时作废其财务应收，出运回到单证处理中；已对客发送的需重新发送。' : ['CI','PL','BL','CO','OTHER'].includes(d.type)?'作废后出运回到单证处理中；原版本保留为历史。':undefined, fields: [field('reason', '作废原因', 'textarea')], initialValues: { reason: '' }, submit: v => run({ type: 'fulfillment.documents.void', payload: { id: d.id, reason: text(v, 'reason') } }) });
 
-  const columns: Column<FulfillmentDocument>[] = [
+  const columns: Column<FulfillmentDocument>[] = React.useMemo(() => [
     { key: 'number', header: '单据', width: 'minmax(170px,1.6fr)', render: d => <div className="mist-col" style={{ gap: 2 }}><Mono>{d.number}</Mono><small className="mist-muted">{d.externalRef ? `${d.externalRef} · ${d.title}` : d.title}</small></div> },
-    { key: 'type', header: '类型 · 版本', width: 'minmax(120px,1fr)', render: d => { const n = (f?.documents || []).filter(o => family(o) === family(d)).length; return <div className="mist-col" style={{ gap: 2 }}><span>{documentTypeLabel(d.type)} · V{d.version}</span><small className="mist-muted">{uiText(OWN(d.type) ? '我方出具' : '外部机构')}{uiText(n > 1 ? ` · 共 ${n} 版` : '')}</small></div>; } },
-    { key: 'shipment', header: '出运 / 订单', width: 'minmax(150px,1.3fr)', hideOnMobile: true, render: d => <div className="mist-col" style={{ gap: 2 }}><Mono>{shipmentOf(d)?.code || '出运不可用'}</Mono><small className="mist-muted">{shipmentOf(d)?.customer}{uiText(d.orderId ? ` · ${orderCode(d.orderId)}` : '')}</small></div> },
+    { key: 'type', header: '类型 · 版本', width: 'minmax(120px,1fr)', render: d => { const n = familyCountByKey.get(family(d)) ?? 0; return <div className="mist-col" style={{ gap: 2 }}><span>{documentTypeLabel(d.type)} · V{d.version}</span><small className="mist-muted">{uiText(OWN(d.type) ? '我方出具' : '外部机构')}{uiText(n > 1 ? ` · 共 ${n} 版` : '')}</small></div>; } },
+    { key: 'shipment', header: '出运 / 订单', width: 'minmax(150px,1.3fr)', hideOnMobile: true, render: d => { const ship = shipmentById.get(d.shipmentId); return <div className="mist-col" style={{ gap: 2 }}><Mono>{ship?.code || '出运不可用'}</Mono><small className="mist-muted">{ship?.customer}{uiText(d.orderId ? ` · ${orderCodeById.get(d.orderId) || ''}` : '')}</small></div>; } },
     { key: 'date', header: '签发 / 创建', width: '116px', hideOnMobile: true, render: d => <div className="mist-col" style={{ gap: 2 }}><span>{uiText(d.issuedAt ? shortWhen(d.issuedAt) : '未签发')}</span><small className="mist-muted">{d.actor} · {shortWhen(d.createdAt)}</small></div> },
     { key: 'status', header: '状态', width: '128px', render: d => { const st = documentStatus(d); return <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={st.tone}>{uiText(st.label)}</Pill>{d.status === 'draft' && !d.fileIds.length && <small className="mist-muted">{uiText("缺正式文件")}</small>}</div>; } },
-  ];
+  ], [familyCountByKey, shipmentById, orderCodeById, locale, englishReady]);
   const createButton = can ? <><Button icon={Plus} disabled={invalidContext || !shipments.length} onClick={() => setDialog(docSpec())}>{uiText("登记单据")}</Button><Button variant="primary" icon={FilePlus2} disabled={invalidContext || !shipments.length} title={uiText(!state || shipments.length ? undefined : '没有可出具单据的出运')} onClick={() => setDialog(generateSpec())}>{uiText("生成单据")}</Button></> : undefined;
   const empty = inDomain.length
     ? <EmptyState icon={SearchX} title={uiText("没有符合条件的单据")} description={uiText("换个关键词或清除筛选。")} action={<Button onClick={() => { setQuery(''); setTypeFilter('all'); setStatusFilter('active'); }}>{uiText("清除筛选")}</Button>} />
@@ -326,7 +402,7 @@ export function DocumentCenterPage() {
       </>} />
     {error && error !== presentedError && <FailureNotice title={state ? "单据操作未完成" : "单据未读取"} detail={error} retry={() => void refresh()} />}
     {fileFailure && <FailureNotice title="原件操作未完成" detail={fileFailure} />}
-    {!hasContext && <Tabs<Tab> value={tab} onChange={value => { setTab(value); setDrawer(false); }} options={[{ value: 'documents', label: '出运单据', count: state ? docs.filter(d => d.status !== 'void').length : undefined }, { value: 'letterhead', label: '公司抬头' }]} />}
+    {!hasContext && <Tabs<Tab> value={tab} onChange={value => { setTab(value); setDrawer(false); }} options={[{ value: 'documents', label: '出运单据', count: state ? domainCounts.active : undefined }, { value: 'letterhead', label: '公司抬头' }]} />}
     {!state ? <EmptyState icon={FileText} title={uiText(error && !loading ? '单据资料未读取' : '正在读取单据')} compact />
     : tab === 'letterhead' && !hasContext ? <Card><div className="mist-col" style={{ padding: 20, gap: 16 }}>
         {profile?.legalName ? <Facts items={[
@@ -346,7 +422,7 @@ export function DocumentCenterPage() {
       ]} />
       <Toolbar>
         <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索单据编号、外部发票号、标题、出运号、客户、订单或签发机构")} />
-        {!hasContext && <Segmented<Domain> ariaLabel={uiText("业务板块")} value={domain} onChange={changeDomain} options={[{ value: 'garment', label: `成衣业务 · ${docs.filter(d => domainOf(d) === 'garment' && d.status !== 'void').length}` }, { value: 'fabric', label: `面料业务 · ${docs.filter(d => domainOf(d) === 'fabric' && d.status !== 'void').length}` }]} />}
+        {!hasContext && <Segmented<Domain> ariaLabel={uiText("业务板块")} value={domain} onChange={changeDomain} options={[{ value: 'garment', label: `成衣业务 · ${domainCounts.garment}` }, { value: 'fabric', label: `面料业务 · ${domainCounts.fabric}` }]} />}
         <Dropdown<TypeFilter> label={uiText("类型")} value={typeFilter} onChange={setTypeFilter} options={[{ value: 'all', label: '全部类型' }, ...(DOCUMENT_TYPES as readonly DocType[]).map(value => ({ value, label: TYPE_LABEL[value] }))]} />
       </Toolbar>
       <ListDetail freezeLayout={!!dialog} drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.number} · V${selected.version}` : '单据详情'} drawerSub={selected ? `${TYPE_LABEL[selected.type]} · ${shipmentOf(selected)?.code || ''}` : undefined}

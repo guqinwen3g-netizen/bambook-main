@@ -4,6 +4,7 @@ import {createRoot,type Root} from 'react-dom/client';
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import {fireEvent,getAllByRole,getByRole,queryByRole} from '@testing-library/dom';
 import {MistRoot,ToastProvider} from '../../../../../components/mist';
+import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../../services/interfaceLanguage';
 import {createMistState,type MistState} from '../../../../../server/src/shared/mistWorkspace';
 import type {FulfillmentSample} from '../../../../../server/src/shared/mistFulfillment';
 import {confirmShippingSampleBasis,shippingSampleSourceSnapshot} from '../../../../../server/src/shared/mistShipmentSampleCustody';
@@ -502,4 +503,58 @@ it('exposes Wave 11 samples AI guide anchors, danger actions, and wraps multi-sa
  await act(async()=>deleteBtn.click());
  const dialog=getByRole(document.body,'dialog');
  expect(getByRole(dialog,'button',{name:'确认删除',exact:true}).getAttribute('data-variant')).toBe('danger');
+});
+it('computes decimal partial loan returns, overdue/lent pipeline counts, and pre-indexed multi-table search accurately and refreshes on language switch',async()=>{
+ const st=store.state!;
+ st.customers.push({id:'cust-idx',name:'Nordic Apparel'} as any);
+ st.market.products.push({id:'prod-idx',sku:'FAB-908',name:'精纺斜纹',category:'fabric',status:'active',supplierCode:'SUP-908'} as any);
+ st.market.suppliers.push({id:'sup-idx',name:'苏南毛纺',status:'active',contacts:[]} as any);
+ const overdueSample:FulfillmentSample={
+  id:'smp-idx-1',code:'SMP-IDX-1',name:'精纺斜纹样布',category:'面料',form:'米样',unit:'米',
+  quantity:3,available:1.5,location:'A-01',positions:[{location:'A-01',available:1.5}],size:'',color:'藏青',
+  source:{kind:'manual',description:'展会留样'},manualLinks:{productId:'prod-idx',customerId:'cust-idx',supplierId:'sup-idx'},
+  fileIds:[],note:'',createdAt:'2026-10-01T08:00:00Z',
+ };
+ const availSample:FulfillmentSample={
+  id:'smp-idx-2',code:'SMP-IDX-2',name:'纯棉平纹样布',category:'面料',form:'色卡',unit:'份',
+  quantity:2,available:2,location:'B-02',positions:[{location:'B-02',available:2}],size:'',color:'米白',
+  source:{kind:'manual',description:'目录色卡'},fileIds:[],note:'',createdAt:'2026-10-02T08:00:00Z',
+ };
+ st.fulfillment.samples.push(overdueSample,availSample);
+ st.fulfillment.sampleMovements.push(
+  {id:'loan-1',sampleId:overdueSample.id,kind:'lend',quantity:1.5,person:'林晨',location:'A-01',note:'外借核样',expectedReturn:'2020-01-01',at:'2026-10-05T08:00:00Z',actor:'业务员'},
+  {id:'ret-1',sampleId:overdueSample.id,kind:'return',loanId:'loan-1',quantity:0.25,person:'林晨',location:'A-01',note:'归还部分1',at:'2026-10-06T08:00:00Z',actor:'业务员'},
+  {id:'ret-2',sampleId:overdueSample.id,kind:'return',loanId:'loan-1',quantity:0.5,person:'林晨',location:'A-01',note:'归还部分2',at:'2026-10-07T08:00:00Z',actor:'业务员'},
+ );
+
+ try{
+  setInterfaceLanguage('zh-CN');
+  render(overdueSample.id);
+  // 1.5 - 0.25 - 0.5 = 0.75 lent remaining
+  expect(host.textContent).toContain('借出未还 0.75 米');
+  expect(host.textContent).toContain('1 笔借出已超过预计归还日');
+  // Search matches linked customer / SKU / supplier via pre-indexed searchTextByRowId
+  const searchInput=host.querySelector<HTMLInputElement>('input[aria-label="搜索档案号、名称、来源或位置"]')!;
+  await act(async()=>{
+   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(searchInput,'FAB-908');
+   searchInput.dispatchEvent(new Event('input',{bubbles:true}));
+  });
+  const table=getByRole(host,'table',{name:'样品台账'});
+  expect(table.textContent).toContain('精纺斜纹样布');
+  expect(table.textContent).not.toContain('纯棉平纹样布');
+
+  await act(async()=>{
+   setInterfaceLanguage('en-US');
+   await ensureEnglishCatalogue();
+  });
+  expect(host.textContent).not.toContain('样品仓库');
+
+  await act(async()=>{
+   setInterfaceLanguage('zh-CN');
+  });
+  expect(host.textContent).toContain('样品仓库');
+ }finally{
+  act(()=>{setInterfaceLanguage('zh-CN');});
+  localStorage.removeItem('bambook.device.locale');
+ }
 });

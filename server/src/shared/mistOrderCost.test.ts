@@ -380,4 +380,41 @@ describe('订单实际成本与费用分摊', () => {
     expect(cost.purchases.find(p => p.key === 'est:po-p7')?.amount).toBe(7.04);
     expect(cost.purchaseCny).toBe(8.05);
   });
+
+  it('暂挂未入账专票（billHeld）不虚计 orderActualCost 已到票成本，关联结算入账后才转入已到票', () => {
+    const ctx = { id: () => '', now: '2026-10-24T00:00:00Z', actorName: '财务' } as unknown as MistContext;
+    const state = createMistState(ctx, 'empty') as MistState & Record<string, any>;
+    state.orders.push({ id: 'dom-held', code: 'SO-DOM-HELD', customer: '国内客户', currency: 'CNY', amount: 11300, tradeScope: 'domestic' } as any);
+    state.invoices.push({
+      id: 'dvi-held', code: 'DVI-2026-099', orderId: 'dom-held', order: 'SO-DOM-HELD', customer: '国内客户',
+      due: '2026-11-30', issuedAt: '2026-10-10', amount: 11300, open: 11300, currency: 'CNY',
+      financeStatus: 'confirmed', invoiceKind: 'domestic_vat', vatRate: 13, taxAmount: 1300,
+    } as any);
+    state.fulfillment.purchases.push({
+      id: 'po-held', code: 'PO-HELD', orderId: 'dom-held', supplier: '国内工厂', state: 'approved',
+      quantity: 100, price: 90.4, currency: 'CNY', kind: 'finished', domain: 'garment',
+    } as any);
+    state.payables = {
+      ...(state.payables || {}),
+      bills: [{
+        id: 'bill-held-sp', code: 'AP-HELD-SP', state: 'open', invoiceType: 'vat-special',
+        amount: 9040, taxAmount: 1040, taxRate: '13%', currency: 'CNY',
+        lines: [{ purchaseId: 'po-held', purchaseCode: 'PO-HELD', kind: 'finished', amount: 9040, awaitingSettlement: true }],
+      }],
+    } as any;
+
+    // 1) 暂挂未入账：不计入已到票（不扣进项税、不生成 pur:po-held），仍按合同含税暂估 9,040
+    const beforeLink = orderActualCost(state, 'dom-held', 'period', '2026-10', '2026-10-24');
+    expect(beforeLink.purchases.some(p => p.key === 'pur:po-held')).toBe(false);
+    expect(beforeLink.purchases.find(p => p.key === 'est:po-held')).toMatchObject({ amount: 9040, estimated: true });
+    expect(beforeLink).toMatchObject({ revenueCny: 10000, purchaseCny: 9040, marginEx: 960, estimated: true });
+
+    // 2) 关联已确认结算入账后：正式转入已到票，纯内销双边去税成本 8,000、毛利 2,000，不再暂估
+    state.payables.bills[0].lines[0].settlementId = 'st-held-1';
+    state.payables.bills[0].lines[0].linkedAt = '2026-10-20T02:00:00Z';
+    const afterLink = orderActualCost(state, 'dom-held', 'period', '2026-10', '2026-10-24');
+    expect(afterLink.purchases.some(p => p.key === 'est:po-held')).toBe(false);
+    expect(afterLink.purchases.find(p => p.key === 'pur:po-held')).toMatchObject({ amount: 8000 });
+    expect(afterLink).toMatchObject({ revenueCny: 10000, purchaseCny: 8000, marginEx: 2000, estimated: false });
+  });
 });

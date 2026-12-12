@@ -18,7 +18,7 @@ import { nextSerialCode, nextYearCode } from './mistBusinessClock';
 import { MIST_FINANCE_SCOPES } from './mistFinancePermissions';
 import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 import type { FulfillmentCustoms, FulfillmentShipment } from './mistFulfillment';
-import type { SupplierBill } from './mistPayables';
+import { billHeld, type SupplierBill } from './mistPayables';
 import { MistCommandError, mistMoneyMinor, isDomesticShipmentPure as isDomesticShipment } from './mistWorkspacePure';
 import type { MistContext, MistState } from './mistWorkspace';
 import { lcReceiptLinkedTo } from './mistLetterOfCredit';
@@ -184,7 +184,7 @@ export function rebateBillRemainingMinor(root: Pick<Root, 'exportRebate'>, bill:
   };
 }
 
-/** 可配单的进项发票：本票订单的采购合同对应、人民币、税额大于零（增值税专用发票）、未作废、且仍有剩余可申报额度；纯内销发运不参与出口退税。 */
+/** 可配单的进项发票：本票订单的采购合同对应、人民币、税额大于零（增值税专用发票）、未作废、已完成结算关联入账（非暂挂）、且仍有剩余可申报额度；纯内销发运不参与出口退税。 */
 export function rebateCandidateBills(root: Root, customs: FulfillmentCustoms): SupplierBill[] {
   const shipment = root.fulfillment?.shipments.find(s => s.id === customs.shipmentId);
   if (shipment && isDomesticShipment(root, shipment)) return [];
@@ -192,7 +192,7 @@ export function rebateCandidateBills(root: Root, customs: FulfillmentCustoms): S
   const currentClaim = rebateClaimForCustoms(root, customs.id);
   const usedInCurrent = new Set((currentClaim?.lines || []).map(l => l.billId));
   return (root.payables?.bills || []).filter(b => {
-    if (b.state !== 'open' || b.invoiceType !== 'vat-special' || !b.fileIds.some(id => root.files.some(file => file.id === id)) || b.currency !== 'CNY' || mistMoneyMinor(b.taxAmount) <= 0) return false;
+    if (b.state !== 'open' || billHeld(b) || b.invoiceType !== 'vat-special' || !b.fileIds.some(id => root.files.some(file => file.id === id)) || b.currency !== 'CNY' || mistMoneyMinor(b.taxAmount) <= 0) return false;
     if (usedInCurrent.has(b.id)) return false;
     if (!b.lines.some(l => orders.has(purchases.find(p => p.id === l.purchaseId)?.orderId || ''))) return false;
     const rem = rebateBillRemainingMinor(root, b, customs.id);
@@ -651,6 +651,7 @@ export function applyExportRebateCommand(root: Root, command: ExportRebateComman
           const any = (root.payables?.bills || []).find(b => b.id === id);
           if (!any) fail('发票不存在', 'PRECONDITION');
           if (any.state !== 'open') fail(`${any.invoiceNo} 已作废`, 'PRECONDITION');
+          if (billHeld(any)) fail(`${any.invoiceNo} 还在等待关联已确认结算，关联入账前不能申报出口退税`, 'PRECONDITION');
           if (any.currency !== 'CNY') fail(`${any.invoiceNo} 不是人民币发票`, 'PRECONDITION');
           if (mistMoneyMinor(any.taxAmount) <= 0) fail(`${any.invoiceNo} 税额为零，不是可退税的增值税专用发票`, 'PRECONDITION');
           if (any.invoiceType !== 'vat-special') fail(`${any.invoiceNo} 未核对为增值税专用发票`, 'PRECONDITION');

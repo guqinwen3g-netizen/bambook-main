@@ -2,6 +2,10 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, getAllByRole, getByRole, queryByRole } from '@testing-library/dom';
+import { MistRoot } from '../../../../components/mist';
+import { PageNavigationGuardContext, usePageNavigationController } from '../../../../components/mist/pageNavigation';
+import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import { DevListPage, developmentCsv, developmentCsvFilename, developmentDueDays, developmentDueText, developmentTabCounts } from './DevListPage';
 import { GENERATED_EXPORT_EVENT, type GeneratedExportRequest } from '../runtime/exportRequests';
 import type { Dev } from '../data';
@@ -198,4 +202,154 @@ it('requests export with a dated filename without duplicate 案',async()=>{
   }finally{
     document.removeEventListener(GENERATED_EXPORT_EVENT,listener);
   }
+});
+
+describe('DevListPage fabricOpen unsaved guard, memoized cover/counts and language switching',()=>{
+  function GuardedHarness({initial,onNavAttempt}:{initial:Route;onNavAttempt?:(fn:(proceed:()=>void)=>void)=>void}){
+    const nav=usePageNavigationController();
+    const [route,setRoute]=React.useState<Route>(initial);
+    React.useEffect(()=>{onNavAttempt?.(nav.attempt);},[nav.attempt,onNavAttempt]);
+    const navigate=(view:string,id?:string,target:RouteTarget={})=>{
+      nav.attempt(()=>{go(view,id,target);if(view==='development')setRoute({view,id,...target});});
+    };
+    return <MistRoot><PageNavigationGuardContext.Provider value={nav.register}><Nav.Provider value={{route,go:navigate,theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><DevListPage/></Nav.Provider></PageNavigationGuardContext.Provider></MistRoot>;
+  }
+  async function mountGuarded(initial:Route){
+    let attemptNav:(proceed:()=>void)=>void=fn=>fn();
+    host=document.createElement('div');document.body.append(host);root=createRoot(host);
+    await act(async()=>root!.render(<GuardedHarness initial={initial} onNavAttempt={fn=>{attemptNav=fn;}}/>));
+    return {attemptNav:()=>attemptNav};
+  }
+  function setFieldValue(el:HTMLInputElement|HTMLTextAreaElement,value:string){
+    const proto=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto,'value')!.set!.call(el,value);
+    el.dispatchEvent(new Event('input',{bubbles:true}));
+  }
+
+  it('closes fabricOpen cleanly without prompting when untouched or read-only',async()=>{
+    bridge.current.state.market={suppliers:[{id:'sup-1',name:'测试面料厂'}],products:[]};
+    bridge.current.state.fabrics=[
+      {id:'fab-open',code:'SR-OPEN',name:'弹力斜纹',owner:'甲',ownerId:'user-a',due:'2026-10-30',state:'寻样中',tone:'neutral',sub:'',request:'克重 240g',answer:'',confirmed:false,fileIds:[],candidates:[]},
+      {id:'fab-done',code:'SR-DONE',name:'已确认面料',owner:'甲',ownerId:'user-a',due:'2026-10-30',state:'已确认',tone:'ok',sub:'',request:'需求',answer:'已完成',confirmed:true,fileIds:[],candidates:[]},
+    ];
+    await mountGuarded({view:'development',section:'sourcing'});
+    // Open editable fabric, do not modify, click 关闭 -> closes immediately without unsaved prompt
+    await act(async()=>host.querySelectorAll<HTMLElement>('.mist-tr')[0].click());
+    const dialog=getByRole(document.body,'dialog',{name:'面料寻样详情'});
+    expect(dialog).toBeTruthy();
+    const unloadClean=new Event('beforeunload',{cancelable:true});
+    window.dispatchEvent(unloadClean);
+    expect(unloadClean.defaultPrevented).toBe(false);
+    await act(async()=>getAllByRole(dialog,'button',{name:'关闭',exact:true}).at(-1)!.click());
+    expect(queryByRole(document.body,'dialog')).toBeNull();
+
+    // Open read-only confirmed fabric -> closes directly without prompt
+    await act(async()=>host.querySelectorAll<HTMLElement>('.mist-tr')[1].click());
+    const roDialog=getByRole(document.body,'dialog',{name:'面料寻样详情'});
+    await act(async()=>getAllByRole(roDialog,'button',{name:'关闭',exact:true}).at(-1)!.click());
+    expect(queryByRole(document.body,'dialog')).toBeNull();
+  });
+
+  it('intercepts close, beforeunload, and navigation when fabric candidates or fields are dirty, and supports stay vs discard',async()=>{
+    bridge.current.state.market={suppliers:[{id:'sup-1',name:'测试面料厂'}],products:[]};
+    bridge.current.state.fabrics=[
+      {id:'fab-edit',code:'SR-EDIT',name:'弹力斜纹',owner:'甲',ownerId:'user-a',due:'2026-10-30',state:'寻样中',tone:'neutral',sub:'',request:'克重 240g',answer:'',confirmed:false,fileIds:[],candidates:[]},
+    ];
+    const {attemptNav}=await mountGuarded({view:'development',section:'sourcing'});
+    await act(async()=>host.querySelector<HTMLElement>('.mist-tr')!.click());
+    const dialog=getByRole(document.body,'dialog',{name:'面料寻样详情'});
+
+    // Add a candidate row and edit its article -> dialog becomes dirty
+    await act(async()=>getByRole(dialog,'button',{name:'添加候选',exact:true}).click());
+    const articleInput=getByRole(dialog,'textbox',{name:'品号'}) as HTMLInputElement;
+    await act(async()=>{setFieldValue(articleInput,'ART-900');});
+
+    // beforeunload is prevented while dirty
+    const unloadDirty=new Event('beforeunload',{cancelable:true});
+    window.dispatchEvent(unloadDirty);
+    expect(unloadDirty.defaultPrevented).toBe(true);
+
+    // Clicking 关闭 triggers unsaved confirmation dialog; 继续编辑 keeps edits intact
+    await act(async()=>getAllByRole(dialog,'button',{name:'关闭',exact:true}).at(-1)!.click());
+    const warn=getByRole(document.body,'dialog',{name:'离开此页面？'});
+    expect(warn.textContent).toContain('当前未保存的填写内容将会丢失');
+    await act(async()=>getByRole(warn,'button',{name:'继续编辑',exact:true}).click());
+    expect(queryByRole(document.body,'dialog',{name:'离开此页面？'})).toBeNull();
+    expect((getByRole(dialog,'textbox',{name:'品号'}) as HTMLInputElement).value).toBe('ART-900');
+
+    // In-app navigation attempt is also blocked until confirmed
+    const proceedNav=vi.fn();
+    await act(async()=>attemptNav()(proceedNav));
+    const navWarn=getByRole(document.body,'dialog',{name:'离开此页面？'});
+    expect(proceedNav).not.toHaveBeenCalled();
+    await act(async()=>getByRole(navWarn,'button',{name:'继续编辑',exact:true}).click());
+
+    // Clicking header X 关闭 then 放弃更改离开 closes the fabric dialog cleanly
+    await act(async()=>getAllByRole(dialog,'button',{name:'关闭',exact:true})[0].click());
+    const discardWarn=getByRole(document.body,'dialog',{name:'离开此页面？'});
+    await act(async()=>getByRole(discardWarn,'button',{name:'放弃更改离开',exact:true}).click());
+    expect(queryByRole(document.body,'dialog')).toBeNull();
+  });
+
+  it('releases the unsaved guard before saving and restores it when save fails',async()=>{
+    bridge.current.state.market={suppliers:[{id:'sup-1',name:'测试面料厂'}],products:[]};
+    bridge.current.state.settings.profileName='甲';
+    bridge.current.state.members=[{userId:'user-a',name:'甲'}];
+    await mountGuarded({view:'development',id:'new',section:'sourcing'});
+    const dialog=getByRole(document.body,'dialog',{name:'新建面料寻样'});
+    const inputs=[...dialog.querySelectorAll<HTMLInputElement>('input')];
+    const reqArea=dialog.querySelector<HTMLTextAreaElement>('textarea')!;
+    await act(async()=>{setFieldValue(inputs[0],'精纺羊毛');setFieldValue(reqArea,'支数 120S');});
+    const ownerSel=getByRole(dialog,'combobox',{name:'负责人'}) as HTMLSelectElement;
+    if(!ownerSel.value)await act(async()=>fireEvent.change(ownerSel,{target:{value:'user-a'}}));
+
+    // Save fails -> restore() keeps the guard active so closing still prompts
+    bridge.current.run.mockRejectedValueOnce(new Error('网络超时'));
+    await act(async()=>getByRole(dialog,'button',{name:'创建寻样任务',exact:true}).click());
+    expect(dialog.textContent).toContain('网络超时');
+    await act(async()=>getAllByRole(dialog,'button',{name:'关闭',exact:true}).at(-1)!.click());
+    const stillGuarded=getByRole(document.body,'dialog',{name:'离开此页面？'});
+    await act(async()=>getByRole(stillGuarded,'button',{name:'继续编辑',exact:true}).click());
+
+    // Save succeeds -> release() allows close + sourcing list navigation without any unsaved prompt
+    bridge.current.run.mockResolvedValueOnce({requestId:'c-2',revision:2,result:{id:'f-new'}});
+    await act(async()=>getByRole(dialog,'button',{name:'创建寻样任务',exact:true}).click());
+    expect(queryByRole(document.body,'dialog')).toBeNull();
+    expect(go).toHaveBeenLastCalledWith('development',undefined,{section:'sourcing'});
+    const unloadAfter=new Event('beforeunload',{cancelable:true});
+    window.dispatchEvent(unloadAfter);
+    expect(unloadAfter.defaultPrevented).toBe(false);
+  });
+
+  it('refreshes memoized list headers, cover lookup and stage counts cleanly on zh-CN <-> en-US switch',async()=>{
+    const d1={...dev(1),currentVersionId:'v-1',fileIds:['f-dev']};
+    bridge.current.state.devs=[d1];
+    bridge.current.state.versions=[{id:'v-1',devId:d1.id,fileIds:['f-ver']}];
+    bridge.current.state.files=[
+      {id:'f-ver',name:'version-cover.png',mimeType:'image/png',size:10,storageKey:'k1',createdAt:''},
+      {id:'f-dev',name:'dev-fallback.png',mimeType:'image/png',size:10,storageKey:'k2',createdAt:''},
+    ];
+    bridge.current.fileUrl=vi.fn((file:any)=>`/files/${file.id}`);
+    try{
+      setInterfaceLanguage('zh-CN');
+      await mount();
+      expect(host.textContent).toContain('开发与寻样');
+      expect(host.textContent).toContain('开发对象');
+      expect(bridge.current.fileUrl).toHaveBeenCalledWith(expect.objectContaining({id:'f-ver'}));
+
+      await act(async()=>{
+        setInterfaceLanguage('en-US');
+        await ensureEnglishCatalogue();
+      });
+      expect(host.textContent).not.toContain('开发与寻样');
+
+      await act(async()=>{
+        setInterfaceLanguage('zh-CN');
+      });
+      expect(host.textContent).toContain('开发与寻样');
+    }finally{
+      act(()=>{setInterfaceLanguage('zh-CN');});
+      localStorage.removeItem('bambook.device.locale');
+    }
+  });
 });

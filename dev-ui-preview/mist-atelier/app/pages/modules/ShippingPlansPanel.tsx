@@ -23,22 +23,22 @@ import {
   useToast,
   type Column,
 } from '../../../../../components/mist';
-import { ui, uiText } from '../../../../../services/interfaceLanguage';
+import { isEnglishCatalogueLoaded, ui, uiText, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import type { MistState } from '../../../../../server/src/shared/mistWorkspace';
+import type { FulfillmentShipment } from '../../../../../server/src/shared/mistFulfillment';
 import {
   readShippingPlans,
-  shippingPlanLineAvailableQty,
-  shippingPlanLineStats,
-  shippingPlanReadiness,
   type FulfillmentShippingPlan,
 } from '../../../../../server/src/shared/mistShippingPlan';
 import { isDomesticOrder } from '../../../../../server/src/shared/mistDomesticTrade';
-import { isLineClosed } from '../../../../../server/src/shared/mistOrderClosure';
+import { isLineClosed, lineShipLimit } from '../../../../../server/src/shared/mistOrderClosure';
+import { stableJson } from '../../../../../server/src/shared/stableJson';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { FailureNotice } from '../../runtime/FailureNotice';
 import { OptionInput } from '../OptionInput';
 import { DISCHARGE_AIRPORTS, DISCHARGE_PORTS } from '../../runtime/tradeOptions';
 import { emptyOption, today } from './fulfillmentKit';
+import { useUnsavedGuard } from './useUnsavedGuard';
 
 export type ShippingPlanConvertDraft = {
   shippingPlanId: string;
@@ -54,30 +54,229 @@ type EditorLine = { key: string; orderId: string; lineId: string; productionId?:
 
 const round4 = (n: number) => Math.round(n * 10000) / 10000;
 
-function factoriesForLine(state: MistState, lineId: string, productionId?: string): string[] {
+type ShippingPlanIndex = {
+  ordersById: Map<string, MistState['orders'][number]>;
+  orderLinesById: Map<string, MistState['orderLines'][number]>;
+  customersById: Map<string, MistState['customers'][number]>;
+  productionsById: Map<string, MistState['productions'][number]>;
+  activeProductionsByLineId: Map<string, MistState['productions'][number][]>;
+  activePurchasesByLineId: Map<string, MistState['fulfillment']['purchases'][number][]>;
+  shipmentsById: Map<string, FulfillmentShipment>;
+  activeShippedByLineId: Map<string, number>;
+  departedByLineId: Map<string, number>;
+  plannedByLineId: Map<string, number>;
+  plannedByPlanAndLine: Map<string, number>;
+  completionByProductionId: Map<string, number>;
+  stockAvailableByLineId: Map<string, number>;
+  warehouseReceiptsByPurchaseId: Map<string, number>;
+};
+
+function buildShippingPlanIndex(state: MistState | null): ShippingPlanIndex {
+  const ordersById = new Map<string, MistState['orders'][number]>();
+  const orderLinesById = new Map<string, MistState['orderLines'][number]>();
+  const customersById = new Map<string, MistState['customers'][number]>();
+  const productionsById = new Map<string, MistState['productions'][number]>();
+  const activeProductionsByLineId = new Map<string, MistState['productions'][number][]>();
+  const activePurchasesByLineId = new Map<string, MistState['fulfillment']['purchases'][number][]>();
+  const shipmentsById = new Map<string, FulfillmentShipment>();
+  const activeShippedByLineId = new Map<string, number>();
+  const departedByLineId = new Map<string, number>();
+  const plannedByLineId = new Map<string, number>();
+  const plannedByPlanAndLine = new Map<string, number>();
+  const completionByProductionId = new Map<string, number>();
+  const stockAvailableByLineId = new Map<string, number>();
+  const warehouseReceiptsByPurchaseId = new Map<string, number>();
+  if (!state) {
+    return {
+      ordersById,
+      orderLinesById,
+      customersById,
+      productionsById,
+      activeProductionsByLineId,
+      activePurchasesByLineId,
+      shipmentsById,
+      activeShippedByLineId,
+      departedByLineId,
+      plannedByLineId,
+      plannedByPlanAndLine,
+      completionByProductionId,
+      stockAvailableByLineId,
+      warehouseReceiptsByPurchaseId,
+    };
+  }
+  for (const o of state.orders) {
+    if (!ordersById.has(o.id)) ordersById.set(o.id, o);
+  }
+  for (const l of state.orderLines) {
+    if (!orderLinesById.has(l.id)) orderLinesById.set(l.id, l);
+  }
+  for (const c of state.customers) {
+    if (!customersById.has(c.id)) customersById.set(c.id, c);
+  }
+  for (const p of state.productions) {
+    if (!productionsById.has(p.id)) productionsById.set(p.id, p);
+    if (!p.closed) {
+      const list = activeProductionsByLineId.get(p.lineId);
+      if (list) list.push(p);
+      else activeProductionsByLineId.set(p.lineId, [p]);
+    }
+  }
+  const f = state.fulfillment;
+  for (const po of f?.purchases || []) {
+    if (po.state === 'cancelled') continue;
+    const list = activePurchasesByLineId.get(po.lineId);
+    if (list) list.push(po);
+    else activePurchasesByLineId.set(po.lineId, [po]);
+  }
+  for (const s of f?.shipments || []) {
+    if (!shipmentsById.has(s.id)) shipmentsById.set(s.id, s);
+    if (s.state === 'cancelled') continue;
+    const isDeparted = s.state === 'departed';
+    for (const l of s.lines) {
+      activeShippedByLineId.set(l.lineId, (activeShippedByLineId.get(l.lineId) || 0) + l.quantity);
+      if (isDeparted) departedByLineId.set(l.lineId, (departedByLineId.get(l.lineId) || 0) + l.quantity);
+    }
+  }
+  for (const plan of readShippingPlans(state)) {
+    if (plan.state !== 'planned') continue;
+    for (const l of plan.lines) {
+      plannedByLineId.set(l.lineId, (plannedByLineId.get(l.lineId) || 0) + l.quantity);
+      const plKey = `${plan.id}\0${l.lineId}`;
+      plannedByPlanAndLine.set(plKey, (plannedByPlanAndLine.get(plKey) || 0) + l.quantity);
+    }
+  }
+  for (const fact of f?.productionFacts || []) {
+    if (!completionByProductionId.has(fact.productionId)) {
+      completionByProductionId.set(fact.productionId, fact.completion?.quantity || 0);
+    }
+  }
+  for (const st of f?.stock || []) {
+    if (st.available > 0) {
+      stockAvailableByLineId.set(st.lineId, (stockAvailableByLineId.get(st.lineId) || 0) + st.available);
+    }
+  }
+  for (const r of f?.receipts || []) {
+    if (!r.reversed && r.destination === 'warehouse') {
+      warehouseReceiptsByPurchaseId.set(r.purchaseId, (warehouseReceiptsByPurchaseId.get(r.purchaseId) || 0) + r.quantity);
+    }
+  }
+  return {
+    ordersById,
+    orderLinesById,
+    customersById,
+    productionsById,
+    activeProductionsByLineId,
+    activePurchasesByLineId,
+    shipmentsById,
+    activeShippedByLineId,
+    departedByLineId,
+    plannedByLineId,
+    plannedByPlanAndLine,
+    completionByProductionId,
+    stockAvailableByLineId,
+    warehouseReceiptsByPurchaseId,
+  };
+}
+
+function factoriesForLineIndexed(index: ShippingPlanIndex, lineId: string, productionId?: string): string[] {
   const names = new Set<string>();
-  for (const prod of state.productions) {
-    if (prod.lineId === lineId && !prod.closed && (!productionId || prod.id === productionId) && prod.factory) {
-      names.add(prod.factory);
+  const branches = index.activeProductionsByLineId.get(lineId);
+  if (branches) {
+    for (const prod of branches) {
+      if ((!productionId || prod.id === productionId) && prod.factory) {
+        names.add(prod.factory);
+      }
     }
   }
   if (!productionId) {
-    for (const po of state.fulfillment.purchases) {
-      if (po.lineId === lineId && po.state !== 'cancelled' && po.supplier) {
-        names.add(po.supplier);
+    const purchases = index.activePurchasesByLineId.get(lineId);
+    if (purchases) {
+      for (const po of purchases) {
+        if (po.supplier) names.add(po.supplier);
       }
     }
   }
   return [...names];
 }
 
-function factoriesForPlan(state: MistState, plan: FulfillmentShippingPlan): string[] {
+function factoriesForPlanIndexed(index: ShippingPlanIndex, plan: FulfillmentShippingPlan): string[] {
   const names = new Set<string>();
   for (const line of plan.lines) {
-    for (const f of factoriesForLine(state, line.lineId, line.productionId)) names.add(f);
+    for (const f of factoriesForLineIndexed(index, line.lineId, line.productionId)) names.add(f);
   }
   return [...names];
 }
+
+function lineStatsIndexed(index: ShippingPlanIndex, lineId: string, excludePlanId?: string) {
+  const line = index.orderLinesById.get(lineId);
+  const order = line ? index.ordersById.get(line.orderId) : undefined;
+  const ordered = line ? round4(line.qty) : 0;
+  const limit = line ? round4(lineShipLimit(line, order?.governance?.contract).limit) : 0;
+  const shipped = round4(index.activeShippedByLineId.get(lineId) || 0);
+  const departed = round4(index.departedByLineId.get(lineId) || 0);
+  const totalPlanned = index.plannedByLineId.get(lineId) || 0;
+  const excludedPlanned = excludePlanId ? index.plannedByPlanAndLine.get(`${excludePlanId}\0${lineId}`) || 0 : 0;
+  const planned = round4(Math.max(0, totalPlanned - excludedPlanned));
+  const remaining = round4(Math.max(0, limit - shipped - planned));
+  const remainingOrdered = round4(Math.max(0, ordered - shipped - planned));
+  return { ordered, limit, shipped, departed, planned, remaining, remainingOrdered };
+}
+
+function lineAvailableQtyIndexed(index: ShippingPlanIndex, lineId: string, productionId?: string): number {
+  const lineBranches = index.activeProductionsByLineId.get(lineId) || [];
+  const branches = productionId ? lineBranches.filter(p => p.id === productionId) : lineBranches;
+  let completedSum = 0;
+  for (const branch of branches) {
+    completedSum += index.completionByProductionId.get(branch.id) || 0;
+  }
+  const completedFromBranches = round4(completedSum);
+  const stockAvailable = round4(index.stockAvailableByLineId.get(lineId) || 0);
+  let directFinished = 0;
+  if (!branches.length) {
+    let receiptSum = 0;
+    const purchases = index.activePurchasesByLineId.get(lineId);
+    if (purchases) {
+      for (const p of purchases) {
+        if (p.kind === 'finished' && p.state === 'approved') {
+          receiptSum += index.warehouseReceiptsByPurchaseId.get(p.id) || 0;
+        }
+      }
+    }
+    directFinished = round4(receiptSum);
+  }
+  return round4(Math.max(completedFromBranches, stockAvailable, directFinished));
+}
+
+function planReadinessIndexed(
+  index: ShippingPlanIndex,
+  plan: FulfillmentShippingPlan,
+): { ready: boolean; readyLines: number; totalLines: number; label: string } {
+  const totalLines = plan.lines.length;
+  if (!totalLines) return { ready: false, readyLines: 0, totalLines: 0, label: '生产中' };
+  let readyLines = 0;
+  for (const line of plan.lines) {
+    const avail = lineAvailableQtyIndexed(index, line.lineId, line.productionId);
+    if (avail >= line.quantity && avail > 0) readyLines++;
+  }
+  const ready = readyLines === totalLines;
+  return {
+    ready,
+    readyLines,
+    totalLines,
+    label: ready ? '已完工就绪' : readyLines > 0 ? '部分就绪' : '生产中',
+  };
+}
+
+type PlanDerived = {
+  factories: string[];
+  factorySet: Set<string>;
+  orderIds: string[];
+  qtyText: string;
+  poCodes: string[];
+  searchText: string;
+  shipment?: FulfillmentShipment;
+  readiness?: ReturnType<typeof planReadinessIndexed>;
+};
 
 function orderPoNumber(order: MistState['orders'][number] | undefined): string {
   const contract = order?.governance?.contract;
@@ -106,6 +305,8 @@ type PoolRow = {
   due: string;
   note: string;
   factories: string[];
+  factorySet: Set<string>;
+  searchText: string;
   ordered: number;
   limit: number;
   available: number;
@@ -140,6 +341,8 @@ export function ShippingPlansPanel({
   onOpenShipment: (shipmentId: string) => void;
   onOpenOrder?: (orderId: string, customerId: string, lineId: string) => void;
 }) {
+  useInterfaceLanguage();
+  isEnglishCatalogueLoaded();
   const { state, run, saving, pending } = useMistWorkspace();
   const toast = useToast();
   const [customerFilter, setCustomerFilter] = React.useState<string>(initialCustomerId || 'all');
@@ -167,28 +370,74 @@ export function ShippingPlansPanel({
   }, [domain]);
 
   const locked = saving || !!pending;
+  const planIndex = React.useMemo(() => buildShippingPlanIndex(state), [state]);
   const allPlans = React.useMemo(
     () => readShippingPlans(state).filter(p => p.domain === domain),
     [state, domain],
   );
+  const planMeta = React.useMemo(() => {
+    const planDerivedById = new Map<string, PlanDerived>();
+    let pendingCount = 0;
+    let convertedCount = 0;
+    if (!state) return { planDerivedById, pendingCount, convertedCount };
+    for (const plan of allPlans) {
+      if (plan.state === 'planned') pendingCount += 1;
+      else if (plan.state === 'converted') convertedCount += 1;
+      const factories = factoriesForPlanIndexed(planIndex, plan);
+      const factorySet = new Set(factories);
+      const orderIdSet = new Set<string>();
+      const unitTotals = new Map<string, number>();
+      const orderTextParts: string[] = [];
+      for (const l of plan.lines) {
+        orderIdSet.add(l.orderId);
+        const o = planIndex.ordersById.get(l.orderId);
+        const ol = planIndex.orderLinesById.get(l.lineId);
+        const unit = ol?.unit || '';
+        unitTotals.set(unit, round4((unitTotals.get(unit) || 0) + l.quantity));
+        orderTextParts.push(`${o?.code || ''} ${orderPoNumber(o)} ${ol?.style || ''} ${ol?.name || ''}`);
+      }
+      const orderIds = [...orderIdSet];
+      const qtyText = [...unitTotals.entries()].map(([u, q]) => `${q} ${u}`.trim()).join(' + ');
+      const poCodes = orderIds
+        .map(id => {
+          const o = planIndex.ordersById.get(id);
+          return orderPoNumber(o) || o?.code || '';
+        })
+        .filter(Boolean);
+      const searchText = `${plan.code} ${plan.customer} ${plan.consignee || ''} ${plan.portOfDischarge || ''} ${factories.join(' ')} ${orderTextParts.join(' ')}`.toLowerCase();
+      planDerivedById.set(plan.id, {
+        factories,
+        factorySet,
+        orderIds,
+        qtyText,
+        poCodes,
+        searchText,
+        shipment: plan.shipmentId ? planIndex.shipmentsById.get(plan.shipmentId) : undefined,
+        readiness: plan.state === 'planned' ? planReadinessIndexed(planIndex, plan) : undefined,
+      });
+    }
+    return { planDerivedById, pendingCount, convertedCount };
+  }, [state, allPlans, planIndex]);
 
   // 待发余量池：当前数据视野内、当前板块所有未排清的已批准外部订单条目
-  const allPoolRows = React.useMemo<PoolRow[]>(() => {
-    if (!state) return [];
-    const ordersById = new Map(state.orders.map(o => [o.id, o]));
+  const { allPoolRows, poolRowByLineId } = React.useMemo(() => {
+    if (!state) return { allPoolRows: [] as PoolRow[], poolRowByLineId: new Map<string, PoolRow>() };
     const rows: PoolRow[] = [];
     for (const line of state.orderLines) {
       if (isLineClosed(line)) continue;
-      const order = ordersById.get(line.orderId);
+      const order = planIndex.ordersById.get(line.orderId);
       if (!order || order.type !== domain || !isApprovedOpenExternalOrder(order)) continue;
-      const stats = shippingPlanLineStats(state, line.id);
+      const stats = lineStatsIndexed(planIndex, line.id);
       if (stats.remainingOrdered <= 0) continue;
       const extra = line as { due?: string; note?: string };
+      const poNumber = orderPoNumber(order);
+      const factories = factoriesForLineIndexed(planIndex, line.id);
+      const note = extra.note || '';
       rows.push({
         lineId: line.id,
         orderId: order.id,
         orderCode: order.code,
-        poNumber: orderPoNumber(order),
+        poNumber,
         customerId: order.customerId,
         customer: order.customer,
         domestic: isDomesticOrder(order),
@@ -196,45 +445,51 @@ export function ShippingPlansPanel({
         name: line.name,
         unit: line.unit || '',
         due: extra.due || order.due || '',
-        note: extra.note || '',
-        factories: factoriesForLine(state, line.id),
+        note,
+        factories,
+        factorySet: new Set(factories),
+        searchText: `${order.customer} ${order.code} ${poNumber} ${line.style} ${line.name} ${factories.join(' ')} ${note}`.toLowerCase(),
         ordered: stats.ordered,
         limit: stats.limit,
-        available: shippingPlanLineAvailableQty(state, line.id),
+        available: lineAvailableQtyIndexed(planIndex, line.id),
         shipped: stats.shipped,
         planned: stats.planned,
         remaining: stats.remaining,
         remainingOrdered: stats.remainingOrdered,
       });
     }
-    return rows.sort((a, b) => (a.due || '9999-12-31').localeCompare(b.due || '9999-12-31') || a.orderCode.localeCompare(b.orderCode));
-  }, [state, domain]);
+    rows.sort((a, b) => (a.due || '9999-12-31').localeCompare(b.due || '9999-12-31') || a.orderCode.localeCompare(b.orderCode));
+    const byLineId = new Map<string, PoolRow>();
+    for (const row of rows) byLineId.set(row.lineId, row);
+    return { allPoolRows: rows, poolRowByLineId: byLineId };
+  }, [state, domain, planIndex]);
 
   const customerOptions = React.useMemo(() => {
     const map = new Map<string, string>();
     for (const p of allPlans) map.set(p.customerId, p.customer);
     for (const r of allPoolRows) map.set(r.customerId, r.customer);
     if (initialCustomerId && !map.has(initialCustomerId)) {
-      const c = state?.customers.find(row => row.id === initialCustomerId);
+      const c = planIndex.customersById.get(initialCustomerId);
       if (c) map.set(c.id, c.name);
     }
     return [
       { value: 'all', label: '全部客户' },
       ...[...map.entries()].sort((a, b) => a[1].localeCompare(b[1])).map(([value, label]) => ({ value, label })),
     ];
-  }, [allPlans, allPoolRows, initialCustomerId, state]);
+  }, [allPlans, allPoolRows, initialCustomerId, planIndex.customersById]);
 
   const factoryOptions = React.useMemo(() => {
     const names = new Set<string>();
-    if (state) {
-      for (const p of allPlans) for (const f of factoriesForPlan(state, p)) names.add(f);
+    for (const p of allPlans) {
+      const derived = planMeta.planDerivedById.get(p.id);
+      if (derived) for (const f of derived.factories) names.add(f);
     }
     for (const r of allPoolRows) for (const f of r.factories) names.add(f);
     return [
       { value: 'all', label: '全部工厂' },
       ...[...names].sort().map(name => ({ value: name, label: name })),
     ];
-  }, [allPlans, allPoolRows, state]);
+  }, [allPlans, allPoolRows, planMeta.planDerivedById]);
 
   const needle = query.trim().toLowerCase();
 
@@ -244,33 +499,25 @@ export function ShippingPlansPanel({
       .filter(plan => {
         if (stateFilter !== 'all' && plan.state !== stateFilter) return false;
         if (customerFilter !== 'all' && plan.customerId !== customerFilter) return false;
-        const factories = factoriesForPlan(state, plan);
-        if (factoryFilter !== 'all' && !factories.includes(factoryFilter)) return false;
-        if (needle) {
-          const orderTexts = plan.lines.map(l => {
-            const o = state.orders.find(row => row.id === l.orderId);
-            const ol = state.orderLines.find(row => row.id === l.lineId);
-            return `${o?.code || ''} ${orderPoNumber(o)} ${ol?.style || ''} ${ol?.name || ''}`;
-          }).join(' ');
-          const haystack = `${plan.code} ${plan.customer} ${plan.consignee || ''} ${plan.portOfDischarge || ''} ${factories.join(' ')} ${orderTexts}`.toLowerCase();
-          if (!haystack.includes(needle)) return false;
-        }
+        const derived = planMeta.planDerivedById.get(plan.id);
+        if (!derived) return false;
+        if (factoryFilter !== 'all' && !derived.factorySet.has(factoryFilter)) return false;
+        if (needle && !derived.searchText.includes(needle)) return false;
         return true;
       })
       .sort((a, b) => a.targetDate.localeCompare(b.targetDate) || a.code.localeCompare(b.code));
-  }, [allPlans, stateFilter, customerFilter, factoryFilter, needle, state]);
+  }, [allPlans, stateFilter, customerFilter, factoryFilter, needle, state, planMeta.planDerivedById]);
 
   const filteredPool = React.useMemo(() => {
     return allPoolRows.filter(row => {
       if (customerFilter !== 'all' && row.customerId !== customerFilter) return false;
-      if (factoryFilter !== 'all' && !row.factories.includes(factoryFilter)) return false;
-      if (needle) {
-        const haystack = `${row.customer} ${row.orderCode} ${row.poNumber} ${row.style} ${row.name} ${row.factories.join(' ')} ${row.note}`.toLowerCase();
-        if (!haystack.includes(needle)) return false;
-      }
+      if (factoryFilter !== 'all' && !row.factorySet.has(factoryFilter)) return false;
+      if (needle && !row.searchText.includes(needle)) return false;
       return true;
     });
   }, [allPoolRows, customerFilter, factoryFilter, needle]);
+
+  const selectedLineIdSet = React.useMemo(() => new Set(selectedLineIds), [selectedLineIds]);
 
   const togglePoolRow = (lineId: string, checked: boolean) => {
     setSelectionError('');
@@ -280,18 +527,15 @@ export function ShippingPlansPanel({
   const preselectedLineRef = React.useRef('');
   React.useEffect(() => {
     if (!business || !initialOrderLineId || preselectedLineRef.current === initialOrderLineId) return;
-    if (!allPoolRows.some(row => row.lineId === initialOrderLineId)) return;
+    if (!poolRowByLineId.has(initialOrderLineId)) return;
     preselectedLineRef.current = initialOrderLineId;
     setSelectedLineIds(prev => (prev.includes(initialOrderLineId) ? prev : [...prev, initialOrderLineId]));
-  }, [business, initialOrderLineId, allPoolRows]);
+  }, [business, initialOrderLineId, poolRowByLineId]);
 
-  const focusedPoolRow = React.useMemo(
-    () => (initialOrderLineId ? allPoolRows.find(row => row.lineId === initialOrderLineId) : undefined),
-    [allPoolRows, initialOrderLineId],
-  );
+  const focusedPoolRow = initialOrderLineId ? poolRowByLineId.get(initialOrderLineId) : undefined;
 
   const buildPresetLine = (row: PoolRow, idx: number): EditorLine => {
-    const branches = state?.productions.filter(p => p.lineId === row.lineId && !p.closed) || [];
+    const branches = planIndex.activeProductionsByLineId.get(row.lineId) || [];
     const matchedProductionId =
       row.lineId === initialOrderLineId && initialProductionId && branches.some(b => b.id === initialProductionId)
         ? initialProductionId
@@ -309,7 +553,7 @@ export function ShippingPlansPanel({
   };
 
   const openPlanFromSelection = () => {
-    const picked = allPoolRows.filter(row => selectedLineIds.includes(row.lineId));
+    const picked = allPoolRows.filter(row => selectedLineIdSet.has(row.lineId));
     if (!picked.length) return;
     if (new Set(picked.map(r => r.customerId)).size > 1) {
       setSelectionError('不同客户的订单不能合并到同一出运计划，请先按单一客户勾选');
@@ -386,7 +630,7 @@ export function ShippingPlansPanel({
       width: 'minmax(120px,1fr)',
       hideOnMobile: true,
       render: plan => {
-        const list = state ? factoriesForPlan(state, plan) : [];
+        const list = planMeta.planDerivedById.get(plan.id)?.factories || [];
         return <span className="mist-muted">{list.length ? list.join('、') : '—'}</span>;
       },
     },
@@ -395,20 +639,13 @@ export function ShippingPlansPanel({
       header: '明细与总量',
       width: 'minmax(150px,1.3fr)',
       render: plan => {
-        const orderIds = [...new Set(plan.lines.map(l => l.orderId))];
-        const unitTotals = new Map<string, number>();
-        for (const l of plan.lines) {
-          const unit = state?.orderLines.find(row => row.id === l.lineId)?.unit || '';
-          unitTotals.set(unit, round4((unitTotals.get(unit) || 0) + l.quantity));
-        }
-        const qtyText = [...unitTotals.entries()].map(([u, q]) => `${q} ${u}`.trim()).join(' + ');
-        const poCodes = orderIds.map(id => {
-          const o = state?.orders.find(row => row.id === id);
-          return orderPoNumber(o) || o?.code || '';
-        }).filter(Boolean);
+        const derived = planMeta.planDerivedById.get(plan.id);
+        const orderCount = derived?.orderIds.length ?? 0;
+        const qtyText = derived?.qtyText || '';
+        const poCodes = derived?.poCodes || [];
         return (
           <div className="mist-col" style={{ gap: 2 }}>
-            <span>{ui`${orderIds.length} 单 · ${plan.lines.length} 行 · ${qtyText}`}</span>
+            <span>{ui`${orderCount} 单 · ${plan.lines.length} 行 · ${qtyText}`}</span>
             {!!poCodes.length && <small className="mist-muted">{poCodes.slice(0, 3).join('、')}{poCodes.length > 3 ? '…' : ''}</small>}
           </div>
         );
@@ -419,9 +656,10 @@ export function ShippingPlansPanel({
       header: '状态与就绪度',
       width: '132px',
       render: plan => {
-        if (!state) return null;
+        const derived = planMeta.planDerivedById.get(plan.id);
+        if (!derived) return null;
         if (plan.state !== 'planned') {
-          const shp = plan.shipmentId ? state.fulfillment.shipments.find(s => s.id === plan.shipmentId) : undefined;
+          const shp = derived.shipment;
           return (
             <div className="mist-col" style={{ gap: 4, alignItems: 'flex-start' }}>
               <Pill tone={plan.state === 'converted' ? 'ok' : 'neutral'}>{uiText(PLAN_STATE_LABEL[plan.state])}</Pill>
@@ -429,7 +667,7 @@ export function ShippingPlansPanel({
             </div>
           );
         }
-        const ready = shippingPlanReadiness(state, plan);
+        const ready = derived.readiness ?? { ready: false, readyLines: 0, totalLines: 0, label: '生产中' };
         return (
           <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}>
             <Pill tone={ready.ready ? 'ok' : ready.readyLines > 0 ? 'accent' : 'warn'}>{uiText(ready.label)}</Pill>
@@ -499,7 +737,7 @@ export function ShippingPlansPanel({
             render: (row: PoolRow) => (
               <Checkbox
                 label={<span className="mist-sr-only">{ui`勾选 ${row.orderCode} ${row.style}`}</span>}
-                checked={selectedLineIds.includes(row.lineId)}
+                checked={selectedLineIdSet.has(row.lineId)}
                 onChange={checked => togglePoolRow(row.lineId, checked)}
               />
             ),
@@ -643,16 +881,12 @@ export function ShippingPlansPanel({
       <Card>
         <CardHeader
           title={ui`已编排出运计划（${filteredPlans.length}）`}
-          tools={(() => {
-            const pendingCount = allPlans.filter(p => p.state === 'planned').length;
-            const convertedCount = allPlans.filter(p => p.state === 'converted').length;
-            return (
-              <div className="mist-row" style={{ gap: 6 }}>
-                <Pill tone={pendingCount > 0 ? 'accent' : 'neutral'}>{ui`待转 ${pendingCount}`}</Pill>
-                {convertedCount > 0 && <Pill tone="ok">{ui`已转 ${convertedCount}`}</Pill>}
-              </div>
-            );
-          })()}
+          tools={
+            <div className="mist-row" style={{ gap: 6 }}>
+              <Pill tone={planMeta.pendingCount > 0 ? 'accent' : 'neutral'}>{ui`待转 ${planMeta.pendingCount}`}</Pill>
+              {planMeta.convertedCount > 0 && <Pill tone="ok">{ui`已转 ${planMeta.convertedCount}`}</Pill>}
+            </div>
+          }
         />
         <DataTable
           ariaLabel={uiText('出运计划列表')}
@@ -720,6 +954,7 @@ export function ShippingPlansPanel({
       {editorState && (
         <ShippingPlanEditorDialog
           state={state}
+          planIndex={planIndex}
           domain={domain}
           plan={editorState.plan}
           presetLines={editorState.presetLines}
@@ -761,6 +996,7 @@ export function ShippingPlansPanel({
 
 function ShippingPlanEditorDialog({
   state,
+  planIndex,
   domain,
   plan,
   presetLines,
@@ -769,6 +1005,7 @@ function ShippingPlanEditorDialog({
   onSaved,
 }: {
   state: MistState;
+  planIndex: ShippingPlanIndex;
   domain: 'garment' | 'fabric';
   plan?: FulfillmentShippingPlan;
   presetLines?: EditorLine[];
@@ -776,6 +1013,8 @@ function ShippingPlanEditorDialog({
   onClose: () => void;
   onSaved: () => void;
 }) {
+  const locale = useInterfaceLanguage();
+  const englishReady = isEnglishCatalogueLoaded();
   const { run, saving, pending } = useMistWorkspace();
   const [targetDate, setTargetDate] = React.useState(plan?.targetDate || today());
   const [consignee, setConsignee] = React.useState(plan?.consignee || '');
@@ -785,7 +1024,7 @@ function ShippingPlanEditorDialog({
   const [lines, setLines] = React.useState<EditorLine[]>(() => {
     if (plan) {
       return plan.lines.map((l, i) => {
-        const activeBranches = state.productions.filter(p => p.lineId === l.lineId && !p.closed);
+        const activeBranches = planIndex.activeProductionsByLineId.get(l.lineId) || [];
         const normalizedProductionId = l.productionId || (activeBranches.length === 1 ? activeBranches[0].id : undefined);
         return {
           key: `edit-${i}-${l.lineId}`,
@@ -803,8 +1042,33 @@ function ShippingPlanEditorDialog({
   const [busy, setBusy] = React.useState(false);
   const [failure, setFailure] = React.useState('');
 
-  const eligibleCandidates = React.useMemo(() => {
-    const ordersById = new Map(state.orders.map(o => [o.id, o]));
+  const currentSnapshot = React.useMemo(
+    () =>
+      stableJson({
+        targetDate,
+        consignee,
+        portOfDischarge,
+        mode,
+        note,
+        lines: lines.map(row => ({
+          orderId: row.orderId,
+          lineId: row.lineId,
+          productionId: row.productionId || '',
+          quantity: row.quantity,
+          note: row.note,
+        })),
+      }),
+    [targetDate, consignee, portOfDischarge, mode, note, lines],
+  );
+  const initialSnapshotRef = React.useRef<string | null>(null);
+  if (initialSnapshotRef.current === null) initialSnapshotRef.current = currentSnapshot;
+  const unsaved = useUnsavedGuard({ dirty: currentSnapshot !== initialSnapshotRef.current });
+  const requestClose = () => {
+    if (!busy) unsaved.guard(onClose);
+  };
+
+  const eligibleData = React.useMemo(() => {
+    const planLineIdSet = new Set(plan?.lines.map(pl => pl.lineId));
     const items: Array<{
       value: string;
       orderId: string;
@@ -816,18 +1080,18 @@ function ShippingPlanEditorDialog({
       unit: string;
       label: string;
     }> = [];
-    const seenValues = new Set<string>();
+    const candidateByValue = new Map<string, (typeof items)[number]>();
     const pushUnique = (item: (typeof items)[number]) => {
-      if (seenValues.has(item.value)) return;
-      seenValues.add(item.value);
+      if (candidateByValue.has(item.value)) return;
+      candidateByValue.set(item.value, item);
       items.push(item);
     };
     for (const line of state.orderLines) {
       if (isLineClosed(line)) continue;
-      const order = ordersById.get(line.orderId);
+      const order = planIndex.ordersById.get(line.orderId);
       if (!order || order.type !== domain || !isApprovedOpenExternalOrder(order)) continue;
-      const stats = shippingPlanLineStats(state, line.id, plan?.id);
-      if (stats.remaining <= 0 && !plan?.lines.some(pl => pl.lineId === line.id)) continue;
+      const stats = lineStatsIndexed(planIndex, line.id, plan?.id);
+      if (stats.remaining <= 0 && !planLineIdSet.has(line.id)) continue;
       const po = orderPoNumber(order);
       const extra = line as { due?: string; note?: string };
       const cleanNote = typeof extra.note === 'string' ? extra.note.trim().replace(/^[\s·]+|[\s·]+$/g, '') : '';
@@ -836,7 +1100,7 @@ function ShippingPlanEditorDialog({
         cleanNote ? cleanNote.slice(0, 20) : '',
         ui`可排 ${stats.remaining} ${line.unit}`,
       ].filter(Boolean).join(' · ');
-      const branches = state.productions.filter(p => p.lineId === line.id && !p.closed);
+      const branches = planIndex.activeProductionsByLineId.get(line.id) || [];
       if (branches.length > 0) {
         for (const branch of branches) {
           pushUnique({
@@ -864,13 +1128,26 @@ function ShippingPlanEditorDialog({
         });
       }
     }
-    return items;
-  }, [state, domain, plan]);
+    return { eligibleCandidates: items, candidateByValue };
+  }, [state, planIndex, domain, plan, locale, englishReady]);
 
   const anchorOrder = React.useMemo(() => {
     const firstOrderId = lines.find(l => l.orderId)?.orderId;
-    return firstOrderId ? state.orders.find(o => o.id === firstOrderId) : undefined;
-  }, [lines, state.orders]);
+    return firstOrderId ? planIndex.ordersById.get(firstOrderId) : undefined;
+  }, [lines, planIndex.ordersById]);
+
+  const baseOptionData = React.useMemo(() => {
+    const filtered = eligibleData.eligibleCandidates.filter(item => {
+      if (anchorOrder) {
+        return item.customerId === anchorOrder.customerId && item.domestic === isDomesticOrder(anchorOrder);
+      }
+      if (defaultCustomerId && !plan) return item.customerId === defaultCustomerId;
+      return true;
+    });
+    const baseValueSet = new Set(filtered.map(item => item.value));
+    const baseOptions = [emptyOption, ...filtered.map(item => ({ value: item.value, label: item.label }))];
+    return { baseValueSet, baseOptions };
+  }, [eligibleData.eligibleCandidates, anchorOrder, defaultCustomerId, plan]);
 
   const optionsForRow = (row: EditorLine) => {
     const currentValue = row.lineId
@@ -878,34 +1155,36 @@ function ShippingPlanEditorDialog({
         ? `prod:${row.orderId}:${row.lineId}:${row.productionId}`
         : `line:${row.orderId}:${row.lineId}`
       : '';
-    const filtered = eligibleCandidates.filter(item => {
-      if (item.value === currentValue) return true;
-      if (anchorOrder) {
-        return item.customerId === anchorOrder.customerId && item.domestic === isDomesticOrder(anchorOrder);
-      }
-      if (defaultCustomerId && !plan) return item.customerId === defaultCustomerId;
-      return true;
-    });
-    const opts = [emptyOption, ...filtered.map(item => ({ value: item.value, label: item.label }))];
-    // 兼容历史计划：同一订单条目存在多个活跃生产分支且原计划行未绑定 productionId 时，保留当前值以便回显，但不向其它行重复扩散
-    if (currentValue && !filtered.some(item => item.value === currentValue)) {
-      const order = state.orders.find(o => o.id === row.orderId);
-      const line = state.orderLines.find(l => l.id === row.lineId);
-      if (order && line) {
-        const stats = shippingPlanLineStats(state, line.id, plan?.id);
-        const po = orderPoNumber(order);
-        const branch = row.productionId ? state.productions.find(p => p.id === row.productionId) : undefined;
-        opts.push({
-          value: currentValue,
-          label: [order.customer, po || order.code, `${line.style} · ${line.name}`, branch?.factory || '', ui`可排 ${stats.remaining} ${line.unit}`].filter(Boolean).join(' · '),
-        });
-      }
+    if (!currentValue || baseOptionData.baseValueSet.has(currentValue)) {
+      return baseOptionData.baseOptions;
     }
-    return opts;
+    const existingCandidate = eligibleData.candidateByValue.get(currentValue);
+    if (existingCandidate) {
+      return [
+        emptyOption,
+        ...eligibleData.eligibleCandidates
+          .filter(item => item.value === currentValue || baseOptionData.baseValueSet.has(item.value))
+          .map(item => ({ value: item.value, label: item.label })),
+      ];
+    }
+    // 兼容历史计划：同一订单条目存在多个活跃生产分支且原计划行未绑定 productionId 时，保留当前值以便回显，但不向其它行重复扩散
+    const order = planIndex.ordersById.get(row.orderId);
+    const line = planIndex.orderLinesById.get(row.lineId);
+    if (!order || !line) return baseOptionData.baseOptions;
+    const stats = lineStatsIndexed(planIndex, line.id, plan?.id);
+    const po = orderPoNumber(order);
+    const branch = row.productionId ? planIndex.productionsById.get(row.productionId) : undefined;
+    return [
+      ...baseOptionData.baseOptions,
+      {
+        value: currentValue,
+        label: [order.customer, po || order.code, `${line.style} · ${line.name}`, branch?.factory || '', ui`可排 ${stats.remaining} ${line.unit}`].filter(Boolean).join(' · '),
+      },
+    ];
   };
 
   const selectCandidate = (index: number, value: string) => {
-    const item = eligibleCandidates.find(c => c.value === value);
+    const item = eligibleData.candidateByValue.get(value);
     setLines(all =>
       all.map((row, i) =>
         i === index
@@ -952,6 +1231,7 @@ function ShippingPlanEditorDialog({
       return;
     }
     setBusy(true);
+    unsaved.release();
     try {
       await run({
         type: 'fulfillment.shippingPlans.save',
@@ -967,6 +1247,7 @@ function ShippingPlanEditorDialog({
       });
       onSaved();
     } catch (e) {
+      unsaved.restore();
       setFailure(e instanceof Error ? e.message : '出运计划未保存');
     } finally {
       setBusy(false);
@@ -974,20 +1255,21 @@ function ShippingPlanEditorDialog({
   };
 
   return (
-    <Dialog
-      open={true}
-      title={uiText(plan ? `编辑出运计划 ${plan.code}` : '新建出运计划')}
-      width={780}
-      onClose={() => { if (!busy) onClose(); }}
-      footer={
-        <>
-          <Button disabled={busy} onClick={onClose}>{uiText('取消')}</Button>
-          <Button variant="primary" loading={busy} disabled={busy || saving || !!pending} onClick={() => void submit()}>
-            {uiText(plan ? '保存修改' : '保存计划')}
-          </Button>
-        </>
-      }
-    >
+    <>
+      <Dialog
+        open={true}
+        title={uiText(plan ? `编辑出运计划 ${plan.code}` : '新建出运计划')}
+        width={780}
+        onClose={requestClose}
+        footer={
+          <>
+            <Button disabled={busy} onClick={requestClose}>{uiText('取消')}</Button>
+            <Button variant="primary" loading={busy} disabled={busy || saving || !!pending} onClick={() => void submit()}>
+              {uiText(plan ? '保存修改' : '保存计划')}
+            </Button>
+          </>
+        }
+      >
       <div className="mist-col" style={{ gap: 14 }}>
         {failure && <FailureNotice title="出运计划未保存" detail={failure} />}
         <FormGrid>
@@ -1080,6 +1362,8 @@ function ShippingPlanEditorDialog({
           <TextArea aria-label={uiText('计划备注')} value={note} onChange={e => setNote(e.target.value)} />
         </Field>
       </div>
-    </Dialog>
+      </Dialog>
+      {unsaved.dialog}
+    </>
   );
 }

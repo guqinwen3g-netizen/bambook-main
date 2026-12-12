@@ -1,7 +1,7 @@
 import {describe,it,expect} from 'vitest';
 import {applyMistCommand,createMistState,type MistContext,type MistState} from './mistWorkspace';
 import {createOrderGovernance,applyOrderGovernanceCommand,getOrderGovernanceReviews,type OrderGovernanceInput,type OrderGovernanceCommand} from './mistOrderGovernance';
-import {lineToleranceStatus,toleranceText,TOLERANCE_NONE,assertOrderLineOpen,assertShipmentWithinTolerance,shipmentToleranceCheck,approvedOverShip,orderInvoicedByLine} from './mistOrderClosure';
+import {lineToleranceStatus,toleranceText,TOLERANCE_NONE,assertOrderLineOpen,assertShipmentWithinTolerance,shipmentToleranceCheck,approvedOverShip,orderInvoicedByLine,orderInvoiceCapProblem} from './mistOrderClosure';
 import {assertOrderFundingIntegrity,orderFundingCoveredAmount} from './mistOrderFunding';
 import {applyFulfillmentCommand,type FulfillmentCommand} from './mistFulfillment';
 import {applyPlatformCommand} from './mistPlatform';
@@ -297,5 +297,18 @@ describe('invoicing headroom uses the actual amounts of issued invoices',()=>{
   delete (invoice as {issuedLinePrices?:unknown}).issuedLinePrices;invoice.amount=10;
   const split=orderInvoicedByLine(f.state,'order');
   expect(split.amount).toEqual(new Map([['line',333],['line-b',667]]));expect(split.qty).toEqual(new Map([['line',1],['line-b',1]]));
+ });
+ it('enforces shipped over-tolerance cap with BigInt lineAmountMinor only when allowShippedOverTolerance is enabled',()=>{
+  const f=approved([{id:'line',style:'A',name:'面料',qty:1,price:7}]);
+  const order=f.state.orders[0];
+  order.governance!.contract.overPercent=5;
+  // 1.005 × 7 = 7.035 -> BigInt lineAmountMinor 精确四舍五入为 7.04（消除浮点 7.034999... 截断误差）
+  f.state.fulfillment.shipments.push({id:'s-frac',code:'S-FRAC',customerId:'customer',customer:'客户',domain:'fabric',consignee:'客户',mode:'sea',portOfLoading:'',portOfDischarge:'',incoterm:'',plannedDate:'2026-11-25',booking:'',lines:[{lineId:'line',orderId:'order',quantity:1.005,factoryConfirmedAt:f.c.now}],note:'',fileIds:[],state:'departed',requestedBy:'单证',requesterId:'docs',createdAt:f.c.now} as never);
+  // 未开启 allowShippedOverTolerance（旧独立开票）：即使已有合法溢装出运，仍严格锁定 100% 合同额 7.00
+  expect(orderInvoiceCapProblem(f.state,order,{amount:7.01})).toBe('total');
+  expect(orderInvoiceCapProblem(f.state,order,{amount:7})).toBeNull();
+  // 开启 allowShippedOverTolerance（纯内销国内发票）：按 min(1.005, 1.05) × 7 = 7.04 精准放行，7.05 拦截
+  expect(orderInvoiceCapProblem(f.state,order,{amount:7.04,allowShippedOverTolerance:true})).toBeNull();
+  expect(orderInvoiceCapProblem(f.state,order,{amount:7.05,allowShippedOverTolerance:true})).toBe('total');
  });
 });

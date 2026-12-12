@@ -502,4 +502,102 @@ describe('纯内销 / 国内贸易轻路径', () => {
     expect(() => f.run({ type: 'fulfillment.shipments.depart', payload: { id: shipmentId, at: '2026-10-16T08:00:00Z', evidence: '顺丰揽收', fileIds: [] } })).not.toThrow();
     expect(f.state.fulfillment.shipments.find(s => s.id === shipmentId)?.state).toBe('departed');
   });
+
+  it('纯内销订单合法溢装（overPercent: 5）实发 1040 米支持开票 117,520 CNY，超实发量与无溢装发运均严格拦截', () => {
+    const f = setupDomestic();
+    const order = f.state.orders.find(o => o.id === 'ord-dom')!;
+    const line = f.state.orderLines.find(l => l.id === 'line-dom')!;
+    // 1000 米 × 113 CNY = 113,000 CNY，约定溢装 +5%（上限 1050 米 = 118,650 CNY）
+    order.qty = 1000;
+    order.amount = 113000;
+    order.governance!.contract.overPercent = 5;
+    order.governance!.contract.shortPercent = 5;
+    line.qty = 1000;
+    line.unit = '米';
+    line.price = 113;
+    order.governance!.approvedSnapshot!.contract.overPercent = 5;
+    order.governance!.approvedSnapshot!.contract.shortPercent = 5;
+    order.governance!.approvedSnapshot!.lines[0] = {
+      ...order.governance!.approvedSnapshot!.lines[0]!,
+      qty: 1000,
+      unit: '米',
+      price: 113,
+    };
+    // 清空默认发运，先验证“无溢装发运事实时仍严格等于 100% 原合同额”
+    f.state.fulfillment.shipments = [];
+
+    expect(() => f.run({
+      type: 'finance.domesticInvoice.issue',
+      payload: { orderId: 'ord-dom', amount: 113000.01, vatRate: 13, due: '2026-11-30' },
+    })).toThrow(/超过订单尚未开票金额/);
+
+    // 已取消的溢装发运不抬高开票上限
+    f.state.fulfillment.shipments.push({
+      id: 'shp-dom-cancel', code: 'SHP-DOM-C', customerId: 'cust-cn', customer: '华东品牌服饰有限公司',
+      domain: 'fabric', tradeScope: 'domestic', consignee: '上海青浦仓', mode: 'sea',
+      portOfLoading: '', portOfDischarge: '', incoterm: '', plannedDate: '2026-10-14', booking: '',
+      lines: [{ lineId: 'line-dom', orderId: 'ord-dom', quantity: 1040, factoryConfirmedAt: '2026-10-12' }],
+      note: '', fileIds: [], state: 'cancelled', requestedBy: '林舒', requesterId: 'demo-finance', createdAt: '2026-10-12T04:00:00Z',
+    });
+    expect(() => f.run({
+      type: 'finance.domesticInvoice.issue',
+      payload: { orderId: 'ord-dom', amount: 113000.01, vatRate: 13, due: '2026-11-30' },
+    })).toThrow(/超过订单尚未开票金额/);
+
+    // 实发离港 1040 米（在 1050 米合法溢装上限内）：可合法开票 117,520 CNY（1040 × 113），超 1040 米仍拦截
+    f.state.fulfillment.shipments.push({
+      id: 'shp-dom-over', code: 'SHP-DOM-OVER', customerId: 'cust-cn', customer: '华东品牌服饰有限公司',
+      domain: 'fabric', tradeScope: 'domestic', consignee: '上海青浦仓', mode: 'sea',
+      portOfLoading: '', portOfDischarge: '', incoterm: '', plannedDate: '2026-10-15', booking: '',
+      lines: [{ lineId: 'line-dom', orderId: 'ord-dom', quantity: 1040, factoryConfirmedAt: '2026-10-12' }],
+      note: '实发合法溢装 1040 米', fileIds: [], state: 'departed', departedAt: '2026-10-15T04:00:00Z',
+      requestedBy: '林舒', requesterId: 'demo-finance', createdAt: '2026-10-12T04:00:00Z',
+    });
+
+    // 超出实发 1040 米（即使在 1050 米溢装上限内）也必须拦截
+    expect(() => f.run({
+      type: 'finance.domesticInvoice.issue',
+      payload: { orderId: 'ord-dom', shipmentId: 'shp-dom-over', amount: 117520.01, vatRate: 13, due: '2026-11-30' },
+    })).toThrow(/超过订单尚未开票金额/);
+
+    // 精确按实发 1040 米开票 117,520 CNY 成功，并可确认应收 + 全额收款核销
+    const issued = f.run({
+      type: 'finance.domesticInvoice.issue',
+      payload: { orderId: 'ord-dom', shipmentId: 'shp-dom-over', amount: 117520, vatRate: 13, due: '2026-11-30', issuedAt: '2026-10-16' },
+    });
+    const inv = f.state.invoices.find(i => i.id === issued.invoiceId)!;
+    expect(inv).toMatchObject({ amount: 117520, vatRate: 13, taxAmount: 13520, invoiceKind: 'domestic_vat' });
+
+    // 开满 117,520 后再开 0.01 拦截
+    expect(() => f.run({
+      type: 'finance.domesticInvoice.issue',
+      payload: { orderId: 'ord-dom', amount: 0.01, vatRate: 13, due: '2026-11-30' },
+    })).toThrow(/超过订单尚未开票金额/);
+
+    f.run({ type: 'finance.receivable.confirm', payload: { invoiceId: inv.id } });
+    f.run({
+      type: 'finance.importReceipts',
+      payload: { receipts: [{ date: '2026-10-17', payer: '华东品牌服饰有限公司', amount: 117520, currency: 'CNY', ref: 'CN-OVER-001' }] },
+    });
+    f.run({ type: 'finance.reconcile', payload: { receiptId: f.state.receipts[0]!.id, invoiceId: inv.id } });
+    expect(f.state.invoices.find(i => i.id === inv.id)!.open).toBe(0);
+
+    // 即使存在超出溢装上限 1050 米的异常发运（1060 米），开票上限仍严格封顶于 lineShipLimit (1050 × 113 = 118,650)
+    f.state.fulfillment.shipments.push({
+      id: 'shp-dom-excess', code: 'SHP-DOM-EXCESS', customerId: 'cust-cn', customer: '华东品牌服饰有限公司',
+      domain: 'fabric', tradeScope: 'domestic', consignee: '上海青浦仓', mode: 'sea',
+      portOfLoading: '', portOfDischarge: '', incoterm: '', plannedDate: '2026-10-16', booking: '',
+      lines: [{ lineId: 'line-dom', orderId: 'ord-dom', quantity: 20, factoryConfirmedAt: '2026-10-15' }],
+      note: '', fileIds: [], state: 'departed', departedAt: '2026-10-16T04:00:00Z',
+      requestedBy: '林舒', requesterId: 'demo-finance', createdAt: '2026-10-15T04:00:00Z',
+    });
+    expect(() => f.run({
+      type: 'finance.domesticInvoice.issue',
+      payload: { orderId: 'ord-dom', amount: 1130.01, vatRate: 13, due: '2026-11-30' },
+    })).toThrow(/超过订单尚未开票金额/);
+    expect(() => f.run({
+      type: 'finance.domesticInvoice.issue',
+      payload: { orderId: 'ord-dom', amount: 1130, vatRate: 13, due: '2026-11-30' },
+    })).not.toThrow();
+  });
 });

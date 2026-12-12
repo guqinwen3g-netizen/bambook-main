@@ -1,0 +1,409 @@
+// @vitest-environment jsdom
+import React, { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getAllByRole, getByRole, queryByRole } from '@testing-library/dom';
+import { MistRoot, ToastProvider } from '../../../../../components/mist';
+import { PageNavigationGuardContext, usePageNavigationController } from '../../../../../components/mist/pageNavigation';
+import { createMistState, type MistState } from '../../../../../server/src/shared/mistWorkspace';
+import type { FulfillmentShippingPlan } from '../../../../../server/src/shared/mistShippingPlan';
+import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../../services/interfaceLanguage';
+
+const store = vi.hoisted(() => ({
+  state: null as MistState | null,
+  workspace: { id: 'w', revision: 0 },
+  loading: false,
+  error: '',
+  saving: false,
+  pending: null,
+  run: vi.fn(),
+  refresh: vi.fn(),
+}));
+vi.mock('../../runtime/workspace', () => ({ useMistWorkspace: () => store }));
+
+import { ShippingPlansPanel } from './ShippingPlansPanel';
+
+(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+
+let host: HTMLElement;
+let root: Root;
+let attemptNav: (proceed: () => void) => void = proceed => proceed();
+const onConvertToShipment = vi.fn();
+const onOpenShipment = vi.fn();
+const onOpenOrder = vi.fn();
+
+function GuardHost({ children }: { children: React.ReactNode }) {
+  const controller = usePageNavigationController();
+  attemptNav = controller.attempt;
+  return (
+    <PageNavigationGuardContext.Provider value={controller.register}>
+      {children}
+    </PageNavigationGuardContext.Provider>
+  );
+}
+
+function renderPanel(props: Partial<React.ComponentProps<typeof ShippingPlansPanel>> = {}) {
+  act(() =>
+    root.render(
+      <MistRoot>
+        <ToastProvider>
+          <GuardHost>
+            <ShippingPlansPanel
+              domain="garment"
+              business={true}
+              onConvertToShipment={onConvertToShipment}
+              onOpenShipment={onOpenShipment}
+              onOpenOrder={onOpenOrder}
+              {...props}
+            />
+          </GuardHost>
+        </ToastProvider>
+      </MistRoot>,
+    ),
+  );
+}
+
+async function click(node: HTMLElement) {
+  await act(async () => node.click());
+}
+
+function typeInto(input: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  act(() => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value')!.set!.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+
+function seedState(): MistState {
+  const s = createMistState(
+    { id: () => crypto.randomUUID(), now: '2026-12-10T10:00:00Z', actorName: '经办人' },
+    'empty',
+  );
+  s.customers.push({ id: 'c1', name: 'Cedar' } as any, { id: 'c2', name: 'Nordic' } as any);
+  s.orders.push(
+    {
+      id: 'o1',
+      code: 'SO-1',
+      type: 'garment',
+      customerId: 'c1',
+      customer: 'Cedar',
+      currency: 'USD',
+      amount: 1000,
+      state: '生产中',
+      governance: {
+        status: 'approved',
+        contract: { kind: 'external', poNumber: 'PO-101', incoterm: 'FOB 上海', preShipmentPercent: 0 },
+      },
+    } as any,
+    {
+      id: 'o2',
+      code: 'SO-2',
+      type: 'garment',
+      customerId: 'c1',
+      customer: 'Cedar',
+      currency: 'USD',
+      amount: 2000,
+      state: '生产中',
+      governance: {
+        status: 'approved',
+        contract: { kind: 'external', poNumber: 'PO-102', incoterm: 'FOB 上海', preShipmentPercent: 0 },
+      },
+    } as any,
+  );
+  s.orderLines.push(
+    {
+      id: 'l1',
+      orderId: 'o1',
+      name: '大衣',
+      style: 'COAT-1',
+      img: '',
+      qty: 100,
+      unit: '件',
+      price: 10,
+      made: 100,
+      qc: 100,
+      due: '2027-01-10',
+    } as any,
+    {
+      id: 'l2',
+      orderId: 'o2',
+      name: '风衣',
+      style: 'TRENCH-1',
+      img: '',
+      qty: 80,
+      unit: '件',
+      price: 25,
+      made: 0,
+      qc: 0,
+      due: '2027-01-20',
+      note: '二批配色',
+    } as any,
+  );
+  s.productions.push(
+    {
+      id: 'p1',
+      code: 'PR-1',
+      orderId: 'o1',
+      lineId: 'l1',
+      order: 'SO-1',
+      name: '大衣',
+      factory: '华泰成衣厂',
+      qty: 100,
+      due: '2027-01-05',
+      pct: 100,
+      img: '',
+      col: 'done',
+    },
+    {
+      id: 'p2',
+      code: 'PR-2',
+      orderId: 'o2',
+      lineId: 'l2',
+      order: 'SO-2',
+      name: '风衣',
+      factory: '宏远成衣厂',
+      qty: 80,
+      due: '2027-01-15',
+      pct: 20,
+      img: '',
+      col: 'cut',
+    },
+  );
+  s.fulfillment.productionFacts.push({
+    productionId: 'p1',
+    sizes: [],
+    completion: {
+      quantity: 100,
+      date: '2026-12-08',
+      evidence: '已完工',
+      actor: '后勤',
+      at: '2026-12-08T08:00:00Z',
+      fileIds: [],
+    },
+  } as any);
+  const plans: FulfillmentShippingPlan[] = [
+    {
+      id: 'spl-1',
+      code: 'SPL-2612-001',
+      customerId: 'c1',
+      customer: 'Cedar',
+      domain: 'garment',
+      targetDate: '2027-01-15',
+      consignee: 'PT. DAESE',
+      portOfDischarge: 'Jakarta',
+      mode: 'sea',
+      lines: [
+        { orderId: 'o1', lineId: 'l1', productionId: 'p1', quantity: 40 },
+        { orderId: 'o2', lineId: 'l2', productionId: 'p2', quantity: 20 },
+      ],
+      note: '首票排期',
+      state: 'planned',
+      ownerId: 'biz',
+      ownerName: '经办人',
+      createdAt: '2026-12-09T00:00:00Z',
+      updatedAt: '2026-12-09T00:00:00Z',
+    },
+  ];
+  (s.fulfillment as any).shippingPlans = plans;
+  return s;
+}
+
+beforeEach(() => {
+  store.state = seedState();
+  store.loading = false;
+  store.saving = false;
+  store.pending = null;
+  store.error = '';
+  store.run.mockReset();
+  store.run.mockResolvedValue({ result: {} });
+  onConvertToShipment.mockReset();
+  onOpenShipment.mockReset();
+  onOpenOrder.mockReset();
+  host = document.createElement('div');
+  document.body.appendChild(host);
+  root = createRoot(host);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+});
+
+describe('ShippingPlansPanel pre-indexing and ShippingPlanEditorDialog useUnsavedGuard', () => {
+  it('closes ShippingPlanEditorDialog immediately when clean or reverted to initial snapshot without false-positive guard', async () => {
+    renderPanel();
+
+    // 1. Clean new dialog closes immediately on 取消
+    await click(getByRole(host, 'button', { name: '新建出运计划', exact: true }));
+    let editor = getByRole(document.body, 'dialog', { name: '新建出运计划' });
+    await click(getByRole(editor, 'button', { name: '取消', exact: true }));
+    expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+    expect(queryByRole(document.body, 'dialog', { name: '新建出运计划' })).toBeNull();
+
+    // 2. Clean edit dialog closes immediately on scrim click and Escape
+    const planTable = getByRole(host, 'table', { name: '出运计划列表' });
+    await click(getByRole(planTable, 'button', { name: '编辑', exact: true }));
+    editor = getByRole(document.body, 'dialog', { name: '编辑出运计划 SPL-2612-001' });
+    const scrim = document.body.querySelector('.mist-scrim') as HTMLElement;
+    await click(scrim);
+    expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+    expect(queryByRole(document.body, 'dialog', { name: '编辑出运计划 SPL-2612-001' })).toBeNull();
+
+    // 3. Edit field then revert to initial value -> clean again -> closes on Escape without guard
+    await click(getByRole(planTable, 'button', { name: '编辑', exact: true }));
+    editor = getByRole(document.body, 'dialog', { name: '编辑出运计划 SPL-2612-001' });
+    const consigneeInput = getByRole(editor, 'textbox', { name: '拟发收货方 / 指定成衣厂' }) as HTMLInputElement;
+    typeInto(consigneeInput, 'TEMP RECEIVER');
+    typeInto(consigneeInput, 'PT. DAESE');
+    // Also add a row and remove it back -> still clean
+    await click(getByRole(editor, 'button', { name: '增加条目', exact: true }));
+    const removeButtons = getAllByRole(editor, 'button', { name: '移除条目', exact: true });
+    await click(removeButtons[removeButtons.length - 1]);
+
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+    expect(queryByRole(document.body, 'dialog', { name: '编辑出运计划 SPL-2612-001' })).toBeNull();
+  });
+
+  it('intercepts cancel, scrim, Escape, in-app navigation, and beforeunload when dirty, restores on failed save, and releases on successful save', async () => {
+    renderPanel();
+    const planTable = getByRole(host, 'table', { name: '出运计划列表' });
+    await click(getByRole(planTable, 'button', { name: '编辑', exact: true }));
+    const editor = getByRole(document.body, 'dialog', { name: '编辑出运计划 SPL-2612-001' });
+
+    // Edit line quantity to make dialog dirty
+    const qtyInput = getByRole(editor, 'spinbutton', { name: '计划数量 1' }) as HTMLInputElement;
+    typeInto(qtyInput, '55');
+
+    // 1. Cancel button intercepts and preserves draft on 继续编辑
+    await click(getByRole(editor, 'button', { name: '取消', exact: true }));
+    expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+    await click(getByRole(document.body, 'button', { name: '继续编辑', exact: true }));
+    expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+    expect((getByRole(editor, 'spinbutton', { name: '计划数量 1' }) as HTMLInputElement).value).toBe('55');
+
+    // 2. Scrim click intercepts
+    const scrims = document.body.querySelectorAll<HTMLElement>('.mist-scrim');
+    await click(scrims[0]);
+    expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+    await click(getByRole(document.body, 'button', { name: '继续编辑', exact: true }));
+
+    // 3. Escape key intercepts; second Escape dismisses only confirm dialog
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+    expect(getByRole(document.body, 'dialog', { name: '编辑出运计划 SPL-2612-001' })).toBeTruthy();
+
+    // 4. In-app navigation intercepts
+    const navProceed = vi.fn();
+    act(() => attemptNav(navProceed));
+    expect(navProceed).not.toHaveBeenCalled();
+    expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+    await click(getByRole(document.body, 'button', { name: '继续编辑', exact: true }));
+
+    // 5. Browser refresh (beforeunload) is prevented while dirty
+    const beforeUnload = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(beforeUnload);
+    expect(beforeUnload.defaultPrevented).toBe(true);
+
+    // 6. Failed save calls restore() so guard stays active afterward
+    store.run.mockRejectedValueOnce(new Error('排期保存冲突'));
+    await click(getByRole(editor, 'button', { name: '保存修改', exact: true }));
+    expect(editor.textContent).toContain('排期保存冲突');
+    await click(getByRole(editor, 'button', { name: '取消', exact: true }));
+    expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+    await click(getByRole(document.body, 'button', { name: '继续编辑', exact: true }));
+
+    // 7. Successful save calls release() and closes cleanly without confirmation dialog
+    store.run.mockResolvedValueOnce({ result: {} });
+    await click(getByRole(editor, 'button', { name: '保存修改', exact: true }));
+    expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+    expect(queryByRole(document.body, 'dialog', { name: '编辑出运计划 SPL-2612-001' })).toBeNull();
+    expect(store.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        type: 'fulfillment.shippingPlans.save',
+        payload: expect.objectContaining({
+          id: 'spl-1',
+          lines: expect.arrayContaining([expect.objectContaining({ lineId: 'l1', quantity: 55 })]),
+        }),
+      }),
+    );
+  });
+
+  it('discards unsaved edits when confirming 放弃更改离开', async () => {
+    renderPanel();
+    await click(getByRole(host, 'button', { name: '新建出运计划', exact: true }));
+    const editor = getByRole(document.body, 'dialog', { name: '新建出运计划' });
+    typeInto(getByRole(editor, 'textbox', { name: '计划备注' }) as HTMLTextAreaElement, '临时备注');
+
+    await click(getByRole(editor, 'button', { name: '取消', exact: true }));
+    expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+    await click(getByRole(document.body, 'button', { name: '放弃更改离开', exact: true }));
+    expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+    expect(queryByRole(document.body, 'dialog', { name: '新建出运计划' })).toBeNull();
+    expect(store.run).not.toHaveBeenCalled();
+  });
+
+  it('pre-indexes plan readiness, pool metrics, factory filtering, and refreshes memoized editor candidate labels on language switch', async () => {
+    try {
+      setInterfaceLanguage('zh-CN');
+      renderPanel();
+
+      const planTable = getByRole(host, 'table', { name: '出运计划列表' });
+      expect(planTable.textContent).toContain('华泰成衣厂');
+      expect(planTable.textContent).toContain('宏远成衣厂');
+      expect(planTable.textContent).toContain('部分就绪');
+      expect(planTable.textContent).toContain('1/2 行就绪');
+      expect(planTable.textContent).toContain('2 单 · 2 行 · 60 件');
+
+      const poolTable = getByRole(host, 'table', { name: '待发余量池' });
+      expect(poolTable.textContent).toContain('PO-101');
+      expect(poolTable.textContent).toContain('PO-102');
+      // Remaining ordered for l1: 100 - 40 = 60, for l2: 80 - 20 = 60
+      expect(poolTable.textContent).toContain('60 件');
+
+      // Filter by factory 宏远成衣厂 -> pool only shows l2
+      await click(getByRole(host, 'button', { name: /工厂/ }));
+      await click(getByRole(document.body, 'menuitemradio', { name: '宏远成衣厂' }));
+      expect(poolTable.textContent).not.toContain('PO-101');
+      expect(poolTable.textContent).toContain('PO-102');
+
+      // Reset factory filter and open editor to test dynamic language switch on memoized eligibleCandidates
+      await click(getByRole(host, 'button', { name: /工厂/ }));
+      await click(getByRole(document.body, 'menuitemradio', { name: '全部工厂' }));
+      await click(getByRole(host, 'button', { name: '新建出运计划', exact: true }));
+      const editor = getByRole(document.body, 'dialog', { name: '新建出运计划' });
+      const select = getByRole(editor, 'combobox', { name: '计划条目 1' }) as HTMLSelectElement;
+      const optBefore = [...select.options].find(opt => opt.value === 'prod:o1:l1:p1')?.textContent || '';
+      expect(optBefore).toContain('交期 2027-01-10');
+      expect(optBefore).toContain('可排 60 件');
+
+      await act(async () => {
+        setInterfaceLanguage('en-US');
+        await ensureEnglishCatalogue();
+      });
+      const optEn = [...select.options].find(opt => opt.value === 'prod:o1:l1:p1')?.textContent || '';
+      expect(optEn).toContain('Due 2027-01-10');
+      expect(optEn).toContain('Schedulable 60 件');
+
+      await act(async () => {
+        setInterfaceLanguage('zh-CN');
+      });
+      const optAfter = [...select.options].find(opt => opt.value === 'prod:o1:l1:p1')?.textContent || '';
+      expect(optAfter).toContain('交期 2027-01-10');
+      expect(optAfter).toContain('可排 60 件');
+    } finally {
+      act(() => {
+        setInterfaceLanguage('zh-CN');
+      });
+      localStorage.removeItem('bambook.device.locale');
+    }
+  });
+});

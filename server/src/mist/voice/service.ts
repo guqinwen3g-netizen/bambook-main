@@ -25,12 +25,13 @@ export type VoiceOptions = { config?: () => VoiceConfig | null; connect?: (confi
 export class MistVoiceService {
   private tickets = new Map<string, Ticket>();
   private calls = new Map<string, () => void>();
-  private owners = new Set<string>();
+  private owners = new Map<string, string>();
   private now: () => number;
   private config: () => VoiceConfig | null;
   constructor(private options: VoiceOptions = {}) { this.now = options.now ?? Date.now; this.config = options.config ?? voiceConfig; }
+  private releaseOwner(owner: string, ticketId: string) { if (this.owners.get(owner) === ticketId) this.owners.delete(owner); }
   status() { return { configured: !!this.config(), provider: 'doubao', inputSampleRate: VOICE_INPUT_RATE, outputSampleRate: VOICE_OUTPUT_RATE, maxCallSeconds: CALL_TTL / 1000 }; }
-  stopCalls() { for (const close of this.calls.values()) close(); for (const ticket of this.tickets.values()) this.owners.delete(ticket.binding.owner); this.tickets.clear(); }
+  stopCalls() { for (const close of [...this.calls.values()]) close(); this.calls.clear(); this.tickets.clear(); this.owners.clear(); }
   async issue(binding: VoiceBinding, origin: string) {
     await binding.authorize();
     if (!this.config()) fail('VOICE_NOT_CONFIGURED', '平台尚未配置实时语音', 503);
@@ -42,7 +43,7 @@ export class MistVoiceService {
     for (const [key, ticket] of this.tickets) {
       if (now - ticket.at >= TICKET_TTL) {
         this.tickets.delete(key);
-        this.owners.delete(ticket.binding.owner);
+        this.releaseOwner(ticket.binding.owner, ticket.id);
       } else if (ticket.binding.owner === binding.owner) {
         replaceTicket = key;
       }
@@ -52,7 +53,7 @@ export class MistVoiceService {
     const token = randomBytes(32).toString('base64url'), id = randomUUID();
     if (replaceTicket) this.tickets.delete(replaceTicket);
     this.tickets.set(id, { id, tokenHash: digest(token), origin, at: now, binding });
-    this.owners.add(binding.owner);
+    this.owners.set(binding.owner, id);
     return { id, ticket: token, expiresIn: TICKET_TTL / 1000 };
   }
   attach(server: Server) {
@@ -71,20 +72,48 @@ export class MistVoiceService {
       // checked again here; a WebSocket must not become a cross-site cookie tunnel.
       if (!samePublicOrigin(req.headers.host ?? '', ticket.origin) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(ticket.origin)) { reject(403); return; }
       this.tickets.delete(id); // one-use, including a failed provider handshake
+      let authorized = false;
       void ticket.binding.authorize().then(() => {
-        if (socket.destroyed) { this.owners.delete(ticket.binding.owner); return; }
-        sockets.handleUpgrade(req, socket, head, browser => this.start(browser, ticket));
-      }).catch(() => { this.owners.delete(ticket.binding.owner); reject(403); });
+        authorized = true;
+        if (socket.destroyed || socket.readable === false || socket.writable === false || this.owners.get(ticket.binding.owner) !== ticket.id) {
+          this.releaseOwner(ticket.binding.owner, ticket.id);
+          if (!socket.destroyed && socket.writable !== false && !socket.writableEnded) reject(403);
+          return;
+        }
+        let started = false;
+        let upgradedBrowser: WebSocket | undefined;
+        try {
+          sockets.handleUpgrade(req, socket, head, browser => {
+            upgradedBrowser = browser;
+            this.start(browser, ticket);
+            started = true;
+          });
+        } finally {
+          if (!started) {
+            this.releaseOwner(ticket.binding.owner, ticket.id);
+            if (upgradedBrowser) {
+              try { upgradedBrowser.close(1011, '语音连接失败'); } catch { upgradedBrowser.terminate(); }
+            }
+          }
+        }
+      }).catch(() => {
+        this.releaseOwner(ticket.binding.owner, ticket.id);
+        if (!authorized && !socket.destroyed && socket.writable !== false && !socket.writableEnded) reject(403);
+      });
     };
     server.on('upgrade', upgrade);
-    return () => { server.off('upgrade', upgrade); for (const close of this.calls.values()) close(); sockets.close(); };
+    return () => { server.off('upgrade', upgrade); this.stopCalls(); sockets.close(); };
   }
   private start(browser: WebSocket, ticket: Ticket) {
-    const binding = ticket.binding, config = this.config();
-    if (!config) { this.owners.delete(binding.owner); browser.close(1011, '语音暂不可用'); return; }
+    const binding = ticket.binding;
+    if (browser.readyState !== WebSocket.OPEN) { this.releaseOwner(binding.owner, ticket.id); return; }
+    let config: VoiceConfig | null;
+    try { config = this.config(); }
+    catch { this.releaseOwner(binding.owner, ticket.id); browser.close(1011, '语音暂不可用'); return; }
+    if (!config) { this.releaseOwner(binding.owner, ticket.id); browser.close(1011, '语音暂不可用'); return; }
     let provider: WebSocket;
     try { provider = this.options.connect?.(config) ?? new WebSocket(VOICE_ENDPOINT, { headers: { 'X-Api-Key': config.apiKey, 'X-Api-Connect-Id': randomUUID() }, handshakeTimeout: 10_000, maxPayload: MAX_BUFFER, perMessageDeflate: false }); }
-    catch { this.owners.delete(binding.owner); browser.close(1011, '语音连接失败'); return; }
+    catch { this.releaseOwner(binding.owner, ticket.id); browser.close(1011, '语音连接失败'); return; }
     let closed = false, ready = false, polling = false, taskId = binding.taskId;
     let transcript = '', transcriptKey = '', consumedTranscript = '', lastTask = '', authAt = this.now(), utterance = 0;
     let frameAt = this.now(), bytes = 0, messages = 0, lastPongAt = this.now(), pingAt = this.now();
@@ -103,8 +132,9 @@ export class MistVoiceService {
     const close = () => {
       if (closed) return; closed = true;
       clearTimeout(timeout); clearInterval(poll); clearTimeout(handshake);
-      this.calls.delete(ticket.id); this.owners.delete(binding.owner);
-      browser.close(1000); provider.close();
+      this.calls.delete(ticket.id); this.releaseOwner(binding.owner, ticket.id);
+      try { browser.close(1000); } catch { browser.terminate(); }
+      try { provider.close(); } catch { provider.terminate(); }
       // Hanging up only closes speech. It never cancels a persistent work task.
     };
     const error = (code: string, message: string) => { send({ type: 'error', code, message }); close(); };
@@ -196,8 +226,9 @@ export class MistVoiceService {
       send({ type: 'task', item: result, ...(answeredQuestionId ? { answeredQuestionId } : {}) });
       return { name: result.name, state: result.state, result: result.result, question: result.questions?.find(q => !q.answer)?.question, requiresPageConfirmation: result.waitingProposalIds.length > 0, outcome_spoken: false };
     };
-    provider.on('open', () => upstream(voiceSession(config, ticket.id, binding.locale)));
-    provider.on('message', data => {
+    try {
+      provider.on('open', () => upstream(voiceSession(config, ticket.id, binding.locale)));
+      provider.on('message', data => {
       if (closed) return;
       let payload: Record<string, any>;
       try { payload = JSON.parse(data.toString()); } catch { error('VOICE_PROTOCOL_ERROR', '语音响应无效，请重试'); return; }
@@ -275,9 +306,13 @@ export class MistVoiceService {
       else if (message.type === 'end') close();
       else error('VOICE_INPUT_INVALID', '语音请求无效');
     });
-    browser.on('close', close); browser.on('error', close);
-    browser.on('pong', () => { lastPongAt = this.now(); });
-    provider.on('close', () => { if (!closed) error('VOICE_DISCONNECTED', '语音已断开，请重新连接；已交办任务继续执行'); });
-    provider.on('error', () => error('VOICE_CONNECT_FAILED', '语音连接失败，请重试'));
+      browser.on('close', close); browser.on('error', close);
+      browser.on('pong', () => { lastPongAt = this.now(); });
+      provider.on('close', () => { if (!closed) error('VOICE_DISCONNECTED', '语音已断开，请重新连接；已交办任务继续执行'); });
+      provider.on('error', () => error('VOICE_CONNECT_FAILED', '语音连接失败，请重试'));
+      if (browser.readyState !== WebSocket.OPEN) close();
+    } catch {
+      close();
+    }
   }
 }

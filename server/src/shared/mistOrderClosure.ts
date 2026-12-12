@@ -2,7 +2,7 @@
  * 比例是合同商业条款（溢装上限 % / 短装下限 %，0–10），批准后修改走变更审批；未填按 0，显示"未约定，按足量"。
  * 结案数量 = 已离港数量；须无未离港的有效出运；在允许范围内业务员直接结案，超出范围生成审批（审批人=订单审批人配置，申请人不能自批）。
  * 财务应收不在此自动变更。 */
-import { MistCommandError, isActiveMistInvoice, lineAmount, mistMoneyMinor } from './mistWorkspacePure';
+import { MistCommandError, isActiveMistInvoice, lineAmount, lineAmountMinor, mistMoneyMinor } from './mistWorkspacePure';
 import type { MistOrder, MistOrderLine, MistState } from './mistWorkspace';
 import type {OrderLineBreakdown} from './mistOrderBreakdown';
 
@@ -94,22 +94,32 @@ export function orderInvoicedByLine(root:MistState,orderId:string){
  return{qty,amount,unattributed};
 }
 /**
- * 销售发票额度校验（CI 与旧独立开票共用）。
+ * 销售发票额度校验（CI、纯内销国内发票与旧独立开票共用）。
  * - CI：lines 为本出运的本订单条目数量；每条目累计开票数量不超过 lineShipLimit（溢装上限 / 已批准超量），
  *   无条目归属的旧独立开票只能占用各条目上限金额扣除已归属开票后的剩余。
- * - 旧独立开票（无 lines）：没有数量依据，不能使用溢装或超量额度；有效发票实际合计 + 本次不超过合同金额。
+ * - 纯内销国内发票（allowShippedOverTolerance: true，无 lines）：按条目基于合法实发溢装事实计算上限
+ *   max(row.qty, min(planned, limit)) × price（BigInt 精准累加）；无溢装发运事实时严格等于 100% 原合同额。
+ * - 旧独立开票（无 lines 且未启用 allowShippedOverTolerance）：没有数量依据，不能使用溢装或超量额度；有效发票实际合计 + 本次不超过合同金额。
  * 已开发票一律按实际 invoice.amount 计，单价事后调整不改变已开金额。
  * 返回 'total' 表示订单级额度不足（调用方保留原提示），其他字符串为条目超限提示。
  */
-export function orderInvoiceCapProblem(root:MistState,order:InvoiceCapOrder,next:{lines?:InvoiceShipLine[];amount:number}):string|null{
- const contract=order.governance?.contract,rows=root.orderLines.filter(l=>l.orderId===order.id),used=orderInvoicedByLine(root,order.id);
- for(const l of next.lines||[]){const row=rows.find(x=>x.id===l.lineId);if(!row)return '开票条目不属于来源订单';used.qty.set(row.id,r4((used.qty.get(row.id)||0)+l.quantity));used.amount.set(row.id,(used.amount.get(row.id)||0)+mistMoneyMinor(lineAmount(l.quantity,row.price)));}
- if(!next.lines){const issued=root.invoices.filter(i=>i.orderId===order.id&&isActiveMistInvoice(i)).reduce((n,i)=>n+mistMoneyMinor(i.amount),0);return issued+mistMoneyMinor(next.amount)>rows.reduce((n,row)=>n+mistMoneyMinor(lineAmount(row.qty,row.price)),0)?'total':null;}
+export function orderInvoiceCapProblem(root:MistState,order:InvoiceCapOrder,next:{lines?:InvoiceShipLine[];amount:number;allowShippedOverTolerance?:boolean}):string|null{
+ const contract=order.governance?.contract,rows=root.orderLines.filter(l=>l.orderId===order.id);
+ if(!next.lines){
+  const issued=root.invoices.filter(i=>i.orderId===order.id&&isActiveMistInvoice(i)).reduce((n,i)=>n+BigInt(mistMoneyMinor(i.amount)),BigInt(0));
+  const cap=rows.reduce((n,row)=>{
+   const qty=next.allowShippedOverTolerance?r4(Math.max(row.qty,Math.min(lineShipmentFacts(root,row.id).planned,lineShipLimit(row,contract).limit))):row.qty;
+   return n+BigInt(lineAmountMinor(qty,row.price));
+  },BigInt(0));
+  return issued+BigInt(mistMoneyMinor(next.amount))>cap?'total':null;
+ }
+ const used=orderInvoicedByLine(root,order.id);
+ for(const l of next.lines){const row=rows.find(x=>x.id===l.lineId);if(!row)return '开票条目不属于来源订单';used.qty.set(row.id,r4((used.qty.get(row.id)||0)+l.quantity));used.amount.set(row.id,(used.amount.get(row.id)||0)+lineAmountMinor(l.quantity,row.price));}
  let room=0;
  for(const row of rows){
   const limit=lineShipLimit(row,contract).limit,total=used.qty.get(row.id)||0;
   if(total>limit)return `条目「${row.style} · ${row.name}」累计开票 ${total} ${row.unit}，超过可开票上限 ${limit} ${row.unit}（${limit>toleranceRange(row.qty,contract).max?'已批准超量':'合同溢装上限'}）`;
-  room+=Math.max(0,mistMoneyMinor(lineAmount(limit,row.price))-(used.amount.get(row.id)||0));
+  room+=Math.max(0,lineAmountMinor(limit,row.price)-(used.amount.get(row.id)||0));
  }
  return used.unattributed>room?'total':null;
 }

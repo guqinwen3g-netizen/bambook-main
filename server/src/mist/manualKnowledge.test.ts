@@ -657,10 +657,87 @@ describe('manualKnowledge software operation retrieval', () => {
     expect(emailBulk[0]?.content).toContain('误删屏幕外邮件与附件');
   });
 
+  it('covers Wave 25 sync: held-bill cross-month three-ledger unification & amendment guards, customer alias SOA & active credit, and offline safe SVG preview without false positives on business queries', () => {
+    for (const q of [
+      '先票后结的暂挂供应商票据跨月关联已确认结算后，凭证、期末调汇和月末结账怎么按关联入账日三账合一？',
+      '暂挂期间禁付款、禁索赔扣款和禁退税吗？',
+      '索赔扣款怎么按时点参与期末调汇不篡改历史？',
+      '采购合同变更防最终结算、待复核结算和净持有预付倒挂门禁有哪些校验规则？',
+      '客户英文名称缩写与关系智库别名自动匹配未归属外币水单生成正式客户对账单（SOA）和有效贷项统一口径怎么生效？',
+      '附件 .svg 矢量图离线安全预览会自动剥离脚本、外链和危险样式吗？超过 2 MB 上限保护怎么查看？',
+    ]) {
+      expect(needsSoftwareGuide(q), `expected GUIDE_INTENT_RE match for ${q}`).toBe(true);
+      expect(isPureSoftwareGuideQuestion(q), `expected pure software guide question for ${q}`).toBe(true);
+    }
+
+    // 反向回归断言：严禁将含暂挂票/采购变更/预付/索赔扣款/对账单/SOA/别名/SVG 等真实业务问句误判为纯软件问路（20 条覆盖）
+    for (const q of [
+      '这张暂挂票什么时候能退税',
+      '某某供应商采购变更还剩多少预付',
+      '对账单里那笔未归属水单是多少美元',
+      '华东面料厂的暂挂票什么时候能退税',
+      '宏达染厂采购变更还剩多少预付',
+      'ABC Trading 对账单里未归属水单是多少美元',
+      '哪几笔暂挂票还没关联结算',
+      '公司目前有哪些暂挂票据还没关联',
+      'AP-2612-001 暂挂票现在能申请付款吗',
+      'ST-2612-001 结算确认了吗',
+      '上月哪些暂挂票跨月关联了',
+      '这笔索赔扣款冲回后调汇差了多少钱',
+      'DD-2612-001 索赔扣款有没有被冲回',
+      '哪些采购合同已经有待复核结算',
+      '这家客户关系智库别名配上了哪几笔水单',
+      '这个客户本月对账单有效贷项抵扣了多少',
+      'SOA-2026-0008 里未归属水单是哪笔',
+      '某客户英文名水单还有几笔没核销',
+      '刚才上传的 logo.svg 附件有没有被拦截',
+      '帮我看看最新上传的唛头 SVG 图有多大',
+    ]) {
+      expect(isPureSoftwareGuideQuestion(q), `business query misclassified as pure software guide: ${q}`).toBe(false);
+      expect(isPureSoftwareGuideQuestion(q, 'payment-vouchers'), `payment-vouchers view misclassified business query: ${q}`).toBe(false);
+      expect(isPureSoftwareGuideQuestion(q, 'procurement'), `procurement view misclassified business query: ${q}`).toBe(false);
+      expect(isPureSoftwareGuideQuestion(q, 'customs'), `customs view misclassified business query: ${q}`).toBe(false);
+      expect(isPureSoftwareGuideQuestion(q, 'crm'), `crm view misclassified business query: ${q}`).toBe(false);
+      expect(isPureSoftwareGuideQuestion(q, 'document-center'), `document-center view misclassified business query: ${q}`).toBe(false);
+      expect(isPureSoftwareGuideQuestion(q, 'invoices'), `invoices view misclassified business query: ${q}`).toBe(false);
+    }
+
+    const heldAndAmend = searchManualGuides(
+      '先票后结暂挂供应商票据跨月关联已确认结算怎么按关联入账日三账合一并跨月结账解阻？索赔扣款怎么按时点参与期末调汇不篡改历史？采购合同变更防最终结算、待复核结算和净持有预付倒挂门禁是什么？',
+      { currentView: 'payment-vouchers' },
+    );
+    expect(heldAndAmend[0]?.id).toBe('builtin:held-bill-cross-month-and-amendment-guards');
+    expect(heldAndAmend[0]?.content).toContain('暂挂期间不形成可付应付');
+    expect(heldAndAmend[0]?.content).toContain('关联入账日');
+    expect(heldAndAmend[0]?.content).toContain('无需反结账历史月份');
+    expect(heldAndAmend[0]?.content).toContain('绝不篡改历史已结月份的期末调汇头寸');
+    expect(heldAndAmend[0]?.content).toContain('净持有预付款');
+    expect(heldAndAmend[0]?.content).toContain('待复核结算');
+
+    const soaAlias = searchManualGuides(
+      '客户英文名称缩写和关系智库别名怎么自动匹配未归属外币水单生成正式客户对账单 SOA？有效贷项统一口径覆盖哪些场景？',
+      { currentView: 'crm' },
+    );
+    expect(soaAlias[0]?.id).toBe('builtin:customer-alias-soa-and-active-credit');
+    expect(soaAlias[0]?.content).toContain('关系智库');
+    expect(soaAlias[0]?.content).toContain('Limited/Ltd');
+    expect(soaAlias[0]?.content).toContain('SOA-YYYY-NNNN');
+    expect(soaAlias[0]?.content).toContain('有效贷项抵扣口径');
+
+    const svgSafe = searchManualGuides(
+      '附件 .svg 矢量图离线安全在线预览怎么剥离脚本外链危险样式？2 MB 上限保护超限后怎么查看？',
+      { currentView: 'document-center' },
+    );
+    expect(svgSafe[0]?.id).toBe('builtin:svg-offline-safe-preview');
+    expect(svgSafe[0]?.content).toContain('白名单清洗');
+    expect(svgSafe[0]?.content).toContain('2 MB');
+    expect(svgSafe[0]?.content).toContain('下载原件');
+  });
+
   it('guarantees zero internal permission codes and zero dead links across all builtin guides and synced wiki chapters', () => {
     const internalPermRe = /\b[a-z][a-z0-9_]*(?::[a-z0-9_]+)*:(?:read|write|admin|approve|reconcile|inspect|system)\b/i;
     const builtins = listBuiltinGuides();
-    expect(builtins.length).toBeGreaterThanOrEqual(21);
+    expect(builtins.length).toBeGreaterThanOrEqual(24);
 
     const repoRoot = path.resolve(__dirname, '../../..');
     const wikiPagesDir = path.join(repoRoot, 'wiki/pages');
@@ -716,6 +793,9 @@ describe('manualKnowledge software operation retrieval', () => {
       // Verify all front-matter sources point to existing files in the repository
       const fmMatch = text.match(/^---\r?\n([\s\S]*?)\r?\n---/);
       expect(fmMatch, `missing front-matter in wiki/pages/${file}`).toBeTruthy();
+      if (['30-客户关系智库与供应商管理.md', '48-单据生成与发送.md', '70-采购结算票据与付款.md', '72-财务核销结账与报表.md'].includes(file)) {
+        expect(fmMatch?.[1], `expected verifiedCommit 64036d9d in wiki/pages/${file}`).toContain('verifiedCommit: 64036d9d');
+      }
       const sourceLines = [...(fmMatch?.[1].matchAll(/^\s+-\s+(.+)$/gm) ?? [])].map(x => x[1].trim());
       for (const src of sourceLines) {
         expect(fs.existsSync(path.join(repoRoot, src)), `dead source ${src} in wiki/pages/${file}`).toBe(true);

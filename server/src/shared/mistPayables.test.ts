@@ -221,6 +221,33 @@ describe('应付冲正场景回归', () => {
     s = as('财务-林', s, { type: 'finance.period.reopen', payload: { month: '2026-10', reason: '更正往来' } }, now).state;
     expect(as('财务-林', s, command, now).result.id).toBeTruthy();
   });
+
+  it('已结账十月的未分配供应商付款允许在十一月分配到新票据，十月旧分配冲回仍拦截', () => {
+    const { state, po1 } = demo();
+    let s = run(state, bill(po1.supplierId, [{ purchaseId: po1.id, amount: 1000 }], { invoiceNo: 'OCT-A' })).state;
+    const octBill = payableBills(s, today)[0];
+    // 10 月付款 1000，其中 600 分配给 OCT-A，剩余 400 未分配（先部分冲回或直接登记 1000 并分 600）
+    const paid = approvedPay(s, po1.supplierId, [{ billId: octBill.id, amount: 1000 }], 'OCT-UNALLOC'); s = paid.state;
+    const origAlloc = s.payables!.allocations[0];
+    s = run(s, { type: 'payable.allocation.reverse', payload: { allocationId: origAlloc.id, reason: '改部分分配' } }).state;
+    s = run(s, { type: 'payable.payment.allocate', payload: { supplierPaymentId: paid.paymentId, allocations: [{ billId: octBill.id, amount: 600 }] } }).state;
+    const octKeptAlloc = s.payables!.allocations.at(-1)!;
+    expect(supplierPayments(s).find(x => x.id === paid.paymentId)).toMatchObject({ allocated: 600, unallocated: 400 });
+
+    // 11 月初结账 2026-10
+    const novNow = '2026-11-05T02:00:00Z';
+    s = as('财务-林', s, { type: 'finance.period.close', payload: { month: '2026-10', note: '十月结账' } }, novNow).state;
+
+    // 10 月旧分配仍不可冲回
+    expect(() => as('财务-林', s, { type: 'payable.allocation.reverse', payload: { allocationId: octKeptAlloc.id, reason: '错分' } }, novNow)).toThrow('2026-10 已结账');
+
+    // 11 月新票据登记并用 10 月未分配余款 400 分配：放行且结清
+    s = as('财务-林', s, bill(po1.supplierId, [{ purchaseId: po1.id, amount: 400 }], { invoiceNo: 'NOV-B', invoiceDate: '2026-11-05', due: '2026-12-05' }), novNow).state;
+    const novBill = payableBills(s, '2026-11-05').find(b => b.invoiceNo === 'NOV-B')!;
+    s = as('财务-林', s, { type: 'payable.payment.allocate', payload: { supplierPaymentId: paid.paymentId, allocations: [{ billId: novBill.id, amount: 400 }] } }, novNow).state;
+    expect(payableBills(s, '2026-11-05').find(b => b.id === novBill.id)).toMatchObject({ paid: 400, open: 0 });
+    expect(supplierPayments(s).find(x => x.id === paid.paymentId)).toMatchObject({ allocated: 1000, unallocated: 0 });
+  });
 });
 
 describe('合同预付款计划与预付', () => {
