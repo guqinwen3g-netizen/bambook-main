@@ -343,6 +343,7 @@ export function ShippingPlansPanel({
     }
   };
 
+  const firstPlannedId = filteredPlans.find(p => p.state === 'planned')?.id;
   const planColumns: Column<FulfillmentShippingPlan>[] = [
     {
       key: 'code',
@@ -456,6 +457,8 @@ export function ShippingPlansPanel({
                 size="sm"
                 icon={ArrowRight}
                 disabled={locked}
+                data-ai-guide={plan.id === firstPlannedId ? 'shipping-plans.convert' : undefined}
+                data-ai-guide-label={plan.id === firstPlannedId ? uiText('转正式出运办理') : undefined}
                 onClick={() =>
                   onConvertToShipment({
                     shippingPlanId: plan.id,
@@ -613,7 +616,7 @@ export function ShippingPlansPanel({
           ]}
         />
         {business && (
-          <Button variant={selectedLineIds.length > 0 ? undefined : 'primary'} icon={Plus} disabled={locked} onClick={() => setEditorState({})}>
+          <Button variant={selectedLineIds.length > 0 ? undefined : 'primary'} icon={Plus} disabled={locked} data-ai-guide="shipping-plans.create" data-ai-guide-label={uiText('新建出运计划')} onClick={() => setEditorState({})}>
             {uiText('新建出运计划')}
           </Button>
         )}

@@ -5,9 +5,41 @@ import { uiText } from '../../../../services/interfaceLanguage';
 import { getAuthApiBase } from '../../../../services/authService';
 import { manualUrl } from '../runtime/manual';
 
-export function ManualLink({ variant = 'icon' }: { variant?: 'icon' | 'button' }) {
-  return <a className={variant === 'icon' ? 'mist-icon-btn' : 'mist-btn'} href={manualUrl(window.location.href, import.meta.env.BASE_URL, getAuthApiBase())} target="_blank" rel="noopener noreferrer" aria-label={uiText('使用手册')} title={uiText('使用手册')}>
+export function currentManualUrl() {
+  return manualUrl(window.location.href, import.meta.env.BASE_URL, getAuthApiBase());
+}
+
+export function openManualWindow() {
+  window.open(currentManualUrl(), '_blank', 'noopener,noreferrer');
+}
+
+export function ManualLink({
+  variant = 'icon',
+  buttonVariant,
+  label,
+  guideKey = 'topbar.manual',
+  guideLabel,
+}: {
+  variant?: 'icon' | 'button';
+  buttonVariant?: 'white' | 'quiet';
+  label?: string;
+  guideKey?: string;
+  guideLabel?: string;
+}) {
+  const accessibleLabel = label || '使用手册';
+  const buttonText = label || '打开手册';
+  return <a
+    className={variant === 'icon' ? 'mist-icon-btn' : 'mist-btn'}
+    data-variant={variant === 'button' ? buttonVariant : undefined}
+    data-ai-guide={guideKey}
+    data-ai-guide-label={uiText(guideLabel || accessibleLabel)}
+    href={currentManualUrl()}
+    target="_blank"
+    rel="noopener noreferrer"
+    aria-label={uiText(accessibleLabel)}
+    title={uiText(accessibleLabel)}
+  >
     <Icon icon={BookOpen} size={variant === 'icon' ? 'md' : 'sm'} />
-    {variant === 'button' && <span className="mist-btn-t">{uiText('打开手册')}</span>}
+    {variant === 'button' && <span className="mist-btn-t">{uiText(buttonText)}</span>}
   </a>;
 }

@@ -1,47 +1,431 @@
 import { uiText, ui } from '../../services/interfaceLanguage';
 import React from 'react';
 import type { LucideIcon } from 'lucide-react';
-import { ArrowUpRight, Link2 } from 'lucide-react';
-import { Drawer } from './overlays';
-import { AIBadge, Button, Icon } from './primitives';
+import { ArrowUpRight, Link2, Minus, Sparkles, X } from 'lucide-react';
+import { Portal } from './overlays';
+import { AIBadge, Button, Icon, IconButton } from './primitives';
 import { AssistantEyes } from './AssistantEyes';
+import type { AiGuideStep } from './AiGuideOverlay';
 
 export type ChatMessage =
   | { role: 'user'; text: string }
-  | { role: 'assistant'; html?: string; content?: React.ReactNode; sources?: string[]; actions?: React.ReactNode }
+  | {
+      role: 'assistant';
+      html?: string;
+      content?: React.ReactNode;
+      sources?: string[];
+      actions?: React.ReactNode;
+      guideSteps?: readonly AiGuideStep[];
+    }
   | { role: 'typing' };
 
-/**
- * 小竹抽屉。只负责展示；消息状态与发送逻辑由调用方管理（接真实 Agent 接口）。
- * html 字段仅用于可信的内部模板；来自模型的文本请用 content（React 节点）渲染。
- */
-export function AssistantDrawer({ open, onClose, messages, onSend, suggestions = [], title = '小竹', sub, icon = AssistantEyes, onExpand }: {
-  open: boolean; onClose: () => void; messages: ChatMessage[]; onSend: (text: string) => void; suggestions?: string[]; title?: string; sub?: string; icon?: LucideIcon; onExpand?: () => void;
+export type AiContextSummary = {
+  pageLabel?: string;
+  recordLabel?: string;
+  roleLabel?: string;
+};
+
+export type AssistantDrawerProps = {
+  open: boolean;
+  onClose: () => void;
+  messages: ChatMessage[];
+  onSend: (text: string) => void;
+  suggestions?: string[];
+  title?: string;
+  sub?: string;
+  icon?: LucideIcon;
+  onExpand?: () => void;
+  /** 实时上下文感知摘要（当前页面、业务单据、账号角色）。 */
+  contextSummary?: AiContextSummary;
+  /** 点击「在当前页引导我」时触发（浮窗会自动折收为右下角微光胶囊）。 */
+  onGuideCurrentPage?: () => void;
+  guideBusy?: boolean;
+  /** 原地光晕引导是否正在进行，用于折收胶囊状态提示。 */
+  guideActive?: boolean;
+  /** 点击某条回复的「开启原地光晕引导」时触发（浮窗自动折收为右下角胶囊）。 */
+  onStartGuide?: (steps: readonly AiGuideStep[]) => void;
+  /** 受控最小化状态（折收为右下角悬浮微光胶囊）。 */
+  minimized?: boolean;
+  onMinimizedChange?: (minimized: boolean) => void;
+  /** 浮窗关闭时是否在右下角展示常驻小竹微光悬浮唤出胶囊。 */
+  floatingTrigger?: boolean;
+  /** 点击常驻悬浮唤出胶囊时触发。 */
+  onOpen?: () => void;
+  /** 常驻悬浮胶囊快捷键提示（例如 ⌘J）。 */
+  shortcutHint?: string;
+};
+
+type FloatPosition = { left: number; top: number };
+
+const FLOAT_MARGIN = 12;
+const MOBILE_BREAKPOINT = 768;
+
+function clampFloatPosition(
+  left: number,
+  top: number,
+  width: number,
+  height: number,
+  viewportWidth: number,
+  viewportHeight: number,
+): FloatPosition {
+  const maxLeft = Math.max(FLOAT_MARGIN, viewportWidth - width - FLOAT_MARGIN);
+  const maxTop = Math.max(FLOAT_MARGIN, viewportHeight - height - FLOAT_MARGIN);
+  return {
+    left: Math.min(Math.max(left, FLOAT_MARGIN), maxLeft),
+    top: Math.min(Math.max(top, FLOAT_MARGIN), maxTop),
+  };
+}
+
+/** 右下角精致 AI 微光悬浮胶囊，供关闭态常驻唤出或最小化折收态复用。 */
+export function AiFloatingTrigger({
+  label = '小竹',
+  icon = AssistantEyes,
+  shortcutHint,
+  onClick,
+  ariaLabel,
+  guideActive,
+}: {
+  label?: string;
+  icon?: LucideIcon;
+  shortcutHint?: string;
+  onClick: () => void;
+  ariaLabel?: string;
+  guideActive?: boolean;
 }) {
-  const [draft, setDraft] = React.useState('');
-  const list = React.useRef<HTMLDivElement>(null);
-  React.useEffect(() => { list.current?.scrollTo({ top: list.current.scrollHeight }); }, [messages, open]);
-  const send = (t: string) => { const v = t.trim(); if (!v) return; onSend(v); setDraft(''); };
   return (
-    <Drawer open={open} onClose={onClose} title={uiText(title)} sub={sub ? uiText(sub) : undefined} tone="ai" leading={<AIBadge icon={icon} size="lg" />} bodyless>
-      <div className="mist-drawer-body" ref={list}>
-        <div className="mist-msgs">
-          {messages.map((m, i) => m.role === 'user' ? <div key={i} className="mist-msg" data-role="user">{m.text}</div>
-            : m.role === 'typing' ? <div key={i} className="mist-msg" data-role="assistant"><div className="mist-msg-bubble mist-typing"><i /><i /><i /></div></div>
-            : <div key={i} className="mist-msg" data-role="assistant">
-                {m.html ? <div className="mist-msg-bubble" dangerouslySetInnerHTML={{ __html: m.html }} /> : <div className="mist-msg-bubble">{m.content}</div>}
-                {m.sources && <div className="mist-msg-src">{m.sources.map(s => <span key={s}><Icon icon={Link2} size="xs" />{s}</span>)}</div>}
-                {m.actions && <div className="mist-msg-acts">{m.actions}</div>}
-              </div>)}
-        </div>
-      </div>
-      {suggestions.length > 0 && <div className="mist-sugg">{suggestions.map(s => <button key={s} type="button" onClick={() => send(s)}>{uiText(s)}</button>)}</div>}
-      {onExpand && <div className="mist-row"><span className="mist-spacer" /><Button size="sm" variant="quiet" onClick={onExpand}>{uiText('完整版')}</Button></div>}
-      <div className="mist-composer">
-        <textarea value={draft} placeholder={uiText("问小竹，或让它帮你做事…")} aria-label={uiText("输入问题")} onChange={e => setDraft(e.target.value)}
-          onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(draft); } }} />
-        <button type="button" className="mist-send" aria-label={uiText("发送")} onClick={() => send(draft)}><Icon icon={ArrowUpRight} size="sm" /></button>
-      </div>
-    </Drawer>
+    <Portal>
+      <button
+        type="button"
+        className="mist-ai-capsule"
+        data-guide-active={guideActive ? 'true' : undefined}
+        aria-label={uiText(ariaLabel ?? label)}
+        onClick={onClick}
+      >
+        <AIBadge icon={icon} />
+        <span className="mist-ai-capsule-label">{uiText(label)}</span>
+        {shortcutHint && <span className="mist-ai-capsule-kbd" aria-hidden="true">{shortcutHint}</span>}
+      </button>
+    </Portal>
   );
 }
+
+/**
+ * 原地悬浮 AI 伴侣浮窗（Floating AI Copilot，保持 AssistantDrawer 导出名向后兼容）。
+ * 不铺设全屏暗色遮罩，打开时底层业务页面仍可直接点击、滚动、录入，实现真正的人机同屏协同。
+ * 支持拖动标题栏自由移动、双击标题栏复位右下角、一键最小化折收为右下角微光胶囊。
+ */
+export function AssistantDrawer({
+  open,
+  onClose,
+  messages,
+  onSend,
+  suggestions = [],
+  title = '小竹',
+  sub,
+  icon = AssistantEyes,
+  onExpand,
+  contextSummary,
+  onGuideCurrentPage,
+  guideBusy,
+  guideActive,
+  onStartGuide,
+  minimized: controlledMinimized,
+  onMinimizedChange,
+  floatingTrigger,
+  onOpen,
+  shortcutHint,
+}: AssistantDrawerProps) {
+  const [draft, setDraft] = React.useState('');
+  const [internalMinimized, setInternalMinimized] = React.useState(false);
+  const [pos, setPos] = React.useState<FloatPosition | null>(null);
+  const [dragging, setDragging] = React.useState(false);
+
+  const id = React.useId();
+  const panelRef = React.useRef<HTMLElement>(null);
+  const listRef = React.useRef<HTMLDivElement>(null);
+  const onCloseRef = React.useRef(onClose);
+  onCloseRef.current = onClose;
+
+  const isMinimized = controlledMinimized ?? internalMinimized;
+  const setMinimized = React.useCallback((next: boolean) => {
+    if (controlledMinimized === undefined) setInternalMinimized(next);
+    onMinimizedChange?.(next);
+  }, [controlledMinimized, onMinimizedChange]);
+
+  // 每次重新打开时默认展开
+  const prevOpenRef = React.useRef(open);
+  React.useEffect(() => {
+    if (open && !prevOpenRef.current) {
+      if (controlledMinimized === undefined) setInternalMinimized(false);
+    }
+    prevOpenRef.current = open;
+  }, [open, controlledMinimized]);
+
+  React.useEffect(() => {
+    if (!open || isMinimized) return;
+    listRef.current?.scrollTo?.({ top: listRef.current.scrollHeight });
+  }, [messages, open, isMinimized]);
+
+  // Escape 收起浮窗（不抢占上层引导或确认弹窗已处理的 Escape）
+  React.useEffect(() => {
+    if (!open || isMinimized) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      event.preventDefault();
+      onCloseRef.current();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, isMinimized]);
+
+  // 视口缩放时自动钳制已拖动坐标，避免浮窗跑出屏幕
+  React.useEffect(() => {
+    if (!pos) return;
+    const clampOnResize = () => {
+      if (window.innerWidth <= MOBILE_BREAKPOINT) {
+        setPos(null);
+        return;
+      }
+      const rect = panelRef.current?.getBoundingClientRect();
+      const width = rect && rect.width > 0 ? rect.width : 400;
+      const height = rect && rect.height > 0 ? rect.height : 560;
+      setPos(prev => (prev ? clampFloatPosition(prev.left, prev.top, width, height, window.innerWidth, window.innerHeight) : null));
+    };
+    window.addEventListener('resize', clampOnResize);
+    return () => window.removeEventListener('resize', clampOnResize);
+  }, [pos]);
+
+  const handleHeaderPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    if (typeof window !== 'undefined' && window.innerWidth <= MOBILE_BREAKPOINT) return;
+    if ((event.target as HTMLElement | null)?.closest('button, a, input, textarea')) return;
+    const panel = panelRef.current;
+    if (!panel) return;
+    const rect = panel.getBoundingClientRect();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const originLeft = rect.left;
+    const originTop = rect.top;
+    const panelWidth = rect.width || 400;
+    const panelHeight = rect.height || 560;
+    let moved = false;
+
+    const onMove = (moveEvent: PointerEvent) => {
+      const dx = moveEvent.clientX - startX;
+      const dy = moveEvent.clientY - startY;
+      if (!moved && Math.abs(dx) + Math.abs(dy) < 3) return;
+      moved = true;
+      setDragging(true);
+      setPos(clampFloatPosition(
+        originLeft + dx,
+        originTop + dy,
+        panelWidth,
+        panelHeight,
+        window.innerWidth || 1280,
+        window.innerHeight || 800,
+      ));
+    };
+
+    const onUp = () => {
+      setDragging(false);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
+  const handleHeaderDoubleClick = (event: React.MouseEvent<HTMLDivElement>) => {
+    if ((event.target as HTMLElement | null)?.closest('button, a')) return;
+    setPos(null);
+  };
+
+  const send = (t: string) => {
+    const v = t.trim();
+    if (!v) return;
+    onSend(v);
+    setDraft('');
+  };
+
+  const triggerGuideCurrentPage = () => {
+    if (!onGuideCurrentPage) return;
+    setMinimized(true);
+    onGuideCurrentPage();
+  };
+
+  const triggerMessageGuide = (steps: readonly AiGuideStep[]) => {
+    if (!onStartGuide) return;
+    setMinimized(true);
+    onStartGuide(steps);
+  };
+
+  const contextParts = [contextSummary?.pageLabel, contextSummary?.recordLabel]
+    .map(part => (typeof part === 'string' ? part.trim() : ''))
+    .filter(Boolean);
+  const roleLabel = typeof contextSummary?.roleLabel === 'string' ? contextSummary.roleLabel.trim() : '';
+  const hasContext = contextParts.length > 0 || Boolean(roleLabel);
+
+  // 关闭状态：如启用 floatingTrigger，则在右下角展示克制微光唤出胶囊
+  if (!open) {
+    if (floatingTrigger && onOpen) {
+      return (
+        <AiFloatingTrigger
+          label={title}
+          icon={icon}
+          shortcutHint={shortcutHint}
+          guideActive={guideActive}
+          ariaLabel={uiText('唤出小竹')}
+          onClick={onOpen}
+        />
+      );
+    }
+    return null;
+  }
+
+  // 最小化/引导折收态：折收为右下角微光悬浮胶囊，点此随时展开继续对话
+  if (isMinimized) {
+    const capsuleLabel = guideActive
+      ? uiText('引导中 · 展开小竹')
+      : contextParts.length > 0
+        ? `${uiText(title)} · ${contextParts[0]}`
+        : uiText('展开小竹');
+    return (
+      <AiFloatingTrigger
+        label={capsuleLabel}
+        icon={icon}
+        guideActive={guideActive}
+        ariaLabel={uiText('展开小竹')}
+        onClick={() => setMinimized(false)}
+      />
+    );
+  }
+
+  const panelStyle: React.CSSProperties | undefined = pos
+    ? { left: pos.left, top: pos.top, right: 'auto', bottom: 'auto' }
+    : undefined;
+
+  return (
+    <Portal>
+      <aside
+        ref={panelRef}
+        id={id}
+        className="mist-ai-float"
+        role="dialog"
+        aria-modal="false"
+        aria-labelledby={`${id}-title`}
+        aria-describedby={sub ? `${id}-description` : undefined}
+        data-dragging={dragging ? 'true' : undefined}
+        data-positioned={pos ? 'custom' : undefined}
+        style={panelStyle}
+      >
+        <div
+          className="mist-ai-float-h"
+          title={uiText('拖动移动位置，双击复位右下角')}
+          onPointerDown={handleHeaderPointerDown}
+          onDoubleClick={handleHeaderDoubleClick}
+        >
+          <AIBadge icon={icon} size="lg" />
+          <div className="mist-ai-float-title">
+            <b id={`${id}-title`}>{uiText(title)}</b>
+            {sub && <small id={`${id}-description`}>{uiText(sub)}</small>}
+          </div>
+          <div className="mist-ai-float-tools">
+            <IconButton icon={Minus} label={uiText('收起为胶囊')} size="sm" onClick={() => setMinimized(true)} />
+            <IconButton icon={X} label={uiText('关闭')} size="sm" onClick={onClose} />
+          </div>
+        </div>
+
+        {hasContext && (
+          <div className="mist-ai-context" data-ai-context="true">
+            <span className="mist-guide-dot" aria-hidden="true" />
+            <span className="mist-ai-context-text">
+              {contextParts.length > 0 ? contextParts.join(' · ') : uiText('当前页面')}
+            </span>
+            {roleLabel && <span className="mist-ai-context-role">{uiText(roleLabel)}</span>}
+          </div>
+        )}
+
+        <div className="mist-ai-float-body" ref={listRef}>
+          <div className="mist-msgs">
+            {messages.map((m, i) => m.role === 'user'
+              ? <div key={i} className="mist-msg" data-role="user">{m.text}</div>
+              : m.role === 'typing'
+                ? <div key={i} className="mist-msg" data-role="assistant"><div className="mist-msg-bubble mist-typing"><i /><i /><i /></div></div>
+                : (
+                  <div key={i} className="mist-msg" data-role="assistant">
+                    {m.html ? <div className="mist-msg-bubble" dangerouslySetInnerHTML={{ __html: m.html }} /> : <div className="mist-msg-bubble">{m.content}</div>}
+                    {m.sources && <div className="mist-msg-src">{m.sources.map(s => <span key={s}><Icon icon={Link2} size="xs" />{s}</span>)}</div>}
+                    {(m.actions || (m.guideSteps?.length && onStartGuide)) && (
+                      <div className="mist-msg-acts">
+                        {m.guideSteps?.length && onStartGuide && (
+                          <Button size="sm" variant="ai" icon={Sparkles} onClick={() => triggerMessageGuide(m.guideSteps!)}>
+                            {ui`开启原地光晕引导（${m.guideSteps.length} 步）`}
+                          </Button>
+                        )}
+                        {m.actions}
+                      </div>
+                    )}
+                  </div>
+                ))}
+          </div>
+        </div>
+
+        {(onGuideCurrentPage || onExpand) && (
+          <div className="mist-ai-float-bar">
+            {onGuideCurrentPage && (
+              <button
+                type="button"
+                className="mist-ai-guide-trigger"
+                disabled={guideBusy}
+                onClick={triggerGuideCurrentPage}
+              >
+                <Icon icon={Sparkles} size="xs" />
+                <span>{uiText('在当前页引导我')}</span>
+              </button>
+            )}
+            <span className="mist-spacer" />
+            {onExpand && (
+              <Button size="sm" variant="quiet" onClick={onExpand}>
+                {uiText('完整版')}
+              </Button>
+            )}
+          </div>
+        )}
+
+        {suggestions.length > 0 && (
+          <div className="mist-sugg">
+            {suggestions.map(s => (
+              <button key={s} type="button" onClick={() => send(s)}>
+                {uiText(s)}
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="mist-composer">
+          <textarea
+            value={draft}
+            placeholder={uiText('问小竹，或让它帮你做事…')}
+            aria-label={uiText('输入问题')}
+            onChange={e => setDraft(e.target.value)}
+            onKeyDown={e => {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                send(draft);
+              }
+            }}
+          />
+          <button type="button" className="mist-send" aria-label={uiText('发送')} onClick={() => send(draft)}>
+            <Icon icon={ArrowUpRight} size="sm" />
+          </button>
+        </div>
+      </aside>
+    </Portal>
+  );
+}
+
+export const AiDrawer = AssistantDrawer;
+export const AiFloatingCopilot = AssistantDrawer;

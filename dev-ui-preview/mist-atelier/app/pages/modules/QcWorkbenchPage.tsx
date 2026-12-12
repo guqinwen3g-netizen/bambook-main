@@ -313,7 +313,7 @@ export function QcWorkbenchPage() {
     <PageHeader eyebrow={uiText("订单履约 · 专业检验")} title={uiText("QC 工作台")}
       actions={<>
         <Button icon={RefreshCw} disabled={loading} onClick={() => void refresh()}>{uiText("刷新")}</Button>
-        {canPatrol && <Button icon={Plus} disabled={locked} onClick={() => setDialog(patrolSpec())}>{uiText('新建巡检')}</Button>}
+        {canPatrol && <Button icon={Plus} disabled={locked} data-ai-guide="qc.create-patrol" data-ai-guide-label={uiText('新建巡检')} onClick={() => setDialog(patrolSpec())}>{uiText('新建巡检')}</Button>}
         {canRequest && <Button variant="primary" icon={Plus} disabled={locked} onClick={request}>{uiText("从来源发起QC")}</Button>}
       </>} />
     {(failure || error&&error!==presentedError) && <FailureNotice title="QC操作未完成" detail={failure || error} retry={error ? () => void refresh() : undefined} />}
@@ -328,14 +328,14 @@ export function QcWorkbenchPage() {
       </CardButton>; })}
     </div>
     <Tabs<Kind> value={kind} onChange={changeKind} options={[{ value: 'sample', label: '样品评审', count: all.filter(t => t.domain === domain && t.kind === 'sample').length }, { value: 'production', label: '生产检验', count: all.filter(t => t.domain === domain && t.kind === 'production').length }, { value: 'quarantine', label: '退料复检', count: all.filter(t => t.domain === domain && t.kind === 'quarantine').length }, { value: 'incoming', label: '来料检验', count: all.filter(t => t.domain === domain && t.kind === 'incoming').length }, { value: 'patrol', label: '巡检', count: all.filter(t => t.domain === domain && t.kind === 'patrol').length }]} />
-    <Pipeline<StateFilter> value={stateFilter} onChange={setStateFilter} items={[
+    <div data-ai-guide="qc.tab.pending" data-ai-guide-label={uiText("待认领与状态筛选")}><Pipeline<StateFilter> value={stateFilter} onChange={setStateFilter} items={[
       { value: 'all', label: '全部', count: stateCount('all'), color: 'var(--mist-ink-2)' },
       { value: 'pending', label: '待认领', count: stateCount('pending'), color: 'var(--mist-warn)' },
       { value: 'working', label: '处理中', count: stateCount('working'), color: 'var(--mist-accent)' },
       { value: 'blocked', label: '质量阻断', count: stateCount('blocked'), color: 'var(--mist-bad)' },
       { value: 'awaiting_business', label: '待业务恢复', count: stateCount('awaiting_business'), color: 'var(--mist-warn)' },
       { value: 'reported', label: '报告已回传', count: stateCount('reported'), color: 'var(--mist-ok)' },
-    ]} />
+    ]} /></div>
     <Toolbar right={<Segmented ariaLabel={uiText("视图")} value={mode} onChange={value => setMode(value as 'groups' | 'board')} options={[{ value: 'groups', icon: List, ariaLabel: '按工厂分组' }, { value: 'board', icon: Columns3, ariaLabel: '看板视图' }]} />}>
       <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索任务号、来源、工厂或检查地点")} />
       <Dropdown<Owner> label={uiText("负责人")} value={owner} onChange={setOwner} options={[{ value: 'all', label: '全部负责人' }, { value: 'mine', label: '我认领的' }, { value: 'unclaimed', label: '待认领' }]} />
@@ -398,8 +398,8 @@ function QcTaskDetail({ task, state, me, canQc, canBusiness, canRelease, locked,
     </DetailBlock>
     {canQc && !sourceBlocker && <DetailBlock title={uiText("QC 操作")}>
       <ActionBar busy={locked} actions={[
-        { label: '认领任务', icon: UserRoundCheck, onClick: onClaim, reason: claimReason, hidden: mine, primary: task.state === 'pending' },
-        { label: '提交 / 追加复验报告', icon: ClipboardCheck, onClick: onReport, reason: reportReason, primary: mine && task.state !== 'reported' },
+        { label: '认领任务', icon: UserRoundCheck, onClick: onClaim, reason: claimReason, hidden: mine, primary: task.state === 'pending', guideKey: 'qc.claim', guideLabel: '认领任务' },
+        { label: '提交 / 追加复验报告', icon: ClipboardCheck, onClick: onReport, reason: reportReason, primary: mine && task.state !== 'reported', guideKey: 'qc.submit-report', guideLabel: '提交 / 追加复验报告' },
         { label: '转交', icon: Repeat2, onClick: onTransfer, reason: handoverReason('转交'), hidden: !canQc || task.state === 'reported' },
         { label: '改期', icon: CalendarClock, onClick: onReschedule, reason: handoverReason('改期'), hidden: !canQc || task.state === 'reported' },
       ]} />
