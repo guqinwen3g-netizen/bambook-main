@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { needsSoftwareGuide, resetManualKnowledgeCache, searchManualGuides, viewDisplayLabel } from './manualKnowledge';
+import { isPureSoftwareGuideQuestion, needsSoftwareGuide, preloadManualGuidesForQuestion, resetManualKnowledgeCache, searchManualGuides, viewDisplayLabel } from './manualKnowledge';
 
 describe('manualKnowledge software operation retrieval', () => {
   it('detects UI/operation questions without triggering on generic chat', () => {
@@ -169,7 +169,8 @@ describe('manualKnowledge software operation retrieval', () => {
     const costing = searchManualGuides('面料工艺核价标准和原料单价在哪配置？小竹算价工具叫什么？', { currentView: 'pricing' });
     expect(costing[0]?.id).toBe('builtin:fabric-costing-engine');
     expect(costing[0]?.content).toContain('bambook_fabric_cost_calc');
-    expect(costing[0]?.content).toContain('pricing:admin');
+    expect(costing[0]?.content).toContain('核价管理权限');
+    expect(costing[0]?.content).not.toContain('pricing:admin');
     expect(costing[0]?.content).toContain('绝不泄露');
   });
 
@@ -207,8 +208,10 @@ describe('manualKnowledge software operation retrieval', () => {
 
     const excelImport = searchManualGuides('怎么用 Excel CSV 模板批量导入 30 单订单和批量导入面料原料参考价？', { currentView: 'orders' });
     expect(excelImport[0]?.id).toBe('builtin:excel-deterministic-batch-import');
-    expect(excelImport[0]?.content).toContain('orders:write');
-    expect(excelImport[0]?.content).toContain('pricing:admin');
+    expect(excelImport[0]?.content).toContain('订单办理权限');
+    expect(excelImport[0]?.content).toContain('核价管理权限');
+    expect(excelImport[0]?.content).not.toContain('orders:write');
+    expect(excelImport[0]?.content).not.toContain('pricing:admin');
     expect(excelImport[0]?.content).toContain('至多 25 条');
 
     const colloquialCost = searchManualGuides('新手问怎么算布价和算面料成本？', { currentView: 'pricing' });
@@ -218,5 +221,38 @@ describe('manualKnowledge software operation retrieval', () => {
     const colloquialPlan = searchManualGuides('大货还没做完能不能先排船期把多张单合并发货？', { currentView: 'shipments' });
     expect(colloquialPlan[0]?.id).toBe('builtin:shipping-plans');
     expect(colloquialPlan[0]?.content).toContain('待发余量池');
+  });
+
+  it('preloads pure software-guide questions (including colloquial onboarding and fabric costing path) without leaking technical permission codes', () => {
+    const prodPrompt = '请简述面料工艺核价、维护原料参考价及生成报价的操作路径。';
+    expect(needsSoftwareGuide(prodPrompt, 'manual')).toBe(true);
+    expect(isPureSoftwareGuideQuestion(prodPrompt, 'manual')).toBe(true);
+    const prodHits = preloadManualGuidesForQuestion(prodPrompt, { currentView: 'manual', limit: 3 });
+    expect(prodHits.length).toBeGreaterThan(0);
+    expect(prodHits[0]?.id).toBe('builtin:fabric-costing-engine');
+
+    const newHirePrompt = '我是新来的面料业务员，客户刚发来询价，我在系统里从哪一步开始？';
+    expect(needsSoftwareGuide(newHirePrompt, 'home')).toBe(true);
+    expect(isPureSoftwareGuideQuestion(newHirePrompt, 'home')).toBe(true);
+    const newHireHits = preloadManualGuidesForQuestion(newHirePrompt, { currentView: 'home', limit: 3 });
+    expect(newHireHits.length).toBeGreaterThan(0);
+    expect(newHireHits.some(h => h.id === 'builtin:new-hire-role-quickstart' || h.id === 'builtin:order-fulfillment-next-step-map')).toBe(true);
+
+    // Business data lookup/write queries must NOT be classified as pure manual-only questions.
+    expect(isPureSoftwareGuideQuestion('查一下 SO-26-001 的出运和报价状态')).toBe(false);
+    expect(isPureSoftwareGuideQuestion('帮我盘点公司目前所有订单的营收、已收汇和履约风险')).toBe(false);
+    expect(isPureSoftwareGuideQuestion('帮我新建一张面料报价草稿')).toBe(false);
+    expect(preloadManualGuidesForQuestion('查一下 SO-26-001 怎么出运')).toEqual([]);
+
+    // Verify no builtin guide content exposes internal technical permission codes.
+    const allBuiltinHits = [
+      ...searchManualGuides('批量导入 订单 原料参考价', { limit: 5 }),
+      ...searchManualGuides('面料工艺核价 核价标准 报价', { limit: 5 }),
+      ...searchManualGuides('收款 核销 结汇 信用证', { limit: 5 }),
+      ...searchManualGuides('公司资料 银行信息 审计', { limit: 5 }),
+    ];
+    for (const hit of allBuiltinHits) {
+      expect(hit.content).not.toMatch(/\b[a-z]+:(?:read|write|admin|approve|reconcile|inspect|system)\b/i);
+    }
   });
 });

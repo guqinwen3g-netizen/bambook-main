@@ -4,6 +4,7 @@
  * - 校验规则与服务端 `normalizeFabricCostMaterialInput` 保持一致。
  */
 import * as XLSX from 'xlsx';
+import { interfaceLocale, ui, uiText } from '../../../../services/interfaceLanguage';
 import {
   FabricCostError,
   normalizeFabricCostMaterialInput,
@@ -73,12 +74,16 @@ function cellText(raw: unknown): string {
   return String(raw).trim();
 }
 
+function listSep(): string {
+  return interfaceLocale() === 'en-US' ? ', ' : '、';
+}
+
 function parseSpecialFiberFlag(raw: unknown): { value: boolean; error?: string } {
   if (typeof raw === 'boolean') return { value: raw };
   const s = normalizeLookupText(cellText(raw));
   if (!s || ['否', 'false', '0', 'n', 'no', '常规', '常规纤维'].includes(s)) return { value: false };
   if (['是', 'true', '1', 'y', 'yes', '特种', '特种纤维'].includes(s)) return { value: true };
-  return { value: false, error: `特种纤维标记「${cellText(raw)}」无效（请填 是/否 或 常规纤维/特种纤维）` };
+  return { value: false, error: ui`特种纤维标记「${cellText(raw)}」无效（请填 是/否 或 常规纤维/特种纤维）` };
 }
 
 function mapMaterialColumns(headerRow: unknown[]): { map: Partial<Record<MaterialColumnKey, number>>; error?: string } {
@@ -96,16 +101,16 @@ function mapMaterialColumns(headerRow: unknown[]): { map: Partial<Record<Materia
     const key = aliasIndex.get(h);
     if (!key) continue;
     if (map[key] !== undefined) {
-      return { map, error: `表头包含重复列「${cellText(headerRow[i])}」` };
+      return { map, error: ui`表头包含重复列「${cellText(headerRow[i])}」` };
     }
     map[key] = i;
   }
   const missing: string[] = [];
-  if (map.name === undefined) missing.push('原料名称');
-  if (map.fiberKey === undefined) missing.push('纤维归类键');
-  if (map.pricePerKg === undefined) missing.push('含税单价(CNY/kg)');
+  if (map.name === undefined) missing.push(uiText('原料名称'));
+  if (map.fiberKey === undefined) missing.push(uiText('纤维归类键'));
+  if (map.pricePerKg === undefined) missing.push(uiText('含税单价(CNY/kg)'));
   if (missing.length) {
-    return { map, error: `缺少必需列：${missing.join('、')}。请先下载标准模板核对表头` };
+    return { map, error: ui`缺少必需列：${missing.join(listSep())}。请先下载标准模板核对表头` };
   }
   return { map };
 }
@@ -140,9 +145,9 @@ export function parseFabricMaterialImportRows(
     fatalError,
   });
 
-  if (!matrix.length) return empty('表格为空，请至少填写一条原料参考价');
+  if (!matrix.length) return empty(uiText('表格为空，请至少填写一条原料参考价'));
   const headerIndex = matrix.findIndex(r => r.some(cell => cellText(cell) !== ''));
-  if (headerIndex < 0) return empty('表格为空，请至少填写一条原料参考价');
+  if (headerIndex < 0) return empty(uiText('表格为空，请至少填写一条原料参考价'));
 
   const { map, error: headerError } = mapMaterialColumns(matrix[headerIndex]);
   if (headerError) return empty(headerError);
@@ -155,9 +160,9 @@ export function parseFabricMaterialImportRows(
       entries.push({ rowNumber: headerIndex + i + 2, cells });
     }
   }
-  if (!entries.length) return empty('表格中没有数据行，请至少填写一条原料参考价');
+  if (!entries.length) return empty(uiText('表格中没有数据行，请至少填写一条原料参考价'));
   if (entries.length > MATERIAL_IMPORT_MAX_ROWS) {
-    return empty(`单次最多导入 ${MATERIAL_IMPORT_MAX_ROWS} 条原料参考价（当前 ${entries.length} 条）`);
+    return empty(ui`单次最多导入 ${MATERIAL_IMPORT_MAX_ROWS} 条原料参考价（当前 ${entries.length} 条）`);
   }
 
   const getCell = (cells: unknown[], key: MaterialColumnKey): unknown => {
@@ -171,6 +176,7 @@ export function parseFabricMaterialImportRows(
 
   for (const { rowNumber, cells } of entries) {
     const errors: string[] = [];
+    let isDuplicateInFile = false;
     const name = cellText(getCell(cells, 'name'));
     const spec = cellText(getCell(cells, 'spec'));
     const fiberKeyRaw = cellText(getCell(cells, 'fiberKey'));
@@ -180,7 +186,7 @@ export function parseFabricMaterialImportRows(
 
     const priceRes = parseSpreadsheetNumber(getCell(cells, 'pricePerKg'), '含税单价');
     if (priceRes.error) errors.push(priceRes.error);
-    else if (priceRes.value === null) errors.push('缺少含税单价(CNY/kg)');
+    else if (priceRes.value === null) errors.push(uiText('缺少含税单价(CNY/kg)'));
 
     const rawNote = cellText(getCell(cells, 'note'));
 
@@ -193,15 +199,16 @@ export function parseFabricMaterialImportRows(
       const dedupeKey = `${normalizeLookupText(name)}::${fiberKey}::${normalizeLookupText(spec)}`;
       const prevRow = seenKeys.get(dedupeKey);
       if (prevRow !== undefined) {
-        errors.push(`与第 ${prevRow} 行原料重复`);
+        isDuplicateInFile = true;
+        errors.push(ui`与第 ${prevRow} 行原料重复`);
       } else {
         seenKeys.set(dedupeKey, rowNumber);
       }
     }
     if (existing) {
       const prevExistingRow = seenExistingIds.get(existing.id);
-      if (prevExistingRow !== undefined && !errors.some(e => e.includes('原料重复'))) {
-        errors.push(`与第 ${prevExistingRow} 行命中同一条已有原料记录`);
+      if (prevExistingRow !== undefined && !isDuplicateInFile) {
+        errors.push(ui`与第 ${prevExistingRow} 行命中同一条已有原料记录`);
       } else if (prevExistingRow === undefined) {
         seenExistingIds.set(existing.id, rowNumber);
       }
@@ -230,7 +237,7 @@ export function parseFabricMaterialImportRows(
           ...(normalized.note ? { note: normalized.note } : {}),
         };
       } catch (e) {
-        errors.push(e instanceof FabricCostError || e instanceof Error ? e.message : '原料参数无效');
+        errors.push(e instanceof FabricCostError || e instanceof Error ? uiText(e.message) : uiText('原料参数无效'));
       }
     }
 

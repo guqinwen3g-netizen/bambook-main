@@ -57,6 +57,7 @@ const VIEW_LABELS: Record<string, string> = {
   account: '个人账号',
   'platform-admin': '平台运营 平台设置 模型配置',
   assistant: '小竹',
+  manual: '使用手册 岗位上手',
 };
 
 const BUILTIN_GUIDES: GuideEntry[] = [
@@ -66,7 +67,7 @@ const BUILTIN_GUIDES: GuideEntry[] = [
     module: '新手入门 / 按岗位快速上手',
     source: '内置手册 · 新员工岗位上手',
     views: ['home', 'cockpit', 'orders', 'procurement', 'production-board', 'shipments', 'payment-vouchers', 'assistant'],
-    keywords: '新员工 新手 刚入职 入门 上手 怎么用 岗位 业务员 跟单 采购 QC 质检 后勤 单证 财务 主管 总经理 每天先做什么 我的工作 侧栏 从哪开始 快速上手',
+    keywords: '新员工 新手 新来的 新人 第一天 刚入职 刚接手 入门 上手 怎么用 岗位 业务员 面料业务员 成衣业务员 跟单 采购 QC 质检 后勤 单证 财务 主管 总经理 每天先做什么 我的工作 侧栏 从哪开始 从哪一步开始 哪一步开始 第一步 起步 询价 报价 快速上手',
     content:
       '1. 每天开工先看「我的工作」（首页待办 + 预警 + 快捷入口），遇到不知道怎么操作直接点右上角「小竹」或在侧栏打开「使用手册」。\n' +
       '2. 按岗位核心入口：① 业务员/跟单：「客户关系管理」建客户 →「开发与寻样 / 报价管理」算价报价 →「订单管理」录单（15–50 单可用右上角「批量导入」上传 Excel/CSV 模板一键建草稿）→ 盯采购、生产与出运计划；② 采购：「采购管理」下采购/加工合同并登记收货与码单；③ QC：「QC 工作台」或「生产进度」分支详情原地验产前样与尾期检验；④ 后勤单证：「货运管理 → 出运计划」提前排期 → 一键转正式出运 → 原地签发 CI/PL 并一键建报关草稿；⑤ 财务：「财务管理」登记到账/核销/应付双签/月末汇率/结汇与退税勾稽；⑥ 领导/主管：「审批与放行」或 6 处单据详情页顶部原地手写审批条直接批单。',
@@ -77,7 +78,7 @@ const BUILTIN_GUIDES: GuideEntry[] = [
     module: '订单履约全链 / 下一步指引',
     source: '内置手册 · 履约全链下一步',
     views: ['home', 'orders', 'orders/detail', 'quotations', 'procurement', 'production-board', 'shipments', 'customs', 'payment-vouchers'],
-    keywords: '全链路 全流程 履约 下一步 下一步做什么 审批通过后 合同确认后 完工后 订单流程 节点 断点 怎么流转 接下来 报价转单 建采购 进生产 排船期 发运 收款 结案',
+    keywords: '全链路 全流程 履约 下一步 下一步做什么 审批通过后 合同确认后 完工后 订单流程 节点 断点 怎么流转 接下来 询价 报价 生成报价 报价转单 建采购 进生产 排船期 发运 收款 结案 操作路径 从哪一步开始',
     content:
       '1. 接单建档：客户（CRM）→ 报价（报价管理，面料可先在「定价与利润 → 面料工艺核价」算建议出厂价）→ 客户接受后「转订单」或在「订单管理」新建/「批量导入」订单草稿 → 提交审批（支持 PO 附件或客户确认邮件）。\n' +
       '2. 采购与生产：订单审批通过后，在订单详情直接进入「采购管理」建成品直采/委外加工/坯布采购合同并提交审批 → 供应商确认后成衣自动生成「生产进度」分支（原地登记尺码、产前样与 AQL QC），面料直采走「登记本次交付（录码单）」→ 面料四分制 QC 放行。\n' +
@@ -91,8 +92,8 @@ const BUILTIN_GUIDES: GuideEntry[] = [
     views: ['orders', 'pricing', 'assistant'],
     keywords: '批量导入 Excel CSV 导入订单 导入表格 模板下载 下载模板 批量建单 批量录单 15单 30单 50单 原料参考价 批量导入原料参考价 pricing:write orders:write 分组聚合 零幻觉',
     content:
-      '1. 批量导入订单（需 orders:write 权限）：进入「订单管理」点击「批量导入」，先下载标准 `.xlsx` 模板填好客户、PO 号、业务板块（面料/成衣）、贸易类型、币种、品名/款号、数量、单价与交期等列后上传 `.xlsx/.csv`；系统自动按「PO/合同号 + 客户」分组聚合多行明细、确定性校验客户匹配与必填项（内销自动匹配 CNY、重复 PO 自动提醒），预览确认后一键顺序创建全部草稿订单，单笔失败不阻断其余并汇总成功/失败清单。\n' +
-      '2. 批量导入面料原料参考价（需 pricing:admin 权限）：进入「定价与利润 → 面料工艺核价」点击「批量导入原料参考价」，下载 `.xlsx` 模板维护纤维归类与含税参考单价（CNY/kg）后上传，校验通过一键批量保存至本公司私有原料价表。\n' +
+      '1. 批量导入订单（需具备订单办理权限）：进入「订单管理」点击「批量导入」，先下载标准 `.xlsx` 模板填好客户、PO 号、业务板块（面料/成衣）、贸易类型、币种、品名/款号、数量、单价与交期等列后上传 `.xlsx/.csv`；系统自动按「PO/合同号 + 客户」分组聚合多行明细、确定性校验客户匹配与必填项（内销自动匹配 CNY、重复 PO 自动提醒），预览确认后一键顺序创建全部草稿订单，单笔失败不阻断其余并汇总成功/失败清单。\n' +
+      '2. 批量导入面料原料参考价（需具备核价管理权限）：进入「定价与利润 → 面料工艺核价」点击「批量导入原料参考价」，下载 `.xlsx` 模板维护纤维归类与含税参考单价（CNY/kg）后上传，校验通过一键批量保存至本公司私有原料价表。\n' +
       '3. 非结构化资料（如客户邮件、PDF 合同、聊天记录）需要 AI 拆单建草稿时，交给「小竹」处理：7 类安全草稿单次任务支持连续入队至多 25 条，再在「待我确认」一键批量确认。',
   },
   {
@@ -176,7 +177,7 @@ const BUILTIN_GUIDES: GuideEntry[] = [
     views: ['payment-vouchers', 'invoices'],
     keywords: '财务 登记到账 导入流水 CSV 模板 核销 订单定金 结汇 月末汇率 期末结账 反结账 账户余额',
     content:
-      '1. 收款入账两种方式：在「财务管理 → 应收待办」点顶部「登记到账」手动录入单笔水单（编号如 BR-261210-01，选对币种自动匹配同币种公司账户）；或点到账流水底部「下载流水模板」获取 5 列 CSV 后「导入流水」批量导入。信用证承付到账后，具备应收核销权限（invoices:reconcile）的财务可在信用证详情点「关联到账」。\n' +
+      '1. 收款入账两种方式：在「财务管理 → 应收待办」点顶部「登记到账」手动录入单笔水单（编号如 BR-261210-01，选对币种自动匹配同币种公司账户）；或点到账流水底部「下载流水模板」获取 5 列 CSV 后「导入流水」批量导入。信用证承付到账后，具备应收核销权限的财务可在信用证详情点「关联到账」。\n' +
       '2. 核销、应付扣款与双签付款：收到账流水后可直接「核销到发票」或「关联订单定金」；应付票据（AP-YYMM-NNN）支持按已确认的售后索赔登记「索赔扣款」（DD-YYMM-NNN）冲减未付余额，付款申请按分级金额双签审批后登记「供应商付款」（PAY-YYMMDD-NN）并自动生成平衡会计凭证。\n' +
       '3. 月末汇率与结汇：在「财务管理 → 账户与余额」点「登记月末汇率」录入各外币期末汇率；外币结汇时点「登记结汇」，选择外币卖出账户、人民币入账账户、填写水单号并勾选对应到账流水，保存后两账户余额自动划转。\n' +
       '4. 期末结账：在「账户与余额 → 期末结账」按月份顺序结账；结账后该月及以前不能补登或修改，如需调整可由有权限主管点「反结账」写明原因重开最近已结月份。',
@@ -287,7 +288,7 @@ const BUILTIN_GUIDES: GuideEntry[] = [
     content:
       '1. 统一维护与变更原因必填：公司中英文抬头与收款银行信息统一在「公司管理 → 公司资料与单据抬头」维护，单据中心的「公司抬头」仅为只读预览。首次填写或修改收款银行名称、银行地址、收款账号或 SWIFT / BIC 时，系统强制要求填写「银行信息变更原因（bankChangeReason）」；仅修改电话、邮箱等非银行字段时无需填写。\n' +
       '2. 提议核对与留痕：变更生效后会写入公司动态并标注涉及字段与变更原因；通过 Agent 提议修改公司银行资料时，确认弹窗会逐项对比原值与新值并完整展示账号与变更原因，且须输入本人密码复核。\n' +
-      '3. 审计查阅权限：持有系统设置查看权限（settings:system:read）的管理员可在 Agent 操作审计中直接查看公司资料各字段前后值及银行信息变更原因。',
+      '3. 审计查阅权限：持有系统设置查看权限的管理员可在 Agent 操作审计中直接查看公司资料各字段前后值及银行信息变更原因。',
   },
   {
     id: 'builtin:shipping-sample-basis-and-inline-docs',
@@ -342,10 +343,10 @@ const BUILTIN_GUIDES: GuideEntry[] = [
     module: '定价与利润 / 面料工艺核价',
     source: '内置手册 · 面料工艺核价',
     views: ['pricing', 'quotations', 'assistant'],
-    keywords: '面料工艺核价 面料核价 工艺核价 算布价 算面料 算面料成本 怎么核面料 核价标准 原料参考单价 原料参考价 用毛率 纱支 颜色数 起订米数 阶梯工费 克重阶梯 边字 特种纤维 混纺加价 后整理 复合 偏差比价 bambook_fabric_cost_calc',
+    keywords: '面料工艺核价 面料核价 工艺核价 算布价 算面料 算面料成本 怎么核面料 核价标准 原料参考单价 原料参考价 维护原料参考价 生成报价 操作路径 用毛率 纱支 颜色数 起订米数 阶梯工费 克重阶梯 边字 特种纤维 混纺加价 后整理 复合 偏差比价 bambook_fabric_cost_calc',
     content:
-      '1. 租户私密配置与权限隔离：常用原料参考单价表（含税 CNY/kg，支持「批量导入原料参考价」Excel/CSV 模板维护）与供应商面料核价标准表（按工厂/版本维护颜色×米数二维阶梯、特种纤维单独用毛率、纱支×主纤维占比基础工费矩阵、克重阶梯与超重复核、边字/系列、特种纤维混纺就高一档加价及固定/百分比/其它特殊后整理）全部独立保存在本公司私有空间中，跨租户完全隔离；仅具定价管理权限（pricing:admin）可维护标准，无定价读权限（pricing:read）的岗位不可读取。\n' +
-      '2. 核算公式与报价联动：在「定价与利润 → 面料工艺核价」按公式「含税出厂价 = (米克重/1000) × Σ(纤维占比 × 原料含税单价 × 对应原料用毛率) + 核定总工费（含百分比后整理）」确定性算价，并可填入供应商实报价做偏差比价；结果可保存核价快照并一键带入「退税外币定价试算」再回填报价单。报价内部详情仅向具备 pricing:read 的成员折叠展示核价依据，对外 PDF 报价单严格隔离绝不泄露任何内部核价明细。\n' +
+      '1. 租户私密配置与权限隔离：常用原料参考单价表（含税 CNY/kg，支持「批量导入原料参考价」Excel/CSV 模板维护）与供应商面料核价标准表（按工厂/版本维护颜色×米数二维阶梯、特种纤维单独用毛率、纱支×主纤维占比基础工费矩阵、克重阶梯与超重复核、边字/系列、特种纤维混纺就高一档加价及固定/百分比/其它特殊后整理）全部独立保存在本公司私有空间中，跨租户完全隔离；仅具核价管理权限的岗位可维护标准，无核价查看权限的岗位不可读取。\n' +
+      '2. 核算公式与报价联动：在「定价与利润 → 面料工艺核价」按公式「含税出厂价 = (米克重/1000) × Σ(纤维占比 × 原料含税单价 × 对应原料用毛率) + 核定总工费（含百分比后整理）」确定性算价，并可填入供应商实报价做偏差比价；结果可保存核价快照并一键带入「退税外币定价试算」再回填报价单。报价内部详情仅向具备核价查看权限的成员折叠展示核价依据，对外 PDF 报价单严格隔离绝不泄露任何内部核价明细。\n' +
       '3. 小竹与外部 MCP 确定性算价：支持调用只读工具 bambook_fabric_cost_calc，在服务端读取当前公司私有标准表与原料价实时完成计算并返回拆解与复核标记。',
   },
   {
@@ -385,6 +386,53 @@ function findWikiDir(): string | null {
   return null;
 }
 
+const PERMISSION_CODE_LABELS: Readonly<Record<string, string>> = {
+  'orders:write': '订单办理权限',
+  'orders:read': '订单查看权限',
+  'pricing:admin': '核价管理权限',
+  'pricing:write': '核价维护权限',
+  'pricing:read': '核价查看权限',
+  'invoices:reconcile': '应收核销权限',
+  'invoices:write': '票据办理权限',
+  'invoices:read': '票据查看权限',
+  'finance:write': '财务办理权限',
+  'finance:read': '财务查看权限',
+  'settings:system:read': '系统设置查看权限',
+  'settings:system:write': '系统设置管理权限',
+  'settings:write': '公司设置管理权限',
+  'procurement:write': '采购办理权限',
+  'procurement:read': '采购查看权限',
+  'shipments:write': '货运办理权限',
+  'shipments:read': '货运查看权限',
+  'quotations:write': '报价办理权限',
+  'quotations:read': '报价查看权限',
+  'relations:admin': '团队管理权限',
+  'relations:write': '客户维护权限',
+  'relations:read': '客户查看权限',
+  'bom:admin': '成本审核权限',
+  'bom:write': '成本核算权限',
+  'aftersales:approve': '售后审批权限',
+  'aftersales:write': '售后办理权限',
+  'aftersales:read': '售后查看权限',
+  'inventory:write': '库存办理权限',
+  'inventory:read': '库存查看权限',
+  'qc:inspect': '质检检验权限',
+};
+
+const PERMISSION_CODE_RE = /`?([a-z][a-z0-9_]*(?::[a-z0-9_]+)*:(?:read|write|admin|approve|reconcile|inspect|system))`?/gi;
+
+/** 将面向员工展示的手册正文中的内部英文权限码统一转换为自然业务权限表达，杜绝技术码泄露。 */
+export function sanitizeGuideContentForStaff(text: string): string {
+  return text
+    // 去掉紧跟中文权限描述后的括号内重复权限码，如「定价管理员 `pricing:admin`」或「（pricing:admin）」
+    .replace(/[（(]\s*`?[a-z][a-z0-9_]*(?::[a-z0-9_]+)*:(?:read|write|admin|approve|reconcile|inspect|system)`?\s*[）)]/gi, '')
+    .replace(/([\u4e00-\u9fff])\s+`([a-z][a-z0-9_]*(?::[a-z0-9_]+)*:(?:read|write|admin|approve|reconcile|inspect|system))`/gi, '$1')
+    .replace(/`?([a-z][a-z0-9_]*(?::[a-z0-9_]+)*:(?:read|write|admin|approve|reconcile|inspect|system))`?\s*权限/gi, (_m, code: string) =>
+      PERMISSION_CODE_LABELS[code.toLowerCase()] ?? '对应业务权限')
+    .replace(PERMISSION_CODE_RE, (_m, code: string) =>
+      PERMISSION_CODE_LABELS[code.toLowerCase()] ?? '对应业务权限');
+}
+
 function loadWikiEntries(): GuideEntry[] {
   const wikiDir = findWikiDir();
   if (!wikiDir) return [];
@@ -408,7 +456,7 @@ function loadWikiEntries(): GuideEntry[] {
         if (!trimmed || trimmed.length < 25) return;
         const headingMatch = trimmed.match(/^##\s+(.+)/);
         const sectionTitle = headingMatch ? `${docTitle} · ${headingMatch[1].trim()}` : docTitle;
-        const cleanBody = trimmed.replace(/^##\s+.+\r?\n?/, '').trim();
+        const cleanBody = sanitizeGuideContentForStaff(trimmed.replace(/^##\s+.+\r?\n?/, '').trim());
         if (!cleanBody) return;
         entries.push({
           id: `wiki:${sub}/${file}#${idx}`,
@@ -451,12 +499,35 @@ function extractTerms(text: string): string[] {
   return [...terms];
 }
 
-const GUIDE_INTENT_RE = /(怎么|如何|在哪|哪里|去哪|按钮|灰色|禁用|为什么不能|无法点击|操作|步骤|流程|教程|手册|设置|配置|怎么弄|看不到|找不到|缺什么|门禁|报错|卡住|下一步|新员工|新手|刚入职|入门|快速上手|上手|岗位|全链路|全流程|批量导入|导入订单|导入表格|Excel|CSV|模板下载|原料参考价|核对票种|退税|结汇|结账|码单|直采|委外|专票|发料|点收|追偿|索赔扣款|自动收件|接入邮箱|小组隐私|防撞单|订单变更|报价版本|内销|国内发票|DVI|拆配|确认邮件|银行信息|变更原因|单据抬头|船样|数量口径|原地签发|原地审批|手写审批条|一键建报关|按到期日|自动卸任|出运计划|发货计划|排船期|合并发货|条目交期|下单日期|多收货方|批量确认草稿|外部发票号|面料核价|工艺核价|算布价|算面料|核价标准|用毛率|原料单价|偏差比价|保持登录|掉登录|30天|安全草稿|保活心跳|how to|how do i|where is|guide|tutorial|manual|button|disabled|onboarding|import)/i;
+const GUIDE_INTENT_RE = /(怎么|如何|在哪|哪里|去哪|按钮|灰色|禁用|为什么不能|无法点击|操作|步骤|流程|路径|教程|手册|指引|指导|引导|使用说明|设置|配置|怎么弄|看不到|找不到|缺什么|门禁|报错|卡住|下一步|新员工|新手|新来的|新人|刚入职|第一天|刚接手|入门|快速上手|上手|从哪一步|哪一步开始|从哪开始|从哪里开始|第一步|起步|询价|岗位|全链路|全流程|批量导入|导入订单|导入表格|Excel|CSV|模板下载|原料参考价|核对票种|退税|结汇|结账|码单|直采|委外|专票|发料|点收|追偿|索赔扣款|自动收件|接入邮箱|小组隐私|防撞单|订单变更|报价版本|内销|国内发票|DVI|拆配|确认邮件|银行信息|变更原因|单据抬头|船样|数量口径|原地签发|原地审批|手写审批条|手写签字|一键建报关|按到期日|自动卸任|出运计划|发货计划|排船期|合并发货|条目交期|下单日期|多收货方|批量确认草稿|外部发票号|面料核价|工艺核价|算布价|算面料|核价标准|用毛率|原料单价|偏差比价|保持登录|掉登录|30天|安全草稿|保活心跳|how to|how do i|where is|where do i start|get started|getting started|first step|workflow|walkthrough|guide|tutorial|manual|button|disabled|onboarding|import)/i;
+
+const RECORD_CODE_RE = /\b(?:SO|PO|QT|CI|PL|SHP|CG|AP|BR|CLM|PR|SMP|DVI|DD|PAY|DEV|CUS|SUP|RB|RFQ)-[A-Z0-9-]{2,}\b/i;
+
+const BUSINESS_DATA_ACTION_RE = /(查一下|帮我查|帮我看|查我|查公司|列出|统计|汇总|盘点|总览|营收|目前所有|当前所有|在手|有哪些订单|有哪些客户|有哪些报价|多少张|多少个|几张|几个|帮我建|帮我创|帮我录|帮我改|帮我删|帮我提|帮我发|帮我生成|帮我审批|帮我起草|请起草|起草一张|起草\d|建一张|新建一张|新建一笔|录一张|修改这|删除这|取消这|发送邮件|看附件|读附件|分析附件|核对附件|邮件里|合同里|表格里|原邮件|原订单|这笔|这张|这个订单|这条订单|这个客户|这份报价|这家供应商|本周|本月|今天|逾期未|待我审批|待我确认|list all|show my|check my|create an? |draft an? |update the |delete the |summarize our|overview of)/i;
 
 export function needsSoftwareGuide(message: string, currentView?: string): boolean {
   if (GUIDE_INTENT_RE.test(message)) return true;
-  if (currentView && /(下一步|怎么办|做什么|怎么看|怎么查|怎么填|为什么)/i.test(message)) return true;
+  if (currentView && /(下一步|怎么办|做什么|怎么看|怎么查|怎么填|为什么|从哪|哪一步|第一步)/i.test(message)) return true;
   return false;
+}
+
+/** 判定是否为纯粹的软件操作指南/新手问路问题（无特定业务单据查改诉求），可用于免多轮工具调用预注入。 */
+export function isPureSoftwareGuideQuestion(message: string, currentView?: string): boolean {
+  const text = message.trim();
+  if (!text || text.length > 600) return false;
+  if (!needsSoftwareGuide(text, currentView)) return false;
+  if (RECORD_CODE_RE.test(text)) return false;
+  if (BUSINESS_DATA_ACTION_RE.test(text)) return false;
+  return true;
+}
+
+/** 仅当问题明确属于纯软件问路且高置信命中内置/手册指南时返回预注入摘要。 */
+export function preloadManualGuidesForQuestion(
+  message: string,
+  options: { currentView?: string; limit?: number } = {},
+): ManualGuideHit[] {
+  if (!isPureSoftwareGuideQuestion(message, options.currentView)) return [];
+  return searchManualGuides(message, { currentView: options.currentView, limit: options.limit ?? 3 });
 }
 
 export function viewDisplayLabel(view?: string): string | undefined {

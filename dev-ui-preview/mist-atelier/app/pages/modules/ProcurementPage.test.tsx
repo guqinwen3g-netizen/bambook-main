@@ -877,3 +877,18 @@ it('links approved procurement directly to its production branch and post-delive
  expect(queryByRole(host, 'button', { name: '进入生产进度' })).toBeNull();
  expect(queryByRole(host, 'button', { name: '排入出运计划' })).toBeNull();
 });
+
+it('hides shipping action button for read-only QC viewers on completed domestic procurement detail even when shipments view is readable', () => {
+ const s = createMistState({ id: () => crypto.randomUUID(), now: '2026-10-13T10:00:00Z', actorName: '经办人' }, 'empty');
+ s.orders.push({ id: 'o-dom', code: 'SO-DOM', type: 'garment', tradeScope: 'domestic', customerId: 'cust-1', customer: '内销客', currency: 'CNY', amount: 100, governance: { status: 'approved', contract: { kind: 'external', poNumber: 'PO-DOM', tradeScope: 'domestic' } } } as any);
+ s.orderLines.push({ id: 'l-dom', orderId: 'o-dom', name: '夹克', style: 'JK-1', img: 'coat', qty: 100, unit: '件', price: 10, made: 0, qc: 0 });
+ s.fulfillment.purchases.push(purchase('po-dom', { ...approved(), orderId: 'o-dom', lineId: 'l-dom', kind: 'finished', received: 100, offlineSend: { at: '2026-10-04T00:00:00Z', actor: '经办人', evidence: '微信' }, supplierConfirmation: { at: '2026-10-05T00:00:00Z', actor: '经办人', confirmedDue: '2026-10-25', evidence: '回签' } }));
+ store.state = s;
+
+ session.denied = new Set(['procurement:write', 'orders:write', 'shipments:write', 'procurement:approve']);
+ session.deniedViews = new Set();
+ render('po-dom');
+ expect(host.textContent).toContain('只读查看');
+ expect(queryByRole(host, 'button', { name: '去安排发货' })).toBeNull();
+ expect(queryByRole(host, 'button', { name: '排入出运计划' })).toBeNull();
+});

@@ -1,6 +1,7 @@
 import React from 'react';
 import { Download, ExternalLink, RotateCcw, Upload } from 'lucide-react';
-import { ui, uiText } from '../../../../services/interfaceLanguage';
+import { ui, uiText, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
+import { View } from '../../../../types';
 import {
   Banner,
   Button,
@@ -55,8 +56,11 @@ export function OrderExcelImportDialog({
 }) {
   const { go } = useNav();
   const toast = useToast();
+  const locale = useInterfaceLanguage();
   const workspace = useMistWorkspace();
   const session = useOptionalMistSession();
+  const canCreateCustomer = !!session?.canAccessView?.(View.CRM) && !!session?.hasPermission?.('relations:write');
+  const rowSep = locale === 'en-US' ? ', ' : '、';
   const members = React.useMemo(
     () => workspaceMembers(workspace.workspace, workspace.state, session?.user),
     [workspace.workspace, workspace.state, session?.user],
@@ -117,7 +121,7 @@ export function OrderExcelImportDialog({
       if (!alive.current) return;
       if (next.fatalError) {
         setParsed(null);
-        setReadError(next.fatalError);
+        setReadError(uiText(next.fatalError));
       } else {
         setParsed(next);
         setViewTab('orders');
@@ -125,7 +129,9 @@ export function OrderExcelImportDialog({
     } catch (problem) {
       if (!alive.current) return;
       setParsed(null);
-      setReadError(problem instanceof Error ? problem.message : '文件解析失败，请确认格式为 .xlsx / .xls / .csv');
+      setReadError(
+        problem instanceof Error ? uiText(problem.message) : uiText('文件解析失败，请确认格式为 .xlsx / .xls / .csv'),
+      );
     } finally {
       if (alive.current) setPickerKey(k => k + 1);
     }
@@ -168,7 +174,7 @@ export function OrderExcelImportDialog({
             orderId,
           });
         } catch (problem) {
-          const msg = problem instanceof Error ? problem.message : '订单创建失败';
+          const msg = problem instanceof Error ? uiText(problem.message) : uiText('订单创建失败');
           out.push({
             groupKey: group.groupKey,
             customerName: group.customerName,
@@ -193,7 +199,7 @@ export function OrderExcelImportDialog({
                 currency: rest.currency,
                 totalAmount: rest.totalAmount,
                 status: 'skipped',
-                error: '上一笔请求结果待核对，已暂停后续导入',
+                error: uiText('上一笔请求结果待核对，已暂停后续导入'),
               });
             }
             break;
@@ -205,7 +211,7 @@ export function OrderExcelImportDialog({
       const okCount = out.filter(r => r.status === 'success').length;
       const failCount = out.length - okCount;
       if (okCount > 0 && failCount === 0) {
-        toast(ui`已导入 ${okCount} 单订单草稿`);
+        toast(okCount === 1 ? uiText('已导入 1 单订单草稿') : ui`已导入 ${okCount} 单订单草稿`);
       } else if (okCount > 0) {
         toast(ui`成功 ${okCount} 单，失败 ${failCount} 单`);
       }
@@ -224,7 +230,7 @@ export function OrderExcelImportDialog({
     {
       key: 'po',
       header: uiText('PO / 客户'),
-      width: 'minmax(170px, 1.5fr)',
+      width: 'minmax(128px, 1.3fr)',
       render: g => (
         <div className="mist-col" style={{ gap: 2 }}>
           <Mono>{g.poNumber || '—'}</Mono>
@@ -235,7 +241,7 @@ export function OrderExcelImportDialog({
     {
       key: 'scope',
       header: uiText('板块 / 贸易'),
-      width: '120px',
+      width: '82px',
       render: g => (
         <div className="mist-col" style={{ gap: 2 }}>
           <span>{uiText(g.type === 'fabric' ? '面料' : '成衣')}</span>
@@ -246,7 +252,7 @@ export function OrderExcelImportDialog({
     {
       key: 'season',
       header: uiText('季节 / 交期'),
-      width: '115px',
+      width: '92px',
       render: g => (
         <div className="mist-col" style={{ gap: 2 }}>
           <span>{g.season || '—'}</span>
@@ -257,19 +263,21 @@ export function OrderExcelImportDialog({
     {
       key: 'lines',
       header: uiText('条目 / 数量'),
-      width: '120px',
+      width: '90px',
       align: 'right',
       render: g => (
         <div className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}>
           <span className="mist-num">{g.totalQtySummary}</span>
-          <span className="mist-cell-sub">{ui`${g.lineCount} 个条目`}</span>
+          <span className="mist-cell-sub">
+            {g.lineCount === 1 ? uiText('1 个条目') : ui`${g.lineCount} 个条目`}
+          </span>
         </div>
       ),
     },
     {
       key: 'amount',
       header: uiText('金额'),
-      width: '120px',
+      width: '88px',
       align: 'right',
       render: g => (
         <div className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}>
@@ -281,45 +289,67 @@ export function OrderExcelImportDialog({
     {
       key: 'owner',
       header: uiText('负责人'),
-      width: '84px',
+      width: '68px',
       hideOnMobile: true,
       render: g => g.ownerName || '—',
     },
     {
       key: 'status',
       header: uiText('校验结果'),
-      width: 'minmax(180px, 1.8fr)',
+      width: 'minmax(196px, 1.9fr)',
       render: g => (
         <div className="mist-col" style={{ gap: 4 }}>
           <div className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}>
             <Pill tone={!g.valid ? 'bad' : g.warnings.length ? 'warn' : 'ok'}>
               {uiText(!g.valid ? '待修正' : g.duplicatePoOrderCodes.length ? '重复 PO' : '可导入')}
             </Pill>
-            <span className="mist-cell-sub">{ui`第 ${g.rowNumbers.join('、')} 行`}</span>
+            <span className="mist-cell-sub">{ui`第 ${g.rowNumbers.join(rowSep)} 行`}</span>
           </div>
           {g.errors.map((err, idx) => (
-            <span key={`e-${idx}`} className="mist-cell-sub mist-tone-bad">
-              {err}
+            <span
+              key={`e-${idx}`}
+              className="mist-cell-sub mist-tone-bad"
+              style={{ color: 'var(--mist-bad-ink)' }}
+            >
+              {uiText(err)}
             </span>
           ))}
           {g.warnings.map((warn, idx) => (
-            <span key={`w-${idx}`} className="mist-cell-sub mist-tone-warn">
-              {warn}
+            <span
+              key={`w-${idx}`}
+              className="mist-cell-sub mist-tone-warn"
+              style={{ color: 'var(--mist-warn-ink)' }}
+            >
+              {uiText(warn)}
             </span>
           ))}
+          {g.hasMissingCustomer && canCreateCustomer && (
+            <Button
+              size="sm"
+              variant="quiet"
+              iconRight={ExternalLink}
+              style={{ alignSelf: 'flex-start' }}
+              onClick={() => {
+                onClose();
+                go('crm');
+              }}
+            >
+              {uiText('前往客户管理建档')}
+            </Button>
+          )}
         </div>
       ),
     },
   ];
 
   const rowColumns: Column<ParsedOrderRow>[] = [
-    { key: 'row', header: uiText('行号'), width: '60px', render: r => <Mono>{r.rowNumber}</Mono> },
-    { key: 'customer', header: uiText('客户'), width: '130px', render: r => r.customerName },
-    { key: 'po', header: uiText('PO号'), width: '110px', render: r => <Mono>{r.poNumber || '—'}</Mono> },
+    { key: 'row', header: uiText('行号'), width: '52px', render: r => <Mono>{r.rowNumber}</Mono> },
+    { key: 'customer', header: uiText('客户'), width: '124px', render: r => r.customerName },
+    { key: 'po', header: uiText('PO号'), width: '104px', render: r => <Mono>{r.poNumber || '—'}</Mono> },
     {
       key: 'item',
       header: uiText('品名 / 款号'),
-      width: 'minmax(150px, 1.5fr)',
+      width: 'minmax(140px, 1.4fr)',
       render: r => (
         <div className="mist-col" style={{ gap: 2 }}>
           <span>{r.name || '—'}</span>
@@ -330,11 +360,11 @@ export function OrderExcelImportDialog({
     {
       key: 'qty',
       header: uiText('数量 / 单价'),
-      width: '120px',
+      width: '104px',
       align: 'right',
       render: r => (
         <div className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}>
-          <span className="mist-num">{r.qty !== null ? `${r.qty} ${r.unit || ''}`.trim() : '—'}</span>
+          <span className="mist-num">{r.qty !== null ? `${r.qty} ${r.unit ? uiText(r.unit) : ''}`.trim() : '—'}</span>
           <span className="mist-cell-sub">{r.price !== null ? fmt(r.price, 2) : '—'}</span>
         </div>
       ),
@@ -342,12 +372,47 @@ export function OrderExcelImportDialog({
     {
       key: 'check',
       header: uiText('状态'),
-      width: 'minmax(170px, 1.6fr)',
+      width: 'minmax(180px, 1.8fr)',
       render: r =>
         r.errors.length ? (
-          <span className="mist-cell-sub mist-tone-bad">{r.errors.join('；')}</span>
+          <div className="mist-col" style={{ gap: 4 }}>
+            <Pill tone="bad">{uiText('待修正')}</Pill>
+            {r.errors.map((err, idx) => (
+              <span
+                key={`re-${idx}`}
+                className="mist-cell-sub mist-tone-bad"
+                style={{ color: 'var(--mist-bad-ink)' }}
+              >
+                {uiText(err)}
+              </span>
+            ))}
+            {r.missingCustomer && canCreateCustomer && (
+              <Button
+                size="sm"
+                variant="quiet"
+                iconRight={ExternalLink}
+                style={{ alignSelf: 'flex-start' }}
+                onClick={() => {
+                  onClose();
+                  go('crm');
+                }}
+              >
+                {uiText('前往客户管理建档')}
+              </Button>
+            )}
+          </div>
         ) : r.warnings.length ? (
-          <span className="mist-cell-sub mist-tone-warn">{r.warnings.join('；')}</span>
+          <div className="mist-col" style={{ gap: 4 }}>
+            {r.warnings.map((warn, idx) => (
+              <span
+                key={`rw-${idx}`}
+                className="mist-cell-sub mist-tone-warn"
+                style={{ color: 'var(--mist-warn-ink)' }}
+              >
+                {uiText(warn)}
+              </span>
+            ))}
+          </div>
         ) : (
           <Pill tone="ok">{uiText('通过')}</Pill>
         ),
@@ -393,7 +458,11 @@ export function OrderExcelImportDialog({
           <Pill tone={r.status === 'success' ? 'ok' : r.status === 'skipped' ? 'warn' : 'bad'}>
             {uiText(r.status === 'success' ? '已创建草稿' : r.status === 'skipped' ? '已暂停' : '失败')}
           </Pill>
-          {r.error && <span className="mist-cell-sub mist-tone-bad">{r.error}</span>}
+          {r.error && (
+            <span className="mist-cell-sub mist-tone-bad" style={{ color: 'var(--mist-bad-ink)' }}>
+              {uiText(r.error)}
+            </span>
+          )}
         </div>
       ),
     },
@@ -454,7 +523,9 @@ export function OrderExcelImportDialog({
         onClick={() => void runImport()}
       >
         {parsed && parsed.validGroups.length > 0
-          ? ui`生成 ${parsed.validGroups.length} 单草稿订单`
+          ? parsed.validGroups.length === 1
+            ? uiText('生成 1 单草稿订单')
+            : ui`生成 ${parsed.validGroups.length} 单草稿订单`
           : uiText('开始导入')}
       </Button>
     </>
@@ -467,7 +538,7 @@ export function OrderExcelImportDialog({
         if (!importing) onClose();
       }}
       title={uiText('批量导入订单')}
-      width={920}
+      width={960}
       footer={footer}
     >
       <div className="mist-col" style={{ gap: 12 }}>
@@ -533,7 +604,9 @@ export function OrderExcelImportDialog({
                 <Pill tone="bad">{ui`待修正 ${parsed.invalidGroups.length} 单`}</Pill>
               )}
               {duplicatePoCount > 0 && (
-                <Pill tone="warn">{ui`重复 PO 提醒 ${duplicatePoCount} 单`}</Pill>
+                <Pill tone="warn">
+                  {duplicatePoCount === 1 ? uiText('重复 PO 提醒 1 单') : ui`重复 PO 提醒 ${duplicatePoCount} 单`}
+                </Pill>
               )}
               <span className="mist-spacer" />
               <Button size="sm" variant="quiet" icon={RotateCcw} disabled={importing} onClick={reset}>
@@ -543,7 +616,13 @@ export function OrderExcelImportDialog({
 
             {parsed.invalidGroups.length > 0 && parsed.validGroups.length > 0 && (
               <Banner variant="notice" tone="warn" title={uiText('部分订单含校验错误')}>
-                {ui`导入时将自动跳过 ${parsed.invalidGroups.length} 单待修正记录，仅生成 ${parsed.validGroups.length} 单有效草稿。`}
+                {parsed.invalidGroups.length === 1 && parsed.validGroups.length === 1
+                  ? uiText('导入时将自动跳过 1 单待修正记录，仅生成 1 单有效草稿。')
+                  : parsed.invalidGroups.length === 1
+                    ? ui`导入时将自动跳过 1 单待修正记录，仅生成 ${parsed.validGroups.length} 单有效草稿。`
+                    : parsed.validGroups.length === 1
+                      ? ui`导入时将自动跳过 ${parsed.invalidGroups.length} 单待修正记录，仅生成 1 单有效草稿。`
+                      : ui`导入时将自动跳过 ${parsed.invalidGroups.length} 单待修正记录，仅生成 ${parsed.validGroups.length} 单有效草稿。`}
               </Banner>
             )}
 
@@ -551,16 +630,20 @@ export function OrderExcelImportDialog({
               value={viewTab}
               onChange={setViewTab}
               options={[
-                { value: 'orders', label: '按订单预览', count: parsed.groups.length },
-                { value: 'rows', label: '逐行明细', count: parsed.rows.length },
+                { value: 'orders', label: uiText('按订单预览'), count: parsed.groups.length },
+                { value: 'rows', label: uiText('逐行明细'), count: parsed.rows.length },
               ]}
             />
 
-            <div style={{ maxHeight: 360, overflow: 'auto' }}>
+            <div data-order-import-preview style={{ maxHeight: 360, overflow: 'auto' }}>
+              <style>
+                {'[data-order-import-preview] .mist-tr { align-items: start; } [data-order-import-preview] .mist-tr > [role="cell"] { align-self: start; vertical-align: top; }'}
+              </style>
               {viewTab === 'orders' ? (
                 <DataTable
                   ariaLabel={uiText('待导入订单预览')}
                   density="compact"
+                  minWidth={820}
                   columns={orderColumns}
                   rows={parsed.groups}
                   rowKey={g => g.groupKey}
@@ -570,6 +653,7 @@ export function OrderExcelImportDialog({
                 <DataTable
                   ariaLabel={uiText('逐行校验明细')}
                   density="compact"
+                  minWidth={760}
                   columns={rowColumns}
                   rows={parsed.rows}
                   rowKey={r => String(r.rowNumber)}
@@ -587,7 +671,9 @@ export function OrderExcelImportDialog({
               tone={failResultsCount === 0 ? 'ok' : okResultsCount > 0 ? 'warn' : 'bad'}
               title={
                 failResultsCount === 0
-                  ? ui`全部导入完成（${okResultsCount} 单草稿）`
+                  ? okResultsCount === 1
+                    ? uiText('全部导入完成（1 单草稿）')
+                    : ui`全部导入完成（${okResultsCount} 单草稿）`
                   : ui`导入完成：成功 ${okResultsCount} 单，失败 ${failResultsCount} 单`
               }
             />

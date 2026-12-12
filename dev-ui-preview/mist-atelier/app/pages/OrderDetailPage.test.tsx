@@ -7,6 +7,7 @@ import { MistRoot, ToastProvider } from '../../../../components/mist';
 import { applyMistCommand, createMistState, type MistState } from '../../../../server/src/shared/mistWorkspace';
 import type {OrderFundingAssignment} from '../../../../server/src/shared/mistOrderFunding';
 import { Nav } from '../nav';
+import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../services/interfaceLanguage';
 const store = vi.hoisted(() => ({ state: null as MistState | null, workspace:{id:'workspace',revision:1}, loading: false, error: '', run: vi.fn(), dismissError: vi.fn(), refresh: vi.fn(), uploadFile: vi.fn(), downloadFile: vi.fn() }));
 vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => store }));
 const permissions=vi.hoisted(()=>({ordersWrite:true,shippingRead:true}));
@@ -971,4 +972,63 @@ it('surfaces exact fulfillment next-step actions from approved order to procurem
   // Shipping plans shortcut is also available inline with customerId + orderLineId
   await act(async () => getByRole(prodStrip as HTMLElement, 'button', { name: '排入出运计划' }).click());
   expect(go).toHaveBeenCalledWith('shipments', undefined, { section: 'plans', customerId: order.customerId, orderLineId: line.id });
+});
+
+it('renders natural English translations and spaced approval round labels in en-US locale without Chinese leaks', async () => {
+  await ensureEnglishCatalogue();
+  setInterfaceLanguage('en-US');
+  try {
+    const state = store.state!;
+    const order = state.orders[0];
+    order.state = '出运准备中';
+    order.governance = {
+      status: 'approved',
+      contract: { kind: 'external', poNumber: 'PO-EN-1', paymentMethod: 'OA', incoterm: '', deliveryPlace: '', paymentNote: '' },
+      rounds: [
+        { id: 'r1', kind: 'initial', status: 'approved', submittedAt: '2026-10-01T00:00:00Z', decidedName: 'Manager' },
+        { id: 'r2', kind: 'change', status: 'approved', submittedAt: '2026-10-02T00:00:00Z', decidedName: 'GM' },
+      ],
+    } as any;
+    render();
+    const text = host.textContent || '';
+    expect(text).toContain('Preparing shipment');
+    expect(text).toContain('O/A Open account');
+    expect(text).toContain('Full quantity (no tolerance)');
+    expect(text).toContain('No color/size split');
+    expect(text).toContain('Round 1 · Master Order Approval');
+    expect(text).toContain('Round 2 · Change Approval');
+    expect(text).toContain('Cancel order');
+    expect(text).not.toContain('RoundMaster OrderApproval');
+    expect(text).not.toContain('出运准备中');
+    expect(text).not.toContain('O/A 赊销');
+    expect(text).not.toContain('未约定，按足量');
+    expect(text).not.toContain('未分色分码');
+    expect(text).not.toContain('待填写');
+    expect(host.querySelector('.mist-donut')?.textContent).toContain('Received');
+    expect(host.querySelector('.mist-donut')?.textContent).not.toContain('已收');
+  } finally {
+    setInterfaceLanguage('zh-CN');
+  }
+});
+
+it('shows direct-purchase receipt progress instead of pending production/final QC for finished fabric direct-purchase orders', () => {
+  const state = store.state!;
+  const order = state.orders[0];
+  const line = state.orderLines[0];
+  order.type = 'fabric';
+  line.qty = 1000;
+  line.unit = '米';
+  order.governance = { status: 'approved', contract: { kind: 'external', poNumber: 'PO-FAB-DIRECT' }, rounds: [] } as any;
+  state.productions = [];
+  state.fulfillment.purchases = [{ id: 'po-fin', code: 'CG-F-001', orderId: order.id, lineId: line.id, kind: 'finished', domain: 'fabric', state: 'approved', quantity: 1000, unit: '米', received: 1000 } as any];
+  state.fulfillment.qcTasks = [];
+  render();
+
+  const text = host.textContent || '';
+  expect(text).toContain('直采收货');
+  expect(text).toContain('已收齐入库');
+  expect(text).toContain('直采免生产检');
+  expect(text).toContain('已收货 100% · 已出运 0%');
+  expect(text).not.toContain('待安排');
+  expect(text).not.toContain('尾期 QC');
 });

@@ -1,9 +1,10 @@
 /** 平台任务实时输出流（内存中转，不落库）：用于在模型生成 finish.result 时向前端逐字推送。 */
 
-type Listener = (event: { type: 'delta'; chunk: string } | { type: 'reset' } | { type: 'done' }) => void;
+type Listener = (event: { type: 'delta'; chunk: string } | { type: 'status'; label: string } | { type: 'reset' } | { type: 'done' }) => void;
 
 class PlatformTaskStreamHub {
   private buffers = new Map<string, string>();
+  private statuses = new Map<string, string>();
   private listeners = new Map<string, Set<Listener>>();
 
   private emit(key: string, event: Parameters<Listener>[0]) {
@@ -19,8 +20,16 @@ class PlatformTaskStreamHub {
     this.emit(key, { type: 'reset' });
   }
 
+  setStatus(key: string, label: string) {
+    const clean = label.replace(/[\u0000-\u001f\u007f\s]+/gu, ' ').trim().slice(0, 120);
+    if (!clean || this.statuses.get(key) === clean) return;
+    this.statuses.set(key, clean);
+    this.emit(key, { type: 'status', label: clean });
+  }
+
   append(key: string, chunk: string) {
     if (!chunk) return;
+    this.statuses.delete(key);
     this.buffers.set(key, (this.buffers.get(key) ?? '') + chunk);
     this.emit(key, { type: 'delta', chunk });
   }
@@ -32,11 +41,16 @@ class PlatformTaskStreamHub {
 
   complete(key: string) {
     this.buffers.delete(key);
+    this.statuses.delete(key);
     this.emit(key, { type: 'done' });
   }
 
   snapshot(key: string): string {
     return this.buffers.get(key) ?? '';
+  }
+
+  statusSnapshot(key: string): string {
+    return this.statuses.get(key) ?? '';
   }
 
   subscribe(key: string, fn: Listener): () => void {

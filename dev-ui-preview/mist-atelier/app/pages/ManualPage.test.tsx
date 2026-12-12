@@ -5,15 +5,17 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, getByRole, queryByRole } from '@testing-library/dom';
 import { View } from '../../../../types';
+import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import { Nav } from '../nav';
 import { ManualPage } from './ManualPage';
 
 const sessionMock = vi.hoisted(() => ({
   user: { id: 'u1', displayName: '林青', isDepartmentHead: false },
   hasRole: (..._roles: string[]) => false,
-  hasPermission: (scope: string) => scope === 'ai:chat' || scope === 'orders:write',
+  hasPermission: (scope: string) =>
+    ['ai:chat', 'orders:write', 'pricing:write', 'procurement:write', 'production:write', 'products:write', 'crm:write', 'finance:read', 'vouchers:read', 'invoices:read'].includes(scope),
   canAccessView: (view: View) =>
-    [View.Orders, View.Procurement, View.ProductionBoard, View.Shipments, View.Pricing, View.CRM].includes(view),
+    [View.Orders, View.Procurement, View.ProductionBoard, View.Shipments, View.Pricing, View.CRM, View.PaymentVouchers].includes(view),
 }));
 
 vi.mock('../runtime/auth', () => ({ useMistSession: () => sessionMock }));
@@ -46,6 +48,7 @@ function render() {
 }
 
 beforeEach(() => {
+  setInterfaceLanguage('zh-CN');
   host = document.createElement('div');
   document.body.appendChild(host);
   root = createRoot(host);
@@ -53,60 +56,86 @@ beforeEach(() => {
   openAI = vi.fn();
   sessionMock.user = { id: 'u1', displayName: '林青', isDepartmentHead: false };
   sessionMock.hasRole = () => false;
-  sessionMock.hasPermission = (scope: string) => scope === 'ai:chat' || scope === 'orders:write';
+  sessionMock.hasPermission = (scope: string) =>
+    ['ai:chat', 'orders:write', 'pricing:write', 'procurement:write', 'production:write', 'products:write', 'crm:write', 'finance:read', 'vouchers:read', 'invoices:read'].includes(scope);
   sessionMock.canAccessView = (view: View) =>
-    [View.Orders, View.Procurement, View.ProductionBoard, View.Shipments, View.Pricing, View.CRM].includes(view);
+    [View.Orders, View.Procurement, View.ProductionBoard, View.Shipments, View.Pricing, View.CRM, View.PaymentVouchers].includes(view);
 });
 
 afterEach(() => {
+  setInterfaceLanguage('zh-CN');
   act(() => root.unmount());
   host.remove();
 });
 
 describe('ManualPage', () => {
-  it('filters role tabs, workflow chain, and task cards strictly by module permissions and navigates with exact context', async () => {
+  it('renders a two-column reader that switches chapters in place without navigating away until explicit practice CTA is clicked', async () => {
     render();
 
-    // Sales role tab is visible and active; finance/admin/qc/manager tabs are hidden without permissions
-    expect(getByRole(host, 'tab', { name: /业务跟单/ })).toBeTruthy();
-    expect(queryByRole(host, 'tab', { name: /财务会计/ })).toBeNull();
-    expect(queryByRole(host, 'tab', { name: /公司管理/ })).toBeNull();
-    expect(queryByRole(host, 'tab', { name: /主管审批/ })).toBeNull();
-    expect(queryByRole(host, 'tab', { name: /QC 质检/ })).toBeNull();
+    // No top fulfillment-chain navigation strip; prominent link to interactive full manual exists
+    expect(host.querySelector('[data-manual-chain]')).toBeNull();
+    const externalLink = host.querySelector<HTMLAnchorElement>('a[target="_blank"]');
+    expect(externalLink?.textContent).toContain('在新窗口打开交互式完整手册');
 
-    // Workflow chain omits inaccessible modules like Customs & Finance
-    const chain = host.querySelector('[data-manual-chain]')!;
-    expect(chain.textContent).toContain('订单与审批');
-    expect(chain.textContent).toContain('出运计划');
-    expect(chain.textContent).not.toContain('报关与退税');
-    expect(chain.textContent).not.toContain('收款与应付');
+    // Read-only finance access does not expose Finance or Company Admin chapters
+    expect(host.querySelector('[data-manual-group="sales"]')).not.toBeNull();
+    expect(host.querySelector('[data-manual-group="finance"]')).toBeNull();
+    expect(host.querySelector('[data-manual-group="admin"]')).toBeNull();
+    expect(host.querySelector('[data-manual-group="qc"]')).toBeNull();
 
-    // Direct jump from Shipping Plan role card carries section:'plans'
+    // Clicking a chapter in the left TOC switches the right reading pane and NEVER calls go()
+    const planChapterBtn = host.querySelector<HTMLButtonElement>('[data-manual-chapter="sales-shipping-plan"]')!;
     await act(async () => {
-      getByRole(host, 'button', { name: '进入出运计划' }).click();
+      planChapterBtn.click();
+    });
+    expect(go).not.toHaveBeenCalled();
+
+    const article = host.querySelector('[data-manual-article]')!;
+    expect(article.textContent).toContain('出运计划排船与分批出运');
+    expect(article.textContent).toContain('详细分步操作');
+    expect(article.textContent).toContain('在待发余量池筛选并勾选条目');
+    expect(article.textContent).toContain('交接对象与关键门禁');
+    expect(article.textContent).toContain('异常与恢复');
+    expect(article.textContent).not.toMatch(/orders:write|pricing:admin|vouchers:write|hr:write/);
+
+    // Only clicking the explicit bottom practice CTA navigates with exact module params
+    await act(async () => {
+      getByRole(host, 'button', { name: '前往「出运计划」实操' }).click();
     });
     expect(go).toHaveBeenCalledWith('shipments', undefined, { section: 'plans' });
 
-    // Clicking Ask Xiaozhu triggers contextual prompt
+    // Bottom Ask Xiaozhu triggers chapter-specific prompt
     await act(async () => {
-      getByRole(host, 'button', { name: '问小竹寻路' }).click();
+      getByRole(host, 'button', { name: '问小竹' }).click();
     });
-    expect(openAI).toHaveBeenCalledWith('我是新入职员工，请按我当前的岗位权限，告诉我第一步应该做什么。');
+    expect(openAI).toHaveBeenCalledWith('请简述如何从待发余量池编排出运计划并转正式出运。');
   });
 
-  it('defaults to QC role for QC specialists and hides AI buttons when ai:chat is absent', () => {
+  it('hides company-admin HR chapters for finance staff who only have hr:read', () => {
+    sessionMock.hasPermission = (scope: string) =>
+      ['vouchers:write', 'invoices:reconcile', 'invoices:write', 'fx:lock', 'hr:read', 'orders:read'].includes(scope);
+    sessionMock.canAccessView = (view: View) =>
+      [View.PaymentVouchers, View.HR, View.Orders, View.Reports].includes(view);
+    render();
+
+    expect(host.querySelector('[data-manual-group="finance"]')).not.toBeNull();
+    expect(host.querySelector('[data-manual-group="admin"]')).toBeNull();
+    expect(host.querySelector('[data-manual-group="sales"]')).toBeNull();
+    expect(host.querySelector('[data-manual-article]')!.textContent).toContain('收款登记、流水导入与核销');
+  });
+
+  it('defaults to QC chapter for QC specialists and hides AI button when ai:chat is absent', () => {
     sessionMock.hasPermission = (scope: string) => scope === 'qc:write';
     sessionMock.canAccessView = (view: View) => [View.QcWorkbench, View.Samples].includes(view);
     render();
 
-    expect(getByRole(host, 'tab', { name: /QC 质检/ }).getAttribute('aria-selected')).toBe('true');
-    expect(queryByRole(host, 'button', { name: '打开 QC 工作台' })).toBeTruthy();
-    expect(queryByRole(host, 'button', { name: '打开订单管理' })).toBeNull();
-    expect(queryByRole(host, 'button', { name: '问小竹寻路' })).toBeNull();
+    const activeBtn = host.querySelector<HTMLButtonElement>('[data-manual-chapter="qc-workbench"]');
+    expect(activeBtn?.getAttribute('aria-current')).toBe('page');
+    expect(host.querySelector('[data-manual-article]')!.textContent).toContain('样品评审、AQL 尾检与四分制验布');
     expect(queryByRole(host, 'button', { name: '问小竹' })).toBeNull();
   });
 
-  it('filters accessible cards across roles via keyword search and resets cleanly', async () => {
+  it('filters chapters across titles and step details via keyword search and resets cleanly', async () => {
     sessionMock.canAccessView = () => true;
     sessionMock.hasPermission = () => true;
     render();
@@ -116,12 +145,23 @@ describe('ManualPage', () => {
       fireEvent.change(search, { target: { value: '退税' } });
     });
 
-    expect(host.querySelector('[data-manual-card="logistics-customs"]')).not.toBeNull();
-    expect(host.querySelector('[data-manual-card="sales-order-entry"]')).toBeNull();
+    expect(host.querySelector('[data-manual-chapter="logistics-customs"]')).not.toBeNull();
+    expect(host.querySelector('[data-manual-chapter="sales-order-entry"]')).toBeNull();
 
     await act(async () => {
-      getByRole(host, 'button', { name: '清除筛选' }).click();
+      getByRole(host, 'button', { name: '清除' }).click();
     });
-    expect(host.querySelector('[data-manual-card="sales-order-entry"]')).not.toBeNull();
+    expect(host.querySelector('[data-manual-chapter="sales-order-entry"]')).not.toBeNull();
+  });
+
+  it('renders full English chapter titles and step bodies in en-US locale without Chinese leaks', async () => {
+    await ensureEnglishCatalogue();
+    setInterfaceLanguage('en-US');
+    render();
+
+    const article = host.querySelector('[data-manual-article]')!;
+    expect(article.textContent).toContain('Export & Domestic Order Entry and Batch Import');
+    expect(article.textContent).toContain('Start a single order or batch Excel import');
+    expect(article.textContent).not.toContain('手工建单或 Excel 批量导入');
   });
 });

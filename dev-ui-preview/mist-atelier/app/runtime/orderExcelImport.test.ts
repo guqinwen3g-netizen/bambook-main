@@ -299,4 +299,37 @@ describe('orderExcelImport 纯解析与确定性校验', () => {
     expect(parseSpreadsheetNumber('1,23,4', '数量').error).toContain('数字格式无效');
     expect(parseSpreadsheetDate('2026-02-29', '交期').error).toContain('不是有效的日历日期');
   });
+
+  it('deduplicates header-level missing season/due errors, skips missing-due when headerDue is malformed, and sets hasMissingCustomer accurately', () => {
+    const { importCtx } = makeFixture();
+    const matrix: unknown[][] = [
+      [...ORDER_TEMPLATE_HEADERS],
+      // 第 2 行：未知客户 + 缺少季节 + 缺少表头交期（且未填条目交期）
+      ['虚构客户XYZ', '', '面料', '外贸出口', '', 'USD', '', '', '测试面料', '', 'ST-1', 100, '米', 10, '', '', ''],
+      // 第 3 行：未知客户 + 缺少季节 + 非法表头交期 2026/99/88（不应额外报缺少表头交期）
+      ['测试客户B', '', '面料', '外贸出口', '', 'USD', '', '2026/99/88', '测试面料2', '', 'ST-2', 100, '米', 10, '', '', ''],
+      // 第 4 行：已归档客户（hasMissingCustomer 应为 false）
+      ['已归档客户', 'PO-ARCH-2', '面料', '外贸出口', 'AW26', 'USD', '', '2026-12-20', '测试面料3', '', 'ST-3', 100, '米', 10, '', '', ''],
+    ];
+
+    const parsed = parseOrderImportRows(matrix, importCtx);
+    expect(parsed.groups).toHaveLength(3);
+
+    const g1 = parsed.groups[0];
+    expect(g1.hasMissingCustomer).toBe(true);
+    expect(g1.errors.filter(e => e.includes('缺少季节'))).toHaveLength(1);
+    expect(g1.errors.filter(e => e.includes('缺少表头交期'))).toHaveLength(1);
+    // 逐行明细仍保留行级错误
+    expect(parsed.rows[0].errors).toContain('缺少季节');
+    expect(parsed.rows[0].errors).toContain('缺少表头交期（且未填条目交期）');
+
+    const g2 = parsed.groups[1];
+    expect(g2.hasMissingCustomer).toBe(true);
+    expect(g2.errors.filter(e => e.includes('缺少季节'))).toHaveLength(1);
+    expect(g2.errors.some(e => e.includes('不是有效的日历日期'))).toBe(true);
+    expect(g2.errors.some(e => e.includes('缺少表头交期'))).toBe(false);
+
+    const g3 = parsed.groups[2];
+    expect(g3.hasMissingCustomer).toBe(false);
+  });
 });

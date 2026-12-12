@@ -198,6 +198,7 @@ export function XiaozhuThread({ tasks, index, proposals, ...actions }: { tasks: 
       && (!t.attachments?.length || (!!t.conversationId && ['succeeded','failed','cancelled'].includes(t.state)));
     const activeLabel = t.runnerStatus ? xiaozhuTaskStatusLabel(t) : t.state === 'queued' ? (t.executionIssue?.retryAt ? '模型重试中' : '待执行')
       : t.state === 'waiting_time' || t.state === 'waiting_condition' ? STATE[t.state][0]
+      : t.streamingStatus ? t.streamingStatus
       : t.executionStage === 'model' ? '正在等待模型' : undefined;
     const status = !active && t.state !== 'succeeded' ? <Pill tone={STATE[t.state][1]}>{uiText(STATE[t.state][0])}</Pill> : undefined;
     return <div className="mist-xz-turn" key={t.id} data-task-state={t.state} data-task-id={t.id}>

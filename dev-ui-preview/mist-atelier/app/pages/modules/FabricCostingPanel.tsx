@@ -1,6 +1,6 @@
 import React from 'react';
 import { ArrowRight, Calculator, ChevronDown, ChevronUp, CopyPlus, Download, Plus, Power, RotateCcw, Save, Trash2, Upload } from 'lucide-react';
-import { ui, uiText } from '../../../../../services/interfaceLanguage';
+import { ui, uiText, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { businessNow } from '../../runtime/businessClock';
 import {
   Banner,
@@ -1256,6 +1256,7 @@ export function FabricCostStandardsPanel() {
   const w = useMistWorkspace();
   const session = useMistSession();
   const toast = useToast();
+  useInterfaceLanguage();
   const today = platformBusinessDate(businessNow());
   const canAdmin = session.hasPermission('pricing:admin');
   const disabled = w.loading || w.saving || !!w.pending;
@@ -1323,14 +1324,16 @@ export function FabricCostStandardsPanel() {
       if (!matImportAlive.current) return;
       if (next.fatalError) {
         setMatImportParsed(null);
-        setMatImportReadError(next.fatalError);
+        setMatImportReadError(uiText(next.fatalError));
       } else {
         setMatImportParsed(next);
       }
     } catch (e) {
       if (!matImportAlive.current) return;
       setMatImportParsed(null);
-      setMatImportReadError(e instanceof Error ? e.message : '表格解析失败，请确认格式为 .xlsx / .xls / .csv');
+      setMatImportReadError(
+        e instanceof Error ? uiText(e.message) : uiText('表格解析失败，请确认格式为 .xlsx / .xls / .csv'),
+      );
     } finally {
       if (matImportAlive.current) setMatImportPickerKey(k => k + 1);
     }
@@ -1362,7 +1365,7 @@ export function FabricCostStandardsPanel() {
             status: 'success',
           });
         } catch (e) {
-          const msg = e instanceof Error ? e.message : '原料保存失败';
+          const msg = e instanceof Error ? uiText(e.message) : uiText('原料保存失败');
           out.push({
             rowNumber: row.rowNumber,
             name: row.name,
@@ -1382,7 +1385,7 @@ export function FabricCostStandardsPanel() {
                 pricePerKg: rest.pricePerKg,
                 action: rest.action,
                 status: 'skipped',
-                error: '上一笔请求结果待核对，已暂停后续导入',
+                error: uiText('上一笔请求结果待核对，已暂停后续导入'),
               });
             }
             break;
@@ -1393,8 +1396,11 @@ export function FabricCostStandardsPanel() {
       setMatImportResults(out);
       const okCount = out.filter(r => r.status === 'success').length;
       const failCount = out.length - okCount;
-      if (okCount > 0 && failCount === 0) toast(ui`已导入 ${okCount} 条原料参考价`);
-      else if (okCount > 0) toast(ui`原料参考价导入完成：成功 ${okCount} 条，失败 ${failCount} 条`);
+      if (okCount > 0 && failCount === 0) {
+        toast(okCount === 1 ? uiText('已导入 1 条原料参考价') : ui`已导入 ${okCount} 条原料参考价`);
+      } else if (okCount > 0) {
+        toast(ui`原料参考价导入完成：成功 ${okCount} 条，失败 ${failCount} 条`);
+      }
     } finally {
       matImportRunning.current = false;
       if (matImportAlive.current) {
@@ -1520,59 +1526,97 @@ export function FabricCostStandardsPanel() {
   };
 
   const matCols: Column<FabricCostMaterial>[] = [
-    { key: 'name', header: uiText('原料名称'), render: m => m.name },
-    { key: 'spec', header: uiText('规格'), hideOnMobile: true, render: m => m.spec || '—' },
-    { key: 'key', header: uiText('纤维键'), render: m => <Mono>{m.fiberKey}</Mono> },
-    { key: 'special', header: uiText('用毛分类'), render: m => <Pill tone={m.isSpecialFiber ? 'accent' : 'neutral'}>{uiText(m.isSpecialFiber ? '特种纤维' : '常规纤维')}</Pill> },
-    { key: 'price', header: uiText('含税单价'), align: 'right', render: m => <span className="mist-num">{fmt2(m.pricePerKg)} CNY/kg</span> },
-    { key: 'by', header: uiText('更新'), hideOnMobile: true, render: m => `${m.updatedBy} · ${businessWhen(m.updatedAt)}` },
+    { key: 'name', header: uiText('原料名称'), width: 'minmax(120px, 1.2fr)', render: m => m.name },
+    { key: 'spec', header: uiText('规格'), width: 'minmax(90px, 1fr)', hideOnMobile: true, render: m => m.spec || '—' },
+    { key: 'key', header: uiText('纤维键'), width: 'minmax(96px, 0.9fr)', render: m => <Mono>{m.fiberKey}</Mono> },
     {
-      key: 'act',
-      header: uiText('操作'),
-      align: 'right',
+      key: 'special',
+      header: uiText('用毛分类'),
+      width: '100px',
+      render: m => <Pill tone={m.isSpecialFiber ? 'accent' : 'neutral'}>{uiText(m.isSpecialFiber ? '特种纤维' : '常规纤维')}</Pill>,
+    },
+    { key: 'price', header: uiText('含税单价'), width: '128px', align: 'right', render: m => <span className="mist-num">{fmt2(m.pricePerKg)} CNY/kg</span> },
+    {
+      key: 'by',
+      header: uiText('更新'),
+      width: 'minmax(124px, 1fr)',
+      hideOnMobile: true,
       render: m => (
-        <div className="mist-row" style={{ gap: 6, justifyContent: 'flex-end' }}>
-          <Button size="sm" variant="quiet" disabled={!canAdmin || disabled} onClick={() => openEditMaterial(m)}>
-            {uiText('编辑')}
-          </Button>
-          <Button size="sm" variant="quiet" disabled={!canAdmin || disabled} onClick={() => void deleteMaterial(m.id)}>
-            {uiText('删除')}
-          </Button>
+        <div className="mist-col" style={{ gap: 2 }}>
+          <span>{m.updatedBy}</span>
+          <span className="mist-cell-sub">{businessWhen(m.updatedAt)}</span>
         </div>
       ),
     },
+    ...(canAdmin
+      ? [
+          {
+            key: 'act',
+            header: uiText('操作'),
+            width: '124px',
+            align: 'right' as const,
+            render: (m: FabricCostMaterial) => (
+              <div className="mist-row" style={{ gap: 4, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                <Button size="sm" variant="quiet" disabled={disabled} onClick={() => openEditMaterial(m)}>
+                  {uiText('编辑')}
+                </Button>
+                <Button size="sm" variant="quiet" disabled={disabled} onClick={() => void deleteMaterial(m.id)}>
+                  {uiText('删除')}
+                </Button>
+              </div>
+            ),
+          },
+        ]
+      : []),
   ];
 
   const stdCols: Column<FabricCostStandard>[] = [
-    { key: 'name', header: uiText('核价标准名称'), render: s => s.supplierName },
-    { key: 'ver', header: uiText('版本'), width: '64px', render: s => <Mono>V{s.version}</Mono> },
-    { key: 'eff', header: uiText('生效日期'), width: '110px', render: s => s.effectiveFrom },
-    { key: 'active', header: uiText('状态'), width: '80px', render: s => <Pill tone={s.active ? 'ok' : 'neutral'}>{uiText(s.active ? '启用' : '停用')}</Pill> },
+    { key: 'name', header: uiText('核价标准名称'), width: 'minmax(120px, 1.2fr)', render: s => s.supplierName },
+    { key: 'ver', header: uiText('版本'), width: '56px', render: s => <Mono>V{s.version}</Mono> },
+    { key: 'eff', header: uiText('生效日期'), width: '100px', render: s => s.effectiveFrom },
+    { key: 'active', header: uiText('状态'), width: '76px', render: s => <Pill tone={s.active ? 'ok' : 'neutral'}>{uiText(s.active ? '启用' : '停用')}</Pill> },
     {
       key: 'rules',
       header: uiText('规则规模'),
+      width: 'minmax(140px, 1.15fr)',
       hideOnMobile: true,
       render: s => ui`${s.orderTiers.length} 阶梯 · ${s.baseFeeMatrix.yarnCountTiers.length} 纱支 · ${s.finishAddons.length} 后整理`,
     },
-    { key: 'by', header: uiText('更新'), hideOnMobile: true, render: s => `${s.updatedBy} · ${businessWhen(s.updatedAt)}` },
     {
-      key: 'act',
-      header: uiText('操作'),
-      align: 'right',
+      key: 'by',
+      header: uiText('更新'),
+      width: 'minmax(128px, 1fr)',
+      hideOnMobile: true,
       render: s => (
-        <div className="mist-row" style={{ gap: 6, justifyContent: 'flex-end' }}>
-          <Button size="sm" variant="quiet" disabled={!canAdmin || disabled} onClick={() => openEditStandard(s, false)}>
-            {uiText('编辑')}
-          </Button>
-          <Button size="sm" variant="quiet" icon={CopyPlus} disabled={!canAdmin || disabled} onClick={() => openEditStandard(s, true)}>
-            {uiText('复制新版')}
-          </Button>
-          <Button size="sm" variant="quiet" icon={Power} disabled={!canAdmin || disabled} onClick={() => void toggleStandardStatus(s)}>
-            {uiText(s.active ? '停用' : '启用')}
-          </Button>
+        <div className="mist-col" style={{ gap: 2 }}>
+          <span>{s.updatedBy}</span>
+          <span className="mist-cell-sub">{businessWhen(s.updatedAt)}</span>
         </div>
       ),
     },
+    ...(canAdmin
+      ? [
+          {
+            key: 'act',
+            header: uiText('操作'),
+            width: '224px',
+            align: 'right' as const,
+            render: (s: FabricCostStandard) => (
+              <div className="mist-row" style={{ gap: 4, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                <Button size="sm" variant="quiet" disabled={disabled} onClick={() => openEditStandard(s, false)}>
+                  {uiText('编辑')}
+                </Button>
+                <Button size="sm" variant="quiet" icon={CopyPlus} disabled={disabled} onClick={() => openEditStandard(s, true)}>
+                  {uiText('复制新版')}
+                </Button>
+                <Button size="sm" variant="quiet" icon={Power} disabled={disabled} onClick={() => void toggleStandardStatus(s)}>
+                  {uiText(s.active ? '停用' : '启用')}
+                </Button>
+              </div>
+            ),
+          },
+        ]
+      : []),
   ];
 
   return (
@@ -1588,14 +1632,16 @@ export function FabricCostStandardsPanel() {
         <CardHeader
           title={uiText('常用原料参考单价表')}
           tools={
-            <div className="mist-row" style={{ gap: 8 }}>
-              <Button size="sm" icon={Upload} disabled={!canAdmin || disabled} onClick={openMatImport}>
-                {uiText('批量导入原料参考价')}
-              </Button>
-              <Button size="sm" icon={Plus} disabled={!canAdmin || disabled} onClick={openNewMaterial}>
-                {uiText('新增原料单价')}
-              </Button>
-            </div>
+            canAdmin ? (
+              <div className="mist-row" style={{ gap: 8 }}>
+                <Button size="sm" icon={Upload} disabled={disabled} onClick={openMatImport}>
+                  {uiText('批量导入原料参考价')}
+                </Button>
+                <Button size="sm" icon={Plus} disabled={disabled} onClick={openNewMaterial}>
+                  {uiText('新增原料单价')}
+                </Button>
+              </div>
+            ) : undefined
           }
         />
         <DataTable
@@ -1611,9 +1657,11 @@ export function FabricCostStandardsPanel() {
         <CardHeader
           title={uiText('供应商面料核价标准表')}
           tools={
-            <Button size="sm" variant="primary" icon={Plus} disabled={!canAdmin || disabled} onClick={openNewStandard}>
-              {uiText('新建核价标准')}
-            </Button>
+            canAdmin ? (
+              <Button size="sm" variant="primary" icon={Plus} disabled={disabled} onClick={openNewStandard}>
+                {uiText('新建核价标准')}
+              </Button>
+            ) : undefined
           }
         />
         <DataTable
@@ -1731,7 +1779,9 @@ export function FabricCostStandardsPanel() {
                 onClick={() => void runMatImport()}
               >
                 {matImportParsed && matImportParsed.validRows.length > 0
-                  ? ui`导入 ${matImportParsed.validRows.length} 条原料参考价`
+                  ? matImportParsed.validRows.length === 1
+                    ? uiText('导入 1 条原料参考价')
+                    : ui`导入 ${matImportParsed.validRows.length} 条原料参考价`
                   : uiText('开始导入')}
               </Button>
             </>
@@ -1797,24 +1847,31 @@ export function FabricCostStandardsPanel() {
               </div>
               {matImportParsed.invalidRows.length > 0 && matImportParsed.validRows.length > 0 && (
                 <Banner variant="notice" tone="warn" title={uiText('部分行含校验错误')}>
-                  {ui`导入时将自动跳过 ${matImportParsed.invalidRows.length} 条待修正记录。`}
+                  {matImportParsed.invalidRows.length === 1
+                    ? uiText('导入时将自动跳过 1 条待修正记录。')
+                    : ui`导入时将自动跳过 ${matImportParsed.invalidRows.length} 条待修正记录。`}
                 </Banner>
               )}
-              <div style={{ maxHeight: 340, overflow: 'auto' }}>
+              <div data-material-import-preview style={{ maxHeight: 340, overflow: 'auto' }}>
+                <style>
+                  {'[data-material-import-preview] .mist-tr { align-items: start; } [data-material-import-preview] .mist-tr > [role="cell"] { align-self: start; vertical-align: top; }'}
+                </style>
                 <DataTable<ParsedFabricMaterialRow>
                   ariaLabel={uiText('待导入原料参考价预览')}
                   density="compact"
+                  minWidth={740}
                   rows={matImportParsed.rows}
                   rowKey={r => String(r.rowNumber)}
                   empty={<EmptyState compact title={uiText('没有待导入记录')} />}
                   columns={[
-                    { key: 'row', header: uiText('行号'), width: '56px', render: r => <Mono>{r.rowNumber}</Mono> },
-                    { key: 'name', header: uiText('原料名称'), render: r => r.name || '—' },
-                    { key: 'spec', header: uiText('规格'), hideOnMobile: true, render: r => r.spec || '—' },
-                    { key: 'key', header: uiText('纤维键'), render: r => <Mono>{r.fiberKey || '—'}</Mono> },
+                    { key: 'row', header: uiText('行号'), width: '52px', render: r => <Mono>{r.rowNumber}</Mono> },
+                    { key: 'name', header: uiText('原料名称'), width: 'minmax(108px, 1.1fr)', render: r => r.name || '—' },
+                    { key: 'spec', header: uiText('规格'), width: '88px', hideOnMobile: true, render: r => r.spec || '—' },
+                    { key: 'key', header: uiText('纤维键'), width: '96px', render: r => <Mono>{r.fiberKey || '—'}</Mono> },
                     {
                       key: 'special',
                       header: uiText('用毛分类'),
+                      width: '92px',
                       render: r => (
                         <Pill tone={r.isSpecialFiber ? 'accent' : 'neutral'}>
                           {uiText(r.isSpecialFiber ? '特种纤维' : '常规纤维')}
@@ -1824,6 +1881,7 @@ export function FabricCostStandardsPanel() {
                     {
                       key: 'price',
                       header: uiText('含税单价'),
+                      width: '112px',
                       align: 'right',
                       render: r => (
                         <span className="mist-num">
@@ -1844,11 +1902,23 @@ export function FabricCostStandardsPanel() {
                     {
                       key: 'status',
                       header: uiText('校验结果'),
+                      width: 'minmax(170px, 1.8fr)',
                       render: r =>
                         r.valid ? (
                           <Pill tone="ok">{uiText('可导入')}</Pill>
                         ) : (
-                          <span className="mist-cell-sub mist-tone-bad">{r.errors.join('；')}</span>
+                          <div className="mist-col" style={{ gap: 4 }}>
+                            <Pill tone="bad">{uiText('待修正')}</Pill>
+                            {r.errors.map((err, idx) => (
+                              <span
+                                key={`me-${idx}`}
+                                className="mist-cell-sub mist-tone-bad"
+                                style={{ color: 'var(--mist-bad-ink)' }}
+                              >
+                                {uiText(err)}
+                              </span>
+                            ))}
+                          </div>
                         ),
                     },
                   ]}
@@ -1895,7 +1965,11 @@ export function FabricCostStandardsPanel() {
                           <Pill tone={r.status === 'success' ? 'ok' : r.status === 'skipped' ? 'warn' : 'bad'}>
                             {uiText(r.status === 'success' ? (r.action === 'update' ? '已更新' : '已新增') : r.status === 'skipped' ? '已暂停' : '失败')}
                           </Pill>
-                          {r.error && <span className="mist-cell-sub mist-tone-bad">{r.error}</span>}
+                          {r.error && (
+                            <span className="mist-cell-sub mist-tone-bad" style={{ color: 'var(--mist-bad-ink)' }}>
+                              {uiText(r.error)}
+                            </span>
+                          )}
                         </div>
                       ),
                     },

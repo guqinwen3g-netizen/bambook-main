@@ -2,7 +2,7 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getAllByRole, getByLabelText, getByRole } from '@testing-library/dom';
+import { getAllByRole, getByLabelText, getByRole, queryByRole } from '@testing-library/dom';
 import { MistRoot, ToastProvider } from '../../../../../components/mist';
 import { applyMistCommand, createMistState, type MistContext, type MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { buildQuotationDocumentSnapshot } from '../../../../../server/src/shared/mistQuotationDocument';
@@ -239,9 +239,17 @@ describe('面料工艺核价 · 定价联动 · 报价只读依据与 PDF 零泄
     renderPricing();
 
     expect(host.textContent).toContain('仅拥有定价管理权限的账号可维护');
-    expect((getByRole(host, 'button', { name: '新增原料单价' }) as HTMLButtonElement).disabled).toBe(true);
-    expect((getByRole(host, 'button', { name: '批量导入原料参考价' }) as HTMLButtonElement).disabled).toBe(true);
-    expect((getByRole(host, 'button', { name: '新建核价标准' }) as HTMLButtonElement).disabled).toBe(true);
+    // 只读态直接隐藏全部管理写按钮与操作列，不再堆叠灰显按钮
+    expect(queryByRole(host, 'button', { name: '新增原料单价' })).toBeNull();
+    expect(queryByRole(host, 'button', { name: '批量导入原料参考价' })).toBeNull();
+    expect(queryByRole(host, 'button', { name: '新建核价标准' })).toBeNull();
+    expect(queryByRole(host, 'button', { name: '编辑' })).toBeNull();
+    expect(queryByRole(host, 'button', { name: '删除' })).toBeNull();
+    expect(queryByRole(host, 'button', { name: '复制新版' })).toBeNull();
+    expect(queryByRole(host, 'button', { name: '停用' })).toBeNull();
+    // 仍正常展示只读数据
+    expect(host.textContent).toContain('主纤维 A');
+    expect(host.textContent).toContain('合成测试染织厂 A');
 
     // 切换到 pricing:admin
     store.permissions = ['pricing:read', 'pricing:write', 'pricing:admin'];
@@ -423,6 +431,11 @@ describe('面料工艺核价 · 定价联动 · 报价只读依据与 PDF 零泄
     expect(dialog.textContent).toContain('待修正 1 条');
     expect(dialog.textContent).toContain('更新');
     expect(dialog.textContent).toContain('新增');
+    // 非法行应展示与合法行「可导入」对称的 bad 语义红标「待修正」与错误文案
+    const previewRoot = dialog.querySelector('[data-material-import-preview]');
+    expect(previewRoot?.querySelector('.mist-pill[data-tone="bad"]')?.textContent).toContain('待修正');
+    expect(previewRoot?.querySelector('.mist-pill[data-tone="ok"]')?.textContent).toContain('可导入');
+    expect(previewRoot?.textContent).toContain('原料含税单价不能为负数');
 
     await clickButton('导入 2 条原料参考价');
     for (let i = 0; i < 6; i++) {

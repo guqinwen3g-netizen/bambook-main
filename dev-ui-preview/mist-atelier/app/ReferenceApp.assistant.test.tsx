@@ -138,4 +138,42 @@ it.each([
   expect(JSON.parse(bridge.fetch.mock.calls[0][1].body).sourceIds).toEqual([expectedId]);
 });
 
+it('accepts extended backend source types (quotations, productions, payables, claims, internalDeliveries) and streams SSE replies in the drawer without throwing invalid format', async () => {
+  const sseChunks = [
+    'event: delta\ndata: {"chunk":"1. 进入「定价与利润 → 面料工艺核价」维护原料参考价。"}\n\n',
+    'event: done\ndata: ' + JSON.stringify({
+      mode: 'read_only',
+      text: '1. 进入「定价与利润 → 面料工艺核价」维护原料参考价。\n2. 核算后一键带入报价单。',
+      revision: 2,
+      sources: [
+        { id: 'quotations:q-1', entityId: 'q-1', label: 'QT-26-001', view: 'quotations' },
+        { id: 'productions:p-1', entityId: 'p-1', label: 'PR-26-001', view: 'production-board' },
+        { id: 'payableBills:ap-1', entityId: 'ap-1', label: 'AP-26-001', view: 'payment-vouchers' },
+        { id: 'internalDeliveries:del-1', entityId: 'order-a', label: 'SO-ONE · 面料A', view: 'orders/detail' },
+      ],
+      truncated: false,
+    }) + '\n\n',
+  ];
+  let idx = 0;
+  const encoder = new TextEncoder();
+  bridge.fetch.mockResolvedValue({
+    ok: true,
+    headers: { get: (k: string) => k.toLowerCase() === 'content-type' ? 'text/event-stream; charset=utf-8' : null },
+    body: {
+      getReader: () => ({
+        read: async () => idx < sseChunks.length
+          ? { done: false, value: encoder.encode(sseChunks[idx++]) }
+          : { done: true, value: undefined },
+      }),
+    },
+  });
+  await mount();
+  const drawer = await open();
+  await send('请简述面料工艺核价、维护原料参考价及生成报价的操作路径。');
+  await act(async () => { await import('./pages/modules/XiaozhuMarkdown'); });
+  expect(drawer.textContent).toContain('面料工艺核价');
+  expect(drawer.textContent).not.toContain('助手响应格式无效');
+  expect(queryByRole(drawer, 'button', { name: 'QT-26-001' })).not.toBeNull();
+});
+
 function readLocalPreference(){return JSON.parse(localStorage.getItem('bambook.device.locale')!);}

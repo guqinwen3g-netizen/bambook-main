@@ -1294,3 +1294,85 @@ it('queues 15 whitelisted safe drafts in a single turn (above previous cap of 10
     expect(f1.task).not.toHaveProperty(volatileKey);
   }
 });
+
+it('preloads manualGuides on Turn 0 for pure guide questions and safely finishes even if the model replies in direct Markdown', async () => {
+  const seenInputs: LlmCompletionInput[] = [];
+  const complete = vi.fn(async (input: LlmCompletionInput) => {
+    seenInputs.push(input);
+    return '1. 进入「定价与利润 → 面料工艺核价」维护原料参考价（需具备核价管理权限）。\n2. 确定性算价后保存核价快照，一键带入退税外币定价试算并回填报价单。';
+  });
+  const f = await fixture(complete);
+  f.worker.start(3_600_000);
+  const task = (await f.human.post(f.base + '/personal-agent/tasks').send({
+    requestId: randomUUID(),
+    name: '面料核价路径',
+    instructions: '请简述面料工艺核价、维护原料参考价及生成报价的操作路径。',
+  }).expect(201)).body.item;
+  await f.drain();
+
+  const done = await f.current(task.id);
+  expect(done.state).toBe('succeeded');
+  expect(done.result).toContain('面料工艺核价');
+  expect(complete).toHaveBeenCalledTimes(1);
+  expect(seenInputs[0].systemPrompt).toContain('严禁向员工输出内部英文权限码');
+  expect(seenInputs[0].systemPrompt).toContain('facts.manualGuides');
+  expect(seenInputs[0].messages[0].content).toContain('manualGuides');
+  expect(seenInputs[0].messages[0].content).toContain('面料工艺核价');
+  expect(seenInputs[0].messages[0].content).not.toContain('pricing:admin');
+});
+
+it('performs a single automatic repair retry when the model returns truncated JSON plan output', async () => {
+  let calls = 0;
+  const complete = vi.fn(async () => {
+    calls++;
+    if (calls === 1) return '{"name":"bambook_task","arguments":{"action":"finish","outcome":"succeeded","result":"截断了';
+    return tool('bambook_task', { action: 'finish', outcome: 'succeeded', result: '已自动修复并返回完整操作指引。' });
+  });
+  const f = await fixture(complete);
+  f.worker.start(3_600_000);
+  const task = await f.create('platform');
+  await f.drain();
+
+  const done = await f.current(task.id);
+  expect(done.state).toBe('succeeded');
+  expect(done.result).toBe('已自动修复并返回完整操作指引。');
+  expect(complete).toHaveBeenCalledTimes(2);
+});
+
+it('triggers single automatic repair retry through the real createLlmCompleter + validateResponse chain on truncated JSON', async () => {
+  const { createLlmCompleter } = await import('../ai/llmProviders');
+  const { parsePlatformTaskBatch } = await import('./platformTaskPlan');
+  vi.stubEnv('BAMBOOK_AI_SUBSCRIPTION_DIR', '/tmp/bambook-test-isolated-worker-repair');
+  vi.stubEnv('ARK_API_KEY', 'mock-worker-key');
+  vi.stubEnv('BAMBOOK_MODEL_BASE_URL', 'https://provider.invalid/v1');
+  vi.stubEnv('BAMBOOK_MODEL_NAME', 'mock-worker-model');
+
+  let networkCalls = 0;
+  const mockFetch = vi.fn(async () => {
+    networkCalls++;
+    const content = networkCalls === 1
+      ? '{"name":"bambook_task","arguments":{"action":"finish","outcome":"succeeded","result":"半截JSON'
+      : tool('bambook_task', { action: 'finish', outcome: 'succeeded', result: '真实 completer 链路单次修复重试成功。' });
+    return new Response(JSON.stringify({ choices: [{ message: { content } }] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  });
+  vi.stubGlobal('fetch', mockFetch);
+
+  try {
+    const realComplete = createLlmCompleter({ platformProfile: 'agent-task', validateResponse: parsePlatformTaskBatch });
+    const f = await fixture(realComplete);
+    f.worker.start(3_600_000);
+    const task = await f.create('platform');
+    await f.drain();
+
+    const done = await f.current(task.id);
+    expect(done.state).toBe('succeeded');
+    expect(done.result).toBe('真实 completer 链路单次修复重试成功。');
+    expect(networkCalls).toBe(2);
+  } finally {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  }
+});

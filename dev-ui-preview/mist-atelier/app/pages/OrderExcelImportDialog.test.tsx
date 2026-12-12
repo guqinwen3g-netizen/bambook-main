@@ -12,6 +12,8 @@ import { buildOrderImportTemplateWorkbook, ORDER_TEMPLATE_HEADERS } from '../run
 const store = vi.hoisted(() => ({
   state: null as MistState | null,
   canWrite: true,
+  canAccessCrm: true,
+  canWriteRelations: true,
   loading: false,
   saving: false,
   pending: null as any,
@@ -28,8 +30,11 @@ vi.mock('../runtime/auth', () => {
     status: 'authenticated',
     sessionKey: 'order-import-test',
     user: { id: 'u-1', displayName: '林晓' },
-    hasPermission: (scope: string) => scope.endsWith(':read') || store.canWrite,
-    canAccessView: () => true,
+    hasPermission: (scope: string) => {
+      if (scope === 'relations:write') return store.canWriteRelations;
+      return scope.endsWith(':read') || store.canWrite;
+    },
+    canAccessView: (view: string) => (view === 'crm' ? store.canAccessCrm : true),
   });
   return { useMistSession, useOptionalMistSession: useMistSession };
 });
@@ -131,6 +136,8 @@ async function uploadToDialog(file: File) {
 
 beforeEach(() => {
   store.canWrite = true;
+  store.canAccessCrm = true;
+  store.canWriteRelations = true;
   store.state = makeState();
   store.workspace = { id: 'w-import', ownerId: 'u-1', revision: 0, state: store.state };
   store.loading = false;
@@ -286,5 +293,47 @@ describe('OrderExcelImportDialog 与 OrderListPage 批量导入闭环', () => {
     expect(store.run).toHaveBeenCalledTimes(1);
     expect(dialog.textContent).toContain('已暂停');
     expect(dialog.textContent).toContain('上一笔请求结果待核对，已暂停后续导入');
+  });
+
+  it('renders order preview headers, deduplicates missing season/due errors, and offers CRM quick-jump only with crm + relations:write permission', async () => {
+    renderList();
+    await act(async () => {
+      getByRole(host, 'button', { name: '批量导入' }).click();
+    });
+    const dialog = getByRole(document.body, 'dialog', { name: '批量导入订单' });
+
+    const csv = [
+      ORDER_TEMPLATE_HEADERS.join(','),
+      '不存在的虚构客户,PO-MISS-1,面料,外贸出口,,USD,,,测试面料,,F-01,100,米,20,,,',
+    ].join('\n');
+    const csvFile = new File([csv], 'missing-cust.csv', { type: 'text/csv' });
+    (csvFile as any).text = async () => csv;
+    await uploadToDialog(csvFile);
+
+    // 规范表头可见且不重复报缺少季节/缺少表头交期
+    expect(dialog.querySelector('[data-order-import-preview] .mist-thead')?.textContent).toContain('PO / 客户');
+    expect(dialog.querySelector('[data-order-import-preview] .mist-thead')?.textContent).toContain('校验结果');
+    const previewText = dialog.querySelector('[data-order-import-preview]')?.textContent ?? '';
+    expect(previewText.match(/缺少季节/g)?.length).toBe(1);
+    expect(previewText.match(/缺少表头交期/g)?.length).toBe(1);
+
+    // 拥有 crm + relations:write 权限时提供前往客户管理建档按钮
+    const crmBtn = getByRole(dialog, 'button', { name: '前往客户管理建档' });
+    await act(async () => {
+      crmBtn.click();
+    });
+    expect(go).toHaveBeenCalledWith('crm');
+
+    // 无 crm 视图权限时隐藏快捷跳转按钮
+    store.canAccessCrm = false;
+    renderList();
+    await act(async () => {
+      getByRole(host, 'button', { name: '批量导入' }).click();
+    });
+    const dialog2 = getByRole(document.body, 'dialog', { name: '批量导入订单' });
+    const csvFile2 = new File([csv], 'missing-cust-2.csv', { type: 'text/csv' });
+    (csvFile2 as any).text = async () => csv;
+    await uploadToDialog(csvFile2);
+    expect(queryByRole(dialog2, 'button', { name: '前往客户管理建档' })).toBeNull();
   });
 });

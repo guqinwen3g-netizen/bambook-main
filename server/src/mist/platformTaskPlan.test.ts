@@ -236,3 +236,26 @@ it('expands safe draft batch limit to 25 (accepting >60KB multi-order batch JSON
   expect(earliestDraft.result).toEqual({ status: 'awaiting_confirmation', proposalId: 'prop-0' });
   expect((draftSteps[0].plan.arguments.command as any).payload.lines).toHaveLength(12);
 });
+
+it('recovers from fenced JSON with short preamble, answer shorthand JSON, and plain-text manual answers without weakening tool-plan security', () => {
+  const fencedWithPreamble = '好的，为您整理操作步骤：\n```json\n{"name":"bambook_task","arguments":{"action":"finish","outcome":"succeeded","result":"1. 进入定价与利润 → 面料工艺核价"}}\n```';
+  expect(parsePlatformTaskBatch(fencedWithPreamble)).toEqual({
+    plans: [{ name: 'bambook_task', arguments: { action: 'finish', outcome: 'succeeded', result: '1. 进入定价与利润 → 面料工艺核价' } }],
+  });
+
+  expect(parsePlatformTaskBatch('{"action":"answer","text":"请前往「定价与利润 → 面料工艺核价」维护原料参考价。"}')).toEqual({
+    plans: [{ name: 'bambook_task', arguments: { action: 'finish', outcome: 'succeeded', result: '请前往「定价与利润 → 面料工艺核价」维护原料参考价。' } }],
+  });
+  expect(() => parsePlatformTaskBatch('{"action":"answer","text":"ok","reasoning":"leak"}')).toThrow('MODEL_PLAN_INVALID');
+
+  const markdownAnswer = '### 面料工艺核价操作路径\n1. 进入「定价与利润 → 面料工艺核价」维护原料参考价。\n2. 试算并保存核价快照后回填报价单。';
+  expect(() => parsePlatformTaskBatch(markdownAnswer)).toThrow('MODEL_PLAN_INVALID');
+  expect(parsePlatformTaskBatch(markdownAnswer, { allowPlainTextFinish: true })).toEqual({
+    plans: [{ name: 'bambook_task', arguments: { action: 'finish', outcome: 'succeeded', result: markdownAnswer } }],
+  });
+
+  // Never wrap truncated JSON, raw tool references, or leaked credentials as plain text even on fast-path.
+  expect(() => parsePlatformTaskBatch('{"name":"bambook_task","arguments":', { allowPlainTextFinish: true })).toThrow('MODEL_PLAN_INVALID');
+  expect(() => parsePlatformTaskBatch('先调用 bambook_manual 再回答用户。', { allowPlainTextFinish: true })).toThrow('MODEL_PLAN_INVALID');
+  expect(() => parsePlatformTaskBatch('使用凭据 Bearer secret_token_123456 登录。', { allowPlainTextFinish: true })).toThrow('MODEL_PLAN_INVALID');
+});
