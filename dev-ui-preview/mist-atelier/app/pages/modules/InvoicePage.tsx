@@ -114,8 +114,8 @@ export function InvoicePage() {
   const columns: Column<InvoiceLedgerRow>[] = [
     { key: 'code', header: '票据 / 对方', width: 'minmax(180px,1.6fr)', render: r => { const extRef = invoiceExternalRef(r); return <ObjectCell name={<span className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}><Mono>{r.code}</Mono>{extRef && <Pill tone="neutral" plain><Mono>{extRef}</Mono></Pill>}</span>} meta={r.customer} />; } },
     { key: 'source', header: '来源', width: 'minmax(145px,1.2fr)', hideOnMobile: true, render: r => <ObjectCell name={<Mono>{r.order}</Mono>} meta={invoiceSource(w.state, r).label} /> },
-    { key: 'amount', header: '原币票面', width: '145px', align: 'right', render: r => money(r.amount, r.currency) },
-    { key: 'open', header: '未收余额', width: '145px', align: 'right', render: r => r.draft ? '未形成应收' : r.state === 'pending' ? '待财务确认' : money(r.open, r.currency) },
+    { key: 'amount', header: '原币票面', width: '145px', align: 'right', render: r => <span className="mist-num">{money(r.amount, r.currency)}</span> },
+    { key: 'open', header: '未收余额', width: '145px', align: 'right', render: r => r.draft ? '未形成应收' : r.state === 'pending' ? '待财务确认' : <span className="mist-num">{money(r.open, r.currency)}</span> },
     { key: 'due', header: '到期 / 账龄 / 催收', width: '190px', hideOnMobile: true, render: r => <ObjectCell name={invoiceDueLabel(r)} meta={r.state === 'open' ? [ageLabels[invoiceAge(r.due, today).group], collectionSummary(w.state, r, today)].filter(Boolean).join(' · ') : '—'} /> },
     { key: 'state', header: '状态', width: '105px', render: r => <Pill tone={r.state === 'void' ? 'bad' : r.state === 'settled' ? 'ok' : r.state === 'pending' ? 'accent' : r.state === 'open' && (invoiceAge(r.due, today).days || 0) > 0 ? 'warn' : 'neutral'}>{labels[r.state]}</Pill> },
   ];

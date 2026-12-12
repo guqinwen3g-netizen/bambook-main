@@ -537,3 +537,70 @@ it('hides empty-state receipt creation and import buttons when user only has rea
   expect(host.textContent).toContain('到账与核销明细');
   expect(host.textContent).not.toContain('核销到发票');
 });
+
+it('W13: filters receipts & payments with SearchField/Segmented, wraps money columns in mist-num, and auto-selects matching bank account on payment currency switch', async () => {
+  const s = store.value.state;
+  s.receipts = [
+    { id: 'r-open', code: 'RC-OPEN', date: '2026-10-12', payer: 'Nordic Wool AB', amount: 5000, remaining: 5000, currency: 'USD', ref: 'TT-OPEN-1', state: 'unmatched' },
+    { id: 'r-done', code: 'RC-DONE', date: '2026-10-10', payer: 'Alpine GmbH', amount: 2000, remaining: 0, currency: 'EUR', ref: 'TT-DONE-2', state: 'reconciled' },
+  ];
+  s.payments = [
+    { id: 'p-1', code: 'PV-101', date: '2026-10-12', payee: '顺丰国际物流', amount: 1280.5, currency: 'CNY', ref: 'FREIGHT-01' },
+    { id: 'p-2', code: 'PV-102', date: '2026-10-11', payee: 'Euro Freight', amount: 450, currency: 'EUR', ref: 'FREIGHT-02' },
+  ];
+  s.bankAccounts = [
+    { id: 'acct-usd', code: 'BA-USD', name: '招商美元户', currency: 'USD', openingDate: '2026-01-01', openingBalance: 10000, accountNo: '62250001' } as any,
+    { id: 'acct-eur', code: 'BA-EUR', name: '中行欧元户', currency: 'EUR', openingDate: '2026-01-01', openingBalance: 8000, accountNo: '62250002' } as any,
+  ];
+  render();
+
+  // 1. 到账流水 SearchField + 「只看待核销 / 全部」切换
+  const recvTable = getByRole(host, 'table', { name: '到账流水' });
+  expect(recvTable.textContent).toContain('Nordic Wool AB');
+  expect(recvTable.textContent).toContain('Alpine GmbH');
+  await act(async () => getByRole(host, 'button', { name: /只看待核销/ }).click());
+  expect(recvTable.textContent).toContain('Nordic Wool AB');
+  expect(recvTable.textContent).not.toContain('Alpine GmbH');
+  await act(async () => getByRole(host, 'button', { name: '全部' }).click());
+  const recvSearch = host.querySelector('input[placeholder*="搜索流水号"]') as HTMLInputElement;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(recvSearch, 'TT-DONE-2');
+    recvSearch.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(recvTable.textContent).toContain('Alpine GmbH');
+  expect(recvTable.textContent).not.toContain('Nordic Wool AB');
+
+  // 2. 付款凭证 SearchField + mist-num 金额列
+  await act(async () => getByRole(host, 'tab', { name: /^付款凭证/ }).click());
+  const payTable = getByRole(host, 'table', { name: '付款凭证' });
+  expect(payTable.querySelectorAll('.mist-num').length).toBeGreaterThanOrEqual(2);
+  const paySearch = host.querySelector('input[placeholder*="搜索凭证号"]') as HTMLInputElement;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(paySearch, '顺丰');
+    paySearch.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(payTable.textContent).toContain('PV-101');
+  expect(payTable.textContent).not.toContain('PV-102');
+
+  // 3. 登记付款抽屉：打开自动选中唯一 USD 账户，切换币种至 EUR 自动选中唯一 EUR 账户，切至无账户的 GBP 时清空
+  await act(async () => getByRole(host, 'button', { name: '登记付款' }).click());
+  const drawer = getByRole(document.body, 'dialog', { name: '登记付款凭证' });
+  const acctSelect = getByLabelText(drawer, '付款账户') as HTMLSelectElement;
+  const curSelect = getByLabelText(drawer, '币种') as HTMLSelectElement;
+  expect(acctSelect.value).toBe('acct-usd');
+  act(() => {
+    curSelect.value = 'EUR';
+    curSelect.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  expect(acctSelect.value).toBe('acct-eur');
+  act(() => {
+    curSelect.value = 'GBP';
+    curSelect.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  expect(acctSelect.value).toBe('');
+
+  // 4. 发票 Tab：票面金额与未收余额均包 mist-num
+  await act(async () => getByRole(host, 'tab', { name: /^发票/ }).click());
+  const invTable = getByRole(host, 'table', { name: '发票' });
+  expect(invTable.querySelectorAll('.mist-num').length).toBeGreaterThanOrEqual(2);
+});

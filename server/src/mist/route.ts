@@ -609,6 +609,15 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
           const etag = workspaceReadEtag(prior, workspace, serialized);
           res.setHeader('ETag', etag);
           res.setHeader('Cache-Control', 'private, no-cache');
+          const existingExpose = res.getHeader('Access-Control-Expose-Headers');
+          const exposed = (Array.isArray(existingExpose) ? existingExpose.join(',') : String(existingExpose ?? ''))
+            .split(',')
+            .map(item => item.trim())
+            .filter(Boolean);
+          if (!exposed.some(item => item.toLowerCase() === 'etag')) {
+            exposed.push('ETag');
+            res.setHeader('Access-Control-Expose-Headers', exposed.join(', '));
+          }
           res.vary('Accept-Encoding');
           res.vary('Cookie');
           res.vary('Authorization');

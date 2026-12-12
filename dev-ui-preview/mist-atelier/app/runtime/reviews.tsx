@@ -40,6 +40,8 @@ async function call(path: string, body?: unknown) {
   const data = await response.json().catch(() => null); if (!response.ok) throw Object.assign(new Error(data?.error?.message || '审批记录读取失败'), { status: response.status }); return data;
 }
 
+const REVIEW_POLL_INTERVAL_MS = 30_000;
+const REVIEW_WAKE_COOLDOWN_MS = 10_000;
 const ReviewContext = React.createContext<MistReviewQueue | null>(null);
 export function useMistReviews(): MistReviewQueue {
   const value = React.useContext(ReviewContext);
@@ -57,12 +59,14 @@ export function MistReviewProvider({ children }: { children: React.ReactNode }) 
   const [rows, setRows] = React.useState<MistReview[]>([]), [loaded, setLoaded] = React.useState(false), [error, setError] = React.useState(''), [busy, setBusy] = React.useState(false), [intent, setIntent] = React.useState<MistReviewIntent | null>(null);
   const [readError, setReadError] = React.useState('');
   const locked = React.useRef(false), requestCounter = React.useRef(0), key = 'bambook.mist.review-pending:' + session.user?.id;
+  const seenRevision = React.useRef(''), syncedRevision = React.useRef(''), syncingWorkspaceId = React.useRef<string | null>(null), lastRefreshedAt = React.useRef(0);
   const refresh = React.useCallback(async () => {
     if (session.status !== 'authenticated') return; const sequence = ++requestCounter.current;
     try {
       const data = await call('');
       if (!Array.isArray(data?.reviews)) throw new Error('审批记录读取失败');
       if (identity === ref.current && sequence === requestCounter.current) {
+        lastRefreshedAt.current = Date.now();
         setRows(data.reviews);
         setLoaded(true);
         setReadError('');
@@ -76,22 +80,63 @@ export function MistReviewProvider({ children }: { children: React.ReactNode }) 
   }, [identity, session.status]);
   React.useEffect(() => {
     ref.current = identity; setRows([]); setLoaded(false); setReadError(''); setIntent(null); setError(''); locked.current = false; setBusy(false); requestCounter.current++;
+    seenRevision.current = ''; syncedRevision.current = ''; syncingWorkspaceId.current = null; lastRefreshedAt.current = 0;
     if (session.status !== 'authenticated') return;
     try { const value = localStorage.getItem(key); if (value) { const saved = JSON.parse(value); if (saved?.workspaceId && saved?.requestId && saved?.reviewId && ['approved', 'rejected'].includes(saved.decision)) setIntent(saved); } } catch { setError('本机审批恢复记录无法读取'); }
-    void refresh(); const timer = window.setInterval(() => void refresh(), 30000);
-    return () => { window.clearInterval(timer); if (ref.current === identity) ref.current = ''; };
+    let skippedWhileHidden = false;
+    void refresh();
+    const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        skippedWhileHidden = true;
+        return;
+      }
+      skippedWhileHidden = false;
+      void refresh();
+    }, REVIEW_POLL_INTERVAL_MS);
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (!skippedWhileHidden && Date.now() - lastRefreshedAt.current < REVIEW_WAKE_COOLDOWN_MS) return;
+      skippedWhileHidden = false;
+      void refresh();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      if (ref.current === identity) ref.current = '';
+    };
   }, [identity, session.status, key, refresh]);
   // 本公司数据有新版本（本人提交、撤回或他处决定）时立即重读，不等 30 秒轮询；首次读取由上方负责。
-  const workspaceRevision = workspace.workspace ? workspace.workspace.id + ':' + workspace.workspace.revision : '', seenRevision = React.useRef('');
+  const workspaceRevision = workspace.workspace ? workspace.workspace.id + ':' + workspace.workspace.revision : '';
   React.useEffect(() => {
     const previous = seenRevision.current; seenRevision.current = workspaceRevision;
-    if (previous && workspaceRevision && previous !== workspaceRevision) void refresh();
+    if (!previous || !workspaceRevision || previous === workspaceRevision) return;
+    if (syncedRevision.current === workspaceRevision) {
+      syncedRevision.current = '';
+      return;
+    }
+    if (syncingWorkspaceId.current && workspaceRevision.startsWith(syncingWorkspaceId.current + ':')) {
+      syncedRevision.current = '';
+      return;
+    }
+    void refresh();
   }, [workspaceRevision, refresh]);
   const persist = (next: MistReviewIntent | null) => { if (next) localStorage.setItem(key, JSON.stringify(next)); else localStorage.removeItem(key); setIntent(next); };
-  const refreshCurrentWorkspace = async (workspaceId: string) => {
+  const refreshCurrentWorkspace = async (workspaceId: string, receiptRevision?: number) => {
     if (identity !== ref.current || currentWorkspace.current.workspace?.id !== workspaceId) return;
-    try { await currentWorkspace.current.refresh(); }
+    if (Number.isSafeInteger(receiptRevision)) syncedRevision.current = workspaceId + ':' + receiptRevision;
+    syncingWorkspaceId.current = workspaceId;
+    try {
+      await currentWorkspace.current.refresh();
+      const latest = currentWorkspace.current.workspace;
+      if (identity === ref.current && latest?.id === workspaceId) {
+        const rev = latest.id + ':' + latest.revision;
+        syncedRevision.current = rev;
+        seenRevision.current = rev;
+      }
+    }
     catch (e) { if (identity === ref.current && currentWorkspace.current.workspace?.id === workspaceId) setError('审批已保存，但本公司刷新失败：' + (e instanceof Error ? e.message : '请重新读取公司')); }
+    finally { if (syncingWorkspaceId.current === workspaceId) syncingWorkspaceId.current = null; }
   };
   const execute = async (next: MistReviewIntent) => {
     if (locked.current || identity !== ref.current) return false; locked.current = true; setBusy(true); setError('');
@@ -100,7 +145,7 @@ export function MistReviewProvider({ children }: { children: React.ReactNode }) 
       const result = await call('/' + encodeURIComponent(next.workspaceId) + '/' + encodeURIComponent(next.reviewId), { requestId: next.requestId, expectedRevision: next.expectedRevision, decision: next.decision, note: next.note, ...(next.signature ? { signature: next.signature } : {}) });
       if (result.receipt?.requestId !== next.requestId) throw new Error('审批回执与原请求不符');
       if (identity !== ref.current) return false;
-      persist(null); toast(next.decision === 'approved' ? '已批准，决定已保存' : '已退回，决定已保存'); await refresh(); await refreshCurrentWorkspace(next.workspaceId); return true;
+      persist(null); toast(next.decision === 'approved' ? '已批准，决定已保存' : '已退回，决定已保存'); await refresh(); await refreshCurrentWorkspace(next.workspaceId, result.receipt?.revision); return true;
     } catch (e: any) {
       if (identity === ref.current) { if (e.status >= 400 && e.status < 500) persist(null); setError((e instanceof Error ? e.message : '操作未完成') + (e.status ? '' : '；请核对原审批请求')); }
       return false;
@@ -117,9 +162,9 @@ export function MistReviewProvider({ children }: { children: React.ReactNode }) 
     if (!loaded || readError || locked.current || identity !== ref.current) return false;
     locked.current = true; setBusy(true); setError('');
     try {
-      await call('/' + encodeURIComponent(row.workspaceId) + '/' + encodeURIComponent(row.id) + '/escalate', { requestId: crypto.randomUUID(), expectedRevision: row.revision, reason: reason.trim() });
+      const result = await call('/' + encodeURIComponent(row.workspaceId) + '/' + encodeURIComponent(row.id) + '/escalate', { requestId: crypto.randomUUID(), expectedRevision: row.revision, reason: reason.trim() });
       if (identity !== ref.current) return false;
-      toast('已提级上报给上级审批'); await refresh(); await refreshCurrentWorkspace(row.workspaceId); return true;
+      toast('已提级上报给上级审批'); await refresh(); await refreshCurrentWorkspace(row.workspaceId, result?.receipt?.revision); return true;
     } catch (e: any) {
       if (identity === ref.current) setError(e instanceof Error ? e.message : '提级上报未完成');
       return false;
@@ -130,7 +175,7 @@ export function MistReviewProvider({ children }: { children: React.ReactNode }) 
     try {
       const data = await call('/' + encodeURIComponent(intent.workspaceId) + '/receipts/' + encodeURIComponent(intent.requestId));
       if (data.receipt?.requestId !== intent.requestId) throw new Error('审批回执不一致');
-      if (identity === ref.current) { persist(null); await refresh(); await refreshCurrentWorkspace(intent.workspaceId); toast('原审批结果已核对'); }
+      if (identity === ref.current) { persist(null); await refresh(); await refreshCurrentWorkspace(intent.workspaceId, data.receipt?.revision); toast('原审批结果已核对'); }
     } catch (e: any) { if (identity !== ref.current) return; if (e.status === 404) { setBusy(false); await execute(intent); } else setError(e instanceof Error ? e.message : '核对失败'); }
     finally { if (identity === ref.current) setBusy(false); }
   };

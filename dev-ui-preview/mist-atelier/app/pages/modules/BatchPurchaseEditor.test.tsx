@@ -1,0 +1,158 @@
+// @vitest-environment jsdom
+import React, { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { getByLabelText, getByRole, queryByRole } from '@testing-library/dom';
+import { MistRoot, ToastProvider } from '../../../../../components/mist';
+import { createMistState } from '../../../../../server/src/shared/mistWorkspace';
+import { BatchPurchaseEditor, supplierBatchDefaults } from './BatchPurchaseEditor';
+
+let host: HTMLDivElement;
+let root: Root;
+
+beforeEach(() => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  host = document.createElement('div');
+  document.body.appendChild(host);
+  root = createRoot(host);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+});
+
+function setValue(el: HTMLInputElement | HTMLSelectElement, value: string) {
+  act(() => {
+    const proto = el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(el, value);
+    el.dispatchEvent(new Event(el instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true }));
+    if (!(el instanceof HTMLSelectElement)) el.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}
+
+function makeState() {
+  const state = createMistState({ id: () => crypto.randomUUID(), now: '2026-10-13T10:00:00Z', actorName: '采购员' }, 'empty');
+  state.market.suppliers.push(
+    { id: 'sup-overseas', code: 'S-OV', name: 'Vietnam Loom Ltd', type: '工厂', country: 'Vietnam', defaultCurrency: 'USD', address: '', capabilities: '', capacity: 1000, capacityUnit: '件', leadDays: 20, status: 'active', blockReason: '', createdAt: '2026-01-01', updatedAt: '2026-01-01' } as any,
+    { id: 'sup-domestic', code: 'S-CN', name: '嘉兴针织厂', type: '工厂', country: '中国', defaultCurrency: 'CNY', address: '', capabilities: '', capacity: 1000, capacityUnit: '件', leadDays: 15, status: 'active', blockReason: '', createdAt: '2026-01-01', updatedAt: '2026-01-01' } as any,
+  );
+  state.orders.push({
+    id: 'o-1',
+    code: 'SO-2601',
+    type: 'garment',
+    customerId: 'c-1',
+    customer: 'Nordic Buyer',
+    currency: 'USD',
+    amount: 10000,
+    due: '2026-12-20',
+    governance: { status: 'approved', contract: { kind: 'external', poNumber: 'PO-1' } },
+  } as any);
+  state.orderLines.push(
+    { id: 'l-1', orderId: 'o-1', name: '羊毛大衣', style: 'CT-101', img: 'coat', qty: 100, unit: '件', price: 60, made: 0, qc: 0, fulfillmentMode: 'full_package', cmtIncludedItems: [] },
+    { id: 'l-2', orderId: 'o-1', name: '羊绒针织衫', style: 'KN-202', img: 'knit', qty: 80, unit: '件', price: 45, made: 0, qc: 0, fulfillmentMode: 'full_package', cmtIncludedItems: [] },
+    { id: 'l-3', orderId: 'o-1', name: '亚麻衬衫', style: 'SH-303', img: 'shirt', qty: 60, unit: '件', price: 30, made: 0, qc: 0, fulfillmentMode: 'full_package', cmtIncludedItems: [] },
+  );
+  state.fulfillment.purchases.push({
+    id: 'po-hist',
+    code: 'PO-HIST-1',
+    orderId: 'o-1',
+    lineId: 'l-old',
+    kind: 'finished',
+    supplierId: 'sup-overseas',
+    supplier: 'Vietnam Loom Ltd',
+    description: '历史款',
+    quantity: 50,
+    unit: '件',
+    price: 20,
+    currency: 'USD',
+    due: '2026-10-01',
+    terms: '30%定金，出货前付清',
+    destination: '指定仓库',
+    note: '',
+    state: 'approved',
+    received: 50,
+    createdAt: '2026-09-01T00:00:00Z',
+    updatedAt: '2026-09-10T00:00:00Z',
+  } as any);
+  return state;
+}
+
+it('W13: derives supplier defaultCurrency & recent payment terms, filters lines with SearchField, and batch-fills unit price without bypassing validation', async () => {
+  const state = makeState();
+  expect(supplierBatchDefaults(state, 'sup-overseas')).toEqual({ currency: 'USD', terms: '30%定金，出货前付清' });
+  expect(supplierBatchDefaults(state, 'sup-domestic')).toEqual({ currency: 'CNY', terms: undefined });
+
+  const run = vi.fn(async () => ({ result: { id: 'po-new', groupCode: 'BPO-1' } }));
+  act(() => root.render(
+    <MistRoot>
+      <ToastProvider>
+        <BatchPurchaseEditor state={state} domain="garment" entry="purchase" day="2026-10-13" run={run} onCancel={vi.fn()} onCreated={vi.fn()} />
+      </ToastProvider>
+    </MistRoot>,
+  ));
+
+  // 1. 选择境外供应商自动带出 USD + 最近同供应商采购付款条件
+  setValue(getByLabelText(host, '采购内容') as HTMLSelectElement, 'finished');
+  const supplierSelect = getByLabelText(host, '供应商') as HTMLSelectElement;
+  const currencyInput = getByLabelText(host, '币种') as HTMLSelectElement;
+  expect(currencyInput.value).toBe('CNY');
+  setValue(supplierSelect, 'sup-overseas');
+  expect(currencyInput.value).toBe('USD');
+  expect((getByLabelText(host, '付款条件（手动填写）') as HTMLInputElement).value).toBe('30%定金，出货前付清');
+
+  // 切换至无历史采购的境内供应商（未手改币种与付款条件）自动回切 CNY 并清空上家付款条件，避免跨供应商串带
+  setValue(supplierSelect, 'sup-domestic');
+  expect(currencyInput.value).toBe('CNY');
+  expect((getByLabelText(host, '付款条件') as HTMLSelectElement).value).toBe('');
+  expect(host.querySelector('[aria-label="付款条件（手动填写）"]')).toBeNull();
+  expect(host.textContent).not.toContain('采购合同须以人民币');
+
+  // 切回境外供应商带出 USD/条款，再清空供应商时未手改的币种与付款条件同步重置
+  setValue(supplierSelect, 'sup-overseas');
+  expect(currencyInput.value).toBe('USD');
+  expect((getByLabelText(host, '付款条件（手动填写）') as HTMLInputElement).value).toBe('30%定金，出货前付清');
+  setValue(supplierSelect, '');
+  expect(currencyInput.value).toBe('CNY');
+  expect((getByLabelText(host, '付款条件') as HTMLSelectElement).value).toBe('');
+
+  // 手动改币种为 USD 后切回境内供应商不强覆盖手改值，且 liveIssue 依然照常拦截
+  setValue(currencyInput, 'USD');
+  setValue(supplierSelect, 'sup-domestic');
+  expect(currencyInput.value).toBe('USD');
+  expect(host.textContent).toContain('采购合同须以人民币');
+
+  // 切回境外供应商，币种合规
+  setValue(supplierSelect, 'sup-overseas');
+  expect(host.textContent).not.toContain('采购合同须以人民币');
+
+  // 2. SearchField 按款号/品名过滤，清空后恢复
+  const search = host.querySelector('input[placeholder*="搜索订单"]') as HTMLInputElement;
+  setValue(search, 'KN-202');
+  const table = getByRole(host, 'table', { name: '来源订单条目' });
+  expect(table.textContent).toContain('KN-202');
+  expect((getByLabelText(table, 'SO-2601 羊绒针织衫 品名') as HTMLInputElement).value).toContain('羊绒针织衫');
+  expect(table.textContent).not.toContain('CT-101');
+
+  setValue(search, 'NO-SUCH-STYLE');
+  expect(table.textContent).toContain('没有匹配的订单条目');
+  await act(async () => getByRole(host, 'button', { name: '清空搜索' }).click());
+  expect(table.textContent).toContain('CT-101');
+
+  // 3. 勾选前两项并批量填入统一单价
+  const checks = [...table.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+  expect(checks).toHaveLength(3);
+  await act(async () => checks[0].click());
+  await act(async () => checks[1].click());
+  const batchPriceInput = getByLabelText(host, '批量填入统一单价') as HTMLInputElement;
+  const applyBtn = getByRole(host, 'button', { name: '批量填单价' }) as HTMLButtonElement;
+  expect(applyBtn.disabled).toBe(true);
+  setValue(batchPriceInput, '25.5');
+  expect(applyBtn.disabled).toBe(false);
+  await act(async () => applyBtn.click());
+  expect((getByLabelText(host, 'SO-2601 羊毛大衣 单价') as HTMLInputElement).value).toBe('25.5');
+  expect((getByLabelText(host, 'SO-2601 羊绒针织衫 单价') as HTMLInputElement).value).toBe('25.5');
+  expect((getByLabelText(host, 'SO-2601 亚麻衬衫 单价') as HTMLInputElement).value).toBe('');
+  expect(host.textContent).toContain('4,590.00 USD');
+  expect(queryByRole(host, 'alert')).toBeNull();
+});

@@ -270,6 +270,7 @@ it('serves security-scoped weak ETags with 304 on /workspaces/default and /works
   const etagDefault = firstDefault.headers['etag'];
   expect(etagDefault).toMatch(/^W\/"ws-/);
   expect(firstDefault.headers['cache-control']).toBe('private, no-cache');
+  expect(String(firstDefault.headers['access-control-expose-headers'] ?? '')).toContain('ETag');
   const varyDefault = String(firstDefault.headers['vary'] ?? '').toLowerCase();
   expect(varyDefault).toContain('accept-encoding');
   expect(varyDefault).toContain('cookie');
@@ -283,6 +284,7 @@ it('serves security-scoped weak ETags with 304 on /workspaces/default and /works
     .expect(304);
   expect(hitDefault.headers['etag']).toBe(etagDefault);
   expect(hitDefault.headers['cache-control']).toBe('private, no-cache');
+  expect(String(hitDefault.headers['access-control-expose-headers'] ?? '')).toContain('ETag');
   expect(hitDefault.text).toBe('');
 
   const workspace = firstDefault.body.workspace;
@@ -339,4 +341,39 @@ it('serves security-scoped weak ETags with 304 on /workspaces/default and /works
     .expect(200);
   expect(afterPermChange.headers['etag']).not.toBe(memberEtag);
   expect(afterPermChange.body.workspace.revision).toBe(workspace.revision + 1);
+});
+
+it('preserves existing Access-Control-Expose-Headers while exposing ETag without duplicates on 200 and 304 workspace responses', async () => {
+  const db = new MemoryMistDatabase();
+  const scopedAuth = testAuthority();
+  scopedAuth.users.set('owner', { active: true, permissions: ['products:read'] });
+  db.companyMembers.push({ companyId: 'co-expose', userId: 'owner', status: 'active' });
+  const repo = new MistRepository(db, mistContract as MistContract, new MistPrivateFiles(root), scopedAuth.authorize);
+  const corsApp = express();
+  corsApp.use(express.json());
+  corsApp.use((_req, res, next) => {
+    res.setHeader('Access-Control-Expose-Headers', 'X-Request-Id, Content-Disposition');
+    next();
+  });
+  corsApp.use('/api/mist', createMistRouter({
+    repository: repo,
+    authenticate: (req, res, next) => {
+      const id = req.headers['x-test-user'];
+      if (typeof id !== 'string') { res.status(401).json({ error: 'UNAUTHORIZED' }); return; }
+      (req as any).actor = { ...testActor(id), roles: ['owner'], globalBusinessScope: true, companyId: 'co-expose' };
+      next();
+    },
+  }));
+
+  const first = await request(corsApp).get('/api/mist/workspaces/default').set('x-test-user', 'owner').expect(200);
+  const expose200 = String(first.headers['access-control-expose-headers'] ?? '').split(',').map(s => s.trim());
+  expect(expose200).toEqual(['X-Request-Id', 'Content-Disposition', 'ETag']);
+
+  const second = await request(corsApp)
+    .get(`/api/mist/workspaces/${first.body.workspace.id}`)
+    .set('x-test-user', 'owner')
+    .set('If-None-Match', first.headers['etag'])
+    .expect(304);
+  const expose304 = String(second.headers['access-control-expose-headers'] ?? '').split(',').map(s => s.trim());
+  expect(expose304).toEqual(['X-Request-Id', 'Content-Disposition', 'ETag']);
 });

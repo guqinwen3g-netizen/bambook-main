@@ -9,13 +9,15 @@ import type {MistWorkspaceContext} from './workspace';
 export type AgentTaskNotices={items:AgentTaskNotice[];loading:boolean;reading:boolean;error:string;read:(items:AgentTaskNotice[])=>Promise<void>;refresh:()=>Promise<void>};
 type Request=(path:string,init?:RequestInit)=>Promise<any>;
 const NOTICE_REQUEST_TIMEOUT=8_000;
+export const NOTICE_POLL_INTERVAL_MS=15_000;
+export const NOTICE_FOCUS_COOLDOWN_MS=10_000;
 export function agentTaskNoticeScope(sessionKey:string,workspaceId:string|undefined,user:{id:string;platformRole?:string|null;platformCompany?:unknown}|null){
  return workspaceId&&user&&user.platformRole!=='platform_admin'&&!user.platformCompany?JSON.stringify([sessionKey,user.id,workspaceId]):'';
 }
 export function useAgentTaskNotices(scope:string,workspaceId:string|undefined,request:Request,soundScope=scope):AgentTaskNotices{
  const [snapshot,setSnapshot]=React.useState<{scope:string;items:AgentTaskNotice[];error:string}>({scope:'',items:[],error:''}),[loading,setLoading]=React.useState(false),[reading,setReading]=React.useState(false);
  const activeScope=React.useRef(scope);activeScope.current=scope;
- const generation=React.useRef(0),controller=React.useRef<AbortController|null>(null),writeController=React.useRef<AbortController|null>(null),previous=React.useRef<AgentTaskNotice[]|null>(null),inFlight=React.useRef(false),writeBusy=React.useRef(false);
+ const generation=React.useRef(0),controller=React.useRef<AbortController|null>(null),writeController=React.useRef<AbortController|null>(null),previous=React.useRef<AgentTaskNotice[]|null>(null),inFlight=React.useRef(false),writeBusy=React.useRef(false),lastLoadedAt=React.useRef(0);
  const base=workspaceId?'/api/mist/workspaces/'+encodeURIComponent(workspaceId)+'/agent-task-notices':'';
  const load=React.useCallback(async(force=false)=>{
   if(!scope||!base||inFlight.current&&!force)return;
@@ -28,7 +30,7 @@ export function useAgentTaskNotices(scope:string,workspaceId:string|undefined,re
    if(invalidResponse)throw Error('任务提醒响应无效');
    const items=result.items as AgentTaskNotice[],seen=previous.current;
    if(seen){const old=new Set(seen.map(n=>n.id)),fresh=items.filter(n=>!n.readAt&&!old.has(n.id)).map(n=>n.id);if(fresh.length&&canPlayNotificationSound()&&markNoticeSounds(soundScope,fresh))playNotificationSound();}
-   previous.current=items;setSnapshot({scope,items,error:''});
+   previous.current=items;lastLoadedAt.current=Date.now();setSnapshot({scope,items,error:''});
   }catch(e){
    if(serial!==generation.current||activeScope.current!==scope)return;
    const status=(e as {status?:number})?.status??0;
@@ -39,11 +41,14 @@ export function useAgentTaskNotices(scope:string,workspaceId:string|undefined,re
   finally{if(serial===generation.current&&activeScope.current===scope){inFlight.current=false;setLoading(false);}}
  },[scope,base,request,soundScope]);
  React.useEffect(()=>{
-  generation.current++;inFlight.current=false;writeBusy.current=false;previous.current=null;setReading(false);setLoading(false);controller.current?.abort();writeController.current?.abort();writeController.current=null;
+  generation.current++;inFlight.current=false;writeBusy.current=false;previous.current=null;lastLoadedAt.current=0;setReading(false);setLoading(false);controller.current?.abort();writeController.current?.abort();writeController.current=null;
   if(!scope||!base)return;
-  void load();const timer=setInterval(()=>void load(),15_000),focus=()=>void load(),changed=()=>void load(true);
-  window.addEventListener('focus',focus);window.addEventListener('bambook:agent-task-update',changed);
-  return()=>{generation.current++;inFlight.current=false;controller.current?.abort();writeController.current?.abort();writeController.current=null;clearInterval(timer);window.removeEventListener('focus',focus);window.removeEventListener('bambook:agent-task-update',changed);};
+  void load();
+  const timer=setInterval(()=>{if(typeof document!=='undefined'&&document.hidden)return;void load();},NOTICE_POLL_INTERVAL_MS);
+  const wake=()=>{if(typeof document!=='undefined'&&document.hidden)return;if(Date.now()-lastLoadedAt.current<NOTICE_FOCUS_COOLDOWN_MS)return;void load();};
+  const changed=()=>void load(true);
+  window.addEventListener('focus',wake);document.addEventListener('visibilitychange',wake);window.addEventListener('bambook:agent-task-update',changed);
+  return()=>{generation.current++;inFlight.current=false;controller.current?.abort();writeController.current?.abort();writeController.current=null;clearInterval(timer);window.removeEventListener('focus',wake);document.removeEventListener('visibilitychange',wake);window.removeEventListener('bambook:agent-task-update',changed);};
  },[scope,base,load]);
  const read=React.useCallback(async(items:AgentTaskNotice[])=>{
   if(!items.length)return;if(!scope||!base||activeScope.current!==scope||writeBusy.current)throw Error('请刷新当前任务提醒');

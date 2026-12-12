@@ -317,3 +317,66 @@ it('keeps a server review attachment on its exact review snapshot route outside 
  intercept=url=>url.endsWith('/files/review-file')?Promise.resolve({ok:true,status:200,blob:async()=>new Blob(['审批快照依据'])}):undefined;
  try{await render();await act(async()=>activeReviews.download(row(),{id:'review-file',name:'提交时依据.txt'}));expect(fetch).toHaveBeenCalledWith('/api/mist/reviews/workspace-a/order%3Around-one/files/review-file',expect.objectContaining({credentials:'include'}));expect(vi.mocked(fetch).mock.calls.some(([url])=>String(url).startsWith('/api/mist/workspaces/'))).toBe(false);expect(postCount).toBe(0);}finally{anchor.mockRestore();}
 });
+
+it('skips 30s background review polling while document.hidden is true and refreshes immediately on visibilitychange return',async()=>{
+ vi.useFakeTimers();
+ vi.setSystemTime(new Date('2026-12-12T00:00:00Z'));
+ const own=Object.getOwnPropertyDescriptor(document,'hidden');
+ Object.defineProperty(document,'hidden',{configurable:true,value:false});
+ const reviewGets=()=>vi.mocked(fetch).mock.calls.filter(([url,init])=>String(url)==='/api/mist/reviews'&&(!init?.method||init.method==='GET')).length;
+ try{
+  await render();
+  expect(reviewGets()).toBe(1);
+  Object.defineProperty(document,'hidden',{configurable:true,value:true});
+  await act(async()=>{await vi.advanceTimersByTimeAsync(60_000);});
+  expect(reviewGets()).toBe(1);
+
+  // Returning to foreground immediately refreshes without waiting another 30s tick
+  Object.defineProperty(document,'hidden',{configurable:true,value:false});
+  await act(async()=>{document.dispatchEvent(new Event('visibilitychange'));await Promise.resolve();});
+  expect(reviewGets()).toBe(2);
+
+  // Repeated visibilitychange within 10s cooldown without skipped background ticks does not refetch
+  await act(async()=>{await vi.advanceTimersByTimeAsync(5_000);document.dispatchEvent(new Event('visibilitychange'));await Promise.resolve();});
+  expect(reviewGets()).toBe(2);
+
+  // After 10s cooldown passes, visibilitychange refreshes again
+  await act(async()=>{await vi.advanceTimersByTimeAsync(5_000);document.dispatchEvent(new Event('visibilitychange'));await Promise.resolve();});
+  expect(reviewGets()).toBe(3);
+
+  // Next foreground 30s interval still ticks normally
+  await act(async()=>{await vi.advanceTimersByTimeAsync(30_000);});
+  expect(reviewGets()).toBe(4);
+ }finally{
+  if(own)Object.defineProperty(document,'hidden',own);
+  else delete (document as any).hidden;
+  vi.useRealTimers();
+ }
+});
+
+it('does not fetch /api/mist/reviews twice when execute() or escalate() refreshes the current workspace revision',async()=>{
+ const reviewGets=()=>vi.mocked(fetch).mock.calls.filter(([url,init])=>String(url)==='/api/mist/reviews'&&(!init?.method||init.method==='GET')).length;
+ bridge.refresh=vi.fn(async()=>{(bridge as any).revision++;bridge.status=serverStatus;publish();});
+ rows=[row({canEscalate:true})];
+ await render();
+ expect(reviewGets()).toBe(1);
+
+ // execute() (via decide) refreshes reviews once and updates workspace revision without triggering a duplicate useEffect fetch
+ await act(async()=>{await activeReviews.decide(rows![0],'approved','同意');});
+ expect(bridge.refresh).toHaveBeenCalledTimes(1);
+ expect(reviewGets()).toBe(2);
+
+ // escalate() also refreshes reviews once without a duplicate useEffect fetch
+ intercept=(url,init)=>{
+  if(init.method==='POST'&&url.endsWith('/escalate'))return Promise.resolve(response({receipt:{requestId:JSON.parse(String(init.body)).requestId,revision:3,result:{}}}));
+  return undefined;
+ };
+ await act(async()=>{await activeReviews.escalate(rows![0],'金额超限上报');});
+ expect(bridge.refresh).toHaveBeenCalledTimes(2);
+ expect(reviewGets()).toBe(3);
+
+ // An independent external workspace revision change still triggers an immediate review reload
+ (bridge as any).revision++;
+ await act(async()=>{publish();await Promise.resolve();});
+ expect(reviewGets()).toBe(4);
+});

@@ -720,3 +720,145 @@ it('W6: adds source contract full-detail jump on payment request and shows qty x
   expect(row.textContent).toContain('200 米 × 45.00 CNY');
   expect(row.textContent).toContain('已收货 120 米');
 });
+
+it('W13: filters all 6 payable sub-views with SearchField, syncs USD currency & full-amount buttons, clears bill links on supplier switch, and supports settlement shortcuts', async () => {
+  const s = store.value.state;
+  const usdPo = { ...po, id: 'po-usd', code: 'PO-USD-1', supplierId: 'sup-usd', supplier: 'Nordic Mills', currency: 'USD', quantity: 100, price: 10, received: 100, terms: '月结30天' };
+  s.fulfillment.purchases.push(usdPo);
+  s.market.suppliers.push({ id: 'sup-usd', name: 'Nordic Mills', country: 'Sweden', defaultCurrency: 'USD', status: 'active' } as any);
+  s.payables.bills = [
+    { id: 'bill-cny', code: 'AP-CNY-1', supplierId: po.supplierId, supplier: po.supplier, invoiceNo: 'INV-CNY-88', invoiceDate: day, currency: 'CNY', amount: 1000, taxAmount: 115.04, taxRate: '13%', lines: [{ purchaseId: po.id, purchaseCode: po.code, kind: po.kind, amount: 1000 }], due: day, dueBasis: '月结', state: 'open', registeredAt: ctx.now, registeredBy: '财务', fileIds: [], note: '' },
+    { id: 'bill-usd-1', code: 'AP-USD-1', supplierId: 'sup-usd', supplier: 'Nordic Mills', invoiceNo: 'INV-NORD-01', invoiceDate: day, currency: 'USD', amount: 600, taxAmount: 0, taxRate: '免税', lines: [{ purchaseId: 'po-usd', purchaseCode: 'PO-USD-1', kind: po.kind, amount: 600 }], due: day, dueBasis: '月结', state: 'open', registeredAt: ctx.now, registeredBy: '财务', fileIds: [], note: '' },
+    { id: 'bill-usd-2', code: 'AP-USD-2', supplierId: 'sup-usd', supplier: 'Nordic Mills', invoiceNo: 'INV-NORD-02', invoiceDate: day, currency: 'USD', amount: 400, taxAmount: 0, taxRate: '免税', lines: [{ purchaseId: 'po-usd', purchaseCode: 'PO-USD-1', kind: po.kind, amount: 400 }], due: day, dueBasis: '月结', state: 'open', registeredAt: ctx.now, registeredBy: '财务', fileIds: [], note: '' },
+  ];
+  // 已有 200 USD 待审申请占用 bill-usd-1，故 bill-usd-1 可申额度为 400 USD
+  s.payables.requests = [
+    { id: 'req-usd-1', code: 'PR-USD-1', purpose: 'bill', supplierId: 'sup-usd', supplier: 'Nordic Mills', currency: 'USD', amount: 200, lines: [{ billId: 'bill-usd-1', billCode: 'AP-USD-1', invoiceNo: 'INV-NORD-01', amount: 200 }], reason: '先付部分', fileIds: [], requesterId: 'buyer', requester: '经办人', submittedAt: ctx.now, reviewerIds: ['manager'], snapshot: [], state: 'pending', paymentHistory: [] },
+  ];
+  // 有一笔 500 USD 未分配付款用于测试分配「全额」= min(open, 剩余未分配)
+  s.payables.payments = [
+    { id: 'sp-usd-1', code: 'SP-USD-1', purpose: 'bill', supplierId: 'sup-usd', supplier: 'Nordic Mills', currency: 'USD', amount: 500, date: day, reference: 'TT-NORD-500', actor: '财务', createdAt: ctx.now, fileIds: [], note: '' },
+  ];
+  s.payables.plans = [
+    { id: 'pl-usd-1', code: 'PP-USD-1', stage: 'prepayment', purchaseId: 'po-usd', purchaseCode: 'PO-USD-1', supplierId: 'sup-usd', supplier: 'Nordic Mills', currency: 'USD', amount: 300, trigger: '签约付', basis: '合同', state: 'active', registeredAt: ctx.now, registeredBy: '财务', note: '' },
+  ];
+  s.payables.settlements = [
+    { id: 'st-usd-1', code: 'ST-USD-1', purchaseId: 'po-usd', purchaseCode: 'PO-USD-1', supplierId: 'sup-usd', supplier: 'Nordic Mills', currency: 'USD', price: 10, unit: '米', quantity: 50, rejected: 0, amount: 500, receiptIds: [], disputes: [], final: false, state: 'pending', submittedAt: ctx.now, submittedBy: '经办人', submitterId: 'buyer', note: '' },
+  ];
+  render();
+
+  // 1. 统一 SearchField 跨 6 个子视图过滤与空态
+  const search = host.querySelector('input[placeholder*="搜索编号"]') as HTMLInputElement;
+  expect(search).toBeTruthy();
+  const typeSearch = (v: string) => act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, v);
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  typeSearch('INV-NORD-01');
+  expect(host.textContent).toContain('AP-USD-1');
+  expect(host.textContent).not.toContain('AP-CNY-1');
+
+  // 切到付款申请子视图，搜索无匹配时展示清空搜索空态，搜 Nordic 时展示 PR-USD-1
+  await click(/^付款申请 ·/);
+  expect(host.textContent).toContain('没有符合筛选的付款申请');
+  await click('清空搜索');
+  expect(host.textContent).toContain('PR-USD-1');
+
+  await click(/^结算 ·/);
+  typeSearch('ST-USD-1');
+  expect(host.textContent).toContain('ST-USD-1');
+  typeSearch('NOT-FOUND');
+  expect(host.textContent).toContain('没有符合筛选的结算');
+
+  await click(/^付款计划 ·/);
+  expect(host.textContent).toContain('没有符合筛选的付款计划');
+  typeSearch('PP-USD-1');
+  expect(host.textContent).toContain('PP-USD-1');
+
+  await click(/^待登记来源 ·/);
+  typeSearch(po.code);
+  expect(host.textContent).toContain(po.code);
+
+  await click(/^供应商付款 ·/);
+  typeSearch('TT-NORD-500');
+  expect(host.textContent).toContain('SP-USD-1');
+  typeSearch('');
+
+  // 2. 申请票据付款：切到 USD 供应商自动同步 currency=USD；行级「全额」填 availableMinor/100 (=400)
+  await click('申请票据付款');
+  const reqDlg = getByRole(document.body, 'dialog', { name: '申请票据付款' });
+  select('收款供应商', 'sup-usd', reqDlg);
+  expect((getByLabelText(reqDlg, '币种') as HTMLSelectElement).value).toBe('USD');
+  expect(reqDlg.textContent).toContain('AP-USD-1');
+  await click('AP-USD-1 全额', reqDlg);
+  expect((getByLabelText(reqDlg, 'AP-USD-1 申请金额') as HTMLInputElement).value).toBe('400');
+  await click('取消', reqDlg);
+
+  // 3. 分配付款：500 USD 未分配，给 400 USD 的 AP-USD-2 点「全额」填 400，再给 600 USD 的 AP-USD-1 点「全额」只填剩余 100；
+  // 即使在另一行异常输入负数，也绝不反推拉高本行「全额」上限超过 payable(500)
+  await click(/供应商付款/);
+  const payTable = getByRole(host, 'table', { name: '供应商付款' });
+  await act(async () => [...payTable.querySelectorAll<HTMLElement>('[role="row"][tabindex]')].find(r => r.textContent?.includes('SP-USD-1'))!.click());
+  await click('分配到应付');
+  const allocDlg = getByRole(document.body, 'dialog', { name: '分配付款到应付' });
+  const allocBill2 = getByLabelText(allocDlg, 'AP-USD-2 分配金额') as HTMLInputElement;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(allocBill2, '-100');
+    allocBill2.dispatchEvent(new Event('input', { bubbles: true }));
+    allocBill2.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await click('AP-USD-1 全额', allocDlg);
+  expect((getByLabelText(allocDlg, 'AP-USD-1 分配金额') as HTMLInputElement).value).toBe('500');
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(getByLabelText(allocDlg, 'AP-USD-1 分配金额') as HTMLInputElement, '');
+    (getByLabelText(allocDlg, 'AP-USD-1 分配金额') as HTMLInputElement).dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await click('AP-USD-2 全额', allocDlg);
+  expect(allocBill2.value).toBe('400');
+  await click('AP-USD-1 全额', allocDlg);
+  expect((getByLabelText(allocDlg, 'AP-USD-1 分配金额') as HTMLInputElement).value).toBe('100');
+  await click('取消', allocDlg);
+
+  // 4. 登记供应商票据：选供应商后勾选合同（产生 links），切换供应商时 lines 与 links 一并清空
+  s.payables.settlements.push({ id: 'st-cny-conf', code: 'ST-CNY-1', purchaseId: po.id, purchaseCode: po.code, supplierId: po.supplierId, supplier: po.supplier, currency: po.currency, price: po.price, unit: po.unit, quantity: 10, rejected: 0, amount: 1000, receiptIds: [], disputes: [], final: false, state: 'confirmed', submittedAt: ctx.now, submittedBy: '经办人', submitterId: 'buyer', note: '', confirmation: { actor: '财务', at: ctx.now, prepaymentApplied: 0, suggestedPrepayment: 0, note: '确认' } });
+  await click('登记供应商票据');
+  const billDlg = getByRole(document.body, 'dialog', { name: '登记供应商票据' });
+  select('供应商', po.supplierId, billDlg);
+  await act(async () => billDlg.querySelector<HTMLInputElement>(`[data-bill-source="${po.id}"] input[type="checkbox"]`)!.click());
+  expect((getByLabelText(billDlg, `${po.code} 关联结算`) as HTMLSelectElement).value).toBe('st-cny-conf');
+  select('供应商', 'sup-usd', billDlg);
+  select('供应商', po.supplierId, billDlg);
+  expect(billDlg.querySelector<HTMLInputElement>(`[data-bill-source="${po.id}"] input[type="checkbox"]`)!.checked).toBe(false);
+  await click('取消', billDlg);
+
+  // 5. 提交结算：多条可结算实收支持「全选可结算」/「取消全选」，争议行支持行末「删除」
+  const poMulti = { ...po, id: 'po-multi', code: 'PO-MULTI', supplierId: po.supplierId, supplier: po.supplier, quantity: 200, price: 10, received: 120 };
+  s.fulfillment.purchases.push(poMulti);
+  s.fulfillment.receipts.push(
+    { id: 'rc-m1', purchaseId: 'po-multi', quantity: 50, rejected: 0, destination: 'warehouse', location: '嘉兴仓', date: day, evidence: '批次1', fileIds: [], actor: '仓库', createdAt: ctx.now },
+    { id: 'rc-m2', purchaseId: 'po-multi', quantity: 70, rejected: 0, destination: 'warehouse', location: '嘉兴仓', date: day, evidence: '批次2', fileIds: [], actor: '仓库', createdAt: ctx.now },
+  );
+  await click('提交结算');
+  const settleDlg = getByRole(document.body, 'dialog', { name: '提交结算' });
+  select('结算合同', 'po-multi', settleDlg);
+  expect(settleDlg.querySelector<HTMLInputElement>('[data-settle-receipt="rc-m1"] input')!.checked).toBe(false);
+  await click('全选可结算', settleDlg);
+  expect(settleDlg.querySelector<HTMLInputElement>('[data-settle-receipt="rc-m1"] input')!.checked).toBe(true);
+  expect(settleDlg.querySelector<HTMLInputElement>('[data-settle-receipt="rc-m2"] input')!.checked).toBe(true);
+  await click('取消全选', settleDlg);
+  expect(settleDlg.querySelector<HTMLInputElement>('[data-settle-receipt="rc-m1"] input')!.checked).toBe(false);
+
+  await click('添加争议 / 扣款', settleDlg);
+  await click('添加争议 / 扣款', settleDlg);
+  const setInputVal = (label: string, val: string) => act(() => {
+    const el = getByLabelText(settleDlg, label) as HTMLInputElement;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(el, val);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  setInputVal('争议说明 1', '误加行');
+  setInputVal('争议说明 2', '保留行');
+  await click('删除争议 1', settleDlg);
+  expect((getByLabelText(settleDlg, '争议说明 1') as HTMLInputElement).value).toBe('保留行');
+  expect(settleDlg.querySelector('[aria-label="争议说明 2"]')).toBeNull();
+});

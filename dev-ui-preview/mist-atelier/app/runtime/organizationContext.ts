@@ -77,25 +77,38 @@ export function useOrganizationContext() {
     if (!eligible) return;
     const entry = getEntry(scope);
     entry.listeners.add(bump);
-    const inflight = entry.result && !entry.result.error ? entry.inflight : startFetch(scope, entry);
-    if (inflight) inflight.refs++;
+    let held = entry.result && !entry.result.error ? entry.inflight : startFetch(scope, entry);
+    if (held) held.refs++;
+    const releaseHeld = () => {
+      if (!held) return;
+      const target = held;
+      held = undefined;
+      target.refs = Math.max(0, target.refs - 1);
+      if (target.refs === 0) {
+        if (entry.inflight === target) entry.inflight = undefined;
+        target.controller.abort();
+      }
+    };
     const onFocus = () => {
-      if (!entry.inflight && Date.now() - entry.fetchedAt > FOCUS_COOLDOWN_MS) {
-        const next = startFetch(scope, entry);
-        next.refs++;
+      if (entry.inflight) {
+        if (held !== entry.inflight) {
+          releaseHeld();
+          held = entry.inflight;
+          held.refs++;
+        }
+        return;
+      }
+      if (Date.now() - entry.fetchedAt > FOCUS_COOLDOWN_MS) {
+        releaseHeld();
+        held = startFetch(scope, entry);
+        held.refs++;
       }
     };
     window.addEventListener('focus', onFocus);
     return () => {
       window.removeEventListener('focus', onFocus);
       entry.listeners.delete(bump);
-      if (inflight) {
-        inflight.refs = Math.max(0, inflight.refs - 1);
-        if (inflight.refs === 0) {
-          if (entry.inflight === inflight) entry.inflight = undefined;
-          inflight.controller.abort();
-        }
-      }
+      releaseHeld();
     };
   }, [eligible, scope]);
   const entry = eligible ? scopeCache.get(scope) : undefined;
