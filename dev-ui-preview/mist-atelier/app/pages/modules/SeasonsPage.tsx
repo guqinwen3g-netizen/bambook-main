@@ -1,5 +1,4 @@
-import { interfaceLocale } from '../../../../../services/interfaceLanguage';
-import { uiText, ui } from '../../../../../services/interfaceLanguage';
+import { interfaceLocale, uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import {businessNow} from '../../runtime/businessClock';
 /** 季节性与趋势：季节时间线（SS / AW + 年份，里程碑与今日），本季实时业务；趋势标签关联面料档案与（由报价推出的）客户；展会线索一键转 CRM 客户或商机。 */
 import React from 'react';
@@ -69,18 +68,25 @@ export type SeasonWorkbenchProps = { attachments: (kind: 'season' | 'trend' | 's
 
 const MILESTONE_ROWS = 6;
 export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) {
+  useInterfaceLanguage();
   const { state, run, error, refresh, loading, saving, pending } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav();
   const legacyShow = route.section?.startsWith('show-leads:') ? route.section.slice('show-leads:'.length) : '';
   const tab: Tab = legacyShow || route.section === 'shows' ? 'shows' : route.section === 'trends' ? 'trends' : 'seasons';
   const [picked, setPicked] = React.useState<string | null>(legacyShow || route.id || null), [drawer, setDrawer] = React.useState(!!(legacyShow || route.id));
   const [dialog, setDialog] = useRouteDraft<ModuleEditorSpec | null>(null);
   const full = useListDetailRoute();
-  React.useEffect(() => { if (route.id) setPicked(route.id); }, [route.id]);
+  React.useEffect(() => {
+    const targetId = legacyShow || route.id;
+    if (targetId) {
+      setPicked(targetId);
+      setDrawer(true);
+    }
+  }, [route.id, legacyShow]);
   const day = marketBusinessDate(businessNow());
   const m = state?.market, seasons = m?.seasons || [], trends = m?.trends || [], shows = m?.shows || [], leads = m?.leads || [];
   const can = session.hasPermission('seasons:write'), canCrm = session.hasPermission('relations:write'), locked = saving || !!pending;
-  const seasonName = (id: string) => { const s = seasons.find(x => x.id === id); return s ? s.code : '未关联季节'; };
-  const seasonOptions = [{ value: '', label: '未关联季节' }, ...seasons.map(s => ({ value: s.id, label: `${s.code} · ${s.name}` }))];
+  const seasonName = (id: string) => { const s = seasons.find(x => x.id === id); return s ? s.code : uiText('未关联季节'); };
+  const seasonOptions = [{ value: '', label: uiText('未关联季节') }, ...seasons.map(s => ({ value: s.id, label: `${s.code} · ${s.name}` }))];
   const switchTab = (t: Tab) => { setPicked(null); setDrawer(false); go('seasons', undefined, { section: t }); };
   const pick = (id: string) => { setPicked(id); setDrawer(true); go('seasons', id, { section: tab }, { keepScroll: true }); };
   // mar47：里程碑按行录入名称与日期，空行忽略。

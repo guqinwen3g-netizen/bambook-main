@@ -30,6 +30,7 @@ import { productionSampleRequirements, type ProductionSampleEvidence } from './m
 import {developmentDomain,sampleUnitAllowsDecimal} from './mistDevelopmentDomain';
 import { MistCommandError, isCreditApplicationActive, lineAmount, lineAmountMinor, mistMoneyMinor, mistOrderOwnerIds, isActiveMistInvoice, isRecognizedMistInvoice } from './mistWorkspacePure';
 import { purchasePrepaidMinor, purchasePrepaymentMovedOutMinor } from './mistPayables';
+import { customsAmendRebateImpact } from './mistExportRebate';
 const assertMistOrderDeposit = (state: MistState, orderId: string): void => {
   assertMistOrderApproved(state, orderId);
   assertOrderDepositCovered(state, orderId);
@@ -3676,6 +3677,24 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const shipment = get(f.shipments, c.shipmentId, '出运');
             if (shipment.state === 'cancelled') fail('已取消出运不能办理报关改单、退关或补充附件', 'PRECONDITION');
             if (p.kind === 'withdraw' && shipment.state === 'departed') fail('已离港出运不能退关');
+            const rebateImpact = p.kind === 'amend' || p.kind === 'withdraw'
+                ? customsAmendRebateImpact(root, c.id, c.shipmentId)
+                : { blocking: [], drafts: [] };
+            if (rebateImpact.blocking.length) {
+                const hasReceived = rebateImpact.blocking.some(claim => {
+                    const status = (claim as { state?: string; status?: string }).state ?? (claim as { status?: string }).status;
+                    return status === 'received' || (claim.receipts || []).some(r => !r.reversed);
+                });
+                if (p.kind === 'amend') {
+                    fail(
+                        hasReceived
+                            ? '该报关单已有已收退税的出口退税申报，请先由财务冲回到账并撤回退税申报后再办理改单'
+                            : '该报关单已有已申报的出口退税单，请先由财务撤回退税申报后再办理改单',
+                        'PRECONDITION',
+                    );
+                }
+                fail('该报关单存在未撤回的出口退税申报，请先由财务撤回或冲正后再办理退关', 'PRECONDITION');
+            }
             const fileIds = files(root, p.fileIds);
             if (p.kind === 'attach' && !fileIds.length) fail('请上传补充附件');
             const reason = text(p.reason, p.kind === 'attach' ? '附件说明' : p.kind === 'amend' ? '改单内容与海关回执' : '退关原因');
@@ -3683,6 +3702,29 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             c.fileIds = [...new Set([...c.fileIds, ...fileIds])];
             // 退关：报关单不再作为本票离港依据，出运回到准备中。
             if (p.kind === 'withdraw') { c.status = 'draft'; if (shipment.state === 'ready') shipment.state = 'preparing'; }
+            if (p.kind === 'amend' && rebateImpact.drafts.length) {
+                const due = platformBusinessDate(ctx.now);
+                for (const claim of rebateImpact.drafts) {
+                    const kind = `customs-amend-rebate:${c.id}:${claim.id}`;
+                    const title = `报关单 ${c.code} 已改单，请财务复核出口退税草稿 ${claim.code || claim.id}`;
+                    const existing = root.tasks.find(t => t.kind === kind && !t.done);
+                    if (existing) {
+                        existing.title = title;
+                        existing.due = due;
+                    } else {
+                        root.tasks.unshift({
+                            id: ctx.id(),
+                            title,
+                            due,
+                            done: false,
+                            kind,
+                            target: { view: 'customs', id: c.id, section: 'rebate' },
+                            permission: 'tax:write',
+                            assigneeIds: [],
+                        });
+                    }
+                }
+            }
             audit(root,ctx,'customs',c.id,`${({ amend: '改单', withdraw: '退关', attach: '补充附件' } as Record<string, string>)[p.kind as string]}：${reason}`,{ view: 'shipments', id: shipment.id },notificationOwners(root,'customs',c.id));
             return { id: c.id };
         }

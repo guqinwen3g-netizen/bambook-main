@@ -70,6 +70,8 @@ const defaultSubscription: MistAssistantSubscriptionLookup = () => {
 
 const ASSISTANT_GLOBAL_LIMIT = 3;
 const ASSISTANT_PER_USER_LIMIT = 1;
+const SCOPED_COMPLETION_GLOBAL_LIMIT = 4;
+const SCOPED_COMPLETION_PER_USER_LIMIT = 2;
 const ASSISTANT_QUEUE_TIMEOUT_MS = 15_000;
 
 type Waiter = {
@@ -139,6 +141,8 @@ class AssistantSlotQueue {
 
 const lane = new AssistantSlotQueue(ASSISTANT_GLOBAL_LIMIT);
 const activeByUser = new Map<string, number>();
+const scopedLane = new AssistantSlotQueue(SCOPED_COMPLETION_GLOBAL_LIMIT);
+const scopedActiveByUser = new Map<string, number>();
 
 function deny(code: string, message: string, status = 400): never {
   throw new MistApiError(code, message, status);
@@ -1011,6 +1015,105 @@ function subscriptionFailure(error: unknown): { code: string; message: string; s
   return null;
 }
 
+function mapAssistantModelError(error: unknown, aborted: boolean, timedOut: boolean): never {
+  if (error instanceof MistApiError) throw error;
+  if (aborted) deny(timedOut ? 'MIST_ASSISTANT_TIMEOUT' : 'MIST_ASSISTANT_CANCELLED', timedOut ? '模型响应超时，请稍后重试' : '助手请求已取消', timedOut ? 504 : 499);
+  const personal = subscriptionFailure(error);
+  if (personal) deny(personal.code, personal.message, personal.status);
+  const unavailable = unavailableModelReason(error);
+  if (unavailable) {
+    deny('MIST_ASSISTANT_MODEL_UNAVAILABLE', unavailable === 'subscription-expired' ? '当前配置模型不可用：模型服务订阅已到期，请管理员核对订阅与服务端凭据；业务数据没有被修改' : '当前配置模型不可用，请管理员核对模型标识、开通情况及接口配置；业务数据没有被修改', 502);
+  }
+  return deny('MIST_ASSISTANT_FAILED', '模型服务暂时不可用，请稍后重试；业务数据没有被修改', 502);
+}
+
+export type MistScopedCompletionInput = {
+  workspace: MistWorkspaceEnvelope;
+  actor: TokenPayload;
+  systemPrompt: string;
+  messages: LlmCompletionInput['messages'];
+  temperature?: number;
+  jsonMode?: boolean;
+  maxOutputChars?: number;
+  signal?: AbortSignal;
+  onDelta?: (chunk: string) => void;
+};
+
+export type MistScopedCompletionResult = {
+  text: string;
+  mode: 'read_only';
+  revision: number;
+  modelConfigured: true;
+  truncated: boolean;
+};
+
+/**
+ * 直通配额/权限/超时的受限只读模型调用入口（供邮件整理、报价成本审阅等定向结构化任务使用）：
+ * 跳过全工作区 16 表扫描建模，并使用独立并发槽位，不与用户交互式小竹聊天互相争抢 1 并发配额。
+ */
+export async function runMistScopedCompletion(
+  input: MistScopedCompletionInput,
+  deps: MistAssistantDependencies = {},
+): Promise<MistScopedCompletionResult> {
+  const { workspace, actor } = input;
+  if (!actor?.userId || (workspace.ownerId !== actor.userId && workspace.access?.role !== 'member')) deny('FORBIDDEN', '当前账号无权访问此公司', 403);
+  if (!hasScope(actor, 'ai:chat')) deny('FORBIDDEN', '当前账号无助手使用权限', 403);
+  const assistantStatus = getMistAssistantStatus(deps);
+  if (!assistantStatus.configured) deny('MIST_ASSISTANT_NOT_CONFIGURED', '服务器尚未配置可用模型，请联系管理员配置模型后重试', 503);
+
+  const userKey = actor.userId;
+  const inFlight = scopedActiveByUser.get(userKey) ?? 0;
+  if (inFlight >= SCOPED_COMPLETION_PER_USER_LIMIT) {
+    deny('MIST_ASSISTANT_BUSY', '当前已有进行中的 AI 整理或审阅请求，请稍后重试', 429);
+  }
+  scopedActiveByUser.set(userKey, inFlight + 1);
+
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (input.signal?.aborted) abort();
+  input.signal?.addEventListener('abort', abort, { once: true });
+  let timedOut = false;
+  const totalTimeoutMs = deps.timeoutMs ?? (assistantStatus.subscription?.connected ? 180000 : 45000);
+  const deadlineAt = Date.now() + totalTimeoutMs;
+  const timer = setTimeout(() => { timedOut = true; controller.abort(); }, totalTimeoutMs);
+  timer.unref?.();
+  let releaseSlot: (() => void) | undefined;
+  try {
+    releaseSlot = await scopedLane.acquire(controller.signal, deps.queueTimeoutMs ?? ASSISTANT_QUEUE_TIMEOUT_MS);
+    if (controller.signal.aborted) deny(timedOut ? 'MIST_ASSISTANT_TIMEOUT' : 'MIST_ASSISTANT_CANCELLED', timedOut ? '模型响应超时，请稍后重试' : '助手请求已取消', timedOut ? 504 : 499);
+    const complete = deps.complete ?? createLlmCompleter({ platformProfile: 'assistant-chat' });
+    const answer = await complete({
+      systemPrompt: input.systemPrompt,
+      messages: input.messages,
+      temperature: input.temperature ?? 0.1,
+      ...(input.jsonMode !== undefined ? { jsonMode: input.jsonMode } : {}),
+      signal: controller.signal,
+      deadlineAt,
+      ...(input.onDelta ? { onDelta: input.onDelta } : {}),
+    });
+    if (controller.signal.aborted) deny(timedOut ? 'MIST_ASSISTANT_TIMEOUT' : 'MIST_ASSISTANT_CANCELLED', timedOut ? '模型响应超时，请稍后重试' : '助手请求已取消', timedOut ? 504 : 499);
+    if (typeof answer !== 'string' || !answer.trim()) deny('MIST_ASSISTANT_EMPTY', '模型没有返回可用内容，请重试', 502);
+    const trimmed = answer.trim();
+    const limit = input.maxOutputChars ?? 20000;
+    return {
+      text: trimmed.slice(0, limit),
+      mode: 'read_only',
+      revision: workspace.revision,
+      modelConfigured: true,
+      truncated: trimmed.length > limit,
+    };
+  } catch (error) {
+    return mapAssistantModelError(error, controller.signal.aborted, timedOut);
+  } finally {
+    releaseSlot?.();
+    const remaining = (scopedActiveByUser.get(userKey) ?? 1) - 1;
+    if (remaining <= 0) scopedActiveByUser.delete(userKey);
+    else scopedActiveByUser.set(userKey, remaining);
+    clearTimeout(timer);
+    input.signal?.removeEventListener('abort', abort);
+  }
+}
+
 // Membership comes from repository.getForAssistant after current company, role and row-scope checks.
 // HTTP callers supply only the question body; a client cannot supply this access envelope.
 export async function runMistAssistant(
@@ -1093,15 +1196,7 @@ export async function runMistAssistant(
       ...(extracted.guideSteps.length > 0 ? { guideSteps: extracted.guideSteps } : {}),
     };
   } catch (error) {
-    if (error instanceof MistApiError) throw error;
-    if (controller.signal.aborted) deny(timedOut ? 'MIST_ASSISTANT_TIMEOUT' : 'MIST_ASSISTANT_CANCELLED', timedOut ? '模型响应超时，请稍后重试' : '助手请求已取消', timedOut ? 504 : 499);
-    const personal = subscriptionFailure(error);
-    if (personal) deny(personal.code, personal.message, personal.status);
-    const unavailable = unavailableModelReason(error);
-    if (unavailable) {
-      deny('MIST_ASSISTANT_MODEL_UNAVAILABLE', unavailable === 'subscription-expired' ? '当前配置模型不可用：模型服务订阅已到期，请管理员核对订阅与服务端凭据；业务数据没有被修改' : '当前配置模型不可用，请管理员核对模型标识、开通情况及接口配置；业务数据没有被修改', 502);
-    }
-    return deny('MIST_ASSISTANT_FAILED', '模型服务暂时不可用，请稍后重试；业务数据没有被修改', 502);
+    return mapAssistantModelError(error, controller.signal.aborted, timedOut);
   } finally {
     releaseSlot?.();
     const remaining = (activeByUser.get(userKey) ?? 1) - 1;

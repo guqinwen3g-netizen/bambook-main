@@ -4,6 +4,8 @@
  * - 明细保留 4 位小数，最终含税出厂价与供应商偏差保留 2 位小数（half-up）。
  */
 
+import { isCalendarDay } from './mistBusinessClock';
+
 export class FabricCostError extends Error {
   constructor(public code: string, message: string) {
     super(message);
@@ -339,12 +341,10 @@ function round2FromDec4(v: bigint): number {
 
 function cleanDate(v: unknown, label: string): string {
   const s = cleanText(v, label, true, 20);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(s) || !Number.isFinite(Date.parse(`${s}T00:00:00Z`))) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) {
     fail(`${label}须为 YYYY-MM-DD 格式的有效日期`);
   }
-  const [y, m, d] = s.split('-').map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d));
-  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() + 1 !== m || dt.getUTCDate() !== d) {
+  if (!isCalendarDay(s)) {
     fail(`${label}不是有效的日历日期`);
   }
   return s;

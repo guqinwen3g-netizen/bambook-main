@@ -100,6 +100,7 @@ export function FabricCostSnapshotDetailCard({
   collapsible?: boolean;
   defaultExpanded?: boolean;
 }) {
+  useInterfaceLanguage();
   const [expanded, setExpanded] = React.useState(!collapsible || defaultExpanded);
   const { result, input } = snapshot;
 
@@ -148,7 +149,7 @@ export function FabricCostSnapshotDetailCard({
         items={[
           {
             label: uiText('基础工费'),
-            value: ui`${fmt4(result.baseProcessingFee)} CNY/米（${result.baseFeeTierKind === 'high' ? '主纤维高档' : '混纺档'} · ${result.matchedYarnTier.matchedYarnCount} 支）`,
+            value: ui`${fmt4(result.baseProcessingFee)} CNY/米（${uiText(result.baseFeeTierKind === 'high' ? '主纤维高档' : '混纺档')} · ${result.matchedYarnTier.matchedYarnCount} 支）`,
           },
           { label: uiText('颜色/米数阶梯调整'), value: ui`${signed(result.orderTierAdjustment, 4)} CNY/米（${result.matchedOrderTier.label}）` },
           { label: uiText('克重阶梯调整'), value: ui`${signed(result.weightAdjustment, 4)} CNY/米` },
@@ -956,7 +957,7 @@ export function FabricCostCalculatorPanel({
                 items={[
                   {
                     label: uiText('基础工费'),
-                    value: ui`${fmt4(preview.result.baseProcessingFee)}（${preview.result.baseFeeTierKind === 'high' ? '高档' : '混纺档'} · ${preview.result.matchedYarnTier.matchedYarnCount} 支）`,
+                    value: ui`${fmt4(preview.result.baseProcessingFee)}（${uiText(preview.result.baseFeeTierKind === 'high' ? '高档' : '混纺档')} · ${preview.result.matchedYarnTier.matchedYarnCount} 支）`,
                   },
                   {
                     label: uiText('阶梯调整'),

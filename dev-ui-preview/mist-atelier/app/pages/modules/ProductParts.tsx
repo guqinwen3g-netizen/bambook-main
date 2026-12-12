@@ -1,5 +1,5 @@
 import {GarmentMaterialRows} from '../GarmentMaterials';
-import { uiText, ui } from '../../../../../services/interfaceLanguage';
+import { uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import React from 'react';
 import { FlaskConical, Plus, ShoppingCart, Trash2, FileText } from 'lucide-react';
 import { Banner, Button, CardHeader, DataTable, Dialog, EmptyState, Field, KeyValue, Mono, Pill, Select, TextInput, type Column } from '../../../../../components/mist';
@@ -7,8 +7,9 @@ import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
 import { usePrivateImageResource } from '../../runtime/usePrivateImage';
 import { useNav } from '../../nav';
-import { businessDate } from '../../runtime/businessClock';
+import { businessDate, businessNow } from '../../runtime/businessClock';
 import { PRODUCT_SPEC_FIELDS, type MarketProduct, type MarketQuotation, type MarketState } from '../../../../../server/src/shared/mistMarket';
+import { supplierBusinessDay, supplierStatusOn } from '../../../../../server/src/shared/mistSupplierStatus';
 import { ModuleEditorDialog, moduleFileIds, type ModuleEditorSpec } from './ModuleWorkbench';
 import { platformBusinessDate } from '../../../../../server/src/shared/mistPlatform';
 
@@ -64,6 +65,7 @@ function productSaveInput(row: MarketProduct) { const { id, createdAt, updatedAt
 
 /** 数字档案详情：规格、客户编码表、来源链、引用记录与后续动作。放在同一张详情卡内。 */
 export function ProductProfile({ product }: { product: MarketProduct }) {
+  useInterfaceLanguage();
   const w = useMistWorkspace(), session = useMistSession(), { go } = useNav();
   const market = (w.state as (typeof w.state & { market?: MarketState }) | null)?.market;
   const canWrite = session.hasPermission('products:write') && product.status === 'active';
@@ -149,7 +151,9 @@ function CustomerCodeDialog({ product, onClose }: { product: MarketProduct; onCl
 
 /** mar56：一个档案可有多家供应工厂，各自登记报价、MOQ 与交期；价格变动留历史，采购与询价成交价另在各自记录中。 */
 function ProductSources({ product, canWrite }: { product: MarketProduct; canWrite: boolean }) {
+  useInterfaceLanguage();
   const w = useMistWorkspace(), { go } = useNav();
+  const today = supplierBusinessDay(businessNow());
   const market = (w.state as (typeof w.state & { market?: MarketState }) | null)?.market;
   const [editing, setEditing] = React.useState<ModuleEditorSpec | null>(null);
   const name = (id: string) => market?.suppliers.find(s => s.id === id)?.name || '供应商已不存在';
@@ -161,7 +165,7 @@ function ProductSources({ product, canWrite }: { product: MarketProduct; canWrit
   const purchases = (w.state?.fulfillment.purchases || []).filter(p => p.state === 'approved' && (sources.some(s => s.supplierId === p.supplierId) || p.supplierId === product.supplierId) && product.sku && p.description.toLowerCase().includes(product.sku.toLowerCase()));
   const spec = (src?: NonNullable<MarketProduct['sources']>[number]): ModuleEditorSpec => ({ title: src ? `更新 ${name(src.supplierId)} 报价` : '添加供应来源', submitLabel: '保存',
     initialValues: { supplierId: src?.supplierId || '', supplierCode: src?.supplierCode || '', price: src?.price || '', currency: src?.currency || product.currency, moq: src?.moq || '', leadDays: src?.leadDays || '', note: '',quoteDate:src?.quoteTerms?.date||'',priceUnit:src?.quoteTerms?.unit||product.unit,moqUnit:src?.quoteTerms?.moqUnit||product.unit,conditions:src?.quoteTerms?.conditions||'',quoteFiles:(src?.quoteTerms?.fileIds||[]).join(',') },
-    fields: [{ key: 'supplierId', label: '供应商', type: 'select', required: true, readonly: !!src, options: [{ value: '', label: '请选择' }, ...(market?.suppliers || []).filter(s => s.status === 'active' || s.id === src?.supplierId).filter(s => !!src || !sources.some(x => x.supplierId === s.id)).map(s => ({ value: s.id, label: s.name }))] },
+    fields: [{ key: 'supplierId', label: '供应商', type: 'select', required: true, readonly: !!src, options: [{ value: '', label: '请选择' }, ...(market?.suppliers || []).filter(s => supplierStatusOn(s, today) === 'active' || s.id === src?.supplierId).filter(s => !!src || !sources.some(x => x.supplierId === s.id)).map(s => ({ value: s.id, label: s.name }))] },
       { key: 'supplierCode', label: '供应商编码' }, { key: 'price', label: isTrim?'供应报价':`报价（每${product.unit}）`, type: 'number', required: true, min: 0 }, { key: 'currency', label: '币种', required: true },
       { key: 'moq', label: isTrim?'起订量':`MOQ（${product.unit}）`, type: 'number', min: 0 }, { key: 'leadDays', label: '交期（天）', type: 'number', min: 0, step: 1 }, ...(isTrim?[
         {key:'quoteDate',label:'报价日期',type:'date' as const,required:true},{key:'priceUnit',label:'计价单位',required:true},
@@ -176,7 +180,7 @@ function ProductSources({ product, canWrite }: { product: MarketProduct; canWrit
     {sources.length ? <DataTable ariaLabel={uiText('供应来源')} rows={sources} rowKey={r => r.supplierId} density="compact" columns={[
       { key: 'supplier', header: '供应商', width: 'minmax(140px,1fr)', render: r => <span>{name(r.supplierId)}{r.supplierCode ? <small className="mist-cell-sub">{r.supplierCode}</small> : null}</span> },
       { key: 'price', header: '报价', width: '150px', align: 'right', render: r => r.quoteTerms?<Button size="sm" variant="quiet" onClick={()=>setViewingTerms(r.supplierId)}>{r.currency} {r.price} / {r.quoteTerms.unit}</Button>:<span className="mist-num">{r.currency} {r.price}</span> },
-      { key: 'terms', header: 'MOQ / 交期', width: '120px', render: r => [r.moq && `${r.moq} ${uiText(r.quoteTerms?.moqUnit||product.unit)}`, r.leadDays ? `${r.leadDays} 天` : ''].filter(Boolean).join(' · ') || '—' },
+      { key: 'terms', header: 'MOQ / 交期', width: '120px', render: r => [r.moq && `${r.moq} ${uiText(r.quoteTerms?.moqUnit||product.unit)}`, r.leadDays ? ui`${r.leadDays} 天` : ''].filter(Boolean).join(' · ') || '—' },
       { key: 'act', header: '', width: '140px', render: r => canQuote ? <span className="mist-row"><Button size="sm" variant="quiet" onClick={() => setEditing(spec(r))}>{uiText('更新报价')}</Button><Button size="sm" variant="quiet" onClick={() => setEditing(removeSpec(r))}>{uiText('移除')}</Button></span> : null },
     ]} /> : <EmptyState compact title={uiText('未登记其他供应来源')} />}
     {currentOffer&&terms&&<Dialog open title={name(currentOffer.supplierId)+' · '+uiText('供应报价')} onClose={()=>setViewingTerms(null)}>

@@ -3,6 +3,7 @@ import { shipmentTradeScopeConflict } from './mistDomesticTrade';
 import { assertOrderLineOpen, lineShipLimit } from './mistOrderClosure';
 import { MistCommandError } from './mistWorkspacePure';
 import { assertMistOrderApproved, assertMistOrderOpen } from './mistOrderGovernance';
+import { isSampleLoanHold, ordinarySampleLoanReserved, sampleLoanHoldOpen } from './mistStockSampleLoan';
 import type { MistContext, MistCommandResult, MistState } from './mistWorkspace';
 
 export type ShippingPlanLine = {
@@ -128,23 +129,69 @@ export function shippingPlanLineAvailableQty(root: MistState, lineId: string, pr
       return fact?.completion?.quantity || 0;
     }),
   );
+  const targetBranch = productionId ? branches[0] : undefined;
+  const otherBranchPurchaseIds = productionId
+    ? new Set(
+        root.productions
+          .filter(p => p.lineId === lineId && p.id !== productionId && p.sourcePurchaseId)
+          .map(p => p.sourcePurchaseId!),
+      )
+    : new Set<string>();
+  const reversedReceiptIds = new Set(
+    (f.receipts || []).filter(r => r.reversed).map(r => r.id),
+  );
+  const stockMatchesProduction = (st: NonNullable<MistState['fulfillment']['stock']>[number]): boolean => {
+    if (!productionId) return true;
+    if (!targetBranch) return false;
+    const stockProdId = (st as { productionId?: string }).productionId;
+    if (stockProdId) return stockProdId === productionId;
+    if (!st.purchaseId) return true;
+    if (targetBranch.sourcePurchaseId) return st.purchaseId === targetBranch.sourcePurchaseId;
+    return !otherBranchPurchaseIds.has(st.purchaseId);
+  };
+  const stockUsableQty = (st: NonNullable<MistState['fulfillment']['stock']>[number]): number => {
+    if (st.sourceKind === 'claimReturn') return 0;
+    if (st.receiptId && reversedReceiptIds.has(st.receiptId)) return 0;
+    if (!Number.isFinite(st.available) || st.available <= 0) return 0;
+    const reservations = st.reservations || [];
+    const reserved = sum(
+      reservations
+        .filter(r => !isSampleLoanHold(r))
+        .map(r => (r.releasedAt ? 0 : Math.max(0, r4(r.quantity - (r.issued || 0) - ordinarySampleLoanReserved(r))))),
+    );
+    const sampleLoan = sum(reservations.map(r => sampleLoanHoldOpen(r)));
+    const locked = typeof st.locked === 'number' && Number.isFinite(st.locked) && st.locked > 0 ? st.locked : 0;
+    const free = r4(st.available - reserved);
+    if (free <= 0) return 0;
+    if (locked === 0 && sampleLoan === 0) return free;
+    const capped =
+      typeof st.quantity === 'number' && Number.isFinite(st.quantity) && st.quantity > 0
+        ? r4(st.quantity - locked - sampleLoan - reserved)
+        : r4(free - locked - sampleLoan);
+    return Math.max(0, Math.min(free, capped));
+  };
   const stockAvailable = sum(
     (f.stock || [])
-      .filter(
-        st =>
-          st.lineId === lineId &&
-          st.available > 0,
-      )
-      .map(st => st.available),
+      .filter(st => st.lineId === lineId && st.sourceKind !== 'claimReturn' && stockMatchesProduction(st))
+      .map(stockUsableQty),
+  );
+  const stockedReceiptIds = new Set(
+    (f.stock || []).filter(st => st.lineId === lineId && st.receiptId).map(st => st.receiptId!),
   );
   const directFinished =
-    !branches.length
+    !branches.length && !productionId
       ? sum(
           (f.purchases || [])
             .filter(p => p.lineId === lineId && p.kind === 'finished' && p.state === 'approved')
             .flatMap(p =>
               (f.receipts || [])
-                .filter(r => r.purchaseId === p.id && !r.reversed && r.destination === 'warehouse')
+                .filter(
+                  r =>
+                    r.purchaseId === p.id &&
+                    !r.reversed &&
+                    r.destination === 'warehouse' &&
+                    !stockedReceiptIds.has(r.id),
+                )
                 .map(r => r.quantity),
             ),
         )

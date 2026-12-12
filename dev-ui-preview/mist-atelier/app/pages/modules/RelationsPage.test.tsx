@@ -301,4 +301,42 @@ describe('unified customer and supplier creation inside RelationsPage', () => {
     expect(clamped).not.toBeNull();
     expect(clamped!.getAttribute('title')).toBe(longAliases.join('、'));
   });
+
+  it('W29: reopens detail drawer on compact viewport when route.id changes after closing', async () => {
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query === '(max-width: 1180px)',
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })) as typeof window.matchMedia;
+    try {
+      const r1 = state.market.relations[0];
+      const r2 = state.market.relations[1];
+      await mount(r1.id, 'list');
+      const dlg1 = document.body.querySelector('[role="dialog"]') as HTMLElement;
+      expect(dlg1).toBeTruthy();
+      expect(dlg1.textContent).toContain(r1.name);
+      await act(async () => (dlg1.querySelector('button[aria-label="关闭"]') as HTMLButtonElement).click());
+      expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+
+      const Page = MARKET_PAGES.relations;
+      await act(async () => {
+        root!.render(
+          <Nav.Provider value={{ route: { view: 'relations', id: r2.id }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+            <Page />
+          </Nav.Provider>,
+        );
+      });
+      const dlg2 = document.body.querySelector('[role="dialog"]') as HTMLElement;
+      expect(dlg2).toBeTruthy();
+      expect(dlg2.textContent).toContain(r2.name);
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
 });

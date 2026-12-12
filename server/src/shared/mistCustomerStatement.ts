@@ -8,7 +8,7 @@
 import { mistInvoiceCustomerId, mistPayerMatchesCustomer } from './mistOpeningBalance';
 import { MistCommandError, isRecognizedMistInvoice, mistInvoiceBankChargeMinor, mistInvoiceWriteoffMinor, platformCreditAppliedMinor } from './mistWorkspacePure';
 import type { MistCompanyProfile, MistContext, MistState } from './mistWorkspace';
-import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
+import { isCalendarDay, mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 import { creditDocumentFingerprint } from './mistCreditDocuments';
 import { customerReceiptUnappliedMinor } from './mistOrderFunding';
 
@@ -39,7 +39,7 @@ type Root = MistState & { customerStatements?: CustomerStatementRecord[] };
 const fail = (message: string, code = 'PRECONDITION'): never => { throw new MistCommandError(code, message, code === 'NOT_FOUND' ? 404 : code === 'CONFLICT' ? 409 : 422); };
 const minor = (n: number) => Math.round(n * 100);
 const fmt = (cents: number) => (cents / 100).toFixed(2);
-const validDay = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v || '');
+const validDay = (v: string) => isCalendarDay(v);
 
 export const readCustomerStatements = (root: Pick<Root, 'customerStatements'>) => root.customerStatements || [];
 export const customerStatementsOf = (root: Pick<Root, 'customerStatements'>, customerId: string) => readCustomerStatements(root).filter(s => s.customerId === customerId).sort((a, b) => b.generatedAt.localeCompare(a.generatedAt) || b.seq - a.seq);
@@ -47,7 +47,7 @@ export const customerStatementFingerprint = (value: unknown) => creditDocumentFi
 export const customerStatementFileName = (s: Pick<StatementSnapshot, 'statementNo' | 'customer'>) => `客户对账单-${s.statementNo}-${s.customer.code || s.customer.name}.pdf`.replace(/[\\/:*?"<>|]/g, '_');
 
 export function statementAge(due: string, asOf: string): { days: number | null; bucket: StatementAgeBucket } {
-  if (!validDay(due)) return { days: null, bucket: 'unknown' };
+  if (!validDay(due) || !validDay(asOf)) return { days: null, bucket: 'unknown' };
   const days = Math.max(0, Math.round((Date.parse(asOf + 'T00:00:00Z') - Date.parse(due + 'T00:00:00Z')) / 86400000));
   return { days, bucket: days === 0 ? 'not-due' : days <= 30 ? '1-30' : days <= 60 ? '31-60' : days <= 90 ? '61-90' : '90+' };
 }

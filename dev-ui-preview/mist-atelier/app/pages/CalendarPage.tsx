@@ -15,6 +15,7 @@ import { useMistWorkspace } from '../runtime/workspace';
 import { useMistSession } from '../runtime/auth';
 import { rememberMistSource, useNav } from '../nav';
 import { FailureNotice } from '../runtime/FailureNotice';
+import { useUnsavedGuard } from './modules/useUnsavedGuard';
 
 const dayKey = (date: Date) => businessDate(date);
 const utcDayKey = (date: Date) => `${date.getUTCFullYear()}-${String(date.getUTCMonth()+1).padStart(2,'0')}-${String(date.getUTCDate()).padStart(2,'0')}`;
@@ -49,6 +50,11 @@ function MonthGrid({ selected, today, counts, onPick }: { selected: string; toda
 function calendarExtras(x:{participantIds:string[];remind:string;repeat:''|'week'|'month';until:string},old?:MistCalendarEvent){
   return {...(x.participantIds.length||old?.participants?.length?{participantIds:x.participantIds}:{}),...(Number(x.remind)||old?.remindMinutes?{remindMinutes:Number(x.remind)||0}:{}),...(x.repeat?{repeat:{every:x.repeat,until:x.until}}:old?.repeat?{repeat:null}:{})};
 }
+const calendarDraftSnapshot=(
+  form:{title:string;date:string;time:string;note:string;targetKey:string},
+  extra:{participantIds:string[];remind:string;repeat:''|'week'|'month';until:string},
+  personal:boolean,
+)=>stableJson({form,extra:{...extra,participantIds:[...extra.participantIds].sort()},personal});
 export function CalendarPage() {
   const {go,route}=useNav();const {state,workspace,loading,error,run,refresh,pending,recover,saving,dismissError}=useMistWorkspace();const session=useMistSession();const toast=useToast();
   const scopeKey=`${session.sessionKey}:${workspace?.id||''}`;
@@ -70,21 +76,25 @@ export function CalendarPage() {
   const [extra,setExtra]=React.useState<{participantIds:string[];remind:string;repeat:''|'week'|'month';until:string}>({participantIds:[],remind:'',repeat:'',until:''});
   const members=workspaceMembers(workspace,state,session.user?{id:session.user.id,displayName:session.user.displayName}:null).filter(m=>m.id!==me);
   const [originalTarget,setOriginalTarget]=React.useState<MistTarget|undefined>();
+  const [initialDraftSnapshot,setInitialDraftSnapshot]=React.useState<string|null>(null);
   const [busy,setBusy]=React.useState(false),[failure,setFailure]=React.useState('');
   const [formScope,setFormScope]=React.useState(scopeKey);
-  const live=React.useRef(true),locked=React.useRef(false),scope=React.useRef(scopeKey),sequence=React.useRef(0);
+  const live=React.useRef(true),locked=React.useRef(false),submitLock=React.useRef(false),scope=React.useRef(scopeKey),sequence=React.useRef(0);
   const source=React.useRef(''),liveSource=React.useRef({state,revision:workspace?.revision});
   React.useLayoutEffect(()=>{liveSource.current={state,revision:workspace?.revision};},[state,workspace?.revision]);
-  if(scope.current!==scopeKey){scope.current=scopeKey;sequence.current++;locked.current=false;}
+  if(scope.current!==scopeKey){scope.current=scopeKey;sequence.current++;locked.current=false;submitLock.current=false;}
   const activeEditing=formScope===scopeKey?editing:undefined;
   const visibleFailure=formScope===scopeKey?failure:'';
+  const currentDraftSnapshot=React.useMemo(()=>calendarDraftSnapshot(form,extra,personal),[form,extra,personal]);
+  const dirty=Boolean(activeEditing!==undefined&&!pending&&initialDraftSnapshot!==null&&currentDraftSnapshot!==initialDraftSnapshot);
+  const unsaved=useUnsavedGuard({dirty});
   const activeRecord=typeof activeEditing==='string'?state?.calendar.find(event=>event.id===activeEditing):undefined;
   const canManageParticipants=activeEditing===null||!!activeRecord&&(!activeRecord.ownerId||activeRecord.ownerId===me);
   const canChangeVisibility=activeEditing===null||!!activeRecord?.ownerId&&activeRecord.ownerId===me;
   const canDelete=!!activeRecord&&(!activeRecord.ownerId||activeRecord.ownerId===me);
   const visibilityReason=activeRecord&&!activeRecord.ownerId?'共享日程不能改为个人日程':'仅创建人可改可见范围';
   React.useEffect(()=>{live.current=true;return()=>{live.current=false;};},[]);
-  React.useEffect(()=>{setEditing(undefined);setDeleteId(null);setForm({title:'',date:dayKey(businessNow()),time:'09:00',note:'',targetKey:''});setOriginalTarget(undefined);setFailure('');setBusy(false);setFormScope(scopeKey);},[scopeKey]);
+  React.useEffect(()=>{setEditing(undefined);setDeleteId(null);setForm({title:'',date:dayKey(businessNow()),time:'09:00',note:'',targetKey:''});setExtra({participantIds:[],remind:'',repeat:'',until:''});setPersonal(false);setOriginalTarget(undefined);setInitialDraftSnapshot(null);setFailure('');setBusy(false);setFormScope(scopeKey);},[scopeKey]);
   const allEvents=calendarWithDerived(state).filter(event=>calendarVisibleTo(event,me)).filter(event=>!mineOnly||event.ownerId===me||!!event.participants?.some(p=>p.id===me)),events=allEvents.filter(event=>event.date===selected).slice().sort((a,b)=>a.time.localeCompare(b.time)||a.title.localeCompare(b.title));
   const week=calendarWeek(selected).map(day=>({...day,dots:allEvents.filter(event=>event.date===day.key).length}));
   React.useEffect(()=>{if(activeEditing!==undefined){const editor=document.getElementById('mist-calendar-editor');editor?.scrollIntoView?.({behavior:'smooth',block:'start'});editor?.querySelector<HTMLInputElement>('input')?.focus();}},[activeEditing]);
@@ -97,18 +107,29 @@ export function CalendarPage() {
     ...(state?.fulfillment.shipments.filter(x=>x.state!=='cancelled').map(x=>({value:`shipment:${x.id}`,label:`出运 · ${x.code} · ${x.customer}`,target:{view:'shipments',id:x.id} as MistTarget}))||[]),
   ];
   const open = (event?: MistCalendarEvent) => {
-    if(locked.current||activeEditing!==undefined||loading||saving||pending||!state)return;
+    if(locked.current||submitLock.current||activeEditing!==undefined||loading||saving||pending||!state)return;
     const targetKey=event?.target ? 'original' : '';
     const original=event?state?.calendar.find(e=>e.id===calendarSourceId(event.id))||event:undefined;
     source.current=original?stableJson(original):'';
-    setDeleteId(null);setFormScope(scopeKey);setEditing(original?.id??null);setForm({title:original?.title||'',date:original?.date||selected,time:original?.time||'09:00',note:original?.note||'',targetKey});setOriginalTarget(original?.target);setPersonal(!!original?.ownerId);setExtra({participantIds:original?.participants?.map(p=>p.id)||[],remind:original?.remindMinutes?String(original.remindMinutes):'',repeat:original?.repeat?.every||'',until:original?.repeat?.until||''});setFailure('');
+    const nextForm={title:original?.title||'',date:original?.date||selected,time:original?.time||'09:00',note:original?.note||'',targetKey};
+    const nextPersonal=!!original?.ownerId;
+    const nextExtra:{participantIds:string[];remind:string;repeat:''|'week'|'month';until:string}={participantIds:original?.participants?.map(p=>p.id)||[],remind:original?.remindMinutes?String(original.remindMinutes):'',repeat:original?.repeat?.every||'',until:original?.repeat?.until||''};
+    setDeleteId(null);setFormScope(scopeKey);setEditing(original?.id??null);setForm(nextForm);setOriginalTarget(original?.target);setPersonal(nextPersonal);setExtra(nextExtra);setInitialDraftSnapshot(calendarDraftSnapshot(nextForm,nextExtra,nextPersonal));unsaved.restore();setFailure('');
+  };
+  const closeEditorImmediate = () => {
+    setEditing(undefined);setInitialDraftSnapshot(null);setFailure('');
+  };
+  const requestCloseEditor = () => {
+    if(!busy&&!locked.current&&!submitLock.current)unsaved.guard(closeEditorImmediate);
   };
   const link = (target:MistTarget) => {
-    rememberMistSource(route,{view:'calendar',scope:scopeKey,date:selected,mode,mineOnly});
-    go(target.view,target.id,target);
+    unsaved.guard(()=>{
+      rememberMistSource(route,{view:'calendar',scope:scopeKey,date:selected,mode,mineOnly});
+      go(target.view,target.id,target);
+    });
   };
   const save = async () => {
-    if(locked.current||!state||loading||saving||pending||formScope!==scopeKey)return;const invalid=calendarFormError({...form,repeat:extra.repeat,until:extra.until});if(invalid){setFailure(invalid);return;}
+    if(locked.current||submitLock.current||!state||loading||saving||pending||formScope!==scopeKey)return;const invalid=calendarFormError({...form,repeat:extra.repeat,until:extra.until});if(invalid){setFailure(invalid);return;}
     const target=form.targetKey==='original'?originalTarget:targets.find(choice=>choice.value===form.targetKey)?.target;
     if(form.targetKey&&form.targetKey!=='original'&&!target){setFailure('关联业务已不可用，请重新选择或取消关联');return;}
     const checked=liveSource.current,current=checked.state?.calendar.find(event=>event.id===editing),revision=checked.revision;
@@ -116,24 +137,24 @@ export function CalendarPage() {
     if(editing&&(!current||source.current!==stableJson(current))){setFailure('日程已更新，请重新打开后核对');return;}
     if(typeof revision!=='number'||!Number.isSafeInteger(revision)||revision<0){setFailure('日程资料不可用，请重新读取后核对');return;}
     const ticket=++sequence.current,owns=()=>live.current&&scope.current===scopeKey&&sequence.current===ticket;
-    locked.current=true;setBusy(true);setFailure('');
-    try {await run({type:'calendar.save',payload:{...(editing?{id:editing}:{}),title:form.title.trim(),date:form.date,time:form.time,note:form.note,...(target?{target}:{}),...(personal?{personal:true}:current?.ownerId?{personal:false}:{}),...calendarExtras(extra,current)}},{expectedRevision:revision});if(owns()){setSelected(form.date);setEditing(undefined);toast(editing?'日程已更新':'日程已创建');}}
-    catch(cause){if(owns()){const message=cause instanceof Error?cause.message:'日程保存失败，请重试';setFailure(message);if(!(cause as {mistPendingCommand?:unknown})?.mistPendingCommand)dismissError?.(message);}}
-    finally{if(owns()){locked.current=false;setBusy(false);}}
+    submitLock.current=true;locked.current=true;setBusy(true);setFailure('');unsaved.release();
+    try {await run({type:'calendar.save',payload:{...(editing?{id:editing}:{}),title:form.title.trim(),date:form.date,time:form.time,note:form.note,...(target?{target}:{}),...(personal?{personal:true}:current?.ownerId?{personal:false}:{}),...calendarExtras(extra,current)}},{expectedRevision:revision});if(owns()){setSelected(form.date);setEditing(undefined);setInitialDraftSnapshot(null);toast(editing?'日程已更新':'日程已创建');}}
+    catch(cause){if(owns()){unsaved.restore();const message=cause instanceof Error?cause.message:'日程保存失败，请重试';setFailure(message);if(!(cause as {mistPendingCommand?:unknown})?.mistPendingCommand)dismissError?.(message);}}
+    finally{if(owns()){submitLock.current=false;locked.current=false;setBusy(false);}}
   };
   const remove = async () => {
-    if(!deleteId || deleteId!==activeEditing || formScope!==scopeKey || locked.current || loading || saving || pending)return;
+    if(!deleteId || deleteId!==activeEditing || formScope!==scopeKey || locked.current || submitLock.current || loading || saving || pending)return;
     const checked=liveSource.current,current=checked.state?.calendar.find(event=>event.id===deleteId),revision=checked.revision;
     if(!current||source.current!==stableJson(current)){setDeleteId(null);setFailure('日程已更新，请重新打开后核对');return;}
     if(typeof revision!=='number'||!Number.isSafeInteger(revision)||revision<0){setDeleteId(null);setFailure('日程资料不可用，请重新读取后核对');return;}
     const id=deleteId,ticket=++sequence.current,owns=()=>live.current&&scope.current===scopeKey&&sequence.current===ticket;
-    setDeleteId(null);locked.current=true;setBusy(true);setFailure('');
-    try {await run({type:'calendar.delete',payload:{id}},{expectedRevision:revision});if(owns()){setEditing(undefined);toast('日程已删除');}}
-    catch(cause){if(owns()){const message=cause instanceof Error?cause.message:'日程删除失败';setFailure(message);if(!(cause as {mistPendingCommand?:unknown})?.mistPendingCommand)dismissError?.(message);}}
-    finally{if(owns()){locked.current=false;setBusy(false);}}
+    setDeleteId(null);submitLock.current=true;locked.current=true;setBusy(true);setFailure('');unsaved.release();
+    try {await run({type:'calendar.delete',payload:{id}},{expectedRevision:revision});if(owns()){setEditing(undefined);setInitialDraftSnapshot(null);toast('日程已删除');}}
+    catch(cause){if(owns()){unsaved.restore();const message=cause instanceof Error?cause.message:'日程删除失败';setFailure(message);if(!(cause as {mistPendingCommand?:unknown})?.mistPendingCommand)dismissError?.(message);}}
+    finally{if(owns()){submitLock.current=false;locked.current=false;setBusy(false);}}
   };
-  const retry = async () => {if(locked.current)return;const bound=scopeKey;setFailure('');try{await refresh();}catch(cause){if(live.current&&scope.current===bound)setFailure(String(cause));}};
-  const resolve = async () => {if(locked.current||loading||saving)return;const original=pending,ticket=++sequence.current,owns=()=>live.current&&scope.current===scopeKey&&sequence.current===ticket;locked.current=true;setBusy(true);try{const receipt=await recover();if(receipt&&owns()){if(original?.command?.type==='calendar.save')setSelected(original.command.payload.date);if(original?.command?.type==='calendar.save'||original?.command?.type==='calendar.delete')setEditing(undefined);setFailure('');toast('原操作结果已核对');}}catch(cause){if(owns())setFailure(String(cause));}finally{if(owns()){locked.current=false;setBusy(false);}}};
+  const retry = async () => {if(locked.current||submitLock.current)return;const bound=scopeKey;setFailure('');try{await refresh();}catch(cause){if(live.current&&scope.current===bound)setFailure(String(cause));}};
+  const resolve = async () => {if(locked.current||submitLock.current||loading||saving)return;const original=pending,ticket=++sequence.current,owns=()=>live.current&&scope.current===scopeKey&&sequence.current===ticket;submitLock.current=true;locked.current=true;setBusy(true);try{const receipt=await recover();if(receipt&&owns()){if(original?.command?.type==='calendar.save')setSelected(original.command.payload.date);if(original?.command?.type==='calendar.save'||original?.command?.type==='calendar.delete'){setEditing(undefined);setInitialDraftSnapshot(null);}setFailure('');toast('原操作结果已核对');}}catch(cause){if(owns())setFailure(String(cause));}finally{if(owns()){submitLock.current=false;locked.current=false;setBusy(false);}}};
   const recovery=pending?<Button loading={busy||saving} onClick={()=>void resolve()}>{uiText("核对原操作结果")}</Button>:null;
   return <MistPage>
     <PageHeader eyebrow={uiText("我的事务 · 日历")} title={uiText("日历")} actions={<Button variant={activeEditing===undefined?'primary':'quiet'} icon={Plus} disabled={!state||loading||saving||!!pending||busy||activeEditing!==undefined} onClick={()=>open()}>{uiText("新建日程")}</Button>} />
@@ -170,12 +191,13 @@ export function CalendarPage() {
         </div>}
         <div title={canChangeVisibility?undefined:uiText(visibilityReason)}><Checkbox label={uiText('仅本人与参与人可见')} disabled={!canChangeVisibility} checked={personal} onChange={setPersonal} /></div>
       </FormGrid></fieldset>
-      </CardBody><CardFooter>{recovery}<span className="mist-spacer" />{editing&&<Button variant="danger" disabled={busy||saving||!!pending||!canDelete} title={canDelete?undefined:uiText('仅创建人可删除')} onClick={()=>setDeleteId(editing)}>{uiText('删除日程')}</Button>}<Button variant="quiet" disabled={busy} onClick={()=>{setEditing(undefined);setFailure('');}}>{uiText("取消")}</Button><Button type="submit" variant="primary" loading={busy} disabled={!state||loading||saving||!!pending}>{uiText("保存日程")}</Button></CardFooter></form>
+      </CardBody><CardFooter>{recovery}<span className="mist-spacer" />{editing&&<Button variant="danger" disabled={busy||saving||!!pending||!canDelete} title={canDelete?undefined:uiText('仅创建人可删除')} onClick={()=>setDeleteId(editing)}>{uiText('删除日程')}</Button>}<Button variant="quiet" disabled={busy} onClick={requestCloseEditor}>{uiText("取消")}</Button><Button type="submit" variant="primary" loading={busy} disabled={busy||!state||loading||saving||!!pending}>{uiText("保存日程")}</Button></CardFooter></form>
     </Card>}
     <Dialog open={!!deleteId&&deleteId===activeEditing} onClose={()=>setDeleteId(null)} tone="bad"
       title={state?.calendar.find(e=>e.id===deleteId)?.repeat?uiText('删除整组重复日程？'):uiText('删除日程？')}
       footer={<><Button onClick={()=>setDeleteId(null)}>{uiText('取消')}</Button><Button variant="danger" disabled={busy||saving||!!pending} onClick={()=>void remove()}>{uiText('删除')}</Button></>}>
       {state?.calendar.find(e=>e.id===deleteId)?.title}
     </Dialog>
+    {unsaved.dialog}
   </MistPage>;
 }

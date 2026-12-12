@@ -498,3 +498,19 @@ it('暂挂未入账专票（billHeld）被退税候选排除，强行申报抛 P
   const claimId = f.run({ type: 'rebate.claim.file', payload: { customsId: f.customs.id, billIds: ['b1'], filedAt: '2026-10-16', batchRef: 'SB-HELD-OK' } }).id;
   expect(readRebate(f.state).claims.find(c => c.id === claimId)).toMatchObject({ taxable: 100000, expected: 13000 });
 });
+
+it('Wave 29 Track 2 (P1-2): 退税率生效日与退税申报/核准日严格拒绝不存在的公历日期，放行闰日 2024-02-29', () => {
+  const f = setup();
+  const invalidDays = ['2026-02-31', '2026-09-31', '2026-99-99', '2026-10-00'];
+  for (const bad of invalidDays) {
+    expect(() => f.run({ type: 'rebate.rate.save', payload: { hsCode: '6203.31', rate: '13', effectiveFrom: bad, basis: '公告' } })).toThrow('生效日格式无效');
+  }
+  f.run({ type: 'rebate.rate.save', payload: { hsCode: '6203.31', rate: '13', effectiveFrom: '2024-02-29', basis: '闰日公告' } });
+  for (const bad of invalidDays) {
+    expect(() => f.run({ type: 'rebate.claim.file', payload: { customsId: f.customs.id, billIds: ['b1'], filedAt: bad, batchRef: 'SB-BAD' } })).toThrow('申报日格式无效');
+  }
+  const claimId = f.run({ type: 'rebate.claim.file', payload: { customsId: f.customs.id, billIds: ['b1'], filedAt: '2026-10-16', batchRef: 'SB-OK' } }).id;
+  for (const bad of invalidDays) {
+    expect(() => f.run({ type: 'rebate.claim.approve', payload: { id: claimId, date: bad, amount: 13000, ref: '批复' } })).toThrow('核准日格式无效');
+  }
+});

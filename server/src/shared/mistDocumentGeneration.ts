@@ -12,7 +12,7 @@ import {fixedShipmentReceivableDueProblem,shipmentReceivableDueCondition} from '
  *   SI link, draft confirmation and telex / seaway release).
  * Content always comes from the server; a payload carrying content is refused.
  */
-import { MistCommandError, lineAmount } from './mistWorkspacePure';
+import { MistCommandError, lineAmount, mistMoneyMinor } from './mistWorkspacePure';
 import type { MistContext, MistState, MistOrder, MistOrderLine } from './mistWorkspace';
 import type { FulfillmentDocument, FulfillmentShipment } from './mistFulfillment';
 import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
@@ -179,10 +179,24 @@ function shipmentDocContent(root: MistState, s: FulfillmentShipment, type: OwnDo
         paragraphs: [{ text: `${usance} OF THIS FIRST OF EXCHANGE (SECOND OF THE SAME TENOR AND DATE UNPAID) PAY TO THE ORDER OF ${(dftLc?.advisingBank || c.bankName || 'OURSELVES').toUpperCase()} THE SUM OF ${amountInWords(ci.total, order!.currency)}.` }], total: ci.total };
     }
     case 'CD': {
-      const draft = draftCustomsDeclaration(root, s), pack = packingTotals(root, s);
       const customs = root.fulfillment.customs.find(x => x.shipmentId === s.id);
+      const usingSavedItems = !!customs?.items?.length;
+      const draft = usingSavedItems ? null : draftCustomsDeclaration(root, s);
+      const pack = packingTotals(root, s);
       // Saved declaration items include the broker's reviewed adjustments; the classification draft is only a fallback before items exist.
-      const items = customs?.items?.length ? customs.items : draft.items;
+      const items = usingSavedItems ? customs!.items! : draft!.items;
+      const amountTotalsByCurrency = new Map<string, number>();
+      const qtyTotalsByUnit = new Map<string, number>();
+      for (const i of items) {
+        amountTotalsByCurrency.set(i.currency, (amountTotalsByCurrency.get(i.currency) || 0) + mistMoneyMinor(r2(i.amount)));
+        const unit = i.unit || '';
+        qtyTotalsByUnit.set(unit, r4((qtyTotalsByUnit.get(unit) || 0) + i.quantity));
+      }
+      const totalAmountText = [...amountTotalsByCurrency].map(([currency, minor]) => `${money2(minor / 100)} ${currency}`).join(' / ');
+      const totalQtyText = [...qtyTotalsByUnit].map(([unit, q]) => `${qtyText(q)}${unit ? ' ' + unit : ''}`).join(' / ');
+      const packages = usingSavedItems && customs!.packages !== undefined ? customs!.packages : pack.packages;
+      const grossWeight = usingSavedItems && customs!.grossWeight !== undefined ? customs!.grossWeight : pack.gross;
+      const netWeight = usingSavedItems && customs!.netWeight !== undefined ? customs!.netWeight : pack.net;
       // No port/country mapping or structured consignee address exists; use the customer country, never infer from free text.
       const destinationCountry = root.customers.find(x => x.id === s.customerId)?.country || '';
       return { parties: [{ label: { zh: '境内发货人', en: 'Exporter' }, name: c.legalName, detail: [c.customsCode && '海关编码 ' + c.customsCode, c.taxId && '税号 ' + c.taxId].filter(Boolean).join(' · ') }, { label: { zh: '境外收货人', en: 'Overseas consignee' }, name: s.consignee, detail: '' }],
@@ -191,13 +205,13 @@ function shipmentDocContent(root: MistState, s: FulfillmentShipment, type: OwnDo
           { label: { zh: '原产国', en: 'Country of origin' }, value: customs.origin },
           { label: { zh: '申报单位 / 报关行', en: 'Customs broker' }, value: customs.broker },
           { label: { zh: '运抵国 / 最终目的国', en: 'Country of destination' }, value: destinationCountry },
-        ] : []), { label: { zh: '件数 / 毛重 / 净重', en: 'Packages / G.W. / N.W.' }, value: `${pack.packages} · ${money2(pack.gross)} kg · ${money2(pack.net)} kg` }],
+        ] : []), { label: { zh: '件数 / 毛重 / 净重', en: 'Packages / G.W. / N.W.' }, value: `${packages} · ${money2(grossWeight)} kg · ${money2(netWeight)} kg` }],
         table: { columns: [{ key: 'no', label: { zh: '项号', en: 'No.' } }, { key: 'hs', label: { zh: '商品编号', en: 'HS code' } }, { key: 'name', label: { zh: '商品名称及规格型号', en: 'Description / elements' } }, { key: 'qty', label: { zh: '数量及单位', en: 'Quantity' }, num: true }, { key: 'price', label: { zh: '单价', en: 'Unit price' }, num: true }, { key: 'amount', label: { zh: '总价 / 币制', en: 'Amount' }, num: true }],
           // Declaration rows: legal primary, legal secondary, trade.
           // Keep the empty secondary row when it has no legal unit.
           rows: items.map(i => ({ no: String(i.no), hs: i.hsCode, name: `${i.declaredName}\n${i.elements}`, qty: [`${qtyText(i.legalQty)} ${i.legalUnit}`, i.secondUnit && i.secondQty !== null ? `${qtyText(i.secondQty)} ${i.secondUnit}` : '', `${qtyText(i.quantity)} ${i.unit}`].join('\n'), price: money2(i.unitPrice), amount: `${money2(i.amount)} ${i.currency}` })),
-          totals: { amount: draft.totals.map(t => `${money2(t.amount)} ${t.currency}`).join(' / ') } },
-        paragraphs: draft.blockers.length ? [{ title: { zh: '待补资料', en: 'Open items' }, text: draft.blockers.join('\n') }] : [] };
+          totals: { ...(totalQtyText ? { qty: totalQtyText } : {}), amount: totalAmountText } },
+        paragraphs: draft?.blockers.length ? [{ title: { zh: '待补资料', en: 'Open items' }, text: draft.blockers.join('\n') }] : [] };
     }
     case 'CDA': return { parties: [{ label: { zh: '委托方', en: 'Principal' }, name: c.legalName, detail: [c.customsCode && '海关编码 ' + c.customsCode, c.taxId && '统一社会信用代码 ' + c.taxId].filter(Boolean).join(' · ') }, { label: { zh: '被委托方（报关企业）', en: 'Customs broker' }, name: root.fulfillment.customs.find(x => x.shipmentId === s.id)?.broker || '', detail: '' }],
       facts: [{ label: { zh: '出运', en: 'Shipment' }, value: s.code }, ...transportFacts(s)], table: cargoTable(root, s),

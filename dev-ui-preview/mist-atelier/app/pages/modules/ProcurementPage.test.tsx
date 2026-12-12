@@ -935,3 +935,34 @@ it('W25: pre-indexes order/line labels and group counts for search and refreshes
     localStorage.removeItem('bambook.device.locale');
   }
 });
+
+it('W29: reopens detail drawer on compact viewport when route.id changes after closing', async () => {
+  const originalMatchMedia = window.matchMedia;
+  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+    matches: query === '(max-width: 1180px)',
+    media: query,
+    onchange: null,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  })) as typeof window.matchMedia;
+  try {
+    const s = createMistState({ id: () => crypto.randomUUID(), now: '2026-10-13T10:00:00Z', actorName: '经办人' }, 'empty');
+    s.fulfillment.purchases.push(
+      purchase('po-dl-1', { code: 'PO-DL-01', description: '首单面料' }),
+      purchase('po-dl-2', { code: 'PO-DL-02', description: '二单面料' }),
+    );
+    store.state = s;
+    render('po-dl-1', 'list');
+    expect(getByRole(document.body, 'dialog').textContent).toContain('PO-DL-01');
+    await click(getByRole(getByRole(document.body, 'dialog'), 'button', { name: '关闭' }));
+    expect(queryByRole(document.body, 'dialog')).toBeNull();
+
+    render('po-dl-2', 'list');
+    expect(getByRole(document.body, 'dialog').textContent).toContain('PO-DL-02');
+  } finally {
+    window.matchMedia = originalMatchMedia;
+  }
+});

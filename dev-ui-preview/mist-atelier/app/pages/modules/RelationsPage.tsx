@@ -65,7 +65,7 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
   const [picked, setPicked] = React.useState<string | null>(route.id || null), [drawer, setDrawer] = React.useState(!!route.id);
   const [dialog, setDialog] = useRouteDraft<RelationEditorSpec | null>(null);
   const full = useListDetailRoute();
-  React.useEffect(() => { if (route.id) setPicked(route.id); }, [route.id]);
+  React.useEffect(() => { if (route.id) { setPicked(route.id); setDrawer(true); } }, [route.id]);
   const all = state?.market.relations || [];
   const customer = (r: MarketRelation) => state?.customers.find(c => c.id === r.customerId);
   const supplier = (r: MarketRelation) => state?.market.suppliers.find(s => s.id === r.supplierId);

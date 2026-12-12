@@ -165,4 +165,137 @@ describe('期初未结应收', () => {
     f.run({ type: 'payable.bill.void', payload: { id: small.id, reason: '录错' } });
     expect((f.state as any).payables.bills[1].state).toBe('void');
   });
+
+  it('Wave 29 Track 2 (P1-2): 严格校验公历日期，8 处统一拒绝 2026-02-31 / 2026-09-31 / 2026-99-99 / 2026-10-00 且放行闰日 2024-02-29', async () => {
+    const { mistImportDate } = await import('./mistImport');
+    const { statementAge } = await import('./mistCustomerStatement');
+    const { normalizeFabricCostStandardInput } = await import('./mistFabricCosting');
+    const { applyQcDispositionCommand } = await import('./mistQcDisposition');
+    const { applyEmailCommand } = await import('./mistEmail');
+
+    const invalidDays = ['2026-02-31', '2026-09-31', '2026-99-99', '2026-10-00'];
+
+    // 1) mistImportDate
+    for (const bad of invalidDays) {
+      expect(() => mistImportDate(bad, '合作起始日')).toThrow('YYYY-MM-DD');
+    }
+    expect(mistImportDate('2024-02-29', '合作起始日')).toBe('2024-02-29');
+    expect(mistImportDate('2024/2/29', '合作起始日')).toBe('2024-02-29');
+
+    // 2) mistOpeningBalance（期初应收 + 期初应付）
+    const f = fixture();
+    f.run({ type: 'market.import', payload: { kind: 'supplier', rows: [{ code: 'SUP-CAL', name: '公历测试厂', type: '成衣', capabilities: '外套', capacity: '1000', capacityUnit: '件/月', leadDays: '30' }] } });
+    for (const bad of invalidDays) {
+      expect(() => f.run({
+        type: 'opening.receivable.import',
+        payload: { rows: [{ customer: 'C-NW', reference: `AR-${bad}`, issuedAt: bad, due: '2026-10-10', currency: 'USD', amount: '100' }] },
+      })).toThrow(/开票日期/);
+      expect(() => f.run({
+        type: 'opening.receivable.import',
+        payload: { rows: [{ customer: 'C-NW', reference: `AR-D-${bad}`, issuedAt: '2026-09-01', due: bad, currency: 'USD', amount: '100' }] },
+      })).toThrow(/到期日/);
+      expect(() => f.run({
+        type: 'opening.payable.import',
+        payload: { rows: [{ supplier: 'SUP-CAL', invoiceNo: `AP-${bad}`, invoiceDate: bad, due: '2026-10-10', currency: 'CNY', amount: '100' }] },
+      })).toThrow(/发票日期/);
+      expect(() => f.run({
+        type: 'opening.payable.import',
+        payload: { rows: [{ supplier: 'SUP-CAL', invoiceNo: `AP-D-${bad}`, invoiceDate: '2026-09-01', due: bad, currency: 'CNY', amount: '100' }] },
+      })).toThrow(/到期日/);
+    }
+    // 闰日 2024-02-29 合法放行
+    expect(f.run({
+      type: 'opening.receivable.import',
+      payload: { rows: [{ customer: 'C-NW', reference: 'AR-LEAP', issuedAt: '2024-02-29', due: '2024-03-31', currency: 'USD', amount: '100' }] },
+    }).imported).toBe(1);
+    expect(f.run({
+      type: 'opening.payable.import',
+      payload: { rows: [{ supplier: 'SUP-CAL', invoiceNo: 'AP-LEAP', invoiceDate: '2024-02-29', due: '2024-03-31', currency: 'CNY', amount: '100' }] },
+    }).imported).toBe(1);
+
+    // 3) mistCustomerStatement statementAge
+    for (const bad of invalidDays) {
+      expect(statementAge(bad, '2026-10-15')).toEqual({ days: null, bucket: 'unknown' });
+      expect(statementAge('2026-09-01', bad)).toEqual({ days: null, bucket: 'unknown' });
+    }
+    expect(statementAge('2024-02-29', '2024-03-10')).toEqual({ days: 10, bucket: '1-30' });
+
+    // 4) mistFabricCosting normalizeFabricCostStandardInput
+    const baseStandard = {
+      supplierName: '公历核价标准',
+      effectiveFrom: '2024-02-29',
+      active: true,
+      orderTiers: [
+        {
+          id: 'tier-1',
+          label: '标准单（≥100米）',
+          colorCondition: { maxColors: 2 },
+          minMeters: 100,
+          processingAdjustment: 0,
+          normalYieldFactor: 1.15,
+          specialDefaultYieldFactor: 1.2,
+          specialFiberYieldFactors: {},
+        },
+      ],
+      baseFeeMatrix: {
+        primaryFiberThreshold: 60,
+        primaryFiberKeys: ['wool'],
+        yarnCountTiers: [{ yarnCount: 40, highTierFee: 30, blendTierFee: 25 }],
+      },
+      weightRules: {
+        baseMinGsm: 400,
+        baseMaxGsm: 500,
+        lightWeightStep: { stepGsm: 50, deltaPerStep: -2, maxDiscount: 6 },
+        heavyTiers: [],
+      },
+      selvedgeTextFee: 2,
+      seriesAddons: [],
+      specialBlendAddons: [],
+      finishAddons: [],
+    };
+    for (const bad of invalidDays) {
+      expect(() => normalizeFabricCostStandardInput({ ...baseStandard, effectiveFrom: bad })).toThrow(/日历日期|有效日期/);
+    }
+    expect(normalizeFabricCostStandardInput(baseStandard).effectiveFrom).toBe('2024-02-29');
+
+    // 5) mistQcDisposition rework due
+    const qcState = structuredClone(f.state);
+    qcState.orders.push({ id: 'o-qc', code: 'SO-QC', type: 'garment', customerId: qcState.customers[0].id } as any);
+    qcState.fulfillment.qcTasks.push({
+      id: 'qt-cal',
+      code: 'QC-CAL',
+      kind: 'production',
+      stage: 'final',
+      source: { kind: 'orderLine', orderId: 'o-qc', lineId: 'l-qc' },
+      state: 'blocked',
+      reportIds: ['qr-cal'],
+    } as any);
+    qcState.fulfillment.qcReports.push({ id: 'qr-cal', taskId: 'qt-cal', result: 'reject' } as any);
+    const qcCtx = { id: () => `qc-${Math.random()}`, now: '2024-02-20T02:00:00Z', actorName: '业务', actorId: 'sales', can: () => true } as any;
+    for (const bad of invalidDays) {
+      expect(() => applyQcDispositionCommand(qcState, {
+        type: 'fulfillment.qc.dispose',
+        payload: { id: 'qt-cal', kind: 'rework', note: '返工', factory: '江南厂', due: bad },
+      }, qcCtx)).toThrow(/格式无效/);
+    }
+    expect(applyQcDispositionCommand(qcState, {
+      type: 'fulfillment.qc.dispose',
+      payload: { id: 'qt-cal', kind: 'rework', note: '闰日返工', factory: '江南厂', due: '2024-02-29' },
+    }, qcCtx).id).toBeTruthy();
+
+    // 6) mistEmail followUp due
+    const mailState = structuredClone(f.state);
+    mailState.email.accounts = [{ id: 'acc-cal', address: 'sales@example.com', displayName: '销售', kind: 'personal', ownerId: 'sales', ownerName: '业务', memberNames: [], aliases: [], signature: '', connection: 'connected', lastSyncAt: null, failedFolders: [], example: false }];
+    mailState.email.messages = [{ id: 'msg-cal', accountId: 'acc-cal', folder: 'inbox', from: { name: 'Buyer', address: 'b@example.com' }, to: [], cc: [], subject: 'Test', snippet: '', body: '', at: '2026-10-13T01:00:00Z', unread: false, starred: false, links: [], followUpTaskIds: [], extracted: [], submissions: [], attachmentFileIds: [], example: false } as any];
+    for (const bad of invalidDays) {
+      expect(() => applyEmailCommand(mailState, {
+        type: 'email.followUp',
+        payload: { id: 'msg-cal', due: bad, note: '跟进' },
+      }, qcCtx)).toThrow(/截止日格式无效/);
+    }
+    expect(applyEmailCommand(mailState, {
+      type: 'email.followUp',
+      payload: { id: 'msg-cal', due: '2024-02-29', note: '闰日跟进' },
+    }, qcCtx).id).toBeTruthy();
+  });
 });

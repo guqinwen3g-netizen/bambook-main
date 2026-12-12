@@ -1027,4 +1027,89 @@ describe('manualKnowledge software operation retrieval', () => {
       }
     }
   });
+
+  it('covers Wave 29 customs amendment/rebate interlock and inventory reserve/shipping-plan readiness without GUIDE_INTENT_RE false blinding', () => {
+    const repoRoot = path.resolve(__dirname, '../../..');
+    const wiki60 = fs.readFileSync(path.join(repoRoot, 'wiki/pages/60-装箱出运报关与信用证.md'), 'utf8');
+    expect(wiki60).toContain('与出口退税申报的回程互锁');
+    expect(wiki60).toContain('排除客诉退货残次品库存');
+    expect(wiki60).toContain('已取消/已结案订单及已关闭条目禁止锁库');
+    const wiki72 = fs.readFileSync(path.join(repoRoot, 'wiki/pages/72-财务核销结账与报表.md'), 'utf8');
+    expect(wiki72).toContain('与报关改单及退关的双向互锁');
+    expect(wiki72).toContain('自动向财务派发复核待办');
+
+    const customsHit = searchManualGuides('报关单已经申报或收到出口退税后为什么不能登记改单？退税草稿状态改单会怎样？', { currentView: 'customs' })
+      .find(h => h.id === 'builtin:customs-export-rebate');
+    expect(customsHit).toBeTruthy();
+    expect(customsHit!.content).toContain('已申报');
+    expect(customsHit!.content).toContain('已收退税');
+    expect(customsHit!.content).toContain('自动派发财务复核待办');
+
+    const planHit = searchManualGuides('出运计划就绪度怎么计算库存真实可用量？客诉退货和质检冻结数量会计入吗？', { currentView: 'shipments' })
+      .find(h => h.id === 'builtin:shipping-plans');
+    expect(planHit).toBeTruthy();
+    expect(planHit!.content).toContain('排除客诉退货残次品隔离库存');
+    expect(planHit!.content).toContain('优先精准匹配该生产分支对应批次');
+
+    const invHit = searchManualGuides('已取消或已结案的订单条目还能办理库存预留锁库吗？', { currentView: 'inventory' })
+      .find(h => h.id === 'builtin:inventory-split-transfer-warehouse-guard');
+    expect(invHit).toBeTruthy();
+    expect(invHit!.content).toContain('已取消订单、已结案订单及已关闭的订单条目严禁锁库预留');
+
+    const w29AntiBlindingQueries = [
+      '帮我查一下报关单 CD-2612-001 关联的退税申报单是什么状态',
+      '目前有哪些已放行报关单还没申报出口退税',
+      '上个月一共收到了多少出口退税款',
+      '查一下本周有几票报关单做过改单',
+      '帮我列出所有草稿状态的出口退税申报单',
+      '这票出运 SHP-2612-008 的退税申报撤回了吗',
+      '出口退税台账里还有多少张报关单缺专票',
+      '订单 SO-2612-005 现在的可用库存还剩多少米',
+      '查一下仓库里目前有多少客诉退货隔离库存',
+      '这批库存 LOT-2612-01 被预留锁定了多少件',
+      '帮我统计一下目前所有未释放的库存预留记录有哪些',
+      '哪些出运计划现在已经全部完工就绪可以转出运',
+      '出运计划 SP-2612-003 对应生产分支实际可用量还差多少件',
+      '查一下目前有多少商业借样占用的库存还没归还',
+      '帮我看下这批面料在质检冻结中的数量是多少',
+      '今天有几票报关改单待财务复核',
+      '把这票报关单提交改单申请并附上海关回执',
+      '帮我把这批可用库存预留给订单 SO-2612-009',
+      '看看 SO-2612-002 下哪些订单条目还有可分配现货',
+      '目前所有已申报但未收款的出口退税单总金额是多少',
+      '这家客户今年累计办理了多少次报关改单',
+      '查一下哪些已结案订单下面还有残留未释放预留',
+      '帮我列出当前所有在手出运计划的就绪进度',
+      '这笔退税申报 REB-2612-004 税务核准通过了没有',
+      '看看这批成衣库存还能分出多少件给 SP-2612-006',
+      '本月有几张报关单关联了多张增值税专用发票',
+      '查一下哪个仓库的隔离待处置库存最多',
+      '目前有哪些草稿退税单需要财务复核',
+      '帮我算一下 SO-2612-011 这单能退多少出口退税',
+      '列出上周所有已离港但未登记出口退税的出运单',
+      '这票出运计划 SP-2612-007 关联的生产分支完工多少了',
+      '查一下已撤回的出口退税申报单有哪些',
+      '帮我查一下有哪些库存批次呆滞超过 90 天',
+      '今天有几票出运计划待转正式出运',
+      '看看这批客诉退货库存现在放在哪个仓库',
+      '帮我导出本月所有已收款的出口退税明细',
+      '查询所有出运计划里就绪度低于 100% 的订单行明细',
+      '查下出运计划就绪度低于 80% 的明细',
+      '帮我核对一下报关改单派发的财务复核待办现在谁在跟进',
+      '对比一下 QUO-2026-015 的内部面料核价快照和供应商实报价差额',
+    ];
+    const views = [
+      'home', 'orders', 'orders/detail', 'shipments', 'customs', 'inventory', 'approvals',
+      'crm', 'suppliers', 'claims', 'invoices', 'payment-vouchers', 'reports',
+    ] as const;
+    expect(w29AntiBlindingQueries.length).toBeGreaterThanOrEqual(40);
+    for (const q of w29AntiBlindingQueries) {
+      expect(isPureSoftwareGuideQuestion(q), `no-view misclassified Wave 29 business query: ${q}`).toBe(false);
+      for (const view of views) {
+        expect(isPureSoftwareGuideQuestion(q, view), `${view} view misclassified Wave 29 business query: ${q}`).toBe(false);
+      }
+    }
+    expect(isPureSoftwareGuideQuestion('怎么查询报关单进度？')).toBe(true);
+    expect(isPureSoftwareGuideQuestion('怎么查询报关单进度？', 'customs')).toBe(true);
+  });
 });

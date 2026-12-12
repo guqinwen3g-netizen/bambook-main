@@ -1,5 +1,5 @@
 import {notifyMist,notificationOwners} from './mistNotifications';
-import { nextDayCode, nextMonthCode, shiftCalendarDay } from './mistBusinessClock';
+import { isCalendarDay, nextDayCode, nextMonthCode, shiftCalendarDay } from './mistBusinessClock';
 import {recoveryOtherFulfilledMinor} from './mistClaimRecoveryReceipts';
 import { openQcChargebacks, receiptReturnedQuantity } from './mistWorkspacePure';
 import { openReturnCharges } from './mistReturnCharges';
@@ -227,7 +227,7 @@ const text = (value: unknown, label: string, required = true, max = 2000) => {
   if (typeof value !== 'string' || value.length > max) fail(label + '格式无效');
   const v = value.trim(); if (required && !v) fail(label + '未填写'); return v;
 };
-const day = (value: unknown, label: string) => { const v = text(value, label); if (!/^\d{4}-\d{2}-\d{2}$/.test(v) || Number.isNaN(Date.parse(v + 'T00:00:00Z'))) fail(label + '格式无效'); return v; };
+const day = (value: unknown, label: string) => { const v = text(value, label); if (!isCalendarDay(v)) fail(label + '格式无效'); return v; };
 const minor = (value: unknown, label: string, allowZero = false) => {
   if (typeof value !== 'number' || !Number.isFinite(value)) fail(label + '必须是数字');
   let m: number; try { m = mistMoneyMinor(value); } catch { fail(label + '最多两位小数'); }
@@ -311,7 +311,7 @@ export function billDeductedMinor(root: Root, billId: string) { return activeDed
 export const billHeld = (bill: SupplierBill) => bill.state === 'open' && bill.lines.some(l => l.awaitingSettlement && !l.settlementId);
 const billBusinessDay = (value: string | undefined): string => {
   if (!value) return '';
-  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return isCalendarDay(value) ? value : '';
   const parsed = Date.parse(value);
   return Number.isFinite(parsed) ? platformBusinessDate(value) : '';
 };
@@ -323,7 +323,8 @@ const billBusinessDay = (value: string | undefined): string => {
 export function billRecognizedDate(bill: Pick<SupplierBill, 'invoiceDate' | 'registeredAt' | 'lines'> & Partial<Pick<SupplierBill, 'state'>>): string {
   const lines = bill.lines || [];
   if (lines.some(l => l.awaitingSettlement && !l.settlementId)) return '';
-  const invDay = typeof bill.invoiceDate === 'string' && /^\d{4}-\d{2}-\d{2}/.test(bill.invoiceDate) ? bill.invoiceDate.slice(0, 10) : '';
+  const rawInvDay = typeof bill.invoiceDate === 'string' ? bill.invoiceDate.slice(0, 10) : '';
+  const invDay = isCalendarDay(rawInvDay) ? rawInvDay : '';
   let recognized = invDay || billBusinessDay(bill.registeredAt);
   for (const line of lines) {
     if (!line.linkedAt) continue;

@@ -332,3 +332,33 @@ describe('Wave 27 Track 1: 关系归档全链应收/索样/未结应付门禁',(
   expect(rel.status).toBe('archived');
  });
 });
+
+describe('Wave 29 Track 2: 季节复盘权限门禁（P0-1）',()=>{
+ it('requires seasons:write + reports:admin + orders:read for market.season.review and blocks read-only finance/admin or ordinary sales',()=>{
+  expect(marketCommandPermission({type:'market.season.review',payload:{id:'s1'}})).toBe('seasons:write');
+  expect(marketCommandExtraPermissions({type:'market.season.review'})).toEqual(['reports:admin','orders:read']);
+  expect(marketCommandPermission({type:'market.season.save',payload:{input:{}}} as any)).toBe('seasons:write');
+  expect(marketCommandPermission({type:'market.season.void',payload:{kind:'season',id:'s1',reason:'错录'}})).toBe('seasons:write');
+
+  const {ctx,s}=setup();
+  const id=run(s,{type:'market.season.save',payload:{input:{code:'AW26',name:'秋冬',startDate:'2026-01-01',endDate:'2026-12-31',status:'Active',milestones:[]}}},ctx).id!;
+  s.orders.push({id:'o-rev',code:'SO-1',season:'AW26',currency:'USD',amount:88000} as never);
+
+  // 缺任一项权限（普通业务员缺 reports:admin、财务/只读管理员缺 seasons:write、或缺少 orders:read）均 403 拒绝且不写入 review
+  const before=structuredClone(s);
+  const insufficientScopes=[
+   ['seasons:write'],
+   ['seasons:write','orders:read'],
+   ['seasons:write','reports:admin'],
+   ['reports:admin','orders:read'], // 财务 / 只读管理员：对季节档案只读，不可横向写入
+  ];
+  for(const scopes of insufficientScopes){
+   expect(()=>run(s,{type:'market.season.review',payload:{id}},{...ctx,can:scope=>scopes.includes(scope)})).toThrow(/报表管理与订单查看权限/);
+  }
+  expect(s).toEqual(before);
+
+  // 同时持有 seasons:write + reports:admin + orders:read 时允许生成季节复盘快照
+  run(s,{type:'market.season.review',payload:{id}},{...ctx,can:scope=>['seasons:write','reports:admin','orders:read'].includes(scope)});
+  expect(s.market.seasons[0].review).toMatchObject({orderCount:1,amounts:[{currency:'USD',amount:'88000.00'}]});
+ });
+});

@@ -204,3 +204,47 @@ it('W25: keeps indexed quotation flags and list copy fresh when switching interf
     localStorage.removeItem('bambook.device.locale');
   }
 });
+
+it('W29: reopens detail drawer on compact viewport when route.id changes after closing', async () => {
+  const originalMatchMedia = window.matchMedia;
+  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+    matches: query === '(max-width: 1180px)',
+    media: query,
+    onchange: null,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  })) as typeof window.matchMedia;
+  try {
+    const q1 = state.market.quotations[0];
+    const q2 = state.market.quotations[1];
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    const Page = MARKET_PAGES.quotations;
+    const renderList = async (id?: string) => {
+      await act(async () => {
+        root!.render(
+          <Nav.Provider value={{ route: { view: 'quotations', id }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+            <Page />
+          </Nav.Provider>,
+        );
+      });
+    };
+    await renderList(q1.id);
+    const dlg1 = document.body.querySelector('[role="dialog"]') as HTMLElement;
+    expect(dlg1).toBeTruthy();
+    expect(dlg1.textContent).toContain(q1.code);
+    await act(async () => (dlg1.querySelector('button[aria-label="关闭"]') as HTMLButtonElement).click());
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+
+    await renderList(q2.id);
+    const dlg2 = document.body.querySelector('[role="dialog"]') as HTMLElement;
+    expect(dlg2).toBeTruthy();
+    expect(dlg2.textContent).toContain(q2.code);
+  } finally {
+    window.matchMedia = originalMatchMedia;
+  }
+});

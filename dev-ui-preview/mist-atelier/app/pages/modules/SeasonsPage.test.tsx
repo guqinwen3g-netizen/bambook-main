@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MARKET_PAGES } from './MarketPages';
 import { seasonBusiness, trendCustomers } from './SeasonsPage';
 import { Nav } from '../../nav';
+import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { createMistState, type MistContext, type MistState } from '../../../../../server/src/shared/mistWorkspace';
 
 const bridge = vi.hoisted(() => ({ current: null as any }));
@@ -89,5 +90,69 @@ describe('季节性与趋势', () => {
     const pv = show('Première Vision');
     await mount(undefined, `show-leads:${pv.id}`);
     expect(host.querySelector('aside.mist-preview')!.textContent).toContain(pv.name);
+  });
+
+  it('W29: reopens detail drawer on compact viewport for route.id and legacyShow, and translates 未关联季节 in en-US', async () => {
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query === '(max-width: 1180px)',
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })) as typeof window.matchMedia;
+    try {
+      const s1 = state.market.seasons[0];
+      const s2 = state.market.seasons[1];
+      await mount(s1.id);
+      const dlg1 = document.body.querySelector('[role="dialog"]') as HTMLElement;
+      expect(dlg1).toBeTruthy();
+      expect(dlg1.textContent).toContain(s1.code);
+      await act(async () => (dlg1.querySelector('button[aria-label="关闭"]') as HTMLButtonElement).click());
+      expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+
+      const Page = MARKET_PAGES.seasons;
+      await act(async () => {
+        root!.render(
+          <Nav.Provider value={{ route: { view: 'seasons', id: s2.id }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+            <Page />
+          </Nav.Provider>,
+        );
+      });
+      const dlg2 = document.body.querySelector('[role="dialog"]') as HTMLElement;
+      expect(dlg2).toBeTruthy();
+      expect(dlg2.textContent).toContain(s2.code);
+      await act(async () => (dlg2.querySelector('button[aria-label="关闭"]') as HTMLButtonElement).click());
+      expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+
+      // legacyShow 深链同样自动弹出抽屉
+      const pv = show('Première Vision');
+      await act(async () => {
+        root!.render(
+          <Nav.Provider value={{ route: { view: 'seasons', section: `show-leads:${pv.id}` }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+            <Page />
+          </Nav.Provider>,
+        );
+      });
+      const dlgShow = document.body.querySelector('[role="dialog"]') as HTMLElement;
+      expect(dlgShow).toBeTruthy();
+      expect(dlgShow.textContent).toContain(pv.name);
+
+      // P1-6c: en-US 下「未关联季节」完整翻译
+      pv.seasonId = '';
+      await act(async () => {
+        setInterfaceLanguage('en-US');
+        await ensureEnglishCatalogue();
+      });
+      expect(document.body.textContent).toContain('No Season Associated');
+      expect(document.body.textContent).not.toContain('未关联季节');
+    } finally {
+      window.matchMedia = originalMatchMedia;
+      act(() => { setInterfaceLanguage('zh-CN'); });
+      localStorage.removeItem('bambook.device.locale');
+    }
   });
 });

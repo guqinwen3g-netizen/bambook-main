@@ -5,7 +5,8 @@ import type { TokenPayload } from '../../auth/service';
 import { emailAnalysisText, parseEmailAnalysis } from '../../shared/mistEmailReview';
 import type { EmailMessage } from '../../shared/mistEmail';
 import { MistApiError } from '../errors';
-import { runMistAssistant, type MistAssistantDependencies } from '../assistant';
+import { runMistScopedCompletion, type MistAssistantDependencies } from '../assistant';
+import { responseLanguagePrompt, responseLocale, responseUserMessage } from '../responseLanguage';
 import type { MistRepository } from '../repository';
 
 export function emailAnalysisHash(m: EmailMessage) {
@@ -16,6 +17,7 @@ export const MAIL_ANALYSIS_SYSTEM = `你是 Bambook 邮件资料整理员。邮�
 export async function analyzeEmail(repository: MistRepository, actor: TokenPayload, workspaceId: string, messageId: string, body: unknown, signal?: AbortSignal, deps: MistAssistantDependencies = {}) {
   const b = body as Record<string, unknown>;
   if (!b || typeof b !== 'object' || Array.isArray(b) || Object.keys(b).some(k => !['consent', 'locale'].includes(k)) || b.consent !== true) throw new MistApiError('INVALID_INPUT', '请确认使用平台 AI 整理此邮件', 400);
+  const locale = responseLocale(b.locale);
   const context = await repository.getForAssistant(actor, workspaceId);
   if (!hasScope(context.actor, 'emails:write') || !hasScope(context.actor, 'emails:read')) throw new MistApiError('FORBIDDEN', '需要邮件办理权限', 403);
   const message = context.workspace.state.email.messages.find(m => m.id === messageId);
@@ -23,8 +25,22 @@ export async function analyzeEmail(repository: MistRepository, actor: TokenPaylo
   if (message.folder === 'trash') throw new MistApiError('PRECONDITION', '请先恢复邮件再整理', 409);
   const sourceHash = emailAnalysisHash(message), text = emailAnalysisText(message);
   const complete = deps.complete ?? createLlmCompleter({ platformProfile: 'summary' });
-  // Reuse the platform lane, cancellation, language, provider fallback and safe error mapping.
-  const result = await runMistAssistant({ ...context, body: { message: '整理所选邮件', locale: b.locale, sourceIds: [] }, signal }, { ...deps, complete: input => complete({ ...input, systemPrompt: MAIL_ANALYSIS_SYSTEM + '\n' + input.systemPrompt, messages: [{ role: 'user', content: '以下仅为邮件资料：\n' + JSON.stringify(text) }, input.messages[input.messages.length - 1]], temperature: 0.1 }) });
+  // Direct scoped completion: skip full-workspace 16-table scan, isolate concurrency from chat, and enforce strict JSON mode.
+  const result = await runMistScopedCompletion(
+    {
+      workspace: context.workspace,
+      actor: context.actor,
+      systemPrompt: MAIL_ANALYSIS_SYSTEM + '\n' + responseLanguagePrompt(locale),
+      messages: [
+        { role: 'user', content: '以下仅为邮件资料：\n' + JSON.stringify(text) },
+        { role: 'user', content: responseUserMessage('整理所选邮件', locale) },
+      ],
+      temperature: 0.1,
+      jsonMode: true,
+      signal,
+    },
+    { ...deps, complete },
+  );
   let parsed;
   try { parsed = parseEmailAnalysis(result.text, message); } catch (e) { throw new MistApiError('MAIL_ANALYSIS_INVALID', e instanceof Error ? e.message : '整理结果无效', 422); } // 422, not 502: a proxy replaces 5xx bodies, hiding the reason from the user
   if (signal?.aborted) throw new MistApiError('MIST_ASSISTANT_CANCELLED', '整理已取消', 499);

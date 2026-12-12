@@ -83,6 +83,86 @@ export function isAllowedFilePathUrl(pageUrl: string, expectedFilePath: string):
 }
 
 /**
+ * Allowed URL predicate for mainWindow navigations (main frame, subframes, redirects, and IPC):
+ * strictly requires an exact match against the trusted http(s) origins list, rejecting
+ * blob:, file:, data:, javascript:, about:, userinfo credentials, control characters, and look-alike hosts.
+ */
+export function isTrustedAppUrl(pageUrl: string, allowedOrigins: readonly string[]): boolean {
+    if (
+        typeof pageUrl !== 'string'
+        || !pageUrl
+        || pageUrl.trim() !== pageUrl
+        || /[\u0000-\u001f\u007f]/.test(pageUrl)
+        || !Array.isArray(allowedOrigins)
+        || allowedOrigins.length === 0
+    ) {
+        return false;
+    }
+    try {
+        const parsed = new URL(pageUrl);
+        if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+            return false;
+        }
+        if (parsed.username || parsed.password) {
+            return false;
+        }
+        return isTrustedOrigin(parsed.href, allowedOrigins);
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Deduplicates external-browser opens when Electron emits both `will-frame-navigate`
+ * (with `isMainFrame: true`) and `will-navigate` back-to-back for the same link click.
+ */
+export function createMainFrameExternalOpener(
+    openOutside: (url: string) => void,
+    options: { dedupeWindowMs?: number; now?: () => number } = {},
+): (url: string) => void {
+    const dedupeWindowMs = options.dedupeWindowMs ?? 50;
+    const now = options.now ?? (() => Date.now());
+    let lastUrl: string | null = null;
+    let lastOpenedAt = -Infinity;
+    return (url: string) => {
+        const current = now();
+        if (lastUrl === url && current - lastOpenedAt < dedupeWindowMs) {
+            return;
+        }
+        lastUrl = url;
+        lastOpenedAt = current;
+        openOutside(url);
+    };
+}
+
+export type MainWindowFrameNavigateDetails = {
+    url: string;
+    isMainFrame?: boolean;
+    preventDefault: () => void;
+};
+
+/**
+ * Navigation guard for `mainWindow.webContents.on('will-frame-navigate')`.
+ * Blocks any untrusted frame (main frame or embedded iframe/subframe) via `preventDefault()`.
+ * Only top-level main-frame navigations may be handed off to the external system browser;
+ * blocked subframes are silently denied so embedded content cannot spam external URLs.
+ */
+export function handleMainWindowFrameNavigate(
+    details: MainWindowFrameNavigateDetails,
+    allowedOrigins: readonly string[],
+    openMainFrameOutside?: (url: string) => void,
+): boolean {
+    if (isTrustedAppUrl(details.url, allowedOrigins)) {
+        return true;
+    }
+    details.preventDefault();
+    if (details.isMainFrame === true && openMainFrameOutside) {
+        openMainFrameOutside(details.url);
+    }
+    return false;
+}
+
+/**
  * Allowed URL predicate for the Agent Pet auxiliary window:
  * - In dev mode (`devUrl` set): exact origin match against `devUrl`.
  * - In prod mode: exact local `file://` match against the bundled renderer HTML.
@@ -104,7 +184,7 @@ export function isTrustedAgentPetUrl(
         } catch {
             return false;
         }
-        return isTrustedOrigin(pageUrl, [devOrigin]);
+        return isTrustedAppUrl(pageUrl, [devOrigin]);
     }
     return isAllowedFilePathUrl(pageUrl, options.rendererHtmlPath);
 }

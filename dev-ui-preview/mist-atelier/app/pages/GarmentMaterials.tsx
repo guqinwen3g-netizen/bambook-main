@@ -3,7 +3,9 @@ import {Button,Card,CardHeader,Dialog,Facts,TextLink} from '../../../../componen
 import {TRIMMING_CATEGORIES,trimmingParameterFields} from '../../../../server/src/_shared/trimmingFields';
 import {uiText} from '../../../../services/interfaceLanguage';
 import {MATERIAL_COLORS,MATERIAL_NATURES,MATERIAL_PROVIDERS,materialChangeBlocker,type GarmentMaterialUse,type MaterialUseDetails} from '../../../../server/src/shared/mistGarmentMaterials';
+import {supplierBusinessDay,supplierStatusOn} from '../../../../server/src/shared/mistSupplierStatus';
 import type {MistDev,MistVersion} from '../../../../server/src/shared/mistWorkspace';
+import {businessNow} from '../runtime/businessClock';
 import {useMistWorkspace} from '../runtime/workspace';
 import {useMistSession} from '../runtime/auth';
 import {useNav} from '../nav';
@@ -64,7 +66,8 @@ export function GarmentMaterials({dev,version}:{dev:MistDev;version:MistVersion}
       {key:'trimTaskId',label:'已确认辅料',type:'select',required:true,when:{key:'nature',values:['developed']},
         options:confirmedTasks.map(task=>({value:task.id,label:task.code+' · '+task.confirmed!.name}))},
       ...products.flatMap(p=>{
-        const sources=(p.sources||[]).filter(s=>s.quoteTerms&&w.state?.market.suppliers.some(supplier=>supplier.id===s.supplierId&&supplier.status==='active'));
+        const today=supplierBusinessDay(businessNow());
+        const sources=(p.sources||[]).filter(s=>s.quoteTerms&&w.state?.market.suppliers.some(supplier=>supplier.id===s.supplierId&&supplierStatusOn(supplier,today)==='active'));
         return sources.length?[{key:'quote_'+p.id,label:'供应报价',type:'select' as const,when:[{key:'productId',values:[p.id]},{key:'nature',values:['existing','substitute']}],options:[{value:'',label:'未选报价'},...sources.map(s=>{
           const name=w.state?.market.suppliers.find(r=>r.id===s.supplierId)?.name;
           return {value:s.supplierId,label:`${name} · ${s.price} ${s.currency}/${s.quoteTerms!.unit} · ${s.quoteTerms!.date}`};

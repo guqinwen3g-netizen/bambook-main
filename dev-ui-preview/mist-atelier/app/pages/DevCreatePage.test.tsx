@@ -264,4 +264,45 @@ describe('explicit fabric development form',()=>{
   expect(host.textContent).toContain('已停用工厂不能用于本次开发，请选择其他工厂');
   expect(getByRole(host, 'group', { name: '工厂与计划' })).toBeTruthy();
  });
+
+ it('W29: treats future-scheduled paused/blocked suppliers as active in options and allows submitting before statusFrom', async () => {
+  const futureState = {
+   market: {
+    suppliers: [
+     { id: 'future-paused', name: '未来暂停成衣厂', type: '成衣加工', capabilities: '样衣缝制', status: 'paused', statusFrom: '2099-01-01' },
+     { id: 'future-blocked', name: '未来停用成衣厂', type: '成衣加工', capabilities: '样衣缝制', status: 'blocked', statusFrom: '2099-02-01' },
+     { id: 'effective-paused', name: '已生效暂停厂', type: '成衣加工', capabilities: '样衣缝制', status: 'paused', statusFrom: '2026-10-13' },
+    ],
+   },
+   devs: [],
+   versions: [],
+   drafts: [],
+  } as unknown as MistState;
+  const opts = developmentFactoryOptions(futureState, ['effective-paused'], 'garment', '2026-10-14');
+  expect(opts.find(o => o.id === 'future-paused')).toMatchObject({ historical: false, unavailable: false });
+  expect(opts.find(o => o.id === 'future-blocked')).toMatchObject({ historical: false, unavailable: false });
+  expect(opts.find(o => o.id === 'effective-paused')).toMatchObject({ historical: true, unavailable: true });
+
+  bridge.current.state.market.suppliers.push({
+   id: 'future-paused-submit',
+   name: '未来暂停工厂',
+   type: '成衣加工',
+   capabilities: '样衣缝制',
+   status: 'paused',
+   statusFrom: '2099-12-31',
+  });
+  bridge.current.state.drafts = [{
+   id: 'draft-future-paused',
+   values: { ...savedValues(), customer: 'customer-a', factories: ['future-paused-submit'] },
+   fileIds: [],
+   updatedAt: '2026-10-13T00:00:00Z',
+  }];
+  await mount('draft-future-paused');
+  await act(async () => [...host.querySelectorAll('button')].find(b => b.textContent?.endsWith('确认提交'))!.click());
+  await click('创建开发案');
+  expect(bridge.current.run).toHaveBeenCalledWith(expect.objectContaining({
+   type: 'development.submit',
+   payload: expect.objectContaining({ values: expect.objectContaining({ factories: ['future-paused-submit'] }) }),
+  }));
+ });
 });
