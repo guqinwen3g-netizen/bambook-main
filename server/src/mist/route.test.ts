@@ -5,7 +5,10 @@ import { afterEach, beforeEach, describe, expect, it,vi } from 'vitest';
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { attachmentDisposition, createMistRouter, defaultAgentDelegation } from './route';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { attachmentDisposition, closeActiveStreams, createMistRouter, defaultAgentDelegation, getActiveStreamCount } from './route';
+import { platformTaskStream } from './platformTaskStream';
 import { MistRepository, type MistContract } from './repository';
 import * as mistContract from '../shared/mistWorkspace';
 import { MistPrivateFiles } from './files';
@@ -563,6 +566,195 @@ describe('Wave 15 security rate limits, upload hot-path deduplication, and Conte
     for (const url of endpoints) {
       const res = await request(dlApp).get(url).set('x-test-user', 'owner').expect(200);
       expect(res.headers['content-disposition']).toBe(expectedHeader);
+    }
+  });
+});
+
+describe('Wave 22 SSE active stream tracking and graceful drain', () => {
+  async function openSseConnection(
+    server: http.Server,
+    options: { method?: 'GET' | 'POST'; path: string; body?: string },
+  ): Promise<{
+    res: http.IncomingMessage;
+    ended: Promise<string>;
+    firstChunk: Promise<string>;
+    abort: () => void;
+  }> {
+    const port = (server.address() as AddressInfo).port;
+    return new Promise((resolve, reject) => {
+      const req = http.request(
+        {
+          host: '127.0.0.1',
+          port,
+          method: options.method ?? 'GET',
+          path: options.path,
+          headers: {
+            Accept: 'text/event-stream',
+            'x-test-user': 'owner',
+            ...(options.body ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(options.body) } : {}),
+          },
+        },
+        (res) => {
+          let buf = '';
+          let gotFirst = false;
+          let resolveFirst!: (chunk: string) => void;
+          const firstChunk = new Promise<string>((r) => { resolveFirst = r; });
+          const ended = new Promise<string>((r) => {
+            res.on('data', (chunk) => {
+              const str = chunk.toString('utf8');
+              buf += str;
+              if (!gotFirst) {
+                gotFirst = true;
+                resolveFirst(str);
+              }
+            });
+            res.once('end', () => r(buf));
+            res.once('close', () => r(buf));
+          });
+          resolve({ res, ended, firstChunk, abort: () => req.destroy() });
+        },
+      );
+      req.once('error', reject);
+      if (options.body) req.write(options.body);
+      req.end();
+    });
+  }
+
+  it('tracks active agent-task SSE streams and drains them immediately via closeActiveStreams and platformTaskStream.closeAll', async () => {
+    const repo = new MistRepository(new MemoryMistDatabase(), testContract, new MistPrivateFiles(root), auth.authorize);
+    vi.spyOn(repo, 'getAgentTask').mockResolvedValue({ id: 'task-1', state: 'running' } as any);
+
+    const sseApp = express();
+    sseApp.use(express.json());
+    const router = createMistRouter({
+      repository: repo,
+      authenticate: (req, res, next) => {
+        const id = req.headers['x-test-user'];
+        if (typeof id !== 'string') { res.status(401).json({ error: 'UNAUTHORIZED' }); return; }
+        (req as any).actor = testActor(id);
+        next();
+      },
+    });
+    sseApp.use('/api/mist', router);
+    const server = await new Promise<http.Server>((resolve) => {
+      const s = sseApp.listen(0, '127.0.0.1', () => resolve(s));
+    });
+
+    try {
+      // 1) Drain via router.closeActiveStreams()
+      const conn1 = await openSseConnection(server, { path: '/api/mist/workspaces/ws-1/agent-tasks/task-1/stream' });
+      expect(conn1.res.statusCode).toBe(200);
+      await conn1.firstChunk;
+      expect(getActiveStreamCount()).toBe(1);
+
+      const closedCount = router.closeActiveStreams();
+      expect(closedCount).toBe(1);
+      const body1 = await conn1.ended;
+      // Graceful shutdown must NOT emit a synthetic `event: done` so clients can seamlessly reconnect
+      expect(body1).not.toContain('event: done');
+      expect(getActiveStreamCount()).toBe(0);
+
+      // 2) Multi-connection + already-disconnected + idempotent repeated drain via platformTaskStream.closeAll()
+      platformTaskStream.append('ws-1:task-1', 'partial');
+      const conn2 = await openSseConnection(server, { path: '/api/mist/workspaces/ws-1/agent-tasks/task-1/stream' });
+      const conn3 = await openSseConnection(server, { path: '/api/mist/workspaces/ws-1/agent-tasks/task-1/stream' });
+      const connDropped = await openSseConnection(server, { path: '/api/mist/workspaces/ws-1/agent-tasks/task-1/stream' });
+      expect(conn2.res.statusCode).toBe(200);
+      expect(conn3.res.statusCode).toBe(200);
+      expect(connDropped.res.statusCode).toBe(200);
+      await Promise.all([conn2.firstChunk, conn3.firstChunk, connDropped.firstChunk]);
+      expect(getActiveStreamCount()).toBe(3);
+
+      // Client disconnects one stream early; active count must drop cleanly before shutdown
+      connDropped.abort();
+      await connDropped.ended;
+      for (let i = 0; i < 40 && getActiveStreamCount() > 2; i += 1) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      expect(getActiveStreamCount()).toBe(2);
+
+      expect(platformTaskStream.closeAll()).toBe(2);
+      const [body2, body3] = await Promise.all([conn2.ended, conn3.ended]);
+      expect(body2).toContain('partial');
+      expect(body3).toContain('partial');
+      expect(body2).not.toContain('event: done');
+      expect(body3).not.toContain('event: done');
+      expect(platformTaskStream.snapshot('ws-1:task-1')).toBe('');
+      expect(getActiveStreamCount()).toBe(0);
+
+      // Repeated calls must be idempotent and return 0 without errors
+      expect(platformTaskStream.closeAll()).toBe(0);
+      expect(router.closeActiveStreams()).toBe(0);
+      expect(closeActiveStreams()).toBe(0);
+      expect(getActiveStreamCount()).toBe(0);
+    } finally {
+      closeActiveStreams();
+      platformTaskStream.closeAll();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('tracks active /assistant SSE streams, aborts in-flight assistant work on closeActiveStreams, and cleans up on finish', async () => {
+    auth.users.get('owner')!.permissions.push('ai:chat');
+    const repo = new MistRepository(new MemoryMistDatabase(), mistContract as MistContract, new MistPrivateFiles(root), auth.authorize);
+    const owner = testActor('owner');
+
+    let capturedSignal: AbortSignal | undefined;
+    let releaseCall!: () => void;
+    const callStarted = new Promise<void>((resolve) => {
+      releaseCall = resolve;
+    });
+
+    const sseApp = express();
+    sseApp.use(express.json());
+    sseApp.use('/api/mist', createMistRouter({
+      repository: repo,
+      authenticate: (req, res, next) => {
+        const id = req.headers['x-test-user'];
+        if (typeof id !== 'string') { res.status(401).json({ error: 'UNAUTHORIZED' }); return; }
+        (req as any).actor = testActor(id);
+        next();
+      },
+      assistantDeps: {
+        providers: () => [{ id: 'mock', label: 'Mock', baseUrl: 'http://127.0.0.1', apiKey: 'test', model: 'mock-model' }] as any,
+        subscription: () => null,
+        complete: async (input) => {
+          capturedSignal = input.signal;
+          input.onDelta?.('hello');
+          releaseCall();
+          await new Promise<void>((resolve) => {
+            if (input.signal?.aborted) { resolve(); return; }
+            input.signal?.addEventListener('abort', () => resolve(), { once: true });
+          });
+          throw new Error('aborted');
+        },
+      },
+    }));
+
+    const ws = (await request(sseApp).get('/api/mist/workspaces/default').set('x-test-user', owner.userId).expect(200)).body.workspace;
+
+    const server = await new Promise<http.Server>((resolve) => {
+      const s = sseApp.listen(0, '127.0.0.1', () => resolve(s));
+    });
+
+    try {
+      const conn = await openSseConnection(server, {
+        method: 'POST',
+        path: `/api/mist/workspaces/${ws.id}/assistant`,
+        body: JSON.stringify({ message: '帮我查一下订单' }),
+      });
+      expect(conn.res.statusCode).toBe(200);
+      await callStarted;
+      expect(getActiveStreamCount()).toBe(1);
+      expect(capturedSignal?.aborted).toBe(false);
+
+      expect(closeActiveStreams()).toBe(1);
+      await conn.ended;
+      expect(capturedSignal?.aborted).toBe(true);
+      expect(getActiveStreamCount()).toBe(0);
+    } finally {
+      closeActiveStreams();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
 });

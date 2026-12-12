@@ -367,3 +367,48 @@ it('exposes Wave 11 inventory AI guide anchors, single primary action, and dange
  render('w11-scrap');
  expect(getByRole(host,'button',{name:'登记本批报废',exact:true}).getAttribute('data-variant')).toBe('danger');
 });
+
+it('dynamically excludes the selected source position warehouse so split B-warehouse stock can transfer back to original warehouse A', async () => {
+  store.state!.fulfillment.warehouses.push({ id: 'wh-b', code: 'WH-2', name: '昆山仓', address: '昆山', active: true, createdAt: '2026-10-10T08:00:00Z', updatedAt: '2026-10-10T08:00:00Z' });
+  store.state!.fulfillment.stock.push(stock('split-lot', {
+    warehouseId: 'wh',
+    available: 100,
+    location: '多个位置',
+    positions: [
+      { location: 'A-1', available: 60 },
+      { location: '昆山仓 · B-1', available: 40 },
+    ],
+  }));
+  render('split-lot');
+  await click(getByRole(host, 'button', { name: '仓库调拨', exact: true }));
+  const dialog = getByRole(document.body, 'dialog', { name: '仓库调拨', exact: true });
+  const sourceSelect = getByRole(dialog, 'combobox', { name: '调出位置' }) as HTMLSelectElement;
+  const targetSelect = getByRole(dialog, 'combobox', { name: '调入仓库' }) as HTMLSelectElement;
+
+  // 选中 A 仓位置时，排除原仓 wh，仅允许调入 wh-b
+  choose(sourceSelect, 'A-1');
+  expect([...targetSelect.options].map(o => o.value)).toEqual(['', 'wh-b']);
+
+  // 切换为 B 仓分仓位置「昆山仓 · B-1」时，动态排除 wh-b，允许调回原 A 仓（wh）
+  choose(sourceSelect, '昆山仓 · B-1');
+  expect([...targetSelect.options].map(o => o.value)).toEqual(['', 'wh']);
+  expect(targetSelect.value).toBe('wh');
+
+  typeInto(getByRole(dialog, 'spinbutton', { name: '数量（个）' }) as HTMLInputElement, '20');
+  typeInto(getByRole(dialog, 'textbox', { name: '调入库位' }) as HTMLInputElement, 'A-1');
+  typeInto(getByRole(dialog, 'textbox', { name: '承运 / 经手' }) as HTMLInputElement, '专车司机');
+  typeInto(getByRole(dialog, 'textbox', { name: '调拨依据' }) as HTMLTextAreaElement, '分批调回原仓汇总发货');
+  await click(getByRole(dialog, 'button', { name: '登记调出', exact: true }));
+  expect(store.run).toHaveBeenCalledWith({
+    type: 'fulfillment.stock.transfer',
+    payload: {
+      stockId: 'split-lot',
+      quantity: 20,
+      sourceLocation: '昆山仓 · B-1',
+      toWarehouseId: 'wh',
+      toLocation: 'A-1',
+      carrier: '专车司机',
+      note: '分批调回原仓汇总发货',
+    },
+  });
+});

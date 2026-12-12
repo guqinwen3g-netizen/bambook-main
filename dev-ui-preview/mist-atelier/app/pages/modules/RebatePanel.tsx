@@ -6,6 +6,7 @@ import { Card, CardHeader, DataTable, EmptyState, Facts, Mono, Pill, TextLink, t
 import type { MistCommand, MistState } from '../../../../../server/src/shared/mistWorkspace';
 import type { FulfillmentCustoms } from '../../../../../server/src/shared/mistFulfillment';
 import { REBATE_STATE_LABEL, rebateBillRemainingMinor, rebateBillTaxableMinor, rebateCandidateBills, rebateClaimForCustoms, rebateClaimTotals, rebateExportDate, rebatePlan, rebateRateFor, readRebate, type RebateClaim, type RebateRate } from '../../../../../server/src/shared/mistExportRebate';
+import { lcLinkedReceiptIds } from '../../../../../server/src/shared/mistLetterOfCredit';
 import { fmt } from '../../data';
 import { moduleSignature, signatureField, type ModuleEditorSpec } from './ModuleWorkbench';
 import { emptyOption, field, number, text, today } from './fulfillmentKit';
@@ -69,7 +70,7 @@ export function RebateDeadlinesCard({ state, today: day, domain, selectedId, onS
 
 export function RebateRatesCard({ state, canWrite, locked, open, run }: { state: MistState; canWrite: boolean; locked: boolean; open: (spec: ModuleEditorSpec) => void; run: Run }) {
   const rates = [...readRebate(state).rates].sort((a, b) => Number(!!a.voided) - Number(!!b.voided) || a.hsCode.localeCompare(b.hsCode) || b.effectiveFrom.localeCompare(a.effectiveFrom));
-  const used = new Set(readRebate(state).claims.filter(c => c.state !== 'withdrawn').map(c => c.rateId));
+  const used = new Set(readRebate(state).claims.filter(c => c.state !== 'withdrawn').flatMap(c => [c.rateId, ...(c.rateIds || [])]));
   const add: ModuleEditorSpec = { title: '登记退税率版本', submitLabel: '登记',
     fields: [{ ...field('hsCode', 'HS 编码'), hint: '4–10 位数字' }, field('rate', '退税率（%）', 'choice', true, EXPORT_REBATE_RATES), field('effectiveFrom', '生效日（按出口日期）', 'date'), field('basis', '依据（公告文号 / 文库版本）')],
     initialValues: { hsCode: '', rate: '13', effectiveFrom: today(), basis: '' },
@@ -153,7 +154,12 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
     </DetailBlock>;
   }
   const totals = rebateClaimTotals(claim), live = claim.receipts.filter(r => !r.reversed), masked = !!claim.taxMasked, amount = (value: number) => masked ? MASKED : cny(value);
-  const receipts = state.receipts.filter(r => r.currency === 'CNY' && r.remaining > 0);
+  const lcReceiptIds = lcLinkedReceiptIds(state);
+  const customerReceiptIds = new Set([
+    ...(state.orderFunding?.assignments || []).filter(a => a.state === 'active').map(a => a.receiptId),
+    ...(state.allocations || []).map(a => a.receiptId),
+  ]);
+  const receipts = state.receipts.filter(r => r.currency === 'CNY' && r.remaining > 0 && !lcReceiptIds.has(r.id) && !customerReceiptIds.has(r.id));
   const approveSpec: ModuleEditorSpec = { title: '登记税务核准', submitLabel: '登记核准', description: `${claim.code} · 应退 ${amount(claim.expected)}`,
     fields: [field('date', '核准日', 'date'), field('amount', '核准退税额（CNY）', 'number'), field('ref', '审核通知 / 批复文号'), field('reason', '差异原因（核准额不同时必填）', 'textarea', false), signatureField('登记签字')],
     initialValues: { date: today(), amount: masked ? '' : claim.expected, ref: '', reason: '', signature: '' },

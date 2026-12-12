@@ -690,4 +690,61 @@ describe('authService checkAuth', () => {
       vi.useRealTimers();
     }
   });
+
+  it('skips redundant AUTH_SIGNED_OUT_KEY writes when the stored value is unchanged during login and silent renewal', async () => {
+    const jwtLike = (claims: Record<string, unknown>) =>
+      ['e30', btoa(JSON.stringify(claims)).replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_'), 'sig'].join('.');
+    const now = Math.floor(Date.now() / 1000);
+    const oldToken = jwtLike({ userId: 'u-sync', sessionId: 's-sync', iat: now - 2 * 86400, exp: now + 28 * 86400 });
+    const renewedToken = jwtLike({ userId: 'u-sync', sessionId: 's-sync', iat: now, exp: now + 30 * 86400 });
+    const userPayload = {
+      id: 'u-sync',
+      displayName: 'Sync User',
+      email: 'sync@example.com',
+      roles: ['viewer'],
+      permissions: ['orders:read'],
+      departmentIds: ['company'],
+      department: null,
+    };
+    const fetchSpy = vi.fn(async (url: string) => {
+      if (url.endsWith('/auth/login')) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ user: userPayload, token: oldToken }) };
+      }
+      if (url.endsWith('/auth/refresh')) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, token: renewedToken }) };
+      }
+      if (url.endsWith('/auth/logout')) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, revokedSession: true }) };
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const setItemSpy = localStorage.setItem as unknown as ReturnType<typeof vi.fn>;
+    const signedOutWrites = () => setItemSpy.mock.calls.filter(([key]) => key === 'bambook_auth_signed_out');
+
+    const { login, logout, renewSessionIfDue } = await import('./authService');
+
+    // 首次登录：此前无退出标记，不应触发多余的 bambook_auth_signed_out 写入
+    await login('sync@example.com', 'password', undefined, 'company', true);
+    expect(signedOutWrites()).toHaveLength(0);
+
+    // 静默续签写入新 token：bambook_auth_signed_out 未变，跳过写入避免多余 storage 事件
+    expect(await renewSessionIfDue()).toBe(true);
+    expect(signedOutWrites()).toHaveLength(0);
+
+    // 显式退出登录：写入 pending → confirmed
+    await logout();
+    const afterLogoutCount = signedOutWrites().length;
+    expect(afterLogoutCount).toBeGreaterThanOrEqual(2);
+
+    // 退出后重新登录：清除退出标记写一次 '{}'
+    await login('sync@example.com', 'password', undefined, 'company', true);
+    expect(signedOutWrites()).toHaveLength(afterLogoutCount + 1);
+    expect(localStorage.getItem('bambook_auth_signed_out')).toBe('{}');
+
+    // 随后再次静默续签：存储值已为 '{}'，不再重复写入
+    expect(await renewSessionIfDue()).toBe(true);
+    expect(signedOutWrites()).toHaveLength(afterLogoutCount + 1);
+  });
 });

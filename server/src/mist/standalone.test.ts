@@ -1,7 +1,18 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import express from 'express';
 import fs from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
-import { formatSafeStartupError, validateStandaloneStartup } from './standalone';
+import { createGracefulShutdown } from '../healthRoute';
+import { platformTaskStream } from './platformTaskStream';
+import { closeActiveStreams, createMistRouter, getActiveStreamCount } from './route';
+import { MistRepository, type MistContract } from './repository';
+import * as mistContract from '../shared/mistWorkspace';
+import { MistPrivateFiles } from './files';
+import { MemoryMistDatabase, testActor, testAuthority, testContract } from './__tests__/support';
+import { createStandaloneStopWorkers, formatSafeStartupError, validateStandaloneStartup } from './standalone';
 
 describe('Mist standalone startup validation & error reporting', () => {
   const releaseServerRoot = '/srv/bambook/releases/20261210/server';
@@ -99,6 +110,165 @@ describe('Mist standalone startup validation & error reporting', () => {
       expect(executableLines).not.toMatch(/^\s*(npx\s+)?prisma\s+migrate\b/m);
       expect(executableLines).not.toMatch(/^\s*npm\s+run\s+build\b/m);
       expect(executableLines).not.toContain('v22.22.2');
+    }
+  });
+
+  it('drains active task-stream and /assistant SSE connections in milliseconds during SIGTERM shutdown (exit 0)', async () => {
+    const standaloneSrc = fs.readFileSync(path.resolve(__dirname, 'standalone.ts'), 'utf8');
+    expect(standaloneSrc).toContain('closeActiveStreams');
+    expect(standaloneSrc).toContain('platformTaskStream.closeAll()');
+
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mist-standalone-sse-'));
+    const auth = testAuthority();
+    auth.users.get('owner')!.permissions.push('ai:chat');
+    const repo = new MistRepository(new MemoryMistDatabase(), mistContract as MistContract, new MistPrivateFiles(root), auth.authorize);
+    vi.spyOn(repo, 'getAgentTask').mockResolvedValue({ id: 'task-live', state: 'running' } as any);
+
+    let assistantSignal: AbortSignal | undefined;
+    let assistantStartedResolve!: () => void;
+    const assistantStarted = new Promise<void>((resolve) => { assistantStartedResolve = resolve; });
+
+    const app = express();
+    app.use(express.json());
+    app.use('/api/mist', createMistRouter({
+      repository: repo,
+      authenticate: (req, res, next) => {
+        (req as any).actor = testActor('owner');
+        next();
+      },
+      assistantDeps: {
+        providers: () => [{ id: 'mock', label: 'Mock', baseUrl: 'http://127.0.0.1', apiKey: 'test', model: 'mock-model' }] as any,
+        subscription: () => null,
+        complete: async (input) => {
+          assistantSignal = input.signal;
+          input.onDelta?.('streaming...');
+          assistantStartedResolve();
+          await new Promise<void>((resolve) => {
+            if (input.signal?.aborted) { resolve(); return; }
+            input.signal?.addEventListener('abort', () => resolve(), { once: true });
+          });
+          throw new Error('aborted');
+        },
+      },
+    }));
+
+    const server = await new Promise<http.Server>((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const port = (server.address() as AddressInfo).port;
+
+    const getJson = (reqPath: string) =>
+      new Promise<any>((resolve, reject) => {
+        http.get({ host: '127.0.0.1', port, path: reqPath }, (res) => {
+          let raw = '';
+          res.setEncoding('utf8');
+          res.on('data', (c) => { raw += c; });
+          res.once('end', () => resolve(JSON.parse(raw)));
+        }).once('error', reject);
+      });
+
+    const openSse = (method: 'GET' | 'POST', reqPath: string, body?: string) =>
+      new Promise<{ res: http.IncomingMessage; ended: Promise<void> }>((resolve, reject) => {
+        const req = http.request(
+          {
+            host: '127.0.0.1',
+            port,
+            method,
+            path: reqPath,
+            headers: {
+              Accept: 'text/event-stream',
+              Connection: 'keep-alive',
+              ...(body ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) } : {}),
+            },
+          },
+          (res) => {
+            const ended = new Promise<void>((done) => {
+              res.resume();
+              res.once('end', done);
+              res.once('close', done);
+            });
+            resolve({ res, ended });
+          },
+        );
+        req.once('error', reject);
+        if (body) req.write(body);
+        req.end();
+      });
+
+    try {
+      const ws = (await getJson('/api/mist/workspaces/default')).workspace;
+      const taskSse = await openSse('GET', `/api/mist/workspaces/${ws.id}/agent-tasks/task-live/stream`);
+      expect(taskSse.res.statusCode).toBe(200);
+      const assistantSse = await openSse(
+        'POST',
+        `/api/mist/workspaces/${ws.id}/assistant`,
+        JSON.stringify({ message: '查看待办' }),
+      );
+      expect(assistantSse.res.statusCode).toBe(200);
+      await assistantStarted;
+      expect(getActiveStreamCount()).toBe(2);
+
+      const exitCodes: number[] = [];
+      let resolveExit!: () => void;
+      const exited = new Promise<void>((resolve) => { resolveExit = resolve; });
+      const disconnect = vi.fn().mockResolvedValue(undefined);
+      const stopVoice = vi.fn();
+      const stopMarketWorker = vi.fn();
+      const stopMailReceiver = vi.fn().mockResolvedValue(undefined);
+      const stopPlatformTaskWorker = vi.fn().mockResolvedValue(undefined);
+      const stopAutomationWorker = vi.fn().mockResolvedValue(undefined);
+      const closePdfBrowser = vi.fn().mockResolvedValue(undefined);
+      const disposeUnhandledRejection = vi.fn();
+
+      const stop = createGracefulShutdown({
+        label: 'mist-test',
+        server,
+        forceExitMs: 5_000,
+        stopWorkers: createStandaloneStopWorkers({
+          closeActiveStreams,
+          closeTaskStreams: () => platformTaskStream.closeAll(),
+          closeIdleConnections: () => server.closeIdleConnections?.(),
+          stopVoice,
+          stopMarketWorker,
+          stopMailReceiver,
+          stopPlatformTaskWorker,
+          stopAutomationWorker,
+          closePdfBrowser,
+          disposeUnhandledRejection,
+        }),
+        disconnect,
+        exit: (code) => {
+          exitCodes.push(code);
+          resolveExit();
+        },
+        log: () => undefined,
+        logError: () => undefined,
+      });
+
+      const t0 = Date.now();
+      stop('SIGTERM');
+      await Promise.all([exited, taskSse.ended, assistantSse.ended]);
+      const elapsedMs = Date.now() - t0;
+
+      expect(exitCodes).toEqual([0]);
+      expect(elapsedMs).toBeLessThan(1_500);
+      expect(assistantSignal?.aborted).toBe(true);
+      expect(getActiveStreamCount()).toBe(0);
+      expect(disconnect).toHaveBeenCalledTimes(1);
+      expect(stopVoice).toHaveBeenCalledTimes(1);
+      expect(stopMarketWorker).toHaveBeenCalledTimes(1);
+      expect(stopMailReceiver).toHaveBeenCalledTimes(1);
+      expect(stopPlatformTaskWorker).toHaveBeenCalledTimes(1);
+      expect(stopAutomationWorker).toHaveBeenCalledTimes(1);
+      expect(closePdfBrowser).toHaveBeenCalledTimes(1);
+      expect(disposeUnhandledRejection).toHaveBeenCalledTimes(1);
+    } finally {
+      closeActiveStreams();
+      platformTaskStream.closeAll();
+      if (server.listening) {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 });

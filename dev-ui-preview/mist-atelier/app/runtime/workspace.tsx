@@ -125,6 +125,8 @@ function envelope(value: unknown, actorId: string, workspaceId?: string): MistWo
 export const MIST_SYNC_INTERVAL_MS = 15_000;
 /** 窗口聚焦/恢复可见的联合唤醒冷却，避免切窗双触发或刚同步/保存后立即重打 /revision。 */
 export const MIST_WAKE_COOLDOWN_MS = 5_000;
+/** 活跃工作区遇 HTTP 401 触发会话复核的冷却窗口，避免并发请求或后台同步形成 /auth/me 风暴。 */
+export const MIST_AUTH_RECHECK_COOLDOWN_MS = 5_000;
 type WorkspaceEtagEntry = { etag: string; workspace: MistWorkspaceEnvelope };
 type WorkspaceReadResult =
   | { notModified: true; workspace: MistWorkspaceEnvelope; cacheKey: string }
@@ -266,6 +268,9 @@ async function fileDigest(file: File): Promise<string> {
 export function MistWorkspaceProvider({ children }: { children: React.ReactNode }) {
   const session = useMistSession();
   const canAccessView = React.useRef(session.canAccessView); canAccessView.current = session.canAccessView;
+  const sessionRefresh = React.useRef(session.refresh); sessionRefresh.current = session.refresh;
+  const authRecheckInFlight = React.useRef<Promise<void> | null>(null);
+  const lastAuthRecheckAt = React.useRef(0);
   const [current, setCurrent] = React.useState<{ key: string; value: MistWorkspaceEnvelope } | null>(null);
   const [workspaces, setWorkspaces] = React.useState<Array<{ id: string; name: string; shared?: boolean }>>([]);
   const [archivedWorkspaces,setArchivedWorkspaces]=React.useState<ArchivedMistWorkspace[]>([]);
@@ -297,6 +302,27 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
     assertIdentity(bound);
     if (navigating.current || epoch !== scopeEpoch.current || !workspaceId || snapshot.current?.id !== workspaceId) throw new RequestError('公司已切换，请在本公司重新操作');
   }, [assertIdentity]);
+  /** 活跃工作区遇确切 HTTP 401 时触发去重/冷却的会话复核，让失效会话平滑过渡到登录页；网络故障与 5xx 绝不误登出。 */
+  const recheckSessionOnUnauthorized = React.useCallback((failure: unknown, bound: Authority) => {
+    if (!(failure instanceof RequestError) || failure.status !== 401 || reauthRejected(failure)) return;
+    if (!mounted.current || live.current.status !== 'authenticated' || live.current.key !== bound.key || live.current.userId !== bound.userId) return;
+    const refreshFn = sessionRefresh.current;
+    if (typeof refreshFn !== 'function') return;
+    if (authRecheckInFlight.current) return;
+    const now = Date.now();
+    if (lastAuthRecheckAt.current > 0 && now - lastAuthRecheckAt.current < MIST_AUTH_RECHECK_COOLDOWN_MS) return;
+    lastAuthRecheckAt.current = now;
+    let pendingCheck: Promise<void>;
+    try {
+      pendingCheck = Promise.resolve(refreshFn()).then(() => undefined, () => undefined);
+    } catch {
+      return;
+    }
+    authRecheckInFlight.current = pendingCheck;
+    void pendingCheck.finally(() => {
+      if (authRecheckInFlight.current === pendingCheck) authRecheckInFlight.current = null;
+    });
+  }, []);
   const publishPending = React.useCallback((value: Pending | null) => { pendingRef.current = value; setPending(value); }, []);
   const publishCreate = React.useCallback((value: MistPendingCreate | null) => { pendingCreateRef.current = value; setPendingCreate(value); }, []);
   const persistCreate = React.useCallback((value: MistPendingCreate, bound: Authority) => {
@@ -432,7 +458,7 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
   const load = React.useCallback(async (bound: Authority, id?: string, navigation = false, fallbackMissingSelection = false) => {
     const userId = assertIdentity(bound), generation = ++readEpoch.current;
     readController.current?.abort(); const controller = new AbortController(); readController.current = controller;
-    if (navigation) { bindBusinessClock(undefined); scopeEpoch.current++; wanted.current = id; navigating.current = true; snapshot.current = null; setCurrent(null); }
+    if (navigation) { bindBusinessClock(undefined); scopeEpoch.current++; wanted.current = id; navigating.current = true; snapshot.current = null; rejection.current = ''; setCommandRecovery(null); setCurrent(null); }
     setLoading(true); setError('');
     const isCurrent = () => mounted.current && live.current.key === bound.key && live.current.userId === userId && generation === readEpoch.current;
     try {
@@ -452,16 +478,18 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
         if (id) { latest.current.delete(id); invalidateEtagForWorkspace(id); setWorkspaces(previous => previous.filter(item => item.id !== id)); }
         else etagCache.current.delete(workspaceEtagCacheKey(bound, BASE + '/default'));
       }
+      recheckSessionOnUnauthorized(failure, bound);
       setError(failure instanceof Error ? failure.message : '公司读取失败');
     } }
     finally { if (isCurrent()) { navigating.current = false; setLoading(false); const waiting = pendingCreateRef.current; if (waiting) setError(previous => previous || createNotice(waiting)); } }
-  }, [assertIdentity, readWorkspace, commitWorkspaceRead, refreshWorkspaceList, invalidateEtagForWorkspace, rememberSelection, forgetSelection]);
+  }, [assertIdentity, readWorkspace, commitWorkspaceRead, refreshWorkspaceList, invalidateEtagForWorkspace, rememberSelection, forgetSelection, recheckSessionOnUnauthorized]);
   React.useEffect(() => {
     activeScope.current = authority;
     bindBusinessClock(undefined);
     mounted.current = true; scopeEpoch.current++; readEpoch.current++; readController.current?.abort();
     snapshot.current = null; latest.current.clear(); etagCache.current.clear(); lastSyncActivityAt.current = 0; wanted.current = undefined; navigating.current = false; mutation.current = null;
-    setCurrent(null); setWorkspaces([]); setArchivedWorkspaces([]); setError(''); setSaving(false); publishPending(null); publishCreate(null);
+    rejection.current = ''; authRecheckInFlight.current = null; lastAuthRecheckAt.current = 0;
+    setCurrent(null); setWorkspaces([]); setArchivedWorkspaces([]); setError(''); setSaving(false); setCommandRecovery(null); publishPending(null); publishCreate(null);
     // 首次登录 / 重置后须先改密：改密前服务端拒绝业务接口，改密完成（mustChangePassword 变化）后再读取公司。
     if (authority.status === 'authenticated' && authority.userId && !(session.user?.platformRole === 'platform_admin' && !session.user.roleIds?.length) && !session.user?.platformCompany && !session.user?.mustChangePassword) {
       let restored: Pending | null = null;
@@ -509,7 +537,7 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
         });
       }
     } else setLoading(authority.status === 'loading');
-    return () => { mounted.current = false; scopeEpoch.current++; readEpoch.current++; readController.current?.abort(); etagCache.current.clear(); lastSyncActivityAt.current = 0; mutation.current = null; };
+    return () => { mounted.current = false; scopeEpoch.current++; readEpoch.current++; readController.current?.abort(); etagCache.current.clear(); lastSyncActivityAt.current = 0; authRecheckInFlight.current = null; lastAuthRecheckAt.current = 0; mutation.current = null; };
   }, [authority.key, authority.userId, authority.status, session.user?.mustChangePassword, load, publishPending, publishCreate, forgetSelection]);
 
   /**
@@ -549,7 +577,10 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
             if (markNoticeSounds(JSON.stringify([bound.userId, workspaceId]), ids)) playNotificationSound();
           }
         } catch { /* Do not interfere with data synchronization. */ }
-      } catch { /* 后台同步失败不打扰当前操作，下一轮或下一次保存时再处理。 */ }
+      } catch (failure) {
+        // 后台同步失败默认不打扰当前操作，但 HTTP 401 代表会话已失效，交由会话层去重核验并平滑退登。
+        if (!stopped) recheckSessionOnUnauthorized(failure, bound);
+      }
       finally { busy = false; }
     };
     const timer = setInterval(() => { void sync(false); }, MIST_SYNC_INTERVAL_MS);
@@ -559,7 +590,7 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
     };
     window.addEventListener('focus', onFocus); document.addEventListener('visibilitychange', onVisibilityChange);
     return () => { stopped = true; clearInterval(timer); window.removeEventListener('focus', onFocus); document.removeEventListener('visibilitychange', onVisibilityChange); };
-  }, [authority.key, authority.userId, authority.status, boundWorkspaceId, boundEpoch, readWorkspace, commitWorkspaceRead]);
+  }, [authority.key, authority.userId, authority.status, boundWorkspaceId, boundEpoch, readWorkspace, commitWorkspaceRead, recheckSessionOnUnauthorized]);
 
   const lock = React.useCallback(() => {
     if (mutation.current) throw new RequestError('已有操作正在保存，请稍候');
@@ -589,6 +620,7 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
       if (mounted.current && live.current.key === bound.key && live.current.userId === bound.userId && live.current.status === 'authenticated') {
         const known = reauthRejected(failure) || failure instanceof RequestError && failure.status >= 400 && failure.status < 500 && ![408, 429].includes(failure.status) && failure.code !== 'REQUEST_CONFLICT' && (!restoring || failure.status === 400 || failure.status === 422);
         if (known) clearPending(bound);
+        recheckSessionOnUnauthorized(failure, bound);
         const message = (failure instanceof Error ? failure.message : '保存失败') + (known ? '' : '；结果尚未确认，请核对原请求');
         const refreshConflict = known && failure instanceof RequestError && failure.status === 409 && failure.code === 'REVISION_CONFLICT'
           && !pendingRef.current && !pendingCreateRef.current && !navigating.current && scopeEpoch.current === operationEpoch && snapshot.current?.id === intent.workspaceId;
@@ -604,7 +636,7 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
       }
       throw failure;
     }
-  }, [persist, assertIdentity, put, clearPending, load]);
+  }, [persist, assertIdentity, put, clearPending, load, recheckSessionOnUnauthorized]);
   const refresh = React.useCallback(async () => {
     assertIdentity(authority);
     if (boundEpoch !== scopeEpoch.current || navigating.current) throw new RequestError('公司正在切换，请稍候');

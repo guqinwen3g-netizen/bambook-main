@@ -5,7 +5,9 @@ import React from 'react';
 import { Ban, FilePen, Landmark, Plus, SearchX, Send, Stamp } from 'lucide-react';
 import { Banner, Button, Card, CardHeader, DataTable, EmptyState, Facts, Mono, Pill, TextLink, type Column, type Tone } from '../../../../../components/mist';
 import type { MistCommand, MistOrder, MistState } from '../../../../../server/src/shared/mistWorkspace';
-import { LC_RESULT_LABEL, LC_STATUS_LABEL, lcAlerts, lcAvailableMinor, lcPresentationSourceProblem, lcStatus, readLetterOfCredits, type LcAmendField, type LcPresentationResult, type LcStatus, type MistLcPresentation, type MistLetterOfCredit } from '../../../../../server/src/shared/mistLetterOfCredit';
+import { rebateReceiptUsedMinor } from '../../../../../server/src/shared/mistWorkspacePure';
+import { claimRecoveryReceiptUsedMinor } from '../../../../../server/src/shared/mistClaimRecoveryReceipts';
+import { LC_RESULT_LABEL, LC_STATUS_LABEL, lcAlerts, lcAvailableMinor, lcLinkedReceiptIds, lcPresentationSourceProblem, lcStatus, readLetterOfCredits, type LcAmendField, type LcPresentationResult, type LcStatus, type MistLcPresentation, type MistLetterOfCredit } from '../../../../../server/src/shared/mistLetterOfCredit';
 import { fmt } from '../../data';
 import type { ModuleEditorSpec, ModuleValues } from './ModuleWorkbench';
 import { choiceField, emptyOption, Events, field, RecordFiles, useRecordAttachment, type RecordAttachmentRun, text, today } from './fulfillmentKit';
@@ -77,7 +79,7 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
       if (text(v, 'documentsRequired').trim() !== lc.documentsRequired) changes.documentsRequired = text(v, 'documentsRequired');
       return run({ type: 'lc.amend', payload: { id: lc.id, date: text(v, 'date'), changes, note: text(v, 'note') } });
     } });
-  const presentable = (lc: MistLetterOfCredit) => (state?.fulfillment.shipments || []).filter(shipment => !lcPresentationSourceProblem(lc, shipment));
+  const presentable = (lc: MistLetterOfCredit) => (state?.fulfillment.shipments || []).filter(shipment => !lcPresentationSourceProblem(lc, shipment, state ? readLetterOfCredits(state) : []));
   const presentSpec = (lc: MistLetterOfCredit): ModuleEditorSpec => ({
     title: '登记交单', submitLabel: '登记交单', description: `${lc.lcNo} · 可用余额 ${money(lcAvailableMinor(lc) / 100, lc.currency)}`,
     fields: [field('shipmentId', '出运', 'select', true, [emptyOption, ...presentable(lc).map(s => ({ value: s.id, label: `${s.code} · ${s.portOfLoading} → ${s.portOfDischarge}` }))]), field('shipmentDate', '装运日（运输单据日）', 'date'), field('presentedAt', '交单日', 'date'), field('amount', `交单金额（${lc.currency}）`, 'number'), field('documents', '提交单据', 'textarea'), field('discrepancies', '已知不符点', 'textarea', false)],
@@ -101,8 +103,16 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
     { key: 'dates', header: '最晚装运 / 有效期', width: '140px', hideOnMobile: true, render: lc => <div className="mist-col" style={{ gap: 2 }}><span>{lc.latestShipmentDate}</span><small className="mist-muted">{uiText("有效至 ")}{lc.expiryDate}</small></div> },
     { key: 'status', header: '状态', width: 'minmax(130px,1.2fr)', render: lc => <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={STATUS_TONE[lcStatus(lc, day)]}>{LC_STATUS_LABEL[lcStatus(lc, day)]}</Pill>{lcAlerts(lc, day).map(a => <small key={a} className="mist-tone-bad">{uiText(a)}</small>)}</div> },
   ];
+  const linkedReceiptIds = state ? lcLinkedReceiptIds(state) : new Set<string>();
+  const linkableReceipts = (lc: MistLetterOfCredit, p: MistLcPresentation) => !state ? [] : (state.receipts || []).filter(r =>
+    r.currency === lc.currency
+    && !(p.receiptIds || []).includes(r.id)
+    && !linkedReceiptIds.has(r.id)
+    && rebateReceiptUsedMinor(state, r.id) <= 0
+    && claimRecoveryReceiptUsedMinor(state, r.id) <= 0,
+  );
   const detail = selected && state ? <LcDetail lc={selected} state={state} day={day} can={can} canLinkReceipt={canLinkReceipt} locked={locked} run={run} onShipment={onShipment}
-      onAmend={() => open(amendSpec(selected))} onPresent={() => open(presentSpec(selected))} onResult={p => open(resultSpec(selected, p))} onCancel={() => open(cancelSpec(selected))} onAction={p => open({ title: `第 ${p.no} 次交单 · 不符点处理`, submitLabel: '登记', fields: [field('kind', '处理方式', 'select', true, [{ value: 'waiverRequested', label: '请申请人接受不符点' }, { value: 'corrected', label: '更正单据重新交单' }, { value: 'collection', label: '改为托收' }]), field('date', '处理日', 'date'), field('note', '处理说明', 'textarea')], initialValues: { kind: p.discrepancyAction?.kind || 'waiverRequested', date: day, note: '' }, submit: v => run({ type: 'lc.discrepancy.action', payload: { id: selected.id, presentationId: p.id, kind: text(v, 'kind') as 'waiverRequested' | 'corrected' | 'collection', date: text(v, 'date'), note: text(v, 'note') } }) })} onLink={p => open({ title: `第 ${p.no} 次交单 · 关联到账`, submitLabel: '关联', fields: [field('receiptId', '到账流水', 'select', true, [emptyOption, ...(state?.receipts || []).filter(r => r.currency === selected.currency && !(p.receiptIds || []).includes(r.id)).map(r => ({ value: r.id, label: `${r.code} · ${r.payer} · ${r.amount} ${r.currency} · ${r.date}` }))])], initialValues: { receiptId: '' }, submit: v => run({ type: 'lc.receipt.link', payload: { id: selected.id, presentationId: p.id, receiptId: text(v, 'receiptId') } }) })} presentable={presentable(selected).length} />
+      onAmend={() => open(amendSpec(selected))} onPresent={() => open(presentSpec(selected))} onResult={p => open(resultSpec(selected, p))} onCancel={() => open(cancelSpec(selected))} onAction={p => open({ title: `第 ${p.no} 次交单 · 不符点处理`, submitLabel: '登记', fields: [field('kind', '处理方式', 'select', true, [{ value: 'waiverRequested', label: '请申请人接受不符点' }, { value: 'corrected', label: '更正单据重新交单' }, { value: 'collection', label: '改为托收' }]), field('date', '处理日', 'date'), field('note', '处理说明', 'textarea')], initialValues: { kind: p.discrepancyAction?.kind || 'waiverRequested', date: day, note: '' }, submit: v => run({ type: 'lc.discrepancy.action', payload: { id: selected.id, presentationId: p.id, kind: text(v, 'kind') as 'waiverRequested' | 'corrected' | 'collection', date: text(v, 'date'), note: text(v, 'note') } }) })} onLink={p => open({ title: `第 ${p.no} 次交单 · 关联到账`, submitLabel: '关联', fields: [field('receiptId', '到账流水', 'select', true, [emptyOption, ...linkableReceipts(selected, p).map(r => ({ value: r.id, label: `${r.code} · ${r.payer} · ${r.amount} ${r.currency} · ${r.date}` }))])], initialValues: { receiptId: '' }, submit: v => run({ type: 'lc.receipt.link', payload: { id: selected.id, presentationId: p.id, receiptId: text(v, 'receiptId') } }) })} presentable={presentable(selected).length} />
     : <EmptyState icon={Landmark} title={uiText("选择信用证")} compact />;
   const partials = (state?.partialLettersOfCredit ?? []).filter(lc => lc.orderIds.some(id => state?.orders.some(order => order.id === id && order.type === domain)) && (!needle || `${lc.code} ${lc.lcNo} ${lc.customer}`.toLowerCase().includes(needle)));
   const covered = (o: MistOrder) => [...all, ...partials].filter(lc => !lc.cancelled && lc.orderIds.includes(o.id));

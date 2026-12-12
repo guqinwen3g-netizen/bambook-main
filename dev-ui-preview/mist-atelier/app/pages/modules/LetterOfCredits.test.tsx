@@ -1,0 +1,138 @@
+// @vitest-environment jsdom
+import React, { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { getAllByRole, getByRole } from '@testing-library/dom';
+import { MistRoot, ToastProvider } from '../../../../../components/mist';
+import { createMistState, type MistState } from '../../../../../server/src/shared/mistWorkspace';
+import type { MistLetterOfCredit } from '../../../../../server/src/shared/mistLetterOfCredit';
+import { Nav } from '../../nav';
+import type { ModuleEditorSpec } from './ModuleWorkbench';
+
+const wsMock = vi.hoisted(() => ({ state: null as MistState | null, uploadFile: vi.fn(), downloadFile: vi.fn() }));
+vi.mock('../../runtime/workspace', () => ({ useMistWorkspace: () => wsMock }));
+import { LetterOfCreditLedger } from './LetterOfCredits';
+
+(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+
+let host: HTMLElement;
+let root: Root;
+
+beforeEach(() => {
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+});
+
+function buildState(): MistState {
+  let seq = 0;
+  const state = createMistState({ id: () => `lc-ui-${++seq}`, now: '2026-10-18T02:00:00Z', actorId: 'docs', actorName: '单证 林' }, 'demo');
+  for (const o of state.orders) {
+    if (o.id === 'SO-G-2026-017') {
+      (o as unknown as { governance: { contract: { paymentMethod: string } } }).governance.contract.paymentMethod = 'LC';
+    }
+  }
+  const shipment = state.fulfillment.shipments[0];
+  const lc1: MistLetterOfCredit = {
+    id: 'lc-1', code: 'LC-2026-0001', lcNo: 'LC-UI-001', customerId: 'customer-1', customer: 'Northwind Atelier',
+    orderIds: ['SO-G-2026-017'], issuingBank: 'Nordea Bank', advisingBank: '中国银行', confirmed: false,
+    availableBy: 'sight', usanceDays: 0, currency: 'USD', amount: 50000, tolerancePct: 0,
+    issueDate: '2026-09-20', latestShipmentDate: '2026-10-25', expiryDate: '2026-11-15', expiryPlace: '中国',
+    presentationDays: 21, partialShipment: true, transhipment: false, documentsRequired: '', note: '', fileIds: [],
+    amendments: [], createdAt: '2026-09-20T00:00:00Z', actor: '单证 林',
+    presentations: [
+      {
+        id: 'p-1', no: 1, shipmentId: shipment.id, shipmentCode: shipment.code, shipmentDate: '2026-10-14',
+        presentedAt: '2026-10-15', deadline: '2026-11-04', amount: 15000, documents: '提单',
+        autoDiscrepancies: [], discrepancies: '', result: 'honoured', honouredAmount: 15000,
+        receiptIds: ['r-other-pres'], history: [], createdAt: '2026-10-15T00:00:00Z', actor: '单证 林',
+      },
+      {
+        id: 'p-2', no: 2, shipmentId: 'shp-other', shipmentCode: 'SHP-OTHER', shipmentDate: '2026-10-15',
+        presentedAt: '2026-10-16', deadline: '2026-11-05', amount: 15000, documents: '提单',
+        autoDiscrepancies: [], discrepancies: '', result: 'honoured', honouredAmount: 15000,
+        receiptIds: [], history: [], createdAt: '2026-10-16T00:00:00Z', actor: '单证 林',
+      },
+    ],
+  };
+  const lc2: MistLetterOfCredit = {
+    ...lc1,
+    id: 'lc-2', code: 'LC-2026-0002', lcNo: 'LC-UI-002',
+    presentations: [{
+      id: 'p-lc2', no: 1, shipmentId: 'shp-lc2', shipmentCode: 'SHP-LC2', shipmentDate: '2026-10-15',
+      presentedAt: '2026-10-16', deadline: '2026-11-05', amount: 10000, documents: '提单',
+      autoDiscrepancies: [], discrepancies: '', result: 'honoured', honouredAmount: 10000,
+      receiptIds: ['r-other-lc'], history: [], createdAt: '2026-10-16T00:00:00Z', actor: '单证 林',
+    }],
+  };
+  (state as MistState & { letterOfCredits?: MistLetterOfCredit[] }).letterOfCredits = [lc1, lc2];
+  state.receipts = [
+    { id: 'r-other-pres', code: 'BR-P1', date: '2026-10-18', payer: 'Northwind Atelier', amount: 15000, remaining: 15000, currency: 'USD', ref: 'P1', state: 'unmatched' },
+    { id: 'r-other-lc', code: 'BR-LC2', date: '2026-10-18', payer: 'Northwind Atelier', amount: 10000, remaining: 10000, currency: 'USD', ref: 'LC2', state: 'unmatched' },
+    { id: 'r-rebate', code: 'BR-REB', date: '2026-10-18', payer: 'Northwind Atelier', amount: 5000, remaining: 0, currency: 'USD', ref: 'REB', state: 'matched' },
+    { id: 'r-claim', code: 'BR-CLM', date: '2026-10-18', payer: 'Northwind Atelier', amount: 5000, remaining: 0, currency: 'USD', ref: 'CLM', state: 'matched' },
+    { id: 'r-clean', code: 'BR-OK', date: '2026-10-18', payer: 'Northwind Atelier', amount: 15000, remaining: 15000, currency: 'USD', ref: 'OK', state: 'unmatched' },
+  ];
+  state.exportRebate = {
+    rates: [],
+    claims: [{ id: 'rc-1', state: 'received', receipts: [{ id: 'rr-1', receiptId: 'r-rebate', receiptCode: 'BR-REB', amount: 5000, date: '2026-10-18', at: '', actor: '' }] }] as any,
+  };
+  state.platform.claims.push({
+    id: 'cl-1', orderId: 'SO-G-2026-017', customerId: 'customer-1', problem: '质量', state: 'Open', fileIds: [], createdAt: '',
+    coordination: { notices: [], verifications: [], recoveries: [{ id: 'rec-1', settlements: [{ id: 's-1', kind: 'receipt', receiptId: 'r-claim', amount: 5000, date: '2026-10-18' }] }] },
+  } as any);
+  return state;
+}
+
+it('excludes shipments already presented under another active LC and filters unavailable receipts from lc.receipt.link picker', async () => {
+  const state = buildState();
+  wsMock.state = state;
+  const opened: ModuleEditorSpec[] = [];
+  act(() => {
+    root.render(
+      <MistRoot>
+        <ToastProvider>
+          <Nav.Provider value={{ route: { view: 'customs' }, go: vi.fn(), theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+            <LetterOfCreditLedger
+              state={state}
+              domain="garment"
+              needle=""
+              can={true}
+              locked={false}
+              loading={false}
+              open={spec => opened.push(spec)}
+              run={vi.fn()}
+              onOrder={vi.fn()}
+              onShipment={vi.fn()}
+            />
+          </Nav.Provider>
+        </ToastProvider>
+      </MistRoot>,
+    );
+  });
+
+  // 选中 LC-UI-002：出运 SHP-2610-001 已在 LC-UI-001 下交单，故 LC-UI-002 无可交单出运
+  const table = getByRole(host, 'table', { name: '信用证台账' });
+  const lc2Row = getAllByRole(table, 'row').slice(1).find(tr => tr.textContent?.includes('LC-UI-002')) as HTMLElement;
+  await act(async () => lc2Row.click());
+  const presentBtn = getByRole(host, 'button', { name: '登记交单', exact: true }) as HTMLButtonElement;
+  expect(presentBtn.disabled).toBe(true);
+
+  // 切换到 LC-UI-001，对第 2 次交单点击「关联到账」
+  const lc1Row = getAllByRole(table, 'row').slice(1).find(tr => tr.textContent?.includes('LC-UI-001')) as HTMLElement;
+  await act(async () => lc1Row.click());
+  const presTable = getByRole(host, 'table', { name: 'LC-UI-001 交单记录' });
+  const p2Row = getAllByRole(presTable, 'row').slice(1).find(tr => tr.textContent?.includes('第 2 次')) as HTMLElement;
+  const linkBtn = getByRole(p2Row, 'button', { name: '关联到账', exact: true });
+  await act(async () => linkBtn.click());
+
+  expect(opened).toHaveLength(1);
+  const receiptField = opened[0].fields.find(f => f.key === 'receiptId')!;
+  const values = (receiptField.options || []).map(o => o.value).filter(Boolean);
+  expect(values).toEqual(['r-clean']);
+});

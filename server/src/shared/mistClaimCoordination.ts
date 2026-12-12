@@ -18,6 +18,7 @@ import {recoveryOtherFulfilledMinor,type ClaimRecoverySettlement} from './mistCl
 import { MistCommandError, mistMoneyMinor } from './mistWorkspacePure';
 import type { MistContext, MistState } from './mistWorkspace';
 import { recoveryDeductedMinor } from './mistPayables';
+import { lcReceiptLinkedTo } from './mistLetterOfCredit';
 
 export type ClaimGoodsLocation = 'factory' | 'transit' | 'customer' | 'sold' | 'unknown';
 export type ClaimVerifyResult = 'confirmed' | 'partial' | 'notConfirmed';
@@ -198,6 +199,8 @@ export function applyClaimCoordinationCommand(root: MistState, claims: ClaimLike
       if(row.method==='payment'||row.method==='mixed'){
         const receiptId=text(v.receiptId,'对应到账'),receipt=root.receipts.find(item=>item.id===receiptId);
         if(!receipt)fail('对应到账不存在','NOT_FOUND');
+        const lcLink=lcReceiptLinkedTo(root,receiptId);
+        if(lcLink)fail(`该到账已关联信用证 ${lcLink.lc.lcNo} 第 ${lcLink.presentation.no} 次交单，不能用于工厂补偿`,'PRECONDITION');
         if(receipt!.currency!==row.currency)fail('到账与工厂补偿币种不同');
         const account=root.bankAccounts?.find(item=>item.id===receipt!.accountId);
         if(!account||account.currency!==receipt!.currency)fail('请先将到账归属公司账户','PRECONDITION');

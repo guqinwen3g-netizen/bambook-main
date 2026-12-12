@@ -60,7 +60,17 @@ const COOKIE_RENEW_INTERVAL_MS = 6 * 3600 * 1000;
 const COOKIE_RENEW_RETRY_COOLDOWN_MS = 5 * 60 * 1000;
 type LogoutMarker='pending'|'confirmed';
 function logoutMarkers():Record<string,LogoutMarker>{try{const value=JSON.parse(localStorage.getItem(AUTH_SIGNED_OUT_KEY)||'{}');return value&&typeof value==='object'&&!Array.isArray(value)?value:{};}catch{return{};}}
-function markSignedOut(base:string,state?:LogoutMarker):void{try{const values=logoutMarkers();if(state)values[base]=state;else delete values[base];localStorage.setItem(AUTH_SIGNED_OUT_KEY,JSON.stringify(values));}catch{/* Local state is still cleared when storage is unavailable. */}}
+function markSignedOut(base:string,state?:LogoutMarker):void{
+  try{
+    const raw=localStorage.getItem(AUTH_SIGNED_OUT_KEY);
+    const values=logoutMarkers();
+    if(state)values[base]=state;
+    else delete values[base];
+    const next=JSON.stringify(values);
+    if(raw===next||(!state&&raw===null&&next==='{}'))return;
+    localStorage.setItem(AUTH_SIGNED_OUT_KEY,next);
+  }catch{/* Local state is still cleared when storage is unavailable. */}
+}
 // 默认认证端点：DEV 闭环本地 8081 后端；PROD 走生产数据中心（与 apiBase 同口径，构建期静态分流）。
 const DEFAULT_AUTH_ENDPOINT = getDefaultBambookEndpoint();
 const AUTH_FETCH_TIMEOUT_MS = 8000;

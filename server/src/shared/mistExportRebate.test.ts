@@ -444,3 +444,24 @@ it('表头 HS 模式下跨订单专票 orderRebateBreakdown 不串账到未参�
   expect(orderRebate(f.state, orderA.id)).toEqual({ expected: claim.expected, approved: claim.expected, received: 0 });
   expect(orderRebate(f.state, orderB.id)).toEqual({ expected: 0, approved: 0, received: 0 });
 });
+
+it('拒绝使用已关联信用证承付的银行流水勾稽出口退税到账', () => {
+  const f = setup();
+  f.run({ type: 'rebate.rate.save', payload: { hsCode: '6203.31', rate: '13', effectiveFrom: '2020-03-20', basis: '公告' } });
+  const claimId = f.run({ type: 'rebate.claim.file', payload: { customsId: f.customs.id, billIds: ['b2'], filedAt: '2026-10-16', batchRef: 'SB-LC-BLOCK' } }).id;
+  (f.state as MistState & { letterOfCredits?: unknown[] }).letterOfCredits = [{
+    id: 'lc-cny-1', code: 'LC-2026-0099', lcNo: 'LCCNY001', customerId: f.order.customerId, customer: f.order.customer,
+    orderIds: [f.order.id], issuingBank: '中国银行', advisingBank: '', confirmed: false, availableBy: 'sight', usanceDays: 0,
+    currency: 'CNY', amount: 50000, tolerancePct: 0, issueDate: '2026-09-20', latestShipmentDate: '2026-10-25', expiryDate: '2026-11-15',
+    expiryPlace: '中国', presentationDays: 21, partialShipment: true, transhipment: false, documentsRequired: '', note: '', fileIds: [],
+    amendments: [], createdAt: '2026-09-20T00:00:00Z', actor: '单证',
+    presentations: [{
+      id: 'p-cny-1', no: 1, shipmentId: f.customs.shipmentId, shipmentCode: 'SHP-1', shipmentDate: '2026-10-13',
+      presentedAt: '2026-10-14', deadline: '2026-11-03', amount: 19500, documents: '发票', autoDiscrepancies: [], discrepancies: '',
+      result: 'honoured', honouredAmount: 19500, receiptIds: ['r-tax'], history: [], createdAt: '2026-10-14T00:00:00Z', actor: '单证',
+    }],
+  }];
+  const before = structuredClone(f.state);
+  expect(() => f.run({ type: 'rebate.claim.receive', payload: { id: claimId, receiptId: 'r-tax', amount: 6500 } })).toThrow(/已关联信用证 LCCNY001/);
+  expect(f.state).toEqual(before);
+});
