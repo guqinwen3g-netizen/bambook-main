@@ -1,0 +1,167 @@
+import React from 'react';
+import { activeCustomers } from '../../runtime/activeCustomers';
+import type { QuoteFeedbackRecord } from '../../../../../server/src/shared/mistQuotationFeedback';
+import { quotationPendingLines } from '../../../../../server/src/shared/mistQuotationLineConversion';
+import { uiText, ui } from '../../../../../services/interfaceLanguage';
+import { businessNow } from '../../runtime/businessClock';
+import { View as AppView } from '../../../../../types';
+import { QuotationHistoryPage } from './QuotationHistoryPage';
+import { QuotationFeedbackPage } from './QuotationFeedbackPage';
+import { QuotationCostingPage } from './QuotationCostingPage';
+import { useEditorStepFocus } from '../../runtime/editorFocus';
+import { stableJson } from '../../../../../server/src/shared/stableJson';
+import { useRouteDraft } from './useRouteDraft';
+import { BackLink, Banner, Button, Card, CardBody, CardFooter, CardHeader, DataTable, Field, FormFooter, FormGrid, FormSection, KeyValue, MistPage, PageHeader, Pill, Select, TextArea, TextInput, VerticalSteps } from '../../../../../components/mist';
+import type { MistState } from '../../../../../server/src/shared/mistWorkspace';
+import { marketBusinessDate, marketLineAmount, marketSum, quotationProductCost, legalQuoteUnit, quoteLineFamily, quoteUnitOptions, QUOTE_FAMILY_LABEL, type MarketProduct, type MarketQuotation, type MarketQuoteLine } from '../../../../../server/src/shared/mistMarket';
+import { QUOTE_MOQ_LABEL, QUOTE_SPEC_FIELDS, quoteMoqStatus, quoteSpecDefaults, type QuoteLineSpecs } from '../../../../../server/src/shared/mistQuotationSpecs';
+import { developmentDomain as devDomain } from '../../../../../server/src/shared/mistDevelopmentDomain';
+import { QuotationWorkbench } from './QuotationsPage';
+import { productSpecSummary } from './ProductParts';
+import { IncotermPlaceInput, OptionInput } from '../OptionInput';
+import { CompositionInput, PresetTextInput, SizeRangeInput } from './SpecInputs';
+import { CURRENCIES, CUSTOMER_PAYMENT_TERMS, FABRIC_WEIGHT_PRESETS, FABRIC_WIDTH_PRESETS, seasonOptions, splitIncoterm, withCurrent } from '../../runtime/tradeOptions';
+import { relationHoldReason } from '../../../../../server/src/shared/mistRelationHold';
+import { FailureNotice } from '../../runtime/FailureNotice';
+import { MarketAttachments, MarketHistory, preferredMarketCurrency, useMarket, useMarketOperation } from './marketShared';
+
+/** 选客户时带入档案里的默认贸易术语与付款条件；已填写的不覆盖。 */
+const customerTerms = (h: { deliveryTerms: string; paymentTerms: string }, customer?: { incoterm?: string; terms?: string }) => ({
+  ...(!h.deliveryTerms.trim() && customer?.incoterm ? { deliveryTerms: customer.incoterm } : {}),
+  ...(!h.paymentTerms.trim() && customer?.terms ? { paymentTerms: customer.terms } : {}),
+});
+
+/** Explicit customer context wins. Product/development origins and unique customer codes are exact references; list order is not. */
+function quotationSourceCustomer(state: MistState | null, product: MarketProduct | undefined, requested?: string, manageableCustomerIds?: string[], dev?: { customerId?: string }): string {
+  const customers = (state?.customers || []).filter(customer => !manageableCustomerIds || manageableCustomerIds.includes(customer.id)), exists = (id: string | undefined) => customers.some(customer => customer.id === id);
+  if (requested) return exists(requested) ? requested : '';
+  if (dev?.customerId && exists(dev.customerId)) return dev.customerId;
+  if (product) {
+    const source = state?.devs.find(dev => dev.id === product.sourceDevId)?.customerId;
+    if (exists(source)) return source!;
+    const ids = [...new Set((product.customerCodes || []).map(row => row.customerId).filter(exists))];
+    return ids.length === 1 ? ids[0] : '';
+  }
+  return customers.length === 1 ? customers[0].id : '';
+}
+
+type QuoteDraftLine = Omit<MarketQuoteLine, 'id' | 'amount'>;
+const blankLine = (): QuoteDraftLine => ({ productId: '', sourceDevId: '', sourceVersionId: '', name: '', style: '', specification: '', qty: '1', unit: '', price: '0', cost: '' });
+
+function quotationVersionFields(dev: MistState['devs'][number], version: MistState['versions'][number], currentUnit?: string) {
+  const family = devDomain(dev.values);
+  const unit = legalQuoteUnit(family, currentUnit) || (family === 'fabric' ? '米' : '件');
+  return {
+    productId: '',
+    sourceDevId: dev.id,
+    sourceVersionId: version.id,
+    name: dev.name,
+    style: dev.style,
+    specification: [version.size, version.fabric].map(x => (x || '').trim()).filter(Boolean).join(' / '),
+    unit,
+    specs: quoteSpecDefaults(family, { version, devFabricRequirements: dev.values.fabricRequirements }),
+  };
+}
+
+function quotationProductFields(product: MarketProduct, currency: string) {
+  const family = product.category === 'trimming' ? undefined : product.category;
+  const sameCurrency = currency === product.currency;
+  return {
+    productId: product.id,
+    sourceDevId: product.sourceDevId,
+    sourceVersionId: product.sourceVersionId,
+    name: product.name,
+    style: product.specs?.style || product.sku,
+    specification: product.specification || productSpecSummary(product),
+    unit: legalQuoteUnit(family, product.unit),
+    specs: quoteSpecDefaults(family, { product }),
+    price: sameCurrency ? product.refPrice || product.cost : '',
+    cost: sameCurrency && Number(product.cost) > 0 ? product.cost : '',
+  };
+}
+
+/** 新报价的商业条件默认：沿用该客户最近一张报价的贸易术语与付款条件，没有则取客户档案；业务员可改。 */
+export function quoteTermDefaults(state: { customers: Array<{ id: string; incoterm?: string; terms?: string }> } | null | undefined, quotations: MarketQuotation[], customerId: string) {
+  const last = quotations.filter(q => q.customerId === customerId).sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))[0], customer = state?.customers.find(c => c.id === customerId);
+  return { deliveryTerms: last?.deliveryTerms || customer?.incoterm || '', paymentTerms: last?.paymentTerms || customer?.terms || '' };
+}
+
+/** 报价有效期默认 30 天（外贸报价常用）。 */
+export const defaultQuoteValidUntil = (day: string) => { const [y, m, d] = day.split('-').map(Number), at = new Date(Date.UTC(y, m - 1, d + 30)), pad = (n: number) => String(n).padStart(2, '0'); return `${at.getUTCFullYear()}-${pad(at.getUTCMonth() + 1)}-${pad(at.getUTCDate())}`; };
+
+export function QuotationEditor({ existing, previous, counter, onClose }: { existing?: MarketQuotation; /** 基于此报价新建版本（不改写原报价） */ previous?: MarketQuotation; /** ord21：按此客户还价预填单价与数量 */ counter?: QuoteFeedbackRecord; onClose: () => void }) {
+  const w = useMarket(), manageableCustomers = w.workspace?.access?.manageableCustomerIds, seedProduct = !existing && !previous && w.route.section?.startsWith('product:') ? w.market.products.find(p => p.id === w.route.section!.slice('product:'.length) && p.status === 'active') : undefined, seedVersion = !existing && !previous && w.route.section?.startsWith('version:') ? w.state?.versions.find(v => v.id === w.route.section!.slice('version:'.length)) : undefined, seedDev = seedVersion ? w.state?.devs.find(d => d.id === seedVersion.devId) : undefined, sourceCustomerId = quotationSourceCustomer(w.state, seedProduct, w.route.customerId, manageableCustomers, seedDev), [step, setStep] = React.useState(0), [header, setHeader] = React.useState({ customerId: (existing || previous)?.customerId || sourceCustomerId, currency: (existing || previous)?.currency || seedProduct?.currency || preferredMarketCurrency(w.state, w.state?.customers.find(c => c.id === sourceCustomerId)?.currency), season: (existing || previous)?.season || seedProduct?.season || seedDev?.values.season || '', validUntil: existing?.validUntil || (previous ? '' : defaultQuoteValidUntil(marketBusinessDate(businessNow()))), deliveryTerms: (existing || previous)?.deliveryTerms || quoteTermDefaults(w.state, w.market.quotations, sourceCustomerId || '').deliveryTerms, paymentTerms: (existing || previous)?.paymentTerms || quoteTermDefaults(w.state, w.market.quotations, sourceCustomerId || '').paymentTerms, fxRate: (existing || previous)?.fxRate || '', note: existing?.note || (previous ? `基于 ${previous.code}${counter ? ` 客户还价（${counter.input.receivedOn}）` : ''} 调整：` : '') }), [lines, setLines] = React.useState<QuoteDraftLine[]>((existing ? existing.lines : previous ? quotationPendingLines(previous) : undefined)?.map(({ id, amount, conversion, skipped, ...line }) => { const c = counter?.input.lines.find(x => x.lineId === id); return c ? { ...line, ...(c.price ? { price: c.price } : {}), ...(c.quantity ? { qty: c.quantity } : {}) } : line; }) || [seedProduct ? { ...blankLine(), ...quotationProductFields(seedProduct, header.currency) } : seedVersion && seedDev ? { ...blankLine(), ...quotationVersionFields(seedDev, seedVersion) } : blankLine()]);
+  const op = useMarketOperation();
+  const [currencyEdited, setCurrencyEdited] = React.useState(false);
+  const quoteCustomers = activeCustomers(w.state, header.customerId).filter(c => !manageableCustomers || manageableCustomers.includes(c.id) || c.id === (existing || previous)?.customerId);
+  const noManageableCustomers = !!manageableCustomers && !existing && !previous && quoteCustomers.length === 0;
+  const update = (key: keyof typeof header, value: string) => {
+    if (key === 'currency') {
+      setCurrencyEdited(true);
+      setLines(old => old.map(line => ({ ...line, cost: quotationProductCost(w.market.products.find(p => p.id === line.productId), value, line.unit) ?? '' })));
+    }
+    setHeader(h => {
+      const nextCurrency = key === 'customerId' && !existing && !currencyEdited && !lines.some(line => line.productId || line.sourceVersionId || line.price !== '0') ? preferredMarketCurrency(w.state, w.state?.customers.find(c => c.id === value)?.currency) : undefined;
+      const currencyChanged = (key === 'currency' && value !== h.currency) || (nextCurrency !== undefined && nextCurrency !== h.currency);
+      return {
+        ...h, [key]: value, ...(currencyChanged ? { fxRate: '' } : {}),
+        ...(key === 'customerId' && !existing && !previous ? (() => { const was = quoteTermDefaults(w.state, w.market.quotations, h.customerId), next = quoteTermDefaults(w.state, w.market.quotations, value); return { ...(h.deliveryTerms === was.deliveryTerms ? { deliveryTerms: next.deliveryTerms } : {}), ...(h.paymentTerms === was.paymentTerms ? { paymentTerms: next.paymentTerms } : {}) }; })() : {}),
+        ...(nextCurrency !== undefined ? { currency: nextCurrency } : {}),
+        ...(key === 'customerId' ? customerTerms(h, w.state?.customers.find(c => c.id === value)) : {}),
+      };
+    });
+  };
+  const patch = (i: number, changes: Partial<QuoteDraftLine>) => setLines(old => old.map((l, j) => i !== j ? l : { ...l, ...changes, ...(changes.unit !== undefined && changes.unit !== l.unit ? { cost: quotationProductCost(w.market.products.find(p => p.id === (changes.productId ?? l.productId)), header.currency, changes.unit) ?? '' } : {}) }));
+  const stepRef = useEditorStepFocus(step), stepName = step === 0 ? '商业条件' : step === 1 ? '报价条目' : '核对保存';
+  // Keep the editor's source fixed while workspace synchronization preserves its local input.
+  const source = React.useRef(existing || previous ? { id: (existing || previous)!.id, fingerprint: stableJson(existing || previous) } : null);
+  const archiveCost = (line: QuoteDraftLine) => quotationProductCost(w.market.products.find(p => p.id === line.productId), header.currency, line.unit);
+  // 客户专属开发案（含由它建立的产品档案）只列给该客户；与服务端 quoteSourceCustomerProblem 同一口径。
+  const fitsCustomer = (devId?: string) => { const d = devId ? w.state?.devs.find(x => x.id === devId) : undefined; return !d?.customerId || !header.customerId || d.customerId === header.customerId; };
+  const sourceOptions = [{ value: '', label: '选择产品或准确开发版本' }, ...w.market.products.filter(p => p.status === 'active' && fitsCustomer(p.sourceDevId)).map(p => ({ value: 'p:' + p.id, label: p.sku + ' · ' + p.name })), ...(w.state?.versions || []).filter(v => fitsCustomer(v.devId)).map(v => ({ value: 'v:' + v.id, label: `${w.state?.devs.find(d => d.id === v.devId)?.code} / ${v.label} / ${v.factory}` }))];
+  const choose = (i: number, value: string) => { const [kind, id] = value.split(':'); if (kind === 'p') { const p = w.market.products.find(p => p.id === id); if (p) patch(i, quotationProductFields(p, header.currency)); } else { const v = w.state?.versions.find(v => v.id === id), d = w.state?.devs.find(d => d.id === v?.devId); if (v && d) patch(i, quotationVersionFields(d, v, lines[i]?.unit)); } };
+  const familyOf = (l: QuoteDraftLine) => w.state ? quoteLineFamily(w.state, w.market, l) : undefined;
+  const unitIssue = (l: QuoteDraftLine) => { const family = familyOf(l), units = quoteUnitOptions(family); if (!l.unit.trim()) return units ? `请从 ${units.join(' / ')} 中选择` : '请填写计价单位'; return units && !units.includes(l.unit) ? `原单位“${l.unit}”不适用于${QUOTE_FAMILY_LABEL[family!]}，请从 ${units.join(' / ')} 中选择` : ''; };
+  const moqHint = (l: QuoteDraftLine) => { const r = quoteMoqStatus(familyOf(l), l); return r.state === 'below' || r.state === 'unitMismatch' ? r.text : ''; };
+  const amount = (l: QuoteDraftLine) => { try { return marketLineAmount(l.qty, l.price); } catch { return '—'; } };
+  const total = () => { try { return marketSum(lines.map(l => marketLineAmount(l.qty, l.price))); } catch { return '—'; } };
+  const held = w.state && header.customerId && relationHoldReason(w.state, { customerId: header.customerId }) ? '客户往来已冻结' : '';
+  const validate = () => {
+    if (held) throw new Error(held);
+    if (step === 0 && (!header.customerId || !header.validUntil || !splitIncoterm(header.deliveryTerms).code || !header.paymentTerms.trim())) throw new Error('请填写客户、有效期、贸易术语与付款条件');
+    if (step === 0 && header.currency.trim().toUpperCase() !== 'CNY' && header.fxRate.trim() && (!/^\d{1,6}(\.\d{1,6})?$/.test(header.fxRate.trim()) || !(Number(header.fxRate) > 0))) throw new Error('报价汇率须为正数，最多 6 位小数');
+    if (step === 1) {
+      if (!lines.length || lines.some(l => (!l.productId && !l.sourceVersionId) || !l.name.trim() || !l.style.trim())) throw new Error('每个条目须有准确来源、品名和款号');
+      const badUnit = lines.findIndex(l => !!unitIssue(l));
+      if (badUnit >= 0) throw new Error(`第 ${badUnit + 1} 个条目计价单位：${unitIssue(lines[badUnit])}`);
+      lines.forEach(l => marketLineAmount(l.qty, l.price));
+    }
+  };
+  const saveQuotation = async () => {
+    // Validate and submit against one rendered workspace snapshot, even if run() has synced again.
+    const expectedRevision = w.workspace?.revision;
+    if (source.current) {
+      const current = w.market.quotations.find(q => q.id === source.current!.id);
+      if (!current || stableJson(current) !== source.current.fingerprint) throw new Error('报价已更新，请重新打开后核对');
+    }
+    const result = await w.command({ type: 'market.quotation.save', payload: { id: existing?.id, input: { ...header, lines: lines.map(line => ({ ...line, cost: archiveCost(line) ?? line.cost })), fileIds: existing?.fileIds || [], ...(previous ? { previousId: previous.id } : {}) } } }, source.current && w.workspace ? { expectedRevision } : undefined);
+    onClose(); w.go('quotations', String(result.result.id));
+  };
+  const activeFabricPresets = w.market.products.filter(p => p.status === 'active' && p.category === 'fabric').slice(0, 8).map(p => ({ value: p.name, label: p.name }));
+  return <MistPage><BackLink onClick={onClose}>{uiText("返回报价")}</BackLink><PageHeader title={uiText(existing ? '编辑报价 ' + existing.code : previous ? `新建版本 V${(previous.revision || 1) + 1} · ${previous.code.replace(/-V\d+$/, '')}` : '新建报价')} />{op.error && <FailureNotice title={"报价未保存"} detail={op.error} />}{noManageableCustomers && <Banner tone="warn" title={uiText('当前账号暂无可报价的管辖客户')} />}<div ref={stepRef} className="mist-wizard" role="group" aria-label={uiText(stepName)} tabIndex={-1}><VerticalSteps current={String(step)} onSelect={id => { if (Number(id) <= step) setStep(Number(id)); }} steps={[{ id: '0', label: '商业条件' }, { id: '1', label: '报价条目' }, { id: '2', label: '核对保存' }]} /><Card>{step === 0 ? <FormSection title={uiText("客户与商业条件")}><FormGrid><Field label={uiText("客户")} required error={held ? uiText(held) : undefined}><Select aria-label={uiText("客户")} placeholder={uiText('选择客户')} options={quoteCustomers.map(c => ({ value: c.id, label: c.name }))} value={header.customerId} disabled={!!previous || noManageableCustomers} onChange={e => update('customerId', e.target.value)} /></Field><Field label={uiText("币种")} required><Select aria-label={uiText("币种")} value={header.currency} options={withCurrent(CURRENCIES, header.currency)} onChange={e => update('currency', e.target.value)} /></Field><Field label={uiText("季节")}><OptionInput ariaLabel="季节" options={seasonOptions(businessNow().getFullYear(), w.market.seasons)} value={header.season} onChange={v => update('season', v)} /></Field><Field label={uiText("有效期")} required><TextInput aria-label={uiText("有效期")} type="date" value={header.validUntil} onChange={e => update('validUntil', e.target.value)} /></Field><Field label={uiText("贸易术语")} required><IncotermPlaceInput value={header.deliveryTerms} onChange={v => update('deliveryTerms', v)} /></Field><Field label={uiText("付款条件")} required><OptionInput ariaLabel="付款条件" options={CUSTOMER_PAYMENT_TERMS} value={header.paymentTerms} onChange={v => update('paymentTerms', v)} /></Field>{header.currency.trim().toUpperCase() !== 'CNY' && <Field label={ui`汇率（CNY / ${header.currency.trim().toUpperCase()}）`}><TextInput aria-label={uiText("报价汇率")} inputMode="decimal" placeholder={uiText("例如 7.10")} value={header.fxRate} onChange={e => update('fxRate', e.target.value)} /></Field>}<Field label={uiText("报价备注")} full><TextArea aria-label={uiText("报价备注")} value={header.note} onChange={e => update('note', e.target.value)} /></Field></FormGrid></FormSection> : step === 1 ? <><CardHeader title={uiText("报价条目")} tools={<Button onClick={() => setLines(ls => [...ls, blankLine()])}>{uiText("增加条目")}</Button>} />{sourceOptions.length === 1 && <Banner tone="warn" title={uiText('还没有可报价的产品或开发版本')} actions={<>{w.session.canAccessView(AppView.Products) && <Button size="sm" onClick={() => w.go('products')}>{uiText('建立产品档案')}</Button>}{w.session.canAccessView(AppView.Development) && <Button size="sm" onClick={() => w.go('development')}>{uiText('新建开发')}</Button>}</>} />}{lines.map((l, i) => <FormSection key={i} title={ui`第 ${i + 1} 个条目`}><FormGrid><Field label={uiText("产品或版本来源")} full required><Select aria-label={ui`条目${i + 1}来源`} value={l.productId ? 'p:' + l.productId : l.sourceVersionId ? 'v:' + l.sourceVersionId : ''} options={sourceOptions} onChange={e => choose(i, e.target.value)} /></Field><Field label={uiText("品名")} required><TextInput aria-label={ui`条目${i + 1}品名`} value={l.name} onChange={e => patch(i, { name: e.target.value })} /></Field><Field label={uiText("款号")} required><TextInput aria-label={ui`条目${i + 1}款号`} value={l.style} onChange={e => patch(i, { style: e.target.value })} /></Field><Field label={uiText("数量")} required hint={uiText(moqHint(l) || undefined)}><TextInput aria-label={ui`条目${i + 1}数量`} inputMode="decimal" value={l.qty} onChange={e => patch(i, { qty: e.target.value })} /></Field>{(() => { const family = familyOf(l), units = quoteUnitOptions(family), issue = l.unit ? unitIssue(l) : ''; return <Field label={uiText("单位")} required error={issue || undefined}>{units ? <Select aria-label={ui`条目${i + 1}单位`} placeholder={uiText("请选择单位")} options={[...units]} value={units.includes(l.unit) ? l.unit : ''} onChange={e => patch(i, { unit: e.target.value })} /> : <TextInput aria-label={ui`条目${i + 1}单位`} value={l.unit} onChange={e => patch(i, { unit: e.target.value })} />}</Field>; })()}<Field label={uiText("单价")} required><TextInput aria-label={ui`条目${i + 1}单价`} inputMode="decimal" value={l.price} onChange={e => patch(i, { price: e.target.value })} /></Field><Field label={uiText("成本依据单价")}><TextInput aria-label={ui`条目${i + 1}成本`} inputMode="decimal" readOnly={archiveCost(l) !== null} value={archiveCost(l) ?? l.cost} onChange={e => patch(i, { cost: e.target.value })} /></Field><Field label={uiText("规格")} full><TextArea aria-label={ui`条目${i + 1}规格`} value={l.specification} onChange={e => patch(i, { specification: e.target.value })} /></Field>{(() => { const family = familyOf(l), units = quoteUnitOptions(family); if (!family || !units) return null; const sp = l.specs || {}, set = (k: keyof QuoteLineSpecs, v: string) => patch(i, { specs: { ...sp, [k]: v } }); const moq = QUOTE_MOQ_LABEL[family]; return <>{QUOTE_SPEC_FIELDS[family].map(f => <Field key={f.key} full={f.key === 'composition'} label={uiText(f.unit ? `${f.label}（${f.unit}）` : f.label)}>{f.key === 'composition' ? <CompositionInput ariaLabel={`条目${i + 1}${f.label}`} value={sp.composition || ''} onChange={v => set('composition', v)} /> : f.key === 'sizeRange' ? <SizeRangeInput ariaLabel={`条目${i + 1}${f.label}`} placeholder="未填写" value={sp.sizeRange || ''} onChange={v => set('sizeRange', v)} /> : f.key === 'weight' ? <PresetTextInput ariaLabel={`条目${i + 1}${f.label}`} presets={FABRIC_WEIGHT_PRESETS} suffix={f.unit} inputMode="decimal" placeholder="未填写" value={sp.weight || ''} onChange={v => set('weight', v)} /> : f.key === 'width' ? <PresetTextInput ariaLabel={`条目${i + 1}${f.label}`} presets={FABRIC_WIDTH_PRESETS} suffix={f.unit} inputMode="decimal" placeholder="未填写" value={sp.width || ''} onChange={v => set('width', v)} /> : f.key === 'mainFabric' && activeFabricPresets.length ? <PresetTextInput ariaLabel={`条目${i + 1}${f.label}`} presets={activeFabricPresets} placeholder="未填写" value={sp.mainFabric || ''} onChange={v => set('mainFabric', v)} /> : <TextInput aria-label={ui`条目${i + 1}${f.label}`} inputMode={f.unit ? 'decimal' : undefined} placeholder={uiText("未填写")} value={sp[f.key] || ''} onChange={e => set(f.key, e.target.value)} />}</Field>)}<Field label={ui`${moq} 数量`} ><TextInput aria-label={ui`条目${i + 1}${moq}数量`} inputMode="decimal" placeholder={uiText("未填写")} value={sp.moqQty || ''} onChange={e => set('moqQty', e.target.value)} /></Field><Field label={ui`${moq} 单位`}><Select aria-label={ui`条目${i + 1}${moq}单位`} placeholder={uiText("请选择单位")} options={[...units]} value={sp.moqUnit && units.includes(sp.moqUnit) ? sp.moqUnit : ''} onChange={e => set('moqUnit', e.target.value)} /></Field></>; })()}</FormGrid><CardFooter><span>{uiText("条目金额 ")}{header.currency} {amount(l)}</span><span className="mist-spacer" /><Button disabled={lines.length === 1} onClick={() => setLines(ls => ls.filter((_, j) => j !== i))}>{uiText("移除此条目")}</Button></CardFooter></FormSection>)}</> : <><CardHeader title={uiText("核对报价")} /><CardBody><KeyValue items={[{ label: '客户', value: w.state?.customers.find(c => c.id === header.customerId)?.name || '未选择' }, { label: '有效期', value: header.validUntil }, { label: '贸易术语 / 付款条件', value: header.deliveryTerms + ' / ' + header.paymentTerms }, ...(header.currency.trim().toUpperCase() !== 'CNY' ? [{ label: '报价汇率', value: header.fxRate.trim() ? `1 ${header.currency.trim().toUpperCase()} = ${header.fxRate.trim()} CNY` : '未填写' }] : []), { label: '条目数', value: lines.length }, { label: '报价总额', value: header.currency + ' ' + total() }]} /></CardBody><DataTable ariaLabel={uiText("待保存报价条目")} rowKey={l => l.id} rows={lines.map((l, i) => ({ ...l, id: String(i) }))} columns={[{ key: 'name', header: '品名', width: '1fr', render: l => l.name }, { key: 'qty', header: '数量', width: '90px', render: l => l.qty + ' ' + l.unit }, { key: 'moq', header: 'MOQ', width: '110px', render: l => { const r = quoteMoqStatus(familyOf(l), l); return r.state === 'below' ? <Pill tone="warn">{uiText("低于 MOQ")}</Pill> : l.specs?.moqQty ? `${l.specs.moqQty} ${l.specs.moqUnit || ''}` : '未填写'; } }, { key: 'price', header: '单价', width: '90px', render: l => l.price }, { key: 'amount', header: '金额', width: '100px', render: amount }]} /></>}
+    <FormFooter><span className="mist-note">{uiText("第 ")}{uiText(step + 1)}{uiText(" / 3 步")}</span><span className="mist-spacer" />{step > 0 && <Button disabled={op.busy} onClick={() => setStep(s => s - 1)}>{uiText("上一步")}</Button>}{step < 2 ? <Button variant="primary" data-ai-guide="quotation-editor.next" data-ai-guide-label={uiText("下一步")} disabled={op.busy || !!held || noManageableCustomers} onClick={() => void op.execute(async () => { validate(); setStep(s => s + 1); })}>{uiText("下一步")}</Button> : <Button variant="primary" loading={op.busy} disabled={w.saving || !!w.pending || !!held || noManageableCustomers} onClick={() => void op.execute(async () => { await saveQuotation(); })}>{uiText("保存报价草稿")}</Button>}</FormFooter></Card></div></MistPage>;
+}
+
+type QuoteEditing = { mode: 'new' } | { mode: 'edit' | 'revise'; id: string };
+
+export function QuotationPage() {
+  const w = useMarket(), [editing, setEditing] = useRouteDraft<QuoteEditing | null>(null), canWrite = w.session.hasPermission('quotations:write');
+  if (w.route.section?.startsWith('compare:')) return <QuotationHistoryPage key={(w.session.user?.id || '') + ':' + (w.workspace?.id || '') + ':' + JSON.stringify(w.route)} />;
+  if (w.route.section?.startsWith('feedback')) return <QuotationFeedbackPage key={(w.session.user?.id || '') + ':' + (w.workspace?.id || '') + ':' + JSON.stringify(w.route)} />;
+  if (w.route.section === 'cost-history' || w.route.section?.startsWith('costing:')) return <QuotationCostingPage key={(w.session.user?.id || '') + ':' + (w.workspace?.id || '') + ':' + JSON.stringify(w.route)} />;
+  if (canWrite && !editing && !w.route.id && (w.route.section?.startsWith('product:') || w.route.section?.startsWith('version:') || w.route.section === 'new-for-customer')) return <QuotationEditor key={w.route.section + ':' + (w.route.customerId || '')} onClose={() => w.go('quotations', undefined, w.route.customerId ? { customerId: w.route.customerId } : {})} />;
+  if (canWrite && !editing && w.route.id && w.route.section?.startsWith('revise-from:')) { const source = w.market.quotations.find(q => q.id === w.route.id), feedback = source?.feedback?.find(f => f.id === w.route.section!.slice('revise-from:'.length)); if (source) return <QuotationEditor key={w.route.section} previous={source} counter={feedback} onClose={() => w.go('quotations', source.id, { detail: 'full' })} />; }
+  const target = editing && editing.mode !== 'new' ? w.market.quotations.find(q => q.id === editing.id) : undefined;
+  if (canWrite && editing && (editing.mode === 'new' || target)) return <QuotationEditor key={editing.mode + (target?.id || '')} existing={editing.mode === 'edit' ? target : undefined} previous={editing.mode === 'revise' ? target : undefined} onClose={() => setEditing(null)} />;
+  return <QuotationWorkbench onCreate={() => setEditing({ mode: 'new' })} onEdit={q => setEditing({ mode: 'edit', id: q.id })} onRevise={q => setEditing({ mode: 'revise', id: q.id })} attachments={(q, locked) => <MarketAttachments kind="quotation" row={q} locked={locked} />} history={id => <MarketHistory id={id} />} />;
+}

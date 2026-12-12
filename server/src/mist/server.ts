@@ -8,6 +8,7 @@ import express from 'express';
 import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { createMistRouter } from './route';
 import {SERVICE_KEY_HEADER} from './agentIdentities';
 import {createMistLocalRuntime,mistLocalRequested,assertMistLocalMode,type MistLocalRuntime} from './local';
@@ -36,6 +37,89 @@ import {
   resolveSafeBuildId,
   DEFAULT_HEALTH_DB_TIMEOUT_MS,
 } from '../healthRoute';
+const GZIP_THRESHOLD_BYTES = 1024;
+
+function acceptsGzip(header: string | string[] | undefined): boolean {
+  const raw = Array.isArray(header) ? header.join(',') : (header ?? '');
+  if (!raw) return false;
+  for (const part of raw.split(',')) {
+    const [encodingRaw, ...params] = part.trim().toLowerCase().split(';');
+    const encoding = encodingRaw.trim();
+    if (encoding !== 'gzip' && encoding !== 'x-gzip') continue;
+    let q = 1;
+    for (const param of params) {
+      const [key, val] = param.trim().split('=');
+      if (key?.trim() === 'q' && val !== undefined) {
+        const parsed = Number(val.trim());
+        if (Number.isFinite(parsed)) q = parsed;
+      }
+    }
+    if (q > 0) return true;
+  }
+  return false;
+}
+
+function isCompressibleContentType(contentType: unknown): boolean {
+  if (typeof contentType !== 'string') return false;
+  const mediaType = contentType.split(';', 1)[0].trim().toLowerCase();
+  if (!mediaType || mediaType === 'text/event-stream') return false;
+  return (
+    mediaType === 'application/json' ||
+    mediaType.endsWith('+json') ||
+    mediaType === 'text/plain' ||
+    mediaType === 'text/html' ||
+    mediaType === 'text/css' ||
+    mediaType === 'text/javascript' ||
+    mediaType === 'application/javascript' ||
+    mediaType === 'image/svg+xml'
+  );
+}
+
+/** 轻量零依赖 Gzip 压缩中间件：仅压缩 ≥1KB 的 JSON/文本响应，严格跳过 SSE 流、二进制下载、HEAD/204/304 及已编码响应。 */
+export function createJsonGzipMiddleware(): express.RequestHandler {
+  return (req, res, next) => {
+    if (req.method === 'HEAD') {
+      next();
+      return;
+    }
+    const originalSend = res.send.bind(res);
+    let bypassing = false;
+    res.send = ((body?: any) => {
+      if (bypassing || res.headersSent) return originalSend(body);
+      const status = res.statusCode;
+      if (status < 200 || status === 204 || status === 304) return originalSend(body);
+      if (res.getHeader('Content-Encoding')) return originalSend(body);
+      if (typeof body !== 'string' && !Buffer.isBuffer(body)) return originalSend(body);
+      const contentType = res.getHeader('Content-Type');
+      if (!isCompressibleContentType(contentType)) return originalSend(body);
+      const buffer = Buffer.isBuffer(body) ? body : Buffer.from(body, 'utf8');
+      if (buffer.byteLength < GZIP_THRESHOLD_BYTES) return originalSend(body);
+      res.vary('Accept-Encoding');
+      if (!acceptsGzip(req.headers['accept-encoding'])) {
+        bypassing = true;
+        try { return originalSend(body); } finally { bypassing = false; }
+      }
+      if (typeof body === 'string' && typeof contentType === 'string' && !/;\s*charset=/i.test(contentType)) {
+        res.setHeader('Content-Type', `${contentType}; charset=utf-8`);
+      }
+      zlib.gzip(buffer, (err, compressed) => {
+        if (res.writableEnded || res.destroyed) return;
+        if (err || !compressed || compressed.byteLength >= buffer.byteLength) {
+          bypassing = true;
+          try { originalSend(body); } finally { bypassing = false; }
+          return;
+        }
+        res.setHeader('Content-Encoding', 'gzip');
+        res.removeHeader('Content-Length');
+        res.setHeader('Content-Length', String(compressed.byteLength));
+        res.end(compressed);
+      });
+      return res;
+    }) as express.Response['send'];
+    next();
+  };
+}
+
 export function createMistServer(prisma?: any,options:{local?:MistLocalRuntime;host?:string;mailTransport?:MailTransport;mailResolve?:(host:string)=>Promise<string[]>;mailReceive?:Pick<MailReceiverOptions,'tickMs'|'concurrency'>&{intervalMs?:number;leaseMs?:number;timeoutMs?:number};agentTasks?:Omit<PlatformTaskWorkerOptions,'makeCredential'>;voice?:VoiceOptions;healthDbTimeoutMs?:number;build?:string}={}) {
   const app = express();
   app.disable('x-powered-by');
@@ -69,6 +153,7 @@ export function createMistServer(prisma?: any,options:{local?:MistLocalRuntime;h
     else callback(null, false);
   } })(req, res, next));
   app.use(express.json({ limit: '4mb' })); app.use(cookieParser());
+  app.use(createJsonGzipMiddleware());
   // Cloudflare Tunnel / 反向代理前缀兼容：剥离 /bambook 前缀（同 index.ts:201-206），保持 /api/* 路由契约统一。
   app.use((req, _res, next) => {
     if (req.url === '/bambook/api' || req.url.startsWith('/bambook/api/')) {

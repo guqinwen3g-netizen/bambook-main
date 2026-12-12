@@ -119,4 +119,12 @@ describe('营销推广工作台', () => {
   it('失效来源深链不提供新建线索入口', async () => {
     await mount(undefined, 'campaign-leads:missing'); expect(host.textContent).toContain('来源活动不存在'); expect(button('新建')).toBeUndefined();
   });
+  it('双层筛选条使用 mist-filter-bar 分组并保留无障碍分组名与等宽期间数字', async () => {
+    await mount();
+    const filterBar = host.querySelector('.mist-filter-bar');
+    expect(filterBar).not.toBeNull();
+    expect(filterBar!.querySelector('[role="group"][aria-label="活动状态"]')).not.toBeNull();
+    expect(filterBar!.querySelector('[role="group"][aria-label="活动提醒"]')).not.toBeNull();
+    expect(host.querySelector('[role="cell"] .mist-num')).not.toBeNull();
+  });
 });

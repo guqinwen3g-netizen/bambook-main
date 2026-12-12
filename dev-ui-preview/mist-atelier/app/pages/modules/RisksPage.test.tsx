@@ -222,4 +222,18 @@ describe('风险审批与操作记录的日期口径', () => {
     const kindSelect = document.body.querySelector('select[aria-label="来源类型"]') as HTMLSelectElement;
     expect(kindSelect.value).toBe('customer');
   });
+
+  it('状态列多 Pill 采用 mist-row 排布，逾期日期带 mist-num', async () => {
+    const lateRisk = orderRisk({ id: 'risk-late-due', title: '逾期交期测试', planDue: '2026-10-01', state: 'InProgress' });
+    await mount(lateRisk.id, 'ledger', 'list');
+    const r = row('逾期交期测试')!;
+    expect(r).toBeTruthy();
+    const pillRow = r.querySelector('.mist-row');
+    expect(pillRow).not.toBeNull();
+    expect(pillRow!.querySelectorAll('.mist-pill').length).toBe(2);
+    const dueNum = r.querySelector('.mist-tone-warn .mist-num');
+    expect(dueNum?.textContent).toBe('2026-10-01');
+    const preview = host.querySelector('aside.mist-preview')!;
+    expect(preview.querySelector('.mist-tone-bad .mist-num')?.textContent).toBe('2026-10-01');
+  });
 });

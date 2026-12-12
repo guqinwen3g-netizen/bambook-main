@@ -89,8 +89,24 @@ export function SignaturePad({ onChange, disabled, ariaLabel = '手写签字' }:
     down.current = false;
     emit();
   };
+  const undo = () => {
+    if (!inked || rewinding || disabled) return;
+    down.current = false;
+    strokes.current = strokes.current.slice(0, -1);
+    redraw();
+    emit();
+  };
   const clear = () => {
-    if (!inked || rewinding) return;
+    if (!inked || rewinding || disabled) return;
+    down.current = false;
+    const reducedMotion = typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reducedMotion) {
+      strokes.current = [];
+      setCut(null);
+      redraw();
+      onChange(null);
+      return;
+    }
     const n = total, dur = clamp(n * 5, 320, 1800), t0 = performance.now();
     const step = (t: number) => {
       const k = Math.min(1, (t - t0) / dur);
@@ -124,14 +140,17 @@ export function SignaturePad({ onChange, disabled, ariaLabel = '手写签字' }:
         onPointerCancel={onUp}
         onContextMenu={e => e.preventDefault()}
         // The pad usually sits inside a <label> (Field). A stroke ends with a click that the label would
-        // forward to its first labelable control — the 重签 button — wiping the signature.
+        // forward to its first labelable control — wiping or undoing the signature.
         onClick={e => e.preventDefault()}
       >
         <span className="mist-signature-line" style={{ top: `${(LINE_Y / H) * 100}%`, left: `${(INSET / W) * 100}%`, right: `${(INSET / W) * 100}%` }} aria-hidden="true" />
         {!inked && <span className="mist-signature-hint" aria-hidden="true">{uiText('在此签名')}</span>}
         <svg className="mist-signature-ink" viewBox={`0 0 ${W} ${H}`} fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{ink}</svg>
       </div>
-      <button type="button" className="mist-signature-clear" disabled={!inked || rewinding || disabled} onClick={clear}>{uiText('重签')}</button>
+      <div className="mist-signature-actions">
+        <button type="button" className="mist-signature-undo" disabled={!inked || rewinding || disabled} onClick={undo}>{uiText('撤销')}</button>
+        <button type="button" className="mist-signature-clear" disabled={!inked || rewinding || disabled} onClick={clear}>{uiText('重签')}</button>
+      </div>
     </div>
   );
 }

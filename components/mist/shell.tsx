@@ -52,6 +52,7 @@ export type SidebarPresentationProps = {
   sections: NavSection[];
   activeId: string;
   onNavigate: (id: string) => void;
+  onPrefetch?: (id: string) => void;
   collapsed: boolean;
   onToggleCollapsed: () => void;
   /** lead：替代首字母方块的前置内容（小组头像串或部门图标容器）。 */
@@ -61,7 +62,7 @@ export type SidebarPresentationProps = {
   assistant?: { title: string; text: React.ReactNode; activityLabel?: string; onClick: () => void };
 };
 /** 侧栏（纯展示，无数据依赖）。生产环境用 MistSidebar（已接好模块注册表与权限）。 */
-export function MistSidebarPresentation({ sections, activeId, onNavigate, collapsed, onToggleCollapsed, workspace, account, onSearch, assistant }: SidebarPresentationProps) {
+export function MistSidebarPresentation({ sections, activeId, onNavigate, onPrefetch, collapsed, onToggleCollapsed, workspace, account, onSearch, assistant }: SidebarPresentationProps) {
   const [closed, setClosed] = React.useState<Record<string, boolean>>(() => Object.fromEntries(sections.map(s => [s.id, !!s.defaultClosed && !s.items.some(i => i.id === activeId)])));
   const menu = React.useContext(MobileNavCtx), open = !!menu?.open;
   const organizationButton = React.useRef<HTMLButtonElement>(null);
@@ -152,6 +153,8 @@ export function MistSidebarPresentation({ sections, activeId, onNavigate, collap
                     title={uiText(it.label)}
                     data-ai-guide={guideAllowed ? `nav.${it.id}` : undefined}
                     data-ai-guide-label={guideAllowed ? uiText(it.label) : undefined}
+                    onMouseEnter={onPrefetch ? () => onPrefetch(it.id) : undefined}
+                    onFocus={onPrefetch ? () => onPrefetch(it.id) : undefined}
                     onClick={() => { close(); onNavigate(it.id); }}
                   >
                     <Icon icon={it.icon} /><span>{uiText(it.label)}</span>{it.count ? <span className="mist-nav-count">{it.count}</span> : null}

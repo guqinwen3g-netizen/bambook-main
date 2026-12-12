@@ -6,7 +6,7 @@ import { exitCompanyManagement } from './runtime/platformAdmin';
 import React from 'react';
 import {PageBackRegistrationContext,usePageBackAction} from '../../../components/mist/pageBack';
 import {PageNavigationGuardContext,usePageNavigationController} from '../../../components/mist/pageNavigation';
-import { buildPages, MODULE_VIEW_SET, PageLoadBoundary, AccountPage, SettingsPage, PlatformSettingsPage, PlatformCompanySettingsPage } from './pageRegistry';
+import { buildPages, MODULE_VIEW_SET, PageLoadBoundary, AccountPage, SettingsPage, PlatformSettingsPage, PlatformCompanySettingsPage, preloadPage } from './pageRegistry';
 import { PageLoading } from './PageLoading';
 import { CompanyManagementLoading } from './pages/CompanyManagementLoading';
 import { ExportConfirmHost } from './runtime/ExportConfirmHost';
@@ -673,6 +673,14 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
     const target = developmentListTarget(lastDevelopmentTab.current ?? defaultDevelopmentTab);
     go(target.view, target.id, target.target);
   }
+  const prefetchModule = React.useCallback((id: string) => {
+    const warm = (component?: React.FC) => { if (component) void preloadPage(component).catch(() => undefined); };
+    if (platformCompany && COMPANY_ADMIN_VIEWS.has(id)) { warm(PlatformCompanySettingsPage); return; }
+    if (platformOnly && ['system-settings', 'settings'].includes(id)) { warm(PlatformSettingsPage); return; }
+    warm(PAGES[id]);
+    if (id === 'orders') warm(PAGES['orders/detail']);
+    else if (id === 'development') warm(PAGES['development/detail']);
+  }, [platformOnly, platformCompany]);
   const nav = { route, go, theme, toggleTheme, openPalette: () => setPalette(true), openAI };
   const {register:registerPageBack,back:goBack}=usePageBackAction(()=>{
     if((Number(history.state?.mistDepth)||0)>0)history.back();
@@ -733,7 +741,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
     <AvatarDirectory people={directoryPeople}><Nav.Provider value={nav}><MistReviewProvider><MistDensityContext.Provider value={density||'default'}>
       <PageNavigationGuardContext.Provider value={registerNavigationGuard}><PageBackRegistrationContext.Provider value={registerPageBack}><MistAppShell collapsed={collapsed} scrollKey={scrollPosition.current.key} notices={shellNotices} onCloseNotices={visibleShellNotices.length ? () => setHiddenNoticeKey(shellNoticeKey) : undefined}
         sidebar={<CountedSidebar sections={sections} activeId={base === 'development' ? 'development' : COMPANY_ADMIN_VIEWS.has(base) && !(platformOnly && ['system-settings','settings'].includes(base)) ? 'company-settings' : base}
-          onNavigate={navigateModule} collapsed={collapsed} onToggleCollapsed={() => setCollapsed(value => !value)}
+          onNavigate={navigateModule} onPrefetch={prefetchModule} collapsed={collapsed} onToggleCollapsed={() => setCollapsed(value => !value)}
           workspace={platformOnly ? { symbol: 'S', name: 'Sylway Cloud', caption: '平台运营', onClick:()=>go('platform-admin') } : platformCompany ? { symbol: platformCompany.companyName.slice(0,1), name: platformCompany.companyName, caption: '平台管理', onClick:()=>go('company-settings') } : { ...localizedOrgEntry!,
             expanded: organizationOpen, onClick:()=>{setOrganizationOpen(value=>!value);if(!organizationOpen)organization.retry();} }}
           account={{ name, identityKey:user.id, caption: roles, avatarUrl: user.avatarUrl ?? undefined, onClick: () => go('account') }}

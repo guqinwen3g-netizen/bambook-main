@@ -32,10 +32,7 @@ export function page(loader: PageLoader, pick: (module: PageModule) => unknown):
 export function preloadPage(component: React.FC): Promise<unknown> { const loader = preloaders.get(component); return loader ? load(loader) : Promise.resolve(); }
 export function pagePreloadKey(component: React.FC): PageLoader | React.FC { return preloaders.get(component) ?? component; }
 const named = (loader: () => Promise<PageModule>, name: string) => page(loader, module => module[name]);
-const mapped = (loader: () => Promise<PageModule>, map: string, view: string) => page(loader, module => (module[map] as Record<string, React.FC>)[view]);
 
-const market = () => import('./pages/modules/MarketPages');
-const platform = () => import('./pages/modules/PlatformPages');
 const settings = () => import('./pages/SettingsPage');
 const account = () => import('./pages/AccountPage');
 
@@ -47,7 +44,7 @@ export const MODULE_VIEWS = {
 } as const;
 export const MODULE_VIEW_SET = new Set<string>(Object.values(MODULE_VIEWS).flat());
 
-/** 独立文件的模块页逐页懒加载，避免点击单页时下载整包聚合模块。 */
+/** 所有模块页均逐页独立懒加载，避免点击单页时下载整包聚合模块。 */
 const STANDALONE_MODULE_PAGES: Record<string, React.FC> = {
   samples: named(() => import('./pages/modules/SamplesPage'), 'SamplesPage'),
   'qc-workbench': named(() => import('./pages/modules/QcWorkbenchPage'), 'QcWorkbenchPage'),
@@ -57,13 +54,24 @@ const STANDALONE_MODULE_PAGES: Record<string, React.FC> = {
   customs: named(() => import('./pages/modules/CustomsPage'), 'CustomsPage'),
   'document-center': named(() => import('./pages/modules/DocumentCenterPage'), 'DocumentCenterPage'),
   mes: named(() => import('./pages/modules/MesHistoryPage'), 'MesHistoryPage'),
+  products: named(() => import('./pages/modules/ProductsPage'), 'ProductPage'),
+  quotations: named(() => import('./pages/modules/QuotationModulePage'), 'QuotationPage'),
+  suppliers: named(() => import('./pages/modules/SupplierModulePage'), 'SupplierPage'),
+  relations: named(() => import('./pages/modules/RelationModulePage'), 'RelationPage'),
+  seasons: named(() => import('./pages/modules/SeasonModulePage'), 'SeasonPage'),
+  marketing: named(() => import('./pages/modules/MarketingModulePage'), 'MarketingPage'),
   invoices: named(() => import('./pages/modules/InvoicePage'), 'InvoicePage'),
   pricing: named(() => import('./pages/modules/PricingPage'), 'PricingPage'),
+  bom: named(() => import('./pages/modules/BomPage'), 'BomPage'),
   risks: named(() => import('./pages/modules/RisksPage'), 'RisksPage'),
+  claims: named(() => import('./pages/modules/ClaimsPage'), 'ClaimsPage'),
   reports: named(() => import('./pages/modules/PlatformReports'), 'PlatformReportsPage'),
+  dashboard: named(() => import('./pages/modules/DashboardPage'), 'DashboardPage'),
+  'data-center': named(() => import('./pages/modules/DataCenterPage'), 'DataCenterPage'),
   hr: named(() => import('./pages/modules/HrOrganization'), 'HrOrganizationPage'),
+  'business-tools': named(() => import('./pages/modules/BusinessToolsPage'), 'BusinessToolsPage'),
+  assistant: named(() => import('./pages/modules/AssistantPage'), 'AssistantPage'),
 };
-const loaders = { MARKET_PAGES: market, PLATFORM_PAGES: platform };
 
 export const AccountPage = named(account, 'AccountPage');
 export const SettingsPage = named(settings, 'SettingsPage');
@@ -74,7 +82,7 @@ export const StatesPage = named(() => import('./pages/StatesPage'), 'StatesPage'
 export const DesignSystemPage = named(() => import('./pages/DesignSystemPage'), 'DesignSystemPage');
 
 export function buildPages(referencePreview: boolean): Record<string, React.FC> {
-  const modules = Object.fromEntries(Object.entries(MODULE_VIEWS).flatMap(([map, views]) => views.map(view => [view, STANDALONE_MODULE_PAGES[view] ?? mapped(loaders[map as keyof typeof loaders], map, view)])));
+  const modules = Object.fromEntries(Object.values(MODULE_VIEWS).flat().map(view => [view, STANDALONE_MODULE_PAGES[view]]));
   return {
     'platform-admin': SaasAdminPage, account: AccountPage, 'account-settings': AccountPage,
     ...modules,

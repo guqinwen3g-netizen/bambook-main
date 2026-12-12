@@ -1,0 +1,196 @@
+import React from 'react';
+import { LoadingRows } from '../../PageLoading';
+import { uiText } from '../../../../../services/interfaceLanguage';
+import { businessNow } from '../../runtime/businessClock';
+import { BaseDataImportButton } from './BaseDataImport';
+import { useRouteDraft } from './useRouteDraft';
+import { Banner, Button, Dropdown, IdentityHeader, KeyValue, Mono, ObjectCell, ObjectStage, Tabs } from '../../../../../components/mist';
+import { PRODUCT_SPEC_FIELDS, type MarketProduct, type MarketSupplier } from '../../../../../server/src/shared/mistMarket';
+import { supplierBusinessDay, productionSupplierUnavailableReason } from '../../../../../server/src/shared/mistSupplierStatus';
+import { PRODUCT_CATEGORY_LABEL, ProductProfile, ProductThumb, useProductImage, productPriceText, productSpecSummary } from './ProductParts';
+import { ModuleWorkbench, type ModuleEditorSpec, type ModuleField } from './ModuleWorkbench';
+import { COMMON_COLORS, CURRENCIES, FABRIC_WEIGHT_PRESETS, FABRIC_WIDTH_PRESETS, FINISHES, GARMENT_CATEGORIES, TRIM_SIZES, TRIM_TYPES, UNITS, WEAVES, YARN_COUNTS, seasonOptions } from '../../runtime/tradeOptions';
+import {
+  MarketActionEditor,
+  MarketAttachments,
+  MarketDetailCard,
+  MarketHistory,
+  marketCsv,
+  marketField,
+  marketFormValues,
+  marketLabels,
+  marketOpts,
+  marketStatus,
+  marketText,
+  preferredMarketCurrency,
+  useMarket,
+} from './marketShared';
+
+/** Preview stage: the primary image only; the gallery and supplementary images live on the full record. */
+function ProductStage({ row }: { row: MarketProduct }) {
+  const { file, src, images, failed } = useProductImage(row, 'cutout-display');
+  if (!images.length || failed) return null;
+  return src && file ? <ObjectStage src={src} alt={uiText(row.name)} topRight={images.length > 1 ? images.length + ' 张图' : undefined} /> : <div className="mist-stage" role="status" aria-label={uiText("正在读取图片")} />;
+}
+
+function ProductImage({ row }: { row: MarketProduct }) {
+  const [selected, setSelected] = React.useState<string>();
+  React.useEffect(() => setSelected(undefined), [row.id]);
+  const { file, src, images, failed, retry } = useProductImage(row, 'cutout-display', selected);
+  if (!images.length) return null;
+  return <section aria-label={uiText("产品图片")} className="mist-col">
+    {src && file ? <ObjectStage src={src} alt={uiText(row.name)} caption={uiText(file.name)} /> : failed ? <Banner tone="bad" title={uiText("图片未能加载")}><Button onClick={retry}>{uiText("重试")}</Button></Banner> : <LoadingRows label="正在读取图片…" rows={1} />}
+    {images.length > 1 && <div className="mist-product-gallery" role="group" aria-label={uiText("选择产品图片")}>{images.map((image, index) => <Button key={image.id} size="sm" aria-pressed={image.id === file?.id} onClick={() => setSelected(image.id)}>{uiText(index === 0 ? '主图' : `补充图 ${index}`)} · {image.name}</Button>)}</div>}
+  </section>;
+}
+
+function productInput(row: MarketProduct) { const { id, createdAt, updatedAt, status, ...input } = row; return input; }
+function productSupplierOptions(suppliers: MarketSupplier[], currentId?: string) {
+  const day = supplierBusinessDay(businessNow());
+  return suppliers.filter(s => s.id === currentId || !productionSupplierUnavailableReason(s, day)).map(s => {
+    const reason = productionSupplierUnavailableReason(s, day);
+    return { value: s.id, label: reason ? `${s.name} · 原供应商（${reason}）` : s.name };
+  });
+}
+
+export function ProductPage() {
+  const w = useMarket(), [filter, setFilter] = React.useState<'all' | MarketProduct['category']>('all'), [supplierFilter, setSupplierFilter] = React.useState('all'), [seasonFilter, setSeasonFilter] = React.useState('all'), [statusFilter, setStatusFilter] = React.useState<'active' | 'archived' | 'all'>('active'), [editor, setEditor] = useRouteDraft<ModuleEditorSpec | null>(null);
+  const can = w.session.hasPermission('products:write');
+  const input = (row?: MarketProduct): ModuleEditorSpec => {
+    const categories = ['garment', 'fabric', 'trimming'] as const;
+    const units = { garment: '件', fabric: '米', trimming: '个' };
+    const initialCategory = row?.category || (filter === 'all' ? 'garment' : filter);
+    const fabricPresets = w.market.products.filter(p => p.status === 'active' && p.category === 'fabric').slice(0, 8).map(p => ({ value: p.name, label: p.name }));
+    const productSpecField = (category: MarketProduct['category'], f: { key: string; label: string; unit?: string }): ModuleField => {
+      const label = f.label + (f.unit ? `（${f.unit}）` : ''), when = { key: 'category', values: [category] };
+      if (f.key === 'weight') return marketField('spec_' + f.key, label, { type: 'preset', options: FABRIC_WEIGHT_PRESETS, suffix: f.unit, inputMode: 'decimal', when });
+      if (f.key === 'width') return marketField('spec_' + f.key, label, { type: 'preset', options: FABRIC_WIDTH_PRESETS, suffix: f.unit, inputMode: 'decimal', when });
+      if (f.key === 'weave') return marketField('spec_' + f.key, label, { type: 'preset', options: WEAVES, when });
+      if (f.key === 'yarn') return marketField('spec_' + f.key, label, { type: 'preset', options: YARN_COUNTS, when });
+      if (f.key === 'finish') return marketField('spec_' + f.key, label, { type: 'preset', options: FINISHES, when });
+      if (f.key === 'garmentCategory') return marketField('spec_' + f.key, label, { type: 'preset', options: GARMENT_CATEGORIES, when });
+      if (f.key === 'sizeRange') return marketField('spec_' + f.key, label, { type: 'sizeRange', when });
+      if (f.key === 'mainFabric' && fabricPresets.length) return marketField('spec_' + f.key, label, { type: 'preset', options: fabricPresets, when });
+      if (f.key === 'trimType') return marketField('spec_' + f.key, label, { type: 'preset', options: TRIM_TYPES, when });
+      if (f.key === 'size') return marketField('spec_' + f.key, label, { type: 'preset', options: TRIM_SIZES, when });
+      return marketField('spec_' + f.key, label, { when });
+    };
+    return {
+      title: row ? '编辑数字档案' : '新建数字档案',
+      initialValues: {
+        ...(row ? marketFormValues(row) : { sku: '', name: '', category: initialCategory, season: '', supplierId: '', supplierCode: '', composition: '', specification: '', color: '', unit: units[initialCategory], cost: '0', currency: preferredMarketCurrency(w.state), note: '' }),
+        refPrice: row?.refPrice || '', unitManuallySelected: !!row && row.unit !== units[initialCategory],
+        ...Object.fromEntries(PRODUCT_SPEC_FIELDS[initialCategory].map(f => ['spec_' + f.key, row?.specs?.[f.key] || ''])),
+      },
+      fields: [
+        marketField('sku', '公司产品编码', { required: true }), marketField('name', '名称', { required: true }),
+        marketField('category', '类别', { required: true, type: 'select', options: marketOpts([...categories]) }),
+        ...categories.flatMap(category => PRODUCT_SPEC_FIELDS[category].map(f => productSpecField(category, f))),
+        marketField('season', '季节编码', { type: 'choice', options: seasonOptions(businessNow().getFullYear(), w.market.seasons) }),
+        marketField('supplierId', '供应商', { type: 'select', options: [{ value: '', label: '未指定' }, ...productSupplierOptions(w.market.suppliers, row?.supplierId)] }),
+        marketField('supplierCode', '供应商产品编码'), marketField('composition', '材质与成分', { type: 'composition' }), marketField('specification', '规格', { type: 'textarea' }),
+        marketField('color', '颜色', { type: 'preset', options: COMMON_COLORS }), marketField('unit', '计量单位', { required: true, type: 'choice', options: UNITS }),
+        marketField('cost', '成本单价', { required: true }), marketField('currency', '币种', { required: true, type: 'choice', options: CURRENCIES, strict: true }),
+        marketField('refPrice', '参考价'), marketField('note', '备注', { type: 'textarea' }),
+      ],
+      derive: (key, value, values) => {
+        if (key === 'unit') return { unitManuallySelected: true };
+        if (key === 'category' && !values.unitManuallySelected && typeof value === 'string' && Object.hasOwn(units, value)) return { unit: units[value as MarketProduct['category']] };
+        return {};
+      },
+      submit: async values => {
+        const category = marketText(values, 'category') as MarketProduct['category'];
+        const specs = Object.fromEntries(PRODUCT_SPEC_FIELDS[category].map(f => [f.key, marketText(values, 'spec_' + f.key)]));
+        return w.command({
+          type: 'market.product.save', payload: {
+            id: row?.id, input: {
+              ...(row ? productInput(row) : { sourceDevId: '', sourceVersionId: '', fileIds: [] }),
+              sku: marketText(values, 'sku'), name: marketText(values, 'name'), category, season: marketText(values, 'season'), supplierId: marketText(values, 'supplierId'),
+              supplierCode: marketText(values, 'supplierCode'), composition: marketText(values, 'composition'), specification: marketText(values, 'specification'),
+              color: marketText(values, 'color'), unit: marketText(values, 'unit'), cost: marketText(values, 'cost'), currency: marketText(values, 'currency'), note: marketText(values, 'note'), specs, refPrice: marketText(values, 'refPrice'),
+            },
+          },
+        });
+      },
+    };
+  };
+  const versions = w.state?.versions.filter(v => !!v.qc && v.qc.result !== 'reject' && !v.qcDecision) || [];
+  const fromVersion: ModuleEditorSpec = {
+    title: '从开发版本建档',
+    initialValues: { versionId: versions[0]?.id || '', sku: '', name: '' },
+    fields: [
+      marketField('versionId', '准确开发版本', { type: 'select', required: true, options: versions.map(v => ({ value: v.id, label: `${w.state?.devs.find(d => d.id === v.devId)?.code} / ${v.label} / ${v.factory}` })) }),
+      marketField('sku', '公司产品编码', { required: true }),
+      marketField('name', '产品名称', { required: true }),
+    ],
+    submit: async v => {
+      const version = versions.find(x => x.id === v.versionId);
+      if (!version) throw new Error('请选择一个 QC 通过或有保留通过的版本');
+      const r = await w.command({ type: 'market.product.fromVersion', payload: { devId: version.devId, versionId: version.id, sku: marketText(v, 'sku'), name: marketText(v, 'name') } });
+      w.go('products', String(r.result.id));
+    },
+  };
+  // mar57：按供应商、季节、状态筛选，归档档案默认不混入。
+  const statusRows = w.market.products.filter(p => statusFilter === 'all' || p.status === statusFilter);
+  const rows = statusRows.filter(p => (filter === 'all' || p.category === filter) && (supplierFilter === 'all' || p.supplierId === supplierFilter) && (seasonFilter === 'all' || p.season === seasonFilter));
+  if (editor) return <MarketActionEditor spec={editor} onClose={() => setEditor(null)} />;
+  return <ModuleWorkbench
+    title={uiText("数字档案")}
+    eyebrow={uiText("订单履约 · 产品")}
+    rows={rows}
+    allRows={w.market.products}
+    filtersActive={filter !== 'all' || supplierFilter !== 'all' || seasonFilter !== 'all' || statusFilter !== 'active'}
+    onClearFilters={() => { setFilter('all'); setSupplierFilter('all'); setSeasonFilter('all'); setStatusFilter('active'); }}
+    preview
+    create={can ? input() : undefined}
+    edit={can ? r => r.status === 'active' ? input(r) : undefined : undefined}
+    headerActions={can ? <><Button onClick={() => setEditor(fromVersion)}>{uiText("从开发版本建档")}</Button><BaseDataImportButton kind="product" /></> : undefined}
+    tabs={<Tabs value={filter} onChange={v => setFilter(v as typeof filter)} options={[{ value: 'all', label: '全部', count: statusRows.length }, ...(['fabric', 'garment', 'trimming'] as const).map(c => ({ value: c, label: PRODUCT_CATEGORY_LABEL[c], count: statusRows.filter(p => p.category === c).length }))]} />}
+    filters={<><Dropdown label={uiText('供应商')} value={supplierFilter} onChange={setSupplierFilter} options={[{ value: 'all', label: '全部' }, ...[...new Set(w.market.products.map(p => p.supplierId).filter(Boolean))].map(id => ({ value: id, label: w.market.suppliers.find(s => s.id === id)?.name || id }))]} /><Dropdown label={uiText('季节')} value={seasonFilter} onChange={setSeasonFilter} options={[{ value: 'all', label: '全部' }, ...[...new Set(w.market.products.map(p => p.season).filter(Boolean))].sort().map(v => ({ value: v, label: v }))]} /><Dropdown label={uiText('状态')} value={statusFilter} onChange={v => setStatusFilter(v as 'active' | 'archived' | 'all')} options={[{ value: 'active', label: '使用中' }, { value: 'archived', label: '已归档' }, { value: 'all', label: '全部' }]} /></>}
+    columns={[
+      { key: 'name', header: '产品', width: 'minmax(170px,1.2fr)', sortValue: r => r.name, render: r => <ObjectCell thumb={<ProductThumb product={r} />} name={r.name} meta={<><Mono>{r.sku}</Mono> · {uiText(marketLabels[r.category])}</>} /> },
+      { key: 'codes', header: '供应商码 / 客户编码', width: 'minmax(110px,0.7fr)', render: r => <span className="mist-col mist-product-codes"><span>{r.supplierCode ? <Mono>{r.supplierCode}</Mono> : '—'}</span><small>{uiText(r.customerCodes?.length ? `${r.customerCodes.length} 个客户编码` : '—')}</small></span> },
+      { key: 'spec', header: '关键规格', width: 'minmax(120px,1fr)', render: r => productSpecSummary(r) },
+      { key: 'price', header: '计价单位与参考价', width: 'minmax(110px,0.8fr)', render: r => <span className="mist-num">{productPriceText(r)}</span> },
+      { key: 'status', header: '状态', width: '84px', render: r => marketStatus(r.status) },
+    ]}
+    summary={r => ({
+      stage: <ProductStage row={r} />,
+      code: r.sku,
+      status: marketStatus(r.status),
+      title: r.name,
+      description: uiText(marketLabels[r.category]),
+      facts: [
+        { label: '关键规格', value: productSpecSummary(r) || '未填写' },
+        { label: '颜色 / 单位', value: (r.color || '—') + ' / ' + (r.unit || '—') },
+        { label: '参考价', value: productPriceText(r) },
+        { label: '供应商', value: w.market.suppliers.find(s => s.id === r.supplierId)?.name || '未指定' },
+        { label: '供应商码', value: r.supplierCode || '未填写' },
+        { label: '客户编码', value: r.customerCodes?.length ? r.customerCodes.length + ' 个' : '无' },
+      ],
+    })}
+    openLabel="打开产品档案"
+    exportRows={filtered => marketCsv('数字档案', ['编码', '名称', '类别', '供应商码', '客户编码', '关键规格', '颜色', '季节', '计价单位', '参考价', '成本', '币种', '来源版本', '状态'], filtered.map(r => [r.sku, r.name, uiText(marketLabels[r.category]), r.supplierCode, (r.customerCodes || []).map(c => (w.state?.customers.find(x => x.id === c.customerId)?.name || c.customerId) + ':' + c.code).join('; '), productSpecSummary(r), r.color, r.season, r.unit, r.refPrice || '', r.cost, r.currency, r.sourceVersionId ? '是' : '否', marketLabels[r.status]]))}
+    rowActions={can ? [{ label: r => r.status === 'active' ? '归档' : '恢复', confirmTitle: r => `${r.status === 'active' ? '归档' : '恢复'} ${r.name}`, run: r => w.command({ type: 'market.product.status', payload: { id: r.id, status: r.status === 'active' ? 'archived' : 'active' } }) }] : []}
+    detailSurface="sections"
+    detail={r => <>
+      <MarketDetailCard preview>
+        <ProductImage row={r} />
+        <IdentityHeader title={uiText(r.name)} meta={[r.sku, uiText(marketLabels[r.category])]} />
+        <KeyValue items={[
+          { label: '成分', value: r.composition || '未填写' },
+          { label: '规格', value: r.specification || '未填写' },
+          { label: '颜色 / 单位', value: [r.color, r.unit].filter(Boolean).join(' / ') || '—' },
+          { label: '参考成本', value: Number(r.cost) > 0 ? r.currency + ' ' + r.cost : '待核实' },
+          { label: '供应商', value: w.market.suppliers.find(s => s.id === r.supplierId)?.name || '未指定' },
+          { label: '供应商编码', value: r.supplierCode || '未填写' },
+          { label: '备注', value: r.note || '—' },
+        ]} />
+        {(r.supplierId || r.sourceVersionId) && <div className="mist-row" style={{ flexWrap: 'wrap' }}>{r.supplierId && <Button onClick={() => w.go('suppliers', r.supplierId)}>{uiText("打开供应商")}</Button>}{r.sourceVersionId && <Button onClick={() => w.go('development/detail', r.sourceDevId, { versionId: r.sourceVersionId })}>{uiText("打开准确开发版本")}</Button>}</div>}
+        <ProductProfile product={r} />
+      </MarketDetailCard>
+      <MarketAttachments kind="product" row={r} locked={!can || r.status === 'archived'} />
+      <MarketHistory id={r.id} />
+    </>}
+  />;
+}

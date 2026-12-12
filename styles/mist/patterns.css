@@ -219,6 +219,7 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 .mist-toolbar:has(> .mist-field) { align-items: flex-end; }
 .mist-toolbar > .mist-input { min-width: 0; max-width: 100%; }
 .mist-toolbar-right { margin-left: auto; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; min-width: 0; max-width: 100%; }
+.mist-filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; min-width: 0; }
 .mist-section { margin-bottom: var(--mist-gap); }
 
 /* ════ 统计卡 ════ */
@@ -278,7 +279,9 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 .mist-week { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; padding: 16px 18px 6px; }
 .mist-week button { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 0; border-radius: var(--mist-r-md); font-size: 11px; color: var(--mist-ink-3); }
 .mist-week button:hover { background: var(--mist-card-2); }
-.mist-week button b { font-size: 16px; font-weight: var(--mist-fw-medium); color: var(--mist-ink); }
+.mist-week button b { font-size: 16px; font-weight: var(--mist-fw-medium); color: var(--mist-ink); font-variant-numeric: tabular-nums; }
+.mist-week button[data-today]:not([aria-pressed="true"]) { background: var(--mist-accent-tint); color: var(--mist-accent-ink); }
+.mist-week button[data-today]:not([aria-pressed="true"]) b { color: var(--mist-accent-ink); }
 .mist-week button[aria-pressed="true"] { background: var(--mist-accent); color: var(--mist-on-accent); }
 .mist-week button[aria-pressed="true"] b { color: var(--mist-on-accent); }
 .mist-week-dots { display: flex; gap: 3px; height: 4px; }
@@ -327,7 +330,7 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 .mist-card > .mist-table:first-child > .mist-tr:first-child,
 .mist-card > .mist-table-scroll:first-child > .mist-table > .mist-tr:first-child,
 .mist-card > .mist-table-scroll:first-child { border-top-left-radius: var(--mist-r-card); border-top-right-radius: var(--mist-r-card); }
-.mist-cell-r { text-align: right; justify-content: flex-end; }
+.mist-cell-r { text-align: right; justify-content: flex-end; font-variant-numeric: tabular-nums; }
 .mist-cell-sub { display: block; font-size: var(--mist-text-xs); color: var(--mist-ink-3); margin-top: 3px; white-space: nowrap; }
 .mist-cell-strong { font-weight: var(--mist-fw-medium); }
 .mist-cell-late, .mist-cell-late .mist-cell-sub { color: var(--mist-bad-ink); }
@@ -967,7 +970,9 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 .mist-tr > [role="cell"] { overflow-wrap: anywhere; }
 /* Keep CJK closing punctuation within constrained text instead of hanging over the next column. */
 .mist-task-t, .mist-facts, .mist-tr > [role="cell"], .mist-tl-text, .mist-mail-snippet { text-spacing-trim: space-all; }
-.mist-tr > [role="cell"] .mist-num, .mist-tr > .mist-cell-r > b { white-space: nowrap; }
+.mist-tr > [role="cell"] .mist-num,
+.mist-tr > .mist-cell-r > b,
+.mist-tr > .mist-cell-r:not(:has(button, input, select, textarea, .mist-btn, .mist-row, .mist-col, .mist-cell-sub, .mist-pill)) { white-space: nowrap; }
 .mist-cell-sub { white-space: normal; }
 .mist-pill { max-width: 100%; min-width: 0; }
 .mist-pill-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

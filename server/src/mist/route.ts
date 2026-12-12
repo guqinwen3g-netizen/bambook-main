@@ -527,7 +527,67 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   router.get('/reviews/:workspaceId/:reviewId/files/:fileId',run(async(req,res)=>{const {file,bytes}=await repository.reviewFile(actor(req),req.params.workspaceId,req.params.reviewId,req.params.fileId);res.setHeader('Cache-Control','private, no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Content-Disposition',`attachment; filename*=UTF-8''${encodeURIComponent(file.name)}`);res.type('application/octet-stream').send(Buffer.from(bytes));}));
   router.post('/reviews/:workspaceId/:reviewId/escalate', run(async (req,res)=>{const body=exactBody(req.body,['requestId','expectedRevision','reason']);res.json(await repository.escalateReview(actor(req),req.params.workspaceId,req.params.reviewId,body as any));}));
   router.post('/reviews/:workspaceId/:reviewId', run(async (req,res)=>{const body=exactBody(req.body,['requestId','expectedRevision','decision','note','signature']);if(body.signature!==undefined&&typeof exactBody(body.signature,['svg']).svg!=='string')fail('INVALID_INPUT','签字格式无效',400);res.json(await repository.decideReview(actor(req),req.params.workspaceId,req.params.reviewId,body as any));}));
-  const replyWithWorkspaceRead = async (prior: TokenPayload, res: Response, read: () => Promise<object>) => {
+  const weakEtagToken = (tag: string): string | null => {
+    const trimmed = tag.trim();
+    if (!trimmed) return null;
+    if (trimmed === '*') return '*';
+    const body = trimmed.startsWith('W/') || trimmed.startsWith('w/') ? trimmed.slice(2).trim() : trimmed;
+    if (body.length < 2 || !body.startsWith('"') || !body.endsWith('"')) return null;
+    return body;
+  };
+  const ifNoneMatchMatches = (header: string | undefined, etag: string): boolean => {
+    if (!header) return false;
+    const target = weakEtagToken(etag);
+    if (!target) return false;
+    let inQuotes = false;
+    let start = 0;
+    for (let i = 0; i <= header.length; i++) {
+      const ch = header[i];
+      if (ch === '"' && header[i - 1] !== '\\') inQuotes = !inQuotes;
+      if (i === header.length || (ch === ',' && !inQuotes)) {
+        const token = weakEtagToken(header.slice(start, i));
+        if (token === '*' || token === target) return true;
+        start = i + 1;
+      }
+    }
+    return false;
+  };
+  const workspaceReadEtag = (prior: TokenPayload, workspace: Record<string, any> | null | undefined, serialized: string): string => {
+    const id = typeof workspace?.id === 'string' ? workspace.id : 'unknown';
+    const revision = typeof workspace?.revision === 'number' ? workspace.revision : 0;
+    const updatedAt = typeof workspace?.updatedAt === 'string' ? workspace.updatedAt : '';
+    const actorScope = {
+      userId: prior.userId,
+      companyId: prior.companyId ?? null,
+      platformCompanyId: prior.platformCompany?.companyId ?? null,
+      roles: [...(prior.roles ?? [])].sort(),
+      roleIds: [...(prior.roleIds ?? [])].sort(),
+      permissions: [...(prior.permissions ?? [])].sort(),
+      grantedPermissions: prior.grantedPermissions ? [...prior.grantedPermissions].sort() : null,
+      permissionCeiling: prior.permissionCeiling ? [...prior.permissionCeiling].sort() : null,
+      businessAttributes: prior.businessAttributes ? [...prior.businessAttributes].sort() : null,
+      globalBusinessScope: prior.globalBusinessScope ?? null,
+      departmentIds: [...(prior.departmentIds ?? [])].sort(),
+      agent: isAgentActor(prior)
+        ? { sessionId: prior.agentSessionId, mode: prior.agentMode, workspaceId: prior.agentWorkspaceId ?? null, identityId: prior.agentIdentity?.id ?? null }
+        : null,
+      access: workspace?.access ?? null,
+    };
+    const digest = createHash('sha256')
+      .update(id)
+      .update('\0')
+      .update(String(revision))
+      .update('\0')
+      .update(updatedAt)
+      .update('\0')
+      .update(JSON.stringify(actorScope))
+      .update('\0')
+      .update(serialized)
+      .digest('base64url')
+      .slice(0, 24);
+    return `W/"ws-${id}-r${revision}-${digest}"`;
+  };
+  const replyWithWorkspaceRead = async (prior: TokenPayload, res: Response, read: () => Promise<object>, conditional?: { req: Request }) => {
     if (!prior?.userId) fail('UNAUTHENTICATED', '请先登录', 401);
     const key = prior.companyId ? 'company:' + prior.companyId : 'account:' + prior.userId;
     let reads = workspaceReads.get(key);
@@ -542,7 +602,24 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
       await reads.lane.run(async () => {
         if (res.destroyed) return;
         const payload = await read();
-        if (!res.destroyed) res.json(payload);
+        if (res.destroyed) return;
+        if (conditional) {
+          const serialized = JSON.stringify(payload);
+          const workspace = (payload as { workspace?: Record<string, any> }).workspace;
+          const etag = workspaceReadEtag(prior, workspace, serialized);
+          res.setHeader('ETag', etag);
+          res.setHeader('Cache-Control', 'private, no-cache');
+          res.vary('Accept-Encoding');
+          res.vary('Cookie');
+          res.vary('Authorization');
+          if (ifNoneMatchMatches(conditional.req.get('If-None-Match'), etag)) {
+            res.status(304).end();
+            return;
+          }
+          res.type('application/json; charset=utf-8').send(serialized);
+          return;
+        }
+        res.json(payload);
       });
     } finally {
       if (--reads.pending === 0) workspaceReads.delete(key);
@@ -552,7 +629,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     const prior = actor(req);
     await replyWithWorkspaceRead(prior, res, async () => ({
       workspace: await repository.create(prior, { name: '公司业务', seed: prior.companyId ? 'empty' : 'demo' }, true),
-    }));
+    }), { req });
   }));
   router.get('/workspaces', run(async (req, res) => {
     const prior = actor(req);
@@ -571,7 +648,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   }));
   router.get('/workspaces/:id', run(async (req, res) => {
     const prior = actor(req);
-    await replyWithWorkspaceRead(prior, res, async () => ({ workspace: await repository.get(prior, req.params.id) }));
+    await replyWithWorkspaceRead(prior, res, async () => ({ workspace: await repository.get(prior, req.params.id) }), { req });
   }));
   router.get('/workspaces/:id/revision', run(async (req, res) => { res.json(await repository.revisionOf(actor(req), req.params.id)); }));
   router.post('/workspaces/:id/archive',run(async(req,res)=>{const body=exactBody(req.body,['requestId','expectedRevision']);res.json(await repository.changeArchive(actor(req),req.params.id,body as any,'archive'));}));

@@ -9,7 +9,7 @@ import {
 } from './fabricMaterialExcelImport';
 
 describe('fabricMaterialExcelImport 纯解析与零泄露模板', () => {
-  it('generates a synthetic-only .xlsx template and round-trips through platform.fabricCost.material.save', () => {
+  it('generates a synthetic-only .xlsx template and round-trips through platform.fabricCost.material.save', async () => {
     let seq = 0;
     const ctx: MistContext = {
       id: () => `fm-${++seq}`,
@@ -17,8 +17,8 @@ describe('fabricMaterialExcelImport 纯解析与零泄露模板', () => {
       actorName: '定价管理员',
       now: '2026-10-15T02:00:00.000Z',
     };
-    const bytes = buildFabricMaterialTemplateWorkbook();
-    const matrix = parseSpreadsheetMatrix(bytes, '原料参考价批量导入模板.xlsx');
+    const bytes = await buildFabricMaterialTemplateWorkbook();
+    const matrix = await parseSpreadsheetMatrix(bytes, '原料参考价批量导入模板.xlsx');
     const parsed = parseFabricMaterialImportRows(matrix, []);
 
     expect(parsed.fatalError).toBe('');
@@ -50,7 +50,7 @@ describe('fabricMaterialExcelImport 纯解析与零泄露模板', () => {
     expect(state.platform.fabricCostMaterials).toHaveLength(2);
   });
 
-  it('detects existing material for update, rejects duplicates, bad fiber keys, invalid flags, and non-positive prices', () => {
+  it('detects existing material for update, rejects duplicates, bad fiber keys, invalid flags, and non-positive prices', async () => {
     const existing: FabricCostMaterial[] = [
       {
         id: 'mat-1',
@@ -72,7 +72,7 @@ describe('fabricMaterialExcelImport 纯解析与零泄露模板', () => {
       '合成纤维D,,fiber_d,特种纤维,0,',
     ].join('\n');
 
-    const parsed = parseFabricMaterialImportRows(parseSpreadsheetMatrix(csv, 'materials.csv'), existing);
+    const parsed = parseFabricMaterialImportRows(await parseSpreadsheetMatrix(csv, 'materials.csv'), existing);
     expect(parsed.fatalError).toBe('');
     expect(parsed.validRows).toHaveLength(1);
     expect(parsed.validRows[0]).toMatchObject({
@@ -89,7 +89,7 @@ describe('fabricMaterialExcelImport 纯解析与零泄露模板', () => {
     expect(parsed.invalidRows[2].errors.join(' | ')).toContain('必须大于零');
   });
 
-  it('requires exact name+fiberKey+spec match for updates and preserves existing note when blank', () => {
+  it('requires exact name+fiberKey+spec match for updates and preserves existing note when blank', async () => {
     const existing: FabricCostMaterial[] = [
       {
         id: 'mat-spec',
@@ -112,7 +112,7 @@ describe('fabricMaterialExcelImport 纯解析与零泄露模板', () => {
       '合成纤维A,示例规格 60S,fiber_a,否,102,',
     ].join('\n');
 
-    const parsed = parseFabricMaterialImportRows(parseSpreadsheetMatrix(csv, 'materials.csv'), existing);
+    const parsed = parseFabricMaterialImportRows(await parseSpreadsheetMatrix(csv, 'materials.csv'), existing);
     expect(parsed.fatalError).toBe('');
     expect(parsed.validRows).toHaveLength(2);
     expect(parsed.validRows[0]).toMatchObject({ action: 'create', spec: '', pricePerKg: 98 });

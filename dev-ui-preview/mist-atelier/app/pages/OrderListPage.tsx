@@ -19,7 +19,7 @@ import type {OrderGovernanceFields} from '../../../../server/src/shared/mistOrde
 import { useMistSession } from '../runtime/auth';
 import { preferredDomain, rememberPreferredDomain } from '../runtime/domainPreference';
 import { OrderSourceDialog } from './OrderSourceDialog';
-import { OrderExcelImportDialog } from './OrderExcelImportDialog';
+const LazyOrderExcelImportDialog = React.lazy(() => import('./OrderExcelImportDialog').then(module => ({ default: module.OrderExcelImportDialog })));
 import { InternalDeliveryInbox } from './InternalDeliveryPanel';
 import { currentLineStage, orderLineFlags } from './orderLineTrack';
 import { useDevice } from '../runtime/devicePreferences';
@@ -112,7 +112,7 @@ export function OrderListPage() {
     <PageHeader description={uiText(customerId ? state?.customers.find(customer => customer.id === customerId)?.name : undefined)} eyebrow={uiText("订单履约 · 订单")} title={uiText("订单管理")}
       actions={<>{canWrite&&<Button icon={Upload} disabled={!state} onClick={() => setImportOpen(true)} data-ai-guide="orders.bulk-import" data-ai-guide-label={uiText("批量导入订单")}>{uiText("批量导入")}</Button>}<Button icon={Download} disabled={!state} data-ai-guide="orders.export" data-ai-guide-label={uiText("导出订单台账")} onClick={() => { downloadMistCsv('订单台账.csv', ['订单', '客户', '季节', '数量', '币种', '金额', '交期', '负责人', '主单审批', '状态'], rows.map(order => [order.code, order.customer, order.season, quantityLabel(order), order.currency, order.amount, dueText(order), order.owner, approvalLabel(order), order.state])); }}>{uiText("导出")}</Button>{canWrite&&<Button variant="primary" icon={Plus} onClick={() => setCreateOpen(true)} data-ai-guide="orders.create" data-ai-guide-label={uiText("新建订单")}>{uiText("新建订单")}</Button>}</>} />
     <OrderSourceDialog open={createOpen} onClose={() => setCreateOpen(false)} type={tab} customerId={customerId} canWrite={canWrite} />
-    <OrderExcelImportDialog open={importOpen} onClose={() => setImportOpen(false)} defaultType={tab} canWrite={canWrite} />
+    {importOpen && <React.Suspense fallback={null}><LazyOrderExcelImportDialog open={importOpen} onClose={() => setImportOpen(false)} defaultType={tab} canWrite={canWrite} /></React.Suspense>}
     {incoming.length>0&&<Button onClick={()=>go('orders',undefined,{section:'internal-deliveries'})}>{uiText('内部接收')} · {incoming.filter(row=>!row.cancelled&&row.checks.filter(check=>!check.reversed).reduce((sum,check)=>sum+check.accepted+check.rejected,0)<row.quantity).length}</Button>}
     <StatGrid>
       <StatCard icon={ClipboardList} label={uiText("在途订单")} value={active.length} unit={countUnit(active.length, '单', 'order', 'orders')} foot={[...unitTotals].map(([unit, quantity]) => `${fmt(quantity)} ${uiText(unit)}`).join(' · ') || '暂无在途条目'} />

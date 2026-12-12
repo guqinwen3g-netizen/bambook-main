@@ -1321,7 +1321,7 @@ export function FabricCostStandardsPanel() {
     setMatImportProgress(null);
     try {
       const content = await readBrowserSpreadsheetFile(file);
-      const matrix = parseSpreadsheetMatrix(content, file.name);
+      const matrix = await parseSpreadsheetMatrix(content, file.name);
       const next = parseFabricMaterialImportRows(matrix, materials);
       if (!matImportAlive.current) return;
       if (next.fatalError) {
@@ -1765,7 +1765,11 @@ export function FabricCostStandardsPanel() {
                 variant="quiet"
                 icon={Download}
                 disabled={matImporting}
-                onClick={() => downloadFabricMaterialTemplate()}
+                onClick={() =>
+                  void downloadFabricMaterialTemplate().catch(err =>
+                    toast(err instanceof Error ? uiText(err.message) : uiText('模板下载失败'), 'bad'),
+                  )
+                }
               >
                 {uiText('下载标准模板')}
               </Button>

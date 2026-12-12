@@ -6,7 +6,8 @@ import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createMistRouter, defaultAgentDelegation } from './route';
-import { MistRepository } from './repository';
+import { MistRepository, type MistContract } from './repository';
+import * as mistContract from '../shared/mistWorkspace';
 import { MistPrivateFiles } from './files';
 import { MemoryMistDatabase, testAuthority, testActor, testContract } from './__tests__/support';
 import {createMistLocalRuntime} from './local';
@@ -236,4 +237,106 @@ it('enforces bounded per-user rate limits on quote advisor, email analyze, and f
   const uploadLimited = await request(limitedApp).post(`/api/mist/workspaces/${workspace.id}/files`).set('x-test-user', 'owner').field('requestId', 'rl-3').field('expectedRevision', '0');
   expect(uploadLimited.status).toBe(429);
   expect(uploadLimited.body.error.code).toBe('MIST_FILE_UPLOAD_RATE_LIMITED');
+});
+
+it('serves security-scoped weak ETags with 304 on /workspaces/default and /workspaces/:id and invalidates on revision, permission, or actor change', async () => {
+  const db = new MemoryMistDatabase();
+  const scopedAuth = testAuthority();
+  scopedAuth.users.set('owner', { active: true, permissions: ['products:read', 'products:write', 'orders:read', 'orders:write', 'invoices:read', 'relations:read', 'relations:write', 'files:write'] });
+  scopedAuth.users.set('member', { active: true, permissions: ['products:read', 'orders:read', 'invoices:read'] });
+  db.companyMembers.push(
+    { companyId: 'co-etag', userId: 'owner', status: 'active' },
+    { companyId: 'co-etag', userId: 'member', status: 'active' },
+  );
+  const repo = new MistRepository(db, mistContract as MistContract, new MistPrivateFiles(root), scopedAuth.authorize);
+  const etagApp = express();
+  etagApp.use(express.json());
+  etagApp.use('/api/mist', createMistRouter({
+    repository: repo,
+    authenticate: (req, res, next) => {
+      const id = req.headers['x-test-user'];
+      if (typeof id !== 'string') { res.status(401).json({ error: 'UNAUTHORIZED' }); return; }
+      (req as any).actor = {
+        ...testActor(id),
+        roles: id === 'owner' ? ['owner'] : ['sales'],
+        globalBusinessScope: id === 'owner',
+        companyId: 'co-etag',
+      };
+      next();
+    },
+  }));
+
+  const firstDefault = await request(etagApp).get('/api/mist/workspaces/default').set('x-test-user', 'owner').expect(200);
+  const etagDefault = firstDefault.headers['etag'];
+  expect(etagDefault).toMatch(/^W\/"ws-/);
+  expect(firstDefault.headers['cache-control']).toBe('private, no-cache');
+  const varyDefault = String(firstDefault.headers['vary'] ?? '').toLowerCase();
+  expect(varyDefault).toContain('accept-encoding');
+  expect(varyDefault).toContain('cookie');
+  expect(varyDefault).toContain('authorization');
+
+  // Same user + same revision + same permissions → 304 Not Modified on /default
+  const hitDefault = await request(etagApp)
+    .get('/api/mist/workspaces/default')
+    .set('x-test-user', 'owner')
+    .set('If-None-Match', etagDefault)
+    .expect(304);
+  expect(hitDefault.headers['etag']).toBe(etagDefault);
+  expect(hitDefault.headers['cache-control']).toBe('private, no-cache');
+  expect(hitDefault.text).toBe('');
+
+  const workspace = firstDefault.body.workspace;
+  // Direct /workspaces/:id returns matching weak ETag and hits 304
+  const firstById = await request(etagApp).get(`/api/mist/workspaces/${workspace.id}`).set('x-test-user', 'owner').expect(200);
+  const etagById = firstById.headers['etag'];
+  expect(etagById).toBe(etagDefault);
+
+  await request(etagApp)
+    .get(`/api/mist/workspaces/${workspace.id}`)
+    .set('x-test-user', 'owner')
+    .set('If-None-Match', `"other-tag", ${etagById}`)
+    .expect(304);
+
+  // Mutate workspace (run a real command → revision increments)
+  await request(etagApp)
+    .post(`/api/mist/workspaces/${workspace.id}/commands`)
+    .set('x-test-user', 'owner')
+    .send({ requestId: 'etag-bump-rev', expectedRevision: workspace.revision, command: { type: 'settings.update', payload: { profileName: 'Updated Owner' } } })
+    .expect(200);
+
+  // Revision incremented → owner's old ETag MUST return 200 with a new ETag
+  const afterMutation = await request(etagApp)
+    .get(`/api/mist/workspaces/${workspace.id}`)
+    .set('x-test-user', 'owner')
+    .set('If-None-Match', etagById)
+    .expect(200);
+  const ownerEtagR1 = afterMutation.headers['etag'];
+  expect(ownerEtagR1).not.toBe(etagById);
+  expect(afterMutation.body.workspace.revision).toBe(workspace.revision + 1);
+
+  // Different actor sending owner's exact current ETag MUST NOT hit 304
+  const memberRes = await request(etagApp)
+    .get(`/api/mist/workspaces/${workspace.id}`)
+    .set('x-test-user', 'member')
+    .set('If-None-Match', ownerEtagR1)
+    .expect(200);
+  const memberEtag = memberRes.headers['etag'];
+  expect(memberEtag).not.toBe(ownerEtagR1);
+
+  // Member hitting own ETag → 304
+  await request(etagApp)
+    .get(`/api/mist/workspaces/${workspace.id}`)
+    .set('x-test-user', 'member')
+    .set('If-None-Match', memberEtag)
+    .expect(304);
+
+  // Permission change for member at the EXACT SAME revision → MUST invalidate 304 and return 200
+  scopedAuth.users.get('member')!.permissions = ['orders:read'];
+  const afterPermChange = await request(etagApp)
+    .get(`/api/mist/workspaces/${workspace.id}`)
+    .set('x-test-user', 'member')
+    .set('If-None-Match', memberEtag)
+    .expect(200);
+  expect(afterPermChange.headers['etag']).not.toBe(memberEtag);
+  expect(afterPermChange.body.workspace.revision).toBe(workspace.revision + 1);
 });

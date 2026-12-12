@@ -1,9 +1,8 @@
 /**
  * 确定性订单 Excel / CSV 批量导入解析、校验、分组与模板生成（纯函数，零 AI 幻觉）。
- * - 复用已有 `xlsx` 依赖；支持 `.xlsx` / `.xls` / `.csv`。
+ * - 按需动态加载 `xlsx` 依赖（仅解析 `.xlsx`/`.xls` 或导出模板时加载）；支持 `.xlsx` / `.xls` / `.csv`。
  * - 按「PO/合同号 + 客户」自动聚合多行条目为草稿订单，并生成可直接提交 `order.create` 的载荷。
  */
-import * as XLSX from 'xlsx';
 import { interfaceLocale, ui, uiText } from '../../../../services/interfaceLanguage';
 import { isCalendarDay } from '../../../../server/src/shared/mistBusinessClock';
 import { createOrderGovernance, type OrderGovernanceFields, type OrderGovernanceInput } from '../../../../server/src/shared/mistOrderGovernance';
@@ -54,28 +53,64 @@ type OrderColumnKey =
   | 'unit'
   | 'price'
   | 'lineDue'
+  | 'color'
   | 'note'
   | 'owner';
 
 const ORDER_COLUMN_ALIASES: Record<OrderColumnKey, readonly string[]> = {
-  customer: ['客户名/编号', '客户', '客户名称', '客户名', '客户编号', '客户代码', 'customer', 'customername', 'customercode'],
-  poNumber: ['po号', 'po', 'po/合同号', '合同号', '客户po', '客户po号', 'ponumber', 'pono', 'contractno'],
-  domain: ['业务板块', '板块', '订单类型', '类型', 'domain', 'type', 'businessunit', 'ordertype'],
+  customer: [
+    '客户名/编号', '客户', '客户名称', '客户名', '客户编号', '客户代码', '买手', '买方', '采购商',
+    'customer', 'customername', 'customercode', 'buyer', 'buyername', 'client', 'clientname', 'account', 'consignee',
+  ],
+  poNumber: [
+    'po号', 'po', 'po#', 'po/合同号', '合同号', '客户po', '客户po号', '客户合同号',
+    'ponumber', 'pono', 'ponum', 'purchaseorder', 'purchaseorderno', 'purchaseordernumber',
+    'orderno', 'ordernumber', 'customerpo', 'buyerpo', 'contractno', 'contractnumber',
+  ],
+  domain: ['业务板块', '板块', '订单类型', '类型', 'domain', 'type', 'businessunit', 'ordertype', 'category', 'producttype', 'division'],
   tradeScope: ['贸易类型', '贸易范围', '内外贸', 'tradescope', 'tradetype'],
-  season: ['季节', '季节/批次', '批次', 'season'],
-  currency: ['币种', '货币', 'currency'],
-  orderDate: ['下单日期', 'po日期', '客户下单日期', 'orderdate'],
-  headerDue: ['表头交期', '交期', '订单交期', '主单交期', 'due', 'duedate', 'headerdue', 'deliverydate'],
-  name: ['品名', '产品名称', '商品名称', '款式名称', 'name', 'itemname', 'productname'],
-  nameEn: ['英文品名', 'englishname', 'nameen', 'enname'],
-  style: ['款号/品号', '款号', '品号', '货号', '布号', 'style', 'sku', 'styleno', 'article'],
-  qty: ['数量', 'qty', 'quantity'],
-  unit: ['单位', '计量单位', 'unit'],
-  price: ['单价', '销售单价', '含税单价', 'price', 'unitprice'],
-  lineDue: ['条目交期', '行交期', '分交期', 'linedue', 'itemdue'],
-  note: ['条目备注/客户行号', '条目备注', '客户行号', '备注', 'linenote', 'note', 'remarks', 'lineno'],
-  owner: ['负责人姓名', '负责人', '业务员', '跟单', 'owner', 'ownername', 'sales'],
+  season: ['季节', '季节/批次', '批次', '季度', 'season', 'seasoncode', 'collection'],
+  currency: ['币种', '货币', '币别', 'currency', 'curr', 'ccy'],
+  orderDate: ['下单日期', 'po日期', '客户下单日期', '订单日期', 'orderdate', 'podate', 'issuedate'],
+  headerDue: [
+    '表头交期', '交期', '订单交期', '主单交期', '出货日期', '出运日期', '出厂日期', '船期', '交货日期', '交货期',
+    'due', 'duedate', 'headerdue', 'deliverydate', 'exfactorydate', 'exfactory', 'xfd', 'xfdate',
+    'shipdate', 'shipmentdate', 'shippingdate', 'etd', 'handoverdate', 'requesteddeliverydate',
+  ],
+  name: [
+    '品名', '产品名称', '商品名称', '款式名称', '商品描述', '产品描述', '款式描述',
+    'name', 'itemname', 'productname', 'description', 'itemdescription', 'productdescription', 'styledescription', 'goodsdescription', 'desc',
+  ],
+  nameEn: ['英文品名', '英文描述', 'englishname', 'nameen', 'enname', 'englishdescription', 'descen'],
+  style: [
+    '款号/品号', '款号', '品号', '货号', '布号', '款式编号', '货品编号',
+    'style', 'style#', 'sku', 'styleno', 'styleno.', 'stylenumber', 'stylecode',
+    'itemno', 'itemcode', 'article', 'articleno', 'articlecode', 'refno', 'modelno', 'fabricno', 'fabriccode',
+  ],
+  qty: ['数量', '订货数量', '下单数量', 'qty', 'quantity', 'orderqty', 'orderquantity', 'totalqty', 'pcs', 'pieces'],
+  unit: ['单位', '计量单位', 'unit', 'uom', 'unitofmeasure'],
+  price: [
+    '单价', '销售单价', '含税单价', 'fob单价', '单价usd',
+    'price', 'unitprice', 'unitpriceusd', 'unitpriceeur', 'unitpricecny', 'unitpricegbp',
+    'fobprice', 'fobpriceusd', 'fobpriceeur', 'fobunitprice', 'fobusd', 'fob', 'cifprice', 'exwprice', 'priceusd',
+  ],
+  lineDue: ['条目交期', '行交期', '分交期', '分批交期', 'linedue', 'itemdue', 'linedeliverydate', 'itemdeliverydate', 'lineetd', 'linexfd'],
+  color: ['颜色', '色号', '颜色/色号', '色号/颜色', '花色', 'color', 'colour', 'colorway', 'colorcode', 'shade'],
+  note: [
+    '条目备注/客户行号', '条目备注', '客户行号', '备注', '说明',
+    'linenote', 'note', 'notes', 'remark', 'remarks', 'comment', 'comments', 'memo', 'lineno', 'linenumber', 'customerlineno',
+  ],
+  owner: ['负责人姓名', '负责人', '业务员', '跟单', '跟单员', 'owner', 'ownername', 'sales', 'salesrep', 'salesperson', 'merchandiser', 'accountmanager'],
 };
+
+const PRICE_CURRENCY_HEADER_RE = /^(?:unit|fob|cif|exw|sale|selling)?price(usd|eur|gbp|cny|rmb|jpy|hkd|cad|aud)$/;
+const LEADING_CURRENCY_PREFIX_RE = /^(?:US\$|USD|EUR|GBP|CNY|RMB|HKD|JPY|CAD|AUD|[$€£¥￥])\s*/i;
+
+let xlsxModulePromise: Promise<typeof import('xlsx')> | null = null;
+async function loadXlsx() {
+  xlsxModulePromise ??= import('xlsx');
+  return xlsxModulePromise;
+}
 
 export type ParsedOrderRow = {
   rowNumber: number;
@@ -98,6 +133,7 @@ export type ParsedOrderRow = {
   unit: string;
   price: number | null;
   lineDue: string;
+  color: string;
   note: string;
   ownerRaw: string;
   ownerId: string;
@@ -106,6 +142,13 @@ export type ParsedOrderRow = {
   missingCustomer: boolean;
   errors: string[];
   warnings: string[];
+};
+
+export type DuplicatePoOrderRef = {
+  id: string;
+  code: string;
+  type: 'garment' | 'fabric';
+  status: string;
 };
 
 export type ParsedOrderGroup = {
@@ -127,6 +170,7 @@ export type ParsedOrderGroup = {
   totalQtySummary: string;
   totalAmount: number | null;
   duplicatePoOrderCodes: string[];
+  duplicatePoOrders: DuplicatePoOrderRef[];
   errors: string[];
   warnings: string[];
   valid: boolean;
@@ -152,12 +196,12 @@ function listSep(): string {
   return interfaceLocale() === 'en-US' ? ', ' : '、';
 }
 
-/** 去除空白与常见标点，用于表头匹配。 */
+/** 去除空白与常见标点（含 `#`/`.`/`/`/`()`），用于中英文外贸表头匹配。 */
 export function normalizeHeaderKey(raw: unknown): string {
   return String(raw ?? '')
     .replace(/^\uFEFF/, '')
     .replace(/[*＊]/g, '')
-    .replace(/[\s_\u3000()（）:：-]+/g, '')
+    .replace(/[\s_\u3000()（）:：#./／,，&-]+/g, '')
     .trim()
     .toLowerCase();
 }
@@ -225,8 +269,8 @@ export function parseCsvText(text: string): string[][] {
   return rows;
 }
 
-/** 读取 `.xlsx` / `.xls` / `.csv` 为二维原始单元格矩阵。 */
-export function parseSpreadsheetMatrix(input: ArrayBuffer | Uint8Array | string, fileName = ''): unknown[][] {
+/** 读取 `.xlsx` / `.xls` / `.csv` 为二维原始单元格矩阵（CSV 零依赖解析，Excel 按需动态加载 `xlsx`）。 */
+export async function parseSpreadsheetMatrix(input: ArrayBuffer | Uint8Array | string, fileName = ''): Promise<unknown[][]> {
   if (typeof input === 'string') {
     return parseCsvText(input);
   }
@@ -239,7 +283,8 @@ export function parseSpreadsheetMatrix(input: ArrayBuffer | Uint8Array | string,
     const decoded = new TextDecoder('utf-8').decode(bytes);
     return parseCsvText(decoded);
   }
-  let workbook: XLSX.WorkBook;
+  const XLSX = await loadXlsx();
+  let workbook: import('xlsx').WorkBook;
   try {
     workbook = XLSX.read(bytes, { type: 'array', cellDates: false, raw: true });
   } catch {
@@ -285,6 +330,18 @@ function cellText(raw: unknown): string {
   return String(raw).trim();
 }
 
+/** 将 Excel 1900 序列号纯算法转为 YYYY-MM-DD（无 `xlsx` 静态依赖）。 */
+function excelSerialToIsoDate(serial: number): string {
+  const wholeDays = Math.floor(serial);
+  if (wholeDays === 60) return '1900-02-29';
+  const epochMs = wholeDays < 60 ? Date.UTC(1899, 11, 31) : Date.UTC(1899, 11, 30);
+  const dt = new Date(epochMs + wholeDays * 86400000);
+  const y = dt.getUTCFullYear();
+  const m = dt.getUTCMonth() + 1;
+  const d = dt.getUTCDate();
+  return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+}
+
 /** 确定性解析日期单元格（支持 Excel 序列号、YYYY-MM-DD、YYYY/MM/DD、YYYY.MM.DD、YYYY年M月D日）。 */
 export function parseSpreadsheetDate(raw: unknown, label: string): { value: string; error?: string } {
   if (raw === null || raw === undefined || raw === '') return { value: '' };
@@ -293,11 +350,7 @@ export function parseSpreadsheetDate(raw: unknown, label: string): { value: stri
     if (!Number.isFinite(raw) || raw < 1 || raw > 2958465) {
       return { value: String(raw), error: ui`${field}日期数值无效` };
     }
-    const parsed = XLSX.SSF.parse_date_code(raw);
-    if (!parsed || !parsed.y || !parsed.m || !parsed.d) {
-      return { value: String(raw), error: ui`${field}日期格式无效` };
-    }
-    const iso = `${String(parsed.y).padStart(4, '0')}-${String(parsed.m).padStart(2, '0')}-${String(parsed.d).padStart(2, '0')}`;
+    const iso = excelSerialToIsoDate(raw);
     if (!isCalendarDay(iso)) return { value: iso, error: ui`${field}不是有效的日历日期` };
     return { value: iso };
   }
@@ -446,22 +499,33 @@ function applyCustomerContractDefaults(
 }
 
 function activeOrderPoLookup(orders: readonly MistOrder[]) {
-  const byCustomerPo = new Map<string, string[]>();
-  const byAnyPo = new Map<string, string[]>();
+  const byCustomerPo = new Map<string, DuplicatePoOrderRef[]>();
+  const byAnyPo = new Map<string, DuplicatePoOrderRef[]>();
   for (const order of orders) {
     const gov = (order as MistOrder & { governance?: OrderGovernanceFields }).governance;
     if (['void', 'cancelled'].includes(gov?.status || '')) continue;
     const po = (gov?.contract?.poNumber || '').trim().toLowerCase();
     if (!po) continue;
+    const ref: DuplicatePoOrderRef = {
+      id: order.id,
+      code: order.code,
+      type: order.type,
+      status: gov?.status || 'draft',
+    };
     const custKey = `${order.customerId}::${po}`;
-    byCustomerPo.set(custKey, [...(byCustomerPo.get(custKey) ?? []), order.code]);
-    byAnyPo.set(po, [...(byAnyPo.get(po) ?? []), order.code]);
+    byCustomerPo.set(custKey, [...(byCustomerPo.get(custKey) ?? []), ref]);
+    byAnyPo.set(po, [...(byAnyPo.get(po) ?? []), ref]);
   }
   return { byCustomerPo, byAnyPo };
 }
 
-function mapColumns(headerRow: unknown[]): { map: Partial<Record<OrderColumnKey, number>>; error?: string } {
+function mapColumns(headerRow: unknown[]): {
+  map: Partial<Record<OrderColumnKey, number>>;
+  priceHeaderCurrency: string;
+  error?: string;
+} {
   const map: Partial<Record<OrderColumnKey, number>> = {};
+  let priceHeaderCurrency = '';
   const normalizedHeaders = headerRow.map(normalizeHeaderKey);
   const aliasIndex = new Map<string, OrderColumnKey>();
   for (const [key, aliases] of Object.entries(ORDER_COLUMN_ALIASES) as Array<[OrderColumnKey, readonly string[]]>) {
@@ -472,12 +536,20 @@ function mapColumns(headerRow: unknown[]): { map: Partial<Record<OrderColumnKey,
   for (let i = 0; i < normalizedHeaders.length; i++) {
     const h = normalizedHeaders[i];
     if (!h) continue;
-    const key = aliasIndex.get(h);
+    let key = aliasIndex.get(h);
+    const priceCurrMatch = PRICE_CURRENCY_HEADER_RE.exec(h);
+    if (!key && priceCurrMatch) {
+      key = 'price';
+    }
     if (!key) continue;
     if (map[key] !== undefined) {
-      return { map, error: ui`表头包含重复列「${cellText(headerRow[i])}」` };
+      return { map, priceHeaderCurrency, error: ui`表头包含重复列「${cellText(headerRow[i])}」` };
     }
     map[key] = i;
+    if (key === 'price' && priceCurrMatch) {
+      const code = priceCurrMatch[1].toUpperCase();
+      priceHeaderCurrency = code === 'RMB' ? 'CNY' : code;
+    }
   }
   const missing: string[] = [];
   if (map.customer === undefined) missing.push(uiText('客户名/编号'));
@@ -486,9 +558,9 @@ function mapColumns(headerRow: unknown[]): { map: Partial<Record<OrderColumnKey,
   if (map.qty === undefined) missing.push(uiText('数量'));
   if (map.price === undefined) missing.push(uiText('单价'));
   if (missing.length) {
-    return { map, error: ui`缺少必需列：${missing.join(listSep())}。请先下载标准模板核对表头` };
+    return { map, priceHeaderCurrency, error: ui`缺少必需列：${missing.join(listSep())}。请先下载标准模板核对表头` };
   }
-  return { map };
+  return { map, priceHeaderCurrency };
 }
 
 /** 解析并校验订单批量导入表格（确定性分组聚合为草稿订单载荷）。 */
@@ -507,7 +579,7 @@ export function parseOrderImportRows(matrix: unknown[][], ctx: OrderImportContex
   if (headerIndex < 0) return empty(uiText('表格为空，请先填写至少一条订单明细'));
 
   const headerRow = matrix[headerIndex];
-  const { map, error: headerError } = mapColumns(headerRow);
+  const { map, priceHeaderCurrency, error: headerError } = mapColumns(headerRow);
   if (headerError) return empty(headerError);
 
   const dataSlice = matrix.slice(headerIndex + 1);
@@ -591,7 +663,12 @@ export function parseOrderImportRows(matrix: unknown[][], ctx: OrderImportContex
     const unit = cellText(getCell(cells, 'unit'));
     if (unit.length > 20) errors.push(uiText('单位最多 20 字'));
 
-    const priceRes = parseSpreadsheetNumber(getCell(cells, 'price'), '单价');
+    const priceCellRaw = getCell(cells, 'price');
+    const cleanedPriceCell =
+      typeof priceCellRaw === 'string'
+        ? cellText(priceCellRaw).replace(/^'/, '').replace(LEADING_CURRENCY_PREFIX_RE, '')
+        : priceCellRaw;
+    const priceRes = parseSpreadsheetNumber(cleanedPriceCell, '单价');
     if (priceRes.error) {
       errors.push(priceRes.error);
     } else if (priceRes.value === null) {
@@ -617,7 +694,10 @@ export function parseOrderImportRows(matrix: unknown[][], ctx: OrderImportContex
     const lineDueRes = parseSpreadsheetDate(getCell(cells, 'lineDue'), '条目交期');
     if (lineDueRes.error) errors.push(lineDueRes.error);
 
-    const note = cellText(getCell(cells, 'note'));
+    const color = cellText(getCell(cells, 'color'));
+    const rawNote = cellText(getCell(cells, 'note'));
+    const colorSegment = color ? `${uiText('颜色')}: ${color}` : '';
+    const note = rawNote && colorSegment ? `${rawNote} · ${colorSegment}` : rawNote || colorSegment;
     if (note.length > 300) errors.push(uiText('条目备注/客户行号最多 300 字'));
 
     const ownerRaw = cellText(getCell(cells, 'owner'));
@@ -654,6 +734,7 @@ export function parseOrderImportRows(matrix: unknown[][], ctx: OrderImportContex
       unit,
       price: priceRes.value,
       lineDue: lineDueRes.error ? '' : lineDueRes.value,
+      color,
       note,
       ownerRaw,
       ownerId: ownerRes.ownerId,
@@ -781,7 +862,7 @@ export function parseOrderImportRows(matrix: unknown[][], ctx: OrderImportContex
       }
     } else {
       const explicitCurrency = pickConsistent('币种', r => r.currencyRaw);
-      resolvedCurrency = explicitCurrency || (customer?.currency || 'USD').toUpperCase();
+      resolvedCurrency = explicitCurrency || priceHeaderCurrency || (customer?.currency || 'USD').toUpperCase();
       if (!/^[A-Z]{3}$/.test(resolvedCurrency)) {
         pushGroupLevelError(ui`币种「${resolvedCurrency}」无效（须为三位代码如 USD / EUR / CNY）`);
       }
@@ -791,18 +872,21 @@ export function parseOrderImportRows(matrix: unknown[][], ctx: OrderImportContex
       groupWarnings.push(uiText('未填 PO 号，已按单行建单；提交主单审批前需补填 PO/合同号'));
     }
 
-    // 重复 PO 提醒（不阻断建单，明确提示）
+    // 重复 PO 提醒（不阻断建单，明确提示并保留直达订单索引）
     let duplicatePoOrderCodes: string[] = [];
+    let duplicatePoOrders: DuplicatePoOrderRef[] = [];
     if (first.poNumber) {
       const poLower = first.poNumber.toLowerCase();
       const sameCust = first.customerId ? poLookup.byCustomerPo.get(`${first.customerId}::${poLower}`) : undefined;
       const anyCust = poLookup.byAnyPo.get(poLower);
       if (sameCust?.length) {
-        duplicatePoOrderCodes = sameCust;
-        groupWarnings.push(ui`重复 PO 提醒：该客户已有相同 PO「${first.poNumber}」（${sameCust.join(listSep())}）`);
+        duplicatePoOrders = sameCust;
+        duplicatePoOrderCodes = sameCust.map(o => o.code);
+        groupWarnings.push(ui`重复 PO 提醒：该客户已有相同 PO「${first.poNumber}」（${duplicatePoOrderCodes.join(listSep())}）`);
       } else if (anyCust?.length) {
-        duplicatePoOrderCodes = anyCust;
-        groupWarnings.push(ui`重复 PO 提醒：系统已有相同 PO「${first.poNumber}」（${anyCust.join(listSep())}）`);
+        duplicatePoOrders = anyCust;
+        duplicatePoOrderCodes = anyCust.map(o => o.code);
+        groupWarnings.push(ui`重复 PO 提醒：系统已有相同 PO「${first.poNumber}」（${duplicatePoOrderCodes.join(listSep())}）`);
       }
     }
 
@@ -895,6 +979,7 @@ export function parseOrderImportRows(matrix: unknown[][], ctx: OrderImportContex
       totalQtySummary,
       totalAmount,
       duplicatePoOrderCodes,
+      duplicatePoOrders,
       errors: groupErrors,
       warnings: groupWarnings,
       valid,
@@ -911,8 +996,9 @@ export function parseOrderImportRows(matrix: unknown[][], ctx: OrderImportContex
   };
 }
 
-/** 生成标准订单批量导入 `.xlsx` 模板（仅含合成占位示例，零真实商业数据）。 */
-export function buildOrderImportTemplateWorkbook(options: { defaultType?: 'garment' | 'fabric' } = {}): Uint8Array {
+/** 生成标准订单批量导入 `.xlsx` 模板（按需动态加载 `xlsx`，仅含合成占位示例，零真实商业数据）。 */
+export async function buildOrderImportTemplateWorkbook(options: { defaultType?: 'garment' | 'fabric' } = {}): Promise<Uint8Array> {
+  const XLSX = await loadXlsx();
   const defaultDomainLabel = options.defaultType === 'fabric' ? '面料' : '成衣';
   const defaultUnit = options.defaultType === 'fabric' ? '米' : '件';
   const sampleRows: Array<Array<string | number>> = [
@@ -1027,9 +1113,9 @@ export function buildOrderImportTemplateWorkbook(options: { defaultType?: 'garme
 }
 
 /** 触发下载标准订单批量导入模板 `.xlsx`。 */
-export function downloadOrderImportTemplate(options: { defaultType?: 'garment' | 'fabric' } = {}) {
-  const bytes = buildOrderImportTemplateWorkbook(options);
-  const blob = new Blob([bytes], {
+export async function downloadOrderImportTemplate(options: { defaultType?: 'garment' | 'fabric' } = {}) {
+  const bytes = await buildOrderImportTemplateWorkbook(options);
+  const blob = new Blob([bytes as unknown as BlobPart], {
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   });
   downloadGeneratedBlob(blob, '订单批量导入模板.xlsx');

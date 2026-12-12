@@ -156,10 +156,10 @@ function makeFixture() {
 }
 
 describe('orderExcelImport 纯解析与确定性校验', () => {
-  it('generates a round-trippable .xlsx template that parses into valid order.create payloads', () => {
+  it('generates a round-trippable .xlsx template that parses into valid order.create payloads', async () => {
     const { ctx, state, importCtx } = makeFixture();
-    const bytes = buildOrderImportTemplateWorkbook({ defaultType: 'garment' });
-    const matrix = parseSpreadsheetMatrix(bytes, '订单批量导入模板.xlsx');
+    const bytes = await buildOrderImportTemplateWorkbook({ defaultType: 'garment' });
+    const matrix = await parseSpreadsheetMatrix(bytes, '订单批量导入模板.xlsx');
     const parsed = parseOrderImportRows(matrix, importCtx);
 
     expect(parsed.fatalError).toBe('');
@@ -198,7 +198,7 @@ describe('orderExcelImport 纯解析与确定性校验', () => {
     expect(nextState.orders).toHaveLength(3);
   });
 
-  it('supports CSV parsing, customer code/normalized matching, owner lookup, domestic auto-CNY warning, and duplicate PO warning', () => {
+  it('supports CSV parsing, customer code/normalized matching, owner lookup, domestic auto-CNY warning, and duplicate PO warning', async () => {
     const { importCtx } = makeFixture();
     const csv = [
       ORDER_TEMPLATE_HEADERS.join(','),
@@ -207,7 +207,7 @@ describe('orderExcelImport 纯解析与确定性校验', () => {
       '示例客户B,PO-DOM-01,成衣,国内贸易,AW26,USD,,2026-12-10,内销夹克,Ignored En,JK-01,100,件,280,,,',
     ].join('\r\n');
 
-    const matrix = parseSpreadsheetMatrix(csv, 'orders.csv');
+    const matrix = await parseSpreadsheetMatrix(csv, 'orders.csv');
     const parsed = parseOrderImportRows(matrix, importCtx);
 
     expect(parsed.fatalError).toBe('');
@@ -221,6 +221,9 @@ describe('orderExcelImport 纯解析与确定性校验', () => {
     expect(g1.lineCount).toBe(2);
     expect(g1.payload?.lines[1].unit).toBe('米'); // 面料缺省单位为米
     expect(g1.duplicatePoOrderCodes).toEqual(['SO-G-2026-001']);
+    expect(g1.duplicatePoOrders).toEqual([
+      { id: 'existing-order-1', code: 'SO-G-2026-001', type: 'garment', status: 'draft' },
+    ]);
     expect(g1.warnings.some(w => w.includes('重复 PO 提醒'))).toBe(true);
 
     const g2 = parsed.groups[1];
@@ -274,9 +277,9 @@ describe('orderExcelImport 纯解析与确定性校验', () => {
     expect(conflictText).not.toContain('fabric');
   });
 
-  it('parses Excel date serials and inherits earliest line due when header due is blank', () => {
+  it('parses Excel date serials and inherits earliest line due when header due is blank', async () => {
     const { importCtx } = makeFixture();
-    // 2026-12-01 in Excel serial (days since 1899-12-30)
+    // 2026-10-15 in Excel serial (days since 1899-12-30)
     const wb = XLSX.utils.book_new();
     const ws = XLSX.utils.aoa_to_sheet([
       [...ORDER_TEMPLATE_HEADERS],
@@ -285,11 +288,50 @@ describe('orderExcelImport 纯解析与确定性校验', () => {
     ]);
     XLSX.utils.book_append_sheet(wb, ws, 'Sheet1');
     const bytes = new Uint8Array(XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer);
-    const parsed = parseOrderImportRows(parseSpreadsheetMatrix(bytes, 'test.xlsx'), importCtx);
+    const parsed = parseOrderImportRows(await parseSpreadsheetMatrix(bytes, 'test.xlsx'), importCtx);
 
     expect(parsed.validGroups).toHaveLength(1);
-    expect(parsed.validGroups[0].orderDate).toBe(parseSpreadsheetDate(46310, '下单日期').value);
+    expect(parseSpreadsheetDate(46310, '下单日期').value).toBe('2026-10-15');
+    expect(parseSpreadsheetDate(1, '下单日期').value).toBe('1900-01-01');
+    expect(parseSpreadsheetDate(60, '下单日期').error).toContain('不是有效的日历日期');
+    expect(parsed.validGroups[0].orderDate).toBe('2026-10-15');
     expect(parsed.validGroups[0].due).toBe('2026-12-05');
+  });
+
+  it('recognizes common international English PO headers (PO#, Style No., Unit Price (USD), ETD/Ex-Factory Date, Color, Buyer, Remarks) and merges Color into line note', async () => {
+    const { importCtx } = makeFixture();
+    const csv = [
+      'Buyer,PO#,Season,Style No.,Description,Color,Qty,Unit Price (USD),Ex-Factory Date,Remarks',
+      'C-001,PO-EN-100,AW26,ST-EN-01,Sample Wool Coat,Navy Blue,200,$28.50,2026-12-18,Line 10',
+      'C-001,PO-EN-100,AW26,ST-EN-02,Sample Wool Blazer,Charcoal,150,USD 34.00,2026-12-18,',
+    ].join('\n');
+
+    const matrix = await parseSpreadsheetMatrix(csv, 'buyer-po.csv');
+    const parsed = parseOrderImportRows(matrix, importCtx);
+
+    expect(parsed.fatalError).toBe('');
+    expect(parsed.validGroups).toHaveLength(1);
+    const group = parsed.validGroups[0];
+    expect(group.customerId).toBe('cust-1');
+    expect(group.poNumber).toBe('PO-EN-100');
+    // 表头 Unit Price (USD) 自动推断币种为 USD（覆盖客户默认 EUR）
+    expect(group.currency).toBe('USD');
+    expect(group.due).toBe('2026-12-18');
+    expect(group.lineCount).toBe(2);
+    expect(group.totalAmount).toBe(200 * 28.5 + 150 * 34);
+    expect(group.payload?.lines[0].note).toBe('Line 10 · 颜色: Navy Blue');
+    expect(group.payload?.lines[1].note).toBe('颜色: Charcoal');
+
+    // 再测 FOB Price + Ship Date / ETD + Style #
+    const csv2 = [
+      'Customer,PO Number,Season,Style #,Description,Qty,FOB Price,ETD',
+      '示例客户A,PO-EN-200,SS27,ST-FOB-1,Sample Fabric Twill,300,14.25,2027-03-10',
+    ].join('\n');
+    const parsed2 = parseOrderImportRows(await parseSpreadsheetMatrix(csv2, 'fob.csv'), importCtx);
+    expect(parsed2.fatalError).toBe('');
+    expect(parsed2.validGroups).toHaveLength(1);
+    expect(parsed2.validGroups[0].due).toBe('2027-03-10');
+    expect(parsed2.validGroups[0].payload?.lines[0].price).toBe(14.25);
   });
 
   it('rejects missing required headers or empty tables cleanly', () => {

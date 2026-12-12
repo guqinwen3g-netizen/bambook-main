@@ -32,7 +32,8 @@
 .mist-mono { font-family: var(--mist-font-mono); font-size: .86em; letter-spacing: -.01em; }
 .mist-muted { color: var(--mist-ink-3); }
 .mist-secondary { color: var(--mist-ink-2); }
-.mist-num { font-variant-numeric: tabular-nums; }
+.mist-num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.mist-clamp-2 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .mist-eyebrow { font-size: var(--mist-text-xs); letter-spacing: var(--mist-tracking-caps); color: var(--mist-ink-3); }
 .mist-h1 { font-size: var(--mist-text-4xl); font-weight: var(--mist-fw-regular); letter-spacing: var(--mist-tracking-tight); line-height: 1.15; }
 .mist-h2 { font-size: var(--mist-text-xl); font-weight: var(--mist-fw-medium); line-height: 1.3; }
@@ -349,12 +350,13 @@ div.mist-note, p.mist-note { display: flex; flex-wrap: wrap; margin-top: 2px; }
 .mist-signature-line { position: absolute; height: 1px; background: var(--mist-ink-3); opacity: .5; pointer-events: none; }
 .mist-signature-hint { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); color: var(--mist-ink-3); font-size: var(--mist-text-sm); pointer-events: none; }
 .mist-signature-ink { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
-.mist-signature-clear { position: absolute; top: 8px; right: 8px; height: 26px; padding: 0 10px; border: 0; border-radius: var(--mist-r-pill); background: var(--mist-card); color: var(--mist-ink-2); font: inherit; font-size: var(--mist-text-xs); cursor: pointer; opacity: 0; transition: opacity var(--mist-dur), color var(--mist-dur-fast); }
-.mist-signature[data-inked] .mist-signature-clear { opacity: 1; }
-.mist-signature-clear:hover { color: var(--mist-ink); }
-.mist-signature-clear:focus-visible { outline: none; box-shadow: var(--mist-focus); opacity: 1; }
-.mist-signature-clear:disabled { cursor: default; }
-@media (prefers-reduced-motion: reduce) { .mist-signature-pad, .mist-signature-clear { transition: none; } }
+.mist-signature-actions { position: absolute; top: 8px; right: 8px; display: inline-flex; align-items: center; gap: 6px; }
+.mist-signature-undo, .mist-signature-clear { height: 26px; padding: 0 10px; border: 0; border-radius: var(--mist-r-pill); background: var(--mist-card); color: var(--mist-ink-2); font: inherit; font-size: var(--mist-text-xs); cursor: pointer; opacity: 0; transition: opacity var(--mist-dur), color var(--mist-dur-fast); }
+.mist-signature[data-inked] :is(.mist-signature-undo, .mist-signature-clear) { opacity: 1; }
+:is(.mist-signature-undo, .mist-signature-clear):hover:not(:disabled) { color: var(--mist-ink); }
+:is(.mist-signature-undo, .mist-signature-clear):focus-visible { outline: none; box-shadow: var(--mist-focus); opacity: 1; }
+:is(.mist-signature-undo, .mist-signature-clear):disabled { cursor: default; }
+@media (prefers-reduced-motion: reduce) { .mist-signature-pad, .mist-signature-undo, .mist-signature-clear { transition: none; } }
 
 /* ── 印章缩略图：填充底方块，图片按原比例居中 ── */
 .mist-seal-image { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 48px; height: 48px; border-radius: var(--mist-r-md); background: var(--mist-fill); color: var(--mist-ink-3); overflow: hidden; }

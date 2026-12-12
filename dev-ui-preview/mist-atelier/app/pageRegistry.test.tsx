@@ -2,7 +2,7 @@
 import React,{act} from 'react';
 import {createRoot} from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
-import { MODULE_VIEWS, PageLoadBoundary, page, preloadPage } from './pageRegistry';
+import { buildPages, MODULE_VIEWS, PageLoadBoundary, page, pagePreloadKey, preloadPage } from './pageRegistry';
 import { FULFILLMENT_PAGES } from './pages/modules/FulfillmentPages';
 import { MARKET_PAGES } from './pages/modules/MarketPages';
 import { PLATFORM_PAGES } from './pages/modules/PlatformPages';
@@ -11,6 +11,13 @@ it('lists exactly the views each module file exports', () => {
   expect([...MODULE_VIEWS.FULFILLMENT_PAGES].sort()).toEqual(Object.keys(FULFILLMENT_PAGES).sort());
   expect([...MODULE_VIEWS.MARKET_PAGES].sort()).toEqual(Object.keys(MARKET_PAGES).sort());
   expect([...MODULE_VIEWS.PLATFORM_PAGES].sort()).toEqual(Object.keys(PLATFORM_PAGES).sort());
+});
+
+it('assigns every market, platform, and fulfillment view its own independent lazy chunk loader', () => {
+  const pages = buildPages(false);
+  const views = Object.values(MODULE_VIEWS).flat();
+  const keys = views.map(view => pagePreloadKey(pages[view]));
+  expect(new Set(keys).size).toBe(views.length);
 });
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;

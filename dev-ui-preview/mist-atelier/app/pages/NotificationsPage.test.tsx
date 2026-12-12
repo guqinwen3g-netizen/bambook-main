@@ -9,6 +9,7 @@ const seam = vi.hoisted(() => ({ value: null as any, route: { view: 'notificatio
 vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => seam.value }));
 vi.mock('../runtime/auth', () => { const useMistSession = () => seam.session; return { useMistSession, useOptionalMistSession: useMistSession }; });
 import { NotificationsPage, notificationRows } from './NotificationsPage';
+import { NotificationCenter, NotificationToast } from '../runtime/NotificationCenter';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root | undefined, host: HTMLElement, count = 0;
 const go = vi.fn();
@@ -86,5 +87,43 @@ describe('notification center', () => {
     await click(button('全部标为已读'));
     seam.value.commandRecovery = { workspaceId: 'w1', requestId: 'other', actorId: 'owner', revision: 1 }; act(paint);
     expect(host.textContent).toContain('通知操作未完成'); expect(host.textContent).toContain('没有权限');
+  });
+  it('adds hover titles and mist-num timestamps on NotificationsPage, NotificationCenter and NotificationToast', () => {
+    render();
+    const nameEl = host.querySelector<HTMLElement>('.mist-obj-name');
+    const metaEl = host.querySelector<HTMLElement>('.mist-obj-meta');
+    const timeEl = host.querySelector<HTMLElement>('time.mist-num');
+    expect(nameEl?.getAttribute('title')).toBe('QC 报告已回传');
+    expect(metaEl?.getAttribute('title')).toBe('样品评审通过');
+    expect(timeEl).not.toBeNull();
+
+    const drawerHost = document.createElement('div');
+    document.body.append(drawerHost);
+    const drawerRoot = createRoot(drawerHost);
+    const sample = notes()[0] as any;
+    act(() => drawerRoot.render(
+      <MistRoot>
+        <NotificationCenter
+          open
+          onClose={vi.fn()}
+          items={[sample]}
+          digest={[{ id: 'd1', label: '今日待审报价', detail: '2 份待复核', target: { view: 'quotations' } }]}
+          digestEnabled
+          onOpenItem={vi.fn()}
+          onOpenDigest={vi.fn()}
+          onReadAll={vi.fn()}
+          onViewAll={vi.fn()}
+        />
+        <NotificationToast items={[sample]} onOpen={vi.fn()} onOpenAll={vi.fn()} onDismiss={vi.fn()} />
+      </MistRoot>,
+    ));
+    const drawerTitles = [...document.body.querySelectorAll<HTMLElement>('.mist-notice-title')];
+    const drawerMetas = [...document.body.querySelectorAll<HTMLElement>('.mist-notice-meta')];
+    expect(drawerTitles.some(el => el.getAttribute('title') === 'QC 报告已回传')).toBe(true);
+    expect(drawerTitles.some(el => el.getAttribute('title') === '今日待审报价')).toBe(true);
+    expect(drawerMetas.some(el => el.getAttribute('title')?.includes('样品评审通过'))).toBe(true);
+    expect(document.body.querySelectorAll('.mist-notice-meta time.mist-num').length).toBeGreaterThanOrEqual(2);
+    act(() => drawerRoot.unmount());
+    drawerHost.remove();
   });
 });

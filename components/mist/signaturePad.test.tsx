@@ -13,7 +13,11 @@ async function render(onChange: (value: SignatureValue | null) => void, disabled
   await act(async () => root!.render(<Field label="批准签字"><SignaturePad onChange={onChange} disabled={disabled} /></Field>));
   const pad = host.querySelector('.mist-signature-pad') as HTMLDivElement;
   pad.getBoundingClientRect = () => ({ left: 0, top: 0, width: 480, height: 168, right: 480, bottom: 168, x: 0, y: 0, toJSON: () => ({}) });
-  return { pad, clear: host.querySelector('.mist-signature-clear') as HTMLButtonElement };
+  return {
+    pad,
+    undo: host.querySelector('.mist-signature-undo') as HTMLButtonElement,
+    clear: host.querySelector('.mist-signature-clear') as HTMLButtonElement,
+  };
 }
 const pointer = (type: string, x: number, y: number) => Object.assign(new MouseEvent(type, { bubbles: true, clientX: x, clientY: y, button: 0 }), { pointerId: 1 });
 async function stroke(pad: HTMLElement, points: Array<[number, number]>) {
@@ -76,4 +80,54 @@ it('records nothing while the pad has no measured size', async () => {
   await stroke(pad, [[60, 100], [120, 90], [180, 110]]);
   expect(onChange).not.toHaveBeenCalled();
   expect(pad.getAttribute('aria-label')).toBe('手写签字：未签');
+});
+
+it('undoes the last stroke immediately and emits null once all strokes are removed', async () => {
+  const onChange = vi.fn();
+  const { pad, undo, clear } = await render(onChange);
+  expect(undo.disabled).toBe(true);
+  await stroke(pad, [[40, 100], [90, 80], [140, 100]]);
+  const firstSvg = (onChange.mock.calls.at(-1)![0] as SignatureValue).svg;
+  await stroke(pad, [[180, 90], [240, 75], [300, 95]]);
+  expect((onChange.mock.calls.at(-1)![0] as SignatureValue).strokes).toBe(2);
+  expect(undo.disabled).toBe(false);
+
+  await act(async () => undo.click());
+  const afterOneUndo = onChange.mock.calls.at(-1)![0] as SignatureValue;
+  expect(afterOneUndo.strokes).toBe(1);
+  expect(afterOneUndo.svg).toBe(firstSvg);
+  expect(undo.disabled).toBe(false);
+  expect(clear.disabled).toBe(false);
+
+  await act(async () => undo.click());
+  expect(onChange.mock.calls.at(-1)![0]).toBeNull();
+  expect(pad.getAttribute('aria-label')).toBe('手写签字：未签');
+  expect(undo.disabled).toBe(true);
+  expect(clear.disabled).toBe(true);
+});
+
+it('clears immediately without animation lock when prefers-reduced-motion is reduce', async () => {
+  const originalMatchMedia = window.matchMedia;
+  const raf = vi.fn();
+  vi.stubGlobal('requestAnimationFrame', raf);
+  Object.defineProperty(window, 'matchMedia', {
+    configurable: true,
+    writable: true,
+    value: (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)', media: query, onchange: null, addEventListener: () => {}, removeEventListener: () => {}, addListener: () => {}, removeListener: () => {}, dispatchEvent: () => false }),
+  });
+  try {
+    const onChange = vi.fn();
+    const { pad, clear } = await render(onChange);
+    await stroke(pad, [[60, 100], [140, 80], [220, 110]]);
+    await act(async () => clear.click());
+    expect(raf).not.toHaveBeenCalled();
+    expect(onChange.mock.calls.at(-1)![0]).toBeNull();
+    expect(pad.getAttribute('aria-label')).toBe('手写签字：未签');
+    // Immediately ready to sign again without waiting for rewind.
+    await stroke(pad, [[70, 90], [130, 100]]);
+    expect((onChange.mock.calls.at(-1)![0] as SignatureValue).strokes).toBe(1);
+  } finally {
+    Object.defineProperty(window, 'matchMedia', { configurable: true, writable: true, value: originalMatchMedia });
+    vi.unstubAllGlobals();
+  }
 });
