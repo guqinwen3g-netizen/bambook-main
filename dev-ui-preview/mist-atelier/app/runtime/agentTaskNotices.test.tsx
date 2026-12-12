@@ -108,3 +108,39 @@ it('clears stale content on a permission failure and does not expose a second ac
  expect(await pending).toEqual(expect.objectContaining({message:'账号或公司已切换'}));
  expect(current.items).toEqual([]);
 });
+it('skips 15s polling when document is hidden and throttles focus refreshes with a 10s cooldown',async()=>{
+ vi.useFakeTimers();
+ vi.setSystemTime(new Date('2026-12-12T00:00:00Z'));
+ const own=Object.getOwnPropertyDescriptor(document,'hidden');
+ Object.defineProperty(document,'hidden',{configurable:true,value:false});
+ const request=vi.fn(async()=>({items:[notice()]}));
+ try{
+  await paint('sales:workspace',request);
+  expect(request).toHaveBeenCalledTimes(1);
+
+  // Hidden tab skips 15s background polling
+  Object.defineProperty(document,'hidden',{configurable:true,value:true});
+  await act(async()=>{await vi.advanceTimersByTimeAsync(45_000);});
+  expect(request).toHaveBeenCalledTimes(1);
+
+  // Returning to foreground via visibilitychange (same browser window tab switch, no window.focus) refreshes immediately
+  Object.defineProperty(document,'hidden',{configurable:true,value:false});
+  await act(async()=>{document.dispatchEvent(new Event('visibilitychange'));await Promise.resolve();});
+  expect(request).toHaveBeenCalledTimes(2);
+
+  // Focus/visibilitychange within 10s cooldown is skipped
+  await act(async()=>{await vi.advanceTimersByTimeAsync(5_000);window.dispatchEvent(new Event('focus'));document.dispatchEvent(new Event('visibilitychange'));await Promise.resolve();});
+  expect(request).toHaveBeenCalledTimes(2);
+
+  // Focus after 10s cooldown triggers a load
+  await act(async()=>{await vi.advanceTimersByTimeAsync(5_000);window.dispatchEvent(new Event('focus'));await Promise.resolve();});
+  expect(request).toHaveBeenCalledTimes(3);
+
+  // Explicit agent-task-update event bypasses 10s focus cooldown
+  await act(async()=>{window.dispatchEvent(new Event('bambook:agent-task-update'));await Promise.resolve();});
+  expect(request).toHaveBeenCalledTimes(4);
+ }finally{
+  if(own)Object.defineProperty(document,'hidden',own);
+  else delete (document as any).hidden;
+ }
+});

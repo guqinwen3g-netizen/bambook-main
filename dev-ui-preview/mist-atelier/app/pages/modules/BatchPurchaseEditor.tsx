@@ -18,6 +18,7 @@ import {
   Mono,
   PageHeader,
   Pill,
+  SearchField,
   Select,
   TextArea,
   TextInput,
@@ -26,7 +27,7 @@ import {
 } from '../../../../../components/mist';
 import { MistCommandError, lineAmount, type MistCommand, type MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { assertGarmentProcurement, garmentFinishedPurchaseProblem } from '../../../../../server/src/shared/mistInternalFabric';
-import { procurementCurrencyProblem } from '../../../../../server/src/shared/mistProcurementCurrency';
+import { isDomesticSupplier, procurementCurrencyProblem } from '../../../../../server/src/shared/mistProcurementCurrency';
 import { productionSupplierUnavailableReason } from '../../../../../server/src/shared/mistSupplierStatus';
 import { relationHoldReason } from '../../../../../server/src/shared/mistRelationHold';
 import { uiText, ui } from '../../../../../services/interfaceLanguage';
@@ -61,6 +62,29 @@ function factoryDue(orderDue: string | undefined, day: string) {
   if (!orderDue || !/^\d{4}-\d{2}-\d{2}$/.test(orderDue)) return day;
   const due = new Date(Date.parse(orderDue + 'T00:00:00Z') - 10 * 86400000).toISOString().slice(0, 10);
   return due > day ? due : day;
+}
+
+/** 根据供应商档案默认币种及同供应商最近采购单，推导合并采购的默认币种与常用付款条件。 */
+export function supplierBatchDefaults(state: MistState, supplierId: string): { currency?: string; terms?: string } {
+  const supplier = state.market.suppliers.find(s => s.id === supplierId);
+  if (!supplier) return {};
+  const recent = (state.fulfillment?.purchases ?? [])
+    .filter(p => p.supplierId === supplierId && p.state !== 'cancelled')
+    .slice()
+    .reverse()
+    .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  const rawDefault = (supplier.defaultCurrency || '').trim().toUpperCase();
+  let currency: string | undefined;
+  if (/^[A-Z]{3}$/.test(rawDefault) && !procurementCurrencyProblem(supplier, rawDefault)) {
+    currency = rawDefault;
+  } else if (isDomesticSupplier(supplier)) {
+    currency = 'CNY';
+  } else {
+    const recentCur = recent.find(p => /^[A-Z]{3}$/.test((p.currency || '').trim().toUpperCase()) && !procurementCurrencyProblem(supplier, p.currency))?.currency;
+    if (recentCur) currency = recentCur.trim().toUpperCase();
+  }
+  const terms = recent.find(p => !!p.terms?.trim())?.terms?.trim();
+  return { currency, terms };
 }
 
 export function BatchPurchaseEditor({
@@ -98,15 +122,19 @@ export function BatchPurchaseEditor({
   const [kindChoice, setKindChoice] = React.useState(defaultKind);
   const [supplierId, setSupplierId] = React.useState('');
   const [currency, setCurrency] = React.useState('CNY');
+  const [currencyTouched, setCurrencyTouched] = React.useState(false);
   const [due, setDue] = React.useState(() => {
     const order = initialOrderId ? eligibleOrderMap.get(initialOrderId) : eligibleOrders[0];
     return factoryDue(order?.due, today());
   });
   const [terms, setTerms] = React.useState('');
+  const [termsTouched, setTermsTouched] = React.useState(false);
   const [destination, setDestination] = React.useState('');
   const [note, setNote] = React.useState('');
   const [iqcRequired, setIqcRequired] = React.useState(false);
   const [showFulfilled, setShowFulfilled] = React.useState(false);
+  const [lineQuery, setLineQuery] = React.useState('');
+  const [batchPrice, setBatchPrice] = React.useState('');
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState('');
 
@@ -158,8 +186,36 @@ export function BatchPurchaseEditor({
   const orderScopedRows = orderFilter === 'all' ? rows : rows.filter(r => r.orderId === orderFilter);
   const isMaterialMode = kindChoice.startsWith('material:');
   const hiddenFulfilledCount = isMaterialMode || showFulfilled ? 0 : orderScopedRows.filter(r => r.remainingQty <= 0 && !r.checked).length;
-  const visibleRows = isMaterialMode || showFulfilled ? orderScopedRows : orderScopedRows.filter(r => r.remainingQty > 0 || r.checked);
+  const baseVisibleRows = isMaterialMode || showFulfilled ? orderScopedRows : orderScopedRows.filter(r => r.remainingQty > 0 || r.checked);
+  const lineNeedle = lineQuery.trim().toLowerCase();
+  const visibleRows = lineNeedle
+    ? baseVisibleRows.filter(r => `${r.orderCode} ${r.style} ${r.name} ${r.description} ${r.lineNote}`.toLowerCase().includes(lineNeedle))
+    : baseVisibleRows;
   const selectedRows = rows.filter(r => r.checked);
+
+  const handleSupplierChange = (nextSupplierId: string) => {
+    setSupplierId(nextSupplierId);
+    if (!nextSupplierId) {
+      if (!currencyTouched) setCurrency('CNY');
+      if (!termsTouched) setTerms('');
+      return;
+    }
+    const defaults = supplierBatchDefaults(state, nextSupplierId);
+    if (!currencyTouched) {
+      setCurrency(defaults.currency || 'CNY');
+    }
+    if (!termsTouched) {
+      setTerms(defaults.terms || '');
+    }
+  };
+
+  const applyBatchPrice = () => {
+    const num = Number(batchPrice);
+    if (!selectedRows.length || !Number.isFinite(num) || num <= 0) return;
+    const priceText = batchPrice.trim();
+    setRows(prev => prev.map(row => row.checked ? { ...row, price: priceText } : row));
+    toast(ui`已为 ${selectedRows.length} 个已选条目填入单价 ${priceText} ${currency}`);
+  };
 
   const updateRow = (lineId: string, patch: Partial<LineDraft>) => {
     setRows(prev => prev.map(row => row.lineId === lineId ? { ...row, ...patch } : row));
@@ -411,7 +467,7 @@ export function BatchPurchaseEditor({
                   aria-label={uiText('供应商')}
                   value={supplierId}
                   options={[emptyOption, ...suppliers]}
-                  onChange={e => setSupplierId(e.target.value)}
+                  onChange={e => handleSupplierChange(e.target.value)}
                 />
               </Field>
               <Field label={uiText('币种')} required>
@@ -420,7 +476,7 @@ export function BatchPurchaseEditor({
                   options={CURRENCIES}
                   strict
                   value={currency}
-                  onChange={setCurrency}
+                  onChange={v => { setCurrency(v); setCurrencyTouched(true); }}
                 />
               </Field>
               <Field label={uiText('要求交期')} required>
@@ -428,10 +484,11 @@ export function BatchPurchaseEditor({
               </Field>
               <Field label={uiText('付款条件')} required>
                 <OptionInput
+                  key={termsTouched ? 'touched' : supplierId || 'none'}
                   ariaLabel={uiText('付款条件')}
                   options={SUPPLIER_PAYMENT_TERMS}
                   value={terms}
-                  onChange={setTerms}
+                  onChange={v => { setTerms(v); setTermsTouched(true); }}
                   placeholder="如：月结30天 / 30%定金"
                 />
               </Field>
@@ -460,13 +517,40 @@ export function BatchPurchaseEditor({
           <CardHeader
             title={ui`2. 勾选来源订单条目（已选 ${selectedRows.length} 项）`}
             tools={
-              <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}>
+              <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                <SearchField
+                  value={lineQuery}
+                  onChange={setLineQuery}
+                  placeholder={uiText('搜索订单、款号或品名')}
+                  style={{ minWidth: 180, maxWidth: 240 }}
+                />
                 <Dropdown
                   label={uiText('订单')}
                   value={orderFilter}
                   onChange={setOrderFilter}
                   options={[{ value: 'all', label: '全部可用订单' }, ...eligibleOrders.map(o => ({ value: o.id, label: o.code }))]}
                 />
+                <div className="mist-row" style={{ gap: 6, alignItems: 'center' }}>
+                  <TextInput
+                    type="number"
+                    step="any"
+                    min={0}
+                    placeholder={ui`统一单价 (${currency})`}
+                    aria-label={uiText('批量填入统一单价')}
+                    style={{ width: 132 }}
+                    value={batchPrice}
+                    onChange={e => setBatchPrice(e.target.value)}
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="quiet"
+                    disabled={busy || !selectedRows.length || !(Number(batchPrice) > 0)}
+                    onClick={applyBatchPrice}
+                  >
+                    {uiText('批量填单价')}
+                  </Button>
+                </div>
                 <Button type="button" size="sm" variant="quiet" icon={CheckSquare} onClick={() => toggleVisible(true)}>{uiText('全选当前')}</Button>
                 <Button type="button" size="sm" variant="quiet" icon={Square} onClick={() => toggleVisible(false)}>{uiText('取消全选')}</Button>
                 {!isMaterialMode && (hiddenFulfilledCount > 0 || showFulfilled) && (
@@ -486,8 +570,8 @@ export function BatchPurchaseEditor({
             empty={
               <EmptyState
                 compact
-                title={uiText(hiddenFulfilledCount > 0 ? `当前订单条目已全部下过主采购单（已隐藏 ${hiddenFulfilledCount} 项）` : '当前业务板块暂无可用订单条目')}
-                action={hiddenFulfilledCount > 0 ? <Button type="button" onClick={() => setShowFulfilled(true)}>{ui`显示已采满 (${hiddenFulfilledCount})`}</Button> : undefined}
+                title={uiText(lineNeedle ? '没有匹配的订单条目' : hiddenFulfilledCount > 0 ? `当前订单条目已全部下过主采购单（已隐藏 ${hiddenFulfilledCount} 项）` : '当前业务板块暂无可用订单条目')}
+                action={lineNeedle ? <Button type="button" onClick={() => setLineQuery('')}>{uiText('清空搜索')}</Button> : hiddenFulfilledCount > 0 ? <Button type="button" onClick={() => setShowFulfilled(true)}>{ui`显示已采满 (${hiddenFulfilledCount})`}</Button> : undefined}
               />
             }
           />

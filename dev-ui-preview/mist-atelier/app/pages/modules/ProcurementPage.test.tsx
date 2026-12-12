@@ -639,7 +639,7 @@ it('opens SettlementSubmitDialog in-place once goods are delivered even without 
   render('done');await click(getByRole(host,'button',{name:'提交结算'}));
   expect(go).not.toHaveBeenCalledWith('payment-vouchers','done',{section:'payables'});
   const dialog=getByRole(document.body,'dialog',{name:'提交结算'});
-  await act(async()=>dialog.querySelector<HTMLInputElement>('[data-settle-receipt="rc-done"] input')!.click());
+  expect(dialog.querySelector<HTMLInputElement>('[data-settle-receipt="rc-done"] input')!.checked).toBe(true);
   store.run.mockResolvedValueOnce({result:{id:'st-new'}});
   await click(getByRole(dialog,'button',{name:'提交复核'}));
   expect(store.run).toHaveBeenCalledWith(expect.objectContaining({type:'payable.settlement.submit',payload:expect.objectContaining({purchaseId:'done',receiptIds:['rc-done']})}));

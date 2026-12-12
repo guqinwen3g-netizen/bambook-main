@@ -31,13 +31,27 @@ export function computeCartonEnd(from: string, plannedQuantity: number, perCarto
   };
 }
 
+/** 预览起止箱号段箱数，同时校验前缀一致与范围合法。 */
+export function previewCartonRange(from: string, to: string): { count: number; error?: string } {
+  const f = from.trim(), t = to.trim();
+  if (!f || !t) return { count: 0 };
+  const a = /^(.*?)(\d+)$/.exec(f), b = /^(.*?)(\d+)$/.exec(t);
+  if (!a || !b || a[1] !== b[1]) return { count: 0, error: '起止箱号须为同一前缀的数字' };
+  const start = Number(a[2]), end = Number(b[2]);
+  if (end < start) return { count: 0, error: '结束箱号不能小于开始箱号' };
+  const count = end - start + 1;
+  if (count > 2000) return { count: 0, error: '一次最多 2000 箱' };
+  return { count };
+}
+
 /** Carton range "1–50, 24 pcs each" for garments. Leading zeros and a prefix are kept (C001–C050). */
-export function expandCartonRange(input: { from: string; to: string; quantity: number; netWeight: number; grossWeight: number; volume: number; assortment?: PackingSku[] }, source: Pick<Source, 'lineId' | 'productionId'>): PackingRow[] {
+export function expandCartonRange(input: { from: string; to: string; quantity: number; netWeight: number; grossWeight: number; volume: number; assortment?: PackingSku[]; tailQuantity?: number }, source: Pick<Source, 'lineId' | 'productionId'>): PackingRow[] {
   const a = /^(.*?)(\d+)$/.exec(input.from.trim()), b = /^(.*?)(\d+)$/.exec(input.to.trim());
   if (!a || !b || a[1] !== b[1]) throw new Error('起止箱号须为同一前缀的数字');
   const start = Number(a[2]), end = Number(b[2]), width = a[2].length;
   if (end < start) throw new Error('结束箱号不能小于开始箱号');
-  if (end - start + 1 > 2000) throw new Error('一次最多 2000 箱');
+  const hasTail = !!(input.tailQuantity && input.tailQuantity > 0);
+  if (end - start + 1 + (hasTail ? 1 : 0) > 2000) throw new Error('一次最多 2000 箱');
   if (!(input.quantity > 0)) throw new Error('每箱数量须大于零');
   if (!(input.netWeight > 0)) throw new Error('每箱净重须大于零');
   if (input.grossWeight < input.netWeight) throw new Error('毛重不能小于净重');
@@ -45,7 +59,7 @@ export function expandCartonRange(input: { from: string; to: string; quantity: n
     const sum = input.assortment.reduce((acc, cell) => acc + cell.quantity, 0);
     if (sum !== input.quantity) throw new Error(`每箱分色分码合计（${sum}）须等于每箱数量（${input.quantity}）`);
   }
-  return Array.from({ length: end - start + 1 }, (_, i) => ({
+  const rows: PackingRow[] = Array.from({ length: end - start + 1 }, (_, i) => ({
     ...source,
     carton: a[1] + String(start + i).padStart(width, '0'),
     quantity: input.quantity,
@@ -55,6 +69,23 @@ export function expandCartonRange(input: { from: string; to: string; quantity: n
     note: '',
     ...(input.assortment?.length ? { assortment: input.assortment.map(cell => ({ ...cell })) } : {}),
   }));
+  if (hasTail) {
+    const tailQty = r4(input.tailQuantity!);
+    const ratio = tailQty / input.quantity;
+    const tailNet = Math.max(0.01, Math.round(input.netWeight * ratio * 100) / 100);
+    const tare = Math.max(0, input.grossWeight - input.netWeight);
+    const tailGross = Math.max(tailNet, Math.round((tailNet + tare) * 100) / 100);
+    rows.push({
+      ...source,
+      carton: a[1] + String(end + 1).padStart(width, '0'),
+      quantity: tailQty,
+      netWeight: tailNet,
+      grossWeight: tailGross,
+      volume: input.volume,
+      note: '尾箱',
+    });
+  }
+  return rows;
 }
 /** Fabric packing list: one roll per line, "roll quantity netKg grossKg [m³]". */
 export function parseRollPacking(raw: string, source: Pick<Source, 'lineId' | 'productionId'>, fabricColor?: string): PackingRow[] {
@@ -82,11 +113,13 @@ export function PackingRangeDialog({ fabric, sources, lots, unit, onClose, onApp
   const [fabricColor, setFabricColor] = React.useState('');
   const [useAssortment, setUseAssortment] = React.useState(false);
   const [assortGrid, setAssortGrid] = React.useState<Record<string, number>>({});
+  const [includeTailCarton, setIncludeTailCarton] = React.useState(false);
   const picked = sources.find(s => s.value === source), lotOptions = lots.filter(l => l.lineId === picked?.lineId && l.stock.rolls?.length);
 
   React.useEffect(() => {
     setAssortGrid({});
     setUseAssortment(false);
+    setIncludeTailCarton(false);
     setFabricColor(picked?.fabricColors?.length === 1 ? picked.fabricColors[0] : '');
   }, [source]);
 
@@ -104,6 +137,7 @@ export function PackingRangeDialog({ fabric, sources, lots, unit, onClose, onApp
   };
 
   const suggested = !fabric && picked?.plannedQuantity ? computeCartonEnd(range.from, picked.plannedQuantity, Number(range.quantity)) : null;
+  const tailActive = !fabric && includeTailCarton && !!suggested && suggested.remainder > 0 && range.to.trim() === suggested.to;
 
   const apply = () => {
     try {
@@ -119,14 +153,17 @@ export function PackingRangeDialog({ fabric, sources, lots, unit, onClose, onApp
           grossWeight: Number(range.grossWeight || 0),
           volume: Number(range.volume || 0),
           ...(useAssortment && assortmentList.length ? { assortment: assortmentList } : {}),
+          ...(tailActive && suggested ? { tailQuantity: suggested.remainder } : {}),
         }, target);
       onApply(rows, replace);
     } catch (e) { setError(e instanceof Error ? e.message : '请核对录入'); }
   };
-  const count = !fabric && /\d+$/.test(range.to) && /\d+$/.test(range.from) ? Number(/\d+$/.exec(range.to)![0]) - Number(/\d+$/.exec(range.from)![0]) + 1 : 0;
+  const rangePreview = !fabric ? previewCartonRange(range.from, range.to) : { count: 0 };
+  const count = rangePreview.count;
+  const previewError = rangePreview.error || (tailActive && count + 1 > 2000 ? '一次最多 2000 箱' : undefined);
   const set = (key: keyof typeof range) => (e: React.ChangeEvent<HTMLInputElement>) => setRange(v => ({ ...v, [key]: e.target.value }));
   return <Dialog open title={uiText(fabric ? '按码单装箱' : '按箱号段装箱')} width={720} onClose={onClose}
-    footer={<>{!fabric && count > 0 && Number(range.quantity) > 0 && <span className="mist-note">{ui`${count} 箱 · 合计 ${r4(count * Number(range.quantity))} ${picked ? unit(picked.lineId) : ''}`}</span>}<span className="mist-spacer" /><Button onClick={onClose}>{uiText('取消')}</Button><Button variant="primary" onClick={apply}>{uiText('生成装箱行')}</Button></>}>
+    footer={<>{!fabric && previewError ? <span className="mist-note mist-tone-bad">{uiText(previewError)}</span> : !fabric && count > 0 && Number(range.quantity) > 0 && <span className="mist-note">{tailActive && suggested ? ui`${count} 箱 + 1 尾箱 · 合计 ${r4(count * Number(range.quantity) + suggested.remainder)} ${picked ? unit(picked.lineId) : ''}` : ui`${count} 箱 · 合计 ${r4(count * Number(range.quantity))} ${picked ? unit(picked.lineId) : ''}`}</span>}<span className="mist-spacer" /><Button onClick={onClose}>{uiText('取消')}</Button><Button variant="primary" onClick={apply}>{uiText('生成装箱行')}</Button></>}>
     {error && <Banner tone="bad" title={uiText('未能生成')}>{uiText(error)}</Banner>}
     <FormGrid>
       <Field label={uiText('条目')} required full><Select aria-label={uiText('条目')} value={source} options={sources} onChange={e => setSource(e.target.value)} /></Field>
@@ -140,21 +177,33 @@ export function PackingRangeDialog({ fabric, sources, lots, unit, onClose, onApp
         <Field label={uiText('码单（逐卷明细）')} required full><FabricRollsInput ariaLabel="码单" variant="packing" value={rolls} onChange={setRolls} /></Field>
       </> : <>
         <Field label={uiText('开始箱号')} required><TextInput aria-label={uiText('开始箱号')} value={range.from} onChange={set('from')} /></Field>
-        <Field label={uiText('结束箱号')} required>
+        <Field label={uiText('结束箱号')} required group>
           <span className="mist-col" style={{ gap: 6 }}>
             <TextInput aria-label={uiText('结束箱号')} value={range.to} onChange={set('to')} />
             {suggested && (
-              <span className="mist-preset-bar">
-                <button type="button" className="mist-preset-chip" onClick={() => setRange(v => ({ ...v, to: suggested.to }))}>
-                  {ui`按计划推算至 ${suggested.to}（${suggested.count} 箱${suggested.remainder > 0 ? `，余 ${suggested.remainder}` : ''}）`}
-                </button>
+              <span className="mist-col" style={{ gap: 6 }}>
+                <span className="mist-preset-bar">
+                  <button type="button" className="mist-preset-chip" onClick={() => setRange(v => ({ ...v, to: suggested.to }))}>
+                    {ui`按计划推算至 ${suggested.to}（${suggested.count} 箱${suggested.remainder > 0 ? `，余 ${suggested.remainder}` : ''}）`}
+                  </button>
+                </span>
+                {suggested.remainder > 0 && (
+                  <Checkbox
+                    label={ui`同时生成尾箱（+1 箱装余数 ${suggested.remainder}）`}
+                    checked={tailActive}
+                    onChange={checked => {
+                      setIncludeTailCarton(checked);
+                      if (checked) setRange(v => ({ ...v, to: suggested.to }));
+                    }}
+                  />
+                )}
               </span>
             )}
           </span>
         </Field>
         <Field label={uiText(`每箱数量${picked ? `（${unit(picked.lineId)}）` : ''}`)} required><TextInput aria-label={uiText('每箱数量')} type="number" min={0} value={range.quantity} onChange={set('quantity')} /></Field>
-        <Field label={uiText('每箱净重 kg')}><TextInput aria-label={uiText('每箱净重')} type="number" min={0} step="0.01" value={range.netWeight} onChange={set('netWeight')} /></Field>
-        <Field label={uiText('每箱毛重 kg')}><TextInput aria-label={uiText('每箱毛重')} type="number" min={0} step="0.01" value={range.grossWeight} onChange={set('grossWeight')} /></Field>
+        <Field label={uiText('每箱净重 kg')} required><TextInput aria-label={uiText('每箱净重')} type="number" min={0} step="0.01" value={range.netWeight} onChange={set('netWeight')} /></Field>
+        <Field label={uiText('每箱毛重 kg')} required><TextInput aria-label={uiText('每箱毛重')} type="number" min={0} step="0.01" value={range.grossWeight} onChange={set('grossWeight')} /></Field>
         <Field label={uiText('每箱体积 m³')}><TextInput aria-label={uiText('每箱体积')} type="number" min={0} step="0.0001" suffix="m³" value={range.volume} onChange={set('volume')} /></Field>
         <Field label={uiText('外箱尺寸（长 × 宽 × 高 cm，自动算体积）')} full group>
           <div className="mist-col" style={{ gap: 6 }}>
@@ -199,13 +248,15 @@ export function PackingRangeDialog({ fabric, sources, lots, unit, onClose, onApp
                                     type="number"
                                     min={0}
                                     step={1}
-                                    value={assortGrid[k] ?? 0}
+                                    placeholder="0"
+                                    value={assortGrid[k] ? String(assortGrid[k]) : ''}
                                     onChange={e => {
-                                      const val = Math.max(0, Math.floor(Number(e.target.value) || 0));
+                                      const raw = e.target.value.trim();
+                                      const val = raw === '' ? 0 : Math.max(0, Math.floor(Number(raw) || 0));
                                       const nextGrid = { ...assortGrid, [k]: val };
                                       setAssortGrid(nextGrid);
                                       const nextTotal = garmentSpec.rows.reduce((s, r) => s + garmentSpec.sizes.reduce((t, sz) => t + (nextGrid[`${r.color}::${sz}`] || 0), 0), 0);
-                                      if (nextTotal > 0) setRange(v => ({ ...v, quantity: String(nextTotal) }));
+                                      setRange(v => ({ ...v, quantity: nextTotal > 0 ? String(nextTotal) : '' }));
                                     }}
                                   />
                                 </td>

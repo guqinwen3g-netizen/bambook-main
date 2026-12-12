@@ -465,18 +465,22 @@ it('shares unchanged records by reference and replaces only what changed',()=>{
 });
 
 it('quietly syncs others\' saves when the window regains focus, keeping drafts and unchanged records',async()=>{
+  const now=vi.spyOn(Date,'now').mockReturnValue(1_000_000);
   function Draft(){const [value,setValue]=React.useState('');return <input aria-label="编辑中" value={value} onChange={event=>setValue(event.target.value)}/>;}
   function CurrentForm(){const value=useMistWorkspace();return value.workspace?<Draft key={value.workspace.id}/>:null;}
   await mount();await act(async()=>root.render(<MistWorkspaceProvider><Probe/><CurrentForm/></MistWorkspaceProvider>));
   const control=host.querySelector<HTMLInputElement>('[aria-label="编辑中"]')!;
   await act(async()=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(control,'还没保存');control.dispatchEvent(new Event('input',{bubbles:true}));});
   const orders=api.state!.orders,heads=()=>calls.filter(item=>item.url.endsWith('/revision')).length;
+  now.mockReturnValue(1_006_000);
   await act(async()=>{window.dispatchEvent(new Event('focus'));await new Promise(r=>setTimeout(r,0));});
   expect(heads()).toBe(1);expect(api.workspace?.revision).toBe(0); // 版本没变：不读取完整内容
   const updated=clone(stores.get(A)!);updated.revision=5;updated.state.settings.theme='dark';stores.set(A,updated);
+  now.mockReturnValue(1_012_000);
   await act(async()=>{window.dispatchEvent(new Event('focus'));await new Promise(r=>setTimeout(r,0));});
   expect(api.workspace?.revision).toBe(5);expect(api.state?.settings.theme).toBe('dark');expect(api.state!.orders).toBe(orders);expect(api.error).toBe('');
   expect(host.querySelector('[aria-label="编辑中"]')).toBe(control);expect(control.value).toBe('还没保存');expect(posts()).toHaveLength(0);
+  now.mockRestore();
 });
 
 it('does not refresh on other definitive validation or permission rejections',async()=>{
@@ -771,10 +775,11 @@ it('retires creation callbacks after a workspace switch and after unmount', asyn
 });
 
 it('retains the acknowledged new workspace when its follow-up refresh fails', async () => {
-  await mount(); intercept = request => request.url === BASE + '/created-0' ? failure(503) : undefined;
+  await mount(); intercept = request => request.url === BASE + '?summary=1' ? failure(503) : undefined;
   await act(async () => { await api.createWorkspace('创建已确认'); });
   expect(api.workspace?.id).toBe('created-0'); expect(api.workspace?.name).toBe('创建已确认'); expect(api.pendingCreate).toBeNull();
   expect(api.error).toBe('请求被拒绝'); expect(creations.size).toBe(1);
+  expect(calls.some(call => call.method === 'GET' && call.url === BASE + '/created-0')).toBe(false);
   expect(localStorage.getItem('bambook.mist.selected-workspace:actor-a')).toBe('created-0');
 });
 
@@ -1071,6 +1076,7 @@ it('sounds once for newly synchronized unread notices visible to this account, w
  const sounds=await import('../../../../services/uiSoundService');
  const playable=vi.spyOn(sounds,'canPlayNotificationSound').mockReturnValue(true);
  const notify=vi.spyOn(sounds,'playNotificationSound').mockImplementation(()=>{});
+ const now=vi.spyOn(Date,'now').mockReturnValue(1_000_000);
  (auth.session as any).canAccessView=(view:string)=>view==='development';
  const original=stores.get(A)!;
  original.state.notifications=[{id:'old-notice',title:'历史通知',detail:'',at:'2026-10-13',readAt:null,target:{view:'development'}}];
@@ -1079,10 +1085,12 @@ it('sounds once for newly synchronized unread notices visible to this account, w
   {id:'new-notice',title:'新通知',detail:'',at:'2026-10-13',readAt:null,target:{view:'development'}},
   {id:'private-notice',title:'其他模块',detail:'',at:'2026-10-13',readAt:null,target:{view:'shipments'}}
  );original.revision++;
+ now.mockReturnValue(1_006_000);
  await act(async()=>{window.dispatchEvent(new Event('focus'));});await waitFor(()=>api.workspace?.revision===1);
  expect(notify).toHaveBeenCalledTimes(1);
+ now.mockReturnValue(1_012_000);
  await act(async()=>{window.dispatchEvent(new Event('focus'));});expect(notify).toHaveBeenCalledTimes(1);
- playable.mockRestore();notify.mockRestore();
+ playable.mockRestore();notify.mockRestore();now.mockRestore();
 });
 
 it('uses quiet operation feedback only for actual business commands',async()=>{
@@ -1098,13 +1106,15 @@ it('uses quiet operation feedback only for actual business commands',async()=>{
 it('checks for notifications in a hidden tab at most once per minute when sound is playable',async()=>{
  const sounds=await import('../../../../services/uiSoundService');
  const playable=vi.spyOn(sounds,'canPlayNotificationSound').mockReturnValue(true);
- const now=vi.spyOn(Date,'now').mockReturnValue(1_000_000);
+ const now=vi.spyOn(Date,'now').mockReturnValue(990_000);
  const own=Object.getOwnPropertyDescriptor(document,'visibilityState');
  await mount();
+ now.mockReturnValue(1_000_000);
  Object.defineProperty(document,'visibilityState',{configurable:true,value:'hidden'});
  try{
   const revisions=()=>calls.filter(call=>call.url.endsWith('/revision')).length;
   await act(async()=>{window.dispatchEvent(new Event('focus'));});await waitFor(()=>revisions()===1);
+  now.mockReturnValue(1_010_000);
   await act(async()=>{window.dispatchEvent(new Event('focus'));});expect(revisions()).toBe(1);
   now.mockReturnValue(1_060_000);
   await act(async()=>{window.dispatchEvent(new Event('focus'));});await waitFor(()=>revisions()===2);
@@ -1239,4 +1249,186 @@ it('discardPending clears pending after confirming 404 on server and adopts rece
   await act(async () => { await api.discardPending!(); });
   expect(api.pending).toBeNull();
   expect(api.state?.settings.profileName).toBe('已落库');
+});
+
+it('reuses in-memory ETag snapshot on HTTP 304 with zero JSON parsing and sends cache: no-store + If-None-Match', async () => {
+  const etagByPath = new Map<string, string>();
+  const json304Spy = vi.fn(async () => ({ workspace: stores.get(A) }));
+  intercept = request => {
+    if (request.method === 'GET' && (request.url === BASE + '/default' || request.url === BASE + '/' + A)) {
+      const tag = 'W/"ws-a-r0-abc"';
+      const sent = (request.init.headers as Record<string, string>)['If-None-Match'];
+      if (sent && sent === tag) {
+        return { ok: false, status: 304, headers: { get: (name: string) => name.toLowerCase() === 'etag' ? tag : null }, json: json304Spy };
+      }
+      etagByPath.set(request.url, tag);
+      return { ok: true, status: 200, headers: { get: (name: string) => name.toLowerCase() === 'etag' ? tag : null }, json: async () => clone({ workspace: stores.get(A) }) };
+    }
+    return undefined;
+  };
+  await mount();
+  const initialCall = calls.find(c => c.url === BASE + '/default')!;
+  expect(initialCall.init.cache).toBe('no-store');
+  expect((initialCall.init.headers as Record<string, string>)['If-None-Match']).toBeUndefined();
+
+  // First refresh hits GET /workspaces/workspace-a -> 200 with ETag
+  await act(async () => { await api.refresh(); });
+  const firstById = calls.filter(c => c.url === BASE + '/' + A)[0];
+  expect(firstById.init.cache).toBe('no-store');
+  expect((firstById.init.headers as Record<string, string>)['If-None-Match']).toBeUndefined();
+  const cachedWorkspace = api.workspace;
+  const cachedState = api.state;
+
+  // Second refresh sends If-None-Match -> receives 304 -> zero JSON parsing, same object references, no error
+  await act(async () => { await api.refresh(); });
+  const secondById = calls.filter(c => c.url === BASE + '/' + A)[1];
+  expect(secondById.init.cache).toBe('no-store');
+  expect((secondById.init.headers as Record<string, string>)['If-None-Match']).toBe('W/"ws-a-r0-abc"');
+  expect(json304Spy).not.toHaveBeenCalled();
+  expect(api.error).toBe('');
+  expect(api.workspace).toBe(cachedWorkspace);
+  expect(api.state).toBe(cachedState);
+});
+
+it('falls back to a fresh unconditional GET when server unexpectedly returns 304 without a local cache entry', async () => {
+  let defaultHits = 0;
+  intercept = request => {
+    if (request.method === 'GET' && request.url === BASE + '/default') {
+      defaultHits++;
+      if (defaultHits === 1) return { ok: false, status: 304, json: vi.fn(async () => null) };
+      return { ok: true, status: 200, headers: { get: (name: string) => name.toLowerCase() === 'etag' ? 'W/"ws-a-fallback"' : null }, json: async () => clone({ workspace: stores.get(A) }) };
+    }
+    return undefined;
+  };
+  await mount();
+  expect(defaultHits).toBe(2);
+  expect(api.workspace?.id).toBe(A);
+  expect(api.error).toBe('');
+  const defaultCalls = calls.filter(c => c.url === BASE + '/default');
+  expect(defaultCalls).toHaveLength(2);
+  expect((defaultCalls[1].init.headers as Record<string, string>)['If-None-Match']).toBeUndefined();
+});
+
+it('clears in-memory ETag cache strictly on account switch, tenant switch, and logout so ETags are never reused across scopes', async () => {
+  const etagHeader = (tag: string) => ({ get: (name: string) => name.toLowerCase() === 'etag' ? tag : null });
+  auth.session = { sessionKey: 'session-co1', user: { id: 'actor-a', companyId: 'co-1' } as any, status: 'authenticated' };
+  intercept = request => {
+    if (request.method === 'GET' && request.url === BASE + '/default') {
+      const value = request.actor === 'actor-b' ? stores.get(D)! : stores.get(A)!;
+      return { ok: true, status: 200, headers: etagHeader('W/"etag-' + request.actor + '"'), json: async () => clone({ workspace: value }) };
+    }
+    return undefined;
+  };
+  await mount();
+
+  // Tenant switch (same user, different companyId) must clear ETag cache
+  auth.session = { sessionKey: 'session-co2', user: { id: 'actor-a', companyId: 'co-2' } as any, status: 'authenticated' };
+  await render();
+  await waitFor(() => !api.loading && !!api.workspace);
+  const tenantCall = calls.filter(c => c.url === BASE + '/default').at(-1)!;
+  expect((tenantCall.init.headers as Record<string, string>)['If-None-Match']).toBeUndefined();
+
+  // Account switch must clear ETag cache
+  auth.session = { sessionKey: 'session-b', user: { id: 'actor-b', companyId: 'co-2' } as any, status: 'authenticated' };
+  await render();
+  await waitFor(() => !api.loading && api.workspace?.id === D);
+  const accountCall = calls.filter(c => c.url === BASE + '/default').at(-1)!;
+  expect((accountCall.init.headers as Record<string, string>)['If-None-Match']).toBeUndefined();
+
+  // Logout and re-login to original sessionKey + companyId must NOT have retained the previous ETag
+  auth.session = { sessionKey: 'anon', user: undefined as any, status: 'anonymous' };
+  await render();
+  auth.session = { sessionKey: 'session-co1', user: { id: 'actor-a', companyId: 'co-1' } as any, status: 'authenticated' };
+  await render();
+  await waitFor(() => !api.loading && api.workspace?.id === A);
+  const reloginCall = calls.filter(c => c.url === BASE + '/default').at(-1)!;
+  expect((reloginCall.init.headers as Record<string, string>)['If-None-Match']).toBeUndefined();
+});
+
+it('guards visibilitychange to visible-only, deduplicates focus+visibilitychange with a 5s cooldown, and shares cooldown with perform()', async () => {
+  const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+  const own = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+  Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+  const heads = () => calls.filter(item => item.url.endsWith('/revision')).length;
+  try {
+    await mount();
+    // Immediately after load(), focus and visibilitychange are within 5s cooldown
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      document.dispatchEvent(new Event('visibilitychange'));
+      await new Promise(r => setTimeout(r, 0));
+    });
+    expect(heads()).toBe(0);
+
+    // Switching tab to hidden must NOT trigger /revision on visibilitychange even after cooldown
+    now.mockReturnValue(1_006_000);
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await new Promise(r => setTimeout(r, 0));
+    });
+    expect(heads()).toBe(0);
+
+    // Returning to foreground fires focus + visibilitychange(visible) together -> only 1 /revision call
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      document.dispatchEvent(new Event('visibilitychange'));
+      await new Promise(r => setTimeout(r, 0));
+    });
+    expect(heads()).toBe(1);
+
+    // Within 5s after sync(), another focus is suppressed
+    now.mockReturnValue(1_009_000);
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      await new Promise(r => setTimeout(r, 0));
+    });
+    expect(heads()).toBe(1);
+
+    // After perform() succeeds, focus within 5s shares cooldown and does NOT immediately hit /revision
+    now.mockReturnValue(1_020_000);
+    await act(async () => { await api.run(command('刚保存完')); });
+    now.mockReturnValue(1_023_000);
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      document.dispatchEvent(new Event('visibilitychange'));
+      await new Promise(r => setTimeout(r, 0));
+    });
+    expect(heads()).toBe(1);
+
+    // After 5s passes, wake resumes normally
+    now.mockReturnValue(1_026_000);
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      await new Promise(r => setTimeout(r, 0));
+    });
+    expect(heads()).toBe(2);
+  } finally {
+    if (own) Object.defineProperty(document, 'visibilityState', own);
+    else delete (document as any).visibilityState;
+    now.mockRestore();
+  }
+});
+
+it('does not refetch the full workspace envelope after archive, restore, or createWorkspace already put data.workspace', async () => {
+  await mount();
+  calls = [];
+  await act(async () => { await api.archiveWorkspace!(); });
+  expect(api.workspace?.id).toBe(B);
+  expect(calls.some(c => c.method === 'GET' && c.url === BASE + '/' + B)).toBe(false);
+  expect(calls.some(c => c.method === 'GET' && c.url === BASE + '?summary=1')).toBe(true);
+  expect(calls.some(c => c.method === 'GET' && c.url === BASE + '/archived')).toBe(true);
+
+  calls = [];
+  await act(async () => { await api.restoreWorkspace!(A); });
+  expect(api.workspace?.id).toBe(A);
+  expect(calls.some(c => c.method === 'GET' && c.url === BASE + '/' + A)).toBe(false);
+  expect(calls.some(c => c.method === 'GET' && c.url === BASE + '?summary=1')).toBe(true);
+
+  calls = [];
+  await act(async () => { await api.createWorkspace('无需重拉'); });
+  expect(api.workspace?.id).toBe('created-0');
+  expect(calls.some(c => c.method === 'GET' && c.url === BASE + '/created-0')).toBe(false);
+  expect(calls.some(c => c.method === 'GET' && c.url === BASE + '?summary=1')).toBe(true);
 });

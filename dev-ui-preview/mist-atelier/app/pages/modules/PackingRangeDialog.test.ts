@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { cartonVolumeFromCm, computeCartonEnd, expandCartonRange, parseRollPacking } from './PackingRangeDialog';
+import { cartonVolumeFromCm, computeCartonEnd, expandCartonRange, parseRollPacking, previewCartonRange } from './PackingRangeDialog';
 
 it('expands a carton range keeping prefix, zero padding, and optional uniform assortment', () => {
   const rows = expandCartonRange({ from: 'C001', to: 'C050', quantity: 24, netWeight: 8.5, grossWeight: 9.2, volume: 0.06 }, { lineId: 'l', productionId: 'p' });
@@ -50,4 +50,26 @@ it('parses a fabric roll packing list with optional uniform fabric color', () =>
   expect(() => parseRollPacking('R1 x', { lineId: 'l' })).toThrow('第 1 行');
   expect(() => parseRollPacking('R1 50', { lineId: 'l' })).toThrow('第 1 行缺少净重');
   expect(() => parseRollPacking('R1 50 0 0', { lineId: 'l' })).toThrow('第 1 行缺少净重');
+});
+
+it('W13: validates prefix consistency in previewCartonRange and generates conserved full + tail cartons', () => {
+  expect(previewCartonRange('A1', 'B10')).toEqual({ count: 0, error: '起止箱号须为同一前缀的数字' });
+  expect(previewCartonRange('C010', 'C001')).toEqual({ count: 0, error: '结束箱号不能小于开始箱号' });
+  expect(previewCartonRange('C001', 'C041')).toEqual({ count: 41 });
+
+  const plan = computeCartonEnd('C001', 1000, 24)!;
+  expect(plan).toEqual({ to: 'C041', count: 41, remainder: 16 });
+  const rows = expandCartonRange({
+    from: 'C001',
+    to: plan.to,
+    quantity: 24,
+    netWeight: 12,
+    grossWeight: 13.5,
+    volume: 0.072,
+    tailQuantity: plan.remainder,
+  }, { lineId: 'l' });
+  expect(rows).toHaveLength(42);
+  expect(rows.reduce((sum, r) => sum + r.quantity, 0)).toBe(1000);
+  const tail = rows.at(-1)!;
+  expect(tail).toMatchObject({ carton: 'C042', quantity: 16, netWeight: 8, grossWeight: 9.5, volume: 0.072, note: '尾箱' });
 });

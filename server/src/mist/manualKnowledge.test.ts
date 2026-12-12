@@ -253,9 +253,60 @@ describe('manualKnowledge software operation retrieval', () => {
       ...searchManualGuides('面料工艺核价 核价标准 报价', { limit: 5 }),
       ...searchManualGuides('收款 核销 结汇 信用证', { limit: 5 }),
       ...searchManualGuides('公司资料 银行信息 审计', { limit: 5 }),
+      ...searchManualGuides('自动规则 立即试跑 预设模板', { limit: 5 }),
+      ...searchManualGuides('撤销签字 手写签字 重签', { limit: 5 }),
     ];
     for (const hit of allBuiltinHits) {
       expect(hit.content).not.toMatch(/\b[a-z]+:(?:read|write|admin|approve|reconcile|inspect|system)\b/i);
     }
+  });
+
+  it('covers Wave 11–12 sync: 19-module AI guide, English PO import & duplicate PO links, order cost traceability, signature undo, and Xiaozhu automation presets/try-run', () => {
+    for (const q of [
+      '自动规则',
+      '立即试跑',
+      '撤销签字',
+      '核价追溯',
+      '来源报价',
+      '英文PO',
+      '重复PO',
+      '流光引导',
+    ]) {
+      expect(needsSoftwareGuide(q)).toBe(true);
+    }
+
+    const aiGuide = searchManualGuides('全站 19 大核心模块跨页流光引导怎么用？折叠的侧栏会自动展开吗？', { currentView: 'home' });
+    expect(aiGuide[0]?.id).toBe('builtin:new-hire-role-quickstart');
+    expect(aiGuide[0]?.content).toContain('19 大核心模块');
+    expect(aiGuide[0]?.content).toContain('自动展开折叠的侧栏导航分组');
+
+    const englishPo = searchManualGuides('客户发来的英文PO表（PO#、Style No.、Unit Price (USD)、Ship Date、ETD、Color）能直接批量导入吗？重复PO和补齐PO附件怎么操作？', { currentView: 'orders' });
+    expect(englishPo[0]?.id).toBe('builtin:excel-deterministic-batch-import');
+    expect(englishPo[0]?.content).toContain('PO#');
+    expect(englishPo[0]?.content).toContain('Style No.');
+    expect(englishPo[0]?.content).toContain('Unit Price (USD)');
+    expect(englishPo[0]?.content).toContain('打开已有草稿');
+    expect(englishPo[0]?.content).toContain('补齐 PO 附件与提审');
+
+    const costTrace = searchManualGuides('订单详情页的来源报价与核价依据追溯卡片怎么看专业核算和退税定价快照？会输出到对外客户单据吗？', { currentView: 'orders/detail' });
+    expect(costTrace[0]?.id).toBe('builtin:fabric-costing-engine');
+    expect(costTrace[0]?.content).toContain('来源报价与核价依据');
+    expect(costTrace[0]?.content).toContain('退税定价快照');
+    expect(costTrace[0]?.content).toContain('查看来源报价');
+    expect(costTrace[0]?.content).toContain('绝不泄露');
+
+    const sigUndo = searchManualGuides('审批手写签字板写错最后一笔能撤销吗？不想全部清空重签怎么办？', { currentView: 'approvals' });
+    expect(sigUndo[0]?.id).toBe('builtin:inline-handwritten-approval');
+    expect(sigUndo[0]?.content).toContain('撤销');
+    expect(sigUndo[0]?.content).toContain('逐笔撤回');
+
+    const automations = searchManualGuides('小竹自动模式有哪些高频外贸预设模板？新建规则后怎么立即试跑？', { currentView: 'assistant' });
+    expect(automations[0]?.id).toBe('builtin:xiaozhu-automations');
+    expect(automations[0]?.content).toContain('新邮件整理');
+    expect(automations[0]?.content).toContain('到账核对');
+    expect(automations[0]?.content).toContain('交期临近提醒');
+    expect(automations[0]?.content).toContain('每日工作汇总');
+    expect(automations[0]?.content).toContain('立即试跑');
+    expect(automations[0]?.content).not.toMatch(/\b[a-z]+:(?:read|write|admin|approve|reconcile|inspect|system)\b/i);
   });
 });

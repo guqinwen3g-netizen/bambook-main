@@ -57,3 +57,33 @@ it.each([
  expect(fetcher).not.toHaveBeenCalled();expect(host.textContent).not.toContain('正在读取小组');expect(host.textContent).not.toContain('待核对');
  await act(async()=>root.unmount());
 });
+it('releases and aborts an in-flight request started by window focus when unmounting',async()=>{
+ (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
+ const now=vi.spyOn(Date,'now').mockReturnValue(1_000_000);
+ session.sessionKey='focus-cleanup';session.user={id:'focus-cleanup',department:'业务部'};
+ let finishFocus!:(value:any)=>void;
+ const fetcher=vi.fn()
+  .mockResolvedValueOnce({ok:true,json:async()=>({ok:true,teams:[{id:'t1',name:'外贸一组',status:'active'}]})})
+  .mockImplementationOnce(()=>new Promise(resolve=>{finishFocus=resolve;}));
+ vi.stubGlobal('fetch',fetcher);
+ const host=document.createElement('div'),root=createRoot(host);
+ function View(){const info=useOrganizationContext();return <div>{info.name}</div>;}
+ try{
+  await act(async()=>root.render(<View/>));
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(host.textContent).toBe('外贸一组');
+
+  // Advance past 30s focus cooldown and trigger a focus refresh that stays in-flight
+  now.mockReturnValue(1_031_000);
+  await act(async()=>{window.dispatchEvent(new Event('focus'));});
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(fetcher.mock.calls[1][1].signal.aborted).toBe(false);
+
+  // Unmounting must release the focus-acquired ref and abort the in-flight request
+  await act(async()=>root.unmount());
+  expect(fetcher.mock.calls[1][1].signal.aborted).toBe(true);
+  finishFocus({ok:true,json:async()=>({ok:true,teams:[]})});
+ }finally{
+  now.mockRestore();
+ }
+});

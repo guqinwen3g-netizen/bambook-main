@@ -3,7 +3,7 @@ import { uiText, ui } from '../../../../services/interfaceLanguage';
 /** 供应商结算：业务员按实际收货提交 → 财务复核确认并决定预付抵扣 → 发票到后关联结算登记票据。
  *  拒收不计结算；争议 / 未确认扣款单列，不自动抵减。抵扣建议按结算数量比例，最后一次结算扫尾；调整须写原因。 */
 import React from 'react';
-import { Banner, Button, Checkbox, Facts, Field, FormGrid, Mono, ObjectCell, Pill, Select, SignaturePad, TextArea, TextInput, type Column, type SignatureValue, type Tone } from '../../../../components/mist';
+import { Banner, Button, Checkbox, Facts, Field, Mono, ObjectCell, Pill, Select, SignaturePad, TextArea, TextInput, type Column, type SignatureValue, type Tone } from '../../../../components/mist';
 import { type MistState } from '../../../../server/src/shared/mistWorkspace';
 import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform';
 import { receiptReturnedQuantity } from '../../../../server/src/shared/mistFulfillment';
@@ -133,11 +133,26 @@ export function SettlementSubmitDialog({ open, state, initialPurchaseId, busy, c
   execute: (command: PayablesCommand, done: (result: Record<string, unknown>) => void, local?: string) => void; onDone: (id: string) => void;
 }) {
   const [draft, setDraft] = React.useState<SubmitDraft>({ purchaseId: '', receipts: {}, final: false, disputes: [], note: '' }), [local, setLocal] = React.useState('');
-  React.useEffect(() => { if (open) { setDraft({ purchaseId: initialPurchaseId || '', receipts: {}, final: false, disputes: [], note: '' }); setLocal(''); } }, [open, initialPurchaseId]);
+  const stateRef = React.useRef(state);
+  stateRef.current = state;
+  const defaultReceiptsFor = (currentState: MistState | null, purchaseId: string) => {
+    if (!currentState || !purchaseId) return {};
+    const candidates = settlementReceipts(currentState, purchaseId).filter(r => !r.settled && !r.pendingReceiver && r.receipt.quantity > 0);
+    return candidates.length === 1 ? { [candidates[0].receipt.id]: true } : {};
+  };
+  React.useEffect(() => {
+    if (open) {
+      const purchaseId = initialPurchaseId || '';
+      setDraft({ purchaseId, receipts: defaultReceiptsFor(stateRef.current, purchaseId), final: false, disputes: [], note: '' });
+      setLocal('');
+    }
+  }, [open, initialPurchaseId]);
   const purchases = (state?.fulfillment.purchases || []).filter(p => p.state === 'approved' && (!initialPurchaseId || p.id === initialPurchaseId));
   const unavailable = !!initialPurchaseId && !purchases.some(purchase => purchase.id === initialPurchaseId);
   const po = purchases.find(p => p.id === draft.purchaseId);
   const rows = state && po ? settlementReceipts(state, po.id) : [];
+  const settleableRows = rows.filter(r => !r.settled && !r.pendingReceiver && r.receipt.quantity > 0);
+  const allSettleablePicked = settleableRows.length > 0 && settleableRows.every(r => !!draft.receipts[r.receipt.id]);
   const directRows=new Map(state&&po?materialDeliveryRows(state).filter(row=>row.kind==='direct'&&row.purchaseId===po.id).map(row=>[row.id,row]):[]);
   const chosen = rows.filter(r => draft.receipts[r.receipt.id] && !r.settled && !r.pendingReceiver);
   const qty = chosen.reduce((n, r) => n + r.receipt.quantity, 0), amount = po ? Math.round(qty * po.price * 100) : 0;
@@ -171,13 +186,17 @@ export function SettlementSubmitDialog({ open, state, initialPurchaseId, busy, c
       {unavailable && <Banner tone="bad" title={uiText('来源合同已不可用')} />}
       {blocked && <Banner tone="neutral" title={uiText(blocked)}/>}
 
-      <Field label={uiText("来源合同")} required><Select aria-label={uiText("结算合同")} disabled={!!initialPurchaseId} value={draft.purchaseId} options={[{ value: '', label: '请选择已批准合同' }, ...purchases.map(p => ({ value: p.id, label: `${p.code} · ${p.supplier}` }))]} onChange={e => setDraft({ ...draft, purchaseId: e.target.value, receipts: {} })} /></Field>
+      <Field label={uiText("来源合同")} required><Select aria-label={uiText("结算合同")} disabled={!!initialPurchaseId} value={draft.purchaseId} options={[{ value: '', label: '请选择已批准合同' }, ...purchases.map(p => ({ value: p.id, label: `${p.code} · ${p.supplier}` }))]} onChange={e => setDraft({ ...draft, purchaseId: e.target.value, receipts: defaultReceiptsFor(state, e.target.value) })} /></Field>
       {po && <Facts items={[{label:'合同数量',value:`${po.quantity} ${po.unit}`},{label:'合同单价',value:money(po.price,po.currency)},{label:'合同金额',value:money(purchaseContractMinor(po)/100,po.currency)}]}/>}
       {po && <FieldGroup label={uiText("实际收货记录")} required>
-        <div className="mist-col">{rows.map(({ receipt: r, settled, pendingReceiver }) => { const qc = receiptQcStatus(state, r.id); return <div className="mist-row mist-module-actions" key={r.id} data-settle-receipt={r.id}>
+        <div className="mist-col">
+          {settleableRows.length > 1 && <div className="mist-row" style={{ gap: 8 }}>
+            <Button size="sm" variant="quiet" disabled={busy || !canSettle} onClick={() => setDraft({ ...draft, receipts: allSettleablePicked ? {} : Object.fromEntries(settleableRows.map(r => [r.receipt.id, true])) })}>{uiText(allSettleablePicked ? '取消全选' : '全选可结算')}</Button>
+          </div>}
+          {rows.map(({ receipt: r, settled, pendingReceiver }) => { const qc = receiptQcStatus(state, r.id); return <div className="mist-row mist-module-actions" key={r.id} data-settle-receipt={r.id}>
           <Checkbox checked={!!draft.receipts[r.id] && !settled && !pendingReceiver} disabled={settled || pendingReceiver || r.quantity <= 0} onChange={v => setDraft({ ...draft, receipts: { ...draft.receipts, [r.id]: v } })} label={<span>{r.date} · {r.location}{uiText(pendingReceiver?" · 交付 ":" · 实收 ")}{pendingReceiver?(directRows.get(r.id)?.quantity??r.quantity):r.quantity}{pendingReceiver&&directRows.has(r.id)&&<span>{ui` · 已点收 ${directRows.get(r.id)!.accepted} · 待点收 ${directRows.get(r.id)!.pending}`}</span>}{uiText(r.rejected ? ` · 拒收 ${r.rejected}` : '')} {uiText(po.unit)}{uiText(settled ? ' · 已在结算中' : pendingReceiver ? ' · 待接收人点收' : r.quantity <= 0 ? ' · 无实收' : '')}{r.evidence?.trim() && <span className="mist-note"> · {r.evidence.trim()}</span>}</span>} />{qc && <Pill tone={qc.tone}>{uiText(qc.label)}</Pill>}</div>; })}
           {!rows.length && <span className="mist-note">{uiText("这张合同还没有实际收货记录；先在采购详情登记收货。")}</span>}
-          {rows.some(r => !r.settled && !r.pendingReceiver && r.receipt.quantity > 0) && !chosen.length && !closing && <span className="mist-note">{uiText("请勾选本次要结算的实际收货记录。")}</span>}</div>
+          {settleableRows.length > 0 && !chosen.length && !closing && <span className="mist-note">{uiText("请勾选本次要结算的实际收货记录。")}</span>}</div>
       </FieldGroup>}
       {po && (() => { const all = state ? state.fulfillment.receipts.filter(r => r.purchaseId === po.id) : [], noReplace = all.reduce((n, r) => n + receiptReturnedQuantity(r, 'noReplace'), 0), open = all.reduce((n, r) => n + r.rejected - receiptReturnedQuantity(r), 0); return noReplace > 0 || open > 0 ? <Banner tone={open > 0 ? 'warn' : undefined} title={uiText("拒收与退换")}>{uiText(noReplace > 0 ? `供应商已确认不再补发 ${Math.round(noReplace * 10000) / 10000} ${po.unit}；如本合同不再交货，可勾选最终结算。` : '')}{uiText(open > 0 ? `还有 ${Math.round(open * 10000) / 10000} ${po.unit} 拒收未登记退换，请先在采购详情登记供应商补发或不再补发。` : '')}</Banner> : null; })()}
       {po && closable && !chosen.length && !(state?.fulfillment.receipts || []).some(r => r.purchaseId === po.id && receiptReturnedQuantity(r, 'noReplace') > 0) && <Banner title={uiText('实收已全部结算')}>{uiText(`已结算 ${settledQty} / ${po.quantity} ${po.unit}。供应商不再交货时，勾选最终结算并写明依据，按已结算数量结案；剩余预付由财务退款或转抵。`)}</Banner>}
@@ -187,10 +206,11 @@ export function SettlementSubmitDialog({ open, state, initialPurchaseId, busy, c
       <FieldGroup label={uiText("争议 / 未确认扣款")}>
         <div className="mist-col">
           {autoOverLoss && po && <Banner variant="status" tone="warn" title={uiText('提交后将自动带入超耗扣款')}>{ui`实际损耗 ${autoOverLoss.lossPercent}%，约定 ${autoOverLoss.agreedLossPercent}%，超出 ${autoOverLoss.lossCost!.overQuantity} ${autoOverLoss.unit} · ${money(autoOverLoss.lossCost!.overAmount, po.currency)}（按实投 × (实耗% − 约定损耗%) 核算，无需重复手填，由财务复核确认）。`}</Banner>}
-          {draft.disputes.map((d, i) => <FormGrid key={i}>
-          <TextInput aria-label={ui`争议说明 ${i + 1}`} value={d.description} onChange={e => setDraft({ ...draft, disputes: draft.disputes.map((x, j) => j === i ? { ...x, description: e.target.value } : x) })} />
-          <TextInput aria-label={ui`争议金额 ${i + 1}`} type="number" min="0.01" step="0.01" value={d.amount} onChange={e => setDraft({ ...draft, disputes: draft.disputes.map((x, j) => j === i ? { ...x, amount: e.target.value } : x) })} />
-        </FormGrid>)}
+          {draft.disputes.map((d, i) => <div className="mist-row" key={i} style={{ gap: 8, alignItems: 'center' }}>
+          <div style={{ flex: 2, minWidth: 0 }}><TextInput aria-label={ui`争议说明 ${i + 1}`} placeholder={uiText('争议或扣款说明')} value={d.description} onChange={e => setDraft({ ...draft, disputes: draft.disputes.map((x, j) => j === i ? { ...x, description: e.target.value } : x) })} /></div>
+          <div style={{ flex: 1, minWidth: 110 }}><TextInput aria-label={ui`争议金额 ${i + 1}`} placeholder="0.00" type="number" min="0.01" step="0.01" value={d.amount} onChange={e => setDraft({ ...draft, disputes: draft.disputes.map((x, j) => j === i ? { ...x, amount: e.target.value } : x) })} /></div>
+          <Button size="sm" variant="quiet" aria-label={ui`删除争议 ${i + 1}`} disabled={busy} onClick={() => setDraft({ ...draft, disputes: draft.disputes.filter((_, j) => j !== i) })}>{uiText('删除')}</Button>
+        </div>)}
           <div className="mist-row"><Button size="sm" disabled={draft.disputes.length >= 20} onClick={() => setDraft({ ...draft, disputes: [...draft.disputes, { description: '', amount: '' }] })}>{uiText("添加争议 / 扣款")}</Button></div></div>
       </FieldGroup>
       <Field label={uiText("结算说明")}><TextArea aria-label={uiText("结算说明")} rows={2} value={draft.note} onChange={e => setDraft({ ...draft, note: e.target.value })} /></Field>

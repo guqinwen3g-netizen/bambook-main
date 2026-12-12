@@ -305,3 +305,11 @@ it('displays externalRef in invoice ledger and detail and matches it via search'
   expect(host.textContent).toContain('外部发票号');
   expect(host.textContent).toContain('PRLS2612005');
 });
+
+it('W13: renders original amount and open balance columns with tabular mist-num spans', () => {
+  render();
+  const table = getByRole(host, 'table', { name: '应收票据台账' });
+  const numSpans = [...table.querySelectorAll('.mist-num')].map(el => el.textContent || '');
+  expect(numSpans.some(text => text.includes('USD'))).toBe(true);
+  expect(numSpans.length).toBeGreaterThanOrEqual(4);
+});

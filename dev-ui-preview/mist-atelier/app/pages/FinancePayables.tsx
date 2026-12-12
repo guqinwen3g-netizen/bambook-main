@@ -8,7 +8,7 @@ import {businessNow} from '../runtime/businessClock';
 import { BaseDataImportButton } from './modules/BaseDataImport';
 import { MIST_FINANCE_SCOPES } from '../../../../server/src/shared/mistFinancePermissions';
 import React from 'react';
-import { Banner, Button, Card, CardHeader, Checkbox, DataTable, EmptyState, Facts, Field, FormGrid, Mono, ObjectCell, Pill, Segmented, Select, TextArea, TextInput, useToast, type Column, type Tone } from '../../../../components/mist';
+import { Banner, Button, Card, CardHeader, Checkbox, DataTable, EmptyState, Facts, Field, FormGrid, Mono, ObjectCell, Pill, SearchField, Segmented, Select, TextArea, TextInput, useToast, type Column, type Tone } from '../../../../components/mist';
 import { type MistState } from '../../../../server/src/shared/mistWorkspace';
 import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform';
 import { payableBills, payableSources, supplierPayableSummary, supplierPayments, payablesCommandPermissions, prepaymentPlans, paymentRequests, paymentTierDetails, billRequestedUnpaidMinor, PAYMENT_REQUEST_SCOPES, SETTLEMENT_SCOPES, supplierSettlements, invoiceableSettlements, purchaseRequiresSettlementLink, paymentPlanStageLabel, type PaymentPlanStage, type PayableBillView, type PayablesCommand, type SupplierPaymentView, type PaymentRequest, type PrepaymentPlanView, purchasePrepaymentReadback, supplierDeductions, deductibleRecoveries, supplierSettlements as settlementsOf, type PrepaymentMove } from '../../../../server/src/shared/mistPayables';
@@ -93,6 +93,7 @@ export function FinancePayables() {
   const [view, setView] = React.useState<View>(() => routedView ?? sectionView ?? 'bills');
   const [selected, setSelected] = React.useState(route.id || ''), [drawer, setDrawer] = React.useState(!!route.id);
   const [filter, setFilter] = React.useState<'open' | 'overdue' | 'all'>('open');
+  const [query, setQuery] = React.useState('');
   const [billDraft, setBillDraft] = React.useState<BillDraft | null>(null), [payDraft, setPayDraft] = React.useState<PayDraft | null>(null), [reasonDraft, setReasonDraft] = React.useState<{ kind: ReasonKind; id: string; reason: string } | null>(null);
   const [planDraft, setPlanDraft] = React.useState<PlanDraft | null>(null), [preDraft, setPreDraft] = React.useState<PreDraft | null>(null);
   const [settleOpen, setSettleOpen] = React.useState(false), [confirmId, setConfirmId] = React.useState(''), [unlinkPlanId, setUnlinkPlanId] = React.useState('');
@@ -106,7 +107,7 @@ export function FinancePayables() {
   const unresolved=React.useRef<{scope:string;requestId:string;workspaceId:string;actorId:string;done:(result:Record<string,unknown>)=>void}|null>(null);
   const billFailureRef=React.useRef<HTMLDivElement>(null);
   React.useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
-  React.useEffect(()=>{setWorking(false);setRecovering(false);setFailure('');setBillDraft(null);setPayDraft(null);setReasonDraft(null);setPlanDraft(null);setPreDraft(null);setSettleOpen(false);setConfirmId('');setLinkId('');setDeductId('');setMoveDraft(null);setAdvanceId('');setBackfillId('');setPlanLinkId('');setInvoiceTypeId('');setDisposalDraft(null);},[actionKey]);
+  React.useEffect(()=>{setWorking(false);setRecovering(false);setFailure('');setQuery('');setBillDraft(null);setPayDraft(null);setReasonDraft(null);setPlanDraft(null);setPreDraft(null);setSettleOpen(false);setConfirmId('');setLinkId('');setDeductId('');setMoveDraft(null);setAdvanceId('');setBackfillId('');setPlanLinkId('');setInvoiceTypeId('');setDisposalDraft(null);},[actionKey]);
   const settlementPurchaseId = state?.fulfillment?.purchases?.find(purchase => purchase.id === route.id)?.id;
   React.useEffect(() => {
     if (!settlementPurchaseId) return;
@@ -128,7 +129,14 @@ export function FinancePayables() {
   React.useEffect(()=>{if(routedDisposal&&canConfirm){setFailure('');setDisposalDraft({returnId:routedDisposal,mode:'review',reason:''});}},[routedDisposal,canConfirm,actionKey]);
   const clearedBySupplier = new Map<string,number>();
   for (const bill of bills) if (bill.status !== 'void' && !bill.held) { const key=JSON.stringify([bill.supplierId,bill.currency]);clearedBySupplier.set(key,(clearedBySupplier.get(key)||0)+billClearedMinor(bill)); }
-  const shownBills = bills.filter(b => filter === 'all' || (filter === 'open' ? b.open > 0 : b.overdue));
+  const needle = query.trim().toLowerCase();
+  const matchesQuery = (...parts: Array<string | undefined>) => !needle || parts.filter(Boolean).join(' ').toLowerCase().includes(needle);
+  const shownBills = bills.filter(b => (filter === 'all' || (filter === 'open' ? b.open > 0 : b.overdue)) && matchesQuery(b.code, b.supplier, b.invoiceNo, ...b.lines.map(l => l.purchaseCode)));
+  const shownRequests = requests.filter(r => matchesQuery(r.code, r.supplier, r.purchaseCode, r.settlementCode, ...r.lines.map(l => l.billCode)));
+  const shownSettlements = settlements.filter(s => matchesQuery(s.code, s.supplier, s.purchaseCode));
+  const shownPlans = plans.filter(p => matchesQuery(p.code, p.supplier, p.purchaseCode, p.trigger));
+  const shownSources = sources.filter(s => matchesQuery(s.purchase.code, s.purchase.supplier, s.purchase.description));
+  const shownPayments = payments.filter(p => matchesQuery(p.code, p.supplier, p.reference, p.requestCode, p.planCode));
   const bill = bills.find(b => b.id === selected), payment = payments.find(p => p.id === selected), request = requests.find(r => r.id === selected), plan = plans.find(p => p.id === selected), settlement = settlements.find(x => x.id === selected);
   const open = (id: string) => { setSelected(id); setDrawer(true); go('payment-vouchers', id, { section: 'payables' }, { keepScroll: true }); };
 
@@ -186,9 +194,16 @@ export function FinancePayables() {
   const needsLink = (purchaseId: string) => !!state && purchaseRequiresSettlementLink(state, purchaseId);
   /** 申请票据付款：按“未付余额 − 其他未付申请”预填，提交后进入主管审批。 */
   const availableMinor = (b: PayableBillView) => state ? Math.max(0, Math.round(b.open * 100) - billRequestedUnpaidMinor(state, b.id)) : 0;
+  const defaultPayCurrency = (supplierId: string, fallback = 'CNY') => {
+    if (!supplierId) return fallback;
+    const firstRequestable = bills.find(b => b.supplierId === supplierId && b.open > 0 && !b.held && availableMinor(b) > 0);
+    if (firstRequestable) return firstRequestable.currency;
+    const firstOpen = bills.find(b => b.supplierId === supplierId && b.open > 0 && !b.held);
+    return firstOpen?.currency || bills.find(b => b.supplierId === supplierId)?.currency || fallback;
+  };
   const startRequest = (supplierId = '', billId = '') => {
-    const b = bills.find(x => x.id === billId); setFailure('');
-    setPayDraft({ mode: 'request', supplierId: supplierId || b?.supplierId || '', currency: b?.currency || 'CNY', date: day, amount: '', reference: '', note: '', allocations: b ? { [b.id]: String(availableMinor(b) / 100) } : {} });
+    const b = bills.find(x => x.id === billId), pickedSupplier = supplierId || b?.supplierId || ''; setFailure('');
+    setPayDraft({ mode: 'request', supplierId: pickedSupplier, currency: b?.currency || defaultPayCurrency(pickedSupplier, 'CNY'), date: day, amount: '', reference: '', note: '', allocations: b ? { [b.id]: String(availableMinor(b) / 100) } : {} });
   };
   const startPayRequest = (r: PaymentRequest) => { setFailure(''); setPayDraft({ mode: 'pay', requestId: r.id, supplierId: r.supplierId, currency: r.currency, date: day, amount: String(r.amount), reference: '', accountId: defaultPayingAccount(state, r.currency, day), note: '', allocations: Object.fromEntries(r.lines.map(l => [l.billId, String(l.amount)])) }); };
   const startAllocate = (p: SupplierPaymentView) => { setFailure(''); setPayDraft({ mode: 'allocate', paymentId: p.id, supplierId: p.supplierId, currency: p.currency, date: p.date, amount: String(p.amount), reference: p.reference, note: '', allocations: {} }); };
@@ -389,12 +404,12 @@ export function FinancePayables() {
   : <EmptyState compact title={uiText(loading || saving || working ? '正在读取应付记录' : view === 'sources' ? '待登记来源合同' : route.id && route.id !== settlementPurchaseId ? '未找到应付记录' : '应付详情')} />;
 
   const list = view === 'bills' ? <DataTable ariaLabel={uiText("应付票据")} rows={shownBills} columns={billColumns} loading={loading} rowKey={b => b.id} selectedKey={selected} onRowClick={b => open(b.id)}
-      empty={bills.length ? <EmptyState compact title={uiText("没有符合筛选的票据")} action={<Button onClick={() => setFilter('all')}>{uiText("查看全部")}</Button>} /> : <EmptyState title={uiText("还没有登记供应商票据")} description={uiText("收到供应商的增值税发票后，在“待登记来源”里找到对应合同登记。")} />} />
-    : view === 'requests' ? <DataTable ariaLabel={uiText("付款申请")} rows={requests} columns={requestColumns} loading={loading} rowKey={r => r.id} selectedKey={selected} onRowClick={r => open(r.id)} empty={<EmptyState title={uiText("还没有付款申请")} />} />
-    : view === 'settlements' ? <DataTable ariaLabel={uiText("供应商结算")} rows={settlements} columns={settlementColumns()} loading={loading} rowKey={r => r.id} selectedKey={selected} onRowClick={r => open(r.id)} empty={<EmptyState title={uiText("还没有结算")} />} />
-    : view === 'prepay' ? <DataTable ariaLabel={uiText("付款计划")} rows={plans} columns={planColumns} loading={loading} rowKey={r => r.id} selectedKey={selected} onRowClick={r => open(r.id)} empty={<EmptyState title={uiText("还没有付款计划")} />} />
-    : view === 'sources' ? <DataTable ariaLabel={uiText("待登记来源合同")} rows={sources} columns={canBill ? sourceColumns : sourceColumns.filter(column=>column.key!=='act')} loading={loading} rowKey={r => r.purchase.id} onRowClick={r => go('procurement', r.purchase.id)} empty={<EmptyState title={uiText("暂无已批准的采购 / 加工合同")} description={uiText("合同批准后才可登记供应商票据。")} />} />
-    : <DataTable ariaLabel={uiText("供应商付款")} rows={payments} columns={paymentColumns} loading={loading} rowKey={p => p.id} selectedKey={selected} onRowClick={p => open(p.id)} empty={<EmptyState title={uiText("还没有供应商付款")} />} />;
+      empty={bills.length ? <EmptyState compact title={uiText("没有符合筛选的票据")} action={<Button onClick={() => { setFilter('all'); setQuery(''); }}>{uiText(needle ? "清空筛选" : "查看全部")}</Button>} /> : <EmptyState title={uiText("还没有登记供应商票据")} description={uiText("收到供应商的增值税发票后，在“待登记来源”里找到对应合同登记。")} />} />
+    : view === 'requests' ? <DataTable ariaLabel={uiText("付款申请")} rows={shownRequests} columns={requestColumns} loading={loading} rowKey={r => r.id} selectedKey={selected} onRowClick={r => open(r.id)} empty={requests.length ? <EmptyState compact title={uiText("没有符合筛选的付款申请")} action={<Button onClick={() => setQuery('')}>{uiText("清空搜索")}</Button>} /> : <EmptyState title={uiText("还没有付款申请")} />} />
+    : view === 'settlements' ? <DataTable ariaLabel={uiText("供应商结算")} rows={shownSettlements} columns={settlementColumns()} loading={loading} rowKey={r => r.id} selectedKey={selected} onRowClick={r => open(r.id)} empty={settlements.length ? <EmptyState compact title={uiText("没有符合筛选的结算")} action={<Button onClick={() => setQuery('')}>{uiText("清空搜索")}</Button>} /> : <EmptyState title={uiText("还没有结算")} />} />
+    : view === 'prepay' ? <DataTable ariaLabel={uiText("付款计划")} rows={shownPlans} columns={planColumns} loading={loading} rowKey={r => r.id} selectedKey={selected} onRowClick={r => open(r.id)} empty={plans.length ? <EmptyState compact title={uiText("没有符合筛选的付款计划")} action={<Button onClick={() => setQuery('')}>{uiText("清空搜索")}</Button>} /> : <EmptyState title={uiText("还没有付款计划")} />} />
+    : view === 'sources' ? <DataTable ariaLabel={uiText("待登记来源合同")} rows={shownSources} columns={canBill ? sourceColumns : sourceColumns.filter(column=>column.key!=='act')} loading={loading} rowKey={r => r.purchase.id} onRowClick={r => go('procurement', r.purchase.id)} empty={sources.length ? <EmptyState compact title={uiText("没有符合筛选的来源合同")} action={<Button onClick={() => setQuery('')}>{uiText("清空搜索")}</Button>} /> : <EmptyState title={uiText("暂无已批准的采购 / 加工合同")} description={uiText("合同批准后才可登记供应商票据。")} />} />
+    : <DataTable ariaLabel={uiText("供应商付款")} rows={shownPayments} columns={paymentColumns} loading={loading} rowKey={p => p.id} selectedKey={selected} onRowClick={p => open(p.id)} empty={payments.length ? <EmptyState compact title={uiText("没有符合筛选的供应商付款")} action={<Button onClick={() => setQuery('')}>{uiText("清空搜索")}</Button>} /> : <EmptyState title={uiText("还没有供应商付款")} />} />;
 
   return <PayableDialogRecovery value={{pending:pendingPayable&&(!saving||recovering),failure:operationFailure,busy:working||saving||loading,recover:()=>void recoverPayable()}}><div className="mist-col" data-finance-payables>
     {disposals.length>0&&<Card><CardHeader title={uiText('退料财务核对')}/><div className="mist-card-body"><DataTable ariaLabel={uiText('退料财务核对')} rows={disposals} rowKey={d=>d.returnId} columns={[
@@ -425,9 +440,10 @@ export function FinancePayables() {
         ...(summary.some(x => x.refundDue > 0) ? [{ key: 'refund', header: '待工厂退回', width: '140px', align: 'right' as const, render: (r: (typeof summary)[number]) => <span className="mist-col"><span className="mist-note mist-cell-sm-label">{uiText("待工厂退回")}</span>{r.refundDue > 0 ? <span className="mist-num">{apMoney(r.refundDue, r.currency)}</span> : <span>—</span>}</span> }] : []),
       ]} /> : <span className="mist-note">{uiText(state?.partialPayableBills?.length ? "没有完整可见的供应商票据" : "暂无供应商票据")}</span>}
     </div></Card>
-    <div className="mist-row" style={{ flexWrap: 'wrap' }}>
+    <div className="mist-row" style={{ flexWrap: 'wrap', gap: 8 }}>
       <Segmented<View> value={view} onChange={v => { setView(v); setSelected(''); setDrawer(false); if (route.id) go('payment-vouchers', undefined, { section: 'payables' }, { keepScroll: true }); }} options={[{ value: 'bills', label: `应付票据 · ${bills.filter(b => b.open > 0).length}` }, { value: 'requests', label: `付款申请 · ${requests.filter(r => r.state === 'pending' || r.state === 'approved').length}` }, { value: 'settlements', label: `结算 · ${settlements.filter(x => x.state === 'pending').length}` }, { value: 'prepay', label: `付款计划 · ${plans.filter(p => p.state === 'active').length}` }, { value: 'sources', label: `待登记来源 · ${sources.filter(s => s.uninvoiced > 0).length}` }, { value: 'payments', label: `供应商付款 · ${payments.length}` }]} />
       {view === 'bills' && <Segmented<'open' | 'overdue' | 'all'> value={filter} onChange={setFilter} options={[{ value: 'open', label: '未付清' }, { value: 'overdue', label: `已逾期 · ${bills.filter(b => b.overdue).length}` }, { value: 'all', label: '全部' }]} />}
+      <SearchField value={query} onChange={setQuery} placeholder={uiText('搜索编号、供应商、发票号或合同号')} style={{ minWidth: 220, flex: '0 1 280px' }} />
       <span className="mist-spacer" />
       {view === 'bills' && <Button onClick={() => downloadMistCsv('供应商应付.csv', ['应付号', '供应商', '发票号', '发票日期', '币种', '价税合计', '税额', '已结清', '未付', '到期日', '状态', '来源合同'], shownBills.map(b => [b.code, b.supplier, b.invoiceNo, b.invoiceDate, b.currency, b.amount, b.taxMasked ? '已隐藏' : b.taxAmount, billClearedMinor(b)/100, b.open, b.due, STATUS[b.status].label, b.lines.map(l => l.purchaseCode + ':' + l.amount).join(' / ')]))}>{uiText("导出当前票据")}</Button>}
     </div>
@@ -440,7 +456,7 @@ export function FinancePayables() {
       {billDraft && <div className="mist-col">
         {failure && <div ref={billFailureRef}><Banner tone="bad" title={uiText("还不能登记")}>{failure}</Banner></div>}
         <FormGrid>
-          <Field label={uiText("供应商")} required><Select aria-label={uiText("供应商")} value={billDraft.supplierId} options={[{ value: '', label: '请选择供应商' }, ...suppliers]} onChange={e => setBillDraft({ ...billDraft, supplierId: e.target.value, lines: {} })} /></Field>
+          <Field label={uiText("供应商")} required><Select aria-label={uiText("供应商")} value={billDraft.supplierId} options={[{ value: '', label: '请选择供应商' }, ...suppliers]} onChange={e => setBillDraft({ ...billDraft, supplierId: e.target.value, lines: {}, links: {} })} /></Field>
           <Field label={uiText('发票类型')}><Select aria-label={uiText('发票类型')} value={billDraft.invoiceType||''} options={[{value:'',label:'待核对'},...Object.entries(SUPPLIER_INVOICE_TYPES).map(([value,label])=>({value,label}))]} onChange={event=>setBillDraft({...billDraft,invoiceType:event.target.value as SupplierInvoiceType||undefined})}/></Field>
           <Field label={uiText("供应商发票号")} required><TextInput aria-label={uiText("供应商发票号")} value={billDraft.invoiceNo} onChange={e => setBillDraft({ ...billDraft, invoiceNo: e.target.value })} /></Field>
         </FormGrid>
@@ -480,8 +496,8 @@ export function FinancePayables() {
           return <Facts items={[{ label: '收款账户', value: payeeText(frozen, businessNow().toISOString()) }]} />;
         })()}
         {payDraft.mode === 'request' && <FormGrid>
-          <Field label={uiText("收款供应商")} required><Select aria-label={uiText("收款供应商")} value={payDraft.supplierId} options={[{ value: '', label: '请选择供应商' }, ...suppliers]} onChange={e => setPayDraft({ ...payDraft, supplierId: e.target.value, allocations: {} })} /></Field>
-          <Field label={uiText("币种")} required><Select aria-label={uiText("币种")} value={payDraft.currency} options={payCurrencies} onChange={e => setPayDraft({ ...payDraft, currency: e.target.value, allocations: {} })} /></Field>
+          <Field label={uiText("收款供应商")} required><Select aria-label={uiText("收款供应商")} value={payDraft.supplierId} options={[{ value: '', label: '请选择供应商' }, ...suppliers]} onChange={e => { const supplierId = e.target.value; setPayDraft({ ...payDraft, supplierId, currency: defaultPayCurrency(supplierId, payDraft.currency), allocations: {}, planId: undefined }); }} /></Field>
+          <Field label={uiText("币种")} required><Select aria-label={uiText("币种")} value={payDraft.currency} options={payCurrencies} onChange={e => setPayDraft({ ...payDraft, currency: e.target.value, allocations: {}, planId: undefined })} /></Field>
         </FormGrid>}
         {payDraft.mode === 'request' && state && payDraft.supplierId && <RequestPayee state={state} supplierId={payDraft.supplierId} currency={payDraft.currency} onOpenSupplier={openSupplier(payDraft.supplierId, () => setPayDraft(null))} />}
         {payDraft.mode === 'request' && (() => { const pos = new Set(payBills.filter(b => (payDraft.allocations[b.id] || '').trim()).flatMap(b => b.lines.map(l => l.purchaseId))), schedule = plans.filter(x => x.state === 'active' && x.stage !== 'prepayment' && x.supplierId === payDraft.supplierId && x.currency === payDraft.currency && x.available > 0 && pos.has(x.purchaseId)); return schedule.length ? <Field label={uiText("对应付款计划")} hint={uiText("合同约定了进度款 / 尾款时选择，便于跟踪计划已申请和已付")}><Select aria-label={uiText("对应付款计划")} value={payDraft.planId || ''} options={[{ value: '', label: '不对应计划' }, ...schedule.map(x => ({ value: x.id, label: `${x.code} · ${paymentPlanStageLabel(x.stage)} · ${x.purchaseCode} · 可申请 ${apMoney(x.available, x.currency)}` }))]} onChange={e => setPayDraft({ ...payDraft, planId: e.target.value || undefined })} /></Field> : null; })()}
@@ -493,8 +509,13 @@ export function FinancePayables() {
         {payRequest && <PayingAccountField state={state} currency={payRequest.currency} date={payDraft.date} value={payDraft.accountId || ''} onChange={accountId => setPayDraft({ ...payDraft, accountId })} />}
         {(payDraft.mode !== 'pay' || payRequest?.purpose === 'bill') && <Field label={uiText(payDraft.mode === 'request' ? '申请付款的票据' : '分配到票据')} hint={uiText(payDraft.mode === 'request' ? `本次申请合计 ${apMoney(allocTotal / 100, payDraft.currency)}` : `已分配 ${apMoney(allocTotal / 100, payDraft.currency)} · 未分配 ${apMoney(Math.max(0, payable - allocTotal) / 100, payDraft.currency)}`)}>
           {payDraft.mode !== 'request' && !canAllocate && <span className="mist-note">{uiText("当前账号没有核销分配权限，不能分配到票据。")}</span>}
-          <div className="mist-col">{payBills.map(b => <div className="mist-row mist-module-actions" key={b.id} data-pay-bill={b.id}><Mono>{b.code}</Mono><span className="mist-note">{uiText("发票 ")}{b.invoiceNo}{uiText(" · 到期 ")}{b.due}{uiText(b.overdue ? '（逾期）' : '')}{uiText(" · 未付 ")}{apMoney(b.open, b.currency)}{uiText(payDraft.mode === 'request' && availableMinor(b) < Math.round(b.open * 100) ? ` · 可申请 ${apMoney(availableMinor(b) / 100, b.currency)}` : '')}</span><span className="mist-spacer" />
-            <TextInput aria-label={uiText(b.code + (payDraft.mode === 'request' ? ' 申请金额' : ' 分配金额'))} type="number" min="0.01" step="0.01" readOnly={payDraft.mode === 'pay'} disabled={busy || (payDraft.mode === 'allocate' && !canAllocate)} style={{ width: 140 }} value={payDraft.allocations[b.id] || ''} onChange={e => setPayDraft({ ...payDraft, allocations: { ...payDraft.allocations, [b.id]: e.target.value } })} /></div>)}
+          <div className="mist-col">{payBills.map(b => {
+            const otherAllocMinor = allocRows.filter(r => r.billId !== b.id).reduce((n, r) => n + Math.max(0, r.amount || 0), 0);
+            const fillMinor = payDraft.mode === 'request' ? availableMinor(b) : Math.min(Math.round(b.open * 100), Math.max(0, payable - otherAllocMinor));
+            return <div className="mist-row mist-module-actions" key={b.id} data-pay-bill={b.id}><Mono>{b.code}</Mono><span className="mist-note">{uiText("发票 ")}{b.invoiceNo}{uiText(" · 到期 ")}{b.due}{uiText(b.overdue ? '（逾期）' : '')}{uiText(" · 未付 ")}{apMoney(b.open, b.currency)}{uiText(payDraft.mode === 'request' && availableMinor(b) < Math.round(b.open * 100) ? ` · 可申请 ${apMoney(availableMinor(b) / 100, b.currency)}` : '')}</span><span className="mist-spacer" />
+              {payDraft.mode !== 'pay' && <Button size="sm" variant="quiet" aria-label={ui`${b.code} 全额`} disabled={busy || fillMinor <= 0 || (payDraft.mode === 'allocate' && !canAllocate)} onClick={() => setPayDraft({ ...payDraft, allocations: { ...payDraft.allocations, [b.id]: String(fillMinor / 100) } })}>{uiText("全额")}</Button>}
+              <TextInput aria-label={uiText(b.code + (payDraft.mode === 'request' ? ' 申请金额' : ' 分配金额'))} type="number" min="0.01" step="0.01" readOnly={payDraft.mode === 'pay'} disabled={busy || (payDraft.mode === 'allocate' && !canAllocate)} style={{ width: 140 }} value={payDraft.allocations[b.id] || ''} onChange={e => setPayDraft({ ...payDraft, allocations: { ...payDraft.allocations, [b.id]: e.target.value } })} /></div>;
+          })}
           {!payBills.length && <span className="mist-note">{uiText(payDraft.supplierId ? '这家供应商没有该币种可申请的未付票据。' : '先选择供应商。')}</span>}</div>
         </Field>}
         {payRequest?.purpose === 'settlement' && <Banner title={uiText("按结算先付（发票未到）")}>{payRequest.settlementCode} · {payRequest.purchaseCode}{uiText(" · 登记后记为已付未收票，不分配到票据；票到后按结算登记，自动抵到票据。")}</Banner>}
