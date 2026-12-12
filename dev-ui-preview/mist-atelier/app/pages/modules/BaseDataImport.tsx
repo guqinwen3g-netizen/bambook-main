@@ -35,10 +35,27 @@ async function downloadTemplate(kind: MistImportKind) {
   XLSX.writeFile(book, `${MIST_IMPORT_KIND_LABEL[kind]}导入模板.xlsx`);
 }
 
-async function readFile(kind: MistImportKind, file: File): Promise<Parsed> {
+/** 解码 CSV 字节：优先严格 UTF-8（兼容带/不带 BOM），非法 UTF-8 字节序列自动回退 GB18030/GBK（兼容中文 Excel 导出的 CSV）。 */
+export function decodeCsvBytes(bytes: Uint8Array): string {
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes).replace(/^\uFEFF/, '');
+  } catch {
+    try {
+      return new TextDecoder('gb18030').decode(bytes).replace(/^\uFEFF/, '');
+    } catch {
+      try {
+        return new TextDecoder('gbk').decode(bytes).replace(/^\uFEFF/, '');
+      } catch {
+        return new TextDecoder('utf-8').decode(bytes).replace(/^\uFEFF/, '');
+      }
+    }
+  }
+}
+
+export async function readImportFile(kind: MistImportKind, file: File): Promise<Parsed> {
   const XLSX = await import('xlsx');
   const data = new Uint8Array(await file.arrayBuffer());
-  const book = /\.csv$/i.test(file.name) ? XLSX.read(new TextDecoder('utf-8').decode(data).replace(/^\uFEFF/, ''), { type: 'string', cellDates: true }) : XLSX.read(data, { type: 'array', cellDates: true });
+  const book = /\.csv$/i.test(file.name) ? XLSX.read(decodeCsvBytes(data), { type: 'string', cellDates: true }) : XLSX.read(data, { type: 'array', cellDates: true });
   const sheet = book.Sheets[book.SheetNames[0]];
   if (!sheet) throw new Error('文件里没有工作表');
   return parseImportTable(kind, XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, raw: true, defval: '' }), file.name);
@@ -53,7 +70,7 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
   const close = () => { if (busy) return; setOpen(false); setParsed(null); setError(''); setDone(''); };
   const choose = async (file?: File) => {
     if (!file) return; setError(''); setDone('');
-    try { setParsed(await readFile(kind, file)); } catch (problem) { setParsed(null); setError(problem instanceof Error ? problem.message : '文件读取失败'); }
+    try { setParsed(await readImportFile(kind, file)); } catch (problem) { setParsed(null); setError(problem instanceof Error ? problem.message : '文件读取失败'); }
   };
   const blocked = !parsed ? '请先选择文件' : parsed.missing.length ? `缺少必填列：${parsed.missing.join('、')}` : !parsed.rows.length ? '文件没有数据行' : parsed.rows.length > MIST_IMPORT_MAX_ROWS ? `一次最多 ${MIST_IMPORT_MAX_ROWS} 行，请分批` : busy || workspace.pending ? '正在处理' : '';
   const submit = async () => {

@@ -28,20 +28,33 @@ type AuthRouterOptions = {
   verification?: VerificationStore;
   requireEmailVerification?: boolean;
   /**
-   * 登录防爆破限流配置（默认：同一 IP+账号 15 分钟内最多 5 次失败）。
+   * 登录防爆破限流配置（默认：同一 IP+账号 15 分钟内最多 5 次失败；同 IP 15 分钟内最多 30 次失败防喷洒）。
    * 传 false 显式关闭（测试场景）；非生产环境可用 BAMBOOK_LOGIN_RATE_LIMIT_DISABLED=1 关闭，
    * 生产环境禁止通过环境变量关闭登录限流。
-   * 亦可用 BAMBOOK_LOGIN_RATE_LIMIT_WINDOW_MS / BAMBOOK_LOGIN_RATE_LIMIT_MAX_FAILURES 调整阈值。
+   * 亦可用 BAMBOOK_LOGIN_RATE_LIMIT_WINDOW_MS / BAMBOOK_LOGIN_RATE_LIMIT_MAX_FAILURES /
+   * BAMBOOK_LOGIN_IP_RATE_LIMIT_WINDOW_MS / BAMBOOK_LOGIN_IP_RATE_LIMIT_MAX_FAILURES 调整阈值。
    */
-  loginRateLimit?: { windowMs?: number; maxFailures?: number } | false;
+  loginRateLimit?: { windowMs?: number; maxFailures?: number; ipWindowMs?: number; ipMaxFailures?: number } | false;
   /** POST /send-code 按 IP 限流配置（默认：同 IP 15 分钟内最多 10 次）。 */
   sendCodeRateLimit?: { windowMs?: number; maxRequests?: number } | false;
-  /** POST /register/company 与 /register/join 按 IP 限流配置。 */
+  /** POST /register、/register/company 与 /register/join 按 IP 限流配置。 */
   registerRateLimit?: { windowMs?: number; maxRequests?: number } | false;
+  /** POST /change-password 与 POST /change-email 当前密码校验失败有界限流（默认 15 分钟 5 次失败）。 */
+  passwordVerifyRateLimit?: { windowMs?: number; maxFailures?: number } | false;
 };
 
 const COOKIE_NAME = 'bambook_token';
 const AVATAR_DATA_URL_RE = /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/;
+
+function tokenIssuedAtSec(payload: { credentialIssuedAt?: unknown; iat?: unknown } | null | undefined): number | undefined {
+  if (typeof payload?.credentialIssuedAt === 'number' && Number.isFinite(payload.credentialIssuedAt)) {
+    return payload.credentialIssuedAt;
+  }
+  if (typeof payload?.iat === 'number' && Number.isFinite(payload.iat)) {
+    return payload.iat;
+  }
+  return undefined;
+}
 
 function normalizeEmail(value: unknown): string {
   return typeof value === 'string' ? value.trim().toLowerCase() : '';
@@ -75,13 +88,25 @@ export function createAuthRouter(options: AuthRouterOptions) {
   }
   const envWindowMs = Number(process.env.BAMBOOK_LOGIN_RATE_LIMIT_WINDOW_MS);
   const envMaxFailures = Number(process.env.BAMBOOK_LOGIN_RATE_LIMIT_MAX_FAILURES);
-  const loginRateLimiter =
-    options.loginRateLimit === false || (!isProduction && envDisableLoginRateLimit)
-      ? null
-      : createLoginRateLimiter({
-          windowMs: (options.loginRateLimit && options.loginRateLimit.windowMs) || envWindowMs || undefined,
-          maxFailures: (options.loginRateLimit && options.loginRateLimit.maxFailures) || envMaxFailures || undefined,
-        });
+  const envLoginIpWindowMs = Number(process.env.BAMBOOK_LOGIN_IP_RATE_LIMIT_WINDOW_MS);
+  const envLoginIpMaxFailures = Number(process.env.BAMBOOK_LOGIN_IP_RATE_LIMIT_MAX_FAILURES);
+  const loginRateLimitDisabled = options.loginRateLimit === false || (!isProduction && envDisableLoginRateLimit);
+  const loginRateLimiter = loginRateLimitDisabled
+    ? null
+    : createLoginRateLimiter({
+        windowMs: (options.loginRateLimit && options.loginRateLimit.windowMs) || envWindowMs || undefined,
+        maxFailures: (options.loginRateLimit && options.loginRateLimit.maxFailures) || envMaxFailures || undefined,
+      });
+  const loginIpRateLimiter = loginRateLimitDisabled
+    ? null
+    : createLoginRateLimiter({
+        windowMs:
+          (options.loginRateLimit && (options.loginRateLimit.ipWindowMs || options.loginRateLimit.windowMs))
+          || envLoginIpWindowMs
+          || envWindowMs
+          || 15 * 60 * 1000,
+        maxFailures: (options.loginRateLimit && options.loginRateLimit.ipMaxFailures) || envLoginIpMaxFailures || 30,
+      });
 
   const envSendCodeWindowMs = Number(process.env.BAMBOOK_SEND_CODE_RATE_LIMIT_WINDOW_MS);
   const envSendCodeMax = Number(process.env.BAMBOOK_SEND_CODE_RATE_LIMIT_MAX);
@@ -91,6 +116,26 @@ export function createAuthRouter(options: AuthRouterOptions) {
       : createLoginRateLimiter({
           windowMs: (options.sendCodeRateLimit && options.sendCodeRateLimit.windowMs) || envSendCodeWindowMs || 15 * 60 * 1000,
           maxFailures: (options.sendCodeRateLimit && options.sendCodeRateLimit.maxRequests) || envSendCodeMax || 10,
+        });
+
+  const envRegWindowMs = Number(process.env.BAMBOOK_REGISTER_RATE_LIMIT_WINDOW_MS);
+  const envRegMax = Number(process.env.BAMBOOK_REGISTER_RATE_LIMIT_MAX);
+  const registerIpLimiter =
+    options.registerRateLimit === false
+      ? null
+      : createLoginRateLimiter({
+          windowMs: (options.registerRateLimit && options.registerRateLimit.windowMs) || envRegWindowMs || 15 * 60 * 1000,
+          maxFailures: (options.registerRateLimit && options.registerRateLimit.maxRequests) || envRegMax || 10,
+        });
+
+  const envPwdVerifyWindowMs = Number(process.env.BAMBOOK_PASSWORD_VERIFY_RATE_LIMIT_WINDOW_MS);
+  const envPwdVerifyMax = Number(process.env.BAMBOOK_PASSWORD_VERIFY_RATE_LIMIT_MAX_FAILURES);
+  const passwordVerifyRateLimiter =
+    options.passwordVerifyRateLimit === false
+      ? null
+      : createLoginRateLimiter({
+          windowMs: (options.passwordVerifyRateLimit && options.passwordVerifyRateLimit.windowMs) || envPwdVerifyWindowMs || 15 * 60 * 1000,
+          maxFailures: (options.passwordVerifyRateLimit && options.passwordVerifyRateLimit.maxFailures) || envPwdVerifyMax || 5,
         });
 
   /**
@@ -118,16 +163,21 @@ export function createAuthRouter(options: AuthRouterOptions) {
       return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: 'Name/email and password are required.' });
     }
 
-    // 防爆破：同一 IP 对同一账号的失败尝试计入滑动窗口，超限直接 429（不查库）
-    const rateLimitKey = `${req.ip || 'unknown'}|${loginIdentifier.toLowerCase()}`;
-    if (loginRateLimiter) {
-      const verdict = loginRateLimiter.check(rateLimitKey);
-      if (verdict.blocked) {
+    // 防爆破：同一 IP+账号 与 同 IP 失败滑动窗口双维校验，超限直接 429（不查库）
+    const clientIp = req.ip || 'unknown';
+    const rateLimitKey = `${clientIp}|${loginIdentifier.toLowerCase()}`;
+    const ipRateLimitKey = `login-ip|${clientIp}`;
+    if (loginRateLimiter || loginIpRateLimiter) {
+      const accountVerdict = loginRateLimiter?.check(rateLimitKey);
+      const ipVerdict = loginIpRateLimiter?.check(ipRateLimitKey);
+      const blockedVerdict = accountVerdict?.blocked ? accountVerdict : ipVerdict?.blocked ? ipVerdict : null;
+      if (blockedVerdict && blockedVerdict.blocked) {
+        res.set('Retry-After', String(Math.max(1, Math.ceil(blockedVerdict.retryAfterMs / 1000))));
         return res.status(429).json({
           ok: false,
           error: 'RATE_LIMITED',
           message: '登录失败次数过多，请稍后重试。',
-          retryAfterMs: verdict.retryAfterMs,
+          retryAfterMs: blockedVerdict.retryAfterMs,
         });
       }
     }
@@ -149,6 +199,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
 
     if (!user || !user.passwordHash) {
       loginRateLimiter?.recordFailure(rateLimitKey);
+      loginIpRateLimiter?.recordFailure(ipRateLimitKey);
       return res.status(401).json({ ok: false, error: 'INVALID_CREDENTIALS', message: '姓名/邮箱或密码不正确。' });
     }
 
@@ -168,6 +219,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
     const valid = await auth.verifyPassword(password, user.passwordHash);
     if (!valid) {
       loginRateLimiter?.recordFailure(rateLimitKey);
+      loginIpRateLimiter?.recordFailure(ipRateLimitKey);
       return res.status(401).json({ ok: false, error: 'INVALID_CREDENTIALS', message: '姓名/邮箱或密码不正确。' });
     }
 
@@ -336,6 +388,20 @@ export function createAuthRouter(options: AuthRouterOptions) {
   }));
 
   router.post('/register', asyncHandler(async (req: Request, res: Response) => {
+    if (registerIpLimiter) {
+      const ipKey = `register|${req.ip || 'unknown'}`;
+      const ipVerdict = registerIpLimiter.check(ipKey);
+      if (ipVerdict.blocked) {
+        res.set('Retry-After', String(Math.max(1, Math.ceil(ipVerdict.retryAfterMs / 1000))));
+        return res.status(429).json({
+          ok: false,
+          error: 'RATE_LIMITED',
+          message: '操作过于频繁，请稍后再试。',
+          retryAfterMs: ipVerdict.retryAfterMs,
+        });
+      }
+      registerIpLimiter.recordFailure(ipKey);
+    }
     const { email, password, displayName, requestedDepartment, code } = req.body || {};
     if (!email || !password || !displayName) {
       return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '邮箱、密码与姓名为必填项。' });
@@ -429,7 +495,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
         res.clearCookie(COOKIE_NAME, { path: '/' });
         return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Account disabled.' });
       }
-      if (isTokenRevoked(user.metadata, (payload as any).iat, payload.credentialVersion)) {
+      if (isTokenRevoked(user.metadata, tokenIssuedAtSec(payload as any), payload.credentialVersion)) {
         res.clearCookie(COOKIE_NAME, { path: '/' });
         return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' });
       }
@@ -477,7 +543,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
     let rows:Awaited<ReturnType<typeof loadCompanyMemberships>>;
     try{
       const user=await options.prisma.userAccount.findUnique({where:{id:prior.userId},select:{status:true,deletedAt:true,metadata:true}});
-      if(!user||user.status!=='active'||user.deletedAt!=null||isTokenRevoked(user.metadata,(prior as any).iat,prior.credentialVersion))return res.status(401).json({ok:false,error:'SESSION_REVOKED',message:'登录已失效，请重新登录。'});
+      if(!user||user.status!=='active'||user.deletedAt!=null||isTokenRevoked(user.metadata,tokenIssuedAtSec(prior as any),prior.credentialVersion))return res.status(401).json({ok:false,error:'SESSION_REVOKED',message:'登录已失效，请重新登录。'});
       rows=await loadCompanyMemberships(prior.userId);
     }catch{return res.status(503).json({ok:false,error:'AUTHORIZATION_UNAVAILABLE',message:'暂时无法核验登录状态，请稍后重试。'});}
     return res.json({
@@ -514,7 +580,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
     if ((user as any).platformRole) return res.status(403).json({ ok: false, error: 'PLATFORM_IDENTITY_ONLY', message: '平台人员不能切换进入客户公司业务。' });
     const current = await buildLoadedAuthTokenPayload(options.prisma, user, companyId);
     if (prior.permissionCeiling !== undefined) current.permissionCeiling = [...prior.permissionCeiling];
-    if (isTokenRevoked(user.metadata, (prior as any).iat, prior.credentialVersion)) return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' });
+    if (isTokenRevoked(user.metadata, tokenIssuedAtSec(prior as any), prior.credentialVersion)) return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' });
     let next: string;
     try { next = writeSession(res, auth, current, sessionOf(prior,token)); }
     catch { res.clearCookie(COOKIE_NAME, { path: '/' }); return res.status(401).json({ ok: false, error: 'SESSION_EXPIRED', message: '登录已超过 90 天，请重新登录。' }); }
@@ -588,6 +654,18 @@ export function createAuthRouter(options: AuthRouterOptions) {
     }
 
     try {
+      const currentAccount = await options.prisma.userAccount.findUnique({
+        where: { id: payload.userId },
+        select: { status: true, deletedAt: true, metadata: true },
+      });
+      if (!currentAccount || currentAccount.status !== 'active' || currentAccount.deletedAt != null) {
+        res.clearCookie(COOKIE_NAME, { path: '/' });
+        return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Account disabled.' });
+      }
+      if (isTokenRevoked(currentAccount.metadata, tokenIssuedAtSec(payload as any), payload.credentialVersion)) {
+        res.clearCookie(COOKIE_NAME, { path: '/' });
+        return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' });
+      }
       const data: any = {};
       const { avatarUrl, displayName } = req.body || {};
       if (displayName !== undefined) {
@@ -655,7 +733,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
         return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Account disabled.' });
       }
       // 续期不能复活已失效的凭据：改密、重置、退出所有设备后的旧令牌一律拒绝。
-      if (isTokenRevoked(user.metadata, (prior as any).iat, prior.credentialVersion)) {
+      if (isTokenRevoked(user.metadata, tokenIssuedAtSec(prior as any), prior.credentialVersion)) {
         res.clearCookie(COOKIE_NAME, { path: '/' });
         return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' });
       }
@@ -700,15 +778,42 @@ export function createAuthRouter(options: AuthRouterOptions) {
     if (newPassword === currentPassword) return res.status(400).json({ ok: false, error: 'SAME_PASSWORD', message: '新密码不能与当前密码相同。' });
     let payload: ReturnType<typeof auth.verifyToken>;
     try { payload = auth.verifyToken(token); } catch { return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' }); }
+    if (!payload || typeof payload.userId !== 'string' || !payload.userId || (payload as any).kind === 'customer') {
+      res.clearCookie(COOKIE_NAME, { path: '/' });
+      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' });
+    }
     try {
       const user = await options.prisma.userAccount.findUnique({ where: { id: payload.userId } });
-      if (!user || !user.passwordHash) {
+      if (!user || user.status !== 'active' || user.deletedAt != null) {
+        res.clearCookie(COOKIE_NAME, { path: '/' });
+        return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Account disabled.' });
+      }
+      if (isTokenRevoked(user.metadata, tokenIssuedAtSec(payload as any), payload.credentialVersion)) {
+        res.clearCookie(COOKIE_NAME, { path: '/' });
+        return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' });
+      }
+      if (!user.passwordHash) {
         return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: 'User not found.' });
+      }
+      const pwdRateKey = `pwd-verify|${payload.userId}`;
+      if (passwordVerifyRateLimiter) {
+        const verdict = passwordVerifyRateLimiter.check(pwdRateKey);
+        if (verdict.blocked) {
+          res.set('Retry-After', String(Math.max(1, Math.ceil(verdict.retryAfterMs / 1000))));
+          return res.status(429).json({
+            ok: false,
+            error: 'RATE_LIMITED',
+            message: '当前密码验证失败次数过多，请稍后再试。',
+            retryAfterMs: verdict.retryAfterMs,
+          });
+        }
       }
       const valid = await auth.verifyPassword(currentPassword, user.passwordHash);
       if (!valid) {
+        passwordVerifyRateLimiter?.recordFailure(pwdRateKey);
         return res.status(401).json({ ok: false, error: 'INVALID_CREDENTIALS', message: 'Current password is incorrect.' });
       }
+      passwordVerifyRateLimiter?.reset(pwdRateKey);
       const newHash = await auth.hashPassword(newPassword);
       // 管理员重置密码时在 metadata 标了 forceChangePassword；本人改密后清除该标记。
       // 改密同时让其他设备上的旧会话失效（sessionsRevokedAt），当前设备随即换发新令牌继续使用。
@@ -751,18 +856,45 @@ export function createAuthRouter(options: AuthRouterOptions) {
     }
     let payload: ReturnType<typeof auth.verifyToken>;
     try { payload = auth.verifyToken(token); } catch { return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' }); }
+    if (!payload || typeof payload.userId !== 'string' || !payload.userId || (payload as any).kind === 'customer') {
+      res.clearCookie(COOKIE_NAME, { path: '/' });
+      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' });
+    }
     try {
       const user = await options.prisma.userAccount.findUnique({ where: { id: payload.userId } });
-      if (!user || !user.passwordHash || user.deletedAt) {
+      if (!user || user.status !== 'active' || user.deletedAt != null) {
+        res.clearCookie(COOKIE_NAME, { path: '/' });
+        return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Account disabled.' });
+      }
+      if (isTokenRevoked(user.metadata, tokenIssuedAtSec(payload as any), payload.credentialVersion)) {
+        res.clearCookie(COOKIE_NAME, { path: '/' });
+        return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' });
+      }
+      if (!user.passwordHash) {
         return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: 'User not found.' });
       }
       if ((user.email || '').toLowerCase() === normalizedEmail) {
         return res.status(400).json({ ok: false, error: 'SAME_EMAIL', message: '新邮箱不能与当前邮箱相同。' });
       }
+      const pwdRateKey = `pwd-verify|${payload.userId}`;
+      if (passwordVerifyRateLimiter) {
+        const verdict = passwordVerifyRateLimiter.check(pwdRateKey);
+        if (verdict.blocked) {
+          res.set('Retry-After', String(Math.max(1, Math.ceil(verdict.retryAfterMs / 1000))));
+          return res.status(429).json({
+            ok: false,
+            error: 'RATE_LIMITED',
+            message: '当前密码验证失败次数过多，请稍后再试。',
+            retryAfterMs: verdict.retryAfterMs,
+          });
+        }
+      }
       const valid = await auth.verifyPassword(currentPassword, user.passwordHash);
       if (!valid) {
+        passwordVerifyRateLimiter?.recordFailure(pwdRateKey);
         return res.status(401).json({ ok: false, error: 'INVALID_CREDENTIALS', message: '当前密码不正确。' });
       }
+      passwordVerifyRateLimiter?.reset(pwdRateKey);
       const duplicate = await options.prisma.userAccount.findFirst({
         where: { email: { equals: normalizedEmail, mode: 'insensitive' }, deletedAt: null, id: { not: payload.userId } },
       });

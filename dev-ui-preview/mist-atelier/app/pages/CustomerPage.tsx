@@ -25,6 +25,7 @@ import { IncotermPlaceInput, OptionInput } from './OptionInput';
 import { COUNTRIES, CURRENCIES, CUSTOMER_GRADES, CUSTOMER_PAYMENT_TERMS, INDUSTRIES, PRODUCT_CATEGORIES, withCurrent, type TradeOption } from '../runtime/tradeOptions';
 import { FailureNotice } from '../runtime/FailureNotice';
 import { useRouteScope } from './modules/useRouteDraft';
+import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import { quotationStage, quotationStageLabel } from './modules/QuotationsPage';
 const CUSTOMER_CHOICES: Partial<Record<string, TradeOption[]>> = { country: COUNTRIES, industry: INDUSTRIES, grade: CUSTOMER_GRADES, terms: CUSTOMER_PAYMENT_TERMS, categories: PRODUCT_CATEGORIES };
 const CUSTOMER_TABS = ['overview', 'quotes', 'orders', 'shipments', 'dev', 'followups', 'opportunities', 'mail', 'contacts', 'files'];
@@ -68,9 +69,14 @@ export function CustomerPage() {
   React.useEffect(()=>{if(!canCreate)setCreating(false);if(!canMaintainCustomer){setEdit(null);setDeleteContact(false);}},[canCreate,canMaintainCustomer]);
   const [contact, setContact] = React.useState<CustomerContactDraft | null>(null);
   const [contactOrigin, setContactOrigin] = React.useState<string | null>(null);
+  const [contactInitialSnapshot, setContactInitialSnapshot] = React.useState<string | null>(null);
   const relationContact = (id?: string) => state?.market.relations.find(r => r.customerId === customer?.id)?.contacts.find(c => c.id === id);
   const [edit, setEdit] = React.useState<MistCustomer | null>(null);
   const [editOrigin, setEditOrigin] = React.useState<string | null>(null);
+  const contactDirty = Boolean(canMaintainCustomer && contact && contactInitialSnapshot !== null && contactSource(contact) !== contactInitialSnapshot);
+  const profileDirty = Boolean(canMaintainCustomer && edit && editOrigin !== null && customerProfileSource(edit) !== editOrigin);
+  const contactUnsaved = useUnsavedGuard({ dirty: contactDirty });
+  const profileUnsaved = useUnsavedGuard({ dirty: profileDirty });
   const [deleteContact, setDeleteContact] = React.useState(false), [frequency, setFrequency] = React.useState(false);
   const [busy, setBusy] = React.useState(false), [failure, setFailure] = React.useState('');
   const localFailure = React.useRef<HTMLDivElement>(null);
@@ -80,7 +86,7 @@ export function CustomerPage() {
   const actionScope = JSON.stringify([session.sessionKey, session.user?.id, workspace?.id, customer?.id]);
   const activeScope = React.useRef(actionScope); activeScope.current = actionScope;
   const live = React.useRef({ state, workspace, pending }); live.current = { state, workspace, pending };
-  React.useEffect(() => { const position=route.sourcePosition;const saved=position?.view==='crm'&&position.scope===actionScope&&position.customerId===customer?.id&&CUSTOMER_TABS.includes(position.tab)?position.tab:undefined;setTab(saved||(route.section&&CUSTOMER_TABS.includes(route.section)?route.section:'overview')); setContact(null); setContactOrigin(null); setEdit(null); setEditOrigin(null); setDeleteContact(false); setBusy(false); setFailure(''); }, [customer?.id, route.section, route.sourcePosition, actionScope]);
+  React.useEffect(() => { const position=route.sourcePosition;const saved=position?.view==='crm'&&position.scope===actionScope&&position.customerId===customer?.id&&CUSTOMER_TABS.includes(position.tab)?position.tab:undefined;setTab(saved||(route.section&&CUSTOMER_TABS.includes(route.section)?route.section:'overview')); setContact(null); setContactOrigin(null); setContactInitialSnapshot(null); setEdit(null); setEditOrigin(null); setDeleteContact(false); setBusy(false); setFailure(''); }, [customer?.id, route.section, route.sourcePosition, actionScope]);
   const selectTab = (next:string) => { setTab(next); if(customer&&(requestedId||state?.customers.length===1))rememberMistSource(route,{view:'crm',scope:actionScope,customerId:customer.id,tab:next}); };
   const orders = (state?.orders ?? []).filter(item => item.customerId === customer?.id);
   const devs = (state?.devs ?? []).filter(item => item.customerId === customer?.id);
@@ -96,16 +102,19 @@ export function CustomerPage() {
   const mails = (state?.email?.messages ?? []).filter(m => m.folder !== 'trash' && m.links.some(l => l.kind === 'customer' && l.id === customer?.id));
   const fileIds = new Set([...devs.flatMap(dev => dev.fileIds), ...events.flatMap(event => event.fileIds), ...quotes.flatMap(q => [...q.fileIds, ...(q.documents || []).map(d => d.fileId)]), ...orders.flatMap(o => (o as { fileIds?: string[] }).fileIds || []), ...(relation?.fileIds || []), ...mails.flatMap(m => (m.attachments || []).map(a => a.fileId).filter((id): id is string => !!id))]);
   const files = (state?.files ?? []).filter(file => fileIds.has(file.id));
-  const openContact = (value: CustomerContactDraft) => { setFailure(''); setContact(value); setContactOrigin(value.id ? contactSource(value) : null); };
-  const closeContact = () => { if (!busy) { setContact(null); setContactOrigin(null); setFailure(''); } };
-  const closeProfile = () => { if (!busy) { setEdit(null); setEditOrigin(null); setFailure(''); } };
+  const openContact = (value: CustomerContactDraft) => { setFailure(''); setContact(value); setContactOrigin(value.id ? contactSource(value) : null); setContactInitialSnapshot(contactSource(value)); contactUnsaved.restore(); };
+  const clearContact = () => { setContact(null); setContactOrigin(null); setContactInitialSnapshot(null); setFailure(''); };
+  const clearProfile = () => { setEdit(null); setEditOrigin(null); setFailure(''); };
+  const closeContact = () => { if (!busy) contactUnsaved.guard(clearContact); };
+  const closeProfile = () => { if (!busy) profileUnsaved.guard(clearProfile); };
   const closeDelete = () => { if (!busy) { setDeleteContact(false); setFailure(''); } };
-  const execute = async (command: MistCommand, done: () => void, expectedRevision: number) => {
-    if (busy || live.current.pending) return;
+  const execute = async (command: MistCommand, done: () => void, expectedRevision: number, onError?: () => void) => {
+    if (busy || live.current.pending) { onError?.(); return; }
     const bound = actionScope, available = () => routeScope.isCurrent() && activeScope.current === bound;
     setBusy(true); setFailure('');
     try { await run(command, { expectedRevision }); if (available()) done(); }
     catch (problem) { if (available()) {
+      onError?.();
       const message = problem instanceof Error ? problem.message : '操作失败，请重试'; showFailure(message);
       // Only the live modal owns this confirmed failure. Unknown results keep their original recovery notice.
       if (!(problem as { mistPendingCommand?: unknown })?.mistPendingCommand) dismissError?.(message); // The provider checks its synchronous durable intent; rendered pending can lag a rejection.
@@ -129,7 +138,9 @@ export function CustomerPage() {
     if (!contact.name?.trim()) { showFailure('请填写联系人姓名'); return; }
     if (contact.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contact.email)) { showFailure('请填写有效邮箱'); return; }
     const current = checkedContact(); if (!current) return;
-    await execute({ type: 'market.contact.save', payload: { kind:'customer',parentId:customer.id,id: contact.id,primary:!!contact.primary, name: contact.name, role: contact.role ?? '', email: contact.email ?? '', phone: contact.phone ?? '' } }, () => { setContact(null); setContactOrigin(null); toast('联系人已保存'); }, current.revision);
+    const wasDirty = contactDirty;
+    contactUnsaved.release();
+    await execute({ type: 'market.contact.save', payload: { kind:'customer',parentId:customer.id,id: contact.id,primary:!!contact.primary, name: contact.name, role: contact.role ?? '', email: contact.email ?? '', phone: contact.phone ?? '' } }, () => { if (!wasDirty) contactUnsaved.restore(); setContact(null); setContactOrigin(null); setContactInitialSnapshot(null); toast('联系人已保存'); }, current.revision, () => { contactUnsaved.restore(); });
   };
   const saveProfile = async () => {
     if (!canMaintainCustomer || !edit || busy) return;
@@ -137,12 +148,16 @@ export function CustomerPage() {
     const source = current.state.customers.find(item => item.id === edit.id);
     if (!source || editOrigin !== customerProfileSource(source)) { showFailure('客户资料已更新，请重新打开后核对。'); return; }
     const { id, owner: _owner, ...patch } = edit;
-    await execute({ type: 'market.customer.update', payload: { id, patch } }, () => { setEdit(null); setEditOrigin(null); toast('客户资料已保存'); }, current.revision);
+    const wasDirty = profileDirty;
+    profileUnsaved.release();
+    await execute({ type: 'market.customer.update', payload: { id, patch } }, () => { if (!wasDirty) profileUnsaved.restore(); setEdit(null); setEditOrigin(null); toast('客户资料已保存'); }, current.revision, () => { profileUnsaved.restore(); });
   };
   const removeContact = async () => {
     if (!canMaintainCustomer || !contact?.id || !customer || busy) return;
     const current = checkedContact(); if (!current) return;
-    await execute({ type: 'market.contact.delete', payload: { kind:'customer',parentId:customer.id,id:contact.id } }, () => { setDeleteContact(false); setContact(null); setContactOrigin(null); toast('联系人已删除'); }, current.revision);
+    const wasDirty = contactDirty;
+    contactUnsaved.release();
+    await execute({ type: 'market.contact.delete', payload: { kind:'customer',parentId:customer.id,id:contact.id } }, () => { if (!wasDirty) contactUnsaved.restore(); setDeleteContact(false); setContact(null); setContactOrigin(null); setContactInitialSnapshot(null); toast('联系人已删除'); }, current.revision, () => { contactUnsaved.restore(); });
   };
   const createSpec:ModuleEditorSpec={
     title:'新建客户',submitLabel:'创建客户档案',
@@ -182,7 +197,7 @@ export function CustomerPage() {
     <IdentityHeader thumb={<span className="mist-thumb" data-size="lg" style={{ fontSize: 22, fontWeight: 300, color: 'var(--mist-accent-ink)', background: 'var(--mist-accent-tint)' }}>{customer.name.slice(0, 2)}</span>}
       meta={[`${customer.country} · ${customer.city}`, customer.industry, <Mono key="code">{customer.code}</Mono>]} title={uiText(customer.name)}
       facts={[{ label: '客户经理', value: <><Avatar name={customer.owner} identityKey={customer.ownerId} size="xs" />{customer.owner}</> }, { label: '等级', value: <Pill tone={customer.grade ? "accent" : "neutral"}>{customer.grade || uiText('未评级')}</Pill> }, ...(canShipments && plannedShippingPlans.length > 0 ? [{ label: uiText('出运计划'), value: <Pill tone="accent">{ui`${plannedShippingPlans.length} 项`}</Pill> }] : [])]}
-      actions={<>{detailCustomerActions}{canQuote&&<Button icon={FileText} data-ai-guide="crm.detail.new-quote" data-ai-guide-label={uiText("新建报价")} onClick={() => go('quotations', undefined, { customerId: customer.id, section: 'new-for-customer' })}>{uiText("新建报价")}</Button>}{canOrder&&<Button icon={ShoppingBag} onClick={() => go('orders/new', undefined, { customerId: customer.id })}>{uiText("新建订单")}</Button>}{canShipments&&<Button icon={Ship} onClick={() => go('shipments', undefined, { section: 'plans', customerId: customer.id })}>{uiText("出运计划")}{plannedShippingPlans.length > 0 && <Pill tone="accent" plain>{plannedShippingPlans.length}</Pill>}</Button>}{canFollowUp&&<Button icon={MessageSquarePlus} onClick={() => { selectTab('followups'); setFollowUpSignal(n => n + 1); }}>{uiText("记跟进")}</Button>}{canMail&&<Button icon={Mail} disabled={!customerEmail} title={customerEmail ? undefined : uiText('请先添加含有效邮箱的联系人')} onClick={() => writeMail(customerEmail)}>{uiText("写邮件")}</Button>}{canDevelop&&<Button variant="primary" icon={Plus} onClick={() => go('development/new', undefined, { customerId: customer.id })}>{uiText("新建开发案")}</Button>}{canMaintainCustomer&&<IconButton icon={Ellipsis} label={uiText("编辑客户资料")} onClick={() => { setEdit({ ...customer }); setEditOrigin(customerProfileSource(customer)); setFailure(''); }} />}</>} />
+      actions={<>{detailCustomerActions}{canQuote&&<Button icon={FileText} data-ai-guide="crm.detail.new-quote" data-ai-guide-label={uiText("新建报价")} onClick={() => go('quotations', undefined, { customerId: customer.id, section: 'new-for-customer' })}>{uiText("新建报价")}</Button>}{canOrder&&<Button icon={ShoppingBag} onClick={() => go('orders/new', undefined, { customerId: customer.id })}>{uiText("新建订单")}</Button>}{canShipments&&<Button icon={Ship} onClick={() => go('shipments', undefined, { section: 'plans', customerId: customer.id })}>{uiText("出运计划")}{plannedShippingPlans.length > 0 && <Pill tone="accent" plain>{plannedShippingPlans.length}</Pill>}</Button>}{canFollowUp&&<Button icon={MessageSquarePlus} onClick={() => { selectTab('followups'); setFollowUpSignal(n => n + 1); }}>{uiText("记跟进")}</Button>}{canMail&&<Button icon={Mail} disabled={!customerEmail} title={customerEmail ? undefined : uiText('请先添加含有效邮箱的联系人')} onClick={() => writeMail(customerEmail)}>{uiText("写邮件")}</Button>}{canDevelop&&<Button variant="primary" icon={Plus} onClick={() => go('development/new', undefined, { customerId: customer.id })}>{uiText("新建开发案")}</Button>}{canMaintainCustomer&&<IconButton icon={Ellipsis} label={uiText("编辑客户资料")} onClick={() => { setEdit({ ...customer }); setEditOrigin(customerProfileSource(customer)); setFailure(''); profileUnsaved.restore(); }} />}</>} />
     {!edit && !contact && !deleteContact && !pending && (error || failure) && <FailureNotice title={"操作尚未完成"} detail={failure || error} />}
     <Tabs value={tab} onChange={selectTab} options={[{ value: 'overview', label: '概览' }, { value: 'quotes', label: '报价', count: quotes.length }, { value: 'orders', label: '订单', count: orders.length }, { value: 'shipments', label: '在途出运', count: shipments.length }, { value: 'dev', label: '开发', count: devs.length }, { value: 'followups', label: '跟进', count: (state?.crm?.followUps ?? []).filter(row => row.customerId === customer.id).length }, { value: 'opportunities', label: '商机', count: (state?.crm?.opportunities ?? []).filter(row => row.customerId === customer.id && !['won', 'lost'].includes(row.stage)).length }, { value: 'mail', label: '邮件' }, { value: 'contacts', label: '联系人', count: contacts.length }, { value: 'files', label: '文件', count: files.length }]} />
     <StatGrid>
@@ -244,9 +259,11 @@ export function CustomerPage() {
     <Dialog open={deleteContact} onClose={closeDelete} title={uiText("删除联系人？")} description={uiText(contact?.name)} footer={<><Button disabled={busy} onClick={closeDelete}>{uiText("取消")}</Button><Button variant="danger" loading={busy} disabled={!!pending} onClick={() => void removeContact()}>{uiText("删除联系人")}</Button></>}>
       {failure && <div ref={localFailure}><Banner tone={pending ? 'warn' : 'bad'} title={uiText(pending ? '结果待核对' : '删除未完成')}>{failure}</Banner></div>}
     </Dialog>
-    <Drawer open={!!edit} onClose={closeProfile} title={uiText("编辑客户资料")} size="lg" footer={<Button variant="primary" loading={busy} disabled={!!pending} onClick={() => void saveProfile()}>{uiText("保存资料")}</Button>}>
+    <Drawer open={!!edit} onClose={closeProfile} title={uiText("编辑客户资料")} size="lg" footer={<><Button disabled={busy} onClick={closeProfile}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={!!pending} onClick={() => void saveProfile()}>{uiText("保存资料")}</Button></>}>
       {failure && <div ref={localFailure}><Banner tone={pending ? 'warn' : 'bad'} title={uiText(pending ? '结果待核对' : '资料未保存')}>{failure}</Banner></div>}<FormGrid>{(['name', 'country', 'city', 'industry', 'grade', 'terms', 'incoterm', 'categories', 'since'] as const).map((key, index) => <Field key={key} label={uiText(['客户名称', '国家', '城市', '行业', '等级', '付款条款', '贸易术语', '主要品类', '合作起始日'][index])}>{key === 'incoterm' ? <IncotermPlaceInput value={edit?.incoterm ?? ''} onChange={incoterm => setEdit(value => value ? { ...value, incoterm } : value)} /> : CUSTOMER_CHOICES[key] ? <OptionInput disabled={key==='grade'&&!canGrade} ariaLabel={['客户名称', '国家', '城市', '行业', '等级', '付款条款', '贸易术语', '主要品类', '合作起始日'][index]} options={CUSTOMER_CHOICES[key]!} value={edit?.[key] ?? ''} onChange={next => setEdit(value => value ? { ...value, [key]: next } : value)} /> : <TextInput type={key === 'since' ? 'date' : 'text'} value={edit?.[key] ?? ''} onChange={event => setEdit(value => value ? { ...value, [key]: event.target.value } : value)} />}</Field>)}<Field label={uiText("客户经理")}><Select aria-label={uiText("客户经理")} disabled={!canChangeOwner} value={edit?.ownerId ?? ''} onChange={event => setEdit(value => value ? { ...value, ownerId: event.target.value } : value)} options={memberSelectOptions(members, { current: { id: edit?.ownerId, name: edit?.owner } })} /></Field><Field label={uiText("结算币种")}><Select disabled={!canCredit&&Number(edit?.creditLimit)>0} aria-label={uiText("结算币种")} value={edit?.currency ?? 'USD'} onChange={event => setEdit(value => value ? { ...value, currency: event.target.value } : value)} options={withCurrent(CURRENCIES, edit?.currency || 'USD')} /></Field><Field label={uiText("信用额度（结算币种）")}><TextInput readOnly={!canCredit} type="number" min={0} value={edit?.creditLimit ?? 0} onChange={event => setEdit(value => value ? { ...value, creditLimit: Number(event.target.value) } : value)} /></Field></FormGrid>
     </Drawer>
     <Dialog open={frequency} onClose={() => setFrequency(false)} title={uiText("业务动态统计")}><KeyValue items={[{ label: '全部业务动态', value: events.length }, { label: '最近 30 天业务动态', value: events.filter(event => businessNow().getTime() - new Date(event.at).getTime() <= 30 * 86400000).length }, { label: '最近业务动态', value: events[0] ? new Date(events[0].at).toLocaleString(interfaceLocale(),{timeZone:'Asia/Shanghai',hour12:false}) : '暂无记录' }]} /></Dialog>
+    {contactUnsaved.dialog}
+    {profileUnsaved.dialog}
   </MistPage>;
 }

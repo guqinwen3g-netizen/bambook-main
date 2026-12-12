@@ -358,6 +358,74 @@ describe('manualKnowledge software operation retrieval', () => {
     expect(efficiency[0]?.content).toContain('增量比对刷新');
   });
 
+  it('covers Wave 15–16 sync: Cmd-K multi-word/IME/clear/today/toast-hover, company profile guard/seat quota/Chinese audit, approval quick-notes/shortcut/clear-filter, email guard/rate-limit, shipment wizard/packing guard/attachment download, and Xiaozhu stop/copy/clear/retry', () => {
+    for (const q of [
+      '订舱号',
+      'SKU',
+      '输入法',
+      '一键今天',
+      '悬停暂停',
+      '席位配额',
+      '操作审计',
+      '常用审批意见',
+      '快捷提交',
+      '外发频率',
+      '同步频率',
+      '出运向导',
+      '装箱编辑器',
+      '附件下载',
+      '停止生成',
+      '清空对话',
+      '一键复制',
+      '连接中断',
+      '重试此问题',
+    ]) {
+      expect(needsSoftwareGuide(q)).toBe(true);
+    }
+
+    const daily = searchManualGuides('⌘K 多词组合搜客户 PO 号、款号、SKU、订舱号和外部发票号时中文输入法回车会误跳吗？搜索框清空、日期一键今天和错误提示悬停暂停怎么用？', { currentView: 'home' });
+    expect(daily[0]?.id).toBe('builtin:daily-efficiency-and-guards');
+    expect(daily[0]?.content).toContain('订舱号');
+    expect(daily[0]?.content).toContain('SKU');
+    expect(daily[0]?.content).toContain('中文输入法选词回车不误跳');
+    expect(daily[0]?.content).toContain('一键清空 ×');
+    expect(daily[0]?.content).toContain('今天');
+    expect(daily[0]?.content).toContain('悬停');
+
+    const company = searchManualGuides('公司抬头和收款银行资料长表单未保存离开有防丢提示吗？新建和审批账号时席位配额保护和全中文操作审计怎么看？', { currentView: 'company-settings' });
+    expect(company[0]?.id).toBe('builtin:company-bank-audit');
+    expect(company[0]?.content).toContain('未保存离开确认框');
+    expect(company[0]?.content).toContain('席位配额保护');
+    expect(company[0]?.content).toContain('全中文操作名');
+
+    const approvals = searchManualGuides('审批中心常用审批意见怎么快捷填入？改完意见或签名会自动清除旧提示吗？支持 Ctrl+Enter 快捷提交和筛选一键清除吗？', { currentView: 'approvals' });
+    expect(approvals[0]?.id).toBe('builtin:inline-handwritten-approval');
+    expect(approvals[0]?.content).toContain('常用审批意见快捷按钮');
+    expect(approvals[0]?.content).toContain('自动清除旧校验提示');
+    expect(approvals[0]?.content).toContain('Ctrl+Enter');
+    expect(approvals[0]?.content).toContain('清除筛选');
+
+    const mail = searchManualGuides('写信和回复邮件草稿未保存离开有防丢确认吗？邮件外发和手动同步频率保护提示怎么处理？', { currentView: 'emails' });
+    expect(mail[0]?.id).toBe('builtin:email-setup-sync');
+    expect(mail[0]?.content).toContain('未保存离开确认框');
+    expect(mail[0]?.content).toContain('频率保护');
+    expect(mail[0]?.content).toContain('过于频繁');
+
+    const shipment = searchManualGuides('3 步出运向导和逐箱装箱编辑器未保存离开有防丢提醒吗？单据附件下载中文名兼容性怎么样？', { currentView: 'shipments' });
+    expect(shipment[0]?.id).toBe('builtin:shipment-docs-departure');
+    expect(shipment[0]?.content).toContain('3 步向导');
+    expect(shipment[0]?.content).toContain('逐箱装箱编辑器');
+    expect(shipment[0]?.content).toContain('RFC 5987');
+
+    const xiaozhu = searchManualGuides('小竹悬浮窗生成中怎么点停止生成保留正文？怎么一键复制、清空对话，长回答连接中断怎么重试恢复？', { currentView: 'assistant' });
+    expect(xiaozhu[0]?.id).toBe('builtin:remember-me-and-xiaozhu-stream');
+    expect(xiaozhu[0]?.content).toContain('停止生成');
+    expect(xiaozhu[0]?.content).toContain('保留已流式输出的全部正文');
+    expect(xiaozhu[0]?.content).toContain('复制');
+    expect(xiaozhu[0]?.content).toContain('清空对话');
+    expect(xiaozhu[0]?.content).toContain('重试此问题');
+  });
+
   it('guarantees zero internal permission codes and zero dead links across all builtin guides and synced wiki chapters', () => {
     const internalPermRe = /\b[a-z][a-z0-9_]*(?::[a-z0-9_]+)*:(?:read|write|admin|approve|reconcile|inspect|system)\b/i;
     const builtins = listBuiltinGuides();
@@ -384,6 +452,9 @@ describe('manualKnowledge software operation retrieval', () => {
 
     const syncedChapters = [
       '00-阅读指引.md',
+      '10-公司初始化组织与多小组权限.md',
+      '20-我的工作审批与日程.md',
+      '49-邮件与业务往来.md',
       '60-装箱出运报关与信用证.md',
       '70-采购结算票据与付款.md',
       '72-财务核销结账与报表.md',
@@ -393,11 +464,14 @@ describe('manualKnowledge software operation retrieval', () => {
       const text = fs.readFileSync(fullPath, 'utf8');
       expect(text, `wiki/pages/${file} leaked internal permission code`).not.toMatch(internalPermRe);
 
-      // Verify all markdown chapter cross-links (#slug) resolve to real wiki/pages/<slug>.md files
+      // Verify all markdown chapter cross-links (#slug) and relative file links resolve to real files
       for (const m of text.matchAll(mdLinkRe)) {
         const target = m[1].trim();
         if (target.startsWith('#')) {
           expect(validSlugs.has(target.slice(1)), `dead link ${target} in wiki/pages/${file}`).toBe(true);
+        } else if (!/^https?:\/\//i.test(target)) {
+          const relTarget = target.split('#')[0];
+          expect(fs.existsSync(path.resolve(wikiPagesDir, relTarget)), `dead relative link ${target} in wiki/pages/${file}`).toBe(true);
         }
       }
 
@@ -407,6 +481,21 @@ describe('manualKnowledge software operation retrieval', () => {
       const sourceLines = [...(fmMatch?.[1].matchAll(/^\s+-\s+(.+)$/gm) ?? [])].map(x => x[1].trim());
       for (const src of sourceLines) {
         expect(fs.existsSync(path.join(repoRoot, src)), `dead source ${src} in wiki/pages/${file}`).toBe(true);
+      }
+    }
+
+    const syncedSops = ['platform-ai.md'];
+    const wikiSopDir = path.join(repoRoot, 'wiki/sop');
+    for (const file of syncedSops) {
+      const fullPath = path.join(wikiSopDir, file);
+      const text = fs.readFileSync(fullPath, 'utf8');
+      expect(text, `wiki/sop/${file} leaked internal permission code`).not.toMatch(internalPermRe);
+      for (const m of text.matchAll(mdLinkRe)) {
+        const target = m[1].trim();
+        if (!/^https?:\/\//i.test(target) && !target.startsWith('#')) {
+          const relTarget = target.split('#')[0];
+          expect(fs.existsSync(path.resolve(wikiSopDir, relTarget)), `dead link ${target} in wiki/sop/${file}`).toBe(true);
+        }
       }
     }
   });

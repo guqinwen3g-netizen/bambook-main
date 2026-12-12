@@ -5,7 +5,7 @@ import { randomUUID, randomBytes } from 'node:crypto';
 import { createAuthService } from '../auth/service';
 import { pickRequestToken } from '../auth/middleware';
 import { invalidateAccountStatusCache } from '../auth/accountStatusGuard';
-import { revokeAllSessions } from '../auth/sessionRevocation';
+import { isTokenRevoked, revokeAllSessions } from '../auth/sessionRevocation';
 import { createCompany, companyRoleId, COMPANY_SYSTEM_ROLE_CODES } from './companyProvisioning';
 import { companyAdministratorIds } from '../auth/companyAdministration';
 import { passwordProblem } from '../auth/passwordPolicy';
@@ -50,20 +50,30 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
       res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '请先登录。' });
       return null;
     }
-    let payload: { userId: string };
+    let payload: ReturnType<typeof auth.verifyToken>;
     try {
       payload = auth.verifyToken(token);
     } catch {
       res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录已失效，请重新登录。' });
       return null;
     }
-    if (!payload || typeof payload.userId !== 'string' || !payload.userId) { res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '请使用有效的平台账号。' }); return null; }
+    if (!payload || typeof payload.userId !== 'string' || !payload.userId || (payload as any).kind === 'customer') { res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '请使用有效的平台账号。' }); return null; }
     const user = await options.prisma.userAccount.findUnique({
       where: { id: payload.userId },
-      select: { id: true, platformRole: true, status: true, deletedAt: true, companyMembers: { select: { id: true }, take: 1 }, roles: { select: { id: true }, take: 1 } },
+      select: { id: true, platformRole: true, status: true, deletedAt: true, metadata: true, companyMembers: { select: { id: true }, take: 1 }, roles: { select: { id: true }, take: 1 } },
     });
     if (!user || user.status !== 'active' || user.deletedAt != null) {
       res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '账号不可用。' });
+      return null;
+    }
+    const issuedAt = typeof payload.credentialIssuedAt === 'number' && Number.isFinite(payload.credentialIssuedAt)
+      ? payload.credentialIssuedAt
+      : typeof (payload as any).iat === 'number' && Number.isFinite((payload as any).iat)
+        ? (payload as any).iat
+        : undefined;
+    if (isTokenRevoked(user.metadata, issuedAt, payload.credentialVersion)) {
+      res.clearCookie('bambook_token', { path: '/' });
+      res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' });
       return null;
     }
     if (user.companyMembers?.length || user.roles?.length) { res.status(403).json({ ok: false, error: 'PLATFORM_IDENTITY_ONLY', message: '客户公司账号不能作为平台人员账号使用。' }); return null; }

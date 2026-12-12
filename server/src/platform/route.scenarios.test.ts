@@ -58,7 +58,7 @@ function fixture() {
   const auth = createAuthService();
   const token = (id = 'platform') => auth.signToken({ userId: id, companyId: id === 'platform' ? undefined : COMPANY, roles: [], permissions: ['*'], departmentIds: [] });
   const call = (method: 'get' | 'post' | 'patch' | 'delete', path: string, id = 'platform') => request(app)[method]('/api/platform' + path).set('Authorization', 'Bearer ' + token(id));
-  return { db, companies, users, memberships, codes, messages, call, token };
+  return { app, db, companies, users, memberships, codes, messages, call, token };
 }
 
 describe('platform company REST scenarios without a database', () => {
@@ -183,5 +183,60 @@ describe('platform company REST scenarios without a database', () => {
     f.db.userAccount.findUnique.mockRejectedValueOnce(new Error('DB_TRANSIENT_FAILURE'));
     const res = await f.call('get', '/companies');
     expect(res.status).toBe(500);
+  });
+
+  it('immediately revokes platform admin JWT on credentialVersion mismatch or sessionsRevokedAt (aligning credentialIssuedAt ?? iat)', async () => {
+    const f = fixture();
+    const platform = f.users[0];
+    const auth = createAuthService();
+    const nowSec = Math.floor(Date.now() / 1000);
+
+    // 1. 改密/全端退出更新了 credentialVersion → 旧 token 0 秒立即 401
+    platform.metadata = { credentialVersion: 'ver-2' };
+    const staleVersionToken = auth.signToken({
+      userId: 'platform',
+      roles: [],
+      permissions: ['*'],
+      departmentIds: [],
+      credentialVersion: 'ver-1',
+    } as any);
+    const r1 = await request(f.app)
+      .get('/api/platform/companies')
+      .set('Authorization', `Bearer ${staleVersionToken}`);
+    expect(r1.status).toBe(401);
+    expect(r1.body.error).toBe('SESSION_REVOKED');
+    expect(f.db.company.findMany).not.toHaveBeenCalled();
+
+    // 2. 续签后 iat 晚于 sessionsRevokedAt，但原始 credentialIssuedAt 早于撤销秒 → 仍必须 0 秒 401
+    platform.metadata = { credentialVersion: 'ver-2', sessionsRevokedAt: new Date((nowSec - 30) * 1000).toISOString() };
+    const renewedOldToken = auth.signToken({
+      userId: 'platform',
+      roles: [],
+      permissions: ['*'],
+      departmentIds: [],
+      credentialVersion: 'ver-2',
+      credentialIssuedAt: nowSec - 120,
+    } as any);
+    const r2 = await request(f.app)
+      .get('/api/platform/companies')
+      .set('Authorization', `Bearer ${renewedOldToken}`);
+    expect(r2.status).toBe(401);
+    expect(r2.body.error).toBe('SESSION_REVOKED');
+    expect(f.db.company.findMany).not.toHaveBeenCalled();
+
+    // 3. 撤销后新签发的匹配 token → 正常 200
+    const freshToken = auth.signToken({
+      userId: 'platform',
+      roles: [],
+      permissions: ['*'],
+      departmentIds: [],
+      credentialVersion: 'ver-2',
+      credentialIssuedAt: nowSec,
+    } as any);
+    const r3 = await request(f.app)
+      .get('/api/platform/companies')
+      .set('Authorization', `Bearer ${freshToken}`);
+    expect(r3.status).toBe(200);
+    expect(f.db.company.findMany).toHaveBeenCalledTimes(1);
   });
 });

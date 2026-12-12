@@ -30,6 +30,23 @@ describe('platformProviders SSRF protection', () => {
     'https://[fd00::1]/v1',
     'https://[fe80::1]/v1',
     'https://[::]/v1',
+    'https://[0:0:0:0:0:0:0:1]/v1',
+    'https://[::0:1]/v1',
+    'https://[0::0]/v1',
+    'https://[::ffff:0:127.0.0.1]/v1',
+    'https://[::ffff:0:8.8.8.8]/v1',
+    'https://[64:ff9b::127.0.0.1]/v1',
+    'https://[64:ff9b::169.254.169.254]/v1',
+    'https://[64:ff9b:1::1]/v1',
+    'https://[64:ff9b:1::8.8.8.8]/v1',
+    'https://[2002:7f00:1::1]/v1',
+    'https://[2002:a9fe:a9fe::1]/v1',
+    'https://[2002:0808:0808::1]/v1',
+    'https://[2001::1]/v1',
+    'https://[2001:0:4136:e378:8000:63bf:3fff:fdd2]/v1',
+    'https://[100::1]/v1',
+    'https://[2001:db8::1]/v1',
+    'https://[ff02::1]/v1',
     'https://0x7f000001/v1',
     'https://2130706433/v1',
     'https://redis/v1',
@@ -46,6 +63,8 @@ describe('platformProviders SSRF protection', () => {
     'https://api.openai.com/v1',
     'https://api.anthropic.com/v1',
     'https://8.8.8.8/v1',
+    'https://[2001:4860:4860::8888]/v1',
+    'https://[2606:4700:4700::1111]/v1',
   ])('allows public HTTPS AI endpoints in production: %s', (goodUrl) => {
     process.env.NODE_ENV = 'production';
     expect(normalizeBaseUrl(goodUrl)).toBe(goodUrl.replace(/\/+$/, ''));
@@ -58,11 +77,28 @@ describe('platformProviders SSRF protection', () => {
     expect(normalizeBaseUrl('http://[::1]:11434/v1')).toBe('http://[::1]:11434/v1');
   });
 
-  it('correctly classifies public vs private/special hostnames', () => {
+  it('correctly classifies public vs private/special hostnames including IPv6 bypass vectors', () => {
     expect(isForbiddenProductionHost('ark.cn-beijing.volces.com')).toBe(false);
     expect(isForbiddenProductionHost('172.32.0.1')).toBe(false);
+    expect(isForbiddenProductionHost('2001:4860:4860::8888')).toBe(false);
     expect(isForbiddenProductionHost('172.16.0.1')).toBe(true);
     expect(isForbiddenProductionHost('::ffff:7f00:1')).toBe(true);
     expect(isForbiddenProductionHost('::ffff:a9fe:a9fe')).toBe(true);
+    expect(isForbiddenProductionHost('0:0:0:0:0:0:0:1')).toBe(true);
+    expect(isForbiddenProductionHost('::0:1')).toBe(true);
+    expect(isForbiddenProductionHost('0::0')).toBe(true);
+    expect(isForbiddenProductionHost('fe80::1%eth0')).toBe(true);
+    expect(isForbiddenProductionHost('fe80::1%eth0.1')).toBe(true);
+    expect(isForbiddenProductionHost('::1%lo0')).toBe(true);
+    expect(isForbiddenProductionHost('::ffff:0:127.0.0.1')).toBe(true);
+    expect(isForbiddenProductionHost('::ffff:0:8.8.8.8')).toBe(true);
+    expect(isForbiddenProductionHost('64:ff9b::10.0.0.1')).toBe(true);
+    expect(isForbiddenProductionHost('64:ff9b:1::8.8.8.8')).toBe(true);
+    expect(isForbiddenProductionHost('2002:7f00:1::1')).toBe(true);
+    expect(isForbiddenProductionHost('2001::1')).toBe(true);
+    expect(isForbiddenProductionHost('100::1')).toBe(true);
+    expect(isForbiddenProductionHost('2001:db8::1')).toBe(true);
+    expect(isForbiddenProductionHost('0177.0.0.1')).toBe(true);
+    expect(isForbiddenProductionHost('127.1')).toBe(true);
   });
 });

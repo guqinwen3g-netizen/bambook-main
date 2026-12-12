@@ -107,12 +107,27 @@ describe('邮件主机检查后钉住已校验地址', () => {
     expect(rec.insecureTls).toEqual([false, false, false, false]);
   });
 
-  it('IPv6：公网地址被钉住，内网 IPv6（ULA / 链路本地 / 映射内网）一律拒绝', async () => {
+  it('IPv6：公网地址被钉住，内网 IPv6（ULA / 链路本地 / 映射内网 / 文档段 / 隧道封装）一律拒绝', async () => {
     const rec = recordingTransport();
-    const ok = await setup(async () => ['2001:db8::25'], rec.transport);
+    const ok = await setup(async () => ['2001:4860:4860::25'], rec.transport);
     await ok.owner.put(W + ok.ws.id + '/email/accounts/' + ok.id + '/credential').send({ password: SECRET }).expect(200);
-    expect(rec.imap[0]).toMatchObject({ imapHost: '2001:db8::25', imapServername: 'mail.public.test' });
-    for (const internal of [['fd00::1'], ['fe80::1'], ['::1'], ['::ffff:10.0.0.1'], ['2001:db8::25', 'fc00::2']]) {
+    expect(rec.imap[0]).toMatchObject({ imapHost: '2001:4860:4860::25', imapServername: 'mail.public.test' });
+    for (const internal of [
+      ['fd00::1'],
+      ['fe80::1'],
+      ['::1'],
+      ['0:0:0:0:0:0:0:1'],
+      ['::0:1'],
+      ['0::0'],
+      ['::ffff:10.0.0.1'],
+      ['::ffff:0:127.0.0.1'],
+      ['64:ff9b:1::1'],
+      ['2002:7f00:1::1'],
+      ['2001::1'],
+      ['100::1'],
+      ['2001:db8::25'],
+      ['2001:4860:4860::25', 'fc00::2'],
+    ]) {
       await fs.rm(directory, { recursive: true, force: true }); await fs.mkdir(directory);
       const bad = await setup(async () => internal, rec.transport);
       const r = await bad.owner.put(W + bad.ws.id + '/email/accounts/' + bad.id + '/credential').send({ password: SECRET });
@@ -149,7 +164,7 @@ describe('白名单与显式公网接入策略', () => {
 
     it.each([
       ['10.0.0.5'], ['127.0.0.1'], ['169.254.169.254'], ['fd00::1'], ['fe80::1'], ['::1'], ['::ffff:10.0.0.1'],
-      ['203.0.113.10', '10.0.0.5'], ['2001:db8::25', 'fc00::2'],
+      ['203.0.113.10', '10.0.0.5'], ['2001:4860:4860::25', 'fc00::2'],
     ])('公网模式仍拒绝包含内部地址的 DNS 答复 %j', async (...answers) => {
       vi.stubEnv('MIST_MAIL_ALLOW_PUBLIC_HOSTS', '1');
       const rec = recordingTransport(), t = await setup(async () => answers, rec.transport, trustedHost, hostOverride('mail.public.test'));
@@ -183,13 +198,13 @@ describe('白名单与显式公网接入策略', () => {
     vi.stubEnv('MIST_MAIL_ALLOW_PUBLIC_HOSTS', '1');
     // 受信自建主机的 TLS 例外不能扩散到新接入的公网主机。
     vi.stubEnv('MIST_MAIL_INSECURE_TLS_HOSTS', trustedHost);
-    const resolve = vi.fn(async (host: string) => host === 'imap.public.test' ? ['203.0.113.10', '203.0.113.11'] : ['2001:db8::25']);
+    const resolve = vi.fn(async (host: string) => host === 'imap.public.test' ? ['203.0.113.10', '203.0.113.11'] : ['2001:4860:4860::25']);
     imapConnect.mockResolvedValue({ imap: {}, getBoxes: async () => ({ INBOX: { attribs: [] } }), end: vi.fn(), on: vi.fn() });
     const t = await setup(resolve, imapSmtpTransport, 'imap.public.test', { imapPort: 143, imapSecure: false, smtpHost: 'smtp.public.test' });
     const bound = await t.owner.put(W + t.ws.id + '/email/accounts/' + t.id + '/credential').send({ password: SECRET }).expect(200);
     expect(resolve.mock.calls.map(([host]) => host)).toEqual(['imap.public.test', 'smtp.public.test']);
     expect(imapConnect.mock.calls[0][0].imap).toMatchObject({ host: '203.0.113.10', tls: false, autotls: 'required', tlsOptions: { servername: 'imap.public.test', rejectUnauthorized: true, minVersion: 'TLSv1.2' } });
-    expect(smtpOptions[0]).toMatchObject({ host: '2001:db8::25', secure: false, requireTLS: true, servername: 'smtp.public.test', tls: { servername: 'smtp.public.test', rejectUnauthorized: true, minVersion: 'TLSv1.2' } });
+    expect(smtpOptions[0]).toMatchObject({ host: '2001:4860:4860::25', secure: false, requireTLS: true, servername: 'smtp.public.test', tls: { servername: 'smtp.public.test', rejectUnauthorized: true, minVersion: 'TLSv1.2' } });
     const stored = await fs.readFile(path.join(directory, 'mail-credentials', t.ws.id, t.id + '.json'), 'utf8');
     expect(JSON.parse(stored)).toMatchObject({ v: 1, iv: expect.any(String), tag: expect.any(String), data: expect.any(String) });
     expect(JSON.parse(stored)).not.toHaveProperty('plain');
@@ -243,7 +258,28 @@ describe('底层连接：host 用钉住地址，TLS servername 显式为原主�
 });
 
 import { isInternalAddress } from './service';
-describe('内部地址判断覆盖 IPv4 映射与内嵌写法', () => {
-  it.each(['::ffff:7f00:1', '::ffff:a00:1', '::127.0.0.1', '64:ff9b::7f00:1', '64:ff9b::10.0.0.1', '::ffff:127.0.0.1'])('%s 视为内部地址', address => expect(isInternalAddress(address)).toBe(true));
-  it.each(['::ffff:808:808', '64:ff9b::8.8.8.8', '2001:4860:4860::8888', '8.8.8.8'])('%s 为公网地址', address => expect(isInternalAddress(address)).toBe(false));
+describe('内部地址判断覆盖 IPv4 映射、非规范 IPv6 展开、Zone ID 与隧道封装', () => {
+  it.each([
+    // IPv4 私有/回环/保留
+    '0.0.0.0', '0.1.2.3', '10.0.0.1', '100.64.0.1', '100.100.100.200', '127.0.0.1', '169.254.169.254',
+    '172.16.0.1', '192.0.0.1', '192.168.1.1', '198.18.0.1', '224.0.0.1', '240.0.0.1',
+    // 非规范 IPv6 回环与未指定（防字符串精确匹配绕过）
+    '::', '::1', '0:0:0:0:0:0:0:1', '0000:0000:0000:0000:0000:0000:0000:0001', '::0:1', '0::0', '0:0:0:0:0:0:0:0', '[::1]', '[0:0:0:0:0:0:0:1]',
+    // Zone ID
+    'fe80::1%eth0', 'fe80::1%eth0.1', '::1%lo0', 'fc00::1%25eth0',
+    // IPv4-mapped & IPv4-compatible（含全展开）
+    '::ffff:7f00:1', '::ffff:a00:1', '::ffff:127.0.0.1', '0:0:0:0:0:ffff:127.0.0.1', '0:0:0:0:0:ffff:a9fe:a9fe', '::127.0.0.1', '::10.0.0.1',
+    // SIIT (::ffff:0:0:0/96)
+    '::ffff:0:127.0.0.1', '::ffff:0:7f00:1', '::ffff:0:8.8.8.8', '0:0:0:0:ffff:0:0808:0808',
+    // RFC 6052 & RFC 8215 NAT64
+    '64:ff9b::7f00:1', '64:ff9b::10.0.0.1', '64:ff9b::169.254.169.254', '0064:ff9b:0:0:0:0:7f00:0001',
+    '64:ff9b:1::1', '64:ff9b:1::8.8.8.8',
+    // 6to4 (2002::/16), Teredo (2001::/32), Discard (100::/64), Documentation (2001:db8::/32)
+    '2002:7f00:0001::1', '2002:a9fe:a9fe::1', '2002:0a00:0001::1', '2002:0808:0808::1',
+    '2001::1', '2001:0:4136:e378:8000:63bf:3fff:fdd2',
+    '100::1', '2001:db8::1', '2001:db8::25',
+    // ULA / Link-local / Site-local / Multicast
+    'fc00::1', 'fd12:3456:789a::1', 'fe80::1', 'febf::1', 'fec0::1', 'ff02::1',
+  ])('%s 视为内部地址', address => expect(isInternalAddress(address)).toBe(true));
+  it.each(['::ffff:808:808', '64:ff9b::8.8.8.8', '2001:4860:4860::8888', '2606:4700:4700::1111', '8.8.8.8', '1.1.1.1'])('%s 为公网地址', address => expect(isInternalAddress(address)).toBe(false));
 });
