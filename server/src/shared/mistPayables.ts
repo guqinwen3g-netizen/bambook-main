@@ -31,7 +31,7 @@ import { hasMaterialAtFactory, materialDeliveryRows } from './mistInternalFabric
  */
 import { MIST_FINANCE_SCOPES } from './mistFinancePermissions';
 import { reviewDecision, type MistReviewTask } from './mistReview';
-import { MistCommandError, mistMoneyMinor, assertAccountUsable } from './mistWorkspacePure';
+import { MistCommandError, mistMoneyMinor, lineAmountMinor, assertAccountUsable } from './mistWorkspacePure';
 import type { MistState, MistContext, MistPayment } from './mistWorkspace';
 import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 import { relationHoldReason } from './mistRelationHold';
@@ -172,7 +172,7 @@ export function financialDisposalViews(root:MistState, visiblePurchases:Readonly
  return (f.stockMovements||[]).flatMap(row=>{const d=row.quarantineDisposition,stock=(f.stock||[]).find(x=>x.id===row.stockId),p=stock&&(f.purchases||[]).find(x=>x.id===stock.purchaseId);
   if(!d||d.decision==='release'||!row.quarantinedQuantity||!p||!visiblePurchases.has(p.id))return [];
   const report=(f.qcReports||[]).find(r=>r.id===d.reportId),review=d.financeReviews?.slice().reverse().find(r=>!r.reversed);
-  return [{returnId:row.id,purchaseId:p.id,purchaseCode:p.code,supplier:p.supplier,quantity:row.quarantinedQuantity,unit:stock!.unit,currency:p.currency,referenceAmount:Math.round(row.quarantinedQuantity*p.price*100)/100,decision:d.recoveryDecision?'recovery':d.noRecoveryDecision?'noRecovery':d.decision,decisionAmount:d.recoveryDecision?.amount ?? (d.noRecoveryDecision?0:undefined),disposalDecision:d.decision,...(d.recoveryDecision?{recovery:{...d.recoveryDecision}}:{}),disposalEvidence:d.evidence,report:report?.report||'',receiptId:stock!.receiptId,settlementConfirmed:!disposalReviewBlocker(root,{purchaseId:p.id,receiptId:stock!.receiptId}),disposedAt:d.at,...(d.noRecoveryDecision?{noRecovery:{actor:d.noRecoveryDecision.actor,evidence:d.noRecoveryDecision.evidence,actorId:d.noRecoveryDecision.actorId,at:d.noRecoveryDecision.at}}:{}),...(review?{review:{id:review.id,actor:review.actor,at:review.at,evidence:review.evidence}}:{})}];
+  return [{returnId:row.id,purchaseId:p.id,purchaseCode:p.code,supplier:p.supplier,quantity:row.quarantinedQuantity,unit:stock!.unit,currency:p.currency,referenceAmount:lineAmountMinor(row.quarantinedQuantity,p.price)/100,decision:d.recoveryDecision?'recovery':d.noRecoveryDecision?'noRecovery':d.decision,decisionAmount:d.recoveryDecision?.amount ?? (d.noRecoveryDecision?0:undefined),disposalDecision:d.decision,...(d.recoveryDecision?{recovery:{...d.recoveryDecision}}:{}),disposalEvidence:d.evidence,report:report?.report||'',receiptId:stock!.receiptId,settlementConfirmed:!disposalReviewBlocker(root,{purchaseId:p.id,receiptId:stock!.receiptId}),disposedAt:d.at,...(d.noRecoveryDecision?{noRecovery:{actor:d.noRecoveryDecision.actor,evidence:d.noRecoveryDecision.evidence,actorId:d.noRecoveryDecision.actorId,at:d.noRecoveryDecision.at}}:{}),...(review?{review:{id:review.id,actor:review.actor,at:review.at,evidence:review.evidence}}:{})}];
  });
 }
 /** Pending/confirmed settlements reserve the decision; cancellation, return and reversal release it. */
@@ -280,7 +280,7 @@ export const allocationReversed = (root: Root, allocationId: string) => read(roo
 const activeAllocations = (root: Root) => read(root).allocations.filter(a => !allocationReversed(root, a.id));
 
 /** 合同金额按 数量 × 单价 原币计算（分），只作为“最多能开多少票”的上限，不是应付余额。 */
-export function purchaseContractMinor(p: { quantity: number; price: number }) { return Math.round(p.quantity * p.price * 100); }
+export function purchaseContractMinor(p: { quantity: number; price: number }) { return lineAmountMinor(p.quantity, p.price); }
 /** A signed price allowance reduces the invoice basis; a dispute or separate compensation does not. */
 export function settlementDeductionMinor(st: Pick<SupplierSettlement, 'amount' | 'confirmation'>) { return mistMoneyMinor(st.confirmation?.deductionAmount || 0); }
 export function settlementNetMinor(st: Pick<SupplierSettlement, 'amount' | 'confirmation'>) { return Math.max(0, mistMoneyMinor(st.amount) - settlementDeductionMinor(st)); }
@@ -297,8 +297,8 @@ function purchaseBillingLimitMinor(root: Root, p: { id: string; quantity: number
  */
 export function purchaseAcceptedMinor(root: Root, purchase: { id: string; kind?: string; price: number }) {
   if (purchase.kind !== 'material') return null;
-  const quantity = settlementReceipts(root, purchase.id).filter(row => !row.pendingReceiver).reduce((n, row) => n + Math.max(0, row.receipt.quantity), 0);
-  return Math.round(quantity * purchase.price * 100);
+  const qty4 = settlementReceipts(root, purchase.id).filter(row => !row.pendingReceiver).reduce((n, row) => n + Math.round(Math.max(0, row.receipt.quantity) * 10000), 0);
+  return lineAmountMinor(qty4 / 10000, purchase.price);
 }
 export function purchaseInvoicedMinor(root: Root, purchaseId: string, exceptBillId = '') {
   return read(root).bills.filter(b => b.state === 'open' && b.id !== exceptBillId).flatMap(b => b.lines).filter(l => l.purchaseId === purchaseId).reduce((n, l) => n + mistMoneyMinor(l.amount), 0);
@@ -412,7 +412,7 @@ export const ADVANCE_INVOICE_REMIND_DAYS = 30;
 const addDays = (d: string, n: number) => shiftCalendarDay(d, n);
 /** 已进入有效结算（待复核或已确认）的收货记录不能再次结算。 */
 const receiptSettled = (root: Root, receiptId: string, exceptSettlementId = '') => read(root).settlements.some(x => x.id !== exceptSettlementId && (x.state === 'pending' || x.state === 'confirmed') && x.receiptIds.includes(receiptId));
-const settledQuantity = (root: Root, purchaseId: string, exceptSettlementId = '') => confirmedSettlements(root, purchaseId).filter(x => x.id !== exceptSettlementId).reduce((n, x) => n + x.quantity, 0);
+const settledQuantity = (root: Root, purchaseId: string, exceptSettlementId = '') => Math.round(confirmedSettlements(root, purchaseId).filter(x => x.id !== exceptSettlementId).reduce((n, x) => n + Math.round(x.quantity * 10000), 0)) / 10000;
 /** 预付抵扣建议：最后一次结算（勾选最终结算或累计数量达到合同数量）抵扣剩余全部预付，否则按数量比例；不超过结算金额。 */
 export function settlementSuggestedPrepaymentMinor(root: Root, settlement: Pick<SupplierSettlement, 'id' | 'purchaseId' | 'quantity' | 'amount' | 'final' | 'confirmation'>, deduction = settlementDeductionMinor(settlement)) {
   const po = (root.fulfillment?.purchases || []).find(x => x.id === settlement.purchaseId);
@@ -1064,14 +1064,15 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       const receipts = ids.map(id => (root.fulfillment?.receipts || []).find(r => r.id === id) || fail('收货记录不存在', 'NOT_FOUND'));
       for (const r of receipts) { if (r.purchaseId !== po.id) fail('收货记录不属于该合同'); if (r.reversed) fail(`${r.date} 的收货记录已冲回，不能纳入结算`, 'PRECONDITION'); if (receiptSettled(root, r.id)) fail(`${r.date} 的收货记录已在其他结算中`, 'CONFLICT'); }
       assertSettlementReceiptsCounted(root, ids);
-      const quantity = receipts.reduce((n, r) => n + r.quantity, 0), rejected = receipts.reduce((n, r) => n + r.rejected, 0);
+      const quantity = Math.round(receipts.reduce((n, r) => n + Math.round(r.quantity * 10000), 0)) / 10000;
+      const rejected = Math.round(receipts.reduce((n, r) => n + Math.round(r.rejected * 10000), 0)) / 10000;
       if (!closing && quantity <= 0) fail('所选收货记录没有实收合格数量；拒收数量不计入结算');
       if (closing) text(p.note, '结案说明（供应商不再交货的依据）', true, 1000);
-      const amount = Math.round(quantity * po.price * 100);
+      const amount = lineAmountMinor(quantity, po.price);
       const live = s.settlements.filter(x => x.purchaseId === po.id && x.state === 'confirmed').reduce((n, x) => n + mistMoneyMinor(x.amount), 0);
       if (live + amount > purchaseContractMinor(po)) fail(`${po.code} 累计结算金额会超过合同金额；超收部分须先走合同变更`);
       if (p.final !== undefined && typeof p.final !== 'boolean') fail('最终结算标记无效');
-      const final = !!p.final || settledQuantity(root, po.id) + quantity >= po.quantity;
+      const final = !!p.final || Math.round(settledQuantity(root, po.id) * 10000) + Math.round(quantity * 10000) >= Math.round(po.quantity * 10000);
       if (final) assertFinalSettlementReceipts(root, po.id, ids);
       if (p.disputes !== undefined && (!Array.isArray(p.disputes) || p.disputes.length > 20)) fail('争议 / 扣款格式无效');
       const id = c.id(), code = nextCode('ST', s.settlements, c.now);

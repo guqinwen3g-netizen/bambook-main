@@ -4,14 +4,15 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getByRole, getByText, getByLabelText, within, queryByRole } from '@testing-library/dom';
 import { MistRoot, ToastProvider } from '../../../../components/mist';
+import { PageNavigationGuardContext, usePageNavigationController } from '../../../../components/mist/pageNavigation';
 import { applyMistCommand, createMistState, type MistState } from '../../../../server/src/shared/mistWorkspace';
 import type {OrderFundingAssignment} from '../../../../server/src/shared/mistOrderFunding';
 import { Nav } from '../nav';
 import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../services/interfaceLanguage';
 const store = vi.hoisted(() => ({ state: null as MistState | null, workspace:{id:'workspace',revision:1}, loading: false, error: '', run: vi.fn(), dismissError: vi.fn(), refresh: vi.fn(), uploadFile: vi.fn(), downloadFile: vi.fn() }));
 vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => store }));
-const permissions=vi.hoisted(()=>({ordersWrite:true,shippingRead:true,quotationsRead:true,pricingRead:true}));
-vi.mock('../runtime/auth',()=>{const session=()=>({user:{id:'sales',displayName:'业务员甲'},sessionKey:'detail-session',hasPermission:(p:string)=>p==='orders:write'?permissions.ordersWrite:p==='shipments:read'?permissions.shippingRead:p==='quotations:read'?permissions.quotationsRead:p==='pricing:read'?permissions.pricingRead:true,canAccessView:(view:string)=>view==='shipments'?permissions.shippingRead:view==='quotations'?permissions.quotationsRead:view==='pricing'?permissions.pricingRead:true});return{useOptionalMistSession:session,useMistSession:session};});
+const permissions=vi.hoisted(()=>({ordersWrite:true,shippingRead:true,quotationsRead:true,pricingRead:true,documentCenterRead:true}));
+vi.mock('../runtime/auth',()=>{const session=()=>({user:{id:'sales',displayName:'业务员甲'},sessionKey:'detail-session',hasPermission:(p:string)=>p==='orders:write'?permissions.ordersWrite:p==='shipments:read'?permissions.shippingRead:p==='quotations:read'?permissions.quotationsRead:p==='pricing:read'?permissions.pricingRead:true,canAccessView:(view:string)=>view==='shipments'?permissions.shippingRead:view==='quotations'?permissions.quotationsRead:view==='pricing'?permissions.pricingRead:view==='document-center'?permissions.documentCenterRead:true});return{useOptionalMistSession:session,useMistSession:session};});
 import {MistPresentedErrorContext} from '../runtime/errorPresentation';
 import { OrderDetailPage } from './OrderDetailPage';
 
@@ -24,7 +25,7 @@ function render() {
 }
 beforeEach(() => {
   store.workspace={id:'workspace',revision:1};
-  sequence = 0;presentedError=undefined;store.error='';permissions.ordersWrite=true;permissions.shippingRead=true;permissions.quotationsRead=true;permissions.pricingRead=true;go.mockClear();store.run.mockReset();store.dismissError.mockReset();store.uploadFile.mockReset();store.downloadFile.mockReset();
+  sequence = 0;presentedError=undefined;store.error='';permissions.ordersWrite=true;permissions.shippingRead=true;permissions.quotationsRead=true;permissions.pricingRead=true;permissions.documentCenterRead=true;go.mockClear();store.run.mockReset();store.dismissError.mockReset();store.uploadFile.mockReset();store.downloadFile.mockReset();
   const empty = createMistState(context, 'empty');
   empty.customers.push({ id: 'customer-a', code: 'C-A', name: '客户甲', country: '', city: '', industry: '', owner: '业务员甲', grade: 'A', currency: 'USD', terms: '', incoterm: '', categories: '', creditLimit: 0, since: '2026-01-01' });
   const result = applyMistCommand(empty, { type: 'order.create', payload: { type: 'garment', customerId: 'customer-a', season: 'AW28', currency: 'USD', due: '2026-10-30', ownerId:'sales', lines: [{ name: '精确金额条目', style: 'ROUND-01', img: 'coat', fulfillmentMode:'cmt', cmtIncludedItems:[], qty: 1.005, unit: '件', price: 1 }] } }, context);
@@ -1271,4 +1272,189 @@ it('auto-opens contract submission dialog when navigated with section=contract-s
   const dialog = getByRole(document.body, 'dialog', { name: '合同与审批资料' });
   expect(dialog).toBeTruthy();
   expect(within(dialog).getByRole('button', { name: '保存并提交主单审批' })).toBeTruthy();
+});
+
+it('hides discard change draft button for read-only users and gates shipment document-center jump by view permission', async () => {
+  const order = store.state!.orders[0];
+  order.governance!.status = 'approved';
+  order.governance!.approvedSnapshot = {
+    type: order.type,
+    currency: order.currency,
+    due: order.due,
+    season: order.season,
+    contract: structuredClone(order.governance!.contract),
+    lines: store.state!.orderLines.map(l => ({ id: l.id, name: l.name, style: l.style, img: l.img, qty: l.qty, unit: l.unit, price: l.price })),
+  } as any;
+  order.governance!.changeDraft = {
+    status: 'draft',
+    reason: '调整交期与条款',
+    contract: { ...structuredClone(order.governance!.contract), poNumber: 'PO-NEW' },
+    lines: store.state!.orderLines.map(l => ({ id: l.id, name: l.name, style: l.style, img: l.img, qty: l.qty, unit: l.unit, price: l.price })),
+    orderPatch: { currency: order.currency, due: order.due, season: order.season },
+  } as any;
+  store.state!.fulfillment.shipments.push({ id: 'ship-doc', code: 'SHIP-DOC-1', lines: [{ orderId, lineId: store.state!.orderLines[0].id, quantity: 1 }], state: 'preparing' } as any);
+
+  // 1) 只读用户（无 orders:write）：看不到「放弃变更草稿」按钮
+  permissions.ordersWrite = false;
+  permissions.documentCenterRead = false;
+  render();
+  expect(host.textContent).toContain('存在尚未生效的变更');
+  expect(queryByRole(host, 'button', { name: '放弃变更草稿' })).toBeNull();
+
+  // 2) 无 document-center 视图权限：客户单据弹窗中隐藏「出运单据」跳转按钮
+  await act(async () => getByRole(host, 'button', { name: '客户单据' }).click());
+  let dialog = getByRole(document.body, 'dialog', { name: /客户单据/ });
+  expect(within(dialog).queryByRole('button', { name: /出运单据 SHIP-DOC-1/ })).toBeNull();
+  await act(async () => within(dialog).getByRole('button', { name: '关闭' }).click());
+
+  // 3) 恢复权限后两者皆正常显示
+  permissions.ordersWrite = true;
+  permissions.documentCenterRead = true;
+  render();
+  expect(getByRole(host, 'button', { name: '放弃变更草稿' })).toBeTruthy();
+  await act(async () => getByRole(host, 'button', { name: '客户单据' }).click());
+  dialog = getByRole(document.body, 'dialog', { name: /客户单据/ });
+  await act(async () => within(dialog).getByRole('button', { name: '出运单据 SHIP-DOC-1' }).click());
+  expect(go).toHaveBeenCalledWith('document-center', undefined, { section: 'ship-doc' });
+});
+
+it('guards OrderContractDialog against unsaved loss on cancel, scrim, Escape, navigation and beforeunload, releasing on save and restoring on failure', async () => {
+  const onLeaveRoute = vi.fn();
+  function GuardedOrderDetail() {
+    const nav = usePageNavigationController();
+    return (
+      <MistRoot>
+        <ToastProvider>
+          <PageNavigationGuardContext.Provider value={nav.register}>
+            <Nav.Provider value={{ route: { view: 'orders/detail', id: orderId }, go, openAI: vi.fn(), theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn() }}>
+              <button type="button" onClick={() => nav.attempt(onLeaveRoute)}>切页测试入口</button>
+              <OrderDetailPage />
+            </Nav.Provider>
+          </PageNavigationGuardContext.Provider>
+        </ToastProvider>
+      </MistRoot>
+    );
+  }
+  const renderGuarded = () => act(() => root.render(<GuardedOrderDetail />));
+  const setText = (node: HTMLInputElement | HTMLTextAreaElement, value: string) => {
+    act(() => {
+      Object.getOwnPropertyDescriptor(node.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype, 'value')!.set!.call(node, value);
+      node.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+
+  renderGuarded();
+
+  // 1) 干净态：直接关闭，不拦截
+  await act(async () => getByRole(host, 'button', { name: '合同与审批资料' }).click());
+  let dialog = getByRole(document.body, 'dialog', { name: '合同与审批资料' });
+  await act(async () => within(dialog).getByRole('button', { name: '取消' }).click());
+  expect(queryByRole(document.body, 'dialog', { name: '合同与审批资料' })).toBeNull();
+  expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+
+  // 2) 脏态：拦截取消 / 遮罩 / Esc / 切页 / beforeunload
+  await act(async () => getByRole(host, 'button', { name: '合同与审批资料' }).click());
+  dialog = getByRole(document.body, 'dialog', { name: '合同与审批资料' });
+  setText(within(dialog).getByLabelText('PO / 合同号') as HTMLInputElement, 'PO-UNSAVED-1');
+
+  const unloadEvent = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(unloadEvent);
+  expect(unloadEvent.defaultPrevented).toBe(true);
+
+  // 拦截切页
+  await act(async () => getByRole(host, 'button', { name: '切页测试入口' }).click());
+  expect(onLeaveRoute).not.toHaveBeenCalled();
+  let confirm = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+  await act(async () => within(confirm).getByRole('button', { name: '继续编辑' }).click());
+  expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+
+  // 拦截 Esc
+  await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+  confirm = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+  await act(async () => within(confirm).getByRole('button', { name: '继续编辑' }).click());
+
+  // 拦截遮罩点击
+  const scrims = document.body.querySelectorAll<HTMLElement>('.mist-scrim');
+  await act(async () => scrims[scrims.length - 1].click());
+  confirm = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+  await act(async () => within(confirm).getByRole('button', { name: '继续编辑' }).click());
+
+  // 3) 保存失败后 restore() 恢复守卫
+  store.run.mockRejectedValueOnce(new Error('保存合同失败'));
+  await act(async () => within(dialog).getByRole('button', { name: '保存合同资料' }).click());
+  expect(dialog.textContent).toContain('保存合同失败');
+  await act(async () => within(dialog).getByRole('button', { name: '取消' }).click());
+  confirm = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+  await act(async () => within(confirm).getByRole('button', { name: '继续编辑' }).click());
+
+  // 4) 保存成功后 release() 放行关闭且不再拦截 beforeunload
+  store.run.mockResolvedValueOnce({ requestId: 'save-ok', revision: 2, result: {} });
+  await act(async () => within(dialog).getByRole('button', { name: '保存合同资料' }).click());
+  expect(queryByRole(document.body, 'dialog', { name: '合同与审批资料' })).toBeNull();
+  expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+  const afterSaveUnload = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(afterSaveUnload);
+  expect(afterSaveUnload.defaultPrevented).toBe(false);
+
+  // 5) 再次打开改脏后确认「放弃更改离开」可直接关闭
+  await act(async () => getByRole(host, 'button', { name: '合同与审批资料' }).click());
+  dialog = getByRole(document.body, 'dialog', { name: '合同与审批资料' });
+  setText(within(dialog).getByLabelText('PO / 合同号') as HTMLInputElement, 'PO-DISCARD');
+  await act(async () => within(dialog).getByRole('button', { name: '取消' }).click());
+  confirm = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+  await act(async () => within(confirm).getByRole('button', { name: '放弃更改离开' }).click());
+  expect(queryByRole(document.body, 'dialog', { name: '合同与审批资料' })).toBeNull();
+});
+
+it('guards OrderLineDialog including colour-size breakdown edits on cancel/Escape/beforeunload, restoring on save failure and releasing on success', async () => {
+  const setInput = (node: HTMLInputElement, value: string) => {
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(node, value);
+      node.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+  render();
+  // 打开条目抽屉
+  await act(async () => getByRole(host, 'row', { name: /精确金额条目/ }).click());
+  const drawer = getByRole(document.body, 'dialog', { name: '精确金额条目' });
+
+  // 1) 干净态直接关闭
+  await act(async () => within(drawer).getByRole('button', { name: '编辑条目' }).click());
+  let dialog = getByRole(document.body, 'dialog', { name: '编辑订单条目' });
+  await act(async () => within(dialog).getByRole('button', { name: '取消' }).click());
+  expect(queryByRole(document.body, 'dialog', { name: '编辑订单条目' })).toBeNull();
+  expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+
+  // 2) 编辑分色分码矩阵变脏 -> 拦截取消 / Esc / beforeunload
+  await act(async () => within(drawer).getByRole('button', { name: '编辑条目' }).click());
+  dialog = getByRole(document.body, 'dialog', { name: '编辑订单条目' });
+  await act(async () => within(dialog).getByRole('button', { name: '按颜色 × 尺码填写数量' }).click());
+  setInput(within(dialog).getByLabelText('颜色 1') as HTMLInputElement, '藏青');
+  setInput(within(dialog).getByLabelText('藏青 · S 数量') as HTMLInputElement, '12');
+
+  const unloadEvent = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(unloadEvent);
+  expect(unloadEvent.defaultPrevented).toBe(true);
+
+  await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+  let confirm = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+  await act(async () => within(confirm).getByRole('button', { name: '继续编辑' }).click());
+  expect((within(dialog).getByLabelText('颜色 1') as HTMLInputElement).value).toBe('藏青');
+
+  // 3) 保存失败后 restore() 恢复守卫
+  store.run.mockRejectedValueOnce(new Error('条目保存失败'));
+  await act(async () => within(dialog).getByRole('button', { name: '保存条目' }).click());
+  expect(dialog.textContent).toContain('条目保存失败');
+  await act(async () => within(dialog).getByRole('button', { name: '取消' }).click());
+  confirm = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+  await act(async () => within(confirm).getByRole('button', { name: '继续编辑' }).click());
+
+  // 4) 保存成功后 release() 直接关闭且不再拦截 beforeunload
+  store.run.mockResolvedValueOnce({ requestId: 'line-ok', revision: 2, result: {} });
+  await act(async () => within(dialog).getByRole('button', { name: '保存条目' }).click());
+  expect(queryByRole(document.body, 'dialog', { name: '编辑订单条目' })).toBeNull();
+  expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+  const afterUnload = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(afterUnload);
+  expect(afterUnload.defaultPrevented).toBe(false);
 });

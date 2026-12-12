@@ -4,6 +4,7 @@ import {createRoot,type Root} from 'react-dom/client';
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import {getAllByRole,getByRole,queryByRole} from '@testing-library/dom';
 import {MistRoot,ToastProvider} from '../../../../../components/mist';
+import {GENERATED_EXPORT_EVENT,type GeneratedExportRequest} from '../../runtime/exportRequests';
 import {createMistState,type MistState} from '../../../../../server/src/shared/mistWorkspace';
 import type {FulfillmentShipment,FulfillmentDocument,FulfillmentCustoms} from '../../../../../server/src/shared/mistFulfillment';
 import {Nav} from '../../nav';
@@ -549,4 +550,149 @@ it('exposes Wave 11 AI guide anchors, danger actions, and eliminates dual primar
   expect(lcCreateBtn.getAttribute('data-variant')).toBeNull();
   expect(getByRole(host, 'button', { name: '登记交单' }).getAttribute('data-variant')).toBe('primary');
   expect(getByRole(host, 'button', { name: '注销信用证' }).getAttribute('data-variant')).toBe('danger');
+});
+
+it('allows amend and attach after departure while hiding withdraw, blocks all three on cancelled shipments, and hides attach without customs:clear', async () => {
+  const f = store.state!.fulfillment;
+  f.shipments.push(
+    shipment('dep', { state: 'departed', departedAt: '2026-10-13T02:00:00Z' } as any),
+    shipment('can', { state: 'cancelled' }),
+    shipment('rdy', { state: 'ready' }),
+  );
+  f.customs.push(
+    customs('dep', 'cleared'),
+    customs('can', 'cleared'),
+    customs('rdy', 'cleared'),
+  );
+
+  // 1) 已离港 + 有 customs:clear：允许改单与补充附件，禁止退关
+  render('cus-dep');
+  let detail = host.querySelector('[data-customs-detail="cus-dep"]') as HTMLElement;
+  expect(getByRole(detail, 'button', { name: '补充附件' })).toBeTruthy();
+  expect(getByRole(detail, 'button', { name: '登记改单' })).toBeTruthy();
+  expect(queryByRole(detail, 'button', { name: '登记退关' })).toBeNull();
+  await click(getByRole(detail, 'button', { name: '登记改单' }));
+  const dialog = getByRole(document.body, 'dialog', { name: '登记改单' });
+  typeInto(getByRole(dialog, 'textbox', { name: '改单内容与海关回执' }) as HTMLTextAreaElement, '离港后更正毛重回执');
+  await click(getByRole(dialog, 'button', { name: '保存' }));
+  expect(store.run).toHaveBeenCalledWith(
+    { type: 'fulfillment.customs.amend', payload: { id: 'cus-dep', kind: 'amend', reason: '离港后更正毛重回执', fileIds: [] } },
+    { expectedRevision: 1 },
+  );
+
+  // 2) 已取消出运：三项皆禁
+  render('cus-can');
+  detail = host.querySelector('[data-customs-detail="cus-can"]') as HTMLElement;
+  expect(queryByRole(detail, 'button', { name: '补充附件' })).toBeNull();
+  expect(queryByRole(detail, 'button', { name: '登记改单' })).toBeNull();
+  expect(queryByRole(detail, 'button', { name: '登记退关' })).toBeNull();
+
+  // 3) 仅持 customs:write 无 customs:clear：不显示会撞 403 的「补充附件」等三项按钮
+  session.denied.add('customs:clear');
+  render('cus-dep');
+  detail = host.querySelector('[data-customs-detail="cus-dep"]') as HTMLElement;
+  expect(queryByRole(detail, 'button', { name: '补充附件' })).toBeNull();
+  expect(queryByRole(detail, 'button', { name: '登记改单' })).toBeNull();
+  expect(queryByRole(detail, 'button', { name: '登记退关' })).toBeNull();
+
+  render('cus-rdy');
+  detail = host.querySelector('[data-customs-detail="cus-rdy"]') as HTMLElement;
+  expect(queryByRole(detail, 'button', { name: '补充附件' })).toBeNull();
+  expect(queryByRole(detail, 'button', { name: '登记改单' })).toBeNull();
+  expect(queryByRole(detail, 'button', { name: '登记退关' })).toBeNull();
+});
+
+it('exports rebate-specific safe CSV columns on the rebate tab with tax permission/masking enforcement, and preserves customs ledger export on declarations tab', async () => {
+  const st = store.state!, f = st.fulfillment;
+  f.shipments.push(shipment('exp', { code: 'SHP-EXP-1', customer: '=EvilCorp', state: 'departed', departedAt: '2026-10-13T02:00:00Z' } as any));
+  f.customs.push(customs('exp', 'cleared', { declarationNo: '222920260000999', clearedAt: '2026-10-13', hsCode: '6202.1300' }));
+  f.documents.push(ci('exp', 'inv-exp'));
+  st.invoices.push({ id: 'inv-exp', code: 'CI-exp', orderId: 'o', order: 'SO-1', customer: '=EvilCorp', due: '2026-11-01', amount: 100, open: 0, currency: 'USD' });
+  (st as any).exportRebate = {
+    rates: [{ id: 'rt-exp', code: 'RR-EXP', hsCode: '6202.13', rate: '13', effectiveFrom: '2020-03-20', basis: '公告', createdAt: '2026-10-01T00:00:00Z', actor: '财务' }],
+    claims: [{
+      id: 'cl-exp', code: 'RB-EXP-1', customsId: 'cus-exp', customsCode: 'CUS-EXP', declarationNo: '222920260000999',
+      shipmentId: 'exp', shipmentCode: 'SHP-EXP-1', orderIds: ['o'], hsCode: '6202.1300', exportDate: '2026-10-13',
+      rateId: 'rt-exp', rate: '13', taxable: 100000, expected: 13000, filedAt: '2026-10-16', batchRef: 'B-EXP',
+      fileIds: [], note: '', state: 'filed', receipts: [], createdAt: '2026-10-16T00:00:00Z', actor: '财务',
+      lines: [{ billId: 'b-exp', billCode: 'AP-EXP', invoiceNo: '0451999', supplier: '嘉兴制衣', invoiceDate: '2026-10-10', taxable: 100000, rebate: 13000 }],
+    }],
+  };
+
+  let capturedRequest: GeneratedExportRequest | null = null;
+  let capturedBlob: Blob | null = null;
+  const origCreateObjectURL = URL.createObjectURL;
+  const origRevokeObjectURL = URL.revokeObjectURL;
+  const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+  URL.createObjectURL = vi.fn((blob: Blob) => { capturedBlob = blob; return 'blob:export'; });
+  URL.revokeObjectURL = vi.fn();
+  const listener = (event: Event) => {
+    event.preventDefault();
+    capturedRequest = (event as CustomEvent<GeneratedExportRequest>).detail;
+  };
+  document.addEventListener(GENERATED_EXPORT_EVENT, listener);
+
+  const readCsv = async () => {
+    expect(capturedRequest).toBeTruthy();
+    await capturedRequest!.run();
+    expect(capturedBlob).toBeTruthy();
+    return new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result).replace(/^\uFEFF/, ''));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsText(capturedBlob!);
+    });
+  };
+
+  try {
+    render();
+    // 1) 报关页签保持原报关台账导出
+    await click(getByRole(host, 'button', { name: '导出' }));
+    expect(capturedRequest?.filename).toBe('报关台账.csv');
+    const declCsv = await readCsv();
+    expect(declCsv.split('\r\n')[0]).toBe('"记录","报关单号","出运","客户","HS编码","报关行","原产地","成交方式","状态","申报日","放行日"');
+
+    // 2) 退税页签导出退税专属列且带公式注入防护
+    capturedRequest = null; capturedBlob = null;
+    await click(getByRole(host, 'tab', { name: /退税/ }));
+    await click(getByRole(host, 'button', { name: '导出' }));
+    expect(capturedRequest?.filename).toBe('退税台账.csv');
+    const rebateCsv = await readCsv();
+    const lines = rebateCsv.split('\r\n');
+    expect(lines[0]).toBe('"报关记录","报关单号","出运","客户","放行状态","放行日","收汇状态","增值税专票","退税状态","应退金额","资料齐备"');
+    expect(lines[1]).toContain('"\'=EvilCorp"');
+    expect(lines[1]).toContain('"222920260000999"');
+    expect(lines[1]).toContain('"SHP-EXP-1"');
+    expect(lines[1]).toContain('"已全部收汇"');
+    expect(lines[1]).toContain('"已配 1 张"');
+    expect(lines[1]).toContain('"已申报 · 待审核"');
+    expect(lines[1]).toContain('"13,000.00 CNY"');
+    expect(lines[1]).toContain('"3 / 3"');
+    expect(lines[1]).not.toContain('cl-exp');
+    expect(lines[1]).not.toContain('cus-exp');
+
+    // 3) 脱敏态（taxMasked）不泄露金额
+    (st as any).exportRebate.claims[0].taxMasked = true;
+    capturedRequest = null; capturedBlob = null;
+    render();
+    await click(getByRole(host, 'button', { name: '导出' }));
+    const maskedCsv = await readCsv();
+    expect(maskedCsv).toContain('"已隐藏"');
+    expect(maskedCsv).not.toContain('13,000.00');
+
+    // 4) 无 tax:read 权限时不泄露退税状态与金额
+    session.denied.add('tax:read');
+    capturedRequest = null; capturedBlob = null;
+    render();
+    await click(getByRole(host, 'button', { name: '导出' }));
+    const noTaxCsv = await readCsv();
+    expect(noTaxCsv).toContain('"无权查看","无权查看"');
+    expect(noTaxCsv).not.toContain('13,000.00');
+    expect(noTaxCsv).not.toContain('"已申报 · 待审核"');
+  } finally {
+    document.removeEventListener(GENERATED_EXPORT_EVENT, listener);
+    URL.createObjectURL = origCreateObjectURL;
+    URL.revokeObjectURL = origRevokeObjectURL;
+    clickSpy.mockRestore();
+  }
 });

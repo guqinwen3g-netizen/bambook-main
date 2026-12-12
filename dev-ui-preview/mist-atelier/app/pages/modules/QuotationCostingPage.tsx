@@ -50,6 +50,8 @@ import { useMistWorkspace } from "../../runtime/workspace";
 import { useMistSession } from "../../runtime/auth";
 import { useNav } from "../../nav";
 import { useRouteDraft, useRouteScope } from "./useRouteDraft";
+import { useUnsavedGuard } from "./useUnsavedGuard";
+import { stableJson } from "../../../../../server/src/shared/stableJson";
 import { downloadModuleCsv } from "./ModuleWorkbench";
 import { shortWhen } from "./pageKit";
 import { OptionInput } from '../OptionInput';
@@ -326,6 +328,7 @@ export function QuotationCostingPage() {
   const [historyReference, setHistoryReference] = useRouteDraft<
     QuoteHistoryReference | undefined
   >(undefined);
+  const [initialSnapshot, setInitialSnapshot] = useRouteDraft<string | null>(null);
   const lock = React.useRef(false);
   const key = session.user?.id + ":" + w.workspace?.id,
     activeKey = React.useRef(key);
@@ -355,12 +358,40 @@ export function QuotationCostingPage() {
       ),
     }));
   // ord26：成本币种或单位与报价行不同时，带上折算（汇率、单位换算与依据）后按报价币种与单位出结果。
+  const toEffective = (draft: QuoteCostInput): QuoteCostInput => {
+    const convNeeded = !!q && !!line && (draft.currency.trim().toUpperCase() !== q.currency || draft.unit.trim() !== line.unit);
+    if (!convNeeded) {
+      const { conversion: _, ...rest } = draft;
+      return rest;
+    }
+    const base = draft.conversion ?? { currency: q!.currency, unit: line!.unit, rate: "", unitFactor: "", basis: "" };
+    return {
+      ...draft,
+      conversion: {
+        ...base,
+        currency: q!.currency,
+        unit: line!.unit,
+        rate: draft.currency.trim().toUpperCase() === q!.currency ? "1" : base.rate,
+        unitFactor: draft.unit.trim() === line!.unit ? "1" : base.unitFactor,
+      },
+    };
+  };
+  const costingSnapshot = (draft: QuoteCostInput, history: QuoteHistoryReference | undefined, apply: boolean) =>
+    stableJson({ input: toEffective(draft), historyReference: history ?? null, applyPrice: apply });
   const needsConversion = !!q && !!line && (input.currency.trim().toUpperCase() !== q.currency || input.unit.trim() !== line.unit);
   const conv = input.conversion ?? { currency: q?.currency || "", unit: line?.unit || "", rate: "", unitFactor: "", basis: "" };
   const patchConv = (patch: Partial<NonNullable<QuoteCostInput["conversion"]>>) => patch && setInput((x) => ({ ...x, conversion: { ...conv, ...x.conversion, ...patch, currency: q?.currency || "", unit: line?.unit || "" } }));
-  const effective: QuoteCostInput = needsConversion
-    ? { ...input, conversion: { ...conv, currency: q!.currency, unit: line!.unit, rate: input.currency.trim().toUpperCase() === q!.currency ? "1" : conv.rate, unitFactor: input.unit.trim() === line!.unit ? "1" : conv.unitFactor } }
-    : (({ conversion: _, ...rest }) => rest)(input);
+  const effective: QuoteCostInput = toEffective(input);
+  const isEditing = Boolean(q && line && route.section !== "cost-history" && editing && can && !frozen);
+  const currentSnapshot = React.useMemo(
+    () => stableJson({ input: effective, historyReference: historyReference ?? null, applyPrice }),
+    [effective, historyReference, applyPrice],
+  );
+  React.useLayoutEffect(() => {
+    if (isEditing && initialSnapshot === null) setInitialSnapshot(currentSnapshot);
+  }, [isEditing, initialSnapshot, currentSnapshot, setInitialSnapshot]);
+  const dirty = isEditing && initialSnapshot !== null && currentSnapshot !== initialSnapshot;
+  const unsaved = useUnsavedGuard({ dirty });
   let calculation: ReturnType<typeof calculateQuoteCosting> | null = null,
     problem = "";
   try {
@@ -370,26 +401,35 @@ export function QuotationCostingPage() {
   }
   // Confirmed reference costs that fit this exact line: same product or development version, or the line's unit and the quote currency.
   const references = (w.state?.platform.boms || []).filter((b) => b.state === "Confirmed" && b.currency === input.currency && (!b.unit || b.unit === input.unit) && (b.productId ? b.productId === line?.productId : b.versionId ? b.versionId === line?.sourceVersionId : true));
-  const back = () => go("quotations", q?.id || route.id, { detail: "full" });
+  const back = () => unsaved.guard(() => go("quotations", q?.id || route.id, { detail: "full" }));
+  const cancelEditing = () => {
+    if (busy) return;
+    unsaved.guard(() => {
+      setEditing(false);
+      setInitialSnapshot(null);
+      setFailure("");
+    });
+  };
   const begin = () => {
     if (!q || !line || disabled) return;
-    setInput(
-      latest
-        ? {
-            ...JSON.parse(JSON.stringify(latest.input)),
-            allocationQuantity: line.qty,
-            components: latest.input.components.map((r) => ({
-              ...r,
-              ...(r.scope === "per_line" ? { lineOnlyConfirmed: false } : {}),
-            })),
-          }
-        : initial(),
-    );
+    const nextInput: QuoteCostInput = latest
+      ? {
+          ...JSON.parse(JSON.stringify(latest.input)),
+          allocationQuantity: line.qty,
+          components: latest.input.components.map((r) => ({
+            ...r,
+            ...(r.scope === "per_line" ? { lineOnlyConfirmed: false } : {}),
+          })),
+        }
+      : initial();
+    setInput(nextInput);
     setOrigin(quotationCostingTarget(q, line));
     setStep(0);
     setApplyPrice(false);
     setHistoryReference(undefined);
     setFailure("");
+    setInitialSnapshot(costingSnapshot(nextInput, undefined, false));
+    unsaved.restore();
     setEditing(true);
   };
   const save = async () => {
@@ -406,6 +446,7 @@ export function QuotationCostingPage() {
     lock.current = true;
     setBusy(true);
     setFailure("");
+    unsaved.release();
     try {
       const r = await w.run({
         type: "market.quotation.costing.save",
@@ -424,11 +465,15 @@ export function QuotationCostingPage() {
         r.result.lineId !== line.id
       )
         throw Error("回执缺少准确核算快照，请核对原请求");
-      if (scope.isCurrent() && activeKey.current === startedKey)
+      if (scope.isCurrent() && activeKey.current === startedKey) {
         setEditing(false);
+        setInitialSnapshot(null);
+      }
     } catch (e) {
-      if (scope.isCurrent() && activeKey.current === startedKey)
+      if (scope.isCurrent() && activeKey.current === startedKey) {
+        unsaved.restore();
         setFailure(e instanceof Error ? e.message : "核算未保存");
+      }
     } finally {
       if (scope.isCurrent() && activeKey.current === startedKey) {
         lock.current = false;
@@ -442,6 +487,7 @@ export function QuotationCostingPage() {
     lock.current = true;
     setBusy(true);
     setFailure("");
+    unsaved.release();
     try {
       const r = await w.recover();
       if (!r) throw Error("原请求仍待核对，请稍后重试");
@@ -451,11 +497,15 @@ export function QuotationCostingPage() {
         r.result.lineId !== line?.id
       )
         throw Error("原请求回执不属于当前报价条目，请返回原业务核对");
-      if (scope.isCurrent() && activeKey.current === startedKey)
+      if (scope.isCurrent() && activeKey.current === startedKey) {
         setEditing(false);
+        setInitialSnapshot(null);
+      }
     } catch (e) {
-      if (scope.isCurrent() && activeKey.current === startedKey)
+      if (scope.isCurrent() && activeKey.current === startedKey) {
+        unsaved.restore();
         setFailure(e instanceof Error ? e.message : "核对未完成");
+      }
     } finally {
       if (scope.isCurrent() && activeKey.current === startedKey) {
         lock.current = false;
@@ -1007,6 +1057,9 @@ export function QuotationCostingPage() {
             <FormFooter>
               <span className="mist-note">{uiText("第")}{uiText(step + 1)}{uiText("/3步")}</span>
               <span className="mist-spacer" />
+              {lineSnapshots.length > 0 && (
+                <Button disabled={busy} onClick={cancelEditing}>{uiText("取消")}</Button>
+              )}
               {step > 0 && (
                 <Button disabled={disabled} onClick={() => setStep(step - 1)}>{uiText("上一步")}</Button>
               )}
@@ -1120,6 +1173,7 @@ export function QuotationCostingPage() {
           }
         >{uiText("导出本条目核算")}</Button>
       )}
+      {unsaved.dialog}
     </MistPage>
   );
 }

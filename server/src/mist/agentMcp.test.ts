@@ -899,6 +899,35 @@ describe('MCP 14 tools self-healing error guidance', () => {
     expect(revConflict.content[0].text).toContain('bambook_get');
     expect(revConflict.content[0].text).toContain('revision=7');
 
+    // 10b. Generic REVISION_CONFLICT on execute (normal path) reuses the same self-healing hint
+    (repo.execute as any).mockRejectedValueOnce(new MistApiError('REVISION_CONFLICT', '记录已更新', 409));
+    (repo.receipt as any).mockRejectedValueOnce(new MistApiError('NOT_FOUND', 'no prior', 404));
+    const execConflict = await invoke('bambook_execute', { workspaceId: 'ws-1', requestId: 'exec-rev-1', command: { type: 'crm.followUp.save', payload: {} } });
+    expect(execConflict.isError).toBe(true);
+    expect(execConflict.content[0].text).toContain('执行遇到版本冲突');
+    expect(execConflict.content[0].text).toContain('bambook_get');
+    expect(execConflict.content[0].text).toContain('revision=7');
+
+    // 10c. Execute REVISION_CONFLICT with staleOrderLineIds guides re-reading both order_line and order
+    (repo as any).agentTaskExpectedRevision = vi.fn().mockResolvedValueOnce({ revision: 5, staleOrderLineIds: ['ol-stale-1'] });
+    (repo.receipt as any).mockRejectedValueOnce(new MistApiError('NOT_FOUND', 'no prior', 404));
+    (repo.execute as any).mockRejectedValueOnce(new MistApiError('REVISION_CONFLICT', '业务已更新', 409));
+    const execStale = await invoke('bambook_execute', { workspaceId: 'ws-1', requestId: 'exec-rev-2', command: { type: 'crm.followUp.save', payload: {} } });
+    expect(execStale.isError).toBe(true);
+    expect(execStale.content[0].text).toContain('只重读订单不会刷新订单行版本');
+    expect(execStale.content[0].text).toContain('{"type":"order_line","id":"ol-stale-1"}');
+    delete (repo as any).agentTaskExpectedRevision;
+
+    // 10d. Confirm-path execute REVISION_CONFLICT (after preview succeeded) also reuses the self-healing hint
+    (repo.preview as any).mockResolvedValueOnce({ events: ['创建订单'] });
+    (repo.receipt as any).mockRejectedValueOnce(new MistApiError('NOT_FOUND', 'no prior', 404));
+    (repo.execute as any).mockRejectedValueOnce(new MistApiError('REVISION_CONFLICT', '并发写入', 409));
+    const confirmConflict = await invoke('bambook_execute', { workspaceId: 'ws-1', requestId: 'exec-rev-3', command: { type: 'order.create', payload: {} } });
+    expect(confirmConflict.isError).toBe(true);
+    expect(confirmConflict.content[0].text).toContain('执行遇到版本冲突');
+    expect(confirmConflict.content[0].text).toContain('bambook_get');
+    expect(confirmConflict.content[0].text).toContain('revision=7');
+
     // 11. bambook_fabric_cost_calc missing fields lists exact missing inputs
     const badCalc = await invoke('bambook_fabric_cost_calc', { workspaceId: 'ws-1', meterWeightGsm: -1 });
     expect(badCalc.isError).toBe(true);

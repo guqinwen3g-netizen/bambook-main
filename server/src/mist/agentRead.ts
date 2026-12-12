@@ -233,14 +233,14 @@ function financialReadBalance(state: MistState, typeName: string, row: any): Rec
     return { balance: { amount: row.amount, allocated, unallocated } };
   }
   if (typeName === 'receipt_record' && typeof row.amount === 'number') {
-    const allocated = (state.allocations || []).filter(a => a.receiptId === row.id).reduce((n, a) => n + Math.round((Number((a as any).receiptAmount ?? a.amount) || 0) * 100), 0) / 100;
-    const remaining = typeof row.remaining === 'number' ? row.remaining : Math.max(0, Math.round(row.amount * 100 - allocated * 100) / 100);
-    return { balance: { amount: row.amount, allocated, remaining } };
+    const allocatedMinor = (state.allocations || []).filter(a => a.receiptId === row.id).reduce((n, a) => n + Math.round((Number((a as any).receiptAmount ?? a.amount) || 0) * 100), 0);
+    const remaining = typeof row.remaining === 'number' ? row.remaining : Math.max(0, Math.round(row.amount * 100) - allocatedMinor) / 100;
+    return { balance: { amount: row.amount, allocated: allocatedMinor / 100, remaining } };
   }
   if (typeName === 'invoice' && typeof row.amount === 'number') {
-    const allocated = (state.allocations || []).filter(a => a.invoiceId === row.id).reduce((n, a) => n + Math.round((Number(a.amount) || 0) * 100), 0) / 100;
-    const open = typeof row.open === 'number' ? row.open : Math.max(0, Math.round(row.amount * 100 - allocated * 100) / 100);
-    return { balance: { amount: row.amount, allocated, open } };
+    const allocatedMinor = (state.allocations || []).filter(a => a.invoiceId === row.id).reduce((n, a) => n + Math.round((Number(a.amount) || 0) * 100), 0);
+    const open = typeof row.open === 'number' ? row.open : Math.max(0, Math.round(row.amount * 100) - allocatedMinor) / 100;
+    return { balance: { amount: row.amount, allocated: allocatedMinor / 100, open } };
   }
   return {};
 }

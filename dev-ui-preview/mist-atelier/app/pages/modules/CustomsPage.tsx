@@ -29,6 +29,7 @@ import { MODE_LABEL, packedFor, packingMatched, shipmentStage, STAGE_LABEL, STAG
 import { COUNTRIES, CUSTOMS_TRADE_MODES } from '../../runtime/tradeOptions';
 import { FailureNotice } from '../../runtime/FailureNotice';
 import { platformBusinessDate } from '../../../../../server/src/shared/mistPlatform';
+import { buildSafeCsv, downloadGeneratedBlob, requestGeneratedExport, sanitizeExportFilename } from '../../runtime/exportRequests';
 
 type Tab = 'declarations' | 'lc' | 'rebate' | 'hs';
 type Domain = FulfillmentShipment['domain'];
@@ -182,7 +183,65 @@ export function CustomsPage() {
         onClassify={() => {if(hasContext){setTab('hs');setDrawer(false);}else changeTab('hs');}} onShipment={() => go('shipments', selected.shipmentId)} onDocuments={() => go('document-center', undefined, { section: selected.shipmentId })} onInvoice={id => go('invoices', id)} />
     : <EmptyState icon={Stamp} title={uiText("报关详情")} description={uiText(loading ? '正在读取报关记录' : tab === 'rebate' ? '从列表选择一张报关单，查看放行、收汇与退税资料' : '从列表选择一条报关记录，查看申报、放行与装箱核对')} compact />;
   const pendingShown = allPending ? pendingShipments : pendingShipments.slice(0, 3);
-  const exportRows = () => exportRecords('报关台账', ['记录', '报关单号', '出运', '客户', 'HS编码', '报关行', '原产地', '成交方式', '状态', '申报日', '放行日'], rows.map(c => [c.code, c.declarationNo, shipmentOf(c)?.code || '', shipmentOf(c)?.customer || '', c.hsCode, c.broker, c.origin, c.tradeMode, CUSTOMS_LABEL[c.status], c.declaredAt, c.clearedAt]));
+  const exportRows = () => {
+    if (tab === 'rebate' && state) {
+      const headers = ['报关记录', '报关单号', '出运', '客户', '放行状态', '放行日', '收汇状态', '增值税专票', '退税状态', '应退金额', '资料齐备'];
+      const taxBillsMasked = !!state.payables?.bills?.some(b => b.taxMasked);
+      const dataRows = rows.map(c => {
+        const s = shipmentOf(c);
+        const e = rebateEvidence(state, c);
+        const v = e.vat;
+        const collectText = e.replacement
+          ? '无需收款'
+          : e.collected
+            ? '已全部收汇'
+            : !e.cis.length
+              ? '未签发 CI'
+              : e.open.length
+                ? `未收 ${openText(e.open)}`
+                : 'CI 应收不可用';
+        const vatText = v.claim
+          ? `已配 ${v.claim.lines.length} 张`
+          : v.candidates.length
+            ? `可配 ${v.candidates.length} 张`
+            : '未登记';
+        let rebateStateText = '无权查看';
+        let rebateAmountText = '无权查看';
+        if (canTaxRead) {
+          const hasRate = v.byItems
+            ? (!!v.plan?.rates.length && !v.plan.blockers.some(b => b.includes('退税率')))
+            : !!v.rate;
+          if (v.claim) {
+            rebateStateText = REBATE_STATE_LABEL[v.claim.state];
+            rebateAmountText = v.claim.taxMasked ? '已隐藏' : `${fmt(v.claim.expected, 2)} CNY`;
+          } else {
+            rebateStateText = hasRate ? '未申报' : '缺退税率';
+            rebateAmountText = hasRate && v.candidates.length && v.preview > 0
+              ? (taxBillsMasked ? '已隐藏' : `预计 ${fmt(v.preview, 2)} CNY`)
+              : '';
+          }
+        }
+        return [
+          c.code,
+          c.declarationNo,
+          s?.code || '',
+          s?.customer || '',
+          c.status === 'cleared' ? '已放行' : '待放行',
+          c.clearedAt,
+          collectText,
+          vatText,
+          rebateStateText,
+          rebateAmountText,
+          `${e.ready} / 3`,
+        ];
+      });
+      const filename = sanitizeExportFilename('退税台账.csv', 'export.csv');
+      const blob = new Blob([buildSafeCsv(headers, dataRows)], { type: 'text/csv;charset=utf-8' });
+      requestGeneratedExport({ filename, rowCount: dataRows.length, run: () => downloadGeneratedBlob(blob, filename) });
+      return;
+    }
+    exportRecords('报关台账', ['记录', '报关单号', '出运', '客户', 'HS编码', '报关行', '原产地', '成交方式', '状态', '申报日', '放行日'], rows.map(c => [c.code, c.declarationNo, shipmentOf(c)?.code || '', shipmentOf(c)?.customer || '', c.hsCode, c.broker, c.origin, c.tradeMode, CUSTOMS_LABEL[c.status], c.declaredAt, c.clearedAt]));
+  };
 
   if(dialog?.sections?.length&&!(tab==='lc'&&!can))return <ModuleEditorPage spec={dialog} onClose={()=>setDialog(null)}/>;
   return <MistPage width="wide">
@@ -259,10 +318,10 @@ function CustomsDetail({ record: c, state, onAmend, can, canClear, canInvoices, 
       { label: '更正申报信息', icon: Pencil, onClick: onDeclare, reason: baseReason, hidden: c.status !== 'submitted' || !canClear },
     ] as ReasonedAction[]} />}
     {(c.status === 'draft' || c.status === 'submitted') && !canClear && <span className="mist-note" data-customs-clear-hint>{uiText("申报与清关须由后勤/单证登记")}</span>}
-    {c.status === 'cleared' && can && !closed && <ActionBar busy={locked} actions={[
+    {c.status === 'cleared' && canClear && !!s && s.state !== 'cancelled' && <ActionBar busy={locked} actions={[
       { label: '补充附件', onClick: () => onAmend('attach') },
-      { label: '登记改单', onClick: () => onAmend('amend'), hidden: !canClear },
-      { label: '登记退关', onClick: () => onAmend('withdraw'), danger: true, hidden: !canClear || s?.state === 'departed' },
+      { label: '登记改单', onClick: () => onAmend('amend') },
+      { label: '登记退关', onClick: () => onAmend('withdraw'), danger: true, hidden: s.state === 'departed' },
     ] as ReasonedAction[]} />}
     {!!c.amendments?.length && <DetailBlock title={uiText('改单与补充')}>{c.amendments.map((a, i) => <div key={i} className="mist-note">{platformBusinessDate(a.at)} · {({ amend: '改单', withdraw: '退关', attach: '补充附件' })[a.kind]} · {a.reason} · {a.actor}</div>)}</DetailBlock>}
     <Facts items={[

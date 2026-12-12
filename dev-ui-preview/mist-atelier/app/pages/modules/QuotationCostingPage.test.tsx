@@ -2,13 +2,14 @@
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { beforeEach, afterEach, it, expect, vi } from "vitest";
-import { getByLabelText, getByRole, getAllByRole } from "@testing-library/dom";
+import { getByLabelText, getByRole, getAllByRole, queryByRole } from "@testing-library/dom";
 import {
   createMistState,
   applyMistCommand,
   type MistContext,
 } from "../../../../../server/src/shared/mistWorkspace";
 import { MistRoot } from "../../../../../components/mist";
+import { PageNavigationGuardContext, usePageNavigationController } from "../../../../../components/mist/pageNavigation";
 import { Nav } from "../../nav";
 const bridge = vi.hoisted(() => ({
   w: null as any,
@@ -537,4 +538,172 @@ it("leaves the previous per-unit formula unchanged when the scope is omitted", a
   expect(q().costingSnapshots!.at(-1)!.modelVersion).toBe("quote-cost-v3");
   expect(q().costingSnapshots!.at(-1)!.result.cost).toBe("12.0000");
   expect(q().costingSnapshots!.at(-1)!.result.allocation).toBeUndefined();
+});
+
+it("unsaved guard stays inactive in readonly mode, allows clean/reverted edit exits, and blocks dirty back/cancel/navigation/beforeunload", async () => {
+  const Page = MARKET_PAGES.quotations;
+  let navAttempt: ((fn: () => void) => void) | undefined;
+  function Guarded() {
+    const nav = usePageNavigationController();
+    navAttempt = nav.attempt;
+    return (
+      <MistRoot>
+        <PageNavigationGuardContext.Provider value={nav.register}>
+          <Nav.Provider
+            value={{
+              route,
+              go,
+              theme: "light",
+              toggleTheme: vi.fn(),
+              openPalette: vi.fn(),
+              openAI: vi.fn(),
+            }}
+          >
+            <Page />
+          </Nav.Provider>
+        </PageNavigationGuardContext.Provider>
+      </MistRoot>
+    );
+  }
+  const renderGuarded = () => act(() => root.render(<Guarded />));
+  renderGuarded();
+
+  // Initial clean editing state: beforeunload and back do not prompt
+  const cleanUnload = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(cleanUnload);
+  expect(cleanUnload.defaultPrevented).toBe(false);
+  const cleanNav = vi.fn();
+  await act(async () => navAttempt!(cleanNav));
+  expect(cleanNav).toHaveBeenCalledTimes(1);
+
+  // Edit BOM component + FX rate then revert -> clean again
+  await click("增加成本项");
+  field("成本1名称", "临时包装");
+  const dirtyUnload1 = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(dirtyUnload1);
+  expect(dirtyUnload1.defaultPrevented).toBe(true);
+  await click("移除此成本项");
+  const revertedUnload = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(revertedUnload);
+  expect(revertedUnload.defaultPrevented).toBe(false);
+
+  // Dirty via FX conversion -> blocks back() and in-app navigation, then stays on continue
+  const origCurrency = (getByLabelText(host, "成本币种") as HTMLInputElement).value;
+  field("成本币种", origCurrency === "USD" ? "CNY" : "USD");
+  field("折算汇率", "7.2");
+  field("折算依据", "中国银行牌价");
+  await click("返回报价");
+  let guardDlg = getByRole(document.body, "dialog", { name: "离开此页面？" });
+  expect(go).not.toHaveBeenCalled();
+  await act(async () => getByRole(guardDlg, "button", { name: "继续编辑" }).click());
+  expect((getByLabelText(host, "折算汇率") as HTMLInputElement).value).toBe("7.2");
+
+  const blockedNav = vi.fn();
+  await act(async () => navAttempt!(blockedNav));
+  expect(blockedNav).not.toHaveBeenCalled();
+  guardDlg = getByRole(document.body, "dialog", { name: "离开此页面？" });
+  await act(async () => getByRole(guardDlg, "button", { name: "继续编辑" }).click());
+
+  // Revert currency back to quote currency -> clean and can save a real snapshot
+  field("成本币种", origCurrency);
+  const prevRun = bridge.w.run;
+  bridge.w.run = vi.fn(async (command) => {
+    const r = applyMistCommand(bridge.w.state, command, ctx);
+    bridge.w.state = r.state;
+    renderGuarded();
+    return r;
+  });
+  await fill();
+  await click("下一步");
+  await click("保存核算");
+  expect(queryByRole(document.body, "dialog", { name: "离开此页面？" })).toBeNull();
+  expect(host.querySelector(".mist-wizard")).toBeNull();
+
+  // Readonly snapshot mode: never guards
+  const roUnload = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(roUnload);
+  expect(roUnload.defaultPrevented).toBe(false);
+
+  // Enter editing from existing snapshot -> clean cancel exits immediately
+  await click("新建核算");
+  expect(host.querySelector(".mist-wizard")).not.toBeNull();
+  await click("取消");
+  expect(queryByRole(document.body, "dialog", { name: "离开此页面？" })).toBeNull();
+  expect(host.querySelector(".mist-wizard")).toBeNull();
+
+  // Enter editing again, modify strategy -> cancel prompts, discard returns to readonly mode
+  await click("新建核算");
+  await click("下一步");
+  field("目标百分比", "35");
+  await click("取消");
+  guardDlg = getByRole(document.body, "dialog", { name: "离开此页面？" });
+  await act(async () => getByRole(guardDlg, "button", { name: "放弃更改离开" }).click());
+  expect(host.querySelector(".mist-wizard")).toBeNull();
+  const afterDiscardUnload = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(afterDiscardUnload);
+  expect(afterDiscardUnload.defaultPrevented).toBe(false);
+  bridge.w.run = prevRun;
+});
+
+it("restores unsaved guard when costing save fails and releases it on subsequent success", async () => {
+  const Page = MARKET_PAGES.quotations;
+  let navAttempt: ((fn: () => void) => void) | undefined;
+  function Guarded() {
+    const nav = usePageNavigationController();
+    navAttempt = nav.attempt;
+    return (
+      <MistRoot>
+        <PageNavigationGuardContext.Provider value={nav.register}>
+          <Nav.Provider
+            value={{
+              route,
+              go,
+              theme: "light",
+              toggleTheme: vi.fn(),
+              openPalette: vi.fn(),
+              openAI: vi.fn(),
+            }}
+          >
+            <Page />
+          </Nav.Provider>
+        </PageNavigationGuardContext.Provider>
+      </MistRoot>
+    );
+  }
+  const renderGuarded = () => act(() => root.render(<Guarded />));
+  renderGuarded();
+
+  await fill();
+  await click("下一步");
+
+  // Save fails -> restore() keeps guard active
+  bridge.w.run = vi.fn().mockRejectedValueOnce(new Error("核算保存失败，请重试"));
+  await click("保存核算");
+  expect(host.textContent).toContain("核算保存失败，请重试");
+  const failUnload = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(failUnload);
+  expect(failUnload.defaultPrevented).toBe(true);
+  const blockedNav = vi.fn();
+  await act(async () => navAttempt!(blockedNav));
+  expect(blockedNav).not.toHaveBeenCalled();
+  await act(async () =>
+    getByRole(getByRole(document.body, "dialog", { name: "离开此页面？" }), "button", { name: "继续编辑" }).click(),
+  );
+
+  // Save succeeds -> release() exits editing without prompting
+  bridge.w.run = vi.fn(async (command) => {
+    const r = applyMistCommand(bridge.w.state, command, ctx);
+    bridge.w.state = r.state;
+    renderGuarded();
+    return r;
+  });
+  await click("保存核算");
+  expect(host.querySelector(".mist-wizard")).toBeNull();
+  expect(queryByRole(document.body, "dialog", { name: "离开此页面？" })).toBeNull();
+  const okUnload = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(okUnload);
+  expect(okUnload.defaultPrevented).toBe(false);
+  go.mockReset();
+  await click("返回报价");
+  expect(go).toHaveBeenCalledWith("quotations", q().id, { detail: "full" });
 });

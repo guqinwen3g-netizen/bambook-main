@@ -139,7 +139,8 @@ export function DevCreatePage(){
   const idx=STEPS.findIndex(item=>item.id===step);const errors=developmentFormErrors(f,step);const err=(key:string)=>touched?errors[key]:undefined;
   const next=()=>{setTouched(true);if(Object.keys(errors).length)return;setDone(previous=>({...previous,[step]:true}));setTouched(false);setStep(STEPS[idx+1].id);};
   const selectedFiles=fileIds.map(id=>state?.files.find(file=>file.id===id)).filter((file):file is MistFile=>!!file);
-  const factories=developmentFactoryOptions(state,f.factories,domain);
+  const selectedFactoryIds=f.stages?[...new Set([...f.factories,...f.stages.map(row=>row.factoryId).filter(Boolean)])]:f.factories;
+  const factories=developmentFactoryOptions(state,selectedFactoryIds,domain);
   const garmentFabricPresets=[...((state?.market?.products||[]).filter(p=>p.status==='active'&&p.category==='fabric').slice(0,6).map(p=>({value:p.name,label:p.name}))),{value:'待寻样',label:'待寻样'}];
   const yarnPresets=[{value:'待工厂分析',label:'待工厂分析'},...YARN_COUNTS];
   const customerName=state?.customers.find(c=>c.id===f.customer)?.name||f.customer;
@@ -147,7 +148,7 @@ export function DevCreatePage(){
   const continueEditing=()=>{pendingNavigation.current=undefined;setLeave(false);};
   const leaveRequested=()=>{const proceed=pendingNavigation.current;pendingNavigation.current=undefined;setDirty(false);setLeave(false);if(proceed)proceed();else backToSource();};
   const save=async(submit:boolean)=>{
-    if(!state||busyRef.current)return;if(sourceBlocked){setMessage('来源产品档案不可用');return;}if(developmentInitiator(f)==='customer'&&!state.customers.some(c=>c.id===f.customer)){setStep('basic');setTouched(true);setMessage('请重新选择准确客户');return;}if(submit&&factories.some(factory=>factory.unavailable&&f.factories.includes(factory.name))){setStep('plan');setMessage('已停用工厂不能用于本次开发，请选择其他工厂');return;}if(!submit&&Object.keys(developmentFormErrors(f,'basic')).length){setStep('basic');setTouched(true);return;}if(submit){const invalid=firstInvalidDevelopmentStep(f);if(invalid){setStep(invalid);setTouched(true);return;}}
+    if(!state||busyRef.current)return;if(sourceBlocked){setMessage('来源产品档案不可用');return;}if(developmentInitiator(f)==='customer'&&!state.customers.some(c=>c.id===f.customer)){setStep('basic');setTouched(true);setMessage('请重新选择准确客户');return;}if(submit&&factories.some(factory=>factory.unavailable&&selectedFactoryIds.includes(factory.id))){setStep('plan');setMessage('已停用工厂不能用于本次开发，请选择其他工厂');return;}if(!submit&&Object.keys(developmentFormErrors(f,'basic')).length){setStep('basic');setTouched(true);return;}if(submit){const invalid=firstInvalidDevelopmentStep(f);if(invalid){setStep(invalid);setTouched(true);return;}}
     busyRef.current=true;setBusy(true);setMessage('');try{const receipt=await run({type:submit?'development.submit':'development.saveDraft',payload:{draftId,values:toValues(f),fileIds}});if(!active.current)return;setDirty(false);toast(submit?(fabricDomain?'面料开发案与工厂计划版本已创建':'开发案已创建，工厂任务已保存'):'草稿已保存');if(submit&&receipt.result.devId)go('development/detail',receipt.result.devId,{versionId:receipt.result.versionId,...(route.customerId?{customerId:f.customer}:{})});else if(pendingNavigation.current){const proceed=pendingNavigation.current;pendingNavigation.current=undefined;setLeave(false);proceed();}else go('development',undefined,{section:domain,...(route.customerId?{customerId:f.customer}:{})});}
     catch(cause){if(active.current)setMessage(cause instanceof Error?cause.message:'保存失败，请重试');}finally{busyRef.current=false;if(active.current)setBusy(false);}
   };

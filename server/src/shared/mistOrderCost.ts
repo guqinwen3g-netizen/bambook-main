@@ -12,7 +12,7 @@
  *   费用 = 分摊到本单的费用；退税 = 本单分摊的出口退税（已核准按核准额，否则按应退额）。
  *   全部按所选汇率口径折人民币；缺任何币种汇率不出结果，不猜。
  */
-import { MistCommandError, WRITEOFF_LABEL, isRecognizedMistInvoice, mistMoneyMinor, type MistContext, type MistState } from './mistWorkspace';
+import { MistCommandError, WRITEOFF_LABEL, isRecognizedMistInvoice, lineAmountMinor, mistMoneyMinor, type MistContext, type MistState } from './mistWorkspace';
 import { domesticInvoiceTaxSplit, isDomesticOrder, isDomesticVatInvoice } from './mistDomesticTrade';
 import { MIST_FINANCE_SCOPES } from './mistFinancePermissions';
 import { platformBusinessDate } from './mistPlatform';
@@ -75,7 +75,7 @@ export function shipmentOrderBases(root: MistState, shipmentId: string) {
     const order = root.orders.find(o => o.id === line.orderId); if (!order) continue;
     const ol = root.orderLines.find(l => l.id === line.lineId);
     const row = rows.get(order.id) ?? { orderId: order.id, volume: 0, weight: 0, value: 0, quantity: 0, currency: order.currency };
-    row.quantity += line.quantity; row.value += Math.round(line.quantity * (ol?.price ?? 0) * 100);
+    row.quantity = Math.round((row.quantity + line.quantity) * 10000) / 10000; row.value += lineAmountMinor(line.quantity, ol?.price ?? 0);
     for (const p of packings.filter(p => p.lineId === line.lineId)) { row.volume += p.volume; row.weight += p.grossWeight; }
     rows.set(order.id, row);
   }
@@ -256,7 +256,7 @@ export function orderActualCost(root: MistState, orderId: string, basis: FxBasis
     const settlements = root.payables?.settlements?.filter(s => s.purchaseId === p.id && s.state === 'confirmed') || [];
     // 已确认最终结算（含短交结案的零数量最终结算）后合同已按实际关闭：成本以已确认结算金额为准，不再暂估未交部分。
     const finalSettled = settlements.some(s => s.final);
-    const contract = finalSettled ? settlements.reduce((sum, s) => sum + settlementNetMinor(s), 0) : Math.max(0, Math.round(p.quantity * p.price * 100) - settlements.reduce((sum, s) => sum + settlementDeductionMinor(s), 0));
+    const contract = finalSettled ? settlements.reduce((sum, s) => sum + settlementNetMinor(s), 0) : Math.max(0, lineAmountMinor(p.quantity, p.price) - settlements.reduce((sum, s) => sum + settlementDeductionMinor(s), 0));
     // Staged fabric costs read as 坯布 + 染整 on the same item, so both stages are named on their cost lines.
     const stage = p.domain === 'fabric' ? p.kind === 'processing' ? p.stageTerms?.intermediate ? '前道加工 ' : '染整加工 ' : p.materialKind === 'greige' ? '坯布 ' : '' : '';
     const unbilled = Math.max(0, contract - billedGross), share = (minor: number) => internalFabricCostShare(root, p.id, orderId, minor,materialCostBasis), suffix = p.orderId === orderId ? '' : ' 内部面料';

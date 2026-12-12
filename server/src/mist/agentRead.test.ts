@@ -197,4 +197,17 @@ describe('agentRead Track M extensions', () => {
     expect(agentCatalog(noShipPerm).map(t => t.type)).not.toContain('shipping_plan');
     expect(() => agentQuery(state, noShipPerm, { type: 'shipping_plan' })).toThrow();
   });
+
+  it('computes fallback receipt_record remaining and invoice open in integer cents without float drift', () => {
+    const state = createMistState({ id: () => 'id-1', now: '2026-12-01T00:00:00Z', actorId: 'user-1', actorName: '测试员' }, 'empty');
+    (state.receipts as any[]).push({ id: 'rec-1', code: 'BR-1', date: '2026-12-01', payer: 'Acme', amount: 19.99, currency: 'USD', ref: 'R1', state: 'unmatched' });
+    (state.invoices as any[]).push({ id: 'inv-1', code: 'INV-1', orderId: 'ord-1', order: 'SO-1', customer: 'Acme', due: '2026-12-31', amount: 100.3, currency: 'USD' });
+    (state.allocations as any[]).push(
+      { id: 'al-1', receiptId: 'rec-1', invoiceId: 'inv-1', amount: 0.1, receiptAmount: 19.9, currency: 'USD', createdAt: '2026-12-01T00:00:00Z', actor: '财务' },
+      { id: 'al-2', receiptId: 'rec-2', invoiceId: 'inv-1', amount: 0.2, currency: 'USD', createdAt: '2026-12-01T00:00:00Z', actor: '财务' },
+    );
+    const actor = actorWith(['invoices:read']);
+    expect((agentGet(state, actor, 'receipt_record', 'rec-1') as any).balance).toEqual({ amount: 19.99, allocated: 19.9, remaining: 0.09 });
+    expect((agentGet(state, actor, 'invoice', 'inv-1') as any).balance).toEqual({ amount: 100.3, allocated: 0.3, open: 100 });
+  });
 });

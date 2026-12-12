@@ -225,3 +225,33 @@ it('audits actual settlement rate, delivered amount and bank forward contract nu
  const audit=f.state.events.find(e=>e.entityId===id)!;
  expect(audit.text).toContain('成交汇率 7.100000');expect(audit.text).toContain('交割 40 USD');expect(audit.text).toContain('锁汇合同 FWD-1');
 });
+
+describe('跨币种核销 BigInt 精确换算', () => {
+  it.each([
+    [100, '1.14', 114],
+    [29, '1.15', 33.35],
+    [100, '1.140000', 114],
+  ] as const)('自动全额核销 %s EUR @%s → %s USD 无 1 分浮点丢失且双方余额归零', (receiptAmt, rate, expectedUsd) => {
+    const f = setup(), eur = f.account('EUR', '3333'), receiptId = f.receipt(receiptAmt, 'EXACT', 'EUR', eur);
+    f.invoice('i1', expectedUsd);
+    f.run({ type: 'finance.reconcile', payload: { receiptId, invoiceId: 'i1', rate, rateBasis: '银行水单' } });
+    expect(f.state.allocations).toHaveLength(1);
+    expect(f.state.allocations[0]).toMatchObject({ amount: expectedUsd, receiptAmount: receiptAmt, currency: 'USD', receiptCurrency: 'EUR', rate });
+    expect(mistMoneyMinor(f.state.receipts[0].remaining)).toBe(0);
+    expect(mistMoneyMinor(f.state.invoices[0].open)).toBe(0);
+    expect(f.state.receipts[0].state).toBe('matched');
+  });
+
+  it('跨币种超核销与极小金额折算为 0 分均被拦截且不产生负余额', () => {
+    const f = setup(), eur = f.account('EUR', '3333'), receiptId = f.receipt(100, 'GUARD', 'EUR', eur);
+    f.invoice('i1', 200);
+    // 100.00 EUR @ 1.14 最多对应 114.00 USD；114.01 USD 折算 100.01 EUR 必须拒绝
+    f.rejectUnchanged({ type: 'finance.reconcile', payload: { receiptId, invoiceId: 'i1', amount: 114.01, rate: '1.14', rateBasis: '水单' } }, '超出可分配余额');
+    // 极高汇率使发票 0.01 折算到账 0 分时拒绝，避免零扣减白核销
+    f.rejectUnchanged({ type: 'finance.reconcile', payload: { receiptId, invoiceId: 'i1', amount: 0.01, rate: '100', rateBasis: '水单' } }, '超出可分配余额');
+    // 精确到分的显式核销 114.00 USD 成功并扣清 100.00 EUR
+    f.run({ type: 'finance.reconcile', payload: { receiptId, invoiceId: 'i1', amount: 114, rate: '1.14', rateBasis: '水单' } });
+    expect(mistMoneyMinor(f.state.receipts[0].remaining)).toBe(0);
+    expect(mistMoneyMinor(f.state.invoices[0].open)).toBe(8600);
+  });
+});
