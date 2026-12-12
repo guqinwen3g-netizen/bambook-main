@@ -144,8 +144,9 @@ export function AdminAccounts() {
     const deptOptional = departmentOptionalForRole(selectedRole);
     if (!f.roles.length) return setFormError('请选择岗位');
     if (!deptOptional && !f.departmentId) return setFormError('请选择任职部门（不能直接归属公司）');
-    if (f.mode === 'create' && !f.displayName.trim()) return setFormError('请填写姓名');
-    if (f.mode === 'create' && !f.email.trim()) return setFormError('请填写登录邮箱');
+    const identityEditable = f.mode === 'create' || (f.mode === 'edit' && f.account?.identityEditable !== false);
+    if (identityEditable && !f.displayName.trim()) return setFormError('请填写姓名');
+    if (identityEditable && !f.email.trim()) return setFormError('请填写登录邮箱');
     if (f.mode === 'create' && f.deliveryMode === 'password' && !passwordOk(f.password)) return setFormError('初始密码须包含字母和数字，且至少 8 位');
     const initialAppointment = (f.mode === 'create' || f.mode === 'edit') && !owner && data?.canAppointInitialGeneralManager === true &&
       data.roles.some(role => f.roles.includes(role.id) && isSuperAdmin(role));

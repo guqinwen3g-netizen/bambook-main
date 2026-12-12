@@ -324,6 +324,7 @@ export function QuotationCostingPage() {
     [applyPrice, setApplyPrice] = useRouteDraft(false),
     [failure, setFailure] = useRouteDraft(""),
     [busy, setBusy] = useRouteDraft(false);
+  const [hydrated, setHydrated] = useRouteDraft(() => Boolean(q && line));
   const stepRef=useEditorStepFocus(step);
   const [historyReference, setHistoryReference] = useRouteDraft<
     QuoteHistoryReference | undefined
@@ -382,11 +383,30 @@ export function QuotationCostingPage() {
   const conv = input.conversion ?? { currency: q?.currency || "", unit: line?.unit || "", rate: "", unitFactor: "", basis: "" };
   const patchConv = (patch: Partial<NonNullable<QuoteCostInput["conversion"]>>) => patch && setInput((x) => ({ ...x, conversion: { ...conv, ...x.conversion, ...patch, currency: q?.currency || "", unit: line?.unit || "" } }));
   const effective: QuoteCostInput = toEffective(input);
-  const isEditing = Boolean(q && line && route.section !== "cost-history" && editing && can && !frozen);
+  const isEditing = Boolean(hydrated && q && line && route.section !== "cost-history" && editing && can && !frozen);
   const currentSnapshot = React.useMemo(
     () => stableJson({ input: effective, historyReference: historyReference ?? null, applyPrice }),
     [effective, historyReference, applyPrice],
   );
+  // Cold deep-link / refresh: hydrate target, initial draft, editing mode, and dirty baseline once (q, line) first arrives.
+  React.useLayoutEffect(() => {
+    if (hydrated || !q || !line || route.section === "cost-history") return;
+    const nextInput = initial();
+    const nextEditing = !latest;
+    setInput(nextInput);
+    setStep(0);
+    setEditing(nextEditing);
+    setOrigin(quotationCostingTarget(q, line));
+    setApplyPrice(false);
+    setHistoryReference(undefined);
+    setFailure("");
+    setInitialSnapshot(
+      nextEditing && can && !frozen
+        ? costingSnapshot(nextInput, undefined, false)
+        : null,
+    );
+    setHydrated(true);
+  }, [hydrated, q, line, route.section]);
   React.useLayoutEffect(() => {
     if (isEditing && initialSnapshot === null) setInitialSnapshot(currentSnapshot);
   }, [isEditing, initialSnapshot, currentSnapshot, setInitialSnapshot]);
@@ -533,7 +553,7 @@ export function QuotationCostingPage() {
         )}
       </MistPage>
     );
-  if (!q || !line)
+  if (!q || !line || !hydrated)
     return (
       <MistPage>
         <PageHeader title={uiText(route.section === "cost-history" ? "报价核算历史" : "报价条目核算")} />
@@ -601,7 +621,7 @@ export function QuotationCostingPage() {
       {(!can || frozen) && (
         <Banner variant="status" title={uiText(can ? "本版本只读" : "没有报价写权限")}>{uiText("审批中、已发送或已转单的报价不能改核算；需要改价时从报价主线建立适用新版本。")}</Banner>
       )}
-      {editing && can && !frozen ? (
+      {isEditing ? (
         <div ref={stepRef} className="mist-wizard" role="group" aria-label={uiText('第 ')+(step+1)+uiText(' 步')+' · '+uiText(['成本来源与拆解','本次报价策略','核对并冻结'][step])} tabIndex={-1}>
           <VerticalSteps
             current={String(step)}

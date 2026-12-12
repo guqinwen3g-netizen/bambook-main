@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { TokenPayload } from '../auth/service';
-import { createMistState, type MistFile } from '../shared/mistWorkspace';
+import { createMistState, mistCommandPermission, type MistFile } from '../shared/mistWorkspace';
 import { canReadFile, projectState, MIST_READ_SECTIONS } from './access';
+import { createAgentCommandAudit } from './agentAudit';
+import { projectAgentAudit } from './agentAuditRead';
 
 const context = { id: () => 'test-record', now: '2026-10-14T00:00:00Z', actorName: '测试' };
 const empty = () => createMistState(context, 'empty');
@@ -304,4 +306,115 @@ it('strips tenant-private fabric costing materials, standards and snapshots when
   expect(allowed.platform?.fabricCostMaterials).toHaveLength(1);
   expect(allowed.platform?.fabricCostStandards).toHaveLength(1);
   expect(allowed.platform?.fabricCostSnapshots).toHaveLength(1);
+});
+
+describe('Wave 27 Track 1: reviewEscalations 与 market.marginFloors 读投影权限隔离', () => {
+  it('projectState 对所有角色彻底剥离 reviewEscalations，且不改写原始状态', () => {
+    const state = empty();
+    state.reviewEscalations = {
+      'quote:rev-secret-1': {
+        reviewId: 'quote:rev-secret-1',
+        escalatedBy: 'mgr-a',
+        escalatedByName: '张主管',
+        escalatedAt: context.now,
+        reason: '底价机密：客户压价低于 8% 毛利红线，需老板特批',
+      },
+    };
+    const raw = structuredClone(state);
+    const roles: Array<{ perms: string[]; id: string; scope?: { userIds: string[]; teamIds: string[] } }> = [
+      { perms: ['inventory:read'], id: 'warehouse' },
+      { perms: ['qc:read'], id: 'qc' },
+      { perms: ['hr:read', 'hr:write'], id: 'hr' },
+      { perms: ['orders:read', 'quotations:read'], id: 'sales-b', scope: { userIds: ['sales-b'], teamIds: [] } },
+      { perms: ['*'], id: 'owner' },
+    ];
+    for (const r of roles) {
+      const projected = projectState(state, actor(r.perms, r.id), empty, 'owner', r.scope).state;
+      expect(projected.reviewEscalations).toBeUndefined();
+      expect('reviewEscalations' in projected).toBe(false);
+      expect(JSON.stringify(projected)).not.toContain('毛利红线');
+    }
+    expect(state).toEqual(raw);
+  });
+
+  it('无 pricing:read 时 projectState 与 agentAuditRead 均隐藏 market.marginFloors，持有 pricing:read 时可读', () => {
+    const before = empty();
+    const after = structuredClone(before);
+    after.market.marginFloors = [
+      {
+        id: 'mf-1',
+        family: 'garment',
+        version: 1,
+        minMarginPercent: '18.5',
+        effectiveFrom: '2026-12-01',
+        reason: '年度董事定价底线机密',
+        createdAt: context.now,
+        createdBy: '总经理',
+        createdById: 'gm',
+      },
+    ];
+    const raw = structuredClone(after);
+
+    // 无 pricing:read（即使拥有报价/订单/质检/人事/仓库权限）均拿不到 marginFloors
+    for (const perms of [['quotations:read', 'orders:read'], ['qc:read'], ['inventory:read'], ['hr:read']]) {
+      const hidden = projectState(after, actor(perms, 'viewer'), empty, 'owner').state;
+      expect(hidden.market.marginFloors).toEqual([]);
+      expect(JSON.stringify(hidden)).not.toContain('年度董事定价底线机密');
+      expect(JSON.stringify(hidden)).not.toContain('18.5');
+    }
+
+    // 有 pricing:read 时完整可见
+    const allowed = projectState(after, actor(['pricing:read'], 'pricing-reader'), empty, 'owner').state;
+    expect(allowed.market.marginFloors).toHaveLength(1);
+    expect(allowed.market.marginFloors?.[0]).toMatchObject({ id: 'mf-1', minMarginPercent: '18.5', reason: '年度董事定价底线机密' });
+    expect(after).toEqual(raw);
+
+    // 同步核实 agentAuditRead 自动按 MIST_READ_SECTIONS.pricing 识别 market.marginFloors 权限
+    const auditRecord = createAgentCommandAudit({
+      workspaceId: 'ws',
+      requestId: 'req-mf',
+      at: context.now,
+      actor: { id: 'gm', name: '总经理' },
+      source: 'agent',
+      agentSessionId: 'sess-1',
+      phase: 'executed',
+      command: { type: 'market.marginFloor.set', payload: { family: 'garment', minMarginPercent: '18.5', effectiveFrom: '2026-12-01', reason: '年度董事定价底线机密' } },
+      requestedRevision: 0,
+      baseRevision: 0,
+      committedRevision: 1,
+      before,
+      after,
+    });
+    const noPricingActor = actor(['quotations:read', 'audit:read'], 'auditor-no-pricing');
+    const hiddenAudit = projectAgentAudit(auditRecord, {
+      actor: noPricingActor,
+      current: after,
+      visible: projectState(after, noPricingActor, empty).state,
+      project: s => projectState(s, noPricingActor, empty).state,
+      permission: c => mistCommandPermission(c),
+      unrestricted: true,
+      offset: 0,
+      limit: 50,
+      includeCommand: true,
+    });
+    expect(hiddenAudit.changes).toEqual([]);
+    expect(hiddenAudit.detailsRestricted).toBe(true);
+    expect(hiddenAudit.commandAvailable).toBe(false);
+    expect(JSON.stringify(hiddenAudit)).not.toContain('年度董事定价底线机密');
+
+    const pricingActor = actor(['pricing:read', 'audit:read'], 'auditor-pricing');
+    const visibleAudit = projectAgentAudit(auditRecord, {
+      actor: pricingActor,
+      current: after,
+      visible: projectState(after, pricingActor, empty).state,
+      project: s => projectState(s, pricingActor, empty).state,
+      permission: c => mistCommandPermission(c),
+      unrestricted: true,
+      offset: 0,
+      limit: 50,
+      includeCommand: true,
+    });
+    expect(visibleAudit.changes.length).toBeGreaterThan(0);
+    expect(JSON.stringify(visibleAudit.changes)).toContain('18.5');
+  });
 });

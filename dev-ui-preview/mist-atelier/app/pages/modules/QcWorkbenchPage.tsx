@@ -459,7 +459,13 @@ function QcReportCard({ report, domain, unit, production, latest }: { report: Fu
 }
 
 type SizeCheck = { size: string; inspected: number; result: string; evidence: string };
-type Measurement = { point: string; standard: number; actual: number; tolerance: number };
+type MeasurementDraft = { point: string; standard: string; actual: string; tolerance: string };
+const parseMeasurementNumber = (raw: string): number => {
+  const trimmed = raw.trim();
+  if (!trimmed) return Number.NaN;
+  const parsed = Number(trimmed);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : Number.NaN;
+};
 function qcReportSource(state:MistState|null,taskId:string){
   const task=state?.fulfillment.qcTasks.find(row=>row.id===taskId);if(!state||!task)return null;
   const subject=task.source;
@@ -502,7 +508,7 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
     fabricCheck: FabricDraft;
     garmentChecks: GarmentChecksDraft;
     sizeChecks: SizeCheck[];
-    measurements: Measurement[];
+    measurements: MeasurementDraft[];
     fabricMeasurements: FabricFactDraft[];
     ids: string[];
   }) =>
@@ -518,7 +524,7 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
   const useGarmentChecks = task.domain === 'garment' && (task.kind === 'production' || task.kind === 'patrol');
   const fabricQc = task.domain === 'fabric';
   const [fabricMeasurements,setFabricMeasurements] = React.useState<FabricFactDraft[]>([]);
-  const [measurements, setMeasurements] = React.useState<Measurement[]>([]), [ids, setIds] = React.useState<string[]>([]), [failure, setFailure] = useRouteDraft(''), [busy, setBusy] = React.useState(false), [confirming, setConfirming] = React.useState(false);
+  const [measurements, setMeasurements] = React.useState<MeasurementDraft[]>([]), [ids, setIds] = React.useState<string[]>([]), [failure, setFailure] = useRouteDraft(''), [busy, setBusy] = React.useState(false), [confirming, setConfirming] = React.useState(false);
   const fact = state?.fulfillment.productionFacts?.find(item => task.source.kind === 'orderLine' && item.productionId === task.source.productionId);
   const sampleConcerns = task.kind === 'production' ? fact?.release?.sampleChecks?.filter(sample => sample.result === 'conditional') || [] : [];
   const shippingSet=state?.fulfillment.samples.find(sample=>sample.id===task.sampleId)?.sizeQuantities;
@@ -592,11 +598,42 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
     for (const check of checked) if (!(check.inspected > 0) || !check.evidence.trim()) return `尺码 ${check.size} 需填写实际检查件数和检查依据`;
     if (checked.some(check => check.result === 'reject') && result !== 'reject') return '存在尺码不通过时，总结论必须选择不通过';
     if (fabricQc) { try { fabricQcFacts(fabricMeasurements); } catch (error) { return error instanceof Error ? error.message : '面料实测尚未完整'; } }
+    if (useAql) {
+      const initialLot = initialLotQty(task) ? String(initialLotQty(task)) : '';
+      const hasDefectCount = (raw: string) => {
+        const trimmed = raw.trim();
+        if (!trimmed) return false;
+        const parsed = Number(trimmed);
+        return !Number.isFinite(parsed) || parsed !== 0;
+      };
+      const hasAnyAqlInput = !!(
+        aql.inspected.trim() ||
+        hasDefectCount(aql.critical) ||
+        hasDefectCount(aql.major) ||
+        hasDefectCount(aql.minor) ||
+        aql.defects.trim() ||
+        aql.majorAql !== '2.5' ||
+        aql.minorAql !== '4.0' ||
+        (aql.lotSize.trim() && aql.lotSize.trim() !== initialLot)
+      );
+      if (hasAnyAqlInput && (!aql.lotSize.trim() || !aql.inspected.trim() || !aqlFromDraft(aql))) {
+        const missingFields = [
+          ...(!aql.lotSize.trim() ? ['批量'] : []),
+          ...(!aql.inspected.trim() ? [qcSamplingUnit(task, state) === '件' ? '实际抽检件数' : '实际抽检数量'] : []),
+        ];
+        return `已填写 AQL 抽样或缺陷记录，请补全${missingFields.length ? missingFields.join('和') : '批量和实际抽检数量'}`;
+      }
+    }
     if (useFabric) {
       const hasAnyFabricInput = !!(fabricCheck.widthInches.trim() || fabricCheck.shade.trim() || fabricCheck.shrinkageWarp.trim() || fabricCheck.shrinkageWeft.trim() || fabricCheck.colourfastness.trim() || fabricCheck.rolls.some(r => r.roll.trim() || r.yards.trim() || r.points.trim()));
       if (hasAnyFabricInput && !fabricFromDraft(fabricCheck)) return '已填写四分制验布或色差/缩水率/色牢度记录，请补全有效门幅（英寸）和至少一条验布卷号记录';
     }
     if (measurements.some(item => !item.point.trim())) return '请填写每个测量点的名称，或移除空白测量点';
+    for (const item of measurements) {
+      if (Number.isNaN(parseMeasurementNumber(item.standard)) || Number.isNaN(parseMeasurementNumber(item.actual)) || Number.isNaN(parseMeasurementNumber(item.tolerance))) {
+        return `测量点「${item.point.trim()}」的标准、实测与容差须为非负有限数值`;
+      }
+    }
     return '';
   };
   const review = () => { try{checkedSource();const problem = validate(); setFailure(problem); if (!problem) setConfirming(true);}catch(error){setFailure(error instanceof Error?error.message:'QC来源不可用');} };
@@ -606,8 +643,9 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
     unsaved.release();
     try {
       const checked=checkedSource(),problem=validate();if(problem)throw new Error(problem);
-      const aqlInput = useAql ? aqlFromDraft(aql) : null, fabricInput = useFabric ? fabricFromDraft(fabricCheck) : null, garmentChecksInput = useGarmentChecks ? garmentChecksFromDraft(garmentChecks) : null;
-      await run({ type: 'fulfillment.qc.report', payload: { id: task.id, domain: task.domain, result, report, opinion, location, reviewedAt: businessInputInstant(at), measurements: fabricQc ? [] : measurements, ...(fabricQc ? {fabricMeasurements:fabricQcFacts(fabricMeasurements)} : {}), fileIds: ids, sizeChecks: sizeChecks.filter(check => check.result).map(check => ({ ...check, result: check.result as 'pass' | 'reject' })), ...(aqlInput ? { aql: aqlInput } : {}), ...(fabricInput ? { fabricInspection: fabricInput } : {}), ...(garmentChecksInput ? { garmentChecks: garmentChecksInput } : {}) } },{expectedRevision:checked.revision});
+      const aqlInput = useAql && aql.lotSize.trim() && aql.inspected.trim() ? aqlFromDraft(aql) : null, fabricInput = useFabric ? fabricFromDraft(fabricCheck) : null, garmentChecksInput = useGarmentChecks ? garmentChecksFromDraft(garmentChecks) : null;
+      const normalizedMeasurements = fabricQc ? [] : measurements.map(item => ({ point: item.point.trim(), standard: parseMeasurementNumber(item.standard), actual: parseMeasurementNumber(item.actual), tolerance: parseMeasurementNumber(item.tolerance) }));
+      await run({ type: 'fulfillment.qc.report', payload: { id: task.id, domain: task.domain, result, report, opinion, location, reviewedAt: businessInputInstant(at), measurements: normalizedMeasurements, ...(fabricQc ? {fabricMeasurements:fabricQcFacts(fabricMeasurements)} : {}), fileIds: ids, sizeChecks: sizeChecks.filter(check => check.result).map(check => ({ ...check, result: check.result as 'pass' | 'reject' })), ...(aqlInput ? { aql: aqlInput } : {}), ...(fabricInput ? { fabricInspection: fabricInput } : {}), ...(garmentChecksInput ? { garmentChecks: garmentChecksInput } : {}) } },{expectedRevision:checked.revision});
       onClose();
     } catch (e) { unsaved.restore(); setFailure(e instanceof Error ? e.message : '报告未保存'); setConfirming(false); }
     finally { setBusy(false); }
@@ -644,9 +682,9 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
           </FormGrid>)}</div></CardBody>
         </Card>}
         {!fabricQc && <Card>
-          <CardHeader title={uiText("测量记录")} tools={<Button size="sm" icon={Plus} onClick={() => setMeasurements(rows => [...rows, { point: '', standard: 0, actual: 0, tolerance: 0 }])}>{uiText("增加测量点")}</Button>} />
+          <CardHeader title={uiText("测量记录")} tools={<Button size="sm" icon={Plus} onClick={() => setMeasurements(rows => [...rows, { point: '', standard: '0', actual: '0', tolerance: '0' }])}>{uiText("增加测量点")}</Button>} />
           <CardBody>{measurements.length ? <div className="mist-col">{measurements.map((item, i) => <FormGrid key={i}>
-            {(['point', 'standard', 'actual', 'tolerance'] as const).map((key, j) => <Field key={key} label={uiText(['测量点', '标准', '实测', '容差'][j])}><TextInput aria-label={uiText(`${['测量点', '标准', '实测', '容差'][j]} ${i + 1}`)} type={key === 'point' ? 'text' : 'number'} step="0.0001" value={item[key]} onChange={e => setMeasurements(rows => rows.map((row, n) => n === i ? { ...row, [key]: key === 'point' ? e.target.value : Number(e.target.value) } : row))} /></Field>)}
+            {(['point', 'standard', 'actual', 'tolerance'] as const).map((key, j) => <Field key={key} label={uiText(['测量点', '标准', '实测', '容差'][j])}><TextInput aria-label={uiText(`${['测量点', '标准', '实测', '容差'][j]} ${i + 1}`)} type={key === 'point' ? 'text' : 'number'} min={key === 'point' ? undefined : 0} step={key === 'point' ? undefined : '0.0001'} value={item[key]} onChange={e => setMeasurements(rows => rows.map((row, n) => n === i ? { ...row, [key]: e.target.value } : row))} /></Field>)}
             <Button size="sm" variant="quiet" onClick={() => setMeasurements(rows => rows.filter((_, n) => n !== i))}>{uiText("移除本点")}</Button>
           </FormGrid>)}</div> : <span className="mist-note">{uiText("还没有测量点")}</span>}</CardBody>
         </Card>}

@@ -46,6 +46,10 @@ function datedFacts(root: Root): Dated[] {
     // Track that effect in the original month so a new date cannot bypass its close.
     if (p.reversalOf) put('paymentReversal:' + p.id, month(paymentDate.get(p.reversalOf)), p);
   }
+  for (const a of root.bankAccounts || []) {
+    // 仅锁银行账户期初事实（币种/期初日期/期初余额），不锁账户名称、开户行、账号备注或后续开放月销户状态。
+    put('accountOpening:' + a.id, month(a.openingDate), { currency: a.currency, openingDate: a.openingDate, openingBalance: a.openingBalance });
+  }
   for (const f of root.fxRecords || []) put('fx:' + f.id, month(f.date), f);
   for (const i of root.invoices || []) {
     // Only the fields that drive the 确认应收 voucher and revaluation; open is derived from allocations tracked above.

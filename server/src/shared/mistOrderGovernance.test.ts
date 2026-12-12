@@ -276,3 +276,88 @@ describe('external order confirmation email evidence',()=>{
   expect(JSON.stringify(review.details)).not.toContain(privateEmailId);
  });
 });
+
+describe('Wave 27 Track 1: 订单改单/取消与活跃出运计划闭环',()=>{
+ function approvedOrderWithPlan(){
+  const f=fixture();
+  f.order.ownerId='sales';
+  f.state.orderLines.push({id:'line-2',orderId:'order',fulfillmentMode:'trims_cmt',cmtIncludedItems:[],name:'长裤',style:'B',img:'coat',qty:20,unit:'件',price:8,made:0,qc:0});
+  f.run({type:'order.governance.submit',payload:{orderId:'order'}});
+  f.run({type:'order.governance.decide',payload:{id:'order',decision:'approved',note:'通过'}},{...f.c,actorId:'leader'});
+  f.state.fulfillment.shippingPlans=[
+   {id:'plan-1',code:'SPL-202610-001',customerId:'customer',customer:'客户',domain:'garment',targetDate:'2026-11-25',lines:[{orderId:'order',lineId:'line',quantity:6}],state:'planned',ownerId:'planner',ownerName:'排期员',createdAt:f.c.now,updatedAt:f.c.now},
+  ];
+  return f;
+ }
+
+ it('blocks physical deletion of a line in an active shippingPlan, and dispatches review/due tasks on qty decrease below shipped+planned or due change',()=>{
+  const f=approvedOrderWithPlan();
+  const leader={...f.c,actorId:'leader'};
+  const keepLine2={id:'line-2',fulfillmentMode:'trims_cmt' as const,cmtIncludedItems:[],name:'长裤',style:'B',img:'coat' as const,qty:20,unit:'件',price:8};
+  const line1=(qty:number)=>({id:'line',fulfillmentMode:'trims_cmt' as const,cmtIncludedItems:[],name:'外套',style:'A',img:'coat' as const,qty,unit:'件',price:10});
+
+  // 1) 活跃出运计划拦截物理删行
+  expect(()=>f.run({type:'order.governance.saveDraft',payload:{orderId:'order',input:f.contract,reason:'删掉外套行',lines:[keepLine2]}})).toThrow(/出运计划 SPL-202610-001.*调整或取消出运计划/);
+
+  // 2) 已排出运 2 + 活跃计划 6 = 8；减量到 7（>= floor 2 但 < 8）且改交期，批准后派发数量核对与交期核对待办
+  f.state.fulfillment.shipments.push({id:'sh-1',code:'SH-1',customerId:'customer',customer:'客户',domain:'garment',consignee:'客户',mode:'sea',portOfLoading:'上海',portOfDischarge:'汉堡',incoterm:'FOB',plannedDate:'2026-11-20',booking:'',lines:[{lineId:'line',orderId:'order',quantity:2}],note:'',fileIds:[],state:'preparing',requestedBy:'单证',requesterId:'docs',createdAt:f.c.now} as never);
+  f.run({type:'order.governance.saveDraft',payload:{orderId:'order',input:f.contract,reason:'客户减量并延后交期',orderPatch:{due:'2026-12-20'},lines:[line1(7),keepLine2]}});
+  f.run({type:'order.governance.submit',payload:{orderId:'order'}});
+  const review=getOrderGovernanceReviews(f.state).find(r=>r.status==='pending')!;
+  expect(review.details.find(d=>d.label==='影响清单 · A · 外套')?.value).toContain('出运计划 SPL-202610-001');
+  f.run({type:'order.governance.decide',payload:{id:'order',decision:'approved',note:'同意减量延交'}},leader);
+
+  const qtyTask=f.state.tasks.find(t=>t.kind==='order-change-review:order:shippingPlan:plan-1');
+  expect(qtyTask).toMatchObject({target:{view:'shipments',id:'plan-1',section:'plans',orderLineId:'line'}});
+  expect(qtyTask?.title).toContain('SPL-202610-001');
+  expect(qtyTask?.title).toContain('8');
+  expect(qtyTask?.assigneeIds).toEqual(expect.arrayContaining(['sales','planner']));
+
+  const dueTask=f.state.tasks.find(t=>t.kind==='order-change-due:order:shippingPlan:plan-1');
+  expect(dueTask).toMatchObject({target:{view:'shipments',id:'plan-1',section:'plans'}});
+  expect(dueTask?.title).toContain('2026-12-01 → 2026-12-20');
+  expect(dueTask?.title).toContain('SPL-202610-001');
+  expect(f.state.fulfillment.shippingPlans![0].targetDate).toBe('2026-11-25');
+
+  // 3) 计划取消且无其他履约事实时，允许删行
+  f.state.fulfillment.shipments[0].state='cancelled';
+  f.state.fulfillment.shippingPlans![0].state='cancelled';
+  f.run({type:'order.governance.saveDraft',payload:{orderId:'order',input:f.contract,reason:'计划已取消，删除外套行',lines:[keepLine2]}});
+  expect(f.order.governance.changeDraft?.lines.map(l=>l.id)).toEqual(['line-2']);
+ });
+
+ it('auto-cancels single-order planned shippingPlans and dispatches review task for consolidated planned shippingPlans on cancel approval',()=>{
+  const f=approvedOrderWithPlan();
+  const leader={...f.c,actorId:'leader'};
+  f.state.orders.push({...structuredClone(f.order),id:'order-other',code:'SO-2'});
+  f.state.orderLines.push({id:'line-other',orderId:'order-other',fulfillmentMode:'trims_cmt',cmtIncludedItems:[],name:'衬衫',style:'C',img:'coat',qty:15,unit:'件',price:9,made:0,qc:0});
+  f.state.fulfillment.shippingPlans!.push(
+   {id:'plan-combo',code:'SPL-202610-002',customerId:'customer',customer:'客户',domain:'garment',targetDate:'2026-11-28',lines:[{orderId:'order',lineId:'line-2',quantity:5},{orderId:'order-other',lineId:'line-other',quantity:10}],state:'planned',ownerId:'planner',ownerName:'排期员',createdAt:f.c.now,updatedAt:f.c.now},
+   {id:'plan-already-cancelled',code:'SPL-202610-003',customerId:'customer',customer:'客户',domain:'garment',targetDate:'2026-11-30',lines:[{orderId:'order',lineId:'line',quantity:2}],state:'cancelled',ownerId:'planner',ownerName:'排期员',createdAt:f.c.now,updatedAt:f.c.now},
+  );
+
+  // 退回取消申请时，不改动任何出运计划也不派待办
+  f.run({type:'order.governance.requestCancel',payload:{orderId:'order',reason:'客户暂缓'}});
+  const rejectId='order#cancel:'+f.order.governance.cancellation!.id;
+  f.run({type:'order.governance.decide',payload:{id:rejectId,decision:'rejected',note:'继续执行'}},leader);
+  expect(f.state.fulfillment.shippingPlans!.find(p=>p.id==='plan-1')?.state).toBe('planned');
+  expect(f.state.fulfillment.shippingPlans!.find(p=>p.id==='plan-combo')?.state).toBe('planned');
+  expect(f.state.tasks.some(t=>t.kind.startsWith('order-cancelled:order:shippingPlan:'))).toBe(false);
+
+  // 批准整单取消：仅含本单的 plan-1 自动置为 cancelled，拼单 plan-combo 保留 planned 并派发核对调整待办
+  f.run({type:'order.governance.requestCancel',payload:{orderId:'order',reason:'客户书面撤单'}});
+  const approveId='order#cancel:'+f.order.governance.cancellation!.id;
+  f.run({type:'order.governance.decide',payload:{id:approveId,decision:'approved',note:'同意整单取消'}},leader);
+
+  expect(f.state.fulfillment.shippingPlans!.find(p=>p.id==='plan-1')?.state).toBe('cancelled');
+  expect(f.state.events.some(e=>e.entityType==='shippingPlan'&&e.entityId==='plan-1'&&e.text.includes('自动取消出运计划 SPL-202610-001'))).toBe(true);
+  expect(f.state.fulfillment.shippingPlans!.find(p=>p.id==='plan-combo')?.state).toBe('planned');
+  expect(f.state.fulfillment.shippingPlans!.find(p=>p.id==='plan-already-cancelled')?.state).toBe('cancelled');
+
+  const comboTask=f.state.tasks.find(t=>t.kind==='order-cancelled:order:shippingPlan:plan-combo');
+  expect(comboTask).toMatchObject({target:{view:'shipments',id:'plan-combo',section:'plans'}});
+  expect(comboTask?.title).toContain('SO-1');
+  expect(comboTask?.title).toContain('SPL-202610-002');
+  expect(comboTask?.assigneeIds).toEqual(expect.arrayContaining(['sales','planner']));
+ });
+});

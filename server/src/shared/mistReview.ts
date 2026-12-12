@@ -8,6 +8,8 @@ export type MistReviewEscalation = {
   escalatedByName: string;
   escalatedAt: string;
   reason: string;
+  /** 提级对应的送审轮次时间戳；与当前任务 submittedAt 不一致时视为旧轮次残留，不再生效。 */
+  submittedAt?: string;
 };
 
 /**
@@ -31,6 +33,16 @@ export type MistReviewTask = {
   decision?:{actor:string;at:string;note?:string};
 };
 
+/** 判定提级记录对当前审批轮次与当前第一顺位审批人是否有效（老记录无 submittedAt 时向后兼容，仍须匹配当前首顺位审批人）。 */
+export function isActiveReviewEscalation(
+  task: Pick<MistReviewTask, 'reviewerIds' | 'submittedAt'>,
+  escalation?: MistReviewEscalation,
+): boolean {
+  if (!escalation || !escalation.escalatedBy) return false;
+  return (!escalation.submittedAt || escalation.submittedAt === task.submittedAt)
+    && escalation.escalatedBy === task.reviewerIds[0];
+}
+
 /** 判定当前账号对某条待审批事项的队列角色；不具备审批资格或非待审返回 null。 */
 export function resolveReviewQueueRole(
   task: Pick<MistReviewTask, 'reviewerIds' | 'submittedAt' | 'status'>,
@@ -40,19 +52,19 @@ export function resolveReviewQueueRole(
 ): MistReviewQueueRole | null {
   if (task.status !== 'pending' || !actorId || !task.reviewerIds.includes(actorId)) return null;
   if (task.reviewerIds[0] === actorId) return 'primary';
-  if (escalation) return 'escalated';
+  if (isActiveReviewEscalation(task, escalation)) return 'escalated';
   const submittedMs = Date.parse(task.submittedAt || '');
   if (Number.isFinite(submittedMs) && nowMs - submittedMs >= REVIEW_ESCALATION_MS) return 'overdue_escalated';
   return 'higher_standby';
 }
 
-/** 第一顺位直管上属在存在更高层审批人且尚未提级时，可主动提级上报。 */
+/** 第一顺位直管上属在存在更高层审批人且本轮当前层级尚未提级时，可主动提级上报。 */
 export function canEscalateReview(
-  task: Pick<MistReviewTask, 'reviewerIds' | 'status'>,
+  task: Pick<MistReviewTask, 'reviewerIds' | 'submittedAt' | 'status'>,
   actorId: string,
   escalation?: MistReviewEscalation,
 ): boolean {
-  return task.status === 'pending' && !!actorId && task.reviewerIds[0] === actorId && task.reviewerIds.length > 1 && !escalation;
+  return task.status === 'pending' && !!actorId && task.reviewerIds[0] === actorId && task.reviewerIds.length > 1 && !isActiveReviewEscalation(task, escalation);
 }
 
 /** 只在有经办人和时间时给出决定，空串一律不显示。 */

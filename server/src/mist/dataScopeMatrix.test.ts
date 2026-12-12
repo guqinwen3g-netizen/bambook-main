@@ -693,3 +693,95 @@ describe('contact.delete and market.lead.convertToCrm enforce customer and lead 
     }
   });
 });
+
+describe('Wave 27 Track 1: platform.fabricCostSnapshots 跨团队读隔离与越权引用拦截', () => {
+  it('blocks cross-team sales reps from reading or linking another team fabricCostSnapshot while allowing own and linked snapshots', async () => {
+    const raw = db.workspaces.get(workspaceId)!.state as any;
+    raw.platform.fabricCostSnapshots = [
+      { id: 'snap-sales-own', code: 'FC-2026-A1', standardId: 'std-1', standardName: 'A厂标准', standardVersion: 1, fabricName: 'A组全棉斜纹', input: {}, result: { finalExFactoryPriceCny: 42 }, createdAt: '2026-10-13T01:00:00Z', createdBy: 'demo-sales', createdById: 'demo-sales' },
+      { id: 'snap-buyer-priv', code: 'FC-2026-B1', standardId: 'std-2', standardName: 'B厂机密标准', standardVersion: 1, fabricName: 'B组特供秘方布', input: {}, result: { finalExFactoryPriceCny: 99 }, createdAt: '2026-10-13T01:00:00Z', createdBy: 'demo-buyer', createdById: 'demo-buyer' },
+      { id: 'snap-buyer-linked', code: 'FC-2026-B2', standardId: 'std-2', standardName: 'B厂标准', standardVersion: 1, fabricName: '已关联可见试算面料', input: {}, result: { finalExFactoryPriceCny: 55 }, createdAt: '2026-10-13T01:00:00Z', createdBy: 'demo-buyer', createdById: 'demo-buyer' },
+    ];
+    raw.events.unshift(
+      { id: 'ev-fc-own', entityType: 'pricing', entityId: 'snap-sales-own', actor: 'demo-sales', at: '2026-10-13T01:00:00Z', text: '保存面料工艺核价 FC-2026-A1', fileIds: [] },
+      { id: 'ev-fc-priv', entityType: 'pricing', entityId: 'snap-buyer-priv', actor: 'demo-buyer', at: '2026-10-13T01:00:00Z', text: '保存面料工艺核价 FC-2026-B1 B组特供秘方布', fileIds: [] },
+    );
+    const salesOrder = raw.orders.find((o: any) => o.customerId === 'customer-0' && o.governance?.status === 'approved') || raw.orders.find((o: any) => o.customerId === 'customer-0');
+    expect(salesOrder).toBeTruthy();
+    if (salesOrder.governance) salesOrder.governance.status = 'approved';
+    raw.platform.pricing.push({
+      id: 'pricing-linked-sales',
+      orderId: salesOrder.id,
+      purchaseCostCny: 55,
+      refundRate: 13,
+      exchangeRate: 7.2,
+      profitMargin: 20,
+      commissionRate: 0,
+      basis: '关联可见快照',
+      netUsdCost: 6.75,
+      profitAmount: 1.35,
+      commissionAmount: 0,
+      finalUnitPrice: 8.1,
+      createdAt: '2026-10-13T02:00:00Z',
+      fabricCostSnapshotId: 'snap-buyer-linked',
+    });
+
+    const salesGrants = auth.users.get('demo-sales')!.permissions;
+    const prevGrants = [...salesGrants];
+    try {
+      for (const scope of ['pricing:read', 'pricing:write']) {
+        if (!salesGrants.includes(scope)) salesGrants.push(scope);
+      }
+
+      // 1) demo-sales 读取工作区：仅看到本人快照 + 自身可见定价试算关联的快照，绝不看到 B 组私密快照及其事件
+      const salesView = (await repo.get(actor('demo-sales'), workspaceId)).state;
+      expect(salesView.platform.fabricCostSnapshots?.map(s => s.id)).toEqual(['snap-sales-own', 'snap-buyer-linked']);
+      expect(JSON.stringify(salesView)).not.toContain('B组特供秘方布');
+      expect(salesView.events.some(e => e.id === 'ev-fc-priv')).toBe(false);
+      expect(salesView.events.some(e => e.id === 'ev-fc-own')).toBe(true);
+
+      // 2) demo-sales 试图在 platform.pricing.save 中越权引用 B 组私密快照 ID -> 404 拒绝且状态未变更
+      const before = structuredClone(db.workspaces.get(workspaceId)!.state);
+      await expect(repo.execute(actor('demo-sales'), workspaceId, {
+        requestId: randomUUID(),
+        expectedRevision: db.workspaces.get(workspaceId)!.revision,
+        command: {
+          type: 'platform.pricing.save',
+          payload: {
+            orderId: salesOrder.id,
+            purchaseCostCny: 99,
+            refundRate: 13,
+            exchangeRate: 7.2,
+            profitMargin: 25,
+            commissionRate: 5,
+            basis: '越权引用测试',
+            fabricCostSnapshotId: 'snap-buyer-priv',
+          },
+        },
+      })).rejects.toMatchObject({ status: 404 });
+      expect(db.workspaces.get(workspaceId)!.state).toEqual(before);
+
+      // 3) demo-sales 引用本人快照创建定价试算 -> 放行
+      const ok = await repo.execute(actor('demo-sales'), workspaceId, {
+        requestId: randomUUID(),
+        expectedRevision: db.workspaces.get(workspaceId)!.revision,
+        command: {
+          type: 'platform.pricing.save',
+          payload: {
+            orderId: salesOrder.id,
+            purchaseCostCny: 42,
+            refundRate: 13,
+            exchangeRate: 7.2,
+            profitMargin: 25,
+            commissionRate: 5,
+            basis: '本人快照引用',
+            fabricCostSnapshotId: 'snap-sales-own',
+          },
+        },
+      });
+      expect(ok.workspace.state.platform.pricing.find(p => p.id === ok.receipt.result.id)?.fabricCostSnapshotId).toBe('snap-sales-own');
+    } finally {
+      auth.users.get('demo-sales')!.permissions = prevGrants;
+    }
+  });
+});

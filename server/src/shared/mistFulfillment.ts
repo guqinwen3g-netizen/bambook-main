@@ -2762,6 +2762,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 purchase.configVersions = { [key]: config.version };
                 purchase.submittedAt = ctx.now;
                 delete purchase.decision;
+                if (root.reviewEscalations) delete root.reviewEscalations[`procurement:${purchase.id}`];
                 purchase.revisionHistory ||= [];
                 purchase.revisionHistory.push({ revision: purchase.revisionHistory.length + 1, submittedAt: ctx.now, requesterId: actorId, reviewerIds: [...purchase.reviewerIds], configVersions: { ...purchase.configVersions }, snapshot: purchaseSnapshot(purchase) });
                 audit(root, ctx, 'procurement', purchase.id, label);
@@ -2784,6 +2785,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 purchase.configVersions = {};
                 delete purchase.submittedAt;
                 delete purchase.decision;
+                if (root.reviewEscalations) delete root.reviewEscalations[`procurement:${purchase.id}`];
                 audit(root, ctx, 'procurement', purchase.id, label);
             }
             return { id: primary.id, ids: members.map(item => item.id) };

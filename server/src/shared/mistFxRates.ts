@@ -10,10 +10,9 @@
  * 缺少所选口径的汇率时不猜、不换口径，报表标“缺汇率”。
  */
 import { MIST_FINANCE_SCOPES } from './mistFinancePermissions';
-import { MistCommandError, isRecognizedMistInvoice } from './mistWorkspacePure';
+import { MistCommandError, isRecognizedMistInvoice, mistFxRate, platformCreditAppliedMinor } from './mistWorkspacePure';
 import type { MistContext, MistInvoice, MistState } from './mistWorkspace';
 import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
-import { platformCreditAppliedMinor } from './mistWorkspacePure';
 import { payablesFxPositions } from './mistPayables';
 import { allocationFacts, allocationDate } from './mistAllocationFacts';
 
@@ -168,7 +167,13 @@ export function mistInvoiceDate(root: MistState, invoice: Pick<MistInvoice, 'iss
   const doc = invoice.sourceDocumentId ? (root as any).fulfillment?.documents?.find((d: { id: string }) => d.id === invoice.sourceDocumentId) : undefined;
   return typeof doc?.issuedAt === 'string' ? doc.issuedAt.slice(0, 10) : '';
 }
-type FxRawPosition = Omit<FxRevalLine, 'bookRate' | 'closingRate' | 'bookCny' | 'closingCny' | 'diff'> & { localMinor?: number; dealRate?: string };
+type FxRawPosition = Omit<FxRevalLine, 'bookRate' | 'closingRate' | 'bookCny' | 'closingCny' | 'diff'> & {
+  fromCurrency?: string;
+  fromMinor?: number;
+  toCurrency?: string;
+  toMinor?: number;
+  dealRate?: string;
+};
 function fxRawPositions(root: Root, month: string): { monthEnd: string; raw: FxRawPosition[] } {
   const monthEnd = monthEndOf(month), monthStart = month + '-01';
   const minor = (v: number) => Math.round(Number(v) * 100), cur = (c: string) => (c || '').toUpperCase();
@@ -221,16 +226,39 @@ function fxRawPositions(root: Root, month: string): { monthEnd: string; raw: FxR
   }
   // 外币应付为负债（负数），未分配到票据的供应商付款抵减应付（正数）；汇率上升时应付折人民币增加，形成汇兑损失。
   for (const l of payablesFxPositions(root as any, monthEnd)) if (l.currency !== 'CNY') raw.push(l);
-  for (const r of settlements) if (cur(r.currency) !== 'CNY' && cur(r.localCurrency) === 'CNY' && r.date >= monthStart && r.date <= monthEnd)
-    raw.push({ kind: 'settlement', refId: r.id, ref: `${r.code} · ${r.date}`, currency: cur(r.currency), amount: r.amount, localMinor: minor(r.localAmount), dealRate: r.rate });
+  // 全部异币种兑换（结汇 FX→CNY、购汇 CNY→FX、外币互换 FX1→FX2）均产生已实现汇兑损益，按 inBookCny - outBookCny 与会计凭证 6603.02 严格同源守恒。
+  for (const r of settlements) {
+    const fromCur = cur(r.currency), toCur = cur(r.localCurrency);
+    if (!fromCur || !toCur || fromCur === toCur || r.date < monthStart || r.date > monthEnd) continue;
+    const isPurchase = fromCur === 'CNY' && toCur !== 'CNY';
+    const isCrossFx = fromCur !== 'CNY' && toCur !== 'CNY';
+    raw.push({
+      kind: 'settlement',
+      refId: r.id,
+      ref: isPurchase || isCrossFx ? `${r.code} · ${r.date} · ${fromCur}→${toCur}` : `${r.code} · ${r.date}`,
+      currency: isPurchase ? toCur : fromCur,
+      amount: isPurchase ? r.localAmount : r.amount,
+      fromCurrency: fromCur,
+      fromMinor: minor(r.amount),
+      toCurrency: toCur,
+      toMinor: minor(r.localAmount),
+      dealRate: isPurchase ? mistFxRate(r.localAmount, r.amount) : r.rate,
+    });
+  }
   return { monthEnd, raw };
 }
-/** 截至月末的外币货币性项目与当月结汇，按“月初汇率记账、月末调汇”计算汇兑损益（不改动任何数据）。 */
+/** 截至月末的外币货币性项目与当月结汇/购汇/换汇，按“月初汇率记账、月末调汇”计算汇兑损益（不改动任何数据）。 */
 export function fxRevaluationPreview(root: Root, month: string, today: string): FxRevalPreview {
   const { monthEnd, raw } = fxRawPositions(root, month);
   const prev = fxPrevMonth(month), blockers: string[] = [], missing: string[] = [];
   const minor = (v: number) => Math.round(Number(v) * 100);
-  const currencies = [...new Set(raw.map(l => l.currency))].sort();
+  const currencySet = new Set<string>();
+  for (const l of raw) {
+    if (l.currency && l.currency !== 'CNY') currencySet.add(l.currency);
+    if (l.fromCurrency && l.fromCurrency !== 'CNY') currencySet.add(l.fromCurrency);
+    if (l.toCurrency && l.toCurrency !== 'CNY') currencySet.add(l.toCurrency);
+  }
+  const currencies = [...currencySet].sort();
   const rates = new Map<string, { book?: FxPeriodRate; closing?: FxPeriodRate }>();
   for (const c of currencies) {
     const book = readFxPeriodRates(root).find(r => !r.voided && r.currency === c && r.month === prev), closing = readFxPeriodRates(root).find(r => !r.voided && r.currency === c && r.month === month);
@@ -238,13 +266,24 @@ export function fxRevaluationPreview(root: Root, month: string, today: string): 
     if (!closing && raw.some(l => l.currency === c && l.kind !== 'settlement')) missing.push(`${month} ${c} 月末汇率`);
     rates.set(c, { book, closing });
   }
+  const bookRateFor = (c: string): string | undefined => c === 'CNY' ? '1' : rates.get(c)?.book?.rate;
   const lines: FxRevalLine[] = [];
   for (const l of raw) {
-    const r = rates.get(l.currency)!; if (!r.book || (l.kind !== 'settlement' && !r.closing)) continue;
+    if (l.kind === 'settlement') {
+      const fromCur = l.fromCurrency || l.currency, toCur = l.toCurrency || 'CNY';
+      const fromRate = bookRateFor(fromCur), toRate = bookRateFor(toCur);
+      if (!fromRate || !toRate) continue;
+      // 人民币价值守恒：入账人民币账面值 − 转出人民币账面值（CNY 汇率恒为 1，外币按当月期初记账汇率）。
+      const outBookCny = fromCur === 'CNY' ? l.fromMinor! : fxCnyMinor(l.fromMinor!, fromRate);
+      const inBookCny = toCur === 'CNY' ? l.toMinor! : fxCnyMinor(l.toMinor!, toRate);
+      const bookRate = fromCur === 'CNY' ? toRate : toCur === 'CNY' ? fromRate : `${fromRate} / ${toRate}`;
+      lines.push({ kind: l.kind, refId: l.refId, ref: l.ref, currency: l.currency, amount: l.amount, bookRate, closingRate: l.dealRate!, bookCny: outBookCny / 100, closingCny: inBookCny / 100, diff: (inBookCny - outBookCny) / 100 });
+      continue;
+    }
+    const r = rates.get(l.currency)!; if (!r.book || !r.closing) continue;
     const am = minor(l.amount), bookCny = fxCnyMinor(am, r.book.rate);
-    const closingCny = l.kind === 'settlement' ? l.localMinor! : fxCnyMinor(am, r.closing!.rate);
-    // 结汇：卖出外币按记账汇率转出，实际入账人民币与之差为已实现损益。
-    lines.push({ kind: l.kind, refId: l.refId, ref: l.ref, currency: l.currency, amount: l.amount, bookRate: r.book.rate, closingRate: l.kind === 'settlement' ? l.dealRate! : r.closing!.rate, bookCny: bookCny / 100, closingCny: closingCny / 100, diff: (closingCny - bookCny) / 100 });
+    const closingCny = fxCnyMinor(am, r.closing.rate);
+    lines.push({ kind: l.kind, refId: l.refId, ref: l.ref, currency: l.currency, amount: l.amount, bookRate: r.book.rate, closingRate: r.closing.rate, bookCny: bookCny / 100, closingCny: closingCny / 100, diff: (closingCny - bookCny) / 100 });
   }
   const sum = (xs: FxRevalLine[]) => xs.reduce((n, l) => n + minor(l.diff), 0) / 100;
   const byCur: FxRevalCurrency[] = currencies.filter(c => rates.get(c)?.book).map(c => { const ls = lines.filter(l => l.currency === c), unrealized = sum(ls.filter(l => l.kind !== 'settlement')), realized = sum(ls.filter(l => l.kind === 'settlement')); return { currency: c, bookRate: rates.get(c)!.book!.rate, closingRate: rates.get(c)!.closing?.rate || '', unrealized, realized, total: (minor(unrealized) + minor(realized)) / 100 }; });

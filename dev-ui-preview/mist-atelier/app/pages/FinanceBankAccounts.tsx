@@ -99,7 +99,7 @@ export function AccountAssignDialog({ state, kind, row, onClose }: { state: Mist
 export type FxDraft = { kind: 'lock' | 'settlement'; date: string; bankName: string; currency: string; amount: string; rate: string; localCurrency: string; settleBy: string; ref: string; note: string; fromAccountId: string; toAccountId: string; localAmount: string; lockId: string };
 export const newFxDraft = (kind: 'lock' | 'settlement', state: MistState | null, lockId = ''): FxDraft => {
   const lock = (state?.fxRecords || []).find(r => r.id === lockId), accounts = (state?.bankAccounts || []).filter(a => !a.closed);
-  const from = accounts.find(a => a.currency === (lock?.currency || 'USD')) || accounts.find(a => a.currency !== 'CNY'), to = accounts.find(a => a.currency === (lock?.localCurrency || 'CNY') && a.id !== from?.id);
+  const from = accounts.find(a => a.currency === (lock?.currency || 'USD')) || accounts.find(a => a.currency !== 'CNY') || accounts[0], to = accounts.find(a => a.currency === (lock?.localCurrency || 'CNY') && a.id !== from?.id && (!from || a.currency !== from.currency));
   return { kind, date: platformBusinessDate(businessNow()), bankName: lock?.bankName || from?.bankName || '', currency: lock?.currency || from?.currency || 'USD', amount: '', rate: '', localCurrency: lock?.localCurrency || 'CNY', settleBy: '', ref: '', note: '', fromAccountId: from?.id || '', toAccountId: to?.id || '', localAmount: '', lockId };
 };
 const amountOk = (v: string) => /^\d+(\.\d{1,2})?$/.test(v.trim()) && Number(v) > 0;
@@ -109,7 +109,17 @@ const linksTotalMinor = (value: Links) => Object.values(value).reduce((sum, raw)
 export function FxDialog({ state, draft, initialLinks, onClose }: { state: MistState; draft: FxDraft; initialLinks?: Record<string, string>; onClose: () => void }) {
   const { execute, busy, inFlight, pending, failure, canWrite: canVoucher, canLock } = useBankAccountCommand(), toast = useToast();
   const canWrite = draft.kind === 'lock' ? canLock : canVoucher;
-  const [form, setForm] = React.useState(draft), [local, setLocal] = React.useState(''), [links, setLinks] = React.useState<Links>(() => initialLinks || {});
+  const accounts = state.bankAccounts || [];
+  const isCnyAccount = (account?: MistBankAccount) => account?.currency.trim().toUpperCase() === 'CNY';
+  const lockMatches = (lockId: string, nextFrom?: MistBankAccount, nextTo?: MistBankAccount) => {
+    if (!lockId) return true;
+    const lock = (state.fxRecords || []).find(r => r.id === lockId && r.kind === 'lock' && !r.reversed);
+    if (!lock) return false;
+    if (nextFrom && lock.currency !== nextFrom.currency) return false;
+    if (nextTo && lock.localCurrency !== nextTo.currency) return false;
+    return true;
+  };
+  const [form, setForm] = React.useState(draft), [local, setLocal] = React.useState(''), [links, setLinks] = React.useState<Links>(() => isCnyAccount(accounts.find(a => a.id === draft.fromAccountId)) ? {} : (initialLinks || {}));
   const set = (key: keyof FxDraft) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setForm({ ...form, [key]: e.target.value });
   const handleLinksChange = (next: Links) => {
     const prevTotal = linksTotalMinor(links);
@@ -124,15 +134,34 @@ export function FxDialog({ state, draft, initialLinks, onClose }: { state: MistS
   };
   const handleFromAccountChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const nextAccountId = e.target.value;
+    const nextFrom = accounts.find(a => a.id === nextAccountId);
     const prevTotal = linksTotalMinor(links);
     setLinks({});
+    setLocal('');
     setForm(cur => {
+      const curTo = accounts.find(a => a.id === cur.toAccountId);
+      const nextToId = nextFrom && curTo && curTo.currency === nextFrom.currency ? '' : cur.toAccountId;
+      const nextTo = nextToId ? curTo : undefined;
+      const nextLockId = lockMatches(cur.lockId, nextFrom, nextTo) ? cur.lockId : '';
       const amt = cur.amount.trim();
       const matchesPrev = prevTotal > 0 && amountOk(amt) && Math.round(Number(amt) * 100) === prevTotal;
-      return { ...cur, fromAccountId: nextAccountId, ...(matchesPrev ? { amount: '' } : {}) };
+      return { ...cur, fromAccountId: nextAccountId, toAccountId: nextToId, lockId: nextLockId, ...(matchesPrev ? { amount: '' } : {}) };
     });
   };
-  const accounts = state.bankAccounts || [], from = accounts.find(a => a.id === form.fromAccountId), to = accounts.find(a => a.id === form.toAccountId);
+  const handleToAccountChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
+    const nextToId = e.target.value;
+    const nextTo = accounts.find(a => a.id === nextToId);
+    setLocal('');
+    setForm(cur => {
+      const curFrom = accounts.find(a => a.id === cur.fromAccountId);
+      const validToId = curFrom && nextTo && curFrom.currency === nextTo.currency ? '' : nextToId;
+      const resolvedTo = validToId ? nextTo : undefined;
+      const nextLockId = lockMatches(cur.lockId, curFrom, resolvedTo) ? cur.lockId : '';
+      return { ...cur, toAccountId: validToId, lockId: nextLockId };
+    });
+  };
+  const from = accounts.find(a => a.id === form.fromAccountId), to = accounts.find(a => a.id === form.toAccountId);
+  const sellingCny = isCnyAccount(from);
   const locks = (state.fxRecords || []).filter(r => r.kind === 'lock' && !r.reversed && (!from || r.currency === from.currency) && (!to || r.localCurrency === to.currency)).map(r => ({ r, left: mistFxLockUsage(state, r.id).remaining })).filter(x => x.left > 0);
   const settle = form.kind === 'settlement', derived = settle && amountOk(form.amount) && amountOk(form.localAmount) ? mistFxRate(Number(form.amount), Number(form.localAmount)) : '';
   const submit = () => {
@@ -140,11 +169,13 @@ export function FxDialog({ state, draft, initialLinks, onClose }: { state: MistS
     if (!form.ref.trim()) return setLocal(settle ? '请填写银行水单号。' : '请填写锁汇合同号。');
     if (settle) {
       if (!from || !to) return setLocal('请选择卖出账户和入账账户。');
+      if (from.currency === to.currency) return setLocal('卖出账户与入账账户须为不同币种。');
       if (!amountOk(form.localAmount)) return setLocal('入账本币金额请按银行水单填写。');
-      const { rows, error } = linkRows(links); if (error) return setLocal(error);
+      const { rows, error } = sellingCny ? { rows: [], error: undefined } : linkRows(links); if (error) return setLocal(error);
       if (linkTotalMinor(rows) > Math.round(Number(form.amount) * 100)) return setLocal('对应到账的分配合计不能超过卖出原币金额。');
+      const validLockId = lockMatches(form.lockId, from, to) ? form.lockId : '';
       setLocal('');
-      void execute({ type: 'finance.fx.settle', payload: { date: form.date, fromAccountId: from.id, toAccountId: to.id, amount: Number(form.amount), localAmount: Number(form.localAmount), ref: form.ref, note: form.note, ...(form.lockId ? { lockId: form.lockId } : {}), ...(rows.length ? { receipts: rows } : {}) } }, () => { toast('结汇已登记，两个账户余额已更新'); onClose(); });
+      void execute({ type: 'finance.fx.settle', payload: { date: form.date, fromAccountId: from.id, toAccountId: to.id, amount: Number(form.amount), localAmount: Number(form.localAmount), ref: form.ref, note: form.note, ...(validLockId ? { lockId: validLockId } : {}), ...(rows.length ? { receipts: rows } : {}) } }, () => { toast('结汇已登记，两个账户余额已更新'); onClose(); });
       return;
     }
     if (!form.bankName.trim()) return setLocal('请填写锁汇银行。');
@@ -163,8 +194,8 @@ export function FxDialog({ state, draft, initialLinks, onClose }: { state: MistS
         <Field label={uiText(settle ? '结汇日期' : '锁汇日期')} required><TextInput aria-label={uiText(settle ? '结汇日期' : '锁汇日期')} type="date" value={form.date} onChange={set('date')} /></Field>
         <Field label={uiText(settle ? '银行水单号' : '锁汇合同号')} required><TextInput aria-label={uiText(settle ? '银行水单号' : '锁汇合同号')} value={form.ref} onChange={set('ref')} /></Field>
         {settle ? <>
-          <Field label={uiText("卖出账户（原币）")} required><Select aria-label={uiText("卖出账户")} value={form.fromAccountId} options={accountOptions(a => a.currency !== 'CNY')} onChange={handleFromAccountChange} /></Field>
-          <Field label={uiText("入账账户（本币）")} required><Select aria-label={uiText("入账账户")} value={form.toAccountId} options={accountOptions(a => !from || a.currency !== from.currency)} onChange={set('toAccountId')} /></Field>
+          <Field label={uiText("卖出账户（原币）")} required><Select aria-label={uiText("卖出账户")} value={form.fromAccountId} options={accountOptions(() => true)} onChange={handleFromAccountChange} /></Field>
+          <Field label={uiText("入账账户（本币）")} required><Select aria-label={uiText("入账账户")} value={form.toAccountId} options={accountOptions(a => !from || a.currency !== from.currency)} onChange={handleToAccountChange} /></Field>
           <Field label={ui`卖出原币金额${from ? '（' + from.currency + '）' : ''}`} required><TextInput aria-label={uiText("卖出原币金额")} type="number" step="0.01" value={form.amount} onChange={set('amount')} /></Field>
           <Field label={ui`入账本币金额${to ? '（' + to.currency + '）' : ''}`} required hint={derived ? ui`成交汇率 ${derived}` : undefined}><TextInput aria-label={uiText("入账本币金额")} type="number" step="0.01" value={form.localAmount} onChange={set('localAmount')} /></Field>
           <Field label={uiText("交割锁汇合同")}><Select aria-label={uiText("交割锁汇合同")} value={form.lockId} options={[{ value: '', label: '不对应锁汇（即期结汇）' }, ...locks.map(({ r, left }) => ({ value: r.id, label: `${r.code} · ${r.ref} · @${r.rate} · 剩余 ${bankMoney(left, r.currency)}` }))]} onChange={set('lockId')} /></Field>
@@ -178,7 +209,7 @@ export function FxDialog({ state, draft, initialLinks, onClose }: { state: MistS
         </>}
         <Field label={uiText("备注")} full><TextInput aria-label={uiText("备注")} value={form.note} onChange={set('note')} /></Field>
       </FormGrid>
-      {settle && <ReceiptLinksField state={state} accountId={form.fromAccountId} date={form.date} value={links} onChange={handleLinksChange} />}
+      {settle && !sellingCny && <ReceiptLinksField state={state} accountId={form.fromAccountId} date={form.date} value={links} onChange={handleLinksChange} />}
     </div>
   </Dialog>;
 }

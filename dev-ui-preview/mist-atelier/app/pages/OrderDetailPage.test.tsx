@@ -1458,3 +1458,151 @@ it('guards OrderLineDialog including colour-size breakdown edits on cancel/Escap
   window.dispatchEvent(afterUnload);
   expect(afterUnload.defaultPrevented).toBe(false);
 });
+
+it('W27: resets mutually exclusive incoterm and paymentMethod when switching external <-> internal order kind in OrderContractDialog', async () => {
+  const order = store.state!.orders[0];
+  order.governance!.contract = {
+    ...order.governance!.contract,
+    kind: 'external',
+    poNumber: 'PO-EXT-1',
+    paymentMethod: 'LC',
+    depositPercent: 30,
+    preShipmentPercent: 70,
+    paymentNote: 'L/C 30 天',
+    incoterm: 'FOB',
+    deliveryPlace: '上海港',
+  };
+  render();
+  await act(async () => getByRole(host, 'button', { name: '合同与审批资料' }).click());
+  const dialog = getByRole(document.body, 'dialog', { name: '合同与审批资料' });
+
+  const kindSelect = within(dialog).getByLabelText('订单用途') as HTMLSelectElement;
+  expect(kindSelect.value).toBe('external');
+
+  // 1) 外部客户订单 -> 内部用途订单：重置为内部交接与 OTHER
+  act(() => {
+    kindSelect.value = 'internal';
+    kindSelect.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  expect((within(dialog).getByLabelText('交付方式') as HTMLSelectElement).value).toBe('内部交接');
+  expect((within(dialog).getByLabelText('交付地点') as HTMLInputElement).value).toBe('');
+  expect((within(dialog).getByLabelText('交接约定') as HTMLTextAreaElement).value).toBe('');
+
+  // 2) 内部用途订单 -> 外部客户订单：自动清空残留的「内部交接」并重置 paymentMethod 为 TT
+  act(() => {
+    kindSelect.value = 'external';
+    kindSelect.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  expect((within(dialog).getByLabelText('贸易术语') as HTMLSelectElement).value).toBe('');
+  expect((within(dialog).getByLabelText('付款方式') as HTMLSelectElement).value).toBe('TT');
+  expect((within(dialog).getByLabelText('定金比例（%）') as HTMLInputElement).value).toBe('');
+  expect((within(dialog).getByLabelText('出运前累计收款（%）') as HTMLInputElement).value).toBe('');
+
+  // 保存时提交的合同字段不含残留「内部交接」
+  store.run.mockResolvedValueOnce({ requestId: 'kind-save', revision: 2, result: {} });
+  await act(async () => within(dialog).getByRole('button', { name: '保存合同资料' }).click());
+  expect(store.run).toHaveBeenCalledWith(
+    expect.objectContaining({
+      type: 'order.governance.saveDraft',
+      payload: expect.objectContaining({
+        input: expect.objectContaining({
+          kind: 'external',
+          incoterm: '',
+          paymentMethod: 'TT',
+          depositPercent: null,
+          preShipmentPercent: null,
+        }),
+      }),
+    }),
+    { expectedRevision: 1 },
+  );
+});
+
+it('W27: guards edit-order dialog with useUnsavedGuard (clean exit, dirty block, restore on failure, release on success)', async () => {
+  let navAttempt: ((fn: () => void) => void) | undefined;
+  function Guarded() {
+    const nav = usePageNavigationController();
+    navAttempt = nav.attempt;
+    return (
+      <MistRoot>
+        <ToastProvider>
+          <PageNavigationGuardContext.Provider value={nav.register}>
+            <Nav.Provider value={{ route: { view: 'orders/detail', id: orderId }, go, openAI: vi.fn(), theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn() }}>
+              <MistPresentedErrorContext.Provider value={presentedError}>
+                <OrderDetailPage />
+              </MistPresentedErrorContext.Provider>
+            </Nav.Provider>
+          </PageNavigationGuardContext.Provider>
+        </ToastProvider>
+      </MistRoot>
+    );
+  }
+  const setText = (node: HTMLInputElement, value: string) => {
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(node, value);
+      node.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+  act(() => root.render(<Guarded />));
+
+  // 1) 干净态打开：beforeunload / 站内导航 / 取消均不误弹
+  await act(async () => getByRole(host, 'button', { name: '编辑' }).click());
+  let dialog = getByRole(document.body, 'dialog', { name: '编辑订单' });
+  const cleanUnload = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(cleanUnload);
+  expect(cleanUnload.defaultPrevented).toBe(false);
+  const cleanNav = vi.fn();
+  await act(async () => navAttempt!(cleanNav));
+  expect(cleanNav).toHaveBeenCalledTimes(1);
+  await act(async () => within(dialog).getByRole('button', { name: '取消' }).click());
+  expect(queryByRole(document.body, 'dialog', { name: '编辑订单' })).toBeNull();
+  expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+
+  // 2) 改脏后改回原值 -> 恢复干净，直接关闭不误弹
+  await act(async () => getByRole(host, 'button', { name: '编辑' }).click());
+  dialog = getByRole(document.body, 'dialog', { name: '编辑订单' });
+  const orderDateInput = within(dialog).getByLabelText('下单日期') as HTMLInputElement;
+  setText(orderDateInput, '2026-10-12');
+  setText(orderDateInput, '');
+  await act(async () => within(dialog).getByRole('button', { name: '取消' }).click());
+  expect(queryByRole(document.body, 'dialog', { name: '编辑订单' })).toBeNull();
+  expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+
+  // 3) 改脏后拦截 beforeunload、站内导航、Escape 与取消
+  await act(async () => getByRole(host, 'button', { name: '编辑' }).click());
+  dialog = getByRole(document.body, 'dialog', { name: '编辑订单' });
+  setText(within(dialog).getByLabelText('下单日期') as HTMLInputElement, '2026-10-15');
+  const dirtyUnload = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(dirtyUnload);
+  expect(dirtyUnload.defaultPrevented).toBe(true);
+  const blockedNav = vi.fn();
+  await act(async () => navAttempt!(blockedNav));
+  expect(blockedNav).not.toHaveBeenCalled();
+  let confirm = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+  await act(async () => within(confirm).getByRole('button', { name: '继续编辑' }).click());
+
+  await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+  confirm = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+  await act(async () => within(confirm).getByRole('button', { name: '继续编辑' }).click());
+  expect((within(dialog).getByLabelText('下单日期') as HTMLInputElement).value).toBe('2026-10-15');
+
+  // 4) 提交失败后 restore() 恢复守卫
+  store.run.mockRejectedValueOnce(new Error('订单保存失败'));
+  await act(async () => within(dialog).getByRole('button', { name: '保存' }).click());
+  expect(dialog.textContent).toContain('订单保存失败');
+  const failUnload = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(failUnload);
+  expect(failUnload.defaultPrevented).toBe(true);
+  await act(async () => within(dialog).getByRole('button', { name: '取消' }).click());
+  confirm = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+  await act(async () => within(confirm).getByRole('button', { name: '继续编辑' }).click());
+
+  // 5) 提交成功后 release() 放行关闭且不再拦截 beforeunload
+  store.run.mockResolvedValueOnce({ requestId: 'edit-ok', revision: 2, result: {} });
+  await act(async () => within(dialog).getByRole('button', { name: '保存' }).click());
+  expect(queryByRole(document.body, 'dialog', { name: '编辑订单' })).toBeNull();
+  expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+  const okUnload = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(okUnload);
+  expect(okUnload.defaultPrevented).toBe(false);
+});

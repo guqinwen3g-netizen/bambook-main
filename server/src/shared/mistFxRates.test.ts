@@ -151,4 +151,95 @@ describe('月末汇率与报表折算口径', () => {
     run({ type: 'fxrate.period.void', payload: { id: sepRate, reason: '更正9月末汇率' } });
     expect(fxPeriodRateFor(state, 'USD', '2026-09')?.id).toBe(augRate);
   });
+
+  it('期末调汇覆盖购汇（CNY→USD）与外币互换（USD→EUR）：已实现汇兑损益与会计凭证 6603.02 精确相等，零余额兑换币种同样校验期初记账汇率', async () => {
+    const { fxCnyMinor, fxRevaluationPreview, readFxRevaluations } = await import('./mistFxRates');
+    const { ACCOUNTS, monthlyVouchers } = await import('./mistVoucherExport');
+    const fxNetCnyMinor = (rows: ReturnType<typeof monthlyVouchers>, filter?: (l: ReturnType<typeof monthlyVouchers>[number]) => boolean) =>
+      rows
+        .filter(l => l.account === ACCOUNTS.fx[0] && (!filter || filter(l)))
+        .reduce((n, l) => n + Math.round((l.credit || 0) * 100) - Math.round((l.debit || 0) * 100), 0);
+
+    // 1) 购汇（CNY → USD）：卖出 7200.05 CNY 购入 1000.01 USD，8 月末 USD=7.10，9 月末 USD=7.20
+    //    入账价值 inBookCny = fxCnyMinor(100001, '7.10') = 710007，转出 outBookCny = 720005
+    //    已实现 = 710007 - 720005 = -9998（-99.98）；未实现 = 720007 - 710007 = +10000（+100.00）
+    //    CAS 19 守恒：合计 = +0.02 = 月末 1000.01 USD 折人民币 7200.07 - 实际支出 7200.05
+    {
+      let n = 0;
+      const ctx: MistContext = { id: () => `buy-${++n}`, now: '2026-10-05T02:00:00Z', actorName: '林舒', actorId: 'demo-finance' };
+      let state = createMistState(ctx, 'empty');
+      const run = (command: MistCommand) => { const out = applyMistCommand(state, command, ctx); state = out.state; return out.result as { id: string }; };
+      const cnyId = run({ type: 'finance.account.save', payload: { name: '人民币户', bankName: '中行', accountNo: '622201', currency: 'CNY', openingDate: '2026-08-01', openingBalance: 10000 } }).id;
+      const usdId = run({ type: 'finance.account.save', payload: { name: '美元户', bankName: '中行', accountNo: '622202', currency: 'USD', openingDate: '2026-08-01', openingBalance: 0 } }).id;
+      run({ type: 'finance.fx.settle', payload: { date: '2026-09-12', fromAccountId: cnyId, toAccountId: usdId, amount: 7200.05, localAmount: 1000.01, ref: 'BUY-USD-1' } });
+      run({ type: 'fxrate.period.save', payload: { month: '2026-08', currency: 'USD', rate: '7.10', source: '8月末' } });
+      run({ type: 'fxrate.period.save', payload: { month: '2026-09', currency: 'USD', rate: '7.20', source: '9月末' } });
+
+      const preview = fxRevaluationPreview(state, '2026-09', '2026-10-05');
+      expect(preview.blockers).toEqual([]);
+      expect(preview.missing).toEqual([]);
+      const settleLine = preview.lines.find(l => l.kind === 'settlement')!;
+      expect(settleLine).toMatchObject({ currency: 'USD', amount: 1000.01, bookRate: '7.10', bookCny: 7200.05, closingCny: 7100.07, diff: -99.98 });
+      expect(preview).toMatchObject({ realized: -99.98, unrealized: 100, total: 0.02 });
+      expect(preview.currencies).toEqual([{ currency: 'USD', bookRate: '7.10', closingRate: '7.20', unrealized: 100, realized: -99.98, total: 0.02 }]);
+      expect(Math.round(preview.total * 100)).toBe(fxCnyMinor(100001, '7.20') - 720005);
+
+      run({ type: 'fxrate.reval.post', payload: { month: '2026-09', note: '购汇调汇' } });
+      const reval = readFxRevaluations(state)[0]!;
+      const vouchers = monthlyVouchers(state, '2026-09');
+      const fxCode = state.fxRecords![0]!.code;
+      expect(fxNetCnyMinor(vouchers, l => l.source === fxCode)).toBe(Math.round(reval.realized * 100));
+      expect(fxNetCnyMinor(vouchers, l => l.source === reval.code)).toBe(Math.round(reval.unrealized * 100));
+      expect(fxNetCnyMinor(vouchers)).toBe(Math.round(reval.total * 100));
+    }
+
+    // 2) 外币互换（USD → EUR）且 USD 月末零余额：
+    //    期初 100.01 USD，9 月全部换成 90.01 EUR（月末 USD=0，EUR=90.01）
+    //    8 月末 USD=7.10、EUR=7.80；9 月末仅登记 EUR=7.90（USD 月末零余额不要求 9 月末汇率，但必须校验 8 月末 USD 记账汇率！）
+    {
+      let n = 0;
+      const ctx: MistContext = { id: () => `swap-${++n}`, now: '2026-10-05T02:00:00Z', actorName: '林舒', actorId: 'demo-finance' };
+      let state = createMistState(ctx, 'empty');
+      const run = (command: MistCommand) => { const out = applyMistCommand(state, command, ctx); state = out.state; return out.result as { id: string }; };
+      const usdId = run({ type: 'finance.account.save', payload: { name: '美元户', bankName: '中行', accountNo: '711101', currency: 'USD', openingDate: '2026-08-01', openingBalance: 100.01 } }).id;
+      const eurId = run({ type: 'finance.account.save', payload: { name: '欧元户', bankName: '中行', accountNo: '711102', currency: 'EUR', openingDate: '2026-08-01', openingBalance: 0 } }).id;
+      run({ type: 'finance.fx.settle', payload: { date: '2026-09-15', fromAccountId: usdId, toAccountId: eurId, amount: 100.01, localAmount: 90.01, ref: 'SWAP-USD-EUR' } });
+
+      const eurAugRateId = run({ type: 'fxrate.period.save', payload: { month: '2026-08', currency: 'EUR', rate: '7.80', source: '8月末' } }).id;
+      run({ type: 'fxrate.period.save', payload: { month: '2026-09', currency: 'EUR', rate: '7.90', source: '9月末' } });
+
+      // USD 月末余额为 0，但当月发生了 USD→EUR 兑换，缺少 2026-08 USD 记账汇率必须被拦截
+      const missingUsdBook = fxRevaluationPreview(state, '2026-09', '2026-10-05');
+      expect(missingUsdBook.missing).toContain('2026-08 USD 月末汇率（本月记账汇率）');
+      expect(missingUsdBook.lines.some(l => l.kind === 'settlement')).toBe(false);
+      expect(() => run({ type: 'fxrate.reval.post', payload: { month: '2026-09' } })).toThrow('2026-08 USD 月末汇率');
+
+      // 补齐 2026-08 USD 记账汇率（无需 2026-09 USD 月末汇率）
+      const usdAugRateId = run({ type: 'fxrate.period.save', payload: { month: '2026-08', currency: 'USD', rate: '7.10', source: '8月末' } }).id;
+      const preview = fxRevaluationPreview(state, '2026-09', '2026-10-05');
+      expect(preview.blockers).toEqual([]);
+      expect(preview.missing).toEqual([]);
+      // outBookCny = fxCnyMinor(10001, '7.10') = 71007 (710.07)
+      // inBookCny  = fxCnyMinor(9001, '7.80')  = 70208 (702.08)
+      // realized   = 70208 - 71007 = -799 (-7.99)
+      // unrealized = fxCnyMinor(9001, '7.90') - 70208 = 71108 - 70208 = +900 (+9.00)
+      // CAS 19 守恒：total = +1.01 = 711.08 - 710.07
+      expect(preview).toMatchObject({ realized: -7.99, unrealized: 9, total: 1.01 });
+      expect(preview.lines.find(l => l.kind === 'settlement')).toMatchObject({
+        currency: 'USD', amount: 100.01, bookCny: 710.07, closingCny: 702.08, diff: -7.99,
+      });
+
+      run({ type: 'fxrate.reval.post', payload: { month: '2026-09', note: '外币互换调汇' } });
+      const reval = readFxRevaluations(state)[0]!;
+      const vouchers = monthlyVouchers(state, '2026-09');
+      const fxCode = state.fxRecords![0]!.code;
+      expect(fxNetCnyMinor(vouchers, l => l.source === fxCode)).toBe(-799);
+      expect(fxNetCnyMinor(vouchers, l => l.source === fxCode)).toBe(Math.round(reval.realized * 100));
+      expect(fxNetCnyMinor(vouchers, l => l.source === reval.code)).toBe(Math.round(reval.unrealized * 100));
+      expect(fxNetCnyMinor(vouchers)).toBe(Math.round(reval.total * 100));
+      // 零余额参与兑换的 USD 与目标币种 EUR 的 8 月期初记账汇率均受未作废调汇保护
+      expect(() => run({ type: 'fxrate.period.void', payload: { id: usdAugRateId, reason: '尝试作废' } })).toThrow(/已被期末调汇/);
+      expect(() => run({ type: 'fxrate.period.void', payload: { id: eurAugRateId, reason: '尝试作废' } })).toThrow(/已被期末调汇/);
+    }
+  });
 });

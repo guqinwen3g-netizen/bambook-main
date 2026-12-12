@@ -25,7 +25,7 @@ export const SCOPED_COLLECTIONS = [
   'productions', 'invoices', 'allocations', 'receipts', 'internalFabricAllocations', 'internalDeliveries',
   'fulfillment.purchases', 'fulfillment.receipts', 'fulfillment.stock', 'fulfillment.stockMovements', 'fulfillment.stockCounts', 'fulfillment.stockTransfers', 'fulfillment.returnReceipts', 'fulfillment.receivedRecords', 'fulfillment.documents', 'fulfillment.qcTasks', 'fulfillment.qcReports', 'fulfillment.samples', 'fulfillment.sampleMovements',
   'fulfillment.packing', 'fulfillment.shipments', 'fulfillment.customs', 'fulfillment.shippingTerms', 'fulfillment.shippingPlans', 'fulfillment.productionFacts',
-  'platform.pricing', 'platform.risks', 'platform.claims', 'platform.claimGoods', 'platform.credits', 'platform.creditApplications', 'platform.boms', 'platform.invoiceDrafts', 'platform.assistantDrafts',
+  'platform.pricing', 'platform.fabricCostSnapshots', 'platform.risks', 'platform.claims', 'platform.claimGoods', 'platform.credits', 'platform.creditApplications', 'platform.boms', 'platform.invoiceDrafts', 'platform.assistantDrafts',
   'orderFunding.assignments', 'rfqs', 'sampleRequests', 'letterOfCredits', 'customerStatements',
   'payments', 'financeReversals', 'bankAccounts', 'fxRecords', 'fxRevaluations', 'exportRebate.claims', 'orderCosts.expenses',
   'payables.bills', 'payables.payments', 'payables.allocations', 'payables.plans', 'payables.requests', 'payables.reversals', 'payables.settlements', 'payables.deductions', 'payables.prepaymentMoves',
@@ -140,6 +140,18 @@ export function scopedVisibility(state: MistState, scope: MistDataScope, include
   }
   // Pricing trials on a quotation line and reference costs on a development version follow that quotation / development.
   for (const row of get(state, 'platform.pricing')) if (row.quotationId && out.get('market.quotations')!.has(row.quotationId)) add('platform.pricing', row.id);
+  // 面料工艺核价快照归属创建人（及所辖成员）或被当前可见定价试算关联引用的业务链，不跨团队开放。
+  const linkedFabricCostSnapshots = new Set<string>();
+  for (const row of get(state, 'platform.pricing')) {
+    if (has('platform.pricing', row.id) && typeof row.fabricCostSnapshotId === 'string' && row.fabricCostSnapshotId) {
+      linkedFabricCostSnapshots.add(row.fabricCostSnapshotId);
+    }
+  }
+  for (const snap of get(state, 'platform.fabricCostSnapshots')) {
+    if (typeof snap?.id === 'string' && snap.id && (Boolean(snap.createdById) && users.has(snap.createdById) || linkedFabricCostSnapshots.has(snap.id))) {
+      add('platform.fabricCostSnapshots', snap.id);
+    }
+  }
   for (const row of get(state, 'platform.boms')) if (!row.orderId && row.devId && devs.has(row.devId)) add('platform.boms', row.id);
   // 客户跟进与对账单：本人跟进的客户，或可见业务所属的客户。
   const customers = new Set(ownedCustomers);
@@ -407,6 +419,7 @@ export function applyDataScope(state: MistState, scope: MistDataScope, actorId: 
     if (target.view === 'payment-vouchers' || target.view === 'finance') return safeReceiptIds.has(target.id) || hasAny(target.id, financePaths);
     if (target.view === 'crm') return ownedCustomerIds.has(target.id) || hasAny(target.id, ['crm.opportunities', 'crm.followUps']);
     if (target.view === 'inventory') return hasAny(target.id, ['fulfillment.stock']);
+    if (target.view === 'shipments' && target.section === 'plans') return hasAny(target.id, ['fulfillment.shippingPlans']);
     if (target.view === 'shipments' && partialShipmentIds.has(target.id)) return false;
     const path = target.view ? VIEW_COLLECTION[target.view] : undefined;
     return !path || visible.get(path)!.has(target.id);
@@ -443,10 +456,7 @@ export function applyDataScope(state: MistState, scope: MistDataScope, actorId: 
     // 2026-12-09 A3 用户定案：受限业务员动态流严格收敛，过滤公共退税率版本登记与非本线供应商/关系档案事件。
     if (event.entityType === 'rebate') return hasAny(event.entityId, ['exportRebate.claims']);
     if (event.entityType === 'pricing') {
-      return hasAny(event.entityId, ['platform.pricing'])
-        || (state.platform?.fabricCostSnapshots ?? []).some(
-          snap => snap.id === event.entityId && Boolean(snap.createdById) && scope.userIds.includes(snap.createdById!),
-        );
+      return hasAny(event.entityId, ['platform.pricing', 'platform.fabricCostSnapshots']);
     }
     if (event.entityType === 'supplier' || event.entityType === 'relation' || event.entityType === 'market.relation' || event.entityType === 'attachment') return false;
     const path = ENTITY_COLLECTION[event.entityType];

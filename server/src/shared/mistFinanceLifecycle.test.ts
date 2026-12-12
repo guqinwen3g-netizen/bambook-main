@@ -255,3 +255,78 @@ describe('跨币种核销 BigInt 精确换算', () => {
     expect(mistMoneyMinor(f.state.invoices[0].open)).toBe(8600);
   });
 });
+
+describe('结汇 / 购汇与冲回守卫（已销户、余额透支、已调汇月）', () => {
+  it('finance.fx.reverse 拦截已销户账户（卖出户/入账户）与入账户余额不足透支', () => {
+    const f = setup();
+    f.receipt(100, 'GUARD-CLOSED');
+    const fxId = f.settle(100, 710, 'SLIP-GUARD');
+    expect(f.balance(f.usd)).toBe(0);
+    expect(f.balance(f.cny)).toBe(71000);
+
+    // 1) 卖出户 usd 余额清零后销户 -> 禁止冲回结汇复活已销户账户余额
+    f.run({ type: 'finance.account.close', payload: { id: f.usd, date: '2026-10-15', reason: '美元户销户' } });
+    f.rejectUnchanged({ type: 'finance.fx.reverse', payload: { id: fxId, reason: '尝试冲回已销户卖出户' } }, '已销户');
+    f.run({ type: 'finance.account.reopen', payload: { id: f.usd, reason: '恢复美元户' } });
+
+    // 2) 入账户 cny 支出 710 元余额清零后销户 -> 禁止冲回
+    const payId = String(f.run({
+      type: 'finance.payment.save',
+      payload: { accountId: f.cny, date: '2026-10-12', payee: '面料厂', amount: 710, currency: 'CNY', ref: 'SPEND-ALL' },
+    }).id);
+    expect(f.balance(f.cny)).toBe(0);
+    f.run({ type: 'finance.account.close', payload: { id: f.cny, date: '2026-10-15', reason: '人民币户销户' } });
+    f.rejectUnchanged({ type: 'finance.fx.reverse', payload: { id: fxId, reason: '尝试冲回已销户入账户' } }, '已销户');
+
+    // 3) 恢复入账户后余额仍为 0 (< 710) -> 禁止冲回防透支成负余额
+    f.run({ type: 'finance.account.reopen', payload: { id: f.cny, reason: '恢复人民币户' } });
+    f.rejectUnchanged({ type: 'finance.fx.reverse', payload: { id: fxId, reason: '余额不足尝试冲回' } }, '不足以冲回');
+
+    // 4) 冲回付款使入账户余额恢复至 710 CNY 后，结汇冲回顺利放行
+    f.run({ type: 'finance.payment.reverse', payload: { paymentId: payId, reason: '银行退票' } });
+    expect(f.balance(f.cny)).toBe(71000);
+    f.run({ type: 'finance.fx.reverse', payload: { id: fxId, reason: '水单更正' } });
+    expect(f.balance(f.usd)).toBe(10000);
+    expect(f.balance(f.cny)).toBe(0);
+  });
+
+  it('已存在当月或后续月未作废期末调汇时，拦截 finance.fx.settle 与 finance.fx.reverse，作废调汇后放行', () => {
+    const f = setup();
+    f.run({ type: 'finance.importReceipts', payload: { accountId: f.usd, receipts: [{ date: '2026-08-20', payer: 'Cedar', amount: 300, currency: 'USD', ref: 'AUG-R' }] } });
+    const sepFxId = String(f.run({
+      type: 'finance.fx.settle',
+      payload: { date: '2026-09-15', fromAccountId: f.usd, toAccountId: f.cny, amount: 100, localAmount: 712, ref: 'SEP-SLIP-1' },
+    }).id);
+    f.run({ type: 'fxrate.period.save', payload: { month: '2026-08', currency: 'USD', rate: '7.10', source: '8月末' } });
+    f.run({ type: 'fxrate.period.save', payload: { month: '2026-09', currency: 'USD', rate: '7.15', source: '9月末' } });
+    const revalId = String(f.run({ type: 'fxrate.reval.post', payload: { month: '2026-09', note: '九月调汇' } }).id);
+
+    // 当月（2026-09）与更早月份（2026-08）登记或冲回结汇均拦截
+    f.rejectUnchanged({
+      type: 'finance.fx.settle',
+      payload: { date: '2026-09-20', fromAccountId: f.usd, toAccountId: f.cny, amount: 50, localAmount: 356, ref: 'SEP-SLIP-2' },
+    }, '未作废期末调汇');
+    f.rejectUnchanged({
+      type: 'finance.fx.settle',
+      payload: { date: '2026-08-25', fromAccountId: f.usd, toAccountId: f.cny, amount: 50, localAmount: 355, ref: 'AUG-BACKDATE' },
+    }, '未作废期末调汇');
+    f.rejectUnchanged({
+      type: 'finance.fx.reverse',
+      payload: { id: sepFxId, reason: '尝试冲回已调汇月结汇' },
+    }, '未作废期末调汇');
+
+    // 后续未调汇开放月（2026-10）照常放行
+    f.run({
+      type: 'finance.fx.settle',
+      payload: { date: '2026-10-05', fromAccountId: f.usd, toAccountId: f.cny, amount: 50, localAmount: 357.5, ref: 'OCT-SLIP-1' },
+    });
+
+    // 作废 2026-09 期末调汇后，2026-09 结汇冲回与补登重新放行
+    f.run({ type: 'fxrate.reval.void', payload: { id: revalId, reason: '补调九月水单' } });
+    f.run({ type: 'finance.fx.reverse', payload: { id: sepFxId, reason: '更正九月水单' } });
+    f.run({
+      type: 'finance.fx.settle',
+      payload: { date: '2026-09-20', fromAccountId: f.usd, toAccountId: f.cny, amount: 100, localAmount: 713, ref: 'SEP-SLIP-FIX' },
+    });
+  });
+});
