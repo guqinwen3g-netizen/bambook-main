@@ -1,7 +1,8 @@
 import React from 'react';
 import { uiText, ui } from '../../../../../services/interfaceLanguage';
 import { Banner, Button, Dialog, Facts, Field, FormGrid, Segmented, Select, TextInput } from '../../../../../components/mist';
-import { isActiveMistInvoice, lineAmount, mistMoneyMinor, type MistCommand, type MistOrder, type MistState } from '../../../../../server/src/shared/mistWorkspace';
+import type { MistCommand, MistOrder, MistState } from '../../../../../server/src/shared/mistWorkspace';
+import { isActiveMistInvoice, lineAmount, mistMoneyMinor } from '../../../../../server/src/shared/mistWorkspacePure';
 import { DOMESTIC_VAT_RATES, domesticInvoiceEligibleOrders, domesticInvoiceTaxSplit, isDomesticShipment } from '../../../../../server/src/shared/mistDomesticTrade';
 import { businessToday } from '../../runtime/businessClock';
 import { fmt } from '../../data';

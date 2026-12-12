@@ -4,11 +4,86 @@ import { uiText } from '../../../../../services/interfaceLanguage';
 import React from 'react';
 import { RefreshCw } from 'lucide-react';
 import { Banner, Button, Card, CardHeader, EmptyState, Field, FormGrid, KeyValue, TextArea, TextInput, Toolbar, useToast } from '../../../../../components/mist';
-import { apiService, type CompanyExporterProfileValue } from '../../../../../services/apiService';
+import type {
+  CompanyExporterProfileResponse,
+  CompanyExporterProfileUpdateResponse,
+  CompanyExporterProfileValue,
+} from '../../../../../services/apiService';
+import { getAuthHeaders } from '../../../../../services/authHeaders';
 import { useMistSession } from '../../runtime/auth';
 import { useRouteDraft } from './useRouteDraft';
 import { useUnsavedGuard } from './useUnsavedGuard';
 import { FailureNotice } from '../../runtime/FailureNotice';
+
+const EXPORTER_PROFILE_ENDPOINT = '/api/v1/config/company.exporterProfile';
+
+function describeForbiddenError(status: number, serverMessage?: string): string | null {
+  if (status !== 403 || !serverMessage || /[一-龥]/.test(serverMessage)) return null;
+  const isScope = serverMessage.includes('INSUFFICIENT_SCOPE');
+  const isLegacyRole = /^insufficient role/i.test(serverMessage.trim());
+  if (!isScope && !isLegacyRole) return null;
+  const scopes: string[] = [];
+  const listed = serverMessage.match(/need one of \[([^\]]+)\]/i);
+  if (listed) {
+    for (const item of listed[1].split(',')) {
+      const trimmed = item.trim();
+      if (trimmed) scopes.push(trimmed);
+    }
+  } else {
+    for (const match of serverMessage.matchAll(/[a-z][a-z0-9]*(:[a-z0-9-]+)+/gi)) scopes.push(match[0]);
+  }
+  const unique = Array.from(new Set(scopes));
+  return unique.length
+    ? `当前账号没有这一步需要的权限，需要其一：${unique.join('、')}。请找管理员在角色权限里开通后重试。`
+    : '当前账号没有这一步需要的权限，请找管理员在角色权限里开通后重试。';
+}
+
+async function requestExporterProfile<T>(init: RequestInit): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(EXPORTER_PROFILE_ENDPOINT, {
+      ...init,
+      credentials: 'include',
+      headers: {
+        ...getAuthHeaders(),
+        ...(init.headers as Record<string, string> | undefined),
+      },
+    });
+  } catch (e: unknown) {
+    if (e instanceof Error && e.name === 'AbortError') throw e;
+    throw Object.assign(
+      new Error('网络请求失败：无法连接到服务器，请检查网络连接或服务地址配置'),
+      { code: 'NETWORK_ERROR', cause: e },
+    );
+  }
+  const data = await response.json().catch(() => ({})) as Record<string, unknown>;
+  if (!response.ok) {
+    const errObj = typeof data?.error === 'object' && data.error !== null ? data.error as Record<string, unknown> : undefined;
+    const serverMessage =
+      (typeof data?.message === 'string' && data.message)
+      || (typeof data?.error === 'string' ? data.error : typeof errObj?.message === 'string' ? errObj.message : undefined);
+    const approvalRequestId =
+      (typeof data?.approvalRequestId === 'string' && data.approvalRequestId)
+      || (typeof errObj?.approvalRequestId === 'string' && errObj.approvalRequestId)
+      || undefined;
+    const baseMessage = serverMessage || `HTTP ${response.status}`;
+    const forbiddenCopy = describeForbiddenError(response.status, serverMessage);
+    const message = forbiddenCopy
+      ? forbiddenCopy
+      : approvalRequestId && !baseMessage.includes(approvalRequestId)
+        ? `${baseMessage}（已发起审批单 ${approvalRequestId}，请至审批中心处理）`
+        : baseMessage;
+    throw Object.assign(new Error(message), {
+      code:
+        (typeof errObj?.code === 'string' && errObj.code)
+        || (typeof data?.code === 'string' && data.code)
+        || (typeof data?.error === 'string' && /^[A-Z][A-Z0-9_]+$/.test(data.error) ? data.error : undefined),
+      approvalRequestId,
+      status: response.status,
+    });
+  }
+  return data as T;
+}
 
 const exporterFields: Array<{ key: keyof CompanyExporterProfileValue; label: string }> = [
   { key: 'nameEn', label: '出口方英文名' },
@@ -51,7 +126,7 @@ export function ExporterProfilePanel() {
     setLoading(true);
     setError('');
     try {
-      const response = await apiService.getCompanyExporterProfile();
+      const response = await requestExporterProfile<CompanyExporterProfileResponse>({ method: 'GET' });
       if (serial === sequence.current && bound === key.current) {
         setValue(response.value);
         setBaseline(response.value);
@@ -91,7 +166,10 @@ export function ExporterProfilePanel() {
     setError('');
     unsaved.release();
     try {
-      const result = await apiService.updateCompanyExporterProfile({ value, reason });
+      const result = await requestExporterProfile<CompanyExporterProfileUpdateResponse>({
+        method: 'PUT',
+        body: JSON.stringify({ value, reason }),
+      });
       if (bound === key.current) {
         setValue(result.value);
         setBaseline(result.value);

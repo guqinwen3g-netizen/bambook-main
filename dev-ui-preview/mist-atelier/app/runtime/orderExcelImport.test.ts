@@ -1,14 +1,17 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import * as XLSX from 'xlsx';
 import { applyMistCommand, createMistState, type MistContext, type MistState } from '../../../../server/src/shared/mistWorkspace';
 import { createOrderGovernance } from '../../../../server/src/shared/mistOrderGovernance';
 import {
   buildOrderImportTemplateWorkbook,
+  decodeCsvBytes,
   ORDER_TEMPLATE_HEADERS,
   parseOrderImportRows,
   parseSpreadsheetDate,
   parseSpreadsheetMatrix,
   parseSpreadsheetNumber,
+  parseSpreadsheetWorkbook,
+  readBrowserSpreadsheetFile,
   type OrderImportContext,
 } from './orderExcelImport';
 import type { MistMemberOption } from './members';
@@ -373,5 +376,188 @@ describe('orderExcelImport 纯解析与确定性校验', () => {
 
     const g3 = parsed.groups[2];
     expect(g3.hasMissingCustomer).toBe(false);
+  });
+
+  it('decodes UTF-8 (with/without BOM) and falls back to GB18030/GBK for Chinese Windows Excel CSVs', async () => {
+    const { importCtx } = makeFixture();
+    const utf8Text = '客户名/编号,PO号\n示例客户A,PO-1\n';
+    const utf8Bytes = new TextEncoder().encode(utf8Text);
+    const bomBytes = new Uint8Array([0xef, 0xbb, 0xbf, ...utf8Bytes]);
+    expect(decodeCsvBytes(utf8Bytes)).toBe(utf8Text);
+    expect(decodeCsvBytes(bomBytes)).toBe(utf8Text);
+    // 合法 UTF-8 中含字面量 U+FFFD 不得被误判回退 GB18030
+    const withReplacement = '客户名/编号,PO号\n示例\uFFFD,PO-1\n';
+    expect(decodeCsvBytes(new TextEncoder().encode(withReplacement))).toBe(withReplacement);
+
+    // Windows 中文 Excel 另存的 GB18030 CSV（含全角数量、全角货币单价与带时间戳日期）
+    const gb18030OrderBytes = new Uint8Array([
+      191, 205, 187, 167, 195, 251, 47, 177, 224, 186, 197, 44, 80, 79, 186, 197, 44, 210, 181, 206, 241, 176, 229, 191,
+      233, 44, 195, 179, 210, 215, 192, 224, 208, 205, 44, 188, 190, 189, 218, 44, 177, 210, 214, 214, 44, 207, 194,
+      181, 165, 200, 213, 198, 218, 44, 177, 237, 205, 183, 189, 187, 198, 218, 44, 198, 183, 195, 251, 44, 211, 162,
+      206, 196, 198, 183, 195, 251, 44, 191, 238, 186, 197, 47, 198, 183, 186, 197, 44, 202, 253, 193, 191, 44, 181,
+      165, 206, 187, 44, 181, 165, 188, 219, 44, 204, 245, 196, 191, 189, 187, 198, 218, 44, 204, 245, 196, 191, 177,
+      184, 215, 162, 47, 191, 205, 187, 167, 208, 208, 186, 197, 44, 184, 186, 212, 240, 200, 203, 208, 213, 195, 251,
+      13, 10, 202, 190, 192, 253, 191, 205, 187, 167, 65, 44, 80, 79, 45, 71, 66, 75, 45, 48, 49, 44, 195, 230, 193,
+      207, 44, 205, 226, 195, 179, 179, 246, 191, 218, 44, 65, 87, 50, 54, 44, 85, 83, 68, 44, 50, 48, 50, 54, 45, 48,
+      53, 45, 50, 48, 32, 48, 48, 58, 48, 48, 58, 48, 48, 44, 50, 48, 50, 54, 47, 49, 50, 47, 50, 48, 32, 49, 52, 58,
+      51, 48, 44, 190, 171, 183, 196, 209, 242, 195, 171, 196, 216, 44, 84, 111, 116, 97, 108, 32, 67, 111, 116, 116,
+      111, 110, 32, 84, 119, 105, 108, 108, 44, 71, 66, 75, 45, 48, 49, 44, 163, 177, 163, 172, 163, 176, 163, 176,
+      163, 176, 44, 195, 215, 44, 163, 164, 163, 178, 163, 184, 163, 174, 163, 181, 163, 176, 44, 44, 214, 208, 206,
+      196, 177, 184, 215, 162, 44, 193, 214, 207, 254, 13, 10,
+    ]);
+    expect(new TextDecoder('utf-8').decode(gb18030OrderBytes)).toContain('\uFFFD');
+
+    const file = new File([gb18030OrderBytes], 'orders-gb18030.csv', { type: 'text/csv' });
+    (file as any).arrayBuffer = async () =>
+      gb18030OrderBytes.buffer.slice(gb18030OrderBytes.byteOffset, gb18030OrderBytes.byteOffset + gb18030OrderBytes.byteLength);
+    const content = await readBrowserSpreadsheetFile(file);
+    const matrix = await parseSpreadsheetMatrix(content, file.name);
+    const parsed = parseOrderImportRows(matrix, importCtx);
+
+    expect(parsed.fatalError).toBe('');
+    expect(parsed.validGroups).toHaveLength(1);
+    expect(parsed.validGroups[0]).toMatchObject({
+      customerId: 'cust-1',
+      poNumber: 'PO-GBK-01',
+      orderDate: '2026-05-20',
+      due: '2026-12-20',
+      totalAmount: 28500,
+    });
+    expect(parsed.rows[0]).toMatchObject({
+      name: '精纺羊毛呢',
+      nameEn: 'Total Cotton Twill',
+      qty: 1000,
+      price: 28.5,
+      note: '中文备注',
+    });
+
+    // 当运行环境不支持 gb18030 时，优雅降级至 gbk / 非严格 utf-8 而不抛错
+    const OrigDecoder = globalThis.TextDecoder;
+    const spy = vi.spyOn(globalThis, 'TextDecoder').mockImplementation(function (label?: string, options?: TextDecoderOptions) {
+      if (label && label.toLowerCase() !== 'utf-8') throw new RangeError('unsupported');
+      return new OrigDecoder('utf-8', options);
+    } as any);
+    try {
+      expect(() => decodeCsvBytes(gb18030OrderBytes)).not.toThrow();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('normalizes full-width numbers/currencies, strips ERP date timestamps, and rejects conflicting currencies or multi-cell text', () => {
+    // 全角数字与单侧货币符号/代码
+    expect(parseSpreadsheetNumber('１，２５０．５０', '数量')).toEqual({ value: 1250.5 });
+    expect(parseSpreadsheetNumber('＋１００', '数量')).toEqual({ value: 100 });
+    expect(parseSpreadsheetNumber('－２５．５', '单价')).toEqual({ value: -25.5 });
+    expect(parseSpreadsheetNumber('$28.50', '单价')).toEqual({ value: 28.5 });
+    expect(parseSpreadsheetNumber('¥1,280.50', '单价')).toEqual({ value: 1280.5 });
+    expect(parseSpreadsheetNumber('￥１，２８０．５０', '单价')).toEqual({ value: 1280.5 });
+    expect(parseSpreadsheetNumber('€19.99', '单价')).toEqual({ value: 19.99 });
+    expect(parseSpreadsheetNumber('£45.00', '单价')).toEqual({ value: 45 });
+    expect(parseSpreadsheetNumber('USD 34.00', '单价')).toEqual({ value: 34 });
+    expect(parseSpreadsheetNumber('34.00 USD', '单价')).toEqual({ value: 34 });
+    expect(parseSpreadsheetNumber('CNY 108.25', '单价')).toEqual({ value: 108.25 });
+    expect(parseSpreadsheetNumber('RMB 108.25', '单价')).toEqual({ value: 108.25 });
+    expect(parseSpreadsheetNumber('19.99 EUR', '单价')).toEqual({ value: 19.99 });
+    expect(parseSpreadsheetNumber('45 GBP', '单价')).toEqual({ value: 45 });
+    expect(parseSpreadsheetNumber('HKD 88.8', '单价')).toEqual({ value: 88.8 });
+    expect(parseSpreadsheetNumber('１０８．２５元', '单价')).toEqual({ value: 108.25 });
+    expect(parseSpreadsheetNumber('-$28.50', '单价')).toEqual({ value: -28.5 });
+    expect(parseSpreadsheetNumber('$-28.50', '单价')).toEqual({ value: -28.5 });
+    expect(parseSpreadsheetNumber('-100元', '单价')).toEqual({ value: -100 });
+
+    // 拒绝冲突双货币、双侧货币、纯货币字符与含制表符/换行符的多格文本
+    expect(parseSpreadsheetNumber('$100 EUR', '单价').error).toBeTruthy();
+    expect(parseSpreadsheetNumber('¥100 USD', '单价').error).toBeTruthy();
+    expect(parseSpreadsheetNumber('$100 USD', '单价').error).toBeTruthy();
+    expect(parseSpreadsheetNumber('USD ¥100', '单价').error).toBeTruthy();
+    expect(parseSpreadsheetNumber('100元USD', '单价').error).toBeTruthy();
+    expect(parseSpreadsheetNumber('$$100', '单价').error).toBeTruthy();
+    expect(parseSpreadsheetNumber('USD', '单价').error).toBeTruthy();
+    expect(parseSpreadsheetNumber('100\t200', '数量').error).toBeTruthy();
+    expect(parseSpreadsheetNumber('100\n200', '数量').error).toBeTruthy();
+    expect(parseSpreadsheetNumber('100\r\n200', '数量').error).toBeTruthy();
+
+    // 全角日期与 ERP 时间戳剥离
+    expect(parseSpreadsheetDate('2026-05-20 00:00:00', '交期')).toEqual({ value: '2026-05-20' });
+    expect(parseSpreadsheetDate('2026/05/20 14:30', '交期')).toEqual({ value: '2026-05-20' });
+    expect(parseSpreadsheetDate('2026-05-20T00:00:00Z', '交期')).toEqual({ value: '2026-05-20' });
+    expect(parseSpreadsheetDate('2026-05-20T14:30:00+08:00', '交期')).toEqual({ value: '2026-05-20' });
+    expect(parseSpreadsheetDate('２０２６－０５－２０　１４：３０', '交期')).toEqual({ value: '2026-05-20' });
+    expect(parseSpreadsheetDate('２０２６／５／２', '交期')).toEqual({ value: '2026-05-02' });
+    expect(parseSpreadsheetDate(46310.75, '交期')).toEqual({ value: '2026-10-15' });
+    expect(parseSpreadsheetDate('2026-05-20 25:00:00', '交期').error).toBeTruthy();
+    expect(parseSpreadsheetDate('2026-02-29 00:00:00', '交期').error).toContain('不是有效的日历日期');
+    expect(parseSpreadsheetDate('2026-05-20\t14:30', '交期').error).toBeTruthy();
+  });
+
+  it('skips genuine PO summary/subtotal rows while preserving real items named "Total Cotton Twill"', () => {
+    const { importCtx } = makeFixture();
+    const matrix: unknown[][] = [
+      [...ORDER_TEMPLATE_HEADERS],
+      ['C-001', 'PO-SUM-1', '面料', '外贸出口', 'AW26', 'USD', '2026-05-20 00:00:00', '2026-12-20', 'Total Cotton Twill', 'Total Cotton Twill', 'FAB-TW-1', 300, '米', '$12.50', '', '', ''],
+      ['C-001', 'PO-SUM-1', '面料', '外贸出口', 'AW26', 'USD', '', '2026-12-20', '精纺羊绒呢', '', 'FAB-WL-2', 200, '米', '18.00 USD', '', '', ''],
+      ['小计', '', '', '', '', '', '', '', '', '', '', 500, '米', 7350, '', '', ''],
+      ['Grand Total', '', '', '', '', 'USD', '', '', '', '', '', 500, '米', 7350, '', '', ''],
+      ['', '', '', '', '', '', '', '', 'Sub-total', '', '', 500, '', 7350, '', '', ''],
+    ];
+
+    const parsed = parseOrderImportRows(matrix, importCtx);
+    expect(parsed.fatalError).toBe('');
+    expect(parsed.skippedSummaryRows).toBe(3);
+    expect(parsed.rows).toHaveLength(2);
+    expect(parsed.rows[0].name).toBe('Total Cotton Twill');
+    expect(parsed.validGroups).toHaveLength(1);
+    expect(parsed.validGroups[0].lineCount).toBe(2);
+    expect(parsed.validGroups[0].totalAmount).toBe(300 * 12.5 + 200 * 18);
+
+    // 即使把「品名」放在第一列，包含 Total 字样的真实品名也绝不被误杀
+    const nameFirstMatrix: unknown[][] = [
+      ['品名', '款号', '客户', 'PO号', '季节', '交期', '数量', '单价'],
+      ['Total Cotton Twill', 'FAB-01', 'C-001', 'PO-NF-1', 'AW26', '2026-12-20', 100, 15],
+      ['合计', '', '', '', '', '', 100, 1500],
+    ];
+    const parsed2 = parseOrderImportRows(nameFirstMatrix, importCtx);
+    expect(parsed2.fatalError).toBe('');
+    expect(parsed2.skippedSummaryRows).toBe(1);
+    expect(parsed2.rows).toHaveLength(1);
+    expect(parsed2.rows[0].name).toBe('Total Cotton Twill');
+  });
+
+  it('auto-detects the best data sheet in a multi-sheet workbook (cover Sheet 0 + order Sheet 1) and supports switching sheets', async () => {
+    const { importCtx } = makeFixture();
+    const wb = XLSX.utils.book_new();
+    const coverSheet = XLSX.utils.aoa_to_sheet([
+      ['2026 年度订单汇总封面'],
+      ['制表人', '合成测试'],
+      ['说明', '明细在第二张工作表'],
+    ]);
+    const sheetA = XLSX.utils.aoa_to_sheet([
+      [...ORDER_TEMPLATE_HEADERS],
+      ['C-001', 'PO-SHEET-A', '成衣', '外贸出口', 'AW26', 'USD', '', '2026-12-18', '春季风衣', '', 'ST-A1', 120, '件', 40, '', '', ''],
+    ]);
+    const sheetB = XLSX.utils.aoa_to_sheet([
+      [...ORDER_TEMPLATE_HEADERS],
+      ['C-001', 'PO-SHEET-B', '面料', '外贸出口', 'SS27', 'EUR', '', '2027-03-10', '精纺斜纹布', '', 'FB-B1', 500, '米', 22, '', '', ''],
+    ]);
+    XLSX.utils.book_append_sheet(wb, coverSheet, '封面说明');
+    XLSX.utils.book_append_sheet(wb, sheetA, '订单明细A');
+    XLSX.utils.book_append_sheet(wb, sheetB, '订单明细B');
+    const bytes = new Uint8Array(XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer);
+
+    const parsedWb = await parseSpreadsheetWorkbook(bytes, 'multi-sheet-orders.xlsx');
+    expect(parsedWb.sheetNames).toEqual(['封面说明', '订单明细A', '订单明细B']);
+    expect(parsedWb.activeSheet).toBe('订单明细A');
+
+    const resA = parseOrderImportRows(parsedWb.matrix, importCtx);
+    expect(resA.validGroups).toHaveLength(1);
+    expect(resA.validGroups[0].poNumber).toBe('PO-SHEET-A');
+
+    const resB = parseOrderImportRows(parsedWb.selectSheet('订单明细B'), importCtx);
+    expect(resB.validGroups).toHaveLength(1);
+    expect(resB.validGroups[0].poNumber).toBe('PO-SHEET-B');
+    expect(resB.validGroups[0].currency).toBe('EUR');
+
+    expect(() => parsedWb.selectSheet('不存在的工作表')).toThrow('未找到工作表');
   });
 });

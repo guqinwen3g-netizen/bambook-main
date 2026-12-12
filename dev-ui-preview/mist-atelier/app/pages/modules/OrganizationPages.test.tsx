@@ -9,7 +9,7 @@ import { HrOrganizationPage } from './HrOrganization';
 const bridge = vi.hoisted(() => ({ companyId: null as string | null, roles: ['owner'] as string[], perms: ['*'] as string[], localMode: false, changeMember: vi.fn(), members: [] as any[], teamScopes: [] as any[], customers: [] as any[], orders: [] as any[], calls: [] as Array<{ method: string; url: string; body: any }>, routes: {} as Record<string, (body: any) => any> }));
 vi.mock('../../runtime/auth', () => { const useMistSession = () => ({ user: { id: 'owner-1', companyId: bridge.companyId, displayName: '老板', roles: bridge.roles, roleLabels: [] }, sessionKey: 'k', localMode: bridge.localMode, hasRole: (...r: string[]) => r.some(x => bridge.roles.includes(x)), hasPermission: (p: string) => bridge.perms.includes('*') || bridge.perms.includes(p), canAccessView: () => true }); return { useMistSession, useOptionalMistSession: useMistSession }; });
 vi.mock('../../runtime/workspace', () => ({ useMistWorkspace: () => ({ state: { members: bridge.members, teamScopes: bridge.teamScopes, customers: bridge.customers, orders:bridge.orders, market: { suppliers: [] } }, workspace: { id: 'w', name: '空间', ownerId: 'owner-1', access: { canManageMembers: bridge.roles.includes('owner'), companyLibrary: !!bridge.companyId } }, changeMember: bridge.changeMember }) }));
-vi.mock('../../../../../services/apiService', () => ({ apiService: { getAuthHeaders: () => ({ Authorization: 'Bearer t' }), getCompanyExporterProfile: vi.fn(async () => ({ value: { nameEn: 'X' }, version: 1 })), updateCompanyExporterProfile: vi.fn() } }));
+vi.mock('../../../../../services/authHeaders', () => ({ getAuthHeaders: () => ({ Authorization: 'Bearer t' }) }));
 
 const departmentVersion='2026-11-15T00:00:00.000Z';
 const departments = [{ id: 'root', name: '公司', parentId: null,updatedAt:departmentVersion }, { id: 'd1', name: '面料业务部', parentId: 'root', businessAttributes: ['fabric_business'],updatedAt:departmentVersion }];
@@ -29,6 +29,8 @@ beforeEach(() => {
     'POST /api/hr/departments': () => ({ ok: true, department: { id: 'd2' } }),
     'GET /api/hr/employees/u3': () => null,
     'GET /api/hr/employees': () => ({ ok: true, employees: [] }),
+    'GET /api/v1/config/company.exporterProfile': () => ({ ok: true, value: { nameEn: 'X' }, version: 1, isDefault: false, configured: true }),
+    'PUT /api/v1/config/company.exporterProfile': (body: any) => ({ ok: true, value: body?.value ?? { nameEn: 'X' }, version: 2 }),
   };
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: any) => {
     const method = init?.method ?? 'GET', body = init?.body ? JSON.parse(init.body) : undefined;

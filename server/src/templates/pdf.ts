@@ -14,6 +14,7 @@ import { documentFontStyles } from './documentFont';
 
 const MAX_CONCURRENT_PDF_RENDERS = 3;
 const PDF_OPERATION_TIMEOUT_MS = 25_000;
+const PDF_CLOSE_TIMEOUT_MS = 5_000;
 
 class Semaphore {
   private active = 0;
@@ -54,16 +55,28 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: str
 }
 
 let browserPromise: Promise<any> | null = null;
+let closingPromise: Promise<void> | null = null;
+let beforeExitRegistered = false;
+
+function ensureBeforeExitHook() {
+  if (beforeExitRegistered) return;
+  beforeExitRegistered = true;
+  process.once('beforeExit', () => {
+    beforeExitRegistered = false;
+    void closePdfBrowser();
+  });
+}
 
 async function getBrowser(): Promise<any> {
   if (browserPromise) {
+    const current = browserPromise;
     try {
-      const existing = await browserPromise;
+      const existing = await current;
       if (typeof existing?.isConnected !== 'function' || existing.isConnected()) return existing;
     } catch {
       // Previous launch failed or crashed; fall through to relaunch cleanly.
     }
-    browserPromise = null;
+    if (browserPromise === current) browserPromise = null;
   }
   // 动态加载，避免主进程在不渲染 PDF 时也启动浏览器
   const pending = (async () => {
@@ -85,7 +98,7 @@ async function getBrowser(): Promise<any> {
         if (browserPromise === pending) browserPromise = null;
       });
     }
-    process.once('beforeExit', () => browser.close().catch(() => {}));
+    ensureBeforeExitHook();
     return browser;
   })();
   browserPromise = pending;
@@ -97,9 +110,50 @@ async function getBrowser(): Promise<any> {
   }
 }
 
+/**
+ * 优雅关闭单例 Chromium 浏览器，防止进程退出后遗留僵尸进程。
+ * - 幂等：未启动或已关闭时直接返回；并发调用共享同一次关闭过程
+ * - 竞态安全：若 Chromium 仍在启动中，等待启动落定后再关闭并清理引用
+ * - 容错：launch/close 异常或超时均不向外抛错，避免阻塞停机流程
+ */
+export async function closePdfBrowser(): Promise<void> {
+  if (closingPromise) return closingPromise;
+  const pending = browserPromise;
+  if (!pending) return;
+  browserPromise = null;
+
+  let task!: Promise<void>;
+  task = (async () => {
+    const closeChain = pending.then(
+      async (browser) => {
+        if (browser && typeof browser.close === 'function') {
+          await Promise.resolve(browser.close());
+        }
+      },
+      () => {
+        // Launch failed; nothing to close.
+      },
+    ).catch(() => {
+      // Ignore close failures during graceful shutdown.
+    });
+    try {
+      await withTimeout(closeChain, PDF_CLOSE_TIMEOUT_MS, 'close');
+    } catch {
+      // Timed out waiting for Chromium launch/close; do not block process shutdown.
+    } finally {
+      if (browserPromise === pending) browserPromise = null;
+      if (closingPromise === task) closingPromise = null;
+    }
+  })();
+
+  closingPromise = task;
+  return task;
+}
+
 /** 仅供测试重置单例浏览器句柄。 */
 export function resetPdfBrowserForTest() {
   browserPromise = null;
+  closingPromise = null;
 }
 
 export interface PdfRenderOptions {

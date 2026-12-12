@@ -18,44 +18,43 @@ import type {MistBusinessClock} from './mistBusinessClock';
 import{stableJson}from'./stableJson';
 import { MIST_FINANCE_SCOPES } from './mistFinancePermissions';
 import { normalizeFabricQcMeasurements } from './mistQcInspection';
-import {applyOpeningCommand,mistPayerMatchesInvoice,openingCommandPermission,type OpeningCommand} from './mistOpeningBalance';
+import {applyOpeningCommand,mistPayerMatchesInvoice,type OpeningCommand} from './mistOpeningBalance';
 import {developmentCharged,developmentDomain,developmentInitiator,emptyFabricRequirements,fabricRequirementError,validFabricSample,sampleUnitAllowsDecimal,type DevelopmentDomain,type DevelopmentInitiator,type DevelopmentRequestType,type FabricDevelopmentRequirements} from './mistDevelopmentDomain';
 import { relationHoldReason } from './mistRelationHold';
 import {demoAccountRef,ownerChangeText,resolveMember,setMemberGroups,type MistMemberDirectoryEntry,type MistMemberGroupAssignment} from './mistAccounts';
 import { supplierBusinessDay, productionSupplierUnavailableReason } from './mistSupplierStatus';
 import {assignFactoryLetters,defaultFactoryTask,developmentClosure,developmentRoundBlocker,duplicateRoundFactories,factoryTaskError,factoryTaskNote,factoryTaskSync,factoryTaskSyncBlocker,minorVersionBlocker,minorVersionLabel,minorVersions,nextRoundNumber,nextPhysicalVersionNumber,physicalVersionLabel,roundVersionLabel,type FactoryTaskInput} from './mistDevelopmentRounds';
-import {createFulfillmentState,applyFulfillmentCommand,ensureDevelopmentQcTasks,recordDevelopmentQcOnTasks,fulfillmentCommandPermission,getFulfillmentReviews,assertProductionTransition,fulfillmentProductionFact,fulfillmentProductionColumn,type FulfillmentState,type FulfillmentCommand} from './mistFulfillment';
-import {createMarketState,applyMarketCommand,backfillQuoteLineFamilies,marketCommandPermission,getMarketReviews,type MarketState,type MarketCommand} from './mistMarket';
+import {createFulfillmentState,applyFulfillmentCommand,ensureDevelopmentQcTasks,recordDevelopmentQcOnTasks,fulfillmentCommandPermission,assertProductionTransition,fulfillmentProductionFact,fulfillmentProductionColumn,type FulfillmentState,type FulfillmentCommand} from './mistFulfillment';
+import {createMarketState,applyMarketCommand,backfillQuoteLineFamilies,marketCommandPermission,type MarketState,type MarketCommand} from './mistMarket';
 import {createCrmState,applyCrmCommand,crmCommandPermission,type CrmState,type CrmCommand} from './mistCrm';
 import {crmCalendarTaskLinks} from './mistCrmCalendar';
 import {seedDemoModules,DEMO_SEED_VERSION} from './mistDemoSeed';
 import {mistBusinessDate,isCalendarDay,shiftCalendarDay,nextYearCode,nextDayCode,nextSerialCode} from './mistBusinessClock';
-import {getQcConcessionReviews} from './mistQcDisposition';
-import {getStockCountReviews} from './mistStockOperations';
 import {applyDocumentGeneration,documentGenerationPermission,type DocumentGenerationCommand} from './mistDocumentGeneration';
 import {applySealCommand,applySealedCommand,requestsSeal,sealCommandPermission,unsealDraft,type MistSeal,type MistSealStamp,type MistSealUse,type SealCommand} from './mistSeals';
 import type {MistDecisionSignature} from './mistSignatures';
-import {applyPeriodClose,assertClosedPeriodsUntouched,periodClosePermission,type PeriodClose,type PeriodCloseCommand} from './mistPeriodClose';
+import {applyPeriodClose,assertClosedPeriodsUntouched,type PeriodClose,type PeriodCloseCommand} from './mistPeriodClose';
 import {devStageHandoverBlocker,devStagePendingHandovers,devStagePlanError,devStagesOf,normalizeDevStagePlan,type DevStage,type DevStageHandover,type DevStagePlan} from './mistDevelopmentStages';
 import {createEmailState,applyEmailCommand,emailCommandPermission,seedEmailExamples,type EmailState,type EmailCommand} from './mistEmail';
-import {createPlatformState,applyPlatformCommand,platformCommandPermission,getPlatformReviews,platformCreditAppliedMinor,getRequiredBusinessNumberPlan as platformBusinessNumberPlan,platformBusinessDate,type PlatformState,type PlatformCommand} from './mistPlatform';
+import {createPlatformState,applyPlatformCommand,platformCommandPermission,platformCreditAppliedMinor,getRequiredBusinessNumberPlan as platformBusinessNumberPlan,platformBusinessDate,type PlatformState,type PlatformCommand} from './mistPlatform';
 import type {MistCreditDocumentIssue} from './mistCreditDocuments';
 import {DEV_NOTICE_TEMPLATE_VERSION,developmentNoticeBlocker,developmentNoticeContent,developmentNoticeFingerprint,developmentNoticeNo,type DevNoticeArtifact,type DevNoticeRecord,type DevNoticeSnapshot} from './mistDevelopmentNotice';
 import {normalizeOrderLineSampleGate,type OrderLineSampleGate} from './mistOrderSampleGate';
 import type {MistReviewEscalation,MistReviewTask} from './mistReview';
-import { getProductionIntakeReviews } from './mistProductionIntake';
+import { getMistReviewTasks } from './mistReviewTasks';
+export { getMistReviewTasks } from './mistReviewTasks';
 import {DEVELOPMENT_BILLING_LOCK,billingTotals,developmentBillingSettled,developmentSamplesOf,makingFeeBlocker,unbilledDevelopmentCharges,type MistDevBilling} from './mistDevelopmentBilling';
 import {confirmationNeedsForms,developmentVersionSamples,sampleDispatchBlocker,sampleFormBlocker,sampleRef,type MistSampleDispatch,type MistSampleFee,type MistSampleRef} from './mistDevelopmentSamples';
 import {assertOrderLineSource,type OrderLineSource} from './mistOrderSource';
 import {lineQuantityFromBreakdown,type OrderLineBreakdown} from './mistOrderBreakdown';
 import {isLineClosed} from './mistOrderClosure';
 import {quotationContract} from './mistTradeTerms';
-import {normalizeOrderLineNameEn,normalizeOptionalOrderDate,normalizeOrderLineNote,createOrderGovernance,assertOrderConfirmationEmails,applyOrderGovernanceCommand,orderGovernancePermission,getOrderGovernanceReviews,assertOrderApproved,assertOrderWritable,assertOrderNotTerminated,type OrderGovernanceFields,type OrderGovernanceCommand,type OrderGovernanceInput} from './mistOrderGovernance';
-import {createOrderFundingState,applyOrderFundingCommand,orderFundingCommandPermission,assertOrderDepositCovered,assertOrderFundingIntegrity,assertOrderFundingAfterInvoiceRemoval,advanceBalances,type OrderFundingState,type OrderFundingCommand} from './mistOrderFunding';
+import {normalizeOrderLineNameEn,normalizeOptionalOrderDate,normalizeOrderLineNote,createOrderGovernance,assertOrderConfirmationEmails,applyOrderGovernanceCommand,orderGovernancePermission,assertOrderApproved,assertOrderWritable,assertOrderNotTerminated,type OrderGovernanceFields,type OrderGovernanceCommand,type OrderGovernanceInput} from './mistOrderGovernance';
+import {createOrderFundingState,applyOrderFundingCommand,assertOrderDepositCovered,assertOrderFundingIntegrity,assertOrderFundingAfterInvoiceRemoval,advanceBalances,type OrderFundingState,type OrderFundingCommand} from './mistOrderFunding';
 import {applyAgentProposalCommand,agentProposalCommandPermission,type AgentProposal,type AgentProposalCommand} from './mistAgentProposals';
 import type { AgentTaskCommand } from './mistAgentTasks';
-import {applyCustomerStatementCommand,customerStatementCommandPermission,type CustomerStatementCommand,type CustomerStatementRecord} from './mistCustomerStatement';
-import {applyLcCommand,lcCommandPermission,type LcCommand,type MistLetterOfCredit} from './mistLetterOfCredit';
+import {applyCustomerStatementCommand,type CustomerStatementCommand,type CustomerStatementRecord} from './mistCustomerStatement';
+import {applyLcCommand,type LcCommand,type MistLetterOfCredit} from './mistLetterOfCredit';
 import {applyRfqCommand,rfqCommandPermission,type RfqCommand,type MistRfq} from './mistSourcing';
 import {applyHandoverCommand,handoverCommandPermission,type HandoverCommand} from './mistHandover';
 import {applyTeamCommand,teamCommandPermission,type TeamCommand} from './mistTeam';
@@ -64,9 +63,9 @@ import {applyOrderCostCommand,orderCostCommandPermission,type OrderCostCommand,t
 import {applyReportScheduleCommand,reportSchedulePermission,type ReportScheduleCommand,type MistReportSchedule} from './mistReportSchedules';
 import {applyOrderSplitCommand,orderDownstreamFacts,type OrderSplitCommand} from './mistOrderSplit';
 import {applySampleRequestCommand,type SampleRequestCommand,type MistSampleRequest} from './mistSampleRequests';
-import {applyFxRateCommand,fxCommandPermission,type FxPeriodRate,type FxRateCommand,type FxRevaluation} from './mistFxRates';
-import {createExportRebateState,applyExportRebateCommand,exportRebateCommandPermission,rebateReceiptUsedMinor,type ExportRebateState,type ExportRebateCommand} from './mistExportRebate';
-import {applyDomesticTradeCommand,domesticTradeCommandPermission,type DomesticTradeCommand} from './mistDomesticTrade';
+import {applyFxRateCommand,type FxPeriodRate,type FxRateCommand,type FxRevaluation} from './mistFxRates';
+import {createExportRebateState,applyExportRebateCommand,rebateReceiptUsedMinor,type ExportRebateState,type ExportRebateCommand} from './mistExportRebate';
+import {applyDomesticTradeCommand,type DomesticTradeCommand} from './mistDomesticTrade';
 import {
   MistCommandError,
   mistMoneyMinor,
@@ -92,6 +91,7 @@ import {
   effectiveOrderLineDue,
   orderDueSummary,
   mistPaymentReverseBlock,
+  mistFinanceCommandPermission,
 } from './mistWorkspacePure';
 export {
   MistCommandError,
@@ -118,8 +118,9 @@ export {
   effectiveOrderLineDue,
   orderDueSummary,
   mistPaymentReverseBlock,
+  mistFinanceCommandPermission,
 } from './mistWorkspacePure';
-import {createPayablesState,applyPayablesCommand,payablesCommandPermission,getPayableReviews,type PayablesState,type PayablesCommand} from './mistPayables';
+import {createPayablesState,applyPayablesCommand,type PayablesState,type PayablesCommand} from './mistPayables';
 
 /** Mist's typed business workspace. Shared by its API and the approved frontend. */
 export type MistTone = 'neutral' | 'accent' | 'ok' | 'warn' | 'bad' | 'ai';
@@ -925,22 +926,15 @@ export function createMistState(context: MistContext, seed: 'demo'|'empty' = 'de
 
 export function getRequiredBusinessNumberPlan(state: MistState, command: MistCommand) { return platformBusinessNumberPlan(state, command); }
 export function mistCommandPermission(command: MistCommand): string | null {
+  const financePermission = mistFinanceCommandPermission(command);
+  if (financePermission !== undefined) return financePermission;
   if(command.type.startsWith('order.internal.')){if(!['order.internal.send','order.internal.receive','order.internal.reverseCheck','order.internal.returnRejected','order.internal.cancel'].includes(command.type))throw new MistCommandError('VALIDATION','未知内部交付操作');return 'orders:write';}
   if(command.type.startsWith('order.fabric.'))return internalFabricCommandPermission(command as InternalFabricCommand);
   if(command.type.startsWith('order.governance.'))return orderGovernancePermission(command as OrderGovernanceCommand);
-  if(command.type.startsWith('funding.'))return orderFundingCommandPermission(command as OrderFundingCommand);
-  if(command.type.startsWith('payable.'))return payablesCommandPermission(command as PayablesCommand);
-  if(command.type.startsWith('rebate.'))return exportRebateCommandPermission(command as ExportRebateCommand);
-  if(command.type.startsWith('finance.domesticInvoice.'))return domesticTradeCommandPermission(command as DomesticTradeCommand);
-  if(command.type.startsWith('fxrate.'))return fxCommandPermission(command as FxRateCommand);
-  if(command.type.startsWith('opening.'))return openingCommandPermission(command as OpeningCommand);
   if(command.type.startsWith('agent.proposal.'))return agentProposalCommandPermission(command.type);
   if(command.type==='agent.task.cancel')return null;
   if(command.type==='seal.save'||command.type==='seal.disable')return sealCommandPermission(command as SealCommand);
-  if(command.type==='finance.statement.generate')return customerStatementCommandPermission(command as CustomerStatementCommand);
   if(command.type==='order.document.generate'||command.type==='market.lookbook.document')return documentGenerationPermission(command as DocumentGenerationCommand);
-  if(command.type==='finance.period.close'||command.type==='finance.period.reopen')return periodClosePermission(command as PeriodCloseCommand);
-  if(command.type.startsWith('lc.'))return lcCommandPermission(command as LcCommand);
   if(command.type.startsWith('rfq.')||command.type.startsWith('sourcing.'))return rfqCommandPermission(command as RfqCommand);
   if(command.type.startsWith('handover.'))return handoverCommandPermission(command as HandoverCommand);
   if(command.type.startsWith('team.'))return teamCommandPermission(command as TeamCommand);
@@ -956,13 +950,6 @@ export function mistCommandPermission(command: MistCommand): string | null {
   if(command.type==='development.recordQc')return command.payload.domain==='fabric'?'qc:fabric_chain:write':'qc:garment_chain:write';
   if(command.type.startsWith('development.')||command.type.startsWith('fabric.')||command.type==='files.add')return 'products:write';
   if(command.type.startsWith('order.')||command.type.startsWith('production.'))return 'orders:write';
-  if(command.type==='finance.receivable.confirm'||command.type==='finance.receivable.reject'||command.type==='finance.receivable.due')return MIST_FINANCE_SCOPES.invoice;
-  if(command.type==='finance.importReceipts'||command.type==='finance.payment.save'||command.type==='finance.payment.reverse'||command.type==='finance.account.save'||command.type==='finance.account.assign'||command.type==='finance.account.close'||command.type==='finance.account.reopen'||command.type.startsWith('finance.fx.'))return command.type==='finance.fx.lock'?'fx:lock':MIST_FINANCE_SCOPES.voucher;
-  if(command.type==='finance.advance.apply')return MIST_FINANCE_SCOPES.reconcile;
-  if(command.type==='finance.receivable.writeoff')return command.payload?.kind==='badDebt'||command.payload?.kind==='correction'?'invoices:approve:writeoff':MIST_FINANCE_SCOPES.reconcile;
-  if(command.type==='finance.receivable.writeoff.reverse')return 'invoices:approve:writeoff';
-  if(command.type==='finance.reconcile'||command.type==='finance.acceptSuggestions'||command.type==='finance.allocation.reverse'||command.type==='finance.receivable.bankCharge'||command.type==='finance.receivable.bankCharge.reverse')return MIST_FINANCE_SCOPES.reconcile;
-  if(command.type.startsWith('finance.'))throw new MistCommandError('VALIDATION','未知财务操作');
   if(command.type.startsWith('customer.')||command.type.startsWith('contact.'))return 'relations:write';
   // member.groups.set：权限 null 由仓储层限定为公司所有者（与成员授权一致）。
   if(['settings.update','notification.read','notification.readAll','review.escalate','task.complete','calendar.save','calendar.delete','task.save','member.groups.set'].includes(command.type))return null;
@@ -1992,7 +1979,6 @@ export function normalizeMistState(state:MistState,context:MistContext):void {
   backfillQuoteLineFamilies(state,state.market);
   recalculate(state);
 }
-export function getMistReviewTasks(state:MistState):MistReviewTask[]{return [...getOrderGovernanceReviews(state),...getFulfillmentReviews(state),...getProductionIntakeReviews(state),...getQcConcessionReviews(state),...getStockCountReviews(state),...getMarketReviews(state),...getPlatformReviews(state),...getPayableReviews(state)];}
 export { renderDemoFile } from './mistDemoFiles';
 export {orderDownstreamFacts};
 

@@ -8,7 +8,7 @@ import { uiText, ui } from '../../../../../services/interfaceLanguage';
 import React from 'react';
 import { ArrowDown, ArrowUp, Pencil, Plus, Trash2, Zap } from 'lucide-react';
 import { Banner, Button, CardHeader, Dialog, Drawer, Field, FormGrid, IconButton, Pill, Select, Switch, TextInput, useToast } from '../../../../../components/mist';
-import { apiService } from '../../../../../services/apiService';
+import { getAuthHeaders } from '../../../../../services/authHeaders';
 import { AiSubscriptionPanel, type ChatgptSubscriptionStatus } from './AiSubscriptionPanel';
 import { FailureNotice } from '../../runtime/FailureNotice';
 import { PlatformVoicePanel } from './PlatformVoicePanel';
@@ -33,7 +33,7 @@ const hostOf = (url: string) => { try { return new URL(url).host; } catch { retu
 const message = (e: unknown) => e instanceof Error ? e.message : '请求未完成，请重试';
 
 async function call(path: string, init: RequestInit = {}) {
-  const res = await fetch(path, { ...init, headers: { ...apiService.getAuthHeaders(), ...(init.body ? { 'Content-Type': 'application/json' } : {}) }, credentials: 'include' });
+  const res = await fetch(path, { ...init, headers: { ...getAuthHeaders(), ...(init.body ? { 'Content-Type': 'application/json' } : {}) }, credentials: 'include' });
   const body = await res.json().catch(() => null);
   if (!res.ok) throw new Error(body?.error?.message ?? body?.message ?? '平台 AI 配置请求未完成');
   if (!body) throw new Error('平台 AI 配置没有返回可核对的结果');

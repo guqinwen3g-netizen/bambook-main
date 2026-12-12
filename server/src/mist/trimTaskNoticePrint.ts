@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { MistCommandError } from '../shared/mistWorkspace';
 import { type TrimNoticeSnapshot } from '../shared/mistGarmentTrimTasks';
-import { buildServerDocument, esc } from '../templates/docPrintBase';
+import { buildServerDocument, esc, pageNumberCss } from '../templates/docPrintBase';
 import { renderHtmlToPdf, type PdfRenderResult } from '../templates/pdf';
 import type { MistFileInput } from './files';
 
@@ -30,7 +30,7 @@ export async function buildTrimTaskNotice(
     <section><h3>开发要求</h3><div class="trim-requirements">${esc(snapshot.requirements)}</div></section>
     ${snapshot.attachments.length ? `<section><h3>附件</h3><ol>${snapshot.attachments.map(file => `<li>${esc(file.name)}</li>`).join('')}</ol></section>` : ''}
     <footer class="doc-footer">${esc(snapshot.generatedBy)}</footer>
-  `, { extraStyles: '@page{size:A4}body{padding:0;font-size:11px}.trim-requirements{white-space:pre-wrap;overflow-wrap:anywhere}li{overflow-wrap:anywhere}.doc-table th{width:25%;text-align:left}' });
+  `, { extraStyles: `${pageNumberCss(snapshot.noticeNo)}body{padding:0;font-size:11px}.trim-requirements{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}li{overflow-wrap:anywhere;word-break:break-word}.doc-table th{width:25%;text-align:left}tr,.doc-footer{break-inside:avoid;page-break-inside:avoid}` });
   let output: PdfRenderResult;
   try {
     output = await render(html);

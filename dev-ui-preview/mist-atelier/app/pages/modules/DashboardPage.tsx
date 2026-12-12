@@ -2,7 +2,7 @@ import React from 'react';
 import { ArrowRight, Package, Receipt, ShieldCheck, Users } from 'lucide-react';
 import { uiText } from '../../../../../services/interfaceLanguage';
 import { Button, Card, CardHeader, DataTable, EmptyState, Meter, MistPage, PageHeader, Pill, StatCard, StatGrid, Tabs } from '../../../../../components/mist';
-import { isOverdueMistInvoice, isRecognizedMistInvoice, mistMoneyMinor } from '../../../../../server/src/shared/mistWorkspace';
+import { isOverdueMistInvoice, isRecognizedMistInvoice, mistMoneyMinor } from '../../../../../server/src/shared/mistWorkspacePure';
 import { addBusinessDays, weekStartOf } from '../../../../../server/src/shared/mistTeam';
 import { workspaceMembers } from '../../runtime/members';
 import type { useMistWorkspace } from '../../runtime/workspace';

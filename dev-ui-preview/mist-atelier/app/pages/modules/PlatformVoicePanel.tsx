@@ -1,14 +1,14 @@
 import { LoadingRows } from '../../PageLoading';
 import React from 'react';
 import { Button, CardHeader, Dialog, Field, FormGrid, Pill, Switch, TextInput, useToast } from '../../../../../components/mist';
-import { apiService } from '../../../../../services/apiService';
+import { getAuthHeaders } from '../../../../../services/authHeaders';
 import { uiText } from '../../../../../services/interfaceLanguage';
 import { FailureNotice } from '../../runtime/FailureNotice';
 import type { PlatformVoiceView } from '../../../../../server/src/ai/platformVoice';
 
 const BASE = '/api/mist/ai/platform-model/voice';
 async function request(init?: RequestInit): Promise<PlatformVoiceView> {
-  const response = await fetch(BASE, { ...init, credentials: 'include', headers: { ...apiService.getAuthHeaders(), 'Content-Type': 'application/json' } });
+  const response = await fetch(BASE, { ...init, credentials: 'include', headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' } });
   const body = await response.json().catch(() => null);
   if (!response.ok || !body) throw new Error(body?.error?.message || '语音配置未完成，请重试');
   return body;

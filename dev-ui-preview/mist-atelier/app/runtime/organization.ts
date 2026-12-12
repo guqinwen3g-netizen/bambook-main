@@ -1,5 +1,5 @@
 /** Company accounts and organization live in the main API (UserAccount / Department / Team), not in a Mist workspace. */
-import { apiService } from '../../../../services/apiService';
+import { getAuthHeaders } from '../../../../services/authHeaders';
 
 export const BUSINESS_ATTRIBUTES = [
   { value: 'fabric_business', label: '面料业务' }, { value: 'garment_business', label: '成衣业务' },
@@ -53,7 +53,7 @@ export class OrganizationRequestError extends Error { constructor(message: strin
 async function call<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
   const response = await fetch('/api' + path, {
     method: init.method ?? 'GET', credentials: 'include', cache: 'no-store',
-    headers: { ...apiService.getAuthHeaders(), ...(init.body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+    headers: { ...getAuthHeaders(), ...(init.body === undefined ? {} : { 'Content-Type': 'application/json' }) },
     ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
   });
   const data: any = await response.json().catch(() => null);
@@ -97,7 +97,7 @@ export const organizationApi = {
   /** 审计日志导出（audit:export）：服务端按同一筛选返回 CSV。 */
   exportAuditLogs: async (query: { targetType?: string }) => {
     const q = new URLSearchParams(Object.entries(query).filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => [k, String(v)]));
-    const response = await fetch('/api/admin/audit-logs/export' + (q.size ? '?' + q : ''), { credentials: 'include', cache: 'no-store', headers: { ...apiService.getAuthHeaders() } });
+    const response = await fetch('/api/admin/audit-logs/export' + (q.size ? '?' + q : ''), { credentials: 'include', cache: 'no-store', headers: { ...getAuthHeaders() } });
     if (!response.ok) throw new Error(response.status === 403 ? '当前账号没有导出审计日志的权限' : '审计日志导出未完成，请重试');
     return response.blob();
   },

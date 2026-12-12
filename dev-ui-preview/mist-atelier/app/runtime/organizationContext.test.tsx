@@ -6,7 +6,7 @@ import {organizationLabel, useOrganizationContext} from './organizationContext';
 
 const session=vi.hoisted(()=>({status:'authenticated',sessionKey:'a',user:{id:'a',department:'面料部'} as any,localMode:false}));
 vi.mock('./auth',()=>({useMistSession:()=>session}));
-vi.mock('../../../../services/apiService',()=>({apiService:{getAuthHeaders:()=>({Authorization:'Bearer current'})}}));
+vi.mock('../../../../services/authHeaders',()=>({getAuthHeaders:()=>({Authorization:'Bearer current'})}));
 afterEach(()=>{vi.unstubAllGlobals();session.sessionKey='a';session.user={id:'a',department:'面料部'};});
 it('prefers actual active groups, falls back to department and never invents one when several exist',()=>{
  expect(organizationLabel('面料部',[])).toEqual({name:'面料部',caption:'当前部门'});

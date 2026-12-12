@@ -367,16 +367,22 @@ describe('★ 专项：Mist 平台命令门禁消费的码', () => {
     ['knowledge:admin', 'admin/route.ts', "requirePermission('knowledge:admin')"],
     ['quotations:convert', 'shared/mistMarket.ts', "QUOTATION_CONVERT_SCOPE='quotations:convert'"],
     ['sensitive:tax_base', 'mist/access.ts', "if (!hasScope(actor, 'sensitive:tax_base' as PermissionScope)) maskTaxBase(next);"],
-    ['fx:lock', 'shared/mistWorkspace.ts', "command.type==='finance.fx.lock'?'fx:lock'"],
+    ['fx:lock', 'shared/mistWorkspacePure.ts', "return type === 'finance.fx.lock' ? 'fx:lock' : MIST_FINANCE_SCOPES.voucher;"],
     ['vouchers:approve:pay_lt5', 'shared/mistPayables.ts', "pay_lt5: 'vouchers:approve:pay_lt5'"],
     ['vouchers:approve:pay_gt5', 'shared/mistPayables.ts', "pay_gt5: 'vouchers:approve:pay_gt5'"],
     ['vouchers:approve:pay_new_supplier', 'shared/mistPayables.ts', "pay_new_supplier: 'vouchers:approve:pay_new_supplier'"],
     // 2026-11 P1-6：坏账核销、红冲更正与重开结账月须持有核销审批码。
-    ['invoices:approve:writeoff', 'shared/mistWorkspace.ts', "command.payload?.kind==='badDebt'||command.payload?.kind==='correction'?'invoices:approve:writeoff'"],
+    ['invoices:approve:writeoff', 'shared/mistWorkspacePure.ts', "return kind === 'badDebt' || kind === 'correction' ? 'invoices:approve:writeoff' : MIST_FINANCE_SCOPES.reconcile;"],
   ];
   it.each(GATES)('%s 不在豁免表且有真实门禁（%s）', (scope, file, needle) => {
     expect(EXEMPT.find((e) => e.scope === scope)).toBeUndefined();
     expect(consumedScopes().has(scope)).toBe(true);
     expect(fs.readFileSync(path.join(SRC, file), 'utf8')).toContain(needle);
   }, SCAN_TIMEOUT_MS);
+
+  it('shared/mistWorkspace.ts 主命令门禁入口委托调用 mistFinanceCommandPermission', () => {
+    const workspaceSource = fs.readFileSync(path.join(SRC, 'shared/mistWorkspace.ts'), 'utf8');
+    expect(workspaceSource).toContain('const financePermission = mistFinanceCommandPermission(command);');
+    expect(workspaceSource).toContain('if (financePermission !== undefined) return financePermission;');
+  });
 });

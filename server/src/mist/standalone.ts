@@ -3,6 +3,7 @@ import dotenv from 'dotenv';
 import { assertMistProductionConfig } from '../auth/secretPolicy';
 import { createGracefulShutdown } from '../healthRoute';
 import { registerUnhandledRejectionGuard } from '../lib/asyncHandler';
+import { closePdfBrowser } from '../templates/pdf';
 
 const SERVER_ROOT = path.resolve(__dirname, '../..');
 
@@ -91,6 +92,7 @@ async function main() {
         app.locals.platformTaskWorker.stop(),
         app.locals.automationWorker?.stop(),
       ]);
+      await closePdfBrowser();
       disposeUnhandledRejection();
     },
     disconnect,

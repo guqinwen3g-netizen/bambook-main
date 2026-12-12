@@ -11,7 +11,7 @@ import { quoteMoqStatus, quoteSpecItems } from '../../../../../server/src/shared
 import { lineBelowMarginFloor } from '../../../../../server/src/shared/mistQuotationMarginFloor';
 import { quotationConversionComplete, quotationConversionStarted, quotationConvertedOrders, quotationPendingLines, quoteLineConversionStatus, quoteLineConversionText } from '../../../../../server/src/shared/mistQuotationLineConversion';
 import { quotationDocumentBlocker, quotationDocuments, quotationFormalDocumentBlocker } from '../../../../../server/src/shared/mistQuotationDocument';
-import { apiService } from '../../../../../services/apiService';
+import { getAuthHeaders } from '../../../../../services/authHeaders';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
 import { preferredDomain, rememberPreferredDomain } from '../../runtime/domainPreference';
@@ -158,7 +158,7 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
     const file = docFile(fileId); if (!file) { setFailure('报价单文件不可用或无权读取'); return; }
     const win = window.open('', '_blank');
     void act(async () => {
-      const response = await fetch(fileUrl(file), { headers: apiService.getAuthHeaders(), credentials: 'include' });
+      const response = await fetch(fileUrl(file), { headers: getAuthHeaders(), credentials: 'include' });
       if (!response.ok) { win?.close(); throw new Error('报价单文件读取失败'); }
       const url = URL.createObjectURL(new Blob([await response.arrayBuffer()], { type: 'application/pdf' }));
       if (win) win.location.href = url; else window.open(url, '_blank');

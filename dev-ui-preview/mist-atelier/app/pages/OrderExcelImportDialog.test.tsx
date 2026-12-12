@@ -2,7 +2,8 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getByRole, queryByRole } from '@testing-library/dom';
+import { getByLabelText, getByRole, queryByRole } from '@testing-library/dom';
+import * as XLSX from 'xlsx';
 import { MistRoot, ToastProvider } from '../../../../components/mist';
 import { createMistState, type MistState } from '../../../../server/src/shared/mistWorkspace';
 import { createOrderGovernance } from '../../../../server/src/shared/mistOrderGovernance';
@@ -370,5 +371,92 @@ describe('OrderExcelImportDialog 与 OrderListPage 批量导入闭环', () => {
     (csvFile2 as any).text = async () => csv;
     await uploadToDialog(csvFile2);
     expect(queryByRole(dialog2, 'button', { name: '前往客户管理建档' })).toBeNull();
+  });
+
+  it('reads GB18030 Chinese CSV and shows skipped summary-row pill while preserving real order lines', async () => {
+    renderList();
+    const dialog = await openImportDialog();
+
+    const gb18030DialogBytes = new Uint8Array([
+      191, 205, 187, 167, 195, 251, 47, 177, 224, 186, 197, 44, 80, 79, 186, 197, 44, 210, 181, 206, 241, 176, 229, 191,
+      233, 44, 195, 179, 210, 215, 192, 224, 208, 205, 44, 188, 190, 189, 218, 44, 177, 210, 214, 214, 44, 207, 194,
+      181, 165, 200, 213, 198, 218, 44, 177, 237, 205, 183, 189, 187, 198, 218, 44, 198, 183, 195, 251, 44, 211, 162,
+      206, 196, 198, 183, 195, 251, 44, 191, 238, 186, 197, 47, 198, 183, 186, 197, 44, 202, 253, 193, 191, 44, 181,
+      165, 206, 187, 44, 181, 165, 188, 219, 44, 204, 245, 196, 191, 189, 187, 198, 218, 44, 204, 245, 196, 191, 177,
+      184, 215, 162, 47, 191, 205, 187, 167, 208, 208, 186, 197, 44, 184, 186, 212, 240, 200, 203, 208, 213, 195, 251,
+      13, 10, 202, 190, 192, 253, 191, 205, 187, 167, 65, 44, 80, 79, 45, 71, 66, 75, 45, 85, 73, 44, 179, 201, 210,
+      194, 44, 205, 226, 195, 179, 179, 246, 191, 218, 44, 65, 87, 50, 54, 44, 85, 83, 68, 44, 50, 48, 50, 54, 45, 49,
+      48, 45, 49, 53, 32, 48, 56, 58, 51, 48, 58, 48, 48, 44, 50, 48, 50, 54, 45, 49, 50, 45, 50, 48, 44, 209, 242,
+      195, 171, 205, 226, 204, 215, 44, 44, 83, 84, 45, 71, 66, 75, 45, 49, 44, 50, 48, 48, 44, 188, 254, 44, 36, 51,
+      53, 46, 48, 48, 44, 44, 44, 13, 10, 186, 207, 188, 198, 44, 44, 44, 44, 44, 44, 44, 44, 44, 44, 44, 50, 48, 48,
+      44, 188, 254, 44, 55, 48, 48, 48, 44, 44, 44, 13, 10,
+    ]);
+    const file = new File([gb18030DialogBytes], 'gbk-orders.csv', { type: 'text/csv' });
+    (file as any).arrayBuffer = async () =>
+      gb18030DialogBytes.buffer.slice(gb18030DialogBytes.byteOffset, gb18030DialogBytes.byteOffset + gb18030DialogBytes.byteLength);
+    await uploadToDialog(file);
+
+    expect(dialog.textContent).toContain('PO-GBK-UI');
+    expect(dialog.textContent).toContain('可导入 1 单');
+    expect(dialog.textContent).toContain('已自动跳过 1 行合计/小计行');
+  });
+
+  it('auto-detects data sheet over cover Sheet 0 and allows switching sheets dynamically', async () => {
+    renderList();
+    const dialog = await openImportDialog();
+
+    const wb = XLSX.utils.book_new();
+    const cover = XLSX.utils.aoa_to_sheet([['封面说明'], ['说明', '请看订单明细工作表']]);
+    const sheet1 = XLSX.utils.aoa_to_sheet([
+      [...ORDER_TEMPLATE_HEADERS],
+      ['C-A', 'PO-MULTI-1', '成衣', '外贸出口', 'AW26', 'USD', '', '2026-12-20', 'Total Cotton Twill', '', 'ST-M1', 100, '件', 30, '', '', ''],
+    ]);
+    const sheet2 = XLSX.utils.aoa_to_sheet([
+      [...ORDER_TEMPLATE_HEADERS],
+      ['C-A', 'PO-MULTI-2', '面料', '外贸出口', 'SS27', 'EUR', '', '2027-02-20', '精纺斜纹呢', '', 'FB-M2', 400, '米', 25, '', '', ''],
+    ]);
+    XLSX.utils.book_append_sheet(wb, cover, '封面说明');
+    XLSX.utils.book_append_sheet(wb, sheet1, '第一批订单');
+    XLSX.utils.book_append_sheet(wb, sheet2, '第二批订单');
+    const bytes = new Uint8Array(XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer);
+    const xlsxFile = new File([bytes as unknown as BlobPart], 'multi-sheet.xlsx', {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+    (xlsxFile as any).arrayBuffer = async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+
+    await uploadToDialog(xlsxFile);
+
+    // 自动跳过封面 Sheet 0，定位到「第一批订单」
+    expect(dialog.textContent).toContain('PO-MULTI-1');
+    const picker = getByLabelText(dialog, '切换工作表') as HTMLSelectElement;
+    expect(picker.value).toBe('第一批订单');
+
+    // 手动切换到「第二批订单」立即重解析
+    await act(async () => {
+      picker.value = '第二批订单';
+      picker.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await flush();
+    expect(dialog.textContent).toContain('PO-MULTI-2');
+    expect(dialog.textContent).toContain('EUR');
+
+    // 切换到无表头的「封面说明」仍保留工作表切换器以便切回
+    await act(async () => {
+      const selectEl = getByLabelText(dialog, '切换工作表') as HTMLSelectElement;
+      selectEl.value = '封面说明';
+      selectEl.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await flush();
+    expect(dialog.textContent).toContain('缺少必需列');
+    const recoverSelect = getByLabelText(dialog, '切换工作表') as HTMLSelectElement;
+    expect(recoverSelect.value).toBe('封面说明');
+
+    // 切回「第一批订单」恢复预览
+    await act(async () => {
+      recoverSelect.value = '第一批订单';
+      recoverSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await flush();
+    expect(dialog.textContent).toContain('PO-MULTI-1');
   });
 });

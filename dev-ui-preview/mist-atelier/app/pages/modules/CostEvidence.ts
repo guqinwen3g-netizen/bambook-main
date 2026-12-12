@@ -1,5 +1,6 @@
 /** Evidence projections, not accounting recognition or a new profit formula. */
-import {isRecognizedMistInvoice,lineAmount,type MistState} from '../../../../../server/src/shared/mistWorkspace';
+import type { MistState } from '../../../../../server/src/shared/mistWorkspace';
+import { isRecognizedMistInvoice, lineAmount } from '../../../../../server/src/shared/mistWorkspacePure';
 import {financeCurrencyTotals} from '../FinanceWorkspace';
 export type CostEvidenceKind='reference'|'commitment'|'receivable'|'pricing'|'unassigned';
 export type CostEvidence={id:string;sourceId:string;orderId:string;kind:CostEvidenceKind;code:string;description:string;currency:string;amount:number;unit:string;state:string;view:string;section?:string;reason:string};

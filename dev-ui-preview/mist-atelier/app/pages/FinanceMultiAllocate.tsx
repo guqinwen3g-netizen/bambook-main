@@ -6,7 +6,7 @@
 import React from 'react';
 import { Banner, Button, DataTable, Dialog, EmptyState, Field, Pill, SearchField, Segmented, TextInput, Toolbar, type Column } from '../../../../components/mist';
 import type { MistCommand, MistInvoice, MistReceipt, MistState } from '../../../../server/src/shared/mistWorkspace';
-import { isRecognizedMistInvoice } from '../../../../server/src/shared/mistWorkspace';
+import { isRecognizedMistInvoice } from '../../../../server/src/shared/mistWorkspacePure';
 import { mistInvoiceCustomerId, mistPayerMatchesInvoice } from '../../../../server/src/shared/mistOpeningBalance';
 import { uiText, ui } from '../../../../services/interfaceLanguage';
 import { fmt } from '../data';

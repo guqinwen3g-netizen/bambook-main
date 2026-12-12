@@ -5,7 +5,7 @@ import React from 'react';
 import { Download, FileText, Pencil, Plus, Receipt, SearchX, Stamp } from 'lucide-react';
 import { Button, Card, CardHeader, Checklist, DataTable, Dropdown, EmptyState, Facts, MistPage, Mono, PageHeader, Pill, Pipeline, SearchField, Segmented, Tabs, TextLink, Toolbar, type Column, type Tone } from '../../../../../components/mist';
 import type { MistCommand, MistInvoice, MistState } from '../../../../../server/src/shared/mistWorkspace';
-import { isRecognizedMistInvoice } from '../../../../../server/src/shared/mistWorkspace';
+import { isRecognizedMistInvoice } from '../../../../../server/src/shared/mistWorkspacePure';
 import type { FulfillmentCustoms, FulfillmentShipment } from '../../../../../server/src/shared/mistFulfillment';
 import { useMistWorkspace, type MistWorkspaceContext } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';

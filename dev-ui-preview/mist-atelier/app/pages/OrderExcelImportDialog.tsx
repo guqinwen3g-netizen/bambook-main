@@ -10,6 +10,7 @@ import {
   EmptyState,
   Mono,
   Pill,
+  Select,
   Tabs,
   UploadZone,
   useToast,
@@ -23,11 +24,12 @@ import { useMistWorkspace } from '../runtime/workspace';
 import {
   downloadOrderImportTemplate,
   parseOrderImportRows,
-  parseSpreadsheetMatrix,
+  parseSpreadsheetWorkbook,
   readBrowserSpreadsheetFile,
   type OrderImportParseResult,
   type ParsedOrderGroup,
   type ParsedOrderRow,
+  type SpreadsheetWorkbookResult,
 } from '../runtime/orderExcelImport';
 
 type ImportExecutionRow = {
@@ -72,6 +74,8 @@ export function OrderExcelImportDialog({
 
   const [pickerKey, setPickerKey] = React.useState(0);
   const [fileName, setFileName] = React.useState('');
+  const [workbook, setWorkbook] = React.useState<SpreadsheetWorkbookResult | null>(null);
+  const [activeSheet, setActiveSheet] = React.useState('');
   const [readError, setReadError] = React.useState('');
   const [parsed, setParsed] = React.useState<OrderImportParseResult | null>(null);
   const [viewTab, setViewTab] = React.useState<'orders' | 'rows'>('orders');
@@ -90,6 +94,8 @@ export function OrderExcelImportDialog({
 
   const reset = React.useCallback(() => {
     setFileName('');
+    setWorkbook(null);
+    setActiveSheet('');
     setReadError('');
     setParsed(null);
     setViewTab('orders');
@@ -102,38 +108,67 @@ export function OrderExcelImportDialog({
     if (open) reset();
   }, [open, reset]);
 
-  const handleFiles = async (files: File[]) => {
-    const file = files[0];
-    if (!file || !workspace.state || importing) return;
-    setFileName(file.name);
-    setReadError('');
-    setResults(null);
-    setProgress(null);
-    try {
-      const content = await readBrowserSpreadsheetFile(file);
-      const matrix = await parseSpreadsheetMatrix(content, file.name);
+  const applyParsedMatrix = React.useCallback(
+    (matrix: unknown[][]) => {
+      if (!workspace.state) return;
       const next = parseOrderImportRows(matrix, {
         state: workspace.state,
         members,
         defaultOwnerId,
         defaultType,
       });
-      if (!alive.current) return;
       if (next.fatalError) {
         setParsed(null);
         setReadError(uiText(next.fatalError));
       } else {
+        setReadError('');
         setParsed(next);
         setViewTab('orders');
       }
+    },
+    [workspace.state, members, defaultOwnerId, defaultType],
+  );
+
+  const handleFiles = async (files: File[]) => {
+    const file = files[0];
+    if (!file || !workspace.state || importing) return;
+    setFileName(file.name);
+    setWorkbook(null);
+    setActiveSheet('');
+    setReadError('');
+    setResults(null);
+    setProgress(null);
+    try {
+      const content = await readBrowserSpreadsheetFile(file);
+      const wb = await parseSpreadsheetWorkbook(content, file.name);
+      if (!alive.current) return;
+      setWorkbook(wb);
+      setActiveSheet(wb.activeSheet);
+      applyParsedMatrix(wb.matrix);
     } catch (problem) {
       if (!alive.current) return;
+      setWorkbook(null);
+      setActiveSheet('');
       setParsed(null);
       setReadError(
         problem instanceof Error ? uiText(problem.message) : uiText('文件解析失败，请确认格式为 .xlsx / .xls / .csv'),
       );
     } finally {
       if (alive.current) setPickerKey(k => k + 1);
+    }
+  };
+
+  const handleSheetChange = (nextSheet: string) => {
+    if (!workbook || importing || nextSheet === activeSheet) return;
+    try {
+      const matrix = workbook.selectSheet(nextSheet);
+      setActiveSheet(nextSheet);
+      setResults(null);
+      setProgress(null);
+      applyParsedMatrix(matrix);
+    } catch (problem) {
+      setParsed(null);
+      setReadError(problem instanceof Error ? uiText(problem.message) : uiText('工作表切换失败'));
     }
   };
 
@@ -601,6 +636,26 @@ export function OrderExcelImportDialog({
         )}
         {readError && <Banner tone="bad" title={uiText('表格无法解析')}>{readError}</Banner>}
 
+        {workbook && workbook.sheetNames.length >= 2 && !parsed && !results && (
+          <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }} data-order-import-sheet-picker>
+            <Mono>{fileName}</Mono>
+            <span className="mist-cell-sub">{uiText('工作表')}</span>
+            <div style={{ minWidth: 160 }}>
+              <Select
+                aria-label={uiText('切换工作表')}
+                value={activeSheet}
+                disabled={importing}
+                options={workbook.sheetNames.map(name => ({ value: name, label: name }))}
+                onChange={e => handleSheetChange(e.target.value)}
+              />
+            </div>
+            <span className="mist-spacer" />
+            <Button size="sm" variant="quiet" icon={RotateCcw} disabled={importing} onClick={reset}>
+              {uiText('重新选择文件')}
+            </Button>
+          </div>
+        )}
+
         {!results && !parsed && (
           <div data-ai-guide="order-import.upload" data-ai-guide-label={uiText('上传订单明细表')} data-ai-guide-kind="input">
             <UploadZone
@@ -646,8 +701,22 @@ export function OrderExcelImportDialog({
 
         {parsed && !results && (
           <>
-            <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}>
+            <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
               <Mono>{fileName}</Mono>
+              {workbook && workbook.sheetNames.length >= 2 && (
+                <div className="mist-row" style={{ gap: 6, alignItems: 'center' }} data-order-import-sheet-picker>
+                  <span className="mist-cell-sub">{uiText('工作表')}</span>
+                  <div style={{ minWidth: 148 }}>
+                    <Select
+                      aria-label={uiText('切换工作表')}
+                      value={activeSheet}
+                      disabled={importing}
+                      options={workbook.sheetNames.map(name => ({ value: name, label: name }))}
+                      onChange={e => handleSheetChange(e.target.value)}
+                    />
+                  </div>
+                </div>
+              )}
               <Pill tone="ok">{ui`可导入 ${parsed.validGroups.length} 单`}</Pill>
               {parsed.invalidGroups.length > 0 && (
                 <Pill tone="bad">{ui`待修正 ${parsed.invalidGroups.length} 单`}</Pill>
@@ -656,6 +725,9 @@ export function OrderExcelImportDialog({
                 <Pill tone="warn">
                   {duplicatePoCount === 1 ? uiText('重复 PO 提醒 1 单') : ui`重复 PO 提醒 ${duplicatePoCount} 单`}
                 </Pill>
+              )}
+              {parsed.skippedSummaryRows > 0 && (
+                <Pill tone="neutral">{ui`已自动跳过 ${parsed.skippedSummaryRows} 行合计/小计行`}</Pill>
               )}
               <span className="mist-spacer" />
               <Button size="sm" variant="quiet" icon={RotateCcw} disabled={importing} onClick={reset}>

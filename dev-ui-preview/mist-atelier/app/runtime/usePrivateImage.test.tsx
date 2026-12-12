@@ -6,7 +6,7 @@ import { clearPrivateImages, prefetchPrivateImages, schedulePrivateImagePrefetch
 
 const login = vi.hoisted(() => ({ sessionKey: 'one', user: { id: 'one' } }));
 vi.mock('./auth', () => ({ useMistSession: () => login }));
-vi.mock('../../../../services/apiService', () => ({ apiService: { getAuthHeaders: () => ({ Authorization: 'Bearer private' }) } }));
+vi.mock('../../../../services/authHeaders', () => ({ getAuthHeaders: () => ({ Authorization: 'Bearer private' }) }));
 afterEach(() => { clearPrivateImages(); vi.unstubAllGlobals(); vi.restoreAllMocks(); login.sessionKey = 'one'; login.user.id = 'one'; });
 
 it('authenticates images, hides previous-account content and retains only the current session after unmount', async () => {

@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { beforeEach, expect, it, vi } from 'vitest';
 const { page, context, launchMock, listeners } = vi.hoisted(() => ({
   page: { setContent: vi.fn(), addStyleTag: vi.fn(), evaluate: vi.fn(), pdf: vi.fn(), close: vi.fn(async () => {}) },
@@ -11,7 +13,7 @@ vi.mock('playwright', () => ({
     launch: (...args: any[]) => launchMock(...args),
   },
 }));
-import { renderHtmlToPdf, resetPdfBrowserForTest } from './pdf';
+import { closePdfBrowser, renderHtmlToPdf, resetPdfBrowserForTest } from './pdf';
 
 function createMockBrowser() {
   let connected = true;
@@ -122,4 +124,70 @@ it('times out hung setContent/pdf operations, closes page/context and releases s
   // 槽位未泄漏：后续正常渲染仍可执行
   const ok = await renderHtmlToPdf('<p>recovered</p>', { timeoutMs: 500 });
   expect(ok.bytes).toBeGreaterThan(0);
+});
+
+it('closePdfBrowser is idempotent when idle and cleanly closes a launched browser once', async () => {
+  // 未启动浏览器时调用安全无副作用且不触发启动
+  await expect(closePdfBrowser()).resolves.toBeUndefined();
+  expect(launchMock).not.toHaveBeenCalled();
+
+  await renderHtmlToPdf('<p>running</p>');
+  const firstBrowser = currentBrowser;
+  expect(launchMock).toHaveBeenCalledTimes(1);
+
+  await closePdfBrowser();
+  await closePdfBrowser();
+  expect(firstBrowser.close).toHaveBeenCalledTimes(1);
+
+  // 关闭后再次渲染会重新启动新浏览器实例
+  await renderHtmlToPdf('<p>restarted</p>');
+  expect(launchMock).toHaveBeenCalledTimes(2);
+});
+
+it('closePdfBrowser shares a single close across concurrent calls and handles in-flight launch races', async () => {
+  let resolveLaunch!: (browser: ReturnType<typeof createMockBrowser>) => void;
+  const inFlightBrowser = createMockBrowser();
+  let resolveClose!: () => void;
+  inFlightBrowser.close.mockImplementation(() => new Promise<void>(resolve => { resolveClose = resolve; }));
+  launchMock.mockImplementationOnce(() => new Promise(resolve => { resolveLaunch = resolve; }));
+
+  // 渲染触发启动但尚未完成 launch
+  const renderPending = renderHtmlToPdf('<p>during-launch</p>').catch(() => null);
+  await vi.waitFor(() => expect(launchMock).toHaveBeenCalledTimes(1));
+
+  // 在 launch 进行中并发调用两次 closePdfBrowser
+  const closeA = closePdfBrowser();
+  const closeB = closePdfBrowser();
+
+  // launch 落定后，closePdfBrowser 必须立即关闭该实例防止僵尸进程
+  resolveLaunch(inFlightBrowser);
+  await vi.waitFor(() => expect(inFlightBrowser.close).toHaveBeenCalledTimes(1));
+
+  resolveClose();
+  await Promise.all([closeA, closeB, renderPending]);
+  expect(inFlightBrowser.close).toHaveBeenCalledTimes(1);
+});
+
+it('closePdfBrowser swallows launch and close errors without rejecting shutdown', async () => {
+  // launch 失败分支
+  let rejectLaunch!: (err: Error) => void;
+  launchMock.mockImplementationOnce(() => new Promise((_, reject) => { rejectLaunch = reject; }));
+  const failedRender = renderHtmlToPdf('<p>launch-fail</p>').catch(() => null);
+  await vi.waitFor(() => expect(launchMock).toHaveBeenCalledTimes(1));
+  const closeDuringFail = closePdfBrowser();
+  rejectLaunch(new Error('launch exploded'));
+  await expect(closeDuringFail).resolves.toBeUndefined();
+  await failedRender;
+
+  // browser.close() 抛错分支
+  await renderHtmlToPdf('<p>close-fail</p>');
+  currentBrowser.close.mockRejectedValueOnce(new Error('already dead'));
+  await expect(closePdfBrowser()).resolves.toBeUndefined();
+  expect(currentBrowser.close).toHaveBeenCalledTimes(1);
+});
+
+it('wires closePdfBrowser into mist standalone graceful shutdown stopWorkers', () => {
+  const standaloneSrc = fs.readFileSync(path.resolve(__dirname, '../mist/standalone.ts'), 'utf8');
+  expect(standaloneSrc).toContain("import { closePdfBrowser } from '../templates/pdf'");
+  expect(standaloneSrc).toMatch(/stopWorkers:\s*async\s*\(\)\s*=>\s*\{[\s\S]*?await closePdfBrowser\(\);/);
 });

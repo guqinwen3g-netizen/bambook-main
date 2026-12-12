@@ -1,4 +1,5 @@
-import { lineAmount, mistMoneyMinor, type MistOrderLine } from '../../../../server/src/shared/mistWorkspace';
+import type { MistOrderLine } from '../../../../server/src/shared/mistWorkspace';
+import { lineAmount, mistMoneyMinor } from '../../../../server/src/shared/mistWorkspacePure';
 
 type AmountLine = Pick<MistOrderLine, 'qty' | 'price'>;
 export type OrderLineAmount = { amount: number | null; error: string };

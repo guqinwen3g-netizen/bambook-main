@@ -26,7 +26,7 @@ export const DOC_PRINT_BASE_STYLES = `
   table.doc-table tbody td { padding: 8px 10px; border-bottom: 1px solid #e2e8f0; color: #2d3748; overflow-wrap: anywhere; word-break: break-word; vertical-align: top; }
   table.doc-table tbody tr:nth-child(even) { background: #fafafa; }
   table.doc-table tfoot td { padding: 10px; border-top: 2px solid #cbd5e0; font-weight: 600; text-align: right; }
-  .num { font-variant-numeric: tabular-nums; }
+  .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
   .doc-section { margin-bottom: 20px; }
   .doc-section-title { font-size: 10px; text-transform: uppercase; letter-spacing: 1.5px; color: #a0aec0; margin-bottom: 8px; padding-bottom: 4px; border-bottom: 1px solid #e2e8f0; }
   .doc-totals { margin-left: auto; width: 280px; font-size: 11px; }
@@ -40,7 +40,29 @@ export const DOC_PRINT_BASE_STYLES = `
   .doc-signature .doc-stamp { display: block; width: 72px; height: 72px; object-fit: contain; margin: 0 0 4px auto; }
   .doc-notes { font-size: 10px; color: #718096; margin-top: 16px; line-height: 1.6; }
   .doc-notes .notes-title { text-transform: uppercase; letter-spacing: 1px; margin-bottom: 4px; color: #a0aec0; }
+  thead { display: table-header-group; }
+  tfoot { display: table-footer-group; }
+  tr, .doc-footer, .doc-totals, .doc-party, .doc-notes { break-inside: avoid; page-break-inside: avoid; }
+  .doc-party .name, .doc-party .detail, .doc-notes { overflow-wrap: anywhere; word-break: break-word; }
 `;
+
+/** CSS 字符串安全转义：仅放行安全 ASCII，防止引号/反斜杠/换行及 </style> 注入 */
+function escapeCssString(raw: string): string {
+  return Array.from(raw, (char) => {
+    if (/^[a-z0-9._-]$/i.test(char)) return char;
+    const cp = char.codePointAt(0)!;
+    return `\\${(cp === 0 ? 0xfffd : cp).toString(16)} `;
+  }).join('');
+}
+
+/** 统一 A4 分页尺寸与右下角页码规则（含可选单号前缀，自动安全转义） */
+export function pageNumberCss(docNo?: string): string {
+  const trimmed = typeof docNo === 'string' ? docNo.trim() : '';
+  const content = trimmed
+    ? `"${escapeCssString(trimmed)} · " counter(page) " / " counter(pages)`
+    : 'counter(page) " / " counter(pages)';
+  return `@page{size:A4;@bottom-right{content:${content};font:9px "Bambook Document CJK",sans-serif;color:#4a5568}}`;
+}
 
 /** HTML 特殊字符转义（所有服务端单据模板共用） */
 export const esc = (s: any): string => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] as string);

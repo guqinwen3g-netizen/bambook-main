@@ -3,7 +3,7 @@ import { uiText, ui } from '../../../../services/interfaceLanguage';
 import React from 'react';
 import { ArrowLeft, Copy, Save } from 'lucide-react';
 import { FormFooter, Banner, Button, Field, FormGrid, FormSection, Mono, TextArea, TextInput, useToast } from '../../../../components/mist';
-import { apiService } from '../../../../services/apiService';
+import { getAuthHeaders } from '../../../../services/authHeaders';
 import { getAuthApiBase } from '../../../../services/authService';
 import type { MistCompanyProfile } from '../../../../server/src/shared/mistWorkspace';
 import { useMistSession } from '../runtime/auth';
@@ -22,7 +22,7 @@ function CompanyJoinCode() {
     setCode(null);
     if (session.localMode) return;
     let live = true;
-    void fetch(`${getAuthApiBase()}/auth/companies`, { headers: apiService.getAuthHeaders(), credentials: 'include' })
+    void fetch(`${getAuthApiBase()}/auth/companies`, { headers: getAuthHeaders(), credentials: 'include' })
       .then(res => res.ok ? res.json() : null)
       .then(body => { if (!live || !body) return; const current = (body.companies ?? []).find((c: { id: string }) => c.id === body.currentCompanyId); setCode(typeof current?.slug === 'string' ? current.slug : null); })
       .catch(() => {});

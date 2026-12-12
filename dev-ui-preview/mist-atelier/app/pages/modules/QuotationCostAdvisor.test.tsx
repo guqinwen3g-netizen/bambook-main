@@ -7,8 +7,8 @@ import { MistRoot } from "../../../../../components/mist";
 import { QuotationCostAdvisor } from "./QuotationCostAdvisor";
 import { calculateQuoteCosting } from "../../../../../server/src/shared/mistQuotationCosting";
 vi.mock('./XiaozhuLink',()=>({XiaozhuLink:()=>null}));
-vi.mock("../../../../../services/apiService", () => ({
-  apiService: { getAuthHeaders: () => ({ "X-Test-Auth": "verified" }) },
+vi.mock("../../../../../services/authHeaders", () => ({
+  getAuthHeaders: () => ({ "X-Test-Auth": "verified" }),
 }));
 let root: Root, host: HTMLDivElement, p: any, fetcher: any;
 const response = (b: any, ok = true) => ({ ok, json: async () => b });

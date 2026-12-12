@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import * as XLSX from 'xlsx';
 import { applyMistCommand, createMistState, type MistContext } from '../../../../server/src/shared/mistWorkspace';
 import type { FabricCostMaterial } from '../../../../server/src/shared/mistFabricCosting';
 import {
@@ -6,6 +7,9 @@ import {
   MATERIAL_TEMPLATE_HEADERS,
   parseFabricMaterialImportRows,
   parseSpreadsheetMatrix,
+  parseSpreadsheetWorkbook,
+  readBrowserSpreadsheetFile,
+  scoreFabricMaterialSheet,
 } from './fabricMaterialExcelImport';
 
 describe('fabricMaterialExcelImport 纯解析与零泄露模板', () => {
@@ -131,5 +135,84 @@ describe('fabricMaterialExcelImport 纯解析与零泄露模板', () => {
   it('reports fatal errors for empty files or missing required columns', () => {
     expect(parseFabricMaterialImportRows([], []).fatalError).toContain('表格为空');
     expect(parseFabricMaterialImportRows([['原料名称', '备注'], ['合成纤维A', '']], []).fatalError).toContain('缺少必需列');
+  });
+
+  it('supports GB18030 Chinese CSV, full-width/currency prices, and rejects conflicting currencies or multi-cell prices', async () => {
+    const gb18030MatBytes = new Uint8Array([
+      212, 173, 193, 207, 195, 251, 179, 198, 44, 185, 230, 184, 241, 44, 207, 203, 206, 172, 185, 233, 192, 224, 188,
+      252, 44, 204, 216, 214, 214, 207, 203, 206, 172, 44, 186, 172, 203, 176, 181, 165, 188, 219, 40, 67, 78, 89, 47,
+      107, 103, 41, 44, 177, 184, 215, 162, 13, 10, 186, 207, 179, 201, 209, 242, 195, 171, 207, 203, 206, 172, 44, 54,
+      48, 214, 167, 44, 119, 111, 111, 108, 95, 97, 44, 183, 241, 44, 163, 164, 163, 177, 163, 178, 163, 184, 163, 174,
+      163, 181, 163, 176, 44, 214, 208, 206, 196, 177, 184, 215, 162, 13, 10,
+    ]);
+    const file = new File([gb18030MatBytes], 'materials-gb18030.csv', { type: 'text/csv' });
+    (file as any).arrayBuffer = async () =>
+      gb18030MatBytes.buffer.slice(gb18030MatBytes.byteOffset, gb18030MatBytes.byteOffset + gb18030MatBytes.byteLength);
+    const content = await readBrowserSpreadsheetFile(file);
+    const wb = await parseSpreadsheetWorkbook(content, file.name, { scoreSheet: scoreFabricMaterialSheet });
+    const parsed = parseFabricMaterialImportRows(wb.matrix, []);
+
+    expect(parsed.fatalError).toBe('');
+    expect(parsed.validRows).toHaveLength(1);
+    expect(parsed.validRows[0]).toMatchObject({
+      name: '合成羊毛纤维',
+      spec: '60支',
+      fiberKey: 'wool_a',
+      pricePerKg: 128.5,
+      note: '中文备注',
+    });
+
+    // 冲突双货币与含制表符多格单价必须被拦截
+    const badRes = parseFabricMaterialImportRows(
+      [
+        [...MATERIAL_TEMPLATE_HEADERS],
+        ['合成纤维X', '', 'fiber_x', '否', '$100 CNY', '双货币'],
+        ['合成纤维Y', '', 'fiber_y', '否', '100\t200', '多格粘贴'],
+      ],
+      [],
+    );
+    expect(badRes.validRows).toHaveLength(0);
+    expect(badRes.invalidRows).toHaveLength(2);
+  });
+
+  it('skips summary/subtotal rows while keeping real materials containing "Total" (e.g. "Total Cotton Twill")', () => {
+    const matrix: unknown[][] = [
+      [...MATERIAL_TEMPLATE_HEADERS],
+      ['Total Cotton Twill', '60S', 'cotton_twill', '否', '120.5元', '真实原料'],
+      ['合成纤维B', '40S', 'fiber_b', '否', '¥95.00', ''],
+      ['合计', '', '', '', 215.5, ''],
+      ['Grand Total', '', '', '', '¥215.50', '共2项'],
+      ['Sub-total', '', '', '', 215.5, ''],
+    ];
+
+    const parsed = parseFabricMaterialImportRows(matrix, []);
+    expect(parsed.fatalError).toBe('');
+    expect(parsed.skippedSummaryRows).toBe(3);
+    expect(parsed.validRows).toHaveLength(2);
+    expect(parsed.validRows[0]).toMatchObject({ name: 'Total Cotton Twill', pricePerKg: 120.5 });
+    expect(parsed.validRows[1]).toMatchObject({ name: '合成纤维B', pricePerKg: 95 });
+  });
+
+  it('auto-detects the fabric material sheet when Sheet 0 is a cover sheet', async () => {
+    const wb = XLSX.utils.book_new();
+    const cover = XLSX.utils.aoa_to_sheet([['原料参考价汇总封面'], ['发布周期', '2026Q4']]);
+    const matSheet = XLSX.utils.aoa_to_sheet([
+      [...MATERIAL_TEMPLATE_HEADERS],
+      ['合成纤维A', '60S', 'fiber_a', '否', '￥１０５．５０', '来自第二表'],
+    ]);
+    XLSX.utils.book_append_sheet(wb, cover, '封面');
+    XLSX.utils.book_append_sheet(wb, matSheet, '原料参考价明细');
+    const bytes = new Uint8Array(XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer);
+
+    const parsedWb = await parseSpreadsheetWorkbook(bytes, 'materials-cover.xlsx', {
+      scoreSheet: scoreFabricMaterialSheet,
+    });
+    expect(parsedWb.sheetNames).toEqual(['封面', '原料参考价明细']);
+    expect(parsedWb.activeSheet).toBe('原料参考价明细');
+
+    const parsed = parseFabricMaterialImportRows(parsedWb.matrix, []);
+    expect(parsed.fatalError).toBe('');
+    expect(parsed.validRows).toHaveLength(1);
+    expect(parsed.validRows[0]).toMatchObject({ name: '合成纤维A', pricePerKg: 105.5 });
   });
 });

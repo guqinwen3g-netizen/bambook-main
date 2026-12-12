@@ -25,11 +25,8 @@ vi.mock('../../runtime/auth', () => {
   return { useMistSession, useOptionalMistSession: useMistSession };
 });
 
-vi.mock('../../../../../services/apiService', () => ({
-  apiService: {
-    getCompanyExporterProfile: (...args: unknown[]) => bridge.get(...args),
-    updateCompanyExporterProfile: (...args: unknown[]) => bridge.update(...args),
-  },
+vi.mock('../../../../../services/authHeaders', () => ({
+  getAuthHeaders: () => ({ 'Content-Type': 'application/json', Authorization: 'Bearer exporter-test' }),
 }));
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -93,11 +90,30 @@ beforeEach(() => {
     configured: true,
     value,
   }));
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (String(url) !== '/api/v1/config/company.exporterProfile') {
+      return { ok: false, status: 404, json: async () => ({ message: 'Not Found' }) };
+    }
+    try {
+      const method = (init?.method || 'GET').toUpperCase();
+      const data = method === 'PUT'
+        ? await bridge.update(init?.body ? JSON.parse(String(init.body)) : undefined)
+        : await bridge.get();
+      return { ok: true, status: 200, json: async () => data };
+    } catch (err) {
+      return {
+        ok: false,
+        status: (err as { status?: number })?.status ?? 400,
+        json: async () => ({ message: err instanceof Error ? err.message : String(err) }),
+      };
+    }
+  }));
 });
 
 afterEach(async () => {
   if (root) await act(async () => root.unmount());
   host?.remove();
+  vi.unstubAllGlobals();
 });
 
 describe('ExporterProfilePanel unsaved guard', () => {

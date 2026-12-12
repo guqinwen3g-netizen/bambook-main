@@ -46,10 +46,12 @@ import { FailureNotice } from '../../runtime/FailureNotice';
 import {
   downloadFabricMaterialTemplate,
   parseFabricMaterialImportRows,
-  parseSpreadsheetMatrix,
+  parseSpreadsheetWorkbook,
   readBrowserSpreadsheetFile,
+  scoreFabricMaterialSheet,
   type FabricMaterialImportParseResult,
   type ParsedFabricMaterialRow,
+  type SpreadsheetWorkbookResult,
 } from '../../runtime/fabricMaterialExcelImport';
 import { businessWhen } from './pageKit';
 import { useUnsavedGuard } from './useUnsavedGuard';
@@ -1276,6 +1278,8 @@ export function FabricCostStandardsPanel() {
   const [matImportOpen, setMatImportOpen] = React.useState(false);
   const [matImportPickerKey, setMatImportPickerKey] = React.useState(0);
   const [matImportFileName, setMatImportFileName] = React.useState('');
+  const [matImportWorkbook, setMatImportWorkbook] = React.useState<SpreadsheetWorkbookResult | null>(null);
+  const [matImportActiveSheet, setMatImportActiveSheet] = React.useState('');
   const [matImportReadError, setMatImportReadError] = React.useState('');
   const [matImportParsed, setMatImportParsed] = React.useState<FabricMaterialImportParseResult | null>(null);
   const [matImporting, setMatImporting] = React.useState(false);
@@ -1300,6 +1304,8 @@ export function FabricCostStandardsPanel() {
 
   const resetMatImport = () => {
     setMatImportFileName('');
+    setMatImportWorkbook(null);
+    setMatImportActiveSheet('');
     setMatImportReadError('');
     setMatImportParsed(null);
     setMatImportProgress(null);
@@ -1313,32 +1319,59 @@ export function FabricCostStandardsPanel() {
     setMatImportOpen(true);
   };
 
+  const applyMatImportMatrix = (matrix: unknown[][]) => {
+    const next = parseFabricMaterialImportRows(matrix, materials);
+    if (next.fatalError) {
+      setMatImportParsed(null);
+      setMatImportReadError(uiText(next.fatalError));
+    } else {
+      setMatImportReadError('');
+      setMatImportParsed(next);
+    }
+  };
+
   const handleMatImportFiles = async (files: File[]) => {
     const file = files[0];
     if (!file || matImporting) return;
     setMatImportFileName(file.name);
+    setMatImportWorkbook(null);
+    setMatImportActiveSheet('');
     setMatImportReadError('');
     setMatImportResults(null);
     setMatImportProgress(null);
     try {
       const content = await readBrowserSpreadsheetFile(file);
-      const matrix = await parseSpreadsheetMatrix(content, file.name);
-      const next = parseFabricMaterialImportRows(matrix, materials);
+      const wb = await parseSpreadsheetWorkbook(content, file.name, {
+        scoreSheet: scoreFabricMaterialSheet,
+      });
       if (!matImportAlive.current) return;
-      if (next.fatalError) {
-        setMatImportParsed(null);
-        setMatImportReadError(uiText(next.fatalError));
-      } else {
-        setMatImportParsed(next);
-      }
+      setMatImportWorkbook(wb);
+      setMatImportActiveSheet(wb.activeSheet);
+      applyMatImportMatrix(wb.matrix);
     } catch (e) {
       if (!matImportAlive.current) return;
+      setMatImportWorkbook(null);
+      setMatImportActiveSheet('');
       setMatImportParsed(null);
       setMatImportReadError(
         e instanceof Error ? uiText(e.message) : uiText('表格解析失败，请确认格式为 .xlsx / .xls / .csv'),
       );
     } finally {
       if (matImportAlive.current) setMatImportPickerKey(k => k + 1);
+    }
+  };
+
+  const handleMatImportSheetChange = (nextSheet: string) => {
+    if (!matImportWorkbook || matImporting || nextSheet === matImportActiveSheet) return;
+    try {
+      const matrix = matImportWorkbook.selectSheet(nextSheet);
+      setMatImportActiveSheet(nextSheet);
+      setMatImportResults(null);
+      setMatImportProgress(null);
+      applyMatImportMatrix(matrix);
+    } catch (e) {
+      setMatImportParsed(null);
+      setMatImportReadError(e instanceof Error ? uiText(e.message) : uiText('工作表切换失败'));
     }
   };
 
@@ -1835,6 +1868,26 @@ export function FabricCostStandardsPanel() {
         <div className="mist-col" style={{ gap: 12 }}>
           {matImportReadError && <Banner tone="bad" title={uiText('表格无法解析')}>{matImportReadError}</Banner>}
 
+          {matImportWorkbook && matImportWorkbook.sheetNames.length >= 2 && !matImportParsed && !matImportResults && (
+            <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }} data-material-import-sheet-picker>
+              <Mono>{matImportFileName}</Mono>
+              <span className="mist-cell-sub">{uiText('工作表')}</span>
+              <div style={{ minWidth: 156 }}>
+                <Select
+                  aria-label={uiText('切换工作表')}
+                  value={matImportActiveSheet}
+                  disabled={matImporting}
+                  options={matImportWorkbook.sheetNames.map(name => ({ value: name, label: name }))}
+                  onChange={e => handleMatImportSheetChange(e.target.value)}
+                />
+              </div>
+              <span className="mist-spacer" />
+              <Button size="sm" variant="quiet" icon={RotateCcw} disabled={matImporting} onClick={resetMatImport}>
+                {uiText('重新选择文件')}
+              </Button>
+            </div>
+          )}
+
           {!matImportResults && !matImportParsed && (
             <UploadZone
               key={matImportPickerKey}
@@ -1878,11 +1931,30 @@ export function FabricCostStandardsPanel() {
 
           {matImportParsed && !matImportResults && (
             <>
-              <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}>
+              <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
                 <Mono>{matImportFileName}</Mono>
+                {matImportActiveSheet &&
+                  matImportWorkbook &&
+                  (matImportWorkbook.sheetNames.length >= 2 || !matImportFileName.trim().toLowerCase().endsWith('.csv')) && (
+                    <Pill tone="neutral" data-material-import-sheet>{ui`工作表：${matImportActiveSheet}`}</Pill>
+                  )}
+                {matImportWorkbook && matImportWorkbook.sheetNames.length >= 2 && (
+                  <div style={{ minWidth: 148 }} data-material-import-sheet-picker>
+                    <Select
+                      aria-label={uiText('切换工作表')}
+                      value={matImportActiveSheet}
+                      disabled={matImporting}
+                      options={matImportWorkbook.sheetNames.map(name => ({ value: name, label: name }))}
+                      onChange={e => handleMatImportSheetChange(e.target.value)}
+                    />
+                  </div>
+                )}
                 <Pill tone="ok">{ui`可导入 ${matImportParsed.validRows.length} 条`}</Pill>
                 {matImportParsed.invalidRows.length > 0 && (
                   <Pill tone="bad">{ui`待修正 ${matImportParsed.invalidRows.length} 条`}</Pill>
+                )}
+                {matImportParsed.skippedSummaryRows > 0 && (
+                  <Pill tone="neutral">{ui`已自动跳过 ${matImportParsed.skippedSummaryRows} 行合计/小计行`}</Pill>
                 )}
                 <span className="mist-spacer" />
                 <Button size="sm" variant="quiet" icon={RotateCcw} disabled={matImporting} onClick={resetMatImport}>

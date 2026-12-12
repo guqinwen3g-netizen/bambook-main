@@ -1,5 +1,5 @@
 import type { CompanySettingsSnapshot, CompanySettingsPatch } from '../../../../server/src/platform/companySettings';
-import { apiService } from '../../../../services/apiService';
+import { getAuthHeaders } from '../../../../services/authHeaders';
 import { adoptIssuedSession, type AuthUser } from '../../../../services/authService';
 export type Invitation = {status:'sent'|'unconfirmed'|'unavailable'|'cooldown'|'accepted'|'sending'|'manual';message?:string;at?:string};
 export type PlatformCompany = { id:string; slug:string; name:string; legalName?:string|null; status:'active'|'suspended'|'closed'; plan:string; seatLimit:number|null; members:number; workspaces:number; createdAt:string };
@@ -7,7 +7,7 @@ export type PlatformMember = { userId:string; displayName:string; email:string; 
 export type CompanyDraft = { name:string; slug:string; ownerName:string; ownerEmail:string; ownerRoleCode?:string;deliveryMode?:'invite'|'password';initialPassword?:string; seatLimit?:number|null };
 async function call<T>(path:string, method='GET', body?:unknown, signal?:AbortSignal):Promise<T>{
  let response:Response;
- try{response=await fetch('/api/platform'+path,{method,signal,credentials:'include',cache:'no-store',headers:{...apiService.getAuthHeaders(),...(body===undefined?{}:{'Content-Type':'application/json'})},...(body===undefined?{}:{body:JSON.stringify(body)})});}
+ try{response=await fetch('/api/platform'+path,{method,signal,credentials:'include',cache:'no-store',headers:{...getAuthHeaders(),...(body===undefined?{}:{'Content-Type':'application/json'})},...(body===undefined?{}:{body:JSON.stringify(body)})});}
  catch(error){if(error instanceof Error&&error.name==='AbortError')throw error;throw new Error('平台服务连接失败，请检查网络后重试。');}
  let data:any;
  try{data=await response.json();}catch{throw new Error(`平台服务返回异常（HTTP ${response.status}），请重新读取或稍后重试。`);}

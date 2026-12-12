@@ -1,5 +1,5 @@
 import {afterEach,expect,it,vi} from 'vitest';
-vi.mock('../../../../services/apiService',()=>({apiService:{getAuthHeaders:()=>({Authorization:'Bearer fixture'})}}));
+vi.mock('../../../../services/authHeaders',()=>({getAuthHeaders:()=>({Authorization:'Bearer fixture'})}));
 import {platformAdminApi} from './platformAdmin';
 afterEach(()=>vi.unstubAllGlobals());
 it('reports non-JSON server failures without exposing parser errors',async()=>{vi.stubGlobal('fetch',vi.fn().mockResolvedValue({status:502,json:()=>Promise.reject(new SyntaxError('Unexpected token <'))}));await expect(platformAdminApi.settings()).rejects.toThrow('平台服务返回异常（HTTP 502）');});
