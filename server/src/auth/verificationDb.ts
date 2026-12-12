@@ -30,6 +30,13 @@ function hashCode(code: string): string {
   return crypto.createHash('sha256').update(code).digest('hex');
 }
 
+function hashesEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
 function generateCode(): string {
   const buf = crypto.randomBytes(4);
   const num = buf.readUInt32BE(0) % 1_000_000;
@@ -169,15 +176,36 @@ export function createDbVerificationStore(options: DbVerificationStoreOptions): 
         await prisma.userVerificationCode.delete({ where: { id: entry.id } }).catch(() => {});
         return { ok: false, error: 'TOO_MANY_ATTEMPTS', message: '验证码错误次数过多，请重新发送。' };
       }
-      const ok = entry.codeHash === hashCode(code.trim());
+      const expectedHash = hashCode(code.trim());
+      const ok = hashesEqual(entry.codeHash, expectedHash);
       if (!ok) {
         await prisma.userVerificationCode.update({
           where: { id: entry.id },
           data: { attempts: { increment: 1 } },
-        });
-        return { ok: false, error: 'CODE_MISMATCH', message: `验证码错误（剩余 ${maxAttempts - entry.attempts - 1} 次机会）。` };
+        }).catch(() => {});
+        return { ok: false, error: 'CODE_MISMATCH', message: `验证码错误（剩余 ${Math.max(0, maxAttempts - entry.attempts - 1)} 次机会）。` };
       }
-      await prisma.userVerificationCode.delete({ where: { id: entry.id } }).catch(() => {});
+
+      // 原子一次性消费：以精确条件 deleteMany 并严格校验 count === 1，彻底阻断并发重放 TOCTOU。
+      const consumeWhere = {
+        id: entry.id,
+        email: mail,
+        purpose,
+        codeHash: expectedHash,
+        consumedAt: null,
+        expiresAt: { gte: new Date(now) },
+        attempts: { lt: maxAttempts },
+      };
+      const consumed = typeof (prisma.userVerificationCode as any).deleteMany === 'function'
+        ? await prisma.userVerificationCode.deleteMany({ where: consumeWhere })
+        : await prisma.userVerificationCode
+            .delete({ where: { id: entry.id } })
+            .then(() => ({ count: 1 }))
+            .catch(() => ({ count: 0 }));
+
+      if (!consumed || consumed.count !== 1) {
+        return { ok: false, error: 'CODE_NOT_FOUND', message: '验证码无效或已使用，请重新发送。' };
+      }
       return { ok: true };
     },
 

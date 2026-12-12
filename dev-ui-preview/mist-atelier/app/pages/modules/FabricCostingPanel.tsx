@@ -52,6 +52,7 @@ import {
   type ParsedFabricMaterialRow,
 } from '../../runtime/fabricMaterialExcelImport';
 import { businessWhen } from './pageKit';
+import { useUnsavedGuard } from './useUnsavedGuard';
 
 const fmt2 = (n: number) => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const fmt4 = (n: number) => n.toLocaleString('en-US', { minimumFractionDigits: 4, maximumFractionDigits: 4 });
@@ -1420,20 +1421,40 @@ export function FabricCostStandardsPanel() {
     pricePerKg: '',
     note: '',
   });
+  const [matInitialSnapshot, setMatInitialSnapshot] = React.useState('');
 
   // 核价标准弹窗状态
   const [stdOpen, setStdOpen] = React.useState(false);
   const [stdDraft, setStdDraft] = React.useState<StandardEditorDraft>(() => blankStandardDraft(today));
+  const [stdInitialSnapshot, setStdInitialSnapshot] = React.useState('');
+
+  const matDirty = matOpen && JSON.stringify(matDraft) !== matInitialSnapshot;
+  const stdDirty = stdOpen && JSON.stringify(stdDraft) !== stdInitialSnapshot;
+  const matUnsaved = useUnsavedGuard({ dirty: matDirty });
+  const stdUnsaved = useUnsavedGuard({ dirty: stdDirty });
+
+  const requestCloseMat = () => {
+    if (busy) return;
+    matUnsaved.guard(() => setMatOpen(false));
+  };
+
+  const requestCloseStd = () => {
+    if (busy) return;
+    stdUnsaved.guard(() => setStdOpen(false));
+  };
 
   const openNewMaterial = () => {
     setError('');
-    setMatDraft({ id: '', name: '', spec: '', fiberKey: '', isSpecialFiber: false, pricePerKg: '', note: '' });
+    const next = { id: '', name: '', spec: '', fiberKey: '', isSpecialFiber: false, pricePerKg: '', note: '' };
+    setMatDraft(next);
+    setMatInitialSnapshot(JSON.stringify(next));
+    matUnsaved.restore();
     setMatOpen(true);
   };
 
   const openEditMaterial = (m: FabricCostMaterial) => {
     setError('');
-    setMatDraft({
+    const next = {
       id: m.id,
       name: m.name,
       spec: m.spec || '',
@@ -1441,14 +1462,19 @@ export function FabricCostStandardsPanel() {
       isSpecialFiber: !!m.isSpecialFiber,
       pricePerKg: String(m.pricePerKg),
       note: m.note || '',
-    });
+    };
+    setMatDraft(next);
+    setMatInitialSnapshot(JSON.stringify(next));
+    matUnsaved.restore();
     setMatOpen(true);
   };
 
   const saveMaterial = async () => {
     if (!canAdmin || disabled || busy) return;
+    const wasDirty = matDirty;
     setBusy(true);
     setError('');
+    matUnsaved.release();
     try {
       await w.run({
         type: 'platform.fabricCost.material.save',
@@ -1463,8 +1489,10 @@ export function FabricCostStandardsPanel() {
         },
       });
       toast('原料参考单价已保存');
+      if (!wasDirty) matUnsaved.restore();
       setMatOpen(false);
     } catch (e) {
+      matUnsaved.restore();
       setError(e instanceof Error ? e.message : '原料参考单价保存失败');
     } finally {
       setBusy(false);
@@ -1487,26 +1515,36 @@ export function FabricCostStandardsPanel() {
 
   const openNewStandard = () => {
     setError('');
-    setStdDraft(blankStandardDraft(today));
+    const next = blankStandardDraft(today);
+    setStdDraft(next);
+    setStdInitialSnapshot(JSON.stringify(next));
+    stdUnsaved.restore();
     setStdOpen(true);
   };
 
   const openEditStandard = (std: FabricCostStandard, asNewVersion: boolean) => {
     setError('');
-    setStdDraft(standardToDraft(std, asNewVersion));
+    const next = standardToDraft(std, asNewVersion);
+    setStdDraft(next);
+    setStdInitialSnapshot(JSON.stringify(next));
+    stdUnsaved.restore();
     setStdOpen(true);
   };
 
   const saveStandard = async () => {
     if (!canAdmin || disabled || busy) return;
+    const wasDirty = stdDirty;
     setBusy(true);
     setError('');
+    stdUnsaved.release();
     try {
       const payload = draftToStandardPayload(stdDraft);
       await w.run({ type: 'platform.fabricCost.standard.save', payload });
       toast(stdDraft.id ? '核价标准已更新' : '新版本核价标准已保存');
+      if (!wasDirty) stdUnsaved.restore();
       setStdOpen(false);
     } catch (e) {
+      stdUnsaved.restore();
       setError(e instanceof Error ? e.message : '核价标准保存失败');
     } finally {
       setBusy(false);
@@ -1678,11 +1716,11 @@ export function FabricCostStandardsPanel() {
       <Dialog
         open={matOpen}
         title={uiText(matDraft.id ? '编辑原料参考单价' : '新增原料参考单价')}
-        onClose={() => !busy && setMatOpen(false)}
+        onClose={requestCloseMat}
         width={560}
         footer={
           <>
-            <Button disabled={busy} onClick={() => setMatOpen(false)}>
+            <Button disabled={busy} onClick={requestCloseMat}>
               {uiText('取消')}
             </Button>
             <Button variant="primary" loading={busy} disabled={!canAdmin || busy} onClick={() => void saveMaterial()}>
@@ -1990,11 +2028,11 @@ export function FabricCostStandardsPanel() {
       <Dialog
         open={stdOpen}
         title={uiText(stdDraft.id ? '编辑面料核价标准' : '新建面料核价标准')}
-        onClose={() => !busy && setStdOpen(false)}
+        onClose={requestCloseStd}
         width={920}
         footer={
           <>
-            <Button disabled={busy} onClick={() => setStdOpen(false)}>
+            <Button disabled={busy} onClick={requestCloseStd}>
               {uiText('取消')}
             </Button>
             <Button variant="primary" loading={busy} disabled={!canAdmin || busy} onClick={() => void saveStandard()}>
@@ -2634,6 +2672,8 @@ export function FabricCostStandardsPanel() {
           </Field>
         </div>
       </Dialog>
+      {matUnsaved.dialog}
+      {stdUnsaved.dialog}
     </div>
   );
 }

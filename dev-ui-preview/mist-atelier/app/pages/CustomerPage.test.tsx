@@ -2,8 +2,9 @@
 import React,{act} from 'react';
 import {createRoot,type Root} from 'react-dom/client';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
-import {getByRole,queryByRole} from '@testing-library/dom';
+import {getAllByRole,getByRole,queryByRole} from '@testing-library/dom';
 import {CustomerPage} from './CustomerPage';
+import {PageNavigationGuardContext,usePageNavigationController} from '../../../../components/mist/pageNavigation';
 import {Nav,type Route} from '../nav';
 import {createMistState} from '../../../../server/src/shared/mistWorkspace';
 const bridge=vi.hoisted(()=>({current:null as any,canCreate:true,canAdmin:true,canCredit:true,canShipments:true,localMode:true}));
@@ -228,4 +229,79 @@ it('hides empty-state create-order button without orders:write, trims list-level
   await act(async()=>getByRole(host,'tab',{name:/^订单/}).click());
   expect(host.textContent).toContain('还没有订单');
   expect(queryByRole(host,'button',{name:'新建订单'})).toBeNull();
+});
+
+describe('unsaved draft guard for customer profile and contact drawers',()=>{
+  it('allows clean close without prompting and intercepts dirty cancel, Escape, navigation and beforeunload for customer profile drawer',async()=>{
+    bridge.current.state.customers=[customer('a')];
+    let attemptNav:((fn:()=>void)=>void)|undefined;
+    function Guarded(){
+      const nav=usePageNavigationController();
+      attemptNav=nav.attempt;
+      return <PageNavigationGuardContext.Provider value={nav.register}><Nav.Provider value={{route:{view:'crm',id:'a'},go,theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI}}><CustomerPage/></Nav.Provider></PageNavigationGuardContext.Provider>;
+    }
+    host=document.createElement('div');document.body.append(host);root=createRoot(host);
+    await act(async()=>root!.render(<Guarded/>));
+
+    // 干净态直接关闭
+    await click('编辑客户资料');
+    const cleanDrawer=getByRole(document.body,'dialog',{name:'编辑客户资料'});
+    await act(async()=>getByRole(cleanDrawer,'button',{name:'取消',exact:true}).click());
+    expect(queryByRole(document.body,'dialog',{name:'编辑客户资料'})).toBeNull();
+    expect(queryByRole(document.body,'dialog',{name:'离开此页面？'})).toBeNull();
+
+    // 脏态拦截取消、切页、beforeunload，保存失败 restore 后仍拦截，保存成功 release 后关闭
+    await click('编辑客户资料');
+    const drawer=getByRole(document.body,'dialog',{name:'编辑客户资料'});
+    const city=getByRole(drawer,'textbox',{name:'城市',exact:true}) as HTMLInputElement;
+    await act(async()=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(city,'杭州');city.dispatchEvent(new Event('input',{bubbles:true}));});
+
+    const unload=new Event('beforeunload',{cancelable:true});
+    window.dispatchEvent(unload);
+    expect(unload.defaultPrevented).toBe(true);
+
+    const navCb=vi.fn();
+    await act(async()=>attemptNav?.(navCb));
+    expect(navCb).not.toHaveBeenCalled();
+    const navConfirm=getByRole(document.body,'dialog',{name:'离开此页面？'});
+    await act(async()=>getByRole(navConfirm,'button',{name:'继续编辑'}).click());
+
+    bridge.current.run.mockRejectedValueOnce(new Error('保存冲突'));
+    await act(async()=>getByRole(drawer,'button',{name:'保存资料'}).click());
+    expect(drawer.textContent).toContain('保存冲突');
+    await act(async()=>getByRole(drawer,'button',{name:'取消',exact:true}).click());
+    const afterFailConfirm=getByRole(document.body,'dialog',{name:'离开此页面？'});
+    await act(async()=>getByRole(afterFailConfirm,'button',{name:'继续编辑'}).click());
+
+    await act(async()=>getByRole(drawer,'button',{name:'保存资料'}).click());
+    expect(queryByRole(document.body,'dialog',{name:'编辑客户资料'})).toBeNull();
+    expect(queryByRole(document.body,'dialog',{name:'离开此页面？'})).toBeNull();
+  });
+
+  it('guards dirty contact drawer on cancel and Escape while closing clean contact drawer immediately',async()=>{
+    bridge.current.state.customers=[customer('a')];
+    await mount('a');
+
+    // 新增联系人干净态直接取消关闭
+    await act(async()=>getAllByRole(host,'button',{name:'添加联系人'})[0].click());
+    const cleanDrawer=getByRole(document.body,'dialog',{name:'添加联系人'});
+    await act(async()=>getByRole(cleanDrawer,'button',{name:'取消',exact:true}).click());
+    expect(queryByRole(document.body,'dialog',{name:'添加联系人'})).toBeNull();
+    expect(queryByRole(document.body,'dialog',{name:'离开此页面？'})).toBeNull();
+
+    // 填写联系人后脏态拦截取消与 Escape，失败 restore 后仍拦截，放弃更改后关闭
+    await act(async()=>getAllByRole(host,'button',{name:'添加联系人'})[0].click());
+    const drawer=getByRole(document.body,'dialog',{name:'添加联系人'});
+    const nameInput=drawer.querySelector<HTMLInputElement>('input[aria-label="姓名"]')!;
+    await act(async()=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(nameInput,'王经理');nameInput.dispatchEvent(new Event('input',{bubbles:true}));});
+
+    bridge.current.run.mockRejectedValueOnce(new Error('网络中断'));
+    await act(async()=>getByRole(drawer,'button',{name:'保存',exact:true}).click());
+    expect(drawer.textContent).toContain('网络中断');
+
+    await act(async()=>{document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));});
+    const confirm=getByRole(document.body,'dialog',{name:'离开此页面？'});
+    await act(async()=>getByRole(confirm,'button',{name:'放弃更改离开'}).click());
+    expect(queryByRole(document.body,'dialog',{name:'添加联系人'})).toBeNull();
+  });
 });

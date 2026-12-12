@@ -114,19 +114,103 @@ export function pickMailFolders(folders: MailFolderInfo[]): Array<{ remote: stri
   const archive = folders.find(f => has(f, '\\Archive')) || folders.find(f => ['archive', 'archives', '归档', '已归档'].includes(leaf(f)));
   return [...(inbox ? [{ remote: inbox.path, folder: 'inbox' as const }] : []), ...(sent ? [{ remote: sent.path, folder: 'sent' as const }] : []), ...(archive && archive !== sent ? [{ remote: archive.path, folder: 'archive' as const }] : [])];
 }
-/** Loopback, private, link-local, CGNAT, unique-local and unspecified ranges (IPv4, IPv6 and IPv4-mapped IPv6). */
-export function isInternalAddress(address: string): boolean {
-  let ip = address.trim().toLowerCase();
-  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(ip); if (mapped) ip = mapped[1];
-  // 十六进制写法的 IPv4 映射（::ffff:7f00:1）、IPv4 兼容（::127.0.0.1）与 NAT64（64:ff9b::/96）同样展开为内嵌 IPv4 判断。
-  const hex = /^(?:::ffff:|64:ff9b::)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(ip);
-  if (hex) { const hi = parseInt(hex[1], 16), lo = parseInt(hex[2], 16); ip = [hi >> 8, hi & 255, lo >> 8, lo & 255].join('.'); }
-  const embedded = /^(?:::|64:ff9b::)(\d+\.\d+\.\d+\.\d+)$/.exec(ip); if (embedded) ip = embedded[1];
-  if (isIP(ip) === 4) {
-    const [a, b] = ip.split('.').map(Number);
-    return a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 198 && (b === 18 || b === 19)) || a >= 224;
+function isInternalIpv4(ip: string): boolean {
+  if (isIP(ip) !== 4) return true;
+  const parts = ip.split('.').map(Number);
+  if (parts.length !== 4 || parts.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+  const [a, b, c] = parts;
+  return (
+    a === 0
+    || a === 10
+    || a === 127
+    || (a === 100 && b >= 64 && b <= 127)
+    || (a === 169 && b === 254)
+    || (a === 172 && b >= 16 && b <= 31)
+    || (a === 192 && b === 0 && c === 0)
+    || (a === 192 && b === 168)
+    || (a === 198 && (b === 18 || b === 19))
+    || a >= 224
+  );
+}
+
+function parseIpv6Groups(raw: string): number[] | null {
+  let addr = raw.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  const zoneIdx = addr.indexOf('%');
+  if (zoneIdx >= 0) addr = addr.slice(0, zoneIdx);
+  if (!addr) return null;
+
+  // 尾部内嵌 IPv4（如 ::ffff:127.0.0.1、0:0:0:0:0:ffff:10.0.0.1、::ffff:0:127.0.0.1、64:ff9b::10.0.0.1）
+  const lastColon = addr.lastIndexOf(':');
+  if (lastColon >= 0 && addr.slice(lastColon + 1).includes('.')) {
+    const ipv4 = addr.slice(lastColon + 1);
+    if (isIP(ipv4) !== 4) return null;
+    const parts = ipv4.split('.').map(Number);
+    const hi = ((parts[0] << 8) | parts[1]).toString(16);
+    const lo = ((parts[2] << 8) | parts[3]).toString(16);
+    addr = `${addr.slice(0, lastColon)}:${hi}:${lo}`;
   }
-  if (isIP(ip) === 6) return ip === '::' || ip === '::1' || /^f[cd]/.test(ip) || /^fe[89ab]/.test(ip) || /^ff/.test(ip);
+
+  if (isIP(addr) !== 6) return null;
+  const halves = addr.split('::');
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const missing = halves.length === 2 ? 8 - (left.length + right.length) : 0;
+  if (missing < 0 || (halves.length === 1 && left.length !== 8)) return null;
+  const full = [...left, ...Array<string>(missing).fill('0'), ...right];
+  if (full.length !== 8) return null;
+  const groups: number[] = [];
+  for (const part of full) {
+    if (!/^[0-9a-f]{1,4}$/.test(part)) return null;
+    groups.push(parseInt(part, 16));
+  }
+  return groups;
+}
+
+function isInternalIpv6(raw: string): boolean {
+  const g = parseIpv6Groups(raw);
+  if (!g) return true;
+  // ::/128 (unspecified) & ::1/128 (loopback)
+  if (g.slice(0, 7).every(v => v === 0) && (g[7] === 0 || g[7] === 1)) return true;
+  // IPv4-mapped (::ffff:0:0/96), deprecated IPv4-compatible (::/96), RFC 6052 Well-Known NAT64 (64:ff9b::/96)
+  const isV4Mapped = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0xffff;
+  const isV4Compat = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0;
+  const isWellKnownNat64 = g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0;
+  if (isV4Mapped || isV4Compat || isWellKnownNat64) {
+    const ipv4 = `${(g[6] >> 8) & 0xff}.${g[6] & 0xff}.${(g[7] >> 8) & 0xff}.${g[7] & 0xff}`;
+    return isInternalIpv4(ipv4);
+  }
+  // SIIT IPv4-translated (::ffff:0:0:0/96, non-globally-reachable)
+  if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0xffff && g[5] === 0) return true;
+  // RFC 8215 Local-Use NAT64 (64:ff9b:1::/48)
+  if (g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0x0001) return true;
+  // 6to4 (2002::/16, deprecated tunnel encapsulation)
+  if (g[0] === 0x2002) return true;
+  // Teredo (2001::/32)
+  if (g[0] === 0x2001 && g[1] === 0x0000) return true;
+  // Discard-Only (100::/64)
+  if (g[0] === 0x0100 && g[1] === 0 && g[2] === 0 && g[3] === 0) return true;
+  // Documentation (2001:db8::/32)
+  if (g[0] === 0x2001 && g[1] === 0x0db8) return true;
+  // Benchmarking (2001:2::/48) & ORCHID / ORCHIDv2 (2001:10::/28, 2001:20::/28)
+  if (g[0] === 0x2001 && ((g[1] === 0x0002 && g[2] === 0) || (g[1] & 0xfff0) === 0x0010 || (g[1] & 0xfff0) === 0x0020)) return true;
+  // ULA (fc00::/7), Link-local (fe80::/10), deprecated Site-local (fec0::/10), Multicast (ff00::/8)
+  if ((g[0] & 0xfe00) === 0xfc00) return true;
+  if ((g[0] & 0xffc0) === 0xfe80) return true;
+  if ((g[0] & 0xffc0) === 0xfec0) return true;
+  if ((g[0] & 0xff00) === 0xff00) return true;
+  return false;
+}
+
+/** Loopback, private, link-local, CGNAT, unique-local, unspecified and tunnel/special ranges (IPv4 & canonical IPv6). */
+export function isInternalAddress(address: string): boolean {
+  let ip = String(address || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  const zoneIdx = ip.indexOf('%');
+  if (zoneIdx >= 0) ip = ip.slice(0, zoneIdx);
+  if (!ip) return true;
+  const kind = isIP(ip);
+  if (kind === 4) return isInternalIpv4(ip);
+  if (kind === 6) return isInternalIpv6(ip);
   return true;
 }
 const addresses = (value: AddressObject | AddressObject[] | undefined): EmailAddress[] => (Array.isArray(value) ? value : value ? [value] : []).flatMap(item => item.value).filter(item => item.address).map(item => ({ name: item.name || '', address: String(item.address).toLowerCase() }));
@@ -212,9 +296,10 @@ export class MistMailService {
       const name = host.trim().toLowerCase();
       if (policy.allowedHosts.includes(name)) { pinned[kind] = { host, servername: host }; continue; }
       if ((policy.allowedHosts.length && !policy.allowPublicHosts) || !MAIL_PORTS.has(port)) fail('MAIL_HOST_NOT_ALLOWED', `${label}服务器 ${host}:${port} 不在允许范围内`, 422);
-      const addresses = isIP(name) ? [name] : await resolve(name).catch(() => fail('MAIL_HOST_UNRESOLVED', `${label}服务器 ${host} 无法解析，请核对地址`, 422));
+      const bare = name.replace(/^\[|\]$/g, '');
+      const addresses = isIP(bare) ? [bare] : await resolve(name).catch(() => fail('MAIL_HOST_UNRESOLVED', `${label}服务器 ${host} 无法解析，请核对地址`, 422));
       if (!addresses.length || addresses.some(address => typeof address !== 'string' || !isIP(address) || isInternalAddress(address))) fail('MAIL_HOST_NOT_ALLOWED', `${label}服务器 ${host} 指向内部网络，不能使用`, 422);
-      pinned[kind] = { host: addresses[0], servername: name };
+      pinned[kind] = { host: addresses[0], servername: bare };
     }
     return { ...t, imapHost: pinned.imap.host, imapServername: pinned.imap.servername, smtpHost: pinned.smtp.host, smtpServername: pinned.smtp.servername };
   }

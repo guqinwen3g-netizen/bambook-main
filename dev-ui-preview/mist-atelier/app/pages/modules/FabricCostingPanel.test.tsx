@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getAllByRole, getByLabelText, getByRole, queryByRole } from '@testing-library/dom';
 import { MistRoot, ToastProvider } from '../../../../../components/mist';
+import { PageNavigationGuardContext, usePageNavigationController } from '../../../../../components/mist/pageNavigation';
 import { applyMistCommand, createMistState, type MistContext, type MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { buildQuotationDocumentSnapshot } from '../../../../../server/src/shared/mistQuotationDocument';
 import { renderQuotationDocumentHtml } from '../../../../../server/src/templates/quotationDocument';
@@ -449,5 +450,98 @@ describe('面料工艺核价 · 定价联动 · 报价只读依据与 PDF 零泄
     const createdC = store.value.state.platform.fabricCostMaterials.find((m: any) => m.fiberKey === 'fiber_c');
     expect(updatedA?.pricePerKg).toBe(115.5);
     expect(createdC).toMatchObject({ name: '合成新纤维 C', isSpecialFiber: true, pricePerKg: 320 });
+  });
+
+  it('guards dirty fabric standard and material dialogs on cancel, Escape, scrim, navigation and beforeunload, and releases cleanly on save', async () => {
+    store.value.state = seedSyntheticPricingSetup(store.value.state);
+    store.permissions = ['pricing:read', 'pricing:write', 'pricing:admin'];
+    route = { view: 'pricing', section: 'fabric-standards' };
+
+    let attemptNav: ((fn: () => void) => void) | undefined;
+    function GuardedPricing() {
+      const controller = usePageNavigationController();
+      attemptNav = controller.attempt;
+      return (
+        <MistRoot>
+          <ToastProvider>
+            <PageNavigationGuardContext.Provider value={controller.register}>
+              <Nav.Provider value={{ route, go, theme: 'light', toggleTheme: vi.fn(), openAI: vi.fn(), openPalette: vi.fn() }}>
+                <PricingPage />
+              </Nav.Provider>
+            </PageNavigationGuardContext.Provider>
+          </ToastProvider>
+        </MistRoot>
+      );
+    }
+    const renderGuarded = () => act(() => root.render(<GuardedPricing />));
+    store.value.run = vi.fn(async (cmd: any) => {
+      const res = applyMistCommand(store.value.state, cmd, ctx);
+      store.value.state = res.state;
+      renderGuarded();
+      return { result: res.result, requestId: 'req-guarded', revision: 99 };
+    });
+    renderGuarded();
+
+    // 1. 原料弹窗干净态取消直接关闭
+    await clickButton('新增原料单价');
+    expect(queryByRole(document.body, 'dialog', { name: '新增原料参考单价' })).not.toBeNull();
+    await clickButton('取消');
+    expect(queryByRole(document.body, 'dialog', { name: '新增原料参考单价' })).toBeNull();
+    expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+
+    // 2. 原料弹窗脏态拦截取消、beforeunload、站内导航；保存失败 restore 后仍拦截；保存成功 release 放行
+    await clickButton('新增原料单价');
+    setField('原料名称', '草稿纤维 Z');
+    setField('纤维归类键', 'fiber_z');
+    setField('含税单价（CNY/kg）', '88');
+
+    const unloadMat = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(unloadMat);
+    expect(unloadMat.defaultPrevented).toBe(true);
+
+    await clickButton('取消');
+    const confirmMat = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+    await act(async () => getByRole(confirmMat, 'button', { name: '继续编辑' }).click());
+    expect(queryByRole(document.body, 'dialog', { name: '新增原料参考单价' })).not.toBeNull();
+
+    store.value.run.mockRejectedValueOnce(new Error('原料保存失败'));
+    await clickButton('保存原料单价');
+    expect(queryByRole(document.body, 'dialog', { name: '新增原料参考单价' })).not.toBeNull();
+    // 失败 restore 后按 Escape 仍触发守卫
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    const confirmMatAfterFail = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+    await act(async () => getByRole(confirmMatAfterFail, 'button', { name: '继续编辑' }).click());
+
+    // 保存成功自动 release 并关闭
+    await clickButton('保存原料单价');
+    expect(queryByRole(document.body, 'dialog', { name: '新增原料参考单价' })).toBeNull();
+    expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+
+    // 3. 核价标准编辑器弹窗（复制新版干净态直接关；脏态拦截关闭遮罩、切页、刷新，放弃后关闭）
+    await clickButton('复制新版');
+    expect(queryByRole(document.body, 'dialog', { name: '新建面料核价标准' })).not.toBeNull();
+    await clickButton('取消');
+    expect(queryByRole(document.body, 'dialog', { name: '新建面料核价标准' })).toBeNull();
+
+    await clickButton('复制新版');
+    setField('标准名称 / 工厂名', '合成测试染织厂 B');
+    const navDone = vi.fn();
+    await act(async () => {
+      attemptNav?.(navDone);
+    });
+    expect(navDone).not.toHaveBeenCalled();
+    const confirmNav = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+    await act(async () => getByRole(confirmNav, 'button', { name: '继续编辑' }).click());
+
+    // 点击遮罩拦截并放弃离开
+    const scrims = document.querySelectorAll<HTMLElement>('.mist-scrim');
+    await act(async () => {
+      scrims[scrims.length - 1].click();
+    });
+    const confirmScrim = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+    await act(async () => getByRole(confirmScrim, 'button', { name: '放弃更改离开' }).click());
+    expect(queryByRole(document.body, 'dialog', { name: '新建面料核价标准' })).toBeNull();
   });
 });

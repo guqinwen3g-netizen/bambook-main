@@ -2,7 +2,7 @@
 import React,{act} from 'react';
 import {createRoot} from 'react-dom/client';
 import {expect,it,vi} from 'vitest';
-import {Checkbox,ChoiceCards,Field,SearchField,TextInput,UploadZone} from './form';
+import {Checkbox,ChoiceCards,Field,sanitizePastedNumber,SearchField,TextInput,UploadZone} from './form';
 import {getAllByRole,getByRole} from '@testing-library/dom';
 
 it('moves and selects radio cards with arrow keys and keeps a single Tab stop',async()=>{
@@ -82,5 +82,152 @@ it('prevents page scroll on Space in UploadZone and resets input value after onC
   await act(async()=>{input.dispatchEvent(new Event('change',{bubbles:true}));});
   expect(received).toEqual([['quote.pdf']]);
   expect(trackedValue).toBe('');
+ }finally{act(()=>root.unmount());host.remove();}
+});
+
+it('sanitizes pasted currency, thousand-separated, and fullwidth numbers while preserving pure numbers and rejecting invalid text',()=>{
+ expect(sanitizePastedNumber('¥1,234.56')).toBe('1234.56');
+ expect(sanitizePastedNumber('￥ 1,234.56')).toBe('1234.56');
+ expect(sanitizePastedNumber('$1,234.50')).toBe('1234.50');
+ expect(sanitizePastedNumber('€ 99,500.00')).toBe('99500.00');
+ expect(sanitizePastedNumber('£1,200')).toBe('1200');
+ expect(sanitizePastedNumber('1,234.56 ¥')).toBe('1234.56');
+ expect(sanitizePastedNumber('USD 1,234.56')).toBe('1234.56');
+ expect(sanitizePastedNumber('USD1,234.56')).toBe('1234.56');
+ expect(sanitizePastedNumber('1,234.56 CNY')).toBe('1234.56');
+ expect(sanitizePastedNumber('RMB 88.50')).toBe('88.50');
+ expect(sanitizePastedNumber('EUR 250')).toBe('250');
+ expect(sanitizePastedNumber('GBP 45.2')).toBe('45.2');
+ expect(sanitizePastedNumber('HKD 10,000')).toBe('10000');
+ expect(sanitizePastedNumber('usd 1,000')).toBe('1000');
+ expect(sanitizePastedNumber('-¥1,234.56')).toBe('-1234.56');
+ expect(sanitizePastedNumber('¥-1,234.56')).toBe('-1234.56');
+ expect(sanitizePastedNumber('USD -1,234.56')).toBe('-1234.56');
+ expect(sanitizePastedNumber('-USD 1,234.56')).toBe('-1234.56');
+ expect(sanitizePastedNumber('１２３４．５６')).toBe('1234.56');
+ expect(sanitizePastedNumber('－１，２３４．５６')).toBe('-1234.56');
+ expect(sanitizePastedNumber('  1 234.56\n')).toBe('1234.56');
+ expect(sanitizePastedNumber('  42  ')).toBe('42');
+
+ // 纯数字返回 null，不破坏原生粘贴与选区行为
+ expect(sanitizePastedNumber('1234.56')).toBeNull();
+ expect(sanitizePastedNumber('-123.45')).toBeNull();
+ expect(sanitizePastedNumber('.5')).toBeNull();
+ expect(sanitizePastedNumber('0')).toBeNull();
+
+ // 非法文本/冲突货币/非有限数返回 null
+ expect(sanitizePastedNumber('')).toBeNull();
+ expect(sanitizePastedNumber('   ')).toBeNull();
+ expect(sanitizePastedNumber('abc')).toBeNull();
+ expect(sanitizePastedNumber('USD')).toBeNull();
+ expect(sanitizePastedNumber('¥')).toBeNull();
+ expect(sanitizePastedNumber('12.34.56')).toBeNull();
+ expect(sanitizePastedNumber('$1,234.')).toBeNull();
+ expect(sanitizePastedNumber('USD 1,234.')).toBeNull();
+ expect(sanitizePastedNumber('100\t200')).toBeNull();
+ expect(sanitizePastedNumber('100\n200')).toBeNull();
+ expect(sanitizePastedNumber('¥100\r\n¥200')).toBeNull();
+ expect(sanitizePastedNumber('$100¥')).toBeNull();
+ expect(sanitizePastedNumber('-¥-123')).toBeNull();
+ expect(sanitizePastedNumber('USD 100 EUR')).toBeNull();
+ expect(sanitizePastedNumber('12$34')).toBeNull();
+ expect(sanitizePastedNumber('USDX 100')).toBeNull();
+ expect(sanitizePastedNumber('9'.repeat(400))).toBeNull();
+});
+
+it('cleans pasted noisy numbers into controlled and uncontrolled number TextInput and blurs focused number inputs on wheel',async()=>{
+ (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
+ const host=document.createElement('div'),root=createRoot(host);
+ document.body.append(host);
+ const controlledChanges:string[]=[];
+ const uncontrolledChanges:string[]=[];
+ const customPaste=vi.fn((e:React.ClipboardEvent<HTMLInputElement>)=>e.preventDefault());
+ const customWheel=vi.fn((e:React.WheelEvent<HTMLInputElement>)=>e.preventDefault());
+
+ function makePaste(text:string){
+  const event=new Event('paste',{bubbles:true,cancelable:true}) as Event&{clipboardData:{getData:(type:string)=>string}};
+  Object.defineProperty(event,'clipboardData',{value:{getData:(type:string)=>(type==='text/plain'||type==='text'?text:'')}});
+  return event;
+ }
+
+ function Example(){
+  const[val,setVal]=React.useState('10');
+  const[roVal,setRoVal]=React.useState('50');
+  const[textVal,setTextVal]=React.useState('');
+  return <>
+   <TextInput aria-label="受控单价" type="number" value={val} onChange={e=>{controlledChanges.push(e.target.value);setVal(e.target.value);}}/>
+   <TextInput aria-label="非受控数量" type="number" defaultValue="5" onChange={e=>uncontrolledChanges.push(e.target.value)}/>
+   <TextInput aria-label="只读额度" type="number" readOnly value={roVal} onChange={e=>setRoVal(e.target.value)}/>
+   <TextInput aria-label="自定义拦截" type="number" defaultValue="1" onPaste={customPaste} onWheel={customWheel}/>
+   <TextInput aria-label="普通文本" type="text" value={textVal} onChange={e=>setTextVal(e.target.value)}/>
+  </>;
+ }
+
+ try{
+  await act(async()=>root.render(<Example/>));
+  const controlled=host.querySelector<HTMLInputElement>('input[aria-label="受控单价"]')!;
+  const uncontrolled=host.querySelector<HTMLInputElement>('input[aria-label="非受控数量"]')!;
+  const readonlyInput=host.querySelector<HTMLInputElement>('input[aria-label="只读额度"]')!;
+  const customInput=host.querySelector<HTMLInputElement>('input[aria-label="自定义拦截"]')!;
+  const textInput=host.querySelector<HTMLInputElement>('input[aria-label="普通文本"]')!;
+
+  // 1. 受控数字框粘贴带货币与千分位 -> preventDefault 并触发 React onChange 更新受控状态
+  const noisyPaste=makePaste('¥1,234.56');
+  await act(async()=>{controlled.dispatchEvent(noisyPaste);});
+  expect(noisyPaste.defaultPrevented).toBe(true);
+  expect(controlled.value).toBe('1234.56');
+  expect(controlledChanges).toEqual(['1234.56']);
+
+  // 2. 粘贴纯数字 -> 不阻止默认行为
+  const purePaste=makePaste('88.5');
+  await act(async()=>{controlled.dispatchEvent(purePaste);});
+  expect(purePaste.defaultPrevented).toBe(false);
+  expect(controlledChanges).toEqual(['1234.56']);
+
+  // 3. 粘贴非法文本、尾随孤立小数点、多行/多列 Excel 复制 -> 不阻止默认行为且不清空原值/不合并放大
+  for(const rejected of ['不是数字','$1,234.','100\t200','100\n200','$100¥']){
+   const badPaste=makePaste(rejected);
+   await act(async()=>{controlled.dispatchEvent(badPaste);});
+   expect(badPaste.defaultPrevented).toBe(false);
+  }
+  expect(controlled.value).toBe('1234.56');
+  expect(controlledChanges).toEqual(['1234.56']);
+
+  // 4. 非受控数字框粘贴全角/货币代码 -> 更新 DOM 值并触发 onChange
+  const fullwidthPaste=makePaste('USD ２，５００．７５');
+  await act(async()=>{uncontrolled.dispatchEvent(fullwidthPaste);});
+  expect(fullwidthPaste.defaultPrevented).toBe(true);
+  expect(uncontrolled.value).toBe('2500.75');
+  expect(uncontrolledChanges).toEqual(['2500.75']);
+
+  // 5. 只读数字框不被粘贴篡改
+  const roPaste=makePaste('¥9,999');
+  await act(async()=>{readonlyInput.dispatchEvent(roPaste);});
+  expect(roPaste.defaultPrevented).toBe(false);
+  expect(readonlyInput.value).toBe('50');
+
+  // 6. 外部 onPaste / onWheel 已 preventDefault 时尊重外部控制
+  customInput.focus();
+  const blockedPaste=makePaste('¥100');
+  await act(async()=>{customInput.dispatchEvent(blockedPaste);});
+  expect(customPaste).toHaveBeenCalledTimes(1);
+  expect(customInput.value).toBe('1');
+  await act(async()=>{customInput.dispatchEvent(new WheelEvent('wheel',{bubbles:true,cancelable:true,deltaY:100}));});
+  expect(customWheel).toHaveBeenCalledTimes(1);
+  expect(document.activeElement).toBe(customInput);
+
+  // 7. 聚焦数字框滚轮触发 blur 防止静默改值；非数字文本框不受影响
+  controlled.focus();
+  expect(document.activeElement).toBe(controlled);
+  await act(async()=>{controlled.dispatchEvent(new WheelEvent('wheel',{bubbles:true,cancelable:true,deltaY:120}));});
+  expect(document.activeElement).not.toBe(controlled);
+
+  textInput.focus();
+  expect(document.activeElement).toBe(textInput);
+  const textPaste=makePaste('¥1,234.56');
+  await act(async()=>{textInput.dispatchEvent(textPaste);});
+  expect(textPaste.defaultPrevented).toBe(false);
+  await act(async()=>{textInput.dispatchEvent(new WheelEvent('wheel',{bubbles:true,cancelable:true,deltaY:120}));});
+  expect(document.activeElement).toBe(textInput);
  }finally{act(()=>root.unmount());host.remove();}
 });

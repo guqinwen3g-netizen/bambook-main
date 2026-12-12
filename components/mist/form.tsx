@@ -26,12 +26,104 @@ export function Field({ label, required, hint, error, full, children, htmlFor,gr
     :<label className="mist-field" data-full={full||undefined} data-error={error?true:undefined} htmlFor={htmlFor}>{content}</label>;
 }
 
+const PASTE_CURRENCY_CODE_PREFIX_RE = /^(?:USD|CNY|RMB|EUR|GBP|HKD|JPY)(?=[\s¥￥$€£\-.,\d]|$)/i;
+const PASTE_CURRENCY_CODE_SUFFIX_RE = /(^|[\s¥￥$€£.,\d])(?:USD|CNY|RMB|EUR|GBP|HKD|JPY)$/i;
+const PASTE_VALID_DECIMAL_RE = /^-?(?:\d+(?:\.\d+)?|\.\d+)$/;
+
+/** 清洗粘贴入数字框的文本（全角字符、货币符号/代码、千分位逗号与水平空白）。仅当含噪音且结果合法有限时返回清洗值，否则返回 null 放行原生行为。 */
+export function sanitizePastedNumber(raw: string): string | null {
+  if (typeof raw !== 'string' || !raw) return null;
+  let s = raw
+    .replace(/[\uFF10-\uFF19]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+    .replace(/\uFF0E/g, '.')
+    .replace(/[\uFF0D\u2212]/g, '-')
+    .replace(/\uFF0C/g, ',')
+    .trim();
+  if (!s || /[\r\n\t]/.test(s)) return null;
+
+  let leadingMinus = false;
+  if (s.startsWith('-')) {
+    leadingMinus = true;
+    s = s.slice(1).trimStart();
+  }
+
+  const prefixRemoved = s.replace(PASTE_CURRENCY_CODE_PREFIX_RE, '').trimStart();
+  const hadPrefixCode = prefixRemoved !== s;
+  s = prefixRemoved;
+  if (!hadPrefixCode) {
+    s = s.replace(PASTE_CURRENCY_CODE_SUFFIX_RE, '$1').trimEnd();
+  }
+
+  const leadingSymRemoved = s.replace(/^[¥￥$€£]+\s*/, '');
+  const hadLeadingSym = leadingSymRemoved !== s;
+  s = leadingSymRemoved;
+  let hadTrailingSym = false;
+  if (!hadLeadingSym) {
+    const trailingSymRemoved = s.replace(/\s*[¥￥$€£]+$/, '');
+    hadTrailingSym = trailingSymRemoved !== s;
+    s = trailingSymRemoved;
+  }
+  if (!leadingMinus && s.startsWith('-')) {
+    leadingMinus = true;
+    s = s.slice(1).trimStart();
+  }
+  if (!hadTrailingSym) {
+    s = s.replace(/^[¥￥$€£]+\s*/, '');
+  }
+
+  s = s.replace(/[, \u00A0\u202F\u3000]+/g, '');
+  const cleaned = (leadingMinus ? '-' : '') + s;
+
+  if (!PASTE_VALID_DECIMAL_RE.test(cleaned)) return null;
+  if (!Number.isFinite(Number(cleaned))) return null;
+  if (cleaned === raw) return null;
+  return cleaned;
+}
+
 type InputBase = { icon?: LucideIcon; suffix?: React.ReactNode; disabled?: boolean };
 /** 单行输入。外层是填充底（无描边），聚焦变强调色浅底。 */
-export const TextInput = React.forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement> & InputBase>(function TextInput({ icon, suffix, className, disabled, type, list, ...rest }, ref) {
-  if (type === 'date' || type === 'datetime-local' || type === 'month' || type === 'time') return <DateInput ref={ref} type={type === 'date' ? 'date' : type === 'datetime-local' ? 'datetime-local' : type === 'month' ? 'month' : 'time'} icon={icon} suffix={suffix} className={className} disabled={disabled} {...rest} />;
-  if (list) return <AutocompleteInput ref={ref} list={list} type={type} icon={icon} suffix={suffix} className={className} disabled={disabled} {...rest} />;
-  return <span className={cx('mist-input', className)} data-disabled={disabled || undefined}>{icon && <Icon icon={icon} size="sm" />}<input ref={ref} type={type} disabled={disabled} {...rest} />{suffix && <span className="mist-input-suffix">{suffix}</span>}</span>;
+export const TextInput = React.forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement> & InputBase>(function TextInput({ icon, suffix, className, disabled, type, list, onPaste, onWheel, ...rest }, ref) {
+  if (type === 'date' || type === 'datetime-local' || type === 'month' || type === 'time') return <DateInput ref={ref} type={type === 'date' ? 'date' : type === 'datetime-local' ? 'datetime-local' : type === 'month' ? 'month' : 'time'} icon={icon} suffix={suffix} className={className} disabled={disabled} onPaste={onPaste} onWheel={onWheel} {...rest} />;
+  if (list) return <AutocompleteInput ref={ref} list={list} type={type} icon={icon} suffix={suffix} className={className} disabled={disabled} onPaste={onPaste} onWheel={onWheel} {...rest} />;
+  const isNumber = type === 'number';
+  const handlePaste: React.ClipboardEventHandler<HTMLInputElement> | undefined = isNumber
+    ? event => {
+        onPaste?.(event);
+        if (event.defaultPrevented || disabled || rest.readOnly) return;
+        const raw = event.clipboardData?.getData('text/plain') || event.clipboardData?.getData('text') || '';
+        const cleaned = sanitizePastedNumber(raw);
+        if (cleaned === null) return;
+        event.preventDefault();
+        const el = event.currentTarget;
+        let nextValue = cleaned;
+        try {
+          const start = el.selectionStart;
+          const end = el.selectionEnd;
+          if (typeof start === 'number' && typeof end === 'number') {
+            const spliced = el.value.slice(0, start) + cleaned + el.value.slice(end);
+            if (PASTE_VALID_DECIMAL_RE.test(spliced) && Number.isFinite(Number(spliced))) {
+              nextValue = spliced;
+            }
+          }
+        } catch {
+          // HTMLInputElement type="number" 不支持选区属性时直接写整值
+        }
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+        if (setter) setter.call(el, nextValue);
+        else el.value = nextValue;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    : onPaste;
+  const handleWheel: React.WheelEventHandler<HTMLInputElement> | undefined = isNumber
+    ? event => {
+        onWheel?.(event);
+        if (event.defaultPrevented) return;
+        if (typeof document !== 'undefined' && document.activeElement === event.currentTarget) {
+          event.currentTarget.blur();
+        }
+      }
+    : onWheel;
+  return <span className={cx('mist-input', className)} data-disabled={disabled || undefined}>{icon && <Icon icon={icon} size="sm" />}<input ref={ref} type={type} disabled={disabled} onPaste={handlePaste} onWheel={handleWheel} {...rest} />{suffix && <span className="mist-input-suffix">{suffix}</span>}</span>;
 });
 /** 密码输入：右侧眼睛按钮切换明文显示。按下按钮不夺走输入焦点，光标位置保持不变。 */
 export const PasswordInput = React.forwardRef<HTMLInputElement, Omit<React.InputHTMLAttributes<HTMLInputElement>, 'type'> & Omit<InputBase, 'suffix'>>(function PasswordInput({ icon, className, disabled, ...rest }, ref) {

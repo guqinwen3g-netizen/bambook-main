@@ -70,6 +70,21 @@ function makeMockPrisma(initialRows: StoredRow[] = []) {
         }
         throw new Error('not found');
       },
+      async deleteMany({ where }: any) {
+        let count = 0;
+        for (const [k, r] of Array.from(rows.entries())) {
+          if (where.id !== undefined && r.id !== where.id) continue;
+          if (where.email !== undefined && r.email !== where.email) continue;
+          if (where.purpose !== undefined && r.purpose !== where.purpose) continue;
+          if (where.codeHash !== undefined && r.codeHash !== where.codeHash) continue;
+          if (where.consumedAt === null && r.consumedAt !== null) continue;
+          if (where.expiresAt?.gte && r.expiresAt.getTime() < where.expiresAt.gte.getTime()) continue;
+          if (where.attempts?.lt !== undefined && !(r.attempts < where.attempts.lt)) continue;
+          rows.delete(k);
+          count += 1;
+        }
+        return { count };
+      },
     },
   };
 }
@@ -202,5 +217,115 @@ describe('createDbVerificationStore 小时发送上限与防绕过', () => {
       expect(r.ok).toBe(true);
     }
     expect(countCalls).toBe(0);
+  });
+
+  it('并发核销同一验证码时通过原子 deleteMany(count===1) 仅放行 1 次，阻断 TOCTOU 重放', async () => {
+    const now = 1_700_000_000_000;
+    const prisma = makeMockPrisma();
+    const store = createDbVerificationStore({
+      prisma: prisma as any,
+      now: () => now,
+    });
+
+    const issued = await store.issueCode('race@example.com', 'register');
+    expect(issued.ok).toBe(true);
+    if (!issued.ok) return;
+
+    // 构造并发屏障：保证两次 verifyCode 同时通过 findUnique 读取到同一活跃行，再进入原子 deleteMany
+    const origFindUnique = prisma.userVerificationCode.findUnique;
+    let arrived = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    prisma.userVerificationCode.findUnique = async (args: any) => {
+      const row = await origFindUnique(args);
+      arrived += 1;
+      if (arrived === 2) release();
+      await gate;
+      return row ? { ...row } : null;
+    };
+
+    const [r1, r2] = await Promise.all([
+      store.verifyCode('race@example.com', issued.code, 'register'),
+      store.verifyCode('race@example.com', issued.code, 'register'),
+    ]);
+
+    const okCount = [r1, r2].filter((r) => r.ok).length;
+    const failResults = [r1, r2].filter((r) => !r.ok);
+    expect(okCount).toBe(1);
+    expect(failResults).toHaveLength(1);
+    if (!failResults[0].ok) {
+      expect(failResults[0].error).toBe('CODE_NOT_FOUND');
+    }
+    expect(prisma.rows.size).toBe(0);
+  });
+
+  it('核销窗口内若验证码被重发覆盖（codeHash 变化），旧码 deleteMany 命中 0 行且不误删新码', async () => {
+    let now = 1_700_000_000_000;
+    const prisma = makeMockPrisma();
+    const store = createDbVerificationStore({
+      prisma: prisma as any,
+      cooldownMs: 1_000,
+      now: () => now,
+    });
+
+    const first = await store.issueCode('reissue@example.com', 'reset_password');
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+
+    // 在旧码 findUnique 之后、deleteMany 之前插入重发覆盖
+    const origFindUnique = prisma.userVerificationCode.findUnique;
+    let secondCode = '';
+    let injected = false;
+    prisma.userVerificationCode.findUnique = async (args: any) => {
+      const row = await origFindUnique(args);
+      if (!injected && row) {
+        injected = true;
+        const snapshot = { ...row };
+        now += 2_000;
+        const reissued = await store.issueCode('reissue@example.com', 'reset_password');
+        if (reissued.ok) secondCode = reissued.code;
+        return snapshot;
+      }
+      return row;
+    };
+
+    const staleVerify = await store.verifyCode('reissue@example.com', first.code, 'reset_password');
+    expect(staleVerify.ok).toBe(false);
+    // 新码未被旧码误删，仍可正常核销一次
+    expect(secondCode).toMatch(/^\d{6}$/);
+    const freshVerify = await store.verifyCode('reissue@example.com', secondCode, 'reset_password');
+    expect(freshVerify.ok).toBe(true);
+  });
+
+  it('兼容未实现 deleteMany 的旧 mock Prisma，双并发同样仅放行 1 次', async () => {
+    const now = 1_700_000_000_000;
+    const prisma = makeMockPrisma();
+    delete (prisma.userVerificationCode as any).deleteMany;
+    const store = createDbVerificationStore({
+      prisma: prisma as any,
+      now: () => now,
+    });
+
+    const issued = await store.issueCode('legacy-mock@example.com', 'register');
+    expect(issued.ok).toBe(true);
+    if (!issued.ok) return;
+
+    const origFindUnique = prisma.userVerificationCode.findUnique;
+    let arrived = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    prisma.userVerificationCode.findUnique = async (args: any) => {
+      const row = await origFindUnique(args);
+      arrived += 1;
+      if (arrived === 2) release();
+      await gate;
+      return row ? { ...row } : null;
+    };
+
+    const [r1, r2] = await Promise.all([
+      store.verifyCode('legacy-mock@example.com', issued.code, 'register'),
+      store.verifyCode('legacy-mock@example.com', issued.code, 'register'),
+    ]);
+    expect([r1, r2].filter((r) => r.ok)).toHaveLength(1);
   });
 });

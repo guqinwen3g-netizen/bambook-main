@@ -56,24 +56,25 @@ function parseIpv6Groups(raw: string): number[] | null {
   if (zoneIdx >= 0) addr = addr.slice(0, zoneIdx);
   if (!addr) return null;
 
-  // 处理尾部内嵌 IPv4（如 ::ffff:127.0.0.1）
+  // 处理尾部内嵌 IPv4（如 ::ffff:127.0.0.1、0:0:0:0:0:ffff:10.0.0.1、::ffff:0:127.0.0.1、64:ff9b::10.0.0.1）
   const lastColon = addr.lastIndexOf(':');
   if (lastColon >= 0 && addr.slice(lastColon + 1).includes('.')) {
     const ipv4 = addr.slice(lastColon + 1);
+    if (net.isIP(ipv4) !== 4) return null;
     const parts = ipv4.split('.').map(Number);
-    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
     const hi = ((parts[0] << 8) | parts[1]).toString(16);
     const lo = ((parts[2] << 8) | parts[3]).toString(16);
     addr = `${addr.slice(0, lastColon)}:${hi}:${lo}`;
   }
 
+  if (net.isIP(addr) !== 6) return null;
   const halves = addr.split('::');
   if (halves.length > 2) return null;
   const left = halves[0] ? halves[0].split(':') : [];
   const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
   const missing = halves.length === 2 ? 8 - (left.length + right.length) : 0;
   if (missing < 0 || (halves.length === 1 && left.length !== 8)) return null;
-  const full = [...left, ...Array(missing).fill('0'), ...right];
+  const full = [...left, ...Array<string>(missing).fill('0'), ...right];
   if (full.length !== 8) return null;
   const groups: number[] = [];
   for (const part of full) {
@@ -86,23 +87,27 @@ function parseIpv6Groups(raw: string): number[] | null {
 function isPrivateOrSpecialIpv6(ip: string): boolean {
   const g = parseIpv6Groups(ip);
   if (!g) return true;
-  const allZero = g.every((v) => v === 0);
-  if (allZero) return true; // ::
-  if (g.slice(0, 7).every((v) => v === 0) && g[7] === 1) return true; // ::1
-  // IPv4-mapped (::ffff:0:0/96)、IPv4-compatible、NAT64 (64:ff9b::/96)
-  const isV4Mapped = g.slice(0, 5).every((v) => v === 0) && g[5] === 0xffff;
-  const isV4Compat = g.slice(0, 6).every((v) => v === 0) && (g[6] !== 0 || g[7] > 1);
-  const isNat64 = g[0] === 0x0064 && g[1] === 0xff9b && g.slice(2, 6).every((v) => v === 0);
-  if (isV4Mapped || isV4Compat || isNat64) {
+  // ::/128 (unspecified) & ::1/128 (loopback)
+  if (g.slice(0, 7).every((v) => v === 0) && (g[7] === 0 || g[7] === 1)) return true;
+  // IPv4-mapped (::ffff:0:0/96)、deprecated IPv4-compatible (::/96)、RFC 6052 NAT64 (64:ff9b::/96)
+  const isV4Mapped = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0xffff;
+  const isV4Compat = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0;
+  const isWellKnownNat64 = g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0;
+  if (isV4Mapped || isV4Compat || isWellKnownNat64) {
     const ipv4 = `${(g[6] >> 8) & 0xff}.${g[6] & 0xff}.${(g[7] >> 8) & 0xff}.${g[7] & 0xff}`;
     return isPrivateOrSpecialIpv4(ipv4);
   }
+  if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0xffff && g[5] === 0) return true; // ::ffff:0:0:0/96 SIIT
+  if (g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0x0001) return true; // 64:ff9b:1::/48 RFC 8215 Local-Use NAT64
+  if (g[0] === 0x2002) return true; // 2002::/16 6to4
+  if (g[0] === 0x2001 && g[1] === 0x0000) return true; // 2001::/32 Teredo
+  if (g[0] === 0x0100 && g[1] === 0 && g[2] === 0 && g[3] === 0) return true; // 100::/64 discard
+  if (g[0] === 0x2001 && g[1] === 0x0db8) return true; // 2001:db8::/32 documentation
+  if (g[0] === 0x2001 && ((g[1] === 0x0002 && g[2] === 0) || (g[1] & 0xfff0) === 0x0010 || (g[1] & 0xfff0) === 0x0020)) return true; // benchmarking / ORCHID
   if ((g[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
   if ((g[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
   if ((g[0] & 0xffc0) === 0xfec0) return true; // fec0::/10 deprecated site-local
   if ((g[0] & 0xff00) === 0xff00) return true; // ff00::/8 multicast
-  if (g[0] === 0x0100 && g[1] === 0 && g[2] === 0 && g[3] === 0) return true; // 100::/64 discard
-  if (g[0] === 0x2001 && g[1] === 0x0db8) return true; // 2001:db8::/32 documentation
   return false;
 }
 
@@ -110,11 +115,19 @@ function isPrivateOrSpecialIpv6(ip: string): boolean {
  * 生产 SSRF 防护：判断目标主机名是否为内网 IP、回环地址、云元数据地址或内部域名。
  */
 export function isForbiddenProductionHost(hostname: string): boolean {
-  const clean = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  let clean = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
   if (!clean) return true;
+  const zoneIdx = clean.indexOf('%');
+  if (zoneIdx >= 0) {
+    const withoutZone = clean.slice(0, zoneIdx);
+    if (net.isIP(withoutZone) === 6) return isPrivateOrSpecialIpv6(withoutZone);
+    return true;
+  }
   const ipKind = net.isIP(clean);
   if (ipKind === 4) return isPrivateOrSpecialIpv4(clean);
   if (ipKind === 6) return isPrivateOrSpecialIpv6(clean);
+  // 拦截非规范数字/八进制/十六进制 IPv4 写法（如 0177.0.0.1、0x7f.0.0.1、127.1）
+  if (clean.split('.').every((part) => /^(?:0x[0-9a-f]+|\d+)$/i.test(part))) return true;
   if (
     clean === 'localhost'
     || clean.endsWith('.localhost')
