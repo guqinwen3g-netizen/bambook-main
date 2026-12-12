@@ -13,6 +13,7 @@ export * from './formFooter';
 export * from './data';
 export * from './patterns';
 export * from './overlays';
+export * from './AiGuideOverlay';
 export * from './ai';
 export * from './shell';
 

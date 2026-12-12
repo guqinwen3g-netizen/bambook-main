@@ -125,13 +125,14 @@ export function AIBadge({ icon = AssistantEyes, size }: { icon?: LucideIcon; siz
 export const Kbd = ({ children }: { children: React.ReactNode }) => <kbd className="mist-kbd">{uiText(children)}</kbd>;
 
 /* ───────────── Segmented / Tabs ───────────── */
-export type Option<V extends string> = { value: V; label?: React.ReactNode; icon?: LucideIcon; ariaLabel?: string; count?: number };
+export type Option<V extends string> = { value: V; label?: React.ReactNode; icon?: LucideIcon; ariaLabel?: string; count?: number; guideKey?: string; guideLabel?: string };
 /** 分段器：2–4 个互斥视图（今天/本周、列表/看板）。 */
 export function Segmented<V extends string>({ options, value, onChange, ariaLabel }: { options: Option<V>[]; value: V; onChange: (v: V) => void; ariaLabel?: string }) {
   return (
     <div className="mist-seg" role="group" aria-label={uiText(ariaLabel)} data-mist-scroll="x">
       {options.map(o => (
-        <button key={o.value} type="button" aria-pressed={o.value === value} aria-label={uiText(o.ariaLabel)} onClick={() => onChange(o.value)}>
+        <button key={o.value} type="button" aria-pressed={o.value === value} aria-label={uiText(o.ariaLabel)}
+          data-ai-guide={o.guideKey} data-ai-guide-label={o.guideLabel} onClick={() => onChange(o.value)}>
           {o.icon && <Icon icon={o.icon} size="sm" />}{uiText(o.label)}
         </button>
       ))}
@@ -173,6 +174,7 @@ export function Tabs<V extends string>({ options, value, onChange }: { options: 
     <div className="mist-tabs" role="tablist" data-mist-scroll="x" {...keyboard.listProps}>
       {options.map(o => (
         <button key={o.value} type="button" role="tab" aria-selected={o.value === value}
+          data-ai-guide={o.guideKey} data-ai-guide-label={o.guideLabel}
           {...keyboard.tabProps(o.value)} onClick={() => onChange(o.value)}>
           {o.icon && <Icon icon={o.icon} size="sm" />}{uiText(o.label)}{o.count != null && <span className="mist-tab-count">{o.count}</span>}
         </button>

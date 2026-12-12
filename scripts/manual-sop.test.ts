@@ -37,3 +37,7 @@ it('resolves cross-SOP links and their heading fragments while leaving external 
  const dom=new JSDOM(html),links=[...dom.window.document.querySelectorAll('a')];
  expect(links.map(link=>link.getAttribute('href'))).toEqual(['#sop-agent-tasks','#sop-agent-tasks-开始条件','https://example.com',null]);dom.window.close();
 });
+
+it('orders all five text SOPs cleanly with signatures-and-seals first',()=>{
+ expect(sops.map(sop=>sop.name)).toEqual(['signatures-and-seals','mail-receiving','platform-ai','agent-tasks','agent-connections']);
+});

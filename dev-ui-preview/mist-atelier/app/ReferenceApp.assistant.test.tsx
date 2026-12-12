@@ -67,7 +67,7 @@ it('discards an activity response from a previous workspace before rendering the
 });
 async function send(question:string){const drawer=getByRole(document.body,'dialog',{name:uiText('小竹')}),field=getByRole(drawer,'textbox',{name:uiText('输入问题')}) as HTMLTextAreaElement;await act(async()=>{Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')!.set!.call(field,question);field.dispatchEvent(new Event('input',{bubbles:true}));});await click(getByRole(drawer,'button',{name:uiText('发送')}));}
 it('keeps the original drawer and local overview without an automatic model request',async()=>{await mount();const drawer=await open();expect(drawer.textContent).not.toContain('本地记录查询');expect(drawer.textContent).not.toContain('尚未连接模型服务');expect(bridge.fetch).not.toHaveBeenCalled();expect(queryByRole(drawer,'button',{name:'完整版'})).not.toBeNull();});
-it('sends no record by default, only the explicit question and bounded history',async()=>{bridge.fetch.mockResolvedValue(response({mode:'read_only',text:'Review this suggestion.',revision:2,sources:[]}));await mount();await open();await send('What should happen next?');expect(bridge.fetch).toHaveBeenCalledTimes(1);const [path,init]=bridge.fetch.mock.calls[0];expect(path).toBe('/api/mist/workspaces/workspace-a/assistant');expect(JSON.parse(init.body)).toEqual({message:'What should happen next?',history:[],sourceIds:[],currentView:'orders/detail'});expect(init.headers['X-Test-Auth']).toBe('authenticated');expect(document.body.textContent).toContain('Review this suggestion.');expect(bridge.workspace.run).not.toHaveBeenCalled();});
+it('sends no record by default, only the explicit question, bounded history, and current page guide context',async()=>{bridge.fetch.mockResolvedValue(response({mode:'read_only',text:'Review this suggestion.',revision:2,sources:[]}));await mount();await open();await send('What should happen next?');expect(bridge.fetch).toHaveBeenCalledTimes(1);const [path,init]=bridge.fetch.mock.calls[0];expect(path).toBe('/api/mist/workspaces/workspace-a/assistant');expect(JSON.parse(init.body)).toEqual({message:'What should happen next?',history:[],sourceIds:[],currentView:'orders/detail',pageTargets:[],pageContext:{view:'orders/detail',pageLabel:'订单详情',recordLabel:'SO-ONE',roleLabel:'业务员'}});expect(init.headers['X-Test-Auth']).toBe('authenticated');expect(document.body.textContent).toContain('Review this suggestion.');expect(bridge.workspace.run).not.toHaveBeenCalled();});
 it('includes the current order only after selection and opens its returned source',async()=>{bridge.fetch.mockResolvedValue(response({mode:'read_only',text:'Selected-source reply.',revision:2,sources:[{id:'orders:order-a',entityId:'order-a',label:'SO-ONE',view:'orders/detail'}]}));await mount();const drawer=await open();await click(getByRole(drawer,'button',{name:'引用当前来源：SO-ONE'}));await send('Review this order.');expect(JSON.parse(bridge.fetch.mock.calls[0][1].body).sourceIds).toEqual(['orders:order-a']);await click(getByRole(drawer,'button',{name:'SO-ONE'}));expect(new URLSearchParams(location.search).get('view')).toBe('orders/detail');expect(new URLSearchParams(location.search).get('id')).toBe('order-a');});
 it('keeps a failed question with retry and never claims a business write',async()=>{bridge.fetch.mockResolvedValueOnce(response({error:{message:'Server model unavailable'}},false)).mockResolvedValueOnce(response({mode:'read_only',text:'Retried suggestion.',revision:2,sources:[]}));await mount();const drawer=await open();await send('Keep this question.');expect(drawer.textContent).toContain('Keep this question.');expect(drawer.textContent).toContain('Server model unavailable');await click(getByRole(drawer,'button',{name:'重试此问题'}));expect(JSON.parse(bridge.fetch.mock.calls[1][1].body).message).toBe('Keep this question.');expect(drawer.textContent).toContain('Retried suggestion.');expect(bridge.workspace.run).not.toHaveBeenCalled();});
 it('rejects a returned source whose entity differs from the requested source',async()=>{bridge.fetch.mockResolvedValue(response({mode:'read_only',text:'Mismatched response',revision:2,sources:[{id:'orders:order-a',entityId:'other-order',label:'Wrong order',view:'orders/detail'}]}));await mount();const drawer=await open();await click(getByRole(drawer,'button',{name:'引用当前来源：SO-ONE'}));await send('Review source');expect(drawer.textContent).toContain('助手响应格式无效');expect(drawer.textContent).not.toContain('Mismatched response');expect(queryByRole(drawer,'button',{name:'Wrong order'})).toBeNull();});
@@ -174,6 +174,75 @@ it('accepts extended backend source types (quotations, productions, payables, cl
   expect(drawer.textContent).toContain('面料工艺核价');
   expect(drawer.textContent).not.toContain('助手响应格式无效');
   expect(queryByRole(drawer, 'button', { name: 'QT-26-001' })).not.toBeNull();
+});
+
+it('renders ManualLink in topbar and opens offline /manual/ in a new window from command palette', async () => {
+  const openSpy = vi.spyOn(window, 'open').mockReturnValue(null);
+  await mount();
+  const topbarManual = host.querySelector<HTMLAnchorElement>('a[data-ai-guide="topbar.manual"]');
+  expect(topbarManual).not.toBeNull();
+  expect(topbarManual?.getAttribute('target')).toBe('_blank');
+  expect(topbarManual?.getAttribute('rel')).toBe('noopener noreferrer');
+  expect(topbarManual?.getAttribute('href')).toContain('/manual/');
+
+  await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true, cancelable: true })));
+  const manualCmd = getByRole(document.body, 'button', { name: /使用手册与岗位上手/ });
+  await click(manualCmd);
+  expect(openSpy).toHaveBeenCalledWith(expect.stringContaining('/manual/'), '_blank', 'noopener,noreferrer');
+  expect(new URLSearchParams(location.search).get('view')).toBe('orders/detail');
+});
+
+it('shows floating trigger capsule, toggles via Cmd/Ctrl+J, displays context summary, and starts local/AI in-place guide', async () => {
+  await mount();
+  // Floating capsule visible when closed and user has AI permission
+  const trigger = getByRole(document.body, 'button', { name: uiText('唤出小竹') });
+  expect(trigger).not.toBeNull();
+  await click(trigger);
+  const drawer = getByRole(document.body, 'dialog', { name: uiText('小竹') });
+  expect(drawer.textContent).toContain('订单详情 · SO-ONE');
+  expect(drawer.textContent).toContain('业务员');
+
+  // Pressing Cmd+J again toggles the floating panel closed
+  await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', metaKey: true, bubbles: true, cancelable: true })));
+  expect(queryByRole(document.body, 'dialog', { name: uiText('小竹') })).toBeNull();
+
+  // Local 0-latency guide when visible page-level anchors exist
+  const rootEl = host.querySelector('.mist-root')!;
+  const targetBtn = document.createElement('button');
+  targetBtn.dataset.aiGuide = 'order-detail.approval';
+  targetBtn.dataset.aiGuideLabel = '提交审批';
+  targetBtn.textContent = '提交审批';
+  targetBtn.getBoundingClientRect = () => ({ x: 40, y: 80, left: 40, top: 80, width: 120, height: 36, right: 160, bottom: 116, toJSON: () => ({}) });
+  rootEl.append(targetBtn);
+
+  const reopened = await open();
+  await click(getByRole(reopened, 'button', { name: uiText('在当前页引导我') }));
+  expect(bridge.fetch).not.toHaveBeenCalled();
+  expect(document.body.querySelector('.mist-guide-spotlight')).not.toBeNull();
+  expect(queryByRole(document.body, 'button', { name: uiText('展开小竹') })).not.toBeNull();
+
+  // End local guide, remove page target, verify AI fallback request sends pageTargets/pageContext and auto-starts returned guideSteps
+  await click(getByRole(document.body, 'button', { name: uiText('结束引导') }));
+  targetBtn.remove();
+  bridge.fetch.mockResolvedValueOnce(response({
+    mode: 'read_only',
+    text: '先打开顶栏手册或按下方步骤操作。',
+    revision: 2,
+    sources: [],
+    guideSteps: [{ target: 'topbar.manual', title: '查阅使用手册', tip: '随时新窗口打开离线岗位手册。' }],
+  }));
+  const manualAnchor = host.querySelector<HTMLElement>('a[data-ai-guide="topbar.manual"]')!;
+  manualAnchor.getBoundingClientRect = () => ({ x: 900, y: 12, left: 900, top: 12, width: 32, height: 32, right: 932, bottom: 44, toJSON: () => ({}) });
+
+  await click(getByRole(document.body, 'button', { name: uiText('展开小竹') }));
+  const expanded = getByRole(document.body, 'dialog', { name: uiText('小竹') });
+  await click(getByRole(expanded, 'button', { name: uiText('在当前页引导我') }));
+  expect(bridge.fetch).toHaveBeenCalledTimes(1);
+  const reqBody = JSON.parse(bridge.fetch.mock.calls[0][1].body);
+  expect(reqBody.pageContext).toEqual({ view: 'orders/detail', pageLabel: '订单详情', recordLabel: 'SO-ONE', roleLabel: '业务员' });
+  expect(reqBody.pageTargets).toEqual([{ key: 'topbar.manual', label: '使用手册', kind: 'link' }]);
+  expect(document.body.querySelector('.mist-guide-spotlight')).not.toBeNull();
+  expect(queryByRole(document.body, 'button', { name: uiText('展开小竹') })).not.toBeNull();
 });
 
 function readLocalPreference(){return JSON.parse(localStorage.getItem('bambook.device.locale')!);}

@@ -884,6 +884,8 @@ export function FabricCostCalculatorPanel({
                 icon={ArrowRight}
                 loading={busy}
                 disabled={disabled || !canWrite || !preview.result}
+                data-ai-guide="pricing.fabric.calc-apply"
+                data-ai-guide-label={uiText('带入退税外币定价试算')}
                 onClick={() => void applyToPricing()}
               >
                 {uiText('带入退税外币定价试算')}
@@ -1634,7 +1636,7 @@ export function FabricCostStandardsPanel() {
           tools={
             canAdmin ? (
               <div className="mist-row" style={{ gap: 8 }}>
-                <Button size="sm" icon={Upload} disabled={disabled} onClick={openMatImport}>
+                <Button size="sm" icon={Upload} disabled={disabled} data-ai-guide="pricing.fabric.import-materials" data-ai-guide-label={uiText('批量导入原料参考价')} onClick={openMatImport}>
                   {uiText('批量导入原料参考价')}
                 </Button>
                 <Button size="sm" icon={Plus} disabled={disabled} onClick={openNewMaterial}>
@@ -1658,7 +1660,7 @@ export function FabricCostStandardsPanel() {
           title={uiText('供应商面料核价标准表')}
           tools={
             canAdmin ? (
-              <Button size="sm" variant="primary" icon={Plus} disabled={disabled} onClick={openNewStandard}>
+              <Button size="sm" variant="primary" icon={Plus} disabled={disabled} data-ai-guide="pricing.fabric.new-standard" data-ai-guide-label={uiText('新建核价标准')} onClick={openNewStandard}>
                 {uiText('新建核价标准')}
               </Button>
             ) : undefined

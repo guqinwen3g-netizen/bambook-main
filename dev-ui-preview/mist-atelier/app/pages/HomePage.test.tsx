@@ -269,8 +269,13 @@ it('offers zero-knowledge onboarding shortcuts to Manual and Ask Xiaozhu on an e
   const hero=host.querySelector('.mist-hero')!;
   expect(hero.textContent).toContain('按岗位上手');
   expect(hero.textContent).toContain('问小竹');
-  await click(button('按岗位上手',hero));
-  expect(go).toHaveBeenCalledWith('manual');
+  const manualLink=hero.querySelector<HTMLAnchorElement>('a[data-ai-guide="home.manual"]')!;
+  expect(manualLink).toBeTruthy();
+  expect(manualLink.getAttribute('href')).toContain('/manual/');
+  expect(manualLink.target).toBe('_blank');
+  expect(manualLink.rel).toContain('noopener');
+  expect(manualLink.rel).toContain('noreferrer');
+  expect(go).not.toHaveBeenCalledWith('manual');
   await click(button('问小竹',hero));
   expect(openAI).toHaveBeenCalledWith('我是新入职员工，请按我当前的岗位权限，告诉我第一步应该做什么。');
 

@@ -2,7 +2,13 @@ import { withResponseLocale } from './responseLanguage';
 import {describe,it,expect,vi,afterEach} from 'vitest';
 import {createMistState,type MistWorkspaceEnvelope} from '../shared/mistWorkspace';
 import type {TokenPayload} from '../auth/service';
-import {getMistAssistantStatus,runMistAssistant,type MistAssistantDependencies} from './assistant';
+import {
+  createGuideBlockDeltaFilter,
+  extractGuideSteps,
+  getMistAssistantStatus,
+  runMistAssistant,
+  type MistAssistantDependencies,
+} from './assistant';
 function fixture(){let i=0;const state=createMistState({id:()=>`assistant-test-${++i}`,now:'2026-10-13T00:00:00Z',actorName:'测试人'},'empty');state.orders.push({id:'order',code:'SO-TEST',type:'garment',customerId:'customer',customer:'测试客户',season:'AW',lines:1,qty:2,amount:20,currency:'USD',due:'2026-11-01',progress:0,state:'待生产',tone:'neutral',owner:'测试人',img:'coat',checklist:[],handoffAt:null,createdAt:'2026-10-13T00:00:00Z',updatedAt:'2026-10-13T00:00:00Z'});state.invoices.push({id:'invoice',code:'CI-TEST',orderId:'order',order:'SO-TEST',customer:'测试客户',due:'2026-11-01',amount:20,open:20,currency:'USD'});state.contacts.push({id:'private-contact',customerId:'customer',name:'不应发送的联系人',role:'采购',email:'private@example.test',phone:'secret-phone',tone:'neutral'});const workspace:MistWorkspaceEnvelope={id:'workspace',ownerId:'user',name:'测试公司',revision:7,state};const actor={userId:'user',roles:[],permissions:['ai:chat','orders:read','invoices:read','risk:read'],authorizationLoaded:true,departmentIds:[]} as unknown as TokenPayload;const complete=vi.fn(async(_input:any)=> '根据 SO-TEST，这里是可审阅建议。');const deps:MistAssistantDependencies={providers:()=>[{id:'primary',baseUrl:'https://model.invalid/v1',apiKey:'server-only-test-secret',model:'test-model'}],complete};return{workspace,actor,complete,deps};}
 afterEach(()=>{vi.unstubAllEnvs();vi.unstubAllGlobals();});
 it('includes the selected order quantity and unit from its visible lines',async()=>{
@@ -147,7 +153,7 @@ it('limits each user to 1 concurrent assistant request and rejects queue overflo
   await Promise.all([first, second, third]);
 });
 
-it('grounds pure software-guide prompts from ManualPage and home without pulling unrelated tenant quotations or leaking permission codes', async () => {
+it('grounds pure software-guide prompts from pricing and home without pulling unrelated tenant quotations or leaking permission codes', async () => {
   const f = fixture();
   const fullActor = {
     ...f.actor,
@@ -163,7 +169,7 @@ it('grounds pure software-guide prompts from ManualPage and home without pulling
   const res = await runMistAssistant({
     workspace: f.workspace,
     actor: fullActor,
-    body: { message: '请简述面料工艺核价、维护原料参考价及生成报价的操作路径。', currentView: 'manual' },
+    body: { message: '请简述面料工艺核价、维护原料参考价及生成报价的操作路径。', currentView: 'pricing' },
   }, f.deps);
   expect(res.sources).toEqual([]);
   const call0 = f.complete.mock.calls[0][0];
@@ -183,4 +189,137 @@ it('grounds pure software-guide prompts from ManualPage and home without pulling
   const sent1 = JSON.stringify(f.complete.mock.calls[1][0].messages);
   expect(sent1).toContain('softwareGuide');
   expect(sent1).toContain('我的工作');
+});
+
+describe('In-place AI spotlight guide protocol', () => {
+  it('injects validated pageTargets into facts, strips guide fence during streaming, and filters out non-whitelisted keys', async () => {
+    const f = fixture();
+    const streamedChunks: string[] = [];
+    const streamingComplete = vi.fn(async (input: any) => {
+      const pieces = [
+        '按以下两步即可完成当前页录入。\n\n`',
+        '``bam',
+        'book-guide\n',
+        '[{"target":"orders.create","title":"新建销售订单","tip":"点击这里开始录单。"},',
+        '{"target":"admin.secret-button","title":"越权按钮","tip":"不应透出"},',
+        '{"target":"orders.bulk-import","title":"批量导入订单","tip":"上传模板批量建草稿。"}]\n```',
+      ];
+      for (const piece of pieces) input.onDelta?.(piece);
+      return pieces.join('');
+    });
+
+    const result = await runMistAssistant(
+      {
+        ...f,
+        onDelta: chunk => streamedChunks.push(chunk),
+        body: {
+          message: '引导我操作当前页',
+          currentView: 'orders',
+          pageTargets: [
+            { key: 'orders.create', label: '新建订单', kind: 'button' },
+            { key: 'orders.bulk-import', label: '批量导入', kind: 'button' },
+          ],
+        },
+      },
+      { ...f.deps, complete: streamingComplete },
+    );
+
+    // 验证事实与提示词注入
+    const sent = streamingComplete.mock.calls[0][0];
+    expect(sent.systemPrompt).toContain('bambook-guide');
+    expect(JSON.stringify(sent.messages)).toContain('currentPageTargets');
+    expect(JSON.stringify(sent.messages)).toContain('orders.bulk-import');
+
+    // 验证流式推送绝不闪烁裸 ```bambook-guide 或 JSON
+    const streamed = streamedChunks.join('');
+    expect(streamed.trim()).toBe('按以下两步即可完成当前页录入。');
+    expect(streamed).not.toContain('bambook-guide');
+    expect(streamed).not.toContain('orders.create');
+
+    // 验证最终响应干净正文 + 仅保留白名单 key
+    expect(result.text).toBe('按以下两步即可完成当前页录入。');
+    expect(result.guideSteps).toEqual([
+      { target: 'orders.create', title: '新建销售订单', tip: '点击这里开始录单。' },
+      { target: 'orders.bulk-import', title: '批量导入订单', tip: '上传模板批量建草稿。' },
+    ]);
+  });
+
+  it('extractGuideSteps enforces whitelist, deduplicates targets, caps at 6 steps, and degrades safely on invalid JSON', () => {
+    const allowed = new Set(['a.1', 'a.2', 'a.3', 'a.4', 'a.5', 'a.6', 'a.7']);
+    const raw = [
+      '操作说明。',
+      '```bambook-guide',
+      JSON.stringify([
+        { target: 'a.1', title: '第一步', tip: '执行第一步' },
+        { target: 'a.1', title: '重复', tip: '应被去重' },
+        { target: 'hallucinated.key', title: '幻觉', tip: '应被过滤' },
+        { target: 'a.2', title: '第二步', tip: '执行第二步' },
+        { target: 'a.3', title: '第三步', tip: '执行第三步' },
+        { target: 'a.4', title: '第四步', tip: '执行第四步' },
+        { target: 'a.5', title: '第五步', tip: '执行第五步' },
+        { target: 'a.6', title: '第六步', tip: '执行第六步' },
+        { target: 'a.7', title: '第七步', tip: '超过6步应截断' },
+      ]),
+      '```',
+    ].join('\n');
+
+    const extracted = extractGuideSteps(raw, allowed);
+    expect(extracted.text).toBe('操作说明。');
+    expect(extracted.guideSteps).toHaveLength(6);
+    expect(extracted.guideSteps.map(s => s.target)).toEqual(['a.1', 'a.2', 'a.3', 'a.4', 'a.5', 'a.6']);
+
+    const broken = extractGuideSteps('先点按钮。\n```bambook-guide\n{bad json\n```', allowed);
+    expect(broken.text).toBe('先点按钮。');
+    expect(broken.guideSteps).toEqual([]);
+  });
+
+  it('preserves ordinary code fences during delta filtering and flushes trailing backticks safely', () => {
+    const out: string[] = [];
+    const filter = createGuideBlockDeltaFilter(chunk => out.push(chunk));
+    filter.push('示例：\n`');
+    filter.push('``json\n{"ok":true}\n``');
+    filter.push('`');
+    filter.flush();
+    expect(out.join('')).toBe('示例：\n```json\n{"ok":true}\n```');
+  });
+
+  it('rejects invalid or oversized pageTargets and pageContext payloads, and injects valid pageContext into facts', async () => {
+    const f = fixture();
+    const oversized = Array.from({ length: 41 }, (_, i) => ({ key: `k.${i}`, label: `项 ${i}` }));
+    for (const badBody of [
+      { message: '引导', pageTargets: oversized },
+      { message: '引导', pageTargets: [{ key: 'invalid key!', label: '按钮' }] },
+      { message: '引导', pageTargets: [{ key: 'orders.create', label: '按钮', extra: 'nope' }] },
+      { message: '引导', pageTargets: 'not-an-array' },
+      { message: '引导', pageContext: { view: 'bad view!', pageLabel: '订单' } },
+      { message: '引导', pageContext: { pageLabel: 'x'.repeat(81) } },
+      { message: '引导', pageContext: { unknown: 'nope' } },
+    ]) {
+      await expect(runMistAssistant({ ...f, body: badBody }, f.deps)).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    }
+    expect(f.complete).not.toHaveBeenCalled();
+
+    await runMistAssistant({
+      ...f,
+      body: {
+        message: '这张单下一步做什么',
+        pageContext: {
+          view: 'orders/detail',
+          pageLabel: '订单详情',
+          recordLabel: 'SO-TEST',
+          roleLabel: '跟单业务员',
+        },
+      },
+    }, f.deps);
+    const sent = f.complete.mock.calls[0][0];
+    expect(sent.systemPrompt).toContain('currentPageContext');
+    const facts = JSON.parse(sent.messages[0].content.split('\n').slice(1).join('\n'));
+    expect(facts.currentPage).toBe('订单详情');
+    expect(facts.currentPageContext).toEqual({
+      view: 'orders/detail',
+      pageLabel: '订单详情',
+      recordLabel: 'SO-TEST',
+      roleLabel: '跟单业务员',
+    });
+  });
 });

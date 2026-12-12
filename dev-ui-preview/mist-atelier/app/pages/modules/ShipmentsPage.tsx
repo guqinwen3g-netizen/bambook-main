@@ -971,7 +971,7 @@ export function ShipmentsPage() {
     } },
     { key: 'stage', header: '阶段', width: '112px', render: s => state ? <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={s.hiddenCount ? 'neutral' : STAGE_TONE[shipmentStage(state, s)]}>{s.hiddenCount ? uiText('部分可见') : uiText(shipmentStageLabel(s, shipmentStage(state, s), isDomesticShipment(state, s)))}</Pill>{shipmentFlags(state, s, day).map(flag => <small key={flag.key} className="mist-tone-bad">{uiText(flag.label)}</small>)}</div> : null },
   ];
-  const canCreate = business ? <Button variant="primary" icon={Plus} disabled={!state || hasOrderContext && !sourceOrder} onClick={() => setEditing('new')}>{uiText("新建出运")}</Button> : undefined;
+  const canCreate = business ? <Button variant="primary" icon={Plus} disabled={!state || hasOrderContext && !sourceOrder} data-ai-guide="shipments.create" data-ai-guide-label={uiText("新建出运")} onClick={() => setEditing('new')}>{uiText("新建出运")}</Button> : undefined;
   const empty = domainRows.length
     ? <EmptyState icon={SearchX} title={uiText("没有符合条件的出运")} description={uiText("换个关键词或清除筛选。")} action={<Button onClick={() => { setQuery(''); setStageFilter('all'); setFlagFilter('all'); setCustomerFilter('all'); setFactoryFilter('all'); }}>{uiText("清除筛选")}</Button>} />
     : <EmptyState icon={Ship} title={uiText(invalidSource ? '来源不匹配' : sourceOrder ? '本订单还没有出运' : `还没有${domain === 'fabric' ? '面料' : '成衣'}出运`)} description={invalidSource ? uiText('请返回来源订单重新进入。') : undefined} action={canCreate && !invalidSource ? <Button icon={Plus} onClick={() => setEditing('new')}>{uiText("新建出运")}</Button> : undefined} />;
@@ -1063,8 +1063,8 @@ export function ShipmentsPage() {
             else go('shipments', undefined, customerFilter !== 'all' ? { customerId: customerFilter } : {}, { keepScroll: true });
           }}
           options={[
-            { value: 'plans', label: '出运计划', count: domainPlansCount },
-            { value: 'execution', label: '出运执行', count: domainRows.filter(s => s.state !== 'cancelled').length },
+            { value: 'plans', label: '出运计划', count: domainPlansCount, guideKey: 'shipments.tab.plans', guideLabel: uiText('出运计划') },
+            { value: 'execution', label: '出运执行', count: domainRows.filter(s => s.state !== 'cancelled').length, guideKey: 'shipments.tab.list', guideLabel: uiText('出运执行') },
           ]}
         />
       </div>
@@ -1257,7 +1257,7 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
         { label: domestic ? '更新国内物流' : '更新运输安排', icon: Anchor, onClick: onTransport, reason: logisticsReason, hidden: closed },
         { label:'登记工厂交运', icon:Ship, onClick:onFactoryHandover, reason:logisticsReason, hidden:closed || !s.handoff || !hasFactory || !!s.factoryHandover },
         { label: domestic ? '完成发货准备' : '完成单证准备', icon: CheckCircle2, onClick: onReady, primary: stage === 'logistics' && !blocker, reason: logisticsReason || blocker || false, hidden: s.state !== 'preparing' },
-        { label: domestic ? '登记实际发货' : s.mode === 'air' ? '登记实际起飞' : '登记实际离港', icon: s.mode === 'air' ? Plane : Ship, onClick: onDepart, primary: stage === 'departure', reason: departReason, hidden: s.state !== 'ready' },
+        { label: domestic ? '登记实际发货' : s.mode === 'air' ? '登记实际起飞' : '登记实际离港', icon: s.mode === 'air' ? Plane : Ship, onClick: onDepart, primary: stage === 'departure', reason: departReason, hidden: s.state !== 'ready', guideKey: 'shipment-detail.depart', guideLabel: domestic ? '登记实际发货' : s.mode === 'air' ? '登记实际起飞' : '登记实际离港' },
         { label: domestic ? '登记到达目的地' : '登记到港', onClick: onArrive, primary: s.state === 'departed' && !s.arrival && !s.delivered, hidden: s.state !== 'departed' || !!s.arrival },
         { label: '登记客户签收', onClick: onDeliver, primary: s.state === 'departed' && !!s.arrival && !s.delivered, hidden: s.state !== 'departed' || !!s.delivered },
         { label: domestic ? '撤回误登记到达' : '撤回误登记到港', onClick: onReverseArrive, reason: shipmentArrivalReversalBlocker(s) || false, hidden: s.state !== 'departed' || !s.arrival || !!s.delivered },
@@ -1414,13 +1414,13 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
         return (
           <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }} data-shipment-doc-actions>
             {missingCiOrders.length > 0 && (
-              <Button size="sm" icon={FilePlus2} disabled={locked || !!ciGenBlocker} title={ciGenBlocker ? uiText(ciGenBlocker) : undefined} onClick={() => onGenerateDoc('CI', missingCiOrders.length === 1 ? missingCiOrders[0] : undefined)}>{uiText("生成 CI")}</Button>
+              <Button size="sm" icon={FilePlus2} disabled={locked || !!ciGenBlocker} title={ciGenBlocker ? uiText(ciGenBlocker) : undefined} data-ai-guide="shipment-detail.ci" data-ai-guide-label={uiText("生成商业发票 CI")} onClick={() => onGenerateDoc('CI', missingCiOrders.length === 1 ? missingCiOrders[0] : undefined)}>{uiText("生成 CI")}</Button>
             )}
             {!hasIssuedPl && (
-              <Button size="sm" icon={FilePlus2} disabled={locked || !!plGenBlocker} title={plGenBlocker ? uiText(plGenBlocker) : undefined} onClick={() => onGenerateDoc('PL')}>{uiText("生成 PL")}</Button>
+              <Button size="sm" icon={FilePlus2} disabled={locked || !!plGenBlocker} title={plGenBlocker ? uiText(plGenBlocker) : undefined} data-ai-guide="shipment-detail.pl" data-ai-guide-label={uiText("生成装箱单 PL")} onClick={() => onGenerateDoc('PL')}>{uiText("生成 PL")}</Button>
             )}
             {customs.length === 0 && (
-              <Button size="sm" icon={Stamp} disabled={locked} onClick={onCreateCustomsDraft}>{uiText("一键建报关草稿")}</Button>
+              <Button size="sm" icon={Stamp} disabled={locked} data-ai-guide="shipment-detail.customs" data-ai-guide-label={uiText("一键建报关草稿")} onClick={onCreateCustomsDraft}>{uiText("一键建报关草稿")}</Button>
             )}
           </div>
         );
@@ -1444,13 +1444,13 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
           </span>;
         } },
       ]} /> : <span className="mist-note">{uiText("尚无单据")}</span>}
-      {customs.map(row => (
+      {customs.map((row, idx) => (
         <div key={row.id} className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }} data-shipment-customs={row.id}>
           <Mono>{row.code}</Mono>
           <Pill tone={row.status === 'cleared' ? 'ok' : row.status === 'submitted' ? 'accent' : 'warn'}>{uiText(status[row.status] || row.status)}</Pill>
           {row.declarationNo && <span className="mist-note">{row.declarationNo}</span>}
           <span className="mist-spacer" />
-          {onCustoms && <Button size="sm" variant="quiet" onClick={() => onCustoms(row.id)}>{uiText(row.status === 'draft' ? '完善报关商品项' : '查看报关')}</Button>}
+          {onCustoms && <Button size="sm" variant="quiet" data-ai-guide={idx === 0 ? 'shipment-detail.customs' : undefined} data-ai-guide-label={idx === 0 ? uiText(row.status === 'draft' ? '完善报关商品项' : '查看报关') : undefined} onClick={() => onCustoms(row.id)}>{uiText(row.status === 'draft' ? '完善报关商品项' : '查看报关')}</Button>}
         </div>
       ))}
     </DetailBlock>}

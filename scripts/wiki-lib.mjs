@@ -15,7 +15,7 @@ export const SITE = path.join(WIKI, 'site');
 
 export const STATUS_LABEL = { draft: '草稿', written: '已撰写', verified: '已核验' };
 export const VERDICT_LABEL = { current: '有效', stale: '需复核', unverified: '未核验', 'unknown-commit': '版本不可考' };
-export const PART_ORDER = ['开始使用', '我的事务', '客户与市场', '订单履约', '财务与成本', '平台与管理', '附录'];
+export const PART_ORDER = ['开始与冷启动', '日常工作与协作', '客户与开发打样', '核价、报价与接单', '采购、生产与质检', '仓储、出运与单证', '结算、财务与售后'];
 
 const gitRaw = (...args) => {
   try {

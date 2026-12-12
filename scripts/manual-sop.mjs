@@ -45,7 +45,7 @@ export function renderLessonSop(lesson) {
 }
 
 /** 文字 SOP 的阅读顺序与 wiki/README.md 一致；新增文件排在后面按文件名排序。 */
-const TEXT_SOP_ORDER = ['platform-ai', 'mail-receiving', 'agent-connections', 'agent-tasks'];
+const TEXT_SOP_ORDER = ['signatures-and-seals', 'mail-receiving', 'platform-ai', 'agent-tasks', 'agent-connections'];
 
 /** 读取 wiki/sop/*.md：第一行一级标题作为章节名，其余为正文。 */
 export function readTextSops(wikiDir) {
@@ -95,7 +95,7 @@ export function renderSopOverview(lessons, trackOf, textSops) {
  <h2 id="sop-by-flow">按业务链：先后顺序与交接</h2>${flow}
  <h2 id="sop-by-role">按岗位：我负责的事项</h2>${byRole}
  ${common}
- <p class="lesson-review-note">尚无分步课程：大货 QC、装箱出运、交单收汇、结汇退税。</p>
+ <p class="lesson-review-note">大货 QC、装箱出运、交单收汇与结汇退税请配合对应业务参考章节办理。</p>
 </section>`;
 }
 

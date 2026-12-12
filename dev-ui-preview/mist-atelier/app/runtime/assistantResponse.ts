@@ -7,13 +7,23 @@ export type AssistantResponseSource = {
   entityId: string;
 };
 
+export type AssistantGuideStep = {
+  target: string;
+  title: string;
+  tip: string;
+};
+
 export type AssistantResponsePayload = {
   mode: 'read_only';
   text: string;
   revision: number;
   sources: AssistantResponseSource[];
   truncated?: boolean;
+  guideSteps?: AssistantGuideStep[];
 };
+
+const GUIDE_TARGET_KEY_RE = /^[a-z0-9][a-z0-9._-]{0,79}$/i;
+const MAX_GUIDE_STEPS = 6;
 
 const VIEW_ALLOWED_PREFIXES: Readonly<Record<string, readonly string[]>> = {
   'orders/detail': ['orders', 'internalDeliveries'],
@@ -58,12 +68,32 @@ export function isValidAssistantSource(
   return rawId === item.entityId;
 }
 
+export function isValidAssistantGuideStep(step: unknown): step is AssistantGuideStep {
+  if (!step || typeof step !== 'object' || Array.isArray(step)) return false;
+  const item = step as Record<string, unknown>;
+  if (typeof item.target !== 'string' || !GUIDE_TARGET_KEY_RE.test(item.target.trim())) return false;
+  if (typeof item.title !== 'string') return false;
+  if (typeof item.tip !== 'string') return false;
+  const title = item.title.trim();
+  const tip = item.tip.trim();
+  if (!title || title.length > 40) return false;
+  if (!tip || tip.length > 120) return false;
+  return true;
+}
+
 export function isValidAssistantResult(
   result: unknown,
   requestedSourceIds: readonly string[],
 ): result is AssistantResponsePayload {
   if (!result || typeof result !== 'object' || Array.isArray(result)) return false;
   const payload = result as Record<string, unknown>;
+  const validGuideSteps =
+    payload.guideSteps === undefined
+    || (
+      Array.isArray(payload.guideSteps)
+      && payload.guideSteps.length <= MAX_GUIDE_STEPS
+      && payload.guideSteps.every(isValidAssistantGuideStep)
+    );
   return (
     payload.mode === 'read_only'
     && typeof payload.text === 'string'
@@ -71,5 +101,21 @@ export function isValidAssistantResult(
     && Number.isSafeInteger(payload.revision)
     && Array.isArray(payload.sources)
     && payload.sources.every(source => isValidAssistantSource(source, requestedSourceIds))
+    && validGuideSteps
   );
+}
+
+export function parseAssistantGuideSteps(payload: Pick<AssistantResponsePayload, 'guideSteps'>): AssistantGuideStep[] {
+  if (!Array.isArray(payload.guideSteps)) return [];
+  const seen = new Set<string>();
+  const steps: AssistantGuideStep[] = [];
+  for (const step of payload.guideSteps) {
+    if (steps.length >= MAX_GUIDE_STEPS) break;
+    if (!isValidAssistantGuideStep(step)) continue;
+    const target = step.target.trim();
+    if (seen.has(target)) continue;
+    seen.add(target);
+    steps.push({ target, title: step.title.trim(), tip: step.tip.trim() });
+  }
+  return steps;
 }
