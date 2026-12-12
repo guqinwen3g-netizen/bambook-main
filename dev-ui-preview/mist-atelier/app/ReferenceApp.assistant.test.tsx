@@ -191,7 +191,7 @@ it('renders ManualLink in topbar and opens offline /manual/ in a new window from
   expect(topbarManual?.getAttribute('href')).toContain('/manual/');
 
   await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true, cancelable: true })));
-  const manualCmd = getByRole(document.body, 'button', { name: /使用手册与岗位上手/ });
+  const manualCmd = getByRole(document.body, 'option', { name: /使用手册与岗位上手/ });
   await click(manualCmd);
   expect(openSpy).toHaveBeenCalledWith(expect.stringContaining('/manual/'), '_blank', 'noopener,noreferrer');
   expect(new URLSearchParams(location.search).get('view')).toBe('orders/detail');

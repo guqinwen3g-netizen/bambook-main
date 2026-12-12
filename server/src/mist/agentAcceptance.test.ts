@@ -21,7 +21,7 @@ beforeEach(async () => { directory = await fs.mkdtemp(path.join(tmpdir(), 'agent
 afterEach(async () => { await Promise.all(clients.splice(0).map(c => c.close())); await Promise.all(servers.splice(0).map(s => new Promise<void>(r => { s.close(() => r()); s.closeAllConnections(); }))); vi.unstubAllEnvs(); await fs.rm(directory, { recursive: true, force: true }); });
 
 async function connect(profileId: string | null, mode: 'read' | 'operate' = 'operate') {
-  const local = createMistLocalRuntime({ directory }), app = createMistServer(undefined, { local }), human = request.agent(app);
+  const local = createMistLocalRuntime({ directory }), app = createMistServer(undefined, { local, rateLimits: { mcpMaxPerMin: 0 } }), human = request.agent(app);
   await human.get('/api/mist/session').expect(200);
   if (profileId) await human.post('/api/mist/session').send({ profileId }).expect(200);
   const workspace = (await human.get('/api/mist/workspaces/default').expect(200)).body.workspace;

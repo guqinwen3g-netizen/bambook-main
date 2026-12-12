@@ -115,7 +115,7 @@ describe('会话撤销与强制改密', () => {
     a.get('/bambook/api/hr/teams/mine', (_req, res) => res.json({ ok: true }));
     return a;
   };
-  const tokenAt = (iat: number) => jwt.sign({ userId: 'u1', roles: ['owner'], iat }, SECRET);
+  const tokenAt = (iat: number, extra: Record<string, unknown> = {}) => jwt.sign({ userId: 'u1', roles: ['owner'], iat, ...extra }, SECRET);
 
   it('令牌签发早于 sessionsRevokedAt → 401 SESSION_REVOKED；之后签发的令牌放行', async () => {
     const at = new Date('2026-10-16T04:00:00Z');
@@ -125,6 +125,28 @@ describe('会话撤销与强制改密', () => {
     invalidateAccountStatusCache('u1');
     const fresh = await request(a).get('/probe').set(auth(tokenAt(Math.floor(at.getTime() / 1000) + 5)));
     expect(fresh.status).toBe(200);
+  });
+
+  it('续签令牌优先按 credentialIssuedAt 判定撤销，防止较新 iat 绕过强制踢下线', async () => {
+    const at = new Date('2026-10-16T04:00:00Z');
+    const revokedSec = Math.floor(at.getTime() / 1000);
+    const a = app({ sessionsRevokedAt: at.toISOString() });
+
+    // 续签后 iat 晚于撤销时间，但原始 credentialIssuedAt 早于撤销时间 → 必须拦截
+    const renewedOldSession = tokenAt(revokedSec + 120, { credentialIssuedAt: revokedSec - 30 });
+    const blocked = await request(a).get('/probe').set(auth(renewedOldSession));
+    expect(blocked.status).toBe(401);
+    expect(blocked.body.error).toBe('SESSION_REVOKED');
+
+    // 重新登录后 credentialIssuedAt 晚于撤销时间 → 放行
+    invalidateAccountStatusCache('u1');
+    const freshCredential = tokenAt(revokedSec + 120, { credentialIssuedAt: revokedSec + 10 });
+    expect((await request(a).get('/probe').set(auth(freshCredential))).status).toBe(200);
+
+    // 非有限数字的 credentialIssuedAt 回退到 iat 判定
+    invalidateAccountStatusCache('u1');
+    const fallbackBlocked = tokenAt(revokedSec - 15, { credentialIssuedAt: 'invalid' });
+    expect((await request(a).get('/probe').set(auth(fallbackBlocked))).status).toBe(401);
   });
 
   it('待强制改密：只能走 /api/auth/*，业务接口的读写都 403 PASSWORD_CHANGE_REQUIRED', async () => {

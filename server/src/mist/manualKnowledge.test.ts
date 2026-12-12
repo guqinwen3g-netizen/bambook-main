@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { isPureSoftwareGuideQuestion, needsSoftwareGuide, preloadManualGuidesForQuestion, resetManualKnowledgeCache, searchManualGuides, viewDisplayLabel } from './manualKnowledge';
+import { isPureSoftwareGuideQuestion, listBuiltinGuides, needsSoftwareGuide, preloadManualGuidesForQuestion, resetManualKnowledgeCache, searchManualGuides, viewDisplayLabel } from './manualKnowledge';
 
 describe('manualKnowledge software operation retrieval', () => {
   it('detects UI/operation questions without triggering on generic chat', () => {
@@ -308,5 +308,106 @@ describe('manualKnowledge software operation retrieval', () => {
     expect(automations[0]?.content).toContain('每日工作汇总');
     expect(automations[0]?.content).toContain('立即试跑');
     expect(automations[0]?.content).not.toMatch(/\b[a-z]+:(?:read|write|admin|approve|reconcile|inspect|system)\b/i);
+  });
+
+  it('covers Wave 13–14 sync: packing range/assortment/tail-carton/weights, batch PO & payables 6-view/full-fill, safe CSV & BigInt voucher fx, and daily efficiency/unsaved guards', () => {
+    for (const q of [
+      '尾箱',
+      '分色分码',
+      '毛净重',
+      '批量填单价',
+      '合并采购',
+      '应付待办',
+      '未保存',
+      '自然排序',
+      '清除筛选',
+      '增量同步',
+      '公式注入',
+      '整数分位',
+    ]) {
+      expect(needsSoftwareGuide(q)).toBe(true);
+    }
+
+    const packing = searchManualGuides('装箱单按箱号段区间批量生成、分色分码、同时生成尾箱、卷号和必填毛净重校验怎么用？', { currentView: 'shipments' });
+    expect(packing[0]?.id).toBe('builtin:shipment-docs-departure');
+    expect(packing[0]?.content).toContain('同时生成尾箱');
+    expect(packing[0]?.content).toContain('每箱统一分色分码');
+    expect(packing[0]?.content).toContain('毛重不得小于净重');
+
+    const batchPo = searchManualGuides('批量合并采购怎么按供应商自动带出默认币种和付款条件、批量填单价，以及应付待办 6 视图多字段搜索和全额快捷填入怎么用？', { currentView: 'procurement' });
+    expect(batchPo[0]?.id).toBe('builtin:batch-procurement-and-payables-ux');
+    expect(batchPo[0]?.content).toContain('默认币种');
+    expect(batchPo[0]?.content).toContain('批量填单价');
+    expect(batchPo[0]?.content).toContain('6 个视图');
+    expect(batchPo[0]?.content).toContain('全额');
+    expect(batchPo[0]?.content).toContain('未保存离开确认');
+
+    const csvVoucher = searchManualGuides('财务台账和报表导出的安全 CSV 怎么防 Excel 乱码、防公式注入保留负金额与文件名清洗？月度会计凭证怎么避免 1 分尾差？', { currentView: 'payment-vouchers' });
+    expect(csvVoucher[0]?.id).toBe('builtin:finance-receipts-fx-close');
+    expect(csvVoucher[0]?.content).toContain('UTF-8 BOM');
+    expect(csvVoucher[0]?.content).toContain('防公式注入');
+    expect(csvVoucher[0]?.content).toContain('合法负金额');
+    expect(csvVoucher[0]?.content).toContain('整数分位精确折算');
+
+    const efficiency = searchManualGuides('日常效率与防误操作护栏有哪些？快捷键全局搜索多词直达、未保存离开确认、中文自然排序、清除筛选和增量同步怎么用？', { currentView: 'home' });
+    expect(efficiency[0]?.id).toBe('builtin:daily-efficiency-and-guards');
+    expect(efficiency[0]?.content).toContain('⌘K');
+    expect(efficiency[0]?.content).toContain('未保存离开确认');
+    expect(efficiency[0]?.content).toContain('自然排序');
+    expect(efficiency[0]?.content).toContain('清除筛选');
+    expect(efficiency[0]?.content).toContain('增量比对刷新');
+  });
+
+  it('guarantees zero internal permission codes and zero dead links across all builtin guides and synced wiki chapters', () => {
+    const internalPermRe = /\b[a-z][a-z0-9_]*(?::[a-z0-9_]+)*:(?:read|write|admin|approve|reconcile|inspect|system)\b/i;
+    const builtins = listBuiltinGuides();
+    expect(builtins.length).toBeGreaterThanOrEqual(20);
+
+    const repoRoot = path.resolve(__dirname, '../../..');
+    const wikiPagesDir = path.join(repoRoot, 'wiki/pages');
+    const validSlugs = new Set(
+      fs.readdirSync(wikiPagesDir).filter(f => f.endsWith('.md')).map(f => f.replace(/\.md$/, '')),
+    );
+    const mdLinkRe = /\[[^\]]+\]\(([^)]+)\)/g;
+
+    for (const guide of builtins) {
+      expect(guide.title.trim().length).toBeGreaterThan(0);
+      expect(guide.content.trim().length).toBeGreaterThan(0);
+      expect(guide.content, `builtin ${guide.id} leaked internal permission code`).not.toMatch(internalPermRe);
+      for (const m of guide.content.matchAll(mdLinkRe)) {
+        const target = m[1].trim();
+        if (target.startsWith('#')) {
+          expect(validSlugs.has(target.slice(1)), `dead anchor ${target} in ${guide.id}`).toBe(true);
+        }
+      }
+    }
+
+    const syncedChapters = [
+      '00-阅读指引.md',
+      '60-装箱出运报关与信用证.md',
+      '70-采购结算票据与付款.md',
+      '72-财务核销结账与报表.md',
+    ];
+    for (const file of syncedChapters) {
+      const fullPath = path.join(wikiPagesDir, file);
+      const text = fs.readFileSync(fullPath, 'utf8');
+      expect(text, `wiki/pages/${file} leaked internal permission code`).not.toMatch(internalPermRe);
+
+      // Verify all markdown chapter cross-links (#slug) resolve to real wiki/pages/<slug>.md files
+      for (const m of text.matchAll(mdLinkRe)) {
+        const target = m[1].trim();
+        if (target.startsWith('#')) {
+          expect(validSlugs.has(target.slice(1)), `dead link ${target} in wiki/pages/${file}`).toBe(true);
+        }
+      }
+
+      // Verify all front-matter sources point to existing files in the repository
+      const fmMatch = text.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+      expect(fmMatch, `missing front-matter in wiki/pages/${file}`).toBeTruthy();
+      const sourceLines = [...(fmMatch?.[1].matchAll(/^\s+-\s+(.+)$/gm) ?? [])].map(x => x[1].trim());
+      for (const src of sourceLines) {
+        expect(fs.existsSync(path.join(repoRoot, src)), `dead source ${src} in wiki/pages/${file}`).toBe(true);
+      }
+    }
   });
 });

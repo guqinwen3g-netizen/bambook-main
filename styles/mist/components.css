@@ -371,15 +371,16 @@ div.mist-note, p.mist-note { display: flex; flex-wrap: wrap; margin-top: 2px; }
 .mist-palette { position: fixed; left: 50%; top: 14vh; transform: translateX(-50%); width: min(640px, 92vw); z-index: calc(var(--mist-z-overlay) + 1); border-radius: var(--mist-r-card); overflow: hidden; animation: mist-pop .3s var(--mist-ease) both; }
 @keyframes mist-pop { from { opacity: 0; transform: translate(-50%, 8px) scale(.98); } }
 .mist-palette-q { display: flex; align-items: center; gap: 12px; height: 60px; padding: 0 20px; border-bottom: 1px solid var(--mist-line); color: var(--mist-ink-3); }
-.mist-palette-q input { flex: 1; border: 0; outline: 0; background: none; font-size: 16px; color: var(--mist-ink); }
+.mist-palette-q input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; font-size: 16px; color: var(--mist-ink); }
 .mist-palette-list { max-height: 52vh; overflow-y: auto; padding-bottom: 4px; }
 .mist-palette-grp { padding: 10px 10px 4px; }
 .mist-palette-grp > small { display: block; padding: 4px 12px 6px; font-size: var(--mist-text-2xs); color: var(--mist-ink-3); }
-.mist-palette-it { width: 100%; display: flex; align-items: center; gap: 12px; padding: 9px 12px; border-radius: var(--mist-r-md); font-size: var(--mist-text-md); text-align: left; }
+.mist-palette-it { width: 100%; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 9px 12px; border-radius: var(--mist-r-md); font-size: var(--mist-text-md); text-align: left; overflow: hidden; overflow-wrap: anywhere; }
+.mist-palette-it > :not(.mist-tile):not(small) { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mist-palette-it:hover, .mist-palette-it[data-active] { background: var(--mist-accent-tint); }
 .mist-palette-it .mist-tile { width: 30px; height: 30px; border-radius: var(--mist-r-sm); overflow: hidden; }
 .mist-palette-it .mist-tile img { height: 26px; }
-.mist-palette-it small { margin-left: auto; font-size: var(--mist-text-xs); color: var(--mist-ink-3); }
+.mist-palette-it small { margin-left: auto; flex-shrink: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--mist-text-xs); color: var(--mist-ink-3); }
 .mist-palette-ft { display: flex; gap: 16px; padding: 12px 20px; font-size: var(--mist-text-2xs); color: var(--mist-ink-3); border-top: 1px solid var(--mist-line); margin-top: 6px; }
 
 .mist-drawer { position: fixed; right: 10px; top: 10px; bottom: 10px; width: 400px; max-width: calc(100vw - 20px); z-index: calc(var(--mist-z-overlay) + 1); border-radius: var(--mist-r-hero); display: flex; flex-direction: column; overflow: hidden; animation: mist-slide .4s var(--mist-ease) both; }
@@ -527,6 +528,8 @@ div.mist-note, p.mist-note { display: flex; flex-wrap: wrap; margin-top: 2px; }
   .mist-viewer-stage { margin: 0 8px 8px; }
 }
 @media (max-width: 640px) {
+  .mist-palette { top: max(12px, env(safe-area-inset-top)); width: calc(100vw - 16px); }
+  .mist-palette-list { max-height: min(56dvh, 420px); }
   /* 窄屏横向滚动页签/分段器右侧柔和渐隐提示，避免末项文字硬裁切 */
   .mist-tabs, .mist-seg, .mist-viewer-tabs {
     padding-right: 24px;

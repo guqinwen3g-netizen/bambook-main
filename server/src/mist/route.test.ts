@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it,vi } from 'vitest';
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { createMistRouter, defaultAgentDelegation } from './route';
+import { attachmentDisposition, createMistRouter, defaultAgentDelegation } from './route';
 import { MistRepository, type MistContract } from './repository';
 import * as mistContract from '../shared/mistWorkspace';
 import { MistPrivateFiles } from './files';
@@ -376,4 +376,193 @@ it('preserves existing Access-Control-Expose-Headers while exposing ETag without
     .expect(304);
   const expose304 = String(second.headers['access-control-expose-headers'] ?? '').split(',').map(s => s.trim());
   expect(expose304).toEqual(['X-Request-Id', 'Content-Disposition', 'ETag']);
+});
+
+describe('Wave 15 security rate limits, upload hot-path deduplication, and Content-Disposition hardening', () => {
+  it('enforces sliding-window rate limits on MCP, mail send, and mail sync with Retry-After, 401-before-429, agentSessionId isolation, and 0-disable semantics', async () => {
+    const repo = new MistRepository(new MemoryMistDatabase(), testContract, new MistPrivateFiles(root), auth.authorize);
+    const mailMock = {
+      send: vi.fn().mockResolvedValue({ workspace: { id: 'w' }, receipt: { requestId: 'r' }, send: { id: 's1' } }),
+      sync: vi.fn().mockResolvedValue({ workspace: { id: 'w' }, receipt: { requestId: 'r' }, sync: { count: 0 } }),
+    };
+    const limitedApp = express();
+    limitedApp.use(express.json());
+    limitedApp.use('/api/mist', createMistRouter({
+      repository: repo,
+      mail: mailMock as any,
+      rateLimits: {
+        mcpMaxPerMin: 2,
+        mailSendMaxPerMin: 2,
+        mailSyncMaxPerMin: 2,
+      },
+      authenticate: (req, res, next) => {
+        const id = req.headers['x-test-user'];
+        if (typeof id !== 'string') { res.status(401).json({ error: 'UNAUTHORIZED' }); return; }
+        const session = req.headers['x-test-agent-session'];
+        (req as any).actor = typeof session === 'string'
+          ? { ...testActor(id), actorKind: 'agent', agentSessionId: session, agentMode: 'read' }
+          : testActor(id);
+        next();
+      },
+    }));
+    const workspace = (await request(limitedApp).get('/api/mist/workspaces/default').set('x-test-user', 'owner').expect(200)).body.workspace;
+
+    // 401 must precede 429 and must not consume rate-limit quota
+    for (let i = 0; i < 4; i++) {
+      await request(limitedApp).post('/api/mist/mcp').send({ jsonrpc: '2.0', id: i, method: 'ping' }).expect(401);
+    }
+
+    // MCP rate limit by userId
+    await request(limitedApp).post('/api/mist/mcp').set('x-test-user', 'owner').send({ jsonrpc: '2.0', id: 1, method: 'ping' }).expect(200);
+    await request(limitedApp).post('/api/mist/mcp').set('x-test-user', 'owner').send({ jsonrpc: '2.0', id: 2, method: 'ping' }).expect(200);
+    const mcpLimited = await request(limitedApp).post('/api/mist/mcp').set('x-test-user', 'owner').send({ jsonrpc: '2.0', id: 3, method: 'ping' });
+    expect(mcpLimited.status).toBe(429);
+    expect(mcpLimited.body.error.code).toBe('MIST_MCP_RATE_LIMITED');
+    expect(Number(mcpLimited.headers['retry-after'])).toBeGreaterThan(0);
+
+    // MCP rate limit isolates per agentSessionId independently from userId and other sessions
+    await request(limitedApp).post('/api/mist/mcp').set('x-test-user', 'owner').set('x-test-agent-session', 'sess-a').send({ jsonrpc: '2.0', id: 4, method: 'ping' }).expect(200);
+    await request(limitedApp).post('/api/mist/mcp').set('x-test-user', 'owner').set('x-test-agent-session', 'sess-a').send({ jsonrpc: '2.0', id: 5, method: 'ping' }).expect(200);
+    const sessALimited = await request(limitedApp).post('/api/mist/mcp').set('x-test-user', 'owner').set('x-test-agent-session', 'sess-a').send({ jsonrpc: '2.0', id: 6, method: 'ping' });
+    expect(sessALimited.status).toBe(429);
+    await request(limitedApp).post('/api/mist/mcp').set('x-test-user', 'owner').set('x-test-agent-session', 'sess-b').send({ jsonrpc: '2.0', id: 7, method: 'ping' }).expect(200);
+
+    // Mail send rate limit
+    await request(limitedApp).post(`/api/mist/workspaces/${workspace.id}/email/sends`).set('x-test-user', 'owner').send({ requestKey: 'k1' }).expect(200);
+    await request(limitedApp).post(`/api/mist/workspaces/${workspace.id}/email/sends`).set('x-test-user', 'owner').send({ requestKey: 'k2' }).expect(200);
+    const sendLimited = await request(limitedApp).post(`/api/mist/workspaces/${workspace.id}/email/sends`).set('x-test-user', 'owner').send({ requestKey: 'k3' });
+    expect(sendLimited.status).toBe(429);
+    expect(sendLimited.body.error.code).toBe('MIST_MAIL_SEND_RATE_LIMITED');
+    expect(Number(sendLimited.headers['retry-after'])).toBeGreaterThan(0);
+    expect(mailMock.send).toHaveBeenCalledTimes(2);
+
+    // Mail sync rate limit
+    await request(limitedApp).post(`/api/mist/workspaces/${workspace.id}/email/accounts/acc-1/sync`).set('x-test-user', 'owner').send({}).expect(200);
+    await request(limitedApp).post(`/api/mist/workspaces/${workspace.id}/email/accounts/acc-1/sync`).set('x-test-user', 'owner').send({}).expect(200);
+    const syncLimited = await request(limitedApp).post(`/api/mist/workspaces/${workspace.id}/email/accounts/acc-1/sync`).set('x-test-user', 'owner').send({});
+    expect(syncLimited.status).toBe(429);
+    expect(syncLimited.body.error.code).toBe('MIST_MAIL_SYNC_RATE_LIMITED');
+    expect(Number(syncLimited.headers['retry-after'])).toBeGreaterThan(0);
+    expect(mailMock.sync).toHaveBeenCalledTimes(2);
+
+    // 0 disables rate limiting without falling back to default limit
+    const unlimitedApp = express();
+    unlimitedApp.use(express.json());
+    unlimitedApp.use('/api/mist', createMistRouter({
+      repository: repo,
+      mail: mailMock as any,
+      rateLimits: { mcpMaxPerMin: 0, mailSendMaxPerMin: 0, mailSyncMaxPerMin: 0 },
+      authenticate: (req, res, next) => {
+        const id = req.headers['x-test-user'];
+        if (typeof id !== 'string') { res.status(401).json({ error: 'UNAUTHORIZED' }); return; }
+        (req as any).actor = testActor(id);
+        next();
+      },
+    }));
+    for (let i = 0; i < 4; i++) {
+      await request(unlimitedApp).post('/api/mist/mcp').set('x-test-user', 'owner').send({ jsonrpc: '2.0', id: i, method: 'ping' }).expect(200);
+      await request(unlimitedApp).post(`/api/mist/workspaces/${workspace.id}/email/sends`).set('x-test-user', 'owner').send({ requestKey: `u-${i}` }).expect(200);
+      await request(unlimitedApp).post(`/api/mist/workspaces/${workspace.id}/email/accounts/acc-1/sync`).set('x-test-user', 'owner').send({}).expect(200);
+    }
+  });
+
+  it('uses lightweight revisionOf instead of full get on file upload, runs rate limit before DB, and returns 401 before 429', async () => {
+    const repo = new MistRepository(new MemoryMistDatabase(), testContract, new MistPrivateFiles(root), auth.authorize);
+    const uploadApp = express();
+    uploadApp.use(express.json());
+    uploadApp.use('/api/mist', createMistRouter({
+      repository: repo,
+      rateLimits: { fileUploadMaxPerMin: 2 },
+      authenticate: (req, res, next) => {
+        const id = req.headers['x-test-user'];
+        if (typeof id !== 'string') { res.status(401).json({ error: 'UNAUTHORIZED' }); return; }
+        (req as any).actor = testActor(id);
+        next();
+      },
+    }));
+    const workspace = (await request(uploadApp).get('/api/mist/workspaces/default').set('x-test-user', 'owner').expect(200)).body.workspace;
+
+    const getSpy = vi.spyOn(repo, 'get');
+    const revSpy = vi.spyOn(repo, 'revisionOf');
+
+    // Unauthenticated requests return 401 before rate limit or DB
+    for (let i = 0; i < 3; i++) {
+      await request(uploadApp).post(`/api/mist/workspaces/${workspace.id}/files`).field('requestId', `unauth-${i}`).field('expectedRevision', '0').expect(401);
+    }
+    expect(getSpy).not.toHaveBeenCalled();
+    expect(revSpy).not.toHaveBeenCalled();
+
+    // Non-member still gets 404 via revisionOf without calling get
+    await request(uploadApp).post(`/api/mist/workspaces/${workspace.id}/files`).set('x-test-user', 'other').field('requestId', 'other-1').field('expectedRevision', '0').attach('file', Buffer.from('x'), 'a.txt').expect(404);
+    expect(getSpy).not.toHaveBeenCalled();
+    expect(revSpy).toHaveBeenCalledTimes(1);
+
+    // Owner uploads succeed without calling repository.get
+    await request(uploadApp).post(`/api/mist/workspaces/${workspace.id}/files`).set('x-test-user', 'owner').field('requestId', 'up-1').field('expectedRevision', '0').attach('file', Buffer.from('one'), 'one.txt').expect(201);
+    await request(uploadApp).post(`/api/mist/workspaces/${workspace.id}/files`).set('x-test-user', 'owner').field('requestId', 'up-2').field('expectedRevision', '1').attach('file', Buffer.from('two'), 'two.txt').expect(201);
+    expect(getSpy).not.toHaveBeenCalled();
+    expect(revSpy).toHaveBeenCalledTimes(3);
+
+    // 3rd owner upload hits 429 BEFORE calling revisionOf (protects DB from flood)
+    const limited = await request(uploadApp).post(`/api/mist/workspaces/${workspace.id}/files`).set('x-test-user', 'owner').field('requestId', 'up-3').field('expectedRevision', '2').attach('file', Buffer.from('three'), 'three.txt');
+    expect(limited.status).toBe(429);
+    expect(limited.body.error.code).toBe('MIST_FILE_UPLOAD_RATE_LIMITED');
+    expect(Number(limited.headers['retry-after'])).toBeGreaterThan(0);
+    expect(getSpy).not.toHaveBeenCalled();
+    expect(revSpy).toHaveBeenCalledTimes(3);
+  });
+
+  it('formats RFC 5987 + sanitized ASCII Content-Disposition consistently across all 5 download routes', async () => {
+    // Pure helper edge cases
+    expect(attachmentDisposition("O'Brien (v1) *final*.pdf")).toBe(
+      `attachment; filename="O'Brien (v1) *final*.pdf"; filename*=UTF-8''O%27Brien%20%28v1%29%20%2Afinal%2A.pdf`,
+    );
+    expect(attachmentDisposition('报价单.pdf')).toBe(
+      `attachment; filename="download.pdf"; filename*=UTF-8''${encodeURIComponent('报价单.pdf')}`,
+    );
+    expect(attachmentDisposition('🎉🔥.xlsx')).toBe(
+      `attachment; filename="download.xlsx"; filename*=UTF-8''${encodeURIComponent('🎉🔥.xlsx')}`,
+    );
+    expect(attachmentDisposition('   \r\n\0  ')).toBe(
+      `attachment; filename="download"; filename*=UTF-8''download`,
+    );
+    const injected = attachmentDisposition('evil"\r\n/..\\;name.txt');
+    expect(injected).not.toMatch(/[\r\n\0]/);
+    expect(injected).toMatch(/^attachment; filename="[^"\\/;\r\n]+"; filename\*=UTF-8''/);
+    expect(injected).toContain('filename="evil_.._name.txt"');
+
+    // End-to-end verification across all 5 download endpoints
+    const repo = new MistRepository(new MemoryMistDatabase(), testContract, new MistPrivateFiles(root), auth.authorize);
+    const trickyName = "合同 (2026) O'Brien's *样本* 🎉.pdf";
+    const expectedHeader = attachmentDisposition(trickyName);
+    const bytes = new Uint8Array(Buffer.from('%PDF-1.4\n'));
+    vi.spyOn(repo, 'downloadTaskAttachment').mockResolvedValue({ file: { name: trickyName } as any, bytes });
+    vi.spyOn(repo, 'reviewFile').mockResolvedValue({ file: { name: trickyName } as any, bytes });
+    vi.spyOn(repo, 'previewCreditDocument').mockResolvedValue({ name: trickyName, sha256: 'abc', bytes } as any);
+    vi.spyOn(repo, 'downloadCreditDocument').mockResolvedValue({ name: trickyName, sha256: 'def', bytes } as any);
+    vi.spyOn(repo, 'download').mockResolvedValue({ file: { name: trickyName } as any, bytes, cutout: undefined } as any);
+
+    const dlApp = express();
+    dlApp.use('/api/mist', createMistRouter({
+      repository: repo,
+      authenticate: (req, res, next) => {
+        const id = req.headers['x-test-user'];
+        if (typeof id !== 'string') { res.status(401).json({ error: 'UNAUTHORIZED' }); return; }
+        (req as any).actor = testActor(id);
+        next();
+      },
+    }));
+
+    const endpoints = [
+      '/api/mist/workspaces/w1/agent-tasks/t1/attachments/f1',
+      '/api/mist/reviews/w1/r1/files/f1',
+      '/api/mist/workspaces/w1/credits/c1/versions/v1/preview.pdf',
+      '/api/mist/workspaces/w1/credits/c1/versions/v1/document.pdf',
+      '/api/mist/workspaces/w1/files/f1',
+    ];
+    for (const url of endpoints) {
+      const res = await request(dlApp).get(url).set('x-test-user', 'owner').expect(200);
+      expect(res.headers['content-disposition']).toBe(expectedHeader);
+    }
+  });
 });

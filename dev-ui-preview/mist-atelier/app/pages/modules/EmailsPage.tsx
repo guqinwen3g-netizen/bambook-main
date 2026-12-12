@@ -17,6 +17,8 @@ import { Events } from './fulfillmentKit';
 import { ActionBar, BUSINESS_TZ, DetailBlock, DetailBody, DetailSurface, shortWhen, todayIso, useCompactLayout, type ReasonedAction } from './pageKit';
 import { FileName } from '../../runtime/files';
 import { FailureNotice } from '../../runtime/FailureNotice';
+import { stableJson } from '../../../../../server/src/shared/stableJson';
+import { useUnsavedGuard } from './useUnsavedGuard';
 
 export type MailFolder = 'inbox' | 'drafts' | 'outbox' | 'sent' | 'archive' | 'trash';
 export type MailView = 'unread' | 'starred' | 'important' | 'followup' | 'unlinked';
@@ -146,7 +148,9 @@ export function EmailsPage() {
   const [accountId, setAccountId] = React.useState<string>('all'), [scope, setScope] = React.useState<MailScope>({ kind: 'folder', value: 'inbox' });
   const [query, setQuery] = React.useState(''), [category, setCategory] = React.useState('all');
   const [picked, setPicked] = React.useState<string | null>(route.id || null), [drawer, setDrawer] = React.useState(!!route.id);
-  const [compose, setCompose] = React.useState<Compose | null>(null), [followUp, setFollowUp] = React.useState<EmailMessage | null>(null);
+  const [compose, setCompose] = React.useState<Compose | null>(null), [composeKey, setComposeKey] = React.useState(0), [followUp, setFollowUp] = React.useState<EmailMessage | null>(null);
+  const composeGuardRef = React.useRef<{ guard: (proceed: () => void) => void; release: () => void; restore: () => void } | null>(null);
+  const openCompose = (next: Compose) => { setComposeKey(k => k + 1); setCompose(next); };
   const [selecting, setSelecting] = React.useState(false), [chosen, setChosen] = React.useState<string[]>([]), [purging, setPurging] = React.useState(false);
   const [failure, setFailure] = React.useState(''), [notice, setNotice] = React.useState<{ tone: Tone; title: string; text: string } | null>(null);
   const [accountsOpen, setAccountsOpen] = React.useState(false), [confirmResend, setConfirmResend] = React.useState<EmailSend | null>(null);
@@ -244,15 +248,24 @@ export function EmailsPage() {
   const unsettledCompose = React.useRef<string | null>(null);
   const confirmSend = async () => {
     const p = pendingSend; if (!p) return;
-    const result = await sendInput(p.input, p.requestKey, p.draftId, p.forwardOfId);
-    setPendingSend(null);
-    if (!result && p.source === 'compose') unsettledCompose.current = p.requestKey;
-    // 服务端拒绝（如意图冲突）时保留写信内容与草稿，便于修改后再发。
-    if (!result) return;
-    // fin63 等：邮件被服务器接受后才做业务登记；登记失败只提示，不影响已发出的邮件。
-    if (p.afterSent && result.send?.status === 'sent') await exec(p.afterSent, '已登记');
-    if (p.source === 'compose') setCompose(null);
-    else if (!result.send?.replayed) { setPicked(null); setDrawer(false); }
+    if (p.source === 'compose') composeGuardRef.current?.release();
+    try {
+      const result = await sendInput(p.input, p.requestKey, p.draftId, p.forwardOfId);
+      setPendingSend(null);
+      if (!result && p.source === 'compose') {
+        unsettledCompose.current = p.requestKey;
+        composeGuardRef.current?.restore();
+      }
+      // 服务端拒绝（如意图冲突）时保留写信内容与草稿，便于修改后再发。
+      if (!result) return;
+      // fin63 等：邮件被服务器接受后才做业务登记；登记失败只提示，不影响已发出的邮件。
+      if (p.afterSent && result.send?.status === 'sent') await exec(p.afterSent, '已登记');
+      if (p.source === 'compose') setCompose(null);
+      else if (!result.send?.replayed) { setPicked(null); setDrawer(false); }
+    } catch (problem) {
+      if (p.source === 'compose') composeGuardRef.current?.restore();
+      throw problem;
+    }
   };
   /** 草稿发送的请求编号由草稿与其最后修改时间确定：刷新或重开后再点发送仍是同一发送意图，不会另建发送记录。 */
   const sendDraft = (d: EmailDraft) => {
@@ -357,7 +370,7 @@ export function EmailsPage() {
   const navItem = (key: string, active: boolean, onClick: () => void, icon: React.ReactNode, label: React.ReactNode, badge?: number, title?: string) =>
     <button key={key} type="button" className="mist-mail-navitem" data-active={active || undefined} onClick={onClick} title={uiText(title)}>{icon}<span className="mist-mail-navlabel">{uiText(label)}</span>{badge ? <b>{badge}</b> : null}</button>;
   const nav = <nav className="mist-mail-nav" aria-label={uiText("邮箱与文件夹")} data-mist-scroll="x">
-    {can && <div className="mist-mail-compose"><Button variant="primary" icon={PenLine} disabled={!activeAccounts.length || locked} title={uiText(activeAccounts.length ? undefined : '尚未接入任何可用邮箱')} data-ai-guide="emails.compose" data-ai-guide-label={uiText("写邮件")} onClick={() => setCompose({ input: blankInput(defaultAccount) })}>{uiText("写邮件")}</Button></div>}
+    {can && <div className="mist-mail-compose"><Button variant="primary" icon={PenLine} disabled={!activeAccounts.length || locked} title={uiText(activeAccounts.length ? undefined : '尚未接入任何可用邮箱')} data-ai-guide="emails.compose" data-ai-guide-label={uiText("写邮件")} onClick={() => { const start = () => openCompose({ input: blankInput(defaultAccount) }); if (compose && composeGuardRef.current) composeGuardRef.current.guard(start); else start(); }}>{uiText("写邮件")}</Button></div>}
     <div className="mist-mail-navgroup">
       {FOLDERS.map(f => navItem(f.value, scope.kind === 'folder' && scope.value === f.value, () => changeScope({ kind: 'folder', value: f.value }), <f.icon size={15} />, f.label, f.value === 'inbox' ? messages.filter(m => m.folder === 'inbox' && !m.read).length : count({ kind: 'folder', value: f.value })))}
     </div>
@@ -386,7 +399,7 @@ export function EmailsPage() {
         : <MessageDetail message={selected.message} state={state} can={can} locked={locked} exec={exec} onOpen={(view, id) => go(view, id)} onRespond={mode => respond(selected.message, mode)} onFollowUp={() => setFollowUp(selected.message)} onDownload={id => void downloadAttachment(id)} />
     : <div className="mist-mail-read-empty"><EmptyState icon={MailOpen} title={uiText(rows.length ? '选择一封邮件阅读' : '没有可阅读的邮件')} description={loading ? uiText('正在读取邮箱') : undefined} compact /></div>;
   const sendCompose = async (input: EmailDraftInput, requestKey: string) => { if (compose) setPendingSend({ input, requestKey, ...(compose.id ? { draftId: compose.id } : {}), ...(compose.forwardOfId ? { forwardOfId: compose.forwardOfId } : {}), ...(compose.afterSent ? { afterSent: compose.afterSent } : {}), source: 'compose' }); };
-  const saveDraft = async (input: EmailDraftInput, id?: string) => { const receipt = await exec({ type: 'email.draft.save', payload: { ...(id ? { id } : {}), input } }, '草稿已保存'); if (receipt) setCompose(null); };
+  const saveDraft = async (input: EmailDraftInput, id?: string) => { const receipt = await exec({ type: 'email.draft.save', payload: { ...(id ? { id } : {}), input } }, '草稿已保存'); if (receipt) { setCompose(null); return true; } return false; };
   const createFollowUp = async (ownerId: string, due: string, note: string) => { if (followUp && await exec({ type: 'email.followUp', payload: { id: followUp.id, ownerId, due, note } }, '已生成跟进待办，并写入日历')) setFollowUp(null); };
   const selectedTitle = selected ? (selected.kind === 'draft' ? selected.draft.subject || '（无主题草稿）' : selected.kind === 'send' ? selected.send.subject : selected.message.subject) : '邮件';
   const selectedSub = selected?.kind === 'message' ? addressText([selected.message.from]) : selected?.kind === 'send' ? '待发送' : selected ? '草稿' : undefined;
@@ -402,7 +415,7 @@ export function EmailsPage() {
     {notice && <Banner tone={notice.tone} title={uiText(notice.title)} actions={<Button size="sm" onClick={() => setNotice(null)}>{uiText("知道了")}</Button>}>{notice.text}</Banner>}
     <div className="mist-mail" data-compact={compact || undefined}>
       {nav}
-      {compose && state ? <ComposePane key={compose.id || 'new'} state={state} initial={compose} locked={locked} onClose={() => setCompose(null)} onSave={saveDraft} onSend={sendCompose} /> : <>
+      {compose && state ? <ComposePane key={`${compose.id || 'new'}:${composeKey}`} state={state} initial={compose} locked={locked} guardRef={composeGuardRef} onClose={() => setCompose(null)} onSave={saveDraft} onSend={sendCompose} /> : <>
       <section className="mist-mail-listpane" aria-label={uiText("邮件列表")}>
         <div className="mist-mail-listhead">
           <h2 className="mist-mail-listtitle">{uiText(scopeLabel)}</h2><small className="mist-muted">{rows.length}{uiText(" 封")}</small><span className="mist-spacer" />
@@ -594,10 +607,29 @@ function SendDetail({ send: row, state, can, me, locked, onRetry, onVerify, onCo
   </DetailBody>;
 }
 
-function ComposePane({ state, initial, locked, onClose, onSave, onSend }: { state: MistState; initial: Compose; locked: boolean; onClose: () => void; onSave: (input: EmailDraftInput, id?: string) => Promise<void>; onSend: (input: EmailDraftInput, requestKey: string) => Promise<void> }) {
+function ComposePane({ state, initial, locked, guardRef, onClose, onSave, onSend }: { state: MistState; initial: Compose; locked: boolean; guardRef?: React.MutableRefObject<{ guard: (proceed: () => void) => void; release: () => void; restore: () => void } | null>; onClose: () => void; onSave: (input: EmailDraftInput, id?: string) => Promise<boolean>; onSend: (input: EmailDraftInput, requestKey: string) => Promise<void> }) {
   const [v, setV] = React.useState<EmailDraftInput>(initial.input), [showCc, setShowCc] = React.useState(!!(initial.input.cc || initial.input.bcc)), [picking, setPicking] = React.useState(false);
   /** 同一次编辑的发送请求编号保持不变：网络中断后再点发送，服务端按编号识别为同一封，不会重复投递。 */
   const [requestKey] = React.useState(newRequestKey);
+  const currentSnapshot = React.useMemo(() => stableJson(v), [v]);
+  const initialSnapshotRef = React.useRef<string | null>(null);
+  if (initialSnapshotRef.current === null) initialSnapshotRef.current = currentSnapshot;
+  const unsaved = useUnsavedGuard({ dirty: currentSnapshot !== initialSnapshotRef.current });
+  React.useLayoutEffect(() => {
+    if (!guardRef) return;
+    guardRef.current = { guard: unsaved.guard, release: unsaved.release, restore: unsaved.restore };
+    return () => { guardRef.current = null; };
+  }, [guardRef, unsaved.guard, unsaved.release, unsaved.restore]);
+  const handleSaveDraft = async () => {
+    unsaved.release();
+    try {
+      const ok = await onSave(v, initial.id);
+      if (!ok) unsaved.restore();
+    } catch (problem) {
+      unsaved.restore();
+      throw problem;
+    }
+  };
   const set = <K extends keyof EmailDraftInput>(key: K, value: EmailDraftInput[K]) => setV(prev => ({ ...prev, [key]: value }));
   const account = state.email.accounts.find(a => a.id === v.accountId);
   const senders = state.email.accounts.filter(a => !a.removed).flatMap(a => [a.address, ...a.aliases].map(address => ({ value: `${a.id}\n${address}`, label: `${a.displayName} <${address}>` })));
@@ -616,7 +648,7 @@ function ComposePane({ state, initial, locked, onClose, onSave, onSend }: { stat
   const [fileQuery, setFileQuery] = React.useState('');
   const files = [...state.files.filter(file => v.fileIds.includes(file.id)), ...state.files.filter(file => !v.fileIds.includes(file.id) && (!fileQuery.trim() || file.name.toLowerCase().includes(fileQuery.trim().toLowerCase()))).slice(0, 60)];
   return <section className="mist-mail-composer" aria-label={uiText(title)}>
-    <header className="mist-mail-composer-head"><h2 className="mist-mail-listtitle">{uiText(title)}</h2>{account && <small className="mist-muted">{account.displayName}</small>}<span className="mist-spacer" /><Button size="sm" variant="quiet" onClick={onClose}>{uiText("关闭")}</Button></header>
+    <header className="mist-mail-composer-head"><h2 className="mist-mail-listtitle">{uiText(title)}</h2>{account && <small className="mist-muted">{account.displayName}</small>}<span className="mist-spacer" /><Button size="sm" variant="quiet" onClick={() => unsaved.guard(onClose)}>{uiText("关闭")}</Button></header>
     <div className="mist-mail-composer-body">
     <div className="mist-mail-cform">
       <div className="mist-mail-crow"><span className="mist-mail-clabel">{uiText("发件人")}</span><Select aria-label={uiText("发件人")} value={`${v.accountId}\n${v.from}`} onChange={event => { const [accountId, from] = event.target.value.split('\n'); setV(prev => ({ ...prev, accountId, from })); }} options={senders} /></div>
@@ -641,14 +673,15 @@ function ComposePane({ state, initial, locked, onClose, onSave, onSend }: { stat
     </div>}
     </div>
     <footer className="mist-mail-composer-foot">
-      <div className="mist-mail-cbar"><Button variant="primary" icon={Send} disabled={locked || !!blocked} title={uiText(blocked || undefined)} onClick={() => void onSend(v, requestKey)}>{uiText("发送")}</Button><Button icon={PenLine} disabled={locked || !account} onClick={() => void onSave(v, initial.id)}>{uiText("保存草稿")}</Button>
+      <div className="mist-mail-cbar"><Button variant="primary" icon={Send} disabled={locked || !!blocked} title={uiText(blocked || undefined)} onClick={() => void onSend(v, requestKey)}>{uiText("发送")}</Button><Button icon={PenLine} disabled={locked || !account} onClick={() => void handleSaveDraft()}>{uiText("保存草稿")}</Button>
         <Button variant="quiet" icon={Paperclip} aria-expanded={picking} onClick={() => setPicking(open => !open)}>{uiText(v.fileIds.length ? `附件 ${v.fileIds.length}` : '公司文件')}</Button>
         <Button variant="quiet" icon={Upload} disabled={locked || uploading === '…'} onClick={() => uploadRef.current?.click()}>{uiText('上传附件')}</Button><input ref={uploadRef} type="file" multiple hidden aria-label={uiText('上传附件')} onChange={event => void upload(event.target.files)} />
         <Select aria-label={uiText("模板")} title={uiText("【】处替换为实际内容；签名取自邮箱账号设置")} value={v.template} onChange={event => applyTemplate(event.target.value)} placeholder={uiText("不使用模板")} options={templates.map(t => ({ value: t.value, label: t.label }))} />
-        <span className="mist-spacer" /><Button variant="quiet" onClick={onClose}>{uiText("取消")}</Button></div>
+        <span className="mist-spacer" /><Button variant="quiet" onClick={() => unsaved.guard(onClose)}>{uiText("取消")}</Button></div>
       {uploading && uploading !== '…' && <span className="mist-note mist-tone-bad">{uiText(uploading)}</span>}
       <span className="mist-note">{uiText(blocked ? `发送：${blocked}` : '发送后由发件服务器投递；结果不确定时会留在待发送，不会自动重发。')}</span>
     </footer>
+    {unsaved.dialog}
   </section>;
 }
 

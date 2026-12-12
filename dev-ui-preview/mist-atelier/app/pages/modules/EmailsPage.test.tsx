@@ -10,6 +10,7 @@ const session=vi.hoisted(()=>({denied:new Set<string>()}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store}));
 vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:'sales',displayName:'顾言'},sessionKey:'s',hasPermission:(p:string)=>!session.denied.has(p),canAccessView:()=>true}); return { useMistSession, useOptionalMistSession: useMistSession }; });
 import {EmailsPage,contactSuggestion,documentLinkSuggestions} from './EmailsPage';
+import {PageNavigationGuardContext,usePageNavigationController} from '../../../../../components/mist/pageNavigation';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
 let host:HTMLElement,root:Root;const go=vi.fn();let n=0;
 const ctx={id:()=>'id-'+(++n),now:'2026-10-14T02:00:00Z',actorName:'顾言'} as any;
@@ -453,4 +454,94 @@ it('exposes Wave 11 AI guide anchors, single primary action, and danger delete b
   expect(button('写邮件')?.getAttribute('data-variant')).toBe('primary');
   expect(button('回复')?.getAttribute('data-variant')).toBeNull();
   expect(button('删除')?.getAttribute('data-variant')).toBe('danger');
+});
+
+it('guards ComposePane against losing unsaved draft on close/cancel/navigation and releases/restores on save and send', async () => {
+  store.state = realState();
+  let attemptNav: (proceed: () => void) => void = p => p();
+  function GuardedMail() {
+    const ctrl = usePageNavigationController();
+    attemptNav = ctrl.attempt;
+    return (
+      <MistRoot>
+        <ToastProvider>
+          <Nav.Provider value={{ route: { view: 'emails' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+            <PageNavigationGuardContext.Provider value={ctrl.register}>
+              <EmailsPage />
+            </PageNavigationGuardContext.Provider>
+          </Nav.Provider>
+        </ToastProvider>
+      </MistRoot>
+    );
+  }
+  const typeField = (label: string, value: string) => {
+    const el = document.querySelector(`[aria-label="${label}"]`) as HTMLInputElement | HTMLTextAreaElement;
+    act(() => {
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value')!.set!.call(el, value);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+  act(() => root.render(<GuardedMail />));
+
+  // Clean compose closes immediately without dialog
+  await click(button('写邮件')!);
+  expect(document.querySelector('.mist-mail-composer')).not.toBeNull();
+  await click(button('取消')!);
+  expect(document.querySelector('.mist-mail-composer')).toBeNull();
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+  // Dirty compose guards close, cancel, and in-app navigation
+  await click(button('写邮件')!);
+  typeField('收件人', 'buyer@partner.test');
+  typeField('主题', 'PO-88 确认函');
+  typeField('正文', '请核对出运安排');
+
+  await click(button('关闭')!);
+  expect(document.body.textContent).toContain('离开此页面？');
+  await click(button('继续编辑')!);
+  expect((document.querySelector('[aria-label="主题"]') as HTMLInputElement).value).toBe('PO-88 确认函');
+
+  const navProceed = vi.fn();
+  act(() => attemptNav(navProceed));
+  expect(navProceed).not.toHaveBeenCalled();
+  expect(document.body.textContent).toContain('离开此页面？');
+  await click(button('继续编辑')!);
+
+  // Failed draft save restores guard
+  store.run.mockRejectedValueOnce(new Error('保存超时'));
+  await click(button('保存草稿')!);
+  expect(document.querySelector('.mist-mail-composer')).not.toBeNull();
+  await click(button('取消')!);
+  expect(document.body.textContent).toContain('离开此页面？');
+  await click(button('继续编辑')!);
+
+  // Cancelling send confirm dialog keeps compose dirty & guarded
+  await click(button('发送')!);
+  expect(document.body.textContent).toContain('确认发送');
+  await click([...document.querySelectorAll('button')].filter(b => b.textContent?.trim() === '取消').at(-1)!);
+  expect(document.querySelector('.mist-mail-composer')).not.toBeNull();
+
+  // Failed send restores guard
+  store.mail.mockRejectedValueOnce(new Error('SMTP 连接失败'));
+  await click(button('发送')!);
+  await click([...document.querySelectorAll('button')].filter(b => b.textContent?.trim() === '确认发送').at(-1)!);
+  expect(document.querySelector('.mist-mail-composer')).not.toBeNull();
+  await click(button('关闭')!);
+  expect(document.body.textContent).toContain('离开此页面？');
+  await click(button('继续编辑')!);
+
+  // Successful send releases guard and closes cleanly without dialog
+  store.mail.mockResolvedValueOnce({ send: { id: 'send-1', status: 'sent' } });
+  await click(button('发送')!);
+  await click([...document.querySelectorAll('button')].filter(b => b.textContent?.trim() === '确认发送').at(-1)!);
+  expect(document.querySelector('.mist-mail-composer')).toBeNull();
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+  // Successful draft save releases guard and closes cleanly
+  await click(button('写邮件')!);
+  typeField('主题', '第二封草稿');
+  store.run.mockResolvedValueOnce({ result: {} });
+  await click(button('保存草稿')!);
+  expect(document.querySelector('.mist-mail-composer')).toBeNull();
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
 });

@@ -3926,4 +3926,10 @@ export const reviewedEnglish: Record<string, string> = {
   "没有符合筛选的预警": "No matching alerts",
   "换一个类型筛选。": "Try another risk type filter.",
   "清除筛选": "Clear filters",
+  "搜索结果": "Search results",
+  "同意": "Approved",
+  "核对无误，批准": "Verified and approved",
+  "按条款放行": "Released per terms",
+  "请补充依据附件": "Please attach supporting evidence",
+  "单价/数量需复核": "Unit price / quantity requires review",
 };

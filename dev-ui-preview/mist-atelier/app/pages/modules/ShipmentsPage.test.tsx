@@ -14,6 +14,7 @@ const session=vi.hoisted(()=>({id:'biz',denied:new Set<string>()}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store}));
 vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:session.id,displayName:'经办人'},sessionKey:'s',hasPermission:(p:string)=>!session.denied.has(p),canAccessView:()=>true}); return { useMistSession, useOptionalMistSession: useMistSession }; });
 import {MistPresentedErrorContext} from '../../runtime/errorPresentation';
+import {PageNavigationGuardContext,usePageNavigationController} from '../../../../../components/mist/pageNavigation';
 import {ShipmentsPage,shipmentStage} from './ShipmentsPage';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
 let host:HTMLElement,root:Root;let presentedError:string|undefined;const go=vi.fn();
@@ -1009,4 +1010,116 @@ it('shows total active shipping plan count on the tab badge instead of 0 when co
   ];
   render();
   expect(getByRole(host, 'tab', { name: /出运计划\s*2/ })).toBeTruthy();
+});
+
+it('guards ShipmentEditor against losing unsaved changes, releases on save, and restores on failure', async () => {
+  const s = store.state!;
+  s.productions.push({ id: 'p', code: 'PR-1', orderId: 'o', lineId: 'l', order: 'SO-1', name: '大衣', factory: '工厂', qty: 10, due: '2026-11-01', pct: 100, img: 'coat', col: 'done' });
+  s.fulfillment.shippingTerms.push({ id: 't1', orderId: 'o', consignee: 'Cedar DC', mode: 'sea', partialAllowed: true, partialScope: 'line', evidence: '合同确认', checkedAt: '2026-10-10T00:00:00Z', checkedBy: '经办人' } as any);
+
+  let attemptNav: (proceed: () => void) => void = p => p();
+  function GuardedHost() {
+    const ctrl = usePageNavigationController();
+    attemptNav = ctrl.attempt;
+    return (
+      <MistRoot>
+        <ToastProvider>
+          <Nav.Provider value={{ route: { view: 'shipments' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+            <PageNavigationGuardContext.Provider value={ctrl.register}>
+              <MistPresentedErrorContext.Provider value={presentedError}>
+                <ShipmentsPage />
+              </MistPresentedErrorContext.Provider>
+            </PageNavigationGuardContext.Provider>
+          </Nav.Provider>
+        </ToastProvider>
+      </MistRoot>
+    );
+  }
+  act(() => root.render(<GuardedHost />));
+
+  // Clean form exits immediately without unsaved prompt
+  await click(getAllByRole(host, 'button', { name: '新建出运' })[0]);
+  await click(getByRole(host, 'button', { name: '返回货运管理' }));
+  expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+  expect(getAllByRole(host, 'button', { name: '新建出运' }).length).toBeGreaterThan(0);
+
+  // Dirty form intercepts BackLink and in-app navigation
+  await click(getAllByRole(host, 'button', { name: '新建出运' })[0]);
+  const select = getByRole(host, 'combobox', { name: '来源条目 1' }) as HTMLSelectElement;
+  act(() => { select.value = 'production:p'; select.dispatchEvent(new Event('change', { bubbles: true })); });
+  const qty = host.querySelector('input[type="number"]') as HTMLInputElement;
+  typeInto(qty, '6');
+
+  await click(getByRole(host, 'button', { name: '返回货运管理' }));
+  expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+  await click(getByRole(document.body, 'button', { name: '继续编辑' }));
+  expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+  expect((host.querySelector('input[type="number"]') as HTMLInputElement).value).toBe('6');
+
+  // In-app navigation is also intercepted
+  const navProceed = vi.fn();
+  act(() => attemptNav(navProceed));
+  expect(navProceed).not.toHaveBeenCalled();
+  expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+  await click(getByRole(document.body, 'button', { name: '继续编辑' }));
+
+  // Advance to step 3 and verify failed save restores guard, then successful save releases guard
+  await click(getByRole(host, 'button', { name: '下一步' }));
+  for (const [name, value] of [['起运港', '上海'], ['目的港', 'Felixstowe']]) {
+    act(() => fireEvent.change(getByRole(host, 'combobox', { name }), { target: { value: '__custom__' } }));
+    typeInto(getByRole(host, 'textbox', { name: `${name}（手动填写）` }) as HTMLInputElement, value);
+  }
+  await click(getByRole(host, 'button', { name: '下一步' }));
+  for (const label of ['拟发范围确认', '收货与贸易条款确认', '收款条件核对']) {
+    await click(getByRole(host, 'checkbox', { name: label }));
+  }
+
+  store.run.mockRejectedValueOnce(new Error('网络中断'));
+  await click(getByRole(host, 'button', { name: '提交后勤' }));
+  expect(host.textContent).toContain('网络中断');
+  // Guard restored after failure
+  await click(getByRole(host, 'button', { name: '返回货运管理' }));
+  expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+  await click(getByRole(document.body, 'button', { name: '继续编辑' }));
+
+  // Successful save releases guard and closes without dialog
+  store.run.mockResolvedValueOnce({ result: {} });
+  await click(getByRole(host, 'button', { name: '提交后勤' }));
+  expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+  expect(getAllByRole(host, 'button', { name: '新建出运' }).length).toBeGreaterThan(0);
+});
+
+it('guards PackingEditor against losing unsaved rows, releases on save, and restores on failure', async () => {
+  const s = store.state!;
+  s.fulfillment.shipments.push(shipment('pack-guard', { handoff: { scope: true, terms: true, payment: true, at: '2026-10-09T08:00:00Z', actor: '经办人' }, accepted: { at: '2026-10-09T09:00:00Z', actor: '后勤' } }));
+  s.fulfillment.packing.push(pack('pack-guard', 10));
+  render('pack-guard');
+
+  // Clean PackingEditor exits immediately without dialog
+  await click(getByRole(host, 'button', { name: '分配装箱' }));
+  await click(getByRole(host, 'button', { name: '返回出运详情' }));
+  expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+
+  // Edit carton -> dirty -> BackLink opens confirm dialog
+  await click(getByRole(host, 'button', { name: '分配装箱' }));
+  const carton = getByRole(host, 'textbox', { name: '箱号' }) as HTMLInputElement;
+  typeInto(carton, 'CTN-01');
+  await click(getByRole(host, 'button', { name: '返回出运详情' }));
+  expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+  await click(getByRole(document.body, 'button', { name: '继续编辑' }));
+  expect((getByRole(host, 'textbox', { name: '箱号' }) as HTMLInputElement).value).toBe('CTN-01');
+
+  // Failed save restores guard
+  store.run.mockRejectedValueOnce(new Error('装箱保存失败'));
+  await click(getByRole(host, 'button', { name: '保存装箱分配' }));
+  expect(host.textContent).toContain('装箱保存失败');
+  await click(getByRole(host, 'button', { name: '返回出运详情' }));
+  expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+  await click(getByRole(document.body, 'button', { name: '继续编辑' }));
+
+  // Successful save releases guard and closes cleanly
+  store.run.mockResolvedValueOnce({ result: {} });
+  await click(getByRole(host, 'button', { name: '保存装箱分配' }));
+  expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+  expect(host.querySelector('[data-packing-editor]')).toBeNull();
 });

@@ -648,31 +648,43 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
   // 抽屉是小竹的快捷形态；进入完整版时把这段对话接到小竹页并切到新会话，避免被上次历史任务覆盖。
   const expandAI=()=>{const history=aiHistory.current;if(history.length)conversation.setMessages(old=>[...old,...history]);aiHistory.current=[];setMsgs([]);setAI(false);setAiMinimized(false);go('assistant',undefined,history.length?{section:'drawer'}:undefined);};
   const openAI = (prompt?: string) => {if(!canAI || routeBase === 'assistant')return;setAI(true);setAiMinimized(false);setPalette(false);if(prompt)void send(prompt);};
+  const openAIRef = React.useRef(openAI);
+  openAIRef.current = openAI;
   const toggleAI = () => {if(!canAI || routeBase === 'assistant')return;setPalette(false);if(ai&&!aiMinimized){setAI(false);setAiMinimized(false);}else{setAI(true);setAiMinimized(false);}};
   useHotkey('k', () => { if (session.status === 'authenticated') setPalette(value => !value); }, { meta: true });
   useHotkey('j', () => { if (session.status === 'authenticated' && routeBase !== 'assistant') toggleAI(); }, { meta: true });
-  const commands: CommandItem[] = [
-    ...(state ? workspaceSearchRecords(state, view => session.canAccessView(view as View)).map(r => ({ id: r.view + '-' + r.id, group: r.group, label: r.label, hint: r.hint, keywords: r.keywords, icon: SEARCH_ICONS[r.group], run: () => go(r.view, r.id, r.target) })) : []),
-    ...sections.flatMap(section => section.items.map(item => ({ id: 'go-' + item.id, group: '跳转', label: item.label, hint: section.label, ...(item.id === 'customs' ? { keywords: '出口退税 退税 退税率 信用证 LC 报关 清关' } : {}), icon: item.icon, run: () => navigateModule(item.id) }))),
-    ...(canDevelopment ? DEVELOPMENT_LIST_TABS.flatMap(tab => {
-      const list = developmentListTarget(tab.value), create = developmentCreateTarget(tab.value);
-      return [
-        { id: 'go-development-' + tab.value, group: '跳转', label: tab.label, hint: '开发与寻样', keywords: '开发与寻样 ' + tab.label, run: () => go(list.view, list.id, list.target) },
-        ...(canCreateDevelopment ? [{ id: 'new-development-' + tab.value, group: '操作', label: tab.create, keywords: '新建 ' + tab.label, run: () => go(create.view, create.id, create.target) }] : []),
-      ];
-    }) : []),
-    { id: 'approvals', group: '操作', label: '审批与放行', keywords: '审批 待我审批 放行 付款申请', icon: ClipboardList, run: () => go('approvals') },
-    { id: 'notifications', group: '操作', label: '通知中心', keywords: '通知 提醒 未读 消息', icon: Bell, run: () => go('notifications') },
-    ...(!(platformOnly || platformCompany) ? [{ id: 'manual', group: '操作', label: '使用手册与岗位上手', keywords: '手册 新手 SOP 教程 岗位 引导 指南 怎么用', icon: BookOpen, run: () => { setPalette(false); openManualWindow(); } }] : []),
-    { id: 'theme', group: '操作', label: '切换深浅色', icon: Moon, run: toggleTheme },
-    ...(canAI && routeBase !== 'assistant' ? [{ id: 'ai', group: '操作', label: '问小竹', hint: '⌘ J', icon: Sparkles, run: ()=>openAI() }] : []),
-    ...(query.trim() ? [{ id: 'search-all', group: '搜索', label: '打开搜索结果页查看全部', keywords: query.trim(), icon: Search, run: () => go('search', undefined, { section: query.trim() }) }] : []),
-  ];
-  function navigateModule(id: string) {
+  const navigateModule = React.useCallback((id: string) => {
     if (id !== 'development') { go(id); return; }
     const target = developmentListTarget(lastDevelopmentTab.current ?? defaultDevelopmentTab);
     go(target.view, target.id, target.target);
-  }
+  }, [go, defaultDevelopmentTab]);
+  const baseCommands = React.useMemo<CommandItem[]>(() => {
+    if (!palette) return [];
+    const canView = (view: string) => session.canAccessView(view as View);
+    return [
+      ...(state ? workspaceSearchRecords(state, canView).map(r => ({ id: r.view + '-' + r.id, group: r.group, label: r.label, hint: r.hint, keywords: r.keywords, icon: SEARCH_ICONS[r.group], run: () => go(r.view, r.id, r.target) })) : []),
+      ...sections.flatMap(section => section.items.map(item => ({ id: 'go-' + item.id, group: '跳转', label: item.label, hint: section.label, ...(item.id === 'customs' ? { keywords: '出口退税 退税 退税率 信用证 LC 报关 清关' } : {}), icon: item.icon, run: () => navigateModule(item.id) }))),
+      ...(canDevelopment ? DEVELOPMENT_LIST_TABS.flatMap(tab => {
+        const list = developmentListTarget(tab.value), create = developmentCreateTarget(tab.value);
+        return [
+          { id: 'go-development-' + tab.value, group: '跳转', label: tab.label, hint: '开发与寻样', keywords: '开发与寻样 ' + tab.label, run: () => go(list.view, list.id, list.target) },
+          ...(canCreateDevelopment ? [{ id: 'new-development-' + tab.value, group: '操作', label: tab.create, keywords: '新建 ' + tab.label, run: () => go(create.view, create.id, create.target) }] : []),
+        ];
+      }) : []),
+      { id: 'approvals', group: '操作', label: '审批与放行', keywords: '审批 待我审批 放行 付款申请', icon: ClipboardList, run: () => go('approvals') },
+      { id: 'notifications', group: '操作', label: '通知中心', keywords: '通知 提醒 未读 消息', icon: Bell, run: () => go('notifications') },
+      ...(!(platformOnly || platformCompany) ? [{ id: 'manual', group: '操作', label: '使用手册与岗位上手', keywords: '手册 新手 SOP 教程 岗位 引导 指南 怎么用', icon: BookOpen, run: () => { setPalette(false); openManualWindow(); } }] : []),
+      { id: 'theme', group: '操作', label: '切换深浅色', icon: Moon, run: toggleTheme },
+      ...(canAI && routeBase !== 'assistant' ? [{ id: 'ai', group: '操作', label: '问小竹', hint: '⌘ J', icon: Sparkles, run: () => openAIRef.current() }] : []),
+    ];
+  }, [palette, state, session.canAccessView, sections, canDevelopment, canCreateDevelopment, platformOnly, platformCompany, toggleTheme, canAI, routeBase, go, navigateModule]);
+  const commands = React.useMemo<CommandItem[]>(() => {
+    if (!palette) return [];
+    const trimmed = query.trim();
+    return trimmed
+      ? [...baseCommands, { id: 'search-all', group: '搜索', label: '打开搜索结果页查看全部', keywords: trimmed, icon: Search, run: () => go('search', undefined, { section: trimmed }) }]
+      : baseCommands;
+  }, [palette, baseCommands, query, go]);
   const prefetchModule = React.useCallback((id: string) => {
     const warm = (component?: React.FC) => { if (component) void preloadPage(component).catch(() => undefined); };
     if (platformCompany && COMPANY_ADMIN_VIEWS.has(id)) { warm(PlatformCompanySettingsPage); return; }

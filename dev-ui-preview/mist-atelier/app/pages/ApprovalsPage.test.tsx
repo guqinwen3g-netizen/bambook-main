@@ -369,4 +369,98 @@ describe('Batch draft proposal confirmation (ApprovalsPage & XiaozhuProposalList
     expect(rejectBtn.getAttribute('data-variant')).toBe('danger');
     bridge.reviews.error = '';
   });
+
+  it('provides quick opinion chips, clears stale local errors on note/signature edit, enforces gates on Cmd/Ctrl+Enter, and shows toolbar clear-filter button', async () => {
+    bridge.reviews.rows = [
+      pendingRow('r-sig', 'PO-1 付款审批', { kind: 'payment', signatureRequired: true }),
+      pendingRow('r-ord', 'SO-2 主单审批', { kind: 'order', signatureRequired: false }),
+    ];
+    mount({ view: 'approvals', id: 'ws-1|r-sig', section: 'mine' });
+
+    // Toolbar clear-filter button appears whenever search query or kind filter is active (even with non-empty results)
+    expect(queryByRole(host, 'button', { name: '清除筛选' })).toBeNull();
+    const search = host.querySelector<HTMLInputElement>('input[type="search"], input[placeholder*="搜索"]')!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'PO-1');
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(host.textContent).toContain('PO-1 付款审批');
+    const clearBtn = getByRole(host, 'button', { name: '清除筛选' });
+    await act(async () => clearBtn.click());
+    expect(search.value).toBe('');
+    expect(queryByRole(host, 'button', { name: '清除筛选' })).toBeNull();
+
+    // Kind filter also reveals toolbar clear-filter button
+    await act(async () => getByRole(host, 'button', { name: '订单审批' }).click());
+    expect(getByRole(host, 'button', { name: '清除筛选' })).toBeTruthy();
+    await act(async () => getByRole(host, 'button', { name: '清除筛选' }).click());
+    expect(queryByRole(host, 'button', { name: '清除筛选' })).toBeNull();
+
+    // Quick opinion chips appear under note field
+    const quickBar = host.querySelector('[data-approval-quick-notes]') as HTMLElement;
+    expect(quickBar).not.toBeNull();
+    for (const phrase of ['同意', '核对无误，批准', '按条款放行', '请补充依据附件', '单价/数量需复核']) {
+      expect(getByRole(quickBar, 'button', { name: phrase })).toBeTruthy();
+      expect(reviewedEnglish[phrase]).toBeTruthy();
+    }
+
+    // Empty note + Cmd+Enter shows validation error and does not call decide
+    const textarea = getByLabelText(document.body, '审批意见') as HTMLTextAreaElement;
+    await act(async () => {
+      textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true }));
+    });
+    expect(host.textContent).toContain('请填写批准依据');
+    expect(bridge.reviews.decide).not.toHaveBeenCalled();
+
+    // Clicking a quick opinion chip fills note and clears stale local error
+    await act(async () => getByRole(quickBar, 'button', { name: '核对无误，批准' }).click());
+    expect(textarea.value).toBe('核对无误，批准');
+    expect(host.textContent).not.toContain('请填写批准依据');
+
+    // Still editable after clicking chip
+    typeNote('核对无误，批准，按期付款');
+    expect(textarea.value).toBe('核对无误，批准，按期付款');
+
+    // Signature-required item: Ctrl+Enter MUST NOT bypass signature gate
+    await act(async () => {
+      textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }));
+    });
+    expect(host.textContent).toContain('请先手写签字');
+    expect(bridge.reviews.decide).not.toHaveBeenCalled();
+
+    // Drawing a signature automatically clears stale local signature error
+    const pad = host.querySelector('.mist-signature-pad') as HTMLDivElement;
+    vi.spyOn(pad, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 300, height: 120, right: 300, bottom: 120, x: 0, y: 0, toJSON: () => ({}) } as DOMRect);
+    act(() => {
+      pad.dispatchEvent(new MouseEvent('pointerdown', { clientX: 20, clientY: 50, button: 0, bubbles: true }));
+      pad.dispatchEvent(new MouseEvent('pointermove', { clientX: 120, clientY: 60, button: 0, bubbles: true }));
+      pad.dispatchEvent(new MouseEvent('pointerup', { clientX: 120, clientY: 60, button: 0, bubbles: true }));
+    });
+    expect(host.textContent).not.toContain('请先手写签字');
+
+    // IME composing Cmd+Enter must not fire
+    await act(async () => {
+      textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, isComposing: true, bubbles: true, cancelable: true }));
+    });
+    expect(bridge.reviews.decide).not.toHaveBeenCalled();
+
+    // Busy gate must block Cmd+Enter
+    bridge.reviews.busy = true;
+    mount({ view: 'approvals', id: 'ws-1|r-sig', section: 'mine' });
+    await act(async () => {
+      (getByLabelText(document.body, '审批意见') as HTMLTextAreaElement).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true }));
+    });
+    expect(bridge.reviews.decide).not.toHaveBeenCalled();
+    bridge.reviews.busy = false;
+    mount({ view: 'approvals', id: 'ws-1|r-sig', section: 'mine' });
+
+    // Valid note + signature + Cmd+Enter approves with signature SVG
+    await act(async () => {
+      (getByLabelText(document.body, '审批意见') as HTMLTextAreaElement).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true }));
+    });
+    expect(bridge.reviews.decide).toHaveBeenCalledOnce();
+    expect(bridge.reviews.decide.mock.calls[0][1]).toBe('approved');
+    expect(bridge.reviews.decide.mock.calls[0][2]).toBe('核对无误，批准，按期付款');
+    expect(bridge.reviews.decide.mock.calls[0][3]).toEqual(expect.objectContaining({ svg: expect.stringContaining('<svg') }));
+  });
 });

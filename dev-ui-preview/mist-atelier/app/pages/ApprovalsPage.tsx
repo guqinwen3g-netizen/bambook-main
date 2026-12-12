@@ -28,6 +28,7 @@ const STATUS: Record<MistReviewTask['status'], { tone: Tone; label: string }> = 
 /** 统一审批尚未覆盖、仍在原业务页按原流程办理的类型（没有服务端放行规则时不在这里假装可审批）。 */
 /** 尚未接入统一审批的事项（说明见页面横幅）。 */
 export const APPROVAL_NOT_CONNECTED = ['受控例外'];
+const APPROVAL_QUICK_NOTES = ['同意', '核对无误，批准', '按条款放行', '请补充依据附件', '单价/数量需复核'] as const;
 const reviewRoundLabel = (round: number) => ui`第 ${round} 轮`;
 const rowKey = (r: Pick<Row, 'workspaceId' | 'id'>) => r.workspaceId + '|' + r.id;
 const day = (at: string) => { try { return platformBusinessDate(at); } catch { return at.slice(0, 10); } };
@@ -145,8 +146,12 @@ export function ApprovalsPage() {
     if (next) go('approvals', rowKey(next), { section: tab }, { keepScroll: true });
     else { setDrawer(false); go('approvals', undefined, { section: tab }, { keepScroll: true }); }
   };
+  const targetBase = selected?.target.view.split('/')[0] ?? '';
+  const sameSpace = !!selected && selected.workspaceId === current?.id;
+  const openReason = !selected ? '' : !sameSpace ? `该审批属于公司“${selected.workspaceName}”，请先切换到该公司再打开原业务` : !session.canAccessView(targetBase as View) ? '当前账号没有原业务的查看权限' : undefined;
+  const decideReason = !selected ? '' : selected.status !== 'pending' ? '这项审批已处理' : selected.local ? '当前账号没有本次审批资格' : !selected.canDecide ? '你不在本次审批人名单中，或缺少该类审批权限' : reviews.intent&&!reviews.busy ? '上一次审批结果待核对，请先核对原请求' : undefined;
   const decide = async (decision: 'approved' | 'rejected') => {
-    if (!selected) return;
+    if (!selected || reviews.busy || decideReason || selected.status !== 'pending' || !selected.canDecide) return;
     if (!note.trim()) { setLocal(decision === 'rejected' ? '请填写退回理由。' : '请填写批准依据。'); return; }
     if (note.trim().length > 4000) { setLocal('审批意见不能超过 4000 字。'); return; }
     // 合同与资金类批准须当场手写签字；退回不签。
@@ -174,10 +179,6 @@ export function ApprovalsPage() {
     { key: 'at', header: '提交', width: '110px', hideOnMobile: true, render: r => <span className="mist-num">{day(r.submittedAt)}</span> },
     { key: 'status', header: '状态', width: '120px', render: r => <div className="mist-row" style={{ gap: 4, flexWrap: 'wrap' }}><Pill tone={STATUS[r.status].tone}>{uiText(STATUS[r.status].label)}</Pill>{queuePill(r)}</div> },
   ];
-  const targetBase = selected?.target.view.split('/')[0] ?? '';
-  const sameSpace = !!selected && selected.workspaceId === current?.id;
-  const openReason = !selected ? '' : !sameSpace ? `该审批属于公司“${selected.workspaceName}”，请先切换到该公司再打开原业务` : !session.canAccessView(targetBase as View) ? '当前账号没有原业务的查看权限' : undefined;
-  const decideReason = !selected ? '' : selected.status !== 'pending' ? '这项审批已处理' : selected.local ? '当前账号没有本次审批资格' : !selected.canDecide ? '你不在本次审批人名单中，或缺少该类审批权限' : reviews.intent&&!reviews.busy ? '上一次审批结果待核对，请先核对原请求' : undefined;
   const unavailableEvidence = selected ? [...new Set(selected.fileIds || [])].filter(id => !selected.files?.some(file => file.id === id)).length : 0;
   const detail = selected ? <DetailBody data-approval={selected.id} heading={<h2 className="mist-h2">{localizedPageTitle(selected.title)}</h2>}>
     <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={STATUS[selected.status].tone}>{uiText(STATUS[selected.status].label)}</Pill><Pill tone="neutral">{APPROVAL_KIND_LABEL[selected.kind]}</Pill>{queuePill(selected)}</div>
@@ -189,8 +190,28 @@ export function ApprovalsPage() {
       </DetailBlock>
     {selected.status !== 'pending' && selected.decision && <DetailBlock title={uiText(selected.status === 'approved' ? '批准' : '退回')}><KeyValue items={[{ label: '经办人', value: selected.decision.actor }, { label: '时间', value: when(selected.decision.at) }, ...(selected.decision.note ? [{ label: '意见', value: selected.decision.note }] : []), ...(signatureUrl ? [{ label: '签字', value: <img className="mist-signature-archive" src={signatureUrl} alt={uiText('批准签字')} data-approval-signature /> }] : [])]} /></DetailBlock>}
     {(!!selected.files?.length || unavailableEvidence > 0) && <DetailBlock title={uiText("随附依据")}>{unavailableEvidence > 0 && <Pill tone="neutral">{ui`${unavailableEvidence}份附件不可读`}</Pill>}{selected.files?.map(f => <div className="mist-row" key={f.id}><Button size="sm" icon={Paperclip} onClick={() => void reviews.download(selected, f)}>{f.name}</Button></div>)}</DetailBlock>}
-    {selected.status === 'pending' && !decideReason && <Field label={uiText("审批意见")} required><TextArea aria-label={uiText("审批意见")} rows={3} maxLength={4000} value={note} disabled={reviews.busy} onChange={e => setNote(e.target.value)} /></Field>}
-    {selected.status === 'pending' && !decideReason && selected.signatureRequired && <Field label={uiText("批准签字")} required><div data-ai-guide="approvals.signature" data-ai-guide-label={uiText("批准签字")}><SignaturePad key={signKey} ariaLabel="批准签字" disabled={reviews.busy} onChange={setSignature} /></div></Field>}
+    {selected.status === 'pending' && !decideReason && <Field label={uiText("审批意见")} required>
+      <TextArea
+        aria-label={uiText("审批意见")}
+        rows={3}
+        maxLength={4000}
+        value={note}
+        disabled={reviews.busy}
+        onChange={e => { setNote(e.target.value); if (local) setLocal(''); }}
+        onKeyDown={e => {
+          if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+            e.preventDefault();
+            if (!reviews.busy && selected.status === 'pending' && selected.canDecide && !decideReason) void decide('approved');
+          }
+        }}
+      />
+      <div className="mist-row" data-approval-quick-notes style={{ flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+        {APPROVAL_QUICK_NOTES.map(phrase => (
+          <Button key={phrase} size="sm" disabled={reviews.busy} onClick={() => { setNote(uiText(phrase)); if (local) setLocal(''); }}>{uiText(phrase)}</Button>
+        ))}
+      </div>
+    </Field>}
+    {selected.status === 'pending' && !decideReason && selected.signatureRequired && <Field label={uiText("批准签字")} required><div data-ai-guide="approvals.signature" data-ai-guide-label={uiText("批准签字")}><SignaturePad key={signKey} ariaLabel="批准签字" disabled={reviews.busy} onChange={next => { setSignature(next); if (local) setLocal(''); }} /></div></Field>}
     {local && <Banner variant="notice" tone="bad" title={uiText("还不能保存决定")}>{local}</Banner>}
     {!local && reviews.error && <div data-approval-error><Banner variant="notice" tone="bad" title={uiText("审批未完成")} actions={<Button size="sm" variant="quiet" onClick={reviews.clearError}>{uiText("知道了")}</Button>}>{reviews.error}</Banner></div>}
     <ActionBar busy={reviews.busy} actions={[
@@ -303,6 +324,7 @@ export function ApprovalsPage() {
       : <>
         <Toolbar right={kinds.length > 1 ? <Segmented<'all' | Kind> ariaLabel={uiText("审批类型")} value={kind} onChange={setKind} options={[{ value: 'all', label: '全部' }, ...kinds.map(k => ({ value: k, label: APPROVAL_KIND_LABEL[k] }))]} /> : undefined}>
           <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索单号、供应商、客户或公司")} />
+          {(query.trim().length > 0 || kind !== 'all') && <Button size="sm" variant="quiet" onClick={() => { setQuery(''); setKind('all'); }}>{uiText("清除筛选")}</Button>}
         </Toolbar>
         <ListDetail drawerOpen={drawer && !!selected} drawerTitle={selected ? localizedPageTitle(selected.title) : '审批详情'} onDrawerClose={() => setDrawer(false)} detail={detail}
           list={<Card><DataTable ariaLabel={uiText("审批事项")} rows={shown} columns={columns} loading={!ready} rowKey={rowKey} selectedKey={selected ? rowKey(selected) : undefined} onRowClick={open}

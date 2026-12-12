@@ -60,7 +60,41 @@ function exactBody(body: unknown, allowed: string[]) {
 }
 function publicError(res: Response, error: any) {
   const known = error instanceof MistApiError || (typeof error?.code === 'string' && Number(error?.status) >= 400 && Number(error?.status) < 500);
-  res.status(known ? Number(error.status) : 500).json({ ok: false, error: { code: known ? error.code : 'MIST_REQUEST_FAILED', message: known ? error.message : '公司操作未完成，请查询原请求回执或稍后重试' } });
+  const status = known ? Number(error.status) : 500;
+  const retryAfter = Number(error?.retryAfterSeconds);
+  if (status === 429 && Number.isFinite(retryAfter) && retryAfter > 0) {
+    res.setHeader('Retry-After', String(Math.ceil(retryAfter)));
+  }
+  res.status(status).json({ ok: false, error: { code: known ? error.code : 'MIST_REQUEST_FAILED', message: known ? error.message : '公司操作未完成，请查询原请求回执或稍后重试' } });
+}
+/** 统一生成附件下载 Content-Disposition：同时提供清洗后的 ASCII filename 兜底与严格转义的 RFC 5987 filename*。 */
+export function attachmentDisposition(name: string): string {
+  const normalized = String(name ?? '')
+    .replace(/[\x00-\x1f\x7f]+/g, '')
+    .replace(/[\\/]+/g, '_')
+    .trim();
+  const effective = normalized || 'download';
+  const rfc5987 = encodeURIComponent(effective).replace(/['()*]/g, ch => '%' + ch.charCodeAt(0).toString(16).toUpperCase());
+
+  const dot = effective.lastIndexOf('.');
+  const rawStem = dot > 0 ? effective.slice(0, dot) : effective;
+  const rawExt = dot > 0 ? effective.slice(dot + 1) : '';
+  const safeExt = rawExt.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 16);
+
+  const safeStem = rawStem
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[\x00-\x1f\x7f"\\/;]/g, '_')
+    .replace(/[^\x20-\x7e]/g, '_')
+    .replace(/\s+/g, ' ')
+    .replace(/_+/g, '_')
+    .replace(/^[\s._-]+|[\s._-]+$/g, '');
+
+  const asciiName = safeStem
+    ? (safeExt ? `${safeStem}.${safeExt}` : safeStem)
+    : (safeExt ? `download.${safeExt}` : 'download');
+
+  return `attachment; filename="${asciiName}"; filename*=UTF-8''${rfc5987}`;
 }
 /**
  * 通用 MCP 客户端多只支持 `Authorization: Bearer`：仅在 /mcp 上，把可识别的 Agent 凭据转成对应的专用头。
@@ -81,6 +115,9 @@ export type MistRouterRateLimits = {
   quoteAdvisorMaxPerMin?: number;
   emailAnalyzeMaxPerMin?: number;
   fileUploadMaxPerMin?: number;
+  mcpMaxPerMin?: number;
+  mailSendMaxPerMin?: number;
+  mailSyncMaxPerMin?: number;
   maxTrackedKeys?: number;
 };
 export function createMistRouter(options: { prisma?: any; voice?: MistVoiceService; voiceSettings?: PlatformVoiceStore; marketStore?: MarketStore; platformProviders?: PlatformProviderStore; filesRoot?: string; repository?: MistRepository; contract?: MistContract; authenticate?: RequestHandler; subscriptions?: CodexSubscriptionService; mail?: MistMailService; mailReceiver?: MistMailReceiver; mailTransport?: MailTransport; mailCredentialsRoot?: string; delegation?: AgentDelegation; delegationGuard?: (req: Request) => void; rateLimits?: MistRouterRateLimits }) {
@@ -92,12 +129,17 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   const createBoundedUserRateLimiter = (maxPerWindow: number, code: string, message: string) => {
     const windowMap = new Map<string, number[]>();
     return (userId: string) => {
+      if (!(RATE_WINDOW_MS > 0) || !(maxPerWindow > 0) || !Number.isFinite(maxPerWindow)) return;
       const key = userId || 'anonymous';
       const now = Date.now();
       const recent = (windowMap.get(key) ?? []).filter(ts => now - ts < RATE_WINDOW_MS);
       if (recent.length >= maxPerWindow) {
         windowMap.set(key, recent);
-        fail(code, message, 429);
+        const oldest = recent[0] ?? now;
+        const retryAfterSeconds = Math.max(1, Math.ceil((oldest + RATE_WINDOW_MS - now) / 1000));
+        const error = new MistApiError(code, message, 429) as MistApiError & { retryAfterSeconds?: number };
+        error.retryAfterSeconds = retryAfterSeconds;
+        throw error;
       }
       recent.push(now);
       windowMap.delete(key);
@@ -136,6 +178,21 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     options.rateLimits?.fileUploadMaxPerMin ?? 60,
     'MIST_FILE_UPLOAD_RATE_LIMITED',
     '文件上传过于频繁，请稍后再试',
+  );
+  const checkMcpRateLimit = createBoundedUserRateLimiter(
+    options.rateLimits?.mcpMaxPerMin ?? 120,
+    'MIST_MCP_RATE_LIMITED',
+    'MCP 请求过于频繁，请稍后再试',
+  );
+  const checkMailSendRateLimit = createBoundedUserRateLimiter(
+    options.rateLimits?.mailSendMaxPerMin ?? 30,
+    'MIST_MAIL_SEND_RATE_LIMITED',
+    '邮件外发过于频繁，请稍后再试',
+  );
+  const checkMailSyncRateLimit = createBoundedUserRateLimiter(
+    options.rateLimits?.mailSyncMaxPerMin ?? 20,
+    'MIST_MAIL_SYNC_RATE_LIMITED',
+    '手动同步邮件过于频繁，请稍后再试',
   );
   const authenticate = options.authenticate ?? requireAuth;
   const delegation = options.delegation ?? defaultAgentDelegation();
@@ -305,8 +362,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     res.setHeader('X-Content-Type-Options', 'nosniff');
     exactBody(req.query, []);
     const { file, bytes } = await repository.downloadTaskAttachment(actor(req), req.params.id, req.params.taskId, req.params.fileId);
-    const filename = encodeURIComponent(file.name).replace(/['()*]/g, char => '%' + char.charCodeAt(0).toString(16).toUpperCase());
-    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${filename}`);
+    res.setHeader('Content-Disposition', attachmentDisposition(file.name));
     res.type('application/octet-stream').send(Buffer.from(bytes));
   }));
   router.get('/workspaces/:id/agent-tasks/:taskId/history',run(async(req,res)=>{exactBody(req.query,['cursor']);res.setHeader('Cache-Control','private, no-store');res.json(await repository.agentTaskHistory(actor(req),req.params.id,req.params.taskId,req.query.cursor));}));
@@ -496,6 +552,12 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     if (protocol !== undefined && (typeof protocol !== 'string' || !MCP_PROTOCOL_VERSIONS.includes(protocol))) fail('MCP_PROTOCOL_UNSUPPORTED', '不支持该 MCP 协议版本，请重新连接', 400);
   };
   router.post('/mcp', run(async (req, res) => {
+    const currentActor = actor(req);
+    if (!currentActor?.userId) fail('UNAUTHORIZED', '请先登录', 401);
+    const mcpRateKey = isAgentActor(currentActor) && currentActor.agentSessionId
+      ? `agent:${currentActor.agentSessionId}`
+      : `user:${currentActor.userId}`;
+    checkMcpRateLimit(mcpRateKey);
     checkMcpProtocol(req, res);
     const describe = (error: any) => error instanceof MistApiError || (typeof error?.code === 'string' && Number(error?.status) >= 400 && Number(error?.status) < 500) ? String(error.message) : '操作未完成，请稍后重试';
     const reply = await handleMcpMessage(repository as unknown as McpRepository, actor(req), req.body, describe);
@@ -524,7 +586,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   }));
   router.get('/reviews', run(async (req,res)=>{res.json({reviews:await repository.listReviews(actor(req))});}));
   router.get('/reviews/:workspaceId/receipts/:requestId', run(async (req,res)=>{res.json({receipt:await repository.reviewReceipt(actor(req),req.params.workspaceId,req.params.requestId)});}));
-  router.get('/reviews/:workspaceId/:reviewId/files/:fileId',run(async(req,res)=>{const {file,bytes}=await repository.reviewFile(actor(req),req.params.workspaceId,req.params.reviewId,req.params.fileId);res.setHeader('Cache-Control','private, no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Content-Disposition',`attachment; filename*=UTF-8''${encodeURIComponent(file.name)}`);res.type('application/octet-stream').send(Buffer.from(bytes));}));
+  router.get('/reviews/:workspaceId/:reviewId/files/:fileId',run(async(req,res)=>{const {file,bytes}=await repository.reviewFile(actor(req),req.params.workspaceId,req.params.reviewId,req.params.fileId);res.setHeader('Cache-Control','private, no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Content-Disposition',attachmentDisposition(file.name));res.type('application/octet-stream').send(Buffer.from(bytes));}));
   router.post('/reviews/:workspaceId/:reviewId/escalate', run(async (req,res)=>{const body=exactBody(req.body,['requestId','expectedRevision','reason']);res.json(await repository.escalateReview(actor(req),req.params.workspaceId,req.params.reviewId,body as any));}));
   router.post('/reviews/:workspaceId/:reviewId', run(async (req,res)=>{const body=exactBody(req.body,['requestId','expectedRevision','decision','note','signature']);if(body.signature!==undefined&&typeof exactBody(body.signature,['svg']).svg!=='string')fail('INVALID_INPUT','签字格式无效',400);res.json(await repository.decideReview(actor(req),req.params.workspaceId,req.params.reviewId,body as any));}));
   const weakEtagToken = (tag: string): string | null => {
@@ -724,13 +786,20 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   router.put('/workspaces/:id/email/accounts/:accountId/receiving',run(async(req,res)=>{const body=exactBody(req.body??{},['enabled','requestId','version','sourceGeneration']);if(body.enabled===true&&!options.mailReceiver?.running)fail('MAIL_RECEIVER_UNAVAILABLE','自动收件服务未运行，请稍后重试',503);res.setHeader('Cache-Control','private, no-store');res.json({item:await mail.setReceiving(actor(req),req.params.id,req.params.accountId,body)});}));
   router.put('/workspaces/:id/email/accounts/:accountId/credential', mailCall(req => mail.bindCredential(actor(req), req.params.id, req.params.accountId, exactBody(req.body, ['password']).password)));
   router.delete('/workspaces/:id/email/accounts/:accountId/credential', mailCall(req => mail.disconnect(actor(req), req.params.id, req.params.accountId)));
-  router.post('/workspaces/:id/email/accounts/:accountId/sync', mailCall(req => { exactBody(req.body ?? {}, []); return mail.sync(actor(req), req.params.id, req.params.accountId); }));
+  router.post('/workspaces/:id/email/accounts/:accountId/sync', mailCall(req => {
+    checkMailSyncRateLimit(actor(req).userId);
+    exactBody(req.body ?? {}, []);
+    return mail.sync(actor(req), req.params.id, req.params.accountId);
+  }));
   router.post('/workspaces/:id/email/messages/:messageId/analyze', mailCall(req => {
     checkEmailAnalyzeRateLimit(actor(req).userId);
     const controller = new AbortController(); req.res!.once('close', () => { if (!req.res!.writableEnded) controller.abort(); });
     return analyzeEmail(repository, actor(req), req.params.id, req.params.messageId, withResponseLocale(req.body, req.get('X-Bambook-Locale')), controller.signal);
   }));
-  router.post('/workspaces/:id/email/sends', mailCall(req => mail.send(actor(req), req.params.id, exactBody(req.body, ['requestKey', 'draftId', 'input', 'forwardOfId']))));
+  router.post('/workspaces/:id/email/sends', mailCall(req => {
+    checkMailSendRateLimit(actor(req).userId);
+    return mail.send(actor(req), req.params.id, exactBody(req.body, ['requestKey', 'draftId', 'input', 'forwardOfId']));
+  }));
   router.post('/workspaces/:id/email/sends/:sendId/retry', mailCall(req => mail.retry(actor(req), req.params.id, req.params.sendId, exactBody(req.body ?? {}, ['confirmUnknown']).confirmUnknown)));
   router.post('/workspaces/:id/email/sends/:sendId/verify', mailCall(req => { exactBody(req.body ?? {}, []); return mail.verify(actor(req), req.params.id, req.params.sendId); }));
   router.get('/workspaces/:id/receipts/:requestId', run(async (req, res) => { res.json({ receipt: await repository.receipt(actor(req), req.params.id, req.params.requestId) }); }));
@@ -739,20 +808,27 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   router.get('/workspaces/:id/credits/:creditId/versions/:versionId/preview.pdf', run(async (req, res) => {
     const document = await repository.previewCreditDocument(actor(req), req.params.id, req.params.creditId, req.params.versionId);
     res.setHeader('Cache-Control', 'private, no-store'); res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(document.name)}`);
+    res.setHeader('Content-Disposition', attachmentDisposition(document.name));
     res.setHeader('X-Document-SHA256', document.sha256); res.type('application/pdf').send(Buffer.from(document.bytes));
   }));
   router.get('/workspaces/:id/credits/:creditId/versions/:versionId/document.pdf', run(async (req, res) => {
     const document = await repository.downloadCreditDocument(actor(req), req.params.id, req.params.creditId, req.params.versionId);
     res.setHeader('Cache-Control', 'private, no-store'); res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(document.name)}`);
+    res.setHeader('Content-Disposition', attachmentDisposition(document.name));
     res.setHeader('X-Document-SHA256', document.sha256); res.type('application/pdf').send(Buffer.from(document.bytes));
   }));
   const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MIST_FILE_MAX_BYTES, files: 1, fields: 3, fieldSize: 200 } }).single('file');
   router.post('/workspaces/:id/files', (req: Request, res: Response, next: NextFunction) => {
-    // Check owner/account and per-user rate limit before allocating an uploaded body.
-    void repository.get(actor(req), req.params.id).then(() => {
-      checkFileUploadRateLimit(actor(req).userId);
+    const current = actor(req);
+    if (!current?.userId) { publicError(res, new MistApiError('UNAUTHORIZED', '请先登录', 401)); return; }
+    try {
+      checkFileUploadRateLimit(current.userId);
+    } catch (error) {
+      publicError(res, error);
+      return;
+    }
+    // Check owner/account and workspace membership via lightweight revision query before allocating an uploaded body.
+    void repository.revisionOf(current, req.params.id).then(() => {
       upload(req, res, error => {
         if (error) { publicError(res, new MistApiError('INVALID_UPLOAD', '请上传单个不超过50MiB的文件', 400)); return; }
         next();
@@ -774,7 +850,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
       res.type('image/webp').send(Buffer.from(bytes));
       return;
     }
-    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(file.name)}`);
+    res.setHeader('Content-Disposition', attachmentDisposition(file.name));
     res.type('application/octet-stream').send(Buffer.from(bytes));
   }));
   return router;
