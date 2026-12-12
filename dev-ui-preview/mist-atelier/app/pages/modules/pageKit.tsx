@@ -74,7 +74,7 @@ export function PreviewSummary({ data, actions, openLabel, onOpen, ...rest }: { 
     </div>
     {!!data.facts?.length && <Facts items={data.facts} />}
     {data.extra}{actions}
-    <Button variant="primary" block iconRight={ArrowRight} onClick={onOpen}>{openLabel}</Button>
+    <Button variant="primary" block iconRight={ArrowRight} onClick={onOpen}>{uiText(openLabel)}</Button>
   </div></>;
 }
 /** Full-page mode of a list + detail screen (`detail=full` on the route); returning keeps the record picked in the list. */
@@ -86,7 +86,7 @@ export function useListDetailRoute() {
   return { active, open, back };
 }
 export function ListDetailPage({ backLabel, onBack, children, before, after }: { backLabel: string; onBack: () => void; children: React.ReactNode; before?: React.ReactNode; after?: React.ReactNode }) {
-  return <MistPage><BackLink onClick={onBack}>{uiText("返回")}{backLabel}</BackLink>{before}<Card className="mist-section" data-list-detail-page="">{uiText(children)}</Card>{after}</MistPage>;
+  return <MistPage><BackLink onClick={onBack}>{ui`返回${uiText(backLabel)}`}</BackLink>{before}<Card className="mist-section" data-list-detail-page="">{uiText(children)}</Card>{after}</MistPage>;
 }
 
 export type ReasonedAction = { label: string; icon?: LucideIcon; onClick: () => void; primary?: boolean; danger?: boolean; reason?: string | false; hidden?: boolean; hoverOnly?: boolean; guideKey?: string; guideLabel?: string };

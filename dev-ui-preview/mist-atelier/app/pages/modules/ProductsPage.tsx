@@ -1,6 +1,6 @@
 import React from 'react';
 import { LoadingRows } from '../../PageLoading';
-import { uiText } from '../../../../../services/interfaceLanguage';
+import { uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { businessNow } from '../../runtime/businessClock';
 import { BaseDataImportButton } from './BaseDataImport';
 import { useRouteDraft } from './useRouteDraft';
@@ -30,7 +30,7 @@ import {
 function ProductStage({ row }: { row: MarketProduct }) {
   const { file, src, images, failed } = useProductImage(row, 'cutout-display');
   if (!images.length || failed) return null;
-  return src && file ? <ObjectStage src={src} alt={uiText(row.name)} topRight={images.length > 1 ? images.length + ' 张图' : undefined} /> : <div className="mist-stage" role="status" aria-label={uiText("正在读取图片")} />;
+  return src && file ? <ObjectStage src={src} alt={uiText(row.name)} topRight={images.length > 1 ? ui`${images.length} 张图` : undefined} /> : <div className="mist-stage" role="status" aria-label={uiText("正在读取图片")} />;
 }
 
 function ProductImage({ row }: { row: MarketProduct }) {
@@ -54,6 +54,7 @@ function productSupplierOptions(suppliers: MarketSupplier[], currentId?: string)
 }
 
 export function ProductPage() {
+  useInterfaceLanguage();
   const w = useMarket(), [filter, setFilter] = React.useState<'all' | MarketProduct['category']>('all'), [supplierFilter, setSupplierFilter] = React.useState('all'), [seasonFilter, setSeasonFilter] = React.useState('all'), [statusFilter, setStatusFilter] = React.useState<'active' | 'archived' | 'all'>('active'), [editor, setEditor] = useRouteDraft<ModuleEditorSpec | null>(null);
   const can = w.session.hasPermission('products:write');
   const input = (row?: MarketProduct): ModuleEditorSpec => {
@@ -161,12 +162,12 @@ export function ProductPage() {
       title: r.name,
       description: uiText(marketLabels[r.category]),
       facts: [
-        { label: '关键规格', value: productSpecSummary(r) || '未填写' },
-        { label: '颜色 / 单位', value: (r.color || '—') + ' / ' + (r.unit || '—') },
+        { label: '关键规格', value: uiText(productSpecSummary(r)) || uiText('未填写') },
+        { label: '颜色 / 单位', value: (r.color || '—') + ' / ' + (r.unit ? uiText(r.unit) : '—') },
         { label: '参考价', value: productPriceText(r) },
-        { label: '供应商', value: w.market.suppliers.find(s => s.id === r.supplierId)?.name || '未指定' },
-        { label: '供应商码', value: r.supplierCode || '未填写' },
-        { label: '客户编码', value: r.customerCodes?.length ? r.customerCodes.length + ' 个' : '无' },
+        { label: '供应商', value: w.market.suppliers.find(s => s.id === r.supplierId)?.name || uiText('未指定') },
+        { label: '供应商码', value: r.supplierCode || uiText('未填写') },
+        { label: '客户编码', value: r.customerCodes?.length ? ui`${r.customerCodes.length} 个` : uiText('无') },
       ],
     })}
     openLabel="打开产品档案"
@@ -178,12 +179,12 @@ export function ProductPage() {
         <ProductImage row={r} />
         <IdentityHeader title={uiText(r.name)} meta={[r.sku, uiText(marketLabels[r.category])]} />
         <KeyValue items={[
-          { label: '成分', value: r.composition || '未填写' },
-          { label: '规格', value: r.specification || '未填写' },
-          { label: '颜色 / 单位', value: [r.color, r.unit].filter(Boolean).join(' / ') || '—' },
-          { label: '参考成本', value: Number(r.cost) > 0 ? r.currency + ' ' + r.cost : '待核实' },
-          { label: '供应商', value: w.market.suppliers.find(s => s.id === r.supplierId)?.name || '未指定' },
-          { label: '供应商编码', value: r.supplierCode || '未填写' },
+          { label: '成分', value: r.composition || uiText('未填写') },
+          { label: '规格', value: r.specification || uiText('未填写') },
+          { label: '颜色 / 单位', value: [r.color, r.unit ? uiText(r.unit) : ''].filter(Boolean).join(' / ') || '—' },
+          { label: '参考成本', value: Number(r.cost) > 0 ? r.currency + ' ' + r.cost : uiText('待核实') },
+          { label: '供应商', value: w.market.suppliers.find(s => s.id === r.supplierId)?.name || uiText('未指定') },
+          { label: '供应商编码', value: r.supplierCode || uiText('未填写') },
           { label: '备注', value: r.note || '—' },
         ]} />
         {(r.supplierId || r.sourceVersionId) && <div className="mist-row" style={{ flexWrap: 'wrap' }}>{r.supplierId && <Button onClick={() => w.go('suppliers', r.supplierId)}>{uiText("打开供应商")}</Button>}{r.sourceVersionId && <Button onClick={() => w.go('development/detail', r.sourceDevId, { versionId: r.sourceVersionId })}>{uiText("打开准确开发版本")}</Button>}</div>}

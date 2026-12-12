@@ -499,4 +499,59 @@ describe('Wave 27 Track 1: reviewEscalations 与 market.marginFloors 读投影�
     // 6) 原状态绝不被任何投影污染
     expect(state).toEqual(original);
   });
+
+  it('prunes state.periodCloses and finance period-close events unless actor holds both invoices:read and vouchers:read (P1-4)', () => {
+    const state = empty();
+    state.periodCloses = [
+      {
+        month: '2026-09',
+        closedAt: '2026-10-02T00:00:00Z',
+        closedBy: '林财务',
+        note: '内控核对差异说明 SECRET-CLOSE-NOTE',
+        reopened: {
+          at: '2026-10-03T00:00:00Z',
+          actor: '林财务',
+          reason: '审计补录调账原因 SECRET-REOPEN-REASON',
+        },
+      },
+    ];
+    state.events = [
+      {
+        id: 'ev-close',
+        entityType: 'finance',
+        entityId: 'period:2026-09',
+        actor: '林财务',
+        at: context.now,
+        text: '2026-09 反结账：审计补录调账原因 SECRET-REOPEN-REASON',
+        fileIds: [],
+      },
+    ];
+    const original = structuredClone(state);
+
+    // 1) 无财务权限角色（如纯 QC）不得收到 periodCloses 或月结事件
+    const qcView = projectState(state, actor(['qc:read'], 'qc-1'), empty, 'owner').state;
+    expect(qcView.periodCloses).toEqual([]);
+    expect(qcView.events).toEqual([]);
+    expect(JSON.stringify(qcView)).not.toContain('SECRET-CLOSE-NOTE');
+    expect(JSON.stringify(qcView)).not.toContain('SECRET-REOPEN-REASON');
+
+    // 2) 仅持有 invoices:read（缺 vouchers:read）同样不得收到 periodCloses
+    const invOnly = projectState(state, actor(['invoices:read'], 'inv-only'), empty, 'owner').state;
+    expect(invOnly.periodCloses).toEqual([]);
+    expect(invOnly.events).toEqual([]);
+    expect(JSON.stringify(invOnly)).not.toContain('SECRET-REOPEN-REASON');
+
+    // 3) 仅持有 vouchers:read（缺 invoices:read）同样不得收到 periodCloses
+    const voucherOnly = projectState(state, actor(['vouchers:read'], 'v-only'), empty, 'owner').state;
+    expect(voucherOnly.periodCloses).toEqual([]);
+    expect(voucherOnly.events).toEqual([]);
+
+    // 4) 同时持有 invoices:read + vouchers:read 的财务/合法角色完整可见
+    const finView = projectState(state, actor(['invoices:read', 'vouchers:read'], 'fin-1'), empty, 'owner').state;
+    expect(finView.periodCloses).toEqual(original.periodCloses);
+    expect(finView.events).toEqual(original.events);
+
+    // 5) 原状态绝不被污染
+    expect(state).toEqual(original);
+  });
 });

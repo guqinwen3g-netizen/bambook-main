@@ -17,7 +17,7 @@ import { billAdvanceCreditMinor, billDeductedMinor, billHeld, billOpenMinor, bil
 import {agentCommandSources,unavailableCommandSources,type AgentGetContext,type AgentCommandSources} from './agentReadCommandSources';
 import { MistApiError } from './errors';
 
-type ObjectType = { type: string; label: string; scope: PermissionScope; path: string[]; view: string; section?: string; linkId?: (row: any) => string | undefined; /** Rows that live inside parent records (generated documents) are flattened here instead of walked by `path`. */ flatten?: (state: MistState) => any[] };
+type ObjectType = { type: string; label: string; scope: PermissionScope; extraScopes?: readonly PermissionScope[]; path: string[]; view: string; section?: string; linkId?: (row: any) => string | undefined; /** Rows that live inside parent records (generated documents) are flattened here instead of walked by `path`. */ flatten?: (state: MistState) => any[] };
 
 /** 首批可读对象。view 与前端路由一致，链接由页面用 go(view, id) 打开。 */
 export const AGENT_OBJECT_TYPES: ObjectType[] = [
@@ -41,16 +41,16 @@ export const AGENT_OBJECT_TYPES: ObjectType[] = [
   { type: 'supplier', label: '供应商', scope: 'suppliers:read', path: ['market', 'suppliers'], view: 'suppliers' },
   { type: 'purchase', label: '采购合同', scope: 'procurement:read', path: ['fulfillment', 'purchases'], view: 'procurement' },
   { type: 'receipt', label: '收货记录', scope: 'procurement:read', path: ['fulfillment', 'receipts'], view: 'procurement', linkId: r => r.purchaseId },
-  // 应付链：结算、票据、预付计划、付款申请、供应商付款、核销分配、预付退款/转抵。行级范围已由仓储投影裁剪（业务员只到本人采购），这里只复核读权限。
-  { type: 'payable_settlement', label: '采购结算', scope: 'invoices:read', path: ['payables', 'settlements'], view: 'payment-vouchers', section: 'payables' },
-  { type: 'payable_bill', label: '供应商票据', scope: 'invoices:read', path: ['payables', 'bills'], view: 'payment-vouchers', section: 'payables' },
-  { type: 'payment_plan', label: '付款计划', scope: 'invoices:read', path: ['payables', 'plans'], view: 'payment-vouchers', section: 'payables' },
-  { type: 'payment_request', label: '付款申请', scope: 'invoices:read', path: ['payables', 'requests'], view: 'payment-vouchers', section: 'payables' },
-  { type: 'supplier_payment', label: '供应商付款', scope: 'invoices:read', path: ['payables', 'payments'], view: 'payment-vouchers', section: 'payables' },
-  { type: 'payment_allocation', label: '付款分配', scope: 'invoices:read', path: ['payables', 'allocations'], view: 'payment-vouchers', section: 'payables', linkId: r=>r.supplierPaymentId },
-  { type: 'payable_deduction', label: '索赔扣款', scope: 'invoices:read', path: ['payables', 'deductions'], view: 'payment-vouchers', section: 'payables', linkId: r=>r.billId },
-  { type: 'payable_reversal', label: '应付冲回', scope: 'invoices:read', path: ['payables', 'reversals'], view: 'payment-vouchers', section: 'payables', linkId: r=>r.targetId },
-  { type: 'prepayment_move', label: '预付退款/转抵', scope: 'invoices:read', path: ['payables', 'prepaymentMoves'], view: 'procurement', linkId: r=>r.purchaseId },
+  // 应付链：结算、票据、预付计划、付款申请、供应商付款、核销分配、预付退款/转抵。行级范围已由仓储投影裁剪（业务员只到本人采购），这里按 access.ts 应付分区双权限（invoices:read + vouchers:read）复核。
+  { type: 'payable_settlement', label: '采购结算', scope: 'invoices:read', extraScopes: ['vouchers:read'], path: ['payables', 'settlements'], view: 'payment-vouchers', section: 'payables' },
+  { type: 'payable_bill', label: '供应商票据', scope: 'invoices:read', extraScopes: ['vouchers:read'], path: ['payables', 'bills'], view: 'payment-vouchers', section: 'payables' },
+  { type: 'payment_plan', label: '付款计划', scope: 'invoices:read', extraScopes: ['vouchers:read'], path: ['payables', 'plans'], view: 'payment-vouchers', section: 'payables' },
+  { type: 'payment_request', label: '付款申请', scope: 'invoices:read', extraScopes: ['vouchers:read'], path: ['payables', 'requests'], view: 'payment-vouchers', section: 'payables' },
+  { type: 'supplier_payment', label: '供应商付款', scope: 'invoices:read', extraScopes: ['vouchers:read'], path: ['payables', 'payments'], view: 'payment-vouchers', section: 'payables' },
+  { type: 'payment_allocation', label: '付款分配', scope: 'invoices:read', extraScopes: ['vouchers:read'], path: ['payables', 'allocations'], view: 'payment-vouchers', section: 'payables', linkId: r=>r.supplierPaymentId },
+  { type: 'payable_deduction', label: '索赔扣款', scope: 'invoices:read', extraScopes: ['vouchers:read'], path: ['payables', 'deductions'], view: 'payment-vouchers', section: 'payables', linkId: r=>r.billId },
+  { type: 'payable_reversal', label: '应付冲回', scope: 'invoices:read', extraScopes: ['vouchers:read'], path: ['payables', 'reversals'], view: 'payment-vouchers', section: 'payables', linkId: r=>r.targetId },
+  { type: 'prepayment_move', label: '预付退款/转抵', scope: 'invoices:read', extraScopes: ['vouchers:read'], path: ['payables', 'prepaymentMoves'], view: 'procurement', linkId: r=>r.purchaseId },
   { type: 'production', label: '生产', scope: 'production:read', path: ['productions'], view: 'production-board' },
   // 质检、库存、装箱与报关：与 access.ts 对应读分区一致；行级范围由仓储投影裁剪。
   { type: 'qc_task', label: '质检任务', scope: 'qc:read', path: ['fulfillment', 'qcTasks'], view: 'qc-workbench' },
@@ -71,13 +71,13 @@ export const AGENT_OBJECT_TYPES: ObjectType[] = [
   // 报价单、PI/SC 生成记录：嵌在报价/订单记录内，按所属记录的读权限展开；只给文件元数据，不给快照与字节。
   { type: 'quotation_document', label: '报价单文件', scope: 'quotations:read', path: ['market', 'quotations'], view: 'quotations', linkId: r => r.quotationId, flatten: state => ((state as any).market?.quotations ?? []).flatMap((q: any) => (q.documents ?? []).map((d: any) => ({ ...d, code: q.code, kind: 'QUOTATION' }))) },
   { type: 'order_document', label: '订单合同文件', scope: 'orders:read', path: ['orders'], view: 'orders/detail', linkId: r => r.orderId, flatten: state => ((state as any).orders ?? []).flatMap((o: any) => (o.documents ?? []).map((d: any) => ({ ...d, orderId: o.id, code: d.number }))) },
-  // 收款与核销链、锁汇结汇、信用证、询价、索样、报表订阅：读权限与 access.ts 读分区一致，路由与前端已注册视图对齐。
-  { type: 'receipt_record', label: '客户收款', scope: 'invoices:read', path: ['receipts'], view: 'payment-vouchers', section: 'receivables' },
-  { type: 'receipt_allocation', label: '收款核销', scope: 'invoices:read', path: ['allocations'], view: 'payment-vouchers', section: 'receivables', linkId: r => r.receiptId },
-  { type: 'finance_reversal', label: '财务冲正', scope: 'invoices:read', path: ['financeReversals'], view: 'payment-vouchers', section: 'receivables' },
+  // 收款与核销链、锁汇结汇、信用证、询价、索样、报表订阅：读权限与 access.ts 读分区一致（收款/冲正/月结须同时具备 invoices:read 与 vouchers:read），路由与前端已注册视图对齐。
+  { type: 'receipt_record', label: '客户收款', scope: 'invoices:read', extraScopes: ['vouchers:read'], path: ['receipts'], view: 'payment-vouchers', section: 'receivables' },
+  { type: 'receipt_allocation', label: '收款核销', scope: 'invoices:read', extraScopes: ['vouchers:read'], path: ['allocations'], view: 'payment-vouchers', section: 'receivables', linkId: r => r.receiptId },
+  { type: 'finance_reversal', label: '财务冲正', scope: 'invoices:read', extraScopes: ['vouchers:read'], path: ['financeReversals'], view: 'payment-vouchers', section: 'receivables' },
   { type: 'customer_statement', label: '客户对账单', scope: 'invoices:read', path: ['customerStatements'], view: 'invoices' },
-  // 月结：记录以月份为键（无 id），读取时用月份作 id；状态（已关/已重开）、关账人与重开原因都是公司内可见的账期事实。
-  { type: 'period_close', label: '月结', scope: 'invoices:read', path: ['periodCloses'], view: 'payment-vouchers', section: 'accounts', flatten: state => ((state as any).periodCloses ?? []).filter((c: any) => c && typeof c.month === 'string').map((c: any) => ({ ...c, id: c.month, code: c.month, status: c.reopened ? 'reopened' : 'closed' })) },
+  // 月结：记录以月份为键（无 id），读取时用月份作 id；与 access.ts receipts 分区对齐，要求 invoices:read + vouchers:read 双权限。
+  { type: 'period_close', label: '月结', scope: 'invoices:read', extraScopes: ['vouchers:read'], path: ['periodCloses'], view: 'payment-vouchers', section: 'accounts', flatten: state => ((state as any).periodCloses ?? []).filter((c: any) => c && typeof c.month === 'string').map((c: any) => ({ ...c, id: c.month, code: c.month, status: c.reopened ? 'reopened' : 'closed' })) },
   { type: 'bank_account', label: '公司银行账户', scope: 'vouchers:write', path: ['bankAccounts'], view: 'payment-vouchers', section: 'accounts' },
   { type: 'fx_record', label: '锁汇结汇', scope: 'vouchers:read', path: ['fxRecords'], view: 'payment-vouchers', section: 'accounts' },
   { type: 'letter_of_credit', label: '信用证', scope: 'customs:read', path: ['letterOfCredits'], view: 'customs', section: 'lc' },
@@ -147,13 +147,17 @@ function mailReadRecord(type:string,row:any){
   const attempts=(row.attempts??[]).map((a:any)=>({at:a.at,actor:a.actor,outcome:a.outcome,code:a.code,message:a.message,recipients:a.recipients}));
   return{...common,draftId:row.draftId,sentMessageId:row.sentMessageId,forwardOfId:row.forwardOfId,supersededById:row.supersededById,createdBy:row.createdBy,createdById:row.createdById,recipients:recipients.map(r=>({address:r.address,role:r.role,status:r.status,reply:r.reply,at:r.at})),recipientCounts,attemptCount:attempts.length,latestAttempt:attempts.at(-1)??null,attempts,links:row.links,fileIds:row.fileIds};
 }
-function readable(actor: TokenPayload,excludeTypes:readonly string[] = []) { return AGENT_OBJECT_TYPES.filter(t => hasScope(actor, t.scope)&&!excludeTypes.includes(t.type)); }
+function hasObjectScopes(actor: TokenPayload, type: ObjectType): boolean {
+  if (!hasScope(actor, type.scope)) return false;
+  return !type.extraScopes?.length || type.extraScopes.every(scope => hasScope(actor, scope));
+}
+function readable(actor: TokenPayload,excludeTypes:readonly string[] = []) { return AGENT_OBJECT_TYPES.filter(t => hasObjectScopes(actor, t)&&!excludeTypes.includes(t.type)); }
 const TYPE_INPUT_ALIASES: Record<string, string> = { fabric: 'fabric_sourcing' };
 function typeOf(name: unknown, actor: TokenPayload): ObjectType {
   const canonical = typeof name === 'string' && TYPE_INPUT_ALIASES[name] ? TYPE_INPUT_ALIASES[name] : name;
   const type = AGENT_OBJECT_TYPES.find(t => t.type === canonical);
   if (!type) deny('INVALID_INPUT', `不支持的对象类型；可用：${AGENT_OBJECT_TYPES.map(t => t.type).join(', ')}`);
-  if (!hasScope(actor, type!.scope)) deny('FORBIDDEN', `当前账号无权读取${type!.label}`, 403);
+  if (!hasObjectScopes(actor, type!)) deny('FORBIDDEN', `当前账号无权读取${type!.label}`, 403);
   return type!;
 }
 function labelOf(row: any, typeName?: string): string {

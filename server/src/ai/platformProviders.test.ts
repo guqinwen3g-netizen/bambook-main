@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { isForbiddenProductionHost, normalizeBaseUrl } from './platformProviders';
+import { isForbiddenProductionHost, isPrivateOrSpecialIp, normalizeBaseUrl } from './platformProviders';
 
 describe('platformProviders SSRF protection', () => {
   const prevNodeEnv = process.env.NODE_ENV;
@@ -51,6 +51,16 @@ describe('platformProviders SSRF protection', () => {
     'https://2130706433/v1',
     'https://redis/v1',
     'https://metadata.google.internal/v1',
+    'https://metadata.goog/computeMetadata/v1',
+    'https://sub.metadata.goog/v1',
+    'https://metadata.tencentyun.com/latest/meta-data',
+    'https://METADATA.TENCENTYUN.COM./latest/meta-data',
+    'https://internal.tencentyun.com/v1',
+    'https://mirrors.tencentyun.com/v1',
+    'https://metadata.azure.com/metadata/instance',
+    'https://metadata.nic.google/v1',
+    'https://169.254.0.23/latest/meta-data',
+    'https://api.default.svc/v1',
     'https://internal-gateway.local/v1',
     'http://api.openai.com/v1',
   ])('blocks private/loopback/internal/non-HTTPS URL in production: %s', (badUrl) => {
@@ -62,6 +72,8 @@ describe('platformProviders SSRF protection', () => {
     'https://ark.cn-beijing.volces.com/api/v3/',
     'https://api.openai.com/v1',
     'https://api.anthropic.com/v1',
+    'https://api.hunyuan.cloud.tencent.com/v1',
+    'https://dashscope.aliyuncs.com/compatible-mode/v1',
     'https://8.8.8.8/v1',
     'https://[2001:4860:4860::8888]/v1',
     'https://[2606:4700:4700::1111]/v1',
@@ -100,5 +112,16 @@ describe('platformProviders SSRF protection', () => {
     expect(isForbiddenProductionHost('2001:db8::1')).toBe(true);
     expect(isForbiddenProductionHost('0177.0.0.1')).toBe(true);
     expect(isForbiddenProductionHost('127.1')).toBe(true);
+    expect(isForbiddenProductionHost('metadata.tencentyun.com')).toBe(true);
+    expect(isForbiddenProductionHost('sub.tencentyun.com')).toBe(true);
+    expect(isForbiddenProductionHost('api.hunyuan.cloud.tencent.com')).toBe(false);
+    expect(isPrivateOrSpecialIp('127.0.0.1')).toBe(true);
+    expect(isPrivateOrSpecialIp('169.254.0.23')).toBe(true);
+    expect(isPrivateOrSpecialIp('100.100.100.200')).toBe(true);
+    expect(isPrivateOrSpecialIp('::ffff:169.254.169.254')).toBe(true);
+    expect(isPrivateOrSpecialIp('fe80::1%eth0')).toBe(true);
+    expect(isPrivateOrSpecialIp('not-an-ip')).toBe(true);
+    expect(isPrivateOrSpecialIp('8.8.8.8')).toBe(false);
+    expect(isPrivateOrSpecialIp('2001:4860:4860::8888')).toBe(false);
   });
 });

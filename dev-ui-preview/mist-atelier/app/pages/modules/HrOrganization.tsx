@@ -1,16 +1,18 @@
 import { businessToday } from '../../runtime/businessClock';
 import { shiftCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
-import { uiText, ui } from '../../../../../services/interfaceLanguage';
+import { uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 /** 人事管理：组织架构（部门 / 小组）与人员名册；员工档案与在职变动见 EmployeeFile。账号与岗位权限在“公司管理”，岗位即其中的公司岗位。范围按 2026-10-15 决定：不含考勤、请假、薪资、绩效、培训。 */
 import React from 'react';
 import { Building2, Plus, RefreshCw, UserPlus, Users } from 'lucide-react';
 import { Banner, Button, Card, CardHeader, Checkbox, DataTable, Dialog, Drawer, EmptyState, Field, FormGrid, KeyValue, MistPage, PageHeader, Pill, Select, Tabs, TextArea, TextInput, Toolbar, useToast, type Column , TextLink } from '../../../../../components/mist';
+import { stableJson } from '../../../../../server/src/shared/stableJson';
 import { EmployeeFile } from './EmployeeFile';
 import { useMistSession } from '../../runtime/auth';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useNav } from '../../nav';
-import { attributeLabel, BUSINESS_ATTRIBUTES, departmentOptions, EMPLOYMENT_STATUS, organizationApi, ACCOUNT_STATUS, type BusinessAttribute, type EmployeeProfile, type OrgDepartment, type OrgJob, type OrgPerson, type OrgTeam } from '../../runtime/organization';
+import { attributeLabel, BUSINESS_ATTRIBUTES, departmentOptions, EMPLOYMENT_STATUS, organizationApi, OrganizationRequestError, ACCOUNT_STATUS, type BusinessAttribute, type EmployeeProfile, type OrgDepartment, type OrgJob, type OrgPerson, type OrgTeam } from '../../runtime/organization';
 import { FailureNotice } from '../../runtime/FailureNotice';
+import { useUnsavedGuard } from './useUnsavedGuard';
 
 const message = (e: unknown, fallback: string) => e instanceof Error ? e.message : fallback;
 type Directory = { people: OrgPerson[]; departments: OrgDepartment[]; jobs: OrgJob[]; positionNames: Record<string, string>; teams: OrgTeam[]; employees: EmployeeProfile[] };
@@ -20,6 +22,25 @@ type TeamForm = { kind: 'team'; id?: string; departmentId: string; name: string;
 type Form = DeptForm | TeamForm;
 type Confirm = { kind: 'retire'; department: OrgDepartment; target: string } | { kind: 'dissolve'; team: OrgTeam } | { kind: 'remove'; team: OrgTeam; person: OrgPerson | { id: string; displayName: string } } | null;
 
+function formSnapshot(f: Form): string {
+  if (f.kind === 'dept') {
+    return stableJson({
+      kind: 'dept',
+      id: f.id ?? null,
+      name: f.name,
+      attributes: [...f.attributes].sort(),
+      headId: f.headId,
+    });
+  }
+  return stableJson({
+    kind: 'team',
+    id: f.id ?? null,
+    departmentId: f.departmentId,
+    name: f.name,
+    description: f.description,
+  });
+}
+
 const STATUS_TONE: Record<string, 'ok' | 'warn' | 'neutral' | 'bad'> = { Probation: 'warn', Regular: 'ok', Suspended: 'bad', Resigned: 'neutral', Terminated: 'neutral' };
 
 function AttributePills({ values }: { values?: string[] }) {
@@ -27,6 +48,7 @@ function AttributePills({ values }: { values?: string[] }) {
 }
 
 export function HrOrganizationPage() {
+  useInterfaceLanguage();
   const session = useMistSession(), { route, go } = useNav();
   const tab = route.section === 'teams' ? 'org' : route.section === 'people' || route.section === 'positions' || route.id ? 'people' : 'org';
   return <MistPage><PageHeader title={uiText("人事管理")} />
@@ -36,13 +58,32 @@ export function HrOrganizationPage() {
 }
 
 export function HrOrganization({ part }: { part: 'org' | 'people' }) {
+  useInterfaceLanguage();
   const session = useMistSession(), workspace = useMistWorkspace(), { route, go } = useNav(), toast = useToast();
   const canRead = session.hasPermission('hr:read') || session.hasPermission('hr:write'), canWrite = session.hasPermission('hr:write');
   const canAssignHead=session.hasPermission('users:admin');
   const [data, setData] = React.useState<Directory | null>(null), [loading, setLoading] = React.useState(true), [error, setError] = React.useState('');
-  const [open, setOpen] = React.useState<Open>(null), [form, setForm] = React.useState<Form | null>(null), [formError, setFormError] = React.useState('');
+  const [open, setOpen] = React.useState<Open>(null), [form, setForm] = React.useState<Form | null>(null), [initialFormSnapshot, setInitialFormSnapshot] = React.useState<string | null>(null), [formError, setFormError] = React.useState('');
   const [confirm, setConfirm] = React.useState<Confirm>(null), [busy, setBusy] = React.useState(false);
   const [operationError, setOperationError] = React.useState('');
+  const submitLock = React.useRef(false);
+  const currentFormSnapshot = React.useMemo(() => (form ? formSnapshot(form) : null), [form]);
+  const dirty = Boolean(form && initialFormSnapshot !== null && currentFormSnapshot !== initialFormSnapshot);
+  const unsaved = useUnsavedGuard({ dirty });
+  const openForm = (next: Form) => {
+    setFormError('');
+    setForm(next);
+    setInitialFormSnapshot(formSnapshot(next));
+    unsaved.restore();
+  };
+  const closeFormImmediate = () => {
+    setForm(null);
+    setInitialFormSnapshot(null);
+    setFormError('');
+  };
+  const requestCloseForm = () => {
+    if (!busy && !submitLock.current) unsaved.guard(closeFormImmediate);
+  };
   React.useEffect(() => { setOperationError(''); }, [open?.kind, open?.id, confirm?.kind]);
   const [query, setQuery] = React.useState(''), [deptFilter, setDeptFilter] = React.useState('');
   const [candidates, setCandidates] = React.useState<Array<{ id: string; displayName: string; email: string }> | null>(null), [candidate, setCandidate] = React.useState('');
@@ -57,7 +98,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
     }
     finally { if (run === serial.current) setLoading(false); }
   }, []);
-  React.useEffect(() => { setData(null); setOpen(null); setForm(null); if (!session.localMode && canRead) void load(); else setLoading(false); return () => { serial.current++; }; }, [session.sessionKey, session.localMode, canRead, load]);
+  React.useEffect(() => { setData(null); setOpen(null); setForm(null); setInitialFormSnapshot(null); if (!session.localMode && canRead) void load(); else setLoading(false); return () => { serial.current++; }; }, [session.sessionKey, session.localMode, canRead, load]);
 
   const linkedPerson = React.useRef<string | undefined>(undefined);
   React.useEffect(() => {
@@ -122,14 +163,16 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
     finally { setBusy(false); }
   };
   const submit = async () => {
-    if (!form || busy) return;
+    if (!form || busy || submitLock.current) return;
     setFormError('');
     if (form.kind === 'dept' && !form.name.trim()) return setFormError('请填写部门名称');
     if (form.kind === 'dept' && !form.id && !root) return setFormError('没有找到公司根部门，无法新建');
     if(form.kind==='dept'&&(form.headId||null)!==form.originalHeadId&&!canAssignHead)return setFormError('当前账号不能设置部门负责人');
     if(form.kind==='dept'&&form.id&&!form.originalUpdatedAt)return setFormError('部门资料不可用，请重新打开后核对。');
     if (form.kind === 'team' && (!form.name.trim() || !form.departmentId)) return setFormError('请填写小组名称并选择所属部门');
+    submitLock.current = true;
     setBusy(true);
+    unsaved.release();
     try {
       if (form.kind === 'dept') {
         // An unrelated HR edit must preserve any newer appointment made after this form opened.
@@ -141,14 +184,18 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
         else await organizationApi.createTeam({ name: form.name.trim(), departmentId: form.departmentId, description: form.description.trim() || undefined });
       }
       toast(form.id ? '已保存' : form.kind === 'dept' ? '部门已新建' : '小组已新建');
-      setForm(null); await load();
+      setForm(null); setInitialFormSnapshot(null); await load();
     } catch (e) {
-      setFormError(message(e, '保存未完成'));
+      const msg = message(e, '保存未完成');
+      // 部门乐观锁冲突（409 / 重新打开后核对）无法在当前陈旧版本上重提，释放守卫避免阻拦用户取消重开。
+      const staleConflict = form.kind === 'dept' && !!form.id && ((e instanceof OrganizationRequestError && e.status === 409) || msg.includes('重新打开后核对'));
+      if (!staleConflict) unsaved.restore();
+      setFormError(msg);
       // Keep this editor's input/version, but let a reopened editor use the actual current source.
       // A slow refresh must not trap the user in the rejected form.
-      if(form.kind==='dept'&&form.id){setBusy(false);await load();}
+      if(form.kind==='dept'&&form.id){submitLock.current=false;setBusy(false);await load();}
     }
-    finally { setBusy(false); }
+    finally { submitLock.current = false; setBusy(false); }
   };
   const decide = async () => {
     if (!confirm) return;
@@ -186,7 +233,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
   return <>
     {part === 'people' && expiring.length > 0 && <Banner tone="warn" title={uiText(`劳动合同 30 天内到期 · ${expiring.length} 人`)}>{expiring.slice(0, 6).map(e => <span key={e.userId} className="mist-row" style={{ gap: 6 }}><TextLink onClick={() => setOpen({ kind: 'person', id: e.userId })}>{e.displayName || e.employeeNo}</TextLink><span className={e.contractEnd! < today ? 'mist-tone-bad' : 'mist-note'}>{e.contractEnd}</span></span>)}</Banner>}
     <section className="mist-section">{part === 'org' ? <>
-      <Toolbar right={<>{refresh}{canWrite && <Button variant="primary" icon={Plus} disabled={!data} data-ai-guide="hr.create-dept" data-ai-guide-label={uiText("新建部门")} onClick={() => { setFormError(''); setForm({ kind: 'dept', name: '', attributes: [],headId:'',originalHeadId:null }); }}>{uiText("新建部门")}</Button>}</>}>
+      <Toolbar right={<>{refresh}{canWrite && <Button variant="primary" icon={Plus} disabled={!data} data-ai-guide="hr.create-dept" data-ai-guide-label={uiText("新建部门")} onClick={() => openForm({ kind: 'dept', name: '', attributes: [],headId:'',originalHeadId:null })}>{uiText("新建部门")}</Button>}</>}>
         <span />
       </Toolbar>
       <Card><DataTable ariaLabel={uiText("部门")} rows={departments} rowKey={d => d.id} loading={loading && !data} selectedKey={openDept?.id ?? null} onRowClick={d => setOpen({ kind: 'dept', id: d.id })} columns={deptColumns}
@@ -203,26 +250,26 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
 
     <Drawer open={!!openDept && !form} onClose={() => setOpen(null)} title={uiText(openDept?.name ?? '')} sub={uiText("部门")}
       footer={openDept && canWrite && <div className="mist-row">
-        <Button variant="primary" icon={Plus} data-ai-guide="hr.create-team" data-ai-guide-label={uiText("新建小组")} onClick={() => { setFormError(''); setForm({ kind: 'team', departmentId: openDept.id, name: '', description: '' }); }}>{uiText("新建小组")}</Button>
-        <Button disabled={loading} onClick={() => { setFormError(''); setForm({ kind: 'dept', id: openDept.id, name: openDept.name, attributes: [...(openDept.businessAttributes ?? [])],headId:openDept.headId??'',originalHeadId:openDept.headId??null,originalUpdatedAt:openDept.updatedAt }); }}>{uiText("修改部门")}</Button>
+        <Button variant="primary" icon={Plus} data-ai-guide="hr.create-team" data-ai-guide-label={uiText("新建小组")} onClick={() => openForm({ kind: 'team', departmentId: openDept.id, name: '', description: '' })}>{uiText("新建小组")}</Button>
+        <Button disabled={loading} onClick={() => openForm({ kind: 'dept', id: openDept.id, name: openDept.name, attributes: [...(openDept.businessAttributes ?? [])],headId:openDept.headId??'',originalHeadId:openDept.headId??null,originalUpdatedAt:openDept.updatedAt })}>{uiText("修改部门")}</Button>
         <Button variant="danger" onClick={() => setConfirm({ kind: 'retire', department: openDept, target: '' })}>{uiText("裁撤部门")}</Button>
       </div>}>
       {openDept && <>
         {operationError && <Banner tone="bad" title={uiText("操作未完成")}>{uiText(operationError)}</Banner>}
-        <KeyValue items={[{ label: '业务属性', value: <AttributePills values={openDept.businessAttributes} /> },{label:'部门负责人',value:openDept.headId?person(openDept.headId)?.displayName||'负责人已不可用':'未指定'}, { label: '启用人员', value: data?.people.filter(p => p.departmentId === openDept.id && p.status === 'active').length ?? 0 }]} />
+        <KeyValue items={[{ label: '业务属性', value: <AttributePills values={openDept.businessAttributes} /> },{label:'部门负责人',value:openDept.headId?person(openDept.headId)?.displayName||uiText('负责人已不可用'):uiText('未指定')}, { label: '启用人员', value: data?.people.filter(p => p.departmentId === openDept.id && p.status === 'active').length ?? 0 }]} />
         <CardHeader title={uiText("小组")} sub={ui`${teamsIn(openDept.id).length} 个`} />
         {teamsIn(openDept.id).length ? <DataTable ariaLabel={uiText("部门小组")} rows={teamsIn(openDept.id)} rowKey={t => t.id} onRowClick={t => setOpen({ kind: 'team', id: t.id })} columns={[
           { key: 'name', header: '小组', render: t => <><b>{t.name}</b>{t.description && <div className="mist-note">{t.description}</div>}</> },
           { key: 'members', header: '成员', width: '72px', align: 'right', render: t => t.memberCount },
         ]} /> : <EmptyState compact title={uiText("还没有小组")} />}
         <CardHeader title={uiText("人员")} />
-        {(data?.people ?? []).filter(p => p.departmentId === openDept.id).map(p => <p key={p.id} className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}><Button variant="quiet" size="sm" onClick={() => setOpen({ kind: 'person', id: p.id })}>{p.displayName}</Button>{openDept.headId === p.id && <Pill tone="accent">{uiText("部门负责人")}</Pill>}<span className="mist-note">{[p.roles.join('、'), teamNamesOf(p.id) || '未入组', p.status !== 'active' ? (ACCOUNT_STATUS[p.status]?.label ?? p.status) : ''].filter(Boolean).join(' · ')}</span></p>)}
+        {(data?.people ?? []).filter(p => p.departmentId === openDept.id).map(p => <p key={p.id} className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}><Button variant="quiet" size="sm" onClick={() => setOpen({ kind: 'person', id: p.id })}>{p.displayName}</Button>{openDept.headId === p.id && <Pill tone="accent">{uiText("部门负责人")}</Pill>}<span className="mist-note">{[p.roles.join('、'), teamNamesOf(p.id) || uiText('未入组'), p.status !== 'active' ? uiText(ACCOUNT_STATUS[p.status]?.label ?? p.status) : ''].filter(Boolean).join(' · ')}</span></p>)}
       </>}
     </Drawer>
 
     <Drawer open={!!openTeam && !form} onClose={() => setOpen(null)} title={uiText(openTeam?.name ?? '')} sub={uiText(openTeam ? `小组 · ${openTeam.department ?? ''}` : undefined)}
       footer={openTeam && canWrite && <div className="mist-row">
-        <Button onClick={() => { setFormError(''); setForm({ kind: 'team', id: openTeam.id, departmentId: openTeam.departmentId, name: openTeam.name, description: openTeam.description ?? '' }); }}>{uiText("修改小组")}</Button>
+        <Button onClick={() => openForm({ kind: 'team', id: openTeam.id, departmentId: openTeam.departmentId, name: openTeam.name, description: openTeam.description ?? '' })}>{uiText("修改小组")}</Button>
         <Button variant="danger" onClick={() => setConfirm({ kind: 'dissolve', team: openTeam })}>{uiText("解散小组")}</Button>
         <Button variant="quiet" onClick={() => setOpen({ kind: 'dept', id: openTeam.departmentId })}>{uiText("返回部门")}</Button>
       </div>}>
@@ -232,7 +279,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
         {canWrite && workspace.workspace?.access?.companyLibrary && <>
           <CardHeader title={uiText('业务范围')} tools={<Button size="sm" variant="quiet" onClick={() => go('company-settings', openTeam.id, { section: 'teams' })}>{uiText('配置业务范围')}</Button>} />
           {teamScope ? <KeyValue items={[
-            { label: '范围条件', value: scopeConditions.length ? <div className="mist-col">{scopeConditions.map((label, index) => <span key={index}>{label}</span>)}</div> : '无' },
+            { label: '范围条件', value: scopeConditions.length ? <div className="mist-col">{scopeConditions.map((label, index) => <span key={index}>{label}</span>)}</div> : uiText('无') },
             { label: '手选业务', value: ui`${teamScope.picks.length} 笔` }, { label: '排除业务', value: ui`${teamScope.exclusions.length} 笔` },
           ]} /> : <p className="mist-note">{uiText('未设置范围')}</p>}
         </>}
@@ -250,15 +297,15 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
       {openPerson && <>
         {operationError && <Banner tone="bad" title={uiText("操作未完成")}>{uiText(operationError)}</Banner>}
         {session.hasPermission('users:admin') && <Button size="sm" onClick={() => go('company-settings', openPerson.id, { section: 'accounts' })}>{uiText("账号与岗位")}</Button>}
-        <KeyValue items={[{ label: '任职部门', value: openPerson.department ?? '未分配' }, { label: '小组', value: teamNamesOf(openPerson.id) || '未入组' }, { label: '岗位', value: openPerson.roles.join('、') || '未设岗位' }, { label: '账号状态', value: ACCOUNT_STATUS[openPerson.status]?.label ?? openPerson.status }]} />
+        <KeyValue items={[{ label: '任职部门', value: openPerson.department ?? uiText('未分配') }, { label: '小组', value: teamNamesOf(openPerson.id) || uiText('未入组') }, { label: '岗位', value: openPerson.roles.join('、') || uiText('未设岗位') }, { label: '账号状态', value: uiText(ACCOUNT_STATUS[openPerson.status]?.label ?? openPerson.status) }]} />
         <EmployeeFile person={openPerson} departments={data?.departments ?? []} jobs={data?.jobs ?? []} positionNames={data?.positionNames ?? {}} nameOf={id => person(id)?.displayName} onChanged={load} />
       </>}
     </Drawer>
 
-    <Drawer open={!!form} onClose={() => !busy && setForm(null)} title={uiText(form?.kind === 'dept' ? (form.id ? '修改部门' : '新建部门') : form?.id ? '修改小组' : '新建小组')}
-      footer={<div className="mist-row"><Button variant="primary" loading={busy} disabled={loading} onClick={() => void submit()}>{uiText('保存')}</Button><Button disabled={busy} onClick={() => setForm(null)}>{uiText("取消")}</Button></div>}>
+    <Drawer open={!!form} onClose={requestCloseForm} title={uiText(form?.kind === 'dept' ? (form.id ? '修改部门' : '新建部门') : form?.id ? '修改小组' : '新建小组')}
+      footer={<div className="mist-row"><Button variant="primary" loading={busy} disabled={loading} onClick={() => void submit()}>{uiText('保存')}</Button><Button disabled={busy} onClick={requestCloseForm}>{uiText("取消")}</Button></div>}>
       {form && <>
-        {formError && <Banner tone="bad" title={uiText("未保存")}>{formError}</Banner>}
+        {formError && <Banner tone="bad" title={uiText("未保存")}>{uiText(formError)}</Banner>}
         {form.kind === 'dept' ? <FormGrid>
           <Field label={uiText("部门名称")} required full><TextInput value={form.name} disabled={busy} onChange={e => setForm({ ...form, name: e.target.value })} /></Field>
           {canAssignHead&&<Field label={uiText('部门负责人')} full hint={headHint||undefined}><Select aria-label={uiText('部门负责人')} value={form.headId} disabled={busy} placeholder={uiText('未指定')} options={headOptions} onChange={e=>setForm({...form,headId:e.target.value})}/></Field>}
@@ -278,5 +325,6 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
       {operationError && <Banner tone="bad" title={uiText("操作未完成")}>{uiText(operationError)}</Banner>}
       {confirm?.kind === 'retire' && <Field label={uiText("承接部门")}><Select aria-label={uiText("承接部门")} value={confirm.target} onChange={e => setConfirm({ ...confirm, target: e.target.value })} options={[{ value: '', label: '不转入（仅限空部门）' }, ...departmentOptions(data?.departments ?? []).filter(o => o.value !== confirm.department.id)]} /></Field>}
     </Dialog>
+    {unsaved.dialog}
   </>;
 }

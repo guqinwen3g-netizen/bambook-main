@@ -1,5 +1,6 @@
 import {claimRecoveryReceiptUsedMinor} from './mistClaimRecoveryReceipts';
 import { MIST_FINANCE_SCOPES } from './mistFinancePermissions';
+import { lcReceiptLinkedTo, type MistLcPresentation, type MistLetterOfCredit } from './mistLetterOfCredit';
 import { mistInvoiceCustomerId } from './mistOpeningBalance';
 import { MistCommandError, isRecognizedMistInvoice, mistAllocationReceiptMinor, mistMoneyMinor, rebateReceiptUsedMinor } from './mistWorkspacePure';
 import type { MistState, MistContext, MistCommandResult } from './mistWorkspace';
@@ -35,6 +36,8 @@ export interface OrderFundingIndex {
   readonly allocationsByOrder: ReadonlyMap<string, Root['allocations'][number][]>;
   readonly rebateReceiptsByReceipt: ReadonlyMap<string, Array<{ amount: number }>>;
   readonly claimRecoveryByReceipt: ReadonlyMap<string, Array<{ amount: number }>>;
+  readonly lcLinkByReceipt: ReadonlyMap<string, { lc: MistLetterOfCredit; presentation: MistLcPresentation }>;
+  readonly lcPresentationNonLcCache: Map<string, { maxNonLc: number; totalNonLc: number }>;
   readonly receiptUseCache: Map<string, { customers: Map<string, CustomerFundingUse>; reserved: number }>;
   readonly orderCoveredCache: Map<string, number>;
   readonly orderCollectibleCache: Map<string, number>;
@@ -121,6 +124,17 @@ export function createOrderFundingIndex(root: Root): OrderFundingIndex {
     }
   }
 
+  const lcLinkByReceipt = new Map<string, { lc: MistLetterOfCredit; presentation: MistLcPresentation }>();
+  for (const lc of root.letterOfCredits || []) {
+    for (const presentation of lc.presentations || []) {
+      if (presentation.result === 'refused') continue;
+      if (lc.cancelled && presentation.result !== 'honoured') continue;
+      for (const rid of presentation.receiptIds || []) {
+        if (rid && !lcLinkByReceipt.has(rid)) lcLinkByReceipt.set(rid, { lc, presentation });
+      }
+    }
+  }
+
   return {
     receiptById,
     allReceiptIds,
@@ -135,6 +149,8 @@ export function createOrderFundingIndex(root: Root): OrderFundingIndex {
     allocationsByOrder,
     rebateReceiptsByReceipt,
     claimRecoveryByReceipt,
+    lcLinkByReceipt,
+    lcPresentationNonLcCache: new Map(),
     receiptUseCache: new Map(),
     orderCoveredCache: new Map(),
     orderCollectibleCache: new Map(),
@@ -261,9 +277,150 @@ function customerFundingTotals(customer?:CustomerFundingUse){
  const orders=[...(customer?.orders.values()??[])],nonOrder=customer?.nonOrderAllocated??0;
  return {assigned:(customer?.unassigned??0)+orders.reduce((n,o)=>n+o.assigned,0),held:nonOrder+orders.reduce((n,o)=>n+Math.max(o.assigned,o.allocated),0),allocated:nonOrder+orders.reduce((n,o)=>n+o.allocated,0)};
 }
+function lookupLcLink(root: Root, receiptId: string, index?: OrderFundingIndex) {
+  return index ? index.lcLinkByReceipt.get(receiptId) : lcReceiptLinkedTo(root, receiptId);
+}
+
+/** 统计单笔已关联 L/C 交单的到账流水中，被非本信用证订单/非订单应收/其他用途占用的金额（单位：分）。 */
+function lcReceiptNonLcUsage(
+  root: Root,
+  receipt: Root['receipts'][number],
+  lcCustomerId: string,
+  lcOrders: ReadonlySet<string>,
+  index?: OrderFundingIndex,
+): { nonLcUsed: number; nonLcOrders: Map<string, { assigned: number; allocated: number }> } {
+  const receiptAssignments = index
+    ? (index.activeAssignmentsByReceipt.get(receipt.id) ?? [])
+    : active(root).filter(row => row.receiptId === receipt.id);
+  const receiptAllocations = index
+    ? (index.allocationsByReceipt.get(receipt.id) ?? [])
+    : root.allocations.filter(a => a.receiptId === receipt.id);
+
+  let nonOrderOrForeign = 0;
+  const nonLcOrders = new Map<string, { assigned: number; allocated: number }>();
+  const bucket = (orderId: string) => {
+    let entry = nonLcOrders.get(orderId);
+    if (!entry) {
+      entry = { assigned: 0, allocated: 0 };
+      nonLcOrders.set(orderId, entry);
+    }
+    return entry;
+  };
+
+  for (const row of receiptAssignments) {
+    const amount = mistMoneyMinor(row.amount);
+    if (row.customerId !== lcCustomerId) {
+      nonOrderOrForeign += amount;
+      continue;
+    }
+    if (row.orderId && !lcOrders.has(row.orderId)) {
+      bucket(row.orderId).assigned += amount;
+    }
+  }
+
+  for (const allocation of receiptAllocations) {
+    const invoice = index
+      ? index.invoiceById.get(allocation.invoiceId)
+      : root.invoices.find(i => i.id === allocation.invoiceId);
+    const customerId = invoice
+      ? (index ? indexedInvoiceCustomerId(index, invoice) : mistInvoiceCustomerId(root, invoice))
+      : undefined;
+    const used = mistAllocationReceiptMinor(allocation);
+    if (customerId !== lcCustomerId) {
+      nonOrderOrForeign += used;
+      continue;
+    }
+    if (invoice?.orderId && lcOrders.has(invoice.orderId)) continue;
+    if (invoice?.orderId) {
+      bucket(invoice.orderId).allocated += used;
+    } else {
+      nonOrderOrForeign += used;
+    }
+  }
+
+  const rebateUsed = index
+    ? (index.rebateReceiptsByReceipt.get(receipt.id) ?? []).reduce((sum, row) => sum + mistMoneyMinor(row.amount), 0)
+    : rebateReceiptUsedMinor(root, receipt.id);
+  const claimRecoveryUsed = index
+    ? (index.claimRecoveryByReceipt.get(receipt.id) ?? []).reduce((sum, row) => sum + mistMoneyMinor(row.amount), 0)
+    : claimRecoveryReceiptUsedMinor(root, receipt.id);
+
+  let nonLcUsed = nonOrderOrForeign + rebateUsed + claimRecoveryUsed;
+  for (const entry of nonLcOrders.values()) {
+    nonLcUsed += Math.max(entry.assigned, entry.allocated);
+  }
+  return { nonLcUsed, nonLcOrders };
+}
+
+/** 计算单次 L/C 交单关联的全部到账流水中，超出承付承诺额的可供非本证使用的上限与当前非本证占用。 */
+function lcPresentationNonLcBudget(
+  root: Root,
+  lc: MistLetterOfCredit,
+  presentation: MistLcPresentation,
+  index?: OrderFundingIndex,
+): { maxNonLc: number; totalNonLc: number } {
+  const cacheKey = `${lc.id}\0${presentation.id}`;
+  if (index) {
+    const cached = index.lcPresentationNonLcCache.get(cacheKey);
+    if (cached) return cached;
+  }
+  const lcOrders = new Set(lc.orderIds);
+  const honouredMinor = mistMoneyMinor(presentation.honouredAmount ?? presentation.amount);
+  let totalLinkedMinor = 0;
+  let totalNonLc = 0;
+  for (const rid of new Set(presentation.receiptIds || [])) {
+    const receipt = index ? index.receiptById.get(rid) : root.receipts.find(r => r.id === rid);
+    if (!receipt) continue;
+    totalLinkedMinor += mistMoneyMinor(receipt.amount);
+    totalNonLc += lcReceiptNonLcUsage(root, receipt, lc.customerId, lcOrders, index).nonLcUsed;
+  }
+  const result = { maxNonLc: Math.max(0, totalLinkedMinor - honouredMinor), totalNonLc };
+  if (index) index.lcPresentationNonLcCache.set(cacheKey, result);
+  return result;
+}
+
+/**
+ * L/C 承付专款核销校验：已关联有效信用证交单的到账禁止核销给其他客户应收，
+ * 且核销给同客户非本证订单/非订单应收的金额不得侵占交单承付额度。
+ */
+export function lcReceiptReconciliationProblem(
+  root: Root,
+  receiptId: string,
+  invoice: Pick<Root['invoices'][number], 'orderId'> & { devId?: string; customerId?: string },
+  receiptCents?: number,
+  index?: OrderFundingIndex,
+): string | null {
+  const link = lookupLcLink(root, receiptId, index);
+  if (!link) return null;
+  const { lc, presentation } = link;
+  const customerId = index ? indexedInvoiceCustomerId(index, invoice) : mistInvoiceCustomerId(root, invoice);
+  if (customerId !== lc.customerId) {
+    return `该到账已关联信用证 ${lc.lcNo} 第 ${presentation.no} 次交单，不能核销其他客户应收`;
+  }
+  if (invoice.orderId && lc.orderIds.includes(invoice.orderId)) return null;
+  if (receiptCents === undefined) return null;
+  const receipt = index ? index.receiptById.get(receiptId) : root.receipts.find(r => r.id === receiptId);
+  if (!receipt) return null;
+  const lcOrders = new Set(lc.orderIds);
+  const { maxNonLc, totalNonLc } = lcPresentationNonLcBudget(root, lc, presentation, index);
+  let delta = receiptCents;
+  if (invoice.orderId) {
+    const { nonLcOrders } = lcReceiptNonLcUsage(root, receipt, lc.customerId, lcOrders, index);
+    const bucket = nonLcOrders.get(invoice.orderId);
+    const before = bucket ? Math.max(bucket.assigned, bucket.allocated) : 0;
+    const after = bucket ? Math.max(bucket.assigned, bucket.allocated + receiptCents) : receiptCents;
+    delta = after - before;
+  }
+  if (totalNonLc + delta > maxNonLc) {
+    return `该到账已关联信用证 ${lc.lcNo} 第 ${presentation.no} 次交单，核销非本信用证应收金额不得侵占信用证承付额度`;
+  }
+  return null;
+}
+
 /** Unapplied ownership in receipt currency. Named-payer fallback may use only genuinely unreserved cash. */
 export function customerReceiptUnappliedMinor(root:Root,receiptId:string,customerId:string,includeUnassigned=false,index?:OrderFundingIndex):number{
  const receipt=index?index.receiptById.get(receiptId):root.receipts.find(row=>row.id===receiptId);if(!receipt||receipt.remaining<=0)return 0;
+ const lcLink=lookupLcLink(root,receipt.id,index);if(lcLink&&lcLink.lc.customerId!==customerId)return 0;
  const {customers,reserved}=receiptFundingUse(root,receipt,index),amount=mistMoneyMinor(receipt.amount);
  if(reserved>amount)fail('到账资金归属与核销不一致，不能计算客户余额','PRECONDITION');
  const {assigned,held,allocated}=customerFundingTotals(customers.get(customerId));
@@ -324,6 +481,22 @@ export function orderFundingReconciliationLimit(root:Root,receiptId:string,invoi
   const assignedRoom=Math.max(0,(bucket?.assigned??0)-(bucket?.allocated??0));
   const {assigned:customerAssigned,held:customerUsed}=customerFundingTotals(customer);
   allowed=Math.min(free+Math.max(0,customerAssigned-customerUsed)+assignedRoom,orderCollectibleMinor(root,order,undefined,index)-orderFundingCoveredMinor(root,order.id,index)+assignedRoom);
+ }
+ const lcLink=lookupLcLink(root,receipt.id,index);
+ if(lcLink){
+  const {lc,presentation}=lcLink;
+  const invCustomerId=index?indexedInvoiceCustomerId(index,invoice):mistInvoiceCustomerId(root,invoice);
+  if(invCustomerId!==lc.customerId)return 0;
+  if(!(invoice.orderId&&lc.orderIds.includes(invoice.orderId))){
+   const {maxNonLc,totalNonLc}=lcPresentationNonLcBudget(root,lc,presentation,index);
+   if(totalNonLc>maxNonLc)return 0;
+   let lcAllowed=maxNonLc-totalNonLc;
+   if(invoice.orderId){
+    const bucket=lcReceiptNonLcUsage(root,receipt,lc.customerId,new Set(lc.orderIds),index).nonLcOrders.get(invoice.orderId);
+    if(bucket)lcAllowed+=Math.max(0,bucket.assigned-bucket.allocated);
+   }
+   allowed=Math.min(allowed,lcAllowed);
+  }
  }
  return Math.max(0,Math.min(mistMoneyMinor(receipt.remaining),mistMoneyMinor(invoice.open),allowed))/100;
 }
@@ -449,7 +622,19 @@ export function applyOrderFundingCommand(root:Root,command:OrderFundingCommand,c
   row={id:old?.id||context.id(),receiptId:receipt!.id,customerId:p.customerId,orderId,amount:p.amount,currency:receipt!.currency,note,state:'active',createdAt:old?.createdAt||context.now,updatedAt:context.now,actor:context.actorName,history:[...(old?.history||[]),{at:context.now,actor:context.actorName,orderId,amount:p.amount,note,state:'active'}]};
   if(old)assignments[assignments.indexOf(old)]=row;else assignments.push(row);
  }else{const old=assignments.find(r=>r.id===command.payload.id);if(!old)fail('资金归属记录不存在','NOT_FOUND');if(old!.state==='released')return{id:old!.id};const note=text(command.payload.note,'释放依据');row={...old!,state:'released',note,updatedAt:context.now,actor:context.actorName,history:[...old!.history,{at:context.now,actor:context.actorName,orderId:old!.orderId,amount:old!.amount,note,state:'released'}]};assignments[assignments.indexOf(old!)]=row;}
- const next={...root,orderFunding:{assignments}};assertOrderFundingIntegrity(next);root.orderFunding=next.orderFunding;
+ const next={...root,orderFunding:{assignments}};
+ if(command.type==='funding.assign'){
+  const lcLink=lcReceiptLinkedTo(next,row!.receiptId);
+  if(lcLink){
+   const {lc,presentation}=lcLink;
+   if(row!.customerId!==lc.customerId)fail(`该到账已关联信用证 ${lc.lcNo} 第 ${presentation.no} 次交单，不能归属给其他客户`,'PRECONDITION');
+   if(row!.orderId&&!lc.orderIds.includes(row!.orderId)){
+    const {maxNonLc,totalNonLc}=lcPresentationNonLcBudget(next,lc,presentation);
+    if(totalNonLc>maxNonLc)fail(`该到账已关联信用证 ${lc.lcNo} 第 ${presentation.no} 次交单，归属非本信用证订单金额不得侵占信用证承付额度`,'PRECONDITION');
+   }
+  }
+ }
+ assertOrderFundingIntegrity(next);root.orderFunding=next.orderFunding;
  root.events.unshift({id:context.id(),entityType:'orderFunding',entityId:row.id,actor:context.actorName,at:context.now,text:row.state==='released'?'释放资金归属：'+row.note:'登记资金归属：'+row.note,fileIds:[]});
  return{id:row.id,orderId:row.orderId??undefined};
 }

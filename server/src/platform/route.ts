@@ -6,7 +6,7 @@ import { createAuthService } from '../auth/service';
 import { pickRequestToken } from '../auth/middleware';
 import { invalidateAccountStatusCache } from '../auth/accountStatusGuard';
 import { isTokenRevoked, revokeAllSessions } from '../auth/sessionRevocation';
-import { createCompany, companyRoleId, COMPANY_SYSTEM_ROLE_CODES } from './companyProvisioning';
+import { createCompany, companyRoleId } from './companyProvisioning';
 import { companyAdministratorIds } from '../auth/companyAdministration';
 import { passwordProblem } from '../auth/passwordPolicy';
 import { platformSettingsRouter, readCompanyDefaults } from './settings';
@@ -26,6 +26,18 @@ type PlatformRouterOptions = AccountAccessOptions & {
 const SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{1,48}[a-z0-9]$/;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** 已退役系统岗位：新开通公司时不得再赋予负责人。 */
+const RETIRED_PROVISIONING_ROLE_CODES = new Set<string>([
+  SYSTEM_ROLE_IDS.ADMIN,
+  SYSTEM_ROLE_IDS.SALES_MANAGER,
+]);
+/** 开通公司时可直接挂靠公司根部门的合法顶层岗位（业务员需归属具体业务部门，禁止直挂根部门）。 */
+const ALLOWED_COMPANY_OWNER_ROLE_CODES = new Set<string>([
+  SYSTEM_ROLE_IDS.SUPER_ADMIN,
+  SYSTEM_ROLE_IDS.FINANCE,
+  SYSTEM_ROLE_IDS.QC,
+  SYSTEM_ROLE_IDS.LOGISTICS,
+]);
 
 function isUuidParseError(error: unknown): boolean {
   const code = (error as any)?.code;
@@ -201,7 +213,17 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
     const ownerRoleCode = typeof body.ownerRoleCode === 'string' ? body.ownerRoleCode.trim() : '';
     const deliveryMode = body.deliveryMode ?? 'invite';
     if (!['invite','password'].includes(deliveryMode)) return res.status(400).json({ok:false,error:'VALIDATION_FAILED',message:'请选择账号开通方式。'});
-    if (ownerRoleCode && !COMPANY_SYSTEM_ROLE_CODES.includes(ownerRoleCode)) return res.status(400).json({ok:false,error:'INVALID_ROLE',message:'请选择有效的业务岗位。'});
+    if (ownerRoleCode) {
+      if (RETIRED_PROVISIONING_ROLE_CODES.has(ownerRoleCode)) {
+        return res.status(400).json({ ok: false, error: 'INVALID_ROLE', message: '该岗位已停用，请选择总经理、财务、QC、后勤或留空稍后设置。' });
+      }
+      if (ownerRoleCode === SYSTEM_ROLE_IDS.SALES) {
+        return res.status(400).json({ ok: false, error: 'INVALID_ROLE', message: '业务员需归属具体业务部门，请先留空并在公司后台建部门后设置。' });
+      }
+      if (!ALLOWED_COMPANY_OWNER_ROLE_CODES.has(ownerRoleCode)) {
+        return res.status(400).json({ ok: false, error: 'INVALID_ROLE', message: '请选择有效的业务岗位。' });
+      }
+    }
     if (deliveryMode === 'password') { const weak = passwordProblem(body.initialPassword); if (weak) return res.status(400).json({ok:false,error:'WEAK_PASSWORD',message:weak}); }
 
     if (!name) return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '请填写公司名称。' });
@@ -251,7 +273,7 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
           ownerJobTitle: ownerRoleCode ? SYSTEM_ROLE_META[ownerRoleCode as SystemRoleId].name : null,
         });
         // Business role is explicit; system administration never implies general-manager powers.
-        if (ownerRoleCode) await tx.userRole.create({
+        if (ownerRoleCode && ALLOWED_COMPANY_OWNER_ROLE_CODES.has(ownerRoleCode)) await tx.userRole.create({
           data: {
             id: `ur_${ownerUserId}_${ownerRoleCode}@${created.company.id}`,
             userId: ownerUserId!,

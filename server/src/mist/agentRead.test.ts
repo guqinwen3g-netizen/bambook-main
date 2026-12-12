@@ -206,8 +206,76 @@ describe('agentRead Track M extensions', () => {
       { id: 'al-1', receiptId: 'rec-1', invoiceId: 'inv-1', amount: 0.1, receiptAmount: 19.9, currency: 'USD', createdAt: '2026-12-01T00:00:00Z', actor: '财务' },
       { id: 'al-2', receiptId: 'rec-2', invoiceId: 'inv-1', amount: 0.2, currency: 'USD', createdAt: '2026-12-01T00:00:00Z', actor: '财务' },
     );
-    const actor = actorWith(['invoices:read']);
+    const actor = actorWith(['invoices:read', 'vouchers:read']);
     expect((agentGet(state, actor, 'receipt_record', 'rec-1') as any).balance).toEqual({ amount: 19.99, allocated: 19.9, remaining: 0.09 });
     expect((agentGet(state, actor, 'invoice', 'inv-1') as any).balance).toEqual({ amount: 100.3, allocated: 0.3, open: 100 });
+  });
+
+  it('requires both invoices:read and vouchers:read for payables, receipts, finance reversals, and period_close while keeping invoices single-scoped (P1-4)', () => {
+    const state = createMistState({ id: () => 'id-p14', now: '2026-12-01T00:00:00Z', actorId: 'user-1', actorName: '测试员' }, 'empty');
+    (state.invoices as any[]).push({ id: 'inv-1', code: 'CI-1', orderId: 'ord-1', order: 'SO-1', customer: 'Acme', due: '2026-12-31', amount: 100, open: 100, currency: 'USD' });
+    (state as any).customerStatements = [{ id: 'cs-1', code: 'STMT-1', customerId: 'cus-1' }];
+    (state.receipts as any[]).push({ id: 'rec-1', code: 'BR-1', date: '2026-12-01', payer: 'Acme', amount: 100, remaining: 0, currency: 'USD', ref: 'R1', state: 'matched' });
+    (state.allocations as any[]).push({ id: 'al-1', receiptId: 'rec-1', invoiceId: 'inv-1', amount: 100, currency: 'USD' });
+    (state as any).financeReversals = [{ id: 'fr-1', code: 'REV-1', targetId: 'rec-1' }];
+    state.periodCloses = [{ month: '2026-09', closedAt: '2026-10-02T00:00:00Z', closedBy: '财务', note: '结账核对备注' }];
+    (state as any).fxRecords = [{ id: 'fx-1', code: 'FX-1', currency: 'USD', amount: 100 }];
+    Object.assign(state.payables!, {
+      settlements: [{ id: 'st-1', code: 'SET-1', purchaseId: 'po-1' }],
+      bills: [{ id: 'b-1', code: 'AP-1', supplierId: 'sup-1', amount: 50, currency: 'CNY', lines: [] }],
+      plans: [{ id: 'pl-1', code: 'PP-1', purchaseId: 'po-1' }],
+      requests: [{ id: 'pr-1', code: 'PR-1', purpose: 'bill', lines: [{ billId: 'b-1', amount: 50 }] }],
+      payments: [{ id: 'sp-1', code: 'PAY-1', amount: 50, currency: 'CNY' }],
+      allocations: [{ id: 'pa-1', supplierPaymentId: 'sp-1', billId: 'b-1', amount: 50 }],
+      deductions: [{ id: 'dd-1', code: 'DD-1', billId: 'b-1', amount: 10 }],
+      reversals: [{ id: 'rv-1', code: 'PRV-1', targetId: 'sp-1' }],
+      prepaymentMoves: [{ id: 'pm-1', code: 'PM-1', purchaseId: 'po-1' }],
+    });
+
+    const dualScoped: Array<[string, string]> = [
+      ['payable_settlement', 'st-1'],
+      ['payable_bill', 'b-1'],
+      ['payment_plan', 'pl-1'],
+      ['payment_request', 'pr-1'],
+      ['supplier_payment', 'sp-1'],
+      ['payment_allocation', 'pa-1'],
+      ['payable_deduction', 'dd-1'],
+      ['payable_reversal', 'rv-1'],
+      ['prepayment_move', 'pm-1'],
+      ['receipt_record', 'rec-1'],
+      ['receipt_allocation', 'al-1'],
+      ['finance_reversal', 'fr-1'],
+      ['period_close', '2026-09'],
+    ];
+
+    const invoiceOnly = actorWith(['invoices:read']);
+    const invoiceOnlyCatalog = agentCatalog(invoiceOnly).map(t => t.type);
+    expect(invoiceOnlyCatalog).toContain('invoice');
+    expect(invoiceOnlyCatalog).toContain('customer_statement');
+    expect(agentGet(state, invoiceOnly, 'invoice', 'inv-1').id).toBe('inv-1');
+    expect(agentRelated(state, invoiceOnly, 'invoice', 'inv-1').related.map(r => r.type)).not.toContain('receipt_allocation');
+    for (const [type, id] of dualScoped) {
+      expect(invoiceOnlyCatalog, `invoices:read alone must not expose ${type}`).not.toContain(type);
+      expect(() => agentQuery(state, invoiceOnly, { type }), `query ${type} must throw 403`).toThrow(/无权读取/);
+      expect(() => agentGet(state, invoiceOnly, type, id), `get ${type} must throw 403`).toThrow(/无权读取/);
+    }
+
+    const voucherOnly = actorWith(['vouchers:read']);
+    const voucherOnlyCatalog = agentCatalog(voucherOnly).map(t => t.type);
+    expect(voucherOnlyCatalog).toContain('fx_record');
+    expect(agentGet(state, voucherOnly, 'fx_record', 'fx-1').id).toBe('fx-1');
+    for (const [type, id] of dualScoped) {
+      expect(voucherOnlyCatalog, `vouchers:read alone must not expose ${type}`).not.toContain(type);
+      expect(() => agentQuery(state, voucherOnly, { type }), `query ${type} must throw 403`).toThrow(/无权读取/);
+      expect(() => agentGet(state, voucherOnly, type, id), `get ${type} must throw 403`).toThrow(/无权读取/);
+    }
+
+    const dualFinance = actorWith(['invoices:read', 'vouchers:read']);
+    const dualCatalog = agentCatalog(dualFinance).map(t => t.type);
+    for (const [type, id] of dualScoped) {
+      expect(dualCatalog, `dual scopes must expose ${type}`).toContain(type);
+      expect(agentQuery(state, dualFinance, { type }).total, `query ${type}`).toBe(1);
+      expect(agentGet(state, dualFinance, type, id).id, `get ${type}`).toBe(id);
+    }
   });
 });

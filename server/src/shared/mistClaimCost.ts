@@ -1,3 +1,4 @@
+import { domesticInvoiceTaxSplit, isDomesticVatInvoice } from './mistDomesticTrade';
 import { MistCommandError, mistMoneyMinor } from './mistWorkspacePure';
 import type { MistState } from './mistWorkspace';
 import {platformCreditEffectiveAmount} from './mistPlatform';
@@ -19,9 +20,21 @@ export function orderClaimCostLines(root:MistState,orderId:string,basis?:Readonl
       });
     });
   }
-  const claims=(root.platform?.claims??[]).filter(claim=>claim.orderId===orderId&&claim.state!=='Cancelled'),ids=new Set(claims.map(claim=>claim.id)),rows:ClaimCostLine[]=[];
-  for(const credit of root.platform?.credits??[])if(ids.has(credit.claimId)){
-    const amount=platformCreditEffectiveAmount(credit);
+  const claims=(root.platform?.claims??[]).filter(claim=>claim.orderId===orderId&&claim.state!=='Cancelled');
+  const claimById=new Map(claims.map(claim=>[claim.id,claim]));
+  const invoicesById=new Map((root.invoices??[]).map(invoice=>[invoice.id,invoice]));
+  const rows:ClaimCostLine[]=[];
+  for(const credit of root.platform?.credits??[]){
+    const claim=claimById.get(credit.claimId);
+    if(!claim)continue;
+    const rawAmount=platformCreditEffectiveAmount(credit);
+    if(!(rawAmount>0))continue;
+    const sourceInvoiceId=credit.sourceInvoiceId||claim.invoiceId;
+    const sourceInvoice=sourceInvoiceId?invoicesById.get(sourceInvoiceId):undefined;
+    // 国内含税发票的销售收入已按不含税口径入账，对应售后贷项同步剥离销项税，避免毛利核算重复扣税。
+    const amount=isDomesticVatInvoice(sourceInvoice)&&(sourceInvoice?.vatRate??0)>0
+      ?domesticInvoiceTaxSplit(mistMoneyMinor(rawAmount),sourceInvoice!.vatRate!).netMinor/100
+      :rawAmount;
     if(amount>0)rows.push({kind:'credit',key:'claim-credit:'+credit.id,label:credit.code+' 客户贷项',currency:credit.currency,amount});
   }
   // Cash corresponds to an existing bank receipt. Do not count promises, reversed

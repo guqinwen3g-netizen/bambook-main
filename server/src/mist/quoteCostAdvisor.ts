@@ -33,7 +33,8 @@ export async function runQuoteCostAdvisor(
 ): Promise<QuoteCostAdvisorResponse> {
   const { workspace, actor } = args;
   if (
-    !(workspace.access?.canManageCompany ?? workspace.ownerId === actor.userId) ||
+    !actor?.userId ||
+    (workspace.ownerId !== actor.userId && workspace.access?.role !== "member") ||
     !hasScope(actor, "ai:chat") ||
     !hasScope(actor, "quotations:read")
   )

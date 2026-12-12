@@ -369,6 +369,15 @@ function RevalLinesTable({ lines, label, emptyTitle = '没有外币项目' }: { 
     { key: 'diff', header: '汇兑损益', width: '140px', align: 'right', render: l => gain(l.diff) },
   ]} empty={<EmptyState title={uiText(emptyTitle)} compact />} /></div>;
 }
+function formatRevalBlocker(blocker: string, locale: string): string {
+  const missingPrefix = '缺少汇率：';
+  if (blocker.startsWith(missingPrefix)) {
+    const items = blocker.slice(missingPrefix.length).split('、').map(item => uiText(item)).join(locale === 'en-US' ? ', ' : '、');
+    return ui`缺少汇率：${items}`;
+  }
+  return uiText(blocker);
+}
+
 /** 期末调汇：月初汇率记账、月末汇率重估外币银行存款 / 应收 / 待核销到账，当月结汇差额计已实现损益。 */
 export function FxRevaluationCard() {
   const locale = useInterfaceLanguage();
@@ -394,12 +403,13 @@ export function FxRevaluationCard() {
     fields: [{ key: 'note', label: '备注', type: 'textarea' }], initialValues: { note: '' }, submit: v => run({ type: 'fxrate.reval.post', payload: { month, note: String(v.note || '') } }) };
   const voidSpec = (r: FxRevaluation): ModuleEditorSpec => ({ title: `作废 ${r.month} 期末调汇`, submitLabel: locale === 'en-US' ? '作废此条' : '作废', description: '作废后保留记录，可重新登记；须从最近一期倒着作废。', fields: [{ key: 'reason', label: '作废原因', type: 'textarea', required: true }], initialValues: { reason: '' },
     submit: v => run({ type: 'fxrate.reval.void', payload: { id: r.id, reason: String(v.reason || '') } }) });
+  const blockerText = view && view.blockers.length > 0 ? view.blockers.map(b => formatRevalBlocker(b, locale)).join(locale === 'en-US' ? '; ' : '；') : '';
   return <Card>
     <CardHeader title={uiText("期末调汇 · 汇兑损益")} tools={<span className="mist-row">
       <Select aria-label={uiText("调汇月份")} value={month} onChange={e => { manualMonth.current = true; setMonth(e.target.value); }} options={months.map(m => ({ value: m, label: m }))} />
-      {canWrite && <Button size="sm" disabled={busy || !view || view.blockers.length > 0} title={view && view.blockers.length > 0 ? uiText(view.blockers.join('；')) : undefined} onClick={() => post && setSpec(post)}>{uiText("登记期末调汇")}</Button>}</span>} />
+      {canWrite && <Button size="sm" disabled={busy || !view || view.blockers.length > 0} title={blockerText || undefined} onClick={() => post && setSpec(post)}>{uiText("登记期末调汇")}</Button>}</span>} />
     <div className="mist-card-body mist-col">
-      {view && view.blockers.length > 0 && <Banner variant="notice" tone="warn" title={uiText("暂不能登记")}>{view.blockers.join('；')}</Banner>}
+      {blockerText && <Banner variant="notice" tone="warn" title={uiText("暂不能登记")}>{blockerText}</Banner>}
       {view && view.currencies.length > 0 && <div className="mist-row" style={{ flexWrap: 'wrap', gap: 16 }}>{view.currencies.map(c => <span key={c.currency} className="mist-col" style={{ gap: 2 }}><b>{c.currency} · {c.bookRate} → {c.closingRate || uiText('缺月末汇率')}</b><small className="mist-muted">{uiText("未实现 ")}{cny(c.unrealized)}{uiText(" · 结汇 ")}{cny(c.realized)}{uiText(" · 合计 ")}{cny(c.total)}</small></span>)}</div>}
       {view && <RevalLinesTable lines={view.lines} label={ui`${month} 期末调汇预览`} emptyTitle={view.blockers.some(b => b.includes('缺少汇率')) ? '缺少汇率，暂无法试算外币项目' : '没有外币项目'} />}
       <span className="mist-note">{uiText("余额按月末截止：银行按流水日期，应收按开票日期、核销按到账日期计入；外币应付按发票日期、付款按付款日计入，合同预付款不重估。须按月连续登记。")}</span>

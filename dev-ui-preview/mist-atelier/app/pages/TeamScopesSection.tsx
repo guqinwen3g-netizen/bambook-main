@@ -5,11 +5,13 @@
 import React from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { Banner, Button, Field, FormGrid, FormSection, Pill, Select, SettingRow, Skeleton, TextInput } from '../../../../components/mist';
-import { uiText } from '../../../../services/interfaceLanguage';
+import { uiText, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import type { MistTeamScope, TeamScopeNodeKind, TeamScopePreview, TeamScopeRef } from '../../../../server/src/shared/mistTeamScope';
+import { stableJson } from '../../../../server/src/shared/stableJson';
 import { mistApiRequest, useMistWorkspace } from '../runtime/workspace';
 import { businessWhen } from './modules/pageKit';
 import { FailureNotice } from '../runtime/FailureNotice';
+import { useUnsavedGuard } from './modules/useUnsavedGuard';
 
 type Row = { id: string; name: string; scope: MistTeamScope | null; counts: Record<TeamScopeNodeKind, number> | null };
 type Condition = { customerId: string; line: string; season: string; supplierId: string };
@@ -38,11 +40,28 @@ const scopeFingerprint = (scope: MistTeamScope | null | undefined) => {
 const SCOPE_CONFLICT_MESSAGE = '规则已更新，请核对后重试';
 
 export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { canEdit: boolean; initialTeamId?: string; onReturnToTeam?: (teamId: string) => void }) {
+  useInterfaceLanguage();
   const workspace = useMistWorkspace(), state = workspace.state, id = workspace.workspace?.id;
   const [rows, setRows] = React.useState<Row[] | null>(null), [error, setError] = React.useState(''), [teamId, setTeamId] = React.useState('');
   const [conditions, setConditions] = React.useState<Condition[]>([]), [picks, setPicks] = React.useState<TeamScopeRef[]>([]), [exclusions, setExclusions] = React.useState<TeamScopeRef[]>([]), [note, setNote] = React.useState('');
+  const [initialSnapshot, setInitialSnapshot] = React.useState<{ teamId: string; snapshot: string } | null>(null);
   const [preview, setPreview] = React.useState<TeamScopePreview | null>(null), [previewError, setPreviewError] = React.useState(''), [busy, setBusy] = React.useState(false);
   const [conflict, setConflict] = React.useState('');
+  const draftSnapshot = React.useCallback(
+    (nextConditions: Condition[], nextPicks: TeamScopeRef[], nextExclusions: TeamScopeRef[], nextNote: string) =>
+      stableJson({
+        conditions: nextConditions.map(c => ({
+          customerId: c.customerId,
+          line: c.line,
+          season: c.season,
+          supplierId: c.supplierId,
+        })),
+        picks: nextPicks.map(r => ({ kind: r.kind, id: r.id })).sort((a, b) => `${a.kind}:${a.id}`.localeCompare(`${b.kind}:${b.id}`)),
+        exclusions: nextExclusions.map(r => ({ kind: r.kind, id: r.id })).sort((a, b) => `${a.kind}:${a.id}`.localeCompare(`${b.kind}:${b.id}`)),
+        note: nextNote,
+      }),
+    [],
+  );
   const mountedRef = React.useRef(true);
   const loadSeqRef = React.useRef(0);
   const workspaceIdRef = React.useRef(id);
@@ -62,6 +81,12 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
   React.useEffect(() => {
     editBaselineRef.current = null;
     syncBaselineTeamRef.current = null;
+    setTeamId('');
+    setConditions([]);
+    setPicks([]);
+    setExclusions([]);
+    setNote('');
+    setInitialSnapshot(null);
     setConflict('');
   }, [id]);
   const reconcileLoadedRows = React.useCallback((nextRows: Row[]) => {
@@ -103,13 +128,35 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
   }, [id, reconcileLoadedRows]);
   React.useEffect(() => { void load(); }, [load, workspace.workspace?.revision]);
   const team = rows?.find(row => row.id === teamId);
+  const currentSnapshot = React.useMemo(
+    () => (teamId ? draftSnapshot(conditions, picks, exclusions, note) : null),
+    [teamId, conditions, picks, exclusions, note, draftSnapshot],
+  );
+  const dirty = Boolean(
+    canEdit &&
+    team &&
+    initialSnapshot &&
+    initialSnapshot.teamId === team.id &&
+    currentSnapshot !== null &&
+    currentSnapshot !== initialSnapshot.snapshot,
+  );
+  const unsaved = useUnsavedGuard({ dirty });
   const edit = (row: Row) => {
+    const nextConditions = (row.scope?.conditions ?? []).map(c => ({ customerId: c.customerId ?? '', line: c.line ?? '', season: c.season ?? '', supplierId: c.supplierId ?? '' }));
+    const nextPicks = (row.scope?.picks ?? []).map(r => ({ kind: r.kind, id: r.id }));
+    const nextExclusions = (row.scope?.exclusions ?? []).map(r => ({ kind: r.kind, id: r.id }));
     editBaselineRef.current = { teamId: row.id, fingerprint: scopeFingerprint(row.scope) };
     syncBaselineTeamRef.current = null;
     setConflict('');
     setTeamId(row.id); setNote(''); setPreview(null); setPreviewError('');
-    setConditions((row.scope?.conditions ?? []).map(c => ({ customerId: c.customerId ?? '', line: c.line ?? '', season: c.season ?? '', supplierId: c.supplierId ?? '' })));
-    setPicks(row.scope?.picks ?? []); setExclusions(row.scope?.exclusions ?? []);
+    setConditions(nextConditions);
+    setPicks(nextPicks); setExclusions(nextExclusions);
+    setInitialSnapshot({ teamId: row.id, snapshot: draftSnapshot(nextConditions, nextPicks, nextExclusions, '') });
+    unsaved.restore();
+  };
+  const selectTeam = (row: Row) => {
+    if (busy || savingRef.current) return;
+    unsaved.guard(() => edit(row));
   };
   const linkedTeam = React.useRef('');
   React.useEffect(() => {
@@ -139,8 +186,8 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
   const refKey = (r: TeamScopeRef) => `${r.kind}:${r.id}`, labelOf = (r: TeamScopeRef) => records.find(x => refKey(x) === refKey(r))?.label ?? `${KIND_LABEL[r.kind]} ${r.id}`;
   const refPicker = (label: string, list: TeamScopeRef[], set: (next: TeamScopeRef[]) => void) => <Field label={uiText(label)}>
     <div className="mist-col" style={{ gap: 6 }}>
-      {list.map(r => <span key={refKey(r)} className="mist-row"><span>{uiText(labelOf(r))}</span>{canEdit && <Button size="sm" variant="quiet" icon={Trash2} aria-label={uiText(`移出 ${labelOf(r)}`)} onClick={() => set(list.filter(x => refKey(x) !== refKey(r)))} />}</span>)}
-      {canEdit && <Select aria-label={uiText(`添加${label}`)} value="" placeholder={uiText(`添加${label}`)} options={records.filter(r => !list.some(x => refKey(x) === refKey(r))).map(r => ({ value: refKey(r), label: r.label }))}
+      {list.map(r => <span key={refKey(r)} className="mist-row"><span>{uiText(labelOf(r))}</span>{canEdit && <Button size="sm" variant="quiet" icon={Trash2} disabled={busy} aria-label={uiText(`移出 ${labelOf(r)}`)} onClick={() => set(list.filter(x => refKey(x) !== refKey(r)))} />}</span>)}
+      {canEdit && <Select aria-label={uiText(`添加${label}`)} value="" disabled={busy} placeholder={uiText(`添加${label}`)} options={records.filter(r => !list.some(x => refKey(x) === refKey(r))).map(r => ({ value: refKey(r), label: r.label }))}
         onChange={event => { const r = records.find(x => refKey(x) === event.target.value); if (r) set([...list, { kind: r.kind, id: r.id }]); }} />}
     </div>
   </Field>;
@@ -153,9 +200,13 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
     const targetWorkspaceId = id;
     const targetTeamId = teamId;
     const baseline = editBaselineRef.current;
+    const savedConditions = conditions.map(c => ({ ...c }));
+    const savedPicks = picks.map(r => ({ kind: r.kind, id: r.id }));
+    const savedExclusions = exclusions.map(r => ({ kind: r.kind, id: r.id }));
     savingRef.current = true;
     setBusy(true);
     setPreviewError('');
+    unsaved.release();
     try {
       const checkSeq = ++loadSeqRef.current;
       const latestData = await mistApiRequest(`/api/mist/workspaces/${encodeURIComponent(targetWorkspaceId)}/team-scopes`);
@@ -164,6 +215,7 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
       if (checkSeq === loadSeqRef.current) setRows(latestRows);
       const latestRow = latestRows.find(row => row.id === targetTeamId);
       if (baseline && baseline.teamId === targetTeamId && (!latestRow || scopeFingerprint(latestRow.scope) !== baseline.fingerprint)) {
+        unsaved.restore();
         setConflict(SCOPE_CONFLICT_MESSAGE);
         setPreviewError(SCOPE_CONFLICT_MESSAGE);
         return;
@@ -173,32 +225,36 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
       syncBaselineTeamRef.current = targetTeamId;
       setNote('');
       setConflict('');
+      setInitialSnapshot({ teamId: targetTeamId, snapshot: draftSnapshot(savedConditions, savedPicks, savedExclusions, '') });
       await load();
     }
-    catch (failure) { if (mountedRef.current) setPreviewError(failure instanceof Error ? failure.message : '小组范围未保存'); }
+    catch (failure) {
+      unsaved.restore();
+      if (mountedRef.current) setPreviewError(failure instanceof Error ? failure.message : '小组范围未保存');
+    }
     finally { savingRef.current = false; if (mountedRef.current) setBusy(false); }
   };
   return <>
-    {onReturnToTeam && team && <Button variant="quiet" size="sm" onClick={() => onReturnToTeam(team.id)}>{uiText('返回小组')}</Button>}
+    {onReturnToTeam && team && <Button variant="quiet" size="sm" disabled={busy} onClick={() => unsaved.guard(() => onReturnToTeam(team.id))}>{uiText('返回小组')}</Button>}
     <FormSection title={uiText('小组范围')}>
       {rows === null && <Skeleton height={64} />}
       {error && <FailureNotice title="小组范围读取失败" detail={error} retry={() => void load()} retryLabel="重新读取" />}
       {conflict && !team && <Banner tone="warn" title={uiText(conflict)} actions={<Button size="sm" variant="quiet" onClick={() => { setConflict(''); void load(); }}>{uiText('重新读取')}</Button>} />}
       {rows && !rows.length && !error && <p className="mist-note">{uiText('本公司还没有在用的小组。')}</p>}
       {rows?.map(row => <SettingRow key={row.id} title={uiText(row.name)} description={uiText(countText(row.counts))}
-        control={<Button size="sm" aria-pressed={row.id === teamId} variant={row.id === teamId ? 'secondary' : 'quiet'} onClick={() => edit(row)}>{uiText(canEdit ? '调整范围' : '查看范围')}</Button>} />)}
+        control={<Button size="sm" aria-pressed={row.id === teamId} disabled={busy} variant={row.id === teamId ? 'secondary' : 'quiet'} onClick={() => selectTeam(row)}>{uiText(canEdit ? '调整范围' : '查看范围')}</Button>} />)}
     </FormSection>
     {team && <FormSection title={uiText(`${team.name} · 范围条件`)}>
       <div className="mist-col" style={{gap:20}}>
-      {conflict && <Banner tone="warn" title={uiText(conflict)} actions={<Button size="sm" variant="quiet" onClick={() => edit(team)}>{uiText('重新读取')}</Button>} />}
+      {conflict && <Banner tone="warn" title={uiText(conflict)} actions={<Button size="sm" variant="quiet" disabled={busy} onClick={() => unsaved.guard(() => edit(team))}>{uiText('重新读取')}</Button>} />}
       {conditions.map((c, index) => <FormGrid key={index} cols={3}>
-        <Field label={uiText('客户')}><Select aria-label={uiText(`条件 ${index + 1} 客户`)} value={c.customerId} disabled={!canEdit} options={customers} onChange={event => setConditions(list => list.map((x, i) => i === index ? { ...x, customerId: event.target.value } : x))} /></Field>
-        <Field label={uiText('业务线')}><Select aria-label={uiText(`条件 ${index + 1} 业务线`)} value={c.line} disabled={!canEdit} options={[{ value: '', label: '不限' }, { value: 'fabric', label: '面料' }, { value: 'garment', label: '成衣' }]} onChange={event => setConditions(list => list.map((x, i) => i === index ? { ...x, line: event.target.value } : x))} /></Field>
-        <Field label={uiText('季节')}><TextInput aria-label={uiText(`条件 ${index + 1} 季节`)} value={c.season} placeholder="SS27" disabled={!canEdit} onChange={event => setConditions(list => list.map((x, i) => i === index ? { ...x, season: event.target.value } : x))} /></Field>
-        <Field label={uiText('供应商 / 工厂')}><Select aria-label={uiText(`条件 ${index + 1} 供应商`)} value={c.supplierId} disabled={!canEdit} options={suppliers} onChange={event => setConditions(list => list.map((x, i) => i === index ? { ...x, supplierId: event.target.value } : x))} /></Field>
-        {canEdit && <Field label={uiText('操作')}><Button size="sm" variant="quiet" icon={Trash2} onClick={() => setConditions(list => list.filter((_, i) => i !== index))}>{uiText('删除条件')}</Button></Field>}
+        <Field label={uiText('客户')}><Select aria-label={uiText(`条件 ${index + 1} 客户`)} value={c.customerId} disabled={!canEdit || busy} options={customers} onChange={event => setConditions(list => list.map((x, i) => i === index ? { ...x, customerId: event.target.value } : x))} /></Field>
+        <Field label={uiText('业务线')}><Select aria-label={uiText(`条件 ${index + 1} 业务线`)} value={c.line} disabled={!canEdit || busy} options={[{ value: '', label: '不限' }, { value: 'fabric', label: '面料' }, { value: 'garment', label: '成衣' }]} onChange={event => setConditions(list => list.map((x, i) => i === index ? { ...x, line: event.target.value } : x))} /></Field>
+        <Field label={uiText('季节')}><TextInput aria-label={uiText(`条件 ${index + 1} 季节`)} value={c.season} placeholder="SS27" disabled={!canEdit || busy} onChange={event => setConditions(list => list.map((x, i) => i === index ? { ...x, season: event.target.value } : x))} /></Field>
+        <Field label={uiText('供应商 / 工厂')}><Select aria-label={uiText(`条件 ${index + 1} 供应商`)} value={c.supplierId} disabled={!canEdit || busy} options={suppliers} onChange={event => setConditions(list => list.map((x, i) => i === index ? { ...x, supplierId: event.target.value } : x))} /></Field>
+        {canEdit && <Field label={uiText('操作')}><Button size="sm" variant="quiet" icon={Trash2} disabled={busy} onClick={() => setConditions(list => list.filter((_, i) => i !== index))}>{uiText('删除条件')}</Button></Field>}
       </FormGrid>)}
-      {canEdit && <Button size="sm" style={{alignSelf:"flex-start"}} icon={Plus} onClick={() => setConditions(list => [...list, blank()])}>{uiText('添加条件')}</Button>}
+      {canEdit && <Button size="sm" style={{alignSelf:"flex-start"}} icon={Plus} disabled={busy} onClick={() => setConditions(list => [...list, blank()])}>{uiText('添加条件')}</Button>}
       {refPicker('手选业务', picks, setPicks)}
       {refPicker('排除', exclusions, setExclusions)}
       <div className="mist-col" aria-live="polite" style={{ gap: 6 }}>
@@ -210,11 +266,12 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
         </> : <small className="mist-muted">{uiText(previewError || '正在匹配')}</small>}
       </div>
       {canEdit && <div className="mist-row" style={{alignItems:'end'}}>
-        <Field label={uiText('调整说明')}><TextInput aria-label={uiText('调整说明')} value={note} onChange={event => setNote(event.target.value)} /></Field>
+        <Field label={uiText('调整说明')}><TextInput aria-label={uiText('调整说明')} value={note} disabled={busy} onChange={event => setNote(event.target.value)} /></Field>
         <Button variant="primary" loading={busy} disabled={busy || !!workspace.pending || !!conflict} onClick={() => void save()}>{uiText('保存范围')}</Button>
       </div>}
       {!!team.scope?.history.length && <div className="mist-col"><b>{uiText('调整记录')}</b>{team.scope.history.slice(0, 20).map(h => <small key={h.at + h.summary}>{businessWhen(h.at)} · {h.actorName} · {uiText(h.summary)}{h.note ? ' · ' + h.note : ''}</small>)}</div>}
       </div>
     </FormSection>}
+    {unsaved.dialog}
   </>;
 }

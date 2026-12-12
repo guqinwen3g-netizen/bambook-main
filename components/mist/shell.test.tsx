@@ -256,3 +256,232 @@ it('W28: translates topbar back button and sidebar workspace caption aria-labels
     host.remove();
   }
 });
+
+it('W30: activates collapsed sidebar brand button via Space and Enter with preventDefault', () => {
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const toggle = vi.fn();
+  try {
+    act(() => root.render(
+      <MistSidebarPresentation
+        sections={[{ id: 'g', label: '我的事务', items: [{ id: 'cockpit', label: '我的工作', icon: LayoutGrid }] }]}
+        activeId="cockpit"
+        onNavigate={() => {}}
+        collapsed={true}
+        onToggleCollapsed={toggle}
+        account={{ name: '顾言' }}
+      />,
+    ));
+    const brand = host.querySelector<HTMLElement>('.mist-brand[role="button"]')!;
+    expect(brand).not.toBeNull();
+    expect(brand.tabIndex).toBe(0);
+    expect(brand.getAttribute('aria-label')).toBe('展开导航');
+
+    const spaceEvent = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
+    act(() => {
+      brand.focus();
+      brand.dispatchEvent(spaceEvent);
+    });
+    expect(spaceEvent.defaultPrevented).toBe(true);
+    expect(toggle).toHaveBeenCalledTimes(1);
+
+    const enterEvent = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    act(() => {
+      brand.dispatchEvent(enterEvent);
+    });
+    expect(enterEvent.defaultPrevented).toBe(true);
+    expect(toggle).toHaveBeenCalledTimes(2);
+
+    // 子按钮的 Space 冒泡不应被 .mist-brand 劫持
+    const childClose = host.querySelector<HTMLButtonElement>('.mist-side-close')!;
+    const childSpace = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
+    act(() => {
+      childClose.focus();
+      childClose.dispatchEvent(childSpace);
+    });
+    expect(childSpace.defaultPrevented).toBe(false);
+    expect(toggle).toHaveBeenCalledTimes(2);
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
+});
+
+it('W30: traps Tab/Shift+Tab inside mobile navigation drawer, blocks canvas escape, and restores trigger focus on close', () => {
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    act(() => root.render(
+      <MistAppShell
+        sidebar={
+          <MistSidebarPresentation
+            sections={[
+              {
+                id: 'overview',
+                label: '我的事务',
+                items: [{ id: 'cockpit', label: '我的工作', icon: LayoutGrid }],
+              },
+              {
+                id: 'closed-group',
+                label: '已折叠组',
+                defaultClosed: true,
+                items: [{ id: 'hidden-item', label: '隐藏入口', icon: LayoutGrid }],
+              },
+            ]}
+            activeId="cockpit"
+            onNavigate={() => {}}
+            onSearch={() => {}}
+            collapsed={false}
+            onToggleCollapsed={() => {}}
+            account={{ name: '顾言' }}
+          />
+        }
+        topbar={() => <MistTopbar crumbs={[{ label: '我的工作' }]} />}
+      >
+        <input aria-label="画布表单字段" />
+      </MistAppShell>,
+    ));
+
+    const trigger = host.querySelector<HTMLButtonElement>('.mist-top-menu')!;
+    const side = host.querySelector<HTMLElement>('.mist-side')!;
+    const closeBtn = host.querySelector<HTMLButtonElement>('.mist-side-close')!;
+    const accountBtn = host.querySelector<HTMLButtonElement>('.mist-me')!;
+    const canvasInput = host.querySelector<HTMLInputElement>('[aria-label="画布表单字段"]')!;
+
+    act(() => {
+      trigger.focus();
+      trigger.click();
+    });
+    expect(side.dataset.menuOpen).toBe('true');
+    // 焦点移入侧栏内首个可见可聚焦元素（跳过桌面 .mist-side-toggle，落到 .mist-side-close）
+    expect(document.activeElement).toBe(closeBtn);
+
+    // Shift+Tab 在首元素处循环到末元素 .mist-me
+    const shiftTab = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true });
+    act(() => {
+      closeBtn.dispatchEvent(shiftTab);
+    });
+    expect(shiftTab.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(accountBtn);
+
+    // Tab 在末元素处循环回首元素 .mist-side-close
+    const forwardTab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    act(() => {
+      accountBtn.dispatchEvent(forwardTab);
+    });
+    expect(forwardTab.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(closeBtn);
+
+    // 焦点尝试穿透到底层画布表单时立即拉回侧栏内部
+    act(() => {
+      canvasInput.focus();
+    });
+    expect(side.contains(document.activeElement)).toBe(true);
+
+    // Escape 关闭抽屉并将焦点归还至触发按钮 .mist-top-menu
+    const escEvent = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    act(() => {
+      document.activeElement!.dispatchEvent(escEvent);
+    });
+    expect(escEvent.defaultPrevented).toBe(true);
+    expect(side.dataset.menuOpen).toBeUndefined();
+    expect(document.activeElement).toBe(trigger);
+
+    // 再次打开后通过点击关闭按钮收起，同样归还焦点给 .mist-top-menu
+    act(() => {
+      trigger.blur();
+      trigger.click();
+    });
+    expect(side.dataset.menuOpen).toBe('true');
+    expect(document.activeElement).toBe(closeBtn);
+    act(() => {
+      closeBtn.click();
+    });
+    expect(side.dataset.menuOpen).toBeUndefined();
+    expect(document.activeElement).toBe(trigger);
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
+});
+
+it('W30: preserves organization popover Escape layering inside open mobile navigation drawer', () => {
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  function Example() {
+    const [orgOpen, setOrgOpen] = React.useState(false);
+    return (
+      <MistAppShell
+        sidebar={
+          <MistSidebarPresentation
+            sections={[{ id: 'g', label: '我的事务', items: [{ id: 'cockpit', label: '我的工作', icon: LayoutGrid }] }]}
+            activeId="cockpit"
+            onNavigate={() => {}}
+            collapsed={false}
+            onToggleCollapsed={() => {}}
+            account={{ name: '顾言' }}
+            workspace={{
+              symbol: 'T',
+              name: '一组',
+              expanded: orgOpen,
+              onClick: () => setOrgOpen(v => !v),
+              disclosure: (
+                <>
+                  <button type="button" role="menuitemradio" aria-checked="true">全部</button>
+                  <button type="button" role="menuitemradio">一组</button>
+                </>
+              ),
+            }}
+          />
+        }
+        topbar={() => <MistTopbar crumbs={[{ label: '我的工作' }]} />}
+      >
+        <p>内容</p>
+      </MistAppShell>
+    );
+  }
+  try {
+    act(() => root.render(<Example />));
+    const trigger = host.querySelector<HTMLButtonElement>('.mist-top-menu')!;
+    const side = host.querySelector<HTMLElement>('.mist-side')!;
+    const wsBtn = host.querySelector<HTMLButtonElement>('.mist-ws')!;
+
+    act(() => {
+      trigger.focus();
+      trigger.click();
+    });
+    expect(side.dataset.menuOpen).toBe('true');
+
+    // 在移动端抽屉内打开组织弹层，焦点留在弹层内不被抽屉抢回
+    act(() => {
+      wsBtn.click();
+    });
+    const orgPanel = host.querySelector<HTMLElement>('#mist-organization')!;
+    expect(orgPanel).not.toBeNull();
+    expect(orgPanel.contains(document.activeElement)).toBe(true);
+
+    // 第一次按 Escape 只关闭组织弹层，移动端抽屉保持打开且焦点回到 .mist-ws
+    act(() => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(host.querySelector('#mist-organization')).toBeNull();
+    expect(side.dataset.menuOpen).toBe('true');
+    expect(document.activeElement).toBe(wsBtn);
+
+    // 第二次按 Escape 关闭移动端抽屉并归还焦点给 .mist-top-menu
+    act(() => {
+      wsBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(side.dataset.menuOpen).toBeUndefined();
+    expect(document.activeElement).toBe(trigger);
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
+});

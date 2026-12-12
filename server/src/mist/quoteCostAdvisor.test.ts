@@ -151,6 +151,58 @@ describe("quote cost AI advisory boundary", () => {
     expect(JSON.stringify(f.workspace.state)).toBe(before);
   });
 
+  it("allows a non-admin multi-tenant sales member (canManageCompany: false) with ai:chat and quotations:read, while blocking non-members and missing scopes (P0-1)", async () => {
+    const f = fixture();
+    f.actor.userId = "sales-rep-1";
+    f.actor.permissions = ["ai:chat", "quotations:read"];
+    f.workspace.ownerId = "company-creator";
+    f.workspace.access = {
+      role: "member",
+      canManageMembers: false,
+      canManageCompany: false,
+      companyLibrary: true,
+      hidden: [],
+    };
+    const before = JSON.stringify(f.workspace.state);
+    const result = await runQuoteCostAdvisor(f, f.deps);
+    expect(result.mode).toBe("read_only");
+    expect(result.cost).toBe("10.0000");
+    expect(f.complete).toHaveBeenCalledOnce();
+    expect(JSON.stringify(f.workspace.state)).toBe(before);
+
+    // 非成员（ownerId 不匹配且无 member 成员身份）必须仍报 403
+    const outsider = fixture();
+    outsider.actor.userId = "outsider";
+    outsider.workspace.ownerId = "company-creator";
+    outsider.workspace.access = undefined;
+    await expect(runQuoteCostAdvisor(outsider, outsider.deps)).rejects.toMatchObject({
+      code: "FORBIDDEN",
+      status: 403,
+    });
+
+    // 空 userId 必须报 403
+    const emptyUser = fixture();
+    emptyUser.actor.userId = "";
+    emptyUser.workspace.access = { role: "member", canManageMembers: false, canManageCompany: false, hidden: [] };
+    await expect(runQuoteCostAdvisor(emptyUser, emptyUser.deps)).rejects.toMatchObject({
+      code: "FORBIDDEN",
+      status: 403,
+    });
+
+    // 多租户成员缺少 ai:chat 或 quotations:read 必须仍报 403
+    for (const permissions of [["quotations:read"], ["ai:chat"], []]) {
+      const denied = fixture();
+      denied.actor.userId = "sales-rep-2";
+      denied.actor.permissions = permissions;
+      denied.workspace.ownerId = "company-creator";
+      denied.workspace.access = { role: "member", canManageMembers: false, canManageCompany: false, hidden: [] };
+      await expect(runQuoteCostAdvisor(denied, denied.deps)).rejects.toMatchObject({
+        code: "FORBIDDEN",
+        status: 403,
+      });
+    }
+  });
+
   it("recomputes price deterministically and never mutates business state", async () => {
     const f = fixture(),
       before = JSON.stringify(f.workspace);

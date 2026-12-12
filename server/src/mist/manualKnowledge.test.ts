@@ -1110,4 +1110,93 @@ describe('manualKnowledge software operation retrieval', () => {
     expect(isPureSoftwareGuideQuestion('怎么查询报关单进度？')).toBe(true);
     expect(isPureSoftwareGuideQuestion('怎么查询报关单进度？', 'customs')).toBe(true);
   });
+
+  it('covers Wave 30 finance conservation rules (domestic VAT credit refund, cross-month reversal vouchers, L/C dedicated proceeds) without GUIDE_INTENT_RE false blinding', () => {
+    const repoRoot = path.resolve(__dirname, '../../..');
+    const wiki72 = fs.readFileSync(path.join(repoRoot, 'wiki/pages/72-财务核销结账与报表.md'), 'utf8');
+    expect(wiki72).toContain('信用证（L/C）承付收汇专款保护');
+    expect(wiki72).toContain('不可跨客户使用，也不可超额挪用至非本证订单或发票');
+    expect(wiki72).toContain('历史已发生月份仍完整保留原正向分录不被抹除，而在冲回发生所在月份生成对称反向红冲凭证');
+    expect(wiki72).toContain('售后贷项现金退款（及退款冲回）');
+    expect(wiki72).toContain('2221.01.02');
+
+    const wiki75 = fs.readFileSync(path.join(repoRoot, 'wiki/pages/75-风险合规与售后索赔.md'), 'utf8');
+    expect(wiki75).toContain('关联纯内销国内含税发票（`DVI-*`）的贷项办理现金退款（及未关闭案件退款冲回）');
+    expect(wiki75).toContain('2221.01.02');
+
+    const domesticHit = searchManualGuides('纯内销国内含税发票 DVI 售后贷项现金退款怎么拆冲销项税 2221.01.02？订单实际核算会重复扣税吗？', { currentView: 'claims' })
+      .find(h => h.id === 'builtin:domestic-trade-vat-invoice' || h.id === 'builtin:claims-quote-order-change');
+    expect(domesticHit).toBeTruthy();
+    expect(domesticHit!.content).toContain('2221.01.02');
+    expect(domesticHit!.content).toContain('不含税');
+
+    const finHit = searchManualGuides('跨月冲回银行扣费或核销的凭证怎么出？会抹除历史月吗？信用证承付收汇能不能挪用到非本证订单？', { currentView: 'payment-vouchers' })
+      .find(h => h.id === 'builtin:finance-receipts-fx-close');
+    expect(finHit).toBeTruthy();
+    expect(finHit!.content).toContain('历史月完整保留原正向分录不被抹除');
+    expect(finHit!.content).toContain('对称反向红冲凭证');
+    expect(finHit!.content).toContain('不可跨客户使用，也不可超额挪用至非本证订单或发票');
+
+    for (const hit of listBuiltinGuides()) {
+      expect(hit.content, hit.id).not.toMatch(/\b[a-z]+:(?:read|write|admin|approve|reconcile|inspect|system)\b/i);
+    }
+
+    const w30AntiBlindingQueries = [
+      '帮我查一下国内含税发票 DVI-2612-001 对应的贷项现金退款冲了多少销项税',
+      '上个月内销全额退货订单 SO-2612-012 的不含税净收入现在是多少',
+      '查一下本周有几笔跨月冲回的银行扣费凭证',
+      '帮我列出本月生成的全部反向红冲凭证明细',
+      '这笔银行扣费 BR-2612-009 冲回后历史月凭证有没有变化',
+      '查一下信用证承付到账 BR-2612-015 还有多少余额可以核销本证发票',
+      '订单 SO-2612-018 关联的信用证收汇目前核销了多少美元',
+      '帮我看看上个月 2221.01.02 销项税一共冲减了多少钱',
+      '这笔贷项通知单 CN-2612-004 现金退款冲回了没有',
+      '目前有哪些未结清的内销含税贷项通知单还没办现金退款',
+      '查一下本月 6001 主营业务收入贷项退款冲减了多少人民币',
+      '这家客户今年国内含税发票一共开了多少张',
+      '帮我统计上个月所有已冲回的收款核销记录有哪些',
+      '这笔收款核销记录是什么时候被冲回的',
+      '查一下 2026-11 月的期末结账现在是已结账还是重开状态',
+      '哪些信用证交单已经承付到账但还没完成发票核销',
+      '帮我核对一下 BR-2612-021 这笔水单是不是属于信用证专款',
+      '这个客户名下目前还有多少未归属的银行到账余额',
+      '查一下本月财务导出的凭证里有没有借贷不平的记录',
+      'CLM-2612-011 这起内销客诉的现金退款凭证付出去多少钱',
+      '帮我算一下 SO-2612-019 扣除内销贷项后的实际毛利率是多少',
+      '目前有哪些订单的信用证承付金额还没收齐',
+      '查一下上个月有哪些应收红冲更正同步恢复了销项税',
+      '把这笔信用证到账核销到发票 CI-2612-007 上',
+      '帮我导出 2026-11 月的建议会计凭证明细',
+      '查一下今天有几笔供应商付款申请还在等我审批',
+      '帮我看下这批库存 LOT-2612-08 的库存金额是多少',
+      '目前有哪些采购订单已经超过要求交期还没收货',
+      '这家供应商上个月的应付票据一共付了多少钱',
+      '查一下本月有没有跨月冲回的收款核销影响结账锁',
+      '看看 SO-2612-022 这张纯内销单的销项税额是多少',
+      '哪些内销含税发票已经收清但还没结案',
+      '帮我列出当前所有未核销的外币银行到账流水',
+      '这笔银行水单 BR-2612-030 归属给哪个订单了',
+      '查一下本月一共登记了多少笔银行扣费',
+      '帮我对比一下 2026-10 和 2026-11 两个月的汇兑损益',
+      '这家客户目前还有多少待核销预收余额',
+      '昨天冲回的那笔国内含税发票红冲更正现在谁在跟进',
+      '查一下目前有多少张国内含税发票还在待财务确认状态',
+      '帮我查一下本周有哪些已关闭的售后索赔案件',
+      '这笔 L/C 承付到账还能给本证订单分出多少美元',
+      '查一下当前哪些外币月份还没维护月末汇率',
+    ];
+    const views = [
+      'home', 'orders', 'orders/detail', 'procurement', 'inventory', 'shipments', 'customs',
+      'approvals', 'crm', 'suppliers', 'claims', 'invoices', 'payment-vouchers', 'reports', 'assistant',
+    ] as const;
+    expect(w30AntiBlindingQueries.length).toBeGreaterThanOrEqual(40);
+    for (const q of w30AntiBlindingQueries) {
+      expect(isPureSoftwareGuideQuestion(q), `no-view misclassified Wave 30 business query: ${q}`).toBe(false);
+      for (const view of views) {
+        expect(isPureSoftwareGuideQuestion(q, view), `${view} view misclassified Wave 30 business query: ${q}`).toBe(false);
+      }
+    }
+    expect(isPureSoftwareGuideQuestion('国内含税发票贷项现金退款凭证怎么冲减销项税？')).toBe(true);
+    expect(isPureSoftwareGuideQuestion('跨月冲回银行扣费凭证怎么处理？', 'payment-vouchers')).toBe(true);
+  });
 });

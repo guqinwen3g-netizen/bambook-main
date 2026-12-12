@@ -38,13 +38,40 @@ it('separates the administrator business job and explicit password onboarding fr
  await render();await act(async()=>text('开通公司').click());
  const choose=(label:string,value:string)=>{const e=document.querySelector(`[aria-label="${label}"]`) as HTMLSelectElement;Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value')!.set!.call(e,value);e.dispatchEvent(new Event('change',{bubbles:true}));};
  expect((document.querySelector('[aria-label="业务岗位"]') as HTMLSelectElement).value).toBe('');
- await act(async()=>{fill('公司名称','青屿服饰');fill('公司标识','qingyu-demo');fill('公司管理员姓名','叶澄');fill('管理员登录邮箱','operator@example.invalid');choose('业务岗位','role-sales');choose('账号开通方式','password');});
+ await act(async()=>{fill('公司名称','青屿服饰');fill('公司标识','qingyu-demo');fill('公司管理员姓名','叶澄');fill('管理员登录邮箱','operator@example.invalid');choose('业务岗位','role-finance');choose('账号开通方式','password');});
  await act(async()=>text('确认开通').click());expect(m.api.create).not.toHaveBeenCalled();
  await act(async()=>fill('初始密码','DemoCompany7!'));await act(async()=>text('确认开通').click());
  await wait(()=>expect(m.api.create).toHaveBeenCalled());
- expect(m.api.create).toHaveBeenCalledWith(expect.objectContaining({ownerRoleCode:'role-sales',deliveryMode:'password',initialPassword:'DemoCompany7!'}));
+ expect(m.api.create).toHaveBeenCalledWith(expect.objectContaining({ownerRoleCode:'role-finance',deliveryMode:'password',initialPassword:'DemoCompany7!'}));
  expect(document.querySelector('[aria-label="初始密码"]')).toBeNull();
  expect(document.body.textContent).not.toContain('DemoCompany7!');
+});
+
+it('W30 P2-3a: restricts onboarding business job options to legal top-level roles and omits retired/root-disallowed roles',async()=>{
+ m.api.create.mockResolvedValue({company:{...company,id:'top-level'},owner:{email:'gm@example.invalid'},invitation:{status:'sent',message:'邀请邮件已提交发送'}});
+ await render();await act(async()=>text('开通公司').click());
+ const select=document.querySelector('[aria-label="业务岗位"]') as HTMLSelectElement;
+ const values=[...select.options].map(o=>o.value);
+ const labels=[...select.options].map(o=>o.textContent?.trim());
+ expect(values).toEqual(['','role-super-admin','role-finance','role-qc','role-logistics']);
+ expect(labels).toEqual(['稍后在公司后台建部门后设置','总经理','财务','QC','后勤']);
+ for(const forbidden of ['role-admin','role-sales-manager','role-sales']){
+  expect(values).not.toContain(forbidden);
+ }
+ for(const forbiddenLabel of ['领导','销售主管','业务员']){
+  expect(labels).not.toContain(forbiddenLabel);
+ }
+ // 选定顶层岗位 role-super-admin 可正常提交
+ await act(async()=>{
+  fill('公司名称','云岚科技');
+  fill('公司标识','yunlan-demo');
+  fill('公司管理员姓名','林致');
+  fill('管理员登录邮箱','gm@example.invalid');
+  Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value')!.set!.call(select,'role-super-admin');
+  select.dispatchEvent(new Event('change',{bubbles:true}));
+ });
+ await act(async()=>text('确认开通').click());
+ await wait(()=>expect(m.api.create).toHaveBeenCalledWith(expect.objectContaining({ownerRoleCode:'role-super-admin'})));
 });
 
 it('removes the duplicate members column, provides a clear-filter action in empty search state, and syncs drawer edit fields on refresh',async()=>{
