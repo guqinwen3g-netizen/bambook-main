@@ -77,6 +77,17 @@ describe('computeGuideCardPosition', () => {
     expect(clamped.top).toBeGreaterThanOrEqual(12);
     expect(clamped.left + 320).toBeLessThanOrEqual(360);
   });
+
+  it('avoids the bottom-right AI capsule safe zone when bottom placement would overlap it', () => {
+    // 按钮靠右下：若放 bottom 会撞到右下角小竹胶囊安全区，应自动避让到 top 或安全位置
+    const pos = computeGuideCardPosition(
+      { left: 1080, top: 540, width: 140, height: 40 },
+      { width: 320, height: 168 },
+      { width: 1280, height: 800 },
+    );
+    expect(pos.placement).toBe('top');
+    expect(pos.top + 168).toBeLessThanOrEqual(800 - 84);
+  });
 });
 
 describe('AiGuideOverlay', () => {
@@ -214,6 +225,197 @@ describe('AiGuideOverlay', () => {
       </MistRoot>,
     );
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('relays seamlessly into modal guide targets (OrderSourceDialog / OrderExcelImportDialog) and suspends without penetration for plain modals', async () => {
+    vi.useFakeTimers();
+    const onClose = vi.fn();
+    const onManualChoose = vi.fn();
+    const steps: AiGuideStep[] = [
+      { target: 'orders.create', title: '新建销售订单', tip: '点这里选择建单来源。' },
+      { target: 'orders.bulk-import', title: '批量导入订单', tip: '点这里上传表格批量建单。' },
+    ];
+
+    function ModalRelayDemo() {
+      const [index, setIndex] = React.useState(0);
+      const [modalMode, setModalMode] = React.useState<'none' | 'source' | 'plain'>('none');
+      const createRef = React.useRef<HTMLButtonElement>(null);
+      const importRef = React.useRef<HTMLButtonElement>(null);
+      const manualRef = React.useRef<HTMLButtonElement>(null);
+      const quoteRef = React.useRef<HTMLButtonElement>(null);
+
+      React.useLayoutEffect(() => {
+        if (createRef.current) mockRect(createRef.current, { left: 100, top: 80, width: 120, height: 40 });
+        if (importRef.current) mockRect(importRef.current, { left: 240, top: 80, width: 120, height: 40 });
+      }, []);
+
+      React.useLayoutEffect(() => {
+        if (modalMode === 'source') {
+          if (manualRef.current) mockRect(manualRef.current, { left: 320, top: 220, width: 260, height: 52 });
+          if (quoteRef.current) mockRect(quoteRef.current, { left: 320, top: 288, width: 260, height: 52 });
+        }
+      }, [modalMode]);
+
+      return (
+        <MistRoot>
+          <Button ref={createRef} data-ai-guide="orders.create" onClick={() => setModalMode('source')}>新建订单</Button>
+          <Button ref={importRef} data-ai-guide="orders.bulk-import">批量导入</Button>
+          <button type="button" data-open-plain onClick={() => setModalMode('plain')}>开普通弹窗</button>
+          <button type="button" data-close-modal onClick={() => setModalMode('none')}>关弹窗</button>
+
+          {modalMode === 'source' && (
+            <div role="dialog" aria-modal="true" className="mist-dialog">
+              <button
+                ref={manualRef}
+                type="button"
+                data-ai-guide="order-source.manual"
+                data-ai-guide-label="手工新建"
+                onClick={() => {
+                  onManualChoose();
+                  setModalMode('none');
+                }}
+              >
+                手工新建
+              </button>
+              <button
+                ref={quoteRef}
+                type="button"
+                data-ai-guide="order-source.quotation"
+                data-ai-guide-label="从报价转单"
+              >
+                从报价转单
+              </button>
+            </div>
+          )}
+
+          {modalMode === 'plain' && (
+            <div role="dialog" aria-modal="true" className="mist-dialog">
+              <p>无引导锚点的普通确认弹窗</p>
+            </div>
+          )}
+
+          <AiGuideOverlay
+            steps={steps}
+            activeIndex={index}
+            onStepChange={setIndex}
+            onClose={onClose}
+            advanceDelayMs={150}
+          />
+        </MistRoot>
+      );
+    }
+
+    const host = render(<ModalRelayDemo />);
+    expect(host.querySelector<HTMLElement>('.mist-guide-spotlight')?.dataset.aiGuideSpotlight).toBe('orders.create');
+    expect(host.querySelector('.mist-guide-glow')).not.toBeNull();
+
+    // 1. 点击「新建订单」弹出 OrderSourceDialog → 自动接力高亮弹窗内「手工新建」，且绝不穿帮推进底层按钮
+    act(() => host.querySelector<HTMLButtonElement>('[data-ai-guide="orders.create"]')!.click());
+    await act(async () => {
+      vi.advanceTimersByTime(220);
+      await Promise.resolve();
+    });
+    const modalSpotlight = host.querySelector<HTMLElement>('.mist-guide-spotlight')!;
+    expect(modalSpotlight).not.toBeNull();
+    expect(modalSpotlight.dataset.aiGuideSpotlight).toBe('order-source.manual');
+    expect(modalSpotlight.dataset.aiGuideModal).toBe('true');
+    expect(host.querySelector('.mist-guide-banner')?.textContent).toContain('弹窗内接力');
+
+    // 2. 点击弹窗内「手工新建」关闭弹窗 → 真实业务事件触发，底层引导恢复
+    act(() => host.querySelector<HTMLButtonElement>('[data-ai-guide="order-source.manual"]')!.click());
+    expect(onManualChoose).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(host.querySelector<HTMLElement>('.mist-guide-spotlight')?.dataset.aiGuideSpotlight).toBe('orders.create');
+
+    // 3. 打开无引导锚点的普通弹窗 → 临时挂起隐藏底层光晕与浮卡，绝不穿帮压在弹窗上
+    act(() => host.querySelector<HTMLButtonElement>('[data-open-plain]')!.click());
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(host.querySelector('.mist-guide-spotlight')).toBeNull();
+    expect(host.querySelector('.mist-guide-card')).toBeNull();
+
+    // 挂起期间按 Esc 不误杀底层引导，交由弹窗自身处理
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(onClose).not.toHaveBeenCalled();
+
+    // 4. 关闭普通弹窗 → 底层光晕与浮卡平滑恢复
+    act(() => host.querySelector<HTMLButtonElement>('[data-close-modal]')!.click());
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(host.querySelector<HTMLElement>('.mist-guide-spotlight')?.dataset.aiGuideSpotlight).toBe('orders.create');
+  });
+
+  it('relays through OrderExcelImportDialog 3-step targets (template -> upload -> submit) in order', async () => {
+    vi.useFakeTimers();
+    const onClose = vi.fn();
+    const steps: AiGuideStep[] = [
+      { target: 'orders.bulk-import', title: '批量导入订单', tip: '点这里打开批量导入弹窗。' },
+    ];
+
+    function ImportRelayDemo() {
+      const [index, setIndex] = React.useState(0);
+      const [openImport, setOpenImport] = React.useState(false);
+      const triggerRef = React.useRef<HTMLButtonElement>(null);
+      const tplRef = React.useRef<HTMLButtonElement>(null);
+      const uploadRef = React.useRef<HTMLDivElement>(null);
+      const submitRef = React.useRef<HTMLButtonElement>(null);
+
+      React.useLayoutEffect(() => {
+        if (triggerRef.current) mockRect(triggerRef.current, { left: 100, top: 80, width: 120, height: 40 });
+      }, []);
+
+      React.useLayoutEffect(() => {
+        if (openImport) {
+          if (tplRef.current) mockRect(tplRef.current, { left: 120, top: 420, width: 140, height: 36 });
+          if (uploadRef.current) mockRect(uploadRef.current, { left: 120, top: 200, width: 520, height: 140 });
+          if (submitRef.current) mockRect(submitRef.current, { left: 500, top: 420, width: 120, height: 36 });
+        }
+      }, [openImport]);
+
+      return (
+        <MistRoot>
+          <Button ref={triggerRef} data-ai-guide="orders.bulk-import" onClick={() => setOpenImport(true)}>批量导入</Button>
+          {openImport && (
+            <div role="dialog" aria-modal="true" className="mist-dialog">
+              <div ref={uploadRef} data-ai-guide="order-import.upload" data-ai-guide-label="上传订单明细表">上传区</div>
+              <button ref={tplRef} type="button" data-ai-guide="order-import.template" data-ai-guide-label="下载标准模板">下载标准模板</button>
+              <button ref={submitRef} type="button" data-ai-guide="order-import.submit" data-ai-guide-label="开始导入">开始导入</button>
+            </div>
+          )}
+          <AiGuideOverlay steps={steps} activeIndex={index} onStepChange={setIndex} onClose={onClose} advanceDelayMs={100} />
+        </MistRoot>
+      );
+    }
+
+    const host = render(<ImportRelayDemo />);
+    act(() => host.querySelector<HTMLButtonElement>('[data-ai-guide="orders.bulk-import"]')!.click());
+    await act(async () => {
+      vi.advanceTimersByTime(150);
+      await Promise.resolve();
+    });
+
+    // 即使上传区 DOM 排在模板按钮前面，仍按业务顺序先高亮下载标准模板 -> 上传表格 -> 开始导入
+    expect(host.querySelector<HTMLElement>('.mist-guide-spotlight')?.dataset.aiGuideSpotlight).toBe('order-import.template');
+
+    act(() => host.querySelector<HTMLButtonElement>('[data-ai-guide="order-import.template"]')!.click());
+    await act(async () => {
+      vi.advanceTimersByTime(120);
+      await Promise.resolve();
+    });
+    expect(host.querySelector<HTMLElement>('.mist-guide-spotlight')?.dataset.aiGuideSpotlight).toBe('order-import.upload');
+
+    act(() => host.querySelector<HTMLElement>('[data-ai-guide="order-import.upload"]')!.click());
+    await act(async () => {
+      vi.advanceTimersByTime(120);
+      await Promise.resolve();
+    });
+    expect(host.querySelector<HTMLElement>('.mist-guide-spotlight')?.dataset.aiGuideSpotlight).toBe('order-import.submit');
   });
 });
 

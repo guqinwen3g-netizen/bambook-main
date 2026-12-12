@@ -269,8 +269,10 @@ it('offers zero-knowledge onboarding shortcuts to Manual and Ask Xiaozhu on an e
   const hero=host.querySelector('.mist-hero')!;
   expect(hero.textContent).toContain('按岗位上手');
   expect(hero.textContent).toContain('问小竹');
-  const manualLink=hero.querySelector<HTMLAnchorElement>('a[data-ai-guide="home.manual"]')!;
+  const manualLink=hero.querySelector<HTMLAnchorElement>('a[href*="/manual/"]')!;
   expect(manualLink).toBeTruthy();
+  expect(manualLink.hasAttribute('data-ai-guide')).toBe(false);
+  expect(host.querySelector('[data-ai-guide*="manual"], [data-ai-guide*="ask"]')).toBeNull();
   expect(manualLink.getAttribute('href')).toContain('/manual/');
   expect(manualLink.target).toBe('_blank');
   expect(manualLink.rel).toContain('noopener');

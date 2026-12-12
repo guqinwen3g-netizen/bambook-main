@@ -9,6 +9,10 @@ export type AiGuideStep = {
   target: string;
   title: string;
   tip: string;
+  /** 可选：该步骤所属的目标视图，支持跨页工作流自动定位与等待挂载。 */
+  view?: string;
+  /** 可选：该步骤是否预期出现在模态弹窗/抽屉内。 */
+  inModal?: boolean;
 };
 
 export type AiGuideRect = {
@@ -31,9 +35,15 @@ export type AiGuideOverlayProps = {
   activeIndex: number;
   onStepChange: (index: number) => void;
   onClose: () => void;
+  /** 浮卡头部可选上下文续接提示（如「已进入「新建订单」· 继续引导」）。 */
+  contextBanner?: string;
+  /** 为 true 时允许等待新视图或异步目标挂载，不立即因暂时缺席而销毁引导。 */
+  awaitingTarget?: boolean;
+  /** 为 true 时在跨页/加载过渡期间保持引导存活，除非用户主动点结束或按 Esc。 */
+  keepAliveOnMissing?: boolean;
   /** 用户真实点击高亮目标后自动推进的过渡延迟（毫秒），默认 220ms。 */
   advanceDelayMs?: number;
-  /** 推进到下一步后等待异步渲染目标出现的最长时间（毫秒），默认 1200ms。 */
+  /** 推进到下一步或切页后等待异步渲染目标出现的最长时间（毫秒），默认 2500ms。 */
   waitTimeoutMs?: number;
 };
 
@@ -41,6 +51,33 @@ const SPOTLIGHT_PAD = 6;
 const CARD_GAP = 14;
 const VIEWPORT_MARGIN = 12;
 const DEFAULT_CARD_SIZE = { width: 320, height: 168 };
+const CAPSULE_SAFE_WIDTH = 172;
+const CAPSULE_SAFE_HEIGHT = 84;
+const DISALLOWED_GUIDE_KEY_RE = /(?:^|\.)(?:manual|empty-manual|ask|assistant|help)(?:$|\.)/i;
+const ALLOWED_BUSINESS_GUIDE_KEYS = new Set(['order-source.manual']);
+const MODAL_RELAY_MAX_STEPS = 6;
+
+function isDisallowedGuideKey(key: string): boolean {
+  const normalized = key.trim().toLowerCase();
+  if (!normalized || ALLOWED_BUSINESS_GUIDE_KEYS.has(normalized)) return false;
+  return DISALLOWED_GUIDE_KEY_RE.test(normalized);
+}
+
+type ModalGuidePreset = {
+  key: string;
+  title: string;
+  tip: string;
+};
+
+const MODAL_GUIDE_PRESETS: readonly ModalGuidePreset[] = [
+  { key: 'order-source.manual', title: '手工新建订单', tip: '进入建单向导，逐项填写客户与订单明细。' },
+  { key: 'order-source.quotation', title: '从报价转单', tip: '挑选客户已接受的报价，一键生成订单草稿。' },
+  { key: 'order-import.template', title: '下载标准模板', tip: '先下载标准表格模板，按列填好订单明细。' },
+  { key: 'order-import.upload', title: '上传订单明细表', tip: '点击或拖入填好的 .xlsx / .csv 文件校验。' },
+  { key: 'order-import.submit', title: '开始导入订单', tip: '确认无校验错误后点击，一键生成草稿订单。' },
+];
+
+const MODAL_PRESET_BY_KEY = new Map(MODAL_GUIDE_PRESETS.map((item, order) => [item.key, { ...item, order }]));
 
 function escapeAttrValue(value: string): string {
   if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') return CSS.escape(value);
@@ -50,6 +87,21 @@ function escapeAttrValue(value: string): string {
 function clamp(value: number, min: number, max: number): number {
   if (max < min) return min;
   return Math.min(Math.max(value, min), max);
+}
+
+function collapseGuideText(raw: string | null | undefined, maxLen: number): string {
+  const cleaned = String(raw ?? '').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return '';
+  return cleaned.length > maxLen ? cleaned.slice(0, maxLen) : cleaned;
+}
+
+function rectsOverlap(a: AiGuideRect, b: AiGuideRect): boolean {
+  return (
+    a.left < b.left + b.width
+    && a.left + a.width > b.left
+    && a.top < b.top + b.height
+    && a.top + a.height > b.top
+  );
 }
 
 /** 判定引导目标元素在当前 DOM 与视口布局下是否真实可见。 */
@@ -65,6 +117,25 @@ export function isGuideElementVisible(el: HTMLElement | null, root?: HTMLElement
   return rect.width > 0 && rect.height > 0;
 }
 
+function isModalContainerOpen(el: HTMLElement, root?: HTMLElement | Document | null): boolean {
+  if (!el.isConnected || el.closest('[hidden], [inert]')) return false;
+  const stopNode = root instanceof HTMLElement ? root.parentElement : null;
+  for (let node: HTMLElement | null = el; node && node !== stopNode; node = node.parentElement) {
+    const style = window.getComputedStyle(node);
+    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+  }
+  return true;
+}
+
+/** 检测当前顶层打开的阻塞式模态弹窗或业务抽屉（排除非阻塞 AI 浮窗 aria-modal="false"）。 */
+export function findTopmostModal(root?: HTMLElement | Document | null): HTMLElement | null {
+  if (typeof document === 'undefined') return null;
+  const scope: ParentNode = root ?? document.querySelector('.mist-root') ?? document;
+  const dialogs = Array.from(scope.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]'))
+    .filter(node => isModalContainerOpen(node, root));
+  return dialogs.length ? dialogs[dialogs.length - 1] : null;
+}
+
 /** 在指定容器（默认 .mist-root 或 document）内查找首个可见的 [data-ai-guide] 目标元素。 */
 export function findVisibleGuideElement(targetKey: string, root?: HTMLElement | Document | null): HTMLElement | null {
   const key = targetKey.trim();
@@ -77,23 +148,131 @@ export function findVisibleGuideElement(targetKey: string, root?: HTMLElement | 
   return null;
 }
 
-/** 计算指引浮卡相对于高亮框的避让位置，优先 bottom → top → right → left，并保证不超出视口。 */
+function buildModalRelaySteps(modal: HTMLElement): AiGuideStep[] {
+  const nodes = modal.querySelectorAll<HTMLElement>('[data-ai-guide]');
+  const found: Array<{ key: string; node: HTMLElement; disabled: boolean; disabledReason: string; presetOrder: number }> = [];
+  const seen = new Set<string>();
+
+  for (const node of nodes) {
+    const key = (node.dataset.aiGuide ?? '').trim();
+    if (!key || seen.has(key) || isDisallowedGuideKey(key)) continue;
+    if (!isGuideElementVisible(node, modal)) continue;
+    seen.add(key);
+    const disabled =
+      (node as HTMLButtonElement).disabled === true
+      || node.getAttribute('aria-disabled') === 'true'
+      || node.hasAttribute('data-disabled');
+    const disabledReason = disabled
+      ? collapseGuideText(
+          node.dataset.aiGuideDisabledReason
+            || node.getAttribute('title')
+            || node.getAttribute('aria-description')
+            || '',
+          36,
+        )
+      : '';
+    const preset = MODAL_PRESET_BY_KEY.get(key);
+    found.push({
+      key,
+      node,
+      disabled,
+      disabledReason,
+      presetOrder: preset ? preset.order : Number.MAX_SAFE_INTEGER,
+    });
+  }
+
+  if (!found.length) return [];
+
+  found.sort((a, b) => {
+    if (a.presetOrder !== b.presetOrder) return a.presetOrder - b.presetOrder;
+    if (a.disabled !== b.disabled) return a.disabled ? 1 : -1;
+    return 0;
+  });
+
+  return found.slice(0, MODAL_RELAY_MAX_STEPS).map(item => {
+    const preset = MODAL_PRESET_BY_KEY.get(item.key);
+    const rawLabel = collapseGuideText(
+      item.node.dataset.aiGuideLabel
+        || item.node.getAttribute('aria-label')
+        || item.node.textContent
+        || item.node.getAttribute('title')
+        || item.key,
+      14,
+    ) || item.key;
+    const title = preset ? uiText(preset.title) : rawLabel;
+    const tip = item.disabled && item.disabledReason
+      ? item.disabledReason
+      : preset
+        ? uiText(preset.tip)
+        : uiText('点击此处继续完成当前弹窗操作。');
+    return { target: item.key, title, tip, inModal: true };
+  });
+}
+
+function collectAvoidRects(
+  root: HTMLElement | Document,
+  viewport: { width: number; height: number },
+): AiGuideRect[] {
+  const rects: AiGuideRect[] = [];
+  if (viewport.width >= 480 && viewport.height >= 420) {
+    rects.push({
+      left: viewport.width - CAPSULE_SAFE_WIDTH,
+      top: viewport.height - CAPSULE_SAFE_HEIGHT,
+      width: CAPSULE_SAFE_WIDTH,
+      height: CAPSULE_SAFE_HEIGHT,
+    });
+  }
+  const scope: ParentNode = root instanceof HTMLElement ? root : document;
+  const floatingNodes = scope.querySelectorAll<HTMLElement>('.mist-ai-capsule, .mist-ai-float');
+  for (const node of floatingNodes) {
+    if (!isGuideElementVisible(node, root)) continue;
+    const r = node.getBoundingClientRect();
+    rects.push({
+      left: Math.max(0, r.left - 10),
+      top: Math.max(0, r.top - 10),
+      width: r.width + 20,
+      height: r.height + 20,
+    });
+  }
+  return rects;
+}
+
+/** 计算指引浮卡相对于高亮框的避让位置，优先 bottom → top → right → left，并自动避让右下角小竹胶囊安全区。 */
 export function computeGuideCardPosition(
   spotlight: AiGuideRect,
   card: { width: number; height: number },
   viewport: { width: number; height: number },
+  avoidRects?: readonly AiGuideRect[],
 ): AiGuideCardPosition {
   const maxLeft = Math.max(VIEWPORT_MARGIN, viewport.width - card.width - VIEWPORT_MARGIN);
   const maxTop = Math.max(VIEWPORT_MARGIN, viewport.height - card.height - VIEWPORT_MARGIN);
   const centerLeft = clamp(spotlight.left + spotlight.width / 2 - card.width / 2, VIEWPORT_MARGIN, maxLeft);
   const centerTop = clamp(spotlight.top + spotlight.height / 2 - card.height / 2, VIEWPORT_MARGIN, maxTop);
 
-  const candidates: Array<AiGuideCardPosition & { fits: boolean; clearance: number }> = [
+  const effectiveAvoid: readonly AiGuideRect[] = avoidRects !== undefined
+    ? avoidRects
+    : viewport.width >= 480 && viewport.height >= 420
+      ? [{
+          left: viewport.width - CAPSULE_SAFE_WIDTH,
+          top: viewport.height - CAPSULE_SAFE_HEIGHT,
+          width: CAPSULE_SAFE_WIDTH,
+          height: CAPSULE_SAFE_HEIGHT,
+        }]
+      : [];
+
+  const isClear = (left: number, top: number) => {
+    if (!effectiveAvoid.length) return true;
+    const candidateRect: AiGuideRect = { left, top, width: card.width, height: card.height };
+    return !effectiveAvoid.some(zone => rectsOverlap(candidateRect, zone));
+  };
+
+  const candidates: Array<AiGuideCardPosition & { fits: boolean; clear: boolean; clearance: number }> = [
     {
       placement: 'bottom',
       left: centerLeft,
       top: spotlight.top + spotlight.height + CARD_GAP,
       fits: spotlight.top + spotlight.height + CARD_GAP + card.height <= viewport.height - VIEWPORT_MARGIN,
+      clear: isClear(centerLeft, spotlight.top + spotlight.height + CARD_GAP),
       clearance: viewport.height - VIEWPORT_MARGIN - (spotlight.top + spotlight.height + CARD_GAP),
     },
     {
@@ -101,6 +280,7 @@ export function computeGuideCardPosition(
       left: centerLeft,
       top: spotlight.top - card.height - CARD_GAP,
       fits: spotlight.top - card.height - CARD_GAP >= VIEWPORT_MARGIN,
+      clear: isClear(centerLeft, spotlight.top - card.height - CARD_GAP),
       clearance: spotlight.top - CARD_GAP - VIEWPORT_MARGIN,
     },
     {
@@ -108,6 +288,7 @@ export function computeGuideCardPosition(
       left: spotlight.left + spotlight.width + CARD_GAP,
       top: centerTop,
       fits: spotlight.left + spotlight.width + CARD_GAP + card.width <= viewport.width - VIEWPORT_MARGIN,
+      clear: isClear(spotlight.left + spotlight.width + CARD_GAP, centerTop),
       clearance: viewport.width - VIEWPORT_MARGIN - (spotlight.left + spotlight.width + CARD_GAP),
     },
     {
@@ -115,19 +296,55 @@ export function computeGuideCardPosition(
       left: spotlight.left - card.width - CARD_GAP,
       top: centerTop,
       fits: spotlight.left - card.width - CARD_GAP >= VIEWPORT_MARGIN,
+      clear: isClear(spotlight.left - card.width - CARD_GAP, centerTop),
       clearance: spotlight.left - CARD_GAP - VIEWPORT_MARGIN,
     },
   ];
 
+  // 1. 优先选既完整落在视口内、又不压住右下角胶囊/浮窗的方位
+  const exactClear = candidates.find(candidate => candidate.fits && candidate.clear);
+  if (exactClear) return { left: exactClear.left, top: exactClear.top, placement: exactClear.placement };
+
+  // 2. 若某拟合方位仅轻微擦边安全区，尝试沿次轴平移避让
+  for (const candidate of candidates) {
+    if (!candidate.fits || !effectiveAvoid.length) continue;
+    const hit = effectiveAvoid.find(zone =>
+      rectsOverlap({ left: candidate.left, top: candidate.top, width: card.width, height: card.height }, zone),
+    );
+    if (!hit) continue;
+    if (candidate.placement === 'bottom' || candidate.placement === 'top') {
+      const shiftedLeft = clamp(hit.left - card.width - CARD_GAP, VIEWPORT_MARGIN, maxLeft);
+      if (isClear(shiftedLeft, candidate.top)) {
+        return { left: shiftedLeft, top: candidate.top, placement: candidate.placement };
+      }
+    } else {
+      const shiftedTop = clamp(hit.top - card.height - CARD_GAP, VIEWPORT_MARGIN, maxTop);
+      if (isClear(candidate.left, shiftedTop)) {
+        return { left: candidate.left, top: shiftedTop, placement: candidate.placement };
+      }
+    }
+  }
+
+  // 3. 退而求其次：选完整落在视口内的方位
   const exact = candidates.find(candidate => candidate.fits);
   if (exact) return { left: exact.left, top: exact.top, placement: exact.placement };
 
+  // 4. 窄屏兜底：按净空最大方位裁入视口，尽量向上/向左避让右下安全区
   const best = [...candidates].sort((a, b) => b.clearance - a.clearance)[0];
-  return {
-    placement: best.placement,
-    left: clamp(best.left, VIEWPORT_MARGIN, maxLeft),
-    top: clamp(best.top, VIEWPORT_MARGIN, maxTop),
-  };
+  let left = clamp(best.left, VIEWPORT_MARGIN, maxLeft);
+  let top = clamp(best.top, VIEWPORT_MARGIN, maxTop);
+  if (!isClear(left, top) && effectiveAvoid.length) {
+    const hit = effectiveAvoid.find(zone => rectsOverlap({ left, top, width: card.width, height: card.height }, zone));
+    if (hit) {
+      const nudgedTop = clamp(hit.top - card.height - CARD_GAP, VIEWPORT_MARGIN, maxTop);
+      if (isClear(left, nudgedTop)) top = nudgedTop;
+      else {
+        const nudgedLeft = clamp(hit.left - card.width - CARD_GAP, VIEWPORT_MARGIN, maxLeft);
+        if (isClear(nudgedLeft, top)) left = nudgedLeft;
+      }
+    }
+  }
+  return { placement: best.placement, left, top };
 }
 
 function findNextVisibleIndex(
@@ -143,21 +360,31 @@ function findNextVisibleIndex(
 
 function resolveSpotlightRadius(el: HTMLElement): number {
   const raw = Number.parseFloat(window.getComputedStyle(el).borderTopLeftRadius || '');
-  if (!Number.isFinite(raw) || raw <= 0) return 14;
-  return Math.min(24, Math.max(10, Math.round(raw) + 4));
+  if (!Number.isFinite(raw) || raw <= 2) return 10;
+  if (raw >= 999) return 999;
+  return Math.min(32, Math.round(raw) + SPOTLIGHT_PAD);
 }
+
+type ModalRelayState = {
+  modal: HTMLElement;
+  steps: AiGuideStep[];
+  activeIndex: number;
+};
 
 /**
  * 原地 AI 彩色流光引导浮层。
- * 不渲染全屏黑幕、不拦截点击；用户直接操作被高亮的真实控件后自动平滑推进下一步。
+ * 不渲染全屏黑幕、不拦截点击；支持跨页等待、模态弹窗内无缝接力与防穿帮自动挂起。
  */
 export function AiGuideOverlay({
   steps,
   activeIndex,
   onStepChange,
   onClose,
+  contextBanner,
+  awaitingTarget = false,
+  keepAliveOnMissing = false,
   advanceDelayMs = 220,
-  waitTimeoutMs = 1200,
+  waitTimeoutMs = 2500,
 }: AiGuideOverlayProps) {
   const portalTarget = useMistPortalTarget();
   const cardRef = React.useRef<HTMLElement>(null);
@@ -172,18 +399,124 @@ export function AiGuideOverlay({
   const advanceTimerRef = React.useRef<number | null>(null);
   const scrolledKeyRef = React.useRef<string>('');
 
+  const [modalRelay, setModalRelay] = React.useState<ModalRelayState | null>(null);
+  const [suspendedByModal, setSuspendedByModal] = React.useState(false);
   const [spotlight, setSpotlight] = React.useState<(AiGuideRect & { radius: number }) | null>(null);
   const [cardPos, setCardPos] = React.useState<AiGuideCardPosition | null>(null);
   const [advancing, setAdvancing] = React.useState(false);
 
-  const step = activeIndex >= 0 && activeIndex < steps.length ? steps[activeIndex] : null;
-  const total = steps.length;
-  const isFirst = activeIndex <= 0;
-  const isLast = activeIndex >= total - 1;
+  const propStep = activeIndex >= 0 && activeIndex < steps.length ? steps[activeIndex] : null;
 
-  // Esc 键随时退出引导
+  // 实时监测顶层模态弹窗（[role="dialog"][aria-modal="true"]）：
+  // 1) 若弹窗含业务引导锚点且当前步骤在底层页面，立即接力高亮弹窗内控件；
+  // 2) 若打开无引导锚点的普通弹窗，临时挂起隐藏底层光晕与浮卡，绝不穿帮压弹窗；
+  // 3) 弹窗关闭后自动恢复底层页面引导。
   React.useEffect(() => {
-    if (!step) return;
+    if (!propStep) {
+      setModalRelay(null);
+      setSuspendedByModal(false);
+      return;
+    }
+
+    const root: HTMLElement | Document = portalTarget ?? document.querySelector<HTMLElement>('.mist-root') ?? document;
+    let disposed = false;
+
+    const syncModalState = () => {
+      if (disposed) return;
+      const topModal = findTopmostModal(root);
+      if (!topModal) {
+        setModalRelay(prev => (prev ? null : prev));
+        setSuspendedByModal(prev => (prev ? false : prev));
+        return;
+      }
+
+      // 若当前主步骤本身就是弹窗内目标（或已显式标记 inModal），直接由主步骤驱动，不重复接力
+      if (propStep.inModal || findVisibleGuideElement(propStep.target, topModal)) {
+        setModalRelay(prev => (prev ? null : prev));
+        setSuspendedByModal(prev => (prev ? false : prev));
+        return;
+      }
+
+      // 弹窗已经打开，取消底层按钮点击残留的自动步进定时器，避免底层偷偷跳步或误关
+      if (advanceTimerRef.current !== null) {
+        window.clearTimeout(advanceTimerRef.current);
+        advanceTimerRef.current = null;
+      }
+
+      const relaySteps = buildModalRelaySteps(topModal);
+      if (relaySteps.length > 0) {
+        setSuspendedByModal(false);
+        setModalRelay(prev => {
+          if (prev && prev.modal === topModal) {
+            const prevKeys = prev.steps.map(s => s.target).join('|');
+            const nextKeys = relaySteps.map(s => s.target).join('|');
+            if (prevKeys === nextKeys) return prev;
+            const currentKey = prev.steps[prev.activeIndex]?.target;
+            const preservedIdx = currentKey ? relaySteps.findIndex(s => s.target === currentKey) : -1;
+            return {
+              modal: topModal,
+              steps: relaySteps,
+              activeIndex: preservedIdx >= 0 ? preservedIdx : Math.min(prev.activeIndex, relaySteps.length - 1),
+            };
+          }
+          return { modal: topModal, steps: relaySteps, activeIndex: 0 };
+        });
+      } else {
+        setModalRelay(prev => (prev ? null : prev));
+        setSuspendedByModal(true);
+      }
+    };
+
+    syncModalState();
+
+    let observer: MutationObserver | null = null;
+    if (typeof MutationObserver !== 'undefined') {
+      const observeRoot = root instanceof HTMLElement ? root : document.body;
+      if (observeRoot) {
+        observer = new MutationObserver(() => syncModalState());
+        observer.observe(observeRoot, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['style', 'class', 'hidden', 'inert', 'aria-modal', 'role', 'data-ai-guide', 'disabled', 'aria-disabled'],
+        });
+      }
+    }
+
+    return () => {
+      disposed = true;
+      observer?.disconnect();
+    };
+  }, [propStep, portalTarget]);
+
+  const effectiveSteps = modalRelay ? modalRelay.steps : steps;
+  const effectiveIndex = modalRelay ? modalRelay.activeIndex : activeIndex;
+  const step = !suspendedByModal && effectiveIndex >= 0 && effectiveIndex < effectiveSteps.length
+    ? effectiveSteps[effectiveIndex]
+    : null;
+  const total = effectiveSteps.length;
+  const isFirst = effectiveIndex <= 0;
+  const isLast = effectiveIndex >= total - 1;
+  const effectiveBanner = modalRelay ? uiText('弹窗内接力 · 继续引导') : contextBanner;
+
+  const setEffectiveStepIndex = React.useCallback((nextIdx: number) => {
+    if (modalRelay) {
+      setModalRelay(prev => {
+        if (!prev) return null;
+        if (nextIdx < 0 || nextIdx >= prev.steps.length) return null;
+        return { ...prev, activeIndex: nextIdx };
+      });
+    } else {
+      onStepChangeRef.current(nextIdx);
+    }
+  }, [modalRelay]);
+
+  const setEffectiveStepIndexRef = React.useRef(setEffectiveStepIndex);
+  setEffectiveStepIndexRef.current = setEffectiveStepIndex;
+
+  // Esc 键随时退出可见引导；若正因普通模态挂起，不拦截 Esc 以免吞掉模态自身关闭
+  React.useEffect(() => {
+    if (!step || suspendedByModal) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       event.preventDefault();
@@ -191,7 +524,7 @@ export function AiGuideOverlay({
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [Boolean(step)]);
+  }, [Boolean(step), suspendedByModal]);
 
   // 目标追踪、滚动进视口、点击自动推进与目标消失容错跳过
   React.useEffect(() => {
@@ -202,13 +535,14 @@ export function AiGuideOverlay({
       advanceTimerRef.current = null;
     }
 
-    if (!step) {
+    if (!step || suspendedByModal) {
       setSpotlight(null);
       setCardPos(null);
       return;
     }
 
-    const root: HTMLElement | Document = portalTarget ?? document.querySelector<HTMLElement>('.mist-root') ?? document;
+    const baseRoot: HTMLElement | Document = portalTarget ?? document.querySelector<HTMLElement>('.mist-root') ?? document;
+    const searchRoot: HTMLElement | Document = modalRelay ? modalRelay.modal : baseRoot;
     let disposed = false;
     let rafId = 0;
     let waitTimer: number | null = null;
@@ -226,23 +560,32 @@ export function AiGuideOverlay({
 
     const skipOrClose = () => {
       if (disposed) return;
-      const nextIdx = findNextVisibleIndex(steps, activeIndex + 1, root);
+      const nextIdx = findNextVisibleIndex(effectiveSteps, effectiveIndex + 1, searchRoot);
       if (nextIdx >= 0) {
         awaitingNextTargetRef.current = false;
-        onStepChangeRef.current(nextIdx);
-      } else {
-        awaitingNextTargetRef.current = false;
-        if (closedForStepsRef.current === steps) return;
-        closedForStepsRef.current = steps;
-        onCloseRef.current();
+        setEffectiveStepIndexRef.current(nextIdx);
+        return;
       }
+      awaitingNextTargetRef.current = false;
+      if (modalRelay) {
+        // 弹窗内目标全部不可见时退出弹窗接力，待弹窗关闭后恢复底层或切页续接
+        setModalRelay(null);
+        return;
+      }
+      if (keepAliveOnMissing) {
+        setSpotlight(null);
+        setCardPos(null);
+        return;
+      }
+      if (closedForStepsRef.current === effectiveSteps) return;
+      closedForStepsRef.current = effectiveSteps;
+      onCloseRef.current();
     };
 
     const measure = () => {
       rafId = 0;
       if (disposed || !currentEl) return;
-      if (!isGuideElementVisible(currentEl, root)) {
-        // 目标元素在操作中途消失（例如切走 Tab），自动跳至下一个可见步骤或收尾
+      if (!isGuideElementVisible(currentEl, searchRoot)) {
         currentEl = null;
         detachInteract?.();
         detachInteract = null;
@@ -268,7 +611,8 @@ export function AiGuideOverlay({
         width: window.innerWidth || 1280,
         height: window.innerHeight || 800,
       };
-      setCardPos(computeGuideCardPosition(box, cardSize, viewport));
+      const avoidRects = collectAvoidRects(baseRoot, viewport);
+      setCardPos(computeGuideCardPosition(box, cardSize, viewport, avoidRects));
     };
 
     const scheduleMeasure = () => {
@@ -288,9 +632,18 @@ export function AiGuideOverlay({
       advanceTimerRef.current = window.setTimeout(() => {
         advanceTimerRef.current = null;
         if (disposed) return;
-        if (activeIndex + 1 < steps.length) {
+        // 若点击触发打开了模态弹窗，立即交由模态监测器接力或挂起，不误推进底层步骤
+        if (!modalRelay && findTopmostModal(baseRoot)) {
+          advancingRef.current = false;
+          setAdvancing(false);
+          return;
+        }
+        if (effectiveIndex + 1 < effectiveSteps.length) {
           awaitingNextTargetRef.current = true;
-          onStepChangeRef.current(activeIndex + 1);
+          setEffectiveStepIndexRef.current(effectiveIndex + 1);
+        } else if (modalRelay) {
+          awaitingNextTargetRef.current = false;
+          setModalRelay(null);
         } else {
           awaitingNextTargetRef.current = false;
           onCloseRef.current();
@@ -306,7 +659,7 @@ export function AiGuideOverlay({
         waitTimer = null;
       }
 
-      const stepSignature = `${activeIndex}:${step.target}`;
+      const stepSignature = `${modalRelay ? 'modal' : 'page'}:${effectiveIndex}:${step.target}`;
       if (scrolledKeyRef.current !== stepSignature) {
         scrolledKeyRef.current = stepSignature;
         const rect = el.getBoundingClientRect();
@@ -340,10 +693,10 @@ export function AiGuideOverlay({
       measure();
     };
 
-    const initialEl = findVisibleGuideElement(step.target, root);
+    const initialEl = findVisibleGuideElement(step.target, searchRoot);
     if (initialEl) {
       bindElement(initialEl);
-    } else if (awaitingNextTargetRef.current && waitTimeoutMs > 0) {
+    } else if ((awaitingNextTargetRef.current || awaitingTarget || keepAliveOnMissing || step.inModal) && waitTimeoutMs > 0) {
       setSpotlight(null);
       waitTimer = window.setTimeout(() => {
         waitTimer = null;
@@ -359,12 +712,12 @@ export function AiGuideOverlay({
     window.addEventListener('scroll', onViewportChange, true);
 
     if (typeof MutationObserver !== 'undefined') {
-      const observeRoot = root instanceof HTMLElement ? root : document.body;
+      const observeRoot = searchRoot instanceof HTMLElement ? searchRoot : document.body;
       if (observeRoot) {
         mutationObserver = new MutationObserver(() => {
           if (disposed) return;
           if (!currentEl) {
-            const appeared = findVisibleGuideElement(step.target, root);
+            const appeared = findVisibleGuideElement(step.target, searchRoot);
             if (appeared) bindElement(appeared);
             return;
           }
@@ -390,9 +743,9 @@ export function AiGuideOverlay({
       window.removeEventListener('resize', onViewportChange);
       window.removeEventListener('scroll', onViewportChange, true);
     };
-  }, [step, activeIndex, steps, portalTarget, advanceDelayMs, waitTimeoutMs]);
+  }, [step, effectiveIndex, effectiveSteps, modalRelay, suspendedByModal, portalTarget, awaitingTarget, keepAliveOnMissing, advanceDelayMs, waitTimeoutMs]);
 
-  if (!step || !spotlight) return null;
+  if (!step || suspendedByModal || !spotlight) return null;
 
   const spotlightStyle: React.CSSProperties & { '--mist-guide-radius'?: string } = {
     left: spotlight.left,
@@ -411,32 +764,37 @@ export function AiGuideOverlay({
       <div
         className="mist-guide-spotlight"
         data-ai-guide-spotlight={step.target}
+        data-ai-guide-modal={modalRelay ? 'true' : undefined}
         data-advancing={advancing ? 'true' : undefined}
         style={spotlightStyle}
         aria-hidden="true"
-      />
+      >
+        <span className="mist-guide-glow" aria-hidden="true" />
+      </div>
       <aside
         ref={cardRef}
         className="mist-guide-card"
         role="region"
         aria-label={uiText('AI 引导')}
         data-placement={cardPos?.placement}
+        data-ai-guide-modal={modalRelay ? 'true' : undefined}
         style={cardStyle}
       >
         <div className="mist-guide-head">
           <span className="mist-guide-dot" aria-hidden="true" />
           <span className="mist-guide-step">
-            {ui`AI 引导 · 第 ${activeIndex + 1} / ${total} 步`}
+            {ui`AI 引导 · 第 ${effectiveIndex + 1} / ${total} 步`}
           </span>
           <IconButton icon={X} label={uiText('结束引导')} size="sm" onClick={onClose} />
         </div>
+        {effectiveBanner && <div className="mist-guide-banner">{effectiveBanner}</div>}
         <div className="mist-guide-title">{uiText(step.title)}</div>
         <p className="mist-guide-tip">{uiText(step.tip)}</p>
         <div className="mist-guide-foot">
           {total > 1 && (
             <span className="mist-guide-dots" aria-hidden="true">
-              {steps.map((item, idx) => (
-                <i key={`${item.target}-${idx}`} data-active={idx === activeIndex ? 'true' : undefined} />
+              {effectiveSteps.map((item, idx) => (
+                <i key={`${item.target}-${idx}`} data-active={idx === effectiveIndex ? 'true' : undefined} />
               ))}
             </span>
           )}
@@ -448,7 +806,7 @@ export function AiGuideOverlay({
                 disabled={isFirst}
                 onClick={() => {
                   awaitingNextTargetRef.current = false;
-                  onStepChange(Math.max(0, activeIndex - 1));
+                  setEffectiveStepIndex(Math.max(0, effectiveIndex - 1));
                 }}
               >
                 {uiText('上一步')}
@@ -462,7 +820,7 @@ export function AiGuideOverlay({
                   onClose();
                 } else {
                   awaitingNextTargetRef.current = false;
-                  onStepChange(activeIndex + 1);
+                  setEffectiveStepIndex(effectiveIndex + 1);
                 }
               }}
             >

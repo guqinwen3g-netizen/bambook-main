@@ -1,4 +1,4 @@
-import { uiText, ui } from '../../../../services/interfaceLanguage';
+import { uiText, ui, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import { useTeamOriginLookup } from '../runtime/teamView';
 import {businessNow} from '../runtime/businessClock';
 import {OrderProductThumb} from './OrderProductThumb';
@@ -51,6 +51,9 @@ export function mistDate(value: string): Date | null {
   return Number.isFinite(date.getTime()) ? date : null;
 }
 export function OrderListPage() {
+  const locale = useInterfaceLanguage();
+  const countUnit = (count: number, zh: string, enSingular: string, enPlural: string) =>
+    locale === 'en-US' ? (count === 1 ? enSingular : enPlural) : zh;
   const density = useDevice('density');
   const { go, route } = useNav();
   const { state, loading, error, refresh, workspace } = useMistWorkspace();
@@ -89,14 +92,14 @@ export function OrderListPage() {
   for (const line of state?.orderLines ?? []) if (active.some(order => order.id === line.orderId)) unitTotals.set(line.unit, (unitTotals.get(line.unit) ?? 0) + line.qty);
   const dayStart=businessNow();dayStart.setHours(0,0,0,0);
   const overdue = (state?.invoices ?? []).filter(invoice => family.some(order => order.id === invoice.orderId) && invoice.open > 0 && (mistDate(invoice.due)?.getTime() ?? Infinity) < dayStart.getTime());
-  const quantityLabel=(order:MistOrder)=>{const totals=new Map<string,number>();for(const line of state?.orderLines||[])if(line.orderId===order.id)totals.set(line.unit,(totals.get(line.unit)||0)+line.qty);return [...totals].map(([unit,total])=>`${fmt(total)} ${uiText(unit)}`).join(' · ')||'未记录数量';};
+  const quantityLabel=(order:MistOrder)=>{const totals=new Map<string,number>();for(const line of state?.orderLines||[])if(line.orderId===order.id)totals.set(line.unit,(totals.get(line.unit)||0)+line.qty);return [...totals].map(([unit,total])=>`${fmt(total)} ${uiText(unit)}`).join(' · ')||uiText('未记录数量');};
   const teamsOf = useTeamOriginLookup();
   const incoming=(state?.internalDeliveries||[]).filter(row=>row.receiverId===session.user?.id);
   const cols: Column<MistOrder>[] = [
     { key: 'id', header: '订单', width: 'minmax(220px,2fr)', sortValue: order => order.code, render: order => <ObjectCell thumb={<OrderProductThumb orderId={order.id} category={order.type}/>} name={<Mono>{order.code}</Mono>} meta={<>{`${order.customer} · ${order.season}`}{teamsOf('order', order.id).length ? <span className="mist-team-origin">{uiText(` · ${teamsOf('order', order.id).join('、')}`)}</span> : null}</>} /> },
-    { key: 'qty', header: '数量', width: '90px', align: 'right', hideOnMobile: true, sortValue: order => order.qty, render: order => <><span className="mist-num">{quantityLabel(order)}</span><span className="mist-cell-sub">{order.lines}{uiText(" 个条目")}</span></> },
+    { key: 'qty', header: '数量', width: '90px', align: 'right', hideOnMobile: true, sortValue: order => order.qty, render: order => <><span className="mist-num">{quantityLabel(order)}</span><span className="mist-cell-sub">{order.lines} {countUnit(order.lines, '个条目', 'line item', 'line items')}</span></> },
     { key: 'amt', header: '金额', width: '130px', align: 'right', sortValue: order => order.amount, render: order => internalUnpriced(order) ? <span className="mist-muted">{uiText('内部供给')}</span> : <><b className="mist-cell-strong mist-num">{fmt(order.amount, 2)}</b><span className="mist-cell-sub">{order.currency}</span></> },
-    { key: 'prog', header: '条目阶段', width: 'minmax(190px,1.6fr)', hideOnMobile: true, render: order => { if (!state) return null;if(orderLocked(order))return <span className="mist-muted">—</span>; const flags = orderLineFlags(state, order), shown = flags.tracks.slice(0, 2); const notes = [flags.business && `待业务动作 ${flags.business}`, flags.nok && `QC NOK ${flags.nok}`, flags.toShip && `待出运 ${flags.toShip}`, flags.toDeliver && `待内部交付 ${flags.toDeliver}`].filter(Boolean) as string[];
+    { key: 'prog', header: '条目阶段', width: 'minmax(190px,1.6fr)', hideOnMobile: true, render: order => { if (!state) return null;if(orderLocked(order))return <span className="mist-muted">—</span>; const flags = orderLineFlags(state, order), shown = flags.tracks.slice(0, 2); const notes = [flags.business && ui`待业务动作 ${flags.business}`, flags.nok && `QC NOK ${flags.nok}`, flags.toShip && ui`待出运 ${flags.toShip}`, flags.toDeliver && ui`待内部交付 ${flags.toDeliver}`].filter(Boolean) as string[];
       return <div className="mist-col" style={{ gap: 4 }} data-order-stages={order.id}><div className="mist-row" style={{ gap: 4, flexWrap: 'wrap' }}>{shown.map(({ line, stages }) => { const stage = currentLineStage(stages); return <Pill key={line.id} tone={!stage ? 'ok' : stage.state === 'blocked' ? 'bad' : stage.state === 'now' ? 'accent' : 'neutral'}>{line.style} · {uiText(stage ? stage.label : order.governance?.contract.kind==='internal'?'内部交付完成':'已出运')}</Pill>; })}{flags.tracks.length > 2 && <span className="mist-muted">+{uiText(flags.tracks.length - 2)}</span>}</div>{notes.length > 0 && <span className={flags.nok ? 'mist-cell-sub mist-tone-bad' : 'mist-cell-sub'}>{notes.join(' · ')}</span>}</div>; } },
     { key: 'due', header: '交期', width: 'minmax(86px,155px)', hideOnMobile: true, sortValue: order => dueText(order).slice(0, 10), render: order => { const summary = dueText(order); return <b className="mist-cell-strong" title={uiText(summary)}>{summary.includes(' ~ ') ? summary : summary.slice(-5).replace('-', '/')}</b>; } },
     { key: 'owner', header: '负责人', width: '56px', hideOnMobile: true, render: order => <Avatar name={order.owner} identityKey={order.ownerId} size="sm" /> },
@@ -112,15 +115,15 @@ export function OrderListPage() {
     <OrderExcelImportDialog open={importOpen} onClose={() => setImportOpen(false)} defaultType={tab} canWrite={canWrite} />
     {incoming.length>0&&<Button onClick={()=>go('orders',undefined,{section:'internal-deliveries'})}>{uiText('内部接收')} · {incoming.filter(row=>!row.cancelled&&row.checks.filter(check=>!check.reversed).reduce((sum,check)=>sum+check.accepted+check.rejected,0)<row.quantity).length}</Button>}
     <StatGrid>
-      <StatCard icon={ClipboardList} label={uiText("在途订单")} value={active.length} unit={uiText("单")} foot={[...unitTotals].map(([unit, quantity]) => `${fmt(quantity)} ${uiText(unit)}`).join(' · ') || '暂无在途条目'} />
-      <StatCard icon={Ship} label={uiText("已出运")} value={shipped.length} unit={uiText("单")} foot={[shipped.map(order => order.code).join(' · '), partialShipped ? ui`另有 ${partialShipped} 单部分出运` : ''].filter(Boolean).join(' · ') || '暂无已出运订单'} />
+      <StatCard icon={ClipboardList} label={uiText("在途订单")} value={active.length} unit={countUnit(active.length, '单', 'order', 'orders')} foot={[...unitTotals].map(([unit, quantity]) => `${fmt(quantity)} ${uiText(unit)}`).join(' · ') || '暂无在途条目'} />
+      <StatCard icon={Ship} label={uiText("已出运")} value={shipped.length} unit={countUnit(shipped.length, '单', 'order', 'orders')} foot={[shipped.map(order => order.code).join(' · '), partialShipped === 1 ? uiText('另有 1 单部分出运') : partialShipped ? ui`另有 ${partialShipped} 单部分出运` : ''].filter(Boolean).join(' · ') || '暂无已出运订单'} />
       <StatCard icon={Wallet} label={uiText("在途金额")} value={fmt(amounts[0]?.amount ?? 0, 2)} unit={uiText(amounts[0]?.currency ?? '')} foot={amounts.length > 1 ? amounts.slice(1).map(item => `${fmt(item.amount, 2)} ${item.currency}`).join(' · ') : '按原币种统计'} />
-      <StatCard icon={AlertTriangle} label={uiText("逾期收款")} value={overdue.length} unit={uiText("笔")} foot={overdue.length ? '需跟进' : '暂无逾期'} onClick={() => go('payment-vouchers',undefined,{section:`overdue:${tab}`,customerId})} />
+      <StatCard icon={AlertTriangle} label={uiText("逾期收款")} value={overdue.length} unit={countUnit(overdue.length, '笔', 'item', 'items')} foot={overdue.length ? '需跟进' : '暂无逾期'} onClick={() => go('payment-vouchers',undefined,{section:`overdue:${tab}`,customerId})} />
     </StatGrid>
     <Tabs<'garment' | 'fabric'> value={tab} onChange={value=>{setTab(value);rememberPreferredDomain(value,{userId:session.user?.id,workspaceId:workspace?.id});setStatus('all');}} options={[{ value: 'garment', label: '成衣订单', count: allOrders.filter(order => order.type === 'garment'&&(!customerId||order.customerId===customerId)).length, guideKey: 'orders.tab.garment', guideLabel: uiText('成衣订单') }, { value: 'fabric', label: '面料订单', count: allOrders.filter(order => order.type === 'fabric'&&(!customerId||order.customerId===customerId)).length, guideKey: 'orders.tab.fabric', guideLabel: uiText('面料订单') }]} />
     <Toolbar><span data-ai-guide="orders.search" data-ai-guide-label={uiText("搜索订单")} style={{ display: 'inline-flex', minWidth: 0, maxWidth: '100%' }}><SearchField value={q} onChange={setQ} placeholder={uiText("订单号、客户或季节")} /></span><Dropdown label={uiText("主单审批")} value={approvalFilter} onChange={setApprovalFilter} options={[{value:'all',label:'全部有效'},{value:'draft',label:'草稿'},{value:'pending',label:'待审批'},{value:'approved',label:'已批准'},{value:'rejected',label:'已退回'},{value:'void',label:'已作废'},{value:'cancelled',label:'已取消'}]}/><span data-ai-guide="orders.status-filter" data-ai-guide-label={uiText("按状态筛选")} style={{ display: 'inline-flex' }}><Dropdown label={uiText("状态")} value={status} onChange={setStatus} options={[{ value: 'all', label: '全部' }, ...[...new Set(family.map(order => order.state))].map(value => ({ value, label: value }))]} /></span>{customerId && <TextLink onClick={() => go('orders')}>{uiText("清除客户筛选")}</TextLink>}</Toolbar>
     <Card><DataTable density={density} ariaLabel={uiText("订单")} columns={cols} rows={rows.slice((currentPage - 1) * 20, currentPage * 20)} rowKey={order => order.id} loading={loading} onRowClick={order => go('orders/detail', order.id,{customerId,section:tab})}
       empty={<EmptyState icon={SearchX} title={uiText(filtersActive ? '没有匹配的订单' : `还没有${tab === 'garment' ? '成衣' : '面料'}订单`)} action={filtersActive ? <TextLink onClick={clearFilters}>{uiText("清除筛选")}</TextLink> : canWrite ? <Button icon={Plus} onClick={() => setCreateOpen(true)}>{uiText("新建订单")}</Button> : undefined} />}
-      footer={<><span>{rows.length}{uiText(" 个订单")}</span><Pagination page={currentPage} pages={pages} onChange={setPage} /></>} /></Card>
+      footer={<><span>{rows.length} {countUnit(rows.length, '个订单', 'order', 'orders')}</span><Pagination page={currentPage} pages={pages} onChange={setPage} /></>} /></Card>
   </MistPage>;
 }

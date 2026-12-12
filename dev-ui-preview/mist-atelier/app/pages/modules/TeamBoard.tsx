@@ -139,7 +139,7 @@ export function TeamWeekly({ state, members, viewer, group, today, initialWeek, 
   const [week, setWeek] = React.useState(initialWeek && weekStartOf(initialWeek) === initialWeek && initialWeek <= current ? initialWeek : current);
   /** 已结束的周：本人存档过就显示存档版本（数据冻结在生成那一刻），否则显示实时计算并可存档。 */
   const archived = myTeamReport(state, viewer.id, week);
-  if (archived?.unavailable) return <div data-team-weekly={week}><div className="mist-row" style={{flexWrap:'wrap'}}><Button size="sm" icon={ChevronLeft} aria-label={uiText('上一周')} onClick={()=>setWeek(addBusinessDays(week,-7))}/><b>{archived.weekStart}{uiText(' 至 ')}{archived.weekEnd}</b><Button size="sm" icon={ChevronRight} aria-label={uiText('下一周')} disabled={week>=current} onClick={()=>setWeek(addBusinessDays(week,7))}/></div><Banner tone="warn" title={uiText('存档当前不可查看')}/></div>;
+  if (archived?.unavailable) return <div className="mist-col" data-team-weekly={week}><div className="mist-row" style={{flexWrap:'wrap'}}><Button size="sm" icon={ChevronLeft} aria-label={uiText('上一周')} onClick={()=>setWeek(addBusinessDays(week,-7))}/><b>{archived.weekStart}{uiText(' 至 ')}{archived.weekEnd}</b><Button size="sm" icon={ChevronRight} aria-label={uiText('下一周')} disabled={week>=current} onClick={()=>setWeek(addBusinessDays(week,7))}/></div><Banner tone="warn" title={uiText('存档当前不可查看')}/></div>;
   const live = teamWeeklyReport(state, members, viewer, week, today, group);
   const report = archived ? archived.report : live, t = report.totals;
   const text = archived ? archived.text : teamWeeklyText(report);
@@ -162,11 +162,25 @@ export function TeamWeekly({ state, members, viewer, group, today, initialWeek, 
   ];
   return <div data-team-weekly={report.weekStart}>
     <div className="mist-section mist-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
-      <span className="mist-row" style={{ flexWrap: 'wrap' }}><Button size="sm" icon={ChevronLeft} aria-label={uiText("上一周")} onClick={() => setWeek(addBusinessDays(week, -7))} /><b style={{ whiteSpace: 'nowrap' }}>{report.weekStart}{uiText(" 至 ")}{report.weekEnd}</b>{week === current && <Pill tone="accent">{uiText("本周 · 统计到 ")}{today}</Pill>}<Button size="sm" icon={ChevronRight} aria-label={uiText("下一周")} disabled={week >= current} onClick={() => setWeek(addBusinessDays(week, 7))} /></span>
-      <span className="mist-row" style={{ flexWrap: 'wrap' }}>{ended && !archived && canArchive && run && <Button size="sm" variant="primary" icon={Archive} disabled={busy} onClick={() => void archive()}>{uiText("生成并存档")}</Button>}<Button size="sm" icon={Copy} onClick={() => void copy()}>{uiText("复制周报文字")}</Button><Button size="sm" icon={Download} disabled={!report.rows.length} onClick={exportCsv}>{uiText("导出 CSV")}</Button></span>
+      <span className="mist-row" style={{ flexWrap: 'wrap' }}>
+        <Button size="sm" icon={ChevronLeft} aria-label={uiText("上一周")} onClick={() => setWeek(addBusinessDays(week, -7))} />
+        <b style={{ whiteSpace: 'nowrap' }}>{report.weekStart}{uiText(" 至 ")}{report.weekEnd}</b>
+        {week === current && <Pill tone="accent">{uiText("本周 · 统计到 ")}{today}</Pill>}
+        <Button size="sm" icon={ChevronRight} aria-label={uiText("下一周")} disabled={week >= current} onClick={() => setWeek(addBusinessDays(week, 7))} />
+        {archived && <>
+          <Pill tone="ok">{ui`已存档 · ${archived.scope}`}</Pill>
+          <small className="mist-muted">{uiText("由 ")}{archived.generatedBy}{uiText(" 于 ")}{businessWhen(archived.generatedAt)}</small>
+        </>}
+      </span>
+      <span className="mist-row" style={{ flexWrap: 'wrap' }}>
+        {ended && !archived && canArchive && run && <>
+          <Pill tone="warn">{uiText("尚未存档")}</Pill>
+          <Button size="sm" variant="primary" icon={Archive} disabled={busy} onClick={() => void archive()}>{uiText("生成并存档")}</Button>
+        </>}
+        <Button size="sm" icon={Copy} onClick={() => void copy()}>{uiText("复制周报文字")}</Button>
+        <Button size="sm" icon={Download} disabled={!report.rows.length} onClick={exportCsv}>{uiText("导出 CSV")}</Button>
+      </span>
     </div>
-    {archived ? <Banner variant="status" tone="ok" title={ui`已存档 · ${archived.scope}`}>{uiText("由 ")}{archived.generatedBy}{uiText(" 于 ")}{businessWhen(archived.generatedAt)}</Banner>
-      : ended && canArchive && run ? <Banner tone="warn" title={uiText("尚未存档")} /> : null}
     <StatGrid>
       <StatCard icon={Package} label={uiText("新接订单")} value={t.newOrders} unit={uiText("单")} foot={sums(t.newOrderAmount) || '本周没有新单'} />
       <StatCard icon={Ship} label={uiText("出运")} value={t.shipments} unit={uiText("票")} foot={formatTeamShipmentQuantities(t.shippedQuantities, uiText)} />

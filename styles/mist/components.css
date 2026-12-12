@@ -552,8 +552,8 @@ div.mist-note, p.mist-note { display: flex; flex-wrap: wrap; margin-top: 2px; }
   to { --mist-guide-angle: 360deg; }
 }
 @keyframes mist-guide-breathe {
-  0%, 100% { opacity: .48; transform: scale(1); }
-  50% { opacity: .74; transform: scale(1.018); }
+  0%, 100% { opacity: .46; transform: scale(1); }
+  50% { opacity: .72; transform: scale(1.016); }
 }
 @keyframes mist-guide-card-in {
   from { opacity: 0; transform: translateY(6px) scale(.985); }
@@ -561,12 +561,13 @@ div.mist-note, p.mist-note { display: flex; flex-wrap: wrap; margin-top: 2px; }
 .mist-guide-spotlight {
   position: fixed;
   pointer-events: none;
+  overflow: visible;
   z-index: calc(var(--mist-z-overlay) + 8);
   border-radius: var(--mist-guide-radius, 16px);
-  transition: left .28s var(--mist-ease), top .28s var(--mist-ease), width .28s var(--mist-ease), height .28s var(--mist-ease), opacity .22s ease, transform .22s var(--mist-ease);
+  transition: left .28s var(--mist-ease), top .28s var(--mist-ease), width .28s var(--mist-ease), height .28s var(--mist-ease), border-radius .24s var(--mist-ease), opacity .22s ease, transform .22s var(--mist-ease);
 }
 .mist-guide-spotlight::before,
-.mist-guide-spotlight::after {
+.mist-guide-glow::before {
   content: "";
   position: absolute;
   border-radius: inherit;
@@ -574,15 +575,16 @@ div.mist-note, p.mist-note { display: flex; flex-wrap: wrap; margin-top: 2px; }
   background: conic-gradient(
     from var(--mist-guide-angle),
     var(--mist-ai) 0deg,
-    var(--mist-ai-ice) 72deg,
-    var(--mist-ai-lilac) 144deg,
-    var(--mist-ai-blush) 216deg,
-    var(--mist-ai-pearl) 288deg,
+    var(--mist-ai-refract-ice) 64deg,
+    var(--mist-ai-ice) 128deg,
+    var(--mist-ai-lilac) 192deg,
+    var(--mist-ai-refract-coral) 256deg,
+    var(--mist-ai-pearl) 312deg,
     var(--mist-ai) 360deg
   );
-  animation: mist-guide-spin 4.6s linear infinite;
+  animation: mist-guide-spin 4.4s linear infinite;
 }
-/* 2.5px 流动珠光虹彩描边：中间完全镂空，不遮挡控件文字 */
+/* 2.5px 中空流动虹彩描边：内部完全通透，绝不遮挡或发雾控件文字 */
 .mist-guide-spotlight::before {
   inset: 0;
   padding: 2.5px;
@@ -591,17 +593,28 @@ div.mist-note, p.mist-note { display: flex; flex-wrap: wrap; margin-top: 2px; }
   mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   mask-composite: exclude;
 }
-/* 柔和外光晕：轻呼吸，亮/暗主题均克制清晰 */
-.mist-guide-spotlight::after {
-  inset: -4px;
-  filter: blur(12px);
-  opacity: .56;
-  animation: mist-guide-spin 4.6s linear infinite, mist-guide-breathe 2.8s ease-in-out infinite;
+/* 中空外晕层：先镂空再向外柔化晕染，双主题均清晰通透不糊字 */
+.mist-guide-glow {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  filter: blur(10px);
+  opacity: .52;
+  animation: mist-guide-breathe 2.8s ease-in-out infinite;
 }
-.mist-root[data-theme="dark"] .mist-guide-spotlight::after,
-:is(.dark, [data-theme="dark"]) .mist-root:not([data-theme="light"]) .mist-guide-spotlight::after {
-  filter: blur(14px);
-  opacity: .66;
+.mist-guide-glow::before {
+  inset: -3px;
+  padding: 4.5px;
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+}
+.mist-root[data-theme="dark"] .mist-guide-glow,
+:is(.dark, [data-theme="dark"]) .mist-root:not([data-theme="light"]) .mist-guide-glow {
+  filter: blur(12px);
+  opacity: .64;
 }
 .mist-guide-spotlight[data-advancing="true"] {
   transform: scale(1.03);
@@ -632,14 +645,30 @@ div.mist-note, p.mist-note { display: flex; flex-wrap: wrap; margin-top: 2px; }
   right: 0;
   top: 0;
   height: 2.5px;
-  background: linear-gradient(90deg, var(--mist-ai), var(--mist-ai-ice), var(--mist-ai-lilac), var(--mist-ai-blush), var(--mist-ai-pearl));
-  opacity: .9;
+  background: linear-gradient(90deg, var(--mist-ai), var(--mist-ai-refract-ice), var(--mist-ai-ice), var(--mist-ai-lilac), var(--mist-ai-refract-coral));
+  opacity: .92;
 }
 .mist-guide-head {
   display: flex;
   align-items: center;
   gap: 8px;
   margin-bottom: 6px;
+}
+.mist-guide-banner {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  margin: 0 0 6px;
+  padding: 2px 8px;
+  border-radius: var(--mist-r-pill);
+  background: var(--mist-ai-tint);
+  color: var(--mist-ai-ink);
+  font-size: var(--mist-text-2xs);
+  font-weight: var(--mist-fw-medium);
+  line-height: 1.45;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .mist-guide-dot {
   width: 8px;
@@ -955,7 +984,8 @@ div.mist-note, p.mist-note { display: flex; flex-wrap: wrap; margin-top: 2px; }
 @media (prefers-reduced-motion: reduce) {
   .mist-guide-spotlight,
   .mist-guide-spotlight::before,
-  .mist-guide-spotlight::after,
+  .mist-guide-glow,
+  .mist-guide-glow::before,
   .mist-guide-card,
   .mist-guide-dot,
   .mist-guide-dots > i,

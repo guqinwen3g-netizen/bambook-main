@@ -98,7 +98,9 @@ export function OrderSourceDialog({ open, onClose, type, customerId, canWrite }:
     {blockers.length > 0 && <Banner variant="notice" tone="warn" title={uiText(allBlocked ? '暂不能转订单' : '部分条目暂不能转')}><span data-convert-blockers>{blockers.map(b => <span key={b.lineId} style={{ display: 'block' }}>{quotationConversionBlockerText(b)}</span>)}{uiText("请先在开发模块记录需求方认可。")}</span></Banner>}
     {!kind && <div className="mist-col" role="group" aria-label={uiText("订单来源")} style={{ gap: 8 }}>{options.map(option => {
       const empty = option.count === 0;
-      return <button key={option.kind} type="button" className="mist-choice" style={ROW} disabled={!canWrite || empty} title={uiText(empty ? '没有可用的来源记录' : undefined)} onClick={() => choose(option.kind)}>
+      const guideKey = option.kind === 'manual' ? 'order-source.manual' : option.kind === 'quotation' ? 'order-source.quotation' : undefined;
+      const disabledReason = !canWrite ? '当前账号没有订单写权限' : empty ? '没有可用的来源记录' : undefined;
+      return <button key={option.kind} type="button" className="mist-choice" style={ROW} disabled={!canWrite || empty} title={uiText(disabledReason)} data-ai-guide={guideKey} data-ai-guide-label={guideKey ? uiText(option.title) : undefined} data-ai-guide-disabled-reason={guideKey && disabledReason ? uiText(disabledReason) : undefined} onClick={() => choose(option.kind)}>
         <span className="mist-col" style={{ gap: 2, alignItems: 'flex-start', textAlign: 'left' }}><b>{option.title}</b><small className="mist-muted">{option.detail}</small></span><span className="mist-spacer" />{option.count !== undefined && <small className="mist-muted">{uiText(empty ? '暂无可用' : `${option.count} 项可用`)}</small>}</button>;
     })}</div>}
     {kind && <div className="mist-col" style={{ gap: 12 }}>

@@ -273,7 +273,7 @@ describe('In-place AI spotlight guide protocol', () => {
     expect(broken.guideSteps).toEqual([]);
   });
 
-  it('preserves ordinary code fences during delta filtering and flushes trailing backticks safely', () => {
+  it('preserves ordinary code fences during delta filtering and handles optional whitespace in ``` bambook-guide fences without JSON flicker', () => {
     const out: string[] = [];
     const filter = createGuideBlockDeltaFilter(chunk => out.push(chunk));
     filter.push('示例：\n`');
@@ -281,18 +281,45 @@ describe('In-place AI spotlight guide protocol', () => {
     filter.push('`');
     filter.flush();
     expect(out.join('')).toBe('示例：\n```json\n{"ok":true}\n```');
+
+    // 允许 ``` 与 bambook-guide 之间存在空白且跨 chunk 拆断，绝不闪烁裸 JSON
+    const spacedOut: string[] = [];
+    const spacedFilter = createGuideBlockDeltaFilter(chunk => spacedOut.push(chunk));
+    for (const chunk of [
+      '请按顺序点击下方按钮。\n\n`',
+      '``   bam',
+      'book-guide\n',
+      '[{"target":"orders.create","title":"新建订单","tip":"开始录单"}]\n```',
+    ]) {
+      spacedFilter.push(chunk);
+    }
+    spacedFilter.flush();
+    expect(spacedOut.join('').trim()).toBe('请按顺序点击下方按钮。');
+    expect(spacedOut.join('')).not.toContain('bambook-guide');
+    expect(spacedOut.join('')).not.toContain('orders.create');
+
+    const extracted = extractGuideSteps(
+      '请先建单。\n```   bambook-guide\n[{"target":"orders.create","title":"新建订单","tip":"点击开始建单","view":"orders"},{"target":"home.manual","title":"看手册","tip":"应被拦截"}]\n```',
+      new Set(['orders.create', 'home.manual']),
+    );
+    expect(extracted.text).toBe('请先建单。');
+    expect(extracted.guideSteps).toEqual([
+      { target: 'orders.create', title: '新建订单', tip: '点击开始建单', view: 'orders' },
+    ]);
   });
 
-  it('rejects invalid or oversized pageTargets and pageContext payloads, and injects valid pageContext into facts', async () => {
+  it('rejects invalid or oversized pageTargets and pageContext payloads, filters meta targets, and injects active + statusSummary into facts', async () => {
     const f = fixture();
     const oversized = Array.from({ length: 41 }, (_, i) => ({ key: `k.${i}`, label: `项 ${i}` }));
     for (const badBody of [
       { message: '引导', pageTargets: oversized },
       { message: '引导', pageTargets: [{ key: 'invalid key!', label: '按钮' }] },
+      { message: '引导', pageTargets: [{ key: 'orders.create', label: '按钮', active: 'yes' }] },
       { message: '引导', pageTargets: [{ key: 'orders.create', label: '按钮', extra: 'nope' }] },
       { message: '引导', pageTargets: 'not-an-array' },
       { message: '引导', pageContext: { view: 'bad view!', pageLabel: '订单' } },
       { message: '引导', pageContext: { pageLabel: 'x'.repeat(81) } },
+      { message: '引导', pageContext: { statusSummary: 'x'.repeat(81) } },
       { message: '引导', pageContext: { unknown: 'nope' } },
     ]) {
       await expect(runMistAssistant({ ...f, body: badBody }, f.deps)).rejects.toMatchObject({ code: 'INVALID_INPUT' });
@@ -303,16 +330,24 @@ describe('In-place AI spotlight guide protocol', () => {
       ...f,
       body: {
         message: '这张单下一步做什么',
+        pageTargets: [
+          { key: 'orders.tab.fabric', label: '面料订单', kind: 'tab', active: true },
+          { key: 'orders.create', label: '新建订单', kind: 'button' },
+          { key: 'home.manual', label: '使用手册', kind: 'link' },
+          { key: 'home.ask', label: '问小竹', kind: 'button' },
+        ],
         pageContext: {
           view: 'orders/detail',
           pageLabel: '订单详情',
           recordLabel: 'SO-TEST',
           roleLabel: '跟单业务员',
+          statusSummary: '草稿待补 PO 提审',
         },
       },
     }, f.deps);
     const sent = f.complete.mock.calls[0][0];
     expect(sent.systemPrompt).toContain('currentPageContext');
+    expect(sent.systemPrompt).toContain('严禁引导用户去点击「使用手册」');
     const facts = JSON.parse(sent.messages[0].content.split('\n').slice(1).join('\n'));
     expect(facts.currentPage).toBe('订单详情');
     expect(facts.currentPageContext).toEqual({
@@ -320,6 +355,11 @@ describe('In-place AI spotlight guide protocol', () => {
       pageLabel: '订单详情',
       recordLabel: 'SO-TEST',
       roleLabel: '跟单业务员',
+      statusSummary: '草稿待补 PO 提审',
     });
+    expect(facts.currentPageTargets).toEqual([
+      { key: 'orders.tab.fabric', label: '面料订单', kind: 'tab', active: true },
+      { key: 'orders.create', label: '新建订单', kind: 'button' },
+    ]);
   });
 });
