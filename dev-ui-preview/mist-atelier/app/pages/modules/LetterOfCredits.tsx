@@ -24,9 +24,9 @@ export function lcOrderDomain(state: MistState, lc: MistLetterOfCredit): MistOrd
   return state.orders.find(o => lc.orderIds.includes(o.id))?.type || 'garment';
 }
 
-export function LetterOfCreditLedger({ state, domain, needle, can, locked, loading, open, run, onOrder, onShipment }: {
+export function LetterOfCreditLedger({ state, domain, needle, can, locked, loading, open, run, onOrder, onShipment, onClearFilter }: {
   state: MistState | undefined; domain: MistOrder['type']; needle: string; can: boolean; locked: boolean; loading: boolean;
-  open: (spec: ModuleEditorSpec) => void; run: RecordAttachmentRun; onOrder: (order: MistOrder) => void; onShipment: (id: string) => void;
+  open: (spec: ModuleEditorSpec) => void; run: RecordAttachmentRun; onOrder: (order: MistOrder) => void; onShipment: (id: string) => void; onClearFilter?: () => void;
 }) {
   const session = useOptionalMistSession();
   const canLinkReceipt = session ? session.hasPermission('invoices:reconcile') : can;
@@ -114,7 +114,7 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
       list={<Card>
         <CardHeader title={ui`信用证台账 · ${all.length}`} tools={can ? <Button variant={selected ? undefined : 'primary'} icon={Plus} disabled={locked || !lcOrders.length} title={uiText(lcOrders.length ? undefined : '没有合同约定以信用证付款的订单')} data-ai-guide="customs.lc-create" data-ai-guide-label={uiText("登记信用证")} onClick={() => open(createSpec())}>{uiText("登记信用证")}</Button> : undefined} />
         <DataTable ariaLabel={uiText("信用证台账")} loading={loading} rows={rows} rowKey={lc => lc.id} selectedKey={selected?.id} density="comfy" onRowClick={lc => { setPicked(lc.id); setDrawer(true); }} columns={columns}
-          empty={needle && all.length ? <EmptyState icon={SearchX} title={uiText("没有符合条件的信用证")} description={uiText("换个关键词试试。")} /> : <EmptyState icon={Landmark} title={ui`还没有登记${domain === 'fabric' ? '面料' : '成衣'}信用证`} />} />
+          empty={needle && all.length ? <EmptyState icon={SearchX} title={uiText("没有符合条件的信用证")} description={uiText("换个关键词试试。")} action={onClearFilter ? <Button onClick={onClearFilter}>{uiText("清除筛选")}</Button> : undefined} /> : <EmptyState icon={Landmark} title={ui`还没有登记${domain === 'fabric' ? '面料' : '成衣'}信用证`} />} />
       </Card>}
       detail={detail} />
     {partials.length > 0 && <div className="mist-section"><Card><CardHeader title={uiText('部分可见信用证')} /><div className="mist-card-body mist-col" role="list" aria-label={uiText('部分可见信用证')}>{partials.map(lc=><div className="mist-row" role="listitem" key={lc.id}><Mono>{lc.lcNo}</Mono><span>{lc.customer}</span><span className="mist-spacer"/><span>{uiText('另含其他范围业务')}</span></div>)}</div></Card></div>}

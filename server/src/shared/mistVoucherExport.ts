@@ -44,7 +44,9 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
   /** 结汇卖出外币按期初记账汇率（上月末汇率）转出，与期末调汇口径一致；无上月末汇率（如建账首月）时回退至当月末汇率。 */
   const settlementRateText = (currency: string) => currency === 'CNY' ? '1' : prevPeriodRates.get(currency) ?? periodRates.get(currency);
   const pair = (date: string, summary: string, currency: string, amount: number, dr: readonly [string, string], cr: readonly [string, string], source: string) => {
-    const no = `记-${String(++seq).padStart(4, '0')}`, fx = Number(rateText(currency)) || null, cny = fx ? r2(amount * fx) : null;
+    const no = `记-${String(++seq).padStart(4, '0')}`;
+    const fxText = rateText(currency), fx = fxText ? Number(fxText) || null : null;
+    const cny = fx && fxText ? fxCnyMinor(mistMoneyMinor(amount), fxText) / 100 : null;
     out.push({ date, no, summary, account: dr[0], accountName: dr[1], currency, amount, rate: fx, debit: cny, credit: null, source });
     out.push({ date, no, summary, account: cr[0], accountName: cr[1], currency, amount, rate: fx, debit: null, credit: cny, source });
   };
@@ -103,11 +105,12 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
       pair(i.issuedAt!, summary, i.currency, i.amount, ACCOUNTS.receivable, ACCOUNTS.revenue, i.code);
     }
   }
+  const invoicesById = new Map((root.invoices || []).map(i => [i.id, i]));
   const receipts = new Map((root.receipts || []).map(r => [r.id, r]));
   // Reversed allocations remain immutable facts through the reversal snapshot.
   const allocations = allocationFacts(root);
   for (const a of allocations) {
-    const r = receipts.get(a.receiptId), i = root.invoices.find(x => x.id === a.invoiceId);
+    const r = receipts.get(a.receiptId), i = invoicesById.get(a.invoiceId);
     if (!r || !i) continue;
     const date = allocationDate(a, r.date);
     if (!inMonth(date)) continue;
@@ -121,7 +124,7 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
   for (const reversal of root.financeReversals || []) {
     const a = reversal.allocation;
     if (reversal.kind !== 'allocation' || !a) continue;
-    const r = receipts.get(a.receiptId), i = root.invoices.find(x => x.id === a.invoiceId);
+    const r = receipts.get(a.receiptId), i = invoicesById.get(a.invoiceId);
     const date = mistBusinessDate(reversal.at);
     if (!r || !i || !inMonth(date)) continue;
     const summary = `冲回核销 ${a.id} ${r.code} → ${i.code}`, source = reversal.id;
@@ -143,7 +146,6 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
     if (recovery > 0) pair(r.date, `工厂补偿到账 ${r.code} ${r.payer}`, r.currency, recovery / 100, ACCOUNTS.bank, ACCOUNTS.other, r.code);
     if (customer > 0) pair(r.date, `到账待核销 ${r.code} ${r.payer}`, r.currency, customer / 100, ACCOUNTS.bank, ACCOUNTS.advance, r.code);
   }
-  const invoicesById = new Map((root.invoices || []).map(i => [i.id, i]));
   const creditsById = new Map((root.platform?.credits || []).map(c => [c.id, c]));
   /** 国内含税发票红冲/贷项抵扣冲减：与开票分录严格对称，拆分借 6001 主营业务收入 + 借 2221.01.02 销项税额 / 贷 1122 应收账款。 */
   const reverseRevenue = (date: string, summary: string, currency: string, amount: number, source: string, invoice?: MistInvoice) => {

@@ -102,7 +102,7 @@ export function SampleRequests() {
     ]} />
     <ListDetail freezeLayout={!!dialog} drawerOpen={drawer && (!!selected || !!route.id)} onDrawerClose={() => setDrawer(false)} drawerTitle={selected?.customer || '索样申请'} drawerSub={selected?.code}
       list={<Card><DataTable ariaLabel={uiText('索样申请')} loading={loading} rows={shown} rowKey={r => r.id} selectedKey={selected?.id} onRowClick={pick} columns={columns}
-        empty={<EmptyState title={uiText(rows.length ? '没有符合条件的申请' : '还没有索样申请')} />} /></Card>}
+        empty={<EmptyState title={uiText(rows.length ? '没有符合条件的申请' : '还没有索样申请')} action={rows.length && (query || filter !== 'all') ? <Button onClick={() => { setQuery(''); setFilter('all'); }}>{uiText('清除筛选')}</Button> : undefined} />} /></Card>}
       detail={detail} />
     <ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />
   </>;

@@ -1,11 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, readdir, rm, symlink, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import sharp from 'sharp';
 import { MistPrivateFiles, MIST_FILE_MAX_BYTES } from './files';
-import { MistRepository } from './repository';
+import { MistRepository, assertJsonSafe, deepEqualJson, mistChangeKeys } from './repository';
 import { createMistState, applyMistCommand, mistCommandPermission } from '../shared/mistWorkspace';
 import { SYSTEM_ROLE_IDS } from '../_shared/rolePermissionMatrix';
 import { MemoryMistDatabase, requestReceiptCount, testActor, testAuthority, testContract } from './__tests__/support';
@@ -226,5 +226,147 @@ describe('Mist transactional workspace', () => {
       expectedRevision: 0,
       command: { type: 'fulfillment.documents.issue', payload: { id: 'doc-cross-ci' } } as any,
     })).rejects.toMatchObject({ status: 404, code: 'NOT_FOUND' });
+  });
+});
+
+describe('Wave 14 Track B: 后端热路径优化语义等价与安全回归', () => {
+  it('assertJsonSafe 允许合法 JSON、32 层嵌套与非循环共享引用，拒绝 >32 层/NaN/Infinity/bigint/symbol/循环引用', () => {
+    // 合法 JSON 与忽略 undefined 对象字段
+    expect(() => assertJsonSafe({ ok: true, count: 0, negZero: -0, text: 'a', list: [1, null, 'b'], skipped: undefined })).not.toThrow();
+
+    // 共享非循环引用 (DAG) 合法
+    const shared = { id: 's1', tags: ['a', 'b'] };
+    expect(() => assertJsonSafe({ left: shared, right: shared, items: [shared, shared] })).not.toThrow();
+
+    // 恰好 32 层合法，33 层拒绝
+    let depth32: any = 1;
+    for (let i = 0; i < 32; i++) depth32 = { n: depth32 };
+    expect(() => assertJsonSafe(depth32)).not.toThrow();
+    const depth33 = { n: depth32 };
+    expect(() => assertJsonSafe(depth33)).toThrowError(/嵌套层级过深/);
+
+    // 非法原始值与非纯对象
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, BigInt(1), Symbol('x'), new Date(), () => 1, [undefined]]) {
+      expect(() => assertJsonSafe({ v: bad })).toThrowError(/有效JSON/);
+    }
+
+    // 循环引用（对象自引用、互引用、数组自引用）
+    const selfObj: any = { name: 'loop' };
+    selfObj.self = selfObj;
+    expect(() => assertJsonSafe(selfObj)).toThrowError(/有效JSON/);
+
+    const a: any = {};
+    const b: any = { a };
+    a.b = b;
+    expect(() => assertJsonSafe(a)).toThrowError(/有效JSON/);
+
+    const selfArr: any[] = [];
+    selfArr.push(selfArr);
+    expect(() => assertJsonSafe(selfArr)).toThrowError(/有效JSON/);
+  });
+
+  it('deepEqualJson 与 mistChangeKeys 键序无关、忽略 undefined、精准检出嵌套变更', () => {
+    expect(deepEqualJson(
+      { a: 1, b: { y: 2, x: [3, -0, null], extra: undefined } },
+      { b: { x: [3, 0, null], y: 2 }, a: 1 },
+    )).toBe(true);
+    expect(deepEqualJson({ a: 1, b: 2 }, { a: 1, b: 3 })).toBe(false);
+    expect(deepEqualJson({ a: 1 }, { a: 1, b: 2 })).toBe(false);
+    expect(deepEqualJson({ a: 1, b: 2 }, { a: 1 })).toBe(false);
+    expect(deepEqualJson([1, 2], [1, 2, 3])).toBe(false);
+    expect(deepEqualJson({ a: null }, { a: {} })).toBe(false);
+
+    // mistChangeKeys 对仅键序不同或含 undefined 键的未改记录不误报变更，精准检出被修改记录
+    const before = {
+      events: [
+        { id: 'e1', at: '2026-10-01', text: '旧事件', meta: { a: 1, b: 2 } },
+        { id: 'e2', at: '2026-10-02', text: '待改事件', meta: { k: 'old' } },
+      ],
+    };
+    const after = {
+      events: [
+        { meta: { b: 2, a: 1, unused: undefined }, text: '旧事件', at: '2026-10-01', id: 'e1' },
+        { id: 'e2', at: '2026-10-02', text: '已改事件', meta: { k: 'old' } },
+      ],
+    };
+    expect(mistChangeKeys(before, after)).toEqual([['k:events', 'i:e2']]);
+  });
+
+  it('preparedView 跳过 own() 已完成的重复文件隐私扫描，写入新行后仍完整重扫', async () => {
+    const files = new MistPrivateFiles(root);
+    const fullContract = { createMistState, applyMistCommand, mistCommandPermission };
+    const fullRepo = new MistRepository(db, fullContract, files, auth.authorize);
+    const now = '2026-10-15T04:00:00Z';
+    const owner = testActor('owner');
+    auth.users.get('owner')!.permissions = ['products:read', 'products:write', 'invoices:read', 'vouchers:read', 'relations:read', 'relations:write'];
+    const created = await fullRepo.create(owner, { name: '隐私去重测试', seed: 'empty' });
+    const bytes = Buffer.from('VAT-SPECIAL-ORIGINAL-CONTENT-10123.89');
+    const orig = await files.write(created.id, { bytes, name: 'vat.txt', mimeType: 'text/plain' }, now);
+    const plain = await files.write(created.id, { bytes: Buffer.alloc(bytes.length, 66), name: 'normal.txt', mimeType: 'text/plain' }, now);
+    const ws = db.workspaces.get(created.id).state;
+    ws.customers = [{ id: 'c-priv', name: '隐私测试客户', ownerId: 'owner' }];
+    ws.files = [orig, plain];
+    ws.payables.bills = [{
+      id: 'bill-1', code: 'AP-1', supplierId: 's1', supplier: '供应商', invoiceType: 'vat-special',
+      invoiceNo: 'VAT-1', invoiceDate: '2026-10-15', currency: 'CNY', amount: 1130, taxAmount: 130, taxRate: '13%',
+      lines: [], terms: [], due: '2026-11-15', dueBasis: 'Contract', fileIds: [orig.id], note: '', state: 'open', registeredAt: now, registeredBy: '财务',
+    }];
+
+    const digestSpy = vi.spyOn(files, 'digest');
+    await fullRepo.get(owner, created.id);
+    // 2 个同体积文件：own() 扫描一次 (2 次 digest)，preparedView() 命中 ROW_FILE_PRIVACY 缓存不再重复扫描 (原为 4 次)
+    expect(digestSpy).toHaveBeenCalledTimes(2);
+
+    digestSpy.mockClear();
+    // 写入产生全新 saved 行：own() 扫 row (2 次) + preparedView(saved) 扫 saved (2 次)，保证写后新行安全重扫
+    await fullRepo.execute(owner, created.id, {
+      requestId: 'add-contact-after-privacy',
+      expectedRevision: 0,
+      command: { type: 'contact.save', payload: { customerId: 'c-priv', name: '新联系人', role: '采购', email: '', phone: '' } } as any,
+    });
+    expect(digestSpy).toHaveBeenCalledTimes(4);
+  });
+
+  it('executeInternal 单事务只读投影懒缓存消除重复 accessView 且保持并发合并与写后新视图一致', async () => {
+    const files = new MistPrivateFiles(root);
+    const fullContract = { createMistState, applyMistCommand, mistCommandPermission };
+    const fullRepo = new MistRepository(db, fullContract, files, auth.authorize);
+    const owner = testActor('owner');
+    const other = testActor('other');
+    const perms = ['relations:read', 'relations:write', 'products:read', 'products:write'];
+    auth.users.get('owner')!.permissions = perms;
+    auth.users.get('other')!.permissions = perms;
+
+    const created = await fullRepo.create(owner, { name: '读投影缓存测试', seed: 'empty' });
+    const state = db.workspaces.get(created.id).state;
+    state.memberIds = ['other'];
+    state.notifications = [
+      { id: 'n-owner', recipientIds: ['owner'], title: '给 owner 的提醒', text: '提醒1', at: '2026-10-15T04:00:00Z' },
+      { id: 'n-other', recipientIds: ['other'], title: '给 other 的提醒', text: '提醒2', at: '2026-10-15T04:00:00Z' },
+    ];
+
+    const accessViewSpy = vi.spyOn(fullRepo as any, 'accessView');
+    // notification.read 会经过附件可见校验 + MEMBER_PERSONAL_COMMANDS 校验（原跑 2 次写前投影），加写后 preparedView(saved) 1 次
+    const first = await fullRepo.execute(owner, created.id, {
+      requestId: 'read-owner-notif',
+      expectedRevision: 0,
+      command: { type: 'notification.read', payload: { id: 'n-owner' } } as any,
+    });
+    // 写前复用缓存仅 1 次 + 写后 saved 新行投影 1 次 = 2 次（非原来的 3 次）
+    expect(accessViewSpy).toHaveBeenCalledTimes(2);
+    expect(first.receipt.revision).toBe(1);
+    expect(first.workspace.state.notifications.find((n: any) => n.id === 'n-owner')?.readAt).toBeTruthy();
+
+    // 并发：other 基于旧版本 expectedRevision=0 标记自己的通知，自动合并成功且缓存不跨事务/不污染结果
+    accessViewSpy.mockClear();
+    const second = await fullRepo.execute(other, created.id, {
+      requestId: 'read-other-notif',
+      expectedRevision: 0,
+      command: { type: 'notification.read', payload: { id: 'n-other' } } as any,
+    });
+    expect(accessViewSpy).toHaveBeenCalledTimes(2);
+    expect(second.receipt.revision).toBe(2);
+    expect(db.workspaces.get(created.id).state.notifications.find((n: any) => n.id === 'n-owner')?.readBy?.owner).toBeTruthy();
+    expect(db.workspaces.get(created.id).state.notifications.find((n: any) => n.id === 'n-other')?.readBy?.other).toBeTruthy();
   });
 });

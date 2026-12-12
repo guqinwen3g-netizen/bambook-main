@@ -71,3 +71,12 @@ it('hides aging shortcut buttons when the session cannot access invoices or paym
  expect(host.textContent).not.toContain('查看发票');
  expect(host.textContent).not.toContain('查看到账与核销');
 });
+it('clears progress filter from empty state button and restores orders table',async()=>{
+ completedProductionBeforeDeparture();render('orders');
+ const select=getByRole(host,'combobox',{name:'交期状态'}) as HTMLSelectElement;
+ act(()=>{select.value='nodue';select.dispatchEvent(new Event('change',{bubbles:true}));});
+ expect(host.textContent).toContain('没有符合条件的未完成订单');
+ await act(async()=>getByRole(host,'button',{name:'清除筛选'}).click());
+ expect(select.value).toBe('');
+ expect(host.textContent).toContain('SO-PRODUCTION-COMPLETE');
+});

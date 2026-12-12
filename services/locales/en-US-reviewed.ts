@@ -3919,4 +3919,11 @@ export const reviewedEnglish: Record<string, string> = {
   "结束箱号不能小于开始箱号": "End carton cannot be less than start carton",
   "一次最多 2000 箱": "Up to 2,000 cartons at once",
   "尾箱": "Tail carton",
+  "离开此页面？": "Leave this page?",
+  "当前未保存的填写内容将会丢失": "Your unsaved changes will be lost.",
+  "继续编辑": "Continue editing",
+  "放弃更改离开": "Discard and leave",
+  "没有符合筛选的预警": "No matching alerts",
+  "换一个类型筛选。": "Try another risk type filter.",
+  "清除筛选": "Clear filters",
 };

@@ -116,13 +116,13 @@
 
   --mist-ink: #0E1A21;
   --mist-ink-2: rgba(14,26,33,.60);
-  --mist-ink-3: rgba(14,26,33,.42);
+  --mist-ink-3: rgba(14,26,33,.56);
   --mist-ink-4: rgba(14,26,33,.16);
 
   /* 侧栏（坐在 shell 渐变上） */
   --mist-side-ink: #FFFFFF;
   --mist-side-ink-2: rgba(255,255,255,.80);
-  --mist-side-ink-3: rgba(255,255,255,.62);
+  --mist-side-ink-3: rgba(255,255,255,.80);
   --mist-frost: rgba(255,255,255,.22);   /* 磨砂底：工作空间、AI 卡 */
   --mist-frost-2: rgba(255,255,255,.30); /* 磨砂选中：导航激活项 */
   --mist-side-hover: rgba(255,255,255,.14);
@@ -192,7 +192,7 @@
 
   --mist-ink: #EEF4F6;
   --mist-ink-2: rgba(238,244,246,.64);
-  --mist-ink-3: rgba(238,244,246,.44);
+  --mist-ink-3: rgba(238,244,246,.58);
   --mist-ink-4: rgba(238,244,246,.14);
 
   --mist-side-ink: #EEF4F6;

@@ -34,6 +34,7 @@ import { uiText, ui } from '../../../../../services/interfaceLanguage';
 import { CURRENCIES, SUPPLIER_PAYMENT_TERMS, UNITS } from '../../runtime/tradeOptions';
 import { OptionInput } from '../OptionInput';
 import { PresetTextInput } from './SpecInputs';
+import { useUnsavedGuard } from './useUnsavedGuard';
 import { parsePurchaseContent, purchaseChoices, sourceOrderBlocker } from './purchaseContent';
 import { emptyOption, today } from './fulfillmentKit';
 
@@ -137,6 +138,8 @@ export function BatchPurchaseEditor({
   const [batchPrice, setBatchPrice] = React.useState('');
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState('');
+  const [dirty, setDirty] = React.useState(false);
+  const unsaved = useUnsavedGuard({ dirty });
 
   const purchasedByLine = React.useMemo(() => {
     const map = new Map<string, number>();
@@ -194,6 +197,7 @@ export function BatchPurchaseEditor({
   const selectedRows = rows.filter(r => r.checked);
 
   const handleSupplierChange = (nextSupplierId: string) => {
+    setDirty(true);
     setSupplierId(nextSupplierId);
     if (!nextSupplierId) {
       if (!currencyTouched) setCurrency('CNY');
@@ -213,15 +217,18 @@ export function BatchPurchaseEditor({
     const num = Number(batchPrice);
     if (!selectedRows.length || !Number.isFinite(num) || num <= 0) return;
     const priceText = batchPrice.trim();
+    setDirty(true);
     setRows(prev => prev.map(row => row.checked ? { ...row, price: priceText } : row));
     toast(ui`已为 ${selectedRows.length} 个已选条目填入单价 ${priceText} ${currency}`);
   };
 
   const updateRow = (lineId: string, patch: Partial<LineDraft>) => {
+    setDirty(true);
     setRows(prev => prev.map(row => row.lineId === lineId ? { ...row, ...patch } : row));
   };
   const toggleVisible = (checked: boolean) => {
     const visibleIds = new Set(visibleRows.map(r => r.lineId));
+    setDirty(true);
     setRows(prev => prev.map(row => visibleIds.has(row.lineId) ? { ...row, checked } : row));
   };
 
@@ -306,6 +313,8 @@ export function BatchPurchaseEditor({
       });
       const groupCode = String(res.result.groupCode || '');
       const id = String(res.result.id || '');
+      unsaved.release();
+      setDirty(false);
       toast(groupCode ? `已生成合并采购草稿 ${groupCode}（共 ${items.length} 项）` : `已生成合并采购草稿（共 ${items.length} 项）`);
       if (id) onCreated(id, kind);
       else onCancel();
@@ -438,11 +447,11 @@ export function BatchPurchaseEditor({
 
   return (
     <MistPage width="wide">
-      <BackLink onClick={onCancel}>{uiText('采购管理')}</BackLink>
+      <BackLink onClick={() => unsaved.guard(onCancel)}>{uiText('采购管理')}</BackLink>
       <PageHeader
         eyebrow={uiText('订单履约 · 合并采购')}
         title={ui`合并多条新建${domain === 'fabric' ? '面料' : '成衣'}${entry === 'processing' ? '委外加工单' : '采购订单'}`}
-        actions={<Button onClick={onCancel} disabled={busy}>{uiText('取消')}</Button>}
+        actions={<Button onClick={() => unsaved.guard(onCancel)} disabled={busy}>{uiText('取消')}</Button>}
       />
       {(error || liveIssue) && (
         <div className="mist-section">
@@ -459,7 +468,7 @@ export function BatchPurchaseEditor({
                   placeholder={uiText('请选择')}
                   value={kindChoice}
                   options={choices}
-                  onChange={e => setKindChoice(e.target.value)}
+                  onChange={e => { setKindChoice(e.target.value); setDirty(true); }}
                 />
               </Field>
               <Field label={uiText('供应商')} required>
@@ -476,11 +485,11 @@ export function BatchPurchaseEditor({
                   options={CURRENCIES}
                   strict
                   value={currency}
-                  onChange={v => { setCurrency(v); setCurrencyTouched(true); }}
+                  onChange={v => { setCurrency(v); setCurrencyTouched(true); setDirty(true); }}
                 />
               </Field>
               <Field label={uiText('要求交期')} required>
-                <TextInput type="date" aria-label={uiText('要求交期')} value={due} onChange={e => setDue(e.target.value)} />
+                <TextInput type="date" aria-label={uiText('要求交期')} value={due} onChange={e => { setDue(e.target.value); setDirty(true); }} />
               </Field>
               <Field label={uiText('付款条件')} required>
                 <OptionInput
@@ -488,7 +497,7 @@ export function BatchPurchaseEditor({
                   ariaLabel={uiText('付款条件')}
                   options={SUPPLIER_PAYMENT_TERMS}
                   value={terms}
-                  onChange={v => { setTerms(v); setTermsTouched(true); }}
+                  onChange={v => { setTerms(v); setTermsTouched(true); setDirty(true); }}
                   placeholder="如：月结30天 / 30%定金"
                 />
               </Field>
@@ -497,17 +506,17 @@ export function BatchPurchaseEditor({
                   ariaLabel="主要交付地点"
                   presets={[...new Set([...(state.fulfillment.warehouses || []).filter(w => w.active).map(w => w.name), '指定仓库', '直送加工厂', '工厂交货'])].map(v => ({ value: v, label: v }))}
                   value={destination}
-                  onChange={setDestination}
+                  onChange={v => { setDestination(v); setDirty(true); }}
                   placeholder="仓库或指定交货地点"
                 />
               </Field>
               {kindChoice.startsWith('material:') && (
                 <Field label={undefined}>
-                  <Checkbox label={uiText('入库前来料检验')} checked={iqcRequired} onChange={setIqcRequired} />
+                  <Checkbox label={uiText('入库前来料检验')} checked={iqcRequired} onChange={v => { setIqcRequired(v); setDirty(true); }} />
                 </Field>
               )}
               <Field label={uiText('规格与交付要求')} full>
-                <TextArea rows={3} aria-label={uiText('规格与交付要求')} value={note} onChange={e => setNote(e.target.value)} />
+                <TextArea rows={3} aria-label={uiText('规格与交付要求')} value={note} onChange={e => { setNote(e.target.value); setDirty(true); }} />
               </Field>
             </FormGrid>
           </FormSection>
@@ -586,7 +595,7 @@ export function BatchPurchaseEditor({
               </span>
             </div>
             <div className="mist-row" style={{ gap: 8 }}>
-              <Button type="button" onClick={onCancel} disabled={busy}>{uiText('取消')}</Button>
+              <Button type="button" onClick={() => unsaved.guard(onCancel)} disabled={busy}>{uiText('取消')}</Button>
               <Button type="submit" variant="primary" icon={Layers} loading={busy} disabled={selectedRows.length < 2 || !!liveIssue}>
                 {ui`保存合并草稿（${selectedRows.length} 项）`}
               </Button>
@@ -594,6 +603,7 @@ export function BatchPurchaseEditor({
           </div>
         </Card>
       </form>
+      {unsaved.dialog}
     </MistPage>
   );
 }

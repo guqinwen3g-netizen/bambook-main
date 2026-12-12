@@ -6,6 +6,8 @@ import { CRM_STAGE_LABEL, type CrmOpportunity, type CrmStage } from '../../../..
 import { uiText } from '../../../../services/interfaceLanguage';
 import type { MistCustomer, MistState } from '../../../../server/src/shared/mistWorkspace';
 import { downloadModuleCsv } from './modules/ModuleWorkbench';
+import { businessToday } from '../runtime/businessClock';
+import { sanitizeExportFilename } from '../runtime/exportRequests';
 import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform';
 
 type Row = MistCustomer & { lastOrder: string; openOrders: number; archived: boolean };
@@ -71,7 +73,7 @@ export function CustomerList({ state, actions, currentUserId, onOpen }: { state:
       ? <EmptyState title={uiText('还没有我负责的客户')} action={<Button variant="quiet" onClick={clearFilters}>{uiText('查看全部客户')}</Button>} />
       : <EmptyState title={uiText('没有符合条件的客户')} action={filtered && <Button variant="quiet" onClick={clearFilters}>{uiText('清除筛选')}</Button>} />;
   return <MistPage>
-    <PageHeader title={uiText('客户管理')} actions={<>{actions}<Button icon={Download} onClick={() => downloadModuleCsv('客户清单.csv', ['编码', '客户', '国家', '城市', '行业', '等级', '客户经理', '币种', '付款条款', '在手订单', '最近下单', '状态'], rows.map(c => [c.code, c.name, c.country, c.city, c.industry, c.grade, c.owner, c.currency, c.terms, c.openOrders, c.lastOrder, c.archived ? '已停用' : '合作中']))}>{uiText('导出')}</Button></>} />
+    <PageHeader title={uiText('客户管理')} actions={<>{actions}<Button icon={Download} onClick={() => downloadModuleCsv(sanitizeExportFilename(`客户清单-${businessToday()}.csv`, '客户清单.csv'), ['编码', '客户', '国家', '城市', '行业', '等级', '客户经理', '币种', '付款条款', '在手订单', '最近下单', '状态'], rows.map(c => [c.code, c.name, c.country, c.city, c.industry, c.grade, c.owner, c.currency, c.terms, c.openOrders, c.lastOrder, c.archived ? '已停用' : '合作中']))}>{uiText('导出')}</Button></>} />
     <Tabs<'customers' | 'opportunities'> value={view} onChange={setView} options={[{ value: 'customers', label: '客户' }, { value: 'opportunities', label: '商机总览', count: (state.crm?.opportunities || []).filter(o => !['won', 'lost'].includes(o.stage)).length || undefined, guideKey: 'crm.tab.opportunities', guideLabel: uiText('商机总览') }]} />
     {view === 'opportunities' ? <OpportunityBoard state={state} onOpen={onOpen} /> : <>
     <Toolbar>

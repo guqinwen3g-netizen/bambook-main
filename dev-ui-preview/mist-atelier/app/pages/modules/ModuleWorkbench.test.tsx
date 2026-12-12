@@ -407,3 +407,23 @@ it('preserves zero, blanks, numeric amounts and literal formula-like text when f
  expect(book.SheetNames).toEqual(['来源_资料']);const sheet=book.Sheets[book.SheetNames[0]];
  expect(sheet.A2).toMatchObject({t:'s',v:"'=HYPERLINK(\"https://example.invalid\")"});expect(sheet.A2.f).toBeUndefined();expect(sheet.B2).toMatchObject({t:'n',v:0});expect(sheet.C2).toMatchObject({t:'n',v:-12.5});expect(sheet.D2?.v||'').toBe('');expect(sheet.C3).toMatchObject({t:'n',v:42});
 });
+it('guards unsaved ModuleEditorPage edits on back and releases before spec.submit navigates',async()=>{
+ const onClose=vi.fn();
+ let shouldFail=true;
+ const submit=vi.fn(async()=>{if(shouldFail)throw new Error('保存失败');bridge.go('orders','ord-9');});
+ const spec:ModuleEditorSpec={title:'长表单测试',submitLabel:'保存记录',initialValues:{name:'初始值'},fields:[{key:'name',label:'记录名称',required:true}],submit};
+ host=document.createElement('div');document.body.append(host);root=createRoot(host);
+ await act(async()=>root!.render(<MistRoot><ToastProvider><ModuleEditorPage spec={spec} onClose={onClose}/></ToastProvider></MistRoot>));
+ await click('返回列表');expect(onClose).toHaveBeenCalledTimes(1);expect(queryByRole(document.body,'dialog')).toBeNull();
+ onClose.mockClear();
+ await fill('记录名称','已修改内容');
+ await click('返回列表');
+ const dialog=getByRole(document.body,'dialog',{name:'离开此页面？'});expect(onClose).not.toHaveBeenCalled();
+ await act(async()=>getByRole(dialog,'button',{name:'继续编辑'}).click());expect(queryByRole(document.body,'dialog')).toBeNull();
+ await click('下一步');await click('保存记录');
+ await click('返回列表');expect(getByRole(document.body,'dialog',{name:'离开此页面？'})).toBeTruthy();
+ await act(async()=>getByRole(getByRole(document.body,'dialog',{name:'离开此页面？'}),'button',{name:'继续编辑'}).click());
+ shouldFail=false;
+ await click('保存记录');
+ expect(queryByRole(document.body,'dialog')).toBeNull();expect(onClose).toHaveBeenCalledTimes(1);
+});

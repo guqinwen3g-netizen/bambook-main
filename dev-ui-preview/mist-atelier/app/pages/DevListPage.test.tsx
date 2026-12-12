@@ -2,7 +2,8 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DevListPage, developmentCsv, developmentDueDays, developmentDueText, developmentTabCounts } from './DevListPage';
+import { DevListPage, developmentCsv, developmentCsvFilename, developmentDueDays, developmentDueText, developmentTabCounts } from './DevListPage';
+import { GENERATED_EXPORT_EVENT, type GeneratedExportRequest } from '../runtime/exportRequests';
 import type { Dev } from '../data';
 import type { MistDev } from '../../../../server/src/shared/mistWorkspace';
 import { Nav, type Route, type RouteTarget } from '../nav';
@@ -17,6 +18,20 @@ describe('development CSV',()=>{
     const csv=developmentCsv([row]);
     expect(csv.startsWith('\uFEFF')).toBe(true);expect(csv.split('\r\n')).toHaveLength(2);
     expect(csv).toContain('"DEV-7","带""引号,与逗号"""');expect(csv).toContain('"QC 评审"');expect(csv).not.toContain('DEV-G-2026-031');
+  });
+  it('neutralizes formula injection cells and builds dated filenames without duplicate 案',()=>{
+    const row={id:'DEV-8',name:'=cmd|\'/c calc\'!A0',style:' \t+1+1',customer:'-HYPERLINK("x")',owner:'@SUM(A1)',due:'2026-10-30',stage:1,state:'\t状态',ver:'\rR1',factory:'工厂'} as Dev;
+    const csv=developmentCsv([row]);
+    expect(csv).toContain(`"'=cmd|'/c calc'!A0"`);
+    expect(csv).toContain(`"' \t+1+1"`);
+    expect(csv).toContain(`"'-HYPERLINK(""x"")"`);
+    expect(csv).toContain(`"'@SUM(A1)"`);
+    expect(csv).toContain(`"'\t状态"`);
+    expect(csv).toContain(`"'\rR1"`);
+    expect(developmentCsvFilename('开发案','2026-12-12')).toBe('Bambook-开发案-2026-12-12.csv');
+    expect(developmentCsvFilename('成衣开发','2026-12-12')).toBe('Bambook-成衣开发案-2026-12-12.csv');
+    expect(developmentCsvFilename('面料开发案','2026-12-12')).toBe('Bambook-面料开发案-2026-12-12.csv');
+    expect(developmentCsvFilename('开发案','2026-12-12')).not.toContain('开发案案');
   });
   it('computes due labels by local calendar days, including near midnight',()=>{
     const now=new Date(2026,9,13,23,59);
@@ -146,3 +161,41 @@ it('hides development creation for read-only accounts',async()=>{bridge.canWrite
 it('does not open sourcing creation from a read-only deep link',async()=>{bridge.canWrite=false;await mount({view:'development',id:'new',section:'sourcing'});expect(document.querySelector('[role=dialog]')).toBeNull();expect(bridge.current.run).not.toHaveBeenCalled();});
 
 it('does not make development cards draggable for read-only accounts',async()=>{bridge.canWrite=false;await mount();await act(async()=>host.querySelector<HTMLElement>('[aria-label="看板视图"]')!.click());expect(host.querySelector('[draggable="true"]')).toBeNull();expect(bridge.current.run).not.toHaveBeenCalled();});
+
+it('shows one-click clear-filters action on empty filtered sourcing and draft views',async()=>{
+  bridge.current.state.fabrics=[{id:'f1',code:'SR-1',name:'羊毛斜纹',owner:'甲',ownerId:'user-a',due:'2026-10-30',state:'寻样中',tone:'neutral',sub:'',request:'需求',answer:''}];
+  bridge.current.state.drafts=[{id:'d1',values:{name:'冬季大衣草稿',style:'S-1',customer:'客户 A'},updatedAt:'2026-10-13T00:00:00Z'}];
+  await mount({view:'development',section:'sourcing'});
+  await type('面料需求、编号或答复','不存在的关键词');
+  expect(host.textContent).toContain('没有符合条件的寻样任务');
+  const clearSourcing=[...host.querySelectorAll<HTMLElement>('button,a')].find(el=>el.textContent==='清除筛选');
+  expect(clearSourcing).toBeTruthy();
+  await act(async()=>clearSourcing!.click());
+  expect(host.textContent).toContain('羊毛斜纹');
+
+  await tab('成衣开发');
+  await act(async()=>pipe('草稿')!.click());
+  await type('草稿名称、客户款号或客户','不存在的草稿');
+  expect(host.textContent).toContain('没有符合条件的草稿');
+  const clearDraft=[...host.querySelectorAll<HTMLElement>('button,a')].find(el=>el.textContent==='清除筛选');
+  expect(clearDraft).toBeTruthy();
+  await act(async()=>clearDraft!.click());
+  expect(host.textContent).toContain('冬季大衣草稿');
+  expect(pipe('草稿')!.getAttribute('aria-pressed')).toBe('true');
+});
+
+it('requests export with a dated filename without duplicate 案',async()=>{
+  let detail:GeneratedExportRequest|undefined;
+  const listener=(event:Event)=>{event.preventDefault();detail=(event as CustomEvent<GeneratedExportRequest>).detail;};
+  document.addEventListener(GENERATED_EXPORT_EVENT,listener);
+  try{
+    await mount();
+    const exportBtn=[...host.querySelectorAll<HTMLElement>('button,a')].find(el=>el.textContent==='导出');
+    expect(exportBtn).toBeTruthy();
+    await act(async()=>exportBtn!.click());
+    expect(detail?.filename).toMatch(/^Bambook-成衣开发案-\d{4}-\d{2}-\d{2}\.csv$/);
+    expect(detail?.filename).not.toContain('开发案案');
+  }finally{
+    document.removeEventListener(GENERATED_EXPORT_EVENT,listener);
+  }
+});

@@ -61,3 +61,10 @@ it('shows current and superseded originals but does not reveal an unavailable fi
  await render();expect(getAllByRole(document.body,'button',{name:'Current quotation.pdf',exact:true}).length).toBeGreaterThan(0);expect(getAllByRole(document.body,'button',{name:'Previous quotation.pdf',exact:true}).length).toBeGreaterThan(0);
  expect(document.body.textContent).toContain('1份附件不可读');expect(queryByRole(document.body,'button',{name:'unavailable-file'})).toBeNull();expect(run).not.toHaveBeenCalled();
 });
+it('shows a clear-filter action in empty search state and triggers onClearFilter',async()=>{
+ const clear=vi.fn();
+ act(()=>root.render(<MistRoot><ToastProvider><Nav.Provider value={{route:{view:'procurement'},go,theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><RfqLedger state={store.state!} day="2026-11-14" domain="garment" needle="no-match-keyword" can locked={false} loading={false} open={open} run={run} onPurchase={vi.fn()} onSupplier={vi.fn()} onClearFilter={clear}/></Nav.Provider></ToastProvider></MistRoot>));
+ const btn=getByRole(host,'button',{name:'清除筛选'});
+ await act(async()=>btn.click());
+ expect(clear).toHaveBeenCalledTimes(1);
+});
