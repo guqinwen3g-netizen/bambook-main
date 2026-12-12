@@ -280,3 +280,24 @@ it('offers zero-knowledge onboarding shortcuts to Manual and Ask Xiaozhu on an e
   expect(host.querySelector('.mist-hero')?.textContent).toContain('按岗位上手');
   expect(host.querySelector('.mist-hero')?.textContent).not.toContain('问小竹');
 });
+
+it('filters admin governance audit events out of the daily brief for non-admin staff while keeping them for admins', () => {
+  const emptyState = createMistState(ctx(), 'empty');
+  emptyState.events = [
+    { id: 'ev-seal', entityType: 'workspace', entityId: 'seal-1', actor: '陈青岚', at: '2026-12-12T06:00:00Z', text: '启用印章「演练公章」· 用印人 陆舟', fileIds: [] },
+    { id: 'ev-line', entityType: 'workspace', entityId: 'u-1', actor: '陈青岚', at: '2026-12-12T06:05:00Z', text: '管理业务线（沈明）：无→成衣、面料', fileIds: [] },
+  ];
+  seam.value.state = emptyState;
+  seam.session.hasPermission = (scope: string) => scope === 'ai:chat';
+  seam.session.hasRole = () => false;
+  render();
+  const brief = host.querySelector('.mist-brief')!;
+  expect(brief.textContent).not.toContain('启用印章');
+  expect(brief.textContent).not.toContain('管理业务线');
+  expect(brief.textContent).toContain('使用手册与岗位上手');
+
+  // Admin still sees governance audit entries in brief
+  seam.session.hasPermission = (scope: string) => scope === 'users:admin' || scope === 'ai:chat';
+  render();
+  expect(host.querySelector('.mist-brief')!.textContent).toContain('启用印章');
+});

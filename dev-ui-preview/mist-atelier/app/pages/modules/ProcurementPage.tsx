@@ -429,7 +429,7 @@ export function ProcurementPage() {
         onInventory={() => go('inventory', undefined, { section: selected.id })} onSupplier={canSuppliers ? () => go('suppliers', selected.supplierId) : undefined}
         onProduction={canProduction ? (productionId, lineId) => go('production-board', undefined, { productionId, orderLineId: lineId }) : undefined}
         onQc={canQc ? (qcTaskId, lineId) => go('qc-workbench', qcTaskId, { orderLineId: lineId }) : undefined}
-        onShipping={canShipments ? (orderId, customerId, lineId, domestic, productionId) => go('shipments', undefined, { section: domestic ? 'order:' + orderId : 'plans', customerId, orderLineId: lineId, ...(productionId ? { productionId } : {}) }) : undefined}
+        onShipping={canShipments && (can || session.hasPermission('orders:write') || session.hasPermission('shipments:write')) ? (orderId, customerId, lineId, domestic, productionId) => go('shipments', undefined, { section: domestic ? 'order:' + orderId : 'plans', customerId, orderLineId: lineId, ...(productionId ? { productionId } : {}) }) : undefined}
         onCancel={() => setDialog(cancelSpec(selected))}
         onDelete={() => {
           const branchIds = new Set(state.productions.filter(b => b.sourcePurchaseId === selected.id).map(b => b.id));

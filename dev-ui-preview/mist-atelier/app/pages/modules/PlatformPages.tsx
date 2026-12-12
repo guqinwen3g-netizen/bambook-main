@@ -21,6 +21,7 @@ import { InvoicePage } from './InvoicePage';
 export { InvoicePage } from './InvoicePage';
 import { useRouteDraft, useRouteScope } from './useRouteDraft';
 import { useAssistantConversation } from '../../runtime/assistantConversation';
+import { isValidAssistantResult } from '../../runtime/assistantResponse';
 import { submissionDraftKey, submissionFingerprint } from '../../runtime/xiaozhuSubmissions';
 import { ArrowRight, ArrowUp, Calculator, Download, FileText, PanelLeftClose, PanelLeftOpen, SquarePen, ChevronDown, PenLine, Trash2, RefreshCw, Sparkles, Square, X, Package, Receipt, ShieldCheck, Users, Database, Building2 } from 'lucide-react';
 import { ActionMenu, AIBadge, AssistantEyes, Banner, Button, Card, CardHeader, DataTable, Dialog, Drawer, EmptyState, FilePreview, Icon, IconButton, Field, FormGrid, KeyValue, Meter, MistPage, Mono, PageHeader, Pill, Select, StatCard, StatGrid, SummaryBar, Tabs, TextArea, TextInput, Toolbar, UploadZone, useToast, type Column } from '../../../../../components/mist';
@@ -443,9 +444,8 @@ export function AssistantPage(){
       }
       return;
     }
-  const viewPrefix:Record<string,string>={'orders/detail':'orders',invoices:'invoices',risks:'risks',crm:'customers',procurement:'purchases',shipments:'shipments','development/detail':'developments'};
   if(sendLock.current||busy||!question.trim()||!w.workspace?.id||!configuration?.configured||!canChat)return;const bound=scope,controller=new AbortController();active.current=controller;const content=question.trim(),sent=ids;sendLock.current=true;setBusy(true);setError('');
-  const validAssistantResult=(result:any)=>result&&result.mode==='read_only'&&typeof result.text==='string'&&result.text.trim()&&Number.isSafeInteger(result.revision)&&Array.isArray(result.sources)&&!result.sources.some((source:any)=>!source||(sent.length>0&&!sent.includes(source.id))||typeof source.label!=='string'||typeof source.entityId!=='string'||!viewPrefix[source.view]||source.id!==viewPrefix[source.view]+':'+source.entityId);
+  const validAssistantResult=(result:unknown)=>isValidAssistantResult(result,sent);
   let streamed=false;
   try{
     const res=await fetch('/api/mist/workspaces/'+encodeURIComponent(w.workspace.id)+'/assistant',{method:'POST',signal:controller.signal,headers:{...apiService.getAuthHeaders(),'Content-Type':'application/json','Accept':'text/event-stream, application/json','X-Bambook-Locale':interfaceLocale()},credentials:'include',body:JSON.stringify({message:content,history:messages.slice(-8).map(m=>({role:m.role,content:m.content.slice(0,2000)})),sourceIds:sent})});

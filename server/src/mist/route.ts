@@ -280,6 +280,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     if(!res.writableEnded)res.write(': keepalive\n\n');
     const existing=platformTaskStream.snapshot(key);
     if(existing)send('delta',{chunk:existing});
+    else{const currentStatus=platformTaskStream.statusSnapshot(key);if(currentStatus)send('status',{label:currentStatus});}
     let closed=false;
     let unsubscribe:(()=>void)|undefined;
     const keepAlive=setInterval(()=>{if(!res.writableEnded)res.write(': keepalive\n\n');},15_000);
@@ -292,6 +293,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     };
     unsubscribe=platformTaskStream.subscribe(key,ev=>{
       if(ev.type==='delta')send('delta',{chunk:ev.chunk});
+      else if(ev.type==='status')send('status',{label:ev.label});
       else if(ev.type==='reset')send('reset',{});
       else if(ev.type==='done'){send('done',{});cleanup();if(!res.writableEnded)res.end();}
     });

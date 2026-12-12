@@ -35,6 +35,11 @@ function weekDays(date: string) {
   return Array.from({ length: 7 }, (_, index) => { const day = new Date(start); day.setDate(start.getDate() + index); return { key: dateKey(day), weekday: ['一', '二', '三', '四', '五', '六', '日'][index], day: day.getDate() }; });
 }
 const money = (value: number) => value.toLocaleString(interfaceLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const ADMIN_GOVERNANCE_ENTITY_TYPES = new Set(['workspace', 'teamScope', 'settings', 'company', 'seal', 'hr', 'department', 'role', 'user', 'admin']);
+const ADMIN_GOVERNANCE_EVENT_RE = /^(?:启用|停用|修改)印章|管理业务线|调整小组「|成员交接：|更新公司资料|配置审批资格|新增成员|停用成员|启用成员/;
+function isAdminGovernanceEvent(event: { entityType?: string; text?: string }) {
+  return ADMIN_GOVERNANCE_ENTITY_TYPES.has(event.entityType || '') || ADMIN_GOVERNANCE_EVENT_RE.test(event.text || '');
+}
 
 export function HomePage() {
   const { go, openAI } = useNav(), toast = useToast(), session = useMistSession(), workspace = useMistWorkspace(), myName = useMyDisplayName(workspace.workspace, workspace.state);
@@ -129,7 +134,8 @@ export function HomePage() {
       if(opensOriginalAgentTask(notification))void open().catch(failure=>{if(alive.current&&activeScope.current===bound)toast(uiText(failure.message),'bad');});
       else void run(open);
     } }));
-  if (!brief.length) (state?.events.slice().sort((a, b) => b.at.localeCompare(a.at)).slice(0, 3) ?? []).forEach(event => brief.push({ strong: event.actor, text: mistActivityTitle(state,event.text,{view:({order:'orders/detail',production:'production-board',procurement:'procurement',qc:'qc-workbench'} as Record<string,string>)[event.entityType]||'cockpit',id:event.entityId}), onClick: canAI ? () => openAI(`说明这条工作记录：${event.text}`) : undefined }));
+  const canSeeGovernanceEvents = session.hasPermission('users:admin') || !!session.hasRole?.('owner', 'admin');
+  if (!brief.length) (state?.events.filter(event => canSeeGovernanceEvents || !isAdminGovernanceEvent(event)).slice().sort((a, b) => b.at.localeCompare(a.at)).slice(0, 3) ?? []).forEach(event => brief.push({ strong: event.actor, text: mistActivityTitle(state,event.text,{view:({order:'orders/detail',production:'production-board',procurement:'procurement',qc:'qc-workbench'} as Record<string,string>)[event.entityType]||'cockpit',id:event.entityId}), onClick: canAI ? () => openAI(`说明这条工作记录：${event.text}`) : undefined }));
   if (!brief.length) {
     brief.push({ strong: uiText('使用手册与岗位上手'), text: '', onClick: () => go('manual') });
     if (canAI) brief.push({ strong: uiText('问小竹寻路'), text: '', onClick: () => openAI('我是新入职员工，请按我当前的岗位权限，说明日常操作入口和第一步。') });
@@ -161,8 +167,9 @@ export function HomePage() {
   const dateLabel = new Date(`${today}T12:00:00`).toLocaleDateString(interfaceLocale(), { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' });
   return (
     <MistPage>
+      <style>{`[data-home-range] .mist-seg { padding-right: 3px; -webkit-mask-image: none; mask-image: none; } [data-home-empty-hero] h2 { max-width: 100%; text-wrap: balance; }`}</style>
       <PageHeader description={!state ? uiText(loading ? '正在读取公司业务…' : '公司业务尚未读取成功，请重试。') : undefined} variant="greeting" eyebrow={dateLabel} title={<>{uiText(greeting)}{interfaceLocale() === 'en-US' ? ', ' : '，'}<em>{myName || uiText('同事')}</em></>}
-        actions={<><Segmented<'today' | 'week'> ariaLabel={uiText("时间范围")} value={range} onChange={setRange} options={[{ value: 'today', label: '今天' }, { value: 'week', label: '本周' }]} />
+        actions={<><span data-home-range style={{ display: 'inline-flex' }}><Segmented<'today' | 'week'> ariaLabel={uiText("时间范围")} value={range} onChange={setRange} options={[{ value: 'today', label: '今天' }, { value: 'week', label: '本周' }]} /></span>
           <Button icon={Plus} disabled={busy || !state} onClick={() => openTodo()}>{uiText("新建待办")}</Button><Button variant="primary" icon={Plus} disabled={busy || !state || !session.hasPermission('products:write')} onClick={() => go('development/new')}>{uiText("新建开发案")}</Button></>} />
       {state && <SetupChecklist state={state} workspace={workspace.workspace} canAdmin={session.hasPermission('users:admin')} canAccessView={view => session.canAccessView(view as View)} go={go} />}
       {(error || workspace.error) && <FailureNotice title="操作未完成" detail={error || workspace.error} retry={() => { setError('');setFailedCommand(null); void workspace.refresh(); }} retryLabel="重新读取" />}
@@ -173,9 +180,9 @@ export function HomePage() {
         {!hiddenStats.invoices&&<StatCard icon={Wallet} label={uiText("应收待核销")} value={state ? money(mainCurrency?.[1] ?? 0) : '—'} unit={uiText(mainCurrency?.[0] ?? '')} foot={currencies.length > 1 ? currencies.filter(([currency]) => currency !== mainCurrency?.[0]).map(([currency, value]) => `${currency} ${money(value)}`).join(' · ') : (state ? `${state.invoices.filter(item => isRecognizedMistInvoice(item) && item.open > 0).length} 张未结发票` : '等待公司业务数据')} onClick={() => setStatView('invoices')} />}
       </StatGrid>}
 
-      <section className="mist-grid">
+      <section className="mist-grid" data-home-empty-hero={!dev ? '' : undefined}>
         <HeroFocus className="mist-col-8" meta={focus ? dev ? [<span className="mist-mono">{dev.code}</span>,dev.customer] : [uiText('sourceLabel' in focus ? focus.sourceLabel : '工作事项')] : []} media={dev ? { src: focusImage.src||IMG[dev.img]||IMG.coat!, alt: dev.name } : undefined}
-          title={loading ? '正在读取当前焦点' : focus ? dev ? <>{dev.name}<br />{uiText(version ? `${version.label} · ${dev.state}` : dev.state)}</> : focus.title : '当前没有待处理事项'} description={uiText(dev?.goal)}
+          title={loading ? '正在读取当前焦点' : focus ? dev ? <>{dev.name}<br />{uiText(version ? `${version.label} · ${dev.state}` : dev.state)}</> : focus.title : <span style={{ textWrap: 'balance', display: 'inline-block' }}>{uiText('当前没有待处理事项')}</span>} description={uiText(dev?.goal)}
           steps={dev ? STAGES.map((label, index) => ({ label, state: index < dev.stage ? 'done' : index === dev.stage ? 'now' : 'todo' })) : undefined}
           actions={focus ? <><Button variant="white" disabled={busy} iconRight={ArrowRight} onClick={() => openTarget(focus.target)}>{uiText("打开事项")}</Button>{version?.qc&&<Button variant="glass" disabled={busy} icon={FileText} onClick={() => setReportVersion(version.id)}>{uiText("QC 报告")}</Button>}</> : !loading ? <><Button variant="white" icon={BookOpen} onClick={() => go('manual')}>{uiText("按岗位上手")}</Button>{canAI && <Button variant="glass" icon={Sparkles} onClick={() => openAI('我是新入职员工，请按我当前的岗位权限，告诉我第一步应该做什么。')}>{uiText("问小竹")}</Button>}</> : <Button variant="white" disabled iconRight={ArrowRight}>{uiText("打开事项")}</Button>} />
         <AIBrief className="mist-col-4" icon={Sparkles} onAsk={canAI?() => openAI('请根据当前可见业务记录，整理下一步行动建议。'):undefined} items={canAI&&state?.settings.notifications.suggestions===false&&!unread.length?[{strong:'主动建议已关闭',text:'仍可手动打开小竹。',onClick:()=>openAI('请根据当前可见业务记录，整理下一步行动建议。')}]:brief} />

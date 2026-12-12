@@ -44,9 +44,71 @@ export function isParallelReadBatch(plans:readonly PlatformTaskPlan[]):boolean{
   return plans.length>1&&plans.every(plan=>PLATFORM_TASK_PARALLEL_READ_TOOLS.has(plan.name));
 }
 
+export type ParsePlatformTaskBatchOptions={
+  /** 仅允许在无需业务回源读取的纯手册问路快路径启用：当模型直接输出自然语言/Markdown 回答时安全包装为 finish。 */
+  allowPlainTextFinish?:boolean;
+};
+
+const CREDENTIAL_PATTERN=/\b(?:bma1|bmc1|bmt1)_[A-Za-z0-9_-]+|\b(?:Bearer\s+|sk-)[A-Za-z0-9_-]{8,}/i;
+const ANSWER_SHORTHAND_KEYS=new Set(['action','text','answer','result','outcome','progress']);
+
 function sanitizeProgress(raw:unknown):string{
-  return typeof raw==='string'&&!/\b(?:bma1|bmc1|bmt1)_[A-Za-z0-9_-]+|\b(?:Bearer\s+|sk-)[A-Za-z0-9_-]{8,}/i.test(raw)
+  return typeof raw==='string'&&!CREDENTIAL_PATTERN.test(raw)
     ? raw.replace(/[\u0000-\u001f\u007f\s]+/gu,' ').trim().slice(0,240) : '';
+}
+
+function extractSingleJsonCandidate(text:string):string|null{
+  const trimmed=text.trim();
+  if(!trimmed)return null;
+  if(/^```(?:json)?\s*[\s\S]*\s*```$/i.test(trimmed)){
+    return trimmed.replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'').trim();
+  }
+  if(trimmed.startsWith('{')&&trimmed.endsWith('}'))return trimmed;
+  // 兼容模型在单个 ```json ... ``` 围栏前附带简短礼貌前缀，同时严禁存在多个 JSON 对象或工具后伪造核对说明。
+  const fenced=[...trimmed.matchAll(/```(?:json)?\s*(\{[\s\S]*?\})\s*```/gi)];
+  if(fenced.length===1){
+    const match=fenced[0];
+    const start=match.index??0;
+    const before=trimmed.slice(0,start).trim();
+    const after=trimmed.slice(start+match[0].length).trim();
+    if(
+      before.length<=160&&after.length<=40
+      &&!/[{}]/.test(before)&&!/[{}]/.test(after)
+      &&!/\bbambook_[a-z_]+\b/i.test(before)&&!/\bbambook_[a-z_]+\b/i.test(after)
+      &&!/(?:verified|already|已核对|已完成|已确认)/i.test(after)
+    ){
+      return match[1].trim();
+    }
+  }
+  return null;
+}
+
+function normalizeAnswerShorthand(value:Record<string,unknown>):PlatformTaskPlan|null{
+  if('name'in value||'calls'in value)return null;
+  if(Object.keys(value).some(k=>!ANSWER_SHORTHAND_KEYS.has(k)))return null;
+  if(value.action!=='answer'&&value.action!=='finish')return null;
+  if(value.outcome!==undefined&&value.outcome!=='succeeded')return null;
+  const rawResult=typeof value.result==='string'?value.result:typeof value.text==='string'?value.text:typeof value.answer==='string'?value.answer:'';
+  const result=rawResult.trim();
+  if(!result||CREDENTIAL_PATTERN.test(result))return null;
+  const progress=sanitizeProgress(value.progress);
+  return{
+    name:'bambook_task',
+    arguments:{action:'finish',outcome:'succeeded',result:result.slice(0,20_000)},
+    ...(progress?{progress}:{}),
+  };
+}
+
+function parsePlainTextFinishFallback(text:string):PlatformTaskPlanBatch|null{
+  let cleaned=text.trim();
+  if(/^```(?:markdown|md|text)?\s*[\s\S]*\s*```$/i.test(cleaned)){
+    cleaned=cleaned.replace(/^```(?:markdown|md|text)?\s*/i,'').replace(/\s*```$/,'').trim();
+  }
+  if(!cleaned||cleaned.length<12||cleaned.length>20_000)return null;
+  if(cleaned.startsWith('{')||cleaned.startsWith('['))return null;
+  if(/\bbambook_[a-z_]+\b/i.test(cleaned)||/"(?:calls|arguments)"\s*:/.test(cleaned)||CREDENTIAL_PATTERN.test(cleaned))return null;
+  if(!/[\u4e00-\u9fff]|[\n。！？.!?：:；;]|^\s*(?:[-*#]|\d+\.)/m.test(cleaned))return null;
+  return{plans:[{name:'bambook_task',arguments:{action:'finish',outcome:'succeeded',result:cleaned}}]};
 }
 
 function parseSinglePlanObject(value:any,allowBatchMore:boolean):PlatformTaskPlan{
@@ -62,11 +124,20 @@ function parseSinglePlanObject(value:any,allowBatchMore:boolean):PlatformTaskPla
 }
 
 /** Parse either a single tool call object or a bounded batch {"calls":[...],"progress":"..."}. */
-export function parsePlatformTaskBatch(text:string):PlatformTaskPlanBatch{
+export function parsePlatformTaskBatch(text:string,options?:ParsePlatformTaskBatchOptions):PlatformTaskPlanBatch{
   if(typeof text!=='string'||text.length>PLATFORM_TASK_BATCH_TEXT_LIMIT)throw Error('MODEL_PLAN_INVALID');
-  const raw=text.trim().replace(/^```(?:json)?\s*/,'').replace(/\s*```$/,'');let value:any;
-  try{value=JSON.parse(raw);}catch{throw Error('MODEL_PLAN_INVALID');}
-  if(!value||typeof value!=='object'||Array.isArray(value))throw Error('MODEL_PLAN_INVALID');
+  const candidate=extractSingleJsonCandidate(text);
+  let value:any;
+  if(candidate!==null){
+    try{value=JSON.parse(candidate);}catch{value=undefined;}
+  }
+  if(!value||typeof value!=='object'||Array.isArray(value)){
+    if(options?.allowPlainTextFinish){
+      const fallback=parsePlainTextFinishFallback(text);
+      if(fallback)return fallback;
+    }
+    throw Error('MODEL_PLAN_INVALID');
+  }
   if('calls'in value){
     if(Object.keys(value).some(k=>!['calls','progress','batchMore'].includes(k))||!Array.isArray(value.calls)||value.calls.length===0)throw Error('MODEL_PLAN_INVALID');
     if(value.batchMore!==undefined&&typeof value.batchMore!=='boolean')throw Error('MODEL_PLAN_INVALID');
@@ -81,6 +152,8 @@ export function parsePlatformTaskBatch(text:string):PlatformTaskPlanBatch{
     return{plans,...(batchMore?{batchMore:true}:{})};
   }
   if(text.length>30_000)throw Error('MODEL_PLAN_INVALID');
+  const shorthand=normalizeAnswerShorthand(value);
+  if(shorthand)return{plans:[shorthand]};
   const plan=parseSinglePlanObject(value,true);
   const batchMore=value.batchMore===true&&isBatchableSafeDraftPlan(plan);
   return{plans:[plan],...(batchMore?{batchMore:true}:{})};

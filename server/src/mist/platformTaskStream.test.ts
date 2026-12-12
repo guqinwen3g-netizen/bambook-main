@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createFinishResultStreamer } from './platformTaskStream';
+import { createFinishResultStreamer, platformTaskStream } from './platformTaskStream';
 
 describe('createFinishResultStreamer', () => {
   it('streams finish.result incrementally across arbitrary chunk boundaries and decodes JSON escapes', () => {
@@ -55,5 +55,26 @@ describe('createFinishResultStreamer', () => {
     okStreamer.verifyFinal([{ name: 'bambook_task', arguments: { action: 'finish', outcome: 'succeeded' } }]);
     expect(finishDiscarded).toBe(false);
     expect(finishChunks.join('')).toBe('完成');
+  });
+
+  it('tracks and broadcasts live status updates until finish text streams or task completes', () => {
+    const key = 'ws-status:task-status';
+    const seen: Array<{ type: string; label?: string; chunk?: string }> = [];
+    const unsubscribe = platformTaskStream.subscribe(key, ev => seen.push(ev as any));
+    try {
+      platformTaskStream.setStatus(key, '正在查阅使用手册…');
+      platformTaskStream.setStatus(key, '正在查阅使用手册…');
+      expect(platformTaskStream.statusSnapshot(key)).toBe('正在查阅使用手册…');
+      platformTaskStream.append(key, '操作步骤：');
+      expect(platformTaskStream.statusSnapshot(key)).toBe('');
+      platformTaskStream.complete(key);
+      expect(seen).toEqual([
+        { type: 'status', label: '正在查阅使用手册…' },
+        { type: 'delta', chunk: '操作步骤：' },
+        { type: 'done' },
+      ]);
+    } finally {
+      unsubscribe();
+    }
   });
 });

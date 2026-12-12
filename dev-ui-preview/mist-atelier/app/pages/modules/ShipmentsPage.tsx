@@ -495,7 +495,7 @@ export { shipmentStage };
 type StageFilter = 'all' | Stage;
 type FlagFilter = 'all' | 'overdue' | 'packing' | 'mine';
 export const STAGE_LABEL: Record<Stage, string> = { intake: '待物流接手', returned: '已退回业务', logistics: '物流处理中', business: '资料已回业务', departure: '待出运', departed: '已出运', cancelled: '已取消' };
-export const shipmentStageLabel = (s: FulfillmentShipment, stage: Stage) => stage === 'departure' ? s.mode === 'air' ? '待起飞' : '待离港' : stage === 'departed' ? (s.delivered ? '客户已签收' : s.arrival ? '已到港' : s.mode === 'air' ? '已起飞' : '已离港') : STAGE_LABEL[stage];
+export const shipmentStageLabel = (s: FulfillmentShipment, stage: Stage, domestic = false) => stage === 'departure' ? (domestic ? '待发货' : s.mode === 'air' ? '待起飞' : '待离港') : stage === 'departed' ? (s.delivered ? '客户已签收' : s.arrival ? (domestic ? '已到达目的地' : '已到港') : domestic ? '已发货' : s.mode === 'air' ? '已起飞' : '已离港') : STAGE_LABEL[stage];
 export const STAGE_TONE: Record<Stage, Tone> = { intake: 'warn', returned: 'bad', logistics: 'accent', business: 'warn', departure: 'accent', departed: 'ok', cancelled: 'neutral' };
 export const MODE_LABEL: Record<FulfillmentShipment['mode'], string> = { sea: '海运', air: '空运' };
 const transportFingerprint=(s:FulfillmentShipment)=>stableJson({booking:s.booking,plannedDate:s.plannedDate,note:s.note,transport:s.transport||null});
@@ -613,7 +613,7 @@ export function ShipmentsPage() {
     for (const s of domainRows) for (const f of shipmentFactories(s)) names.add(f);
     return [{ value: 'all', label: '全部工厂' }, ...[...names].sort().map(name => ({ value: name, label: name }))];
   }, [domainRows, state]);
-  const domainPlansCount = readShippingPlans(state).filter(p => p.domain === domain && p.state === 'planned').length;
+  const domainPlansCount = readShippingPlans(state).filter(p => p.domain === domain && p.state !== 'cancelled').length;
   const needle = query.trim().toLowerCase();
   const searched = !state ? [] : domainRows.filter(s => (hasOrderContext || customerFilter === 'all' || s.customerId === customerFilter)
     && (hasOrderContext || factoryFilter === 'all' || shipmentFactories(s).includes(factoryFilter))
@@ -724,9 +724,13 @@ export function ShipmentsPage() {
   const forwarders = (state?.market.relations || []).filter(r => r.category === 'Agent' && r.status === 'active').map(r => ({ value: r.id, label: r.name }));
   const containersText = (s: FulfillmentShipment) => (s.transport?.containers || []).map(c => [c.type, c.number, c.seal].join(' ')).join('\n');
   const parseContainers = (v: string) => v.split(/\n+/).map(l => l.trim()).filter(Boolean).map(l => { const [type = '', number = '', seal = ''] = l.split(/\s+/); return { type, number, seal }; });
-  const transportSpec = (s: FulfillmentShipment): ModuleEditorSpec => { const baseline=transportFingerprint(s),sea=s.mode==='sea';return { title: '更新运输安排',
-    sections: [{ id: 'book', label: '订舱', fields: ['booking', 'plannedDate', 'note', 'changeFee', 'changeFeeCurrency'] }, { id: 'vessel', label: sea?'船期与货代':'航班与货代', fields: ['vessel', 'voyage', 'etd', 'eta', 'cutoff', 'forwarderRelationId', 'forwarder'] }, { id: 'box', label: sea?'集装箱与唛头':s.transport?.containers?.length?'容器与唛头':'唛头', fields: ['containers', 'mainMark', 'sideMark'] }],
-    fields: [field('booking', '订舱号', 'text', false), field('plannedDate', '计划出运日', 'date', false), { ...field('note', '运输安排说明', 'textarea', false), hint: s.booking ? '更换已登记的订舱号时须写明原因。' : undefined },
+  const transportSpec = (s: FulfillmentShipment): ModuleEditorSpec => { const baseline=transportFingerprint(s),dom=!!state&&isDomesticShipment(state,s),sea=s.mode==='sea';return { title: dom ? '更新国内物流安排' : '更新运输安排',
+    sections: dom
+      ? [{ id: 'book', label: '国内物流', fields: ['booking', 'plannedDate', 'vessel', 'forwarder', 'etd', 'eta', 'note'] }]
+      : [{ id: 'book', label: '订舱', fields: ['booking', 'plannedDate', 'note', 'changeFee', 'changeFeeCurrency'] }, { id: 'vessel', label: sea?'船期与货代':'航班与货代', fields: ['vessel', 'voyage', 'etd', 'eta', 'cutoff', 'forwarderRelationId', 'forwarder'] }, { id: 'box', label: sea?'集装箱与唛头':s.transport?.containers?.length?'容器与唛头':'唛头', fields: ['containers', 'mainMark', 'sideMark'] }],
+    fields: dom
+      ? [field('booking', '快递 / 车牌单号', 'text', false), field('plannedDate', '计划发货日', 'date', false), field('forwarder', '国内承运方 / 快递', 'text', false), field('vessel', '车牌 / 物流方式', 'text', false), field('etd', '预计发货日', 'date', false), field('eta', '预计到达日', 'date', false), field('note', '国内物流说明', 'textarea', false)]
+      : [field('booking', '订舱号', 'text', false), field('plannedDate', '计划出运日', 'date', false), { ...field('note', '运输安排说明', 'textarea', false), hint: s.booking ? '更换已登记的订舱号时须写明原因。' : undefined },
       ...(s.booking ? [{ ...field('changeFee', sea?'改船费用':'改订费用', 'number', false), min: 0 }, field('changeFeeCurrency', sea?'改船费用币种':'改订费用币种', 'select', false, ['USD', 'CNY', 'EUR'].map(c => ({ value: c, label: c })))] : []),
       field('vessel', sea?'船名':'航班号', 'text', false), ...(sea||s.transport?.voyage?[field('voyage',sea?'航次':'航次（已有记录）','text',false)]:[]), field('etd', 'ETD', 'date', false), field('eta', 'ETA', 'date', false), field('cutoff', sea?'截关 / 截港时间':'截货时间', 'text', false),
       field('forwarderRelationId', '货代（关系智库）', 'select', false, [{ value: '', label: '手填' }, ...forwarders]), { ...field('forwarder', '货代', 'text', false), when: { key: 'forwarderRelationId', values: [''] } },
@@ -737,8 +741,8 @@ export function ShipmentsPage() {
       ...(Number(v.changeFee) > 0 ? { changeFee: { amount: Number(v.changeFee), currency: text(v, 'changeFeeCurrency') || 'USD' } } : {}),
       transport: { vessel: text(v, 'vessel'), voyage: text(v, 'voyage'), etd: text(v, 'etd'), eta: text(v, 'eta'), cutoff: text(v, 'cutoff'), ...(text(v, 'forwarderRelationId') ? { forwarderRelationId: text(v, 'forwarderRelationId') } : { forwarder: text(v, 'forwarder') }), containers: parseContainers(text(v, 'containers')), mainMark: text(v, 'mainMark'), sideMark: text(v, 'sideMark') } } },{expectedRevision:liveSource.current.revision});} };};
   // sup46：离港后的到港与客户签收（POD）。
-  const arriveSpec = (s: FulfillmentShipment): ModuleEditorSpec => ({ title: '登记到港', submitLabel: '登记到港', fields: [field('at', '实际到港时间', 'datetime-local'), field('evidence', '到港依据', 'textarea')], initialValues: { at: localNow(), evidence: '' }, submit: v => run({ type: 'fulfillment.shipments.arrive', payload: { id: s.id, at: businessInputInstant(text(v, 'at')), evidence: text(v, 'evidence') } }) });
-  const reverseArriveSpec = (s: FulfillmentShipment): ModuleEditorSpec => ({ title: '撤回误登记到港', submitLabel: '确认撤回', fields: [field('reason', '撤回原因', 'textarea')], initialValues: { reason: '' }, submit: v => run({ type: 'fulfillment.shipments.arrive.reverse', payload: { id: s.id, reason: text(v, 'reason') } }) });
+  const arriveSpec = (s: FulfillmentShipment): ModuleEditorSpec => { const dom = !!state && isDomesticShipment(state, s); return { title: dom ? '登记到达目的地' : '登记到港', submitLabel: dom ? '登记到达' : '登记到港', fields: [field('at', dom ? '实际到达时间' : '实际到港时间', 'datetime-local'), field('evidence', dom ? '到达依据' : '到港依据', 'textarea')], initialValues: { at: localNow(), evidence: '' }, submit: v => run({ type: 'fulfillment.shipments.arrive', payload: { id: s.id, at: businessInputInstant(text(v, 'at')), evidence: text(v, 'evidence') } }) }; };
+  const reverseArriveSpec = (s: FulfillmentShipment): ModuleEditorSpec => { const dom = !!state && isDomesticShipment(state, s); return { title: dom ? '撤回误登记到达' : '撤回误登记到港', submitLabel: '确认撤回', fields: [field('reason', '撤回原因', 'textarea')], initialValues: { reason: '' }, submit: v => run({ type: 'fulfillment.shipments.arrive.reverse', payload: { id: s.id, reason: text(v, 'reason') } }) }; };
   const deliverSpec = (s: FulfillmentShipment): ModuleEditorSpec => ({ title: '登记客户签收', submitLabel: '登记签收', fields: [field('at', '签收时间', 'datetime-local'), field('receiver', '签收人'), field('evidence', '签收依据（POD）', 'textarea'), field('files', 'POD 附件', 'files', false)], initialValues: { at: localNow(), receiver: '', evidence: '', files: '' }, submit: v => run({ type: 'fulfillment.shipments.deliver', payload: { id: s.id, at: businessInputInstant(text(v, 'at')), receiver: text(v, 'receiver'), evidence: text(v, 'evidence'), fileIds: moduleFileIds(v.files) } }) });
   const reverseDeliverSpec = (s: FulfillmentShipment): ModuleEditorSpec => ({ title: '撤回误登记客户签收', submitLabel: '确认撤回', fields: [field('reason', '撤回原因', 'textarea')], initialValues: { reason: '' }, submit: v => run({ type: 'fulfillment.shipments.deliver.reverse', payload: { id: s.id, reason: text(v, 'reason') } }) });
 
@@ -952,10 +956,20 @@ export function ShipmentsPage() {
   const cancelledCount = stageCount('cancelled');
   const columns: Column<FulfillmentShipment>[] = [
     { key: 'code', header: '出运', width: 'minmax(170px,1.6fr)', render: s => <div className="mist-col" style={{ gap: 2 }}><Mono>{s.code}</Mono><small className="mist-muted">{s.customer}</small></div> },
-    { key: 'mode', header: '运输', width: 'minmax(140px,1.2fr)', hideOnMobile: true, render: s => <div className="mist-col" style={{ gap: 2 }}><span>{MODE_LABEL[s.mode]} · {s.portOfLoading} → {s.portOfDischarge}</span><small className="mist-muted">{s.incoterm} · {uiText(s.booking ? `订舱 ${s.booking}` : '未订舱')}</small></div> },
+    { key: 'mode', header: '运输', width: 'minmax(140px,1.2fr)', hideOnMobile: true, render: s => {
+      const dom = !!state && isDomesticShipment(state, s);
+      if (dom) {
+        const carrier = [s.transport?.forwarder, s.transport?.vessel].filter(Boolean).join(' · ');
+        return <div className="mist-col" style={{ gap: 2 }}><span>{carrier ? `${uiText('国内物流')} · ${carrier}` : uiText('国内物流')}</span><small className="mist-muted">{s.booking ? ui`物流单号 ${s.booking}` : uiText('待登记单号')}</small></div>;
+      }
+      return <div className="mist-col" style={{ gap: 2 }}><span>{uiText(MODE_LABEL[s.mode])} · {s.portOfLoading} → {s.portOfDischarge}</span><small className="mist-muted">{s.incoterm} · {uiText(s.booking ? `订舱 ${s.booking}` : '未订舱')}</small></div>;
+    } },
     { key: 'source', header: '来源', width: 'minmax(110px,1fr)', hideOnMobile: true, render: s => { const orders = [...new Set(s.lines.map(line => line.orderId))]; return <div className="mist-col" style={{ gap: 2 }}><span>{orders.length}{uiText(" 个订单 · ")}{s.lines.length}{uiText(" 条目")}</span><small className="mist-muted">{orders.map(id => state?.orders.find(o => o.id === id)?.code || '订单不可用').join('、')}</small></div>; } },
-    { key: 'date', header: '计划 / 实际出运', width: '118px', hideOnMobile: true, render: s => <div className="mist-col" style={{ gap: 2 }}><span className={state && shipmentFlags(state, s, day).some(flag => flag.key === 'overdue') ? 'mist-tone-bad' : undefined}>{uiText(s.departedAt ? `ATD ${shortWhen(s.departedAt)}` : s.plannedDate || '未定')}</span><small className="mist-muted">{s.requestedBy}</small></div> },
-    { key: 'stage', header: '阶段', width: '112px', render: s => state ? <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={s.hiddenCount ? 'neutral' : STAGE_TONE[shipmentStage(state, s)]}>{s.hiddenCount ? uiText('部分可见') : shipmentStageLabel(s, shipmentStage(state, s))}</Pill>{shipmentFlags(state, s, day).map(flag => <small key={flag.key} className="mist-tone-bad">{uiText(flag.label)}</small>)}</div> : null },
+    { key: 'date', header: '计划 / 实际出运', width: '118px', hideOnMobile: true, render: s => {
+      const dom = !!state && isDomesticShipment(state, s);
+      return <div className="mist-col" style={{ gap: 2 }}><span className={state && shipmentFlags(state, s, day).some(flag => flag.key === 'overdue') ? 'mist-tone-bad' : undefined}>{s.departedAt ? `${dom ? '' : 'ATD '}${shortWhen(s.departedAt)}` : uiText(s.plannedDate || '未定')}</span><small className="mist-muted">{s.requestedBy}</small></div>;
+    } },
+    { key: 'stage', header: '阶段', width: '112px', render: s => state ? <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={s.hiddenCount ? 'neutral' : STAGE_TONE[shipmentStage(state, s)]}>{s.hiddenCount ? uiText('部分可见') : uiText(shipmentStageLabel(s, shipmentStage(state, s), isDomesticShipment(state, s)))}</Pill>{shipmentFlags(state, s, day).map(flag => <small key={flag.key} className="mist-tone-bad">{uiText(flag.label)}</small>)}</div> : null },
   ];
   const canCreate = business ? <Button variant="primary" icon={Plus} disabled={!state || hasOrderContext && !sourceOrder} onClick={() => setEditing('new')}>{uiText("新建出运")}</Button> : undefined;
   const empty = domainRows.length
@@ -1007,10 +1021,19 @@ export function ShipmentsPage() {
     : <EmptyState icon={Ship} title={uiText("出运详情")} description={uiText(loading ? '正在读取出运' : '从列表选择一票出运，查看来源范围、装箱、单证与离港轨迹')} compact />;
 
   const summary = selected && state ? (() => {
-    const stage = shipmentStage(state, selected), flags = shipmentFlags(state, selected, day), orders = new Set(selected.lines.map(line => line.orderId)).size;
-    return <PreviewSummary openLabel="打开出运详情" onOpen={() => full.open(selected.id)} data={{ code: selected.code, status: <Pill tone={selected.hiddenCount ? 'neutral' : STAGE_TONE[stage]}>{selected.hiddenCount ? uiText('部分可见') : shipmentStageLabel(selected, stage)}</Pill>, title: selected.customer,
-      description: `${MODE_LABEL[selected.mode]} · ${selected.portOfLoading} → ${selected.portOfDischarge}`,
-      facts: [{ label: '收货方', value: selected.consignee || '未填' }, { label: '贸易术语', value: selected.incoterm || '未填' }, { label: '计划出运', value: selected.plannedDate || '未定' }, ...(selected.departedAt ? [{ label: '实际离港', value: `ATD ${shortWhen(selected.departedAt)}` }] : []), { label: '订舱号', value: selected.booking || '未订舱' }, { label: '来源', value: `${orders} 个订单 · ${selected.lines.length} 条目` }],
+    const dom = isDomesticShipment(state, selected), stage = shipmentStage(state, selected), flags = shipmentFlags(state, selected, day), orders = new Set(selected.lines.map(line => line.orderId)).size;
+    const carrier = [selected.transport?.forwarder, selected.transport?.vessel].filter(Boolean).join(' · ');
+    return <PreviewSummary openLabel="打开出运详情" onOpen={() => full.open(selected.id)} data={{ code: selected.code, status: <Pill tone={selected.hiddenCount ? 'neutral' : STAGE_TONE[stage]}>{selected.hiddenCount ? uiText('部分可见') : uiText(shipmentStageLabel(selected, stage, dom))}</Pill>, title: selected.customer,
+      description: dom ? (carrier ? `${uiText('国内物流')} · ${carrier}` : uiText('国内物流')) : `${uiText(MODE_LABEL[selected.mode])} · ${selected.portOfLoading} → ${selected.portOfDischarge}`,
+      facts: [
+        { label: '收货方', value: selected.consignee || uiText('未填') },
+        ...(dom
+          ? [{ label: '国内物流方式', value: carrier || uiText('国内物流') }, { label: '快递 / 车牌单号', value: selected.booking || uiText('待登记') }]
+          : [{ label: '贸易术语', value: selected.incoterm || uiText('未填') }, { label: '订舱号', value: selected.booking || uiText('未订舱') }]),
+        { label: dom ? '计划发货' : '计划出运', value: selected.plannedDate || uiText('未定') },
+        ...(selected.departedAt ? [{ label: dom ? '实际发货' : '实际离港', value: `${dom ? '' : 'ATD '}${shortWhen(selected.departedAt)}` }] : []),
+        { label: '来源', value: ui`${orders} 个订单 · ${selected.lines.length} 条目` },
+      ],
       extra: flags.length ? <div className="mist-row" style={{ flexWrap: 'wrap' }}>{flags.map(flag => <Pill key={flag.key} tone="bad">{uiText(flag.label)}</Pill>)}</div> : undefined }} />;
   })() : null;
   if (full.active && selected && state) return <ListDetailPage backLabel="货运管理" onBack={full.back} after={<><ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />{departure && <ShipmentDepartureDialog key={departure.id} shipment={departure} onClose={() => setDeparture(null)} />}{domesticInvoice && <DomesticInvoiceDialog open={true} busy={locked} onClose={() => setDomesticInvoice(null)} state={state} initialOrderId={domesticInvoice.orderId} initialShipmentId={domesticInvoice.shipmentId} onSubmit={async command => { await run(command); toast('国内含税发票已开具，待财务确认应收'); setDomesticInvoice(null); }} />}{filePreview.node}</>}>{visibleFailure && <FailureNotice title={"出运操作未完成"} detail={visibleFailure} />}{detail}</ListDetailPage>;
@@ -1021,7 +1044,7 @@ export function ShipmentsPage() {
         {sourceOrder && <Button onClick={() => go('orders/detail', sourceOrder.id, { customerId: sourceOrder.customerId, section: sourceOrder.type })}>{uiText("返回来源订单")}</Button>}
         {sourceOrder && !isDomesticOrder(sourceOrder) && <Button icon={CalendarClock} onClick={() => go('shipments', undefined, { section: 'plans', customerId: sourceOrder.customerId, ...(route.orderLineId ? { orderLineId: route.orderLineId } : {}), ...(route.productionId ? { productionId: route.productionId } : {}) })}>{uiText("查看出运计划")}</Button>}
         {hasOrderContext && <Button onClick={() => go('shipments')}>{uiText("查看全部出运")}</Button>}
-        <Button icon={Download} disabled={!rows.length} onClick={() => exportRecords('出运台账', ['编号', '客户', '收货方', '运输', '起运港', '目的港', '计划日', '阶段', '实际离港'], rows.map(s => [s.code, s.customer, s.consignee, MODE_LABEL[s.mode], s.portOfLoading, s.portOfDischarge, s.plannedDate, s.hiddenCount ? '部分可见' : shipmentStageLabel(s, shipmentStage(state!, s)), s.departedAt || '']))}>{uiText("导出")}</Button>
+        <Button icon={Download} disabled={!rows.length} onClick={() => exportRecords('出运台账', ['编号', '客户', '收货方', '运输', '起运港', '目的港', '计划日', '阶段', '实际离港'], rows.map(s => { const dom = isDomesticShipment(state!, s); return [s.code, s.customer, s.consignee, dom ? '国内物流' : MODE_LABEL[s.mode], dom ? '' : s.portOfLoading, s.portOfDischarge, s.plannedDate, s.hiddenCount ? '部分可见' : shipmentStageLabel(s, shipmentStage(state!, s), dom), s.departedAt || '']; }))}>{uiText("导出")}</Button>
         {business && <Button icon={ScrollText} disabled={!state || hasOrderContext && !sourceOrder} onClick={() => editor.open(termsSpec())}>{uiText("核对合同收货条款")}</Button>}
         {canCreate}
       </>} />
@@ -1063,23 +1086,26 @@ export function ShipmentsPage() {
         onOpenOrder={canReadOrders ? (orderId, customerId, lineId) => go('orders/detail', orderId, { customerId, orderLineId: lineId, section: domain }) : undefined}
       />
     ) : <>
-    <Pipeline<StageFilter> value={stageFilter} onChange={setStageFilter} items={[
-      { value: 'all', label: '进行中与已出运', count: stageCount('all'), color: 'var(--mist-ink-2)' },
-      { value: 'intake', label: '待物流接手', count: stageCount('intake'), color: 'var(--mist-warn)' },
-      ...(stageCount('returned') ? [{ value: 'returned' as const, label: '已退回业务', count: stageCount('returned'), color: 'var(--mist-bad)' }] : []),
-      { value: 'logistics', label: '物流处理中', count: stageCount('logistics'), color: 'var(--mist-accent)' },
-      { value: 'business', label: '资料已回业务', count: stageCount('business'), color: 'var(--mist-warn)' },
-      { value: 'departure', label: '待离港', count: stageCount('departure'), color: 'var(--mist-accent)' },
-      { value: 'departed', label: '已出运', count: stageCount('departed'), color: 'var(--mist-ok)' },
-      ...(cancelledCount ? [{ value: 'cancelled' as const, label: '已取消', count: cancelledCount, color: 'var(--mist-ink-3)' }] : []),
-    ]} />
+    <div data-shipments-pipeline>
+      <style>{`[data-shipments-pipeline] .mist-pipeline button small { text-wrap: balance; }`}</style>
+      <Pipeline<StageFilter> value={stageFilter} onChange={setStageFilter} items={[
+        { value: 'all', label: '进行中与已出运', count: stageCount('all'), color: 'var(--mist-ink-2)' },
+        { value: 'intake', label: '待物流接手', count: stageCount('intake'), color: 'var(--mist-warn)' },
+        ...(stageCount('returned') ? [{ value: 'returned' as const, label: '已退回业务', count: stageCount('returned'), color: 'var(--mist-bad)' }] : []),
+        { value: 'logistics', label: '物流处理中', count: stageCount('logistics'), color: 'var(--mist-accent)' },
+        { value: 'business', label: '资料已回业务', count: stageCount('business'), color: 'var(--mist-warn)' },
+        { value: 'departure', label: '待离港', count: stageCount('departure'), color: 'var(--mist-accent)' },
+        { value: 'departed', label: '已出运', count: stageCount('departed'), color: 'var(--mist-ok)' },
+        ...(cancelledCount ? [{ value: 'cancelled' as const, label: '已取消', count: cancelledCount, color: 'var(--mist-ink-3)' }] : []),
+      ]} />
+    </div>
     <Toolbar>
-      <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索出运号、客户、收货方、港口、订舱号、工厂或来源订单")} />
+      <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索出运号、客户、单号或订单")} />
       {!hasOrderContext && <Dropdown<string> label={uiText("客户")} value={customerFilter} onChange={setCustomerFilter} options={customerOptions} />}
       {!hasOrderContext && <Dropdown<string> label={uiText("工厂")} value={factoryFilter} onChange={setFactoryFilter} options={factoryOptions} />}
       <Dropdown<FlagFilter> label={uiText("筛选")} value={flagFilter} onChange={setFlagFilter} options={[{ value: 'all', label: '全部' }, { value: 'mine', label: '我发起的' }, { value: 'overdue', label: '计划出运日已过' }, { value: 'packing', label: '装箱与计划不符' }]} />
     </Toolbar>
-    <ListDetail freezeLayout={!!dialog || !!departure} drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.code} · ${selected.customer}` : '出运详情'} drawerSub={selected ? `${MODE_LABEL[selected.mode]} · ${selected.portOfLoading} → ${selected.portOfDischarge}` : undefined}
+    <ListDetail freezeLayout={!!dialog || !!departure} drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.code} · ${selected.customer}` : '出运详情'} drawerSub={selected ? (state && isDomesticShipment(state, selected) ? [uiText('国内物流'), selected.transport?.forwarder, selected.transport?.vessel].filter(Boolean).join(' · ') : `${uiText(MODE_LABEL[selected.mode])} · ${selected.portOfLoading} → ${selected.portOfDischarge}`) : undefined}
       list={<Card><DataTable ariaLabel={uiText("出运列表")} loading={loading} rows={rows} rowKey={s => s.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} /></Card>}
       detail={detail} summary={summary} /></>}</>}
     <ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />
@@ -1154,7 +1180,7 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
       <span className="mist-mono mist-muted">{s.code}</span>
       <div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{s.customer}</div>
     </div>}>
-    <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={STAGE_TONE[stage]}>{shipmentStageLabel(s, stage)}</Pill>{domestic && <Pill tone="accent">{uiText('纯内销')}</Pill>}<Pill>{uiText(s.domain === 'fabric' ? '面料业务' : '成衣业务')}</Pill>{!domestic && <Pill>{MODE_LABEL[s.mode]}</Pill>}{flags.map(flag => <Pill key={flag.key} tone="bad">{uiText(flag.label)}</Pill>)}</div>
+    <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={STAGE_TONE[stage]}>{uiText(shipmentStageLabel(s, stage, domestic))}</Pill>{domestic && <Pill tone="accent">{uiText('纯内销')}</Pill>}<Pill>{uiText(s.domain === 'fabric' ? '面料业务' : '成衣业务')}</Pill>{!domestic && <Pill>{uiText(MODE_LABEL[s.mode])}</Pill>}{flags.map(flag => <Pill key={flag.key} tone="bad">{uiText(flag.label)}</Pill>)}</div>
     {s.returned && <Banner tone="warn" title={uiText("后勤已退回本票")}>{s.returned.reason}<span className="mist-row" style={{ gap: 16, marginTop: 4, flexWrap: 'wrap' }}><span>{s.returned.actor}</span><time>{shortWhen(s.returned.at)}</time></span></Banner>}
     {!s.returned && stage !== 'cancelled' && (() => {
       const firstOrderId = s.lines[0]?.orderId;
@@ -1201,7 +1227,7 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
         }
       } else if (stage === 'departed') {
         bannerTone = 'ok';
-        bannerTitle = shipmentStageLabel(s, stage);
+        bannerTitle = shipmentStageLabel(s, stage, domestic);
         const hasFinance = !!onFinance && !!firstOrderId;
         const hasCustoms = !domestic && !!onCustoms;
         if (hasFinance || hasCustoms) {
@@ -1215,20 +1241,26 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
       return <div data-shipment-next-banner><Banner variant="status" tone={bannerTone} title={uiText(bannerTitle)} actions={bannerActions} /></div>;
     })()}
     {stage === 'cancelled' && s.cancelReason && <RecordDisclosure title="取消记录">{s.cancelReason}</RecordDisclosure>}
-    {s.transport && <DetailBlock title={uiText(s.mode==='air'?'运输安排':'船期与集装箱')}><Facts items={[{ label: s.mode==='air'?'航班号':'船名 / 航次', value: (s.mode==='air'?s.transport.vessel:[s.transport.vessel, s.transport.voyage].filter(Boolean).join(' ')) || '—' }, ...(s.mode==='air'&&s.transport.voyage?[{label:'航次（已有记录）',value:s.transport.voyage}]:[]), { label: 'ETD / ETA', value: `${s.transport.etd || '—'} / ${s.transport.eta || '—'}` }, { label: '货代', value: s.transport.forwarder || '—' }, { label: s.mode==='air'?'截货':'截关', value: s.transport.cutoff || '—' }, ...(s.transport.containers?.length ? [{ label: s.mode==='air'?'容器记录':'集装箱', value: s.transport.containers.map(c => [c.type, c.number, c.seal].filter(Boolean).join(' ')).join('；') }] : []), ...(s.transport.mainMark ? [{ label: '正唛', value: <span style={{ whiteSpace: 'pre-line' }}>{s.transport.mainMark}</span> }] : []), ...(s.transport.sideMark ? [{ label: '侧唛', value: <span style={{ whiteSpace: 'pre-line' }}>{s.transport.sideMark}</span> }] : [])]} /></DetailBlock>}
-    {!!s.bookingChanges?.length && <RecordDisclosure title={ui`订舱变更 · ${s.bookingChanges.length}`}>{s.bookingChanges.map((c, i) => <div key={i} className="mist-note">{shortWhen(c.at)} · {c.from} → {c.to || '取消订舱'} · {c.reason}{c.fee ? ` · ${c.fee.amount} ${c.fee.currency}` : ''}</div>)}</RecordDisclosure>}
+    {s.transport && <DetailBlock title={uiText(domestic ? '国内物流安排' : s.mode==='air'?'运输安排':'船期与集装箱')}><Facts items={domestic
+      ? [
+          { label: '国内承运方 / 快递', value: s.transport.forwarder || '—' },
+          { label: '车牌 / 物流方式', value: s.transport.vessel || '—' },
+          { label: '预计发货 / 到达', value: `${s.transport.etd || '—'} / ${s.transport.eta || '—'}` },
+        ]
+      : [{ label: s.mode==='air'?'航班号':'船名 / 航次', value: (s.mode==='air'?s.transport.vessel:[s.transport.vessel, s.transport.voyage].filter(Boolean).join(' ')) || '—' }, ...(s.mode==='air'&&s.transport.voyage?[{label:'航次（已有记录）',value:s.transport.voyage}]:[]), { label: 'ETD / ETA', value: `${s.transport.etd || '—'} / ${s.transport.eta || '—'}` }, { label: '货代', value: s.transport.forwarder || '—' }, { label: s.mode==='air'?'截货':'截关', value: s.transport.cutoff || '—' }, ...(s.transport.containers?.length ? [{ label: s.mode==='air'?'容器记录':'集装箱', value: s.transport.containers.map(c => [c.type, c.number, c.seal].filter(Boolean).join(' ')).join('；') }] : []), ...(s.transport.mainMark ? [{ label: '正唛', value: <span style={{ whiteSpace: 'pre-line' }}>{s.transport.mainMark}</span> }] : []), ...(s.transport.sideMark ? [{ label: '侧唛', value: <span style={{ whiteSpace: 'pre-line' }}>{s.transport.sideMark}</span> }] : [])]} /></DetailBlock>}
+    {!domestic && !!s.bookingChanges?.length && <RecordDisclosure title={ui`订舱变更 · ${s.bookingChanges.length}`}>{s.bookingChanges.map((c, i) => <div key={i} className="mist-note">{shortWhen(c.at)} · {c.from} → {c.to || '取消订舱'} · {c.reason}{c.fee ? ` · ${c.fee.amount} ${c.fee.currency}` : ''}</div>)}</RecordDisclosure>}
     {(business || logistics) && <ActionBar busy={locked} actions={[
       ...(logistics ? [
         { label:'接手本票', icon:CheckCircle2, onClick:onAccept, primary:true, hidden:closed || !awaitingAcceptance },
         { label:'退回业务员', icon:Undo2, onClick:onReturn, reason:returnReason, hidden:closed || s.state !== 'preparing' || !s.handoff || !!s.returned },
         { label: supplement?(s.domain==='fabric'?'补充颜色明细':'补充分色分码'):'分配装箱', icon: Boxes, onClick: onPack, primary: !awaitingAcceptance && (stage === 'intake' || (stage === 'logistics' && !matched)), reason: packReason, hidden: closed },
-        { label: '更新运输安排', icon: Anchor, onClick: onTransport, reason: logisticsReason, hidden: closed },
+        { label: domestic ? '更新国内物流' : '更新运输安排', icon: Anchor, onClick: onTransport, reason: logisticsReason, hidden: closed },
         { label:'登记工厂交运', icon:Ship, onClick:onFactoryHandover, reason:logisticsReason, hidden:closed || !s.handoff || !hasFactory || !!s.factoryHandover },
         { label: domestic ? '完成发货准备' : '完成单证准备', icon: CheckCircle2, onClick: onReady, primary: stage === 'logistics' && !blocker, reason: logisticsReason || blocker || false, hidden: s.state !== 'preparing' },
         { label: domestic ? '登记实际发货' : s.mode === 'air' ? '登记实际起飞' : '登记实际离港', icon: s.mode === 'air' ? Plane : Ship, onClick: onDepart, primary: stage === 'departure', reason: departReason, hidden: s.state !== 'ready' },
-        { label: '登记到港', onClick: onArrive, hidden: s.state !== 'departed' || !!s.arrival },
-        { label: '撤回误登记到港', onClick: onReverseArrive, reason: shipmentArrivalReversalBlocker(s) || false, hidden: s.state !== 'departed' || !s.arrival || !!s.delivered },
-        { label: '登记客户签收', onClick: onDeliver, hidden: s.state !== 'departed' || !!s.delivered },
+        { label: domestic ? '登记到达目的地' : '登记到港', onClick: onArrive, primary: s.state === 'departed' && !s.arrival && !s.delivered, hidden: s.state !== 'departed' || !!s.arrival },
+        { label: '登记客户签收', onClick: onDeliver, primary: s.state === 'departed' && !!s.arrival && !s.delivered, hidden: s.state !== 'departed' || !!s.delivered },
+        { label: domestic ? '撤回误登记到达' : '撤回误登记到港', onClick: onReverseArrive, reason: shipmentArrivalReversalBlocker(s) || false, hidden: s.state !== 'departed' || !s.arrival || !!s.delivered },
         { label: '撤回客户签收', onClick: onReverseDeliver, reason: shipmentDeliveryReversalBlocker(s) || false, hidden: s.state !== 'departed' || !s.delivered },
       ] as ReasonedAction[] : []),
       ...(business ? [
@@ -1239,10 +1271,18 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
     ]} />}
     <Facts items={[
       { label: '收货方', value: s.consignee },
-      { label: '运输', value: `${MODE_LABEL[s.mode]} · ${s.portOfLoading} → ${s.portOfDischarge}` },
-      { label: '贸易术语', value: s.incoterm },
-      { label: '订舱号', value: s.booking || '未订舱' },
-      { label: '计划出运日', value: <span className={flags.some(flag => flag.key === 'overdue') ? 'mist-tone-bad' : undefined}>{s.plannedDate || '未定'}</span> },
+      ...(domestic
+        ? [
+            { label: '国内物流方式', value: [s.transport?.forwarder, s.transport?.vessel].filter(Boolean).join(' · ') || uiText('国内物流') },
+            { label: '快递 / 车牌单号', value: s.booking || uiText('待登记') },
+            ...(s.portOfDischarge ? [{ label: '目的地', value: s.portOfDischarge }] : []),
+          ]
+        : [
+            { label: '运输', value: `${uiText(MODE_LABEL[s.mode])} · ${s.portOfLoading} → ${s.portOfDischarge}` },
+            { label: '贸易术语', value: s.incoterm },
+            { label: '订舱号', value: s.booking || uiText('未订舱') },
+          ]),
+      { label: domestic ? '计划发货日' : '计划出运日', value: <span className={flags.some(flag => flag.key === 'overdue') ? 'mist-tone-bad' : undefined}>{s.plannedDate || uiText('未定')}</span> },
       { label: '发起业务员', value: s.requestedBy },
     ]} />
     {s.note && <p className="mist-sub">{uiText("后勤要求：")}{s.note}</p>}

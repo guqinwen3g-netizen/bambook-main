@@ -146,3 +146,41 @@ it('limits each user to 1 concurrent assistant request and rejects queue overflo
   for (const done of releases) done();
   await Promise.all([first, second, third]);
 });
+
+it('grounds pure software-guide prompts from ManualPage and home without pulling unrelated tenant quotations or leaking permission codes', async () => {
+  const f = fixture();
+  const fullActor = {
+    ...f.actor,
+    permissions: ['ai:chat', 'orders:read', 'quotations:read', 'pricing:read', 'invoices:read'],
+  } as unknown as TokenPayload;
+  f.workspace.state.market.quotations.push({
+    id: 'q-1', code: 'QT-26-999', customerId: 'customer', currency: 'USD', season: 'AW',
+    validUntil: '2026-12-31', deliveryTerms: 'FOB', paymentTerms: 'T/T', status: 'Sent',
+    lines: [], total: '12000', deliveryEvidence: '', responseEvidence: '', approval: null,
+    convertedOrderId: null, createdAt: '', updatedAt: '', fileIds: [], note: '',
+  });
+
+  const res = await runMistAssistant({
+    workspace: f.workspace,
+    actor: fullActor,
+    body: { message: '请简述面料工艺核价、维护原料参考价及生成报价的操作路径。', currentView: 'manual' },
+  }, f.deps);
+  expect(res.sources).toEqual([]);
+  const call0 = f.complete.mock.calls[0][0];
+  expect(call0.systemPrompt).toContain('严禁向员工输出内部英文权限码');
+  const sent0 = JSON.stringify(call0.messages);
+  expect(sent0).toContain('softwareGuide');
+  expect(sent0).toContain('面料工艺核价');
+  expect(sent0).not.toContain('QT-26-999');
+  expect(sent0).not.toContain('pricing:admin');
+
+  const res2 = await runMistAssistant({
+    workspace: f.workspace,
+    actor: fullActor,
+    body: { message: '我是新来的面料业务员，客户刚发来询价，我在系统里从哪一步开始？', currentView: 'home' },
+  }, f.deps);
+  expect(res2.sources).toEqual([]);
+  const sent1 = JSON.stringify(f.complete.mock.calls[1][0].messages);
+  expect(sent1).toContain('softwareGuide');
+  expect(sent1).toContain('我的工作');
+});

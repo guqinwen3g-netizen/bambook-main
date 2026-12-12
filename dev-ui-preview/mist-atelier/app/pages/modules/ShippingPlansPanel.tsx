@@ -598,7 +598,7 @@ export function ShippingPlansPanel({
   return (
     <div className="mist-col" style={{ gap: 16 }}>
       <Toolbar>
-        <SearchField value={query} onChange={setQuery} placeholder={uiText('搜索计划号、客户、收货方、PO、款号或工厂')} />
+        <SearchField value={query} onChange={setQuery} placeholder={uiText('搜索计划号、客户、PO 或款号')} />
         <Dropdown<string> label={uiText('客户')} value={customerFilter} onChange={setCustomerFilter} options={customerOptions} />
         <Dropdown<string> label={uiText('工厂')} value={factoryFilter} onChange={setFactoryFilter} options={factoryOptions} />
         <Dropdown<PlanStateFilter>
@@ -638,7 +638,19 @@ export function ShippingPlansPanel({
       )}
 
       <Card>
-        <CardHeader title={ui`已编排出运计划（${filteredPlans.length}）`} />
+        <CardHeader
+          title={ui`已编排出运计划（${filteredPlans.length}）`}
+          tools={(() => {
+            const pendingCount = allPlans.filter(p => p.state === 'planned').length;
+            const convertedCount = allPlans.filter(p => p.state === 'converted').length;
+            return (
+              <div className="mist-row" style={{ gap: 6 }}>
+                <Pill tone={pendingCount > 0 ? 'accent' : 'neutral'}>{ui`待转 ${pendingCount}`}</Pill>
+                {convertedCount > 0 && <Pill tone="ok">{ui`已转 ${convertedCount}`}</Pill>}
+              </div>
+            );
+          })()}
+        />
         <DataTable
           ariaLabel={uiText('出运计划列表')}
           rows={filteredPlans}

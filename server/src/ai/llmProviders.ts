@@ -18,6 +18,9 @@
  *      env 提供方始终排在最后兜底（见 platformProviders.ts）。
  */
 
+/** Non-enumerable symbol attaching the rejected model reply to validateResponse errors (never serialized to logs/HTTP). */
+export const LLM_INVALID_RESPONSE_REPLY = Symbol('LLM_INVALID_RESPONSE_REPLY');
+
 export type LlmProviderConfig = {
   id: string;
   baseUrl: string;
@@ -36,6 +39,8 @@ export type LlmCompletionInput = {
   /** Disable hidden chain-of-thought reasoning on supported Ark models (e.g. deepseek-v4.1-flash). */
   disableThinking?: boolean;
   onDelta?: (chunk: string) => void;
+  /** Optional per-call response validator overriding completer-level validateResponse. */
+  validateResponse?: (response: string) => void;
   /** Recheck caller authority before sending the same input to another provider. */
   beforeFallback?: () => Promise<void>;
 };
@@ -263,9 +268,13 @@ export function createLlmCompleter(options: LlmCompleterOptions = {}) {
         input.signal.throwIfAborted();
         recordCircuitSuccess(circuitKey);
         try {
-          options.validateResponse?.(reply);
+          (input.validateResponse ?? options.validateResponse)?.(reply);
         } catch (err) {
-          invalidResponse ??= err instanceof Error ? err : new Error(String(err));
+          const failure = err instanceof Error ? err : new Error(String(err));
+          if (!(LLM_INVALID_RESPONSE_REPLY in failure)) {
+            Object.defineProperty(failure, LLM_INVALID_RESPONSE_REPLY, { value: reply, enumerable: false });
+          }
+          invalidResponse ??= failure;
           continue;
         }
         return reply;

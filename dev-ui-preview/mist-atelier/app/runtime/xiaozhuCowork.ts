@@ -134,6 +134,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
   const [loading, setLoading] = React.useState(true), [error, setError] = React.useState(''), [busy, setBusy] = React.useState(false), [more, setMore] = React.useState<string | undefined>(undefined);
   const [staleTask, setStaleTask] = React.useState<{ scope: string; id: string }>();
   const [streamedResults, setStreamedResults] = React.useState<Record<string, string>>({});
+  const [streamedStatuses, setStreamedStatuses] = React.useState<Record<string, string>>({});
   const live = React.useRef(scope); live.current = scope;
   const version = React.useRef(0);
   const pending = React.useRef(new Map<string, PendingSubmission>());
@@ -382,12 +383,16 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
             try { parsed = JSON.parse(dataLines.join('\n')); } catch { return; }
             if (controller.signal.aborted || live.current !== scope) return;
             if (eventName === 'delta' && typeof parsed?.chunk === 'string' && parsed.chunk) {
+              setStreamedStatuses(old => { if (!(taskId in old)) return old; const next = { ...old }; delete next[taskId]; return next; });
               setStreamedResults(old => ({ ...old, [taskId]: (old[taskId] ?? '') + parsed.chunk }));
+            } else if (eventName === 'status' && typeof parsed?.label === 'string' && parsed.label.trim()) {
+              setStreamedStatuses(old => ({ ...old, [taskId]: parsed.label.trim() }));
             } else if (eventName === 'reset') {
               setStreamedResults(old => { const next = { ...old }; delete next[taskId]; return next; });
             } else if (eventName === 'done') {
               streamDone = true;
               setStreamedResults(old => { const next = { ...old }; delete next[taskId]; return next; });
+              setStreamedStatuses(old => { if (!(taskId in old)) return old; const next = { ...old }; delete next[taskId]; return next; });
               void readCoworkTask(base, taskId, controller.signal)
                 .then(next => {
                   if (!controller.signal.aborted && live.current === scope) {
@@ -418,6 +423,12 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
     return () => {
       controller.abort();
       setStreamedResults(old => {
+        if (!(taskId in old)) return old;
+        const next = { ...old };
+        delete next[taskId];
+        return next;
+      });
+      setStreamedStatuses(old => {
         if (!(taskId in old)) return old;
         const next = { ...old };
         delete next[taskId];
@@ -649,8 +660,14 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
     !COWORK_ACTIVE.includes(item.state)&&item.state!=='paused');
   const hasPendingSubmission = [...pending.current.values()].some(entry=>(entry.sourceConversationId??entry.conversationId)===visibleConversationId);
   const tasksWithStream = React.useMemo(
-    () => tasks.map(t => (!t.result && streamedResults[t.id] ? { ...t, streamingResult: streamedResults[t.id] } : t)),
-    [tasks, streamedResults],
+    () => tasks.map(t => {
+      const streamingResult = !t.result && streamedResults[t.id] ? streamedResults[t.id] : undefined;
+      const streamingStatus = !t.result && !streamingResult && streamedStatuses[t.id] ? streamedStatuses[t.id] : undefined;
+      return streamingResult || streamingStatus
+        ? { ...t, ...(streamingResult ? { streamingResult } : {}), ...(streamingStatus ? { streamingStatus } : {}) }
+        : t;
+    }),
+    [tasks, streamedResults, streamedStatuses],
   );
   return { available, tasks: tasksWithStream.filter(t => !t.automationId), all: tasksWithStream, loading, checkingAvailability, error, sendError, checkingReceipt, checkSubmission:()=>checkReceipts(false,visibleConversationId), controls, hasPendingSubmission, recoveredSubmissions, progressStale, busy, send, refreshTask, answer, cancel, reload: load, loadMore, loadingMore, moreError, hasMore: !!more, applyTaskUpdate, track: (task: AgentTaskView) => setTasks(old => old.some(item=>item.id===task.id)
     ? old.map(item=>mergeTaskUpdate(item,task))

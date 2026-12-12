@@ -960,3 +960,53 @@ it('preselects incoming orderLineId in ShippingPlansPanel, prefills ShipmentEdit
   await click(getByRole(nextBanner, 'button', { name: '报关与退税' }));
   expect(go).toHaveBeenCalledWith('customs', 'cus-shp-dep', { section: 'shp-dep' });
 });
+
+it('removes sea-freight jargon on pure domestic shipments and makes customer POD primary over arrival reversal', () => {
+  const s = store.state!;
+  (s.orders[0] as any).tradeScope = 'domestic';
+  s.orders[0].governance = { status: 'approved', contract: { kind: 'external', poNumber: 'DOM-PO-1', tradeScope: 'domestic' } } as any;
+  s.fulfillment.shipments.push(shipment('shp-dom', {
+    code: 'SHP-DOM-001',
+    mode: 'sea',
+    portOfLoading: '',
+    portOfDischarge: '',
+    incoterm: '',
+    booking: 'SF1234567890',
+    state: 'departed',
+    departedAt: '2026-10-12T08:00:00Z',
+    arrival: { at: '2026-10-13T08:00:00Z', evidence: '已到客户仓库', actor: '后勤', recordedAt: '2026-10-13T08:00:00Z' },
+    transport: { forwarder: '顺丰冷链', vessel: '沪A88888', etd: '2026-10-12', eta: '2026-10-13' },
+  }));
+
+  // List & preview summary hide sea-freight terms
+  render();
+  expect(host.textContent).toContain('国内物流 · 顺丰冷链 · 沪A88888');
+  expect(host.textContent).toContain('物流单号 SF1234567890');
+  expect(host.textContent).toContain('已到达目的地');
+  expect(host.textContent).not.toContain('海运 ·  →');
+  expect(host.textContent).not.toContain('已到港');
+
+  // Full detail page keeps domestic terminology and highlights customer POD as primary
+  render('shp-dom');
+  const detail = host.querySelector('[data-shipment-detail="shp-dom"]') as HTMLElement;
+  expect(detail.textContent).toContain('已到达目的地');
+  expect(detail.textContent).toContain('国内物流方式');
+  expect(detail.textContent).toContain('快递 / 车牌单号');
+  expect(detail.textContent).not.toContain('贸易术语');
+  expect(detail.textContent).not.toContain('订舱号');
+  expect(detail.textContent).not.toContain('撤回误登记到港');
+  const deliverBtn = getByRole(detail, 'button', { name: '登记客户签收' });
+  const reverseBtn = getByRole(detail, 'button', { name: '撤回误登记到达' });
+  expect(deliverBtn.getAttribute('data-variant')).toBe('primary');
+  expect(reverseBtn.getAttribute('data-variant')).not.toBe('primary');
+});
+
+it('shows total active shipping plan count on the tab badge instead of 0 when converted plans exist', () => {
+  const s = store.state!;
+  (s.fulfillment as any).shippingPlans = [
+    { id: 'sp-1', code: 'SPL-001', domain: 'garment', customerId: 'c', customer: 'Cedar', targetDate: '2026-10-20', state: 'converted', shipmentId: 'shp-1', lines: [{ orderId: 'o', lineId: 'l', quantity: 5 }], createdAt: '2026-10-01', createdBy: '业务' },
+    { id: 'sp-2', code: 'SPL-002', domain: 'garment', customerId: 'c', customer: 'Cedar', targetDate: '2026-10-25', state: 'converted', shipmentId: 'shp-2', lines: [{ orderId: 'o', lineId: 'l', quantity: 5 }], createdAt: '2026-10-02', createdBy: '业务' },
+  ];
+  render();
+  expect(getByRole(host, 'tab', { name: /出运计划\s*2/ })).toBeTruthy();
+});

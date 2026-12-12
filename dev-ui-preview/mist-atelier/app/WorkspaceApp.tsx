@@ -13,6 +13,7 @@ import { ExportConfirmHost } from './runtime/ExportConfirmHost';
 import { preloadPagesWhenIdle } from './pagePreload';
 import { primaryImageId } from '../../../server/src/shared/mistPrimaryImage';
 import { useAssistantConversation } from './runtime/assistantConversation';
+import { isValidAssistantResult } from './runtime/assistantResponse';
 import { useXiaozhuActivity, xiaozhuActivityLabel } from './runtime/xiaozhuActivity';
 import { recordIndex } from './runtime/xiaozhuRecords';
 import { Bell, BookOpen, ClipboardList, Component, KeyRound, Layers, ListTodo, Moon, Search, Settings2, ShieldCheck, Sparkles, SquareDashed, Users } from 'lucide-react';
@@ -350,16 +351,64 @@ function AppInner({ theme, locale, toggleTheme }: WorkspaceProps) {
     if(!canAI)return;
     if(content.length>4000){setMsgs(items=>[...items,{role:'user',text:content},{role:'assistant',content:'问题超过4000个字符，请缩短后重试。'}]);return;}
     const token=Symbol('assistant-run'),controller=new AbortController();aiRun.current=token;aiController.current=controller;setAiBusy(true);setMsgs(items=>[...items,{role:'user',text:content}]);
+    let streamed=false;
+    const renderReply=(text:string,truncated?:boolean,sources?:Array<{id:string;label:string;view:string;entityId:string}>):ChatMessage=>({
+      role:'assistant',
+      content:<><React.Suspense fallback={<p>{text}</p>}><LazyXiaozhuMarkdown text={text} index={drawerRecordIndex} onOpen={(view,id,target)=>{setAI(false);go(view,id,target);}}/></React.Suspense>{truncated&&<p className="mist-note">{uiText("回复过长，已截断；可缩小问题范围继续询问。")}</p>}</>,
+      ...(sources?.length?{actions:<>{sources.map(source=><Button key={source.id} variant="quiet" onClick={()=>{setAI(false);go(source.view,source.entityId);}}>{uiText(source.label)}</Button>)}</>}:{}),
+    });
     try{
-      const response=await fetch('/api/mist/workspaces/'+encodeURIComponent(workspace.workspace.id)+'/assistant',{method:'POST',headers:{...getAuthHeaders(),'Content-Type':'application/json','X-Bambook-Locale':interfaceLocale()},credentials:'include',signal:controller.signal,body:JSON.stringify({message:content,history:aiHistory.current.slice(-8).map(m=>({...m,content:m.content.slice(0,2000)})),sourceIds,currentView:route.view})});
-      const result=await response.json().catch(()=>null);
-      if(!response.ok)throw new Error(result?.error?.message??'模型请求未完成，请重试');
-      const viewPrefix:Record<string,string>={'orders/detail':'orders',invoices:'invoices',risks:'risks',crm:'customers',procurement:'purchases',shipments:'shipments','development/detail':'developments'};
-      if(result?.mode!=='read_only'||typeof result.text!=='string'||!result.text.trim()||!Number.isSafeInteger(result.revision)||!Array.isArray(result.sources)||result.sources.some((source:any)=>!source||(sourceIds.length>0&&!sourceIds.includes(source.id))||typeof source.label!=='string'||typeof source.entityId!=='string'||!viewPrefix[source.view]||source.id!==viewPrefix[source.view]+':'+source.entityId))throw new Error('助手响应格式无效，请重试');
-      if(!available()||aiRun.current!==token)return;
-      aiHistory.current=[...aiHistory.current,{role:'user',content},{role:'assistant',content:result.text}];
-      setMsgs(items=>[...items,{role:'assistant',content:<><React.Suspense fallback={<p>{result.text}</p>}><LazyXiaozhuMarkdown text={result.text} index={drawerRecordIndex} onOpen={(view,id,target)=>{setAI(false);go(view,id,target);}}/></React.Suspense>{result.truncated&&<p className="mist-note">{uiText("回复过长，已截断；可缩小问题范围继续询问。")}</p>}</>,actions:<>{result.sources.map((source:any)=><Button key={source.id} variant="quiet" onClick={()=>{setAI(false);go(source.view,source.entityId);}}>{uiText(source.label)}</Button>)}</>}]);
-    }catch(error){if(available()&&aiRun.current===token&&!(error instanceof Error&&error.name==='AbortError'))setMsgs(items=>[...items,errorMessage(error instanceof Error?error.message:'模型服务暂不可用，请重试')]);}
+      const response=await fetch('/api/mist/workspaces/'+encodeURIComponent(workspace.workspace.id)+'/assistant',{method:'POST',headers:{...getAuthHeaders(),'Content-Type':'application/json','Accept':'text/event-stream, application/json','X-Bambook-Locale':interfaceLocale()},credentials:'include',signal:controller.signal,body:JSON.stringify({message:content,history:aiHistory.current.slice(-8).map(m=>({...m,content:m.content.slice(0,2000)})),sourceIds,currentView:route.view})});
+      const contentType=response.headers?.get?.('content-type')||'';
+      if(response.ok&&contentType.includes('text/event-stream')&&response.body?.getReader){
+        streamed=true;
+        let streamedText='',donePayload:unknown=null,streamErr='';
+        if(available()&&aiRun.current===token)setMsgs(items=>[...items,{role:'assistant',content:<p>{uiText('正在整理回复…')}</p>}]);
+        const reader=response.body.getReader(),decoder=new TextDecoder();
+        let buf='';
+        const processBlock=(block:string)=>{
+          let eventName='message';const dataLines:string[]=[];
+          for(const rawLine of block.split('\n')){
+            const line=rawLine.replace(/\r$/,'');
+            if(line.startsWith('event:'))eventName=line.slice(6).trim();
+            else if(line.startsWith('data:'))dataLines.push(line.slice(5).trim());
+          }
+          if(!dataLines.length)return;
+          let parsed:any;try{parsed=JSON.parse(dataLines.join('\n'));}catch{return;}
+          if(eventName==='delta'&&typeof parsed?.chunk==='string'&&parsed.chunk&&available()&&aiRun.current===token){
+            streamedText+=parsed.chunk;
+            const snapshot=streamedText;
+            setMsgs(items=>items.length?[...items.slice(0,-1),renderReply(snapshot)]:items);
+          }else if(eventName==='done'){donePayload=parsed;}
+          else if(eventName==='error'){streamErr=typeof parsed?.message==='string'?parsed.message:'模型服务暂不可用，请重试';}
+        };
+        while(true){
+          const {done,value}=await reader.read();
+          if(value)buf+=decoder.decode(value,{stream:!done}).replace(/\r\n/g,'\n');
+          let idx=buf.indexOf('\n\n');
+          while(idx>=0){processBlock(buf.slice(0,idx));buf=buf.slice(idx+2);idx=buf.indexOf('\n\n');}
+          if(done){if(buf.trim())processBlock(buf);break;}
+        }
+        if(streamErr)throw new Error(streamErr);
+        if(!isValidAssistantResult(donePayload,sourceIds))throw new Error('助手响应格式无效，请重试');
+        const finalPayload=donePayload;
+        if(!available()||aiRun.current!==token)return;
+        aiHistory.current=[...aiHistory.current,{role:'user',content},{role:'assistant',content:finalPayload.text}];
+        setMsgs(items=>items.length?[...items.slice(0,-1),renderReply(finalPayload.text,finalPayload.truncated,finalPayload.sources)]:items);
+      }else{
+        const result=await response.json().catch(()=>null);
+        if(!response.ok)throw new Error(result?.error?.message??'模型请求未完成，请重试');
+        if(!isValidAssistantResult(result,sourceIds))throw new Error('助手响应格式无效，请重试');
+        if(!available()||aiRun.current!==token)return;
+        aiHistory.current=[...aiHistory.current,{role:'user',content},{role:'assistant',content:result.text}];
+        setMsgs(items=>[...items,renderReply(result.text,result.truncated,result.sources)]);
+      }
+    }catch(error){
+      if(available()&&aiRun.current===token&&!(error instanceof Error&&error.name==='AbortError')){
+        const msg=errorMessage(error instanceof Error?error.message:'模型服务暂不可用，请重试');
+        setMsgs(items=>streamed&&items.length?[...items.slice(0,-1),msg]:[...items,msg]);
+      }
+    }
     finally{if(available()&&aiRun.current===token){aiRun.current=null;aiController.current=null;setAiBusy(false);}}
   };
   const conversation=useAssistantConversation(aiScope);

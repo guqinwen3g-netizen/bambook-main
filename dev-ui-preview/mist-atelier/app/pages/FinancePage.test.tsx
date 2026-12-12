@@ -526,3 +526,14 @@ it('displays and filters invoices by externalRef in both reconciliation candidat
   expect(preview.textContent).toContain('外部发票号');
   expect(preview.textContent).toContain('PRLS2612005');
 });
+
+it('hides empty-state receipt creation and import buttons when user only has read-only finance access', () => {
+  store.value.canWrite = false;
+  store.value.state.receipts = [];
+  render();
+  for (const name of ['登记到账', '导入流水', '下载流水模板']) {
+    expect(queryByRole(host, 'button', { name })).toBeNull();
+  }
+  expect(host.textContent).toContain('到账与核销明细');
+  expect(host.textContent).not.toContain('核销到发票');
+});
