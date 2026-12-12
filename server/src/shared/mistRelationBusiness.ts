@@ -1,6 +1,6 @@
 /**
  * 关系智库「在手业务」（服务端与页面同一口径）：
- * 客户侧——进行中订单、未关闭报价、进行中商机、未收/待确认发票（含期初、开发费、索样费等非订单应收）、待处理索样；
+ * 客户侧——进行中订单、未关闭报价、进行中商机、未收/待确认发票（含期初、开发费、索样费等非订单应收）、待处理或已寄出待开票索样；
  * 供应商侧——未到齐的采购单、未结清或暂挂应付票据。
  * 还有在手业务时不能归档关系档案（2026-11：拦截从页面补到服务端 market.relation.status）。
  */
@@ -16,6 +16,15 @@ import { isPendingFinanceMistInvoice } from './mistWorkspacePure';
 function invoiceCustomerId(state: MistState, inv: MistInvoice): string | undefined {
   return mistInvoiceCustomerId({ orders: state.orders || [], devs: state.devs || [] }, inv)
     || (inv.sampleRequestId ? (state.sampleRequests || []).find(sr => sr.id === inv.sampleRequestId)?.customerId : undefined);
+}
+
+/** 收费索样申请是否已开具关联的有效（未作废且未被财务驳回）样品费应收发票。 */
+function sampleRequestHasValidInvoice(state: MistState, sr: MistSampleRequest): boolean {
+  return (state.invoices || []).some(inv =>
+    !inv.voidedAt
+    && inv.financeStatus !== 'rejected'
+    && (inv.sampleRequestId === sr.id || (!!sr.fee?.invoiceId && inv.id === sr.fee.invoiceId)),
+  );
 }
 
 /** 未关闭报价：草稿、待审批、已发送、已接受但还没全部转单。 */
@@ -63,7 +72,11 @@ export function relationBusiness(state: MistState | null, r: MarketRelation) {
     }
   }
   const sampleRequests: MistSampleRequest[] = state && r.customerId
-    ? (state.sampleRequests || []).filter(sr => sr.customerId === r.customerId && sr.state === 'open')
+    ? (state.sampleRequests || []).filter(sr =>
+      sr.customerId === r.customerId && (
+        sr.state === 'open'
+        || (sr.state === 'sent' && typeof sr.fee?.amount === 'number' && Number.isFinite(sr.fee.amount) && sr.fee.amount > 0 && !sampleRequestHasValidInvoice(state, sr))
+      ))
     : [];
   const purchases = r.supplierId ? supplierOpenPurchases(state, r.supplierId) : [];
   const payableBills = r.supplierId ? supplierOpenPayableBills(state, r.supplierId) : [];

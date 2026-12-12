@@ -161,3 +161,86 @@ it('shows 内销不适用 for export rebate in table and drawer for pure domesti
   expect(detail.textContent).toContain('内销不适用');
   expect(detail.textContent).not.toContain('应退 0.00');
 });
+
+it('W28: displays explicit error banners when voiding or converting an expense to payable fails and clears them on close or retry', async () => {
+  const supplier = state.market.suppliers[0];
+  state = applyMistCommand(state, {
+    type: 'cost.expense.register',
+    payload: { category: 'freight', vendor: supplier.name, ref: 'FW-ERR-1', date: '2026-10-15', currency: 'USD', amount: 500, scope: 'shipment', shipmentId: state.fulfillment.shipments[0].id, basis: 'volume' },
+  } as MistCommand, ctx).state;
+  const presented = vi.fn();
+  act(() => root.render(<MistRoot><ToastProvider><OrderActualCostPanel state={state} asOf="2026-10-18" canWrite busy={false} run={run} onErrorPresented={presented} /></ToastProvider></MistRoot>));
+
+  // 1) 作废失败显式渲染错误 Banner，不静默吞错
+  await click(getByRole(host, 'button', { name: '作废 FY-2026-0001' }));
+  let voidDlg = getByRole(document.body, 'dialog', { name: /作废 FY-2026-0001/ });
+  type(getByRole(voidDlg, 'textbox', { name: '作废原因' }), '录错');
+  run.mockRejectedValueOnce(new Error('2026-10 已结账，不能作废该月费用'));
+  await click(getByRole(voidDlg, 'button', { name: '作废' }));
+  expect(getByRole(voidDlg, 'alert').textContent).toContain('2026-10 已结账，不能作废该月费用');
+  expect(presented).toHaveBeenCalledWith('2026-10 已结账，不能作废该月费用');
+
+  // 关闭再打开清空错误 Banner
+  await click(getByRole(voidDlg, 'button', { name: '取消' }));
+  await click(getByRole(host, 'button', { name: '作废 FY-2026-0001' }));
+  voidDlg = getByRole(document.body, 'dialog', { name: /作废 FY-2026-0001/ });
+  expect(queryByRole(voidDlg, 'alert')).toBeNull();
+  await click(getByRole(voidDlg, 'button', { name: '取消' }));
+
+  // 2) 转应付失败显式渲染错误 Banner，下次重试成功清空并关闭
+  await click(getByRole(host, 'button', { name: '转应付 FY-2026-0001' }));
+  const payDlg = getByRole(document.body, 'dialog', { name: '转应付 FY-2026-0001' });
+  type(payDlg.querySelector('input[aria-label="付款到期日"]')!, '2026-11-15');
+  run.mockRejectedValueOnce(new Error('该供应商的发票号 FW-ERR-1 已登记过'));
+  await click(getByRole(payDlg, 'button', { name: '转应付' }));
+  expect(getByRole(payDlg, 'alert').textContent).toContain('该供应商的发票号 FW-ERR-1 已登记过');
+  expect(presented).toHaveBeenCalledWith('该供应商的发票号 FW-ERR-1 已登记过');
+
+  // 下次操作成功清空错误并关闭弹窗
+  run.mockResolvedValueOnce({ result: { id: 'ap-ok' } });
+  await click(getByRole(payDlg, 'button', { name: '转应付' }));
+  expect(queryByRole(document.body, 'dialog', { name: '转应付 FY-2026-0001' })).toBeNull();
+});
+
+it('W28: filters inactive and relation-held suppliers from payable conversion dropdown while keeping future-dated paused suppliers selectable', async () => {
+  const baseSupplier = state.market.suppliers[0];
+  state.market.suppliers = [
+    { ...baseSupplier, id: 'sup-active', code: 'SUP-A', name: '正常货代', status: 'active' },
+    { ...baseSupplier, id: 'sup-future-paused', code: 'SUP-FP', name: '下月暂停货代', status: 'paused', statusFrom: '2026-11-01' },
+    { ...baseSupplier, id: 'sup-paused', code: 'SUP-P', name: '已生效暂停货代', status: 'paused', statusFrom: '2026-10-18' },
+    { ...baseSupplier, id: 'sup-blocked', code: 'SUP-B', name: '停用货代', status: 'blocked', statusFrom: '2026-10-01' },
+    { ...baseSupplier, id: 'sup-held', code: 'SUP-H', name: '冻结货代', status: 'active' },
+  ];
+  state.market.relations = [
+    ...(state.market.relations || []),
+    {
+      id: 'rel-held-sup',
+      name: '冻结货代',
+      category: 'Supplier',
+      customerId: '',
+      supplierId: 'sup-held',
+      country: 'CN',
+      address: '',
+      aliases: [],
+      status: 'active',
+      hold: { reason: '合规复查暂停往来', at: ctx.now, actor: '风控' },
+      contacts: [],
+      createdAt: ctx.now,
+      updatedAt: ctx.now,
+      note: '',
+      fileIds: [],
+    } as any,
+  ];
+  state = applyMistCommand(state, {
+    type: 'cost.expense.register',
+    payload: { category: 'freight', vendor: '冻结货代', ref: 'FW-HOLD-1', date: '2026-10-15', currency: 'USD', amount: 300, scope: 'shipment', shipmentId: state.fulfillment.shipments[0].id, basis: 'volume' },
+  } as MistCommand, ctx).state;
+  render();
+
+  await click(getByRole(host, 'button', { name: '转应付 FY-2026-0001' }));
+  const payDlg = getByRole(document.body, 'dialog', { name: '转应付 FY-2026-0001' });
+  const select = getByRole(payDlg, 'combobox', { name: '收款供应商' }) as HTMLSelectElement;
+  const optionValues = [...select.options].map(o => o.value).filter(Boolean);
+  expect(optionValues).toEqual(['sup-active', 'sup-future-paused']);
+  expect(select.value).toBe('');
+});

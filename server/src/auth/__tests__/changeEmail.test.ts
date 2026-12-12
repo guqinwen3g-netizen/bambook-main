@@ -41,6 +41,7 @@ function createApp(initialEmail = 'old@panda.test') {
         return { ...user };
       }),
     },
+    userVerificationCode: { deleteMany: vi.fn(async () => ({ count: 1 })) },
     userRole: { findMany: vi.fn(async () => []) },
     department: { findMany: vi.fn(async () => []) },
     companyMember: { findFirst: vi.fn(async () => null) },
@@ -58,6 +59,7 @@ function createApp(initialEmail = 'old@panda.test') {
     app,
     auth,
     email,
+    prisma,
     setPasswordHash: (hash: string) => { user.passwordHash = hash; },
     setDuplicate: (fn: (email: string) => any) => { duplicateCheck = fn; },
     getUser: () => user,
@@ -120,5 +122,35 @@ describe('self-service change email (/auth/change-email)', () => {
     expect(res.body.email).toBe('new@panda.test');
     expect(res.body.token).toBeTruthy();
     expect(f.getUser().email).toBe('new@panda.test');
+    expect(f.prisma.userVerificationCode.deleteMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: {
+        OR: expect.arrayContaining([
+          { id: { in: ['access:invite:user-1', 'access:recovery:user-1'] } },
+        ]),
+      },
+    }));
+  });
+
+  it('maps concurrent P2002 unique email conflict to 409 DUPLICATE instead of 500', async () => {
+    const f = createApp('old@panda.test');
+    f.setPasswordHash(await f.auth.hashPassword('Pass123456'));
+    const token = f.auth.signToken({
+      userId: 'user-1',
+      email: 'old@panda.test',
+      displayName: 'Kevin Gu',
+      roles: ['role-sales'],
+      permissions: [],
+      departmentIds: [],
+    });
+    await request(f.app).post('/api/auth/send-code').send({ email: 'race@panda.test', purpose: 'change_email' }).expect(200);
+    const code = /验证码：(\d{6})/.exec((f.email.send.mock.calls[0][0] as { text: string }).text)![1];
+    f.prisma.userAccount.update.mockRejectedValueOnce(Object.assign(new Error('Unique constraint failed'), { code: 'P2002' }));
+
+    const res = await request(f.app)
+      .post('/api/auth/change-email')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ currentPassword: 'Pass123456', newEmail: 'race@panda.test', code });
+    expect(res.status).toBe(409);
+    expect(res.body.error).toBe('DUPLICATE');
   });
 });

@@ -2,11 +2,13 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getByLabelText, getByRole, queryByLabelText } from '@testing-library/dom';
+import { getByLabelText, getByRole, queryByLabelText, queryByRole, within } from '@testing-library/dom';
 import { MistRoot, ToastProvider } from '../../../../components/mist';
+import { PageNavigationGuardContext, usePageNavigationController } from '../../../../components/mist/pageNavigation';
+import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import { applyMistCommand, createMistState, mistBankAccountBalances, type MistContext, type MistState } from '../../../../server/src/shared/mistWorkspace';
 import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform';
-import { FxDialog, newFxDraft, type FxDraft } from './FinanceBankAccounts';
+import { BankAccountDialog, FxDialog, FxPeriodRatesCard, FxRevaluationCard, accountLabel, editAccountDraft, newAccountDraft, newFxDraft, type FxDraft } from './FinanceBankAccounts';
 
 const store = vi.hoisted(() => ({
   state: null as MistState | null,
@@ -14,8 +16,10 @@ const store = vi.hoisted(() => ({
   saving: false,
   pending: null as any,
   run: vi.fn(),
+  marketQuotes: null as any,
 }));
 vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => store }));
+vi.mock('../runtime/marketQuotes', () => ({ useMarketQuotes: () => store.marketQuotes }));
 vi.mock('../runtime/auth', () => {
   const useMistSession = () => ({
     user: { id: 'finance-1', displayName: '财务' },
@@ -87,6 +91,7 @@ beforeEach(() => {
   store.loading = false;
   store.saving = false;
   store.pending = null;
+  store.marketQuotes = null;
   store.run = vi.fn(async (command) => {
     const res = applyMistCommand(store.state!, command, ctx);
     store.state = res.state;
@@ -102,6 +107,7 @@ afterEach(() => {
   act(() => root.unmount());
   host.remove();
   document.body.innerHTML = '';
+  setInterfaceLanguage('zh-CN');
 });
 
 function renderDialog(draft: FxDraft, initialLinks?: Record<string, string>, onClose = vi.fn()) {
@@ -148,15 +154,20 @@ describe('W27 FxDialog CNY purchase & account-switch cleanup', () => {
     selectValue(dialog, '卖出账户', cny.id);
     expect((getByLabelText(dialog, '入账账户') as HTMLSelectElement).value).toBe('');
     expect((getByLabelText(dialog, '交割锁汇合同') as HTMLSelectElement).value).toBe('');
-    expect((getByLabelText(dialog, '卖出原币金额') as HTMLInputElement).value).toBe('');
+    expect((getByLabelText(dialog, '卖出金额') as HTMLInputElement).value).toBe('');
+    expect(dialog.textContent).toContain('卖出账户（人民币）');
+    expect(dialog.textContent).toContain('入账账户（外币）');
+    expect(dialog.textContent).not.toContain('入账本币');
     expect(dialog.textContent).not.toContain('对应到账');
     expect(queryByLabelText(dialog, /分配金额/)).toBeNull();
 
     // Select USD receiving account and execute CNY -> USD purchase
     selectValue(dialog, '入账账户', usd.id);
+    expect(dialog.textContent).toContain('卖出金额（CNY）');
+    expect(dialog.textContent).toContain('入账金额（USD）');
     inputValue(dialog, '银行水单号', 'FX-BUY-USD-01');
-    inputValue(dialog, '卖出原币金额', '7100');
-    inputValue(dialog, '入账本币金额', '1000');
+    inputValue(dialog, '卖出金额', '7100');
+    inputValue(dialog, '入账金额', '1000');
     await act(async () => getByRole(dialog, 'button', { name: '保存结汇' }).click());
 
     expect(store.run).toHaveBeenCalledTimes(1);
@@ -195,7 +206,7 @@ describe('W27 FxDialog CNY purchase & account-switch cleanup', () => {
 
     inputValue(dialog, '银行水单号', 'FX-USD-EUR-01');
     inputValue(dialog, '卖出原币金额', '100');
-    inputValue(dialog, '入账本币金额', '92');
+    inputValue(dialog, '入账金额', '92');
     await act(async () => getByRole(dialog, 'button', { name: '保存结汇' }).click());
     expect(store.run).toHaveBeenCalledTimes(1);
     expect(store.run.mock.calls[0][0].payload.lockId).toBeUndefined();
@@ -217,10 +228,236 @@ describe('W27 FxDialog CNY purchase & account-switch cleanup', () => {
     expect(queryByLabelText(dialog, /分配金额/)).toBeNull();
 
     inputValue(dialog, '银行水单号', 'FX-BUY-DIRECT-01');
-    inputValue(dialog, '卖出原币金额', '710');
-    inputValue(dialog, '入账本币金额', '100');
+    inputValue(dialog, '卖出金额', '710');
+    inputValue(dialog, '入账金额', '100');
     await act(async () => getByRole(dialog, 'button', { name: '保存结汇' }).click());
     expect(store.run).toHaveBeenCalledTimes(1);
     expect(store.run.mock.calls[0][0].payload.receipts).toBeUndefined();
+  });
+});
+
+describe('W28 BankAccountDialog & FxDialog locking, useUnsavedGuard & EN i18n', () => {
+  it('disables currency, openingDate and openingBalance with clear banners when used or openingLocked', () => {
+    const usd = store.state!.bankAccounts!.find(a => a.currency === 'USD' && !a.closed)!;
+    act(() =>
+      root.render(
+        <MistRoot>
+          <ToastProvider>
+            <BankAccountDialog draft={editAccountDraft(usd)} used={false} openingLocked onClose={vi.fn()} />
+          </ToastProvider>
+        </MistRoot>,
+      ),
+    );
+    let dialog = getByRole(document.body, 'dialog', { name: '编辑银行账户' });
+    expect(dialog.textContent).toContain('期初月份已结账');
+    expect((getByLabelText(dialog, '币种') as HTMLInputElement).disabled).toBe(true);
+    expect((getByLabelText(dialog, '期初日期') as HTMLInputElement).disabled).toBe(true);
+    expect((getByLabelText(dialog, '期初余额') as HTMLInputElement).disabled).toBe(true);
+    expect((getByLabelText(dialog, '账户名称') as HTMLInputElement).disabled).toBe(false);
+
+    act(() =>
+      root.render(
+        <MistRoot>
+          <ToastProvider>
+            <BankAccountDialog draft={editAccountDraft(usd)} used openingLocked={false} onClose={vi.fn()} />
+          </ToastProvider>
+        </MistRoot>,
+      ),
+    );
+    dialog = getByRole(document.body, 'dialog', { name: '编辑银行账户' });
+    expect(dialog.textContent).toContain('已有流水或结汇记入');
+    expect((getByLabelText(dialog, '币种') as HTMLInputElement).disabled).toBe(true);
+    expect((getByLabelText(dialog, '期初日期') as HTMLInputElement).disabled).toBe(true);
+    expect((getByLabelText(dialog, '期初余额') as HTMLInputElement).disabled).toBe(true);
+  });
+
+  it('guards BankAccountDialog with useUnsavedGuard (clean exit, revert-to-clean, dirty block, failure restore, success release)', async () => {
+    let navAttempt: ((fn: () => void) => void) | undefined;
+    const onClose = vi.fn();
+    let setOpen!: React.Dispatch<React.SetStateAction<boolean>>;
+    function Guarded() {
+      const nav = usePageNavigationController();
+      navAttempt = nav.attempt;
+      const [open, _setOpen] = React.useState(true);
+      setOpen = _setOpen;
+      return (
+        <MistRoot>
+          <ToastProvider>
+            <PageNavigationGuardContext.Provider value={nav.register}>
+              {open && <BankAccountDialog draft={newAccountDraft()} used={false} onClose={() => { onClose(); _setOpen(false); }} />}
+            </PageNavigationGuardContext.Provider>
+          </ToastProvider>
+        </MistRoot>
+      );
+    }
+    act(() => root.render(<Guarded />));
+
+    // 干净态退出不误弹
+    let dialog = getByRole(document.body, 'dialog', { name: '新增银行账户' });
+    const cleanUnload = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(cleanUnload);
+    expect(cleanUnload.defaultPrevented).toBe(false);
+    await act(async () => within(dialog).getByRole('button', { name: '取消' }).click());
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+
+    // 重开 -> 改脏后还原回原值 -> 恢复干净态不误弹
+    act(() => setOpen(true));
+    dialog = getByRole(document.body, 'dialog', { name: '新增银行账户' });
+    inputValue(dialog, '账户名称', '临时账户');
+    inputValue(dialog, '账户名称', '');
+    await act(async () => within(dialog).getByRole('button', { name: '取消' }).click());
+    expect(onClose).toHaveBeenCalledTimes(2);
+    expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+
+    // 改脏 -> 拦截 beforeunload / 站内导航 / Escape / 取消；失败 restore()，成功 release()
+    act(() => setOpen(true));
+    dialog = getByRole(document.body, 'dialog', { name: '新增银行账户' });
+    inputValue(dialog, '账户名称', '新港元户');
+    selectValue(dialog, '开户行', '中国银行');
+    inputValue(dialog, '银行账号', '62229999');
+    selectValue(dialog, '币种', 'HKD');
+    inputValue(dialog, '期初余额', '100');
+
+    const dirtyUnload = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(dirtyUnload);
+    expect(dirtyUnload.defaultPrevented).toBe(true);
+    const blockedNav = vi.fn();
+    await act(async () => navAttempt!(blockedNav));
+    expect(blockedNav).not.toHaveBeenCalled();
+    let confirm = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+    await act(async () => within(confirm).getByRole('button', { name: '继续编辑' }).click());
+
+    await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+    confirm = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+    await act(async () => within(confirm).getByRole('button', { name: '继续编辑' }).click());
+
+    store.run.mockRejectedValueOnce(new Error('账号已存在'));
+    await act(async () => within(dialog).getByRole('button', { name: '保存账户' }).click());
+    expect(dialog.textContent).toContain('账号已存在');
+    const failUnload = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(failUnload);
+    expect(failUnload.defaultPrevented).toBe(true);
+
+    await act(async () => within(dialog).getByRole('button', { name: '保存账户' }).click());
+    expect(onClose).toHaveBeenCalledTimes(3);
+    expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+    const afterUnload = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(afterUnload);
+    expect(afterUnload.defaultPrevented).toBe(false);
+  });
+
+  it('guards FxDialog with useUnsavedGuard across clean exit, link-clear revert, dirty block, failure restore, and success release', async () => {
+    let navAttempt: ((fn: () => void) => void) | undefined;
+    const onClose = vi.fn();
+    let setOpen!: React.Dispatch<React.SetStateAction<boolean>>;
+    const draft = newFxDraft('settlement', store.state!);
+    function Guarded() {
+      const nav = usePageNavigationController();
+      navAttempt = nav.attempt;
+      const [open, _setOpen] = React.useState(true);
+      setOpen = _setOpen;
+      return (
+        <MistRoot>
+          <ToastProvider>
+            <PageNavigationGuardContext.Provider value={nav.register}>
+              {open && <FxDialog state={store.state!} draft={draft} onClose={() => { onClose(); _setOpen(false); }} />}
+            </PageNavigationGuardContext.Provider>
+          </ToastProvider>
+        </MistRoot>
+      );
+    }
+    act(() => root.render(<Guarded />));
+
+    // 干净态直接退出
+    let dialog = getByRole(document.body, 'dialog', { name: '登记结汇' });
+    const cleanUnload = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(cleanUnload);
+    expect(cleanUnload.defaultPrevented).toBe(false);
+    await act(async () => within(dialog).getByRole('button', { name: '取消' }).click());
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // 填写到账分配金额后再清空 -> 还原干净态不误弹
+    act(() => setOpen(true));
+    dialog = getByRole(document.body, 'dialog', { name: '登记结汇' });
+    const linkInput = getByLabelText(dialog, /分配金额/) as HTMLInputElement;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(linkInput, '100');
+      linkInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(linkInput, '');
+      linkInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => within(dialog).getByRole('button', { name: '取消' }).click());
+    expect(onClose).toHaveBeenCalledTimes(2);
+    expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+
+    // 改脏 -> 拦截 beforeunload / 站内导航 / Escape；失败 restore()；成功 release()
+    act(() => setOpen(true));
+    dialog = getByRole(document.body, 'dialog', { name: '登记结汇' });
+    inputValue(dialog, '银行水单号', 'FX-GUARD-01');
+    inputValue(dialog, '卖出原币金额', '100');
+    inputValue(dialog, '入账本币金额', '710');
+
+    const dirtyUnload = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(dirtyUnload);
+    expect(dirtyUnload.defaultPrevented).toBe(true);
+    const blockedNav = vi.fn();
+    await act(async () => navAttempt!(blockedNav));
+    expect(blockedNav).not.toHaveBeenCalled();
+    let confirm = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+    await act(async () => within(confirm).getByRole('button', { name: '继续编辑' }).click());
+
+    await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+    confirm = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+    await act(async () => within(confirm).getByRole('button', { name: '继续编辑' }).click());
+
+    store.run.mockRejectedValueOnce(new Error('水单号重复'));
+    await act(async () => within(dialog).getByRole('button', { name: '保存结汇' }).click());
+    expect(dialog.textContent).toContain('水单号重复');
+    const failUnload = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(failUnload);
+    expect(failUnload.defaultPrevented).toBe(true);
+
+    await act(async () => within(dialog).getByRole('button', { name: '保存结汇' }).click());
+    expect(onClose).toHaveBeenCalledTimes(3);
+    expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+  });
+
+  it('translates accountLabel tail suffix and FX_REVAL_KIND_LABEL in en-US mode without bare Chinese chrome', async () => {
+    await ensureEnglishCatalogue();
+    setInterfaceLanguage('en-US');
+    const usd = store.state!.bankAccounts!.find(a => a.currency === 'USD' && !a.closed)!;
+    const label = accountLabel(usd);
+    expect(label).not.toContain('尾号');
+    expect(label).toContain('0001');
+
+    (store.state as any).fxPeriodRates = [
+      { id: 'r1', currency: 'USD', month: '2026-01', rate: '7.500000', source: '中国人民银行中间价', actor: 'Finance', createdAt: '2026-01-31T00:00:00Z' },
+    ];
+    store.marketQuotes = {
+      fx: [
+        { currency: 'USD', settlementBuy: 7.1, publishedAt: '2026-01-31T02:00:00Z', source: 'BOC' },
+      ],
+    };
+    act(() =>
+      root.render(
+        <MistRoot>
+          <ToastProvider>
+            <FxPeriodRatesCard />
+            <FxRevaluationCard />
+          </ToastProvider>
+        </MistRoot>,
+      ),
+    );
+    expect(host.textContent).not.toContain('外币银行存款');
+    expect(host.textContent).not.toContain('外币应收');
+    expect(host.textContent).toContain('PBOC central parity');
+    expect(host.textContent).toContain('recorded rate higher by');
+    expect(host.textContent).not.toContain('中国人民银行中间价');
+    expect(host.textContent).not.toContain('偏高');
+    expect(host.textContent).not.toContain('recorded rate 高');
+    expect(host.textContent).not.toContain('recorded rate 低');
   });
 });

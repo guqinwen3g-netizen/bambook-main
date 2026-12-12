@@ -1,5 +1,5 @@
 import React from 'react';
-import { isEnglishCatalogueLoaded, uiText, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
+import { isEnglishCatalogueLoaded, ui, uiText, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { View } from '../../../../../types';
 import { Banner, Button, Card, CardHeader, KeyValue, Mono, Pill, UploadZone, useToast } from '../../../../../components/mist';
 import { canEditPlatformClaimDraft, getPlatformClaimSourceOptions, platformCreditEffectiveAmount, platformCreditRemaining, type PlatformClaim, type PlatformClaimDisposition, type PlatformCommand } from '../../../../../server/src/shared/mistPlatform';
@@ -189,13 +189,13 @@ export function ClaimsPage() {
   return <>
     <ModuleWorkbench
       showWorkspaceError={false}
-      title={uiText("售后索赔")}
+      title="售后索赔"
       rows={rows}
       searchText={row => JSON.stringify([row.code, row.problem, platformLabel[row.state]])}
       columns={[
         { key: 'code', header: '案件', render: row => <Mono>{row.code}</Mono> },
         { key: 'problem', header: '客诉问题', render: row => row.problem },
-        { key: 'count', header: '处置', render: row => row.dispositions.length + ' 条' },
+        { key: 'count', header: '处置', render: row => ui`${row.dispositions.length} 条` },
         { key: 'state', header: '状态', render: row => platformStatus(row.state) },
       ]}
       create={claimCreateSpec}

@@ -17,6 +17,21 @@ const link = () => new URL(messages.at(-1).text.match(/https:\/\/example\.test\/
 const completeInput = (url=link()) => ({email:url.searchParams.get('email')!,kind:'recovery' as const,token:url.hash.slice(1),password});
 const app = () => { const a=express();a.use(express.json());a.use('/access',accountAccessRouter(db,options()));return a; };
 
+const matchesCodeWhere = (record: any, where: any): boolean => {
+  if (!where) return true;
+  if (Array.isArray(where.OR)) return where.OR.some((branch: any) => matchesCodeWhere(record, branch));
+  if (where.id !== undefined) {
+    if (typeof where.id === 'string' && record.id !== where.id) return false;
+    if (typeof where.id === 'object' && Array.isArray(where.id.in) && !where.id.in.includes(record.id)) return false;
+  }
+  if (where.email !== undefined && record.email !== where.email) return false;
+  if (where.purpose !== undefined) {
+    if (typeof where.purpose === 'string' && record.purpose !== where.purpose) return false;
+    if (typeof where.purpose === 'object' && Array.isArray(where.purpose.in) && !where.purpose.in.includes(record.purpose)) return false;
+  }
+  return true;
+};
+
 beforeEach(() => {
  vi.clearAllMocks();messages=[];records=new Map();
  user={id:'employee',email:'staff@example.test',status:'active',deletedAt:null,platformRole:null,companyMembers:[member()],roles:[{roleId:'staff'}],metadata:{},passwordHash:'old'};
@@ -24,13 +39,31 @@ beforeEach(() => {
   $executeRaw:vi.fn(async()=>0),
   userAccount:{
    findUnique:vi.fn(async()=>user),
-   findFirst:vi.fn(async({where}:any)=>user?.email===where.email.equals?user:null),
+   findFirst:vi.fn(async({where}:any)=>user?.email?.toLowerCase()===where.email.equals.toLowerCase()?user:null),
    update:vi.fn(async({data}:any)=>Object.assign(user,data)),
   },
   userVerificationCode:{
-   upsert:vi.fn(async({where,create,update}:any)=>{const k=key(where);const r=records.has(k)?{...records.get(k),...update}:{issuedAt:new Date(),attempts:0,consumedAt:null,...create};records.set(k,r);return r;}),
+   create:vi.fn(async({data}:any)=>{
+    for(const existing of records.values()){
+     if(existing.id===data.id)throw Object.assign(new Error('Unique constraint failed on id'),{code:'P2002',meta:{target:['id']}});
+     if(existing.email===data.email&&existing.purpose===data.purpose)throw Object.assign(new Error('Unique constraint failed on email_purpose'),{code:'P2002',meta:{target:['email','purpose']}});
+    }
+    const r={issuedAt:new Date(),attempts:0,consumedAt:null,...data};
+    records.set(`${r.email}:${r.purpose}`,r);
+    return r;
+   }),
+   upsert:vi.fn(async({where,create,update}:any)=>{
+    const k=key(where);
+    if(records.has(k)){
+     const next={...records.get(k),...update};
+     for(const [ok,existing] of records.entries())if(ok!==k&&existing.id===next.id)throw Object.assign(new Error('Unique constraint failed on id'),{code:'P2002',meta:{target:['id']}});
+     records.set(k,next);return next;
+    }
+    for(const existing of records.values())if(existing.id===create.id)throw Object.assign(new Error('Unique constraint failed on id'),{code:'P2002',meta:{target:['id']}});
+    const r={issuedAt:new Date(),attempts:0,consumedAt:null,...create};records.set(k,r);return r;
+   }),
    findUnique:vi.fn(async({where}:any)=>records.get(key(where))??null),
-   deleteMany:vi.fn(async({where}:any)=>{for(const[k,r]of records)if(r.email===where.email&&where.purpose.in.includes(r.purpose))records.delete(k);return{count:1};}),
+   deleteMany:vi.fn(async({where}:any)=>{let count=0;for(const[k,r]of [...records.entries()])if(matchesCodeWhere(r,where)){records.delete(k);count++;}return{count};}),
   },
   auditLog:{create:vi.fn(async({data}:any)=>data)},
  };
@@ -175,6 +208,46 @@ describe('company employee password recovery',()=>{
   const res=await request(a).post('/access/request').send({email:user.email});
   expect(res.status).toBe(200);
   expect(res.body).toEqual({ok:true,retryAfterSeconds:60,message:'申请已提交，请查收邮件。'});
+ });
+
+ it('heals stale primary-key verification rows after email change for both recovery and invite resend without P2002',async()=>{
+  const service=createAccountAccessService(db,options());
+  // 1. 旧邮箱申请找回密码，留下 id = access:recovery:employee, email = old@example.test
+  user.email='old@example.test';
+  expect((await service.deliver(user.id,'recovery')).status).toBe('sent');
+  const oldRecovery=completeInput();
+  expect(records.get('old@example.test:account-access-recovery')?.id).toBe('access:recovery:employee');
+
+  // 2. 换绑到新邮箱（且模拟旧主键行尚未清理），冷却结束后再用新邮箱找回密码不应撞 P2002
+  user.email='new@example.test';
+  user.metadata.accountMailWindow.lastAt=Date.now()-61000;
+  expect((await service.deliver(user.id,'recovery')).status).toBe('sent');
+  expect(records.has('old@example.test:account-access-recovery')).toBe(false);
+  expect(records.get('new@example.test:account-access-recovery')?.id).toBe('access:recovery:employee');
+  expect(await service.complete(oldRecovery)).toMatchObject({ok:false,code:'ACCESS_LINK_INVALID'});
+  expect(await service.complete(completeInput())).toMatchObject({ok:true,platform:false});
+
+  // 3. 邀请场景：员工曾以旧邮箱收邀请，且目标新邮箱残留了另一旧账号的邀请码行，改邮箱后重发邀请仍成功且可完成激活
+  user.metadata={forceChangePassword:true};
+  user.email='invite-old@example.test';
+  expect((await service.deliver(user.id,'invite')).status).toBe('sent');
+  records.set('invite-new@example.test:account-access-invite',{
+   id:'access:invite:former-user',
+   email:'invite-new@example.test',
+   purpose:'account-access-invite',
+   codeHash:'stale-hash',
+   issuedAt:new Date(0),
+   expiresAt:new Date(Date.now()+3600_000),
+   attempts:0,
+   consumedAt:null,
+  });
+  user.email='invite-new@example.test';
+  user.metadata.accountMailWindow.lastAt=Date.now()-61000;
+  expect((await service.deliver(user.id,'invite')).status).toBe('sent');
+  expect(records.has('invite-old@example.test:account-access-invite')).toBe(false);
+  expect(records.get('invite-new@example.test:account-access-invite')?.id).toBe('access:invite:employee');
+  const inviteUrl=link();
+  expect(await service.complete({email:inviteUrl.searchParams.get('email')!,kind:'invite',token:inviteUrl.hash.slice(1),password})).toMatchObject({ok:true,platform:false});
  });
 
 });

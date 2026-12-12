@@ -213,13 +213,23 @@ export function orderDueSummary(order: { due: string }, lines: ReadonlyArray<{ d
   return dates.length === 1 ? dates[0] : `${dates[0]} ~ ${dates[dates.length - 1]}`;
 }
 
-/** 付款凭证能否在付款凭证页冲回：返回不能冲回的原因，可冲回时返回 null。供应商付款生成的凭证走应付冲回。 */
-export function mistPaymentReverseBlock(state: Pick<MistState, 'payments' | 'payables'>, v: MistPayment): string | null {
+/** 付款凭证能否在付款凭证页冲回：返回不能冲回的原因，可冲回时返回 null。供应商付款生成的凭证走应付冲回；已结束客诉的客户退款凭证不能冲回。 */
+export function mistPaymentReverseBlock(state: Pick<MistState, 'payments' | 'payables'> & Partial<Pick<MistState, 'platform'>>, v: MistPayment): string | null {
   if ((state.payables?.payments || []).some(x => x.paymentId === v.id) || (state.payables?.prepaymentMoves || []).some(x => x.paymentId === v.id)) {
     return '供应商付款生成的凭证请在应付页冲回供应商付款';
   }
   if (v.reversalOf || !(v.amount > 0) || (!v.origin && v.ref.startsWith('冲回'))) return '反向冲回凭证不能再次冲回';
   if (state.payments.some(x => x.reversalOf === v.id)) return v.code + ' 已冲回';
+  const closedClaimRefund = (state.platform?.creditApplications || []).some(a => {
+    if (a.paymentId !== v.id) return false;
+    const kind = (a as { kind?: unknown }).kind;
+    if (kind !== undefined && kind !== 'refund') return false;
+    const credit = (state.platform?.credits || []).find(c => c.id === a.creditId);
+    if (!credit) return false;
+    const claim = (state.platform?.claims || []).find(c => c.id === credit.claimId);
+    return claim?.state === 'Closed' || claim?.state === 'Cancelled';
+  });
+  if (closedClaimRefund) return '索赔案件已结束，不能冲回客户退款凭证；请人工核对与客户的往来';
   return null;
 }
 

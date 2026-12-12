@@ -4,6 +4,7 @@ import {createRoot,type Root} from 'react-dom/client';
 import {beforeEach,afterEach,it,expect,vi} from 'vitest';
 import {getByRole,getByText,getAllByRole,getByLabelText} from '@testing-library/dom';
 import {MistRoot} from '../../../../../components/mist';
+import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../../services/interfaceLanguage';
 import {createMistState} from '../../../../../server/src/shared/mistWorkspace';
 import {Nav} from '../../nav';
 const store=vi.hoisted(()=>({value:null as any,canWrite:true,csv:vi.fn()}));
@@ -312,4 +313,48 @@ it('W13: renders original amount and open balance columns with tabular mist-num 
   const numSpans = [...table.querySelectorAll('.mist-num')].map(el => el.textContent || '');
   expect(numSpans.some(text => text.includes('USD'))).toBe(true);
   expect(numSpans.length).toBeGreaterThanOrEqual(4);
+});
+
+it('W28: translates missing credit source, collection count, and promise status in en-US detail view', async () => {
+  store.value.state.platform.creditApplications.push({
+    id: 'apply-missing',
+    creditId: 'missing-credit-id',
+    invoiceId: 'a',
+    amount: 5,
+    at: '2026-10-02',
+    actor: 'Finance',
+  });
+  store.value.state.crm.followUps.push({
+    id: 'fu-1',
+    customerId: 'customer',
+    method: 'email',
+    at: '2026-10-03T08:00:00Z',
+    actor: 'Sales',
+    content: 'Follow-up sent',
+    link: { kind: 'invoice', id: 'a' },
+    collection: { level: 2, promisedDate: '2000-02-01', promisedAmount: 50, currency: 'USD', openAtLog: 70 },
+  });
+  route.id = 'a';
+  try {
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    render();
+    expect(host.textContent).toContain('Credit source not found');
+    expect(host.textContent).not.toContain('贷项来源未找到');
+    expect(host.textContent).toContain('Collection records · 1');
+    expect(host.textContent).not.toContain('催收记录');
+    expect(host.textContent).not.toContain('1 次');
+    expect(host.textContent).toContain('Broken');
+    expect(host.textContent).not.toContain('承诺未兑现');
+    expect(host.textContent).toContain('· Not received 70.00 USD at registration');
+    expect(host.textContent).not.toContain('登记时未收');
+    const collectionBlock = [...host.querySelectorAll<HTMLElement>('[data-detail-block]')].find(el => (el.textContent || '').includes('Collection records'));
+    expect(collectionBlock).toBeTruthy();
+    expect(collectionBlock!.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
 });

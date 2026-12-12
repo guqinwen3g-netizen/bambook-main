@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import { LayoutGrid } from 'lucide-react';
 import { MistAppShell, MistSidebarPresentation, MistTopbar } from './shell';
+import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../services/interfaceLanguage';
 
 it('opens the mobile navigation from the topbar, closes it after navigating, and offers a back button on sub pages', () => {
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -208,6 +209,50 @@ it('invokes onPrefetch when hovering or focusing sidebar nav items', () => {
     expect(prefetch).toHaveBeenCalledWith('quotations');
   } finally {
     act(() => root.unmount());
+    host.remove();
+  }
+});
+
+it('W28: translates topbar back button and sidebar workspace caption aria-labels in en-US', async () => {
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    act(() => root.render(
+      <MistAppShell
+        collapsed={false}
+        sidebar={<MistSidebarPresentation
+          sections={[{ id: 'g', label: '我的事务', items: [{ id: 'orders', label: '订单管理', icon: LayoutGrid }] }]}
+          activeId="orders"
+          onNavigate={() => {}}
+          collapsed={false}
+          onToggleCollapsed={() => {}}
+          workspace={{ symbol: 'S', name: 'Sales Dept', caption: '当前部门', onClick: () => {} }}
+          account={{ name: 'Alice' }}
+        />}
+        topbar={() => <MistTopbar crumbs={[{ label: '订单履约' }, { label: '订单管理' }, { label: 'SO-1' }]} onBack={() => {}} backLabel="返回订单管理" />}
+      >
+        <p>Body</p>
+      </MistAppShell>,
+    ));
+    const backBtn = host.querySelector<HTMLButtonElement>('.mist-top-back')!;
+    expect(backBtn.getAttribute('aria-label')).toBe('Back to Orders');
+    expect(backBtn.getAttribute('title')).toBe('Back to Orders');
+    expect(backBtn.getAttribute('aria-label')).not.toMatch(/[\u4e00-\u9fff]/);
+    const wsBtn = host.querySelector<HTMLButtonElement>('.mist-ws')!;
+    expect(wsBtn.getAttribute('aria-label')).toBe('Sales Dept · Current department');
+    expect(wsBtn.getAttribute('aria-label')).not.toMatch(/[\u4e00-\u9fff]/);
+  } finally {
+    act(() => {
+      setInterfaceLanguage('zh-CN');
+      root.unmount();
+    });
+    localStorage.removeItem('bambook.device.locale');
     host.remove();
   }
 });

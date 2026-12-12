@@ -558,3 +558,79 @@ it('computes decimal partial loan returns, overdue/lent pipeline counts, and pre
   localStorage.removeItem('bambook.device.locale');
  }
 });
+
+it('W28: translates QC delete blocker tooltip, return-to-factory action, and timeline movement labels in en-US', async () => {
+  const state = store.state!;
+  state.fulfillment.samples.push({
+    id: 'smp-en-1',
+    code: 'SMP-EN-1',
+    name: 'Linen Swatch',
+    category: '面料',
+    form: '米样',
+    unit: '米',
+    quantity: 5,
+    available: 2,
+    location: 'Rack A',
+    positions: [{ location: 'Rack A', available: 2 }],
+    color: 'Ivory',
+    size: '',
+    source: { kind: 'manual', description: 'Mill sample' },
+    fileIds: [],
+    note: '',
+    createdAt: '2026-10-01T08:00:00Z',
+  } as any);
+  state.fulfillment.qcTasks.push({
+    id: 'qc-link-1',
+    code: 'QC-EN-1',
+    sampleId: 'smp-en-1',
+    source: { kind: 'version', devId: 'd-1', versionId: 'v-1' },
+    domain: 'fabric',
+    kind: 'sample',
+    factory: 'Mill A',
+    location: 'Room 1',
+    contact: '',
+    due: '2026-10-10',
+    requestedBy: 'Sam',
+    assignee: '',
+    state: 'pending',
+    reportIds: [],
+    createdAt: '2026-10-02T08:00:00Z',
+  } as any);
+  state.fulfillment.sampleMovements.push(
+    { id: 'mv-1', sampleId: 'smp-en-1', kind: 'receive', quantity: 5, person: 'Sam', location: 'Rack A', note: '', at: '2026-10-01T08:00:00Z', actor: 'Sam' },
+    { id: 'mv-2', sampleId: 'smp-en-1', kind: 'send', quantity: 2, person: 'Buyer A', location: 'Rack A', note: '', fee: { amount: 25, currency: 'USD' }, at: '2026-10-03T08:00:00Z', actor: 'Sam' },
+    { id: 'mv-3', sampleId: 'smp-en-1', kind: 'returnFactory', quantity: 1, person: 'Mill A', location: 'Rack A', note: 'Remake', at: '2026-10-04T08:00:00Z', actor: 'Sam' },
+  );
+
+  try {
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    render('smp-en-1');
+    const detail = host.querySelector<HTMLElement>('[data-sample-detail]')!;
+    expect(detail).toBeTruthy();
+
+    const deleteBtn = [...detail.querySelectorAll<HTMLButtonElement>('button')].find(b => b.disabled && /Delete/i.test(b.textContent || ''))!;
+    expect(deleteBtn).toBeTruthy();
+    expect(deleteBtn.getAttribute('title')).toBe('Samples linked to a QC inspection task cannot be deleted');
+    expect(deleteBtn.getAttribute('title')).not.toContain('Linked  QC');
+    expect(deleteBtn.getAttribute('title')).not.toMatch(/[\u4e00-\u9fff]/);
+
+    expect(detail.textContent).toContain('Return to factory');
+    expect(detail.textContent).not.toContain('退还工厂');
+
+    const timelineText = detail.querySelector('.mist-timeline')!.textContent || '';
+    expect(timelineText).toContain('Stock in');
+    expect(timelineText).toContain('Sent');
+    expect(timelineText).toContain('Return to factory');
+    expect(timelineText).not.toContain('入库');
+    expect(timelineText).not.toContain('寄出');
+    expect(timelineText).not.toContain('退还工厂');
+    expect(timelineText).not.toContain('寄样费');
+    expect(timelineText).not.toMatch(/[\u4e00-\u9fff]/);
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
+});

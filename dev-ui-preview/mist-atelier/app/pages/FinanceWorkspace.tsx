@@ -18,6 +18,7 @@ import { ActionBar, businessWhen, DetailBlock, DetailBody, ListDetail, ListDetai
 import { downloadMistCsv } from './OrderListPage';
 import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform';
 import { payableSources, supplierPayableSummary } from '../../../../server/src/shared/mistPayables';
+import { monthLocked } from '../../../../server/src/shared/mistPeriodClose';
 export { FinancePayables } from './FinancePayables';
 
 export type FinanceArea = 'receivables' | 'payables' | 'records' | 'accounts';
@@ -102,7 +103,7 @@ export function FinanceRecords({ onReceipt }: { onReceipt: (id: string) => void 
     ]} />
     {current.receipt && <DetailBlock title={uiText("到账用途")}><Facts items={[{ label: '当前未分配', value: money(current.receipt.remaining, current.currency) }, { label: '原始到账', value: money(current.amount, current.currency) }]} />
       {allocations.map(a => { const i = state?.invoices.find(i => i.id === a.invoiceId); return <div className="mist-col" key={a.id}><div className="mist-row mist-module-actions"><Mono>{i?.code || '来源票据未找到'}</Mono><span className="mist-num">{money(a.amount, a.currency)}</span>{i && <Button size="sm" onClick={() => go('payment-vouchers', i.id)}>{uiText("查看票据")}</Button>}</div><span className="mist-note">{a.createdAt} · {a.actor}{uiText(a.payerBasis ? ` · ${a.payerBasis}` : '')}</span></div>; })}
-      {factoryUses.map(use=><div className="mist-row" key={use.id}><span>{uiText('工厂补偿')} · {use.claimCode}</span><span>{money(use.amount,use.currency)}</span><Button size="sm" onClick={()=>go('claims',use.claimId)}>{uiText('查看索赔案件')}</Button></div>)}
+      {factoryUses.map(use=><div className="mist-row" style={{ flexWrap: 'wrap' }} key={use.id}><span>{uiText('工厂补偿')} · {use.claimCode}</span><span>{money(use.amount,use.currency)}</span><Button size="sm" onClick={()=>go('claims',use.claimId)}>{uiText('查看索赔案件')}</Button></div>)}
     </DetailBlock>}
     {!current.receipt&&<Facts items={[{label:'业务来源',value:paymentPurpose}]}/>}
   </DetailBody> : <EmptyState compact title={uiText(route.id ? '未找到交易记录' : '交易详情')} />;
@@ -122,7 +123,7 @@ export function FinanceRecords({ onReceipt }: { onReceipt: (id: string) => void 
     <Segmented value={currency} onChange={setCurrency} options={[{ value: 'all', label: '全部币种' }, ...currencies.map(c => ({ value: c, label: c }))]} />
     {assignDialog}
     <ListDetail drawerOpen={drawer && !!current} drawerTitle={current?.code || '交易详情'} onDrawerClose={() => setDrawer(false)} detail={detail} summary={summary} list={<Card><DataTable ariaLabel={uiText("收付款记录")} rows={shown} columns={columns} loading={loading} selectedKey={selected} rowKey={r => r.id} onRowClick={r => { setSelected(r.id); setDrawer(true); go('payment-vouchers', r.id, { section: recordSection(direction) }, { keepScroll: true }); }} empty={<EmptyState title={uiText(rows.length ? '没有符合条件的收付款记录' : '还没有收付款记录')} action={rows.length ? <Button onClick={() => { setQuery(''); changeDirection('all'); setCurrency('all'); }}>{uiText("清除筛选")}</Button> : undefined} />} /></Card>} />
-    {partials.length>0 && <Card><CardHeader title={uiText('部分可见到账')} /><div className="mist-card-body mist-col" role="list" aria-label={uiText('部分可见到账')}>{partials.map(item=><div className="mist-row" role="listitem" key={item.id}><Mono>{item.code}</Mono><span>{item.date} · {item.payer}</span><span className="mist-spacer"/><span>{uiText('本范围已核销')} {money(item.visibleAllocatedAmount,item.currency)}</span>{item.hiddenCount>0 && <span>{uiText('另含其他范围业务')}</span>}</div>)}</div></Card>}
+    {partials.length>0 && <Card><CardHeader title={uiText('部分可见到账')} /><div className="mist-card-body mist-col" role="list" aria-label={uiText('部分可见到账')}>{partials.map(item=><div className="mist-row" style={{ flexWrap: 'wrap' }} role="listitem" key={item.id}><Mono>{item.code}</Mono><span>{item.date} · {item.payer}</span><span className="mist-spacer"/><span>{uiText('本范围已核销')} {money(item.visibleAllocatedAmount,item.currency)}</span>{item.hiddenCount>0 && <span>{uiText('另含其他范围业务')}</span>}</div>)}</div></Card>}
   </div>;
 }
 
@@ -147,15 +148,21 @@ export function FinanceAccounts() {
   React.useEffect(() => { if (routedFx) fxCardRef.current?.scrollIntoView?.({ block: 'nearest' }); }, [routedFx?.id]);
   const currencies = new Set((state?.bankAccounts || []).map(a => a.currency)), canSettle = currencies.size >= 2;
   const bank = state ? mistBankAccountBalances(state) : { accounts: [], unassigned: { receipts: 0, payments: 0 } }, unassigned = bank.unassigned.receipts + bank.unassigned.payments;
-  const used = (id?: string) => !!id && !!bank.accounts.find(a => a.account.id === id && a.receiptCount + a.paymentCount > 0);
+  const used = (id?: string) => !!id && (
+    !!bank.accounts.find(a => a.account.id === id && a.receiptCount + a.paymentCount > 0)
+    || (state?.fxRecords || []).some(r => !r.reversed && (r.fromAccountId === id || r.toAccountId === id))
+  );
+  const editingAccount = editing?.id ? (state?.bankAccounts || []).find(a => a.id === editing.id) : undefined;
+  const editingOpeningLocked = Boolean(state && editingAccount?.openingDate && monthLocked(state, editingAccount.openingDate.slice(0, 7)));
+  const isCnyPurchase = (r: MistFxRecord) => r.kind === 'settlement' && (r.currency || '').trim().toUpperCase() === 'CNY';
   const [viewing, setViewing] = React.useState(''), viewingRow = bank.accounts.find(r => r.account.id === viewing);
   const routedLockRemaining = routedFx && routedFx.kind === 'lock' && !routedFx.reversed && state ? mistFxLockUsage(state, routedFx.id).remaining : 0;
   return <div className="mist-col">
     {!bank.accounts.length ? <Banner variant="notice" tone="warn" title={uiText("还没有登记公司银行账户")} />
       : unassigned > 0 ? <Banner variant="status" tone="warn" title={ui`待归属 · ${unassigned}`}>{uiText("余额未含待归属流水")}</Banner> : null}
-    <ActionBar actions={[{ label: '新增账户', onClick: () => setEditing(newAccountDraft()), hidden:!canWrite }, { label: '查看未归属流水', onClick: () => go('payment-vouchers', undefined, { section: 'records:unassigned' }), hidden: !unassigned }, { label: '登记锁汇', onClick: () => setFx(newFxDraft('lock', state)), hidden:!canLock }, { label: '登记结汇', onClick: () => setFx(newFxDraft('settlement', state)), hidden:!canWrite, reason:canSettle ? undefined : '先登记原币和本币两个不同币种的账户' }]} />
+    <ActionBar actions={[{ label: '新增账户', onClick: () => setEditing(newAccountDraft()), hidden:!canWrite }, { label: '查看未归属流水', onClick: () => go('payment-vouchers', undefined, { section: 'records:unassigned' }), hidden: !unassigned }, { label: '登记锁汇', onClick: () => setFx(newFxDraft('lock', state)), hidden:!canLock }, { label: '登记结汇', onClick: () => setFx(newFxDraft('settlement', state)), hidden:!canWrite, reason:canSettle ? undefined : uiText('先登记原币和本币两个不同币种的账户') }]} />
     <Card><DataTable ariaLabel={uiText("公司银行账户")} rows={bank.accounts} rowKey={r => r.account.id} loading={loading} onRowClick={r => setViewing(r.account.id)} columns={[
-      { key: 'account', header: '账户', width: 'minmax(200px,1.6fr)', render: r => <ObjectCell name={<><Mono>{r.account.code}</Mono> {r.account.name}</>} meta={`${r.account.bankName} · ${r.account.accountNo} · 期初日 ${r.account.openingDate}`} /> },
+      { key: 'account', header: '账户', width: 'minmax(200px,1.6fr)', render: r => <ObjectCell name={<><Mono>{r.account.code}</Mono> {r.account.name}</>} meta={`${r.account.bankName} · ${r.account.accountNo} · ${ui`期初日 ${r.account.openingDate}`}`} /> },
       { key: 'opening', header: '期初', width: '150px', align: 'right', hideOnMobile: true, render: r => <span className="mist-num">{money(r.account.openingBalance, r.account.currency)}</span> },
       { key: 'in', header: '归属到账', width: '150px', align: 'right', hideOnMobile: true, render: r => <span className="mist-num" title={ui`${r.receiptCount} 笔`}>{money(r.receipts, r.account.currency)}</span> },
       { key: 'out', header: '归属付款', width: '150px', align: 'right', hideOnMobile: true, render: r => <span className="mist-num" title={ui`${r.paymentCount} 笔`}>{money(r.payments, r.account.currency)}</span> },
@@ -167,19 +174,23 @@ export function FinanceAccounts() {
       footer={<><Button onClick={() => setViewing('')}>{uiText("关闭")}</Button>{canWrite && <Button variant="primary" onClick={() => { setViewing(''); setEditing(editAccountDraft(viewingRow.account)); }}>{uiText("编辑")}</Button>}</>}>
       <Facts items={[{ label: '开户行', value: viewingRow.account.bankName }, { label: '账号', value: viewingRow.account.accountNo }, { label: '币种', value: viewingRow.account.currency }, { label: '期初日', value: viewingRow.account.openingDate }, { label: '期初余额', value: money(viewingRow.account.openingBalance, viewingRow.account.currency) }, { label: '账户余额', value: money(viewingRow.balance, viewingRow.account.currency) }, { label: '归属到账', value: ui`${money(viewingRow.receipts, viewingRow.account.currency)} · ${viewingRow.receiptCount} 笔` }, { label: '归属付款', value: ui`${money(viewingRow.payments, viewingRow.account.currency)} · ${viewingRow.paymentCount} 笔` }]} />
     </Dialog>}
-    {editing && <BankAccountDialog draft={editing} used={used(editing.id)} onClose={() => setEditing(null)} />}
+    {editing && <BankAccountDialog draft={editing} used={used(editing.id)} openingLocked={editingOpeningLocked} onClose={() => setEditing(null)} />}
     <div ref={fxCardRef} className="mist-col" style={{ gap: 10 }}>
       {routedFx && <Banner variant="status" tone="accent" title={ui`${routedFx.code} · ${routedFx.ref}`} actions={routedLockRemaining > 0 && canWrite && canSettle ? <Button size="sm" variant="primary" onClick={() => setFx(newFxDraft('settlement', state, routedFx.id))}>{uiText('立即交割')}</Button> : undefined}>
-        {routedFx.kind === 'lock' ? ui`${routedFx.bankName} · 剩余 ${money(routedLockRemaining, routedFx.currency)}${routedFx.settleBy ? ` · 交割截止 ${routedFx.settleBy}` : ''}` : ui`${money(routedFx.amount, routedFx.currency)} → ${money(routedFx.localAmount, routedFx.localCurrency)}`}
+        {routedFx.kind === 'lock'
+          ? (routedFx.settleBy
+            ? ui`${routedFx.bankName} · 剩余 ${money(routedLockRemaining, routedFx.currency)} · 交割截止 ${routedFx.settleBy}`
+            : ui`${routedFx.bankName} · 剩余 ${money(routedLockRemaining, routedFx.currency)}`)
+          : `${money(routedFx.amount, routedFx.currency)} → ${money(routedFx.localAmount, routedFx.localCurrency)}`}
       </Banner>}
       <Card><DataTable ariaLabel={uiText("锁汇与结汇记录")} rows={fxRows} rowKey={r => r.id} selectedKey={routedFx?.id} loading={loading} columns={[
-      { key: 'code', header: '记录', width: 'minmax(160px,1.2fr)', render: r => <ObjectCell name={<><Mono>{r.code}</Mono> {uiText(r.kind === 'lock' ? '锁汇' : '结汇')}</>} meta={`${r.date} · ${r.ref}${r.kind === 'lock' ? ' · 交割截止 ' + r.settleBy : ''} · ${r.actor} ${businessWhen(r.createdAt)}`} /> },
+      { key: 'code', header: '记录', width: 'minmax(160px,1.2fr)', render: r => <ObjectCell name={<><Mono>{r.code}</Mono> {uiText(r.kind === 'lock' ? '锁汇' : '结汇')}</>} meta={[r.date, r.ref, ...(r.kind === 'lock' && r.settleBy ? [ui`交割截止 ${r.settleBy}`] : []), `${r.actor} ${businessWhen(r.createdAt)}`].join(' · ')} /> },
       { key: 'amount', header: '原币', width: '140px', align: 'right', render: r => <span className="mist-num">{money(r.amount, r.currency)}</span> },
       { key: 'rate', header: '汇率', width: '100px', align: 'right', hideOnMobile: true, render: r => <span className="mist-num" title={uiText(r.kind === 'lock' ? '锁定汇率' : '由水单金额得出')}>{r.rate}</span> },
       { key: 'local', header: '本币', width: '150px', align: 'right', hideOnMobile: true, render: r => <span className="mist-num">{money(r.localAmount, r.localCurrency)}</span> },
-      { key: 'bank', header: '银行 / 账户', width: 'minmax(120px,1fr)', hideOnMobile: true, render: r => r.kind === 'lock' ? r.bankName : `${accountCode(r.fromAccountId)} → ${accountCode(r.toAccountId)}${r.lockId ? ' · 交割 ' + ((state?.fxRecords || []).find(x => x.id === r.lockId)?.code || '') : ''}` },
-      { key: 'state', header: '状态', width: '150px', render: r => r.reversed ? <Pill tone="neutral">{uiText("已冲回")}</Pill> : r.kind === 'lock' ? (() => { const u = mistFxLockUsage(state!, r.id); return <Pill tone={u.remaining > 0 ? 'accent' : 'ok'}>{uiText(u.remaining > 0 ? `剩余 ${money(u.remaining, r.currency)}` : '已全部交割')}</Pill>; })() : fxUnallocatedMinor(r) > 0 ? <Pill tone="warn">{uiText("未对应到账 ")}{money(fxUnallocatedMinor(r) / 100, r.currency)}</Pill> : <Pill tone="ok">{uiText("已入账 · 已对应到账")}</Pill> },
-      { key: 'act', header: '操作', width: '150px', render: r => r.reversed ? <span className="mist-note">{r.reversed.actor} {businessWhen(r.reversed.at)} · {r.reversed.reason}</span> : <span className="mist-row">{r.kind === 'lock' && mistFxLockUsage(state!, r.id).remaining > 0 && canWrite && canSettle && <Button size="sm" onClick={() => setFx(newFxDraft('settlement', state, r.id))}>{uiText("交割")}</Button>}{r.kind === 'settlement' && fxUnallocatedMinor(r) > 0 && canWrite && <Button size="sm" onClick={() => setLinking(r)}>{uiText("对应到账")}</Button>}{canWrite && <Button size="sm" onClick={() => setReversing(r)}>{uiText("冲回")}</Button>}</span> },
+      { key: 'bank', header: '银行 / 账户', width: 'minmax(120px,1fr)', hideOnMobile: true, render: r => r.kind === 'lock' ? r.bankName : `${accountCode(r.fromAccountId)} → ${accountCode(r.toAccountId)}${r.lockId ? ' · ' + ui`交割 ${(state?.fxRecords || []).find(x => x.id === r.lockId)?.code || ''}` : ''}` },
+      { key: 'state', header: '状态', width: '150px', render: r => r.reversed ? <Pill tone="neutral">{uiText("已冲回")}</Pill> : r.kind === 'lock' ? (() => { const u = mistFxLockUsage(state!, r.id); return <Pill tone={u.remaining > 0 ? 'accent' : 'ok'}>{u.remaining > 0 ? ui`剩余 ${money(u.remaining, r.currency)}` : uiText('已全部交割')}</Pill>; })() : isCnyPurchase(r) ? <Pill tone="ok">{uiText("已入账")}</Pill> : fxUnallocatedMinor(r) > 0 ? <Pill tone="warn">{uiText("未对应到账 ")}{money(fxUnallocatedMinor(r) / 100, r.currency)}</Pill> : <Pill tone="ok">{uiText("已入账 · 已对应到账")}</Pill> },
+      { key: 'act', header: '操作', width: '150px', render: r => r.reversed ? <span className="mist-note">{r.reversed.actor} {businessWhen(r.reversed.at)} · {r.reversed.reason}</span> : <span className="mist-row" style={{ flexWrap: 'wrap' }}>{r.kind === 'lock' && mistFxLockUsage(state!, r.id).remaining > 0 && canWrite && canSettle && <Button size="sm" onClick={() => setFx(newFxDraft('settlement', state, r.id))}>{uiText("交割")}</Button>}{r.kind === 'settlement' && !isCnyPurchase(r) && fxUnallocatedMinor(r) > 0 && canWrite && <Button size="sm" onClick={() => setLinking(r)}>{uiText("对应到账")}</Button>}{canWrite && <Button size="sm" onClick={() => setReversing(r)}>{uiText("冲回")}</Button>}</span> },
     ]} empty={<EmptyState title={uiText("暂无锁汇或结汇记录")} />} /></Card>
     </div>
     {fx && state && <FxDialog state={state} draft={fx} onClose={() => setFx(null)} />}
@@ -193,6 +204,6 @@ export function FinanceAccounts() {
       { key: 'customer', header: '客户', render: r => <ObjectCell name={r.name} meta={r.customerId ? undefined : '缺少来源客户标识，请核对'} /> },
       { key: 'count', header: '未结票据', width: '90px', align: 'right', render: r => r.invoices }, { key: 'amount', header: '未收余额', width: '150px', align: 'right', render: r => money(r.amount, r.currency) },
     ]} empty={<EmptyState title={uiText("暂无未结客户应收")} />} /></Card>
-    <Card><div className="mist-card-body mist-col"><h2 className="mist-h2">{uiText("到账待核销（按原币）")}</h2>{financeCurrencyTotals((state?.receipts || []).filter(r => r.remaining > 0).map(r => ({ currency: r.currency, amount: r.remaining }))).map(t => <div className="mist-row" key={t.currency}><Mono>{t.currency}</Mono><span className="mist-num">{money(t.amount, t.currency)}</span><Button onClick={() => go('payment-vouchers', undefined, { section: 'records' })}>{uiText("查看收付款记录")}</Button></div>)}</div></Card>
+    <Card><div className="mist-card-body mist-col"><h2 className="mist-h2">{uiText("到账待核销（按原币）")}</h2>{financeCurrencyTotals((state?.receipts || []).filter(r => r.remaining > 0).map(r => ({ currency: r.currency, amount: r.remaining }))).map(t => <div className="mist-row" data-wrap="" style={{ flexWrap: 'wrap' }} key={t.currency}><Mono>{t.currency}</Mono><span className="mist-num">{money(t.amount, t.currency)}</span><Button onClick={() => go('payment-vouchers', undefined, { section: 'records' })}>{uiText("查看收付款记录")}</Button></div>)}</div></Card>
   </div>;
 }

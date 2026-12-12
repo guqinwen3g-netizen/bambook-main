@@ -1,6 +1,6 @@
 import {describe,it,expect} from 'vitest';
 import {seedIssuedClaimSource,testClaimNumberConsumer} from './mistClaimTestFixtures';
-import {applyMistCommand,createMistState,type MistContext,type MistState} from './mistWorkspace';
+import {applyMistCommand,createMistState,mistPaymentReverseBlock,type MistContext,type MistState} from './mistWorkspace';
 import {calculatePlatformBom,calculatePlatformPricing,getExecutedClaimGoodsSource,getPlatformClaimSourceOptions,isCreditApplicationActive,platformBusinessDate,getPlatformReviews,platformCommandPermission,platformCreditAppliedMinor,platformCreditRemaining,roundHalfUpToCentsText,type PlatformCommand} from './mistPlatform';
 function fixture(){let i=0;const c:MistContext={id:()=>`platform-${++i}`,now:'2026-10-13T08:00:00.000Z',actorName:'业务员',actorId:'sales',members:[{id:'sales',name:'业务员',active:true,groups:['fabric','garment']}],consumeBusinessNumber:testClaimNumberConsumer('2026-10-13T08:00:00.000Z'),authority:{supplier:{},claimReviewerId:'leader',orderReviewerIds:{garment:['leader'],fabric:['leader']}}};let state=createMistState(c,'empty');state.customers.push({id:'customer',name:'真实客户',code:'C1',country:'CN',city:'',industry:'',owner:'业务员',ownerId:'sales',grade:'A',currency:'USD',terms:'',incoterm:'FOB',categories:'',creditLimit:1000,since:'2026-01-01'});state=applyMistCommand(state,{type:'order.create',payload:{type:'garment',customerId:'customer',season:'AW',currency:'USD',due:'2026-11-10',ownerId:'sales',lines:[{fulfillmentMode:'cmt',cmtIncludedItems:[],name:'成衣',style:'A',img:'coat',qty:10,unit:'件',price:10}]}},c).state;return{c,state,orderId:state.orders[0].id};}
 const run=(state:MistState,command:PlatformCommand,c:MistContext)=>applyMistCommand(state,command,c);
@@ -451,5 +451,41 @@ describe('Mist platform business evidence',()=>{
 
   const exactOrderCap=run(c2.state,{type:'platform.claim.disposition',payload:{claimId:claim2Id,kind:'ReturnRefund',amount:2000,quantity:20,unit:'件',returnDisposition:'Scrap',basis:'剩余20件',fileIds:['multi-po'],sourceLineId:lineId,sourceProductionId:'prod-multi-1'}},f.c);
   expect(()=>run(exactOrderCap.state,{type:'platform.claim.submit',payload:{id:exactOrderCap.result.id!}},f.c)).not.toThrow();
+ });
+
+ it('Wave 28: blocks reversing a credit refund payment after its claim is Closed while allowing reversal before close and for unrelated payments',()=>{
+  const f=approvedClaim('Allowance');
+  let r=run(f.state,{type:'platform.claim.execute',payload:{id:f.dispositionId,warehouseId:f.warehouseId}},f.c);
+  const credit=r.state.platform.credits[0];
+
+  // 1) 未关闭客诉（Processing）时：允许冲回现金退款凭证并恢复贷项余额
+  r=run(r.state,{type:'platform.credit.refund',payload:{creditId:credit.id,amount:20,date:'2026-10-13',reference:'REFUND-OPEN'}},f.c);
+  const firstPaymentId=r.result.id!;
+  expect(mistPaymentReverseBlock(r.state,r.state.payments.find(p=>p.id===firstPaymentId)!)).toBeNull();
+  const revOpen=applyMistCommand(r.state,{type:'finance.payment.reverse',payload:{paymentId:firstPaymentId,reason:'银行退票'}},f.c);
+  expect(platformCreditRemaining(revOpen.state,credit.id)).toBe(20);
+
+  // 2) 重退并关闭客诉（Closed）后：禁止 finance.payment.reverse 冲回该笔现金退款凭证，杜绝凭空复活未结清贷项余额
+  r=run(revOpen.state,{type:'platform.credit.refund',payload:{creditId:credit.id,amount:20,date:'2026-10-13',reference:'REFUND-FINAL'}},f.c);
+  const finalPaymentId=r.result.id!;
+  r=run(r.state,{type:'platform.claim.close',payload:{id:f.claimId}},f.c);
+  expect(r.state.platform.claims[0].state).toBe('Closed');
+  expect(platformCreditRemaining(r.state,credit.id)).toBe(0);
+
+  const finalPayment=r.state.payments.find(p=>p.id===finalPaymentId)!;
+  expect(mistPaymentReverseBlock(r.state,finalPayment)).toBe('索赔案件已结束，不能冲回客户退款凭证；请人工核对与客户的往来');
+  const beforeBlocked=structuredClone(r.state);
+  expect(()=>applyMistCommand(r.state,{type:'finance.payment.reverse',payload:{paymentId:finalPaymentId,reason:'误点冲回'}},f.c)).toThrow(/索赔案件已结束/);
+  expect(r.state).toEqual(beforeBlocked);
+  expect(platformCreditRemaining(r.state,credit.id)).toBe(0);
+
+  // 3) 关案前已冲回的旧凭证仍精确报「已冲回」；普通无关付款凭证仍允许正常冲回；缺 platform 的最小态仍兼容
+  const firstPayment=r.state.payments.find(p=>p.id===firstPaymentId)!;
+  expect(mistPaymentReverseBlock(r.state,firstPayment)).toContain('已冲回');
+  const savedNormal=applyMistCommand(r.state,{type:'finance.payment.save',payload:{date:'2026-10-13',payee:'普通收款方',amount:50,currency:'USD',ref:'MISC-1'}},f.c);
+  const normalId=savedNormal.result.id as string;
+  expect(mistPaymentReverseBlock({payments:savedNormal.state.payments,payables:savedNormal.state.payables},savedNormal.state.payments.find(p=>p.id===normalId)!)).toBeNull();
+  const revNormal=applyMistCommand(savedNormal.state,{type:'finance.payment.reverse',payload:{paymentId:normalId,reason:'重复入账'}},f.c);
+  expect(revNormal.state.payments.some(p=>p.reversalOf===normalId)).toBe(true);
  });
 });

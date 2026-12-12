@@ -62,6 +62,16 @@ function withRouteErrorGuard(handler: (req: Request, res: Response) => Promise<u
       if (err?.code === 'P2025') {
         return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '目标记录不存在或已被删除。' });
       }
+      if (err?.code === 'P2002') {
+        const target = Array.isArray(err?.meta?.target) ? err.meta.target.map(String) : typeof err?.meta?.target === 'string' ? [err.meta.target] : [];
+        const isEmail = target.length === 0 ? req.path.startsWith('/users') : target.some((field: string) => field.toLowerCase().includes('email'));
+        return res.status(409).json({
+          ok: false,
+          error: 'DUPLICATE',
+          ...(isEmail ? { field: 'email' } : {}),
+          message: isEmail ? '该邮箱已被其他账号使用，请换一个邮箱。' : '记录已被其他操作更新，请核对当前状态后重试。',
+        });
+      }
       const safe = safeRouteError(err, {fallbackCode:'INTERNAL_ERROR'});
       return res.status(safe.status).json({ ok: false, error: safe.code, message: safe.message });
     }
@@ -565,16 +575,47 @@ export function createAdminRouter(options: AdminRouterOptions) {
     }
     const data: any = {};
     if (displayName !== undefined) data.displayName = displayName;
-    if (email !== undefined) data.email = email;
+    let normalizedEmail: string | undefined;
+    if (email !== undefined) {
+      if (typeof email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) || email.trim().length > 254) {
+        return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', field: 'email', message: '请填写有效邮箱。' });
+      }
+      normalizedEmail = email.trim().toLowerCase();
+      if (typeof options.prisma.userAccount?.findFirst === 'function') {
+        const duplicate = await options.prisma.userAccount.findFirst({
+          where: { email: { equals: normalizedEmail, mode: 'insensitive' }, id: { not: id } },
+          select: { id: true },
+        });
+        if (duplicate) {
+          return res.status(409).json({ ok: false, error: 'DUPLICATE', field: 'email', message: '该邮箱已被其他账号使用，请换一个邮箱。' });
+        }
+      }
+      data.email = normalizedEmail;
+    }
     if (status !== undefined) data.status = status;
     if (departmentId !== undefined) data.primaryDeptId = departmentId;
     if (status === 'active') data.deletedAt = null;
-    if (status !== undefined) {
-      const target = await options.prisma.userAccount.findUnique({ where: { id }, select: { status: true, metadata: true } });
-      if (!target) return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '用户不存在。' });
-      if (target.status !== status) data.metadata = revokeAllSessions(target.metadata);
+    let previousEmail: string | null | undefined;
+    if (status !== undefined || normalizedEmail !== undefined) {
+      if (typeof options.prisma.userAccount?.findUnique === 'function') {
+        const target = await options.prisma.userAccount.findUnique({ where: { id }, select: { status: true, metadata: true, email: true } });
+        if (!target) return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '用户不存在。' });
+        previousEmail = target.email;
+        if (status !== undefined && target.status !== status) data.metadata = revokeAllSessions(target.metadata);
+      }
     }
     await options.prisma.userAccount.update({ where: { id }, data });
+    if (normalizedEmail !== undefined && normalizedEmail !== previousEmail?.trim().toLowerCase() && typeof (options.prisma as any).userVerificationCode?.deleteMany === 'function') {
+      const oldEmail = previousEmail?.trim().toLowerCase();
+      await (options.prisma as any).userVerificationCode.deleteMany({
+        where: {
+          OR: [
+            { id: { in: [`access:invite:${id}`, `access:recovery:${id}`] } },
+            ...(oldEmail ? [{ email: oldEmail, purpose: { in: ['account-access-invite', 'account-access-recovery'] } }] : []),
+          ],
+        },
+      });
+    }
     if (status !== undefined) invalidateAccountStatusCache(id);
     const actor = (req as any).actor;
     await options.prisma.auditLog.create({

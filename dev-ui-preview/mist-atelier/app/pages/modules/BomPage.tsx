@@ -82,7 +82,7 @@ function ReferenceCostPage() {
   return <>
     <PlatformErrorNotice />
     <ModuleWorkbench
-      title={uiText("参考成本")}
+      title="参考成本"
       eyebrow={uiText("财务与成本 · 参考成本")}
       toolbar={<Button onClick={() => w.go('bom', undefined, { section: 'orders' })}>{uiText("返回核算工作台")}</Button>}
       rows={rows}

@@ -111,3 +111,56 @@ it('W25: refreshes memoized report views cleanly when switching interface langua
     localStorage.removeItem('bambook.device.locale');
   }
 });
+
+it('W28: renders unallocated settlement banner without nested raw Chinese entries in en-US', async () => {
+  seam.error = '';
+  seam.state = createMistState({ id: () => '', now: '2026-11-18T04:00:00Z', actorName: 'Finance' }, 'empty');
+  seam.state.fxRecords = [
+    {
+      id: 'fx-unalloc-1',
+      code: 'FX-2611-001',
+      kind: 'settlement',
+      date: '2026-11-10',
+      currency: 'USD',
+      localCurrency: 'CNY',
+      amount: 1000,
+      localAmount: 7200,
+      rate: 7.2,
+      bank: 'BOC',
+      actor: 'Finance',
+      at: '2026-11-10T04:00:00Z',
+      receipts: [],
+    },
+    {
+      id: 'fx-unalloc-2',
+      code: 'FX-2611-002',
+      kind: 'settlement',
+      date: '2026-11-11',
+      currency: 'EUR',
+      localCurrency: 'CNY',
+      amount: 500,
+      localAmount: 3900,
+      rate: 7.8,
+      bank: 'BOC',
+      actor: 'Finance',
+      at: '2026-11-11T04:00:00Z',
+      receipts: [],
+    },
+  ];
+  try {
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    render('margin');
+    const banner = host.querySelector<HTMLElement>('.mist-banner[data-tone="accent"]');
+    expect(banner).toBeTruthy();
+    expect(banner!.textContent).toContain('EUR 500.00 (1 entries), USD 1,000.00 (1 entries)');
+    expect(banner!.textContent).not.toContain('笔');
+    expect(banner!.textContent).not.toContain('、');
+    expect(banner!.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
+});

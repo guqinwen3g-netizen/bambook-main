@@ -2,6 +2,7 @@
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
+import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../services/interfaceLanguage';
 import { organizationEntry, unionMembers } from './OrganizationEntry';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -54,4 +55,22 @@ it('falls back to a department icon container without initials when not in a gro
   const lead = show(entry.lead);
   expect(lead.querySelector('.mist-ws-dept svg')).not.toBeNull();
   expect(lead.textContent).toBe('');
+});
+
+it('W28: translates caption via uiText in en-US mode without leaking raw Chinese', async () => {
+  try {
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    const deptEntry = organizationEntry({ organization: org({ teams: [] }), department: 'Sales Dept', teamId: 'all', onSelect: vi.fn() });
+    expect(deptEntry.caption).toBe('Current department');
+    expect(deptEntry.caption).not.toContain('当前部门');
+    const teamEntry = organizationEntry({ organization: org(), department: 'Sales Dept', teamId: 'a', onSelect: vi.fn() });
+    expect(teamEntry.caption).toBe('Current team');
+    expect(teamEntry.caption).not.toContain('当前小组');
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
 });

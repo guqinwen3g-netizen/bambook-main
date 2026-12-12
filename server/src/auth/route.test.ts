@@ -620,3 +620,219 @@ describe('login anti-enumeration and duplicate displayName protection', () => {
     expect(res.body.error).toBe('VALIDATION_FAILED');
   });
 });
+
+describe('Wave 28 Track 1: PATCH /me tenant/platformCompany context & POST /logout-all revocation hardening', () => {
+  it('PATCH /me succeeds for a multi-tenant member without AsyncLocalStorage context and preserves session cookie', async () => {
+    const companyId = '11111111-1111-4111-8111-111111111111';
+    const roleId = `role-sales@${companyId}`;
+    const token = createAuthService().signToken({
+      userId: 'u1',
+      companyId,
+      displayName: '旧名',
+      roles: ['sales'],
+      roleIds: [roleId],
+      permissions: ['orders:read'],
+      departmentIds: ['dept-1'],
+    });
+    const prisma = {
+      companyMember: {
+        findFirst: vi.fn(async ({ where }: any) => (
+          where.userId === 'u1' && where.companyId === companyId && where.status === 'active'
+            ? { companyId, userId: 'u1', status: 'active', company: { id: companyId, name: '甲公司', status: 'active' } }
+            : where.userId === 'u1' && !where.companyId
+              ? { companyId, userId: 'u1', status: 'active' }
+              : null
+        )),
+      },
+      userAccount: {
+        findUnique: vi.fn().mockResolvedValue({ id: 'u1', status: 'active', deletedAt: null, metadata: {} }),
+        update: vi.fn().mockResolvedValue({
+          id: 'u1',
+          displayName: '林新名',
+          status: 'active',
+          deletedAt: null,
+          email: 'sales@company-a.test',
+          avatarUrl: null,
+          primaryDeptId: 'dept-1',
+          primaryDepartment: { id: 'dept-1', companyId, name: '业务部' },
+          metadata: {},
+          roles: [{
+            roleId,
+            departmentId: 'dept-1',
+            department: { id: 'dept-1', companyId, name: '业务部' },
+            role: {
+              id: roleId,
+              companyId,
+              code: 'role-sales',
+              name: '业务员',
+              isSystem: true,
+              permissions: [{ permission: { scope: 'orders:read' } }],
+            },
+          }],
+        }),
+      },
+      userPermissionOverrides: { findMany: vi.fn().mockResolvedValue([]) },
+      auditLog: { create: vi.fn().mockResolvedValue({}) },
+    };
+
+    // 不包 runWithCompanyContext（复现 Mist 独立服务无 AsyncLocalStorage 租户上下文的场景）
+    const res = await request(makeApp(prisma))
+      .patch('/auth/me')
+      .set('Cookie', `bambook_token=${token}`)
+      .send({ displayName: '林新名' });
+
+    expect(res.status).toBe(200);
+    expect(String(res.headers['set-cookie'] ?? '')).not.toContain('Expires=Thu, 01 Jan 1970');
+    expect(res.body.user).toMatchObject({
+      id: 'u1',
+      companyId,
+      displayName: '林新名',
+      roleIds: [roleId],
+      roleLabels: [{ id: roleId, name: '业务员' }],
+      permissions: ['orders:read'],
+    });
+    expect(prisma.companyMember.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ userId: 'u1', companyId, status: 'active' }),
+    }));
+  });
+
+  it('PATCH /me preserves platformCompany context and platform admin roleLabels during management session', async () => {
+    const companyId = '11111111-1111-4111-8111-111111111111';
+    const platformCompany = { companyId, companyName: '甲公司', startedAt: '2026-12-01T00:00:00Z' };
+    const token = createAuthService().signToken({
+      userId: 'p1',
+      companyId,
+      platformCompany,
+      displayName: '平台原名',
+      roles: ['owner', 'admin'],
+      roleIds: [`role-super-admin@${companyId}`],
+      permissions: ['users:admin'],
+      departmentIds: [],
+    });
+    const prisma = {
+      company: {
+        findFirst: vi.fn(async ({ where }: any) => (where.id === companyId ? { id: companyId, name: '甲公司', status: 'active' } : null)),
+      },
+      companyMember: { findFirst: vi.fn(async () => null) },
+      userAccount: {
+        findUnique: vi.fn().mockResolvedValue({ id: 'p1', status: 'active', deletedAt: null, platformRole: 'platform_admin', metadata: {} }),
+        update: vi.fn().mockResolvedValue({
+          id: 'p1',
+          displayName: '平台新名',
+          email: 'platform@sylway.test',
+          avatarUrl: null,
+          status: 'active',
+          deletedAt: null,
+          platformRole: 'platform_admin',
+          primaryDeptId: null,
+          primaryDepartment: null,
+          metadata: {},
+          roles: [],
+        }),
+      },
+      auditLog: { create: vi.fn().mockResolvedValue({}) },
+    };
+
+    const res = await request(makeApp(prisma))
+      .patch('/auth/me')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ displayName: '平台新名' });
+
+    expect(res.status).toBe(200);
+    expect(res.body.user).toMatchObject({
+      id: 'p1',
+      companyId,
+      displayName: '平台新名',
+      platformRole: 'platform_admin',
+      platformCompany,
+      roleIds: [`role-super-admin@${companyId}`],
+      roleLabels: [{ id: `role-super-admin@${companyId}`, name: '平台管理员' }],
+    });
+  });
+
+  it('POST /logout-all rejects revoked JWTs (credentialVersion mismatch & sessionsRevokedAt) with 401 SESSION_REVOKED without mutating DB', async () => {
+    const auth = createAuthService();
+    const nowSec = Math.floor(Date.now() / 1000);
+    const currentMetadata = {
+      credentialVersion: 'ver-2',
+      sessionsRevokedAt: new Date((nowSec - 30) * 1000).toISOString(),
+    };
+    const prisma = {
+      userAccount: {
+        findUnique: vi.fn().mockResolvedValue({ id: 'u1', status: 'active', deletedAt: null, metadata: currentMetadata }),
+        update: vi.fn(),
+      },
+      auditLog: { create: vi.fn() },
+    };
+    const app = makeApp(prisma);
+
+    // 1. 旧 credentialVersion 泄露令牌不得触发全设备登出 DoS
+    const oldVersionToken = auth.signToken({
+      userId: 'u1',
+      roles: ['viewer'],
+      permissions: [],
+      departmentIds: [],
+      credentialVersion: 'ver-1',
+    } as any);
+    const r1 = await request(app).post('/auth/logout-all').set('Authorization', `Bearer ${oldVersionToken}`);
+    expect(r1.status).toBe(401);
+    expect(r1.body.error).toBe('SESSION_REVOKED');
+
+    // 2. 续签过但 credentialIssuedAt 早于 sessionsRevokedAt 的旧令牌同样被拒
+    const oldIssuedToken = auth.signToken({
+      userId: 'u1',
+      roles: ['viewer'],
+      permissions: [],
+      departmentIds: [],
+      credentialVersion: 'ver-2',
+      credentialIssuedAt: nowSec - 120,
+    } as any);
+    const r2 = await request(app).post('/auth/logout-all').set('Authorization', `Bearer ${oldIssuedToken}`);
+    expect(r2.status).toBe(401);
+    expect(r2.body.error).toBe('SESSION_REVOKED');
+
+    expect(prisma.userAccount.update).not.toHaveBeenCalled();
+    expect(prisma.auditLog.create).not.toHaveBeenCalled();
+  });
+
+  it('POST /logout-all rejects customer tokens and disabled/deleted/missing accounts without writing to DB', async () => {
+    const auth = createAuthService();
+    const prisma = {
+      userAccount: {
+        findUnique: vi.fn(),
+        update: vi.fn(),
+      },
+      auditLog: { create: vi.fn() },
+    };
+    const app = makeApp(prisma);
+
+    // 1. 客户门户令牌（即使伪造 userId 字段）被拒，不触库
+    const customerToken = auth.signToken({
+      kind: 'customer',
+      customerUserId: 'cu1',
+      userId: 'u1',
+      roles: [],
+      permissions: [],
+      departmentIds: [],
+    } as any);
+    const rCustomer = await request(app).post('/auth/logout-all').set('Authorization', `Bearer ${customerToken}`);
+    expect(rCustomer.status).toBe(401);
+    expect(rCustomer.body.error).toBe('UNAUTHORIZED');
+    expect(prisma.userAccount.findUnique).not.toHaveBeenCalled();
+
+    // 2. 停用、软删、不存在账号均返回 401 且禁止写库
+    const validToken = authToken();
+    for (const account of [
+      { id: 'u1', status: 'disabled', deletedAt: null, metadata: {} },
+      { id: 'u1', status: 'active', deletedAt: BigInt(12345), metadata: {} },
+      null,
+    ]) {
+      prisma.userAccount.findUnique.mockResolvedValueOnce(account);
+      const res = await request(app).post('/auth/logout-all').set('Authorization', `Bearer ${validToken}`);
+      expect(res.status).toBe(401);
+      expect(res.body.error).toBe('UNAUTHORIZED');
+    }
+    expect(prisma.userAccount.update).not.toHaveBeenCalled();
+    expect(prisma.auditLog.create).not.toHaveBeenCalled();
+  });
+});

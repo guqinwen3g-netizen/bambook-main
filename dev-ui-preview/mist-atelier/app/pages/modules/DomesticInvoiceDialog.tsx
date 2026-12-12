@@ -2,10 +2,12 @@ import React from 'react';
 import { uiText, ui } from '../../../../../services/interfaceLanguage';
 import { Banner, Button, Dialog, Facts, Field, FormGrid, Segmented, Select, TextInput } from '../../../../../components/mist';
 import type { MistCommand, MistOrder, MistState } from '../../../../../server/src/shared/mistWorkspace';
-import { isActiveMistInvoice, lineAmount, mistMoneyMinor } from '../../../../../server/src/shared/mistWorkspacePure';
+import { isActiveMistInvoice, lineAmountMinor, mistMoneyMinor } from '../../../../../server/src/shared/mistWorkspacePure';
+import { lineShipLimit, lineShipmentFacts } from '../../../../../server/src/shared/mistOrderClosure';
 import { DOMESTIC_VAT_RATES, domesticInvoiceEligibleOrders, domesticInvoiceTaxSplit, isDomesticShipment } from '../../../../../server/src/shared/mistDomesticTrade';
 import { businessToday } from '../../runtime/businessClock';
 import { fmt } from '../../data';
+import { useUnsavedGuard } from './useUnsavedGuard';
 
 export type DomesticInvoiceIssueCommand = Extract<MistCommand, { type: 'finance.domesticInvoice.issue' }>;
 
@@ -20,14 +22,44 @@ export type DomesticInvoiceDialogProps = {
   onSubmit: (command: DomesticInvoiceIssueCommand) => Promise<void> | void;
 };
 
-function orderRemainingMinor(state: MistState, order: MistOrder): number {
-  const orderTotalMinor = state.orderLines
+const r4 = (v: number) => Math.round(v * 10000) / 10000;
+
+export function orderRemainingMinor(state: MistState, order: MistOrder): number {
+  const contract = order.governance?.contract;
+  const cap = state.orderLines
     .filter(line => line.orderId === order.id)
-    .reduce((sum, line) => sum + mistMoneyMinor(lineAmount(line.qty, line.price)), 0);
-  const invoicedMinor = state.invoices
+    .reduce((sum, line) => {
+      const planned = lineShipmentFacts(state, line.id).planned;
+      const limit = lineShipLimit(line, contract).limit;
+      const qty = r4(Math.max(line.qty, Math.min(planned, limit)));
+      return sum + BigInt(lineAmountMinor(qty, line.price));
+    }, BigInt(0));
+  const invoiced = state.invoices
     .filter(inv => inv.orderId === order.id && isActiveMistInvoice(inv))
-    .reduce((sum, inv) => sum + mistMoneyMinor(inv.amount), 0);
-  return Math.max(0, orderTotalMinor - invoicedMinor);
+    .reduce((sum, inv) => sum + BigInt(mistMoneyMinor(inv.amount)), BigInt(0));
+  return cap > invoiced ? Number(cap - invoiced) : 0;
+}
+
+function domesticInvoiceSnapshot(values: {
+  orderId: string;
+  shipmentId: string;
+  amountText: string;
+  vatRate: number;
+  due: string;
+  issuedAt: string;
+  vatInvoiceNo: string;
+  note: string;
+}) {
+  return JSON.stringify([
+    values.orderId,
+    values.shipmentId,
+    values.amountText,
+    values.vatRate,
+    values.due,
+    values.issuedAt,
+    values.vatInvoiceNo,
+    values.note,
+  ]);
 }
 
 /** 纯内销国内含税发票开具弹窗（不要求 CI/PL 或出口报关放行）。 */
@@ -51,22 +83,65 @@ export function DomesticInvoiceDialog({
   const [vatInvoiceNo, setVatInvoiceNo] = React.useState('');
   const [note, setNote] = React.useState('');
   const [localError, setLocalError] = React.useState('');
+  const [initialSnapshot, setInitialSnapshot] = React.useState<string | null>(null);
+  const initKeyRef = React.useRef<string | null>(null);
+  const wasBusyRef = React.useRef(busy);
+  const currentSnapshot = React.useMemo(
+    () => domesticInvoiceSnapshot({ orderId, shipmentId, amountText, vatRate, due, issuedAt, vatInvoiceNo, note }),
+    [orderId, shipmentId, amountText, vatRate, due, issuedAt, vatInvoiceNo, note],
+  );
+  const dirty = open && initialSnapshot !== null && currentSnapshot !== initialSnapshot;
+  const unsaved = useUnsavedGuard({ dirty });
 
   React.useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      initKeyRef.current = null;
+      setInitialSnapshot(null);
+      return;
+    }
+    const nextKey = `${initialOrderId}:${initialShipmentId}`;
+    if (initKeyRef.current === nextKey) return;
+    initKeyRef.current = nextKey;
     const picked = orders.find(o => o.id === initialOrderId) || orders[0];
     const nextOrderId = picked?.id || '';
+    const nextShipmentId = initialShipmentId || '';
     const remMinor = picked ? orderRemainingMinor(state, picked) : 0;
+    const nextAmountText = remMinor > 0 ? (remMinor / 100).toFixed(2) : '';
+    const nextVatRate = 13;
+    const today = businessToday();
+    const nextDue = picked?.due || today;
+    const nextIssuedAt = today;
     setOrderId(nextOrderId);
-    setShipmentId(initialShipmentId || '');
-    setAmountText(remMinor > 0 ? (remMinor / 100).toFixed(2) : '');
-    setVatRate(13);
-    setDue(picked?.due || businessToday());
-    setIssuedAt(businessToday());
+    setShipmentId(nextShipmentId);
+    setAmountText(nextAmountText);
+    setVatRate(nextVatRate);
+    setDue(nextDue);
+    setIssuedAt(nextIssuedAt);
     setVatInvoiceNo('');
     setNote('');
     setLocalError('');
-  }, [open, initialOrderId, initialShipmentId, orders, state]);
+    setInitialSnapshot(domesticInvoiceSnapshot({
+      orderId: nextOrderId,
+      shipmentId: nextShipmentId,
+      amountText: nextAmountText,
+      vatRate: nextVatRate,
+      due: nextDue,
+      issuedAt: nextIssuedAt,
+      vatInvoiceNo: '',
+      note: '',
+    }));
+    unsaved.restore();
+  }, [open, initialOrderId, initialShipmentId, orders, state, unsaved.restore]);
+
+  React.useEffect(() => {
+    if (open && failure) unsaved.restore();
+  }, [open, failure, unsaved.restore]);
+
+  React.useEffect(() => {
+    const finished = wasBusyRef.current && !busy;
+    wasBusyRef.current = busy;
+    if (open && finished) unsaved.restore();
+  }, [open, busy, unsaved.restore]);
 
   const selectedOrder = orders.find(o => o.id === orderId);
   const remainingMinor = selectedOrder ? orderRemainingMinor(state, selectedOrder) : 0;
@@ -107,7 +182,7 @@ export function DomesticInvoiceDialog({
     [parsedMinor, vatRate],
   );
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
     if (!selectedOrder) {
       setLocalError('请选择纯内销人民币订单。');
       return;
@@ -117,7 +192,7 @@ export function DomesticInvoiceDialog({
       return;
     }
     if (parsedMinor > remainingMinor) {
-      setLocalError(`开票金额超过订单尚未开票额度（剩余 ${fmt(remainingMinor / 100, 2)} CNY）。`);
+      setLocalError(ui`开票金额超过订单尚未开票额度（剩余 ${fmt(remainingMinor / 100, 2)} CNY）。`);
       return;
     }
     if (!due.trim()) {
@@ -125,43 +200,54 @@ export function DomesticInvoiceDialog({
       return;
     }
     setLocalError('');
-    void onSubmit({
-      type: 'finance.domesticInvoice.issue',
-      payload: {
-        orderId: selectedOrder.id,
-        ...(shipmentId ? { shipmentId } : {}),
-        amount: parsedMinor / 100,
-        vatRate,
-        due: due.trim(),
-        ...(issuedAt.trim() ? { issuedAt: issuedAt.trim() } : {}),
-        ...(vatInvoiceNo.trim() ? { vatInvoiceNo: vatInvoiceNo.trim() } : {}),
-        ...(note.trim() ? { note: note.trim() } : {}),
-      },
-    });
+    unsaved.release();
+    try {
+      await onSubmit({
+        type: 'finance.domesticInvoice.issue',
+        payload: {
+          orderId: selectedOrder.id,
+          ...(shipmentId ? { shipmentId } : {}),
+          amount: parsedMinor / 100,
+          vatRate,
+          due: due.trim(),
+          ...(issuedAt.trim() ? { issuedAt: issuedAt.trim() } : {}),
+          ...(vatInvoiceNo.trim() ? { vatInvoiceNo: vatInvoiceNo.trim() } : {}),
+          ...(note.trim() ? { note: note.trim() } : {}),
+        },
+      });
+    } catch (problem) {
+      unsaved.restore();
+      setLocalError(problem instanceof Error && problem.message ? problem.message : '操作失败，请重试');
+    }
+  };
+
+  const requestClose = () => {
+    if (!busy) unsaved.guard(onClose);
   };
 
   const errorMessage = localError || failure;
 
   return (
-    <Dialog
-      open={open}
-      onClose={() => { if (!busy) onClose(); }}
-      title={uiText('开具国内含税发票')}
-      width={620}
-      footer={
-        <>
-          <Button disabled={busy} onClick={onClose}>{uiText('取消')}</Button>
-          <Button
-            variant="primary"
-            loading={busy}
-            disabled={busy || !selectedOrder || parsedMinor === null}
-            onClick={handleSubmit}
-          >
-            {uiText('开具国内发票')}
-          </Button>
-        </>
-      }
-    >
+    <>
+      <Dialog
+        open={open}
+        onClose={requestClose}
+        title={uiText('开具国内含税发票')}
+        width={620}
+        footer={
+          <>
+            <Button disabled={busy} onClick={requestClose}>{uiText('取消')}</Button>
+            <Button
+              variant="primary"
+              loading={busy}
+              disabled={busy || !selectedOrder || parsedMinor === null}
+              onClick={() => void handleSubmit()}
+            >
+              {uiText('开具国内发票')}
+            </Button>
+          </>
+        }
+      >
       {errorMessage && <Banner tone="bad" title={uiText('国内发票尚未开具')}>{uiText(errorMessage)}</Banner>}
       {!orders.length ? (
         <Banner tone="warn" title={uiText('暂无可开票的纯内销订单')} />
@@ -271,6 +357,8 @@ export function DomesticInvoiceDialog({
           </FormGrid>
         </div>
       )}
-    </Dialog>
+      </Dialog>
+      {unsaved.dialog}
+    </>
   );
 }

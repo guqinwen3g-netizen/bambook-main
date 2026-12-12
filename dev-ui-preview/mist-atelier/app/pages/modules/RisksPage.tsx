@@ -30,6 +30,7 @@ const STATE_TONE: Record<RiskRecord['state'], Tone> = { Open: 'warn', Acknowledg
 const SOURCE_LABEL: Record<RiskSourceKind, string> = { order: '订单', invoice: '发票', customer: '客户', supplier: '供应商', production: '生产分支', relation: '组织' };
 const levelRank = { critical: 0, warning: 1, info: 2 } as const;
 const DECISION_LABEL: Record<RiskEscalation['decision'], string> = { pending: '待审批', approved: '已批准', rejected: '已驳回', withdrawn: '已撤回' };
+const EMPTY_RISKS: RiskRecord[] = [];
 type Go = (view: string, id?: string, extra?: Record<string, string | undefined>) => void;
 
 /** 原记录直达：风险模块不替原模块办理业务。 */
@@ -45,7 +46,7 @@ export function openRiskSource(go: Go, kind: RiskSourceKind, id: string) {
 export function RisksPage() {
   const { state, run, error, refresh, loading, saving, pending } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav();
   const day = platformBusinessDate(businessNow());
-  const risks = state?.platform?.risks || [];
+  const risks = state?.platform?.risks ?? EMPTY_RISKS;
   const signals = React.useMemo(() => riskSignals(state, day), [state, day, interfaceLocale()]);
   const openByKey = new Map(risks.filter(r => r.signalKey && r.state !== 'Resolved').map(r => [r.signalKey!, r]));
   const routeTab = (): Tab => route.section === 'ledger' || (route.section !== 'signals' && !!route.id && risks.some(r => r.id === route.id)) ? 'ledger' : 'signals';
@@ -53,9 +54,22 @@ export function RisksPage() {
   const [picked, setPicked] = React.useState<string | null>(route.id || null), [drawer, setDrawer] = React.useState(!!route.id);
   React.useEffect(() => { setTab(routeTab()); }, [route.section, route.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const [ledgerFilter, setLedgerFilter] = React.useState<LedgerFilter>(() => risks.find(r => r.id === route.id)?.state === 'Resolved' ? 'all' : 'open'), [typeFilter, setTypeFilter] = React.useState<TypeFilter>('all');
+  const hydratedRouteIdRef = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    if (!route.id) {
+      hydratedRouteIdRef.current = null;
+      return;
+    }
+    if (route.section === 'signals' || hydratedRouteIdRef.current === route.id) return;
+    const target = risks.find(r => r.id === route.id);
+    if (!target) return;
+    hydratedRouteIdRef.current = route.id;
+    setTab('ledger');
+    if (target.state === 'Resolved') setLedgerFilter('all');
+  }, [route.section, route.id, risks]);
   const [dialog, setDialog] = useRouteDraft<ModuleEditorSpec | null>(null);
   const full = useListDetailRoute();
-  React.useEffect(() => { if (route.id) setPicked(route.id); }, [route.id]);
+  React.useEffect(() => { if (route.id) { setPicked(route.id); setDrawer(true); } }, [route.id]);
   const canAll = session.hasPermission('risk:write'), canOrders = session.hasPermission('orders:write'), canCustomers = session.hasPermission('relations:write'), canSuppliers = session.hasPermission('suppliers:write');
   const me = session.user?.displayName || '', meId = session.user?.id || '';
   const can = canAll || canOrders || canCustomers || canSuppliers;

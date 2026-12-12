@@ -3,7 +3,7 @@ import { Banner, Button, Checkbox, Dialog, Field, FormGrid, Select, TextInput } 
 import type { FulfillmentStock } from '../../../../../server/src/shared/mistFulfillment';
 import type { GarmentBreakdown } from '../../../../../server/src/shared/mistOrderBreakdown';
 import type { PackingSku } from '../../../../../server/src/shared/mistPackingBreakdown';
-import { uiText, ui } from '../../../../../services/interfaceLanguage';
+import { uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { CARTON_DIM_PRESETS } from '../../runtime/tradeOptions';
 import { FabricRollsInput } from './FabricRollsInput';
 
@@ -107,6 +107,7 @@ export function parseRollPacking(raw: string, source: Pick<Source, 'lineId' | 'p
 export const rollsText = (stock: FulfillmentStock) => (stock.rolls || []).map(r => [r.roll, r.quantity, ...(r.weightKg ? [r.weightKg, r.weightKg] : [])].join(' ')).join('\n');
 
 export function PackingRangeDialog({ fabric, sources, lots, unit, onClose, onApply }: { fabric: boolean; sources: Source[]; lots: Array<{ stock: FulfillmentStock; lineId: string; label: string }>; unit: (lineId: string) => string; onClose: () => void; onApply: (rows: PackingRow[], replace: boolean) => void }) {
+  useInterfaceLanguage();
   const [source, setSource] = React.useState(sources[0]?.value || ''), [replace, setReplace] = React.useState(true), [error, setError] = React.useState('');
   const [range, setRange] = React.useState({ from: '1', to: '', quantity: '', netWeight: '', grossWeight: '', volume: '' }), [rolls, setRolls] = React.useState('');
   const [dims, setDims] = React.useState({ l: '', w: '', h: '' });
@@ -163,7 +164,7 @@ export function PackingRangeDialog({ fabric, sources, lots, unit, onClose, onApp
   const previewError = rangePreview.error || (tailActive && count + 1 > 2000 ? '一次最多 2000 箱' : undefined);
   const set = (key: keyof typeof range) => (e: React.ChangeEvent<HTMLInputElement>) => setRange(v => ({ ...v, [key]: e.target.value }));
   return <Dialog open title={uiText(fabric ? '按码单装箱' : '按箱号段装箱')} width={720} onClose={onClose}
-    footer={<>{!fabric && previewError ? <span className="mist-note mist-tone-bad">{uiText(previewError)}</span> : !fabric && count > 0 && Number(range.quantity) > 0 && <span className="mist-note">{tailActive && suggested ? ui`${count} 箱 + 1 尾箱 · 合计 ${r4(count * Number(range.quantity) + suggested.remainder)} ${picked ? unit(picked.lineId) : ''}` : ui`${count} 箱 · 合计 ${r4(count * Number(range.quantity))} ${picked ? unit(picked.lineId) : ''}`}</span>}<span className="mist-spacer" /><Button onClick={onClose}>{uiText('取消')}</Button><Button variant="primary" onClick={apply}>{uiText('生成装箱行')}</Button></>}>
+    footer={<>{!fabric && previewError ? <span className="mist-note mist-tone-bad">{uiText(previewError)}</span> : !fabric && count > 0 && Number(range.quantity) > 0 && <span className="mist-note">{tailActive && suggested ? ui`${count} 箱 + 1 尾箱 · 合计 ${r4(count * Number(range.quantity) + suggested.remainder)} ${picked ? uiText(unit(picked.lineId)) : ''}` : ui`${count} 箱 · 合计 ${r4(count * Number(range.quantity))} ${picked ? uiText(unit(picked.lineId)) : ''}`}</span>}<span className="mist-spacer" /><Button onClick={onClose}>{uiText('取消')}</Button><Button variant="primary" onClick={apply}>{uiText('生成装箱行')}</Button></>}>
     {error && <Banner tone="bad" title={uiText('未能生成')}>{uiText(error)}</Banner>}
     <FormGrid>
       <Field label={uiText('条目')} required full><Select aria-label={uiText('条目')} value={source} options={sources} onChange={e => setSource(e.target.value)} /></Field>
@@ -184,7 +185,9 @@ export function PackingRangeDialog({ fabric, sources, lots, unit, onClose, onApp
               <span className="mist-col" style={{ gap: 6 }}>
                 <span className="mist-preset-bar">
                   <button type="button" className="mist-preset-chip" onClick={() => setRange(v => ({ ...v, to: suggested.to }))}>
-                    {ui`按计划推算至 ${suggested.to}（${suggested.count} 箱${suggested.remainder > 0 ? `，余 ${suggested.remainder}` : ''}）`}
+                    {suggested.remainder > 0
+                      ? ui`按计划推算至 ${suggested.to}（${suggested.count} 箱，余 ${suggested.remainder}）`
+                      : ui`按计划推算至 ${suggested.to}（${suggested.count} 箱）`}
                   </button>
                 </span>
                 {suggested.remainder > 0 && (
@@ -201,7 +204,7 @@ export function PackingRangeDialog({ fabric, sources, lots, unit, onClose, onApp
             )}
           </span>
         </Field>
-        <Field label={uiText(`每箱数量${picked ? `（${unit(picked.lineId)}）` : ''}`)} required><TextInput aria-label={uiText('每箱数量')} type="number" min={0} value={range.quantity} onChange={set('quantity')} /></Field>
+        <Field label={picked ? ui`每箱数量（${uiText(unit(picked.lineId))}）` : uiText('每箱数量')} required><TextInput aria-label={uiText('每箱数量')} type="number" min={0} value={range.quantity} onChange={set('quantity')} /></Field>
         <Field label={uiText('每箱净重 kg')} required><TextInput aria-label={uiText('每箱净重')} type="number" min={0} step="0.01" value={range.netWeight} onChange={set('netWeight')} /></Field>
         <Field label={uiText('每箱毛重 kg')} required><TextInput aria-label={uiText('每箱毛重')} type="number" min={0} step="0.01" value={range.grossWeight} onChange={set('grossWeight')} /></Field>
         <Field label={uiText('每箱体积 m³')}><TextInput aria-label={uiText('每箱体积')} type="number" min={0} step="0.0001" suffix="m³" value={range.volume} onChange={set('volume')} /></Field>
@@ -268,7 +271,7 @@ export function PackingRangeDialog({ fabric, sources, lots, unit, onClose, onApp
                     </table>
                   </div>
                   <div className="mist-row" style={{ gap: 8 }}>
-                    <span className="mist-note">{ui`单箱配比合计 ${assortmentSum} ${picked ? unit(picked.lineId) : ''}`}</span>
+                    <span className="mist-note">{ui`单箱配比合计 ${assortmentSum} ${picked ? uiText(unit(picked.lineId)) : ''}`}</span>
                   </div>
                 </div>
               )}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyMistCommand, createMistState, mistCommandPermission, type MistCommand, type MistContext, type MistState } from './mistWorkspace';
+import { applyMistCommand, createMistState, mistCommandPermission, orderDownstreamFacts, type MistCommand, type MistContext, type MistState } from './mistWorkspace';
 
 function fixture() {
   let n = 0; const ctx = (actorId = 'sales'): MistContext => ({ id: () => `os-${++n}`, now: '2026-11-04T02:00:00Z', actorName: actorId === 'reviewer' ? '主管' : '业务', actorId, members: [{ id: 'sales', name: '业务', active: true, groups: ['garment', 'fabric'] }], authority: { supplier: {}, orderReviewerIds: { garment: ['reviewer'], fabric: ['reviewer'] } } } as MistContext);
@@ -53,5 +53,54 @@ describe('ord30 订单拆分与合并', () => {
     f.state.invoices.push({ id: 'i1', code: 'CI-1', orderId: x, order: '', customer: '', due: '2026-12-01', amount: 1, open: 1, currency: 'USD' } as any);
     const line = f.state.orderLines.find(l => l.orderId === x)!;
     expect(() => f.run({ type: 'order.split', payload: { orderId: x, lines: [{ lineId: line.id }], reason: '拆' } })).toThrow('发票');
+  });
+
+  it('Wave 28: 活跃/已转出运计划与关联未取消索样申请均拦截订单拆分与合并，取消后放行', () => {
+    const f = fixture();
+    const x = f.order([{ style: 'A', qty: 10 }, { style: 'B', qty: 20 }]);
+    const y = f.order([{ style: 'C', qty: 15 }]);
+    const lineA = f.state.orderLines.find(l => l.orderId === x && l.style === 'A')!;
+    const lineC = f.state.orderLines.find(l => l.orderId === y && l.style === 'C')!;
+
+    // 1) planned 出运计划（仅通过 orderId 或 lineId 关联）拦截 split 与 merge（目标/来源两侧）
+    f.state.fulfillment.shippingPlans = [{
+      id: 'spl-1', code: 'SPL-202611-001', customerId: 'c1', customer: '客户甲', domain: 'garment',
+      targetDate: '2026-12-01', lines: [{ orderId: x, lineId: lineA.id, quantity: 5 }],
+      state: 'planned', ownerId: 'sales', ownerName: '业务', createdAt: '2026-11-04T02:00:00Z', updatedAt: '2026-11-04T02:00:00Z',
+    }];
+    expect(orderDownstreamFacts(f.state as any, x)).toContain('出运计划');
+    expect(() => f.run({ type: 'order.split', payload: { orderId: x, lines: [{ lineId: lineA.id }], reason: '拆批' } })).toThrow(/出运计划/);
+    expect(() => f.run({ type: 'order.merge', payload: { orderId: y, sourceOrderId: x, reason: '并入 y' } })).toThrow(/来源订单已有出运计划/);
+    expect(() => f.run({ type: 'order.merge', payload: { orderId: x, sourceOrderId: y, reason: '并入 x' } })).toThrow(/目标订单已有出运计划/);
+
+    // converted（未取消）同样拦截
+    f.state.fulfillment.shippingPlans[0].state = 'converted';
+    expect(orderDownstreamFacts(f.state as any, x)).toContain('出运计划');
+    expect(() => f.run({ type: 'order.split', payload: { orderId: x, lines: [{ lineId: lineA.id }], reason: '拆批' } })).toThrow(/出运计划/);
+
+    // 已取消的出运计划不拦截
+    f.state.fulfillment.shippingPlans[0].state = 'cancelled';
+    expect(orderDownstreamFacts(f.state as any, x)).not.toContain('出运计划');
+
+    // 2) 未取消且关联该订单的索样申请（open / sent）拦截 split 与 merge
+    f.state.sampleRequests = [
+      { id: 'sr-unrelated', code: 'SR-26-001', customerId: 'c1', customer: '客户甲', description: '无订单索样', quantity: 1, unit: '件', recipient: '甲', address: '上海', neededBy: '2026-11-10', note: '', state: 'open', requesterId: 'sales', requester: '业务', createdAt: '2026-11-04T02:00:00Z', shipments: [] },
+      { id: 'sr-order', code: 'SR-26-002', customerId: 'c1', customer: '客户甲', orderId: y, description: '产前样', quantity: 2, unit: '件', recipient: '甲', address: '上海', neededBy: '2026-11-12', note: '', state: 'open', requesterId: 'sales', requester: '业务', createdAt: '2026-11-04T02:00:00Z', shipments: [] },
+    ];
+    expect(orderDownstreamFacts(f.state as any, x)).not.toContain('索样申请');
+    expect(orderDownstreamFacts(f.state as any, y)).toContain('索样申请');
+    expect(() => f.run({ type: 'order.merge', payload: { orderId: x, sourceOrderId: y, reason: '合并' } })).toThrow(/来源订单已有索样申请/);
+    expect(() => f.run({ type: 'order.split', payload: { orderId: y, lines: [{ lineId: lineC.id, qty: 5 }], reason: '拆分' } })).toThrow(/索样申请/);
+
+    // sent（已寄出但未取消）仍作为已发生的订单下游记录拦截
+    f.state.sampleRequests[1].state = 'sent';
+    expect(orderDownstreamFacts(f.state as any, y)).toContain('索样申请');
+    expect(() => f.run({ type: 'order.merge', payload: { orderId: x, sourceOrderId: y, reason: '合并' } })).toThrow(/索样申请/);
+
+    // 索样申请取消后放行合并
+    f.state.sampleRequests[1].state = 'cancelled';
+    expect(orderDownstreamFacts(f.state as any, y)).not.toContain('索样申请');
+    f.run({ type: 'order.merge', payload: { orderId: x, sourceOrderId: y, reason: '前置清理后合并' } });
+    expect(f.state.orderLines.filter(l => l.orderId === x).map(l => l.style).sort()).toEqual(['A', 'B', 'C']);
   });
 });

@@ -7,6 +7,7 @@ import { isTokenRevoked } from '../auth/sessionRevocation';
 import { SYSTEM_ROLE_IDS } from '../_shared/rolePermissionMatrix';
 import { companyAdministratorIds } from '../auth/companyAdministration';
 import { applyMistCommand, createMistState, MistCommandError, type MistCommand, type MistSettings, type MistState } from '../shared/mistWorkspace';
+import { mistChangeKeys, REVISION_MARKER_HASH, REVISION_MARKER_PREFIX } from '../mist/changeKeys';
 
 export type CompanySettingsPatch = Pick<Extract<MistCommand, { type: 'settings.update' }>['payload'], 'workspaceName' | 'notifications' | 'companyProfile' | 'bankChangeReason'>;
 export type CompanySettingsSnapshot = { companyId: string; workspaceId: string | null; ownerId: string | null; revision: number; settings: Pick<MistSettings, 'workspaceName' | 'companyProfile' | 'notifications'>; events: MistState['events'] };
@@ -68,6 +69,8 @@ export function createPlatformCompanySettings(prisma: PrismaClient) {
       try { next = applyMistCommand(state, { type: 'settings.update', payload: input.patch }, context(user)).state; }
       catch (error) { if (error instanceof MistCommandError) fail('VALIDATION_FAILED', error.message); throw error; }
       // Only the settings command's changes are persisted. All unrelated state stays as read.
+      const previousRevision = row?.revision ?? 0;
+      const changeKeys = mistChangeKeys(state, next);
       if (!row) {
         const owner = await db.companyMember.findFirst({ where: { companyId, status: 'active', user: { status: 'active', deletedAt: null, platformRole: null }, OR: [{userId:{in:companyAdministratorIds(company.settings)}},{user:{roles:{some:{role:{companyId,OR:[{code:SYSTEM_ROLE_IDS.SUPER_ADMIN},{id:`${SYSTEM_ROLE_IDS.SUPER_ADMIN}@${companyId}`}]}}}}}] }, orderBy: { createdAt: 'asc' } });
         if (!owner) return fail('OWNER_REQUIRED', '请先为公司配置管理员。', 409);
@@ -77,6 +80,7 @@ export function createPlatformCompanySettings(prisma: PrismaClient) {
       }
       const receipt = { requestId: input.requestId, revision: row.revision, result: {} };
       await db.mistCommandReceipt.create({ data: { id: randomUUID(), workspaceId: row.id, requestId: input.requestId, actorId: user.id, inputHash: hash, expectedRevision: input.expectedRevision, result: receipt } });
+      await db.mistCommandReceipt.create({ data: { id: randomUUID(), workspaceId: row.id, requestId: `${REVISION_MARKER_PREFIX}${row.revision}`, actorId: user.id, inputHash: REVISION_MARKER_HASH, expectedRevision: previousRevision, result: { revision: row.revision, keys: changeKeys } } });
       await db.auditLog.create({ data: { id: randomUUID(), actorId: user.id, action: 'platform_company_settings_update', targetType: 'Company', targetId: companyId, companyId, detail: { fields: Object.keys(input.patch), requestId: input.requestId, revision: row.revision } } });
       return { snapshot: view(company, row, user), receipt, replayed: false };
     }),

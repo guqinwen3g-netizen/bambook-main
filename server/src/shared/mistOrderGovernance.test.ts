@@ -1,6 +1,6 @@
 import {describe,it,expect} from 'vitest';
 import {applyMistCommand,createMistState,type MistContext,type MistState} from './mistWorkspace';
-import {createOrderGovernance,applyOrderGovernanceCommand,assertOrderApproved,getOrderGovernanceReviews,type OrderGovernanceFields,type OrderGovernanceInput,type OrderGovernanceCommand} from './mistOrderGovernance';
+import {createOrderGovernance,applyOrderGovernanceCommand,assertOrderApproved,closureReviewEntity,getOrderGovernanceReviews,type OrderGovernanceFields,type OrderGovernanceInput,type OrderGovernanceCommand} from './mistOrderGovernance';
 import {assertOrderFundingIntegrity,orderFundingCoveredAmount} from './mistOrderFunding';
 function fixture(){let n=0;const c:MistContext={id:()=>`gov-${++n}`,now:'2026-10-13T08:00:00Z',actorName:'业务员',actorId:'sales',authority:{supplier:{},orderReviewerIds:{garment:['leader','sales'],fabric:['fabric-leader']}}};const state=createMistState(c,'empty');state.customers.push({id:'customer',name:'客户',code:'C',country:'CN',city:'',industry:'',owner:'业务员',grade:'',currency:'USD',terms:'',incoterm:'',categories:'',creditLimit:0,since:''});state.files.push({id:'contract-file',name:'confirmed.pdf',mimeType:'application/pdf',size:10,storageKey:'workspace/contract-file',createdAt:c.now});const contract:OrderGovernanceInput={kind:'external',poNumber:'PO-001',confirmationFileIds:['contract-file'],internalPurpose:'',receiver:'',paymentMethod:'TT',depositPercent:30,preShipmentPercent:30,paymentNote:'30%定金，余款按合同',incoterm:'FOB',deliveryPlace:'上海'};const order={id:'order',code:'SO-1',type:'garment' as const,customerId:'customer',customer:'客户',season:'AW26',lines:1,qty:10,amount:100,currency:'USD',due:'2026-12-01',progress:0,state:'订单草稿',tone:'neutral' as const,owner:'业务员',img:'coat' as const,checklist:[],handoffAt:null,createdAt:c.now,updatedAt:c.now,governance:createOrderGovernance(c,contract)};state.orders.push(order);state.orderLines.push({id:'line',orderId:order.id,fulfillmentMode:'cmt' as const,cmtIncludedItems:[],name:'外套',style:'A',img:'coat',qty:10,unit:'件',price:10,made:0,qc:0});const run=(command:OrderGovernanceCommand,actor=c)=>applyOrderGovernanceCommand(state,command,actor);return{state,c,contract,order,run};}
 describe('submitted main review organization source',()=>{
@@ -359,5 +359,49 @@ describe('Wave 27 Track 1: 订单改单/取消与活跃出运计划闭环',()=>{
   expect(comboTask?.title).toContain('SO-1');
   expect(comboTask?.title).toContain('SPL-202610-002');
   expect(comboTask?.assigneeIds).toEqual(expect.arrayContaining(['sales','planner']));
+ });
+
+ it('Wave 28: blocks closeLine and decideClosure approval when line is in an active planned shippingPlan, while allowing rejection and closure after removal/cancellation',()=>{
+  const f=approvedOrderWithPlan();
+  const leader={...f.c,actorId:'leader',actorName:'主管'};
+  // 跨 PO 合并出运计划包含 line
+  f.state.orders.push({...structuredClone(f.order),id:'order-2',code:'SO-2'});
+  f.state.orderLines.push({id:'line-o2',orderId:'order-2',fulfillmentMode:'trims_cmt',cmtIncludedItems:[],name:'衬衫',style:'C',img:'coat',qty:15,unit:'件',price:9,made:0,qc:0});
+  f.state.fulfillment.shippingPlans=[
+   {id:'plan-combo',code:'SPL-202610-009',customerId:'customer',customer:'客户',domain:'garment',targetDate:'2026-11-28',lines:[{orderId:'order',lineId:'line',quantity:4},{orderId:'order-2',lineId:'line-o2',quantity:10}],state:'planned',ownerId:'planner',ownerName:'排期员',createdAt:f.c.now,updatedAt:f.c.now},
+   {id:'plan-converted',code:'SPL-202610-008',customerId:'customer',customer:'客户',domain:'garment',targetDate:'2026-11-20',lines:[{orderId:'order',lineId:'line-2',quantity:20}],state:'converted',shipmentId:'sh-done',ownerId:'planner',ownerName:'排期员',createdAt:f.c.now,updatedAt:f.c.now},
+  ];
+  f.state.fulfillment.shipments.push({id:'sh-done',code:'SH-DONE',customerId:'customer',customer:'客户',domain:'garment',consignee:'客户',mode:'sea',portOfLoading:'上海',portOfDischarge:'汉堡',incoterm:'FOB',plannedDate:'2026-11-20',booking:'',lines:[{lineId:'line-2',orderId:'order',quantity:20}],note:'',fileIds:[],state:'departed',requestedBy:'单证',requesterId:'docs',createdAt:f.c.now} as never);
+
+  // 1) closeLine 拦截处于活跃 planned 合并出运计划的 line
+  expect(()=>f.run({type:'order.governance.closeLine',payload:{orderId:'order',lineId:'line',reason:'剩余尾数不再出运'}})).toThrow(/活跃出运计划（SPL-202610-009）.*移出或取消/);
+
+  // 2) 不在活跃 planned 计划中（仅 converted 且正式出运已离港）的 line-2 可正常直接结案
+  const closedLine2=f.run({type:'order.governance.closeLine',payload:{orderId:'order',lineId:'line-2',reason:'已按实离港结案'}});
+  expect(closedLine2).toMatchObject({closure:'closed'});
+
+  // 3) 先移出计划提交超范围结案审批（pending），再模拟历史数据/并发残留活跃 planned 计划 → 批准拦截、退回放行
+  f.state.fulfillment.shippingPlans[0].lines=[{orderId:'order-2',lineId:'line-o2',quantity:10}];
+  const submitted=f.run({type:'order.governance.closeLine',payload:{orderId:'order',lineId:'line',reason:'客户同意 0 发货结案'}});
+  expect(submitted).toMatchObject({closure:'pending'});
+
+  // 挂回活跃 planned 计划（模拟历史遗留待批单）
+  f.state.fulfillment.shippingPlans[0].lines.push({orderId:'order',lineId:'line',quantity:4});
+  expect(()=>f.run({type:'order.governance.decide',payload:{id:closureReviewEntity('order','line'),decision:'approved',note:'同意结案'}},leader)).toThrow(/活跃出运计划（SPL-202610-009）.*移出或取消/);
+  expect((f.state.orderLines.find(l=>l.id==='line') as any).closure?.status).toBe('pending');
+
+  // 取消该活跃出运计划后，再次批准成功
+  f.state.fulfillment.shippingPlans[0].state='cancelled';
+  const approved=f.run({type:'order.governance.decide',payload:{id:closureReviewEntity('order','line'),decision:'approved',note:'计划已取消，同意结案'}},leader);
+  expect(approved).toMatchObject({closure:'closed'});
+
+  // 4) 验证 pending 状态下有活跃 planned 计划时，审批人仍可选择退回（不被死锁）
+  const lineO2Pending=f.state.orderLines.find(l=>l.id==='line-o2')!;
+  f.state.orders.find(o=>o.id==='order-2')!.governance=structuredClone(f.order.governance);
+  f.run({type:'order.governance.closeLine',payload:{orderId:'order-2',lineId:lineO2Pending.id,reason:'短装结案'}});
+  f.state.fulfillment.shippingPlans.push({id:'plan-o2',code:'SPL-202610-010',customerId:'customer',customer:'客户',domain:'garment',targetDate:'2026-11-29',lines:[{orderId:'order-2',lineId:lineO2Pending.id,quantity:5}],state:'planned',ownerId:'planner',ownerName:'排期员',createdAt:f.c.now,updatedAt:f.c.now});
+  expect(()=>f.run({type:'order.governance.decide',payload:{id:closureReviewEntity('order-2',lineO2Pending.id),decision:'approved',note:'同意'}},leader)).toThrow(/SPL-202610-010/);
+  const rejected=f.run({type:'order.governance.decide',payload:{id:closureReviewEntity('order-2',lineO2Pending.id),decision:'rejected',note:'请先取消出运计划再申请'}},leader);
+  expect(rejected).toMatchObject({closure:'rejected'});
  });
 });

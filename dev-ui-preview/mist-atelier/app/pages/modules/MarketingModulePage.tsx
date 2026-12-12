@@ -116,7 +116,7 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
     {!parent && <Banner tone="warn" title={uiText("来源活动不存在")}>{uiText("请返回列表选择有效活动，不可在未知来源下新建线索。")}</Banner>}
     {!can && <Banner variant="status" tone="neutral" title={uiText("只读查看")}>{uiText("没有此来源的线索写权限。")}</Banner>}
     <ModuleWorkbench
-      title={uiText((parent?.name || '来源未找到') + ' · 线索')}
+      title={(parent?.name || uiText('来源未找到')) + ' · 线索'}
       rows={rows}
       create={can && parent ? leadInput(w, source, parentId) : undefined}
       edit={can ? r => r.status !== 'Converted' ? leadInput(w, source, parentId, r) : undefined : undefined}
@@ -239,7 +239,7 @@ export function MarketingPage() {
   </MistPage>;
   if (tab === 'leads') return <MistPage><PageHeader eyebrow={uiText('客户与市场 · 线索')} title={uiText('营销推广')} />{tabs}<LeadPool state={w.state} today={marketBusinessDate(businessNow())} onOpen={l => l.source === 'campaign' ? w.go('marketing', undefined, { section: 'campaign-leads:' + l.parentId }) : w.go('seasons', l.parentId, { section: 'shows' })} /></MistPage>;
   if (tab === 'lookbooks') return <ModuleWorkbench
-    title={uiText("营销推广")}
+    title="营销推广"
     eyebrow={uiText("客户与市场 · 产品画册")}
     tabs={tabs}
     rows={w.market.lookbooks}

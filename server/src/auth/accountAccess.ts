@@ -53,9 +53,20 @@ export function createAccountAccessService(db:PrismaClient, options:AccountAcces
    const metadata=meta(user!.metadata),window=metadata.accountMailWindow??{};
    const within=Number.isFinite(window.startedAt)&&now.getTime()-window.startedAt<3600000;
    if(now.getTime()-(window.lastAt||0)<60000||within&&(window.count||0)>=5)return{cooldown:true} as const;
+   const normalizedEmail=user!.email!.trim().toLowerCase();
+   const accessId=`access:${kind}:${userId}`,accessPurpose=purpose(kind);
+   const expiresAt=new Date(now.getTime()+(kind==='invite'?48*3600000:30*60000));
    // Existing activated company owners receive a login notice, never a password reset.
    const setup=kind==='recovery'||metadata.forceChangePassword===true;
-   if(setup)await tx.userVerificationCode.upsert({where:{email_purpose:{email:user!.email!.toLowerCase(),purpose:purpose(kind)}},create:{id:`access:${kind}:${userId}`,email:user!.email!.toLowerCase(),purpose:purpose(kind),codeHash:tokenHash,expiresAt:new Date(now.getTime()+(kind==='invite'?48*3600000:30*60000))},update:{id:`access:${kind}:${userId}`,codeHash:tokenHash,issuedAt:now,expiresAt:new Date(now.getTime()+(kind==='invite'?48*3600000:30*60000)),attempts:0,consumedAt:null}});
+   if(setup){
+    if(typeof tx.userVerificationCode.deleteMany==='function'&&typeof tx.userVerificationCode.create==='function'){
+     await tx.userVerificationCode.deleteMany({where:{OR:[{id:accessId},{email:normalizedEmail,purpose:accessPurpose}]}});
+     await tx.userVerificationCode.create({data:{id:accessId,email:normalizedEmail,purpose:accessPurpose,codeHash:tokenHash,issuedAt:now,expiresAt,attempts:0,consumedAt:null}});
+    }else{
+     if(typeof tx.userVerificationCode.deleteMany==='function')await tx.userVerificationCode.deleteMany({where:{OR:[{id:accessId},{email:normalizedEmail,purpose:accessPurpose}]}});
+     await tx.userVerificationCode.upsert({where:{email_purpose:{email:normalizedEmail,purpose:accessPurpose}},create:{id:accessId,email:normalizedEmail,purpose:accessPurpose,codeHash:tokenHash,issuedAt:now,expiresAt},update:{id:accessId,codeHash:tokenHash,issuedAt:now,expiresAt,attempts:0,consumedAt:null}});
+    }
+   }
    await tx.userAccount.update({where:{id:userId},data:{metadata:{...metadata,accountMailWindow:{startedAt:within?window.startedAt:now.getTime(),lastAt:now.getTime(),count:within?(window.count||0)+1:1},...(kind==='invite'?{accountInvitation:{status:'sending',at:now.toISOString(),requestId:tokenHash}}:{})}}});
    await tx.auditLog.create({data:{id:randomUUID(),actorId:actorId||userId,action:kind==='invite'?'platform.invitation.request':`${user!.platformRole?'platform':'account'}.recovery.request`,targetType:'UserAccount',targetId:userId}});
    return{email:user!.email!,platform:!!user!.platformRole,setup};
@@ -91,7 +102,7 @@ export function createAccountAccessService(db:PrismaClient, options:AccountAcces
    if(input.kind==='invite'&&!metadata.forceChangePassword || Date.parse(metadata.passwordChangedAt||'')>record.issuedAt.getTime())return{ok:false,code:'ACCESS_LINK_INVALID',message:'链接已失效，请重新申请。'};
    const at=new Date().toISOString();
    await tx.userAccount.update({where:{id:found.id},data:{passwordHash,metadata:{...metadata,forceChangePassword:false,credentialVersion:randomUUID(),passwordChangedAt:at,sessionsRevokedAt:at,...(input.kind==='invite'?{accountInvitation:{status:'accepted',at}}:{})}}});
-   await tx.userVerificationCode.deleteMany({where:{email:emailAddress,purpose:{in:[purpose('invite'),purpose('recovery')]}}});
+   await tx.userVerificationCode.deleteMany({where:{OR:[{id:{in:[`access:invite:${found.id}`,`access:recovery:${found.id}`]}},{email:emailAddress,purpose:{in:[purpose('invite'),purpose('recovery')]}}]}});
    await tx.auditLog.create({data:{id:randomUUID(),actorId:found.id,action:input.kind==='invite'?'account.invitation.accept':`${user!.platformRole?'platform':'account'}.recovery.complete`,targetType:'UserAccount',targetId:found.id}});
    return{ok:true,userId:found.id,platform:!!user!.platformRole};
   });

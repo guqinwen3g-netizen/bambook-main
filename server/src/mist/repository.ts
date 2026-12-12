@@ -1,5 +1,7 @@
 import sharp from 'sharp';
 import { warehouseShipmentStockOptions } from '../shared/mistStockOperations';
+import { deepEqualJson, mistChangeKeys, plainRecord, REVISION_MARKER_HASH, REVISION_MARKER_PREFIX } from './changeKeys';
+export { deepEqualJson, mistChangeKeys, REVISION_MARKER_HASH, REVISION_MARKER_PREFIX };
 import { isTaskAttachment, isTaskImage, TASK_ATTACHMENT_BYTES, TASK_ATTACHMENT_COUNT, TASK_ATTACHMENT_TOTAL_BYTES, type TaskAttachmentRef } from '../shared/mistTaskAttachments';
 import { composeTaskInstructions, splitTaskRequest } from '../shared/mistTaskHistoryText';
 import {materialReadKeys} from '../shared/mistGarmentMaterials';
@@ -23,7 +25,7 @@ import { fail, MistApiError } from './errors';
 import { mistApprovalAuthority, mistQcTransferAuthority } from './context';
 import {parseOrderMainApprovalSource,type SubmittedOrderMain} from '../shared/mistOrderApprovalSource';
 import {CompanyAccessError} from '../auth/companyAccess';
-import { canEscalateReview, resolveReviewQueueRole, type MistReviewTask } from '../shared/mistReview';
+import { canEscalateReview, isActiveReviewEscalation, resolveReviewQueueRole, type MistReviewTask } from '../shared/mistReview';
 const REVIEW_COMMAND_BY_KIND = {
   procurement:'fulfillment.procurement.decide',procurementAmendment:'fulfillment.procurement.amend.decide',quotation:'market.quotation.decide',
   claim:'platform.claim.decide',order:'order.governance.decide',
@@ -177,49 +179,17 @@ export function assertJsonSafe(value: unknown, depth = 0, seen?: Set<object>): v
   }
   fail('INVALID_INPUT', '请求必须是有效JSON', 400);
 }
-/** 零分配短路 JSON 深度等价对比：与 canonical(a) === canonical(b) 语义等价（键序无关、忽略 undefined 属性、-0 === +0）。 */
-export function deepEqualJson(a: unknown, b: unknown): boolean {
-  if (a === b) return true;
-  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false;
-  if (Array.isArray(a)) {
-    if (!Array.isArray(b) || a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i++) if (!deepEqualJson(a[i], b[i])) return false;
-    return true;
-  }
-  if (Array.isArray(b)) return false;
-  if (!plainRecord(a) || !plainRecord(b)) return false;
-  let countA = 0;
-  for (const key in a) {
-    if (!Object.prototype.hasOwnProperty.call(a, key)) continue;
-    const valA = a[key];
-    if (valA === undefined) continue;
-    countA++;
-    if (!Object.prototype.hasOwnProperty.call(b, key)) return false;
-    const valB = b[key];
-    if (valB === undefined || !deepEqualJson(valA, valB)) return false;
-  }
-  let countB = 0;
-  for (const key in b) {
-    if (!Object.prototype.hasOwnProperty.call(b, key)) continue;
-    if (b[key] !== undefined) countB++;
-  }
-  return countA === countB;
-}
 function identifier(value: unknown, label: string, maxLength = 120): string {
   if (typeof value !== 'string' || !value.trim() || value !== value.trim() || value.length > maxLength) fail('INVALID_INPUT', `${label}无效`, 400);
   return value;
 }
 function revision(value: unknown): number { if (!Number.isSafeInteger(value) || Number(value) < 0) fail('INVALID_INPUT', '公司版本无效', 400); return Number(value); }
-/** 服务端内部回执前缀：数字版本标记与私有Agent审计；客户端不得使用。 */
-const REVISION_MARKER_PREFIX = 'mist-revision:';
-const REVISION_MARKER_HASH = 'mist-revision-change-keys:v1';
 /**
  * 自动合并只跨越有限个落后版本（一次批量读取写入记录）；整笔事务因死锁 / 序列化失败最多尝试有限次，不睡眠、不无界循环。
  * 页面会定时同步最新版本，正常落后几十个版本以内；上限只防异常陈旧的页面。
  */
 export const MIST_MAX_REBASE_GAP = 500;
 export const MIST_MAX_SAVE_ATTEMPTS = 3;
-const MAX_CHANGE_KEYS = 2000;
 const RETRYABLE_TRANSACTION_CODES = ['P2034', 'P2002'];
 /** PostgreSQL 可串行化失败 / 死锁：经 Prisma 普通查询报 P2034，经行锁原生查询（FOR UPDATE）报 P2010 并带原始 SQLSTATE。 */
 const retryableTransaction = (error: any) => RETRYABLE_TRANSACTION_CODES.includes(error?.code) || error?.code === 'P2010' && ['40001', '40P01'].includes(error?.meta?.code);
@@ -238,59 +208,6 @@ function requestIdentifier(value: unknown, maxLength = 120): string {
   return id;
 }
 const revisionMarker = (value: number) => `${REVISION_MARKER_PREFIX}${value}`;
-function plainRecord(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype; }
-/** 部分集合使用自然业务键而非 id；periodCloses 故意保持整表串行安全护栏（避免跨月并发结账/反结账破坏连续月份不变量）。 */
-const COLLECTION_NATURAL_KEY: Record<string, string> = {
-  'k:teamScopes': 'teamId',
-  'k:fulfillment/k:productionFacts': 'productionId',
-  'k:fulfillment/k:shippingTerms': 'orderId',
-  'k:memberGroups': 'userId',
-  'k:members': 'userId',
-};
-function keyedById(list: unknown[], path: string[]): Map<string, unknown> | null {
-  const keyField = COLLECTION_NATURAL_KEY[path.join('/')] ?? 'id';
-  const map = new Map<string, unknown>();
-  for (const item of list) {
-    if (!plainRecord(item)) return null;
-    const key = item[keyField];
-    if (typeof key !== 'string' || !key || map.has(key)) return null;
-    map.set(key, item);
-  }
-  return map;
-}
-/**
- * 本次命令实际写入的位置：对象逐字段下钻，带唯一 id（或自然业务键）的记录数组按记录（整条记录为最小单位）比较，
- * 未初始化可选集合按 [] 对齐 diff 以避免首写整表冲突；其余数组或值整体比较。返回 null 表示写入范围过大，无法作为安全合并依据。
- */
-export function mistChangeKeys(before: unknown, after: unknown): string[][] | null {
-  const out = new Map<string, string[]>();
-  const add = (path: string[]) => { out.set(JSON.stringify(path), path); };
-  const walk = (a: unknown, b: unknown, path: string[]) => {
-    if (out.size > MAX_CHANGE_KEYS || Object.is(a, b)) return;
-    const leftArr = a === undefined && Array.isArray(b) ? [] : a;
-    const rightArr = b === undefined && Array.isArray(a) ? [] : b;
-    if (Array.isArray(leftArr) && Array.isArray(rightArr)) {
-      const left = keyedById(leftArr, path), right = keyedById(rightArr, path);
-      if (left && right) {
-        for (const id of new Set([...left.keys(), ...right.keys()])) {
-          if (out.size > MAX_CHANGE_KEYS) return;
-          const x = left.get(id), y = right.get(id);
-            if (x === undefined || y === undefined) add([...path, 'i:' + id]);
-            else if (path.length === 2 && path[0] === 'k:email' && path[1] === 'k:messages') walk(x, y, [...path, 'i:' + id]);
-            else if (!deepEqualJson(x, y)) add([...path, 'i:' + id]);
-        }
-        return;
-      }
-    } else if (plainRecord(a) && plainRecord(b)) {
-      for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) walk(a[key], b[key], [...path, 'k:' + key]);
-      return;
-    }
-    if (a === undefined || b === undefined || !deepEqualJson(a, b)) add(path);
-  };
-  walk(before, after, []);
-  out.delete(JSON.stringify(['k:reviewerIds'])); // 由最新状态重新派生，不代表业务写入。
-  return out.size > MAX_CHANGE_KEYS ? null : [...out.values()];
-}
 const overlapping = (a: string[], b: string[]) => { for (let i = 0; i < Math.min(a.length, b.length); i++) if (a[i] !== b[i]) return false; return true; };
 /** Shipment forms inspect contract and physical sources as well as the row they write. */
 function shipmentReadKeys(state:MistState,command:MistCommand|undefined):string[][]{
@@ -2170,7 +2087,14 @@ export class MistRepository {
             }
           }
         }
-        const escalation = row.state.reviewEscalations?.[task.id];
+        const rawEsc = row.state.reviewEscalations?.[task.id];
+        const escalation = rawEsc && (
+          task.status === 'pending'
+            ? isActiveReviewEscalation(task, rawEsc)
+            : Boolean(rawEsc.escalatedBy)
+              && (!rawEsc.submittedAt || rawEsc.submittedAt === task.submittedAt)
+              && task.reviewerIds.includes(rawEsc.escalatedBy)
+        ) ? rawEsc : undefined;
         const queueRole = canDecide ? resolveReviewQueueRole(task, actor.userId, nowMs, escalation) : null;
         const canEscalate = canDecide && canEscalateReview(task, actor.userId, escalation);
         result.push({workspaceId:row.id,workspaceName:row.name,revision:row.revision,
