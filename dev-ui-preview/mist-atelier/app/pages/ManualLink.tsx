@@ -17,22 +17,16 @@ export function ManualLink({
   variant = 'icon',
   buttonVariant,
   label,
-  guideKey = 'topbar.manual',
-  guideLabel,
 }: {
   variant?: 'icon' | 'button';
   buttonVariant?: 'white' | 'quiet';
   label?: string;
-  guideKey?: string;
-  guideLabel?: string;
 }) {
   const accessibleLabel = label || '使用手册';
   const buttonText = label || '打开手册';
   return <a
     className={variant === 'icon' ? 'mist-icon-btn' : 'mist-btn'}
     data-variant={variant === 'button' ? buttonVariant : undefined}
-    data-ai-guide={guideKey}
-    data-ai-guide-label={uiText(guideLabel || accessibleLabel)}
     href={currentManualUrl()}
     target="_blank"
     rel="noopener noreferrer"

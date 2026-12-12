@@ -199,6 +199,9 @@ describe('manualKnowledge software operation retrieval', () => {
     const onboarding = searchManualGuides('我是新员工刚入职，业务员和跟单每天打开系统先做什么怎么快速上手？', { currentView: 'home' });
     expect(onboarding[0]?.id).toBe('builtin:new-hire-role-quickstart');
     expect(onboarding[0]?.content).toContain('我的工作');
+    expect(onboarding[0]?.content).toContain('右下角「小竹」悬浮伴侣入口');
+    expect(onboarding[0]?.content).toContain('跨页连续原地 AI 彩色流光引导');
+    expect(onboarding[0]?.content).not.toContain('右上角「小竹」');
     expect(onboarding[0]?.content).toContain('批量导入');
 
     const fullFlow = searchManualGuides('订单审批通过后下一步做什么？从报价转单到采购生产出运收款全链路怎么流转？', { currentView: 'orders/detail' });

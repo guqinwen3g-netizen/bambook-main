@@ -109,11 +109,71 @@ it('renders English labels and filters by the original business status without r
   expect(host.textContent).toContain('Fulfilled');
   expect(host.textContent).toContain('客户甲');
   expect(host.textContent).toContain('10 pcs');
+  expect(getByRole(host, 'button', { name: /Order approval.*All active/ })).toBeTruthy();
+  expect(host.textContent).toContain('1 line item');
+  expect(host.textContent).not.toContain('1 line items');
+  expect(host.textContent).toContain('1 order');
+  expect(host.textContent).not.toContain('1 orders');
+  expect(host.textContent).not.toContain('全部有效');
   await click(getByRole(host, 'button', { name: /Status.*All/ }));
   await click(getByRole(host, 'menuitemradio', { name: 'Fulfilled' }));
   expect(host.textContent).toContain('SO-A');
   expect(store.state).toEqual(before);
   expect(store.run).not.toHaveBeenCalled();
+});
+
+it('renders English singular/plural counts, fabric stage labels, and line progress notes cleanly', () => {
+  const pastDue = '2020-01-01';
+  const govApproved = { ...createOrderGovernance({ now: new Date().toISOString(), actorName: 'Tester', id: () => 'test' }), status: 'approved' as const };
+  store.state!.orders = [
+    { ...store.state!.orders[0], id: 'order-f1', code: 'SO-F-1', type: 'fabric', lines: 1, state: '生产中', governance: govApproved },
+  ];
+  store.state!.orderLines = [
+    { id: 'line-f1', orderId: 'order-f1', name: 'Wool Twill', style: 'FAB-01', img: 'clay', qty: 500, unit: '米', price: 12, made: 100, qc: 0 },
+  ];
+  store.state!.invoices = [
+    { id: 'inv-overdue-1', code: 'INV-OD-1', orderId: 'order-f1', order: 'SO-F-1', customer: '客户甲', due: pastDue, amount: 100, open: 100, currency: 'USD' },
+  ];
+
+  localStorage.setItem('bambook.device.locale', '"en-US"');
+  render(<OrderListPage />, { view: 'orders', section: 'fabric' });
+
+  const statValues = Array.from(host.querySelectorAll('.mist-stat-v')).map(el => el.textContent);
+  expect(statValues).toContain('1order');
+  expect(statValues).toContain('0orders');
+  expect(statValues).toContain('1item');
+  expect(host.textContent).not.toContain('1orders');
+  expect(host.textContent).not.toContain('1items');
+  expect(host.textContent).toContain('Greige / dyeing');
+  expect(host.textContent).not.toContain('坯布 / 染整');
+  expect(host.textContent).toContain('1 line item');
+  expect(host.textContent).toContain('1 order');
+
+  // Add blocked QC + completed production for Action needed / Ready to ship notes, plus 2nd order & invoice for plural counts
+  store.state!.fulfillment.qcTasks.push({
+    id: 'qc-biz-1', code: 'QC-1', kind: 'production', state: 'awaiting_business',
+    source: { kind: 'orderLine', orderId: 'order-f1', lineId: 'line-f1' },
+    reportIds: [], createdAt: '2026-10-13T00:00:00.000Z', updatedAt: '2026-10-13T00:00:00.000Z',
+  } as any);
+  store.state!.productions.push({
+    id: 'prod-f1', code: 'P-F1', orderId: 'order-f1', lineId: 'line-f1', order: 'SO-F-1', name: 'Wool Twill', factory: 'Mill A', qty: 500, due: today(), pct: 100, img: 'clay', col: 'done', startDate: today(),
+  });
+  store.state!.fulfillment.productionFacts.push({
+    productionId: 'prod-f1', completion: { quantity: 500, at: '2026-10-13T00:00:00.000Z', actor: 'Tester' },
+  } as any);
+  store.state!.orders.push({ ...store.state!.orders[0], id: 'order-f2', code: 'SO-F-2', lines: 2, state: '部分出运' });
+  store.state!.invoices.push({ ...store.state!.invoices[0], id: 'inv-overdue-2', code: 'INV-OD-2' });
+  render(<OrderListPage />, { view: 'orders', section: 'fabric' });
+  const pluralStatValues = Array.from(host.querySelectorAll('.mist-stat-v')).map(el => el.textContent);
+  expect(pluralStatValues).toContain('2orders');
+  expect(pluralStatValues).toContain('2items');
+  expect(host.textContent).toContain('Action needed 1');
+  expect(host.textContent).toContain('Ready to ship 1');
+  expect(host.textContent).not.toContain('待业务动作');
+  expect(host.textContent).not.toContain('待出运');
+  expect(host.textContent).toContain('1 other order partially shipped');
+  expect(host.textContent).toContain('2 line items');
+  expect(host.textContent).toContain('2 orders');
 });
 
 it('order detail renders only its own lines and does not invent a fallback order', () => {

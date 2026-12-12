@@ -4,6 +4,7 @@ import type { LucideIcon } from 'lucide-react';
 import { ArrowUpRight, Link2, Minus, Sparkles, X } from 'lucide-react';
 import { Portal } from './overlays';
 import { AIBadge, Button, Icon, IconButton } from './primitives';
+import { useMistPortalTarget } from './shell';
 import { AssistantEyes } from './AssistantEyes';
 import type { AiGuideStep } from './AiGuideOverlay';
 
@@ -22,6 +23,7 @@ export type ChatMessage =
 export type AiContextSummary = {
   pageLabel?: string;
   recordLabel?: string;
+  statusSummary?: string;
   roleLabel?: string;
 };
 
@@ -76,6 +78,47 @@ function clampFloatPosition(
   };
 }
 
+/** 监听页面吸底表单栏（.mist-form-dock）实时高度，同步到 .mist-root 的 --mist-form-footer-height，供胶囊、浮窗与 Toast 精准上抬避让。 */
+function useFormDockHeight(enabled = true): number {
+  const portalTarget = useMistPortalTarget();
+  const [height, setHeight] = React.useState(0);
+
+  React.useLayoutEffect(() => {
+    if (!enabled || typeof document === 'undefined') return;
+    const scope: ParentNode = portalTarget ?? document;
+    const dock = scope.querySelector<HTMLElement>('.mist-form-dock');
+    const syncRootVar = (px: number) => {
+      if (!portalTarget) return;
+      if (px > 0) portalTarget.style.setProperty('--mist-form-footer-height', `${px}px`);
+      else portalTarget.style.removeProperty('--mist-form-footer-height');
+    };
+    if (!dock) {
+      setHeight(0);
+      syncRootVar(0);
+      return;
+    }
+    const measure = () => {
+      const next = dock.childElementCount > 0 ? Math.ceil(dock.getBoundingClientRect().height) : 0;
+      syncRootVar(next);
+      setHeight(prev => (prev === next ? prev : next));
+    };
+    measure();
+    const resizeObserver = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    resizeObserver?.observe(dock);
+    const mutationObserver = typeof MutationObserver !== 'undefined' ? new MutationObserver(measure) : null;
+    mutationObserver?.observe(dock, { childList: true });
+    window.addEventListener('resize', measure);
+    return () => {
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
+      window.removeEventListener('resize', measure);
+      syncRootVar(0);
+    };
+  }, [enabled, portalTarget]);
+
+  return enabled ? height : 0;
+}
+
 /** 右下角精致 AI 微光悬浮胶囊，供关闭态常驻唤出或最小化折收态复用。 */
 export function AiFloatingTrigger({
   label = '小竹',
@@ -84,6 +127,7 @@ export function AiFloatingTrigger({
   onClick,
   ariaLabel,
   guideActive,
+  dockHeight: providedDockHeight,
 }: {
   label?: string;
   icon?: LucideIcon;
@@ -91,7 +135,13 @@ export function AiFloatingTrigger({
   onClick: () => void;
   ariaLabel?: string;
   guideActive?: boolean;
+  dockHeight?: number;
 }) {
+  const measuredDockHeight = useFormDockHeight(providedDockHeight === undefined);
+  const dockHeight = providedDockHeight ?? measuredDockHeight;
+  const triggerStyle = dockHeight > 0
+    ? ({ '--mist-form-footer-height': `${dockHeight}px` } as React.CSSProperties)
+    : undefined;
   return (
     <Portal>
       <button
@@ -99,6 +149,7 @@ export function AiFloatingTrigger({
         className="mist-ai-capsule"
         data-guide-active={guideActive ? 'true' : undefined}
         aria-label={uiText(ariaLabel ?? label)}
+        style={triggerStyle}
         onClick={onClick}
       >
         <AIBadge icon={icon} />
@@ -143,6 +194,8 @@ export function AssistantDrawer({
   const id = React.useId();
   const panelRef = React.useRef<HTMLElement>(null);
   const listRef = React.useRef<HTMLDivElement>(null);
+  const inputRef = React.useRef<HTMLTextAreaElement>(null);
+  const dockHeight = useFormDockHeight();
   const onCloseRef = React.useRef(onClose);
   onCloseRef.current = onClose;
 
@@ -165,6 +218,12 @@ export function AssistantDrawer({
     if (!open || isMinimized) return;
     listRef.current?.scrollTo?.({ top: listRef.current.scrollHeight });
   }, [messages, open, isMinimized]);
+
+  // 浮窗呼出或从胶囊展开时自动聚焦输入框，方便快捷键呼出后直接输入
+  React.useEffect(() => {
+    if (!open || isMinimized) return;
+    inputRef.current?.focus?.({ preventScroll: true });
+  }, [open, isMinimized]);
 
   // Escape 收起浮窗（不抢占上层引导或确认弹窗已处理的 Escape）
   React.useEffect(() => {
@@ -262,7 +321,7 @@ export function AssistantDrawer({
     onStartGuide(steps);
   };
 
-  const contextParts = [contextSummary?.pageLabel, contextSummary?.recordLabel]
+  const contextParts = [contextSummary?.pageLabel, contextSummary?.recordLabel, contextSummary?.statusSummary]
     .map(part => (typeof part === 'string' ? part.trim() : ''))
     .filter(Boolean);
   const roleLabel = typeof contextSummary?.roleLabel === 'string' ? contextSummary.roleLabel.trim() : '';
@@ -277,6 +336,7 @@ export function AssistantDrawer({
           icon={icon}
           shortcutHint={shortcutHint}
           guideActive={guideActive}
+          dockHeight={dockHeight}
           ariaLabel={uiText('唤出小竹')}
           onClick={onOpen}
         />
@@ -297,6 +357,7 @@ export function AssistantDrawer({
         label={capsuleLabel}
         icon={icon}
         guideActive={guideActive}
+        dockHeight={dockHeight}
         ariaLabel={uiText('展开小竹')}
         onClick={() => setMinimized(false)}
       />
@@ -305,7 +366,9 @@ export function AssistantDrawer({
 
   const panelStyle: React.CSSProperties | undefined = pos
     ? { left: pos.left, top: pos.top, right: 'auto', bottom: 'auto' }
-    : undefined;
+    : dockHeight > 0
+      ? ({ '--mist-form-footer-height': `${dockHeight}px` } as React.CSSProperties)
+      : undefined;
 
   return (
     <Portal>
@@ -341,7 +404,7 @@ export function AssistantDrawer({
         {hasContext && (
           <div className="mist-ai-context" data-ai-context="true">
             <span className="mist-guide-dot" aria-hidden="true" />
-            <span className="mist-ai-context-text">
+            <span className="mist-ai-context-text" title={contextParts.length > 0 ? contextParts.join(' · ') : undefined}>
               {contextParts.length > 0 ? contextParts.join(' · ') : uiText('当前页面')}
             </span>
             {roleLabel && <span className="mist-ai-context-role">{uiText(roleLabel)}</span>}
@@ -407,6 +470,7 @@ export function AssistantDrawer({
 
         <div className="mist-composer">
           <textarea
+            ref={inputRef}
             value={draft}
             placeholder={uiText('问小竹，或让它帮你做事…')}
             aria-label={uiText('输入问题')}

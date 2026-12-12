@@ -72,8 +72,8 @@ it('includes the current order only after selection and opens its returned sourc
 it('keeps a failed question with retry and never claims a business write',async()=>{bridge.fetch.mockResolvedValueOnce(response({error:{message:'Server model unavailable'}},false)).mockResolvedValueOnce(response({mode:'read_only',text:'Retried suggestion.',revision:2,sources:[]}));await mount();const drawer=await open();await send('Keep this question.');expect(drawer.textContent).toContain('Keep this question.');expect(drawer.textContent).toContain('Server model unavailable');await click(getByRole(drawer,'button',{name:'重试此问题'}));expect(JSON.parse(bridge.fetch.mock.calls[1][1].body).message).toBe('Keep this question.');expect(drawer.textContent).toContain('Retried suggestion.');expect(bridge.workspace.run).not.toHaveBeenCalled();});
 it('rejects a returned source whose entity differs from the requested source',async()=>{bridge.fetch.mockResolvedValue(response({mode:'read_only',text:'Mismatched response',revision:2,sources:[{id:'orders:order-a',entityId:'other-order',label:'Wrong order',view:'orders/detail'}]}));await mount();const drawer=await open();await click(getByRole(drawer,'button',{name:'引用当前来源：SO-ONE'}));await send('Review source');expect(drawer.textContent).toContain('助手响应格式无效');expect(drawer.textContent).not.toContain('Mismatched response');expect(queryByRole(drawer,'button',{name:'Wrong order'})).toBeNull();});
 it.each(['workspace','identity'])('aborts and discards an old answer after a %s change',async kind=>{let finish!:(value:any)=>void;bridge.fetch.mockImplementation(()=>new Promise(resolve=>{finish=resolve;}));await mount();await open();await send('Old private question');const signal=bridge.fetch.mock.calls[0][1].signal as AbortSignal;if(kind==='workspace')bridge.workspace=workspace('workspace-b','SO-TWO');else bridge.sessionKey='session-b';await act(async()=>root!.render(<ReferenceApp/>));expect(signal.aborted).toBe(true);await act(async()=>finish(response({mode:'read_only',text:'Old private answer',revision:2,sources:[]})));await open();expect(document.body.textContent).not.toContain('Old private answer');expect(document.body.textContent).not.toContain('Old private question');});
-it('does not expose an assistant or send model requests without ai permission',async()=>{bridge.canAsk=false;await mount();await act(async()=>window.dispatchEvent(new KeyboardEvent('keydown',{key:'j',metaKey:true,bubbles:true,cancelable:true})));expect(queryByRole(document.body,'dialog',{name:uiText('小竹')})).toBeNull();expect(queryByRole(document.body,'button',{name:uiText('问小竹')})).toBeNull();expect(bridge.fetch).not.toHaveBeenCalled();});
-it('provides the full assistant page without replacing the drawer trigger',async()=>{await mount();const drawer=await open();await click(getByRole(drawer,'button',{name:'完整版'}));expect(new URLSearchParams(location.search).get('view')).toBe('assistant');expect(queryByRole(document.body,'dialog',{name:uiText('小竹')})).toBeNull();await open();expect(queryByRole(document.body,'dialog',{name:uiText('小竹')})).not.toBeNull();});
+it('does not expose an assistant or send model requests without ai permission',async()=>{bridge.canAsk=false;await mount();await act(async()=>window.dispatchEvent(new KeyboardEvent('keydown',{key:'j',metaKey:true,bubbles:true,cancelable:true})));expect(queryByRole(document.body,'dialog',{name:uiText('小竹')})).toBeNull();expect(queryByRole(document.body,'button',{name:uiText('问小竹')})).toBeNull();expect(queryByRole(document.body,'button',{name:uiText('唤出小竹')})).toBeNull();expect(bridge.fetch).not.toHaveBeenCalled();});
+it('suppresses floating trigger and Cmd+J conflict on the full assistant page and removes duplicate topbar ask button',async()=>{await mount();expect(queryByRole(host,'button',{name:uiText('问小竹')})).toBeNull();const drawer=await open();await click(getByRole(drawer,'button',{name:'完整版'}));expect(new URLSearchParams(location.search).get('view')).toBe('assistant');expect(queryByRole(document.body,'dialog',{name:uiText('小竹')})).toBeNull();expect(queryByRole(document.body,'button',{name:uiText('唤出小竹')})).toBeNull();await act(async()=>window.dispatchEvent(new KeyboardEvent('keydown',{key:'j',metaKey:true,bubbles:true,cancelable:true})));expect(queryByRole(document.body,'dialog',{name:uiText('小竹')})).toBeNull();});
 
 it('passes the current device language on every question without saving company settings',async()=>{bridge.fetch.mockResolvedValue(response({mode:'read_only',text:'Short answer.',revision:2,sources:[]}));writeDevice('locale','en-US');await mount();await open();await send('First question');expect(bridge.fetch.mock.calls[0][1].headers['X-Bambook-Locale']).toBe('en-US');await act(async()=>writeDevice('locale','zh-CN'));await send('Second question');const body=JSON.parse(bridge.fetch.mock.calls[1][1].body);expect(bridge.fetch.mock.calls[1][1].headers['X-Bambook-Locale']).toBe('zh-CN');expect(body).not.toHaveProperty('locale');expect(body.history).toContainEqual({role:'assistant',content:'Short answer.'});expect(bridge.workspace.run).not.toHaveBeenCalled();});
 
@@ -104,7 +104,7 @@ it('immediately re-renders sidebar navigation labels and team selector when swit
   expect(sidebar.textContent).toContain('全部小组');
 });
 
-it('links known record codes in drawer replies and closes the drawer on navigation', async () => {
+it('links known record codes in drawer replies and minimizes to capsule on navigation while keeping conversation', async () => {
   bridge.fetch.mockResolvedValue(response({ mode: 'read_only', text: '请核对订单 SO-ONE 的交期。', revision: 2, sources: [] }));
   await mount();
   const drawer = await open();
@@ -113,8 +113,13 @@ it('links known record codes in drawer replies and closes the drawer on navigati
   const link = getByRole(drawer, 'button', { name: 'SO-ONE' });
   await click(link);
   expect(queryByRole(document.body, 'dialog', { name: uiText('小竹') })).toBeNull();
+  const expandBtn = getByRole(document.body, 'button', { name: uiText('展开小竹') });
+  expect(expandBtn).not.toBeNull();
   expect(new URLSearchParams(location.search).get('view')).toBe('orders/detail');
   expect(new URLSearchParams(location.search).get('id')).toBe('order-a');
+  await click(expandBtn);
+  const reopened = getByRole(document.body, 'dialog', { name: uiText('小竹') });
+  expect(reopened.textContent).toContain('请核对订单');
 });
 
 it.each([
@@ -179,7 +184,7 @@ it('accepts extended backend source types (quotations, productions, payables, cl
 it('renders ManualLink in topbar and opens offline /manual/ in a new window from command palette', async () => {
   const openSpy = vi.spyOn(window, 'open').mockReturnValue(null);
   await mount();
-  const topbarManual = host.querySelector<HTMLAnchorElement>('a[data-ai-guide="topbar.manual"]');
+  const topbarManual = host.querySelector<HTMLAnchorElement>('header.mist-topbar a[href*="/manual/"]');
   expect(topbarManual).not.toBeNull();
   expect(topbarManual?.getAttribute('target')).toBe('_blank');
   expect(topbarManual?.getAttribute('rel')).toBe('noopener noreferrer');
@@ -226,13 +231,17 @@ it('shows floating trigger capsule, toggles via Cmd/Ctrl+J, displays context sum
   targetBtn.remove();
   bridge.fetch.mockResolvedValueOnce(response({
     mode: 'read_only',
-    text: '先打开顶栏手册或按下方步骤操作。',
+    text: '先使用顶栏快速检索定位单据。',
     revision: 2,
     sources: [],
-    guideSteps: [{ target: 'topbar.manual', title: '查阅使用手册', tip: '随时新窗口打开离线岗位手册。' }],
+    guideSteps: [{ target: 'topbar.search', title: '快速检索单据', tip: '随时按单号或客户检索跳转。' }],
   }));
-  const manualAnchor = host.querySelector<HTMLElement>('a[data-ai-guide="topbar.manual"]')!;
-  manualAnchor.getBoundingClientRect = () => ({ x: 900, y: 12, left: 900, top: 12, width: 32, height: 32, right: 932, bottom: 44, toJSON: () => ({}) });
+  const searchAnchor = document.createElement('button');
+  searchAnchor.dataset.aiGuide = 'topbar.search';
+  searchAnchor.dataset.aiGuideLabel = '快速检索';
+  searchAnchor.textContent = '快速检索';
+  searchAnchor.getBoundingClientRect = () => ({ x: 900, y: 12, left: 900, top: 12, width: 32, height: 32, right: 932, bottom: 44, toJSON: () => ({}) });
+  rootEl.append(searchAnchor);
 
   await click(getByRole(document.body, 'button', { name: uiText('展开小竹') }));
   const expanded = getByRole(document.body, 'dialog', { name: uiText('小竹') });
@@ -240,9 +249,45 @@ it('shows floating trigger capsule, toggles via Cmd/Ctrl+J, displays context sum
   expect(bridge.fetch).toHaveBeenCalledTimes(1);
   const reqBody = JSON.parse(bridge.fetch.mock.calls[0][1].body);
   expect(reqBody.pageContext).toEqual({ view: 'orders/detail', pageLabel: '订单详情', recordLabel: 'SO-ONE', roleLabel: '业务员' });
-  expect(reqBody.pageTargets).toEqual([{ key: 'topbar.manual', label: '使用手册', kind: 'link' }]);
+  expect(reqBody.pageTargets).toEqual(expect.arrayContaining([expect.objectContaining({ key: 'topbar.search', label: '快速检索', kind: 'button' })]));
   expect(document.body.querySelector('.mist-guide-spotlight')).not.toBeNull();
   expect(queryByRole(document.body, 'button', { name: uiText('展开小竹') })).not.toBeNull();
+  searchAnchor.remove();
+});
+
+it('keeps floating panel open across page navigation and popstate, auto-focuses input, and forwards order statusSummary + context suggestions', async () => {
+  const ws = workspace();
+  (ws.state.orders[0] as any).governance = { status: 'pending', contract: { kind: 'external' }, rounds: [], effectiveVersion: 0 };
+  bridge.workspace = ws;
+  bridge.fetch.mockResolvedValue(response({ mode: 'read_only', text: '请先核对 PO 与付款条款。', revision: 2, sources: [] }));
+  await mount();
+
+  const trigger = getByRole(document.body, 'button', { name: uiText('唤出小竹') });
+  await click(trigger);
+  const drawer = getByRole(document.body, 'dialog', { name: uiText('小竹') });
+  const input = getByRole(drawer, 'textbox', { name: uiText('输入问题') });
+  expect(document.activeElement).toBe(input);
+  expect(drawer.textContent).toContain('订单详情 · SO-ONE · 待主单审批');
+  expect(queryByRole(drawer, 'button', { name: '主单审批前需要核对哪些资料' })).not.toBeNull();
+
+  // Navigate to cockpit via sidebar while floating panel stays open and refreshes contextSummary
+  const sidebar = host.querySelector('#mist-side')!;
+  await click(getByRole(sidebar as HTMLElement, 'button', { name: '我的工作' }));
+  const stayedOpen = getByRole(document.body, 'dialog', { name: uiText('小竹') });
+  expect(stayedOpen.textContent).toContain('我的工作');
+  expect(queryByRole(stayedOpen, 'button', { name: '按我的岗位怎么上手' })).not.toBeNull();
+
+  // Browser back (popstate) keeps floating panel open and restores orders/detail context
+  history.replaceState(null, '', '/?intro=0&theme=light&view=orders/detail&id=order-a');
+  await act(async () => window.dispatchEvent(new PopStateEvent('popstate')));
+  const afterBack = getByRole(document.body, 'dialog', { name: uiText('小竹') });
+  expect(afterBack.textContent).toContain('订单详情 · SO-ONE · 待主单审批');
+
+  // Sending a question includes statusSummary in pageContext and hides empty-state suggestions
+  await send('核对当前状态');
+  const sentBody = JSON.parse(bridge.fetch.mock.calls[0][1].body);
+  expect(sentBody.pageContext).toEqual({ view: 'orders/detail', pageLabel: '订单详情', recordLabel: 'SO-ONE', statusSummary: '待主单审批', roleLabel: '业务员' });
+  expect(queryByRole(afterBack, 'button', { name: '主单审批前需要核对哪些资料' })).toBeNull();
 });
 
 function readLocalPreference(){return JSON.parse(localStorage.getItem('bambook.device.locale')!);}

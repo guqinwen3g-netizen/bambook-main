@@ -78,12 +78,16 @@ it('opens last week from the work reminder, archives it on the server, then show
   show();
   expect(host.querySelector('[data-team-weekly]')!.getAttribute('data-team-weekly')).toBe(last);
   expect(host.textContent).toContain('尚未存档');
+  expect(host.querySelector('[data-team-weekly] .mist-banner')).toBeNull();
+  expect([...host.querySelectorAll('[data-team-weekly] .mist-section .mist-pill')].some(el => el.textContent?.includes('尚未存档'))).toBe(true);
   await click(getByRole(host,'button',{name:'生成并存档'}));
   expect(run).toHaveBeenCalledWith({type:'team.weekly.archive',payload:{weekStart:last}});
   const live=teamWeeklyReport(state,members,{id:'demo-reviewer',owner:true},last,today);
   (state as any).teamReports=[{id:'wr',weekStart:last,weekEnd:addBusinessDays(last,6),generatedAt:'2026-10-19T01:30:00Z',generatedById:'demo-reviewer',generatedBy:'周敏',scope:'全部成员',report:live,text:'存档文字'}];
   show();
   expect(host.textContent).toContain('已存档 · 全部成员');
+  expect(host.querySelector('[data-team-weekly] .mist-banner')).toBeNull();
+  expect([...host.querySelectorAll('[data-team-weekly] .mist-section .mist-pill')].some(el => el.textContent?.includes('已存档 · 全部成员'))).toBe(true);
   expect(queryByRole(host,'button',{name:'生成并存档'})).toBeNull();
   await click(getByRole(host,'button',{name:'复制周报文字'}));
   expect(writeText).toHaveBeenCalledWith('存档文字');
@@ -105,7 +109,7 @@ it('keeps an inaccessible archive distinct from an ungenerated week and restores
   const today=platformBusinessDate(new Date()),last=addBusinessDays(weekStartOf(today),-7),report=teamWeeklyReport(state,members,{id:'demo-reviewer',owner:true},last,today);
   const metadata={id:'locked',weekStart:last,weekEnd:addBusinessDays(last,6),generatedAt:'2026-10-19T01:30:00Z',generatedById:'demo-reviewer',generatedBy:'周敏',scope:'',unavailable:true};
   const show=()=>act(()=>root.render(<MistRoot><ToastProvider><TeamBoard state={state} members={members} viewer={{id:'demo-reviewer',owner:true}} can busy={false} run={run} go={go} initialMode="week" initialWeek={last}/></ToastProvider></MistRoot>));
-  (state as any).teamReports=[metadata];show();expect(host.textContent).toContain('存档当前不可查看');
+  (state as any).teamReports=[metadata];show();expect(host.textContent).toContain('存档当前不可查看');expect(host.querySelector('[data-team-weekly]')!.classList.contains('mist-col')).toBe(true);
   for(const name of ['生成并存档','复制周报文字','导出 CSV'])expect(queryByRole(host,'button',{name})).toBeNull();expect(host.textContent).not.toContain('尚未存档');
   (state as any).teamReports=[{...metadata,unavailable:undefined,scope:'全部成员',report,text:'冻结原文'}];show();
   expect(host.textContent).toContain('已存档');expect(host.textContent).not.toContain('存档当前不可查看');expect(queryByRole(host,'button',{name:'生成并存档'})).toBeNull();expect(run).not.toHaveBeenCalled();

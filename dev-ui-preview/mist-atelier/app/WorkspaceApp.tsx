@@ -26,6 +26,7 @@ import {
 } from '../../../components/mist';
 import { getModuleByView, getPrimaryNavigationModules, groupPrimaryNavigationModules } from '../../../components/moduleRegistry';
 import { View } from '../../../types';
+import type { MistState } from '../../../server/src/shared/mistWorkspace';
 import { MODULE_MAP } from './moduleMap';
 import { Nav, useNav, readMistRoute, writeMistRoute, isListState, nextScrollKey, scrollKeyOf, type GoOptions, type Route, type RouteTarget } from './nav';
 import { PAGE_LABELS as LABELS, pageDocumentTitle } from './pageTitle';
@@ -107,6 +108,173 @@ function ModuleWorkButton({ view }: { view: string }) {
 const developmentCreateLabel = (section?: string) => DEVELOPMENT_LIST_TABS.find(tab => tab.value === (section === 'fabric' ? 'fabric' : 'garment'))!.create;
 /** 模块的正式产品名：注册表里的「（开发中）」内部标记不进入界面。 */
 const productName = (m: { productLabel: string }) => m.productLabel.replace('（开发中）', '');
+
+function resolvePageLabel(route: Route): string {
+  const base = route.view.split('/')[0];
+  if (route.view === 'orders/new') return '新建订单';
+  if (route.view === 'orders/detail') return '订单详情';
+  if (route.view === 'development/new') return route.id ? '继续开发草稿' : developmentCreateLabel(route.section);
+  if (route.view === 'development/detail') return '开发案详情';
+  const mod = getModuleByView(base as View);
+  return (mod && productName(mod)) ?? LABELS[base] ?? base;
+}
+
+/** 提取当前单据的核心状态或阻塞摘要，供悬浮伴侣上下文条与 AI 请求感知业务卡点。 */
+function deriveRecordStatusSummary(state: MistState | null | undefined, route: Route, today: string): string {
+  if (!state || !route.id) return '';
+  const base = route.view.split('/')[0];
+  if (base === 'orders') {
+    const order = state.orders.find(item => item.id === route.id);
+    if (!order) return '';
+    const gov = order.governance;
+    if (gov?.termination?.kind === 'void') return '已作废';
+    if (gov?.termination?.kind === 'cancelled') return '已取消';
+    if (gov?.cancellation?.status === 'pending') return '取消审批中';
+    if (gov?.status === 'draft') return '草稿待提审';
+    if (gov?.status === 'pending') return '待主单审批';
+    if (gov?.status === 'rejected') return '审批已退回';
+    if (gov?.changeDraft?.status === 'pending') return '变更审批中';
+    if (gov?.changeDraft?.status === 'rejected') return '变更已退回';
+    const orderProds = state.productions.filter(p => p.orderId === order.id && !p.closed);
+    const prodFacts = state.fulfillment?.productionFacts ?? [];
+    if (orderProds.some(p => prodFacts.some(f => f.productionId === p.id && f.hold))) return '生产异常暂停';
+    const qcTasks = (state.fulfillment?.qcTasks ?? []).filter(t => t.source.kind === 'orderLine' && t.source.orderId === order.id);
+    const qcReports = state.fulfillment?.qcReports ?? [];
+    if (qcTasks.some(t => t.state === 'blocked' || (t.reportIds.length > 0 && qcReports.find(r => r.id === t.reportIds.at(-1))?.result === 'reject' && !t.dispositions?.length))) return 'QC 待整改/处置';
+    if (qcTasks.some(t => t.state === 'pending' || t.state === 'working' || t.state === 'awaiting_business')) return '待尾期 QC';
+    if (orderProds.some(p => p.col !== 'done' && p.due && p.due < today)) return '生产已逾交期';
+    const activeShipments = (state.fulfillment?.shipments ?? []).filter(s => s.state !== 'cancelled' && s.lines.some(l => l.orderId === order.id));
+    const lines = state.orderLines.filter(l => l.orderId === order.id);
+    if (orderProds.length > 0 && orderProds.every(p => p.col === 'done') && !activeShipments.length) return '待排入出运计划';
+    if (gov?.status === 'approved' && lines.length > 0 && !orderProds.length && !(state.fulfillment?.purchases ?? []).some(p => p.orderId === order.id && p.state !== 'cancelled')) return '待下达采购/生产';
+    if (state.invoices.some(inv => inv.orderId === order.id && !inv.voidedAt && inv.open > 0 && inv.due && inv.due < today)) return '存在逾期应收';
+    if (order.due && order.due < today && order.progress < 100) return '已过客户交期';
+    return '';
+  }
+  if (base === 'procurement') {
+    const purchase = state.fulfillment?.purchases.find(item => item.id === route.id);
+    if (!purchase) return '';
+    if (purchase.state === 'draft') return '草稿待提审';
+    if (purchase.state === 'pending') return '待采购审批';
+    if (purchase.state === 'rejected') return '采购审批已退回';
+    if (purchase.state === 'cancelled') return '合同已取消';
+    if (purchase.amendments?.some(a => a.state === 'pending')) return '合同变更审批中';
+    if (purchase.state === 'approved' && !purchase.supplierConfirmation) return '待供应商确认';
+    if (purchase.state === 'approved' && purchase.received < purchase.quantity) return purchase.due && purchase.due < today ? '采购已逾交期' : '待收货/入库';
+    return '';
+  }
+  if (base === 'production-board') {
+    const prod = state.productions.find(item => item.id === route.id);
+    if (!prod) return '';
+    if (prod.closed) return '生产任务已关闭';
+    if (state.fulfillment?.productionFacts.some(f => f.productionId === prod.id && f.hold)) return '生产异常暂停';
+    if (prod.col === 'qc') return '待尾期 QC';
+    if (prod.col !== 'done' && prod.due && prod.due < today) return '生产已逾交期';
+    if (prod.col === 'done') return '已完工待出运';
+    return '';
+  }
+  if (base === 'shipments') {
+    const shipment = state.fulfillment?.shipments.find(item => item.id === route.id);
+    if (!shipment) return '';
+    if (shipment.state === 'cancelled') return '出运已取消';
+    if (shipment.returned && !shipment.handoff) return '出运单已退回';
+    if (shipment.state === 'preparing' && !shipment.handoff) return '待移交后勤';
+    if (shipment.state === 'preparing' && shipment.handoff && !shipment.accepted) return '待后勤接单';
+    if (shipment.state === 'preparing') return '备货/订舱准备中';
+    if (shipment.state === 'ready') return '待离港发运';
+    if (shipment.state === 'departed' && !shipment.delivered) return '已离港待签收';
+    if (shipment.state === 'departed' && shipment.delivered) return '客户已签收';
+    return '';
+  }
+  if (route.view === 'development/detail') {
+    const dev = state.devs.find(item => item.id === route.id);
+    if (!dev) return '';
+    if (dev.closure) return '已结案';
+    if (dev.due && dev.due < today && dev.stage < 4) return '开发已逾交期';
+    return '';
+  }
+  if (base === 'invoices') {
+    const inv = state.invoices.find(item => item.id === route.id);
+    if (!inv) return '';
+    if (inv.voidedAt) return '已作废';
+    if (inv.financeStatus === 'pending') return '待财务确认';
+    if (inv.financeStatus === 'rejected') return '财务已驳回';
+    if (inv.open > 0 && inv.due && inv.due < today) return '已逾期未收款';
+    if (inv.open > 0) return '待收款核销';
+    return '';
+  }
+  if (base === 'qc-workbench') {
+    const task = state.fulfillment?.qcTasks.find(item => item.id === route.id);
+    if (!task) return '';
+    if (task.state === 'pending') return '待领单检验';
+    if (task.state === 'working') return '检验进行中';
+    if (task.state === 'blocked') return 'QC 不合格待处置';
+    if (task.state === 'awaiting_business') return '待业务确认放行';
+    return '';
+  }
+  if (base === 'customs') {
+    const record = state.fulfillment?.customs.find(item => item.id === route.id);
+    if (!record) return '';
+    if (record.status === 'draft') return '报关草稿待提交';
+    if (record.status === 'submitted') return '已申报待放行';
+    if (record.status === 'cleared') return '已通关放行';
+    return '';
+  }
+  if (base === 'payment-vouchers') {
+    const req = state.payables?.requests?.find(item => item.id === route.id);
+    if (req) {
+      if (req.state === 'pending') return '待付款审批';
+      if (req.state === 'rejected') return '付款审批已退回';
+      return '';
+    }
+    const bill = state.payables?.bills.find(item => item.id === route.id);
+    if (bill?.state === 'open') return '待付款核销';
+    return '';
+  }
+  return '';
+}
+
+/** 按当前业务页面与单据卡点生成 2–3 条贴合语境的智能建议提问（仅空对话时展示）。 */
+function buildAiSuggestions(route: Route, statusSummary: string): string[] {
+  const base = route.view.split('/')[0];
+  if (route.view === 'orders/detail') {
+    const blockerPrompts: Record<string, string> = {
+      '草稿待提审': '提交主单审批前需要补全哪些资料',
+      '待主单审批': '主单审批前需要核对哪些资料',
+      '审批已退回': '退回后如何修改并重新提审',
+      '待尾期 QC': '尾期 QC 怎么推进并放行出运',
+      'QC 待整改/处置': 'QC 不合格如何办理返工或让步放行',
+      '生产异常暂停': '生产暂停期间怎么跟进恢复与交期',
+      '待排入出运计划': '这张订单怎么安排出运计划',
+      '待下达采购/生产': '订单批准后怎么下达采购或委外合同',
+      '存在逾期应收': '逾期应收怎么发起催收与核销',
+    };
+    const lead = blockerPrompts[statusSummary];
+    return lead
+      ? [lead, '这张订单下一步该做什么', '有哪些阻塞项待处理']
+      : ['这张订单下一步该做什么', '有哪些阻塞项待处理', '核对交期与收款条件'];
+  }
+  if (route.view === 'orders/new') return ['新建订单必填哪些合同信息', '成衣和面料订单录入有什么区别', '怎么从报价单转成正式订单'];
+  if (route.view === 'orders') return ['如何筛选逾期或待审批订单', '怎么批量导入订单条目', '订单从建单到出运完整流程'];
+  if (route.view === 'development/detail') return ['这个开发案下一步怎么推进', '如何记录样品确认或进入转档'];
+  if (base === 'development') return ['怎么发起新开发案或寻样', '多厂比样与轮次版本怎么管理'];
+  if (base === 'cockpit') return ['按我的岗位怎么上手', '根据当前事实建议下一步', '今天有哪些逾期或紧急待办'];
+  if (base === 'quotations') return ['报价单怎么核算利润并转订单', '低于毛利红线需要走什么审批'];
+  if (base === 'pricing') return ['如何维护面料工艺核价与参考价', '成本项与目标毛利怎么设置'];
+  if (base === 'procurement') return ['采购合同如何提审并给供应商确认', '收货入库与合同变更怎么操作'];
+  if (base === 'production-board') return ['生产排期与尾期 QC 怎么衔接', '遇到工厂延期或异常暂停怎么处理'];
+  if (base === 'qc-workbench') return ['如何登记检验报告与 AQL 结论', 'QC 不合格的返工或让步放行流程'];
+  if (base === 'shipments') return ['怎么从出运计划转为正式出运', '移交后勤、装箱单与离港怎么操作'];
+  if (base === 'customs') return ['报关单草稿如何提交并放行', '出口退税与信用证单据怎么核对'];
+  if (base === 'invoices') return ['如何登记客户收款并核销发票', '逾期应收与扣费尾差怎么处理'];
+  if (base === 'payment-vouchers') return ['应付账单怎么发起付款申请', '付款分档审批与冲回怎么操作'];
+  if (base === 'crm') return ['如何维护客户信用与交易条款', '商机跟进与报价怎么联动'];
+  if (base === 'approvals') return ['当前待我审批的事项怎么快速核对', '审批退回后业务员如何修改重提'];
+  if (base === 'dashboard') return ['团队周报怎么生成并存档', '怎么对逾期订单或应收发起督办'];
+  if (base === 'claims') return ['客诉索赔如何定责并安排补发或赔付', '索赔扣款怎么关联供应商结算'];
+  if (base === 'samples') return ['样品入库、借出与寄样怎么登记', '船头样与大货出运怎么关联'];
+  return ['根据当前事实建议下一步', '哪些信息还需要核实'];
+}
 
 function crumbsFor(route: Route, go: (view: string, id?: string) => void, objectLabel?: string, versionLabel?: string): Crumb[] {
   if (COMPANY_ADMIN_VIEWS.has(route.view)) return [{ label: '公司管理' }];
@@ -233,7 +401,8 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
     attemptNavigation(()=>{
     const next = { view, id, ...target }, list = isListState(next, options);
     scrollPosition.current = { key: nextScrollKey(scrollPosition.current, next, list), route: next, list };
-    setRoute(next); writeMistRoute(next, options); historyPosition.current={url:location.href,state:history.state,depth:Number(history.state?.mistDepth)||0}; setPalette(false); setAI(false); setAiMinimized(false); setNotifications(false);
+    setRoute(next); writeMistRoute(next, options); historyPosition.current={url:location.href,state:history.state,depth:Number(history.state?.mistDepth)||0}; setPalette(false); setNotifications(false);
+    if (next.view.split('/')[0] === 'assistant') { setAI(false); setAiMinimized(false); }
     if (view === 'cockpit') window.dispatchEvent(new CustomEvent('bambook:mist-workbench-refresh'));
     });
   }, [toast,attemptNavigation]);
@@ -263,7 +432,8 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
       const next=target.route,list=typeof target.state?.mistListState==='boolean'?target.state.mistListState:isListState(next);
       historyPosition.current={url:target.url,state:target.state,depth:target.depth};
       scrollPosition.current={key:nextScrollKey(scrollPosition.current,next,list),route:next,list};
-      setRoute(next);setPalette(false);setAI(false);setAiMinimized(false);
+      setRoute(next);setPalette(false);
+      if(next.view.split('/')[0]==='assistant'){setAI(false);setAiMinimized(false);}
       if(next.view==='cockpit')window.dispatchEvent(new CustomEvent('bambook:mist-workbench-refresh'));
     };
     const back=()=>{
@@ -300,6 +470,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
   const density = useDevice('density');
   const report = (failure: unknown) => toast(failure instanceof Error ? failure.message : '操作未完成', 'bad');
   const routeBase=route.view.split('/')[0];
+  React.useEffect(()=>{if(routeBase==='assistant'){setAI(false);setAiMinimized(false);}},[routeBase]);
   const currentModule = getModuleByView(routeBase as View);
   const sessionActor = session.user;
   const baseRoles = !sessionActor ? '' : platformOnly ? uiText('平台管理员') : platformCompany ? uiText('平台管理') : sessionActor.roleLabels?.filter(role => !role.name.endsWith('标准岗位补充')).map(role => uiText(role.name)).join(' · ') || sessionActor.roles.map(role => uiText({ owner: '负责人', admin: '管理员', manager: '管理者', merchandiser: '业务员', finance: '财务', sales: '业务员', viewer: '查看人员', agent_operator: '助手操作员' }[role])).join(' · ');
@@ -334,27 +505,53 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
       const row = state.devs.find(item => item.id === route.id);
       return row ? { id: 'developments:' + row.id, label: `${row.code} ${row.name}`.trim(), view: 'development/detail', entityId: row.id } : null;
     }
+    if (routeBase === 'quotations' && session.canAccessView('quotations' as View) && session.hasPermission('quotations:read')) {
+      const row = state.market?.quotations.find(item => item.id === route.id);
+      return row ? { id: 'quotations:' + row.id, label: row.code, view: 'quotations', entityId: row.id } : null;
+    }
+    if (routeBase === 'production-board' && canProduction && session.hasPermission('production:read')) {
+      const row = state.productions.find(item => item.id === route.id);
+      return row ? { id: 'productions:' + row.id, label: row.code, view: 'production-board', entityId: row.id } : null;
+    }
+    if (routeBase === 'samples' && session.canAccessView('samples' as View) && session.hasPermission('samples:read')) {
+      const row = state.fulfillment?.samples.find(item => item.id === route.id);
+      return row ? { id: 'samples:' + row.id, label: `${row.code} ${row.name}`.trim(), view: 'samples', entityId: row.id } : null;
+    }
+    if (routeBase === 'claims' && session.canAccessView('claims' as View) && session.hasPermission('aftersales:read')) {
+      const row = state.platform?.claims.find(item => item.id === route.id);
+      return row ? { id: 'claims:' + row.id, label: row.code, view: 'claims', entityId: row.id } : null;
+    }
+    if (routeBase === 'payment-vouchers' && session.canAccessView('payment-vouchers' as View) && session.hasPermission('finance:read')) {
+      const bill = state.payables?.bills.find(item => item.id === route.id);
+      if (bill) return { id: 'payableBills:' + bill.id, label: bill.code, view: 'payment-vouchers', entityId: bill.id };
+      const req = state.payables?.requests?.find(item => item.id === route.id);
+      if (req) return { id: 'paymentRequests:' + req.id, label: req.code, view: 'payment-vouchers', entityId: req.id };
+      const receipt = state.receipts.find(item => item.id === route.id);
+      if (receipt) return { id: 'receipts:' + receipt.id, label: receipt.code, view: 'payment-vouchers', entityId: receipt.id };
+    }
     return null;
   })();
   const drawerRecordIndex = React.useMemo(() => recordIndex(state), [state]);
-  const detailPageLabels: Record<string, string> = {
-    'orders/new': '新建订单',
-    'orders/detail': '订单详情',
-    'development/new': route.id ? '继续开发草稿' : developmentCreateLabel(route.section),
-    'development/detail': '开发案详情',
-  };
-  const rawPageLabel = detailPageLabels[route.view] ?? (currentModule && productName(currentModule)) ?? LABELS[routeBase] ?? routeBase;
+  const rawPageLabel = resolvePageLabel(route);
+  const currentRecordStatus = deriveRecordStatusSummary(state, route, platformBusinessDate(businessNow()));
+  const localizedRecordStatus = currentRecordStatus ? uiText(currentRecordStatus).trim().slice(0, 80) : '';
   const pageContext = {
     view: route.view,
     ...(rawPageLabel ? { pageLabel: uiText(rawPageLabel).trim().slice(0, 80) } : {}),
     ...(currentAiSource?.label?.trim() ? { recordLabel: currentAiSource.label.trim().slice(0, 80) } : {}),
+    ...(localizedRecordStatus ? { statusSummary: localizedRecordStatus } : {}),
     ...(roles.trim() ? { roleLabel: roles.trim().slice(0, 80) } : {}),
+  };
+  const openFromAi = (view: string, id?: string, target?: RouteTarget) => {
+    if (view.split('/')[0] === 'assistant') { setAI(false); setAiMinimized(false); }
+    else { setAiMinimized(true); }
+    go(view, id, target);
   };
   const overview = (): ChatMessage => {
     if (!state) return {role:'assistant',content:'公司数据尚未读取，请稍后再试。'};
     const visibleDevs=canDevelopment?state.devs:[],visibleOrders=canOrders?state.orders:[],visibleTasks=state.tasks.filter(t=>session.canAccessView(t.target.view.split('/')[0] as View));
     const devs=visibleDevs.filter(d=>d.stage<4).slice(0,4),late=(canProduction?state.productions:[]).filter(p=>!p.closed&&p.col!=='done'&&p.due<platformBusinessDate(businessNow()));
-    return {role:'assistant',content:<div><p>{uiText("当前公司有 ")}{visibleDevs.length}{uiText(" 个可见开发案、")}{visibleOrders.length}{uiText(" 张订单；")}{visibleTasks.filter(t=>!t.done).length}{uiText(" 项待办未完成，")}{late.length}{uiText(" 项生产已过交期。")}</p>{devs.map(d=><p key={d.id}><Button variant="quiet" onClick={()=>{setAI(false);setAiMinimized(false);go('development/detail',d.id,{versionId:d.currentVersionId||undefined});}}>{d.code} · {d.name} · {d.state}</Button></p>)}</div>,sources:[state.settings.workspaceName || '当前公司'],actions:<>{currentAiSource?<Button aria-pressed={aiUseRouteSource} disabled={aiBusy} onClick={()=>setAiUseRouteSource(value=>!value)}>{uiText(aiUseRouteSource?'取消引用：':'引用当前来源：')}{uiText(currentAiSource.label)}</Button>:null}</>};
+    return {role:'assistant',content:<div><p>{uiText("当前公司有 ")}{visibleDevs.length}{uiText(" 个可见开发案、")}{visibleOrders.length}{uiText(" 张订单；")}{visibleTasks.filter(t=>!t.done).length}{uiText(" 项待办未完成，")}{late.length}{uiText(" 项生产已过交期。")}</p>{devs.map(d=><p key={d.id}><Button variant="quiet" onClick={()=>openFromAi('development/detail',d.id,{versionId:d.currentVersionId||undefined})}>{d.code} · {d.name} · {d.state}</Button></p>)}</div>,sources:[state.settings.workspaceName || '当前公司'],actions:<>{currentAiSource?<Button aria-pressed={aiUseRouteSource} disabled={aiBusy} onClick={()=>setAiUseRouteSource(value=>!value)}>{uiText(aiUseRouteSource?'取消引用：':'引用当前来源：')}{uiText(currentAiSource.label)}</Button>:null}</>};
   };
   const send = async (question:string,retrySources?:string[],options?:{autoStartGuide?:boolean}) => {
     const content=question.trim();if(!content)return;
@@ -371,8 +568,8 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
     const pageTargets=scanVisibleGuideTargets();
     const renderReply=(text:string,truncated?:boolean,sources?:Array<{id:string;label:string;view:string;entityId:string}>,guideSteps?:AssistantGuideStep[]):ChatMessage=>({
       role:'assistant',
-      content:<><React.Suspense fallback={<p>{text}</p>}><LazyXiaozhuMarkdown text={text} index={drawerRecordIndex} onOpen={(view,id,target)=>{setAI(false);setAiMinimized(false);go(view,id,target);}}/></React.Suspense>{truncated&&<p className="mist-note">{uiText("回复过长，已截断；可缩小问题范围继续询问。")}</p>}</>,
-      ...(sources?.length?{actions:<>{sources.map(source=><Button key={source.id} variant="quiet" onClick={()=>{setAI(false);setAiMinimized(false);go(source.view,source.entityId);}}>{uiText(source.label)}</Button>)}</>}:{}),
+      content:<><React.Suspense fallback={<p>{text}</p>}><LazyXiaozhuMarkdown text={text} index={drawerRecordIndex} onOpen={(view,id,target)=>openFromAi(view,id,target)}/></React.Suspense>{truncated&&<p className="mist-note">{uiText("回复过长，已截断；可缩小问题范围继续询问。")}</p>}</>,
+      ...(sources?.length?{actions:<>{sources.map(source=><Button key={source.id} variant="quiet" onClick={()=>openFromAi(source.view,source.entityId)}>{uiText(source.label)}</Button>)}</>}:{}),
       ...(guideSteps?.length?{guideSteps}:{}),
     });
     try{
@@ -450,10 +647,10 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
   const conversation=useAssistantConversation(aiScope);
   // 抽屉是小竹的快捷形态；进入完整版时把这段对话接到小竹页并切到新会话，避免被上次历史任务覆盖。
   const expandAI=()=>{const history=aiHistory.current;if(history.length)conversation.setMessages(old=>[...old,...history]);aiHistory.current=[];setMsgs([]);setAI(false);setAiMinimized(false);go('assistant',undefined,history.length?{section:'drawer'}:undefined);};
-  const openAI = (prompt?: string) => {if(!canAI)return;setAI(true);setAiMinimized(false);setPalette(false);if(prompt)void send(prompt);};
-  const toggleAI = () => {if(!canAI)return;setPalette(false);if(ai&&!aiMinimized){setAI(false);setAiMinimized(false);}else{setAI(true);setAiMinimized(false);}};
+  const openAI = (prompt?: string) => {if(!canAI || routeBase === 'assistant')return;setAI(true);setAiMinimized(false);setPalette(false);if(prompt)void send(prompt);};
+  const toggleAI = () => {if(!canAI || routeBase === 'assistant')return;setPalette(false);if(ai&&!aiMinimized){setAI(false);setAiMinimized(false);}else{setAI(true);setAiMinimized(false);}};
   useHotkey('k', () => { if (session.status === 'authenticated') setPalette(value => !value); }, { meta: true });
-  useHotkey('j', () => { if (session.status === 'authenticated') toggleAI(); }, { meta: true });
+  useHotkey('j', () => { if (session.status === 'authenticated' && routeBase !== 'assistant') toggleAI(); }, { meta: true });
   const commands: CommandItem[] = [
     ...(state ? workspaceSearchRecords(state, view => session.canAccessView(view as View)).map(r => ({ id: r.view + '-' + r.id, group: r.group, label: r.label, hint: r.hint, keywords: r.keywords, icon: SEARCH_ICONS[r.group], run: () => go(r.view, r.id, r.target) })) : []),
     ...sections.flatMap(section => section.items.map(item => ({ id: 'go-' + item.id, group: '跳转', label: item.label, hint: section.label, ...(item.id === 'customs' ? { keywords: '出口退税 退税 退税率 信用证 LC 报关 清关' } : {}), icon: item.icon, run: () => navigateModule(item.id) }))),
@@ -468,7 +665,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
     { id: 'notifications', group: '操作', label: '通知中心', keywords: '通知 提醒 未读 消息', icon: Bell, run: () => go('notifications') },
     ...(!(platformOnly || platformCompany) ? [{ id: 'manual', group: '操作', label: '使用手册与岗位上手', keywords: '手册 新手 SOP 教程 岗位 引导 指南 怎么用', icon: BookOpen, run: () => { setPalette(false); openManualWindow(); } }] : []),
     { id: 'theme', group: '操作', label: '切换深浅色', icon: Moon, run: toggleTheme },
-    ...(canAI ? [{ id: 'ai', group: '操作', label: '问小竹', hint: '⌘ J', icon: Sparkles, run: ()=>openAI() }] : []),
+    ...(canAI && routeBase !== 'assistant' ? [{ id: 'ai', group: '操作', label: '问小竹', hint: '⌘ J', icon: Sparkles, run: ()=>openAI() }] : []),
     ...(query.trim() ? [{ id: 'search-all', group: '搜索', label: '打开搜索结果页查看全部', keywords: query.trim(), icon: Search, run: () => go('search', undefined, { section: query.trim() }) }] : []),
   ];
   function navigateModule(id: string) {
@@ -553,7 +750,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
         topbar={scrolled => <MistTopbar scrolled={scrolled} onBack={backTarget ? goBack : undefined} backLabel={backTarget ? '返回' + backTarget.label : undefined} crumbs={platformOnly && ['system-settings','settings'].includes(route.view) ? [{label:'平台运营'},{label:'平台设置'}] : crumbsFor(route, go, state?.devs.find(d=>d.id===route.id)?.code || state?.orders.find(o=>o.id===route.id)?.code, state?.versions.find(v=>v.id===route.versionId)?.label)}
           sync={base === 'account' || !Page ? undefined : platformOnly ? { state: 'ok', text: '平台运营' } : platformCompany ? { state: 'ok', text: '平台管理' } : !live||workspace.error||workspace.pending||workspace.pendingCreate||workspace.loading||workspace.saving||shellNoticeList.length ? { state: workspace.error||workspace.pending&&!workspace.saving ? 'offline' : workspace.loading||workspace.saving ? 'syncing' : 'ok', text: workspace.saving ? '正在保存' : workspace.loading ? '读取公司数据' : workspace.pending ? '需要核对同步状态' : workspace.error ? (workspace.pendingCreate ? '需要核对同步状态' : '操作未完成') : live ? '查看提示' : '设计组件展示', ...(shellNoticeList.length ? { onClick: () => setHiddenNoticeKey(noticesHidden ? '' : shellNoticeKey), expanded: !noticesHidden } : {}) } : undefined}
           theme={theme} onToggleTheme={toggleTheme} onSearch={() => setPalette(true)}
-          extra={<>{!(platformOnly || platformCompany) && !route.id && !route.view.includes('/') && <ModuleWorkButton view={route.view} />}{!(platformOnly || platformCompany) && <MistReviewButton/>}<ManualLink /></>} notifications={platformOnly || platformCompany ? undefined : { unread: visibleNotifications.some(n=>!n.readAt), onClick:()=>setNotifications(true) }} onAsk={!canAI || base === 'assistant' ? undefined : ()=>openAI()} />}
+          extra={<>{!(platformOnly || platformCompany) && !route.id && !route.view.includes('/') && <ModuleWorkButton view={route.view} />}{!(platformOnly || platformCompany) && <MistReviewButton/>}<ManualLink /></>} notifications={platformOnly || platformCompany ? undefined : { unread: visibleNotifications.some(n=>!n.readAt), onClick:()=>setNotifications(true) }} />}
       >
         {!Page ? <EmptyState title={uiText("没有找到此页面")} action={<Button onClick={() => go('cockpit')}>{uiText("返回我的工作")}</Button>} />
           : !permitted ? <EmptyState icon={ShieldCheck} title={uiText("没有查看权限")} description={uiText("当前账号无法访问此业务。")} action={<Button onClick={() => go('cockpit')}>{uiText("返回我的工作")}</Button>} />
@@ -582,7 +779,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
         shortcutHint="⌘J"
         minimized={aiMinimized}
         onMinimizedChange={setAiMinimized}
-        contextSummary={{ pageLabel: pageContext.pageLabel, recordLabel: pageContext.recordLabel, roleLabel: pageContext.roleLabel }}
+        contextSummary={{ pageLabel: pageContext.pageLabel, recordLabel: pageContext.recordLabel, statusSummary: pageContext.statusSummary, roleLabel: pageContext.roleLabel }}
         onGuideCurrentPage={canAI ? handleGuideCurrentPage : undefined}
         guideBusy={aiBusy}
         guideActive={Boolean(aiGuide.activeGuide)}
@@ -591,7 +788,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
         messages={[overview(),...msgs,...(aiBusy?[{role:'typing'} as ChatMessage]:[])]}
         onSend={question=>void send(question)}
         sub={uiText(aiBusy?'正在生成':undefined)}
-        suggestions={aiBusy?[]:base==='cockpit'?['按我的岗位怎么上手','根据当前事实建议下一步']:base==='orders'?['这张订单下一步该做什么','有哪些阻塞项待处理']:['根据当前事实建议下一步','哪些信息还需要核实']}
+        suggestions={aiBusy || msgs.length > 0 ? [] : buildAiSuggestions(route, currentRecordStatus)}
       />
       <NotificationCenter open={notifications} onClose={()=>setNotifications(false)} items={visibleNotifications} digest={dailyDigest} digestEnabled={!!state?.settings.notifications.digest}
         busy={workspace.saving||workspace.agentTaskNotices?.reading}
@@ -604,13 +801,26 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
   );
 }
 
+function WorkspaceGuideHost({ route, children }: { route: Route; children: React.ReactNode }) {
+  const session = useMistSession();
+  const workspace = useMistWorkspace();
+  const aiScope = session.sessionKey + ':' + (workspace.workspace?.id ?? '');
+  const rawPageLabel = resolvePageLabel(route);
+  const currentPageLabel = rawPageLabel ? uiText(rawPageLabel).trim().slice(0, 80) : undefined;
+  return (
+    <AiGuideProvider scopeKey={aiScope} currentView={route.view} pageLabel={currentPageLabel}>
+      {children}
+    </AiGuideProvider>
+  );
+}
+
 export default function WorkspaceApp(props: WorkspaceProps) {
   const [route, setRoute] = React.useState<Route>(readMistRoute);
   return (
     <MistWorkspaceProvider>
-      <AiGuideProvider resetKey={route.view}>
+      <WorkspaceGuideHost route={route}>
         <AppInner {...props} route={route} setRoute={setRoute} />
-      </AiGuideProvider>
+      </WorkspaceGuideHost>
     </MistWorkspaceProvider>
   );
 }

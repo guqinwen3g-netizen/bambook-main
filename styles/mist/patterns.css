@@ -131,6 +131,14 @@
 .mist-root:has(> .mist-drawer[data-size="lg"]) .mist-shell-notices { right: 594px; }
 @media (max-width: 1080px) { .mist-root:has(> .mist-drawer) .mist-shell-notices { right: 24px; bottom: auto; top: 20px; } }
 @media (max-width: 1240px) { .mist-root:has(> .mist-drawer[data-size="lg"]) .mist-shell-notices { right: 24px; bottom: auto; top: 20px; } }
+/* 右下角小竹悬浮胶囊 / 浮窗多层防撞：与壳级提示、吸底表单栏、业务弹窗/抽屉互不遮挡。 */
+.mist-root:has(> .mist-ai-capsule):not(:has(> .mist-drawer, > .mist-dialog)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 0px) + 76px); }
+.mist-root:has(> .mist-ai-float:not([data-positioned="custom"])):not(:has(> .mist-drawer)) .mist-shell-notices { right: 436px; }
+@media (max-width: 1080px) { .mist-root:has(> .mist-ai-float:not([data-positioned="custom"])):not(:has(> .mist-drawer)) .mist-shell-notices { right: 24px; bottom: auto; top: 20px; } }
+.mist-root:has(> .mist-dialog, > .mist-drawer, > .mist-palette) > .mist-ai-capsule { opacity: 0; visibility: hidden; pointer-events: none; z-index: calc(var(--mist-z-overlay) - 1); }
+.mist-root:has(> .mist-dialog, > .mist-drawer, > .mist-palette) > .mist-ai-float { z-index: calc(var(--mist-z-overlay) - 1); }
+.mist-root:has(.mist-form-dock:not(:empty)) > .mist-ai-capsule { bottom: calc(var(--mist-form-footer-height, 76px) + 20px); }
+.mist-root:has(.mist-form-dock:not(:empty)) > .mist-ai-float:not([data-positioned="custom"]) { bottom: calc(var(--mist-form-footer-height, 76px) + 20px); }
 .mist-shell-notice { pointer-events: auto; width: 100%; border-radius: var(--mist-r-lg); background: var(--mist-card); box-shadow: var(--mist-shadow-overlay); animation: mist-shell-notice .18s ease-out; }
 .mist-shell-notice .mist-banner { background: transparent; color: var(--mist-ink); padding: 12px 14px; gap: 10px; align-items: center; flex-wrap: nowrap; min-height: 48px; }
 .mist-shell-notice .mist-banner::before { content: ''; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--mist-accent); }
@@ -193,6 +201,7 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 .mist-scroll::-webkit-scrollbar-thumb { background: var(--mist-ink-4); border-radius: 10px; border: 3px solid var(--mist-canvas); }
 .mist-page { max-width: var(--mist-page-max); margin: 0 auto; }
 .mist-page > :is(.mist-grid, .mist-card) + :is(.mist-grid, .mist-card) { margin-block-start: var(--mist-gap); }
+.mist-page :where(.mist-banner) + :where(.mist-stats, .mist-grid, .mist-card, .mist-section, .mist-toolbar, .mist-banner) { margin-top: var(--mist-gap); }
 .mist-page[data-width="narrow"] { max-width: 880px; }
 .mist-page[data-width="wide"] { max-width: 1480px; }
 @keyframes mist-enter { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
@@ -626,6 +635,12 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
   .mist-app[data-menu-open] { overflow: hidden; height: 100dvh; }
   .mist-canvas { margin: 0; border-radius: 0; min-height: 100dvh; overflow: clip; }
   .mist-shell-notices { position: fixed; top: auto; bottom: calc(var(--mist-form-footer-height, 0px) + 12px + env(safe-area-inset-bottom)); left: calc(12px + env(safe-area-inset-left)); right: calc(12px + env(safe-area-inset-right)); width: auto; }
+  .mist-root:has(> .mist-ai-capsule):not(:has(> .mist-drawer, > .mist-dialog)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 0px) + 68px + env(safe-area-inset-bottom)); }
+  .mist-root:has(> .mist-ai-float) .mist-shell-notices { top: calc(56px + env(safe-area-inset-top) + 8px); bottom: auto; right: calc(12px + env(safe-area-inset-right)); left: calc(12px + env(safe-area-inset-left)); }
+  .mist-root:has(.mist-form-dock:not(:empty)) > .mist-ai-capsule { bottom: calc(var(--mist-form-footer-height, 72px) + 12px + env(safe-area-inset-bottom)); }
+  .mist-root:has(.mist-form-dock:not(:empty)):not(:has(> .mist-dialog, > .mist-drawer)) > .mist-toast { bottom: calc(var(--mist-form-footer-height, 72px) + 20px + env(safe-area-inset-bottom)); }
+  .mist-root:has(> .mist-ai-capsule):not(:has(> .mist-dialog, > .mist-drawer)) > .mist-toast { bottom: calc(var(--mist-form-footer-height, 0px) + 68px + env(safe-area-inset-bottom)); }
+  .mist-root:has(.mist-form-dock:not(:empty)):has(> .mist-ai-capsule):not(:has(> .mist-dialog, > .mist-drawer)) > .mist-toast { bottom: calc(var(--mist-form-footer-height, 72px) + 68px + env(safe-area-inset-bottom)); }
   .mist-scroll { padding: 6px calc(16px + env(safe-area-inset-right)) calc(40px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left)); overflow: visible; }
   .mist-canvas:has(> .mist-form-dock:not(:empty)) > .mist-scroll { padding-bottom: calc(40px + var(--mist-form-footer-height)); }
   .mist-form-dock:not(:empty) { position: fixed; left: 0; right: 0; bottom: 0; z-index: var(--mist-z-sticky); }

@@ -507,6 +507,8 @@ export function OrderExcelImportDialog({
         variant="quiet"
         icon={Download}
         disabled={importing}
+        data-ai-guide="order-import.template"
+        data-ai-guide-label={uiText('下载标准模板')}
         onClick={() => downloadOrderImportTemplate({ defaultType })}
       >
         {uiText('下载标准模板')}
@@ -520,6 +522,15 @@ export function OrderExcelImportDialog({
         icon={Upload}
         loading={importing}
         disabled={!canWrite || !parsed || !parsed.validGroups.length || importing || !!workspace.pending}
+        data-ai-guide="order-import.submit"
+        data-ai-guide-label={uiText('开始导入')}
+        data-ai-guide-disabled-reason={
+          !canWrite
+            ? uiText('当前账号没有订单写权限')
+            : !parsed || !parsed.validGroups.length
+              ? uiText('请先上传并解析有效的订单明细表')
+              : undefined
+        }
         onClick={() => void runImport()}
       >
         {parsed && parsed.validGroups.length > 0
@@ -555,13 +566,15 @@ export function OrderExcelImportDialog({
         {readError && <Banner tone="bad" title={uiText('表格无法解析')}>{readError}</Banner>}
 
         {!results && !parsed && (
-          <UploadZone
-            key={pickerKey}
-            title={uiText('选择或拖入 .xlsx / .csv 订单明细表')}
-            accept=".xlsx,.xls,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
-            multiple={false}
-            onFiles={files => void handleFiles(files)}
-          />
+          <div data-ai-guide="order-import.upload" data-ai-guide-label={uiText('上传订单明细表')} data-ai-guide-kind="input">
+            <UploadZone
+              key={pickerKey}
+              title={uiText('选择或拖入 .xlsx / .csv 订单明细表')}
+              accept=".xlsx,.xls,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
+              multiple={false}
+              onFiles={files => void handleFiles(files)}
+            />
+          </div>
         )}
 
         {progress && (
