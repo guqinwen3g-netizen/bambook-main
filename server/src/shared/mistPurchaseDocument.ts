@@ -1,4 +1,4 @@
-import { MistCommandError, assertMistOrderApproved, lineAmount, type MistContext, type MistOrderLine, type MistState } from './mistWorkspace';
+import { MistCommandError, assertMistOrderApproved, lineAmount, mistMoneyMinor, type MistContext, type MistOrderLine, type MistState } from './mistWorkspace';
 import type { FulfillmentPurchaseRevision } from './mistFulfillment';
 import { creditDocumentFingerprint } from './mistCreditDocuments';
 import { platformBusinessDate } from './mistPlatform';
@@ -27,6 +27,13 @@ export type PurchaseDocumentArtifact = { record: PurchaseDocumentRecord; file: {
 export const purchaseDocumentFingerprint = (s: PurchaseDocumentSnapshot) => creditDocumentFingerprint(s);
 export const purchaseDocumentFileName = (s: PurchaseDocumentSnapshot, seq: number) => `${s.code}-V${s.revision}-${String(seq).padStart(2, '0')}.pdf`;
 const fail = (message: string): never => { throw new MistCommandError('PURCHASE_DOCUMENT_PRECONDITION', message, 422); };
+function formatMinorCents(cents: bigint): string {
+  const negative = cents < BigInt(0);
+  const abs = negative ? -cents : cents;
+  const whole = abs / BigInt(100);
+  const frac = String(abs % BigInt(100)).padStart(2, '0');
+  return `${negative ? '-' : ''}${whole}.${frac}`;
+}
 
 function cleanPurchaseNote(root: MistState, purchaseId: string, contract: FulfillmentPurchaseRevision['snapshot']) {
   const rfq = (root as MistState & { rfqs?: MistRfq[] }).rfqs?.find(r => r.award?.purchaseId === purchaseId && r.orderId === contract.orderId && r.lineId === contract.lineId);
@@ -76,7 +83,7 @@ export function preparePurchaseDocumentSnapshot(root: MistState, payload: unknow
     : [p];
   if (groupMembers.length > 1) {
     const lines: PurchaseDocumentLine[] = [];
-    let grandTotal = 0;
+    let grandTotalMinor = BigInt(0);
     const orderCodes = new Set<string>();
     const customerPos = new Set<string>();
     const styles = new Set<string>();
@@ -91,7 +98,8 @@ export function preparePurchaseDocumentSnapshot(root: MistState, payload: unknow
       const snap = structuredClone(rev.snapshot);
       cleanPurchaseNote(root, member.id, snap);
       const amt = lineAmount(snap.quantity, snap.price);
-      grandTotal += amt;
+      const amtMinor = BigInt(mistMoneyMinor(amt));
+      grandTotalMinor += amtMinor;
       orderCodes.add(mOrder.code);
       const mCustomerPo = includeCustomerPo ? mOrder.governance?.contract.poNumber?.trim() || '' : '';
       if (mCustomerPo) customerPos.add(mCustomerPo);
@@ -111,7 +119,7 @@ export function preparePurchaseDocumentSnapshot(root: MistState, payload: unknow
         quantity: snap.quantity,
         unit: snap.unit,
         price: snap.price,
-        amount: amt.toFixed(2),
+        amount: formatMinorCents(amtMinor),
         ...(stageTerms ? { stageTerms } : {}),
         ...(snap.note && snap.note !== contract.note ? { note: snap.note } : {}),
       });
@@ -123,7 +131,7 @@ export function preparePurchaseDocumentSnapshot(root: MistState, payload: unknow
       orderCode: [...orderCodes].join(' / '),
       ...(customerPos.size ? { customerPo: [...customerPos].join(' / ') } : {}),
       style: styles.size <= 3 ? [...styles].join(' / ') : `${[...styles].slice(0, 3).join(' / ')} 等 ${styles.size} 款`,
-      contract, total: grandTotal.toFixed(2), lines,
+      contract, total: formatMinorCents(grandTotalMinor), lines,
       generatedAt: ctx.now, generatedBy: ctx.actorName, generatedById: ctx.actorId,
     };
   }
@@ -137,7 +145,7 @@ export function preparePurchaseDocumentSnapshot(root: MistState, payload: unknow
     supplier: supplierInfo, orderCode: order.code, ...(singleCustomerPo ? { customerPo: singleCustomerPo } : {}), style: line.style,
     ...(singleSpec ? { spec: singleSpec } : {}),
     ...(singleSampleReq ? { sampleRequirements: singleSampleReq } : {}),
-    contract, total: lineAmount(revision.snapshot.quantity, revision.snapshot.price).toFixed(2),
+    contract, total: formatMinorCents(BigInt(mistMoneyMinor(lineAmount(revision.snapshot.quantity, revision.snapshot.price)))),
     generatedAt: ctx.now, generatedBy: ctx.actorName, generatedById: ctx.actorId,
   };
 }

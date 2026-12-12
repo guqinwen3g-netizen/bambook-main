@@ -1,7 +1,7 @@
 import {describe,it,expect} from 'vitest';
 import {seedIssuedClaimSource,testClaimNumberConsumer} from './mistClaimTestFixtures';
 import {applyMistCommand,createMistState,type MistContext,type MistState} from './mistWorkspace';
-import {calculatePlatformBom,calculatePlatformPricing,platformBusinessDate,getPlatformReviews,platformCommandPermission,platformCreditRemaining,type PlatformCommand} from './mistPlatform';
+import {calculatePlatformBom,calculatePlatformPricing,platformBusinessDate,getPlatformReviews,platformCommandPermission,platformCreditRemaining,roundHalfUpToCentsText,type PlatformCommand} from './mistPlatform';
 function fixture(){let i=0;const c:MistContext={id:()=>`platform-${++i}`,now:'2026-10-13T08:00:00.000Z',actorName:'业务员',actorId:'sales',members:[{id:'sales',name:'业务员',active:true,groups:['fabric','garment']}],consumeBusinessNumber:testClaimNumberConsumer('2026-10-13T08:00:00.000Z'),authority:{supplier:{},claimReviewerId:'leader',orderReviewerIds:{garment:['leader'],fabric:['leader']}}};let state=createMistState(c,'empty');state.customers.push({id:'customer',name:'真实客户',code:'C1',country:'CN',city:'',industry:'',owner:'业务员',ownerId:'sales',grade:'A',currency:'USD',terms:'',incoterm:'FOB',categories:'',creditLimit:1000,since:'2026-01-01'});state=applyMistCommand(state,{type:'order.create',payload:{type:'garment',customerId:'customer',season:'AW',currency:'USD',due:'2026-11-10',ownerId:'sales',lines:[{fulfillmentMode:'cmt',cmtIncludedItems:[],name:'成衣',style:'A',img:'coat',qty:10,unit:'件',price:10}]}},c).state;return{c,state,orderId:state.orders[0].id};}
 const run=(state:MistState,command:PlatformCommand,c:MistContext)=>applyMistCommand(state,command,c);
 function orderApprovalFixture(status:'draft'|'pending'|'approved'='approved'){
@@ -182,5 +182,35 @@ describe('Mist platform business evidence',()=>{
   expect(()=>run(refundBase,{type:'platform.credit.refund',payload:{creditId:credit.id,amount:10,date:'2026-10-13',reference:'R2',accountId:'ba-closed'}},f.c)).toThrow(/销户|停用|关闭/);
   const refunded=run(refundBase,{type:'platform.credit.refund',payload:{creditId:credit.id,amount:10,date:'2026-10-13',reference:'R3',accountId:'ba-usd'}},f.c);
   expect(refunded.state.payments[0].accountId).toBe('ba-usd');
+ });
+ it('rounds half-up to cents with exact BigInt arithmetic without IEEE-754 drift in roundHalfUpToCentsText and platform.pricing.apply',()=>{
+  expect(roundHalfUpToCentsText(1.005)).toBe('1.01');
+  expect(roundHalfUpToCentsText(35.855)).toBe('35.86');
+  expect(roundHalfUpToCentsText(0.005)).toBe('0.01');
+  expect(roundHalfUpToCentsText(0.0049)).toBe('0.00');
+  expect(roundHalfUpToCentsText(-1.005)).toBe('-1.01');
+  expect(roundHalfUpToCentsText(-0.004)).toBe('0.00');
+  expect(roundHalfUpToCentsText(5e-3)).toBe('0.01');
+  expect(roundHalfUpToCentsText(1e-7)).toBe('0.00');
+  expect(roundHalfUpToCentsText(1.005e2)).toBe('100.50');
+  expect(roundHalfUpToCentsText('1.005')).toBe('1.01');
+  expect(()=>roundHalfUpToCentsText(Number.NaN)).toThrow(/金额无效/);
+  expect(()=>roundHalfUpToCentsText(Number.POSITIVE_INFINITY)).toThrow(/金额无效/);
+
+  const f=fixture();
+  const qLine={id:'ql-1',family:'garment' as const,name:'外套',style:'ST-1',qty:'100',unit:'件',price:'1.00',amount:'100.00',cost:'0.50'};
+  const qLine2={id:'ql-2',family:'garment' as const,name:'大衣',style:'ST-2',qty:'10',unit:'件',price:'35.00',amount:'350.00',cost:'20.00'};
+  f.state.market.quotations.push({id:'q-1',code:'QT-2026-001',customerId:'customer',customerName:'真实客户',currency:'USD',incoterm:'FOB',validUntil:'2026-12-31',status:'Draft',lines:[qLine,qLine2],total:'450.00',createdAt:f.c.now,updatedAt:f.c.now} as any);
+  f.state.platform.pricing.push(
+    {id:'pr-1',orderId:'',quotationId:'q-1',lineId:'ql-1',currency:'USD',purchaseCostCny:5,refundRate:13,exchangeRate:7.2,profitMargin:10,commissionRate:0,basis:'边界1.005',netUsdCost:0.9,profitAmount:0.105,commissionAmount:0,finalUnitPrice:1.005,createdAt:f.c.now},
+    {id:'pr-2',orderId:'',quotationId:'q-1',lineId:'ql-2',currency:'USD',purchaseCostCny:200,refundRate:13,exchangeRate:7.2,profitMargin:10,commissionRate:0,basis:'边界35.855',netUsdCost:32,profitAmount:3.855,commissionAmount:0,finalUnitPrice:35.855,createdAt:f.c.now},
+  );
+  let r=run(f.state,{type:'platform.pricing.apply',payload:{id:'pr-1',note:'带回1.005边界价'}},f.c);
+  expect(r.state.market.quotations[0].lines[0].price).toBe('1.01');
+  expect(r.state.market.quotations[0].lines[0].amount).toBe('101.00');
+  r=run(r.state,{type:'platform.pricing.apply',payload:{id:'pr-2',note:'带回35.855边界价'}},f.c);
+  expect(r.state.market.quotations[0].lines[1].price).toBe('35.86');
+  expect(r.state.market.quotations[0].lines[1].amount).toBe('358.60');
+  expect(r.state.market.quotations[0].total).toBe('459.60');
  });
 });

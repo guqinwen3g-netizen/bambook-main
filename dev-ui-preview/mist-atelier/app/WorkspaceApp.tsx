@@ -565,21 +565,37 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
     if(content.length>4000){setMsgs(items=>[...items,{role:'user',text:content},{role:'assistant',content:'问题超过4000个字符，请缩短后重试。'}]);return;}
     const token=Symbol('assistant-run'),controller=new AbortController();aiRun.current=token;aiController.current=controller;setAiBusy(true);setMsgs(items=>[...items,{role:'user',text:content}]);
     let streamed=false;
+    let streamedText='';
+    let invalidDonePayload=false;
     const pageTargets=scanVisibleGuideTargets();
-    const renderReply=(text:string,truncated?:boolean,sources?:Array<{id:string;label:string;view:string;entityId:string}>,guideSteps?:AssistantGuideStep[]):ChatMessage=>({
-      role:'assistant',
-      content:<><React.Suspense fallback={<p>{text}</p>}><LazyXiaozhuMarkdown text={text} index={drawerRecordIndex} onOpen={(view,id,target)=>openFromAi(view,id,target)}/></React.Suspense>{truncated&&<p className="mist-note">{uiText("回复过长，已截断；可缩小问题范围继续询问。")}</p>}</>,
-      ...(sources?.length?{actions:<>{sources.map(source=><Button key={source.id} variant="quiet" onClick={()=>openFromAi(source.view,source.entityId)}>{uiText(source.label)}</Button>)}</>}:{}),
-      ...(guideSteps?.length?{guideSteps}:{}),
-    });
+    const renderReply=(
+      text:string,
+      truncated?:boolean,
+      sources?:Array<{id:string;label:string;view:string;entityId:string}>,
+      guideSteps?:AssistantGuideStep[],
+      extra?:{copyable?:boolean;statusNote?:string;retry?:boolean},
+    ):ChatMessage=>{
+      const sourceButtons=sources?.length?sources.map(source=><Button key={source.id} variant="quiet" onClick={()=>openFromAi(source.view,source.entityId)}>{uiText(source.label)}</Button>):null;
+      const retryButton=extra?.retry?<Button onClick={()=>void send(content,sourceIds,options)}>{uiText('重试此问题')}</Button>:null;
+      const actions=sourceButtons||retryButton?<>{sourceButtons}{retryButton}</>:undefined;
+      return {
+        role:'assistant',
+        ...(extra?.copyable===false?{}:{copyText:text}),
+        content:<><React.Suspense fallback={<p>{text}</p>}><LazyXiaozhuMarkdown text={text} index={drawerRecordIndex} onOpen={(view,id,target)=>openFromAi(view,id,target)}/></React.Suspense>{truncated&&<p className="mist-note">{uiText("回复过长，已截断；可缩小问题范围继续询问。")}</p>}{extra?.statusNote&&<p className="mist-note" role="status">{extra.statusNote}</p>}</>,
+        ...(actions?{actions}:{}),
+        ...(guideSteps?.length?{guideSteps}:{}),
+      };
+    };
     try{
       const response=await fetch('/api/mist/workspaces/'+encodeURIComponent(workspace.workspace.id)+'/assistant',{method:'POST',headers:{...getAuthHeaders(),'Content-Type':'application/json','Accept':'text/event-stream, application/json','X-Bambook-Locale':interfaceLocale()},credentials:'include',signal:controller.signal,body:JSON.stringify({message:content,history:aiHistory.current.slice(-8).map(m=>({...m,content:m.content.slice(0,2000)})),sourceIds,currentView:route.view,pageTargets,pageContext})});
       const contentType=response.headers?.get?.('content-type')||'';
       if(response.ok&&contentType.includes('text/event-stream')&&response.body?.getReader){
         streamed=true;
-        let streamedText='',donePayload:unknown=null,streamErr='';
+        let donePayload:unknown=null,streamErr='';
         if(available()&&aiRun.current===token)setMsgs(items=>[...items,{role:'assistant',content:<p>{uiText('正在整理回复…')}</p>}]);
         const reader=response.body.getReader(),decoder=new TextDecoder();
+        const cancelReader=()=>{void reader.cancel?.().catch(()=>{});};
+        controller.signal.addEventListener('abort',cancelReader,{once:true});
         let buf='';
         const processBlock=(block:string)=>{
           let eventName='message';const dataLines:string[]=[];
@@ -593,19 +609,25 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
           if(eventName==='delta'&&typeof parsed?.chunk==='string'&&parsed.chunk&&available()&&aiRun.current===token){
             streamedText+=parsed.chunk;
             const snapshot=streamedText;
-            setMsgs(items=>items.length?[...items.slice(0,-1),renderReply(snapshot)]:items);
+            setMsgs(items=>items.length?[...items.slice(0,-1),renderReply(snapshot,undefined,undefined,undefined,{copyable:false})]:items);
           }else if(eventName==='done'){donePayload=parsed;}
           else if(eventName==='error'){streamErr=typeof parsed?.message==='string'?parsed.message:'模型服务暂不可用，请重试';}
         };
-        while(true){
-          const {done,value}=await reader.read();
-          if(value)buf+=decoder.decode(value,{stream:!done}).replace(/\r\n/g,'\n');
-          let idx=buf.indexOf('\n\n');
-          while(idx>=0){processBlock(buf.slice(0,idx));buf=buf.slice(idx+2);idx=buf.indexOf('\n\n');}
-          if(done){if(buf.trim())processBlock(buf);break;}
+        try{
+          while(true){
+            const {done,value}=await reader.read();
+            if(value)buf+=decoder.decode(value,{stream:!done}).replace(/\r\n/g,'\n');
+            let idx=buf.indexOf('\n\n');
+            while(idx>=0){processBlock(buf.slice(0,idx));buf=buf.slice(idx+2);idx=buf.indexOf('\n\n');}
+            if(done){if(buf.trim())processBlock(buf);break;}
+          }
+        }finally{
+          controller.signal.removeEventListener('abort',cancelReader);
         }
+        if(controller.signal.aborted)throw Object.assign(new Error('aborted'),{name:'AbortError'});
         if(streamErr)throw new Error(streamErr);
-        if(!isValidAssistantResult(donePayload,sourceIds))throw new Error('助手响应格式无效，请重试');
+        if(donePayload===null)throw new Error('连接中断，回复未完成');
+        if(!isValidAssistantResult(donePayload,sourceIds)){invalidDonePayload=true;throw new Error('助手响应格式无效，请重试');}
         const finalPayload=donePayload;
         if(!available()||aiRun.current!==token)return;
         const guideSteps=parseAssistantGuideSteps(finalPayload);
@@ -623,12 +645,28 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
         if(options?.autoStartGuide&&guideSteps.length&&aiGuide.startGuide(guideSteps))setAiMinimized(true);
       }
     }catch(error){
-      if(available()&&aiRun.current===token&&!(error instanceof Error&&error.name==='AbortError')){
-        const msg=errorMessage(error instanceof Error?error.message:'模型服务暂不可用，请重试');
-        setMsgs(items=>streamed&&items.length?[...items.slice(0,-1),msg]:[...items,msg]);
+      if(available()&&aiRun.current===token){
+        const aborted=error instanceof Error&&error.name==='AbortError';
+        if(streamed&&streamedText.trim()&&!invalidDonePayload){
+          const statusNote=aborted?uiText('已停止生成'):`${uiText('连接中断')}：${uiText(error instanceof Error&&error.message?error.message:'回复未完成')}`;
+          const partialMsg=renderReply(streamedText,false,undefined,undefined,{copyable:true,statusNote,retry:true});
+          setMsgs(items=>items.length?[...items.slice(0,-1),partialMsg]:[...items,partialMsg]);
+        }else if(aborted){
+          const stoppedMsg=errorMessage(uiText('已停止生成'));
+          setMsgs(items=>streamed&&items.length?[...items.slice(0,-1),stoppedMsg]:[...items,stoppedMsg]);
+        }else{
+          const msg=errorMessage(error instanceof Error?error.message:'模型服务暂不可用，请重试');
+          setMsgs(items=>streamed&&items.length?[...items.slice(0,-1),msg]:[...items,msg]);
+        }
       }
     }
     finally{if(available()&&aiRun.current===token){aiRun.current=null;aiController.current=null;setAiBusy(false);}}
+  };
+  const stopAI=()=>{aiController.current?.abort();};
+  const clearAI=()=>{if(aiBusy)return;aiHistory.current=[];setMsgs([]);};
+  const copyAiReply=(text:string)=>{
+    if(!navigator.clipboard?.writeText){toast(uiText('复制失败，请手动选择文字'),'bad');return;}
+    void navigator.clipboard.writeText(text).then(()=>toast(uiText('已复制')),()=>toast(uiText('复制失败，请手动选择文字'),'bad'));
   };
   const handleGuideCurrentPage = () => {
     const targets = scanVisibleGuideTargets();
@@ -805,6 +843,10 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
         guideActive={Boolean(aiGuide.activeGuide)}
         onStartGuide={steps => { aiGuide.startGuide(steps); }}
         onExpand={aiBusy?undefined:expandAI}
+        busy={aiBusy}
+        onStop={stopAI}
+        onClear={clearAI}
+        onCopy={copyAiReply}
         messages={[overview(),...msgs,...(aiBusy?[{role:'typing'} as ChatMessage]:[])]}
         onSend={question=>void send(question)}
         sub={uiText(aiBusy?'正在生成':undefined)}

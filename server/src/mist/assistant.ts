@@ -401,11 +401,14 @@ function parseBody(input: unknown): Required<Omit<MistAssistantBody, 'currentVie
   };
 }
 
-function orderQuantity(workspace: MistWorkspaceEnvelope, order: MistWorkspaceEnvelope['state']['orders'][number]) {
+function orderQuantityFromLines(
+  activeOrderLines: Array<{ quantity: string; unit: string }>,
+  legacyQuantity: number | undefined,
+) {
   try {
     return summarizeOrderQuantity({
-      activeOrderLines: workspace.state.orderLines.filter(l => l.orderId === order.id).map(l => ({ quantity: String(l.qty), unit: l.unit })),
-      legacyQuantity: order.qty === undefined ? undefined : String(order.qty),
+      activeOrderLines,
+      legacyQuantity: legacyQuantity === undefined ? undefined : String(legacyQuantity),
     });
   } catch (error) {
     if (error instanceof OrderQuantityError) return summarizeOrderQuantity({ activeOrderLines: [] });
@@ -413,292 +416,550 @@ function orderQuantity(workspace: MistWorkspaceEnvelope, order: MistWorkspaceEnv
   }
 }
 
-function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requested: string[], message = '', currentView?: string) {
-  const state = workspace.state;
-  type Fact = { source: MistAssistantSource; scope: string; matchKeys: string[]; orderCodes: string[]; autoSkip?: boolean; data: Record<string, unknown> };
-  const orderCodeOf = (orderId?: string) => state.orders.find(o => o.id === orderId)?.code;
-  const customerNameOf = (customerId?: string) => state.customers.find(c => c.id === customerId)?.name;
-  const purchaseOrderCodeOf = (purchaseId?: string) => orderCodeOf((state.fulfillment?.purchases ?? []).find(p => p.id === purchaseId)?.orderId);
-
-  const catalog: Fact[] = [
-    ...state.orders.map(r => {
-      const contract = (r as any).governance?.contract;
-      const internalSupply = contract?.internalSupply
-        ? {
-            group: contract.internalSupply.group,
-            receiver: contract.receiver,
-            receiverId: contract.internalSupply.receiverId,
-            ...(contract.internalSupply.markupPercent != null ? { markupPercent: contract.internalSupply.markupPercent } : {}),
-          }
-        : undefined;
-      return {
-        source: { id: 'orders:' + r.id, label: r.code, view: 'orders/detail', entityId: r.id },
-        scope: 'orders:read',
-        matchKeys: [r.code, r.customer, ...(internalSupply?.receiver ? [internalSupply.receiver] : [])].filter(Boolean) as string[],
-        orderCodes: [r.code],
-        data: {
-          order: r.code, type: r.type, customer: r.customer, owner: r.owner, state: r.state,
-          approvalStatus: (r as any).governance?.status,
-          ...(contract?.kind ? { contractKind: contract.kind } : {}),
-          ...(internalSupply ? { internalSupply } : {}),
-          handoffAt: (r as any).handoffAt, currency: r.currency, amount: r.amount, due: r.due, progress: r.progress,
-          quantity: orderQuantity(workspace, r),
-        },
-      };
-    }),
-    ...state.invoices.map(r => {
-      const pending = isPendingFinanceMistInvoice(r);
-      return {
-        source: { id: 'invoices:' + r.id, label: r.code, view: 'invoices', entityId: r.id },
-        scope: 'invoices:read',
-        matchKeys: [r.code, r.order, r.customer].filter(Boolean) as string[],
-        orderCodes: r.order ? [r.order] : [],
-        data: {
-          invoice: r.code, order: r.order, customer: r.customer, due: r.due, amount: r.amount, currency: r.currency,
-          status: r.voidedAt ? '已作废' : pending ? '待财务确认' : r.open > 0 ? '应收未结' : '已结清',
-          ...(pending ? { open: null, openNote: '待财务确认，尚未计入应收余额' } : { open: r.open }),
-        },
-      };
-    }),
-    ...(state.platform?.risks ?? []).map(r => {
-      const oc = orderCodeOf(r.orderId);
-      return {
-        source: { id: 'risks:' + r.id, label: r.title, view: 'risks', entityId: r.id },
-        scope: 'risk:read',
-        matchKeys: [r.title, oc].filter(Boolean) as string[],
-        orderCodes: oc ? [oc] : [],
-        data: { title: r.title, order: oc, state: r.state, level: r.level, basis: r.basis, resolution: r.resolution },
-      };
-    }),
-    ...(state.platform?.claims ?? []).map(c => {
-      const oc = orderCodeOf(c.orderId);
-      return {
-        source: { id: 'claims:' + c.id, label: c.code, view: 'claims', entityId: c.id },
-        scope: 'aftersales:read',
-        matchKeys: [c.code, oc, c.problem?.slice(0, 40)].filter(Boolean) as string[],
-        orderCodes: oc ? [oc] : [],
-        data: {
-          claim: c.code, order: oc, state: c.state, problem: String(c.problem ?? '').slice(0, 200),
-          dispositionCount: c.dispositions?.length ?? 0, createdAt: c.createdAt,
-        },
-      };
-    }),
-    ...state.customers.map(r => {
-      const ocs = state.orders.filter(o => o.customerId === r.id).map(o => o.code);
-      return {
-        source: { id: 'customers:' + r.id, label: r.name, view: 'crm', entityId: r.id },
-        scope: 'relations:read',
-        matchKeys: [r.code, r.name].filter(Boolean) as string[],
-        orderCodes: ocs,
-        data: { customer: r.name, code: r.code, country: r.country, grade: r.grade, currency: r.currency, terms: r.terms, owner: r.owner, orders: ocs },
-      };
-    }),
-    ...(state.market?.quotations ?? []).map(q => {
-      const customer = customerNameOf(q.customerId);
-      const ocs = [...new Set([
-        orderCodeOf(q.convertedOrderId ?? undefined),
-        ...(q.lines ?? []).map(l => orderCodeOf(l.conversion?.orderId)),
-      ].filter(Boolean) as string[])];
-      return {
-        source: { id: 'quotations:' + q.id, label: q.code, view: 'quotations', entityId: q.id },
-        scope: 'quotations:read',
-        matchKeys: [q.code, customer, ...ocs].filter(Boolean) as string[],
-        orderCodes: ocs,
-        data: {
-          quotation: q.code, customer, status: q.status, currency: q.currency, total: q.total,
-          validUntil: q.validUntil, revision: q.revision, paymentTerms: q.paymentTerms, deliveryTerms: q.deliveryTerms,
-          lineCount: q.lines?.length ?? 0, ...(ocs.length ? { convertedOrders: ocs } : {}),
-        },
-      };
-    }),
-    ...(state.fulfillment?.purchases ?? []).filter(p => p.state !== 'cancelled').map(p => {
-      const oc = orderCodeOf(p.orderId);
-      return {
-        source: { id: 'purchases:' + p.id, label: p.code, view: 'procurement', entityId: p.id },
-        scope: 'procurement:read',
-        matchKeys: [p.code, oc, p.supplier].filter(Boolean) as string[],
-        orderCodes: oc ? [oc] : [],
-        data: { purchase: p.code, supplier: p.supplier, order: oc, description: p.description, quantity: p.quantity, unit: p.unit, price: p.price, currency: p.currency, due: p.due, received: p.received, state: p.state },
-      };
-    }),
-    ...(state.productions ?? []).filter(p => !p.closed).map(p => {
-      const oc = p.order || orderCodeOf(p.orderId);
-      return {
-        source: { id: 'productions:' + p.id, label: p.code, view: 'production-board', entityId: p.id },
-        scope: 'production:read',
-        matchKeys: [p.code, p.name, oc, p.factory].filter(Boolean) as string[],
-        orderCodes: oc ? [oc] : [],
-        data: { production: p.code, order: oc, name: p.name, factory: p.factory, qty: p.qty, due: p.due, pct: p.pct, stage: p.col, ...(p.risk ? { risk: p.risk } : {}) },
-      };
-    }),
-    ...(state.internalDeliveries ?? []).filter(d => !d.cancelled).map(d => {
-      const totals = internalDeliveryTotals(d);
-      return {
-        source: { id: 'internalDeliveries:' + d.id, label: `${d.orderCode} · ${d.lineName}`, view: 'orders/detail', entityId: d.orderId },
-        scope: 'orders:read',
-        matchKeys: [d.orderCode, d.productionCode, d.lineName, d.receiver].filter(Boolean) as string[],
-        orderCodes: d.orderCode ? [d.orderCode] : [],
-        data: {
-          order: d.orderCode, production: d.productionCode, line: d.lineName, style: d.style,
-          quantity: d.quantity, unit: d.unit, receiver: d.receiver, location: d.location, date: d.date,
-          accepted: totals.accepted, rejected: totals.rejected, returned: totals.returned, pending: totals.pending,
-        },
-      };
-    }),
-    ...(state.fulfillment?.samples ?? []).map(s => {
-      const oc = s.source && 'orderId' in s.source ? orderCodeOf((s.source as any).orderId) : undefined;
-      return {
-        source: { id: 'samples:' + s.id, label: `${s.code} ${s.name}`.trim(), view: 'samples', entityId: s.id },
-        scope: 'products:read',
-        matchKeys: [s.code, s.name, oc].filter(Boolean) as string[],
-        orderCodes: oc ? [oc] : [],
-        data: {
-          sample: s.code, name: s.name, category: s.category, role: s.role,
-          quantity: s.quantity, available: s.available, unit: s.unit, location: s.location,
-          color: s.color, size: s.size, ...(oc ? { order: oc } : {}),
-        },
-      };
-    }),
-    ...(state.fulfillment?.shipments ?? []).filter(x => x.state !== 'cancelled').map(x => {
-      const ocs = [...new Set(x.lines.map(l => orderCodeOf(l.orderId)).filter(Boolean) as string[])];
-      const customs = (state.fulfillment?.customs ?? []).filter(c => c.shipmentId === x.id).map(c => ({ code: c.code, status: c.status, declarationNo: (c as any).declarationNo }));
-      const sourcePaths = [...new Set(x.lines.flatMap(l => (l.sources ?? []).map(s => s.kind)))];
-      const lines = x.lines.map(l => ({
-        order: orderCodeOf(l.orderId),
-        lineId: l.lineId,
-        ...(l.productionId ? { productionId: l.productionId } : {}),
-        quantity: l.quantity,
-        ...(l.sources?.length ? { sources: l.sources.map(s => s.kind === 'factory' ? { kind: 'factory', quantity: s.quantity } : { kind: 'warehouse', stockId: s.stockId, quantity: s.quantity }) } : {}),
-      }));
-      const returnCount = x.returnHistory?.length ?? (x.returned ? 1 : 0);
-      return {
-        source: { id: 'shipments:' + x.id, label: x.code, view: 'shipments', entityId: x.id },
-        scope: 'shipments:read',
-        matchKeys: [x.code, x.customer, ...ocs].filter(Boolean) as string[],
-        orderCodes: ocs,
-        data: {
-          shipment: x.code, customer: x.customer, mode: x.mode, from: x.portOfLoading, to: x.portOfDischarge,
-          planned: x.plannedDate, booking: x.booking, state: x.state, departedAt: x.departedAt, orders: ocs,
-          lines,
-          ...(sourcePaths.length ? { sourcePaths } : {}),
-          ...(x.returned ? { returned: { reason: x.returned.reason, at: x.returned.at, actor: x.returned.actor } } : {}),
-          ...(returnCount > 0 ? { returnCount } : {}),
-          ...(customs.length ? { customs } : {}),
-        },
-      };
-    }),
-    ...(state.payables?.bills ?? []).filter(b => b.state !== 'void').map(b => {
-      const ocs = [...new Set((b.lines ?? []).map(l => purchaseOrderCodeOf(l.purchaseId)).filter(Boolean) as string[])];
-      let open: number | undefined;
-      if (typeof b.amount === 'number' && Array.isArray(b.lines)) {
-        try { open = billOpenMinor(state, b) / 100; } catch { open = undefined; }
-      }
-      return {
-        source: { id: 'payableBills:' + b.id, label: b.code, view: 'payment-vouchers', entityId: b.id },
-        scope: 'invoices:read',
-        matchKeys: [b.code, b.invoiceNo, b.supplier, ...ocs].filter(Boolean) as string[],
-        orderCodes: ocs,
-        data: {
-          payableBill: b.code, supplier: b.supplier, invoiceNo: b.invoiceNo, currency: b.currency,
-          amount: b.amount, ...(open !== undefined ? { open } : {}), due: b.due, state: b.state,
-          ...(ocs.length ? { orders: ocs } : {}),
-        },
-      };
-    }),
-    ...(state.payables?.requests ?? []).filter(r => r.state !== 'cancelled' && r.state !== 'rejected').map(r => ({
-      source: { id: 'paymentRequests:' + r.id, label: r.code, view: 'payment-vouchers', entityId: r.id },
-      scope: 'invoices:read',
-      matchKeys: [r.code, r.supplier].filter(Boolean) as string[],
-      orderCodes: [],
-      data: {
-        paymentRequest: r.code, supplier: r.supplier, purpose: r.purpose, currency: r.currency,
-        amount: r.amount, state: r.state, submittedAt: r.submittedAt,
-      },
-    })),
-    ...(state.receipts ?? []).map(r => {
-      const ocs = [...new Set((state.allocations ?? [])
-        .filter(a => a.receiptId === r.id)
-        .map(a => state.invoices.find(i => i.id === a.invoiceId)?.order)
-        .filter(Boolean) as string[])];
-      return {
-        source: { id: 'receipts:' + r.id, label: r.code, view: 'payment-vouchers', entityId: r.id },
-        scope: 'invoices:read',
-        matchKeys: [r.code, r.payer, r.ref, ...ocs].filter(Boolean) as string[],
-        orderCodes: ocs,
-        data: {
-          receipt: r.code, date: r.date, payer: r.payer, currency: r.currency,
-          amount: r.amount, remaining: r.remaining, state: r.state, ref: r.ref,
-          ...(ocs.length ? { orders: ocs } : {}),
-        },
-      };
-    }),
-    ...state.devs.map(d => ({
-      source: { id: 'developments:' + d.id, label: d.code + ' ' + d.name, view: 'development/detail', entityId: d.id },
-      scope: 'products:read',
-      matchKeys: [d.code, d.name].filter(Boolean) as string[],
-      orderCodes: [],
-      data: { development: d.code, name: d.name, customer: d.customer, state: d.state, due: d.due, owner: d.owner },
-    })),
-    ...((state.email?.messages ?? []).filter(m => m.folder !== 'trash')).map(m => {
-      const ocs = [...new Set((m.links ?? [])
-        .filter(l => l.kind === 'order')
-        .map(l => orderCodeOf(l.id))
-        .filter(Boolean) as string[])];
-      return {
-        source: { id: 'emails:' + m.id, label: m.subject || '（无主题邮件）', view: 'emails', entityId: m.id },
-        scope: 'emails:read',
-        autoSkip: m.example === true,
-        matchKeys: [m.subject, m.from?.name, m.from?.address, ...ocs].filter(Boolean) as string[],
-        orderCodes: ocs,
-        data: {
-          emailSubject: m.subject, from: m.from?.name || m.from?.address, at: m.at, folder: m.folder,
-          read: m.read, snippet: String(m.body ?? '').replace(/\s+/g, ' ').trim().slice(0, 240),
-          ...(m.example ? { example: true } : {}),
-          ...(ocs.length ? { orders: ocs } : {}),
-        },
-      };
-    }),
-  ];
-
-  let selected: Fact[];
-  if (requested.length) {
-    selected = requested.map(id => {
-      const fact = catalog.find(c => c.source.id === id);
-      if (!fact) deny('SOURCE_NOT_FOUND', '选择的业务来源已不存在，请刷新后重选', 404);
-      if (!hasScope(actor, fact!.scope as any)) deny('FORBIDDEN', '当前账号无权将所选来源用于助手', 403);
-      return fact!;
-    });
-  } else {
-    const q = message.toLowerCase();
-    const allowed = catalog.filter(f => !f.autoSkip && hasScope(actor, f.scope as any));
-    const direct = q ? allowed.filter(f => f.matchKeys.some(k => k.length >= 3 && q.includes(k.toLowerCase()))) : [];
-    const matchedOrders = new Set(direct.flatMap(f => f.orderCodes));
-    const picked = new Map<string, Fact>();
-    for (const f of direct) picked.set(f.source.id, f);
-    if (matchedOrders.size) {
-      for (const f of allowed) {
-        if (picked.size >= 12) break;
-        if (f.orderCodes.some(oc => matchedOrders.has(oc))) picked.set(f.source.id, f);
-      }
-    }
-    if (!picked.size && !isPureSoftwareGuideQuestion(message, currentView) && /(所有|全部|盘点|汇总|总览|营收|收汇|应收|应付|付款|收款|在手|履约|风险|索赔|客诉|报表|订单|发票|出运|采购|业务|客户|开发|报价|生产|样品|邮件|内部供料|交付|summary|overview|revenue|risk|orders|invoices|customers|business|quotations|productions|samples|claims|payables|receipts|emails)/i.test(message)) {
-      const priority = ['orders/detail', 'crm', 'quotations', 'production-board', 'procurement', 'shipments', 'invoices', 'payment-vouchers', 'claims', 'risks'];
-      for (const view of priority) {
-        for (const f of allowed) {
-          if (picked.size >= 8) break;
-          if (f.source.view === view) picked.set(f.source.id, f);
-        }
-      }
-    }
-    selected = [...picked.values()].slice(0, 12);
-  }
+function buildSummary(state: MistWorkspaceEnvelope['state'], actor: TokenPayload): Record<string, number> {
   const summary: Record<string, number> = {};
   if (hasScope(actor, 'orders:read')) summary.orders = state.orders.length;
   if (hasScope(actor, 'invoices:read')) summary.invoices = state.invoices.length;
   if (hasScope(actor, 'risk:read')) summary.unresolvedRisks = (state.platform?.risks ?? []).filter(r => r.state !== 'Resolved').length;
   if (hasScope(actor, 'quotations:read') && (state.market?.quotations?.length ?? 0) > 0) summary.quotations = state.market!.quotations.length;
-  if (hasScope(actor, 'production:read') && (state.productions?.filter(p => !p.closed).length ?? 0) > 0) summary.productions = state.productions.filter(p => !p.closed).length;
+  if (hasScope(actor, 'production:read')) {
+    const openProductions = (state.productions ?? []).filter(p => !p.closed).length;
+    if (openProductions > 0) summary.productions = openProductions;
+  }
   if (hasScope(actor, 'aftersales:read') && (state.platform?.claims?.length ?? 0) > 0) summary.claims = state.platform!.claims.length;
+  return summary;
+}
+
+function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requested: string[], message = '', currentView?: string) {
+  const state = workspace.state;
+  const summary = buildSummary(state, actor);
+  type Fact = { source: MistAssistantSource; scope: string; matchKeys: string[]; orderCodes: string[]; autoSkip?: boolean; data: Record<string, unknown> };
+
+  // 纯软件操作指南/新手问路问题（未显式指定 sourceIds）直接短路，跳过全库 16 类实体扫描与序列化。
+  if (!requested.length && isPureSoftwareGuideQuestion(message, currentView)) {
+    return { selected: [] as Fact[], summary };
+  }
+
+  // 按需懒构建 O(1) 查找 Map：既消除全库扫描中的 O(N×M) 嵌套遍历，又保证显式 sourceIds 路径不触碰无关集合。
+  let orderCodeById: Map<string, string> | undefined;
+  const orderCodeOf = (orderId?: string) => {
+    if (!orderId) return undefined;
+    if (!orderCodeById) {
+      orderCodeById = new Map();
+      for (const o of state.orders) orderCodeById.set(o.id, o.code);
+    }
+    return orderCodeById.get(orderId);
+  };
+
+  let orderLinesByOrderId: Map<string, Array<{ quantity: string; unit: string }>> | undefined;
+  const orderLinesOf = (orderId: string) => {
+    if (!orderLinesByOrderId) {
+      orderLinesByOrderId = new Map();
+      for (const l of state.orderLines) {
+        let list = orderLinesByOrderId.get(l.orderId);
+        if (!list) {
+          list = [];
+          orderLinesByOrderId.set(l.orderId, list);
+        }
+        list.push({ quantity: String(l.qty), unit: l.unit });
+      }
+    }
+    return orderLinesByOrderId.get(orderId) ?? [];
+  };
+
+  let customerNameById: Map<string, string> | undefined;
+  const customerNameOf = (customerId?: string) => {
+    if (!customerId) return undefined;
+    if (!customerNameById) {
+      customerNameById = new Map();
+      for (const c of state.customers) customerNameById.set(c.id, c.name);
+    }
+    return customerNameById.get(customerId);
+  };
+
+  let orderCodesByCustomerId: Map<string, string[]> | undefined;
+  const customerOrderCodesOf = (customerId: string) => {
+    if (!orderCodesByCustomerId) {
+      orderCodesByCustomerId = new Map();
+      for (const o of state.orders) {
+        if (!o.customerId) continue;
+        let list = orderCodesByCustomerId.get(o.customerId);
+        if (!list) {
+          list = [];
+          orderCodesByCustomerId.set(o.customerId, list);
+        }
+        list.push(o.code);
+      }
+    }
+    return orderCodesByCustomerId.get(customerId) ?? [];
+  };
+
+  let purchaseOrderIdById: Map<string, string> | undefined;
+  const purchaseOrderCodeOf = (purchaseId?: string) => {
+    if (!purchaseId) return undefined;
+    if (!purchaseOrderIdById) {
+      purchaseOrderIdById = new Map();
+      for (const p of state.fulfillment?.purchases ?? []) {
+        if (p.orderId) purchaseOrderIdById.set(p.id, p.orderId);
+      }
+    }
+    return orderCodeOf(purchaseOrderIdById.get(purchaseId));
+  };
+
+  let customsByShipmentId: Map<string, Array<{ code: string; status: string; declarationNo: unknown }>> | undefined;
+  const customsOfShipment = (shipmentId: string) => {
+    if (!customsByShipmentId) {
+      customsByShipmentId = new Map();
+      for (const c of state.fulfillment?.customs ?? []) {
+        if (!c.shipmentId) continue;
+        let list = customsByShipmentId.get(c.shipmentId);
+        if (!list) {
+          list = [];
+          customsByShipmentId.set(c.shipmentId, list);
+        }
+        list.push({ code: c.code, status: c.status, declarationNo: (c as any).declarationNo });
+      }
+    }
+    return customsByShipmentId.get(shipmentId) ?? [];
+  };
+
+  let orderCodesByReceiptId: Map<string, string[]> | undefined;
+  const receiptOrderCodesOf = (receiptId: string) => {
+    if (!orderCodesByReceiptId) {
+      const invoiceOrderById = new Map<string, string>();
+      for (const inv of state.invoices) {
+        if (inv.order) invoiceOrderById.set(inv.id, inv.order);
+      }
+      const sets = new Map<string, Set<string>>();
+      for (const a of state.allocations ?? []) {
+        const oc = invoiceOrderById.get(a.invoiceId);
+        if (!oc) continue;
+        let set = sets.get(a.receiptId);
+        if (!set) {
+          set = new Set();
+          sets.set(a.receiptId, set);
+        }
+        set.add(oc);
+      }
+      orderCodesByReceiptId = new Map();
+      for (const [id, set] of sets) orderCodesByReceiptId.set(id, [...set]);
+    }
+    return orderCodesByReceiptId.get(receiptId) ?? [];
+  };
+
+  const buildOrderFact = (r: MistWorkspaceEnvelope['state']['orders'][number]): Fact => {
+    const contract = (r as any).governance?.contract;
+    const internalSupply = contract?.internalSupply
+      ? {
+          group: contract.internalSupply.group,
+          receiver: contract.receiver,
+          receiverId: contract.internalSupply.receiverId,
+          ...(contract.internalSupply.markupPercent != null ? { markupPercent: contract.internalSupply.markupPercent } : {}),
+        }
+      : undefined;
+    return {
+      source: { id: 'orders:' + r.id, label: r.code, view: 'orders/detail', entityId: r.id },
+      scope: 'orders:read',
+      matchKeys: [r.code, r.customer, ...(internalSupply?.receiver ? [internalSupply.receiver] : [])].filter(Boolean) as string[],
+      orderCodes: [r.code],
+      data: {
+        order: r.code, type: r.type, customer: r.customer, owner: r.owner, state: r.state,
+        approvalStatus: (r as any).governance?.status,
+        ...(contract?.kind ? { contractKind: contract.kind } : {}),
+        ...(internalSupply ? { internalSupply } : {}),
+        handoffAt: (r as any).handoffAt, currency: r.currency, amount: r.amount, due: r.due, progress: r.progress,
+        quantity: orderQuantityFromLines(orderLinesOf(r.id), r.qty),
+      },
+    };
+  };
+
+  const buildInvoiceFact = (r: MistWorkspaceEnvelope['state']['invoices'][number]): Fact => {
+    const pending = isPendingFinanceMistInvoice(r);
+    return {
+      source: { id: 'invoices:' + r.id, label: r.code, view: 'invoices', entityId: r.id },
+      scope: 'invoices:read',
+      matchKeys: [r.code, r.order, r.customer].filter(Boolean) as string[],
+      orderCodes: r.order ? [r.order] : [],
+      data: {
+        invoice: r.code, order: r.order, customer: r.customer, due: r.due, amount: r.amount, currency: r.currency,
+        status: r.voidedAt ? '已作废' : pending ? '待财务确认' : r.open > 0 ? '应收未结' : '已结清',
+        ...(pending ? { open: null, openNote: '待财务确认，尚未计入应收余额' } : { open: r.open }),
+      },
+    };
+  };
+
+  const buildRiskFact = (r: NonNullable<MistWorkspaceEnvelope['state']['platform']>['risks'][number]): Fact => {
+    const oc = orderCodeOf(r.orderId);
+    return {
+      source: { id: 'risks:' + r.id, label: r.title, view: 'risks', entityId: r.id },
+      scope: 'risk:read',
+      matchKeys: [r.title, oc].filter(Boolean) as string[],
+      orderCodes: oc ? [oc] : [],
+      data: { title: r.title, order: oc, state: r.state, level: r.level, basis: r.basis, resolution: r.resolution },
+    };
+  };
+
+  const buildClaimFact = (c: NonNullable<MistWorkspaceEnvelope['state']['platform']>['claims'][number]): Fact => {
+    const oc = orderCodeOf(c.orderId);
+    return {
+      source: { id: 'claims:' + c.id, label: c.code, view: 'claims', entityId: c.id },
+      scope: 'aftersales:read',
+      matchKeys: [c.code, oc, c.problem?.slice(0, 40)].filter(Boolean) as string[],
+      orderCodes: oc ? [oc] : [],
+      data: {
+        claim: c.code, order: oc, state: c.state, problem: String(c.problem ?? '').slice(0, 200),
+        dispositionCount: c.dispositions?.length ?? 0, createdAt: c.createdAt,
+      },
+    };
+  };
+
+  const buildCustomerFact = (r: MistWorkspaceEnvelope['state']['customers'][number]): Fact => {
+    const ocs = customerOrderCodesOf(r.id);
+    return {
+      source: { id: 'customers:' + r.id, label: r.name, view: 'crm', entityId: r.id },
+      scope: 'relations:read',
+      matchKeys: [r.code, r.name].filter(Boolean) as string[],
+      orderCodes: ocs,
+      data: { customer: r.name, code: r.code, country: r.country, grade: r.grade, currency: r.currency, terms: r.terms, owner: r.owner, orders: ocs },
+    };
+  };
+
+  const buildQuotationFact = (q: NonNullable<MistWorkspaceEnvelope['state']['market']>['quotations'][number]): Fact => {
+    const customer = customerNameOf(q.customerId);
+    const ocs = [...new Set([
+      orderCodeOf(q.convertedOrderId ?? undefined),
+      ...(q.lines ?? []).map(l => orderCodeOf(l.conversion?.orderId)),
+    ].filter(Boolean) as string[])];
+    return {
+      source: { id: 'quotations:' + q.id, label: q.code, view: 'quotations', entityId: q.id },
+      scope: 'quotations:read',
+      matchKeys: [q.code, customer, ...ocs].filter(Boolean) as string[],
+      orderCodes: ocs,
+      data: {
+        quotation: q.code, customer, status: q.status, currency: q.currency, total: q.total,
+        validUntil: q.validUntil, revision: q.revision, paymentTerms: q.paymentTerms, deliveryTerms: q.deliveryTerms,
+        lineCount: q.lines?.length ?? 0, ...(ocs.length ? { convertedOrders: ocs } : {}),
+      },
+    };
+  };
+
+  const buildPurchaseFact = (p: NonNullable<MistWorkspaceEnvelope['state']['fulfillment']>['purchases'][number]): Fact => {
+    const oc = orderCodeOf(p.orderId);
+    return {
+      source: { id: 'purchases:' + p.id, label: p.code, view: 'procurement', entityId: p.id },
+      scope: 'procurement:read',
+      matchKeys: [p.code, oc, p.supplier].filter(Boolean) as string[],
+      orderCodes: oc ? [oc] : [],
+      data: { purchase: p.code, supplier: p.supplier, order: oc, description: p.description, quantity: p.quantity, unit: p.unit, price: p.price, currency: p.currency, due: p.due, received: p.received, state: p.state },
+    };
+  };
+
+  const buildProductionFact = (p: MistWorkspaceEnvelope['state']['productions'][number]): Fact => {
+    const oc = p.order || orderCodeOf(p.orderId);
+    return {
+      source: { id: 'productions:' + p.id, label: p.code, view: 'production-board', entityId: p.id },
+      scope: 'production:read',
+      matchKeys: [p.code, p.name, oc, p.factory].filter(Boolean) as string[],
+      orderCodes: oc ? [oc] : [],
+      data: { production: p.code, order: oc, name: p.name, factory: p.factory, qty: p.qty, due: p.due, pct: p.pct, stage: p.col, ...(p.risk ? { risk: p.risk } : {}) },
+    };
+  };
+
+  const buildInternalDeliveryFact = (d: NonNullable<MistWorkspaceEnvelope['state']['internalDeliveries']>[number]): Fact => {
+    const totals = internalDeliveryTotals(d);
+    return {
+      source: { id: 'internalDeliveries:' + d.id, label: `${d.orderCode} · ${d.lineName}`, view: 'orders/detail', entityId: d.orderId },
+      scope: 'orders:read',
+      matchKeys: [d.orderCode, d.productionCode, d.lineName, d.receiver].filter(Boolean) as string[],
+      orderCodes: d.orderCode ? [d.orderCode] : [],
+      data: {
+        order: d.orderCode, production: d.productionCode, line: d.lineName, style: d.style,
+        quantity: d.quantity, unit: d.unit, receiver: d.receiver, location: d.location, date: d.date,
+        accepted: totals.accepted, rejected: totals.rejected, returned: totals.returned, pending: totals.pending,
+      },
+    };
+  };
+
+  const buildSampleFact = (s: NonNullable<MistWorkspaceEnvelope['state']['fulfillment']>['samples'][number]): Fact => {
+    const oc = s.source && 'orderId' in s.source ? orderCodeOf((s.source as any).orderId) : undefined;
+    return {
+      source: { id: 'samples:' + s.id, label: `${s.code} ${s.name}`.trim(), view: 'samples', entityId: s.id },
+      scope: 'products:read',
+      matchKeys: [s.code, s.name, oc].filter(Boolean) as string[],
+      orderCodes: oc ? [oc] : [],
+      data: {
+        sample: s.code, name: s.name, category: s.category, role: s.role,
+        quantity: s.quantity, available: s.available, unit: s.unit, location: s.location,
+        color: s.color, size: s.size, ...(oc ? { order: oc } : {}),
+      },
+    };
+  };
+
+  const buildShipmentFact = (x: NonNullable<MistWorkspaceEnvelope['state']['fulfillment']>['shipments'][number]): Fact => {
+    const ocs = [...new Set(x.lines.map(l => orderCodeOf(l.orderId)).filter(Boolean) as string[])];
+    const customs = customsOfShipment(x.id);
+    const sourcePaths = [...new Set(x.lines.flatMap(l => (l.sources ?? []).map(s => s.kind)))];
+    const lines = x.lines.map(l => ({
+      order: orderCodeOf(l.orderId),
+      lineId: l.lineId,
+      ...(l.productionId ? { productionId: l.productionId } : {}),
+      quantity: l.quantity,
+      ...(l.sources?.length ? { sources: l.sources.map(s => s.kind === 'factory' ? { kind: 'factory', quantity: s.quantity } : { kind: 'warehouse', stockId: s.stockId, quantity: s.quantity }) } : {}),
+    }));
+    const returnCount = x.returnHistory?.length ?? (x.returned ? 1 : 0);
+    return {
+      source: { id: 'shipments:' + x.id, label: x.code, view: 'shipments', entityId: x.id },
+      scope: 'shipments:read',
+      matchKeys: [x.code, x.customer, ...ocs].filter(Boolean) as string[],
+      orderCodes: ocs,
+      data: {
+        shipment: x.code, customer: x.customer, mode: x.mode, from: x.portOfLoading, to: x.portOfDischarge,
+        planned: x.plannedDate, booking: x.booking, state: x.state, departedAt: x.departedAt, orders: ocs,
+        lines,
+        ...(sourcePaths.length ? { sourcePaths } : {}),
+        ...(x.returned ? { returned: { reason: x.returned.reason, at: x.returned.at, actor: x.returned.actor } } : {}),
+        ...(returnCount > 0 ? { returnCount } : {}),
+        ...(customs.length ? { customs } : {}),
+      },
+    };
+  };
+
+  const buildPayableBillFact = (b: NonNullable<MistWorkspaceEnvelope['state']['payables']>['bills'][number]): Fact => {
+    const ocs = [...new Set((b.lines ?? []).map(l => purchaseOrderCodeOf(l.purchaseId)).filter(Boolean) as string[])];
+    let open: number | undefined;
+    if (typeof b.amount === 'number' && Array.isArray(b.lines)) {
+      try { open = billOpenMinor(state, b) / 100; } catch { open = undefined; }
+    }
+    return {
+      source: { id: 'payableBills:' + b.id, label: b.code, view: 'payment-vouchers', entityId: b.id },
+      scope: 'invoices:read',
+      matchKeys: [b.code, b.invoiceNo, b.supplier, ...ocs].filter(Boolean) as string[],
+      orderCodes: ocs,
+      data: {
+        payableBill: b.code, supplier: b.supplier, invoiceNo: b.invoiceNo, currency: b.currency,
+        amount: b.amount, ...(open !== undefined ? { open } : {}), due: b.due, state: b.state,
+        ...(ocs.length ? { orders: ocs } : {}),
+      },
+    };
+  };
+
+  const buildPaymentRequestFact = (r: NonNullable<NonNullable<MistWorkspaceEnvelope['state']['payables']>['requests']>[number]): Fact => ({
+    source: { id: 'paymentRequests:' + r.id, label: r.code, view: 'payment-vouchers', entityId: r.id },
+    scope: 'invoices:read',
+    matchKeys: [r.code, r.supplier].filter(Boolean) as string[],
+    orderCodes: [],
+    data: {
+      paymentRequest: r.code, supplier: r.supplier, purpose: r.purpose, currency: r.currency,
+      amount: r.amount, state: r.state, submittedAt: r.submittedAt,
+    },
+  });
+
+  const buildReceiptFact = (r: MistWorkspaceEnvelope['state']['receipts'][number]): Fact => {
+    const ocs = receiptOrderCodesOf(r.id);
+    return {
+      source: { id: 'receipts:' + r.id, label: r.code, view: 'payment-vouchers', entityId: r.id },
+      scope: 'invoices:read',
+      matchKeys: [r.code, r.payer, r.ref, ...ocs].filter(Boolean) as string[],
+      orderCodes: ocs,
+      data: {
+        receipt: r.code, date: r.date, payer: r.payer, currency: r.currency,
+        amount: r.amount, remaining: r.remaining, state: r.state, ref: r.ref,
+        ...(ocs.length ? { orders: ocs } : {}),
+      },
+    };
+  };
+
+  const buildDevelopmentFact = (d: MistWorkspaceEnvelope['state']['devs'][number]): Fact => ({
+    source: { id: 'developments:' + d.id, label: d.code + ' ' + d.name, view: 'development/detail', entityId: d.id },
+    scope: 'products:read',
+    matchKeys: [d.code, d.name].filter(Boolean) as string[],
+    orderCodes: [],
+    data: { development: d.code, name: d.name, customer: d.customer, state: d.state, due: d.due, owner: d.owner },
+  });
+
+  const buildEmailFact = (m: NonNullable<MistWorkspaceEnvelope['state']['email']>['messages'][number]): Fact => {
+    const ocs = [...new Set((m.links ?? [])
+      .filter(l => l.kind === 'order')
+      .map(l => orderCodeOf(l.id))
+      .filter(Boolean) as string[])];
+    return {
+      source: { id: 'emails:' + m.id, label: m.subject || '（无主题邮件）', view: 'emails', entityId: m.id },
+      scope: 'emails:read',
+      autoSkip: m.example === true,
+      matchKeys: [m.subject, m.from?.name, m.from?.address, ...ocs].filter(Boolean) as string[],
+      orderCodes: ocs,
+      data: {
+        emailSubject: m.subject, from: m.from?.name || m.from?.address, at: m.at, folder: m.folder,
+        read: m.read, snippet: String(m.body ?? '').replace(/\s+/g, ' ').trim().slice(0, 240),
+        ...(m.example ? { example: true } : {}),
+        ...(ocs.length ? { orders: ocs } : {}),
+      },
+    };
+  };
+
+  // 显式指定 sourceIds：按 ID 前缀精准定位对应实体集合，不构建其余无关集合，同时保持严格的存在性与权限校验顺序。
+  if (requested.length) {
+    const lookupFactById = (id: string): Fact | undefined => {
+      const sep = id.indexOf(':');
+      if (sep <= 0) return undefined;
+      const prefix = id.slice(0, sep);
+      const entityId = id.slice(sep + 1);
+      if (!entityId) return undefined;
+      switch (prefix) {
+        case 'orders': {
+          const r = state.orders.find(item => item.id === entityId);
+          return r ? buildOrderFact(r) : undefined;
+        }
+        case 'invoices': {
+          const r = state.invoices.find(item => item.id === entityId);
+          return r ? buildInvoiceFact(r) : undefined;
+        }
+        case 'risks': {
+          const r = (state.platform?.risks ?? []).find(item => item.id === entityId);
+          return r ? buildRiskFact(r) : undefined;
+        }
+        case 'claims': {
+          const r = (state.platform?.claims ?? []).find(item => item.id === entityId);
+          return r ? buildClaimFact(r) : undefined;
+        }
+        case 'customers': {
+          const r = state.customers.find(item => item.id === entityId);
+          return r ? buildCustomerFact(r) : undefined;
+        }
+        case 'quotations': {
+          const r = (state.market?.quotations ?? []).find(item => item.id === entityId);
+          return r ? buildQuotationFact(r) : undefined;
+        }
+        case 'purchases': {
+          const r = (state.fulfillment?.purchases ?? []).find(item => item.id === entityId && item.state !== 'cancelled');
+          return r ? buildPurchaseFact(r) : undefined;
+        }
+        case 'productions': {
+          const r = (state.productions ?? []).find(item => item.id === entityId && !item.closed);
+          return r ? buildProductionFact(r) : undefined;
+        }
+        case 'internalDeliveries': {
+          const r = (state.internalDeliveries ?? []).find(item => item.id === entityId && !item.cancelled);
+          return r ? buildInternalDeliveryFact(r) : undefined;
+        }
+        case 'samples': {
+          const r = (state.fulfillment?.samples ?? []).find(item => item.id === entityId);
+          return r ? buildSampleFact(r) : undefined;
+        }
+        case 'shipments': {
+          const r = (state.fulfillment?.shipments ?? []).find(item => item.id === entityId && item.state !== 'cancelled');
+          return r ? buildShipmentFact(r) : undefined;
+        }
+        case 'payableBills': {
+          const r = (state.payables?.bills ?? []).find(item => item.id === entityId && item.state !== 'void');
+          return r ? buildPayableBillFact(r) : undefined;
+        }
+        case 'paymentRequests': {
+          const r = (state.payables?.requests ?? []).find(item => item.id === entityId && item.state !== 'cancelled' && item.state !== 'rejected');
+          return r ? buildPaymentRequestFact(r) : undefined;
+        }
+        case 'receipts': {
+          const r = (state.receipts ?? []).find(item => item.id === entityId);
+          return r ? buildReceiptFact(r) : undefined;
+        }
+        case 'developments': {
+          const r = state.devs.find(item => item.id === entityId);
+          return r ? buildDevelopmentFact(r) : undefined;
+        }
+        case 'emails': {
+          const r = (state.email?.messages ?? []).find(item => item.id === entityId && item.folder !== 'trash');
+          return r ? buildEmailFact(r) : undefined;
+        }
+        default:
+          return undefined;
+      }
+    };
+
+    const selected = requested.map(id => {
+      const fact = lookupFactById(id);
+      if (!fact) deny('SOURCE_NOT_FOUND', '选择的业务来源已不存在，请刷新后重选', 404);
+      if (!hasScope(actor, fact.scope as any)) deny('FORBIDDEN', '当前账号无权将所选来源用于助手', 403);
+      return fact;
+    });
+    return { selected, summary };
+  }
+
+  // 自动匹配路径：仅构建当前账号拥有读权限的集合，并跳过示例邮件（autoSkip）。
+  const allowed: Fact[] = [];
+  if (hasScope(actor, 'orders:read')) {
+    for (const r of state.orders) allowed.push(buildOrderFact(r));
+    for (const d of state.internalDeliveries ?? []) {
+      if (!d.cancelled) allowed.push(buildInternalDeliveryFact(d));
+    }
+  }
+  if (hasScope(actor, 'invoices:read')) {
+    for (const r of state.invoices) allowed.push(buildInvoiceFact(r));
+    for (const b of state.payables?.bills ?? []) {
+      if (b.state !== 'void') allowed.push(buildPayableBillFact(b));
+    }
+    for (const r of state.payables?.requests ?? []) {
+      if (r.state !== 'cancelled' && r.state !== 'rejected') allowed.push(buildPaymentRequestFact(r));
+    }
+    for (const r of state.receipts ?? []) allowed.push(buildReceiptFact(r));
+  }
+  if (hasScope(actor, 'risk:read')) {
+    for (const r of state.platform?.risks ?? []) allowed.push(buildRiskFact(r));
+  }
+  if (hasScope(actor, 'aftersales:read')) {
+    for (const c of state.platform?.claims ?? []) allowed.push(buildClaimFact(c));
+  }
+  if (hasScope(actor, 'relations:read')) {
+    for (const r of state.customers) allowed.push(buildCustomerFact(r));
+  }
+  if (hasScope(actor, 'quotations:read')) {
+    for (const q of state.market?.quotations ?? []) allowed.push(buildQuotationFact(q));
+  }
+  if (hasScope(actor, 'procurement:read')) {
+    for (const p of state.fulfillment?.purchases ?? []) {
+      if (p.state !== 'cancelled') allowed.push(buildPurchaseFact(p));
+    }
+  }
+  if (hasScope(actor, 'production:read')) {
+    for (const p of state.productions ?? []) {
+      if (!p.closed) allowed.push(buildProductionFact(p));
+    }
+  }
+  if (hasScope(actor, 'products:read')) {
+    for (const s of state.fulfillment?.samples ?? []) allowed.push(buildSampleFact(s));
+    for (const d of state.devs) allowed.push(buildDevelopmentFact(d));
+  }
+  if (hasScope(actor, 'shipments:read')) {
+    for (const x of state.fulfillment?.shipments ?? []) {
+      if (x.state !== 'cancelled') allowed.push(buildShipmentFact(x));
+    }
+  }
+  if (hasScope(actor, 'emails:read')) {
+    for (const m of state.email?.messages ?? []) {
+      if (m.folder !== 'trash' && m.example !== true) allowed.push(buildEmailFact(m));
+    }
+  }
+
+  const q = message.toLowerCase();
+  const direct = q ? allowed.filter(f => f.matchKeys.some(k => k.length >= 3 && q.includes(k.toLowerCase()))) : [];
+  const matchedOrders = new Set(direct.flatMap(f => f.orderCodes));
+  const picked = new Map<string, Fact>();
+  for (const f of direct) picked.set(f.source.id, f);
+  if (matchedOrders.size) {
+    for (const f of allowed) {
+      if (picked.size >= 12) break;
+      if (f.orderCodes.some(oc => matchedOrders.has(oc))) picked.set(f.source.id, f);
+    }
+  }
+  if (!picked.size && /(所有|全部|盘点|汇总|总览|营收|收汇|应收|应付|付款|收款|在手|履约|风险|索赔|客诉|报表|订单|发票|出运|采购|业务|客户|开发|报价|生产|样品|邮件|内部供料|交付|summary|overview|revenue|risk|orders|invoices|customers|business|quotations|productions|samples|claims|payables|receipts|emails)/i.test(message)) {
+    const priority = ['orders/detail', 'crm', 'quotations', 'production-board', 'procurement', 'shipments', 'invoices', 'payment-vouchers', 'claims', 'risks'];
+    for (const view of priority) {
+      for (const f of allowed) {
+        if (picked.size >= 8) break;
+        if (f.source.view === view) picked.set(f.source.id, f);
+      }
+    }
+  }
+  const selected = [...picked.values()].slice(0, 12);
   return { selected, summary };
 }
 

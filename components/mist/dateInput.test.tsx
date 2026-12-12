@@ -81,3 +81,44 @@ it('requires an explicit valid time before applying a time-only value', () => {
   expect(apply.disabled).toBe(false); click(apply);
   expect(changed).toHaveBeenCalledExactlyOnceWith('09:30');
 });
+
+it('shows a Today shortcut for date inputs when today is within [min, max] and hides it when out of range or non-date', () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date(2026, 4, 15, 10, 0, 0));
+    const changed = vi.fn();
+    function InRange() {
+      const [value, setValue] = React.useState('2026-05-01');
+      return <MistRoot><TextInput aria-label="交期" type="date" min="2026-05-01" max="2026-05-31" value={value} onChange={e => { changed(e.target.value); setValue(e.target.value); }} /></MistRoot>;
+    }
+    const host = render(<InRange />);
+    click(host.querySelector('[aria-label="选择日期"]')!);
+    const picker = host.querySelector<HTMLElement>('[data-mist-date-picker]')!;
+    const todayBtn = Array.from(picker.querySelectorAll<HTMLButtonElement>('button')).find(b => b.textContent === '今天')!;
+    expect(todayBtn).toBeDefined();
+    click(todayBtn);
+    expect(changed).toHaveBeenCalledExactlyOnceWith('2026-05-15');
+    expect(host.querySelector<HTMLInputElement>('input[type="date"]')?.value).toBe('2026-05-15');
+    expect(host.querySelector('[data-mist-date-picker]')).toBeNull();
+
+    // Out of range: max < today -> Today button must not be rendered
+    const outHost = render(<MistRoot><TextInput aria-label="历史交期" type="date" min="2026-01-01" max="2026-05-14" value="2026-05-01" onChange={() => {}} /></MistRoot>);
+    click(outHost.querySelector('[aria-label="选择日期"]')!);
+    const outPicker = outHost.querySelector<HTMLElement>('[data-mist-date-picker]')!;
+    expect(Array.from(outPicker.querySelectorAll<HTMLButtonElement>('button')).find(b => b.textContent === '今天')).toBeUndefined();
+
+    // Out of range: min > today -> Today button must not be rendered
+    const futureHost = render(<MistRoot><TextInput aria-label="未来交期" type="date" min="2026-05-16" max="2026-06-30" value="2026-05-20" onChange={() => {}} /></MistRoot>);
+    click(futureHost.querySelector('[aria-label="选择日期"]')!);
+    const futurePicker = futureHost.querySelector<HTMLElement>('[data-mist-date-picker]')!;
+    expect(Array.from(futurePicker.querySelectorAll<HTMLButtonElement>('button')).find(b => b.textContent === '今天')).toBeUndefined();
+
+    // Non-date types (month) -> Today button must not be rendered
+    const monthHost = render(<MistRoot><TextInput aria-label="月份" type="month" value="2026-05" onChange={() => {}} /></MistRoot>);
+    click(monthHost.querySelector('[aria-label="选择月份"]')!);
+    const monthPicker = monthHost.querySelector<HTMLElement>('[data-mist-date-picker]')!;
+    expect(Array.from(monthPicker.querySelectorAll<HTMLButtonElement>('button')).find(b => b.textContent === '今天')).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
+});

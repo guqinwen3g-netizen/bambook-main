@@ -12,6 +12,7 @@ import { useNav } from '../nav';
 import { OptionInput } from './OptionInput';
 import { CURRENCIES } from '../runtime/tradeOptions';
 import { FailureNotice } from '../runtime/FailureNotice';
+import { useUnsavedGuard } from './modules/useUnsavedGuard';
 
 /** 公司代码：同事在登录页「立即注册 › 加入公司」时填写；读不到（如本地模式）时不显示。 */
 function CompanyJoinCode() {
@@ -85,9 +86,26 @@ export function CompanyProfileSection({ member, active = true }: { member: boole
   // 读回服务端最新值；只保留本公司内正在编辑的字段。
   React.useEffect(() => { setDraft(previous => { const values = readCompanyProfile(stored); if (previous.scope === scope) for (const key of dirty.current) values[key] = previous.values[key]; return { scope, values }; }); }, [stored, scope]);
   const values = draft.scope === scope ? draft.values : readCompanyProfile(stored);
+  const baseline = React.useMemo(() => readCompanyProfile(stored), [stored]);
   const locked = member || !workspace.state || workspace.loading || workspace.saving || !!workspace.pending || !!workspace.pendingCreate || busy;
   const empty = !KEYS.some(key => stored?.[key]?.trim());
   const bankChanged = BANK_PROFILE_KEYS.some(key => values[key].trim() !== (stored?.[key] ?? ''));
+  const currentSnapshot = React.useMemo(
+    () => JSON.stringify({
+      values: Object.fromEntries(KEYS.map(key => [key, dirty.current.has(key) ? values[key] : baseline[key]])),
+      bankChangeReason: bankChanged ? bankChangeReason : '',
+    }),
+    [values, baseline, bankChanged, bankChangeReason],
+  );
+  const initialSnapshot = React.useMemo(
+    () => JSON.stringify({
+      values: Object.fromEntries(KEYS.map(key => [key, baseline[key]])),
+      bankChangeReason: '',
+    }),
+    [baseline],
+  );
+  const hasUnsavedChanges = !member && !!workspace.state && currentSnapshot !== initialSnapshot;
+  const unsaved = useUnsavedGuard({ dirty: hasUnsavedChanges });
   const returnId = nav?.route?.section === 'company' && nav.route.id ? nav.route.id : undefined;
   const edit = (key: CompanyProfileKey, value: string) => { dirty.current.add(key); setSaved(false); setProblem(current => current?.key === key || !current?.key ? null : current); setDraft(previous => ({ scope, values: { ...(previous.scope === scope ? previous.values : readCompanyProfile(stored)), [key]: value } })); };
   const save = async () => {
@@ -96,7 +114,7 @@ export function CompanyProfileSection({ member, active = true }: { member: boole
     const invalid = validateCompanyProfile(normalized);
     if (invalid) { setProblem(invalid); const target = invalid.key && host.current?.querySelector<HTMLInputElement>(`input[aria-label="${label(invalid.key)}"]`); if (target) { target.focus(); target.scrollIntoView?.({ block: 'center' }); } return; }
     const changed = KEYS.filter(key => dirty.current.has(key) && normalized[key] !== (stored?.[key] ?? ''));
-    if (!changed.length) { dirty.current.clear(); toast('公司资料没有改动'); return; }
+    if (!changed.length) { dirty.current.clear(); setDraft({ scope, values: readCompanyProfile(stored) }); toast('公司资料没有改动'); return; }
     const bankModified = BANK_PROFILE_KEYS.some(key => changed.includes(key));
     const trimmedReason = bankChangeReason.trim();
     if (bankModified && !trimmedReason) {
@@ -112,16 +130,17 @@ export function CompanyProfileSection({ member, active = true }: { member: boole
     // 只提交改动的字段；服务端按字段合并，未提交的字段保持原值。
     const companyProfile = Object.fromEntries(changed.map(key => [key, normalized[key]])) as Partial<MistCompanyProfile>;
     const bound = scope; working.current = true; setBusy(true); setProblem(null);
+    unsaved.release();
     try {
       await workspace.run({ type: 'settings.update', payload: { companyProfile, ...(bankModified ? { bankChangeReason: trimmedReason } : {}) } });
       if (!mounted.current || activeScope.current !== bound) return;
-      for (const key of changed) dirty.current.delete(key);
-      setDraft(previous => ({ scope: bound, values: { ...previous.values, ...companyProfile } }));
-      if (bankModified) setBankChangeReason('');
+      dirty.current.clear();
+      setDraft({ scope: bound, values: normalized });
+      setBankChangeReason('');
       setSaved(true); toast('公司资料已保存');
     } catch (failure) {
-      // 保存失败保留草稿（dirty 不清），用户可修正后重试。
-      if (mounted.current && activeScope.current === bound) { const message = failure instanceof Error ? failure.message : '公司资料保存失败'; setProblem({ message }); toast(message, 'bad'); }
+      // 保存失败保留草稿（dirty 不清），恢复未保存守卫，用户可修正后重试。
+      if (mounted.current && activeScope.current === bound) { unsaved.restore(); const message = failure instanceof Error ? failure.message : '公司资料保存失败'; setProblem({ message }); toast(message, 'bad'); }
     } finally { if (mounted.current && activeScope.current === bound) { working.current = false; setBusy(false); } }
   };
   const field = (f: CompanyProfileField) => <Field key={f.key} label={uiText(f.label)} hint={uiText(problem?.key === f.key ? undefined : f.hint)} error={problem?.key === f.key ? problem.message : undefined}>
@@ -161,8 +180,9 @@ export function CompanyProfileSection({ member, active = true }: { member: boole
     </FormSection>
     {active && <FormFooter>
       <span className="mist-note">{uiText(busy ? '正在保存…' : saved ? '已保存' : member ? '只读' : '')}</span><span className="mist-spacer" />
-      {returnId && <Button icon={ArrowLeft} disabled={busy} onClick={() => nav?.go('quotations', returnId)}>{uiText("返回报价")}</Button>}
+      {returnId && <Button icon={ArrowLeft} disabled={busy} onClick={() => unsaved.guard(() => nav?.go('quotations', returnId))}>{uiText("返回报价")}</Button>}
       {!member && <Button variant="primary" icon={Save} disabled={locked} loading={busy} onClick={() => void save()}>{uiText("保存公司资料")}</Button>}
     </FormFooter>}
+    {unsaved.dialog}
   </div>;
 }

@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMistState, applyMistCommand, type MistCommand } from '../../../../server/src/shared/mistWorkspace';
 import { MistRoot, ToastProvider } from '../../../../components/mist';
+import { PageNavigationGuardContext, usePageNavigationController } from '../../../../components/mist/pageNavigation';
 const seam = vi.hoisted(() => ({ value: null as any, nav: null as any, session: { sessionKey: 'one', user: { id: 'owner', displayName: '认证姓名' }, hasRole: () => false, hasPermission: () => false, canAccessView: () => true } as any }));
 vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => seam.value }));
 vi.mock('../runtime/auth', () => { const useMistSession = () => seam.session; return { useMistSession, useOptionalMistSession: useMistSession }; });
@@ -145,3 +146,80 @@ it('puts accounts, 岗位 and company settings in one page, leaves HR to its own
  }finally{vi.unstubAllGlobals();}
 });
 it('keeps device display choices out of the company settings history',async()=>{render();await click(button('设置记录'));expect(host.textContent).not.toContain('更新列表密度');expect(host.textContent).not.toContain('外观与语言');expect(host.textContent).not.toContain('列表密度');expect(seam.value.run).not.toHaveBeenCalled();});
+
+describe('company profile unsaved guard', () => {
+  function mountWithNav() {
+    let navCtrl!: ReturnType<typeof usePageNavigationController>;
+    function Harness() {
+      navCtrl = usePageNavigationController();
+      return (
+        <PageNavigationGuardContext.Provider value={navCtrl.register}>
+          <MistRoot>
+            <ToastProvider>
+              <SettingsPage />
+            </ToastProvider>
+          </MistRoot>
+        </PageNavigationGuardContext.Provider>
+      );
+    }
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    act(() => root!.render(<Harness />));
+    return {
+      attemptLeave: (fn: () => void) => act(() => navCtrl.attempt(fn)),
+      hasGuard: () => navCtrl.hasGuard(),
+    };
+  }
+
+  it('does not trigger on clean form or when edits are reverted back to initial snapshot', async () => {
+    seam.value.state.settings.companyProfile = { legalName: '初始公司' };
+    const { attemptLeave, hasGuard } = mountWithNav();
+    const proceed = vi.fn();
+    expect(hasGuard()).toBe(false);
+    attemptLeave(proceed);
+    expect(proceed).toHaveBeenCalledTimes(1);
+    expect(document.body.textContent).not.toContain('离开此页面？');
+
+    input('公司中文抬头', '已修改公司');
+    expect(hasGuard()).toBe(true);
+    const blocked = vi.fn();
+    attemptLeave(blocked);
+    expect(blocked).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain('离开此页面？');
+    const stayBtn = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(b => b.textContent?.trim() === '继续编辑')!;
+    await click(stayBtn);
+
+    input('公司中文抬头', '初始公司');
+    expect(hasGuard()).toBe(false);
+    const reverted = vi.fn();
+    attemptLeave(reverted);
+    expect(reverted).toHaveBeenCalledTimes(1);
+  });
+
+  it('restores guard on failed save and releases guard on successful save', async () => {
+    seam.value.state.settings.companyProfile = { legalName: '初始公司' };
+    seam.nav = { route: { view: 'settings', id: 'quote-9', section: 'company' }, go: vi.fn() };
+    seam.value.run.mockRejectedValueOnce(new Error('服务繁忙'));
+    const { attemptLeave } = mountWithNav();
+
+    input('公司中文抬头', '新抬头');
+    await click(button('保存公司资料'));
+    expect(host.textContent).toContain('服务繁忙');
+
+    // 保存失败后调用 restore()，尝试离开仍须拦截
+    const afterFail = vi.fn();
+    attemptLeave(afterFail);
+    expect(afterFail).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain('离开此页面？');
+    const stayBtn = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(b => b.textContent?.trim() === '继续编辑')!;
+    await click(stayBtn);
+
+    // 再次保存成功后释放守卫，返回报价与站内导航均直接放行
+    await click(button('保存公司资料'));
+    expect(seam.value.state.settings.companyProfile.legalName).toBe('新抬头');
+    await click(button('返回报价'));
+    expect(seam.nav.go).toHaveBeenCalledWith('quotations', 'quote-9');
+    expect(document.body.textContent).not.toContain('离开此页面？');
+  });
+});

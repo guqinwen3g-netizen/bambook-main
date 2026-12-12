@@ -851,3 +851,75 @@ it('switches away from a remembered historical task thread when expanded from th
   expect(host.textContent).not.toContain('这是之前的历史旧线程内容');
   expect(go).toHaveBeenCalledWith('assistant');
 });
+
+it('preserves streamed partial text with stopped status and retry action when the user stops mid-stream', async () => {
+  const encoder = new TextEncoder();
+  let step = 0;
+  mock.fetch.mockImplementation((url: string, init?: RequestInit) => {
+    if (url.endsWith('/status')) return Promise.resolve(response({ configured: true, models: ['test-model'] }));
+    if (step === 0) {
+      return Promise.resolve({
+        ok: true,
+        headers: { get: (k: string) => k.toLowerCase() === 'content-type' ? 'text/event-stream; charset=utf-8' : null },
+        body: {
+          getReader: () => ({
+            cancel: vi.fn().mockResolvedValue(undefined),
+            read: () => {
+              if (step === 0) {
+                step = 1;
+                return Promise.resolve({ done: false, value: encoder.encode('event: delta\ndata: {"chunk":"全屏流式已生成的半截内容"}\n\n') });
+              }
+              return new Promise((_resolve, reject) => {
+                init?.signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })), { once: true });
+              });
+            },
+          }),
+        },
+      });
+    }
+    return Promise.resolve(response({ text: '重试后的完整回答', mode: 'read_only', revision: 1, sources: [] }));
+  });
+
+  await mount();
+  await question('整理本月交期预警');
+  await click('发送');
+  expect(host.textContent).toContain('全屏流式已生成的半截内容');
+  await click('停止生成');
+  expect(host.textContent).toContain('全屏流式已生成的半截内容');
+  expect(host.textContent).toContain('已停止生成');
+  expect(button('重试此问题')).toBeTruthy();
+
+  await click('重试此问题');
+  expect(host.textContent).toContain('重试后的完整回答');
+});
+
+it('preserves streamed partial text with disconnect notice and retry button when SSE disconnects before done', async () => {
+  const encoder = new TextEncoder();
+  let readIndex = 0;
+  mock.fetch.mockImplementation((url: string) => {
+    if (url.endsWith('/status')) return Promise.resolve(response({ configured: true, models: ['test-model'] }));
+    return Promise.resolve({
+      ok: true,
+      headers: { get: (k: string) => k.toLowerCase() === 'content-type' ? 'text/event-stream; charset=utf-8' : null },
+      body: {
+        getReader: () => ({
+          cancel: vi.fn().mockResolvedValue(undefined),
+          read: async () => {
+            if (readIndex === 0) {
+              readIndex = 1;
+              return { done: false, value: encoder.encode('event: delta\ndata: {"chunk":"断连前保留的流式正文"}\n\n') };
+            }
+            return { done: true, value: undefined };
+          },
+        }),
+      },
+    });
+  });
+
+  await mount();
+  await question('汇总应收账款');
+  await click('发送');
+  expect(host.textContent).toContain('断连前保留的流式正文');
+  expect(host.textContent).toContain('连接中断');
+  expect(button('重试此问题')).toBeTruthy();
+});

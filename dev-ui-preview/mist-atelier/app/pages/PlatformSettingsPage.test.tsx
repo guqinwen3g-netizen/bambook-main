@@ -54,3 +54,34 @@ it('moves an API service ahead of the ChatGPT plan',async()=>{const calls=chainS
 it('shows a failed connection test next to the service',async()=>{chainServer();await render();await click('平台 AI 模型');await click('测试');expect(document.body.textContent).toContain('Incorrect API key provided');});
 it('asks for confirmation before deleting an API service',async()=>{const calls=chainServer();await render();await click('平台 AI 模型');await click('删除 火山方舟');expect(calls.some(c=>c.method==='DELETE')).toBe(false);expect(document.body.textContent).toContain('删除「火山方舟」？');await click('删除');expect(calls.some(c=>c.method==='DELETE')).toBe(true);expect(document.body.textContent).not.toContain('••••ABCD');});
 it('keeps the ChatGPT plan usable and explains API services on a server without provider support',async()=>{m.fetch.mockResolvedValue({ok:true,json:async()=>({chatgpt:{provider:'chatgpt',enabled:true,connected:false,email:null,plan:null,model:'gpt-6-luna',connectedAt:null},profiles:[]})});await render();await click('平台 AI 模型');expect(document.body.textContent).toContain('API 服务未启用');expect(button('添加 API 服务')).toBeUndefined();expect(button('连接 ChatGPT 账号作为平台模型')).toBeTruthy();});
+it('uses danger confirm button when disabling platform staff and translates company enter/exit/settings audit actions',async()=>{
+ m.api.staff.mockResolvedValue({staff:[{id:'other',displayName:'运营人员',email:'ops@example.invalid',status:'active',lastLoginAt:null},{id:'paused',displayName:'停用人员',email:'paused@example.invalid',status:'disabled',lastLoginAt:null}]});
+ m.api.audit.mockResolvedValue({
+  logs:[
+   {id:'l1',createdAt:'2026-11-15T04:00:00Z',actor:{displayName:'平台管理员'},action:'platform_company_enter',targetId:'c1'},
+   {id:'l2',createdAt:'2026-11-15T04:01:00Z',actor:{displayName:'平台管理员'},action:'platform_company_exit',targetId:'c1'},
+   {id:'l3',createdAt:'2026-11-15T04:02:00Z',actor:{displayName:'平台管理员'},action:'platform.company.settings.update',targetId:'c1'},
+  ],
+  total:3,
+  page:1,
+ });
+ await render();
+ await click('平台人员');
+ await click('停用');
+ const disableConfirm=[...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(b=>b.textContent?.trim()==='确认')!;
+ expect(disableConfirm.getAttribute('data-variant')).toBe('danger');
+ await click('取消');
+
+ await click('启用');
+ const enableConfirm=[...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(b=>b.textContent?.trim()==='确认')!;
+ expect(enableConfirm.getAttribute('data-variant')).toBe('primary');
+ await click('取消');
+
+ await click('操作记录');
+ expect(host.textContent).toContain('进入公司后台');
+ expect(host.textContent).toContain('退出公司后台');
+ expect(host.textContent).toContain('调整公司设置');
+ expect(host.textContent).not.toContain('platform_company_enter');
+ expect(host.textContent).not.toContain('platform_company_exit');
+ expect(host.textContent).not.toContain('platform.company.settings.update');
+});

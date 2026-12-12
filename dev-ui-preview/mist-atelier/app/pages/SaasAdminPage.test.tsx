@@ -46,3 +46,32 @@ it('separates the administrator business job and explicit password onboarding fr
  expect(document.querySelector('[aria-label="初始密码"]')).toBeNull();
  expect(document.body.textContent).not.toContain('DemoCompany7!');
 });
+
+it('removes the duplicate members column, provides a clear-filter action in empty search state, and syncs drawer edit fields on refresh',async()=>{
+ m.api.list
+  .mockResolvedValueOnce({companies:[company]})
+  .mockResolvedValueOnce({companies:[{...company,status:'suspended',plan:'enterprise',seatLimit:25}]});
+ await render();
+ await wait(()=>expect(document.body.textContent).toContain('雾织贸易'));
+ const headers=[...host.querySelectorAll('[role="columnheader"], th')].map(el=>el.textContent?.trim());
+ expect(headers).toContain('席位');
+ expect(headers).not.toContain('成员 / 席位');
+
+ await act(async()=>fill('搜索公司','不存在'));
+ expect(document.body.textContent).toContain('没有匹配的公司');
+ expect(text('清除筛选')).toBeTruthy();
+ await act(async()=>text('清除筛选').click());
+ expect(document.body.textContent).toContain('雾织贸易');
+
+ await act(async()=>text('管理').click());
+ const statusSelect=()=>document.querySelector('[aria-label="服务状态"]') as HTMLSelectElement;
+ const seatsInput=()=>document.querySelector('input[type="number"]') as HTMLInputElement;
+ expect(statusSelect().value).toBe('active');
+ expect(seatsInput().value).toBe('10');
+
+ await act(async()=>text('刷新').click());
+ await wait(()=>{
+  expect(statusSelect().value).toBe('suspended');
+  expect(seatsInput().value).toBe('25');
+ });
+});

@@ -91,6 +91,28 @@ function money(v:number,positive=false){const n=mistMoneyMinor(v);if(positive&&n
 function dec(v:number,label:string,positive=false){if(typeof v!=='number'||!Number.isFinite(v)||v<0||(positive&&v===0)||!/^\d{1,9}(\.\d{1,4})?$/.test(String(v)))fail(label+'须为最多四位小数的非负数');return BigInt(Math.round(v*10000));}
 function rounded(n:bigint,d:bigint){return (n+d/BigInt("2"))/d;}
 function amount4(v:bigint){if(v>BigInt(Number.MAX_SAFE_INTEGER))fail('金额超出安全范围');return Number(v)/10000;}
+/** Decimal half-up rounding to two decimal places via exact BigInt scaling (no IEEE-754 *100 drift). */
+export function roundHalfUpToCentsText(value:number|string):string{
+ const raw=typeof value==='number'?(Number.isFinite(value)?String(value):fail('金额无效')):(typeof value==='string'?value.trim():fail('金额无效'));
+ const match=/^([+-]?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(raw);
+ if(!match)fail('金额无效');
+ const negative=match[1]==='-',intPart=match[2],fracPart=match[3]??'',exp=match[4]?Number(match[4]):0;
+ if(!Number.isSafeInteger(exp))fail('金额超出安全范围');
+ const digits=(intPart+fracPart).replace(/^0+/,'')||'0';
+ if(digits==='0')return'0.00';
+ const shift=exp-fracPart.length+2;
+ let cents:bigint;
+ if(shift>=0){
+  if(shift>100)fail('金额超出安全范围');
+  cents=BigInt(digits)*BigInt('1'+'0'.repeat(shift));
+ }else{
+  const k=-shift;
+  if(k>digits.length+1){cents=BigInt(0);}
+  else{const divisor=BigInt('1'+'0'.repeat(k));cents=rounded(BigInt(digits),divisor);}
+ }
+ const whole=cents/BigInt(100),frac=String(cents%BigInt(100)).padStart(2,'0');
+ return`${negative&&cents>BigInt(0)?'-':''}${whole}.${frac}`;
+}
 function files(root:Root,ids:string[]){if(!Array.isArray(ids)||ids.length>100)fail('附件无效');for(const id of ids)item(root.files,id,'来源附件');return [...new Set(ids)];}
 function enumValue<T extends string>(value:T,allowed:readonly T[],label:string){if(!allowed.includes(value))fail(label+'无效');return value;}
 function source(root:Root,id:string){return item(root.orders,id,'来源订单');}
@@ -209,7 +231,7 @@ case'platform.pricing.apply':{
  if(q.status!=='Draft'||q.approval?.status==='pending'||q.convertedOrderId)fail('仅未提交的报价草稿可写入价格','PRECONDITION');
  if((row.currency||'USD')!==q.currency)fail('试算币种与报价不一致','CONFLICT');
  // Quote prices carry two decimals; the trial's four-decimal price is rounded half up.
- const price=(Math.round(row.finalUnitPrice*100)/100).toFixed(2);
+ const price=roundHalfUpToCentsText(row.finalUnitPrice);
  line.price=price;line.amount=marketLineAmount(line.qty,line.price);line.pricingTrialId=row.id;q.total=marketSum(q.lines.map(l=>l.amount));
  if(q.approval){q.approvalHistory=[...(q.approvalHistory||[]),q.approval];q.approval=null;}q.requiresApproval=true;q.updatedAt=c.now;
  row.appliedAt=c.now;row.appliedBy=c.actorName;

@@ -1,7 +1,7 @@
 import { uiText, ui } from '../../services/interfaceLanguage';
 import React from 'react';
 import type { LucideIcon } from 'lucide-react';
-import { Check, Eye, EyeOff, Search, UploadCloud } from 'lucide-react';
+import { Check, Eye, EyeOff, Search, UploadCloud, X } from 'lucide-react';
 import { Icon } from './primitives';
 import { cx } from './types';
 import { DateInput } from './DateInput';
@@ -19,7 +19,7 @@ export function Field({ label, required, hint, error, full, children, htmlFor,gr
   const content=<>
       <span className="mist-field-label" id={group?labelId:undefined}>{uiText(label)}{required && <em>*</em>}</span>
       {uiText(children)}
-      {(error || hint) && <span className="mist-field-hint">{uiText(error || hint)}</span>}
+      {(error || hint) && <span className="mist-field-hint" role={error ? 'alert' : undefined}>{uiText(error || hint)}</span>}
     </>;
   // Multiple individually labelled controls must not sit inside an implicit single-control label.
   return group?<div className="mist-field" data-full={full||undefined} data-error={error?true:undefined} role="group" aria-labelledby={labelId}>{content}</div>
@@ -65,8 +65,25 @@ export const TextArea = React.forwardRef<HTMLTextAreaElement, React.TextareaHTML
   return <span className={cx('mist-input', className)} data-multiline data-disabled={disabled || undefined}>{icon && <Icon icon={icon} size="sm" />}<textarea ref={ref} rows={rows} disabled={disabled} {...rest} /></span>;
 });
 export { Select } from './Select';
-export function SearchField({ value, onChange, placeholder = '搜索', autoFocus, style }: { value: string; onChange: (v: string) => void; placeholder?: string; autoFocus?: boolean; style?: React.CSSProperties }) {
-  return <label className="mist-search" style={style}><Icon icon={Search} size="sm" /><input value={value} onChange={e => onChange(e.target.value)} placeholder={uiText(placeholder)} autoFocus={autoFocus} aria-label={uiText(placeholder)} /></label>;
+export function SearchField({ value, onChange, placeholder = '搜索', autoFocus, disabled, style }: { value: string; onChange: (v: string) => void; placeholder?: string; autoFocus?: boolean; disabled?: boolean; style?: React.CSSProperties }) {
+  const inputRef = React.useRef<HTMLInputElement>(null);
+  return (
+    <label className="mist-search" data-disabled={disabled || undefined} style={style}>
+      <Icon icon={Search} size="sm" />
+      <input ref={inputRef} value={value} disabled={disabled} onChange={e => onChange(e.target.value)} placeholder={uiText(placeholder)} autoFocus={autoFocus} aria-label={uiText(placeholder)} />
+      {value && !disabled && (
+        <button
+          type="button"
+          className="mist-search-clear"
+          aria-label={uiText('清除搜索')}
+          onMouseDown={e => e.preventDefault()}
+          onClick={e => { e.preventDefault(); e.stopPropagation(); onChange(''); inputRef.current?.focus(); }}
+        >
+          <Icon icon={X} size="xs" />
+        </button>
+      )}
+    </label>
+  );
 }
 
 export function Checkbox({ checked, onChange, label, tone, disabled }: { checked: boolean; onChange: (v: boolean) => void; label?: React.ReactNode; tone?: 'ok'; disabled?: boolean }) {
@@ -106,11 +123,11 @@ export function UploadZone({ title = '拖拽文件到这里，或点击上传', 
   const [over, setOver] = React.useState(false);
   return (
     <div className="mist-upload" data-over={over || undefined} role="button" tabIndex={0}
-      onClick={() => ref.current?.click()} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') ref.current?.click(); }}
+      onClick={() => ref.current?.click()} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { if (e.key === ' ') e.preventDefault(); ref.current?.click(); } }}
       onDragOver={e => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
       onDrop={e => { e.preventDefault(); setOver(false); onFiles(Array.from(e.dataTransfer.files)); }}>
       <Icon icon={UploadCloud} size="lg" /><b>{uiText(title)}</b>{hint && <span>{uiText(hint)}</span>}
-      <input ref={ref} type="file" hidden accept={accept} multiple={multiple} onChange={e => onFiles(Array.from(e.target.files || []))} />
+      <input ref={ref} type="file" hidden accept={accept} multiple={multiple} onChange={e => { const picked = Array.from(e.target.files || []); try { onFiles(picked); } finally { e.currentTarget.value = ''; } }} />
     </div>
   );
 }
