@@ -501,7 +501,7 @@ it('keeps the same conversation in sync when a paused task is resumed from its d
     expect(host.textContent).not.toContain('已暂停');
     const readsBeforeCompletion = statusReads;
     completed = true;
-    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
     expect(statusReads).toBeGreaterThan(readsBeforeCompletion);
     expect(host.textContent).toContain('同一订单已核对');
     expect(mock.api.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1);

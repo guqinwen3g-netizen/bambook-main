@@ -26,7 +26,7 @@ import { DOCUMENT_TYPE_LABEL, isOwnDocumentType, PER_ORDER_TYPES, POST_DEPARTURE
 import type { MarketLookbook } from './mistMarket';
 
 export type DocumentGenerationCommand =
-  | { type: 'fulfillment.documents.generate'; payload: { shipmentId: string; type: OwnDocumentType; orderId?: string; dueDate?: string } }
+  | { type: 'fulfillment.documents.generate'; payload: { shipmentId: string; type: OwnDocumentType; orderId?: string; dueDate?: string; externalRef?: string } }
   | { type: 'fulfillment.documents.bl'; payload: { id: string; blNo: string; kind: BillOfLadingKind; originals: number; siDocumentId?: string; confirmDraft?: string; release?: string } }
   | { type: 'order.document.generate'; payload: { orderId: string; kind: 'PI' | 'SC'; sealId?: string; sealReason?: string } }
   | { type: 'market.lookbook.document'; payload: { id: string } };
@@ -38,6 +38,12 @@ export type OrderDocumentRecord = GeneratedDocRecord & { orderKind: 'PI' | 'SC';
 
 const fail = (message: string, code = 'PRECONDITION'): never => { throw new MistCommandError(code, message, code === 'NOT_FOUND' ? 404 : code === 'CONFLICT' ? 409 : 422); };
 const text = (v: unknown, label: string, max = 2000) => typeof v === 'string' && v.trim() && v.length <= max ? v.trim() : fail(`${label}未填写或格式无效`, 'VALIDATION');
+const optionalExternalRef = (v: unknown): string | undefined => {
+  if (v === undefined) return undefined;
+  if (typeof v !== 'string') return fail('外部/自编发票号未填写或格式无效', 'VALIDATION');
+  if (v.length > 80) return fail('外部/自编发票号不能超过 80 字', 'VALIDATION');
+  return v.trim();
+};
 const r4 = (n: number) => Math.round(n * 10000) / 10000, r2 = (n: number) => Math.round(n * 100) / 100;
 const exact = (payload: unknown, keys: string[]) => { if (!payload || typeof payload !== 'object' || Object.keys(payload).some(k => !keys.includes(k))) fail('单据内容只能由服务端按业务记录生成', 'VALIDATION'); };
 const EN_TITLE: Record<OwnDocumentType, string> = { CI: 'COMMERCIAL INVOICE', PL: 'PACKING LIST', SO: 'BOOKING REQUEST', SI: 'SHIPPING INSTRUCTIONS', DN: 'SHIPMENT NOTICE', SA: 'SHIPPING ADVICE', BC: "BENEFICIARY'S CERTIFICATE", DFT: 'BILL OF EXCHANGE', CD: 'EXPORT DECLARATION DRAFT', CDA: 'CUSTOMS POWER OF ATTORNEY' };
@@ -226,12 +232,14 @@ function nextNumber(root: MistState, s: FulfillmentShipment, type: OwnDocumentTy
   const version = Math.max(0, ...family.map(d => d.version)) + 1, base = `${PREFIX[type]}-${s.code.replace(/^[A-Z]+-/, '')}${order && PER_ORDER_TYPES.includes(type) && shipmentOrders(root, s).length > 1 ? '-' + order.code.split('-').pop() : ''}`;
   return { number: version > 1 ? `${base}-V${version}` : base, version, draft: undefined };
 }
-export function prepareShipmentDocumentSnapshot(root: MistState, payload: unknown, ctx: MistContext): { snapshot: GeneratedDocSnapshot; total?: number } {
-  exact(payload, ['shipmentId', 'type', 'orderId', 'dueDate']);
-  const p = payload as { shipmentId: string; type: OwnDocumentType; orderId?: string; dueDate?: string };
+export function prepareShipmentDocumentSnapshot(root: MistState, payload: unknown, ctx: MistContext): { snapshot: GeneratedDocSnapshot; total?: number; externalRef?: string } {
+  exact(payload, ['shipmentId', 'type', 'orderId', 'dueDate', 'externalRef']);
+  const p = payload as { shipmentId: string; type: OwnDocumentType; orderId?: string; dueDate?: string; externalRef?: unknown };
   const s = root.fulfillment.shipments.find(x => x.id === p.shipmentId);
   const blocked = documentGenerationBlocker(root, s, p.type, p.orderId); if (blocked) fail(blocked, blocked === '出运不存在' ? 'NOT_FOUND' : 'PRECONDITION');
   if (!ctx.actorId) fail('缺少真实生成人');
+  if (p.externalRef !== undefined && p.type !== 'CI') fail('仅商业发票支持外部/自编发票号', 'VALIDATION');
+  const externalRef = p.type === 'CI' ? optionalExternalRef(p.externalRef) : undefined;
   const order = PER_ORDER_TYPES.includes(p.type) ? root.orders.find(o => o.id === p.orderId) : undefined;
   const condition=p.type==='CI'&&!order?.replacementSource?shipmentReceivableDueCondition(order?.governance?.contract):null;
   if(condition&&p.dueDate)fail(fixedShipmentReceivableDueProblem(condition),'VALIDATION');
@@ -239,7 +247,7 @@ export function prepareShipmentDocumentSnapshot(root: MistState, payload: unknow
   const { number } = nextNumber(root, s!, p.type, order), content = shipmentDocContent(root, s!, p.type, order, due);
   const { total, ...rest } = content;
   const snapshot: GeneratedDocSnapshot = { templateVersion: GENERATED_DOCUMENT_TEMPLATE_VERSION, kind: p.type, number, date: platformBusinessDate(ctx.now), title: { zh: ZH_TITLE[p.type], en: EN_TITLE[p.type] }, issuer: issuerOf(root.settings.companyProfile)!, signatures: [{ label: { zh: '授权签字及公司盖章', en: 'Authorized signature' }, name: root.settings.companyProfile!.englishName || root.settings.companyProfile!.legalName }], ...rest, paragraphs: rest.paragraphs || [], generatedAt: ctx.now, generatedBy: ctx.actorName, generatedById: ctx.actorId! };
-  return { snapshot, total };
+  return { snapshot, total, ...(externalRef !== undefined ? { externalRef } : {}) };
 }
 /** Plain-text summary stored as the document content (search, review and history), derived from the same snapshot. */
 const contentText = (s: GeneratedDocSnapshot) => [...s.facts.map(f => `${f.label.zh}：${f.value}`), ...(s.table ? s.table.rows.map(r => Object.values(r).filter(v => String(v ?? '').trim()).join(' · ')) : []), ...s.paragraphs.map(p => (p.title ? p.title.zh + '：' : '') + p.text), s.amountInWords || ''].filter(Boolean).join('\n').slice(0, 8000);
@@ -345,13 +353,17 @@ const event = (root: MistState, ctx: MistContext, entityType: string, entityId: 
 
 export function applyDocumentGeneration(root: MistState, command: DocumentGenerationCommand, ctx: MistContext): { id: string; fileId?: string; documentId?: string } {
   if (command.type === 'fulfillment.documents.generate') {
-    const { snapshot } = prepareShipmentDocumentSnapshot(root, command.payload, ctx), artifact = bound(root, snapshot, ctx), p = command.payload;
+    const { snapshot, externalRef } = prepareShipmentDocumentSnapshot(root, command.payload, ctx), artifact = bound(root, snapshot, ctx), p = command.payload;
     const s = root.fulfillment.shipments.find(x => x.id === p.shipmentId)!, order = PER_ORDER_TYPES.includes(p.type) ? root.orders.find(o => o.id === p.orderId) : undefined;
     const { version, draft } = nextNumber(root, s, p.type, order);
     // A regenerated draft replaces its own earlier generated file; files uploaded by people stay attached.
     const generatedIds = new Set(((draft as FulfillmentDocument & { generated?: GeneratedDocRecord[] })?.generated || []).map(g => g.fileId));
     const row:FulfillmentDocument = draft || { id: ctx.id(), shipmentId: s.id, orderId: order?.id || '', type: p.type, number: snapshot.number, version, title: '', dueDate: '', content: '', fileIds: [], status: 'draft' as const, createdAt: ctx.now, actor: ctx.actorName };
     Object.assign(row, { title: `${ZH_TITLE[p.type]} ${s.code}${order ? ' · ' + order.code : ''}`, dueDate: p.type === 'CI' && !order?.replacementSource ? (shipmentReceivableDueCondition(order?.governance?.contract)?'':p.dueDate||'') : row.dueDate, content: contentText(snapshot), fileIds: [...row.fileIds.filter(id => !generatedIds.has(id)), artifact.file.id] });
+    if (p.type === 'CI' && externalRef !== undefined) {
+      if (externalRef) row.externalRef = externalRef;
+      else delete row.externalRef;
+    }
     const dueCondition=p.type==='CI'&&!order?.replacementSource?shipmentReceivableDueCondition(order?.governance?.contract):null;
     if(dueCondition)row.receivableDueCondition=dueCondition;else delete row.receivableDueCondition;
     (row as FulfillmentDocument & { generated?: GeneratedDocRecord[] }).generated = [...((row as FulfillmentDocument & { generated?: GeneratedDocRecord[] }).generated || []), structuredClone(artifact.record)];

@@ -31,7 +31,7 @@
     "seed:mist-company": "tsx scripts/seed-mist-company-baseline.ts",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:mist": "vitest run src/mist src/shared/mist*.test.ts",
+    "test:mist": "MIST_LOCAL_FSYNC=0 vitest run --config vitest.mist.config.ts src/mist src/shared/mist*.test.ts",
     "test:access": "vitest run src/auth src/admin src/hr src/platform src/approvals/__tests__/approvalRoutingService.test.ts",
     "typecheck:mist": "tsc -p tsconfig.mist.json",
     "typecheck:full": "tsc --noEmit -p tsconfig.json"

@@ -6,6 +6,7 @@ import { DevDetailPage, confirmationFormError, developmentStepStates, localConfi
 import { applyMistCommand, createMistState, type MistDev, type MistVersion } from '../../../../server/src/shared/mistWorkspace';
 import { Nav } from '../nav';
 import { getByRole, queryByRole } from '@testing-library/dom';
+import { ToastProvider } from '../../../../components/mist';
 
 const bridge=vi.hoisted(()=>({current:null as any}));
 const billingAccess=vi.hoisted(()=>({write:true,qcWrite:true}));
@@ -395,4 +396,41 @@ it('hides all development write controls for read-only accounts while keeping QC
   await click('放弃本版');
   const confirmAbandon=[...document.querySelectorAll('button')].find(b=>b.textContent?.trim()==='确认放弃本版');
   expect(confirmAbandon?.getAttribute('data-variant')).toBe('danger');
+});
+
+it('closes the pre-opened blank popup window when printing a notice fails with a network error',async()=>{
+  bridge.current.fileUrl=(file:{id:string})=>`/api/files/${file.id}`;
+  bridge.current.state.files=[{id:'notice-file-1',name:'SN-1.pdf',mimeType:'application/pdf',size:128,storageKey:'ws/notice-file-1',createdAt:'2026-10-13T00:00:00Z'}];
+  bridge.current.state.versions[0]={
+    ...version('va','R1-A-1','评审 A'),
+    notices:[{
+      id:'notice-1',
+      noticeNo:'SN-2026-0001',
+      seq:1,
+      fileId:'notice-file-1',
+      fileName:'SN-1.pdf',
+      generatedAt:'2026-10-13T01:00:00Z',
+      generatedBy:'业务员',
+      snapshot:{dueDate:'2026-10-30',attachments:[]},
+    }],
+  } as any;
+  const fakeWin={close:vi.fn(),location:{href:''}} as unknown as Window;
+  const openSpy=vi.spyOn(window,'open').mockReturnValue(fakeWin);
+  const fetchSpy=vi.spyOn(globalThis,'fetch').mockRejectedValue(new Error('打印连接失败'));
+  try{
+    host=document.createElement('div');document.body.append(host);root=createRoot(host);
+    await act(async()=>root!.render(<ToastProvider><Nav.Provider value={{route:{view:'development/detail',id:'dev-a',versionId:'va'},go,theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><DevDetailPage/></Nav.Provider></ToastProvider>));
+    await act(async()=>{
+      getByRole(host,'button',{name:'打印'}).click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(openSpy).toHaveBeenCalledWith('','_blank');
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fakeWin.close).toHaveBeenCalledTimes(1);
+    expect(document.body.textContent).toContain('打印连接失败');
+  }finally{
+    openSpy.mockRestore();
+    fetchSpy.mockRestore();
+  }
 });

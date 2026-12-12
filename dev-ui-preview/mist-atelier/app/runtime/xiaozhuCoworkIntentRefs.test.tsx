@@ -55,7 +55,7 @@ it('releases a hung submission and replays the original request after history ha
   }
 });
 
-it('refreshes the foreground task every second without waiting for a slower background read',async()=>{
+it('refreshes the foreground task on the >=3s fallback cadence without waiting for a slower background read',async()=>{
  vi.useFakeTimers();
  let releaseBackground:(value:unknown)=>void=()=>{};
  try{
@@ -71,12 +71,16 @@ it('refreshes the foreground task every second without waiting for a slower back
    throw Error('unexpected request');
   });
   await act(async()=>{root.render(<Probe conversationId="current"/>);await cowork.reload();});
-  expect(calls).toEqual(['foreground','background']);
-  await act(async()=>{await vi.advanceTimersByTimeAsync(2000);});
-  expect(calls).toEqual(['foreground','background','foreground','foreground','foreground']);
+  expect(calls.slice().sort()).toEqual(['background','foreground']);
+  await act(async()=>{await vi.advanceTimersByTimeAsync(2900);});
+  expect(calls).toHaveLength(2);
+  await act(async()=>{await vi.advanceTimersByTimeAsync(100);});
+  expect(calls.filter(c=>c==='foreground')).toHaveLength(2);
+  expect(calls.filter(c=>c==='background')).toHaveLength(1);
   await act(async()=>{releaseBackground({item:other});});
-  await act(async()=>{await vi.advanceTimersByTimeAsync(1000);});
-  expect(calls.slice(-2)).toEqual(['foreground','background']);
+  await act(async()=>{await vi.advanceTimersByTimeAsync(3000);});
+  expect(calls.filter(c=>c==='foreground')).toHaveLength(3);
+  expect(calls.filter(c=>c==='background')).toHaveLength(2);
  }finally{releaseBackground({});vi.useRealTimers();}
 });
 

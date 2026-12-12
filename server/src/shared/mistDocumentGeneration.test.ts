@@ -512,3 +512,122 @@ describe('Wave 1 hardening: generated draft freshness, DFT guards and B/L integr
     expect(() => f.run({ type: 'fulfillment.documents.bl', payload: { id: bl2, blNo: 'COSU777', kind: 'telex', originals: 0 } })).toThrow('已取消出运');
   });
 });
+
+describe('Wave 23 Track 2: atomic CI externalRef during generation', () => {
+  it('writes trimmed externalRef atomically on initial CI generation and carries it onto the issued invoice', () => {
+    const { f, shipmentId } = ready();
+    const { result, fileId } = generate(f, {
+      type: 'fulfillment.documents.generate',
+      payload: { shipmentId, type: 'CI', orderId: f.orderId, dueDate: '2026-12-01', externalRef: '  PRLS2612005  ' },
+    });
+    const doc = f.state.fulfillment.documents.find(d => d.id === result.id)!;
+    expect(doc).toMatchObject({ type: 'CI', status: 'draft', externalRef: 'PRLS2612005', fileIds: [fileId] });
+    expect(doc.content).toContain('LOCAL');
+
+    f.run({ type: 'fulfillment.documents.issue', payload: { id: doc.id } });
+    expect(f.state.invoices.find(inv => inv.sourceDocumentId === doc.id)).toMatchObject({
+      externalRef: 'PRLS2612005',
+      amount: 100,
+      due: '2026-12-01',
+    });
+  });
+
+  it('updates, preserves and clears externalRef on CI draft regeneration while keeping new PDF fileIds and content intact', () => {
+    const { f, shipmentId } = ready();
+    const first = generate(f, {
+      type: 'fulfillment.documents.generate',
+      payload: { shipmentId, type: 'CI', orderId: f.orderId, dueDate: '2026-12-01', externalRef: 'PRLS-OLD' },
+    });
+    const docId = first.result.id!;
+    // Attach a manual file alongside the generated PDF to ensure manual files survive regeneration.
+    const doc = f.state.fulfillment.documents.find(d => d.id === docId)!;
+    f.run({
+      type: 'fulfillment.documents.save',
+      payload: {
+        id: docId,
+        shipmentId,
+        orderId: f.orderId,
+        type: 'CI',
+        number: doc.number,
+        externalRef: doc.externalRef,
+        title: doc.title,
+        dueDate: doc.dueDate,
+        content: doc.content,
+        fileIds: [...doc.fileIds, 'contract'],
+      },
+    });
+
+    // Mutate order line price so regenerated content and PDF differ from the first draft.
+    f.state.orderLines[0].price = 12;
+    const updated = generate(f, {
+      type: 'fulfillment.documents.generate',
+      payload: { shipmentId, type: 'CI', orderId: f.orderId, dueDate: '2026-12-05', externalRef: '  PRLS-NEW  ' },
+    });
+    expect(updated.result.id).toBe(docId);
+    expect(updated.fileId).not.toBe(first.fileId);
+    const afterUpdate = f.state.fulfillment.documents.find(d => d.id === docId)!;
+    expect(afterUpdate.externalRef).toBe('PRLS-NEW');
+    expect(afterUpdate.fileIds).toEqual(['contract', updated.fileId]);
+    expect(afterUpdate.content).toContain('120.00');
+    expect(afterUpdate.dueDate).toBe('2026-12-05');
+
+    // Regenerating without passing externalRef preserves the existing draft externalRef and replaces only generated PDF.
+    const preserved = generate(f, {
+      type: 'fulfillment.documents.generate',
+      payload: { shipmentId, type: 'CI', orderId: f.orderId, dueDate: '2026-12-06' },
+    });
+    const afterPreserve = f.state.fulfillment.documents.find(d => d.id === docId)!;
+    expect(afterPreserve.externalRef).toBe('PRLS-NEW');
+    expect(afterPreserve.fileIds).toEqual(['contract', preserved.fileId]);
+
+    // Regenerating with blank externalRef clears it cleanly while keeping the newest generated PDF and content.
+    const cleared = generate(f, {
+      type: 'fulfillment.documents.generate',
+      payload: { shipmentId, type: 'CI', orderId: f.orderId, dueDate: '2026-12-07', externalRef: '   ' },
+    });
+    const afterClear = f.state.fulfillment.documents.find(d => d.id === docId)!;
+    expect(afterClear.externalRef).toBeUndefined();
+    expect('externalRef' in afterClear).toBe(false);
+    expect(afterClear.fileIds).toEqual(['contract', cleared.fileId]);
+    expect(afterClear.content).toContain('120.00');
+  });
+
+  it('validates externalRef length, type and CI-only restriction before creating any snapshot or mutating state', () => {
+    const { f, shipmentId } = ready();
+    const before = structuredClone(f.state);
+
+    expect(() =>
+      prepareGeneratedSnapshot(
+        f.state,
+        { type: 'fulfillment.documents.generate', payload: { shipmentId, type: 'CI', orderId: f.orderId, dueDate: '2026-12-01', externalRef: 'A'.repeat(81) } },
+        f.context,
+      ),
+    ).toThrow('外部/自编发票号不能超过 80 字');
+
+    expect(() =>
+      prepareGeneratedSnapshot(
+        f.state,
+        { type: 'fulfillment.documents.generate', payload: { shipmentId, type: 'CI', orderId: f.orderId, dueDate: '2026-12-01', externalRef: 12345 as any } },
+        f.context,
+      ),
+    ).toThrow('外部/自编发票号未填写或格式无效');
+
+    expect(() =>
+      prepareGeneratedSnapshot(
+        f.state,
+        { type: 'fulfillment.documents.generate', payload: { shipmentId, type: 'SO', externalRef: 'PRLS-1' } },
+        f.context,
+      ),
+    ).toThrow('仅商业发票支持外部/自编发票号');
+
+    expect(() =>
+      prepareGeneratedSnapshot(
+        f.state,
+        { type: 'fulfillment.documents.generate', payload: { shipmentId, type: 'SO', externalRef: '' } },
+        f.context,
+      ),
+    ).toThrow('仅商业发票支持外部/自编发票号');
+
+    expect(f.state).toEqual(before);
+  });
+});

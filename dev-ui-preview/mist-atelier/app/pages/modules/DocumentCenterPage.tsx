@@ -203,6 +203,17 @@ export function DocumentCenterPage() {
   const generateSpec = (s?: FulfillmentShipment, presetType?: OwnDocumentType, presetOrder?: string): ModuleEditorSpec => {
     const target = s || contextShipment, orderOptions = (target ? [...new Set(target.lines.map(line => line.orderId))] : []).map(id => ({ value: id, label: orderCode(id) || '订单不可用' }));
     const firstCi = (f?.documents || []).find(d => d.shipmentId === target?.id && d.type === 'CI');
+    const draftCiOf = (shipId: string, ordId: string) =>
+      (f?.documents || []).find(d => d.shipmentId === shipId && d.type === 'CI' && d.orderId === ordId && d.status === 'draft');
+    const defaultCiExternalRef = (shipId: string, ordId: string) => {
+      if (!shipId || !ordId) return '';
+      const draft = draftCiOf(shipId, ordId);
+      if (draft) return draft.externalRef || '';
+      const ordered = (f?.documents || [])
+        .filter(d => d.shipmentId === shipId && d.type === 'CI' && d.orderId === ordId)
+        .sort((a, b) => b.version - a.version);
+      return (ordered.find(d => d.status !== 'void') || ordered[0])?.externalRef || '';
+    };
     return { title: '生成单据', submitLabel: '生成',
       fields: [
         ...(target ? [] : [field('shipmentId', '准确出运', 'select', true, [emptyOption, ...shipments.map(row => ({ value: row.id, label: `${row.code} · ${row.customer}` }))])]),
@@ -211,36 +222,38 @@ export function DocumentCenterPage() {
         ...ciDueFields,
         { ...field('externalRef', '外部/自编发票号', 'text', false), placeholder: '如 PRLS2612005（选填）', when: { key: 'type', values: ['CI'] } },
       ],
-      initialValues: (() => { const orderId = presetOrder || (orderOptions.length === 1 ? orderOptions[0].value : ''), contract = state?.orders.find(o => o.id === orderId)?.governance?.contract;
-        return { shipmentId: target?.id || '', type: presetType || 'CI', orderId, dueDate: conditionalDueOrderIds.includes(orderId)?'':firstCi?.dueDate || suggestedReceivableDue(contract?.paymentNote, target?.transport?.etd || target?.plannedDate),conditionalDueTerms:contractDueTerms(orderId), externalRef: firstCi?.externalRef || '' }; })(),
-      derive:dueOrderChange,
+      initialValues: (() => {
+        const orderId = presetOrder || (orderOptions.length === 1 ? orderOptions[0].value : ''), contract = state?.orders.find(o => o.id === orderId)?.governance?.contract;
+        const matchedDraftCi = target?.id && orderId ? draftCiOf(target.id, orderId) : undefined;
+        return { shipmentId: target?.id || '', type: presetType || 'CI', orderId, dueDate: conditionalDueOrderIds.includes(orderId)?'':matchedDraftCi?.dueDate || firstCi?.dueDate || suggestedReceivableDue(contract?.paymentNote, target?.transport?.etd || target?.plannedDate),conditionalDueTerms:contractDueTerms(orderId), externalRef: target?.id && orderId ? defaultCiExternalRef(target.id, orderId) : '' };
+      })(),
+      derive: (key, value, values) => {
+        const next = dueOrderChange(key, value, values);
+        if (key === 'shipmentId' || key === 'orderId') {
+          const shipId = target?.id || (key === 'shipmentId' ? String(value || '') : String(values.shipmentId || ''));
+          const nextOrderId = key === 'shipmentId' ? String(next.orderId || '') : String(value || '');
+          return { ...next, externalRef: defaultCiExternalRef(shipId, nextOrderId) };
+        }
+        return next;
+      },
       submit: async v => {
         const shipmentId = target?.id || text(v, 'shipmentId'), type = text(v, 'type') as OwnDocumentType, orderId = PER_ORDER_TYPES.includes(type) ? text(v, 'orderId') : undefined;
         const blocked = state ? documentGenerationBlocker(state, f?.shipments.find(row => row.id === shipmentId), type, orderId) : null;
         if (blocked) throw new Error(blocked);
-        const receipt = await run({ type: 'fulfillment.documents.generate', payload: { shipmentId, type, ...(orderId ? { orderId } : {}), ...(type === 'CI' && !conditionalDueOrderIds.includes(orderId||'') && text(v, 'dueDate') ? { dueDate: text(v, 'dueDate') } : {}) } });
-        const id = String(receipt?.result?.id || ''), fileId = receipt?.result?.fileId;
         const extRef = type === 'CI' ? text(v, 'externalRef').trim() : '';
-        if (extRef && id) {
-          const generatedDoc = liveCdIssue.current.state?.fulfillment.documents.find(row => row.id === id);
-          if (generatedDoc) {
-            await run({
-              type: 'fulfillment.documents.save',
-              payload: {
-                id: generatedDoc.id,
-                shipmentId: generatedDoc.shipmentId,
-                orderId: generatedDoc.orderId,
-                type: 'CI',
-                number: generatedDoc.number,
-                externalRef: extRef,
-                title: generatedDoc.title,
-                dueDate: generatedDoc.dueDate,
-                content: generatedDoc.content,
-                fileIds: generatedDoc.fileIds,
-              },
-            });
-          }
-        }
+        const existingCiDraft = type === 'CI' && orderId ? draftCiOf(shipmentId, orderId) : undefined;
+        const includeExternalRef = type === 'CI' && (!!extRef || !!existingCiDraft?.externalRef);
+        const receipt = await run({
+          type: 'fulfillment.documents.generate',
+          payload: {
+            shipmentId,
+            type,
+            ...(orderId ? { orderId } : {}),
+            ...(type === 'CI' && !conditionalDueOrderIds.includes(orderId||'') && text(v, 'dueDate') ? { dueDate: text(v, 'dueDate') } : {}),
+            ...(includeExternalRef ? { externalRef: extRef } : {}),
+          },
+        });
+        const id = String(receipt?.result?.id || ''), fileId = receipt?.result?.fileId;
         if (id) { setPicked(id); setDrawer(true); }
         if (typeof fileId === 'string') void downloadFile({ id: fileId, name: `${TYPE_LABEL[type]}-${target?.code || ''}.pdf`, mimeType: 'application/pdf', size: 0, storageKey: '', createdAt: '' }).catch(() => undefined);
       } };

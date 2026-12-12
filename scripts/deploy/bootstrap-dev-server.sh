@@ -183,7 +183,8 @@ proxy_buffers 8 64k;
 proxy_busy_buffers_size 128k;
 proxy_http_version 1.1;
 proxy_set_header Host $host;
-proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+proxy_set_header X-Forwarded-For $remote_addr;
+proxy_set_header X-Real-IP $remote_addr;
 proxy_set_header X-Forwarded-Proto https;
 proxy_buffering off;
 proxy_read_timeout 300s;
@@ -194,6 +195,11 @@ server {
     server_name _;
     root /srv/bambook-dev/current/web;
     client_max_body_size 64m;
+    # Cloudflare Tunnel connects from loopback; restore real client IP from CF-Connecting-IP
+    # so backend req.ip / rate limiting / audit logs never collapse to 127.0.0.1 or trust spoofed XFF.
+    set_real_ip_from 127.0.0.1;
+    set_real_ip_from ::1;
+    real_ip_header CF-Connecting-IP;
     # Mist workspace routes are served by the Mist API; everything else under /api/ by the main API.
     location = /api/mist/voice/stream {
         proxy_pass http://127.0.0.1:8082;

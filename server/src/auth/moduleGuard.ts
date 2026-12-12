@@ -66,8 +66,9 @@ export function createModuleAuthGuard(opts: ModuleAuthGuardOptions) {
       return proceed(actor.companyId, actor.platformCompany);
     }
 
-    // Priority 2: API key (accept both canonical and legacy header names)
-    const apiKey = (req.headers['x-bambook-api-key'] || req.headers['x-api-key'] || req.query.apiKey) as string | undefined;
+    // Priority 2: API key (header-only; never accept URL query ?apiKey= to prevent access log / Referer leakage)
+    const rawApiKey = req.headers['x-bambook-api-key'] || req.headers['x-api-key'];
+    const apiKey = typeof rawApiKey === 'string' ? rawApiKey : undefined;
     if (!apiKey) {
       return res.status(401).json({ error: 'UNAUTHORIZED', message: 'Login (JWT) or X-Bambook-API-Key required.' });
     }

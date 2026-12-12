@@ -853,7 +853,7 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
  },
  {
   "type": "fulfillment.documents.generate",
-  "payload": "{ shipmentId: string; type: OwnDocumentType; orderId?: string; dueDate?: string }",
+  "payload": "{ shipmentId: string; type: OwnDocumentType; orderId?: string; dueDate?: string; externalRef?: string }",
   "types": {
    "OwnDocumentType": "typeof OWN_DOCUMENT_TYPES[number]"
   },

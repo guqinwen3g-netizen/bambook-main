@@ -122,11 +122,59 @@ describe('company employee password recovery',()=>{
   expect(messages).toHaveLength(0);
  });
  it('limits changing addresses from the same IP before looking up any further accounts',async()=>{
-  const endpoint=app();
-  for(let i=0;i<59;i++)expect((await request(endpoint).post('/access/request').send({email:`missing-${i}@example.invalid`})).status).toBe(200);
-  const limited=await request(endpoint).post('/access/request').send({email:'another@example.invalid'});
+  const a=express();a.use(express.json());a.use('/access',accountAccessRouter(db,{...options(),requestTimingFloorMs:0}));
+  for(let i=0;i<59;i++)expect((await request(a).post('/access/request').send({email:`missing-${i}@example.invalid`})).status).toBe(200);
+  const limited=await request(a).post('/access/request').send({email:'another@example.invalid'});
   expect(limited.status).toBe(429);expect(Number(limited.headers['retry-after'])).toBeGreaterThan(0);
   expect(db.userAccount.findFirst).toHaveBeenCalledTimes(59);expect(messages).toHaveLength(0);
+ });
+
+ it('converges response timing between ineligible emails and slow external SMTP delivery without dropping background mail',async()=>{
+  let resolveSlowSend!:()=>void;
+  const slowSendDone=new Promise<void>(resolve=>{resolveSlowSend=resolve;});
+  const slowEmail={
+   isReal:true,
+   describe:()=>'slow-smtp',
+   send:vi.fn(async(message:any)=>{
+    await new Promise<void>(resolve=>setTimeout(resolve,450));
+    messages.push(message);
+    resolveSlowSend();
+   }),
+  };
+  const a=express();a.use(express.json());
+  a.use('/access',accountAccessRouter(db,{publicUrl:'https://example.test',email:slowEmail as any}));
+
+  const tUnknown0=Date.now();
+  const unknownRes=await request(a).post('/access/request').send({email:'unknown-timing@example.test'});
+  const unknownMs=Date.now()-tUnknown0;
+
+  const tEligible0=Date.now();
+  const eligibleRes=await request(a).post('/access/request').send({email:user.email});
+  const eligibleMs=Date.now()-tEligible0;
+
+  expect(unknownRes.status).toBe(200);
+  expect(eligibleRes.status).toBe(200);
+  expect(unknownRes.body).toEqual(eligibleRes.body);
+  // 未知邮箱不会瞬间秒回，合格邮箱也不会同步卡住等待 450ms SMTP，两者在默认 150ms 窗收敛
+  expect(unknownMs).toBeGreaterThanOrEqual(110);
+  expect(eligibleMs).toBeGreaterThanOrEqual(110);
+  expect(eligibleMs).toBeLessThan(350);
+  expect(Math.abs(eligibleMs-unknownMs)).toBeLessThan(150);
+
+  // 慢 SMTP 在后台继续完成投递并写完审计记录
+  await slowSendDone;
+  await new Promise<void>(resolve=>setTimeout(resolve,20));
+  expect(messages).toHaveLength(1);
+  expect(db.auditLog.create.mock.calls.map((args:any)=>args[0].data.action)).toContain('account.recovery.sent');
+ });
+
+ it('absorbs background delivery failures during POST /request without returning 500 or leaking errors',async()=>{
+  db.$transaction=vi.fn(async()=>{throw new Error('transient db disconnect');});
+  const a=express();a.use(express.json());
+  a.use('/access',accountAccessRouter(db,{...options(),requestTimingFloorMs:20}));
+  const res=await request(a).post('/access/request').send({email:user.email});
+  expect(res.status).toBe(200);
+  expect(res.body).toEqual({ok:true,retryAfterSeconds:60,message:'申请已提交，请查收邮件。'});
  });
 
 });

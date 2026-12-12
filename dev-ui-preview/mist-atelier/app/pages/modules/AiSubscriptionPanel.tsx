@@ -39,25 +39,63 @@ export function AiSubscriptionPanel({ sessionKey, mode, onChange, bare }: { sess
   const toast = useToast();
   const live = React.useRef(sessionKey); live.current = sessionKey;
   const changed = React.useRef(onChange); changed.current = onChange;
+  const mountedRef = React.useRef(true);
+  const inFlightRef = React.useRef<symbol | null>(null);
+  const connectedLoginIdRef = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   const read = React.useCallback(async () => {
     const bound = live.current;
-    try { const body = await call(BASE); if (bound === live.current) { setStatus(body.chatgpt ?? null); setProfiles(Array.isArray(body.profiles) ? body.profiles : []); } }
-    catch (e) { if (bound === live.current) { setStatus(null); setError(e instanceof Error ? e.message : '无法读取订阅连接'); } }
+    try { const body = await call(BASE); if (mountedRef.current && bound === live.current) { setStatus(body.chatgpt ?? null); setProfiles(Array.isArray(body.profiles) ? body.profiles : []); } }
+    catch (e) { if (mountedRef.current && bound === live.current) { setStatus(null); setError(e instanceof Error ? e.message : '无法读取订阅连接'); } }
   }, [BASE]);
-  React.useEffect(() => { setStatus(null); setLogin(null); setError(''); void read(); }, [sessionKey, read]);
+  React.useEffect(() => { connectedLoginIdRef.current = null; setStatus(null); setLogin(null); setError(''); void read(); }, [sessionKey, read]);
   React.useEffect(() => {
     if (login?.state !== 'pending') return;
+    const loginId = login.loginId;
     const bound = live.current;
-    const timer = setInterval(async () => {
-      try {
-        const body = await call(`${BASE}/chatgpt/login/${encodeURIComponent(login.loginId)}`);
-        if (bound !== live.current) return;
-        setLogin(body.login); setStatus(body.chatgpt ?? null); if (Array.isArray(body.profiles)) setProfiles(body.profiles);
-        if (body.login?.state === 'connected') { toast(mode === 'platform' ? '平台模型已连接' : 'ChatGPT 订阅已连接'); changed.current?.(); }
-      } catch (e) { if (bound === live.current) { setLogin(null); setError(e instanceof Error ? e.message : '登录状态读取失败'); } }
+    let cancelled = false;
+    let stopped = false;
+    let currentToken: symbol | null = null;
+    const timer = setInterval(() => {
+      if (cancelled || stopped || inFlightRef.current !== null) return;
+      const token = Symbol('poll');
+      currentToken = token;
+      inFlightRef.current = token;
+      void (async () => {
+        try {
+          const body = await call(`${BASE}/chatgpt/login/${encodeURIComponent(loginId)}`);
+          if (cancelled || !mountedRef.current || bound !== live.current) return;
+          setLogin(body.login); setStatus(body.chatgpt ?? null); if (Array.isArray(body.profiles)) setProfiles(body.profiles);
+          if (body.login?.state !== 'pending') {
+            stopped = true;
+            clearInterval(timer);
+          }
+          if (body.login?.state === 'connected' && connectedLoginIdRef.current !== loginId) {
+            connectedLoginIdRef.current = loginId;
+            toast(mode === 'platform' ? '平台模型已连接' : 'ChatGPT 订阅已连接');
+            changed.current?.();
+          }
+        } catch (e) {
+          if (cancelled || !mountedRef.current || bound !== live.current) return;
+          stopped = true;
+          clearInterval(timer);
+          setLogin(null); setError(e instanceof Error ? e.message : '登录状态读取失败');
+        } finally {
+          if (inFlightRef.current === token) inFlightRef.current = null;
+          if (currentToken === token) currentToken = null;
+        }
+      })();
     }, 3000);
-    return () => clearInterval(timer);
-  }, [login?.loginId, login?.state, toast, BASE]);
+    return () => {
+      cancelled = true;
+      stopped = true;
+      clearInterval(timer);
+      if (currentToken && inFlightRef.current === currentToken) inFlightRef.current = null;
+    };
+  }, [login?.loginId, login?.state, mode, toast, BASE]);
   if (!status?.enabled) {
     const title = mode === 'platform' ? '平台订阅连接暂不可用' : '个人订阅连接暂不可用';
     if (error) return <Banner tone="warn" title={uiText(title)}>{uiText(error)}</Banner>;
@@ -69,15 +107,15 @@ export function AiSubscriptionPanel({ sessionKey, mode, onChange, bare }: { sess
   }
   const start = async () => {
     const bound = live.current; setBusy(true); setError('');
-    try { const body = await call(`${BASE}/chatgpt/login`, { method: 'POST', body: '{}' }); if (bound === live.current) setLogin(body.login); }
-    catch (e) { if (bound === live.current) setError(e instanceof Error ? e.message : '发起连接失败'); }
-    finally { if (bound === live.current) setBusy(false); }
+    try { const body = await call(`${BASE}/chatgpt/login`, { method: 'POST', body: '{}' }); if (mountedRef.current && bound === live.current) { connectedLoginIdRef.current = null; setLogin(body.login); } }
+    catch (e) { if (mountedRef.current && bound === live.current) setError(e instanceof Error ? e.message : '发起连接失败'); }
+    finally { if (mountedRef.current && bound === live.current) setBusy(false); }
   };
   const disconnect = async () => {
     const bound = live.current; setBusy(true); setError('');
-    try { const body = await call(`${BASE}/chatgpt/disconnect`, { method: 'POST', body: '{}' }); if (bound === live.current) { setStatus(body.chatgpt ?? null); setLogin(null); toast(mode === 'platform' ? '已断开平台模型' : '已断开 ChatGPT 订阅'); changed.current?.(); } }
-    catch (e) { if (bound === live.current) setError(e instanceof Error ? e.message : '断开失败'); }
-    finally { if (bound === live.current) setBusy(false); }
+    try { const body = await call(`${BASE}/chatgpt/disconnect`, { method: 'POST', body: '{}' }); if (mountedRef.current && bound === live.current) { connectedLoginIdRef.current = null; setStatus(body.chatgpt ?? null); setLogin(null); toast(mode === 'platform' ? '已断开平台模型' : '已断开 ChatGPT 订阅'); changed.current?.(); } }
+    catch (e) { if (mountedRef.current && bound === live.current) setError(e instanceof Error ? e.message : '断开失败'); }
+    finally { if (mountedRef.current && bound === live.current) setBusy(false); }
   };
   const copy = async () => { if (!login) return; try { await navigator.clipboard.writeText(login.userCode); toast('验证码已复制'); } catch { toast('请手动输入验证码'); } };
   const pending = login?.state === 'pending';

@@ -120,6 +120,15 @@ export function ApprovalsPage() {
   const q = query.trim().toLowerCase();
   const shown = inTab.filter(r => (kind === 'all' || r.kind === kind) && (!q || [r.title, r.workspaceName, APPROVAL_KIND_LABEL[r.kind], ...r.details.map(d => d.value)].some(v => v.toLowerCase().includes(q))));
   const selected = ready ? all.find(r => rowKey(r) === route.id) ?? null : null;
+  const mountedRef = React.useRef(true);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  const activeRouteIdRef = React.useRef<string | undefined>(route.id);
+  activeRouteIdRef.current = route.id;
+  const activeSelectedIdRef = React.useRef<string | undefined>(selected?.id);
+  activeSelectedIdRef.current = selected?.id;
   React.useEffect(() => { setNote(''); setLocal(''); setSignature(null); setSignKey(k => k + 1); }, [route.id]);
   const [signatureUrl, setSignatureUrl] = React.useState<string | null>(null);
   const signatureKey = selected ? selected.workspaceId + '|' + selected.id + '|' + (selected.local ? 'company' : 'review') + '|' + (selected.signatureFileId || '') : '';
@@ -158,15 +167,27 @@ export function ApprovalsPage() {
     // 合同与资金类批准须当场手写签字；退回不签。
     const needsSignature = decision === 'approved' && !!selected.signatureRequired;
     if (needsSignature && !signature) { setLocal('请先手写签字。'); return; }
+    const submitted = selected;
+    const submittedId = submitted.id;
+    const submittedKey = rowKey(submitted);
     setLocal('');
-    if (await reviews.decide(selected, decision, note, needsSignature && signature ? { svg: signature.svg } : undefined)) { setNote(''); setSignature(null); setSignKey(k => k + 1); advanceAfterAction(selected); }
+    if (await reviews.decide(submitted, decision, note, needsSignature && signature ? { svg: signature.svg } : undefined)) {
+      if (!mountedRef.current || activeRouteIdRef.current !== submittedKey || (activeSelectedIdRef.current !== undefined && activeSelectedIdRef.current !== submittedId)) return;
+      setNote(''); setSignature(null); setSignKey(k => k + 1); advanceAfterAction(submitted);
+    }
   };
   const escalate = async () => {
-    if (!selected) return;
+    if (!selected || reviews.busy) return;
     if (!note.trim()) { setLocal('请先在意见框填写提级说明。'); return; }
     if (note.trim().length > 2000) { setLocal('提级说明不能超过 2000 字。'); return; }
+    const submitted = selected;
+    const submittedId = submitted.id;
+    const submittedKey = rowKey(submitted);
     setLocal('');
-    if (await reviews.escalate(selected, note)) { setNote(''); advanceAfterAction(selected); }
+    if (await reviews.escalate(submitted, note)) {
+      if (!mountedRef.current || activeRouteIdRef.current !== submittedKey || (activeSelectedIdRef.current !== undefined && activeSelectedIdRef.current !== submittedId)) return;
+      setNote(''); advanceAfterAction(submitted);
+    }
   };
   const queuePill = (r: Row) => r.status !== 'pending' ? null
     : r.queueRole === 'escalated' ? <Pill tone="accent">{uiText('已提级')}</Pill>

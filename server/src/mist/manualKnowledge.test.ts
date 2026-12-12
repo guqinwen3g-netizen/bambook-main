@@ -494,6 +494,48 @@ describe('manualKnowledge software operation retrieval', () => {
     expect(pdfPrint[0]?.content).toContain('第 X / Y 页');
   });
 
+  it('covers Wave 22 rules: L/C receipt full-chain mutual exclusion and split-warehouse return / warehouse guard', () => {
+    for (const q of [
+      '同一笔银行到账流水可以重复关联信用证交单吗？',
+      '已关联信用证交单的流水能用于出口退税到账或工厂补偿吗？',
+      '分仓调拨后怎么按来源库位把分仓库存调回原仓？',
+      '仓库还有在途调拨单或分仓余量时为什么不能停用仓库或变更保管单位？',
+    ]) {
+      expect(needsSoftwareGuide(q), `expected GUIDE_INTENT_RE match for ${q}`).toBe(true);
+    }
+
+    // 反向回归断言：含信用证/分仓/保管单位等业务实体词的真实业务数据问句绝不可误判为纯软件问路
+    for (const q of [
+      '哪些信用证快到期了？',
+      '信用证 LC2026-018 还剩多少可用金额',
+      '美元信用证现在一共多少金额',
+      '分仓的那批面料还剩多少米',
+      '宁波仓的保管单位是谁',
+      '最近关联到账的信用证有哪些',
+      '信用证到账后客户还欠多少',
+    ]) {
+      expect(isPureSoftwareGuideQuestion(q), `business query must not be classified as pure software guide: ${q}`).toBe(false);
+      expect(isPureSoftwareGuideQuestion(q, 'customs'), `customs view misclassified business query: ${q}`).toBe(false);
+      expect(isPureSoftwareGuideQuestion(q, 'inventory'), `inventory view misclassified business query: ${q}`).toBe(false);
+    }
+
+    const lcGuard = searchManualGuides('信用证关联到账全链互斥规则：同一笔到账流水能否重复关联多个交单或多张信用证？已关联信用证还能用于出口退税或工厂补偿吗？', { currentView: 'customs' });
+    expect(lcGuard[0]?.id).toBe('builtin:lc-receipt-mutual-exclusion');
+    expect(lcGuard[0]?.content).toContain('拒绝重复关联');
+    expect(lcGuard[0]?.content).toContain('出口退税到账勾稽');
+    expect(lcGuard[0]?.content).toContain('工厂索赔补偿');
+    expect(lcGuard[0]?.content).toContain('到账币种与信用证不同');
+
+    const stockGuard = searchManualGuides('分仓调拨后怎么选择调出位置把分仓库存调回原仓？为什么仓库有分仓余量或在途调拨单时禁止停用和变更保管单位？', { currentView: 'inventory' });
+    expect(stockGuard[0]?.id).toBe('builtin:inventory-split-transfer-warehouse-guard');
+    expect(stockGuard[0]?.content).toContain('调出位置');
+    expect(stockGuard[0]?.content).toContain('调回原仓');
+    expect(stockGuard[0]?.content).toContain('分仓余量');
+    expect(stockGuard[0]?.content).toContain('在途调拨单');
+    expect(stockGuard[0]?.content).toContain('禁止停用该仓库');
+    expect(stockGuard[0]?.content).toContain('变更该仓库的保管单位');
+  });
+
   it('guarantees zero internal permission codes and zero dead links across all builtin guides and synced wiki chapters', () => {
     const internalPermRe = /\b[a-z][a-z0-9_]*(?::[a-z0-9_]+)*:(?:read|write|admin|approve|reconcile|inspect|system)\b/i;
     const builtins = listBuiltinGuides();
@@ -524,6 +566,7 @@ describe('manualKnowledge software operation retrieval', () => {
       '20-我的工作审批与日程.md',
       '30-客户关系智库与供应商管理.md',
       '42-QC抽样来料检验与巡检.md',
+      '47-库存批次调拨盘点与预留.md',
       '48-单据生成与发送.md',
       '49-邮件与业务往来.md',
       '50-报价版本与订单变更.md',

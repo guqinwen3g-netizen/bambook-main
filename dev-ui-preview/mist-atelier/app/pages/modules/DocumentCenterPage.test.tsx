@@ -309,3 +309,112 @@ it('blocks issuing a stale system-generated CI draft before submitting a request
  expect(store.run).not.toHaveBeenCalled();
  expect(dialog.textContent).toContain('业务资料已更新，请重新生成CI草稿');
 });
+
+it('sends trimmed externalRef atomically in fulfillment.documents.generate on initial CI creation without a second save', async () => {
+ store.run.mockResolvedValue({ result: { id: 'gen-ci', fileId: 'new-ci-pdf' } });
+ store.state!.settings.companyProfile = { legalName: '竹语' } as any;
+ render(undefined, 's');
+ await click(getAllByRole(host, 'button', { name: '生成单据' })[0]);
+ const dialog = getByRole(document.body, 'dialog', { name: '生成单据' });
+ typeInto(getByLabelText(dialog, '应收到期日') as HTMLInputElement, '2026-12-01');
+ typeInto(getByRole(dialog, 'textbox', { name: '外部/自编发票号' }) as HTMLInputElement, '  PRLS2612005  ');
+ await click(getByRole(dialog, 'button', { name: '生成' }));
+ expect(store.run).toHaveBeenCalledTimes(1);
+ expect(store.run).toHaveBeenCalledWith({
+  type: 'fulfillment.documents.generate',
+  payload: { shipmentId: 's', type: 'CI', orderId: 'o', dueDate: '2026-12-01', externalRef: 'PRLS2612005' },
+ });
+});
+
+it('regenerates an existing CI draft with updated or cleared externalRef in a single generate call without clobbering new PDF fileIds', async () => {
+ store.state!.settings.companyProfile = { legalName: '竹语' } as any;
+ store.state!.fulfillment.documents.push(
+  doc('draft-ci', 'CI', {
+   dueDate: '2026-12-01',
+   externalRef: 'PRLS-OLD',
+   fileIds: ['old-ci-pdf'],
+   generated: [{ id: 'g1', kind: 'CI', number: 'CI-draft-ci', fileId: 'old-ci-pdf', fileName: 'old.pdf', sha256: 'x', bytes: 10, templateVersion: 1, snapshotFingerprint: 'fp', snapshot: {} as any, generatedAt: '2026-10-10T08:00:00Z', generatedBy: '后勤' }],
+  }),
+ );
+ store.run.mockResolvedValue({ result: { id: 'draft-ci', fileId: 'fresh-ci-pdf' } });
+ render('draft-ci', 's');
+ const detail = host.querySelector('[data-document-detail="draft-ci"]') as HTMLElement;
+
+ // Update externalRef during regeneration: single generate call only, never a stale documents.save with old-ci-pdf
+ await click(getByRole(detail, 'button', { name: '重新生成', exact: true }));
+ let dialog = getByRole(document.body, 'dialog', { name: '生成单据' });
+ const refInput = getByRole(dialog, 'textbox', { name: '外部/自编发票号' }) as HTMLInputElement;
+ expect(refInput.value).toBe('PRLS-OLD');
+ typeInto(refInput, 'PRLS-NEW');
+ await click(getByRole(dialog, 'button', { name: '生成' }));
+ expect(store.run).toHaveBeenCalledTimes(1);
+ expect(store.run).toHaveBeenCalledWith({
+  type: 'fulfillment.documents.generate',
+  payload: { shipmentId: 's', type: 'CI', orderId: 'o', dueDate: '2026-12-01', externalRef: 'PRLS-NEW' },
+ });
+
+ // Clear externalRef during regeneration: sends empty string so server clears it cleanly without a second save
+ store.run.mockClear();
+ await click(getByRole(detail, 'button', { name: '重新生成', exact: true }));
+ dialog = getByRole(document.body, 'dialog', { name: '生成单据' });
+ typeInto(getByRole(dialog, 'textbox', { name: '外部/自编发票号' }) as HTMLInputElement, '   ');
+ await click(getByRole(dialog, 'button', { name: '生成' }));
+ expect(store.run).toHaveBeenCalledTimes(1);
+ expect(store.run).toHaveBeenCalledWith({
+  type: 'fulfillment.documents.generate',
+  payload: { shipmentId: 's', type: 'CI', orderId: 'o', dueDate: '2026-12-01', externalRef: '' },
+ });
+});
+
+it('omits externalRef when generating non-CI documents such as PL', async () => {
+ store.state!.settings.companyProfile = { legalName: '竹语' } as any;
+ store.state!.fulfillment.packing.push(pack(10));
+ store.run.mockResolvedValue({ result: { id: 'gen-pl', fileId: 'pl-pdf' } });
+ render(undefined, 's');
+ await click(getAllByRole(host, 'button', { name: '生成单据' })[0]);
+ const dialog = getByRole(document.body, 'dialog', { name: '生成单据' });
+ act(() => fireEvent.change(getByRole(dialog, 'combobox', { name: '单据类型' }), { target: { value: 'PL' } }));
+ await click(getByRole(dialog, 'button', { name: '生成' }));
+ expect(store.run).toHaveBeenCalledTimes(1);
+ expect(store.run).toHaveBeenCalledWith({
+  type: 'fulfillment.documents.generate',
+  payload: { shipmentId: 's', type: 'PL' },
+ });
+});
+
+it('prefills externalRef from the latest issued or voided CI when reopening without a draft, without resurrecting it on an already-cleared draft', async () => {
+ store.state!.settings.companyProfile = { legalName: '竹语' } as any;
+ store.state!.fulfillment.documents.push(
+  doc('ci-v1', 'CI', { version: 1, status: 'void', dueDate: '2026-12-01', externalRef: 'PRLS-V1' }),
+  doc('ci-v2', 'CI', { version: 2, status: 'issued', dueDate: '2026-12-01', externalRef: 'PRLS-V2' }),
+ );
+ store.run.mockResolvedValue({ result: { id: 'ci-v3', fileId: 'v3-pdf' } });
+ render(undefined, 's');
+
+ // With an issued CI and no draft, opening Generate prefills the latest non-void version's externalRef.
+ await click(getAllByRole(host, 'button', { name: '生成单据' })[0]);
+ let dialog = getByRole(document.body, 'dialog', { name: '生成单据' });
+ expect((getByRole(dialog, 'textbox', { name: '外部/自编发票号' }) as HTMLInputElement).value).toBe('PRLS-V2');
+ await click(getByRole(dialog, 'button', { name: '取消' }));
+
+ // After voiding V2 to reopen V3, opening Generate still prefills PRLS-V2 and submits it in a single generate call.
+ store.state!.fulfillment.documents.find(d => d.id === 'ci-v2')!.status = 'void';
+ render(undefined, 's');
+ await click(getAllByRole(host, 'button', { name: '生成单据' })[0]);
+ dialog = getByRole(document.body, 'dialog', { name: '生成单据' });
+ expect((getByRole(dialog, 'textbox', { name: '外部/自编发票号' }) as HTMLInputElement).value).toBe('PRLS-V2');
+ await click(getByRole(dialog, 'button', { name: '生成' }));
+ expect(store.run).toHaveBeenCalledTimes(1);
+ expect(store.run).toHaveBeenCalledWith({
+  type: 'fulfillment.documents.generate',
+  payload: { shipmentId: 's', type: 'CI', orderId: 'o', dueDate: '2026-12-01', externalRef: 'PRLS-V2' },
+ });
+
+ // Once a draft exists with externalRef explicitly cleared, regenerating must NOT resurrect the voided version's externalRef.
+ store.state!.fulfillment.documents.push(doc('ci-v3', 'CI', { version: 3, status: 'draft', dueDate: '2026-12-01' }));
+ render('ci-v3', 's');
+ const detail = host.querySelector('[data-document-detail="ci-v3"]') as HTMLElement;
+ await click(getByRole(detail, 'button', { name: '生成文件', exact: true }));
+ dialog = getByRole(document.body, 'dialog', { name: '生成单据' });
+ expect((getByRole(dialog, 'textbox', { name: '外部/自编发票号' }) as HTMLInputElement).value).toBe('');
+});

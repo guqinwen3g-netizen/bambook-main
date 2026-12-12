@@ -216,8 +216,18 @@ export function DevDetailPage(){
   const printNotice=(fileId:string)=>{
     const file=noticeFile(fileId);if(!file){toast('通知单文件不可用或无权读取');return;}
     const win=window.open('','_blank');
-    void (async()=>{const response=await fetch(fileUrl(file),{headers:getAuthHeaders(),credentials:'include'});if(!response.ok){win?.close();throw new Error('通知单文件读取失败');}
-      const url=URL.createObjectURL(new Blob([await response.arrayBuffer()],{type:'application/pdf'}));if(win)win.location.href=url;else window.open(url,'_blank');window.setTimeout(()=>URL.revokeObjectURL(url),60000);})().catch(cause=>toast(cause instanceof Error?cause.message:'通知单打印失败'));
+    void (async()=>{
+      try{
+        const response=await fetch(fileUrl(file),{headers:getAuthHeaders(),credentials:'include'});
+        if(!response.ok)throw new Error('通知单文件读取失败');
+        const url=URL.createObjectURL(new Blob([await response.arrayBuffer()],{type:'application/pdf'}));
+        if(win)win.location.href=url;else window.open(url,'_blank');
+        window.setTimeout(()=>URL.revokeObjectURL(url),60000);
+      }catch(cause){
+        win?.close();
+        toast(cause instanceof Error?cause.message:'通知单打印失败');
+      }
+    })();
   };
   const uploadRoundFiles=async(files:File[])=>{
     if(busyRef.current)return [];busyRef.current=true;setBusy(true);setFailure('');const ids:string[]=[];

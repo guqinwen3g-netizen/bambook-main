@@ -271,4 +271,105 @@ describe('Durable bidirectional mailbox state',()=>{
       }
     }
   });
+
+  it('keeps an unclaimed job pending for retry on transient claim errors (e.g. Postgres P2034 / pool timeout / non-IMAP auth wording) instead of permanently blocking it',async()=>{
+    const {MistMailStateWorker}=await import('./stateWorker');
+    const f=await fixture(),m=await f.message();
+    await f.worker.stop();
+    const repo=f.app.locals.mistRepository;
+    const onError=vi.fn();
+    const customWorker=new MistMailStateWorker(repo,(f.worker as any).mail,{localActor:f.local.actorForProfile,onError});
+    workers.push(customWorker);
+    vi.spyOn(customWorker,'wake').mockImplementation(()=>{});
+    customWorker.start();
+
+    await f.command('email.flag',{id:m.id,flag:'starred',value:true});
+    const blockSpy=vi.spyOn(repo,'blockUnclaimedMailState');
+    const claimSpy=vi.spyOn(repo,'claimMailState')
+      .mockRejectedValueOnce(Object.assign(new Error('Transaction failed due to a write conflict or a deadlock'),{code:'P2034'}))
+      .mockRejectedValueOnce(Object.assign(new Error('Timed out fetching a new connection from the connection pool'),{code:'P2024'}))
+      .mockRejectedValueOnce(new Error('pgBouncer password auth failed during failover'));
+
+    for(let i=0;i<3;i++){
+      await customWorker.tick();
+      expect(blockSpy).not.toHaveBeenCalled();
+      expect((await f.states())[0]).toMatchObject({messageId:m.id,state:'pending'});
+    }
+    expect(onError).toHaveBeenCalledTimes(3);
+    expect(onError).toHaveBeenNthCalledWith(1,'MAIL_STATE_CLAIM_FAILED');
+    expect(onError).toHaveBeenNthCalledWith(2,'MAIL_STATE_CLAIM_FAILED');
+    expect(onError).toHaveBeenNthCalledWith(3,'MAIL_STATE_CLAIM_FAILED');
+    expect(f.box.flags).toBe(0);
+
+    // Once the transient DB error clears, the next tick claims and syncs normally.
+    claimSpy.mockRestore();
+    await customWorker.tick();
+    expect(await f.states()).toEqual([]);
+    expect(f.box.flags).toBe(1);
+    expect(f.box.boxes.INBOX[0].starred).toBe(true);
+  });
+
+  it('returns silently without blocking or reporting error when claimMailState throws during graceful shutdown (signal.aborted)',async()=>{
+    const {MistMailStateWorker}=await import('./stateWorker');
+    const f=await fixture(),m=await f.message();
+    await f.worker.stop();
+    const repo=f.app.locals.mistRepository;
+    const onError=vi.fn();
+    const customWorker=new MistMailStateWorker(repo,(f.worker as any).mail,{localActor:f.local.actorForProfile,onError});
+    workers.push(customWorker);
+    vi.spyOn(customWorker,'wake').mockImplementation(()=>{});
+    customWorker.start();
+
+    await f.command('email.flag',{id:m.id,flag:'read',value:true});
+    let releaseClaim!:()=>void;
+    let enteredClaim!:()=>void;
+    const claimStarted=new Promise<void>(resolve=>{enteredClaim=resolve;});
+    const blockSpy=vi.spyOn(repo,'blockUnclaimedMailState');
+    const claimSpy=vi.spyOn(repo,'claimMailState').mockImplementationOnce(async()=>{
+      enteredClaim();
+      await new Promise<void>(resolve=>{releaseClaim=resolve;});
+      throw new MistApiError('FORBIDDEN','shutdown teardown',403);
+    });
+
+    const ticking=customWorker.tick();
+    await claimStarted;
+    const stopping=customWorker.stop();
+    releaseClaim();
+    await Promise.all([ticking,stopping]);
+
+    expect(blockSpy).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+    expect((await f.states())[0]).toMatchObject({messageId:m.id,state:'pending'});
+
+    // A fresh worker after restart picks up the still-pending job and completes it.
+    claimSpy.mockRestore();
+    const restarted=new MistMailStateWorker(repo,(f.worker as any).mail,{localActor:f.local.actorForProfile,onError});
+    workers.push(restarted);
+    vi.spyOn(restarted,'wake').mockImplementation(()=>{});
+    restarted.start();
+    await restarted.tick();
+    expect(await f.states()).toEqual([]);
+    expect(f.box.boxes.INBOX[0].seen).toBe(true);
+  });
+
+  it('still blocks an unclaimed job on definitive authorization/configuration failures when not shutting down',async()=>{
+    const {MistMailStateWorker}=await import('./stateWorker');
+    const f=await fixture(),m=await f.message();
+    await f.worker.stop();
+    const repo=f.app.locals.mistRepository;
+    const onError=vi.fn();
+    const customWorker=new MistMailStateWorker(repo,(f.worker as any).mail,{localActor:f.local.actorForProfile,onError});
+    workers.push(customWorker);
+    vi.spyOn(customWorker,'wake').mockImplementation(()=>{});
+    customWorker.start();
+
+    await f.command('email.flag',{id:m.id,flag:'starred',value:true});
+    const blockSpy=vi.spyOn(repo,'blockUnclaimedMailState');
+    vi.spyOn(repo,'claimMailState').mockRejectedValueOnce(new MistApiError('MAIL_CREDENTIAL_MISSING','请先绑定邮箱凭据',422));
+
+    await customWorker.tick();
+    expect(blockSpy).toHaveBeenCalledTimes(1);
+    expect(onError).not.toHaveBeenCalled();
+    expect((await f.states())[0]).toMatchObject({messageId:m.id,state:'blocked'});
+  });
 });

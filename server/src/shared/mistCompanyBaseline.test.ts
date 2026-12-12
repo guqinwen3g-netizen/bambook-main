@@ -1,4 +1,4 @@
-import {describe,expect,it,vi} from 'vitest';
+import {beforeAll,describe,expect,it,vi} from 'vitest';
 import {getDefaultScopeListForRole,SYSTEM_ROLE_IDS} from '../_shared/rolePermissionMatrix';
 import {PAYMENT_APPROVAL_SCOPES} from './mistPayables';
 import {mistApprovalAuthority} from '../mist/context';
@@ -27,7 +27,13 @@ vi.mock('../auth/tokenHelpers',()=>({
 const roster:MistCompanyRoster={
  owner:{id:'company-owner',name:'沈霁'},fabricManager:{id:'company-fabric-manager',name:'俞宁'},garmentManager:{id:'company-garment-manager',name:'陆衡'},fabricSales:{id:'company-fabric-sales',name:'沈禾'},garmentSales:{id:'company-garment-sales',name:'林澈'},finance:{id:'company-finance',name:'林舒'},fabricQc:{id:'company-fabric-qc',name:'唐岚'},garmentQc:{id:'company-garment-qc',name:'许言'},logistics:{id:'company-logistics',name:'陈晓'},
 };
-function company(){let seq=0,failures:unknown[]=[];const state=createMistCompanyBaseline({id:()=>`company-${++seq}`,now:'2026-10-19T04:00:00.000Z',actorId:roster.owner.id,actorName:roster.owner.name},roster,rows=>{failures=rows;});return{state,failures};}
+let baseline!: { state: ReturnType<typeof createMistCompanyBaseline>; failures: unknown[] };
+beforeAll(() => {
+ let seq=0,failures:unknown[]=[];
+ const state=createMistCompanyBaseline({id:()=>`company-${++seq}`,now:'2026-10-19T04:00:00.000Z',actorId:roster.owner.id,actorName:roster.owner.name},roster,rows=>{failures=rows;});
+ baseline={state,failures};
+});
+function company(){return{state:structuredClone(baseline.state),failures:[...baseline.failures]};}
 
 describe('持续经营公司基线',()=>{
  it('finishes all six historical shipments with explicit independent specimen custody and current physical source snapshots',()=>{

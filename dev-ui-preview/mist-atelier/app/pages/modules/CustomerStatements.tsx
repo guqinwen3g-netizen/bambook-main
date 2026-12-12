@@ -43,8 +43,18 @@ export function CustomerStatementCard({ customerId }: { customerId?: string }) {
   const open = (fileId: string) => {
     const f = fileOf(fileId); if (!f) { toast('对账单文件不可用或无权读取'); return; }
     const win = window.open('', '_blank');
-    void (async () => { const response = await fetch(w.fileUrl(f), { headers: getAuthHeaders(), credentials: 'include' }); if (!response.ok) { win?.close(); throw new Error('对账单文件读取失败'); }
-      const url = URL.createObjectURL(new Blob([await response.arrayBuffer()], { type: 'application/pdf' })); if (win) win.location.href = url; else window.open(url, '_blank'); window.setTimeout(() => URL.revokeObjectURL(url), 60000); })().catch(cause => toast(cause instanceof Error ? cause.message : '对账单打开失败'));
+    void (async () => {
+      try {
+        const response = await fetch(w.fileUrl(f), { headers: getAuthHeaders(), credentials: 'include' });
+        if (!response.ok) throw new Error('对账单文件读取失败');
+        const url = URL.createObjectURL(new Blob([await response.arrayBuffer()], { type: 'application/pdf' }));
+        if (win) win.location.href = url; else window.open(url, '_blank');
+        window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+      } catch (cause) {
+        win?.close();
+        toast(cause instanceof Error ? cause.message : '对账单打开失败');
+      }
+    })();
   };
   return <Card id="mist-customer-statements">
     <CardHeader title={uiText("客户对账单")} sub={ui`截至 ${today}`} tools={<div className="mist-row" style={{ gap: 8 }}>

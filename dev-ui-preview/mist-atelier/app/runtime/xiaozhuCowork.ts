@@ -17,6 +17,12 @@ import { splitTaskRequest as splitRequest, TASK_HISTORY_TURNS, TASK_INSTRUCTION_
 export { splitRequest, TASK_INSTRUCTION_LIMIT };
 
 export const COWORK_ACTIVE: ReadonlyArray<AgentTaskView['state']> = ['queued', 'running', 'waiting_time', 'waiting_condition', 'waiting_human'];
+export const COWORK_POLLING_STATES: ReadonlyArray<AgentTaskView['state']> = ['queued', 'running'];
+export const FOREGROUND_FALLBACK_POLL_MS = 3000;
+export const WAITING_POLL_INTERVAL_MS = 15_000;
+export const SSE_IDLE_TIMEOUT_MS = 45_000;
+const BACKGROUND_POLL_MS = 3000;
+const WAITING_WAKE_MIN_MS = 250;
 /** A bare status question in a conversation refers to the current task. */
 export function isCurrentTaskStatusQuestion(text: string): boolean {
   const normalized = text.normalize('NFKC').trim().replace(/[?。!]+$/u, '').trim();
@@ -135,6 +141,13 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
   const [staleTask, setStaleTask] = React.useState<{ scope: string; id: string }>();
   const [streamedResults, setStreamedResults] = React.useState<Record<string, string>>({});
   const [streamedStatuses, setStreamedStatuses] = React.useState<Record<string, string>>({});
+  const [sseState, setSseState] = React.useState<{ taskId: string; status: 'healthy' | 'degraded' } | null>(null);
+  const localDispatching = React.useRef(false);
+  const emitTaskUpdate = React.useCallback(() => {
+    localDispatching.current = true;
+    try { window.dispatchEvent(new Event('bambook:agent-task-update')); }
+    finally { localDispatching.current = false; }
+  }, []);
   const live = React.useRef(scope); live.current = scope;
   const version = React.useRef(0);
   const pending = React.useRef(new Map<string, PendingSubmission>());
@@ -329,16 +342,40 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
     };
   }, [base, enabled, openReportIds, scope]);
   const activeTasks = tasks.filter(t => COWORK_ACTIVE.includes(t.state));
-  const foregroundId = activeTasks.filter(t => visibleConversationId && t.conversationId === visibleConversationId
-    && (t.state === 'running' || t.state === 'queued')).at(-1)?.id;
+  const pollingTasks = activeTasks.filter(t => COWORK_POLLING_STATES.includes(t.state));
+  const foregroundId = pollingTasks.filter(t => visibleConversationId && t.conversationId === visibleConversationId).at(-1)?.id;
   const progressId = foregroundId ?? activeTasks.filter(t => visibleConversationId && t.conversationId === visibleConversationId).at(-1)?.id;
   const progressStale = !!progressId && staleTask?.scope === scope && staleTask.id === progressId;
-  const backgroundIds = activeTasks.filter(t => t.id !== foregroundId).map(t => t.id).join(',');
+  const backgroundIds = pollingTasks.filter(t => t.id !== foregroundId).map(t => t.id).join(',');
+  const waitingTasks = activeTasks.filter(t => !COWORK_POLLING_STATES.includes(t.state));
+  const waitingIds = waitingTasks.map(t => t.id).join(',');
+  const nextWaitingWakeAt = waitingTasks.reduce<number | undefined>((earliest, task) => {
+    for (const stamp of [task.resumeAt, task.nextCheckAt]) {
+      if (!stamp) continue;
+      const ms = Date.parse(stamp);
+      if (Number.isFinite(ms) && (earliest === undefined || ms < earliest)) earliest = ms;
+    }
+    return earliest;
+  }, undefined);
+  const foregroundSseStatus: 'none' | 'connecting' | 'healthy' | 'degraded' = !foregroundId
+    ? 'none'
+    : typeof fetch !== 'function'
+      ? 'degraded'
+      : sseState?.taskId === foregroundId
+        ? sseState.status
+        : 'connecting';
   React.useEffect(() => {
-    if (!foregroundId || !base || !available || typeof fetch !== 'function') return;
+    if (!foregroundId || !base || !available || typeof fetch !== 'function') {
+      setSseState(old => (old ? null : old));
+      return;
+    }
     const controller = new AbortController();
     const taskId = foregroundId;
     const url = base + '/agent-tasks/' + encodeURIComponent(taskId) + '/stream';
+    const markSse = (status: 'healthy' | 'degraded') => {
+      if (controller.signal.aborted || live.current !== scope) return;
+      setSseState(old => (old?.taskId === taskId && old.status === status ? old : { taskId, status }));
+    };
     const sleep = (ms: number) => new Promise<void>(resolve => {
       if (controller.signal.aborted) { resolve(); return; }
       const timer = window.setTimeout(() => { controller.signal.removeEventListener('abort', onAbort); resolve(); }, ms);
@@ -350,14 +387,47 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       for (let attempt = 0; attempt < 4 && !streamDone && !controller.signal.aborted && live.current === scope; attempt++) {
         if (attempt > 0) await sleep(Math.min(4000, 1000 * attempt));
         if (controller.signal.aborted || live.current !== scope) return;
+        const attemptController = new AbortController();
+        const onOuterAbort = () => attemptController.abort(controller.signal.reason);
+        controller.signal.addEventListener('abort', onOuterAbort, { once: true });
+        let idleTimer: number | undefined;
+        let activeReader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+        const clearIdleTimer = () => {
+          if (idleTimer !== undefined) {
+            window.clearTimeout(idleTimer);
+            idleTimer = undefined;
+          }
+        };
+        const resetIdleTimer = () => {
+          clearIdleTimer();
+          idleTimer = window.setTimeout(() => {
+            attemptController.abort(new Error('sse idle timeout'));
+            void activeReader?.cancel?.().catch(() => {});
+          }, SSE_IDLE_TIMEOUT_MS);
+        };
+        const readChunkWithAbort = (reader: ReadableStreamDefaultReader<Uint8Array>) => new Promise<ReadableStreamReadResult<Uint8Array>>((resolve, reject) => {
+          if (attemptController.signal.aborted) { reject(attemptController.signal.reason ?? new Error('aborted')); return; }
+          const onAbort = () => reject(attemptController.signal.reason ?? new Error('aborted'));
+          attemptController.signal.addEventListener('abort', onAbort, { once: true });
+          void reader.read().then(
+            result => { attemptController.signal.removeEventListener('abort', onAbort); resolve(result); },
+            err => { attemptController.signal.removeEventListener('abort', onAbort); reject(err); },
+          );
+        });
         try {
+          resetIdleTimer();
           const res = await fetch(url, {
-            signal: controller.signal,
+            signal: attemptController.signal,
             headers: { ...getAuthHeaders(), Accept: 'text/event-stream' },
             credentials: 'include',
           });
-          if ([401, 403, 404].includes(res.status)) return;
-          if (!res.ok || !res.body?.getReader || !res.headers?.get?.('content-type')?.includes('text/event-stream')) continue;
+          if ([401, 403, 404].includes(res.status)) { markSse('degraded'); return; }
+          if (!res.ok || !res.body?.getReader || !res.headers?.get?.('content-type')?.includes('text/event-stream')) {
+            markSse('degraded');
+            continue;
+          }
+          markSse('healthy');
+          resetIdleTimer();
           // 重连成功后服务端会先补发当前完整缓冲快照；清空本地旧缓冲避免整段正文重复拼接
           if (attempt > 0) {
             setStreamedResults(old => {
@@ -368,6 +438,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
             });
           }
           const reader = res.body.getReader();
+          activeReader = reader;
           const decoder = new TextDecoder();
           let buf = '';
           const processBlock = (block: string) => {
@@ -391,20 +462,23 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
               setStreamedResults(old => { const next = { ...old }; delete next[taskId]; return next; });
             } else if (eventName === 'done') {
               streamDone = true;
+              clearIdleTimer();
               setStreamedResults(old => { const next = { ...old }; delete next[taskId]; return next; });
               setStreamedStatuses(old => { if (!(taskId in old)) return old; const next = { ...old }; delete next[taskId]; return next; });
               void readCoworkTask(base, taskId, controller.signal)
                 .then(next => {
                   if (!controller.signal.aborted && live.current === scope) {
                     setTasks(old => old.map(t => mergeTaskUpdate(t, next)));
-                    window.dispatchEvent(new Event('bambook:agent-task-update'));
+                    emitTaskUpdate();
+                    if (COWORK_POLLING_STATES.includes(next.state)) markSse('degraded');
                   }
                 })
-                .catch(() => {});
+                .catch(() => { markSse('degraded'); });
             }
           };
           while (!streamDone) {
-            const { done, value } = await reader.read();
+            const { done, value } = await readChunkWithAbort(reader);
+            if (value?.byteLength) resetIdleTimer();
             if (value) buf += decoder.decode(value, { stream: !done }).replace(/\r\n/g, '\n');
             let idx = buf.indexOf('\n\n');
             while (idx >= 0) {
@@ -417,11 +491,20 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
               break;
             }
           }
-        } catch { /* 流连接中断时静默退避重连，同时由下方轮询兜底 */ }
+          if (!streamDone) markSse('degraded');
+        } catch {
+          /* 流连接中断或 45s 无任何字节看门狗触发时静默退避重连，同时由下方 >=3s 轮询兜底 */
+          if (!streamDone) markSse('degraded');
+        } finally {
+          clearIdleTimer();
+          controller.signal.removeEventListener('abort', onOuterAbort);
+        }
       }
+      if (!streamDone) markSse('degraded');
     })();
     return () => {
       controller.abort();
+      setSseState(old => (old?.taskId === taskId ? null : old));
       setStreamedResults(old => {
         if (!(taskId in old)) return old;
         const next = { ...old };
@@ -435,23 +518,55 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
         return next;
       });
     };
-  }, [foregroundId, base, available, scope]);
+  }, [foregroundId, base, available, scope, emitTaskUpdate]);
+  // 前台 queued/running 兜底轮询：SSE 健康连接期间暂停，仅在断流/重连/不支持 SSE 或握手超时时以 >= 3000ms 兜底。
   React.useEffect(() => {
-    if ((!foregroundId && !backgroundIds) || !base || !available) return;
+    if (!foregroundId || foregroundSseStatus === 'healthy' || !base || !available) return;
     const controller = new AbortController();
-    const background = backgroundIds ? backgroundIds.split(',') : [];
-    const inFlight = new Set<string>();
-    const retry = new Map<string, { delay: number; at: number }>();
-    let lastBackground = 0;
+    const taskId = foregroundId;
+    let inFlight = false;
+    let retry: { delay: number; at: number } | undefined;
     const poll = () => {
       if (controller.signal.aborted || live.current !== scope || document.visibilityState === 'hidden') return;
-      const ids = foregroundId ? [foregroundId] : [];
       const now = Date.now();
-      if (background.length && now - lastBackground >= 3000) {
-        ids.push(...background);
-        lastBackground = now;
-      }
-      for (const id of ids) {
+      if (inFlight || now < (retry?.at ?? 0)) return;
+      inFlight = true;
+      void readCoworkTask(base, taskId, controller.signal)
+        .then(next => {
+          if (controller.signal.aborted || live.current !== scope) return;
+          retry = undefined;
+          setTasks(old => old.map(task => mergeTaskUpdate(task, next)));
+          if (progressId === taskId) setStaleTask(old => old?.scope === scope && old.id === taskId ? undefined : old);
+        })
+        .catch(() => {
+          if (controller.signal.aborted || live.current !== scope) return;
+          const delay = retry ? Math.min(TASK_RETRY_MAX_MS, retry.delay * 2) : TASK_RETRY_INTERVAL_MS;
+          retry = { delay, at: Date.now() + delay };
+          if (progressId === taskId) setStaleTask(old => old?.scope === scope && old.id === taskId ? old : { scope, id: taskId });
+        })
+        .finally(() => { inFlight = false; });
+    };
+    const refreshVisible = () => { if (foregroundSseStatus === 'degraded') void poll(); };
+    const timer = window.setInterval(() => void poll(), FOREGROUND_FALLBACK_POLL_MS);
+    document.addEventListener('visibilitychange', refreshVisible);
+    if (foregroundSseStatus === 'degraded') void poll();
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refreshVisible);
+    };
+  }, [foregroundId, foregroundSseStatus, progressId, base, available, scope]);
+  // 后台 queued/running 任务按 3000ms 跟进；waiting_* 不进入高频逐任务轮询。
+  React.useEffect(() => {
+    if (!backgroundIds || !base || !available) return;
+    const controller = new AbortController();
+    const background = backgroundIds.split(',');
+    const inFlight = new Set<string>();
+    const retry = new Map<string, { delay: number; at: number }>();
+    const poll = () => {
+      if (controller.signal.aborted || live.current !== scope || document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      for (const id of background) {
         if (inFlight.has(id) || now < (retry.get(id)?.at ?? 0)) continue;
         inFlight.add(id);
         void readCoworkTask(base, id, controller.signal)
@@ -471,8 +586,8 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
           .finally(() => inFlight.delete(id));
       }
     };
-    const refreshVisible = () => { lastBackground = 0; void poll(); };
-    const timer = window.setInterval(() => void poll(), foregroundId ? 600 : 3000);
+    const refreshVisible = () => void poll();
+    const timer = window.setInterval(() => void poll(), BACKGROUND_POLL_MS);
     document.addEventListener('visibilitychange', refreshVisible);
     void poll();
     return () => {
@@ -480,7 +595,50 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', refreshVisible);
     };
-  }, [foregroundId, backgroundIds, progressId, base, available, scope]);
+  }, [backgroundIds, progressId, base, available, scope]);
+  // waiting_time / waiting_condition / waiting_human 移出高频 3s 逐任务轮询，改为 15s 低频兜底 + 到点一次性唤醒 + 事件/聚焦驱动刷新。
+  React.useEffect(() => {
+    if (!waitingIds || !base || !available) return;
+    const controller = new AbortController();
+    const ids = waitingIds.split(',');
+    const inFlight = new Set<string>();
+    const refreshWaiting = () => {
+      if (controller.signal.aborted || live.current !== scope || document.visibilityState === 'hidden') return;
+      for (const id of ids) {
+        if (inFlight.has(id)) continue;
+        inFlight.add(id);
+        void readCoworkTask(base, id, controller.signal)
+          .then(next => {
+            if (controller.signal.aborted || live.current !== scope) return;
+            setTasks(old => old.map(task => mergeTaskUpdate(task, next)));
+            if (progressId === id) setStaleTask(old => old?.scope === scope && old.id === id ? undefined : old);
+          })
+          .catch(() => { /* waiting_* 刷新失败保持静默，等待下次事件或低频兜底 */ })
+          .finally(() => inFlight.delete(id));
+      }
+    };
+    const onExternalUpdate = () => { if (!localDispatching.current) refreshWaiting(); };
+    const onVisibleWake = () => { if (document.visibilityState !== 'hidden') refreshWaiting(); };
+    const timer = window.setInterval(refreshWaiting, WAITING_POLL_INTERVAL_MS);
+    let scheduledTimer: number | undefined;
+    if (nextWaitingWakeAt !== undefined) {
+      const remaining = nextWaitingWakeAt - Date.now();
+      if (remaining > 0 && remaining < WAITING_POLL_INTERVAL_MS) {
+        scheduledTimer = window.setTimeout(refreshWaiting, Math.max(WAITING_WAKE_MIN_MS, remaining));
+      }
+    }
+    window.addEventListener('bambook:agent-task-update', onExternalUpdate);
+    window.addEventListener('focus', onVisibleWake);
+    document.addEventListener('visibilitychange', onVisibleWake);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      if (scheduledTimer !== undefined) window.clearTimeout(scheduledTimer);
+      window.removeEventListener('bambook:agent-task-update', onExternalUpdate);
+      window.removeEventListener('focus', onVisibleWake);
+      document.removeEventListener('visibilitychange', onVisibleWake);
+    };
+  }, [waitingIds, nextWaitingWakeAt, progressId, base, available, scope]);
   const send = async (text: string, history: AgentTaskView[] = [], conversationId?: string, intentRefs:AgentTaskIntentRef[]=[], files:File[]=[], attachmentRefs:ReadonlyArray<TaskAttachmentRef>=[]): Promise<AgentTaskView | null> => {
     const message = text.trim();
     if (!message || sendRequest.current || receiptRead.current || !base || loading || checkingAvailability || error || !available) return null;
@@ -538,7 +696,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       setTasks(old => old.some(task => task.id === item.id)
         ? old.map(task => mergeTaskUpdate(task,item))
         : [...old,item]);
-      window.dispatchEvent(new Event('bambook:agent-task-update'));
+      emitTaskUpdate();
       return item;
     } catch (e) {
       if (isCurrent()) {
@@ -617,7 +775,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       if (!isCurrent()) return;
       applyTaskUpdate(item);
       controlKeys.current.delete(task.id);
-      window.dispatchEvent(new Event('bambook:agent-task-update'));
+      emitTaskUpdate();
     };
 
     try {
@@ -641,7 +799,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
         if (confirmed(latest)) {
           controlKeys.current.delete(task.id);
           error = '';
-          window.dispatchEvent(new Event('bambook:agent-task-update'));
+          emitTaskUpdate();
         }
       } catch { /* The original operation remains available for an exact retry. */ }
     } finally {

@@ -39,3 +39,20 @@ it('expands authorized partial summaries without exposing a full-document downlo
  const state=history(10);state.partialStatements=state.customerStatements!.map(row=>({id:row.id,customerId:row.customerId,statementNo:row.statementNo,asOf:row.asOf,hiddenCount:1,sections:[{currency:'USD',lines:[{invoiceId:'visible-invoice',code:'VISIBLE',open:'5.00'}],hiddenCount:1}]})) as any;state.customerStatements=[];state.files=[];bridge.value.state=state;
  render();expect(rows()).toHaveLength(8);more();expect(rows()).toHaveLength(10);expect(host.textContent).toContain('部分可见');expect(()=>getByRole(host,'button',{name:'下载',exact:true})).toThrow();expect(bridge.value.run).not.toHaveBeenCalled();expect(bridge.value.downloadFile).not.toHaveBeenCalled();
 });
+it('closes the pre-opened blank popup window when opening a statement fails with a network error',async()=>{
+ const fakeWin={close:vi.fn(),location:{href:''}} as unknown as Window;
+ const openSpy=vi.spyOn(window,'open').mockReturnValue(fakeWin);
+ const fetchSpy=vi.spyOn(globalThis,'fetch').mockRejectedValue(new Error('网络中断'));
+ bridge.value.fileUrl=(file:{id:string})=>`/api/files/${file.id}`;
+ try{
+  render();
+  await act(async()=>{within(rows()[0]).getByRole('button',{name:'打开',exact:true}).click();await Promise.resolve();await Promise.resolve();});
+  expect(openSpy).toHaveBeenCalledWith('','_blank');
+  expect(fetchSpy).toHaveBeenCalledTimes(1);
+  expect(fakeWin.close).toHaveBeenCalledTimes(1);
+  expect(document.body.textContent).toContain('网络中断');
+ }finally{
+  openSpy.mockRestore();
+  fetchSpy.mockRestore();
+ }
+});
