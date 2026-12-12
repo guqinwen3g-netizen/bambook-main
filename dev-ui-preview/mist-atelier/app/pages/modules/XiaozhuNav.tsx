@@ -18,9 +18,59 @@ const RISK_TONE: Record<string, Tone> = { low: 'neutral', medium: 'warn', high: 
 export function useAutomationRules(workspaceId: string | undefined, enabled: boolean, reloadKey: unknown) {
   const base = workspaceId ? '/api/mist/workspaces/' + encodeURIComponent(workspaceId) + '/agent-automations' : '';
   const [rules, setRules] = React.useState<AutomationRule[]>([]);
-  const load = React.useCallback(async () => { if (!base || !enabled) return; try { setRules(((await mistApiRequest(base)) as { items: AutomationRule[] }).items); } catch { /* 规则读不到时只少一个计数，不影响对话 */ } }, [base, enabled]);
-  React.useEffect(() => { setRules([]); void load(); const timer = setInterval(() => { if (document.visibilityState !== 'hidden') void load(); }, 15_000); return () => clearInterval(timer); }, [load, reloadKey]);
-  return { rules, reload: load };
+  const seqRef = React.useRef(0);
+  const inFlightRef = React.useRef(0);
+  const mountedRef = React.useRef(true);
+  const enabledRef = React.useRef(enabled);
+  enabledRef.current = enabled;
+
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      seqRef.current += 1;
+    };
+  }, []);
+
+  const runLoad = React.useCallback(async (isCancelled?: () => boolean) => {
+    const seq = ++seqRef.current;
+    if (!base || !enabled) return;
+    inFlightRef.current += 1;
+    try {
+      const data = (await mistApiRequest(base)) as { items?: AutomationRule[] };
+      if (!mountedRef.current || !enabledRef.current || isCancelled?.() || seq !== seqRef.current) return;
+      setRules(Array.isArray(data?.items) ? data.items : []);
+    } catch {
+      /* 规则读不到时只少一个计数，不影响对话 */
+    } finally {
+      inFlightRef.current = Math.max(0, inFlightRef.current - 1);
+    }
+  }, [base, enabled]);
+
+  React.useEffect(() => {
+    let cancelled = false;
+    seqRef.current += 1;
+    setRules([]);
+    if (!base || !enabled) {
+      return () => {
+        cancelled = true;
+        seqRef.current += 1;
+      };
+    }
+    void runLoad(() => cancelled);
+    const timer = setInterval(() => {
+      if (cancelled || document.visibilityState === 'hidden' || inFlightRef.current > 0) return;
+      void runLoad(() => cancelled);
+    }, 15_000);
+    return () => {
+      cancelled = true;
+      seqRef.current += 1;
+      clearInterval(timer);
+    };
+  }, [base, enabled, reloadKey, runLoad]);
+
+  const reload = React.useCallback(() => runLoad(), [runLoad]);
+  return { rules, reload };
 }
 
 const DAY = 86_400_000;

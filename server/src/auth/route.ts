@@ -159,7 +159,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
   router.post('/login', asyncHandler(async (req: Request, res: Response) => {
     const { email, identifier, password } = req.body || {};
     const loginIdentifier = normalizeLoginIdentifier(identifier || email);
-    if (!loginIdentifier || !password) {
+    if (!loginIdentifier || typeof password !== 'string' || !password) {
       return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: 'Name/email and password are required.' });
     }
 
@@ -184,23 +184,104 @@ export function createAuthRouter(options: AuthRouterOptions) {
 
     const normalizedEmail = normalizeEmail(loginIdentifier);
     const looksLikeEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail);
-    const user = await options.prisma.userAccount.findFirst({
-      where: {
-        deletedAt: null,
-        OR: looksLikeEmail
-          ? [{ email: { equals: normalizedEmail, mode: 'insensitive' } }]
-          : [
-              { displayName: { equals: loginIdentifier, mode: 'insensitive' } },
-              { email: { equals: normalizedEmail, mode: 'insensitive' } },
-            ],
-      },
-      include: { roles: { include: { department: true, role: { include: { permissions: { include: { permission: true } } } } } }, primaryDepartment: true },
-    });
+    const loginUserInclude = {
+      roles: { include: { department: true, role: { include: { permissions: { include: { permission: true } } } } } },
+      primaryDepartment: true,
+    };
+
+    let user: any = null;
+    let passwordVerified = false;
+    const MAX_DISPLAY_NAME_LOGIN_CANDIDATES = 5;
+    if (looksLikeEmail) {
+      user = await options.prisma.userAccount.findFirst({
+        where: {
+          deletedAt: null,
+          OR: [{ email: { equals: normalizedEmail, mode: 'insensitive' } }],
+        },
+        include: loginUserInclude,
+      });
+    } else {
+      const identifierOr = [
+        { displayName: { equals: loginIdentifier, mode: 'insensitive' as const } },
+        { email: { equals: normalizedEmail, mode: 'insensitive' as const } },
+      ];
+      if (typeof (options.prisma.userAccount as any).findMany === 'function') {
+        // 按姓名登录两阶段查询（按创建时间升序 + id 升序确定性排序，有界窗口 take: 5）：
+        // 1) 优先仅匹配最早创建的 5 个 active 账号，绝不在验密前因重名返回 409，也不设 >5 的 401 悬崖：
+        //    - 既防止攻击者批量注册活跃同名空壳号把老老板挤出登录窗口（后注册账号永远排在老账号之后）；
+        //    - 也防止无密码跨租户探测某姓名是否已有其他活跃账号（存在性 Oracle）；
+        //    - 仅对窗口内活跃候选逐个验密：恰好 1 个通过→登录该账号；0 个通过→统一 401+记限流；
+        //      >=2 个通过（仅持正确密码者可见）→返回 409 提示改用邮箱登录，彻底杜绝串号；
+        //      超过 5 个同名的极端场景下，第 6 个以后账号可直接使用邮箱登录。
+        const activeMatches = await options.prisma.userAccount.findMany({
+          where: { deletedAt: null, status: 'active', OR: identifierOr },
+          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+          take: MAX_DISPLAY_NAME_LOGIN_CANDIDATES,
+          include: loginUserInclude,
+        });
+        if (activeMatches.length === 1) {
+          user = activeMatches[0];
+        } else if (activeMatches.length > 1) {
+          const verifiedMatches: any[] = [];
+          for (const candidate of activeMatches) {
+            if (!candidate.passwordHash) continue;
+            if (await auth.verifyPassword(password, candidate.passwordHash)) {
+              verifiedMatches.push(candidate);
+            }
+          }
+          if (verifiedMatches.length >= 2) {
+            loginIpRateLimiter?.recordFailure(ipRateLimitKey);
+            return res.status(409).json({
+              ok: false,
+              error: 'AMBIGUOUS_LOGIN_IDENTIFIER',
+              message: '存在重名账号，请使用邮箱登录。',
+            });
+          }
+          if (verifiedMatches.length === 1) {
+            user = verifiedMatches[0];
+            passwordVerified = true;
+          } else {
+            loginRateLimiter?.recordFailure(rateLimitKey);
+            loginIpRateLimiter?.recordFailure(ipRateLimitKey);
+            return res.status(401).json({ ok: false, error: 'INVALID_CREDENTIALS', message: '姓名/邮箱或密码不正确。' });
+          }
+        } else {
+          // 2) 无活跃同名时再查非活跃账号：仅当唯一命中时进入先验密码流程（密码正确后才展示具体状态）；
+          //    若存在多个非活跃重名，不提前返回重名提示以免构成无密码探测离职/待审账号的侧信道，统一返回 401。
+          const inactiveMatches = await options.prisma.userAccount.findMany({
+            where: { deletedAt: null, status: { not: 'active' }, OR: identifierOr },
+            orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+            take: 2,
+            include: loginUserInclude,
+          });
+          if (inactiveMatches.length === 1) {
+            user = inactiveMatches[0];
+          }
+        }
+      } else {
+        user = await options.prisma.userAccount.findFirst({
+          where: { deletedAt: null, OR: identifierOr },
+          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+          include: loginUserInclude,
+        });
+      }
+    }
 
     if (!user || !user.passwordHash) {
       loginRateLimiter?.recordFailure(rateLimitKey);
       loginIpRateLimiter?.recordFailure(ipRateLimitKey);
       return res.status(401).json({ ok: false, error: 'INVALID_CREDENTIALS', message: '姓名/邮箱或密码不正确。' });
+    }
+
+    // 先验证密码，再检查账号状态：密码错误统一记限流并返回 INVALID_CREDENTIALS，
+    // 绝不在未验密码前泄露 pending / rejected / disabled 状态，杜绝无密码批量枚举。
+    if (!passwordVerified) {
+      const valid = await auth.verifyPassword(password, user.passwordHash);
+      if (!valid) {
+        loginRateLimiter?.recordFailure(rateLimitKey);
+        loginIpRateLimiter?.recordFailure(ipRateLimitKey);
+        return res.status(401).json({ ok: false, error: 'INVALID_CREDENTIALS', message: '姓名/邮箱或密码不正确。' });
+      }
     }
 
     if (user.status === 'pending') {
@@ -216,14 +297,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
       return res.status(403).json({ ok: false, error: 'INACTIVE', message: '账号当前不可用。' });
     }
 
-    const valid = await auth.verifyPassword(password, user.passwordHash);
-    if (!valid) {
-      loginRateLimiter?.recordFailure(rateLimitKey);
-      loginIpRateLimiter?.recordFailure(ipRateLimitKey);
-      return res.status(401).json({ ok: false, error: 'INVALID_CREDENTIALS', message: '姓名/邮箱或密码不正确。' });
-    }
-
-    // 登录成功：清除该 IP+账号的失败计数
+    // 登录密码与账号状态均通过：清除该 IP+账号的失败计数
     loginRateLimiter?.reset(rateLimitKey);
 
     // 平台管理入口与公司登录入口分开（2026-10-26 用户定案）：平台账号只能从平台入口登录，公司账号只能从公司入口登录。

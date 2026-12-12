@@ -1,15 +1,28 @@
 import { Router } from 'express';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 import type { PrismaClient } from '@prisma/client';
 import { buildAccountAccessEmail, createEmailService, type EmailService } from './email';
 import { createAuthService } from './service';
 import { invalidateAccountStatusCache } from './accountStatusGuard';
 import { createLoginRateLimiter } from './loginRateLimiter';
 import { passwordProblem } from './passwordPolicy';
+import { logger } from '../lib/logger';
 
 type Kind = 'invite' | 'recovery';
 export type Delivery = { status: 'sent' | 'unconfirmed' | 'unavailable' | 'cooldown'; message: string };
-export type AccountAccessOptions = { email?: EmailService; publicUrl?: string; platformPublicUrl?: string };
+export type AccountAccessOptions = {
+  email?: EmailService;
+  publicUrl?: string;
+  platformPublicUrl?: string;
+  /**
+   * 找回密码公开入口 POST /request 的统一响应时间窗（毫秒，默认 150ms）。
+   * 用于抹平「不存在/停用邮箱秒返」与「合格邮箱同步等待外部 SMTP」之间的时延枚举差：
+   * 窗口内未完成的邮件投递自动转后台继续送达与记审计，所有分支按同一时间窗收敛返回。
+   */
+  requestTimingFloorMs?: number;
+};
+const DEFAULT_REQUEST_TIMING_FLOOR_MS = 150;
 const purpose = (kind:Kind) => `account-access-${kind}`;
 const hash = (value:string) => createHash('sha256').update(value).digest('hex');
 const meta = (value:unknown):any => value && typeof value==='object' && !Array.isArray(value) ? value : {};
@@ -89,14 +102,29 @@ export function createAccountAccessService(db:PrismaClient, options:AccountAcces
 }
 export function accountAccessRouter(db:PrismaClient,options:AccountAccessOptions={}) {
  const router=Router(),service=createAccountAccessService(db,options),limiter=createLoginRateLimiter({maxFailures:8,windowMs:15*60000}),traffic=createLoginRateLimiter({maxFailures:60,windowMs:15*60000});
+ const timingFloorMs=typeof options.requestTimingFloorMs==='number'&&Number.isFinite(options.requestTimingFloorMs)&&options.requestTimingFloorMs>=0?options.requestTimingFloorMs:DEFAULT_REQUEST_TIMING_FLOOR_MS;
  router.post('/request',async(req,res,next)=>{try{
   const address=typeof req.body?.email==='string'?req.body.email.trim().toLowerCase():'';
   if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)||address.length>254)return res.status(400).json({ok:false,message:'请填写有效的工作邮箱。'});
   const trafficLimit=traffic.recordFailure(req.ip||'unknown'),addressLimit=trafficLimit.blocked?{blocked:false as const}:limiter.recordFailure('request:'+req.ip+':'+address);
   if(trafficLimit.blocked||addressLimit.blocked){const retryAfterSeconds=Math.ceil(Math.max(trafficLimit.blocked?trafficLimit.retryAfterMs:0,addressLimit.blocked?addressLimit.retryAfterMs:0)/1000);return res.set('Retry-After',String(retryAfterSeconds)).status(429).json({ok:false,code:'RATE_LIMITED',retryAfterSeconds,message:'操作频繁，请稍后重试。'});}
   if(!service.available())return res.status(503).json({ok:false,message:'邮件服务暂不可用，请稍后重试。'});
+  const startedAt=performance.now();
   const user=await db.userAccount.findFirst({where:{email:{equals:address,mode:'insensitive'}},include:accountInclude});
-  if(eligible(user))await service.deliver(user!.id,'recovery');
+  if(eligible(user)){
+   const deliveryTask=service.deliver(user!.id,'recovery').catch(err=>{
+    logger.warn('[account-access] background recovery delivery failed',{userId:user!.id,error:err instanceof Error?err.message:String(err)});
+   });
+   if(timingFloorMs>0){
+    const remainingMs=Math.ceil(startedAt+timingFloorMs-performance.now());
+    if(remainingMs>0)await new Promise<void>(resolve=>setTimeout(resolve,remainingMs));
+   }else{
+    await deliveryTask;
+   }
+  }else if(timingFloorMs>0){
+   const remainingMs=Math.ceil(startedAt+timingFloorMs-performance.now());
+   if(remainingMs>0)await new Promise<void>(resolve=>setTimeout(resolve,remainingMs));
+  }
   return res.json({ok:true,retryAfterSeconds:60,message:'申请已提交，请查收邮件。'});
  }catch(e){next(e);}});
  router.post('/complete',async(req,res,next)=>{try{

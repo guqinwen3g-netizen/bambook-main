@@ -2,14 +2,16 @@
 import React,{act} from 'react';import {createRoot,type Root} from 'react-dom/client';import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import {getByRole} from '@testing-library/dom';
 import {MistRoot} from '../../../../../components/mist';
-import {XiaozhuNav,XiaozhuProposalList} from './XiaozhuNav';
+const api=vi.hoisted(()=>({request:vi.fn()}));
+vi.mock('../../runtime/workspace',()=>({mistApiRequest:api.request,useMistWorkspace:()=>{throw new Error('no workspace');}}));
+import {XiaozhuNav,XiaozhuProposalList,useAutomationRules} from './XiaozhuNav';
 import {conversationsOf} from '../../runtime/xiaozhuCowork';
 let host:HTMLDivElement,root:Root;
 const task=(o:any)=>({id:o.id,name:o.text,instructions:o.text,state:'succeeded',createdAt:o.at,updatedAt:o.at,result:'好',...o});
 const props=(o:any={})=>({conversations:[],activeId:'',onSelect:vi.fn(),onNew:vi.fn(),confirmCount:0,runningCount:0,ruleCount:0,draftCount:0,onOpenConfirm:vi.fn(),onOpenTasks:vi.fn(),onOpenRules:vi.fn(),onOpenDrafts:vi.fn(),now:new Date('2026-11-09T12:00:00'),...o});
 const paint=(node:React.ReactNode)=>act(async()=>root.render(<MistRoot>{node}</MistRoot>));
-beforeEach(()=>{(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;host=document.createElement('div');document.body.append(host);root=createRoot(host);});
-afterEach(()=>{act(()=>root.unmount());host.remove();});
+beforeEach(()=>{(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;api.request.mockReset();host=document.createElement('div');document.body.append(host);root=createRoot(host);});
+afterEach(()=>{act(()=>root.unmount());host.remove();vi.useRealTimers();});
 it('groups requests by conversation, newest first, and keeps old unnumbered requests together when close in time',()=>{
   const list=conversationsOf([task({id:'a',text:'交期',at:'2026-11-09T09:00:00Z',conversationId:'conv_aaaaaaaa'}),task({id:'b',text:'继续',at:'2026-11-09T09:05:00Z',conversationId:'conv_aaaaaaaa'}),task({id:'c',text:'邮件',at:'2026-11-09T10:00:00Z',conversationId:'conv_bbbbbbbb'}),task({id:'d',text:'旧一',at:'2026-11-01T09:00:00Z'}),task({id:'e',text:'旧二',at:'2026-11-01T09:10:00Z'}),task({id:'f',text:'旧三',at:'2026-11-01T12:00:00Z'})] as any);
   expect(list.map(c=>[c.title,c.tasks.length])).toEqual([['邮件',1],['交期',2],['旧三',1],['旧一',2]]);
@@ -32,4 +34,57 @@ it('shows counts on the entries and opens each one',async()=>{
 it('lists pending confirmations with their risk',async()=>{
   const open=vi.fn();await paint(<XiaozhuProposalList proposals={[{id:'p1',state:'pending',command:{type:'finance.payment.save',payload:{}},summary:['登记付款 100 USD']}] as any} onOpen={open}/>);
   expect(host.textContent).toContain('高风险');await act(async()=>(host.querySelector('.mist-xz-item') as HTMLButtonElement).click());expect(open).toHaveBeenCalledWith('p1');
+});
+
+it('drops stale responses, avoids overlapping polls, and ignores late writes after disable or unmount in useAutomationRules',async()=>{
+  vi.useFakeTimers();
+  const deferred:Array<(value:any)=>void>=[];
+  api.request.mockImplementation(()=>new Promise(resolve=>{deferred.push(resolve);}));
+  let latestRules:any[]=[];
+  function Harness({workspaceId,enabled,reloadKey}:{workspaceId?:string;enabled:boolean;reloadKey:number}){
+    const {rules}=useAutomationRules(workspaceId,enabled,reloadKey);
+    latestRules=rules;
+    return <span data-count={rules.length}>{rules.map(r=>r.name).join(',')}</span>;
+  }
+
+  // 1. Slow poll must not overlap when 15s interval ticks while request #1 is still in flight
+  await paint(<Harness workspaceId="ws-1" enabled={true} reloadKey={1}/>);
+  expect(api.request).toHaveBeenCalledTimes(1);
+  await act(async()=>{vi.advanceTimersByTime(30_000);});
+  expect(api.request).toHaveBeenCalledTimes(1);
+
+  // 2. Out-of-order response: reloadKey triggers request #2; #2 resolves before #1, then #1 arrives late and is dropped
+  await paint(<Harness workspaceId="ws-1" enabled={true} reloadKey={2}/>);
+  expect(api.request).toHaveBeenCalledTimes(2);
+  await act(async()=>{
+    deferred[1]({items:[{id:'r-new',name:'新规则',trigger:'daily',time:'09:00',instructions:'',enabled:true,version:1,runs:[]}]});
+    await Promise.resolve();
+  });
+  expect(latestRules.map(r=>r.name)).toEqual(['新规则']);
+  await act(async()=>{
+    deferred[0]({items:[{id:'r-old',name:'旧规则',trigger:'daily',time:'08:00',instructions:'',enabled:true,version:1,runs:[]}]});
+    await Promise.resolve();
+  });
+  expect(latestRules.map(r=>r.name)).toEqual(['新规则']);
+
+  // 3. Disabling enabled drops late in-flight response
+  await paint(<Harness workspaceId="ws-1" enabled={true} reloadKey={3}/>);
+  expect(deferred).toHaveLength(3);
+  await paint(<Harness workspaceId="ws-1" enabled={false} reloadKey={3}/>);
+  expect(latestRules).toEqual([]);
+  await act(async()=>{
+    deferred[2]({items:[{id:'r-late',name:'关闭后迟到规则',trigger:'daily',time:'10:00',instructions:'',enabled:true,version:1,runs:[]}]});
+    await Promise.resolve();
+  });
+  expect(latestRules).toEqual([]);
+
+  // 4. Unmounting drops late in-flight response cleanly
+  await paint(<Harness workspaceId="ws-1" enabled={true} reloadKey={4}/>);
+  expect(deferred).toHaveLength(4);
+  act(()=>root.unmount());
+  await act(async()=>{
+    deferred[3]({items:[{id:'r-unmount',name:'卸载后迟到规则',trigger:'daily',time:'11:00',instructions:'',enabled:true,version:1,runs:[]}]});
+    await Promise.resolve();
+  });
+  expect(latestRules).toEqual([]);
 });

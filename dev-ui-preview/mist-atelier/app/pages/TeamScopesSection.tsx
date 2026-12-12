@@ -18,20 +18,95 @@ const KINDS: TeamScopeNodeKind[] = ['order', 'quotation', 'development', 'opport
 export const countText = (counts: Record<TeamScopeNodeKind, number> | null | undefined) => counts ? KINDS.map(kind => `${KIND_LABEL[kind]} ${counts[kind] ?? 0}`).join('、') : '未设置范围';
 const blank = (): Condition => ({ customerId: '', line: '', season: '', supplierId: '' });
 const compact = (c: Condition) => Object.fromEntries(Object.entries(c).filter(([, value]) => value.trim())) as Partial<Condition>;
+const scopeFingerprint = (scope: MistTeamScope | null | undefined) => {
+  if (!scope) return 'none';
+  return JSON.stringify({
+    updatedAt: scope.updatedAt ?? '',
+    updatedById: scope.updatedById ?? '',
+    conditions: (scope.conditions ?? []).map(c => ({
+      customerId: c.customerId ?? '',
+      line: c.line ?? '',
+      season: c.season ?? '',
+      supplierId: c.supplierId ?? '',
+    })),
+    picks: (scope.picks ?? []).map(r => `${r.kind}:${r.id}`),
+    exclusions: (scope.exclusions ?? []).map(r => `${r.kind}:${r.id}`),
+    historyLen: scope.history?.length ?? 0,
+    lastHistoryAt: scope.history?.[0]?.at ?? '',
+  });
+};
+const SCOPE_CONFLICT_MESSAGE = '规则已更新，请核对后重试';
 
 export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { canEdit: boolean; initialTeamId?: string; onReturnToTeam?: (teamId: string) => void }) {
   const workspace = useMistWorkspace(), state = workspace.state, id = workspace.workspace?.id;
   const [rows, setRows] = React.useState<Row[] | null>(null), [error, setError] = React.useState(''), [teamId, setTeamId] = React.useState('');
   const [conditions, setConditions] = React.useState<Condition[]>([]), [picks, setPicks] = React.useState<TeamScopeRef[]>([]), [exclusions, setExclusions] = React.useState<TeamScopeRef[]>([]), [note, setNote] = React.useState('');
   const [preview, setPreview] = React.useState<TeamScopePreview | null>(null), [previewError, setPreviewError] = React.useState(''), [busy, setBusy] = React.useState(false);
-  const load = React.useCallback(async () => {
-    if (!id) return; setError('');
-    try { const data = await mistApiRequest(`/api/mist/workspaces/${encodeURIComponent(id)}/team-scopes`); setRows(Array.isArray(data?.teams) ? data.teams : []); }
-    catch (failure) { setError(failure instanceof Error ? failure.message : '小组范围读取失败'); setRows([]); }
+  const [conflict, setConflict] = React.useState('');
+  const mountedRef = React.useRef(true);
+  const loadSeqRef = React.useRef(0);
+  const workspaceIdRef = React.useRef(id);
+  workspaceIdRef.current = id;
+  const teamIdRef = React.useRef(teamId);
+  teamIdRef.current = teamId;
+  const editBaselineRef = React.useRef<{ teamId: string; fingerprint: string } | null>(null);
+  const syncBaselineTeamRef = React.useRef<string | null>(null);
+  const savingRef = React.useRef(false);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      loadSeqRef.current += 1;
+    };
+  }, []);
+  React.useEffect(() => {
+    editBaselineRef.current = null;
+    syncBaselineTeamRef.current = null;
+    setConflict('');
   }, [id]);
+  const reconcileLoadedRows = React.useCallback((nextRows: Row[]) => {
+    const activeTeamId = teamIdRef.current;
+    if (!activeTeamId) return;
+    const latestRow = nextRows.find(row => row.id === activeTeamId);
+    if (syncBaselineTeamRef.current === activeTeamId) {
+      syncBaselineTeamRef.current = null;
+      if (latestRow) {
+        editBaselineRef.current = { teamId: latestRow.id, fingerprint: scopeFingerprint(latestRow.scope) };
+        setConflict('');
+      }
+      return;
+    }
+    if (savingRef.current) return;
+    const baseline = editBaselineRef.current;
+    if (baseline && baseline.teamId === activeTeamId && (!latestRow || scopeFingerprint(latestRow.scope) !== baseline.fingerprint)) {
+      setConflict(SCOPE_CONFLICT_MESSAGE);
+    }
+  }, []);
+  const load = React.useCallback(async (): Promise<Row[] | null> => {
+    const seq = ++loadSeqRef.current;
+    if (!id) return null;
+    setError('');
+    try {
+      const data = await mistApiRequest(`/api/mist/workspaces/${encodeURIComponent(id)}/team-scopes`);
+      if (!mountedRef.current || seq !== loadSeqRef.current) return null;
+      const nextRows: Row[] = Array.isArray(data?.teams) ? data.teams : [];
+      setRows(nextRows);
+      reconcileLoadedRows(nextRows);
+      return nextRows;
+    } catch (failure) {
+      if (!mountedRef.current || seq !== loadSeqRef.current) return null;
+      syncBaselineTeamRef.current = null;
+      setError(failure instanceof Error ? failure.message : '小组范围读取失败');
+      setRows([]);
+      return null;
+    }
+  }, [id, reconcileLoadedRows]);
   React.useEffect(() => { void load(); }, [load, workspace.workspace?.revision]);
   const team = rows?.find(row => row.id === teamId);
   const edit = (row: Row) => {
+    editBaselineRef.current = { teamId: row.id, fingerprint: scopeFingerprint(row.scope) };
+    syncBaselineTeamRef.current = null;
+    setConflict('');
     setTeamId(row.id); setNote(''); setPreview(null); setPreviewError('');
     setConditions((row.scope?.conditions ?? []).map(c => ({ customerId: c.customerId ?? '', line: c.line ?? '', season: c.season ?? '', supplierId: c.supplierId ?? '' })));
     setPicks(row.scope?.picks ?? []); setExclusions(row.scope?.exclusions ?? []);
@@ -70,22 +145,52 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
     </div>
   </Field>;
   const save = async () => {
-    if (!canEdit || busy) return; setBusy(true); setPreviewError('');
-    try { await workspace.run({ type: 'teamScope.save', payload: { ...input, ...(note.trim() ? { note: note.trim() } : {}) } } as any); setNote(''); await load(); }
-    catch (failure) { setPreviewError(failure instanceof Error ? failure.message : '小组范围未保存'); }
-    finally { setBusy(false); }
+    if (!canEdit || busy || savingRef.current || !id || !teamId) return;
+    if (conflict) {
+      setPreviewError(conflict);
+      return;
+    }
+    const targetWorkspaceId = id;
+    const targetTeamId = teamId;
+    const baseline = editBaselineRef.current;
+    savingRef.current = true;
+    setBusy(true);
+    setPreviewError('');
+    try {
+      const checkSeq = ++loadSeqRef.current;
+      const latestData = await mistApiRequest(`/api/mist/workspaces/${encodeURIComponent(targetWorkspaceId)}/team-scopes`);
+      if (!mountedRef.current || workspaceIdRef.current !== targetWorkspaceId || teamIdRef.current !== targetTeamId) return;
+      const latestRows: Row[] = Array.isArray(latestData?.teams) ? latestData.teams : [];
+      if (checkSeq === loadSeqRef.current) setRows(latestRows);
+      const latestRow = latestRows.find(row => row.id === targetTeamId);
+      if (baseline && baseline.teamId === targetTeamId && (!latestRow || scopeFingerprint(latestRow.scope) !== baseline.fingerprint)) {
+        setConflict(SCOPE_CONFLICT_MESSAGE);
+        setPreviewError(SCOPE_CONFLICT_MESSAGE);
+        return;
+      }
+      await workspace.run({ type: 'teamScope.save', payload: { ...input, ...(note.trim() ? { note: note.trim() } : {}) } } as any);
+      if (!mountedRef.current || workspaceIdRef.current !== targetWorkspaceId) return;
+      syncBaselineTeamRef.current = targetTeamId;
+      setNote('');
+      setConflict('');
+      await load();
+    }
+    catch (failure) { if (mountedRef.current) setPreviewError(failure instanceof Error ? failure.message : '小组范围未保存'); }
+    finally { savingRef.current = false; if (mountedRef.current) setBusy(false); }
   };
   return <>
     {onReturnToTeam && team && <Button variant="quiet" size="sm" onClick={() => onReturnToTeam(team.id)}>{uiText('返回小组')}</Button>}
     <FormSection title={uiText('小组范围')}>
       {rows === null && <Skeleton height={64} />}
       {error && <FailureNotice title="小组范围读取失败" detail={error} retry={() => void load()} retryLabel="重新读取" />}
+      {conflict && !team && <Banner tone="warn" title={uiText(conflict)} actions={<Button size="sm" variant="quiet" onClick={() => { setConflict(''); void load(); }}>{uiText('重新读取')}</Button>} />}
       {rows && !rows.length && !error && <p className="mist-note">{uiText('本公司还没有在用的小组。')}</p>}
       {rows?.map(row => <SettingRow key={row.id} title={uiText(row.name)} description={uiText(countText(row.counts))}
         control={<Button size="sm" aria-pressed={row.id === teamId} variant={row.id === teamId ? 'secondary' : 'quiet'} onClick={() => edit(row)}>{uiText(canEdit ? '调整范围' : '查看范围')}</Button>} />)}
     </FormSection>
     {team && <FormSection title={uiText(`${team.name} · 范围条件`)}>
       <div className="mist-col" style={{gap:20}}>
+      {conflict && <Banner tone="warn" title={uiText(conflict)} actions={<Button size="sm" variant="quiet" onClick={() => edit(team)}>{uiText('重新读取')}</Button>} />}
       {conditions.map((c, index) => <FormGrid key={index} cols={3}>
         <Field label={uiText('客户')}><Select aria-label={uiText(`条件 ${index + 1} 客户`)} value={c.customerId} disabled={!canEdit} options={customers} onChange={event => setConditions(list => list.map((x, i) => i === index ? { ...x, customerId: event.target.value } : x))} /></Field>
         <Field label={uiText('业务线')}><Select aria-label={uiText(`条件 ${index + 1} 业务线`)} value={c.line} disabled={!canEdit} options={[{ value: '', label: '不限' }, { value: 'fabric', label: '面料' }, { value: 'garment', label: '成衣' }]} onChange={event => setConditions(list => list.map((x, i) => i === index ? { ...x, line: event.target.value } : x))} /></Field>
@@ -106,7 +211,7 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
       </div>
       {canEdit && <div className="mist-row" style={{alignItems:'end'}}>
         <Field label={uiText('调整说明')}><TextInput aria-label={uiText('调整说明')} value={note} onChange={event => setNote(event.target.value)} /></Field>
-        <Button variant="primary" loading={busy} disabled={busy || !!workspace.pending} onClick={() => void save()}>{uiText('保存范围')}</Button>
+        <Button variant="primary" loading={busy} disabled={busy || !!workspace.pending || !!conflict} onClick={() => void save()}>{uiText('保存范围')}</Button>
       </div>}
       {!!team.scope?.history.length && <div className="mist-col"><b>{uiText('调整记录')}</b>{team.scope.history.slice(0, 20).map(h => <small key={h.at + h.summary}>{businessWhen(h.at)} · {h.actorName} · {uiText(h.summary)}{h.note ? ' · ' + h.note : ''}</small>)}</div>}
       </div>

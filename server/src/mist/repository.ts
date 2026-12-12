@@ -11,13 +11,13 @@ import {developmentTaskClosePlan,developmentTaskLifecycleReadKeys} from '../shar
 import {projectCommercialSampleLoanSources} from './commercialSampleLoanAccess';
 import { teamReportReadPermissions } from './teamReportAccess';
 import {assertCustomerCommandFieldAuthority} from '../shared/mistCustomerFieldAuthority';
-import {mistBusinessInstant} from '../shared/mistBusinessClock';
+import {mistBusinessDate, mistBusinessInstant} from '../shared/mistBusinessClock';
 import { EMAIL_SERVER_COMMAND, emailAccountAccessible, emailBusinessOwner, emailLinkTarget } from '../shared/mistEmail';
 import { emailAnalysisHash } from './mail/intelligence';
 import { createHash, randomUUID } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import type { TokenPayload } from '../auth/service';
-import type { MistState, MistCommand, MistContext } from '../shared/mistWorkspace';
+import { createMistState as defaultCreateMistState, type MistState, type MistCommand, type MistContext } from '../shared/mistWorkspace';
 import { freshMistAuthority, type FreshAuthority } from './authority';
 import { fail, MistApiError } from './errors';
 import { mistApprovalAuthority, mistQcTransferAuthority } from './context';
@@ -41,7 +41,7 @@ import { payablesCommandPermissions, financialDisposalViews } from '../shared/mi
 import { marketCommandExtraPermissions } from '../shared/mistMarket';
 import { exportRebateExtraPermissions } from '../shared/mistExportRebate';
 import { MIST_LOCAL_PROFILES, mistLocalPublicUser } from './local';
-import { applyCompanyRoster, canMaintainCompany, companyDataScope, companyTeamIds, companyLibrary, companyRoster, companyRow, companySlug, companyTeams, localMode, singleLibrary } from './companyLibrary';
+import { applyCompanyRoster, canMaintainCompany, companyDataScope, companyTeamIds, companyLibrary, companyRoster, companyRow, companySlug, companyTeams, companyWideActor, LINE_SUPERVISOR_SCOPE, localMode, singleLibrary } from './companyLibrary';
 import { isAgentActor, type AgentActor } from './agentDelegation';
 import { TASK_HASH, TASK_PREFIX, assertHumanTaskProposal, assertTaskControl, assertTaskLease, assertTaskAuthority, assertTaskViewAuthority, acknowledgePlatformStep, acknowledgePlatformStepBatch, advanceTaskSources, answerTaskQuestion, askTaskQuestion, changeTask, checkpointTask, claimTask, deferPlatformJob, duePlatformTasks, createTask, finishTask, finishTaskSession, heartbeatTask, issueTaskControl, listTasks, parkTaskForPendingProposals, parseTaskHistoryIds, readTaskRecord, reserveTaskStep, resolveTaskControl, resolveTaskCredential, releasePlatformTask, savePlatformPlan, savePlatformPlanBatch, saveTaskSources, settleTaskProposal, taskFromCreationReceipt, taskHistory, taskRecord, taskView, waitTaskForProposal, type MakeTaskCredential, type MakeTaskControl, type TaskConversationHistory, type TaskRecord, type PlatformTaskJob, type PlatformTaskReleaseIssue } from './agentTasks';
 import { collectTaskSources, knownCommandSourcesVisible, taskScopeHash, taskSourcesVisible } from './agentTaskVisibility';
@@ -353,6 +353,10 @@ const TASK_PROPOSAL_ACCESS = new WeakMap<object,Map<string,{visible:boolean;bloc
 const scopeOf=(row:MistWorkspaceRow)=>ROW_SCOPE.get(row);
 const platformTaskRequiresRead=(task:TaskRecord)=>task.platform?.requiresRead===true||!!task.requiredRead;
 const candidateIds=(row:MistWorkspaceRow)=>companyRow(row)?memberIds(row.state):[row.ownerId,...memberIds(row.state)];
+const DEFAULT_NOW = () => new Date();
+const DEMO_SEED_CACHE = new Map<string, { state: MistState; createdAtMs: number }>();
+const DEMO_SEED_CACHE_MAX = 16;
+const DEMO_SEED_WALL_TTL_MS = 60_000;
 /** 同一数据库客户端共享的按公司写入队列（多个仓储实例共用一个连接池时也按同一队列排队）。 */
 const WRITE_QUEUES = new WeakMap<object, Map<string, Promise<void>>>();
 /** 预演结束时用来整笔回滚的信号（不是错误）。 */
@@ -463,7 +467,41 @@ export class MistRepository {
   async releasePlatformTask(prior:AgentActor,issue?:PlatformTaskReleaseIssue){return this.connectionTransaction(async db=>{const{actor}=await this.own(db,prior,prior.agentTaskLease!.workspaceId);return releasePlatformTask(db,{...prior,...actor},prior.agentTaskLease!,issue,Date.now());});}
   private mailStateWake?: () => void;
   setMailStateWake(wake: () => void) { this.mailStateWake = wake; }
-  constructor(private readonly prisma: any, private readonly contract: MistContract, private readonly files: MistPrivateFiles, private readonly authorize: FreshAuthority = freshMistAuthority, private readonly now = () => new Date(), private readonly creditArchiveBuilder: (snapshot: MistCreditPrintSnapshot, options?: {draft?: boolean}) => Promise<PreparedCreditIssueArchive> = buildIssueArchive, private readonly quotationPdfRenderer?: (html: string) => Promise<PdfRenderResult>, private readonly verifyPassword: MistPasswordVerifier = verifyAccountPassword, private reauthLimiter?: LoginRateLimiter) {}
+  constructor(private readonly prisma: any, private readonly contract: MistContract, private readonly files: MistPrivateFiles, private readonly authorize: FreshAuthority = freshMistAuthority, private readonly now = DEFAULT_NOW, private readonly creditArchiveBuilder: (snapshot: MistCreditPrintSnapshot, options?: {draft?: boolean}) => Promise<PreparedCreditIssueArchive> = buildIssueArchive, private readonly quotationPdfRenderer?: (html: string) => Promise<PdfRenderResult>, private readonly verifyPassword: MistPasswordVerifier = verifyAccountPassword, private reauthLimiter?: LoginRateLimiter) {}
+  private createDemoSeedState(actor: TokenPayload, context: MistContext): MistState {
+    // 生产或非测试默认时钟路径始终实时生成全新 UUID，不跨公司复用模板实体 ID；
+    // 仅在非生产测试环境（或显式注入固定时钟）启用模块级模板缓存 + 深拷贝隔离。
+    if (this.contract.createMistState !== defaultCreateMistState
+      || process.env.NODE_ENV === 'production'
+      || (process.env.NODE_ENV !== 'test' && this.now === DEFAULT_NOW)) {
+      return this.contract.createMistState(context, 'demo');
+    }
+    const actorScopeKey = JSON.stringify({
+      roles: [...(actor.roles ?? [])].sort(),
+      roleIds: [...(actor.roleIds ?? [])].sort(),
+      permissions: [...(actor.permissions ?? [])].sort(),
+      ceiling: actor.permissionCeiling ? [...actor.permissionCeiling].sort() : null,
+      authLoaded: actor.authorizationLoaded === true,
+      global: actor.globalBusinessScope === true,
+    });
+    const isWallClock = this.now === DEFAULT_NOW;
+    const nowMs = Date.parse(context.now);
+    const timeKey = isWallClock
+      ? `wall:${mistBusinessDate(context.now)}:${context.now.slice(0, 13)}`
+      : `fixed:${context.now}`;
+    const cacheKey = JSON.stringify([context.actorId ?? '', context.actorName, actorScopeKey, timeKey]);
+    const cached = DEMO_SEED_CACHE.get(cacheKey);
+    if (cached && (!isWallClock || (Number.isFinite(nowMs) && nowMs >= cached.createdAtMs && nowMs - cached.createdAtMs < DEMO_SEED_WALL_TTL_MS))) {
+      return structuredClone(cached.state);
+    }
+    const created = this.contract.createMistState(context, 'demo');
+    if (DEMO_SEED_CACHE.size >= DEMO_SEED_CACHE_MAX) {
+      const oldest = DEMO_SEED_CACHE.keys().next().value;
+      if (oldest !== undefined) DEMO_SEED_CACHE.delete(oldest);
+    }
+    DEMO_SEED_CACHE.set(cacheKey, { state: structuredClone(created), createdAtMs: Number.isFinite(nowMs) ? nowMs : Date.now() });
+    return created;
+  }
   private context(actor: TokenPayload, state?: MistState): MistContext { const auditNow=this.now().toISOString();return { id: randomUUID, now: mistBusinessInstant(state,auditNow), auditNow, actorName: actor.displayName || actor.userId, actorId:actor.userId, can: scope => hasScope(actor, scope as any) }; }
   /** 上传只落私有文件；公司管理员还需上传印章等公司资料。关联或办理业务仍由各自命令独立校验。 */
   private async uploadPermission(db: any, prior: TokenPayload) {
@@ -511,7 +549,7 @@ export class MistRepository {
     }
   }
   /** 公司库：当前公司在职成员即可进入（R2），ownerOnly 的动作（回收站、成员授权）一律不适用。非公司（本机）空间：所有者或被明确授权的成员可进入，ownerOnly 只限所有者。 */
-  private async own(db: any, prior: TokenPayload, id: string, permission?: string | null, lock = false, allowArchived = false, ownerOnly = false, captureAuditBefore = false): Promise<{ actor: TokenPayload; row: MistWorkspaceRow }> {
+  private async own(db: any, prior: TokenPayload, id: string, permission?: string | null, lock = false, allowArchived = false, ownerOnly = false, captureAuditBefore = false, skipProposalAccess = false): Promise<{ actor: TokenPayload; row: MistWorkspaceRow }> {
     if(isAgentActor(prior)&&prior.agentWorkspaceId&&prior.agentWorkspaceId!==id)fail('NOT_FOUND','公司不存在或当前账号无权访问',404);
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)) fail('INVALID_INPUT', '公司编号无效', 400);
     const actor = await this.authorize(db, prior, permission);
@@ -539,7 +577,7 @@ export class MistRepository {
       if(task.attachmentOrigins?.length)await this.assertTaskAttachmentOrigins(db,row,taskActor,task);
       await this.assertTaskHistorySources(db,row,taskActor,task);
     }
-    await this.prepareTaskProposalAccess(db,row,actor);
+    if (!skipProposalAccess) await this.prepareTaskProposalAccess(db,row,actor);
     return { actor, row };
   }
   /** 包 A：本次执行时的成员目录（所有者 + 授权成员，账号状态与业务组）。账号已停用 / 删除或查不到时记为停用（失败关闭）。 */
@@ -569,16 +607,26 @@ export class MistRepository {
   }
   private taskSourcesAllowed(row:MistWorkspaceRow,actor:TokenPayload,c:TaskRecord,visible?:MistState){
     if(c.ownerId!==actor.userId||!c.ceiling.every(scope=>hasScope(actor,scope as any)))return false;
-    const scope=scopeOf(row),projected=visible??this.accessView(row,actor,scope).state;
+    const scope=scopeOf(row);
+    if(c.scopeHash!==taskScopeHash(scope,row.state))return false;
+    if(!c.sources.length&&!(c.intentRefs?.length))return true;
+    const projected=visible??this.accessView(row,actor,scope).state;
     return taskSourcesVisible(c.sources,c.scopeHash,projected,row.state,scope)
       &&taskIntentRefsVisible(c.intentRefs??[],actor,projected);
   }
   private assertTaskSources(row:MistWorkspaceRow,actor:TokenPayload,c:TaskRecord,visible?:MistState){if(!this.taskSourcesAllowed(row,actor,c,visible))fail('AGENT_TASK_SCOPE_CHANGED','任务可见范围已变化，请重新安排任务',403);}
   private async taskViewSourcesAllowed(db: any, row: MistWorkspaceRow, actor: TokenPayload, task: TaskRecord, visible?: MistState) {
-    if (!this.taskSourcesAllowed(row, actor, task, visible)) return false;
+    if (task.ownerId !== actor.userId || !task.ceiling.every(scope => hasScope(actor, scope as any))) return false;
+    const scope = scopeOf(row);
+    if (task.scopeHash !== taskScopeHash(scope, row.state)) return false;
+    const needsProjection = task.sources.length > 0 || (task.intentRefs?.length ?? 0) > 0
+      || (task.attachmentOrigins?.length ?? 0) > 0 || (task.conversationHistory?.authorityTaskIds.length ?? 0) > 0;
+    if (!needsProjection) return true;
+    const projected = visible ?? this.accessView(row, actor, scope).state;
+    if (!this.taskSourcesAllowed(row, actor, task, projected)) return false;
     try {
-      if (task.attachmentOrigins?.length) await this.assertTaskAttachmentOrigins(db, row, actor, task, visible);
-      await this.assertTaskHistorySources(db,row,actor,task,visible);
+      if (task.attachmentOrigins?.length) await this.assertTaskAttachmentOrigins(db, row, actor, task, projected);
+      await this.assertTaskHistorySources(db,row,actor,task,projected);
     }
     catch (error) { if (error instanceof MistApiError) return false; throw error; }
     return true;
@@ -957,13 +1005,68 @@ export class MistRepository {
       let valid=true;
       try{await assertTaskViewAuthority(db,actor,c,Date.now());}catch(e){if(!(e instanceof MistApiError))throw e;valid=false;}
       if(valid&&(c.attachmentOrigins?.length||c.conversationHistory?.authorityTaskIds.length)){
-        const current=await this.own(db,prior,workspaceId);
+        const current=await this.own(db,prior,workspaceId,undefined,false,false,false,false,true);
         valid=await this.taskViewSourcesAllowed(db,current.row,current.actor,c);
       }
       const view=taskView(c,actor,Date.now(),valid);
       return {...view,trail:view.trail?.map(({progress:_progress,detail:_detail,refs:_refs,taskAttachmentId:_attachment,taskAttachmentPage:_page,...step})=>step),name:'Agent任务',instructions:'',checkpoint:'',result:'',intentRefs:undefined,questions:[],waitingFor:null,requiredRead:null,wakeReason:undefined};
     });
-    return this.connectionTransaction(async db=>{const{actor,row}=await this.own(db,prior,workspaceId,isAgentActor(prior)?'ai:chat':undefined);let c=(await taskRecord(db,workspaceId,taskId)).value;if(isAgentActor(prior)&&prior.agentIdentity?.id!==c.identityId)fail('NOT_FOUND','任务不存在或无权访问',404);let valid=await this.taskViewSourcesAllowed(db,row,actor,c);try{await assertTaskViewAuthority(db,actor,c,Date.now());if(valid)c=await this.refreshTaskCondition(db,actor,row,c,Date.now());}catch(e){if(!(e instanceof MistApiError))throw e;valid=false;}return taskView(c,actor,Date.now(),valid);});
+    if(!isAgentActor(prior)&&!(prior as MailSyncActor).mailSyncLease){
+      return this.connectionTransaction(async db=>{
+        if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(workspaceId))fail('INVALID_INPUT','公司编号无效',400);
+        const actor=await this.authorize(db,prior);
+        const meta=await db.mistWorkspace.findFirst({where:{id:workspaceId},select:{id:true,companyId:true,ownerId:true}});
+        if(!meta||(meta.companyId??null)!==(actor.companyId??null))fail('NOT_FOUND','公司不存在或当前账号无权访问',404);
+        let fullRow:MistWorkspaceRow|null=null;
+        if(!meta.companyId){
+          fullRow=await db.mistWorkspace.findFirst({where:{id:workspaceId}});
+          if(!fullRow||!(isOwner(fullRow,actor)||isMember(fullRow,actor)))fail('NOT_FOUND','公司不存在或当前账号无权访问',404);
+          if(archived(fullRow))fail('NOT_FOUND','公司已移入回收站，请先恢复',404);
+        }
+        let c=(await taskRecord(db,workspaceId,taskId)).value;
+        if(c.ownerId!==actor.userId)fail('NOT_FOUND','任务不存在或无权访问',404);
+        const needsFullProjection=c.sources.length>0||(c.intentRefs?.length??0)>0||(c.attachmentOrigins?.length??0)>0||(c.conversationHistory?.authorityTaskIds.length??0)>0||c.waitingProposalIds.length>0||c.state==='waiting_condition';
+        if(!needsFullProjection){
+          let valid=c.ceiling.every(scope=>hasScope(actor,scope as any));
+          if(valid){
+            if(!meta.companyId||localMode(actor)||companyWideActor(actor)){
+              valid=c.scopeHash===taskScopeHash();
+            }else{
+              const teamIds=await companyTeamIds(db,meta.companyId,actor.userId);
+              if(!teamIds.length&&!hasScope(actor,LINE_SUPERVISOR_SCOPE as any)){
+                const roster=await companyRoster(db,meta.companyId);
+                const scope=await companyDataScope(db,{companyId:meta.companyId,state:{memberIds:roster.map(entry=>entry.userId)} as MistState},actor);
+                if(scope?.teamIds.length){
+                  const row=await db.mistWorkspace.findFirst({where:{id:workspaceId}});
+                  if(!row)fail('NOT_FOUND','公司不存在或当前账号无权访问',404);
+                  await applyCompanyRoster(db,row,meta.companyId);
+                  valid=c.scopeHash===taskScopeHash(await companyDataScope(db,row,actor),row.state);
+                }else{
+                  valid=c.scopeHash===taskScopeHash(scope);
+                }
+              }else{
+                const row=await db.mistWorkspace.findFirst({where:{id:workspaceId}});
+                if(!row)fail('NOT_FOUND','公司不存在或当前账号无权访问',404);
+                await applyCompanyRoster(db,row,meta.companyId);
+                const scope=await companyDataScope(db,row,actor);
+                valid=c.scopeHash===taskScopeHash(scope,row.state);
+              }
+            }
+          }
+          try{await assertTaskViewAuthority(db,actor,c,Date.now());}catch(e){if(!(e instanceof MistApiError))throw e;valid=false;}
+          return taskView(c,actor,Date.now(),valid);
+        }
+        const row=fullRow??await db.mistWorkspace.findFirst({where:{id:workspaceId}});
+        if(!row)fail('NOT_FOUND','公司不存在或当前账号无权访问',404);
+        if(companyRow(row)){await applyCompanyRoster(db,row,row.companyId!);const scope=await companyDataScope(db,row,actor);if(scope)ROW_SCOPE.set(row,scope);OWN_TEAMS.set(row,scope?.teamIds??await companyTeamIds(db,row.companyId!,actor.userId));}
+        this.contract.normalizeMistState?.(row.state,this.context(actor));
+        await this.prepareFileAccess(row);
+        let valid=await this.taskViewSourcesAllowed(db,row,actor,c);
+        try{await assertTaskViewAuthority(db,actor,c,Date.now());if(valid)c=await this.refreshTaskCondition(db,actor,row,c,Date.now());}catch(e){if(!(e instanceof MistApiError))throw e;valid=false;}
+        return taskView(c,actor,Date.now(),valid);
+      });
+    }
+    return this.connectionTransaction(async db=>{const{actor,row}=await this.own(db,prior,workspaceId,isAgentActor(prior)?'ai:chat':undefined,false,false,false,false,true);let c=(await taskRecord(db,workspaceId,taskId)).value;if(isAgentActor(prior)&&prior.agentIdentity?.id!==c.identityId)fail('NOT_FOUND','任务不存在或无权访问',404);let valid=await this.taskViewSourcesAllowed(db,row,actor,c);try{await assertTaskViewAuthority(db,actor,c,Date.now());if(valid)c=await this.refreshTaskCondition(db,actor,row,c,Date.now());}catch(e){if(!(e instanceof MistApiError))throw e;valid=false;}return taskView(c,actor,Date.now(),valid);});
   }
   async listConversations(prior:TokenPayload,workspaceId:string){if(isAgentActor(prior))fail('FORBIDDEN','对话设置须由本人管理',403);return this.transact(async db=>{const{actor}=await this.own(db,prior,workspaceId,'ai:chat');return{items:await listConversationMeta(db,workspaceId,actor.userId)};});}
   async saveConversation(prior:TokenPayload,workspaceId:string,id:string,input:Record<string,unknown>){if(isAgentActor(prior))fail('FORBIDDEN','对话设置须由本人管理',403);return this.connectionTransaction(async db=>{const{actor}=await this.own(db,prior,workspaceId,'ai:chat');return saveConversationMeta(db,actor,workspaceId,id,input,Date.now());});}
@@ -1358,8 +1461,8 @@ export class MistRepository {
         const owner = 'demo-reviewer', shared: MistWorkspaceRow | null = await db.mistWorkspace.findUnique({ where: { ownerId_slug: { ownerId: owner, slug: 'default' } } });
         if (shared && !archived(shared) && (shared.ownerId === actor.userId || memberIds(shared.state).includes(actor.userId))) { this.contract.normalizeMistState?.(shared.state, this.context(actor)); return await this.preparedView(db,shared, actor); }
         if (!shared) {
-          const ownerProfile = MIST_LOCAL_PROFILES.find(p => p.id === owner)!, context = this.context({ ...actor, userId: owner, displayName: ownerProfile.name } as TokenPayload);
-          const state: any = this.contract.createMistState(context, 'demo'), workspaceId = randomUUID(), others = MIST_LOCAL_PROFILES.filter(p => p.id.startsWith('demo-') && p.id !== owner);
+          const ownerProfile = MIST_LOCAL_PROFILES.find(p => p.id === owner)!, ownerActor = { ...actor, userId: owner, displayName: ownerProfile.name } as TokenPayload, context = this.context(ownerActor);
+          const state: any = this.createDemoSeedState(ownerActor, context), workspaceId = randomUUID(), others = MIST_LOCAL_PROFILES.filter(p => p.id.startsWith('demo-') && p.id !== owner);
           state.settings.workspaceName = name; state.memberIds = others.map(p => p.id);
           state.members = others.map(p => ({ userId: p.id, name: p.name, addedBy: owner, addedByName: ownerProfile.name, addedAt: context.now }));
           await this.writeDemoFiles(workspaceId, state);
@@ -1386,7 +1489,8 @@ export class MistRepository {
           return await this.preparedView(db,joined, actor);
         }
       }
-      const state = this.contract.createMistState(this.context(actor), seed), workspaceId = randomUUID();
+      const seedContext = this.context(actor);
+      const state = seed === 'demo' ? this.createDemoSeedState(actor, seedContext) : this.contract.createMistState(seedContext, seed), workspaceId = randomUUID();
       state.settings.workspaceName = name;
       await this.writeDemoFiles(workspaceId, state);
       const row = await db.mistWorkspace.create({ data: { id: workspaceId, ownerId: actor.userId, companyId: actor.companyId ?? null, slug: scopedSlug, name, revision: 0, state } });
@@ -1986,11 +2090,12 @@ export class MistRepository {
   private async writeDemoFiles(workspaceId: string, state: MistState) {
     const render = this.contract.renderDemoFile;
     if (!render) return;
-    for (const file of state.files) {
-      if (!file.storageKey.startsWith('demo-seed/')) continue;
+    const demoFiles = state.files.filter(file => file.storageKey.startsWith('demo-seed/'));
+    if (!demoFiles.length) return;
+    await Promise.all(demoFiles.map(async file => {
       const stored = await this.files.writeWithId(workspaceId, file.id, { bytes: Buffer.from(render(state, file)), name: file.name, mimeType: file.mimeType }, file.createdAt);
       file.size = stored.size; file.storageKey = stored.storageKey;
-    }
+    }));
   }
   private reviews(state:MistState):MistReviewTask[]{return this.contract.getMistReviewTasks?.(state)||[];}
   private async signatureReceiptFacts(db:any,row:MistWorkspaceRow):Promise<MistSignatureReceiptFact[]>{

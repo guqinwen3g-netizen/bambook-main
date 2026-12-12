@@ -463,4 +463,51 @@ describe('Batch draft proposal confirmation (ApprovalsPage & XiaozhuProposalList
     expect(bridge.reviews.decide.mock.calls[0][2]).toBe('核对无误，批准，按期付款');
     expect(bridge.reviews.decide.mock.calls[0][3]).toEqual(expect.objectContaining({ svg: expect.stringContaining('<svg') }));
   });
+
+  it('does not clear note or jump away when user switches rows before decide or escalate resolves', async () => {
+    let resolveDecide!: (ok: boolean) => void;
+    bridge.reviews.decide.mockImplementationOnce(() => new Promise<boolean>(resolve => { resolveDecide = resolve; }));
+    mount({ view: 'approvals', id: 'ws-1|r-1', section: 'mine' });
+    typeNote('第一单批准意见');
+    await act(async () => {
+      getByRole(document.body, 'button', { name: '批准' }).click();
+    });
+    expect(bridge.reviews.decide).toHaveBeenCalledOnce();
+
+    // User switches to row r-2 while r-1 decide is still in flight and starts typing a new note
+    mount({ view: 'approvals', id: 'ws-1|r-2', section: 'mine' });
+    typeNote('第二单正在填写的意见');
+    expect((getByLabelText(document.body, '审批意见') as HTMLTextAreaElement).value).toBe('第二单正在填写的意见');
+    go.mockClear();
+
+    // Resolve r-1 decide -> must not clear r-2 note or call advanceAfterAction
+    await act(async () => {
+      resolveDecide(true);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(go).not.toHaveBeenCalled();
+    expect((getByLabelText(document.body, '审批意见') as HTMLTextAreaElement).value).toBe('第二单正在填写的意见');
+
+    // Same guard for escalate
+    let resolveEscalate!: (ok: boolean) => void;
+    bridge.reviews.escalate.mockImplementationOnce(() => new Promise<boolean>(resolve => { resolveEscalate = resolve; }));
+    await act(async () => {
+      getByRole(document.body, 'button', { name: '提级上报' }).click();
+    });
+    expect(bridge.reviews.escalate).toHaveBeenCalledOnce();
+
+    mount({ view: 'approvals', id: 'ws-1|r-1', section: 'mine' });
+    typeNote('回到第一单刚打的字');
+    expect((getByLabelText(document.body, '审批意见') as HTMLTextAreaElement).value).toBe('回到第一单刚打的字');
+    go.mockClear();
+
+    await act(async () => {
+      resolveEscalate(true);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(go).not.toHaveBeenCalled();
+    expect((getByLabelText(document.body, '审批意见') as HTMLTextAreaElement).value).toBe('回到第一单刚打的字');
+  });
 });

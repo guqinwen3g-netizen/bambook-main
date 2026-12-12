@@ -59,3 +59,66 @@ it('refreshes the server preview when business data changes and retains the draf
   expect(host.textContent).toContain('商机 1'); expect(note.value).toBe('保留正在填写的说明');
   expect(api.request.mock.calls.filter(([path]) => String(path).endsWith('/preview'))).toHaveLength(2);
 });
+
+it('ignores out-of-order stale load responses and does not overwrite newer team scopes', async () => {
+  let n = 0; api.state = createMistState({ id: () => `race-${++n}`, now: '2026-10-13T00:00:00Z', actorName: 'boss' } as any, 'empty');
+  const deferred: Array<(value: any) => void> = [];
+  api.request.mockImplementation((path: string) => {
+    if (!path.endsWith('/team-scopes')) return Promise.resolve({ preview: { counts, readonlyCounts: {}, items: [], warnings: [] } });
+    return new Promise(resolve => { deferred.push(resolve); });
+  });
+  const host = document.createElement('div'); root = createRoot(host);
+  const paint = () => <MistRoot><TeamScopesSection canEdit /></MistRoot>;
+  await act(async () => root.render(paint()));
+  expect(deferred).toHaveLength(1);
+  // Trigger a second load (e.g. revision updated) before the first slow response arrives
+  api.revision++;
+  await act(async () => root.render(paint()));
+  expect(deferred).toHaveLength(2);
+  // Resolve the newer response first
+  await act(async () => {
+    deferred[1]({ teams: [{ id: 't-new', name: '最新小组', scope: { conditions: [{ id: 'c2', line: 'garment' }], picks: [], exclusions: [], history: [] }, counts }] });
+    await Promise.resolve();
+  });
+  expect(host.textContent).toContain('最新小组');
+  // Now resolve the stale first response — it must be dropped
+  await act(async () => {
+    deferred[0]({ teams: [{ id: 't-old', name: '过期旧小组', scope: { conditions: [{ id: 'c1', line: 'fabric' }], picks: [], exclusions: [], history: [] }, counts }] });
+    await Promise.resolve();
+  });
+  expect(host.textContent).toContain('最新小组');
+  expect(host.textContent).not.toContain('过期旧小组');
+});
+
+it('detects concurrent updates on refresh or before save and blocks silent overwrite', async () => {
+  let n = 0; api.state = createMistState({ id: () => `conflict-${++n}`, now: '2026-10-13T00:00:00Z', actorName: 'boss' } as any, 'empty');
+  let serverScope: any = { conditions: [{ id: 'c1', line: 'fabric' }], picks: [], exclusions: [], updatedAt: '2026-10-13T01:00:00Z', updatedById: 'u1', updatedBy: '甲', history: [] };
+  api.request.mockImplementation(async (path: string) => path.endsWith('/team-scopes')
+    ? { teams: [{ id: 't1', name: '面料一组', scope: serverScope, counts }] }
+    : { preview: { counts, readonlyCounts: {}, items: [], warnings: [] } });
+  api.run.mockResolvedValue({});
+  const host = document.createElement('div'); root = createRoot(host);
+  const paint = () => <MistRoot><TeamScopesSection canEdit /></MistRoot>;
+  await act(async () => root.render(paint()));
+  // Open editor capturing baseline at updatedAt 01:00
+  await act(async () => ([...host.querySelectorAll('button')].find(b => b.textContent === '调整范围') as HTMLButtonElement).click());
+
+  // Case 1: Another admin updates the scope on the server before we click Save (without prior refresh)
+  serverScope = { conditions: [{ id: 'c2', line: 'garment' }], picks: [], exclusions: [], updatedAt: '2026-10-13T02:00:00Z', updatedById: 'u2', updatedBy: '乙', history: [] };
+  await act(async () => ([...host.querySelectorAll('button')].find(b => b.textContent === '保存范围') as HTMLButtonElement).click());
+  expect(api.run).not.toHaveBeenCalled();
+  expect(host.textContent).toContain('规则已更新，请核对后重试');
+  expect(([...host.querySelectorAll('button')].find(b => b.textContent === '保存范围') as HTMLButtonElement).disabled).toBe(true);
+
+  // Reloading latest scope clears conflict and captures the new baseline
+  await act(async () => ([...host.querySelectorAll('button')].find(b => b.textContent === '重新读取') as HTMLButtonElement).click());
+  expect(host.textContent).not.toContain('规则已更新，请核对后重试');
+  expect(([...host.querySelectorAll('button')].find(b => b.textContent === '保存范围') as HTMLButtonElement).disabled).toBe(false);
+
+  // Case 2: Background refresh brings a newer scope while editor is open -> warns and disables Save
+  serverScope = { conditions: [{ id: 'c3', season: 'AW27' }], picks: [], exclusions: [], updatedAt: '2026-10-13T03:00:00Z', updatedById: 'u3', updatedBy: '丙', history: [] };
+  api.revision++;
+  await act(async () => root.render(paint()));
+  expect(host.textContent).toContain('规则已更新，请核对后重试');
+  expect(([...host.querySelectorAll('button')].find(b => b.textContent === '保存范围') as HTMLButtonElement).disabled).toBe(true);
+});

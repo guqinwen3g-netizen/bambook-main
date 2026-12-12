@@ -163,40 +163,106 @@ export function createDbVerificationStore(options: DbVerificationStoreOptions): 
     async verifyCode(email, code, purpose): Promise<VerifyResult> {
       const mail = email.toLowerCase();
       const now = clock();
+      const nowDate = new Date(now);
       const entry = await loadActive(mail, purpose);
       if (!entry || entry.consumedAt) {
         return { ok: false, error: 'CODE_NOT_FOUND', message: '请先发送验证码。' };
       }
-      // 惰性清理：过期/耗尽尝试即删行（表保持小）
+      const hasDeleteMany = typeof (prisma.userVerificationCode as any).deleteMany === 'function';
+      const hasUpdateMany = typeof (prisma.userVerificationCode as any).updateMany === 'function';
+
+      // 惰性清理：过期/耗尽尝试即删行（表保持小），带精确条件防止误删并发重发的新码
       if (entry.expiresAt.getTime() < now) {
-        await prisma.userVerificationCode.delete({ where: { id: entry.id } }).catch(() => {});
+        if (hasDeleteMany) {
+          await prisma.userVerificationCode.deleteMany({
+            where: { id: entry.id, codeHash: entry.codeHash, expiresAt: { lt: nowDate } },
+          }).catch(() => {});
+        } else {
+          await prisma.userVerificationCode.delete({ where: { id: entry.id } }).catch(() => {});
+        }
         return { ok: false, error: 'CODE_EXPIRED', message: '验证码已过期，请重新发送。' };
       }
       if (entry.attempts >= maxAttempts) {
-        await prisma.userVerificationCode.delete({ where: { id: entry.id } }).catch(() => {});
+        if (hasDeleteMany) {
+          await prisma.userVerificationCode.deleteMany({
+            where: { id: entry.id, codeHash: entry.codeHash, attempts: { gte: maxAttempts } },
+          }).catch(() => {});
+        } else {
+          await prisma.userVerificationCode.delete({ where: { id: entry.id } }).catch(() => {});
+        }
         return { ok: false, error: 'TOO_MANY_ATTEMPTS', message: '验证码错误次数过多，请重新发送。' };
       }
+
+      // 原子占位：在比对验证码之前先条件自增 attempts，阻断并发突刺绕过 maxAttempts 上限。
+      // 仅对当前活跃、未过期、未达上限且 codeHash 未被重发覆盖的同一条码扣减名额。
+      let reservedAttempts = entry.attempts + 1;
+      if (hasUpdateMany) {
+        const reserved = await prisma.userVerificationCode.updateMany({
+          where: {
+            id: entry.id,
+            email: mail,
+            purpose,
+            codeHash: entry.codeHash,
+            consumedAt: null,
+            expiresAt: { gte: nowDate },
+            attempts: { lt: maxAttempts },
+          },
+          data: { attempts: { increment: 1 } },
+        });
+        if (!reserved || reserved.count !== 1) {
+          // 注意：此处并发失败分支不主动删行，避免误删正持最后 1 个合法名额进入 deleteMany 的正确请求。
+          const latest = await loadActive(mail, purpose);
+          if (!latest || latest.consumedAt || latest.id !== entry.id || latest.codeHash !== entry.codeHash) {
+            return { ok: false, error: 'CODE_NOT_FOUND', message: '验证码无效或已使用，请重新发送。' };
+          }
+          if (latest.expiresAt.getTime() < now) {
+            return { ok: false, error: 'CODE_EXPIRED', message: '验证码已过期，请重新发送。' };
+          }
+          if (latest.attempts >= maxAttempts) {
+            return { ok: false, error: 'TOO_MANY_ATTEMPTS', message: '验证码错误次数过多，请重新发送。' };
+          }
+          return { ok: false, error: 'CODE_NOT_FOUND', message: '验证码无效或已使用，请重新发送。' };
+        }
+      } else {
+        // 兼容未实现 updateMany 的旧 mock Prisma：先自增并检查返回的新 attempts 是否已越界
+        const updated = await prisma.userVerificationCode
+          .update({
+            where: { id: entry.id },
+            data: { attempts: { increment: 1 } },
+          })
+          .catch(() => null);
+        if (!updated) {
+          return { ok: false, error: 'CODE_NOT_FOUND', message: '验证码无效或已使用，请重新发送。' };
+        }
+        if (typeof updated.codeHash === 'string' && updated.codeHash !== entry.codeHash) {
+          return { ok: false, error: 'CODE_NOT_FOUND', message: '验证码无效或已使用，请重新发送。' };
+        }
+        if (typeof updated.attempts === 'number') {
+          reservedAttempts = updated.attempts;
+        }
+        if (reservedAttempts > maxAttempts) {
+          return { ok: false, error: 'TOO_MANY_ATTEMPTS', message: '验证码错误次数过多，请重新发送。' };
+        }
+      }
+
       const expectedHash = hashCode(code.trim());
       const ok = hashesEqual(entry.codeHash, expectedHash);
       if (!ok) {
-        await prisma.userVerificationCode.update({
-          where: { id: entry.id },
-          data: { attempts: { increment: 1 } },
-        }).catch(() => {});
-        return { ok: false, error: 'CODE_MISMATCH', message: `验证码错误（剩余 ${Math.max(0, maxAttempts - entry.attempts - 1)} 次机会）。` };
+        return { ok: false, error: 'CODE_MISMATCH', message: `验证码错误（剩余 ${Math.max(0, maxAttempts - reservedAttempts)} 次机会）。` };
       }
 
       // 原子一次性消费：以精确条件 deleteMany 并严格校验 count === 1，彻底阻断并发重放 TOCTOU。
+      // 因为已在比对前完成原子自增，此处 attempts 上界适配为 lte: maxAttempts（保证合法第 maxAttempts 次可通过）。
       const consumeWhere = {
         id: entry.id,
         email: mail,
         purpose,
         codeHash: expectedHash,
         consumedAt: null,
-        expiresAt: { gte: new Date(now) },
-        attempts: { lt: maxAttempts },
+        expiresAt: { gte: nowDate },
+        attempts: { lte: maxAttempts },
       };
-      const consumed = typeof (prisma.userVerificationCode as any).deleteMany === 'function'
+      const consumed = hasDeleteMany
         ? await prisma.userVerificationCode.deleteMany({ where: consumeWhere })
         : await prisma.userVerificationCode
             .delete({ where: { id: entry.id } })

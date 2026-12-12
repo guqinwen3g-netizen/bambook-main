@@ -1,0 +1,137 @@
+// @vitest-environment jsdom
+import React, { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getByRole } from '@testing-library/dom';
+import { MistRoot, ToastProvider } from '../../../../../components/mist';
+import { AiSubscriptionPanel } from './AiSubscriptionPanel';
+
+(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+
+let host: HTMLDivElement;
+let root: Root;
+
+const jsonResponse = (data: unknown, ok = true) =>
+  ({
+    ok,
+    json: async () => data,
+  }) as unknown as Response;
+
+beforeEach(() => {
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+describe('AiSubscriptionPanel polling guard', () => {
+  it('prevents overlapping 3s polls on slow network and notifies connected once', async () => {
+    vi.useFakeTimers();
+    const onChange = vi.fn();
+    const pollResolvers: Array<(res: Response) => void> = [];
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/mist/ai/platform-model' && (!init?.method || init.method === 'GET')) {
+        return Promise.resolve(jsonResponse({
+          chatgpt: { provider: 'chatgpt', enabled: true, connected: false, email: null, plan: null, model: 'gpt-5', connectedAt: null },
+          profiles: [],
+        }));
+      }
+      if (url === '/api/mist/ai/platform-model/chatgpt/login' && init?.method === 'POST') {
+        return Promise.resolve(jsonResponse({
+          login: {
+            loginId: 'login-1',
+            state: 'pending',
+            userCode: 'ABCD-1234',
+            verificationUrl: 'https://example.com/device',
+            expiresAt: '2026-12-12T18:00:00Z',
+            message: null,
+          },
+        }));
+      }
+      if (url === '/api/mist/ai/platform-model/chatgpt/login/login-1') {
+        return new Promise<Response>(resolve => {
+          pollResolvers.push(resolve);
+        });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    await act(async () => {
+      root.render(
+        <MistRoot>
+          <ToastProvider>
+            <AiSubscriptionPanel sessionKey="s-1" mode="platform" onChange={onChange} />
+          </ToastProvider>
+        </MistRoot>,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      getByRole(host, 'button', { name: '连接 ChatGPT 账号作为平台模型' }).click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(host.textContent).toContain('ABCD-1234');
+
+    // First 3s tick starts a slow poll request
+    await act(async () => {
+      vi.advanceTimersByTime(3000);
+    });
+    expect(pollResolvers).toHaveLength(1);
+
+    // Slow network: 6s and 9s elapse while first poll is still in flight -> must NOT overlap
+    await act(async () => {
+      vi.advanceTimersByTime(9000);
+    });
+    expect(pollResolvers).toHaveLength(1);
+
+    // First poll resolves as connected -> toast & onChange called exactly once, interval stopped
+    await act(async () => {
+      pollResolvers[0](jsonResponse({
+        login: {
+          loginId: 'login-1',
+          state: 'connected',
+          userCode: 'ABCD-1234',
+          verificationUrl: 'https://example.com/device',
+          expiresAt: '2026-12-12T18:00:00Z',
+          message: null,
+        },
+        chatgpt: {
+          provider: 'chatgpt',
+          enabled: true,
+          connected: true,
+          email: 'admin@example.com',
+          plan: 'team',
+          model: 'gpt-5',
+          connectedAt: '2026-12-12T17:00:00Z',
+        },
+        profiles: [],
+      }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(onChange).toHaveBeenCalledTimes(1);
+    const toasts = [...document.body.querySelectorAll('[role="status"], .mist-toast')].filter(el => el.textContent?.includes('平台模型已连接'));
+    expect(toasts.length).toBeLessThanOrEqual(1);
+    expect(document.body.textContent).toContain('平台模型已连接');
+
+    // Advancing timers further must not fire any more poll requests or duplicate callbacks
+    const callsAfterConnected = fetchSpy.mock.calls.length;
+    await act(async () => {
+      vi.advanceTimersByTime(15000);
+    });
+    expect(fetchSpy.mock.calls.length).toBe(callsAfterConnected);
+    expect(onChange).toHaveBeenCalledTimes(1);
+  });
+});

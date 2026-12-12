@@ -807,7 +807,16 @@ export function ShipmentsPage() {
       void act(() => run({ type: 'fulfillment.documents.generate', payload: { shipmentId: s.id, type: 'CI', orderId: targetOrderId } }), '已生成 CI 草稿');
       return;
     }
-    const defaultExternalRefFor = (id: string) => state.fulfillment.documents.find(d => d.shipmentId === s.id && d.type === 'CI' && d.orderId === id && d.status !== 'void')?.externalRef || '';
+    const draftCiOf = (id: string) => state.fulfillment.documents.find(d => d.shipmentId === s.id && d.type === 'CI' && d.orderId === id && d.status === 'draft');
+    const defaultExternalRefFor = (id: string) => {
+      if (!id) return '';
+      const draft = draftCiOf(id);
+      if (draft) return draft.externalRef || '';
+      const ordered = state.fulfillment.documents
+        .filter(d => d.shipmentId === s.id && d.type === 'CI' && d.orderId === id)
+        .sort((a, b) => b.version - a.version);
+      return (ordered.find(d => d.status !== 'void') || ordered[0])?.externalRef || '';
+    };
     const orderOptions = orderIds.map(id => ({ value: id, label: state.orders.find(o => o.id === id)?.code || '订单不可用' }));
     setDialog({
       title: '生成 CI',
@@ -830,28 +839,18 @@ export function ShipmentsPage() {
         if (blocked) throw new Error(blocked);
         const dueDate = fixedIds.includes(orderId) ? text(v, 'dueDate') : '';
         const externalRef = text(v, 'externalRef').trim();
-        const receipt = await run({ type: 'fulfillment.documents.generate', payload: { shipmentId: s.id, type: 'CI', orderId, ...(dueDate ? { dueDate } : {}) } });
-        if (externalRef) {
-          const docId = String(receipt?.result?.id || '');
-          const currentDoc = (liveSource.current.state?.fulfillment.documents || state.fulfillment.documents).find(d => (docId ? d.id === docId : d.shipmentId === s.id && d.type === 'CI' && d.orderId === orderId && d.status === 'draft'));
-          if (currentDoc) {
-            await run({
-              type: 'fulfillment.documents.save',
-              payload: {
-                id: currentDoc.id,
-                shipmentId: currentDoc.shipmentId,
-                orderId: currentDoc.orderId,
-                type: 'CI',
-                number: currentDoc.number,
-                externalRef,
-                title: currentDoc.title,
-                dueDate: currentDoc.dueDate,
-                content: currentDoc.content,
-                fileIds: currentDoc.fileIds,
-              },
-            });
-          }
-        }
+        const existingCiDraft = orderId ? draftCiOf(orderId) : undefined;
+        const includeExternalRef = !!externalRef || !!existingCiDraft?.externalRef;
+        await run({
+          type: 'fulfillment.documents.generate',
+          payload: {
+            shipmentId: s.id,
+            type: 'CI',
+            orderId,
+            ...(dueDate ? { dueDate } : {}),
+            ...(includeExternalRef ? { externalRef } : {}),
+          },
+        });
       },
     });
   };

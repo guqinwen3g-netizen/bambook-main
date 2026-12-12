@@ -61,6 +61,28 @@ function makeMockPrisma(initialRows: StoredRow[] = []) {
         }
         throw new Error('not found');
       },
+      async updateMany({ where, data }: any) {
+        let count = 0;
+        for (const [k, r] of Array.from(rows.entries())) {
+          if (where.id !== undefined && r.id !== where.id) continue;
+          if (where.email !== undefined && r.email !== where.email) continue;
+          if (where.purpose !== undefined && r.purpose !== where.purpose) continue;
+          if (where.codeHash !== undefined && r.codeHash !== where.codeHash) continue;
+          if (where.consumedAt === null && r.consumedAt !== null) continue;
+          if (where.expiresAt?.gte && r.expiresAt.getTime() < where.expiresAt.gte.getTime()) continue;
+          if (where.expiresAt?.lt && !(r.expiresAt.getTime() < where.expiresAt.lt.getTime())) continue;
+          if (where.attempts?.lt !== undefined && !(r.attempts < where.attempts.lt)) continue;
+          if (where.attempts?.lte !== undefined && !(r.attempts <= where.attempts.lte)) continue;
+          if (where.attempts?.gte !== undefined && !(r.attempts >= where.attempts.gte)) continue;
+          const next: StoredRow = {
+            ...r,
+            attempts: r.attempts + (data.attempts?.increment ?? 0),
+          };
+          rows.set(k, next);
+          count += 1;
+        }
+        return { count };
+      },
       async delete({ where: { id } }: any) {
         for (const [k, r] of rows.entries()) {
           if (r.id === id) {
@@ -79,7 +101,10 @@ function makeMockPrisma(initialRows: StoredRow[] = []) {
           if (where.codeHash !== undefined && r.codeHash !== where.codeHash) continue;
           if (where.consumedAt === null && r.consumedAt !== null) continue;
           if (where.expiresAt?.gte && r.expiresAt.getTime() < where.expiresAt.gte.getTime()) continue;
+          if (where.expiresAt?.lt && !(r.expiresAt.getTime() < where.expiresAt.lt.getTime())) continue;
           if (where.attempts?.lt !== undefined && !(r.attempts < where.attempts.lt)) continue;
+          if (where.attempts?.lte !== undefined && !(r.attempts <= where.attempts.lte)) continue;
+          if (where.attempts?.gte !== undefined && !(r.attempts >= where.attempts.gte)) continue;
           rows.delete(k);
           count += 1;
         }
@@ -327,5 +352,158 @@ describe('createDbVerificationStore 小时发送上限与防绕过', () => {
       store.verifyCode('legacy-mock@example.com', issued.code, 'register'),
     ]);
     expect([r1, r2].filter((r) => r.ok)).toHaveLength(1);
+  });
+
+  it('10 路并发错猜时通过原子 updateMany 占位最多允许 5 次尝试，阻断并发绕过上限', async () => {
+    const now = 1_700_000_000_000;
+    const prisma = makeMockPrisma();
+    const store = createDbVerificationStore({
+      prisma: prisma as any,
+      maxAttempts: 5,
+      now: () => now,
+    });
+
+    const issued = await store.issueCode('burst@example.com', 'register');
+    expect(issued.ok).toBe(true);
+    if (!issued.ok) return;
+
+    // 屏障保证 10 路并发全部在 findUnique 时读到 attempts=0，再同时冲击原子占位 updateMany
+    const origFindUnique = prisma.userVerificationCode.findUnique;
+    let arrived = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    prisma.userVerificationCode.findUnique = async (args: any) => {
+      const row = await origFindUnique(args);
+      if (arrived < 10) {
+        arrived += 1;
+        if (arrived === 10) release();
+        await gate;
+      }
+      return row ? { ...row } : null;
+    };
+
+    const wrongCode = issued.code === '000000' ? '111111' : '000000';
+    const results = await Promise.all(
+      Array.from({ length: 10 }, () => store.verifyCode('burst@example.com', wrongCode, 'register')),
+    );
+
+    const mismatch = results.filter((r) => !r.ok && r.error === 'CODE_MISMATCH');
+    const tooMany = results.filter((r) => !r.ok && r.error === 'TOO_MANY_ATTEMPTS');
+    expect(mismatch).toHaveLength(5);
+    expect(tooMany).toHaveLength(5);
+    // 库中 attempts 严格止步于 5，不会因并发超额累加
+    const stored = prisma.rows.get('burst@example.com|register');
+    expect(stored?.attempts).toBe(5);
+    // 即使此后提交正确码也已被上限拦截，并触发惰性清理
+    const afterExhausted = await store.verifyCode('burst@example.com', issued.code, 'register');
+    expect(afterExhausted.ok).toBe(false);
+    if (!afterExhausted.ok) expect(afterExhausted.error).toBe('TOO_MANY_ATTEMPTS');
+    expect(prisma.rows.size).toBe(0);
+  });
+
+  it('前 4 次错猜后，合法第 5 次输入正确码仍可通过 attempts <= maxAttempts 原子消费', async () => {
+    const now = 1_700_000_000_000;
+    const prisma = makeMockPrisma();
+    const store = createDbVerificationStore({
+      prisma: prisma as any,
+      maxAttempts: 5,
+      now: () => now,
+    });
+
+    const issued = await store.issueCode('fifth@example.com', 'reset_password');
+    expect(issued.ok).toBe(true);
+    if (!issued.ok) return;
+
+    const wrongCode = issued.code === '000000' ? '111111' : '000000';
+    for (let i = 0; i < 4; i += 1) {
+      const r = await store.verifyCode('fifth@example.com', wrongCode, 'reset_password');
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.error).toBe('CODE_MISMATCH');
+    }
+
+    const fifth = await store.verifyCode('fifth@example.com', issued.code, 'reset_password');
+    expect(fifth.ok).toBe(true);
+    expect(prisma.rows.size).toBe(0);
+  });
+
+  it('并发突刺中第 5 个名额为正确码时，溢出并发分支不误删行，正确码照常核销且总尝试不超 5 次', async () => {
+    const now = 1_700_000_000_000;
+    const prisma = makeMockPrisma();
+    const store = createDbVerificationStore({
+      prisma: prisma as any,
+      maxAttempts: 5,
+      now: () => now,
+    });
+
+    const issued = await store.issueCode('fifth-race@example.com', 'register');
+    expect(issued.ok).toBe(true);
+    if (!issued.ok) return;
+
+    const origFindUnique = prisma.userVerificationCode.findUnique;
+    let arrived = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    prisma.userVerificationCode.findUnique = async (args: any) => {
+      const row = await origFindUnique(args);
+      if (arrived < 10) {
+        arrived += 1;
+        if (arrived === 10) release();
+        await gate;
+      }
+      return row ? { ...row } : null;
+    };
+
+    const wrongCode = issued.code === '000000' ? '111111' : '000000';
+    // 前 4 个错码 + 第 5 个正确码 + 后 5 个错码同时冲击
+    const inputs = [
+      wrongCode, wrongCode, wrongCode, wrongCode,
+      issued.code,
+      wrongCode, wrongCode, wrongCode, wrongCode, wrongCode,
+    ];
+    const results = await Promise.all(
+      inputs.map((c) => store.verifyCode('fifth-race@example.com', c, 'register')),
+    );
+
+    expect(results.filter((r) => r.ok)).toHaveLength(1);
+    expect(results.filter((r) => !r.ok && r.error === 'CODE_MISMATCH')).toHaveLength(4);
+    expect(results.filter((r) => !r.ok && (r.error === 'TOO_MANY_ATTEMPTS' || r.error === 'CODE_NOT_FOUND'))).toHaveLength(5);
+    expect(prisma.rows.size).toBe(0);
+  });
+
+  it('兼容未实现 updateMany 的旧 mock Prisma，10 路并发错猜同样最多允许 5 次尝试', async () => {
+    const now = 1_700_000_000_000;
+    const prisma = makeMockPrisma();
+    delete (prisma.userVerificationCode as any).updateMany;
+    const store = createDbVerificationStore({
+      prisma: prisma as any,
+      maxAttempts: 5,
+      now: () => now,
+    });
+
+    const issued = await store.issueCode('legacy-burst@example.com', 'register');
+    expect(issued.ok).toBe(true);
+    if (!issued.ok) return;
+
+    const origFindUnique = prisma.userVerificationCode.findUnique;
+    let arrived = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    prisma.userVerificationCode.findUnique = async (args: any) => {
+      const row = await origFindUnique(args);
+      if (arrived < 10) {
+        arrived += 1;
+        if (arrived === 10) release();
+        await gate;
+      }
+      return row ? { ...row } : null;
+    };
+
+    const wrongCode = issued.code === '000000' ? '111111' : '000000';
+    const results = await Promise.all(
+      Array.from({ length: 10 }, () => store.verifyCode('legacy-burst@example.com', wrongCode, 'register')),
+    );
+
+    expect(results.filter((r) => !r.ok && r.error === 'CODE_MISMATCH')).toHaveLength(5);
+    expect(results.filter((r) => !r.ok && r.error === 'TOO_MANY_ATTEMPTS')).toHaveLength(5);
   });
 });

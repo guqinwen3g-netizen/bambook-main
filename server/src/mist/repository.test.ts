@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, readdir, rm, symlink, mkdir, writeFile } from 'node:fs/promises';
+import { promises as fsPromises } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import sharp from 'sharp';
 import { MistPrivateFiles, MIST_FILE_MAX_BYTES } from './files';
+import { MistLocalDatabase } from './local';
 import { MistRepository, assertJsonSafe, deepEqualJson, mistChangeKeys } from './repository';
+import { taskRecord } from './agentTasks';
 import { createMistState, applyMistCommand, mistCommandPermission } from '../shared/mistWorkspace';
 import { SYSTEM_ROLE_IDS } from '../_shared/rolePermissionMatrix';
 import { MemoryMistDatabase, requestReceiptCount, testActor, testAuthority, testContract } from './__tests__/support';
@@ -368,5 +371,216 @@ describe('Wave 14 Track B: 后端热路径优化语义等价与安全回归', ()
     expect(second.receipt.revision).toBe(2);
     expect(db.workspaces.get(created.id).state.notifications.find((n: any) => n.id === 'n-owner')?.readBy?.owner).toBeTruthy();
     expect(db.workspaces.get(created.id).state.notifications.find((n: any) => n.id === 'n-other')?.readBy?.other).toBeTruthy();
+  });
+});
+
+describe('Wave 23 Track 1: getAgentTask 轻量读取与权限等价性 + 种子缓存与 fsync 门禁', () => {
+  const makeServiceCred = (wid: string, id: string, secret: string) => `bms1_${wid}_${id}_${secret}`;
+
+  it('无来源/无提议/非条件等待任务跳过全库 projectState 与 JSONB 投影，同时严格等价执行跨租户/角色/上限/范围/凭据版本隔离', async () => {
+    const companyA = randomUUID(), companyB = randomUUID();
+    const files = new MistPrivateFiles(root);
+    const fullContract = { createMistState, applyMistCommand, mistCommandPermission };
+    const fullRepo = new MistRepository(db, fullContract, files, auth.authorize, () => new Date('2026-12-12T04:00:00Z'));
+    fullRepo.setPlatformTaskRuntime(() => true);
+
+    const salesPerms = ['ai:chat', 'orders:read', 'relations:read'];
+    const adminPerms = ['ai:chat', 'orders:read', 'relations:read', 'users:write'];
+    auth.users.set('sales-a', { active: true, permissions: [...salesPerms] });
+    auth.users.set('admin-a', { active: true, permissions: [...adminPerms] });
+    auth.users.set('other-a', { active: true, permissions: [...salesPerms] });
+    auth.users.set('sales-b', { active: true, permissions: [...salesPerms] });
+    for (const userId of ['sales-a', 'admin-a', 'other-a']) db.companyMembers.push({ companyId: companyA, userId, status: 'active' });
+    db.companyMembers.push({ companyId: companyB, userId: 'sales-b', status: 'active' });
+
+    const salesA: any = { userId: 'sales-a', displayName: '业务甲', companyId: companyA, roles: [], roleIds: [SYSTEM_ROLE_IDS.SALES], departmentIds: [], permissions: [...salesPerms], authorizationLoaded: true, credentialVersion: 'cv-1' };
+    const adminA: any = { userId: 'admin-a', displayName: '主管甲', companyId: companyA, roles: ['owner'], roleIds: [SYSTEM_ROLE_IDS.ADMIN], departmentIds: [], permissions: [...adminPerms], globalBusinessScope: true, authorizationLoaded: true, credentialVersion: 'cv-1' };
+    const otherA: any = { userId: 'other-a', displayName: '同事乙', companyId: companyA, roles: [], roleIds: [SYSTEM_ROLE_IDS.SALES], departmentIds: [], permissions: [...salesPerms], authorizationLoaded: true, credentialVersion: 'cv-1' };
+    const salesB: any = { userId: 'sales-b', displayName: '他司甲', companyId: companyB, roles: [], roleIds: [SYSTEM_ROLE_IDS.SALES], departmentIds: [], permissions: [...salesPerms], authorizationLoaded: true, credentialVersion: 'cv-1' };
+
+    const ws = await fullRepo.create(adminA, { name: '公司A', seed: 'empty' }, true);
+    const salesTask = await fullRepo.assignPersonalAgentTask(salesA, ws.id, { requestId: randomUUID(), name: '轻量查询', instructions: '帮我总结今日待办' }, makeServiceCred);
+    const adminTask = await fullRepo.assignPersonalAgentTask(adminA, ws.id, { requestId: randomUUID(), name: '全公司轻量', instructions: '汇总公司状态' }, makeServiceCred);
+
+    const accessViewSpy = vi.spyOn(fullRepo as any, 'accessView');
+    const prepareFileSpy = vi.spyOn(fullRepo as any, 'prepareFileAccess');
+
+    // 1. 全公司角色 + 受限业务员轻量读取均完全跳过 accessView(projectState) 与 prepareFileAccess
+    const readAdmin = await fullRepo.getAgentTask(adminA, ws.id, adminTask.id);
+    expect(readAdmin).toMatchObject({ id: adminTask.id, state: 'queued', instructions: '汇总公司状态' });
+    const readSales = await fullRepo.getAgentTask(salesA, ws.id, salesTask.id);
+    expect(readSales).toMatchObject({ id: salesTask.id, state: 'queued', instructions: '帮我总结今日待办' });
+    expect(accessViewSpy).not.toHaveBeenCalled();
+    expect(prepareFileSpy).not.toHaveBeenCalled();
+
+    // 2. 跨租户 / 同司非本人 / 非法工作区 UUID 严格 404 / 400
+    await expect(fullRepo.getAgentTask(salesB, ws.id, salesTask.id)).rejects.toMatchObject({ status: 404 });
+    await expect(fullRepo.getAgentTask(otherA, ws.id, salesTask.id)).rejects.toMatchObject({ status: 404 });
+    await expect(fullRepo.getAgentTask(adminA, ws.id, salesTask.id)).rejects.toMatchObject({ status: 404 });
+    await expect(fullRepo.getAgentTask(salesA, 'not-a-uuid', salesTask.id)).rejects.toMatchObject({ status: 400 });
+
+    // 3. 权限收缩（吊销 orders:read，低于 task.ceiling）→ 等价折叠为 access_changed / contentRestricted
+    auth.users.get('sales-a')!.permissions = ['ai:chat'];
+    const revokedPerm = await fullRepo.getAgentTask(salesA, ws.id, salesTask.id);
+    expect(revokedPerm).toMatchObject({ id: salesTask.id, state: 'access_changed', contentRestricted: true, instructions: '', result: '' });
+    expect(accessViewSpy).not.toHaveBeenCalled();
+    auth.users.get('sales-a')!.permissions = [...salesPerms];
+
+    // 4. 安全凭据版本变更（如重置密码后旧会话）→ 等价折叠为 access_changed / contentRestricted
+    const changedCred = await fullRepo.getAgentTask({ ...salesA, credentialVersion: 'cv-2' }, ws.id, salesTask.id);
+    expect(changedCred).toMatchObject({ id: salesTask.id, state: 'access_changed', contentRestricted: true, instructions: '', result: '' });
+    expect(accessViewSpy).not.toHaveBeenCalled();
+
+    // 5. 受限业务员数据范围变化（加入新小组改变 taskScopeHash）→ 仍检出并折叠为 access_changed
+    db.teams.push({ id: 'team-1', name: '一组', companyId: companyA });
+    db.teamMembers.push({ teamId: 'team-1', userId: 'sales-a', leftAt: null });
+    const scopeChanged = await fullRepo.getAgentTask(salesA, ws.id, salesTask.id);
+    expect(scopeChanged).toMatchObject({ id: salesTask.id, state: 'access_changed', contentRestricted: true, instructions: '', result: '' });
+    expect(accessViewSpy).not.toHaveBeenCalled();
+
+    // 6. 非公司空间移入回收站或移除成员 → 轻量路径同样 404 拒绝
+    const localOwner = testActor('local-owner');
+    const localMember = testActor('local-member');
+    auth.users.set('local-owner', { active: true, permissions: ['ai:chat', 'orders:read'] });
+    auth.users.set('local-member', { active: true, permissions: ['ai:chat', 'orders:read'] });
+    const localWs = await fullRepo.create(localOwner, { name: '本机空间', seed: 'empty' });
+    db.workspaces.get(localWs.id).state.memberIds = ['local-member'];
+    const localTask = await fullRepo.assignPersonalAgentTask(localMember, localWs.id, { requestId: randomUUID(), name: '本机轻量', instructions: '本机待办' }, makeServiceCred);
+    expect(await fullRepo.getAgentTask(localMember, localWs.id, localTask.id)).toMatchObject({ id: localTask.id, state: 'queued', instructions: '本机待办' });
+    db.workspaces.get(localWs.id).state.memberIds = [];
+    await expect(fullRepo.getAgentTask(localMember, localWs.id, localTask.id)).rejects.toMatchObject({ status: 404 });
+    db.workspaces.get(localWs.id).state.memberIds = ['local-member'];
+    db.workspaces.get(localWs.id).state.workspaceArchive = { at: '2026-12-12T04:05:00Z', actorId: 'local-owner' };
+    await expect(fullRepo.getAgentTask(localMember, localWs.id, localTask.id)).rejects.toMatchObject({ status: 404 });
+  });
+
+  it('含业务来源（intentRefs/sources）或提议的任务仍完整走 projectState 权限裁剪，且不因工作区存在其他提议重复投影', async () => {
+    const files = new MistPrivateFiles(root);
+    const fullContract = { createMistState, applyMistCommand, mistCommandPermission };
+    const fullRepo = new MistRepository(db, fullContract, files, auth.authorize, () => new Date('2026-12-12T04:00:00Z'));
+    fullRepo.setPlatformTaskRuntime(() => true);
+
+    const owner = testActor('owner');
+    auth.users.get('owner')!.permissions = ['ai:chat', 'orders:read', 'orders:write', 'relations:read', 'products:read'];
+    const ws = await fullRepo.create(owner, { name: '来源裁剪测试', seed: 'empty' });
+    const state = db.workspaces.get(ws.id).state;
+    state.orders = [{ id: 'ord-1', code: 'SO-1', customer: 'C1', customerId: 'c1', ownerId: 'owner', state: '执行中', currency: 'USD', amount: 100, qty: 10, lines: 1, checklist: [] }];
+    state.agentProposals = [{ id: 'prop-other', ownerId: 'owner', owner: 'owner', createdAt: '2026-12-12T04:00:00Z', state: 'pending', taskId: randomUUID(), command: { type: 'calendar.save', payload: {} }, summary: ['无关提议'] }];
+
+    const sourced = await fullRepo.assignPersonalAgentTask(owner, ws.id, {
+      requestId: randomUUID(), name: '核对订单', instructions: '核对 SO-1', intentRefs: [{ kind: 'orders', id: 'ord-1' }],
+    }, makeServiceCred);
+
+    const accessViewSpy = vi.spyOn(fullRepo as any, 'accessView');
+    const readable = await fullRepo.getAgentTask(owner, ws.id, sourced.id);
+    expect(readable).toMatchObject({ id: sourced.id, state: 'queued', instructions: '核对 SO-1', intentRefs: [{ kind: 'orders', id: 'ord-1' }] });
+    // 跳过无关 prepareTaskProposalAccess 的额外投影，仅做 1 次精准 projectState
+    expect(accessViewSpy).toHaveBeenCalledTimes(1);
+
+    // 撤回来源订单后，完整裁剪立即检出并隐藏任务内容
+    accessViewSpy.mockClear();
+    db.workspaces.get(ws.id).state.orders = [];
+    const masked = await fullRepo.getAgentTask(owner, ws.id, sourced.id);
+    expect(masked).toMatchObject({ id: sourced.id, state: 'access_changed', contentRestricted: true, instructions: '', result: '' });
+    expect(masked.intentRefs).toBeUndefined();
+    expect(accessViewSpy).toHaveBeenCalledTimes(1);
+
+    // 含 waitingProposalIds 的任务同样不走跳过路径，坚持完整校验
+    const noSourceTask = await fullRepo.assignPersonalAgentTask(owner, ws.id, {
+      requestId: randomUUID(), name: '提议任务', instructions: '待确认草稿',
+    }, makeServiceCred);
+    await db.$transaction(async tx => {
+      const { row, value } = await taskRecord(tx, ws.id, noSourceTask.id);
+      await tx.mistCommandReceipt.updateMany({ where: { id: row.id }, data: { result: { revision: 0, __agentTask: { ...value, state: 'waiting_human', waitingProposalIds: ['prop-1'] } } } });
+    });
+    const prepareFileSpy = vi.spyOn(fullRepo as any, 'prepareFileAccess');
+    const waiting = await fullRepo.getAgentTask(owner, ws.id, noSourceTask.id);
+    expect(waiting).toMatchObject({ id: noSourceTask.id, state: 'waiting_human', waitingProposalIds: ['prop-1'] });
+    expect(prepareFileSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('演示种子缓存返回深拷贝隔离状态，并按时间戳与角色权限区分缓存键', async () => {
+    const files = new MistPrivateFiles(root);
+    const fullContract = { createMistState, applyMistCommand, mistCommandPermission };
+    let clock = '2026-12-12T04:00:00.000Z';
+    const fullRepo = new MistRepository(db, fullContract, files, auth.authorize, () => new Date(clock));
+    const owner = testActor('owner');
+
+    const first = await fullRepo.create(owner, { name: '演示甲', slug: 'demo-a', seed: 'demo' });
+    const second = await fullRepo.create(owner, { name: '演示乙', slug: 'demo-b', seed: 'demo' });
+    expect(first.id).not.toBe(second.id);
+    expect(first.state.settings.workspaceName).toBe('演示甲');
+    expect(second.state.settings.workspaceName).toBe('演示乙');
+    expect(first.state.settings.demoSeed?.seededAt).toBe('2026-12-12T04:00:00.000Z');
+    expect(second.state.settings.demoSeed?.seededAt).toBe('2026-12-12T04:00:00.000Z');
+
+    // 修改第一份工作区数据不污染缓存模板或第二份工作区
+    db.workspaces.get(first.id).state.orders[0].customer = 'MUTATED-CUSTOMER';
+    const third = await fullRepo.create(owner, { name: '演示丙', slug: 'demo-c', seed: 'demo' });
+    expect(third.state.orders[0].customer).not.toBe('MUTATED-CUSTOMER');
+
+    // 时钟变化时精确失效并按新时间生成
+    clock = '2026-12-13T04:00:00.000Z';
+    const nextDay = await fullRepo.create(owner, { name: '演示丁', slug: 'demo-d', seed: 'demo' });
+    expect(nextDay.state.settings.demoSeed?.seededAt).toBe('2026-12-13T04:00:00.000Z');
+
+    // 非测试默认时钟（如 development 交互建演示公司）不复用模板实体 UUID
+    vi.stubEnv('NODE_ENV', 'development');
+    try {
+      const liveRepo = new MistRepository(db, fullContract, files, auth.authorize);
+      const liveA = await liveRepo.create(owner, { name: '交互演示甲', slug: 'live-demo-a', seed: 'demo' });
+      const liveB = await liveRepo.create(owner, { name: '交互演示乙', slug: 'live-demo-b', seed: 'demo' });
+      expect(liveA.state.files[0].id).not.toBe(liveB.state.files[0].id);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('MistLocalDatabase 生产或默认始终执行 fsync，仅非生产显式 MIST_LOCAL_FSYNC=0 时跳过', async () => {
+    const syncSpy = vi.fn().mockResolvedValue(undefined);
+    const origOpen = fsPromises.open.bind(fsPromises);
+    const openSpy = vi.spyOn(fsPromises, 'open').mockImplementation(async (...args: Parameters<typeof fsPromises.open>) => {
+      const handle = await origOpen(...args);
+      const origSync = handle.sync.bind(handle);
+      handle.sync = async () => { syncSpy(); return origSync(); };
+      return handle;
+    });
+
+    try {
+      // 1. 默认（未设 MIST_LOCAL_FSYNC）必须 fsync
+      vi.stubEnv('MIST_LOCAL_FSYNC', '');
+      vi.stubEnv('NODE_ENV', 'test');
+      const dir1 = await mkdtemp(path.join(tmpdir(), 'mist-fsync-default-'));
+      try {
+        const localDb = new MistLocalDatabase(dir1);
+        await localDb.mistWorkspace.create({ data: { id: randomUUID(), ownerId: 'u', slug: 's', name: 'n', revision: 0, state: { schemaVersion: 1 } } });
+        expect(syncSpy).toHaveBeenCalledTimes(1);
+      } finally { await rm(dir1, { recursive: true, force: true }); }
+
+      // 2. 非生产显式 MIST_LOCAL_FSYNC=0 跳过 fsync
+      syncSpy.mockClear();
+      vi.stubEnv('MIST_LOCAL_FSYNC', '0');
+      vi.stubEnv('NODE_ENV', 'test');
+      const dir2 = await mkdtemp(path.join(tmpdir(), 'mist-fsync-skip-'));
+      try {
+        const localDb = new MistLocalDatabase(dir2);
+        await localDb.mistWorkspace.create({ data: { id: randomUUID(), ownerId: 'u', slug: 's', name: 'n', revision: 0, state: { schemaVersion: 1 } } });
+        expect(syncSpy).not.toHaveBeenCalled();
+      } finally { await rm(dir2, { recursive: true, force: true }); }
+
+      // 3. 生产环境即便误设 MIST_LOCAL_FSYNC=0 仍强制 fsync
+      syncSpy.mockClear();
+      vi.stubEnv('MIST_LOCAL_FSYNC', '0');
+      vi.stubEnv('NODE_ENV', 'production');
+      const dir3 = await mkdtemp(path.join(tmpdir(), 'mist-fsync-prod-'));
+      try {
+        const localDb = new MistLocalDatabase(dir3);
+        await localDb.mistWorkspace.create({ data: { id: randomUUID(), ownerId: 'u', slug: 's', name: 'n', revision: 0, state: { schemaVersion: 1 } } });
+        expect(syncSpy).toHaveBeenCalledTimes(1);
+      } finally { await rm(dir3, { recursive: true, force: true }); }
+    } finally {
+      openSpy.mockRestore();
+      vi.unstubAllEnvs();
+    }
   });
 });

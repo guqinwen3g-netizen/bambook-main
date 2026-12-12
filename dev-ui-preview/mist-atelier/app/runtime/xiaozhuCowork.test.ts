@@ -1,6 +1,12 @@
-import {expect,it} from 'vitest';
-import {splitRequest,formatTaskQuestion} from './xiaozhuCowork';
+// @vitest-environment jsdom
+import React, { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+const api = vi.hoisted(() => vi.fn());
+vi.mock('./workspace', () => ({ mistApiRequest: (...args: any[]) => api(...args) }));
+import { splitRequest, formatTaskQuestion, useXiaozhuCowork, FOREGROUND_FALLBACK_POLL_MS, WAITING_POLL_INTERVAL_MS, SSE_IDLE_TIMEOUT_MS } from './xiaozhuCowork';
 import { composeTaskInstructions as composeInstructions } from '../../../../server/src/shared/mistTaskHistoryText';
+(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 const task=(over:any={})=>({id:'t',instructions:'上一个问题',state:'succeeded',result:'上一个答复',...over}) as any;
 it('sends a first message as is, and carries recent answers as context afterwards',()=>{
  expect(composeInstructions([],'核对订单 SO-1')).toBe('核对订单 SO-1');
@@ -32,4 +38,340 @@ it('keeps the current request whole and the total within the task limit',()=>{
  const long=task({instructions:'问'.repeat(500),result:'答'.repeat(2000)});
  const text=composeInstructions([long,long,long],'本次请求原文');
  expect(text.length).toBeLessThanOrEqual(4000);expect(splitRequest(text)).toBe('本次请求原文');
+});
+
+describe('Wave 23 Track 1: SSE-aware foreground polling and waiting_* load reduction', () => {
+ let root: Root | undefined;
+ let host: HTMLDivElement | undefined;
+ let cowork!: ReturnType<typeof useXiaozhuCowork>;
+ const encoder = new TextEncoder();
+
+ function Probe({ conversationId }: { conversationId?: string }) {
+  cowork = useXiaozhuCowork('workspace', 'actor:workspace', true, conversationId);
+  return null;
+ }
+
+ function createControlledSseResponse() {
+  let pendingRead: ((result: { done: boolean; value?: Uint8Array }) => void) | undefined;
+  let pendingReject: ((err: Error) => void) | undefined;
+  const queued: Array<{ done: boolean; value?: Uint8Array }> = [];
+  const push = (chunk: string) => {
+   const frame = { done: false, value: encoder.encode(chunk) };
+   if (pendingRead) { const resolve = pendingRead; pendingRead = undefined; pendingReject = undefined; resolve(frame); }
+   else queued.push(frame);
+  };
+  const close = () => {
+   const frame = { done: true, value: undefined };
+   if (pendingRead) { const resolve = pendingRead; pendingRead = undefined; pendingReject = undefined; resolve(frame); }
+   else queued.push(frame);
+  };
+  const fail = (err = new Error('stream dropped')) => {
+   if (pendingReject) { const reject = pendingReject; pendingRead = undefined; pendingReject = undefined; reject(err); }
+  };
+  const response = {
+   ok: true,
+   status: 200,
+   headers: { get: (k: string) => k.toLowerCase() === 'content-type' ? 'text/event-stream; charset=utf-8' : null },
+   body: {
+    getReader: () => ({
+     cancel: vi.fn().mockResolvedValue(undefined),
+     read: () => {
+      if (queued.length) return Promise.resolve(queued.shift()!);
+      return new Promise<{ done: boolean; value?: Uint8Array }>((resolve, reject) => {
+       pendingRead = resolve;
+       pendingReject = reject;
+      });
+     },
+    }),
+   },
+  };
+  return { response, push, close, fail };
+ }
+
+ afterEach(async () => {
+  if (root) await act(async () => root!.unmount());
+  root = undefined;
+  host?.remove();
+  host = undefined;
+  api.mockReset();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+ });
+
+ it('pauses foreground 600ms polling while SSE is healthy, then fetches once on done', async () => {
+  vi.useFakeTimers();
+  const running = {
+   id: 'fg-sse', identityId: 'personal', executor: 'platform', conversationId: 'conv-1', state: 'running',
+   instructions: '核对交期', result: '', version: 1, createdAt: '2026-12-12T00:00:00Z', updatedAt: '2026-12-12T00:00:00Z',
+  };
+  const doneTask = { ...running, state: 'succeeded', result: '已完成核对', version: 2, updatedAt: '2026-12-12T00:00:10Z' };
+  const sse = createControlledSseResponse();
+  const fetchSpy = vi.fn().mockResolvedValue(sse.response);
+  vi.stubGlobal('fetch', fetchSpy);
+
+  let taskPolls = 0;
+  api.mockImplementation(async (url: string) => {
+   if (url.includes('/agent-identities')) return { items: [{ id: 'personal', kind: 'personal', state: 'active' }] };
+   if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: true };
+   if (url.endsWith('/agent-tasks')) return { items: [running], nextCursor: null };
+   if (url.endsWith('/agent-tasks/fg-sse')) { taskPolls++; return { item: doneTask }; }
+   if (url.includes('/personal-agent/task-access')) return { restrictedIds: [] };
+   throw new Error('unexpected url: ' + url);
+  });
+
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => root!.render(React.createElement(Probe, { conversationId: 'conv-1' })));
+  expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+  // SSE 健康连接期间推进 10 秒，前台绝不再发 600ms 轮询
+  await act(async () => { sse.push(': keepalive\n\nevent: delta\ndata: {"chunk":"正在汇总"}\n\n'); });
+  expect(cowork.tasks[0]?.streamingResult).toBe('正在汇总');
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+  expect(taskPolls).toBe(0);
+
+  // 收到 done 后拉取 1 次终态任务并结束流式缓冲
+  await act(async () => { sse.push('event: done\ndata: {"state":"succeeded"}\n\n'); });
+  expect(taskPolls).toBe(1);
+  expect(cowork.tasks[0]).toMatchObject({ id: 'fg-sse', state: 'succeeded', result: '已完成核对' });
+ });
+
+ it('falls back to >= 3000ms polling when SSE drops and pauses polling again after reconnect', async () => {
+  vi.useFakeTimers();
+  expect(FOREGROUND_FALLBACK_POLL_MS).toBeGreaterThanOrEqual(3000);
+  const running = {
+   id: 'fg-drop', identityId: 'personal', executor: 'platform', conversationId: 'conv-2', state: 'running',
+   instructions: '跟踪报价', result: '', version: 1, createdAt: '2026-12-12T00:00:00Z', updatedAt: '2026-12-12T00:00:00Z',
+  };
+  const firstSse = createControlledSseResponse();
+  const secondSse = createControlledSseResponse();
+  const fetchSpy = vi.fn()
+   .mockResolvedValueOnce(firstSse.response)
+   .mockRejectedValueOnce(new Error('reconnect attempt 1 failed'))
+   .mockResolvedValueOnce(secondSse.response);
+  vi.stubGlobal('fetch', fetchSpy);
+
+  let taskPolls = 0;
+  api.mockImplementation(async (url: string) => {
+   if (url.includes('/agent-identities')) return { items: [{ id: 'personal', kind: 'personal', state: 'active' }] };
+   if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: true };
+   if (url.endsWith('/agent-tasks')) return { items: [running], nextCursor: null };
+   if (url.endsWith('/agent-tasks/fg-drop')) { taskPolls++; return { item: running }; }
+   if (url.includes('/personal-agent/task-access')) return { restrictedIds: [] };
+   throw new Error('unexpected url: ' + url);
+  });
+
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => root!.render(React.createElement(Probe, { conversationId: 'conv-2' })));
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+  expect(taskPolls).toBe(0);
+
+  // SSE 断流：立即兜底同步 1 次；后续重连（1s 失败，2s 成功）前严格保持 >= 3000ms 间隔
+  await act(async () => { firstSse.fail(new Error('connection reset')); });
+  expect(taskPolls).toBe(1);
+
+  // 推进 1000ms：第 1 次重连失败，但兜底轮询未满 3000ms 不触发第 2 次轮询
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(fetchSpy).toHaveBeenCalledTimes(2);
+  expect(taskPolls).toBe(1);
+
+  // 再推进 1900ms（累计 2900ms < 3000ms）：仍不触发轮询
+  await act(async () => { await vi.advanceTimersByTimeAsync(1900); });
+  expect(taskPolls).toBe(1);
+
+  // 再推进 100ms（累计 3000ms）：到达 2s 退避后重连成功恢复 SSE 健康，且未在 600ms 狂刷
+  await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+  expect(fetchSpy).toHaveBeenCalledTimes(3);
+  const pollsAtReconnect = taskPolls;
+  expect(pollsAtReconnect).toBeLessThanOrEqual(2);
+
+  // 重连恢复健康后，再推进 10 秒：前台轮询再次完全暂停
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+  expect(taskPolls).toBe(pollsAtReconnect);
+ });
+
+ it('falls back to >= 3000ms polling when browser lacks fetch/SSE support', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('fetch', undefined);
+  const running = {
+   id: 'fg-nosse', identityId: 'personal', executor: 'platform', conversationId: 'conv-3', state: 'queued',
+   instructions: '无SSE环境', result: '', version: 1, createdAt: '2026-12-12T00:00:00Z', updatedAt: '2026-12-12T00:00:00Z',
+  };
+  let taskPolls = 0;
+  api.mockImplementation(async (url: string) => {
+   if (url.includes('/agent-identities')) return { items: [{ id: 'personal', kind: 'personal', state: 'active' }] };
+   if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: true };
+   if (url.endsWith('/agent-tasks')) return { items: [running], nextCursor: null };
+   if (url.endsWith('/agent-tasks/fg-nosse')) { taskPolls++; return { item: running }; }
+   if (url.includes('/personal-agent/task-access')) return { restrictedIds: [] };
+   throw new Error('unexpected url: ' + url);
+  });
+
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => root!.render(React.createElement(Probe, { conversationId: 'conv-3' })));
+  expect(taskPolls).toBe(1);
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(2900); });
+  expect(taskPolls).toBe(1);
+  await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+  expect(taskPolls).toBe(2);
+  await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+  expect(taskPolls).toBe(3);
+ });
+
+ it('excludes waiting_time, waiting_condition and waiting_human from 3s polling and refreshes them on bambook:agent-task-update', async () => {
+  vi.useFakeTimers();
+  const baseTask = {
+   identityId: 'personal', executor: 'platform', instructions: '长周期任务', result: '', version: 1,
+   createdAt: '2026-12-12T00:00:00Z', updatedAt: '2026-12-12T00:00:00Z',
+  };
+  const waitingTasks = [
+   { ...baseTask, id: 'wait-time', conversationId: 'conv-w', state: 'waiting_time' },
+   { ...baseTask, id: 'wait-cond', conversationId: 'conv-other', state: 'waiting_condition' },
+   { ...baseTask, id: 'wait-human', conversationId: 'conv-w', state: 'waiting_human' },
+  ];
+  const polled: string[] = [];
+  api.mockImplementation(async (url: string) => {
+   if (url.includes('/agent-identities')) return { items: [{ id: 'personal', kind: 'personal', state: 'active' }] };
+   if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: true };
+   if (url.endsWith('/agent-tasks')) return { items: waitingTasks, nextCursor: null };
+   if (url.includes('/personal-agent/task-access')) return { restrictedIds: [] };
+   const match = /\/agent-tasks\/(wait-[a-z]+)$/.exec(url);
+   if (match) {
+    polled.push(match[1]);
+    const orig = waitingTasks.find(t => t.id === match[1])!;
+    return { item: { ...orig, state: 'succeeded', result: '事件刷新完成', version: 2, updatedAt: '2026-12-12T00:01:00Z' } };
+   }
+   throw new Error('unexpected url: ' + url);
+  });
+
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => root!.render(React.createElement(Probe, { conversationId: 'conv-w' })));
+
+  // 推进 12 秒（原 3s 周期本会轮询 4 轮共 12 次）：3 个 waiting_* 任务 0 次高频轮询
+  await act(async () => { await vi.advanceTimersByTimeAsync(12_000); });
+  expect(polled).toEqual([]);
+
+  // 外部派发 bambook:agent-task-update 时按事件驱动刷新一次
+  await act(async () => { window.dispatchEvent(new Event('bambook:agent-task-update')); });
+  expect(polled.slice().sort()).toEqual(['wait-cond', 'wait-human', 'wait-time']);
+  expect(cowork.tasks.every(t => t.state === 'succeeded' && t.result === '事件刷新完成')).toBe(true);
+ });
+
+ it('automatically refreshes waiting_time within <=15s (and on resumeAt) so resumed tasks enter foreground SSE', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-12-12T00:00:00.000Z'));
+  expect(WAITING_POLL_INTERVAL_MS).toBe(15_000);
+  const waiting = {
+   id: 'wait-resume', identityId: 'personal', executor: 'platform', conversationId: 'conv-resume', state: 'waiting_time',
+   instructions: '定时续办', result: '', version: 1, createdAt: '2026-12-12T00:00:00.000Z', updatedAt: '2026-12-12T00:00:00.000Z',
+  };
+  const resumed = { ...waiting, state: 'running', version: 2, updatedAt: '2026-12-12T00:00:15.000Z' };
+  const sse = createControlledSseResponse();
+  const fetchSpy = vi.fn().mockResolvedValue(sse.response);
+  vi.stubGlobal('fetch', fetchSpy);
+
+  let polls = 0;
+  api.mockImplementation(async (url: string) => {
+   if (url.includes('/agent-identities')) return { items: [{ id: 'personal', kind: 'personal', state: 'active' }] };
+   if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: true };
+   if (url.endsWith('/agent-tasks')) return { items: [waiting], nextCursor: null };
+   if (url.includes('/personal-agent/task-access')) return { restrictedIds: [] };
+   if (url.endsWith('/agent-tasks/wait-resume')) { polls++; return { item: resumed }; }
+   throw new Error('unexpected url: ' + url);
+  });
+
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => root!.render(React.createElement(Probe, { conversationId: 'conv-resume' })));
+  expect(fetchSpy).not.toHaveBeenCalled();
+
+  // 12s 内不按 3s 高频轮询
+  await act(async () => { await vi.advanceTimersByTimeAsync(12_000); });
+  expect(polls).toBe(0);
+
+  // 到 15s 低频兜底触发：识别服务端转 running 并自动打开前台 SSE 流
+  await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+  expect(polls).toBe(1);
+  expect(cowork.tasks[0].state).toBe('running');
+  expect(fetchSpy).toHaveBeenCalledTimes(1);
+  expect(String(fetchSpy.mock.calls[0][0])).toContain('/agent-tasks/wait-resume/stream');
+
+  // 另验带 resumeAt 的任务在到点时一次性提前唤醒（无需苦等完整 15s）
+  await act(async () => root!.unmount());
+  fetchSpy.mockClear();
+  polls = 0;
+  const timed = { ...waiting, id: 'wait-exact', resumeAt: '2026-12-12T00:00:20.000Z' };
+  const timedRunning = { ...timed, state: 'running', version: 2, updatedAt: '2026-12-12T00:00:20.000Z' };
+  const sse2 = createControlledSseResponse();
+  fetchSpy.mockResolvedValue(sse2.response);
+  api.mockImplementation(async (url: string) => {
+   if (url.includes('/agent-identities')) return { items: [{ id: 'personal', kind: 'personal', state: 'active' }] };
+   if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: true };
+   if (url.endsWith('/agent-tasks')) return { items: [timed], nextCursor: null };
+   if (url.includes('/personal-agent/task-access')) return { restrictedIds: [] };
+   if (url.endsWith('/agent-tasks/wait-exact')) { polls++; return { item: timedRunning }; }
+   throw new Error('unexpected url: ' + url);
+  });
+  root = createRoot(host);
+  await act(async () => root!.render(React.createElement(Probe, { conversationId: 'conv-resume' })));
+  await act(async () => { await vi.advanceTimersByTimeAsync(4_900); });
+  expect(polls).toBe(0);
+  await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+  expect(polls).toBe(1);
+  expect(cowork.tasks[0].state).toBe('running');
+  expect(fetchSpy).toHaveBeenCalledTimes(1);
+ });
+
+ it('trips the 45s SSE idle watchdog on half-open silent streams and restores >=3s fallback polling', async () => {
+  vi.useFakeTimers();
+  expect(SSE_IDLE_TIMEOUT_MS).toBe(45_000);
+  const running = {
+   id: 'fg-zombie', identityId: 'personal', executor: 'platform', conversationId: 'conv-z', state: 'running',
+   instructions: '半开断链测试', result: '', version: 1, createdAt: '2026-12-12T00:00:00Z', updatedAt: '2026-12-12T00:00:00Z',
+  };
+  const stalledSse = createControlledSseResponse();
+  const fetchSpy = vi.fn()
+   .mockResolvedValueOnce(stalledSse.response)
+   .mockRejectedValue(new Error('network unreachable'));
+  vi.stubGlobal('fetch', fetchSpy);
+
+  let taskPolls = 0;
+  api.mockImplementation(async (url: string) => {
+   if (url.includes('/agent-identities')) return { items: [{ id: 'personal', kind: 'personal', state: 'active' }] };
+   if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: true };
+   if (url.endsWith('/agent-tasks')) return { items: [running], nextCursor: null };
+   if (url.endsWith('/agent-tasks/fg-zombie')) { taskPolls++; return { item: running }; }
+   if (url.includes('/personal-agent/task-access')) return { restrictedIds: [] };
+   throw new Error('unexpected url: ' + url);
+  });
+
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => root!.render(React.createElement(Probe, { conversationId: 'conv-z' })));
+
+  // 服务端每 15s 发送 keepalive 时重置看门狗，保持健康不轮询
+  await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+  await act(async () => { stalledSse.push(': keepalive\n\n'); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(25_000); });
+  expect(taskPolls).toBe(0);
+
+  // 距上次收到字节再过 20s（累计 45s 无任何字节）：看门狗中止半开连接 → degraded 立即恢复 3s 兜底轮询
+  await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+  expect(taskPolls).toBe(1);
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(2_900); });
+  expect(taskPolls).toBe(1);
+  await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+  expect(taskPolls).toBe(2);
+ });
 });

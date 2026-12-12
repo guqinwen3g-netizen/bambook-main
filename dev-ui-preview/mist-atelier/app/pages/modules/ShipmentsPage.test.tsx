@@ -1123,3 +1123,92 @@ it('guards PackingEditor against losing unsaved rows, releases on save, and rest
   expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
   expect(host.querySelector('[data-packing-editor]')).toBeNull();
 });
+
+it('sends externalRef atomically in fulfillment.documents.generate on shipment detail CI creation and regeneration without a second save', async () => {
+  const s = store.state!, f = s.fulfillment;
+  s.settings.companyProfile = { legalName: '模拟公司', englishName: 'Sim Co', address: '上海', englishAddress: 'Shanghai', phone: '123', email: 'a@b.com', taxId: 'TAX', customsCode: 'CUS', bankName: 'Bank', swift: 'SW', bankAccount: '123' } as any;
+  f.shipments.push(shipment('ci-ext-ship', { booking: 'BK-EXT' }));
+  store.run.mockResolvedValue({ result: { id: 'gen-ci', fileId: 'new-ci-pdf' } });
+  render('ci-ext-ship');
+  const detail = host.querySelector('[data-shipment-detail="ci-ext-ship"]') as HTMLElement;
+
+  // Initial CI generation with externalRef: single generate call only, never a follow-up documents.save
+  await click(getByRole(detail, 'button', { name: '生成 CI', exact: true }));
+  let dialog = getByRole(document.body, 'dialog', { name: '生成 CI' });
+  typeInto(dialog.querySelector('input[type="date"]') as HTMLInputElement, '2026-12-31');
+  typeInto(getByRole(dialog, 'textbox', { name: '外部/自编发票号' }) as HTMLInputElement, '  PRLS2612005  ');
+  await click(getByRole(dialog, 'button', { name: '生成 CI', exact: true }));
+  expect(store.run).toHaveBeenCalledTimes(1);
+  expect(store.run).toHaveBeenCalledWith({
+    type: 'fulfillment.documents.generate',
+    payload: { shipmentId: 'ci-ext-ship', type: 'CI', orderId: 'o', dueDate: '2026-12-31', externalRef: 'PRLS2612005' },
+  });
+
+  // Regenerating an existing CI draft with updated externalRef: single generate call, never overwrites new PDF via stale save
+  f.documents.push({
+    ...doc('draft-ci', 'ci-ext-ship', 'CI', 'draft'),
+    orderId: 'o',
+    dueDate: '2026-12-31',
+    externalRef: 'PRLS-OLD',
+    fileIds: ['old-ci-pdf'],
+    generated: [{ fileId: 'old-ci-pdf', kind: 'CI', snapshot: { kind: 'PL' } as any, generatedAt: '2026-10-10T08:00:00Z', actor: '后勤' } as any],
+  });
+  store.run.mockClear();
+  store.run.mockResolvedValue({ result: { id: 'draft-ci', fileId: 'fresh-ci-pdf' } });
+  render('ci-ext-ship');
+  await click(getByRole(host, 'button', { name: '重新生成', exact: true }));
+  dialog = getByRole(document.body, 'dialog', { name: '生成 CI' });
+  const refInput = getByRole(dialog, 'textbox', { name: '外部/自编发票号' }) as HTMLInputElement;
+  expect(refInput.value).toBe('PRLS-OLD');
+  typeInto(refInput, 'PRLS-NEW');
+  await click(getByRole(dialog, 'button', { name: '生成 CI', exact: true }));
+  expect(store.run).toHaveBeenCalledTimes(1);
+  expect(store.run).toHaveBeenCalledWith({
+    type: 'fulfillment.documents.generate',
+    payload: { shipmentId: 'ci-ext-ship', type: 'CI', orderId: 'o', dueDate: '2026-12-31', externalRef: 'PRLS-NEW' },
+  });
+
+  // Clearing externalRef during regeneration sends explicit empty string in single generate call
+  store.run.mockClear();
+  await click(getByRole(host, 'button', { name: '重新生成', exact: true }));
+  dialog = getByRole(document.body, 'dialog', { name: '生成 CI' });
+  typeInto(getByRole(dialog, 'textbox', { name: '外部/自编发票号' }) as HTMLInputElement, '   ');
+  await click(getByRole(dialog, 'button', { name: '生成 CI', exact: true }));
+  expect(store.run).toHaveBeenCalledTimes(1);
+  expect(store.run).toHaveBeenCalledWith({
+    type: 'fulfillment.documents.generate',
+    payload: { shipmentId: 'ci-ext-ship', type: 'CI', orderId: 'o', dueDate: '2026-12-31', externalRef: '' },
+  });
+
+  // Reopening V3 after V1/V2 (with externalRef) were voided prefills latest version's externalRef and submits it in a single generate call
+  f.documents = [
+    { ...doc('ci-v1', 'ci-ext-ship', 'CI', 'void'), orderId: 'o', version: 1, dueDate: '2026-12-31', externalRef: 'PRLS-V1' },
+    { ...doc('ci-v2', 'ci-ext-ship', 'CI', 'void'), orderId: 'o', version: 2, dueDate: '2026-12-31', externalRef: 'PRLS-V2' },
+  ];
+  store.run.mockClear();
+  store.run.mockResolvedValue({ result: { id: 'ci-v3', fileId: 'v3-pdf' } });
+  render('ci-ext-ship');
+  await click(getByRole(host, 'button', { name: '生成 CI', exact: true }));
+  dialog = getByRole(document.body, 'dialog', { name: '生成 CI' });
+  expect((getByRole(dialog, 'textbox', { name: '外部/自编发票号' }) as HTMLInputElement).value).toBe('PRLS-V2');
+  await click(getByRole(dialog, 'button', { name: '生成 CI', exact: true }));
+  expect(store.run).toHaveBeenCalledTimes(1);
+  expect(store.run).toHaveBeenCalledWith({
+    type: 'fulfillment.documents.generate',
+    payload: { shipmentId: 'ci-ext-ship', type: 'CI', orderId: 'o', dueDate: '2099-01-01', externalRef: 'PRLS-V2' },
+  });
+
+  // When a draft exists with externalRef cleared, reopening Regenerate keeps it empty rather than resurrecting voided externalRef
+  f.documents.push({
+    ...doc('ci-v3', 'ci-ext-ship', 'CI', 'draft'),
+    orderId: 'o',
+    version: 3,
+    dueDate: '2026-12-31',
+    fileIds: ['v3-pdf'],
+    generated: [{ fileId: 'v3-pdf', kind: 'CI', snapshot: { kind: 'PL' } as any, generatedAt: '2026-10-10T08:00:00Z', actor: '后勤' } as any],
+  });
+  render('ci-ext-ship');
+  await click(getByRole(host, 'button', { name: '重新生成', exact: true }));
+  dialog = getByRole(document.body, 'dialog', { name: '生成 CI' });
+  expect((getByRole(dialog, 'textbox', { name: '外部/自编发票号' }) as HTMLInputElement).value).toBe('');
+});

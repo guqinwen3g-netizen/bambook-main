@@ -312,3 +312,74 @@ describe('Wave 21 i18n zero-mix closure', () => {
     }
   });
 });
+
+describe('Wave 22 i18n zero-mix closure', () => {
+  it('translates all 12 Wave 22 static labels and {0}/{1} interpolation errors with zero Chinese remnants in en-US', () => {
+    const HAS_ZH = /[\u4e00-\u9fff]/;
+    try {
+      writeDevice('locale', 'en-US');
+      const staticSamples: Array<[string, string]> = [
+        ['仓库仍有在途调拨单，不能停用', 'This warehouse has in-transit transfers and cannot be disabled'],
+        ['仓库仍有在途调拨单，不能变更保管单位', 'The custodian cannot change while transfers are in transit'],
+        ['到账币种与信用证不同', 'Receipt currency differs from the L/C currency'],
+        ['调出位置', 'Source location'],
+        ['调入仓库', 'Destination warehouse'],
+        ['调入库位', 'Destination location'],
+        ['承运 / 经手', 'Carrier / handler'],
+        ['调拨依据', 'Transfer basis'],
+      ];
+      for (const [zh, expected] of staticSamples) {
+        const translated = uiText(zh);
+        expect(translated, zh).toBe(expected);
+        expect(HAS_ZH.test(translated), `${zh} -> ${translated}`).toBe(false);
+      }
+
+      const templateSamples: Array<[string, string]> = [
+        [
+          uiText('该到账已关联本信用证第 2 次交单，不能重复关联'),
+          'This receipt is already linked to Presentation 2 of this L/C and cannot be linked again',
+        ],
+        [
+          ui`该到账已关联本信用证第 ${2} 次交单，不能重复关联`,
+          'This receipt is already linked to Presentation 2 of this L/C and cannot be linked again',
+        ],
+        [
+          uiText('该到账已关联信用证 LC-2026-001 第 3 次交单，不能重复关联'),
+          'This receipt is already linked to L/C LC-2026-001 Presentation 3 and cannot be linked again',
+        ],
+        [
+          ui`该到账已关联信用证 ${'LC-2026-001'} 第 ${3} 次交单，不能重复关联`,
+          'This receipt is already linked to L/C LC-2026-001 Presentation 3 and cannot be linked again',
+        ],
+        [
+          uiText('该到账已关联信用证 LC-2026-001 第 1 次交单，不能用于工厂补偿'),
+          'This receipt is already linked to L/C LC-2026-001 Presentation 1 and cannot be used for factory compensation',
+        ],
+        [
+          ui`该到账已关联信用证 ${'LC-2026-001'} 第 ${1} 次交单，不能用于工厂补偿`,
+          'This receipt is already linked to L/C LC-2026-001 Presentation 1 and cannot be used for factory compensation',
+        ],
+        [
+          uiText('该到账流水已关联信用证 LC-2026-001 第 1 次交单，不能用于出口退税到账'),
+          'This receipt is already linked to L/C LC-2026-001 Presentation 1 and cannot be used for export tax rebate settlement',
+        ],
+        [
+          ui`该到账流水已关联信用证 ${'LC-2026-001'} 第 ${1} 次交单，不能用于出口退税到账`,
+          'This receipt is already linked to L/C LC-2026-001 Presentation 1 and cannot be used for export tax rebate settlement',
+        ],
+      ];
+      for (const [actual, expected] of templateSamples) {
+        expect(actual).toBe(expected);
+        expect(HAS_ZH.test(actual), actual).toBe(false);
+      }
+
+      writeDevice('locale', 'zh-CN');
+      expect(uiText('仓库仍有在途调拨单，不能停用')).toBe('仓库仍有在途调拨单，不能停用');
+      expect(uiText('该到账流水已关联信用证 LC-2026-001 第 1 次交单，不能用于出口退税到账')).toBe(
+        '该到账流水已关联信用证 LC-2026-001 第 1 次交单，不能用于出口退税到账',
+      );
+    } finally {
+      writeDevice('locale', 'zh-CN');
+    }
+  });
+});
