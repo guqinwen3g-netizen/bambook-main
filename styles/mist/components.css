@@ -991,7 +991,18 @@ div.mist-note, p.mist-note { display: flex; flex-wrap: wrap; margin-top: 2px; }
     border-radius: var(--mist-r-card);
   }
   .mist-ai-float-h { cursor: default; }
-  .mist-ai-capsule { right: 12px; bottom: 12px; }
+  .mist-ai-capsule { right: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); }
+}
+@media (max-width: 760px) {
+  .mist-ai-capsule {
+    height: 40px;
+    padding: 0 12px 0 8px;
+    gap: 7px;
+  }
+  .mist-ai-capsule-kbd { display: none; }
+}
+@media (hover: none) and (pointer: coarse) {
+  .mist-ai-capsule-kbd { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   .mist-guide-spotlight,

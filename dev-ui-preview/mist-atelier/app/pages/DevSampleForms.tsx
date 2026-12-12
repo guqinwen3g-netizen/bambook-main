@@ -79,7 +79,7 @@ export function DevSampleFormsCard({ state, dev, version, disabled, run }: Props
       { key: 'location', header: '位置', render: sample => sample.location || '—' },
     ]} /> : <EmptyState compact title={uiText("本版尚无入库实物")} />}
     {!!dispatches.length && <div className="mist-section"><CardHeader title={uiText("寄样记录")} />
-      <DataTable ariaLabel={uiText("寄样记录")} rows={dispatches.slice().reverse()} rowKey={row => row.id} density="compact" columns={[
+      <DataTable ariaLabel={uiText("寄样记录")} rows={dispatches.slice().reverse()} rowKey={row => row.id} density="compact" minWidth={820} columns={[
         { key: 'sample', header: '实物', render: row => <>{row.form} <Mono>{row.sampleCode}</Mono></> },
         { key: 'quantity', header: '数量', align: 'right', render: row => `${row.quantity} ${row.unit}` },
         {key:'purpose',header:'用途',render:row=>row.purpose?uiText(SAMPLE_SEND_PURPOSES[row.purpose]):uiText('未注明')},

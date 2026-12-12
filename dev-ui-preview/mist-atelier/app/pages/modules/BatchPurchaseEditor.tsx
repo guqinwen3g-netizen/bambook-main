@@ -575,6 +575,7 @@ export function BatchPurchaseEditor({
             rows={visibleRows}
             rowKey={row => row.lineId}
             density="comfy"
+            minWidth={880}
             columns={columns}
             empty={
               <EmptyState

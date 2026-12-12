@@ -19,13 +19,15 @@ function CompanyJoinCode() {
   const session = useMistSession(), toast = useToast();
   const [code, setCode] = React.useState<string | null>(null);
   React.useEffect(() => {
-    let live = true; setCode(null);
+    setCode(null);
+    if (session.localMode) return;
+    let live = true;
     void fetch(`${getAuthApiBase()}/auth/companies`, { headers: apiService.getAuthHeaders(), credentials: 'include' })
       .then(res => res.ok ? res.json() : null)
       .then(body => { if (!live || !body) return; const current = (body.companies ?? []).find((c: { id: string }) => c.id === body.currentCompanyId); setCode(typeof current?.slug === 'string' ? current.slug : null); })
       .catch(() => {});
     return () => { live = false; };
-  }, [session.sessionKey]);
+  }, [session.localMode, session.sessionKey]);
   if (!code) return null;
   const copy = async () => { try { await navigator.clipboard.writeText(code); toast('公司代码已复制'); } catch { toast('请手动复制公司代码'); } };
   return <FormSection title={uiText("同事注册")}>

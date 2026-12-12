@@ -119,3 +119,37 @@ it('does not offer archiving to viewers without supervisor permission',()=>{
   act(()=>root.render(<MistRoot><ToastProvider><TeamBoard state={state} members={members} viewer={{id:'demo-sales',owner:false}} can={false} busy={false} run={run} go={go} initialMode="week" initialWeek={last}/></ToastProvider></MistRoot>));
   expect(queryByRole(host,'button',{name:'生成并存档'})).toBeNull();
 });
+
+it('keeps wide tables in horizontal scroll containers with explicit minWidth so desktop never collapses to headerless stack',async()=>{
+  render();
+  const nowTable=getByRole(host,'table',{name:'团队在手'});
+  const nowScroll=nowTable.closest('.mist-table-scroll') as HTMLElement|null;
+  expect(nowScroll).not.toBeNull();
+  expect(Number.parseInt(nowScroll!.style.getPropertyValue('--mist-table-min'),10)).toBeGreaterThanOrEqual(1000);
+  expect(nowTable.dataset.fit).toBeUndefined();
+  expect(nowTable.querySelectorAll('[role="columnheader"]').length).toBe(9);
+
+  await click(getByRole(getByRole(host,'group',{name:'团队视图'}),'button',{name:/周报/}));
+  const weekTable=getByRole(host,'table',{name:'团队周报'});
+  const weekScroll=weekTable.closest('.mist-table-scroll') as HTMLElement|null;
+  expect(weekScroll).not.toBeNull();
+  expect(Number.parseInt(weekScroll!.style.getPropertyValue('--mist-table-min'),10)).toBeGreaterThanOrEqual(1000);
+  expect(weekTable.dataset.fit).toBeUndefined();
+  expect(weekTable.querySelectorAll('[role="columnheader"]').length).toBe(10);
+});
+
+it('shows clear phrase instead of isolated zero or punctuation on weekly stat cards when counts are zero',()=>{
+  const emptyWeek='2026-01-05';
+  act(()=>root.render(<MistRoot><ToastProvider><TeamBoard state={state} members={members} viewer={{id:'demo-reviewer',owner:true}} can busy={false} run={run} go={go} initialMode="week" initialWeek={emptyWeek}/></ToastProvider></MistRoot>));
+  const foots=[...host.querySelectorAll('[data-team-weekly] .mist-stat-foot')].map(el=>el.textContent?.trim()??'');
+  expect(foots).toHaveLength(4);
+  expect(foots[0]).toBe('本周没有新单');
+  expect(foots[1]).toBe('本周暂无出运');
+  expect(foots[2]).toBe('按到账日、已核销到发票');
+  expect(foots[3]).toMatch(/^逾期未完成 \d+ 条$/);
+  for(const text of foots){
+    expect(text).not.toBe('0');
+    expect(text).not.toBe('。');
+    expect(text.length).toBeGreaterThan(1);
+  }
+});
